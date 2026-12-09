@@ -1,10 +1,10 @@
 {
   "name": "aw-skill-eval-runner",
-  "version": "0.1.0-beta.16",
-  "description": "准备和验证 AW Skill Eval，核验独立 Audit 与执行条件，通过 aw-skill-eval 运行并验证结果。",
+  "version": "0.1.0-beta.17",
+  "description": "校验 AW Skill Eval 用例、准备与验证 Spec、在独立隔离上下文完成 Oracle 审核与异常归因，并经授权执行评测及验证结果。",
   "interface": {
     "displayName": "AW Skill Eval Runner",
-    "shortDescription": "准备 AW Skill Eval、核验独立准入、执行并验证实际结果",
+    "shortDescription": "校验、独立审核、执行并归因 AW Agent Skill Eval",
     "capabilities": [
       "Skills"
     ]

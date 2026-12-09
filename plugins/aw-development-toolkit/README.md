@@ -1,23 +1,44 @@
 # AW Development Toolkit
 
-为 AW 插件及其 Skill 提供来源解析、开发、验证和物化方法，维护 Catalog，并通过手动入口发布。依赖 `agent-content-toolkit` 和 `agent-skill-toolkit`。
+面向 AW 插件与 Catalog 作者的全 8 平台纯静态开发工具包：自动护航非标准 AW Skill 的物化与权威源回写，并通过对接本机 `aw dev guide` 的手动入口编排插件开发与安全发布。依赖 `agent-content-toolkit` 与 `agent-skill-toolkit`。
+
+## 安装
 
 ```bash
-aw target set codex
+aw target set codex claude
 aw plugin install aw-development-toolkit --scope user
 ```
 
-也支持 Claude Code，可先运行 `aw target set claude`，再执行安装。需要当前 PATH 中兼容的公开 AW CLI；不要求第三方项目具有本仓库的私有脚本目录。
+支持全部 8 个 AW 目标平台（Codex、Claude Code、Antigravity、OpenCode、Pi、GitHub Copilot CLI、Grok Build 与 `generic` 通用输出），纯静态交付，不含全局 `instruction` 或动态 `artifacts` 渲染器。需要 Node.js 22+ 及 PATH 中支持 `aw dev guide` 的兼容 `aw` CLI。
 
-| Skill | 适用任务 |
-| --- | --- |
-| `develop-aw` | AW 插件与 Skill 的来源、构建共享、平台投影和验证；维护 Workspace、版本与本地开发源 |
-| `publish-aw-catalog` | 用户显式启动，生成具体发布计划，经该计划授权后发布 |
+## 包含的 Skill
 
-分析 AW Skill 的职责时可以只读源码；检查实际平台内容时核对匹配的 final，缺少时按任务授权准备隔离副本。准备可能运行必要的 build/renderer，明确的静态读取限制优先。
+| Skill | 触发方式 | 什么时候使用 |
+| --- | --- | --- |
+| [`aw-materialize`](skills/aw-materialize/README.md) | 模型可自动调用 | 读取、评审、重构或修改含 `skillIncludes`、`fragments`、`skillRuntimeFiles`、Agent 占位符或动态 `artifacts` 的 AW host 插件 Skill，或缺少匹配目标平台/配置的最终运行包 |
+| [`develop-aw`](skills/develop-aw/README.md) | 仅用户显式调用 | 新建/维护 AW 插件与 Catalog、按 `aw dev guide` 实时查阅当前 CLI 规范、管理本地开发源、生成 CI 工作流或执行受控 Catalog 发布 |
 
-为通用方法准备完整包使用 `aw dev review prepare`；导出标准 Agent Skills 使用 `aw dev skill export --platform`，明确选择具体平台 profile并核对插件支持集合。两种用途分别核对其 source、配置和实际产物，不要求先创建 Eval。
+## 典型用法
 
-Skill 内容设计使用通用 Author。用户显式启动的 Reviewer 与 Simplifier 可采用 AW 来源和物化方法，仍各自负责质量判断、候选与接受标准。采用 AW 方法不会自动运行专项工作流或模型 Eval。报告按当前任务交付，不作为插件发布门禁。
+评审或修改含注入/动态源的 AW host 插件 Skill 时，直接提出任务即可由 `aw-materialize` 协同物化护航：
 
-开发修改已授权源码，并按范围运行目标脚本；本地开发源激活按用户请求执行。发布计划读取远端 refs 并从已提交源码构建，apply 才执行已授权的远端变更；本地准备和检查不替代具体完整 planDigest 授权。
+```text
+评审 plugins/dev-workflow 里引用上游片段的 Skill，先物化 Codex 最终运行包再给修改建议。
+```
+
+需要进行插件开发、本地开发源刷新或 Catalog 发布时，显式启动 `$develop-aw`（Claude Code 使用 `/aw-development-toolkit:develop-aw`）：
+
+```text
+$develop-aw 在当前 Workspace 新建一个带 Config v5 的插件，按本机 CLI 能力完成声明并通过 validate/test/build。
+```
+
+```text
+$develop-aw 为当前 Catalog Workspace 生成 GitHub Actions 发布工作流，并说明发版前的校验与确认步骤。
+```
+
+## 协作与边界
+
+- **与通用写作/评测分工**：Skill 创作与只读评审由 `agent-skill` 负责，Agent 正文重构由 `agent-content` 负责，正式 Eval 校验、独立审核与运行由手动入口 `aw-skill-eval` 负责；终端用户安装与配置帮助改用 `aw-help`。
+- **物化排除边界**：`aw-materialize` 仅服务含待展开/注入/动态源的 AW host 插件 Skill，不介入 `kind: "command"` 无 Skill 命令插件、非插件 Skill 的常规应用/CLI/Core 源码与测试夹具、纯静态标准 Skill 或终端用户操作。
+- **手动触发与降级提示**：`develop-aw` 声明关闭模型隐式触发，避免日常对话误拉起开发或发布流程（`generic` 目标保留手动意图元数据并附平台降级提示）。
+- **发布安全红线**：已配置 CI 发布工作流的仓库禁止绕过 CI 在本地强推远端分支；凡涉及远端推送、打 tag、触发发布工作流或本地直推 `publish apply`，均须展示完整目标与计划（含完整 `planDigest`）并获当次明确确认。

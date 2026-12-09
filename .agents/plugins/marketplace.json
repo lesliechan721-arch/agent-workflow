@@ -127,10 +127,10 @@
     {
       "name": "agent-skill-toolkit",
       "source": "./plugins/agent-skill-toolkit",
-      "description": "创建、修改、重构和只读评审 Agent Skill 与多 Skill 组合架构，基于会话复盘迭代既有 Skill，并独立审核 Skill Eval。",
+      "description": "创建、修改、重构和只读评审 Agent Skill 与多 Skill 组合架构，并基于会话复盘迭代既有 Skill。",
       "interface": {
         "displayName": "Agent Skill Toolkit",
-        "shortDescription": "创建、重构、评审与复盘迭代 Agent Skill，及独立审核 Eval",
+        "shortDescription": "创建、重构、评审与复盘迭代 Agent Skill",
         "capabilities": [
           "Skills"
         ]
@@ -178,10 +178,10 @@
     {
       "name": "aw-development-toolkit",
       "source": "./plugins/aw-development-toolkit",
-      "description": "处理 AW 插件及 Skill 的来源、开发、验证与物化，维护 Catalog，并通过手动入口发布。",
+      "description": "面向全 8 平台的纯静态 AW 开发工具包：提供非标准 AW Skill 物化护航（aw-materialize）与对接同源 aw dev guide 的手动开发发布入口（develop-aw）。",
       "interface": {
         "displayName": "AW Development Toolkit",
-        "shortDescription": "处理 AW 插件与 Skill，提供来源和物化方法",
+        "shortDescription": "全 8 平台纯静态 AW 物化护航与同源手动开发入口",
         "capabilities": [
           "Skills"
         ]
@@ -198,12 +198,41 @@
       }
     },
     {
+      "name": "aw-help",
+      "source": "./plugins/aw-help",
+      "description": "面向终端用户的零依赖 AW 帮助入口：查询本机 CLI 命令与插件手册、排查安装与跨插件状态，并安全引导插件安装、同步与交互式配置。",
+      "interface": {
+        "displayName": "AW Help",
+        "shortDescription": "查询 AW 命令与插件手册，引导安装、同步、排错与安全交互配置",
+        "capabilities": [
+          "Skills"
+        ]
+      },
+      "category": "workflow",
+      "tags": [
+        "aw",
+        "help",
+        "configuration",
+        "plugins",
+        "troubleshooting"
+      ],
+      "strict": true,
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL",
+        "products": [
+          "CLAUDE",
+          "CODEX"
+        ]
+      }
+    },
+    {
       "name": "aw-skill-eval-runner",
       "source": "./plugins/aw-skill-eval-runner",
-      "description": "准备和验证 AW Skill Eval，核验独立 Audit 与执行条件，通过 aw-skill-eval 运行并验证结果。",
+      "description": "校验 AW Skill Eval 用例、准备与验证 Spec、在独立隔离上下文完成 Oracle 审核与异常归因，并经授权执行评测及验证结果。",
       "interface": {
         "displayName": "AW Skill Eval Runner",
-        "shortDescription": "准备 AW Skill Eval、核验独立准入、执行并验证实际结果",
+        "shortDescription": "校验、独立审核、执行并归因 AW Agent Skill Eval",
         "capabilities": [
           "Skills"
         ]

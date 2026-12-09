@@ -1,12 +1,13 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.114",
+  "catalogVersion": "0.1.0-beta.115",
   "channel": "beta",
   "requires": {
     "aw": {
       "capabilities": [
         "aw.catalog-shared-platform-bundle.v1",
-        "aw.catalog-snapshot.v7"
+        "aw.catalog-snapshot.v7",
+        "aw.plugin-agent-guide.v1"
       ]
     }
   },
@@ -21,7 +22,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "84256e891ff51898b9b81d63f1200a0859c094ac"
+    "sourceHead": "c57a70b7af0a4af3ad11f0ae49fb5c34e1bbfa67"
   },
   "entries": [
     {
@@ -281,10 +282,10 @@
     {
       "name": "agent-skill-toolkit",
       "source": "./plugins/agent-skill-toolkit",
-      "description": "创建、修改、重构和只读评审 Agent Skill 与多 Skill 组合架构，基于会话复盘迭代既有 Skill，并独立审核 Skill Eval。",
+      "description": "创建、修改、重构和只读评审 Agent Skill 与多 Skill 组合架构，并基于会话复盘迭代既有 Skill。",
       "interface": {
         "displayName": "Agent Skill Toolkit",
-        "shortDescription": "创建、重构、评审与复盘迭代 Agent Skill，及独立审核 Eval",
+        "shortDescription": "创建、重构、评审与复盘迭代 Agent Skill",
         "capabilities": [
           "Skills"
         ]
@@ -300,7 +301,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.32",
+      "version": "0.1.0-beta.33",
       "dependencies": [
         "agent-content-toolkit"
       ],
@@ -314,9 +315,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:ad3f1e48309a4a137754ada90771029bc2ccff00091bbfb406db2c7635cf1c36",
-      "manifestDigest": "sha256:2dc6067cbe6535b35002cdaea8bfdcedfc51d5663eafdc33ccbe5cc1eb5bdc24",
-      "contentDigest": "sha256:ad4fdf60d8ebbb5ffe12971c8f94f53881a5cfcb6a40753a55f86ee886afecd0"
+      "artifactDigest": "sha256:24757d3e48d5c6842a73e018596fff08b4b7f7764ecca4e12ce31923c02c00bf",
+      "manifestDigest": "sha256:ca68514ed14fcd0ea20d83d3c8135415d88f46798cd019067908c20347e2534b",
+      "contentDigest": "sha256:8d4054c84c754f6f9779e35344b9775f691459d98ea284d3208344ef2d496e16"
     },
     {
       "name": "agent-subagent",
@@ -347,7 +348,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.4.0-beta.10",
+      "version": "0.4.0-beta.11",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -358,6 +359,7 @@
             "aw.native-tools.v3",
             "aw.platform-components.v3",
             "aw.platform-render-context.v3",
+            "aw.plugin-agent-guide.v1",
             "aw.plugin-build-config.v1",
             "aw.plugin-config-array.v1",
             "aw.plugin-config-clears-on-change.v1",
@@ -386,17 +388,17 @@
           ]
         }
       },
-      "artifactDigest": "sha256:9e40f385c17bd5391503682694a1209fba0704c5465a6055f85b4608099c414f",
-      "manifestDigest": "sha256:d685656d4b9b85df32466e4e73aba7fccb98cd9d0401511355f0352d3dc17c54",
-      "contentDigest": "sha256:b238a62e9ee772ab2bfb70e3bd2554241b598b9ab4af24958f91d7b2d4690266"
+      "artifactDigest": "sha256:07dc421424367f7ff76cbf70ded6a8201ac5bc16165ba9363341e55a55531b0b",
+      "manifestDigest": "sha256:e848625027a49754e5532bbffd08712522847ade01e833762118ff7c6b57f657",
+      "contentDigest": "sha256:093b2ce0a375a350b1485a8632c7a6ddadef3300de78a26af4a5a123a097a0ae"
     },
     {
       "name": "aw-development-toolkit",
       "source": "./plugins/aw-development-toolkit",
-      "description": "处理 AW 插件及 Skill 的来源、开发、验证与物化，维护 Catalog，并通过手动入口发布。",
+      "description": "面向全 8 平台的纯静态 AW 开发工具包：提供非标准 AW Skill 物化护航（aw-materialize）与对接同源 aw dev guide 的手动开发发布入口（develop-aw）。",
       "interface": {
         "displayName": "AW Development Toolkit",
-        "shortDescription": "处理 AW 插件与 Skill，提供来源和物化方法",
+        "shortDescription": "全 8 平台纯静态 AW 物化护航与同源手动开发入口",
         "capabilities": [
           "Skills"
         ]
@@ -412,7 +414,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.32",
+      "version": "0.1.0-beta.33",
       "dependencies": [
         "agent-content-toolkit",
         "agent-skill-toolkit"
@@ -421,13 +423,10 @@
         "aw": {
           "capabilities": [
             "aw.catalog-authoring.v2",
-            "aw.catalog-dev-source.v2",
-            "aw.catalog-publication.v2",
-            "aw.claude.sandbox-exclusions.v1",
+            "aw.catalog-dev-source.v3",
+            "aw.catalog-publication.v3",
             "aw.cli-output.v2",
-            "aw.command-plugin.v1",
-            "aw.managed-commands.v3",
-            "aw.native-tools.v3",
+            "aw.dev-guide.v1",
             "aw.plugin-authoring.v2",
             "aw.plugin-manifest.v4",
             "aw.plugin-skills.v1",
@@ -439,17 +438,68 @@
           ]
         }
       },
-      "artifactDigest": "sha256:cb9aa2c3da741ab505f50df67e0dd3f232499861c604e7d3c12d546104a69753",
-      "manifestDigest": "sha256:372c517b90f7a59df53e4e1b0262827b884da04db03d1a45794438d40ad299a1",
-      "contentDigest": "sha256:3b825daa66932951b6b137869bcb049a54366ce2765fb5200ca9eab51ebbed86"
+      "artifactDigest": "sha256:f61e6942c85d8fb0b59bec794c4bd7a56f086ac2d8792a74c1d9aa1a3efd8f05",
+      "manifestDigest": "sha256:fcd17817c9d7becf146bfa74ac80800a391286c1e6b8d7a47eaddf1d4cff0193",
+      "contentDigest": "sha256:ca8b3d33c1e1924da2ab7cd8395840e68ff09869f73f7e15f0ecdb02984c3069"
+    },
+    {
+      "name": "aw-help",
+      "source": "./plugins/aw-help",
+      "description": "面向终端用户的零依赖 AW 帮助入口：查询本机 CLI 命令与插件手册、排查安装与跨插件状态，并安全引导插件安装、同步与交互式配置。",
+      "interface": {
+        "displayName": "AW Help",
+        "shortDescription": "查询 AW 命令与插件手册，引导安装、同步、排错与安全交互配置",
+        "capabilities": [
+          "Skills"
+        ]
+      },
+      "category": "workflow",
+      "tags": [
+        "aw",
+        "help",
+        "configuration",
+        "plugins",
+        "troubleshooting"
+      ],
+      "strict": true,
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL",
+        "products": [
+          "CLAUDE",
+          "CODEX"
+        ]
+      },
+      "kind": "host",
+      "version": "0.1.0-beta.1",
+      "dependencies": [],
+      "requires": {
+        "aw": {
+          "capabilities": [
+            "aw.catalog-source.v3",
+            "aw.cli-output.v2",
+            "aw.managed-commands.v3",
+            "aw.plugin-agent-guide.v1",
+            "aw.plugin-config-suggestions.v2",
+            "aw.plugin-config.v2",
+            "aw.plugin-manifest.v4",
+            "aw.plugin-recovery.v3",
+            "aw.plugin-skills.v1",
+            "aw.portable-skills.v1"
+          ]
+        }
+      },
+      "artifactDigest": "sha256:3e42d8526f79e829e4d68d505d8904ba7ecfdefa1f7a9937ff311a9cd692a6d1",
+      "manifestDigest": "sha256:8608978059eb09bef4e32fb87d0ec00fcbece0a845c40dcc9894cc5d200b999c",
+      "contentDigest": "sha256:d9895658d24a3c12859900903c91c5b48c97a0473b565f81465100758e7f8d9f"
     },
     {
       "name": "aw-skill-eval-runner",
       "source": "./plugins/aw-skill-eval-runner",
-      "description": "准备和验证 AW Skill Eval，核验独立 Audit 与执行条件，通过 aw-skill-eval 运行并验证结果。",
+      "description": "校验 AW Skill Eval 用例、准备与验证 Spec、在独立隔离上下文完成 Oracle 审核与异常归因，并经授权执行评测及验证结果。",
       "interface": {
         "displayName": "AW Skill Eval Runner",
-        "shortDescription": "准备 AW Skill Eval、核验独立准入、执行并验证实际结果",
+        "shortDescription": "校验、独立审核、执行并归因 AW Agent Skill Eval",
         "capabilities": [
           "Skills"
         ]
@@ -465,10 +515,8 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.16",
-      "dependencies": [
-        "agent-skill-toolkit"
-      ],
+      "version": "0.1.0-beta.17",
+      "dependencies": [],
       "requires": {
         "aw": {
           "capabilities": [
@@ -480,9 +528,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:de8ed70b8c0a7476b8c8017aeb3e8d542d14964428e10087898da324726a13a0",
-      "manifestDigest": "sha256:08e23c0c65f48bbba277832e65671e81f000c75fee35e0f00f92b319baad2ad9",
-      "contentDigest": "sha256:bfb06c9576d32bdfa18b56216b8b98f2336368f9c412b8794a5c486590d750ab"
+      "artifactDigest": "sha256:56d7c3dd784ea3acb1bdeb149073a1d433b6025fcfa25d9ee79dfafe398ef585",
+      "manifestDigest": "sha256:6e8a01d86d06f430769e442be0bd3f386188d4a5eaa1e3aaa33d5e959322a455",
+      "contentDigest": "sha256:d220d578491c5ebe02a68149f0c55bf2ec72427f5bedb13ebe36746118a61888"
     },
     {
       "name": "browser-use",
@@ -600,7 +648,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.4.0-beta.9",
+      "version": "0.4.0-beta.10",
       "dependencies": [
         "agent-content-toolkit",
         "agent-orchestrate",
@@ -612,6 +660,7 @@
         "aw": {
           "capabilities": [
             "aw.artifact-fragments.v1",
+            "aw.plugin-agent-guide.v1",
             "aw.plugin-build-config.v1",
             "aw.plugin-config-array.v1",
             "aw.plugin-config-clears-on-change.v1",
@@ -642,9 +691,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:ddbd0d82a360c210ba19684a6c756a2a7df624012dd2c1242a8818c986a37c21",
-      "manifestDigest": "sha256:a797928470b141379a67d6e51cbb4ba4b311ba1e5e2235f94b18dcd8bf94e89a",
-      "contentDigest": "sha256:887a0a981a9753e9a6f10ae119a7b9297dc7bfab1810e8deb34cccaa61e9a49c"
+      "artifactDigest": "sha256:18a02b680eede433d4600b4b4d221f27ba5053d713fd2e22f896199ed219e750",
+      "manifestDigest": "sha256:8d62900d4941299468a29e5b7bdbbe17067c590ab016ee66d62ec675f62de15b",
+      "contentDigest": "sha256:474ecefbfd3beafb2a81df9f3acbd417794d15adae465d81e8493177042628cf"
     },
     {
       "name": "frontend-design",

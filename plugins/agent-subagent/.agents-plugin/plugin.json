@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "kind": "host",
   "name": "agent-subagent",
-  "version": "0.4.0-beta.10",
+  "version": "0.4.0-beta.11",
   "description": "组织已授权的通用子代理委派、原生与外部执行器按需定向自省、统一候选池路由与跨平台调度。",
   "marketplace": {
     "category": "workflow",
@@ -19,6 +19,7 @@
       "authentication": "ON_INSTALL"
     }
   },
+  "agentGuide": "./docs/agent-guide.md",
   "requires": {
     "aw": {
       "capabilities": [
@@ -28,6 +29,7 @@
         "aw.native-tools.v3",
         "aw.platform-components.v3",
         "aw.platform-render-context.v3",
+        "aw.plugin-agent-guide.v1",
         "aw.plugin-build-config.v1",
         "aw.plugin-config-array.v1",
         "aw.plugin-config-clears-on-change.v1",

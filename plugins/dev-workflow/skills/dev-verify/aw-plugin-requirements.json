@@ -3,10 +3,11 @@
   "kind": "aw-plugin-requirements",
   "plugin": {
     "name": "dev-workflow",
-    "version": "0.4.0-beta.9"
+    "version": "0.4.0-beta.10"
   },
   "requiredCapabilities": [
     "aw.artifact-fragments.v1",
+    "aw.plugin-agent-guide.v1",
     "aw.plugin-build-config.v1",
     "aw.plugin-config-array.v1",
     "aw.plugin-config-clears-on-change.v1",
@@ -35,5 +36,5 @@
     "aw.portable-skills.v1",
     "aw.skill-static-assembly.v1"
   ],
-  "digest": "sha256:705cbda9f36b063c47401256fcac19cb30303118c1fae9234ab48d91d5145e9b"
+  "digest": "sha256:7dd1283b943fe40874548359c2fd22a45af4a5f305b9b02ad633bcb34e576e7f"
 }

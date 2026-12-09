@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "kind": "aw-plugin-requirements",
+  "plugin": {
+    "name": "aw-help",
+    "version": "0.1.0-beta.1"
+  },
+  "requiredCapabilities": [
+    "aw.catalog-source.v3",
+    "aw.cli-output.v2",
+    "aw.managed-commands.v3",
+    "aw.plugin-agent-guide.v1",
+    "aw.plugin-config-suggestions.v2",
+    "aw.plugin-config.v2",
+    "aw.plugin-manifest.v4",
+    "aw.plugin-recovery.v3",
+    "aw.plugin-skills.v1",
+    "aw.portable-skills.v1"
+  ],
+  "digest": "sha256:a9b7afb1788018097d2e263ae2cde2047e84e8fe840486c86d212d081fef87d4"
+}

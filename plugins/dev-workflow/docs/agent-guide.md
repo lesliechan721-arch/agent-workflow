@@ -1,0 +1,55 @@
+# Dev Workflow 使用与配置指南
+
+本指南面向协助用户选型、配置与排错 `dev-workflow` 的 Agent。本插件为**零动态 Renderer（无 `artifacts`）、零必填配置**的开发工作流与工程验证插件（经构建期静态组装与跨插件 `fragments` 交付），支持全 8 平台（`generic` 仅交付通用 Skills）。
+
+- **同源直接依赖**：`decision-kit`、`human-content`、`agent-subagent`、`agent-orchestrate`、`agent-content-toolkit`。
+- **跨插件片段绑定（`fragments`）**：消费 `agent-subagent` 的 `candidate-pool` 提供方，分别向 `dev-verify`（`verify-independent`）与 `dev-review`（`review-independent`、`review-adversarial`）渲染候选池规则。
+
+## 入口触发分层与易混边界
+
+各 Skill 的基础名称、简介与 `manualOnly` 标记直接以 `aw plugin guide` 的 `skills.staticItems` 为准；选型与引导时重点把握两层分工和易混边界：
+
+- **主流程与资产维护入口（仅用户显式手动调用，不自动触发）**：
+  - `dev-workflow` 为一站式总控，按目标路由至 8 条正交 Playbook：**`research`**（调研）、**`design`**（设计）、**`implement`**（切片实现）、**`bug-fix`**（故障修复）、**`refactor`**（重构简化）、**`perf`**（单次性能优化）、**`hillclimb`**（预算内持续寻优）、**`compose`**（自定义多阶段元路线）；需求模糊时自动先过前置设计。
+  - `dev-research`（对话直答不落 `spec.md`）、`dev-design`（严格停在写代码前）、`dev-implement`（分级切片与多代理收口，支持只拆片停开工前与中断续跑）为对应单阶段直达入口。
+  - `dev-retro`（只读分级提案 → 逐项批准硬化）、`dev-handoff`（脱敏交接单默认写 `$TMPDIR`）、`dev-verify-author`（建/维长期 `verify-*` 资产，维护期禁改产品源码）与 `dev-formal-verify-author`（建/维 `verify-formal-*` 形式化验证资产）须由用户主动点名启动。
+- **专项工程与验证入口（模型可自动触发，也可显式调用）的高频易混分流**：
+
+| 易混对 | 选型分界 |
+| --- | --- |
+| `dev-investigate` vs `dev-debug` | 只读查机制、历史设计或 profile/trace 用 `dev-investigate`；需要复现故障并二分定位根因改用 `dev-debug` |
+| `dev-review` vs `dev-verify` | 只读双轴代码/规格审查（高危自动升级 2 席对抗实测）用 `dev-review`；在真实 CLI/API/UI/存储表面核验功能行为用 `dev-verify` |
+| `dev-verify` vs `dev-verify-author` | 消费既有 `verify-*` 核验当前改动用 `dev-verify`（不自动改写资产）；新建或系统维护项目 `verify-*` 须显式调用 `dev-verify-author` |
+| `dev-benchmark` vs `dev-verify` / `dev-tdd` | 延迟/吞吐/提速声明核验用 `dev-benchmark`；功能正确性验收用 `dev-verify`；新增/评估自动化回归测试用 `dev-tdd` |
+| `dev-architect` vs `dev-design` / 局部小改 | 需求已明但改动跨函数/模块边界或公开接口，写实现前定类型签名与边界形状用 `dev-architect`；需求模糊需对齐规格用 `dev-design`；单文件局部小改无需触发 |
+
+## 验证与审查候选池配置（`verifyPool` & `reviewPool`）
+
+本插件仅暴露 2 个可选非敏感配置字段（均在 `common` 共享配置、可按平台覆写；`native` 条目锁定具体 `model` 或 `efforts` 须传 `--platform <target>`）。两者均复用 `agent-subagent` 的 `CandidatePool` 结构 `{ scope: "prefer" | "strict", candidates: CandidateEntry[1..16] }`：
+
+| 字段 | 消费入口与用途 | 推荐档位与选席策略 | 配置陷阱 |
+| --- | --- | --- | --- |
+| `verifyPool` | `dev-verify` 独立干净上下文实测验真（**1 席**） | 偏向 `standard`；UI/视觉与 CLI/API 可用 `useWhen` 分流，视觉核对避开纯文本模型 | 留空沿用 `agent-subagent` 路由与自省；推荐 `scope: "prefer"` |
+| `reviewPool` | `dev-review` 常规独立视角审查（**1 席**，与作者异构）与对抗实测破防（**2 席**，跨家族异构） | 常规偏向 `strong`；对抗偏向 `frontier` | **若设 `scope: "strict"` 且条目填了 `tiers`，必须同时覆盖 `strong` 与 `frontier`**（或留空 `tiers`），否则升级对抗实测时无可用条目；多席异构补位条目请留空 `useWhen` |
+
+- **配置顺序与动态建议**：
+  1. 若要在候选池使用外部执行器，必须先在 `agent-subagent` 的 `subagentCommands` 中保存该 `key`（跨插件 `valueRef` 只读上游已保存配置，不读草稿），并执行 `agent-subagent` 的 `apply` 使其运行态命令包生效。
+  2. 可用 `aw plugin config suggestions <source/dev-workflow> verifyPool.candidates --platform <target> --json` 与 `reviewPool.candidates` 查询推荐组合（缺省 `--dep` 仅探测 `native`，查询外部执行器须补传 `--dep executor=<key>`）。
+  3. 保存后必须运行 `aw plugin config apply <source/dev-workflow>`，AW 才会通过 `agent-subagent` 的 `candidate-pool` 片段提供方重新渲染 `dev-verify` 与 `dev-review` 的物化正文。
+- **不归本插件配置的路由**：常规切片编码/调试委派沿用 `agent-subagent`（`routingMode`、`budgetProfile`、`defaultPool`、`native`）；平行扇出（`swarmPool`）与多方案竞争（`arenaPool`、`arenaJudgePool`）在依赖插件 `agent-orchestrate` 中配置。
+
+## `verify-*`、`agent-subagent` 与工作区安全边界
+
+- **`verify-*` 资产协作**：`dev-verify` 只消费项目既有 `verify-*`（按变更对账 `Hit` 跑定向命令，`Gap`/`Stale` 现场补实测，并在末尾提出沉淀建议），绝不自动改写项目验证资产；创建或系统维护 `verify-*` 与 `verify-formal-*` 分别交由用户显式调用 `dev-verify-author` 与 `dev-formal-verify-author`。
+- **与 `agent-subagent` 的裁决优先级**：所有候选池均服从基座裁决——任务明确禁外发最高，`agent-subagent` 的 `routingMode: "native-only"` 全局拦截所有外部候选池成员；`generic` 目标渲染时会剥离外部执行器条目，若剩余原生条目仍含约束则回落 `prefer`，否则回落默认。
+- **只读、过程目录与 Git 底线**：`dev-research`、`dev-design`、`dev-investigate`、`dev-review` 与自动收口中的独立 `dev-verify` 严守不改产品源码；`.dev-workflows/<task>/` 过程目录默认不自动 `git add`/提交；实施中绝不自动 `git push` 或建 PR。
+
+## 常见故障排错
+
+| 症状 | 根因 | 核查与处理 |
+| --- | --- | --- |
+| 配置 `verifyPool` / `reviewPool` 时外部执行器 `key` 校验不通过 | 跨插件 `valueRef` 找不到上游已保存 `key` | 先查 `aw plugin config get <source/agent-subagent> subagentCommands --json`，确认已保存对应 `key`（且非未保存草稿） |
+| 改完 `verifyPool` / `reviewPool` 但审查或验证仍沿用旧路由 | 保存后未 `apply`，或 `agent-subagent` 未同步 | 执行 `aw plugin config apply <source/dev-workflow>`；若片段渲染报错，先同步 `agent-subagent` |
+| 候选池配了外部执行器却始终只走宿主原生 | 基座开启全局禁外发，或当前目标为 `generic` | 检查 `aw plugin config get <source/agent-subagent> routingMode --json` 是否为 `"native-only"`，以及 `aw target list --json` |
+| `dev-review` 升级对抗实测时无可用候选 | `reviewPool.scope: "strict"` 且条目 `tiers` 未覆盖 `frontier`（或全部条目填了互斥 `useWhen`） | 放宽为 `"prefer"`，或补充覆盖 `frontier` 且留空 `useWhen` 的异构候选 |
+| 日常对话未自动触发 `dev-workflow` / `dev-design` / `dev-implement` | 主流程与资产维护入口按设计关闭了模型隐式调用 | 提示用户显式调用（如 `$dev-workflow` 或 `/dev-workflow:dev-design`） |

@@ -1,0 +1,7 @@
+interface:
+  display_name: "AW Materialize"
+  short_description: "物化非标准 AW host 插件 Skill 运行包、映射权威源码并闭环验证"
+  default_prompt: "使用 $aw-materialize 检查或物化当前 AW host 插件 Skill 的最终运行包，并将修改映射回权威源码。"
+
+policy:
+  allow_implicit_invocation: true

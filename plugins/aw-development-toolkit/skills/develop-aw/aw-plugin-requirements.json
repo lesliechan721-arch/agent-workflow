@@ -3,17 +3,14 @@
   "kind": "aw-plugin-requirements",
   "plugin": {
     "name": "aw-development-toolkit",
-    "version": "0.1.0-beta.32"
+    "version": "0.1.0-beta.33"
   },
   "requiredCapabilities": [
     "aw.catalog-authoring.v2",
-    "aw.catalog-dev-source.v2",
-    "aw.catalog-publication.v2",
-    "aw.claude.sandbox-exclusions.v1",
+    "aw.catalog-dev-source.v3",
+    "aw.catalog-publication.v3",
     "aw.cli-output.v2",
-    "aw.command-plugin.v1",
-    "aw.managed-commands.v3",
-    "aw.native-tools.v3",
+    "aw.dev-guide.v1",
     "aw.plugin-authoring.v2",
     "aw.plugin-manifest.v4",
     "aw.plugin-skills.v1",
@@ -23,5 +20,5 @@
     "aw.self-check.v2",
     "aw.skill-validation.v2"
   ],
-  "digest": "sha256:9fa6e546976ff0622c31b86ed1141a71a5addc26b4b64a0e4119e67c68f83954"
+  "digest": "sha256:1e025f2ea2210357796f007e75f083525970ab5051182e1a1214c70de35e0b50"
 }
