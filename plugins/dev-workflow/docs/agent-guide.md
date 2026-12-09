@@ -4,15 +4,16 @@
 
 - **同源直接依赖**：`decision-kit`、`human-content`、`agent-subagent`、`agent-orchestrate`、`agent-content-toolkit`。
 - **跨插件片段绑定（`fragments`）**：消费 `agent-subagent` 的 `candidate-pool` 提供方，分别向 `dev-verify`（`verify-independent`）与 `dev-review`（`review-independent`、`review-adversarial`）渲染候选池规则。
+- **可选同源协同插件（零运行时依赖）**：`agent-skill-toolkit`（提供主动 `agent-skill` 与手动 `reflect-agent-skill`）不列入本插件 `dependencies`，独立可选安装；本仓一手 Skill 改进优先协同已安装的 `agent-skill`（未装时回退至已依赖的 `agent-content`），跨仓深度 Skill 复盘需单独安装并显式启动 `reflect-agent-skill`。
 
 ## 入口触发分层与易混边界
 
 各 Skill 的基础名称、简介与 `manualOnly` 标记直接以 `aw plugin guide` 的 `skills.staticItems` 为准；选型与引导时重点把握两层分工和易混边界：
 
 - **主流程与资产维护入口（仅用户显式手动调用，不自动触发）**：
-  - `dev-workflow` 为一站式总控，按目标路由至 8 条正交 Playbook：**`research`**（调研）、**`design`**（设计）、**`implement`**（切片实现）、**`bug-fix`**（故障修复）、**`refactor`**（重构简化）、**`perf`**（单次性能优化）、**`hillclimb`**（预算内持续寻优）、**`compose`**（自定义多阶段元路线）；需求模糊时自动先过前置设计。
-  - `dev-research`（对话直答不落 `spec.md`）、`dev-design`（严格停在写代码前）、`dev-implement`（分级切片与多代理收口，支持只拆片停开工前与中断续跑）为对应单阶段直达入口。
-  - `dev-retro`（只读分级提案 → 逐项批准硬化）、`dev-handoff`（脱敏交接单默认写 `$TMPDIR`）、`dev-verify-author`（建/维长期 `verify-*` 资产，维护期禁改产品源码）与 `dev-formal-verify-author`（建/维 `verify-formal-*` 形式化验证资产）须由用户主动点名启动。
+  - `dev-workflow` 为一站式总控，按目标路由至 10 条正交 Playbook：**`research`**（调研）、**`design`**（设计）、**`implement`**（切片实现）、**`bug-fix`**（故障修复）、**`refactor`**（重构简化）、**`perf`**（单次性能优化）、**`hillclimb`**（预算内持续寻优）、**`compose`**（自定义多阶段元路线）、**`backlog`**（全量分诊 `.dev-workflows/backlog.md` 5 类卡片或点名 `ID`，批准后清理、挂靠或就地开工）、**`retro`**（会话/历史复盘硬化）；需求模糊时自动先过前置设计。本插件不设独立 `dev-backlog` 命令。
+  - `dev-research`（对话直答不落 `spec.md`）、`dev-design`（严格停在写代码前）、`dev-implement`（分级切片与多代理收口，支持只拆片停开工前、中断续跑与点名卡片 `ID` 消费）为对应单阶段直达入口。
+  - `dev-retro`（复盘快捷入口，与 `dev-workflow` `retro` 路线共用权威复盘正文与 16 条工程判据；仅按需读 `retro` 与本仓一手 `skill` 卡片，不做全量 5 类分诊）、`dev-handoff`（脱敏交接单默认写 `$TMPDIR`）、`dev-verify-author`（建/维长期 `verify-*` 资产，维护期禁改产品源码）与 `dev-formal-verify-author`（建/维 `verify-formal-*` 形式化验证资产）须由用户主动点名启动。
 - **专项工程与验证入口（模型可自动触发，也可显式调用）的高频易混分流**：
 
 | 易混对 | 选型分界 |
@@ -42,7 +43,9 @@
 
 - **`verify-*` 资产协作**：`dev-verify` 只消费项目既有 `verify-*`（按变更对账 `Hit` 跑定向命令，`Gap`/`Stale` 现场补实测，并在末尾提出沉淀建议），绝不自动改写项目验证资产；创建或系统维护 `verify-*` 与 `verify-formal-*` 分别交由用户显式调用 `dev-verify-author` 与 `dev-formal-verify-author`。
 - **与 `agent-subagent` 的裁决优先级**：所有候选池均服从基座裁决——任务明确禁外发最高，`agent-subagent` 的 `routingMode: "native-only"` 全局拦截所有外部候选池成员；`generic` 目标渲染时会剥离外部执行器条目，若剩余原生条目仍含约束则回落 `prefer`，否则回落默认。
-- **只读、过程目录与 Git 底线**：`dev-research`、`dev-design`、`dev-investigate`、`dev-review` 与自动收口中的独立 `dev-verify` 严守不改产品源码；`.dev-workflows/<task>/` 过程目录默认不自动 `git add`/提交；实施中绝不自动 `git push` 或建 PR。
+- **账本读写与审批边界**：`.dev-workflows/backlog.md` 统一落主工作树根（含 linked worktree），常规开发启动**零读取**，仅 `dev-workflow`（全量 5 类整理/复盘或点名 `ID`）、`dev-implement`（点名 `ID`）、`dev-retro` 与验证作者入口按需读取，或交付经确认后由主会话单写（独立子代理严禁写账本，严禁改动 `.gitignore`）。`backlog`/`retro` 路线与 `dev-retro` 阶段 1 严格只读暂停；命中专用手动入口（`dev-verify-author`、`dev-formal-verify-author` 或可选 `reflect-agent-skill`）时仅提示手动切换，**绝不宣称自动静默拉起**。
+- **本仓 Skill 与插件缓存红线**：复盘或分诊获批后仅允许改本仓一手 Skill 权威源码，**严禁原地修改已安装插件缓存与构建生成物**；仅见缓存副本或需跨仓深度复盘既有 Skill 时停下，改由用户提供权威源码路径、确认复制到本地覆盖目录，或切入可选 `agent-skill-toolkit` 的 `reflect-agent-skill`（协同与回退见首节可选插件说明）。
+- **只读、过程目录与 Git 底线**：`dev-research`、`dev-design`、`dev-investigate`、`dev-review` 与自动收口中的独立 `dev-verify` 严守不改产品源码；`.dev-workflows/<task>/` 过程目录与 `.dev-workflows/backlog.md` 默认不自动 `git add`/提交；实施中绝不自动 `git push` 或建 PR。
 
 ## 常见故障排错
 
@@ -52,4 +55,5 @@
 | 改完 `verifyPool` / `reviewPool` 但审查或验证仍沿用旧路由 | 保存后未 `apply`，或 `agent-subagent` 未同步 | 执行 `aw plugin config apply <source/dev-workflow>`；若片段渲染报错，先同步 `agent-subagent` |
 | 候选池配了外部执行器却始终只走宿主原生 | 基座开启全局禁外发，或当前目标为 `generic` | 检查 `aw plugin config get <source/agent-subagent> routingMode --json` 是否为 `"native-only"`，以及 `aw target list --json` |
 | `dev-review` 升级对抗实测时无可用候选 | `reviewPool.scope: "strict"` 且条目 `tiers` 未覆盖 `frontier`（或全部条目填了互斥 `useWhen`） | 放宽为 `"prefer"`，或补充覆盖 `frontier` 且留空 `useWhen` 的异构候选 |
-| 日常对话未自动触发 `dev-workflow` / `dev-design` / `dev-implement` | 主流程与资产维护入口按设计关闭了模型隐式调用 | 提示用户显式调用（如 `$dev-workflow` 或 `/dev-workflow:dev-design`） |
+| 日常对话未自动触发 `dev-workflow` / `dev-design` / `dev-implement` / `dev-retro`，或找不到 `dev-backlog` | 主流程、复盘与资产维护入口按设计关闭了模型隐式调用，且本插件不设独立 `dev-backlog` | 提示用户显式调用（如 `$dev-workflow`、`$dev-workflow 整理 backlog`、`$dev-retro` 或 `/dev-workflow:dev-design`） |
+| 复盘提示切入 `reflect-agent-skill` 或协同 `agent-skill` 但宿主中未找到 | `agent-skill-toolkit` 为零运行时依赖的可选同源插件，安装 `dev-workflow` 不会自动安装 | 本仓一手 Skill 改动可直接回退使用已依赖的 `agent-content`；需要 `agent-skill` 静态包校验或跨仓 `reflect-agent-skill` 时另行安装 `agent-skill-toolkit` |
