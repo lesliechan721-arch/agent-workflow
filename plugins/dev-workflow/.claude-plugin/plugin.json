@@ -1,6 +1,6 @@
 {
   "name": "dev-workflow",
-  "version": "0.4.0-beta.7",
+  "version": "0.4.0-beta.8",
   "description": "统一开发工作流与工程验证插件：整合方案调研、开发设计、切片多代理实现、故障定位、重构简化、性能优化、条件 TDD、双轴分层审查、真实表面与形式化/性能验证、环境复盘、便携交接及仓库防呆硬化，支持零必填跨平台验证与审查候选池。",
   "interface": {
     "displayName": "Dev Workflow",
