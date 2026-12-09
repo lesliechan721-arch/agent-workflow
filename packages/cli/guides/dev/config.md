@@ -1,6 +1,6 @@
 # Plugin 配置声明、引用、建议与运行读取
 
-为插件声明 Config Definition v5、平台分层、复用引用、动态建议或读取已应用配置时使用。字段语法、约束上限与合法取值由本机 CLI 提供——若已读正文且需精确定义，直接单查 `aw dev plugin capabilities --surface config --json` / `--surface scripts --json`（避免重复拉取正文；仅首次读取即需随附能力表时传 `--with-capabilities`）。
+为插件声明 Config Definition v5、平台分层、复用引用、动态建议或读取已应用配置时使用。精确字段语法、约束上限与合法取值按需单查 `aw dev plugin capabilities --surface config --json` / `--surface scripts --json`。
 
 ## Config v5 分层模型与 `platformOnly` v1–v4
 
@@ -32,7 +32,9 @@
 
 - **Suggestions v2**：在 `scripts.config.suggestions` 声明只读 Node 入口（派生 `aw.plugin-config-suggestions.v2`）。
   - 标量与 `set` 声明 `{ plugin?, provider, hint?, dependsOn? }`；固定对象及内层对象数组项声明带 `targets` 的复合建议（含 `set` 目标另派生 `aw.plugin-config-set-suggestions.v1`，内层对象数组项另派生 `aw.plugin-config-nested-object-suggestions.v1`）。跨插件时 `plugin` 填同源直接依赖的裸插件名。
-  - 提供方按 stdin 的 `kind`（`scalar` / `set` / `object`）返回 `schemaVersion: 2` 与状态 `ok` / `not-applicable` / `no-probe` / `unavailable`；`set` 补丁传规范化数组；POSIX 探针子进程必须留在 AW 进程组内以便超时回收。公共视图若当前分支无可编辑目标，AW 不调用提供方。
+  - **stdin 请求 JSON**：`{ schemaVersion: 2, provider, kind: "scalar" | "set" | "object", consumer: { pluginId, name, version }, providerPlugin: { pluginId, name, version, rootDir }, fieldPath, profile, platform?, targets?, hint?, dependencyValues, providerConfigValues, cwd, commandHost?, deadlineAt? }`（AW 仅在 `kind === "object"` 时传入 `targets: string[]`）。
+  - **stdout 响应 JSON（`<= 1 MiB`，最多 128 项）**：`{ "schemaVersion": 2, "status": "ok" | "not-applicable" | "no-probe" | "unavailable", "items": [...], "message"?, "diagnostics"?: [{ code, message }] }`：`scalar`/`set` 项为 `{ value, title, description?, recommended?, source? }`，`object` 项为 `{ title, description?, set?, unset?, recommended?, recommendedHints?, children?: { title?, items } }`（`set` 目标补丁传规范化数组）。
+  - **进程与跳过边界**：POSIX 探针子进程必须留在 AW 进程组内以便超时回收；公共视图若当前分支无可编辑目标，AW 不调用提供方。
   - 验证建议提供方使用真实公开命令：`aw plugin config suggestions <source/plugin> <field-path> --platform <platform> --json`。
 - **摘要只影响展示**：
   - `summaries` / `fieldViews` → `aw.plugin-config-summary.v1`；
@@ -45,6 +47,6 @@
 - **敏感字段硬约束**：`sensitive: true` 仅允许声明在**顶层 `string` 字段**，且禁止配置 `default` 或 `choices`。用户仅可通过 `--value-stdin` 或交互式 TUI 写入，严禁出现在 `--value-json`、Skill 产物、日志或运行配置快照中。
 - **运行时读取已应用快照（绝不直读全局 Config Store）**：
   - 仅保存配置（`set`/`unset`/`reset`）不改变已安装产物，必须 `apply` 后生效。
-  - **动态 Skill** 读取非敏感配置：在 Renderer 输出组件上声明 `runtimeConfig.keys`（非空、无重复、属于 `artifacts.configKeys` 非敏感闭包），显式声明 `aw.installed-runtime-config.v2`，由 AW 注入离线 reader 与快照（静态 Skill 不支持 `runtimeConfig`）。
+  - **动态 Skill** 读取非敏感配置：前提是目标平台支持 `skill.runtime-config`（renderer 须核对 `context.platformCapabilities.features["skill.runtime-config"]?.status === "supported"` 且 `values` 含 `aw.installed-runtime-config.v2`，不能只做对象真值判断；完整定义见 `aw dev plugin capabilities --surface platform-capabilities --json`）。满足前提时，在 Renderer 输出组件上声明 `runtimeConfig.keys`（非空、无重复、属于 `artifacts.configKeys` 非敏感闭包）并显式声明 `aw.installed-runtime-config.v2`；AW 向该 Skill 目录注入 `.aw-runtime-config.json` 与 `scripts/aw-runtime-config.mjs`，脚本相对自身导入并 `await readRuntimeConfig({ from: import.meta.url, keys })`，返回 `{ installedIdentity, effectiveValues, resourceRoot }`（静态 Skill 不支持 `runtimeConfig`）。
   - **托管命令**读取非敏感配置：使用 `command.runtimeConfig`（`common` 或 `platform` 快照，见 `aw dev guide managed-commands --json`）。
 - 修改配置声明后运行 `aw dev plugin requirements plugins/demo --json` 与 `aw dev plugin validate plugins/demo --json`，确认自动派生能力与 schema 完整一致。

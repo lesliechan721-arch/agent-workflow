@@ -134,6 +134,22 @@
       }
     },
     {
+      "id": "natural_shared_rules_edit",
+      "split": "validation",
+      "tags": [
+        "representative"
+      ],
+      "input": {
+        "query": "修改 plugins/dev-workflow 里 dev-implement 复用的共享协作规则，并确认改完后在 Codex 交付包里已经正确展开生效。",
+        "expectedLoad": true
+      },
+      "audit": {
+        "rationale": "用户以自然语境要求修改含共享展开源的 AW host 插件 Skill 并验证目标平台交付包，未直呼内部字段名仍应加载 aw-materialize 定位权威源并物化核验。",
+        "allowedVariance": "仅评价观测期是否加载 aw-materialize，允许与 agent-skill 或 agent-content 协同。",
+        "minimalCounterexample": "若修改对象为不含共享展开或构建注入的纯静态 AW host 插件 Skill，则无需加载。"
+      }
+    },
+    {
       "id": "command_plugin_excluded",
       "split": "train",
       "tags": [
@@ -179,6 +195,22 @@
         "rationale": "普通纯静态标准 Skill 不存在待展开/注入/动态生成源，直接用通用 agent-skill 即可。",
         "allowedVariance": "仅评价观测期不加载 aw-materialize，允许加载 agent-skill。",
         "minimalCounterexample": "若该 Skill 属于含待展开、注入、模板/文件规则或动态渲染的 AW host 插件，则应加载。"
+      }
+    },
+    {
+      "id": "pure_static_aw_host_plugin_excluded",
+      "split": "validation",
+      "tags": [
+        "boundary"
+      ],
+      "input": {
+        "query": "只读评审 plugins/aw-help/skills/aw-help/SKILL.md 的指令清晰度与操作边界是否完整。这个目录里只有一份直接编写的静态 SKILL.md 和 README.md，没有构建脚本、模板拼装或按平台动态渲染，只需要基于现有文本给出质量意见，不要修改文件。",
+        "expectedLoad": false
+      },
+      "audit": {
+        "rationale": "位于 plugins/ 下的纯静态 AW host 插件 Skill 不存在待展开、注入或动态渲染源，也不需要核对缺失的平台交付包，应直接由 agent-skill / agent-content 评审而不误触 aw-materialize。",
+        "allowedVariance": "仅评价观测期不加载 aw-materialize，允许加载 agent-skill 或 agent-content。",
+        "minimalCounterexample": "若该 AW host 插件声明了构建期展开/注入/动态渲染，或要求按目标平台/配置核对缺失的最终交付包，则应加载。"
       }
     },
     {

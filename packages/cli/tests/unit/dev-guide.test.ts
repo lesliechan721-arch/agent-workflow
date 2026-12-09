@@ -79,8 +79,7 @@ describe('offline development guides', () => {
         const { data: referenceData } = reference.parseJsonStdout<{ data: PluginCapabilitiesResult }>()
         const entries = referenceData.capabilities[surface]
         expect(entries?.length).toBeGreaterThan(0)
-        // Guides can also expose structured hook handler details from the registry.
-        expect(data.capabilities?.[surface]).toMatchObject(entries!)
+        expect(data.capabilities?.[surface]).toEqual(entries)
       }
     }
   })
@@ -98,18 +97,19 @@ describe('offline development guides', () => {
     }
   })
 
-  it('references only actual Commander leaf paths, including nested publication commands', async () => {
+  it('references only actual Commander command paths, including nested publication and runtime commands', async () => {
     // Static contract exception: Markdown in the shipped CLI tells authors which commands exist; behavior test is not suitable because prose does not invoke the command parser.
     const program = buildProgram()
     for (const id of Object.keys(expected)) {
       const markdown = await sourceGuide(id)
-      for (const [invocation] of markdown.matchAll(/\baw dev(?:[ \t]+[a-z][a-z0-9-]*)*/gu)) {
+      for (const [invocation] of markdown.matchAll(/\baw (?:dev|plugin|command|source|target|self|cache)(?:[ \t]+[a-z][a-z0-9-]*)*/gu)) {
         let command = program
-        const path = invocation.split(/\s+/u).slice(1)
-        while (command.commands.length) {
-          const segment = path.shift()
+        const segments = invocation.split(/\s+/u).slice(1)
+        const requireLeaf = segments[0] === 'dev'
+        while (command.commands.length && (requireLeaf || segments.length > 0)) {
+          const segment = segments.shift()
           const child = command.commands.find((candidate) => candidate.name() === segment)
-          expect(child, `${id}: ${invocation} does not reach a command leaf`).toBeDefined()
+          expect(child, `${id}: ${invocation} does not match a registered command`).toBeDefined()
           command = child!
         }
       }

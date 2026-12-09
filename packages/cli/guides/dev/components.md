@@ -1,6 +1,6 @@
 # Plugin 五类组件、调用控制与权限
 
-为宿主插件选择并声明 Skills、Agents、Hooks、Instructions、MCP Servers 或 Permissions 时使用。字段结构与原生 Hook 映射表以本机 CLI 为准——确需精确定义时优先按需单查 `aw dev plugin capabilities --surface extensions --json` / `--surface mcp` / `--surface hook-handlers`（仅确需全量 Schema 与 Hook 协议明细时再补跑 `aw dev guide components --with-capabilities --json`，注意 `hook-handlers` 体量较大）。
+为宿主插件选择并声明 Skills、Agents、Hooks、Instructions、MCP Servers 或 Permissions 时使用。精确字段与 Hook 协议定义由本机 CLI 提供，按需单查 `aw dev plugin capabilities --surface extensions --json` / `--surface mcp --json` / `--surface hook-handlers --json`（注意 `hook-handlers` 含完整原生协议表，体量较大）。
 
 ## 五类组件与权限选型
 
@@ -43,7 +43,7 @@ aw dev skill validate plugins/demo/skills/my-skill --frontmatter-profile claude-
 
 ## Hook、权限与 MCP 安全边界
 
-- **Hook 反馈协议**：`extensions.hooks[]` 使用跨平台公共事件，`extensions.nativeHooks.<platform>[]` 使用固定平台原生事件表。仅当 `--surface hook-handlers` 中该事件注册了对应 wire protocol 时才允许 `feedback: "context"` 或 `"block"`；协议为 `null` 时只允许 `notify`，严禁用通知模拟阻断。
+- **Hook 反馈协议**：`extensions.hooks[]` 使用跨平台公共事件，`extensions.nativeHooks.<platform>[]` 使用固定平台原生事件表。仅当 `--surface hook-handlers` 中该条目的 `hookHandler.protocol` 注册了对应 `responses` 时才允许 `feedback: "context"` 或 `"block"`；`hookHandler.protocol` 为 `null` 时只允许 `notify`，严禁用通知模拟阻断。
 - **托管命令权限与 Claude 沙箱**：
   - `extensions.permissions[].allow|ask|deny` 中使用 `{ "argsPrefix": ["subcmd"] }` 绑定最窄安全 token 前缀（自动派生 `aw.managed-commands.v3`）；`[]` 匹配全部直接调用；`generic` 自动跳过结构化命令权限。
   - Claude 沙箱排除必须独立声明在 `agentOverrides.claude.sandbox.excludedCommands`（数组项为 `{ "argsPrefix": [...] }`），与 `allow` 相互独立，自动派生 `aw.claude.sandbox-exclusions.v1`（详见 `aw dev guide managed-commands --json`）。

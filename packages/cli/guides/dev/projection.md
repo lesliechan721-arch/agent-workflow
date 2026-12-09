@@ -1,6 +1,6 @@
 # 平台投影、跨插件片段与动态 Renderer
 
-在 8 个标准目标平台间适配组件、选择静态组装/跨插件片段/动态渲染器，或实现动态组件 Renderer 时使用。完整 schema 与平台能力矩阵由本机 CLI 提供——确需精确定义时优先按需单查 `aw dev plugin capabilities --surface artifacts --json` / `--surface platform-components` / `--surface platform-capabilities`（仅确需全量三套能力表时再补跑 `aw dev guide projection --with-capabilities --json`，注意 `platform-capabilities` 体量较大）。
+在 8 个标准目标平台间适配组件、选择静态组装/跨插件片段/动态渲染器，或实现动态组件 Renderer 时使用。精确 schema 与平台能力矩阵按需单查 `aw dev plugin capabilities --surface artifacts --json` / `--surface platform-components --json` / `--surface platform-capabilities --json`（注意 `platform-capabilities` 体量较大）。
 
 ## 8 平台能力模型与物理 Render Scope
 
@@ -23,7 +23,7 @@
 
 ## 跨插件运行时片段（`fragments` / `fragmentProviders`）
 
-- **提供方**：在 Manifest 声明 `fragmentProviders.<name>: { providerConfigKeys?: string[] }` 及 `scripts.fragments.render`（只读 Node 入口，可选 `timeoutMs`），派生 `aw.artifact-fragments.v1`。
+- **提供方**：在 Manifest 声明 `fragmentProviders.<name>: { providerConfigKeys?: string[] }` 及 `scripts.fragments.render`（只读 Node 入口，可选 `timeoutMs`），派生 `aw.artifact-fragments.v1`。脚本从 stdin 读取 JSON（`{ schemaVersion: 1, platform, scope, platformCapabilities, consumer, providerPlugin, providerConfig: { values }, requests: [{ id, provider, configValues, params? }] }`），向 stdout 输出 `{ "schemaVersion": 1, "fragments": { "<id>": { "text": "..." } } }`（键集须与 `requests[].id` 严格一致，单片段 `<= 256 KiB`、总 stdout `<= 4 MiB`，严禁嵌套 `aw.fragment` 占位符或泄露敏感值）。
 - **消费方**：在 `dependencies` 声明同源直接依赖，并在 Manifest 声明 `fragments.<slot>: { plugin, provider, configKeys?, params? }`（消费方无需任何 JS 脚本）；在非 author-only Skill Markdown 正文（**严禁写入 `SKILL.md` YAML frontmatter**）或 `InstructionContent.content` 中以双花括号包裹 `aw.fragment:<slot>` 引用。
 - **Fail-Closed 规则**：未声明槽位、残缺语法或提供方缺失一律在校验/物化阶段失败，绝不发布残留占位符。讲解该语法时把双花括号与标识分开写。
 
@@ -35,7 +35,7 @@
   - `changedConfigKeys` 仅供优化，每批仍必须返回该批**完整组件集合**；`previousComponents` 仅含本批 `{ id, kind, name }` 身份，不含内容或宿主路径。
   - `resources` 为已核验只读入口，严禁拼接 sibling 源目录；`HOME`/`AW_HOME`/`XDG` 临时根是输入隔离而非 OS 沙箱。
 - **完整输出（Plan v3）**：stdout 仅输出单个 JSON `{ "version": 3, "components": [], "omitted": [], "unmet": [] }`（三数组必填，stdout 上限 16 MiB，诊断写 stderr 上限 64 KiB，严禁泄露敏感值原值及 JSON 转义形式）：
-  - `components[]`：跨类别与静态组件全局唯一 `id`（`command-routes` 为保留 ID）、逻辑 `name`、`kind`、`content`（Skill 文件映射为 `{ text }` 或 `{ source: { kind: "bundle" | "runtime-import", ... } }`，必须含合法 `SKILL.md`，不覆盖 AW 保留文件）。需要实际同包 Agent 调用名时使用 `context.agentNaming`；动态 Skill 使用 Agent 占位符须显式声明 `aw.skill-agent-placeholder.v1`；需要安装期非敏感配置快照的动态 Skill 组件声明 `runtimeConfig.keys` 并显式声明 `aw.installed-runtime-config.v2`。
+  - `components[]`：跨类别与静态组件全局唯一 `id`（`command-routes` 为保留 ID）、逻辑 `name`、`kind`、`content`（Skill 文件映射为 `{ text }` 或 `{ source: { kind: "bundle" | "runtime-import", ... } }`，必须含合法 `SKILL.md`，不覆盖 AW 保留文件）。需要实际同包 Agent 调用名时使用 `context.agentNaming`；动态 Skill 使用 Agent 占位符须显式声明 `aw.skill-agent-placeholder.v1`；需要安装期非敏感配置快照的动态 Skill 组件声明 `runtimeConfig.keys` 并显式声明 `aw.installed-runtime-config.v2`（受目标平台 `skill.runtime-config` 能力约束，注入文件与异步读取合同见 `aw dev guide config --json`）。
   - `omitted[]`（`reason: "not-offered" | "config-disabled"`）：表达作者有意省略（省略 Agent 且逻辑名不同于 `id` 时填 `name`），**动态 `omitted` 不能关闭静态组件**。
   - `unmet[]`：表达仍期望交付但缺能力/配置/依赖，保留精确 `requiredFeatures: [{ feature, values? }]` 与 `reasonCode`（Instruction 按可拆分 `coverage` 交付部分时填 `componentId` 关联缺口）。
 - **失败与撤回语义**：进程报错、超时或输出非法绝不视为“空集合”，必须保留旧产物；仅当返回合法空集合且经 Review 确认后，才安全撤回旧输出。

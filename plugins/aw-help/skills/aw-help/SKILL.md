@@ -27,7 +27,7 @@ metadata:
 
 ## 按用户目标执行
 
-先按当前请求定位对应链路；需确认任意子命令精确选项、冲突规则或退出码时，实时查询对应命令的 `aw <group> <command> --help --json`（若 `aw plugin guide` 报未知命令或能力缺失，提示用户升级 `@lesliechan721/aw` 后重试）：
+先按当前请求定位对应链路；需确认任意子命令精确选项、冲突规则或退出码时，实时查询对应命令的 `aw <group> <command> --help --json`（若 `aw plugin guide` 报未知命令或能力缺失，提示用户升级 `@lesliechan721/aw` 后重试）。所有 AW JSON 输出均须核对 `status`、从 `data` 读取字段并保留 `diagnostics` 与 `nextActions`；若写命令返回 `status === "partial"`（退出码 `4`），绝不当作零变更失败或静默重试，必须分列已生效变更与失败项并按恢复提示处理：
 
 | 用户目标 | 核心只读查询与执行链路 | 关键判断与停点 |
 | --- | --- | --- |

@@ -1,6 +1,6 @@
 # Catalog Workspace、本地开发源与发布
 
-管理 Catalog Workspace、本地开发源、CI-First Git 快照发布或 Portable Skill 导出时使用。各命令精确参数、冲突规则与退出码统一以 `<command> --help --json` 为准（若已读正文且需清单字段定义，直接单查 `aw dev plugin capabilities --surface manifest --json`，避免重复拉取大篇幅正文）；先用 `aw dev catalog status --json` 核对当前 Workspace 与快照状态。
+管理 Catalog Workspace、本地开发源、CI-First Git 快照发布或 Portable Skill 导出时使用。各命令精确参数、冲突规则与退出码统一以 `<command> --help --json` 为准（清单字段定义查 `aw dev plugin capabilities --surface manifest --json`）；先用 `aw dev catalog status --json` 核对当前 Workspace 与快照状态。
 
 ## Catalog Workspace 初始化、版本与快照校验
 
@@ -81,7 +81,7 @@ aw dev catalog publish plan --json
 ```
 
    - 默认解析最近合法 Workspace、`origin`（或唯一 remote）与 `catalog` 分支（注意默认目标分支不是当前源码分支）；命令会读取远端 refs 并从已提交 `HEAD` 隔离执行插件验证/构建与 Catalog 构建。计划失败时直接报告诊断，不请求应用授权。
-2. **核对计划与当次授权**：要求 JSON `status === "success"`，完整展示并核对 `data` 中的 `workspaceRoot`、`workspaceIdentity`、`sourceHead`、`catalogVersion`、`channel`、`pluginCount`、`remote`（安全 URL 与 remote identity digest）、`branch`、`parent`、`tag`、`expectedCommit`、`snapshotDigest`、`state` 与**完整 `planDigest`**。缺少必需字段即停，严禁猜测或自行重算 `planDigest`。获得用户对这一完整计划的当次明确同意后再进入下一步。
+2. **核对计划与当次授权**：要求 JSON `status === "success"`，完整展示并核对 `data` 中的 `workspaceRoot`、`workspaceIdentity`、`sourceHead`、`catalogVersion`、`channel`、`pluginCount`、`remote`、`fetchUrl`/`pushUrl`（或 `remoteUrl`）、`descriptor.remote.identityDigest`、`branch`、`parent`、`tag`、`expectedCommit`、`snapshotDigest`、`state` 与**完整 `planDigest`**。缺少必需字段即停，严禁猜测或自行重算 `planDigest`。获得用户对这一完整计划的当次明确同意后再进入下一步。
 3. **应用已授权计划**：将 plan 返回的显式目标与完整 `planDigest` 传给 apply，不再依赖缺省解析：
 
 ```sh

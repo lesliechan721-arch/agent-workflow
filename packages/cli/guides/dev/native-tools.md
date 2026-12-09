@@ -1,6 +1,6 @@
 # 宿主原生工具协议与消费者绑定
 
-为托管命令或插件 Node 测试声明宿主原生工具协议、集成离线 reader 或处理缺失依赖恢复时使用。当前字段与平台限制由本机 CLI 提供——若已读正文且需精确定义，直接单查 `aw dev plugin capabilities --surface native-tools --json`（避免重复拉取正文；仅首次读取即需随附能力表时传 `--with-capabilities`）。
+为托管命令或插件 Node 测试声明宿主原生工具协议、集成离线 reader 或处理缺失依赖恢复时使用。精确字段与平台限制按需单查 `aw dev plugin capabilities --surface native-tools --json`。
 
 ## 声明 `nativeTools`（`aw.native-tools.v3`）
 

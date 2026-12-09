@@ -1,6 +1,6 @@
 # 托管命令、独立命令插件与宿主权限
 
-为 Skill、终端用户或外部程序提供稳定跨平台命令入口、版本化契约或无宿主独立命令包时使用。完整路由、运行配置与权限字段以本机 CLI 为准——若已读正文且需精确定义，直接单查 `aw dev plugin capabilities --surface managed-commands --json` / `--surface extensions --json`（避免重复拉取正文；仅首次读取即需随附能力表时传 `--with-capabilities`）。
+为 Skill、终端用户或外部程序提供稳定跨平台命令入口、版本化契约或无宿主独立命令包时使用。精确路由、运行配置与权限字段按需单查 `aw dev plugin capabilities --surface managed-commands --json` / `--surface extensions --json`。
 
 ## 独立命令插件（`kind: "command"`）vs 宿主伴生命令
 
@@ -17,7 +17,7 @@
   - AW 精确匹配 `--` 后的首个 argv 词作为命名子命令，并将剩余参数追加在固定 `args` 后；未命中或无参数时落入 `fallback`。
   - 程序化防竞态调用固定路由使用 `aw command run <source/plugin> --no-fallback --contract <id> --revision <uuid> -- <subcommand>`：AW 在单次 `current.json` 读取中联合核验 revision（`commandRevisionMismatch`，退出 `2`）与契约（`commandContractMismatch`，退出 `2`）。
   - 凭据与令牌经 `envFrom` 引用宿主环境变量，严禁写入 `env`，严禁覆盖受保护内部变量名或与 `env` 目标键重叠。
-- **动态路由（`command.mode: "dynamic"`）**：声明 `command.refreshKeys`（非敏感 User `common` 配置键，允许显式 `[]`）与 `scripts.artifacts.render`。脚本按 `surface.name === "managed-commands"` 分支，经 `commandSources[0].sourceDir` 读取已核验目录，返回 ArtifactPlan v2 唯一产物 `{ id: "command-routes", target: "aw.command-routes", kind: "commandRoutes", refreshKeys, routes }`。空 `routes` 撤销全部路由；错误或不完整响应使发布失败并保留原有效 revision。
+- **动态路由（`command.mode: "dynamic"`）**：声明 `command.refreshKeys`（非敏感 User `common` 配置键，允许显式 `[]`）与 `scripts.artifacts.render`。脚本从 `process.env.AW_PLUGIN_CONTEXT` 指向的 JSON 文件读取上下文，按 `surface.name === "managed-commands"` 分支并经 `commandSources[0].sourceDir` 读取已核验目录，向 stdout 输出 ArtifactPlan v2 顶层 JSON `{ "version": 2, "artifacts": [{ "id": "command-routes", "target": "aw.command-routes", "kind": "commandRoutes", "refreshKeys": [...], "routes": ... }] }`（不得含额外顶层键，且 `refreshKeys` 须与 manifest 声明完全一致）。空 `routes` 撤销全部路由；错误或不完整响应使发布失败并保留原有效 revision。
 
 ## 运行配置快照（`command.runtimeConfig`）
 

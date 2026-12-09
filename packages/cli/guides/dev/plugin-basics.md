@@ -1,6 +1,6 @@
 # Plugin 基础、清单与开发闭环
 
-创建、修改、验证或删除 AW 插件源时使用。精确字段、类型与合法枚举由本机 CLI 实时提供，不靠记忆猜测——若已读正文且需精确定义，直接单查 `aw dev plugin capabilities --surface manifest --json` / `--surface scripts --json`（避免重复拉取正文；仅首次读取即需随附能力表时传 `--with-capabilities`）。
+创建、修改、验证或删除 AW 插件源时使用。精确字段、类型与合法枚举由本机 CLI 实时提供，按需单查 `aw dev plugin capabilities --surface manifest --json` / `--surface scripts --json`。
 
 查询任意子命令精确选项、冲突规则与退出码（`0` 成功、`1` 失败、`2` 参数错误、`3` 阻塞、`4` 部分成功），统一使用 `<command> --help --json`（如 `aw dev plugin create --help --json`）。
 
@@ -64,7 +64,7 @@ aw dev plugin build plugins/demo --json
 
 ## 后续主题指针
 
-先读目标主题指南正文；确需精确字段定义与枚举时，按该主题返回的 `surfaces` 单查 `aw dev plugin capabilities --surface <surface> --json`（仅小主题或确需全量 Schema 时再附带 `--with-capabilities`，避免 `components`/`projection` 一次拉回过量能力表）：
+按需阅读对应主题指南（精确字段定义再按该主题返回的 `surfaces` 单查 `aw dev plugin capabilities --surface <surface> --json`）：
 
 - 选型与声明五类宿主组件、调用控制与权限 → `aw dev guide components --json`
 - 设计 Config v5、平台分层、引用与动态建议 → `aw dev guide config --json`

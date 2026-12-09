@@ -2,7 +2,7 @@
 
 本指南面向协助用户安装、配置与排错 `agent-subagent` 的 Agent。本插件**零必填配置、开箱即用**，在全 8 平台交付 `spawn-subagent`：
 
-- **7 个 Native 平台**（`codex`、`claude`、`antigravity`、`opencode`、`pi`、`copilot`、`grok`）：交付 `spawn-subagent` 与共享托管命令包 `<source>/agent-subagent`，调用入口按平台绑定为 `aw command run <source>/agent-subagent/<platform> -- <subcommand>`（7 个子命令：只读组 `inspect`/`list`/`wait`/`read`，有副作用组 `run`/`send`/`stop`）。未配置外部执行器且无自定义池或模型详情时，渲染器自动折叠为极简原生路径。
+- **7 个 Native 平台**（`codex`、`claude`、`antigravity`、`opencode`、`pi`、`copilot`、`grok`）：交付 `spawn-subagent` 与共享托管命令包 `<source/agent-subagent>`，调用入口按平台绑定为 `aw command run <source/agent-subagent>/<platform> -- <subcommand>`（7 个子命令：只读组 `inspect`/`list`/`wait`/`read`，有副作用组 `run`/`send`/`stop`）。未配置外部执行器且无自定义池或模型详情时，渲染器自动折叠为极简原生路径。
 - **Antigravity 原生调度**：顶层交互会话默认优先 `swarm`（用 `swarm models` 查看全量原生模型，完成后 `kill`），仅无头 CLI、嵌套子会话或请求点名内置 `TypeName` 时回退 `invoke_subagent`。
 - **`generic` 平台**：仅交付通用原生版 `spawn-subagent`，不含 AW 托管命令与外部执行器能力。
 
