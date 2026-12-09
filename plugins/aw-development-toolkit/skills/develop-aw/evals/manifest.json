@@ -34,16 +34,6 @@
       "timeoutMs": 180000
     },
     {
-      "id": "source-routing",
-      "kind": "trigger",
-      "cases": "source-routing-cases.json",
-      "profiles": [
-        "project-default"
-      ],
-      "runs": 3,
-      "timeoutMs": 180000
-    },
-    {
       "id": "review-materialization",
       "kind": "conversation",
       "cases": "review-materialization-cases.json",
@@ -61,16 +51,6 @@
         "project-default"
       ],
       "runs": 1,
-      "timeoutMs": 180000
-    },
-    {
-      "id": "integration-trigger",
-      "kind": "trigger",
-      "cases": "integration-trigger-cases.json",
-      "profiles": [
-        "project-default"
-      ],
-      "runs": 3,
       "timeoutMs": 180000
     },
     {

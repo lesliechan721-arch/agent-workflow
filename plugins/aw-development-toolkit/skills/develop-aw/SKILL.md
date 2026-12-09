@@ -1,53 +1,59 @@
 ---
 name: develop-aw
 description: >-
-  涉及 AW 插件及其 Skill 的分析、创建、修改、评审、简化、验证或物化时使用，也用于维护 AW Catalog Workspace、依赖、版本和本地开发源。提供来源、构建共享、平台投影与 Portable Agent Skills 分发方法。
+  手动触发的 AW 插件与 Catalog 开发入口：按本机 CLI 实时获取 aw dev guide 同源开发指南、能力定义与命令帮助，编排插件创建、修改、验证、本地开发源刷新及安全可控的 Catalog 发布。
 user-invocable: true
-compatibility: 采用通用方法时依赖 agent-content-toolkit 和 agent-skill-toolkit；执行 AW 工具时需要 Node.js 22+、PATH 中提供公开作者命令的 aw CLI 及相应工作区依赖。
+disable-model-invocation: true
+compatibility: 需要 Node.js 22+、PATH 中兼容的 aw CLI（支持 aw dev guide 与 --json 输出）及对应工作区依赖；涉及 Skill 或正文写作时结合 agent-skill 与 agent-content。
 metadata:
-  short-description: 处理 AW 插件与 Skill，提供来源、构建和物化方法
+  short-description: 手动启动 AW 插件、Catalog 与同源开发指南编排入口
 ---
 
 # Develop AW
 
-确定 AW 对象、权威源码和本次所需产物，完成相应操作。Skill 创建、重构与只读评审采用 `agent-skill`，Agent 内容采用 `agent-content`。当前任务已采用 Eval 审核或其它通用质量方法时，本技能提供 AW 事实与工具操作；质量判断、候选接受和实验策略由相应方法负责。
+面向 AW 插件与 Catalog 作者的手动开发与发布编排入口。所有 AW 规则、字段能力与命令参数均从本机真实 `aw` CLI 动态获取，不在静态正文缓存可能漂移的主题清单元数据或字段清单。
 
-## 确定目标与证据
+## 任务判断与协作边界
 
-从用户路径、当前文件和已有回执确认 Workspace、Plugin、源 Skill 或运行包，保留用户要求、允许修改范围和执行限制。复用仍有效的资料；目标不唯一或缺少决定性输入时再补齐。
+先从用户路径、当前仓库与已有回执确认目标（Catalog Workspace、Plugin 源、Skill 源或运行包）、允许修改范围与只读/执行限制：
 
-| 本次需要 | 处理方式 |
-| --- | --- |
-| 理解或修改可见源码、职责和文字 | 使用源码及相关声明 |
-| 核对实际内容、调用 metadata 或注入资源 | 固定 platform/scope/config，复用当前 final；不足时按授权准备运行包 |
-| 导出标准 Agent Skills | 明确选择具体平台 profile，核对插件支持集合，再物化所选 Skill |
+- **权威源回写**：所有修改必须落在权威源码或共享提供方（如 `plugins/<name>/.agents-plugin/plugin.json`、源 Skill、共享脚本或 renderer）；生成快照、staged bundle 与物化 `final` 均由 AW CLI 维护，严禁手工编辑生成物，普通修改不隐式初始化新 Workspace。
+- **能力分工边界**：
+  - 编写、重构或只读评审 Skill 结构与方法 → 采用 `agent-skill`；
+  - 编写、重构或评价 Agent-facing 正文（`AGENTS.md`、Prompt、角色与参考文档） → 采用 `agent-content`；
+  - 读取、评审或修改含待展开/注入/动态生成源的 AW host 插件 Skill 并核对目标平台最终运行包 → 采用同插件的 `aw-materialize`；
+  - 校验 Eval 用例、独立隔离上下文 Oracle 审核或运行模型评测 → 提示用户显式启动手动入口 `aw-skill-eval`（不自动代跑，严禁参与被测 Skill 或用例设计的上下文代签通过 Audit）。
 
-完整运行包不以创建 Eval 为前提，源码分析不以构建或 Portable 导出为前提。
+## 动态获取同源指南与能力事实
 
-## 使用 AW 工具
-
-首次调用前，从本 Skill 实际 root 运行：
+首次调用 AW CLI 前，从本 Skill 实际目录核对本机 CLI 能力，并按需发现当前 CLI 内置开发主题：
 
 ```bash
 aw self check --from <skill-root> --json
+aw dev guide --list --json
+aw dev guide <topic> --with-capabilities --json
 ```
 
-命令缺失或 `status` 不是 `success` 时说明缺少的能力，继续可完成的静态工作，停止依赖缺失能力的操作。所有 AW JSON 结果先检查 `status`，从 `data` 读取业务字段，并保留 `diagnostics` 与 `nextActions`。字段和参数从当前 `aw dev plugin capabilities --json`、所需 `--surface` 与命令 `--help` 取得。
+- 命令缺失、退出非零、`status !== "success"` 或缺少 `aw.dev-guide.v1` 时立即停止依赖该能力的步骤，报告缺口并提示升级 `@lesliechan721/aw`（仅继续可完成的纯静态分析，不伪造回执）。
+- 按当前任务从 `--list` 输出选取精确主题，并用 `--with-capabilities` 同次取回该主题全部关联 authoring surfaces 的当前 Schema 与能力定义；需要确认任意命令精确选项、参数冲突或退出码时，实时查询对应命令的 `` `aw <cmd> --help --json` ``。
+- 所有 AW JSON 输出先核对 `status`，从 `data` 读取业务字段并保留 `diagnostics` 与 `nextActions`。完成修改后按影响范围运行对应插件的 `validate` / `test` / `build`（涉及共享提供方时一并核验受影响消费者）。
 
-Workspace 使用用户明确位置、canonical `<root>/plugins/<name>` 的归属或公开 CLI 的解析结果。普通修改不隐式初始化另一个 Workspace。修改落在权威 source/provider；生成物和来源绑定由工具维护。
+## Catalog 发布与不可覆写安全红线
 
-## 按当前决定读取资料
+处理本地开发源刷新、CI 工作流初始化或 Catalog 远端发布前，先从本机 CLI 读取当前发布指南并按需查询对应命令的 `` `aw <cmd> --help --json` ``：
 
-| 当前任务 | 资料 |
-| --- | --- |
-| 解析 source/final/profile、修改 owner，或准备一个和多个版本 | 来源与运行包（`references/source-materialization.md`） |
-| 创建、修改、注册或验证 Plugin | Plugin 开发（`references/plugin-development.md`） |
-| 选择组件、配置、安装态配置读取或交付验证 | 组件方法（`references/plugin-components.md`） |
-| 声明稳定命令入口、命令包或其权限 | 托管命令（`references/managed-commands.md`） |
-| 给受控命令或测试声明宿主工具协议，或处理工具依赖缺失 | 原生工具（`references/native-tools.md`） |
-| 编译 Node 工具、共享文件、注入或生成 Skill 资源 | 构建与共享（`references/build-and-sharing.md`） |
-| 处理平台差异、模板、文件选择、动态投影或能力要求 | 平台投影（`references/platform-projection.md`） |
-| 维护 Workspace、inventory、依赖、版本或删除 Plugin | Catalog 维护（`references/catalog-development.md`） |
-| 声明或导出 Portable Agent Skills | Portable 分发（`references/portable-skills.md`） |
-| 激活、检查或停用本地开发源 | Development source（`references/development-source.md`） |
-| 判断 AW 组件组合、依赖边和平台差异 | 领域依据（`references/aw-domain-review.md`） |
+```bash
+aw dev guide catalog-release --json
+```
+
+以下两条发布安全红线对任何请求均不可覆写：
+
+1. **已配置 CI 发布工作流时禁止绕过 CI 本地强推**：若目标仓库已配置 Catalog CI 发布工作流（如 `.github/workflows/catalog.yml` 或仓库官方发布工作流），必须走版本变更提交 + Tag 或工作流触发路径；**严禁绕过 CI 在本地强推远端发布分支或手工改写远端发布 refs**。
+2. **凡涉及远端变更或本地直推，必须先展示完整目标与计划并获当次明确确认**：凡执行远端推送（`git push`）、打远端发布 tag、触发远端发布工作流，或罕见的本地直推两阶段 `publish apply`，**必须先向用户完整展示本次目标与计划并获得当次明确确认**（不得复用之前或宽泛授权）：
+   - 罕见本地直推两阶段必须先生成 `status === "success"` 的 `publish plan` 回执，并从同一结果的 `data` 完整展示 `workspaceRoot`、`workspaceIdentity`、`sourceHead`、`catalogVersion`、`channel`、`pluginCount`、`remote`（安全 fetch/push URL 与 remote identity digest）、`branch`、`parent`、`tag`、`expectedCommit`、`snapshotDigest`、`state` 与**完整 `planDigest`**；**缺少任一必需字段即刻停止，严禁猜测或自行重算 `planDigest`**。
+   - 获得当次明确同意后，`publish apply` 必须显式传入 plan 解析出的目标与 `--expected-plan-digest <planDigest> --yes --json`，不再次依赖缺省解析。
+- 仅以已核验的远端 refs 与 `published` journal 确认远端发布成功（预检或 `plan` 成功不等于远端已发布）；遇 `partial` 或 `prepared`/`uncertain` 状态时保留恢复证据并按 CLI 恢复合同处置，严禁手工删除 journal 或覆盖远端 immutable tag。
+
+## 交付
+
+简要汇总：权威源改动与归属、实际查询的指南与命令结果、已执行的验证/发布结果，以及未验证项或待用户确认的后续动作。

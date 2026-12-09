@@ -603,6 +603,22 @@ describe('build smoke', () => {
     for (const relative of ['SKILL.md', 'README.md', 'agents/openai.yaml']) {
       await expect(fs.pathExists(path.join(awHelpRoot, 'skills', 'aw-help', relative))).resolves.toBe(true);
     }
+    const devToolkitRoot = path.join(outputRoot, 'plugins', 'aw-development-toolkit');
+    const devToolkitManifest = await fs.readJson(path.join(devToolkitRoot, '.agents-plugin', 'plugin.json'));
+    expect(devToolkitManifest).toMatchObject({
+      name: 'aw-development-toolkit',
+      skills: './skills',
+      dependencies: ['agent-content-toolkit', 'agent-skill-toolkit'],
+      requires: {
+        aw: {
+          capabilities: expect.arrayContaining(['aw.dev-guide.v1', 'aw.review-inspection.v3', 'aw.review-preparation.v2']),
+        },
+      },
+    });
+    expect(devToolkitManifest.extensions).toBeUndefined();
+    expect(devToolkitManifest.artifacts).toBeUndefined();
+    expect((await fs.readdir(path.join(devToolkitRoot, 'skills'))).sort()).toEqual(['aw-materialize', 'develop-aw']);
+    await expect(fs.pathExists(path.join(devToolkitRoot, 'skills', 'develop-aw', 'references'))).resolves.toBe(false);
     expect(catalogManifest.entries.map(({ name }) => name)).not.toContain('subagent-acp');
     expect(claudeMarketplace.plugins.map(({ name }: { name: string }) => name)).not.toContain('subagent-acp');
     expect(codexMarketplace.plugins.map(({ name }: { name: string }) => name)).not.toContain('subagent-acp');

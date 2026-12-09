@@ -1,20 +1,24 @@
 # Develop AW
 
-处理 AW 插件与 Skill 的开发任务，帮助你定位源码、选择构建与平台机制、核对实际运行包，并维护 Catalog 和本地开发源。
+面向 AW 插件与 Catalog 作者的手动开发入口：实时读取本机 `aw dev guide` 同源开发指南与 CLI 能力定义，协助完成插件创建、修改、验证、本地开发源刷新及安全可控的 Catalog 发布。
 
-## 典型用法
+## 适合使用
 
-- “分析这个 AW Skill 的职责，先不执行代码。”使用源码和声明即可开始。
-- “把共享脚本提供给另一个插件，并让 Skill 能读取它。”核对共享方式、修改位置和实际包。
-- “检查这个 Skill 的 Codex/project 内容。”核对匹配的产物，缺少时说明并准备隔离副本。
-- “把这个 AW Skill 导出为标准 Agent Skills。”明确选择具体 Portable 平台，核对插件支持集合，再导出所选包。
+- 在 AW Catalog Workspace 中新建、修改、验证、测试、构建或安全删除插件。
+- 设计 Manifest v4、Config v5、托管命令、原生工具、构建共享或跨平台投影，并从本机 CLI 取得与当前版本一致的规则与能力定义。
+- 维护 Catalog 版本、激活或刷新本地开发源（`aw dev source sync`）、生成 GitHub Actions CI 工作流（`aw dev catalog init-ci`）或执行受控的 Catalog 发布。
 
-Skill 内容采用通用作者方法。用户显式启动的 Reviewer 和 Simplifier 可以采用本技能的 AW 方法，仍各自负责质量判断和候选接受。
+## 不适合使用
 
-## 结果与边界
+- 仅需读取、评审或修改单个含待展开/注入/动态源的 AW host 插件 Skill 并物化其最终产物（由自动触发的 `aw-materialize` 护航即可）。
+- 编写或评审不涉及 AW 包装的普通纯静态标准 Skill（直接使用 `agent-skill` 与 `agent-content`）。
+- 终端用户查询插件手册、安装或配置排错（改用手动入口 `aw-help`）。
+- 执行 Eval 独立审核与模型评测运行（改用手动入口 `aw-skill-eval`）。
 
-按本次任务交付源码改动、实际产物、来源与验证结果。开发和物化可能执行目标 build/renderer；静态读取要求保持。修改在授权源码内进行，生成内容由 AW 重建。
+## 调用方式与边界
 
-删除插件会检查依赖和源码状态。本地开发源激活按用户明确请求执行。导出 Portable 包使用 `aw dev skill export`，不会自动安装到 Agent；为通用方法准备运行包可使用 `aw dev review prepare`。
+本 Skill 仅支持用户显式调用（如 Codex 使用 `$develop-aw`，Claude Code 使用 `/aw-development-toolkit:develop-aw`），默认关闭模型隐式触发；`generic` 目标保留手动意图元数据并附平台降级提示。
 
-实际 Catalog 发布由用户显式启动 `publish-aw-catalog`，并针对具体发布计划授权。
+- **同源事实**：所有主题指南与命令参数均通过本机 `aw dev guide` 与 `aw <cmd> --help --json` 实时获取，不在插件内复制易漂移的离线手册。
+- **修改边界**：所有更改落在授权的权威源码与提供方，不手工编辑生成快照或最终运行包。
+- **发布安全红线**：仓库已配置 CI 发布工作流时，严禁绕过 CI 在本地强推远端发布分支；凡涉及远端推送、打 tag、触发发布工作流或罕见本地直推 `publish apply`，必须先展示完整目标与计划（本地直推须含完整 `planDigest`，缺必需字段即停）并获用户当次明确确认。

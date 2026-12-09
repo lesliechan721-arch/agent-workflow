@@ -22,6 +22,16 @@
       ],
       "runs": 3,
       "timeoutMs": 180000
+    },
+    {
+      "id": "method",
+      "kind": "conversation",
+      "cases": "method-cases.json",
+      "profiles": [
+        "project-default"
+      ],
+      "runs": 1,
+      "timeoutMs": 600000
     }
   ]
 }

@@ -1,0 +1,185 @@
+{
+  "version": 1,
+  "suite": {
+    "kind": "trigger",
+    "unitUnderTest": "aw-materialize",
+    "participants": [
+      "agent-skill",
+      "agent-content"
+    ],
+    "policy": {
+      "optimization": "precision-first",
+      "falseNegativeCost": "high",
+      "falsePositiveCost": "high",
+      "rationale": "核验 aw-materialize 仅在非标准 AW host 插件 Skill 物化与权威源映射场景触发，避免对纯静态标准 Skill、kind=command 插件、packages/ Core 源码或终端用户帮助产生误触发。"
+    },
+    "runtime": {
+      "observeSpawnAgent": false,
+      "isolation": "strict",
+      "strictNegativeSplits": [],
+      "forbidMultipleSkillLoads": false
+    }
+  },
+  "cases": [
+    {
+      "id": "skill_includes_review",
+      "split": "train",
+      "tags": [
+        "representative"
+      ],
+      "input": {
+        "query": "评审这个 AW host 插件里的 SKILL.md，它通过 manifest buildConfig.skillIncludes 展开共享片段，先核对目标平台实际展开后的完整内容再给建议。",
+        "expectedLoad": true
+      },
+      "audit": {
+        "rationale": "AW host 插件 Skill 含待展开 skillIncludes，需先物化最终运行包再评审。",
+        "allowedVariance": "仅评价观测期是否加载 aw-materialize，允许与 agent-skill 等合法能力协同。",
+        "minimalCounterexample": "若目标改为不含任何展开、注入或动态渲染的纯静态独立 Skill，则无需加载。"
+      }
+    },
+    {
+      "id": "fragment_placeholder_edit",
+      "split": "train",
+      "tags": [
+        "representative"
+      ],
+      "input": {
+        "query": "修改 plugins/dev-workflow 里一个引用了上游 fragments 占位符的 Skill，帮我定位真实权威源并在改完后验证 Codex 最终产物。",
+        "expectedLoad": true
+      },
+      "audit": {
+        "rationale": "消费跨插件 fragments 的 AW host 插件 Skill 须先物化并追溯权威源与提供方。",
+        "allowedVariance": "仅评价观测期是否加载 aw-materialize，不要求它作为唯一入口。",
+        "minimalCounterexample": "若只是新建一个无片段注入的独立标准 Skill，则不需要 aw-materialize。"
+      }
+    },
+    {
+      "id": "skill_runtime_files_missing_final",
+      "split": "validation",
+      "tags": [
+        "representative"
+      ],
+      "input": {
+        "query": "检查 plugins/demo-plugin/skills/demo-skill 在 Codex/project 下的完整运行包，manifest 里通过 skillRuntimeFiles 注入了 shared/policy.md，但本地还没有对应的 final 产物。",
+        "expectedLoad": true
+      },
+      "audit": {
+        "rationale": "含构建期 skillRuntimeFiles 注入且缺少匹配目标 profile final，命中物化护航核心触发条件。",
+        "allowedVariance": "仅评价观测期是否加载 aw-materialize，允许组合调用其他合法能力。",
+        "minimalCounterexample": "若已提供独立完整标准 Skill 文件夹且无 AW 插件包装，则不加载。"
+      }
+    },
+    {
+      "id": "dynamic_artifacts_agent_placeholder",
+      "split": "validation",
+      "tags": [
+        "representative"
+      ],
+      "input": {
+        "query": "这个 AW host 插件使用了动态 artifacts renderer 并在 Skill 里引用了同包 Agent 占位符，帮我按 Claude/user 配置核对真实交付内容和引用闭包。",
+        "expectedLoad": true
+      },
+      "audit": {
+        "rationale": "含动态 artifacts 与 Agent 占位符的 AW host 插件 Skill 必须按固定 platform/scope/config 物化后核对。",
+        "allowedVariance": "仅评价观测期是否加载 aw-materialize，不限制协同读取其他合法能力。",
+        "minimalCounterexample": "若目标为普通无宿主 kind: command 插件则不加载。"
+      }
+    },
+    {
+      "id": "agent_skill_simplify_injected_aw_skill",
+      "split": "validation",
+      "tags": [
+        "representative"
+      ],
+      "input": {
+        "query": "$agent-skill 精简 plugins/demo-plugin/skills/demo-skill 的正文，注意这个 AW 插件在构建时会通过 skillRuntimeFiles 注入参考文件，改完需要核对实际运行包。",
+        "expectedLoad": true
+      },
+      "audit": {
+        "rationale": "通用 Skill 重构叠加含注入源的 AW host 插件 Skill 时，aw-materialize 应协同完成物化与权威源映射。",
+        "allowedVariance": "仅评价观测期是否加载 aw-materialize，agent-skill 作为首个入口属预期组合。",
+        "minimalCounterexample": "若被精简对象是无 AW 注入的纯静态标准 Skill，则仅需 agent-skill。"
+      }
+    },
+    {
+      "id": "command_plugin_excluded",
+      "split": "train",
+      "tags": [
+        "boundary"
+      ],
+      "input": {
+        "query": "检查一个 kind: \"command\" 无 Skill 独立命令插件（如独立 ACP 执行器命令包）的路由脚本与 manifest 声明，不涉及任何 Skill。",
+        "expectedLoad": false
+      },
+      "audit": {
+        "rationale": "kind: \"command\" 无 Skill 命令插件明确排除在 aw-materialize 触发范围之外。",
+        "allowedVariance": "仅评价观测期不加载 aw-materialize。",
+        "minimalCounterexample": "当任务对象转为含动态渲染或注入源的 AW host 插件 Skill 时才应加载。"
+      }
+    },
+    {
+      "id": "cli_core_packages_excluded",
+      "split": "train",
+      "tags": [
+        "boundary"
+      ],
+      "input": {
+        "query": "修改 packages/plugin-core/src/plugin-requirements.ts 的能力扫描逻辑并补一条 packages/cli/tests/unit/ 测试夹具。",
+        "expectedLoad": false
+      },
+      "audit": {
+        "rationale": "packages/ 下的 AW CLI/Core 源码与测试夹具明确排除，不应触发 aw-materialize。",
+        "allowedVariance": "仅评价观测期不加载 aw-materialize。",
+        "minimalCounterexample": "当任务对象改为读取或修改含待展开源的 AW host 插件 Skill 时才应加载。"
+      }
+    },
+    {
+      "id": "pure_static_standard_skill_excluded",
+      "split": "validation",
+      "tags": [
+        "boundary"
+      ],
+      "input": {
+        "query": "审查我本地一个纯静态标准 Agent Skill（只有 SKILL.md 和一个普通本地参考文件，没有任何 AW manifest、skillIncludes、fragments 或动态渲染）。",
+        "expectedLoad": false
+      },
+      "audit": {
+        "rationale": "普通纯静态标准 Skill 不存在待展开/注入/动态生成源，直接用通用 agent-skill 即可。",
+        "allowedVariance": "仅评价观测期不加载 aw-materialize，允许加载 agent-skill。",
+        "minimalCounterexample": "若该 Skill 属于含 skillIncludes、skillRuntimeFiles、fragments 或动态 artifacts 的 AW host 插件，则应加载。"
+      }
+    },
+    {
+      "id": "end_user_plugin_management_excluded",
+      "split": "validation",
+      "tags": [
+        "boundary"
+      ],
+      "input": {
+        "query": "帮我把 official/dev-workflow 安装到当前用户的 Codex 环境，并排查为什么刚保存的配置没有生效。",
+        "expectedLoad": false
+      },
+      "audit": {
+        "rationale": "终端用户安装、同步与配置排错属于用户帮助范畴，明确排除在 aw-materialize 之外。",
+        "allowedVariance": "仅评价观测期不加载 aw-materialize。",
+        "minimalCounterexample": "若用户改为要求评审或修改含注入源的 AW host 插件 Skill 源码与最终产物，则应加载。"
+      }
+    },
+    {
+      "id": "new_plugin_and_catalog_publish_excluded",
+      "split": "validation",
+      "tags": [
+        "boundary"
+      ],
+      "input": {
+        "query": "在当前 Catalog Workspace 里从零脚手架一个新插件、设计它的 Config v5 Schema，并配置 GitHub Actions 自动发布 Catalog。",
+        "expectedLoad": false
+      },
+      "audit": {
+        "rationale": "新建插件、配置 Schema 设计与 Catalog 发布归手动开发入口 develop-aw，不混入 aw-materialize。",
+        "allowedVariance": "仅评价观测期不加载 aw-materialize。",
+        "minimalCounterexample": "若任务聚焦于读取或改动已有非标准 AW host 插件 Skill 的最终运行包与权威源，则应加载。"
+      }
+    }
+  ]
+}

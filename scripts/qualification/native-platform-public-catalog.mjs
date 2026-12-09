@@ -94,7 +94,7 @@ export async function qualifyProjectDependencies(ctx, report) {
     assert.equal(row.providerScope, 'user', id + ': redundant Project dependency');
     return row;
   });
-  const expectedNames = ['develop-aw', 'publish-aw-catalog'];
+  const expectedNames = ['aw-materialize', 'develop-aw'];
   if (ctx.platform === 'antigravity') assert.equal(nativePackage(rootTarget), path.join(ctx.project, '.agents/plugins/aw-development-toolkit'));
   const rootFiles = [];
   for (const name of expectedNames) rootFiles.push(await readInstalled(ctx,

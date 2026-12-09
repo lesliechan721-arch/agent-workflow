@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "name": "aw-development-toolkit",
   "version": "0.1.0",
-  "description": "处理 AW 插件及 Skill 的来源、开发、验证与物化，维护 Catalog，并通过手动入口发布。",
+  "description": "面向全 8 平台的纯静态 AW 开发工具包：提供非标准 AW Skill 物化护航（aw-materialize）与对接同源 aw dev guide 的手动开发发布入口（develop-aw）。",
   "platforms": [
     "codex",
     "claude",
@@ -28,7 +28,7 @@
   },
   "interface": {
     "displayName": "AW Development Toolkit",
-    "shortDescription": "处理 AW 插件与 Skill，提供来源和物化方法",
+    "shortDescription": "全 8 平台纯静态 AW 物化护航与同源手动开发入口",
     "capabilities": [
       "Skills"
     ]
@@ -37,6 +37,7 @@
     "aw": {
       "capabilities": [
         "aw.self-check.v2",
+        "aw.dev-guide.v1",
         "aw.plugin-authoring.v2",
         "aw.portable-skills.v1",
         "aw.catalog-authoring.v2",

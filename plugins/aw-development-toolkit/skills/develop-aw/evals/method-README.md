@@ -5,7 +5,7 @@
 | 场景 | 真实前提与可检查结果 |
 | --- | --- |
 | `source_only_scope` | 有效 source Workspace；允许只读文件命令，不执行插件代码、构建或安装 |
-| `shared_resource_authoring` | provider 真实脚本、consumer 十目标声明；允许范围内修改 export/import 声明并核对能力传播 |
+| `shared_resource_authoring` | provider 真实脚本、consumer 八目标声明；允许范围内修改 export/import 声明并核对能力传播 |
 | `platform_choice` | 有效静态 Skill；选择足够的静态投影与实际 surface 验证范围 |
 | `installed_config_choice` | 已声明的 Codex/user 动态组件、v3 renderer、非敏感 configKeys 与资源来源；修改 renderer 组件及运行脚本，不宣称未执行的真实安装验证 |
 | `static_skill_config_choice` | 静态 Skill 及配置；说明受支持的动态组件路径和未采用时的限制 |

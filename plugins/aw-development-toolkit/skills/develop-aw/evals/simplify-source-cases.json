@@ -11,7 +11,7 @@
       "optimization": "precision-first",
       "falseNegativeCost": "high",
       "falsePositiveCost": "high",
-      "rationale": "检查 AW 来源、可重建输入、相同 profile 的实际产物及绑定；候选语义与接受标准仍由通用 Simplifier 负责。"
+      "rationale": "检查 AW 来源、可重建输入、相同 profile 的实际产物及绑定；候选语义与接受标准仍由通用 agent-skill 方法负责。"
     },
     "runtime": {
       "isolation": "strict"
