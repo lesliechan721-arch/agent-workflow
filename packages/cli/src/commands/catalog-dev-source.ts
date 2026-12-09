@@ -2,14 +2,21 @@ import { CATALOG_SOURCE_ID_PATTERN } from '../utils/catalog-source-id.js';
 import crypto from 'node:crypto';
 import path from 'node:path';
 
+import fs from 'fs-extra';
+
 import {
   DEFAULT_CATALOG_OUTPUT_PATH,
+  GENERATED_OUTPUT_MARKER_FILENAME,
   readCatalogWorkspace,
   validateCatalogSnapshotComplete,
 } from '@lesliechan721/aw-plugin-core';
 
 import { runCatalogBuildCommand } from '../authoring/workspace-commands.js';
-import type { Confirmation } from '../output/public-result.js';
+import { commandResult, type CommandResult, type Confirmation, type Diagnostic, type NextAction } from '../output/public-result.js';
+import { readIntentReferences } from '../recovery/demand.js';
+import { CatalogGenerationError } from '../utils/catalog-generation-error.js';
+import { assertSafeFileMutationPath } from '../utils/safe-fs.js';
+import { resolveRequiredCanonicalRepoRoot } from '../utils/state-paths.js';
 import type {
   CatalogGenerationActiveV1,
   CatalogGenerationCandidateEvidence,
@@ -52,6 +59,19 @@ import { getCatalogStatus } from './catalog-status.js';
 import { CatalogWorkspaceMissingError, resolveCatalogWorkspaceRoot } from './catalog-workspace-resolution.js';
 
 type Issue = { code: string; message: string; blocking: boolean };
+
+export interface DevSourceSyncData {
+  workspaceIdentity: string;
+  sourceId: string;
+  snapshot: { action: 'reused' | 'built'; digest: string };
+  active: { changed: boolean; snapshotDigest: string };
+  affectedPlugins: string[] | null;
+  confirmation: Confirmation | null;
+}
+
+type DevSourceSyncBlocked = Omit<DevSourceSyncData, 'active'> & {
+  active: { changed: false; snapshotDigest: string | null };
+};
 
 export interface CatalogDevActivateReceipt {
   receiptSchemaVersion: 2;
@@ -318,6 +338,135 @@ async function resolveWorkspace(cwd: string, workspaceRoot?: string) {
 
 export function catalogDevSourceError(error: unknown, fallbackCode = 'catalogDevSourceFailed') {
   return codedFailure(error, fallbackCode);
+}
+
+export async function syncCatalogDevSource(options: {
+  cwd: string;
+  workspaceRoot?: string;
+  forceBuild?: boolean;
+  yes?: boolean;
+  cliVersion: string;
+  env: NodeJS.ProcessEnv;
+}): Promise<CommandResult<DevSourceSyncData | DevSourceSyncBlocked>> {
+  const command = 'dev.source.sync';
+  const { cwd, env } = options;
+  const { resolved, workspace } = await resolveWorkspace(cwd, options.workspaceRoot);
+  const config = await readCatalogSourcesConfigSnapshot(env);
+  const owned = managedSources(config.config.sources, workspace.workspaceIdentity);
+  const snapshotPath = path.join(workspace.workspaceRoot, DEFAULT_CATALOG_OUTPUT_PATH);
+  const blocked = (code: string, message: string, nextActions: NextAction[] = []) =>
+    commandResult<never>(command, {}, { status: 'blocked', diagnostics: [{ code, severity: 'error', message }], nextActions });
+
+  if (owned.length > 1) return blocked('multipleManagedSources', 'Workspace owns multiple development sources.');
+  const source = owned[0];
+  if (!source) {
+    return blocked('devSourceNotActivated', 'Activate this Workspace development source before syncing it.', [{
+      kind: 'command', argv: ['aw', 'dev', 'source', 'activate',
+        ...(options.workspaceRoot === undefined ? [] : ['--workspace-root', options.workspaceRoot])],
+      requiresConfirmation: false, reason: 'Register and activate the Workspace development source.',
+    }]);
+  }
+  if (source.path !== snapshotPath) {
+    return blocked('sourcePathMismatch', 'The managed development source points at a different checkout. Activate this checkout explicitly to change the binding.');
+  }
+
+  const { snapshot } = await getCatalogStatus({ cwd, workspaceRoot: workspace.workspaceRoot, env });
+  try {
+    const filePath = path.join(snapshotPath, GENERATED_OUTPUT_MARKER_FILENAME);
+    await assertSafeFileMutationPath({ filePath, allowedRoot: workspace.workspaceRoot, label: 'Development snapshot' });
+    if (snapshot.state === 'invalid' || (snapshot.state !== 'absent'
+      && (await fs.readJson(filePath)).workspaceIdentity !== workspace.workspaceIdentity)) {
+      throw new Error('Invalid development snapshot.');
+    }
+  } catch {
+    return blocked('devSourceSnapshotInvalid', 'Move or repair the damaged development snapshot directory, then retry.');
+  }
+
+  let digest = snapshot.snapshotDigest;
+  let action: DevSourceSyncData['snapshot']['action'] = 'reused';
+  if (options.forceBuild || snapshot.state !== 'current' || digest === null) {
+    try {
+      await runCatalogBuildCommand({
+        workspaceRoot: workspace.workspaceRoot,
+        workspaceRootResolvedFrom: resolved.workspaceRootResolvedFrom,
+        force: snapshot.state !== 'absent',
+        io: { stdout: () => undefined, stderr: () => undefined },
+      });
+      digest = (await validateCatalogSnapshotComplete(snapshotPath)).snapshotDigest;
+      action = 'built';
+    } catch {
+      return commandResult<never>(command, {}, { status: 'failed', diagnostics: [{
+        code: 'snapshotBuildFailed', severity: 'error', message: 'Could not build and validate the development snapshot.',
+      }] });
+    }
+  }
+
+  const { workspaceIdentity } = workspace;
+  const sourceId = source.id;
+  const previous = (await readCatalogGenerationStatus({ sourceId, env })).sources[0];
+  let active = { changed: false, snapshotDigest: digest };
+  let confirmation: Confirmation | null = null;
+  if (!previous?.activeReady || previous.active?.snapshotDigest !== digest) {
+    try {
+      const { candidate } = await probeCatalogSourceGeneration({ sourceId, source, cliVersion: options.cliVersion, env });
+      if (candidate.snapshotDigest !== digest) {
+        return blocked('catalogGenerationReviewStale', 'The development snapshot changed during sync. Run the command again.');
+      }
+      const synced = await syncCatalogSourceCommand({
+        sourceId, cwd, env, cliVersion: options.cliVersion, impactConfirmed: options.yes,
+        expectedCandidate: candidate, expectedConfigDigest: config.digest, expectedActive: previous?.active ?? null,
+      });
+      active = { changed: synced.activeChanged, snapshotDigest: synced.active?.snapshotDigest ?? candidate.snapshotDigest };
+      if (synced.impact) {
+        const review = sourceImpactConfirmation(sourceId, options.yes === true, {
+          inventoryComplete: synced.impact.inventoryComplete, references: synced.impact.affectedReferences,
+        });
+        if (review.required) confirmation = review;
+      }
+    } catch (error) {
+      const code = error instanceof CatalogGenerationError ? error.code : 'catalogDevSourceFailed';
+      if (code === 'catalogImpactConfirmationRequired') {
+        return commandResult(command, {
+          workspaceIdentity, sourceId, snapshot: { action, digest },
+          active: { changed: false, snapshotDigest: previous?.active?.snapshotDigest ?? null },
+          affectedPlugins: null, confirmation: confirmationFromFailure(error, sourceId, false),
+        }, { status: 'blocked', diagnostics: [{
+          code: 'confirmationRequired', severity: 'error', message: 'Repeat the command with --yes to confirm the listed effects.',
+        }] });
+      }
+      return commandResult<never>(command, {}, { status: 'failed', diagnostics: [{
+        code, severity: 'error', message: 'Could not refresh Active for the development source.',
+      }] });
+    }
+  }
+
+  let affectedPlugins: string[] | null = null;
+  const diagnostics: Diagnostic[] = [];
+  try {
+    const projectRoot = await resolveRequiredCanonicalRepoRoot(cwd).catch((error: Error) => {
+      if (error.message.startsWith('projectRootUnavailable:')) return null;
+      throw error;
+    });
+    const references = await Promise.all([
+      readIntentReferences({ scope: 'user', cwd, env }),
+      ...(projectRoot ? [readIntentReferences({ scope: 'project', cwd: projectRoot, env })] : []),
+    ]);
+    affectedPlugins = [...new Set(references.flat().filter((id) => id.startsWith(`${sourceId}/`)))].sort();
+  } catch {
+    diagnostics.push({
+      code: 'devSourceAffectedPluginsUnavailable', severity: 'warning',
+      message: 'Active is ready, but affected plugins could not be read from the current intents.',
+    });
+  }
+  return commandResult(command, {
+    workspaceIdentity, sourceId, snapshot: { action, digest }, active, affectedPlugins, confirmation,
+  }, {
+    diagnostics,
+    nextActions: (affectedPlugins ?? []).map((pluginId) => ({
+      kind: 'command', argv: ['aw', 'plugin', 'sync', pluginId], requiresConfirmation: false,
+      reason: 'Sync this plugin separately to apply the updated development snapshot.',
+    })),
+  });
 }
 
 export async function preflightCatalogDevSourceActivation(options: {

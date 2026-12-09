@@ -174,6 +174,19 @@ aw plugin config suggestions official/agent-subagent defaultPool.candidates --pl
 
 plugin.show 的 components 只报告五类静态声明事实；权限在 invocationPolicy.declarations 计数。dynamicComponents 保留 declared、state（unprepared/not-declared）、configKeys 与 scopes：未准备时 kinds/names/count 为 null；没有动态 renderer 时为 []/[]/0。普通查询不运行脚本，不把 null 当空集合。
 
+### 开发源与 Catalog CI
+
+| 命令 | `data` 关键字段 |
+| --- | --- |
+| `aw dev source sync` | `workspaceIdentity`、`sourceId`、`snapshot.action`（`reused\|built`）、`snapshot.digest`、`active.changed`、`active.snapshotDigest`、`affectedPlugins`、`confirmation`。 |
+| `aw dev catalog publish ci --dry-run` | `mode: "dry-run"`、`readyToPublish: true`、`workspaceIdentity`、`catalogVersion`、`branch`、`tag`、`snapshotDigest`、`expectedCommit`、`planDigest`、`confirmation: null`。 |
+| `aw dev catalog publish ci --yes` | `mode: "publish"`、`workspaceIdentity`、`catalogVersion`、`branch`、`tag`、`commit`、`snapshotDigest`、`planDigest`、`reconciliation`、`journalState`、`remoteWriteAttempted`、`remoteVerified`、`confirmation`。发布结果部分完成时还保留 `expectedCommit` 供远端对账。 |
+| `aw dev catalog init-ci --provider github` | `provider`、`workflowPath`、`workspaceWorkingDirectory`（Git 子目录相对路径或 `null`）、`branch`、`tagPattern`、`action`（`created\|overwritten\|blocked`）、`confirmation`。 |
+
+`dev source sync` 在 Active 就绪后读取当前 User 和 Project 的 intent。若无法读取，`affectedPlugins` 为 `null`，返回 warning 并保留成功状态。若开发源未激活、绑定不匹配或快照损坏，则分别返回 `devSourceNotActivated`、`sourcePathMismatch` 或 `devSourceSnapshotInvalid`，退出 3。
+
+`dev catalog publish ci` 和 `dev source sync` 缺少确认时返回 `data.confirmation` 与可重放命令。`init-ci` 仅在已提交 `--force` 但缺少 `--yes` 时生成确认重试。未传 `--force` 且文件已存在时，返回 `ciWorkflowAlreadyExists` 且 `confirmation` 为 `null`。发布远端结果不确定时退出 4。恢复规则和发版前置条件见 [Catalog 发布和恢复合同](catalog.md#publication-recovery)。
+
 ### 离线指南
 
 `aw dev guide [--list] [--json]` 列出随 CLI 分发的八个作者主题。业务 `data` 为 `schemaVersion: 1`，含 `mode: "list"`、`awVersion`、`coreVersion` 和带 ID、标题、摘要与 authoring surfaces 的 `items`。指定 `aw dev guide <topic> [--with-capabilities] [--json]` 返回 `mode: "show"` 和含 Markdown 正文的 `topic`。加 `--with-capabilities` 时，`data.capabilities` 按该主题涉及的 surface 返回作者能力定义。未知主题返回 `unknownGuideTopic` 并列出合法 ID。互斥参数和未知主题均为 `failed`，退出 2。

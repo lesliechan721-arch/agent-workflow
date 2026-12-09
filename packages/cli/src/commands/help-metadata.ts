@@ -497,9 +497,25 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     description: 'Inspect Catalog Workspace identity, inventory, and snapshot evidence',
     examples: [['aw', 'dev', 'catalog', 'status']],
   },
+  'dev.catalog.init-ci': {
+    description: 'Create a GitHub Actions workflow for this Catalog Workspace',
+    options: {
+      '--branch': { displayDefault: 'catalog' },
+      '--tag-pattern': { displayDefault: 'release/catalog/v*' },
+    },
+    rules: ['Use --force --yes to overwrite an existing workflow.'],
+    examples: [['aw', 'dev', 'catalog', 'init-ci', '--provider', 'github']],
+  },
   'dev.catalog.publish': {
-    description: 'Plan and apply Git publication for a Catalog snapshot',
+    description: 'Prepare, apply, or run CI publication for a Catalog snapshot',
     examples: [['aw', 'dev', 'catalog', 'publish', 'plan']],
+  },
+  'dev.catalog.publish.ci': {
+    description: 'Verify or publish the Catalog from a clean Git revision',
+    options: { '--branch': { displayDefault: 'catalog' }, '--dry-run': { conflicts: ['--yes'] },
+      '--yes': { conflicts: ['--dry-run'] } },
+    rules: ['Choose --dry-run to verify readiness or --yes to publish.'],
+    examples: [['aw', 'dev', 'catalog', 'publish', 'ci', '--dry-run', '--json']],
   },
   'dev.catalog.publish.plan': {
     description: 'Prepare and inspect a Catalog publication plan',
@@ -522,6 +538,11 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     description: 'Build and activate a Catalog Workspace as a development source',
     effects: ['Builds a local snapshot and can change the Active source. Affected or unknown references may require --yes.'],
     examples: [['aw', 'dev', 'source', 'activate', '--workspace-root', '.']],
+  },
+  'dev.source.sync': {
+    description: 'Refresh Active for an already activated development source',
+    effects: ['Builds or reuses the local snapshot and refreshes Active. Affected or unknown references may require --yes.'],
+    examples: [['aw', 'dev', 'source', 'sync', '--json']],
   },
   'dev.source.status': {
     description: 'Inspect development source configuration and Active evidence',
