@@ -361,49 +361,78 @@ export async function executeJointInstall(options: {
   const confirmedProvider = (status: RecoveryStatus, check: ProviderCheck, copy: 'owned' | 'absent') =>
     status.projectSkillProviders?.some((entry) => entry.pluginId === check.pluginId && entry.target === check.target
       && entry.sourceIdentity === check.sourceIdentity && entry.userState === 'ready' && entry.projectCopy === copy);
-  async function recheckInheritedProviders(position: Position): Promise<void> {
-    if (position.scope !== 'project') return;
-    const epoch = awHomeMutationEpoch(token, 'inputs');
-    const providers = [...reviewed.providers(position)].flatMap((id) => {
+  async function recheckInheritedProviders(position: Position, callSignal?: AbortSignal): Promise<number | undefined> {
+    if (position.scope !== 'project') return undefined;
+    const inheritedProviders = [...reviewed.providers(position)].flatMap((id) => {
       const provider = positions.get(id);
-      if (!provider || provider.scope !== 'user' || provider.agent === 'generic') return [];
+      return provider && provider.scope === 'user' && provider.agent !== 'generic' ? [{ provider, id }] : [];
+    });
+    if (!inheritedProviders.length) return undefined;
+    const staleProviders = (epoch: number) => inheritedProviders.flatMap(({ provider, id }) => {
       const check = consumerGates.get(positionKey(provider))?.check;
       const checked = check ? checkedEpochs.get(check) : providerEpochs.get(id);
       return (checked ?? inputEpochAtReview) === epoch ? [] : [{ provider, check, id }];
     });
-    if (!providers.length) return;
-    const latest = await options.observeProviders(providers.map(({ provider }) => provider.pluginId), [position.agent]);
-    for (const { provider, check, id } of providers) {
-      if (check) {
-        if (!confirmedProvider(latest, check, 'absent')) throw new Error(`userProviderNotSatisfied: ${check.pluginId}`);
-        checkedEpochs.set(check, epoch);
-      } else {
-        const unit = reviewed.nodes.get(id);
-        const after = latest.scopedObservations?.find((item) => positionKey(item) === positionKey(provider));
-        const shared = platformPlacementPolicy(provider.agent).packageLayout === 'shared-user-package';
-        const consumer = shared && latest.scopedObservations?.find((item) => item.pluginId === provider.pluginId
-          && item.agent === provider.agent && item.scope === position.scope);
-        const verifiedDelivery = unit?.kind === 'unit-mutation' && after?.deploymentObservations?.some(({ after: live }) => {
-          if (!unit.physicalKeys.includes(live.physicalKey)) return false;
-          if (live.package === 'present') return live.ownership === 'aw';
-          if (live.package !== 'absent' || live.ownership !== 'absent') return false;
-          const supplements = live.supplements ?? [];
-          if (after.intentionalEmpty || after.capabilityOnlyEmpty) return supplements.every((entry) => entry.presence === 'absent');
-          return supplements.length > 0 && supplements.every((entry) => unit.physicalKeys.includes(entry.physicalKey)
-            && entry.scope === provider.scope && entry.presence === 'present' && entry.ownership === 'aw' && entry.integrity === 'intact');
-        });
-        // The supplemental step verifies its shared package before it writes its own Project outputs.
-        // A downstream consumer needs both scopes after those outputs have been written.
-        const preparesConsumer = shared && provider.pluginId === position.pluginId;
-        if (!verifiedDelivery || !after || after.blockers.length || after.observation !== 'verified' || after.content !== 'satisfied'
-          || shared && !preparesConsumer && (!consumer || unit?.kind !== 'unit-mutation' || assessmentSummary(
-            projectProviderAssessment(after, latest.boundGraph?.providers.get(unit.providerKey), consumer)) !== 'ready')) {
-          const code = shared ? 'dependencyInstallFailed' : 'userProviderNotSatisfied';
-          throw new Error(`${code}: ${provider.pluginId} could not be reverified after operation inputs changed.`);
-        }
-        if (!preparesConsumer) providerEpochs.set(id, epoch);
+    const initialEpoch = awHomeMutationEpoch(token, 'inputs');
+    if (!staleProviders(initialEpoch).length) return initialEpoch;
+    const observeContext = targetGroup.get(positionKey(position))?.child?.context
+      ?? children.find((child) => child.context.projectRoot)?.context
+      ?? children[0]?.context;
+    const observeCwd = observeContext?.projectRoot ?? observeContext?.executionCwd;
+    const recheckSignal = callSignal && callSignal !== signal ? AbortSignal.any([signal, callSignal]) : signal;
+    let verifiedEpoch = initialEpoch;
+    const runRecheck = async (): Promise<void> => {
+      const epoch = awHomeMutationEpoch(token, 'inputs');
+      const providers = staleProviders(epoch);
+      if (!providers.length) {
+        verifiedEpoch = epoch;
+        return;
       }
+      const latest = await options.observeProviders(providers.map(({ provider }) => provider.pluginId), [position.agent]);
+      for (const { provider, check, id } of providers) {
+        if (check) {
+          if (!confirmedProvider(latest, check, 'absent')) throw new Error(`userProviderNotSatisfied: ${check.pluginId}`);
+          checkedEpochs.set(check, epoch);
+        } else {
+          const unit = reviewed.nodes.get(id);
+          const after = latest.scopedObservations?.find((item) => positionKey(item) === positionKey(provider));
+          const shared = platformPlacementPolicy(provider.agent).packageLayout === 'shared-user-package';
+          const consumer = shared && latest.scopedObservations?.find((item) => item.pluginId === provider.pluginId
+            && item.agent === provider.agent && item.scope === position.scope);
+          const verifiedDelivery = unit?.kind === 'unit-mutation' && after?.deploymentObservations?.some(({ after: live }) => {
+            if (!unit.physicalKeys.includes(live.physicalKey)) return false;
+            if (live.package === 'present') return live.ownership === 'aw';
+            if (live.package !== 'absent' || live.ownership !== 'absent') return false;
+            const supplements = live.supplements ?? [];
+            if (after.intentionalEmpty || after.capabilityOnlyEmpty) return supplements.every((entry) => entry.presence === 'absent');
+            return supplements.length > 0 && supplements.every((entry) => unit.physicalKeys.includes(entry.physicalKey)
+              && entry.scope === provider.scope && entry.presence === 'present' && entry.ownership === 'aw' && entry.integrity === 'intact');
+          });
+          // The supplemental step verifies its shared package before it writes its own Project outputs.
+          // A downstream consumer needs both scopes after those outputs have been written.
+          const preparesConsumer = shared && provider.pluginId === position.pluginId;
+          if (!verifiedDelivery || !after || after.blockers.length || after.observation !== 'verified' || after.content !== 'satisfied'
+            || shared && !preparesConsumer && (!consumer || unit?.kind !== 'unit-mutation' || assessmentSummary(
+              projectProviderAssessment(after, latest.boundGraph?.providers.get(unit.providerKey), consumer)) !== 'ready')) {
+            const code = shared ? 'dependencyInstallFailed' : 'userProviderNotSatisfied';
+            throw new Error(`${code}: ${provider.pluginId} could not be reverified after operation inputs changed.`);
+          }
+          if (!preparesConsumer) providerEpochs.set(id, epoch);
+        }
+      }
+      verifiedEpoch = epoch;
+    };
+    if (observeContext && observeCwd) {
+      await runWithInventoryReadAdmission(
+        admission,
+        { cwd: observeCwd, env: observeContext.env, includeGenericUser: false },
+        runRecheck,
+        recheckSignal,
+      );
+    } else {
+      await runRecheck();
     }
+    return verifiedEpoch;
   }
   async function verifyProvider(group: InstallGroup, check: ProviderCheck): Promise<void> {
     const provider: Position = { pluginId: check.pluginId, agent: check.target, scope: 'user' };
@@ -524,8 +553,9 @@ export async function executeJointInstall(options: {
           batchInstallPlatform: child.runtime.batchInstallPlatform ?? (child.command === 'cleanup' && platform !== 'generic'
             ? platform : undefined),
           codexActivationMigrations: migrations,
-          recheckInheritedProviders: (identity) => identity.pluginId
-            ? recheckInheritedProviders({ pluginId: identity.pluginId, agent: identity.platform, scope: identity.scope }) : Promise.resolve() };
+          inheritedProviderInputEpoch: () => awHomeMutationEpoch(token, 'inputs'),
+          recheckInheritedProviders: (identity, callSignal) => identity.pluginId
+            ? recheckInheritedProviders({ pluginId: identity.pluginId, agent: identity.platform, scope: identity.scope }, callSignal) : Promise.resolve(undefined) };
         const ownedPackages = (identity: { pluginId?: string; platform: Position['agent']; scope: Position['scope'] }) =>
           group.packages.filter((entry) => consumesPackage({ pluginId: identity.pluginId ?? '', agent: identity.platform, scope: identity.scope }, entry));
         if (group.packages.length) childRuntime.nativeTargetExecution = {

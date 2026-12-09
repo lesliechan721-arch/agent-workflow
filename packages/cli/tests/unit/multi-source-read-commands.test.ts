@@ -130,6 +130,25 @@ describe('multi-source read commands', () => {
         return { output: plugin.rootDir };
       },
     })).rejects.toBeInstanceOf(CatalogLeaseEscapeError);
+
+    // Test Value Gate: per-call path canonicalization deduplication must keep
+    // blocking repeated/symlinked escape paths and must never cache across calls.
+    const externalLink = fixturePath('lease-link-target');
+    await fs.ensureDir(externalLink);
+    const safeFirst = await withResolvedCatalogPlugin({
+      ...options,
+      consume: () => ({ a: externalLink, b: externalLink }),
+    });
+    expect(safeFirst).toEqual({ a: externalLink, b: externalLink });
+
+    await expect(withResolvedCatalogPlugin({
+      ...options,
+      consume: async ({ plugin }) => {
+        await fs.remove(externalLink);
+        await fs.symlink(plugin.rootDir, externalLink, 'dir');
+        return { a: externalLink, b: externalLink };
+      },
+    })).rejects.toBeInstanceOf(CatalogLeaseEscapeError);
   });
 
   it('reports each offline Active source when another source is unavailable', async () => {

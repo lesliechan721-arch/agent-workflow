@@ -167,9 +167,13 @@ export async function getDeploymentLayout(ctx: ReadContext, binding: DeploymentB
     namespaceRoot = scope.kind === 'user' ? hostRoot : await canonicalNamespaceRoot(namespaceRoot);
     packageRoot = activationPath = namespaceRoot;
   } else if (!isAntigravityProjectDirectory(binding)) {
-    namespaceRoot = await canonicalNamespaceRoot(namespaceRoot);
-    packageRoot = await canonicalizePathThroughExistingAncestor(packageRoot);
-    activationPath = await canonicalizePathThroughExistingAncestor(activationPath);
+    namespaceRoot = namespaceRoot === hostRoot ? hostRoot : await canonicalNamespaceRoot(namespaceRoot);
+    packageRoot = packageRoot === namespaceRoot ? namespaceRoot : await canonicalizePathThroughExistingAncestor(packageRoot);
+    activationPath = activationPath === hostRoot
+      ? hostRoot
+      : activationPath === namespaceRoot
+        ? namespaceRoot
+        : await canonicalizePathThroughExistingAncestor(activationPath);
   }
   const physicalIdentity: PhysicalIdentity = { sourceIdentity: binding.plugin.sourceIdentity, pluginId: binding.plugin.pluginId,
     platform: binding.platform, route: binding.route, namespaceRoot, resourceKey };

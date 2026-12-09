@@ -8,6 +8,8 @@ import { inspectDeployment } from '../../src/platforms/inspection.js';
 import { inspectClaudeMarketplaceSource, inspectCopilotMarketplaceSource } from '../../src/platforms/inspection-native.js';
 import { NativeCliError, type NativeCliInvocation } from '../../src/utils/native-cli.js';
 import { createNativeQuerySession, queryNativeDeployment, withNativeObservationBatch } from '../../src/platforms/inspection-query.js';
+import { grokUserWorkspace } from '../../src/intent/scope-context.js';
+import { withSandboxFsProbe } from '../perf/workload-probe.js';
 import type { ReadContext, ScopeRef } from '../../src/platforms/contracts.js';
 
 const platforms = ['codex', 'claude', 'copilot'] as const;
@@ -419,5 +421,48 @@ describe('native deployment state authority', () => {
     expect(observed.registration).toBe('present');
     expect(observed.consumers[0]?.activation).toBe('enabled');
     expect(observed.ownership).toBe('foreign');
+  });
+
+  // Test Value Gate: grokUserWorkspace caching must not pin an absent result (which
+  // can be materialized later in the same ordinary window) and must drop cached paths
+  // after window refresh or platform invalidation.
+  it('reuses a resolved grokUserWorkspace inside one NativeQuerySession without caching absence', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const sandbox = path.join(isolation.layout.fixtureCwd, 'grok-session-workspace');
+    const awHome = path.join(sandbox, 'aw-home');
+    await fs.ensureDir(awHome);
+    const env = { ...isolation.env, AW_HOME: awHome };
+    const base: ReadContext = { cwd: sandbox, env };
+
+    await withNativeObservationBatch({ phase: 'locked-execution' }, async (batch) => {
+      const initialCtx = batch.readContextFor('grok', 'execution', base);
+      expect(await initialCtx.nativeQuerySession!.grokUserWorkspace(env)).toBeUndefined();
+
+      const created = await grokUserWorkspace(env, true);
+      expect(created).toBeDefined();
+
+      // Absent results are not cached, so even the same session sees the newly created workspace.
+      const firstProbe = await withSandboxFsProbe(sandbox, () => initialCtx.nativeQuerySession!.grokUserWorkspace(env));
+      expect(firstProbe.result).toBe(created);
+      expect(firstProbe.fs.lstat).toBeGreaterThan(0);
+
+      // Once resolved, repeated lookups within the same session reuse the cached path with 0 FS calls.
+      const secondProbe = await withSandboxFsProbe(sandbox, () => initialCtx.nativeQuerySession!.grokUserWorkspace(env));
+      expect(secondProbe.result).toBe(created);
+      expect(secondProbe.fs.total).toBe(0);
+
+      // A refreshed execution window creates a new NativeQuerySession and re-validates from disk.
+      batch.refreshExecutionInspection('grok');
+      const refreshedCtx = batch.readContextFor('grok', 'execution', base);
+      const refreshedProbe = await withSandboxFsProbe(sandbox, () => refreshedCtx.nativeQuerySession!.grokUserWorkspace(env));
+      expect(refreshedProbe.result).toBe(created);
+      expect(refreshedProbe.fs.lstat).toBeGreaterThan(0);
+
+      // Platform invalidation drops the cached workspace so ancestor pollution is detected immediately.
+      await fs.writeFile(path.join(sandbox, '.git'), 'gitdir');
+      batch.invalidatePlatform('grok');
+      const invalidatedCtx = batch.readContextFor('grok', 'execution', base);
+      expect(await invalidatedCtx.nativeQuerySession!.grokUserWorkspace(env)).toBeUndefined();
+    });
   });
 });

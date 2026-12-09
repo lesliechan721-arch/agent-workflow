@@ -4,11 +4,19 @@ import fs from 'fs-extra';
 import { describe, expect, it, vi } from 'vitest';
 
 import { addRoot, resolveIntentPath } from '../../src/intent/intent-store.js';
-import { createScopeContext } from '../../src/intent/scope-context.js';
+import { createScopeContext, grokUserWorkspace } from '../../src/intent/scope-context.js';
 import { demandNativeProjection, readDemand, readIntentReferences, resolveDelivery } from '../../src/recovery/demand.js';
 import type { NormalizedPluginManifest } from '../../src/types.js';
 import { pluginConfigTargetRenderScopes } from '../../src/utils/plugin-config-impact.js';
-import { getClaudeHome, getCodexHome, resolveAwHome } from '../../src/utils/state-paths.js';
+import {
+  canonicalizePathThroughExistingAncestor,
+  canonicalizePathThroughExistingAncestorSync,
+  getClaudeHome,
+  getCodexHome,
+  realpathNative,
+  resolveAwHome,
+} from '../../src/utils/state-paths.js';
+import { withSandboxFsProbe } from '../perf/workload-probe.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 function manifest(): NormalizedPluginManifest {
@@ -247,5 +255,72 @@ describe('scoped demand and execution context', () => {
     expect(context.env.HOME).toBe(home);
     await context.dispose();
     expect(await fs.pathExists(path.join(home, '.aw'))).toBe(false);
+  });
+
+  // Test Value Gate: ancestor canonicalization must take the 0-lstat native realpath
+  // fast path for canonical paths while resolving symlinks identically to JS fs.realpath.
+  it('canonicalizes existing and missing descendant paths through native realpath without JS lstat loops', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const sandbox = path.join(isolation.layout.fixtureCwd, 'native-realpath-boundary');
+    const actual = path.join(sandbox, 'actual-root');
+    const alias = path.join(sandbox, 'alias-root');
+    await fs.ensureDir(actual);
+    await fs.symlink(actual, alias, 'dir');
+    const canonicalActual = await realpathNative(actual);
+    const missingCanonical = path.join(canonicalActual, 'nested', 'leaf');
+    const missingAlias = path.join(alias, 'nested', 'leaf');
+    const expectedDescendant = path.join(canonicalActual, 'nested', 'leaf');
+
+    const { result: canonicalResult, fs: work } = await withSandboxFsProbe(sandbox, async () => {
+      const asyncExisting = await canonicalizePathThroughExistingAncestor(canonicalActual);
+      const syncExisting = canonicalizePathThroughExistingAncestorSync(canonicalActual);
+      const asyncMissing = await canonicalizePathThroughExistingAncestor(missingCanonical);
+      const syncMissing = canonicalizePathThroughExistingAncestorSync(missingCanonical);
+      return { asyncExisting, syncExisting, asyncMissing, syncMissing };
+    });
+
+    expect(canonicalResult).toEqual({
+      asyncExisting: canonicalActual,
+      syncExisting: canonicalActual,
+      asyncMissing: expectedDescendant,
+      syncMissing: expectedDescendant,
+    });
+    expect(work.lstat).toBe(0);
+    expect(work.realpath).toBeGreaterThanOrEqual(4);
+
+    expect(await canonicalizePathThroughExistingAncestor(alias)).toBe(canonicalActual);
+    expect(canonicalizePathThroughExistingAncestorSync(alias)).toBe(canonicalActual);
+    expect(await canonicalizePathThroughExistingAncestor(missingAlias)).toBe(expectedDescendant);
+    expect(canonicalizePathThroughExistingAncestorSync(missingAlias)).toBe(expectedDescendant);
+  });
+
+  // Test Value Gate: read-only grokUserWorkspace must reject missing, symlinked,
+  // and marker-polluted workspaces while avoiding full ancestor scans when absent.
+  it('short-circuits absent read-only grokUserWorkspace and enforces ancestor safety when present', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const cleanRoot = path.join(isolation.layout.fixtureCwd, 'grok-workspace-clean');
+    const awHome = path.join(cleanRoot, 'aw-home');
+    await fs.ensureDir(awHome);
+    const env = { ...isolation.env, AW_HOME: awHome };
+
+    const absentProbe = await withSandboxFsProbe(cleanRoot, () => grokUserWorkspace(env));
+    expect(absentProbe.result).toBeUndefined();
+    expect(absentProbe.fs.lstat).toBe(0);
+    expect(await fs.pathExists(path.join(awHome, 'runtime', 'user'))).toBe(false);
+
+    const created = await grokUserWorkspace(env, true);
+    expect(created).toBe(path.join(await realpathNative(awHome), 'runtime', 'user'));
+    expect(await grokUserWorkspace(env)).toBe(created);
+
+    await fs.writeFile(path.join(cleanRoot, '.git'), 'gitdir');
+    expect(await grokUserWorkspace(env)).toBeUndefined();
+
+    const symlinkRoot = path.join(isolation.layout.fixtureCwd, 'grok-workspace-symlink');
+    const symlinkAwHome = path.join(symlinkRoot, 'aw-home');
+    const targetDir = path.join(symlinkRoot, 'redirected');
+    await fs.ensureDir(path.join(symlinkAwHome, 'runtime'));
+    await fs.ensureDir(targetDir);
+    await fs.symlink(targetDir, path.join(symlinkAwHome, 'runtime', 'user'), 'dir');
+    expect(await grokUserWorkspace({ ...isolation.env, AW_HOME: symlinkAwHome })).toBeUndefined();
   });
 });
