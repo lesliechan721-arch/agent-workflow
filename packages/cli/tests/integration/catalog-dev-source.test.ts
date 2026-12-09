@@ -12,6 +12,7 @@ import {
 import { addCatalogSourceCommand } from '../../src/commands/catalog-source.js';
 import { runCli } from '../../src/index.js';
 import { projectReceipt } from '../../src/output/receipt-projection.js';
+import { readCatalogGenerationState } from '../../src/utils/catalog-generation-state.js';
 import { readCatalogSourcesConfigSnapshot } from '../../src/utils/catalog-sources.js';
 import {
   setAtomicConfigBeforeRenameHookForTests,
@@ -20,6 +21,7 @@ import {
 import { calculateCatalogSourceIdentity } from '../../src/utils/catalog-source-identity.js';
 import { writeIntentFixture } from '../helpers/plugin-intent-fixture.js';
 import { writeSkillOwnerMarker } from '../../src/utils/ownership.js';
+import { git } from '../helpers/catalog-publisher-fixture.js';
 import { rewriteActiveCatalogCapabilities } from '../helpers/catalog-source-fixture.js';
 
 const roots: string[] = [];
@@ -37,7 +39,7 @@ function capture() {
   };
 }
 
-async function fixture() {
+async function fixture({ createPlugin = true } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-catalog-dev-source-'));
   roots.push(root);
   const workspaceRoot = path.join(root, 'workspace');
@@ -51,10 +53,11 @@ async function fixture() {
   expect(await runCli(['dev', 'catalog', 'create', '--workspace-root', workspaceRoot], {
     cwd: workspaceRoot, env, io: capture().io,
   })).toBe(0);
-  expect(await runCli([
+  const pluginOutput = capture();
+  if (createPlugin) expect(await runCli([
     'dev', 'plugin', 'create', 'dev-demo', '--description', 'Development source fixture.', '--no-skills',
     '--workspace-root', workspaceRoot,
-  ], { cwd: workspaceRoot, env, io: capture().io })).toBe(0);
+  ], { cwd: workspaceRoot, env, io: pluginOutput.io }), pluginOutput.stderr()).toBe(0);
   return { root, workspaceRoot, env };
 }
 
@@ -135,6 +138,135 @@ describe('Catalog Workspace development source', () => {
     });
     await expect(fs.pathExists(snapshotPath)).resolves.toBe(true);
     await expect(fs.pathExists(storeRoot)).resolves.toBe(true);
+  });
+
+  it('requires an already activated source before building a snapshot', async () => {
+    const { workspaceRoot, env } = await fixture({ createPlugin: false });
+    const missing = await jsonCommand(['dev', 'source', 'sync', '--json'], workspaceRoot, env);
+    expect(missing.exitCode, missing.stderr).toBe(3);
+    expect(missing.receipt).toMatchObject({
+      status: 'blocked',
+      diagnostics: [expect.objectContaining({ code: 'devSourceNotActivated' })],
+      nextActions: [expect.objectContaining({ argv: ['aw', 'dev', 'source', 'activate'] })],
+    });
+    expect(await fs.pathExists(path.join(workspaceRoot, '.aw', 'catalog'))).toBe(false);
+  });
+
+  it('reuses current snapshots and rebuilds stale snapshots before refreshing Active', async () => {
+    const { workspaceRoot, env } = await fixture();
+    const sync = () => jsonCommand(['dev', 'source', 'sync', '--json'], workspaceRoot, env);
+    const activated = await jsonCommand(['dev', 'source', 'activate', '--json'], workspaceRoot, env);
+    expect(activated.exitCode, activated.stderr).toBe(0);
+    const digest = activated.receipt.data.active.snapshotDigest;
+    const originalState = await readCatalogGenerationState(env);
+    const noChange = await sync();
+    expect(noChange.exitCode, noChange.stderr).toBe(0);
+    expect(noChange.receipt.data).toMatchObject({
+      snapshot: { action: 'reused', digest }, active: { changed: false, snapshotDigest: digest },
+    });
+    expect(await readCatalogGenerationState(env)).toEqual(originalState);
+
+    const forced = await jsonCommand(['dev', 'source', 'sync', '--force-build', '--json'], workspaceRoot, env);
+    expect(forced.exitCode, forced.stderr).toBe(0);
+    expect(forced.receipt.data.snapshot.action).toBe('built');
+    expect(forced.receipt.data.active.changed).toBe(false);
+
+    await fs.remove(path.join(workspaceRoot, '.aw', 'catalog'));
+    const restored = await sync();
+    expect(restored.exitCode, restored.stderr).toBe(0);
+    expect(restored.receipt.data).toMatchObject({
+      snapshot: { action: 'built', digest }, active: { changed: false, snapshotDigest: digest },
+    });
+
+    await fs.writeFile(path.join(workspaceRoot, 'plugins', 'dev-demo', 'README.md'), '# Updated plugin\n');
+    const updated = await sync();
+    expect(updated.exitCode, updated.stderr).toBe(0);
+    expect(updated.receipt.data).toMatchObject({ snapshot: { action: 'built' }, active: { changed: true } });
+    expect(updated.receipt.data.active.snapshotDigest).toBe(updated.receipt.data.snapshot.digest);
+    expect(updated.receipt.data.snapshot.digest).not.toBe(digest);
+  });
+
+  it('requires confirmation, lists both intent scopes, and keeps Active when subsequent intent reads fail', async () => {
+    const { workspaceRoot, env } = await fixture();
+    await git(workspaceRoot, ['init', '--quiet']);
+    const extra = await jsonCommand(['dev', 'plugin', 'create', 'project-demo',
+      '--description', 'Project development fixture.', '--no-skills', '--json'], workspaceRoot, env);
+    expect(extra.exitCode, extra.stderr).toBe(0);
+    const activated = await jsonCommand(['dev', 'source', 'activate', '--json'], workspaceRoot, env);
+    expect(activated.exitCode, activated.stderr).toBe(0);
+    const sourceId = activated.receipt.data.source.id;
+    const userPlugin = `${sourceId}/dev-demo`;
+    const projectPlugin = `${sourceId}/project-demo`;
+    await writeIntentFixture({ scope: 'user', cwd: workspaceRoot, env }, { roots: [{ pluginId: userPlugin }] });
+    await writeIntentFixture({ scope: 'project', cwd: workspaceRoot, env }, { roots: [{ pluginId: projectPlugin }] });
+    const projectIntent = path.join(workspaceRoot, '.agent-workflows', 'plugin-intents.json');
+    const userIntent = path.join(env.AW_HOME, 'plugin-intents.json');
+    const originalIntents = await Promise.all([userIntent, projectIntent].map((file) => fs.readFile(file, 'utf8')));
+    const manifest = path.join(workspaceRoot, 'plugins', 'dev-demo', '.agents-plugin', 'plugin.json');
+    await fs.writeJson(manifest, { ...await fs.readJson(manifest), dependencies: ['project-demo'] });
+    const sync = (...args: string[]) => jsonCommand(['dev', 'source', 'sync', '--json', ...args], workspaceRoot, env);
+    const blocked = await sync();
+    expect(blocked.exitCode, blocked.stderr).toBe(3);
+    expect(blocked.receipt).toMatchObject({
+      status: 'blocked', diagnostics: [expect.objectContaining({ code: 'confirmationRequired' })],
+      data: {
+        active: { changed: false, snapshotDigest: activated.receipt.data.active.snapshotDigest },
+        confirmation: { required: true, provided: false },
+      },
+      nextActions: [expect.objectContaining({
+        argv: ['aw', 'dev', 'source', 'sync', '--json'], requiresConfirmation: true,
+      })],
+    });
+    expect((await readCatalogGenerationState(env)).sources[sourceId]?.active?.snapshotDigest)
+      .toBe(activated.receipt.data.active.snapshotDigest);
+    const confirmed = await sync('--yes');
+    expect(confirmed.exitCode, confirmed.stderr).toBe(0);
+    expect(confirmed.receipt.data).toMatchObject({
+      snapshot: { action: 'reused' }, active: { changed: true },
+      affectedPlugins: [userPlugin, projectPlugin], confirmation: { required: true, provided: true },
+    });
+    expect(confirmed.receipt.nextActions.map((action: { argv: string[] }) => action.argv)).toEqual([
+      ['aw', 'plugin', 'sync', userPlugin], ['aw', 'plugin', 'sync', projectPlugin],
+    ]);
+    expect(await Promise.all([userIntent, projectIntent].map((file) => fs.readFile(file, 'utf8')))).toEqual(originalIntents);
+
+    await fs.writeFile(projectIntent, '{broken');
+    await fs.writeJson(manifest, { ...await fs.readJson(manifest), dependencies: [] });
+    const unknown = await sync();
+    expect(unknown.exitCode, unknown.stderr).toBe(3);
+    expect(unknown.receipt.data.confirmation).toMatchObject({
+      required: true, provided: false, effects: [expect.objectContaining({ impact: 'unknown' })],
+    });
+    const warning = await sync('--yes');
+    expect(warning.exitCode, warning.stderr).toBe(0);
+    expect(warning.receipt).toMatchObject({
+      status: 'success', data: { affectedPlugins: null, active: { changed: true } },
+      diagnostics: [expect.objectContaining({ code: 'devSourceAffectedPluginsUnavailable', severity: 'warning' })],
+    });
+    expect((await readCatalogGenerationState(env)).sources[sourceId]?.active?.snapshotDigest)
+      .toBe(warning.receipt.data.active.snapshotDigest);
+    expect(await fs.readFile(projectIntent, 'utf8')).toBe('{broken');
+  });
+
+  it('refuses to refresh from a moved checkout or overwrite a damaged snapshot', async () => {
+    const { root, workspaceRoot, env } = await fixture();
+    const activated = await jsonCommand(['dev', 'source', 'activate', '--json'], workspaceRoot, env);
+    expect(activated.exitCode, activated.stderr).toBe(0);
+    const originalState = await readCatalogGenerationState(env);
+    const sync = (cwd: string) => jsonCommand(['dev', 'source', 'sync', '--force-build', '--yes', '--json'], cwd, env);
+    const moved = path.join(root, 'moved');
+    await fs.copy(workspaceRoot, moved);
+    const mismatch = await sync(moved);
+    expect(mismatch.exitCode, mismatch.stderr).toBe(3);
+    expect(mismatch.receipt.diagnostics).toEqual([expect.objectContaining({ code: 'sourcePathMismatch' })]);
+
+    const marker = path.join(workspaceRoot, '.aw', 'catalog', '.aw-generated.json');
+    await fs.writeFile(marker, '{bad snapshot');
+    const invalid = await sync(workspaceRoot);
+    expect(invalid.exitCode, invalid.stderr).toBe(3);
+    expect(invalid.receipt.diagnostics).toEqual([expect.objectContaining({ code: 'devSourceSnapshotInvalid' })]);
+    expect(await fs.readFile(marker, 'utf8')).toBe('{bad snapshot');
+    expect(await readCatalogGenerationState(env)).toEqual(originalState);
   });
 
   it('reports a healthy incompatible Active separately from damaged state', async () => {

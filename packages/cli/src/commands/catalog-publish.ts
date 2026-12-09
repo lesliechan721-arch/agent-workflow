@@ -1,9 +1,12 @@
 import crypto from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
 
 import fs from 'fs-extra';
 import {
   GENERATED_OUTPUT_MARKER_FILENAME,
+  MARKETPLACE_SOURCE_PATH,
+  readMarketplaceSourceMeta,
   validatePublishedCatalogSnapshot,
   type CatalogManifestV7Entry,
 } from '@lesliechan721/aw-plugin-core';
@@ -13,8 +16,14 @@ import {
   readDirectoryEntries,
   readDirectoryNames,
 } from '@lesliechan721/aw-plugin-core/fs-entries';
+import { tryParseStrictSemVer } from '@lesliechan721/aw-plugin-core/semver';
+
+import { commandResult, type CommandResult, type Confirmation } from '../output/public-result.js';
+import { assertSafeFileMutationPath } from '../utils/safe-fs.js';
 
 import {
+  catalogPublicationFailure,
+  CatalogPublicationInspectionError,
   disposeCatalogPublicationInspection,
   inspectCatalogPublicationApplyContext,
   inspectCatalogPublicationLiveContext,
@@ -46,6 +55,7 @@ import {
   type CatalogRemoteResolvedFrom,
 } from './catalog-publication-target.js';
 import {
+  CatalogWorkspaceMissingError,
   resolveCatalogWorkspaceRoot,
   type CatalogWorkspaceResolvedFrom,
 } from './catalog-workspace-resolution.js';
@@ -167,15 +177,23 @@ async function assertPublicationStatePathSafe(workspaceRoot: string): Promise<vo
     path.join(workspaceRoot, '.aw'),
     path.join(workspaceRoot, '.aw', 'publish'),
   ]) {
-    if (!(await fs.pathExists(candidate))) continue;
-    const stats = await fs.lstat(candidate);
-    if (!stats.isDirectory() || stats.isSymbolicLink()) {
-      throw new Error('Catalog publication state path must contain only regular local directories.');
-    }
+    await assertPublicationDirectorySafe(candidate);
   }
 }
 
-async function assertPublicationDirectorySafe(directoryPath: string, catalogVersion: string): Promise<boolean> {
+async function assertPublicationStateIgnored(context: {
+  repoRoot: string;
+  catalogWorkspaceRoot: string;
+  catalogVersion: string;
+  env: NodeJS.ProcessEnv;
+}): Promise<void> {
+  const journalPath = catalogPublicationJournalPath(context.catalogWorkspaceRoot, context.catalogVersion);
+  if (!(await publicationGitExit(context.repoRoot, ['check-ignore', '-q', journalPath], context.env))) {
+    throw new Error('Catalog publish state under .aw/publish must be ignored by Git. Add .aw/ to .gitignore.');
+  }
+}
+
+async function assertPublicationDirectorySafe(directoryPath: string, catalogVersion?: string): Promise<boolean> {
   let stats;
   try {
     stats = await fs.lstat(directoryPath);
@@ -184,6 +202,9 @@ async function assertPublicationDirectorySafe(directoryPath: string, catalogVers
     throw error;
   }
   if (!stats.isDirectory() || stats.isSymbolicLink()) {
+    if (catalogVersion === undefined) {
+      throw new Error('Catalog publication state path must contain only regular local directories.');
+    }
     throw new Error(`Catalog ${catalogVersion} publication state directory is damaged. Increase the Catalog version.`);
   }
   return true;
@@ -523,20 +544,20 @@ async function validatePersistentRepository(
         ? parentList.length !== 0
         : parentList.length !== 1 || parentList[0] !== journal.descriptor.parent)
     ) throw new Error('Pending Catalog publication repository identity changed.');
-    const verificationRoot = path.join(
-      path.dirname(repositoryRoot),
-      `.${path.basename(repositoryRoot)}.${crypto.randomUUID()}.verify`,
-    );
+    // Reconciliation can run in read-only mode. Git checkout also writes its index.
+    const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-catalog-verify-'));
+    const verificationRoot = path.join(scratch, 'tree');
     try {
       await fs.ensureDir(verificationRoot);
       await publicationGit(repositoryRoot, [
         '-c', 'core.autocrlf=false', '-c', 'core.eol=lf',
         '--work-tree', verificationRoot, 'checkout', '--quiet', journal.expectedCommit, '--', '.',
-      ], env, 'pendingRepositoryInvalid', 'Pending Catalog publication commit tree is damaged.');
+      ], { ...env, GIT_INDEX_FILE: path.join(scratch, 'index') },
+      'pendingRepositoryInvalid', 'Pending Catalog publication commit tree is damaged.', [scratch]);
       await assertSnapshotBinding(verificationRoot, journal.descriptor, journal.display);
       await assertNoPublishedOsMetadataFiles(verificationRoot);
     } finally {
-      await fs.remove(verificationRoot);
+      await fs.remove(scratch);
     }
   } catch (error) {
     throw new Error(
@@ -558,9 +579,6 @@ async function persistPublicationState(
   const repositoryPath = path.join(staging, catalogPublicationRepositoryName());
   const journalPath = path.join(staging, 'journal.json');
   try {
-    await publicationGit(preparation.repositoryRoot, [
-      'remote', 'remove', 'publish',
-    ], preparation.env, 'temporaryRepositoryFailed', 'Could not seal the publication repository.');
     await fs.ensureDir(staging);
     await fs.copy(preparation.repositoryRoot, repositoryPath, { dereference: false, errorOnExist: true });
     await writeCatalogPublicationJournalAtomic(journalPath, journal);
@@ -693,6 +711,7 @@ async function persistNewPlan(options: {
   descriptor: CatalogPublicationDescriptor;
   snapshotRoot: string;
   resolution: ReceiptResolution;
+  dryRun?: boolean;
 } & PersistPlanHooks): Promise<CatalogPublishPlanReceipt> {
   const { preparation, descriptor, snapshotRoot, resolution } = options;
   await assertPublicationStatePathSafe(preparation.catalogWorkspaceRoot);
@@ -701,10 +720,7 @@ async function persistNewPlan(options: {
   }
   const display = displayFromPreparation(preparation);
   const stateRoot = catalogPublicationDirectoryPath(preparation.catalogWorkspaceRoot, display.catalogVersion);
-  const journalPath = catalogPublicationJournalPath(preparation.catalogWorkspaceRoot, display.catalogVersion);
-  if (!(await publicationGitExit(preparation.repoRoot, ['check-ignore', '-q', journalPath], preparation.env))) {
-    throw new Error('Catalog publish state under .aw/publish must be ignored by Git. Add .aw/ to .gitignore.');
-  }
+  await assertPublicationStateIgnored({ ...preparation, catalogVersion: display.catalogVersion });
   if (await fs.pathExists(stateRoot)) {
     throw new Error(
       `Catalog ${display.catalogVersion} already has publication state. Use its existing plan or increase the Catalog version.`,
@@ -741,6 +757,13 @@ async function persistNewPlan(options: {
     display,
     preparedAt: new Date().toISOString(),
   };
+  await publicationGit(preparation.repositoryRoot, [
+    'remote', 'remove', 'publish',
+  ], preparation.env, 'temporaryRepositoryFailed', 'Could not seal the publication repository.');
+  if (options.dryRun) {
+    await validatePersistentRepository(preparation.repositoryRoot, journal, preparation.env);
+    return { command: 'catalog:publish:plan', state: journal.state, ...receiptBase(context, journal, resolution) };
+  }
   const persisted = await persistPublicationState(preparation, stateRoot, journal, {
     beforeFinalRename: async (paths) => {
       await options.beforeFinalRename?.(paths);
@@ -791,13 +814,29 @@ export async function persistCatalogPublicationPlan(options: {
   });
 }
 
+type PrepareCatalogPublicationOptions = PublicationTargetOptions & ReceiptResolution & PersistPlanHooks & {
+  officialPluginHistory?: readonly CatalogManifestV7Entry[];
+  sourcePluginVersionsAtBaseline?: Readonly<Record<string, string>>;
+};
+
+function assertCatalogVersionMatchesTag(version: string, expectedVersion: string | undefined): void {
+  if (expectedVersion !== undefined && version !== expectedVersion) {
+    throw new CatalogPublicationInspectionError(
+      'catalogVersionTagMismatch', 'The release tag version must exactly match catalog.version in plugins/marketplace-source.json.',
+    );
+  }
+}
+
 export async function prepareCatalogPublicationPlan(
-  options: PublicationTargetOptions & ReceiptResolution & PersistPlanHooks & {
-    officialPluginHistory?: readonly CatalogManifestV7Entry[];
-    sourcePluginVersionsAtBaseline?: Readonly<Record<string, string>>;
-  },
+  options: PrepareCatalogPublicationOptions,
+  ci?: { dryRun: boolean; expectedVersion?: string },
 ): Promise<CatalogPublishPlanReceipt> {
   const context = await inspectCatalogPublicationLiveContext(options);
+  if (ci) {
+    assertCatalogVersionMatchesTag(context.catalogVersion, ci.expectedVersion);
+    await assertPublicationStatePathSafe(context.catalogWorkspaceRoot);
+    await assertPublicationStateIgnored(context);
+  }
   const existing = await readExistingPlan(context, options);
   if (existing) return existing;
   const initialState = await remoteRefState(
@@ -825,11 +864,13 @@ export async function prepareCatalogPublicationPlan(
   }
   const preparation = await prepareCatalogPublicationInspection(options);
   try {
+    if (ci) assertCatalogVersionMatchesTag(preparation.prepared.catalogVersion, ci.expectedVersion);
     return await persistNewPlan({
       preparation,
       descriptor: preparation.descriptor,
       snapshotRoot: preparation.prepared.outputRoot,
       resolution: options,
+      dryRun: ci?.dryRun,
       beforeFinalRename: options.beforeFinalRename,
     });
   } finally {
@@ -1224,4 +1265,141 @@ export async function runCatalogPublishApplyCommand(options: {
   });
   for (const warning of result.warnings) options.io.stderr(`${warning}\n`);
   return result;
+}
+
+interface CatalogPublishCiDryRunData {
+  mode: 'dry-run';
+  readyToPublish: true;
+  workspaceIdentity: string;
+  catalogVersion: string;
+  branch: string;
+  tag: string;
+  snapshotDigest: string;
+  expectedCommit: string;
+  planDigest: string;
+  confirmation: null;
+}
+
+interface CatalogPublishCiApplyData {
+  mode: 'publish';
+  workspaceIdentity: string;
+  catalogVersion: string;
+  branch: string;
+  tag: string;
+  commit: string | null;
+  snapshotDigest: string | null;
+  planDigest: string | null;
+  expectedCommit?: string;
+  reconciliation: CatalogPublishApplyReceipt['reconciliation'] | null;
+  journalState: CatalogPublicationFailureOutcome['journalState'] | null;
+  remoteWriteAttempted: boolean;
+  remoteVerified: boolean;
+  confirmation: Confirmation | null;
+}
+
+export type CatalogPublishCiData = CatalogPublishCiDryRunData | CatalogPublishCiApplyData;
+
+export async function runCatalogPublishCi(options: {
+  cwd: string;
+  workspaceRoot?: string;
+  remote?: string;
+  branch?: string;
+  expectedTag?: string;
+  dryRun?: boolean;
+  yes?: boolean;
+  env: NodeJS.ProcessEnv;
+}): Promise<CommandResult<CatalogPublishCiData | { mode: 'publish'; confirmation: Confirmation }>> {
+  const command = 'dev.catalog.publish.ci';
+  const invalid = (message: string) => commandResult<never>(command, {}, { status: 'failed', diagnostics: [{
+    code: 'invalidArguments', severity: 'error', message,
+  }] });
+  if (options.dryRun && options.yes) return invalid('Choose either --dry-run or --yes.');
+
+  let expectedVersion: string | undefined;
+  if (options.expectedTag !== undefined) {
+    const tag = options.expectedTag;
+    const separator = tag.lastIndexOf('/');
+    const version = tag.slice(separator + 1);
+    if (separator === 0 || /[\s\p{Cc}]/u.test(tag) || !version.startsWith('v')
+      || !tryParseStrictSemVer(version.slice(1))) {
+      return invalid('Use v<semver> or <prefix>/v<semver> for --expected-tag.');
+    }
+    expectedVersion = version.slice(1);
+  }
+
+  const confirmation: Confirmation = {
+    required: true, provided: options.yes === true,
+    effects: [{ code: 'publishRemote', message: 'Publish the Catalog to the selected remote.', impact: 'shared' }],
+  };
+  if (!options.dryRun && !options.yes) {
+    return commandResult(command, { mode: 'publish', confirmation }, { status: 'blocked', diagnostics: [{
+      code: 'confirmationRequired', severity: 'error', message: 'Repeat the command with --yes to confirm the listed effects.',
+    }] });
+  }
+
+  let plan: CatalogPublishPlanReceipt | undefined;
+  let resolvedRoot: string | undefined;
+  try {
+    const workspace = await resolveCatalogWorkspaceRoot({
+      cwd: options.cwd, explicitRoot: options.workspaceRoot, mode: 'existing',
+    });
+    resolvedRoot = workspace.workspaceRoot;
+    if (expectedVersion !== undefined) {
+      await assertSafeFileMutationPath({
+        filePath: path.join(resolvedRoot, MARKETPLACE_SOURCE_PATH),
+        allowedRoot: resolvedRoot, label: 'Catalog Workspace metadata',
+      });
+      const metadata = await readMarketplaceSourceMeta(resolvedRoot);
+      assertCatalogVersionMatchesTag(metadata.catalog.version, expectedVersion);
+    }
+    const target = await resolveCatalogPublicationTarget({
+      workspaceRoot: resolvedRoot, remote: options.remote, branch: options.branch, env: options.env,
+      requireRemote: true,
+    });
+    if (!target.branchValid) return invalid('Use a valid Git branch name for --branch.');
+    if (target.remote === null) throw new Error('Select a configured Git remote with --remote.');
+    const input = {
+      workspaceRoot: resolvedRoot, remote: target.remote, branch: target.branch, env: options.env,
+      workspaceRootResolvedFrom: workspace.workspaceRootResolvedFrom,
+      remoteResolvedFrom: target.remoteResolvedFrom, branchResolvedFrom: target.branchResolvedFrom,
+    };
+    plan = await prepareCatalogPublicationPlan(input, { dryRun: options.dryRun === true, expectedVersion });
+    const { workspaceIdentity, catalogVersion, branch, tag, snapshotDigest, expectedCommit, planDigest } = plan;
+    if (options.dryRun) {
+      return commandResult<CatalogPublishCiDryRunData>(command, {
+        mode: 'dry-run', readyToPublish: true, workspaceIdentity, catalogVersion, branch, tag,
+        snapshotDigest, expectedCommit, planDigest, confirmation: null,
+      });
+    }
+    const result = await applyCatalogPublicationPlan({ ...input, expectedPlanDigest: planDigest });
+    return commandResult<CatalogPublishCiApplyData>(command, {
+      mode: 'publish', workspaceIdentity, catalogVersion, branch, tag, commit: result.commit, snapshotDigest,
+      planDigest, reconciliation: result.reconciliation, journalState: result.state,
+      remoteWriteAttempted: result.reconciliation !== 'already-published' && result.reconciliation !== 'already-remote',
+      remoteVerified: true, confirmation,
+    }, {
+      diagnostics: result.warnings.map((message) => ({ code: 'catalogPublicationCleanupWarning', severity: 'warning', message })),
+    });
+  } catch (error) {
+    if (error instanceof CatalogWorkspaceMissingError) throw error;
+    const failure = catalogPublicationFailure({ error, env: options.env,
+      sensitiveRoots: [options.cwd, ...(resolvedRoot ? [resolvedRoot] : [])] });
+    const diagnostics = [{ code: failure.code, severity: 'error' as const, message: failure.message }];
+    if (plan && error instanceof CatalogPublicationApplyFailure) {
+      const { planDigest, branch, tag, catalogVersion, expectedCommit, journalState, remoteWriteAttempted, remoteVerified } = error.outcome;
+      return commandResult<CatalogPublishCiApplyData>(command, {
+        mode: 'publish', workspaceIdentity: plan.workspaceIdentity, catalogVersion, branch, tag,
+        commit: remoteVerified ? expectedCommit : null, expectedCommit, snapshotDigest: plan.snapshotDigest,
+        planDigest, reconciliation: null, journalState, remoteWriteAttempted, remoteVerified, confirmation,
+      }, {
+        status: 'partial', diagnostics, nextActions: [
+          { kind: 'manual', message: 'If the original journal is available, reconcile the same plan digest with aw dev catalog publish apply.' },
+          { kind: 'manual', message: 'If the CI journal is gone, compare the branch and annotated tag with the expected commit before raising catalog.version and retrying.' },
+        ],
+      });
+    }
+    return commandResult<never>(command, {}, {
+      status: failure.code === 'catalogVersionTagMismatch' ? 'blocked' : 'failed', diagnostics,
+    });
+  }
 }

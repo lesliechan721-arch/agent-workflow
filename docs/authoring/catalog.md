@@ -97,7 +97,16 @@ aw dev source status --workspace-root "$workspace" --json
 > aw plugin install <sourceId>/my-plugin --scope user
 > ```
 
-测试完成后，安全停用本地开发源：
+修改插件后，先刷新开发源的 Active，再同步需要更新的插件。
+
+```bash
+aw dev source sync --workspace-root "$workspace" --json
+aw plugin sync <sourceId>/my-plugin
+```
+
+`dev source sync` 会在快照过期或缺失时构建新快照。需要强制重建当前快照时加 `--force-build`。若结果要求确认，核对影响后加 `--yes`。用 `data.affectedPlugins` 查找当前 User 与 Project 中引用此来源的插件。
+
+测试完成后，可以安全停用本地开发源。
 
 ```bash
 # 4. 停用本地开发源（安全移除该 managed Path source，不删除 .aw/catalog）
@@ -106,9 +115,26 @@ aw dev source deactivate --workspace-root "$workspace" --yes --json
 
 ---
 
-## 5. 远端发布计划、授权与应用
+## 5. 在 CI 中发布 Catalog
 
-外部 Catalog 分发采用严格的**两阶段发布与授权机制**：
+在已初始化的 Catalog Workspace 中生成 GitHub Actions 工作流，再提交该文件。
+
+```bash
+aw dev catalog init-ci --provider github --branch catalog --json
+```
+
+工作流在 PR 和默认分支提交时运行插件与快照校验。需要发布时，把 `plugins/marketplace-source.json` 中的 `catalog.version` 更新至目标版本并提交。给这个提交打上如 `release/catalog/v1.2.3` 的 Git tag，再将 tag 推送到远端触发发布。发布将更新 `catalog` 分支并创建 `catalog-v1.2.3` 分发 tag。通过 GitHub 手动运行工作流时，可以保留默认开启的 `dry_run` 先核验发布。
+
+在任意 CI 系统中，可以从干净的 Git 检出直接运行下列命令。给隔离 Git 仓库提供可读取及推送的凭据。GitHub 生成的工作流已通过临时 HTTPS Askpass 提供凭据。
+
+```bash
+aw dev catalog publish ci --branch catalog --expected-tag release/catalog/v1.2.3 --dry-run --json
+aw dev catalog publish ci --branch catalog --expected-tag release/catalog/v1.2.3 --yes --json
+```
+
+### 手动审查并授权发布
+
+需要在落盘后逐项审查发布计划时，使用两阶段命令。
 
 ```text
 [ Git 前置准备 ] ──> [ 审查计划 (Plan) ] ──> 生成 planDigest 与 Journal (prepared) ──> [ 人工授权核对 ] ──> [ 应用发布 (Apply) ] ──> 原子推送至远端 Git
@@ -165,6 +191,7 @@ aw dev catalog publish apply --workspace-root "$workspace" \
 发布过程中若遭遇网络中断或异常退出，所有恢复材料在远端写入前已在本地存盘。作者根据后续意图在两个路径中选择：
 
 1. **继续原发布计划（续跑）**：
+   - 若一次性 CI 的 Journal 和暂存仓库已丢失，先根据失败回执的 `expectedCommit` 核对远端发布分支和 annotated tag；需要重新发布时，递增 `catalog.version` 并重新运行 CI。
    - 若目标仍是完成该次已审查的发布，直接使用相同的 `data.planDigest` 重新运行 `publish apply`：
      ```bash
      aw dev catalog publish apply --workspace-root "$workspace" \

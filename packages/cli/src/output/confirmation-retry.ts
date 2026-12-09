@@ -112,6 +112,12 @@ export function verifiedConfirmationRetrySpec(
       }
       return withOptions(options, { requiresSameCwd: sameContext, usesStdinValue: raw.valueStdin === true });
     }
+    case 'dev.source.sync':
+      return withOptions([workspace, ['--force-build', raw.forceBuild]], { requiresSameCwd: true });
+    case 'dev.catalog.init-ci':
+      if (raw.force !== true) return undefined;
+      return withOptions([workspace, ['--provider', raw.provider], ['--branch', raw.branch],
+        ['--tag-pattern', raw.tagPattern], ['--force', raw.force]], { requiresSameCwd: sameWorkspace });
     case 'dev.source.activate':
     case 'dev.source.deactivate':
       return withOptions([workspace, ['--source-id', raw.sourceId], ['--primary', raw.primary],
@@ -124,11 +130,13 @@ export function verifiedConfirmationRetrySpec(
       return withOptions([workspace, output, ['--force', raw.force]], { requiresSameCwd: sameWorkspace
         || positionals.some((arg) => !path.isAbsolute(arg))
         || typeof raw.out === 'string' && !path.isAbsolute(raw.out) });
+    case 'dev.catalog.publish.ci':
     case 'dev.catalog.publish.apply':
+      if (raw.dryRun === true) return undefined;
       if (typeof raw.remote === 'string' && !/^[a-z\d][a-z\d._/-]*$/iu.test(raw.remote)) return undefined;
       if (typeof raw.branch === 'string' && !/^[a-z\d][a-z\d._/-]*$/iu.test(raw.branch)) return undefined;
       return withOptions([workspace, ['--remote', raw.remote], ['--branch', raw.branch],
-        ['--expected-plan-digest', raw.expectedPlanDigest]], { requiresSameCwd: sameWorkspace });
+        ['--expected-plan-digest', raw.expectedPlanDigest], ['--expected-tag', raw.expectedTag]], { requiresSameCwd: sameWorkspace });
     default:
       return undefined;
   }

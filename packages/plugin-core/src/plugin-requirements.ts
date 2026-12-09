@@ -211,7 +211,7 @@ const COMMAND_CAPABILITIES: Readonly<Record<string, RegisteredAwCapabilityId>> =
 
 function commandCapabilities(group: string, command: string | undefined, tail: string): AwCapabilityId[] {
   if (command === undefined) return []
-  const subcommand = tail.trim().split(/\s/u)[0] ?? ''
+  const [subcommand = '', action] = tail.trim().split(/\s+/u, 2)
   let capability: RegisteredAwCapabilityId | undefined
   if (group === 'dev') {
     capability = COMMAND_CAPABILITIES[`dev ${command} ${subcommand}`] ?? COMMAND_CAPABILITIES[`dev ${command}`]
@@ -224,7 +224,12 @@ function commandCapabilities(group: string, command: string | undefined, tail: s
       && !/(?:^|\s)--preflight(?:\s|$)/u.test(tail)) {
       capability = 'aw.catalog-authoring.v2'
     }
-    if (command === 'source' && ['activate', 'status', 'deactivate'].includes(subcommand)) {
+    if (command === 'catalog' && (subcommand === 'init-ci' || (subcommand === 'publish' && action === 'ci'))) {
+      capability = 'aw.catalog-publication.v3'
+    }
+    if (command === 'source' && subcommand === 'sync') {
+      capability = 'aw.catalog-dev-source.v3'
+    } else if (command === 'source' && ['activate', 'status', 'deactivate'].includes(subcommand)) {
       capability = 'aw.catalog-dev-source.v2'
     }
   } else if (group === 'source' && ['status', 'add', 'update', 'remove', 'sync'].includes(command)
