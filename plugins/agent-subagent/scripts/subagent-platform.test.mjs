@@ -641,20 +641,35 @@ test('stopOwnedTree retains launched root scope even when known contains a scope
   const directory = await temporary(t);
   const token = randomBytes(24).toString('hex');
   const gcFile = path.join(directory, 'grandchild.pid');
+  const gcTmpFile = `${gcFile}.tmp`;
+  const releaseFile = path.join(directory, 'release');
   const root = await safeSpawn(process.execPath, ['-e', `
     const { spawn } = require('node:child_process');
     const fs = require('node:fs');
-    const gc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { detached: false, stdio: 'ignore', env: process.env });
-    fs.writeFileSync(${JSON.stringify(gcFile)}, String(gc.pid));
+    const gc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { detached: false, stdio: 'ignore', env: process.env });
+    fs.writeFileSync(${JSON.stringify(gcTmpFile)}, String(gc.pid));
+    fs.renameSync(${JSON.stringify(gcTmpFile)}, ${JSON.stringify(gcFile)});
     gc.unref();
-    setTimeout(() => process.exit(0), 150);
+    const deadline = Date.now() + 15000;
+    const poll = setInterval(() => {
+      if (fs.existsSync(${JSON.stringify(releaseFile)}) || Date.now() >= deadline) {
+        clearInterval(poll);
+        process.exit(0);
+      }
+    }, 10);
   `], { cwd: directory, detached: true, stdio: 'ignore', env: { ...process.env, AW_SUBAGENT_PROCESS_TOKEN: token } });
+  const exited = once(root, 'close');
+  t.after(async () => {
+    await fs.writeFile(releaseFile, '').catch(() => {});
+    if (root.exitCode === null && root.signalCode === null) { try { process.kill(root.pid, 'SIGKILL'); } catch {} }
+  });
   const rootId = await root.identityReady;
   assert.ok(rootId?.scope);
-  const exited = once(root, 'close');
   while (!await fs.access(gcFile).then(() => true, () => false)) await new Promise((resolve) => setTimeout(resolve, 20));
   const gcPid = Number((await fs.readFile(gcFile, 'utf8')).trim());
+  assert.ok(Number.isSafeInteger(gcPid) && gcPid > 0);
   t.after(() => { try { process.kill(gcPid, 'SIGKILL'); } catch {} });
+  await fs.writeFile(releaseFile, '');
   await exited;
   const scopeless = [{ pid: rootId.pid, ppid: rootId.ppid, pgid: rootId.pgid, started: rootId.started }];
   const stopped = await stopOwnedTree(rootId.pid, scopeless, token);

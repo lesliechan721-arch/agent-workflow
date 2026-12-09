@@ -3,8 +3,9 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync, cpSync, chmodSync, existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import test from 'node:test';
+import nodeTest from 'node:test';
 import { fileURLToPath } from 'node:url';
+const test = (name, fn) => nodeTest(name, { skip: process.platform === 'win32' ? 'POSIX PATH shim fixture' : false }, fn);
 const evalRoot = fileURLToPath(new URL('../skills/browser-use/evals/', import.meta.url));
 const cases = ['behavior-cases.json','visual-cases.json'].flatMap(file => {
   const suite = JSON.parse(readFileSync(path.join(evalRoot,file)));

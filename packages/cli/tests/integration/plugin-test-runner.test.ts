@@ -1312,6 +1312,83 @@ describe('plugin script test runner', () => {
     expect(progress.some((event) => event.file === 'scripts/progress.test.mjs' && event.event === 'pass')).toBe(true);
   });
 
+  // Test Value Gate: --progress summary must suppress per-case dequeue/pass noise
+  // on passing runs while retaining redacted failure diagnostics and rejecting bad values.
+  it('supports --progress summary compact output on pass, full redacted output on failure, and rejects invalid modes', async () => {
+    const repoRoot = await makeTempRepo();
+    const manifest = await readManifest(repoRoot);
+    manifest.config = { fields: {
+      value: { type: 'string', sensitive: true },
+    } };
+    manifest.scripts = { tests: { node: ['./scripts/summary.test.mjs'] } };
+    await writeManifest(repoRoot, manifest);
+    const secret = 'summary-secret-token-98765';
+    await writeNodeTestFile(repoRoot, 'summary.test.mjs', [
+      "import assert from 'node:assert/strict';",
+      "import test from 'node:test';",
+      "test('passing case', () => { assert.equal(1, 1); });",
+      "test('skipped case', { skip: 'intentional' }, () => {});",
+    ].join('\n'));
+
+    const passOutput = captureOutput();
+    const passExit = await runPluginScriptTests(['git-commit', '--platform', 'codex', '--progress', 'summary'], {
+      repoRoot,
+      testConfigValues: { value: secret },
+      stdout: passOutput.stdout,
+      stderr: passOutput.stderr,
+    });
+    expect(passExit, passOutput.readStderr()).toBe(0);
+    const passStdout = passOutput.readStdout();
+    const passEvents = passStdout.split('\n')
+      .filter((line) => line.startsWith('AW_PLUGIN_TEST '))
+      .map((line) => JSON.parse(line.slice('AW_PLUGIN_TEST '.length)));
+    expect(passEvents.some((event) => event.event === 'dequeue' || event.event === 'pass' || event.event === 'diagnostic')).toBe(false);
+    expect(passEvents).toContainEqual(expect.objectContaining({
+      event: 'summary',
+      files: 1,
+      passed: 1,
+      failed: 0,
+      skipped: 1,
+      exitCode: 0,
+    }));
+    expect(passStdout).not.toContain('passing case');
+    expect(passStdout).toContain('git-commit / codex: passed (1 test file)');
+
+    await writeNodeTestFile(repoRoot, 'summary.test.mjs', [
+      "import assert from 'node:assert/strict';",
+      "import test from 'node:test';",
+      `test(${JSON.stringify(`broken ${secret}`)}, () => { assert.fail(${JSON.stringify(`leaked ${secret}`)}); });`,
+    ].join('\n'));
+    const failOutput = captureOutput();
+    const failExit = await runPluginScriptTests(['git-commit', '--platform', 'codex', '--progress=summary'], {
+      repoRoot,
+      testConfigValues: { value: secret },
+      stdout: failOutput.stdout,
+      stderr: failOutput.stderr,
+    });
+    expect(failExit).toBe(1);
+    const failStdout = failOutput.readStdout();
+    const failEvents = failStdout.split('\n')
+      .filter((line) => line.startsWith('AW_PLUGIN_TEST '))
+      .map((line) => JSON.parse(line.slice('AW_PLUGIN_TEST '.length)));
+    expect(failEvents.some((event) => event.event === 'fail' && event.name === 'broken [REDACTED]')).toBe(true);
+    expect(failEvents).toContainEqual(expect.objectContaining({
+      event: 'summary',
+      failed: 1,
+      exitCode: 1,
+    }));
+    expect(failStdout).toContain('leaked [REDACTED]');
+    expect(failStdout).not.toContain(secret);
+
+    const badOutput = captureOutput();
+    expect(await runPluginScriptTests(['git-commit', '--progress', 'quiet'], {
+      repoRoot,
+      stdout: badOutput.stdout,
+      stderr: badOutput.stderr,
+    })).toBe(1);
+    expect(badOutput.readStderr()).toContain('--progress must be one of: verbose, summary.');
+  });
+
   // Test Value Gate: isolating a heavy file must preserve full coverage across
   // the dedicated run and all remaining shards, with no silent missing target.
   it('covers selected files and the remaining shards without overlap', async () => {

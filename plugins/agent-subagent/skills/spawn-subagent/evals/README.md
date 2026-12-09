@@ -125,9 +125,11 @@ aw dev eval prepare agent-subagent spawn-subagent --suite lifecycle-timeout --pr
 
 `joint-workflow`、`joint-guide-only`、`executor-instructions` 分别覆盖联合工作流、Guide 单独可用和直接执行者。外部任务使用 `aw command run <来源>/<插件>/codex -- run`，传入 `--executor` 和 `--prompt-file` 或 `--prompt`，并按需要提供 `--instructions-file`。后续用原句柄 wait/read。用例前提、输入和证据范围见 [ROLE-BOUNDARY.md](ROLE-BOUNDARY.md)。
 
-以下检查使用已编译 CLI、pnpm 的已有依赖缓存、隔离 Home 和本地 Adapter。它执行公开 Eval prepare、Catalog 构建、安装、配置应用和命令回执读取，覆盖 J11、J12、J15、J16、J17。将 `npm_config_store_dir` 指向已缓存插件构建依赖的 pnpm store 基目录。
+以下检查使用已编译 CLI、pnpm 的已有依赖缓存、隔离 Home 和本地 Adapter。它执行公开 Eval prepare、Catalog 构建、安装、配置应用和命令回执读取，覆盖 J11、J12、J15、J16、J17。未设置 `npm_config_store_dir` 时自动读取仓根 `node_modules/.modules.yaml` 的 `storeDir`（或回退 `pnpm store path`），也可通过环境变量显式指定：
 
 ```bash
+pnpm eval:role-boundary:verify
+# 或显式指定 store 目录：
 npm_config_store_dir=/absolute/path/to/pnpm-store \
   node plugins/agent-subagent/skills/spawn-subagent/evals/role-boundary-public-contract.mjs --cli packages/cli/dist/index.js
 ```

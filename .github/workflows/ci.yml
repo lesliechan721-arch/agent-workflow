@@ -45,6 +45,9 @@ jobs:
       - name: Verify shipped Catalog User capability matrix
         if: matrix.suite == 'integration' && matrix.node == '24'
         run: node scripts/qualification/shipped-catalog-user.mjs
+      - name: Verify agent-subagent role-boundary public contract
+        if: matrix.suite == 'integration' && matrix.node == '24'
+        run: pnpm eval:role-boundary:verify
       - run: pnpm test:unit
         if: matrix.suite == 'unit'
       - run: pnpm test:integration

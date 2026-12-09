@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -89,6 +90,33 @@ async function calls(capture, workspace) {
   });
 }
 
+async function resolvePnpmStoreDir() {
+  const configured = process.env.npm_config_store_dir?.trim();
+  if (configured) return configured;
+
+  const modulesYamlPath = path.join(repo, 'node_modules', '.modules.yaml');
+  try {
+    const requireFromRepo = createRequire(path.join(repo, 'package.json'));
+    const { parse } = requireFromRepo('yaml');
+    const parsed = parse(await readFile(modulesYamlPath, 'utf8'));
+    if (typeof parsed?.storeDir === 'string' && path.isAbsolute(parsed.storeDir)) {
+      const info = await stat(parsed.storeDir).catch(() => null);
+      if (info?.isDirectory()) return parsed.storeDir;
+    }
+  } catch {
+    // Fall back to querying pnpm directly below.
+  }
+
+  const queried = await run('pnpm', ['store', 'path'], { cwd: repo, env: process.env });
+  const discovered = queried.exitCode === 0 ? queried.stdout.trim() : '';
+  if (discovered && path.isAbsolute(discovered)) {
+    const info = await stat(discovered).catch(() => null);
+    if (info?.isDirectory()) return discovered;
+  }
+
+  throw new Error('Cannot locate offline pnpm store. Run "pnpm install --frozen-lockfile" or supply npm_config_store_dir.');
+}
+
 async function main() {
   const parsed = parseArgs({ options: { cli: { type: 'string' }, help: { type: 'boolean' } }, strict: true });
   if (parsed.values.help) {
@@ -137,10 +165,11 @@ lines.once('line', async (line) => {
   process.exit(0);
 });
 `);
+    const pnpmStoreDir = await resolvePnpmStoreDir();
     const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, USERPROFILE: home,
       AW_HOME: path.join(home, 'aw'), TMPDIR: temp, CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1',
       GIT_CONFIG_GLOBAL: path.join(root, 'unused-git-config'), LANG: 'C.UTF-8', npm_config_offline: 'true',
-      ...(process.env.npm_config_store_dir && { npm_config_store_dir: process.env.npm_config_store_dir }),
+      npm_config_store_dir: pnpmStoreDir,
       PUBLIC_FIXTURE_VALUE: 'explicit-local-value' };
     const agentSubagent = {
       subagentCommands: [{ key: 'fixture-external', ...localAdapterBinding,

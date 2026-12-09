@@ -58,6 +58,7 @@ import { writePluginConfigStore } from '../src/utils/plugin-config.js';
 
 type PluginTestPlatformSelection = PlatformTarget | 'both';
 type NativeTestMode = 'fixture' | 'installed' | 'source-candidate';
+type PluginTestProgressMode = 'verbose' | 'summary';
 
 export interface PluginTestRunnerOptions {
   repoRoot?: string;
@@ -82,6 +83,7 @@ interface ParsedArgs {
   excludeTestFile?: string;
   nativeMode: NativeTestMode;
   nativeContext?: string;
+  progressMode: PluginTestProgressMode;
 }
 
 interface PreparedPluginTestBundle {
@@ -146,6 +148,7 @@ function parseArgs(args: string[]): ParsedArgs {
     scope: 'user',
     platform: 'both',
     nativeMode: 'fixture',
+    progressMode: 'verbose',
   };
   const positional: string[] = [];
 
@@ -207,6 +210,12 @@ function parseArgs(args: string[]): ParsedArgs {
         throw new Error('--test-shard must be index/total with positive safe integers and index <= total.');
       }
       parsed.testShard = value;
+    } else if (arg === '--progress' || arg.startsWith('--progress=')) {
+      const value = arg === '--progress' ? args[++index] : arg.slice('--progress='.length);
+      if (value !== 'verbose' && value !== 'summary') {
+        throw new Error('--progress must be one of: verbose, summary.');
+      }
+      parsed.progressMode = value;
     } else if (arg.startsWith('-')) {
       throw new Error(`Unknown option "${arg}".`);
     } else {
@@ -218,7 +227,7 @@ function parseArgs(args: string[]): ParsedArgs {
     throw new Error('Use either <plugin> or --all, not both.');
   }
   if (!parsed.all && positional.length !== 1) {
-    throw new Error('Usage: pnpm plugin:test <plugin> | --all [--scope user|project] [--platform <target>|both] [--test-name <pattern>] [--test-concurrency <workers>] [--test-shard <index/total>] [--test-shard-profile windows-ci] [--test-file <path> | --exclude-test-file <path>].');
+    throw new Error('Usage: pnpm plugin:test <plugin> | --all [--scope user|project] [--platform <target>|both] [--progress verbose|summary] [--test-name <pattern>] [--test-concurrency <workers>] [--test-shard <index/total>] [--test-shard-profile windows-ci] [--test-file <path> | --exclude-test-file <path>].');
   }
   if (parsed.testFile && (parsed.all || parsed.excludeTestFile)) {
     throw new Error('--test-file requires one plugin and cannot be combined with --exclude-test-file.');
@@ -678,6 +687,7 @@ async function runPreparedPluginTests(options: {
   testShard?: string;
   nodeTestShard?: string;
   testShardProfile?: ParsedArgs['testShardProfile'];
+  progressMode: PluginTestProgressMode;
   env: NodeJS.ProcessEnv;
   testConfigValues?: Record<string, PluginConfigValue>;
   stdout: (text: string) => void;
@@ -788,7 +798,8 @@ async function runPreparedPluginTests(options: {
 
     const testFiles = entries.map((entry) => path.join(bundleRoot, entry));
     const started = performance.now();
-    const progress = (event: Record<string, unknown>): void => {
+    const summaryCounts = { passed: 0, failed: 0, skipped: 0 };
+    const emitProgress = (event: Record<string, unknown>): void => {
       const file = typeof event.file === 'string' ? path.relative(bundleRoot, event.file).split(path.sep).join('/') : undefined;
       const name = event.name === event.file ? file : event.name;
       const line = JSON.stringify({
@@ -801,7 +812,23 @@ async function runPreparedPluginTests(options: {
       });
       options.stdout(`AW_PLUGIN_TEST ${line}\n`);
     };
-    progress({
+    const progress = (event: Record<string, unknown>): void => {
+      const kind = event.event;
+      const isFileWrapper = typeof event.file === 'string' && event.name === event.file;
+      if (!isFileWrapper) {
+        if (kind === 'pass') {
+          if (event.skip) summaryCounts.skipped += 1;
+          else summaryCounts.passed += 1;
+        } else if (kind === 'fail') {
+          summaryCounts.failed += 1;
+        }
+      }
+      if (options.progressMode === 'summary' && (kind === 'dequeue' || kind === 'pass' || kind === 'diagnostic')) {
+        return;
+      }
+      emitProgress(event);
+    };
+    emitProgress({
       event: 'start', files: entries, shard: options.testShard,
       ...(options.testShardProfile ? { nodeShard: nodeTestShard } : {}),
     });
@@ -813,11 +840,13 @@ async function runPreparedPluginTests(options: {
       for (const binding of preferred) portableContext.tools[binding.key] = { state: 'unavailable', protocol: nativeContext.tools[binding.key]!.protocol, code: 'nativePortableContract' };
       backendEnvironments.push({ ...spawnEnv, AW_NATIVE_TOOL_CONTEXT: JSON.stringify(portableContext) });
     }
-    const heartbeat = setInterval(() => progress({ event: 'running' }), 30_000);
+    const heartbeat = setInterval(() => emitProgress(
+      options.progressMode === 'summary' ? { event: 'running', ...summaryCounts } : { event: 'running' },
+    ), 30_000);
     let result: NodeTestResult = { exitCode: 0, stdout: '', stderr: '' };
     try {
       for (const [index, backendEnv] of backendEnvironments.entries()) {
-        if (Object.keys(nativeContext.tools).length > 0) progress({ event: 'native-backend', mode: options.native.nativeMode, backend: index === 1 ? 'portable' : Object.values(nativeContext.tools).some((tool) => tool.state === 'ready') ? 'native' : 'portable' });
+        if (Object.keys(nativeContext.tools).length > 0) emitProgress({ event: 'native-backend', mode: options.native.nativeMode, backend: index === 1 ? 'portable' : Object.values(nativeContext.tools).some((tool) => tool.state === 'ready') ? 'native' : 'portable' });
         const attempt = await runNodeTest({
           testFiles,
           cwd: canonicalProjectRoot,
@@ -831,9 +860,12 @@ async function runPreparedPluginTests(options: {
         result = { exitCode: attempt.exitCode === 0 ? result.exitCode : attempt.exitCode, stdout: result.stdout + attempt.stdout, stderr: result.stderr + attempt.stderr };
       }
     } finally { clearInterval(heartbeat); }
+    if (options.progressMode === 'summary') {
+      emitProgress({ event: 'summary', files: entries.length, ...summaryCounts, exitCode: result.exitCode ?? 1 });
+    }
     const stdout = redactPluginScriptOutput(result.stdout, writtenContext.sensitiveValues);
     const stderr = redactPluginScriptOutput(result.stderr, writtenContext.sensitiveValues);
-    if (stdout.trim()) {
+    if (stdout.trim() && (options.progressMode !== 'summary' || result.exitCode !== 0)) {
       options.stdout(stdout);
     }
     if (stderr.trim()) {
@@ -943,6 +975,7 @@ async function runPreparedPluginSelection(options: {
           testShard: parsed.testShard,
           nodeTestShard,
           testShardProfile: parsed.testShardProfile,
+          progressMode: parsed.progressMode,
           env: options.env,
           testConfigValues: options.testConfigValues,
           stdout: options.stdout,
