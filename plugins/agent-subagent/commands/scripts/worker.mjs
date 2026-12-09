@@ -40,6 +40,7 @@ export async function runWorker(directory) {
   let snapshot = await readJson(path.join(directory, 'snapshot.json'), 16384);
   let child, writer, candidate, readyDiagnostics, fault, faultDiagnostic, exited = false, closed = false, adapterExitCode = null;
   let stopReason, stoppingAt, eventSequence = 0, stderrBytes = 0, writes = Promise.resolve(), eventWrites = Promise.resolve();
+  let snapshotWrites = Promise.resolve();
   let binding = { recoverable: false };
   let answer = { kind: 'missing', bytes: 0 };
   let answerGeneration = 0, bindingTurnVersion = 0;
@@ -48,9 +49,16 @@ export async function runWorker(directory) {
   let adapterIdle = false, draining = false, closingStarted = false;
   const protocol = createProtocolState();
   const sanitize = (value) => redact(value, prepared.environment, prepared.secretValues);
-  const state = async (next, extra = {}) => {
-    snapshot = { ...snapshot, ...extra, state: next, sequence: snapshot.sequence + 1 };
-    await atomicJson(path.join(directory, 'snapshot.json'), snapshot);
+  const state = (next, update = {}) => {
+    const operation = snapshotWrites.then(async () => {
+      const extra = typeof update === 'function' ? update(snapshot) : update;
+      const updated = { ...snapshot, ...extra, state: next ?? snapshot.state, sequence: snapshot.sequence + 1 };
+      if (extra.ready) updated.initializationSequence = updated.sequence;
+      await atomicJson(path.join(directory, 'snapshot.json'), updated);
+      snapshot = updated;
+    });
+    snapshotWrites = operation.catch(() => {});
+    return operation;
   };
   const event = (value) => {
     const operation = eventWrites.then(async () => {
@@ -94,13 +102,19 @@ export async function runWorker(directory) {
   };
   const settleOutbox = async (name, input, delivery) => {
     if (delivery.status === 'submitted') {
+      await eventWrites;
+      const ackSeq = Number.isSafeInteger(input.ackSeq) && input.ackSeq >= 0 ? input.ackSeq : 0;
+      await state(undefined, ({ lastDeliveredSeq }) => ({
+        awaitingParent: false, lastDeliveredSeq: Math.max(lastDeliveredSeq ?? 0, ackSeq),
+      }));
       await fs.unlink(path.join(directory, 'outbox', name)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+      // A passive delivery can overlap a new explicit receive call.
+      if (!closingStarted && !stopReason && bridge.isAwaitingParent()) await state(undefined, { awaitingParent: true });
     } else {
       await saveGap(run, name, input, delivery.status, delivery.code, delivery.message ? sanitize(delivery.message) : undefined);
       await event({ type: 'delivery', gap: name });
     }
     outboxInFlight.delete(name);
-    if (adapterIdle) await maybeDrain();
   };
   const flushOutbox = async () => {
     if (!bridge || stopReason || draining || closingStarted || !ready || !communicationEnabled) return;
@@ -169,7 +183,28 @@ export async function runWorker(directory) {
     }
     answer = { kind: 'missing', bytes: 0 };
     mirrorOutputWritten = undefined;
-    await state(snapshot.state, { answerKind: answer.kind, answerBytes: answer.bytes });
+    await state(undefined, { answerKind: answer.kind, answerBytes: answer.bytes });
+  };
+  const confirmPendingTurnBoundaryDelivery = () => {
+    if (passiveDelivery !== 'turn-boundary' || pendingDeliveries.size === 0) return;
+    const confirmed = writes.then(async () => {
+      if (closingStarted || stopReason) return;
+      // The bridge only submits passive input once the adapter is idle.
+      // A child tool call now proves that the new turn began.
+      for (const [id, pending] of pendingDeliveries) {
+        if (pending.confirmedByChild) continue;
+        pending.confirmedByChild = true;
+        if (pending.hadCompleteAnswer &&
+            bindingTurnVersion === pending.beforeBindingVersion &&
+            answerGeneration === pending.beforeAnswerGeneration) {
+          await invalidateSupersededTurn({ clearTurnId: true });
+        }
+        pending.resolve({ status: 'submitted' });
+        await outboxSettleById.get(id);
+      }
+    });
+    writes = confirmed.catch((error) => markFault('runStateUnavailable', error));
+    return confirmed;
   };
   const saveAnswer = async (rawText) => {
     const content = sanitize(rawText);
@@ -186,7 +221,7 @@ export async function runWorker(directory) {
         mirrorOutputWritten = false;
       }
     }
-    await state(snapshot.state, { answerKind: answer.kind, answerBytes: answer.bytes });
+    await state(undefined, { answerKind: answer.kind, answerBytes: answer.bytes });
   };
   const saveDraft = async (rawText) => {
     const content = sanitize(rawText);
@@ -194,7 +229,7 @@ export async function runWorker(directory) {
     await atomicText(path.join(directory, 'draft.md'), content);
     if (answer.kind !== 'complete') {
       answer = { kind: 'draft', bytes: Buffer.byteLength(content) };
-      await state(snapshot.state, { answerKind: answer.kind, answerBytes: answer.bytes });
+      await state(undefined, { answerKind: answer.kind, answerBytes: answer.bytes });
     }
   };
   const acceptEvent = async (frame) => {
@@ -228,19 +263,19 @@ export async function runWorker(directory) {
       readyDiagnostics = frame.diagnostics ? sanitizeDiagnostics(frame.diagnostics, prepared.environment, prepared.secretValues) : undefined;
       await state(stopReason ? 'closing' : 'running', { ready: true, initialization: frame.initialization,
         resume: frame.initialization.capabilities.resume.status,
-        ...(readyDiagnostics ? { diagnostics: summarizeDiagnostics(readyDiagnostics) } : {}),
-        initializationSequence: snapshot.sequence + 1 });
+        ...(readyDiagnostics ? { diagnostics: summarizeDiagnostics(readyDiagnostics) } : {}) });
     } else if (frame.type === 'message') {
       await recordChildMessage(frame.text);
     } else if (frame.type === 'delivery') {
       const pending = pendingDeliveries.get(frame.id);
       if (!pending) fail('protocolInvalid', 'The delivery does not match a pending input.');
+      pendingDeliveries.delete(frame.id);
+      if (pending.confirmedByChild) return;
       if (frame.status === 'submitted' && pending.hadCompleteAnswer &&
           bindingTurnVersion === pending.beforeBindingVersion &&
           answerGeneration === pending.beforeAnswerGeneration) {
         await invalidateSupersededTurn({ clearTurnId: true });
       }
-      pendingDeliveries.delete(frame.id);
       const settled = outboxSettleById.get(frame.id);
       const { protocolVersion: _v, type: _t, id: _id, ...delivery } = frame;
       pending.resolve(delivery);
@@ -256,7 +291,7 @@ export async function runWorker(directory) {
       closingStarted = true;
       adapterIdle = false;
       void closeBridge(frame.reason);
-      await state('closing');
+      await state('closing', { awaitingParent: false });
       stoppingAt ??= Date.now();
     } else if (frame.type === 'result') {
       const { protocolVersion, type, sessionId, text, ...metadata } = frame;
@@ -271,7 +306,7 @@ export async function runWorker(directory) {
       candidate = { ...metadata };
       if (candidate.message) candidate.message = sanitize(candidate.message);
       if (candidate.model) candidate.model = sanitize(candidate.model);
-      if (candidate.initialization?.capabilities.resume) await state(snapshot.state, { resume: candidate.initialization.capabilities.resume.status });
+      if (candidate.initialization?.capabilities.resume) await state(undefined, { resume: candidate.initialization.capabilities.resume.status });
       stoppingAt ??= Date.now();
     }
   };
@@ -291,9 +326,18 @@ export async function runWorker(directory) {
           if (!ready || !communicationEnabled || draining || closingStarted || stopReason) {
             fail('runClosed', 'The parent channel is closed.');
           }
+          await confirmPendingTurnBoundaryDelivery();
           await recordChildMessage(text);
         },
         submitInput,
+        onAwaitingParentChange: (awaitingParent) => {
+          const publish = async () => {
+            if (awaitingParent) await confirmPendingTurnBoundaryDelivery();
+            await state(undefined, { awaitingParent: !closingStarted && !stopReason && bridge.isAwaitingParent() });
+          };
+          void publish().catch((error) => markFault('runStateUnavailable', error));
+        },
+        onReceiveDelivered: (id) => outboxSettleById.get(id),
         canSubmitInput: () => {
           if (!ready || !communicationEnabled || draining || closingStarted || stopReason) return false;
           if (passiveDelivery === 'in-turn') return true;
@@ -349,9 +393,9 @@ export async function runWorker(directory) {
         stopSent = true; stoppingAt ??= now;
         run.meta.stopRequested = stopReason;
         await atomicJson(path.join(directory, 'owner.json'), run.meta);
-        await state('closing');
-        if (!exited && !candidate) writeFrame({ protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'stop', reason: stopReason }).catch(() => markFault('adapterInputClosed'));
         void closeBridge(stopReason === 'channelError' ? 'error' : 'cancelled');
+        await state('closing', { awaitingParent: false });
+        if (!exited && !candidate) writeFrame({ protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'stop', reason: stopReason }).catch(() => markFault('adapterInputClosed'));
       }
       if (!stopReason && snapshot.state === 'running' && communicationEnabled && !draining) {
         // Idle handling also flushes the outbox. Serialize both scans before either can claim the same record.
@@ -445,7 +489,7 @@ export async function runWorker(directory) {
   // Save the fixed clock before publishing the result. Failed writes never extend its TTL.
   await atomicJson(path.join(directory, 'owner.json'), run.meta);
   await atomicJson(path.join(directory, 'final.json'), final);
-  await state(final.state, { answerKind: final.answerKind, answerBytes: final.answerBytes,
+  await state(final.state, { answerKind: final.answerKind, answerBytes: final.answerBytes, awaitingParent: false,
     ...(final.initialization ? { initialization: final.initialization,
       initializationSequence: snapshot.ready ? snapshot.initializationSequence : snapshot.sequence + 1 } : {}),
     // Keep ready diagnostics as the comparison point for later result reads.

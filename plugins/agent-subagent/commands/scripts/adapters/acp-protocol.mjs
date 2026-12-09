@@ -1,11 +1,12 @@
-import { AdapterError, identifier, object, text } from './presets.mjs';
-import { RpcError } from './transport.mjs';
+import { AdapterError } from './acp-presets.mjs';
+import { ADAPTER_PROTOCOL_VERSION, identifier, object, text } from '../runtime/contracts.mjs';
+import { RpcError } from './acp-transport.mjs';
 
 const advertised = (value) => value === true || object(value);
 const array = (value) => Array.isArray(value) ? value : [];
 
 export async function initialize(rpc) {
-  const info = { name: 'aw-subagent-acp', version: '0.1.0' };
+  const info = { name: 'aw-subagent', version: String(ADAPTER_PROTOCOL_VERSION) };
   const send = (protocolVersion) => rpc.request('initialize', {
     protocolVersion,
     ...(protocolVersion === 2 ? { info, capabilities: {} } : {}),
@@ -39,10 +40,10 @@ export async function initialize(rpc) {
 }
 
 export function isMcpRejection(error) {
-  return error instanceof RpcError && (
-    error.data?.field === 'mcpServers' ||
-    /\b(?:mcp|mcpServers|stdio server)\b/iu.test(error.message) && /reject|unsupported|not support|disabled|invalid|failed|forbidden/iu.test(error.message)
-  );
+  if (!(error instanceof RpcError)) return false;
+  if (error.data?.field !== undefined) return error.data.field === 'mcpServers';
+  return /(?<![\w/\\.-])(?:mcp|mcpServers|stdio server)(?![\w/\\.-])/iu.test(error.message) &&
+    /reject|unsupported|not support|disabled|invalid|failed|forbidden/iu.test(error.message);
 }
 
 function configOption(session, category) {
@@ -52,6 +53,24 @@ function configOption(session, category) {
 
 function choiceList(option) {
   return array(option?.options).flatMap((entry) => Array.isArray(entry?.options) ? entry.options : [entry]);
+}
+
+export async function selectAutoMode(session, details) {
+  const { rpc, sessionId, dialect } = session;
+  if (dialect.version === 1 && details?.modes?.currentModeId === 'auto') return details;
+  const option = configOption(details, 'mode');
+  try {
+    if (choiceList(option).some((choice) => choice?.value === 'auto')) {
+      const configId = option.configId ?? option.id;
+      const { configOptions } = await rpc.request('session/set_config_option', { sessionId, configId, value: 'auto' }) ?? {};
+      if (configOption({ configOptions }, 'mode')?.currentValue === 'auto') return { ...details, configOptions };
+    } else if (dialect.version === 1 && array(details?.modes?.availableModes).some((mode) => mode?.id === 'auto')) {
+      if (await session.setLegacyAutoMode()) return details;
+    }
+  } catch (error) {
+    if (error instanceof AdapterError) throw error;
+  }
+  throw new AdapterError('permissionModeUnavailable', 'The ACP agent did not advertise and confirm auto mode.');
 }
 
 const settings = [
@@ -76,26 +95,32 @@ export async function configure(rpc, dialect, session, sessionId, { acpMode, mod
           if (effective?.currentValue !== value) throw new Error('Value not applied');
         }
       } else if (dialect.version === 1 && setting.legacy && object(session?.[setting.legacy[0]])) {
-        const [, method, field] = setting.legacy;
+        const [details, method, field] = setting.legacy;
         await rpc.request(method, { sessionId, [field]: value });
+        if (field === 'modelId') session = { ...session, [details]: { ...session[details], currentModelId: value } };
       } else throw new Error('Option not available');
     } catch (error) {
       if (error instanceof AdapterError) throw error;
       throw new AdapterError(setting.error, `The ACP agent could not apply the requested ${setting.label}.`);
     }
   }
+  return session;
 }
 
 function bounded(value, size) {
   return text(value) && value ? [...value].slice(0, size).join('') : undefined;
 }
 
+export function currentModel(session, dialect) {
+  const value = configOption(session, 'model')?.currentValue ?? (dialect.version === 1 ? session?.models?.currentModelId : undefined);
+  return identifier(value) ? value : undefined;
+}
+
 export function describeModels(session, dialect) {
   const modelOption = configOption(session, 'model');
   const effortOption = configOption(session, 'thought_level');
   const legacy = dialect.version === 1 ? session?.models : undefined;
-  const modelId = modelOption?.currentValue ?? legacy?.currentModelId;
-  const defaultModel = identifier(modelId) ? modelId : undefined;
+  const defaultModel = currentModel(session, dialect);
   const choices = modelOption ? choiceList(modelOption) : array(legacy?.availableModels);
   const unique = new Map();
   for (const choice of choices) {
@@ -116,6 +141,7 @@ export function describeModels(session, dialect) {
   const defaultEffort = identifier(effort) ? effort : undefined;
   const supportedEfforts = [...allEfforts].slice(0, 128);
   if (allEfforts.has(defaultEffort) && !supportedEfforts.includes(defaultEffort)) supportedEfforts[127] = defaultEffort;
+  if (allEfforts.has(defaultEffort) && unique.has(defaultModel)) unique.get(defaultModel).defaultEffort = defaultEffort;
   return { status: 'supported', models, defaultModel, supportedEfforts, defaultEffort };
 }
 

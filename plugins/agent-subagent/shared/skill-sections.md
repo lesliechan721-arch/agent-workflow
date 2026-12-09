@@ -44,7 +44,7 @@ short-description: 按任务复杂度/档位确定原生执行方案、组织隔
 - **池内过滤与排座**（调用方提供候选池时）：写了 `tiers` 且不含当前档位或写了 `useWhen` 且不匹配当前场景均直接排除（故障兜底仅首选不可用后启用）。单席按 `命中 useWhen > 仅命中 tiers > 通用项`，**同级优先满足异构/避让要求再按表序**；多席异构定首席后跨有效项凑不同家族；@@INLINE_STRICT_STOP_CLAUSE@@
 - **原生选模型与缺档借位**：从@@NATIVE_SOURCES_LABEL@@匹配当前档位与专长描述的具体 `model`@@NATIVE_EFFORT_PHRASE@@@@NATIVE_REDLINE_FILTER_HINT@@；仅当轮明确要求沿用当前模型或宿主未暴露目录时才省略 `model`。允许目录内缺少目标档模型（绝不越过 `strict`）时，沿 `fast < standard < strong < frontier` 借最近可用档模型（等距优先高档）并透明披露。
 - **按 `efforts` 形态定强度**：
-  - **锁死 1 项 / 固定变体 / 无独立强度**：仅 1 项直接采用（作为独立强度参数，或用于解析家族变体 ID）；无独立推理强度或已固定强度后缀（如 `*-high`）的模型省略独立强度参数。
+  @@INLINE_LOCKED_EFFORT_LINE@@
   - **省略 `efforts`**：不再二次判难度，始终按**任务原始目标档位**（含缺档借位情形）查上方预算锚点。
   - **显式多项 `efforts`**：在 `efforts ∩ 模型支持强度` 内按本轮相对轻/中/重（结合预算倾向与调用方轻重提示）直选一档；空交集软偏好回退基线并披露，硬要求停报缺口。
 - **多席异构**：@@NATIVE_HETEROGENEITY_HINT@@。
@@ -101,8 +101,8 @@ short-description: 按任务复杂度/档位确定原生执行方案、组织隔
 <!-- aw:delegation-external -->
 ### 非 `native` 外部委派
 
-- **启动（含 `run --interactive`）、等待、读取、停止或找回句柄（`run` / `wait` / `read` / `stop` / `list`）**：读取外部执行协议（`references/external-execution.md`），通过 AW 托管命令执行；默认异步免桥、文件优先交付（单席一步直出加 `--wait`）。
-- **运行中发消息与收事件（`send` / `wait --since`）、终态续跑（`run --resume`）或失联回拉（`read --recover`）**：读取通讯与恢复（`references/communication.md`）。
+- **常规委派生命周期（`run` / `wait` / `send` / `read` / `stop` / `list`）**：读取外部执行协议（`references/external-execution.md`），通过 AW 托管命令执行。
+- **游标重放与投递缺口（`--since`）、终态续跑（`run --resume`）或失联回拉（`read --recover`）**：读取通讯与恢复（`references/communication.md`）。
 <!-- /aw:delegation-external -->
 
 <!-- aw:selection-intro-native -->
@@ -124,7 +124,7 @@ short-description: 按任务复杂度/档位确定原生执行方案、组织隔
 <!-- /aw:step1-pool-rules -->
 
 <!-- aw:step3-effort-rules -->
-## Step 3：按 `efforts` 形态定强度与家族变体解析
+## Step 3：@@STEP3_HEADING@@
 
 模型支持强度按模型目录从低到高排序（目录未知时按 `minimal < low < medium < high < xhigh < max < ultra`）：
 
@@ -132,9 +132,7 @@ short-description: 按任务复杂度/档位确定原生执行方案、组织隔
 | --- | --- |
 | @@SINGLE_OR_NONE_EFFORT_LABEL@@ | @@SINGLE_OR_NONE_EFFORT_RULE@@ |
 | **省略 `efforts`**（无子集限制 / 无池选型） | **不再二次判难度**（除非当轮显式要求升降强度）。始终按**任务原始目标档位**（含 Step 2 缺档借位情形）取当前预算基线（@@ADAPTIVE_EFFORT_RULE@@）。 |
-| **显式多项 `efforts`**（如 `[low, high, max]`、`[high, xhigh]`） | 模型已在 Step 1–2 确定，直接在 `efforts ∩ 模型支持强度` 内按本轮任务相对轻/中/重（结合当前预算倾向与调用方轻重提示）直选一档；交集为空时软偏好回退基线并披露，硬要求停报缺口。 |
-
-@@FAMILY_WILDCARD_RULE@@
+| **显式多项 `efforts`**（如 `[low, high, max]`、`[high, xhigh]`） | 模型已在 Step 1–2 确定，直接在 `efforts ∩ 模型支持强度` 内按本轮任务相对轻/中/重（结合当前预算倾向与调用方轻重提示）直选一档；交集为空时软偏好回退基线并披露，硬要求停报缺口。 |@@FAMILY_WILDCARD_BLOCK@@
 <!-- /aw:step3-effort-rules -->
 
 <!-- aw:intent-routing-native -->
@@ -170,7 +168,7 @@ short-description: 按任务复杂度/档位确定原生执行方案、组织隔
 
 ## Step 2：懒加载定向自省（`inspect`）与目录选模型
 
-仅对**进入本轮范围的外部执行器**，且满足“需要挑模型”“需要解析含 `*` 的家族通配”或“需要核验模型支持强度 / 预算默认基线且静态目录未声明”时并发执行定向 `inspect`（单批最多 16 个 key；已有结果覆盖本次查询范围时直接复用，**绝不为 `scope: prefer` 预扫池外执行器**）：
+仅对**进入本轮范围的外部执行器**，且满足“需要挑模型”或“需要核验模型支持强度 / 预算默认基线且静态目录未声明”时并发执行定向 `inspect`（单批最多 16 个 key；已有结果覆盖本次查询范围时直接复用，**绝不为 `scope: prefer` 预扫池外执行器**）：
 
 ```text
 {{aw.command}} inspect --executor "<k1>" --executor "<k2>"
@@ -204,7 +202,7 @@ short-description: 按任务复杂度/档位确定原生执行方案、组织隔
 
 ## Step 2：按需外部定向自省与原生目录选模型
 
-仅当用户**当轮明确点名**外部执行器且需要挑模型、解析家族通配或核验支持强度时，定向探测该目标（已有结果覆盖本次查询范围时复用；点名 `explicit-only` 模型需核验强度时查询加 `--include-explicit`）：
+仅当用户**当轮明确点名**外部执行器且需要挑模型或核验支持强度时，定向探测该目标（已有结果覆盖本次查询范围时复用；点名 `explicit-only` 模型需核验强度时查询加 `--include-explicit`）：
 
 ```text
 {{aw.command}} inspect --executor "<key>"
@@ -338,7 +336,7 @@ short-description: 按任务复杂度/档位确定原生执行方案、组织隔
 完整执行规范见 [SKILL.md](SKILL.md)；按决策阶段按需读取资料，命中 0 跳快路径时无需预读选型文档：
 
 - 需要按默认候选池、目录画像、4 档能力或自适应 `efforts` 选型，或运行 `inspect` 自省时，读取 [选型与自省](references/executor-selection.md)。
-- 选定非 `native` 外部执行器后，读取 [外部执行协议](references/external-execution.md)：`run`（含 `--interactive`）/`wait`/`read`/`stop`/`list`、文件优先交付、分段读与导出、默认底线与附加 `--instructions-file` 及运行边界。
-- 需要运行中发消息与收事件（`send` / `wait --since`）、终态续跑（`run --resume`）或失联零费用只读回拉（`read --recover`）时，读取 [通讯与恢复](references/communication.md)。
+- 选定非 `native` 外部执行器后，读取 [外部执行协议](references/external-execution.md)：`run` / `wait` / `send` / `read` / `stop` / `list`、遇阻自动唤醒、极简回执与短回答内联、分段读与导出及运行边界。
+- 需要按 `--since` 游标重放事件或核对投递缺口、终态续跑（`run --resume`）或失联零费用只读回拉（`read --recover`）时，读取 [通讯与恢复](references/communication.md)。
 - [任务指令](assets/task-instructions.md) 为通用中性底线完整文本，所有外部委派均自动前置注入，可按序重复传入 `--instructions-file` 在其后原样附加（原生委派的 4 条核心底线已直接内联在 `SKILL.md`）。
 <!-- /aw:readme-references-external -->

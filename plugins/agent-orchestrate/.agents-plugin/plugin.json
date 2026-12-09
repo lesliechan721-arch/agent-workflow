@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "kind": "host",
   "name": "agent-orchestrate",
-  "version": "0.1.0-beta.2",
+  "version": "0.1.0-beta.3",
   "description": "面向任意工作的通用多代理并发编排：提供平行分片覆盖与同题竞速聚合（orchestrate-swarm）以及多候选竞争与手工嫁接融合（orchestrate-arena），零必填配置，经统一候选池与 agent-subagent 路由协作。",
   "marketplace": {
     "category": "workflow",
@@ -201,7 +201,7 @@
                       "model": {
                         "type": "string",
                         "title": "模型",
-                        "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；也可填 Antigravity 家族通配模式（如 gemini-4-carbon-*）。",
+                        "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；Antigravity 宿主 native 候选也可填家族通配模式（如 gemini-4-carbon-*）。",
                         "platformOnly": true,
                         "suggestions": {
                           "provider": "executor-models",
@@ -283,7 +283,7 @@
                     "model": {
                       "type": "string",
                       "title": "模型",
-                      "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；也可填 Antigravity 家族通配模式（如 gemini-4-carbon-*）。",
+                      "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；Antigravity 宿主 native 候选也可填家族通配模式（如 gemini-4-carbon-*）。",
                       "suggestions": {
                         "provider": "executor-models",
                         "plugin": "agent-subagent",
@@ -493,7 +493,7 @@
                       "model": {
                         "type": "string",
                         "title": "模型",
-                        "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；也可填 Antigravity 家族通配模式（如 gemini-4-carbon-*）。",
+                        "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；Antigravity 宿主 native 候选也可填家族通配模式（如 gemini-4-carbon-*）。",
                         "platformOnly": true,
                         "suggestions": {
                           "provider": "executor-models",
@@ -575,7 +575,7 @@
                     "model": {
                       "type": "string",
                       "title": "模型",
-                      "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；也可填 Antigravity 家族通配模式（如 gemini-4-carbon-*）。",
+                      "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；Antigravity 宿主 native 候选也可填家族通配模式（如 gemini-4-carbon-*）。",
                       "suggestions": {
                         "provider": "executor-models",
                         "plugin": "agent-subagent",
@@ -785,7 +785,7 @@
                       "model": {
                         "type": "string",
                         "title": "模型",
-                        "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；也可填 Antigravity 家族通配模式（如 gemini-4-carbon-*）。",
+                        "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；Antigravity 宿主 native 候选也可填家族通配模式（如 gemini-4-carbon-*）。",
                         "platformOnly": true,
                         "suggestions": {
                           "provider": "executor-models",
@@ -867,7 +867,7 @@
                     "model": {
                       "type": "string",
                       "title": "模型",
-                      "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；也可填 Antigravity 家族通配模式（如 gemini-4-carbon-*）。",
+                      "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；Antigravity 宿主 native 候选也可填家族通配模式（如 gemini-4-carbon-*）。",
                       "suggestions": {
                         "provider": "executor-models",
                         "plugin": "agent-subagent",

@@ -1,8 +1,9 @@
 import path from 'node:path';
+import { defaultAcpCommand, isAcpCommand, isAcpInspectMode, isAcpPreset } from '../adapters/acp-presets.mjs';
 
 export const ADAPTER_PROTOCOL_VERSION = 8;
 export const SUBAGENT_ADAPTER_CONTRACT = 'aw.subagent-adapter.v8';
-export const BUILTIN_EXECUTION_ADAPTERS = new Set(['codex', 'claude-code', 'antigravity']);
+export const BUILTIN_EXECUTION_ADAPTERS = new Set(['codex', 'claude-code', 'acp']);
 export const isCommandSubcommand = (value) => typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/u.test(value);
 export const isPluginCommandSelector = (value) => typeof value === 'string' && /^[a-z][a-z0-9-]{0,31}\/[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(value);
 export const isPermissionMode = (value) => ['default', 'auto', 'full-access'].includes(value);
@@ -109,7 +110,7 @@ export function validateDiagnostics(value) {
 /** The shared wire shape does not establish a backend's terminal state. */
 export function validateRequest(request) {
   const required = ['protocolVersion', 'type', 'run', 'execution', 'workspace', 'prompt', 'args', 'communication', 'resume', 'permissionMode', 'runtime'];
-  if (!requiredFields(request, required, ['codex', 'options', 'sessionId']) || request.protocolVersion !== ADAPTER_PROTOCOL_VERSION || request.type !== 'start' || typeof request.communication !== 'boolean' || typeof request.resume !== 'boolean'
+  if (!requiredFields(request, required, ['codex', 'acp', 'options', 'sessionId']) || request.protocolVersion !== ADAPTER_PROTOCOL_VERSION || request.type !== 'start' || typeof request.communication !== 'boolean' || typeof request.resume !== 'boolean'
       || Object.hasOwn(request, 'sessionId') && (!request.resume || !identifier(request.sessionId))
       || !isPermissionMode(request.permissionMode)) fail('protocolInvalid', 'Use an Adapter v8 start frame.');
   if (!requiredFields(request.run, ['id', 'name', 'deadlineAt']) || !runId(request.run.id) || !label(request.run.name) || !(request.run.deadlineAt === null || epochMs(request.run.deadlineAt))) fail('protocolInvalid', 'The Adapter v8 run identity or deadline is invalid.');
@@ -125,13 +126,45 @@ export function validateRequest(request) {
   return request;
 }
 
-function validateBackendOptions(request) {
-  if (Object.hasOwn(request, 'options') && (!validAdapterOptions(request.options) || Object.hasOwn(request, 'codex'))) {
+export function configuredAcp(executor) {
+  if (executor.adapter !== 'acp') {
+    if (['acpPreset', 'acpCommand', 'acpInspectMode', 'acpMode'].some((key) => Object.hasOwn(executor, key))) {
+      fail('executorInvalid', 'ACP settings require the ACP adapter.', ['config', 'sync']);
+    }
+    return undefined;
+  }
+  const { acpPreset: preset, acpMode, acpInspectMode: inspectMode = 'probe', permissionMode = 'default' } = executor;
+  if (!isAcpPreset(preset)) fail('executorInvalid', 'Select a declared ACP preset.', ['config', 'sync']);
+  const { acpCommand: command = defaultAcpCommand(preset) } = executor;
+  if (!isAcpCommand(command)) fail('executorInvalid', 'Set acpCommand to an executable name or absolute path. The custom preset requires it.', ['config', 'sync']);
+  if (!isAcpInspectMode(inspectMode) || acpMode !== undefined && !identifier(acpMode)) {
+    fail('executorInvalid', 'Set acpInspectMode to probe or static and use a valid ACP mode ID.', ['config', 'sync']);
+  }
+  validateAcpPermission({ acp: { acpMode }, permissionMode });
+  return { preset, command, inspectMode, ...(acpMode === undefined ? {} : { acpMode }) };
+}
+
+export function validateAcpPermission({ acp, permissionMode }) {
+  if (acp?.acpMode !== undefined && permissionMode !== 'default') {
+    fail('adapterArgumentConflict', 'acpMode requires permissionMode default.', ['config', 'sync']);
+  }
+}
+
+export function validateBackendOptions(request) {
+  if (['options', 'codex', 'acp'].filter((key) => Object.hasOwn(request, key)).length > 1) {
+    fail('protocolInvalid', 'The adapter configuration sections are mutually exclusive.');
+  }
+  if (Object.hasOwn(request, 'options') && !validAdapterOptions(request.options)) {
     fail('protocolInvalid', 'The adapter options are invalid.');
   }
   if (Object.hasOwn(request, 'codex') && (!requiredFields(request.codex, ['cliSource', 'bypassHookTrust'], ['profile'])
       || !['auto', 'cli', 'app'].includes(request.codex.cliSource) || typeof request.codex.bypassHookTrust !== 'boolean'
       || Object.hasOwn(request.codex, 'profile') && !identifier(request.codex.profile))) fail('protocolInvalid', 'The Codex adapter configuration is invalid.');
+  if (Object.hasOwn(request, 'acp') && (!requiredFields(request.acp, ['preset', 'command', 'inspectMode'], ['acpMode'])
+      || !isAcpPreset(request.acp.preset) || !isAcpCommand(request.acp.command) || !isAcpInspectMode(request.acp.inspectMode)
+      || Object.hasOwn(request.acp, 'acpMode') && !identifier(request.acp.acpMode))) {
+    fail('protocolInvalid', 'The ACP adapter configuration is invalid.');
+  }
 }
 
 export function validateBinding(binding, { requireSession = false } = {}) {
@@ -145,7 +178,7 @@ export function validateBinding(binding, { requireSession = false } = {}) {
 }
 
 export function validateRecoverRequest(frame) {
-  if (!requiredFields(frame, ['protocolVersion', 'type', 'executor', 'workspace', 'args', 'binding'], ['codex', 'options'])
+  if (!requiredFields(frame, ['protocolVersion', 'type', 'executor', 'workspace', 'args', 'binding'], ['codex', 'acp', 'options'])
       || frame.protocolVersion !== ADAPTER_PROTOCOL_VERSION || frame.type !== 'recover'
       || !identifier(frame.executor) || !absolutePath(frame.workspace) || !Array.isArray(frame.args) || !frame.args.every(text)) {
     fail('protocolInvalid', 'Use an Adapter v8 recover frame.');

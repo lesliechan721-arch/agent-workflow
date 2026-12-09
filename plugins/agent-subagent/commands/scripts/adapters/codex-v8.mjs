@@ -359,7 +359,7 @@ export async function executeCodex(context) {
       const approval = fullAccess({ ...(!context.request.sessionId ? inherited : {}), ...configuration.thread.config }) ? {} : { approval_mode: 'approve' };
       const tools = { receive_parent: { ...approval, output_token_limit: 32768 } };
       if (approval.approval_mode) tools.send_parent = { ...approval };
-      const binding = { command: channel.mcpServer.command, args: channel.mcpServer.args, required: true, tools };
+      const binding = { command: channel.mcpServer.command, args: channel.mcpServer.args, required: true, tool_timeout_sec: 1860, tools };
       // A whole request table would replace an existing startup override table.
       // The AW-generated server name contains no dots or TOML quoting characters.
       if (configuration.startupMcp) configuration.thread.config[`mcp_servers.${server}`] = binding;

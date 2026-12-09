@@ -1,4 +1,4 @@
-import { cleanString, fail, object } from '../runtime/contracts.mjs';
+import { cleanString, fail, object, RuntimeError } from '../runtime/contracts.mjs';
 import { introspectExecutor, validateConfiguredModels } from './models.mjs';
 import { CAPABILITY_TIERS, matchModelPattern } from './model-policy.mjs';
 import { effectiveModelEfforts, executorPresentation } from './presentation.mjs';
@@ -17,42 +17,43 @@ function formatTierMap(tierMap) {
     .join(',');
 }
 
-function modelDisplayEntries(result) {
-  if (!result.families?.length) {
-    return result.models.map((model) => ({ kind: 'model', model }));
-  }
-  const survivingById = new Map(result.models.map((model) => [model.id, model]));
-  const familyByVariantId = new Map();
-  for (const family of result.families) {
-    for (const variant of family.variants) {
-      familyByVariantId.set(variant.model.id, family);
-    }
-  }
-  const emittedFamilies = new Set();
-  const entries = [];
-  for (const model of result.models) {
-    const family = familyByVariantId.get(model.id);
-    if (!family) {
-      entries.push({ kind: 'model', model });
-      continue;
-    }
-    if (emittedFamilies.has(family.id)) continue;
-    emittedFamilies.add(family.id);
-    const survivingVariants = family.variants.filter((variant) => survivingById.has(variant.model.id));
-    if (survivingVariants.length >= 2) {
-      entries.push({ kind: 'family', family: { ...family, variants: survivingVariants } });
-    } else {
-      for (const variant of survivingVariants) {
-        entries.push({ kind: 'model', model: survivingById.get(variant.model.id) });
-      }
-    }
-  }
-  return entries;
+function modelEffortMenu(model, result) {
+  const efforts = effectiveModelEfforts(model, result.supportedEfforts);
+  return {
+    efforts: model.effortSupport === 'separate' && efforts?.length ? efforts.map(escape) : undefined,
+    tierEfforts: formatTierMap(model.tierEfforts),
+  };
 }
 
-function formatModelLine(model, result, { includeOrigin = false, includeDefaultEffort = false, scopeTag = false, maxDesc } = {}) {
-  const efforts = effectiveModelEfforts(model, result.supportedEfforts);
-  const tierEffortsText = formatTierMap(model.tierEfforts);
+function commonEffortMenu(models, result) {
+  const counts = new Map();
+  let unknownCount = 0;
+  for (const model of models) {
+    const menu = modelEffortMenu(model, result);
+    if (!menu.efforts && !menu.tierEfforts) {
+      if (model.effortSupport !== 'none') unknownCount++;
+      continue;
+    }
+    const key = JSON.stringify(menu);
+    const entry = counts.get(key);
+    if (entry) entry.count++;
+    else counts.set(key, { menu, count: 1 });
+  }
+  let common;
+  for (const entry of counts.values()) {
+    if (entry.count > (common?.count ?? 1)) common = entry;
+  }
+  return common && common.count > unknownCount ? common.menu : undefined;
+}
+
+function formatModelLine(model, result, { includeOrigin, scopeTag, maxDesc, common }) {
+  const menu = modelEffortMenu(model, result);
+  const efforts = menu.efforts?.join(',');
+  const commonEfforts = common?.efforts?.join(',');
+  const effortLabel = model.effortSupport === 'none' ? 'none'
+    : efforts !== commonEfforts ? efforts ?? 'unknown' : undefined;
+  const tierLabel = menu.tierEfforts !== (common?.tierEfforts ?? '')
+    ? menu.tierEfforts || (efforts ? 'none' : undefined) : undefined;
   const rawDescription = [model.displayName, model.description].filter(Boolean).join(' — ');
   const description = maxDesc !== undefined && rawDescription
     ? [...rawDescription].slice(0, maxDesc).join('')
@@ -62,30 +63,10 @@ function formatModelLine(model, result, { includeOrigin = false, includeDefaultE
     + (scopeTag && model.routingScope === 'explicit-only' ? ' [scope=explicit-only]' : '')
     + (includeOrigin && model.origin ? ` [origin=${model.origin}]` : '')
     + (model.tiers?.length ? ` [tiers=${model.tiers.map(escape).join(',')}]` : '')
-    + (model.effortSupport === 'none'
-      ? ' [efforts=none]'
-      : model.effortSupport === 'separate' && efforts?.length
-        ? ` [efforts=${efforts.map(escape).join(',')}]`
-        : '')
-    + (tierEffortsText ? ` [tier_efforts=${tierEffortsText}]` : '')
-    + (includeDefaultEffort && model.defaultEffort ? ` [default_effort=${escape(model.defaultEffort)}]` : '')
+    + (effortLabel ? ` [efforts=${effortLabel}]` : '')
+    + (tierLabel ? ` [tier_efforts=${tierLabel}]` : '')
+    + (model.defaultEffort && model.defaultEffort !== result.defaultEffort ? ` [default_effort=${escape(model.defaultEffort)}]` : '')
     + (description ? ` — ${escape(description)}` : '');
-}
-
-function formatFamilyLine(family, { maxDesc } = {}) {
-  const variantsText = family.variants
-    .map((variant) => `${escape(variant.effort)}:${escape(variant.model.id)}`)
-    .join(',');
-  const tierVariantsText = formatTierMap(family.tierVariants);
-  const rawTitle = family.title || '';
-  const title = maxDesc !== undefined && rawTitle ? [...rawTitle].slice(0, maxDesc).join('') : rawTitle;
-  return escape(family.pattern)
-    + (family.isDefault ? ' [default]' : '')
-    + ' [family]'
-    + (family.tiers?.length ? ` [tiers=${family.tiers.map(escape).join(',')}]` : '')
-    + ` [variants=${variantsText}]`
-    + (tierVariantsText ? ` [tier_variants=${tierVariantsText}]` : '')
-    + (title ? ` — ${escape(title)}` : '');
 }
 
 function explicitSummaryItems(result, includeExplicit) {
@@ -98,6 +79,26 @@ function explicitSummaryItems(result, includeExplicit) {
   return [...explicitModels.map((model) => model.id), ...unmatchedRules];
 }
 
+function appendModels(lines, result, includeExplicit, { batch = false } = {}) {
+  const models = result.models;
+  const explicit = includeExplicit ? result.explicitOnlyModels ?? [] : [];
+  const common = commonEffortMenu([...models, ...explicit], result);
+  const headerEfforts = common?.efforts ?? (!batch ? result.supportedEfforts?.map(escape) : undefined);
+  if (headerEfforts?.length) lines.push('efforts: ' + headerEfforts.join(', '));
+  if (common?.tierEfforts) lines.push('tier_efforts: ' + common.tierEfforts);
+  const format = { includeOrigin: !batch, maxDesc: batch ? 96 : undefined, common };
+  if (!batch) lines.push('<models>');
+  for (const model of models) {
+    lines.push(formatModelLine(model, result, format));
+  }
+  for (const model of explicit) {
+    lines.push(formatModelLine(model, result, { ...format, scopeTag: true }));
+  }
+  if (!batch) lines.push('</models>');
+  const summaryItems = explicitSummaryItems(result, includeExplicit);
+  if (summaryItems.length) lines.push('explicit_only_models: ' + summaryItems.map(escape).join(', '));
+}
+
 function directoryText(result, includeExplicit = false) {
   const lines = [
     `executor ${escape(result.executor)} adapter=${escape(result.adapter)} source=${result.source} environment=${result.environment}`
@@ -106,43 +107,13 @@ function directoryText(result, includeExplicit = false) {
     + (result.defaultEffort ? ` default_effort=${escape(result.defaultEffort)}` : ''),
   ];
   if (result.description) lines.push('description: ' + escape(result.description));
-  if (result.supportedEfforts?.length) lines.push('efforts: ' + result.supportedEfforts.map(escape).join(', '));
-  lines.push('<models>');
-  for (const entry of modelDisplayEntries(result)) {
-    if (entry.kind === 'family') {
-      lines.push(formatFamilyLine(entry.family));
-    } else {
-      lines.push(formatModelLine(entry.model, result, { includeOrigin: true, includeDefaultEffort: true }));
-    }
-  }
-  if (includeExplicit && result.explicitOnlyModels?.length) {
-    for (const model of result.explicitOnlyModels) {
-      lines.push(formatModelLine(model, result, { includeOrigin: true, includeDefaultEffort: true, scopeTag: true }));
-    }
-  }
-  lines.push('</models>');
-  const summaryItems = explicitSummaryItems(result, includeExplicit);
-  if (summaryItems.length) {
-    lines.push('explicit_only_models: ' + summaryItems.map(escape).join(', '));
-  }
+  appendModels(lines, result, includeExplicit);
   lines.push(...result.diagnostics.map(diagnosticText));
   return lines.join('\n');
 }
 
 function diagnosticText(d) {
   return `<diagnostic code="${escape(d.code)}"${d.severity ? ` severity="${escape(d.severity)}"` : ''}>${escape(d.message)}</diagnostic>`;
-}
-
-function pruneFamiliesToModels(result) {
-  if (!Array.isArray(result.families) || !result.families.length) return;
-  const survivingIds = new Set(result.models.map((model) => model.id));
-  const kept = result.families.filter((family) =>
-    Array.isArray(family.variants)
-    && family.variants.length >= 2
-    && family.variants.every((variant) => survivingIds.has(variant.model?.id ?? variant.modelId)),
-  );
-  if (kept.length) result.families = kept;
-  else delete result.families;
 }
 
 function boundedDirectory(result, json, includeExplicit = false) {
@@ -164,9 +135,7 @@ function boundedDirectory(result, json, includeExplicit = false) {
     const removableIndex = result.models.findLastIndex((model) => !model.isDefault);
     if (removableIndex === -1) break;
     result.models.splice(removableIndex, 1);
-    pruneFamiliesToModels(result);
   }
-  if (exceedsLimit() && result.families) delete result.families;
   if (exceedsLimit()) delete result.supportedEfforts;
   if (exceedsLimit()) delete result.description;
   if (exceedsLimit() && result.models.some((model) => model.description || model.displayName)) {
@@ -193,22 +162,7 @@ function batchDirectoryText(result, includeExplicit = false) {
     + (result.defaultEffort ? ` default_effort="${attribute(result.defaultEffort)}"` : '') + '>',
   ];
   if (result.description) lines.push('description: ' + escape([...result.description].slice(0, 160).join('')));
-  for (const entry of modelDisplayEntries(result)) {
-    if (entry.kind === 'family') {
-      lines.push(formatFamilyLine(entry.family, { maxDesc: 96 }));
-    } else {
-      lines.push(formatModelLine(entry.model, result, { maxDesc: 96 }));
-    }
-  }
-  if (includeExplicit && result.explicitOnlyModels?.length) {
-    for (const model of result.explicitOnlyModels) {
-      lines.push(formatModelLine(model, result, { maxDesc: 96, scopeTag: true }));
-    }
-  }
-  const summaryItems = explicitSummaryItems(result, includeExplicit);
-  if (summaryItems.length) {
-    lines.push('explicit_only_models: ' + summaryItems.map(escape).join(', '));
-  }
+  appendModels(lines, result, includeExplicit, { batch: true });
   return [...lines, ...result.diagnostics.map(diagnosticText), '</executor_directory>'].join('\n');
 }
 
@@ -250,17 +204,11 @@ function boundedBatch(platform, results, json, includeExplicit = false) {
     if (longest === -1) break;
     const models = results[longest].models;
     models.splice(models.findLastIndex(removable), 1);
-    pruneFamiliesToModels(results[longest]);
     update(longest);
   }
   // Defaults and each leading diagnostic survive. Only after exhausting other
   // model rows may we discard secondary diagnostics or optional prose.
   for (const [i, result] of results.entries()) {
-    if (!exceeds()) break;
-    if (result.families) {
-      delete result.families;
-      update(i);
-    }
     if (!exceeds()) break;
     const secondary = result.diagnostics.slice(1).filter((entry) => entry.code !== truncation.code);
     if (secondary.length) {
@@ -342,11 +290,14 @@ export async function inspectRegistry(commands, request, options) {
   const settled = await Promise.allSettled(targets.map((target) => introspectExecutor(target, probeOptions)));
   const results = settled.map((outcome, i) => {
     const target = targets[i];
-    const result = outcome.status === 'fulfilled' ? outcome.value
-      : { executor: executorPresentation(target, env).display(target.key), adapter: target.adapter,
-        source: 'unavailable', environment: 'unavailable', models: [],
-        diagnostics: [{ code: 'introspectionFailed', message: 'The backend probe could not finish.' }] };
-    return { ...result, routingScope: target.routingScope ?? 'auto' };
+    const routingScope = target.routingScope ?? 'auto';
+    if (outcome.status === 'fulfilled') return { ...outcome.value, routingScope };
+    const { display } = executorPresentation(target, env);
+    const diagnostic = outcome.reason instanceof RuntimeError
+      ? { code: outcome.reason.code, message: display(outcome.reason.message) }
+      : { code: 'introspectionFailed', message: 'The backend probe could not finish.' };
+    return { executor: display(target.key), adapter: target.adapter, routingScope,
+      source: 'unavailable', environment: 'unavailable', models: [], diagnostics: [diagnostic] };
   });
   return boundedBatch(platform, results, request.json, includeExplicit);
 }

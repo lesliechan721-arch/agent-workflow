@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "kind": "host",
   "name": "agent-subagent",
-  "version": "0.4.0-beta.7",
+  "version": "0.4.0-beta.8",
   "description": "组织已授权的通用子代理委派、原生与外部执行器按需定向自省、统一候选池路由与跨平台调度。",
   "marketplace": {
     "category": "workflow",
@@ -325,7 +325,7 @@
                       "model": {
                         "type": "string",
                         "title": "模型",
-                        "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；也可填 Antigravity 家族通配模式（如 gemini-4-carbon-*）。",
+                        "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；Antigravity 宿主 native 候选也可填家族通配模式（如 gemini-4-carbon-*）。",
                         "platformOnly": true,
                         "suggestions": {
                           "provider": "executor-models",
@@ -405,7 +405,7 @@
                     "model": {
                       "type": "string",
                       "title": "模型",
-                      "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；也可填 Antigravity 家族通配模式（如 gemini-4-carbon-*）。",
+                      "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；Antigravity 宿主 native 候选也可填家族通配模式（如 gemini-4-carbon-*）。",
                       "suggestions": {
                         "provider": "executor-models",
                         "dependsOn": [
@@ -731,9 +731,9 @@
                     "value": "claude-code"
                   },
                   {
-                    "id": "antigravity",
-                    "title": "antigravity",
-                    "value": "antigravity"
+                    "id": "acp",
+                    "title": "acp",
+                    "value": "acp"
                   },
                   {
                     "id": "plugin",
@@ -966,7 +966,7 @@
             "communication": {
               "type": "boolean",
               "title": "父子通讯",
-              "description": "省略时允许；仅在 run 显式传入 --interactive 时建立 AW 通讯桥并注入通讯工具与指令；设为 false 时禁止该执行器启用交互通信。"
+              "description": "省略时允许并默认在 run 与 run --resume 中开启双向通信（单次可传 --no-interactive 关闭）；设为 false 时该执行器静默关闭通信桥。"
             },
             "resume": {
               "type": "boolean",
@@ -1124,8 +1124,100 @@
                   }
                 }
               },
-              "antigravity": {
+              "acp": {
                 "properties": {
+                  "acpPreset": {
+                    "type": "string",
+                    "title": "ACP 预设",
+                    "required": true,
+                    "choices": {
+                      "allowCustom": false,
+                      "presets": [
+                        {
+                          "id": "agy",
+                          "title": "agy",
+                          "value": "agy"
+                        },
+                        {
+                          "id": "opencode",
+                          "title": "opencode",
+                          "value": "opencode"
+                        },
+                        {
+                          "id": "copilot",
+                          "title": "copilot",
+                          "value": "copilot"
+                        },
+                        {
+                          "id": "grok",
+                          "title": "grok",
+                          "value": "grok"
+                        },
+                        {
+                          "id": "gemini",
+                          "title": "gemini",
+                          "value": "gemini"
+                        },
+                        {
+                          "id": "kimi",
+                          "title": "kimi",
+                          "value": "kimi"
+                        },
+                        {
+                          "id": "qwen",
+                          "title": "qwen",
+                          "value": "qwen"
+                        },
+                        {
+                          "id": "kiro",
+                          "title": "kiro",
+                          "value": "kiro"
+                        },
+                        {
+                          "id": "custom",
+                          "title": "custom",
+                          "value": "custom"
+                        }
+                      ]
+                    }
+                  },
+                  "acpCommand": {
+                    "type": "string",
+                    "title": "ACP 可执行命令",
+                    "description": "填写可执行文件名或绝对路径。custom 预设必填，其他预设可用它覆盖默认命令。",
+                    "validation": {
+                      "minLength": 1
+                    }
+                  },
+                  "acpInspectMode": {
+                    "type": "string",
+                    "title": "ACP 模型自省",
+                    "description": "probe 使用 ACP 能力探针（默认）。static 仅检查可执行文件并使用配置中的模型。",
+                    "choices": {
+                      "allowCustom": false,
+                      "presets": [
+                        {
+                          "id": "probe",
+                          "title": "probe",
+                          "value": "probe"
+                        },
+                        {
+                          "id": "static",
+                          "title": "static",
+                          "value": "static"
+                        }
+                      ]
+                    }
+                  },
+                  "acpMode": {
+                    "type": "string",
+                    "title": "ACP 会话模式",
+                    "description": "仅在权限模式为 default 时可设置。",
+                    "validation": {
+                      "minLength": 1,
+                      "maxLength": 256
+                    }
+                  },
                   "permissionMode": {
                     "type": "string",
                     "title": "权限模式",
@@ -1357,10 +1449,10 @@
               "path": "/adapter"
             },
             {
-              "path": "/plugin"
+              "path": "/acpPreset"
             },
             {
-              "path": "/subcommand"
+              "path": "/plugin"
             }
           ]
         }
@@ -1577,7 +1669,7 @@
                           "model": {
                             "type": "string",
                             "title": "模型",
-                            "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；也可填 Antigravity 家族通配模式（如 gemini-4-carbon-*）。",
+                            "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；Antigravity 宿主 native 候选也可填家族通配模式（如 gemini-4-carbon-*）。",
                             "platformOnly": true,
                             "suggestions": {
                               "provider": "executor-models",
@@ -1657,7 +1749,7 @@
                         "model": {
                           "type": "string",
                           "title": "模型",
-                          "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；也可填 Antigravity 家族通配模式（如 gemini-4-carbon-*）。",
+                          "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；Antigravity 宿主 native 候选也可填家族通配模式（如 gemini-4-carbon-*）。",
                           "suggestions": {
                             "provider": "executor-models",
                             "dependsOn": [
@@ -1997,9 +2089,9 @@
                         "value": "claude-code"
                       },
                       {
-                        "id": "antigravity",
-                        "title": "antigravity",
-                        "value": "antigravity"
+                        "id": "acp",
+                        "title": "acp",
+                        "value": "acp"
                       },
                       {
                         "id": "plugin",
@@ -2232,7 +2324,7 @@
                 "communication": {
                   "type": "boolean",
                   "title": "父子通讯",
-                  "description": "省略时允许；仅在 run 显式传入 --interactive 时建立 AW 通讯桥并注入通讯工具与指令；设为 false 时禁止该执行器启用交互通信。"
+                  "description": "省略时允许并默认在 run 与 run --resume 中开启双向通信（单次可传 --no-interactive 关闭）；设为 false 时该执行器静默关闭通信桥。"
                 },
                 "resume": {
                   "type": "boolean",
@@ -2390,8 +2482,100 @@
                       }
                     }
                   },
-                  "antigravity": {
+                  "acp": {
                     "properties": {
+                      "acpPreset": {
+                        "type": "string",
+                        "title": "ACP 预设",
+                        "required": true,
+                        "choices": {
+                          "allowCustom": false,
+                          "presets": [
+                            {
+                              "id": "agy",
+                              "title": "agy",
+                              "value": "agy"
+                            },
+                            {
+                              "id": "opencode",
+                              "title": "opencode",
+                              "value": "opencode"
+                            },
+                            {
+                              "id": "copilot",
+                              "title": "copilot",
+                              "value": "copilot"
+                            },
+                            {
+                              "id": "grok",
+                              "title": "grok",
+                              "value": "grok"
+                            },
+                            {
+                              "id": "gemini",
+                              "title": "gemini",
+                              "value": "gemini"
+                            },
+                            {
+                              "id": "kimi",
+                              "title": "kimi",
+                              "value": "kimi"
+                            },
+                            {
+                              "id": "qwen",
+                              "title": "qwen",
+                              "value": "qwen"
+                            },
+                            {
+                              "id": "kiro",
+                              "title": "kiro",
+                              "value": "kiro"
+                            },
+                            {
+                              "id": "custom",
+                              "title": "custom",
+                              "value": "custom"
+                            }
+                          ]
+                        }
+                      },
+                      "acpCommand": {
+                        "type": "string",
+                        "title": "ACP 可执行命令",
+                        "description": "填写可执行文件名或绝对路径。custom 预设必填，其他预设可用它覆盖默认命令。",
+                        "validation": {
+                          "minLength": 1
+                        }
+                      },
+                      "acpInspectMode": {
+                        "type": "string",
+                        "title": "ACP 模型自省",
+                        "description": "probe 使用 ACP 能力探针（默认）。static 仅检查可执行文件并使用配置中的模型。",
+                        "choices": {
+                          "allowCustom": false,
+                          "presets": [
+                            {
+                              "id": "probe",
+                              "title": "probe",
+                              "value": "probe"
+                            },
+                            {
+                              "id": "static",
+                              "title": "static",
+                              "value": "static"
+                            }
+                          ]
+                        }
+                      },
+                      "acpMode": {
+                        "type": "string",
+                        "title": "ACP 会话模式",
+                        "description": "仅在权限模式为 default 时可设置。",
+                        "validation": {
+                          "minLength": 1,
+                          "maxLength": 256
+                        }
+                      },
                       "permissionMode": {
                         "type": "string",
                         "title": "权限模式",
@@ -2623,10 +2807,10 @@
                   "path": "/adapter"
                 },
                 {
-                  "path": "/plugin"
+                  "path": "/acpPreset"
                 },
                 {
-                  "path": "/subcommand"
+                  "path": "/plugin"
                 }
               ]
             }
@@ -2826,15 +3010,6 @@
           "args": [
             "inspect"
           ],
-          "env": {},
-          "envFrom": {},
-          "cwd": "caller"
-        },
-        {
-          "name": "message",
-          "runner": "node",
-          "entry": "scripts/message.mjs",
-          "args": [],
           "env": {},
           "envFrom": {},
           "cwd": "caller"

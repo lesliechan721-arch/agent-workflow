@@ -12,7 +12,7 @@ Put progress, partial findings, intermediate results, and any previews that can 
 <!-- /aw:common -->
 
 <!-- aw:mcp -->
-Use the registered MCP tool `@@SEND@@` with a `text` argument to send one message to the parent.
+Use the registered MCP tool `@@SEND@@`@@MCPSERVER@@ with a `text` argument to send one message to the parent.
 <!-- /aw:mcp -->
 
 <!-- aw:command -->
@@ -26,25 +26,12 @@ Send one message as text or from a UTF-8 file. Replace `MESSAGE_TEXT` or `MESSAG
 Use exactly one input form (stdin is unsupported). When file writes are allowed and a message is long, create a UTF-8 file with a file write tool and use the file form instead of shell heredocs, echo, or command substitution. Relative file paths resolve against the command's current directory.
 <!-- /aw:command -->
 
-<!-- aw:command-argument -->
-Send one message as text or from a UTF-8 file. Replace `MESSAGE_TEXT` or `MESSAGE_FILE`:
-
-```text
-@@SEND@@
-@@SENDFILE@@
-```
-
-Use exactly one input form (stdin is unsupported). When file writes are allowed and a message is long, create a UTF-8 file with a file write tool and use the file form instead of shell heredocs, echo, or command substitution. Relative file paths resolve against the command's current directory.
-
-The permission covers only this exact AW host and communication command ID. Keep the AW prefix, command ID, and private bridge binding unchanged; pipelines, wrappers, and combined commands may still require approval (preserve the selected permission mode on denial).
-<!-- /aw:command-argument -->
-
 <!-- aw:in-turn -->
-Parent input can enter the current context automatically and is consumed once delivered (not replayed by receive). Continue working normally without calling receive; only keep the task open and call receive when you asked a blocking question that requires a reply before continuing.
+Parent input can enter the current context automatically and is consumed once delivered (not replayed by receive). Continue working normally without calling receive until you need a reply to proceed.
 <!-- /aw:in-turn -->
 
 <!-- aw:turn-boundary -->
-Parent input can enter automatically after the current turn ends (it does not interrupt the current turn) and is consumed once delivered (not replayed by receive). Continue working normally without calling receive; only keep the task open and call receive when you asked a blocking question that requires a reply before continuing.
+Parent input can enter automatically after the current turn ends (it does not interrupt the current turn) and is consumed once delivered (not replayed by receive). Continue working normally without calling receive until you need a reply to proceed.
 <!-- /aw:turn-boundary -->
 
 <!-- aw:none -->
@@ -52,13 +39,13 @@ Parent input does not enter context automatically. Call the active receive entry
 <!-- /aw:none -->
 
 <!-- aw:active-receive-mcp -->
-Use the registered MCP tool `@@RECEIVE@@` (optional `timeoutMs`, default `600000`, max `1800000`) to wait for a reply. Run at most one receive call at a time.
+Call the registered MCP tool `@@RECEIVE@@` only after sending a blocking question, and call it immediately after sending that question to wait for the reply (optional `timeoutMs`, default `600000`, max `1800000`). Run at most one receive call at a time.
 
 Input or closure returns early; a timeout does not end the task (a configured execution deadline can shorten the wait). When still blocked after a timeout, call receive again; obtain each required answer before returning the final result. On closure, report the available result and unresolved questions without waiting for reopen.
 <!-- /aw:active-receive-mcp -->
 
 <!-- aw:active-receive-command -->
-Run the supplied receive command to wait for a reply:
+Run the supplied receive command only after sending a blocking question, and run it immediately after sending that question to wait for the reply.
 
 ```text
 @@RECEIVE@@
