@@ -69,6 +69,7 @@ aw dev catalog publish ci --branch catalog --expected-tag release/catalog/v1.2.3
 aw dev catalog publish ci --branch catalog --expected-tag release/catalog/v1.2.3 --yes --json
 ```
 
+- **远端前提与只读探测边界**：远端 Git 仓库需支持 `--atomic` 推送（GitHub / GitLab 等主流托管远端默认支持）；`--dry-run` 保持严格只读（不向远端发起 `receive-pack` 写探测），若已有 `uncertain` 或 `published` journal 会通过 `journalState` 与 warning 诊断显式告知状态。
 - **`--dry-run` 预检**：与正式发布共享全部只读与本地阻塞门禁（干净 Git 工作树、`.aw/publish` 路径安全与 `.gitignore`、既有/损坏 journal 检查、远端分支与 tag 占号检查，以及在临时目录构建待推送提交算出真实 `expectedCommit` 与 `planDigest`），退出前彻底清理临时目录，**绝不写远端也不在 `.aw/publish/<version>/` 落盘**。
 - **`--yes` 正式发布**：单次原子串联 Plan + Apply（隔离 `HEAD` 构建 → version-scoped Journal v2 落盘 → `git push --atomic` 推送分支与 annotated `catalog-v<version>` tag → post-verify → 清理暂存仓）。
 - **`--expected-tag <tag>`**：接受 `v<strict-semver>` 或 `<prefix>/v<strict-semver>`，校验尾部 SemVer 与 `plugins/marketplace-source.json` 的 `catalog.version` 严格一致，失配在写盘与推送前返回 `catalogVersionTagMismatch`（退出 `3`）。

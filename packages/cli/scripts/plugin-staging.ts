@@ -154,7 +154,7 @@ export async function stageCatalogArtifacts(
     },
     requires: {
       aw: {
-        capabilities: getCatalogBuildCapabilities(entries),
+        capabilities: getCatalogBuildCapabilities(plugins.map((plugin) => plugin.manifest)),
       },
     },
     release: { state: 'development' },

@@ -41,7 +41,7 @@ aw-skill-eval cases validate <cases.json> [--strict]
 
 ### Conversation 与写边界
 
-case 使用 `prompt` 和非空可观察 `assertions`，按需使用 `input.workspaceFiles`、`input.scriptedReplies`、`input.pathPrepend`、`input.unexpectedQuestionAnswer`（非空白字符串）及 `expected.{output,workspaceUnchanged,allowedWorkspaceChanges,artifacts}`。
+case 使用 `prompt` 和非空可观察 `assertions`，按需使用 `input.workspaceFiles`、`input.scriptedReplies`（对象项须提供非空白字符串 `input.scriptedReplies[].unexpectedQuestionAnswer`）、`input.pathPrepend` 及 `expected.{output,workspaceUnchanged,allowedWorkspaceChanges,artifacts}`。
 
 权威 parser 强制以下边界：
 

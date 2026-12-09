@@ -86,11 +86,15 @@ function safeId(value: unknown, label: string): string {
   return result
 }
 
-function uniqueStrings(value: unknown, label: string, allowEmpty = false): string[] {
+function strings(value: unknown, label: string, allowEmpty = false): string[] {
   if (!Array.isArray(value) || (!allowEmpty && value.length === 0)) {
     throw new Error(`${label} must be ${allowEmpty ? 'an' : 'a non-empty'} array.`)
   }
-  const result = value.map((entry, index) => nonEmptyString(entry, `${label}[${index}]`))
+  return value.map((entry, index) => nonEmptyString(entry, `${label}[${index}]`))
+}
+
+function uniqueStrings(value: unknown, label: string, allowEmpty = false): string[] {
+  const result = strings(value, label, allowEmpty)
   if (new Set(result).size !== result.length) throw new Error(`${label} must contain unique values.`)
   return result
 }
@@ -457,17 +461,37 @@ function parseConversationCase(
       { allowEmpty: true, allowTreePattern: true },
     )
     : []
+  for (const [patternIndex, pattern] of allowedWorkspaceChanges.entries()) {
+    const workspacePath = pattern.endsWith('/**') ? pattern.slice(0, -3) : pattern
+    if (isEvalControlPath(workspacePath)) {
+      throw new Error(`${label}.expected.allowedWorkspaceChanges[${patternIndex}] must not target an eval control directory.`)
+    }
+  }
   const artifacts = expected.artifacts === undefined ? [] : expected.artifacts
   if (!Array.isArray(artifacts)) throw new Error(`${label}.expected.artifacts must be an array.`)
   if (allowedWorkspaceChanges.length > 0 && artifacts.length === 0) {
     throw new Error(`${label}.expected.artifacts must be non-empty when allowedWorkspaceChanges is non-empty.`)
   }
   optionalJson(artifacts, `${label}.expected.artifacts`)
+  const artifactPaths = new Set<string>()
   for (const [artifactIndex, artifact] of artifacts.entries()) {
     const artifactLabel = `${label}.expected.artifacts[${artifactIndex}]`
     const artifactRow = record(artifact, artifactLabel)
     onlyKeys(artifactRow, ['path', 'exists', 'contains', 'notContains', 'json'], artifactLabel)
     const artifactPath = relativePath(artifactRow.path, `${artifactLabel}.path`)
+    if (isEvalControlPath(artifactPath)) {
+      throw new Error(`${artifactLabel}.path must not target an eval control directory.`)
+    }
+    if (artifactPaths.has(artifactPath)) {
+      throw new Error(`${artifactLabel}.path is a duplicate artifact path.`)
+    }
+    artifactPaths.add(artifactPath)
+    if (artifactRow.exists !== undefined && typeof artifactRow.exists !== 'boolean') {
+      throw new Error(`${artifactLabel}.exists must be boolean.`)
+    }
+    if (artifactRow.contains !== undefined) strings(artifactRow.contains, `${artifactLabel}.contains`)
+    if (artifactRow.notContains !== undefined) strings(artifactRow.notContains, `${artifactLabel}.notContains`)
+    if (artifactRow.json !== undefined) record(artifactRow.json, `${artifactLabel}.json`)
     if (
       allowedWorkspaceChanges.length > 0
       && !allowedWorkspaceChanges.some((pattern) => workspacePathMatchesPattern(artifactPath, pattern))

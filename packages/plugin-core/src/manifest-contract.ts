@@ -2306,6 +2306,9 @@ function normalizeAgentGuidePath(relativePath: string): string {
     || /[\\:\0]/u.test(relativePath) || segments.some((segment) => !segment || segment === '.' || segment === '..')) {
     throw new Error('Invalid agentGuide: expected a canonical ./docs/ path ending in .md.')
   }
+  if (segments.some(isOsMetadataFileName)) {
+    throw new Error('Invalid agentGuide: OS metadata names are reserved.')
+  }
   assertNotSourceIdentityExcludedPath(relativePath, 'agentGuide')
   return relativePath
 }
@@ -2328,9 +2331,14 @@ export async function readPluginGuideFile(pluginRoot: string, agentGuide?: strin
     if (!stats.isFile()) throw new Error('expected a regular file without symbolic links.')
     assertNotSourceIdentityExcludedRealPath(rootRealPath, await fsPromises.realpath(filePath), relativePath, field)
     let parent = rootRealPath
-    for (const segment of segments.slice(0, -1)) {
+    for (const [index, segment] of segments.entries()) {
+      if (!(await readDirectoryNames(parent, { osMetadata: 'include' })).includes(segment)) {
+        throw new Error(`expected an exact case match for ${JSON.stringify(segment)}.`)
+      }
       parent = path.join(parent, segment)
-      if (!(await fsPromises.lstat(parent)).isDirectory()) throw new Error('expected regular parent directories without symbolic links.')
+      if (index < segments.length - 1 && !(await fsPromises.lstat(parent)).isDirectory()) {
+        throw new Error('expected regular parent directories without symbolic links.')
+      }
     }
     if (agentGuide !== undefined && stats.size > PLUGIN_GUIDE_MAX_BYTES) {
       throw new Error(`expected at most ${PLUGIN_GUIDE_MAX_BYTES} bytes.`)

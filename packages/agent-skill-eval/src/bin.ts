@@ -60,7 +60,7 @@ async function validateCasesCommand(
   let output: CasesValidateOutput
   try {
     const { valid, errors, calculated } = await validateSelectedCases(
-      JSON.parse(bytes.toString('utf8')),
+      JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)),
       { strict },
     )
     output = {
@@ -80,8 +80,9 @@ async function validateCasesCommand(
       },
     }
   } catch (error) {
-    if (!(error instanceof SyntaxError)) throw error
-    output = { valid: false, errors: [`Invalid JSON: ${error.message}`], strict, calculated: null }
+    if (!(error instanceof TypeError || error instanceof SyntaxError)) throw error
+    const format = error instanceof TypeError ? 'UTF-8' : 'JSON'
+    output = { valid: false, errors: [`Invalid ${format}: ${error.message}`], strict, calculated: null }
   }
   process.stdout.write(`${JSON.stringify(output, null, 2)}\n`)
   if (!output.valid) process.exitCode = 1

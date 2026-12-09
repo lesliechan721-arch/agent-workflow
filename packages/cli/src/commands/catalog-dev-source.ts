@@ -425,6 +425,9 @@ export async function syncCatalogDevSource(options: {
       }
     } catch (error) {
       const code = error instanceof CatalogGenerationError ? error.code : 'catalogDevSourceFailed';
+      if (code === 'catalogGenerationReviewStale') {
+        return blocked(code, 'The development source changed during sync. Run the command again.');
+      }
       if (code === 'catalogImpactConfirmationRequired') {
         return commandResult(command, {
           workspaceIdentity, sourceId, snapshot: { action, digest },

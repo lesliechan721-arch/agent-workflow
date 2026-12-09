@@ -1,9 +1,10 @@
 import { readFile } from 'node:fs/promises'
 
-import { PLUGIN_AUTHORING_CAPABILITY_SURFACES } from '@lesliechan721/aw-plugin-core/manifest'
+import { PLUGIN_AUTHORING_CAPABILITY_SURFACES, type PluginAuthoringCapabilitySurfaceName } from '@lesliechan721/aw-plugin-core/manifest'
 import { describe, expect, it } from 'vitest'
 
 import { IMPLEMENTED_AW_CAPABILITIES } from '../../src/commands/aw-capabilities.js'
+import type { PluginCapabilitiesResult } from '../../src/commands/plugin-capabilities.js'
 import { buildProgram } from '../../src/index.js'
 import { runCliEntry } from '../helpers/cli-entry.js'
 
@@ -11,7 +12,7 @@ interface Topic {
   id: string
   title: string
   summary: string
-  surfaces: string[]
+  surfaces: PluginAuthoringCapabilitySurfaceName[]
 }
 
 const expected = {
@@ -30,7 +31,7 @@ async function guide(args: string[], exitCode = 0) {
   expect(result.exitCode, result.stdout || result.stderr).toBe(exitCode)
   return result.parseJsonStdout<{ command: string; status: string; data: {
     mode: string; schemaVersion: number; awVersion: string; coreVersion: string
-    items: Topic[]; topic: Topic & { content: string }; capabilities?: Record<string, unknown>
+    items: Topic[]; topic: Topic & { content: string }; capabilities?: PluginCapabilitiesResult['capabilities']
   }; diagnostics: Array<{ code: string; message: string }> }>()
 }
 
@@ -66,14 +67,20 @@ describe('offline development guides', () => {
     const items = await installedTopics()
     expect(Object.fromEntries(items.map(({ id, surfaces }) => [id, surfaces]))).toEqual(expected)
     expect(new Set(items.flatMap(({ surfaces }) => surfaces))).toEqual(new Set(PLUGIN_AUTHORING_CAPABILITY_SURFACES))
-    for (const id of ['projection', 'catalog-release']) {
+    for (const { id, surfaces } of items) {
       const { data } = await guide([id, '--with-capabilities'])
-      expect(Object.keys(data.capabilities ?? {})).toEqual(data.topic.surfaces)
-      for (const surface of data.topic.surfaces) {
+      expect(Object.keys(data.capabilities ?? {})).toEqual(surfaces)
+      for (const surface of surfaces) {
+        expect(data.capabilities?.[surface]).toEqual(expect.arrayContaining([
+          expect.objectContaining({ field: expect.any(String), type: expect.any(String) }),
+        ]))
         const reference = await runCliEntry(['dev', 'plugin', 'capabilities', '--surface', surface, '--json'])
         expect(reference.exitCode, reference.stderr).toBe(0)
-        const { data: referenceData } = reference.parseJsonStdout<{ data: { capabilities: Record<string, unknown> } }>()
-        expect(data.capabilities?.[surface]).toEqual(referenceData.capabilities[surface])
+        const { data: referenceData } = reference.parseJsonStdout<{ data: PluginCapabilitiesResult }>()
+        const entries = referenceData.capabilities[surface]
+        expect(entries?.length).toBeGreaterThan(0)
+        // Guides can also expose structured hook handler details from the registry.
+        expect(data.capabilities?.[surface]).toMatchObject(entries!)
       }
     }
   })

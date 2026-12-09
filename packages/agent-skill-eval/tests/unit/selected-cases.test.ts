@@ -46,7 +46,10 @@ describe('Selected Cases conversation write boundaries', () => {
     const expected = {
       workspaceUnchanged: false,
       allowedWorkspaceChanges: ['out/**', 'summary.txt'],
-      artifacts: [{ path: 'out/nested/report.txt', exists: true }, { path: 'summary.txt', exists: true }],
+      artifacts: [
+        { path: 'out/nested/report.txt', exists: true, contains: ['done'], notContains: ['error'] },
+        { path: 'summary.txt', json: { status: 'ok' } },
+      ],
     }
     expect(parseSelectedCases(conversation({ expected })).cases[0]?.expected).toEqual(expected)
   })
@@ -56,10 +59,37 @@ describe('Selected Cases conversation write boundaries', () => {
     expect(parseSelectedCases(conversation({ expected })).cases[0]?.expected).toEqual(expected)
   })
 
-  it.each(['.git', '.agents', '.codex'])('rejects workspace files under the %s root', (directory) => {
+  it.each(['.git/config', '.agents/x', '.codex/x', '.GIT/config', '.AGENTS/x', '.CODEX/x'])(
+    'rejects control paths in every conversation workspace boundary (%s)',
+    (controlPath) => {
+      expect(() => parseSelectedCases(conversation({
+        input: { workspaceFiles: { [controlPath]: 'fixture' } },
+      }))).toThrow(/input\.workspaceFiles/u)
+      expect(() => parseSelectedCases(conversation({
+        expected: { artifacts: [{ path: controlPath }] },
+      }))).toThrow(/artifacts\[0\]\.path.*control directory/u)
+      expect(() => parseSelectedCases(conversation({
+        expected: {
+          allowedWorkspaceChanges: [`${controlPath.split('/')[0]}/**`],
+          artifacts: [{ path: 'report.txt' }],
+        },
+      }))).toThrow(/allowedWorkspaceChanges.*control directory/u)
+    },
+  )
+
+  it.each([
+    ['exists', 'false'], ['contains', []], ['contains', [' ']], ['contains', 'text'],
+    ['notContains', []], ['notContains', [1]], ['json', []], ['json', null],
+  ])('rejects an invalid artifact %s value (%j)', (field, value) => {
     expect(() => parseSelectedCases(conversation({
-      input: { workspaceFiles: { [`${directory}/control.txt`]: 'fixture' } },
-    }))).toThrow(/input\.workspaceFiles/u)
+      expected: { artifacts: [{ path: 'report.txt', [field]: value }] },
+    }))).toThrow(`artifacts[0].${field}`)
+  })
+
+  it('rejects repeated artifact paths', () => {
+    expect(() => parseSelectedCases(conversation({
+      expected: { artifacts: [{ path: 'report.txt', exists: true }, { path: 'report.txt', contains: ['done'] }] },
+    }))).toThrow(/artifacts\[1\]\.path.*duplicate/u)
   })
 
   it('accepts the same directory names below an ordinary workspace directory', () => {

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-import type { CatalogManifestV7Entry } from './types.js'
+import type { NormalizedPluginManifest } from './types.js'
 
 export const PLUGIN_AGENT_GUIDE_CAPABILITY = 'aw.plugin-agent-guide.v1' as const
 export const CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY = 'aw.catalog-shared-platform-bundle.v1' as const
@@ -65,13 +65,13 @@ export const AW_CAPABILITY_IDS = [
   'aw.plugin-recovery.v3',
 ] as const
 
-export function getCatalogBuildCapabilities(entries: readonly Pick<CatalogManifestV7Entry, 'requires'>[]): AwCapabilityId[] {
+export function getCatalogBuildCapabilities(manifests: readonly Pick<NormalizedPluginManifest, 'agentGuide'>[]): AwCapabilityId[] {
   // Some older installation paths read bundle manifests before checking entry capabilities.
   // Advertise the new manifest field in the Catalog header before those readers open a bundle.
   return normalizeAwCapabilities([
     'aw.catalog-snapshot.v7',
     CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY,
-    ...(entries.some((entry) => entry.requires.aw.capabilities?.includes(PLUGIN_AGENT_GUIDE_CAPABILITY))
+    ...(manifests.some((manifest) => manifest.agentGuide !== undefined)
       ? [PLUGIN_AGENT_GUIDE_CAPABILITY] : []),
   ])
 }

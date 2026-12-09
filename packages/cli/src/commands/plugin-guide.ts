@@ -4,6 +4,7 @@ import path from 'node:path'
 import { validateCatalogPluginBundleComplete } from '@lesliechan721/aw-plugin-core'
 import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries'
 import {
+  hasPluginConfigFieldSuggestions,
   PLUGIN_GUIDE_MAX_BYTES,
   readPluginGuideFile,
   resolveBundlePlatformRoot,
@@ -11,6 +12,8 @@ import {
   resolveSupportedPlatforms,
   type CatalogBundleLayoutMode,
   type PlatformTarget,
+  type PluginConfigDefinition,
+  type PluginConfigSchemaField,
 } from '@lesliechan721/aw-plugin-core/manifest'
 
 import { commandResult, type CommandResult } from '../output/public-result.js'
@@ -29,6 +32,33 @@ interface StaticSkillGuide {
   shortDescription: string | null
   description: string
   manualOnly: boolean
+}
+
+function summarizeConfigFields(config: PluginConfigDefinition | undefined): PluginGuideData['config']['fields'] {
+  const base = new Map(Object.entries(config?.fields ?? {}))
+  const platformFields = new Map<string, PluginConfigSchemaField[]>()
+  if (config?.schemaVersion === 5) {
+    for (const profile of Object.values(config.platforms ?? {})) {
+      for (const [key, field] of Object.entries(profile.fields)) {
+        const fields = platformFields.get(key)
+        if (fields) fields.push(field)
+        else platformFields.set(key, [field])
+      }
+    }
+  }
+  const keys = [...base.keys(), ...[...platformFields.keys()].filter((key) => !base.has(key)).sort()]
+  return keys.map((key) => {
+    const common = base.get(key)
+    const fields = [...(common ? [common] : []), ...(platformFields.get(key) ?? [])]
+    return {
+      key,
+      title: fields.find((field) => field.title !== undefined)?.title ?? null,
+      required: fields.some((field) => field.required === true),
+      platformOnly: common === undefined || common.platformOnly === true,
+      sensitive: fields.some((field) => field.sensitive === true),
+      hasSuggestions: fields.some(hasPluginConfigFieldSuggestions),
+    }
+  })
 }
 
 export interface PluginGuideData {
@@ -169,14 +199,7 @@ export async function runPluginGuide(pluginId: string, env?: NodeJS.ProcessEnv):
       config: {
         available: config !== undefined,
         schemaCommand: config ? ['aw', 'plugin', 'config', 'schema', pluginId, '--json'] : [],
-        fields: Object.entries(config?.fields ?? {}).map(([key, field]) => ({
-          key,
-          title: field.title ?? null,
-          required: field.required === true,
-          platformOnly: field.platformOnly === true,
-          sensitive: field.sensitive === true,
-          hasSuggestions: 'suggestions' in field && field.suggestions !== undefined,
-        })),
+        fields: summarizeConfigFields(config),
       },
       managedCommand: {
         declared: command !== undefined,

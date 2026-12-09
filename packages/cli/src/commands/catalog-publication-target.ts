@@ -26,6 +26,11 @@ function safeExplicitBranchValue(value: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._/-]*$/u.test(value)
 }
 
+export function isSafeReleaseTagPrefix(prefix: string): boolean {
+  return prefix.split('/').every((segment) => /^[a-z\d_][a-z\d._-]*$/iu.test(segment)
+    && !segment.includes('..') && !segment.endsWith('.') && !/\.lock$/iu.test(segment))
+}
+
 async function gitAcceptsBranch(cwd: string, branch: string, env: NodeJS.ProcessEnv): Promise<boolean> {
   if (!safeExplicitBranchValue(branch)) return false
   try {

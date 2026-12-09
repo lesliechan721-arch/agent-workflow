@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { selectsCatalogPluginKind } from '../commands/intent-command.js';
 import { resolvePartialCatalogOperationContext } from '../utils/catalog-operation-context.js';
-import { getCommandPackageId } from '@lesliechan721/aw-plugin-core/manifest';
+import { checkAwCapabilitySupport, getCommandPackageId } from '@lesliechan721/aw-plugin-core/manifest';
+import { AwCapabilityUnsupportedError, IMPLEMENTED_AW_CAPABILITIES } from '../commands/aw-capabilities.js';
 import { prepareLifecycleCommandPackage, prepareWithdrawal, installedPackage, type PublicationAction } from '../commands/lifecycle-command-package.js';
 import type { RebuildCommandRuntime } from '../commands/rebuild-command.js';
 import { observeIntent } from '../intent/intent-store.js';
@@ -229,6 +230,10 @@ export async function prepareCommandPlugins(options: {
   }
   for (const key of selected) visit(key);
   if (!plugins.length) return { entries, candidates };
+  for (const plugin of plugins) {
+    const support = checkAwCapabilitySupport(plugin.manifest.requires?.aw.capabilities ?? [], IMPLEMENTED_AW_CAPABILITIES);
+    if (!support.supported) throw new AwCapabilityUnsupportedError(plugin.pluginId!, support.missing);
+  }
   await assertNoHostOutputs(plugins.map((plugin) => plugin.pluginId!), context);
   const referencePlugins = [...new Set([...graph.providers.values()].flatMap(({ plugin }) => plugin ? [plugin] : []))];
   try {

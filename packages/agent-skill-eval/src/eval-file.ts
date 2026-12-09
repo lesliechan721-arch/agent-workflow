@@ -19,8 +19,9 @@ export async function readEvalContractFileBytes(filePath: string, label: string)
 
 export async function readEvalContractFile(filePath: string, label: string): Promise<EvalContractFile> {
   const requestedPath = path.resolve(filePath)
-  const raw = (await readEvalContractFileBytes(requestedPath, label)).toString('utf8')
-  return { path: requestedPath, raw, digest: sha256(raw), value: JSON.parse(raw) as unknown }
+  const bytes = await readEvalContractFileBytes(requestedPath, label)
+  const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  return { path: requestedPath, raw, digest: sha256(bytes), value: JSON.parse(raw) as unknown }
 }
 
 export async function computeEvalFileDigest(filePath: string): Promise<Digest> {

@@ -100,6 +100,25 @@ describe('Eval runtime owner gate', () => {
     )
   })
 
+  it.each([
+    ['references/aw-eval-profile.md', '```sh\nnode helper.mjs\n```'],
+    ['README.md', '```console\n$ node helper.mjs\n```'],
+    ['SKILL.md', '```shell-session\n$ node helper.mjs\n```'],
+    ['SKILL.md', '```terminal\n$ node helper.mjs\n```'],
+    ['SKILL.md', 'Use `env AW_EVAL=1 aw-skill-eval doctor --json`.'],
+    ['SKILL.md', 'Use `python helper.py`.'],
+    ['SKILL.md', 'Use `python3 helper.py`.'],
+    ['SKILL.md', 'Use `/usr/bin/node helper.mjs`.'],
+  ])('rejects undocumented commands in %s (%s)', async (file, content) => {
+    const root = await writeRunnerSkill('aw-skill-eval cases validate <cases.json>')
+    await fs.ensureFile(path.join(root, file))
+    await fs.appendFile(path.join(root, file), `\n${content}\n`)
+
+    await expect(assertRunnerSkillBundle(root)).rejects.toThrow(
+      `Runner final ${file} shell commands must directly execute aw or aw-skill-eval`,
+    )
+  })
+
   it('allows the documented aw-skill-eval references and audit template without any scripts directory', async () => {
     const root = await writeRunnerSkill([
       'aw-skill-eval cases validate <cases.json> [--strict]',

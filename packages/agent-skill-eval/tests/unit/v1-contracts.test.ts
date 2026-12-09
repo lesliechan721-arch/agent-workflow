@@ -19,6 +19,7 @@ import {
   validateEvalSpec,
   validateEvalSpecFile,
   validateJsonSchema,
+  validateSelectedCasesFile,
 } from '../../src/index.js'
 import type {
   Digest,
@@ -29,6 +30,17 @@ import type {
 } from '../../src/index.js'
 
 const roots: string[] = []
+
+it('rejects malformed UTF-8 in a JSON string when reading an Eval contract', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'eval-contract-utf8-'))
+  roots.push(root)
+  const cases = path.join(root, 'cases.json')
+  await writeFile(cases, Buffer.concat([Buffer.from('{"prompt":"'), Buffer.from([0xff]), Buffer.from('"}')]))
+  await expect(computeEvalFileDigest(cases)).rejects.toThrow(/UTF-8/iu)
+  await expect(validateSelectedCasesFile(cases)).resolves.toMatchObject({
+    valid: false, calculated: null, errors: [expect.stringMatching(/UTF-8/iu)],
+  })
+})
 
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))

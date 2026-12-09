@@ -16,11 +16,11 @@ aw dev plugin capabilities --surface scripts --json
 - 新建插件用脚手架命令生成（不要预建空目录）：
 
 ```sh
-aw dev plugin create demo --description "说明插件解决的用户任务"
+aw dev plugin create demo --description "说明插件解决的用户任务" --skill-description "说明该 Skill 解决的任务"
 aw dev skill create --plugin demo --skill-name review --skill-description "说明该 Skill 的任务边界"
 ```
 
-- 仅生成无 Skill 插件（如独立命令包或纯 MCP 插件）时加 `--no-skills`。
+- 若不需要初始 Skill（如独立命令包或纯 MCP 插件），可改用 `--no-skills`；完整选项可查 `aw dev plugin create --help --json`。
 - 插件 `version`（严格稳定 SemVer）独立于 Catalog `version`（由 `aw dev catalog version` 维护）。开发期按仓库发布策略维持当前目标版本，用 `aw dev plugin status --all --json` 观测变更状态。
 - Catalog Workspace 初始化归 Catalog 维护（`aw dev guide catalog-release --json`），普通插件修改不隐式初始化新目录。
 

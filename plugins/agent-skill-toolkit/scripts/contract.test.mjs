@@ -101,7 +101,7 @@ test('materializes co-located references and independent tools on both platforms
         assert.equal(result.status, 0, result.stderr || result.stdout);
       }
     }
-    for (const retired of ['author-agent-skill', 'review-agent-skill', 'simplify-agent-skill', 'audit-agent-skill-evals']) {
+    for (const retired of ['author-agent-skill', 'review-agent-skill', 'simplify-agent-skill']) {
       assert.equal(existsSync(runtimeSkill(platform, retired)), false, `${platform}/${retired}`);
     }
     const checker = path.join(runtimeSkill(platform, 'agent-skill'), 'scripts/check-skill.mjs');

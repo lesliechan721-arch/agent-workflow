@@ -5,7 +5,7 @@ import { stringify } from 'yaml';
 
 import { commandResult, type CommandResult, type Confirmation } from '../output/public-result.js';
 import { assertRealFileParentWithinRoot, assertSafeFileMutationPath, atomicReplaceSafeFile } from '../utils/safe-fs.js';
-import { resolveCatalogPublicationTarget } from './catalog-publication-target.js';
+import { isSafeReleaseTagPrefix, resolveCatalogPublicationTarget } from './catalog-publication-target.js';
 import { resolveCatalogWorkspaceRoot } from './catalog-workspace-resolution.js';
 
 const command = 'dev.catalog.init-ci';
@@ -117,8 +117,8 @@ export async function runCatalogInitCi(options: {
   });
   if (options.provider !== 'github') return invalid('Use --provider github.');
   const tagPattern = options.tagPattern ?? defaultTagPattern;
-  if (!/^(?:[a-z\d_][a-z\d._-]*\/)*v\*$/iu.test(tagPattern)
-    || !tagPattern.endsWith('v*') || tagPattern.includes('..')) {
+  if (tagPattern !== 'v*'
+    && !(tagPattern.endsWith('/v*') && isSafeReleaseTagPrefix(tagPattern.slice(0, -3)))) {
     return invalid('Use v* or a safe path prefix followed by /v* for --tag-pattern.');
   }
 
@@ -132,7 +132,8 @@ export async function runCatalogInitCi(options: {
 
   const root = await fs.realpath(target.repositoryRoot ?? workspace.workspaceRoot);
   const relative = path.relative(root, await fs.realpath(workspace.workspaceRoot)).split(path.sep).join('/');
-  if (relative && relative.split('/').some((part) => !/^[a-z\d._-]+$/iu.test(part) || part === '..' || part === '.')) {
+  if (relative && relative.split('/').some((part) => !part || part === '.' || part === '..'
+    || part.startsWith('-') || /[\s\p{Cc}$`"'\\;|&<>*?[\]{}#~!(),:]/u.test(part))) {
     return invalid('The Catalog Workspace needs a safe relative path inside the Git repository.');
   }
 

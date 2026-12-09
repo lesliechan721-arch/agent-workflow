@@ -1,6 +1,6 @@
 # 执行估算、权限与安全
 
-准备执行 `aw-skill-eval run` 前读取。
+准备执行 `aw-skill-eval run <spec.json> --audit <audit.json>` 前读取。
 
 ## Provider 调用估算
 

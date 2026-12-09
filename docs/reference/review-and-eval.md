@@ -467,11 +467,12 @@ aw-skill-eval run <spec.json> --audit <audit.json> [--allow-unmanaged-processes]
 - **Grader 独立性**：独立 conversation grader 接收脱敏的已完成命令、变更、协作活动和消息，保留事件顺序与线程归属；**不同线程 ID 本身绝不证明审查独立性**。共用 `turn/start.outputSchema` 约束最终 JSON。
 - **`hostSourceAccessAbsent` 证据边界**：仅按 app-server 事件中的显式命令、审批和文件访问输入归因；命令输出、Agent 消息、reasoning 和 diff 中的文本不是访问证据。`hostSourceAccessAbsent=true` 仅表示未观察到违规访问，不表示被测项目未被读取。
 - **工作区变更授权（`workspaceUnchanged`）与用例写边界**：
-  - `aw-skill-eval cases validate` 与 `spec validate` 共享同一权威 Selected Cases v1 解析器（`packages/agent-skill-eval/src/selected-cases.ts`）；
+  - `aw-skill-eval cases validate` 与 `spec validate` 共享同一权威 Selected Cases v1 解析器（`packages/agent-skill-eval/src/selected-cases.ts`）。用例必须是有效 UTF-8，摘要按原始文件字节计算。
   - `expected.workspaceUnchanged: false` 时，必须显式提供 `allowedWorkspaceChanges`；
   - **非空 `allowedWorkspaceChanges` 授权相应最终文件变动，并强制要求至少一条 `artifacts` 断言且每条 `artifacts[].path` 落在允许写范围内**；工具具备写能力绝不等于获得用户写入授权；
   - 显式空集合 `[]` 用于测试“工具可写时模型主动不写”，允许没有产物，但任何最终文件变动均由机械门禁拒绝；缺失集合直接拒绝；
-  - `input.workspaceFiles` 键路径首段禁止 `.git`、`.agents`、`.codex`，且拒绝空白 `unexpectedQuestionAnswer`。
+  - `input.workspaceFiles`、`expected.allowedWorkspaceChanges` 和 `expected.artifacts[].path` 的路径首段禁止 `.git`、`.agents`、`.codex`，忽略大小写。
+  - `expected.artifacts` 的路径必须唯一。可选字段 `exists` 必须是布尔值，`contains` 和 `notContains` 必须是由非空字符串组成的非空数组，`json` 必须是对象。脚本回答的 `unexpectedQuestionAnswer` 禁止空白值。
 
 ### 7.5 辅助命令、异常 Triage 与收尾
 

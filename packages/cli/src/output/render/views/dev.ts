@@ -2,7 +2,7 @@ import type { DevGuideData } from '../../../commands/dev-guide.js';
 import type { PluginGuideData } from '../../../commands/plugin-guide.js';
 import type { EvalProviderDoctorResult } from '@lesliechan721/agent-skill-eval';
 import type { CatalogStatusReceipt } from '../../../commands/catalog-status.js';
-import type { CatalogPublishApplyReceipt, CatalogPublishPlanReceipt, CatalogPublicationFailureOutcome } from '../../../commands/catalog-publish.js';
+import type { CatalogPublishApplyReceipt, CatalogPublishCiData, CatalogPublishPlanReceipt, CatalogPublicationFailureOutcome } from '../../../commands/catalog-publish.js';
 import type { CatalogDevActivateReceipt, CatalogDevDeactivateReceipt, CatalogDevStatusReceipt, DevSourceSyncData } from '../../../commands/catalog-dev-source.js';
 import type { CatalogInitCiData } from '../../../commands/catalog-init-ci.js';
 import type { PluginRequirementsResult } from '../../../commands/aw-capabilities.js';
@@ -84,7 +84,8 @@ type PublicationData = Partial<Pick<CatalogPublishPlanReceipt, 'workspaceRoot' |
   | 'catalogVersion' | 'channel' | 'remote' | 'remoteResolvedFrom' | 'remoteUrl' | 'fetchUrl' | 'pushUrl' | 'branch' | 'branchResolvedFrom'
   | 'parent' | 'tag' | 'expectedCommit' | 'sourceHead' | 'pluginCount' | 'snapshotDigest' | 'planDigest' | 'descriptor' | 'state'>
   & Pick<CatalogPublishApplyReceipt, 'commit' | 'reconciliation'>
-  & Omit<CatalogPublicationFailureOutcome, 'state'> & { prepared: boolean; mode: 'dry-run' | 'publish'; readyToPublish: boolean }>;
+  & Omit<CatalogPublicationFailureOutcome, 'state' | 'journalState'>
+  & { prepared: boolean; mode: 'dry-run' | 'publish'; readyToPublish: boolean; journalState: CatalogPublishCiData['journalState'] }>;
 function publication(data: PublicationData, { verbose }: RenderOptions): ResultDocument {
   const fields = summary(
     ['Mode', data.mode], ['Ready to publish', data.readyToPublish],

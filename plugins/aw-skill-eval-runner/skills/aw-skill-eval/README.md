@@ -7,7 +7,7 @@
 - 校验 `cases.json`（含 `--strict` 策略检查）或验证已有 Spec、Audit、Result 的机器绑定。
 - 按插件、Skill、suite、profile 与筛选条件准备新的 EvalSpec（不启动模型）。
 - 在干净隔离上下文中只读审核用例前提与 Oracle、签发 `EvalAudit v1`，或对失败/混合/回归结果做独立归因。
-- 在具备有效独立 Audit、成本授权与环境预检条件后执行 `aw-skill-eval run` 并验证结果。
+- 在具备有效独立 Audit、成本授权与环境预检条件后执行 `aw-skill-eval run <spec.json> --audit <audit.json>` 并验证结果。
 
 ## 不适合使用
 

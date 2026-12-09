@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import {
   deriveAwCapabilitiesFromManifest,
+  getCatalogBuildCapabilities,
   readPluginGuideFile,
   scanPluginAwCliRequirements,
   validatePluginManifest,
@@ -46,11 +47,28 @@ describe('manifest agentGuide', () => {
       .not.toContain('aw.plugin-agent-guide.v1')
   })
 
+  it('hoists the capability only for an actual manifest guide', () => {
+    const caller = validatePluginManifest(root, {
+      ...manifest, requires: { aw: { capabilities: ['aw.plugin-agent-guide.v1'] } },
+    })
+    expect(getCatalogBuildCapabilities([caller])).not.toContain('aw.plugin-agent-guide.v1')
+    expect(getCatalogBuildCapabilities([caller, validatePluginManifest(root, { ...manifest, agentGuide })]))
+      .toContain('aw.plugin-agent-guide.v1')
+  })
+
   it.each([
     'docs/guide.md', '/docs/guide.md', './guide.md', './docs/guide.txt', './docs/../guide.md',
     './docs/../docs/guide.md', './docs/other\\guide.md', './docs/evals/guide.md', './docs/AGENTS.md',
+    './docs/._guide.md', './docs/Thumbs.db/guide.md',
   ])('rejects a noncanonical or excluded guide path %s', (invalidPath) => {
     expect(() => validatePluginManifest(root, { ...manifest, agentGuide: invalidPath })).toThrow(/agentGuide/u)
+  })
+
+  it.each(['Docs/guide.md', 'docs/Guide.md'])('requires exact path casing when the disk contains %s', async (diskPath) => {
+    await fs.rmdir(path.join(root, 'docs'))
+    await fs.mkdir(path.dirname(path.join(root, diskPath)))
+    await fs.writeFile(path.join(root, diskPath), 'Guide')
+    await expect(validateSourcePluginManifest(root, { ...manifest, agentGuide })).rejects.toThrow(/agentGuide/u)
   })
 
   it.each([

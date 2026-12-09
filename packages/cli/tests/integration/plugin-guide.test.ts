@@ -79,8 +79,29 @@ describe('Active Catalog plugin guides', () => {
 
 const execute = promisify(execFile)
 const cliEntry = fileURLToPath(new URL('../../dist/index.js', import.meta.url))
+const cliModule = new URL('../../dist/src/index.js', import.meta.url)
+const registry = new URL('../../dist/src/commands/aw-capabilities.js', import.meta.url)
 const guidePath = './docs/usage.md'
 const platformTargets = ['codex', 'generic']
+
+function runWithoutGuideCapabilities(args: string[], cwd: string, env: NodeJS.ProcessEnv) {
+  const script = [
+    'const { IMPLEMENTED_AW_CAPABILITIES: registry } = await import(process.argv[1]);',
+    "const removed = new Set(['aw.dev-guide.v1', 'aw.plugin-agent-guide.v1']);",
+    'registry.splice(0, registry.length, ...registry.filter((id) => !removed.has(id)));',
+    'const { runCli } = await import(process.argv[2]);',
+    'process.exitCode = await runCli(process.argv.slice(3));',
+  ].join('\n')
+  return execute(process.execPath, [
+    '--input-type=module', '--eval', script, '--', registry.href, cliModule.href, ...args, '--json',
+  ], { cwd, env, timeout: 20000 }).then(
+    (output) => ({ ...output, code: 0 }),
+    (error: { stdout: string; stderr: string; code?: number | string | null }) => {
+      if (typeof error.code !== 'number') throw error
+      return { stdout: error.stdout, stderr: error.stderr, code: error.code }
+    },
+  )
+}
 
 async function writePlugin(cwd: string, name: string, declarations: Record<string, unknown>): Promise<string> {
   const pluginRoot = path.join(cwd, 'plugins', name)
@@ -111,10 +132,25 @@ async function writeWorkspaceGuides(cwd: string): Promise<{ host: string; comman
       artifacts: { render: { runner: 'node', path: './render.mjs' } },
       config: { suggestions: { runner: 'node', path: './suggestions.mjs' } },
     },
-    config: { schemaVersion: 5, fields: {
-      profile: { type: 'string', title: 'Profile', required: true, platformOnly: true, suggestions: { provider: 'profiles' } },
-      token: { type: 'string', sensitive: true },
-    } },
+    config: {
+      schemaVersion: 5,
+      fields: {
+        profile: { type: 'string', title: 'Profile', required: true, platformOnly: true, suggestions: { provider: 'profiles' } },
+        token: { type: 'string', sensitive: true },
+        workers: { type: 'array', items: {
+          type: 'object', properties: { executor: { type: 'string' } },
+          variants: { discriminator: 'executor', cases: { local: { properties: {
+            model: { type: 'string', suggestions: { provider: 'models' } },
+          } } } },
+        } },
+      },
+      platforms: { codex: { fields: {
+        profile: { type: 'string', title: 'Codex profile', platformOnly: true },
+        token: { type: 'string', title: 'Codex token', required: true, sensitive: true },
+        localSecret: { type: 'string', title: 'Local secret', required: true, sensitive: true },
+        anotherField: { type: 'boolean' },
+      } } },
+    },
   })
   await fs.outputFile(path.join(host, guidePath), 'Use the host plugin.\n')
   await fs.outputFile(path.join(host, 'render.mjs'), 'throw new Error("Unexpected renderer execution")\n')
@@ -141,6 +177,65 @@ async function writeWorkspaceGuides(cwd: string): Promise<{ host: string; comman
   await fs.outputFile(path.join(command, 'tools/run.mjs'), 'throw new Error("Unexpected route execution")\n')
   return { host, command }
 }
+
+it('allows a pre-guide CLI to sync a Catalog whose capability is required only by one entry', async () => {
+  const { cwd, env, success } = fixture()
+  await success(['dev', 'catalog', 'create'])
+  await writePlugin(cwd, 'legacy-plugin', { platforms: ['generic'] })
+  const caller = await writePlugin(cwd, 'guide-caller', {
+    kind: 'command',
+    requires: { aw: { capabilities: ['aw.plugin-agent-guide.v1'] } },
+    command: { mode: 'static', sourceDir: './tools', routes: {
+      subcommands: [{ name: 'run', runner: 'node', entry: 'run.mjs' }],
+    } },
+  })
+  await fs.outputFile(path.join(caller, 'tools/run.mjs'), 'throw new Error("Unexpected route execution")\n')
+  await success(['dev', 'catalog', 'build'])
+  const snapshot = path.join(cwd, '.aw/catalog')
+  const { manifest } = await validateCatalogSnapshotComplete(snapshot)
+  expect(manifest.requires.aw.capabilities).not.toContain('aw.plugin-agent-guide.v1')
+  expect(manifest.entries.find(({ name }) => name === 'guide-caller')?.requires.aw.capabilities)
+    .toContain('aw.plugin-agent-guide.v1')
+
+  const oldEnv = { ...env, AW_HOME: path.join(cwd, 'legacy-aw-home') }
+  const oldCli = (args: string[]) => runWithoutGuideCapabilities(args, cwd, oldEnv)
+  for (const args of [
+    ['target', 'set', 'generic', '--yes'],
+    ['source', 'add', 'team', '--path', snapshot, '--primary', '--no-auto-check', '--yes'],
+    ['source', 'sync', 'team', '--yes'],
+    ['plugin', 'install', 'team/legacy-plugin', '--scope', 'user', '--yes'],
+  ]) {
+    const receipt = await oldCli(args)
+    expect(receipt.code, `aw ${args.join(' ')}\n${receipt.stdout || receipt.stderr}`).toBe(0)
+  }
+  const rejected = await oldCli(['plugin', 'install', 'team/guide-caller', '--scope', 'user', '--yes'])
+  expect(rejected.code, rejected.stdout || rejected.stderr).toBe(3)
+  expect(JSON.parse(rejected.stdout)).toMatchObject({
+    status: 'blocked', diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'awCapabilityUnsupported' })]),
+  })
+}, 45000)
+
+it('reads recursive suggestions from the built official Catalog', async () => {
+  const { cwd, success } = fixture()
+  const staged = fileURLToPath(new URL('../../plugins-dist', import.meta.url))
+  const catalog = path.join(cwd, 'shipped-catalog')
+  await fs.copy(staged, catalog)
+  const identity = `sha256:${'1'.repeat(64)}`
+  await fs.outputJson(path.join(catalog, '.aw-generated.json'), {
+    schemaVersion: 1, kind: 'catalog', workspaceIdentity: identity, sourceIdentity: identity,
+  })
+  await success(['source', 'add', 'staged', '--path', catalog, '--no-auto-check', '--primary', '--yes'])
+  await success(['source', 'sync', 'staged', '--yes'])
+  for (const [name, keys] of [
+    ['agent-subagent', ['defaultPool', 'native', 'subagentCommands']],
+    ['dev-workflow', ['verifyPool', 'reviewPool']],
+  ] as const) {
+    const { config } = await success<PluginGuideData>(['plugin', 'guide', `staged/${name}`])
+    expect(config.fields).toEqual(expect.arrayContaining(
+      keys.map((key) => expect.objectContaining({ key, hasSuggestions: true })),
+    ))
+  }
+}, 30000)
 
 it('builds, activates, and reads both plugin kinds and refreshes a guide-only stale snapshot', async () => {
   const { cwd, env, run, success } = fixture()
@@ -186,7 +281,10 @@ it('builds, activates, and reads both plugin kinds and refreshes a guide-only st
       ] },
       config: { available: true, schemaCommand: ['aw', 'plugin', 'config', 'schema', pluginId, '--json'], fields: [
         { key: 'profile', title: 'Profile', required: true, platformOnly: true, sensitive: false, hasSuggestions: true },
-        { key: 'token', title: null, required: false, platformOnly: false, sensitive: true, hasSuggestions: false },
+        { key: 'token', title: 'Codex token', required: true, platformOnly: false, sensitive: true, hasSuggestions: false },
+        { key: 'workers', title: null, required: false, platformOnly: false, sensitive: false, hasSuggestions: true },
+        { key: 'anotherField', title: null, required: false, platformOnly: true, sensitive: false, hasSuggestions: false },
+        { key: 'localSecret', title: 'Local secret', required: true, platformOnly: true, sensitive: true, hasSuggestions: false },
       ] },
       managedCommand: { declared: false, mode: null, runtimeConfigScope: null, subcommands: [] },
     },
@@ -201,8 +299,6 @@ it('builds, activates, and reads both plugin kinds and refreshes a guide-only st
     managedCommand: { declared: true, mode: 'static', runtimeConfigScope: 'common', subcommands: ['run'] },
   })
 
-  const cliModule = new URL('../../dist/src/index.js', import.meta.url)
-  const registry = new URL('../../dist/src/commands/aw-capabilities.js', import.meta.url)
   // Let the install path prepare a local Catalog candidate in a fresh AW_HOME.
   // The pre-guide registry must reject it before opening a newly introduced manifest field.
   const oldEnv = { ...env, AW_HOME: path.join(cwd, 'legacy-aw-home') }
@@ -212,19 +308,8 @@ it('builds, activates, and reads both plugin kinds and refreshes a guide-only st
   expect(oldSource.exitCode, oldSource.stdout || oldSource.stderr).toBe(0)
   const oldState = await readCatalogGenerationState(oldEnv)
   expect(oldState.sources[sourceId]?.active).toBeUndefined()
-  const oldInstall = [
-    'const { IMPLEMENTED_AW_CAPABILITIES: registry } = await import(process.argv[1]);',
-    "const removed = new Set(['aw.dev-guide.v1', 'aw.plugin-agent-guide.v1']);",
-    'registry.splice(0, registry.length, ...registry.filter((id) => !removed.has(id)));',
-    'const { runCli } = await import(process.argv[2]);',
-    'process.exitCode = await runCli(process.argv.slice(3));',
-  ].join('\n')
-  const legacyAttempt = await execute(process.execPath, [
-    '--input-type=module', '--eval', oldInstall, '--', registry.href, cliModule.href,
-    'plugin', 'install', commandId, '--scope', 'user', '--yes', '--json',
-  ], { cwd, env: oldEnv, timeout: 8000 }).then(
-    (output) => ({ ...output, code: 0 }),
-    (error: { stdout: string; stderr: string; code: number }) => error,
+  const legacyAttempt = await runWithoutGuideCapabilities(
+    ['plugin', 'install', commandId, '--scope', 'user', '--yes'], cwd, oldEnv,
   )
   expect(legacyAttempt.code, legacyAttempt.stdout || legacyAttempt.stderr).toBe(3)
   expect(JSON.parse(legacyAttempt.stdout)).toMatchObject({

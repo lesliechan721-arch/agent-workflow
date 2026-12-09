@@ -1,11 +1,12 @@
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import fs from 'fs-extra';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
 import { runCli } from '../../src/index.js';
-import { createPublisherFixture, git, quietIo } from '../helpers/catalog-publisher-fixture.js';
+import { createPublisherFixture, execFileAsync, git, quietIo } from '../helpers/catalog-publisher-fixture.js';
 
 const { temporaryRoot } = createPublisherFixture();
 
@@ -27,10 +28,11 @@ async function initCi(cwd: string, ...args: string[]) {
 }
 
 describe('Catalog GitHub workflow scaffold', () => {
-  it('creates a two-job workflow from a Git subdirectory Workspace', async () => {
+  it('creates a two-job workflow from a Unicode Git subdirectory Workspace', async () => {
     const repo = await temporaryRoot('aw-init-ci-');
     await git(repo, ['init', '--initial-branch=main', '--quiet']);
-    const root = path.join(repo, 'workspaces', 'catalog');
+    const workingDirectory = 'packages/目录-1';
+    const root = path.join(repo, workingDirectory);
     await workspace(root);
 
     const created = await initCi(root, '--branch', 'catalog/latest', '--tag-pattern', 'releases/v*');
@@ -39,7 +41,7 @@ describe('Catalog GitHub workflow scaffold', () => {
       schemaVersion: 2, command: 'dev.catalog.init-ci', status: 'success',
       data: {
         provider: 'github', workflowPath: path.join(repo, '.github', 'workflows', 'catalog.yml'),
-        workspaceWorkingDirectory: 'workspaces/catalog', branch: 'catalog/latest',
+        workspaceWorkingDirectory: workingDirectory, branch: 'catalog/latest',
         tagPattern: 'releases/v*', action: 'created', confirmation: null,
       },
     });
@@ -60,7 +62,7 @@ describe('Catalog GitHub workflow scaffold', () => {
       },
     });
     for (const job of [workflow.jobs.validate, workflow.jobs.publish]) {
-      expect(job.defaults.run['working-directory']).toBe('workspaces/catalog');
+      expect(job.defaults.run['working-directory']).toBe(workingDirectory);
       expect(job.steps).toContainEqual(expect.objectContaining({ with: { 'node-version': '22' } }));
       const shell = job.steps.map((step: { run?: string }) => step.run ?? '').join('\n');
       expect(shell).toContain('aw dev catalog status --json');
@@ -123,6 +125,27 @@ describe('Catalog GitHub workflow scaffold', () => {
     expect(parse(await fs.readFile(destination, 'utf8')).on.push.tags).toEqual(['v*']);
   });
 
+  it.skipIf(process.platform === 'win32')('executes the generated validation step from the Unicode working directory', async () => {
+    const repo = await temporaryRoot('aw-init-ci-unicode-');
+    await git(repo, ['init', '--quiet']);
+    const root = path.join(repo, '目录');
+    await workspace(root);
+    const created = await initCi(root);
+    expect(created.exitCode, created.stderr).toBe(0);
+    const workflow = parse(await fs.readFile(created.result.data.workflowPath, 'utf8'));
+    const job = workflow.jobs.validate;
+    const step = job.steps.find(({ name }: { name?: string }) => name === 'Validate and build the Catalog Workspace');
+    const cli = fileURLToPath(new URL('../../dist/index.js', import.meta.url));
+    await execFileAsync(job.defaults.run.shell, [
+      '-ec', `aw() { "$AW_TEST_NODE" "$AW_TEST_CLI" "$@"; }\n${step.run}`,
+    ], {
+      cwd: path.join(repo, job.defaults.run['working-directory']),
+      env: { ...process.env, AW_TEST_NODE: process.execPath, AW_TEST_CLI: cli },
+      timeout: 10000,
+    });
+    expect(await fs.pathExists(path.join(root, '.aw', 'catalog', 'catalog-manifest.json'))).toBe(true);
+  });
+
   it('scaffolds outside Git and warns how to start tracking the workflow', async () => {
     const root = await fs.realpath(await temporaryRoot('aw-init-ci-non-git-'));
     await workspace(root);
@@ -169,11 +192,19 @@ describe('Catalog GitHub workflow scaffold', () => {
     for (const args of [
       ['--provider', 'gitlab'],
       ...['/v*', 'release/**/v*', 'release?/v*', 'release[x]/v*', 'release../v*',
-        'release space/v*', 'release"/v*', 'release/v**'].map((pattern) => ['--tag-pattern', pattern]),
+        'release space/v*', 'release"/v*', 'release/v**', 'release./v*', 'release.LoCk/v*',
+        'release//v*'].map((pattern) => ['--tag-pattern', pattern]),
     ]) {
       const failed = await initCi(repo, ...args);
       expect(failed.exitCode, failed.stderr).toBe(2);
       expect(failed.result.status).toBe('failed');
+    }
+    for (const name of ['with space', '-leading', 'shell$(command)', 'workflow#comment']) {
+      const root = path.join(repo, name);
+      await workspace(root);
+      const failed = await initCi(root);
+      expect(failed.exitCode, failed.stderr).toBe(2);
+      expect(failed.result).toMatchObject({ status: 'failed', diagnostics: [{ code: 'invalidArguments' }] });
     }
     expect(await fs.pathExists(path.join(repo, '.github'))).toBe(false);
   });

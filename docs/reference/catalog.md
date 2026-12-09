@@ -152,11 +152,11 @@ aw dev catalog publish ci [--workspace-root <path>] [--remote <name>] [--branch 
 aw dev catalog init-ci --provider github [--workspace-root <path>] [--branch <name>] [--tag-pattern <pattern>] [--force] [--yes] [--json]
 ```
 
-- `publish ci --dry-run` 执行干净 Git 工作树、发布目录安全、Git 忽略规则、Journal 和远端 refs 占用检查。新计划在临时隔离目录构建并验证实际发布提交和摘要。有效的既有计划沿用原 Journal 和待推送提交。工作区的发布目录及远端 refs 保持原样。首次生成的预演摘要用于报告当次检查结果。后续独立发布可能生成不同的提交时间与摘要。
-- `publish ci --yes` 保存或复用 Journal、应用同一计划并核对远端。缺少两种模式均返回 `confirmationRequired` 和退出码 3，同时选择两种模式退出 2。
-- `--expected-tag` 接收 `v<strict-semver>` 或 `<prefix>/v<strict-semver>`。格式错误退出 2，解析出的版本与 `plugins/marketplace-source.json` 的 `catalog.version` 不完全相同时返回 `catalogVersionTagMismatch`，退出 3。远端分发 tag 始终为 `catalog-v<version>`。
-- `init-ci` 将 GitHub Actions 文件写到 Git 根目录的 `.github/workflows/catalog.yml`。在 Git 子目录中的 Workspace 会在工作流中声明相对工作目录。在仓库外运行会写到 Workspace 根目录并提示先运行 `git init`。
-- Tag pattern 默认是 `release/catalog/v*`，也接受 `v*` 或由安全路径组成的 `<prefix>/v*`。PR 和默认分支验证只运行构建与校验，Tag 和手动触发才运行发布。已存在的普通文件需要 `--force --yes`，目录和符号链接会阻断写入。
+- `publish ci --dry-run` 执行干净 Git 工作树、发布目录安全、Git 忽略规则、Journal 和远端 refs 占用检查。新计划在临时隔离目录构建并验证实际发布提交和摘要，报告 `journalState: "absent"`。已存在的有效计划报告实际 Journal 状态，复用原提交和摘要。状态为 `published` 时返回 `readyToPublish: false` 与 `catalogVersionAlreadyPublished` 警告。状态为 `uncertain` 时返回 `readyToPublish: true` 与 `catalogPublicationJournalUncertain` 警告。其余就绪状态返回 `readyToPublish: true`。成功预演退出 0，保留源 Git index、发布目录和远端 refs。后续独立发布可能生成不同的提交时间与摘要。
+- `publish ci --yes` 保存或复用 Journal、应用同一计划并核对远端。同时选择两种模式退出 2。Workspace、预期版本和分支有效且两种模式均缺失时，返回 `confirmationRequired`，退出 3，并且不访问远端或创建 Journal。
+- `--expected-tag` 接收 `v<strict-semver>` 或 `<prefix>/v<strict-semver>`。格式错误和无效的 `--branch` 退出 2，解析出的版本与 `plugins/marketplace-source.json` 的 `catalog.version` 不完全相同时返回 `catalogVersionTagMismatch`，退出 3。远端分发 tag 始终为 `catalog-v<version>`。
+- `init-ci` 将 GitHub Actions 文件写到 Git 根目录的 `.github/workflows/catalog.yml`。在 Git 子目录中的 Workspace 会在工作流中声明相对工作目录，支持 `packages/目录-1` 等安全 Unicode 路径。在仓库外运行会写到 Workspace 根目录并提示先运行 `git init`。
+- Tag pattern 默认是 `release/catalog/v*`，也接受 `v*` 或 `<prefix>/v*`。两条命令的 tag 前缀均按 `/` 分段，每段匹配 `[a-z\d_][a-z\d._-]*`，忽略大小写，且不得含 `..` 或以 `.`、`.lock` 结尾。PR 和默认分支验证只运行构建与校验，Tag 和手动触发才运行发布。已存在的普通文件需要 `--force --yes`，目录和符号链接会阻断写入。
 
 ### 4.2 远端 Refs 对账与推送状态机
 

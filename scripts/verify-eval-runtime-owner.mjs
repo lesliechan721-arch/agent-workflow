@@ -108,11 +108,14 @@ const shellFenceLanguages = new Set([
   'bash',
   'bat',
   'cmd',
+  'console',
   'powershell',
   'ps1',
   'pwsh',
   'sh',
   'shell',
+  'shell-session',
+  'terminal',
   'zsh',
 ])
 
@@ -120,7 +123,8 @@ function looksLikeInlineShellCommand(candidate) {
   const normalized = candidate.trim()
   if (normalized === '' || /^[{[]/u.test(normalized)) return false
   if (/^(?:aw|aw-skill-eval)\s/u.test(normalized)) return true
-  if (/^(?:bash|bun|deno|node|npm|npx|pnpm|pwsh|sh|zsh)\s/u.test(normalized)) return true
+  if (/^(?:bash|bun|deno|env|node|npm|npx|pnpm|pwsh|python3?|sh|zsh)\s/u.test(normalized)) return true
+  if (/^\/(?:bin|sbin|usr\/(?:local\/)?bin|opt\/homebrew\/bin)\/[A-Za-z0-9._-]+(?:\s|$)/u.test(normalized)) return true
   if (/^(?:\.\/)?(?:assets|providers|schemas|scripts)\/[A-Za-z0-9._/-]+$/u.test(normalized)) {
     return true
   }
@@ -180,24 +184,24 @@ function shellCommandSegments(candidate) {
     .filter(Boolean)
 }
 
-export function assertRunnerCommands(skill) {
-  for (const candidate of markdownCommandCandidates(skill)) {
+export function assertRunnerCommands(markdown, file = 'SKILL.md') {
+  for (const candidate of markdownCommandCandidates(markdown)) {
     for (const command of shellCommandSegments(candidate)) {
       if (allowedRunnerResourceReferences.has(command)) continue
       const executable = command.split(/\s+/u, 1)[0]
       if (executable === 'aw') {
         if (!allowedAwCommands.some((pattern) => pattern.test(command))) {
-          fail(`Runner final SKILL.md contains an undocumented aw command: ${command}`)
+          fail(`Runner final ${file} contains an undocumented aw command: ${command}`)
         }
         continue
       }
       if (executable === 'aw-skill-eval') {
         if (!allowedEvalCommands.some((pattern) => pattern.test(command))) {
-          fail(`Runner final SKILL.md contains an undocumented aw-skill-eval command: ${command}`)
+          fail(`Runner final ${file} contains an undocumented aw-skill-eval command: ${command}`)
         }
         continue
       }
-      fail(`Runner final SKILL.md shell commands must directly execute aw or aw-skill-eval: ${candidate}`)
+      fail(`Runner final ${file} shell commands must directly execute aw or aw-skill-eval: ${candidate}`)
     }
   }
 }
@@ -219,7 +223,7 @@ export async function assertRunnerSkillBundle(skillRoot) {
   }
 
   const skill = await assertRegularFile(path.join(canonicalRoot, 'SKILL.md'), 'Runner final SKILL.md')
-  await assertRegularFile(path.join(canonicalRoot, 'README.md'), 'Runner final README.md')
+  const readme = await assertRegularFile(path.join(canonicalRoot, 'README.md'), 'Runner final README.md')
   await assertRegularFile(
     path.join(canonicalRoot, 'agents', 'openai.yaml'),
     'Runner final agents/openai.yaml',
@@ -227,15 +231,19 @@ export async function assertRunnerSkillBundle(skillRoot) {
   const entries = await collectBundleFiles(canonicalRoot)
 
   for (const entry of entries) {
-    if (path.extname(entry).toLowerCase() === '.json') {
+    const extension = path.extname(entry).toLowerCase()
+    if (extension === '.md') {
+      const markdown = entry === 'SKILL.md' ? skill
+        : entry === 'README.md' ? readme
+        : await readFile(path.join(canonicalRoot, entry), 'utf8')
+      assertRunnerCommands(markdown, entry)
+    } else if (extension === '.json') {
       const value = JSON.parse(await readFile(path.join(canonicalRoot, entry), 'utf8'))
       if (containsSchemaMarker(value)) {
         fail(`Runner final Skill contains a machine schema marker: ${entry}`)
       }
     }
   }
-
-  assertRunnerCommands(skill)
 
   return {
     minimumPackageVersion: parseMinimumPackageVersion(skill),

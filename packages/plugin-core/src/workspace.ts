@@ -918,7 +918,7 @@ export async function buildCatalogWorkspace(options: {
         channel,
         requires: {
           aw: {
-            capabilities: getCatalogBuildCapabilities(entries),
+            capabilities: getCatalogBuildCapabilities(bundledPlugins.map((plugin) => plugin.manifest)),
           },
         },
         marketplace: {

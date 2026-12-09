@@ -128,7 +128,7 @@ function parseWorkspacePath(
 }
 
 export function isEvalControlPath(relativePath: string): boolean {
-  const firstSegment = relativePath.split('/')[0]
+  const firstSegment = relativePath.split('/')[0]?.toLowerCase()
   return firstSegment === '.git' || firstSegment === '.agents' || firstSegment === '.codex'
 }
 
