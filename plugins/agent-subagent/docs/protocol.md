@@ -120,7 +120,7 @@ runtime.directory 是 adapter 的可写临时边界；正文经 `draft`/`answer`
 
 ##### introspect
 
-自省使用独立连接，首帧为 `{"protocolVersion":8,"type":"introspect","executor":"plugin-local","workspace":"/absolute/project","args":[]}`。Codex 携带与 start 同形的 `codex` 对象，内建 ACP 携带与 start 同形的 `acp` 对象，插件适配器可携带与 start 同形的 `options`（三者互斥）。发送完即关闭 stdin，适配器在 10 秒观测窗口内返回一行 `introspection`，关闭后端子进程并以 0 退出。该操作只查询环境和模型信息。
+自省使用独立连接，首帧为 `{"protocolVersion":8,"type":"introspect","executor":"plugin-local","workspace":"/absolute/project","args":[]}`。Codex 携带与 start 同形的 `codex` 对象，内建 ACP 携带与 start 同形的 `acp` 对象，插件适配器可携带与 start 同形的 `options`（三者互斥）。发送完即关闭 stdin，适配器在 15 秒单次观测窗口内返回一行 `introspection`，关闭后端子进程并以 0 退出（调用方在总预算 30 秒内遇超时可自动重探一次）。该操作只查询环境和模型信息。
 
 响应包含 `protocolVersion:8`、`type:"introspection"`、`status:"supported"|"unsupported"` 和 `environment`。环境可用为 `{status:"available"}`，不可用带稳定 `code`。可选 `models` 最多 128 个唯一模型，每项必填 `id`，可含 `displayName`、`description`、`efforts`、`defaultEffort`、`isDefault`，默认模型至多一个。响应还可带 `supportedEfforts`、`defaultModel`、`defaultEffort` 和脱敏 `diagnostics`。整行响应上限为 1 MiB，计入行尾换行。缺少有效响应时调用方可以继续使用已配置的静态模型信息。普通生命周期由独立的 start 连接承担。
 

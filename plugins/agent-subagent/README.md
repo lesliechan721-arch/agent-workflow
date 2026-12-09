@@ -34,7 +34,8 @@ aw plugin install agent-subagent --scope user
   - `defaultPool`（可选，统一 `CandidatePool` 对象 `{ scope: "prefer" | "strict", candidates: CandidateEntry[1..32] }`）：
     - 每条候选支持 `{ executor?, model?, tiers?, efforts?, useWhen? }`：`tiers`（4 档多选集合）与 `useWhen`（场景条件）做 AND 硬过滤，留空表示不限；`efforts`（推理强度多选集合）留空时按任务原始档位取预算基线，选定单一强度即锁死，选定多项时由任务轻重直选；
     - `scope: "prefer"`（推荐）优先池内匹配，缺口落入下一层；`scope: "strict"` 封闭于本池（仅在因禁外发或全局仅原生剥离外部项时降级 `prefer` 防死锁），全排空或全不可用且无池内兜底时停报缺口；
-    - `common` 层允许为外部执行器锁定模型与强度，`native` 仅占位；需精确锁某宿主原生模型或强度时在对应平台层配置。
+    - `common` 层允许为外部执行器锁定模型与强度，`native` 仅占位；需精确锁某宿主原生模型或强度时在对应平台层配置；
+    - 若希望各类只读探索（含 `explore-facts`、开发维护流与直接经 `spawn-subagent` 发起的只读调查）共用同一探索/快查模型，可在此配置一条带 `tiers: ["fast"]`（及如 `useWhen: "只读代码/文档探索与定位"`）的候选，并将 `explorePool` 等消费技能专属池留空即可（已配置匹配项的上层专属池会优先于 `defaultPool` 生效）。
   - `native`（可选，仅按平台配置，`platformOnly: true`）：原生模型策略对象 `{ modelsPolicy?: "merge" | "override", models?: ModelCatalogRule[] }`，支持精确模型 ID 与 `*` 通配的三态 `routingScope`（`auto` / `explicit-only` / `disabled`）、`tiers` 档位画像、`efforts`、`defaultEffort`、`default` 与专长说明；Antigravity 平台默认预置 `claude-*`（`explicit-only`）与 `gemini-pro-orchestrator*`（`disabled`）。
 - **外部执行器注册表（`subagentCommands[]`）**：
   - 内建 `codex`、`claude-code`、`acp` 及已安装的 `plugin` 适配器，全部基于工作区目录运行；支持 `description`、`routingScope`（`auto` | `explicit-only`）、`modelsPolicy`（`merge` | `override`）、`models[]`（同 `modelCatalogRule` 规则合同，支持通配与三态 `routingScope`）、`communication`、`resume`、`permissionMode` 等。

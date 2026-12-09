@@ -124,7 +124,7 @@ function harness(t, { preset = 'custom', overrides = {}, settings = {}, binary, 
     directory, frames, trace, send, waitFor, mcpSent, replyMcp, sentLog, replyFile,
     async done() {
       if (inspect) child.stdin.end();
-      const finished = await Promise.race([exited, delay(12000, null, { ref: false })]);
+      const finished = await Promise.race([exited, delay(16000, null, { ref: false })]);
       assert.deepEqual(finished, { code: 0, signal: null }, stderr || JSON.stringify(frames));
       assert.equal(stderr, '');
       const replies = frames.filter(({ type }) => type === (recover ? 'recovery' : inspect ? 'introspection' : 'result'));
@@ -652,13 +652,13 @@ test('v2 reports an EOF after prompt acceptance without inventing completion', a
   assert.equal(result.backendExitCode, 41);
 });
 
-test('one hung probe terminates within its ten-second budget', { timeout: 11000 }, async (t) => {
+test('one hung probe terminates within its fifteen-second budget', { timeout: 16000 }, async (t) => {
   const start = performance.now();
   const run = harness(t, { inspect: true, settings: { hangInitialize: true } });
   const result = await run.done();
   assert.equal(result.status, 'unsupported');
   assert.deepEqual(result.environment, { status: 'unavailable', code: 'backendTimeout' });
-  assert.ok(performance.now() - start < 10000);
+  assert.ok(performance.now() - start < 15000);
   assert.equal(run.trace().at(-1).kind, 'stdinClosed');
 });
 

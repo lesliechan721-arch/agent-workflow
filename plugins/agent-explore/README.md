@@ -38,6 +38,8 @@ aw plugin install agent-explore --scope user
   - `scope: "strict"`（推荐）完全封闭——仅限池内候选，绝不溢出池外，全池不可用时停报缺口（需故障兜底宿主可在池内显式加入 `{ "executor": "native", "useWhen": "外部不可用时兜底" }`）；
   - `scope: "prefer"` 支持部分定制——优先匹配池内候选，无适用项或候选离线时落入基座策略补位。
 
+> **跨技能共用建议**：如果希望 `explore-facts` 与其它技能发起的只读调查统一使用同一探索模型，优先在 `agent-subagent` 的 `defaultPool` 中配置通用快查/只读候选，此处保持 `explorePool` 留空即可；仅当需要为 `explore-facts` 单独锁死封闭边界（`scope: "strict"`）或指定独立模型时再配置 `explorePool`。
+
 ## 升级说明（`0.2.0 → 0.3.0`）
 
 `0.3.0` 将原平铺数组 `exploreCandidates` 升级为统一候选池对象 `explorePool`（含必填 `scope` 与带可选 `useWhen` 的 `candidates[]`）。此前若已保存旧字段，请按需清理并重新应用：

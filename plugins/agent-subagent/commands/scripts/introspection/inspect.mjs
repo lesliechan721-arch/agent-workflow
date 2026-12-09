@@ -1,5 +1,5 @@
 import { cleanString, fail, object, RuntimeError } from '../runtime/contracts.mjs';
-import { introspectExecutor, validateConfiguredModels } from './models.mjs';
+import { introspectExecutor, MAXIMUM_INTROSPECTION_TIMEOUT_MS, validateConfiguredModels } from './models.mjs';
 import { CAPABILITY_TIERS, matchModelPattern } from './model-policy.mjs';
 import { effectiveModelEfforts, executorPresentation } from './presentation.mjs';
 import { INTROSPECTION_TIMEOUT_MS } from './process.mjs';
@@ -283,7 +283,12 @@ export async function inspectRegistry(commands, request, options) {
   for (const target of targets) {
     validateConfiguredModels(target);
   }
-  const probeOptions = { ...options, timeoutMs: INTROSPECTION_TIMEOUT_MS, budgetProfile: options.budgetProfile ?? 'balanced' };
+  const probeOptions = {
+    ...options,
+    timeoutMs: options.timeoutMs ?? MAXIMUM_INTROSPECTION_TIMEOUT_MS,
+    attemptTimeoutMs: options.attemptTimeoutMs ?? INTROSPECTION_TIMEOUT_MS,
+    budgetProfile: options.budgetProfile ?? 'balanced',
+  };
   if (!request.all && targets.length === 1) {
     return boundedDirectory(await introspectExecutor(targets[0], probeOptions), request.json, includeExplicit);
   }

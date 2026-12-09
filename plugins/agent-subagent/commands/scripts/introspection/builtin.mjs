@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { claudeValueOptions, claudeVariadicOptions } from '../adapters/claude-options.mjs';
 import { resolveCodexExecutable } from '../adapters/codex-executable.mjs';
 import { ADAPTER_PROTOCOL_VERSION, code, fail, identifier, object, text } from '../runtime/contracts.mjs';
-import { INTROSPECTION_TIMEOUT_MS, resolveProbeExecutable, runProbeProcess } from './process.mjs';
+import { INTROSPECTION_TIMEOUT_MESSAGE, INTROSPECTION_TIMEOUT_MS, resolveProbeExecutable, runProbeProcess } from './process.mjs';
 import { INTROSPECTION_MAX_BYTES, isIntrospectionResponse, validateIntrospectionRequest } from './protocol.mjs';
 
 import { nativeProbes } from './native-probes.mjs';
@@ -222,7 +222,7 @@ async function readProbe(probe, signal) {
     return frame;
   } catch (error) {
     if (signal?.aborted || error.code === 'introspectionTimeout') {
-      return unavailable('introspectionTimeout', 'The read-only backend probe timed out.');
+      return unavailable('introspectionTimeout', INTROSPECTION_TIMEOUT_MESSAGE);
     }
     return unavailable(code(error.code) ? error.code : 'introspectionFailed', 'The backend model directory could not be read. Check the CLI, authentication, and executor configuration.');
   }
