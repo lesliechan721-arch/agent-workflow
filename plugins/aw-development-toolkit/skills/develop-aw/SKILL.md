@@ -26,7 +26,7 @@ metadata:
 
 ## 动态获取同源指南与能力事实
 
-- 首次调用 AW CLI 前，核对本机 CLI 能力，并按需发现当前 CLI 内置开发主题（从本 Skill 实际目录传入 `--from <skill-root>`；运行时上下文未暴露 Skill 目录路径时退化执行 `aw self check --json` 并按目标命令 `--help --json` 核对）：
+- 首次调用 AW CLI 前，核对本机 CLI 能力，并按需发现当前 CLI 内置开发主题（从本 Skill 实际目录传入 `--from <skill-root>`；运行时上下文未暴露 Skill 目录路径时退化执行 `aw self describe --json` 核对 `status === "success"` 与 `data.capabilities` 至少包含 `aw.dev-guide.v1` 及所需能力，并按目标命令 `--help --json` 核对）：
 
 ```bash
 aw self check --from <skill-root> --json

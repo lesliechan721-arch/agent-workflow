@@ -139,7 +139,7 @@ async function writeWorkspaceGuides(cwd: string): Promise<{ host: string; comman
       fields: {
         profile: { type: 'string', title: 'Profile', required: true, platformOnly: true, suggestions: { provider: 'profiles' } },
         token: { type: 'string', sensitive: true },
-        workers: { type: 'array', items: {
+        workers: { type: 'array', default: [], items: {
           type: 'object', properties: { executor: { type: 'string' } },
           variants: { discriminator: 'executor', cases: { local: { properties: {
             model: { type: 'string', suggestions: { provider: 'models' } },
@@ -147,7 +147,7 @@ async function writeWorkspaceGuides(cwd: string): Promise<{ host: string; comman
         } },
       },
       platforms: { codex: { fields: {
-        profile: { type: 'string', title: 'Codex profile', platformOnly: true },
+        profile: { type: 'string', title: 'Codex profile', default: 'standard', platformOnly: true },
         token: { type: 'string', title: 'Codex token', required: true, sensitive: true },
         localSecret: { type: 'string', title: 'Local secret', required: true, sensitive: true },
         anotherField: { type: 'boolean' },
@@ -228,15 +228,18 @@ it('reads recursive suggestions from the built official Catalog', async () => {
   })
   await success(['source', 'add', 'staged', '--path', catalog, '--no-auto-check', '--primary', '--yes'])
   await success(['source', 'sync', 'staged', '--yes'])
-  for (const [name, keys] of [
-    ['agent-subagent', ['defaultPool', 'native', 'subagentCommands']],
-    ['dev-workflow', ['verifyPool', 'reviewPool']],
-  ] as const) {
-    const { config } = await success<PluginGuideData>(['plugin', 'guide', `staged/${name}`])
-    expect(config.fields).toEqual(expect.arrayContaining(
-      keys.map((key) => expect.objectContaining({ key, hasSuggestions: true })),
-    ))
-  }
+  const agentSubagent = await success<PluginGuideData>(['plugin', 'guide', 'staged/agent-subagent'])
+  expect(agentSubagent.config.fields).toEqual(expect.arrayContaining([
+    expect.objectContaining({ key: 'defaultPool', required: false, hasDefault: false, hasSuggestions: true }),
+    expect.objectContaining({ key: 'native', required: false, hasDefault: true, platformOnly: true, hasSuggestions: true }),
+    expect.objectContaining({ key: 'subagentCommands', required: true, hasDefault: true, hasSuggestions: true }),
+    expect.objectContaining({ key: 'subagentRetentionHours', required: true, hasDefault: true, hasSuggestions: false }),
+  ]))
+  const devWorkflow = await success<PluginGuideData>(['plugin', 'guide', 'staged/dev-workflow'])
+  expect(devWorkflow.config.fields).toEqual(expect.arrayContaining([
+    expect.objectContaining({ key: 'verifyPool', hasSuggestions: true }),
+    expect.objectContaining({ key: 'reviewPool', hasSuggestions: true }),
+  ]))
 }, 30000)
 
 it('builds, activates, and reads both plugin kinds and refreshes a guide-only stale snapshot', async () => {
@@ -282,11 +285,11 @@ it('builds, activates, and reads both plugin kinds and refreshes a guide-only st
         { name: 'demo-skill', description: 'Run the demo on demand.', shortDescription: 'Run the demo', manualOnly: true },
       ] },
       config: { available: true, schemaCommand: ['aw', 'plugin', 'config', 'schema', pluginId, '--json'], fields: [
-        { key: 'profile', title: 'Profile', required: true, platformOnly: true, sensitive: false, hasSuggestions: true },
-        { key: 'token', title: 'Codex token', required: true, platformOnly: false, sensitive: true, hasSuggestions: false },
-        { key: 'workers', title: null, required: false, platformOnly: false, sensitive: false, hasSuggestions: true },
-        { key: 'anotherField', title: null, required: false, platformOnly: true, sensitive: false, hasSuggestions: false },
-        { key: 'localSecret', title: 'Local secret', required: true, platformOnly: true, sensitive: true, hasSuggestions: false },
+        { key: 'profile', title: 'Profile', required: true, hasDefault: true, platformOnly: true, sensitive: false, hasSuggestions: true },
+        { key: 'token', title: 'Codex token', required: true, hasDefault: false, platformOnly: false, sensitive: true, hasSuggestions: false },
+        { key: 'workers', title: null, required: false, hasDefault: true, platformOnly: false, sensitive: false, hasSuggestions: true },
+        { key: 'anotherField', title: null, required: false, hasDefault: false, platformOnly: true, sensitive: false, hasSuggestions: false },
+        { key: 'localSecret', title: 'Local secret', required: true, hasDefault: false, platformOnly: true, sensitive: true, hasSuggestions: false },
       ] },
       managedCommand: { declared: false, mode: null, runtimeConfigScope: null, subcommands: [] },
     },

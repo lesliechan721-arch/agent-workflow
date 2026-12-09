@@ -1,6 +1,6 @@
 # Plugin 基础、清单与开发闭环
 
-创建、修改、验证或删除 AW 插件源时使用。精确字段、类型与合法枚举由本机 CLI 实时提供，不靠记忆猜测——若本次读取未附带 `capabilities`，补跑 `aw dev guide plugin-basics --with-capabilities --json`（或按需单查 `aw dev plugin capabilities --surface manifest --json` / `--surface scripts`）。
+创建、修改、验证或删除 AW 插件源时使用。精确字段、类型与合法枚举由本机 CLI 实时提供，不靠记忆猜测——若已读正文且需精确定义，直接单查 `aw dev plugin capabilities --surface manifest --json` / `--surface scripts --json`（避免重复拉取正文；仅首次读取即需随附能力表时传 `--with-capabilities`）。
 
 查询任意子命令精确选项、冲突规则与退出码（`0` 成功、`1` 失败、`2` 参数错误、`3` 阻塞、`4` 部分成功），统一使用 `<command> --help --json`（如 `aw dev plugin create --help --json`）。
 

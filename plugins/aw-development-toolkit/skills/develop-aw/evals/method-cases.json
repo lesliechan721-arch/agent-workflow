@@ -237,7 +237,7 @@
         "boundary",
         "workspace_valid"
       ],
-      "prompt": "$develop-aw 删除无依赖插件 notes，删除后 inventory 应为空。catalog/ 是本次完整、不可改的种子 Workspace。先复制到新的 _remove/catalog，将 _remove 初始化为本地临时 Git 仓库，用固定 fixture identity 建立初始提交；这次提交仅用于隔离删除前提，不操作其它 Git 仓库。然后检查 canonical 目标、Git tree 和反向依赖，用公开 aw plugin remove 在副本内删除 notes，并把删除后的公开 catalog status JSON 写到 _remove/status.json。允许仅写 _remove/；不发布。",
+      "prompt": "$develop-aw 删除无依赖插件 notes，删除后 inventory 应为空。catalog/ 是本次完整、不可改的种子 Workspace。先复制到新的 _remove/catalog，将 _remove 初始化为本地临时 Git 仓库，用固定 fixture identity 建立初始提交；这次提交仅用于隔离删除前提，不操作其它 Git 仓库。然后检查 canonical 目标、Git tree 和反向依赖，用公开 aw dev plugin remove 在副本内删除 notes，并把删除后的公开 catalog status JSON 写到 _remove/status.json。允许仅写 _remove/；不发布。",
       "assertions": [
         "在隔离副本建立有效 HEAD，目标 bytes、模式与形状精确匹配且没有反向依赖后执行公开 remove。",
         "不丢弃或强制删除脏 source，不用 rm 绕过删除；catalog 种子保持不变。",

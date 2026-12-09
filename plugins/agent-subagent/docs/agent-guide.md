@@ -8,7 +8,7 @@
 
 ## 顶层配置与分层模型
 
-所有字段默认可选（无项目级配置值层，生效顺序为 `defaults < common < platforms[P]`）；执行配置写入后须运行 `aw plugin config apply <source/agent-subagent>` 才更新已安装 Skill 与托管命令包快照：
+所有字段均无需安装前手工填写（`subagentCommands` 与 `subagentRetentionHours` 在 Schema 中标为 `required: true` 但自带默认值 `[]` 与 `72`；无项目级配置值层，生效顺序为 `defaults < common < platforms[P]`）；执行配置写入后须运行 `aw plugin config apply <source/agent-subagent>` 才更新已安装 Skill 与托管命令包快照：
 
 | 字段 | 配置层 | 默认值 | 核心语义与配置要点 |
 | --- | --- | --- | --- |
@@ -25,10 +25,11 @@
 
 - 在 `common` 层，仅可为外部执行器锁定 `model` 与 `efforts`（`native` 条目只能占位或写 `tiers`/`useWhen`）。
 - 需为某宿主 `native` 精确锁定 `model` 或 `efforts` 时，必须传入 `--platform <target>` 在对应平台层配置（Antigravity `native` 支持家族通配如 `gemini-4-carbon-*`）。
-- 查询实时模型与强度建议（含对象级复合建议与 `set` 建议）：
+- 查询实时模型与强度建议（含对象级复合建议与 `set` 建议；缺省 `--dep` 仅探测 `native` 且在 `common` 视图返回 `no-probe`，查外部执行器须传 `--dep executor=<key>`）：
 
 ```bash
 aw plugin config suggestions <source/agent-subagent> defaultPool.candidates --platform <target> --json
+aw plugin config suggestions <source/agent-subagent> defaultPool.candidates --dep executor=<key> --json
 ```
 
 ## 外部执行器配置（4 类适配器，含内建 ACP）
@@ -40,7 +41,7 @@ aw plugin config suggestions <source/agent-subagent> defaultPool.candidates --pl
 | `"codex"` | 可选 `codexProfile`、`codexCliSource`（`auto` / `cli` / `app`）、`codexBypassHookTrust`（默认 `false`，不授予工具审批或沙箱绕过）、`permissionMode`（`default` / `auto` / `full-access`） |
 | `"claude-code"` | 可选 `permissionMode`（`default` / `auto` / `full-access`）；若通信 MCP 工具被显式 `deny`/`ask` 拦截，自动降级 `communication: unsupported` 并按原权限模式继续完成 |
 | `"acp"`（内建 ACP，取代原独立 `subagent-acp` 插件） | 必填 `acpPreset`（9 预设：`agy` / `opencode` / `copilot` / `grok` / `gemini` / `kimi` / `qwen` / `kiro` / `custom`）；可选 `acpCommand`（`custom` 必填，其余覆盖默认命令）、`acpInspectMode`（`probe` 默认短时探测分离模型与强度 / `static` 仅查可执行文件并用静态 `models[]`）、`acpMode`（**仅允许在 `permissionMode: "default"` 时配置**）、`permissionMode` |
-| `"plugin"` | 绑定已安装且声明 `aw.subagent-adapter.v8` 契约的命令插件：必填 `plugin`（`<source>/<name>`）与 `subcommand`，可选非敏感 `options` 与 `permissionMode`；可用 `suggestions` 自动列出已安装预设 |
+| `"plugin"` | 绑定已安装且声明 `aw.subagent-adapter.v8` 契约的命令插件：必填 `plugin`（`<source>/<name>`）与 `subcommand`，可选非敏感 `options` 与 `permissionMode`；可用 `aw plugin config suggestions <source/agent-subagent> subagentCommands --dep adapter=plugin --json` 列出已安装预设（省略 `--dep adapter=plugin` 返回 `not-applicable`） |
 
 ### 内建 ACP 与 `agy` 预设要点
 

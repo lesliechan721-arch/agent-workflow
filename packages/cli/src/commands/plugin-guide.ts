@@ -54,6 +54,7 @@ function summarizeConfigFields(config: PluginConfigDefinition | undefined): Plug
       key,
       title: fields.find((field) => field.title !== undefined)?.title ?? null,
       required: fields.some((field) => field.required === true),
+      hasDefault: fields.some((field) => field.default !== undefined),
       platformOnly: common === undefined || common.platformOnly === true,
       sensitive: fields.some((field) => field.sensitive === true),
       hasSuggestions: fields.some(hasPluginConfigFieldSuggestions),
@@ -90,6 +91,7 @@ export interface PluginGuideData {
       key: string
       title: string | null
       required: boolean
+      hasDefault: boolean
       platformOnly: boolean
       sensitive: boolean
       hasSuggestions: boolean

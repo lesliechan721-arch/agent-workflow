@@ -1,6 +1,6 @@
 # Catalog Workspace、本地开发源与发布
 
-管理 Catalog Workspace、本地开发源、CI-First Git 快照发布或 Portable Skill 导出时使用。各命令精确参数、冲突规则与退出码统一以 `<command> --help --json` 为准（若本次读取未附带 `capabilities`，按需补跑 `aw dev guide catalog-release --with-capabilities --json`）；先用 `aw dev catalog status --json` 核对当前 Workspace 与快照状态。
+管理 Catalog Workspace、本地开发源、CI-First Git 快照发布或 Portable Skill 导出时使用。各命令精确参数、冲突规则与退出码统一以 `<command> --help --json` 为准（若已读正文且需清单字段定义，直接单查 `aw dev plugin capabilities --surface manifest --json`，避免重复拉取大篇幅正文）；先用 `aw dev catalog status --json` 核对当前 Workspace 与快照状态。
 
 ## Catalog Workspace 初始化、版本与快照校验
 
@@ -85,7 +85,7 @@ aw dev catalog publish plan --json
 3. **应用已授权计划**：将 plan 返回的显式目标与完整 `planDigest` 传给 apply，不再依赖缺省解析：
 
 ```sh
-aw dev catalog publish apply --expected-plan-digest <planDigest> --yes --json
+aw dev catalog publish apply --workspace-root <workspaceRoot> --remote <remote> --branch <branch> --expected-plan-digest <planDigest> --yes --json
 ```
 
 - **确认与恢复底线**：仅以 `published` journal 与已核验的远端 refs 确认发布成功（计划成功不等于远端已发布）；返回 `partial`（退出 `4`）或 `prepared` / `uncertain` 状态时保留 `.aw/publish/<version>/` 恢复证据，按 CLI 提示使用同一 `planDigest` 对账或续跑；遇 identity、branch、remote、pending repository 或 immutable tag 冲突立即停止并提升版本，严禁手工删除 journal 或覆盖远端 immutable tag。

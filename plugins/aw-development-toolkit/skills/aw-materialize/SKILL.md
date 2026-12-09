@@ -1,7 +1,7 @@
 ---
 name: aw-materialize
 description: >-
-  读取、评审、重构或修改经过构建组装、跨插件片段注入或动态渲染生成的 AW host 插件 Skill（常见信号：仓库含 .agents-plugin/plugin.json 且声明 skillIncludes、fragments、skillRuntimeFiles、generatedSkillRuntimeFiles、templates、fileRules、artifacts，或正文含双花括号 aw.include/aw.fragment/aw.agent/aw.command 占位符），或需要按目标平台/配置核对最终交付包而本地缺少匹配产物时使用。负责物化并校验真实运行包、将修改映射回权威源码及验证闭环。不用于 kind: "command" 无 Skill 命令插件、非插件 Skill 的常规应用/CLI/Core 源码与测试夹具、普通纯静态标准 Skill、终端用户插件管理，也不处理新建插件、配置设计或 Catalog 发布。
+  读取、评审、重构或修改经过构建组装、跨插件片段注入或动态渲染生成的 AW host 插件 Skill（常见信号：.agents-plugin/plugin.json 声明 skillIncludes、fragments、skillRuntimeFiles、artifacts 等机制，或正文含双花括号 aw.* 占位符），或需要按目标平台/配置核对最终交付包而本地缺少匹配产物时使用。负责物化并校验真实运行包、将修改映射回权威源码及验证闭环。不用于 kind: "command" 无 Skill 命令插件、非插件 Skill 的常规应用/CLI/Core 源码与测试夹具、普通纯静态标准 Skill、终端用户插件管理，也不处理新建插件、配置设计或 Catalog 发布。
 compatibility: 需要 Node.js 22+ 及 PATH 中提供公开 aw dev review/plugin 命令的兼容 aw CLI。
 metadata:
   short-description: 物化非标准 AW host 插件 Skill 运行包、映射权威源码并闭环验证
@@ -18,7 +18,7 @@ metadata:
 - **明确排除**：`kind: "command"` 无 Skill 独立命令插件、非插件 Skill 的常规应用/CLI/Core 源码与测试夹具（如仓库内 CLI/Core 代码目录）、无展开/注入/动态渲染的普通纯静态标准 Skill，以及终端用户插件安装、配置与排错（用户帮助提示改用 `aw-help`）。
 - **职责边界**：不承担新建插件、Config/组件架构设计或 Catalog 发布（需要此类任务时提示用户显式启动手动入口 `develop-aw`）；Skill 写作、重构与只读评审质量判断仍由 `agent-skill` 与 `agent-content` 负责。
 
-首次调用 AW CLI 前，从本 Skill 实际目录运行能力检查（若当前运行上下文未暴露 Skill 目录路径，退化执行 `aw self check --json` 并按目标命令 `--help --json` 核对）：
+首次调用 AW CLI 前，从本 Skill 实际目录运行能力检查（若当前运行上下文未暴露 Skill 目录路径，退化执行 `aw self describe --json` 核对 `status === "success"` 与 `data.capabilities` 覆盖所需能力，并按目标命令 `--help --json` 核对）：
 
 ```bash
 aw self check --from <skill-root> --json
@@ -50,7 +50,7 @@ aw dev review inspect <target> --view review --skill <name> --platform <platform
 aw dev review prepare <target> --platform <platform> --scope <scope> --out <new-dir> --json
 ```
 
-   按需追加 `--skill`、`--config <file>`、`--workspace-root`。需核验完整插件构建产物时，另运行 `aw dev plugin build <plugin-dir> --json`。
+   按需追加 `--skill`、`--config <file>`、`--workspace-root`。需核验完整插件构建产物时，另运行 `aw dev plugin build <plugin-dir> --json`（若默认输出目录已存在，改传 `--out <new-dir>` 或经确认后再加 `--force --yes`）。
    - 从成功结果的 `data` 读取真实 `skills[].finalPath`、profile、digest 与 `sourceBindingPath`；不以先创建 Eval 为物化前提。
    - 准备失败时如实报告诊断与源码观察，绝不为让准备通过而私自修改源码。
 3. **基线 vs 候选对照前提**：需要比较两版本时，每份输入须保留完整 Workspace（marker、metadata、manifest、依赖、共享 provider 及未提交/未跟踪输入，不用 `HEAD` 或孤立 Skill 子目录替代），在相同 `platform`/`scope`/解析后配置下分别 `prepare` 生成独立 binding；任一源码或 provider 变更即令旧 binding 失效，必须重新 `prepare`。
@@ -73,6 +73,6 @@ aw dev plugin test <plugin-dir> --json
 aw dev plugin build <plugin-dir> --json
 ```
 
-需要核对修改后的最终运行包时，向新隔离目录重新 `prepare` 并读取新 `finalPath` 与 binding。
+若默认构建输出目录已存在，传 `--out <new-dir>` 输出到新目录，或经确认后再加 `--force --yes` 覆盖；需要核对修改后的最终运行包时，向新隔离目录重新 `prepare` 并读取新 `finalPath` 与 binding。
 
 交付时明确列出：权威源与修改 owner、实际核对的 `finalPath`/profile/digest/binding、已执行的验证结果，以及未物化或未验证的平台、配置与模型行为范围。

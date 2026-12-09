@@ -1,6 +1,6 @@
 # Dev Workflow 使用与配置指南
 
-本指南面向协助用户选型、配置与排错 `dev-workflow` 的 Agent。本插件为**纯静态、零必填配置**的开发工作流与工程验证插件，支持全 8 平台（`generic` 仅交付通用 Skills）。
+本指南面向协助用户选型、配置与排错 `dev-workflow` 的 Agent。本插件为**零动态 Renderer（无 `artifacts`）、零必填配置**的开发工作流与工程验证插件（经构建期静态组装与跨插件 `fragments` 交付），支持全 8 平台（`generic` 仅交付通用 Skills）。
 
 - **同源直接依赖**：`decision-kit`、`human-content`、`agent-subagent`、`agent-orchestrate`、`agent-content-toolkit`。
 - **跨插件片段绑定（`fragments`）**：消费 `agent-subagent` 的 `candidate-pool` 提供方，分别向 `dev-verify`（`verify-independent`）与 `dev-review`（`review-independent`、`review-adversarial`）渲染候选池规则。
@@ -34,7 +34,7 @@
 
 - **配置顺序与动态建议**：
   1. 若要在候选池使用外部执行器，必须先在 `agent-subagent` 的 `subagentCommands` 中保存该 `key`（跨插件 `valueRef` 只读上游已保存配置，不读草稿），并执行 `agent-subagent` 的 `apply` 使其运行态命令包生效。
-  2. 可用 `aw plugin config suggestions <source/dev-workflow> verifyPool.candidates --platform <target> --json` 与 `reviewPool.candidates` 查询推荐组合。
+  2. 可用 `aw plugin config suggestions <source/dev-workflow> verifyPool.candidates --platform <target> --json` 与 `reviewPool.candidates` 查询推荐组合（缺省 `--dep` 仅探测 `native`，查询外部执行器须补传 `--dep executor=<key>`）。
   3. 保存后必须运行 `aw plugin config apply <source/dev-workflow>`，AW 才会通过 `agent-subagent` 的 `candidate-pool` 片段提供方重新渲染 `dev-verify` 与 `dev-review` 的物化正文。
 - **不归本插件配置的路由**：常规切片编码/调试委派沿用 `agent-subagent`（`routingMode`、`budgetProfile`、`defaultPool`、`native`）；平行扇出（`swarmPool`）与多方案竞争（`arenaPool`、`arenaJudgePool`）在依赖插件 `agent-orchestrate` 中配置。
 
@@ -52,4 +52,4 @@
 | 改完 `verifyPool` / `reviewPool` 但审查或验证仍沿用旧路由 | 保存后未 `apply`，或 `agent-subagent` 未同步 | 执行 `aw plugin config apply <source/dev-workflow>`；若片段渲染报错，先同步 `agent-subagent` |
 | 候选池配了外部执行器却始终只走宿主原生 | 基座开启全局禁外发，或当前目标为 `generic` | 检查 `aw plugin config get <source/agent-subagent> routingMode --json` 是否为 `"native-only"`，以及 `aw target list --json` |
 | `dev-review` 升级对抗实测时无可用候选 | `reviewPool.scope: "strict"` 且条目 `tiers` 未覆盖 `frontier`（或全部条目填了互斥 `useWhen`） | 放宽为 `"prefer"`，或补充覆盖 `frontier` 且留空 `useWhen` 的异构候选 |
-| 日常对话未自动触发 `dev-workflow` / `dev-design` / `dev-implement` | 主流程与资产维护入口按设计关闭了模型隐式调用 | 提示用户显式调用（如 `$dev-workflow` 或 `/dev-design`） |
+| 日常对话未自动触发 `dev-workflow` / `dev-design` / `dev-implement` | 主流程与资产维护入口按设计关闭了模型隐式调用 | 提示用户显式调用（如 `$dev-workflow` 或 `/dev-workflow:dev-design`） |

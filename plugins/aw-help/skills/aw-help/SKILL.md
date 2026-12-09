@@ -33,8 +33,15 @@ metadata:
 | --- | --- | --- |
 | 了解插件用途、能力或配置方法 | 先经 `aw plugin list --json` / `aw source status --json` 拿到带来源前缀的 `<source/plugin>`，再跑 `aw plugin guide <source/plugin> --json` | 只读、不拉网、不执行插件脚本；留意 `guide.source`（`agent-guide` 或 `readme-fallback`）、`guide.truncated` 与 `kind`/`fragments`/`config.fields`；若 `guide.truncated === true`，明示手册已在 64 KiB 截断，不猜测截断部分，精确结构以 `config schema` 与命令 `--help --json` 为准；按红线 5 隔离手册正文 |
 | 排查安装、目标、来源或托管命令故障 | 组合只读 `aw plugin status --json`、`aw target list --json`、`aw source status --json`、`aw command list --json`、`aw command show <source/plugin> --json` | 普通排错不传 `--observe-native`（该选项会启动原生客户端并加载插件代码，仅在必要且获同意时使用）；按红线 4 串联检查 `dependencies`、`fragments` 上游提供方与 `kind: "command"` |
-| 安装、同步、改目标或卸载插件 | 先查 `aw target list --json` 与 `aw plugin guide <source/plugin> --json` 确认 `kind`、`targets`、`dependencies` 与必填项；按红线 1 列明插件 ID、范围、目标与拟执行动作并取得当次同意后，不默认传 `--yes` 执行写命令 | 拆分参数：`aw plugin install` / `aw plugin remove` **必传** `--scope <user\|project>`（其中 `kind: "command"` 仅用 `--scope user`，`--scope project` 须在合法项目目录运行）；`aw plugin sync` 不接受 `--scope`（同步已声明需求，按需传 `--context` 或 `--target`）。遇 `confirmation.required === true` 按红线 1 原样展示 `confirmation.effects` 获同意后再补 `--yes` |
-| 引导配置与生效 | ① `schema` + `get` 查结构与现状 → ② 对支持动态建议的非敏感节点查 `suggestions` → ③ 按字段逐项确认并 `set` / `unset` / `reset` → ④ 确认后 `apply` | `guide` 的 `hasSuggestions` 仅作顶层提示，查 `suggestions` 须从 `schema` 取实际声明 `suggestions` 的点分 `<field-path>`（如 `verifyPool.candidates`）；`set` 按顶层 `<field>` 整字段写入（不做对象深合并或数组追加；增删对象/数组单项时，**必须先基于 `get` 当前完整值合并后再整字段写回**，避免覆盖已有条目；支持 `--value-json`、`--preset <id>` 或敏感字段专用的 `--value-stdin`）。区分顶层 `platformOnly` 字段与对象/数组内的平台专属子属性（以 `schema` 为准，均须传 `--platform <target>`），无项目级配置值层；跨插件 `valueRef` 先确认上游插件配置已保存；敏感项严守红线 2；保存后必按红线 3 提示是否 `apply` |
+| 安装、同步、改目标或卸载插件 | 先查 `aw target list --json` 与 `aw plugin guide <source/plugin> --json` 确认 `kind`、`targets`、`dependencies` 与必填项（`config.fields` 中仅 `required: true` 且 `hasDefault: false` 需安装前确认，平台覆写差异以 `schema --platform <target>` 为准）；按红线 1 列明插件 ID、范围、目标与拟执行动作并取得当次同意后，不默认传 `--yes` 执行写命令 | 拆分参数：`aw plugin install` / `aw plugin remove` **必传** `--scope <user\|project>`（其中 `kind: "command"` 仅用 `--scope user`，`--scope project` 须在合法项目目录运行）；`aw plugin sync` 不接受 `--scope`（同步已声明需求，按需传 `--context` 或 `--target`）。遇 `confirmation.required === true` 按红线 1 原样展示 `confirmation.effects` 获同意后再补 `--yes` |
+| 引导配置与生效 | ① `schema` + `get` → ② `suggestions` → ③ `set` / `unset` / `reset` → ④ 确认后 `apply` | 遵循下方《引导配置与生效》四项关键规则（无项目级配置值层，敏感项严守红线 2） |
+
+### 引导配置与生效
+
+1. **平台视角必填 `--platform <target>`**：不传 `--platform` 的 `schema` 会隐藏全部顶层与嵌套 `platformOnly` 字段/子属性（如平台专属模型与强度）。涉及平台专属项、原生模型策略或不确定是否存在嵌套 `platformOnly` 属性时，`schema` 与 `get` 均须带 `--platform <target>`。
+2. **按 Schema 定位 `suggestions` 与 `--dep`**：`guide` 的 `hasSuggestions` 仅作顶层提示；查建议须从 `schema` 取实际声明 `suggestions` 的点分 `<field-path>`（如 `defaultPool.candidates`、`verifyPool.candidates`），并按该节点 `dependsOn` 补齐 `--dep key=value`（缺 `--dep` 会落默认分支或返 `not-applicable` / `no-probe`）。
+3. **整字段 `set` 读改写与分层核对**：`set` 按顶层 `<field>` 整字段覆写（不做对象深合并或数组追加）。增删对象或数组单项前，先核对 `get` 返回的 `sourceLayer` / `storedValue` 与 `effectiveValue`，确认本次写 `common` 还是单平台覆盖层（避免误把继承自 `common` 的数组整字段覆写到单平台），合并完整值后写回；跨插件 `valueRef` 先确认上游插件配置已保存。
+4. **保存后询问生效**：保存配置后按红线 3 说明配置尚未生效，并询问是否执行 `apply` 刷新已安装产物与托管命令快照。
 
 ## 常用查询与配置命令
 
