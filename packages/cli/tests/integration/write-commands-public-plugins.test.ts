@@ -92,10 +92,19 @@ describe('five namespaced write commands', () => {
     const capabilityRequirements = { requires: { aw: {
       capabilities: expect.arrayContaining(['aw.managed-commands.v3', 'aw.native-tools.v3']),
     } } };
+    const toolkitCapabilities = { requires: { aw: {
+      capabilities: expect.arrayContaining([
+        'aw.dev-guide.v1',
+        'aw.catalog-dev-source.v3',
+        'aw.catalog-publication.v3',
+        'aw.review-inspection.v3',
+        'aw.review-preparation.v2',
+      ]),
+    } } };
     for (const [pluginId, expected] of [
       [content, { dependencies: [] }],
       [skills, { dependencies: [content] }],
-      [toolkit, { dependencies: expect.arrayContaining([content, skills]), ...capabilityRequirements }],
+      [toolkit, { dependencies: expect.arrayContaining([content, skills]), ...toolkitCapabilities }],
       [guide, capabilityRequirements],
     ] as const) {
       expect(await run(['plugin', 'show', pluginId])).toMatchObject({ pluginId, ...expected });
@@ -111,8 +120,8 @@ describe('five namespaced write commands', () => {
     expect(install.nodeResults).toHaveLength(4);
     const toolkitSkills = Object.entries({
       'agent-content-toolkit': ['agent-content'],
-      'agent-skill-toolkit': ['agent-skill', 'audit-agent-skill-evals', 'reflect-agent-skill'],
-      'aw-development-toolkit': ['develop-aw', 'publish-aw-catalog'],
+      'agent-skill-toolkit': ['agent-skill', 'reflect-agent-skill'],
+      'aw-development-toolkit': ['aw-materialize', 'develop-aw'],
     });
     const toolkitFiles = new Map<string, Buffer>();
     for (const [name, expected] of toolkitSkills) {

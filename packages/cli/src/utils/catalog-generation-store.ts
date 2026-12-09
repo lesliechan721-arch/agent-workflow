@@ -273,6 +273,16 @@ async function stripRegularOsMetadataFiles(rootDir: string, signal?: AbortSignal
   await walk(rootDir);
 }
 
+async function isConcurrentStoreRenameContention(
+  error: unknown,
+  entryDir: string,
+): Promise<boolean> {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code === 'EEXIST' || code === 'ENOTEMPTY') return true;
+  if (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY') return false;
+  return fs.lstat(entryDir).then(() => true, () => false);
+}
+
 export async function publishCatalogStoreEntry(options: {
   resolution: CatalogSourceResolution;
   env?: NodeJS.ProcessEnv;
@@ -363,8 +373,7 @@ export async function publishCatalogStoreEntry(options: {
     try {
       await fs.rename(stagingDir, location.entryDir);
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== 'EEXIST' && code !== 'ENOTEMPTY') throw error;
+      if (!(await isConcurrentStoreRenameContention(error, location.entryDir))) throw error;
       try {
         return await validateEntry({ location });
       } catch {

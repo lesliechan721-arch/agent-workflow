@@ -4,8 +4,7 @@
     "kind": "trigger",
     "unitUnderTest": "agent-skill",
     "participants": [
-      "agent-content",
-      "audit-agent-skill-evals"
+      "agent-content"
     ],
     "policy": {
       "optimization": "balanced",
@@ -66,7 +65,7 @@
       "audit": {
         "rationale": "Eval 用例设计属于本能力分支。",
         "allowedVariance": "仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
-        "minimalCounterexample": "只独立审核现有 Oracle 而不修改则是 audit-agent-skill-evals。"
+        "minimalCounterexample": "只做独立上下文的正式 Eval 准入审核或直接执行模型 Eval 时，不归本创作分支。"
       }
     },
     {
@@ -98,7 +97,7 @@
       "audit": {
         "rationale": "agent-skill 正式承接单 Skill 与多 Skill 组合的只读评审，并在正文中严守只读边界。",
         "allowedVariance": "仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
-        "minimalCounterexample": "只读审核 Eval case 的 Oracle 与 fixture 时应交给 audit-agent-skill-evals。"
+        "minimalCounterexample": "若要求在独立上下文签发运行器正式 Eval 准入（Audit）或执行模型运行，则不归本技能。"
       }
     },
     {
@@ -124,13 +123,13 @@
         "boundary"
       ],
       "input": {
-        "query": "独立检查已有 Eval 标签和 fixture 是否成立，不修改案例。",
+        "query": "为这份 EvalSpec 独立签发正式运行准入 Audit，不修改 Skill 或案例。",
         "expectedLoad": false
       },
       "audit": {
-        "rationale": "独立 Oracle 审核归 audit-agent-skill-evals，与作者职责隔离。",
+        "rationale": "正式 Eval 运行准入签发与执行器绑定属于独立 Eval 流程，与通用 Skill 创作职责隔离。",
         "allowedVariance": "仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
-        "minimalCounterexample": "明确要求修订或补写 case 文件且不签独立通过时才使用 agent-skill。"
+        "minimalCounterexample": "明确要求设计、修订 Eval 用例或只读评审 Skill 包时才使用 agent-skill。"
       }
     },
     {

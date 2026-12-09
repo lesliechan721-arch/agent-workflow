@@ -25,7 +25,7 @@
 
 ## 同步规则与所有权约束
 
-- **跨仓库与公共同步责任**：改动插件基础架构、manifest/schema、adapter 行为、scope 语义、分发或安装流程，或任何影响插件作者使用方式的能力时，必须同时检查公开 CLI、canonical registry 与 `aw-development-toolkit`。
+- **跨仓库与公共同步责任**：改动插件基础架构、manifest/schema、adapter 行为、scope 语义、分发或安装流程，或任何影响插件作者使用方式的能力时，必须同时检查公开 CLI、canonical registry、CLI 同源离线指南（`packages/cli/guides/dev/` / `aw dev guide`）与 `aw-development-toolkit`。
 - **配置能力发布顺序**：Config Definition v5 的结构能力由 Core、公开 schema、registry、CLI 与 TUI 共用实现，先交付支持新 capability 的 CLI，再分发依赖该能力的插件。
 - **导入扫描器的单一真值**：CLI 作者 validator 的 JavaScript import scanner 是唯一实现；门禁覆盖 static import、export-from、dynamic import、`require()`、`require.resolve()`、非代码文本过滤和 `${...}` 代码扫描。严禁建立第二套扫描器实现。
 - **插件组合验证**：三层插件应分别验证，并增加同时安装三个插件的组合测试。
@@ -34,9 +34,10 @@
 
 通过公开 `aw` CLI 安装相应插件后，各插件工具分别由拥有它们的插件维护，具体插件方法规则指向实际既有 owner，不把所有 Skill 复制到维护者入口：
 - `agent-content-toolkit`：提供 `agent-content`，负责 Agent-facing 内容（AGENTS.md、CLAUDE.md、角色说明与 reference）的编写、重构与只读评价。
-- `agent-skill-toolkit`：提供 `agent-skill`、`audit-agent-skill-evals` 与手动显式入口 `reflect-agent-skill`，依赖 `agent-content-toolkit`。`agent-skill` 统一负责单 Skill 与多 Skill 组合的创建、修改、重构、只读评审及相称自检；`audit-agent-skill-evals` 独立负责 Eval 用例审核、结果归因与正式准入；`reflect-agent-skill` 负责基于真实会话按持久性门槛输出只读提案并迭代既有 Skill 权威源码（禁改插件缓存）。
-- `aw-development-toolkit`：提供 `develop-aw`（负责 AW 插件与 Skill 的分析、创建、修改、评审、简化、验证、物化与平台产物）和仅用户显式调用的 `publish-aw-catalog`（Catalog 发布编排）。它只编排已安装 `aw` CLI 的公开作者命令，不替代通用任务判断。
-- `aw-skill-eval-runner`：提供默认模型 Eval 执行器真值与 `aw-skill-eval run`，插件不得复制 schema、digest、validator 或 runner 实现。
+- `agent-skill-toolkit`：提供 `agent-skill` 与手动显式入口 `reflect-agent-skill`，依赖 `agent-content-toolkit`。`agent-skill` 统一负责单 Skill 与多 Skill 组合的创建、修改、重构、只读评审及相称自检；`reflect-agent-skill` 负责基于真实会话按持久性门槛输出只读提案并迭代既有 Skill 权威源码（禁改插件缓存）。
+- `aw-help`：零依赖插件，仅提供手动显式入口 `aw-help`，通过只读 `aw plugin guide`（有 `agentGuide` 时读手册，否则回退根 README）与公开 CLI 状态/配置命令协助终端用户查询手册、安装同步、排错及安全交互式配置。
+- `aw-development-toolkit`：全 8 平台纯静态插件（零 `instruction`、零动态 `artifacts`），交付模型可自动调用的 `aw-materialize`（聚焦含待展开/注入/动态源 AW host 插件 Skill 的物化护航与权威源回写）和仅用户显式调用的 `develop-aw`（薄入口，经本机 `aw dev guide` 与 `--help --json` 动态读取同源开发/CI 发布指南并守住发布安全红线）。它只编排已安装 `aw` CLI 的公开作者命令，不替代通用任务判断。
+- `aw-skill-eval-runner`：零依赖插件，仅提供手动显式入口 `aw-skill-eval`，负责经 `aw-skill-eval cases validate` 校验用例、准备与验证 Spec、委派干净隔离上下文完成 Oracle 审核/准入与异常归因，以及经授权执行 `aw-skill-eval run` 并验证结果；插件不得复制 schema、digest、validator 或 runner 实现。
 
 ## 按任务进入
 

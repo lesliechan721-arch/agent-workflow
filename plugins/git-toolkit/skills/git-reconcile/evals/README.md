@@ -38,4 +38,4 @@ aw dev eval prepare git-toolkit git-reconcile --suite router --profile project-d
 aw dev eval prepare git-toolkit git-reconcile --suite behavior --profile project-default --runs 3 --output /tmp/aw-eval-specs/git-reconcile-behavior --json
 ```
 
-准备与运行中的 materialization 命令只验证 project/user 最终制品，不启动模型。其余 Spec 应分别交给 `$run-aw-skill-evals`；trigger 使用 manifest 的三次运行默认值。
+准备与运行中的 materialization 命令只验证 project/user 最终制品，不启动模型。其余 Spec 应分别交给 `$aw-skill-eval`；trigger 使用 manifest 的三次运行默认值。

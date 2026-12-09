@@ -36,6 +36,7 @@ const INPUT_PATHS = [
   'packages/cli/index.ts',
   'packages/cli/vitest.config.ts',
   'packages/cli/src',
+  'packages/cli/guides',
   'packages/cli/scripts',
   'packages/cli/authoring',
   'plugins',

@@ -23,7 +23,8 @@ export const PROJECTED_COMMAND_IDS = [
 
 export const DIRECT_RESULT_COMMAND_IDS = [
   'plugin.install', 'plugin.remove', 'plugin.sync',
-  'plugin.list', 'plugin.show', 'plugin.status',
+  'plugin.list', 'plugin.show', 'plugin.status', 'plugin.guide',
+  'dev.guide', 'dev.source.sync', 'dev.catalog.init-ci', 'dev.catalog.publish.ci',
   'plugin.config.suggestions', 'help', 'version', 'tui',
 ] as const;
 

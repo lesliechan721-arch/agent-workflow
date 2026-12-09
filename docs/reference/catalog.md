@@ -121,7 +121,7 @@ Core 针对上次历史发布 entry 的类型执行严格判定：
 
 <a id="publication-recovery"></a>
 
-Catalog 远端发布通过 `publish plan` 与 `publish apply` 两阶段完成，严禁一次性隐式向远端推送。
+Catalog 远端发布由计划与应用两阶段组成。调用者可以独立审查计划，或在 CI 中用一次显式授权完成两个阶段。
 
 ### 4.1 发布命令接口与两阶段授权
 
@@ -144,6 +144,19 @@ aw dev catalog publish apply --workspace-root "$workspace" \
   若 `owner.url` 的 host 为 `example.invalid`，plan 与 apply 以 `catalogMetadataIncomplete` 错误直接阻断。
 - **Apply 阶段**：
   仅使用授权的 `planDigest` 在 `.aw/publish/*/journal.json` 中唯一定位对应 journal，不需要 Catalog version 参数。它重新核验所选 Workspace identity、remote identity digest、branch、授权摘要、pending repo 以及远端 refs。**它不要求当前工作树的 source HEAD、clean 状态或 metadata version 仍等于 plan，也不重新 build 或 re-validate source**。remote alias 名称允许变化，但 remote identity digest 与 branch 必须完全一致。
+
+#### CI 发布与流程初始化
+
+```bash
+aw dev catalog publish ci [--workspace-root <path>] [--remote <name>] [--branch <name>] [--expected-tag <tag>] --dry-run|--yes [--json]
+aw dev catalog init-ci --provider github [--workspace-root <path>] [--branch <name>] [--tag-pattern <pattern>] [--force] [--yes] [--json]
+```
+
+- `publish ci --dry-run` 执行干净 Git 工作树、发布目录安全、Git 忽略规则、Journal 和远端 refs 占用检查。新计划在临时隔离目录构建并验证实际发布提交和摘要，报告 `journalState: "absent"`。已存在的有效计划报告实际 Journal 状态，复用原提交和摘要。状态为 `published` 时返回 `readyToPublish: false` 与 `catalogVersionAlreadyPublished` 警告。状态为 `uncertain` 时返回 `readyToPublish: true` 与 `catalogPublicationJournalUncertain` 警告。其余就绪状态返回 `readyToPublish: true`。成功预演退出 0，保留源 Git index、发布目录和远端 refs。后续独立发布可能生成不同的提交时间与摘要。
+- `publish ci --yes` 保存或复用 Journal、应用同一计划并核对远端。同时选择两种模式退出 2。Workspace、预期版本和分支有效且两种模式均缺失时，返回 `confirmationRequired`，退出 3，并且不访问远端或创建 Journal。
+- `--expected-tag` 接收 `v<strict-semver>` 或 `<prefix>/v<strict-semver>`。格式错误和无效的 `--branch` 退出 2，解析出的版本与 `plugins/marketplace-source.json` 的 `catalog.version` 不完全相同时返回 `catalogVersionTagMismatch`，退出 3。远端分发 tag 始终为 `catalog-v<version>`。
+- `init-ci` 将 GitHub Actions 文件写到 Git 根目录的 `.github/workflows/catalog.yml`。在 Git 子目录中的 Workspace 会在工作流中声明相对工作目录，支持 `packages/目录-1` 等安全 Unicode 路径。在仓库外运行会写到 Workspace 根目录并提示先运行 `git init`。
+- Tag pattern 默认是 `release/catalog/v*`，也接受 `v*` 或 `<prefix>/v*`。两条命令的 tag 前缀均按 `/` 分段，每段匹配 `[a-z\d_][a-z\d._-]*`，忽略大小写，且不得含 `..` 或以 `.`、`.lock` 结尾。PR 和默认分支验证只运行构建与校验，Tag 和手动触发才运行发布。已存在的普通文件需要 `--force --yes`，目录和符号链接会阻断写入。
 
 ### 4.2 远端 Refs 对账与推送状态机
 
@@ -234,4 +247,4 @@ aw dev catalog publish apply --workspace-root "$workspace" \
 - **Store Prune 显式运维接口**：
   `cache prune` 是显式的人工运维与恢复命令，非后台自动 GC。默认 dry-run 预览；`--dry-run` 与 `--yes` 互斥，只有 `--yes` 执行删除。非 Active 弱快照被删除后可随时通过 `aw source sync` 重新拉取重建。
 - **本地开发源（Development Source）**：
-  通过 `aw dev source activate|status|deactivate` 管理。deactivate 安全停用受控来源，不删除 `.aw/catalog` 构建目录；检测到引用或 inventory 不完整时需要显式 `--yes` 确认。
+  通过 `aw dev source activate|status|sync|deactivate` 管理。`sync` 只刷新绑定当前 Workspace 的现有受管来源。损坏、外部快照或另一检出绑定均会阻断，确认选项无法绕过归属校验。改变 Active 时按已有引用和 inventory 结果决定是否需要 `--yes`。停用来源后保留 `.aw/catalog` 构建目录。

@@ -40,6 +40,7 @@ const EXPECTED_PLUGIN_PLATFORMS = {
   'agent-subagent': EXPECTED_PLATFORMS,
   'decision-kit': EXPECTED_PLATFORMS,
   'aw-development-toolkit': EXPECTED_PLATFORMS,
+  'aw-help': EXPECTED_PLATFORMS,
   'browser-use': EXPECTED_PLATFORMS,
   'agent-explore': EXPECTED_PLATFORMS,
   'agent-advisor': EXPECTED_PLATFORMS,
@@ -115,7 +116,9 @@ describe('build smoke', () => {
     await expect(fs.pathExists(path.join(pluginRoot, platform))).resolves.toBe(false);
     await expect(fs.readJson(path.join(pluginRoot, `.${platform}-plugin`, 'plugin.json')))
       .resolves.toMatchObject({ skills: './skills' });
-    const runnerRoot = path.join(resolved.skillsRoot!, 'run-aw-skill-evals');
+    const runnerManifest = await fs.readJson(path.join(pluginRoot, '.agents-plugin', 'plugin.json'));
+    expect(runnerManifest.dependencies ?? []).toEqual([]);
+    const runnerRoot = path.join(resolved.skillsRoot!, 'aw-skill-eval');
     const bundle = await assertRunnerSkillBundle(runnerRoot);
 
     expect(new Set(bundle.files)).toEqual(new Set([
@@ -124,9 +127,9 @@ describe('build smoke', () => {
       'agents/openai.yaml',
       'aw-plugin-requirements.json',
       'assets/eval-audit-template.json',
+      'references/audit-and-triage.md',
       'references/aw-eval-profile.md',
       'references/execution-and-safety.md',
-      'scripts/validate-eval-cases.mjs',
     ]));
     expect(() => assertCompatibleRuntimeVersion({
       packageVersion: '0.1.0',
@@ -432,6 +435,7 @@ describe('build smoke', () => {
       'agent-skill-toolkit',
       'agent-subagent',
       'aw-development-toolkit',
+      'aw-help',
       'aw-skill-eval-runner',
       'browser-use',
       'decision-kit',
@@ -448,6 +452,7 @@ describe('build smoke', () => {
       'agent-skill-toolkit',
       'agent-subagent',
       'aw-development-toolkit',
+      'aw-help',
       'aw-skill-eval-runner',
       'browser-use',
       'decision-kit',
@@ -559,7 +564,61 @@ describe('build smoke', () => {
     expect(catalogManifest.requires.aw.capabilities).toEqual([
       'aw.catalog-shared-platform-bundle.v1',
       'aw.catalog-snapshot.v7',
+      'aw.plugin-agent-guide.v1',
     ]);
+    for (const pluginName of ['agent-subagent', 'dev-workflow'] as const) {
+      const pluginRoot = path.join(outputRoot, 'plugins', pluginName);
+      await expect(fs.readJson(path.join(pluginRoot, '.agents-plugin', 'plugin.json'))).resolves.toMatchObject({
+        agentGuide: './docs/agent-guide.md',
+        requires: {
+          aw: {
+            capabilities: expect.arrayContaining(['aw.plugin-agent-guide.v1']),
+          },
+        },
+      });
+      await expect(fs.readFile(path.join(pluginRoot, 'docs', 'agent-guide.md')))
+        .resolves.toEqual(await fs.readFile(path.join(root, 'plugins', pluginName, 'docs', 'agent-guide.md')));
+    }
+    const awHelpRoot = path.join(outputRoot, 'plugins', 'aw-help');
+    const awHelpManifest = await fs.readJson(path.join(awHelpRoot, '.agents-plugin', 'plugin.json'));
+    expect(awHelpManifest).toMatchObject({
+      name: 'aw-help',
+      skills: './skills',
+      requires: {
+        aw: {
+          capabilities: expect.arrayContaining([
+            'aw.plugin-agent-guide.v1',
+            'aw.plugin-recovery.v3',
+            'aw.catalog-source.v3',
+            'aw.plugin-config.v2',
+            'aw.plugin-config-suggestions.v2',
+            'aw.managed-commands.v3',
+            'aw.cli-output.v2',
+          ]),
+        },
+      },
+    });
+    expect(awHelpManifest.dependencies ?? []).toEqual([]);
+    expect(awHelpManifest.agentGuide).toBeUndefined();
+    for (const relative of ['SKILL.md', 'README.md', 'agents/openai.yaml']) {
+      await expect(fs.pathExists(path.join(awHelpRoot, 'skills', 'aw-help', relative))).resolves.toBe(true);
+    }
+    const devToolkitRoot = path.join(outputRoot, 'plugins', 'aw-development-toolkit');
+    const devToolkitManifest = await fs.readJson(path.join(devToolkitRoot, '.agents-plugin', 'plugin.json'));
+    expect(devToolkitManifest).toMatchObject({
+      name: 'aw-development-toolkit',
+      skills: './skills',
+      dependencies: ['agent-content-toolkit', 'agent-skill-toolkit'],
+      requires: {
+        aw: {
+          capabilities: expect.arrayContaining(['aw.dev-guide.v1', 'aw.review-inspection.v3', 'aw.review-preparation.v2']),
+        },
+      },
+    });
+    expect(devToolkitManifest.extensions).toBeUndefined();
+    expect(devToolkitManifest.artifacts).toBeUndefined();
+    expect((await fs.readdir(path.join(devToolkitRoot, 'skills'))).sort()).toEqual(['aw-materialize', 'develop-aw']);
+    await expect(fs.pathExists(path.join(devToolkitRoot, 'skills', 'develop-aw', 'references'))).resolves.toBe(false);
     expect(catalogManifest.entries.map(({ name }) => name)).not.toContain('subagent-acp');
     expect(claudeMarketplace.plugins.map(({ name }: { name: string }) => name)).not.toContain('subagent-acp');
     expect(codexMarketplace.plugins.map(({ name }: { name: string }) => name)).not.toContain('subagent-acp');

@@ -1,6 +1,8 @@
 import { readEvalContractFile } from './eval-file.js'
 import {
+  isEvalControlPath,
   normalizeAwSkillEvalTriggerCase,
+  workspacePathMatchesPattern,
   type AwSkillEvalTriggerCase,
   type AwSkillEvalTriggerSuiteCaseContract,
 } from './codex-eval-cases.js'
@@ -39,6 +41,23 @@ export interface SelectedCasesDocument {
   cases: SelectedEvalCase[]
 }
 
+export interface ValidateSelectedCasesOptions {
+  strict?: boolean
+}
+
+export interface CasesValidateOutput {
+  valid: boolean
+  errors: string[]
+  strict: boolean
+  calculated: {
+    version: 1
+    suite: { kind: string; unitUnderTest: string; hasPolicy: boolean }
+    caseCount: number
+    caseIds: string[]
+    casesDigest: string
+  } | null
+}
+
 function record(value: unknown, label: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error(`${label} must be an object.`)
@@ -67,11 +86,15 @@ function safeId(value: unknown, label: string): string {
   return result
 }
 
-function uniqueStrings(value: unknown, label: string, allowEmpty = false): string[] {
+function strings(value: unknown, label: string, allowEmpty = false): string[] {
   if (!Array.isArray(value) || (!allowEmpty && value.length === 0)) {
     throw new Error(`${label} must be ${allowEmpty ? 'an' : 'a non-empty'} array.`)
   }
-  const result = value.map((entry, index) => nonEmptyString(entry, `${label}[${index}]`))
+  return value.map((entry, index) => nonEmptyString(entry, `${label}[${index}]`))
+}
+
+function uniqueStrings(value: unknown, label: string, allowEmpty = false): string[] {
+  const result = strings(value, label, allowEmpty)
   if (new Set(result).size !== result.length) throw new Error(`${label} must contain unique values.`)
   return result
 }
@@ -218,7 +241,7 @@ function parseRuntime(
   return runtime
 }
 
-function parseSuite(value: unknown): SelectedCaseSuite {
+function parseSuite(value: unknown, strict: boolean): SelectedCaseSuite {
   const suite = record(value, 'selected cases.suite')
   onlyKeys(
     suite,
@@ -243,13 +266,14 @@ function parseSuite(value: unknown): SelectedCaseSuite {
     result.participants = uniqueStrings(suite.participants, 'selected cases.suite.participants')
       .map((entry, index) => safeId(entry, `selected cases.suite.participants[${index}]`))
   }
-  if (suite.policy !== undefined) {
+  if (suite.policy !== undefined || strict) {
     const policy = record(suite.policy, 'selected cases.suite.policy')
-    onlyKeys(
-      policy,
-      ['optimization', 'falseNegativeCost', 'falsePositiveCost', 'rationale'],
-      'selected cases.suite.policy',
-    )
+    const policyKeys = ['optimization', 'falseNegativeCost', 'falsePositiveCost', 'rationale']
+    onlyKeys(policy, policyKeys, 'selected cases.suite.policy')
+    if (strict) {
+      const missing = policyKeys.find((key) => !Object.hasOwn(policy, key))
+      if (missing) throw new Error(`selected cases.suite.policy.${missing} is required in strict mode.`)
+    }
     result.policy = Object.fromEntries(Object.entries(policy).map(([key, entry]) => [
       key,
       nonEmptyString(entry, `selected cases.suite.policy.${key}`),
@@ -406,9 +430,13 @@ function parseConversationCase(
   if (input.workspaceFiles !== undefined) {
     const workspaceFiles = record(input.workspaceFiles, `${label}.input.workspaceFiles`)
     for (const [workspacePath, content] of Object.entries(workspaceFiles)) {
-      relativePath(workspacePath, `${label}.input.workspaceFiles.${workspacePath}`)
+      const workspaceLabel = `${label}.input.workspaceFiles.${workspacePath}`
+      relativePath(workspacePath, workspaceLabel)
+      if (isEvalControlPath(workspacePath)) {
+        throw new Error(`${workspaceLabel} must not target an eval control directory.`)
+      }
       if (typeof content !== 'string') {
-        throw new Error(`${label}.input.workspaceFiles.${workspacePath} must be a string.`)
+        throw new Error(`${workspaceLabel} must be a string.`)
       }
     }
   }
@@ -425,25 +453,49 @@ function parseConversationCase(
   if (expected.workspaceUnchanged !== undefined && typeof expected.workspaceUnchanged !== 'boolean') {
     throw new Error(`${label}.expected.workspaceUnchanged must be boolean.`)
   }
-  if (expected.allowedWorkspaceChanges !== undefined) {
-    pathArray(
+  const allowedWorkspaceChanges = expected.workspaceUnchanged === false
+    || expected.allowedWorkspaceChanges !== undefined
+    ? pathArray(
       expected.allowedWorkspaceChanges,
       `${label}.expected.allowedWorkspaceChanges`,
       { allowEmpty: true, allowTreePattern: true },
     )
-  }
-  if (expected.artifacts !== undefined) {
-    if (!Array.isArray(expected.artifacts)) throw new Error(`${label}.expected.artifacts must be an array.`)
-    optionalJson(expected.artifacts, `${label}.expected.artifacts`)
-    for (const [artifactIndex, artifact] of expected.artifacts.entries()) {
-      const artifactRow = record(artifact, `${label}.expected.artifacts[${artifactIndex}]`)
-      onlyKeys(
-        artifactRow,
-        ['path', 'exists', 'contains', 'notContains', 'json'],
-        `${label}.expected.artifacts[${artifactIndex}]`,
-      )
-      relativePath(artifactRow.path, `${label}.expected.artifacts[${artifactIndex}].path`)
+    : []
+  for (const [patternIndex, pattern] of allowedWorkspaceChanges.entries()) {
+    const workspacePath = pattern.endsWith('/**') ? pattern.slice(0, -3) : pattern
+    if (isEvalControlPath(workspacePath)) {
+      throw new Error(`${label}.expected.allowedWorkspaceChanges[${patternIndex}] must not target an eval control directory.`)
     }
+  }
+  const artifacts = expected.artifacts === undefined ? [] : expected.artifacts
+  if (!Array.isArray(artifacts)) throw new Error(`${label}.expected.artifacts must be an array.`)
+  if (allowedWorkspaceChanges.length > 0 && artifacts.length === 0) {
+    throw new Error(`${label}.expected.artifacts must be non-empty when allowedWorkspaceChanges is non-empty.`)
+  }
+  optionalJson(artifacts, `${label}.expected.artifacts`)
+  const artifactPaths = new Set<string>()
+  for (const [artifactIndex, artifact] of artifacts.entries()) {
+    const artifactLabel = `${label}.expected.artifacts[${artifactIndex}]`
+    const artifactRow = record(artifact, artifactLabel)
+    onlyKeys(artifactRow, ['path', 'exists', 'contains', 'notContains', 'json'], artifactLabel)
+    const artifactPath = relativePath(artifactRow.path, `${artifactLabel}.path`)
+    if (isEvalControlPath(artifactPath)) {
+      throw new Error(`${artifactLabel}.path must not target an eval control directory.`)
+    }
+    if (artifactPaths.has(artifactPath)) {
+      throw new Error(`${artifactLabel}.path is a duplicate artifact path.`)
+    }
+    artifactPaths.add(artifactPath)
+    if (artifactRow.exists !== undefined && typeof artifactRow.exists !== 'boolean') {
+      throw new Error(`${artifactLabel}.exists must be boolean.`)
+    }
+    if (artifactRow.contains !== undefined) strings(artifactRow.contains, `${artifactLabel}.contains`)
+    if (artifactRow.notContains !== undefined) strings(artifactRow.notContains, `${artifactLabel}.notContains`)
+    if (artifactRow.json !== undefined) record(artifactRow.json, `${artifactLabel}.json`)
+    if (
+      allowedWorkspaceChanges.length > 0
+      && !allowedWorkspaceChanges.some((pattern) => workspacePathMatchesPattern(artifactPath, pattern))
+    ) throw new Error(`${artifactLabel}.path is outside expected.allowedWorkspaceChanges.`)
   }
   parseCommonAudit(row, label, tags)
   return { ...row, id, split, tags, assertions } as SelectedEvalCase
@@ -475,11 +527,14 @@ function parseCase(value: unknown, index: number, suite: SelectedCaseSuite): Sel
   return result
 }
 
-export function parseSelectedCases(value: unknown): SelectedCasesDocument {
+export function parseSelectedCases(
+  value: unknown,
+  options: ValidateSelectedCasesOptions = {},
+): SelectedCasesDocument {
   const document = record(value, 'selected cases')
   onlyKeys(document, ['version', 'suite', 'cases'], 'selected cases')
   if (document.version !== 1) throw new Error('selected cases.version must be 1.')
-  const suite = parseSuite(document.suite)
+  const suite = parseSuite(document.suite, options.strict === true)
   if (!Array.isArray(document.cases) || document.cases.length === 0) {
     throw new Error('selected cases.cases must be a non-empty array.')
   }
@@ -490,9 +545,12 @@ export function parseSelectedCases(value: unknown): SelectedCasesDocument {
   return { version: 1, suite, cases }
 }
 
-export async function validateSelectedCases(value: unknown): Promise<ValidationResult<SelectedCasesDocument>> {
+export async function validateSelectedCases(
+  value: unknown,
+  options: ValidateSelectedCasesOptions = {},
+): Promise<ValidationResult<SelectedCasesDocument>> {
   try {
-    return { valid: true, errors: [], calculated: parseSelectedCases(value) }
+    return { valid: true, errors: [], calculated: parseSelectedCases(value, options) }
   } catch (error) {
     return { valid: false, errors: [(error as Error).message], calculated: null }
   }
@@ -500,10 +558,11 @@ export async function validateSelectedCases(value: unknown): Promise<ValidationR
 
 export async function validateSelectedCasesFile(
   casesPath: string,
+  options: ValidateSelectedCasesOptions = {},
 ): Promise<ValidationResult<SelectedCasesDocument>> {
   try {
     const file = await readEvalContractFile(casesPath, 'selected cases')
-    return validateSelectedCases(file.value)
+    return validateSelectedCases(file.value, options)
   } catch (error) {
     return {
       valid: false,

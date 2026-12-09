@@ -20,6 +20,7 @@ AW 各模块采用独立版本演进，不要将不同合同的版本号混淆�
 CLI 结果使用[统一外壳](cli.md)，业务字段位于 `data`。字段定义、约束和接受值可通过已安装的 CLI 查询获取，无需缓存静态字段表：
 
 ```bash
+aw dev guide --list --json
 aw dev plugin capabilities --surface manifest --json
 aw dev plugin capabilities --surface config --json
 ```
@@ -128,6 +129,7 @@ aw dev plugin capabilities --surface config --json
 
 ### 2.2 路径与节点安全约束
 
+- `agentGuide` 是 host 和 `kind: "command"` 可选的顶层字段。使用规范的 POSIX 相对路径 `./docs/<relative>.md`，例如 `./docs/agent-guide.md`。路径各段大小写必须与磁盘文件或目录完全一致。文件及父目录禁止符号链接，路径各段不得使用系统元数据名称或进入 Catalog `sourceIdentity` 排除集。正文须为非空有效 UTF-8 Markdown，至多 65536 字节。打包保留原始字节和相对路径，内容变化会令既有开发快照变为 stale。声明 `agentGuide` 自动派生 `aw.plugin-agent-guide.v1`；仅当 Catalog 中至少有一个插件实际声明了 `agentGuide` 字段（Manifest v4 新增顶层字段）时，Catalog 快照头才宣告 `aw.plugin-agent-guide.v1`（因旧版 CLI 的严格 schema 会拒解析新顶层字段），此时读取该快照需要支持此能力的 CLI。若 Catalog 中无任何插件声明 `agentGuide`（例如仅含显式依赖 `aw.plugin-agent-guide.v1` 调用 `aw plugin guide` 的 `aw-help`），Catalog 快照头不提升该能力，不影响旧版 CLI 同步与安装同源其他存量插件。可通过 [`aw plugin guide`](cli.md#离线指南) 读取 Active 快照中的版本。
 - 所有 source 路径必须位于插件源码根目录内，严禁以相对路径或符号链接逃逸到插件根外。
 - 严禁源码文件或依赖路径进入任意深度的 `.git/` 或 `node_modules/` 目录。
 - 源码树内不得包含符号链接或特殊文件节点。

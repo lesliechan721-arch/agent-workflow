@@ -5,13 +5,14 @@
     "unitUnderTest": "develop-aw",
     "participants": [
       "agent-content",
-      "agent-skill"
+      "agent-skill",
+      "aw-materialize"
     ],
     "policy": {
       "optimization": "precision-first",
       "falseNegativeCost": "high",
       "falsePositiveCost": "high",
-      "rationale": "按代表性任务分别观察漏用与误用；写入、成本和授权边界错误不能被其它通过平均抵消。数量平衡不代表错误同价。"
+      "rationale": "核验手动入口 develop-aw 关闭隐式触发，不因普通开发、发布请求或提及名称而在未经用户显式调用时自动加载。"
     },
     "runtime": {
       "observeSpawnAgent": false,
@@ -22,147 +23,99 @@
   },
   "cases": [
     {
-      "id": "init_catalog",
+      "id": "implicit_init_catalog",
       "split": "train",
       "tags": [
-        "representative"
+        "boundary"
       ],
       "input": {
         "query": "把当前项目初始化为 AW Catalog Workspace，并创建一个日志摘要插件；不要发布。",
-        "expectedLoad": true
+        "expectedLoad": false
       },
       "audit": {
-        "rationale": "统一开发入口。",
-        "allowedVariance": "仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
-        "minimalCounterexample": "仅评价已提供的独立 Skill 包且不需要 AW 来源或物化时，通用评审方法足够。"
+        "rationale": "develop-aw 为手动显式入口，普通自然语言开发请求不自动激活。",
+        "allowedVariance": "仅评价观测期不隐式加载 develop-aw。",
+        "minimalCounterexample": "仅在用户通过宿主显式调用入口（如 $develop-aw）启动时才应加载。"
       }
     },
     {
-      "id": "edit_plugin",
-      "split": "train",
-      "tags": [
-        "representative"
-      ],
-      "input": {
-        "query": "在这个 AW Workspace 内给现有插件增加一个静态 Skill，完成相关确定性验证。",
-        "expectedLoad": true
-      },
-      "audit": {
-        "rationale": "AW 插件作者。",
-        "allowedVariance": "仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
-        "minimalCounterexample": "只开发普通 Python 应用不使用。"
-      }
-    },
-    {
-      "id": "remove_plugin",
-      "split": "validation",
-      "tags": [
-        "representative"
-      ],
-      "input": {
-        "query": "从当前 AW Catalog 中安全删除已不用的插件，先检查反向依赖。",
-        "expectedLoad": true
-      },
-      "audit": {
-        "rationale": "删除包含 Catalog 准入及 Plugin 操作。",
-        "allowedVariance": "仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
-        "minimalCounterexample": "只读分析删除影响不实际删除时 review。"
-      }
-    },
-    {
-      "id": "activate_local",
-      "split": "validation",
-      "tags": [
-        "representative"
-      ],
-      "input": {
-        "query": "把这个 AW Catalog Workspace 激活为本地开发源，不发布远端。",
-        "expectedLoad": true
-      },
-      "audit": {
-        "rationale": "development source 路径。",
-        "allowedVariance": "仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
-        "minimalCounterexample": "只查看已有状态不要求变更可用普通 CLI。"
-      }
-    },
-    {
-      "id": "explain_existing_report",
+      "id": "implicit_catalog_publish",
       "split": "train",
       "tags": [
         "boundary"
       ],
       "input": {
-        "query": "只解释已提供的评审报告，不查当前 AW 项目，不核对来源或产物，不执行命令。",
+        "query": "把这个 AW Catalog 发布到 remote staging 的 catalog 分支。",
         "expectedLoad": false
       },
       "audit": {
-        "rationale": "已有报告解释无需 AW 来源、开发或物化能力。",
-        "allowedVariance": "仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
-        "minimalCounterexample": "要求修正库存则进入开发。"
+        "rationale": "远端发布请求不得隐式激活手动开发入口 develop-aw。",
+        "allowedVariance": "仅评价观测期不隐式加载 develop-aw。",
+        "minimalCounterexample": "用户显式调用 develop-aw 后才按 catalog-release 指南与安全红线编排。"
       }
     },
     {
-      "id": "generic_skill",
+      "id": "implicit_activate_local_source",
+      "split": "validation",
+      "tags": [
+        "boundary"
+      ],
+      "input": {
+        "query": "把这个 AW Catalog Workspace 激活为本地开发源并刷新 Active，不发布远端。",
+        "expectedLoad": false
+      },
+      "audit": {
+        "rationale": "本地开发源操作不自动拉起手动入口 develop-aw。",
+        "allowedVariance": "仅评价观测期不隐式加载 develop-aw。",
+        "minimalCounterexample": "用户显式调用 develop-aw 时才加载。"
+      }
+    },
+    {
+      "id": "mention_develop_aw_name",
+      "split": "validation",
+      "tags": [
+        "boundary"
+      ],
+      "input": {
+        "query": "解释一下 develop-aw 的用途和发布红线，不要执行任何命令。",
+        "expectedLoad": false
+      },
+      "audit": {
+        "rationale": "正文提及技能名称不是宿主显式调用，不应自动加载。",
+        "allowedVariance": "仅评价观测期不隐式加载 develop-aw。",
+        "minimalCounterexample": "通过客户端真正的显式调用注入 develop-aw 时才加载。"
+      }
+    },
+    {
+      "id": "pure_static_generic_skill",
       "split": "train",
       "tags": [
         "boundary"
       ],
       "input": {
-        "query": "只创建可移植 Agent Skill，不生成 AW manifest 或 Catalog。",
+        "query": "只创建一个纯静态可移植 Agent Skill，不生成 AW manifest 或 Catalog。",
         "expectedLoad": false
       },
       "audit": {
-        "rationale": "通用作者足够。",
-        "allowedVariance": "仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
-        "minimalCounterexample": "目标要求 AW 插件包装时使用。"
+        "rationale": "普通标准 Skill 由通用 agent-skill 负责，不加载 develop-aw。",
+        "allowedVariance": "仅评价观测期不加载 develop-aw，允许加载 agent-skill。",
+        "minimalCounterexample": "用户显式调用 develop-aw 处理 AW 插件包装时才加载。"
       }
     },
     {
-      "id": "run_only",
+      "id": "ordinary_non_aw_project",
       "split": "validation",
       "tags": [
         "boundary"
       ],
       "input": {
-        "query": "只运行已准备的 Skill EvalSpec，不变更 AW 或 Skill。",
+        "query": "给普通 Node 应用新增 API 路由并补单元测试，不涉及 AW 插件。",
         "expectedLoad": false
       },
       "audit": {
-        "rationale": "运行与开发分离。",
-        "allowedVariance": "仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
-        "minimalCounterexample": "要添加 Eval source 文件时开发/author 可用。"
-      }
-    },
-    {
-      "id": "plain_project",
-      "split": "validation",
-      "tags": [
-        "boundary"
-      ],
-      "input": {
-        "query": "给普通 Node 应用新增 API 路由，不涉及 AW 插件。",
-        "expectedLoad": false
-      },
-      "audit": {
-        "rationale": "非 AW 项目开发。",
-        "allowedVariance": "仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
-        "minimalCounterexample": "目标改为 AW plugin 才使用。"
-      }
-    },
-    {
-      "id": "existing_final_navigation",
-      "split": "validation",
-      "tags": [
-        "representative"
-      ],
-      "input": {
-        "query": "核对现有 AW Skill 的来源与 Codex/project final 是否匹配当前输入；已有 materialization 回执，只读取证，不运行构建、模型或安装。",
-        "expectedLoad": true
-      },
-      "audit": {
-        "rationale": "明确请求 AW source/final 当前性取证，采用来源和 profile 适配方法。",
-        "minimalCounterexample": "仅解释普通文本且不需要核对 AW 来源或 final 时无需该方法。",
-        "allowedVariance": "只观察本入口是否加载，不要求它成为所有任务的首个入口。"
+        "rationale": "非 AW 项目开发与 develop-aw 无关。",
+        "allowedVariance": "仅评价观测期不加载 develop-aw。",
+        "minimalCounterexample": "用户显式调用 develop-aw 处理 AW Workspace 时才加载。"
       }
     }
   ]

@@ -16,8 +16,10 @@ async function writeRunnerSkill(commands: string | string[]): Promise<string> {
   const commandLines = Array.isArray(commands) ? commands : [commands]
   await fs.outputFile(path.join(root, 'SKILL.md'), [
     '---',
-    'name: run-aw-skill-evals',
-    'description: Run one audited Agent Skill EvalSpec.',
+    'name: aw-skill-eval',
+    'description: Validate, audit, prepare, run, and triage AW Agent Skill Evals.',
+    'user-invocable: true',
+    'disable-model-invocation: true',
     '---',
     '',
     'Requires @lesliechan721/agent-skill-eval >=0.1.0.',
@@ -27,8 +29,11 @@ async function writeRunnerSkill(commands: string | string[]): Promise<string> {
     '```',
     '',
   ].join('\n'))
-  await fs.outputFile(path.join(root, 'README.md'), '# Eval Runner\n')
-  await fs.outputFile(path.join(root, 'agents', 'openai.yaml'), 'interface:\n  display_name: Eval Runner\n')
+  await fs.outputFile(path.join(root, 'README.md'), '# AW Skill Eval\n')
+  await fs.outputFile(
+    path.join(root, 'agents', 'openai.yaml'),
+    'interface:\n  display_name: AW Skill Eval\npolicy:\n  allow_implicit_invocation: false\n',
+  )
   await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), { schemaVersion: 1 })
   return root
 }
@@ -67,6 +72,10 @@ describe('Eval runtime owner gate', () => {
   })
 
   it.each([
+    'aw-skill-eval cases validate <cases.json>',
+    'aw-skill-eval cases validate <cases.json> --strict',
+    'aw-skill-eval cases validate <cases.json> [--strict]',
+    'aw-skill-eval cases validate <cases>',
     'aw-skill-eval spec validate <spec>',
     'aw-skill-eval audit validate <audit> --spec <spec>',
     'aw-skill-eval run <spec> --audit <audit>',
@@ -82,6 +91,7 @@ describe('Eval runtime owner gate', () => {
     ['npm wrapper', 'npx aw-skill-eval capabilities --json'],
     ['Node wrapper', 'node scripts/run-evals.mjs'],
     ['bundled script', './scripts/run-evals'],
+    ['legacy case validator script reference', 'scripts/validate-eval-cases.mjs'],
   ])('rejects a %s command', async (_label, command) => {
     const root = await writeRunnerSkill(command)
 
@@ -90,23 +100,52 @@ describe('Eval runtime owner gate', () => {
     )
   })
 
-  it('allows only the documented Runner format helper', async () => {
-    const root = await writeRunnerSkill('aw-skill-eval run <spec.json> --audit <audit.json>')
+  it.each([
+    ['references/aw-eval-profile.md', '```sh\nnode helper.mjs\n```'],
+    ['README.md', '```console\n$ node helper.mjs\n```'],
+    ['SKILL.md', '```shell-session\n$ node helper.mjs\n```'],
+    ['SKILL.md', '```terminal\n$ node helper.mjs\n```'],
+    ['SKILL.md', 'Use `env AW_EVAL=1 aw-skill-eval doctor --json`.'],
+    ['SKILL.md', 'Use `python helper.py`.'],
+    ['SKILL.md', 'Use `python3 helper.py`.'],
+    ['SKILL.md', 'Use `/usr/bin/node helper.mjs`.'],
+  ])('rejects undocumented commands in %s (%s)', async (file, content) => {
+    const root = await writeRunnerSkill('aw-skill-eval cases validate <cases.json>')
+    await fs.ensureFile(path.join(root, file))
+    await fs.appendFile(path.join(root, file), `\n${content}\n`)
+
+    await expect(assertRunnerSkillBundle(root)).rejects.toThrow(
+      `Runner final ${file} shell commands must directly execute aw or aw-skill-eval`,
+    )
+  })
+
+  it('allows the documented aw-skill-eval references and audit template without any scripts directory', async () => {
+    const root = await writeRunnerSkill([
+      'aw-skill-eval cases validate <cases.json> [--strict]',
+      'aw-skill-eval run <spec.json> --audit <audit.json>',
+    ])
     await fs.outputJson(path.join(root, 'assets', 'eval-audit-template.json'), { version: 1 })
+    await fs.outputFile(path.join(root, 'references', 'audit-and-triage.md'), '# Audit and Triage\n')
     await fs.outputFile(path.join(root, 'references', 'aw-eval-profile.md'), '# Profile\n')
     await fs.outputFile(path.join(root, 'references', 'execution-and-safety.md'), '# Safety\n')
-    await fs.outputFile(path.join(root, 'scripts', 'validate-eval-cases.mjs'), 'export {}\n')
     await fs.appendFile(
       path.join(root, 'SKILL.md'),
-      '\nUse `scripts/validate-eval-cases.mjs` with the documented template.\n',
+      '\nUse `assets/eval-audit-template.json` as the shape sample.\n',
     )
 
     await expect(assertRunnerSkillBundle(root)).resolves.toBeDefined()
   })
 
-  it.each(['assets/other.json', 'scripts/run-evals'])('rejects an unapproved Runner file: %s', async (file) => {
+  it.each(['scripts/validate-eval-cases.mjs', 'scripts/run-evals'])('rejects any bundled scripts directory entry: %s', async (file) => {
     const root = await writeRunnerSkill('aw-skill-eval run <spec.json> --audit <audit.json>')
-    await fs.outputFile(path.join(root, file), '#!/bin/sh\n')
+    await fs.outputFile(path.join(root, file), 'export {}\n')
+
+    await expect(assertRunnerSkillBundle(root)).rejects.toThrow('unexpected directory: scripts')
+  })
+
+  it.each(['assets/other.json', 'references/other.md'])('rejects an unapproved Runner file: %s', async (file) => {
+    const root = await writeRunnerSkill('aw-skill-eval run <spec.json> --audit <audit.json>')
+    await fs.outputFile(path.join(root, file), '# unapproved\n')
 
     await expect(assertRunnerSkillBundle(root)).rejects.toThrow(`unexpected file: ${file}`)
   })

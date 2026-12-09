@@ -75,7 +75,7 @@ export async function qualifyProjectDependencies(ctx, report) {
   const user = { ...ctx, scope: 'user' };
   const personal = await install(skills, 'user');
   const providers = [];
-  for (const [id, expected] of [[content, ['agent-content']], [skills, ['agent-skill', 'audit-agent-skill-evals', 'reflect-agent-skill']]]) {
+  for (const [id, expected] of [[content, ['agent-content']], [skills, ['agent-skill', 'reflect-agent-skill']]]) {
     const target = targetOf(personal, user, id);
     const directory = ctx.platform === 'antigravity' ? path.join(ctx.env.HOME, '.gemini/config/plugins', id.split('/')[1]) : nativePackage(target);
     const files = await Promise.all(expected.map(name => readInstalled(ctx, nativePath(user, { id }, 'skill', directory, name), name)));
@@ -94,7 +94,7 @@ export async function qualifyProjectDependencies(ctx, report) {
     assert.equal(row.providerScope, 'user', id + ': redundant Project dependency');
     return row;
   });
-  const expectedNames = ['develop-aw', 'publish-aw-catalog'];
+  const expectedNames = ['aw-materialize', 'develop-aw'];
   if (ctx.platform === 'antigravity') assert.equal(nativePackage(rootTarget), path.join(ctx.project, '.agents/plugins/aw-development-toolkit'));
   const rootFiles = [];
   for (const name of expectedNames) rootFiles.push(await readInstalled(ctx,

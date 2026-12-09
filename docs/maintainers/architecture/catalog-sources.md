@@ -138,6 +138,8 @@ stateDiagram-v2
   执行本地构建、complete 校验、注册 managed Path source 并执行同步。若影响现有引用或影响未知，必须显式传入 `--yes`。改变 managed Path source 的身份也必须确认，即使引用为空；确认后的公开结果仍保留 `confirmation.required=true` 和实际影响。
 - **`aw dev source status`**：
   只读检查 snapshot、source/path 和 Active digest。Receipt v4 中的 `active.compatibility` 直接投影 generation status v2；无 Active 或无法判定时为 `null`；unsupported Active 使 dev status 处于 not ready 状态，结构损坏单独报告 typed `repair-required` 错误。
+- **`aw dev source sync`**
+  先确认唯一的受管 Path source 绑定当前 Workspace 的 `.aw/catalog`。缺失或过期快照需要构建和 complete 校验，当前快照可以复用。无效或外部快照由归属门禁拦截。候选快照摘要与受管配置绑定交给 generation service，后者在既有写锁下核验影响并原子提交 Active。健康 Active 已匹配摘要时跳过写入。刷新后只读观察 User 和当前 Project 的 intent，输出可单独执行的插件同步建议。intent 读取失败仅产生警告。
 - **`aw dev source deactivate`**：
   停用受控来源，**绝对不删除 `.aw/catalog` 构建目录**。
   - 先对仍处于原 primary 状态的精确 managed Path source 执行 remove impact preflight，并核实 Workspace ownership。
@@ -147,6 +149,8 @@ stateDiagram-v2
   - Receipt v4 必含脱敏 inventory v2 `impact`，若 preflight 无法完成则为 `null`，严禁公开绝对路径。系统不建立补偿事务，失败后可重新 sync 或重新执行 deactivate。
 
 ---
+
+Catalog CI 复用 [Publication Journal v2 与原子推送](../../reference/catalog.md#publication-recovery)。干跑进入同一准备流程，隔离构建、生成并验证提交，或以临时验证工作树核对已有 Journal。正式模式把经验证的计划保存到版本目录后交给 apply。生成 GitHub 工作流由 `init-ci` 管理，验证工作流在 Git 根目录，插件命令在 Workspace 根目录执行。
 
 ## 7. Git 来源连接与安全模型
 

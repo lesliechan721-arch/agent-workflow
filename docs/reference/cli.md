@@ -174,6 +174,29 @@ aw plugin config suggestions official/agent-subagent defaultPool.candidates --pl
 
 plugin.show 的 components 只报告五类静态声明事实；权限在 invocationPolicy.declarations 计数。dynamicComponents 保留 declared、state（unprepared/not-declared）、configKeys 与 scopes：未准备时 kinds/names/count 为 null；没有动态 renderer 时为 []/[]/0。普通查询不运行脚本，不把 null 当空集合。
 
+### 开发源与 Catalog CI
+
+| 命令 | `data` 关键字段 |
+| --- | --- |
+| `aw dev source sync` | `workspaceIdentity`、`sourceId`、`snapshot.action`（`reused\|built`）、`snapshot.digest`、`active.changed`、`active.snapshotDigest`、`affectedPlugins`、`confirmation`。 |
+| `aw dev catalog publish ci --dry-run` | `mode: "dry-run"`、`readyToPublish`、`journalState`（`absent\|prepared\|uncertain\|published`）、`workspaceIdentity`、`catalogVersion`、`branch`、`tag`、`snapshotDigest`、`expectedCommit`、`planDigest`、`confirmation: null`。 |
+| `aw dev catalog publish ci --yes` | `mode: "publish"`、`workspaceIdentity`、`catalogVersion`、`branch`、`tag`、`commit`、`snapshotDigest`、`planDigest`、`reconciliation`、`journalState`、`remoteWriteAttempted`、`remoteVerified`、`confirmation`。发布结果部分完成时还保留 `expectedCommit` 供远端对账。 |
+| `aw dev catalog init-ci --provider github` | `provider`、`workflowPath`、`workspaceWorkingDirectory`（Git 子目录相对路径或 `null`）、`branch`、`tagPattern`、`action`（`created\|overwritten\|blocked`）、`confirmation`。 |
+
+`dev source sync` 在 Active 就绪后读取当前 User 和 Project 的 intent。若无法读取，`affectedPlugins` 为 `null`，返回 warning 并保留成功状态。若开发源未激活、绑定不匹配或快照损坏，则分别返回 `devSourceNotActivated`、`sourcePathMismatch` 或 `devSourceSnapshotInvalid`，退出 3。并发变更使本次同步依据过期时，返回 `catalogGenerationReviewStale`，退出 3，可重新运行。
+
+`dev catalog publish ci` 和 `dev source sync` 缺少确认时返回 `data.confirmation` 与可重放命令。`init-ci` 仅在已提交 `--force` 但缺少 `--yes` 时生成确认重试。未传 `--force` 且文件已存在时，返回 `ciWorkflowAlreadyExists` 且 `confirmation` 为 `null`。发布远端结果不确定时退出 4。恢复规则和发版前置条件见 [Catalog 发布和恢复合同](catalog.md#publication-recovery)。
+
+### 离线指南
+
+`aw dev guide [--list] [--json]` 列出随 CLI 分发的八个作者主题。业务 `data` 为 `schemaVersion: 1`，含 `mode: "list"`、`awVersion`、`coreVersion` 和带 ID、标题、摘要与 authoring surfaces 的 `items`。指定 `aw dev guide <topic> [--with-capabilities] [--json]` 返回 `mode: "show"` 和含 Markdown 正文的 `topic`。加 `--with-capabilities` 时，`data.capabilities` 按该主题涉及的 surface 返回作者能力定义。未知主题返回 `unknownGuideTopic` 并列出合法 ID。互斥参数和未知主题均为 `failed`，退出 2。
+
+`aw plugin guide <source/plugin> [--json]` 读取本机 Active Catalog bundle，可在安装前使用。查询仅使用已物化的元数据及文件，配置摘要只含声明。它无需联网、写锁、插件脚本或 renderer。业务 `data` 为 `schemaVersion: 1`，含插件身份、目标、带来源前缀的依赖、片段消费与提供关系、静态 Skill、顶层配置字段和托管命令摘要。动态组件只报告声明情况。独立命令插件的 `targets` 和静态 Skill 列表为空。
+
+`data.config.fields` 先按声明顺序列出通用字段，再按键名排序追加仅在平台 profile 中出现的字段。标题优先使用通用声明，其次取首个提供标题的平台声明。任一声明标记必填（`required`）、带默认值（`hasDefault`）、敏感（`sensitive`）或含建议（`hasSuggestions`）时，相应标记为真。建议检查覆盖嵌套字段。仅在平台出现或在通用声明中标记 `platformOnly` 的字段会报告 `platformOnly: true`。
+
+`data.guide` 包含相对路径、正文、来源及 `untrustedAuthorContent: true`。来源有 `agent-guide` 和 `readme-fallback` 两种，分别使用 Manifest 声明的指南和未声明时的根 `README.md`。回退正文超过 65536 字节时按 UTF-8 码点边界截断，返回 `truncated: true` 和 `pluginGuideTruncated` 警告。非法或未带来源的选择器为 `failed`，退出 2。来源不可用、插件不存在、指南或 bundle 无效分别返回 `sourceActiveUnavailable`、`pluginUnavailable`、`pluginGuideUnavailable`，均为 `blocked`，退出 3。
+
 ### 插件恢复业务数据 v3
 
 通过 `aw self describe --json` 核对 `aw.plugin-recovery.v3`。此能力覆盖 `target {list,set,exclude,include}` 与 `plugin {list,show,install,remove,status,sync}`。状态与生命周期的业务版本位于 `data.schemaVersion: 3`，配置应用的刷新版本位于 `data.apply.schemaVersion: 3`。共同外壳和顶层 `nextActions` 使用第 2 节的 v2 合同。旧 Active 若要求已下线的 `aw.plugin-recovery.v2`，部署以 `awCapabilityUnsupported` 阻断，状态仍报告能独立核验的旧产物。使用 `aw source sync <sourceId>` 激活含当前能力声明的 Catalog，再同步插件。

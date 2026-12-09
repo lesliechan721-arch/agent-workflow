@@ -61,6 +61,7 @@ const registry = {
         { field: 'name', type: 'kebab-case string', required: true },
         { field: 'version', type: 'stable strict SemVer', required: true },
         { field: 'description', type: 'non-empty string', required: true },
+        { field: 'agentGuide', type: './docs/ relative Markdown path; non-empty UTF-8 up to 64 KiB; requires aw.plugin-agent-guide.v1', required: false },
         { field: 'requires.aw.capabilities', type: 'unique AW capability ID[]', required: false },
         { field: 'kind', type: 'enum; defaults to host; command is a User-only plugin with no host deployment and requires aw.command-plugin.v1', required: false, acceptedValues: ['host', 'command'] },
         { field: 'dependencies', type: 'unique same-source plugin-name[]; command plugins may depend on command plugins; host dependencies must cover all consumer platforms', required: false },

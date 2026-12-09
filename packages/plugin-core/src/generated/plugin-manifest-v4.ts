@@ -482,6 +482,7 @@ kind?: ("host" | "command")
 name: string
 version: Semver
 description: string
+agentGuide?: string
 platforms?: ("codex" | "claude" | "antigravity" | "opencode" | "pi" | "copilot" | "grok" | "generic")[]
 dependencies?: string[]
 requires?: Requires

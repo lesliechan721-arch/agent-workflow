@@ -1,7 +1,10 @@
+import type { DevGuideData } from '../../../commands/dev-guide.js';
+import type { PluginGuideData } from '../../../commands/plugin-guide.js';
 import type { EvalProviderDoctorResult } from '@lesliechan721/agent-skill-eval';
 import type { CatalogStatusReceipt } from '../../../commands/catalog-status.js';
-import type { CatalogPublishApplyReceipt, CatalogPublishPlanReceipt, CatalogPublicationFailureOutcome } from '../../../commands/catalog-publish.js';
-import type { CatalogDevActivateReceipt, CatalogDevDeactivateReceipt, CatalogDevStatusReceipt } from '../../../commands/catalog-dev-source.js';
+import type { CatalogPublishApplyReceipt, CatalogPublishCiData, CatalogPublishPlanReceipt, CatalogPublicationFailureOutcome } from '../../../commands/catalog-publish.js';
+import type { CatalogDevActivateReceipt, CatalogDevDeactivateReceipt, CatalogDevStatusReceipt, DevSourceSyncData } from '../../../commands/catalog-dev-source.js';
+import type { CatalogInitCiData } from '../../../commands/catalog-init-ci.js';
 import type { PluginRequirementsResult } from '../../../commands/aw-capabilities.js';
 import { renderPluginCapabilities, type PluginCapabilitiesResult } from '../../../commands/plugin-capabilities.js';
 import type { ReviewInspectionReceipt } from '../../../commands/review-inspection.js';
@@ -81,9 +84,11 @@ type PublicationData = Partial<Pick<CatalogPublishPlanReceipt, 'workspaceRoot' |
   | 'catalogVersion' | 'channel' | 'remote' | 'remoteResolvedFrom' | 'remoteUrl' | 'fetchUrl' | 'pushUrl' | 'branch' | 'branchResolvedFrom'
   | 'parent' | 'tag' | 'expectedCommit' | 'sourceHead' | 'pluginCount' | 'snapshotDigest' | 'planDigest' | 'descriptor' | 'state'>
   & Pick<CatalogPublishApplyReceipt, 'commit' | 'reconciliation'>
-  & Omit<CatalogPublicationFailureOutcome, 'state'> & { prepared: boolean }>;
+  & Omit<CatalogPublicationFailureOutcome, 'state' | 'journalState'>
+  & { prepared: boolean; mode: 'dry-run' | 'publish'; readyToPublish: boolean; journalState: CatalogPublishCiData['journalState'] }>;
 function publication(data: PublicationData, { verbose }: RenderOptions): ResultDocument {
   const fields = summary(
+    ['Mode', data.mode], ['Ready to publish', data.readyToPublish],
     ['State', data.state], ['Workspace', data.workspaceRoot], ['Version', data.catalogVersion], ['Channel', data.channel],
     ['Plan digest', data.planDigest], ['Remote', data.remote], ['Branch', data.branch], ['Tag', data.tag],
     ['Expected commit', data.expectedCommit], ['Commit', data.commit], ['Journal state', data.journalState ?? (data.prepared || data.reconciliation ? data.state : undefined)],
@@ -318,7 +323,13 @@ export const devView: ViewProjector = (result, options) => {
   const data = result.data;
   switch (result.command) {
     case 'dev.catalog.status': return catalogStatus(data as Partial<CatalogStatusReceipt>, options);
-    case 'dev.catalog.publish.plan': case 'dev.catalog.publish.apply': return publication(data as PublicationData, options);
+    case 'dev.catalog.publish.plan': case 'dev.catalog.publish.apply': case 'dev.catalog.publish.ci':
+      return publication(data as PublicationData, options);
+    case 'dev.catalog.init-ci': {
+      const d = data as Partial<CatalogInitCiData>;
+      return { summary: summary(['Provider', d.provider], ['Workflow', d.workflowPath], ['Action', d.action],
+        ['Working directory', d.workspaceWorkingDirectory], ['Branch', d.branch], ['Tag pattern', d.tagPattern]), sections: [] };
+    }
     case 'dev.catalog.create': {
       const d = data as WorkspaceData & { metadataPath?: string; catalogVersion?: string };
       return { summary: summary(['Workspace', d.workspaceRoot], ['Catalog version', d.catalogVersion], ['Metadata', d.metadataPath]), sections: workspaceDetails(d, options) };
@@ -371,6 +382,12 @@ export const devView: ViewProjector = (result, options) => {
       return { summary: summary(['Skill directory', d.skillDirectory], ['Frontmatter profile', d.frontmatterProfile], ['Codex metadata', d.codexMetadata]), sections: [] };
     }
     case 'dev.skill.export': return skillExport(data as SkillExportData, options);
+    case 'dev.source.sync': {
+      const d = data as Partial<DevSourceSyncData>;
+      return { summary: summary(['Source', d.sourceId], ['Snapshot action', d.snapshot?.action],
+        ['New Active', d.active?.changed], ['Active digest', d.active?.snapshotDigest]),
+        sections: d.affectedPlugins?.length ? [namedList('Plugins to sync', d.affectedPlugins)] : [] };
+    }
     case 'dev.source.activate': case 'dev.source.status': case 'dev.source.deactivate': return devSource(data as DevSourceData, options);
     case 'dev.review.inspect': case 'dev.review.prepare': return review(data as ReviewData, options);
     case 'dev.eval.check': return evalCheck(data as Partial<EvalProviderDoctorResult>, options);
@@ -384,3 +401,35 @@ export const devView: ViewProjector = (result, options) => {
     default: return { sections: [] };
   }
 };
+
+export const devGuideView: ViewProjector = (result) => {
+  if (result.status !== 'success') return { sections: [] }
+  const data = result.data as DevGuideData
+  if (data.mode === 'list') {
+    return { title: 'Authoring guides', sections: [{ blocks: [{
+      kind: 'list', items: data.items.map(({ id, title, summary }) => ({ marker: id, text: title, sublines: [summary] })),
+    }] }] }
+  }
+  return { title: data.topic.title, sections: [
+    { blocks: [{ kind: 'raw', lines: [data.topic.content] }] },
+    ...(data.capabilities ? [{ blocks: [{
+      kind: 'raw' as const,
+      lines: renderPluginCapabilities({
+        command: 'plugin:capabilities', schemaVersion: 1, awVersion: data.awVersion, coreVersion: data.coreVersion,
+        surface: null, capabilities: data.capabilities,
+      }),
+    }] }] : []),
+  ] }
+}
+
+export const pluginGuideView: ViewProjector = (result) => {
+  if (result.status !== 'success') return { sections: [] }
+  const { pluginId, version, guide } = result.data as PluginGuideData
+  return {
+    title: `${pluginId} ${version}`,
+    sections: [{
+      title: `${guide.relativePath} (untrusted author content)`,
+      blocks: [{ kind: 'raw', lines: [guide.content] }],
+    }],
+  }
+}

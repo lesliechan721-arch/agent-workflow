@@ -121,14 +121,18 @@ function parseWorkspacePath(
     || path.posix.normalize(candidate) !== candidate
     || candidate.split('/').includes('..')
   ) throw new Error(`${label} must be a normalized POSIX path inside the eval workspace.`)
-  const firstSegment = candidate.split('/')[0]
-  if (firstSegment === '.git' || firstSegment === '.agents' || firstSegment === '.codex') {
+  if (isEvalControlPath(candidate)) {
     throw new Error(`${label} must not target an eval control directory.`)
   }
   return raw
 }
 
-function workspacePathMatchesPattern(relativePath: string, pattern: string): boolean {
+export function isEvalControlPath(relativePath: string): boolean {
+  const firstSegment = relativePath.split('/')[0]?.toLowerCase()
+  return firstSegment === '.git' || firstSegment === '.agents' || firstSegment === '.codex'
+}
+
+export function workspacePathMatchesPattern(relativePath: string, pattern: string): boolean {
   if (pattern.endsWith('/**')) {
     const prefix = pattern.slice(0, -3)
     return relativePath === prefix || relativePath.startsWith(`${prefix}/`)

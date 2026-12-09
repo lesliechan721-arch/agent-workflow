@@ -1,0 +1,7 @@
+interface:
+  display_name: "AW Help"
+  short_description: "查询 AW 命令与插件手册，协助安装、同步、排错和交互式配置"
+  default_prompt: "使用 $aw-help 查询当前 AW 插件手册、安装状态、排错或引导配置。"
+
+policy:
+  allow_implicit_invocation: false

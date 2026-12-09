@@ -1,6 +1,7 @@
 import { assertStrictSemVer, parseStrictSemVer } from './strict-semver.js';
 export * from './strict-semver.js';
 
+import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -1759,6 +1760,7 @@ export function validatePluginManifest(
     'name',
     'version',
     'description',
+    'agentGuide',
     'dependencies',
     'requires',
     'skills',
@@ -1785,6 +1787,8 @@ export function validatePluginManifest(
     description: ensureString(input.description, 'description'),
     marketplace: normalizeMarketplaceMeta(input.marketplace, 'marketplace'),
   };
+
+  if (input.agentGuide !== undefined) manifest.agentGuide = normalizeAgentGuidePath(input.agentGuide);
 
   const requires = normalizePluginRequirements(input.requires, 'requires', { allowMissing: true });
   if (requires !== undefined) manifest.requires = requires;
@@ -2273,6 +2277,7 @@ export async function validateSourcePluginManifest(
   if (manifest.artifacts?.runtimeImports?.some((runtimeImport) => runtimeImport.resolved !== undefined)) {
     throw new Error('Invalid plugin manifest: artifact runtime import resolved metadata is build-owned.');
   }
+  if (manifest.agentGuide !== undefined) await readPluginGuideFile(pluginRoot, manifest.agentGuide);
   await validateDeclaredNativeAssets(pluginRoot, manifest);
   await validateDeclaredAssetPathsExist(pluginRoot, manifest);
   await validateConfigSuggestionsScriptFile(pluginRoot, manifest);
@@ -2291,6 +2296,73 @@ export async function validateSourcePluginManifest(
       })),
   ]);
   return manifest;
+}
+
+export const PLUGIN_GUIDE_MAX_BYTES = 65536
+
+function normalizeAgentGuidePath(relativePath: string): string {
+  const segments = relativePath.slice(2).split('/')
+  if (!relativePath.startsWith('./docs/') || !relativePath.endsWith('.md')
+    || /[\\:\0]/u.test(relativePath) || segments.some((segment) => !segment || segment === '.' || segment === '..')) {
+    throw new Error('Invalid agentGuide: expected a canonical ./docs/ path ending in .md.')
+  }
+  if (segments.some(isOsMetadataFileName)) {
+    throw new Error('Invalid agentGuide: OS metadata names are reserved.')
+  }
+  assertNotSourceIdentityExcludedPath(relativePath, 'agentGuide')
+  return relativePath
+}
+
+export interface PluginGuideFile {
+  relativePath: string
+  bytes: Buffer
+  content: string
+  truncated: boolean
+}
+
+export async function readPluginGuideFile(pluginRoot: string, agentGuide?: string): Promise<PluginGuideFile> {
+  const field = agentGuide === undefined ? 'README.md' : 'agentGuide'
+  const relativePath = agentGuide === undefined ? './README.md' : normalizeAgentGuidePath(agentGuide)
+  const segments = relativePath.slice(2).split('/')
+  try {
+    const rootRealPath = await fsPromises.realpath(pluginRoot)
+    const filePath = path.join(rootRealPath, ...segments)
+    const stats = await fsPromises.lstat(filePath)
+    if (!stats.isFile()) throw new Error('expected a regular file without symbolic links.')
+    assertNotSourceIdentityExcludedRealPath(rootRealPath, await fsPromises.realpath(filePath), relativePath, field)
+    let parent = rootRealPath
+    for (const [index, segment] of segments.entries()) {
+      if (!(await readDirectoryNames(parent, { osMetadata: 'include' })).includes(segment)) {
+        throw new Error(`expected an exact case match for ${JSON.stringify(segment)}.`)
+      }
+      parent = path.join(parent, segment)
+      if (index < segments.length - 1 && !(await fsPromises.lstat(parent)).isDirectory()) {
+        throw new Error('expected regular parent directories without symbolic links.')
+      }
+    }
+    if (agentGuide !== undefined && stats.size > PLUGIN_GUIDE_MAX_BYTES) {
+      throw new Error(`expected at most ${PLUGIN_GUIDE_MAX_BYTES} bytes.`)
+    }
+    const bytes = await fsPromises.readFile(filePath)
+    const truncated = bytes.length > PLUGIN_GUIDE_MAX_BYTES
+    if (agentGuide !== undefined && truncated) {
+      throw new Error(`expected at most ${PLUGIN_GUIDE_MAX_BYTES} bytes.`)
+    }
+    let content: string
+    try {
+      content = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    } catch {
+      throw new Error('expected valid UTF-8.')
+    }
+    if (!content.trim()) throw new Error('expected non-empty Markdown.')
+    if (truncated) {
+      // Streaming mode leaves an incomplete final code point undecoded.
+      content = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, PLUGIN_GUIDE_MAX_BYTES), { stream: true })
+    }
+    return { relativePath, bytes, content, truncated }
+  } catch (error) {
+    throw new Error(`Invalid ${field}: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+  }
 }
 
 export interface ReadPluginManifestOptions {

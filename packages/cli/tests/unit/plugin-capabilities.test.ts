@@ -156,6 +156,42 @@ describe('plugin capabilities command', () => {
     }));
   });
 
+  it('exposes structured hookHandler protocol details on the hook-handlers surface', async () => {
+    const output = capture();
+    expect(await runCli(['dev', 'plugin', 'capabilities', '--surface', 'hook-handlers', '--json'], {
+      io: output.io,
+    })).toBe(0);
+    const entries = JSON.parse(output.stdout()).data.capabilities['hook-handlers'];
+    expect(entries).toContainEqual(expect.objectContaining({
+      field: 'codex.common.before_tool',
+      hookHandler: expect.objectContaining({
+        platform: 'codex',
+        dialect: 'common',
+        event: 'before_tool',
+        nativeEvent: 'PreToolUse',
+        matcherAllowed: true,
+        protocol: expect.objectContaining({
+          id: 'codex.command-hook.v1',
+          responses: expect.objectContaining({
+            notify: expect.any(Object),
+            context: expect.any(Object),
+            block: expect.any(Object),
+          }),
+        }),
+      }),
+    }));
+    expect(entries).toContainEqual(expect.objectContaining({
+      field: 'claude.native.PostToolUseFailure',
+      hookHandler: expect.objectContaining({
+        platform: 'claude',
+        dialect: 'native',
+        event: 'PostToolUseFailure',
+        protocol: null,
+      }),
+    }));
+    expect(output.stderr()).toBe('');
+  });
+
   it('renders a compact human view', async () => {
     const output = capture();
     expect(await runCli(['dev', 'plugin', 'capabilities', '--surface', 'scripts'], {

@@ -22,8 +22,8 @@
     "dist/"
   ],
   "scripts": {
-    "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.json && node ../native-runtime/scripts/embed.mjs . && node dist/scripts/bundle-plugins.js",
-    "build:dev:typescript": "tsc -p tsconfig.dev.json && node ../native-runtime/scripts/embed.mjs .",
+    "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.json && node scripts/copy-dev-guides.mjs && node ../native-runtime/scripts/embed.mjs . && node dist/scripts/bundle-plugins.js",
+    "build:dev:typescript": "tsc -p tsconfig.dev.json && node scripts/copy-dev-guides.mjs && node ../native-runtime/scripts/embed.mjs .",
     "test": "pnpm run test:unit && pnpm run test:integration",
     "test:unit": "node ../../scripts/test/run-vitest.mjs run --project pure tests/unit && node ../../scripts/test/run-vitest.mjs run --project filesystem-isolated tests/unit && node ../../scripts/test/run-vitest.mjs run --project process-lifecycle --pool=forks --maxWorkers=1 --no-file-parallelism tests/unit",
     "test:unit:fast": "node ../../scripts/test/run-vitest.mjs run --config vitest.fast.config.ts",
@@ -39,7 +39,7 @@
     "test:smoke:publish:release": "node ../../scripts/test/run-vitest.mjs run --config vitest.smoke.config.ts tests/smoke/release-publish-entry-smoke.test.ts",
     "test:smoke:bootstrap:catalog": "node ../../scripts/test/run-vitest.mjs run --config vitest.smoke.config.ts tests/smoke/catalog-bootstrap-smoke.test.ts",
     "test:smoke:fetch": "pnpm run test:smoke:publish:catalog",
-    "plugin:test": "tsc -p tsconfig.json && node ../native-runtime/scripts/embed.mjs . && node dist/scripts/test-plugin-scripts.js",
+    "plugin:test": "tsc -p tsconfig.json && node scripts/copy-dev-guides.mjs && node ../native-runtime/scripts/embed.mjs . && node dist/scripts/test-plugin-scripts.js",
     "plugin:test:built": "node dist/scripts/test-plugin-scripts.js",
     "test:smoke:plugin-scripts": "node ../../scripts/test/run-vitest.mjs run --config vitest.smoke.config.ts tests/smoke/plugin-scripts-staging-smoke.test.ts",
     "prepack": "pnpm --dir ../.. build:ensure",

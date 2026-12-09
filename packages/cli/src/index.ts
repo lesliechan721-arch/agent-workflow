@@ -1302,7 +1302,37 @@ export function buildProgram(
       commandExitState.exitCode = receipt.ok ? 0 : 1;
     });
 
+  catalog
+    .command('init-ci')
+    .requiredOption('--provider <name>', 'CI provider (github)')
+    .option('--workspace-root <path>', 'explicit Catalog Workspace root')
+    .option('--branch <name>', 'Dedicated Catalog publication branch')
+    .option('--tag-pattern <pattern>', 'GitHub release tag pattern')
+    .option('--force', 'overwrite an existing workflow')
+    .option('-y, --yes', 'confirm overwriting an existing workflow')
+    .action(async (raw: {
+      provider: string; workspaceRoot?: string; branch?: string; tagPattern?: string; force?: boolean; yes?: boolean;
+    }) => {
+      const { runCatalogInitCi } = await import('./commands/catalog-init-ci.js');
+      writeJsonReceipt(io.stdout, await runCatalogInitCi({ ...raw, cwd, env, cliVersion: resolveCliVersion() }));
+    });
+
   const catalogPublish = catalog.command('publish');
+
+  catalogPublish
+    .command('ci')
+    .option('--workspace-root <path>', 'explicit Catalog Workspace root')
+    .option('--remote <name>', 'Git remote (default: origin, otherwise sole remote)')
+    .option('--branch <name>', 'Dedicated Catalog publication branch')
+    .option('--expected-tag <tag>', 'Release tag whose version must match the Catalog')
+    .option('--dry-run', 'verify publication without saving or pushing a plan')
+    .option('-y, --yes', 'authorize publishing the Catalog')
+    .action(async (raw: {
+      workspaceRoot?: string; remote?: string; branch?: string; expectedTag?: string; dryRun?: boolean; yes?: boolean;
+    }) => {
+      const { runCatalogPublishCi } = await import('./commands/catalog-publish.js');
+      writeJsonReceipt(io.stdout, await runCatalogPublishCi({ ...raw, cwd, env }));
+    });
 
   catalogPublish
     .command('plan')
@@ -1444,6 +1474,16 @@ export function buildProgram(
         }));
         commandExitState.exitCode = 1;
       }
+    });
+
+  catalogDev
+    .command('sync')
+    .option('--workspace-root <path>', 'explicit Catalog Workspace root')
+    .option('--force-build', 'rebuild a current snapshot')
+    .option('-y, --yes', 'confirm affected or unknown source references')
+    .action(async (raw: { workspaceRoot?: string; forceBuild?: boolean; yes?: boolean }) => {
+      const { syncCatalogDevSource } = await import('./commands/catalog-dev-source.js');
+      writeJsonReceipt(io.stdout, await syncCatalogDevSource({ ...raw, cwd, env, cliVersion: resolveCliVersion() }));
     });
 
   catalogDev
@@ -2751,6 +2791,22 @@ function configurePublicCommands(program: Command, options: ProgramOptions, io: 
       const action = context('plugin.list', raw);
       io.result?.(await runActionWithContext(action, () => runPublicPluginList({ ...raw, cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, action)));
     });
+  dev.command('guide').argument('[topic]')
+    .option('--list', 'List available guide topics')
+    .option('--with-capabilities', 'Include the topic’s authoring capabilities')
+    .action(async (topic: string | undefined, raw: { list?: boolean; withCapabilities?: boolean }) => {
+      const { runDevGuide } = await import('./commands/dev-guide.js');
+      const result = await runDevGuide({ topic, ...raw, awVersion: resolveCliVersion() });
+      writeJsonReceipt(io.stdout, result);
+      exit.exitCode = publicExitCode(result, result.diagnostics.some(({ code }) => code === 'unknownGuideTopic' || code === 'invalidArguments'));
+    });
+  plugin.command('guide').argument('<plugin>')
+    .action(async (selector: string) => {
+      const { runPluginGuide } = await import('./commands/plugin-guide.js');
+      const result = await runPluginGuide(selector, options.env);
+      writeJsonReceipt(io.stdout, result);
+      exit.exitCode = publicExitCode(result, result.status === 'failed');
+    });
   plugin.command('show').argument('<plugin>')
     .action(async (selector: string, raw: RawDiagnosticsOptions) => {
       const { runPublicPluginShow } = await import('./commands/public-plugin-query.js');
@@ -3183,8 +3239,18 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
       if (name) for (const action of ['validate', 'test', 'build']) result.nextActions.push({ kind: 'command', argv: ['aw', 'dev', 'plugin', action, `plugins/${name}`], reason: 'Check and build the new source.', requiresConfirmation: false });
       result.nextActions.push({ kind: 'command', argv: ['aw', 'dev', 'catalog', 'build'], reason: 'Build the Catalog after checking the source.', requiresConfirmation: false });
     }
+    if (isCommandResult(receipt) && result.status === 'blocked' && selected && isPublicResultCommandId(id)
+      && 'confirmation' in result.data) {
+      const effect = result.data.confirmation as Confirmation | null;
+      if (effect?.required && !effect.provided) {
+        const { buildConfirmationRetryAction, verifiedConfirmationRetrySpec } = await import('./output/confirmation-retry.js');
+        const retry = verifiedConfirmationRetrySpec(id, retryInvocation(selected));
+        if (retry) result.nextActions.push(buildConfirmationRetryAction(retry));
+      }
+    }
     const invalid = id === 'plugin.config.suggestions' ? exitCode === 2
-      : result.diagnostics.some((diagnostic) => /invalidArguments|invalidOption|missingArgument|sensitiveConfigInputUnsupported/u.test(diagnostic.code));
+      : result.diagnostics.some(({ code }) => code === 'unknownGuideTopic'
+        || /invalidArguments|invalidOption|missingArgument|sensitiveConfigInputUnsupported/u.test(code));
     if (invalid && result.status !== 'partial') { result.status = 'failed'; result.data = {}; }
     return emit(result, invalid);
   } catch (error) {

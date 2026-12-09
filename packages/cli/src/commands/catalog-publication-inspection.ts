@@ -597,7 +597,7 @@ export async function prepareCatalogPublicationInspection(options: {
       'Catalog Workspace Git HEAD must be committed and not unborn.',
     );
     const status = await publicationGit(repoRoot, [
-      'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none',
+      '--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none',
     ], env, 'sourceStatusFailed', 'Could not inspect the source worktree.');
     if (status !== '') {
       throw new CatalogPublicationInspectionError(
@@ -714,7 +714,7 @@ export async function prepareCatalogPublicationInspection(options: {
     }
     const preparedHead = await publicationGit(repoRoot, ['rev-parse', '--verify', 'HEAD'], env, 'sourceDrift', 'Could not recheck the source Git HEAD.');
     const preparedStatus = await publicationGit(repoRoot, [
-      'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none',
+      '--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none',
     ], env, 'sourceDrift', 'Could not recheck the source worktree.');
     if (preparedHead !== sourceHead || preparedStatus !== '') {
       throw new CatalogPublicationInspectionError(
@@ -870,7 +870,7 @@ export async function inspectCatalogPublicationLiveContext(options: {
       'Catalog Workspace Git HEAD must be committed and not unborn.',
     );
     const status = await publicationGit(repoRoot, [
-      'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none',
+      '--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none',
     ], env, 'sourceStatusFailed', 'Could not inspect the source worktree.');
     if (status !== '') {
       throw new CatalogPublicationInspectionError(

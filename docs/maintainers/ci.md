@@ -1,6 +1,6 @@
 # 持续集成（CI）规范
 
-本文件面向仓库维护者，定义官方 GitHub Actions 持续集成管线的职责、触发机制、矩阵配置、普通集成测试与 Windows 插件测试分片规则、自动 Beta 验证复用与产物验证边界。本地测试执行参见 [测试指南](testing.md)，发版流水线参见 [官方发布与失败恢复指南](release.md)。
+本文件面向仓库维护者，定义官方 GitHub Actions 持续集成管线的职责、触发机制、矩阵配置、普通集成测试与 Windows 插件测试分片规则、自动 Beta 验证复用与产物验证边界。本地测试执行参见 [测试指南](testing.md)，官方发版流水线参见 [官方发布与失败恢复指南](release.md)；面向第三方 Catalog 作者的 CI-First 两级工作流（`aw dev catalog init-ci` / `aw dev catalog publish ci`）参见 [Catalog 作者指南](../authoring/catalog.md) 与 [外部 Catalog 参考合同](../reference/catalog.md#publication-recovery)。
 
 ---
 

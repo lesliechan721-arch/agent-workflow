@@ -1,7 +1,7 @@
 interface:
   display_name: "Develop AW"
-  short_description: "处理 AW 插件与 Skill，提供来源、构建和物化方法"
-  default_prompt: "使用 $develop-aw，为当前 AW 插件或 Skill 任务选择所需的来源、产物和操作。"
+  short_description: "手动启动 AW 插件、Catalog 与同源开发指南编排入口"
+  default_prompt: "使用 $develop-aw 按本机 aw dev guide 编排当前 AW 插件开发、验证或 Catalog 发布任务。"
 
 policy:
-  allow_implicit_invocation: true
+  allow_implicit_invocation: false

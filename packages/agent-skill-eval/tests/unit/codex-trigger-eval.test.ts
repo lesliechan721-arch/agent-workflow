@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { normalizeAwSkillEvalTriggerCase } from '../../src/codex-eval-cases.js'
 import {
   summarizeTriggerCase,
   type TriggerRunEvidence,
@@ -168,12 +169,12 @@ describe('Codex trigger provider grading', () => {
       minimumPassRate: 0.9,
       forbidMultipleSkillLoads: true,
     })
-    const evalCase: AwSkillEvalTriggerCase = {
+    const evalCase = normalizeAwSkillEvalTriggerCase({
       id: 'catalog_author_then_plugin_author',
       split: 'validation',
       query: 'Add a Plugin to the Catalog, then edit its source.',
       expected_first_loaded_skill: 'author-aw-catalog',
-    }
+    }, 0, routingSuite)
     const correct = runEvidence({
       loaded: true,
       first_loaded_skill: 'author-aw-catalog',

@@ -10,7 +10,6 @@ const root = realpathSync(process.env.AW_PLUGIN_ROOT);
 const windows = process.platform === 'win32';
 const modelCallableSkills = [
   'agent-skill',
-  'audit-agent-skill-evals',
 ];
 const manualSkills = [
   'reflect-agent-skill',
@@ -29,7 +28,7 @@ function runtimeSkill(platform, name) {
   return path.join(runtimeSkillsRoot(platform), name);
 }
 
-test('publishes two model-callable Skills and one manual Skill with valid public metadata', () => {
+test('publishes one model-callable Skill and one manual Skill with valid public metadata', () => {
   const manifest = JSON.parse(readFileSync(path.join(root, '.agents-plugin', 'plugin.json'), 'utf8'));
   assert.equal(manifest.name, 'agent-skill-toolkit');
   assert.ok(!(manifest.requires?.aw?.capabilities ?? []).includes('aw.review-publication.v1'));
@@ -90,8 +89,6 @@ test('materializes co-located references and independent tools on both platforms
     ['agent-skill', 'scripts/init-skill.mjs'],
     ['agent-skill', 'scripts/check-skill.mjs'],
     ['agent-skill', 'assets/tooling-NOTICE.txt'],
-    ['audit-agent-skill-evals', 'references/eval-audit-standard.md'],
-    ['audit-agent-skill-evals', 'references/formal-admission.md'],
     ['reflect-agent-skill', 'README.md'],
     ['reflect-agent-skill', 'LICENSE.pstack.txt'],
   ];

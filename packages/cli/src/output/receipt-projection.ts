@@ -198,7 +198,7 @@ function projectData(command: ProjectedCommandId, r: RecordValue, diagnostics: D
     case 'dev.plugin.capabilities': {
       const data: RecordValue = pick(r as unknown as PluginCapabilitiesResult, ['awVersion', 'coreVersion', 'surface']);
       if (r.capabilities) data.capabilities = Object.fromEntries(Object.entries(record(r.capabilities)).map(([surface, entries]) => [surface,
-        list(entries).map((entry) => pick(entry, ['field', 'type', 'required', 'acceptedValues', 'owner', 'provenance', 'requires', 'conflicts', 'profiles']))]));
+        list(entries).map((entry) => pick(entry, ['field', 'type', 'required', 'acceptedValues', 'hookHandler', 'owner', 'provenance', 'requires', 'conflicts', 'profiles']))]));
       return data;
     }
     case 'source.status': {

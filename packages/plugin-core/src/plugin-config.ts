@@ -719,6 +719,10 @@ function configSuggestions(fields: readonly PluginConfigSchemaField[]): ConfigSu
   })
 }
 
+export function hasPluginConfigFieldSuggestions(field: PluginConfigSchemaField): boolean {
+  return configSuggestions([field]).length > 0
+}
+
 /** Includes declarations in every platform profile and any source definitions supplied by the author. */
 export function getPluginConfigSuggestions(
   definition: PluginConfigDefinition | undefined,

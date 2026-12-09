@@ -271,6 +271,12 @@ async function preparePackedCli(): Promise<{
     expect(evalTarballName).toBeDefined();
     expect(coreTarballName).toBeDefined();
     const cliTarballPath = path.join(packDir, cliTarballName!);
+    const packedGuides = (await listTarballEntries(cliTarballPath)).split(/\r?\n/u)
+      .filter((entry) => /^package\/dist\/guides\/dev\/[^/]+\.md$/u.test(entry)).sort();
+    expect(packedGuides).toEqual([
+      'build-sharing', 'catalog-release', 'components', 'config', 'managed-commands',
+      'native-tools', 'plugin-basics', 'projection',
+    ].map((topic) => `package/dist/guides/dev/${topic}.md`));
     const evalTarballPath = path.join(packDir, evalTarballName!);
     const coreTarballPath = path.join(packDir, coreTarballName!);
 

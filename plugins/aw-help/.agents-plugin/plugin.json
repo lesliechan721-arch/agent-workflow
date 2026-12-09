@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 4,
+  "name": "aw-help",
+  "version": "0.1.0",
+  "description": "面向终端用户的零依赖 AW 帮助入口：查询本机 CLI 命令与插件手册、排查安装与跨插件状态，并安全引导插件安装、同步与交互式配置。",
+  "platforms": [
+    "codex",
+    "claude",
+    "antigravity",
+    "opencode",
+    "pi",
+    "copilot",
+    "grok",
+    "generic"
+  ],
+  "dependencies": [],
+  "skills": "./skills",
+  "marketplace": {
+    "category": "workflow",
+    "tags": [
+      "aw",
+      "help",
+      "configuration",
+      "plugins",
+      "troubleshooting"
+    ],
+    "strict": true,
+    "policy": {
+      "installation": "AVAILABLE",
+      "authentication": "ON_INSTALL"
+    }
+  },
+  "interface": {
+    "displayName": "AW Help",
+    "shortDescription": "查询 AW 命令与插件手册，引导安装、同步、排错与安全交互配置",
+    "capabilities": [
+      "Skills"
+    ]
+  },
+  "requires": {
+    "aw": {
+      "capabilities": [
+        "aw.catalog-source.v3",
+        "aw.cli-output.v2",
+        "aw.managed-commands.v3",
+        "aw.plugin-agent-guide.v1",
+        "aw.plugin-config-suggestions.v2",
+        "aw.plugin-config.v2",
+        "aw.plugin-recovery.v3"
+      ]
+    }
+  },
+  "scripts": {
+    "tests": {
+      "node": [
+        "./scripts/contract.test.mjs"
+      ]
+    }
+  }
+}

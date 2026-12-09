@@ -72,6 +72,7 @@ aw plugin status --context user
 
 | 插件 | 适用场景 | 支持平台 |
 | --- | --- | --- |
+| [`aw-help`](plugins/aw-help/) | 零依赖手动用户帮助入口：只读查询 `aw plugin guide` 插件手册与状态，安全引导安装、同步、排错与交互式配置 | 八平台，纯静态交付 |
 | [`decision-kit`](plugins/decision-kit/) | 澄清关键歧义、制作轻量决策原型、记录重要决策 | 八平台，按组件能力判定 |
 | [`dev-workflow`](plugins/dev-workflow/) | 结构化全流程开发交付，协调调研、设计、实施、测试、审查、复盘与便携交接 | 八平台，按组件能力判定 |
 | [`human-content`](plugins/human-content/) | 解释复杂资料，输出保留原意的图表、文档或交互式阅读页 | 八平台，按组件能力判定 |
@@ -88,9 +89,9 @@ aw plugin status --context user
 | 插件 | 适用场景 | 支持平台 |
 | --- | --- | --- |
 | [`agent-content-toolkit`](plugins/agent-content-toolkit/) | 编写、整理与只读评审 AGENTS.md、Prompt 与 Role 说明 | 八平台，按组件能力判定 |
-| [`agent-skill-toolkit`](plugins/agent-skill-toolkit/) | 创建与评审 Agent Skill、基于会话复盘迭代既有 Skill、独立审核 Eval | 八平台，按组件能力判定 |
-| [`aw-development-toolkit`](plugins/aw-development-toolkit/) | 创建与维护 AW Catalog 及 Plugin Source，提供物化与分析工具 | 八平台，按组件能力判定 |
-| [`aw-skill-eval-runner`](plugins/aw-skill-eval-runner/) | 准备并执行 AW Skill 自动化评测（Eval），验证模型表现 | 八平台，按组件能力判定 |
+| [`agent-skill-toolkit`](plugins/agent-skill-toolkit/) | 创建、重构与只读评审 Agent Skill，以及基于真实会话复盘迭代既有 Skill | 八平台，按组件能力判定 |
+| [`aw-development-toolkit`](plugins/aw-development-toolkit/) | 全 8 平台纯静态 AW 物化护航（`aw-materialize`）与对接同源 `aw dev guide` 的手动开发/CI 发布入口（`develop-aw`） | 八平台，纯静态交付 |
+| [`aw-skill-eval-runner`](plugins/aw-skill-eval-runner/) | 零依赖手动 Eval 入口（`aw-skill-eval`）：用例校验、独立隔离上下文 Oracle 审核/归因与受控评测执行 | 八平台，按组件能力判定 |
 
 ---
 
@@ -116,8 +117,8 @@ Codex 使用 `$dev-workflow`，Claude Code 使用 `/dev-workflow:dev-workflow`�
 ### 取得独立第二意见
 `consult-advisor` 在重要判断卡点组织去锚定的只读咨询，主代理核验依据后决定是否采纳。
 
-### 编写或评审 Agent 内容与 Skill
-`agent-content` 整理面向 Agent 的正文；`agent-skill-toolkit` 辅助设计可验证的 Eval 测试用例。
+### 编写、评测与开发 AW 插件
+`agent-content` 整理面向 Agent 的正文；`agent-skill` 负责 Skill 创作、重构与只读评审；`aw-skill-eval` 手动编排用例校验、独立审核与评测执行；`aw-development-toolkit` 提供非标准 AW Skill 物化护航与同源 `aw dev guide` 手动开发/发布入口；终端用户安装与配置帮助可使用手动入口 `aw-help`（配合只读 `aw plugin guide`）。
 
 ---
 
@@ -173,7 +174,7 @@ Codex 使用 `$dev-workflow`，Claude Code 使用 `/dev-workflow:dev-workflow`�
 
 ### 第三方 Catalog 与 Plugin 作者
 
-第三方创作者无需检出本 monorepo，教程参见：
+第三方创作者无需检出本 monorepo，可在本机直接通过 `aw dev guide --list` 获取与当前 CLI 同源的开发与 CI-First 发布指南（含 `aw dev source sync`、`aw dev catalog init-ci`、`aw dev catalog publish ci`），教程参见：
 - [开发你的第一个插件](docs/authoring/first-plugin.md)
 - [Catalog 作者指南](docs/authoring/catalog.md)
 - [插件与 Skill README 规范](docs/authoring/readme-standard.md)

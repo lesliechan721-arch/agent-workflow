@@ -10,13 +10,22 @@ export interface EvalContractFile {
   value: unknown
 }
 
-export async function readEvalContractFile(filePath: string, label: string): Promise<EvalContractFile> {
-  const requestedPath = path.resolve(filePath)
-  const info = await lstat(requestedPath)
+export async function readEvalContractFileBytes(filePath: string, label: string): Promise<Buffer> {
+  const info = await lstat(filePath)
   if (info.isSymbolicLink() || !info.isFile())
     throw new Error(`${label} must be a regular non-symlink file`)
-  const raw = await readFile(requestedPath, 'utf8')
-  return { path: requestedPath, raw, digest: sha256(raw), value: JSON.parse(raw) as unknown }
+  return readFile(filePath)
+}
+
+export function decodeEvalContractUtf8(bytes: Uint8Array): string {
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+}
+
+export async function readEvalContractFile(filePath: string, label: string): Promise<EvalContractFile> {
+  const requestedPath = path.resolve(filePath)
+  const bytes = await readEvalContractFileBytes(requestedPath, label)
+  const raw = decodeEvalContractUtf8(bytes)
+  return { path: requestedPath, raw, digest: sha256(bytes), value: JSON.parse(raw) as unknown }
 }
 
 export async function computeEvalFileDigest(filePath: string): Promise<Digest> {

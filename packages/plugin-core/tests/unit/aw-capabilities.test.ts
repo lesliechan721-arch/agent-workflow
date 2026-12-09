@@ -319,6 +319,26 @@ describe('AW capability contracts', () => {
     ])
   })
 
+  it.each([
+    ['source activate', 'aw.catalog-dev-source.v2'],
+    ['source status', 'aw.catalog-dev-source.v2'],
+    ['source deactivate', 'aw.catalog-dev-source.v2'],
+    ['source sync', 'aw.catalog-dev-source.v3'],
+    ['catalog publish plan', 'aw.catalog-publication.v2'],
+    ['catalog publish apply', 'aw.catalog-publication.v2'],
+    ['catalog publish ci', 'aw.catalog-publication.v3'],
+    ['catalog init-ci', 'aw.catalog-publication.v3'],
+  ])('detects the exact capability for aw dev %s', async (route, capability) => {
+    const pluginRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-requirements-catalog-ci-'))
+    tempDirs.push(pluginRoot)
+    await fs.outputFile(path.join(pluginRoot, 'skills', 'one', 'SKILL.md'), [
+      '```bash', `aw dev ${route} --json`, '```',
+    ].join('\n'))
+    const result = await scanPluginAwCliRequirements({ pluginRoot, manifest: manifest({ skills: './skills' }) })
+    expect(result.detected).toEqual([capability, 'aw.cli-output.v2'])
+    expect(result.observations.map((entry) => entry.code)).toEqual(['aw-command-detected', 'aw-command-detected'])
+  })
+
   it('maps new command routes and leaves removed routes unmapped', async () => {
     const pluginRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-requirements-routes-'))
     tempDirs.push(pluginRoot)

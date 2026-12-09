@@ -55,6 +55,7 @@ describe('published Eval package contract', () => {
     expect(computeEvalResultSummary([])).toEqual({ passed: 0, failed: 0, timeout: 0, error: 0 })
     const help = await execFileAsync(process.execPath, [path.resolve('dist/bin.js'), '--help'])
     expect(help.stdout).toContain('spec validate <spec.json>')
+    expect(help.stdout).toContain('cases validate <cases.json> [--strict]')
     expect(help.stdout).toContain('run <spec.json> --audit <audit.json>')
     expect(help.stdout).toContain('doctor --json')
   })

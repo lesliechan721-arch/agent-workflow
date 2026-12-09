@@ -1,0 +1,7 @@
+interface:
+  display_name: "AW Skill Eval"
+  short_description: "校验用例、独立审核与准入、执行并归因 AW Skill Eval"
+  default_prompt: "使用 $aw-skill-eval 处理当前 AW Skill Eval 校验、审核、准备、执行或归因请求。"
+
+policy:
+  allow_implicit_invocation: false

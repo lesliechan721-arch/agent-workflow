@@ -255,6 +255,9 @@ flowchart LR
 ```
 
 ```bash
+# 校验 Selected Cases v1 用例文件（合法退出 0、非法退出 1、参数或读取错误退出 2；--strict 额外要求完整 suite.policy）
+aw-skill-eval cases validate <cases.json> [--strict]
+
 # 校验评测规格
 aw-skill-eval spec validate <spec.json>
 
@@ -463,10 +466,13 @@ aw-skill-eval run <spec.json> --audit <audit.json> [--allow-unmanaged-processes]
 - **根线程推进**：保存根线程 ID，仅以根线程的完成、最终回答、问题和 usage 事件推进当前会话；子线程事件仅保留在 trace 中，不能提前完成根任务。
 - **Grader 独立性**：独立 conversation grader 接收脱敏的已完成命令、变更、协作活动和消息，保留事件顺序与线程归属；**不同线程 ID 本身绝不证明审查独立性**。共用 `turn/start.outputSchema` 约束最终 JSON。
 - **`hostSourceAccessAbsent` 证据边界**：仅按 app-server 事件中的显式命令、审批和文件访问输入归因；命令输出、Agent 消息、reasoning 和 diff 中的文本不是访问证据。`hostSourceAccessAbsent=true` 仅表示未观察到违规访问，不表示被测项目未被读取。
-- **工作区变更授权（`workspaceUnchanged`）**：
+- **工作区变更授权（`workspaceUnchanged`）与用例写边界**：
+  - `aw-skill-eval cases validate` 与 `spec validate` 共享同一权威 Selected Cases v1 解析器（`packages/agent-skill-eval/src/selected-cases.ts`）。用例必须是有效 UTF-8，摘要按原始文件字节计算。
   - `expected.workspaceUnchanged: false` 时，必须显式提供 `allowedWorkspaceChanges`；
-  - **非空 `allowedWorkspaceChanges` 授权相应最终文件变动，并强制要求产生实际 artifact 产物**；工具具备写能力绝不等于获得用户写入授权；
-  - 显式空集合 `[]` 用于测试“工具可写时模型主动不写”，允许没有产物，但任何最终文件变动均由机械门禁拒绝；缺失集合直接拒绝。
+  - **非空 `allowedWorkspaceChanges` 授权相应最终文件变动，并强制要求至少一条 `artifacts` 断言且每条 `artifacts[].path` 落在允许写范围内**；工具具备写能力绝不等于获得用户写入授权；
+  - 显式空集合 `[]` 用于测试“工具可写时模型主动不写”，允许没有产物，但任何最终文件变动均由机械门禁拒绝；缺失集合直接拒绝；
+  - `input.workspaceFiles`、`expected.allowedWorkspaceChanges` 和 `expected.artifacts[].path` 的路径首段禁止 `.git`、`.agents`、`.codex`，忽略大小写。
+  - `expected.artifacts` 的路径必须唯一。可选字段 `exists` 必须是布尔值，`contains` 和 `notContains` 必须是由非空字符串组成的非空数组，`json` 必须是对象。脚本回答的 `unexpectedQuestionAnswer` 禁止空白值。
 
 ### 7.5 辅助命令、异常 Triage 与收尾
 
@@ -475,4 +481,4 @@ aw-skill-eval run <spec.json> --audit <audit.json> [--allow-unmanaged-processes]
 - **独立结果归因分工（Result Triage）**：
   - 普通 clean success 在交付后直接结束，不要求额外的 result-triage；
   - **当出现评测失败、混合结果（mixed result）、相对基线发生回归（regression）、或评测结果即将驱动生产代码修改时，必须在全新独立上下文中安排独立 `result-triage` 任务**；
-  - Oracle 预检与异常 triage 的责任**归属于独立 Auditor，不属于评测 Engine 本身**。
+  - Oracle 预检与异常 triage 的责任**归属于未参与 Oracle 与被测 Skill 设计的干净隔离上下文（独立 Auditor），不属于评测 Engine 本身，严禁设计者代签 passing Audit**。

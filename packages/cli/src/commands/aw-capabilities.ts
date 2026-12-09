@@ -26,6 +26,8 @@ import type { CatalogWorkspaceResolvedFrom } from './catalog-workspace-resolutio
 export const IMPLEMENTED_AW_CAPABILITIES = [
   'aw.cli-output.v2',
   'aw.plugin-manifest.v4',
+  'aw.dev-guide.v1',
+  'aw.plugin-agent-guide.v1',
   'aw.plugin-skills.v1',
   'aw.skill-agent-placeholder.v1',
   'aw.plugin-build-config.v1',
@@ -70,7 +72,9 @@ export const IMPLEMENTED_AW_CAPABILITIES = [
   'aw.catalog-authoring.v2',
   'aw.catalog-source.v3',
   'aw.catalog-dev-source.v2',
+  'aw.catalog-dev-source.v3',
   'aw.catalog-publication.v2',
+  'aw.catalog-publication.v3',
   'aw.review-preparation.v2',
   'aw.review-inspection.v3',
   'aw.catalog-snapshot.v7',

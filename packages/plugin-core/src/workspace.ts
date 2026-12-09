@@ -36,6 +36,7 @@ import {
   normalizeCatalogManifestEntries,
   normalizeManifestDigestInput,
   readMarketplaceSourceMeta,
+  readPluginGuideFile,
   readPluginManifest,
   validatePlatformManifestProjection,
 } from './manifest-contract.js';
@@ -43,7 +44,7 @@ import { assertPluginDependencyPlatformCoverage, isPlatformTarget, resolvePlugin
 import { validatePortableSkillDirectoriesRoot } from './portable-skill-validation.js';
 import { assertPluginConfigReferenceSchemas } from './plugin-config.js';
 import {
-  CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY,
+  getCatalogBuildCapabilities,
   createAwPluginRequirementsReceipt,
   normalizeAwCapabilities,
   parseAwPluginRequirementsReceipt,
@@ -917,10 +918,7 @@ export async function buildCatalogWorkspace(options: {
         channel,
         requires: {
           aw: {
-            capabilities: normalizeAwCapabilities([
-              'aw.catalog-snapshot.v7',
-              CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY,
-            ]),
+            capabilities: getCatalogBuildCapabilities(bundledPlugins.map((plugin) => plugin.manifest)),
           },
         },
         marketplace: {
@@ -1734,6 +1732,7 @@ async function validateCatalogPluginEntryComplete(
 ): Promise<PluginMeta> {
   const pluginRoot = path.join(rootDir, 'plugins', entry.name);
   const plugin = await readPluginManifest(pluginRoot, { mode: 'bundle' });
+  if (plugin.manifest.agentGuide !== undefined) await readPluginGuideFile(pluginRoot, plugin.manifest.agentGuide);
   const supportedPlatforms = resolveSupportedPlatforms(plugin.manifest);
   await validateBundleRuntimeRequirementsReceipts(plugin, pluginRoot, layoutMode);
   for (const platform of ['claude', 'codex'] as const) {
