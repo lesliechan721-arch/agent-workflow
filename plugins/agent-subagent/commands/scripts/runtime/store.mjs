@@ -394,12 +394,46 @@ export async function saveGap(run, name, input, status, code, message) {
   return gap;
 }
 
-async function privateFile(run, name) {
+export async function classifyVanishedFileError(target, error, owner, { nativeOperation } = {}) {
+  const isLeafPathMissing = error?.code === 'pathMissing' && error.missingLeaf === true;
+  const isRawEnoent = error?.code === 'ENOENT';
+  const isNativeLeafExit = error?.code === 'platformOperationFailed'
+    && owner?.kind === 'windows'
+    && nativeOperation !== undefined
+    && error.nativeFailure?.operation === nativeOperation
+    && error.nativeFailure?.reason === 'processExit'
+    && error.nativeFailure?.exitCode === 250;
+  if (!isLeafPathMissing && !isRawEnoent && !isNativeLeafExit) return 'rethrow';
+  // A live worker unlinks superseded answer.md/draft.md across turns. Confirm
+  // the leaf is ENOENT first, then verify the execution directory still exists
+  // so removing the run directory cannot be mistaken for turn rotation.
+  const probe = await fs.lstat(target).then(() => 'present', (failure) => (failure.code === 'ENOENT' ? 'missing' : 'error'));
+  if (probe === 'missing') {
+    const parentOk = await fs.lstat(path.dirname(target))
+      .then((stat) => stat.isDirectory() && !stat.isSymbolicLink(), () => false);
+    return parentOk ? 'missing' : 'rethrow';
+  }
+  if (probe === 'present' && !isNativeLeafExit) return 'recreated';
+  return 'rethrow';
+}
+
+async function privateFile(run, name, { allowVanished = false } = {}) {
   const target = path.join(run.directory, name);
-  const stat = await fs.lstat(target).catch((error) => { if (error.code === 'ENOENT') return null; throw error; });
-  if (!stat) return null;
-  await verifyPrivatePath(target, 'file', run.meta.owner);
-  return { path: target, bytes: stat.size };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const stat = await fs.lstat(target).catch((error) => { if (error.code === 'ENOENT') return null; throw error; });
+    if (!stat) return null;
+    try {
+      await verifyPrivatePath(target, 'file', run.meta.owner);
+      return { path: target, bytes: stat.size };
+    } catch (error) {
+      if (!allowVanished) throw error;
+      const outcome = await classifyVanishedFileError(target, error, run.meta.owner, { nativeOperation: 'aclVerify' });
+      if (outcome === 'missing') return null;
+      if (outcome === 'recreated' && attempt < 2) continue;
+      throw error;
+    }
+  }
+  return null;
 }
 
 export async function readExecutionBinding(run) {
@@ -423,8 +457,8 @@ export async function readExecutionRecovery(run) {
   return value;
 }
 
-export async function readExecutionAnswer(run) {
-  const final = await privateFile(run, 'answer.md');
+export async function readExecutionAnswer(run, { allowVanished = false } = {}) {
+  const final = await privateFile(run, 'answer.md', { allowVanished });
   if (final) return { ...final, kind: 'complete', source: 'live' };
   const recovered = await privateFile(run, 'recovered.md');
   if (recovered) {
@@ -434,7 +468,7 @@ export async function readExecutionAnswer(run) {
       return { ...recovered, kind, source: 'recovered' };
     }
   }
-  const draft = await privateFile(run, 'draft.md');
+  const draft = await privateFile(run, 'draft.md', { allowVanished });
   return draft ? { ...draft, kind: 'draft', source: 'live' } : { kind: 'missing', bytes: 0 };
 }
 
@@ -546,7 +580,7 @@ export async function observeRun(context, run, { allowExpired = false, workerChi
   if (result) snapshot = { ...snapshot, state: result.state,
     ...(result.initialization ? { initialization: result.initialization,
       initializationSequence: snapshot.initialization === null ? snapshot.sequence + 1 : snapshot.initializationSequence } : {}) };
-  return { ...run, snapshot, result, answer: await readExecutionAnswer(run) };
+  return { ...run, snapshot, result, answer: await readExecutionAnswer(run, { allowVanished: !result }) };
 }
 
 function eventSequence(name) {
@@ -608,7 +642,7 @@ export async function listRuns(context, { workspace = process.cwd(), allWorkspac
       if (!final && terminal(snapshot.state)) continue;
       const currentState = final?.state ?? (run.meta.worker && !await workerAlive(context, run.meta) ? 'unknown' : snapshot.state);
       if (state !== undefined && state !== currentState) continue;
-      const answer = await readExecutionAnswer(run);
+      const answer = await readExecutionAnswer(run, { allowVanished: !final && !terminal(currentState) });
       const { name, executor, executionId, workspace: runWorkspace } = run.entry;
       const model = final?.model ?? run.entry.model;
       result.push({ handle: run.handle, name, executor, ...(model === undefined ? {} : { model }), updatedAt: effectiveUpdatedAt(run), executionId,

@@ -146,7 +146,7 @@ test('the script honors longer AW deadlines and reserves time for its response',
     models: [{ id: 'sample' }],
   });
   const nativeReq = { ...request, platform: 'codex', profile: 'codex' };
-  for (const [deadlineAt, expectedBudget] of [[undefined, 9700], [16000, 14700], [100000, 29700]]) {
+  for (const [deadlineAt, expectedBudget] of [[undefined, 14700], [16000, 14700], [100000, 29700]]) {
     const result = await suggest({ ...nativeReq, deadlineAt }, { env: {}, probe });
     assert.equal(result.status, 'ok');
     assert.deepEqual(timeout.mock.calls.at(-1).arguments, [expectedBudget]);
@@ -193,6 +193,31 @@ test('a hanging plugin probe returns static suggestions before the outer deadlin
   assert.equal(await readFile(started, 'utf8'), 'ready');
   assert.deepEqual(result.items, [{ value: 'manual', title: 'manual', source: 'configured', description: 'Reasoning effort support unknown.' }]);
   assert.equal(result.diagnostics[0].code, 'introspectionTimeout');
+});
+
+// Test Value Gate: config suggestions must stay single-attempt even when a
+// backend reports timeout immediately while ample deadline budget remains.
+test('config suggestions do not retry an immediate backendTimeout even with ample remaining budget', async () => {
+  let attempts = 0;
+  const result = await suggest({
+    ...request,
+    deadlineAt: Date.now() + 5000,
+    dependencyValues: { executor: 'local' },
+    providerConfigValues: { subagentCommands: [{ key: 'local', ...pluginBinding, models: [{ id: 'manual' }] }] },
+  }, {
+    env: {},
+    probe: () => {
+      attempts++;
+      return {
+        protocolVersion: 8, type: 'introspection', status: 'unsupported',
+        environment: { status: 'unavailable', code: 'backendTimeout' },
+      };
+    },
+  });
+  assert.equal(attempts, 1);
+  assert.equal(result.status, 'ok');
+  assert.equal(result.items[0].value, 'manual');
+  assert.equal(result.diagnostics[0].code, 'backendTimeout');
 });
 
 // Test Value Gate: an executable can pass path validation and still fail to

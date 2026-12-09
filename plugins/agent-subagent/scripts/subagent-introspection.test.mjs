@@ -856,3 +856,201 @@ test('inspect filters routingScope, honors --include-explicit, and computes symm
   assert.equal(parsed.defaultModel, 'gemini-model-0');
   assert.ok(parsed.models.every(({ efforts }) => efforts.join(',') === 'low,high'));
 });
+
+// Test Value Gate: transient cold-start or remote catalog timeouts during
+// read-only inspect must automatically retry once instead of immediately
+// marking the executor unavailable.
+test('inspect retries once after a probe timeout and recovers when the retry succeeds', async () => {
+  const executor = { key: 'local', ...pluginBinding };
+  const timeoutOutcomes = [
+    () => { throw Object.assign(new Error('deadline'), { code: 'introspectionTimeout' }); },
+    () => ({ ...dynamic, environment: { status: 'unavailable', code: 'introspectionTimeout' }, diagnostics: [{ code: 'introspectionTimeout', message: 'timed out' }] }),
+    () => ({ ...dynamic, status: 'unsupported', environment: { status: 'unavailable', code: 'backendTimeout' } }),
+  ];
+  for (const failFirst of timeoutOutcomes) {
+    let attempts = 0;
+    const probe = () => (++attempts === 1 ? failFirst() : dynamic);
+    const result = JSON.parse(await inspectRegistry([executor], parseCommand(['inspect', '--executor', 'local', '--json']), {
+      env: {}, platform: 'codex', probe,
+    }));
+    assert.equal(attempts, 2);
+    assert.equal(result.environment, 'available');
+    assert.equal(result.source, 'dynamic');
+    assert.deepEqual(result.models.map(({ id }) => id), ['first', 'second']);
+    assert.deepEqual(result.diagnostics, []);
+  }
+});
+
+// Test Value Gate: persistent probe timeouts must stop after a single retry
+// and surface actionable recovery guidance rather than a generic error.
+test('inspect caps timeout retries at one and reports actionable recovery advice', async () => {
+  const executor = { key: 'local', ...pluginBinding };
+  const cases = [
+    ['introspectionTimeout', () => { throw Object.assign(new Error('deadline'), { code: 'introspectionTimeout' }); }, null],
+    ['backendTimeout', () => ({ ...dynamic, status: 'unsupported', environment: { status: 'unavailable', code: 'backendTimeout' } }), null],
+    ['backendTimeout', () => ({
+      ...dynamic, status: 'unsupported', environment: { status: 'unavailable', code: 'backendTimeout' },
+      diagnostics: [{ code: 'backendTimeout', message: 'Timed out.' }],
+    }), /Timed out\./u],
+  ];
+  for (const [expectedCode, failTimeout, expectedAdapterReason] of cases) {
+    let attempts = 0;
+    const result = JSON.parse(await inspectRegistry([executor], parseCommand(['inspect', '--executor', 'local', '--json']), {
+      env: {}, platform: 'codex', probe: () => { attempts++; return failTimeout(); },
+    }));
+    assert.equal(attempts, 2);
+    assert.equal(result.environment, 'unavailable');
+    assert.equal(result.source, 'unavailable');
+    assert.equal(result.diagnostics[0].code, expectedCode);
+    if (expectedAdapterReason) assert.match(result.diagnostics[0].message, expectedAdapterReason);
+    assert.match(result.diagnostics[0].message, /retry inspect/iu);
+    assert.match(result.diagnostics[0].message, /omit --model/iu);
+  }
+});
+
+// Test Value Gate: only timeout failures with remaining budget and an active
+// caller signal may retry; deterministic errors and cancellations must not.
+test('inspect does not retry non-timeout failures, aborted signals, or exhausted budgets', async () => {
+  const executor = { key: 'local', ...pluginBinding };
+  const nonTimeouts = [
+    () => { throw new Error('auth failed'); },
+    () => ({ ...dynamic, environment: { status: 'unavailable', code: 'notInstalled' } }),
+    () => ({ ...dynamic, status: 'unsupported' }),
+    () => undefined,
+  ];
+  for (const failOnce of nonTimeouts) {
+    let attempts = 0;
+    await introspectExecutor(executor, { env: {}, probe: () => { attempts++; return failOnce(); } });
+    assert.equal(attempts, 1);
+  }
+
+  const controller = new AbortController();
+  let abortedAttempts = 0;
+  const aborted = await introspectExecutor(executor, {
+    env: {}, signal: controller.signal,
+    probe: () => {
+      abortedAttempts++;
+      controller.abort();
+      throw Object.assign(new Error('aborted'), { code: 'introspectionTimeout' });
+    },
+  });
+  assert.equal(abortedAttempts, 1);
+  assert.equal(aborted.environment, 'unavailable');
+  assert.equal(aborted.diagnostics[0].code, 'introspectionTimeout');
+
+  let tightBudgetAttempts = 0;
+  const tight = await introspectExecutor(executor, {
+    env: {}, timeoutMs: 80, attemptTimeoutMs: 80,
+    probe: (_executor, _workspace, _childEnv, _hostEnv, { signal }) => new Promise((_resolve, reject) => {
+      tightBudgetAttempts++;
+      signal.addEventListener('abort', () => reject(Object.assign(new Error('deadline'), { code: 'introspectionTimeout' })), { once: true });
+    }),
+  });
+  assert.equal(tightBudgetAttempts, 1);
+  assert.equal(tight.environment, 'unavailable');
+  assert.equal(tight.diagnostics[0].code, 'introspectionTimeout');
+});
+
+// Test Value Gate: a real adapter subprocess that hangs past the per-attempt
+// probe deadline is terminated and recovered by the automatic second attempt.
+test('a real plugin adapter that times out on attempt 1 recovers on automatic retry', { timeout: 10_000 }, async (t) => {
+  const workspace = await mkdtemp(path.join(await realpath(tmpdir()), 'aw-introspect-retry-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const counterFile = path.join(workspace, 'attempts.txt');
+  const entrypoint = path.join(workspace, 'adapter.mjs');
+  await writeFile(entrypoint, `import { readFileSync, writeFileSync } from 'node:fs';
+    const counterFile = ${JSON.stringify(counterFile)};
+    let count = 0;
+    try { count = Number(readFileSync(counterFile, 'utf8')); } catch {}
+    count++;
+    writeFileSync(counterFile, String(count));
+    const chunks = []; for await (const chunk of process.stdin) chunks.push(chunk);
+    if (count === 1) {
+      setInterval(() => {}, 1000);
+    } else {
+      console.log(JSON.stringify(${JSON.stringify(dynamic)}));
+    }`);
+  const { host } = await fixtureCommandHost(workspace, { entrypoint });
+  const executor = { key: 'local', ...pluginBinding };
+  const output = await inspectRegistry([executor], parseCommand(['inspect', '--executor', 'local', '--json']), {
+    workspace, commandHost: host, env: process.env, platform: 'codex', attemptTimeoutMs: 400, timeoutMs: 5000,
+  });
+  const result = JSON.parse(output);
+  assert.equal(await readFile(counterFile, 'utf8'), '2');
+  assert.equal(result.environment, 'available');
+  assert.equal(result.source, 'dynamic');
+  assert.deepEqual(result.models.map(({ id }) => id), ['first', 'second']);
+  assert.deepEqual(result.diagnostics, []);
+});
+
+// Test Value Gate: plugin binding lookup (`aw command show`) during inspect
+// must honor the per-attempt probe signal instead of turning a slow lookup
+// into a non-retryable managedCommandUnavailable error.
+test('a slow plugin binding lookup honors the probe deadline and retries on timeout', { timeout: 10_000 }, async (t) => {
+  const workspace = await mkdtemp(path.join(await realpath(tmpdir()), 'aw-introspect-show-retry-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const showCountFile = path.join(workspace, 'show-attempts.txt');
+  const entrypoint = path.join(workspace, 'adapter.mjs');
+  await writeFile(entrypoint, `const chunks = []; for await (const chunk of process.stdin) chunks.push(chunk);
+    console.log(JSON.stringify(${JSON.stringify(dynamic)}));`);
+  const { host } = await fixtureCommandHost(workspace, { entrypoint });
+  const slowCli = path.join(workspace, 'slow-aw-cli.mjs');
+  await writeFile(slowCli, `import { readFileSync, writeFileSync } from 'node:fs';
+    import { spawn } from 'node:child_process';
+    const args = process.argv.slice(2);
+    if (args[0] === 'command' && args[1] === 'show') {
+      const counter = ${JSON.stringify(showCountFile)};
+      let count = 0;
+      try { count = Number(readFileSync(counter, 'utf8')); } catch {}
+      count++;
+      writeFileSync(counter, String(count));
+      if (count === 1) {
+        setInterval(() => {}, 1000);
+      } else {
+        const child = spawn(process.execPath, [${JSON.stringify(host.cliEntry)}, ...args], { stdio: 'inherit' });
+        child.on('exit', (code) => process.exit(code ?? 1));
+      }
+    } else {
+      const child = spawn(process.execPath, [${JSON.stringify(host.cliEntry)}, ...args], { stdio: 'inherit' });
+      child.on('exit', (code) => process.exit(code ?? 1));
+    }`);
+  const slowHost = { ...host, cliEntry: slowCli };
+  const executor = { key: 'local', ...pluginBinding };
+  const output = await inspectRegistry([executor], parseCommand(['inspect', '--executor', 'local', '--json']), {
+    workspace, commandHost: slowHost, env: process.env, platform: 'codex', attemptTimeoutMs: 400, timeoutMs: 5000,
+  });
+  const result = JSON.parse(output);
+  assert.equal(await readFile(showCountFile, 'utf8'), '2');
+  assert.equal(result.environment, 'available');
+  assert.equal(result.source, 'dynamic');
+  assert.deepEqual(result.models.map(({ id }) => id), ['first', 'second']);
+  assert.deepEqual(result.diagnostics, []);
+});
+
+// Test Value Gate: plugin binding lookup (`aw command show`) during inspect
+// must not abort at a legacy 10s cap while the 15s probe budget is still open.
+test('plugin binding lookup succeeds past 10s within the 15s inspect probe budget', { timeout: 20_000 }, async (t) => {
+  const workspace = await mkdtemp(path.join(await realpath(tmpdir()), 'aw-introspect-show-11s-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const entrypoint = path.join(workspace, 'adapter.mjs');
+  await writeFile(entrypoint, `const chunks = []; for await (const chunk of process.stdin) chunks.push(chunk);
+    console.log(JSON.stringify(${JSON.stringify(dynamic)}));`);
+  const { host } = await fixtureCommandHost(workspace, { entrypoint });
+  const slowCli = path.join(workspace, 'slow-11s-aw-cli.mjs');
+  await writeFile(slowCli, `import { spawn } from 'node:child_process';
+    const args = process.argv.slice(2);
+    const delayMs = args[0] === 'command' && args[1] === 'show' ? 10_500 : 0;
+    setTimeout(() => {
+      const child = spawn(process.execPath, [${JSON.stringify(host.cliEntry)}, ...args], { stdio: 'inherit' });
+      child.on('exit', (code) => process.exit(code ?? 1));
+    }, delayMs);`);
+  const executor = { key: 'local', ...pluginBinding };
+  const output = await inspectRegistry([executor], parseCommand(['inspect', '--executor', 'local', '--json']), {
+    workspace, commandHost: { ...host, cliEntry: slowCli }, env: process.env, platform: 'codex',
+  });
+  const result = JSON.parse(output);
+  assert.equal(result.environment, 'available');
+  assert.equal(result.source, 'dynamic');
+  assert.deepEqual(result.models.map(({ id }) => id), ['first', 'second']);
+  assert.deepEqual(result.diagnostics, []);
+});

@@ -54,6 +54,14 @@ const signal = (name) => new Promise((resolve, reject) => {
 const emit = (event) => new Promise((resolve, reject) => {
   process.stdout.write(JSON.stringify({ protocolVersion: 8, ...event }) + '\n', (error) => error ? reject(error) : resolve());
 });
+const deferredDeliveries = [];
+const flushDeferredDeliveries = async (defaultStatus = 'submitted', defaultCode = 'fixtureDeliveryUnknown') => {
+  for (const id of deferredDeliveries.splice(0)) {
+    const status = scenario.delivery ?? defaultStatus;
+    await emit({ type: 'delivery', id, status,
+      ...(status === 'submitted' ? {} : { code: scenario.deliveryCode ?? defaultCode, message: 'Fixture deferred delivery.' }) });
+  }
+};
 async function finish(stopped = false) {
   if (finishing) return;
   finishing = true;
@@ -76,6 +84,7 @@ async function finish(stopped = false) {
   if (ready && scenario.closingBeforeGate) await emit({ type: 'closing', reason: 'completed' });
   if (scenario.answerGate && !stopped) { await phase('answerGateWaiting'); await signal('answer'); }
   if (ready && !scenario.closingBeforeGate) await emit({ type: 'closing', reason: stopped ? 'cancelled' : 'completed' });
+  if (scenario.deferDelivery === 'afterClosing') await flushDeferredDeliveries('notSubmitted', 'runClosed');
   await emit({ type: 'result', state, generationStarted: ready, backendExitCode,
     ...(scenario.resultText !== undefined ? { text: scenario.resultText } : !ready || stopped || scenario.skipAnswer ? {} : { text: finalText }),
     ...(scenario.resultDiagnostics ? { diagnostics: scenario.resultDiagnostics } : {}),
@@ -149,11 +158,21 @@ for await (const line of input) {
     break;
   }
   if (frame.type === 'start') { void start(frame).catch(() => process.exit(2)); continue; }
-  if (frame.type === 'stop') { void finish(true).catch(() => process.exit(2)); continue; }
+  if (frame.type === 'stop') {
+    void (async () => {
+      if (scenario.deferDelivery === 'onStop') await flushDeferredDeliveries();
+      await finish(true);
+    })().catch(() => process.exit(2));
+    continue;
+  }
   if (frame.type === 'message') {
     await fs.appendFile(root + '/inputs.jsonl', JSON.stringify(frame) + '\n');
     if (scenario.repeatSessionOnInput) await emit({ type: 'binding', sessionId: scenario.sessionId ?? 'fixture-session' });
     for (const event of scenario.beforeDelivery ?? []) await emit(event);
+    if (scenario.deferDelivery) {
+      deferredDeliveries.push(frame.id);
+      continue;
+    }
     const status = scenario.delivery ?? 'submitted';
     await emit({ type: 'delivery', id: frame.id, status,
       ...(status === 'submitted' ? {} : { code: 'fixtureDeliveryUnknown', message: 'Fixture input submission is unknown.' }) });

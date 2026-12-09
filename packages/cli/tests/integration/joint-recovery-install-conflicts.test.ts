@@ -25,6 +25,8 @@ import { readPluginManifest } from '../../src/utils/manifest.js';
 import { createCatalogManifestV7Entry } from '../../src/utils/catalog-manifest-v7.js';
 import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { SKILL_OWNER_MARKER } from '../../src/utils/ownership.js';
+import * as installConcurrency from '../../src/recovery/install-concurrency.js';
+import * as portableWriter from '../../src/portable/writer.js';
 import { fixture, failNextPackagePublication, failPortableSkillWrite, expectSavedIntent } from '../helpers/joint-recovery-fixture.js';
 
 describe('joint recovery through real Catalog and owned outputs', () => {
@@ -123,6 +125,57 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     for (const name of ['a', 'b', 'c']) {
       expect(await fs.pathExists(path.join(value.nativeSkill('opencode', 'user', name), 'SKILL.md'))).toBe(false);
     }
+  }, 30000);
+
+  // Test Value Gate: inherited-provider rechecks must wait for sibling directory publication staging
+  // under inventory read admission (and not deadlock under a single write slot).
+  it('excludes inherited-provider inventory rechecks while sibling directory publication holds a staging dir', async () => {
+    const value = await fixture(false, ['generic', 'opencode'], { leaf: [], mid: ['leaf'], solo: [] });
+    const savedUser = await observeIntent({ ...value.options, scope: 'user' });
+    expect(savedUser.state).toBe('valid');
+    if (savedUser.state !== 'valid') throw new Error('Expected valid user intent.');
+    await writeIntent({ ...value.options, scope: 'user' }, {
+      ...savedUser.value,
+      roots: [{ pluginId: 'team/leaf' }],
+    });
+    await writeIntent({ ...value.options, scope: 'project' }, {
+      schemaVersion: 3, kind: 'aw-plugin-intents', sources: {}, roots: [],
+    });
+    await setTargets({ ...value.options, scope: 'user' }, ['generic', 'opencode']);
+    expect((await runRecovery('sync', [], value.options)).ok).toBe(true);
+
+    const parallelismSpy = vi.spyOn(os, 'availableParallelism').mockReturnValue(4);
+    const originalRemove = fs.remove.bind(fs);
+    let pausedStaging = false;
+    const projectPluginsSegment = `${path.sep}.opencode${path.sep}plugins${path.sep}`;
+    const removeSpy = vi.spyOn(fs, 'remove').mockImplementation(async (target: string) => {
+      const normalized = path.normalize(String(target));
+      if (!pausedStaging && normalized.includes(projectPluginsSegment)
+        && path.basename(normalized).startsWith('.aw-package-')) {
+        pausedStaging = true;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+      return originalRemove(target);
+    });
+    onTestFinished(() => {
+      removeSpy.mockRestore();
+      parallelismSpy.mockRestore();
+    });
+
+    const installed = await runRecovery('install', ['team/solo', 'team/mid'], { ...value.options, scope: 'project' });
+    expect(pausedStaging).toBe(true);
+    expect(installed.ok, JSON.stringify(installed)).toBe(true);
+    for (const name of ['solo', 'mid']) {
+      expect(await fs.pathExists(path.join(value.nativeSkill('opencode', 'project', name), 'SKILL.md'))).toBe(true);
+    }
+
+    // Re-verify single write slot completes cleanly without self-deadlocking on read admission.
+    removeSpy.mockRestore();
+    parallelismSpy.mockReturnValue(1);
+    const rebuilt = await runRecovery('reinstall', ['team/solo', 'team/mid'], {
+      ...value.options, scope: 'project', context: 'project',
+    });
+    expect(rebuilt.ok, JSON.stringify(rebuilt)).toBe(true);
   }, 30000);
 
   // Test Value Gate: policy retirement preserves consumer-before-dependency ordering and completes when concurrency limit is 1.
@@ -327,6 +380,89 @@ describe('independent native package publication', () => {
       await plan.context.dispose();
     }
   });
+
+  // Test Value Gate: recheckInheritedProviders runs before acquiring the leaf write slot,
+  // so if another task advances the inputs epoch while a consumer waits for that slot and the
+  // inherited User provider disappears, the consumer must recheck under read admission and fail closed.
+  it('rechecks inherited User providers when inputs epoch advances while a native leaf waits for the write slot', async () => {
+    installNativeTestDiscovery();
+    const parallelism = vi.spyOn(os, 'availableParallelism').mockReturnValue(1);
+    onTestFinished(() => parallelism.mockRestore());
+    const value = await fixture(false, ['generic', 'opencode'], { leaf: [], mid: ['leaf'], solo: [] });
+    const project = { ...value.options, scope: 'project' as const };
+    const user = { ...value.options, scope: 'user' as const };
+    const userIntent = await observeIntent(user);
+    if (userIntent.state !== 'valid') throw new Error('fixture requires valid user intent');
+    await writeIntent(user, { ...userIntent.value, roots: [{ pluginId: 'team/leaf' }] });
+    await writeIntent(project, { schemaVersion: 3, kind: 'aw-plugin-intents', roots: [], sources: {} });
+    await setTargets(user, ['generic', 'opencode']);
+    expect((await runRecovery('sync', [], value.options)).ok).toBe(true);
+
+    const providerRoot = path.dirname(path.dirname(value.nativeSkill('opencode', 'user', 'leaf')));
+    const consumerRoot = path.dirname(path.dirname(value.nativeSkill('opencode', 'project', 'mid')));
+    const portableRoot = path.join(value.projectRoot, 'solo');
+
+    const consumerWaiting = Promise.withResolvers<void>();
+    const portableHoldingSlot = Promise.withResolvers<void>();
+    const consumerQueued = Promise.withResolvers<void>();
+    let intercepted = false;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      consumerWaiting.resolve();
+      portableHoldingSlot.resolve();
+      consumerQueued.resolve();
+    }, 8_500);
+    onTestFinished(() => clearTimeout(timer));
+
+    const originalCreate = installConcurrency.createInstallAdmission;
+    const admissionSpy = vi.spyOn(installConcurrency, 'createInstallAdmission').mockImplementation((opts) => {
+      const admission = originalCreate(opts);
+      if (!new Error().stack?.includes('executeJointInstall')) return admission;
+      return {
+        get exclusiveGeneration() { return admission.exclusiveGeneration; },
+        async run(resources, action, signal) {
+          const writes = resources.flatMap((r) => (r.kind === 'path' && r.access !== 'read' ? [r.value] : []));
+          if (writes.includes(consumerRoot) && !intercepted && !writes.some((p) => p.endsWith('aw-team-solo'))) {
+            intercepted = true;
+            consumerWaiting.resolve();
+            await portableHoldingSlot.promise;
+            const queued = admission.run(resources, action, signal);
+            consumerQueued.resolve();
+            return queued;
+          }
+          if (writes.length === 1 && writes[0] === portableRoot) {
+            await consumerWaiting.promise;
+            return admission.run(resources, async () => {
+              portableHoldingSlot.resolve();
+              await consumerQueued.promise;
+              return action();
+            }, signal);
+          }
+          return admission.run(resources, action, signal);
+        },
+      };
+    });
+    const originalPublish = portableWriter.publishPortableSkill;
+    const publishSpy = vi.spyOn(portableWriter, 'publishPortableSkill').mockImplementation(async (input) => {
+      const published = await originalPublish(input);
+      if (path.join(input.destinationRoot, input.identity.skill) === portableRoot && await fs.pathExists(providerRoot)) {
+        await fs.rename(providerRoot, path.join(value.cwd, 'provider-moved-away'));
+      }
+      return published;
+    });
+    onTestFinished(() => { admissionSpy.mockRestore(); publishSpy.mockRestore(); });
+
+    const receipt = await runRecovery('install', ['team/solo', 'team/mid'], project);
+    expect(timedOut).toBe(false);
+    expect(receipt.ok).toBe(false);
+    expect(await fs.pathExists(providerRoot)).toBe(false);
+    expect(await fs.pathExists(consumerRoot)).toBe(false);
+    const midOpenCode = receipt.targetResults.find((t) => t.pluginId === 'team/mid' && t.agent === 'opencode');
+    const soloGeneric = receipt.targetResults.find((t) => t.pluginId === 'team/solo' && t.agent === 'generic');
+    expect(soloGeneric).toMatchObject({ execution: 'applied' });
+    expect(midOpenCode?.blockers.map((b) => b.code)).toContain('userProviderNotSatisfied');
+  }, 30_000);
 });
 
 describe('native install with shared registration', () => {

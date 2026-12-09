@@ -5,9 +5,11 @@ import { INTROSPECTION_MAX_BYTES } from './protocol.mjs';
 
 export { resolveProbeExecutable } from './executable.mjs';
 
-export const INTROSPECTION_TIMEOUT_MS = 10_000;
+export const INTROSPECTION_TIMEOUT_MS = 15_000;
+export const INTROSPECTION_TIMEOUT_HINT = 'This can happen during cold start or slow remote model catalog fetches; retry inspect or omit --model to use backend defaults.';
+export const INTROSPECTION_TIMEOUT_MESSAGE = `The read-only backend probe timed out. ${INTROSPECTION_TIMEOUT_HINT}`;
 const probeError = (code, message) => new RuntimeError(code, message);
-const timeoutError = () => probeError('introspectionTimeout', 'The read-only probe did not finish before its deadline.');
+const timeoutError = () => probeError('introspectionTimeout', INTROSPECTION_TIMEOUT_MESSAGE);
 const containmentError = () => probeError('introspectionContainmentFailed', 'The probe process tree could not be contained.');
 
 // A streaming consumer may send more requests and return a value to stop.

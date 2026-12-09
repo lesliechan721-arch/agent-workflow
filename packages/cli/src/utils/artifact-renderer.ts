@@ -23,6 +23,7 @@ import type { CatalogPreparationReadScope } from './catalog-operation-context.js
 import { toPlatformCapabilitiesView } from '../platforms/capabilities.js';
 import type { PluginConfigIssue, PluginConfigSource, PluginConfigStore, PluginConfigValue } from './plugin-config.js';
 import { assertReadyPluginConfigStore, readPluginConfigStore, resolveEffectivePluginConfig } from './plugin-config.js';
+import { realpathNative } from './state-paths.js';
 import {
   checkReviewedAuthorScript, assertNoSensitiveConfigValues, buildNodeScriptInvocation, buildPluginScriptSpawnEnv,
   calculateFileDigest, collectSensitivePluginConfigValues, defaultPluginProcessRunner,
@@ -125,8 +126,8 @@ export async function resolveArtifactRendererTarget(
   plugin: PluginMeta,
 ): Promise<ArtifactRendererTarget> {
   const entry = plugin.manifest.scripts?.artifacts?.render;
-  const bundleRoot = await fs.realpath(plugin.rootDir);
-  const manifestPath = await fs.realpath(plugin.manifestPath);
+  const bundleRoot = await realpathNative(plugin.rootDir);
+  const manifestPath = await realpathNative(plugin.manifestPath);
   const manifestDigest = await calculateFileDigest(manifestPath);
 
   if (!entry) {

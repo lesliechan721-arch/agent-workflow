@@ -3,7 +3,7 @@ name: dev-verify-author
 description: 显式启动的项目运行验证作者入口：为项目创建或维护可被冷启动 Agent 直接发现并执行的运行验证 Skill（Launch/Doctor/Drive/Evidence/Cleanup 五段闭环、可执行 Helpers 与用户视角功能地图）。
 user-invocable: true
 disable-model-invocation: true
-compatibility: AW 支持的宿主；需要运行项目本地构建、启动与验证命令以实跑闭环并校验负例敏感性；维护模式功能较多时按需协作 orchestrate-swarm 或 spawn-subagent 并行只读调查，无子代理能力时按序串行核对。
+compatibility: AW 支持的宿主；需要运行项目本地构建、启动与验证命令以实跑闭环并校验负例敏感性；维护模式功能较多时优先使用环境可用的隔离只读探索能力（无则按需经 spawn-subagent 委派并行只读调查），无子代理能力时按序串行核对。
 metadata:
   short-description: 为项目创建或维护可复跑的运行验证 Skill、五段闭环与用户视角功能地图
 ---

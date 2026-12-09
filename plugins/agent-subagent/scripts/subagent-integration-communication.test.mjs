@@ -845,3 +845,522 @@ test('legacy outbox records without ackSeq fall back to 0 instead of swallowing 
   await started.finish();
   assert.equal((await f.stopped(started.run)).result.state, 'completed');
 });
+
+// Test Value Gate: a legal in-flight adapter delivery arriving after worker bridge
+// cancellation or closing must settle gaps/outbox with the actual adapter evidence,
+// preserve cancelled/completed outcomes, invalidate superseded turn answers (without
+// deleting a fresh turn-2 draft or being fooled by repeated identical turnIds), and
+// fall back to unknown/inputDeliveryUnknown only when no delivery arrives before exit.
+test('in-flight delivery after bridge close settles real evidence, preserves outcomes and invalidates superseded answers', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const readBinding = async (directory) => JSON.parse(await fs.readFile(path.join(directory, 'binding.json'), 'utf8'));
+  const readGaps = async (directory) => {
+    const dir = path.join(directory, 'gaps');
+    const names = (await fs.readdir(dir).catch(() => [])).sort();
+    return Promise.all(names.map(async (name) => JSON.parse(await fs.readFile(path.join(dir, name), 'utf8'))));
+  };
+
+  // Case 1: requested stop during an in-flight submitted delivery after a complete turn-1 answer.
+  // Legal submitted delivery removes the parent body (no gap) and invalidates turn-1 answer/turnId.
+  const cancelled = await f.run({
+    resume: true,
+    turnId: 'turn-1',
+    initialTurnFrames: [{ type: 'answer', text: 'Turn 1 complete.', turnId: 'turn-1' }],
+    deferDelivery: 'onStop',
+    delivery: 'submitted',
+  });
+  await f.initialized(cancelled);
+  successful(await f.command(['send', '--run', cancelled.run, '--text', 'Turn 2 input before stop.']), 'send');
+  await cancelled.inputs(1);
+  const stopResult = await f.command(['stop', '--run', cancelled.run]);
+  successful(stopResult, 'stop');
+  const cancelledEvidence = await f.stopped(cancelled.run);
+  assert.equal(cancelledEvidence.result.state, 'cancelled');
+  assert.equal(cancelledEvidence.result.remoteStopConfirmed, true);
+  assert.equal(cancelledEvidence.result.answerKind, 'missing');
+  assert.equal((await readBinding(cancelledEvidence.directory)).turnId, undefined);
+  assert.equal(await fs.stat(path.join(cancelledEvidence.directory, 'answer.md')).catch(() => null), null);
+  assert.deepEqual(await readGaps(cancelledEvidence.directory), []);
+  const cancelledRead = await f.command(['read', '--run', cancelled.run]);
+  successful(cancelledRead, 'read');
+  assert.equal(field(cancelledRead.stdout, 'state'), 'cancelled');
+  assert.equal(field(cancelledRead.stdout, 'answer'), 'missing');
+  assert.doesNotMatch(cancelledRead.stdout, /inputDeliveryUnknown|Turn 2 input before stop\./);
+
+  // Case 2: requested stop during an in-flight notSubmitted delivery keeps turn-1 answer/turnId
+  // and records the exact notSubmitted/runClosed gap rather than unknown.
+  const notSubmitted = await f.run({
+    resume: true,
+    turnId: 'turn-1',
+    initialTurnFrames: [{ type: 'answer', text: 'Turn 1 retained.', turnId: 'turn-1' }],
+    deferDelivery: 'onStop',
+    delivery: 'notSubmitted',
+    deliveryCode: 'runClosed',
+  });
+  await f.initialized(notSubmitted);
+  successful(await f.command(['send', '--run', notSubmitted.run, '--text', 'Turn 2 unsubmitted input.']), 'send');
+  await notSubmitted.inputs(1);
+  successful(await f.command(['stop', '--run', notSubmitted.run]), 'stop');
+  const retainedEvidence = await f.stopped(notSubmitted.run);
+  assert.equal(retainedEvidence.result.state, 'cancelled');
+  assert.equal(retainedEvidence.result.remoteStopConfirmed, true);
+  assert.equal(retainedEvidence.result.answerKind, 'complete');
+  assert.equal((await readBinding(retainedEvidence.directory)).turnId, 'turn-1');
+  assert.equal(await fs.readFile(path.join(retainedEvidence.directory, 'answer.md'), 'utf8'), 'Turn 1 retained.');
+  const retainedGaps = await readGaps(retainedEvidence.directory);
+  assert.equal(retainedGaps.length, 1);
+  assert.equal(retainedGaps[0].status, 'notSubmitted');
+  assert.equal(retainedGaps[0].code, 'runClosed');
+  const retainedRead = await f.command(['read', '--run', notSubmitted.run]);
+  successful(retainedRead, 'read');
+  assert.match(retainedRead.stdout, /status=notSubmitted code=runClosed/);
+  assert.deepEqual(blocks(retainedRead.stdout, 'INPUT'), ['Turn 2 unsubmitted input.']);
+
+  // Case 3: deadline cancellation during an in-flight submitted delivery preserves cancelled outcome with 0 gaps.
+  const clock = await f.clock(['worker']);
+  const deadlineMs = 1200;
+  const deadlineRun = await f.run(
+    { deferDelivery: 'onStop', delivery: 'submitted' },
+    { extra: ['--deadline-ms', String(deadlineMs)], env: clock.environment },
+  );
+  await f.initialized(deadlineRun);
+  successful(await f.command(['send', '--run', deadlineRun.run, '--text', 'Input before deadline.'], { env: clock.environment }), 'send');
+  await deadlineRun.inputs(1);
+  await clock.advance(deadlineMs);
+  const deadlineEvidence = await f.stopped(deadlineRun.run);
+  assert.equal(deadlineEvidence.result.state, 'cancelled');
+  assert.equal(deadlineEvidence.result.remoteStopConfirmed, true);
+  assert.deepEqual(await readGaps(deadlineEvidence.directory), []);
+
+  // Case 4: closing(completed) interleaved with in-flight message followed by legal delivery(notSubmitted/runClosed).
+  const completed = await f.run({
+    deferDelivery: 'afterClosing',
+    delivery: 'notSubmitted',
+    deliveryCode: 'runClosed',
+    finalText: 'Completed cleanly.',
+  });
+  await f.initialized(completed);
+  successful(await f.command(['send', '--run', completed.run, '--text', 'Late follow-up racing closing.']), 'send');
+  await completed.inputs(1);
+  await completed.finish();
+  const completedEvidence = await f.stopped(completed.run);
+  assert.equal(completedEvidence.result.state, 'completed');
+  assert.equal(completedEvidence.result.answerKind, 'complete');
+  const completedGaps = await readGaps(completedEvidence.directory);
+  assert.equal(completedGaps.length, 1);
+  assert.equal(completedGaps[0].status, 'notSubmitted');
+  assert.equal(completedGaps[0].code, 'runClosed');
+  const completedRead = await f.command(['read', '--run', completed.run]);
+  successful(completedRead, 'read');
+  assert.equal(field(completedRead.stdout, 'state'), 'completed');
+  assert.deepEqual(blocks(completedRead.stdout, 'FINAL'), ['Completed cleanly.']);
+  assert.match(completedRead.stdout, /status=notSubmitted code=runClosed/);
+
+  // Case 5: adapter exits during stop without sending any delivery -> retains unknown/inputDeliveryUnknown gap.
+  const noDelivery = await f.run({
+    deferDelivery: 'never',
+  });
+  await f.initialized(noDelivery);
+  successful(await f.command(['send', '--run', noDelivery.run, '--text', 'Unconfirmed input on exit.']), 'send');
+  await noDelivery.inputs(1);
+  successful(await f.command(['stop', '--run', noDelivery.run]), 'stop');
+  const noDeliveryEvidence = await f.stopped(noDelivery.run);
+  assert.equal(noDeliveryEvidence.result.state, 'cancelled');
+  const noDeliveryGaps = await readGaps(noDeliveryEvidence.directory);
+  assert.equal(noDeliveryGaps.length, 1);
+  assert.equal(noDeliveryGaps[0].status, 'unknown');
+  assert.equal(noDeliveryGaps[0].code, 'inputDeliveryUnknown');
+  const noDeliveryRead = await f.command(['read', '--run', noDelivery.run]);
+  successful(noDeliveryRead, 'read');
+  assert.match(noDeliveryRead.stdout, /status=unknown code=inputDeliveryUnknown/);
+
+  // Case 6: repeating the identical turnId before late submitted must still invalidate turn-1 answer and turnId.
+  const repeatedTurn = await f.run({
+    resume: true,
+    turnId: 'turn-1',
+    initialTurnFrames: [{ type: 'answer', text: 'Turn 1 answer.', turnId: 'turn-1' }],
+    beforeDelivery: [{ type: 'binding', sessionId: 'fixture-session', turnId: 'turn-1' }],
+    deferDelivery: 'onStop',
+    delivery: 'submitted',
+  });
+  await f.initialized(repeatedTurn);
+  await repeatedTurn.published();
+  successful(await f.command(['send', '--run', repeatedTurn.run, '--text', 'Turn 2 input with repeated binding.']), 'send');
+  await repeatedTurn.inputs(1);
+  successful(await f.command(['stop', '--run', repeatedTurn.run]), 'stop');
+  const repeatedEvidence = await f.stopped(repeatedTurn.run);
+  assert.equal(repeatedEvidence.result.state, 'cancelled');
+  assert.equal(repeatedEvidence.result.answerKind, 'missing');
+  assert.equal((await readBinding(repeatedEvidence.directory)).turnId, undefined);
+  assert.equal(await fs.stat(path.join(repeatedEvidence.directory, 'answer.md')).catch(() => null), null);
+  assert.deepEqual(await readGaps(repeatedEvidence.directory), []);
+
+  // Case 7: a fresh turn-2 draft saved before stop+submitted survives turn-1 answer invalidation.
+  const freshDraft = await f.run({
+    resume: true,
+    turnId: 'turn-1',
+    initialTurnFrames: [{ type: 'answer', text: 'Turn 1 answer.', turnId: 'turn-1' }],
+    beforeDelivery: [{ type: 'draft', text: 'Turn 2 partial draft.' }],
+    deferDelivery: 'onStop',
+    delivery: 'submitted',
+  });
+  await f.initialized(freshDraft);
+  await freshDraft.published();
+  successful(await f.command(['send', '--run', freshDraft.run, '--text', 'Turn 2 input producing draft.']), 'send');
+  await freshDraft.inputs(1);
+  const freshDraftDir = (await f.evidence(freshDraft.run)).directory;
+  await eventually(
+    async () => await fs.readFile(path.join(freshDraftDir, 'draft.md'), 'utf8').catch(() => null) === 'Turn 2 partial draft.',
+    'turn-2 draft saved',
+  );
+  successful(await f.command(['stop', '--run', freshDraft.run]), 'stop');
+  const freshDraftEvidence = await f.stopped(freshDraft.run);
+  assert.equal(freshDraftEvidence.result.state, 'cancelled');
+  assert.equal(freshDraftEvidence.result.answerKind, 'draft');
+  assert.equal((await readBinding(freshDraftEvidence.directory)).turnId, undefined);
+  assert.equal(await fs.stat(path.join(freshDraftEvidence.directory, 'answer.md')).catch(() => null), null);
+  assert.equal(await fs.readFile(path.join(freshDraftEvidence.directory, 'draft.md'), 'utf8'), 'Turn 2 partial draft.');
+  assert.deepEqual(await readGaps(freshDraftEvidence.directory), []);
+
+  // Case 8: Turn 2 emits only a fresh turnBaseline before stop+submitted; stale turn-1 must be
+  // cleared so read --recover cannot return turn-1 as turn-2 while fresh turnBaseline is preserved.
+  const baselineOnly = await f.run({
+    resume: true,
+    recovery: true,
+    turnId: 'turn-1',
+    initialTurnFrames: [{ type: 'answer', text: 'Turn 1 answer.', turnId: 'turn-1' }],
+    beforeDelivery: [{ type: 'binding', turnBaseline: 1796795328848 }],
+    deferDelivery: 'onStop',
+    delivery: 'submitted',
+    recoveryText: 'Turn 1 recovered mistakenly.',
+  });
+  await f.initialized(baselineOnly);
+  await baselineOnly.published();
+  successful(await f.command(['send', '--run', baselineOnly.run, '--text', 'Turn 2 with baseline only.']), 'send');
+  await baselineOnly.inputs(1);
+  successful(await f.command(['stop', '--run', baselineOnly.run]), 'stop');
+  const baselineEvidence = await f.stopped(baselineOnly.run);
+  assert.equal(baselineEvidence.result.state, 'cancelled');
+  assert.equal(baselineEvidence.result.answerKind, 'missing');
+  const baselineBinding = await readBinding(baselineEvidence.directory);
+  assert.equal(baselineBinding.turnId, undefined);
+  assert.equal(baselineBinding.turnBaseline, 1796795328848);
+  const recoverAttempt = await f.command(['read', '--run', baselineOnly.run, '--recover']);
+  assert.equal(recoverAttempt.code, 1);
+  assert.match(recoverAttempt.stderr, /code=recoveryFailed/);
+  assert.doesNotMatch(`${recoverAttempt.stdout}\n${recoverAttempt.stderr}`, /Turn 1 recovered mistakenly\./);
+
+  // Case 9: Turn 2 emits a fresh draft BEFORE binding(turn-2) and stop+submitted; the fresh
+  // turn-2 draft must survive turn-1 invalidation triggered by binding(turn-2).
+  const draftBeforeBinding = await f.run({
+    resume: true,
+    turnId: 'turn-1',
+    initialTurnFrames: [{ type: 'answer', text: 'Turn 1 answer.', turnId: 'turn-1' }],
+    beforeDelivery: [
+      { type: 'draft', text: 'Turn 2 draft before binding.' },
+      { type: 'binding', turnId: 'turn-2' },
+    ],
+    deferDelivery: 'onStop',
+    delivery: 'submitted',
+  });
+  await f.initialized(draftBeforeBinding);
+  await draftBeforeBinding.published();
+  successful(await f.command(['send', '--run', draftBeforeBinding.run, '--text', 'Turn 2 draft then binding.']), 'send');
+  await draftBeforeBinding.inputs(1);
+  successful(await f.command(['stop', '--run', draftBeforeBinding.run]), 'stop');
+  const draftBindingEvidence = await f.stopped(draftBeforeBinding.run);
+  assert.equal(draftBindingEvidence.result.state, 'cancelled');
+  assert.equal(draftBindingEvidence.result.answerKind, 'draft');
+  assert.equal((await readBinding(draftBindingEvidence.directory)).turnId, 'turn-2');
+  assert.equal(await fs.readFile(path.join(draftBindingEvidence.directory, 'draft.md'), 'utf8'), 'Turn 2 draft before binding.');
+  assert.deepEqual(await readGaps(draftBindingEvidence.directory), []);
+
+  // Case 10: a recoverable single EIO on unlink(answer.md) during submitted delivery must not hang
+  // outboxSettles or drop final.json (workerLost); it must still write final.json with runStateUnavailable.
+  const eioPreload = path.join(f.directory, 'inject-answer-unlink-eio.mjs');
+  await fs.writeFile(eioPreload, `
+import fs from 'node:fs/promises';
+import path from 'node:path';
+if (path.basename(process.argv[1] ?? '') === 'worker.mjs') {
+  const originalUnlink = fs.unlink.bind(fs);
+  let injected = false;
+  fs.unlink = async (target, ...rest) => {
+    if (!injected && path.basename(String(target)) === 'answer.md') {
+      injected = true;
+      const error = new Error('Injected EIO on answer.md');
+      error.code = 'EIO';
+      throw error;
+    }
+    return originalUnlink(target, ...rest);
+  };
+}
+`);
+  const eioEnv = { NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(eioPreload).href}`].filter(Boolean).join(' ') };
+  const eioRun = await f.run({
+    resume: true,
+    turnId: 'turn-1',
+    initialTurnFrames: [{ type: 'answer', text: 'First turn.', turnId: 'turn-1' }],
+    delivery: 'submitted',
+  }, { env: eioEnv });
+  await f.initialized(eioRun);
+  await eioRun.published();
+  successful(await f.command(['send', '--run', eioRun.run, '--text', 'Trigger unlink EIO.'], { env: eioEnv }), 'send');
+  await eioRun.inputs(1);
+  const eioEvidence = await f.stopped(eioRun.run);
+  assert.equal(eioEvidence.result.state, 'unknown');
+  assert.equal(eioEvidence.result.code, 'runStateUnavailable');
+  assert.equal(eioEvidence.result.localTreeStopped, true);
+  assert.equal(eioEvidence.result.backendExitCode, 0);
+});
+
+// Test Value Gate: when an in-turn adapter emits delivery(m1) + closing + result in one chunk
+// while m2 is already queued in the bridge, worker must not dispatch m2 into a terminal protocol
+// and corrupt the clean completion into unknown/adapterInputClosed.
+test('same-chunk delivery, closing and result does not dispatch queued second input into a closed protocol', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const stateDir = path.join(f.directory, 'burst-close-state');
+  await fs.mkdir(stateDir);
+  const burstAdapter = path.join(f.directory, 'burst-close-adapter.mjs');
+  await fs.writeFile(burstAdapter, `
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import readline from 'node:readline';
+const stateDir = process.env.BURST_CLOSE_STATE;
+const emitRaw = (frames) => new Promise((resolve, reject) => {
+  const payload = frames.map((frame) => JSON.stringify({ protocolVersion: 8, ...frame })).join('\\n') + '\\n';
+  process.stdout.write(payload, (error) => (error ? reject(error) : resolve()));
+});
+const lines = readline.createInterface({ input: process.stdin });
+let handled = false;
+lines.on('line', (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type === 'start') {
+    void emitRaw([{
+      type: 'ready',
+      initialization: {
+        environment: { status: 'available' },
+        capabilities: {
+          communication: { status: 'enabled', transport: 'mcp', passiveDelivery: 'in-turn' },
+          resume: { status: 'unsupported' },
+          recovery: { status: 'unsupported' },
+        },
+      },
+    }]);
+  } else if (frame.type === 'message' && !handled) {
+    handled = true;
+    void (async () => {
+      while (!await fs.stat(path.join(stateDir, 'trigger-close')).catch(() => null)) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await emitRaw([
+        { type: 'delivery', id: frame.id, status: 'notSubmitted', code: 'runClosed', message: 'Closing cleanly.' },
+        { type: 'closing', reason: 'completed' },
+        { type: 'result', state: 'completed', generationStarted: true, backendExitCode: 0, text: 'Clean completed answer.' },
+      ]);
+      process.exit(0);
+    })();
+  } else if (frame.type === 'stop') {
+    process.exit(0);
+  }
+});
+`);
+  const cliEntry = path.join(f.directory, 'burst-aw-host.mjs');
+  const descriptor = adapterDescriptor(f.directory);
+  const host = { schemaVersion: 1, nodeExecutable: process.execPath, cliEntry, awHome: f.directory };
+  await fs.writeFile(cliEntry, `import { pathToFileURL } from 'node:url';
+if (process.argv[3] === 'show') {
+  console.log(JSON.stringify({ schemaVersion: 2, command: 'command.show', status: 'success', data: { commands: [${JSON.stringify(descriptor)}], packages: [], changes: [] }, diagnostics: [], nextActions: [] }));
+} else {
+  process.argv.length = 2;
+  await import(${JSON.stringify(pathToFileURL(burstAdapter).href)});
+}
+`);
+  f.snapshot.values.subagentCommands = [{ key: 'fixture', ...pluginBinding }];
+  await f.save();
+
+  const env = { AW_COMMAND_HOST: JSON.stringify(host), BURST_CLOSE_STATE: stateDir };
+  const started = await f.run({}, { env });
+  successful(started, 'run');
+  await eventually(async () => (await f.evidence(started.run)).snapshot.ready, 'worker ready');
+  successful(await f.command(['send', '--run', started.run, '--text', 'First message m1'], { env }), 'send');
+  successful(await f.command(['send', '--run', started.run, '--text', 'Second message m2'], { env }), 'send');
+  await eventually(async () => {
+    const outboxDir = path.join((await f.evidence(started.run)).directory, 'outbox');
+    const files = await fs.readdir(outboxDir);
+    if (files.length < 2) return false;
+    for (const name of files) {
+      if (JSON.parse(await fs.readFile(path.join(outboxDir, name), 'utf8')).phase !== 'writing') return false;
+    }
+    return true;
+  }, 'both messages claimed by worker bridge');
+  await fs.writeFile(path.join(stateDir, 'trigger-close'), '');
+  await f.waitTerminal(started.run);
+  const evidence = await f.stopped(started.run);
+  assert.equal(evidence.result.state, 'completed');
+  assert.equal(evidence.result.answerKind, 'complete');
+  const gapsDir = path.join(evidence.directory, 'gaps');
+  const gapFiles = (await fs.readdir(gapsDir)).sort();
+  const gaps = await Promise.all(gapFiles.map(async (name) => JSON.parse(await fs.readFile(path.join(gapsDir, name), 'utf8'))));
+  assert.equal(gaps.length, 2);
+  assert.deepEqual(gaps.map((g) => [g.status, g.code]), [
+    ['notSubmitted', 'runClosed'],
+    ['notSubmitted', 'runClosed'],
+  ]);
+});
+
+// Test Value Gate: 40ms poll flushOutbox() and adapter idle flushOutbox() must stay
+// serialized via writes so an idle arriving mid-readRecord cannot double-claim the same outbox record.
+test('poll flushOutbox and adapter idle serialize outbox reads without duplicate delivery', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const stateDir = path.join(f.directory, 'outbox-overlap-state');
+  await fs.mkdir(stateDir);
+  const preload = path.join(f.directory, 'observe-outbox-overlap.mjs');
+  await fs.writeFile(preload, `
+import { constants } from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+if (path.basename(process.argv[1] ?? '') === 'worker.mjs') {
+  const open = fs.open;
+  const stateDir = process.env.OUTBOX_OVERLAP_STATE;
+  const readOnlyFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+  let active = 0;
+  let overlaps = 0;
+  let paused = false;
+  fs.open = async (target, flags, ...args) => {
+    const targetPath = typeof target === 'string' ? target : String(target);
+    const isOutboxRead = flags === readOnlyFlags
+      && path.basename(path.dirname(targetPath)) === 'outbox'
+      && path.extname(targetPath) === '.json';
+    if (!isOutboxRead) return open(target, flags, ...args);
+    active++;
+    if (active > 1) {
+      overlaps++;
+      await fs.writeFile(path.join(stateDir, 'overlap.json'), JSON.stringify({ overlaps }));
+    }
+    try {
+      const handle = await open(target, flags, ...args);
+      if (!paused) {
+        paused = true;
+        await fs.writeFile(path.join(stateDir, 'outbox-read-started'), '');
+        while (!await fs.stat(path.join(stateDir, 'release-outbox-read')).catch(() => null)) await delay(10);
+      }
+      return handle;
+    } finally {
+      active--;
+    }
+  };
+}
+`);
+  const thinAdapter = path.join(f.directory, 'outbox-overlap-adapter.mjs');
+  await fs.writeFile(thinAdapter, String.raw`
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import readline from 'node:readline';
+
+const stateDir = process.env.OUTBOX_OVERLAP_STATE;
+const emit = (frame) => new Promise((resolve, reject) => {
+  process.stdout.write(JSON.stringify({ protocolVersion: 8, ...frame }) + '\n', (error) => (error ? reject(error) : resolve()));
+});
+const waitFile = async (name) => {
+  const target = path.join(stateDir, name);
+  while (true) {
+    try { await fs.stat(target); return; } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+};
+
+const received = [];
+const lines = readline.createInterface({ input: process.stdin });
+lines.on('line', (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type === 'start') {
+    void (async () => {
+      await emit({
+        type: 'ready',
+        initialization: {
+          environment: { status: 'available' },
+          capabilities: {
+            communication: { status: 'enabled', transport: 'mcp', passiveDelivery: 'turn-boundary' },
+            resume: { status: 'unsupported' }, recovery: { status: 'unsupported' },
+          },
+        },
+      });
+      await waitFile('outbox-read-started');
+      await emit({ type: 'idle' });
+      await fs.writeFile(path.join(stateDir, 'idle-emitted'), '');
+    })().catch((error) => {
+      process.stderr.write(String(error?.stack ?? error) + '\n');
+      process.exit(1);
+    });
+  } else if (frame.type === 'message') {
+    received.push({ id: frame.id, text: frame.text });
+    void (async () => {
+      await fs.appendFile(path.join(stateDir, 'messages.jsonl'), JSON.stringify({ id: frame.id, text: frame.text }) + '\n');
+      await emit({ type: 'delivery', id: frame.id, status: 'submitted' });
+      await emit({ type: 'idle' });
+    })();
+  } else if (frame.type === 'drain') {
+    void (async () => {
+      await emit({ type: 'closing', reason: 'completed' });
+      await emit({
+        type: 'result',
+        state: 'completed',
+        generationStarted: true,
+        backendExitCode: 0,
+        text: JSON.stringify(received),
+      });
+      process.exit(0);
+    })();
+  } else if (frame.type === 'stop') {
+    process.exit(0);
+  }
+});
+`);
+  const cliEntry = path.join(f.directory, 'overlap-aw-host.mjs');
+  const descriptor = adapterDescriptor(f.directory);
+  const host = { schemaVersion: 1, nodeExecutable: process.execPath, cliEntry, awHome: f.directory };
+  await fs.writeFile(cliEntry, `import { pathToFileURL } from 'node:url';
+if (process.argv[3] === 'show') {
+  console.log(JSON.stringify({ schemaVersion: 2, command: 'command.show', status: 'success', data: { commands: [${JSON.stringify(descriptor)}], packages: [], changes: [] }, diagnostics: [], nextActions: [] }));
+} else {
+  process.argv.length = 2;
+  await import(${JSON.stringify(pathToFileURL(thinAdapter).href)});
+}
+`);
+  f.snapshot.values.subagentCommands = [{ key: 'fixture', ...pluginBinding }];
+  await f.save();
+  const env = {
+    AW_COMMAND_HOST: JSON.stringify(host),
+    OUTBOX_OVERLAP_STATE: stateDir,
+    NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+  };
+  const started = await f.run({}, { env });
+  successful(started, 'run');
+  await eventually(async () => {
+    const snap = (await f.evidence(started.run)).snapshot;
+    if (!snap.ready) throw new Error('not ready');
+    return snap;
+  }, 'worker ready');
+  try {
+    successful(await f.command(['send', '--run', started.run, '--text', 'Single turn-boundary follow-up.'], { env }), 'send');
+    await eventually(() => fs.stat(path.join(stateDir, 'idle-emitted')), 'adapter idle emitted during outbox read');
+    // Hold the first readRecord open briefly after idle is on stdout so an unserialized
+    // idle handler would overlap readRecord and double-claim the queued record.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  } finally {
+    await fs.writeFile(path.join(stateDir, 'release-outbox-read'), '');
+  }
+  await f.waitTerminal(started.run);
+  assert.equal(await fs.stat(path.join(stateDir, 'overlap.json')).catch(() => null), null);
+  const logged = (await fs.readFile(path.join(stateDir, 'messages.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(logged.length, 1);
+  assert.equal(logged[0].text, 'Single turn-boundary follow-up.');
+  const result = await f.command(['read', '--run', started.run], { env });
+  successful(result, 'read');
+  assert.equal(field(result.stdout, 'state'), 'completed');
+  assert.deepEqual(JSON.parse(blocks(result.stdout, 'FINAL')[0]), logged);
+  const evidence = await f.stopped(started.run);
+  const gaps = await fs.readdir(path.join(evidence.directory, 'gaps')).catch(() => []);
+  assert.deepEqual(gaps, []);
+});

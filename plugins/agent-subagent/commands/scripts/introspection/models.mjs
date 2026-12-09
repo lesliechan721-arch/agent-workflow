@@ -3,7 +3,7 @@ import { ADAPTER_PROTOCOL_VERSION, BUILTIN_EXECUTION_ADAPTERS, code, configuredA
 import { resolveAdapterEnvironment } from '../runtime/adapter-environment.mjs';
 import { managedCommandInvocation, managedLaunch, validateCommandHost, validateCommandHostCoordinates } from '../runtime/managed-host.mjs';
 import { runBuiltinIntrospection, runNativeIntrospection } from './builtin.mjs';
-import { INTROSPECTION_TIMEOUT_MS, runProbeProcess } from './process.mjs';
+import { INTROSPECTION_TIMEOUT_HINT, INTROSPECTION_TIMEOUT_MESSAGE, INTROSPECTION_TIMEOUT_MS, runProbeProcess } from './process.mjs';
 import { boundedText, isIntrospectionResponse, validEfforts, validateIntrospectionRequest } from './protocol.mjs';
 import { presentIntrospectionFrame, presentModel, executorPresentation } from './presentation.mjs';
 import { buildEffectiveCatalog, CAPABILITY_TIERS, MODEL_ROUTING_SCOPES } from './model-policy.mjs';
@@ -13,6 +13,7 @@ const NATIVE_INTROSPECTION_ADAPTERS = new Map([
   ['opencode', 'opencode'], ['pi', 'pi'], ['grok', 'grok'], ['copilot', 'copilot'],
 ]);
 const diagnostic = (code, message) => ({ code, message });
+const isTimeoutCode = (value) => value === 'introspectionTimeout' || value === 'backendTimeout';
 const fallback = 'You may omit --model and --reasoning-effort to use backend defaults.';
 export const MAXIMUM_INTROSPECTION_TIMEOUT_MS = 30_000;
 
@@ -136,39 +137,74 @@ export async function introspectExecutor(executor, options) {
 
 async function inspectDirectory(executor, {
   workspace = process.cwd(), env = process.env, probe = probeExecutor, containment, signal, commandHost,
-  timeoutMs = INTROSPECTION_TIMEOUT_MS, budgetProfile = 'balanced', acp,
+  timeoutMs = MAXIMUM_INTROSPECTION_TIMEOUT_MS, attemptTimeoutMs = INTROSPECTION_TIMEOUT_MS,
+  maxTimeoutRetries = 1, budgetProfile = 'balanced', acp,
 } = {}) {
   let frame;
   let failure;
   let environment = 'skipped';
   if (!hasModelOverride(executor)) {
+    let childEnv;
     try {
       const prepared = resolveAdapterEnvironment(env, executor);
-      const childEnv = Object.fromEntries(Object.entries(prepared.environment).filter(([key]) => !/^AW_(NATIVE|COMMAND|PLUGIN|SUBAGENT)_/i.test(key)));
-      if (timeoutMs <= 0) fail('introspectionTimeout', 'The read-only probe deadline has already been reached.');
-      const deadline = AbortSignal.timeout(Math.min(timeoutMs, MAXIMUM_INTROSPECTION_TIMEOUT_MS));
-      frame = await probe(executor, workspace, childEnv, env, {
-        containment, signal: signal ? AbortSignal.any([signal, deadline]) : deadline, commandHost, acp,
-      });
-      if (!isIntrospectionResponse(frame)) {
-        frame = undefined;
-        failure = diagnostic('introspectionUnsupported', 'The adapter did not return a supported model directory.');
-      } else if (frame.environment.status === 'unavailable') {
-        environment = 'unavailable';
-        failure = diagnostic(frame.environment.code, 'The backend environment is unavailable.');
-      } else if (frame.status === 'unsupported' && acp?.inspectMode !== 'static') {
-        failure = diagnostic('introspectionUnsupported', 'The adapter does not support model inspection.');
-      } else environment = 'available';
+      childEnv = Object.fromEntries(Object.entries(prepared.environment).filter(([key]) => !/^AW_(NATIVE|COMMAND|PLUGIN|SUBAGENT)_/i.test(key)));
+      if (!(timeoutMs > 0)) fail('introspectionTimeout', INTROSPECTION_TIMEOUT_MESSAGE);
     } catch (error) {
-      const unsupported = executor.adapter === 'plugin' && (error instanceof SyntaxError || error?.code === 'protocolInvalid');
-      if (unsupported) {
-        failure = diagnostic('introspectionUnsupported', 'The adapter does not support model inspection.');
-      } else {
-        environment = 'unavailable';
-        const timedOut = error?.name === 'TimeoutError' || error?.code === 'introspectionTimeout';
-        const failureCode = timedOut ? 'introspectionTimeout'
-          : error instanceof RuntimeError && code(error.code) ? error.code : 'introspectionFailed';
-        failure = diagnostic(failureCode, 'The backend probe could not finish.');
+      environment = 'unavailable';
+      const timedOut = error?.name === 'TimeoutError' || isTimeoutCode(error?.code);
+      const failureCode = timedOut ? 'introspectionTimeout'
+        : error instanceof RuntimeError && code(error.code) ? error.code : 'introspectionFailed';
+      failure = diagnostic(failureCode, timedOut ? INTROSPECTION_TIMEOUT_MESSAGE : 'The backend probe could not finish.');
+    }
+    if (!failure) {
+      const totalBudget = Math.min(timeoutMs, MAXIMUM_INTROSPECTION_TIMEOUT_MS);
+      const totalDeadlineAt = Date.now() + totalBudget;
+      const retries = Number.isInteger(maxTimeoutRetries) && maxTimeoutRetries > 0 ? maxTimeoutRetries : 0;
+      const perAttemptLimit = Number.isFinite(attemptTimeoutMs) && attemptTimeoutMs > 0 ? attemptTimeoutMs : totalBudget;
+      for (let attempt = 0; attempt <= retries; attempt++) {
+        frame = undefined;
+        failure = undefined;
+        environment = 'skipped';
+        const remaining = totalDeadlineAt - Date.now();
+        if (remaining <= 0 || signal?.aborted) {
+          environment = 'unavailable';
+          failure = diagnostic('introspectionTimeout', INTROSPECTION_TIMEOUT_MESSAGE);
+          break;
+        }
+        const attemptBudget = Math.min(perAttemptLimit, remaining);
+        const attemptDeadline = AbortSignal.timeout(attemptBudget);
+        let timedOut = false;
+        try {
+          frame = await probe(executor, workspace, childEnv, env, {
+            containment, signal: signal ? AbortSignal.any([signal, attemptDeadline]) : attemptDeadline, commandHost, acp,
+          });
+          if (!isIntrospectionResponse(frame)) {
+            frame = undefined;
+            failure = diagnostic('introspectionUnsupported', 'The adapter did not return a supported model directory.');
+          } else if (frame.environment.status === 'unavailable') {
+            environment = 'unavailable';
+            timedOut = isTimeoutCode(frame.environment.code);
+            failure = diagnostic(frame.environment.code, timedOut ? INTROSPECTION_TIMEOUT_MESSAGE : 'The backend environment is unavailable.');
+          } else if (frame.status === 'unsupported' && acp?.inspectMode !== 'static') {
+            failure = diagnostic('introspectionUnsupported', 'The adapter does not support model inspection.');
+          } else {
+            environment = 'available';
+          }
+        } catch (error) {
+          const unsupported = executor.adapter === 'plugin' && (error instanceof SyntaxError || error?.code === 'protocolInvalid');
+          if (unsupported) {
+            failure = diagnostic('introspectionUnsupported', 'The adapter does not support model inspection.');
+          } else {
+            environment = 'unavailable';
+            timedOut = error?.name === 'TimeoutError' || isTimeoutCode(error?.code);
+            const failureCode = timedOut ? 'introspectionTimeout'
+              : error instanceof RuntimeError && code(error.code) ? error.code : 'introspectionFailed';
+            failure = diagnostic(failureCode, timedOut ? INTROSPECTION_TIMEOUT_MESSAGE : 'The backend probe could not finish.');
+          }
+        }
+        const retryRemaining = totalDeadlineAt - Date.now();
+        const exhaustedTotalBudget = attemptBudget === remaining && attemptDeadline.aborted;
+        if (!timedOut || signal?.aborted || attempt >= retries || exhaustedTotalBudget || retryRemaining <= 0) break;
       }
     }
   }
@@ -202,7 +238,12 @@ function presentDirectory(executor, env, frame, failure, environment, budgetProf
   if (failure) {
     const failureCode = presentation.diagnosticCode(failure.code);
     const causeIndex = frame?.diagnostics?.findIndex(({ code }) => code === failure.code) ?? -1;
-    const cause = diagnostics[causeIndex] ?? diagnostic(failureCode, failure.message);
+    let cause = diagnostics[causeIndex] ?? diagnostic(failureCode, failure.message);
+    if (isTimeoutCode(failure.code) && diagnostics[causeIndex] && !cause.message.includes(INTROSPECTION_TIMEOUT_HINT)) {
+      const prefix = cause.message.trimEnd();
+      const suffix = /[.!?。！？]$/u.test(prefix) ? '' : '.';
+      cause = { ...cause, message: prefix ? `${prefix}${suffix} ${INTROSPECTION_TIMEOUT_HINT}` : failure.message };
+    }
     diagnostics = [cause, ...diagnostics.filter(({ code }) => code !== failureCode)];
   }
   if (!hasAnyModel && environment !== 'unavailable' && !isOverrideWhitelistEmpty) {

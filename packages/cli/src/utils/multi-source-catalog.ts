@@ -156,6 +156,7 @@ function isPathInside(rootDir: string, candidate: string): boolean {
 async function assertLeaseSafeString(
   value: string,
   protectedPaths: ProtectedCatalogPath[],
+  canonicalPaths: Map<string, string>,
 ): Promise<void> {
   let candidate = value;
   if (value.startsWith('file:')) {
@@ -167,10 +168,15 @@ async function assertLeaseSafeString(
   }
   if (!path.isAbsolute(candidate)) return;
   const logical = path.resolve(candidate);
-  const canonical = await canonicalizePathThroughExistingAncestor(logical);
-  if ([logical, canonical].some((pathEvidence) => protectedPaths.some((entry) => entry.directory
-    ? isPathInside(entry.absolutePath, pathEvidence)
-    : isPathInside(entry.absolutePath, pathEvidence)))) {
+  if (protectedPaths.some((entry) => isPathInside(entry.absolutePath, logical))) {
+    throw new CatalogLeaseEscapeError();
+  }
+  let canonical = canonicalPaths.get(logical);
+  if (canonical === undefined) {
+    canonical = await canonicalizePathThroughExistingAncestor(logical);
+    canonicalPaths.set(logical, canonical);
+  }
+  if (protectedPaths.some((entry) => isPathInside(entry.absolutePath, canonical))) {
     throw new CatalogLeaseEscapeError();
   }
 }
@@ -179,6 +185,7 @@ async function projectLeaseSafeResult(
   value: unknown,
   protectedPaths: ProtectedCatalogPath[],
   ancestors = new Set<object>(),
+  canonicalPaths = new Map<string, string>(),
 ): Promise<unknown> {
   if (
     value === null
@@ -187,11 +194,11 @@ async function projectLeaseSafeResult(
     || typeof value === 'boolean'
   ) return value;
   if (typeof value === 'string') {
-    await assertLeaseSafeString(value, protectedPaths);
+    await assertLeaseSafeString(value, protectedPaths, canonicalPaths);
     return value;
   }
   if (value instanceof URL) {
-    if (value.protocol === 'file:') await assertLeaseSafeString(value.href, protectedPaths);
+    if (value.protocol === 'file:') await assertLeaseSafeString(value.href, protectedPaths, canonicalPaths);
     return new URL(value.href);
   }
   if (typeof value !== 'object') {
@@ -209,7 +216,7 @@ async function projectLeaseSafeResult(
     if (Array.isArray(value)) {
       const output = [];
       for (const entry of value) {
-        output.push(await projectLeaseSafeResult(entry, protectedPaths, ancestors));
+        output.push(await projectLeaseSafeResult(entry, protectedPaths, ancestors, canonicalPaths));
       }
       return output;
     }
@@ -222,7 +229,7 @@ async function projectLeaseSafeResult(
       if (!('value' in descriptor)) {
         throw new CatalogLeaseEscapeError('Catalog lease callback must return plain data.');
       }
-      output[key] = await projectLeaseSafeResult(descriptor.value, protectedPaths, ancestors);
+      output[key] = await projectLeaseSafeResult(descriptor.value, protectedPaths, ancestors, canonicalPaths);
     }
     return output;
   } finally {

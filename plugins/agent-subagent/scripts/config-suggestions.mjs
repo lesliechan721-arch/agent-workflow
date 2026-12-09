@@ -514,6 +514,8 @@ export async function suggest(request, options = {}) {
       workspace: request.cwd,
       commandHost: request.commandHost,
       timeoutMs,
+      attemptTimeoutMs: timeoutMs,
+      maxTimeoutRetries: 0,
       budgetProfile: request.providerConfigValues?.budgetProfile,
       ...options,
       platform: request.platform,

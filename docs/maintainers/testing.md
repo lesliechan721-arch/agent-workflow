@@ -93,7 +93,7 @@ Windows Job 显式生产资格使用 `pnpm native:windows-job:prepare` 构建当
 - **目标平台与原生后端是两条独立轴**：未声明的文件按所选目标平台全部执行（默认 `codex`、`claude`，受 staging manifest 支持平台约束）。只有确认不消费目标平台上下文或投影差异的文件，才能在源码插件的 `.agents-plugin/test-platform-agnostic.json` 中列出，例如 `["scripts/runtime.test.mjs"]`。清单为已声明 Node 测试入口的精确插件相对路径数组（使用正斜杠、不带 `./`），不允许 glob；无清单或未列出的新文件仍全平台执行。错列或已删除的路径失败。独立批次只执行一次，不生成或注入目标平台上下文；实际读取 `process.env.AW_PLUGIN_CONTEXT` 或 `process.env.AW_PLUGIN_PLATFORM` 会使对应文件失败，即使捕获错误或试图使用默认值。独立子进程自己提供的测试环境不受此读取限制。日志使用 `platform: "target-platform-agnostic"`。
 - **原生后端不得随目标平台去重**：对 Windows `preferred` 且就绪的原生工具，适用的 native 与 portable 两组都必须运行，目标平台无关批次仍执行两组；`required` 继续要求本次真实 native 工具。此声明只供源端测试 runner 使用，不改变发布 manifest 或运行时合同。
 
-- **进度与心跳**：插件入口实时输出 `AW_PLUGIN_TEST` 进度，包含插件、目标平台、文件、用例开始/结果、耗时及诊断；运行中每 30 秒输出心跳。进度事件在输出前脱敏。
+- **进度与心跳**：插件入口默认（`--progress verbose`）实时输出 `AW_PLUGIN_TEST` 进度，包含插件、目标平台、文件、用例开始/结果、耗时及诊断；运行中每 30 秒输出心跳。需要压缩本地或 Agent 日志行数时可传 `--progress summary`：省略逐用例 `dequeue`/`pass`/`diagnostic` 及通过时的全量 `spec` 输出，保留 `start`、30 秒心跳（附通过/失败/跳过计数）、实时 `fail`、批次 `summary` 与失败时的完整脱敏输出。进度事件在输出前脱敏。
 - **环境透传限制**：测试入口只将明确为 `1` 的 `AW_SUBAGENT_COMMUNICATION_DIAGNOSTICS` 传给子测试；该例外不开放其它宿主变量或长时资格开关。
 - **脱敏格式与完整保护**：敏感值替换按字段进行，数值命中敏感值时变成脱敏字符串，事件仍为有效 JSON。原始 stdout/stderr 仍在该插件进程结束后整体脱敏输出，以保留跨写入块的敏感值保护。
 - **单文件与排除参数互斥**：`--test-file <plugin-relative-path>` 只运行一个已声明文件，找不到时失败；它只接受单个插件且不能与 `--exclude-test-file` 同用。`--exclude-test-file <plugin-relative-path>` 在分片前排除该精确文件；CI 必须另行运行被排除的文件。

@@ -43,11 +43,13 @@ export async function runWorker(directory) {
   let snapshotWrites = Promise.resolve();
   let binding = { recoverable: false };
   let answer = { kind: 'missing', bytes: 0 };
-  let answerGeneration = 0, bindingTurnVersion = 0;
+  let answerGeneration = 0, turnIdVersion = 0, turnBaselineVersion = 0;
+  let draftGeneration = 0, draftGenerationAtLastAnswer = 0, draftBytes = 0;
   let mirrorOwner = null, mirrorOutputWritten;
   let bridge = null, bridgeClosing = null, ready = false, communicationEnabled = false, passiveDelivery = 'none';
   let adapterIdle = false, draining = false, closingStarted = false;
   const protocol = createProtocolState();
+  const adapterClosing = () => closingStarted || protocol.phase === 'closing' || protocol.phase === 'terminal';
   const sanitize = (value) => redact(value, prepared.environment, prepared.secretValues);
   const state = (next, update = {}) => {
     const operation = snapshotWrites.then(async () => {
@@ -88,15 +90,16 @@ export async function runWorker(directory) {
     return bridgeClosing;
   };
   const pendingDeliveries = new Map();
+  const adapterDeliveryPromises = new Map();
   const outboxInFlight = new Set();
   const outboxSettles = new Set();
   const outboxSettleById = new Map();
   const maybeDrain = async () => {
-    if (!adapterIdle || draining || stopReason || closingStarted || pendingDeliveries.size > 0 || bridge?.hasPendingInput()) return;
+    if (!adapterIdle || draining || stopReason || adapterClosing() || pendingDeliveries.size > 0 || bridge?.hasPendingInput()) return;
     draining = true;
     adapterIdle = false;
     await closeBridge('completed');
-    if (!exited && !candidate && !stopReason) {
+    if (!exited && !candidate && !stopReason && !adapterClosing()) {
       await writeFrame({ protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'drain' }).catch(() => markFault('adapterInputClosed'));
     }
   };
@@ -109,7 +112,7 @@ export async function runWorker(directory) {
       }));
       await fs.unlink(path.join(directory, 'outbox', name)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
       // A passive delivery can overlap a new explicit receive call.
-      if (!closingStarted && !stopReason && bridge.isAwaitingParent()) await state(undefined, { awaitingParent: true });
+      if (!adapterClosing() && !stopReason && bridge.isAwaitingParent()) await state(undefined, { awaitingParent: true });
     } else {
       await saveGap(run, name, input, delivery.status, delivery.code, delivery.message ? sanitize(delivery.message) : undefined);
       await event({ type: 'delivery', gap: name });
@@ -117,7 +120,7 @@ export async function runWorker(directory) {
     outboxInFlight.delete(name);
   };
   const flushOutbox = async () => {
-    if (!bridge || stopReason || draining || closingStarted || !ready || !communicationEnabled) return;
+    if (!bridge || stopReason || draining || adapterClosing() || !ready || !communicationEnabled) return;
     const names = await recordFiles(run, 'outbox');
     for (const name of names) {
       if (outboxInFlight.has(name)) continue;
@@ -127,7 +130,11 @@ export async function runWorker(directory) {
       await atomicJson(path.join(directory, 'outbox', name), { ...input, phase: 'writing' });
       outboxInFlight.add(name);
       const settled = bridge.acceptInput({ id: input.id, text: input.text })
-        .then((delivery) => settleOutbox(name, input, delivery))
+        .then((delivery) => adapterDeliveryPromises.get(input.id) ?? delivery)
+        .then((delivery) => {
+          adapterDeliveryPromises.delete(input.id);
+          return settleOutbox(name, input, delivery);
+        })
         .catch((error) => markFault('runStateUnavailable', error));
       outboxSettles.add(settled);
       outboxSettleById.set(input.id, settled);
@@ -135,34 +142,47 @@ export async function runWorker(directory) {
     }
   };
   const submitInput = async ({ id, text }, { signal }) => {
-    if (signal?.aborted || !ready || !communicationEnabled || draining || closingStarted || stopReason || exited || candidate) {
+    if (signal?.aborted || !ready || !communicationEnabled || draining || adapterClosing() || stopReason || exited || candidate) {
       return { status: 'notSubmitted', code: 'runClosed' };
     }
     adapterIdle = false;
-    let resolveDelivery;
-    const deliveryPromise = new Promise((resolve) => { resolveDelivery = resolve; });
+    let resolveBridge;
+    const bridgePromise = new Promise((resolve) => { resolveBridge = resolve; });
+    let resolveAdapter;
+    const adapterPromise = new Promise((resolve) => { resolveAdapter = resolve; });
     const onAbort = () => {
-      if (!pendingDeliveries.delete(id)) return;
-      resolveDelivery({ status: 'unknown', code: 'inputDeliveryUnknown' });
+      // Unblock bridge.close() immediately while keeping the adapter delivery pending
+      // so a legal delivery frame arriving during stop/closing settles outbox & gaps accurately.
+      resolveBridge({ status: 'unknown', code: 'inputDeliveryUnknown' });
     };
     pendingDeliveries.set(id, {
       beforeAnswerGeneration: answerGeneration,
-      beforeBindingVersion: bindingTurnVersion,
+      beforeTurnIdVersion: turnIdVersion,
+      beforeTurnBaselineVersion: turnBaselineVersion,
+      beforeDraftGeneration: draftGeneration,
       hadCompleteAnswer: answer.kind === 'complete',
       resolve: (delivery) => {
         signal?.removeEventListener('abort', onAbort);
-        resolveDelivery(delivery);
+        resolveBridge(delivery);
+        resolveAdapter(delivery);
       },
     });
+    adapterDeliveryPromises.set(id, adapterPromise);
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
       await writeFrame({ protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'message', id, text });
     } catch {
       signal?.removeEventListener('abort', onAbort);
-      if (pendingDeliveries.delete(id)) markFault('adapterInputClosed');
-      return { status: 'unknown', code: 'inputDeliveryUnknown' };
+      const pending = pendingDeliveries.get(id);
+      pendingDeliveries.delete(id);
+      adapterDeliveryPromises.delete(id);
+      if (pending) markFault('adapterInputClosed');
+      const fallback = { status: 'unknown', code: 'inputDeliveryUnknown' };
+      resolveBridge(fallback);
+      resolveAdapter(fallback);
+      return fallback;
     }
-    return await deliveryPromise;
+    return await bridgePromise;
   };
   const request = { ...prepared.request,
     run: { id: run.meta.id, name: run.meta.name, deadlineAt },
@@ -172,45 +192,67 @@ export async function runWorker(directory) {
     binding = { ...binding, ...evidence };
     await atomicJson(path.join(directory, 'binding.json'), binding);
   };
-  const invalidateSupersededTurn = async ({ clearTurnId = false } = {}) => {
-    for (const name of ['answer.md', 'draft.md']) {
+  const invalidateSupersededTurn = async ({ clearTurnId = false, clearTurnBaseline = clearTurnId, preserveDraft = false } = {}) => {
+    const filesToRemove = preserveDraft ? ['answer.md'] : ['answer.md', 'draft.md'];
+    for (const name of filesToRemove) {
       await fs.unlink(path.join(directory, name)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
     }
-    if (clearTurnId && (binding.turnId !== undefined || binding.turnBaseline !== undefined)) {
-      const { turnId: _turnId, turnBaseline: _turnBaseline, ...retained } = binding;
+    if (!preserveDraft) draftBytes = 0;
+    const dropTurnId = clearTurnId && binding.turnId !== undefined;
+    const dropTurnBaseline = clearTurnBaseline && binding.turnBaseline !== undefined;
+    if (dropTurnId || dropTurnBaseline) {
+      const retained = { ...binding };
+      if (dropTurnId) delete retained.turnId;
+      if (dropTurnBaseline) delete retained.turnBaseline;
       binding = retained;
       await atomicJson(path.join(directory, 'binding.json'), binding);
     }
-    answer = { kind: 'missing', bytes: 0 };
+    answer = preserveDraft && draftBytes > 0
+      ? { kind: 'draft', bytes: draftBytes }
+      : { kind: 'missing', bytes: 0 };
     mirrorOutputWritten = undefined;
     await state(undefined, { answerKind: answer.kind, answerBytes: answer.bytes });
   };
   const confirmPendingTurnBoundaryDelivery = () => {
     if (passiveDelivery !== 'turn-boundary' || pendingDeliveries.size === 0) return;
     const confirmed = writes.then(async () => {
-      if (closingStarted || stopReason) return;
+      if (adapterClosing() || stopReason) return;
       // The bridge only submits passive input once the adapter is idle.
       // A child tool call now proves that the new turn began.
       for (const [id, pending] of pendingDeliveries) {
         if (pending.confirmedByChild) continue;
         pending.confirmedByChild = true;
-        if (pending.hadCompleteAnswer &&
-            bindingTurnVersion === pending.beforeBindingVersion &&
-            answerGeneration === pending.beforeAnswerGeneration) {
-          await invalidateSupersededTurn({ clearTurnId: true });
+        try {
+          if (pending.hadCompleteAnswer &&
+              answer.kind === 'complete' &&
+              answerGeneration === pending.beforeAnswerGeneration) {
+            await invalidateSupersededTurn({
+              clearTurnId: turnIdVersion === pending.beforeTurnIdVersion,
+              clearTurnBaseline: turnBaselineVersion === pending.beforeTurnBaselineVersion,
+              preserveDraft: draftGeneration > Math.max(pending.beforeDraftGeneration, draftGenerationAtLastAnswer),
+            });
+          }
+          pending.resolve({ status: 'submitted' });
+        } catch (error) {
+          pending.confirmedByChild = false;
+          throw error;
         }
-        pending.resolve({ status: 'submitted' });
         await outboxSettleById.get(id);
       }
     });
     writes = confirmed.catch((error) => markFault('runStateUnavailable', error));
     return confirmed;
   };
+  const hasPendingFreshDraft = () =>
+    answer.kind === 'complete'
+    && draftGeneration > draftGenerationAtLastAnswer
+    && [...pendingDeliveries.values()].some((entry) => draftGeneration > entry.beforeDraftGeneration);
   const saveAnswer = async (rawText) => {
     const content = sanitize(rawText);
     await atomicText(path.join(directory, 'answer.md'), content);
     answer = { kind: 'complete', bytes: Buffer.byteLength(content) };
     answerGeneration++;
+    draftGenerationAtLastAnswer = draftGeneration;
     if (prepared.outputFile !== undefined) {
       try {
         mirrorOwner = mirrorOwner === null
@@ -227,30 +269,42 @@ export async function runWorker(directory) {
     const content = sanitize(rawText);
     if (!content.trim()) return;
     await atomicText(path.join(directory, 'draft.md'), content);
+    draftGeneration++;
+    draftBytes = Buffer.byteLength(content);
     if (answer.kind !== 'complete') {
-      answer = { kind: 'draft', bytes: Buffer.byteLength(content) };
+      answer = { kind: 'draft', bytes: draftBytes };
       await state(undefined, { answerKind: answer.kind, answerBytes: answer.bytes });
     }
   };
   const acceptEvent = async (frame) => {
     if (frame.type === 'binding') {
       const { protocolVersion, type, ...evidence } = frame;
+      const turnIdChanged = frame.turnId !== undefined && frame.turnId !== binding.turnId;
+      const turnBaselineChanged = frame.turnBaseline !== undefined && frame.turnBaseline !== binding.turnBaseline;
       const turnChanged = request.communication && (
         frame.turnId !== undefined && binding.turnId !== undefined && frame.turnId !== binding.turnId ||
         frame.turnBaseline !== undefined && binding.turnBaseline !== undefined && frame.turnBaseline !== binding.turnBaseline
       );
-      if (turnChanged) await invalidateSupersededTurn({ clearTurnId: false });
+      if (turnChanged) {
+        await invalidateSupersededTurn({
+          clearTurnId: frame.turnId === undefined,
+          clearTurnBaseline: frame.turnBaseline === undefined,
+          preserveDraft: hasPendingFreshDraft(),
+        });
+      }
       await saveBinding(evidence);
-      if (frame.turnId !== undefined || frame.turnBaseline !== undefined) bindingTurnVersion++;
+      if (turnIdChanged) turnIdVersion++;
+      if (turnBaselineChanged) turnBaselineVersion++;
     } else if (frame.type === 'draft') {
       await saveDraft(frame.text);
     } else if (frame.type === 'answer') {
       if (frame.turnId !== undefined) {
-        if (request.communication && binding.turnId !== undefined && frame.turnId !== binding.turnId) {
-          await invalidateSupersededTurn({ clearTurnId: false });
+        const turnIdChanged = frame.turnId !== binding.turnId;
+        if (request.communication && binding.turnId !== undefined && turnIdChanged) {
+          await invalidateSupersededTurn({ clearTurnId: false, clearTurnBaseline: true });
         }
         await saveBinding({ turnId: frame.turnId });
-        bindingTurnVersion++;
+        if (turnIdChanged) turnIdVersion++;
       }
       await saveAnswer(frame.text);
     } else if (frame.type === 'ready') {
@@ -271,19 +325,30 @@ export async function runWorker(directory) {
       if (!pending) fail('protocolInvalid', 'The delivery does not match a pending input.');
       pendingDeliveries.delete(frame.id);
       if (pending.confirmedByChild) return;
-      if (frame.status === 'submitted' && pending.hadCompleteAnswer &&
-          bindingTurnVersion === pending.beforeBindingVersion &&
-          answerGeneration === pending.beforeAnswerGeneration) {
-        await invalidateSupersededTurn({ clearTurnId: true });
-      }
       const settled = outboxSettleById.get(frame.id);
       const { protocolVersion: _v, type: _t, id: _id, ...delivery } = frame;
-      pending.resolve(delivery);
+      try {
+        if (frame.status === 'submitted' && pending.hadCompleteAnswer &&
+            answer.kind === 'complete' &&
+            answerGeneration === pending.beforeAnswerGeneration) {
+          await invalidateSupersededTurn({
+            clearTurnId: turnIdVersion === pending.beforeTurnIdVersion,
+            clearTurnBaseline: turnBaselineVersion === pending.beforeTurnBaselineVersion,
+            preserveDraft: draftGeneration > pending.beforeDraftGeneration,
+          });
+        }
+        pending.resolve(delivery);
+      } catch (error) {
+        // Never leave adapterDeliveryPromises unresolved if local I/O fails during invalidation;
+        // otherwise post-closed outboxSettles awaits forever and exits without writing final.json.
+        pending.resolve({ status: 'unknown', code: 'inputDeliveryUnknown' });
+        throw error;
+      }
       if (settled) await settled;
     } else if (frame.type === 'idle') {
-      if (stopReason || draining || closingStarted || pendingDeliveries.size > 0) return;
+      if (stopReason || draining || adapterClosing() || pendingDeliveries.size > 0) return;
       await flushOutbox();
-      if (stopReason || draining || closingStarted || pendingDeliveries.size > 0) return;
+      if (stopReason || draining || adapterClosing() || pendingDeliveries.size > 0) return;
       adapterIdle = true;
       bridge?.schedule();
       await maybeDrain();
@@ -323,7 +388,7 @@ export async function runWorker(directory) {
           mcpScript: path.join(prepared.resourceRoot, 'scripts/message-mcp.mjs'),
         },
         emitParentMessage: async (text) => {
-          if (!ready || !communicationEnabled || draining || closingStarted || stopReason) {
+          if (!ready || !communicationEnabled || draining || adapterClosing() || stopReason) {
             fail('runClosed', 'The parent channel is closed.');
           }
           await confirmPendingTurnBoundaryDelivery();
@@ -333,13 +398,13 @@ export async function runWorker(directory) {
         onAwaitingParentChange: (awaitingParent) => {
           const publish = async () => {
             if (awaitingParent) await confirmPendingTurnBoundaryDelivery();
-            await state(undefined, { awaitingParent: !closingStarted && !stopReason && bridge.isAwaitingParent() });
+            await state(undefined, { awaitingParent: !adapterClosing() && !stopReason && bridge.isAwaitingParent() });
           };
           void publish().catch((error) => markFault('runStateUnavailable', error));
         },
         onReceiveDelivered: (id) => outboxSettleById.get(id),
         canSubmitInput: () => {
-          if (!ready || !communicationEnabled || draining || closingStarted || stopReason) return false;
+          if (!ready || !communicationEnabled || draining || adapterClosing() || stopReason) return false;
           if (passiveDelivery === 'in-turn') return true;
           if (passiveDelivery === 'turn-boundary') return adapterIdle;
           return false;
@@ -419,6 +484,10 @@ export async function runWorker(directory) {
   } catch (error) { markFault(error?.code && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(error.code) ? error.code : 'workerFailed', error); }
   await writes.catch(() => {});
   await closeBridge(stopReason === 'channelError' || fault ? 'error' : stopReason ? 'cancelled' : 'completed');
+  for (const [id, pending] of [...pendingDeliveries]) {
+    pendingDeliveries.delete(id);
+    if (!pending.confirmedByChild) pending.resolve({ status: 'unknown', code: 'inputDeliveryUnknown' });
+  }
   await Promise.allSettled([...outboxSettles]);
   let stopped = false;
   try {

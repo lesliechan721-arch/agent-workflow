@@ -12,6 +12,7 @@ import { parseArgs } from 'node:util';
 import { store, files, processes, setNativeStorageHost } from './fixtures/storage-runtime.mjs';
 
 import { safeSpawn } from '../commands/scripts/runtime/platform.mjs';
+import { waitRuns, readRun } from '../commands/scripts/runtime/commands.mjs';
 import { selectExecution } from '../commands/scripts/runtime/plan.mjs';
 import { executionConfiguration, prepareRun, prepareResume, prepareRecover } from '../commands/scripts/runtime/runner.mjs';
 
@@ -803,5 +804,318 @@ test('stored run and execution IDs can be passed to --execution', async (t) => {
     assert.match(id, /^[A-Za-z0-9_-]+$/);
     assert.equal(id.length, length);
     assert.equal(parseArgs({ args: ['--execution', id], options: { execution: { type: 'string' } } }).values.execution, id);
+  }
+});
+
+// Test Value Gate: a running worker unlinks answer.md/draft.md when a new turn
+// supersedes a previous one; concurrent wait/observe reads must treat a vanished
+// or recreated private file safely without weakening symlink, mode, or EACCES checks.
+test('concurrent turn invalidation during privateFile verification does not fail waitRuns or weaken security checks', async (t) => {
+  const { context, run } = await fixture(t);
+  run.meta.worker = { pid: process.pid, started: process.platform === 'win32' ? '1' : 'fixture-worker' };
+  context.table = undefined;
+  await atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+  await atomicJson(path.join(run.directory, 'snapshot.json'), { ...run.snapshot, state: 'running', ready: true, sequence: 2 });
+  const answerPath = path.join(run.directory, 'answer.md');
+  const draftPath = path.join(run.directory, 'draft.md');
+  const origLstat = fs.lstat.bind(fs);
+
+  // 1. answer.md unlinked right between privateFile's lstat and verifyPrivatePath's checkedPathChain -> waitRuns times out cleanly (not pathMissing).
+  await files.atomicText(answerPath, 'turn one answer');
+  let answerHits = 0;
+  let mock = t.mock.method(fs, 'lstat', async (target, ...args) => {
+    const stat = await origLstat(target, ...args);
+    if (target === answerPath && ++answerHits === 1) await fs.unlink(answerPath);
+    return stat;
+  });
+  try {
+    const waited = await waitRuns(context, { operation: 'wait', runs: [run.handle], timeoutMs: 0, mode: 'any', json: true });
+    assert.equal(waited.exitCode, 0, waited.text);
+    const body = JSON.parse(waited.text);
+    assert.equal(body.status, 'timeout');
+    assert.equal(body.runs[0].state, 'running');
+    assert.equal(body.runs[0].answer, 'missing');
+    assert.equal(answerHits, 1);
+  } finally { mock.mock.restore(); }
+
+  // 2. draft.md unlinked right after checkedPathChain (before POSIX uid/mode lstat), then absent -> missing.
+  if (process.platform !== 'win32') {
+    await files.atomicText(draftPath, 'turn one draft');
+    let draftHits = 0;
+    mock = t.mock.method(fs, 'lstat', async (target, ...args) => {
+      const stat = await origLstat(target, ...args);
+      if (target === draftPath && ++draftHits === 2) await fs.unlink(draftPath);
+      return stat;
+    });
+    try {
+      assert.deepEqual(await store.readExecutionAnswer(run, { allowVanished: true }), { kind: 'missing', bytes: 0 });
+      assert.equal(draftHits, 2);
+    } finally { mock.mock.restore(); }
+  }
+
+  // 3. draft.md unlinked during checkedPathChain then recreated with valid Turn 2 content -> verified fresh draft.
+  await files.atomicText(draftPath, 'old');
+  let recreateHits = 0;
+  mock = t.mock.method(fs, 'lstat', async (target, ...args) => {
+    if (target === draftPath) {
+      recreateHits++;
+      if (recreateHits === 2) {
+        await fs.unlink(draftPath);
+        try { return await origLstat(target, ...args); }
+        finally { await files.atomicText(draftPath, 'new turn two draft'); }
+      }
+    }
+    return origLstat(target, ...args);
+  });
+  try {
+    const observed = await store.readExecutionAnswer(run, { allowVanished: true });
+    assert.equal(observed.kind, 'draft');
+    assert.equal(observed.bytes, Buffer.byteLength('new turn two draft'));
+    assert.ok(recreateHits >= 3);
+  } finally {
+    mock.mock.restore();
+    await fs.unlink(draftPath).catch(() => {});
+  }
+
+  // 4. Fail-closed negative checks: symlink, non-private mode, EACCES, transient EIO, vanished run directory, and terminal waitRuns.
+  const outside = path.join(run.directory, 'outside-dir');
+  await fs.mkdir(outside, { mode: 0o700 });
+  await fs.symlink(outside, answerPath, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(store.readExecutionAnswer(run, { allowVanished: true }), { code: 'pathSymlink' });
+  await fs.unlink(answerPath);
+  await fs.rmdir(outside);
+
+  if (process.platform !== 'win32') {
+    await files.atomicText(answerPath, 'leaked');
+    await fs.chmod(answerPath, 0o644);
+    await assert.rejects(store.readExecutionAnswer(run, { allowVanished: true }), { code: 'resourceNotPrivate' });
+    await fs.unlink(answerPath);
+  }
+
+  await files.atomicText(answerPath, 'blocked');
+  let eaccesHits = 0;
+  mock = t.mock.method(fs, 'lstat', async (target, ...args) => {
+    if (target === answerPath && ++eaccesHits >= 2) {
+      throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+    }
+    return origLstat(target, ...args);
+  });
+  try {
+    await assert.rejects(store.readExecutionAnswer(run, { allowVanished: true }), { code: 'pathMissing' });
+  } finally {
+    mock.mock.restore();
+    await fs.unlink(answerPath).catch(() => {});
+  }
+
+  // Single transient EIO during checkedPathChain while answer.md remains in place must NOT be retried as recreated.
+  await files.atomicText(answerPath, 'eio target');
+  let eioHits = 0;
+  mock = t.mock.method(fs, 'lstat', async (target, ...args) => {
+    if (target === answerPath && ++eioHits === 2) {
+      throw Object.assign(new Error('Input/output error'), { code: 'EIO' });
+    }
+    return origLstat(target, ...args);
+  });
+  try {
+    await assert.rejects(store.readExecutionAnswer(run, { allowVanished: true }), { code: 'pathMissing' });
+    assert.equal(eioHits, 2);
+  } finally {
+    mock.mock.restore();
+    await fs.unlink(answerPath).catch(() => {});
+  }
+
+  // Terminal run (final.json present) losing answer.md during metadata verification must fail waitRuns with pathMissing.
+  await files.atomicText(answerPath, 'completed final answer');
+  await atomicJson(path.join(run.directory, 'final.json'), {
+    schema: store.RUN_SCHEMA, state: 'completed', answerKind: 'complete',
+    answerBytes: Buffer.byteLength('completed final answer'), generationStarted: true,
+    backendExitCode: 0, localTreeStopped: true,
+  });
+  let termVerifyHits = 0;
+  mock = t.mock.method(fs, 'lstat', async (target, ...args) => {
+    const stat = await origLstat(target, ...args);
+    if (target === answerPath && ++termVerifyHits === 1) await fs.unlink(answerPath);
+    return stat;
+  });
+  try {
+    const waited = await waitRuns(context, { operation: 'wait', runs: [run.handle], timeoutMs: 0, mode: 'any', json: true });
+    assert.equal(waited.exitCode, 1, waited.text);
+    const body = JSON.parse(waited.text);
+    assert.equal(body.status, 'error');
+    assert.equal(body.runs[0].code, 'pathMissing');
+  } finally {
+    mock.mock.restore();
+    await fs.unlink(path.join(run.directory, 'final.json')).catch(() => {});
+    await fs.unlink(answerPath).catch(() => {});
+  }
+
+  // Removing the entire execution directory during answer verification must fail waitRuns with pathMissing (not timeout/running).
+  const dirFixture = await fixture(t);
+  dirFixture.run.meta.worker = { pid: process.pid, started: process.platform === 'win32' ? '1' : 'fixture-worker' };
+  dirFixture.context.table = undefined;
+  await atomicJson(path.join(dirFixture.run.directory, 'owner.json'), dirFixture.run.meta);
+  await atomicJson(path.join(dirFixture.run.directory, 'snapshot.json'), { ...dirFixture.run.snapshot, state: 'running', ready: true, sequence: 2 });
+  const dirAnswerPath = path.join(dirFixture.run.directory, 'answer.md');
+  await files.atomicText(dirAnswerPath, 'running answer');
+  let dirHits = 0;
+  mock = t.mock.method(fs, 'lstat', async (target, ...args) => {
+    const stat = await origLstat(target, ...args);
+    if (target === dirAnswerPath && ++dirHits === 1) {
+      await fs.rm(dirFixture.run.directory, { recursive: true, force: true });
+    }
+    return stat;
+  });
+  try {
+    const waited = await waitRuns(dirFixture.context, { operation: 'wait', runs: [dirFixture.run.handle], timeoutMs: 0, mode: 'any', json: true });
+    assert.equal(waited.exitCode, 1, waited.text);
+    const body = JSON.parse(waited.text);
+    assert.equal(body.status, 'error');
+    assert.equal(body.runs[0].code, 'pathMissing');
+  } finally {
+    mock.mock.restore();
+  }
+});
+
+// Test Value Gate: readRun inline body reads on a live running worker must
+// tolerate turn invalidation unlinking answer.md/draft.md between observeRun
+// and readUtf8Slice, while keeping terminal runs and permission/symlink checks fail-closed.
+test('live readRun refreshes inline answer when turn invalidation unlinks files before body read', async (t) => {
+  const { context, run } = await fixture(t);
+  run.meta.worker = { pid: process.pid, started: process.platform === 'win32' ? '1' : 'fixture-worker' };
+  context.table = undefined;
+  await atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+  await atomicJson(path.join(run.directory, 'snapshot.json'), { ...run.snapshot, state: 'running', ready: true, sequence: 2 });
+  const answerPath = path.join(run.directory, 'answer.md');
+  const draftPath = path.join(run.directory, 'draft.md');
+  const origOpen = fs.open.bind(fs);
+  const readReq = { operation: 'read', runs: [run.handle], json: true };
+
+  // 1. Live two-step unlink (answer.md then draft.md) between observeRun and readUtf8Slice -> answer: missing.
+  await files.atomicText(answerPath, 'turn one final');
+  await files.atomicText(draftPath, 'turn one draft');
+  let openedAnswer = 0, openedDraft = 0;
+  let mock = t.mock.method(fs, 'open', async (target, ...args) => {
+    if (target === answerPath && ++openedAnswer === 1) await fs.unlink(answerPath);
+    else if (target === draftPath && ++openedDraft === 1) await fs.unlink(draftPath);
+    return origOpen(target, ...args);
+  });
+  try {
+    const res = await readRun(context, readReq, { callerCwd: run.meta.workspace });
+    assert.equal(res.exitCode, 0, res.text);
+    const data = JSON.parse(res.text);
+    assert.equal(data.state, 'running');
+    assert.equal(data.answer, 'missing');
+    assert.equal(data.bytes, 0);
+    assert.equal(data.text, undefined);
+    assert.equal(data.path, undefined);
+    assert.equal(openedAnswer, 1);
+    assert.equal(openedDraft, 1);
+  } finally { mock.mock.restore(); }
+
+  // 2. Live unlink of answer.md while fresh Turn 2 draft.md remains -> returns Turn 2 draft inline.
+  await files.atomicText(answerPath, 'turn one final');
+  await files.atomicText(draftPath, 'turn two fresh draft');
+  let answerOpened = 0;
+  mock = t.mock.method(fs, 'open', async (target, ...args) => {
+    if (target === answerPath && ++answerOpened === 1) await fs.unlink(answerPath);
+    return origOpen(target, ...args);
+  });
+  try {
+    const res = await readRun(context, readReq, { callerCwd: run.meta.workspace });
+    assert.equal(res.exitCode, 0, res.text);
+    const data = JSON.parse(res.text);
+    assert.equal(data.state, 'running');
+    assert.equal(data.answer, 'draft');
+    assert.equal(data.text, 'turn two fresh draft');
+    assert.equal(data.path, draftPath);
+    assert.equal(answerOpened, 1);
+  } finally {
+    mock.mock.restore();
+    await fs.unlink(draftPath).catch(() => {});
+  }
+
+  // 3. Live unlink + recreate with insecure mode (POSIX) must still fail closed via re-verification.
+  if (process.platform !== 'win32') {
+    await files.atomicText(answerPath, 'turn one final');
+    let hits = 0;
+    mock = t.mock.method(fs, 'open', async (target, ...args) => {
+      if (target === answerPath && ++hits === 1) {
+        await fs.unlink(answerPath);
+        try { return await origOpen(target, ...args); }
+        finally {
+          await fs.writeFile(answerPath, 'insecure replacement', { mode: 0o644 });
+          await fs.chmod(answerPath, 0o644);
+        }
+      }
+      return origOpen(target, ...args);
+    });
+    try {
+      await assert.rejects(readRun(context, readReq, { callerCwd: run.meta.workspace }), { code: 'resourceNotPrivate' });
+    } finally {
+      mock.mock.restore();
+      await fs.unlink(answerPath).catch(() => {});
+    }
+  }
+
+  // 4. Live unlink + replacement by symlink/junction must fail closed with pathSymlink.
+  await files.atomicText(answerPath, 'turn one final');
+  const outside = path.join(run.directory, 'outside-live-dir');
+  await fs.mkdir(outside, { mode: 0o700 });
+  let linkHits = 0;
+  mock = t.mock.method(fs, 'open', async (target, ...args) => {
+    if (target === answerPath && ++linkHits === 1) {
+      await fs.unlink(answerPath);
+      try { return await origOpen(target, ...args); }
+      finally { await fs.symlink(outside, answerPath, process.platform === 'win32' ? 'junction' : 'dir'); }
+    }
+    return origOpen(target, ...args);
+  });
+  try {
+    await assert.rejects(readRun(context, readReq, { callerCwd: run.meta.workspace }), { code: 'pathSymlink' });
+  } finally {
+    mock.mock.restore();
+    await fs.unlink(answerPath).catch(() => {});
+    await fs.rmdir(outside).catch(() => {});
+  }
+
+  // 5. Non-terminal recovered.md must NOT be swallowed if it vanishes before inline read.
+  const recoveredPath = path.join(run.directory, 'recovered.md');
+  const recoveryMetaPath = path.join(run.directory, 'recovery.json');
+  await files.atomicText(recoveredPath, 'recovered answer');
+  await atomicJson(recoveryMetaPath, {
+    schema: store.RUN_SCHEMA, status: 'recovered', turnStatus: 'completed',
+    bytes: Buffer.byteLength('recovered answer'), recoveredAt: Date.now(),
+  });
+  let recoveredHits = 0;
+  mock = t.mock.method(fs, 'open', async (target, ...args) => {
+    if (target === recoveredPath && ++recoveredHits === 1) await fs.unlink(recoveredPath);
+    return origOpen(target, ...args);
+  });
+  try {
+    await assert.rejects(readRun(context, readReq, { callerCwd: run.meta.workspace }), { code: 'ENOENT' });
+    assert.equal(recoveredHits, 1);
+  } finally {
+    mock.mock.restore();
+    await fs.unlink(recoveredPath).catch(() => {});
+    await fs.unlink(recoveryMetaPath).catch(() => {});
+  }
+
+  // 6. Terminal run (final.json present) must NOT swallow a missing answer.md.
+  await files.atomicText(answerPath, 'final answer');
+  await atomicJson(path.join(run.directory, 'final.json'), {
+    schema: store.RUN_SCHEMA, state: 'completed', answerKind: 'complete',
+    answerBytes: Buffer.byteLength('final answer'), generationStarted: true,
+    backendExitCode: 0, localTreeStopped: true,
+  });
+  let termHits = 0;
+  mock = t.mock.method(fs, 'open', async (target, ...args) => {
+    if (target === answerPath && ++termHits === 1) await fs.unlink(answerPath);
+    return origOpen(target, ...args);
+  });
+  try {
+    await assert.rejects(readRun(context, readReq, { callerCwd: run.meta.workspace }), { code: 'ENOENT' });
+  } finally {
+    mock.mock.restore();
+    await fs.unlink(answerPath).catch(() => {});
   }
 });

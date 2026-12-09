@@ -24,7 +24,7 @@ node scripts/check-evals.mjs
 # node scripts/check-evals.mjs --module ../../packages/agent-skill-eval/dist/index.js
 ```
 
-这些自检直接在源码中运行，不挂入 `aw dev plugin test`（该入口测试隔离运行包，而 `evals/**` 不进入运行包）。包结构与平台资源闭包由公开 validate/build/materialization 检查。
+这些自检直接在源码中运行，不挂入 `aw dev plugin test`（该入口测试隔离运行包，而 `evals/**` 不进入运行包）；其中 `scripts/fixture.test.mjs` 已接入根 `pnpm test:workers`（在 POSIX 宿主与 Linux CI 随 `pnpm test:unit` 自动运行）。包结构与平台资源闭包由公开 validate/build/materialization 检查。
 
 以上检查只证明夹具可执行和案例格式有效，不代替独立 Oracle Audit、正式模型 Eval 或真实浏览器验收。
 

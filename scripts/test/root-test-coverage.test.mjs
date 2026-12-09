@@ -106,9 +106,188 @@ function findMissingRootTestPackages(rootDir) {
   return violations;
 }
 
+const PLUGIN_TEST_FILE_RE = /\.test\.(?:mjs|cjs|js|ts)$/u;
+const EXCLUDED_SCAN_DIRS = new Set(['node_modules', '.git']);
+
+// Explicit exceptions for plugin test files that cannot run inside plugin:test or test:workers.
+// Every exception must document its reason, removal condition, and approval right beside the path.
+const PLUGIN_TEST_COVERAGE_EXCEPTIONS = new Map([
+  [
+    'plugins/agent-skill-toolkit/tooling/isolation.test.mjs',
+    {
+      reason: 'Requires macOS /usr/bin/sandbox-exec outside nested sandboxes; runs via plugins/agent-skill-toolkit/tooling/package.json#test:isolated.',
+      removalCondition: 'Remove once macOS CI runs an unnested sandbox-exec qualification lane.',
+      approvedBy: 'dev-retro B-20261209-5 (2026-12-09)',
+    },
+  ],
+]);
+
+function normalizeRelPath(value) {
+  return value.replaceAll('\\', '/').replace(/^\.\//u, '');
+}
+
+function globToRegExp(glob) {
+  const normalized = normalizeRelPath(glob);
+  let pattern = '^';
+  for (let i = 0; i < normalized.length; i += 1) {
+    if (normalized.startsWith('**/', i)) {
+      pattern += '(?:.*/)?';
+      i += 2;
+    } else if (normalized.startsWith('**', i)) {
+      pattern += '.*';
+      i += 1;
+    } else if (normalized[i] === '*') {
+      pattern += '[^/]*';
+    } else if (normalized[i] === '?') {
+      pattern += '[^/]';
+    } else {
+      pattern += normalized[i].replace(/[.+^${}()|[\]\\]/gu, '\\$&');
+    }
+  }
+  return new RegExp(`${pattern}$`, 'u');
+}
+
+function parseNodeTestTargets(scriptCommand) {
+  const targets = [];
+  const valueFlags = new Set([
+    '--import',
+    '--loader',
+    '--require',
+    '-r',
+    '--test-concurrency',
+    '--test-name-pattern',
+    '--test-reporter',
+    '--test-reporter-destination',
+    '--test-shard',
+    '--test-timeout',
+  ]);
+
+  for (const segment of scriptCommand.split(/&&|;/u)) {
+    const tokens = segment.match(/"[^"]*"|'[^']*'|\S+/gu)?.map(stripQuotes) ?? [];
+    if (tokens[0] !== 'node' || !tokens.includes('--test')) continue;
+    for (let i = 1; i < tokens.length; i += 1) {
+      const token = tokens[i];
+      if (token === '--') {
+        targets.push(...tokens.slice(i + 1).map(normalizeRelPath));
+        break;
+      }
+      if (valueFlags.has(token)) {
+        i += 1;
+        continue;
+      }
+      if (token.startsWith('-')) continue;
+      targets.push(normalizeRelPath(token));
+    }
+  }
+
+  return targets;
+}
+
+function collectPluginTestFiles(rootDir, currentDir = rootDir) {
+  const files = [];
+  for (const entry of fs.readdirSync(currentDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (EXCLUDED_SCAN_DIRS.has(entry.name)) continue;
+    const fullPath = path.join(currentDir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...collectPluginTestFiles(rootDir, fullPath));
+    } else if (entry.isFile() && PLUGIN_TEST_FILE_RE.test(entry.name)) {
+      files.push(path.relative(rootDir, fullPath).split(path.sep).join('/'));
+    }
+  }
+  return files;
+}
+
+function findUncoveredPluginTests(rootDir, exceptions = PLUGIN_TEST_COVERAGE_EXCEPTIONS) {
+  const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+  const workerTestMatchers = parseNodeTestTargets(rootPkg.scripts?.['test:workers'] ?? '').map(globToRegExp);
+  const violations = [];
+
+  for (const exceptionRel of exceptions.keys()) {
+    const fullPath = path.join(rootDir, ...normalizeRelPath(exceptionRel).split('/'));
+    if (!fs.existsSync(fullPath)) {
+      violations.push(
+        `Stale plugin test coverage exception "${exceptionRel}": file does not exist. Remove it from PLUGIN_TEST_COVERAGE_EXCEPTIONS in scripts/test/root-test-coverage.test.mjs.`,
+      );
+    }
+  }
+
+  const pluginsDir = path.join(rootDir, 'plugins');
+  if (!fs.existsSync(pluginsDir)) return violations;
+
+  for (const entry of fs.readdirSync(pluginsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isDirectory()) continue;
+    const pluginName = entry.name;
+    const pluginDir = path.join(pluginsDir, pluginName);
+    const manifestPath = path.join(pluginDir, '.agents-plugin', 'plugin.json');
+    const declaredGlobs = fs.existsSync(manifestPath)
+      ? (JSON.parse(fs.readFileSync(manifestPath, 'utf8')).scripts?.tests?.node ?? [])
+      : [];
+    const declaredMatchers = Array.isArray(declaredGlobs)
+      ? declaredGlobs.filter((item) => typeof item === 'string').map(globToRegExp)
+      : [];
+
+    for (const pluginRel of collectPluginTestFiles(pluginDir)) {
+      const repoRel = `plugins/${pluginName}/${pluginRel}`;
+      if (exceptions.has(repoRel)) continue;
+      if (declaredMatchers.some((re) => re.test(pluginRel))) continue;
+      if (workerTestMatchers.some((re) => re.test(repoRel))) continue;
+      violations.push(
+        `Uncovered plugin test ${repoRel}. Register "./${pluginRel}" in plugins/${pluginName}/.agents-plugin/plugin.json scripts.tests.node (preferred; read AW_PLUGIN_CONTEXT.sourceRoot if accessing evals/), or add "${repoRel}" to root package.json scripts["test:workers"] if it is a source-only host test.`,
+      );
+    }
+  }
+
+  return violations;
+}
+
 test('root package.json test and test:unit include every testable workspace package', () => {
   const violations = findMissingRootTestPackages(repoRoot);
   assert.deepEqual(violations, [], violations.join('\n'));
+});
+
+test('every plugin test file is declared in plugin.json or wired into root test:workers', () => {
+  const violations = findUncoveredPluginTests(repoRoot);
+  assert.deepEqual(violations, [], violations.join('\n'));
+});
+
+test('plugin test coverage guard flags unregistered plugin tests and stale exceptions', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-plugin-test-guard-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+    name: 'fixture',
+    scripts: {
+      'test:workers': 'node --test --test-concurrency=1 plugins/host-only/scripts/fixture.test.mjs',
+    },
+  }));
+
+  const writeFile = (relPath, content) => {
+    const target = path.join(root, ...relPath.split('/'));
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, content);
+  };
+
+  writeFile('plugins/declared/.agents-plugin/plugin.json', JSON.stringify({
+    name: 'declared',
+    scripts: { tests: { node: ['./scripts/*.test.mjs'] } },
+  }));
+  writeFile('plugins/declared/scripts/ok.test.mjs', '');
+  writeFile('plugins/declared/skills/demo/evals/orphan.test.mjs', '');
+  writeFile('plugins/host-only/.agents-plugin/plugin.json', JSON.stringify({ name: 'host-only' }));
+  writeFile('plugins/host-only/scripts/fixture.test.mjs', '');
+  writeFile('plugins/excepted/tooling/manual.test.mjs', '');
+
+  const exceptions = new Map([
+    ['plugins/excepted/tooling/manual.test.mjs', { reason: 'manual', removalCondition: 'ci', approvedBy: 'test' }],
+    ['plugins/excepted/tooling/deleted.test.mjs', { reason: 'stale', removalCondition: 'ci', approvedBy: 'test' }],
+  ]);
+
+  const violations = findUncoveredPluginTests(root, exceptions);
+  assert.equal(violations.length, 2, violations.join('\n'));
+  assert.match(violations[0], /Stale plugin test coverage exception "plugins\/excepted\/tooling\/deleted\.test\.mjs"/);
+  assert.match(violations[1], /Uncovered plugin test plugins\/declared\/skills\/demo\/evals\/orphan\.test\.mjs/);
+  assert.match(violations[1], /scripts\.tests\.node/);
+  assert.match(violations[1], /scripts\["test:workers"\]/);
 });
 
 test('guard flags omitted packages without prefix false positives and skips binary-only packages', (t) => {
