@@ -353,16 +353,47 @@ test('Antigravity checks agy and parses only model rows', async (t) => {
       if (!process.env.FIXTURE_EMPTY) console.log(${JSON.stringify(models.map(({ id, displayName }) => `${id}\t${displayName}`).join('\n'))});
     }
   `);
-  const result = await runAdapter(state, 'antigravity', { args: ['--model', 'must-not-pass'] });
-  assert.equal(result.code, 0);
-  assert.deepEqual(JSON.parse(result.stdout), {
-    protocolVersion: 8, type: 'introspection', status: 'supported', environment: { status: 'available' },
-    models,
+  const native = () => introspectNativeExecutor(nativeExecutor('antigravity'), {
+    platform: 'antigravity', workspace: state.root, env: state.env,
   });
+  const result = await native();
+  assert.equal(result.environment, 'available');
+  assert.deepEqual(result.models.map(({ id, displayName, efforts }) => ({ id, displayName, efforts })), models);
   state.env.FIXTURE_EMPTY = '1';
-  const empty = await runAdapter(state, 'antigravity');
-  assert.equal(empty.code, 0);
-  assert.deepEqual(JSON.parse(empty.stdout).environment, { status: 'unavailable', code: 'introspectionFailed' });
+  const empty = await native();
+  assert.equal(empty.environment, 'unavailable');
+  assert.equal(empty.diagnostics[0].code, 'introspectionFailed');
+});
+
+// Test Value Gate: the real inspect path must keep ACP reasoning effort
+// separate, and static inspection must check availability without starting ACP.
+test('external ACP inspect reads capability options and static mode uses configured models', async (t) => {
+  const { root, env } = await fixture(t);
+  const trace = path.join(root, 'acp.jsonl');
+  await fs.writeFile(path.join(root, 'acp'), `import(${JSON.stringify(new URL('./fixtures/acp-agent.mjs', import.meta.url).href)});`);
+  const executor = { key: 'agy', adapter: 'acp', acpPreset: 'agy',
+    acpCommand: process.execPath, models: [{ id: 'static-model' }] };
+  const inspect = (settings) => inspectRegistry([{ ...executor, ...settings }], { executors: ['agy'], json: true }, {
+    platform: 'antigravity', workspace: root, env: { ...env, ACP_TEST_TRACE: trace, ACP_TEST_CASE: '{"agyModels":true}' },
+  });
+  const result = JSON.parse(await inspect({}));
+  assert.equal(result.adapter, 'acp');
+  assert.equal(result.defaultModel, 'gemini-4-neon');
+  assert.equal(result.defaultEffort, 'high');
+  assert.deepEqual(result.supportedEfforts, ['low', 'medium', 'high', 'xhigh']);
+  assert.deepEqual(result.models.map(({ id }) => id), ['gemini-flash', 'gemini-4-neon', 'static-model']);
+  assert.equal(result.families, undefined);
+  const calls = (await fs.readFile(trace, 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.ok(calls.some(({ method }) => method === 'session/new'));
+  assert.ok(!calls.some(({ method }) => method === 'session/prompt'));
+  await fs.unlink(trace);
+  const staticResult = JSON.parse(await inspect({ acpInspectMode: 'static' }));
+  assert.equal(staticResult.environment, 'available');
+  assert.deepEqual(staticResult.models.map(({ id }) => id), ['static-model']);
+  await assert.rejects(fs.stat(trace), { code: 'ENOENT' });
+  const missing = JSON.parse(await inspect({ acpInspectMode: 'static', acpCommand: path.join(root, 'missing') }));
+  assert.equal(missing.environment, 'unavailable');
+  assert.ok(missing.diagnostics.some(({ code }) => code === 'backendUnavailable'));
 });
 
 // Test Value Gate: config-time native suggestions probe each supported backend

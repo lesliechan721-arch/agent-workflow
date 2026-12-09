@@ -120,6 +120,54 @@ test('run mirrors stdin-based output and retains answer on a late output collisi
   assert.ok(read.diagnostics.some(({ code }) => code === 'mirrorOutputFailed'));
   assert.equal(await fs.readFile(late, 'utf8'), 'Owned by the caller.');
   assert.equal(await fs.readFile(read.path, 'utf8'), answer);
+  const collision = await f.command(['wait', '--run', second.run]);
+  successful(collision, 'wait');
+  assert.equal(field(collision.stdout, 'path'), read.path);
+  assert.equal(field(collision.stdout, 'exported'), undefined);
+  assert.match(collision.stdout, /^diagnostic code=mirrorOutputFailed\b/m);
+  assert.deepEqual(blocks(collision.stdout, 'FINAL'), [answer]);
+  const readHint = `read --run ${second.run} --execution ${read.execution} --offset 0 --limit 6144`;
+  const diag = await f.command(['read', '--run', second.run, '--diagnostics', '--inline-bytes', '0']);
+  successful(diag, 'read');
+  assert.equal(field(diag.stdout, 'read'), readHint);
+  const diagJson = await f.command(['read', '--run', second.run, '--diagnostics', '--inline-bytes', '0', '--json']);
+  assert.equal(JSON.parse(diagJson.stdout).read, readHint);
+  const meta = await f.command(['read', '--run', second.run, '--meta']);
+  successful(meta, 'read');
+  assert.equal(field(meta.stdout, 'execution'), read.execution);
+  assert.equal(field(meta.stdout, 'path'), read.path);
+  assert.equal(field(meta.stdout, 'read'), undefined);
+  const metaJson = await f.command(['read', '--run', second.run, '--meta', '--json']);
+  assert.equal(JSON.parse(metaJson.stdout).read, undefined);
+});
+
+test('run mirrors keep short answers inline, including after a separate wait', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const answer = 'Short UTF-8 answer. 汉字\n';
+  const sync = await f.run({ finishImmediately: true, finalText: answer }, { extra: ['--wait', '--output-file', 'sync.md'] });
+  const async = await f.run({ finishImmediately: true, finalText: answer }, { extra: ['--output-file', 'async.md'] });
+  assert.equal(async.stdout, `run ${async.run} state=starting\n`);
+  const wait = await f.command(['wait', '--run', async.run, '--mode', 'all']);
+  assert.equal(wait.stdout.split('\n')[0], 'wait status=settled');
+  for (const [reply, file, operation] of [[sync, 'sync.md', 'run'], [wait, 'async.md', 'wait']]) {
+    successful(reply, operation);
+    const destination = path.join(f.workspace, file);
+    assert.equal(field(reply.stdout, 'exported'), destination);
+    assert.equal(field(reply.stdout, 'path'), undefined);
+    assert.equal(field(reply.stdout, 'read'), undefined);
+    assert.deepEqual(blocks(reply.stdout, 'FINAL'), [answer]);
+    assert.equal(await fs.readFile(destination, 'utf8'), answer);
+  }
+  const fileOnly = await f.command(['wait', '--run', async.run, '--inline-bytes', '0']);
+  successful(fileOnly, 'wait');
+  assert.equal(field(fileOnly.stdout, 'exported'), path.join(f.workspace, 'async.md'));
+  assert.equal(field(fileOnly.stdout, 'path'), undefined);
+  assert.equal(field(fileOnly.stdout, 'read'), undefined);
+  assert.deepEqual(blocks(fileOnly.stdout, 'FINAL'), []);
+  const explicit = await f.exportResult(async.run);
+  assert.deepEqual(blocks(explicit.stdout, 'FINAL'), []);
+  assert.equal(field(explicit.stdout, 'path'), undefined);
+  assert.equal(explicit.report, answer);
 });
 
 test('closing timeout preserves the answer when the owned adapter fails to exit', { timeout: testTimeoutMs }, async (t) => {
@@ -135,5 +183,6 @@ test('closing timeout preserves the answer when the owned adapter fails to exit'
   assert.equal(field(result.stdout, 'state'), 'unknown');
   assert.equal(field(result.stdout, 'answer'), 'complete');
   assert.deepEqual(blocks(result.stdout, 'FINAL'), [answer]);
-  assert.equal(await fs.readFile(field(result.stdout, 'path'), 'utf8'), answer);
+  assert.equal(field(result.stdout, 'path'), undefined);
+  assert.equal(await fs.readFile(path.join((await f.evidence(run.run)).directory, 'answer.md'), 'utf8'), answer);
 });

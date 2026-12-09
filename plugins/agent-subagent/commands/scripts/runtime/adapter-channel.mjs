@@ -17,15 +17,22 @@ const diagnostics = channel('aw.subagent.bridge');
 const note = (phase, values = {}) => diagnostics.publish({ phase, ...values });
 
 /** Shared queue semantics, independent of the private file transport. */
-export function createChildChannel({ emitParentMessage, submitInput, canSubmitInput, onError } = {}) {
+export function createChildChannel({ emitParentMessage, submitInput, canSubmitInput, onError, onAwaitingParentChange, onReceiveDelivered } = {}) {
   if (typeof emitParentMessage !== 'function' || (submitInput !== undefined && typeof submitInput !== 'function')
       || (canSubmitInput !== undefined && typeof canSubmitInput !== 'function')
       || (onError !== undefined && typeof onError !== 'function')) fail('bridgeInvalid', 'The child channel configuration is invalid.');
-  let closed = false; let closingPromise; let receiving = null; let receiveActive = false; let submitting = false;
+  let closed = false; let closingPromise; let receiving = null; let receiveFinished = null; let submitting = false;
+  let awaitingParent = false;
   const inputs = []; const pendingInputs = new Set(); const seenIds = new Set();
   const sends = new Set(); const submissions = new Set();
   const cancelReceives = new Map();
   const abortSubmission = new AbortController();
+  const updateAwaitingParent = () => {
+    const next = !closed && receiving !== null && inputs.length === 0;
+    if (next === awaitingParent) return;
+    awaitingParent = next;
+    onAwaitingParentChange?.(next);
+  };
   const settle = (entry, delivery) => {
     if (!pendingInputs.delete(entry)) return;
     entry.resolve(delivery);
@@ -33,9 +40,8 @@ export function createChildChannel({ emitParentMessage, submitInput, canSubmitIn
   const schedule = () => {
     if (closed || !inputs.length) return;
     if (receiving) {
-      const waiter = receiving; receiving = null; clearTimeout(waiter.timer);
       const entry = inputs.shift(); entry.attempted = true;
-      waiter.resolve({ outcome: 'received', text: entry.text, entry });
+      receiving.resolve({ outcome: 'received', text: entry.text, entry });
       return;
     }
     if (!submitInput || submitting) return;
@@ -60,6 +66,7 @@ export function createChildChannel({ emitParentMessage, submitInput, canSubmitIn
     return new Promise((resolve) => {
       const waiter = { timer: null, resolve: (response) => {
         if (receiving === waiter) receiving = null;
+        updateAwaitingParent();
         clearTimeout(waiter.timer); cancelReceives.delete(requestName); resolve(response);
       } };
       receiving = waiter; note('receiveWaiting', { requestId: requestName });
@@ -69,6 +76,7 @@ export function createChildChannel({ emitParentMessage, submitInput, canSubmitIn
         waiter.resolve({ outcome: 'timeout' });
       }, timeoutMs);
       schedule();
+      updateAwaitingParent();
     });
   };
   const close = (reason) => {
@@ -86,9 +94,12 @@ export function createChildChannel({ emitParentMessage, submitInput, canSubmitIn
   };
   return {
     async handleRequest(request, publishResponse = async () => {}, requestName = Symbol()) {
-      let entry; let response; let ownsReceive = false;
+      let entry; let response; let finishReceive;
       try {
         if (!fields(request, ['operation', 'text', 'timeoutMs'])) fail('bridgeRequestInvalid', 'The child tool request is invalid.');
+        // The published response is visible before delivery bookkeeping finishes.
+        // Let the next tool call proceed only after that bookkeeping has caught up.
+        while (receiveFinished && !receiving) await receiveFinished;
         if (closed) response = closedResponse(request.operation);
         else if (request.operation === 'send') {
           if (Object.hasOwn(request, 'timeoutMs')) fail('invalidArguments', 'Send does not accept a receive timeout.');
@@ -101,20 +112,27 @@ export function createChildChannel({ emitParentMessage, submitInput, canSubmitIn
           if (Object.hasOwn(request, 'text')) fail('invalidArguments', 'Receive does not accept message text.');
           const timeoutMs = request.timeoutMs ?? LIMITS.receiveMs;
           if (!validTimeout(timeoutMs)) fail('invalidArguments', 'Receive timeout must be an integer from 0 to 1800000 milliseconds.');
-          if (receiveActive) response = errorResponse('receiveAlreadyPending', 'Only one receive call can be active.');
+          if (receiveFinished) response = errorResponse('receiveAlreadyPending', 'Only one receive call can be active.');
           else {
-            receiveActive = true; ownsReceive = true;
+            receiveFinished = new Promise((resolve) => { finishReceive = resolve; });
             ({ entry, ...response } = await receive(timeoutMs, requestName));
           }
         } else fail('invalidArguments', 'Use send or receive.');
         await publishResponse(response);
-        if (entry) settle(entry, { status: 'submitted' });
+        if (entry) {
+          settle(entry, { status: 'submitted' });
+          await onReceiveDelivered?.(entry.id);
+        }
         return response;
       } catch (error) {
         if (entry) settle(entry, uncertain());
         throw error;
       } finally {
-        if (ownsReceive) { receiveActive = false; note('receiveReleased', { requestId: requestName }); }
+        if (finishReceive) {
+          receiveFinished = null;
+          finishReceive();
+          note('receiveReleased', { requestId: requestName });
+        }
       }
     },
     cancelRequest(requestName) { cancelReceives.get(requestName)?.(); },
@@ -130,13 +148,15 @@ export function createChildChannel({ emitParentMessage, submitInput, canSubmitIn
       });
     },
     hasPendingInput() { return pendingInputs.size > 0; },
+    isAwaitingParent() { return awaitingParent; },
     schedule,
     close,
   };
 }
 
 /** The worker owns one scheduler; child tools only publish private requests. */
-export async function createChildBridge({ directory, deadlineAt, executables, emitParentMessage, submitInput, canSubmitInput } = {}) {
+export async function createChildBridge({ directory, deadlineAt, executables, emitParentMessage, submitInput, canSubmitInput,
+  onAwaitingParentChange, onReceiveDelivered } = {}) {
   if (!absolutePath(directory) || !(deadlineAt === null || epochMs(deadlineAt)) || !fields(executables, ['command', 'messageScript', 'mcpScript'])
       || ['command', 'messageScript', 'mcpScript'].some((key) => !absolutePath(executables[key])) || typeof emitParentMessage !== 'function'
       || (submitInput !== undefined && typeof submitInput !== 'function')
@@ -150,7 +170,8 @@ export async function createChildBridge({ directory, deadlineAt, executables, em
   await atomicJson(bindingFile, { binding, pid: process.pid });
   let closed = false; let closingPromise; let scanning = false;
   const requests = new Set(); const active = new Set();
-  const queue = createChildChannel({ emitParentMessage, submitInput, canSubmitInput, onError: () => { void close('error'); } });
+  const queue = createChildChannel({ emitParentMessage, submitInput, canSubmitInput, onAwaitingParentChange, onReceiveDelivered,
+    onError: () => { void close('error'); } });
   const handleRequest = async (name) => {
     const requestPath = path.join(directory, name);
     const responsePath = path.join(directory, name.replace('.request.json', '.response.json'));
@@ -246,6 +267,7 @@ export async function createChildBridge({ directory, deadlineAt, executables, em
     script: { command: executables.command, args: [executables.messageScript, '--bridge', bindingFile] },
     acceptInput: queue.acceptInput,
     hasPendingInput: queue.hasPendingInput,
+    isAwaitingParent: queue.isAwaitingParent,
     schedule: queue.schedule,
     close,
   };

@@ -105,7 +105,7 @@ aw dev eval prepare agent-subagent spawn-subagent --suite routing-native-bias --
 另有 4 组 v5.2 合成目录路由 suite 覆盖新模型政策与自适应强度合同（所有合成目录均由 `routing-evals.test.mjs` 通过真实 `inspectRegistry` 逐字校验）：
 - `routing-tiers-and-ordering`（`project-routing-tiers`）：4 档 `tiers` 硬过滤、`useWhen > tiers > 通用项` 排座、领域专长匹配与单席同级家族避让；
 - `routing-effort-unification`（`project-routing-efforts`）：按 `efforts` 形态统一强度（省略 `efforts` 缺 `fast`/`strong` 借位仍按原始档位取基线 vs 多选 `efforts` 按 `effortGuidance` 全档可达，以及 `source=unavailable` 保留锁模型）；
-- `routing-agy-family-wildcard`（`project-routing-agy-family`）：Antigravity 家族通配解析为精确变体 ID（不传 `--reasoning-effort`）、无匹配变体停报与非 AGY 隔离；
+- `routing-agy-family-wildcard`（`project-routing-agy-family`）：Antigravity 宿主原生未过滤 `swarm models` 目录的红线过滤与家族通配解析（不传额外推理强度参数）、无匹配变体停报，以及外部 ACP (`agy` 头部折叠) / Codex 执行器独立推理强度隔离；
 - `routing-scope-and-redlines`（`project-routing-scope-redlines`）：`routingScope` 三态、`override` 白名单封闭并保留通配 `disabled`、精确反覆盖，以及纯原生 `strict` 池全过滤停报。
 
 ## 等待与清理评估

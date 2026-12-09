@@ -220,16 +220,29 @@ test('installed communication template selects actual tools across capability co
     // Static contract exception: a missing prohibition would permit intermediate parent messages; behavior test is not suitable because only the model can classify the purpose of a message.
     assert.match(prompt, /only if you are blocked.*a failed premise/);
     assert.match(prompt, /Put progress, partial findings, intermediate results, and any previews that can wait in your final result/);
+    assert.match(prompt, /only after sending a blocking question/);
+    if (passiveDelivery !== 'none') assert.match(prompt, /without calling receive until you need a reply to proceed/);
     assert.ok(prompt.includes('`mcp__private__send_parent`'));
     assert.ok(prompt.includes('`mcp__private__receive_parent`'));
+    assert.equal(prompt.includes('private MCP server'), false);
     assert.equal(prompt.includes('@@'), false);
     assert.equal(prompt.includes('<!-- aw:'), false);
     assert.doesNotMatch(prompt, /--file|MESSAGE_TEXT|MESSAGE_FILE|node\s+/u);
   }
+  const acpPrompt = await renderCommunicationInstructions(
+    { status: 'enabled', transport: 'mcp', passiveDelivery: 'turn-boundary' },
+    undefined,
+    { sendTool: 'send_parent', receiveTool: 'receive_parent', serverName: 'aw_parent_acp' },
+    template,
+  );
+  assert.ok(acpPrompt.includes('`send_parent` on private MCP server `aw_parent_acp`'));
+  assert.ok(acpPrompt.includes('`receive_parent`'));
   const bridge = { script: { command: process.execPath, args: ['private-script'] } };
   for (const passiveDelivery of ['in-turn', 'turn-boundary', 'none']) {
-    const prompt = await renderCommunicationInstructions({ status: 'enabled', transport: 'command', passiveDelivery }, bridge, { shell: 'posix', sendTextMode: 'argument' }, template);
+    const prompt = await renderCommunicationInstructions({ status: 'enabled', transport: 'command', passiveDelivery }, bridge, { shell: 'posix' }, template);
     assert.ok(prompt.includes('receive'));
+    assert.match(prompt, /only after sending a blocking question/);
+    if (passiveDelivery !== 'none') assert.match(prompt, /without calling receive until you need a reply to proceed/);
     assert.equal(prompt.includes('@@'), false);
     assert.equal(prompt.includes('<!-- aw:'), false);
     assert.doesNotMatch(prompt, /MCP|mcp__|send_parent` 工具|receive_parent` 工具/u);
@@ -238,24 +251,26 @@ test('installed communication template selects actual tools across capability co
   await assert.rejects(renderCommunicationInstructions({ status: 'enabled', transport: 'mcp', passiveDelivery: 'none' }, undefined, {}, new URL('file:///missing-aw-resource/communication-instructions.md')), { code: 'runtimeResourceMissing' });
 });
 
-// Test Value Gate: the mode is an internal command-only selector. Invalid
-// bindings must fail before a prompt can direct a child to a different channel.
-test('communication instruction bindings reject invalid text modes and MCP combinations', async () => {
-  const communication = { status: 'enabled', transport: 'command', passiveDelivery: 'turn-boundary' };
+// Test Value Gate: invalid instruction bindings must fail before a prompt can
+// direct a child to a wrong tool, server, or unsupported channel option.
+test('communication instruction bindings reject unknown keys and invalid MCP server names', async () => {
+  const commandComm = { status: 'enabled', transport: 'command', passiveDelivery: 'turn-boundary' };
+  const mcpComm = { status: 'enabled', transport: 'mcp', passiveDelivery: 'turn-boundary' };
   const bridge = { script: { command: process.execPath, args: ['private-script'] } };
   const template = pathToFileURL(path.join(scripts, '../assets/communication-instructions.md'));
-  for (const sendTextMode of [undefined, null, false, '', 'stdin', 'other', [], {}]) {
-    await assert.rejects(renderCommunicationInstructions(communication, bridge, { shell: 'posix', sendTextMode }, template), { code: 'runtimeResourceInvalid' });
+  await assert.rejects(renderCommunicationInstructions(commandComm, bridge, { shell: 'posix', sendTextMode: 'argument' }, template), { code: 'runtimeResourceInvalid' });
+  await assert.rejects(renderCommunicationInstructions(commandComm, bridge, { shell: 'posix', serverName: 'aw_parent_test' }, template), { code: 'runtimeResourceInvalid' });
+  await assert.rejects(renderCommunicationInstructions(commandComm, bridge, { shell: 'posix', extra: true }, template), { code: 'runtimeResourceInvalid' });
+  for (const serverName of [undefined, null, '', 'bad server', 'a/b']) {
+    await assert.rejects(renderCommunicationInstructions(mcpComm, undefined, { serverName }, template), { code: 'runtimeResourceInvalid' });
   }
-  await assert.rejects(renderCommunicationInstructions({ ...communication, transport: 'mcp' }, bridge, { sendTextMode: 'argument' }, template), { code: 'runtimeResourceInvalid' });
-  await assert.rejects(renderCommunicationInstructions(communication, bridge, { shell: 'posix', sendTextMode: 'argument', extra: true }, template), { code: 'runtimeResourceInvalid' });
 });
 
 // Test Value Gate: execute generated shell commands against the real message
 // script and bridge. Quoted paths and message bytes must remain literal, and
 // both text and file commands must preserve shell literals and the file form
 // must retain the single-hyphen message use case.
-for (const sendTextMode of [undefined, 'argument']) for (const input of ['text', 'file']) test('generated communication command preserves literal bytes with '+(sendTextMode ?? 'quoted')+' '+input+' input', { skip: process.platform === 'win32', timeout: 10000 }, async (t) => {
+for (const input of ['text', 'file']) test('generated communication command preserves literal bytes with quoted '+input+' input', { skip: process.platform === 'win32', timeout: 10000 }, async (t) => {
   const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-command-binding-'));
   let bridge;
   t.after(async () => {
@@ -271,8 +286,7 @@ for (const sendTextMode of [undefined, 'argument']) for (const input of ['text',
     executables: { command: process.execPath, messageScript: path.join(installed, 'message.mjs'), mcpScript: path.join(installed, 'message-mcp.mjs') },
     emitParentMessage: async (text) => { messages.push(text); },
   });
-  const bindings = { shell: 'posix', ...(sendTextMode ? { sendTextMode } : {}) };
-  const prompt = await renderCommunicationInstructions({ status: 'enabled', transport: 'command', passiveDelivery: 'none' }, bridge, bindings, pathToFileURL(path.join(scripts, '../assets/communication-instructions.md')));
+  const prompt = await renderCommunicationInstructions({ status: 'enabled', transport: 'command', passiveDelivery: 'none' }, bridge, { shell: 'posix' }, pathToFileURL(path.join(scripts, '../assets/communication-instructions.md')));
   const placeholder = input === 'text' ? 'MESSAGE_TEXT' : 'MESSAGE_FILE';
   let command = [...prompt.matchAll(/\x60\x60\x60text\n([\s\S]*?)\n\x60\x60\x60/g)].flatMap((match) => match[1].split('\n')).find((line) => line.includes(placeholder));
   assert.ok(command);

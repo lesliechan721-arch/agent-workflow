@@ -6,44 +6,46 @@
 
 程序控制 token、code、help、工具描述与诊断使用英文；任务、父子消息和最终正文保留原语言。敏感值按整块脱敏规则处理。
 
-父侧公开 7 个正交动词：`run`、`wait`、`read`、`stop`、`list`、`send`、`inspect`（另保留内部子代理桥接路由 `message`）。`run` 支持 `--prompt TEXT`、`--prompt-file PATH` 及显式 `--prompt -`（从 stdin 读取 UTF-8）；`send` 支持 `--text TEXT`、`--text-file PATH` 及显式 `--text -`（stdin）；子侧通信脚本 `message.mjs` 仍拒绝 `-` 与 stdin。单值参数重复、输入形式互斥冲突、跨命令参数或未知参数返回 `argumentsInvalid`、exit=2。
+父侧公开 7 个正交动词：`run`、`wait`、`read`、`stop`、`list`、`send`、`inspect`。`run` 支持 `--prompt TEXT`、`--prompt-file PATH` 及显式 `--prompt -`（从 stdin 读取 UTF-8）；`send` 支持 `--text TEXT`、`--text-file PATH` 及显式 `--text -`（stdin）；供非 MCP 第三方 `plugin` 适配器使用的子侧通信脚本 `commands/scripts/message.mjs` 仍仅接受 `--text TEXT` 或 `--text-file PATH`、拒绝 `-` 与 stdin。单值参数重复、输入形式互斥冲突、跨命令参数或未知参数返回 `argumentsInvalid`、exit=2。
 
 `aw command show <来源>/agent-subagent` 列出包内操作。`run|wait|read|stop|list|send|inspect --help`（或 `-h`）在读取任务配置、扫描运行目录或启动 worker 前直接返回。
 
 6 个运行动词（`run`/`wait`/`read`/`stop`/`list`/`send`）均支持 `--json`（输出等价单行 JSON 对象 `{ operation, ...data }`；失败时在 stdout 输出 `{ operation, error: { code, message, run?, recoveryActions? } }`）与 `--diagnostics`（展开常规与完整诊断及 `initialization`）；`inspect` 沿用现有探测与 `--json`/`--diagnostics` 合同。默认隐藏常规诊断（`codexExecutableSelected`、`communicationPermissionExisting`、`communicationPermissionAdded`、`communicationPermissionSession`、`profileFieldIrrelevant`、`hookTrustBypassed`）并汇总重复告警。
 
-输出采用 UTF-8 和 LF，文件优先交付：
+输出采用 UTF-8 和 LF，文件优先交付，默认文本模式仅报增量与异常（`--json`、`read --meta` 与 `--diagnostics` 保留全部完整结构化字段）：
 
-| 命令 | 文本输出形态 | 关键行为 |
+| 命令 | 紧凑文本输出形态 | 关键行为 |
 | --- | --- | --- |
-| `run` | `run <handle> execution=<execId> name=<name> state=<state> answer=<kind> bytes=<N> [path=<abs>] ...` | 默认 `--wait-ms 0` 确认 worker 身份后立即返回（`exit=0`）；`--wait`（600000 ms）或 `--wait-ms N`（`0..1800000`）等待终态，窗口到期仍返回 `state=running`（`exit=0`），等待中被 `SIGINT`/`SIGTERM` 中断时先输出已启动句柄回执并保持后台 worker 继续运行、再以 `130`/`143` 退出；达到终态时 `completed` 退出 `0`、其余退出 `1`。 |
-| `wait` | 首行 `wait mode=<any\|all> status=<settled\|ready\|events\|error\|timeout>`，后接每个目标的 `run <handle> ...` | 接受 1–16 个不同句柄；`--mode any`（默认）或 `--mode all`；单句柄传 `--since SEQ` 可非破坏性读取交互事件并在 `--mode any` 下以 `status=events` 提前唤醒；多句柄与非终态恒不内联正文。 |
-| `read` | `run <handle> ...`，满足内联条件或分页切片时在 `---` 分隔行后输出原文 | 幂等读取最佳已存正文（`answer.md` > `recovered.md` > `draft.md` > `missing`）；支持 `--execution EXEC_ID`、`--meta`、`--offset N --limit N`（返回 `slice`/`next_offset`/`eof`）、`--output-file PATH`、`--since SEQ`、`--recover`。终态未传 `--since`/`--meta`/`--offset` 时附未交付缺口 `input` 行。 |
+| `run` | 异步：`run <handle> state=starting [prev_execution=<execId>]`；`--wait`/`--wait-ms`：`run <handle> state=<state> [answer=<kind> bytes=<N>] [exported=<abs>\|path=<abs>] ...` | 默认 `--wait-ms 0` 确认 worker 身份后立即返回（`exit=0`，`--resume` 附 `prev_execution`）；`--wait`（600000 ms）或 `--wait-ms N`（`0..1800000`）等待终态，遇子代理阻塞提问（`awaitingParent`）立即以 `state=running awaiting_parent=true next_since=<N>` 与未答复 `event` 行唤醒（`exit=0`）；窗口到期同样返回 `state=running`（`exit=0`）；等待中被 `SIGINT`/`SIGTERM` 中断时先输出句柄并保持后台运行、再以 `130`/`143` 退出；达到终态时 `completed` 退出 `0`、其余退出 `1`。 |
+| `wait` | 单句柄：`wait status=<settled\|ready\|events\|error\|timeout>`；多句柄：`wait mode=<any\|all> status=<...>`，后接每个目标的 `run <handle> [name=<name>] ...` | 接受 1–16 个不同句柄；`--mode any`（默认）或 `--mode all`；未传 `--since` 时两种模式遇任意运行中目标进入阻塞且 `outbox/` 为空时，立即返回 `status=events` 并附未答复 `event` 行。若同批其他句柄出错，退出码为 `1`；单句柄传 `--since SEQ` 按精确游标 `seq > SEQ` 重放事件；多句柄与非终态恒不内联正文。 |
+| `read` | `run <handle> state=<state> [answer=<kind> bytes=<N>] ...`，满足内联条件或分页切片时在 `---` 分隔行后输出原文 | 幂等读取最佳已存正文（`answer.md` > `recovered.md` > `draft.md` > `missing`）；支持 `--execution EXEC_ID`、`--meta`（完整字段）、`--offset N --limit N`（返回 `slice`/`next_offset`/`eof` 并省 `path`）、`--output-file PATH`（显式导出不内联，仅显 `exported=<abs>`）、`--since SEQ`、`--recover`。终态未传 `--since`/`--meta`/`--offset` 时附未交付缺口 `input` 行。 |
 | `stop` | `stop <handle> local_stopped=<true\|false> remote_stop_confirmed=<true\|false\|unknown>` | 最多等待 30 秒确认所属本地进程树停止；未确认时附 `code=localStopUnconfirmed`、`exit=1`。 |
-| `list` | 首行 `list`，后接按 `updated_at` 降序排列的 `run <handle> ...` 行 | 批量校验归属（最多扫描 256 目录，默认返回 20 条、当前工作区，可用 `--all-workspaces`、`--state`、`--limit`）。损坏或他属目录静默跳过。 |
-| `send` | `send <handle> id=<hex32> delivery=<queued\|unknown>` | 仅限运行中 `--interactive` 任务；终态返回 `runEnded`（`exit=1`）并引导 `run --resume <handle>`。 |
+| `list` | 首行 `list`，后接按最近更新降序排列的 `run <handle> name=<name> state=<state> answer=<kind> [bytes=<N> path=<abs>] [executor=<k>] [model=<m>] [source=recovered] [local_stopped=false] [workspace=<dir>]` | 批量校验归属（最多扫描 256 目录，默认返回 20 条、当前工作区，可用 `--all-workspaces`、`--state`、`--limit`）。省略 `execution`、`source=live`、`local_stopped=true` 与毫秒时间戳 `updated_at`（`--json` 仍保留）。损坏或他属目录静默跳过。 |
+| `send` | `send <handle> id=<hex32> delivery=<queued\|unknown>` | 仅限运行中且通信已启用的任务；终态返回 `runEnded`（`exit=1`）并引导 `run --resume <handle>`。 |
 
-- **单任务短回答自动内联**：单句柄终态 `run --wait`、单句柄终态 `wait --run X` 或 `read --run X` 在正文 `bytes <= inlineBytes`（默认 `6144` UTF-8 字节，范围 `0..32768`）且未传 `--meta`/`--output-file` 时，在 `---\n` 后输出正文；超限、非终态 `run --wait`/`wait` 或多句柄 `wait` 绝不内联，仅返回绝对路径 `path`、`bytes` 与分段读提示 `read="read --run <handle> --execution <execId> --offset 0 --limit 6144"`。
+- **紧凑文本投影与异常凸显**：常规 `run --wait`、`wait`、`read` 仅报增量与异常，并去重交付路径——已内联正文时省略私有 `path`（若同时 `run --output-file` 导出成功保留 `exported=<abs>`）；未内联但导出成功时仅显 `exported=<abs>`；未内联且未导出时显 `path=<abs>`。镜像失败（`mirrorOutputFailed`）时始终显示私有正文路径。正文未内联时，`--diagnostics` 与 `--json`（非 `--meta`）回执可包含分页读取提示 `read=`。凡终态且 `localTreeStopped !== true` 必显 `local_stopped=false`（终态 `true` 与非终态省略）；仅在回拉正文显 `source=recovered`、`read --recover` 显 `recovery_status`、未传 `--model` 或实际不一致显 `model=<actual>`、请求通信被策略/平台降级显 `communication=unsupported`、确认不支持续跑显 `resume=false`，非 `completed` 终态显 `generation_started`/`backend_exit_code`/`remote_stop_confirmed`/`code`/`message`。
+- **单任务短回答自动内联与导出保内联**：单句柄终态 `run --wait` 与单句柄终态 `wait --run X` 即使经 `run --output-file PATH` 成功写出了导出文件，只要正文 `bytes <= inlineBytes`（默认 `6144` UTF-8 字节，范围 `0..32768`）且调用方未显式传 `--inline-bytes 0`，**仍照常在 `---\n` 后内联正文**，避免父代理再多跑一轮读盘；常规 `read --run X`（未传 `--meta`/`--output-file`）同样默认内联，而显式导出动作 `read --output-file PATH` 继续不内联。**调用方约束：单席需要阅读结果时不要传 `--inline-bytes 0`；回执已在 `---` 后内联正文时直接使用，不再二次读盘读取导出文件。**超限、非终态 `run --wait`/`wait` 或多句柄 `wait` 绝不内联，仅返回交付路径与 `bytes`。
 - **附加记录行**：在 `run ...` 元数据行之后、`---` 之前，按需输出 `initialization <JSON>`、`diagnostic code=...`、`event seq=... type=...` 与未交付缺口 `input id=... status=... code=...`。
 - **三项正交证据**：`state`（`starting`/`running`/`closing`/`completed`/`failed`/`cancelled`/`unknown`）、`answer`（`complete`/`draft`/`missing` + `source=live|recovered`）与 `local_stopped`（`true`/`false`）独立存储与展示。操作失败的文本诊断写 stderr，退出码 `0` 受理/成功、`1` 操作失败、`2` 输入参数无效。
 
 ### 通信能力与内部提示词
 
-主代理回执公开 `communication=true|false|pending` 和独立的 `resume=true|false|pending`。单次 `run` 默认下发 `communication: false`（免建通信桥，减少无关工具与权限开销）；仅当显式传入 `--interactive` 且执行器配置允许时开启通信。启用通信即同时具备发送和主动接收。
+`--json` 与 `read --meta` 公开完整 `communication=true|false|pending` 和独立的 `resume=true|false|pending`（默认紧凑文本仅在降级或不支持时分别凸显 `communication=unsupported` 与 `resume=false`）。单次 `run`（含 `run --resume`）的有效通信开关为 `!request.noInteractive && executor.communication !== false`：默认开启双向通信，传入 `--no-interactive` 或执行器配置 `communication: false` 时静默关闭通信桥（不报错）。启用通信即同时具备发送和主动接收。
 
 Adapter v8 的 `initialization.capabilities` 同时包含 `communication`、`resume` 与 `recovery`（`{ status: "enabled" | "unsupported" }`）。`transport` 与 `passiveDelivery` 仅在 adapter/worker 内部使用，不直接暴露为父侧控制开关。
 
-agy 通过已核验的 `CommandHost` 调用同一 Guide 命令包的内部 `message` 路由。启动和续跑时核对包的归属、插件版本、内容摘要及路由入口。agy 稳定版本至少为 1.4.10。需要额外授权时，将原有 allow 和仅匹配 `<node> <cliEntry> command run <来源>/agent-subagent/<平台> -- message` 的规则写入本次执行的私有 `--settings` 文件。用户设置及原有 Ask、Deny 和 strict 策略继续生效。Codex 和 Claude 使用每次执行的私有 MCP server，按实际权限模式为两项工具准备精确许可；非 `--interactive` 或完整权限跳过额外授权。具体边界见 [配置权限模式](configuration.md#执行器权限模式)。
+Codex、Claude Code 与内建 ACP（含 `agy` 等 9 预设）均使用每次执行的私有 stdio MCP server：Codex 在非完整权限时为两项私有工具注入 `approval_mode=approve` 并固定设置 `tool_timeout_sec=1860`；Claude Code 合并精确 `--allowedTools` 并在命中显式 `deny`/`ask` 规则时优雅降级为 `communication: { status: "unsupported" }`（附 `communicationToolDenied`/`communicationToolApprovalRequired` 诊断，继续按原 `permissionMode` 执行）；ACP 仅放行已核验私有通信工具（`agy` 预设附 `eagerMcpServers` 与 `kind==="other"` 精确工具名识别），后端不支持或拒绝 stdio MCP 时降级为 `unsupported`。通用命令行脚本 `commands/scripts/message.mjs` 与 `runtime.communication.script` 完整保留供非 MCP 第三方 `adapter: "plugin"` 使用。具体边界见 [配置权限模式](configuration.md#执行器权限模式) 与 [ACP 适配器](acp.md)。
 
-子代理通信提示词由 `commands/assets/communication-instructions.md` 按 common、transport、passiveDelivery 与 active-receive 片段组合，仅在 `--interactive` 且协商 `enabled` 时注入。
+子代理通信提示词统一由 `commands/assets/communication-instructions.md` 按 common、transport、passiveDelivery 与 active-receive 片段组合，仅在通信协商 `enabled` 时注入（Codex、Claude Code、内建 ACP 与第三方 `plugin` 适配器共用该唯一来源），并明确引导子代理仅在发送阻塞问题后立即调用 `receive_parent` / `receive` 等待回复。
 
-## 非破坏性读取与交互游标
+## 非破坏性读取、遇阻自动唤醒与交互游标
 
-`wait` 与 `read` **绝不删除 `events/`、`answer.md`、`recovered.md`、`draft.md` 或 `final.json`**，不维护破坏性消费游标 `observed.json`：
+`wait` 保持只读。`run --wait` 的等待阶段也只观察已启动的执行记录。事件重放保留原始记录和游标，可重复读取。
 
 1. 运行中交互事件（子代理 `message` 与父输入 `delivery` 缺口）按递增序号落盘在 `<execDir>/events/<16位序号>-<随机hex>.json`，保留至该执行目录随 TTL 回收。
-2. 调用方在单句柄 `wait --run <handle> --since <SEQ>` 或 `read --run <handle> --since <SEQ>` 中传入上次已读序号（首次 `0`），命令仅返回 `seq > SEQ` 的事件并输出新的 `next_since`；回执若被宿主截断，重传原 `--since` 即可完整重读。
-3. 同一批多句柄 `wait` 中，单个句柄的读取或归属错误输出 `code`/`message` 并使该次命令返回 `exit=1`，不影响同批其他有效句柄返回状态与路径。读取 `failed`/`cancelled`/`unknown` 终态本身仍 `exit=0`。
+2. **遇阻自动唤醒（`awaitingParent`）**：子代理调用 `receive_parent` / `receive` 进入阻塞等待且无待投递输入时，`worker.mjs` 原子更新 `snapshot.json` 的 `awaitingParent: true`。父侧 `send` 入队时记录当前最高事件序号 `ackSeq`（没有事件时为 `0`）。投递成功后，`worker.mjs` **先**原子写入 `snapshot.json`（`awaitingParent: false, lastDeliveredSeq: Math.max(lastDeliveredSeq, ackSeq)`），**再**删除对应 `outbox/` 记录。父侧 `run --wait` 与 `wait`（1–16 个句柄，无论 `--mode any` 还是 `--mode all`）在未显式传 `--since` 时，若观察到任意 `running` 目标满足 `snapshot.awaitingParent === true` 且 `outbox/` 为空，即刻返回（`wait` 为 `status=events`，`run --wait` 为 `state=running`），输出 `awaiting_parent=true`、`next_since=<最新序号>` 及 `seq > (snapshot.lastDeliveredSeq ?? 0)` 的全部未答复 `event` 行。即使输出被宿主截断，只要子代理仍在等待，重跑 `wait` 仍完整复现。
+3. **精确游标重放（`--since <SEQ>`）**：单句柄显式传 `wait --run <handle> --since <SEQ>` 或 `read --run <handle> --since <SEQ>` 仍按 `seq > SEQ` 精确过滤并输出新的 `next_since`（首次 `0`，重传原值可无损重读）。
+4. 同一批多句柄 `wait` 中，单个句柄的读取或归属错误输出 `code`/`message` 并使该次命令返回 `exit=1`，不影响同批其他有效句柄返回状态与路径。读取 `failed`/`cancelled`/`unknown` 终态本身仍 `exit=0`。
 
 ## 文件输入与输出
 
@@ -71,15 +73,15 @@ agy 通过已核验的 `CommandHost` 调用同一 Guide 命令包的内部 `mess
       execution.json               # 不可变（父侧 `run` 发布前一次写入）
       launch.json                  # 短期启动包（父侧写入，worker 读取后 unlink）
       owner.json                   # 分阶段交接：父侧写 worker 身份 → worker 写 processes/terminalAt → 仅 !workerAlive 后父侧可补写 workerLost/stop
-      snapshot.json                # 唯一写者: worker（状态、初始化能力、answerKind/answerBytes、诊断摘要）
+      snapshot.json                # 唯一写者: worker（状态、初始化能力、answerKind/answerBytes、awaitingParent、lastDeliveredSeq、诊断摘要）
       binding.json                 # 唯一写者: worker（sessionId、turnId、turnBaseline、recoverable）
       draft.md                     # 唯一写者: worker（整块脱敏后原子覆盖，不含思考与工具 I/O）
       answer.md                    # 唯一写者: worker（整块脱敏后原子发布；落盘后永不因后置故障清空）
       final.json                   # 唯一写者: worker 退出时（或 !workerAlive 后父侧 workerLost 补写一次）；纯元数据
       recovery.json                # 唯一写者: 父侧 `read --recover`（仅 !workerAlive 且无 answer.md 时写入）
       recovered.md                 # 唯一写者: 父侧 `read --recover`（与 recovery.json 同阶段原子发布）
-      events/                      # 唯一写者: worker（仅 --interactive 追加；永不因 wait/read 删除，随执行 TTL 回收）
-      outbox/ & gaps/              # 仅 --interactive 使用，沿用无重发原则
+      events/                      # 唯一写者: worker（communication=true 追加；永不因 wait/read 删除，随执行 TTL 回收）
+      outbox/ & gaps/              # communication=true 使用，沿用无重发原则与先写 snapshot 再删 outbox 写序
       stop.json                    # 唯一写者: 父侧 `stop`
       adapter/ & bridge/           # 临时目录，本地进程树确认停止后清理
 ```
@@ -89,7 +91,7 @@ agy 通过已核验的 `CommandHost` 调用同一 Guide 命令包的内部 `mess
 2. **整块脱敏**：`redact()` 始终作用于完整 `draft.md` / `answer.md` / `recovered.md` 全文，跨增量块拆分的凭据不得以明文落盘。
 3. **三项证据正交**：即使 `answer.md` 已完整落盘，后置 `stderr > 8 MiB`、adapter 非零退出、`localStopTimeout` 或 `scratchCleanupFailed` 仍保留 `answer.md` 并如实记录 `state=unknown`、`answer=complete` 与 `local_stopped=false|true`；完整正文不放宽续跑所需的 `local_stopped === true` 安全门禁。
 
-**显式续跑（`run --resume <handle>`）**：要求原执行已达终态、未过期、`resume=true`、已绑定 `binding.json.sessionId` 且确认本地进程树停止（`local_stopped=true`）。预检通过后在现有 `executions/` 容器内新建独立执行目录 B，原子更新 `current.json` 指向 B 并启动新 worker，**保留旧执行目录 A 不删除**。历史执行在各自 `terminalAt + TTL` 到期前可通过 `read --run <handle> --execution <execId>` 只读回看。续跑复用冻结的执行配置（校验来源身份、插件版本、内容摘要及插件适配器 revision；变化报 `resumeExecutionChanged`），重新解析 `envFrom` 并支持本次指定 `--interactive`/`--output-file`/`--deadline-ms`。
+**显式续跑（`run --resume <handle>`）**：要求原执行已达终态、未过期、`resume=true`、已绑定 `binding.json.sessionId` 且确认本地进程树停止（`local_stopped=true`）。预检通过后在现有 `executions/` 容器内新建独立执行目录 B，原子更新 `current.json` 指向 B 并启动新 worker，**保留旧执行目录 A 不删除**（异步回执附 `prev_execution=<execA>`）。历史执行在各自 `terminalAt + TTL` 到期前可通过 `read --run <handle> --execution <execId>` 只读回看。续跑复用冻结的执行配置（校验来源身份、插件版本、内容摘要及插件适配器 revision；变化报 `resumeExecutionChanged`），重新解析 `envFrom` 并支持本次指定 `--no-interactive`/`--output-file`/`--deadline-ms`（默认按执行器配置开启通信，`--output-file` 不继承上轮设置）。
 
 **只读后端回拉（`read --run <handle> --recover`）**：
 - 若本地已有 `answer.md`，幂等直接返回原完整正文（`recovery_status=already_complete`）且不拉起后端。
@@ -99,26 +101,26 @@ agy 通过已核验的 `CommandHost` 调用同一 Guide 命令包的内部 `mess
 
 **保留期与独立过期扫描**：`subagentRetentionHours` 默认 **72 小时**（允许 `0` 至 `floor(Number.MAX_SAFE_INTEGER / 3,600,000)` 整数，`0` 表示永不过期且不扫描）。正 TTL 从每个执行目录自身的 `terminalAt` 起算，各轮历史执行独立过期；读取、`list`、拒绝的 `send` 与重复 `stop` 均不续期。入口元数据 `current.json` 仅在 `executions/` 容器为空且其 mtime 严格超过 `max(2 × TTL, 24 小时)`（默认 72 小时对应严格超过 144 小时）时清理。
 
-有效运行命令（`run`/`wait`/`read`/`stop`/`list`/`send`）在参数通过后以独立短扫描子进程异步触发 `scan-expired.mjs`（共用根目录 `.scan-lock` 非阻塞独占，单轮最多检查 128 个 run，逐执行目录核验归属、过期与本地已停后回收；所有清理失败静默跳过，绝不影响前台或删除 foreign/shared/symlink 资源）。
+有效运行命令（`run`，包括 `run --wait`，以及 `read`/`stop`/`list`/`send`）在参数通过后以独立短扫描子进程异步触发 `scan-expired.mjs`（共用根目录 `.scan-lock` 非阻塞独占，单轮最多检查 128 个 run，逐执行目录核验归属、过期与本地已停后回收；所有清理失败静默跳过，绝不影响前台或删除 foreign/shared/symlink 资源）。
 
 ### 2. stop 与任务状态
 
 | 状态 | 含义 |
 | --- | --- |
 | `starting` | worker 存在，尚未确认 ready；可 `wait`/`read`/`stop` |
-| `running` | 本次任务开放；仅 `--interactive` 且 `communication=true` 时允许 `send` |
+| `running` | 本次任务开放；通信已启用（`communication=true`）时允许 `send` |
 | `closing` | 已停止接受新输入，正在停止/提交结果并核对本地收尾 |
 | `completed`/`failed`/`cancelled`/`unknown` | 本次终态已固定；`read` 可在保留期内幂等重读，满足条件后可用 `run --resume` 启动下一执行 |
 
 `stop` 写入 `stop.json` 并在 30 秒窗口内等待 worker 与本地所属进程树退出；未确认停止时返回 `local_stopped=false`、`code=localStopUnconfirmed`（`exit=1`），重试 `stop` 即可，绝不将超时伪报为 `cancelled`。worker 失联时仅按已登记 PID、启动身份与归属 token 清理剩余所属进程。
 
-**worker 失联且未写入 `final.json`**：`wait`/`read`/`stop` 确认原 worker 不再存活且无 `final.json` 时，先固定一次 `terminalAt`，再由父侧原子写入一次 `final.json`（`state: "unknown"`, `code: "workerLost"`），并如实保留已落盘的 `answer.md`（`answerKind: "complete"`）或 `draft.md`（`answerKind: "draft"`）路径与字节数，绝不用空文本覆盖已有草稿或正文；`--interactive` 模式下将遗留 `outbox/` 按 `queued`→`notSubmitted`、`writing`→`unknown` 结算入 `gaps/`。
+**worker 失联且未写入 `final.json`**：`wait`/`read`/`stop` 确认原 worker 不再存活且无 `final.json` 时，先固定一次 `terminalAt`，再由父侧原子写入一次 `final.json`（`state: "unknown"`, `code: "workerLost"`），并如实保留已落盘的 `answer.md`（`answerKind: "complete"`）或 `draft.md`（`answerKind: "draft"`）路径与字节数，绝不用空文本覆盖已有草稿或正文；开启通信时将遗留 `outbox/` 按 `queued`→`notSubmitted`、`writing`→`unknown` 结算入 `gaps/`。
 
 ## 平台绑定与自省
 
 父侧命令通过 `aw command run <来源>/agent-subagent/<平台> -- <子命令>` 选择已应用的平台快照。当前平台的 TTL 仅用于该平台的运行记录。异平台句柄可用于 `wait`/`read` 或本机 `stop`；运行中异平台 `send` 返回 `platformMismatch`，异平台 `run --resume` 返回 `resumeExecutionChanged`。
 
-`inspect` 离线列出当前平台已配置的外部执行器及其自动路由范围。`inspect --all` 并行探测全部 `auto` 外部执行器；`inspect --executor <key> [--executor <key> ...] [--include-explicit] [--json]` 精确查询外部执行器的可用模型、推理强度和环境（`native` 返回 `nativeUnsupported`）。此调用不创建 run，不触发过期扫描。`inspect` 与 `read --recover` 中断时先清理子进程树，`run --wait` 中断时尽量先向 stdout 输出已启动句柄回执并保持后台 worker 继续运行；三者收到 `SIGINT`/`SIGTERM` 退出码分别为 `130`/`143`，POSIX 上收到 `SIGHUP` 以该信号退出。详见 [配置与接入](configuration.md#自省和模型建议)。
+`inspect` 离线列出当前平台已配置的外部执行器及其自动路由范围。`inspect --all` 并行探测全部 `auto` 外部执行器；`inspect --executor <key> [--executor <key> ...] [--include-explicit] [--json]` 精确查询外部执行器的可用模型、推理强度和环境（`native` 返回 `nativeUnsupported`；文本模式仅在共享菜单的模型数至少为 2 且多于档位未知的模型数时，将最常见的 `(efforts, tier_efforts)` 提到执行器头部。`--json` 保持逐模型完整字段）。批量查询时，ACP 配置错误会在对应执行器下显示诊断，其余执行器继续返回各自的目录。此调用不创建 run，不触发过期扫描。`inspect` 与 `read --recover` 中断时先清理子进程树，`run --wait` 中断时尽量先向 stdout 输出已启动句柄回执并保持后台 worker 继续运行；三者收到 `SIGINT`/`SIGTERM` 退出码分别为 `130`/`143`，POSIX 上收到 `SIGHUP` 以该信号退出。详见 [配置与接入](configuration.md#自省和模型建议suggestions-v2native-规则与-4-档预算预计算)。
 
 ## 操作系统与安装闭包
 
@@ -155,9 +157,9 @@ Agent Subagent 的 Adapter 原生集成测试分为四个文件（`inputs`、`pr
 
 #### 1. Runtime 与 Adapter 分层验证
 
-- 协议与纯逻辑层（`subagent-protocol-v8.test.mjs`、`subagent-bridge-v8.test.mjs`、`subagent-runtime-logic.test.mjs`）：覆盖 v8 帧校验、7 动词参数、stdin、UTF-8 分页与 `--json` 结构。
+- 协议与纯逻辑层（`subagent-protocol-v8.test.mjs`、`subagent-bridge-v8.test.mjs`、`subagent-runtime-logic.test.mjs`、`acp-adapter.test.mjs`）：覆盖 v8 帧校验、7 动词参数（含 `--no-interactive` 与未知参数拒收）、紧凑文本投影、stdin、UTF-8 分页、`--json` 结构及内建 ACP 9 预设/`agy` 能力。
 - 存储与安全边界层（`subagent-storage.test.mjs`）：覆盖 `aw8-` 单写者分文件布局、72h 默认 TTL、续跑保留历史执行、整块脱敏跨块凭据、`list` 批量归属过滤与 `recovery.json` 不降级 `answer.md`。
-- 真实子进程集成层（`subagent-integration-*.test.mjs`、`adapters-integration-*.test.mjs`）：使用真实 `subagent.mjs` → `worker.mjs` → fake v8 adapter / fake codex app-server，验证断点杀进程保草稿/正文、后置故障不清空 `answer.md`、`wait --mode all`、非破坏性重读与精确 `turnId` 回拉防串轮。
+- 真实子进程集成层（`subagent-integration-*.test.mjs`、`adapters-integration-*.test.mjs`）：使用真实 `subagent.mjs` → `worker.mjs` → fake v8 adapter / fake codex app-server，验证默认通信开桥、`awaitingParent` 跨 `run --wait`/`wait --mode all` 自动唤醒与防假唤醒写序、Claude/ACP 策略受限降级 `unsupported`、导出保内联、断点杀进程保草稿/正文、后置故障不清空 `answer.md`、非破坏性重读、第三方非 MCP `adapter: "plugin"` 命令行通信与精确 `turnId` 回拉防串轮。
 - 降低测试层级不能删除不同队列的独立覆盖，也不能用 mock 代替原生 ACL、进程归属和跨卷资格。
 
 #### 2. 会话续跑、TTL 存储与后端桥接

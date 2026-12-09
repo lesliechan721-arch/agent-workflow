@@ -3,12 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { antigravityArguments, antigravityFullAccess } from '../../commands/scripts/adapters/antigravity-arguments.mjs';
 import { claudeArguments, negotiateClaude, executeClaude } from '../../commands/scripts/adapters/claude-code-v8.mjs';
 import { checkCodexArguments, negotiateCodex, codexConfiguration } from '../../commands/scripts/adapters/codex-v8.mjs';
 import { PassThrough } from 'node:stream';
 import { deferred } from '../../commands/scripts/adapters/common.mjs';
-import { negotiateAntigravity } from '../../commands/scripts/adapters/antigravity-v8.mjs';
 import { permissionModeFallback } from '../../commands/scripts/adapters/permission-mode.mjs';
 
 // Test Value Gate: selected permissions must reach the native control surface,
@@ -35,16 +33,12 @@ test('permission modes map precisely and default preserves explicit arguments', 
   assert.equal(full.thread.config.bypass_hook_trust, false);
   for (const args of [['-c', '"approval_policy".granular.rules=false'], ['--config', '"approvals_reviewer".anything=false']]) await assert.rejects(codexConfiguration({ ...request, permissionMode: 'auto', args }, environment), { code: 'adapterArgumentConflict' });
   await assert.rejects(codexConfiguration({ ...request, permissionMode: 'full-access', args: ['-c', '"sandbox_mode".anything=false'] }, environment), { code: 'adapterArgumentConflict' });
-  for (const [mode, claude, agy] of [['default', [], []], ['auto', ['--permission-mode', 'auto'], ['--mode', 'auto']], ['full-access', ['--dangerously-skip-permissions'], ['--dangerously-skip-permissions']]]) {
+  for (const [mode, claude] of [['default', []], ['auto', ['--permission-mode', 'auto']], ['full-access', ['--dangerously-skip-permissions']]]) {
     const selected = { ...request, permissionMode: mode };
     assert.deepEqual(claudeArguments(selected).slice(7), claude);
-    assert.deepEqual(antigravityArguments(selected).slice(6), agy);
   }
   const explicit = { ...request, permissionMode: 'default', args: ['--dangerously-skip-permissions'] };
   assert.ok(claudeArguments(explicit).includes('--dangerously-skip-permissions'));
-  assert.ok(antigravityArguments(explicit).includes('--dangerously-skip-permissions'));
-  assert.equal(antigravityFullAccess(explicit), true);
-  assert.equal(antigravityFullAccess({ ...explicit, args: ['--dangerously-skip-permissions=false'] }), false);
 });
 
 test('nondefault modes reject same-control argv in every supported spelling', () => {
@@ -53,7 +47,6 @@ test('nondefault modes reject same-control argv in every supported spelling', ()
     for (const args of [['-aon-request'], ['-a', 'never'], ['--ask-for-approval=on-request'], ['--full-auto'], ['--dangerously-bypass-approvals-and-sandbox'], ['-capproval_policy="never"'], ['--config', 'approvals_reviewer="auto_review"'], ['-c', 'approval_policy.granular.rules=false']]) assert.throws(() => checkCodexArguments({ ...request, args }), { code: 'adapterArgumentConflict' });
     for (const args of [['--permission-mode=auto'], ['--permission-mode', 'auto'], ['--dangerously-skip-permissions']]) assert.throws(() => claudeArguments({ ...request, args }), { code: 'adapterArgumentConflict' });
     assert.doesNotThrow(() => claudeArguments({ ...request, args: ['--allow-dangerously-skip-permissions'] }));
-    for (const args of [['--mode=auto'], ['--mode', 'auto'], ['--dangerously-skip-permissions=false']]) assert.throws(() => antigravityArguments({ ...request, args }), { code: 'adapterArgumentConflict' });
   }
   for (const args of [['-sread-only'], ['--sandbox=workspace-write'], ['-c', 'sandbox_mode="read-only"']]) {
     assert.throws(() => checkCodexArguments({ permissionMode: 'full-access', args, execution: {} }), { code: 'adapterArgumentConflict' });
@@ -65,10 +58,10 @@ test('nondefault modes reject same-control argv in every supported spelling', ()
 
 // Test Value Gate: every builtin must check the selected executable even with
 // communication disabled. Missing and non-runnable entries stay distinct.
-test('all builtin negotiations check and fix their executable with communication disabled', { skip: process.platform === 'win32' }, async (t) => {
+test('Codex and Claude negotiations check and fix their executable with communication disabled', { skip: process.platform === 'win32' }, async (t) => {
   const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-adapter-environment-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
-  for (const [name, negotiate] of [['codex', negotiateCodex], ['claude', negotiateClaude], ['agy', negotiateAntigravity]]) {
+  for (const [name, negotiate] of [['codex', negotiateCodex], ['claude', negotiateClaude]]) {
     const context = () => ({ request: { args: [], execution: {}, workspace: root, communication: false, permissionMode: 'auto', codex: { cliSource: 'cli', bypassHookTrust: false } }, environment: { PATH: root }, diagnostics: [] });
     const missing = context();
     await assert.rejects(negotiate(missing), { code: name === 'codex' ? 'codexExecutableNotFound' : 'executableNotFound' });

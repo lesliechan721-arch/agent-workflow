@@ -9,7 +9,7 @@ const trace = (entry) => appendFileSync(process.env.ACP_TEST_TRACE, JSON.stringi
 trace({ kind: 'spawn', args: process.argv.slice(2) });
 const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n');
 const ok = (id, result) => send({ id, result });
-const reject = (id, code, message) => send({ id, error: { code, message } });
+const reject = (id, code, message, data) => send({ id, error: { code, message, data } });
 const v2 = [2, '2-preview'].includes(settings.version);
 const sessionId = 'acp-session-id';
 const update = (payload, id = sessionId) => send({ method: 'session/update', params: { sessionId: id, update: payload } });
@@ -24,7 +24,8 @@ const option = (category, currentValue, options) => ({
   options,
 });
 const choices = (values) => values.map((value) => ({ value, name: 'Label ' + value }));
-const modelChoices = settings.large ? Array.from({ length: 160 }, (_, index) => 'model-' + index) : ['small', 'large'];
+const modelChoices = settings.large ? Array.from({ length: 160 }, (_, index) => 'model-' + index)
+  : settings.agyModels ? ['gemini-flash', 'gemini-4-neon'] : ['small', 'large'];
 const models = {
   currentModelId: modelChoices.at(-1),
   availableModels: modelChoices.map((modelId) => ({ modelId, name: 'Label ' + modelId })),
@@ -33,10 +34,12 @@ const configOptions = [
   ...(settings.noModels ? [] : [option('model', models.currentModelId, settings.large
     ? [{ groupId: 'all', name: 'All models', options: choices(modelChoices) }]
     : choices(modelChoices))]),
-  option('thought_level', 'high', choices(['low', 'high'])),
-  option('mode', 'worker', choices(['worker', 'reviewer'])),
+  option('thought_level', 'high', choices(settings.agyModels ? ['low', 'medium', 'high', 'xhigh'] : ['low', 'high'])),
+  option('mode', 'worker', choices(['worker', 'reviewer', ...(settings.autoMode ? ['auto'] : [])])),
 ];
-const modes = { currentModeId: 'worker', availableModes: [{ id: 'worker', name: 'Worker' }] };
+const modes = { currentModeId: 'worker', availableModes: [
+  { id: 'worker', name: 'Worker' }, ...(settings.autoMode ? [{ id: 'auto', name: 'Auto' }] : []),
+] };
 let server;
 let promptId;
 let permissionId;
@@ -125,6 +128,9 @@ async function receive(message) {
   }
   if (['session/new', 'session/load', 'session/resume'].includes(method)) {
     if (method !== 'session/new' && settings.badResume) return reject(id, -32002, 'Session missing');
+    if (settings.rejectWorkspace && params.mcpServers.length) {
+      return reject(id, -32602, settings.rejectWorkspace.message ?? 'Invalid cwd /workspace/mcp', settings.rejectWorkspace.data);
+    }
     if (settings.rejectMcp && params.mcpServers.length) return reject(id, -32602, 'MCP stdio server unsupported');
     [server] = params.mcpServers;
     if (v2) {
@@ -155,7 +161,13 @@ async function receive(message) {
     if (item && !settings.ignoreConfig) item.currentValue = params.value;
     return ok(id, { configOptions });
   }
-  if (['session/set_model', 'session/set_mode', 'session/close', 'session/delete'].includes(method)) {
+  if (method === 'session/set_mode') {
+    if (params.modeId === 'auto' && !settings.ignoreMode) {
+      update({ sessionUpdate: 'current_mode_update', currentModeId: settings.wrongMode ? 'worker' : 'auto' });
+    }
+    return ok(id, {});
+  }
+  if (['session/set_model', 'session/close', 'session/delete'].includes(method)) {
     if (method === 'session/delete' && settings.rejectDelete) return reject(id, -32601, 'delete unsupported');
     return ok(id, {});
   }
@@ -180,6 +192,11 @@ async function receive(message) {
       trace({ kind: 'descendant', pid: child.pid });
       child.unref();
     }
+    if (settings.rejectSecondTurnAfterModeUpdate && turn === 2) {
+      update({ sessionUpdate: 'current_mode_update', currentModeId: 'auto' });
+      reject(id, -32602, 'Prompt rejected');
+      return;
+    }
     if (settings.emptySecondTurn && turn === 2) {
       finish();
       return;
@@ -190,15 +207,24 @@ async function receive(message) {
       const origin = { serverName: settings.permission === 'foreignServer' ? 'other_server' : expected, toolName: 'send_parent' };
       const call = {
         toolCallId: 'permission-tool', title: `mcp__${expected}__send_parent`,
-        ...(settings.permission === 'title' ? {} : { _meta: { mcp: origin } }),
+        ...(settings.namedTool
+          ? { name: `mcp_${expected}_${settings.namedTool.tool ?? 'send_parent'}`, kind: settings.namedTool.kind ?? 'other',
+            ...(settings.namedTool.source ? { source: settings.namedTool.source } : {}) }
+          : settings.permission === 'title' ? {} : { _meta: { mcp: origin } }),
       };
-      if (!v2 && !['history', 'requestOnly'].includes(settings.permission)) update({ sessionUpdate: 'tool_call', ...call });
+      if (!v2 && !['history', 'requestOnly'].includes(settings.permission)) {
+        update({ sessionUpdate: 'tool_call', ...call });
+        if (settings.namedTool?.update) {
+          update({ sessionUpdate: 'tool_call_update', ...call, ...settings.namedTool.update });
+        }
+      }
+      const requestCall = { ...call, ...settings.namedTool?.request };
       permissionId = 'permission-' + turn;
       send({
         id: permissionId, method: 'session/request_permission',
         params: {
           sessionId: settings.permission === 'foreignSession' ? 'foreign-session' : sessionId,
-          ...(v2 ? { subject: { type: 'tool_call', toolCall: call } } : { toolCall: call }),
+          ...(v2 ? { subject: { type: 'tool_call', toolCall: requestCall } } : { toolCall: requestCall }),
           options: [
             { kind: 'allow_always', optionId: 'persist' },
             ...(settings.permission === 'always' ? [] : [{ kind: 'allow_once', optionId: 'once' }]),
@@ -237,6 +263,29 @@ async function receive(message) {
     }
     if (turn > 1) {
       await pendingTool;
+      if (settings.secondTurnEvidence === 'update') {
+        update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'hidden reasoning' } });
+      } else if (settings.secondTurnEvidence === 'permission') {
+        send({
+          id: 'second-turn-permission', method: 'session/request_permission',
+          params: { sessionId, options: [{ kind: 'allow_once', optionId: 'once' }] },
+        });
+      }
+      if (['bridge', 'receive'].includes(settings.secondTurnEvidence)) {
+        const mcp = openMcpClient();
+        try {
+          await mcp.init();
+          if (settings.secondTurnEvidence === 'bridge') await mcp.tool('send_parent', { text: 'Question from turn two' });
+          chunk(extractReceivedMessage(await mcp.tool('receive_parent', {})));
+        } finally {
+          await mcp.close();
+        }
+        return finish();
+      }
+      if (settings.secondTurnEvidence) {
+        const flag = path.join(path.dirname(process.env.ACP_TEST_TRACE), 'finish-turn-2.flag');
+        while (!existsSync(flag)) await delay(5);
+      }
       chunk(params.prompt[0].text);
       return finish();
     }

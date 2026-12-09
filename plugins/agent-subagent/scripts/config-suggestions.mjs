@@ -16,7 +16,7 @@ import {
 import { effectiveModelEfforts, probePresentation } from '../commands/scripts/introspection/presentation.mjs';
 import { INTROSPECTION_TIMEOUT_MS } from '../commands/scripts/introspection/process.mjs';
 import { listContractCommands, pluginAdapterRoutes, validateCommandHost, validateCommandHostCoordinates } from '../commands/scripts/runtime/managed-host.mjs';
-import { BUILTIN_EXECUTION_ADAPTERS, isPluginCommandSelector, label, NATIVE_PLATFORMS, RuntimeError, SUBAGENT_ADAPTER_CONTRACT } from '../commands/scripts/runtime/contracts.mjs';
+import { isPluginCommandSelector, label, NATIVE_PLATFORMS, RuntimeError, SUBAGENT_ADAPTER_CONTRACT } from '../commands/scripts/runtime/contracts.mjs';
 
 const response = (status, items = [], message, diagnostics) => ({
   schemaVersion: 2,
@@ -192,7 +192,7 @@ function recommendedChoices(executor, autoModels, agyEntries) {
     }
     const model = defaultModel(pool);
     const efforts = (model.efforts ?? []).filter((effort) => executor.adapter !== 'codex' || !isUltra(effort));
-    const baseline = BUILTIN_EXECUTION_ADAPTERS.has(executor.adapter)
+    const baseline = ['codex', 'claude-code'].includes(executor.adapter)
       ? model.defaultEffort : model.tierEfforts?.[hint] ?? model.defaultEffort;
     return [hint, { model, effort: agyEntries ? undefined : firstSupported([baseline], efforts) }];
   }));
@@ -519,7 +519,7 @@ export async function suggest(request, options = {}) {
       platform: request.platform,
     });
   } catch (error) {
-    if (!(error instanceof RuntimeError) || error.code !== 'executorInvalid') throw error;
+    if (!(error instanceof RuntimeError) || !['executorInvalid', 'adapterArgumentConflict'].includes(error.code)) throw error;
     return response('unavailable', [], undefined, [{ code: error.code, message: error.message }]);
   }
 

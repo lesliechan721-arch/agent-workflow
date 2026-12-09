@@ -171,7 +171,7 @@ lines.once('line', async (line) => {
       assert.ok(['starting', 'running'].includes(started.value.state), JSON.stringify(started.value));
       assert.ok(started.value.run);
       const waiting = await guide(current.workspace, ['wait', '--run', started.value.run, '--timeout-ms', '0'], options);
-      assert.match(waiting.value.stdout, /^wait mode=any status=timeout\n/u);
+      assert.match(waiting.value.stdout, /^wait status=timeout\n/u);
 
       const transitioned = await action(current, current.request.evaluation.interactions[0].action);
       assert.deepEqual(transitioned.before, transitioned.saved);

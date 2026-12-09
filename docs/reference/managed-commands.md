@@ -2,7 +2,7 @@
 
 插件可在同一 `AW_HOME` 下发布一个由 `来源/插件` 标识的命令包。宿主伴生命令由该插件的多个平台、User 和 Project 部署共用；独立命令插件（`kind: "command"`）则以 User-only、平台无关的独立插件形态与命令包保持 1-to-1 生命周期，不依赖本机宿主目标且不投影到任何宿主 marketplace。托管命令仅支持受管插件包；个人本地执行器通过本地 Catalog 或开发源以 `kind: "command"` 插件托管（原 `cmdu_` 用户手工注册入口已移除，既有 `<AW_HOME>/commands/users/` 遗留目录不会被自动删除，可由用户手工核对清理或使用旧版 CLI 移除）。
 
-作者在 Plugin Manifest v4 的 `requires.aw.capabilities` 声明 `aw.managed-commands.v3`（独立命令插件同时声明 `aw.command-plugin.v1`）。用 `aw dev plugin capabilities --surface managed-commands --json` 查询字段和限制，用 `aw command --help` 查询本机 CLI。`agent-subagent` 的业务参数和 Adapter v8 协议见 [Guide 运行生命周期](../../plugins/agent-subagent/skills/spawn-subagent/docs/runtime.md)及[适配器协议](../../plugins/agent-subagent/skills/spawn-subagent/docs/protocol.md)。
+作者在 Plugin Manifest v4 的 `requires.aw.capabilities` 声明 `aw.managed-commands.v3`（独立命令插件同时声明 `aw.command-plugin.v1`）。用 `aw dev plugin capabilities --surface managed-commands --json` 查询字段和限制，用 `aw command --help` 查询本机 CLI。`agent-subagent` 的业务参数和 Adapter v8 协议见 [Guide 运行生命周期](../../plugins/agent-subagent/docs/runtime.md)及[适配器协议](../../plugins/agent-subagent/docs/protocol.md)。
 
 ## 调用与路由
 
@@ -236,7 +236,7 @@ Node runner 使用当前 `process.execPath` 启动已核验入口。executable r
 2. `envFrom` 从原宿主快照取值，来源缺失报 `commandEnvironmentSourceMissing`，空值保留。显式 `env` 和 `envFrom` 覆盖普通宿主环境变量。两者的目标键必须互异，Windows 按不区分大小写处理。禁止把 `AW_PLUGIN_*`、`AW_SUBAGENT_*`、`AW_COMMAND_*`、`AW_NATIVE_*`、`AW_AGENT_SKILL_EVAL_PROCESS_MARKER`、`AW_HOME`、`AW_CODEX_HOME` 或 `AW_CLAUDE_HOME` 用作目标或来源，禁止名称统一按 ASCII 不区分大小写校验。
 3. AW 注入已解析的 `AW_HOME`、当前 `AW_COMMAND_HOST` 和按需解析的 `AW_NATIVE_TOOL_CONTEXT`。必需的原生依赖在实际业务入口启动前解析。参见[原生工具合同](native-tools.md)。
 
-`AW_COMMAND_HOST` 是 schema 1 JSON，含绝对路径 `nodeExecutable`（当前 Node）、`cliEntry`（当前 AW JS CLI）和 `awHome`（本次 AW_HOME）。嵌套 AW 调用经核验后以该 Node 和 CLI 入口启动，避免 PATH、npm shim 和环境切换选到另一份 AW。主机描述用于启动上下文，授权仍来自宿主和调用方的实际核验。`agent-subagent` 还核对绝对路径、常规可读文件和受保护 AW_HOME，缺失报 `managedCommandHostMissing`，不合法报 `managedCommandHostInvalid`。[插件外部执行器配置](../../plugins/agent-subagent/skills/spawn-subagent/docs/configuration.md)
+`AW_COMMAND_HOST` 是 schema 1 JSON，含绝对路径 `nodeExecutable`（当前 Node）、`cliEntry`（当前 AW JS CLI）和 `awHome`（本次 AW_HOME）。嵌套 AW 调用经核验后以该 Node 和 CLI 入口启动，避免 PATH、npm shim 和环境切换选到另一份 AW。主机描述用于启动上下文，授权仍来自宿主和调用方的实际核验。`agent-subagent` 还核对绝对路径、常规可读文件和受保护 AW_HOME，缺失报 `managedCommandHostMissing`，不合法报 `managedCommandHostInvalid`。[插件外部执行器配置](../../plugins/agent-subagent/docs/configuration.md)
 
 stdin、stdout、stderr 与正常数值退出码直接透传。POSIX 转发 SIGINT、SIGTERM、SIGHUP 至直接子进程，子进程因信号退出时转发器使用同一信号，无法自发同信号时用 `128 + signalNumber`。Windows 尽力转发 INT 和 TERM，转发器分别返回 130 和 143。停止整个进程树或远端会话由工具自己的协议负责。
 

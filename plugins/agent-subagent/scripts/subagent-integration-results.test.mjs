@@ -12,7 +12,7 @@ import { fixture, eventually, testTimeoutMs, blocks, field, successful } from '.
 test('wait and read replay interactive events without deleting them', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
   const messages = ['First process message.\n', '中文\r\nsecond'];
-  const run = await f.run({ messages, finalText: 'Complete.\n' }, { extra: ['--interactive'] });
+  const run = await f.run({ messages, finalText: 'Complete.\n' });
   await f.initialized(run);
   const { directory } = await f.evidence(run.run);
   await eventually(async () => (await fs.readdir(path.join(directory, 'events'))).length === 2, 'saved process events');
@@ -37,7 +37,7 @@ test('wait and read replay interactive events without deleting them', { timeout:
 // files once the real owned process tree has exited.
 test('stopped adapter scratch is deleted while events and final remain readable', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const run = await f.run({ scratchText: 'Private adapter data.', messages: ['Kept message.'] }, { extra: ['--interactive'] });
+  const run = await f.run({ scratchText: 'Private adapter data.', messages: ['Kept message.'] });
   await f.initialized(run);
   const { scratchFile } = await run.observed();
   assert.equal(await fs.readFile(scratchFile, 'utf8'), 'Private adapter data.');
@@ -56,7 +56,7 @@ test('stopped adapter scratch is deleted while events and final remain readable'
 test('large answers are file-first and export only the exact saved body', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
   const answer = 'A中😀Z\r\n' + '大'.repeat(15000) + '\n';
-  const run = await f.run({ finishImmediately: true, finalText: answer, messages: ['Only an event.'] }, { extra: ['--interactive'] });
+  const run = await f.run({ finishImmediately: true, finalText: answer, messages: ['Only an event.'] });
   await f.stopped(run.run);
   const ordinary = await f.command(['read', '--run', run.run, '--json']);
   assert.equal(ordinary.code, 0);
@@ -90,7 +90,7 @@ test('large answers are file-first and export only the exact saved body', { time
 // Test Value Gate: losing the output pipe cannot erase process events.
 test('read output pipe failure preserves events for a fresh request', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const run = await f.run({ messages: ['Read after a closed pipe.'], finishImmediately: true }, { extra: ['--interactive'] });
+  const run = await f.run({ messages: ['Read after a closed pipe.'], finishImmediately: true });
   await f.stopped(run.run);
   const args = ['read', '--run', run.run, '--since', '0'];
   const broken = await f.command(args, { breakOutput: true });
@@ -172,7 +172,7 @@ for (const source of ['envFrom', 'AUTH']) test(`redaction-expanded answers compl
 // while the ordinary read still exposes events and a replay cursor.
 test('text slices replay events only with an explicit cursor', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const run = await f.run({ messages: ['One queued event.'], finishImmediately: true }, { extra: ['--interactive'] });
+  const run = await f.run({ messages: ['One queued event.'], finishImmediately: true });
   await f.initialized(run);
   await f.stopped(run.run);
   for (const [flags, expectsEvents] of [[['--offset', '0', '--limit', '16'], false],
@@ -189,7 +189,7 @@ test('text slices replay events only with an explicit cursor', { timeout: testTi
 // with its actual delivery uncertainty and survive repeated read-only reports.
 test('terminal reads report late queued and writing inputs without consuming them', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const run = await f.run({ finishImmediately: true }, { extra: ['--interactive'] });
+  const run = await f.run({ finishImmediately: true });
   await f.initialized(run);
   const { directory } = await f.stopped(run.run);
   const queued = { id: 'a'.repeat(32), text: 'Late queued input.', phase: 'queued' };
@@ -254,8 +254,9 @@ test('list reflects tree cleanup after a crashed run is stopped', { timeout: tes
   await f.initialized(run);
   const { meta } = await f.evidence(run.run);
   process.kill(meta.worker.pid, 'SIGKILL');
-  await f.waitTerminal(run.run);
-  assert.equal((await f.evidence(run.run)).result.localTreeStopped, false);
+  const reports = await f.waitTerminal(run.run);
+  assert.equal(field(reports.at(-1).stdout, 'code'), 'workerLost');
+  assert.equal(field(reports.at(-1).stdout, 'local_stopped'), 'false');
   const stopped = await f.command(['stop', '--run', run.run, '--json']);
   successful(stopped, 'stop');
   assert.equal((await f.evidence(run.run)).meta.localTreeStopped, true);
@@ -338,6 +339,30 @@ test('wait any reports a handle error before the timeout', { timeout: testTimeou
   const allMixed = await f.command(['wait', '--run', run.run, '--run', missing, '--mode', 'all', '--timeout-ms', '0', '--json']);
   assert.equal(allMixed.code, 1);
   assert.equal(JSON.parse(allMixed.stdout).status, 'error');
+});
+
+test('blocking runs collect expired answers and standalone wait leaves them on disk', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  f.snapshot.values.subagentRetentionHours = 0;
+  await f.save();
+  const clock = await f.clock(['worker', 'run'], { now: Date.now() - 2 * 60 * 60 * 1000 });
+  const expired = await f.run({ finishImmediately: true }, { env: clock.environment, extra: ['--wait'] });
+  successful(expired, 'run');
+  const { directory } = await f.stopped(expired.run);
+  const answer = path.join(directory, 'answer.md');
+
+  f.snapshot.values.subagentRetentionHours = 1;
+  await f.save();
+  const waited = await f.command(['wait', '--run', expired.run, '--timeout-ms', '0', '--json']);
+  assert.equal(waited.code, 1);
+  assert.equal(JSON.parse(waited.stdout).runs[0].code, 'runExpired');
+  await fs.access(answer);
+
+  const next = await f.run({ finishImmediately: true }, { extra: ['--wait'] });
+  successful(next, 'run');
+  const kept = await f.stopped(next.run);
+  await eventually(() => fs.access(answer).then(() => false, (error) => error.code === 'ENOENT'), 'expired answer removed');
+  await fs.access(path.join(kept.directory, 'answer.md'));
 });
 
 // Test Value Gate: a failed generation with no usable text must remain

@@ -1,8 +1,9 @@
+import { fileURLToPath } from 'node:url';
 import { claudeValueOptions, claudeVariadicOptions } from '../adapters/claude-options.mjs';
 import { resolveCodexExecutable } from '../adapters/codex-executable.mjs';
 import { ADAPTER_PROTOCOL_VERSION, code, fail, identifier, object, text } from '../runtime/contracts.mjs';
 import { INTROSPECTION_TIMEOUT_MS, resolveProbeExecutable, runProbeProcess } from './process.mjs';
-import { INTROSPECTION_MAX_BYTES, validateIntrospectionRequest } from './protocol.mjs';
+import { INTROSPECTION_MAX_BYTES, isIntrospectionResponse, validateIntrospectionRequest } from './protocol.mjs';
 
 import { nativeProbes } from './native-probes.mjs';
 
@@ -166,26 +167,8 @@ async function claudeModels(request, options) {
   }) };
 }
 
-async function antigravityModels(_request, options) {
-  const invocation = await resolveProbeExecutable('agy', [], options);
-  const run = (arg, limits) => runProbeProcess({ ...invocation, args: [...invocation.args, arg] }, { ...options, ...limits });
-  const version = await run('--version', { maxOutputBytes: 4096 });
-  if (version.code !== 0 || !/^\d+\.\d+\.\d+$/.test(version.stdout.trim())) {
-    fail('antigravityVersionCheckFailed', 'The agy version query failed.');
-  }
-  const listing = await run('models');
-  const models = normalizedModels(listing.stdout.split(/\r?\n/), (line) => {
-    const columns = line.split('\t');
-    // agy exposes effort as part of a model ID, not as an independently
-    // selectable effort menu for that model.
-    if (columns.length === 2 && columns[1].trim()) return { id: columns[0].trim(), displayName: columns[1].trim(), efforts: [] };
-  });
-  if (listing.code !== 0 || !models.length) fail('introspectionFailed', 'Antigravity did not return a model directory.');
-  return { models };
-}
-
 const probes = new Map([
-  ['codex', codexModels], ['claude-code', claudeModels], ['antigravity', antigravityModels],
+  ['codex', codexModels], ['claude-code', claudeModels],
 ]);
 
 export async function runBuiltinIntrospection(adapter, request, environment = process.env, {
@@ -193,10 +176,24 @@ export async function runBuiltinIntrospection(adapter, request, environment = pr
 } = {}) {
   validateIntrospectionRequest(request);
   const probe = probes.get(adapter);
-  if (!probe || Object.hasOwn(request, 'options') || Object.hasOwn(request, 'codex') !== (adapter === 'codex')) {
+  if ((!probe && adapter !== 'acp') || Object.hasOwn(request, 'options') ||
+      Object.hasOwn(request, 'codex') !== (adapter === 'codex') || Object.hasOwn(request, 'acp') !== (adapter === 'acp')) {
     fail('protocolInvalid', 'The introspection configuration must match the built-in adapter.');
   }
-  return readProbe(() => probe(request, { cwd: request.workspace, env: environment, signal, containment }), signal);
+  const options = { cwd: request.workspace, env: environment, signal, containment };
+  if (adapter === 'acp') {
+    const entrypoint = fileURLToPath(new URL('../adapters/acp-v8.mjs', import.meta.url));
+    const { stdout, code: exitCode } = await runProbeProcess({ command: process.execPath, args: [entrypoint] }, {
+      ...options,
+      containment: containment ?? (process.platform === 'win32' ? undefined : {}),
+      input: JSON.stringify(request) + '\n',
+    });
+    if (exitCode !== 0) fail('introspectionFailed', 'The ACP model probe did not complete.');
+    const frame = JSON.parse(stdout);
+    if (!isIntrospectionResponse(frame)) fail('introspectionFailed', 'The ACP model probe returned an invalid response.');
+    return frame;
+  }
+  return readProbe(() => probe(request, options), signal);
 }
 
 export async function runNativeIntrospection(adapter, workspace, env, { signal, containment } = {}) {

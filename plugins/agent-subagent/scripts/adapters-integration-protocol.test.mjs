@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { configureParentCodex, fixture, supported, testTimeoutMs, windows } from './fixtures/adapter-v8.mjs';
-import { adapterDescriptor, fixtureCommandHost } from './fixtures/managed-adapter.mjs';
+import { fileURLToPath } from 'node:url';
 import { eventually, fixture as parentFixture, successful, testTimeoutMs as parentTimeoutMs } from './fixtures/subagent-integration.mjs';
 
 for (const backend of ['codex', 'claude']) for (const scenario of ['no terminal', 'nonzero', 'diagnostic overflow']) test(`${backend}: ${scenario} cannot become completed`, { skip: !supported, timeout: testTimeoutMs }, async (t) => {
@@ -98,6 +98,27 @@ test('installed adapter rejects the previous protocol version before negotiation
   await assert.rejects(fs.access(f.capture), { code: 'ENOENT' });
 });
 
+test('Claude rejects ACP configuration on both start and recovery', { skip: !supported, timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t, 'claude', 'success');
+  const acp = { preset: 'custom', command: process.execPath, inspectMode: 'static' };
+  const start = f.start();
+  start.send({ ...f.request, acp });
+  const result = await start.waitFor('result');
+  assert.equal(result.state, 'failed');
+  assert.equal(result.code, 'protocolInvalid');
+  assert.equal(result.generationStarted, false);
+  await start.exit;
+
+  const recover = f.start({ detached: false });
+  recover.child.stdin.end(JSON.stringify({
+    protocolVersion: 8, type: 'recover', executor: 'fixture', workspace: f.workspace,
+    args: [], binding: { sessionId: 'saved-session' }, acp,
+  }) + '\n');
+  const response = await recover.exit;
+  assert.deepEqual(response.frames, [{ protocolVersion: 8, type: 'recovery', status: 'failed', code: 'recoveryFailed' }]);
+  await assert.rejects(fs.access(f.capture), { code: 'ENOENT' });
+});
+
 // Test Value Gate: an empty backend delta must not publish a draft frame to
 // any adapter protocol consumer, even when closing flushes pending output.
 test('Codex does not emit a draft for an empty failed turn', { skip: !supported, timeout: testTimeoutMs }, async (t) => {
@@ -124,18 +145,13 @@ async function protocolBackend(backend) {
   const partial = 'Partial failure text.';
   const emit = (value) => process.stdout.write(JSON.stringify(value) + '\n');
   const codex = (method, params) => emit({ method, params: { threadId: 'fixture-session', ...params } });
-  const step = (step_index, step_type, text_delta) => emit({ event: 'step_update', step_update: {
-    conversation_id: 'fixture-session', step_index, step_type, state: 'DONE', text_delta,
-  } });
   let turns = 0;
   const complete = (text) => {
     if (backend === 'codex') codex('turn/completed', { turn: { id: 'turn-1', status: failed ? 'failed' : 'completed', items: [
       { id: 'message', type: 'agentMessage', phase: 'final_answer', text },
     ] } });
     else if (backend === 'claude-code') emit({ type: 'result', subtype: failed ? 'error_during_execution' : 'success', is_error: failed, num_turns: 1, session_id: 'fixture-session', result: text });
-    else emit({ event: 'result', result: { conversation_id: 'fixture-session', status: failed ? 'ERROR' : 'SUCCESS', response: text, num_turns: 1 } });
   };
-  if (backend === 'antigravity') emit({ event: 'init', conversation_id: 'fixture-session', init: { tools: ['run_command'] } });
   setTimeout(() => process.exit(9), process.platform === 'win32' ? 90000 : 25000).unref();
   for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
     const value = JSON.parse(line);
@@ -148,7 +164,7 @@ async function protocolBackend(backend) {
       } else if (value.id !== undefined) respond({});
       continue;
     }
-    if (backend === 'claude-code' && value.type !== 'user' || backend === 'antigravity' && value.event !== 'user') continue;
+    if (backend === 'claude-code' && value.type !== 'user') continue;
 
     const turnId = `turn-${++turns}`;
     if (backend === 'codex') {
@@ -157,13 +173,12 @@ async function protocolBackend(backend) {
     } else if (backend === 'claude-code') {
       if (turns === 1) emit({ type: 'system', subtype: 'init', session_id: 'fixture-session' });
       emit({ ...value, session_id: 'fixture-session' });
-    } else step(turns * 2, 'user_input');
+    }
 
     if (failed) { complete(partial); continue; }
     const delta = (text) => {
       if (backend === 'codex') codex('item/agentMessage/delta', { turnId, itemId: 'message', delta: text });
       else if (backend === 'claude-code') emit({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
-      else step(turns * 2 + 1, 'agent_response', text);
     };
     if (turns === 2) {
       delta('');
@@ -188,17 +203,9 @@ async function protocolFixture(t, backend, command) {
     : { PATH: builtIn.environment.PATH };
   if (backend !== 'codex') {
     f.snapshot.values.subagentCommands = [{
-      key: 'fixture', adapter: backend, ...(backend === 'antigravity' ? { permissionMode: 'full-access' } : {}),
+      key: 'fixture', adapter: backend,
     }];
     await f.save();
-  }
-  if (backend === 'antigravity') {
-    const { pluginId, pluginVersion, sourceContentDigest, platform } = f.snapshot.installedIdentity;
-    const descriptor = { ...adapterDescriptor(f.installed, { plugin: pluginId }), pluginVersion, sourceContentDigest,
-      requiresPlatformContext: true, runtimeConfigPlatforms: [platform], routes: { subcommands: [
-        { name: 'message', runner: 'node', entry: 'scripts/message.mjs', args: [], env: {}, envFrom: {}, cwd: 'caller' },
-      ] } };
-    Object.assign(env, (await fixtureCommandHost(f.directory, { descriptor })).env);
   }
   const [bin] = env.PATH.split(path.delimiter);
   let executable = path.join(bin, command);
@@ -206,16 +213,12 @@ async function protocolFixture(t, backend, command) {
     const pkg = backend === 'codex' ? '@openai/codex' : '@anthropic-ai/claude-code';
     const packageRoot = path.join(bin, 'node_modules', pkg);
     executable = path.join(packageRoot, 'backend.mjs');
-    if (command === 'agy') {
-      await fs.copyFile(path.join(bin, 'claude.cmd'), path.join(bin, 'agy.cmd'));
-      await fs.writeFile(path.join(packageRoot, 'package.json'), JSON.stringify({ name: pkg, type: 'module', bin: { agy: 'backend.mjs' } }));
-    }
   }
   await fs.writeFile(executable, `#!${process.execPath}\n(${protocolBackend.toString()})(${JSON.stringify(backend)}).catch((error) => { console.error(error); process.exitCode = 2; });\n`, { mode: 0o700 });
   return { f, env };
 }
 
-for (const [backend, command] of [['codex', 'codex'], ['claude-code', 'claude'], ['antigravity', 'agy']]) {
+for (const [backend, command] of [['codex', 'codex'], ['claude-code', 'claude']]) {
   // Test Value Gate: each native failure carrying text must reach the worker
   // as a draft without creating an answer or touching the requested mirror.
   test(`${backend}: failed result text stays a draft`, { skip: !supported, timeout: parentTimeoutMs }, async (t) => {
@@ -240,7 +243,7 @@ for (const [backend, command] of [['codex', 'codex'], ['claude-code', 'claude'],
   test(`${backend}: blank second turn does not inherit the first turn`, { skip: !supported, timeout: parentTimeoutMs }, async (t) => {
     const { f, env } = await protocolFixture(t, backend, command);
     const mirror = path.join(f.workspace, 'first-turn.md');
-    const run = await f.run({}, { env, extra: ['--interactive', '--output-file', mirror] });
+    const run = await f.run({}, { env, extra: ['--output-file', mirror] });
     successful(run, 'run');
     const { directory } = await f.evidence(run.run);
     const draft = path.join(directory, 'draft.md');
@@ -261,3 +264,23 @@ for (const [backend, command] of [['codex', 'codex'], ['claude-code', 'claude'],
     await assert.rejects(fs.lstat(path.join(directory, 'answer.md')), { code: 'ENOENT' });
   });
 }
+
+
+// Test Value Gate: the installed worker opens the built-in v8 ACP adapter
+// directly and publishes the backend response without a managed command host.
+test('installed ACP runs without a managed command host', { skip: !supported, timeout: parentTimeoutMs }, async (t) => {
+  const f = await parentFixture(t);
+  f.snapshot.values.subagentCommands = [{
+    key: 'fixture', adapter: 'acp', acpPreset: 'custom', acpCommand: process.execPath,
+    args: [fileURLToPath(new URL('./fixtures/acp-agent.mjs', import.meta.url))], permissionMode: 'auto',
+  }];
+  await f.save();
+  const trace = path.join(f.directory, 'acp.jsonl');
+  const run = await f.run({}, { env: { AW_COMMAND_HOST: '', ACP_TEST_TRACE: trace, ACP_TEST_CASE: '{"autoMode":true}' } });
+  successful(run, 'run');
+  await f.stopped(run.run);
+  const read = await f.command(['read', '--run', run.run, '--json']);
+  successful(read, 'read');
+  const { state, answer, text } = JSON.parse(read.stdout);
+  assert.deepEqual({ state, answer, text }, { state: 'completed', answer: 'complete', text: 'first second' });
+});

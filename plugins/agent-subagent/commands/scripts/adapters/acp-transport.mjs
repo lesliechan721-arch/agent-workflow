@@ -1,7 +1,8 @@
 import { execFile, spawn } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { AdapterError, object } from './presets.mjs';
+import { AdapterError } from './acp-presets.mjs';
+import { object } from '../runtime/contracts.mjs';
 
 const run = promisify(execFile);
 export const deferred = () => Promise.withResolvers();

@@ -31,7 +31,7 @@ pnpm plugin:test agent-subagent --native-mode source-candidate --native-context 
 | 父命令安装闭环、指令文件、跨平台句柄、通信、断点保正文、worker 竞态、TTL 和清理 | `subagent-integration-communication.test.mjs`、`subagent-integration-results.test.mjs`、`subagent-integration-recovery.test.mjs`、`subagent-integration-resume.test.mjs`、`subagent-integration-resume-output.test.mjs` | 三系统；根目录无覆盖发布包含 Windows 专属断言 |
 | 初始化观察窗口、能力补报与启动失败后的固定结果 | `subagent-integration-initialization.test.mjs` | 三系统 |
 | 诊断脱敏、内联预算、UTF-8 分页及完整导出 | `subagent-integration-reports.test.mjs` | 三系统 |
-| Antigravity 通信状态、草稿帧与真实文件桥接 | `antigravity-adapter.test.mjs` | 三系统；状态分支使用真实内存通道，代表用例使用真实文件扫描与投递 |
+| 内建 ACP 适配器 9 预设、`agy` eager MCP/`auto`/私有工具匹配、stdio MCP 降级与探针 | `acp-adapter.test.mjs` | 三系统；覆盖 ACP v1/v2 协商、权限策略、草稿/续跑与探针清理 |
 | 私有权限、链接拒绝、参数保真、所属进程与孤儿清理 | `subagent-platform.test.mjs`、`subagent-platform-failures.test.mjs` | 三系统 |
 | 包管理器 shim、Job 环境、隔离 home 与系统 API | `subagent-platform.test.mjs` | Windows |
 | 共享进程组保护、停止后保留调用者 | `subagent-platform.test.mjs` | macOS、Linux |

@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fail, object } from '../runtime/contracts.mjs';
+import { fail, identifier, object } from '../runtime/contracts.mjs';
 import { safePath } from '../runtime/safe-path.mjs';
 import { resolveProbeExecutable, runProbeProcess } from './process.mjs';
 
@@ -257,6 +257,25 @@ async function copilotModels(options) {
     defaultModel, ...(thought ? { supportedEfforts: configOptions(thought).map(effortId), defaultEffort: thought.currentValue } : {}) };
 }
 
+async function antigravityModels(options) {
+  const invocation = await resolveProbeExecutable('agy', [], options);
+  const run = (arg, limits) => runProbeProcess({ ...invocation, args: [...invocation.args, arg] }, { ...options, ...limits });
+  const version = await run('--version', { maxOutputBytes: 4096 });
+  if (version.code !== 0 || !/^\d+\.\d+\.\d+$/.test(version.stdout.trim())) {
+    fail('antigravityVersionCheckFailed', 'The agy version query failed.');
+  }
+  const listing = await run('models');
+  const models = listing.stdout.split(/\r?\n/).flatMap((line) => {
+    const columns = line.split('\t');
+    // agy exposes effort as part of a model ID, not as an independently
+    // selectable effort menu for that model.
+    if (columns.length !== 2 || !identifier(columns[0].trim()) || !columns[1].trim()) return [];
+    return [{ id: columns[0].trim(), displayName: columns[1].trim(), efforts: [] }];
+  });
+  if (listing.code !== 0 || !models.length) fail('introspectionFailed', 'Antigravity did not return a model directory.');
+  return { models };
+}
+
 export const nativeProbes = new Map([
-  ['opencode', openCodeModels], ['pi', piModels], ['grok', grokModels], ['copilot', copilotModels],
+  ['antigravity', antigravityModels], ['opencode', openCodeModels], ['pi', piModels], ['grok', grokModels], ['copilot', copilotModels],
 ]);

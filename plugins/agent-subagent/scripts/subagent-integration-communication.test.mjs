@@ -1,10 +1,12 @@
 import { nativeTest as test } from './fixtures/native-test.mjs';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { adapterDescriptor, pluginBinding, contractId, revision } from './fixtures/managed-adapter.mjs';
 import { pathToFileURL } from 'node:url';
-import { fixture, eventually, terminalPattern, testTimeoutMs, blocks, field, bounded, successful } from './fixtures/subagent-integration.mjs';
+import { fixture, eventually, terminalPattern, testTimeoutMs, blocks, field, bounded, successful, windows } from './fixtures/subagent-integration.mjs';
 
 // Test Value Gate: a copied installation must preserve caller text, argv, installed
 // helpers and captured configuration after the short start command exits.
@@ -20,7 +22,7 @@ test('installed run preserves UTF-8 input, environment and one captured executio
   const prompt = '  原始任务 🧪\r\n$(touch escaped); `literal`\n';
   await fs.writeFile(path.join(f.directory, 'prompt.txt'), prompt);
   const started = await f.run({ communication: false, readyGate: true }, { promptFile: 'prompt.txt', cwd: f.directory,
-    extra: ['--interactive', '--name', 'api-review_2.1', '--instructions-file', 'instructions.md', '--model', 'explicit-model', '--reasoning-effort', 'high'],
+    extra: ['--name', 'api-review_2.1', '--instructions-file', 'instructions.md', '--model', 'explicit-model', '--reasoning-effort', 'high'],
     env: { SOURCE: 'host-value', EMPTY_HOST: '', ORDINARY_HOST: 'inherited', AW_PLUGIN_CONTEXT: 'private', AW_SUBAGENT_TEMP_DIR: 'foreign' } });
   await f.initialized(started);
   assert.equal(started.code, 0);
@@ -59,7 +61,7 @@ test('installed run preserves UTF-8 input, environment and one captured executio
   f.snapshot.values.subagentCommands = []; await f.save();
   const initialized = await f.command(['wait', '--run', started.run, '--timeout-ms', '0']);
   successful(initialized, 'wait');
-  assert.equal(field(initialized.stdout, 'communication'), 'false');
+  assert.equal(field(initialized.stdout, 'communication'), 'unsupported');
   await started.finish(); await f.waitTerminal(started.run);
   const result = await f.command(['read', '--run', started.run]);
   successful(result, 'read'); assert.deepEqual(blocks(result.stdout, 'FINAL'), ['Complete final answer.']);
@@ -272,7 +274,7 @@ await import(${JSON.stringify(pathToFileURL(path.join(f.directory, 'fake-adapter
 `);
   f.snapshot.values.subagentCommands = [{ key: 'fixture', ...pluginBinding, args, options: { command: 'agt-fixture' } }];
   await f.save();
-  const started = await f.run({ echo: true }, { env: { AW_COMMAND_HOST: JSON.stringify(host) }, extra: ['--interactive'] });
+  const started = await f.run({ echo: true }, { env: { AW_COMMAND_HOST: JSON.stringify(host) } });
   await f.initialized(started);
   const observed = await started.observed();
   const hostObserved = JSON.parse(await fs.readFile(observedFile, 'utf8'));
@@ -306,6 +308,10 @@ test('multi-target wait distinguishes any, all, timeout and unavailable runs', {
   const any = await f.command(args);
   assert.equal(any.code, 0);
   assert.deepEqual(JSON.parse(any.stdout).runs.map(({ run, state }) => [run, state]), [[a.run, 'completed'], [b.run, 'running']]);
+  const compact = await f.command(args.slice(0, -1));
+  successful(compact, 'wait');
+  assert.equal(compact.stdout.split('\n')[0], 'wait mode=any status=ready');
+  assert.equal(compact.stdout.split('\n')[2], `run ${b.run} name=duplicate state=running resume=false`);
   const timeout = JSON.parse((await f.command([...args, '--mode', 'all', '--timeout-ms', '0'])).stdout);
   assert.equal(timeout.status, 'timeout');
   assert.equal(timeout.runs[0].bytes, Buffer.byteLength('A complete.'));
@@ -331,12 +337,14 @@ test('unsupported communication rejects send and explicit deadline stops one bac
   const f = await fixture(t);
   const clock = await f.clock(['worker']);
   const deadlineMs = 1200;
-  const started = await f.run({ communication: false }, { extra: ['--interactive', '--deadline-ms', String(deadlineMs)], env: clock.environment });
+  const started = await f.run({ communication: false }, { extra: ['--deadline-ms', String(deadlineMs)], env: clock.environment });
   await f.initialized(started);
   const observed = await started.observed();
   assert.deepEqual(observed.request.execution, { executor: 'fixture' });
   assert.equal(observed.request.run.deadlineAt, clock.origin + deadlineMs);
   await clock.advance(deadlineMs - 1);
+  const read = await f.command(['read', '--run', started.run]);
+  assert.equal(field(read.stdout, 'communication'), 'unsupported');
   const rejected = await f.command(['send', '--run', started.run, '--text', 'Do not submit.']);
   assert.equal(rejected.code, 1); assert.equal(field(rejected.stderr, 'code'), 'communicationUnsupported');
   assert.equal((await f.evidence(started.run)).snapshot.state, 'running');
@@ -353,7 +361,7 @@ test('unsupported communication rejects send and explicit deadline stops one bac
 // result after a parent has read the corresponding process event.
 test('completed read retains unresolved input delivery exactly once per receipt', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const started = await f.run({ delivery: 'unknown' }, { extra: ['--interactive'] });
+  const started = await f.run({ delivery: 'unknown' });
   await f.initialized(started);
   const input = '  追加检查。\r\nDo not retry automatically.\n';
   await fs.writeFile(path.join(f.workspace, 'reply.txt'), input);
@@ -418,21 +426,27 @@ test('installed CLI rejects invalid arguments and stdin before side effects', { 
 
 // Test Value Gate: installed configuration must carry explicit false through
 // plan, runner, worker and wire while public send and lifecycle remain correct.
-test('installed communication false rejects send and preserves result and stop', { timeout: testTimeoutMs }, async (t) => {
+test('installed communication opt-outs reject send and preserve result, resume and stop', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  f.snapshot.values.subagentCommands[0].communication = false; await f.save();
   const refused = await f.run({}, { extra: ['--interactive'] });
-  assert.equal(refused.code, 1);
-  assert.equal(field(refused.stderr, 'code'), 'communicationDisabled');
+  assert.equal(refused.code, 2);
+  assert.equal(field(refused.stderr, 'code'), 'argumentsInvalid');
   assert.equal(refused.run, undefined);
   assert.equal(await fs.stat(f.generations).catch(() => null), null);
-  const started = await f.run(); await f.initialized(started);
+  const optedOut = await f.run({ finishImmediately: true }, { extra: ['--no-interactive'] });
+  await f.initialized(optedOut);
+  assert.equal((await optedOut.observed()).request.communication, false);
+  await f.stopped(optedOut.run);
+  f.snapshot.values.subagentCommands[0].communication = false; await f.save();
+  const started = await f.run({ resume: true }); await f.initialized(started);
   const observed = await started.observed();
   assert.equal(observed.request.communication, false);
   assert.equal(observed.request.runtime.communication, undefined);
   assert.equal(observed.request.runtime.toolkit, undefined);
   const ready = await f.command(['wait', '--run', started.run, '--timeout-ms', '0']);
-  assert.equal(field(ready.stdout, 'communication'), 'false');
+  assert.equal(field(ready.stdout, 'communication'), undefined);
+  const json = await f.command(['read', '--run', started.run, '--meta', '--json']);
+  assert.equal(JSON.parse(json.stdout).communication, false);
   assert.equal(field(ready.stdout, 'communication_status'), undefined);
   assert.equal(field(ready.stdout, 'communication_transport'), undefined);
   const rejected = await f.command(['send', '--run', started.run, '--text', 'Do not submit.']);
@@ -441,6 +455,10 @@ test('installed communication false rejects send and preserves result and stop',
   const result = await f.command(['read', '--run', started.run]);
   successful(result, 'read'); assert.deepEqual(blocks(result.stdout, 'FINAL'), ['Complete final answer.']);
   successful(await f.command(['stop', '--run', started.run]), 'stop');
+  const resumed = await f.resume(started, 'Continue without communication.', { resume: true, finishImmediately: true });
+  await f.initialized(resumed);
+  assert.equal((await resumed.observed()).request.communication, false);
+  await f.stopped(started.run);
 });
 
 // Test Value Gate: command communication must retain process messages and a
@@ -448,7 +466,7 @@ test('installed communication false rejects send and preserves result and stop',
 test('completed command communication retains its question and final result', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
   const finalText = 'Unfinished: the required parent answer is not available.';
-  const started = await f.run({ descriptor: { status: 'enabled', transport: 'command', passiveDelivery: 'turn-boundary' }, messages: ['Which target is required?'], finishImmediately: true, finalText }, { extra: ['--interactive'] });
+  const started = await f.run({ descriptor: { status: 'enabled', transport: 'command', passiveDelivery: 'turn-boundary' }, messages: ['Which target is required?'], finishImmediately: true, finalText });
   await f.initialized(started); await f.waitTerminal(started.run);
   const result = await f.command(['read', '--run', started.run]);
   successful(result, 'read'); assert.equal(field(result.stdout, 'state'), 'completed');
@@ -458,13 +476,109 @@ test('completed command communication retains its question and final result', { 
   assert.equal(send.code, 1); assert.equal(field(send.stderr, 'code'), 'runEnded');
 });
 
+test('installed ACP v1 can receive again in a second turn without ACP updates', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  f.snapshot.values.subagentCommands = [{
+    key: 'fixture', adapter: 'acp', acpPreset: 'custom', acpCommand: process.execPath,
+    args: [fileURLToPath(new URL('./fixtures/acp-agent.mjs', import.meta.url))],
+  }];
+  await f.save();
+  const waitMs = windows ? '30000' : '7500';
+  for (const secondTurnEvidence of ['bridge', 'receive']) {
+    const stateDir = path.join(f.directory, secondTurnEvidence);
+    await fs.mkdir(stateDir);
+    const started = await f.run({}, { env: {
+      ACP_TEST_TRACE: path.join(stateDir, 'acp.jsonl'),
+      ACP_TEST_CASE: JSON.stringify({ version: 1, bridge: 'passive', secondTurnEvidence }),
+    } });
+    successful(started, 'run');
+    const { directory } = await f.evidence(started.run);
+    const waitArgs = ['wait', '--run', started.run, '--timeout-ms', waitMs];
+    const first = await f.command([...waitArgs, '--since', '0']);
+    assert.deepEqual(blocks(first.stdout, 'MESSAGE'), ['blocked on the parent'], first.stdout + first.stderr);
+    successful(await f.command(['send', '--run', started.run, '--text', 'Start another turn.']), 'send');
+    await fs.writeFile(path.join(stateDir, 'finish-turn-1.flag'), '');
+
+    const second = await f.command(waitArgs);
+    successful(second, 'wait');
+    assert.equal(field(second.stdout, 'awaiting_parent'), 'true');
+    assert.deepEqual(blocks(second.stdout, 'MESSAGE'), secondTurnEvidence === 'bridge' ? ['Question from turn two'] : []);
+    await assert.rejects(fs.access(path.join(directory, 'answer.md')), { code: 'ENOENT' });
+    successful(await f.command(['send', '--run', started.run, '--text', 'Answer from the parent.']), 'send');
+    const { result, snapshot } = await f.stopped(started.run);
+    assert.equal(result.state, 'completed');
+    assert.equal(snapshot.awaitingParent, false);
+    assert.equal(await fs.readFile(path.join(directory, 'answer.md'), 'utf8'), 'Answer from the parent.');
+  }
+});
+
+test('wait ignores stale awaiting flags outside running and closing clears a live receive', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const started = await f.run({ readyGate: true, closingBeforeGate: true, answerGate: true });
+  successful(started, 'run');
+  const observed = await started.observed();
+  const wait = (...options) => f.command(['wait', '--run', started.run, '--json', ...options]);
+  const checkStaleFlag = async (state) => {
+    const { directory, snapshot } = await f.evidence(started.run);
+    assert.equal(snapshot.state, state);
+    assert.equal(snapshot.awaitingParent, false);
+    const target = path.join(directory, 'snapshot.json');
+    await fs.writeFile(target, JSON.stringify({ ...snapshot, awaitingParent: true }));
+    try {
+      const receipt = await wait('--timeout-ms', '0');
+      const data = JSON.parse(receipt.stdout);
+      assert.equal(data.status, 'timeout');
+      assert.equal(data.runs[0].state, state);
+      assert.equal(data.runs[0].awaiting_parent, undefined);
+    } finally {
+      await fs.writeFile(target, JSON.stringify(snapshot));
+    }
+  };
+  await checkStaleFlag('starting');
+  await f.initialized(started);
+
+  const { command, args } = observed.request.runtime.communication.script;
+  const receive = spawn(command, [...args, 'receive'], { cwd: f.workspace, stdio: 'ignore', windowsHide: true });
+  const closed = new Promise((resolve, reject) => { receive.once('close', resolve); receive.once('error', reject); });
+  t.after(() => { if (receive.exitCode === null) receive.kill(); });
+  assert.equal(JSON.parse((await wait('--timeout-ms', windows ? '30000' : '5000')).stdout).runs[0].awaiting_parent, true);
+  await started.finish();
+  await eventually(async () => (await f.evidence(started.run)).snapshot.state === 'closing', 'worker enters closing');
+  await checkStaleFlag('closing');
+  assert.equal(await closed, 0);
+  await fs.writeFile(path.join(started.runDirectory, 'answer'), '');
+  assert.equal((await f.stopped(started.run)).snapshot.awaitingParent, false);
+});
+
 // Test Value Gate: a zero-bridge plugin adapter mounts worker-owned
 // start.runtime.communication.mcpServer verbatim and coordinates turn-boundary
 // follow-ups solely via idle/drain without implementing MCP or file-bridge code.
 test('worker-owned communication channel serves MCP tools and idle/drain turn-boundary end-to-end', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
+  const other = await f.run({ readyGate: true, communication: false });
   const runStateDir = path.join(f.directory, 'zero-bridge-state');
   await fs.mkdir(runStateDir);
+  const preload = path.join(f.directory, 'observe-outbox-unlink.mjs');
+  await fs.writeFile(preload, `
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+if (path.basename(process.argv[1] ?? '') === 'worker.mjs') {
+  const unlink = fs.unlink;
+  const stateDir = process.env.ZERO_BRIDGE_STATE;
+  let observed = false;
+  fs.unlink = async (target) => {
+    const parent = path.dirname(target);
+    if (!observed && path.basename(parent) === 'outbox' && path.extname(target) === '.json') {
+      observed = true;
+      const snapshot = await fs.readFile(path.join(path.dirname(parent), 'snapshot.json'), 'utf8');
+      await fs.writeFile(path.join(stateDir, 'before-unlink.json'), snapshot);
+      while (!await fs.stat(path.join(stateDir, 'release-outbox')).catch(() => null)) await delay(10);
+    }
+    return unlink(target);
+  };
+}
+`);
   const thinAdapter = path.join(f.directory, 'zero-bridge-adapter.mjs');
   await fs.writeFile(thinAdapter, String.raw`
 import fs from 'node:fs/promises';
@@ -541,17 +655,26 @@ lines.on('line', (line) => {
       });
       const sent = await callMcp('tools/call', { name: 'send_parent', arguments: { text: 'Need parent clarification via worker MCP.' } });
       if (sent.result.isError) throw new Error('send_parent failed: ' + JSON.stringify(sent));
-      const received = await callMcp('tools/call', { name: 'receive_parent', arguments: { timeoutMs: 10000 } });
-      const raw = received.result.content[0].text;
-      const match = /^receive_parent: received\nBEGIN_MESSAGE:([0-9a-f]{8})\n([\s\S]*)\nEND_MESSAGE:\1\n$/.exec(raw);
-      if (!match) throw new Error('Unexpected receive_parent response: ' + raw);
-      const midTurn = match[2];
-      await fs.writeFile(path.join(stateDir, 'midturn.json'), JSON.stringify({ midTurn }));
+      const receive = async () => {
+        const received = await callMcp('tools/call', { name: 'receive_parent', arguments: { timeoutMs: 180000 } });
+        const raw = received.result.content[0].text;
+        const match = /^receive_parent: received\nBEGIN_MESSAGE:([0-9a-f]{8})\n([\s\S]*)\nEND_MESSAGE:\1\n$/.exec(raw);
+        if (!match) throw new Error('Unexpected receive_parent response: ' + raw);
+        return match[2];
+      };
+      const midTurn = await receive();
+      await fs.writeFile(path.join(stateDir, 'first-response'), '');
+      const second = await callMcp('tools/call', { name: 'send_parent', arguments: { text: 'Need a second clarification.' } });
+      if (second.result.isError) throw new Error('send_parent failed: ' + JSON.stringify(second));
+      const followUp = await receive();
+      await fs.writeFile(path.join(stateDir, 'midturn.json'), JSON.stringify({ midTurn, followUp }));
       await waitFile('end-turn-1');
+      await emit({ type: 'message', text: 'A question that arrived after the reply was queued.' });
       await emit({ type: 'idle' });
       const turn2Signal = await nextTurnOrDrain();
       if (turn2Signal.type !== 'message') throw new Error('Expected message after first idle, got ' + turn2Signal.type);
       await emit({ type: 'delivery', id: turn2Signal.id, status: 'submitted' });
+      const lateReply = await receive();
       await emit({ type: 'idle' });
       const drainSignal = await nextTurnOrDrain();
       if (drainSignal.type !== 'drain') throw new Error('Expected drain after second idle, got ' + drainSignal.type);
@@ -562,7 +685,7 @@ lines.on('line', (line) => {
         state: 'completed',
         generationStarted: true,
         backendExitCode: 0,
-        text: JSON.stringify({ midTurn, turn2: turn2Signal.text }),
+        text: JSON.stringify({ midTurn, followUp, turn2: turn2Signal.text, lateReply }),
       });
       process.exit(0);
     })().catch(async (error) => {
@@ -593,32 +716,132 @@ if (process.argv[3] === 'show') {
 `);
   f.snapshot.values.subagentCommands = [{ key: 'fixture', ...pluginBinding }];
   await f.save();
-  const env = { AW_COMMAND_HOST: JSON.stringify(host), ZERO_BRIDGE_STATE: runStateDir };
-  const started = await f.run({}, { env, extra: ['--interactive'] });
+  const env = { AW_COMMAND_HOST: JSON.stringify(host), ZERO_BRIDGE_STATE: runStateDir, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` };
+  const waitMs = windows ? '30000' : '10000';
+  const started = await f.run({}, { env, extra: ['--wait-ms', waitMs] });
   successful(started, 'run');
-  const waited = await f.command(['wait', '--run', started.run, '--timeout-ms', '5000', '--since', '0'], { env });
-  successful(waited, 'wait');
-  assert.deepEqual(blocks(waited.stdout, 'MESSAGE'), ['Need parent clarification via worker MCP.']);
-  successful(await f.command(['send', '--run', started.run, '--text', '-'], { env, stdin: 'Mid-turn reply via MCP.' }), 'send');
+  assert.equal(field(started.stdout, 'state'), 'running');
+  assert.equal(field(started.stdout, 'awaiting_parent'), 'true');
+  assert.equal(field(started.stdout, 'next_since'), '1');
+  assert.deepEqual(blocks(started.stdout, 'MESSAGE'), ['Need parent clarification via worker MCP.']);
+  const wait = async (options = []) => {
+    const response = await f.command(['wait', '--run', started.run, '--timeout-ms', waitMs, ...options], { env });
+    successful(response, 'wait');
+    assert.equal(field(response.stdout, 'status'), 'events');
+    return response.stdout;
+  };
+  for (const options of [[], ['--mode', 'all', '--run', other.run], []]) {
+    const output = await wait(options);
+    assert.equal(field(output, 'awaiting_parent'), 'true');
+    assert.equal(field(output, 'next_since'), '1');
+    assert.deepEqual(blocks(output, 'MESSAGE'), ['Need parent clarification via worker MCP.']);
+  }
+  const missing = 'aw8-' + 'z'.repeat(11) + '-' + 'z'.repeat(22);
+  for (const mode of ['any', 'all']) {
+    const mixed = await f.command(['wait', '--run', started.run, '--run', missing, '--mode', mode, '--timeout-ms', '0', '--json'], { env });
+    assert.equal(mixed.code, 1);
+    const receipt = JSON.parse(mixed.stdout);
+    assert.equal(receipt.status, 'events');
+    assert.equal(receipt.runs[0].awaiting_parent, true);
+    assert.equal(receipt.runs[1].code, 'runUnavailable');
+  }
+  try {
+    successful(await f.command(['send', '--run', started.run, '--text', '-'], { env, stdin: 'Mid-turn reply via MCP.' }), 'send');
+    const beforeUnlink = await eventually(async () => JSON.parse(await fs.readFile(path.join(runStateDir, 'before-unlink.json'), 'utf8')),
+      'delivery snapshot before outbox unlink');
+    assert.equal(beforeUnlink.awaitingParent, false);
+    assert.equal(beforeUnlink.lastDeliveredSeq, 1);
+    await eventually(() => fs.stat(path.join(runStateDir, 'first-response')), 'child observing its receive response');
+    const pending = await f.command(['wait', '--run', started.run, '--timeout-ms', '0'], { env });
+    successful(pending, 'wait');
+    assert.equal(field(pending.stdout, 'status'), 'timeout');
+    assert.deepEqual(blocks(pending.stdout, 'MESSAGE'), []);
+  } finally { await fs.writeFile(path.join(runStateDir, 'release-outbox'), ''); }
+  const followUp = await wait();
+  assert.equal(field(followUp, 'awaiting_parent'), 'true');
+  assert.equal(field(followUp, 'next_since'), '2');
+  assert.deepEqual(blocks(followUp, 'MESSAGE'), ['Need a second clarification.']);
+  const replay = await wait(['--since', '0']);
+  assert.equal(field(replay, 'awaiting_parent'), undefined);
+  assert.deepEqual(blocks(replay, 'MESSAGE'), ['Need parent clarification via worker MCP.', 'Need a second clarification.']);
+  assert.deepEqual(blocks(await wait(['--since', '1']), 'MESSAGE'), ['Need a second clarification.']);
+  successful(await f.command(['send', '--run', started.run, '--text', 'Second MCP reply.'], { env }), 'send');
   const midTurnObserved = await eventually(
     async () => JSON.parse(await fs.readFile(path.join(runStateDir, 'midturn.json'), 'utf8')),
     'mid-turn MCP receive_parent',
   );
   assert.equal(midTurnObserved.midTurn, 'Mid-turn reply via MCP.');
+  assert.equal(midTurnObserved.followUp, 'Second MCP reply.');
+  const noWake = await f.command(['wait', '--run', started.run, '--timeout-ms', '0'], { env });
+  assert.equal(field(noWake.stdout, 'status'), 'timeout');
+  assert.equal(field(noWake.stdout, 'awaiting_parent'), undefined);
   // Send a second parent message while Turn 1 is still active (no receive_parent waiting).
   // Worker must hold it until the adapter emits idle!
   successful(await f.command(['send', '--run', started.run, '--text', 'Turn-2 follow-up via idle.'], { env }), 'send');
   await new Promise((resolve) => setTimeout(resolve, 120));
   assert.equal(await fs.stat(path.join(runStateDir, 'v8-messages.jsonl')).catch(() => null), null);
   await fs.writeFile(path.join(runStateDir, 'end-turn-1'), '');
+  const lateQuestion = await wait();
+  assert.equal(field(lateQuestion, 'awaiting_parent'), 'true');
+  assert.equal(field(lateQuestion, 'next_since'), '3');
+  assert.deepEqual(blocks(lateQuestion, 'MESSAGE'), ['A question that arrived after the reply was queued.']);
+  successful(await f.command(['send', '--run', started.run, '--text', 'Answer the new question.'], { env }), 'send');
   await f.waitTerminal(started.run);
   const result = await f.command(['read', '--run', started.run], { env });
   successful(result, 'read');
   assert.equal(field(result.stdout, 'state'), 'completed');
   assert.deepEqual(JSON.parse(blocks(result.stdout, 'FINAL')[0]), {
     midTurn: 'Mid-turn reply via MCP.',
+    followUp: 'Second MCP reply.',
     turn2: 'Turn-2 follow-up via idle.',
+    lateReply: 'Answer the new question.',
   });
   const evidence = await f.stopped(started.run);
   assert.equal(await fs.stat(path.join(evidence.directory, 'bridge')).catch(() => null), null);
+});
+
+test('legacy outbox records without ackSeq fall back to 0 instead of swallowing later questions', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const started = await f.run({
+    readyGate: true,
+    descriptor: { status: 'enabled', transport: 'command', passiveDelivery: 'none' },
+  });
+  successful(started, 'run');
+  const observed = await started.observed();
+  await f.initialized(started);
+  const { directory } = await f.evidence(started.run);
+  const legacyId = 'a'.repeat(32);
+  await fs.writeFile(
+    path.join(directory, 'outbox', `${String(Date.now()).padStart(16, '0')}-0-${legacyId}.json`),
+    JSON.stringify({ id: legacyId, text: 'Legacy reply without ackSeq', phase: 'queued' }),
+    { mode: 0o600 },
+  );
+  const { command, args } = observed.request.runtime.communication.script;
+  const runBridge = (bridgeArgs) => new Promise((resolve, reject) => {
+    const child = spawn(command, [...args, ...bridgeArgs], { cwd: f.workspace, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let stdout = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.once('error', reject);
+    child.once('close', (code) => resolve({ code, stdout }));
+  });
+  const sent = await runBridge(['send', '--text', 'Question after legacy enqueue']);
+  assert.equal(sent.code, 0);
+  const first = await runBridge(['receive', '--timeout-ms', windows ? '30000' : '5000']);
+  assert.equal(first.code, 0);
+  assert.match(first.stdout, /Legacy reply without ackSeq/);
+  const second = spawn(command, [...args, 'receive', '--timeout-ms', windows ? '30000' : '5000'], {
+    cwd: f.workspace, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  const secondDone = new Promise((resolve, reject) => { second.once('close', resolve); second.once('error', reject); });
+  t.after(() => { if (second.exitCode === null) second.kill(); });
+  const woke = await f.command(['wait', '--run', started.run, '--timeout-ms', windows ? '30000' : '5000']);
+  successful(woke, 'wait');
+  assert.equal(field(woke.stdout, 'status'), 'events');
+  assert.equal(field(woke.stdout, 'awaiting_parent'), 'true');
+  assert.deepEqual(blocks(woke.stdout, 'MESSAGE'), ['Question after legacy enqueue']);
+  assert.equal((await f.evidence(started.run)).snapshot.lastDeliveredSeq, 0);
+  successful(await f.command(['send', '--run', started.run, '--text', 'Second reply']), 'send');
+  assert.equal(await secondDone, 0);
+  await started.finish();
+  assert.equal((await f.stopped(started.run)).result.state, 'completed');
 });

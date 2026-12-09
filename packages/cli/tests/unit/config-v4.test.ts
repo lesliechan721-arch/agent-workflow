@@ -96,14 +96,19 @@ describe('Config Definition v4 CLI boundaries', () => {
       { key: 'codex-app', adapter: 'codex', codexCliSource: 'app', codexBypassHookTrust: true, communication: false, resume: true },
       { key: 'codex-cli', adapter: 'codex', codexCliSource: 'cli', codexBypassHookTrust: false, communication: true, resume: false },
       { key: 'codex-auto', adapter: 'codex', codexCliSource: 'auto', codexBypassHookTrust: true, codexProfile: 'advanced' },
-      { key: 'agy', adapter: 'antigravity', communication: false, args: ['--model', 'backend-default'],
+      { key: 'agy', adapter: 'acp', acpPreset: 'agy', acpCommand: process.execPath, acpInspectMode: 'static',
+        acpMode: 'review', communication: false, args: ['--fixture'],
         env: { ORDINARY: 'literal' }, envFrom: { TOKEN: 'HOST_TOKEN' } },
       { key: 'local-adapter', adapter: 'plugin', plugin: 'fixture/adapter', subcommand: 'inspect',
         options: { model: 'fixture-model' }, communication: true },
-      ...['codex', 'claude-code', 'antigravity'].flatMap((adapter) =>
+      ...['codex', 'claude-code', 'acp'].flatMap((adapter) =>
         ['default', 'auto', 'full-access'].map((permissionMode) => ({
           key: `${adapter}-${permissionMode}-permission`, adapter, permissionMode, communication: false,
+          ...(adapter === 'acp' && { acpPreset: 'agy' }),
         }))),
+      ...['opencode', 'copilot', 'grok', 'gemini', 'kimi', 'qwen', 'kiro', 'custom'].map((acpPreset) => ({
+        key: acpPreset, adapter: 'acp', acpPreset, ...(acpPreset === 'custom' && { acpCommand: process.execPath }),
+      })),
     ];
     const external = { executor: 'claude-catalog', model: 'fixture-review', efforts: ['high'] };
     const sharedPool = { scope: 'prefer', candidates: [{ executor: 'native' }, { ...external, useWhen: 'review changes' }] };
@@ -129,24 +134,32 @@ describe('Config Definition v4 CLI boundaries', () => {
       { ...commands[0], models: [{ id: 'duplicate' }, { id: 'duplicate' }] },
       { ...commands[2], adapter: 'oracle' }, { ...commands[2], adapter: 'claude-code' },
       ...['', '  ', '\0', 'x'.repeat(4097)].map((codexProfile) => ({ ...commands[2], codexProfile })),
-      ...['codex', 'claude-code', 'antigravity', 'plugin'].flatMap((adapter) =>
+      ...['codex', 'claude-code', 'acp', 'plugin'].flatMap((adapter) =>
         ['false', 0, null].map((communication) => ({ key: 'invalid', adapter, communication,
+          ...(adapter === 'acp' && { acpPreset: 'agy' }),
           ...(adapter === 'plugin' ? { plugin: 'fixture/adapter', subcommand: 'inspect' } : {}) }))),
       ...['false', 0, null].map((resume) => ({ ...commands[4], resume })),
       ...['cli-path', false, null].map((codexCliSource) => ({ ...commands[4], codexCliSource })),
       ...['false', 0, null].map((codexBypassHookTrust) => ({ ...commands[4], codexBypassHookTrust })),
-      ...['claude-code', 'antigravity', 'plugin'].flatMap((adapter) => [
+      ...['claude-code', 'acp', 'plugin'].flatMap((adapter) => [
         { key: 'foreign', adapter, codexCliSource: 'auto',
+          ...(adapter === 'acp' && { acpPreset: 'agy' }),
           ...(adapter === 'plugin' ? { plugin: 'fixture/adapter', subcommand: 'inspect' } : {}) },
         { key: 'foreign', adapter, codexBypassHookTrust: false,
+          ...(adapter === 'acp' && { acpPreset: 'agy' }),
           ...(adapter === 'plugin' ? { plugin: 'fixture/adapter', subcommand: 'inspect' } : {}) },
       ]),
-      ...['codex', 'claude-code', 'antigravity'].flatMap((adapter) =>
-        ['skip', '', false, null].map((permissionMode) => ({ key: 'invalid', adapter, permissionMode }))),
+      ...['codex', 'claude-code', 'acp'].flatMap((adapter) =>
+        ['skip', '', false, null].map((permissionMode) => ({ key: 'invalid', adapter, permissionMode, ...(adapter === 'acp' && { acpPreset: 'agy' }) }))),
       ...['default', 'auto', 'full-access'].flatMap((permissionMode) => [
         { key: 'invalid', adapter: 'custom', command: process.execPath, permissionMode },
         { key: 'invalid', adapter: 'custom-managed', commandId: 'fixture/adapter', permissionMode },
       ]),
+      { key: 'invalid', adapter: 'antigravity' },
+      { key: 'invalid', adapter: 'acp' },
+      { ...commands[7], acpPreset: 'unknown' },
+      { ...commands[7], acpInspectMode: 'unknown' },
+      { ...commands[4], acpPreset: 'agy' },
       { ...commands[7], mode: 'bundle' },
       { ...commands[7], command: process.execPath },
       { ...commands[8], plugin: 'unqualified' },

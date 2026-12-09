@@ -33,6 +33,7 @@ for (const backend of ['codex', 'claude']) test(`${backend}: installed v8 preser
   assert.equal(captured[0].environment.OPENAI_API_KEY, 'synthetic-test-key');
   if (backend === 'codex') {
     const start = captured.find((value) => value.input?.method === 'thread/start').input.params;
+    assert.equal(start.config.mcp_servers[f.request.runtime.communication.serverName].tool_timeout_sec, 1860);
     assert.equal(start.model, 'chosen-model'); assert.equal(start.config.model, undefined); assert.equal(start.config.sandbox_mode, 'workspace-write'); assert.equal(start.config.approval_policy, 'on-request');
     const turn = captured.find((value) => value.input?.method === 'turn/start').input.params;
     assert.equal(turn.effort, 'high'); assert.ok(turn.input[0].text.startsWith(f.request.prompt));
@@ -218,14 +219,16 @@ test('Claude: explicit deny rules match required MCP names without guessing othe
   }
 });
 
-// Test Value Gate: real adapterMain must reject a known deny before backend or
-// model input, while communication=false passes the original policy unchanged.
-for (const source of ['argv', 'inline settings', 'settings file']) test(`Claude: ${source} denial fails before submission and remains valid with communication disabled`, { skip: !supported, timeout: testTimeoutMs }, async (t) => {
+// Test Value Gate: across Adapter v8 and the real subprocess boundary, a
+// blocked private tool must leave the original policy and prompt in effect.
+for (const source of ['argv', 'inline settings', 'settings file', 'settings ask']) test(`Claude: ${source} restricts communication while the task completes`, { skip: !supported, timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t, 'claude');
   const rule = `mcp__aw_parent_${f.request.run.id}__*`;
-  const settings = JSON.stringify({ permissions: { deny: [rule] }, env: { PRIVATE_VALUE: 'SYNTHETIC_VALUE_NEVER_REPORT' } });
+  const kind = source === 'settings ask' ? 'ask' : 'deny';
+  const settings = JSON.stringify({ permissions: { [kind]: [rule] }, env: { PRIVATE_VALUE: 'SYNTHETIC_VALUE_NEVER_REPORT' } });
+  f.request.permissionMode = kind === 'ask' ? 'full-access' : 'auto';
   if (source === 'argv') f.request.args = ['--disallowedTools', `Read,${rule}`];
-  else if (source === 'inline settings') f.request.args = [`--settings=${settings}`];
+  else if (source !== 'settings file') f.request.args = [`--settings=${settings}`];
   else {
     await fs.writeFile(path.join(f.workspace, 'explicit settings.json'), settings);
     f.request.args = ['--settings', 'explicit settings.json'];
@@ -233,20 +236,34 @@ for (const source of ['argv', 'inline settings', 'settings file']) test(`Claude:
   const original = [...f.request.args];
   const denied = f.start(); denied.send(f.request);
   const result = await denied.waitFor('result');
-  assert.equal(result.state, 'failed'); assert.equal(result.generationStarted, false);
-  assert.equal(result.code, 'communicationToolDenied');
+  assert.equal(result.state, 'completed'); assert.equal(result.generationStarted, true);
+  const ready = denied.frames.find((frame) => frame.type === 'ready');
+  assert.deepEqual(ready.initialization.capabilities.communication, { status: 'unsupported' });
+  assert.deepEqual(ready.diagnostics.map(({ code }) => code), [kind === 'ask' ? 'communicationToolApprovalRequired' : 'communicationToolDenied']);
   assert.equal(JSON.stringify(result).includes('SYNTHETIC_VALUE_NEVER_REPORT'), false);
-  assert.equal(denied.frames.some((frame) => frame.type === 'ready'), false);
   assert.equal((await denied.exit).code, 0);
-  await assert.rejects(fs.access(f.capture), { code: 'ENOENT' });
   await assert.rejects(fs.access(path.join(f.request.runtime.directory, 'communication')), { code: 'ENOENT' });
-  f.request.communication = false;
-  const ordinary = f.start(); ordinary.send(f.request);
-  assert.deepEqual((await ordinary.waitFor('ready')).initialization.capabilities.communication, { status: 'disabled' });
-  assert.equal((await ordinary.waitFor('result')).state, 'completed');
-  assert.equal((await ordinary.exit).code, 0);
   const captured = await f.captured();
-  assert.deepEqual(captured[0].args.slice(-original.length), original);
+  const modeArgs = kind === 'ask' ? ['--dangerously-skip-permissions'] : ['--permission-mode', 'auto'];
+  assert.deepEqual(captured[0].args.slice(-(original.length + modeArgs.length)), [...original, ...modeArgs]);
+  assert.equal(captured[0].args.includes('--mcp-config'), false);
+  assert.equal(captured.find(({ input }) => input?.type === 'user').input.message.content[0].text, f.request.prompt);
+});
+
+test('Claude: invalid settings and missing executables still fail before input', { skip: !supported, timeout: testTimeoutMs }, async (t) => {
+  for (const code of ['claudeSettingsInvalid', 'executableNotFound']) {
+    const f = await fixture(t, 'claude');
+    if (code === 'claudeSettingsInvalid') f.request.args = ['--settings', '{"permissions":{"ask":42}}'];
+    else f.environment.PATH = f.workspace;
+    const run = f.start(); run.send(f.request);
+    const result = await run.waitFor('result');
+    assert.equal(result.state, 'failed');
+    assert.equal(result.code, code);
+    assert.equal(result.generationStarted, false);
+    assert.equal(run.frames.some(({ type }) => type === 'ready'), false);
+    assert.equal((await run.exit).code, 0);
+    await assert.rejects(fs.access(f.capture), { code: 'ENOENT' });
+  }
 });
 
 // Test Value Gate: a valid but foreign backend configuration must not silently

@@ -13,7 +13,7 @@ test('explicit resume continues the same run in an independent execution with fr
   const first = await f.run({ resume: true, readyGate: true, messages: ['Old unread message.'], finalText: 'Old final.' }, {
     // The execution deadline must leave room for native Windows setup and
     // assertions. The test itself still has the normal fixture deadline.
-    env: { SOURCE: 'original-host-value' }, extra: ['--interactive', '--model', 'original-model', '--reasoning-effort', 'original-effort', '--deadline-ms', '120000'],
+    env: { SOURCE: 'original-host-value' }, extra: ['--model', 'original-model', '--reasoning-effort', 'original-effort', '--deadline-ms', '120000'],
   });
   assert.equal(first.code, 0); assert.equal(field(first.stdout, 'state'), 'starting');
   await f.initialized(first);
@@ -40,8 +40,9 @@ test('explicit resume continues the same run in an independent execution with fr
   }
   await f.rotate();
   const text = 'Only the new task.\r\n继续检查。\n';
-  const resumed = await f.resume(first, text, { resume: true, readyGate: true, finalText: 'New final.' }, { env: { SOURCE: 'current-host-value' }, extra: ['--interactive'] });
+  const resumed = await f.resume(first, text, { resume: true, readyGate: true, finalText: 'New final.' }, { env: { SOURCE: 'current-host-value' } });
   await f.initialized(resumed); assert.equal(field(resumed.stdout, 'run'), first.run);
+  assert.equal(resumed.stdout, `run ${first.run} state=starting prev_execution=${before.meta.executionId}\n`);
   const observed = await resumed.observed();
   assert.equal(observed.request.prompt, text); assert.equal(observed.request.sessionId, 'fixture-session');
   assert.deepEqual(observed.request.execution, { executor: 'fixture', model: 'original-model', reasoningEffort: 'original-effort' });
@@ -77,7 +78,9 @@ test('session before ready survives repeated failed executions and remains resum
   assert.equal(first.code, 0); assert.equal(field(first.stdout, 'state'), 'starting');
   await f.stopped(first.run);
   const firstResult = await f.command(['read', '--run', first.run]);
-  successful(firstResult, 'read'); assert.equal(field(firstResult.stdout, 'resume'), 'pending');
+  successful(firstResult, 'read'); assert.equal(field(firstResult.stdout, 'resume'), undefined);
+  const metadata = await f.command(['read', '--run', first.run, '--meta', '--json']);
+  assert.equal(JSON.parse(metadata.stdout).resume, 'pending');
   const failed = await f.resume(first, 'Retry original session.', { initializationFailure: true });
   assert.equal(failed.code, 0); assert.equal(field(failed.stdout, 'state'), 'starting');
   await f.stopped(first.run);

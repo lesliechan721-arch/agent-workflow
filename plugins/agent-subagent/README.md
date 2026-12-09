@@ -30,18 +30,19 @@ aw plugin install agent-subagent --scope user
 
 - **零必填路由配置（支持 `common` 跨平台共享，也可按平台覆盖）**：
   - `routingMode`：默认 `auto`（常规单席任务优先宿主原生省冷启动；遇异构、外部专长或已配外部候选池时启用允许的外部执行器）；设为 `native-only` 即作为**全局默认禁外发护栏**，拦截所有插件候选池中的外部成员（仅当任务允许外发且用户当轮口头点名外部执行器时放行）。
-  - `budgetProfile`：默认 `balanced`（`fast`→低、`standard`→中、`strong`→高、`frontier`→高/顶，不自动开 `ultra`）；可选 `economy` / `quality`，同时驱动运行时 `inspect` 预计算 `[tier_efforts]`/`[tier_variants]` 与原生档位预算锚点。
+  - `budgetProfile`：默认 `balanced`（`fast`→低、`standard`→中、`strong`→高、`frontier`→高/顶，不自动开 `ultra`）；可选 `economy` / `quality`，同时驱动运行时 `inspect` 预计算 `tier_efforts` 与原生档位预算锚点。
   - `defaultPool`（可选，统一 `CandidatePool` 对象 `{ scope: "prefer" | "strict", candidates: CandidateEntry[1..32] }`）：
     - 每条候选支持 `{ executor?, model?, tiers?, efforts?, useWhen? }`：`tiers`（4 档多选集合）与 `useWhen`（场景条件）做 AND 硬过滤，留空表示不限；`efforts`（推理强度多选集合）留空时按任务原始档位取预算基线，选定单一强度即锁死，选定多项时由任务轻重直选；
     - `scope: "prefer"`（推荐）优先池内匹配，缺口落入下一层；`scope: "strict"` 封闭于本池（仅在因禁外发或全局仅原生剥离外部项时降级 `prefer` 防死锁），全排空或全不可用且无池内兜底时停报缺口；
     - `common` 层允许为外部执行器锁定模型与强度，`native` 仅占位；需精确锁某宿主原生模型或强度时在对应平台层配置。
   - `native`（可选，仅按平台配置，`platformOnly: true`）：原生模型策略对象 `{ modelsPolicy?: "merge" | "override", models?: ModelCatalogRule[] }`，支持精确模型 ID 与 `*` 通配的三态 `routingScope`（`auto` / `explicit-only` / `disabled`）、`tiers` 档位画像、`efforts`、`defaultEffort`、`default` 与专长说明；Antigravity 平台默认预置 `claude-*`（`explicit-only`）与 `gemini-pro-orchestrator*`（`disabled`）。
 - **外部执行器注册表（`subagentCommands[]`）**：
-  - 内建 `codex`、`claude-code`、`antigravity` 及已安装的 `plugin` 适配器，全部基于工作区目录运行；支持 `description`、`routingScope`（`auto` | `explicit-only`）、`modelsPolicy`（`merge` | `override`）、`models[]`（同 `modelCatalogRule` 规则合同，支持通配与三态 `routingScope`）、`communication`、`resume`、`permissionMode` 等。
-  - 在配置界面选择已安装的 Adapter v8 插件子命令即可填充绑定。例如安装 `official/subagent-acp` 后选择 `grok`。可通过本地开发 Catalog 分发自己的独立命令插件。
+  - 内建 `codex`、`claude-code`、`acp` 及已安装的 `plugin` 适配器，全部基于工作区目录运行；支持 `description`、`routingScope`（`auto` | `explicit-only`）、`modelsPolicy`（`merge` | `override`）、`models[]`（同 `modelCatalogRule` 规则合同，支持通配与三态 `routingScope`）、`communication`、`resume`、`permissionMode` 等。
+  - 内建 `acp` 适配器统一提供 9 个预设（`agy`、`opencode`、`copilot`、`grok`、`gemini`、`kimi`、`qwen`、`kiro`、`custom`），全平台通过私有 stdio MCP 支持双向通信，其中 `agy` 预设支持 `auto` / `full-access`、eager MCP 工具暴露与分离模型/推理强度。
+  - 如需接入非 ACP 或非 MCP 的自定义外部后端，在配置界面选择已安装的 `adapter: "plugin"`（Adapter v8）命令插件子命令即可填充绑定，也可通过本地开发 Catalog 分发自己的独立命令插件。
 - **外部执行器懒加载定向自省（`inspect`）**：
-  - 绝不为 `prefer` 池预先扫描池外执行器；仅对进入本轮范围且省略模型/强度或含家族通配的外部执行器去重后定向并发查询（单次最多 16 个不同 key，支持 `inspect --all`、多 `--executor` 与 `--include-explicit`；自动输出 `[tier_efforts]` 或 Antigravity 聚合家族 `[tier_variants]`；配置期原生建议结合宿主模型探针与静态 `native` 规则）。
-- **外部命令与权限分组**：共享命令包提供 7 个公开子命令，宿主权限按是否触发外部执行与运行变更拆分为只读组 `subagent-read`（`inspect`、`list`、`wait`、`read`；其中 `read --output-file` 在显式指定时导出至不存在的新文件，`read --recover` 做零生成只读回拉）与有副作用组 `subagent-control`（`run`、`send`、`stop`）；内部子代理桥接路由 `message` 不进入父侧允许列表。外部执行采用结果即时脱敏落盘、默认免通信桥（需交互传 `--interactive`）、文件优先交付、`run --resume` 保留历次执行与 Codex 精确轮次只读回拉（`read --recover`）。
+  - 绝不为 `prefer` 池预先扫描池外执行器；仅对进入本轮范围且需要挑模型或核验强度的外部执行器去重后定向并发查询（单次最多 16 个不同 key，支持 `inspect --all`、多 `--executor` 与 `--include-explicit`；文本模式自动将公共 `efforts`/`tier_efforts` 折叠至执行器头部、`--json` 保持逐模型完整字段；配置期原生建议结合宿主模型探针与静态 `native` 规则，其中 Antigravity 宿主原生保留变体家族聚合）。
+- **外部命令与权限分组**：共享命令包提供 7 个公开子命令，宿主权限按是否触发外部执行与运行变更拆分为只读组 `subagent-read`（`inspect`、`list`、`wait`、`read`；其中 `read --output-file` 在显式指定时导出至不存在的新文件，`read --recover` 做零生成只读回拉）与有副作用组 `subagent-control`（`run`、`send`、`stop`）。外部执行采用默认双向通信（单次可用 `--no-interactive` 关闭，策略或平台受限时降级无通信并按原权限模式继续完成）、`run --wait`/`wait`（含 `--mode all`）遇阻自动唤醒、极简文本回执、结果即时脱敏落盘与导出短回答（`<= 6 KiB`）照常内联、`run --resume` 保留历次执行与 Codex 精确轮次只读回拉（`read --recover`）。
 - **跨插件配置与片段共享**：导出候选池 schema 定义、摘要模板及运行时 `candidate-pool` 片段提供方，供 `agent-explore`、`agent-advisor`、`dev-workflow` 等下游插件直接复用，无需各插件复制渲染脚本。
 - **运行留存**：运行记录存于 `~/.aw-subagent`，保留期由 `subagentRetentionHours` 控制（默认 72 小时，`0` 表示永不过期；`run --resume` 保留历史执行并各自独立过期）。
 
@@ -58,4 +59,4 @@ aw plugin config reset agent-subagent --platform <target> --yes   # 如曾在特
 
 - 外部执行与动态自省会使用对应 CLI 的真实认证与配置并可能访问网络；外部任务可能产生模型费用，须仅注册可信且已获准的执行器。
 - 仅保存配置须 `apply` 才更新命令包快照；升级、重装或删除前先结束或 `stop` 活跃任务。
-- 详细协议与适配器开发见 [skills/spawn-subagent/docs/README.md](skills/spawn-subagent/docs/README.md)；源码按 `commands/scripts/`（运行时与适配器）与 `scripts/`（渲染器与测试）划分，入口表见 [skills/spawn-subagent/docs/configuration.md#职责与源码入口](skills/spawn-subagent/docs/configuration.md#职责与源码入口)。
+- 详细协议与适配器开发见 [docs/README.md](docs/README.md)；源码按 `commands/scripts/`（运行时与适配器）与 `scripts/`（渲染器与测试）划分，入口表见 [docs/configuration.md#职责与源码入口](docs/configuration.md#职责与源码入口)。

@@ -6,7 +6,7 @@ import test from 'node:test';
 import { adapterDescriptor, pluginBinding, contractId, revision } from './fixtures/managed-adapter.mjs';
 import { guideRuntimeScripts } from './fixtures/guide-runtime-resources.mjs';
 
-import { prepareRun, prepareResume, executionConfiguration, validateCommandHost } from '../commands/scripts/runtime/runner.mjs';
+import { prepareRun, prepareResume, prepareRecover, executionConfiguration, validateCommandHost } from '../commands/scripts/runtime/runner.mjs';
 import { selectExecution } from '../commands/scripts/runtime/plan.mjs';
 import { executeCommand, parseCommand } from '../commands/scripts/subagent.mjs';
 
@@ -19,6 +19,17 @@ function select(command, request = {}) {
     values: { subagentCommands: [{ key: 'selected', ...command }] },
   }, { executor: 'selected', ...request });
 }
+
+test('plans built-in ACP with resolved defaults and validates dedicated settings', () => {
+  const plan = select({ adapter: 'acp', acpPreset: 'agy', permissionMode: 'auto' });
+  assert.deepEqual(plan.acp, { preset: 'agy', command: 'agy', inspectMode: 'probe' });
+  assert.equal(plan.permissionMode, 'auto');
+  assert.throws(() => select({ adapter: 'acp', acpPreset: 'custom' }), { code: 'executorInvalid' });
+  assert.throws(() => select({ adapter: 'acp', acpPreset: 'agy', acpMode: 'review', permissionMode: 'auto' }),
+    { code: 'adapterArgumentConflict' });
+  assert.throws(() => select({ adapter: 'codex', acpPreset: 'agy' }), { code: 'executorInvalid' });
+  assert.throws(() => select({ adapter: 'antigravity' }), { code: 'executorInvalid' });
+});
 
 // Test Value Gate: observe the public execution plan consumed by the worker;
 // omitted configuration must become explicit wire values without backend argv.
@@ -49,7 +60,7 @@ test('resume preparation preserves frozen choices and uses only the new message'
   const installedIdentity = { sourceId: 'fixture', sourceIdentity: 'fixture-source', pluginId: 'fixture/agent-subagent',
     pluginName: 'agent-subagent', platform: 'codex', pluginVersion: '1.0.0', sourceContentDigest: 'sha256:' + 'c'.repeat(64) };
   const snapshot = { installedIdentity, resourceRoot, values: { subagentCommands: [{
-    key: 'selected', adapter: 'claude-code',
+    key: 'selected', adapter: 'acp', acpPreset: 'custom', acpCommand: process.execPath, acpInspectMode: 'static', acpMode: 'review',
     args: ['original-option'], envFrom: { SERVICE_DATA: 'SOURCE' },
   }] } };
   const selected = selectExecution(snapshot, { executor: 'selected', model: 'original-model', reasoningEffort: 'original-effort' });
@@ -62,6 +73,12 @@ test('resume preparation preserves frozen choices and uses only the new message'
   assert.equal(prepared.request.sessionId, 'original-session');
   assert.deepEqual(prepared.request.execution, { executor: 'selected', model: 'original-model', reasoningEffort: 'original-effort' });
   assert.deepEqual(prepared.request.args, ['original-option']);
+  const acp = { preset: 'custom', command: process.execPath, inspectMode: 'static', acpMode: 'review' };
+  assert.deepEqual(configuration.request.acp, acp);
+  assert.deepEqual(prepared.request.acp, acp);
+  const recovered = await prepareRecover(selected, { sessionId: 'original-session' },
+    { workspace: directory, environment: { SOURCE: 'current-value' } });
+  assert.deepEqual(recovered.request.acp, acp);
   assert.equal(prepared.environment.SERVICE_DATA, 'current-value');
   assert.equal(configuration.deadlineMs, 20000);
   assert.equal(Object.hasOwn(configuration, 'environment'), false);
@@ -74,8 +91,8 @@ test('resume preparation preserves frozen choices and uses only the new message'
 // Test Value Gate: every supported branch has a fixed installed entrypoint or
 // a managed plugin binding; Codex-only options cannot leak to another backend.
 test('plans all adapters with independent communication and resume choices', () => {
-  for (const adapter of ['codex', 'claude-code', 'antigravity', 'plugin']) {
-    const command = adapter === 'plugin' ? pluginBinding : { adapter };
+  for (const adapter of ['codex', 'claude-code', 'acp', 'plugin']) {
+    const command = adapter === 'plugin' ? pluginBinding : { adapter, ...(adapter === 'acp' && { acpPreset: 'agy' }) };
     for (const communication of [undefined, false, true]) {
       for (const resume of [undefined, false, true]) {
         const plan = select({ ...command, ...(communication === undefined ? {} : { communication }), ...(resume === undefined ? {} : { resume }) });
@@ -83,8 +100,8 @@ test('plans all adapters with independent communication and resume choices', () 
         assert.equal(plan.resume, resume ?? true);
         assert.deepEqual(plan.installedIdentity, { pluginName: 'agent-subagent' });
         assert.equal(Object.hasOwn(plan, 'codex'), adapter === 'codex');
-        if (adapter === 'antigravity') assert.equal(plan.entrypoint,
-          path.join(resourceRoot, 'scripts/adapters/antigravity-v8.mjs'));
+        if (adapter === 'acp') assert.equal(plan.entrypoint,
+          path.join(resourceRoot, 'scripts/adapters/acp-v8.mjs'));
       }
     }
   }
@@ -94,7 +111,7 @@ test('plans all adapters with independent communication and resume choices', () 
 // before any launch, including on the managed adapter's narrower field list.
 test('accepts explicit-only executors without changing their execution selection', () => {
   for (const command of [
-    { adapter: 'codex' }, { adapter: 'claude-code' }, { adapter: 'antigravity' },
+    { adapter: 'codex' }, { adapter: 'claude-code' }, { adapter: 'acp', acpPreset: 'agy' },
     pluginBinding,
   ]) {
     for (const routingScope of ['auto', 'explicit-only']) {
@@ -115,10 +132,10 @@ test('rejects invalid controls and duplicate dedicated/raw Codex profiles', () =
     ...['false', 0, null].map((resume) => ({ adapter: 'codex', resume })),
     ...['path', '', false, null].map((codexCliSource) => ({ adapter: 'codex', codexCliSource })),
     ...['false', 0, null].map((codexBypassHookTrust) => ({ adapter: 'codex', codexBypassHookTrust })),
-    { adapter: 'antigravity', mode: 'bundle' },
-    ...['claude-code', 'antigravity', 'plugin'].flatMap((adapter) =>
+    { adapter: 'acp', acpPreset: 'agy', mode: 'bundle' },
+    ...['claude-code', 'acp', 'plugin'].flatMap((adapter) =>
       ['codexProfile', 'codexCliSource', 'codexBypassHookTrust'].map((key) => ({
-        adapter, ...(adapter === 'plugin' ? pluginBinding : {}),
+        adapter, ...(adapter === 'plugin' ? pluginBinding : {}), ...(adapter === 'acp' && { acpPreset: 'agy' }),
         [key]: key === 'codexBypassHookTrust' ? false : key === 'codexCliSource' ? 'auto' : 'review',
       }))),
   ];
@@ -133,7 +150,7 @@ test('rejects invalid controls and duplicate dedicated/raw Codex profiles', () =
 // Test Value Gate: installed permissions must survive into the execution plan,
 // independent of communication, without adding controls to unrelated adapters.
 test('normalizes permission modes for every adapter', () => {
-  for (const base of [{ adapter: 'codex' }, { adapter: 'claude-code' }, { adapter: 'antigravity' }, pluginBinding]) {
+  for (const base of [{ adapter: 'codex' }, { adapter: 'claude-code' }, { adapter: 'acp', acpPreset: 'agy' }, pluginBinding]) {
     assert.equal(select(base).permissionMode, 'default');
     for (const permissionMode of ['default', 'auto', 'full-access']) {
       for (const communication of [false, true]) {
@@ -242,8 +259,9 @@ console.log(JSON.stringify(${JSON.stringify({ schemaVersion: 2, command: 'comman
 // disabled rules block in both merge and override while exact counter-overrides
 // and explicit-only models remain launchable, and --help leaks no legacy Guide text.
 test('run hard-guards unresolved wildcards and disabled rules, while allowing explicit-only and exact overrides', async () => {
+  const acp = { adapter: 'acp', acpPreset: 'agy' };
   assert.throws(
-    () => select({ adapter: 'antigravity' }, { model: 'gemini-4-carbon-*' }),
+    () => select(acp, { model: 'gemini-4-carbon-*' }),
     { code: 'modelPatternNotResolved' },
   );
   const wildcardCli = await executeCommand(parseCommand(['run', '--executor', 'agy', '--model', 'gemini-4-carbon-*', '--prompt', 'hi']), {
@@ -251,7 +269,7 @@ test('run hard-guards unresolved wildcards and disabled rules, while allowing ex
       platform: 'codex',
       installedIdentity: { platform: 'codex', pluginName: 'agent-subagent' },
       resourceRoot,
-      values: { subagentCommands: [{ key: 'agy', adapter: 'antigravity' }], subagentRetentionHours: 24 },
+      values: { subagentCommands: [{ key: 'agy', ...acp }], subagentRetentionHours: 24 },
     }),
   }).catch((error) => error);
   assert.equal(wildcardCli.code, 'modelPatternNotResolved');
@@ -263,12 +281,12 @@ test('run hard-guards unresolved wildcards and disabled rules, while allowing ex
       { id: 'claude-*', routingScope: 'explicit-only' },
     ];
     assert.throws(
-      () => select({ adapter: 'antigravity', modelsPolicy, models: rules }, { model: 'gemini-pro-orchestrator' }),
+      () => select({ ...acp, modelsPolicy, models: rules }, { model: 'gemini-pro-orchestrator' }),
       { code: 'modelDisabled' },
     );
-    const exactAllowed = select({ adapter: 'antigravity', modelsPolicy, models: rules }, { model: 'gemini-pro-orchestrator-safe' });
+    const exactAllowed = select({ ...acp, modelsPolicy, models: rules }, { model: 'gemini-pro-orchestrator-safe' });
     assert.equal(exactAllowed.execution.model, 'gemini-pro-orchestrator-safe');
-    const explicitAllowed = select({ adapter: 'antigravity', modelsPolicy, models: rules }, { model: 'claude-opus-thinking' });
+    const explicitAllowed = select({ ...acp, modelsPolicy, models: rules }, { model: 'claude-opus-thinking' });
     assert.equal(explicitAllowed.execution.model, 'claude-opus-thinking');
   }
 

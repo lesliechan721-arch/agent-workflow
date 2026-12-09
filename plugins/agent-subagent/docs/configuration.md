@@ -4,24 +4,24 @@
 
 ## 职责与源码入口
 
-`subagent.mjs` 固定安装配置和输入，启动一个长期 worker；worker 持续管理一个 Adapter v8 适配器、按需（`--interactive`）创建的私有子侧通信桥、分文件状态（`binding.json` / `draft.md` / `answer.md` / `final.json`）、停止及收尾。adapter 拥有后端会话并在交互模式下将 worker 提供的通信入口挂载给子代理。一个执行连接不自动重连或重放。已结束的 run 可通过 `run --resume <handle>` 显式续跑原 session 并保留历次执行目录；同一用户可跨父会话凭原句柄串行操作，续跑始终绑定原执行配置。
+`subagent.mjs` 固定安装配置和输入，启动一个长期 worker；worker 持续管理一个 Adapter v8 适配器、默认开启的私有子侧通信桥（传 `--no-interactive` 或执行器配置 `communication: false` 时关闭）、分文件状态（`binding.json` / `draft.md` / `answer.md` / `final.json` / `snapshot.json`）、停止及收尾。adapter 拥有后端会话并在通信启用时将 worker 提供的通信入口挂载给子代理。一个执行连接不自动重连或重放。已结束的 run 可通过 `run --resume <handle>` 显式续跑原 session 并保留历次执行目录；同一用户可跨父会话凭原句柄串行操作，续跑始终绑定原执行配置。
 
 | 入口 | 责任 |
 | --- | --- |
 | `commands/scripts/subagent.mjs` | `run`/`wait`/`read`/`stop`/`list`/`send`/`inspect` 参数解析、stdin 读取（`--prompt -`/`--text -`）、按子命令最小权限读取安装快照（新建 `run` 读 `RUNTIME_KEYS`，`inspect` 读 `INSPECT_RUNTIME_KEYS`，其余读 `subagentRetentionHours`）、文本/`--json` 输出和退出码。 |
-| `commands/scripts/runtime/commands.mjs` / `output.mjs` | 7 动词执行编排、文件优先与 6 KiB 默认内联交付、UTF-8 安全分页、非破坏性事件游标、只读后端回拉调度及文本/JSON 格式化。 |
-| `commands/scripts/worker.mjs` | 本次持续执行、整块脱敏写 `draft.md`/`answer.md`、`--output-file` 镜像落盘及解耦收尾；宿主须允许 `run` 返回后存活。 |
+| `commands/scripts/runtime/commands.mjs` / `output.mjs` | 7 动词执行编排、遇阻 `awaitingParent` 自动唤醒、文件优先与 6 KiB 默认内联交付（含导出保内联）、极简文本回执与完整 `--meta`/`--diagnostics`/`--json` 投影、UTF-8 安全分页、非破坏性事件游标及只读后端回拉调度。 |
+| `commands/scripts/worker.mjs` | 本次持续执行、发布 `snapshot.json`（含 `awaitingParent`/`lastDeliveredSeq`）、整块脱敏写 `draft.md`/`answer.md`、`--output-file` 镜像落盘及解耦收尾；宿主须允许 `run` 返回后存活。 |
 | `commands/scripts/runtime/plan.mjs` / `commands/scripts/runtime/runner.mjs` | 精确选择 executor、入口、输入、续跑/回拉配置和环境。 |
-| `commands/scripts/runtime/managed-host.mjs` | 核验受保护 AW 主机，查询已安装命令及固定通信绑定。 |
+| `commands/scripts/runtime/managed-host.mjs` | 核验受保护 AW 主机，查询已安装 `plugin` 适配器命令绑定。 |
 | `commands/scripts/runtime/protocol.mjs` | 严格 v8 JSONL（含 `binding`/`draft`/`answer`/`recover`/`recovery`）、大小及状态合同。 |
-| `commands/scripts/runtime/adapter-channel.mjs` | worker 拥有的子侧发送、显式收件和自动输入共用调度（仅 `--interactive` 创建）。 |
-| `commands/scripts/message.mjs` / `commands/scripts/message-mcp.mjs` | 脚本与 MCP 工具包装，不拥有另一份队列。 |
+| `commands/scripts/runtime/adapter-channel.mjs` | worker 拥有的子侧发送、显式收件（含 `awaitingParent` 状态发布）与自动输入共用调度（通信开启时创建）。 |
+| `commands/scripts/message.mjs` / `commands/scripts/message-mcp.mjs` | 通用命令行通信脚本（供非 MCP 第三方 `plugin` 适配器使用）与私有 MCP 工具包装，不拥有另一份队列。 |
 | `commands/scripts/runtime/processes.mjs` / `commands/scripts/runtime/platform.mjs` | 本机安全启动、私有资源、进程归属和停止；Windows 使用同产物的 `commands/scripts/runtime/windows-native.mjs` 和当前架构的 `aw-windows-job.exe` 持有本次 Job。 |
 | `commands/scripts/runtime/contracts.mjs` / `commands/scripts/runtime/files.mjs` | 限值、最小权限运行时键表、路径、原子文件、UTF-8 安全切片及安全诊断。 |
-| `commands/scripts/introspection/*.mjs` | 外部执行器模型目录自省（`model-policy.mjs` / `effort-policy.mjs` / `models.mjs` / `inspect.mjs`），含三态 `routingScope`、Antigravity 家族聚合与 4 档预算预计算 `[tier_efforts]`/`[tier_variants]`（兼供配置期建议复用）。 |
-| `scripts/config-suggestions.mjs` | Config Suggestions v2（`executor-model-profile` / `executor-models` / `executor-efforts` `kind: "set"`）、嵌套草稿清洗（跳过 `native.models` 未填完草稿行）、4 档 `hint`（`fast`/`standard`/`strong`/`frontier`）、Antigravity 家族自适应首子项与配置期 Claude 逻辑别名 `builtin` 兜底。 |
+| `commands/scripts/introspection/*.mjs` | 外部执行器模型目录自省（`model-policy.mjs` / `effort-policy.mjs` / `models.mjs` / `inspect.mjs` / `builtin.mjs` / `native-probes.mjs`），含三态 `routingScope`、文本头部公共 `efforts`/`tier_efforts` 折叠、4 档预算预计算与宿主原生配置期探针（含 Antigravity 原生变体家族聚合）。 |
+| `scripts/config-suggestions.mjs` | Config Suggestions v2（`executor-model-profile` / `executor-models` / `executor-efforts` `kind: "set"`）、嵌套草稿清洗（跳过 `native.models` 未填完草稿行）、4 档 `hint`（`fast`/`standard`/`strong`/`frontier`）、Antigravity 宿主原生家族自适应首子项与配置期 Claude 逻辑别名 `builtin` 兜底。 |
 | `scripts/render-fragments.mjs` / `scripts/lib/candidate-pool-render.mjs` | 运行时跨插件片段渲染器（`fragmentProviders["candidate-pool"]`，`providerConfigKeys: []`）与共享候选池表格/短句渲染库。 |
-| 内建 `adapters/*-v8.mjs` | Codex、Claude Code、Antigravity 后端映射（含草稿、精确绑定与 Codex 只读回拉）；真实支持范围分别验证。 |
+| 内建 `adapters/*-v8.mjs` | Codex（`codex-v8.mjs`）、Claude Code（`claude-code-v8.mjs`）、ACP（`acp-v8.mjs` 及 `acp-presets.mjs`/`acp-protocol.mjs`/`acp-session.mjs`/`acp-transport.mjs`）后端映射；真实支持范围分别验证。 |
 
 `agent-subagent` 保留调用方角色和任务约束。调用方先选定 `executor`/`model`/`reasoningEffort`，运行层只消费传入值；外部委派始终自动前置注入命令包内的中性默认底线，按序重复传入 `--instructions-file <path>`（最多 16 个）时由父侧逐文件读取一次并以纯 `\n\n` 附加在默认底线之后。
 
@@ -29,7 +29,7 @@
 
 配置声明由 [plugin manifest](https://github.com/lesliechan721-arch/agent-workflow/blob/main/plugins/agent-subagent/.agents-plugin/plugin.json) 拥有：
 
-- **路由与预算**：`routingMode` 默认为 `auto`。`native-only` 将配置候选限定为原生，只有任务允许且用户当轮明确点名时才可使用外部执行器。`budgetProfile` 可选 `economy`、`balanced`（默认）或 `quality`，同时驱动运行时 `inspect` 预计算 `[tier_efforts]`/`[tier_variants]` 与原生档位预算锚点。
+- **路由与预算**：`routingMode` 默认为 `auto`。`native-only` 将配置候选限定为原生，只有任务允许且用户当轮明确点名时才可使用外部执行器。`budgetProfile` 可选 `economy`、`balanced`（默认）或 `quality`，同时驱动运行时 `inspect` 预计算 `tier_efforts` 与原生档位预算锚点。
 - **统一默认候选池（`defaultPool`）**：可选对象 `{ scope: "prefer" | "strict", candidates: CandidateEntry[1..32] }`。每条候选支持 `{ executor?, model?, tiers?, efforts?, useWhen? }`，`executor` 省略时按 `native` 解释；`tiers` 与 `efforts` 为 `type: "set"` 集合（`tiers` 为 4 档能力标签 `fast`/`standard`/`strong`/`frontier`，`efforts` 为允许的推理强度子集或 Antigravity 家族自适应集合）；`useWhen` 用于声明触发条件或适用场景（与 `tiers` 做 AND 硬过滤，留空表示不限）。要给原生候选指定模型或强度，请写入具体平台层；外部候选可在公共层锁定模型与强度。
 - **平台级原生模型规则（`native`）**：顶层 `platformOnly: true` 对象 `{ modelsPolicy?: "merge" | "override", models?: ModelCatalogRule[] }`，条目复用 `modelCatalogRule`（支持精确模型 ID 或 `*` 通配，含 `routingScope` 三态 `auto`/`explicit-only`/`disabled`、`tiers`、`efforts`、`defaultEffort`、`default` 与 `description`；Antigravity 平台默认预置 `claude-*` 为 `explicit-only`、`gemini-pro-orchestrator*` 为 `disabled`）。用于声明原生模型红线、白名单与专长画像并参与配置期补全（运行时不通过 `inspect` 探测宿主）。
 - **跨插件配置引用与片段提供方**：本插件导出 `agentExecutor`、`agentModel`、`agentTiers`、`agentEfforts`、`candidateEntry`、`poolScope`、`poolScopeStrict` 及 `poolSummary`/`candidateSummary` 供下游消费方经跨插件 `$ref` 复用；同时声明 `fragmentProviders["candidate-pool"]`（`providerConfigKeys: []`）与 `scripts.fragments.render`，由 AW 在物化下游 Skill 时按消费方候选池配置实时替换双花括号包裹的 `aw.fragment:<slot>` 占位符。
@@ -39,12 +39,12 @@
 | --- | --- |
 | `codex` | `permissionMode`、`codexProfile`、`codexCliSource`、`codexBypassHookTrust`，以及 `args`、`env`、`envFrom`。 |
 | `claude-code` | `permissionMode`、`args`、`env`、`envFrom`。 |
-| `antigravity` | PATH 中的 `agy`；`permissionMode`、`args`、`env`、`envFrom`。 |
+| `acp` | 必填 `acpPreset`（`agy`/`opencode`/`copilot`/`grok`/`gemini`/`kimi`/`qwen`/`kiro`/`custom`），可选 `acpCommand`（`custom` 必填）、`acpInspectMode`（`probe`/`static`）、`acpMode`（仅 `permissionMode: "default"` 可用）、`permissionMode`、`args`、`env`、`envFrom`。 |
 | `plugin` | `plugin`、`subcommand`，以及可选的 `permissionMode`、`options`、`args`、`env`、`envFrom`。 |
 
 执行器接收绝对工作区。切换 `adapter` 只修改草稿，不适用字段的移除须在保存前可见，取消保留原配置。`args` 为后端参数数组，`env` 保存普通字符串，`envFrom` 引用宿主变量。
 
-所有分支均可设置独立的布尔 `communication` 和 `resume`，两者缺省均为 `true`。`communication` 表示该执行器是否**允许**建立双向通信桥：单次 `run` 默认下发 `communication: false`（免桥、不注入通讯工具与说明），仅调用方显式传入 `run --interactive` 时才启用；若执行器配置 `communication: false`，传 `--interactive` 会在建句柄前拒绝并返回 `communicationDisabled`（退出 1）。`resume` 请求会话续跑能力，实际由适配器确认；关闭通信但启用续跑合法。非交互执行仍检查环境并应用权限模式，保留完整 7 动词和分文件持久化；用户已有 MCP、插件和工具继续由后端管理。
+所有分支均可设置独立的布尔 `communication` 和 `resume`，两者缺省均为 `true`。单次 `run`（含 `run --resume`）的有效通信开关为 `!request.noInteractive && executor.communication !== false`：默认开启双向通信桥；执行器配置 `communication: false` 或单次传入 `--no-interactive` 时静默以 `communication: false` 启动（免建桥、不注入通讯工具与说明，不报错）。若后端因权限策略或平台能力限制无法建桥（如 Claude 显式 `deny`/`ask` 拦截或 ACP 后端不支持/拒绝 stdio MCP），协商期优雅降级为 `communication: { status: "unsupported" }` 并附诊断，任务保持原 `permissionMode` 继续完成。`resume` 请求会话续跑能力，实际由适配器确认；关闭通信但启用续跑合法。非交互执行仍检查环境并应用权限模式，保留完整 7 动词和分文件持久化；用户已有 MCP、插件和工具继续由后端管理。
 
 Codex 的 `codexCliSource` 为 `auto`/`cli`/`app`，缺省 `auto`；`codexBypassHookTrust` 为布尔值，缺省 `false`。后者使本次线程已启用但未信任或内容已修改的普通 hook 可执行，范围包括所选 profile 之外的适用 hooks；仍保留禁用状态与管理策略，不授予审批或沙箱绕过权限。两个字段在其它 adapter 上均拒绝，错误类型或枚举同样拒绝。它们与 `codexProfile`、`communication` 独立组合，固定读取本产物已安装配置。
 
@@ -62,13 +62,14 @@ Codex 的 `codexCliSource` 为 `auto`/`cli`/`app`，缺省 `auto`；`codexBypass
   "subagentCommands": [
     { "key": "codex-local", "adapter": "codex", "codexProfile": "advanced", "codexCliSource": "auto", "codexBypassHookTrust": false, "communication": true, "resume": true },
     { "key": "claude-local", "adapter": "claude-code" },
-    { "key": "agy-task", "adapter": "antigravity", "communication": false },
+    { "key": "agy-acp", "adapter": "acp", "acpPreset": "agy", "permissionMode": "auto" },
+    { "key": "grok-acp", "adapter": "acp", "acpPreset": "grok", "acpInspectMode": "static" },
     {
-      "key": "grok-review",
+      "key": "custom-plugin",
       "adapter": "plugin",
-      "plugin": "official/subagent-acp",
-      "subcommand": "grok",
-      "options": { "inspectMode": "static" }
+      "plugin": "local/my-adapter",
+      "subcommand": "execute",
+      "options": { "profile": "readonly" }
     }
   ]
 }
@@ -82,7 +83,7 @@ Config Definition v5 的有限对象分支（含二层嵌套对象数组 `varian
 
 七个原生目标使用同一个 `<来源>/agent-subagent` 命令包。AW 在包内注入 `.aw/command-runtime-config.mjs` 和 `.aw/runtime-config/<platform>.json`（`runtimeConfig.keys` 为 `subagentCommands`、`subagentRetentionHours`、`budgetProfile`）。运行时使用 `aw command run <来源>/agent-subagent/<平台> -- <子命令>`，按子命令最小权限读取选定平台的已应用快照（新建 `run` 读 `subagentCommands`/`subagentRetentionHours`，`inspect` 读 `subagentCommands`/`budgetProfile`，其余操作仅读 `subagentRetentionHours`）。只保存配置时仍使用已应用快照。同一 `AW_HOME` 下的各安装可共享相同平台快照。缺失或损坏可通过 `aw plugin sync` 或 `aw command package sync <来源>/agent-subagent` 恢复。
 
-命令包暴露 7 个公开子命令（`run`/`wait`/`read`/`stop`/`list`/`send`/`inspect`）与 1 个内部子代理桥接路由 `message`。宿主权限声明在 `extensions.permissions` 中拆分为两个独立命名组，且不包含内部 `message`：
+命令包仅暴露 7 个公开子命令（`run`/`wait`/`read`/`stop`/`list`/`send`/`inspect`）。宿主权限声明在 `extensions.permissions` 中拆分为两个独立命名组：
 - `subagent-read`（只读组）：`inspect`、`list`、`wait`、`read`
 - `subagent-control`（有副作用组）：`run`、`send`、`stop`
 
@@ -94,7 +95,7 @@ Config Definition v5 的有限对象分支（含二层嵌套对象数组 `varian
 
 run 资料放在用户 home 下的 `~/.aw-subagent`。`run --resume` 切换当前指针到新执行目录并**保留历次历史执行目录**，每轮执行各自按其 `terminalAt + TTL` 独立过期，到期前可用 `read --run <handle> --execution <execId>` 回看；入口元数据另用严格超过 `max(2 × TTL, 24 小时)` 的 mtime 间隔。扫描是静默的独立子进程，同 run 分轮清理，不影响调度。完整目录、续跑提交与清理边界见 [用户目录、恢复与过期](runtime.md#1-用户目录恢复与过期)。
 
-首次 `run` 保存 `executor`、`adapter`、来源、插件版本、内容摘要、平台及本次执行配置，包括 `workspace`、显式 `model`/`effort`、`args`、权限和 Codex 设置、执行器级通信允许开关与恢复开关、`env`/`envFrom` 和执行期限。`run --resume` 复用上述冻结配置（`--deadline-ms` 省略时沿用原值）和原后端 session，但单次运行的 `--interactive` 与 `--output-file` 不继承上轮设置，默认仍为关闭，需要时须在本次 `run --resume` 显式传入。配置快照切换后，只要来源和代码一致，续跑会重新绑定当前包中的 worker、内建 adapter 和通信入口；版本或内容摘要变化时返回 `resumeExecutionChanged`。续跑时重新解析 `envFrom` 引用的宿主值，并按本次或原 `deadlineMs` 计算时限。
+首次 `run` 保存 `executor`、`adapter`、来源、插件版本、内容摘要、平台及本次执行配置，包括 `workspace`、显式 `model`/`effort`、`args`、权限、Codex/ACP 设置、执行器级通信允许开关与恢复开关、`env`/`envFrom` 和执行期限。`run --resume` 复用上述冻结配置（`--deadline-ms` 省略时沿用原值）和原后端 session，默认按执行器配置开启通信（单次关闭传 `--no-interactive`）；`--output-file` 不继承上轮设置，需要时须本次重新传入。配置快照切换后，只要来源和代码一致，续跑会重新绑定当前包中的 worker、内建 adapter 和通信入口；版本或内容摘要变化时返回 `resumeExecutionChanged`。续跑时重新解析 `envFrom` 引用的宿主值，并按本次或原 `deadlineMs` 计算时限。
 
 ## 插件执行器绑定
 
@@ -112,21 +113,21 @@ run 资料放在用户 home 下的 `~/.aw-subagent`。`run --resume` 切换当�
 
 外部执行器的 `permissionMode` 可选 `default` / `auto` / `full-access`，缺省 `default`。执行时读取已安装配置。插件适配器按自身合同应用或拒绝请求的模式。原生执行使用宿主权限。
 
-| 模式 | Codex app-server | Claude Code | Antigravity |
+| 模式 | Codex app-server | Claude Code | ACP（内建） |
 | --- | --- | --- | --- |
-| `default` | 保留全局权限配置 | 保留原权限模式 | 保留原权限模式 |
-| `auto` | 首次 `thread/start.config` 设置 `approval_policy=on-request`、`approvals_reviewer=auto_review`，保留有效沙箱和网络限制 | `--permission-mode auto` | `--mode auto` |
-| `full-access` | 首次 `thread/start.config` 设置 `approval_policy=never`、`sandbox_mode=danger-full-access`，等价 `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-skip-permissions` | `--dangerously-skip-permissions` |
+| `default` | 保留全局权限配置 | 保留原权限模式 | 仅放行本次私有通信 MCP 工具，其余审批拒绝；可选 `acpMode` |
+| `auto` | 首次 `thread/start.config` 设置 `approval_policy=on-request`、`approvals_reviewer=auto_review`，保留有效沙箱和网络限制 | `--permission-mode auto` | 校验后端实报 `"auto"` 模式并切换生效（如 `agy acp`），不支持时报 `permissionModeUnavailable` |
+| `full-access` | 首次 `thread/start.config` 设置 `approval_policy=never`、`sandbox_mode=danger-full-access`，等价 `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-skip-permissions` | 权限回调按 `full-access` 放行；`agy` 预设另传 `--dangerously-skip-permissions` |
 
 `default` 保留用户 `args`、`profile` 及后端正常加载的用户、项目和管理配置；用户显式 `full-access` 不会被撤销。这是保留用户选择，不是 AW 默认提权。`auto`/`full-access` 高于 Codex profile 同类默认值，其它字段保留；后续轮次沿用同一线程配置，不写用户 Codex config。Codex `--full-auto` 的 `on-request + workspace-write` 不等于 `auto_review`；Claude `--allow-dangerously-skip-permissions` 只允许以后切换，不能证明启动时已进入完整权限。
 
-通信专用许可独立于全局模式：非完整权限时，Codex 为本次两个私有 MCP 工具注入 `approval_mode=approve`，Claude 合并精确工具 `--allowedTools`，`agy` 通过本次 `--settings` 注入精确到 `-- message` 的 allow，保留原 allow，不写用户 settings。`communication=false` 跳过专属许可；已从正常参数、profile 或可可靠取得的生效信息确认完整权限时，跳过额外授权和专属冲突预检，仍建立当前 bridge、提示及绑定校验。不能可靠确认时保留原模式并使用精确许可，不猜测完整权限。`agy` 每次启动/恢复另行校验稳定版本 `>=1.4.10`；版本不可用时在建桥前返回环境不可用，通信关闭和 `full-access` 也不跳过。各后端的识别来源、恢复限制与真实验收见 [Codex](codex.md)、[Claude Code](claude-code.md) 和 [Antigravity](antigravity.md)。
+通信专用许可独立于全局模式：三大内建适配器（Codex、Claude Code、ACP）均使用每次执行的私有 stdio MCP server。非完整权限时，Codex 为本次两个私有 MCP 工具注入 `approval_mode=approve` 与 `tool_timeout_sec=1860`；Claude 合并精确工具 `--allowedTools`（若显式 `deny`/`ask` 拦截则降级 `communication=unsupported` 并附诊断，保持原 `permissionMode`）；ACP 仅对已核验为本次私有通信工具的 `session/request_permission` 回调返回 `allow_once`（后端不支持或拒绝 stdio MCP 时同样降级 `communication=unsupported`）。`communication=false` 跳过私有桥与专属许可。各后端的识别来源、降级与真实验收见 [Codex](codex.md)、[Claude Code](claude-code.md) 和 [ACP](acp.md)。
 
-非 `default` 时，`args` 中重复控制本模式的显式参数在后端启动或授权准备前返回 `adapterArgumentConflict`，即使值相同也拒绝。Codex 包括审批策略、reviewer、`full-auto`、完整 bypass；`full-access` 另包括沙箱模式及别名，`auto` 可保留显式沙箱限制。短选项、`--name=value`、分离值及 `-c` 同类叶子都检查。Claude 包括 `--permission-mode` 和主动跳过审批入口；`agy` 包括 `--mode`、`--dangerously-skip-permissions`。原 `model`/`effort` 冲突规则不变。
+非 `default` 时，`args` 中重复控制本模式的显式参数在后端启动或授权准备前返回 `adapterArgumentConflict`，即使值相同也拒绝。Codex 包括审批策略、reviewer、`full-auto`、完整 bypass；`full-access` 另包括沙箱模式及别名，`auto` 可保留显式沙箱限制。短选项、`--name=value`、分离值及 `-c` 同类叶子都检查。Claude 包括 `--permission-mode` 和主动跳过审批入口；ACP 包括在 `permissionMode !== "default"` 时同时配置 `acpMode`，以及 `agy` 预设下重复传入 `--dangerously-skip-permissions` 或 `grok` 预设下传入 `--leader`。原 `model`/`effort` 冲突规则不变。
 
-权限模式、`communication` 和 `codexBypassHookTrust` 独立。关闭通讯仍应用权限模式；`full-access` 不启用 hook bypass，`auto` 不改变 hook 信任或禁用记录。Claude/`agy` 不额外关闭用户终端沙箱。完整权限不取得 OS 管理员权限；后端仍执行不可覆盖的管理限制、显式 Ask/Deny 和关键路径保护，拒绝时报告实际失败。
+权限模式、`communication` 和 `codexBypassHookTrust` 独立。关闭通讯仍应用权限模式；`full-access` 不启用 hook bypass，`auto` 不改变 hook 信任或禁用记录。Claude/ACP 不额外关闭用户终端沙箱。完整权限不取得 OS 管理员权限；后端仍执行不可覆盖的管理限制、显式 Ask/Deny 和关键路径保护，拒绝时报告实际失败。
 
-参数可解析不证明模式生效。用已知版本合同及有界、无模型的公开信息检查可提前取得的限制；明确不可用返回 `permissionModeUnavailable`，不改用其它模式。仅在启动后出现 `auto` 不可用或回退信号时立即停止，保存真实提交/停止证据，不重发；已提交输入不能写 `generationStarted=false`。不为账户或模型资格增加每次模型探针。本机 `agy 1.4.7` 已有账户不能使用 `auto`、回退 `default` 的真实证据，不能将该路径算作 `auto` 通过。
+参数可解析不证明模式生效。用已知版本合同及有界、无模型的公开信息检查可提前取得的限制；明确不可用返回 `permissionModeUnavailable`，不改用其它模式。仅在启动后出现 `auto` 不可用或回退信号时立即停止，保存真实提交/停止证据，不重发；已提交输入不能写 `generationStarted=false`。不为账户或模型资格增加每次模型探针。
 
 ## 任务和指令
 
@@ -142,7 +143,7 @@ CLI `run` 必须二选一提供 `--executor KEY`（新建）或 `--resume HANDLE
 
 配置期可探测 Codex、Claude Code、Antigravity、OpenCode、Pi、Grok 和 Copilot 的原生目录。Copilot 尝试清理探测创建的空骨架会话目录，并保留来源或内容无法确认的目录。外部执行器注册表及运行时 `inspect` 仍按各自的执行器入口工作。
 
-`aw command run <来源>/agent-subagent/<平台> -- inspect --executor <key>` 返回该外部执行器的环境、有效模型目录、三态推理强度（`separate` / `none` / `unknown`）、按当前 `budgetProfile` 预计算的 `[tier_efforts=...]`（或 Antigravity 聚合家族 `[family] [variants=...] [tier_variants=...]`）和来源；传入 `native` 返回 `nativeUnsupported`（运行时原生模型直接依赖宿主原生枚举与静态渲染的 `native` 规则）。默认跳过 `explicit-only` 与 `disabled` 模型，并在底部通过 `explicit_only_models: ...` 提示；使用 `--include-explicit`（仅可配合 `--executor`，与 `--all` 互斥）可在本次探针结果中展开 `explicit-only` 条目。无参调用离线列出所有已配置外部执行器及其 `routing_scope`。重复 `--executor` 可以并行查询最多 16 个不同外部目标（超出时按每批最多 16 个分批查询）。`--all` 查询全部 `auto` 外部执行器；单目标与批量文本输出共享对称的模型/家族/预算映射与截断保护（超 32 KiB 时均优先保留默认模型与主诊断）。单目标的 `--json` 返回对象，批量查询返回 `subagent-inspect-batch`。只读探针的时限为 10 秒。后端入口缺失时，环境显示 `unavailable`，仍可查看已配置的静态模型；**`inspect` 严禁注入配置期 `builtin` 别名**。登录、额度、账户策略和模型生成以实际任务的反馈为准。
+`aw command run <来源>/agent-subagent/<平台> -- inspect --executor <key>` 返回该外部执行器的环境、有效模型目录、三态推理强度（`separate` / `none` / `unknown`）、按当前 `budgetProfile` 预计算的 `tier_efforts` 和来源；传入 `native` 返回 `nativeUnsupported`（运行时原生模型直接依赖宿主原生枚举与静态渲染的 `native` 规则；Antigravity 宿主原生的 `agy models` 探针与变体家族聚合保留在 `native-probes.mjs` 专供配置期建议，外部 `adapter: "acp"` 则经 ACP 探针返回分离的模型 ID 与独立推理强度）。文本模式下，若最常见的 `(efforts, tier_efforts)` 至少有 2 个模型共享且共享模型数多于档位未知的模型数，则将该组合提升至执行器头部 `efforts:` / `tier_efforts:`，各模型行仅在存在差异或 `[efforts=none]` 时输出覆盖标签（`[default_effort=...]` 亦仅在与头部不同时输出）；`--json` 始终保留逐模型完整字段。默认跳过 `explicit-only` 与 `disabled` 模型，并在底部通过 `explicit_only_models: ...` 提示；使用 `--include-explicit`（仅可配合 `--executor`，与 `--all` 互斥）可在本次探针结果中展开 `explicit-only` 条目。无参调用离线列出所有已配置外部执行器及其 `routing_scope`。重复 `--executor` 可以并行查询最多 16 个不同外部目标（超出时按每批最多 16 个分批查询）。`--all` 查询全部 `auto` 外部执行器；单目标与批量文本输出共享对称的模型/折叠/预算映射与截断保护（超 32 KiB 时均优先保留默认模型与主诊断）。单目标的 `--json` 返回对象，批量查询返回 `subagent-inspect-batch`。只读探针的时限为 10 秒。后端入口缺失时，环境显示 `unavailable`，仍可查看已配置的静态模型；**`inspect` 严禁注入配置期 `builtin` 别名**。登录、额度、账户策略和模型生成以实际任务的反馈为准。
 
 外部执行器与宿主原生模型分别通过 `subagentCommands[].models[]` 与 `native.models[]` 配置规则（`modelCatalogRule`），支持精确 ID 或 `*` 通配，字段包含 `id`、`routingScope`（`auto` / `explicit-only` / `disabled`）、`tiers`、`description`、`efforts`、`defaultEffort` 与 `default`。规则按具体度（`精确 ID > 更具体通配 > 宽通配 > 靠前优先`）叠加；`override` 模式仅枚举未禁用的精确条目作为封闭白名单，但通配 `disabled` 规则仍在 `run` 与枚举过滤阶段强制生效。显式配置 `efforts: []` 表示该模型不支持独立推理强度（`effortSupport: "none"`），在 `merge` 模式下覆盖动态结果；省略 `efforts` 才继承动态值或标记 `unknown`。同一执行器若有多项标为 `default: true`，保留首个精确默认项并返回 `introspectionMultipleDefaultModels` 警告（通配规则设 `default: true` 忽略并返回 `introspectionWildcardDefaultUnsupported` 警告）；若 `defaultEffort` 不在有效 `efforts` 列表中，忽略该默认值并返回 `introspectionDefaultEffortUnsupported` 警告；结构损坏或重复 `id` 仅在查询对应目标时返回 `executorInvalid`。
 
@@ -166,7 +167,7 @@ CLI 已传入 `model` 或 `effort` 时，`args` 不能再次设置同一后端�
 
 ## 内建后端的共同要求
 
-通信仅在 `--interactive` 且本次工具与调度配置就绪后报告 enabled。续跑与只读回拉独立协商；无论 `resume` 是否开启，只要后端提供可持久会话标识与精确轮次定位，适配器即及时发送 `binding` 帧（解耦于 `resume`），并在产出用户文本与最终回答时及时发送 `draft` 与 `answer` 帧，不能只依赖最终 `result`。不能可靠恢复原 session 和当前工具绑定时报告 unsupported 或实际失败，不降级新会话；详见 [binding 与只读回拉合同](protocol.md#binding会话与轮次绑定)。普通父输入不隐含强制 interrupt；轮次边界和提交竞态由 adapter 处理。
+通信在 `communication=true` 且本次工具与调度配置就绪后报告 `enabled`；因权限策略或平台能力限制无法挂载通信工具时降级报告 `unsupported` 并附诊断（继续按原 `permissionMode` 完成任务），但配置损坏或环境缺失仍明确报错。续跑与只读回拉独立协商；无论 `resume` 是否开启，只要后端提供可持久会话标识与精确轮次定位，适配器即及时发送 `binding` 帧（解耦于 `resume`），并在产出用户文本与最终回答时及时发送 `draft` 与 `answer` 帧，不能只依赖最终 `result`。不能可靠恢复原 session 和当前工具绑定时报告 unsupported 或实际失败，不降级新会话；详见 [binding 与只读回拉合同](protocol.md#binding会话与轮次绑定)。普通父输入不隐含强制 interrupt；轮次边界和提交竞态由 adapter 处理。
 
 保留 `cwd`、模型、推理强度、配置、`args`、`env`/`envFrom`、认证、项目指令、hooks、插件、MCP、工具权限及审批。显式 `args`、`model`、`effort` 无法映射时在首次模型提交前报错；Codex profile 省略已列明的界面和废弃设置，其余完整透传，已知无效或与 AW 控制冲突的配置报错；省略清单、阶段路由、路径和非严格校验边界见 [Codex 实现](codex.md#codex-profile-转换)。不复制 Eval 的权限配置，不自动关闭工具；权限提升只按明确选择的 `permissionMode` 或 `args`，受后端管理策略及本次授权约束。
 

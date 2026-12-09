@@ -1,6 +1,6 @@
 # Testing Guidelines
 
-本文件面向仓库维护者，负责测试书写、测试层级选择和验证命令。产品行为与架构边界见[维护者指南](README.md)与相关架构说明；单插件作者合同见[Plugin Manifest 与配置声明合同](../reference/manifest-and-config.md)，Catalog 聚合与发布合同见[外部 Catalog 参考合同](../reference/catalog.md)。CI 矩阵与发布验证见 [CI 说明](ci.md) 与 [发布流程](release.md)。具体插件专属测试与平台运行边界（如 Agent Subagent 的 Windows 分片与超时细节）参见各插件维护文档（如 [Agent Subagent 运行时验证](../../plugins/agent-subagent/skills/spawn-subagent/docs/runtime.md#插件专属测试与-windows-原生验证边界)）。
+本文件面向仓库维护者，负责测试书写、测试层级选择和验证命令。产品行为与架构边界见[维护者指南](README.md)与相关架构说明；单插件作者合同见[Plugin Manifest 与配置声明合同](../reference/manifest-and-config.md)，Catalog 聚合与发布合同见[外部 Catalog 参考合同](../reference/catalog.md)。CI 矩阵与发布验证见 [CI 说明](ci.md) 与 [发布流程](release.md)。具体插件专属测试与平台运行边界（如 Agent Subagent 的 Windows 分片与超时细节）参见各插件维护文档（如 [Agent Subagent 运行时验证](../../plugins/agent-subagent/docs/runtime.md#插件专属测试与-windows-原生验证边界)）。
 
 `pnpm test` 使用 package source 和默认 Vitest 多项目配置，只运行 unit 和 integration 测试。CLI 作者验证的部分 unit 测试会通过真实 Node 子进程调用作者脚本，读取已构建的 Core 导出以及 CLI 的 manifest、能力和物化等 dist 模块；仅构建 Core 不足。发布集成测试也调用已构建工具。因此全新 checkout 运行完整 `pnpm test:unit` 或 `pnpm test:integration` 前先运行 `pnpm build`。Performance、dist contract 和 smoke 测试使用独立命令，不包含在 `pnpm test` 中。
 
@@ -101,7 +101,7 @@ Windows Job 显式生产资格使用 `pnpm native:windows-job:prepare` 构建当
 - **命令包测试**：Node 测试可经 `command.sourceDir` 中的模块使用声明所需的 AW reader，测试 runner 在隔离 bundle 中注入这些模块。测试已安装的运行配置时，用独立的命令包 revision fixture 提供快照与归属记录。
 - **Native Mode 与 Context 准备**：
   `plugin:test` 的 `--native-mode` 为 `fixture|installed|source-candidate`，默认 `fixture`。Windows fixture 和 source-candidate 必须显式传 `--native-context <JSON>`；`installed` 使用 Eval 的正常已安装依赖解析。测试入口不从 PATH、旧 AW cache 或仓库 EXE 自动发现工具，也不构建或下载。维护者使用 `node native-tools/windows-job/test-environment.mjs --candidate <directory> --context-file <file>` 从本次候选生成 context；此输入只服务测试，不构成生产路径覆盖能力。普通 build/test 不要求 Go 或真实 EXE。
-- **插件专属原生验证边界**：具体插件专属的会话恢复、TTL 扫描、Windows 原子 JSON 以及长时资格等底层验证分工，由所属插件维护入口负责（参见 [Agent Subagent 运行时验证](../../plugins/agent-subagent/skills/spawn-subagent/docs/runtime.md#插件专属测试与-windows-原生验证边界)）。
+- **插件专属原生验证边界**：具体插件专属的会话恢复、TTL 扫描、Windows 原子 JSON 以及长时资格等底层验证分工，由所属插件维护入口负责（参见 [Agent Subagent 运行时验证](../../plugins/agent-subagent/docs/runtime.md#插件专属测试与-windows-原生验证边界)）。
 
 ## Fixture and Assertion Rules
 

@@ -57,12 +57,10 @@ function validateNegotiation(value, context) {
   context.communicationCandidate = structuredClone(capability);
 }
 
-const instructionSections = ['common', 'mcp', 'command', 'command-argument', 'in-turn', 'turn-boundary', 'none', 'active-receive-mcp', 'active-receive-command'];
+const instructionSections = ['common', 'mcp', 'command', 'in-turn', 'turn-boundary', 'none', 'active-receive-mcp', 'active-receive-command'];
 
-function quoteCommand(parts, shell, preferBare = false) {
-  // agy treats a quoted executable as requiring a full-line permission match.
-  if (shell === 'posix') return parts.map((part) => preferBare && !['MESSAGE_TEXT', 'MESSAGE_FILE'].includes(part) && /^[A-Za-z0-9_./:@%+=,-]+$/.test(part)
-    ? part : `'${part.replaceAll("'", "'\\''")}'`).join(' ');
+function quoteCommand(parts, shell) {
+  if (shell === 'posix') return parts.map((part) => `'${part.replaceAll("'", "'\\''")}'`).join(' ');
   if (shell === 'powershell') return `& ${parts.map((part) => `'${part.replaceAll("'", "''")}'`).join(' ')}`;
   fail('communicationShellUnsupported', 'Communication commands require a verified posix or powershell command tool.');
 }
@@ -71,8 +69,8 @@ function quoteCommand(parts, shell, preferBare = false) {
 export async function renderCommunicationInstructions(communication, bridge, bindings = {}, templateUrl = new URL('../../assets/communication-instructions.md', import.meta.url)) {
   validateCommunication(communication);
   if (communication.status !== 'enabled') return '';
-  if (!fields(bindings, ['sendTool', 'receiveTool', 'shell', 'sendTextMode'])
-    || Object.hasOwn(bindings, 'sendTextMode') && (communication.transport !== 'command' || bindings.sendTextMode !== 'argument')) fail('runtimeResourceInvalid', 'The communication instruction bindings are invalid.');
+  if (!fields(bindings, ['sendTool', 'receiveTool', 'serverName', 'shell'])
+    || Object.hasOwn(bindings, 'serverName') && communication.transport !== 'mcp') fail('runtimeResourceInvalid', 'The communication instruction bindings are invalid.');
   let template;
   try { template = textFromBytes(await readLimited(fileURLToPath(templateUrl), LIMITS.instructionBytes, 'runtimeResourceInvalid')); }
   catch { fail('runtimeResourceMissing', 'The installed communication template is missing or unreadable. Run source sync or reinstall this plugin.', ['source sync', 'reinstall']); }
@@ -88,15 +86,20 @@ export async function renderCommunicationInstructions(communication, bridge, bin
     values.SEND = bindings.sendTool ?? 'send_parent';
     values.RECEIVE = bindings.receiveTool ?? 'receive_parent';
     if (![values.SEND, values.RECEIVE].every((value) => typeof value === 'string' && /^[A-Za-z0-9_.-]+$/.test(value))) fail('runtimeResourceInvalid', 'The registered MCP tool names are invalid.');
+    if (Object.hasOwn(bindings, 'serverName')) {
+      if (typeof bindings.serverName !== 'string' || !/^[A-Za-z0-9_.-]+$/.test(bindings.serverName)) fail('runtimeResourceInvalid', 'The registered MCP server name is invalid.');
+      values.MCPSERVER = ` on private MCP server \`${bindings.serverName}\``;
+    } else {
+      values.MCPSERVER = '';
+    }
   } else {
     if (!bridge?.script || !text(bridge.script.command) || !Array.isArray(bridge.script.args) || bridge.script.args.some((value) => !text(value))) fail('runtimeResourceInvalid', 'The communication command binding is missing.');
     const invocation = [bridge.script.command, ...bridge.script.args];
-    const argumentMode = bindings.sendTextMode === 'argument';
-    values.SEND = quoteCommand([...invocation, 'send', '--text', 'MESSAGE_TEXT'], bindings.shell, argumentMode);
-    values.SENDFILE = quoteCommand([...invocation, 'send', '--text-file', 'MESSAGE_FILE'], bindings.shell, argumentMode);
-    values.RECEIVE = quoteCommand([...invocation, 'receive', '--timeout-ms', '600000'], bindings.shell, argumentMode);
+    values.SEND = quoteCommand([...invocation, 'send', '--text', 'MESSAGE_TEXT'], bindings.shell);
+    values.SENDFILE = quoteCommand([...invocation, 'send', '--text-file', 'MESSAGE_FILE'], bindings.shell);
+    values.RECEIVE = quoteCommand([...invocation, 'receive', '--timeout-ms', '600000'], bindings.shell);
   }
-  const selected = ['common', bindings.sendTextMode === 'argument' ? 'command-argument' : communication.transport, communication.passiveDelivery, communication.transport === 'mcp' ? 'active-receive-mcp' : 'active-receive-command'];
+  const selected = ['common', communication.transport, communication.passiveDelivery, communication.transport === 'mcp' ? 'active-receive-mcp' : 'active-receive-command'];
   const result = selected.map((name) => sections.get(name)).join('\n\n').replace(/@@([A-Z]+)@@/g, (_match, key) => values[key] ?? fail('runtimeResourceInvalid', 'The communication template has an undefined binding.'));
   if (/@@[A-Z]+@@/.test(result)) fail('runtimeResourceInvalid', 'The communication template contains an invalid binding.');
   return result;
@@ -246,7 +249,7 @@ async function recoverAdapter(request, descriptor, signal) {
   context.spawn = (command, args) => launchBackend(context, command, args);
   let result;
   try {
-    if (Object.hasOwn(request, 'codex') !== (descriptor.codex === true) || Object.hasOwn(request, 'options')) {
+    if (Object.hasOwn(request, 'codex') !== (descriptor.codex === true) || Object.hasOwn(request, 'options') || Object.hasOwn(request, 'acp')) {
       fail('protocolInvalid', 'The recovery configuration must match the built-in adapter.');
     }
     result = descriptor.recover
@@ -377,7 +380,7 @@ export function adapterMain(moduleUrl, descriptor, help) {
         await emit({ type: 'ready', initialization: context.initialization, ...(safe.length ? { diagnostics: safe } : {}) });
         ready = true;
       },
-      async prepareCommunication({ submitInput, instructionBindings, commandBinding } = {}) {
+      async prepareCommunication({ submitInput, instructionBindings } = {}) {
         if (context.communication) fail('communicationAlreadyPrepared', 'Communication must be prepared once.');
         if (!request.communication) {
           context.communication = { status: 'disabled' };
@@ -395,7 +398,6 @@ export function adapterMain(moduleUrl, descriptor, help) {
         const communication = validateCommunication({ status: 'enabled', ...details });
         if (communication.passiveDelivery !== 'none' && typeof submitInput !== 'function') fail('bridgeInvalid', 'Passive communication requires an input submission method.');
         const channel = structuredClone(request.runtime.communication);
-        if (commandBinding) channel.script = { command: commandBinding.command, args: [...commandBinding.args, ...channel.script.args.slice(1)] };
         const instructions = await renderCommunicationInstructions(communication, channel, instructionBindings);
         submitInputHandler = communication.passiveDelivery === 'none' ? null : submitInput;
         context.channel = channel;
@@ -452,6 +454,7 @@ export function adapterMain(moduleUrl, descriptor, help) {
     try {
       if (!/^[a-f0-9]{48}$/.test(process.env.AW_SUBAGENT_PROCESS_TOKEN ?? '')) fail('processMarkerMissing', 'Run this adapter through the agent-subagent runner.');
       if (Object.hasOwn(request, 'options')) fail('protocolInvalid', 'Plugin options are unavailable for built-in adapters.');
+      if (Object.hasOwn(request, 'acp')) fail('protocolInvalid', 'ACP configuration requires the ACP adapter.');
       if (descriptor.codex === true ? !Object.hasOwn(request, 'codex') : Object.hasOwn(request, 'codex')) fail('protocolInvalid', 'The Codex configuration must match the selected adapter.');
       await safePath(request.workspace, 'directory');
       await safePath(request.runtime.directory, 'directory');

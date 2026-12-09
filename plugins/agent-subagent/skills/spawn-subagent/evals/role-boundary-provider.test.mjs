@@ -140,7 +140,7 @@ test('observes explicit candidate fields and registered executor directory in th
   try {
     const commands = [
       { key: 'fixture-external', ...pluginBinding },
-      { key: 'another-backend', adapter: 'codex', routingScope: 'explicit-only' },
+      { key: 'another-backend', adapter: 'acp', acpPreset: 'agy', routingScope: 'explicit-only' },
     ];
     const defaults = [
       { executor: 'native', model: 'only-model' },
@@ -417,6 +417,14 @@ test('v8 text observations and J16 zero-start evidence preserve uncertainty', as
   const rejection = parseGuideObservation('', 'diagnostic code=argumentsInvalid message="Unsupported run option."\n', 2);
   assert.equal(rejection.code, 'argumentsInvalid'); assert.equal(rejection.state, 'failed');
   assert.equal(parseGuideObservation(`run ${handle} state=starting\n`, '', 0).run, handle);
+  const compactWait = parseGuideObservation(`wait status=settled\nrun ${handle} state=completed answer=complete bytes=42 exported=/tmp/out.md\n---\nok\n`, '', 0);
+  assert.equal(compactWait.state, 'completed');
+  assert.equal(compactWait.run, handle);
+  assert.equal(compactWait.event, 'settled');
+  const wakeWait = parseGuideObservation(`wait mode=all status=events\nrun ${handle} name=worker state=running awaiting_parent=true next_since=1\nevent seq=1 type=message text="need path"\n`, '', 0);
+  assert.equal(wakeWait.state, 'running');
+  assert.equal(wakeWait.run, handle);
+  assert.equal(wakeWait.event, 'events');
   const selectedCase = joint.cases.find(({ id }) => id === 'J16');
   const contract = { caseId: 'J16', target: 'joint', checks: ['reject'] };
   const evidence = { evaluation: { checks: [{ name: 'reject', verdict: 'pass', evidence: 'Independent check.' }], fixtureActions: [] } };

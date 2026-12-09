@@ -5,7 +5,7 @@ import { LIMITS, fail, safeError, identifier, redact } from './contracts.mjs';
 import { safeSpawn } from './platform.mjs';
 import { processTable, stopOwnedTree } from './processes.mjs';
 import { createRun, createExecution, publishRun, removeExecution, openRun, openRuns, observeRun, recordFiles, readRecord,
-  readEvents, listRuns, readExecutionAnswer, readExecutionBinding, readExecutionRecovery, saveRecovery,
+  latestEventSequence, readEvents, readSnapshot, listRuns, readExecutionAnswer, readExecutionBinding, readExecutionRecovery, saveRecovery,
   workerAlive, confirmedTreeStopped, expired, checkExpiry, removeScratch, terminal, delay } from './store.mjs';
 import { executionConfiguration, prepareResume, prepareRecover } from './runner.mjs';
 import { createProtocolState, createFrameDecoder } from './protocol.mjs';
@@ -31,19 +31,27 @@ function runMetadata(run) {
   };
 }
 
-async function reportRun(run, request, { inline = true } = {}) {
+function runPresentation({ meta, snapshot, result }) {
+  return {
+    requestedModel: meta.model,
+    communicationUnsupported: meta.communication && snapshot.initialization?.capabilities.communication?.status === 'unsupported',
+    mirrorOutputFailed: result?.mirrorOutputWritten === false,
+  };
+}
+
+async function reportRun(run, request, { inline = true, fileOnly = Boolean(request.outputFile) } = {}) {
   const data = runMetadata(run);
   const diagnostics = runDiagnostics(run, undefined, request.showDiagnostics);
   if (diagnostics.length) data.diagnostics = diagnostics;
   if (run.snapshot.initialization && request.showDiagnostics) data.initialization = run.snapshot.initialization;
   const budget = request.inlineBytes ?? DEFAULT_INLINE_BYTES;
-  if (data.path && inline && !request.meta && !request.outputFile && budget > 0 && data.bytes <= budget) {
+  if (data.path && inline && !request.meta && !fileOnly && budget > 0 && data.bytes <= budget) {
     // A running worker can replace draft.md between metadata and body reads.
     const body = await readUtf8Slice(data.path, 0, Math.max(budget, 4));
     data.bytes = body.totalBytes;
     if (data.bytes <= budget) data.text = body.text;
   }
-  if (data.path && data.text === undefined && !request.meta && !request.outputFile) {
+  if (data.path && data.text === undefined && !request.meta && !fileOnly) {
     data.read = `read --run ${data.run} --execution ${data.execution} --offset 0 --limit ${DEFAULT_INLINE_BYTES}`;
   }
   return data;
@@ -77,6 +85,7 @@ export async function runTask(context, request, prepared, dependencies) {
   dependencies?.signal?.throwIfAborted();
   await processTable();
   let run;
+  let prevExecution;
   if (request.resume) {
     const previous = await observeRun(context, await openRun(context, request.resume));
     if (!previous.result || !await confirmedTreeStopped(context, previous.meta)) {
@@ -91,23 +100,25 @@ export async function runTask(context, request, prepared, dependencies) {
     const binding = await readExecutionBinding(previous);
     if (!identifier(binding?.sessionId)) fail('resumeSessionUnavailable', 'The original session binding is unavailable.');
     prepared = await prepareResume(config, request.prompt, binding.sessionId, {
-      ...dependencies, interactive: request.interactive, outputFile: request.outputFile, deadlineMs: request.deadlineMs,
+      ...dependencies, noInteractive: request.noInteractive, outputFile: request.outputFile, deadlineMs: request.deadlineMs,
     });
     run = await createExecution(context, previous, { communication: prepared.request.communication });
+    prevExecution = previous.meta.executionId;
   } else {
     const { executor, model } = prepared.request.execution;
     run = await createRun(context, request.name, prepared.request.workspace, prepared.selected.installedIdentity,
       { executor, model, communication: prepared.request.communication });
   }
   await publishExecution(context, run, prepared);
-  return launchRun(context, run, prepared, request, dependencies);
+  return launchRun(context, run, prepared, request, dependencies, prevExecution);
 }
 
-async function launchRun(context, run, prepared, request, dependencies) {
+async function launchRun(context, run, prepared, request, dependencies, prevExecution) {
   run.answer = { kind: 'missing', bytes: 0 };
   let child;
   const signal = dependencies?.signal;
   const markFlush = (reply) => signal ? { ...reply, flushOnAbort: true } : reply;
+  const reply = (data, exitCode = 0) => response(request, data, exitCode, { ...runPresentation(run), prevExecution });
   try {
     child = await safeSpawn(process.execPath, [path.join(prepared.selected.resourceRoot, 'scripts/worker.mjs'), '--directory', run.directory], {
       cwd: prepared.request.workspace, detached: true, windowsHide: true, stdio: 'ignore',
@@ -119,29 +130,36 @@ async function launchRun(context, run, prepared, request, dependencies) {
     run.meta.worker = identity;
     await atomicJson(path.join(run.directory, 'owner.json'), run.meta);
 
-    if (request.waitMs === 0) return markFlush(response(request, runMetadata(run)));
+    if (request.waitMs === 0) return markFlush(reply(runMetadata(run)));
     const until = Date.now() + request.waitMs;
     for (;;) {
       if (signal?.aborted) {
-        return markFlush(response(request, await reportRun(run, request, { inline: false })));
+        return markFlush(reply(await reportRun(run, request, { inline: false })));
       }
       context.table = undefined;
       // Reopen this execution so a changed current pointer cannot change
       // which result this submission reports.
-      run = await observeRun(context, await openRun(context, run.handle, { executionId: run.meta.executionId }));
+      run = await observeRun(context, await openRun(context, run.handle, { executionId: run.meta.executionId }), { readOnly: true });
       if (run.result) {
-        const data = await reportRun(run, { ...request, outputFile: undefined });
-        return markFlush(response(request, data, run.result.state === 'completed' ? 0 : 1));
+        // The worker's mirror and this terminal inline delivery are independent.
+        return markFlush(reply(await reportRun(run, request, { fileOnly: false }), run.result.state === 'completed' ? 0 : 1));
+      }
+      const awaiting = await awaitingParentSnapshot(run);
+      if (awaiting) {
+        run = { ...run, snapshot: awaiting };
+        const data = await reportRun(run, request, { inline: false });
+        await reportAwaitingParent(run, awaiting, data);
+        return markFlush(reply({ ...data, state: 'running' }));
       }
       const remaining = until - Date.now();
       if (remaining <= 0) {
-        return markFlush(response(request, { ...await reportRun(run, request, { inline: false }), state: 'running' }));
+        return markFlush(reply({ ...await reportRun(run, request, { inline: false }), state: 'running' }));
       }
       await waitStep(Math.min(80, remaining), signal);
     }
   } catch (error) {
     const { code, message } = safeError(error);
-    return response(request, { ...runMetadata(run), code, message }, 1);
+    return reply({ ...runMetadata(run), code, message }, 1);
   } finally { child?.unref(); }
 }
 
@@ -169,23 +187,46 @@ async function eventReport(run, request, data, { includeGaps = false } = {}) {
   }
 }
 
+async function awaitingParentSnapshot(run) {
+  if (run.result || !run.meta.communication || run.snapshot.state !== 'running' || run.snapshot.awaitingParent !== true) return;
+  if ((await recordFiles(run, 'outbox')).length) return;
+  // A successful delivery writes its cursor before unlinking the outbox record.
+  // Read after checking the outbox so an older snapshot cannot wake the caller.
+  const snapshot = await readSnapshot(run);
+  if (snapshot.state === 'running' && snapshot.awaitingParent === true) return snapshot;
+}
+
+async function reportAwaitingParent(run, snapshot, data) {
+  data.awaiting_parent = true;
+  await eventReport(run, { since: snapshot.lastDeliveredSeq ?? 0 }, data);
+}
+
 export async function waitRuns(context, request) {
   const until = Date.now() + request.timeoutMs;
   const mode = request.mode ?? 'any';
   for (;;) {
     context.table = undefined;
     const opened = await openRuns(context, request.runs);
-    let settled = 0, errors = 0, hasEvents = false;
+    let settled = 0, errors = 0, hasEvents = false, awaitingParent = false;
     const runs = [];
+    const presentation = { runs: new Map() };
     for (const handle of request.runs) {
       try {
         const { run, error } = opened.get(handle);
         if (error) throw error;
-        const current = await observeRun(context, run);
-        const data = await reportRun(current, request, { inline: request.runs.length === 1 && Boolean(current.result) });
+        const current = await observeRun(context, run, { readOnly: true });
+        const awaiting = request.since === undefined ? await awaitingParentSnapshot(current) : undefined;
+        const observed = awaiting ? { ...current, snapshot: awaiting } : current;
+        const data = await reportRun(observed, request,
+          { inline: request.runs.length === 1 && Boolean(current.result) });
+        if (awaiting) {
+          await reportAwaitingParent(current, awaiting, data);
+          awaitingParent = true;
+        }
         if (request.since !== undefined) await eventReport(current, request, data);
         hasEvents ||= Boolean(data.events?.length);
         if (current.result) settled++;
+        presentation.runs.set(handle, runPresentation(observed));
         runs.push(data);
       } catch (error) {
         const { code, message } = safeError(error);
@@ -193,6 +234,7 @@ export async function waitRuns(context, request) {
         errors++;
       }
     }
+    if (awaitingParent) return response(request, { mode, status: 'events', runs }, errors ? 1 : 0, presentation);
     const status = settled === runs.length ? 'settled'
       : errors === runs.length ? 'error'
         : mode === 'any' && settled ? 'ready'
@@ -201,7 +243,7 @@ export async function waitRuns(context, request) {
               : 'timeout';
     const remaining = until - Date.now();
     if (settled + errors === runs.length || mode === 'any' && (settled || hasEvents || errors) || remaining <= 0) {
-      return response(request, { mode, status, runs }, errors ? 1 : 0);
+      return response(request, { mode, status, runs }, errors ? 1 : 0, presentation);
     }
     await delay(Math.min(80, remaining));
   }
@@ -298,7 +340,7 @@ export async function readRun(context, request, dependencies) {
       data.exported = output;
     }
   }
-  return response(request, data);
+  return response(request, data, 0, runPresentation(run));
 }
 
 export async function sendInput(context, request) {
@@ -306,7 +348,7 @@ export async function sendInput(context, request) {
   if (terminal(run.snapshot.state)) fail('runEnded', `This execution ended. Continue with run --resume ${run.handle}.`);
   const origin = run.meta.installedIdentity.platform;
   if (origin !== context.sourceIdentity.platform) fail('platformMismatch', `Send input to this run from its original platform ${origin}.`);
-  if (!run.meta.communication) fail('communicationDisabled', 'Start an interactive run before sending input.');
+  if (!run.meta.communication) fail('communicationDisabled', 'Start a run with communication enabled before sending input.');
   if (run.snapshot.state === 'starting') fail('runNotReady', 'The run has not initialized.');
   if (run.snapshot.state !== 'running') fail('runClosed', 'The run no longer accepts input.');
   if (run.snapshot.initialization?.capabilities.communication?.status !== 'enabled') {
@@ -314,7 +356,8 @@ export async function sendInput(context, request) {
   }
   const id = randomBytes(16).toString('hex');
   const name = `${String(Date.now()).padStart(16, '0')}-${process.hrtime.bigint()}-${id}.json`;
-  await atomicJson(path.join(run.directory, 'outbox', name), { id, text: request.text, phase: 'queued' });
+  const ackSeq = await latestEventSequence(run);
+  await atomicJson(path.join(run.directory, 'outbox', name), { id, text: request.text, phase: 'queued', ackSeq });
   const after = await readJson(path.join(run.directory, 'snapshot.json'), 16384).catch(() => null);
   const delivery = after?.state === 'running' ? 'queued' : 'unknown';
   return response(request, { run: run.handle, id, delivery });

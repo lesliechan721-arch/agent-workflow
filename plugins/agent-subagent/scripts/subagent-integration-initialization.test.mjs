@@ -8,7 +8,7 @@ import { fixture, testTimeoutMs, field } from './fixtures/subagent-integration.m
 // and confirmed completion without submitting any of the tasks twice.
 test('async run and run wait windows preserve the same execution and ready evidence', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const first = await f.run({ readyGate: true, finishImmediately: true }, { extra: ['--interactive', '--json'] });
+  const first = await f.run({ readyGate: true, finishImmediately: true }, { extra: ['--json'] });
   assert.equal(first.code, 0);
   assert.equal(JSON.parse(first.stdout).state, 'starting');
   assert.equal(JSON.parse(first.stdout).communication, 'pending');
@@ -57,7 +57,7 @@ for (const environment of [{ status: 'available' }, { status: 'unavailable', cod
   test(`initialization failure preserves ${environment.status} evidence`, { timeout: testTimeoutMs }, async (t) => {
     const f = await fixture(t);
     const run = await f.run({ initializationFailure: true, initialization: { environment, capabilities: {} } },
-      { extra: ['--wait', '--interactive', '--json'] });
+      { extra: ['--wait', '--json'] });
     assert.equal(run.code, 1);
     const data = JSON.parse(run.stdout);
     assert.equal(data.state, 'failed');

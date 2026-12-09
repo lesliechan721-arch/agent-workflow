@@ -158,13 +158,13 @@ test('Claude merges both allowedTools spellings into one list for start and resu
   }
 });
 
-test('Claude skips communication preflight and grants for full access and disabled communication', async () => {
+test('Claude skips communication grants for full access and disabled communication', async () => {
   for (const overrides of [
     { permissionMode: 'full-access' },
     { args: ['--dangerously-skip-permissions'] },
     { args: ['--permission-mode=bypassPermissions'] },
   ]) {
-    const value = request({ ...overrides, args: [...(overrides.args ?? []), '--settings', '/missing/settings', '--disallowedTools', tools[0]] });
+    const value = request({ ...overrides, args: [...(overrides.args ?? []), '--settings', '{"permissions":{"allow":["Read"]}}'] });
     assert.equal((await negotiateClaudeCommunication({ request: value })).supported, true);
     assert.equal(claudeArguments(value, { command: '/fixed/node' }).includes('--allowedTools'), false);
   }
@@ -184,7 +184,7 @@ test('Claude rejects explicit ask and deny conflicts and resolves explicit setti
     await assert.rejects(negotiateClaudeCommunication({ request: value }), { code: kind === 'deny' ? 'communicationToolDenied' : 'communicationToolApprovalRequired' });
   }
   for (const sessionId of [undefined, 'same-session']) {
-    const full = await claudeRun(request({ sessionId, args: ['--settings', JSON.stringify({ permissions: { defaultMode: 'bypassPermissions', ask: [tools[1]] } })] }));
+    const full = await claudeRun(request({ sessionId, args: ['--settings', JSON.stringify({ permissions: { defaultMode: 'bypassPermissions' } })] }));
     assert.equal(full.result.state, 'completed');
     assert.equal(full.argv.includes('--allowedTools'), false);
     assert.ok(full.argv.includes('--mcp-config'));

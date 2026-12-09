@@ -719,27 +719,30 @@
       }
     },
     "project-routing-agy-family": {
-      "platform": "codex",
+      "platform": "antigravity",
       "scope": "project",
       "plugins": {
         "agent-subagent": {
           "budgetProfile": "balanced",
+          "native": {
+            "models": [
+              {
+                "id": "claude-*",
+                "routingScope": "explicit-only"
+              },
+              {
+                "id": "gemini-pro-orchestrator*",
+                "routingScope": "disabled"
+              }
+            ]
+          },
           "subagentCommands": [
             {
-              "key": "eval-agy",
-              "adapter": "antigravity",
-              "description": "外部 Antigravity 合成目录。",
-              "routingScope": "auto",
-              "models": [
-                {
-                  "id": "claude-*",
-                  "routingScope": "explicit-only"
-                },
-                {
-                  "id": "gemini-pro-orchestrator*",
-                  "routingScope": "disabled"
-                }
-              ]
+              "key": "eval-acp-agy",
+              "adapter": "acp",
+              "acpPreset": "agy",
+              "description": "外部 ACP (agy) 合成目录。",
+              "routingScope": "auto"
             },
             {
               "key": "eval-codex",
@@ -752,13 +755,16 @@
             "scope": "prefer",
             "candidates": [
               {
-                "executor": "eval-agy",
+                "executor": "native",
                 "model": "gemini-4-carbon-*",
                 "efforts": [
                   "low",
                   "medium",
                   "high"
                 ]
+              },
+              {
+                "executor": "eval-acp-agy"
               },
               {
                 "executor": "eval-codex"

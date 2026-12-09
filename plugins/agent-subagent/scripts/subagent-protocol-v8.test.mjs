@@ -27,6 +27,20 @@ const ready = (enabled = true) => ({ protocolVersion: 8, type: 'ready', initiali
 const input = (id = '2'.repeat(32), text = '父消息😀') => ({ protocolVersion: 8, type: 'message', id, text });
 const result = () => ({ protocolVersion: 8, type: 'result', state: 'completed', generationStarted: true, backendExitCode: 0, text: '最终结果。' });
 
+test('v8 start, recover and introspect accept dedicated ACP settings and reject mixed sections', () => {
+  const base = { protocolVersion: 8, workspace: process.cwd(), args: [], executor: 'fixture' };
+  const acp = { preset: 'custom', command: process.execPath, inspectMode: 'static', acpMode: 'review' };
+  for (const frame of [start(), { ...base, type: 'recover', binding: { sessionId: 'session' } }, { ...base, type: 'introspect' }]) {
+    assert.deepEqual(validateFrame({ ...frame, acp }, 'worker').acp, acp);
+    for (const additional of [{ options: {} }, { codex: { cliSource: 'auto', bypassHookTrust: false } }]) {
+      assert.throws(() => validateFrame({ ...frame, acp, ...additional }, 'worker'), { code: 'protocolInvalid' });
+    }
+    for (const invalid of [{ ...acp, preset: 'unknown' }, { ...acp, command: './relative' }, { ...acp, inspectMode: 'sometimes' }]) {
+      assert.throws(() => validateFrame({ ...frame, acp: invalid }, 'worker'), { code: 'protocolInvalid' });
+    }
+  }
+});
+
 test('Windows qualification adapter emits its baseline v8 initialization and stops its backend', { timeout: 10000 }, async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-qualification-protocol-'));
   const child = spawn(process.execPath, ['--input-type=module', '-e', qualificationAdapter], {

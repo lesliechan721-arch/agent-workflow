@@ -31,24 +31,25 @@ Exit: 0 accepted or successful, 1 operation failed, 2 invalid input.
 const commandHelp = {
   run: `Start an external execution.
 Usage: run (--executor KEY | --resume HANDLE) (--prompt TEXT | --prompt-file PATH)
-    [--wait | --wait-ms N] [--interactive] [--output-file PATH] [--inline-bytes N] [--json] [--diagnostics]
+    [--wait | --wait-ms N] [--no-interactive] [--output-file PATH] [--inline-bytes N] [--json] [--diagnostics]
     [--deadline-ms N]
     [--name NAME] [--workspace DIR] [--instructions-file FILE]... [--model MODEL] [--reasoning-effort EFFORT]
 
 --prompt - reads UTF-8 from stdin. The task must be nonblank, without NUL, and at most 256 KiB.
 New runs prepend the installed default instructions and up to 16 optional instructions files.
-Use --interactive to enable communication (disabled by default, including on --resume). Avoid combining --interactive with --wait; use async run followed by wait --since 0 so interactive events wake the caller.
+Communication is enabled by default when supported and allowed by the executor. Use --no-interactive to disable it for this execution.
 By default the command returns as soon as the worker identity is recorded.
 --wait is equivalent to --wait-ms 600000. Range: 0-1800000. Keep --wait-ms shorter than any host command timeout, or use default async run followed by wait.
-Reaching the wait window returns the handle with exit 0 and leaves the execution running; non-completed terminal states exit 1 while keeping any saved answer.
+If the child is waiting for a reply, the command returns immediately with its unanswered events. Reaching the wait window returns the handle with exit 0 and leaves the execution running. Non-completed terminal states exit 1 and retain any saved answer.
 --deadline-ms applies to the execution itself. Use a positive integer.
 --output-file creates a new file with the complete answer when available.
---resume uses the original executor configuration (inheriting --deadline-ms unless overridden; pass --interactive or --output-file explicitly if needed) and requires confirmed local stopping and a bound session.
+--resume uses the original executor configuration and deadline unless you override the deadline. Pass --no-interactive or --output-file for the new execution as needed. Resume requires a bound session and confirmed local stopping.
 `,
   wait: `Wait for terminal evidence or interactive events.
 Usage: wait --run HANDLE [--run HANDLE]... [--mode any|all] [--timeout-ms N] [--since SEQ] [--inline-bytes N] [--json] [--diagnostics]
 
 Provide 1-16 distinct handles. --mode defaults to any. --timeout-ms defaults to 600000. Range: 0-1800000.
+Without --since, either mode wakes with status=events when any child is waiting for a reply and has no queued parent input. The receipt includes its unanswered events.
 For one run, --since SEQ reads interactive events after SEQ and wakes early with status=events under --mode any; start with 0 and reuse next_since. Events remain available to reread.
 Non-terminal waits and multiple runs return paths and byte counts without inlining body text.
 `,
@@ -85,7 +86,7 @@ Usage: inspect [--all | --executor KEY [--executor KEY]... [--include-explicit]]
 Omit --all and --executor to list configured external executors offline.
 --all probes auto-scope external executors.
 --executor accepts up to 16 distinct configured external keys, including explicit-only keys; native uses host tools and configured native model rules.
-Probe output hides disabled models, omits explicit-only models from <models> (summarized at bottom), and includes budget-adjusted [tier_efforts]/[tier_variants].
+Probe output hides disabled models, omits explicit-only models from <models> (summarized at bottom), and includes budget-adjusted [tier_efforts].
 --include-explicit works only with --executor probes to include [scope=explicit-only] models for effort verification; disabled models remain hidden.
 Multiple probes run concurrently. --all and multiple distinct keys produce a batch.
 --json is available for probes, not the offline list.
@@ -102,14 +103,14 @@ const options = {
   model: { type: 'string' }, 'reasoning-effort': { type: 'string' }, 'deadline-ms': { type: 'string' },
   run: { type: 'string', multiple: true }, text: { type: 'string' }, 'text-file': { type: 'string' },
   'timeout-ms': { type: 'string' }, 'output-file': { type: 'string' }, 'inline-bytes': { type: 'string' },
-  resume: { type: 'string' }, wait: { type: 'boolean' }, 'wait-ms': { type: 'string' }, interactive: { type: 'boolean' },
+  resume: { type: 'string' }, wait: { type: 'boolean' }, 'wait-ms': { type: 'string' }, 'no-interactive': { type: 'boolean' },
   mode: { type: 'string' }, since: { type: 'string' }, execution: { type: 'string' }, meta: { type: 'boolean' },
   offset: { type: 'string' }, limit: { type: 'string' }, recover: { type: 'boolean' },
   'all-workspaces': { type: 'boolean' }, state: { type: 'string' },
 };
 const newRunOptions = ['name', 'workspace', 'instructions-file', 'model', 'reasoning-effort'];
 const allowed = {
-  run: ['executor', 'resume', 'prompt', 'prompt-file', ...newRunOptions, 'deadline-ms', 'wait', 'wait-ms', 'interactive', 'output-file', 'inline-bytes'],
+  run: ['executor', 'resume', 'prompt', 'prompt-file', ...newRunOptions, 'deadline-ms', 'wait', 'wait-ms', 'no-interactive', 'output-file', 'inline-bytes'],
   wait: ['run', 'mode', 'timeout-ms', 'since', 'inline-bytes'],
   read: ['run', 'execution', 'meta', 'offset', 'limit', 'output-file', 'inline-bytes', 'since', 'recover'],
   stop: ['run'], list: ['all-workspaces', 'state', 'limit'], send: ['run', 'text', 'text-file'],
@@ -179,7 +180,7 @@ export function parseCommand(argv) {
     return { ...base, executor, resume, prompt: value.prompt, promptFile: value['prompt-file'], name: value.name, workspace: value.workspace,
       instructionsFiles, model: value.model, reasoningEffort: value['reasoning-effort'], outputFile, inlineBytes,
       waitMs: value.wait ? DEFAULT_WAIT_MS : integer(value['wait-ms'] ?? '0', '--wait-ms', 0, MAX_WAIT_MS),
-      interactive: value.interactive === true,
+      noInteractive: value['no-interactive'] === true,
       deadlineMs: value['deadline-ms'] === undefined ? undefined : integer(value['deadline-ms'], '--deadline-ms', 1, Number.MAX_SAFE_INTEGER - Date.now()),
     };
   }
@@ -285,7 +286,7 @@ export async function executeCommand(request, dependencies = {}) {
     ? await prepareRun(selectExecution(snapshot, request), request, dependencies) : undefined;
   const context = await storeContext({ ...dependencies, retentionHours: snapshot.values.subagentRetentionHours,
     sourceIdentity: snapshot.installedIdentity });
-  launchExpiryScan(context);
+  if (request.operation !== 'wait') launchExpiryScan(context);
   dependencies.runtimeSnapshot = snapshot;
   switch (request.operation) {
     case 'run': return runTask(context, request, prepared, dependencies);

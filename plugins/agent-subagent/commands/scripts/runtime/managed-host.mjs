@@ -3,7 +3,7 @@ import path from 'node:path';
 import { constants } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
-import { absolutePath, fail, isCommandSubcommand, isPluginCommandSelector, NATIVE_PLATFORMS,
+import { absolutePath, fail, isCommandSubcommand, isPluginCommandSelector,
   object, SUBAGENT_ADAPTER_CONTRACT, text } from './contracts.mjs';
 
 export function pluginAdapterRoutes(pkg) {
@@ -128,46 +128,4 @@ async function commandMetadata(host, operation, args, environment, workspace, { 
     signal?.throwIfAborted();
     unavailable();
   });
-}
-
-export async function resolveCommunicationLaunch(selected, host, environment, workspace) {
-  const { sourceId, pluginName, pluginId, sourceIdentity, pluginVersion, sourceContentDigest, platform } = selected.installedIdentity;
-  if (pluginName !== 'agent-subagent' || !NATIVE_PLATFORMS.includes(platform) ||
-    pluginId !== sourceId + '/' + pluginName || !isPluginCommandSelector(pluginId)) unavailable();
-  const result = await inspectCommand(host, pluginId, environment, workspace);
-  const selector = pluginId + '/' + platform;
-  verifyPluginCommand(result, pluginId);
-  const launch = { runner: 'node', entry: 'scripts/message.mjs', args: [], env: {}, envFrom: {}, cwd: 'caller' };
-  const message = result.routes.subcommands.find((route) => route.name === 'message');
-  if (result.availability !== 'ready' || result.requiresPlatformContext !== true || !Array.isArray(result.runtimeConfigPlatforms)
-    || !result.runtimeConfigPlatforms.includes(platform) || result.owner.producer.sourceIdentity !== sourceIdentity ||
-    result.pluginVersion !== pluginVersion || result.sourceContentDigest !== sourceContentDigest ||
-    result.resourceRoot !== selected.resourceRoot || result.routes.fallback !== undefined ||
-    !isDeepStrictEqual(message, { name: 'message', ...launch })) unavailable();
-  return { selector, owner: result.owner, pluginVersion, sourceContentDigest, launch };
-}
-
-export function communicationEnvironment(host, binding) {
-  return { AW_COMMAND_HOST: JSON.stringify(host), AW_HOME: host.awHome,
-    AW_SUBAGENT_COMMUNICATION_COMMAND: JSON.stringify({
-      command: host.nodeExecutable, args: [host.cliEntry, 'command', 'run', binding.selector, '--', 'message'],
-    }) };
-}
-
-export function isCommunicationCommandArgs(args) {
-  if (!Array.isArray(args) || args.length !== 6 || args[1] !== 'command' || args[2] !== 'run') return false;
-  const [source, plugin, platform, extra] = typeof args[3] === 'string' ? args[3].split('/') : [];
-  return extra === undefined && NATIVE_PLATFORMS.includes(platform) && plugin === 'agent-subagent' &&
-    isPluginCommandSelector(source + '/' + plugin) && args[4] === '--' && args[5] === 'message';
-}
-
-/** Read the bridge invocation that the parent verified for this run. */
-export async function communicationCommand(environment) {
-  const host = await validateCommandHost(environment);
-  let binding;
-  try { binding = JSON.parse(environment.AW_SUBAGENT_COMMUNICATION_COMMAND); } catch {}
-  if (!object(binding) || Object.keys(binding).length !== 2 || binding.command !== host.nodeExecutable ||
-    !isCommunicationCommandArgs(binding.args) || binding.args[0] !== host.cliEntry)
-    fail('managedCommandUnavailable', 'The agent-subagent communication command context is missing or invalid. Start through the generated AW command; sync or reinstall if needed.');
-  return binding;
 }

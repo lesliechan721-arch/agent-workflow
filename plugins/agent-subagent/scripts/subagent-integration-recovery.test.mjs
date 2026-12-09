@@ -31,7 +31,7 @@ if (path.basename(process.argv[1] ?? '') === 'worker.mjs') {
   };
 }
 `);
-  const started = await f.run({ echo: true }, { env: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` }, extra: ['--interactive'] });
+  const started = await f.run({ echo: true }, { env: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` } });
   await f.initialized(started);
   const observed = await started.observed();
   const sent = await f.command(['send', '--run', started.run, '--text', 'Retain unsent input.']);
@@ -203,7 +203,7 @@ test('late worker final publication survives a parent lost-worker observation', 
 test('lost worker result is fixed once and expires without regenerating work', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
   f.snapshot.values.subagentRetentionHours = 24; await f.save();
-  const started = await f.run({ messages: ['Saved process message.'], drafts: ['Retained draft.'] }, { extra: ['--interactive'] });
+  const started = await f.run({ messages: ['Saved process message.'], drafts: ['Retained draft.'] });
   await f.initialized(started); await started.published();
   const before = await f.evidence(started.run);
   // The adapter marker proves stdout was emitted, not that the worker has
@@ -223,6 +223,13 @@ test('lost worker result is fixed once and expires without regenerating work', {
     try { process.kill(before.meta.worker.pid, 0); return false; }
     catch (error) { if (error.code === 'ESRCH') return true; throw error; }
   }, 'worker exit');
+  const lost = await f.command(['wait', '--run', started.run, '--since', '0']);
+  successful(lost, 'wait');
+  assert.equal(field(lost.stdout, 'status'), 'settled');
+  assert.equal(field(lost.stdout, 'code'), 'workerLost');
+  assert.deepEqual(blocks(lost.stdout, 'MESSAGE'), ['Saved process message.']);
+  assert.equal((await f.evidence(started.run)).meta.terminalAt, null);
+  await assert.rejects(fs.access(path.join(before.directory, 'final.json')), { code: 'ENOENT' });
   const result = await eventually(async () => {
     const response = await f.command(['read', '--run', started.run]); return response.code === 0 && response;
   }, 'lost-worker result');
@@ -323,7 +330,7 @@ test('ordinary calls clean expired damaged content while help and invalid flags 
 test('default run survives simulated time and a caller wait timeout', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
   const workerClock = await f.clock(['worker']);
-  const started = await f.run({ echo: true }, { env: workerClock.environment, extra: ['--interactive'] });
+  const started = await f.run({ echo: true }, { env: workerClock.environment });
   await f.initialized(started);
   assert.equal((await started.observed()).request.run.deadlineAt, null);
   successful(await f.command(['wait', '--run', started.run, '--timeout-ms', '0']), 'wait');
@@ -364,7 +371,7 @@ test('long-running default run stays open beyond 30 minutes', {
   const f = await fixture(t);
   const started = await f.run({ echo: true,
     backendLifetimeMs: longRunMilliseconds + (windows ? 300000 : 60000),
-    adapterLifetimeMs: longRunMilliseconds + (windows ? 305000 : 65000) }, { extra: ['--interactive'] });
+    adapterLifetimeMs: longRunMilliseconds + (windows ? 305000 : 65000) });
   await f.initialized(started);
   assert.equal((await started.observed()).request.communication, true);
   assert.equal((await started.observed()).request.run.deadlineAt, null);
@@ -511,7 +518,7 @@ for (const bound of [true, false]) test(`a new interactive turn supersedes stale
     initialTurnFrames: [{ type: 'answer', text: 'First turn.', turnId: 'turn-1' }],
     beforeDelivery: bound ? [{ type: 'binding', turnId: 'turn-2' }] : [],
     afterDelivery: [{ type: 'draft', text: 'Second turn draft.' }],
-  }, { extra: ['--interactive'] });
+  });
   await f.initialized(run);
   const { directory, meta } = await f.evidence(run.run);
   await eventually(async () => await fs.readFile(path.join(directory, 'answer.md'), 'utf8') === 'First turn.', 'first answer');
@@ -544,7 +551,7 @@ test('Codex second turn exit without turn/completed never republishes turn-1 ans
   const f = await fixture(t);
   const codex = await adapterFixture(t, 'codex', 'second turn drops before terminal');
   const environment = await configureParentCodex(f, codex);
-  const run = await f.run({}, { env: environment, extra: ['--interactive'] });
+  const run = await f.run({}, { env: environment });
   successful(run, 'run');
   const { directory } = await f.evidence(run.run);
   await eventually(async () => JSON.parse(await fs.readFile(path.join(directory, 'binding.json'), 'utf8')).turnId === 'turn-1', 'turn-1 binding');
@@ -568,7 +575,7 @@ test('new turn binding clears prior draft before publishing the new turn identit
     recovery: true, turnId: 'turn-1',
     initialTurnFrames: [{ type: 'draft', text: 'First turn draft.' }],
     beforeDelivery: [{ type: 'binding', turnId: 'turn-2' }],
-  }, { extra: ['--interactive'] });
+  });
   await f.initialized(run);
   const { directory, meta } = await f.evidence(run.run);
   await eventually(async () => await fs.readFile(path.join(directory, 'draft.md'), 'utf8') === 'First turn draft.', 'turn-1 draft');

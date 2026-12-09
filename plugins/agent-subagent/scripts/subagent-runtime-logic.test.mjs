@@ -5,11 +5,65 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseCommand, executeCommand } from '../commands/scripts/subagent.mjs';
 import { readInputFile } from '../commands/scripts/runtime/files.mjs';
+import { response, runDiagnostics } from '../commands/scripts/runtime/output.mjs';
 
 const cli = { parseCommand };
 const messageLimit = 24576;
 const handle = `aw8-${'a'.repeat(11)}-${'b'.repeat(22)}`;
 const run = ['run', '--executor', 'fixture', '--prompt', 'task'];
+
+test('text receipts show only delivery details and exceptional values', () => {
+  const starting = { run: handle, execution: 'new-execution', name: 'slice', state: 'starting',
+    answer: 'missing', bytes: 0, local_stopped: false, executor: 'fixture', communication: 'pending', resume: 'pending' };
+  assert.equal(response({ operation: 'run', waitMs: 0 }, starting).text, `run ${handle} state=starting\n`);
+  const completed = { ...starting, state: 'completed', answer: 'complete', bytes: 11, path: '/saved.md',
+    source: 'live', model: 'actual', communication: false, resume: false, generation_started: true,
+    backend_exit_code: 0, read: 'read --run handle' };
+  const request = { operation: 'read' };
+  const presentation = { requestedModel: 'requested', communicationUnsupported: true };
+  assert.equal(response(request, completed, 0, presentation).text,
+    `run ${handle} state=completed answer=complete bytes=11 path=/saved.md local_stopped=false model=actual communication=unsupported resume=false\n`);
+  assert.deepEqual(JSON.parse(response({ ...request, json: true }, completed, 0, presentation).text), { operation: 'read', ...completed });
+  for (const detail of [{ meta: true }, { showDiagnostics: true }]) {
+    const text = response({ ...request, ...detail }, completed, 0, presentation).text;
+    assert.match(text, /execution=new-execution name=slice/);
+    assert.match(text, /source=live .*generation_started=true backend_exit_code=0/);
+    assert.match(text, /\bread="read --run handle"/);
+  }
+  const normal = { ...completed, model: 'requested', local_stopped: true, communication: true, resume: true };
+  assert.equal(response(request, { ...normal, text: 'body' }, 0, { requestedModel: 'requested' }).text,
+    `run ${handle} state=completed answer=complete bytes=11\n---\nbody`);
+  const slice = { ...normal, slice: '0..4', next_offset: 4, eof: false, text: 'part' };
+  assert.equal(response(request, slice).text,
+    `run ${handle} state=completed answer=complete bytes=11 slice=0..4 next_offset=4 eof=false model=requested\n---\npart`);
+  const recovered = { ...completed, model: undefined, source: 'recovered', recovery_status: 'recovered', local_stopped: true, resume: true };
+  assert.equal(response(request, recovered).text,
+    `run ${handle} state=completed answer=complete bytes=11 path=/saved.md source=recovered\n`);
+  assert.match(response({ ...request, recover: true }, recovered).text, /source=recovered recovery_status=recovered/);
+
+  const listed = { ...normal, workspace: '/workspace', updated_at: 123 };
+  assert.equal(response({ operation: 'list' }, { runs: [listed] }).text,
+    `list\nrun ${handle} name=slice state=completed answer=complete bytes=11 path=/saved.md executor=fixture model=requested\n`);
+  assert.match(response({ operation: 'list', allWorkspaces: true }, { runs: [listed] }).text, / workspace=\/workspace\n$/);
+  assert.deepEqual(JSON.parse(response({ operation: 'list', json: true }, { runs: [listed] }).text).runs, [listed]);
+
+  const manyInit = Array.from({ length: 22 }, (_, i) => ({
+    code: 'initNotice', field: `section${i}`, message: `Initialization diagnostic ${i} with enough detail to trigger summarization.`,
+  }));
+  const mirrorEntry = { code: 'mirrorOutputFailed', message: 'The final answer is available inside the execution directory.' };
+  const summarized = runDiagnostics({
+    snapshot: { diagnostics: manyInit },
+    result: { mirrorOutputWritten: false, diagnostics: [mirrorEntry, ...manyInit] },
+  }, undefined, false);
+  assert.equal(summarized[0].code, 'mirrorOutputFailed');
+  assert.equal(summarized[0].message, mirrorEntry.message);
+  assert.ok(summarized.some(({ code }) => code === 'diagnosticsSummarized'));
+  const failedMirrorText = response(request, { ...normal, text: 'short body', diagnostics: summarized }, 0,
+    { requestedModel: 'requested', mirrorOutputFailed: true }).text;
+  assert.match(failedMirrorText, / path=\/saved\.md\b/);
+  assert.match(failedMirrorText, /^diagnostic code=mirrorOutputFailed\b/m);
+  assert.match(failedMirrorText, /\n---\nshort body$/);
+});
 
 // Test Value Gate: callers depend on asynchronous acceptance by default and
 // bounded blocking only when they request it.
@@ -18,7 +72,8 @@ test('run accepts stdin and defaults to an asynchronous receipt', () => {
   const run = cli.parseCommand(args);
   assert.equal(run.prompt, '-');
   assert.equal(run.waitMs, 0);
-  assert.equal(run.interactive, false);
+  assert.equal(run.noInteractive, false);
+  assert.equal(cli.parseCommand([...args, '--no-interactive']).noInteractive, true);
   assert.equal(cli.parseCommand([...args, '--wait']).waitMs, 600000);
   assert.throws(() => cli.parseCommand([...args, '--wait', '--wait-ms', '5']), { code: 'argumentsInvalid' });
 });
@@ -30,7 +85,7 @@ test('seven public commands reject invalid flags and preserve the explicit contr
     ['run'], [...run, '--resume', handle], [...run, '--executor', 'other'],
     [...run, '--prompt-file', 'task.txt'], [...run, '--instructions-file', '-'],
     [...run, ...Array.from({ length: 17 }, (_, i) => ['--instructions-file', `${i}.md`]).flat()],
-    [...run, '--mode', 'all'], [...run, '--platform', 'codex'], [...run, '--file', 'task.txt'],
+    [...run, '--mode', 'all'], [...run, '--platform', 'codex'], [...run, '--file', 'task.txt'], [...run, '--interactive'],
     [...run, '--wait-ms', '1800001'], [...run, '--wait-ms', '-1'], [...run, '--inline-bytes', '32769'],
     ['run', '--resume', handle, '--prompt', 'task', '--model', 'changed'],
     ['send', '--run', handle, '--text-file', '-'],

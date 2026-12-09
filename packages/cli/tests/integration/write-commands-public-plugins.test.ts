@@ -247,7 +247,7 @@ describe('five namespaced write commands', () => {
         hasFallback: false,
       });
       expect([...guideCommand.runtimeConfigPlatforms].sort()).toEqual(appliedPlatforms);
-      expect([...guideCommand.subcommands].sort()).toEqual(['inspect', 'list', 'message', 'read', 'run', 'send', 'stop', 'wait']);
+      expect([...guideCommand.subcommands].sort()).toEqual(['inspect', 'list', 'read', 'run', 'send', 'stop', 'wait']);
       const allowedRun = ['aw', 'command', 'run', `${guideSelector}/codex`, '--', 'run'];
       const allowedRead = ['aw', 'command', 'run', `${guideSelector}/codex`, '--', 'read'];
       expect(review.changes).toContainEqual(expect.objectContaining({
@@ -308,11 +308,11 @@ describe('five namespaced write commands', () => {
       );
       await fs.writeFile(path.join(project, 'prompt.txt'), 'Public installation task.\n');
       const started = await invoke([
-        ...publishedRun.split(' ').slice(1), '--executor', 'fixture', '--interactive', '--workspace', fixture.workspace, '--prompt-file', 'prompt.txt',
+        ...publishedRun.split(' ').slice(1), '--executor', 'fixture', '--workspace', fixture.workspace, '--prompt-file', 'prompt.txt',
       ]);
       run = helpers.field(started.stdout, 'run');
       expect(started, JSON.stringify(started)).toMatchObject({ exitCode: 0, stderr: '' });
-      expect(started.stdout).toMatch(/^run \S+ .*\bstate=starting\b.*\bcommunication=pending\b/u);
+      expect(started.stdout.trimEnd()).toMatch(/^run \S+ state=starting$/u);
       const observed = await helpers.eventually(async () => fs.readJson(path.join(scenario, 'observed.json')), 'public installed Guide backend');
       process.kill(observed.pid, 0);
       expect(observed.argv).toEqual(['fixed-argv']);
