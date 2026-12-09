@@ -1099,12 +1099,18 @@ function parseJsonlFrames(stepLabel, stdout) {
 }
 
 function writeOfflineAcpResponder(filePath) {
-  const source = `import { createInterface } from 'node:readline';
+  const source = `import fs from 'node:fs';
+import { createInterface } from 'node:readline';
 
 const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\\n');
 const ok = (id, result) => send({ id, result });
 const sessionId = 'acp-verify-session';
 const update = (payload) => send({ method: 'session/update', params: { sessionId, update: payload } });
+const v2DropIdx = process.argv.indexOf('--v2-drop');
+const v2Drop = v2DropIdx >= 0;
+const dropReadyPath = v2Drop ? process.argv[v2DropIdx + 1] : null;
+const dropGoPath = v2Drop ? process.argv[v2DropIdx + 2] : null;
+let promptCount = 0;
 const configOptions = [
   {
     id: 'config-model',
@@ -1133,11 +1139,18 @@ rl.on('line', (line) => {
   const msg = JSON.parse(line);
   const { id, method, params } = msg;
   if (method === 'initialize') {
-    ok(id, {
-      protocolVersion: 1,
-      agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } },
-    });
-  } else if (method === 'session/new' || method === 'session/load') {
+    if (v2Drop) {
+      ok(id, {
+        protocolVersion: 2,
+        capabilities: { session: { mcp: { stdio: true }, close: {} } },
+      });
+    } else {
+      ok(id, {
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } },
+      });
+    }
+  } else if (method === 'session/new' || method === 'session/load' || method === 'session/resume') {
     ok(id, { ...(method === 'session/new' ? { sessionId } : {}), configOptions });
   } else if (method === 'session/set_config_option') {
     const item = configOptions.find((entry) => entry.id === params?.configId);
@@ -1146,6 +1159,31 @@ rl.on('line', (line) => {
   } else if (['session/set_model', 'session/set_mode', 'session/close', 'session/delete'].includes(method)) {
     ok(id, {});
   } else if (method === 'session/prompt') {
+    promptCount += 1;
+    if (v2Drop) {
+      if (promptCount === 1) {
+        ok(id, { messageId: 'msg-turn-1' });
+        update({ sessionUpdate: 'state_update', state: 'running' });
+        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ACP_TURN1_MIRROR_KEEP' } });
+        if (dropReadyPath) fs.writeFileSync(dropReadyPath, 'ready\\n', 'utf8');
+        const deadline = Date.now() + 20_000;
+        const finishTurn1 = () => {
+          if (!dropGoPath || fs.existsSync(dropGoPath)) {
+            update({ sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' });
+            return;
+          }
+          if (Date.now() > deadline) process.exit(2);
+          setTimeout(finishTurn1, 20);
+        };
+        finishTurn1();
+      } else {
+        ok(id, { messageId: 'msg-turn-2' });
+        update({ sessionUpdate: 'state_update', state: 'running' });
+        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '   ' } });
+        setTimeout(() => process.exit(1), 50);
+      }
+      return;
+    }
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ACP_DRAFT ' } });
     update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'HIDDEN_REASONING_MUST_NOT_LEAK' } });
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ACP_VERIFIED_中文_OK' } });
@@ -1260,7 +1298,8 @@ rl.on('line', (line) => {
       const taskText = extractTaskText(frame.prompt);
 
       if (!frame.communication) {
-        ledger.turns[sessionId + '::' + turnId] = taskText;
+        const outputText = taskText === 'ECHO_FULL_PROMPT' ? frame.prompt : taskText;
+        ledger.turns[sessionId + '::' + turnId] = outputText;
         if (ledgerPath) writeLedger(ledgerPath, ledger);
         emit('binding', { sessionId, turnId });
         emit('ready', {
@@ -1273,14 +1312,14 @@ rl.on('line', (line) => {
             },
           },
         });
-        emit('draft', { text: 'Draft: ' + taskText.slice(0, 12) });
-        emit('answer', { text: taskText, turnId });
+        emit('draft', { text: 'Draft: ' + outputText.slice(0, 12) });
+        emit('answer', { text: outputText, turnId });
         emit('closing', { reason: 'completed' });
         emit('result', {
           state: 'completed',
           generationStarted: true,
           backendExitCode: 0,
-          text: taskText,
+          text: outputText,
           sessionId,
           model,
         });
@@ -1762,6 +1801,8 @@ async function runSubagentV8(ctx) {
 
       // V13: Configure the standalone and built-in executors through the public schema.
       const ledgerPath = path.join(sandbox.root, 'probe-v8-ledger.json');
+      const acpDropReadyPath = path.join(sandbox.project, 'acp-drop-ready.flag');
+      const acpDropGoPath = path.join(sandbox.project, 'acp-drop-go.flag');
       const subagentCommands = [
         {
           key: 'probe-v8',
@@ -1787,6 +1828,14 @@ async function runSubagentV8(ctx) {
           acpCommand: process.execPath,
           args: [acpResponderPath],
           description: 'Built-in ACP with a local stdio responder',
+        },
+        {
+          key: 'acp-v2-drop',
+          adapter: 'acp',
+          acpPreset: 'custom',
+          acpCommand: process.execPath,
+          args: [acpResponderPath, '--v2-drop', acpDropReadyPath, acpDropGoPath],
+          description: 'Built-in ACP v2 responder that drops on the second turn',
         },
       ];
       execAw('V13-config-set-executors', [
@@ -1909,6 +1958,31 @@ async function runSubagentV8(ctx) {
       }
       const fileOnly = sub('V16e-wait-inline-disabled', [...waitArgs, '--inline-bytes', '0'], { expectedExit: 0 }).res.stdout;
       if (fileOnly !== waitLine) throw new AssertionFailure('V16e wait must respect an explicit zero inline budget', fileOnly);
+
+      const instAlphaPath = path.join(sandbox.project, 'inst-alpha.md');
+      const instBetaPath = path.join(sandbox.project, 'inst-beta.md');
+      fs.writeFileSync(instAlphaPath, 'INSTR_ALPHA_规则一\n', 'utf8');
+      fs.writeFileSync(instBetaPath, 'INSTR_BETA_规则二\n', 'utf8');
+      const instRun = sub('V16f-run-instructions-file-repeatable', [
+        'run', '--executor', 'probe-no-comm',
+        '--instructions-file', instAlphaPath,
+        '--instructions-file', instBetaPath,
+        '--prompt', 'ECHO_FULL_PROMPT', '--wait', '--json',
+      ], { expectedExit: 0 });
+      const instText = instRun.payload.text ?? '';
+      const alphaIdx = instText.indexOf('INSTR_ALPHA_规则一');
+      const betaIdx = instText.indexOf('INSTR_BETA_规则二');
+      const taskIdx = instText.indexOf('\n\nTask:\nECHO_FULL_PROMPT');
+      if (instRun.payload.state !== 'completed' || !instText.startsWith('Instructions:\n')
+        || alphaIdx < 0 || betaIdx <= alphaIdx || taskIdx <= betaIdx) {
+        throw new AssertionFailure('V16f repeatable --instructions-file did not compose in declared order', instRun.payload);
+      }
+      const negResumeInst = sub('V16g-neg-resume-instructions-file', [
+        'run', '--resume', handle, '--instructions-file', instAlphaPath, '--prompt', 'invalid resume option', '--json',
+      ], { expectedExit: 2 });
+      if (negResumeInst.payload.error?.code !== 'argumentsInvalid') {
+        throw new AssertionFailure('V16g expected argumentsInvalid when pairing --resume with --instructions-file', negResumeInst.payload);
+      }
 
       // V17: Verb list (text + JSON)
       const listText = sub('V17a-verb-list-text', ['list'], { expectedExit: 0 });
@@ -2144,6 +2218,85 @@ async function runSubagentV8(ctx) {
       ], { expectedExit: 1 });
       if (acpRecoverUnsupported.payload.error?.code !== 'recoveryUnsupported') {
         throw new AssertionFailure('V24c expected recoveryUnsupported from built-in ACP recovery', acpRecoverUnsupported.payload);
+      }
+
+      // V24d-f: Built-in ACP v2 second-turn abrupt disconnect clears local turn files while keeping turn-1 mirror.
+      const acpDropMirror = path.join(sandbox.project, 'acp-drop-turn1-mirror.md');
+      const dropStart = sub('V24d-acp-v2-turn1-start', [
+        'run', '--executor', 'acp-v2-drop', '--name', 'verify-acp-drop',
+        '--prompt', 'Turn 1 mirror before drop', '--output-file', acpDropMirror, '--json',
+      ], { expectedExit: 0 });
+      const dropHandle = dropStart.payload.run;
+      const dropExec = dropStart.payload.execution;
+      const dropRunId = /^aw8-([A-Za-z0-9_][A-Za-z0-9_-]{10})-[A-Za-z0-9_-]{22}$/.exec(dropHandle ?? '')?.[1];
+      if (!dropHandle || !dropRunId || !dropExec || dropStart.payload.state !== 'starting') {
+        throw new AssertionFailure('V24d expected starting state for acp-v2-drop run', dropStart.payload);
+      }
+      const storeRoot = path.resolve(path.dirname(acpRun.payload.path), '..', '..', '..');
+      const dropExecDir = path.join(storeRoot, dropRunId, 'executions', dropExec);
+      const dropSnapshotPath = path.join(dropExecDir, 'snapshot.json');
+      const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+      const readyDeadline = Date.now() + 10_000;
+      let dropReady = false;
+      while (Date.now() < readyDeadline) {
+        if (fs.existsSync(acpDropReadyPath) && fs.existsSync(dropSnapshotPath)) {
+          try {
+            const snap = JSON.parse(fs.readFileSync(dropSnapshotPath, 'utf8'));
+            if (snap.ready === true && snap.state === 'running') {
+              dropReady = true;
+              break;
+            }
+          } catch {
+            // snapshot write in progress
+          }
+        }
+        Atomics.wait(sleepBuf, 0, 0, 25);
+      }
+      if (!dropReady) {
+        throw new AssertionFailure('V24d timed out waiting for acp-v2-drop turn 1 ready state', {
+          acpDropReadyExists: fs.existsSync(acpDropReadyPath),
+          dropSnapshotPath,
+        });
+      }
+      const dropSend = sub('V24e-acp-v2-turn2-send', [
+        'send', '--run', dropHandle, '--text', 'SECOND_TURN_DROP', '--json',
+      ], { expectedExit: 0 });
+      if (dropSend.payload.delivery !== 'queued') {
+        throw new AssertionFailure('V24e expected delivery=queued for second turn send', dropSend.payload);
+      }
+      fs.writeFileSync(acpDropGoPath, 'go\n', 'utf8');
+      const dropWait = sub('V24f-acp-v2-turn2-disconnect-wait', [
+        'wait', '--run', dropHandle, '--mode', 'all', '--timeout-ms', '15000', '--json',
+      ], { expectedExit: 0 });
+      const dropRun = dropWait.payload.runs?.[0];
+      if (dropWait.payload.status !== 'settled'
+        || dropRun?.state !== 'failed'
+        || dropRun?.code !== 'backendExited'
+        || dropRun?.answer !== 'missing'
+        || dropRun?.bytes !== 0
+        || dropRun?.local_stopped !== true) {
+        throw new AssertionFailure('V24f expected failed/backendExited with answer=missing after ACP v2 turn-2 disconnect', dropWait.payload);
+      }
+      const dropFinal = JSON.parse(fs.readFileSync(path.join(dropExecDir, 'final.json'), 'utf8'));
+      const dropAnswerExists = fs.existsSync(path.join(dropExecDir, 'answer.md'));
+      const dropDraftExists = fs.existsSync(path.join(dropExecDir, 'draft.md'));
+      const dropMirrorText = fs.existsSync(acpDropMirror) ? fs.readFileSync(acpDropMirror, 'utf8') : null;
+      if (dropFinal.schema !== 8 || dropFinal.state !== 'failed' || dropFinal.code !== 'backendExited'
+        || dropFinal.answerKind !== 'missing' || dropFinal.answerBytes !== 0 || dropFinal.localTreeStopped !== true
+        || dropAnswerExists || dropDraftExists
+        || dropMirrorText !== 'ACP_TURN1_MIRROR_KEEP') {
+        throw new AssertionFailure('V24f disk final state or turn-1 external mirror violated ACP v2 disconnect contract', {
+          dropFinal,
+          dropAnswerExists,
+          dropDraftExists,
+          dropMirrorText,
+        });
+      }
+      if (process.platform !== 'win32') {
+        const dropMirrorMode = fs.statSync(acpDropMirror).mode & 0o777;
+        if (dropMirrorMode !== 0o600) {
+          throw new AssertionFailure(`V24f expected 0600 permissions on retained turn-1 mirror (${dropMirrorMode.toString(8)})`);
+        }
       }
 
       partBReport = {

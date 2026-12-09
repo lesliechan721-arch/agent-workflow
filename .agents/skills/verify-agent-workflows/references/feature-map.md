@@ -6,14 +6,14 @@
 
 | 用户能力 | 定向命令（相对 Skill 根） | 场景文件 / 小节（相对 Skill 根） | 前置条件 | 最近实跑状态 |
 | --- | --- | --- | --- | --- |
-| 构建身份、能力契约与官方 staging Catalog | `node scripts/verify-aw.mjs doctor --ensure-build` | [1. 构建与身份自检](#1-构建与身份自检) | Node >=22、pnpm 10.33.0、已完成 `pnpm build` | 已实跑通过（`179e00b1b`，macOS arm64，Node v24.14.1，CLI `0.1.0`，`generationId: 6358f83a-...`） |
-| 作者工具、本地 Catalog 建仓/校验与源同步 | `node scripts/verify-aw.mjs cli-lifecycle` | [2. 作者工具与本地目录闭环](#2-作者工具与本地目录闭环) | 仓库外 `realpath` 临时沙箱、隔离 `AW_HOME`/`HOME` | 已实跑通过（`179e00b1b`，`cli-lifecycle` 25 步含 TODO 有机负例全过） |
-| 宿主生命周期、Help 契约、偏好重置、确认门禁与所有权保护 | `node scripts/verify-aw.mjs cli-lifecycle` | [3. 隔离宿主生命周期偏好重置与所有权保护](#3-隔离宿主生命周期偏好重置与所有权保护) | 独立 `generic` target（离线无需宿主 CLI）、预埋 foreign 哨兵 | 已实跑通过（`179e00b1b`，S00/S11a–S20b 全过 + foreign 逐字节完好） |
-| 无宿主独立命令插件与托管命令运行面 | `node scripts/verify-aw.mjs command-plugin` | [4. 无宿主独立命令插件与托管命令运行面](#4-无宿主独立命令插件与托管命令运行面) | 仓库外隔离沙箱、空 `targets`（离线无需宿主 CLI） | 已实跑通过（`179e00b1b`，C01–C14b 共 16 步全过） |
-| 真实 Ink TUI 终端交互（引导、非仓库清单/范围切换、本地浏览与自然退出） | `node scripts/verify-aw.mjs tui-pty` | [5. 真实 CLI POSIX TUI PTY](#5-真实-cli-posix-tui-pty) | POSIX + Python 3（macOS 启用 `sandbox-exec` 断网）；Windows 不适用 | 已实跑通过（`179e00b1b`，macOS：真实 CLI 3 会话 + `repo-entry-nonrepo` 2 会话全过；`repo-fixtures` 本轮未重跑） |
-| Eval runtime-owner、官方 Catalog 能力矩阵与打包/发布交付 smoke 门禁 | `node scripts/verify-aw.mjs delivery --gates <csv>` | [6. 构建与打包交付链路](#6-构建与打包交付链路) | 串行执行；完整 8 门禁见 `references/extended-gates.md` | 部分已实跑通过（`179e00b1b`，`runtime-owner` 与 `shipped-catalog` 通过；其余 6 项重型门禁按需串行执行） |
-| 官方 `agent-subagent` 内建 ACP、独立命令 Adapter v8 联动、默认通信与 7 动词耐久运行面 | `node scripts/verify-aw.mjs subagent-v8` | [7. 官方子代理内建 ACP 与 Adapter v8 运行面](#7-官方子代理内建-acp-与-adapter-v8-运行面) | 仓库外隔离沙箱、零网络/零凭据；Part B 需本机 PATH 存在任一受支持原生宿主 CLI（缺则标 `verified-unreachable`） | 已实跑通过（`04c03fff1` + 未提交修复，macOS arm64，Node v24.14.1，`subagent-v8` 64 步全过：`partA=pass`、`partB=pass:codex` 含双规则拆分、默认通信与遇阻唤醒、`read --recover` 及内建 ACP 联调） |
-| 真实宿主原生资格、Windows Job 资格与实时外部后端联调 | 见 `references/extended-gates.md` | `references/extended-gates.md` | 精确外部客户端 binary、真实凭据或真实 Windows x64/arm64 主机 | `verified-unreachable`（`179e00b1b`，Darwin arm64 非 Windows 主机，且离线维护不调用付费在线 LLM 后端或下载精确版本客户端） |
+| 构建身份、能力契约与官方 staging Catalog | `node scripts/verify-aw.mjs doctor --ensure-build` | [1. 构建与身份自检](#1-构建与身份自检) | Node >=22、pnpm 10.33.0、已完成 `pnpm build` | 已实跑通过（`9bbd59524`，macOS arm64，Node v24.14.1，CLI `0.1.0`，`generationId: 7d52f583-...`） |
+| 作者工具、本地 Catalog 建仓/校验与源同步 | `node scripts/verify-aw.mjs cli-lifecycle` | [2. 作者工具与本地目录闭环](#2-作者工具与本地目录闭环) | 仓库外 `realpath` 临时沙箱、隔离 `AW_HOME`/`HOME` | 已实跑通过（`9bbd59524`，`cli-lifecycle` 25 步含 TODO 有机负例全过） |
+| 宿主生命周期、Help 契约、偏好重置、确认门禁与所有权保护 | `node scripts/verify-aw.mjs cli-lifecycle` | [3. 隔离宿主生命周期偏好重置与所有权保护](#3-隔离宿主生命周期偏好重置与所有权保护) | 独立 `generic` target（离线无需宿主 CLI）、预埋 foreign 哨兵 | 已实跑通过（`9bbd59524`，S00/S11a–S20b 全过 + foreign 逐字节完好） |
+| 无宿主独立命令插件与托管命令运行面 | `node scripts/verify-aw.mjs command-plugin` | [4. 无宿主独立命令插件与托管命令运行面](#4-无宿主独立命令插件与托管命令运行面) | 仓库外隔离沙箱、空 `targets`（离线无需宿主 CLI） | 已实跑通过（`9bbd59524`，C01–C14b 共 16 步全过） |
+| 真实 Ink TUI 终端交互（引导、非仓库清单/范围切换、本地浏览与自然退出） | `node scripts/verify-aw.mjs tui-pty` | [5. 真实 CLI POSIX TUI PTY](#5-真实-cli-posix-tui-pty) | POSIX + Python 3（macOS 启用 `sandbox-exec` 断网）；Windows 不适用 | 已实跑通过（`9bbd59524`，macOS：真实 CLI 3 会话 + `repo-entry-nonrepo` 2 会话全过；`repo-fixtures` 本轮未重跑） |
+| Eval runtime-owner、官方 Catalog 能力矩阵与打包/发布交付 smoke 门禁 | `node scripts/verify-aw.mjs delivery --gates <csv>` | [6. 构建与打包交付链路](#6-构建与打包交付链路) | 串行执行；完整 8 门禁见 `references/extended-gates.md` | 部分已实跑通过（`9bbd59524`，`runtime-owner` 与 `shipped-catalog` 通过；其余 6 项重型门禁按需串行执行） |
+| 官方 `agent-subagent` 内建 ACP、独立命令 Adapter v8 联动、默认通信与 7 动词耐久运行面 | `node scripts/verify-aw.mjs subagent-v8` | [7. 官方子代理内建 ACP 与 Adapter v8 运行面](#7-官方子代理内建-acp-与-adapter-v8-运行面) | 仓库外隔离沙箱、零网络/零凭据；Part B 需本机 PATH 存在任一受支持原生宿主 CLI（缺则标 `verified-unreachable`） | 已实跑通过（`9bbd59524`，macOS arm64，Node v24.14.1，`subagent-v8` 69 步全过：`partA=pass`、`partB=pass:codex` 含可重复 `--instructions-file`、双规则拆分、默认通信与遇阻唤醒、`read --recover` 及内建 ACP v2 第二轮掉线磁盘终态） |
+| 真实宿主原生资格、Windows Job 资格与实时外部后端联调 | 见 `references/extended-gates.md` | `references/extended-gates.md` | 精确外部客户端 binary、真实凭据或真实 Windows x64/arm64 主机 | `verified-unreachable`（`9bbd59524`，Darwin arm64 非 Windows 主机，且离线维护不调用付费在线 LLM 后端或下载精确版本客户端） |
 
 ---
 
@@ -219,7 +219,7 @@
 ## 7. 官方子代理内建 ACP 与 Adapter v8 运行面
 
 - **契约来源**：`<repo>/plugins/agent-subagent/docs/protocol.md`、`<repo>/plugins/agent-subagent/docs/runtime.md`、`<repo>/plugins/agent-subagent/docs/acp.md`、`<repo>/docs/reference/managed-commands.md`
-- **维护触发**：`aw.subagent-adapter.v8` JSONL 帧契约、`agent-subagent` 7 动词（`run`/`wait`/`read`/`stop`/`list`/`send`/`inspect`）参数/默认通信/`--no-interactive`/`awaitingParent` 自动唤醒/极简回执与导出保内联/退出码、`inspect` 头部公共强度折叠、`~/.aw-subagent` 耐久分文件存储布局（`binding.json`/`draft.md`/`answer.md`/`final.json`/`recovery.json`/`recovered.md`/`events/`）、`subagentRetentionHours` 默认值（`72`）、双权限切分（`subagent-read`/`subagent-control`）或内建 `acp` 9 预设与 `adapter: "plugin"` 联动变更。
+- **维护触发**：`aw.subagent-adapter.v8` JSONL 帧契约、`agent-subagent` 7 动词（`run`/`wait`/`read`/`stop`/`list`/`send`/`inspect`）参数/可重复 `--instructions-file`/默认通信/`--no-interactive`/`awaitingParent` 自动唤醒/极简回执与导出保内联/退出码、`inspect` 头部公共强度折叠、`~/.aw-subagent` 耐久分文件存储布局（`binding.json`/`draft.md`/`answer.md`/`final.json`/`recovery.json`/`recovered.md`/`events/`）、`subagentRetentionHours` 默认值（`72`）、双权限切分（`subagent-read`/`subagent-control`）或内建 `acp` 9 预设与 `adapter: "plugin"` 联动变更。
 
 ### Sub-features
 
@@ -228,7 +228,7 @@
   - 官方 `staged/agent-subagent` 在 `--target generic` 下的离线可移植 Skill 部署（`.agents/skills/spawn-subagent/SKILL.md`、`.agents/skills/spawn-subagent/assets/task-instructions.md` 与 owner marker）、不物化托管命令边界（`commandNotFound`）及 `subagentRetentionHours` 默认 `72` 核验。
 - **Part B（本机存在任一受支持原生宿主 CLI 时零凭据离线运行；缺宿主 CLI 时如实记 `verified-unreachable`）**：
   - 安装独立夹具 `kind: "command"` Adapter v8 命令插件（`probe-local/probe-v8-adapter`）并核验 `command show` 暴露 `aw.subagent-adapter.v8` 契约与磁盘 `resourceRoot`；安装 `staged/agent-subagent` 到自动检测（或 `--native-target` 指定）的真实原生平台，核验 7 条公开路由物化、已移除 `start`/`message` 路由报 `commandRouteNotFound`（退出码 `2`）、`run --help` 暴露 `--no-interactive`，并在 `codex`/`claude` 平台核验双权限切分（`subagent-read` 4 条读前缀 + `subagent-control` 3 条控制前缀）。
-  - 通过独立夹具 `adapter: "plugin"`（`probe-v8`、`probe-no-comm`）与内建 `adapter: "acp"`（`acp-offline`）联动配置，覆盖全部 7 动词与新契约：`inspect`（离线表 + 探针 JSON + 内建 ACP JSON + 头部折叠 `efforts:`/`tier_efforts:` 文本）、拒绝已退役 `--interactive`（`argumentsInvalid` 退出码 `2`）及 `communication: false` 静默关桥、`run --wait --output-file` 耐久落盘（`aw8-`、`0600` `answer.md` 与镜像、`binding.json`、`final.json` schema 8）与导出保内联 / 异步极简 `run <handle> state=starting` / `wait` 单句柄省略 `mode=any` 及 `--inline-bytes 0` 关闭内联、紧凑 `list`、`read`（`--meta`、多字节 UTF-8 边界回退拼接、非法中间偏移 `offsetInvalid` 退出码 `2` 与显式 `--output-file` 非内联导出）、终态 `send` 阻断（`runEnded` 退出码 `1`）、`read --recover`（已有答案 `already_complete` 不调用适配器 → 模拟断连回拉逐字节复原 → 重复调用严格幂等零二次拉取）、`stop`、异步 `run --resume`（`prev_execution`）+ `wait --mode all` + 历史 `--execution` 读取 + macOS `/tmp` 符号链接导出、默认开启通信（`V23a`–`V23h`：活进程 `send`、`wait --since` 非破坏重放、`events/` 与 `draft.md` 留存，以及子代理经 `message.mjs` `send`+`receive` 阻塞等待时 `run --wait` 与 `wait --mode all` 无需 `--since` 自动以 `awaiting_parent=true` 唤醒并经 `send` 补料收敛），以及内建 `adapter: "acp"` 端到端 `run` 与 `read --recover`（`recoveryUnsupported`）。
+  - 通过独立夹具 `adapter: "plugin"`（`probe-v8`、`probe-no-comm`）与内建 `adapter: "acp"`（`acp-offline`、`acp-v2-drop`）联动配置，覆盖全部 7 动词与新契约：`inspect`（离线表 + 探针 JSON + 内建 ACP JSON + 头部折叠 `efforts:`/`tier_efforts:` 文本）、拒绝已退役 `--interactive`（`argumentsInvalid` 退出码 `2`）及 `communication: false` 静默关桥、`run --wait --output-file` 耐久落盘（`aw8-`、`0600` `answer.md` 与镜像、`binding.json`、`final.json` schema 8）与导出保内联 / 异步极简 `run <handle> state=starting` / `wait` 单句柄省略 `mode=any` 及 `--inline-bytes 0` 关闭内联、可重复 `--instructions-file` 按序合成（`V16f`）与 `--resume` 搭配 `--instructions-file` 拒收（`V16g`，`argumentsInvalid` 退出码 `2`）、紧凑 `list`、`read`（`--meta`、多字节 UTF-8 边界回退拼接、非法中间偏移 `offsetInvalid` 退出码 `2` 与显式 `--output-file` 非内联导出）、终态 `send` 阻断（`runEnded` 退出码 `1`）、`read --recover`（已有答案 `already_complete` 不调用适配器 → 模拟断连回拉逐字节复原 → 重复调用严格幂等零二次拉取）、`stop`、异步 `run --resume`（`prev_execution`）+ `wait --mode all` + 历史 `--execution` 读取 + macOS `/tmp` 符号链接导出、默认开启通信（`V23a`–`V23h`：活进程 `send`、`wait --since` 非破坏重放、`events/` 与 `draft.md` 留存，以及子代理经 `message.mjs` `send`+`receive` 阻塞等待时 `run --wait` 与 `wait --mode all` 无需 `--since` 自动以 `awaiting_parent=true` 唤醒并经 `send` 补料收敛），以及内建 `adapter: "acp"` 端到端 `run`、`read --recover`（`recoveryUnsupported`）与 ACP v2 第二轮实际掉线磁盘终态（`V24d`–`V24f`：`failed/backendExited`、`answer: missing`、无残留 `draft.md`/`answer.md` 且保留首轮 `0600` 外部镜像）。
 
 ### How to get to it (user POV)
 
@@ -238,10 +238,10 @@
 
 - **驱动步骤**：`node scripts/verify-aw.mjs subagent-v8 --format text`（强制指定原生宿主用 `--native-target <platform>`；无原生宿主 CLI 时要求以退出码 `3` 阻塞而非标 `verified-unreachable` 时加 `--require-native-host`）。
 - **可观察通过终态**：
-  - `V01`–`V08`（Part A）：`staged/agent-subagent` 制品与 9 个内建 ACP 预设完整且 `introspect`/`start`/`recover` 帧契约通过；`staged/agent-subagent` `generic` 仅部署 Skill 不物化托管命令且 `subagentRetentionHours === 72`。
-  - `V10`–`V24c`（Part B）：独立 `kind: "command"` 探针与真实原生平台 `agent-subagent` 安装通过（`codex`/`claude` 双权限切分完整）、已移除 `start`/`message` 路由报 `commandRouteNotFound`（退出码 `2`）、7 动词与默认通信/遇阻唤醒/极简回执/导出保内联/头部折叠/恢复幂等/续跑/内建 ACP 联动全部通过；无原生宿主 CLI 时 `partB.status === "verified-unreachable"` 且不伪造宿主。
-- **证据采集**：`<evidence-dir>/subagent-v8/V01-*.log` 至 `V24c-*.log`、`subagent-v8.json` 与 `summary.json`。
-- **安全负例**：通过 `--cli-entry` 临时故障垫片在 `V20b` 篡改 `recovered.md` 字节或在 `V18e` 放行中间字节偏移（退出码 `0`），`verify-aw.mjs subagent-v8` 必须以退出码 `1` 报红并保留失败证据。
+  - `V01`–`V08`（Part A，9 条记录步骤 + `V04` 内联 9 预设断言，无 `V03`）：`staged/agent-subagent` 制品与 9 个内建 ACP 预设完整且 `introspect`/`start`/`recover` 帧契约通过；`staged/agent-subagent` `generic` 仅部署 Skill 不物化托管命令且 `subagentRetentionHours === 72`。
+  - `V10`–`V24f`（Part B，60 条记录步骤）：独立 `kind: "command"` 探针与真实原生平台 `agent-subagent` 安装通过（`codex`/`claude` 双权限切分完整）、已移除 `start`/`message` 路由报 `commandRouteNotFound`（退出码 `2`）、7 动词、可重复 `--instructions-file`、默认通信/遇阻唤醒/极简回执/导出保内联/头部折叠/恢复幂等/续跑/内建 ACP 联动及 ACP v2 第二轮掉线磁盘终态与首轮镜像保留全部通过；无原生宿主 CLI 时 `partB.status === "verified-unreachable"` 且不伪造宿主。
+- **证据采集**：`<evidence-dir>/subagent-v8/V01-*.log` 至 `V24f-*.log`、`subagent-v8.json` 与 `summary.json`。
+- **安全负例**：通过 `--cli-entry` 临时故障垫片在 `V20b` 篡改 `recovered.md` 字节、`V18e` 放行中间字节偏移（退出码 `0`）或在 `V24f` 破坏首轮外部镜像 `acp-drop-turn1-mirror.md`，`verify-aw.mjs subagent-v8` 必须以退出码 `1` 报红并保留失败证据。
 
 ### Gotchas
 

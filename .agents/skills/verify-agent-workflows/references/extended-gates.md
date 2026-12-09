@@ -18,7 +18,7 @@
 | `perf-gate` | `pnpm run test:perf:gate` | 进程生命周期清理 + 17 项确定性工作量/跨作用域/冷启动模块边界预算（`<repo>/scripts/perf/run-perf-gate.mjs` `EXPECTED_PERF_SUMMARY_NAMES`）+ fast unit 2-worker 墙钟基线（性能段串行 1 worker） | 并发/锁/跨作用域状态、启动加载边界、TUI Review 性能、进程树清理 |
 
 - 单插件确定性测试直接运行 `pnpm plugin:test <plugin>`（已完成正式构建时可用 `pnpm plugin:test:built <plugin>`；如 `agent-subagent`）。
-- 其他按需仓库检查与发布 smoke 入口：`pnpm run test:types`、`pnpm --filter @lesliechan721/aw-plugin-core run generate:check`、`pnpm run test:smoke:publish:release`、`pnpm run test:smoke:bootstrap:catalog`、`pnpm run test:smoke:fetch`、`pnpm run test:release:automation`，以及 `pnpm run qualification:project-skills-provider` / `pnpm run qualification:project-consumers`。
+- 其他按需仓库检查与发布 smoke 入口：`pnpm run test:types`、`pnpm run check:plugin-esm`、`pnpm run plugins:install`、`pnpm run test:workers`（含 `scripts/test/root-test-coverage.test.mjs`）、`pnpm --filter @lesliechan721/aw-plugin-core run generate:check`、`pnpm run test:smoke:publish:release`、`pnpm run test:smoke:bootstrap:catalog`、`pnpm run test:smoke:fetch`、`pnpm run test:release:automation`，以及 `pnpm run qualification:project-skills-provider` / `pnpm run qualification:project-consumers`。
 - 需要对比两份正式构建的离线 A/B 性能退坡时，使用 `pnpm perf:compare --base <A> --candidate <B>`（16 项对比工作量见 `<repo>/scripts/perf/compare-worker.mjs`）并按 `dev-benchmark` 方法审查结论（不纳入常规 `delivery` 功能门禁）。
 
 ## 2. 条件分支：真实宿主原生资格、Windows Job 与实时外部后端联调

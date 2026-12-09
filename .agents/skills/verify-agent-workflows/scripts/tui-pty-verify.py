@@ -91,6 +91,11 @@ def build_isolated_env(sandbox_root: Path, include_full_path: bool = False) -> d
         "TERM": "xterm-256color",
         "LANG": "C.UTF-8",
         "LC_ALL": "C.UTF-8",
+        "COPILOT_OFFLINE": "true",
+        "COPILOT_AUTO_UPDATE": "false",
+        "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+        "DISABLE_AUTOUPDATER": "1",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
     }
     for key in (
         "HOME", "AW_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
