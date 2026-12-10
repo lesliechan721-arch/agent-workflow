@@ -306,8 +306,8 @@
       background: '#18181b', color: '#fafafa', border: '1px solid rgba(255,255,255,0.14)',
       borderRadius: '999px', padding: '4px 7px', display: 'flex', alignItems: 'center',
       gap: '4px', pointerEvents: 'auto', fontFamily: 'system-ui,sans-serif', fontSize: '12px',
-      zIndex: '2147483645', maxWidth: 'calc(100vw - 16px)', boxShadow: '0 14px 36px rgba(0,0,0,0.24)',
-      userSelect: 'none', boxSizing: 'border-box'
+      zIndex: '2147483645', maxWidth: 'calc(100vw - 16px)', overflowX: 'auto',
+      boxShadow: '0 14px 36px rgba(0,0,0,0.24)', userSelect: 'none', boxSizing: 'border-box'
     },
     'wf-grip': {
       width: '24px', height: '32px', borderRadius: '99px', border: 'none', background: 'transparent',
@@ -616,12 +616,33 @@
     }
   };
 
+  const FALLBACK_NARROW_STYLES = {
+    'wf-dock': {
+      bottom: '10px', padding: '4px 5px', gap: '2px',
+      maxWidth: 'calc(100vw - 12px)', overflowX: 'auto'
+    },
+    'wf-grip': { display: 'none' },
+    'wf-lbl': { display: 'none' },
+    'wf-btn-label': { display: 'none' },
+    'wf-cta-extra': { display: 'none' },
+    'wf-cand-btn': { padding: '0 7px', height: '26px', fontSize: '11px', maxWidth: '72px' },
+    'wf-tool-btn': { padding: '0 6px', height: '30px', gap: '3px' },
+    'wf-div': { margin: '0 1px' },
+    'wf-cta': { padding: '0 10px', height: '30px', fontSize: '11.5px', gap: '4px' },
+    'wf-list-popover': { bottom: '58px', width: 'calc(100vw - 16px)' },
+    'wf-modal-head': { padding: '10px 12px' },
+    'wf-modal-body': { padding: '10px 12px' },
+    'wf-modal-foot': { padding: '10px 12px' }
+  };
+
   function h(tag, props, children) {
     const el = document.createElement(tag);
     if (props) {
       if (!useConstructableStyles && props.className) {
+        const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 640;
         for (const cls of String(props.className).split(/\s+/)) {
           if (FALLBACK_STYLES[cls]) Object.assign(el.style, FALLBACK_STYLES[cls]);
+          if (isNarrow && FALLBACK_NARROW_STYLES[cls]) Object.assign(el.style, FALLBACK_NARROW_STYLES[cls]);
         }
       }
       for (const [k, v] of Object.entries(props)) {
@@ -2006,7 +2027,7 @@
 
   function mapHttpErrorCode(status, bodyCode) {
     if (status === 401 || status === 403) return 'unauthorized';
-    if (status === 409 || bodyCode === 'idempotencyConflict') return 'conflict';
+    if (bodyCode === 'idempotencyConflict') return 'conflict';
     if (status === 410) return 'expired';
     if (status === 413 || bodyCode === 'too_large' || bodyCode === 'payloadTooLarge') return 'too_large';
     if (status === 415 || status === 422 || bodyCode === 'invalid_image' || bodyCode === 'invalidImage') return 'invalid_image';
@@ -3985,14 +4006,12 @@
       onToast: showToast,
       onSave: data => {
         markDraftMutated();
-        if (data.editId) {
-          const found = state.annotations.find(a => a.id === data.editId);
-          if (found) {
-            found.target = data.target;
-            found.comment = data.comment;
-            found.attachments = data.attachments;
-            if (data.targetEl && capture) capture.registerLiveElement(found.id, data.targetEl);
-          }
+        const found = data.editId ? state.annotations.find(a => a.id === data.editId) : null;
+        if (found) {
+          found.target = data.target;
+          found.comment = data.comment;
+          found.attachments = data.attachments;
+          if (data.targetEl && capture) capture.registerLiveElement(found.id, data.targetEl);
           showToast('已更新批注');
         } else {
           const id = `ann-${generateUuid().slice(0, 8)}`;
@@ -4007,7 +4026,7 @@
             comment: data.comment,
             attachments: data.attachments
           });
-          showToast('已保存批注');
+          showToast(data.editId ? '原批注已提交，已作为新批注保存' : '已保存批注');
         }
         saveDraftToSession();
         if (isCompareHost) syncAnnotationsToFrames();
@@ -5222,6 +5241,16 @@
       window.__wf = api;
     }
     window.__wfBooting = false;
+
+    let lastFallbackNarrow = !useConstructableStyles && window.innerWidth <= 640;
+    window.addEventListener('resize', () => {
+      if (useConstructableStyles) return;
+      const narrow = window.innerWidth <= 640;
+      if (narrow !== lastFallbackNarrow) {
+        lastFallbackNarrow = narrow;
+        renderAll();
+      }
+    });
 
     if (isCompareHost) refreshFrameSourceMap();
     restoreDraftFromSession();

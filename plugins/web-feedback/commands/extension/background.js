@@ -53,16 +53,19 @@ async function readPairing() {
 }
 
 async function ensureTrustedStorageAccess() {
-  try {
-    if (chrome.storage && chrome.storage.local && typeof chrome.storage.local.setAccessLevel === 'function') {
+  if (chrome.storage && chrome.storage.local && typeof chrome.storage.local.setAccessLevel === 'function') {
+    try {
       await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+    } catch (err) {
+      const detail = err && err.message ? String(err.message) : String(err || 'unknown error');
+      const error = new Error(`无法将 chrome.storage.local 设为 TRUSTED_CONTEXTS，已拒绝保存配对凭证：${detail}`);
+      error.code = 'storage_access_denied';
+      throw error;
     }
-  } catch {
-    // Ignore when setAccessLevel is unavailable in the current environment
   }
 }
 
-ensureTrustedStorageAccess();
+void ensureTrustedStorageAccess().catch(() => {});
 
 async function writePairing(pairing) {
   await ensureTrustedStorageAccess();
@@ -118,7 +121,7 @@ async function checkHealth(pairing) {
 
 function mapSubmitErrorCode(status, bodyCode) {
   if (status === 401 || status === 403) return 'unauthorized';
-  if (status === 409 || bodyCode === 'idempotencyConflict') return 'conflict';
+  if (bodyCode === 'idempotencyConflict') return 'conflict';
   if (status === 410) return 'expired';
   if (status === 413 || bodyCode === 'too_large' || bodyCode === 'payloadTooLarge') return 'too_large';
   if (status === 415 || status === 422 || bodyCode === 'invalid_image' || bodyCode === 'invalidImage') return 'invalid_image';
@@ -451,8 +454,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       sendResponse({ ok: false, message: '未知消息类型' });
-    } catch {
-      sendResponse({ ok: false, code: 'server_error', message: '扩展后台处理请求时发生异常' });
+    } catch (err) {
+      sendResponse({
+        ok: false,
+        code: (err && err.code) || 'server_error',
+        message: (err && err.code === 'storage_access_denied' && err.message) || '扩展后台处理请求时发生异常'
+      });
     }
   })();
 

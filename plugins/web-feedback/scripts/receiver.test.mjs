@@ -187,6 +187,25 @@ test('a running receiver preserves foreign metadata placed at its session path',
   const foreign = '{"app":"other-tool","keep":true}\n';
   await writeFile(path, foreign);
 
+  // Submitting a batch after session.json is replaced must still return the committed 201 receipt
+  // (never lying that a committed batch failed) while preserving the foreign file and exposing conflict on /health & /extend.
+  const batch = rawBatch();
+  const submitted = await http(receiver.session, '/batches', { method: 'POST', payload: batch });
+  assert.equal(submitted.status, 201, JSON.stringify(submitted.body));
+  assert.equal(submitted.body.ok, true);
+  assert.equal(submitted.body.batchId, 'batch-001');
+  assert.equal(submitted.body.sessionWarning, 'sessionConflict');
+  assert.equal(await readFile(path, 'utf8'), foreign);
+
+  const retry = await http(receiver.session, '/batches', { method: 'POST', payload: batch });
+  assert.equal(retry.status, 200, JSON.stringify(retry.body));
+  assert.equal(retry.body.batchId, 'batch-001');
+  assert.equal(retry.body.deduplicated, true);
+
+  const health = await http(receiver.session, '/health');
+  assert.equal(health.status, 409, JSON.stringify(health.body));
+  assert.equal(health.body.code, 'sessionConflict');
+
   const extended = await http(receiver.session, '/extend', { method: 'POST', payload: { minutes: 30 } });
   receiver.stop();
   await receiver.closed.catch((error) => {
@@ -195,6 +214,57 @@ test('a running receiver preserves foreign metadata placed at its session path',
   assert.equal(await readFile(path, 'utf8'), foreign);
   assert.equal(extended.status, 409);
   assert.equal(extended.body.code, 'sessionConflict');
+});
+
+test('copied session.json from another outDir is rejected as sessionConflict across status/start/extend/stop', async (t) => {
+  const outA = await mkdtemp(join(await realpath(tmpdir()), 'wf-dir-a-'));
+  const outB = await mkdtemp(join(await realpath(tmpdir()), 'wf-dir-b-'));
+  let pidA;
+  t.after(async () => {
+    try {
+      if (pidA !== undefined) {
+        await runReceiver(outA, 'stop');
+        await waitForExit(pidA);
+      }
+    } finally {
+      await rm(outA, { recursive: true, force: true });
+      await rm(outB, { recursive: true, force: true });
+    }
+  });
+
+  const startedA = await runReceiver(outA, 'start', '--ttl-minutes', '0.5');
+  assert.equal(startedA.exit, 0, JSON.stringify(startedA.receipt));
+  const rawSessionA = await readFile(join(outA, 'session.json'), 'utf8');
+  const sessionA = JSON.parse(rawSessionA);
+  pidA = sessionA.pid;
+
+  const copiedPath = join(outB, 'session.json');
+  await writeFile(copiedPath, rawSessionA);
+
+  const statusB = await runReceiver(outB, 'status');
+  assert.equal(statusB.exit, 0, JSON.stringify(statusB.receipt));
+  assert.equal(statusB.receipt.state, 'stale');
+  assert.equal(statusB.receipt.code, 'sessionConflict');
+
+  const startB = await runReceiver(outB, 'start', '--ttl-minutes', '0.5');
+  assert.equal(startB.exit, 1, JSON.stringify(startB.receipt));
+  assert.equal(startB.receipt.code, 'sessionConflict');
+  assert.equal(await readFile(copiedPath, 'utf8'), rawSessionA);
+
+  const extendB = await runReceiver(outB, 'extend', '--minutes', '5');
+  assert.equal(extendB.exit, 1, JSON.stringify(extendB.receipt));
+  assert.equal(extendB.receipt.code, 'sessionConflict');
+
+  const stopB = await runReceiver(outB, 'stop');
+  assert.equal(stopB.exit, 1, JSON.stringify(stopB.receipt));
+  assert.equal(stopB.receipt.code, 'sessionConflict');
+  assert.equal(await readFile(copiedPath, 'utf8'), rawSessionA);
+
+  // Receiver A must remain completely unaffected and running with its original expiresAt.
+  const statusA = await runReceiver(outA, 'status');
+  assert.equal(statusA.exit, 0, JSON.stringify(statusA.receipt));
+  assert.equal(statusA.receipt.state, 'running');
+  assert.equal(statusA.receipt.expiresAt, startedA.receipt.expiresAt);
 });
 
 test('detached status and stop report unconfirmed state when a live owner loses running metadata', async (t) => {

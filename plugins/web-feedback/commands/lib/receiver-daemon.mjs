@@ -187,16 +187,23 @@ export async function receiverStatus(output) {
 
 export async function extendReceiver(out, minutes) {
   const session = await readSession(resolve(out));
+  assertSessionWritable(session);
   const response = session.state === 'running'
     ? await callReceiver(session, 'POST', '/extend', { minutes }).catch(() => null)
     : null;
   if (response?.status === 200 && response.data.ok) return { expiresAt: response.data.expiresAt };
+  if (response?.status === 409 && response.data?.code === 'sessionConflict') {
+    throw new FeedbackError('sessionConflict', response.data.message || 'session.json 存在归属冲突。', {
+      status: 409, exitCode: 1,
+    });
+  }
   throw new FeedbackError('receiverUnavailable', '无法延长接收器会话，请先查看 receiver status。', { exitCode: 1 });
 }
 
 export async function stopReceiver(output) {
   const out = resolve(output);
   const session = await readSession(out);
+  assertSessionWritable(session);
   if (session.state === 'stopped' && !(await hasLiveOwner(out))) {
     return { state: 'stopped', reason: session.reason, batchCount: await batchCount(out) };
   }
@@ -236,6 +243,7 @@ async function runDaemon(outDir, idleMs) {
   try {
     release = await acquireOutput(outDir);
     const previous = await readSession(outDir);
+    assertSessionWritable(previous);
     if (await probe(previous)) throw alreadyRunning(previous.endpoint);
     if (disconnected) return;
     receiver = await openReceiver({ outDir, idleMs: Math.min(idleMs, HARD_LIMIT_MS) });

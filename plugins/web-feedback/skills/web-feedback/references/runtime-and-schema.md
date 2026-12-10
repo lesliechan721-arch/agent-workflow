@@ -47,7 +47,7 @@
 - **`start`**：仅绑定 `127.0.0.1:0`（绝不绑定 `0.0.0.0`），生成 32 字节 CSPRNG Bearer token 与单行配对码 `http://127.0.0.1:<port>#<64-hex-token>`，以 POSIX `0600` 写入 `<out>/session.json`。默认空闲超时 `60` 分钟、累计硬上限 `4` 小时。
   - 成功返回：`{ "ok": true, "sessionId": "wf-...", "endpoint": "http://127.0.0.1:<port>", "pairCode": "http://127.0.0.1:<port>#<token>", "outDir": "<abs-dir>", "expiresAt": "<ISO-8601>" }`。
   - 防重入：启动前探活既有 `<out>/session.json` 并校验输出目录所有权锁；若同目录已有存活实例（即使其 `session.json` 损坏或不可探活）则 fail-closed 返回 exit `1`、`code: "receiverAlreadyRunning"`（可探活时附 `endpoint`），绝不静默覆盖旧进程。
-- **`status`**（只读，Native 平台默认 `allow`）：返回以下三态之一：
+- **`status`**（只读，支持通用命令权限投影的 5 个 Native 宿主 Codex / Claude Code / Antigravity / OpenCode / Grok 默认 `allow`，Pi / Copilot 回报 `invocationPolicyNotApplied`，`generic` 跳过）：返回以下三态之一：
   - `state: "running"`（含 `sessionId`、`pid`、`endpoint`、`outDir`、`createdAt`、`expiresAt`、`batchCount`）
   - `state: "stopped"`（含 `reason: "user-stop" | "idle-timeout" | "hard-cap" | "not-running"`、`batchCount`）
   - `state: "stale"`（含 `detail`、`batchCount`；用于进程已退出但未正常落盘终态，或 `session.json` 损坏/探活失败时；若关联进程仍在运行，启动/停机仍按活进程边界 fail-closed）
@@ -147,7 +147,8 @@ agent-browser --session "$S" eval "window.__wf.exportRaw()" \
 | --- | --- |
 | `receiverAlreadyRunning` | 目标目录已有存活接收器（或活进程元数据损坏但仍持有目录锁）；先跑 `receiver status --out <dir> --json`，可连通时复用或 `receiver stop` 后再启动；元数据已损坏且进程仍存活时需人工排查确认进程退出，不可盲杀 |
 | `stopUnconfirmed` | `session.json` 损坏无法鉴权或无法确认活进程已退出；如实告知用户核查端口/进程，不按进程名或裸 PID 盲杀，已有 `batches/` 保持完好 |
-| `state: "stale"`（已退出进程残余或元数据损坏） | 弱状态损坏不阻断读取既有 `batches/` 与 `attachments/`；确认原接收器进程已退出后可直接重跑 `receiver start` 恢复（若原进程仍存活，`start` 仍返回 `receiverAlreadyRunning`、`stop` 返回 `stopUnconfirmed`） |
+| `state: "stale"`（已退出进程残余或损坏自有 `session.json`） | 弱状态损坏不阻断读取既有 `batches/` 与 `attachments/`；确认原接收器进程已退出后可直接重跑 `receiver start` 恢复（若原进程仍存活，`start` 仍返回 `receiverAlreadyRunning`、`stop` 返回 `stopUnconfirmed`） |
+| `sessionConflict`（`state: "stale", code: "sessionConflict"`） | 目标目录的 `session.json` 为异源文件、符号链接/非普通文件，或 `outDir` 与当前 `--out` 目录不匹配；`start` / `stop` / `extend` 均拒绝认领且绝不覆盖原文件，需先人工检查并移开冲突文件，或换用新的 `--out` 目录 |
 | `idempotencyConflict` / HTTP `409` | 同一 `idempotencyKey` 发送了不同载荷；不要覆盖既有批次，核对是否重复导入了篡改载荷 |
 | 浮层提交断连 / `401` / 超时过期 | 浮层保留全部未提交批注与图片草稿；重跑 `receiver start`（或 `extend`）后重新粘贴 `pairCode` 重试，或改用「复制 Markdown」/「下载 JSON」+ `ingest --file` |
 | 同源硬刷新后图片缺失 | 文字草稿经 `sessionStorage` 尽力恢复，图片二进制不跨硬刷新保留；按浮层提示重新粘贴图片或移除后再提交 |

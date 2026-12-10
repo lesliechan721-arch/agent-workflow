@@ -1560,7 +1560,186 @@ async function main() {
     assert.equal(fbCheck.hoverPos, 'fixed');
     assert.equal(fbCheck.hoverBorder, 'solid');
     assert.ok(fbCheck.listW >= 300, `fallback quick list collapsed: ${JSON.stringify(fbCheck)}`);
-    logStep('Scenario 6G: Offline Markdown escaping + no-adoptedStyleSheets fallback', 'Markdown escaped, fallback dock drag dx=100 transform=none, listW>=300');
+
+    // Narrow 390x844 fallback (no adoptedStyleSheets): entire dock and CTA button must remain inside [0, 390] with 0 overflow
+    await ab(sFallback, ['set', 'viewport', '390', '844']);
+    await delay(120);
+    const fbNarrow = await abEval(sFallback, `(() => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      const listToggle = root.querySelector('[data-wf-list-toggle="1"]');
+      if (root.querySelector('.wf-list-popover')) listToggle.click();
+      // Reset dock position to centered bottom
+      const dock = root.querySelector('[data-wf-dock="1"]');
+      const grip = root.querySelector('.wf-grip');
+      if (grip) grip.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      const dockAfter = root.querySelector('[data-wf-dock="1"]');
+      const cta = root.querySelector('[data-wf-summary-btn="1"]');
+      const dockRect = dockAfter.getBoundingClientRect();
+      const ctaRect = cta.getBoundingClientRect();
+      cta.click();
+      const modalOpen = Boolean(root.querySelector('.wf-modal'));
+      return {
+        adopted: root.adoptedStyleSheets.length,
+        scrollW: document.documentElement.scrollWidth,
+        innerW: window.innerWidth,
+        dockLeft: Math.round(dockRect.left),
+        dockRight: Math.round(dockRect.right),
+        ctaLeft: Math.round(ctaRect.left),
+        ctaRight: Math.round(ctaRect.right),
+        ctaWidth: Math.round(ctaRect.width),
+        modalOpen,
+      };
+    })()`);
+    assert.equal(fbNarrow.adopted, 0);
+    assert.ok(fbNarrow.scrollW <= fbNarrow.innerW, `fallback 390x844 horizontal overflow: ${JSON.stringify(fbNarrow)}`);
+    assert.ok(fbNarrow.dockLeft >= 0 && fbNarrow.dockRight <= fbNarrow.innerW, `fallback 390x844 dock out of viewport: ${JSON.stringify(fbNarrow)}`);
+    assert.ok(fbNarrow.ctaLeft >= 0 && fbNarrow.ctaRight <= fbNarrow.innerW && fbNarrow.ctaWidth > 0, `fallback 390x844 CTA out of viewport: ${JSON.stringify(fbNarrow)}`);
+    assert.equal(fbNarrow.modalOpen, true, 'fallback 390x844 CTA click must open summary modal');
+    logStep('Scenario 6G: Offline Markdown escaping + no-adoptedStyleSheets fallback', 'Markdown escaped, fallback dock drag dx=100 transform=none, listW>=300, 390x844 CTA in [0,390]');
+
+    // -------------------------------------------------------------------------
+    // Scenario 6H: In-flight pin edit re-enqueues as new note (never silently lost)
+    //   + HTTP 409 sessionConflict never rotates idempotencyKey (only idempotencyConflict does)
+    // -------------------------------------------------------------------------
+    let conflictMode = 'slow-ok';
+    const r2GuardToken = 'b'.repeat(64);
+    const r2GuardServer = await listenServer((req, res) => {
+      const corsHeaders = {
+        'Access-Control-Allow-Origin': req.headers.origin || '*',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+        'Access-Control-Allow-Private-Network': 'true',
+      };
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, corsHeaders);
+        res.end();
+        return;
+      }
+      if (req.url === '/health') {
+        res.writeHead(200, { ...corsHeaders, 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, sessionId: 'r2-guard-1', expiresAt: '2099-01-01T00:00:00.000Z', batchCount: 0, outLabel: 'r2-guard' }));
+        return;
+      }
+      if (req.url === '/batches' && req.method === 'POST') {
+        let body = '';
+        req.on('data', (c) => { body += c; });
+        req.on('end', () => {
+          if (conflictMode === 'slow-ok') {
+            setTimeout(() => {
+              res.writeHead(201, { ...corsHeaders, 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: true, batchId: 'batch-001', deduplicated: false }));
+            }, 350);
+          } else if (conflictMode === 'sessionConflict') {
+            res.writeHead(409, { ...corsHeaders, 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, code: 'sessionConflict', message: 'session.json 归属冲突' }));
+          } else if (conflictMode === 'idempotencyConflict') {
+            res.writeHead(409, { ...corsHeaders, 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, code: 'idempotencyConflict', message: '幂等键冲突' }));
+          }
+        });
+        return;
+      }
+      res.writeHead(404, corsHeaders);
+      res.end();
+    });
+    servers.push(r2GuardServer);
+
+    const guardIn = join(workDir, 'guard-in.html');
+    const guardPacked = join(workDir, 'guard-packed.html');
+    await writeFile(guardIn, '<!doctype html><html><body style="padding:40px"><button id="pin-target" style="padding:12px 20px">编号钉目标按钮</button></body></html>');
+    await runCliJson(['pack', '--input', guardIn, '--out', guardPacked, '--title', 'R2单点守卫']);
+    const sGuard = newSession('r2-guards');
+    await ab(sGuard, ['open', pathToFileURL(guardPacked).href]);
+    await ab(sGuard, ['set', 'viewport', '1280', '800']);
+
+    const pinTargetPt = await abEval(sGuard, `(() => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      root.querySelector('[data-wf-tool="element"]').click();
+      const r = document.getElementById('pin-target').getBoundingClientRect();
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    })()`);
+    await ab(sGuard, ['mouse', 'move', String(pinTargetPt.x), String(pinTargetPt.y)]);
+    await ab(sGuard, ['mouse', 'down', 'left']);
+    await ab(sGuard, ['mouse', 'up', 'left']);
+    await delay(80);
+
+    const pinEditRace = await abEval(sGuard, `(async () => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      const ta = root.querySelector('.wf-composer-popover textarea');
+      ta.value = '原始批注内容';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+      const origId = window.__wf.exportRaw().annotations[0].id;
+
+      // Pair and initiate slow submit
+      root.querySelector('[data-wf-summary-btn="1"]').click();
+      const pairInput = root.querySelector('.wf-pair-row input');
+      pairInput.value = ${JSON.stringify(`http://127.0.0.1:${r2GuardServer.port}#${r2GuardToken}`)};
+      pairInput.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('.wf-pair-row button').click();
+      for (let i = 0; i < 40; i++) {
+        if (window.__wf.getState().receiverConnected) break;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+
+      root.querySelector('[data-wf-submit-btn="1"]').click();
+      await new Promise((r) => setTimeout(r, 40));
+
+      // Close summary modal during flight and open pin #1 editor
+      root.querySelector('button[aria-label="关闭汇总卡"]').click();
+      root.querySelector('.wf-pin').click();
+      const editTa = root.querySelector('.wf-composer-popover textarea');
+      editTa.value = '发送期间通过编号钉修订的新意见';
+      editTa.dispatchEvent(new Event('input', { bubbles: true }));
+
+      // Wait for slow 201 receipt to remove origId from state.annotations while composer stays open
+      await new Promise((r) => setTimeout(r, 460));
+      const countBeforeSave = window.__wf.getState().annotationCount;
+
+      // Now click save in composer: must re-enqueue as a new annotation instead of dropping silently
+      root.querySelector('[data-wf-save-note="1"]').click();
+      const toastText = root.querySelector('.wf-toast')?.textContent || '';
+      const rawAfter = window.__wf.exportRaw();
+      return {
+        origId,
+        countBeforeSave,
+        toastText,
+        afterAnnotations: rawAfter.annotations.map((a) => ({ id: a.id, comment: a.comment, targetTag: a.target.tag })),
+        pinCountAfter: root.querySelectorAll('.wf-pin').length,
+      };
+    })()`);
+    assert.equal(pinEditRace.countBeforeSave, 0, 'in-flight receipt should have cleared original annotation');
+    assert.equal(pinEditRace.afterAnnotations.length, 1, `pin edit must be re-enqueued as new note: ${JSON.stringify(pinEditRace)}`);
+    assert.notEqual(pinEditRace.afterAnnotations[0].id, pinEditRace.origId, 're-enqueued note must get a fresh id');
+    assert.equal(pinEditRace.afterAnnotations[0].comment, '发送期间通过编号钉修订的新意见');
+    assert.equal(pinEditRace.afterAnnotations[0].targetTag, 'button');
+    assert.equal(pinEditRace.pinCountAfter, 1, 'live element pin must render for re-enqueued note');
+    assert.notEqual(pinEditRace.toastText, '已更新批注', 'must not falsely report updated when re-enqueuing');
+
+    // Now verify 409 sessionConflict keeps idempotencyKey unchanged while 409 idempotencyConflict rotates it
+    conflictMode = 'sessionConflict';
+    const keyBefore409 = await abEval(sGuard, `(async () => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      root.querySelector('[data-wf-summary-btn="1"]').click();
+      const k0 = window.__wf.getState().idempotencyKey;
+      root.querySelector('[data-wf-submit-btn="1"]').click();
+      await new Promise((r) => setTimeout(r, 200));
+      const kAfterSessionConflict = window.__wf.getState().idempotencyKey;
+      const errBanner = root.querySelector('.wf-modal .wf-banner.is-error')?.textContent || '';
+      return { k0, kAfterSessionConflict, errBanner };
+    })()`);
+    assert.equal(keyBefore409.kAfterSessionConflict, keyBefore409.k0, 'HTTP 409 sessionConflict must NOT rotate idempotencyKey');
+    assert.ok(keyBefore409.errBanner.includes('冲突'), `expected error banner: ${keyBefore409.errBanner}`);
+
+    conflictMode = 'idempotencyConflict';
+    const keyAfterIdemp = await abEval(sGuard, `(async () => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      root.querySelector('[data-wf-submit-btn="1"]').click();
+      await new Promise((r) => setTimeout(r, 200));
+      return window.__wf.getState().idempotencyKey;
+    })()`);
+    assert.notEqual(keyAfterIdemp, keyBefore409.k0, 'HTTP 409 idempotencyConflict MUST rotate idempotencyKey');
+    logStep('Scenario 6H: In-flight pin edit re-enqueue + 409 sessionConflict key stability', 'pin edit preserved with fresh id, sessionConflict kept key, idempotencyConflict rotated key');
   } finally {
     // Clean up all receivers first
     for (const rx of receivers) {

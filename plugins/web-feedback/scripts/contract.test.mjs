@@ -148,6 +148,143 @@ test('ingest reports a corrupt idempotency index and keeps committed feedback re
   assert.equal(restored.exit, 0, JSON.stringify(restored.receipt));
   assert.equal(restored.receipt.batchId, batchId);
   assert.equal(restored.receipt.deduplicated, true);
+
+  // Tampering an index's batchId to point to another committed batch must fail with storeCorrupted.
+  const otherRaw = {
+    ...raw,
+    idempotencyKey: 'c56664dc-6039-4e10-91b0-34e8c2f8ba00',
+    summaryNote: '第二批独立内容',
+  };
+  const second = await runCli(['ingest', '--out', out, '--stdin'], JSON.stringify(otherRaw));
+  assert.equal(second.exit, 0, JSON.stringify(second.receipt));
+  assert.equal(second.receipt.batchId, 'batch-002');
+  const secondBatch = await readFile(second.receipt.jsonPath, 'utf8');
+
+  const parsedIndex = JSON.parse(index);
+  await writeFile(path, JSON.stringify({ ...parsedIndex, batchId: second.receipt.batchId }));
+  const mismatched = await ingest();
+  assert.equal(mismatched.exit, 1, JSON.stringify(mismatched.receipt));
+  assert.equal(mismatched.receipt.code, 'storeCorrupted', JSON.stringify(mismatched.receipt));
+  assert.equal(await readFile(jsonPath, 'utf8'), batch);
+  assert.equal(await readFile(second.receipt.jsonPath, 'utf8'), secondBatch);
+
+  await writeFile(path, index);
+  const restoredAgain = await ingest();
+  assert.equal(restoredAgain.exit, 0, JSON.stringify(restoredAgain.receipt));
+  assert.equal(restoredAgain.receipt.batchId, batchId);
+  assert.equal(restoredAgain.receipt.deduplicated, true);
+});
+
+test('MV3 background fails closed on setAccessLevel rejection and only maps idempotencyConflict to conflict', async () => {
+  const backgroundPath = fileURLToPath(new URL('../commands/extension/background.js', import.meta.url));
+  const source = await readFile(backgroundPath, 'utf8');
+
+  async function loadBackground({ setAccessLevelImpl, fetchImpl }) {
+    const store = new Map();
+    const setCalls = [];
+    const accessLevelCalls = [];
+    let messageListener = null;
+
+    const storageLocal = {
+      async get(key) {
+        return { [key]: store.get(key) };
+      },
+      async set(obj) {
+        setCalls.push(obj);
+        for (const [k, v] of Object.entries(obj)) store.set(k, v);
+      },
+      async remove(key) {
+        store.delete(key);
+      },
+    };
+    if (setAccessLevelImpl !== undefined) {
+      storageLocal.setAccessLevel = async (opts) => {
+        accessLevelCalls.push(opts);
+        return await setAccessLevelImpl(opts);
+      };
+    }
+
+    const chrome = {
+      storage: { local: storageLocal },
+      runtime: {
+        onMessage: {
+          addListener(fn) {
+            messageListener = fn;
+          },
+        },
+      },
+      tabs: {},
+      scripting: {},
+      extension: {},
+    };
+
+    runInNewContext(source, { chrome, fetch: fetchImpl, URL, Promise, setTimeout, clearTimeout });
+    assert.equal(typeof messageListener, 'function');
+
+    function dispatch(msg, sender = {}) {
+      return new Promise((resolveResponse) => {
+        const keepOpen = messageListener(msg, sender, resolveResponse);
+        assert.equal(keepOpen, true);
+      });
+    }
+
+    return { dispatch, store, setCalls, accessLevelCalls };
+  }
+
+  const validPairCode = `http://127.0.0.1:43210#${'a'.repeat(64)}`;
+  const healthyFetch = async () => ({
+    ok: true,
+    status: 200,
+    async json() {
+      return { ok: true, sessionId: 'wf-test', expiresAt: '2099-01-01T00:00:00.000Z', batchCount: 0, outLabel: 'out' };
+    },
+  });
+
+  // 1. setAccessLevel rejects -> writePairing must fail closed without persisting token
+  const rejectedEnv = await loadBackground({
+    setAccessLevelImpl: async () => { throw new Error('access level denied'); },
+    fetchImpl: healthyFetch,
+  });
+  const failSave = await rejectedEnv.dispatch({ type: 'wf:popup-save-pair', pairCode: validPairCode });
+  assert.equal(failSave.ok, false, JSON.stringify(failSave));
+  assert.equal(rejectedEnv.setCalls.length, 0, 'token must not be persisted when setAccessLevel rejects');
+  assert.equal(rejectedEnv.store.has('wf_pairing'), false);
+
+  // 2. setAccessLevel unavailable -> skip compatibly and persist pairing
+  const legacyEnv = await loadBackground({
+    setAccessLevelImpl: undefined,
+    fetchImpl: healthyFetch,
+  });
+  const legacySave = await legacyEnv.dispatch({ type: 'wf:popup-save-pair', pairCode: validPairCode });
+  assert.equal(legacySave.ok, true, JSON.stringify(legacySave));
+  assert.equal(legacyEnv.setCalls.length, 1);
+  assert.equal(legacyEnv.store.get('wf_pairing')?.token, 'a'.repeat(64));
+
+  // 3. setAccessLevel resolves -> persists pairing; 409 sessionConflict maps to server_error, only idempotencyConflict maps to conflict
+  let nextSubmitResponse = { status: 409, body: { ok: false, code: 'sessionConflict', message: 'session.json 冲突' } };
+  const okEnv = await loadBackground({
+    setAccessLevelImpl: async () => {},
+    fetchImpl: async (url) => {
+      if (String(url).endsWith('/health')) return healthyFetch();
+      return {
+        ok: false,
+        status: nextSubmitResponse.status,
+        async json() { return nextSubmitResponse.body; },
+      };
+    },
+  });
+  const okSave = await okEnv.dispatch({ type: 'wf:popup-save-pair', pairCode: validPairCode });
+  assert.equal(okSave.ok, true, JSON.stringify(okSave));
+  assert.ok(okEnv.accessLevelCalls.some((c) => c && c.accessLevel === 'TRUSTED_CONTEXTS'));
+
+  const sessionConflictRes = await okEnv.dispatch({ type: 'wf:submit', payload: payload() }, { tab: { id: 1 } });
+  assert.equal(sessionConflictRes.ok, false);
+  assert.equal(sessionConflictRes.code, 'server_error', 'HTTP 409 sessionConflict must NOT map to conflict');
+
+  nextSubmitResponse = { status: 409, body: { ok: false, code: 'idempotencyConflict', message: '幂等冲突' } };
+  const idempConflictRes = await okEnv.dispatch({ type: 'wf:submit', payload: payload() }, { tab: { id: 1 } });
+  assert.equal(idempConflictRes.ok, false);
+  assert.equal(idempConflictRes.code, 'conflict', 'HTTP 409 idempotencyConflict must map to conflict');
 });
 
 test('ingest preserves leading slashes in page paths and redacts query and sensitive hash', async (t) => {

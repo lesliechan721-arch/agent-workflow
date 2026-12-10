@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { lstat, readFile } from 'node:fs/promises';
+import { lstat, readFile, realpath } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { basename, join } from 'node:path';
+import { basename, isAbsolute, join, resolve } from 'node:path';
 import { FeedbackError, MAX_BODY_BYTES, readJson, sha256 } from './schema.mjs';
 import { batchCount, writeAtomic, writeBatch } from './store.mjs';
 
@@ -14,11 +14,25 @@ const SESSION_OWNER = 'web-feedback';
 const SESSION_ID = /^wf-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const STOP_REASONS = ['user-stop', 'idle-timeout', 'hard-cap'];
 
+async function canonicalPath(dir) {
+  const resolved = resolve(dir);
+  try {
+    return await realpath(resolved);
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return resolved;
+    throw error;
+  }
+}
+
 export async function readSession(outDir) {
   const path = join(outDir, 'session.json');
   const conflict = {
     state: 'stale', code: 'sessionConflict',
     detail: 'session.json 不是普通文件或无法确认归属。请检查并移开冲突文件，或换用新的输出目录。',
+  };
+  const outDirMismatch = {
+    state: 'stale', code: 'sessionConflict',
+    detail: 'session.json 所属输出目录与当前目录不匹配。请检查并移开冲突文件，或换用新的输出目录。',
   };
   const damaged = { state: 'stale', detail: 'session.json 已损坏。' };
   let session;
@@ -31,16 +45,24 @@ export async function readSession(outDir) {
     if (error instanceof SyntaxError) return damaged;
     throw error;
   }
+  const hasRecordedOutDir = typeof session?.outDir === 'string' && session.outDir !== '' && isAbsolute(session.outDir);
   const validIdentity = typeof session?.sessionId === 'string' && SESSION_ID.test(session.sessionId)
     && Number.isSafeInteger(session.pid) && session.pid > 0
     && Number.isInteger(session.port) && isReceiverEndpoint(session.endpoint)
     && session.endpoint === 'http://127.0.0.1:' + session.port
-    && typeof session.outDir === 'string' && session.outDir !== ''
+    && hasRecordedOutDir
     && Number.isFinite(Date.parse(session.createdAt)) && Number.isFinite(Date.parse(session.expiresAt));
   const validState = (session?.state === 'running' && typeof session.token === 'string' && /^[0-9a-f]{64}$/.test(session.token))
     || (session?.state === 'stopped' && STOP_REASONS.includes(session.reason) && !Object.hasOwn(session, 'token'));
   // Unmarked records from older receivers need both a full receiver identity and a valid state.
   if (session?.owner === SESSION_OWNER || (session?.owner === undefined && validIdentity && validState)) {
+    if (hasRecordedOutDir) {
+      const [expectedOutDir, recordedOutDir] = await Promise.all([
+        canonicalPath(outDir),
+        canonicalPath(session.outDir),
+      ]);
+      if (recordedOutDir !== expectedOutDir) return outDirMismatch;
+    }
     return validIdentity && validState ? session : damaged;
   }
   return conflict;
@@ -185,6 +207,7 @@ export async function openReceiver({ outDir, idleMs = IDLE_MS, hardLimitMs = HAR
       return reject(response, 410, 'expired', '接收器已停止或过期，请重新配对。');
     }
     if (request.method === 'GET' && request.url === '/health') {
+      assertSessionWritable(await readSession(outDir));
       return send(response, 200, {
         ok: true,
         sessionId,
@@ -203,8 +226,21 @@ export async function openReceiver({ outDir, idleMs = IDLE_MS, hardLimitMs = HAR
       }
       const payload = await readJson(request);
       const { jsonPath, markdownPath, ...receipt } = await writeBatch(outDir, payload);
-      await renew(Date.now() + idleMs);
-      return send(response, receipt.deduplicated ? 200 : 201, { ok: true, ...receipt });
+      let sessionWarning;
+      try {
+        await renew(Date.now() + idleMs);
+      } catch (error) {
+        if (error instanceof FeedbackError && error.code === 'sessionConflict') {
+          sessionWarning = error.code;
+        } else {
+          throw error;
+        }
+      }
+      return send(response, receipt.deduplicated ? 200 : 201, {
+        ok: true,
+        ...receipt,
+        ...(sessionWarning ? { sessionWarning } : {}),
+      });
     }
     if (request.method === 'POST' && request.url === '/extend') {
       const minutes = (await readJson(request))?.minutes;

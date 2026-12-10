@@ -93,7 +93,21 @@ async function readIndex(path) {
     { status: 500, exitCode: 1 });
 }
 
-async function finishBatch(out, index, payloadHash, deduplicated) {
+async function readStoredBatchIdentity(path) {
+  try {
+    const stored = JSON.parse(await readFile(path, 'utf8'));
+    if (stored && typeof stored === 'object'
+      && typeof stored.idempotencyKey === 'string' && typeof stored.batchId === 'string') {
+      return stored;
+    }
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  return { invalid: true };
+}
+
+async function finishBatch(out, index, idempotencyKey, payloadHash, deduplicated) {
   const { batchId, annotationCount, attachmentCount } = index;
   if (index.payloadHash !== payloadHash) {
     throw new FeedbackError('idempotencyConflict', '同一个 idempotencyKey 已用于不同的反馈。', {
@@ -101,6 +115,16 @@ async function finishBatch(out, index, payloadHash, deduplicated) {
     });
   }
   const paths = batchPaths(out, batchId);
+  if (deduplicated) {
+    let stored = await readStoredBatchIdentity(paths.jsonPath);
+    if (stored === null) stored = await readStoredBatchIdentity(pendingPath(paths.jsonPath));
+    if (stored === null) stored = await readStoredBatchIdentity(paths.jsonPath);
+    if (!stored || stored.invalid || stored.idempotencyKey !== idempotencyKey || stored.batchId !== batchId) {
+      throw new FeedbackError('storeCorrupted',
+        '批次索引与批次文件不匹配：.wf-batch-keys/' + idempotencyKey + '.json -> ' + batchId + '。请保留已保存的批次，核对并恢复索引后再重试。',
+        { status: 500, exitCode: 1 });
+    }
+  }
   // The index winner or a retry can finish publication. JSON is the final commit marker.
   for (const path of [paths.markdownPath, paths.jsonPath]) {
     try {
@@ -128,7 +152,7 @@ async function saveBatch(out, { batch, payloadHash, attachmentCount }) {
   await ensureStoreDirectory(indexes);
   const indexPath = join(indexes, batch.idempotencyKey + '.json');
   const existing = await readIndex(indexPath);
-  if (existing) return finishBatch(out, existing, payloadHash, true);
+  if (existing) return finishBatch(out, existing, batch.idempotencyKey, payloadHash, true);
 
   const { batchId, reservation } = await reserveBatchId(batches);
   const { jsonPath, markdownPath } = batchPaths(out, batchId);
@@ -164,9 +188,9 @@ async function saveBatch(out, { batch, payloadHash, attachmentCount }) {
       ownsIndex = true;
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
-      return await finishBatch(out, await readIndex(indexPath), payloadHash, true);
+      return await finishBatch(out, await readIndex(indexPath), batch.idempotencyKey, payloadHash, true);
     }
-    return await finishBatch(out, index, payloadHash, false);
+    return await finishBatch(out, index, batch.idempotencyKey, payloadHash, false);
   } finally {
     await removeFile(indexTemporary);
     if (!ownsIndex) {
