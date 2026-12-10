@@ -40,13 +40,53 @@ writeFileSync(${JSON.stringify(markers[index])}, String(process.pid));
       }
 
       const preload = path.join(layout.fixtureCwd, 'native-fixture.mjs');
+      const isolationViolation = path.join(layout.fixtureCwd, 'isolation-violation.log');
       const nativeRunner = new URL('../../dist/src/utils/native-cli.js', import.meta.url).href;
+      const testPathFence = new URL('../../dist/src/utils/test-path-fence.js', import.meta.url).href;
+      const platformDiscovery = new URL('../../dist/src/platforms/discovery.js', import.meta.url).href;
+      const codexDiscovery = new URL('../../dist/src/utils/codex-executable-discovery.js', import.meta.url).href;
       const allowed = await Promise.all(probes.map(({ name }) => fs.realpath(path.join(bin, name))));
       await fs.writeFile(preload, `
-import { writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, realpathSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { execFileNativeCliRunner, setNativeCliRunnerOverrideForTests } from ${JSON.stringify(nativeRunner)};
+import { setTestPathFenceHookForTests } from ${JSON.stringify(testPathFence)};
+import { setPlatformDiscoveryOverridesForTests } from ${JSON.stringify(platformDiscovery)};
+import { setCodexDiscoveryOverridesForTests } from ${JSON.stringify(codexDiscovery)};
+const canonicalPath = (candidate) => {
+  let ancestor = path.resolve(candidate);
+  const missing = [];
+  while (!existsSync(ancestor) && path.dirname(ancestor) !== ancestor) {
+    missing.unshift(path.basename(ancestor));
+    ancestor = path.dirname(ancestor);
+  }
+  return path.join(realpathSync.native(ancestor), ...missing);
+};
+const allowedRoot = canonicalPath(${JSON.stringify(layout.rootDir)});
+setTestPathFenceHookForTests((check) => {
+  const relative = path.relative(allowedRoot, canonicalPath(check.path));
+  if (path.isAbsolute(relative) || relative.split(path.sep)[0] === '..') {
+    const message = \`Unsafe \${check.access} from \${check.source}: \${check.path}\`;
+    appendFileSync(${JSON.stringify(isolationViolation)}, \`fence: \${message}\\n\`);
+    const error = new Error(message);
+    error.name = 'TestPathFenceError';
+    throw error;
+  }
+});
+setPlatformDiscoveryOverridesForTests({
+  macApplicationsDirectories: [],
+  windowsApplicationsDirectories: [],
+  linuxDesktopDirectories: [],
+});
+setCodexDiscoveryOverridesForTests({
+  macApplicationsDirectories: [],
+  queryRunner: async () => ({ exitCode: 0, stdout: '[]', stderr: '' }),
+});
 setNativeCliRunnerOverrideForTests(async (request) => {
-  if (!${JSON.stringify(allowed)}.includes(request.command)) throw new Error('Outside the native CLI fixture.');
+  if (!${JSON.stringify(allowed)}.includes(request.command)) {
+    appendFileSync(${JSON.stringify(isolationViolation)}, \`runner: \${JSON.stringify({ command: request.command, args: request.args })}\\n\`);
+    throw new Error('Outside the native CLI fixture.');
+  }
   return execFileNativeCliRunner(request);
 });
 ${owner === 'host' ? `process.once(${JSON.stringify(signal)}, () => writeFileSync(${JSON.stringify(handled)}, 'handled'));` : ''}
@@ -54,9 +94,11 @@ ${owner === 'host' ? `process.once(${JSON.stringify(signal)}, () => writeFileSyn
       const entry = fileURLToPath(new URL('../../dist/index.js', import.meta.url));
       const child = spawn(process.execPath, ['--import', preload, entry, 'target', 'list', '--json'], {
         cwd: layout.fixtureCwd, env: { ...env, PATH: bin }, detached: true,
-        stdio: ['ignore', 'ignore', 'inherit'],
+        stdio: ['ignore', 'pipe', 'inherit'],
       });
-      const completion = once(child, 'exit');
+      let stdout = '';
+      child.stdout.on('data', (chunk) => { stdout += String(chunk); });
+      const completion = once(child, 'close');
       const witness = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 9000);'], {
         cwd: layout.fixtureCwd, env: { ...env, PATH: bin }, detached: true, stdio: 'ignore',
       });
@@ -79,9 +121,21 @@ ${owner === 'host' ? `process.once(${JSON.stringify(signal)}, () => writeFileSyn
           for (const pid of nativePids) expect(() => process.kill(pid, 0)).not.toThrow();
           await fs.ensureFile(stop);
           expect(await completion).toEqual([0, null]);
+          const availability = (JSON.parse(stdout) as {
+            data: { availability: Array<{ id: string; availability: string; installations: unknown[]; diagnostics: unknown[] }> };
+          }).data.availability;
+          expect(availability).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: 'codex', availability: 'available', diagnostics: [] }),
+            expect.objectContaining({ id: 'claude', availability: 'available', diagnostics: [] }),
+            expect.objectContaining({ id: 'opencode', installations: [], diagnostics: [] }),
+            expect.objectContaining(process.platform === 'darwin'
+              ? { id: 'antigravity', installations: [], diagnostics: [] }
+              : { id: 'antigravity', installations: [] }),
+          ]));
         } else {
           expect(await completion).toEqual([null, signal]);
         }
+        expect(await fs.pathExists(isolationViolation) ? await fs.readFile(isolationViolation, 'utf8') : null).toBeNull();
         expectNativeProbesGone();
         expect(witness.pid).toBeGreaterThan(0);
         expect(() => process.kill(witness.pid!, 0)).not.toThrow();
