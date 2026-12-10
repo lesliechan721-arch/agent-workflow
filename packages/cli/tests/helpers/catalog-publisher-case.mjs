@@ -12,6 +12,7 @@ import { bundleLocalPlugin, createCatalogRuntimeImportResolver } from '../../dis
 import { CLI_RESERVED_IMPORTS } from '../../dist/src/utils/manifest.js';
 import { applyCatalogPublicationPlan, prepareCatalogPublicationPlan } from '../../dist/src/commands/catalog-publish.js';
 import { readCatalogPublicationPluginHistory } from '../../dist/src/commands/catalog-publication-inspection.js';
+import { prepareCatalogRelease } from '../../../../scripts/release/catalog-publication.mjs';
 import { setTestPathFenceHookForTests } from '../../dist/src/utils/test-path-fence.js';
 import { execFileNativeCliRunner, setNativeCliRunnerOverrideForTests } from '../../dist/src/utils/native-cli.js';
 import { setCodexDiscoveryOverridesForTests } from '../../dist/src/utils/codex-executable-discovery.js';
@@ -140,8 +141,16 @@ async function publishedPluginVersion(publication) {
   return manifest.entries.find((entry) => entry.name === 'journal-test')?.version;
 }
 
+async function pushPreparedRef(publication, ref) {
+  const repository = publication.repositoryPath;
+  const branch = `${publication.expectedCommit}:refs/heads/${publication.branch}`;
+  const tag = `refs/tags/${publication.tag}:refs/tags/${publication.tag}`;
+  const refs = ref === 'both' ? [branch, tag] : [ref === 'branch' ? branch : tag];
+  await git(repository, ['push', '--quiet', '--atomic', publication.pushUrl, ...refs]);
+}
+
 // Build valid history snapshots without repeating the journal apply contract.
-async function publishHistoryFixture({ root, remote, branch = 'catalog/latest', previous }) {
+async function publishHistoryFixture({ root, remote, branch = 'catalog/latest', previous, parent }) {
   const prepared = await stage('history.build', async () => preparePublishedCatalogWorkspace({
     workspaceRoot: root, sourceHead: await git(root, ['rev-parse', 'HEAD']),
     previousSnapshotRoot: previous?.repositoryPath, reservedImports: CLI_RESERVED_IMPORTS,
@@ -154,8 +163,9 @@ async function publishHistoryFixture({ root, remote, branch = 'catalog/latest', 
   return stage('history.publish', async () => {
     const repository = await temporaryRoot();
     await git(repository, ['init', '--quiet']);
-    if (previous) {
-      await git(repository, ['fetch', '--quiet', '--no-tags', remote, previous.commit]);
+    const parentCommit = parent ?? previous?.commit;
+    if (parentCommit !== undefined) {
+      await git(repository, ['fetch', '--quiet', '--no-tags', remote, parentCommit]);
       await git(repository, ['reset', '--soft', 'FETCH_HEAD']);
     }
     await fs.copy(prepared.outputRoot, repository);
@@ -171,6 +181,247 @@ async function publishHistoryFixture({ root, remote, branch = 'catalog/latest', 
 }
 
 async function runCase() {
+  if (testName === 'stops first-parent history recovery before reading an older commit with an oversized manifest blob') {
+    const { root, remote } = await stage('createWorkspace', () => createWorkspace('1.0.0'));
+    const pluginRoot = path.join(root, 'plugins', 'journal-test');
+    const pluginBackup = path.join(await temporaryRoot(), 'journal-test');
+    await stage('prepare.plugins', async () => {
+      await addHistoryKeeperPlugin(root);
+      await commitAll(root, 'prepare history plugins');
+      await fs.copy(pluginRoot, pluginBackup);
+    });
+    const oldest = await stage('publish.oldest', () => publishHistoryFixture({ root, remote }));
+    const badOldestCommit = await stage('rewrite.oversized', async () => {
+      // Replace catalog-manifest.json on the oldest commit with a >50 MiB regular blob, then layer
+      // a healthy commit containing journal-test and a tip commit deleting journal-test on top.
+      const oversizedPath = path.join(await temporaryRoot(), 'manifest.bin');
+      await fs.writeFile(oversizedPath, Buffer.alloc(50 * 1024 * 1024 + 1, 0x20));
+      const oversizedBlob = await git(remote, ['hash-object', '-w', oversizedPath]);
+      await fs.remove(oversizedPath);
+      const oldestTree = await git(remote, ['ls-tree', oldest.commit]);
+      const rewrittenOldestTree = await new Promise((resolve, reject) => {
+        const child = execFileAsync('git', ['mktree'], { cwd: remote });
+        child.child.stdin?.end(
+          `${oldestTree.split('\n').map((line) => (
+            line.endsWith('\tcatalog-manifest.json')
+              ? `100644 blob ${oversizedBlob}\tcatalog-manifest.json`
+              : line
+          )).join('\n')}\n`,
+        );
+        child.then(({ stdout }) => resolve(stdout.trim()), reject);
+      });
+      const commit = await git(remote, [
+        '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+        'commit-tree', rewrittenOldestTree, '-m', 'oldest commit with oversized manifest blob',
+      ]);
+      await git(remote, ['update-ref', 'refs/heads/catalog/latest', commit]);
+      return commit;
+    });
+    await stage('prepare.healthy', async () => {
+      await setCatalogVersion(root, '1.0.1');
+      await commitAll(root, 'publish healthy commit above oversized oldest commit');
+    });
+    const healthy = await stage('publish.healthy', () => publishHistoryFixture({
+      root, remote, previous: { repositoryPath: oldest.repositoryPath, commit: badOldestCommit },
+    }));
+    await stage('remove.plugin', async () => {
+      await fs.remove(pluginRoot);
+      await setCatalogVersion(root, '1.0.2');
+      await commitAll(root, 'remove journal-test at branch tip');
+    });
+    const removed = await stage('publish.removed', () => publishHistoryFixture({ root, remote, previous: healthy }));
+    await stage('restore.plugin', async () => {
+      await fs.copy(pluginBackup, pluginRoot);
+      await setCatalogVersion(root, '1.0.3');
+      await commitAll(root, 'restore journal-test after deletion');
+    });
+    const restored = await stage('plan.restored', () => plan(root));
+    assert.equal(restored.state, 'prepared');
+    assert.equal(restored.parent, removed.commit);
+    return;
+  }
+  if (testName === 'uses both official channel histories without changing the publication parent') {
+    const { root, remote } = await stage('createWorkspace', () => createWorkspace());
+    await stage('prepare.plugins', async () => {
+      await addHistoryKeeperPlugin(root);
+      await setPluginVersion(root, '1.0.0');
+      await commitAll(root, 'prepare official stable plugins');
+    });
+    const service = { prepareCatalogPublicationPlan, readCatalogPublicationPluginHistory };
+    const officialPlan = (mode) => prepareCatalogRelease(mode, {
+      repoRoot: root, remoteUrl: remote, catalogPublicationService: service,
+    });
+    const changePlugin = async (name, description) => {
+      const manifestPath = path.join(root, 'plugins', name, '.agents-plugin', 'plugin.json');
+      const manifest = await fs.readJson(manifestPath);
+      await fs.writeJson(manifestPath, { ...manifest, description }, { spaces: 2 });
+    };
+    // Publish prepared history directly; the promotion below still exercises apply.
+    const stable = await stage('plan.stable', () => officialPlan('latest'));
+    await stage('push.stable', () => pushPreparedRef(stable, 'both'));
+
+    await stage('mutate.firstBeta', async () => {
+      await setCatalogVersion(root, '1.0.1-beta.1');
+      await changePlugin('history-keeper', 'Changed Q after first stable.');
+      await commitAll(root, 'change only Q');
+    });
+    const firstBeta = await stage('plan.firstBeta', () => officialPlan('beta'));
+    assert.equal(firstBeta.parent, null);
+    assert.equal(await publishedPluginVersion(firstBeta), '1.0.0');
+    await stage('push.firstBeta', () => pushPreparedRef(firstBeta, 'both'));
+
+    await stage('mutate.changedP', async () => {
+      await setCatalogVersion(root, '1.0.1-beta.2');
+      await changePlugin('journal-test', 'Changed P after first stable.');
+      await commitAll(root, 'change P');
+    });
+    const changedP = await stage('plan.changedP', () => officialPlan('beta'));
+    assert.equal(changedP.parent, firstBeta.expectedCommit);
+    assert.equal(await publishedPluginVersion(changedP), '1.0.1-beta.1');
+    await stage('push.changedP', () => pushPreparedRef(changedP, 'both'));
+
+    await stage('mutate.promoted', async () => {
+      await setCatalogVersion(root, '1.0.1');
+      await commitAll(root, 'promote official plugins');
+    });
+    const promoted = await stage('plan.promoted', () => officialPlan('latest'));
+    assert.equal(promoted.parent, stable.expectedCommit);
+    assert.equal(await publishedPluginVersion(promoted), '1.0.1');
+    await stage('apply.promoted', () => apply(root, promoted));
+
+    await stage('mutate.laterBeta', async () => {
+      await setCatalogVersion(root, '1.0.2-beta.1');
+      await changePlugin('history-keeper', 'Changed Q after promotion.');
+      await commitAll(root, 'change only Q after promotion');
+    });
+    const laterBeta = await stage('plan.laterBeta', () => officialPlan('beta'));
+    assert.equal(laterBeta.parent, changedP.expectedCommit);
+    assert.equal(await publishedPluginVersion(laterBeta), '1.0.1');
+    await stage('push.laterBeta', () => pushPreparedRef(laterBeta, 'both'));
+
+    const backup = path.join(await temporaryRoot(), 'journal-test');
+    await stage('mutate.removed', async () => {
+      await fs.copy(path.join(root, 'plugins', 'journal-test'), backup);
+      await fs.remove(path.join(root, 'plugins', 'journal-test'));
+      await setCatalogVersion(root, '1.0.2-beta.2');
+      await commitAll(root, 'remove P');
+    });
+    const removed = await stage('plan.removed', () => officialPlan('beta'));
+    await stage('push.removed', () => pushPreparedRef(removed, 'both'));
+
+    await stage('mutate.restored', async () => {
+      await fs.copy(backup, path.join(root, 'plugins', 'journal-test'));
+      await setCatalogVersion(root, '1.0.2-beta.3');
+      await commitAll(root, 'restore unchanged P');
+    });
+    const restored = await stage('plan.restored', () => officialPlan('beta'));
+    assert.equal(restored.parent, removed.expectedCommit);
+    assert.equal(await publishedPluginVersion(restored), '1.0.1');
+    return;
+  }
+  if (testName === 'continues beta Plugin identity after repeated deletion and restoration') {
+    const { root, remote } = await stage('createWorkspace', () => createWorkspace('1.0.0-beta.1'));
+    const pluginRoot = path.join(root, 'plugins', 'journal-test');
+    const pluginBackup = path.join(await temporaryRoot(), 'journal-test');
+    await stage('prepare.original', async () => {
+      await addHistoryKeeperPlugin(root);
+      await fs.writeFile(path.join(pluginRoot, 'README.md'), '# Original\n');
+      await commitAll(root, 'prepare original beta plugin');
+      await fs.copy(pluginRoot, pluginBackup);
+    });
+    const first = await stage('publish.original', () => publishHistoryFixture({ root, remote, branch: 'catalog/beta' }));
+    assert.equal(await publishedPluginVersion(first), '0.1.0-beta.1');
+    await stage('remove.first', async () => {
+      await fs.remove(pluginRoot);
+      await setCatalogVersion(root, '1.0.0-beta.2');
+      await commitAll(root, 'remove beta plugin');
+    });
+    const removed = await stage('publish.removed.first', () => publishHistoryFixture({
+      root, remote, branch: 'catalog/beta', previous: first,
+    }));
+    await stage('restore.first', async () => {
+      await fs.copy(pluginBackup, pluginRoot);
+      await setCatalogVersion(root, '1.0.0-beta.3');
+      await commitAll(root, 'readd unchanged beta plugin');
+    });
+    // Reuse the last present Plugin baseline while keeping the deleted snapshot as Git parent.
+    const restored = await stage('publish.restored.first', () => publishHistoryFixture({
+      root, remote, branch: 'catalog/beta', previous: first, parent: removed.commit,
+    }));
+    assert.equal(await publishedPluginVersion(restored), '0.1.0-beta.1');
+    await stage('remove.second', async () => {
+      await fs.remove(pluginRoot);
+      await setCatalogVersion(root, '1.0.0-beta.4');
+      await commitAll(root, 'remove beta plugin again');
+    });
+    const removedAgain = await stage('publish.removed.second', () => publishHistoryFixture({
+      root, remote, branch: 'catalog/beta', previous: restored,
+    }));
+    assert.deepEqual(
+      (await git(remote, ['rev-list', '--first-parent', 'refs/heads/catalog/beta'])).split('\n'),
+      [removedAgain.commit, restored.commit, removed.commit, first.commit],
+    );
+    await stage('restore.changed', async () => {
+      await fs.copy(pluginBackup, pluginRoot);
+      await fs.writeFile(path.join(pluginRoot, 'README.md'), '# Different\n');
+      await setCatalogVersion(root, '1.0.0-beta.5');
+      await commitAll(root, 'readd changed beta plugin');
+    });
+    const changed = await stage('plan.changed', () => plan(root, 'catalog/beta'));
+    assert.equal(changed.parent, removedAgain.commit);
+    assert.equal(await publishedPluginVersion(changed), '0.1.0-beta.2');
+    assert.equal((await stage('apply.changed', () => apply(root, changed))).state, 'published');
+    return;
+  }
+  if (testName === 'rejects a regular historical manifest blob with a non-canonical Plugin source before formal or remote writes') {
+    const { root, remote } = await stage('createWorkspace', () => createWorkspace('1.0.0'));
+    const pluginRoot = path.join(root, 'plugins', 'journal-test');
+    const pluginBackup = path.join(await temporaryRoot(), 'journal-test');
+    await stage('prepare.original', async () => {
+      await addHistoryKeeperPlugin(root);
+      await commitAll(root, 'prepare historical plugin');
+      await fs.copy(pluginRoot, pluginBackup);
+    });
+    const first = await stage('publish.original', () => publishHistoryFixture({ root, remote }));
+    await stage('remove.plugin', async () => {
+      await fs.remove(pluginRoot);
+      await setCatalogVersion(root, '1.1.0');
+      await commitAll(root, 'remove historical plugin');
+    });
+    const removed = await stage('publish.removed', () => publishHistoryFixture({ root, remote, previous: first }));
+    await stage('rewrite.history', async () => {
+      const rewrite = await temporaryRoot();
+      await git(path.dirname(rewrite), ['clone', '--quiet', remote, rewrite]);
+      await git(rewrite, ['config', 'user.email', 'test@example.invalid']);
+      await git(rewrite, ['config', 'user.name', 'AW Test']);
+      await git(rewrite, ['checkout', '--quiet', '--detach', first.commit]);
+      const historyManifestPath = path.join(rewrite, 'catalog-manifest.json');
+      const historyManifest = await fs.readJson(historyManifestPath);
+      await fs.writeJson(historyManifestPath, {
+        ...historyManifest,
+        entries: historyManifest.entries.map((entry) => entry.name === 'journal-test'
+          ? { ...entry, source: './plugins/history-keeper' }
+          : entry),
+      }, { spaces: 2 });
+      await commitAll(rewrite, 'publish non-canonical historical metadata');
+      await git(rewrite, ['read-tree', '--reset', '-u', removed.commit]);
+      await commitAll(rewrite, 'restore removed snapshot tree');
+      await git(rewrite, ['push', '--quiet', '--force', 'origin', 'HEAD:refs/heads/catalog/latest']);
+    });
+    await stage('restore.plugin', async () => {
+      await fs.copy(pluginBackup, pluginRoot);
+      await setCatalogVersion(root, '1.2.0');
+      await commitAll(root, 'readd plugin after invalid history');
+    });
+    const remoteBefore = await git(remote, ['show-ref']);
+    await stage('reject.plan', () => assert.rejects(plan(root), /source.*does not match its plugin bundle/u));
+    await stage('reject.history.read', () => assert.rejects(readCatalogPublicationPluginHistory({
+      workspaceRoot: root, remoteUrl: remote, branches: ['catalog/latest', 'catalog/beta'], env: process.env,
+    }), /source.*does not match its plugin bundle/u));
+    assert.equal(await fs.pathExists(path.join(root, '.aw', 'publish', '1.2.0')), false);
+    assert.equal(await git(remote, ['show-ref']), remoteBefore);
+    return;
+  }
   const stableReuse = testName === 'rejects stable Plugin identity reuse and downgrade after a deletion without remote or formal state writes';
   const betaReuse = testName === 'reuses unchanged beta Plugin identity after deletion';
   if (stableReuse || betaReuse) {

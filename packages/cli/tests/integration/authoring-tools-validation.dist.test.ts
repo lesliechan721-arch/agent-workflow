@@ -1468,4 +1468,152 @@ describe('authoring tools (validation)', () => {
     ], authoringBatchConcurrency, (task) => task());
   });
 
+  it('validate_plugin.mjs --batch-stdin validates multiple plugins without leaking state, fails fast with attribution, and enforces path fences', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-batch-validate-'));
+    tempDirs.push(root);
+    const workspaceRoot = path.join(root, 'workspace');
+    const pluginsRoot = path.join(workspaceRoot, 'plugins');
+    const firstPlugin = await writeSourcePlugin(pluginsRoot, 'batch-first', createBaseManifest('batch-first', {
+      platforms: ['claude'], skills: './skills',
+      artifacts: { configKeys: [] },
+      scripts: { artifacts: { render: { runner: 'node', path: './scripts/render.mjs' } } },
+    }), {
+      'skills/warn-only/SKILL.md': '---\nname: warn-only\ndescription: Trigger a warning.\ndisallowed-tools: [Bash]\n---\nBody.\n',
+      'scripts/render.mjs': 'console.log(JSON.stringify({ version: 3, components: [], omitted: [], unmet: [] }));\n',
+    });
+    const secondPlugin = await writeSourcePlugin(pluginsRoot, 'batch-second', createBaseManifest('batch-second'));
+    const invalidPlugin = await writeSourcePlugin(pluginsRoot, 'batch-invalid', {
+      ...createBaseManifest('batch-invalid'),
+      version: 'not-a-semver',
+    });
+    const thirdPlugin = await writeSourcePlugin(pluginsRoot, 'batch-third', createBaseManifest('batch-third'));
+    const outsidePlugin = await writeSourcePlugin(path.join(root, 'outside', 'plugins'), 'batch-outside', createBaseManifest('batch-outside'));
+
+    const runBatch = async (
+      targets: Array<{ pluginDir: string; builtBundle?: string }>,
+      extraArgs: string[] = [],
+    ) => {
+      const { spawn } = await import('node:child_process');
+      return new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+        const child = spawn(process.execPath, [
+          validatePluginScriptPath(),
+          '--workspace-root', workspaceRoot,
+          '--json',
+          '--batch-stdin',
+          ...extraArgs,
+        ], { cwd: workspaceRoot, env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (chunk) => { stdout += String(chunk); });
+        child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+        child.once('error', reject);
+        child.once('close', (code) => resolve({ code, stdout, stderr }));
+        child.stdin.end(JSON.stringify(targets));
+      });
+    };
+
+    const passing = await runBatch([
+      { pluginDir: firstPlugin.pluginDir },
+      { pluginDir: secondPlugin.pluginDir },
+    ]);
+    expect(passing.code, passing.stdout || passing.stderr).toBe(0);
+    const passingJson = JSON.parse(passing.stdout) as {
+      ok: boolean;
+      failedIndex: number | null;
+      results: Array<{ index: number; ok: boolean; warnings: string[]; errors: string[] }>;
+    };
+    expect(passingJson.ok).toBe(true);
+    expect(passingJson.failedIndex).toBeNull();
+    expect(passingJson.results).toHaveLength(2);
+    expect(passingJson.results[0]!.warnings.length).toBeGreaterThan(0);
+    expect(passingJson.results[1]!.warnings).toEqual([]);
+    expect(passingJson.results[1]!.errors).toEqual([]);
+
+    const failing = await runBatch([
+      { pluginDir: secondPlugin.pluginDir },
+      { pluginDir: invalidPlugin.pluginDir },
+      { pluginDir: thirdPlugin.pluginDir },
+    ]);
+    expect(failing.code).toBe(1);
+    const failingJson = JSON.parse(failing.stdout) as {
+      ok: boolean;
+      failedIndex: number | null;
+      results: Array<{ index: number; ok: boolean; errors: string[] }>;
+    };
+    expect(failingJson.ok).toBe(false);
+    expect(failingJson.failedIndex).toBe(1);
+    expect(failingJson.results).toHaveLength(2);
+    expect(failingJson.results[0]!.ok).toBe(true);
+    expect(failingJson.results[1]!.ok).toBe(false);
+    expect(failingJson.results[1]!.errors.join('; ')).toContain('/version must match pattern');
+
+    const fenced = await runBatch([{ pluginDir: outsidePlugin.pluginDir }]);
+    expect(fenced.code).toBe(1);
+    const fencedJson = JSON.parse(fenced.stdout) as {
+      ok: boolean;
+      failedIndex: number | null;
+      results: Array<{ ok: boolean; errors: string[] }>;
+    };
+    expect(fencedJson.ok).toBe(false);
+    expect(fencedJson.failedIndex).toBe(0);
+    expect(fencedJson.results[0]!.errors.join('; ')).toContain('[ERROR]');
+
+    // Regression: failing batch payloads exceeding the 64 KiB OS pipe buffer must flush
+    // completely before exiting so the caller can parse the exact failing target.
+    const largeBatchCount = 220;
+    const largeFailing = await runBatch([
+      ...Array.from({ length: largeBatchCount }, () => ({ pluginDir: secondPlugin.pluginDir })),
+      { pluginDir: invalidPlugin.pluginDir },
+    ]);
+    expect(largeFailing.code).toBe(1);
+    expect(Buffer.byteLength(largeFailing.stdout, 'utf8')).toBeGreaterThan(65_536);
+    const largeFailingJson = JSON.parse(largeFailing.stdout) as {
+      ok: boolean;
+      failedIndex: number | null;
+      results: Array<{ index: number; ok: boolean; errors: string[] }>;
+    };
+    expect(largeFailingJson.ok).toBe(false);
+    expect(largeFailingJson.failedIndex).toBe(largeBatchCount);
+    expect(largeFailingJson.results).toHaveLength(largeBatchCount + 1);
+    expect(largeFailingJson.results[largeBatchCount]!.ok).toBe(false);
+    expect(largeFailingJson.results[largeBatchCount]!.errors.join('; ')).toContain('/version must match pattern');
+
+    const summaryPassing = await runBatch([
+      { pluginDir: firstPlugin.pluginDir },
+      { pluginDir: secondPlugin.pluginDir },
+    ], ['--summary']);
+    expect(summaryPassing.code, summaryPassing.stdout || summaryPassing.stderr).toBe(0);
+    expect(JSON.parse(summaryPassing.stdout)).toEqual({
+      ok: true,
+      failedIndex: null,
+      results: [
+        { index: 0, ok: true },
+        { index: 1, ok: true },
+      ],
+    });
+
+    const summaryFailing = await runBatch([
+      { pluginDir: firstPlugin.pluginDir },
+      { pluginDir: invalidPlugin.pluginDir },
+      { pluginDir: thirdPlugin.pluginDir },
+    ], ['--summary']);
+    expect(summaryFailing.code).toBe(1);
+    const summaryFailingJson = JSON.parse(summaryFailing.stdout) as {
+      ok: boolean;
+      failedIndex: number | null;
+      results: Array<{ index: number; ok: boolean; warnings?: unknown; errors?: string[] }>;
+    };
+    expect(summaryFailingJson.ok).toBe(false);
+    expect(summaryFailingJson.failedIndex).toBe(1);
+    expect(summaryFailingJson.results).toHaveLength(2);
+    expect(summaryFailingJson.results[0]).toEqual({ index: 0, ok: true });
+    expect(summaryFailingJson.results[1]!.ok).toBe(false);
+    expect(summaryFailingJson.results[1]!.warnings).toBeUndefined();
+    expect(summaryFailingJson.results[1]!.errors?.join('; ')).toContain('/version must match pattern');
+
+    await expect(runValidatePlugin(secondPlugin.pluginDir, ['--json', '--summary'])).rejects.toMatchObject({
+      stdout: expect.stringContaining('--summary requires --batch-stdin.'),
+    });
+  });
+
 });

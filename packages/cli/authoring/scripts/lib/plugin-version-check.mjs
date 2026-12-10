@@ -18,6 +18,7 @@ import {
 const execFileAsync = promisify(execFile);
 const PLUGIN_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const GIT_OBJECT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+const GIT_TREE_SPEC_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})(?:\^\{tree\})?$/u;
 const MAX_GIT_BLOB_BYTES = 50 * 1024 * 1024;
 const MAX_GIT_BATCH_HEADER_BYTES = 1024;
 const GIT_BATCH_OPERATION_TIMEOUT_MS = 30_000;
@@ -191,7 +192,66 @@ function parseTreeRecord(record) {
   };
 }
 
-function createBatchReader(stream) {
+function assertValidGitObjectSpec(spec, expectedType) {
+  if (expectedType !== 'blob' && expectedType !== 'tree') {
+    throw codedError('gitFailed', `Unsupported Git object type ${JSON.stringify(expectedType)}.`);
+  }
+  if (expectedType === 'blob') {
+    if (!GIT_OBJECT_ID_PATTERN.test(spec)) {
+      throw codedError('gitFailed', 'Git authoring source tree returned an invalid object ID.');
+    }
+  } else if (!GIT_TREE_SPEC_PATTERN.test(spec)) {
+    throw codedError('gitFailed', 'Git cat-file batch received an invalid tree object spec.');
+  }
+}
+
+async function readOneBatchObject(reader, expectedSpec, expectedType) {
+  const header = await reader.readLine();
+  if (header === null) {
+    throw codedError('gitFailed', `Git cat-file batch stdout ended before all ${expectedType}s were returned.`);
+  }
+  if (header === `${expectedSpec} missing`) {
+    throw codedError('gitFailed', `Git ${expectedType} ${expectedSpec} is missing.`);
+  }
+  const match = /^(\S+) (\S+) (\S+)$/u.exec(header);
+  const resolvedObjectId = match?.[1];
+  const expectsExactObjectId = !expectedSpec.endsWith('^{tree}');
+  const expectedObjectIdLength = expectsExactObjectId
+    ? expectedSpec.length
+    : expectedSpec.length - '^{tree}'.length;
+  if (
+    !match
+    || !resolvedObjectId
+    || (expectsExactObjectId
+      ? resolvedObjectId !== expectedSpec
+      : !GIT_OBJECT_ID_PATTERN.test(resolvedObjectId)
+        || resolvedObjectId.length !== expectedObjectIdLength)
+  ) {
+    throw codedError('gitFailed', 'Git cat-file batch returned a malformed header.');
+  }
+  if (match[2] !== expectedType) {
+    throw codedError('gitFailed', `Git object ${expectedSpec} is not a ${expectedType}.`);
+  }
+  if (!/^(?:0|[1-9][0-9]*)$/u.test(match[3])) {
+    throw codedError('gitFailed', `Git ${expectedType} ${expectedSpec} has an invalid size.`);
+  }
+  const size = Number(match[3]);
+  if (!Number.isSafeInteger(size) || size > MAX_GIT_BLOB_BYTES) {
+    throw codedError('gitFailed', `Git ${expectedType} ${expectedSpec} exceeds the size limit.`);
+  }
+  const content = await reader.readExact(size, expectedType);
+  const separator = await reader.readExact(1, expectedType);
+  if (separator[0] !== 0x0a) {
+    throw codedError('gitFailed', `Git ${expectedType} ${expectedSpec} has an invalid separator.`);
+  }
+  return {
+    objectId: resolvedObjectId,
+    type: expectedType,
+    content,
+  };
+}
+
+function createBatchReader(stream, defaultExpectedType = 'blob') {
   const iterator = stream[Symbol.asyncIterator]();
   let chunk = Buffer.alloc(0);
   let offset = 0;
@@ -230,7 +290,7 @@ function createBatchReader(stream) {
       if (size === 0 && ended) return null;
       throw codedError('gitFailed', 'Git cat-file batch stdout ended during a header.');
     },
-    async readExact(size) {
+    async readExact(size, expectedType = defaultExpectedType) {
       const output = Buffer.allocUnsafe(size);
       let written = 0;
       while (written < size && await nextChunk()) {
@@ -240,21 +300,252 @@ function createBatchReader(stream) {
         written += available;
       }
       if (written !== size) {
-        throw codedError('gitFailed', 'Git cat-file batch stdout ended during a blob.');
+        throw codedError('gitFailed', `Git cat-file batch stdout ended during a ${expectedType}.`);
       }
       return output;
     },
   };
 }
 
-export async function readGitBlobsBatch(repoRoot, objectIds, options = {}) {
-  const uniqueObjectIds = [...new Set(objectIds)];
-  for (const objectId of uniqueObjectIds) {
-    if (!GIT_OBJECT_ID_PATTERN.test(objectId)) {
-      throw codedError('gitFailed', `Git authoring source tree returned an invalid object ID.`);
+/**
+ * Open a single interactive `git cat-file --batch` session so callers can read trees and blobs
+ * lazily commit-by-commit without spawning a process per commit or prefetching skipped ancestors.
+ * @param {string} repoRoot
+ * @param {{
+ *   command?: string;
+ *   argsPrefix?: readonly string[];
+ *   env?: NodeJS.ProcessEnv;
+ *   operationTimeoutMs?: number;
+ * }} [options]
+ * @returns {{
+ *   readObjects: (
+ *     objectSpecs: readonly string[],
+ *     expectedType?: 'blob' | 'tree',
+ *   ) => Promise<Map<string, { objectId: string; type: 'blob' | 'tree'; content: Buffer }>>;
+ *   close: (options?: { abort?: boolean }) => Promise<void>;
+ * }}
+ */
+export function openGitObjectBatchSession(repoRoot, options = {}) {
+  const child = spawn(options.command ?? 'git', [...(options.argsPrefix ?? []), 'cat-file', '--batch'], {
+    cwd: repoRoot,
+    env: options.env ?? process.env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const operationTimeoutMs = options.operationTimeoutMs ?? GIT_BATCH_OPERATION_TIMEOUT_MS;
+  const reader = createBatchReader(child.stdout);
+  let cleanupStarted = false;
+  let operationTimedOut = false;
+  let closed = false;
+  let failed = false;
+  let exitFired = false;
+  let forceKillTimer;
+  let closeTimeoutTimer;
+  let settleExit;
+  const stderrChunks = [];
+  let stderrBytes = 0;
+  let onStderrData;
+
+  const exitTask = new Promise((resolve, reject) => {
+    const finish = (settle, value) => {
+      if (!settleExit) return;
+      settleExit = null;
+      clearTimeout(forceKillTimer);
+      clearTimeout(closeTimeoutTimer);
+      child.removeListener('error', onError);
+      child.removeListener('exit', onExit);
+      child.removeListener('close', onClose);
+      if (onStderrData) child.stderr.removeListener('data', onStderrData);
+      settle(value);
+    };
+    const onError = (error) => finish(reject, error);
+    const onExit = () => {
+      exitFired = true;
+    };
+    const onClose = (code, signal) => finish(resolve, { code, signal });
+    settleExit = (error) => finish(reject, error);
+    child.once('error', onError);
+    child.once('exit', onExit);
+    child.once('close', onClose);
+  });
+
+  function requestCleanup(destroyStdout = false) {
+    if (cleanupStarted || !settleExit) return;
+    cleanupStarted = true;
+    child.stdin.destroy();
+    if (destroyStdout) child.stdout.destroy();
+    child.kill('SIGTERM');
+    forceKillTimer = setTimeout(() => child.kill('SIGKILL'), GIT_BATCH_TERM_GRACE_MS);
+    closeTimeoutTimer = setTimeout(() => {
+      child.kill('SIGKILL');
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.unref();
+      settleExit(codedError(
+        'gitFailed',
+        'Git cat-file batch did not exit after forced termination.',
+      ));
+    }, GIT_BATCH_CLOSE_TIMEOUT_MS);
+  }
+
+  onStderrData = (value) => {
+    const valueBuffer = Buffer.isBuffer(value) ? value : Buffer.from(value);
+    stderrBytes += valueBuffer.length;
+    if (stderrBytes <= MAX_GIT_BLOB_BYTES) stderrChunks.push(valueBuffer);
+    requestCleanup(false);
+  };
+  child.stderr.on('data', onStderrData);
+  child.stdin.on('error', () => {
+    // Handled by readObjects / close.
+  });
+
+  function formatExitFailure(exit) {
+    const stderr = Buffer.concat(stderrChunks).toString('utf8').trim();
+    if (stderrBytes > MAX_GIT_BLOB_BYTES) {
+      return codedError('gitFailed', 'Git cat-file batch stderr exceeded the size limit.');
+    }
+    if (exit.signal) {
+      return codedError('gitFailed', `Git cat-file batch ended from signal ${exit.signal}${stderr ? `: ${stderr}` : '.'}`);
+    }
+    if (exit.code !== 0 || stderr) {
+      return codedError('gitFailed', `Git cat-file batch failed with exit code ${exit.code}${stderr ? `: ${stderr}` : '.'}`);
+    }
+    return null;
+  }
+
+  function runWithTimeout(task) {
+    let timer;
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        operationTimedOut = true;
+        requestCleanup(true);
+        reject(codedError('gitFailed', 'Git cat-file batch timed out.'));
+      }, operationTimeoutMs);
+    });
+    return Promise.race([task, timeoutPromise]).finally(() => clearTimeout(timer));
+  }
+
+  async function readObjects(objectSpecs, expectedType = 'blob') {
+    if (closed || failed) {
+      throw codedError('gitFailed', 'Git cat-file batch session is closed.');
+    }
+    const uniqueSpecs = [...new Set(objectSpecs)];
+    for (const spec of uniqueSpecs) {
+      assertValidGitObjectSpec(spec, expectedType);
+    }
+    if (uniqueSpecs.length === 0) return new Map();
+
+    const payload = `${uniqueSpecs.join('\n')}\n`;
+    let cleanupBeforeReadError = false;
+    try {
+      return await runWithTimeout((async () => {
+        await new Promise((resolve, reject) => {
+          const onWriteError = (error) => reject(codedError('gitFailed', `Git cat-file batch input failed: ${error.message}`));
+          child.stdin.once('error', onWriteError);
+          child.stdin.write(payload, 'ascii', (error) => {
+            child.stdin.removeListener('error', onWriteError);
+            if (error) reject(codedError('gitFailed', `Git cat-file batch input failed: ${error.message}`));
+            else resolve();
+          });
+        });
+        /** @type {Map<string, { objectId: string; type: 'blob' | 'tree'; content: Buffer }>} */
+        const contents = new Map();
+        for (const expectedSpec of uniqueSpecs) {
+          contents.set(expectedSpec, await readOneBatchObject(reader, expectedSpec, expectedType));
+        }
+        if (stderrBytes > 0 || exitFired) {
+          cleanupBeforeReadError = true;
+          const exit = await exitTask;
+          const exitError = formatExitFailure(exit);
+          if (exitError) throw exitError;
+        }
+        return contents;
+      })());
+    } catch (error) {
+      failed = true;
+      const hadEarlyChildFailure = cleanupBeforeReadError || exitFired || stderrBytes > 0;
+      requestCleanup(true);
+      const [exitResult] = await Promise.allSettled([exitTask]);
+      if (operationTimedOut) {
+        throw codedError('gitFailed', 'Git cat-file batch timed out.');
+      }
+      if (
+        exitResult.status === 'rejected'
+        && exitResult.reason instanceof PluginVersionCheckError
+      ) {
+        throw exitResult.reason;
+      }
+      const isPrematureEof = error instanceof PluginVersionCheckError
+        && error.message.startsWith('Git cat-file batch stdout ended ');
+      if ((hadEarlyChildFailure || isPrematureEof) && exitResult.status === 'fulfilled') {
+        const exitError = formatExitFailure(exitResult.value);
+        if (exitError) throw exitError;
+      }
+      throw error;
     }
   }
-  if (uniqueObjectIds.length === 0) return new Map();
+
+  async function close(closeOptions = {}) {
+    if (closed) return;
+    closed = true;
+    if (closeOptions.abort === true || failed) {
+      requestCleanup(true);
+      await Promise.allSettled([exitTask]);
+      return;
+    }
+    let exit;
+    try {
+      exit = await runWithTimeout((async () => {
+        await new Promise((resolve, reject) => {
+          child.stdin.end((error) => (error ? reject(error) : resolve()));
+        });
+        if (await reader.readLine() !== null) {
+          throw codedError('gitFailed', 'Git cat-file batch returned unexpected output.');
+        }
+        return await exitTask;
+      })());
+    } catch (error) {
+      failed = true;
+      requestCleanup(true);
+      const [exitResult] = await Promise.allSettled([exitTask]);
+      if (operationTimedOut) {
+        throw codedError('gitFailed', 'Git cat-file batch timed out.');
+      }
+      if (
+        exitResult.status === 'rejected'
+        && exitResult.reason instanceof PluginVersionCheckError
+      ) {
+        throw exitResult.reason;
+      }
+      if (error instanceof PluginVersionCheckError) throw error;
+      throw codedError('gitFailed', `Git cat-file batch failed: ${error?.message ?? String(error)}`);
+    }
+    const exitError = formatExitFailure(exit);
+    if (exitError) throw exitError;
+  }
+
+  return { readObjects, close };
+}
+
+/**
+ * @param {string} repoRoot
+ * @param {readonly string[]} objectSpecs
+ * @param {{
+ *   expectedType?: 'blob' | 'tree';
+ *   command?: string;
+ *   argsPrefix?: readonly string[];
+ *   env?: NodeJS.ProcessEnv;
+ *   operationTimeoutMs?: number;
+ * }} [options]
+ * @returns {Promise<Map<string, { objectId: string; type: 'blob' | 'tree'; content: Buffer }>>}
+ */
+export async function readGitObjectsBatch(repoRoot, objectSpecs, options = {}) {
+  const expectedType = options.expectedType ?? 'blob';
+  const uniqueObjectSpecs = [...new Set(objectSpecs)];
+  for (const spec of uniqueObjectSpecs) {
+    assertValidGitObjectSpec(spec, expectedType);
+  }
+  if (uniqueObjectSpecs.length === 0) return new Map();
 
   const child = spawn(options.command ?? 'git', [...(options.argsPrefix ?? []), 'cat-file', '--batch'], {
     cwd: repoRoot,
@@ -286,10 +577,11 @@ export async function readGitBlobsBatch(repoRoot, objectIds, options = {}) {
     child.once('error', onError);
     child.once('close', onClose);
   });
-  function requestCleanup() {
+  function requestCleanup(destroyStdout = false) {
     if (cleanupStarted || !settleExit) return;
     cleanupStarted = true;
     child.stdin.destroy();
+    if (destroyStdout) child.stdout.destroy();
     child.kill('SIGTERM');
     forceKillTimer = setTimeout(() => child.kill('SIGKILL'), GIT_BATCH_TERM_GRACE_MS);
     closeTimeoutTimer = setTimeout(() => {
@@ -306,7 +598,7 @@ export async function readGitBlobsBatch(repoRoot, objectIds, options = {}) {
   }
   operationTimeoutTimer = setTimeout(() => {
     operationTimedOut = true;
-    requestCleanup();
+    requestCleanup(true);
   }, options.operationTimeoutMs ?? GIT_BATCH_OPERATION_TIMEOUT_MS);
   const stderrChunks = [];
   let stderrBytes = 0;
@@ -314,41 +606,16 @@ export async function readGitBlobsBatch(repoRoot, objectIds, options = {}) {
     const valueBuffer = Buffer.isBuffer(value) ? value : Buffer.from(value);
     stderrBytes += valueBuffer.length;
     if (stderrBytes <= MAX_GIT_BLOB_BYTES) stderrChunks.push(valueBuffer);
-    requestCleanup();
+    requestCleanup(false);
   };
   child.stderr.on('data', onStderrData);
 
   const readTask = (async () => {
-    const reader = createBatchReader(child.stdout);
+    const reader = createBatchReader(child.stdout, expectedType);
+    /** @type {Map<string, { objectId: string; type: 'blob' | 'tree'; content: Buffer }>} */
     const contents = new Map();
-    for (const expectedObjectId of uniqueObjectIds) {
-      const header = await reader.readLine();
-      if (header === null) {
-        throw codedError('gitFailed', 'Git cat-file batch stdout ended before all blobs were returned.');
-      }
-      if (header === `${expectedObjectId} missing`) {
-        throw codedError('gitFailed', `Git blob ${expectedObjectId} is missing.`);
-      }
-      const match = /^(\S+) (\S+) (\S+)$/u.exec(header);
-      if (!match || match[1] !== expectedObjectId) {
-        throw codedError('gitFailed', 'Git cat-file batch returned a malformed header.');
-      }
-      if (match[2] !== 'blob') {
-        throw codedError('gitFailed', `Git object ${expectedObjectId} is not a blob.`);
-      }
-      if (!/^(?:0|[1-9][0-9]*)$/u.test(match[3])) {
-        throw codedError('gitFailed', `Git blob ${expectedObjectId} has an invalid size.`);
-      }
-      const size = Number(match[3]);
-      if (!Number.isSafeInteger(size) || size > MAX_GIT_BLOB_BYTES) {
-        throw codedError('gitFailed', `Git blob ${expectedObjectId} exceeds the size limit.`);
-      }
-      const content = await reader.readExact(size);
-      const separator = await reader.readExact(1);
-      if (separator[0] !== 0x0a) {
-        throw codedError('gitFailed', `Git blob ${expectedObjectId} has an invalid separator.`);
-      }
-      contents.set(expectedObjectId, content);
+    for (const expectedSpec of uniqueObjectSpecs) {
+      contents.set(expectedSpec, await readOneBatchObject(reader, expectedSpec, expectedType));
     }
     if (await reader.readLine() !== null) {
       throw codedError('gitFailed', 'Git cat-file batch returned unexpected output.');
@@ -356,12 +623,11 @@ export async function readGitBlobsBatch(repoRoot, objectIds, options = {}) {
     return contents;
   })();
   const writeTask = pipeline(
-    Readable.from(uniqueObjectIds.map((objectId) => `${objectId}\n`)),
+    Readable.from(uniqueObjectSpecs.map((spec) => `${spec}\n`)),
     child.stdin,
   );
-  for (const task of [readTask, writeTask]) {
-    task.catch(requestCleanup);
-  }
+  readTask.catch(() => requestCleanup(true));
+  writeTask.catch(() => requestCleanup(false));
   const [readResult, writeResult, exitResult] = await Promise.allSettled([
     readTask,
     writeTask,
@@ -394,6 +660,27 @@ export async function readGitBlobsBatch(repoRoot, objectIds, options = {}) {
     throw codedError('gitFailed', `Git cat-file batch failed with exit code ${exitResult.value.code}${stderr ? `: ${stderr}` : '.'}`);
   }
   return readResult.value;
+}
+
+/**
+ * @param {string} repoRoot
+ * @param {readonly string[]} objectIds
+ * @param {{
+ *   command?: string;
+ *   argsPrefix?: readonly string[];
+ *   env?: NodeJS.ProcessEnv;
+ *   operationTimeoutMs?: number;
+ * }} [options]
+ * @returns {Promise<Map<string, Buffer>>}
+ */
+export async function readGitBlobsBatch(repoRoot, objectIds, options = {}) {
+  const objects = await readGitObjectsBatch(repoRoot, objectIds, {
+    ...options,
+    expectedType: 'blob',
+  });
+  return new Map(
+    [...objects.entries()].map(([objectId, object]) => [objectId, object.content]),
+  );
 }
 
 async function materializeBaseAuthoringSourceSet(repoRoot, baseCommit, outputRoot, pluginRootPath) {

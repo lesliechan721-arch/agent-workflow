@@ -1,6 +1,6 @@
 import { realpath } from 'node:fs/promises';
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -20,7 +20,7 @@ import {
   type CatalogWorkspaceBuildAdapter,
 } from '@lesliechan721/aw-plugin-core';
 
-import { readGitBlobsBatch } from '../../authoring/scripts/lib/plugin-version-check.mjs';
+import { openGitObjectBatchSession } from '../../authoring/scripts/lib/plugin-version-check.mjs';
 import { bundleLocalPlugin, createCatalogRuntimeImportResolver } from '../../scripts/plugin-staging.js';
 import { redactString } from '../output/redact.js';
 import { sanitizeCatalogSourceErrorMessage } from '../utils/catalog-public-error.js';
@@ -335,46 +335,165 @@ export async function materializeSourceHead(options: {
   }
 }
 
-async function validateCatalogPublicationPlugin(
-  plugin: CatalogWorkspace['plugins'][number],
+interface CatalogPublicationPluginValidationTarget {
+  plugin: CatalogWorkspace['plugins'][number];
+  builtBundle?: string;
+}
+
+class CatalogBranchVersionOccupiedError extends Error {
+  constructor(readonly catalogVersion: string) {
+    super(`Remote Catalog branch already contains version ${catalogVersion} without its journal. Increase the Catalog version.`);
+    this.name = 'CatalogBranchVersionOccupiedError';
+  }
+}
+
+async function runBatchPluginValidator(
+  validator: string,
   workspaceRoot: string,
+  targets: ReadonlyArray<{ pluginDir: string; builtBundle?: string }>,
   env: NodeJS.ProcessEnv,
-  builtBundle?: string,
-): Promise<void> {
-  const validator = path.join(resolveCliPackageRoot(), 'dist', 'authoring', 'scripts', 'validate-plugin.mjs');
-  try {
-    await execFileAsync(process.execPath, [
+): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [
       validator,
-      plugin.rootDir,
       '--workspace-root', workspaceRoot,
-      ...(builtBundle ? ['--built-bundle', builtBundle] : []),
       '--json',
+      '--batch-stdin',
+      '--summary',
     ], {
       cwd: workspaceRoot,
       env,
-      encoding: 'utf8',
-      maxBuffer: 16 * 1024 * 1024,
+      stdio: ['pipe', 'pipe', 'pipe'],
     });
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    const maxBuffer = 16 * 1024 * 1024;
+    let settled = false;
+    const finishError = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > maxBuffer) {
+        child.kill();
+        finishError(new Error('Plugin validator stdout exceeded maxBuffer.'));
+        return;
+      }
+      stdoutChunks.push(chunk);
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderrBytes += chunk.length;
+      if (stderrBytes > maxBuffer) {
+        child.kill();
+        finishError(new Error('Plugin validator stderr exceeded maxBuffer.'));
+        return;
+      }
+      stderrChunks.push(chunk);
+    });
+    child.stdin.on('error', () => {
+      // Ignore EPIPE when the validator exits early on an input error; close handler reports exit status.
+    });
+    child.once('error', (error) => finishError(error));
+    child.once('close', (code, signal) => {
+      if (settled) return;
+      settled = true;
+      const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+      const stderr = Buffer.concat(stderrChunks).toString('utf8');
+      if (code === 0 && signal === null) {
+        resolve({ stdout, stderr });
+        return;
+      }
+      reject(Object.assign(
+        new Error(`Plugin validator exited with ${signal ? `signal ${signal}` : `code ${code}`}.`),
+        { code, signal, stdout, stderr },
+      ));
+    });
+    child.stdin.end(JSON.stringify(targets));
+  });
+}
+
+async function validateCatalogPublicationPlugins(
+  targets: readonly CatalogPublicationPluginValidationTarget[],
+  workspaceRoot: string,
+  env: NodeJS.ProcessEnv,
+): Promise<void> {
+  if (targets.length === 0) return;
+  const validator = path.join(resolveCliPackageRoot(), 'dist', 'authoring', 'scripts', 'validate-plugin.mjs');
+  const payload = targets.map(({ plugin, builtBundle }) => ({
+    pluginDir: plugin.rootDir,
+    ...(builtBundle ? { builtBundle } : {}),
+  }));
+  try {
+    const { stdout } = await runBatchPluginValidator(validator, workspaceRoot, payload, env);
+    const parsed = JSON.parse(stdout) as { ok?: unknown; results?: unknown } | null;
+    if (
+      parsed?.ok !== true
+      || !Array.isArray(parsed.results)
+      || parsed.results.length !== targets.length
+      || !parsed.results.every((entry) => typeof entry === 'object' && entry !== null && (entry as { ok?: unknown }).ok === true)
+    ) {
+      throw Object.assign(new Error('Plugin validator returned an incomplete batch result.'), { stdout });
+    }
   } catch (error) {
     let details = '';
+    let failingTarget: CatalogPublicationPluginValidationTarget | null = targets.length === 1 ? targets[0]! : null;
+    const allSanitizeRoots = [
+      workspaceRoot,
+      ...targets.flatMap((target) => (target.builtBundle ? [target.builtBundle] : [])),
+    ];
     if (typeof error === 'object' && error !== null && 'stdout' in error && typeof error.stdout === 'string') {
       try {
-        const result = JSON.parse(error.stdout) as { errors?: unknown } | null;
-        if (Array.isArray(result?.errors)) {
+        const result = JSON.parse(error.stdout) as {
+          failedIndex?: unknown;
+          results?: Array<{ index?: unknown; ok?: unknown; errors?: unknown }>;
+          errors?: unknown;
+        } | null;
+        const failedResult = Array.isArray(result?.results)
+          ? (
+              typeof result.failedIndex === 'number'
+                ? result.results.find((entry) => entry.index === result.failedIndex)
+                : undefined
+            ) ?? result.results.find((entry) => entry.ok === false)
+          : undefined;
+        const candidateIndex = typeof failedResult?.index === 'number'
+          ? failedResult.index
+          : typeof result?.failedIndex === 'number'
+            ? result.failedIndex
+            : -1;
+        if (Number.isInteger(candidateIndex) && candidateIndex >= 0 && candidateIndex < targets.length) {
+          failingTarget = targets[candidateIndex]!;
+        }
+        const errorList = Array.isArray(failedResult?.errors)
+          ? failedResult.errors
+          : Array.isArray(result?.errors)
+            ? result.errors
+            : null;
+        if (errorList) {
           details = sanitizeCatalogPublicationMessage(
-            result.errors.filter((entry) => typeof entry === 'string' && entry.trim()).join('; '),
+            errorList.filter((entry) => typeof entry === 'string' && entry.trim()).join('; '),
             env,
-            builtBundle ? [workspaceRoot, builtBundle] : [workspaceRoot],
+            failingTarget?.builtBundle ? [workspaceRoot, failingTarget.builtBundle] : allSanitizeRoots,
           );
         }
       } catch {
-        // Keep the failure bounded to its plugin identity if the validator could not emit JSON.
+        // Keep the failure bounded without attributing an unparseable batch error to an unrelated plugin.
       }
     }
-    const phase = builtBundle ? 'built bundle' : 'public source';
+    if (failingTarget) {
+      const phase = failingTarget.builtBundle ? 'built bundle' : 'public source';
+      throw new CatalogPublicationInspectionError(
+        'pluginValidationFailed',
+        `Plugin ${failingTarget.plugin.manifest.name} failed ${phase} validation before Catalog publication${details ? `: ${details}` : '.'}`,
+      );
+    }
+    const phase = targets.some((target) => Boolean(target.builtBundle)) ? 'built bundle' : 'public source';
     throw new CatalogPublicationInspectionError(
       'pluginValidationFailed',
-      `Plugin ${plugin.manifest.name} failed ${phase} validation before Catalog publication${details ? `: ${details}` : '.'}`,
+      `Catalog plugins failed ${phase} validation before Catalog publication${details ? `: ${details}` : '.'}`,
     );
   }
 }
@@ -419,49 +538,171 @@ async function validatePublishedCatalogSnapshotForWorkspace(
   }
 }
 
-async function materializePublishedCatalogMetadata(options: {
-  repositoryRoot: string;
-  commit: string;
-  outputRoot: string;
-  env: NodeJS.ProcessEnv;
-}): Promise<void> {
-  await fs.remove(options.outputRoot);
-  await fs.ensureDir(options.outputRoot);
-  const metadataPaths = [GENERATED_OUTPUT_MARKER_FILENAME, CATALOG_MANIFEST_FILENAME];
-  const records = (await publicationGit(options.repositoryRoot, [
-    'ls-tree', options.commit, '--', ...metadataPaths,
-  ], options.env, 'remoteBranchInvalid', 'Could not inspect published Catalog history.')).split('\n');
-  const metadata = metadataPaths.map((relative) => {
-    const record = records.find((value) => value.endsWith(`\t${relative}`)) ?? '';
-    const match = /^(100644|100755) blob ([0-9a-f]+)\t(.+)$/u.exec(record);
-    if (records.length !== metadataPaths.length || !match || match[3] !== relative) {
-      throw new CatalogPublicationInspectionError(
-        'remoteSnapshotInvalid',
-        'Published Catalog history metadata must contain regular files.',
-      );
+const CATALOG_HISTORY_METADATA_FILES = [
+  GENERATED_OUTPUT_MARKER_FILENAME,
+  CATALOG_MANIFEST_FILENAME,
+] as const;
+const CATALOG_HISTORY_METADATA_TARGETS = CATALOG_HISTORY_METADATA_FILES.map((name) => ({
+  name,
+  bytes: Buffer.from(name, 'ascii'),
+}));
+const CATALOG_HISTORY_GIT_BATCH_ARGS = [
+  '-c', 'core.hooksPath=/dev/null',
+  '-c', 'core.longpaths=true',
+  '-c', 'gc.autoDetach=false',
+  '-c', 'maintenance.autoDetach=false',
+] as const;
+
+function parseGitTreeRootEntries(
+  treeBuffer: Buffer,
+  hashByteLength: number,
+): Map<string, { mode: string; objectId: string }> {
+  const entries = new Map<string, { mode: string; objectId: string }>();
+  let offset = 0;
+  while (offset < treeBuffer.length) {
+    const spaceIndex = treeBuffer.indexOf(0x20, offset);
+    if (spaceIndex <= offset) {
+      throw new Error('Git tree entry is missing a mode separator.');
     }
-    return { relative, objectId: match[2]! };
-  });
-  let contents: Map<string, Buffer>;
-  try {
-    contents = await readGitBlobsBatch(options.repositoryRoot, metadata.map((entry) => entry.objectId), {
-      env: options.env,
-      argsPrefix: ['-c', 'core.hooksPath=/dev/null', '-c', 'core.longpaths=true'],
-    });
-  } catch (error) {
-    const details = sanitizeCatalogPublicationMessage(
-      error instanceof Error ? error.message : String(error),
-      options.env,
-      [options.repositoryRoot],
-    ).replace(/\s+/gu, ' ').trim();
-    throw new CatalogPublicationInspectionError(
-      'remoteBranchInvalid',
-      `Could not read published Catalog history.${details ? ` ${details.slice(0, 2_000)}` : ''}`,
-      { cause: error },
-    );
+    const mode = treeBuffer.subarray(offset, spaceIndex).toString('ascii');
+    if (!/^[0-7]+$/u.test(mode)) {
+      throw new Error('Git tree entry has an invalid mode.');
+    }
+    const nulIndex = treeBuffer.indexOf(0x00, spaceIndex + 1);
+    if (nulIndex <= spaceIndex + 1) {
+      throw new Error('Git tree entry is missing a file name.');
+    }
+    const nameBytes = treeBuffer.subarray(spaceIndex + 1, nulIndex);
+    const hashStart = nulIndex + 1;
+    const hashEnd = hashStart + hashByteLength;
+    if (hashEnd > treeBuffer.length) {
+      throw new Error('Git tree entry is truncated.');
+    }
+    const matchedTarget = CATALOG_HISTORY_METADATA_TARGETS.find((target) => nameBytes.equals(target.bytes));
+    if (matchedTarget) {
+      if (entries.has(matchedTarget.name)) {
+        throw new Error(`Git tree contains duplicate entry ${JSON.stringify(matchedTarget.name)}.`);
+      }
+      entries.set(matchedTarget.name, {
+        mode,
+        objectId: treeBuffer.subarray(hashStart, hashEnd).toString('hex'),
+      });
+    }
+    offset = hashEnd;
   }
-  for (const { relative, objectId } of metadata) {
-    await fs.writeFile(path.join(options.outputRoot, relative), contents.get(objectId)!);
+  return entries;
+}
+
+function formatCatalogHistoryBatchError(
+  error: unknown,
+  env: NodeJS.ProcessEnv,
+  repositoryRoot: string,
+): CatalogPublicationInspectionError {
+  const details = sanitizeCatalogPublicationMessage(
+    error instanceof Error ? error.message : String(error),
+    env,
+    [repositoryRoot],
+  ).replace(/\s+/gu, ' ').trim();
+  return new CatalogPublicationInspectionError(
+    'remoteBranchInvalid',
+    `Could not read published Catalog history.${details ? ` ${details.slice(0, 2_000)}` : ''}`,
+    { cause: error },
+  );
+}
+
+async function withCatalogHistoryMetadataReader<T>(
+  options: {
+    repositoryRoot: string;
+    outputRoot: string;
+    workspaceIdentity: string;
+    env: NodeJS.ProcessEnv;
+  },
+  run: (
+    readCommit: (commit: string) => Promise<Awaited<ReturnType<typeof validatePublishedCatalogSnapshotMetadata>>>,
+  ) => Promise<T>,
+): Promise<T> {
+  await fs.ensureDir(options.outputRoot);
+  const session = openGitObjectBatchSession(options.repositoryRoot, {
+    env: options.env,
+    argsPrefix: CATALOG_HISTORY_GIT_BATCH_ARGS,
+  });
+  let completed = false;
+  try {
+    const readCommit = async (
+      commit: string,
+    ): Promise<Awaited<ReturnType<typeof validatePublishedCatalogSnapshotMetadata>>> => {
+      const treeSpec = `${commit}^{tree}`;
+      let trees: Map<string, { objectId: string; type: 'blob' | 'tree'; content: Buffer }>;
+      try {
+        trees = await session.readObjects([treeSpec], 'tree');
+      } catch (error) {
+        throw formatCatalogHistoryBatchError(error, options.env, options.repositoryRoot);
+      }
+      const tree = trees.get(treeSpec);
+      if (!tree) {
+        throw formatCatalogHistoryBatchError(
+          new Error(`Git tree for commit ${commit} was not returned.`),
+          options.env,
+          options.repositoryRoot,
+        );
+      }
+      let entries: Map<string, { mode: string; objectId: string }>;
+      try {
+        entries = parseGitTreeRootEntries(tree.content, tree.objectId.length / 2);
+      } catch (error) {
+        throw formatCatalogHistoryBatchError(error, options.env, options.repositoryRoot);
+      }
+      const regularEntries: Array<{ relative: string; objectId: string }> = [];
+      for (const relative of CATALOG_HISTORY_METADATA_FILES) {
+        const entry = entries.get(relative);
+        if (!entry || (entry.mode !== '100644' && entry.mode !== '100755')) {
+          throw new CatalogPublicationInspectionError(
+            'remoteSnapshotInvalid',
+            'Published Catalog history metadata must contain regular files.',
+          );
+        }
+        regularEntries.push({ relative, objectId: entry.objectId });
+      }
+      let blobs: Map<string, { objectId: string; type: 'blob' | 'tree'; content: Buffer }>;
+      try {
+        blobs = await session.readObjects(regularEntries.map((entry) => entry.objectId), 'blob');
+      } catch (error) {
+        throw formatCatalogHistoryBatchError(error, options.env, options.repositoryRoot);
+      }
+      await Promise.all(regularEntries.map(({ relative, objectId }) => {
+        const blob = blobs.get(objectId);
+        if (!blob) {
+          throw formatCatalogHistoryBatchError(
+            new Error(`Git blob ${objectId} was not returned.`),
+            options.env,
+            options.repositoryRoot,
+          );
+        }
+        return fs.writeFile(path.join(options.outputRoot, relative), blob.content);
+      }));
+      try {
+        const validated = await validatePublishedCatalogSnapshotMetadata(options.outputRoot);
+        if (validated.workspaceIdentity !== options.workspaceIdentity) {
+          throw new Error('Published Catalog snapshot belongs to a different Workspace identity.');
+        }
+        return validated;
+      } catch (error) {
+        throw inspectionError('remoteSnapshotInvalid', error);
+      }
+    };
+    const result = await run(readCommit);
+    completed = true;
+    return result;
+  } finally {
+    if (completed) {
+      try {
+        await session.close();
+      } catch (error) {
+        throw formatCatalogHistoryBatchError(error, options.env, options.repositoryRoot);
+      }
+    } else {
+      await session.close({ abort: true });
+    }
   }
 }
 
@@ -474,38 +715,38 @@ async function findPreviousPluginEntriesInFirstParentHistory(options: {
   env: NodeJS.ProcessEnv;
 }): Promise<CatalogManifestV7Entry[]> {
   const missing = new Set(options.pluginNames);
+  if (missing.size === 0) return [];
+  const commits = (await publicationGit(options.repositoryRoot, [
+    'rev-list', '--first-parent', options.tipCommit,
+  ], options.env, 'remoteBranchInvalid', 'Could not inspect published Catalog history.'))
+    .split('\n')
+    .filter(Boolean);
+  if (commits[0] !== options.tipCommit) {
+    throw new CatalogPublicationInspectionError(
+      'remoteBranchInvalid',
+      'Could not inspect published Catalog history.',
+    );
+  }
+  const ancestors = commits.slice(1);
+  if (ancestors.length === 0) return [];
+
   const found = new Map<string, CatalogManifestV7Entry>();
   const historyRoot = path.join(options.temporaryRoot, 'history-metadata');
-  let commit = options.tipCommit;
-  while (missing.size > 0) {
-    const parents = (await publicationGit(options.repositoryRoot, [
-      'show', '-s', '--format=%P', commit,
-    ], options.env, 'remoteBranchInvalid', 'Could not inspect published Catalog history.'))
-      .split(/\s+/u)
-      .filter(Boolean);
-    const firstParent = parents[0];
-    if (!firstParent) break;
-    commit = firstParent;
-    await materializePublishedCatalogMetadata({
-      repositoryRoot: options.repositoryRoot,
-      commit,
-      outputRoot: historyRoot,
-      env: options.env,
-    });
-    let metadata: Awaited<ReturnType<typeof validatePublishedCatalogSnapshotMetadata>>;
-    try {
-      metadata = await validatePublishedCatalogSnapshotMetadata(historyRoot);
-      if (metadata.workspaceIdentity !== options.workspaceIdentity) {
-        throw new Error('Published Catalog snapshot belongs to a different Workspace identity.');
+  await withCatalogHistoryMetadataReader({
+    repositoryRoot: options.repositoryRoot,
+    outputRoot: historyRoot,
+    workspaceIdentity: options.workspaceIdentity,
+    env: options.env,
+  }, async (readCommit) => {
+    for (const commit of ancestors) {
+      if (missing.size === 0) break;
+      const metadata = await readCommit(commit);
+      for (const entry of metadata.manifest.entries) {
+        if (!missing.delete(entry.name)) continue;
+        found.set(entry.name, entry);
       }
-    } catch (error) {
-      throw inspectionError('remoteSnapshotInvalid', error);
     }
-    for (const entry of metadata.manifest.entries) {
-      if (!missing.delete(entry.name)) continue;
-      found.set(entry.name, entry);
-    }
-  }
+  });
   return options.pluginNames.flatMap((name) => {
     const entry = found.get(name);
     return entry ? [entry] : [];
@@ -519,6 +760,9 @@ export async function prepareCatalogPublicationInspection(options: {
   branch?: string;
   officialPluginHistory?: readonly CatalogManifestV7Entry[];
   sourcePluginVersionsAtBaseline?: Readonly<Record<string, string>>;
+  liveContext?: CatalogPublicationLiveContext;
+  initialRemoteRefs?: ReadonlyMap<string, string>;
+  rejectBranchCatalogVersion?: string;
   env: NodeJS.ProcessEnv;
 }): Promise<CatalogPublicationPreparation> {
   if (options.remote !== undefined && options.remoteUrl !== undefined) {
@@ -527,83 +771,97 @@ export async function prepareCatalogPublicationInspection(options: {
       'Catalog publication accepts a configured remote name or a direct remote URL, not both.',
     );
   }
-  const remote = options.remoteUrl === undefined
-    ? assertSafeRemoteName(options.remote ?? 'origin')
-    : 'direct';
-  const branch = assertSafeBranchValue(options.branch ?? 'catalog');
-  const env = options.remoteUrl === undefined
-    ? sanitizedGitEnvironment(options.env)
-    : directRemoteGitEnvironment(options.env);
+  const live = options.liveContext;
+  const remote = live
+    ? live.remote
+    : options.remoteUrl === undefined
+      ? assertSafeRemoteName(options.remote ?? 'origin')
+      : 'direct';
+  const branch = live ? live.branch : assertSafeBranchValue(options.branch ?? 'catalog');
+  const env = live
+    ? live.env
+    : options.remoteUrl === undefined
+      ? sanitizedGitEnvironment(options.env)
+      : directRemoteGitEnvironment(options.env);
   let temporaryRoot = '';
-  let fetchUrl = '';
-  let pushUrl = '';
-  let safeFetchUrl = '';
-  let safePushUrl = '';
+  let fetchUrl = live?.fetchUrl ?? '';
+  let pushUrl = live?.pushUrl ?? '';
+  let safeFetchUrl = live?.safeFetchUrl ?? '';
+  let safePushUrl = live?.safePushUrl ?? '';
   try {
-    const catalogWorkspaceRoot = await realpath(path.resolve(options.workspaceRoot));
-    const repoRoot = await realpath(await publicationGit(
-      catalogWorkspaceRoot,
-      ['rev-parse', '--show-toplevel'],
-      env,
-      'gitWorkspaceInvalid',
-      'Catalog Workspace must be inside a real Git worktree.',
-    ));
-    await publicationGit(
-      repoRoot,
-      ['check-ref-format', '--branch', branch],
-      env,
-      'branchInvalid',
-      'Invalid Catalog publication branch name.',
-    );
-    if (options.remoteUrl !== undefined) {
-      fetchUrl = assertSafeRemoteUrl(options.remoteUrl);
-      pushUrl = fetchUrl;
+    let catalogWorkspaceRoot: string;
+    let repoRoot: string;
+    let sourceHead: string;
+    if (live) {
+      catalogWorkspaceRoot = live.catalogWorkspaceRoot;
+      repoRoot = live.repoRoot;
+      sourceHead = live.sourceHead;
     } else {
-      const configuredRemotes = (await publicationGit(
-        repoRoot,
-        ['remote'],
+      catalogWorkspaceRoot = await realpath(path.resolve(options.workspaceRoot));
+      repoRoot = await realpath(await publicationGit(
+        catalogWorkspaceRoot,
+        ['rev-parse', '--show-toplevel'],
         env,
-        'remoteMissing',
-        'Could not inspect configured Git remotes.',
-      )).split('\n').filter(Boolean);
-      if (!configuredRemotes.includes(remote)) {
-        throw new CatalogPublicationInspectionError(
-          'remoteInvalid',
+        'gitWorkspaceInvalid',
+        'Catalog Workspace must be inside a real Git worktree.',
+      ));
+      await publicationGit(
+        repoRoot,
+        ['check-ref-format', '--branch', branch],
+        env,
+        'branchInvalid',
+        'Invalid Catalog publication branch name.',
+      );
+      if (options.remoteUrl !== undefined) {
+        fetchUrl = assertSafeRemoteUrl(options.remoteUrl);
+        pushUrl = fetchUrl;
+      } else {
+        const configuredRemotes = (await publicationGit(
+          repoRoot,
+          ['remote'],
+          env,
+          'remoteMissing',
+          'Could not inspect configured Git remotes.',
+        )).split('\n').filter(Boolean);
+        if (!configuredRemotes.includes(remote)) {
+          throw new CatalogPublicationInspectionError(
+            'remoteInvalid',
+            `Git remote ${JSON.stringify(remote)} is not configured.`,
+          );
+        }
+        fetchUrl = assertSafeRemoteUrl(await publicationGit(
+          repoRoot,
+          ['remote', 'get-url', remote],
+          env,
+          'remoteMissing',
           `Git remote ${JSON.stringify(remote)} is not configured.`,
+        ), { allowCredentials: true });
+        pushUrl = assertSafeRemoteUrl(await publicationGit(
+          repoRoot,
+          ['remote', 'get-url', '--push', remote],
+          env,
+          'remoteMissing',
+          `Git remote ${JSON.stringify(remote)} has no push URL.`,
+        ), { allowCredentials: true });
+      }
+      safeFetchUrl = safeRemoteIdentity(fetchUrl);
+      safePushUrl = safeRemoteIdentity(pushUrl);
+      sourceHead = await publicationGit(
+        repoRoot,
+        ['rev-parse', '--verify', 'HEAD'],
+        env,
+        'sourceHeadMissing',
+        'Catalog Workspace Git HEAD must be committed and not unborn.',
+      );
+      const status = await publicationGit(repoRoot, [
+        '--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none',
+      ], env, 'sourceStatusFailed', 'Could not inspect the source worktree.');
+      if (status !== '') {
+        throw new CatalogPublicationInspectionError(
+          'sourceDirty',
+          'Catalog publish requires the complete source Git worktree to be clean.',
         );
       }
-      fetchUrl = assertSafeRemoteUrl(await publicationGit(
-        repoRoot,
-        ['remote', 'get-url', remote],
-        env,
-        'remoteMissing',
-        `Git remote ${JSON.stringify(remote)} is not configured.`,
-      ), { allowCredentials: true });
-      pushUrl = assertSafeRemoteUrl(await publicationGit(
-        repoRoot,
-        ['remote', 'get-url', '--push', remote],
-        env,
-        'remoteMissing',
-        `Git remote ${JSON.stringify(remote)} has no push URL.`,
-      ), { allowCredentials: true });
-    }
-    safeFetchUrl = safeRemoteIdentity(fetchUrl);
-    safePushUrl = safeRemoteIdentity(pushUrl);
-    const sourceHead = await publicationGit(
-      repoRoot,
-      ['rev-parse', '--verify', 'HEAD'],
-      env,
-      'sourceHeadMissing',
-      'Catalog Workspace Git HEAD must be committed and not unborn.',
-    );
-    const status = await publicationGit(repoRoot, [
-      '--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none',
-    ], env, 'sourceStatusFailed', 'Could not inspect the source worktree.');
-    if (status !== '') {
-      throw new CatalogPublicationInspectionError(
-        'sourceDirty',
-        'Catalog publish requires the complete source Git worktree to be clean.',
-      );
     }
     temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-public-catalog-'));
     const sourceRoot = path.join(temporaryRoot, 'source');
@@ -633,38 +891,40 @@ export async function prepareCatalogPublicationInspection(options: {
         'Catalog owner URL still uses the example.invalid placeholder. Set plugins/marketplace-source.json owner.url before publication.',
       );
     }
-    for (const plugin of catalogWorkspace.plugins) {
-      await validateCatalogPublicationPlugin(plugin, catalogWorkspace.workspaceRoot, env);
-    }
     const catalogVersion = catalogWorkspace.metadata.catalog.version;
     const tag = `catalog-v${catalogVersion}`;
-    await publicationGit(
-      repoRoot,
-      ['check-ref-format', `refs/tags/${tag}`],
-      env,
-      'tagInvalid',
-      'Invalid Catalog publication tag.',
-    );
-    const remoteIdentityDigest = digest(JSON.stringify({ fetchUrl, pushUrl }));
+    if (live?.tag !== tag) {
+      await publicationGit(
+        repoRoot,
+        ['check-ref-format', `refs/tags/${tag}`],
+        env,
+        'tagInvalid',
+        'Invalid Catalog publication tag.',
+      );
+    }
+    const remoteIdentityDigest = live?.remoteIdentityDigest ?? digest(JSON.stringify({ fetchUrl, pushUrl }));
     const branchRef = `refs/heads/${branch}`;
     const tagRef = `refs/tags/${tag}`;
+    const pushSensitiveValues = remoteSensitiveValues(pushUrl);
     const repositoryRoot = path.join(temporaryRoot, 'repository');
     await fs.ensureDir(repositoryRoot);
     await publicationGit(repositoryRoot, ['init', '--quiet'], env, 'temporaryRepositoryFailed', 'Could not create the isolated publication repository.');
     await publicationGit(repositoryRoot, ['config', 'core.hooksPath', '/dev/null'], env, 'temporaryRepositoryFailed', 'Could not disable publication hooks.');
     await publicationGit(repositoryRoot, ['config', 'core.symlinks', 'true'], env, 'temporaryRepositoryFailed', 'Could not configure the isolated publication repository.');
-    await publicationGit(repositoryRoot, ['remote', 'add', 'publish', pushUrl], env, 'temporaryRepositoryFailed', 'Could not configure the publication remote.');
-    const initialRefs = parseRemoteRefs(await publicationGit(repositoryRoot, [
-      'ls-remote', 'publish', branchRef, tagRef, `${tagRef}^{}`,
-    ], env, 'remoteReadFailed', 'Could not inspect the Catalog publication remote.'));
+    const initialRefs = (options.initialRemoteRefs && live?.tag === tag && live.branchRef === branchRef)
+      ? options.initialRemoteRefs
+      : parseRemoteRefs(await publicationGit(repositoryRoot, [
+          'ls-remote', pushUrl, branchRef, tagRef, `${tagRef}^{}`,
+        ], env, 'remoteReadFailed', 'Could not inspect the Catalog publication remote.', pushSensitiveValues));
     const tagAvailable = !initialRefs.has(tagRef) && !initialRefs.has(`${tagRef}^{}`);
     const parent = initialRefs.get(branchRef) ?? null;
     let previousSnapshotRoot: string | undefined;
+    let previousPluginNames: Set<string> | null = null;
     let historicalPluginEntries: CatalogManifestV7Entry[] = [];
     if (parent) {
       await publicationGit(repositoryRoot, [
-        'fetch', '--quiet', '--no-tags', 'publish', `${branchRef}:refs/aw/catalog-parent`,
-      ], env, 'remoteBranchInvalid', 'Could not fetch the published Catalog branch.');
+        'fetch', '--quiet', '--no-tags', pushUrl, `${branchRef}:refs/aw/catalog-parent`,
+      ], env, 'remoteBranchInvalid', 'Could not fetch the published Catalog branch.', pushSensitiveValues);
       previousSnapshotRoot = path.join(temporaryRoot, 'previous');
       await fs.ensureDir(previousSnapshotRoot);
       await publicationGit(repositoryRoot, [
@@ -675,7 +935,20 @@ export async function prepareCatalogPublicationInspection(options: {
         previousSnapshotRoot,
         catalogWorkspace.workspaceIdentity,
       );
-      const previousPluginNames = new Set(previous.manifest.entries.map((entry) => entry.name));
+      if (
+        options.rejectBranchCatalogVersion !== undefined
+        && previous.manifest.catalogVersion === options.rejectBranchCatalogVersion
+      ) {
+        throw new CatalogBranchVersionOccupiedError(options.rejectBranchCatalogVersion);
+      }
+      previousPluginNames = new Set(previous.manifest.entries.map((entry) => entry.name));
+    }
+    await validateCatalogPublicationPlugins(
+      catalogWorkspace.plugins.map((plugin) => ({ plugin })),
+      catalogWorkspace.workspaceRoot,
+      env,
+    );
+    if (parent && previousPluginNames) {
       const missingPluginNames = catalogWorkspace.plugins
         .map((plugin) => plugin.manifest.name)
         .filter((name) => !previousPluginNames.has(name));
@@ -705,13 +978,21 @@ export async function prepareCatalogPublicationInspection(options: {
     } catch (error) {
       throw inspectionError('catalogPreparationFailed', error);
     }
+    const builtBundleValidationTargets: CatalogPublicationPluginValidationTarget[] = [];
     for (const plugin of catalogWorkspace.plugins) {
       if (plugin.manifest.scripts?.node?.build
         && (plugin.manifest.scripts?.artifacts?.render || plugin.manifest.scripts?.fragments?.render)) {
-        const builtBundle = path.join(prepared.outputRoot, 'plugins', plugin.manifest.name);
-        await validateCatalogPublicationPlugin(plugin, catalogWorkspace.workspaceRoot, env, builtBundle);
+        builtBundleValidationTargets.push({
+          plugin,
+          builtBundle: path.join(prepared.outputRoot, 'plugins', plugin.manifest.name),
+        });
       }
     }
+    await validateCatalogPublicationPlugins(
+      builtBundleValidationTargets,
+      catalogWorkspace.workspaceRoot,
+      env,
+    );
     const preparedHead = await publicationGit(repoRoot, ['rev-parse', '--verify', 'HEAD'], env, 'sourceDrift', 'Could not recheck the source Git HEAD.');
     const preparedStatus = await publicationGit(repoRoot, [
       '--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none',
@@ -723,8 +1004,8 @@ export async function prepareCatalogPublicationInspection(options: {
       );
     }
     const finalRefs = parseRemoteRefs(await publicationGit(repositoryRoot, [
-      'ls-remote', 'publish', branchRef, tagRef, `${tagRef}^{}`,
-    ], env, 'remoteDrift', 'Could not recheck the Catalog publication remote.'));
+      'ls-remote', pushUrl, branchRef, tagRef, `${tagRef}^{}`,
+    ], env, 'remoteDrift', 'Could not recheck the Catalog publication remote.', pushSensitiveValues));
     if (
       (finalRefs.get(branchRef) ?? null) !== parent
       || finalRefs.has(tagRef) !== initialRefs.has(tagRef)
@@ -779,6 +1060,9 @@ export async function prepareCatalogPublicationInspection(options: {
     if (temporaryRoot) safeMessage = safeMessage.replaceAll(temporaryRoot, '<temporary Catalog state>');
     if (fetchUrl) safeMessage = safeMessage.replaceAll(fetchUrl, safeFetchUrl);
     if (pushUrl) safeMessage = safeMessage.replaceAll(pushUrl, safePushUrl);
+    if (error instanceof CatalogBranchVersionOccupiedError) {
+      throw new Error(safeMessage);
+    }
     if (error instanceof CatalogPublicationInspectionError) {
       throw new CatalogPublicationInspectionError(error.code, safeMessage, { cause: error.cause });
     }
@@ -826,6 +1110,7 @@ export async function inspectCatalogPublicationLiveContext(options: {
   remote?: string;
   remoteUrl?: string;
   branch?: string;
+  verifiedRefs?: { branch: string; tag: string };
   env: NodeJS.ProcessEnv;
 }): Promise<CatalogPublicationLiveContext> {
   if (options.remote !== undefined && options.remoteUrl !== undefined) {
@@ -848,27 +1133,55 @@ export async function inspectCatalogPublicationLiveContext(options: {
   let safePushUrl = '';
   try {
     const catalogWorkspaceRoot = await realpath(path.resolve(options.workspaceRoot));
-    const repoRoot = await realpath(await publicationGit(
-      catalogWorkspaceRoot,
-      ['rev-parse', '--show-toplevel'],
-      env,
-      'gitWorkspaceInvalid',
-      'Catalog Workspace must be inside a real Git worktree.',
-    ));
-    await publicationGit(
-      repoRoot,
-      ['check-ref-format', '--branch', branch],
-      env,
-      'branchInvalid',
-      'Invalid Catalog publication branch name.',
-    );
-    const sourceHead = await publicationGit(
-      repoRoot,
-      ['rev-parse', '--verify', 'HEAD'],
-      env,
-      'sourceHeadMissing',
-      'Catalog Workspace Git HEAD must be committed and not unborn.',
-    );
+    let repoRoot: string | undefined;
+    let sourceHead: string | undefined;
+    try {
+      const combined = await publicationGit(
+        catalogWorkspaceRoot,
+        ['rev-parse', '--show-toplevel', '--verify', 'HEAD'],
+        env,
+        'gitWorkspaceInvalid',
+        'Catalog Workspace must be inside a real Git worktree.',
+      );
+      const lines = combined.split('\n');
+      if (
+        lines.length === 2
+        && lines[0]!.trim() !== ''
+        && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(lines[1]!)
+      ) {
+        repoRoot = await realpath(lines[0]!);
+        sourceHead = lines[1]!;
+      }
+    } catch {
+      // Fall back to separate commands to preserve exact gitWorkspaceInvalid / branchInvalid / sourceHeadMissing ordering.
+    }
+    if (repoRoot === undefined) {
+      repoRoot = await realpath(await publicationGit(
+        catalogWorkspaceRoot,
+        ['rev-parse', '--show-toplevel'],
+        env,
+        'gitWorkspaceInvalid',
+        'Catalog Workspace must be inside a real Git worktree.',
+      ));
+    }
+    if (options.verifiedRefs?.branch !== branch) {
+      await publicationGit(
+        repoRoot,
+        ['check-ref-format', '--branch', branch],
+        env,
+        'branchInvalid',
+        'Invalid Catalog publication branch name.',
+      );
+    }
+    if (sourceHead === undefined) {
+      sourceHead = await publicationGit(
+        repoRoot,
+        ['rev-parse', '--verify', 'HEAD'],
+        env,
+        'sourceHeadMissing',
+        'Catalog Workspace Git HEAD must be committed and not unborn.',
+      );
+    }
     const status = await publicationGit(repoRoot, [
       '--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none',
     ], env, 'sourceStatusFailed', 'Could not inspect the source worktree.');
@@ -935,13 +1248,15 @@ export async function inspectCatalogPublicationLiveContext(options: {
     safePushUrl = safeRemoteIdentity(pushUrl);
     const catalogVersion = catalogWorkspace.metadata.catalog.version;
     const tag = `catalog-v${catalogVersion}`;
-    await publicationGit(
-      repoRoot,
-      ['check-ref-format', `refs/tags/${tag}`],
-      env,
-      'tagInvalid',
-      'Invalid Catalog publication tag.',
-    );
+    if (options.verifiedRefs?.tag !== tag) {
+      await publicationGit(
+        repoRoot,
+        ['check-ref-format', `refs/tags/${tag}`],
+        env,
+        'tagInvalid',
+        'Invalid Catalog publication tag.',
+      );
+    }
     return {
       catalogWorkspaceRoot,
       repoRoot,
@@ -1125,9 +1440,8 @@ export async function listCatalogPublicationVersions(options: {
   const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-catalog-remote-read-'));
   try {
     await publicationGit(temporaryRoot, ['init', '--quiet'], resolved.env, 'temporaryRepositoryFailed', 'Could not create the Catalog inspection repository.');
-    await publicationGit(temporaryRoot, ['remote', 'add', 'publish', resolved.remoteUrl], resolved.env, 'temporaryRepositoryFailed', 'Could not configure the Catalog inspection remote.');
     const refs = parseRemoteRefs(await publicationGit(temporaryRoot, [
-      'ls-remote', '--refs', 'publish', 'refs/tags/catalog-v*',
+      'ls-remote', '--refs', resolved.remoteUrl, 'refs/tags/catalog-v*',
     ], resolved.env, 'remoteReadFailed', 'Could not inspect Catalog publication versions.', sensitiveValues));
     return [...refs.keys()]
       .filter((ref) => ref.startsWith('refs/tags/catalog-v'))
@@ -1153,49 +1467,62 @@ export async function readCatalogPublicationPluginHistory(options: {
   const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-catalog-plugin-history-'));
   try {
     await publicationGit(temporaryRoot, ['init', '--quiet'], resolved.env, 'temporaryRepositoryFailed', 'Could not create the Catalog history repository.');
-    await publicationGit(temporaryRoot, ['remote', 'add', 'publish', resolved.remoteUrl], resolved.env, 'temporaryRepositoryFailed', 'Could not configure the Catalog history remote.');
     const refs = parseRemoteRefs(await publicationGit(temporaryRoot, [
-      'ls-remote', 'publish', ...branchRefs,
+      'ls-remote', resolved.remoteUrl, ...branchRefs,
     ], resolved.env, 'remoteReadFailed', 'Could not inspect published Catalog history.', sensitiveValues));
-    const visited = new Set<string>();
     const entries: CatalogManifestV7Entry[] = [];
-    const metadataRoot = path.join(temporaryRoot, 'history-metadata');
-    for (const [index, branchRef] of branchRefs.entries()) {
+    const presentBranches = branchRefs.flatMap((branchRef, index) => {
       const tip = refs.get(branchRef);
-      if (!tip) continue;
-      const localRef = `refs/aw/catalog-history-${index}`;
+      return tip ? [{ branchRef, tip, localRef: `refs/aw/catalog-history-${index}` }] : [];
+    });
+    if (presentBranches.length > 0) {
       await publicationGit(temporaryRoot, [
-        'fetch', '--quiet', '--no-tags', 'publish', `${branchRef}:${localRef}`,
+        'fetch', '--quiet', '--no-tags', resolved.remoteUrl,
+        ...presentBranches.map(({ branchRef, localRef }) => `${branchRef}:${localRef}`),
       ], resolved.env, 'remoteBranchInvalid', 'Could not fetch published Catalog history.', sensitiveValues);
-      const fetchedTip = await publicationGit(temporaryRoot, ['rev-parse', localRef], resolved.env, 'remoteBranchInvalid', 'Could not inspect published Catalog history.');
-      if (fetchedTip !== tip) {
+      const fetchedTips = (await publicationGit(
+        temporaryRoot,
+        ['rev-parse', ...presentBranches.map(({ localRef }) => localRef)],
+        resolved.env,
+        'remoteBranchInvalid',
+        'Could not inspect published Catalog history.',
+      )).split('\n').filter(Boolean);
+      if (
+        fetchedTips.length !== presentBranches.length
+        || presentBranches.some((entry, index) => fetchedTips[index] !== entry.tip)
+      ) {
         throw new CatalogPublicationInspectionError('remoteDrift', 'Catalog history changed during inspection. Retry preparation.');
       }
-      const commits = (await publicationGit(temporaryRoot, [
-        'rev-list', '--first-parent', tip,
-      ], resolved.env, 'remoteBranchInvalid', 'Could not inspect published Catalog history.')).split('\n').filter(Boolean);
-      for (const commit of commits) {
-        if (visited.has(commit)) continue;
-        visited.add(commit);
-        await materializePublishedCatalogMetadata({
-          repositoryRoot: temporaryRoot,
-          commit,
-          outputRoot: metadataRoot,
-          env: resolved.env,
-        });
-        try {
-          const metadata = await validatePublishedCatalogSnapshotMetadata(metadataRoot);
-          if (metadata.workspaceIdentity !== marker.workspaceIdentity) {
-            throw new Error('Published Catalog snapshot belongs to a different Workspace identity.');
-          }
-          entries.push(...metadata.manifest.entries);
-        } catch (error) {
-          throw inspectionError('remoteSnapshotInvalid', error);
+      const visited = new Set<string>();
+      const orderedCommits: string[] = [];
+      for (const { tip } of presentBranches) {
+        if (visited.has(tip)) continue;
+        const commits = (await publicationGit(temporaryRoot, [
+          'rev-list', '--first-parent', tip,
+        ], resolved.env, 'remoteBranchInvalid', 'Could not inspect published Catalog history.')).split('\n').filter(Boolean);
+        for (const commit of commits) {
+          if (visited.has(commit)) continue;
+          visited.add(commit);
+          orderedCommits.push(commit);
         }
+      }
+      if (orderedCommits.length > 0) {
+        const metadataRoot = path.join(temporaryRoot, 'history-metadata');
+        await withCatalogHistoryMetadataReader({
+          repositoryRoot: temporaryRoot,
+          outputRoot: metadataRoot,
+          workspaceIdentity: marker.workspaceIdentity,
+          env: resolved.env,
+        }, async (readCommit) => {
+          for (const commit of orderedCommits) {
+            const metadata = await readCommit(commit);
+            entries.push(...metadata.manifest.entries);
+          }
+        });
       }
     }
     const finalRefs = parseRemoteRefs(await publicationGit(temporaryRoot, [
-      'ls-remote', 'publish', ...branchRefs,
+      'ls-remote', resolved.remoteUrl, ...branchRefs,
     ], resolved.env, 'remoteReadFailed', 'Could not recheck published Catalog history.', sensitiveValues));
     if (branchRefs.some((ref) => refs.get(ref) !== finalRefs.get(ref))) {
       throw new CatalogPublicationInspectionError('remoteDrift', 'Catalog history changed during inspection. Retry preparation.');
@@ -1221,23 +1548,23 @@ export async function readCatalogPublicationBranchState(options: {
   assertSafeBranchValue(options.branch);
   const marker = await readCatalogWorkspaceMarker(options.workspaceRoot);
   const resolved = await resolveRemoteUrlForInspection(options);
+  const sensitiveValues = remoteSensitiveValues(resolved.remoteUrl);
   const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-catalog-remote-read-'));
   try {
     await publicationGit(options.workspaceRoot, [
       'check-ref-format', '--branch', options.branch,
     ], resolved.env, 'branchInvalid', 'Invalid Catalog publication branch name.');
-    const branchRef = `refs/heads/${options.branch}`;
     await publicationGit(temporaryRoot, ['init', '--quiet'], resolved.env, 'temporaryRepositoryFailed', 'Could not create the Catalog inspection repository.');
-    await publicationGit(temporaryRoot, ['config', 'core.symlinks', 'true'], resolved.env, 'temporaryRepositoryFailed', 'Could not configure the Catalog inspection repository.');
-    await publicationGit(temporaryRoot, ['remote', 'add', 'publish', resolved.remoteUrl], resolved.env, 'temporaryRepositoryFailed', 'Could not configure the Catalog inspection remote.');
+    const branchRef = `refs/heads/${options.branch}`;
     const refs = parseRemoteRefs(await publicationGit(temporaryRoot, [
-      'ls-remote', 'publish', branchRef,
-    ], resolved.env, 'remoteReadFailed', 'Could not inspect the Catalog publication branch.'));
+      'ls-remote', resolved.remoteUrl, branchRef,
+    ], resolved.env, 'remoteReadFailed', 'Could not inspect the Catalog publication branch.', sensitiveValues));
     const commit = refs.get(branchRef);
     if (!commit) return null;
+    await publicationGit(temporaryRoot, ['config', 'core.symlinks', 'true'], resolved.env, 'temporaryRepositoryFailed', 'Could not configure the Catalog inspection repository.');
     await publicationGit(temporaryRoot, [
-      'fetch', '--quiet', '--no-tags', 'publish', `${branchRef}:refs/aw/catalog-parent`,
-    ], resolved.env, 'remoteBranchInvalid', 'Could not fetch the published Catalog branch.');
+      'fetch', '--quiet', '--no-tags', resolved.remoteUrl, `${branchRef}:refs/aw/catalog-parent`,
+    ], resolved.env, 'remoteBranchInvalid', 'Could not fetch the published Catalog branch.', sensitiveValues);
     const snapshotRoot = path.join(temporaryRoot, 'snapshot');
     await fs.ensureDir(snapshotRoot);
     await publicationGit(temporaryRoot, [

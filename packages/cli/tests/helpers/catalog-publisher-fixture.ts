@@ -21,7 +21,6 @@ export const execFileAsync = promisify(execFile);
 
 const publisherTempBase = os.tmpdir();
 const publisherPackageRoot = fileURLToPath(new URL('../..', import.meta.url));
-const diagnosedCase = /^(allows a renamed remote alias|rejects a changed (remote identity|branch) during apply|stops when the pending |rejects a published branch from a different Workspace identity|leaves no formal version directory when plan creation fails before the final rename|uses only the first-parent Catalog history|rejects stable Plugin identity reuse and downgrade after a deletion|reuses unchanged beta Plugin identity after deletion)/u;
 
 export function quietIo() {
   return { stdout: () => undefined, stderr: () => undefined };
@@ -68,14 +67,14 @@ export function createPublisherFixture() {
   const roots: string[] = [];
 
   let diagnostics: TestCommandDiagnostics | undefined;
+  let currentSignal: AbortSignal | undefined;
 
-  beforeEach(({ task, signal }) => {
-    diagnostics = diagnosedCase.test(task.name)
-      ? new TestCommandDiagnostics('publisher', task.name, signal)
-      : undefined;
+  beforeEach(({ signal }) => {
+    diagnostics = undefined;
+    currentSignal = signal;
   });
 
-  afterEach(async ({ task, signal }) => {
+  afterEach(async () => {
     try {
       await diagnostics?.finish();
     } catch (error) {
@@ -94,7 +93,8 @@ export function createPublisherFixture() {
   });
 
   async function isolatedPublisherCase(testName: string): Promise<void> {
-    await diagnostics!.run(async () => {
+    diagnostics ??= new TestCommandDiagnostics('publisher', testName, currentSignal);
+    await diagnostics.run(async () => {
       const childRoot = await fs.mkdtemp(path.join(publisherTempBase, 'awp-'));
       roots.push(childRoot);
       const childIsolation = await createIsolatedTestEnv({ rootDir: childRoot, baseEnv: process.env });

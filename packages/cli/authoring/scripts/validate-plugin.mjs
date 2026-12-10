@@ -98,6 +98,17 @@ const PLUGIN_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 let yamlParser = null;
 let pluginVersionCheckResult = null;
 let skillEvalManifestTools = null;
+let cliManifestToolsLoaded = false;
+let cliManifestToolsCache = null;
+let cliSkillValidationToolsLoaded = false;
+let cliSkillValidationToolsCache = null;
+
+function resetValidationState() {
+  errors.length = 0;
+  warnings.length = 0;
+  capabilityDiagnostic = null;
+  pluginVersionCheckResult = null;
+}
 
 function error(msg) {
   errors.push(msg);
@@ -242,6 +253,7 @@ function loadSkillFrontmatterCapabilityRegistry() {
 }
 
 async function tryLoadCliManifestTools() {
+  if (cliManifestToolsLoaded) return cliManifestToolsCache;
   const manifestModulePath = path.join(
     CLI_PACKAGE_ROOT,
     'dist',
@@ -269,7 +281,11 @@ async function tryLoadCliManifestTools() {
     !fs.existsSync(manifestModulePath)
     || !fs.existsSync(runtimeProjectionModulePath)
     || !fs.existsSync(capabilityModulePath)
-  ) return null;
+  ) {
+    cliManifestToolsLoaded = true;
+    cliManifestToolsCache = null;
+    return null;
+  }
   try {
     const [manifestModule, runtimeProjectionModule, capabilityModule, materializationModule, commandModule] = await Promise.all([
       import(pathToFileURL(manifestModulePath).href),
@@ -283,9 +299,11 @@ async function tryLoadCliManifestTools() {
       !== SOURCE_PLUGIN_MANIFEST_CONTRACT_VERSION
       || typeof materializationModule.materializeProfilePluginComponents !== 'function'
     ) {
+      cliManifestToolsLoaded = true;
+      cliManifestToolsCache = null;
       return null;
     }
-    return {
+    cliManifestToolsCache = {
       assertPluginInputTree: manifestModule.assertPluginInputTree ?? null,
       validateSourcePluginManifest: manifestModule.validateSourcePluginManifest ?? null,
       reservedImports: manifestModule.CLI_RESERVED_IMPORTS,
@@ -299,12 +317,17 @@ async function tryLoadCliManifestTools() {
       prepareManagedCommandPackage: commandModule.prepareManagedCommandPackage,
       validateRuntimeSkillClosure: (await import(pathToFileURL(path.join(CLI_PACKAGE_ROOT, 'dist', 'src', 'utils', 'runtime-skill-closure.js')).href)).validateRuntimeSkillClosure,
     };
+    cliManifestToolsLoaded = true;
+    return cliManifestToolsCache;
   } catch {
+    cliManifestToolsLoaded = true;
+    cliManifestToolsCache = null;
     return null;
   }
 }
 
 async function tryLoadCliSkillValidationTools() {
+  if (cliSkillValidationToolsLoaded) return cliSkillValidationToolsCache;
   const modulePath = path.join(
     CLI_PACKAGE_ROOT,
     'dist',
@@ -312,7 +335,11 @@ async function tryLoadCliSkillValidationTools() {
     'utils',
     'skill-validation.js',
   );
-  if (!fs.existsSync(modulePath)) return null;
+  if (!fs.existsSync(modulePath)) {
+    cliSkillValidationToolsLoaded = true;
+    cliSkillValidationToolsCache = null;
+    return null;
+  }
   try {
     const mod = await import(pathToFileURL(modulePath).href);
     if (
@@ -320,14 +347,20 @@ async function tryLoadCliSkillValidationTools() {
       || typeof mod.validateSkillFrontmatter !== 'function'
       || typeof mod.validateCodexMetadata !== 'function'
     ) {
+      cliSkillValidationToolsLoaded = true;
+      cliSkillValidationToolsCache = null;
       return null;
     }
-    return {
+    cliSkillValidationToolsCache = {
       parseSkillFrontmatter: mod.parseSkillFrontmatter,
       validateSkillFrontmatter: mod.validateSkillFrontmatter,
       validateCodexMetadata: mod.validateCodexMetadata,
     };
+    cliSkillValidationToolsLoaded = true;
+    return cliSkillValidationToolsCache;
   } catch {
+    cliSkillValidationToolsLoaded = true;
+    cliSkillValidationToolsCache = null;
     return null;
   }
 }
@@ -2186,9 +2219,13 @@ async function validatePluginDir(pluginDir, options) {
     let plugins = [{ manifest, rootDir: pluginDir }];
     if (needsWorkspaceContext) {
       if (!options.repoRoot) throw new Error('Cross-plugin config or fragment validation requires the canonical same-source Workspace.');
-      const workspace = await readCatalogWorkspace(options.repoRoot, {
-        reservedImports: cliManifestTools.reservedImports,
-      });
+      let workspace = options.workspaceCache?.get(options.repoRoot);
+      if (!workspace) {
+        workspace = await readCatalogWorkspace(options.repoRoot, {
+          reservedImports: cliManifestTools.reservedImports,
+        });
+        options.workspaceCache?.set(options.repoRoot, workspace);
+      }
       if (!workspace.plugins.some((plugin) => plugin.manifest.name === manifest.name
         && plugin.rootDir === fs.realpathSync(pluginDir))) {
         throw new Error('Cross-plugin config or fragment validation requires the canonical same-source Workspace plugin.');
@@ -2313,6 +2350,8 @@ function parseArgs(argv) {
     versionBase: 'HEAD',
     workspaceRoot: null,
     builtBundle: null,
+    batchStdin: false,
+    summary: false,
     json: args.includes('--json'),
   };
 
@@ -2323,6 +2362,14 @@ function parseArgs(argv) {
       process.exit(0);
     }
     if (arg === '--json') {
+      continue;
+    }
+    if (arg === '--batch-stdin') {
+      options.batchStdin = true;
+      continue;
+    }
+    if (arg === '--summary') {
+      options.summary = true;
       continue;
     }
     if (arg === '--strict-agent-skills') {
@@ -2377,8 +2424,163 @@ function parseArgs(argv) {
   return options;
 }
 
+async function readStdinUtf8() {
+  const chunks = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function writeStdoutComplete(text) {
+  return new Promise((resolve, reject) => {
+    process.stdout.write(text, 'utf8', (err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+}
+
+async function runPluginValidationTarget(target, args, caches) {
+  resetValidationState();
+  const requestedWorkspaceRoot = args.workspaceRoot === null
+    ? null
+    : path.resolve(args.workspaceRoot);
+  const resolved = path.resolve(requestedWorkspaceRoot ?? '.', target.pluginDir);
+  if (!fs.existsSync(resolved)) {
+    return {
+      ok: false,
+      profile: 'unknown',
+      pluginDirectory: resolved,
+      warnings: [],
+      errors: [`[ERROR] Directory not found: ${resolved}`],
+    };
+  }
+  const repoRootCandidate = requestedWorkspaceRoot ?? findRepoRootCandidate(resolved);
+  try {
+    assertAuthoringPluginPathFence({
+      repoRoot: repoRootCandidate ?? undefined,
+      pluginRoot: resolved,
+      requirePluginRoot: true,
+      requireManifest: true,
+    });
+  } catch (pathError) {
+    return {
+      ok: false,
+      profile: 'unknown',
+      pluginDirectory: resolved,
+      warnings: [],
+      errors: [`[ERROR] ${pathError.message}`],
+    };
+  }
+  const discoverGitRootCached = (candidate) => {
+    if (!candidate) return null;
+    if (caches.gitRoots.has(candidate)) return caches.gitRoots.get(candidate);
+    const discovered = discoverCanonicalRepoRoot(candidate);
+    caches.gitRoots.set(candidate, discovered);
+    return discovered;
+  };
+  const repoRoot = requestedWorkspaceRoot ?? discoverGitRootCached(repoRootCandidate);
+  const gitRoot = discoverGitRootCached(findRepoRootCandidate(resolved));
+  const builtBundle = target.builtBundle ? path.resolve(target.builtBundle) : null;
+
+  await validatePluginDir(resolved, {
+    strictAgentSkills: args.strictAgentSkills,
+    claudeSkillProfile: args.claudeSkillProfile,
+    versionBase: args.versionBase,
+    repoRoot,
+    gitRoot,
+    enforceCanonicalRoot: requestedWorkspaceRoot !== null,
+    builtBundle,
+    workspaceCache: caches.workspaces,
+  });
+
+  return {
+    ok: errors.length === 0,
+    profile: args.strictAgentSkills ? 'agent-skills-portable-core' : 'aw-source',
+    claudeSkillProfile: args.claudeSkillProfile,
+    pluginDirectory: resolved,
+    workspaceRoot: process.env.AW_AUTHORING_WORKSPACE_ROOT ?? repoRoot,
+    workspaceRootResolvedFrom: process.env.AW_AUTHORING_WORKSPACE_ROOT_RESOLVED_FROM ?? 'explicit',
+    versionCheck: pluginVersionCheckResult,
+    warnings: [...warnings],
+    errors: [...errors],
+    ...(capabilityDiagnostic ?? {}),
+  };
+}
+
 async function main() {
   const args = parseArgs(process.argv);
+  const caches = {
+    gitRoots: new Map(),
+    workspaces: new Map(),
+  };
+
+  if (args.summary && !args.batchStdin) {
+    exitCliError('--summary requires --batch-stdin.', args.json);
+  }
+
+  if (args.batchStdin) {
+    if (!args.json) {
+      exitCliError('--batch-stdin requires --json.', false);
+    }
+    if (args.pluginDir || args.builtBundle) {
+      exitCliError('--batch-stdin cannot be combined with a positional plugin-directory or --built-bundle.', true);
+    }
+    let parsedTargets;
+    try {
+      parsedTargets = JSON.parse(await readStdinUtf8());
+    } catch (parseError) {
+      exitCliError(`Invalid --batch-stdin JSON payload: ${parseError.message}`, true);
+    }
+    if (!Array.isArray(parsedTargets)) {
+      exitCliError('--batch-stdin payload must be a JSON array of validation targets.', true);
+    }
+    for (const [index, entry] of parsedTargets.entries()) {
+      if (
+        !isRecord(entry)
+        || typeof entry.pluginDir !== 'string'
+        || entry.pluginDir.trim() === ''
+        || (entry.builtBundle !== undefined
+          && entry.builtBundle !== null
+          && (typeof entry.builtBundle !== 'string' || entry.builtBundle.trim() === ''))
+      ) {
+        exitCliError(`Invalid --batch-stdin target at index ${index}.`, true);
+      }
+    }
+    const results = [];
+    let failedIndex = null;
+    for (const [index, entry] of parsedTargets.entries()) {
+      const result = await runPluginValidationTarget({
+        pluginDir: entry.pluginDir,
+        builtBundle: entry.builtBundle ?? null,
+      }, args, caches);
+      if (args.summary) {
+        results.push(result.ok
+          ? { index, ok: true }
+          : { index, ok: false, errors: result.errors });
+      } else {
+        results.push({ index, ...result });
+      }
+      if (!result.ok) {
+        failedIndex = index;
+        break;
+      }
+    }
+    const batchPayload = {
+      ok: failedIndex === null,
+      failedIndex,
+      results,
+    };
+    await writeStdoutComplete(
+      `${args.summary ? JSON.stringify(batchPayload) : JSON.stringify(batchPayload, null, 2)}\n`,
+    );
+    if (failedIndex !== null) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
   if (!args.pluginDir) {
     exitCliError('plugin-directory is required; run with --help for usage.', args.json);
   }
@@ -2401,54 +2603,40 @@ async function main() {
   } catch (pathError) {
     exitCliError(`[ERROR] ${pathError.message}`, args.json);
   }
-  const repoRoot = requestedWorkspaceRoot ?? discoverCanonicalRepoRoot(repoRootCandidate);
-  const gitRoot = discoverCanonicalRepoRoot(findRepoRootCandidate(resolved));
 
-  await validatePluginDir(resolved, {
-    strictAgentSkills: args.strictAgentSkills,
-    claudeSkillProfile: args.claudeSkillProfile,
-    versionBase: args.versionBase,
-    repoRoot,
-    gitRoot,
-    enforceCanonicalRoot: requestedWorkspaceRoot !== null,
+  const result = await runPluginValidationTarget({
+    pluginDir: args.pluginDir,
     builtBundle: args.builtBundle,
-  });
+  }, args, caches);
 
   if (args.json) {
-    console.log(JSON.stringify({
-      ok: errors.length === 0,
-      profile: args.strictAgentSkills ? 'agent-skills-portable-core' : 'aw-source',
-      claudeSkillProfile: args.claudeSkillProfile,
-      pluginDirectory: resolved,
-      workspaceRoot: process.env.AW_AUTHORING_WORKSPACE_ROOT ?? repoRoot,
-      workspaceRootResolvedFrom: process.env.AW_AUTHORING_WORKSPACE_ROOT_RESOLVED_FROM ?? 'explicit',
-      versionCheck: pluginVersionCheckResult,
-      warnings,
-      errors,
-      ...(capabilityDiagnostic ?? {}),
-    }, null, 2));
-    if (errors.length > 0) {
-      process.exit(1);
+    await writeStdoutComplete(`${JSON.stringify(result, null, 2)}\n`);
+    if (!result.ok) {
+      process.exitCode = 1;
     }
     return;
   }
 
-  if (warnings.length > 0) {
-    console.log(`\n[WARN] ${warnings.length} warning(s):`);
-    for (const w of warnings) {
-      console.log(`  - ${w}`);
+  const lines = [];
+  if (result.warnings.length > 0) {
+    lines.push(`\n[WARN] ${result.warnings.length} warning(s):`);
+    for (const w of result.warnings) {
+      lines.push(`  - ${w}`);
     }
   }
 
-  if (errors.length > 0) {
-    console.log(`\n[FAIL] ${errors.length} error(s):`);
-    for (const e of errors) {
-      console.log(`  - ${e}`);
+  if (result.errors.length > 0) {
+    lines.push(`\n[FAIL] ${result.errors.length} error(s):`);
+    for (const e of result.errors) {
+      lines.push(`  - ${e}`);
     }
-    process.exit(1);
+    await writeStdoutComplete(`${lines.join('\n')}\n`);
+    process.exitCode = 1;
+    return;
   }
 
-  console.log('[PASS] All checks passed.');
+  lines.push('[PASS] All checks passed.');
+  await writeStdoutComplete(`${lines.join('\n')}\n`);
 }
 
 main();
