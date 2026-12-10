@@ -1,6 +1,6 @@
 {
   "name": "decision-kit",
-  "version": "0.1.0-beta.20",
+  "version": "0.1.0-beta.21",
   "description": "通过真实访谈、体验原型及反馈形成有界产品决定和接受范围。",
   "interface": {
     "displayName": "Decision Kit",

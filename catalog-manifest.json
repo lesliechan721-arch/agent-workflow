@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.117",
+  "catalogVersion": "0.1.0-beta.118",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -22,7 +22,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "f240a02a8c157b227cee4e2d66c2244350252a86"
+    "sourceHead": "d957472e8cdf6d1b76972b7576ee391116e492f1"
   },
   "entries": [
     {
@@ -598,7 +598,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.20",
+      "version": "0.1.0-beta.21",
       "dependencies": [
         "agent-subagent",
         "human-content"
@@ -612,9 +612,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:f6ef131b3d08ae443633f6fb2b6eb4bf1fec66fcfb2cd2c434d18478c36ef3f3",
-      "manifestDigest": "sha256:29569fbdae13713cabc9db8e1ff7af3713b5c9524a5de998e963c5f51a45c172",
-      "contentDigest": "sha256:da72e8b9480540b4553d49c08f850fc5b4e4e5c7f26f84fc762d791974750915"
+      "artifactDigest": "sha256:b1945fdb1a90e605413519b36f5ff95bf9fb8697dd21a5a1155c8067a6d3dd14",
+      "manifestDigest": "sha256:667a955aa4af88e51b53635ad65c866ec167965d50d1708d7eec4c9bdd6c6318",
+      "contentDigest": "sha256:fdedd623298f906a6ac8f51c1e235143755b181834aea4bafaf536c9442ff238"
     },
     {
       "name": "dev-workflow",
@@ -649,7 +649,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.4.0-beta.12",
+      "version": "0.4.0-beta.13",
       "dependencies": [
         "agent-content-toolkit",
         "agent-orchestrate",
@@ -694,9 +694,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:e2ac3d4d330c6e99c7821e3e8c62fc747039028267cb435669a0c8c0a5d77ed5",
-      "manifestDigest": "sha256:915644e5c5de8e645697aa7dd3d62b22598030b9d3f5d5181503770f4d0049db",
-      "contentDigest": "sha256:cb5746b38ffc55f38a662f3d2dd2ded969fdb7cf2b5f1df3b95d5c8278c550a3"
+      "artifactDigest": "sha256:e9452982885f4843cdd9b4290f99487045048da4f25a02fe4706585801bd9e2d",
+      "manifestDigest": "sha256:d4bfd6b5c6d14a5d6c92612204d9b1b3f0db1b68e4e3f99bbccb96df2e1a746e",
+      "contentDigest": "sha256:7aa2ac72304e78adfe5bdf3cd98d9a4c1c394d3baffe15543eb06c76139f1cc1"
     },
     {
       "name": "frontend-design",
@@ -720,7 +720,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.13",
+      "version": "0.1.0-beta.14",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -731,9 +731,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:c8faa5da98e0e30165103975d6c4d8e23e07f084a1578f9aca8ee5636e74f15d",
-      "manifestDigest": "sha256:7d682c9a683de9af36b01670ae85a92b7d295d35b57472300458ab73a5466548",
-      "contentDigest": "sha256:477161459d636cf929e7649c8c45a739653520d9e8606681e2f7566d3e7a5a6d"
+      "artifactDigest": "sha256:453c52e509c25580d4fa1cb781b2ceab0e67faee6b29ac4923f4db815a9176d7",
+      "manifestDigest": "sha256:aeef3564e529100958c62d913fa9818b03b2eba90a8461490bf1bccda78062b3",
+      "contentDigest": "sha256:35fa38068ad74f248edec6698178c43368e7d2ba2e073e8241fd6f0b3a38c15f"
     },
     {
       "name": "git-toolkit",
