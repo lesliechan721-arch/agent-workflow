@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.119",
+  "catalogVersion": "0.1.0-beta.120",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -23,7 +23,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "4bf3f5cedc2b5b9b4a02e4f15e8868da9c1dae98"
+    "sourceHead": "0823d240bdc87153c042128cc31adb5abfcc8dcd"
   },
   "entries": [
     {
@@ -350,7 +350,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.4.0-beta.11",
+      "version": "0.4.0-beta.12",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -390,9 +390,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:07dc421424367f7ff76cbf70ded6a8201ac5bc16165ba9363341e55a55531b0b",
-      "manifestDigest": "sha256:e848625027a49754e5532bbffd08712522847ade01e833762118ff7c6b57f657",
-      "contentDigest": "sha256:093b2ce0a375a350b1485a8632c7a6ddadef3300de78a26af4a5a123a097a0ae"
+      "artifactDigest": "sha256:3e38105d375bb2e1137d052f2c2821f8357a25c258e25e0cd18fef56d37f73b0",
+      "manifestDigest": "sha256:009a8d3b92d22c0bbe32395c3ec32a15e6715688c66cbf84191b1ddf15c661bf",
+      "contentDigest": "sha256:90fc816a0a9f1b736a736b040530cb254609c85bd83d70b9ff966f36affca7ec"
     },
     {
       "name": "aw-development-toolkit",
