@@ -14,7 +14,7 @@
    - 按现行事实判定推荐路由（允许改派初始 `kind`）：
      - 仓内代码/文档/测试修复、实施或设计吸收 → `playbooks/implement.md`、`playbooks/bug-fix.md`、`playbooks/refactor.md`、`playbooks/perf.md` 或 `playbooks/design.md`（含并入既有 `<task>/spec.md`）；
      - 仓库环境/重复错防呆硬化与**本仓可定位一手 Skill 权威源码**（如 `plugins/` 或 `.agents/skills/`）→ `playbooks/retro.md`（**严禁原地修改已安装插件缓存与构建生成物**）；
-     - 专用手动入口（`dev-verify-author`、`dev-formal-verify-author` 或外部/跨仓 `reflect-agent-skill`）→ 标注 **`需手动切入 <entry>`**，附可复用目标 `ID` 与精简上下文，**绝不宣称自动静默拉起手动 Skill**；
+     - 专用手动入口（`dev-verify-author`、`dev-formal-verify-author` 或 `reflect-agent-skill`［外部/跨仓 Skill］）→ 标注 **`需手动切入 <entry>`**，附可复用目标 `ID` 与精简上下文，**绝不宣称自动静默拉起手动 Skill**；
      - 仅有已安装只读缓存的外部 Skill → 声明禁止原地改缓存，提示提供权威源码路径、确认复制到本地覆盖目录或手动切入 `reflect-agent-skill`。
 4. **三组只读呈现并暂停**：写明核查目标分支与 `HEAD` SHA，按三组汇报（空组写 `无`）并标明 `实测输出 / 推断 / 未验证`：
    - **A. 已过期 / 已修复建议关闭**：`ID`、现行代码/提交反证与拟删卡回显摘要；
