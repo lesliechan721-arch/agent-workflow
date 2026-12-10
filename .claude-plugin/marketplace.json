@@ -412,6 +412,33 @@
           "CODEX"
         ]
       }
+    },
+    {
+      "name": "web-feedback",
+      "source": "./plugins/web-feedback",
+      "description": "为网页与多候选原型收集批注和图片反馈，保存为本地只读批次。",
+      "interface": {
+        "displayName": "Web Feedback",
+        "shortDescription": "收集网页批注和多候选原型反馈",
+        "capabilities": [
+          "Skills"
+        ]
+      },
+      "category": "workflow",
+      "tags": [
+        "web",
+        "feedback",
+        "prototyping"
+      ],
+      "strict": true,
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL",
+        "products": [
+          "CLAUDE",
+          "CODEX"
+        ]
+      }
     }
   ]
 }

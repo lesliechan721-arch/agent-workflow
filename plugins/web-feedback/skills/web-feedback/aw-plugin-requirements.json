@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "kind": "aw-plugin-requirements",
+  "plugin": {
+    "name": "web-feedback",
+    "version": "0.1.0-beta.1"
+  },
+  "requiredCapabilities": [
+    "aw.managed-commands-generic.v1",
+    "aw.managed-commands.v3",
+    "aw.plugin-manifest.v4",
+    "aw.plugin-skills.v1",
+    "aw.portable-skills.v1"
+  ],
+  "digest": "sha256:f0910ef9e07fba4ba6a258c99ca12aca81a6f3c540106f63ff6d5b90d6247ab4"
+}

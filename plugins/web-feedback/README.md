@@ -1,0 +1,54 @@
+# Web Feedback
+
+零依赖轻量网页批注与多候选原型对比插件：用同一套页内批注浮层覆盖离线单页/多候选 UI 原型、受控浏览器窗口与已登录日常 Chrome 网页，把点选、划词、框选、整页意见与图片附件统一落盘为只读批次，方便在同一对话中继续迭代。
+
+## 安装
+
+需要 **Node.js 22 或更高版本**：
+
+```bash
+aw target set codex claude
+aw plugin install web-feedback --scope user
+```
+
+支持全部 8 个 AW 目标平台（Codex、Claude Code、Antigravity、OpenCode、Pi、GitHub Copilot CLI、Grok Build 与本机 `generic`），零必填配置，全平台共享同一纯静态 Skill 与托管命令包。
+
+- **离线打包与本地接收器**：开箱即用，无需额外工具。
+- **受控浏览器入口（可选）**：需要本机已安装 `agent-browser` CLI。
+- **已登录日常网页入口（可选）**：运行导出子命令生成自包含 Manifest V3 目录，在 Chrome 的 `chrome://extensions` 加载一次即可使用。
+
+## 包含的 Skill 与三种入口
+
+| Skill | 什么时候使用 |
+| --- | --- |
+| [`web-feedback`](skills/web-feedback/README.md) | 打包多候选 UI 原型对比壳、在受控浏览器注入浮层并拉取批注，或配合 Chrome 扩展与本地接收器收集已登录网页反馈 |
+
+三种入口共用同一套底部单行胶囊、4 类批注工具（单元素点选、划词、框选空白区域、整页意见）、贴图与居中发送前汇总核对卡，最终收敛到同一套只读 `batches/batch-NNN.{json,md}` 与 `attachments/<id>.<ext>` 目录：
+
+1. **离线单页与多候选对比壳**：把单页 HTML 或 `≥2` 个独立候选 HTML 打包为全视口离线文件（各候选独立 `srcdoc` 隔离样式、切换保留滚动与交互状态），无网无扩展即可复制 Markdown 或下载 JSON，也可填入单行配对码直连本地接收器一键落盘。
+2. **受控浏览器**：通过 `agent-browser` 专用会话注入浮层（已加载脏表单页支持单标签免刷新注入），用户完成锁定后由 Agent 一键拉取落盘。
+3. **Chrome 扩展**：在任意已登录标签页点击扩展图标打开弹窗，粘贴配对码并点击「开始批注」免刷新挂载浮层，经扩展后台回传本地接收器（绕过目标页 CSP）。
+
+## 典型用法
+
+```text
+把 artifact/a.html 和 artifact/b.html 打包成全屏多候选对比页，顺便启动本地接收器让我直接点选批注。
+```
+
+```text
+在 http://localhost:3000 打开一个带批注浮层的受控浏览器窗口，我标完问题后你把这一批反馈拉下来。
+```
+
+```text
+导出 Chrome 批注扩展并启动本地接收器，我要在已登录的后台页面直接圈出几个布局问题。
+```
+
+## 宿主权限与安全边界
+
+- **宿主命令审批**：在 5 个支持通用命令权限投影的 Native 宿主（Codex、Claude Code、Antigravity、OpenCode、Grok Build）上，仅只读查询子命令（`overlay-path`、`receiver status`）投影为默认放行，写盘与进程控制子命令（`pack`、`ingest`、`extension`、`receiver start|extend|stop`）遵循宿主默认审批；Pi 与 GitHub Copilot CLI 暂无通用命令权限投影，安装/同步回执会回报 `invocationPolicyNotApplied` 并沿用宿主默认审批；`generic` 平台自动跳过继承的托管命令权限投影。
+- **只读反馈、绝不代表批准**：提交批注或勾选多候选偏好芯片仅表达“完成本轮反馈收集（`feedback-only`）”，绝不等价于方案已批准，也绝不自动写入 `verdict.md`。
+- **本地回环与隐私隔离**：本地接收器仅绑定 `127.0.0.1` 随机端口并强制校验单行 Bearer 配对码、拒绝跨站 `http(s)://` 请求，默认空闲 60 分钟退出（上限 4 小时），停止或过期绝不删除已有批次与图片；扩展仅在用户主动点击的标签页挂载，配对凭证仅驻扩展本地存储、绝不暴露到目标网页 DOM；批注记录默认剥离 URL query 与敏感 hash，不采集密码或表单值，图片按魔数校验（仅 PNG/JPEG/WebP/GIF，单图 ≤10 MiB、单批 ≤20 张）。
+- **断连不丢草稿**：接收器未启、过期或断连时保留全部未提交批注与图片草稿，可随时重配对重试，或直接复制 Markdown（零 base64 占位）/ 下载 JSON。
+- **不适合使用**：纯源码、文档或文本评审（无渲染网页）；只需常规浏览器预览、多视口截图或控制台/网络排查而无需页内批注（改用 `browser-use`）；可视化样式编辑或后台阻塞轮询。
+
+Skill 详细说明见 [web-feedback Skill](skills/web-feedback/README.md) 与 [SKILL.md](skills/web-feedback/SKILL.md)。

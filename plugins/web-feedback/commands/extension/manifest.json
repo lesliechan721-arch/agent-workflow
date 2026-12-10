@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Web Feedback",
+  "version": "0.1.0",
+  "description": "轻量网页批注浮层，免刷新挂载当前标签页并将反馈与截图送达本机接收器。",
+  "action": {
+    "default_title": "Web Feedback 批注",
+    "default_popup": "popup.html"
+  },
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  }
+}

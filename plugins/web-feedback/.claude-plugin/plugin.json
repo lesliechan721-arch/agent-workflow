@@ -1,0 +1,13 @@
+{
+  "name": "web-feedback",
+  "version": "0.1.0-beta.1",
+  "description": "为网页与多候选原型收集批注和图片反馈，保存为本地只读批次。",
+  "interface": {
+    "displayName": "Web Feedback",
+    "shortDescription": "收集网页批注和多候选原型反馈",
+    "capabilities": [
+      "Skills"
+    ]
+  },
+  "skills": "./skills"
+}
