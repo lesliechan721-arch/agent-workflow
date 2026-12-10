@@ -56,7 +56,7 @@ const DELIVERY_GATES = Object.freeze({
   'runtime-owner': { cmd: 'pnpm', args: ['run', 'eval:runtime-owner:verify'], description: 'Eval runtime-owner public command-surface & closure check' },
   'role-boundary': { cmd: 'pnpm', args: ['run', 'eval:role-boundary:verify'], description: 'spawn-subagent role-boundary public contract & closure check' },
   'shipped-catalog': { cmd: process.execPath, args: ['scripts/qualification/shipped-catalog-user.mjs'], description: 'Shipped official Catalog 8-platform capability matrix & agent-subagent v8 projection check' },
-  'cross-plugin-runtime': { kind: 'builtin', description: 'Cross-plugin runtimeExports + skillRuntimeFiles[].import detached cold install, cacheable:true provider byte-change invalidation, and missing-export zero-output failure/recovery' },
+  'cross-plugin-runtime': { kind: 'builtin', description: 'Cross-plugin runtimeExports + skillRuntimeFiles[].import detached cold install, cacheable:true provider byte-change invalidation, missing-export zero-output failure/recovery, and dev-workflow -> agent-skill-toolkit -> agent-content-toolkit dependency closure & shared-root preservation' },
   'pack': { cmd: 'pnpm', args: ['run', 'test:smoke:pack:cli'], description: 'CLI tarball content & isolated dependency closure smoke' },
   'authoring': { cmd: 'pnpm', args: ['run', 'test:smoke:authoring:external'], description: 'External Workspace v1 authoring -> catalog -> project install smoke' },
   'plugin-scripts': { cmd: 'pnpm', args: ['run', 'test:smoke:plugin-scripts'], description: 'Plugin scripts staging & bundle dependency closure smoke' },
@@ -659,6 +659,21 @@ async function runCliLifecycle(ctx) {
     execStep('S05-plugin-build', [
       'dev', 'plugin', 'build', pluginDir, '--workspace-root', sandbox.workspace, '--json',
     ], { cwd: sandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.plugin.build' });
+
+    // S05b: Passing bare plugin name instead of plugin directory returns actionable hint without raw ENOENT or host path leak
+    const missingDirHint = execStep('S05b-plugin-build-missing-dir-hint', [
+      'dev', 'plugin', 'build', 'probe-plugin', '--workspace-root', sandbox.workspace, '--json',
+    ], { cwd: sandbox.workspace, expectedExit: 1, expectedStatus: 'failed', expectedCommand: 'dev.plugin.build' });
+    const missingDirMsg = String(missingDirHint.json.diagnostics[0]?.message ?? '');
+    if (!missingDirMsg.includes('Plugin directory not found: "probe-plugin"')
+      || !missingDirMsg.includes('plugins/probe-plugin')
+      || missingDirMsg.includes('ENOENT')
+      || missingDirMsg.includes(sandbox.workspace)) {
+      throw new AssertionFailure('S05b bare plugin name did not return actionable directory hint without ENOENT/host path leak', {
+        message: missingDirMsg,
+        diagnostics: missingDirHint.json.diagnostics,
+      });
+    }
 
     const catBuild = execStep('S06-catalog-build', [
       'dev', 'catalog', 'build', '--workspace-root', sandbox.workspace, '--json',
@@ -3211,12 +3226,247 @@ async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
     }
     log('X03 missing-export zero-output rejection, repair retry (v1), and byte propagation (v2) PASS');
 
+    // -------------------------------------------------------------------------
+    // X04: dev-workflow -> agent-skill-toolkit -> agent-content-toolkit dependency closure,
+    //      orphan cleanup, and preserving independent agent-skill-toolkit root + shared dependency
+    // -------------------------------------------------------------------------
+    const stagedCatalogManifest = JSON.parse(fs.readFileSync(path.join(stagedCatalogSrc, 'catalog-manifest.json'), 'utf8'));
+    const depMap = Object.fromEntries((stagedCatalogManifest.entries ?? []).map((entry) => [entry.name, entry.dependencies ?? []]));
+    if (!Array.isArray(depMap['dev-workflow'])
+      || !depMap['dev-workflow'].includes('agent-skill-toolkit')
+      || !depMap['dev-workflow'].includes('agent-content-toolkit')
+      || !Array.isArray(depMap['agent-skill-toolkit'])
+      || !depMap['agent-skill-toolkit'].includes('agent-content-toolkit')) {
+      throw new AssertionFailure('X04 staged catalog-manifest.json does not declare expected dev-workflow -> agent-skill-toolkit -> agent-content-toolkit edges', {
+        devWorkflowDeps: depMap['dev-workflow'],
+        agentSkillToolkitDeps: depMap['agent-skill-toolkit'],
+      });
+    }
+
+    const depSandbox = createIsolatedSandbox('aw-verify-xplugin-dep-', ctx.runId, ctx.repoRoot);
+    sandboxes.push(depSandbox);
+    const depGitInit = runCmd('git', ['init', '-q'], { cwd: depSandbox.project, env: depSandbox.env });
+    if (depGitInit.exitCode !== 0) throw new BlockedError(`git init failed in dependency sandbox: ${depGitInit.stderr}`);
+
+    const depCatalog = path.join(depSandbox.root, 'staged-catalog');
+    fs.cpSync(stagedCatalogSrc, depCatalog, { recursive: true });
+    writeJson(path.join(depCatalog, '.aw-generated.json'), {
+      schemaVersion: 1,
+      kind: 'catalog',
+      workspaceIdentity: stagedIdentity,
+      sourceIdentity: stagedIdentity,
+    });
+
+    const skillsDir = path.join(depSandbox.project, '.agents/skills');
+    const intentFile = path.join(depSandbox.project, '.agent-workflows/plugin-intents.json');
+    const foreignSentinelFile = path.join(skillsDir, 'foreign-keep/SKILL.md');
+    fs.mkdirSync(path.dirname(foreignSentinelFile), { recursive: true });
+    fs.writeFileSync(foreignSentinelFile, 'foreign-dependency-closure-sentinel\n', 'utf8');
+
+    const snapshotSkillTree = () => Object.fromEntries(
+      walkRelativeFiles(skillsDir).map((rel) => [rel, sha256File(path.join(skillsDir, rel))]),
+    );
+    const readIntentRoots = () => {
+      if (!fs.existsSync(intentFile)) return [];
+      const parsed = JSON.parse(fs.readFileSync(intentFile, 'utf8'));
+      return (parsed.roots ?? []).map((r) => r.pluginId).sort();
+    };
+    const assertSkillsPresent = (skillNames, label) => {
+      for (const name of skillNames) {
+        const skillMd = path.join(skillsDir, name, 'SKILL.md');
+        const ownerJson = path.join(skillsDir, name, '.agent-workflows-owner.json');
+        if (!fs.existsSync(skillMd) || !fs.lstatSync(skillMd).isFile()
+          || !fs.existsSync(ownerJson) || !fs.lstatSync(ownerJson).isFile()) {
+          throw new AssertionFailure(`${label}: expected deployed skill "${name}" with SKILL.md and owner marker`, {
+            skillMdExists: fs.existsSync(skillMd),
+            ownerExists: fs.existsSync(ownerJson),
+          });
+        }
+      }
+    };
+
+    const workflowId = 'staged/dev-workflow';
+    const toolkitId = 'staged/agent-skill-toolkit';
+    const contentId = 'staged/agent-content-toolkit';
+    const workflowSkills = ['dev-workflow', 'dev-retro', 'dev-review', 'dev-verify-author', 'dev-formal-verify-author'];
+    const retainedSkills = ['agent-skill', 'reflect-agent-skill', 'agent-content'];
+    const baselineTree = snapshotSkillTree();
+
+    runCli('X04a-source-add', depSandbox, [
+      'source', 'add', 'staged', '--path', depCatalog, '--primary', '--no-auto-check', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.add' });
+    runCli('X04b-source-sync', depSandbox, [
+      'source', 'sync', 'staged', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.sync' });
+    runCli('X04c-target-generic', depSandbox, [
+      'target', 'set', 'generic', '--context', 'project', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'target.set' });
+
+    const wfGuide = runCli('X04d-plugin-guide-dev-workflow', depSandbox, [
+      'plugin', 'guide', workflowId, '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.guide' });
+    if (wfGuide.json.data?.guide?.source !== 'agent-guide'
+      || !Array.isArray(wfGuide.json.data?.dependencies)
+      || !wfGuide.json.data.dependencies.includes(toolkitId)
+      || !wfGuide.json.data.dependencies.includes(contentId)) {
+      throw new AssertionFailure('X04d plugin guide staged/dev-workflow missing agent-guide source or direct toolkit/content dependencies', {
+        source: wfGuide.json.data?.guide?.source,
+        dependencies: wfGuide.json.data?.dependencies,
+      });
+    }
+
+    const wfInstall = runCli('X04e-install-dev-workflow-closure', depSandbox, [
+      'plugin', 'install', workflowId, '--scope', 'project', '--target', 'generic', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
+    if ((wfInstall.json.diagnostics ?? []).some((d) => d.code === 'deliveryUnsupported')) {
+      throw new AssertionFailure('X04e dev-workflow install emitted deliveryUnsupported', wfInstall.json.diagnostics);
+    }
+    const wfRootOk = (wfInstall.json.data?.rootResults ?? []).some(
+      (r) => r.pluginId === workflowId && r.satisfaction === 'satisfied',
+    );
+    const wfNodeResults = wfInstall.json.data?.nodeResults ?? [];
+    for (const requiredPlugin of [workflowId, toolkitId, contentId]) {
+      const nodeOk = wfNodeResults.some(
+        (n) => n.providerKey === `generic:project:${requiredPlugin}`
+          && n.delivery?.kind === 'agent-skills'
+          && n.execution === 'applied',
+      );
+      if (!nodeOk) {
+        throw new AssertionFailure(`X04e missing applied agent-skills nodeResult for ${requiredPlugin}`, {
+          providerKeys: wfNodeResults.map((n) => ({ providerKey: n.providerKey, execution: n.execution, delivery: n.delivery?.kind })),
+        });
+      }
+    }
+    if (!wfRootOk || JSON.stringify(readIntentRoots()) !== JSON.stringify([workflowId])) {
+      throw new AssertionFailure('X04e dev-workflow rootResults or plugin-intents roots mismatch', {
+        wfRootOk,
+        roots: readIntentRoots(),
+      });
+    }
+    assertSkillsPresent([...workflowSkills, ...retainedSkills], 'X04e');
+    const depProtocol = path.join(skillsDir, 'reflect-agent-skill/references/feedback-backlog.md');
+    if (!fs.existsSync(depProtocol) || fs.lstatSync(depProtocol).isSymbolicLink() || sha256File(depProtocol) !== expectedProviderDigest) {
+      throw new AssertionFailure('X04e imported feedback-backlog.md via dev-workflow closure must be regular file matching provider bytes');
+    }
+
+    const wfStatus = runCli('X04f-status-dev-workflow-closure', depSandbox, [
+      'plugin', 'status', '--context', 'project', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.status' });
+    const wfStatusIds = (wfStatus.json.data?.inventory ?? []).map((item) => item.pluginId);
+    if (wfStatus.json.data?.allSatisfied !== true || JSON.stringify(wfStatusIds) !== JSON.stringify([workflowId])) {
+      throw new AssertionFailure('X04f plugin status expected only dev-workflow root and allSatisfied=true', {
+        allSatisfied: wfStatus.json.data?.allSatisfied,
+        wfStatusIds,
+      });
+    }
+    const treeAfterWfInstall = snapshotSkillTree();
+
+    // Unconfirmed remove MUST block and leave all files intact
+    const unconfirmedWfRemove = runCli('X04g-remove-dev-workflow-no-yes-blocked', depSandbox, [
+      'plugin', 'remove', workflowId, '--scope', 'project', '--json',
+    ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'plugin.remove' });
+    if (!(unconfirmedWfRemove.json.diagnostics ?? []).some((d) => d.code === 'confirmationRequired')
+      || JSON.stringify(snapshotSkillTree()) !== JSON.stringify(treeAfterWfInstall)) {
+      throw new AssertionFailure('X04g unconfirmed dev-workflow remove must block with confirmationRequired and zero disk changes');
+    }
+
+    // Confirmed remove MUST remove dev-workflow AND all orphaned dependencies while preserving foreign sentinel
+    runCli('X04h-remove-dev-workflow-and-orphans', depSandbox, [
+      'plugin', 'remove', workflowId, '--scope', 'project', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.remove' });
+    if (readIntentRoots().length !== 0 || JSON.stringify(snapshotSkillTree()) !== JSON.stringify(baselineTree)) {
+      throw new AssertionFailure('X04h removing sole dev-workflow root left orphaned files or corrupted foreign sentinel', {
+        roots: readIntentRoots(),
+        remainingFiles: Object.keys(snapshotSkillTree()),
+      });
+    }
+
+    // Reinstall dev-workflow, explicitly declare agent-skill-toolkit as independent root, then remove dev-workflow
+    runCli('X04i-reinstall-dev-workflow', depSandbox, [
+      'plugin', 'install', workflowId, '--scope', 'project', '--target', 'generic', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
+    runCli('X04j-declare-toolkit-independent-root', depSandbox, [
+      'plugin', 'install', toolkitId, '--scope', 'project', '--target', 'generic', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
+    if (JSON.stringify(readIntentRoots()) !== JSON.stringify([toolkitId, workflowId])) {
+      throw new AssertionFailure('X04j expected both agent-skill-toolkit and dev-workflow declared as roots', {
+        roots: readIntentRoots(),
+      });
+    }
+    const treeBeforeSharedRemove = snapshotSkillTree();
+
+    runCli('X04k-remove-dev-workflow-keep-toolkit-root', depSandbox, [
+      'plugin', 'remove', workflowId, '--scope', 'project', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.remove' });
+    if (JSON.stringify(readIntentRoots()) !== JSON.stringify([toolkitId])) {
+      throw new AssertionFailure('X04k expected only agent-skill-toolkit root to remain after removing dev-workflow', {
+        roots: readIntentRoots(),
+      });
+    }
+    assertSkillsPresent(retainedSkills, 'X04k');
+    for (const removedSkill of workflowSkills) {
+      if (fs.existsSync(path.join(skillsDir, removedSkill))) {
+        throw new AssertionFailure(`X04k dev-workflow skill "${removedSkill}" was not removed`);
+      }
+    }
+    const remainingTopDirs = fs.readdirSync(skillsDir).sort();
+    const expectedRemainingDirs = ['agent-content', 'agent-skill', 'foreign-keep', 'reflect-agent-skill'];
+    if (JSON.stringify(remainingTopDirs) !== JSON.stringify(expectedRemainingDirs)) {
+      throw new AssertionFailure('X04k unexpected skill directories remained after removing dev-workflow with independent toolkit root', {
+        expectedRemainingDirs,
+        remainingTopDirs,
+      });
+    }
+    const treeAfterSharedRemove = snapshotSkillTree();
+    for (const [rel, hash] of Object.entries(treeAfterSharedRemove)) {
+      if (treeBeforeSharedRemove[rel] !== hash) {
+        throw new AssertionFailure(`X04k preserved file "${rel}" changed bytes when removing dev-workflow`, {
+          before: treeBeforeSharedRemove[rel],
+          after: hash,
+        });
+      }
+    }
+    if (sha256File(depProtocol) !== expectedProviderDigest) {
+      throw new AssertionFailure('X04k reflect-agent-skill imported protocol drifted after removing dev-workflow');
+    }
+
+    const retainedStatus = runCli('X04l-status-toolkit-root-alone', depSandbox, [
+      'plugin', 'status', '--context', 'project', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.status' });
+    const retainedStatusIds = (retainedStatus.json.data?.inventory ?? []).map((item) => item.pluginId);
+    if (retainedStatus.json.data?.allSatisfied !== true || JSON.stringify(retainedStatusIds) !== JSON.stringify([toolkitId])) {
+      throw new AssertionFailure('X04l plugin status expected satisfied standalone agent-skill-toolkit root', {
+        allSatisfied: retainedStatus.json.data?.allSatisfied,
+        retainedStatusIds,
+      });
+    }
+
+    runCli('X04m-remove-toolkit-and-shared-dep', depSandbox, [
+      'plugin', 'remove', toolkitId, '--scope', 'project', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.remove' });
+    if (readIntentRoots().length !== 0 || JSON.stringify(snapshotSkillTree()) !== JSON.stringify(baselineTree)) {
+      throw new AssertionFailure('X04m final toolkit remove did not restore clean baseline with intact foreign sentinel', {
+        roots: readIntentRoots(),
+        remainingFiles: Object.keys(snapshotSkillTree()),
+      });
+    }
+    log('X04 dev-workflow -> agent-skill-toolkit -> agent-content-toolkit dependency closure, orphan removal & independent-root preservation PASS');
+
     const report = {
       status: 'pass',
       stepCount: steps.length,
       detachedInstall: { expectedProviderDigest, consumerInstalledWithoutProvider: true },
       cacheInvalidation: cacheChecks,
       missingExportAndRecovery: { zeroOutputOnMissingExport: true, repairedV1Matched: true, updatedV2Matched: true },
+      dependencyClosureLifecycle: {
+        workflowPlugin: workflowId,
+        toolkitPlugin: toolkitId,
+        sharedDependency: contentId,
+        orphanCleanupVerified: true,
+        independentRootPreservedSharedDep: true,
+        retainedDirectoriesAfterWorkflowRemove: remainingTopDirs,
+        foreignSentinelIntact: true,
+      },
       steps,
     };
     writeJson(path.join(evidenceSubdir, 'cross-plugin-runtime.json'), report);
@@ -3277,7 +3527,10 @@ async function runDelivery(ctx) {
       logs: { stdout: stdoutLog, stderr: stderrLog },
     });
     if (!passed) {
-      if (res.errorObj instanceof BlockedError) throw res.errorObj;
+      if (res.errorObj instanceof BlockedError) {
+        writeJson(path.join(evidenceSubdir, 'delivery.json'), { status: 'blocked', gates: results });
+        throw res.errorObj;
+      }
       break;
     }
   }
