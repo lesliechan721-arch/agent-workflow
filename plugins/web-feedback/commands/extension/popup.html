@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Web Feedback</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      width: 344px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+      color: #18181b;
+      background: #fafafa;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input {
+      font-family: inherit;
+      font-size: inherit;
+    }
+    button {
+      cursor: pointer;
+      border: none;
+      background: none;
+      color: inherit;
+    }
+    button:focus-visible, input:focus-visible {
+      outline: 2px solid #2563eb;
+      outline-offset: 2px;
+    }
+    [hidden] { display: none !important; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .tabular { font-variant-numeric: tabular-nums; }
+
+    .wf-head {
+      background: #18181b;
+      color: #fafafa;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .wf-brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .wf-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #71717a;
+      flex-shrink: 0;
+    }
+    .wf-dot.is-ok { background: #10b981; }
+    .wf-dot.is-warn { background: #f59e0b; }
+    .wf-title {
+      margin: 0;
+      font-size: 13.5px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+    }
+    .wf-ver {
+      font-size: 11px;
+      color: #a1a1aa;
+    }
+
+    .wf-body {
+      padding: 12px 14px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .wf-card {
+      background: #ffffff;
+      border: 1px solid #e4e4e7;
+      border-radius: 9px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .wf-status-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .wf-status-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: #18181b;
+    }
+    .wf-status-badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 99px;
+      white-space: nowrap;
+    }
+    .wf-status-badge.is-ok {
+      background: #ecfdf5;
+      color: #065f46;
+      border: 1px solid #a7f3d0;
+    }
+    .wf-status-badge.is-offline {
+      background: #fffbeb;
+      color: #92400e;
+      border: 1px solid #fde68a;
+    }
+    .wf-status-meta {
+      font-size: 11.5px;
+      color: #52525b;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .wf-status-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .wf-field-label {
+      display: block;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #52525b;
+      margin-bottom: 4px;
+    }
+    .wf-pair-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .wf-input {
+      flex: 1;
+      min-width: 0;
+      height: 32px;
+      padding: 0 9px;
+      border: 1px solid #d4d4d8;
+      border-radius: 7px;
+      background: #ffffff;
+      color: #18181b;
+      font-size: 11.5px;
+    }
+    .wf-btn {
+      height: 32px;
+      padding: 0 11px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      white-space: nowrap;
+      border: 1px solid #d4d4d8;
+      background: #ffffff;
+      color: #18181b;
+    }
+    .wf-btn:hover:not(:disabled) { background: #f4f4f5; }
+    .wf-btn:disabled { opacity: 0.48; cursor: not-allowed; }
+    .wf-btn-sm {
+      height: 26px;
+      padding: 0 8px;
+      font-size: 11px;
+      border-radius: 6px;
+    }
+    .wf-btn-dark {
+      background: #18181b;
+      border-color: #18181b;
+      color: #ffffff;
+    }
+    .wf-btn-dark:hover:not(:disabled) { background: #27272a; }
+    .wf-btn-primary {
+      width: 100%;
+      height: 38px;
+      border-radius: 8px;
+      background: #2563eb;
+      border-color: #2563eb;
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 650;
+    }
+    .wf-btn-primary:hover:not(:disabled) { background: #1d4ed8; }
+
+    .wf-msg {
+      padding: 8px 10px;
+      border-radius: 7px;
+      font-size: 11.5px;
+      line-height: 1.45;
+      word-break: break-word;
+    }
+    .wf-msg.is-ok {
+      background: #ecfdf5;
+      border: 1px solid #a7f3d0;
+      color: #065f46;
+    }
+    .wf-msg.is-error {
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      color: #b91c1c;
+    }
+    .wf-msg.is-warn {
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      color: #92400e;
+    }
+
+    .wf-foot-note {
+      font-size: 11px;
+      color: #71717a;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <header class="wf-head">
+    <div class="wf-brand">
+      <span id="status-dot" class="wf-dot"></span>
+      <h1 class="wf-title">Web Feedback</h1>
+    </div>
+    <span class="wf-ver mono">v0.1.0</span>
+  </header>
+
+  <main class="wf-body">
+    <section class="wf-card" aria-label="本地接收器状态">
+      <div class="wf-status-top">
+        <span class="wf-status-label">本地接收器</span>
+        <span id="status-badge" class="wf-status-badge is-offline">检测中...</span>
+      </div>
+      <div id="status-meta" class="wf-status-meta" hidden>
+        <span id="status-endpoint" class="mono"></span>
+        <span id="status-ttl" class="mono tabular"></span>
+      </div>
+      <div id="status-detail" class="wf-msg is-warn" hidden></div>
+      <div class="wf-status-actions">
+        <button id="btn-refresh" type="button" class="wf-btn wf-btn-sm">刷新状态</button>
+        <button id="btn-clear-pair" type="button" class="wf-btn wf-btn-sm" hidden>解绑</button>
+      </div>
+    </section>
+
+    <section class="wf-card" aria-label="配对码设置">
+      <label class="wf-field-label" for="pair-input">单行配对码（仅存于扩展本地存储）</label>
+      <div class="wf-pair-row">
+        <input
+          id="pair-input"
+          class="wf-input mono"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="http://127.0.0.1:端口#令牌"
+        >
+        <button id="btn-save-pair" type="button" class="wf-btn wf-btn-dark">配对</button>
+      </div>
+      <div id="pair-feedback" class="wf-msg" hidden role="status"></div>
+    </section>
+
+    <button id="btn-mount" type="button" class="wf-btn wf-btn-primary">开始批注当前页面</button>
+    <div id="mount-feedback" class="wf-msg" hidden role="status"></div>
+
+    <div class="wf-foot-note">仅对点击触发的当前标签页免刷新挂载，仅用于反馈收集</div>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>
