@@ -81,26 +81,54 @@ const execute = promisify(execFile)
 const cliEntry = fileURLToPath(new URL('../../dist/index.js', import.meta.url))
 const cliModule = new URL('../../dist/src/index.js', import.meta.url)
 const registry = new URL('../../dist/src/commands/aw-capabilities.js', import.meta.url)
+const codexDiscovery = new URL('../../dist/src/utils/codex-executable-discovery.js', import.meta.url)
+const nativeCli = new URL('../../dist/src/utils/native-cli.js', import.meta.url)
 const guidePath = './docs/usage.md'
 const platformTargets = ['codex', 'generic']
 
 // Exercises the current CLI with guide capabilities removed to verify both Catalog-header
 // and per-entry (host + command) enforcement; shipped 0.1.0-beta.117 predates command-plugin entry checks.
-function runWithoutGuideCapabilities(args: string[], cwd: string, env: NodeJS.ProcessEnv) {
+async function runWithoutGuideCapabilities(args: string[], cwd: string, env: NodeJS.ProcessEnv) {
+  const emptyPathDir = path.join(env.TMPDIR ?? env.TEMP ?? env.TMP ?? cwd, 'empty-path')
+  await fs.ensureDir(emptyPathDir)
   const script = [
-    'const { IMPLEMENTED_AW_CAPABILITIES: registry } = await import(process.argv[1]);',
+    'for (const key of Object.keys(process.env)) {',
+    "  if (['path', 'localappdata', 'programfiles'].includes(key.toLowerCase())) delete process.env[key];",
+    '}',
+    "globalThis.fetch = async () => { throw new Error('Network fetch is disabled in pre-guide capability tests.'); };",
+    'const { setCodexDiscoveryOverridesForTests } = await import(process.argv[1]);',
+    "setCodexDiscoveryOverridesForTests({ macApplicationsDirectories: [], queryRunner: async () => ({ exitCode: 0, stdout: '[]', stderr: '' }) });",
+    'const { setNativeCliRunnerOverrideForTests } = await import(process.argv[2]);',
+    'setNativeCliRunnerOverrideForTests(async (invocation) => { throw new Error(`Native CLI is disabled in pre-guide capability tests: ${invocation.command}`); });',
+    'const { IMPLEMENTED_AW_CAPABILITIES: registry } = await import(process.argv[3]);',
     "const removed = new Set(['aw.dev-guide.v1', 'aw.plugin-agent-guide.v1']);",
     'registry.splice(0, registry.length, ...registry.filter((id) => !removed.has(id)));',
-    'const { runCli } = await import(process.argv[2]);',
-    'process.exitCode = await runCli(process.argv.slice(3));',
+    'const { runCli } = await import(process.argv[4]);',
+    'process.exitCode = await runCli(process.argv.slice(5));',
   ].join('\n')
+  const isolatedEnv: NodeJS.ProcessEnv = {
+    ...Object.fromEntries(Object.entries(env).filter(([key]) =>
+      !['path', 'localappdata', 'programfiles'].includes(key.toLowerCase()),
+    )),
+    // Windows libuv copies the parent PATH when PATH is omitted from the child env.
+    PATH: emptyPathDir,
+  }
   return execute(process.execPath, [
-    '--input-type=module', '--eval', script, '--', registry.href, cliModule.href, ...args, '--json',
-  ], { cwd, env, timeout: 20000 }).then(
+    '--input-type=module', '--eval', script, '--',
+    codexDiscovery.href, nativeCli.href, registry.href, cliModule.href, ...args, '--json',
+  ], { cwd, env: isolatedEnv, timeout: 20000 }).then(
     (output) => ({ ...output, code: 0 }),
-    (error: { stdout: string; stderr: string; code?: number | string | null }) => {
-      if (typeof error.code !== 'number') throw error
-      return { stdout: error.stdout, stderr: error.stderr, code: error.code }
+    (error: { stdout?: string; stderr?: string; code?: number | string | null; killed?: boolean; signal?: string | null; message?: string }) => {
+      if (typeof error.code !== 'number') {
+        const detail = [
+          error.killed ? 'killed=true' : null,
+          error.signal ? `signal=${error.signal}` : null,
+          error.code != null ? `code=${error.code}` : null,
+          error.stderr?.trim() ? `stderr=${error.stderr.trim()}` : null,
+        ].filter(Boolean).join(', ')
+        throw new Error(detail ? `${error.message ?? 'Command failed'} (${detail})` : (error.message ?? String(error)))
+      }
+      return { stdout: error.stdout ?? '', stderr: error.stderr ?? '', code: error.code }
     },
   )
 }

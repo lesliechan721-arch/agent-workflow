@@ -50,6 +50,7 @@ import {
 } from './catalog-publication-journal.js';
 import {
   isSafeReleaseTagPrefix,
+  isValidCatalogPublicationBranch,
   resolveCatalogPublicationTarget,
   type CatalogBranchResolvedFrom,
   type CatalogRemoteResolvedFrom,
@@ -860,10 +861,13 @@ export async function prepareCatalogPublicationPlan(options: PrepareCatalogPubli
 }
 
 async function preparePublication(
-  options: PrepareCatalogPublicationOptions,
+  options: PrepareCatalogPublicationOptions & { verifiedBranch?: string },
   ci?: { dryRun: boolean; expectedVersion?: string },
 ): Promise<{ plan: CatalogPublishPlanReceipt; journalState: CatalogPublicationJournalState }> {
-  const context = await inspectCatalogPublicationLiveContext(options);
+  const context = await inspectCatalogPublicationLiveContext({
+    ...options,
+    ...(options.verifiedBranch === undefined ? {} : { verifiedRefs: { branch: options.verifiedBranch } }),
+  });
   if (ci) {
     assertCatalogVersionMatchesTag(context.catalogVersion, ci.expectedVersion);
     await assertPublicationStatePathSafe(context.catalogWorkspaceRoot);
@@ -1208,15 +1212,16 @@ export async function runCatalogPublishPlanCommand(options: {
     env: options.env,
     requireRemote: true,
   });
-  return prepareCatalogPublicationPlan({
+  return (await preparePublication({
     workspaceRoot: workspace.workspaceRoot,
     remote: target.remote!,
     branch: target.branch,
+    verifiedBranch: target.branch,
     env: options.env,
     workspaceRootResolvedFrom: workspace.workspaceRootResolvedFrom,
     remoteResolvedFrom: target.remoteResolvedFrom,
     branchResolvedFrom: target.branchResolvedFrom,
-  });
+  })).plan;
 }
 
 export async function runCatalogPublishApplyCommand(options: {
@@ -1367,7 +1372,7 @@ export async function runCatalogPublishCi(options: {
     const targetOptions = {
       workspaceRoot: resolvedRoot, remote: options.remote, branch: options.branch, env: options.env,
     };
-    if (!(await resolveCatalogPublicationTarget({ ...targetOptions, requireRemote: false })).branchValid) {
+    if (!(await isValidCatalogPublicationBranch(resolvedRoot, options.branch, options.env))) {
       return invalid('Use a valid Git branch name for --branch.');
     }
     if (expectedVersion !== undefined) {
@@ -1383,14 +1388,21 @@ export async function runCatalogPublishCi(options: {
         code: 'confirmationRequired', severity: 'error', message: 'Repeat the command with --yes to confirm the listed effects.',
       }] });
     }
-    const target = await resolveCatalogPublicationTarget({ ...targetOptions, requireRemote: true });
+    const target = await resolveCatalogPublicationTarget({
+      ...targetOptions,
+      requireRemote: true,
+      ...(options.branch !== undefined ? { verifiedBranch: options.branch } : {}),
+    });
     if (target.remote === null) throw new Error('Select a configured Git remote with --remote.');
     const input = {
       workspaceRoot: resolvedRoot, remote: target.remote, branch: target.branch, env: options.env,
       workspaceRootResolvedFrom: workspace.workspaceRootResolvedFrom,
       remoteResolvedFrom: target.remoteResolvedFrom, branchResolvedFrom: target.branchResolvedFrom,
     };
-    const prepared = await preparePublication(input, { dryRun: options.dryRun === true, expectedVersion });
+    const prepared = await preparePublication(
+      { ...input, verifiedBranch: target.branch },
+      { dryRun: options.dryRun === true, expectedVersion },
+    );
     plan = prepared.plan;
     const { workspaceIdentity, catalogVersion, branch, tag, snapshotDigest, expectedCommit, planDigest } = plan;
     if (options.dryRun) {

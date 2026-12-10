@@ -864,6 +864,62 @@ export async function prepareCatalogPublicationInspection(options: {
       }
     }
     temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-public-catalog-'));
+    const branchRef = `refs/heads/${branch}`;
+    const pushSensitiveValues = remoteSensitiveValues(pushUrl);
+    const repositoryRoot = path.join(temporaryRoot, 'repository');
+    let repositoryInitialized = false;
+    const ensurePublicationRepository = async (): Promise<void> => {
+      if (repositoryInitialized) return;
+      await fs.ensureDir(repositoryRoot);
+      await publicationGit(repositoryRoot, ['init', '--quiet'], env, 'temporaryRepositoryFailed', 'Could not create the isolated publication repository.');
+      await publicationGit(repositoryRoot, ['config', 'core.hooksPath', '/dev/null'], env, 'temporaryRepositoryFailed', 'Could not disable publication hooks.');
+      await publicationGit(repositoryRoot, ['config', 'core.symlinks', 'true'], env, 'temporaryRepositoryFailed', 'Could not configure the isolated publication repository.');
+      repositoryInitialized = true;
+    };
+    const fetchPreviousBranchSnapshot = async (
+      workspaceIdentity: string,
+    ): Promise<{ snapshotRoot: string; pluginNames: Set<string>; workspaceIdentity: string }> => {
+      await publicationGit(repositoryRoot, [
+        'fetch', '--quiet', '--no-tags', pushUrl, `${branchRef}:refs/aw/catalog-parent`,
+      ], env, 'remoteBranchInvalid', 'Could not fetch the published Catalog branch.', pushSensitiveValues);
+      const snapshotRoot = path.join(temporaryRoot, 'previous');
+      await fs.emptyDir(snapshotRoot);
+      await publicationGit(repositoryRoot, [
+        '-c', 'core.autocrlf=false', '-c', 'core.eol=lf',
+        '--work-tree', snapshotRoot, 'checkout', '--quiet', 'refs/aw/catalog-parent', '--', '.',
+      ], env, 'remoteBranchInvalid', 'Could not read the published Catalog snapshot.');
+      const previous = await validatePublishedCatalogSnapshotForWorkspace(
+        snapshotRoot,
+        workspaceIdentity,
+      );
+      if (
+        options.rejectBranchCatalogVersion !== undefined
+        && previous.manifest.catalogVersion === options.rejectBranchCatalogVersion
+      ) {
+        throw new CatalogBranchVersionOccupiedError(options.rejectBranchCatalogVersion);
+      }
+      return {
+        snapshotRoot,
+        pluginNames: new Set(previous.manifest.entries.map((entry) => entry.name)),
+        workspaceIdentity,
+      };
+    };
+
+    let prefetchedPrevious: {
+      parent: string;
+      snapshotRoot: string;
+      pluginNames: Set<string>;
+      workspaceIdentity: string;
+    } | null = null;
+    if (live && options.initialRemoteRefs && live.branchRef === branchRef) {
+      const liveParent = options.initialRemoteRefs.get(branchRef) ?? null;
+      if (liveParent) {
+        await ensurePublicationRepository();
+        const previous = await fetchPreviousBranchSnapshot(live.workspaceIdentity);
+        prefetchedPrevious = { parent: liveParent, ...previous };
+      }
+    }
+
     const sourceRoot = path.join(temporaryRoot, 'source');
     await materializeSourceHead({ repoRoot, sourceHead, outputRoot: sourceRoot, temporaryRoot, env });
     const catalogWorkspaceRelative = path.relative(repoRoot, catalogWorkspaceRoot);
@@ -903,14 +959,8 @@ export async function prepareCatalogPublicationInspection(options: {
       );
     }
     const remoteIdentityDigest = live?.remoteIdentityDigest ?? digest(JSON.stringify({ fetchUrl, pushUrl }));
-    const branchRef = `refs/heads/${branch}`;
     const tagRef = `refs/tags/${tag}`;
-    const pushSensitiveValues = remoteSensitiveValues(pushUrl);
-    const repositoryRoot = path.join(temporaryRoot, 'repository');
-    await fs.ensureDir(repositoryRoot);
-    await publicationGit(repositoryRoot, ['init', '--quiet'], env, 'temporaryRepositoryFailed', 'Could not create the isolated publication repository.');
-    await publicationGit(repositoryRoot, ['config', 'core.hooksPath', '/dev/null'], env, 'temporaryRepositoryFailed', 'Could not disable publication hooks.');
-    await publicationGit(repositoryRoot, ['config', 'core.symlinks', 'true'], env, 'temporaryRepositoryFailed', 'Could not configure the isolated publication repository.');
+    await ensurePublicationRepository();
     const initialRefs = (options.initialRemoteRefs && live?.tag === tag && live.branchRef === branchRef)
       ? options.initialRemoteRefs
       : parseRemoteRefs(await publicationGit(repositoryRoot, [
@@ -922,26 +972,20 @@ export async function prepareCatalogPublicationInspection(options: {
     let previousPluginNames: Set<string> | null = null;
     let historicalPluginEntries: CatalogManifestV7Entry[] = [];
     if (parent) {
-      await publicationGit(repositoryRoot, [
-        'fetch', '--quiet', '--no-tags', pushUrl, `${branchRef}:refs/aw/catalog-parent`,
-      ], env, 'remoteBranchInvalid', 'Could not fetch the published Catalog branch.', pushSensitiveValues);
-      previousSnapshotRoot = path.join(temporaryRoot, 'previous');
-      await fs.ensureDir(previousSnapshotRoot);
-      await publicationGit(repositoryRoot, [
-        '-c', 'core.autocrlf=false', '-c', 'core.eol=lf',
-        '--work-tree', previousSnapshotRoot, 'checkout', '--quiet', 'refs/aw/catalog-parent', '--', '.',
-      ], env, 'remoteBranchInvalid', 'Could not read the published Catalog snapshot.');
-      const previous = await validatePublishedCatalogSnapshotForWorkspace(
-        previousSnapshotRoot,
-        catalogWorkspace.workspaceIdentity,
-      );
-      if (
-        options.rejectBranchCatalogVersion !== undefined
-        && previous.manifest.catalogVersion === options.rejectBranchCatalogVersion
-      ) {
-        throw new CatalogBranchVersionOccupiedError(options.rejectBranchCatalogVersion);
+      if (prefetchedPrevious && prefetchedPrevious.parent === parent) {
+        if (prefetchedPrevious.workspaceIdentity !== catalogWorkspace.workspaceIdentity) {
+          throw inspectionError(
+            'remoteSnapshotInvalid',
+            new Error('Published Catalog snapshot belongs to a different Workspace identity.'),
+          );
+        }
+        previousSnapshotRoot = prefetchedPrevious.snapshotRoot;
+        previousPluginNames = prefetchedPrevious.pluginNames;
+      } else {
+        const previous = await fetchPreviousBranchSnapshot(catalogWorkspace.workspaceIdentity);
+        previousSnapshotRoot = previous.snapshotRoot;
+        previousPluginNames = previous.pluginNames;
       }
-      previousPluginNames = new Set(previous.manifest.entries.map((entry) => entry.name));
     }
     await validateCatalogPublicationPlugins(
       catalogWorkspace.plugins.map((plugin) => ({ plugin })),
@@ -1110,7 +1154,7 @@ export async function inspectCatalogPublicationLiveContext(options: {
   remote?: string;
   remoteUrl?: string;
   branch?: string;
-  verifiedRefs?: { branch: string; tag: string };
+  verifiedRefs?: { branch?: string; tag?: string };
   env: NodeJS.ProcessEnv;
 }): Promise<CatalogPublicationLiveContext> {
   if (options.remote !== undefined && options.remoteUrl !== undefined) {

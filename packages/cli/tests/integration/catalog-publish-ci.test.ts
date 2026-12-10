@@ -18,7 +18,7 @@ async function ci(cwd: string, ...args: string[]) {
   return { exitCode, result: JSON.parse(stdout), stderr };
 }
 
-describe('Catalog CI publisher', () => {
+describe('Catalog CI publisher', { timeout: 30_000 }, () => {
   it('requires explicit permission before accessing the remote or creating state', async () => {
     const { root } = await createWorkspace('1.2.3');
     await git(root, ['remote', 'remove', 'origin']);
@@ -84,7 +84,7 @@ describe('Catalog CI publisher', () => {
     });
     expect(await fs.readFile(journal)).toEqual(journalBefore);
     expect((await fs.stat(journal, { bigint: true })).mtimeNs).toBe(journalMtime);
-  }, 30000);
+  });
 
   it('checks the release tag before writing a local plan or the remote', async () => {
     const { root, remote } = await createWorkspace('1.2.3');

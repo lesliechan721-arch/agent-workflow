@@ -53,17 +53,26 @@ async function git(cwd: string, args: string[], env: NodeJS.ProcessEnv): Promise
   })).stdout.trim()
 }
 
+export async function isValidCatalogPublicationBranch(
+  workspaceRoot: string,
+  branch: string | undefined,
+  env: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  return branch === undefined || gitAcceptsBranch(workspaceRoot, branch, env)
+}
+
 export async function resolveCatalogPublicationTarget(options: {
   workspaceRoot: string
   remote?: string
   branch?: string
   env: NodeJS.ProcessEnv
   requireRemote?: boolean
+  verifiedBranch?: string
 }): Promise<CatalogPublicationTarget> {
   const branch = options.branch ?? 'catalog'
   const branchResolvedFrom = options.branch === undefined ? 'default' : 'explicit'
-  const branchValid = options.branch === undefined
-    || await gitAcceptsBranch(options.workspaceRoot, branch, options.env)
+  const branchValid = (options.verifiedBranch !== undefined && options.verifiedBranch === branch)
+    || await isValidCatalogPublicationBranch(options.workspaceRoot, options.branch, options.env)
   let repositoryRoot: string | null = null
   let remotes: string[] = []
   try {
