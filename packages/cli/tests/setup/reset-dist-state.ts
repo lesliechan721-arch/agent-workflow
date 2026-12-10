@@ -33,6 +33,14 @@ interface DistCodexDiscoveryModule {
   } | undefined) => void;
 }
 
+interface DistPlatformDiscoveryModule {
+  setPlatformDiscoveryOverridesForTests: (options: {
+    macApplicationsDirectories: readonly string[];
+    windowsApplicationsDirectories: readonly string[];
+    linuxDesktopDirectories: readonly string[];
+  } | undefined) => void;
+}
+
 interface DistTestPathFenceModule {
   setTestPathFenceHookForTests: (hook: TestPathFenceHook | null) => void;
 }
@@ -41,6 +49,7 @@ interface DistStateModules {
   paths: DistPathsModule | null;
   nativeCli: DistNativeCliModule | null;
   codexDiscovery: DistCodexDiscoveryModule | null;
+  platformDiscovery: DistPlatformDiscoveryModule | null;
   testPathFence: DistTestPathFenceModule | null;
 }
 
@@ -53,6 +62,7 @@ const distStateModulePaths = {
   paths: 'src/utils/paths.js',
   nativeCli: 'src/utils/native-cli.js',
   codexDiscovery: 'src/utils/codex-executable-discovery.js',
+  platformDiscovery: 'src/platforms/discovery.js',
   testPathFence: 'src/utils/test-path-fence.js',
 } as const;
 
@@ -119,12 +129,14 @@ async function loadDistStateModules(cliPackageRoot: string): Promise<DistStateMo
   const rawPaths = await importDistModule<DistPathsModule>(cliPackageRoot, distStateModulePaths.paths);
   const rawNativeCli = await importDistModule<DistNativeCliModule>(cliPackageRoot, distStateModulePaths.nativeCli);
   const rawCodexDiscovery = await importDistModule<DistCodexDiscoveryModule>(cliPackageRoot, distStateModulePaths.codexDiscovery);
+  const rawPlatformDiscovery = await importDistModule<DistPlatformDiscoveryModule>(cliPackageRoot, distStateModulePaths.platformDiscovery);
   const rawTestPathFence = await importDistModule<DistTestPathFenceModule>(cliPackageRoot, distStateModulePaths.testPathFence);
 
   const modules = {
     paths: hasFunctionExport(rawPaths, 'setEmbeddedPluginsRootOverrideForTests') ? rawPaths : null,
     nativeCli: hasFunctionExport(rawNativeCli, 'setNativeCliRunnerOverrideForTests') ? rawNativeCli : null,
     codexDiscovery: hasFunctionExport(rawCodexDiscovery, 'setCodexDiscoveryOverridesForTests') ? rawCodexDiscovery : null,
+    platformDiscovery: hasFunctionExport(rawPlatformDiscovery, 'setPlatformDiscoveryOverridesForTests') ? rawPlatformDiscovery : null,
     testPathFence: hasFunctionExport(rawTestPathFence, 'setTestPathFenceHookForTests') ? rawTestPathFence : null,
   };
 
@@ -168,6 +180,11 @@ export async function installDistStateForTests(
   const modules = await loadDistStateModules(cliPackageRoot);
 
   modules.paths?.setEmbeddedPluginsRootOverrideForTests(null);
+  modules.platformDiscovery?.setPlatformDiscoveryOverridesForTests({
+    macApplicationsDirectories: [],
+    windowsApplicationsDirectories: [],
+    linuxDesktopDirectories: [],
+  });
   modules.codexDiscovery?.setCodexDiscoveryOverridesForTests({
     macApplicationsDirectories: [],
     queryRunner: async () => ({ exitCode: 0, stdout: '[]', stderr: '' }),
@@ -183,6 +200,7 @@ export async function resetDistStateForTests(): Promise<void> {
   for (const { modules } of cachedDistStateModules.values()) {
     modules.paths?.setEmbeddedPluginsRootOverrideForTests(null);
     modules.nativeCli?.setNativeCliRunnerOverrideForTests(null);
+    modules.platformDiscovery?.setPlatformDiscoveryOverridesForTests(undefined);
     modules.codexDiscovery?.setCodexDiscoveryOverridesForTests(undefined);
     modules.testPathFence?.setTestPathFenceHookForTests(null);
   }

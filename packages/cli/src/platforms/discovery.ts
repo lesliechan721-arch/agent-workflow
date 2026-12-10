@@ -75,6 +75,27 @@ export interface ReadContext {
   windowsApplicationsDirectories?: readonly string[];
   linuxDesktopDirectories?: readonly string[];
 }
+export type PlatformDiscoveryTestOverrides = Pick<
+  ReadContext,
+  'macApplicationsDirectories' | 'windowsApplicationsDirectories' | 'linuxDesktopDirectories'
+>;
+let platformDiscoveryOverridesForTests: PlatformDiscoveryTestOverrides | undefined;
+export function setPlatformDiscoveryOverridesForTests(
+  overrides: PlatformDiscoveryTestOverrides | undefined,
+): void {
+  platformDiscoveryOverridesForTests = overrides;
+}
+function effectiveAppDirectories(ctx: ReadContext): PlatformDiscoveryTestOverrides {
+  return {
+    macApplicationsDirectories: ctx.macApplicationsDirectories ?? platformDiscoveryOverridesForTests?.macApplicationsDirectories,
+    windowsApplicationsDirectories: ctx.windowsApplicationsDirectories ?? platformDiscoveryOverridesForTests?.windowsApplicationsDirectories,
+    linuxDesktopDirectories: ctx.linuxDesktopDirectories ?? platformDiscoveryOverridesForTests?.linuxDesktopDirectories,
+  };
+}
+function rethrowDiscoveryFatalError(error: unknown): void {
+  rethrowFatalError(error);
+  if (error instanceof Error && error.name === 'TestPathFenceError') throw error;
+}
 export interface TargetAvailabilityView extends DiscoveryResult {
   id: PlatformTarget;
   displayName: string;
@@ -562,10 +583,11 @@ async function discoverApps(platform: AppPlatform, ctx: ReadContext): Promise<{ 
   const installations: ProductInstallation[] = [];
   const diagnostics: Diagnostic[] = [];
   const os = ctx.platform ?? process.platform;
-  const recordFailure = (error: unknown) => { rethrowFatalError(error); ctx.signal?.throwIfAborted();
+  const appOverrides = effectiveAppDirectories(ctx);
+  const recordFailure = (error: unknown) => { rethrowDiscoveryFatalError(error); ctx.signal?.throwIfAborted();
     diagnostics.push(diagnostic(platform, 'appDiscoveryIncomplete', 'The App identity or local runtime could not be inspected safely. Repair the App and check again.')); };
   if (os === 'darwin') {
-    const directories = ctx.macApplicationsDirectories ?? [path.join(resolveUserHome(ctx.env ?? process.env, os), 'Applications'), '/Applications'];
+    const directories = appOverrides.macApplicationsDirectories ?? [path.join(resolveUserHome(ctx.env ?? process.env, os), 'Applications'), '/Applications'];
     for (const directory of directories) {
       const bundle = path.join(directory, `${APP_NAMES[platform]}.app`);
       let product: ProductInstallation | undefined;
@@ -598,7 +620,7 @@ async function discoverApps(platform: AppPlatform, ctx: ReadContext): Promise<{ 
     }
   } else if (os === 'win32' && platform !== 'antigravity') {
     const env = ctx.env ?? process.env;
-    const directories = ctx.windowsApplicationsDirectories ?? [
+    const directories = appOverrides.windowsApplicationsDirectories ?? [
       readEnvironmentValue(env, 'LOCALAPPDATA', os) ? path.join(readEnvironmentValue(env, 'LOCALAPPDATA', os)!, 'Programs') : undefined,
       readEnvironmentValue(env, 'ProgramFiles', os),
     ].filter((entry): entry is string => Boolean(entry));
@@ -606,6 +628,7 @@ async function discoverApps(platform: AppPlatform, ctx: ReadContext): Promise<{ 
       const root = path.join(directory, APP_NAMES[platform]);
       let product: ProductInstallation | undefined;
       try {
+        assertTestReadablePath(root, 'App discovery', 'Use isolated windowsApplicationsDirectories for App discovery.');
         const executable = await containedFile(root, path.join(root, `${APP_NAMES[platform]}.exe`));
         if (!executable) continue;
         product = appProduct(platform, await fs.realpath(root), ctx);
@@ -619,15 +642,16 @@ async function discoverApps(platform: AppPlatform, ctx: ReadContext): Promise<{ 
         await inspectOpenCodeAppRuntime(path.join(root, 'resources'), product, ctx);
       } catch (error) { if (product) { product.availability = 'unknown'; product.reasonCodes = ['appIdentityOrRuntimeUnconfirmed']; } recordFailure(error); }
     }
-    if (!directories.length) diagnostics.push(diagnostic(platform, 'appDiscoveryUnverified', 'The official Windows installation roots could not be resolved.'));
+    if (!appOverrides.windowsApplicationsDirectories && !directories.length) diagnostics.push(diagnostic(platform, 'appDiscoveryUnverified', 'The official Windows installation roots could not be resolved.'));
   } else if (os === 'linux' && platform !== 'antigravity') {
     const env = ctx.env ?? process.env;
     const dataHome = readEnvironmentValue(env, 'XDG_DATA_HOME', os) ?? path.join(resolveUserHome(env, os), '.local', 'share');
-    const directories = ctx.linuxDesktopDirectories ?? [path.join(dataHome, 'applications'), '/usr/local/share/applications', '/usr/share/applications'];
+    const directories = appOverrides.linuxDesktopDirectories ?? [path.join(dataHome, 'applications'), '/usr/local/share/applications', '/usr/share/applications'];
     for (const directory of directories) {
       const desktop = path.join(directory, 'ai.opencode.desktop.desktop');
       let product: ProductInstallation | undefined;
       try {
+        assertTestReadablePath(desktop, 'App discovery', 'Use isolated linuxDesktopDirectories for App discovery.');
         if (!await present(desktop)) continue;
         const metadata = await smallText(desktop);
         if (!/^StartupWMClass=ai\.opencode\.desktop$/mu.test(metadata) || !/^Name=OpenCode$/mu.test(metadata)) continue;
@@ -658,11 +682,13 @@ export async function discoverPlatform(platform: PlatformTarget, ctx: ReadContex
   // not change those facts; relative PATH/config inputs must still stay distinct.
   const searchPath = readEnvironmentValue(env, 'PATH', host)?.split(host === 'win32' ? ';' : ':')
     .map((directory) => path.resolve(ctx.cwd, directory.replace(/^"|"$/gu, '')));
+  const appOverrides = platform === 'antigravity' || platform === 'opencode' ? effectiveAppDirectories(ctx) : undefined;
   const key = JSON.stringify({ platform, searchPath, configRoot,
     home: resolveUserHome(env, host), env: Object.entries(env).sort(([a], [b]) => a.localeCompare(b)),
     host, arch: ctx.arch ?? process.arch,
-    macApplicationsDirectories: ctx.macApplicationsDirectories, windowsApplicationsDirectories: ctx.windowsApplicationsDirectories,
-    linuxDesktopDirectories: ctx.linuxDesktopDirectories });
+    macApplicationsDirectories: appOverrides?.macApplicationsDirectories ?? ctx.macApplicationsDirectories,
+    windowsApplicationsDirectories: appOverrides?.windowsApplicationsDirectories ?? ctx.windowsApplicationsDirectories,
+    linuxDesktopDirectories: appOverrides?.linuxDesktopDirectories ?? ctx.linuxDesktopDirectories });
   let entries = ctx.discoveryCache.get(key);
   if (!entries) {
     entries = [];
@@ -693,7 +719,7 @@ async function discoverPlatformUncached(platform: PlatformTarget, ctx: ReadConte
     }
     return await discoverCli(platform, ctx);
   } catch (error) {
-    rethrowFatalError(error);
+    rethrowDiscoveryFatalError(error);
     ctx.signal?.throwIfAborted();
     return result(platform, [], [diagnostic(platform, 'clientDiscoveryIncomplete', 'The client discovery could not complete. Check permissions and retry.')]);
   }

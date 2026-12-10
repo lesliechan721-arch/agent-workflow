@@ -16,6 +16,7 @@ import { prepareCatalogRelease } from '../../../../scripts/release/catalog-publi
 import { setTestPathFenceHookForTests } from '../../dist/src/utils/test-path-fence.js';
 import { execFileNativeCliRunner, setNativeCliRunnerOverrideForTests } from '../../dist/src/utils/native-cli.js';
 import { setCodexDiscoveryOverridesForTests } from '../../dist/src/utils/codex-executable-discovery.js';
+import { setPlatformDiscoveryOverridesForTests } from '../../dist/src/platforms/discovery.js';
 
 // These cases need a process boundary so cancellation cannot race fixture removal.
 // Use the built product without starting a second Vitest and source module graph.
@@ -49,6 +50,11 @@ globalThis.fetch = async () => { throw new Error('Network fetch is disabled in p
 setCodexDiscoveryOverridesForTests({
   macApplicationsDirectories: [],
   queryRunner: async () => ({ exitCode: 0, stdout: '[]', stderr: '' }),
+});
+setPlatformDiscoveryOverridesForTests({
+  macApplicationsDirectories: [],
+  windowsApplicationsDirectories: [],
+  linuxDesktopDirectories: [],
 });
 setNativeCliRunnerOverrideForTests(async (invocation) => {
   const command = path.basename(invocation.command).toLowerCase().replace(/\.(cmd|exe)$/u, '');

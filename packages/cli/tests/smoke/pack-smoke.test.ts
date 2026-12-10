@@ -677,6 +677,9 @@ describe('pack smoke', () => {
     const installedDiscoveryImport = pathToFileURL(path.join(
       installedCliRoot, 'dist', 'src', 'utils', 'codex-executable-discovery.js',
     )).href;
+    const installedPlatformDiscoveryImport = pathToFileURL(path.join(
+      installedCliRoot, 'dist', 'src', 'platforms', 'discovery.js',
+    )).href;
     // Fixture children keep the isolated homes without importing the CLI discovery graph.
     await fs.outputFile(discoveryPrelude, [
       "import path from 'node:path';",
@@ -686,6 +689,12 @@ describe('pack smoke', () => {
       '  setCodexDiscoveryOverridesForTests({',
       '    macApplicationsDirectories: [],',
       "    queryRunner: async () => ({ exitCode: 0, stdout: '[]', stderr: '' }),",
+      '  });',
+      `  const { setPlatformDiscoveryOverridesForTests } = await import(${JSON.stringify(installedPlatformDiscoveryImport)});`,
+      '  setPlatformDiscoveryOverridesForTests({',
+      '    macApplicationsDirectories: [],',
+      '    windowsApplicationsDirectories: [],',
+      '    linuxDesktopDirectories: [],',
       '  });',
       // Public commands pass their own native runner to App discovery, ahead of its fallback.
       '  const systemRoot = process.env.SystemRoot;',

@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { isolateCodexAppDiscoveryQueries } from '../../helpers/native-execution-fixture.js';
 
 import { setCodexDiscoveryOverridesForTests } from '../../../src/utils/codex-executable-discovery.js';
-import { discoverPlatform } from '../../../src/platforms/discovery.js';
+import { discoverPlatform, setPlatformDiscoveryOverridesForTests } from '../../../src/platforms/discovery.js';
 
 import { runCli } from '../../../src/index.js';
 import { createCommandTestTiming } from '../../helpers/command-timing.js';
@@ -24,6 +24,11 @@ it('runs one public write command from argv in an isolated process', async (test
     };
     // This isolated child is a test process. Parent spies do not cross this boundary.
     setCodexDiscoveryOverridesForTests({ macApplicationsDirectories: [] });
+    setPlatformDiscoveryOverridesForTests({
+      macApplicationsDirectories: [],
+      windowsApplicationsDirectories: [],
+      linuxDesktopDirectories: [],
+    });
     const appQuery = isolateCodexAppDiscoveryQueries();
     // Test Value Gate: the public adapter must keep OS App inventory isolated
     // even when the CLI supplies an explicit runner. This probe starts no process.

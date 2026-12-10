@@ -1,9 +1,11 @@
 import path from 'node:path';
 import fs from 'fs-extra';
 import { describe, expect, it } from 'vitest';
-import { discoverPlatform, type ReadContext } from '../../src/platforms/discovery.js';
+import { discoverPlatform, setPlatformDiscoveryOverridesForTests, type ReadContext } from '../../src/platforms/discovery.js';
 import { resolveDeployments } from '../../src/platforms/layout.js';
 import { targetsList } from '../../src/commands/targets-command.js';
+import { setTestPathFenceHookForTests, type TestPathFenceCheck } from '../../src/utils/test-path-fence.js';
+import { TestPathFenceError } from '../helpers/path-fence.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 async function fixture(platform: NodeJS.Platform = 'darwin'): Promise<ReadContext> {
@@ -23,6 +25,12 @@ async function app(ctx: ReadContext, name: string) {
 async function resolve(ctx: ReadContext, platform: 'antigravity' | 'opencode') {
   return resolveDeployments(ctx, { plugin: { sourceId: 'team', sourceIdentity: `sha256:${'1'.repeat(64)}`, pluginId: 'team/demo', version: '1.0.0' },
     scope: { kind: 'user' }, operation: 'ensure', recoveryCandidates: [], discovery: await discoverPlatform(platform, ctx) });
+}
+
+function posixFixturePath(nativePath: string): string {
+  // The fixture cwd is on the same volume, so native Windows joins can still read this rooted path.
+  const relative = path.relative(path.parse(nativePath).root, nativePath);
+  return `/${relative.split(path.sep).join('/')}`;
 }
 
 describe('bounded GUI discovery through public list and deployment resolution', () => {
@@ -94,5 +102,105 @@ describe('bounded GUI discovery through public list and deployment resolution', 
     for (const platform of ['opencode', 'antigravity'] as const) expect((await discoverPlatform(platform, ctx)).availability).toBe('missing');
     const unverified = await discoverPlatform('antigravity', { ...ctx, platform: 'linux' });
     expect(unverified).toMatchObject({ availability: 'unknown', installations: [], diagnostics: [{ code: 'appDiscoveryUnverified' }] });
+  });
+
+  // Test Value Gate: isolated test runs must not read host App directories when ReadContext omits explicit App directory overrides.
+  it('isolates App discovery from host directories under default test guards', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const bin = path.join(isolation.layout.fixtureCwd, 'empty-gui-bin');
+    await fs.ensureDir(bin);
+    const home = posixFixturePath(isolation.layout.homeDir);
+    const checkedPaths: TestPathFenceCheck[] = [];
+    setTestPathFenceHookForTests((check) => {
+      checkedPaths.push(check);
+      throw new Error('Default test guards should skip App discovery paths');
+    });
+    const searchPath = path.relative(isolation.layout.fixtureCwd, bin);
+    const baseCtx: ReadContext = {
+      cwd: isolation.layout.fixtureCwd,
+      env: { HOME: home, XDG_CONFIG_HOME: path.posix.join(home, '.config'), XDG_DATA_HOME: path.posix.join(home, '.local/share'), PATH: searchPath },
+      runner: async () => { throw new Error('unexpected process'); },
+    };
+    const darwinAntigravity = await discoverPlatform('antigravity', { ...baseCtx, platform: 'darwin' });
+    const darwinOpenCode = await discoverPlatform('opencode', { ...baseCtx, platform: 'darwin' });
+    const linuxOpenCode = await discoverPlatform('opencode', { ...baseCtx, platform: 'linux' });
+    const windowsOpenCode = await discoverPlatform('opencode', {
+      ...baseCtx,
+      platform: 'win32',
+      env: { USERPROFILE: 'C:\\aw-test\\home', PATH: searchPath, LOCALAPPDATA: 'C:\\aw-test\\local', ProgramFiles: 'C:\\aw-test\\programs' },
+    });
+    expect(checkedPaths).toEqual([]);
+    expect(darwinAntigravity).toMatchObject({ availability: 'missing', installations: [], diagnostics: [] });
+    expect(darwinOpenCode).toMatchObject({ availability: 'missing', installations: [], diagnostics: [] });
+    expect(linuxOpenCode).toMatchObject({ availability: 'missing', installations: [], diagnostics: [] });
+    expect(windowsOpenCode).toMatchObject({ availability: 'missing', installations: [], diagnostics: [] });
+  });
+
+  // Test Value Gate: test App directory overrides must obey explicit ReadContext precedence, stay coherent with discoveryCache, and let unisolated fence violations surface instead of being swallowed.
+  it('applies App discovery override precedence, cache separation, and fence propagation across platforms', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const bin = path.join(isolation.layout.fixtureCwd, 'override-gui-bin');
+    const apps = path.join(isolation.layout.fixtureCwd, 'OverrideApplications');
+    await Promise.all([fs.ensureDir(bin), fs.ensureDir(apps)]);
+    const root = path.join(apps, 'OpenCode.app');
+    const runtime = path.join(root, 'Contents', 'Resources', 'opencode-cli');
+    await fs.outputFile(path.join(root, 'Contents', 'Info.plist'), '<plist/>');
+    await fs.outputFile(runtime, 'controlled runtime');
+    await fs.chmod(runtime, 0o755);
+    await fs.outputFile(path.join(root, 'Contents', 'Resources', 'opencode-cli.version'), '2.2.6');
+    const outsideRoot = await fs.mkdtemp(path.join(path.dirname(isolation.layout.rootDir), 'aw-test-app-discovery-'));
+    try {
+      // The fence rejects each first, fixture-owned default before discovery reaches system directories.
+      const home = posixFixturePath(outsideRoot);
+      const configHome = path.posix.join(home, '.config');
+      const dataHome = path.posix.join(home, '.local/share');
+      const searchPath = path.relative(isolation.layout.fixtureCwd, bin);
+      const baseCtx: ReadContext = {
+        cwd: isolation.layout.fixtureCwd,
+        env: { HOME: home, XDG_CONFIG_HOME: configHome, XDG_DATA_HOME: dataHome, PATH: searchPath },
+        platform: 'darwin',
+        discoveryCache: new Map(),
+        runner: async () => ({ exitCode: 0, stdout: 'ai.opencode.desktop', stderr: '' }),
+      };
+
+      expect((await discoverPlatform('opencode', baseCtx)).availability).toBe('missing');
+
+      setPlatformDiscoveryOverridesForTests({ macApplicationsDirectories: [apps] });
+      expect((await discoverPlatform('opencode', baseCtx)).availability).toBe('available');
+      expect((await discoverPlatform('opencode', { ...baseCtx, macApplicationsDirectories: [] })).availability).toBe('missing');
+
+      setPlatformDiscoveryOverridesForTests(undefined);
+      const windowsCtx: ReadContext = {
+        ...baseCtx,
+        platform: 'win32',
+        env: { USERPROFILE: 'C:\\aw-test\\home', PATH: searchPath },
+      };
+      // On POSIX the leading double slash is Windows UNC syntax and native joins keep the real fixture path.
+      const windowsRoot = process.platform === 'win32' ? outsideRoot : `/${outsideRoot}`;
+      const defaults = [
+        { target: 'opencode', ctx: baseCtx, candidate: path.join(home, 'Applications', 'OpenCode.app') },
+        { target: 'antigravity', ctx: baseCtx, candidate: path.join(home, 'Applications', 'Antigravity.app') },
+        {
+          target: 'opencode',
+          ctx: { ...baseCtx, platform: 'linux' },
+          candidate: path.join(dataHome, 'applications', 'ai.opencode.desktop.desktop'),
+        },
+        {
+          target: 'opencode',
+          ctx: { ...windowsCtx, env: { ...windowsCtx.env, LOCALAPPDATA: windowsRoot, ProgramFiles: windowsRoot } },
+          candidate: path.join(outsideRoot, 'Programs', 'OpenCode'),
+        },
+      ] as const;
+      for (const { target, ctx, candidate } of defaults) {
+        const discovery = discoverPlatform(target, ctx);
+        await expect(discovery).rejects.toBeInstanceOf(TestPathFenceError);
+        await expect(discovery).rejects.toMatchObject({ details: { unsafePath: candidate, reason: 'outsideRegisteredRoots' } });
+      }
+
+      expect(await discoverPlatform('opencode', windowsCtx))
+        .toMatchObject({ availability: 'unknown', installations: [], diagnostics: [{ code: 'appDiscoveryUnverified' }] });
+    } finally {
+      await fs.remove(outsideRoot);
+    }
   });
 });

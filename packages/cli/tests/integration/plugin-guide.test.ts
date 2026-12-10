@@ -82,6 +82,8 @@ const cliEntry = fileURLToPath(new URL('../../dist/index.js', import.meta.url))
 const cliModule = new URL('../../dist/src/index.js', import.meta.url)
 const registry = new URL('../../dist/src/commands/aw-capabilities.js', import.meta.url)
 const codexDiscovery = new URL('../../dist/src/utils/codex-executable-discovery.js', import.meta.url)
+const platformDiscovery = new URL('../../dist/src/platforms/discovery.js', import.meta.url)
+const testPathFence = new URL('../../dist/src/utils/test-path-fence.js', import.meta.url)
 const nativeCli = new URL('../../dist/src/utils/native-cli.js', import.meta.url)
 const guidePath = './docs/usage.md'
 const platformTargets = ['codex', 'generic']
@@ -92,19 +94,42 @@ async function runWithoutGuideCapabilities(args: string[], cwd: string, env: Nod
   const emptyPathDir = path.join(env.TMPDIR ?? env.TEMP ?? env.TMP ?? cwd, 'empty-path')
   await fs.ensureDir(emptyPathDir)
   const script = [
+    "import fs from 'node:fs';",
+    "import path from 'node:path';",
+    'const canonicalPath = (candidate) => {',
+    '  let ancestor = path.resolve(candidate);',
+    '  const missing = [];',
+    '  while (!fs.existsSync(ancestor) && path.dirname(ancestor) !== ancestor) {',
+    '    missing.unshift(path.basename(ancestor));',
+    '    ancestor = path.dirname(ancestor);',
+    '  }',
+    '  return path.join(fs.realpathSync.native(ancestor), ...missing);',
+    '};',
+    'const allowedRoot = canonicalPath(path.dirname(process.cwd()));',
     'for (const key of Object.keys(process.env)) {',
     "  if (['path', 'localappdata', 'programfiles'].includes(key.toLowerCase())) delete process.env[key];",
     '}',
     "globalThis.fetch = async () => { throw new Error('Network fetch is disabled in pre-guide capability tests.'); };",
-    'const { setCodexDiscoveryOverridesForTests } = await import(process.argv[1]);',
+    'const { setTestPathFenceHookForTests } = await import(process.argv[1]);',
+    'setTestPathFenceHookForTests((check) => {',
+    '  const relative = path.relative(allowedRoot, canonicalPath(check.path));',
+    "  if (path.isAbsolute(relative) || relative.split(path.sep)[0] === '..') {",
+    '    const error = new Error(`Unsafe ${check.access} from ${check.source}: ${check.path}`);',
+    "    error.name = 'TestPathFenceError';",
+    '    throw error;',
+    '  }',
+    '});',
+    'const { setCodexDiscoveryOverridesForTests } = await import(process.argv[2]);',
     "setCodexDiscoveryOverridesForTests({ macApplicationsDirectories: [], queryRunner: async () => ({ exitCode: 0, stdout: '[]', stderr: '' }) });",
-    'const { setNativeCliRunnerOverrideForTests } = await import(process.argv[2]);',
+    'const { setPlatformDiscoveryOverridesForTests } = await import(process.argv[3]);',
+    'setPlatformDiscoveryOverridesForTests({ macApplicationsDirectories: [], windowsApplicationsDirectories: [], linuxDesktopDirectories: [] });',
+    'const { setNativeCliRunnerOverrideForTests } = await import(process.argv[4]);',
     'setNativeCliRunnerOverrideForTests(async (invocation) => { throw new Error(`Native CLI is disabled in pre-guide capability tests: ${invocation.command}`); });',
-    'const { IMPLEMENTED_AW_CAPABILITIES: registry } = await import(process.argv[3]);',
+    'const { IMPLEMENTED_AW_CAPABILITIES: registry } = await import(process.argv[5]);',
     "const removed = new Set(['aw.dev-guide.v1', 'aw.plugin-agent-guide.v1']);",
     'registry.splice(0, registry.length, ...registry.filter((id) => !removed.has(id)));',
-    'const { runCli } = await import(process.argv[4]);',
-    'process.exitCode = await runCli(process.argv.slice(5));',
+    'const { runCli } = await import(process.argv[6]);',
+    'process.exitCode = await runCli(process.argv.slice(7));',
   ].join('\n')
   const isolatedEnv: NodeJS.ProcessEnv = {
     ...Object.fromEntries(Object.entries(env).filter(([key]) =>
@@ -115,7 +140,7 @@ async function runWithoutGuideCapabilities(args: string[], cwd: string, env: Nod
   }
   return execute(process.execPath, [
     '--input-type=module', '--eval', script, '--',
-    codexDiscovery.href, nativeCli.href, registry.href, cliModule.href, ...args, '--json',
+    testPathFence.href, codexDiscovery.href, platformDiscovery.href, nativeCli.href, registry.href, cliModule.href, ...args, '--json',
   ], { cwd, env: isolatedEnv, timeout: 20000 }).then(
     (output) => ({ ...output, code: 0 }),
     (error: { stdout?: string; stderr?: string; code?: number | string | null; killed?: boolean; signal?: string | null; message?: string }) => {
@@ -237,6 +262,15 @@ it('allows a pre-guide CLI to sync a Catalog whose capability is required only b
   ]) {
     const receipt = await oldCli(args)
     expect(receipt.code, `aw ${args.join(' ')}\n${receipt.stdout || receipt.stderr}`).toBe(0)
+    if (args[0] === 'target') {
+      const parsed = JSON.parse(receipt.stdout) as { data: { availability: Array<{ id: string; installations: unknown[]; diagnostics: unknown[] }> } }
+      expect(parsed.data.availability).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'opencode', installations: [], diagnostics: [] }),
+        expect.objectContaining(process.platform === 'darwin'
+          ? { id: 'antigravity', installations: [], diagnostics: [] }
+          : { id: 'antigravity', installations: [] }),
+      ]))
+    }
   }
   const rejected = await oldCli(['plugin', 'install', 'team/guide-caller', '--scope', 'user', '--yes'])
   expect(rejected.code, rejected.stdout || rejected.stderr).toBe(3)

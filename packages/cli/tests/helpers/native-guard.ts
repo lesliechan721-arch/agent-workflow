@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { setPlatformDiscoveryOverridesForTests } from '../../src/platforms/discovery.js';
 import { setCodexDiscoveryOverridesForTests } from '../../src/utils/codex-executable-discovery.js';
 
 import {
@@ -104,6 +105,11 @@ export function createTestNativeCliGuard(options: {
 }
 
 export function installSourceTestNativeGuards(): void {
+  setPlatformDiscoveryOverridesForTests({
+    macApplicationsDirectories: [],
+    windowsApplicationsDirectories: [],
+    linuxDesktopDirectories: [],
+  });
   setCodexDiscoveryOverridesForTests({
     macApplicationsDirectories: [],
     queryRunner: async () => ({ exitCode: 0, stdout: '[]', stderr: '' }),
@@ -115,6 +121,7 @@ export function installSourceTestNativeGuards(): void {
 }
 
 export function resetSourceTestNativeGuards(): void {
+  setPlatformDiscoveryOverridesForTests(undefined);
   setCodexDiscoveryOverridesForTests(undefined);
   setNativeCliRunnerOverrideForTests(null);
 }

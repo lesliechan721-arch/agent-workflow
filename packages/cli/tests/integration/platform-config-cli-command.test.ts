@@ -2,11 +2,10 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 
 import fs from 'fs-extra';
-import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { COMMAND_PRODUCER_RECORD_FILE, normalizePluginCommand, readPluginManifest } from '@lesliechan721/aw-plugin-core/manifest';
 
 import { runCli } from '../../src/index.js';
-import * as platformDiscovery from '../../src/platforms/discovery.js';
 import { bundleLocalPlugin } from '../../src/generators/local-plugin.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
@@ -21,8 +20,6 @@ import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { setTargets, writePreferences, createEmptyPreferences, resolvePreferencesPath } from '../../src/intent/deployment-preferences.js';
 
-const discoverPlatforms = platformDiscovery.discoverPlatforms;
-
 async function fixture(kind: 'config' | 'skill' | 'command' | 'nested' | 'platform-only' | 'property-only' | 'nested-property-only' = 'config') {
   const isolation = getCurrentSourceTestIsolation();
   const cwd = isolation.layout.fixtureCwd;
@@ -31,10 +28,6 @@ async function fixture(kind: 'config' | 'skill' | 'command' | 'nested' | 'platfo
   if (kind !== 'skill') await setTargets({ scope: 'user', cwd, env }, ['opencode', 'generic']);
   let nativeCliRunner: NativeCliRunner | undefined;
   if (kind === 'skill') {
-    const discovery = vi.spyOn(platformDiscovery, 'discoverPlatforms').mockImplementation((ctx) => discoverPlatforms({
-      ...ctx, macApplicationsDirectories: [], windowsApplicationsDirectories: [], linuxDesktopDirectories: [],
-    }));
-    onTestFinished(() => discovery.mockRestore());
     const binRoot = path.join(cwd, 'opencode-bin');
     const executable = path.join(binRoot, process.platform === 'win32' ? 'opencode.exe' : 'opencode');
     await fs.outputFile(executable, '', { mode: 0o755 });
