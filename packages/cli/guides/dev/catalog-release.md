@@ -98,4 +98,4 @@ aw dev catalog publish apply --workspace-root <workspaceRoot> --remote <remote> 
 aw dev skill export <source/plugin> --platform generic --scope user --out ./skill-export --json
 ```
 
-`<source/plugin>` 接受本地 Active Catalog 插件 ID（或唯一插件名），`--platform` 必填并锁定目标能力与配置 profile；`generic` 不交付 Native 托管命令；导出不修改宿主安装态，且依赖 Skill 仍归属其真实 provider 插件。
+`<source/plugin>` 接受本地 Active Catalog 插件 ID（或唯一插件名），`--platform` 必填并锁定目标能力与配置 profile；独立便携导出面向无 `aw` 环境，要求 Skill 正文可离线使用（含 `aw.command` 占位符时报 `commandReferenceInvalid`，区别于本机 `--target generic` 安装绑定共享托管命令包）；导出不修改宿主安装态，且依赖 Skill 仍归属其真实 provider 插件。

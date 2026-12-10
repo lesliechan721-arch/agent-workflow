@@ -1,3 +1,4 @@
+import { genericLifecycleCommandRecord } from '../commands/lifecycle-command-package.js';
 import { describeNativeToolClosure } from '../utils/native-tool-review.js';
 import path from 'node:path';
 import { providerKey } from './bound-graph.js';
@@ -791,7 +792,7 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
         : { kind: 'native' as const, platform: agent }
         : root?.plugin ? resolveDelivery(root.plugin.manifest, agent, options.scope) ?? null : null;
       const configPackageBlocker = delivery?.kind === 'native' && options.existingOnly
-        ? runtime.configApplyPackages?.targets.find((target) => target.pluginId === pluginId
+        ? runtime.scheduledCommandPackages?.targets.find((target) => target.pluginId === pluginId
           && target.platforms.includes(delivery.platform))?.blocker : undefined;
       receipt.targetResults.push({ pluginId, agent, scope: options.scope, delivery, execution: 'not-run', observation: 'unknown',
         blockers: [...(preciseCleanup ? [] : root?.blockers ?? []).map(diagnostic),
@@ -879,6 +880,7 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
         ? await preparePortableCleanup({ scope: options.scope, context, selector: pluginId, agents, force: options.force, signal: options.signal })
         : await preparePortableRecovery({ scope: options.scope, context, selector: pluginId, agents,
           env: options.env, cliVersion: options.cliVersion, signal: options.signal,
+          resolveCommandRecord: (plugin) => genericLifecycleCommandRecord(plugin, context.env, runtime),
           catalogOperationContext: demand.catalogOperationContext,
           excludedPluginIds: boundPortableClosure(options, pluginId)?.excludedPluginIds,
           onScriptExecuted: () => { nativeObservationBatch?.invalidateAll(); catalogReadScope.invalidateBundleReads(); }
@@ -911,6 +913,7 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
       try {
         const prepared = await preparePortableRecovery({ scope: options.scope, context, selector: root.pluginId,
             env: options.env, agents: portableAgents, cliVersion: options.cliVersion, signal: options.signal,
+          resolveCommandRecord: (plugin) => genericLifecycleCommandRecord(plugin, context.env, runtime),
             catalogOperationContext: demand.catalogOperationContext,
             excludedPluginIds: boundPortableClosure(options, root.pluginId)?.excludedPluginIds,
           onScriptExecuted: () => { nativeObservationBatch?.invalidateAll(); catalogReadScope.invalidateBundleReads(); }

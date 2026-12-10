@@ -7,11 +7,14 @@ import { evaluateObservedStatus } from './status-evaluator.js';
 import { isPermissionHost } from '../platforms/host-permission-policy.js';
 import { getCommandPackageId, hasConfigDrivenRendering, resolveInvocationPolicy } from '@lesliechan721/aw-plugin-core/manifest';
 import { selectPlatformInvocationPolicy } from '../generators/permissions.js';
-import type { PlatformName, Scope } from '../types.js';
+import type { Scope } from '../types.js';
 import type { RebuildCommandRuntime } from '../commands/rebuild-command.js';
 import type { PreparedArtifactRenderResults } from '../utils/artifact-renderer.js';
-import { finalizePreparedPlatformRebuildSession } from '../commands/rebuild-integration.js';
-import { commandPackagePath, preparePortableCommandWithdrawal } from '../commands/lifecycle-command-package.js';
+import { finalizePreparedPlatformRebuildSession, getCommandPackagePreparationCache } from '../commands/rebuild-integration.js';
+import {
+  commandPackagePath, prepareLifecycleCommandPackage, preparePortableCommandWithdrawal, scheduleGenericCommandPackages,
+  type GenericCommandPublication,
+} from '../commands/lifecycle-command-package.js';
 import { addRequirements } from '../commands/intent-command.js';
 import { createEmptyIntent, calculateIntentDigest, removeIntentRoot, type PluginIntent } from '../intent/intent-codec.js';
 import type { IntentObservation } from '../intent/intent-store.js';
@@ -762,9 +765,9 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
       return inheritedSkills.has(item) && !isInstalledSkillProvider(actual);
     });
     // Split provider and host groups must publish the same shared revision.
-    const commandPackagePlatforms = new Map<string, PlatformName[]>();
+    const commandPackagePlatforms = new Map<string, AgentId[]>();
     for (const { pluginId, plugin, target, scope } of preparedPlacements) {
-      if (target === 'generic' || !plugin.manifest.command?.platforms.includes(target)
+      if (!plugin.manifest.command?.platforms.includes(target)
         || activationOnlyTargets.some((entry) => entry.pluginId === pluginId && entry.platform === target && entry.scope === scope)) continue;
       const platforms = commandPackagePlatforms.get(pluginId) ?? [];
       if (!platforms.includes(target)) platforms.push(target);
@@ -772,6 +775,40 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     }
     runtime = { ...runtime, commandPackagePlatforms, retainCommandPackages: command === 'uninstall',
       singleLockedSync: directSingleSelector === undefined ? undefined : true };
+    const genericPublications: GenericCommandPublication[] = [];
+    const genericPreparationErrors = new Map<string, string>();
+    if (command !== 'uninstall' && !options.existingOnly) {
+      const genericPlugins = [...new Map(preparedPlacements.filter(({ pluginId, target }) =>
+        target === 'generic' && commandPackagePlatforms.get(pluginId)?.includes('generic'))
+        .map(({ pluginId, plugin }) => [pluginId, plugin])).values()];
+      if (genericPlugins.length) {
+        runtime.packagePreparationCache ??= getCommandPackagePreparationCache(runtime.preparedArtifactRenderResults!);
+        runtime.managedCommandProducerCache ??= new Map();
+        const cwd = snapshot.context.projectRoot ?? context.executionCwd;
+        const referencePlugins = [...snapshot.user.plugins, ...snapshot.project?.plugins ?? []];
+        const packageContext = { ...runtime, env: context.env, referencePlugins, catalogReadScope,
+          nativeObservationBatch, signal: options.signal };
+        const prepared = await mapInstallReads(genericPlugins, async (plugin) => {
+          const id = plugin.pluginId!;
+          const platforms = commandPackagePlatforms.get(id)!;
+          try {
+            const { actions } = await prepareLifecycleCommandPackage({
+              plugin, platform: 'generic', platforms, cwd, context: packageContext, removing: false,
+            });
+            const action = actions.find((entry) => entry.kind === 'syncManagedCommandPackage');
+            if (action) return { action, plugin, dependencies: dependencies(id) ?? [] };
+          } catch (error) {
+            if (recoveryInterruptionCode(error, options.signal)) throw error;
+            genericPreparationErrors.set(id, errorCode(error, 'commandPackagePreparationFailed'));
+          }
+        }, { signal: options.signal });
+        genericPublications.push(...prepared.filter((entry) => entry !== undefined));
+        const reviewedSources = [snapshot.user, snapshot.project].flatMap((scope) =>
+          scope?.catalogOperationContext?.generationSet.sources ?? []);
+        runtime.scheduledCommandPackages = scheduleGenericCommandPackages(genericPublications, cwd, context.env,
+          packageContext, reviewedSources);
+      }
+    }
     plan.runtime = runtime;
     const rebuildTargets = command === 'reinstall' ? selected.filter((item) => {
       if (!requestedIds.has(item.pluginId) || inheritedUserDependency(item)) return false;
@@ -1348,12 +1385,27 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
       }, { signal: options.signal });
       plan.portableCommandWithdrawals = prepared.filter((entry) => entry !== undefined);
     }
+    if (genericPublications.length || genericPreparationErrors.size) {
+      const genericTargets = children.flatMap((child) => child.receipt.targetResults)
+        .filter((target) => target.agent === 'generic' && target.delivery?.kind === 'agent-skills');
+      for (const target of genericTargets) {
+        const code = genericPreparationErrors.get(target.pluginId);
+        if (code && !target.blockers.some((entry) => entry.code === code)) target.blockers.push(diagnostic(code));
+      }
+      const ready = new Set(genericTargets.filter((target) => !target.blockers.length).map((target) => target.pluginId));
+      const scheduled = runtime.scheduledCommandPackages;
+      if (scheduled) {
+        scheduled.targets = scheduled.targets.filter(({ pluginId }) => ready.has(pluginId));
+        plan.genericCommandPublications = genericPublications.filter(({ action }) => ready.has(action.pluginId)).map(({ action }) => action);
+      }
+    }
     finalizePreparedPlatformRebuildSession(runtime.preparedArtifactRenderResults!);
     plan.sourceRefreshes = [...new Map(children.flatMap((child) => child.sourceRefreshes).map((item) => [item.sourceId, item])).values()];
     plan.sourceRefreshFailures = [...new Map(children.flatMap((child) => child.sourceRefreshFailures).map((item) => [item.sourceId, item])).values()];
     plan.changes.push(...children.flatMap((child) => child.changes));
     plan.warnings.push(...children.flatMap((child) => child.warnings));
     plan.plannedImpact.outputs = children.some((child) => child.plannedImpact.outputs)
+      || plan.genericCommandPublications?.some((action) => !action.keepRevision) === true
       || plan.standaloneCommands?.entries.some(({ action }) => action.kind === 'removeManagedCommandPackage' || !action.keepRevision) === true;
     plan.receipt = mergeReceipts(plan, children.map((child) => child.receipt));
     const removalTargets = children.filter((child) => child.command === 'cleanup').flatMap((child) => child.receipt.requestedTargets);
@@ -1376,7 +1428,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
           pluginId: action.pluginId, selector: action.pluginId, packageId: getCommandPackageId(action.producer), dependencies,
           action: action.kind === 'removeManagedCommandPackage' ? 'remove' as const : action.keepRevision ? 'keep-revision' as const : 'sync' as const,
         })),
-        ...(runtime.configApplyPackages?.targets ?? []).map(({ pluginId, keepRevision, scope, platforms, packageId, dependencies }) => ({
+        ...(runtime.scheduledCommandPackages?.targets ?? []).map(({ pluginId, keepRevision, scope, platforms, packageId, dependencies }) => ({
           selector: pluginId, pluginId, scope, platforms, packageId, dependencies, action: keepRevision ? 'keep-revision' as const : 'sync' as const,
         })),
         ...(plan.portableCommandWithdrawals ?? []).map(({ pluginId, selector, packageId }) => ({

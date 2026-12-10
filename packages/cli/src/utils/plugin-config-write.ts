@@ -317,7 +317,7 @@ function checkConfigConfirmation(options: ApplyPluginConfigOptions, current: Con
 
 function configApplyPackageHook(
   options: ApplyPluginConfigOptions, entries: readonly ConfigCommandApplyCandidate[], referencePlugins: readonly PluginMeta[],
-): NonNullable<RebuildCommandRuntime['configApplyPackages']> {
+): NonNullable<RebuildCommandRuntime['scheduledCommandPackages']> {
   const env = options.env ?? process.env;
   const targets = entries.map(({ target, plugin, evidence }) => ({
     pluginId: plugin.pluginId ?? plugin.manifest.name,
@@ -501,7 +501,7 @@ export async function preparePluginConfigApply(
       ...options.rebuildRuntime,
       configApply: true,
       packagePreparationCache,
-      configApplyPackages: configApplyPackageHook(options, entries, referencePlugins),
+      scheduledCommandPackages: configApplyPackageHook(options, entries, referencePlugins),
       referencePlugins,
       nativeCliRunner: options.nativeCliRunner ?? options.rebuildRuntime?.nativeCliRunner,
       awHomeMutationToken: options.awHomeMutationToken,

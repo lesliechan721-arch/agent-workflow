@@ -41,6 +41,91 @@ const uninstallWriteCommand: typeof nativeUninstallWriteCommand = (names, option
 
 describe('native declaration confirmation at ordinary write entries', () => {
   beforeEach(() => { installNativeTestDiscovery({ platforms: ['claude', 'opencode'] }); });
+  // Test Value Gate: CLI receipts, installed bytes and a real command launch catch lost publication.
+  it.each(['generic-only', 'mixed'] as const)('publishes and applies a generic host command (%s)', async (selection) => {
+    const isolation = getCurrentSourceTestIsolation();
+    const { fixtureCwd: cwd, homeDir } = isolation.layout;
+    const env = isolation.env;
+    const native = await createClaudeNativeTestRuntime(isolation);
+    const sourceRoot = path.join(cwd, 'generic-command-source');
+    const selector = 'team/shared';
+    const root = path.join(sourceRoot, 'plugins/shared');
+    const skillPath = path.join(homeDir, '.agents', 'skills', 'helper', 'SKILL.md');
+    const targets = selection === 'mixed' ? ['generic', 'claude'] as const : ['generic'] as const;
+    const targetArgs = targets.flatMap((target) => ['--target', target]);
+    const tools = nativeToolFixture({ policy: 'preferred' });
+    for (const [file, content] of Object.entries(tools.files)) await fs.outputFile(path.join(root, file), content);
+    await fs.outputFile(path.join(root, 'skills/helper/README.md'), 'Generic command fixture.\n');
+    await fs.outputFile(path.join(root, 'skills/helper/SKILL.md'),
+      '---\nname: helper\ndescription: Generic command fixture.\n---\nUse `{{aw.command}}` now.\n');
+    async function snapshot(version: string) {
+      await fs.outputFile(path.join(root, 'tools/main.mjs'), `console.log(${JSON.stringify(version)})\n`);
+      await createCatalogSnapshotFixture(sourceRoot, 'shared', [], 'Generic command fixture.\n', (manifest) => {
+        manifest.version = version;
+        manifest.platforms = ['generic', 'claude'];
+        manifest.skills = './skills';
+        manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'initial' } } };
+        manifest.command = normalizePluginCommand({ sourceDir: './tools', mode: 'static',
+          runtimeConfig: { scope: 'common', keys: ['mode'] },
+          routes: { fallback: { runner: 'node', entry: 'main.mjs' } } }, manifest);
+        manifest.nativeTools = { reader: tools.closure.reader, consumers: tools.closure.consumers,
+          definitions: tools.closure.definitions.map(({ key, protocol }) => ({ key, protocol })) };
+      });
+    }
+    async function run(args: string[], json = true) {
+      const output = createCapturedCliIo();
+      const code = await runSafeCli(json ? [...args, '--json'] : args, { cwd, env, io: output.io,
+        interactive: false, nativeCliRunner: native.nativeCliRunner });
+      return { code, receipt: json ? JSON.parse(output.readStdout()) : undefined, stdout: output.readStdout() };
+    }
+    async function assertInstalled(version: string, mode: string) {
+      const { packages } = await listManagedCommandPackages(env);
+      expect(packages).toHaveLength(1);
+      expect(packages[0]).toMatchObject({ selector, runtimeConfigPlatforms: [], requiresPlatformContext: false });
+      const resourceRoot = packages[0]!.resourceRoot!;
+      expect(resourceRoot.startsWith(path.join(env.AW_HOME!, 'commands', 'packages') + path.sep)).toBe(true);
+      expect(await readInstalledCommandProducer(resourceRoot)).toMatchObject({ pluginVersion: version, nativeTools: tools.closure });
+      expect(await fs.readJson(path.join(resourceRoot, '.aw/runtime-config/common.json'))).toMatchObject({
+        scope: 'common', platform: null, effectiveValues: { mode },
+      });
+      expect(await fs.readFile(skillPath, 'utf8')).toContain(`Use \`aw command run ${selector} --\` now.`);
+    }
+    await writePreferences({ scope: 'user', cwd, env }, { schemaVersion: 2, kind: 'aw-deployment-preferences',
+      targets: [...targets], exclusions: [] });
+    await snapshot('1.0.0');
+    expect(await run(['source', 'add', 'team', '--path', sourceRoot, '--no-auto-check'])).toMatchObject({ code: 0 });
+    expect(await run(['source', 'sync', 'team', '--yes'])).toMatchObject({ code: 0 });
+    const install = await run(['plugin', 'install', selector, '--scope', 'user', '--context', 'user', ...targetArgs, '--yes']);
+    expect(install, JSON.stringify(install.receipt)).toMatchObject({ code: 0, receipt: { data: {
+      commandResults: [{ selector, action: 'created', state: 'completed' }],
+      nodeResults: expect.arrayContaining(targets.map((target) => expect.objectContaining({ target, execution: 'applied' }))),
+    } } });
+    await assertInstalled('1.0.0', 'initial');
+
+    for (const [version, flags] of [['2.0.0', []], ['3.0.0', ['--rebuild']]] as const) {
+      await snapshot(version);
+      expect(await run(['source', 'sync', 'team', '--yes'])).toMatchObject({ code: 0 });
+      const sync = await run(['plugin', 'sync', selector, '--context', 'user', ...targetArgs, ...flags, '--yes']);
+      expect(sync, JSON.stringify(sync.receipt)).toMatchObject({ code: 0, receipt: { data: {
+        commandResults: [{ selector, action: 'updated', state: 'completed' }],
+      } } });
+      await assertInstalled(version, 'initial');
+    }
+    const set = await run(['plugin', 'config', 'set', selector, 'mode', '--value-json', JSON.stringify('updated'), '--context', 'user']);
+    expect(set, JSON.stringify(set.receipt)).toMatchObject({ code: 0 });
+    const apply = await run(['plugin', 'config', 'apply', selector, '--context', 'user', ...targetArgs, '--yes']);
+    expect(apply, JSON.stringify(apply.receipt)).toMatchObject({ code: 0, receipt: { data: {
+      apply: { commandResults: [{ selector, action: 'updated', state: 'completed' }] },
+    } } });
+    await assertInstalled('3.0.0', 'updated');
+    const out = path.join(cwd, 'export');
+    const exported = await run(['dev', 'skill', 'export', selector, '--platform', 'generic', '--scope', 'user', '--out', out]);
+    expect(exported, JSON.stringify(exported.receipt)).toMatchObject({ receipt: {
+      diagnostics: [expect.objectContaining({ code: 'commandReferenceInvalid' })],
+    } });
+    expect(await fs.pathExists(out)).toBe(false);
+  });
+
   // Test Value Gate: projection-only tests cannot prove confirmation precedes
   // requirement, producer, script and platform writes. Use real CLI/catalog/installed state,
   // and the same accepted-plan contract used by the existing Review bridge.
@@ -239,6 +324,15 @@ describe('native declaration confirmation at ordinary write entries', () => {
         nodeResults: [{ target: 'generic', execution: 'applied' }],
       } } });
       expect((await listManagedCommandPackages(env)).packages[0]!.resourceRoot).toBe(packages[0]!.resourceRoot);
+      if (delivery === 'generic-target') {
+        expect(await publicCli('plugin', 'config', 'set', selector, 'mode', '--platform', 'generic', '--context', 'user',
+          '--value-json', JSON.stringify('generic-only'))).toMatchObject({ code: 0 });
+        const apply = await publicCli('plugin', 'config', 'apply', selector, '--platform', 'generic', '--context', 'user', '--yes');
+        expect(apply).toMatchObject({ code: 0, receipt: { data: { apply: { commandResults: [] } } } });
+        const { packages: afterApply } = await listManagedCommandPackages(env);
+        expect(afterApply[0]).toMatchObject({ resourceRoot: packages[0]!.resourceRoot, runtimeConfigPlatforms: ['claude', 'opencode'] });
+        expect(await fs.pathExists(path.join(afterApply[0]!.resourceRoot!, '.aw/runtime-config/generic.json'))).toBe(false);
+      }
     }
     await snapshot(false);
     expect(await publicCli('source', 'sync', 'team', '--yes')).toMatchObject({ code: 0 });

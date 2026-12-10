@@ -1,0 +1,4 @@
+[
+  "scripts/contract.test.mjs",
+  "scripts/receiver.test.mjs"
+]

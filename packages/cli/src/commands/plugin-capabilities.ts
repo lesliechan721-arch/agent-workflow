@@ -195,8 +195,9 @@ const adapterFacts: Readonly<Partial<Record<
       conflicts: 'Links, protected trees, and the reserved .aw directory.',
     },
     'command.platforms': {
-      requires: 'A subset of the plugin’s native platforms. Omission includes all native platforms supported by the plugin.',
-      conflicts: 'generic and platforms the plugin does not support.',
+      requires: 'A non-empty subset of supported targets. Omission selects all supported targets, or all supported Native targets for platform snapshots. Local generic managed commands require aw.managed-commands-generic.v1.',
+      conflicts: 'generic with platform snapshots, and targets the plugin does not support.',
+      provenance: ['CLI managed command materialization and resolver'],
     },
     'command.runtimeConfig.scope': {
       requires: 'Standalone command plugins use common. Host commands use platform by default and can opt into common.',
@@ -207,7 +208,7 @@ const adapterFacts: Readonly<Partial<Record<
     },
     'Skill Markdown placeholder': {
       requires: 'A reachable route in the plugin’s command package and a supported command platform.',
-      conflicts: 'Generic export profiles and unavailable or empty command packages.',
+      conflicts: 'Standalone Skill export and unavailable or empty command packages.',
     },
   },
 }

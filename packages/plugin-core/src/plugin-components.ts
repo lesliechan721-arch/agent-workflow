@@ -570,7 +570,7 @@ async function staticSkillFiles(root: string, directory: string): Promise<Record
 export function resolveInvocationPolicy(manifest: NormalizedPluginManifest, platform: PlatformId, packageSelector?: string): ResolvedInvocationPolicy {
   const command = manifest.command;
   let invocationSelector: string | undefined;
-  if (packageSelector !== undefined && platform !== 'generic' && command?.platforms.includes(platform)) {
+  if (packageSelector !== undefined && command?.platforms.includes(platform)) {
     normalizeCommandSelector(packageSelector);
     invocationSelector = command.runtimeConfig?.scope === 'platform' ? `${packageSelector}/${platform}` : packageSelector;
   }

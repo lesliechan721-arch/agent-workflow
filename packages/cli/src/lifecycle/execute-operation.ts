@@ -8,7 +8,10 @@ import { handoffReviewedArtifactRenderResults } from '../utils/artifact-renderer
 import {
   disposePreparedPlatformRebuildSession,
 } from '../commands/rebuild-integration.js';
-import { commandPackageProviderSatisfied, publishLifecycleCommandPackage } from '../commands/lifecycle-command-package.js';
+import {
+  commandPackageProviderSatisfied, discoverRetainedManagedCommandPackages,
+  publishLifecycleCommandPackage, retainedManagedCommandPackageResult,
+} from '../commands/lifecycle-command-package.js';
 import { calculateIntentDigest, removeIntentRoot } from '../intent/intent-codec.js';
 import { observeIntent, writeIntent, resolveIntentPath } from '../intent/intent-store.js';
 import { describeStrongStateProblem } from '../intent/diagnostics.js';
@@ -20,6 +23,7 @@ import { awHomeMutationEpoch, isActiveAwHomeMutationToken, withAwHomeMutationLoc
 import { readSafeOperationError } from '../utils/safe-operation-diagnostic.js';
 import { CatalogPreparationReadScope } from '../utils/catalog-operation-context.js';
 import { CatalogGenerationError } from '../utils/catalog-generation-error.js';
+import { parsePluginId } from '../utils/multi-source-catalog.js';
 import type { CheckedPortableProgress } from '../portable/recovery.js';
 import { evaluateObservedStatus } from './status-evaluator.js';
 import { readJointDemand } from '../recovery/joint-demand.js';
@@ -347,6 +351,8 @@ export async function executeJointRecovery(plan: RecoveryPlan,
           catalogReadScope: preparation.catalogReadScope,
           platformRebuildSession: checked.runtime.platformRebuildSession, packagePreparationCache: checked.runtime.packagePreparationCache,
           commandPackagePlatforms: checked.runtime.commandPackagePlatforms,
+          scheduledCommandPackages: checked.runtime.scheduledCommandPackages,
+          managedCommandProducerCache: checked.runtime.managedCommandProducerCache ?? performanceRuntime.managedCommandProducerCache,
           retainCommandPackages: checked.runtime.retainCommandPackages };
         runtime.managedCommandProducerCache ??= new Map();
         const executionEpoch = runtime.nativeObservationBatch?.writeEpoch;
@@ -409,6 +415,20 @@ export async function executeJointRecovery(plan: RecoveryPlan,
         delete receipt.rootResults;
         completedReceipt = receipt;
         const commandResults = new Map([...packageResults, ...(receipt.commandResults ?? [])].map((result) => [result.packageId, result]));
+        if (plan.command === 'uninstall') {
+          const portableRemovals = new Set(results.filter((result) => result.command === 'cleanup')
+            .flatMap((result) => result.targetResults
+              .filter((target) => target.agent === 'generic' && target.execution === 'applied' && !target.blockers.length)
+              .map((target) => target.pluginId)));
+          if (portableRemovals.size) {
+            const retained = await discoverRetainedManagedCommandPackages({
+              selectors: [...portableRemovals].map(parsePluginId), env: plan.context.env,
+            });
+            for (const entry of retained) {
+              if (!commandResults.has(entry.packageId)) commandResults.set(entry.packageId, retainedManagedCommandPackageResult(entry));
+            }
+          }
+        }
         const verifiedPortable = new Set(receipt.targetResults.filter((target) => target.delivery?.kind === 'agent-skills'
           && !target.blockers.length && target.observation === 'verified' && ['applied', 'no-op'].includes(target.execution))
           .map(unitActionId));
@@ -426,7 +446,7 @@ export async function executeJointRecovery(plan: RecoveryPlan,
         receipt.recoveryActions = [...new Set([...receipt.recoveryActions,
           ...receipt.commandResults.flatMap((result) => result.recoveryActions)])];
         receipt.ok &&= receipt.commandResults.every((result) => result.state === 'completed');
-        receipt.outputsMayHaveChanged ||= plan.receipt.outputsMayHaveChanged || packageResults.some(({ action, state }) => action !== 'unchanged' || state === 'partial');
+        receipt.outputsMayHaveChanged ||= plan.receipt.outputsMayHaveChanged || [...commandResults.values()].some(({ action, state }) => action !== 'unchanged' || state === 'partial');
         receipt.errors.push(...results.flatMap((result) => result.targetResults.flatMap((target) => target.blockers)));
         if (interrupted) throw interrupted;
         runtime.signal?.throwIfAborted();

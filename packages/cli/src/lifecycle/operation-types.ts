@@ -22,7 +22,7 @@ import type { ScopeContext } from '../intent/scope-context.js';
 import type { RecoveryReceipt, RecoveryTarget } from '../recovery/receipt.js';
 import type { NativeSharedReferenceView } from '../utils/native-demand.js';
 import type { PreparedArtifactRenderResults } from '../utils/artifact-renderer.js';
-import type { ManagedCommandWithdrawal } from '../commands/lifecycle-command-package.js';
+import type { GenericCommandPublication, ManagedCommandWithdrawal } from '../commands/lifecycle-command-package.js';
 import type { PluginIntent } from '../intent/intent-codec.js';
 import type { NativeCliRunner } from '../utils/native-cli.js';
 import type { DemandContribution, JointDemandSnapshot, JointDemandPlan, JointPlacement, ProjectSkillProvider } from '../recovery/joint-demand.js';
@@ -127,6 +127,7 @@ export interface RecoveryPlan {
   preferences?: DeploymentPreferences;
   nativeGroups: NativeGroup[];
   standaloneCommands?: { entries: CommandPluginAction[]; candidates: Map<string, Promise<PreparedManagedCommandPackage>> };
+  genericCommandPublications?: GenericCommandPublication['action'][];
   portableCommandWithdrawals?: ManagedCommandWithdrawal[];
   portableGroups: PortablePreparation[];
   portableProtectionGroups: PortablePreparation[];

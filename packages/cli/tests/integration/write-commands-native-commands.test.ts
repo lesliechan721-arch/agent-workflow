@@ -334,6 +334,45 @@ describe('five namespaced write commands', () => {
     expect(await fs.pathExists(path.join(awHomeDir, 'commands', 'packages'))).toBe(false);
   });
 
+  it('reports the retained host command package after a generic-only remove', async () => {
+    const { env, layout: { fixtureCwd: cwd, awHomeDir, homeDir } } = getCurrentSourceTestIsolation();
+    const sourceRoot = path.join(cwd, 'generic-command-source');
+    const pluginRoot = path.join(sourceRoot, 'plugins', 'portable-command');
+    const selector = 'team/portable-command';
+    await fs.outputFile(path.join(pluginRoot, 'tools/check.mjs'), 'console.log("ready");\n');
+    await fs.outputFile(path.join(pluginRoot, 'skills/portable-command/SKILL.md'),
+      '---\nname: portable-command\ndescription: Portable command fixture.\n---\n{{aw.command}} check\n');
+    await fs.outputFile(path.join(pluginRoot, 'skills/portable-command/README.md'), '# Portable command\n');
+    await createCatalogSnapshotFixture(sourceRoot, 'portable-command', [], 'Portable command fixture\n', (manifest) => {
+      manifest.platforms = ['generic'];
+      manifest.skills = './skills';
+      manifest.command = normalizePluginCommand({ sourceDir: './tools', mode: 'static',
+        routes: { subcommands: [{ name: 'check', runner: 'node', entry: 'check.mjs' }] } }, manifest);
+    });
+    await configureCommandCatalog(sourceRoot);
+    const run = invokePublicCommand(async () => { throw new Error('Unexpected Native tool invocation.'); });
+    await writePreferences({ scope: 'user', cwd, env }, { ...createEmptyPreferences(), targets: ['generic'] });
+    const installed = await run(cwd, ['plugin', 'install', selector, '--scope', 'user', '--yes']);
+    expect(installed, JSON.stringify(installed)).toMatchObject({ exitCode: 0, stderr: '', payload: { status: 'success',
+      data: { commandResults: [{ selector, action: 'created', packageId: expect.any(String) }] } } });
+    const { packageId } = installed.payload.data.commandResults[0];
+    const packageDir = path.join(awHomeDir, 'commands', 'packages', packageId);
+    const installedSkill = path.join(homeDir, '.agents', 'skills', 'portable-command', 'SKILL.md');
+    expect(await fs.pathExists(installedSkill)).toBe(true);
+
+    const removed = await run(cwd, ['plugin', 'remove', selector, '--scope', 'user', '--yes']);
+    expect(await fs.pathExists(installedSkill)).toBe(false);
+    expect(await fs.pathExists(packageDir)).toBe(true);
+    expect(removed, JSON.stringify(removed)).toMatchObject({ exitCode: 0, stderr: '', payload: {
+      schemaVersion: 2, status: 'success', data: {
+        commandResults: [{ packageId, selector, action: 'unchanged', availability: 'ready', state: 'completed' }],
+      },
+      nextActions: expect.arrayContaining([expect.objectContaining({
+        kind: 'command', argv: ['aw', 'command', 'package', 'remove', packageId], requiresConfirmation: true,
+      })]),
+    } });
+  });
+
   // Sync keeps the other platform's installed Skill and already-applied snapshot across versions.
   it('publishes one command package across Codex and Claude and revokes it when the plugin drops its command', async () => {
     const isolation = getCurrentSourceTestIsolation();

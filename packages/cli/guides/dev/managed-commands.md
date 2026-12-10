@@ -4,12 +4,12 @@
 
 ## 独立命令插件（`kind: "command"`）vs 宿主伴生命令
 
-同一 `AW_HOME` 下每个 `<source>/<plugin>` 共享一个托管命令包，依赖自包含在 `command.sourceDir` 内，保留 `.aw/` 目录给 AW 注入元数据与快照。声明顶层 `command` 自动派生 `aw.managed-commands.v3`。
+同一 `AW_HOME` 下每个 `<source>/<plugin>` 共享一个托管命令包，依赖自包含在 `command.sourceDir` 内，保留 `.aw/` 目录给 AW 注入元数据与快照。声明顶层 `command` 自动派生 `aw.managed-commands.v3`。宿主命令的有效目标含 `generic` 时，也派生 `aw.managed-commands-generic.v1`。
 
 | 形态 | 适用场景 | 声明与生命周期特征 |
 | --- | --- | --- |
 | 独立命令插件（`"kind": "command"`） | 完全平台无关、无宿主组件与宿主市场投影的 User 级命令服务或跨插件适配器 | 自动派生 `aw.command-plugin.v1`；`targets: []`；**仅支持 `--scope user`**；由 `aw plugin install` / `aw plugin sync` / `aw plugin remove` 1-to-1 管理生命周期（活跃独立命令插件禁止用 `aw command package` 绕过依赖保护）；仅可依赖同源 `kind: "command"`，可被同源 `host`（含 Project 级）依赖 |
-| 宿主伴生命令（默认 `"kind": "host"`） | 宿主插件的 Skill / 组件需要随包运行本地工具 | `command.platforms` 缺省覆盖插件全部 Native 平台（不含 `generic`）；卸载宿主部署时保留共享命令包，需清理时先停活跃任务再经 `aw command package remove` 移除 |
+| 宿主伴生命令（默认 `"kind": "host"`） | 宿主插件的 Skill / 组件需要随包运行本地工具 | 无 `runtimeConfig` 或 `runtimeConfig.scope: "common"` 时，`command.platforms` 缺省覆盖插件支持的全部目标（含 `generic`）；`runtimeConfig.scope: "platform"` 时显式和缺省目标均限于 Native。卸载宿主部署会保留共享命令包，需清理时先停活跃任务，再用 `aw command package remove` 移除 |
 
 ## 静态路由、动态路由与版本化契约
 
@@ -29,10 +29,10 @@
 
 ## Skill 占位符与宿主权限边界
 
-- **Skill 占位符**：在 Skill Markdown 正文（含代码块）中用双花括号包裹 `aw.command`。AW 在 `command.runtimeConfig.scope === "platform"` 时展开为 `aw command run <source/plugin/platform> --`，无运行配置或 `scope === "common"` 时展开为 `aw command run <source/plugin> --`。确保所在平台命中 `command.platforms` 且包内存在可达路由；讲解语法时分开写标识与双花括号；`generic` 不交付 Native 托管命令，须保证正文可独立使用。
+- **Skill 占位符**：在 Skill Markdown 正文（含代码块）中用双花括号包裹 `aw.command`。AW 在 `command.runtimeConfig.scope === "platform"` 时展开为 `aw command run <source/plugin/platform> --`，无运行配置或 `scope === "common"` 时展开为 `aw command run <source/plugin> --`。确保所在平台命中 `command.platforms` 且包内存在可达路由；讲解语法时分开写标识与双花括号；本机 `--target generic` 安装、同步和重建同样发布受支持的共享命令包。独立的 `aw dev skill export --platform generic` 要求正文可离线使用，遇到该占位符报 `commandReferenceInvalid`。
 - **宿主权限声明（仅 `kind: "host"`）**：
   - 在 `extensions.permissions[].allow|ask|deny` 中用 `{ "argsPrefix": ["subcmd"] }` 声明最窄前缀（每词符合安全 token `[A-Za-z0-9_./:@%+=,-]+`；`[]` 匹配全部直接调用），与 Skill 调用入口一致；带 `--no-fallback` 等额外标志的调用形式需由策略单独覆盖。
-  - `generic` 自动跳过继承的结构化命令权限；Claude 沙箱排除单独声明在 `agentOverrides.claude.sandbox.excludedCommands`（独立于 `allow`，另派生 `aw.claude.sandbox-exclusions.v1`）。
+  - `generic` 自动跳过继承的结构化命令权限，并拒绝显式 `agentOverrides.generic` 中的托管权限。Claude 沙箱排除单独声明在 `agentOverrides.claude.sandbox.excludedCommands`（独立于 `allow`，另派生 `aw.claude.sandbox-exclusions.v1`）。
   - 无可达路由时部署自动撤回本次可触达的 `allow` 与沙箱例外，保留 `ask`/`deny`。
   - 平台投影差异：Antigravity 仅在可用 CLI 的 User Global 写入可表达字面前缀；Grok Build 以空格连接解析参数匹配且 Project 写入需项目已获授信；OpenCode V2 使用未加引号安全词与单空格。遇到 `invocationPolicyNotApplied`、`hostPermissionAdditionalImpact` 或 `permissionOwnershipDegraded` 时按诊断定位并核对宿主现有规则，绝不猜测旧规则归属。
 

@@ -26,7 +26,7 @@ import { skillInvocationWarning } from '../utils/skill-invocation-warning.js';
 import { validateRuntimeSkillClosure } from '../utils/runtime-skill-closure.js';
 import type { PreparedArtifactRenderResults } from '../utils/artifact-renderer.js';
 import { materializePortableSkillsToDirectory } from './commands.js';
-import { resolvePortableCatalogBindingInput } from './materializer.js';
+import { resolvePortableCatalogBindingInput, type ResolveLocalCommandRecord } from './materializer.js';
 import { assertPortablePath, portableJsonDigest, readHistoricalPortableMaterialization } from './historical-materialization.js';
 import { portableRecoveryLayout, type PortableAgent } from './recovery-layout.js';
 import {
@@ -36,6 +36,7 @@ import {
 
 export type { PortableAgent } from './recovery-layout.js';
 export interface PortableRecoveryOptions {
+  resolveCommandRecord?: ResolveLocalCommandRecord;
   onScriptExecuted?: () => void;
   scope: 'user' | 'project';
   context: ScopeContext;
@@ -300,11 +301,15 @@ async function collectPreparation(rawOptions: PortableRecoveryOptions, allowMate
     options.signal?.throwIfAborted();
     let stage: PortablePreparationDiagnostic['stage'] = 'catalog-binding';
     try {
-      const { providerConfigs = [], policyNotices = [], staticProviderInputs, ...bindingInput } = await resolvePortableCatalogBindingInput({
+      const { providerConfigs = [], policyNotices = [], staticProviderInputs, localCommandRecords, ...bindingInput } = await resolvePortableCatalogBindingInput({
         ...options, platform: agent, cwd: layout.cwd, catalogReadScope });
       const generation = path.join(layout.generationRoot, portableJsonDigest(options.selector).slice(7),
         // Previous generations requested only Skills and cannot account for the other component kinds.
-        portableJsonDigest({ platform: agent, bindingInput, componentDelivery: 'all-kinds' }).slice(7));
+        portableJsonDigest({ platform: agent, bindingInput, componentDelivery: 'all-kinds',
+          // Skill bytes depend on whether a verified package can accept the invocation.
+          ...(Object.keys(localCommandRecords).length ? { commandReachability: Object.entries(localCommandRecords).map(([id, record]) =>
+            [id, Boolean(record && (record.routes.fallback || record.routes.subcommands.length))]) } : {}),
+        }).slice(7));
       base.generations![agent] = generation;
       if (!base.generation) base.generation = generation;
       stage = 'generation-path';
@@ -323,7 +328,7 @@ async function collectPreparation(rawOptions: PortableRecoveryOptions, allowMate
         let publication = generations?.get(generation);
         if (!publication) {
           publication = materializePortableSkillsToDirectory({ ...options, platform: agent, cwd: layout.cwd,
-            out: generation, allowEmpty: true, allowUnmet: true, preparedResults }, catalogReadScope).then(() => {});
+            out: generation, allowEmpty: true, allowUnmet: true, preparedResults, localCommandRecords }, catalogReadScope).then(() => {});
           generations?.set(generation, publication);
         }
         await publication;
@@ -454,7 +459,7 @@ async function collectPreparation(rawOptions: PortableRecoveryOptions, allowMate
         }
         continue;
       }
-      const code = error instanceof Error && /^(?:portable|operationReview)/u.test(error.message)
+      const code = error instanceof Error && /^(?:portable|operationReview|commandReferenceInvalid)/u.test(error.message)
         ? error.message.split(':')[0]! : 'portablePreparationFailed';
       base.globalBlockers.push(code);
       const systemCode = error && typeof error === 'object' && 'code' in error
@@ -710,7 +715,7 @@ export async function executePortableRecovery(options: {
         return record(after, satisfied ? 'applied' : 'failed', satisfied ? [] : [after.blocker ?? 'portableVerificationFailed']);
       } catch (error) {
         signal?.throwIfAborted();
-        const code = error instanceof Error && /^(?:portable|operationReview)/u.test(error.message)
+        const code = error instanceof Error && /^(?:portable|operationReview|commandReferenceInvalid)/u.test(error.message)
           ? error.message : 'portableWriteFailed';
         return record(await observe(), 'failed', [code]);
       }

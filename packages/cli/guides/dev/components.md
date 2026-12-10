@@ -45,6 +45,7 @@ aw dev skill validate plugins/demo/skills/my-skill --frontmatter-profile claude-
 
 - **Hook 反馈协议**：`extensions.hooks[]` 使用跨平台公共事件，`extensions.nativeHooks.<platform>[]` 使用固定平台原生事件表。仅当 `--surface hook-handlers` 中该条目的 `hookHandler.protocol` 注册了对应 `responses` 时才允许 `feedback: "context"` 或 `"block"`；`hookHandler.protocol` 为 `null` 时只允许 `notify`，严禁用通知模拟阻断。
 - **托管命令权限与 Claude 沙箱**：
-  - `extensions.permissions[].allow|ask|deny` 中使用 `{ "argsPrefix": ["subcmd"] }` 绑定最窄安全 token 前缀（自动派生 `aw.managed-commands.v3`）；`[]` 匹配全部直接调用；`generic` 自动跳过结构化命令权限。
+  - 本机 `--target generic` 部署能绑定其支持的共享命令。独立 `aw dev skill export --platform generic` 遇到命令占位符会拒绝导出。
+  - `extensions.permissions[].allow|ask|deny` 中使用 `{ "argsPrefix": ["subcmd"] }` 绑定最窄安全 token 前缀（自动派生 `aw.managed-commands.v3`）；`[]` 匹配全部直接调用；`generic` 自动跳过继承的结构化命令权限，并拒绝在 `agentOverrides.generic` 中显式声明它们。
   - Claude 沙箱排除必须独立声明在 `agentOverrides.claude.sandbox.excludedCommands`（数组项为 `{ "argsPrefix": [...] }`），与 `allow` 相互独立，自动派生 `aw.claude.sandbox-exclusions.v1`（详见 `aw dev guide managed-commands --json`）。
 - **MCP 凭据与文件契约**：`mcpServers` 指向的 JSON 顶层只能含 `{ "mcpServers": { ... } }`；密钥与令牌绝不写入 Skill、分发包或日志，实际启动、健康与清理以真实运行证据为准。

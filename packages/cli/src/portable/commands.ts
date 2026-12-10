@@ -25,6 +25,7 @@ export interface PortableSkillTarget { skill: string; agent?: string }
 export const SKILLS_CLI_SUPPORTED_VERSION_LABEL = 'AW Portable writer';
 
 export type PortableCommandErrorCode =
+  | 'commandReferenceInvalid'
   | 'portableUnsupported'
   | 'requiredConfigMissing'
   | 'portableNoSkills'
@@ -391,6 +392,7 @@ export async function materializePortableSkillsToDirectory(options: {
   catalogOperationContext?: CatalogOperationContext;
   preparedResults?: PreparedArtifactRenderResults;
   onScriptExecuted?: () => void;
+  localCommandRecords?: import('./materializer.js').LocalCommandRecords;
 }, catalogReadScope?: CatalogPreparationReadScope): Promise<PortableMaterializeReceipt> {
   assertPortablePlatform(options.platform);
   assertScope(options.scope);
@@ -416,6 +418,11 @@ export async function materializePortableSkillsToDirectory(options: {
     configSnapshot,
     catalogOperationContext,
     catalogReadScope,
+  }).catch((error: unknown) => {
+    if (error instanceof Error && error.message.startsWith('commandReferenceInvalid:')) {
+      throw new PortableCommandError('commandReferenceInvalid', error.message.slice('commandReferenceInvalid: '.length));
+    }
+    throw error;
   });
   try {
     const unmet = materialized.preparation.flatMap((unit) => unit.unmet);

@@ -43,6 +43,7 @@ export const AW_CAPABILITY_IDS = [
   'aw.artifact-fragments.v1',
   'aw.command-plugin.v1',
   'aw.managed-commands.v3',
+  'aw.managed-commands-generic.v1',
   'aw.native-tools.v3',
   'aw.claude.sandbox-exclusions.v1',
   'aw.portable-skills.v1',
@@ -65,7 +66,7 @@ export const AW_CAPABILITY_IDS = [
   'aw.plugin-recovery.v3',
 ] as const
 
-export function getCatalogBuildCapabilities(manifests: readonly Pick<NormalizedPluginManifest, 'agentGuide'>[]): AwCapabilityId[] {
+export function getCatalogBuildCapabilities(manifests: readonly Pick<NormalizedPluginManifest, 'agentGuide' | 'command'>[]): AwCapabilityId[] {
   // Some older installation paths read bundle manifests before checking entry capabilities.
   // Advertise the new manifest field in the Catalog header before those readers open a bundle.
   return normalizeAwCapabilities([
@@ -73,6 +74,8 @@ export function getCatalogBuildCapabilities(manifests: readonly Pick<NormalizedP
     CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY,
     ...(manifests.some((manifest) => manifest.agentGuide !== undefined)
       ? [PLUGIN_AGENT_GUIDE_CAPABILITY] : []),
+    ...(manifests.some((manifest) => manifest.command?.platforms.includes('generic'))
+      ? ['aw.managed-commands-generic.v1'] : []),
   ])
 }
 

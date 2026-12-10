@@ -1,0 +1,6 @@
+interface:
+  display_name: "Web Feedback"
+  short_description: "零依赖网页批注浮层与多候选对比壳，覆盖离线打包、受控浏览器与 Chrome 扩展并统一只读落盘。"
+  default_prompt: "使用 $web-feedback 打包对比页或挂载网页批注浮层，收集我的结构化反馈并落盘到指定目录。"
+policy:
+  allow_implicit_invocation: true

@@ -278,7 +278,7 @@ console.log(JSON.stringify({version:3,components:skill ? [{id:'owned',kind:'skil
         env, outputRoot,
       })).rejects.toThrow(kind === 'static'
         ? 'generic is outside command.platforms'
-        : 'commandReferenceInvalid: Portable Skills cannot bind native managed commands');
+        : 'commandReferenceInvalid: Portable Skills cannot bind managed commands');
       await expect(fs.pathExists(outputRoot)).resolves.toBe(false);
       await expect(fs.pathExists(path.join(env.AW_HOME, 'commands'))).resolves.toBe(false);
     },
