@@ -511,15 +511,28 @@ describe('Catalog publication history Git failures', () => {
       'dev', 'catalog', 'create', '--workspace-root', workspaceRoot, '--catalog-version', '1.0.0',
       '--owner-url', 'https://catalog.example.com/warning-volume',
     ], { cwd: workspaceRoot, io: quietIo() });
-    const longWarningBody = [
-      '---',
-      'name: volume-skill',
-      'description: Read a catalog command reference.',
-      '---',
-      '',
-      '~~~sh',
-      ...Array.from({ length: 4_140 }, (_, index) => `aw reference command${index}${'x'.repeat(2_020)}`),
-      '~~~',
+    // Each renderer emits ~4.5 MiB of unmet-component warnings across user + project scopes
+    // (~9 MiB per plugin, >18 MiB combined without --summary) without committing multi-MiB
+    // Markdown files into Git or re-scanning them through the capability parser.
+    const rendererSource = [
+      'import fs from "node:fs";',
+      'const context = JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT, "utf8"));',
+      'const pad = "x".repeat(450_000);',
+      'const unmet = context.allowedOutputKinds.includes("skill")',
+      '  ? Array.from({ length: 10 }, (_, index) => ({',
+      '      id: `skill:item-${index}-${pad}`,',
+      '      kind: "skill",',
+      '      name: "volume-skill",',
+      '      reasonCode: "interface-unsupported",',
+      '      requiredFeatures: [{ feature: "skill.tools", values: ["denylist"] }],',
+      '    }))',
+      '  : [];',
+      'await new Promise((resolve, reject) => {',
+      '  process.stdout.write(`${JSON.stringify({ version: 3, components: [], omitted: [], unmet })}\\n`, (error) => {',
+      '    if (error) reject(error);',
+      '    else resolve();',
+      '  });',
+      '});',
       '',
     ].join('\n');
     for (const pluginName of ['volume-alpha', 'volume-beta']) {
@@ -534,11 +547,19 @@ describe('Catalog publication history Git failures', () => {
         ...manifest,
         platforms: ['claude'],
         skills: './skills',
+        artifacts: { configKeys: [] },
+        scripts: { artifacts: { render: { runner: 'node', path: './scripts/render.mjs' } } },
       }, { spaces: 2 });
       const skillDir = path.join(pluginRoot, 'skills', 'volume-skill');
       await fs.ensureDir(skillDir);
-      await fs.writeFile(path.join(skillDir, 'SKILL.md'), longWarningBody);
+      await fs.writeFile(
+        path.join(skillDir, 'SKILL.md'),
+        '---\nname: volume-skill\ndescription: Volume warning fixture.\n---\nBody.\n',
+      );
       await fs.writeFile(path.join(skillDir, 'README.md'), '# Volume skill reference\n');
+      const scriptsDir = path.join(pluginRoot, 'scripts');
+      await fs.ensureDir(scriptsDir);
+      await fs.writeFile(path.join(scriptsDir, 'render.mjs'), rendererSource);
     }
     await execFileAsync('git', ['add', '--all'], { cwd: workspaceRoot });
     await execFileAsync('git', [
