@@ -110,6 +110,15 @@ const LEGACY_MCP_OWNER_ENV = 'AW_AGENT_WORKFLOWS_OWNER';
 const platformRebuildSessions = new WeakMap<PreparedArtifactRenderResults, Map<string | undefined, PlatformRebuildSession>>();
 const commandPackageCandidates = new WeakMap<PreparedArtifactRenderResults, Map<string, Promise<PreparedManagedCommandPackage>>>();
 
+export function getCommandPackagePreparationCache(results: PreparedArtifactRenderResults): Map<string, Promise<PreparedManagedCommandPackage>> {
+  let cache = commandPackageCandidates.get(results);
+  if (!cache) {
+    cache = new Map();
+    commandPackageCandidates.set(results, cache);
+  }
+  return cache;
+}
+
 export function finalizePreparedPlatformRebuildSession(results: PreparedArtifactRenderResults): void {
   for (const session of platformRebuildSessions.get(results)?.values() ?? []) session.freezeMarketplaceCandidates();
 }
@@ -227,7 +236,7 @@ export interface RebuildExecutionContext {
   batchInstallPlatform?: PlatformName;
   configApply?: boolean;
   retainCommandPackages?: boolean;
-  commandPackagePlatforms?: ReadonlyMap<string, readonly PlatformName[]>;
+  commandPackagePlatforms?: ReadonlyMap<string, readonly import('../types.js').PlatformTarget[]>;
   packagePreparationCache?: Map<string, Promise<PreparedManagedCommandPackage>>;
   interruption?: import('./public-interruption.js').PublicCommandInterruption;
   /** Validated renderer process output shared only by preparations of this operation. */
@@ -1807,7 +1816,7 @@ export function createRebuildIntegration(options: {
   const driver = createNativeDriver({ targets, ...options });
   const renderResults = options.context.preparedArtifactRenderResults ??= new Map();
   const packageCache = options.context.packagePreparationCache
-    ?? commandPackageCandidates.get(renderResults) ?? new Map<string, Promise<PreparedManagedCommandPackage>>();
+    ?? (options.isolatedObservation ? new Map() : getCommandPackagePreparationCache(renderResults));
   if (!options.isolatedObservation) commandPackageCandidates.set(renderResults, packageCache);
   options.context.packagePreparationCache = packageCache;
   const sessions = platformRebuildSessions.get(renderResults) ?? new Map<string | undefined, PlatformRebuildSession>();

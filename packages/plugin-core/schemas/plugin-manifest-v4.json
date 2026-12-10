@@ -9497,7 +9497,8 @@
                   "opencode",
                   "pi",
                   "copilot",
-                  "grok"
+                  "grok",
+                  "generic"
                 ]
               },
               "minItems": 1,
@@ -9536,7 +9537,8 @@
                   "opencode",
                   "pi",
                   "copilot",
-                  "grok"
+                  "grok",
+                  "generic"
                 ]
               },
               "minItems": 1,

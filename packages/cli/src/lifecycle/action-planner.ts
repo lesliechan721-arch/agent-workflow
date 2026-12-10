@@ -135,7 +135,7 @@ type UnitNode = GraphNode & {
   readonly postcheck: Postcheck;
 };
 type PackageNode = GraphNode & { readonly kind: 'command-package'; readonly selector: string; readonly packageId?: string;
-  readonly pluginId: string; readonly scope: Scope; readonly platforms?: readonly PlatformName[]; readonly portableWithdrawal?: true;
+  readonly pluginId: string; readonly scope: Scope; readonly platforms?: readonly AgentId[]; readonly portableWithdrawal?: true;
   readonly action: 'keep-revision' | 'sync' | 'remove' | 'retain' };
 export interface SourceActivationEvidence {
   readonly sourceId: string;
@@ -171,7 +171,7 @@ interface ProjectionOptions {
   rebuildTargets?: readonly Position[];
   previousGraph?: BoundProviderGraph;
   configApply?: boolean;
-  commandPackages?: readonly { selector: string; pluginId: string; packageId?: string; scope?: Scope; platforms?: readonly PlatformName[];
+  commandPackages?: readonly { selector: string; pluginId: string; packageId?: string; scope?: Scope; platforms?: readonly AgentId[];
     dependencies?: readonly string[]; portableWithdrawal?: true; action: PackageNode['action'] }[];
   activationOnlyTargets?: readonly NativePosition[];
   portableGroups?: readonly PortablePreparation[];
@@ -325,7 +325,8 @@ function assembleActions(graph: BoundProviderGraph | undefined,
     }
     for (const key of needed) {
       const consumer = graph?.providers.get(key);
-      if (consumer?.kind !== 'host' || consumer.pluginId !== pkg.pluginId || consumer.target === 'generic'
+      if (consumer?.kind !== 'host' || consumer.pluginId !== pkg.pluginId
+        || (consumer.target === 'generic' && !pkg.platforms?.includes('generic'))
         || (pkg.platforms && !pkg.platforms.includes(consumer.target))) continue;
       for (const step of prerequisitesFor(key)) prerequisites.add(`provider:${step.key}`);
     }
@@ -413,7 +414,7 @@ function assembleActions(graph: BoundProviderGraph | undefined,
     let dependsOn = unique(predecessors.map((id) => `provider:${id}`));
     for (const pkg of packages.values()) {
       if (pkg.pluginId === pluginId && !pkg.portableWithdrawal && pkg.action !== 'retain'
-        && (!pkg.platforms || agent !== 'generic' && pkg.platforms.includes(agent))) dependsOn.push(pkg.id);
+        && (!pkg.platforms || pkg.platforms.includes(agent))) dependsOn.push(pkg.id);
     }
     for (const edge of provider?.edges ?? []) {
       if (edge.kind !== 'bound' || graph?.providers.get(edge.provider)?.kind !== 'command') continue;

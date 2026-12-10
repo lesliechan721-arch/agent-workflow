@@ -5,12 +5,14 @@ import { stripVTControlCharacters } from 'node:util';
 
 import fs from 'fs-extra';
 import { isPlatformTarget, PLATFORM_TARGETS, resolveCatalogBundleLayoutMode, resolveSupportedPlatforms, validateCatalogPluginClosureComplete, type PlatformTarget } from '@lesliechan721/aw-plugin-core';
-import { COMPONENT_KINDS, resolveInvocationPolicy } from '@lesliechan721/aw-plugin-core/manifest';
+import { COMPONENT_KINDS, resolveInvocationPolicy, type InstalledCommandProducer } from '@lesliechan721/aw-plugin-core/manifest';
 import { createIsolatedSkillEnv, materializeProfilePluginComponents, prepareSkillPluginBundle, type ComponentPreparationBinding } from '../review/skill-materialization.js';
 
 import { hasInheritableSkills } from '../lifecycle/bound-graph.js';
 import { portableJsonDigest } from './historical-materialization.js';
 import { selectPlatformInvocationPolicy } from '../generators/permissions.js';
+import { genericLifecycleCommandRecord } from '../commands/lifecycle-command-package.js';
+
 import type { Diagnostic } from '../output/public-result.js';
 import type {
   CatalogGenerationSetSource,
@@ -63,7 +65,11 @@ export interface PortableMaterializationProvenance {
   skills: Array<PortableSkillCandidate & { digest: string }>;
 }
 
+export type LocalCommandRecords = Readonly<Record<string, InstalledCommandProducer | null>>;
+export type ResolveLocalCommandRecord = (plugin: PluginMeta) => Promise<InstalledCommandProducer | null>;
+
 export interface MaterializePortableSkillsOptions {
+  localCommandRecords?: LocalCommandRecords;
   plugins: readonly PluginMeta[];
   pluginId: string;
   platform: PlatformTarget;
@@ -99,6 +105,7 @@ export interface MaterializedPortableSkills {
 }
 
 export interface MaterializePortableSkillsFromCatalogOptions {
+  localCommandRecords?: LocalCommandRecords;
   includeComponentGaps?: boolean;
   preparedResults?: PreparedArtifactRenderResults;
   onScriptExecuted?: () => void;
@@ -232,6 +239,7 @@ async function materializePluginCandidates(options: {
   catalogReadScope?: CatalogPreparationReadScope;
   preparedResults?: PreparedArtifactRenderResults;
   onScriptExecuted?: () => void;
+  commandRecord?: InstalledCommandProducer | null;
   recordConfigDigest: (pluginId: string, configDigest: string) => void;
   recordPreparation: (preparation: ComponentPreparationBinding[]) => void;
 }): Promise<CandidateTree[]> {
@@ -410,7 +418,8 @@ function staticProviderInputs(options: MaterializePortableSkillsFromCatalogOptio
   if (options.catalogReadScope && digests) staticInputDigests.set(options.catalogReadScope, digests);
   const contents = new Map(source.manifest.entries.map((entry) => [entry.name, entry.contentDigest]));
   const profile = getAuthoringPlatformCapabilities(options.platform, options.scope, { portable: true });
-  return Object.fromEntries(plugins.filter(hasInheritableSkills).map((plugin) => {
+  return Object.fromEntries(plugins.filter((plugin) => hasInheritableSkills(plugin)
+    && !plugin.manifest.command?.platforms.includes(options.platform)).map((plugin) => {
     const content = contents.get(plugin.manifest.name)!;
     const key = `${options.platform}:${options.scope}:${content}`;
     const digest = digests?.get(key) ?? portableJsonDigest({ content, profile });
@@ -420,8 +429,8 @@ function staticProviderInputs(options: MaterializePortableSkillsFromCatalogOptio
 }
 
 export async function resolvePortableCatalogBindingInput(
-  options: MaterializePortableSkillsFromCatalogOptions,
-): Promise<PortableCatalogBindingInput> {
+  options: MaterializePortableSkillsFromCatalogOptions & { resolveCommandRecord?: ResolveLocalCommandRecord },
+): Promise<PortableCatalogBindingInput & { localCommandRecords: LocalCommandRecords }> {
   assertPortablePlatform(options.platform);
   return withResolvedCatalogPlugin({
     selector: options.selector,
@@ -436,8 +445,15 @@ export async function resolvePortableCatalogBindingInput(
     consume: async ({ source, plugin: requestedPlugin }) => {
       const plugins = await resolvePortableCatalogPlugins({ source, requestedPlugin, catalogReadScope: options.catalogReadScope });
       const bindingInput = await resolvePortableCatalogProfileInput(options, source, requestedPlugin.manifest.name, plugins);
+      const localCommandRecords = Object.fromEntries(await Promise.all(plugins.filter((plugin) =>
+        plugin.manifest.command?.platforms.includes(options.platform)).map(async (plugin) => {
+        const resolve = options.resolveCommandRecord;
+        const record = resolve ? await resolve(plugin)
+          : await genericLifecycleCommandRecord(plugin, options.env ?? process.env);
+        return [pluginId(plugin), record] as const;
+      })));
       return {
-        ...bindingInput,
+        ...bindingInput, localCommandRecords,
         staticProviderInputs: staticProviderInputs(options, source, plugins),
         ...(options.platform === 'generic' ? { policyNotices: plugins.flatMap((plugin) =>
           selectPlatformInvocationPolicy(resolveInvocationPolicy(plugin.manifest, options.platform), {
@@ -477,7 +493,7 @@ export async function materializePortableSkillsFromCatalog(
           outputRoot,
           signal: options.signal,
           inputMode: 'bundle',
-          includeComponentGaps: options.includeComponentGaps,
+          includeComponentGaps: options.includeComponentGaps, localCommandRecords: options.localCommandRecords,
           catalogReadScope: options.catalogReadScope,
           preparedResults: options.preparedResults, onScriptExecuted: options.onScriptExecuted,
         });
@@ -587,6 +603,8 @@ export async function materializePortableSkills(
           includeComponentGaps: options.includeComponentGaps,
           catalogReadScope: options.catalogReadScope,
           preparedResults: options.preparedResults, onScriptExecuted: options.onScriptExecuted,
+          commandRecord: options.localCommandRecords === undefined ? undefined
+            : options.localCommandRecords[pluginId(candidatePlugin)] ?? null,
           profileConfig: profileConfigs.find((entry) => entry.plugin.manifest.name === plugin.manifest.name)!.config,
           ...(selectedSkills ? { selectedSkills } : {}),
           recordConfigDigest: (id, configDigest) => configDigests.push([id, configDigest]),

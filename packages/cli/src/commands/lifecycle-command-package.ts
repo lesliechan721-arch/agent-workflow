@@ -3,7 +3,7 @@ import { resolveAwHome } from '../utils/state-paths.js';
 import { advanceAwHomeMutationEpoch } from '../utils/aw-home-mutation-lock.js';
 import { canonicalizeIdentityValue, getCommandPackageId, getManagedCommandInvocationSelectors, type InstalledCommandProducer } from '@lesliechan721/aw-plugin-core/manifest';
 
-import type { CommandProducerResult, PlatformName, PluginMeta } from '../types.js';
+import type { CatalogGenerationSetSource, CommandProducerResult, PlatformTarget, PluginMeta } from '../types.js';
 import { inspectManagedCommandRouteChanges, reviewInstalledInvocationPlatforms, reviewInvocationPlatforms } from '../utils/managed-command-cli-review.js';
 import {
   managedCommandProducerIdentity, prepareManagedCommandPackage, publishPreparedManagedCommandPackage, verifyPreparedManagedCommandPackage,
@@ -11,11 +11,13 @@ import {
 } from '../utils/managed-command-materialization.js';
 import {
   captureManagedCommandPackageEvidence, listManagedCommandPackages, managedCommandDiagnostic, ManagedCommandError,
-  readInstalledCommandProducer, readManagedCommandPackageView, removeManagedCommandPackage, type ManagedCommandPackageView,
+  readInstalledCommandProducer, readManagedCommandPackage, readManagedCommandPackageView, removeManagedCommandPackage, type ManagedCommandPackageView,
 } from '../utils/managed-command-store.js';
 import { nativeToolChangesForPackage } from '../utils/native-tool-review.js';
 import { calculateManagedCommandResourceDigest } from '../utils/managed-command-closure.js';
 import type { OperationAction } from './operation-plan.js';
+import { CatalogPreparationReadScope } from '../utils/catalog-operation-context.js';
+import type { RebuildCommandRuntime } from './rebuild-command.js';
 import type { RebuildExecutionContext } from './rebuild-integration.js';
 import type { DesiredTarget } from './rebuild-operations.js';
 
@@ -94,7 +96,7 @@ export async function preparePortableCommandWithdrawal(plugin: PluginMeta, cwd: 
 const reviewedPackages = new WeakMap<NonNullable<RebuildExecutionContext['packagePreparationCache']>, Map<string, PreparedPackageAction>>();
 
 export async function prepareLifecycleCommandPackage(options: {
-  plugin: PluginMeta; platform?: PlatformName; platforms: readonly PlatformName[]; cwd: string;
+  plugin: PluginMeta; platform?: PlatformTarget; platforms: readonly PlatformTarget[]; cwd: string;
   removing: boolean; context: Pick<RebuildExecutionContext, 'env' | 'packagePreparationCache' | 'nativeObservationBatch'
     | 'catalogReadScope' | 'referencePlugins' | 'signal' | 'scriptTimeoutMs' | 'retainCommandPackages'
     | 'configApply' | 'managedCommandProducerCache'>;
@@ -146,7 +148,7 @@ export async function prepareLifecycleCommandPackage(options: {
         context.nativeObservationBatch?.invalidateAll();
         context.catalogReadScope?.invalidateBundleReads();
       },
-      operation: { kind: 'platform-sync', platforms: options.platforms }, signal: context.signal, scriptTimeoutMs: context.scriptTimeoutMs });
+      operation: { kind: 'platform-sync', platforms: options.platforms.filter((target) => target !== 'generic') }, signal: context.signal, scriptTimeoutMs: context.scriptTimeoutMs });
     cache.set(packageId, preparation);
   }
   const candidate = await preparation;
@@ -168,6 +170,62 @@ export async function prepareLifecycleCommandPackage(options: {
   }] };
   reviewed.set(reviewKey, prepared);
   return prepared;
+}
+
+type PackagePreparationRuntime = Pick<RebuildCommandRuntime, 'packagePreparationCache'>;
+
+export async function genericLifecycleCommandRecord(plugin: PluginMeta, env: NodeJS.ProcessEnv,
+  runtime?: PackagePreparationRuntime): Promise<InstalledCommandProducer | null> {
+  const producer = managedCommandProducerIdentity({ plugin });
+  const candidate = await runtime?.packagePreparationCache?.get(getCommandPackageId(producer));
+  return candidate?.record ?? (await readManagedCommandPackage(producer, env).catch(() => undefined))?.record ?? null;
+}
+
+export interface GenericCommandPublication {
+  action: Extract<PublicationAction, { kind: 'syncManagedCommandPackage' }>;
+  plugin: PluginMeta;
+  dependencies: string[];
+}
+
+export function scheduleGenericCommandPackages(entries: readonly GenericCommandPublication[], cwd: string, env: NodeJS.ProcessEnv,
+  runtime: Pick<RebuildCommandRuntime, 'packagePreparationCache' | 'managedCommandProducerCache' | 'referencePlugins'
+    | 'reporter' | 'signal'>, reviewedSources: readonly CatalogGenerationSetSource[]): NonNullable<RebuildCommandRuntime['scheduledCommandPackages']> {
+  const packages = new Map(entries.map((entry) => [getCommandPackageId(entry.action.producer), entry]));
+  const blocked = (entry: GenericCommandPublication, packageId: string, code: string): CommandProducerResult => ({
+    packageId, producer: entry.action.producer, selector: entry.action.pluginId,
+    state: 'failed', action: 'unchanged', availability: 'unavailable', subcommands: [], hasFallback: false,
+    errors: [{ code, message: 'The reviewed command package could not be published.' }],
+    recoveryActions: [`aw plugin sync ${entry.action.pluginId} --yes`],
+  });
+  return {
+    targets: [...packages].map(([packageId, { action, dependencies }]) => ({
+      pluginId: action.pluginId, scope: 'user', packageId, keepRevision: action.keepRevision, platforms: ['generic'], dependencies,
+    })),
+    evidence: entries.map(({ action }) => action),
+    blocked: (_id, _scope, code, packageId) => {
+      const entry = packageId && packages.get(packageId);
+      return entry ? [blocked(entry, packageId, code)] : [];
+    },
+    execute: async (_id, _scope, token, packageId) => {
+      const entry = packageId && packages.get(packageId);
+      if (!entry || !packageId) return [];
+      const { action, plugin } = entry;
+      const sourceId = action.producer.sourceId;
+      const source = reviewedSources.find((source) => source.sourceId === sourceId);
+      const fresh = await new CatalogPreparationReadScope({ env, signal: runtime.signal }).resolve({ sourceIds: [sourceId] });
+      const current = fresh.generationSet.sources.find((source) => source.sourceId === sourceId);
+      if (!source || current?.snapshotDigest !== source.snapshotDigest || current.logicalIdentity !== source.logicalIdentity) {
+        return [blocked(entry, packageId, 'operationReviewStale')];
+      }
+      const cache = runtime.managedCommandProducerCache!;
+      let publication = cache.get(packageId);
+      if (!publication) {
+        publication = publishLifecycleCommandPackage(action, { cwd, plugin }, { ...runtime, env, awHomeMutationToken: token });
+        cache.set(packageId, publication);
+      }
+      return [await publication];
+    },
+  };
 }
 
 export function commandPackagePath(packageId: string, env?: NodeJS.ProcessEnv): string {

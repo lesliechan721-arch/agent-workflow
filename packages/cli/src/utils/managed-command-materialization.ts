@@ -324,6 +324,7 @@ async function prepareRuntimeConfig(options: PreparedManagedCommandPackageOption
     ? previous?.record.runtimeConfigScope === 'platform' ? oldPlatforms : command.platforms
     : 'platforms' in operation ? operation.platforms : []);
   if (record.runtimeConfigScope === 'platform' && keys) for (const platform of command.platforms) {
+    if (platform === 'generic') continue;
     const old = oldSnapshots.get(platform);
     if (!refresh.has(platform) && !oldPlatforms.includes(platform)) continue;
 
@@ -425,6 +426,7 @@ export async function prepareManagedCommandPackage(options: PreparedManagedComma
   const declaration = declaredCommand(plugin);
   const pluginKind = resolvePluginKind(plugin.manifest);
   if (operation.kind === 'platform-sync' && pluginKind !== 'command' && declaration.runtimeConfig?.scope !== 'common'
+    && !(operation.platforms.length === 0 && declaration.platforms.includes('generic'))
     && !operation.platforms.some((platform) => declaration.platforms.includes(platform))) {
     throw new ManagedCommandError('commandDefinitionInvalid', 'No selected platform supports this command package.');
   }

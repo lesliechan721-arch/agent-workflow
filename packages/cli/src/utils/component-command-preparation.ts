@@ -72,8 +72,8 @@ export async function finalizePlatformSkillProducers(options: {
   });
   const referencesCommand = skills.some(({ referencedFiles }) => referencedFiles.length > 0);
   if (referencesCommand) {
-    if (platform === 'generic' || options.portable) {
-      throw new Error('commandReferenceInvalid: Portable Skills cannot bind native managed commands.');
+    if (options.portable) {
+      throw new Error('commandReferenceInvalid: Portable Skills cannot bind managed commands.');
     }
     if (!plugin.manifest.requires?.aw.capabilities?.includes('aw.managed-commands.v3')) {
       throw new Error('commandReferenceInvalid: Managed command references require aw.managed-commands.v3.');
@@ -92,7 +92,7 @@ export async function finalizePlatformSkillProducers(options: {
       .some((entries) => entries?.some((entry) => typeof entry !== 'string')));
   const usesCommand = referencesCommand || hasManagedPermissions;
   let commandRecord = options.commandRecord;
-  if (commandRecord === undefined && usesCommand && !options.portable && platform !== 'generic'
+  if (commandRecord === undefined && usesCommand && !options.portable
     && plugin.manifest.command?.platforms.includes(platform)) {
     const candidate = await prepareManagedCommandPackage({
       ...options, referencePlugins: options.plugins, operation: { kind: 'materialize' },

@@ -189,10 +189,10 @@ function recoveryEffects(plan: RecoveryPlan): Confirmation['effects'] {
       message: `Remove command package ${commandPackagePath(action.packageId, plan.options.env)}.`, subject, impact: 'user-wide' });
     addCommandPackageEffects(action);
   }
-  for (const withdrawal of plan.portableCommandWithdrawals ?? []) {
-    addCommandPackageEffects(withdrawal);
-    if (withdrawal.nativeToolChanges?.length) effects.push({ code: 'changeNativeTools', message: 'Change the installed native tool declarations.',
-      impact: 'user-wide', subject: { pluginId: withdrawal.pluginId, scope: 'user' } });
+  for (const action of [...plan.genericCommandPublications ?? [], ...plan.portableCommandWithdrawals ?? []]) {
+    addCommandPackageEffects(action);
+    if (action.nativeToolChanges?.length) effects.push({ code: 'changeNativeTools', message: 'Change the installed native tool declarations.',
+      impact: 'user-wide', subject: { pluginId: action.pluginId, scope: 'user' } });
   }
   for (const child of plan.joint?.children ?? [plan]) {
     for (const group of child.nativeGroups) {

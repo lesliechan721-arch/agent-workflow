@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   assertManagedCommandPlatform, assertPluginManifestStructure, deriveAwCapabilitiesFromManifest, getAwCapabilityRegistry,
-  getCommandPackageId, getCommandPackageInjectedReaders, getManagedCommandArtifactTargets,
+  getCatalogBuildCapabilities, getCommandPackageId, getCommandPackageInjectedReaders, getManagedCommandArtifactTargets,
   normalizeCommandInvocationSelector, normalizeCommandLaunch, normalizeCommandRoutesArtifact, normalizeCommandSelector,
   normalizeInstalledCommandProducer,
   parseCommandInvocationSelector, parseManagedCommandPlaceholders, replaceManagedCommandPlaceholders, resolveInvocationPolicy,
@@ -91,6 +91,31 @@ describe('shared plugin command author contract', () => {
     }))).toThrow(field);
   });
 
+  it.each([
+    ['default without snapshots', {}],
+    ['explicit without snapshots', { platforms: ['generic', 'codex'] }],
+    ['default with common snapshots', { runtimeConfig: { scope: 'common', keys: ['mode'] } }],
+    ['explicit with common snapshots', { platforms: ['generic', 'codex'], runtimeConfig: { scope: 'common', keys: ['mode'] } }],
+  ])('supports generic for host commands: %s', (_label, overrides) => {
+    const input = manifest({
+      kind: 'host', platforms: ['generic', 'codex'],
+      config: { schemaVersion: 5, fields: { mode: { type: 'string' } } },
+      command: { ...staticCommand, ...overrides },
+    });
+    const normalized = validatePluginManifest('/plugin', input);
+    expect(normalized.command?.platforms).toEqual(['generic', 'codex']);
+    expect(deriveAwCapabilitiesFromManifest(normalized)).toEqual(expect.arrayContaining([
+      'aw.managed-commands-generic.v1', 'aw.managed-commands.v3',
+    ]));
+    expect(getAwCapabilityRegistry()).toContain('aw.managed-commands-generic.v1');
+    expect(getCatalogBuildCapabilities([normalized])).toContain('aw.managed-commands-generic.v1');
+    expect(() => assertManagedCommandPlatform(normalized, 'generic', 'Skill')).not.toThrow();
+    for (const platform of ['generic', 'codex'] as const) {
+      expect(resolveInvocationPolicy(normalized, platform, 'official/example-plugin').invocationSelector)
+        .toBe('official/example-plugin');
+    }
+  });
+
   it('uses two selector segments for a host command with common snapshots', () => {
     const config = { schemaVersion: 5, fields: {
       mode: { type: 'string' },
@@ -115,6 +140,12 @@ describe('shared plugin command author contract', () => {
       config, command: { ...staticCommand, runtimeConfig: { keys: ['perPlatform'] } },
     }));
     expect(platform.command?.runtimeConfig?.scope).toBe('platform');
+    expect(platform.command?.platforms).not.toContain('generic');
+    expect(deriveAwCapabilitiesFromManifest(platform)).not.toContain('aw.managed-commands-generic.v1');
+    expect(() => validatePluginManifest('/plugin', manifest({
+      kind: 'host', platforms: ['claude', 'generic'], config,
+      command: { ...staticCommand, platforms: ['claude', 'generic'], runtimeConfig: { scope: 'platform', keys: ['perPlatform'] } },
+    }))).toThrow(/command.platforms/u);
     expect(resolveInvocationPolicy(platform, 'claude', 'official/example-plugin').invocationSelector)
       .toBe('official/example-plugin/claude');
   });
@@ -170,7 +201,7 @@ describe('shared plugin command author contract', () => {
     const normalized = validatePluginManifest('/plugin', manifest({
       command: { ...staticCommand, routes }, platforms: ['generic', 'codex', 'claude'],
     }));
-    expect(normalized.command).toEqual({ ...staticCommand, platforms: ['codex', 'claude'], routes: {
+    expect(normalized.command).toEqual({ ...staticCommand, platforms: ['generic', 'codex', 'claude'], routes: {
       subcommands: [
         { ...routes.subcommands[0], cwd: 'caller' },
         { name: 'Check', ...launch, args: [], env: {}, envFrom: {}, cwd: 'caller' },
@@ -191,7 +222,6 @@ describe('shared plugin command author contract', () => {
     { ...staticCommand, routes: undefined },
     { ...staticCommand, scope: 'project' },
     { ...staticCommand, render: true },
-    { ...staticCommand, platforms: ['generic'] },
     { ...staticCommand, platforms: [] },
     { ...staticCommand, sourceDir: './codex/tools' },
     { ...staticCommand, sourceDir: './.aw/tools' },
@@ -202,8 +232,12 @@ describe('shared plugin command author contract', () => {
     expect(() => validatePluginManifest('/plugin', manifest({ command, scripts }))).toThrow();
   });
 
-  it('requires plugin-supported Native platforms and rejects all legacy declaration structure', () => {
-    expect(() => validatePluginManifest('/plugin', manifest({ platforms: ['generic'], command: staticCommand }))).toThrow(/Native platforms/u);
+  it('requires plugin-supported targets and rejects all legacy declaration structure', () => {
+    expect(validatePluginManifest('/plugin', manifest({ platforms: ['generic'], command: staticCommand })).command?.platforms)
+      .toEqual(['generic']);
+    expect(() => validatePluginManifest('/plugin', manifest({
+      platforms: ['generic'], command: { ...staticCommand, runtimeConfig: { scope: 'platform', keys: ['mode'] } },
+    }))).toThrow(/Native platforms/u);
     expect(() => validatePluginManifest('/plugin', manifest({
       platforms: ['claude'], command: { ...staticCommand, platforms: ['codex'] },
     }))).toThrow(/command.platforms/u);
@@ -303,9 +337,9 @@ describe('shared plugin command author contract', () => {
       { name: 'disabled', allow: ['git diff'], agentOverrides: { generic: null } },
       { name: 'override', deny: [{ argsPrefix: ['stop'] }], agentOverrides: { generic: { deny: ['git reset'] } } }];
     const input = { platforms: ['generic', 'codex'], extensions: { permissions } };
-    const command = { ...staticCommand, platforms: ['codex'] };
+    const command = { ...staticCommand };
     const normalized = validatePluginManifest('/plugin', manifest({ ...input, command }));
-    expect(resolveInvocationPolicy(normalized, 'generic', 'official/example-plugin')).toEqual({ platform: 'generic', permissions: [
+    expect(resolveInvocationPolicy(normalized, 'generic', 'official/example-plugin')).toEqual({ platform: 'generic', invocationSelector: 'official/example-plugin', permissions: [
       { name: 'mixed', ask: ['git status'] }, { name: 'override', deny: ['git reset'] },
     ] });
     expect(resolveInvocationPolicy(normalized, 'codex', 'official/example-plugin').permissions).toMatchObject([
@@ -316,8 +350,13 @@ describe('shared plugin command author contract', () => {
       .toThrow(/generic.*requires a command declaration/u);
     expect(() => validatePluginManifest('/plugin', manifest({ ...input, command, extensions: { permissions: [
       { ...permissions[0], agentOverrides: { generic: { allow: [{ argsPrefix: ['wait'] }] } } },
-    ] } }))).toThrow(/generic.*outside command.platforms/u);
-    expect(() => validatePluginManifest('/plugin', manifest({ ...input, command, platforms: ['generic', 'codex', 'claude'] })))
+    ] } }))).toThrow(/extensions.permissions.*generic/u);
+    expect(() => validatePluginManifest('/plugin', manifest({ ...input, command, extensions: { permissions: [
+      { name: 'sandbox', agentOverrides: { generic: { sandbox: { excludedCommands: [{ argsPrefix: ['wait'] }] } } } },
+    ] } }))).toThrow(/sandbox/u);
+    expect(() => validatePluginManifest('/plugin', manifest({
+      ...input, command: { ...command, platforms: ['generic', 'codex'] }, platforms: ['generic', 'codex', 'claude'],
+    })))
       .toThrow(/claude.*outside command.platforms/u);
   });
 

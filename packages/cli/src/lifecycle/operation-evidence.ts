@@ -101,8 +101,9 @@ export function mergeReceipts(plan: RecoveryPlan, receipts: RecoveryReceipt[]): 
   receipt.outputsMayHaveChanged = receipts.some((item) => item.outputsMayHaveChanged);
   receipt.commandResults = receipts.flatMap((item) => item.commandResults ?? []);
   receipt.nativeToolChanges = receipts.flatMap((item) => item.nativeToolChanges ?? []);
-  if (plan.portableCommandWithdrawals?.length) {
-    receipt.nativeToolChanges = operationPlanNativeToolChanges({ actions: plan.portableCommandWithdrawals, nativeToolChanges: receipt.nativeToolChanges });
+  const portableCommandActions = [...plan.genericCommandPublications ?? [], ...plan.portableCommandWithdrawals ?? []];
+  if (portableCommandActions.length) {
+    receipt.nativeToolChanges = operationPlanNativeToolChanges({ actions: portableCommandActions, nativeToolChanges: receipt.nativeToolChanges });
   }
   receipt.recoveryActions = [...new Set(actions)];
   receipt.ok = receipt.blockers.length === 0 && receipts.every((item) => item.ok);

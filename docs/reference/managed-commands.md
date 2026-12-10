@@ -2,7 +2,7 @@
 
 插件可在同一 `AW_HOME` 下发布一个由 `来源/插件` 标识的命令包。宿主伴生命令由该插件的多个平台、User 和 Project 部署共用；独立命令插件（`kind: "command"`）则以 User-only、平台无关的独立插件形态与命令包保持 1-to-1 生命周期，不依赖本机宿主目标且不投影到任何宿主 marketplace。托管命令仅支持受管插件包；个人本地执行器通过本地 Catalog 或开发源以 `kind: "command"` 插件托管（原 `cmdu_` 用户手工注册入口已移除，既有 `<AW_HOME>/commands/users/` 遗留目录不会被自动删除，可由用户手工核对清理或使用旧版 CLI 移除）。
 
-作者在 Plugin Manifest v4 的 `requires.aw.capabilities` 声明 `aw.managed-commands.v3`（独立命令插件同时声明 `aw.command-plugin.v1`）。用 `aw dev plugin capabilities --surface managed-commands --json` 查询字段和限制，用 `aw command --help` 查询本机 CLI。`agent-subagent` 的业务参数和 Adapter v8 协议见 [Guide 运行生命周期](../../plugins/agent-subagent/docs/runtime.md)及[适配器协议](../../plugins/agent-subagent/docs/protocol.md)。
+作者在 Plugin Manifest v4 的 `requires.aw.capabilities` 声明 `aw.managed-commands.v3`（独立命令插件同时使用 `aw.command-plugin.v1`，支持本机 `generic` 的宿主命令同时使用 `aw.managed-commands-generic.v1`）。用 `aw dev plugin capabilities --surface managed-commands --json` 查询字段和限制，用 `aw command --help` 查询本机 CLI。`agent-subagent` 的业务参数和 Adapter v8 协议见 [Guide 运行生命周期](../../plugins/agent-subagent/docs/runtime.md)及[适配器协议](../../plugins/agent-subagent/docs/protocol.md)。
 
 ## 调用与路由
 
@@ -64,7 +64,7 @@ AW 以 `--` 后第一个完整 argv 元素区分大小写地匹配子命令。�
 | --- | --- |
 | 顶层 `kind` | 可选，`"host"`（缺省）或 `"command"`。`"command"` 必填 `command`，自动派生 `aw.command-plugin.v1` 与 `aw.managed-commands.v3`，禁止声明 `platforms`、`command.platforms`、`skills`、`mcpServers`、`extensions`、`artifacts`、`fragmentProviders`、`fragments`、`config.platforms`、任意 `platformOnly: true` 及 `command.runtimeConfig.scope: "platform"`；允许纯公共 `config`、`nativeTools`（仅 `plugin-command`）、`scripts.config.suggestions`、`scripts.node`、`buildConfig`，以及在 `mode: "dynamic"` 时允许 `scripts.artifacts.render` 渲染 `managed-commands` surface。 |
 | `sourceDir` | 必填的 `./` 插件相对目录，内含独立运行所需的文件和依赖。只允许普通文件和目录，链接、受保护或仅供作者使用的路径、顶层 `codex`、`claude`、`agent-skills` 产物根及自带 `.aw/` 均拒绝。AW 保留 `.aw/` 用于注入运行时资源。 |
-| `platforms` | 仅 `kind: "host"` 允许：插件所支持 Native 平台的非空、无重复子集，缺省为该插件全部 Native 平台。选择集合外的平台或 `generic` 安装时，跳过命令包及它的原生工具依赖。`kind: "command"` 严禁声明此字段。 |
+| `platforms` | 仅 `kind: "host"` 允许：插件支持目标的非空、无重复子集，缺省覆盖全部支持目标。若 `runtimeConfig.scope` 为 `"platform"`，可选目标及缺省值均限于插件支持的 Native 平台。声明或默认包含 `generic` 时，自动派生 `aw.managed-commands-generic.v1`。选择集合外的目标时跳过命令包及其原生工具依赖。`kind: "command"` 严禁声明此字段。 |
 | `mode` | `"static"` 或 `"dynamic"`，必填。 |
 | `routes` | 仅静态模式必填，包含可选 `subcommands`（默认 `[]`）和至多一个 `fallback`。空表合法。子命令 `name` 在包内唯一，匹配 `[A-Za-z][A-Za-z0-9_.-]{0,63}`。 |
 | `refreshKeys` | 仅动态模式必填，可为 `[]`。使用顶层 `config.fields` 中非敏感公共键，且校验依赖也须非敏感且非 `platformOnly`。 |
@@ -123,7 +123,7 @@ AW 以 `--` 后第一个完整 argv 元素区分大小写地匹配子命令。�
 
 ## Skill 引用与宿主权限
 
-在最终 Skill 的 Markdown 中，`{{aw.command}}` 展开为当前包的调用入口，包括代码块在内。仅当 `command.runtimeConfig.scope === "platform"` 时展开为 `aw command run <来源/插件/平台> --`，无运行配置或 `scope === "common"` 时展开为 `aw command run <来源/插件> --`。引用只适用于同一插件有可运行命令且当前目标属于 `command.platforms` 的 Native Skill。空路由导致引用该命令的 Skill 不可用，独立组件继续。Portable 分发需提供独立可用正文和资源。[Portable 合同](plugin-runtime.md)
+在最终 Skill 的 Markdown 中，`{{aw.command}}` 展开为当前包的调用入口，包括代码块在内。仅当 `command.runtimeConfig.scope === "platform"` 时展开为 `aw command run <来源/插件/平台> --`，无运行配置或 `scope === "common"` 时展开为 `aw command run <来源/插件> --`。本机安装时，引用要求同一插件有可运行命令且当前目标属于 `command.platforms`，包括支持平台无关命令的 `generic`。空路由导致引用该命令的 Skill 不可用，独立组件继续。`aw dev skill export --platform generic` 面向没有 AW 的环境，遇到该占位符会返回 `commandReferenceInvalid`。离线分发须提供独立可用的正文和资源。[Portable 合同](plugin-runtime.md)
 
 `extensions.permissions[].allow/ask/deny` 可使用原有的字符串命令前缀或结构化 `{ "argsPrefix": ["export"] }`。结构化项要求 `aw.managed-commands.v3`、`kind: "host"` 插件有 `command` 且目标属于 `command.platforms`。带命令包的插件在 `generic` 上自动跳过继承的结构化权限，普通字符串权限仍参与能力检查。显式为 `generic` 配置托管权限会报错。每个 token 必须匹配 `[A-Za-z0-9_./:@%+=,-]+`。`argsPrefix` 必填。`[]` 明确匹配插件入口的所有直接调用，按实际需要缩小为命名路由或其参数前缀。
 
@@ -193,7 +193,7 @@ AW 只为声明了运行配置的包生成读取器与快照。调用时仅核�
 
 | 操作 | 共享命令包效果 |
 | --- | --- |
-| `aw plugin install` / `aw plugin sync` / `aw plugin sync --rebuild` | 对 `kind: "command"` 无需任何本机 `targets`，在无平台 User 节点发布命令包与 `common` 快照；对 `kind: "host"` 命中 `command.platforms` 时重新计算目标快照（或 `common` 快照）。产物与已安装证据完全相同时保留当前 revision；同插件跨版本切换 `kind` 时拒绝原地转换（`pluginKindConflict`）。 |
+| `aw plugin install` / `aw plugin sync` / `aw plugin sync --rebuild` | 对 `kind: "command"` 无需任何本机 `targets`，在无平台 User 节点发布命令包与 `common` 快照；对 `kind: "host"` 命中 `command.platforms` 时发布同一共享包及其原生工具闭包，并重新计算目标快照或 `common` 快照。`--target generic` 可单独使用，也可与 Native 目标同选。产物与已安装证据完全相同时保留当前 revision；同插件跨版本切换 `kind` 时拒绝原地转换（`pluginKindConflict`）。 |
 | 卸载或清理 | 对 `kind: "command"`，`aw plugin remove --scope user`（或下架退役）与命令包保持 1-to-1 生命周期，按“先删内容、最后删 `owner.json`”可重试顺序回收整包（`--only outputs` 无需 `--target` 仅回收包；`--only requirements` 仅删 Intent 保留包供 `status` 呈现）；对 `kind: "host"` 伴生包，平台卸载或清理继续保留共享包，需删除整包时用 `aw command package remove`。 |
 | `aw source sync` | 刷新 Active Catalog。已安装命令包继续使用当前 revision。 |
 | 确认更新到不含 `command` 的宿主插件版本 | 在写锁内按 owner 撤销共享包，包括本次只选择 Portable 部署的更新。撤销后按名查询或执行会报 `commandNotFound`。需要清理损坏残留时，使用回执中的精确 `pkg-id`。 |
@@ -203,7 +203,7 @@ AW 只为声明了运行配置的包生成读取器与快照。调用时仅核�
 
 保存配置只写 Config Store。命令读取上次应用的 snapshot 和路由。配置应用只刷新已安装且存在受影响输入的包，一次最多发布一个新 revision。配置存储分为 `common` 与 `platforms.<target>`（`kind: "command"` 仅允许 `common`）。`--context user` 检查 User 部署，`--context project` 可检查 User 与当前项目，其他项目保留未检查。
 
-- `config apply --platform <target>` 可以刷新该目标的平台快照（对 `kind: "command"` 报错拒绝）。共享动态路由和其他平台的已应用值保持原状。
+- `config apply --platform <target>` 可以刷新所选 Native 目标的平台快照。`--platform generic` 只应用通用 Skill 配置，对 `kind: "command"` 的平台配置请求会报错。共享动态路由和其他平台的已应用值保持原状。
 - 没有 `--platform` 时，公共 `refreshKeys` 的变化触发一次动态重渲染，并在本次可见部署中刷新受影响的 Skill 和权限；`scope: "common"` 的运行配置键变化刷新 `common.json` 并发布新 `revision`；`scope: "platform"` 的公共键变化重算已发布且受影响的平台快照。
 - 刷新前先核对当前 Active Catalog，按顺序处理 `sourceActiveUnavailable` 或 `pluginUnavailable`、原生工具闭包变更 `nativeToolSyncRequired`、版本或来源内容差异 `configApplyVersionMismatch`。核验失败时保留旧包和已保存配置。按诊断同步来源或先更新插件/共享包，再重试应用。[配置写入与回执](../maintainers/architecture/config-and-status.md)
 

@@ -186,7 +186,8 @@ export async function materializeProfilePluginComponents(options: {
     for (const raw of rawUnits) {
       const { unit, prepared, request: { capabilities } } = raw;
       const finalized = await finalizePlatformSkillProducers({
-        ...options, renderUnit: unit, prepared, agentBinding: skillAgentBinding(raw, rawUnits),
+        ...options, portable: options.portable && options.commandRecord === undefined,
+        renderUnit: unit, prepared, agentBinding: skillAgentBinding(raw, rawUnits),
         skillWorkRoot: path.join(options.outputRoot, '.prepare-skills', unit.id.replace(/[^a-z0-9]/gu, '')),
       });
       preparedUnits.push({ unit, capabilities, finalized });

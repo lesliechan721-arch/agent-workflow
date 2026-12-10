@@ -631,9 +631,15 @@ export async function analyzePluginConfigMutationImpact(options: {
         : await matches(target.runtimeConfigKeys)
           || (await Promise.all(target.runtimeConfigPlatforms.map((platform) => matches(target.runtimeConfigKeys, platform)))).some(Boolean);
       if (routesChanged || runtimeChanged) affectedCommandPackages.push(target);
-      if (routesChanged) for (const visible of visibleTargets) {
-        if (visible.pluginName === target.producer.pluginName && command?.platforms.includes(visible.platform)
-          && configValidationProfiles(plugin, preferences).includes(visible.platform)) affectedTargets.push(visible);
+      if (routesChanged) {
+        const profiles = configValidationProfiles(plugin, preferences);
+        for (const visible of visibleTargets) {
+          if (visible.pluginName === target.producer.pluginName && command?.platforms.includes(visible.platform)
+            && profiles.includes(visible.platform)) affectedTargets.push(visible);
+        }
+        if (command?.platforms.includes('generic') && profiles.includes('generic')) {
+          affectedGenericTargets.push(...visibleGenericTargets.filter(({ pluginName }) => pluginName === target.producer.pluginName));
+        }
       }
     }
     // Common edits bind every active profile even when no installed output currently consumes it.

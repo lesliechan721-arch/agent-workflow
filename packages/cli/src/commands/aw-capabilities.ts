@@ -60,6 +60,7 @@ export const IMPLEMENTED_AW_CAPABILITIES = [
   'aw.platform-render-context.v3',
   'aw.artifact-fragments.v1',
   'aw.managed-commands.v3',
+  'aw.managed-commands-generic.v1',
   'aw.command-plugin.v1',
   'aw.native-tools.v3',
   'aw.claude.sandbox-exclusions.v1',

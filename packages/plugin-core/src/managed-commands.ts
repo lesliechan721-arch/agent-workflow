@@ -5,7 +5,7 @@ import fs from 'fs-extra';
 
 import { applyPlatformOverride } from './platform-entries.js';
 import { getPluginConfigDependencyKeys, selectPluginConfigProfile } from './plugin-config.js';
-import { NATIVE_PLATFORM_TARGETS, resolvePluginKind, resolveSupportedNativePlatforms, resolveSupportedPlatforms } from './platform-support.js';
+import { NATIVE_PLATFORM_TARGETS, normalizePlatformTargets, resolvePluginKind, resolveSupportedNativePlatforms, resolveSupportedPlatforms } from './platform-support.js';
 import { isOsMetadataFileName, readDirectoryEntries } from './fs-entries.js';
 import { isSkillAuthorOnlyPath } from './skill-authoring.js';
 import { DEFAULT_NATIVE_TOOL_READER, normalizeNativeToolClosure, type NativeToolClosure } from './native-tools.js';
@@ -41,7 +41,7 @@ export interface CommandRuntimeConfig {
 
 interface PluginCommandBase {
   sourceDir: string;
-  platforms: PlatformName[];
+  platforms: PlatformTarget[];
   runtimeConfig?: Required<CommandRuntimeConfig>;
 }
 
@@ -320,16 +320,6 @@ export function normalizePluginCommand(value: unknown, manifest: Pick<PluginMani
     throw new Error('Invalid command.sourceDir: protected or author-only directory.');
   }
   const pluginKind = resolvePluginKind(manifest);
-  let platforms: PlatformName[] = [];
-  if (pluginKind === 'command') {
-    if (input.platforms !== undefined) throw new Error('Invalid command.platforms: forbidden for command plugins.');
-  } else {
-    const supported = resolveSupportedNativePlatforms(manifest);
-    platforms = input.platforms === undefined ? [...supported] : nativePlatforms(input.platforms, 'command.platforms');
-    if (platforms.length === 0 || platforms.some((platform) => !supported.has(platform))) {
-      throw new Error('Invalid command.platforms: expected a non-empty subset of supported Native platforms.');
-    }
-  }
   let runtimeConfig: PluginCommand['runtimeConfig'];
   if (input.runtimeConfig !== undefined) {
     const config = object(input.runtimeConfig, 'command.runtimeConfig', ['scope', 'keys']);
@@ -339,6 +329,18 @@ export function normalizePluginCommand(value: unknown, manifest: Pick<PluginMani
       throw new Error('Invalid command.runtimeConfig.scope: command plugins require common.');
     }
     runtimeConfig = { scope, keys: configKeys(config.keys, 'command.runtimeConfig.keys', true) };
+  }
+  let platforms: PlatformTarget[] = [];
+  if (pluginKind === 'command') {
+    if (input.platforms !== undefined) throw new Error('Invalid command.platforms: forbidden for command plugins.');
+  } else {
+    const platformScoped = runtimeConfig?.scope === 'platform';
+    const supported: ReadonlySet<PlatformTarget> = platformScoped ? resolveSupportedNativePlatforms(manifest) : resolveSupportedPlatforms(manifest);
+    platforms = input.platforms === undefined ? [...supported] : normalizePlatformTargets(input.platforms, 'command.platforms');
+    if (platforms.length === 0 || platforms.some((platform) => !supported.has(platform))) {
+      const targets = platformScoped ? 'supported Native platforms' : 'supported platforms';
+      throw new Error(`Invalid command.platforms: expected a non-empty subset of ${targets}.`);
+    }
   }
   const base = { sourceDir, platforms, ...(runtimeConfig ? { runtimeConfig } : {}) };
   return mode === 'static'
@@ -517,7 +519,7 @@ export function assertManagedCommandPlatform(
   field: string,
 ): void {
   if (!manifest.command) throw new Error(`Invalid ${field}: requires a command declaration.`);
-  if (platform === 'generic' || !manifest.command.platforms.includes(platform)) {
+  if (!manifest.command.platforms.includes(platform)) {
     throw new Error(`Invalid ${field}: ${platform} is outside command.platforms.`);
   }
 }
@@ -552,7 +554,9 @@ export function validateManagedCommandManifest(manifest: NormalizedPluginManifes
   if (command?.runtimeConfig) {
     const { scope, keys } = command.runtimeConfig;
     if (scope === 'common') validateKeys(keys, 'command.runtimeConfig.keys');
-    else for (const platform of command.platforms) validateKeys(keys, 'command.runtimeConfig.keys', platform);
+    else for (const platform of command.platforms) {
+      if (platform !== 'generic') validateKeys(keys, 'command.runtimeConfig.keys', platform);
+    }
   }
   for (const [index, permission] of (manifest.extensions?.permissions ?? []).entries()) {
     for (const platform of resolveSupportedPlatforms(manifest)) {
@@ -562,7 +566,11 @@ export function validateManagedCommandManifest(manifest: NormalizedPluginManifes
       const includesManaged = [entry.allow, entry.ask, entry.deny].some((items) =>
         items?.some((item) => typeof item !== 'string'));
       if (includesManaged || (entry.sandbox?.excludedCommands.length ?? 0) > 0) {
-        assertManagedCommandPlatform(manifest, platform, `extensions.permissions[${index}] for ${platform}`);
+        const field = `extensions.permissions[${index}] for ${platform}`;
+        if (platform === 'generic' && permission.agentOverrides?.generic) {
+          throw new Error(`Invalid ${field}: generic overrides cannot use managed command permissions.`);
+        }
+        assertManagedCommandPlatform(manifest, platform, field);
       }
     }
   }

@@ -4,7 +4,7 @@
 
 ## 1. 客户端与可用性
 
-target 为 codex、claude、antigravity、opencode、pi、copilot、grok、generic。具体 Agent 使用原生包或原生扩展，必要宿主资源由 AW 明确托管；generic 仅管理通用 Skills。Native 失败不改走散文件安装。
+target 为 codex、claude、antigravity、opencode、pi、copilot、grok、generic。具体 Agent 使用原生包或原生扩展，必要宿主资源由 AW 明确托管；generic 管理通用 Skills，并可绑定共享的 AW 托管命令包。Native 失败不改走散文件安装。
 
 七个原生目标在 User 和 Project 范围按标准映射处理 Skill、Agent、MCP、Hook 和 Instruction。V3 能力输入由平台协议、AW 标准写入器和已确认宿主限制决定；所有类别及跨类别要求使用同一份二态能力真值。OpenCode 不交付 Agent；generic 仅交付 Skill。现场入口可用性与真实宿主运行取证分别保留；历史取证不进入生产能力输入。作者输入和映射字段见[运行时合同](../../reference/plugin-runtime.md#33-平台能力与具体要求)，结果与恢复见[生命周期](lifecycle.md#平台执行入口与结果)。
 
@@ -131,6 +131,8 @@ Codex 共享 package 单元中的 Agent 引用总是按 user 渲染视图评估�
 | Copilot / copilot-marketplace | 标准1.0包及 com.github.copilot Agents/Hooks/Rules；AW Agent 组合正文 | 本地 Marketplace/install；user 与 repo enabledPlugins 分开；目录更新由新会话/restart读取 |
 | Grok / grok-cli、grok-directory | .grok-plugin 的四类包及同 scope AW rules，AW Agent 组合正文 | user 完整新包发布后按审核计划卸载重装；project .grok/plugins 独占目录；启用、范围授权与实际来源分别观测 |
 | generic / generic-skills | 通用 Skills writer | 精确 owner/digest 写入与清理，无原生注册/激活/加载承诺 |
+
+本机 `generic` 生命周期在插件的 `command.platforms` 命中时使用共享命令包，并将 Skill 的 `{{aw.command}}` 绑定到两段 `<source/plugin>` 选择器。混选 Native 时各目标使用同一份包，平台级快照只支持 Native。独立的 `aw dev skill export --platform generic` 要求 Skill 可离线使用，有命令占位符时拒绝导出。见[托管命令](../../reference/managed-commands.md)。
 
 表格定义固定适配方式。AW 检查实际入口、scope 和组件映射后发布可交付的内容，并记录具体缺口。各版本、宿主和产品面的会话资格另按实际证据记录。
 

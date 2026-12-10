@@ -347,6 +347,8 @@ export async function executeJointRecovery(plan: RecoveryPlan,
           catalogReadScope: preparation.catalogReadScope,
           platformRebuildSession: checked.runtime.platformRebuildSession, packagePreparationCache: checked.runtime.packagePreparationCache,
           commandPackagePlatforms: checked.runtime.commandPackagePlatforms,
+          scheduledCommandPackages: checked.runtime.scheduledCommandPackages,
+          managedCommandProducerCache: checked.runtime.managedCommandProducerCache ?? performanceRuntime.managedCommandProducerCache,
           retainCommandPackages: checked.runtime.retainCommandPackages };
         runtime.managedCommandProducerCache ??= new Map();
         const executionEpoch = runtime.nativeObservationBatch?.writeEpoch;
@@ -426,7 +428,7 @@ export async function executeJointRecovery(plan: RecoveryPlan,
         receipt.recoveryActions = [...new Set([...receipt.recoveryActions,
           ...receipt.commandResults.flatMap((result) => result.recoveryActions)])];
         receipt.ok &&= receipt.commandResults.every((result) => result.state === 'completed');
-        receipt.outputsMayHaveChanged ||= plan.receipt.outputsMayHaveChanged || packageResults.some(({ action, state }) => action !== 'unchanged' || state === 'partial');
+        receipt.outputsMayHaveChanged ||= plan.receipt.outputsMayHaveChanged || [...commandResults.values()].some(({ action, state }) => action !== 'unchanged' || state === 'partial');
         receipt.errors.push(...results.flatMap((result) => result.targetResults.flatMap((target) => target.blockers)));
         if (interrupted) throw interrupted;
         runtime.signal?.throwIfAborted();

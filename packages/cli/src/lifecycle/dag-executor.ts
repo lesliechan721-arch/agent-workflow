@@ -27,9 +27,9 @@ import { readPlatformPackageContentDigest } from '../utils/platform-empty-state.
 
 type Position = Pick<RecoveryTarget, 'pluginId' | 'agent' | 'scope'>;
 const positionKey = ({ pluginId, agent, scope }: Position) => [pluginId, agent, scope].join('\0');
-type PackageTarget = NonNullable<RebuildCommandRuntime['configApplyPackages']>['targets'][number];
+type PackageTarget = NonNullable<RebuildCommandRuntime['scheduledCommandPackages']>['targets'][number];
 function consumesPackage(target: Position, entry: PackageTarget): boolean {
-  return target.pluginId === entry.pluginId && target.agent !== 'generic' && entry.platforms.includes(target.agent)
+  return target.pluginId === entry.pluginId && entry.platforms.includes(target.agent)
     && (target.scope === entry.scope || entry.scope === 'user');
 }
 
@@ -217,7 +217,7 @@ export async function executeJointInstall(options: {
   for (const cleanup of options.surplusCleanups) {
     if (!groups.some((group) => group.child === cleanup)) throw new Error('dependencyContractInvalid: retirement without a reviewed provider');
   }
-  const packages = options.runtime.configApplyPackages;
+  const packages = options.runtime.scheduledCommandPackages;
   const entries = packages?.targets ?? [];
   const packageNodes = new Map(options.actionGraph.nodes.flatMap((node) => node.kind === 'command-package'
     ? [[node.packageId ?? node.pluginId, node] as const] : []));
@@ -558,7 +558,15 @@ export async function executeJointInstall(options: {
             ? recheckInheritedProviders({ pluginId: identity.pluginId, agent: identity.platform, scope: identity.scope }, callSignal) : Promise.resolve(undefined) };
         const ownedPackages = (identity: { pluginId?: string; platform: Position['agent']; scope: Position['scope'] }) =>
           group.packages.filter((entry) => consumesPackage({ pluginId: identity.pluginId ?? '', agent: identity.platform, scope: identity.scope }, entry));
-        if (group.packages.length) childRuntime.nativeTargetExecution = {
+        if (generic) {
+          for (const entry of group.packages) {
+            const consumers = group.targets.filter((target) => consumesPackage(target, entry));
+            if (consumers.some((target) => !target.blockers.length)) await applyStandalone(entry);
+            if (packageFailed(entry)) for (const target of consumers) {
+              target.blockers.push({ code: 'commandPackageProviderNotSatisfied', message: '所需托管命令包未完成。' });
+            }
+          }
+        } else if (group.packages.length) childRuntime.nativeTargetExecution = {
           produces: (identity) => ownedPackages(identity).length > 0,
           async beforeApply(identity) {
             const results: CommandProducerResult[] = [];

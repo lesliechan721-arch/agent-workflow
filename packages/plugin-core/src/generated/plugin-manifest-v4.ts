@@ -270,13 +270,13 @@ capabilitySetDigest: string
  */
 export type PluginCommand = ({
 sourceDir: PluginPath
-platforms?: ("codex" | "claude" | "antigravity" | "opencode" | "pi" | "copilot" | "grok")[]
+platforms?: ("codex" | "claude" | "antigravity" | "opencode" | "pi" | "copilot" | "grok" | "generic")[]
 runtimeConfig?: CommandRuntimeConfig
 mode: "static"
 routes: CommandRoutes
 } | {
 sourceDir: PluginPath
-platforms?: ("codex" | "claude" | "antigravity" | "opencode" | "pi" | "copilot" | "grok")[]
+platforms?: ("codex" | "claude" | "antigravity" | "opencode" | "pi" | "copilot" | "grok" | "generic")[]
 runtimeConfig?: CommandRuntimeConfig
 mode: "dynamic"
 refreshKeys: string[]

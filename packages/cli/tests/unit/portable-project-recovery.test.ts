@@ -25,7 +25,8 @@ vi.mock('../../src/portable/materializer.js', () => ({
     return { source: { kind: 'catalog-snapshot', sourceId: 'team', catalogSourceIdentity: portableJsonDigest('catalog'),
       logicalIdentity: 'team-catalog', snapshotDigest: portableJsonDigest(state.content + JSON.stringify(state.skills)),
       workspaceIdentity: 'workspace', workspaceSourceIdentity: portableJsonDigest('workspace') },
-    subject: { plugin: 'root' }, profile: { kind: 'portable', platform: options.platform,
+    subject: { plugin: 'root' }, localCommandRecords: {},
+    profile: { kind: 'portable', platform: options.platform,
       id: `${options.platform}-${options.scope}`, scope: options.scope,
       inputDigest: portableJsonDigest({ content: state.content, platform: options.platform, scope: options.scope }) } };
   },

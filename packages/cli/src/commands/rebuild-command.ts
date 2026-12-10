@@ -260,8 +260,8 @@ export type RebuildCommandRuntime = Partial<RebuildExecutionContext> & {
     beforeApply(identity: RebuildTargetIdentity): Promise<CommandProducerResult[]>;
     blocked?(identity: RebuildTargetIdentity, code: string): CommandProducerResult[];
   };
-  configApplyPackages?: {
-    targets: Array<{ pluginId: string; scope: Scope; packageId: string; keepRevision?: boolean; platforms: PlatformName[]; dependencies: string[];
+  scheduledCommandPackages?: {
+    targets: Array<{ pluginId: string; scope: Scope; packageId: string; keepRevision?: boolean; platforms: PlatformTarget[]; dependencies: string[];
       blocker?: { code: string; message: string } }>;
     evidence: unknown;
     execute(pluginId: string, scope: Scope, token: AwHomeMutationToken, packageId?: string): Promise<CommandProducerResult[]>;
@@ -3553,7 +3553,7 @@ async function runRebuildCommandInSession(
         batchInstallPlatform: options.runtime?.batchInstallPlatform,
         commandPackagePlatforms: options.runtime?.commandPackagePlatforms,
         retainCommandPackages: options.runtime?.retainCommandPackages,
-        configApply: options.runtime?.configApply ?? !!options.runtime?.configApplyPackages,
+        configApply: options.runtime?.configApply,
         packagePreparationCache: options.runtime?.packagePreparationCache,
         preparedArtifactRenderResults: options.runtime?.preparedArtifactRenderResults,
         interruption: options.runtime?.interruption,
@@ -3874,7 +3874,7 @@ async function runRebuildCommandInSession(
             state = resolvedInspection.state;
             errorCode ??= 'dependencyNotReady';
           }
-          const configPackageBlocker = options.runtime?.configApplyPackages?.targets.find((target) =>
+          const configPackageBlocker = options.runtime?.scheduledCommandPackages?.targets.find((target) =>
             target.pluginId === entry.pluginId && target.platforms.includes(platform))?.blocker;
           if (!configPackageBlocker
             && entry.plugin.manifest.config

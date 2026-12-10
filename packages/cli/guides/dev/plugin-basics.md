@@ -26,7 +26,7 @@ aw dev skill create --plugin demo --skill-name review --skill-description "说�
 | 平台范围 | 顶层 `platforms` 省略或 `[]` 代表全部 8 个标准目标（`codex`、`claude`、`antigravity`、`opencode`、`pi`、`copilot`、`grok`、`generic`） | 禁止声明 `platforms` 与 `command.platforms`（查询 `targets` 为 `[]` 属正常语义） |
 | 依赖边界 | `dependencies` 为同源插件名数组，被依赖宿主插件须覆盖消费方全部平台 | 仅可依赖同源 `kind: "command"`；允许被同源 `host` 插件（含 Project 级安装）依赖 |
 | 禁止字段 | 无额外宿主限制 | 禁止 `skills`、`mcpServers`、`extensions`、`artifacts`、`fragmentProviders`、`fragments`、`config.platforms`、任意 `platformOnly: true` 及 `command.runtimeConfig.scope: "platform"` |
-| 自动派生能力 | `aw.plugin-manifest.v4`（加实际声明组件/配置能力） | 额外自动派生 `aw.command-plugin.v1` 与 `aw.managed-commands.v3` |
+| 自动派生能力 | `aw.plugin-manifest.v4`（加实际声明组件/配置能力，`generic` 宿主命令另加 `aw.managed-commands-generic.v1`） | 额外自动派生 `aw.command-plugin.v1` 与 `aw.managed-commands.v3` |
 
 - `dependencies` 仅表达**安装与运行期依赖**；构建期共享导入（`buildImports`）不自动建立安装依赖（详见 `aw dev guide build-sharing --json`）。
 
