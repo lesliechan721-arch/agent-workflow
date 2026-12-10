@@ -22,7 +22,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const EXIT_PASS = 0;
@@ -54,7 +54,9 @@ const ALLOWED_TUI_SCENARIOS = new Set([
 const DELIVERY_GATES = Object.freeze({
   'dist': { cmd: 'pnpm', args: ['run', 'test:dist'], description: 'Formal build + Eval/Core/CLI dist contracts & build smoke' },
   'runtime-owner': { cmd: 'pnpm', args: ['run', 'eval:runtime-owner:verify'], description: 'Eval runtime-owner public command-surface & closure check' },
+  'role-boundary': { cmd: 'pnpm', args: ['run', 'eval:role-boundary:verify'], description: 'spawn-subagent role-boundary public contract & closure check' },
   'shipped-catalog': { cmd: process.execPath, args: ['scripts/qualification/shipped-catalog-user.mjs'], description: 'Shipped official Catalog 8-platform capability matrix & agent-subagent v8 projection check' },
+  'cross-plugin-runtime': { kind: 'builtin', description: 'Cross-plugin runtimeExports + skillRuntimeFiles[].import detached cold install, cacheable:true provider byte-change invalidation, and missing-export zero-output failure/recovery' },
   'pack': { cmd: 'pnpm', args: ['run', 'test:smoke:pack:cli'], description: 'CLI tarball content & isolated dependency closure smoke' },
   'authoring': { cmd: 'pnpm', args: ['run', 'test:smoke:authoring:external'], description: 'External Workspace v1 authoring -> catalog -> project install smoke' },
   'plugin-scripts': { cmd: 'pnpm', args: ['run', 'test:smoke:plugin-scripts'], description: 'Plugin scripts staging & bundle dependency closure smoke' },
@@ -587,6 +589,35 @@ async function runCliLifecycle(ctx) {
       });
     }
 
+    // S00b-S00d: Offline developer guide catalog (8 topics, --with-capabilities, unknown topic exit 2)
+    const devGuideList = execStep('S00b-dev-guide-list', [
+      'dev', 'guide', '--list', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.guide' });
+    const guideTopicIds = (devGuideList.json.data?.items ?? []).map((item) => item.id);
+    const expectedGuideTopics = [
+      'plugin-basics', 'components', 'config', 'projection',
+      'managed-commands', 'native-tools', 'build-sharing', 'catalog-release',
+    ];
+    if (devGuideList.json.data?.mode !== 'list' || guideTopicIds.join(',') !== expectedGuideTopics.join(',')) {
+      throw new AssertionFailure('S00b dev guide --list did not expose expected 8 guide topics', devGuideList.json.data);
+    }
+    const devGuideShow = execStep('S00c-dev-guide-show-caps', [
+      'dev', 'guide', 'plugin-basics', '--with-capabilities', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.guide' });
+    if (devGuideShow.json.data?.mode !== 'show'
+      || devGuideShow.json.data?.topic?.id !== 'plugin-basics'
+      || !devGuideShow.json.data?.topic?.content?.trim()
+      || !devGuideShow.json.data?.capabilities
+      || Object.keys(devGuideShow.json.data.capabilities).length === 0) {
+      throw new AssertionFailure('S00c dev guide plugin-basics --with-capabilities missing topic content or capabilities', devGuideShow.json.data);
+    }
+    const devGuideUnknown = execStep('S00d-dev-guide-unknown-neg', [
+      'dev', 'guide', 'nonexistent-topic', '--json',
+    ], { expectedExit: 2, expectedStatus: 'failed', expectedCommand: 'dev.guide' });
+    if (!devGuideUnknown.json.diagnostics.some((d) => d.code === 'unknownGuideTopic')) {
+      throw new AssertionFailure('S00d expected unknownGuideTopic diagnostic for unknown dev guide topic', devGuideUnknown.json);
+    }
+
     // S01-S02: Create isolated catalog workspace and plugin with config API
     execStep('S01-catalog-create', [
       'dev', 'catalog', 'create', '--workspace-root', sandbox.workspace,
@@ -645,7 +676,46 @@ async function runCliLifecycle(ctx) {
       'dev', 'catalog', 'status', '--workspace-root', sandbox.workspace, '--json',
     ], { cwd: sandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.status' });
 
-    // S09-S11: Source add -> sync -> 8-platform target list -> corrupted preferences fail-closed & --none reset -> target set generic
+    // S08b-S08c: CI-First Catalog workflow generator (init-ci create + existing workflow block)
+    const initCi = execStep('S08b-catalog-init-ci', [
+      'dev', 'catalog', 'init-ci', '--provider', 'github', '--workspace-root', sandbox.workspace, '--json',
+    ], { cwd: sandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.init-ci' });
+    const workflowFile = initCi.json.data?.workflowPath;
+    if (initCi.json.data?.action !== 'created' || !workflowFile || !fs.existsSync(workflowFile)
+      || !fs.readFileSync(workflowFile, 'utf8').includes('aw dev catalog publish ci')) {
+      throw new AssertionFailure('S08b dev catalog init-ci did not create expected GitHub Actions catalog workflow', initCi.json.data);
+    }
+    const initCiExists = execStep('S08c-catalog-init-ci-exists-blocked', [
+      'dev', 'catalog', 'init-ci', '--provider', 'github', '--workspace-root', sandbox.workspace, '--json',
+    ], { cwd: sandbox.workspace, expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'dev.catalog.init-ci' });
+    if (!initCiExists.json.diagnostics.some((d) => d.code === 'ciWorkflowAlreadyExists')) {
+      throw new AssertionFailure('S08c expected ciWorkflowAlreadyExists when workflow already exists without --force', initCiExists.json);
+    }
+
+    // S08d-S08g: Workspace development source lifecycle (unactivated sync blocked -> activate -> sync reused -> deactivate)
+    const unactivatedDevSync = execStep('S08d-dev-source-sync-unactivated', [
+      'dev', 'source', 'sync', '--workspace-root', sandbox.workspace, '--json',
+    ], { cwd: sandbox.workspace, expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'dev.source.sync' });
+    if (!unactivatedDevSync.json.diagnostics.some((d) => d.code === 'devSourceNotActivated')) {
+      throw new AssertionFailure('S08d expected devSourceNotActivated before dev source activate', unactivatedDevSync.json);
+    }
+    const devActivate = execStep('S08e-dev-source-activate', [
+      'dev', 'source', 'activate', '--workspace-root', sandbox.workspace, '--source-id', 'verify-dev', '--yes', '--json',
+    ], { cwd: sandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.source.activate' });
+    if (devActivate.json.data?.source?.id !== 'verify-dev' || devActivate.json.data?.active?.ready !== true) {
+      throw new AssertionFailure('S08e dev source activate did not activate verify-dev', devActivate.json.data);
+    }
+    const devSyncReused = execStep('S08f-dev-source-sync-reused', [
+      'dev', 'source', 'sync', '--workspace-root', sandbox.workspace, '--json',
+    ], { cwd: sandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.source.sync' });
+    if (devSyncReused.json.data?.sourceId !== 'verify-dev' || devSyncReused.json.data?.snapshot?.action !== 'reused') {
+      throw new AssertionFailure('S08f dev source sync did not reuse current snapshot for verify-dev', devSyncReused.json.data);
+    }
+    execStep('S08g-dev-source-deactivate', [
+      'dev', 'source', 'deactivate', '--workspace-root', sandbox.workspace, '--yes', '--json',
+    ], { cwd: sandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.source.deactivate' });
+
+    // S09-S11: Source add -> sync -> plugin guide -> 8-platform target list -> corrupted preferences fail-closed & --none reset -> target set generic
     execStep('S09-source-add', [
       'source', 'add', 'verify-local', '--path', snapDir, '--no-auto-check', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.add' });
@@ -653,6 +723,18 @@ async function runCliLifecycle(ctx) {
     execStep('S10-source-sync', [
       'source', 'sync', 'verify-local', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.sync' });
+
+    // S10b: Active Catalog offline plugin guide (readme-fallback + config.fields.hasDefault)
+    const pluginGuide = execStep('S10b-plugin-guide-read', [
+      'plugin', 'guide', 'verify-local/probe-plugin', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.guide' });
+    const apiKeyField = pluginGuide.json.data?.config?.fields?.find((field) => field.key === 'apiKey');
+    if (pluginGuide.json.data?.pluginId !== 'verify-local/probe-plugin'
+      || pluginGuide.json.data?.guide?.source !== 'readme-fallback'
+      || pluginGuide.json.data?.guide?.untrustedAuthorContent !== true
+      || !apiKeyField || apiKeyField.required !== true || apiKeyField.hasDefault !== false || apiKeyField.sensitive !== true) {
+      throw new AssertionFailure('S10b plugin guide did not expose expected readme-fallback or apiKey config metadata', pluginGuide.json.data);
+    }
 
     const targetList = execStep('S11a-target-list-platforms', [
       'target', 'list', '--json',
@@ -1255,6 +1337,69 @@ rl.on('line', (line) => {
   if (mode === null) {
     mode = frame.type;
     if (frame.type === 'introspect') {
+      const modeIdx = (frame.args ?? []).indexOf('--introspect-mode');
+      const introspectMode = modeIdx >= 0 ? frame.args[modeIdx + 1] : null;
+      const statePath = modeIdx >= 0 ? frame.args[modeIdx + 2] : null;
+      if (introspectMode && statePath) {
+        let state = { attempts: 0, pids: [] };
+        try {
+          state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+        } catch {
+          // first attempt
+        }
+        state.attempts = (state.attempts ?? 0) + 1;
+        state.pids = [...(state.pids ?? []), process.pid];
+        const tmpState = statePath + '.' + process.pid + '.tmp';
+        fs.writeFileSync(tmpState, JSON.stringify(state) + '\\n', 'utf8');
+        fs.renameSync(tmpState, statePath);
+        const holdUntilKilled = () => {
+          const initialPpid = process.ppid;
+          const parentWatch = setInterval(() => {
+            if (process.ppid !== initialPpid || process.ppid === 1) process.exit(0);
+          }, 200);
+          parentWatch.unref();
+          setTimeout(() => process.exit(0), 25_000);
+        };
+        if (introspectMode === 'timeout-always') {
+          holdUntilKilled();
+          return;
+        }
+        if (introspectMode === 'timeout-once') {
+          if (state.attempts === 1) {
+            holdUntilKilled();
+            return;
+          }
+          emit('introspection', {
+            status: 'supported',
+            environment: { status: 'available' },
+            defaultModel: 'probe-retry-ok',
+            defaultEffort: 'low',
+            models: [
+              {
+                id: 'probe-retry-ok',
+                efforts: ['low', 'medium'],
+                defaultEffort: 'low',
+                isDefault: true,
+                displayName: 'Probe Retry OK',
+              },
+            ],
+          });
+          rl.close();
+          process.exit(0);
+        }
+        if (introspectMode === 'fast-timeout') {
+          emit('introspection', {
+            status: 'supported',
+            environment: { status: 'unavailable', code: 'backendTimeout' },
+            models: [],
+            diagnostics: [
+              { code: 'backendTimeout', message: 'Simulated fast backend timeout secret=DO_NOT_LEAK_PROBE_TOKEN' },
+            ],
+          });
+          rl.close();
+          process.exit(0);
+        }
+      }
       emit('introspection', {
         status: 'supported',
         environment: { status: 'available' },
@@ -1599,10 +1744,22 @@ async function runSubagentV8(ctx) {
       throw new AssertionFailure(`V08 expected default subagentRetentionHours=72, got ${JSON.stringify(effectiveRetention)}`, retentionCfg.json.data);
     }
 
+    const subagentGuide = execAw('V08b-plugin-guide-agent-guide', [
+      'plugin', 'guide', 'staged/agent-subagent', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.guide' });
+    const guideRetentionField = subagentGuide.json.data?.config?.fields?.find((f) => f.key === 'subagentRetentionHours');
+    if (subagentGuide.json.data?.guide?.source !== 'agent-guide'
+      || subagentGuide.json.data?.guide?.relativePath !== './docs/agent-guide.md'
+      || subagentGuide.json.data?.guide?.untrustedAuthorContent !== true
+      || guideRetentionField?.hasDefault !== true) {
+      throw new AssertionFailure('V08b staged/agent-subagent plugin guide did not expose agent-guide source and hasDefault metadata', subagentGuide.json.data);
+    }
+
     const partAReport = {
       status: 'pass',
       guideArtifactDigest: guide.artifactDigest,
       acpPresets,
+      agentGuideVerified: true,
       genericSkillDeployed: true,
       genericManagedCommandOmitted: true,
       subagentRetentionHoursDefault: effectiveRetention,
@@ -1801,6 +1958,11 @@ async function runSubagentV8(ctx) {
 
       // V13: Configure the standalone and built-in executors through the public schema.
       const ledgerPath = path.join(sandbox.root, 'probe-v8-ledger.json');
+      const timeoutRecoverStatePath = path.join(sandbox.root, 'introspect-timeout-recover.json');
+      const timeoutAlwaysStatePath = path.join(sandbox.root, 'introspect-timeout-always.json');
+      const timeoutCancelStatePath = path.join(sandbox.root, 'introspect-timeout-cancel.json');
+      const fastTimeoutStatePath = path.join(sandbox.root, 'introspect-fast-timeout.json');
+      const suggestDeadlineStatePath = path.join(sandbox.root, 'introspect-suggest-deadline.json');
       const acpDropReadyPath = path.join(sandbox.project, 'acp-drop-ready.flag');
       const acpDropGoPath = path.join(sandbox.project, 'acp-drop-go.flag');
       const subagentCommands = [
@@ -1820,6 +1982,47 @@ async function runSubagentV8(ctx) {
           args: [ledgerPath],
           communication: false,
           description: 'Probe executor with communication disabled',
+        },
+        {
+          key: 'probe-timeout-recover',
+          adapter: 'plugin',
+          plugin: 'probe-local/probe-v8-adapter',
+          subcommand: 'serve',
+          args: [ledgerPath, '--introspect-mode', 'timeout-once', timeoutRecoverStatePath],
+          description: 'Probe executor that times out once (15s) then succeeds on auto-retry',
+        },
+        {
+          key: 'probe-timeout-always',
+          adapter: 'plugin',
+          plugin: 'probe-local/probe-v8-adapter',
+          subcommand: 'serve',
+          args: [ledgerPath, '--introspect-mode', 'timeout-always', timeoutAlwaysStatePath],
+          description: 'Probe executor that always times out to verify 2-attempt cap within 30s',
+        },
+        {
+          key: 'probe-timeout-cancel',
+          adapter: 'plugin',
+          plugin: 'probe-local/probe-v8-adapter',
+          subcommand: 'serve',
+          args: [ledgerPath, '--introspect-mode', 'timeout-always', timeoutCancelStatePath],
+          description: 'Probe executor cancelled mid-attempt to verify zero retry on cancel',
+        },
+        {
+          key: 'probe-fast-timeout',
+          adapter: 'plugin',
+          plugin: 'probe-local/probe-v8-adapter',
+          subcommand: 'serve',
+          args: [ledgerPath, '--introspect-mode', 'fast-timeout', fastTimeoutStatePath],
+          envFrom: { PROBE_SECRET: 'VERIFY_HOST_PROBE_SECRET' },
+          description: 'Probe executor that immediately returns backendTimeout for config-suggestions budget gate',
+        },
+        {
+          key: 'probe-suggest-deadline',
+          adapter: 'plugin',
+          plugin: 'probe-local/probe-v8-adapter',
+          subcommand: 'serve',
+          args: [ledgerPath, '--introspect-mode', 'timeout-always', suggestDeadlineStatePath],
+          description: 'Probe executor hanging to verify config-suggestions enforces caller deadlineAt without retrying',
         },
         {
           key: 'acp-offline',
@@ -1883,6 +2086,261 @@ async function runSubagentV8(ctx) {
         || !/^probe-fast \[default\]/m.test(folded) || !/^probe-peer\b/m.test(folded)
         || /^probe-(fast|peer).*\[(?:efforts|tier_efforts|default_effort)=/m.test(folded)) {
         throw new AssertionFailure('V14d inspect text must fold both common effort labels into the executor header', folded);
+      }
+
+      // V14e-V14g: Real-subprocess 15s timeout retry-once, persistent timeout 2-attempt cap (30s budget), and cancel-no-retry (run concurrently)
+      const readProbeState = (stateFile) => {
+        try { return JSON.parse(fs.readFileSync(stateFile, 'utf8')); }
+        catch { return { attempts: 0, pids: [] }; }
+      };
+      const spawnSubAsync = (id, subArgs, { cancelOnAttempt1File = null, timeoutMs = 45_000 } = {}) => new Promise((resolve, reject) => {
+        const fullArgs = [ctx.cliEntry, 'command', 'run', `staged/agent-subagent/${selectedNativeTarget}`, '--', ...subArgs];
+        const startedAt = Date.now();
+        const child = spawn(process.execPath, fullArgs, {
+          cwd: sandbox.project,
+          env: sandbox.env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+        child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+        let cancelSentAt = null;
+        let pollTimer = null;
+        if (cancelOnAttempt1File) {
+          pollTimer = setInterval(() => {
+            const st = readProbeState(cancelOnAttempt1File);
+            if (st.attempts >= 1 && cancelSentAt === null) {
+              cancelSentAt = Date.now();
+              clearInterval(pollTimer);
+              pollTimer = null;
+              try { child.kill('SIGTERM'); } catch { /* already exited */ }
+            }
+          }, 50);
+        }
+        const killTimer = setTimeout(() => {
+          if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+          try { child.kill('SIGKILL'); } catch { /* already exited */ }
+          reject(new AssertionFailure(`${id}: timed out after ${timeoutMs}ms`, { stdout: stdout.slice(0, 500), stderr: stderr.slice(0, 500) }));
+        }, timeoutMs);
+        child.once('error', (err) => {
+          clearTimeout(killTimer);
+          if (pollTimer) clearInterval(pollTimer);
+          reject(err);
+        });
+        child.once('close', (code, signal) => {
+          clearTimeout(killTimer);
+          if (pollTimer) clearInterval(pollTimer);
+          const durationMs = Date.now() - startedAt;
+          fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), stdout, 'utf8');
+          fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), stderr, 'utf8');
+          steps.push({
+            id,
+            args: fullArgs.slice(1),
+            exitCode: code,
+            signal,
+            durationMs,
+            status: null,
+            command: null,
+            diagnosticCodes: [],
+          });
+          resolve({ exitCode: code, signal, durationMs, stdout, stderr, cancelSentAt });
+        });
+      });
+
+      const [retryRecoverRes, timeoutCapRes, cancelNoRetryRes] = await Promise.all([
+        spawnSubAsync('V14e-inspect-timeout-retry-recover', ['inspect', '--executor', 'probe-timeout-recover', '--json'], { timeoutMs: 45_000 }),
+        spawnSubAsync('V14f-inspect-timeout-cap-2', ['inspect', '--executor', 'probe-timeout-always', '--json'], { timeoutMs: 45_000 }),
+        spawnSubAsync('V14g-inspect-cancel-no-retry', ['inspect', '--executor', 'probe-timeout-cancel', '--json'], {
+          cancelOnAttempt1File: timeoutCancelStatePath,
+          timeoutMs: 20_000,
+        }),
+      ]);
+
+      // Verify V14e: 15s single-attempt timeout -> auto-retry once -> succeeds on attempt 2
+      if (retryRecoverRes.exitCode !== 0) {
+        throw new AssertionFailure(`V14e expected exit 0 after retry recovery, got ${retryRecoverRes.exitCode}`, retryRecoverRes);
+      }
+      const retryRecoverPayload = JSON.parse(retryRecoverRes.stdout);
+      const retryRecoverState = readProbeState(timeoutRecoverStatePath);
+      if (retryRecoverPayload.environment !== 'available'
+        || retryRecoverPayload.source !== 'dynamic'
+        || !retryRecoverPayload.models?.some((m) => m.id === 'probe-retry-ok')
+        || retryRecoverState.attempts !== 2
+        || retryRecoverRes.durationMs < 14_000
+        || retryRecoverRes.durationMs >= 29_000) {
+        throw new AssertionFailure('V14e inspect did not recover on second attempt after 15s single-attempt timeout', {
+          payload: retryRecoverPayload,
+          state: retryRecoverState,
+          durationMs: retryRecoverRes.durationMs,
+        });
+      }
+
+      // Verify V14f: persistent timeout stops after exactly 2 attempts within 30s budget with sanitized recovery hint
+      if (timeoutCapRes.exitCode !== 0) {
+        throw new AssertionFailure(`V14f expected exit 0 directory response on persistent timeout, got ${timeoutCapRes.exitCode}`, timeoutCapRes);
+      }
+      const timeoutCapPayload = JSON.parse(timeoutCapRes.stdout);
+      const timeoutCapState = readProbeState(timeoutAlwaysStatePath);
+      const timeoutDiag = timeoutCapPayload.diagnostics?.find((d) => d.code === 'introspectionTimeout');
+      if (timeoutCapPayload.environment !== 'unavailable'
+        || timeoutCapPayload.source !== 'unavailable'
+        || !timeoutDiag
+        || !timeoutDiag.message?.includes('retry inspect or omit --model')
+        || timeoutCapState.attempts !== 2
+        || timeoutCapRes.durationMs < 28_000
+        || timeoutCapRes.durationMs >= 42_000) {
+        throw new AssertionFailure('V14f persistent inspect timeout did not cap at 2 attempts within 30s budget', {
+          payload: timeoutCapPayload,
+          state: timeoutCapState,
+          durationMs: timeoutCapRes.durationMs,
+        });
+      }
+
+      // Verify V14g: SIGTERM cancellation stops probe immediately without triggering a retry
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      const cancelState = readProbeState(timeoutCancelStatePath);
+      const cancelLatencyMs = cancelNoRetryRes.cancelSentAt ? Date.now() - cancelNoRetryRes.cancelSentAt : null;
+      const canceledCleanly = cancelNoRetryRes.exitCode === 143 || cancelNoRetryRes.signal === 'SIGTERM';
+      let cancelProbeStillAlive = false;
+      for (const pid of cancelState.pids ?? []) {
+        try {
+          process.kill(pid, 0);
+          cancelProbeStillAlive = true;
+        } catch {
+          // ESRCH expected
+        }
+      }
+      if (!cancelNoRetryRes.cancelSentAt || !canceledCleanly || cancelState.attempts !== 1
+        || cancelNoRetryRes.durationMs >= 10_000 || cancelProbeStillAlive) {
+        throw new AssertionFailure('V14g cancelled inspect must terminate cleanly without retrying or leaking probe process', {
+          exitCode: cancelNoRetryRes.exitCode,
+          signal: cancelNoRetryRes.signal,
+          durationMs: cancelNoRetryRes.durationMs,
+          cancelLatencyMs,
+          state: cancelState,
+          cancelProbeStillAlive,
+        });
+      }
+
+      // V14h1-V14h3: Real staged config-suggestions.mjs subprocess budget gate (no retry on backendTimeout, caller deadlineAt honored, expired deadline skips probe)
+      const configSuggestionsEntry = path.join(guideRoot, 'scripts', 'config-suggestions.mjs');
+      if (!fs.existsSync(configSuggestionsEntry)) {
+        throw new AssertionFailure(`V14h missing staged config-suggestions.mjs at ${configSuggestionsEntry}`);
+      }
+      const commandHost = {
+        schemaVersion: 1,
+        nodeExecutable: process.execPath,
+        cliEntry: ctx.cliEntry,
+        awHome: sandbox.env.AW_HOME,
+      };
+      const runSuggestStep = (id, requestBody, { timeoutMs = 15_000, extraEnv = {} } = {}) => {
+        const res = runCmd(process.execPath, [configSuggestionsEntry], {
+          cwd: sandbox.project,
+          env: { ...sandbox.env, ...extraEnv },
+          input: JSON.stringify(requestBody),
+          timeoutMs,
+        });
+        fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
+        fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
+        steps.push({
+          id,
+          args: [],
+          entry: configSuggestionsEntry,
+          exitCode: res.exitCode,
+          durationMs: res.durationMs,
+          status: null,
+          command: null,
+          diagnosticCodes: [],
+        });
+        if (res.exitCode !== 0) {
+          throw new AssertionFailure(`${id}: expected exit code 0, got ${res.exitCode}`, {
+            stdout: res.stdout.slice(0, 500),
+            stderr: res.stderr.slice(0, 500),
+          });
+        }
+        let payload;
+        try {
+          payload = JSON.parse(res.stdout);
+        } catch (err) {
+          throw new AssertionFailure(`${id}: config-suggestions.mjs stdout was not valid JSON (${err.message})`, {
+            stdout: res.stdout.slice(0, 500),
+            stderr: res.stderr.slice(0, 500),
+          });
+        }
+        return { res, payload };
+      };
+
+      const suggestFastTimeout = runSuggestStep('V14h1-config-suggestions-no-retry-fast-timeout', {
+        schemaVersion: 2,
+        provider: 'executor-models',
+        kind: 'scalar',
+        platform: selectedNativeTarget,
+        cwd: sandbox.project,
+        commandHost,
+        dependencyValues: { executor: 'probe-fast-timeout' },
+        providerConfigValues: { subagentCommands },
+        deadlineAt: Date.now() + 8_000,
+      }, { extraEnv: { VERIFY_HOST_PROBE_SECRET: 'DO_NOT_LEAK_PROBE_TOKEN' } });
+      const fastTimeoutState = readProbeState(fastTimeoutStatePath);
+      const fastTimeoutDiag = suggestFastTimeout.payload.diagnostics?.find((d) => d.code === 'backendTimeout');
+      if (suggestFastTimeout.payload.schemaVersion !== 2
+        || suggestFastTimeout.payload.status !== 'unavailable'
+        || !fastTimeoutDiag
+        || !fastTimeoutDiag.message?.includes('Simulated fast backend timeout')
+        || !fastTimeoutDiag.message?.includes('retry inspect or omit --model')
+        || suggestFastTimeout.res.stdout.includes('DO_NOT_LEAK_PROBE_TOKEN')
+        || fastTimeoutState.attempts !== 1) {
+        throw new AssertionFailure('V14h1 config-suggestions must preserve sanitized backend timeout cause + hint, redact envFrom secrets, and never retry', {
+          payload: suggestFastTimeout.payload,
+          state: fastTimeoutState,
+        });
+      }
+
+      const suggestShortDeadline = runSuggestStep('V14h2-config-suggestions-caller-deadline', {
+        schemaVersion: 2,
+        provider: 'executor-models',
+        kind: 'scalar',
+        platform: selectedNativeTarget,
+        cwd: sandbox.project,
+        commandHost,
+        dependencyValues: { executor: 'probe-suggest-deadline' },
+        providerConfigValues: { subagentCommands },
+        deadlineAt: Date.now() + 2_200,
+      });
+      const suggestDeadlineState = readProbeState(suggestDeadlineStatePath);
+      if (suggestShortDeadline.payload.schemaVersion !== 2
+        || suggestShortDeadline.payload.status !== 'unavailable'
+        || !suggestShortDeadline.payload.diagnostics?.some((d) => d.code === 'introspectionTimeout')
+        || suggestDeadlineState.attempts !== 1
+        || suggestShortDeadline.res.durationMs >= 6_000) {
+        throw new AssertionFailure('V14h2 config-suggestions did not enforce caller deadlineAt without retrying', {
+          payload: suggestShortDeadline.payload,
+          state: suggestDeadlineState,
+          durationMs: suggestShortDeadline.res.durationMs,
+        });
+      }
+
+      const suggestExpired = runSuggestStep('V14h3-config-suggestions-expired-deadline', {
+        schemaVersion: 2,
+        provider: 'executor-models',
+        kind: 'scalar',
+        platform: selectedNativeTarget,
+        cwd: sandbox.project,
+        commandHost,
+        dependencyValues: { executor: 'probe-suggest-deadline' },
+        providerConfigValues: { subagentCommands },
+        deadlineAt: Date.now() - 1_000,
+      });
+      const suggestExpiredState = readProbeState(suggestDeadlineStatePath);
+      if (suggestExpired.payload.schemaVersion !== 2
+        || suggestExpired.payload.status !== 'unavailable'
+        || !suggestExpired.payload.diagnostics?.some((d) => d.code === 'introspectionTimeout')
+        || suggestExpiredState.attempts !== 1) {
+        throw new AssertionFailure('V14h3 config-suggestions with expired deadlineAt must fail immediately without launching a probe', {
+          payload: suggestExpired.payload,
+          state: suggestExpiredState,
+        });
       }
 
       // V15: Reject the retired flag and honor policy-disabled communication.
@@ -2303,6 +2761,13 @@ async function runSubagentV8(ctx) {
         status: 'pass',
         nativeTarget: selectedNativeTarget,
         permissionsVerified,
+        introspectionResilience: {
+          timeoutRetryAttempts: retryRecoverState.attempts,
+          persistentTimeoutAttempts: timeoutCapState.attempts,
+          cancelAttempts: cancelState.attempts,
+          configSuggestionsFastTimeoutAttempts: fastTimeoutState.attempts,
+          configSuggestionsCallerDeadlineAttempts: suggestDeadlineState.attempts,
+        },
         handle,
         executions: [execA, execB, execC],
         interactiveHandle: handle2,
@@ -2406,18 +2871,396 @@ function runTuiPty(ctx) {
   return JSON.parse(res.stdout);
 }
 
-function runDelivery(ctx) {
+async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
+  const gateDir = path.join(evidenceSubdir, 'cross-plugin-runtime');
+  fs.mkdirSync(gateDir, { recursive: true });
+  const stagedCatalogSrc = path.join(ctx.repoRoot, 'packages/cli/plugins-dist');
+  const providerSourceRel = 'plugins/dev-workflow/shared/references/feedback-backlog.md';
+  const consumerManifestRel = 'plugins/agent-skill-toolkit/.agents-plugin/plugin.json';
+  const projectedRel = 'packages/cli/plugins-dist/plugins/agent-skill-toolkit/skills/reflect-agent-skill/references/feedback-backlog.md';
+  const providerSourceAbs = path.join(ctx.repoRoot, providerSourceRel);
+  const stampRel = '.release/cache/build-stamp.json';
+  const stampAbs = path.join(ctx.repoRoot, stampRel);
+  if (!fs.existsSync(path.join(stagedCatalogSrc, 'catalog-manifest.json')) || !fs.existsSync(stampAbs) || !fs.existsSync(providerSourceAbs)) {
+    throw new BlockedError('cross-plugin-runtime requires a fresh formal build (plugins-dist, build-stamp.json) and official dev-workflow provider source.');
+  }
+
+  const steps = [];
+  const logLines = [];
+  const log = (line) => { logLines.push(line); };
+  const sandboxes = [];
+
+  const runCli = (id, sandbox, args, { cwd = sandbox.project, expectedExit, expectedStatus, expectedCommand } = {}) => {
+    const res = runCmd(process.execPath, [ctx.cliEntry, ...args], { cwd, env: sandbox.env });
+    fs.writeFileSync(path.join(gateDir, `${id}.stdout.log`), res.stdout, 'utf8');
+    fs.writeFileSync(path.join(gateDir, `${id}.stderr.log`), res.stderr, 'utf8');
+    let json = null;
+    if (args.includes('--json')) {
+      try {
+        json = JSON.parse(res.stdout);
+      } catch {
+        json = null;
+      }
+    }
+    const record = {
+      id,
+      args,
+      exitCode: res.exitCode,
+      durationMs: res.durationMs,
+      status: json?.status ?? (json?.ok === true ? 'success' : json?.ok === false ? 'failed' : null),
+      command: json?.command ?? null,
+    };
+    steps.push(record);
+    if (expectedExit !== undefined && res.exitCode !== expectedExit) {
+      throw new AssertionFailure(`${id}: expected exit ${expectedExit}, got ${res.exitCode}`, {
+        record,
+        stdout: res.stdout.slice(0, 600),
+        stderr: res.stderr.slice(0, 600),
+      });
+    }
+    if (expectedStatus !== undefined && json?.status !== expectedStatus) {
+      throw new AssertionFailure(`${id}: expected status "${expectedStatus}", got "${json?.status}"`, record);
+    }
+    if (expectedCommand !== undefined && json?.command !== expectedCommand) {
+      throw new AssertionFailure(`${id}: expected command "${expectedCommand}", got "${json?.command}"`, record);
+    }
+    return { res, json };
+  };
+
+  try {
+    // -------------------------------------------------------------------------
+    // X01: Detached cold install of consumer (agent-skill-toolkit) WITHOUT installing provider (dev-workflow)
+    // -------------------------------------------------------------------------
+    const coldSandbox = createIsolatedSandbox('aw-verify-xplugin-cold-', ctx.runId, ctx.repoRoot);
+    sandboxes.push(coldSandbox);
+    const gitInit = runCmd('git', ['init', '-q'], { cwd: coldSandbox.project, env: coldSandbox.env });
+    if (gitInit.exitCode !== 0) throw new BlockedError(`git init failed in cold sandbox: ${gitInit.stderr}`);
+
+    const stagedCatalog = path.join(coldSandbox.root, 'staged-catalog');
+    fs.cpSync(stagedCatalogSrc, stagedCatalog, { recursive: true });
+    const stagedIdentity = `sha256:${'2'.repeat(64)}`;
+    writeJson(path.join(stagedCatalog, '.aw-generated.json'), {
+      schemaVersion: 1,
+      kind: 'catalog',
+      workspaceIdentity: stagedIdentity,
+      sourceIdentity: stagedIdentity,
+    });
+
+    runCli('X01a-source-add', coldSandbox, [
+      'source', 'add', 'staged', '--path', stagedCatalog, '--primary', '--no-auto-check', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.add' });
+    runCli('X01b-source-sync', coldSandbox, [
+      'source', 'sync', 'staged', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.sync' });
+    runCli('X01c-target-generic', coldSandbox, [
+      'target', 'set', 'generic', '--context', 'project', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'target.set' });
+    runCli('X01d-install-consumer-only', coldSandbox, [
+      'plugin', 'install', 'staged/agent-skill-toolkit', '--scope', 'project', '--target', 'generic', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
+
+    const statusAfterInstall = runCli('X01e-status-detached', coldSandbox, [
+      'plugin', 'status', '--context', 'project', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.status' });
+    const installedIds = (statusAfterInstall.json.data?.inventory ?? []).map((item) => item.pluginId);
+    if (!installedIds.includes('staged/agent-skill-toolkit')
+      || installedIds.some((id) => id.endsWith('/dev-workflow'))
+      || statusAfterInstall.json.data?.allSatisfied !== true) {
+      throw new AssertionFailure('X01e detached consumer install expected agent-skill-toolkit satisfied without dev-workflow installed', {
+        installedIds,
+        allSatisfied: statusAfterInstall.json.data?.allSatisfied,
+      });
+    }
+
+    const deployedProtocol = path.join(coldSandbox.project, '.agents/skills/reflect-agent-skill/references/feedback-backlog.md');
+    const deployedStat = fs.lstatSync(deployedProtocol);
+    const expectedProviderDigest = sha256File(providerSourceAbs);
+    const deployedDigest = sha256File(deployedProtocol);
+    if (!deployedStat.isFile() || deployedStat.isSymbolicLink() || deployedDigest !== expectedProviderDigest) {
+      throw new AssertionFailure('X01e deployed cross-plugin imported file must be a regular file matching provider bytes', {
+        isFile: deployedStat.isFile(),
+        isSymlink: deployedStat.isSymbolicLink(),
+        expectedProviderDigest,
+        deployedDigest,
+      });
+    }
+
+    runCli('X01f-remove-no-yes-blocked', coldSandbox, [
+      'plugin', 'remove', 'staged/agent-skill-toolkit', '--scope', 'project', '--only', 'outputs', '--target', 'generic', '--json',
+    ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'plugin.remove' });
+    if (!fs.existsSync(deployedProtocol)) {
+      throw new AssertionFailure('X01f unconfirmed remove deleted imported runtime file');
+    }
+    runCli('X01g-remove-confirmed', coldSandbox, [
+      'plugin', 'remove', 'staged/agent-skill-toolkit', '--scope', 'project', '--only', 'outputs', '--target', 'generic', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.remove' });
+    if (fs.existsSync(deployedProtocol)) {
+      throw new AssertionFailure('X01g confirmed remove left imported runtime file behind');
+    }
+    runCli('X01h-reinstall-restores', coldSandbox, [
+      'plugin', 'install', 'staged/agent-skill-toolkit', '--scope', 'project', '--target', 'generic', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
+    if (sha256File(deployedProtocol) !== expectedProviderDigest) {
+      throw new AssertionFailure('X01h reinstall did not restore exact provider protocol bytes');
+    }
+    log(`X01 detached consumer cold install/remove/reinstall PASS (${expectedProviderDigest})`);
+
+    // -------------------------------------------------------------------------
+    // X02: Provider source byte change invalidates build cache (cacheable: true consumer untouched)
+    // -------------------------------------------------------------------------
+    const cacheSandbox = createIsolatedSandbox('aw-verify-xplugin-cache-', ctx.runId, ctx.repoRoot);
+    sandboxes.push(cacheSandbox);
+    const { buildCacheContract, inspectBuildCache, computeBuildOutputDigest } = await import(
+      pathToFileURL(path.join(ctx.repoRoot, 'scripts/build/build-cache.mjs')).href,
+    );
+    const stamp = JSON.parse(fs.readFileSync(stampAbs, 'utf8'));
+    const cacheRoot = path.join(cacheSandbox.root, 'repo-copy');
+    fs.mkdirSync(cacheRoot, { recursive: true });
+    for (const rel of [...buildCacheContract.inputPaths, ...buildCacheContract.outputRoots, stampRel]) {
+      const src = path.join(ctx.repoRoot, rel);
+      if (!fs.existsSync(src)) continue;
+      const isInput = buildCacheContract.inputPaths.includes(rel);
+      fs.cpSync(src, path.join(cacheRoot, rel), {
+        recursive: true,
+        verbatimSymlinks: true,
+        filter: (srcPath) => !isInput || path.basename(srcPath) !== 'node_modules',
+      });
+    }
+    const copyProvider = path.join(cacheRoot, providerSourceRel);
+    const copyConsumerManifest = path.join(cacheRoot, consumerManifestRel);
+    const copyProjected = path.join(cacheRoot, projectedRel);
+    const origProviderBytes = fs.readFileSync(copyProvider);
+    const origManifestBytes = fs.readFileSync(copyConsumerManifest);
+    const parsedManifest = JSON.parse(origManifestBytes.toString('utf8'));
+    const importedDecl = parsedManifest.buildConfig?.skillRuntimeFiles?.find((f) => f.skill === 'reflect-agent-skill')?.import;
+    if (parsedManifest.buildConfig?.cacheable !== true
+      || importedDecl?.plugin !== 'dev-workflow' || importedDecl?.export !== 'feedback-backlog-protocol'
+      || Buffer.compare(fs.readFileSync(copyProjected), origProviderBytes) !== 0) {
+      throw new AssertionFailure('X02 official consumer manifest or projected file drifted from cacheable runtimeExports contract', {
+        cacheable: parsedManifest.buildConfig?.cacheable,
+        importedDecl,
+      });
+    }
+
+    const prevNpmExec = process.env.npm_execpath;
+    const prevNpmAgent = process.env.npm_config_user_agent;
+    const cacheChecks = [];
+    try {
+      process.env.npm_execpath = stamp.npmExecPath;
+      process.env.npm_config_user_agent = stamp.npmUserAgent;
+      const checkCache = async (label, expectedReusable, expectedReason) => {
+        const res = await inspectBuildCache(cacheRoot);
+        const outDigest = await computeBuildOutputDigest(cacheRoot);
+        cacheChecks.push({ label, reusable: res.reusable, reason: res.reason, inputDigest: res.expected.inputDigest, outputDigest: outDigest });
+        if (res.reusable !== expectedReusable || res.reason !== expectedReason || outDigest !== stamp.outputDigest) {
+          throw new AssertionFailure(`X02 cache check "${label}" violated build cache contract`, {
+            expectedReusable,
+            expectedReason,
+            actual: { reusable: res.reusable, reason: res.reason, outDigest, stampOutDigest: stamp.outputDigest },
+          });
+        }
+      };
+      await checkCache('unchanged-copy', true, 'stamp and output tree match');
+      fs.utimesSync(copyProvider, new Date(), new Date());
+      await checkCache('provider-mtime-only', true, 'stamp and output tree match');
+      fs.writeFileSync(copyProvider, Buffer.concat([origProviderBytes, Buffer.from('\n<!-- verify-cache-invalidation -->\n')]));
+      if (Buffer.compare(fs.readFileSync(copyConsumerManifest), origManifestBytes) !== 0) {
+        throw new AssertionFailure('X02 consumer manifest was unexpectedly altered');
+      }
+      await checkCache('provider-bytes-modified', false, 'inputDigest changed');
+      fs.writeFileSync(copyProvider, origProviderBytes);
+      await checkCache('provider-bytes-restored', true, 'stamp and output tree match');
+    } finally {
+      if (prevNpmExec === undefined) delete process.env.npm_execpath;
+      else process.env.npm_execpath = prevNpmExec;
+      if (prevNpmAgent === undefined) delete process.env.npm_config_user_agent;
+      else process.env.npm_config_user_agent = prevNpmAgent;
+    }
+    log('X02 cacheable:true provider byte-change build cache invalidation PASS');
+
+    // -------------------------------------------------------------------------
+    // X03: Missing provider export rejects materialization with ZERO output -> repair allows retry -> byte update re-materializes
+    // -------------------------------------------------------------------------
+    const authorSandbox = createIsolatedSandbox('aw-verify-xplugin-author-', ctx.runId, ctx.repoRoot);
+    sandboxes.push(authorSandbox);
+    runCli('X03-catalog-create', authorSandbox, [
+      'dev', 'catalog', 'create', '--workspace-root', authorSandbox.workspace,
+      '--owner-name', 'AW Verify', '--display-name', 'AW Cross-Plugin Runtime Catalog', '--json',
+    ], { cwd: authorSandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.create' });
+
+    runCli('X03-provider-create', authorSandbox, [
+      'dev', 'plugin', 'create', 'rt-provider', '--workspace-root', authorSandbox.workspace,
+      '--description', 'Cross-plugin runtime export provider fixture',
+      '--skill-name', 'prov-skill',
+      '--skill-description', 'Provider fixture skill', '--json',
+    ], { cwd: authorSandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.plugin.create' });
+    runCli('X03-consumer-create', authorSandbox, [
+      'dev', 'plugin', 'create', 'rt-consumer', '--workspace-root', authorSandbox.workspace,
+      '--description', 'Cross-plugin runtime export consumer fixture',
+      '--skill-name', 'cons-skill',
+      '--skill-description', 'Consumer fixture skill', '--json',
+    ], { cwd: authorSandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.plugin.create' });
+
+    const providerDir = path.join(authorSandbox.workspace, 'plugins', 'rt-provider');
+    const consumerDir = path.join(authorSandbox.workspace, 'plugins', 'rt-consumer');
+    const clearTodos = (dir, skillName) => {
+      const sk = path.join(dir, 'skills', skillName, 'SKILL.md');
+      fs.writeFileSync(sk, fs.readFileSync(sk, 'utf8').replace(/TODO/g, 'Verify concrete step'), 'utf8');
+      const rm = path.join(dir, 'README.md');
+      if (fs.existsSync(rm)) fs.writeFileSync(rm, fs.readFileSync(rm, 'utf8').replace(/TODO/g, 'Verification fixture'), 'utf8');
+    };
+    clearTodos(providerDir, 'prov-skill');
+    clearTodos(consumerDir, 'cons-skill');
+    fs.mkdirSync(path.join(providerDir, 'shared'), { recursive: true });
+
+    const providerManifestPath = path.join(providerDir, '.agents-plugin', 'plugin.json');
+    const consumerManifestPath = path.join(consumerDir, '.agents-plugin', 'plugin.json');
+    const providerDocPath = path.join(providerDir, 'shared', 'protocol.md');
+    const origProviderManifest = JSON.parse(fs.readFileSync(providerManifestPath, 'utf8'));
+    origProviderManifest.platforms = ['generic'];
+    const baseProviderManifest = {
+      ...origProviderManifest,
+      buildConfig: {
+        runtimeExports: [
+          { name: 'shared-protocol', source: './shared/protocol.md', requires: { aw: { capabilities: [] } } },
+        ],
+      },
+    };
+    const brokenProviderManifest = {
+      ...origProviderManifest,
+      buildConfig: { runtimeExports: [] },
+    };
+    const consumerManifest = JSON.parse(fs.readFileSync(consumerManifestPath, 'utf8'));
+    consumerManifest.platforms = ['generic'];
+    consumerManifest.buildConfig = {
+      skillRuntimeFiles: [
+        {
+          skill: 'cons-skill',
+          target: 'references/protocol.md',
+          import: { plugin: 'rt-provider', export: 'shared-protocol' },
+        },
+      ],
+    };
+    writeJson(consumerManifestPath, consumerManifest);
+
+    // X03a: Missing export MUST reject both catalog build and review prepare with ZERO materialized output
+    writeJson(providerManifestPath, brokenProviderManifest);
+    const outNeg = path.join(authorSandbox.root, 'review-neg');
+    const negBuild = runCli('X03a1-missing-export-catalog-build-reject', authorSandbox, [
+      'dev', 'catalog', 'build', '--workspace-root', authorSandbox.workspace, '--json',
+    ], { cwd: authorSandbox.workspace, expectedExit: 1, expectedStatus: 'failed', expectedCommand: 'dev.catalog.build' });
+    const negBuildDiag = JSON.stringify(negBuild.json?.diagnostics ?? []) + negBuild.res.stderr;
+    if (!negBuildDiag.includes('shared-protocol') && !negBuildDiag.includes('rt-provider')) {
+      throw new AssertionFailure('X03a1 failed for an unexpected reason instead of missing provider export', { negBuildDiag });
+    }
+    const negSnapFile = path.join(authorSandbox.workspace, '.aw/catalog/plugins/rt-consumer/skills/cons-skill/references/protocol.md');
+    if (fs.existsSync(negSnapFile)) {
+      throw new AssertionFailure('X03a1 missing provider export unexpectedly materialized consumer runtime file in catalog snapshot');
+    }
+    const negReview = runCli('X03a2-missing-export-review-prepare-reject', authorSandbox, [
+      'dev', 'review', 'prepare', 'rt-consumer', '--workspace-root', authorSandbox.workspace,
+      '--platform', 'generic', '--scope', 'project', '--out', outNeg, '--json',
+    ], { cwd: authorSandbox.workspace, expectedExit: 1 });
+    const negReviewText = negReview.res.stdout + negReview.res.stderr;
+    if (!negReviewText.includes('shared-protocol') && !negReviewText.includes('rt-provider')) {
+      throw new AssertionFailure('X03a2 failed for an unexpected reason instead of missing provider export', { negReviewText: negReviewText.slice(0, 600) });
+    }
+    if (fs.existsSync(outNeg)) {
+      throw new AssertionFailure('X03a2 missing provider export unexpectedly created review prepare output directory', { outNeg });
+    }
+
+    // X03b: Restore provider export (v1) -> retry catalog build & review prepare succeed with exact bytes
+    const docV1 = '# Shared Protocol v1\n\nDeterministic verification content v1.\n';
+    fs.writeFileSync(providerDocPath, docV1, 'utf8');
+    writeJson(providerManifestPath, baseProviderManifest);
+    const outV1 = path.join(authorSandbox.root, 'review-v1');
+    const buildV1 = runCli('X03b1-repaired-catalog-build', authorSandbox, [
+      'dev', 'catalog', 'build', '--workspace-root', authorSandbox.workspace, '--json',
+    ], { cwd: authorSandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.build' });
+    const snapRoot = buildV1.json.data?.outputRoot;
+    const snapImported = path.join(snapRoot, 'plugins/rt-consumer/skills/cons-skill/references/protocol.md');
+    if (!fs.existsSync(snapImported) || fs.lstatSync(snapImported).isSymbolicLink() || fs.readFileSync(snapImported, 'utf8') !== docV1) {
+      throw new AssertionFailure('X03b1 repaired catalog build did not materialize regular file matching provider v1 bytes');
+    }
+    runCli('X03b2-repaired-review-prepare', authorSandbox, [
+      'dev', 'review', 'prepare', 'rt-consumer', '--workspace-root', authorSandbox.workspace,
+      '--platform', 'generic', '--scope', 'project', '--out', outV1, '--json',
+    ], { cwd: authorSandbox.workspace, expectedExit: 0 });
+    const reviewV1File = path.join(outV1, 'skills', 'cons-skill', 'references', 'protocol.md');
+    if (!fs.existsSync(reviewV1File) || fs.lstatSync(reviewV1File).isSymbolicLink() || fs.readFileSync(reviewV1File, 'utf8') !== docV1) {
+      throw new AssertionFailure('X03b2 repaired review prepare did not materialize regular file matching provider v1 bytes', { reviewV1File });
+    }
+
+    // X03c: Modify provider export bytes (v2, consumer untouched) -> rebuild & prepare update to v2 bytes
+    const docV2 = '# Shared Protocol v2\n\nUpdated provider export bytes v2.\n';
+    fs.writeFileSync(providerDocPath, docV2, 'utf8');
+    const outV2 = path.join(authorSandbox.root, 'review-v2');
+    runCli('X03c1-updated-catalog-build', authorSandbox, [
+      'dev', 'catalog', 'build', '--workspace-root', authorSandbox.workspace, '--force', '--yes', '--json',
+    ], { cwd: authorSandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.build' });
+    if (fs.readFileSync(snapImported, 'utf8') !== docV2) {
+      throw new AssertionFailure('X03c1 updated provider bytes did not propagate into consumer catalog snapshot');
+    }
+    runCli('X03c2-updated-review-prepare', authorSandbox, [
+      'dev', 'review', 'prepare', 'rt-consumer', '--workspace-root', authorSandbox.workspace,
+      '--platform', 'generic', '--scope', 'project', '--out', outV2, '--json',
+    ], { cwd: authorSandbox.workspace, expectedExit: 0 });
+    const reviewV2File = path.join(outV2, 'skills', 'cons-skill', 'references', 'protocol.md');
+    if (fs.readFileSync(reviewV2File, 'utf8') !== docV2) {
+      throw new AssertionFailure('X03c2 updated provider bytes did not propagate into review prepare output');
+    }
+    log('X03 missing-export zero-output rejection, repair retry (v1), and byte propagation (v2) PASS');
+
+    const report = {
+      status: 'pass',
+      stepCount: steps.length,
+      detachedInstall: { expectedProviderDigest, consumerInstalledWithoutProvider: true },
+      cacheInvalidation: cacheChecks,
+      missingExportAndRecovery: { zeroOutputOnMissingExport: true, repairedV1Matched: true, updatedV2Matched: true },
+      steps,
+    };
+    writeJson(path.join(evidenceSubdir, 'cross-plugin-runtime.json'), report);
+    return { exitCode: 0, stdout: logLines.join('\n') + '\n', stderr: '' };
+  } finally {
+    for (const sb of sandboxes) {
+      cleanupIsolatedSandbox(sb, ctx.runId, ctx.opts.keepSandbox);
+    }
+  }
+}
+
+async function runDelivery(ctx) {
   const evidenceSubdir = path.join(ctx.evidenceDir, 'delivery');
   fs.mkdirSync(evidenceSubdir, { recursive: true });
   const results = [];
   let anyFailed = false;
   for (const gateName of ctx.opts.gates) {
     const gate = DELIVERY_GATES[gateName];
-    const res = runCmd(gate.cmd, gate.args, {
-      cwd: ctx.repoRoot,
-      env: process.env,
-      timeoutMs: 15 * 60_000,
-    });
+    const startedAt = Date.now();
+    let res;
+    let commandLabel;
+    if (gate.kind === 'builtin') {
+      commandLabel = `builtin:${gateName}`;
+      try {
+        const out = await runCrossPluginRuntimeGate(ctx, evidenceSubdir);
+        res = { exitCode: out.exitCode, stdout: out.stdout, stderr: out.stderr, durationMs: Date.now() - startedAt };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        res = {
+          exitCode: err instanceof BlockedError ? EXIT_BLOCKED : EXIT_FAIL,
+          stdout: '',
+          stderr: `${msg}\n${err?.detail ? JSON.stringify(err.detail, null, 2) + '\n' : ''}`,
+          durationMs: Date.now() - startedAt,
+          errorObj: err,
+        };
+      }
+    } else {
+      commandLabel = `${gate.cmd} ${gate.args.join(' ')}`;
+      res = runCmd(gate.cmd, gate.args, {
+        cwd: ctx.repoRoot,
+        env: process.env,
+        timeoutMs: 15 * 60_000,
+      });
+    }
     const stdoutLog = path.join(evidenceSubdir, `${gateName}.stdout.log`);
     const stderrLog = path.join(evidenceSubdir, `${gateName}.stderr.log`);
     fs.writeFileSync(stdoutLog, res.stdout, 'utf8');
@@ -2426,14 +3269,17 @@ function runDelivery(ctx) {
     if (!passed) anyFailed = true;
     results.push({
       gate: gateName,
-      command: `${gate.cmd} ${gate.args.join(' ')}`,
+      command: commandLabel,
       description: gate.description,
       status: passed ? 'pass' : 'fail',
       exitCode: res.exitCode,
       durationMs: res.durationMs,
       logs: { stdout: stdoutLog, stderr: stderrLog },
     });
-    if (!passed) break;
+    if (!passed) {
+      if (res.errorObj instanceof BlockedError) throw res.errorObj;
+      break;
+    }
   }
   const report = { status: anyFailed ? 'fail' : 'pass', gates: results };
   writeJson(path.join(evidenceSubdir, 'delivery.json'), report);
@@ -2530,7 +3376,7 @@ async function main() {
       summary.sections.tuiPty = runTuiPty(ctx);
     } else if (opts.command === 'delivery') {
       summary.sections.doctor = await runDoctor(ctx);
-      summary.sections.delivery = runDelivery(ctx);
+      summary.sections.delivery = await runDelivery(ctx);
     } else if (opts.command === 'all') {
       summary.sections.doctor = await runDoctor(ctx);
       summary.sections.cliLifecycle = await runCliLifecycle(ctx);

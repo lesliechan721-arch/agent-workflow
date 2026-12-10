@@ -44,19 +44,19 @@ node scripts/verify-aw.mjs doctor --format text
 | 改动触及的用户能力 | 定向实跑命令（相对本 Skill 根） | 场景文件 / 小节（相对本 Skill 根） | 成本与前提 |
 | --- | --- | --- | --- |
 | 构建身份、能力契约与官方 staging Catalog | `node scripts/verify-aw.mjs doctor --ensure-build` | `references/feature-map.md#1-构建与身份自检` | 快；Node >=22、pnpm 10.33.0 |
-| 作者工具、本地 Catalog 建仓/校验与源同步 | `node scripts/verify-aw.mjs cli-lifecycle` | `references/feature-map.md#2-作者工具与本地目录闭环` | 快；离线，独立沙箱 |
-| 宿主生命周期、Agent-First Help、8 平台偏好重置、确认重试与 foreign 保护 | `node scripts/verify-aw.mjs cli-lifecycle` | `references/feature-map.md#3-隔离宿主生命周期偏好重置与所有权保护` | 快；离线 `generic` target |
+| 作者工具、离线开发指南、CI 脚手架、本地开发源与目录同步 | `node scripts/verify-aw.mjs cli-lifecycle` | `references/feature-map.md#2-作者工具与本地目录闭环` | 快；离线，独立沙箱 |
+| 宿主生命周期、Agent-First Help、`plugin guide`、8 平台偏好重置、确认重试与 foreign 保护 | `node scripts/verify-aw.mjs cli-lifecycle` | `references/feature-map.md#3-隔离宿主生命周期偏好重置与所有权保护` | 快；离线 `generic` target |
 | 无宿主独立命令插件（`kind: "command"`）与 `aw command` 运行面/TOCTOU 门禁 | `node scripts/verify-aw.mjs command-plugin` | `references/feature-map.md#4-无宿主独立命令插件与托管命令运行面` | 快；离线，空 `targets` 可跑 |
 | 交互式 Ink TUI（首次引导、非仓库清单/范围切换、本地浏览与自然退出） | `node scripts/verify-aw.mjs tui-pty`（按需加 `--tui-scenario repo-entry-nonrepo` 或 `repo-fixtures`） | `references/feature-map.md#5-真实-cli-posix-tui-pty` | 中；POSIX + Python 3（Windows 阻塞退 3） |
-| 构建/打包 tarball 闭包、外部作者闭环、官方 Catalog 能力矩阵、插件脚本、Catalog 发布/拉取、Eval runtime-owner 或性能门禁 | `node scripts/verify-aw.mjs delivery --gates <csv>` | `references/feature-map.md#6-构建与打包交付链路` 与 `references/extended-gates.md` | 重；必须串行执行 |
-| 官方 `agent-subagent` 内建 ACP、独立命令 Adapter v8 联动、默认通信与遇阻自动唤醒、极简回执、7 动词耐久落盘、UTF-8 切片、只读恢复、续跑与权限切分 | `node scripts/verify-aw.mjs subagent-v8`（按需加 `--native-target <id>` / `--require-native-host`） | `references/feature-map.md#7-官方子代理内建-acp-与-adapter-v8-运行面` | 快；零网络/零凭据；Part B 需本机存在任一受支持原生宿主 CLI（缺则记 `verified-unreachable`） |
+| 构建/打包 tarball 闭包、外部作者闭环、官方 Catalog 能力矩阵、跨插件 `runtimeExports`/`cacheable`、角色边界/Eval runtime-owner、插件脚本、Catalog 发布或性能门禁 | `node scripts/verify-aw.mjs delivery --gates <csv>` | `references/feature-map.md#6-构建与打包交付链路` 与 `references/extended-gates.md` | 中–重；必须串行执行（10 项门禁） |
+| 官方 `agent-subagent` 内建 ACP、独立命令 Adapter v8 联动、自省 15s/30s 超时重探与 `config-suggestions` 预算门禁、默认通信与 7 动词耐久运行面 | `node scripts/verify-aw.mjs subagent-v8`（按需加 `--native-target <id>` / `--require-native-host`） | `references/feature-map.md#7-官方子代理内建-acp-与-adapter-v8-运行面` | 中；零网络/零凭据；Part B 需本机存在任一受支持原生宿主 CLI（缺则记 `verified-unreachable`） |
 | 真实宿主原生资格、Windows Job 资格与真实在线外部后端联调 | 按条件核对前提后执行对应资格命令 | `references/extended-gates.md` | 环境门控；需精确宿主 binary、真实凭据或真 Windows 主机 |
 | 冷启动冒烟 / 改动共享底座或公开契约的全量回扫（Doctor + CLI + 命令插件 + 子代理 v8 + 真实 TUI PTY） | `node scripts/verify-aw.mjs all --format text` | `references/feature-map.md` 全部核心能力 | 中；本地构建 + POSIX PTY |
 
 ## Evidence
 
 - **采集内容与目录**：所有步骤的原始 `stdout`/`stderr`、结构化 JSON 回执、磁盘文件快照（`files-after-*.json`）、TUI `.ansi`/`.txt`/`.stages.txt` 抓屏与汇总 `summary.json` 固定落盘到 `--evidence-dir`（默认 `<repo>/.tmp/verify-aw/<run-id>/`，位于待清理沙箱外且受 `.gitignore` 忽略）。
-- **证明标准**：一律走真实编译入口；同时核对 CLI/TUI 可见结果与持久化磁盘副作用（`plugin-intents.json`、`SKILL.md`、owner marker、`foreign-keep` 逐字节完整、`resourceRoot` 增删、`deployment-preferences.json` 重置，以及 `~/.aw-subagent` 下的 `binding.json`/`answer.md`/`draft.md`/`final.json`/`recovery.json`/`recovered.md`/`events/`、镜像导出 `0600` 权限与双 `.rules`/允许清单切分）；阻断与负向路径须实测确认零未授权落盘且子进程未启动。
+- **证明标准**：一律走真实编译入口；同时核对 CLI/TUI 可见结果与持久化磁盘副作用（`plugin-intents.json`、`SKILL.md`、owner marker、`foreign-keep` 逐字节完整、`resourceRoot` 增删、`deployment-preferences.json` 重置、`.github/workflows/catalog.yml` 生成、跨插件导入文件非符号链接 SHA-256 校验与 `inspectBuildCache` 缓存失效判定，以及 `~/.aw-subagent` 下的 `binding.json`/`answer.md`/`draft.md`/`final.json`/`recovery.json`/`recovered.md`/`events/`、镜像导出 `0600` 权限、自省尝试计数/进程回收与双 `.rules`/允许清单切分）；阻断与负向路径须实测确认零未授权落盘且子进程未启动。
 
 ## Cleanup
 

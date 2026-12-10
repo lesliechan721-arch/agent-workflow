@@ -9,16 +9,18 @@
 | Gate 名称 | 底层命令 | 覆盖的真实表面 | 适用改动域 |
 | --- | --- | --- | --- |
 | `dist` | `pnpm run test:dist` | 正式构建一次 + Eval/Core/CLI dist 契约 + build smoke（含 `--strict-requirements`） | 任意 `packages/*`、构建脚本、公开 schema/导出 |
-| `runtime-owner` | `pnpm run eval:runtime-owner:verify` | Eval runtime-owner Skill 允许文件、命令形态与反符号链接边界 | `plugins/aw-skill-eval-runner`、Eval CLI 入口 |
+| `runtime-owner` | `pnpm run eval:runtime-owner:verify` | `aw-skill-eval-runner` 与 `aw-skill-eval` 公共命令面（含 `cases validate`）、允许文件与反符号链接边界 | `plugins/aw-skill-eval-runner`、`packages/agent-skill-eval`、Eval CLI 入口 |
+| `role-boundary` | `pnpm run eval:role-boundary:verify` | `spawn-subagent` 角色边界公共契约与发布闭包校验（同步 Linux Node 24 integration CI） | `plugins/agent-subagent`、子代理角色边界与 Eval 契约 |
 | `shipped-catalog` | `node scripts/qualification/shipped-catalog-user.mjs` | 官方 `packages/cli/plugins-dist` 8 平台能力矩阵、动态渲染与 `agent-subagent` v8 投影（离线确定性；加 `--static-only` 仅做静态结构校核） | 官方插件、manifest/schema、adapter 投影、Catalog staging |
+| `cross-plugin-runtime` | `verify-aw.mjs` 内建隔离门禁（`X01`–`X03`） | 跨插件 `runtimeExports` + `skillRuntimeFiles[].import` + `cacheable: true` 三段实测：脱离 `dev-workflow` 单装 `agent-skill-toolkit` 核验普通文件 SHA-256 与删除/重装、孤立副本实跑 `inspectBuildCache` 核验仅改 provider 字节使 `inputDigest` 失效、以及缺失源导出拒绝 `dev catalog build` 与 `dev review prepare`（零产出）→ 修复重试 → 源字节更新再物化 | 跨插件 `runtimeExports` / `skillRuntimeFiles[].import`、`cacheable: true` 构建缓存、Catalog 物化与 `dev review prepare` |
 | `pack` | `pnpm run test:smoke:pack:cli` | CLI tarball 内容与隔离依赖闭包（真实 bin + ESM import） | `package.json` 依赖/exports、CLI 打包与入口 |
 | `authoring` | `pnpm run test:smoke:authoring:external` | 外部全新 Workspace v1 创建→插件构建→Catalog 构建→安装完整闭环（脱离 monorepo 依赖解析） | 作者工具、Catalog/Plugin manifest、安装器 |
 | `plugin-scripts` | `pnpm run test:smoke:plugin-scripts` | 真实插件脚本 staging、隔离 store 依赖闭包与 bundle 布局 | 插件脚本、`buildImports`、bundler |
-| `publish-catalog` | `pnpm run test:smoke:publish:catalog` | 本地裸 Git 远端 Catalog staging、publish、fetch 与 Git provider 消费（不连公网） | Catalog publisher、source fetch/sync |
+| `publish-catalog` | `pnpm run test:smoke:publish:catalog` | 本地裸 Git 远端 Catalog staging、publish（含 CI-First `publish ci` / `plan` / `apply`）、fetch 与 Git provider 消费（不连公网） | Catalog publisher、CI-First 发布工作流、source fetch/sync |
 | `perf-gate` | `pnpm run test:perf:gate` | 进程生命周期清理 + 17 项确定性工作量/跨作用域/冷启动模块边界预算（`<repo>/scripts/perf/run-perf-gate.mjs` `EXPECTED_PERF_SUMMARY_NAMES`）+ fast unit 2-worker 墙钟基线（性能段串行 1 worker） | 并发/锁/跨作用域状态、启动加载边界、TUI Review 性能、进程树清理 |
 
-- 单插件确定性测试直接运行 `pnpm plugin:test <plugin>`（已完成正式构建时可用 `pnpm plugin:test:built <plugin>`；如 `agent-subagent`）。
-- 其他按需仓库检查与发布 smoke 入口：`pnpm run test:types`、`pnpm run check:plugin-esm`、`pnpm run plugins:install`、`pnpm run test:workers`（含 `scripts/test/root-test-coverage.test.mjs`）、`pnpm --filter @lesliechan721/aw-plugin-core run generate:check`、`pnpm run test:smoke:publish:release`、`pnpm run test:smoke:bootstrap:catalog`、`pnpm run test:smoke:fetch`、`pnpm run test:release:automation`，以及 `pnpm run qualification:project-skills-provider` / `pnpm run qualification:project-consumers`。
+- 单插件确定性测试直接运行 `pnpm plugin:test <plugin>`（已完成正式构建时可用 `pnpm plugin:test:built <plugin>`，支持 `--progress <verbose|summary>` 摘要降噪；如 `agent-subagent`、`aw-help`、`aw-development-toolkit`、`aw-skill-eval-runner`、`dev-workflow`、`agent-skill-toolkit`）。
+- 其他按需仓库检查与发布 smoke 入口：`pnpm run test:types`、`pnpm run check:plugin-esm`、`pnpm run plugins:install`、`pnpm run test:workers`（含 `scripts/test/root-test-coverage.test.mjs` 与 `plugins/browser-use/scripts/fixture.test.mjs`）、`pnpm --filter @lesliechan721/aw-plugin-core run generate:check`、`pnpm run test:smoke:publish:release`、`pnpm run test:smoke:bootstrap:catalog`、`pnpm run test:smoke:fetch`、`pnpm run test:release:automation`，以及 `pnpm run qualification:project-skills-provider` / `pnpm run qualification:project-consumers`。
 - 需要对比两份正式构建的离线 A/B 性能退坡时，使用 `pnpm perf:compare --base <A> --candidate <B>`（16 项对比工作量见 `<repo>/scripts/perf/compare-worker.mjs`）并按 `dev-benchmark` 方法审查结论（不纳入常规 `delivery` 功能门禁）。
 
 ## 2. 条件分支：真实宿主原生资格、Windows Job 与实时外部后端联调
