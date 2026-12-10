@@ -49,6 +49,7 @@ const EXPECTED_PLUGIN_PLATFORMS = {
   'frontend-design': EXPECTED_PLATFORMS,
   'git-toolkit': EXPECTED_PLATFORMS,
   'human-content': EXPECTED_PLATFORMS,
+  'web-feedback': EXPECTED_PLATFORMS,
 } as const;
 
 function repoRoot(): string {
@@ -443,6 +444,7 @@ describe('build smoke', () => {
       'frontend-design',
       'git-toolkit',
       'human-content',
+      'web-feedback',
     ]);
     expect(codexMarketplace.plugins.map((plugin: { name: string }) => plugin.name).sort()).toEqual([
       'agent-advisor',
@@ -460,6 +462,7 @@ describe('build smoke', () => {
       'frontend-design',
       'git-toolkit',
       'human-content',
+      'web-feedback',
     ]);
     for (const [pluginName, platforms] of Object.entries(EXPECTED_PLUGIN_PLATFORMS)) {
       for (const platform of ['claude', 'codex'] as const) {
