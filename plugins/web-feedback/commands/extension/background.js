@@ -13,7 +13,7 @@ function parsePairCode(raw) {
     return { ok: false, error: '配对码缺少 #令牌 片段，请复制完整单行配对码' };
   }
   const endpoint = trimmed.slice(0, hashIdx);
-  const token = trimmed.slice(hashIdx + 1).trim();
+  const token = trimmed.slice(hashIdx + 1);
   const portStr = endpoint.slice(LOOPBACK_PREFIX.length);
   if (!/^\d{1,5}$/.test(portStr)) {
     return { ok: false, error: '配对码端口无效' };
@@ -52,7 +52,20 @@ async function readPairing() {
   };
 }
 
+async function ensureTrustedStorageAccess() {
+  try {
+    if (chrome.storage && chrome.storage.local && typeof chrome.storage.local.setAccessLevel === 'function') {
+      await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+    }
+  } catch {
+    // Ignore when setAccessLevel is unavailable in the current environment
+  }
+}
+
+ensureTrustedStorageAccess();
+
 async function writePairing(pairing) {
+  await ensureTrustedStorageAccess();
   await chrome.storage.local.set({
     [PAIRING_STORAGE_KEY]: {
       endpoint: pairing.endpoint,
@@ -234,9 +247,11 @@ async function detectRestrictedPage(url) {
     };
   }
 
+  const hostnameLower = parsed.hostname.toLowerCase();
+  const pathnameLower = parsed.pathname.toLowerCase();
   if (
-    parsed.hostname === 'chromewebstore.google.com' ||
-    (parsed.hostname === 'chrome.google.com' && parsed.pathname.startsWith('/webstore'))
+    hostnameLower === 'chromewebstore.google.com' ||
+    (hostnameLower === 'chrome.google.com' && pathnameLower.startsWith('/webstore'))
   ) {
     return {
       restricted: true,

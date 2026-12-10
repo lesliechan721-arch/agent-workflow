@@ -22,7 +22,7 @@
   --out <compare.html> --json
 ```
 
-- **成功输出**：`{ "ok": true, "mode": "standalone" | "compare", "out": "<abs-path>", "candidates": ["A", "B"], "bytes": 48210 }`（单页模式无 `candidates`）。
+- **成功输出**：`{ "ok": true, "mode": "standalone" | "compare", "out": "<abs-path>", "candidates": ["A", "B"], "bytes": 48210 }`（单页模式为 `"candidates": []`）。
 - **关键行为**：零外部 `http(s)://` 请求；多候选切换 `A↔B` 使用 `visibility: hidden` 保留各候选滚动位置与内部表单/交互状态；内联脚本与页面源文均转义 `</` → `<\/` 与 `<!--` → `<\!--`；浮层内置单行配对码入口，可选直连本机 `receiver` 一键落盘。
 - **典型错误**：缺少输入文件返回 exit `1`、`code: "inputNotFound"`；`--input` 与 `--candidate` 混用、候选少于 2 个或参数缺失返回 exit `2`。
 
@@ -46,14 +46,14 @@
 
 - **`start`**：仅绑定 `127.0.0.1:0`（绝不绑定 `0.0.0.0`），生成 32 字节 CSPRNG Bearer token 与单行配对码 `http://127.0.0.1:<port>#<64-hex-token>`，以 POSIX `0600` 写入 `<out>/session.json`。默认空闲超时 `60` 分钟、累计硬上限 `4` 小时。
   - 成功返回：`{ "ok": true, "sessionId": "wf-...", "endpoint": "http://127.0.0.1:<port>", "pairCode": "http://127.0.0.1:<port>#<token>", "outDir": "<abs-dir>", "expiresAt": "<ISO-8601>" }`。
-  - 防重入：启动前探活既有 `<out>/session.json`，若存在存活实例则 fail-closed 返回 exit `1`、`code: "receiverAlreadyRunning"`（附 `endpoint`），绝不静默覆盖旧进程。
+  - 防重入：启动前探活既有 `<out>/session.json` 并校验输出目录所有权锁；若同目录已有存活实例（即使其 `session.json` 损坏或不可探活）则 fail-closed 返回 exit `1`、`code: "receiverAlreadyRunning"`（可探活时附 `endpoint`），绝不静默覆盖旧进程。
 - **`status`**（只读，Native 平台默认 `allow`）：返回以下三态之一：
   - `state: "running"`（含 `sessionId`、`pid`、`endpoint`、`outDir`、`createdAt`、`expiresAt`、`batchCount`）
   - `state: "stopped"`（含 `reason: "user-stop" | "idle-timeout" | "hard-cap" | "not-running"`、`batchCount`）
-  - `state: "stale"`（含 `detail`、`batchCount`；用于进程意外退出或 `session.json` 损坏时）
+  - `state: "stale"`（含 `detail`、`batchCount`；用于进程已退出但未正常落盘终态，或 `session.json` 损坏/探活失败时；若关联进程仍在运行，启动/停机仍按活进程边界 fail-closed）
   - `GET /health` 仅返回 `{ ok: true, sessionId, expiresAt, batchCount, outLabel }`，不暴露完整绝对路径，且**不刷新**空闲 TTL。
-- **`extend`**：经鉴权 `POST /extend` 延长空闲超时（不超过 `createdAt + 4h` 硬上限），返回新的 `expiresAt`。
-- **`stop`**：经鉴权 `POST /stop` 通知优雅停机（`≤2s` 停止监听、`≤3s` 收尾连接），退出前原子写回 `session.json` 为 `state: "stopped", reason: "user-stop"` 并彻底清除 `token`；**绝不删除** `batches/`、`attachments/` 或任何外部文件。无法确认退出时返回 exit `1`、`state: "stop-unconfirmed"`、`code: "stopUnconfirmed"`，绝不按进程名或裸 PID 强杀。
+- **`extend`**：经鉴权 `POST /extend` 延长空闲超时（默认 `--minutes 30`，不超过 `createdAt + 4h` 硬上限），返回新的 `expiresAt`。
+- **`stop`**：经鉴权 `POST /stop` 通知优雅停机（`≤2s` 停止监听、`≤3s` 收尾连接），退出前原子写回 `session.json` 为 `state: "stopped", reason: "user-stop"` 并彻底清除 `token`；**绝不删除** `batches/`、`attachments/` 或任何外部文件。当 `session.json` 损坏导致无法鉴权停机，或无法确认活进程已退出时，返回 exit `1`、`state: "stop-unconfirmed"`、`code: "stopUnconfirmed"`，绝不按进程名或裸 PID 强杀。
 
 ### 1.4 `ingest` — 校验并落盘 JSON 载荷
 
@@ -75,8 +75,9 @@ agent-browser --session "$S" eval "window.__wf.exportRaw()" \
 {{aw.command}} extension export --out <dir> --json
 ```
 
-- 原子写出自包含 Manifest V3 目录（`manifest.json`、`background.js`、`popup.html`、`popup.js`、`overlay.js` 与 `.wf-extension-meta.json`）。
-- 覆盖已有目录时仅更新自有文件，**绝不删除**目标目录中的 foreign 文件。
+- 导出自包含 Manifest V3 目录（`manifest.json`、`background.js`、`popup.html`、`popup.js`、`overlay.js` 与 `.wf-extension-meta.json`）：
+  - **首次导出**（目标目录不存在）：先在同级临时目录暂存全部文件与 `.wf-extension-meta.json`，再对目录执行原子重命名发布。
+  - **已有目录更新**：校验 `.wf-extension-meta.json` 归属后逐文件原子更新自有文件（遇未归属同名文件返回 `extensionOutputConflict` 拒绝覆盖），**保留全部 foreign 文件**；中途失败会回滚本次新增文件并可安全重试。
 
 ## 2. 扩展、离线与受控浏览器配对流程
 
@@ -144,9 +145,9 @@ agent-browser --session "$S" eval "window.__wf.exportRaw()" \
 
 | 现象 / 错误码 | 原因与处理 |
 | --- | --- |
-| `receiverAlreadyRunning` | 目标目录已有存活接收器；先跑 `receiver status --out <dir> --json`，复用现有会话或 `receiver stop` 后再启动 |
-| `stopUnconfirmed` | 无法确认接收器进程已退出；如实告知用户核查端口/进程，不按进程名或裸 PID 盲杀，已有 `batches/` 保持完好 |
-| `state: "stale"`（`session.json` 损坏或进程异常退出） | 弱状态损坏不阻断恢复；已有 `batches/` 与 `attachments/` 仍可直接读取，可直接重跑 `receiver start` |
+| `receiverAlreadyRunning` | 目标目录已有存活接收器（或活进程元数据损坏但仍持有目录锁）；先跑 `receiver status --out <dir> --json`，可连通时复用或 `receiver stop` 后再启动；元数据已损坏且进程仍存活时需人工排查确认进程退出，不可盲杀 |
+| `stopUnconfirmed` | `session.json` 损坏无法鉴权或无法确认活进程已退出；如实告知用户核查端口/进程，不按进程名或裸 PID 盲杀，已有 `batches/` 保持完好 |
+| `state: "stale"`（已退出进程残余或元数据损坏） | 弱状态损坏不阻断读取既有 `batches/` 与 `attachments/`；确认原接收器进程已退出后可直接重跑 `receiver start` 恢复（若原进程仍存活，`start` 仍返回 `receiverAlreadyRunning`、`stop` 返回 `stopUnconfirmed`） |
 | `idempotencyConflict` / HTTP `409` | 同一 `idempotencyKey` 发送了不同载荷；不要覆盖既有批次，核对是否重复导入了篡改载荷 |
 | 浮层提交断连 / `401` / 超时过期 | 浮层保留全部未提交批注与图片草稿；重跑 `receiver start`（或 `extend`）后重新粘贴 `pairCode` 重试，或改用「复制 Markdown」/「下载 JSON」+ `ingest --file` |
 | 同源硬刷新后图片缺失 | 文字草稿经 `sessionStorage` 尽力恢复，图片二进制不跨硬刷新保留；按浮层提示重新粘贴图片或移除后再提交 |

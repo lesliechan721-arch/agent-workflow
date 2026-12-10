@@ -23,60 +23,41 @@ metadata:
 - 日常已登录 Chrome 走导出的 MV3 扩展弹窗，不要尝试远程调试端口附着日常浏览器，也不要把 `pairCode` 粘贴到目标网页 DOM。
 - 仅需打开预览、多视口截图、填表或排查控制台/网络而无需人工页内批注时，改用 `browser-use`。
 
-## 2. 5 组托管子命令与高发陷阱
+## 2. 5 组托管子命令路由与高发陷阱
 
-全部操作通过托管命令调用（统一加 `--json` 获取结构化结果）：
+全部操作通过托管命令调用（统一附 `--json`；完整参数、输出字段与错误码见单跳参考 `references/runtime-and-schema.md`）：
 
-```bash
-# 1. 打包单页或多候选全屏对比壳（≥2 个候选时用 --candidate）
-{{aw.command}} pack --input ./draft.html --out ./feedback-draft.html --title "页面草案" --json
-{{aw.command}} pack \
-  --candidate "A:方案 A 工作台=./a.html" \
-  --candidate "B:方案 B 时间轴=./b.html" \
-  --selection-mode single --revision r1 --title "审批详情页" \
-  --out ./compare.html --json
-
-# 2. 获取已安装命令包中的 overlay.js 绝对路径
-{{aw.command}} overlay-path --json
-
-# 3. 启停与查询短期本地接收器（仅绑 127.0.0.1，空闲 60m / 硬上限 4h）
-{{aw.command}} receiver start --out <feedback-dir> --ttl-minutes 60 --json
-{{aw.command}} receiver status --out <feedback-dir> --json
-{{aw.command}} receiver extend --out <feedback-dir> --minutes 30 --json
-{{aw.command}} receiver stop --out <feedback-dir> --json
-
-# 4. 校验并落盘受控浏览器拉取结果或离线下载的 JSON
-{{aw.command}} ingest --out <feedback-dir> --stdin --json
-{{aw.command}} ingest --out <feedback-dir> --file ./feedback-export.json --json
-
-# 5. 导出自包含 Chrome MV3 扩展目录（覆盖更新仅操作自有文件，保留 foreign 文件）
-{{aw.command}} extension export --out ~/.local/share/aw-web-feedback-ext --json
-```
+| 子命令路由 | 用途 |
+| --- | --- |
+| `{{aw.command}} pack` | 打包单页（`--input`）或 `≥2` 候选全屏对比壳（重复 `--candidate`） |
+| `{{aw.command}} overlay-path` | 返回已安装命令包中 `overlay.js` 绝对路径（只读） |
+| `{{aw.command}} receiver` | 启停、查态与续期本地回环接收器（`start \| status \| extend \| stop`） |
+| `{{aw.command}} ingest` | 校验并只读落盘 `--stdin`（受控浏览器）或 `--file`（离线 JSON） |
+| `{{aw.command}} extension` | 导出或刷新自包含 Chrome MV3 扩展目录（`extension export`） |
 
 ### 执行前必守陷阱（Gotchas）
 
 1. **`agent-browser` 注入按页面状态二选一**：
-   - 新开页面：仅在**独立命名会话**使用 `--init-script`，绝不用于默认/共享会话或日常浏览器：
+   - 新开页面：仅在**独立命名会话**用 `--init-script` 注入 `overlay-path` 所得路径，绝不用于默认/共享会话或日常浏览器：
      ```bash
      S="$(agent-browser session id --scope worktree --prefix wf)"
      OVERLAY="$({{aw.command}} overlay-path --json | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); if(!d.ok) process.exit(1); process.stdout.write(d.path);")"
      agent-browser --session "$S" --headed --init-script "$OVERLAY" open http://localhost:3000
      ```
-   - 已加载且含未提交表单的脏页：**严禁刷新重开**，改用单标签免刷新注入 `agent-browser --session "$S" eval --stdin < "$OVERLAY"`（不污染同浏览器其他标签，重复注入幂等显隐现有胶囊）。
+   - 已加载且含未提交表单的脏页：**严禁刷新重开**，改用单标签免刷新注入 `agent-browser --session "$S" eval --stdin < "$OVERLAY"`（重复注入幂等显隐现有胶囊）。
 2. **拉取受控浏览器反馈禁 `JSON.stringify`**：
-   - `agent-browser eval` 本身已把返回值序列化为 JSON；外包 `JSON.stringify(...)` 会双重编码为字符串并导致 `ingest` 失败。固定写：
+   - `agent-browser eval` 已直接输出 JSON；外包 `JSON.stringify(...)` 会双重编码导致 `ingest` 失败。固定写：
      ```bash
      agent-browser --session "$S" eval "window.__wf.exportRaw()" \
        | {{aw.command}} ingest --out <feedback-dir> --stdin --json
      ```
 3. **交付后交回控制权，绝不阻塞轮询**：
-   - 启动 `receiver`、打包 `compare.html` 或打开 `--headed` 窗口后，清晰告知入口路径/配对码与下一步即可结束本轮，等待用户在对话中通知完成；不做后台等待循环或页内进度回报。
+   - 准备好离线页、配对码或 `--headed` 会话并说明下一步后立即结束本轮，等用户在对话中回复；不做后台等待循环。
 4. **接收器防双实例与安全停机**：
-   - `receiver start` 遇到同目录存活实例会直接返回 `receiverAlreadyRunning`，先用 `receiver status` 核对，按需复用或 `receiver stop` 后再启；绝不按进程名或裸 PID 强杀（若 `receiver stop` 返回 `stopUnconfirmed` 如实上报）。
-   - `receiver status`（`GET /health`）**不刷新**空闲 TTL，仅提交批次或 `receiver extend` 续期；停机或过期**绝不删除**已落盘批次与图片。
+   - 遇 `receiverAlreadyRunning` 先查 `receiver status`，复用或 `receiver stop` 后再启；遇 `stopUnconfirmed` 如实上报，绝不按进程名或裸 PID 强杀。
+   - `receiver status`（`GET /health`）**不刷新**空闲 TTL；停机或过期**绝不删除**已落盘批次与图片。
 5. **读取落盘批次与图片附件**：
-   - 优先读取 `<feedback-dir>/batches/batch-NNN.md` 与 `batch-NNN.json`（终端与 `.md` 均不含 base64）。
-   - 批次包含图片附件时，按需用客户端读图工具打开对应的 `<feedback-dir>/attachments/<id>.<ext>`；对受控浏览器中 `target.kind === "area"` 的框选记录，可按 `rect` 与 `scroll` 补截图核对。
+   - 优先读取 `<feedback-dir>/batches/batch-NNN.md` 与 `batch-NNN.json`（均不含 base64）；有图时按需读 `<feedback-dir>/attachments/<id>.<ext>`，`target.kind === "area"` 可按 `rect`/`scroll` 补截图核对。
 
 ## 3. 硬边界
 

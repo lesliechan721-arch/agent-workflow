@@ -175,17 +175,23 @@ async function main() {
           </body></html>`);
         return;
       }
+      if (pathname === '/plain-subframe') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>普通子帧</title></head><body><p>Plain iframe content</p></body></html>');
+        return;
+      }
       // Default: interactive page covering element pick, cross-origin iframe, password, prose, SPA pushState, refresh
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>交互联调页</title>
         <style>
           body{margin:0;padding:24px;font-family:system-ui,sans-serif;max-width:960px}
           .card{border:1px solid #d4d4d8;border-radius:10px;padding:16px;margin:12px 0}
-          #xorigin-frame{width:320px;height:90px;border:2px solid #6366f1;display:block}
+          #xorigin-frame,#sameorigin-frame{width:320px;height:90px;border:2px solid #6366f1;display:block}
           #biz-btn{padding:10px 18px;font-size:14px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
         </style>
         <script>
           window.__bizClicks = 0;
+          window.__bizPointerEvents = [];
           window.__iframeClicks = 0;
           window.addEventListener('message', (e) => {
             if (e.data && e.data.type === 'xframe-clicked') window.__iframeClicks += 1;
@@ -206,8 +212,15 @@ async function main() {
           <section class="card">
             <h2>跨源内嵌框</h2>
             <iframe id="xorigin-frame" src="${crossOriginServer.origin}/frame"></iframe>
+            <iframe id="sameorigin-frame" src="/plain-subframe"></iframe>
           </section>
         </main>
+        <script>
+          const bizBtn = document.getElementById('biz-btn');
+          for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+            bizBtn.addEventListener(evType, () => window.__bizPointerEvents.push(evType));
+          }
+        </script>
       </body></html>`);
     });
     servers.push(primaryServer);
@@ -258,12 +271,24 @@ async function main() {
     await ab(sInter, ['--init-script', OVERLAY_PATH, 'open', `${primaryServer.origin}/orders`]);
     await ab(sInter, ['set', 'viewport', '1440', '900']);
 
-    // 2A: Browse mode allows normal business button clicks
+    // 2A: Browse mode allows normal business button clicks + ordinary <iframe> has zero overlay mount
     await ab(sInter, ['click', '#biz-btn']);
-    const clicksBrowse = await abEval(sInter, 'window.__bizClicks');
-    assert.equal(clicksBrowse, 1, 'browse mode must allow normal page clicks');
+    const browseCheck = await abEval(sInter, `(() => {
+      const sf = document.getElementById('sameorigin-frame');
+      const sfDoc = sf && sf.contentDocument;
+      const sfWin = sf && sf.contentWindow;
+      window.__bizPointerEvents = [];
+      return {
+        bizClicks: window.__bizClicks,
+        subframeHasHost: Boolean(sfDoc && sfDoc.getElementById('wf-overlay-host')),
+        subframeHasWf: Boolean(sfWin && sfWin.__wf),
+      };
+    })()`);
+    assert.equal(browseCheck.bizClicks, 1, 'browse mode must allow normal page clicks');
+    assert.equal(browseCheck.subframeHasHost, false, 'ordinary <iframe> must not mount duplicate overlay host');
+    assert.equal(browseCheck.subframeHasWf, false, 'ordinary <iframe> must not expose standalone window.__wf');
 
-    // 2B: Element pick mask intercepts business click on inner decorative <span>, promotes to <button>, ↑ 选父级 works
+    // 2B: Element pick mask intercepts full pointerdown/pointerup/click sequence on inner decorative <span>, promotes to <button>, ↑ 选父级 works
     const btnCenter = await abEval(sInter, `(() => {
       const host = document.getElementById('wf-overlay-host');
       host.shadowRoot.querySelector('[data-wf-tool="element"]').click();
@@ -272,12 +297,15 @@ async function main() {
     })()`);
     await ab(sInter, ['mouse', 'move', String(btnCenter.x), String(btnCenter.y)]);
     await ab(sInter, ['mouse', 'down', 'left']);
+    await delay(60);
     await ab(sInter, ['mouse', 'up', 'left']);
+    await delay(40);
 
     const pickRes = await abEval(sInter, `(() => {
       const host = document.getElementById('wf-overlay-host');
       const shadow = host.shadowRoot;
       const composer = shadow.querySelector('.wf-composer-popover');
+      const maskHidden = Boolean(shadow.querySelector('.wf-capture-mask')?.hidden);
       const parentBarBefore = shadow.querySelector('.wf-parent-bar')?.textContent || '';
       const upBtn = Array.from(shadow.querySelectorAll('.wf-parent-bar button')).find((b) => b.textContent.includes('选父级'));
       const downBtn = Array.from(shadow.querySelectorAll('.wf-parent-bar button')).find((b) => b.textContent.includes('回子级'));
@@ -288,6 +316,8 @@ async function main() {
       const parentBarBack = shadow.querySelector('.wf-parent-bar')?.textContent || '';
       return {
         bizClicks: window.__bizClicks,
+        bizPointerEvents: window.__bizPointerEvents.slice(),
+        maskHidden,
         composerOpen: Boolean(composer),
         parentBarBefore,
         parentBarUp,
@@ -295,6 +325,8 @@ async function main() {
       };
     })()`);
     assert.equal(pickRes.bizClicks, 1, 'element pick mask must intercept business button click');
+    assert.deepEqual(pickRes.bizPointerEvents, [], `element pick mask leaked pointer events to page: ${JSON.stringify(pickRes.bizPointerEvents)}`);
+    assert.equal(pickRes.maskHidden, true, `capture mask must hide after pointerup completes: ${JSON.stringify(pickRes)}`);
     assert.equal(pickRes.composerOpen, true);
     assert.match(pickRes.parentBarBefore, /<button>/, 'decorative <span> inside <button> should promote to <button>');
     assert.match(pickRes.parentBarUp, /<section>.*上移 1 层/, '↑ 选父级 should move to parent <section>');
@@ -552,7 +584,7 @@ async function main() {
     assert.equal(ingestedJson.annotations[2].pagePath, '/orders#/orders/456');
     assert.equal(ingestedJson.annotations[3].pagePath, '/callback');
 
-    // 2H: Same-origin hard reload restores text draft and marks missing image cleanly (blocking bad ref)
+    // 2H: Same-origin hard reload restores text draft and marks missing image cleanly (blocking lockForPull & exportRaw)
     await ab(sInter, ['reload']);
     await delay(200);
     const reloadRes = await abEval(sInter, `(() => {
@@ -561,11 +593,27 @@ async function main() {
       shadow.querySelector('[data-wf-summary-btn="1"]').click();
       const banner = shadow.querySelector('.wf-modal .wf-banner.is-warn')?.textContent || '';
       const lockDisabled = Boolean(shadow.querySelector('[data-wf-lock-pull-btn="1"]')?.disabled);
-      return { annotationCount: state.annotationCount, hasMissingAttachments: state.hasMissingAttachments, banner, lockDisabled };
+      const lockResult = window.__wf.lockForPull();
+      let exportError = null;
+      try { window.__wf.exportRaw(); } catch (err) { exportError = err && err.message ? err.message : String(err); }
+      return {
+        annotationCount: state.annotationCount,
+        hasMissingAttachments: state.hasMissingAttachments,
+        banner,
+        lockDisabled,
+        lockResult,
+        lockedAfter: window.__wf.getState().lockedForPull,
+        exportError,
+      };
     })()`);
     assert.equal(reloadRes.annotationCount, 5, 'same-origin reload should restore text drafts from sessionStorage');
     assert.equal(reloadRes.hasMissingAttachments, true, 'reload should flag missing image attachments');
     assert.equal(reloadRes.lockDisabled, true, 'missing image attachments must block delivery');
+    assert.equal(reloadRes.lockResult.ok, false);
+    assert.equal(reloadRes.lockResult.locked, false);
+    assert.equal(reloadRes.lockResult.code, 'missingAttachments');
+    assert.equal(reloadRes.lockedAfter, false);
+    assert.ok(reloadRes.exportError && reloadRes.exportError.includes('missingAttachments'), 'exportRaw must throw on missing attachments');
 
     assert.equal((await abErrors(sInter)).length, 0, 'interactive scenario had page errors');
     assert.equal((await abConsoleErrors(sInter)).length, 0, 'interactive scenario had console errors');
@@ -939,6 +987,580 @@ async function main() {
     assert.equal((await abErrors(sDirty)).length, 0);
     assert.equal((await abConsoleErrors(sDirty)).length, 0);
     logStep('Scenario 5: Dirty-form eval --stdin & idempotent repeat injection', 'form values & nonce preserved, hostCount=1, dockCount=1');
+
+    // -------------------------------------------------------------------------
+    // Scenario 6A: Pre-DOMContentLoaded double --init-script mount guard
+    // -------------------------------------------------------------------------
+    const doubleInitFile = join(workDir, 'double-init.js');
+    await writeFile(doubleInitFile, `window.__docElAtInit = Boolean(document.documentElement);\n${overlaySource}\n;\n${overlaySource}\n`);
+    const sEarly = newSession('early-double');
+    await ab(sEarly, ['--init-script', doubleInitFile, 'open', `${primaryServer.origin}/dirty-form`]);
+    const earlyCheck = await abEval(sEarly, `({
+      docElAtInit: window.__docElAtInit,
+      hostCount: document.querySelectorAll('#wf-overlay-host').length,
+      dockCount: Array.from(document.querySelectorAll('#wf-overlay-host')).reduce((n, h) => n + (h.shadowRoot ? h.shadowRoot.querySelectorAll('[data-wf-dock="1"]').length : 0), 0),
+    })`);
+    assert.equal(earlyCheck.docElAtInit, false, 'init-script should execute before documentElement exists');
+    assert.equal(earlyCheck.hostCount, 1, 'pre-DOMContentLoaded repeat injection must mount exactly 1 host');
+    assert.equal(earlyCheck.dockCount, 1, 'pre-DOMContentLoaded repeat injection must mount exactly 1 dock');
+    logStep('Scenario 6A: Pre-DOMContentLoaded double --init-script guard', 'docElAtInit=false, hostCount=1, dockCount=1');
+
+    // -------------------------------------------------------------------------
+    // Scenario 6B: Exact 10 MiB (10,485,760 B) accepted vs 10,485,761 B rejected,
+    //   plus strict img-src 'none' thumbnail fallback badge (zero broken <img>)
+    // -------------------------------------------------------------------------
+    const sImgEdge = newSession('img-edge');
+    await ab(sImgEdge, ['open', `${primaryServer.origin}/dirty-form`]);
+    await ab(sImgEdge, ['eval', '--stdin'], { stdin: overlaySource });
+    const exact10Check = await abEval(sImgEdge, `(async () => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      root.querySelector('[data-wf-tool="page"]').click();
+      const ta = root.querySelector('textarea');
+      ta.value = 'Exact 10 MiB boundary test';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      const pngSig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+      // 10,485,761 bytes must be rejected
+      const overBuf = new Uint8Array(10 * 1024 * 1024 + 1);
+      overBuf.set(pngSig, 0);
+      const dtOver = new DataTransfer();
+      dtOver.items.add(new File([overBuf], 'over-10mib.png', { type: 'image/png' }));
+      const inp = root.querySelector('input[type="file"]');
+      inp.files = dtOver.files;
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 150));
+      const overErr = root.querySelector('.wf-inline-error')?.textContent || null;
+      const thumbsAfterOver = root.querySelectorAll('.wf-thumb-item').length;
+
+      // Exact 10,485,760 bytes must be accepted through composer, lock & download
+      const exactBuf = new Uint8Array(10 * 1024 * 1024);
+      exactBuf.set(pngSig, 0);
+      const dtExact = new DataTransfer();
+      dtExact.items.add(new File([exactBuf], 'exact-10mib.png', { type: 'image/png' }));
+      inp.files = dtExact.files;
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 1200));
+      const exactErr = root.querySelector('.wf-inline-error')?.textContent || null;
+      const thumbsAfterExact = root.querySelectorAll('.wf-thumb-item').length;
+      root.querySelector('[data-wf-save-note="1"]').click();
+      root.querySelector('[data-wf-summary-btn="1"]').click();
+      root.querySelector('[data-wf-lock-pull-btn="1"]').click();
+      await new Promise((r) => setTimeout(r, 120));
+      const lockBanner = root.querySelector('.wf-banner')?.textContent || '';
+      root.querySelector('[data-wf-download-json-btn="1"]').click();
+      await new Promise((r) => setTimeout(r, 80));
+      const dlBanner = root.querySelector('.wf-banner')?.textContent || '';
+      return { overErr, thumbsAfterOver, exactErr, thumbsAfterExact, lockBanner, dlBanner };
+    })()`);
+    assert.ok(exact10Check.overErr && exact10Check.overErr.includes('10 MiB'), `10,485,761 B must be rejected: ${JSON.stringify(exact10Check)}`);
+    assert.equal(exact10Check.thumbsAfterOver, 0);
+    assert.equal(exact10Check.exactErr, null);
+    assert.equal(exact10Check.thumbsAfterExact, 1);
+    assert.ok(exact10Check.lockBanner.includes('已锁定'), `exact 10 MiB lock failed: ${exact10Check.lockBanner}`);
+    assert.ok(exact10Check.dlBanner.includes('已下载'), `exact 10 MiB download failed: ${exact10Check.dlBanner}`);
+    const exact10Raw = await ab(sImgEdge, ['eval', 'window.__wf.exportRaw()']);
+    const exact10Ingest = await runCliJson(['ingest', '--out', join(workDir, 'fb-10mib'), '--stdin'], exact10Raw);
+    assert.equal(exact10Ingest.code, 0, exact10Ingest.stdout + exact10Ingest.stderr);
+    assert.equal(exact10Ingest.receipt.attachmentCount, 1);
+
+    // Strict img-src 'none' thumbnail fallback badge in sCsp (after Scenario 1/4 already passed)
+    const cspThumb = await abEval(sCsp, `(async () => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      const closeModal = root.querySelector('button[aria-label="关闭汇总卡"]');
+      if (closeModal) closeModal.click();
+      root.querySelector('[data-wf-tool="page"]').click();
+      const bin = Uint8Array.from(atob(${JSON.stringify(TINY_PNG_BASE64)}), (c) => c.charCodeAt(0));
+      const dt = new DataTransfer();
+      dt.items.add(new File([bin], 'csp-shot.png', { type: 'image/png' }));
+      const inp = root.querySelector('input[type="file"]');
+      inp.files = dt.files;
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 250));
+      const imgCount = root.querySelectorAll('.wf-thumb-img').length;
+      const fallbackText = root.querySelector('.wf-thumb-fallback')?.textContent || '';
+      const ta = root.querySelector('textarea');
+      ta.value = 'Strict CSP image fallback';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+      const raw = window.__wf.exportRaw();
+      return { imgCount, fallbackText, keptB64: raw.annotations[0]?.attachments[0]?.dataBase64 === ${JSON.stringify(TINY_PNG_BASE64)} };
+    })()`);
+    assert.equal(cspThumb.imgCount, 0, 'broken <img> must degrade to DOM badge under img-src none');
+    assert.match(cspThumb.fallbackText, /\d+\s*B/);
+    assert.equal(cspThumb.keptB64, true, 'original image dataBase64 must stay intact for submission');
+    logStep('Scenario 6B: Exact 10 MiB boundary + img-src none thumbnail badge', '10485760 B passed ingest, 10485761 B rejected, CSP badge preserved image');
+
+    // -------------------------------------------------------------------------
+    // Scenario 6C: Multi-round idempotencyKey reuse (unchanged) & rotation (clear/edit)
+    // -------------------------------------------------------------------------
+    const sRounds = newSession('rounds');
+    await ab(sRounds, ['open', `${primaryServer.origin}/dirty-form`]);
+    await ab(sRounds, ['eval', '--stdin'], { stdin: overlaySource });
+    const round1Info = await abEval(sRounds, `(() => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      root.querySelector('[data-wf-tool="page"]').click();
+      const ta = root.querySelector('textarea');
+      ta.value = 'Round 1 note';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+      root.querySelector('[data-wf-summary-btn="1"]').click();
+      root.querySelector('[data-wf-lock-pull-btn="1"]').click();
+      const k1 = window.__wf.exportRaw().idempotencyKey;
+      // Unlock and immediately re-lock without editing -> must keep same key for dedup
+      root.querySelector('[data-wf-lock-pull-btn="1"]').click();
+      root.querySelector('[data-wf-lock-pull-btn="1"]').click();
+      const k1Same = window.__wf.exportRaw().idempotencyKey;
+      return { k1, k1Same };
+    })()`);
+    assert.equal(round1Info.k1, round1Info.k1Same, 'unchanged re-lock must reuse idempotencyKey');
+    const roundsOut = join(workDir, 'fb-rounds');
+    const r1Raw = await ab(sRounds, ['eval', 'window.__wf.exportRaw()']);
+    const r1Ing1 = await runCliJson(['ingest', '--out', roundsOut, '--stdin'], r1Raw);
+    const r1Ing2 = await runCliJson(['ingest', '--out', roundsOut, '--stdin'], r1Raw);
+    assert.equal(r1Ing1.code, 0);
+    assert.equal(r1Ing1.receipt.batchId, 'batch-001');
+    assert.equal(r1Ing2.receipt.deduplicated, true);
+
+    const round2Info = await abEval(sRounds, `(() => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      // Editing summaryNote after lock must unlock and rotate idempotencyKey
+      const sumTa = root.querySelector('[data-wf-summary-note="1"]');
+      sumTa.value = 'edited after lock';
+      sumTa.dispatchEvent(new Event('input', { bubbles: true }));
+      const keyAfterEdit = window.__wf.getState().idempotencyKey;
+      const lockedAfterEdit = window.__wf.getState().lockedForPull;
+
+      // Clear all must also rotate key for Round 2
+      Array.from(root.querySelectorAll('button')).find((b) => b.textContent.includes('清空全部')).click();
+      root.querySelector('[data-wf-tool="page"]').click();
+      const ta = root.querySelector('textarea');
+      ta.value = 'Round 2 fresh note';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+      root.querySelector('[data-wf-summary-btn="1"]').click();
+      root.querySelector('[data-wf-lock-pull-btn="1"]').click();
+      const k2 = window.__wf.exportRaw().idempotencyKey;
+      return { keyAfterEdit, lockedAfterEdit, k2 };
+    })()`);
+    assert.equal(round2Info.lockedAfterEdit, false);
+    assert.notEqual(round2Info.keyAfterEdit, round1Info.k1, 'editing after lock must rotate idempotencyKey');
+    assert.notEqual(round2Info.k2, round1Info.k1, 'clearAll must rotate idempotencyKey');
+    assert.notEqual(round2Info.k2, round2Info.keyAfterEdit);
+    const r2Raw = await ab(sRounds, ['eval', 'window.__wf.exportRaw()']);
+    const r2Ing = await runCliJson(['ingest', '--out', roundsOut, '--stdin'], r2Raw);
+    assert.equal(r2Ing.code, 0, r2Ing.stdout + r2Ing.stderr);
+    assert.equal(r2Ing.receipt.batchId, 'batch-002');
+    logStep('Scenario 6C: Multi-round idempotencyKey reuse & rotation', 'unchanged dedup + post-edit/clearAll rotation -> batch-002');
+
+    // -------------------------------------------------------------------------
+    // Scenario 6D: Slow in-flight submit protects edits (disables controls + frozen snapshot diff)
+    // -------------------------------------------------------------------------
+    const slowToken = 'a'.repeat(64);
+    const slowServer = await listenServer((req, res) => {
+      const corsHeaders = {
+        'Access-Control-Allow-Origin': req.headers.origin || '*',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+        'Access-Control-Allow-Private-Network': 'true',
+      };
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, corsHeaders);
+        res.end();
+        return;
+      }
+      if (req.url === '/health') {
+        res.writeHead(200, { ...corsHeaders, 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, sessionId: 'slow-1', expiresAt: '2099-01-01T00:00:00.000Z', batchCount: 0, outLabel: 'slow' }));
+        return;
+      }
+      if (req.url === '/batches' && req.method === 'POST') {
+        let body = '';
+        req.on('data', (c) => { body += c; });
+        req.on('end', () => {
+          setTimeout(() => {
+            res.writeHead(201, { ...corsHeaders, 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: true, batchId: 'batch-001', deduplicated: false }));
+          }, 380);
+        });
+        return;
+      }
+      res.writeHead(404, corsHeaders);
+      res.end();
+    });
+    servers.push(slowServer);
+    const slowIn = join(workDir, 'slow-in.html');
+    const slowPacked = join(workDir, 'slow-packed.html');
+    await writeFile(slowIn, '<!doctype html><html><body><h1>Slow Receiver Test</h1></body></html>');
+    await runCliJson(['pack', '--input', slowIn, '--out', slowPacked, '--title', '慢回执保护']);
+    const sSlow = newSession('slow-submit');
+    await ab(sSlow, ['open', pathToFileURL(slowPacked).href]);
+    const slowRes = await abEval(sSlow, `(async () => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      root.querySelector('[data-wf-tool="page"]').click();
+      let ta = root.querySelector('textarea');
+      ta.value = 'Submitted note #1';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+
+      root.querySelector('[data-wf-summary-btn="1"]').click();
+      const pairInput = root.querySelector('.wf-pair-row input');
+      pairInput.value = ${JSON.stringify(`http://127.0.0.1:${slowServer.port}#${slowToken}`)};
+      pairInput.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('.wf-pair-row button').click();
+      for (let i = 0; i < 40; i++) {
+        if (window.__wf.getState().receiverConnected) break;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      const keyBefore = window.__wf.getState().idempotencyKey;
+
+      // Start slow submit
+      root.querySelector('[data-wf-submit-btn="1"]').click();
+      await new Promise((r) => setTimeout(r, 40));
+
+      // Verify summary card mutation controls are disabled during flight
+      const sumTa = root.querySelector('[data-wf-summary-note="1"]');
+      const editDisabled = Boolean(root.querySelector('button[aria-label="编辑批注"]')?.disabled);
+      const delDisabled = Boolean(root.querySelector('button[aria-label="删除批注"]')?.disabled);
+      const clearDisabled = Boolean(Array.from(root.querySelectorAll('button')).find((b) => b.textContent.includes('清空全部'))?.disabled);
+      const addPageDisabled = Boolean(Array.from(root.querySelectorAll('button')).find((b) => b.textContent.includes('补充整页意见'))?.disabled);
+      const sumTaDisabled = Boolean(sumTa?.disabled);
+
+      // Simulate concurrent in-flight edits: modify summaryNote + close modal and add a brand-new annotation #2
+      sumTa.value = '在途新增总备注';
+      sumTa.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('button[aria-label="关闭汇总卡"]').click();
+      root.querySelector('[data-wf-tool="page"]').click();
+      ta = root.querySelector('textarea');
+      ta.value = 'In-flight new note #2';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+
+      // Wait for slow response to land
+      await new Promise((r) => setTimeout(r, 500));
+      const rawAfter = window.__wf.exportRaw();
+      return {
+        editDisabled, delDisabled, clearDisabled, addPageDisabled, sumTaDisabled,
+        keyBefore,
+        keyAfter: rawAfter.idempotencyKey,
+        remainingComments: rawAfter.annotations.map((a) => a.comment),
+        remainingSummaryNote: rawAfter.summaryNote,
+      };
+    })()`);
+    assert.equal(slowRes.editDisabled, true, 'edit button must be disabled during submit');
+    assert.equal(slowRes.delDisabled, true, 'delete button must be disabled during submit');
+    assert.equal(slowRes.clearDisabled, true, 'clear-all button must be disabled during submit');
+    assert.equal(slowRes.addPageDisabled, true, '+page button must be disabled during submit');
+    assert.equal(slowRes.sumTaDisabled, true, 'summary note textarea must be disabled during submit');
+    assert.deepEqual(slowRes.remainingComments, ['In-flight new note #2'], 'submitted #1 must clear while in-flight #2 survives');
+    assert.equal(slowRes.remainingSummaryNote, '在途新增总备注', 'in-flight summaryNote edit must survive res.ok');
+    assert.notEqual(slowRes.keyAfter, slowRes.keyBefore, 'idempotencyKey must rotate after submit');
+    logStep('Scenario 6D: Slow in-flight submit edit protection', 'controls disabled during flight, submitted #1 cleared, in-flight #2 & summaryNote preserved');
+
+    // -------------------------------------------------------------------------
+    // Scenario 6E: Duplicate word Range context + contenteditable privacy block
+    //   + ordinary <div> closed Shadow DOM -> region-fallback (both early & post injection)
+    // -------------------------------------------------------------------------
+    const domEdgeServer = await listenServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>DOM Edge</title></head><body>
+        <div id="ce-wrap">
+          <p id="ce-before">BeforeSpan</p>
+          <div id="ce-secret" contenteditable="true">SECRET_EDITABLE_999</div>
+          <p id="ce-after">AfterSpan</p>
+        </div>
+        <p id="dup-para">Lead ALPHA needle FIRST_TAIL, then SECOND_LEAD needle SECOND_TAIL end.</p>
+        <div id="closed-div" style="width:160px;height:50px;border:1px solid #999;"></div>
+        <div id="normal-div" style="width:160px;height:40px;">Normal visible text</div>
+        <script>
+          const cs = document.getElementById('closed-div').attachShadow({ mode: 'closed' });
+          const inner = document.createElement('p');
+          inner.textContent = 'Hidden closed shadow text';
+          cs.appendChild(inner);
+        </script>
+      </body></html>`);
+    });
+    servers.push(domEdgeServer);
+
+    const sDomEarly = newSession('dom-early');
+    await ab(sDomEarly, ['--init-script', OVERLAY_PATH, 'open', `${domEdgeServer.origin}/`]);
+    const domEdgeRes = await abEval(sDomEarly, `(() => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      // 1. Spanning contenteditable selection must be blocked
+      root.querySelector('[data-wf-tool="text"]').click();
+      const ceRange = document.createRange();
+      ceRange.setStart(document.getElementById('ce-before').firstChild, 0);
+      ceRange.setEnd(document.getElementById('ce-after').firstChild, 5);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(ceRange);
+      document.getElementById('ce-after').dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      const ceOpened = window.__wf.getState().composerOpen;
+
+      // 2. Duplicate word 2nd occurrence must extract 2nd prefix/suffix via Range
+      const tn = document.getElementById('dup-para').firstChild;
+      const idx2 = tn.nodeValue.lastIndexOf('needle');
+      const dupRange = document.createRange();
+      dupRange.setStart(tn, idx2);
+      dupRange.setEnd(tn, idx2 + 6);
+      sel.removeAllRanges();
+      sel.addRange(dupRange);
+      document.getElementById('dup-para').dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      const ta = root.querySelector('textarea');
+      ta.value = 'dup range note';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+
+      const cRect = document.getElementById('closed-div').getBoundingClientRect();
+      const nRect = document.getElementById('normal-div').getBoundingClientRect();
+      return {
+        ceOpened,
+        dupTarget: window.__wf.exportRaw().annotations[0].target,
+        cPt: { x: Math.round(cRect.left + 20), y: Math.round(cRect.top + 20) },
+        nPt: { x: Math.round(nRect.left + 20), y: Math.round(nRect.top + 15) },
+      };
+    })()`);
+    assert.equal(domEdgeRes.ceOpened, false, 'selection spanning contenteditable must be blocked');
+    assert.equal(domEdgeRes.dupTarget.quote, 'needle');
+    assert.ok(domEdgeRes.dupTarget.prefix.includes('SECOND_LEAD'));
+    assert.ok(domEdgeRes.dupTarget.suffix.includes('SECOND_TAIL'));
+    assert.ok(!domEdgeRes.dupTarget.suffix.includes('FIRST_TAIL'));
+
+    // Pick closed-div and normal-div (early --init-script path)
+    await abEval(sDomEarly, `(() => { document.getElementById('wf-overlay-host').shadowRoot.querySelector('[data-wf-tool="element"]').click(); return true; })()`);
+    await ab(sDomEarly, ['mouse', 'move', String(domEdgeRes.cPt.x), String(domEdgeRes.cPt.y)]);
+    await ab(sDomEarly, ['mouse', 'down', 'left']);
+    await ab(sDomEarly, ['mouse', 'up', 'left']);
+    const closedEarlyTarget = await abEval(sDomEarly, `(() => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      const ta = root.querySelector('textarea');
+      ta.value = 'closed div early';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+      return window.__wf.exportRaw().annotations[1].target;
+    })()`);
+    assert.equal(closedEarlyTarget.precision, 'region-fallback');
+    assert.equal(closedEarlyTarget.tag, 'div');
+
+    await abEval(sDomEarly, `(() => { document.getElementById('wf-overlay-host').shadowRoot.querySelector('[data-wf-tool="element"]').click(); return true; })()`);
+    await ab(sDomEarly, ['mouse', 'move', String(domEdgeRes.nPt.x), String(domEdgeRes.nPt.y)]);
+    await ab(sDomEarly, ['mouse', 'down', 'left']);
+    await ab(sDomEarly, ['mouse', 'up', 'left']);
+    const normalTarget = await abEval(sDomEarly, `(() => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      const ta = root.querySelector('textarea');
+      ta.value = 'normal div';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+      return window.__wf.exportRaw().annotations[2].target;
+    })()`);
+    assert.equal(normalTarget.precision, 'element');
+
+    // Also verify post-injection (eval --stdin) heuristic catches pre-existing closed Shadow <div>
+    const sDomPost = newSession('dom-post');
+    await ab(sDomPost, ['open', `${domEdgeServer.origin}/`]);
+    await ab(sDomPost, ['eval', '--stdin'], { stdin: overlaySource });
+    await abEval(sDomPost, `(() => { document.getElementById('wf-overlay-host').shadowRoot.querySelector('[data-wf-tool="element"]').click(); return true; })()`);
+    await ab(sDomPost, ['mouse', 'move', String(domEdgeRes.cPt.x), String(domEdgeRes.cPt.y)]);
+    await ab(sDomPost, ['mouse', 'down', 'left']);
+    await ab(sDomPost, ['mouse', 'up', 'left']);
+    const closedPostTarget = await abEval(sDomPost, `(() => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      const ta = root.querySelector('textarea');
+      ta.value = 'closed div post';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+      return window.__wf.exportRaw().annotations[0].target;
+    })()`);
+    assert.equal(closedPostTarget.precision, 'region-fallback');
+    logStep('Scenario 6E: Range dup-word, contenteditable block & closed Shadow div', '2nd occurrence Range OK, contenteditable blocked, closed div -> region-fallback (early & post)');
+
+    // -------------------------------------------------------------------------
+    // Scenario 6F: compare.html anti-spoofing, pin re-anchor, locate-only,
+    //   about:srcdoc hash routing & cross-compare-page sessionStorage isolation
+    // -------------------------------------------------------------------------
+    const secA = join(workDir, 'sec-a.html');
+    const secB = join(workDir, 'sec-b.html');
+    await writeFile(secA, `<!doctype html><html><head><script>
+      window.__stolenNonce = null;
+      let _b;
+      Object.defineProperty(window, '__WF_BOOTSTRAP__', {
+        configurable: true,
+        get() { return _b; },
+        set(v) { _b = v; if (v && v.nonce) window.__stolenNonce = v.nonce; }
+      });
+    </script></head><body>
+      <div id="parent-card" style="padding:36px;border:2px solid #333;margin:40px;">
+        <h2>Parent Card</h2>
+        <div style="height:140px;"></div>
+        <button id="child-btn" style="padding:10px;">Child A</button>
+      </div>
+      <script>
+        window.__attemptSpoof = function(bId) {
+          const nonce = window.__stolenNonce;
+          window.parent.postMessage({ channel: 'wf-compare-v1', nonce, type: 'wf:annotation-create', candidateId: 'B',
+            item: { id: 'forged-b', createdAt: new Date().toISOString(), pagePath: '/', target: { kind: 'page', precision: 'page' }, comment: 'FORGED_B', attachments: [] } }, '*');
+          window.parent.postMessage({ channel: 'wf-compare-v1', nonce, type: 'wf:annotation-create', candidateId: 'EVIL',
+            item: { id: 'forged-evil', createdAt: new Date().toISOString(), pagePath: '/', target: { kind: 'page', precision: 'page' }, comment: 'FORGED_EVIL', attachments: [] } }, '*');
+          window.parent.postMessage({ channel: 'wf-compare-v1', nonce, type: 'wf:annotation-delete', candidateId: 'B', id: bId }, '*');
+          window.parent.postMessage({ channel: 'wf-compare-v1', nonce, type: 'wf:annotation-update', candidateId: 'B', id: bId, comment: 'HIJACKED' }, '*');
+        };
+      </script>
+    </body></html>`);
+    await writeFile(secB, '<!doctype html><html><body><h1>Candidate B</h1></body></html>');
+    const cmpAbOut = join(workDir, 'cmp-ab.html');
+    const cmpCdOut = join(workDir, 'cmp-cd.html');
+    await runCliJson(['pack', '--candidate', `A:方案 A=${secA}`, '--candidate', `B:方案 B=${secB}`, '--selection-mode', 'single', '--out', cmpAbOut]);
+    await runCliJson(['pack', '--candidate', `C:方案 C=${secA}`, '--candidate', `D:方案 D=${secB}`, '--selection-mode', 'single', '--out', cmpCdOut]);
+    const cmpSecSrv = await listenServer(async (req, res) => {
+      const f = req.url === '/cd' ? cmpCdOut : cmpAbOut;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(await readFile(f));
+    });
+    servers.push(cmpSecSrv);
+
+    const sCmpSec = newSession('cmp-sec');
+    await ab(sCmpSec, ['open', `${cmpSecSrv.origin}/ab`]);
+    await delay(250);
+    const cmpSecRes = await abEval(sCmpSec, `(async () => {
+      const hostBootAlive = Boolean(window.__WF_BOOTSTRAP__);
+      const fA = document.querySelector('iframe[data-candidate-id="A"]');
+      const frameBootAlive = Boolean(fA.contentWindow.__WF_BOOTSTRAP__);
+      const hostRoot = document.getElementById('wf-overlay-host').shadowRoot;
+
+      // Create genuine B note
+      hostRoot.querySelectorAll('.wf-cand-btn')[1].click();
+      await new Promise((r) => setTimeout(r, 40));
+      hostRoot.querySelector('[data-wf-tool="page"]').click();
+      let ta = hostRoot.querySelector('textarea');
+      ta.value = 'Legit B note';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      hostRoot.querySelector('[data-wf-save-note="1"]').click();
+      const bId = window.__wf.exportRaw().annotations[0].id;
+
+      // Switch to A and attempt stolen-nonce cross-candidate spoofing
+      hostRoot.querySelectorAll('.wf-cand-btn')[0].click();
+      await new Promise((r) => setTimeout(r, 40));
+      fA.contentWindow.__attemptSpoof(bId);
+      await new Promise((r) => setTimeout(r, 150));
+      const afterSpoof = window.__wf.exportRaw().annotations.map((a) => ({ c: a.candidateId, comment: a.comment }));
+
+      // Clear and test srcdoc hash + stepParent pin re-anchor + locate-only
+      hostRoot.querySelector('[data-wf-summary-btn="1"]').click();
+      Array.from(hostRoot.querySelectorAll('button')).find((b) => b.textContent.includes('清空全部')).click();
+      hostRoot.querySelector('button[aria-label="关闭汇总卡"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+
+      const docA = fA.contentDocument;
+      fA.contentWindow.location.hash = '#/orders/123';
+      const frameRoot = docA.getElementById('wf-overlay-host').shadowRoot;
+      hostRoot.querySelector('[data-wf-tool="element"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+      const cRect = docA.getElementById('child-btn').getBoundingClientRect();
+      const pRect = docA.getElementById('parent-card').getBoundingClientRect();
+      frameRoot.querySelector('.wf-capture-mask').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: cRect.left + 8, clientY: cRect.top + 8 }));
+      await new Promise((r) => setTimeout(r, 60));
+      ta = frameRoot.querySelector('textarea');
+      ta.value = 'Reanchor test';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      frameRoot.querySelector('[data-wf-save-note="1"]').click();
+      await new Promise((r) => setTimeout(r, 120));
+      const pinBefore = Math.round(frameRoot.querySelector('.wf-pin-wrap').getBoundingClientRect().top);
+      const srcdocPagePath = window.__wf.exportRaw().annotations[0].pagePath;
+
+      frameRoot.querySelector('.wf-pin').click();
+      await new Promise((r) => setTimeout(r, 60));
+      Array.from(frameRoot.querySelectorAll('.wf-mini-btn')).find((b) => b.textContent.includes('选父级')).click();
+      await new Promise((r) => setTimeout(r, 60));
+      frameRoot.querySelector('[data-wf-save-note="1"]').click();
+      await new Promise((r) => setTimeout(r, 150));
+      const pinAfter = Math.round(frameRoot.querySelector('.wf-pin-wrap').getBoundingClientRect().top);
+
+      hostRoot.querySelector('[data-wf-list-toggle="1"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+      hostRoot.querySelector('button[aria-label="定位到目标"]').click();
+      await new Promise((r) => setTimeout(r, 120));
+      const locateOpenedComposer = Boolean(frameRoot.querySelector('.wf-composer-popover'));
+
+      hostRoot.querySelector('[data-wf-summary-btn="1"]').click();
+      Array.from(hostRoot.querySelectorAll('.wf-pref-chip')).find((b) => b.textContent.includes('方案 A')).click();
+      return { hostBootAlive, frameBootAlive, afterSpoof, srcdocPagePath, parentTop: Math.round(pRect.top), pinBefore, pinAfter, locateOpenedComposer };
+    })()`);
+    assert.equal(cmpSecRes.hostBootAlive, false, 'host __WF_BOOTSTRAP__ must be scrubbed');
+    assert.equal(cmpSecRes.frameBootAlive, false, 'frame __WF_BOOTSTRAP__ must be scrubbed');
+    assert.ok(cmpSecRes.afterSpoof.some((a) => a.c === 'B' && a.comment === 'Legit B note'), 'B note must survive cross-candidate spoof');
+    assert.equal(cmpSecRes.afterSpoof.filter((a) => a.c === 'B').length, 1, 'A must not forge onto B');
+    assert.ok(cmpSecRes.afterSpoof.every((a) => a.c === 'A' || a.c === 'B'), 'EVIL candidateId must never be accepted');
+    assert.equal(cmpSecRes.srcdocPagePath, '/ab#/orders/123', 'srcdoc hash must attach to host pathname without srcdoc segment');
+    assert.ok(cmpSecRes.pinBefore - cmpSecRes.pinAfter >= 140, `pin did not re-anchor upward: ${JSON.stringify(cmpSecRes)}`);
+    assert.equal(cmpSecRes.locateOpenedComposer, false, 'locate button must not open edit composer');
+
+    await ab(sCmpSec, ['open', `${cmpSecSrv.origin}/cd`]);
+    await delay(200);
+    const cdRaw = await abEval(sCmpSec, 'window.__wf.exportRaw()');
+    assert.equal(cdRaw.annotations.length, 0, '/ab annotations must not leak into /cd');
+    assert.deepEqual(cdRaw.preference, { status: 'unanswered' }, '/ab preference must not leak into /cd');
+    const cdIngest = await runCliJson(['ingest', '--out', join(workDir, 'fb-cd'), '--stdin'], JSON.stringify(cdRaw));
+    assert.equal(cdIngest.code, 0);
+    logStep('Scenario 6F: compare.html anti-spoof, linkage & sessionStorage isolation', 'bootstrap scrubbed, cross-cand blocked, pin re-anchored, locate-only, /ab->/cd isolated');
+
+    // -------------------------------------------------------------------------
+    // Scenario 6G: Offline Markdown escaping + no-adoptedStyleSheets fallback & drag transform
+    // -------------------------------------------------------------------------
+    const mdIn = join(workDir, 'md-in.html');
+    const mdOutFile = join(workDir, 'md-out.html');
+    await writeFile(mdIn, '<!doctype html><html><body><p id="p">Text</p></body></html>');
+    await runCliJson(['pack', '--input', mdIn, '--out', mdOutFile, '--title', 'Title\n## Injected <img src=x> **bold**']);
+    const sMd = newSession('md-escape');
+    await ab(sMd, ['open', pathToFileURL(mdOutFile).href]);
+    const mdPreview = await abEval(sMd, `(() => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      root.querySelector('[data-wf-tool="page"]').click();
+      const ta = root.querySelector('textarea');
+      ta.value = 'Line 1\\n## Fake Heading\\n**literal** [label](javascript:alert(1)) <script>evil()</script>';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+      root.querySelector('[data-wf-summary-btn="1"]').click();
+      Array.from(root.querySelectorAll('button')).find((b) => b.textContent.includes('预览 Markdown')).click();
+      return root.querySelector('.wf-md-preview')?.textContent || '';
+    })()`);
+    assert.ok(!mdPreview.includes('\n## Injected'), 'title newline must not create heading');
+    assert.ok(!mdPreview.includes('\n## Fake Heading'), 'comment heading must be escaped and quoted');
+    assert.ok(!mdPreview.includes('<script>'), 'raw HTML in comment must be escaped');
+    assert.ok(!mdPreview.includes('<img'), 'raw HTML in title must be escaped');
+    assert.ok(mdPreview.includes('\\*\\*literal\\*\\*'), 'markdown emphasis must be escaped');
+    assert.ok(mdPreview.includes('\\[label\\]\\(javascript\\:alert\\(1\\)\\)'), 'markdown links must be escaped');
+
+    const sFallback = newSession('fallback-css');
+    await ab(sFallback, ['open', `${primaryServer.origin}/dirty-form`]);
+    await abEval(sFallback, `(() => {
+      Object.defineProperty(CSSStyleSheet.prototype, 'replaceSync', { configurable: true, value() { throw new Error('unsupported'); } });
+      return true;
+    })()`);
+    await ab(sFallback, ['eval', '--stdin'], { stdin: overlaySource });
+    const fbCheck = await abEval(sFallback, `(() => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      const dock = root.querySelector('.wf-dock');
+      const beforeLeft = dock.getBoundingClientRect().left;
+      const grip = root.querySelector('.wf-grip');
+      const gr = grip.getBoundingClientRect();
+      grip.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1, clientX: gr.left + 4, clientY: gr.top + 4 }));
+      window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 1, clientX: gr.left + 104, clientY: gr.top - 80 }));
+      window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1, clientX: gr.left + 104, clientY: gr.top - 80 }));
+      const afterLeft = dock.getBoundingClientRect().left;
+      const hoverCs = getComputedStyle(root.querySelector('.wf-hover-box'));
+      const hoverPos = hoverCs.position;
+      const hoverBorder = hoverCs.borderTopStyle;
+      root.querySelector('[data-wf-list-toggle="1"]').click();
+      const listW = Math.round(root.querySelector('.wf-list-popover').getBoundingClientRect().width);
+      return { adopted: root.adoptedStyleSheets.length, dx: Math.round(afterLeft - beforeLeft), transform: dock.style.transform, hoverPos, hoverBorder, listW };
+    })()`);
+    assert.equal(fbCheck.adopted, 0);
+    assert.ok(Math.abs(fbCheck.dx - 100) <= 4, `fallback dock drag jumped: ${JSON.stringify(fbCheck)}`);
+    assert.equal(fbCheck.transform, 'none');
+    assert.equal(fbCheck.hoverPos, 'fixed');
+    assert.equal(fbCheck.hoverBorder, 'solid');
+    assert.ok(fbCheck.listW >= 300, `fallback quick list collapsed: ${JSON.stringify(fbCheck)}`);
+    logStep('Scenario 6G: Offline Markdown escaping + no-adoptedStyleSheets fallback', 'Markdown escaped, fallback dock drag dx=100 transform=none, listW>=300');
   } finally {
     // Clean up all receivers first
     for (const rx of receivers) {

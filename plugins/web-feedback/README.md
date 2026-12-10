@@ -45,7 +45,7 @@ aw plugin install web-feedback --scope user
 
 ## 宿主权限与安全边界
 
-- **宿主命令审批**：在支持权限投影的 Native 平台上，仅只读查询子命令（`overlay-path`、`receiver status`）归入默认放行；写盘与进程控制子命令（`pack`、`ingest`、`extension`、`receiver start|extend|stop`）遵循宿主默认审批（`generic`、Copilot CLI 与 Pi 跳过托管命令权限投影）。
+- **宿主命令审批**：在 5 个支持通用命令权限投影的 Native 宿主（Codex、Claude Code、Antigravity、OpenCode、Grok Build）上，仅只读查询子命令（`overlay-path`、`receiver status`）投影为默认放行，写盘与进程控制子命令（`pack`、`ingest`、`extension`、`receiver start|extend|stop`）遵循宿主默认审批；Pi 与 GitHub Copilot CLI 暂无通用命令权限投影，安装/同步回执会回报 `invocationPolicyNotApplied` 并沿用宿主默认审批；`generic` 平台自动跳过继承的托管命令权限投影。
 - **只读反馈、绝不代表批准**：提交批注或勾选多候选偏好芯片仅表达“完成本轮反馈收集（`feedback-only`）”，绝不等价于方案已批准，也绝不自动写入 `verdict.md`。
 - **本地回环与隐私隔离**：本地接收器仅绑定 `127.0.0.1` 随机端口并强制校验单行 Bearer 配对码、拒绝跨站 `http(s)://` 请求，默认空闲 60 分钟退出（上限 4 小时），停止或过期绝不删除已有批次与图片；扩展仅在用户主动点击的标签页挂载，配对凭证仅驻扩展本地存储、绝不暴露到目标网页 DOM；批注记录默认剥离 URL query 与敏感 hash，不采集密码或表单值，图片按魔数校验（仅 PNG/JPEG/WebP/GIF，单图 ≤10 MiB、单批 ≤20 张）。
 - **断连不丢草稿**：接收器未启、过期或断连时保留全部未提交批注与图片草稿，可随时重配对重试，或直接复制 Markdown（零 base64 占位）/ 下载 JSON。
