@@ -4,7 +4,7 @@
 
 ## 8 平台能力模型与物理 Render Scope
 
-- **8 个 Canonical 目标**：7 个 Native 平台（`codex`、`claude`、`antigravity`、`opencode`、`pi`、`copilot`、`grok`）+ `generic`（仅通用 Skills，自动派生 `aw.portable-skills.v1`）。未知或重复平台 ID 拒绝；被依赖插件须覆盖消费方全部平台。
+- **8 个 Canonical 目标**：7 个 Native 平台（`codex`、`claude`、`antigravity`、`opencode`、`pi`、`copilot`、`grok`）+ `generic`（通用 Skills，自动派生 `aw.portable-skills.v1`；本机安装亦支持平台无关共享托管命令，自动派生 `aw.managed-commands-generic.v1`）。未知或重复平台 ID 拒绝；被依赖插件须覆盖消费方全部平台。
 - **`PlatformCapabilitiesV3`**：统一由 `kinds.<kind>`（`status: "supported" | "unsupported"`、`delivery`、`reasonCodes`）、`agentNamingMode`（`host-plugin` / `aw-prefix` / `unsupported`）与 `features` 表达平台能力。`component.kind.<kind>` 要求类别 `supported` 且 `delivery` 非空；具体 feature 须满足全部请求值。`basis: "local"` 另核本机客户端可用性，`basis: "profile"` 不依赖本机安装。
 - **物理 Render Scope ≠ Activation Scope**：Codex / Claude / Copilot 共享宿主包固定为 `user` render scope；Codex 项目角色与独立项目包保留真实 `project` render scope。`artifacts.scopes`、组件配置与动态 Skill `runtimeConfig` 均按物理 render scope 解释；Codex 共享 `user` 包固定按 `user` Agent 视图解析引用，不引用 Project-only 角色。
 - **高频平台陷阱**：
@@ -47,4 +47,4 @@ aw dev review prepare plugins/demo --platform codex --scope user --out ./tmp-rev
 aw dev skill export team/demo --platform generic --scope user --out ./tmp-export --json
 ```
 
-注意两条命令的参数语义不同：`aw dev review prepare` 接收插件源码目录路径（如 `plugins/demo`），而 `aw dev skill export` 接收本地 Active Catalog 插件 ID（`<source/plugin>`，如 `team/demo`）且目标插件须声明支持该平台（默认脚手架仅含 `codex`、`claude`，验证 `generic` 前先在 manifest 移除或扩展 `platforms`）。逐目标核对最终组件集合、调用元数据、命令/资源闭包与 `unmet` 缺口；一个 Native 平台通过不能替代另一平台或 `generic` 导出验证。
+注意两条命令的参数语义不同：`aw dev review prepare` 接收插件源码目录路径（如 `plugins/demo`），按本机安装语义验证目标（`--platform generic` 允许展开平台无关 `aw.command`）；而 `aw dev skill export` 接收本地 Active Catalog 插件 ID（`<source/plugin>`，如 `team/demo`），面向无 `aw` 环境的独立便携导出（遇到 `aw.command` 报 `commandReferenceInvalid`），且目标插件须声明支持该平台（默认脚手架仅含 `codex`、`claude`，验证 `generic` 前先在 manifest 移除或扩展 `platforms`）。逐目标核对最终组件集合、调用元数据、命令/资源闭包与 `unmet` 缺口；一个 Native 平台通过不能替代另一平台或 `generic` 导出验证。

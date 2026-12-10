@@ -9,7 +9,7 @@
 | 形态 | 适用场景 | 声明与生命周期特征 |
 | --- | --- | --- |
 | 独立命令插件（`"kind": "command"`） | 完全平台无关、无宿主组件与宿主市场投影的 User 级命令服务或跨插件适配器 | 自动派生 `aw.command-plugin.v1`；`targets: []`；**仅支持 `--scope user`**；由 `aw plugin install` / `aw plugin sync` / `aw plugin remove` 1-to-1 管理生命周期（活跃独立命令插件禁止用 `aw command package` 绕过依赖保护）；仅可依赖同源 `kind: "command"`，可被同源 `host`（含 Project 级）依赖 |
-| 宿主伴生命令（默认 `"kind": "host"`） | 宿主插件的 Skill / 组件需要随包运行本地工具 | `command.platforms` 缺省覆盖插件支持的全部目标。平台级快照的显式和缺省目标均限于 Native。卸载宿主部署会保留共享命令包，需清理时先停活跃任务，再用 `aw command package remove` 移除 |
+| 宿主伴生命令（默认 `"kind": "host"`） | 宿主插件的 Skill / 组件需要随包运行本地工具 | 无 `runtimeConfig` 或 `runtimeConfig.scope: "common"` 时，`command.platforms` 缺省覆盖插件支持的全部目标（含 `generic`）；`runtimeConfig.scope: "platform"` 时显式和缺省目标均限于 Native。卸载宿主部署会保留共享命令包，需清理时先停活跃任务，再用 `aw command package remove` 移除 |
 
 ## 静态路由、动态路由与版本化契约
 

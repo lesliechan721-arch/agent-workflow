@@ -6,7 +6,7 @@
 
 target 为 codex、claude、antigravity、opencode、pi、copilot、grok、generic。具体 Agent 使用原生包或原生扩展，必要宿主资源由 AW 明确托管；generic 管理通用 Skills，并可绑定共享的 AW 托管命令包。Native 失败不改走散文件安装。
 
-七个原生目标在 User 和 Project 范围按标准映射处理 Skill、Agent、MCP、Hook 和 Instruction。V3 能力输入由平台协议、AW 标准写入器和已确认宿主限制决定；所有类别及跨类别要求使用同一份二态能力真值。OpenCode 不交付 Agent；generic 仅交付 Skill。现场入口可用性与真实宿主运行取证分别保留；历史取证不进入生产能力输入。作者输入和映射字段见[运行时合同](../../reference/plugin-runtime.md#33-平台能力与具体要求)，结果与恢复见[生命周期](lifecycle.md#平台执行入口与结果)。
+七个原生目标在 User 和 Project 范围按标准映射处理 Skill、Agent、MCP、Hook 和 Instruction。V3 能力输入由平台协议、AW 标准写入器和已确认宿主限制决定；所有类别及跨类别要求使用同一份二态能力真值。OpenCode 不交付 Agent；generic 在宿主组件维度仅交付 Skill（共享托管命令包独立发布）。现场入口可用性与真实宿主运行取证分别保留；历史取证不进入生产能力输入。作者输入和映射字段见[运行时合同](../../reference/plugin-runtime.md#33-平台能力与具体要求)，结果与恢复见[生命周期](lifecycle.md#平台执行入口与结果)。
 
 CLI/TUI 共用只读发现与 adapter 注册表。可用性分为 available、missing、unsupported、unknown、notApplicable（仅 generic）。它与用户选择、插件能力、实际安装、登录和模型可用性分开。同名可执行文件或配置目录不能证明身份；probe 有时限、输出限制和安全诊断，不下载、不登录、不调用模型。显式 status `--observe-native` 的 OpenCode 私有本地服务启动与副作用见[状态与配置](config-and-status.md#31-只读观察)。
 

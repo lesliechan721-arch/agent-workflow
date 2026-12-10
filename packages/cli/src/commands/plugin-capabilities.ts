@@ -195,9 +195,9 @@ const adapterFacts: Readonly<Partial<Record<
       conflicts: 'Links, protected trees, and the reserved .aw directory.',
     },
     'command.platforms': {
-      requires: 'A non-empty subset of supported targets. Omission selects all supported targets, or all supported Native targets for platform snapshots.',
+      requires: 'A non-empty subset of supported targets. Omission selects all supported targets, or all supported Native targets for platform snapshots. Local generic managed commands require aw.managed-commands-generic.v1.',
       conflicts: 'generic with platform snapshots, and targets the plugin does not support.',
-      provenance: ['Local generic managed commands require aw.managed-commands-generic.v1.'],
+      provenance: ['CLI managed command materialization and resolver'],
     },
     'command.runtimeConfig.scope': {
       requires: 'Standalone command plugins use common. Host commands use platform by default and can opt into common.',

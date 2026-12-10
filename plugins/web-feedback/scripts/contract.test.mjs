@@ -923,3 +923,71 @@ test('built aw CLI installs web-feedback on generic + native targets and runs al
   assert.deepEqual(extRes.receipt.files, ['background.js', 'manifest.json', 'overlay.js', 'popup.html', 'popup.js']);
   assert.equal((await stat(join(extDir, '.wf-extension-meta.json'))).isFile(), true);
 });
+
+test('cli --help/-h describes usage, options, examples and exit codes without side effects', async () => {
+  function runRaw(args) {
+    return new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [cli, ...args], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 10_000,
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.setEncoding('utf8').on('data', (data) => { stdout += data; });
+      child.stderr.setEncoding('utf8').on('data', (data) => { stderr += data; });
+      child.on('error', reject);
+      child.on('close', (exit) => resolve({ exit, stdout, stderr }));
+    });
+  }
+
+  const topText = await runRaw(['--help']);
+  assert.equal(topText.exit, 0, topText.stderr);
+  assert.equal(topText.stderr, '');
+  assert.match(topText.stdout, /pack/);
+  assert.match(topText.stdout, /overlay-path/);
+  assert.match(topText.stdout, /receiver/);
+  assert.match(topText.stdout, /ingest/);
+  assert.match(topText.stdout, /extension/);
+  assert.match(topText.stdout, /退出码|exit/i);
+
+  const topJson = await runRaw(['--json', '-h']);
+  assert.equal(topJson.exit, 0, topJson.stderr);
+  const topData = JSON.parse(topJson.stdout);
+  assert.equal(topData.ok, true);
+  assert.equal(topData.topic, 'overview');
+  assert.ok(Array.isArray(topData.routes) && topData.routes.length >= 5);
+
+  const receiverJsonHelp = await runRaw(['receiver', '--json', '--help']);
+  assert.equal(receiverJsonHelp.exit, 0, receiverJsonHelp.stderr);
+  assert.equal(JSON.parse(receiverJsonHelp.stdout).topic, 'receiver');
+
+  const packHelp = await runRaw(['pack', '--help', '--json']);
+  assert.equal(packHelp.exit, 0, packHelp.stderr);
+  const packData = JSON.parse(packHelp.stdout);
+  assert.equal(packData.ok, true);
+  assert.equal(packData.topic, 'pack');
+  assert.match(packData.usage, /--candidate/);
+  assert.match(JSON.stringify(packData), /single/);
+
+  const receiverHelp = await runRaw(['receiver', '--help']);
+  assert.equal(receiverHelp.exit, 0, receiverHelp.stderr);
+  assert.match(receiverHelp.stdout, /start/);
+  assert.match(receiverHelp.stdout, /status/);
+  assert.match(receiverHelp.stdout, /extend/);
+  assert.match(receiverHelp.stdout, /stop/);
+
+  const receiverStartHelp = await runRaw(['receiver', 'start', '--help', '--json']);
+  assert.equal(receiverStartHelp.exit, 0, receiverStartHelp.stderr);
+  const startData = JSON.parse(receiverStartHelp.stdout);
+  assert.equal(startData.ok, true);
+  assert.equal(startData.topic, 'receiver start');
+  assert.match(startData.usage, /--ttl-minutes/);
+
+  const extHelp = await runRaw(['extension', '--help']);
+  assert.equal(extHelp.exit, 0, extHelp.stderr);
+  assert.match(extHelp.stdout, /export/);
+
+  const unknownHelp = await runRaw(['bogus', '--help', '--json']);
+  assert.equal(unknownHelp.exit, 2);
+  assert.equal(JSON.parse(unknownHelp.stdout).code, 'invalidArguments');
+});
