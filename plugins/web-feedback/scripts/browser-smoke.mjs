@@ -394,6 +394,44 @@ async function main() {
     assert.equal(xoriginRes.tag, 'iframe');
     assert.equal(xoriginRes.precision, 'region-fallback');
 
+    // 2D-drag: Dragging .wf-grip across a cross-origin <iframe> tracks smoothly and cleans up on pointerup/blur
+    const xDock0 = await abEval(sInter, `(() => {
+      const sh = document.getElementById('wf-overlay-host').shadowRoot;
+      const g = sh.querySelector('.wf-grip').getBoundingClientRect();
+      const d = sh.querySelector('[data-wf-dock="1"]').getBoundingClientRect();
+      return { gx: Math.round(g.left + g.width / 2), gy: Math.round(g.top + g.height / 2), top: Math.round(d.top), left: Math.round(d.left) };
+    })()`);
+    await ab(sInter, ['mouse', 'move', String(xDock0.gx), String(xDock0.gy)]);
+    await ab(sInter, ['mouse', 'down', 'left']);
+    await ab(sInter, ['mouse', 'move', String(frameCenter.x), String(frameCenter.y)]);
+    await ab(sInter, ['mouse', 'up', 'left']);
+    await delay(60);
+    const xDockAfter = await abEval(sInter, `(() => {
+      const sh = document.getElementById('wf-overlay-host').shadowRoot;
+      const d = sh.querySelector('[data-wf-dock="1"]').getBoundingClientRect();
+      const shield = sh.querySelector('.wf-drag-shield');
+      // Verify blur also cleans up drag shield if a drag is interrupted
+      const g = sh.querySelector('.wf-grip');
+      const gr = g.getBoundingClientRect();
+      g.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: gr.left + 4, clientY: gr.top + 4, bubbles: true, composed: true }));
+      const shieldVisibleDuringDrag = Boolean(shield && !shield.hidden);
+      window.dispatchEvent(new Event('blur'));
+      const shieldHiddenAfterBlur = Boolean(!shield || shield.hidden);
+      g.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      return {
+        top: Math.round(d.top),
+        shieldHidden: Boolean(!shield || shield.hidden),
+        shieldVisibleDuringDrag,
+        shieldHiddenAfterBlur,
+        iframeClicks: window.__iframeClicks,
+      };
+    })()`);
+    assert.ok(xDock0.top - xDockAfter.top >= 150, `cross-origin iframe dock drag failed: before=${xDock0.top}, after=${xDockAfter.top}`);
+    assert.equal(xDockAfter.shieldHidden, true);
+    assert.equal(xDockAfter.shieldVisibleDuringDrag, true);
+    assert.equal(xDockAfter.shieldHiddenAfterBlur, true);
+    assert.equal(xDockAfter.iframeClicks, 0, 'dock drag over cross-origin iframe must not leak clicks into iframe');
+
     // 2E: Pin hover preview, pin click to edit, capsule quick list, and host-input Esc protection
     const pinAndListRes = await abEval(sInter, `(() => {
       const shadow = document.getElementById('wf-overlay-host').shadowRoot;
@@ -601,6 +639,69 @@ async function main() {
     assert.deepEqual(layoutCheck[0], { id: 'A', w: 1440, h: 900, visibility: 'visible', display: 'block' });
     assert.deepEqual(layoutCheck[1], { id: 'B', w: 1440, h: 900, visibility: 'hidden', display: 'block' });
 
+    // Regression: dragging .wf-grip across full-screen srcdoc <iframe> must track smoothly (>=150px),
+    // release listeners cleanly on pointerup, and reset to bottom-center on dblclick
+    const cmpDock0 = await abEval(sCompare, `(() => {
+      const sh = document.getElementById('wf-overlay-host').shadowRoot;
+      const g = sh.querySelector('.wf-grip').getBoundingClientRect();
+      const d = sh.querySelector('[data-wf-dock="1"]').getBoundingClientRect();
+      return {
+        gx: Math.round(g.left + g.width / 2),
+        gy: Math.round(g.top + g.height / 2),
+        top: Math.round(d.top),
+        left: Math.round(d.left),
+      };
+    })()`);
+    await ab(sCompare, ['mouse', 'move', String(cmpDock0.gx), String(cmpDock0.gy)]);
+    await ab(sCompare, ['mouse', 'down', 'left']);
+    await ab(sCompare, ['mouse', 'move', String(cmpDock0.gx), String(cmpDock0.gy - 6)]);
+    await ab(sCompare, ['mouse', 'move', String(cmpDock0.gx + 90), String(cmpDock0.gy - 160)]);
+    await ab(sCompare, ['mouse', 'up', 'left']);
+    await delay(80);
+    const cmpDockDragged = await abEval(sCompare, `(() => {
+      const sh = document.getElementById('wf-overlay-host').shadowRoot;
+      const d = sh.querySelector('[data-wf-dock="1"]').getBoundingClientRect();
+      const shield = sh.querySelector('.wf-drag-shield');
+      return {
+        top: Math.round(d.top),
+        left: Math.round(d.left),
+        shieldHidden: shield ? shield.hidden : true,
+      };
+    })()`);
+    assert.ok(
+      cmpDock0.top - cmpDockDragged.top >= 120,
+      `compare.html dock drag stalled over iframe: beforeTop=${cmpDock0.top}, afterTop=${cmpDockDragged.top}`,
+    );
+    assert.ok(
+      cmpDockDragged.left - cmpDock0.left >= 50,
+      `compare.html dock horizontal drag stalled over iframe: beforeLeft=${cmpDock0.left}, afterLeft=${cmpDockDragged.left}`,
+    );
+    assert.equal(cmpDockDragged.shieldHidden, true, 'drag shield must hide after pointerup');
+
+    // Verify no leaked pointermove listener keeps dragging dock after mouse up
+    await ab(sCompare, ['mouse', 'move', String(cmpDock0.gx - 120), String(cmpDock0.gy - 280)]);
+    await delay(60);
+    const cmpDockAfterIdleMove = await abEval(sCompare, `(() => {
+      const d = document.getElementById('wf-overlay-host').shadowRoot.querySelector('[data-wf-dock="1"]').getBoundingClientRect();
+      return { top: Math.round(d.top), left: Math.round(d.left) };
+    })()`);
+    assert.deepEqual(cmpDockAfterIdleMove, { top: cmpDockDragged.top, left: cmpDockDragged.left }, 'dock must not move after pointerup');
+
+    // Double-click .wf-grip to reset dock back to bottom-center
+    await abEval(sCompare, `(() => {
+      document.getElementById('wf-overlay-host').shadowRoot.querySelector('.wf-grip').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      return true;
+    })()`);
+    await delay(80);
+    const cmpDockReset = await abEval(sCompare, `(() => {
+      const d = document.getElementById('wf-overlay-host').shadowRoot.querySelector('[data-wf-dock="1"]').getBoundingClientRect();
+      return { top: Math.round(d.top), left: Math.round(d.left) };
+    })()`);
+    assert.ok(
+      Math.abs(cmpDockReset.top - cmpDock0.top) <= 4 && Math.abs(cmpDockReset.left - cmpDock0.left) <= 4,
+      `dblclick reset failed: before=${JSON.stringify(cmpDock0)}, reset=${JSON.stringify(cmpDockReset)}`,
+    );
+
     // Scroll & fill input inside Frame A, test ArrowRight blocked when input focused or IME composing
     const frameARes = await abEval(sCompare, `(() => {
       const frameA = document.querySelector('iframe[data-candidate-id="A"]');
@@ -706,6 +807,8 @@ async function main() {
     const pairAndSubmit = await abEval(sCompare, `(async () => {
       const shadow = document.getElementById('wf-overlay-host').shadowRoot;
       shadow.querySelector('[data-wf-summary-btn="1"]').click();
+      const toastEl = shadow.querySelector('.wf-toast');
+      const toastHiddenOnSummaryOpen = Boolean(!toastEl || toastEl.hidden);
       const modalText = shadow.querySelector('.wf-modal').textContent;
       const prefChips = Array.from(shadow.querySelectorAll('.wf-pref-chip'));
       prefChips[0].click();
@@ -730,12 +833,14 @@ async function main() {
       }
       return {
         hasApprovalWord: /批准|已通过/.test(modalText),
+        toastHiddenOnSummaryOpen,
         connected,
         banner,
         remainingCount: window.__wf.getState().annotationCount,
       };
     })()`);
     assert.equal(pairAndSubmit.hasApprovalWord, false);
+    assert.equal(pairAndSubmit.toastHiddenOnSummaryOpen, true, 'stale toast must clear when opening summary modal');
     assert.equal(pairAndSubmit.connected, true, 'file:// compare.html failed to pair with receiver over CORS+PNA');
     assert.ok(pairAndSubmit.banner.includes('batch-001'), `unexpected submit banner: ${pairAndSubmit.banner}`);
     assert.equal(pairAndSubmit.remainingCount, 0, 'submitted annotations should clear after delivery');

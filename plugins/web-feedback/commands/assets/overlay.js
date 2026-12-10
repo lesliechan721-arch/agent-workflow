@@ -239,6 +239,10 @@
       position: 'fixed', inset: '0', cursor: 'crosshair', pointerEvents: 'auto',
       zIndex: '2147483640', background: 'transparent'
     },
+    'wf-drag-shield': {
+      position: 'fixed', inset: '0', cursor: 'grabbing', pointerEvents: 'auto',
+      zIndex: '2147483644', background: 'transparent', userSelect: 'none'
+    },
     'wf-composer-popover': {
       position: 'fixed', width: '344px', maxWidth: 'calc(100vw - 20px)', padding: '12px',
       zIndex: '2147483646', pointerEvents: 'auto'
@@ -560,6 +564,15 @@
     .wf-dock.is-dragged {
       transform: none;
     }
+    .wf-drag-shield {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483644;
+      cursor: grabbing;
+      background: transparent;
+      pointer-events: auto;
+      user-select: none;
+    }
     .wf-grip {
       width: 24px;
       height: 32px;
@@ -570,6 +583,7 @@
       color: #a1a1aa;
       cursor: grab;
       flex-shrink: 0;
+      touch-action: none;
     }
     .wf-grip:active { cursor: grabbing; color: #ffffff; }
     .wf-seg {
@@ -1198,7 +1212,7 @@
     /* Toast */
     .wf-toast {
       position: fixed;
-      bottom: 66px;
+      top: 16px;
       left: 50%;
       transform: translateX(-50%);
       z-index: 2147483647;
@@ -1212,6 +1226,9 @@
       pointer-events: none;
       max-width: min(380px, calc(100vw - 24px));
       text-align: center;
+    }
+    .wf-toast.is-below-banner {
+      top: 54px;
     }
 
     /* Narrow Screen Safety (390x844 zero horizontal overflow) */
@@ -2490,6 +2507,7 @@
     let toastTimer = 0;
     function showToast(msg) {
       toastEl.textContent = msg;
+      toastEl.classList.toggle('is-below-banner', !bannerEl.hidden);
       toastEl.hidden = false;
       clearTimeout(toastTimer);
       toastTimer = setTimeout(() => { toastEl.hidden = true; }, 2400);
@@ -2745,14 +2763,22 @@
 
     // UI mount roots inside Shadow DOM
     const bannerEl = h('div', { className: 'wf-mode-banner', hidden: true });
+    const dragShieldEl = h('div', { className: 'wf-drag-shield', hidden: true });
     const dockRoot = h('div');
     const listRoot = h('div');
     const modalRoot = h('div');
     const toastEl = h('div', { className: 'wf-toast', hidden: true, role: 'status', 'aria-live': 'polite' });
+    let activeDockDragCleanup = null;
 
     let toastTimer = 0;
+    function clearToast() {
+      clearTimeout(toastTimer);
+      toastTimer = 0;
+      toastEl.hidden = true;
+    }
     function showToast(msg) {
       toastEl.textContent = msg;
+      toastEl.classList.toggle('is-below-banner', !bannerEl.hidden);
       toastEl.hidden = false;
       clearTimeout(toastTimer);
       toastTimer = setTimeout(() => { toastEl.hidden = true; }, 2600);
@@ -3239,6 +3265,7 @@
     }
 
     shadow.appendChild(bannerEl);
+    shadow.appendChild(dragShieldEl);
     shadow.appendChild(dockRoot);
     shadow.appendChild(listRoot);
     shadow.appendChild(modalRoot);
@@ -3516,6 +3543,7 @@
     }
 
     function openSummaryModal() {
+      clearToast();
       state.tool = 'browse';
       state.listOpen = false;
       composerCtrl.close();
@@ -3554,14 +3582,28 @@
       handle.addEventListener('pointerdown', e => {
         if (e.button !== 0) return;
         e.preventDefault();
+        if (activeDockDragCleanup) activeDockDragCleanup();
+
         const rect = dockEl.getBoundingClientRect();
         const startX = e.clientX;
         const startY = e.clientY;
         const origLeft = rect.left;
         const origTop = rect.top;
+        const pointerId = e.pointerId;
         let moved = false;
+        let cleaned = false;
+
+        dragShieldEl.hidden = false;
+        try {
+          if (typeof handle.setPointerCapture === 'function' && Number.isFinite(pointerId)) {
+            handle.setPointerCapture(pointerId);
+          }
+        } catch {
+          // Fallback to dragShieldEl + window listeners when pointer capture is unavailable
+        }
 
         const onMove = ev => {
+          if (Number.isFinite(pointerId) && Number.isFinite(ev.pointerId) && ev.pointerId !== pointerId) return;
           const dx = ev.clientX - startX;
           const dy = ev.clientY - startY;
           if (!moved && Math.hypot(dx, dy) < 4) return;
@@ -3576,16 +3618,37 @@
           dockEl.style.top = `${Math.round(top)}px`;
           dockEl.style.bottom = 'auto';
         };
-        const onUp = () => {
+        const cleanup = () => {
+          if (cleaned) return;
+          cleaned = true;
+          dragShieldEl.hidden = true;
           window.removeEventListener('pointermove', onMove);
-          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointerup', cleanup);
+          window.removeEventListener('pointercancel', cleanup);
+          window.removeEventListener('blur', cleanup);
+          try {
+            if (typeof handle.releasePointerCapture === 'function' && Number.isFinite(pointerId)) {
+              if (typeof handle.hasPointerCapture !== 'function' || handle.hasPointerCapture(pointerId)) {
+                handle.releasePointerCapture(pointerId);
+              }
+            }
+          } catch {
+            // Ignore if capture was already released or handle was detached
+          }
+          if (activeDockDragCleanup === cleanup) {
+            activeDockDragCleanup = null;
+          }
         };
+        activeDockDragCleanup = cleanup;
         window.addEventListener('pointermove', onMove);
-        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointerup', cleanup);
+        window.addEventListener('pointercancel', cleanup);
+        window.addEventListener('blur', cleanup);
       });
     }
 
     function renderDock() {
+      if (activeDockDragCleanup) activeDockDragCleanup();
       dockRoot.textContent = '';
       if (!state.visible) return;
 
@@ -3657,7 +3720,10 @@
         title: `批注轻清单（共 ${state.annotations.length} 条）`,
         onClick: () => {
           state.listOpen = !state.listOpen;
-          if (state.listOpen) state.summaryOpen = false;
+          if (state.listOpen) {
+            clearToast();
+            state.summaryOpen = false;
+          }
           renderAll();
         }
       }, [svgIcon('list', 14), h('span', { className: 'tabular' }, String(state.annotations.length))]));
@@ -4201,6 +4267,8 @@
         renderAll();
       },
       hide() {
+        if (activeDockDragCleanup) activeDockDragCleanup();
+        clearToast();
         state.visible = false;
         state.tool = 'browse';
         state.listOpen = false;
