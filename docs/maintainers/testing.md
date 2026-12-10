@@ -34,7 +34,7 @@
 | Native performance qualification | `pnpm qualification:codex-native-performance` | 显式验证精确 Codex CLI 的 scoped list、隔离本地安装和中位数预算；不进入普通测试或构建 |
 | 历史 Portable provider qualification | `pnpm qualification:project-skills-provider` | 仅保留旧第三方 provider 的历史资格，不证明当前 AW 自有 writer 或客户端加载行为 |
 | Windows Job qualification | `pnpm qualification:windows-job` | 在真实 Windows x64/arm64 主机验证 Eval 与插件两种 Job；tag 发布 smoke 必须运行，普通本地 test/build 不运行 |
-| Plugin test | `pnpm plugin:test <plugin>` | 插件自己的确定性 Node 测试 |
+| Plugin test | `pnpm plugin:test <plugin> \| --all`（已 build 用 `plugin:test:built`，降噪加 `--progress summary`） | 插件自己的确定性 Node 测试 |
 | Model eval | 见所属插件与 [Review 与 Eval 架构说明](architecture/review-eval.md) | 需要模型理解、判断、路由或完成任务的语义合同；不进入普通 CI |
 
 ### Coverage and Smoke Commands

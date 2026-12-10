@@ -1,5 +1,4 @@
 import path from 'node:path';
-import fs from 'fs-extra';
 
 import {
   buildCatalogWorkspace,
@@ -7,6 +6,7 @@ import {
   initializeCatalogWorkspace,
   mutateCatalogWorkspaceVersion,
   readCatalogWorkspace,
+  resolveCatalogWorkspacePluginDirectory,
   validateCatalogSnapshotComplete,
   type CatalogVersionBump,
   type CatalogWorkspaceBuildAdapter,
@@ -206,9 +206,7 @@ export async function runPluginTestCommand(options: {
   io: AuthoringCommandIo;
 }): Promise<number> {
   const catalogWorkspace = await readCatalogWorkspace(options.workspaceRoot, { reservedImports: CLI_RESERVED_IMPORTS });
-  const pluginRoot = await fs.realpath(path.resolve(catalogWorkspace.workspaceRoot, options.pluginDirectory));
-  const plugin = catalogWorkspace.plugins.find((entry) => entry.rootDir === pluginRoot);
-  if (!plugin) throw new Error(`Plugin directory is not part of this Catalog Workspace source: ${pluginRoot}`);
+  const { plugin } = await resolveCatalogWorkspacePluginDirectory(catalogWorkspace, options.pluginDirectory);
   let stdout = '';
   let stderr = '';
   const exitCode = await runPluginScriptTests([plugin.manifest.name, '--native-mode', options.nativeMode ?? 'fixture',

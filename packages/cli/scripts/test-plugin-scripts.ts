@@ -21,6 +21,7 @@ import { assertSupportedNativeToolProtocol, prepareNativeToolContext, removeNati
 import { readCommandRuntimeConfigReaderSource } from '../src/utils/managed-command-snapshots.js';
 
 import { formatTestWorkers, nodeTestWorkerOptions } from './test-workers.mjs';
+import { parsePluginTestArgs } from './plugin-test-args.mjs';
 import { pluginTestReporterUrl } from './plugin-test-reporter.mjs';
 import { pluginTestContextGuardUrl } from './plugin-test-context-guard.mjs';
 import { preparePluginScriptDirectories } from '../src/utils/plugin-scripts.js';
@@ -143,104 +144,7 @@ function print(write: (text: string) => void, text: string): void {
 }
 
 function parseArgs(args: string[]): ParsedArgs {
-  const parsed: ParsedArgs = {
-    all: false,
-    scope: 'user',
-    platform: 'both',
-    nativeMode: 'fixture',
-    progressMode: 'verbose',
-  };
-  const positional: string[] = [];
-
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (arg === '--') {
-      continue;
-    } else if (arg === '--all') {
-      parsed.all = true;
-    } else if (arg === '--scope') {
-      const value = args[++index];
-      if (value !== 'user' && value !== 'project') {
-        throw new Error('--scope must be one of: user, project.');
-      }
-      parsed.scope = value;
-    } else if (arg === '--platform') {
-      const value = args[++index];
-      if (!isPlatformTarget(value) && value !== 'both') {
-        throw new Error(`--platform must be one of: ${PLATFORM_TARGETS.join(', ')}, both.`);
-      }
-      parsed.platform = value;
-    } else if (arg === '--native-mode') {
-      const mode = args[++index];
-      if (!['fixture', 'installed', 'source-candidate'].includes(mode ?? '')) throw new Error('--native-mode must be fixture, installed, or source-candidate.');
-      parsed.nativeMode = mode as NativeTestMode;
-    } else if (arg === '--native-context') {
-      const value = args[++index];
-      if (!value || value.startsWith('-')) throw new Error(`${arg} requires an explicit path.`);
-      parsed.nativeContext = path.resolve(value);
-    } else if (arg === '--test-name') {
-      parsed.testName = args[++index];
-      if (!parsed.testName) {
-        throw new Error('--test-name requires a pattern.');
-      }
-    } else if (arg === '--test-concurrency' || arg.startsWith('--test-concurrency=')) {
-      parsed.testConcurrency = arg === '--test-concurrency' ? args[++index] : arg.slice('--test-concurrency='.length);
-      if (parsed.testConcurrency === undefined) {
-        throw new Error('--test-concurrency requires a worker count.');
-      }
-    } else if (arg === '--test-file' || arg === '--exclude-test-file') {
-      const value = args[++index];
-      if (!value || value.startsWith('-') || path.isAbsolute(value) || value.split(/[\\/]/).includes('..')) {
-        throw new Error(`${arg} requires a plugin-relative test file path.`);
-      }
-      if (arg === '--test-file') parsed.testFile = stripDotSlash(value).replaceAll('\\', '/');
-      else parsed.excludeTestFile = stripDotSlash(value).replaceAll('\\', '/');
-    } else if (arg === '--test-shard-profile' || arg.startsWith('--test-shard-profile=')) {
-      const value = arg === '--test-shard-profile' ? args[++index] : arg.slice('--test-shard-profile='.length);
-      if (value !== 'windows-ci') {
-        throw new Error('--test-shard-profile must be windows-ci.');
-      }
-      parsed.testShardProfile = value;
-    } else if (arg === '--test-shard' || arg.startsWith('--test-shard=')) {
-      const value = arg === '--test-shard' ? args[++index] : arg.slice('--test-shard='.length);
-      const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(value ?? '');
-      const shardIndex = Number(match?.[1]);
-      const total = Number(match?.[2]);
-      if (!match || !Number.isSafeInteger(shardIndex) || !Number.isSafeInteger(total) || shardIndex > total) {
-        throw new Error('--test-shard must be index/total with positive safe integers and index <= total.');
-      }
-      parsed.testShard = value;
-    } else if (arg === '--progress' || arg.startsWith('--progress=')) {
-      const value = arg === '--progress' ? args[++index] : arg.slice('--progress='.length);
-      if (value !== 'verbose' && value !== 'summary') {
-        throw new Error('--progress must be one of: verbose, summary.');
-      }
-      parsed.progressMode = value;
-    } else if (arg.startsWith('-')) {
-      throw new Error(`Unknown option "${arg}".`);
-    } else {
-      positional.push(arg);
-    }
-  }
-
-  if (parsed.all && positional.length > 0) {
-    throw new Error('Use either <plugin> or --all, not both.');
-  }
-  if (!parsed.all && positional.length !== 1) {
-    throw new Error('Usage: pnpm plugin:test <plugin> | --all [--scope user|project] [--platform <target>|both] [--progress verbose|summary] [--test-name <pattern>] [--test-concurrency <workers>] [--test-shard <index/total>] [--test-shard-profile windows-ci] [--test-file <path> | --exclude-test-file <path>].');
-  }
-  if (parsed.testFile && (parsed.all || parsed.excludeTestFile)) {
-    throw new Error('--test-file requires one plugin and cannot be combined with --exclude-test-file.');
-  }
-  if (parsed.testShardProfile && (!parsed.all || !parsed.testShard?.endsWith('/3'))) {
-    throw new Error('--test-shard-profile windows-ci requires --all and --test-shard <index/3>.');
-  }
-  if (parsed.all && positional.length !== 0) {
-    throw new Error('Use either <plugin> or --all, not both.');
-  }
-  if (parsed.nativeContext && parsed.nativeMode === 'installed') throw new Error('--native-context requires fixture or source-candidate mode.');
-  parsed.pluginName = positional[0];
-  return parsed;
+  return parsePluginTestArgs(args, { platformTargets: PLATFORM_TARGETS }) as ParsedArgs;
 }
 
 function stripDotSlash(value: string): string {

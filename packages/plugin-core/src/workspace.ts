@@ -1242,6 +1242,56 @@ function dependencyClosure(plugin: PluginMeta, all: readonly PluginMeta[]): Plug
   return result;
 }
 
+function formatMissingWorkspacePluginDirectoryError(
+  catalogWorkspace: CatalogWorkspace,
+  requestedPluginRoot: string,
+): string {
+  const insideWorkspace = isInside(catalogWorkspace.workspaceRoot, requestedPluginRoot);
+  const relativeInput = insideWorkspace
+    ? path.relative(catalogWorkspace.workspaceRoot, requestedPluginRoot).split(path.sep).join('/')
+    : '';
+  const candidateName = path.basename(requestedPluginRoot);
+  const matched = candidateName
+    ? catalogWorkspace.plugins.find((entry) => entry.manifest.name === candidateName)
+    : undefined;
+  if (matched) {
+    const suggestedPath = path.relative(catalogWorkspace.workspaceRoot, matched.rootDir).split(path.sep).join('/');
+    if (relativeInput) {
+      return `Plugin directory not found: "${relativeInput}". Pass the plugin directory path instead (for example: "${suggestedPath}").`;
+    }
+    return `Plugin directory not found for "${matched.manifest.name}". Pass the plugin directory path instead (for example: "${suggestedPath}").`;
+  }
+  if (relativeInput) {
+    return `Plugin directory not found: "${relativeInput}". Pass an existing plugin directory inside the Catalog Workspace.`;
+  }
+  return 'Plugin directory not found. Pass an existing plugin directory inside the Catalog Workspace.';
+}
+
+export async function resolveCatalogWorkspacePluginDirectory(
+  catalogWorkspace: CatalogWorkspace,
+  pluginDirectory: string,
+): Promise<{ plugin: PluginMeta; pluginRoot: string }> {
+  const requestedPluginRoot = path.resolve(catalogWorkspace.workspaceRoot, pluginDirectory);
+  let pluginRoot: string;
+  try {
+    pluginRoot = await fs.realpath(requestedPluginRoot);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw new Error(formatMissingWorkspacePluginDirectoryError(catalogWorkspace, requestedPluginRoot));
+    }
+    throw error;
+  }
+  if (!isInside(catalogWorkspace.workspaceRoot, pluginRoot)) {
+    throw new Error('Plugin directory must stay inside the Catalog Workspace.');
+  }
+  const plugin = catalogWorkspace.plugins.find((entry) => entry.rootDir === pluginRoot);
+  if (!plugin) {
+    throw new Error(`Plugin directory is not part of this Catalog Workspace source: ${pluginRoot}`);
+  }
+  return { plugin, pluginRoot };
+}
+
 export async function buildCatalogWorkspacePlugin(options: {
   workspaceRoot: string;
   pluginDirectory: string;
@@ -1253,13 +1303,7 @@ export async function buildCatalogWorkspacePlugin(options: {
   const catalogWorkspace = await readCatalogWorkspace(options.workspaceRoot, { reservedImports: options.reservedImports });
   assertDependencyGraph(catalogWorkspace.plugins);
   await assertSourceConfigReferences(catalogWorkspace.plugins);
-  const requestedPluginRoot = path.resolve(catalogWorkspace.workspaceRoot, options.pluginDirectory);
-  const pluginRoot = await fs.realpath(requestedPluginRoot);
-  if (!isInside(catalogWorkspace.workspaceRoot, pluginRoot)) throw new Error('Plugin directory must stay inside the Catalog Workspace.');
-  const plugin = catalogWorkspace.plugins.find((entry) => entry.rootDir === pluginRoot);
-  if (!plugin) {
-    throw new Error(`Plugin directory is not part of this Catalog Workspace source: ${pluginRoot}`);
-  }
+  const { plugin } = await resolveCatalogWorkspacePluginDirectory(catalogWorkspace, options.pluginDirectory);
   const closure = dependencyClosure(plugin, catalogWorkspace.plugins);
   const identity = sha256(normalizeManifestDigestInput(plugin.manifest));
   const marker = generatedOutputMarker({

@@ -581,6 +581,33 @@ describe('AW Catalog Workspace v1', () => {
     expect(ran).toBe(false)
   })
 
+  it('reports an actionable path hint when buildCatalogWorkspacePlugin receives a bare plugin name or missing directory', async () => {
+    const root = await createWorkspace()
+    await initializeCatalogWorkspace({ workspaceRoot: root })
+    await writeSourcePlugin(root, 'demo')
+    let ran = false
+
+    await expect(buildCatalogWorkspacePlugin({
+      workspaceRoot: root,
+      pluginDirectory: 'demo',
+      adapter: { async build() { ran = true } },
+    })).rejects.toThrow(/Plugin directory not found: "demo".*plugins\/demo/u)
+
+    await expect(buildCatalogWorkspacePlugin({
+      workspaceRoot: root,
+      pluginDirectory: 'plugins/missing-demo',
+      adapter: { async build() { ran = true } },
+    })).rejects.toThrow(/Plugin directory not found: "plugins\/missing-demo"/u)
+
+    await expect(buildCatalogWorkspacePlugin({
+      workspaceRoot: root,
+      pluginDirectory: path.join(path.dirname(root), 'nonexistent-outside-plugin'),
+      adapter: { async build() { ran = true } },
+    })).rejects.toThrow(/^Plugin directory not found\. Pass an existing plugin directory inside the Catalog Workspace\.$/u)
+
+    expect(ran).toBe(false)
+  })
+
   it('builds and strictly validates marketplace inventories', async () => {
     const root = await createWorkspace()
     await initializeCatalogWorkspace({ workspaceRoot: root })

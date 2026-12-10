@@ -48,4 +48,4 @@ aw dev plugin test plugins/demo --json
 aw dev plugin requirements plugins/demo --json
 ```
 
-共享提供方变更后，按依赖顺序同时验证受影响消费者与目标平台 final，确认资源闭包与能力要求无遗漏。
+共享提供方变更后，按依赖顺序同时验证受影响消费者与目标平台 final，确认资源闭包与能力要求无遗漏；修改 `skillIncludes` 或共享片段后，还须通读受影响消费 Skill 展开后的 `final` 正文，排查跨片段指令冲突与重复。

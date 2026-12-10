@@ -11,6 +11,7 @@ import { runCliEntry } from '../helpers/cli-entry.js';
 import { bundlePlugins } from '../../scripts/bundle-plugins.js';
 import { runPluginScriptTests } from '../../scripts/test-plugin-scripts.js';
 import * as pluginTestRunner from '../../scripts/test-plugin-scripts.js';
+import { runPluginTestCli } from '../../scripts/run-plugin-test.mjs';
 import { pluginTestContextGuardUrl } from '../../scripts/plugin-test-context-guard.mjs';
 
 const tempDirs: string[] = [];
@@ -1720,5 +1721,46 @@ describe('plugin test native preparation', () => {
     const prepare = vi.fn(async () => process.execPath);
     expect(await runPluginScriptTests(['git-commit', '--platform', 'codex'], { repoRoot, nativePlatform: 'darwin', nativePrepare: prepare, ...captureOutput() })).toBe(0);
     expect(prepare).not.toHaveBeenCalled();
+  });
+
+  // Test Value Gate: pnpm plugin:test must reject missing or invalid CLI arguments
+  // before spending seconds compiling TypeScript and embedding native runtime assets.
+  it('fails fast on invalid plugin:test arguments before running compile steps', async () => {
+    const steps: string[][] = [];
+    const errors: string[] = [];
+
+    expect(await runPluginTestCli(['--'], {
+      runStep: (stepArgs: string[]) => { steps.push(stepArgs); return 0; },
+      stderr: (text: string) => { errors.push(text); },
+    })).toBe(1);
+    expect(steps).toEqual([]);
+    expect(errors.join('\n')).toContain('Usage: pnpm plugin:test <plugin> | --all');
+
+    errors.length = 0;
+    expect(await runPluginTestCli(['--all', 'dev-workflow'], {
+      runStep: (stepArgs: string[]) => { steps.push(stepArgs); return 0; },
+      stderr: (text: string) => { errors.push(text); },
+    })).toBe(1);
+    expect(steps).toEqual([]);
+    expect(errors.join('\n')).toContain('Use either <plugin> or --all, not both.');
+
+    errors.length = 0;
+    expect(await runPluginTestCli(['dev-workflow', '--progress', 'quiet'], {
+      runStep: (stepArgs: string[]) => { steps.push(stepArgs); return 0; },
+      stderr: (text: string) => { errors.push(text); },
+    })).toBe(1);
+    expect(steps).toEqual([]);
+    expect(errors.join('\n')).toContain('--progress must be one of: verbose, summary.');
+
+    expect(await runPluginTestCli(['--all', '--progress', 'summary'], {
+      runStep: (stepArgs: string[]) => { steps.push(stepArgs); return 0; },
+      stderr: (text: string) => { errors.push(text); },
+    })).toBe(0);
+    expect(steps).toHaveLength(4);
+    expect(steps[0]?.[0]).toContain('tsc');
+    expect(steps[1]?.[0]).toMatch(/copy-dev-guides\.mjs$/u);
+    expect(steps[2]?.[0]).toMatch(/embed\.mjs$/u);
+    expect(steps[3]?.[0]).toMatch(/test-plugin-scripts\.js$/u);
+    expect(steps[3]?.slice(1)).toEqual(['--all', '--progress', 'summary']);
   });
 });

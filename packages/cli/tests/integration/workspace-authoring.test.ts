@@ -657,4 +657,40 @@ for (const relativePath of ['nested/.git', 'nested/node_modules']) {
     }
     await expect(fs.pathExists(executed)).resolves.toBe(false);
   });
+
+  it('reports an actionable plugin directory hint instead of redacted ENOENT for dev plugin test and build', async () => {
+    const root = await createRoot();
+    await runCli(['dev', 'catalog', 'create', '--workspace-root', root], { cwd: root });
+    expect(await runCli([
+      'dev', 'plugin', 'create', 'private-demo',
+      '--description', 'Private workspace demo plugin.',
+      '--no-skills',
+      '--workspace-root', root,
+    ], { cwd: root })).toBe(0);
+
+    for (const command of ['test', 'build'] as const) {
+      const bareOutput = capture();
+      expect(await runCli([
+        'dev', 'plugin', command, 'private-demo', '--workspace-root', root, '--json',
+      ], { cwd: root, io: bareOutput.io })).toBe(1);
+      const bareResult = readResult(bareOutput.stdout(), `dev.plugin.${command}`);
+      expect(bareResult.status).toBe('failed');
+      const bareMessage = String(bareResult.diagnostics[0]?.message ?? '');
+      expect(bareMessage).toContain('Plugin directory not found: "private-demo"');
+      expect(bareMessage).toContain('plugins/private-demo');
+      expect(bareMessage).not.toContain('ENOENT');
+      expect(bareMessage).not.toContain('<path>');
+
+      const missingOutput = capture();
+      expect(await runCli([
+        'dev', 'plugin', command, 'plugins/does-not-exist', '--workspace-root', root, '--json',
+      ], { cwd: root, io: missingOutput.io })).toBe(1);
+      const missingResult = readResult(missingOutput.stdout(), `dev.plugin.${command}`);
+      expect(missingResult.status).toBe('failed');
+      const missingMessage = String(missingResult.diagnostics[0]?.message ?? '');
+      expect(missingMessage).toContain('Plugin directory not found: "plugins/does-not-exist"');
+      expect(missingMessage).not.toContain('ENOENT');
+      expect(missingMessage).not.toContain('<path>');
+    }
+  });
 });
