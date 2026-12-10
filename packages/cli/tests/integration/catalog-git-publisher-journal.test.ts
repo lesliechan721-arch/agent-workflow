@@ -603,7 +603,7 @@ describe('version-scoped Catalog publication journal', { timeout: 30_000 }, () =
   });
 
   it('does not rebuild a plan when a partial branch write lost its journal and repo', async () => {
-    const { root } = await createWorkspace();
+    const { root, remote } = await createWorkspace();
     const publication = await plan(root);
     await pushPreparedRef(publication, 'branch');
     await fs.remove(publication.journalPath);
@@ -611,5 +611,31 @@ describe('version-scoped Catalog publication journal', { timeout: 30_000 }, () =
 
     await expect(plan(root)).rejects.toThrow(/without its journal|Increase/u);
     await expect(apply(root, publication)).rejects.toThrow(/missing|occupied|Increase/u);
+
+    // Branch-version occupancy recovery guidance must still win over source plugin validation
+    // even when the local version state directory is completely absent.
+    await fs.remove(path.join(root, '.aw', 'publish', '1.0.0'));
+    const remoteBefore = await git(remote, ['show-ref']);
+    await fs.remove(path.join(root, 'plugins', 'journal-test', 'README.md'));
+    await git(root, ['add', '--all']);
+    await git(root, [
+      '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+      'commit', '--quiet', '-m', 'remove plugin README after branch write',
+    ]);
+    await expect(plan(root)).rejects.toThrow(
+      /Remote Catalog branch already contains version 1\.0\.0 without its journal\. Increase the Catalog version\./u,
+    );
+    await expect(fs.pathExists(path.join(root, '.aw', 'publish', '1.0.0'))).resolves.toBe(false);
+    expect(await git(remote, ['show-ref'])).toBe(remoteBefore);
+  });
+
+  it('rejects a pending repository whose annotated tag was replaced with a lightweight tag', async () => {
+    const { root, remote } = await createWorkspace();
+    const publication = await plan(root);
+    await git(publication.repositoryPath!, ['tag', '--delete', publication.tag]);
+    await git(publication.repositoryPath!, ['tag', publication.tag, publication.expectedCommit]);
+
+    await expect(apply(root, publication)).rejects.toThrow(/missing|damaged|Increase/u);
+    expect(await git(root, ['ls-remote', remote])).toBe('');
   });
 });

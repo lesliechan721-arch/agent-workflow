@@ -31,7 +31,6 @@ import {
   prepareCatalogPublicationInspection,
   publicationGit,
   publicationGitExit,
-  readCatalogPublicationBranchState,
   type CatalogPublicationApplyContext,
   type CatalogPublicationLiveContext,
   type CatalogPublicationPreparation,
@@ -145,6 +144,7 @@ interface ReceiptResolution {
 }
 
 interface RemoteRefState {
+  refs: ReadonlyMap<string, string>;
   branchCommit: string | null;
   tagCommit: string | null;
   tagPresent: boolean;
@@ -317,6 +317,29 @@ function assertApplyContextMatchesDescriptor(
   }
 }
 
+async function readHeadCommitAndParents(
+  repositoryRoot: string,
+  env: NodeJS.ProcessEnv,
+  code: string,
+  label: string,
+): Promise<{ commit: string; parents: string[] }> {
+  const output = await publicationGit(
+    repositoryRoot,
+    ['show', '-s', '--format=%H%n%P', 'HEAD'],
+    env,
+    code,
+    label,
+  );
+  const [commit = '', parentLine = ''] = output.split('\n');
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(commit)) {
+    throw new Error(label);
+  }
+  return {
+    commit,
+    parents: parentLine.split(/\s+/u).filter(Boolean),
+  };
+}
+
 async function createPublicationCommit(
   preparation: CatalogPublicationPreparation,
   descriptor: CatalogPublicationDescriptor,
@@ -350,14 +373,12 @@ async function createPublicationCommit(
     '-c', 'user.email=catalog-publisher@agent-workflows.invalid',
     'commit', '--quiet', '-m', `Catalog ${display.catalogVersion}`,
   ], env, 'publicationCommitFailed', 'Could not create the Catalog publication commit.');
-  const commit = await publicationGit(repositoryRoot, [
-    'rev-parse', 'HEAD',
-  ], env, 'publicationCommitFailed', 'Could not resolve the Catalog publication commit.');
-  const parents = (await publicationGit(repositoryRoot, [
-    'show', '-s', '--format=%P', commit,
-  ], env, 'publicationCommitFailed', 'Could not verify the Catalog publication parent.'))
-    .split(/\s+/u)
-    .filter(Boolean);
+  const { commit, parents } = await readHeadCommitAndParents(
+    repositoryRoot,
+    env,
+    'publicationCommitFailed',
+    'Could not resolve or verify the Catalog publication commit.',
+  );
   if ((parent && (parents.length !== 1 || parents[0] !== parent)) || (!parent && parents.length !== 0)) {
     throw new Error('Catalog publication commit has an invalid parent.');
   }
@@ -389,6 +410,7 @@ async function remoteRefState(
   ], env, 'remoteReadFailed', 'Could not inspect the Catalog publication remote.'));
   const tagPresent = refs.has(tagRef) || refs.has(`${tagRef}^{}`);
   return {
+    refs,
     branchCommit: refs.get(branchRef) ?? null,
     tagCommit: refs.get(`${tagRef}^{}`) ?? null,
     tagPresent,
@@ -528,18 +550,34 @@ async function validatePersistentRepository(
   }
   try {
     await validatePersistentRepositoryControlState(repositoryRoot, env);
-    const [head, tagCommit, tagType, remotes, parents] = await Promise.all([
-      publicationGit(repositoryRoot, ['rev-parse', '--verify', 'HEAD'], env, 'pendingRepositoryInvalid', 'Pending Catalog publication repository is damaged.'),
-      publicationGit(repositoryRoot, ['rev-parse', `${journal.descriptor.tag}^{commit}`], env, 'pendingRepositoryInvalid', 'Pending Catalog publication tag is damaged.'),
-      publicationGit(repositoryRoot, ['cat-file', '-t', `refs/tags/${journal.descriptor.tag}`], env, 'pendingRepositoryInvalid', 'Pending Catalog publication tag is damaged.'),
+    const expectedTagRef = `refs/tags/${journal.descriptor.tag}`;
+    const [headInfo, tagRefOutput, remotes] = await Promise.all([
+      readHeadCommitAndParents(
+        repositoryRoot,
+        env,
+        'pendingRepositoryInvalid',
+        'Pending Catalog publication repository is damaged.',
+      ),
+      publicationGit(
+        repositoryRoot,
+        ['for-each-ref', '--format=%(refname)%09%(objecttype)%09%(*objecttype)%09%(*objectname)', expectedTagRef],
+        env,
+        'pendingRepositoryInvalid',
+        'Pending Catalog publication tag is damaged.',
+      ),
       publicationGit(repositoryRoot, ['remote'], env, 'pendingRepositoryInvalid', 'Pending Catalog publication repository is damaged.'),
-      publicationGit(repositoryRoot, ['show', '-s', '--format=%P', journal.expectedCommit], env, 'pendingRepositoryInvalid', 'Pending Catalog publication commit is damaged.'),
     ]);
-    const parentList = parents.split(/\s+/u).filter(Boolean);
+    const tagLines = tagRefOutput.split('\n').filter(Boolean);
+    const tagFields = tagLines.length === 1 ? tagLines[0]!.split('\t') : [];
+    const [tagRefName, tagObjectType, peeledTagType, peeledTagCommit] = tagFields;
+    const parentList = headInfo.parents;
     if (
-      head !== journal.expectedCommit
-      || tagCommit !== journal.expectedCommit
-      || tagType !== 'tag'
+      headInfo.commit !== journal.expectedCommit
+      || tagFields.length !== 4
+      || tagRefName !== expectedTagRef
+      || tagObjectType !== 'tag'
+      || peeledTagType !== 'commit'
+      || peeledTagCommit !== journal.expectedCommit
       || remotes !== ''
       || (journal.descriptor.parent === null
         ? parentList.length !== 0
@@ -731,23 +769,6 @@ async function persistNewPlan(options: {
     throw new Error(`Remote Catalog tag ${descriptor.tag} already exists. Increase the Catalog version.`);
   }
   const expectedCommit = await createPublicationCommit(preparation, descriptor, snapshotRoot, display);
-  let context = await inspectCatalogPublicationLiveContext({
-    workspaceRoot: preparation.catalogWorkspaceRoot,
-    ...(descriptor.remote.name === null ? { remoteUrl: preparation.pushUrl } : { remote: descriptor.remote.name }),
-    branch: descriptor.branch,
-    env: preparation.env,
-  });
-  assertLiveContextMatchesDescriptor(context, descriptor);
-  const liveRefs = await remoteRefState(
-    preparation.repositoryRoot,
-    'publish',
-    preparation.branchRef,
-    preparation.tagRef,
-    preparation.env,
-  );
-  if (liveRefs.branchCommit !== descriptor.parent || liveRefs.tagPresent) {
-    throw new Error(`Catalog ${display.catalogVersion} remote changed during plan creation. Increase the Catalog version.`);
-  }
   const journal: CatalogPublicationJournal = {
     schemaVersion: 2,
     state: 'prepared',
@@ -758,43 +779,47 @@ async function persistNewPlan(options: {
     display,
     preparedAt: new Date().toISOString(),
   };
-  await publicationGit(preparation.repositoryRoot, [
-    'remote', 'remove', 'publish',
-  ], preparation.env, 'temporaryRepositoryFailed', 'Could not seal the publication repository.');
+  const verifyLivePlanContext = async (): Promise<CatalogPublicationLiveContext> => {
+    const live = await inspectCatalogPublicationLiveContext({
+      workspaceRoot: preparation.catalogWorkspaceRoot,
+      ...(descriptor.remote.name === null
+        ? { remoteUrl: preparation.pushUrl }
+        : { remote: descriptor.remote.name }),
+      branch: descriptor.branch,
+      verifiedRefs: { branch: descriptor.branch, tag: descriptor.tag },
+      env: preparation.env,
+    });
+    assertLiveContextMatchesDescriptor(live, descriptor);
+    const finalRefs = await remoteRefState(
+      live.repoRoot,
+      live.pushUrl,
+      live.branchRef,
+      live.tagRef,
+      live.env,
+    );
+    if (finalRefs.branchCommit !== descriptor.parent || finalRefs.tagPresent) {
+      throw new Error(
+        `Catalog ${display.catalogVersion} remote changed during plan creation. Increase the Catalog version.`,
+      );
+    }
+    return live;
+  };
   if (options.dryRun) {
+    const context = await verifyLivePlanContext();
     await validatePersistentRepository(preparation.repositoryRoot, journal, preparation.env);
     return { command: 'catalog:publish:plan', state: journal.state, ...receiptBase(context, journal, resolution) };
   }
+  let context: CatalogPublicationLiveContext | undefined;
   const persisted = await persistPublicationState(preparation, stateRoot, journal, {
     beforeFinalRename: async (paths) => {
       await options.beforeFinalRename?.(paths);
-      context = await inspectCatalogPublicationLiveContext({
-        workspaceRoot: preparation.catalogWorkspaceRoot,
-        ...(descriptor.remote.name === null
-          ? { remoteUrl: preparation.pushUrl }
-          : { remote: descriptor.remote.name }),
-        branch: descriptor.branch,
-        env: preparation.env,
-      });
-      assertLiveContextMatchesDescriptor(context, descriptor);
-      const finalRefs = await remoteRefState(
-        context.repoRoot,
-        context.pushUrl,
-        context.branchRef,
-        context.tagRef,
-        context.env,
-      );
-      if (finalRefs.branchCommit !== descriptor.parent || finalRefs.tagPresent) {
-        throw new Error(
-          `Catalog ${display.catalogVersion} remote changed during plan creation. Increase the Catalog version.`,
-        );
-      }
+      context = await verifyLivePlanContext();
     },
   });
   return {
     command: 'catalog:publish:plan',
     state: persisted.state,
-    ...receiptBase(context, persisted, resolution),
+    ...receiptBase(context!, persisted, resolution),
   };
 }
 
@@ -856,20 +881,12 @@ async function preparePublication(
   if (initialState.tagPresent) {
     throw new Error(`Remote Catalog tag ${context.tag} already exists. Increase the Catalog version.`);
   }
-  if (initialState.branchCommit !== null) {
-    const branchState = await readCatalogPublicationBranchState({
-      workspaceRoot: context.catalogWorkspaceRoot,
-      ...(options.remoteUrl === undefined ? { remote: options.remote } : { remoteUrl: options.remoteUrl }),
-      branch: context.branch,
-      env: options.env,
-    });
-    if (branchState?.version === context.catalogVersion) {
-      throw new Error(
-        `Remote Catalog branch already contains version ${context.catalogVersion} without its journal. Increase the Catalog version.`,
-      );
-    }
-  }
-  const preparation = await prepareCatalogPublicationInspection(options);
+  const preparation = await prepareCatalogPublicationInspection({
+    ...options,
+    liveContext: context,
+    initialRemoteRefs: initialState.refs,
+    rejectBranchCatalogVersion: context.catalogVersion,
+  });
   try {
     if (ci) assertCatalogVersionMatchesTag(preparation.prepared.catalogVersion, ci.expectedVersion);
     const plan = await persistNewPlan({
