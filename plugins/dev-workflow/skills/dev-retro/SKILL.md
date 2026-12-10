@@ -3,7 +3,7 @@ name: dev-retro
 description: 复盘会话环境摩擦或仓库历史重复错的快捷入口：内置完整跨阶段工程判据，先输出只读分级提案，经逐项批准后逐级硬化仓库或落地本仓一手 Skill 改进并验证。
 user-invocable: true
 disable-model-invocation: true
-compatibility: AW 支持的宿主；默认读取当前会话上下文，按需检索项目 Git 历史，仅在用户逐项批准后修改仓库文件、本仓一手 Skill 权威源码和/或更新本地 .dev-workflows/backlog.md 并运行本地检查；本仓一手 Skill 改动按需协作已依赖的 agent-content、已安装的 agent-skill 与 dev-review。
+compatibility: AW 支持的宿主；默认读取当前会话上下文，按需检索项目 Git 历史，仅在用户逐项批准后修改仓库文件、本仓一手 Skill 权威源码和/或更新本地 .dev-workflows/backlog.md 并运行本地检查；本仓一手 Skill 改动依赖 agent-content-toolkit 与 agent-skill-toolkit。
 metadata:
   short-description: 复盘会话摩擦与重复错，先只读提案、批准后硬化仓库或本仓一手 Skill
 ---

@@ -3,7 +3,7 @@ name: dev-workflow
 description: 启动完整开发工作流：内置跨阶段工程判据与自主边界，按目标进入十条正交专业路线（调研、设计、实现、故障修复、重构简化、性能、持续寻优、自定义元路线、积压账本分诊、会话环境复盘）并完成跨能力协作与真实验证闭环。
 user-invocable: true
 disable-model-invocation: true
-compatibility: AW 支持的宿主；子代理委派依赖可用的 spawn-subagent，平行扇出与多方案竞争按需协作 agent-orchestrate，Agent-Facing 审查依赖 agent-content-toolkit，本仓一手 Skill 改动按需协作已安装的 agent-skill，决策台账脚本需要 Node.js 22+，产品对齐与复杂材料呈现按需协作 decision-kit 与 human-content。
+compatibility: AW 支持的宿主；子代理委派依赖可用的 spawn-subagent，平行扇出与多方案竞争按需协作 agent-orchestrate，Agent-Facing 审查与本仓一手 Skill 改进依赖 agent-content-toolkit 与 agent-skill-toolkit，决策台账脚本需要 Node.js 22+，产品对齐与复杂材料呈现按需协作 decision-kit 与 human-content。
 metadata:
   short-description: 按用户目标选入开发、积压分诊或复盘路线，内置工程判据并完成验证闭环
 ---

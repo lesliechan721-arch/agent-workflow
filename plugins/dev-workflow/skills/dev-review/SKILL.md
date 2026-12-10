@@ -1,7 +1,7 @@
 ---
 name: dev-review
 description: 审查代码改动、PR、架构设计、实施计划或评估变更影响面（blast radius）时使用，也覆盖要求对抗压测、找隐藏 bug 与边界漏洞的审查请求。只读报告、按“目标与 Spec 反盲从”和“代码质量与影响面”分账核查并对子代理或外部评审意见逐条核验分诊；命中可运行高危或显式压测条件时升级多代理实测复跑。仅需在真实运行表面核验改动功能是否跑通时改用 dev-verify；不自动修改产品代码。
-compatibility: AW 支持的宿主或通用 Agent 宿主；独立视角审查与对抗实测破防依赖可用的 spawn-subagent，Agent-Facing 制品审查依赖 agent-content-toolkit（涉及 Skill 且环境已安装 agent-skill 时同步复用），候选池与外部执行器能力随宿主与插件配置生效。
+compatibility: AW 支持的宿主或通用 Agent 宿主；独立视角审查与对抗实测破防依赖可用的 spawn-subagent，Agent-Facing 与 Skill 制品审查依赖 agent-content-toolkit 与 agent-skill-toolkit，候选池与外部执行器能力随宿主与插件配置生效。
 metadata:
   short-description: 只读双轴审查规格反盲从、代码质量与影响面，高危可运行变更自动升级多代理实测破防
 ---
@@ -19,10 +19,10 @@ metadata:
 
 {{aw.fragment:review-independent}}
 
-- **委派与权威正文转发**：原生同宿主子代理直接按名加载本机同版本技能；**外部执行器一律经 `spawn-subagent` 外部执行协议的文件通道按序原样传入权威全文**（整份 `dev-review/SKILL.md`、`references/code-smells.md`，命中 Agent-Facing 改动时一并传入本机权威 `agent-content/SKILL.md`［涉及 Skill 且本机可用时一并传入 `agent-skill/SKILL.md`，按需附已识别的命中参考］），绝不由模型临场改写摘要或手工拼接切片，并在任务提示中写明附加文件的顺序与用途；缺失兄弟技能磁盘路径或未附入的相对 `references/` 须在回执「覆盖限制」中披露。委派统一使用以下任务提示（不喂入作者私有推理）：
+- **委派与权威正文转发**：原生同宿主子代理直接按名加载本机同版本技能；**外部执行器一律经 `spawn-subagent` 外部执行协议的文件通道按序原样传入权威全文**（整份 `dev-review/SKILL.md`、`references/code-smells.md`，命中 Agent-Facing 改动时一并传入本机权威 `agent-content/SKILL.md`，涉及 Skill 时同步传入本机权威 `agent-skill/SKILL.md` 及已识别的命中参考），绝不由模型临场改写摘要或手工拼接切片，并在任务提示中写明附加文件的顺序与用途；缺失兄弟技能磁盘路径或未附入的相对 `references/` 须在回执「覆盖限制」中披露。委派统一使用以下任务提示（不喂入作者私有推理）：
 
 > 你已经是本次独立双轴审查的执行者，严守只读不改产品源码，不要二次委派。
-> - **方法来源**：按 `dev-review` 完成第 2–3 节双轴审查并按「交付」分账汇报（跳过第 1 节委派与第 4–5 节；外部执行器按附加方法文件顺序适用：`dev-review/SKILL.md`、`references/code-smells.md`［及随附 Agent-Facing 标准］；随附标准仅作轴 B 第 6 项质量准则，其交付格式、写入流程、脚本及未随附的相对引用不适用，记入覆盖限制，不因此停工）；若本次含 Agent-Facing 制品，严格遵守轴 B 第 6 项标准与减法修复极性。
+> - **方法来源**：按 `dev-review` 完成第 2–3 节双轴审查并按「交付」分账汇报（跳过第 1 节委派与第 4–5 节；外部执行器按附加方法文件顺序适用：`dev-review/SKILL.md`、`references/code-smells.md`［及随附 Agent-Facing 标准］；随附标准仅作轴 B 第 6 项质量准则，其写入流程、脚本及未随附的相对引用不适用，记入覆盖限制，不因此停工）；若本次含 Agent-Facing 制品，严格遵守轴 B 第 6 项标准与减法修复极性。
 > - **输入依据**：`<被审对象与版本（含 Agent-Facing 改动时附各文件净增字数）、原始问题/目标与 spec.md §4/Out of Scope（如有；未经逐项确认的作者方案标明可质疑而非锁定 Spec）、前置 dev-verify 的 Delta 对账/实测输出/未覆盖盲区>`
 
 主会话委派后等待回收并直入第 4–5 节核验分诊，不在作者上下文重复做第 2–3 节；无异构源时回退允许范围内的干净上下文独立审查并披露，无子代理能力时标明「作者自查覆盖」。
@@ -60,7 +60,7 @@ metadata:
 3. **自供状与抑制线索**：追查 diff 新增的 workaround 注释（`IMPORTANT`、`do not remove`、`fine for now`）与正确性/安全抑制（`@ts-ignore`、`@ts-expect-error`、`eslint-disable`）的根因。
 4. **测试与 `verify-*` 质量抽查**：凡 diff 改动测试文件或项目 `verify-*` 验证资产，必查是否削弱或删除既有有效断言、是否含自证式（tautological）预期或只测内部 mock。
 5. **非阻塞建议（核心漏测与结构坏味道）**：存在廉价稳定本地测试先例的核心行为改动既未补测又无跳过理由，或出现读者负担骤增、联动布尔等结构问题时，统一标为 **`非阻塞建议`**（注明「核心行为漏测」或「可权衡项」）；需要启发式坏味道对照时读取 `references/code-smells.md`（12 项 Fowler code smells，**仓库规范优先覆盖、跳过工具已强拦项、永作非阻塞判断**）。
-6. **Agent-Facing 制品标准与减法修复极性**：当变更触及 `SKILL.md`、`AGENTS.md`/规则、Prompt、Playbook、Reference 或 Tool 描述时，轴 B 质量标准直接采用 `agent-content`（涉及 Skill 且本机或随附材料已含 `agent-skill` 时同步采用其只读评审标准；内嵌可执行命令或脚本仍按证据阶梯实测），**不另写平行准则**。**减法修复极性**：遇正文命令或边缘条款反例时，默认建议**删去常识步骤、改锁结果不变量**（常规参数现查 `--help`），仅参数本身是易踩陷阱时才保留字面命令；即使过度指定源自 `spec.md`，也按轴 A `需求/Spec 疑点` 提出减法，不驱使正文叠加命令补丁；静态走查不冒充模型运行证据。单 Skill 导出或转发缺失 `agent-content` 时，按上述减法极性底线审查并在「覆盖限制」明示未按完整标准审核。
+6. **Agent-Facing 制品标准与减法修复极性**：当变更触及 `SKILL.md`、`AGENTS.md`/规则、Prompt、Playbook、Reference 或 Tool 描述时，轴 B 质量标准直接采用 `agent-content`，涉及 Skill 时同步采用 `agent-skill` 只读评审标准（内嵌可执行命令或脚本仍按证据阶梯实测），**不另写平行准则**；以上仅采用其质量判据，发现的严重度与交付仍归本 Skill 第 2 节三档与「交付」分账（未命中红线 #1–#5 的重建模/阻塞建议记为 `非阻塞建议` 或 `需求/Spec 疑点`）。**减法修复极性**：遇正文命令或边缘条款反例时，默认建议**删去常识步骤、改锁结果不变量**（常规参数现查 `--help`），仅参数本身是易踩陷阱时才保留字面命令；即使过度指定源自 `spec.md`，也按轴 A `需求/Spec 疑点` 提出减法，不驱使正文叠加命令补丁；静态走查不冒充模型运行证据。单 Skill 导出或转发缺失适用标准（缺 `agent-content`，或涉及 Skill 时缺 `agent-skill`）时，按上述减法极性底线审查并在「覆盖限制」明示未按完整标准审核。
 
 ## 4. 升级对抗实测的硬条件（二元分流）
 

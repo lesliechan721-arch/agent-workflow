@@ -18,7 +18,7 @@
 
 ## 工作方式与边界
 
-- **工作方式**：先固定真实版本、意图与前置 `dev-verify` 的未覆盖盲区，按审查候选池（`reviewPool`）派 1 名干净上下文独立审查者（优先与作者异构；外部执行器经 `spawn-subagent` 文件通道按序原样传入整份 `dev-review/SKILL.md`、`references/code-smells.md` 及命中的 Agent-Facing 权威标准全文），分账汇报“目标与 Spec 对账”和“代码质量与影响面”（触及 Agent-Facing 制品采用依赖插件 `agent-content` 及可用 `agent-skill` 标准并执行减法修复极性）。主控对发现逐条核验分诊，仅 5 类红线阻塞交付且完整审查不超过 2 轮；命中高危可运行边界或显式压测时升级 2 席隔离对抗实测，零发现合法。
+- **工作方式**：先固定真实版本、意图与前置 `dev-verify` 的未覆盖盲区，按审查候选池（`reviewPool`）派 1 名干净上下文独立审查者（优先与作者异构；外部执行器经 `spawn-subagent` 文件通道按序原样传入整份 `dev-review/SKILL.md`、`references/code-smells.md` 及命中的 Agent-Facing 权威标准全文），分账汇报“目标与 Spec 对账”和“代码质量与影响面”（触及 Agent-Facing 制品采用依赖插件 `agent-content` 标准、涉及 Skill 时同步采用 `agent-skill` 标准，并执行减法修复极性）。主控对发现逐条核验分诊，仅 5 类红线阻塞交付且完整审查不超过 2 轮；命中高危可运行边界或显式压测时升级 2 席隔离对抗实测，零发现合法。
 - **不适合使用**：仅在真实表面验证改动功能是否跑通时改用 `dev-verify`；纯抽象设计或计划不会进入实测对抗模式。
 - **权限与副作用**：**只读审查，绝不修改产品源码**；对抗实测会在独立临时工作区/worktree 运行复现脚本，且任务与基座策略允许外发时优先使用已授权的异构外部执行器（任务禁外发或基座 `routingMode=native-only` 护栏下限定宿主原生；已配置 `reviewPool` 遵循其 `scope` 封闭或补位语义）；独立直调有延后线索或实证旧债时经用户确认记入 `.dev-workflows/backlog.md` 卡片（子代理禁写）。
 
