@@ -2,9 +2,8 @@
 
 本指南面向协助用户选型、配置与排错 `dev-workflow` 的 Agent。本插件为**零动态 Renderer（无 `artifacts`）、零必填配置**的开发工作流与工程验证插件（经构建期静态组装与跨插件 `fragments` 交付），支持全 8 平台（`generic` 仅交付通用 Skills）。
 
-- **同源直接依赖**：`decision-kit`、`human-content`、`agent-subagent`、`agent-orchestrate`、`agent-content-toolkit`。
+- **同源直接依赖**：`decision-kit`、`human-content`、`agent-subagent`、`agent-orchestrate`、`agent-content-toolkit`、`agent-skill-toolkit`。
 - **跨插件片段绑定（`fragments`）**：消费 `agent-subagent` 的 `candidate-pool` 提供方，分别向 `dev-verify`（`verify-independent`）与 `dev-review`（`review-independent`、`review-adversarial`）渲染候选池规则。
-- **可选同源协同插件（零运行时依赖）**：`agent-skill-toolkit`（提供主动 `agent-skill` 与手动 `reflect-agent-skill`）不列入本插件 `dependencies`，独立可选安装；本仓一手 Skill 改进优先协同已安装的 `agent-skill`（未装时回退至已依赖的 `agent-content`），跨仓深度 Skill 复盘需单独安装并显式启动 `reflect-agent-skill`。
 
 ## 入口触发分层与易混边界
 
@@ -23,6 +22,7 @@
 | `dev-verify` vs `dev-verify-author` | 消费既有 `verify-*` 核验当前改动用 `dev-verify`（不自动改写资产）；新建或系统维护项目 `verify-*` 须显式调用 `dev-verify-author` |
 | `dev-benchmark` vs `dev-verify` / `dev-tdd` | 延迟/吞吐/提速声明核验用 `dev-benchmark`；功能正确性验收用 `dev-verify`；新增/评估自动化回归测试用 `dev-tdd` |
 | `dev-architect` vs `dev-design` / 局部小改 | 需求已明但改动跨函数/模块边界或公开接口，写实现前定类型签名与边界形状用 `dev-architect`；需求模糊需对齐规格用 `dev-design`；单文件局部小改无需触发 |
+| `agent-skill`（依赖插件）vs `dev-review` / `dev-*-verify-author` | 纯 Skill 设计、重构或静态结构评审直接用 `agent-skill`；含代码或 Spec 对账的变更审查用 `dev-review`（轴 B 已包含 `agent-skill` 标准）；项目 `verify-*` / `verify-formal-*` 验证资产创建与维护须显式调用 `dev-verify-author` / `dev-formal-verify-author` |
 
 ## 验证与审查候选池配置（`verifyPool` & `reviewPool`）
 
@@ -43,8 +43,8 @@
 
 - **`verify-*` 资产协作**：`dev-verify` 只消费项目既有 `verify-*`（按变更对账 `Hit` 跑定向命令，`Gap`/`Stale` 现场补实测，并在末尾提出沉淀建议），绝不自动改写项目验证资产；创建或系统维护 `verify-*` 与 `verify-formal-*` 分别交由用户显式调用 `dev-verify-author` 与 `dev-formal-verify-author`。
 - **与 `agent-subagent` 的裁决优先级**：所有候选池均服从基座裁决——任务明确禁外发最高，`agent-subagent` 的 `routingMode: "native-only"` 全局拦截所有外部候选池成员；`generic` 目标渲染时会剥离外部执行器条目，若剩余原生条目仍含约束则回落 `prefer`，否则回落默认。
-- **账本读写与审批边界**：`.dev-workflows/backlog.md` 统一落主工作树根（含 linked worktree），常规开发启动**零读取**，仅 `dev-workflow`（全量 5 类整理/复盘或点名 `ID`）、`dev-implement`（点名 `ID`）、`dev-retro` 与验证作者入口按需读取，或交付经确认后由主会话单写（独立子代理严禁写账本，严禁改动 `.gitignore`）。`backlog`/`retro` 路线与 `dev-retro` 阶段 1 严格只读暂停；命中专用手动入口（`dev-verify-author`、`dev-formal-verify-author` 或可选 `reflect-agent-skill`）时仅提示手动切换，**绝不宣称自动静默拉起**。
-- **本仓 Skill 与插件缓存红线**：复盘或分诊获批后仅允许改本仓一手 Skill 权威源码，**严禁原地修改已安装插件缓存与构建生成物**；仅见缓存副本或需跨仓深度复盘既有 Skill 时停下，改由用户提供权威源码路径、确认复制到本地覆盖目录，或切入可选 `agent-skill-toolkit` 的 `reflect-agent-skill`（协同与回退见首节可选插件说明）。
+- **账本读写与审批边界**：`.dev-workflows/backlog.md` 统一落主工作树根（含 linked worktree），常规开发启动**零读取**，仅 `dev-workflow`（全量 5 类整理/复盘或点名 `ID`）、`dev-implement`（点名 `ID`）、`dev-retro` 与验证作者入口按需读取，或交付经确认后由主会话单写（独立子代理严禁写账本，严禁改动 `.gitignore`）。`backlog`/`retro` 路线与 `dev-retro` 阶段 1 严格只读暂停；命中专用手动入口（`dev-verify-author`、`dev-formal-verify-author` 或 `reflect-agent-skill`）时仅提示手动切换，**绝不宣称自动静默拉起**。
+- **本仓 Skill 与插件缓存红线**：复盘或分诊获批后仅允许改本仓一手 Skill 权威源码，**严禁原地修改已安装插件缓存与构建生成物**；仅见缓存副本或需跨仓深度复盘既有 Skill 时停下，改由用户提供权威源码路径、确认复制到本地覆盖目录，或切入依赖插件 `agent-skill-toolkit` 的手动入口 `reflect-agent-skill`。
 - **只读、过程目录与 Git 底线**：`dev-research`、`dev-design`、`dev-investigate`、`dev-review` 与自动收口中的独立 `dev-verify` 严守不改产品源码；`.dev-workflows/<task>/` 过程目录与 `.dev-workflows/backlog.md` 默认不自动 `git add`/提交；实施中绝不自动 `git push` 或建 PR。
 
 ## 常见故障排错
@@ -56,4 +56,3 @@
 | 候选池配了外部执行器却始终只走宿主原生 | 基座开启全局禁外发，或当前目标为 `generic` | 检查 `aw plugin config get <source/agent-subagent> routingMode --json` 是否为 `"native-only"`，以及 `aw target list --json` |
 | `dev-review` 升级对抗实测时无可用候选 | `reviewPool.scope: "strict"` 且条目 `tiers` 未覆盖 `frontier`（或全部条目填了互斥 `useWhen`） | 放宽为 `"prefer"`，或补充覆盖 `frontier` 且留空 `useWhen` 的异构候选 |
 | 日常对话未自动触发 `dev-workflow` / `dev-design` / `dev-implement` / `dev-retro`，或找不到 `dev-backlog` | 主流程、复盘与资产维护入口按设计关闭了模型隐式调用，且本插件不设独立 `dev-backlog` | 提示用户显式调用（如 `$dev-workflow`、`$dev-workflow 整理 backlog`、`$dev-retro` 或 `/dev-workflow:dev-design`） |
-| 复盘提示切入 `reflect-agent-skill` 或协同 `agent-skill` 但宿主中未找到 | `agent-skill-toolkit` 为零运行时依赖的可选同源插件，安装 `dev-workflow` 不会自动安装 | 本仓一手 Skill 改动可直接回退使用已依赖的 `agent-content`；需要 `agent-skill` 静态包校验或跨仓 `reflect-agent-skill` 时另行安装 `agent-skill-toolkit` |

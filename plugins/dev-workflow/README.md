@@ -18,6 +18,7 @@ aw plugin install dev-workflow --scope user
 - `agent-subagent`：跨平台子代理 4 档路由、领域专长选型与外部 `run` 生命周期管理
 - `agent-orchestrate`：通用平行扇出/竞速聚合（`orchestrate-swarm`）与多方案竞争融合（`orchestrate-arena`）
 - `agent-content-toolkit`：Agent-Facing 制品（`SKILL.md`、`AGENTS.md`、Prompt、Playbook 与 Reference）的统一写作、重构与只读评审标准
+- `agent-skill-toolkit`：Agent Skill 及多 Skill 组合的创建、修改、重构、只读评审、静态包校验（`agent-skill`）与跨仓深度复盘（`reflect-agent-skill`）
 
 本插件与上述依赖均**零必填配置、开箱即用**，无需初始化引导页。
 

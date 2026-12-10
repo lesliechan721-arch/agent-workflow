@@ -474,6 +474,7 @@
     "human-content",
     "agent-subagent",
     "agent-orchestrate",
-    "agent-content-toolkit"
+    "agent-content-toolkit",
+    "agent-skill-toolkit"
   ]
 }
