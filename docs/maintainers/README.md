@@ -8,14 +8,14 @@
 - `pnpm build` 编译 CLI，并生成本地 Catalog staging 和 runtime bundle；构建包含 TypeScript 类型检查。项目没有独立的 `typecheck` 命令。
 - CLI 源码在 [`packages/cli/src/`](../../packages/cli/src/)，公开 manifest/schema 与确定性 Catalog 合同归 [`packages/plugin-core/`](../../packages/plugin-core/)。插件源码在 [`plugins/`](../../plugins/)，`plugins/<name>/.agents-plugin/plugin.json` 是该插件的源码 manifest 真值。
 - `packages/cli/dist/`、`packages/cli/plugins-dist/`、Catalog staging 和 runtime bundle 都是生成物。修改权威源码，由现有构建生成；不手工修改生成物。
-- 强配置、弱状态及恢复边界见下方[项目设计约束](#项目设计约束)；根 AGENTS 只保留常驻约束摘要和读取入口。
+- `aw` 工具本体的强配置、弱状态、复杂度门禁及恢复边界见下方[AW 工具设计约束](#aw-工具设计约束)；根 AGENTS 只保留常驻安全底线和读取入口。
 - 本地安装、打包和发布先读[开发与发版流程](../../README.md#本地开发与发版流程)与[发布流程](release.md)。选测试或验证命令先读[测试指南与 Test Value Gate](testing.md#test-value-gate)。普通 build、静态闭包检查与 smoke 只证明各自覆盖范围；真实客户端加载、平台原生资格与真实 Windows 行为要有对应环境的独立证据。
 
-## 项目设计约束
+## AW 工具设计约束
 
-新增持久或协调机制，修改并发、配置/状态写入、恢复或跨系统一致性，以及评审这些改动时，遵循以下规则：
+本节仅适用于 `aw` CLI、Core、Catalog 及本地插件管理运行时（`packages/*`、`native-tools/`）；不适用于 `plugins/*` 各插件自身的产品定位，也不适用于插件服务的外部目标项目。改动或评审 `packages/*`、`native-tools/`（尤其是持久/协调机制、并发、配置/状态写入、恢复或跨系统一致性）时，遵循以下规则：
 
-- 本项目是个人本地工具，不为高并发设计。默认只使用一个 `AW_HOME` 写锁；只有已证明的真实并发边界才可以增加锁。
+- `aw` 是个人本地插件管理工具，不为高并发设计。默认只使用一个 `AW_HOME` 写锁；只有已证明的真实并发边界才可以增加锁。
 - CLI 和 Catalog 是公开产品，支持多个 Catalog 来源。每个来源可独立失败；不要求来源之间或 npm 与 Git 之间强一致。
 - plugin config、catalog source config 和 catalog state 是强配置，写入必须原子提交。version-scoped publication journal 是强恢复和门禁状态，也必须原子写入。plugin outputs、依赖现场、lifecycle snapshot、Catalog store snapshot 和 prepared release 是可删除、可重建的弱状态。
 - 插件安装依赖第三方工具，且用户可能手动修改其结果。动作应尽力完成，并允许部分成功；不要为不可控现场承诺完全正确或补偿回滚。
@@ -52,7 +52,7 @@
 | manifest、资源或 renderer | [Plugin Manifest 与配置声明合同](../reference/manifest-and-config.md) 与 [插件运行时合同](../reference/plugin-runtime.md) | 触及平台投影读[平台边界](architecture/platforms.md)；生命周期顺序读[写入流程与确认](architecture/lifecycle.md#写入流程与确认)；涉及命令或原生制品读[托管命令](../reference/managed-commands.md)或[原生工具](../reference/native-tools.md)。 |
 | 平台边界、原生/Portable 投影或 Windows helper | [平台边界](architecture/platforms.md) | 涉及命令或原生制品追加[托管命令](../reference/managed-commands.md)或[原生工具](../reference/native-tools.md)。 |
 | Review/Eval 准备、取证、执行或来源绑定 | [Review 与 Eval 架构说明](architecture/review-eval.md) 与 [Review 取证与 Eval 评估合同](../reference/review-and-eval.md) | 具体 runner 用法和插件协议读取所属插件的 README、SKILL 和条件引用。 |
-| 持久/协调机制、并发、配置/状态写入、恢复、跨系统一致性及相关评审 | 本页的[项目设计约束](#项目设计约束) | 再读相应架构主题；发布与发布恢复另读[发布流程](release.md)。 |
+| `aw` 工具本体的设计/复杂度门禁、并发、配置/状态写入、恢复、跨系统一致性及相关评审 | 本页的[AW 工具设计约束](#aw-工具设计约束) | 再读相应架构主题；发布与发布恢复另读[发布流程](release.md)。 |
 | CLI 命令、输出协议或非交互边界 | [CLI 合同](../reference/cli.md) | 业务语义再读对应架构；同批更新调用方、能力声明、脚本与 TUI 等价命令。 |
 | 修改 TypeScript | [编码约定](coding-conventions.md) | 再读本次变更触及的产品合同。 |
 | 添加或修改测试、选择测试层级或验证命令 | [测试指南](testing.md) | 须通过 Test Value Gate；涉及 CI 读[CI 说明](ci.md)；涉及发版读[发布流程](release.md)。 |
