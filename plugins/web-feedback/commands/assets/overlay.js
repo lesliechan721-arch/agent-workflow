@@ -15,16 +15,42 @@
   ]);
   const INTERACTIVE_SELECTOR = 'button,a,[role="button"],[role="link"],[role="tab"],[role="menuitem"],label,summary';
   const CONTAINER_SELECTOR = 'tr,li,article,section,dialog,[role="dialog"],[role="row"],[role="listitem"],[role="region"],aside,fieldset,form,main';
+  const SHADOW_HOST_TAGS = new Set([
+    'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'DIV', 'FOOTER',
+    'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HEADER',
+    'MAIN', 'NAV', 'P', 'SECTION', 'SPAN'
+  ]);
 
-  const RAW_BOOT = (typeof window !== 'undefined' && window.__WF_BOOTSTRAP__ && typeof window.__WF_BOOTSTRAP__ === 'object')
-    ? window.__WF_BOOTSTRAP__
-    : null;
+  let RAW_BOOT = null;
+  if (typeof window !== 'undefined' && window.__WF_BOOTSTRAP__ && typeof window.__WF_BOOTSTRAP__ === 'object') {
+    RAW_BOOT = Object.assign({}, window.__WF_BOOTSTRAP__);
+    if (Array.isArray(window.__WF_BOOTSTRAP__.candidates)) {
+      RAW_BOOT.candidates = window.__WF_BOOTSTRAP__.candidates.map(c => (c && typeof c === 'object' ? Object.assign({}, c) : c));
+    }
+    try {
+      delete window.__WF_BOOTSTRAP__;
+    } catch {
+      try { window.__WF_BOOTSTRAP__.nonce = ''; } catch { /* ignore */ }
+      try { window.__WF_BOOTSTRAP__ = undefined; } catch { /* ignore */ }
+    }
+  }
 
   const MODE = (RAW_BOOT && (RAW_BOOT.mode === 'compare-host' || RAW_BOOT.mode === 'compare-frame' || RAW_BOOT.mode === 'standalone'))
     ? RAW_BOOT.mode
     : 'standalone';
 
-  // Idempotent guard: never mount duplicate overlays or double capsules.
+  // Standalone overlay runs only in the top-level document; ordinary <iframe>s exit silently.
+  if (MODE === 'standalone') {
+    let isSubframe = false;
+    try {
+      isSubframe = window.self !== window.top;
+    } catch {
+      isSubframe = true;
+    }
+    if (isSubframe) return;
+  }
+
+  // Synchronous idempotent guard before whenReady: prevent duplicate mounts before or after DOMContentLoaded.
   if (MODE === 'compare-frame') {
     if (window.__wfFrameMounted) return;
     window.__wfFrameMounted = true;
@@ -34,6 +60,30 @@
       if (typeof window.__wf.focus === 'function') window.__wf.focus();
       return;
     }
+    if (window.__wfBooting) return;
+    window.__wfBooting = true;
+  }
+
+  // Lightweight non-intrusive tracker for closed Shadow DOM hosts (catches early --init-script paths).
+  const CLOSED_SHADOW_HOSTS = typeof WeakSet === 'function' ? new WeakSet() : null;
+  try {
+    if (
+      CLOSED_SHADOW_HOSTS &&
+      typeof Element !== 'undefined' &&
+      Element.prototype &&
+      typeof Element.prototype.attachShadow === 'function'
+    ) {
+      const origAttachShadow = Element.prototype.attachShadow;
+      Element.prototype.attachShadow = function attachShadow(init) {
+        const root = origAttachShadow.call(this, init);
+        if (init && init.mode === 'closed') {
+          CLOSED_SHADOW_HOSTS.add(this);
+        }
+        return root;
+      };
+    }
+  } catch {
+    // Ignore when Element.prototype.attachShadow is non-writable
   }
 
   /* =========================================================================
@@ -99,7 +149,7 @@
       return { ok: false, error: '配对码缺少 #令牌 片段' };
     }
     const endpoint = trimmed.slice(0, hashIdx);
-    const token = trimmed.slice(hashIdx + 1).trim();
+    const token = trimmed.slice(hashIdx + 1);
     const portStr = endpoint.slice(LOOPBACK_PREFIX.length);
     if (!/^\d{1,5}$/.test(portStr)) {
       return { ok: false, error: '配对码端口无效' };
@@ -201,6 +251,49 @@
     }
   }
 
+  function decodedBase64Bytes(b64) {
+    if (typeof b64 !== 'string' || b64.length === 0) return 0;
+    const padding = b64.endsWith('==') ? 2 : (b64.endsWith('=') ? 1 : 0);
+    return Math.max(0, Math.floor((b64.length * 3) / 4) - padding);
+  }
+
+  function takeFirstCodePoints(str, max) {
+    const chars = Array.from(String(str || ''));
+    return chars.length > max ? chars.slice(0, max).join('') : chars.join('');
+  }
+
+  function takeLastCodePoints(str, max) {
+    const chars = Array.from(String(str || ''));
+    return chars.length > max ? chars.slice(chars.length - max).join('') : chars.join('');
+  }
+
+  function escapeMarkdownText(value) {
+    return String(value == null ? '' : value)
+      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
+      .replace(/&/g, '&amp;')
+      .replace(/\x3c/g, '&lt;')
+      .replace(/\x3e/g, '&gt;')
+      .replace(/[\\^_~|*#`[\]()!.$+:=-]/g, '\\$&');
+  }
+
+  function escapeMarkdownCaption(value) {
+    return escapeMarkdownText(value).replace(/\r\n?|\n/g, ' ');
+  }
+
+  function escapeMarkdownQuote(value) {
+    return escapeMarkdownText(value).split(/\r\n?|\n/).map(line => `> ${line}`).join('\n');
+  }
+
+  function escapeMarkdownFilename(value) {
+    return String(value == null ? '' : value)
+      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
+      .replace(/\r\n?|\n/g, ' ')
+      .replace(/&/g, '&amp;')
+      .replace(/\x3c/g, '&lt;')
+      .replace(/\x3e/g, '&gt;')
+      .replace(/[\\^_~|*#`[\]()!$+:=-]/g, '\\$&');
+  }
+
   /* =========================================================================
      DOM & SVG HELPERS (Strict zero HTML-string sinks / Trusted Types safe)
      ========================================================================= */
@@ -213,27 +306,142 @@
       background: '#18181b', color: '#fafafa', border: '1px solid rgba(255,255,255,0.14)',
       borderRadius: '999px', padding: '4px 7px', display: 'flex', alignItems: 'center',
       gap: '4px', pointerEvents: 'auto', fontFamily: 'system-ui,sans-serif', fontSize: '12px',
-      zIndex: '2147483645', maxWidth: 'calc(100vw - 16px)', boxShadow: '0 14px 36px rgba(0,0,0,0.24)'
+      zIndex: '2147483645', maxWidth: 'calc(100vw - 16px)', boxShadow: '0 14px 36px rgba(0,0,0,0.24)',
+      userSelect: 'none', boxSizing: 'border-box'
+    },
+    'wf-grip': {
+      width: '24px', height: '32px', borderRadius: '99px', border: 'none', background: 'transparent',
+      display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: '#a1a1aa',
+      cursor: 'grab', flexShrink: '0', touchAction: 'none', padding: '0'
+    },
+    'wf-seg': {
+      display: 'inline-flex', background: '#27272a', borderRadius: '99px', padding: '2px', gap: '2px', flexShrink: '0'
+    },
+    'wf-cand-btn': {
+      height: '28px', padding: '0 10px', borderRadius: '99px', border: 'none', background: 'transparent',
+      fontSize: '12px', fontWeight: '600', color: '#a1a1aa', whiteSpace: 'nowrap', cursor: 'pointer'
+    },
+    'wf-div': {
+      width: '1px', height: '18px', background: 'rgba(255,255,255,0.14)', margin: '0 2px', flexShrink: '0'
     },
     'wf-tool-btn': {
       height: '32px', padding: '0 9px', borderRadius: '99px', border: 'none',
       background: 'transparent', color: '#d4d4d8', cursor: 'pointer', display: 'inline-flex',
-      alignItems: 'center', gap: '5px', fontSize: '12px', whiteSpace: 'nowrap'
+      alignItems: 'center', gap: '5px', fontSize: '12px', whiteSpace: 'nowrap', flexShrink: '0'
     },
     'wf-cta': {
       height: '32px', padding: '0 13px', borderRadius: '99px', border: 'none',
       background: '#ffffff', color: '#18181b', cursor: 'pointer', display: 'inline-flex',
-      alignItems: 'center', gap: '5px', fontSize: '12px', fontWeight: '600', whiteSpace: 'nowrap'
+      alignItems: 'center', gap: '5px', fontSize: '12px', fontWeight: '600', whiteSpace: 'nowrap', flexShrink: '0'
     },
     'wf-card': {
       background: '#ffffff', color: '#18181b', border: '1px solid #d4d4d8',
       borderRadius: '12px', boxShadow: '0 18px 42px rgba(9,9,11,0.18)', pointerEvents: 'auto',
-      fontFamily: 'system-ui,sans-serif', fontSize: '13px'
+      fontFamily: 'system-ui,sans-serif', fontSize: '13px', boxSizing: 'border-box'
+    },
+    'wf-list-popover': {
+      position: 'fixed', bottom: '68px', left: '50%', transform: 'translateX(-50%)',
+      zIndex: '2147483645', width: '400px', maxWidth: 'calc(100vw - 20px)',
+      maxHeight: 'min(62vh, 480px)', display: 'flex', flexDirection: 'column', overflow: 'hidden'
+    },
+    'wf-pop-head': {
+      padding: '10px 14px', borderBottom: '1px solid #e4e4e7', display: 'flex',
+      alignItems: 'center', justifyContent: 'space-between', gap: '8px', background: '#fafafa'
+    },
+    'wf-pop-title': {
+      margin: '0', fontSize: '13px', fontWeight: '650', color: '#18181b'
+    },
+    'wf-pop-body': {
+      padding: '12px 14px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px'
+    },
+    'wf-hover-box': {
+      position: 'fixed', pointerEvents: 'none', zIndex: '2147483641',
+      border: '2px solid #2563eb', background: 'rgba(37,99,235,0.08)', borderRadius: '4px',
+      boxSizing: 'border-box'
+    },
+    'wf-hover-label': {
+      position: 'absolute', left: '-2px', top: '-24px', background: '#2563eb', color: '#ffffff',
+      fontSize: '11px', fontFamily: 'ui-monospace,SFMono-Regular,Menlo,monospace',
+      padding: '2px 6px', borderRadius: '4px 4px 4px 0', whiteSpace: 'nowrap', maxWidth: '280px',
+      overflow: 'hidden', textOverflow: 'ellipsis'
+    },
+    'wf-area-rect': {
+      position: 'fixed', border: '1.5px dashed #2563eb', background: 'rgba(37,99,235,0.11)',
+      pointerEvents: 'none', zIndex: '2147483642', boxSizing: 'border-box'
+    },
+    'wf-area-dim': {
+      position: 'absolute', right: '0', bottom: '-22px', background: '#18181b', color: '#ffffff',
+      fontFamily: 'ui-monospace,SFMono-Regular,Menlo,monospace', fontSize: '11px',
+      padding: '1px 6px', borderRadius: '4px', whiteSpace: 'nowrap'
+    },
+    'wf-mode-banner': {
+      position: 'fixed', top: '12px', left: '50%', transform: 'translateX(-50%)',
+      zIndex: '2147483644', background: '#18181b', color: '#fafafa',
+      border: '1px solid rgba(255,255,255,0.14)', borderRadius: '999px', padding: '5px 12px',
+      fontSize: '12px', alignItems: 'center', gap: '8px', pointerEvents: 'auto', whiteSpace: 'nowrap'
+    },
+    'wf-mode-exit': {
+      color: '#93c5fd', fontWeight: '600', fontSize: '11.5px', padding: '1px 7px',
+      borderRadius: '999px', background: 'rgba(255,255,255,0.1)', border: 'none', cursor: 'pointer'
+    },
+    'wf-pins-layer': {
+      position: 'fixed', inset: '0', pointerEvents: 'none', zIndex: '2147483638', overflow: 'hidden'
+    },
+    'wf-pin-area-box': {
+      position: 'fixed', border: '1.5px dashed rgba(37,99,235,0.72)', background: 'rgba(37,99,235,0.06)',
+      borderRadius: '4px', pointerEvents: 'none', boxSizing: 'border-box'
+    },
+    'wf-pin-wrap': {
+      position: 'fixed', pointerEvents: 'auto', transform: 'translate(-50%, -50%)', zIndex: '2147483639'
+    },
+    'wf-pin': {
+      width: '26px', height: '26px', borderRadius: '50%', background: '#18181b', color: '#ffffff',
+      border: '2px solid #ffffff', boxShadow: '0 2px 8px rgba(9,9,11,0.28)', fontSize: '11.5px',
+      fontWeight: '700', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer'
+    },
+    'wf-pin-tooltip': {
+      position: 'absolute', left: '32px', top: '-4px', width: '236px', background: '#18181b',
+      color: '#fafafa', border: '1px solid rgba(255,255,255,0.14)', borderRadius: '8px',
+      padding: '8px 10px', boxShadow: '0 8px 24px rgba(9,9,11,0.22)', fontSize: '12px',
+      lineHeight: '1.45', pointerEvents: 'none', opacity: '0', visibility: 'hidden', zIndex: '2147483640'
+    },
+    'wf-pin-tip-head': {
+      fontSize: '11px', color: '#a1a1aa', marginBottom: '3px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'
+    },
+    'wf-pin-tip-body': {
+      color: '#fafafa', wordBreak: 'break-word'
+    },
+    'wf-pin-tip-foot': {
+      fontSize: '10.5px', color: '#93c5fd', marginTop: '4px'
     },
     'wf-modal-backdrop': {
       position: 'fixed', inset: '0', background: 'rgba(9,9,11,0.44)', display: 'flex',
       alignItems: 'center', justifyContent: 'center', padding: '16px 12px',
-      pointerEvents: 'auto', zIndex: '2147483646'
+      pointerEvents: 'auto', zIndex: '2147483646', boxSizing: 'border-box'
+    },
+    'wf-modal': {
+      width: '680px', maxWidth: '100%', maxHeight: 'min(90vh, 840px)',
+      display: 'flex', flexDirection: 'column', overflow: 'hidden'
+    },
+    'wf-modal-head': {
+      padding: '12px 18px', borderBottom: '1px solid #e4e4e7', display: 'flex',
+      alignItems: 'center', justifyContent: 'space-between', gap: '12px', background: '#fafafa', flexWrap: 'wrap'
+    },
+    'wf-modal-title': {
+      margin: '0', fontSize: '15px', fontWeight: '650', color: '#18181b'
+    },
+    'wf-modal-sub': {
+      fontSize: '11.5px', color: '#71717a', marginTop: '2px'
+    },
+    'wf-modal-body': {
+      padding: '14px 18px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '14px', flex: '1', minHeight: '0'
+    },
+    'wf-modal-foot': {
+      padding: '12px 18px', borderTop: '1px solid #e4e4e7', background: '#fafafa',
+      display: 'flex', flexDirection: 'column', gap: '10px'
+    },
+    'wf-section-title': {
+      margin: '0 0 8px', fontSize: '12px', fontWeight: '650', color: '#52525b'
     },
     'wf-capture-mask': {
       position: 'fixed', inset: '0', cursor: 'crosshair', pointerEvents: 'auto',
@@ -244,8 +452,167 @@
       zIndex: '2147483644', background: 'transparent', userSelect: 'none'
     },
     'wf-composer-popover': {
-      position: 'fixed', width: '344px', maxWidth: 'calc(100vw - 20px)', padding: '12px',
-      zIndex: '2147483646', pointerEvents: 'auto'
+      position: 'fixed', width: '356px', maxWidth: 'calc(100vw - 20px)', padding: '12px',
+      zIndex: '2147483646', pointerEvents: 'auto', boxSizing: 'border-box'
+    },
+    'wf-comp-head': {
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '8px'
+    },
+    'wf-comp-target': {
+      display: 'flex', alignItems: 'center', gap: '6px', minWidth: '0', flex: '1'
+    },
+    'wf-kind-pill': {
+      fontSize: '11px', fontWeight: '600', padding: '2px 6px', borderRadius: '5px',
+      background: '#eff6ff', color: '#2563eb', whiteSpace: 'nowrap', flexShrink: '0'
+    },
+    'wf-fallback-pill': {
+      fontSize: '10.5px', fontWeight: '600', padding: '1px 6px', borderRadius: '5px',
+      background: '#fffbeb', color: '#b45309', border: '1px solid #fde68a', whiteSpace: 'nowrap', flexShrink: '0'
+    },
+    'wf-parent-bar': {
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px',
+      background: '#f4f4f5', border: '1px solid #e4e4e7', borderRadius: '7px', padding: '4px 8px',
+      marginBottom: '8px', fontSize: '11.5px', color: '#3f3f46'
+    },
+    'wf-parent-btns': {
+      display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: '0'
+    },
+    'wf-quote-box': {
+      background: '#fefce8', borderLeft: '3px solid #eab308', padding: '6px 9px',
+      borderRadius: '0 6px 6px 0', fontSize: '12px', color: '#713f12', marginBottom: '8px', wordBreak: 'break-word'
+    },
+    'wf-textarea': {
+      width: '100%', minHeight: '76px', padding: '8px 10px', border: '1px solid #d4d4d8',
+      borderRadius: '8px', fontSize: '13px', color: '#18181b', background: '#ffffff', boxSizing: 'border-box'
+    },
+    'wf-input': {
+      height: '32px', padding: '0 10px', border: '1px solid #d4d4d8', borderRadius: '7px',
+      fontSize: '12px', color: '#18181b', background: '#ffffff', minWidth: '0', flex: '1', boxSizing: 'border-box'
+    },
+    'wf-mini-btn': {
+      padding: '3px 8px', borderRadius: '5px', fontSize: '11px', fontWeight: '600',
+      border: '1px solid #d4d4d8', background: '#ffffff', color: '#18181b',
+      display: 'inline-flex', alignItems: 'center', gap: '4px', minHeight: '24px', cursor: 'pointer', whiteSpace: 'nowrap'
+    },
+    'wf-btn': {
+      height: '30px', padding: '0 11px', borderRadius: '7px', fontSize: '12px', fontWeight: '600',
+      display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px',
+      border: '1px solid #d4d4d8', background: '#ffffff', color: '#18181b', cursor: 'pointer', whiteSpace: 'nowrap'
+    },
+    'wf-btn-primary': {
+      background: '#18181b', borderColor: '#18181b', color: '#ffffff'
+    },
+    'wf-btn-accent': {
+      background: '#2563eb', borderColor: '#2563eb', color: '#ffffff'
+    },
+    'wf-btn-danger': {
+      color: '#dc2626', borderColor: '#fecaca', background: '#ffffff'
+    },
+    'wf-icon-btn': {
+      width: '24px', height: '24px', borderRadius: '5px', border: 'none', background: 'transparent',
+      display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: '#52525b', cursor: 'pointer'
+    },
+    'wf-note-item': {
+      border: '1px solid #e4e4e7', borderRadius: '8px', padding: '9px 10px', background: '#ffffff',
+      display: 'flex', flexDirection: 'column', gap: '6px'
+    },
+    'wf-note-top': {
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px'
+    },
+    'wf-note-meta': {
+      display: 'flex', alignItems: 'center', gap: '5px', minWidth: '0', flexWrap: 'wrap'
+    },
+    'wf-note-num': {
+      width: '19px', height: '19px', borderRadius: '50%', background: '#18181b', color: '#ffffff',
+      fontSize: '11px', fontWeight: '700', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: '0'
+    },
+    'wf-cand-tag': {
+      fontSize: '10.5px', fontWeight: '650', padding: '1px 6px', borderRadius: '4px',
+      background: '#f4f4f5', color: '#3f3f46', border: '1px solid #e4e4e7', whiteSpace: 'nowrap'
+    },
+    'wf-note-target-line': {
+      fontSize: '11px', color: '#71717a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'
+    },
+    'wf-note-body': {
+      margin: '0', fontSize: '12.5px', color: '#18181b', lineHeight: '1.5', wordBreak: 'break-word', whiteSpace: 'pre-wrap'
+    },
+    'wf-note-actions': {
+      display: 'flex', alignItems: 'center', gap: '4px', flexShrink: '0'
+    },
+    'wf-pref-chips': {
+      display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap'
+    },
+    'wf-pref-chip': {
+      padding: '4px 10px', borderRadius: '7px', fontSize: '12px', fontWeight: '550',
+      border: '1px solid #d4d4d8', background: '#ffffff', color: '#3f3f46', minHeight: '28px',
+      display: 'inline-flex', alignItems: 'center', gap: '5px', cursor: 'pointer'
+    },
+    'wf-status-row': {
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px',
+      padding: '8px 10px', borderRadius: '8px', fontSize: '12px', flexWrap: 'wrap',
+      background: '#f4f4f5', border: '1px solid #e4e4e7'
+    },
+    'wf-pair-row': {
+      display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap'
+    },
+    'wf-row-between': {
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap'
+    },
+    'wf-row-gap': {
+      display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap'
+    },
+    'wf-thumbs': {
+      display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '8px'
+    },
+    'wf-thumb-item': {
+      position: 'relative', border: '1px solid #e4e4e7', borderRadius: '6px', padding: '3px',
+      background: '#fafafa', width: '96px', boxSizing: 'border-box'
+    },
+    'wf-thumb-img': {
+      width: '100%', height: '52px', objectFit: 'cover', borderRadius: '4px', display: 'block', background: '#f4f4f5'
+    },
+    'wf-thumb-fallback': {
+      width: '100%', height: '52px', borderRadius: '4px', background: '#eff6ff', border: '1px solid #bfdbfe',
+      color: '#1e40af', fontSize: '10px', padding: '4px', display: 'flex', flexDirection: 'column',
+      alignItems: 'center', justifyContent: 'center', gap: '2px', textAlign: 'center', boxSizing: 'border-box'
+    },
+    'wf-thumb-size': {
+      fontSize: '9.5px', color: '#3b82f6'
+    },
+    'wf-thumb-missing': {
+      width: '100%', height: '52px', borderRadius: '4px', background: '#fef3c7', color: '#92400e',
+      fontSize: '10px', padding: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center',
+      textAlign: 'center', boxSizing: 'border-box'
+    },
+    'wf-thumb-name': {
+      fontSize: '10px', color: '#52525b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: '3px'
+    },
+    'wf-thumb-del': {
+      position: 'absolute', top: '-6px', right: '-6px', width: '18px', height: '18px', borderRadius: '50%',
+      background: '#18181b', color: '#ffffff', fontSize: '11px', border: 'none', cursor: 'pointer',
+      display: 'inline-flex', alignItems: 'center', justifyContent: 'center'
+    },
+    'wf-banner': {
+      padding: '8px 10px', borderRadius: '7px', fontSize: '12px', lineHeight: '1.45',
+      background: '#f4f4f5', border: '1px solid #d4d4d8', color: '#18181b'
+    },
+    'wf-inline-error': {
+      marginTop: '6px', padding: '6px 8px', borderRadius: '6px', background: '#fef2f2',
+      border: '1px solid #fecaca', color: '#b91c1c', fontSize: '11.5px', lineHeight: '1.4'
+    },
+    'wf-md-preview': {
+      background: '#18181b', color: '#e4e4e7', fontFamily: 'ui-monospace,SFMono-Regular,Menlo,monospace',
+      fontSize: '11px', lineHeight: '1.45', padding: '9px 10px', borderRadius: '8px',
+      maxHeight: '150px', overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word', margin: '0'
+    },
+    'wf-empty': {
+      padding: '16px 12px', textAlign: 'center', fontSize: '12px', color: '#71717a',
+      border: '1px dashed #d4d4d8', borderRadius: '8px', background: '#ffffff'
+    },
+    'wf-toast': {
+      position: 'fixed', top: '16px', left: '50%', transform: 'translateX(-50%)', zIndex: '2147483647',
+      background: '#18181b', color: '#fafafa', border: '1px solid rgba(255,255,255,0.14)',
+      padding: '7px 14px', borderRadius: '8px', fontSize: '12px', pointerEvents: 'none', textAlign: 'center'
     }
   };
 
@@ -805,6 +1172,11 @@
       background: #ffffff;
       resize: vertical;
     }
+    .wf-textarea:disabled {
+      opacity: 0.6;
+      background: #f4f4f5;
+      cursor: not-allowed;
+    }
     .wf-input {
       height: 32px;
       padding: 0 10px;
@@ -863,6 +1235,27 @@
       border-radius: 4px;
       display: block;
       background: #f4f4f5;
+    }
+    .wf-thumb-fallback {
+      width: 100%;
+      height: 52px;
+      border-radius: 4px;
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      color: #1e40af;
+      font-size: 10px;
+      padding: 4px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      text-align: center;
+      line-height: 1.2;
+    }
+    .wf-thumb-size {
+      font-size: 9.5px;
+      color: #3b82f6;
     }
     .wf-thumb-missing {
       width: 100%;
@@ -1025,8 +1418,9 @@
       justify-content: center;
       color: #52525b;
     }
-    .wf-icon-btn:hover { background: #f4f4f5; color: #18181b; }
-    .wf-icon-btn.is-danger:hover { background: #fef2f2; color: #dc2626; }
+    .wf-icon-btn:hover:not(:disabled) { background: #f4f4f5; color: #18181b; }
+    .wf-icon-btn.is-danger:hover:not(:disabled) { background: #fef2f2; color: #dc2626; }
+    .wf-icon-btn:disabled { opacity: 0.42; cursor: not-allowed; }
 
     /* Centered Summary Modal (Morph 3) */
     .wf-modal-backdrop {
@@ -1106,7 +1500,8 @@
       align-items: center;
       gap: 5px;
     }
-    .wf-pref-chip:hover { border-color: #a1a1aa; color: #18181b; }
+    .wf-pref-chip:hover:not(:disabled) { border-color: #a1a1aa; color: #18181b; }
+    .wf-pref-chip:disabled { opacity: 0.48; cursor: not-allowed; }
     .wf-pref-chip[aria-pressed="true"] {
       background: #2563eb;
       border-color: #2563eb;
@@ -1259,6 +1654,10 @@
     const tag = el.tagName.toUpperCase();
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
     if (el.isContentEditable) return true;
+    if (el.hasAttribute && el.hasAttribute('contenteditable')) {
+      const ce = String(el.getAttribute('contenteditable') || '').trim().toLowerCase();
+      if (ce !== 'false') return true;
+    }
     return false;
   }
 
@@ -1269,6 +1668,79 @@
       cur = cur.parentElement;
     }
     return false;
+  }
+
+  function rangeIntersectsFormOrEditable(range) {
+    if (!range) return false;
+    if (
+      isInsideFormOrPassword(range.startContainer) ||
+      isInsideFormOrPassword(range.endContainer) ||
+      isInsideFormOrPassword(range.commonAncestorContainer)
+    ) {
+      return true;
+    }
+    const root = range.commonAncestorContainer;
+    if (!root) return false;
+    if (root.nodeType === 1 && isFormOrPasswordElement(root)) return true;
+    try {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+      let node = walker.nextNode();
+      while (node) {
+        if (isFormOrPasswordElement(node)) {
+          try {
+            if (range.intersectsNode(node)) return true;
+          } catch {
+            // Ignore cross-root comparison errors
+          }
+        }
+        node = walker.nextNode();
+      }
+    } catch {
+      // Ignore TreeWalker errors
+    }
+    return false;
+  }
+
+  function extractSafeTextFromRange(root, boundaryRange, overlayHost) {
+    if (!root || !boundaryRange) return '';
+    const parts = [];
+    const isExcludedAncestor = node => {
+      let cur = node && node.nodeType === 1 ? node : (node ? node.parentElement : null);
+      while (cur && cur.nodeType === 1) {
+        if (overlayHost && (cur === overlayHost || overlayHost.contains(cur))) return true;
+        const t = cur.tagName.toUpperCase();
+        if (t === 'SCRIPT' || t === 'STYLE' || t === 'NOSCRIPT' || isFormOrPasswordElement(cur)) return true;
+        if (cur === root) break;
+        cur = cur.parentElement;
+      }
+      return false;
+    };
+    try {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let tn = walker.nextNode();
+      while (tn) {
+        if (!isExcludedAncestor(tn)) {
+          let intersects = false;
+          try {
+            intersects = boundaryRange.intersectsNode(tn);
+          } catch {
+            intersects = false;
+          }
+          if (intersects) {
+            const val = String(tn.nodeValue || '');
+            const start = tn === boundaryRange.startContainer ? boundaryRange.startOffset : 0;
+            const end = tn === boundaryRange.endContainer ? boundaryRange.endOffset : val.length;
+            if (end > start) {
+              parts.push(val.slice(start, end));
+            }
+          }
+        }
+        tn = walker.nextNode();
+      }
+    } catch {
+      return '';
+    }
+    return parts.join('');
   }
 
   function extractSafeText(el, maxLen) {
@@ -1442,8 +1914,12 @@
       }
       return true;
     }
-    // Custom element with closed shadow root (no open shadowRoot and empty light DOM)
-    if (tag.includes('-') && !el.shadowRoot && el.childNodes.length === 0) {
+    // Closed Shadow DOM host: exact match via early attachShadow tracker, plus post-injection heuristic
+    // for custom elements and standard shadow-capable host tags with no open shadowRoot and empty light DOM.
+    if (CLOSED_SHADOW_HOSTS && CLOSED_SHADOW_HOSTS.has(el)) {
+      return true;
+    }
+    if ((tag.includes('-') || SHADOW_HOST_TAGS.has(tag)) && !el.shadowRoot && el.childNodes.length === 0) {
       return true;
     }
     return false;
@@ -1773,6 +2249,69 @@
     let currentHoveredEl = null;
     let dragStart = null;
     let pinRaf = 0;
+    let pendingMaskRelease = false;
+    let releaseMaskTimer = 0;
+    let releaseWindowCleanup = null;
+
+    function finishPendingMaskRelease() {
+      clearTimeout(releaseMaskTimer);
+      releaseMaskTimer = 0;
+      if (releaseWindowCleanup) {
+        const fn = releaseWindowCleanup;
+        releaseWindowCleanup = null;
+        fn();
+      }
+      if (pendingMaskRelease) {
+        pendingMaskRelease = false;
+        syncMaskVisibility();
+      }
+    }
+
+    function schedulePendingMaskRelease() {
+      clearTimeout(releaseMaskTimer);
+      releaseMaskTimer = setTimeout(() => {
+        finishPendingMaskRelease();
+      }, 0);
+    }
+
+    function armPendingMaskRelease(pointerId) {
+      finishPendingMaskRelease();
+      pendingMaskRelease = true;
+      captureMask.hidden = false;
+      captureMask.classList.remove('is-area');
+      try {
+        if (typeof captureMask.setPointerCapture === 'function' && Number.isFinite(pointerId)) {
+          captureMask.setPointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore if pointer capture is unavailable (e.g. synthetic events)
+      }
+      const onWinEnd = ev => {
+        if (ev && Number.isFinite(pointerId) && Number.isFinite(ev.pointerId) && ev.pointerId !== pointerId) return;
+        schedulePendingMaskRelease();
+      };
+      const onWinMouseUp = () => schedulePendingMaskRelease();
+      const onWinBlur = () => finishPendingMaskRelease();
+      window.addEventListener('pointerup', onWinEnd, true);
+      window.addEventListener('pointercancel', onWinEnd, true);
+      window.addEventListener('mouseup', onWinMouseUp, true);
+      window.addEventListener('blur', onWinBlur);
+      releaseWindowCleanup = () => {
+        window.removeEventListener('pointerup', onWinEnd, true);
+        window.removeEventListener('pointercancel', onWinEnd, true);
+        window.removeEventListener('mouseup', onWinMouseUp, true);
+        window.removeEventListener('blur', onWinBlur);
+        try {
+          if (typeof captureMask.releasePointerCapture === 'function' && Number.isFinite(pointerId)) {
+            if (typeof captureMask.hasPointerCapture !== 'function' || captureMask.hasPointerCapture(pointerId)) {
+              captureMask.releasePointerCapture(pointerId);
+            }
+          }
+        } catch {
+          // Ignore
+        }
+      };
+    }
 
     function probeElementAt(x, y) {
       const prevMask = captureMask.style.pointerEvents;
@@ -1817,27 +2356,46 @@
       hoverLabel.style.top = r.top < 28 ? `${Math.round(r.height) + 2}px` : '-24px';
     }
 
+    function showHoverForRect(r, labelText) {
+      if (!r || (r.w <= 0 && r.h <= 0)) {
+        hideHoverBox();
+        return;
+      }
+      hoverBox.hidden = false;
+      hoverBox.style.left = `${Math.round(r.x)}px`;
+      hoverBox.style.top = `${Math.round(r.y)}px`;
+      hoverBox.style.width = `${Math.round(r.w)}px`;
+      hoverBox.style.height = `${Math.round(r.h)}px`;
+      hoverLabel.textContent = labelText || '';
+      hoverLabel.style.top = r.y < 28 ? `${Math.round(r.h) + 2}px` : '-24px';
+    }
+
     function hideHoverBox() {
       hoverBox.hidden = true;
       currentHoveredEl = null;
+      if (pendingMaskRelease) finishPendingMaskRelease();
     }
 
     function syncMaskVisibility() {
       const tool = getTool();
       if (tool === 'element') {
+        if (pendingMaskRelease) finishPendingMaskRelease();
         captureMask.hidden = false;
         captureMask.classList.remove('is-area');
         areaRectEl.hidden = true;
       } else if (tool === 'area') {
+        if (pendingMaskRelease) finishPendingMaskRelease();
         captureMask.hidden = false;
         captureMask.classList.add('is-area');
         hideHoverBox();
       } else {
-        captureMask.hidden = true;
+        if (!pendingMaskRelease) {
+          captureMask.hidden = true;
+        }
         captureMask.classList.remove('is-area');
         areaRectEl.hidden = true;
         dragStart = null;
-        if (tool !== 'element') hideHoverBox();
+        if (tool !== 'element' && !pendingMaskRelease) hideHoverBox();
       }
     }
 
@@ -1875,6 +2433,8 @@
         if (!targetEl) return;
         const point = { x: e.clientX, y: e.clientY };
         const snapshot = snapshotElement(targetEl, point, 0);
+        // Keep capture mask active until pointerup/mouseup/click finishes so zero events leak to page.
+        armPendingMaskRelease(e.pointerId);
         setTool('browse');
         showHoverForElement(targetEl);
         onOpenNewComposer({
@@ -1896,6 +2456,12 @@
     });
 
     captureMask.addEventListener('pointerup', e => {
+      if (pendingMaskRelease) {
+        e.preventDefault();
+        e.stopPropagation();
+        schedulePendingMaskRelease();
+        return;
+      }
       const tool = getTool();
       if (tool !== 'area' || !dragStart) return;
       e.preventDefault();
@@ -1916,7 +2482,9 @@
         rect: { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(hVal) },
         scroll: { x: Math.round(window.scrollX), y: Math.round(window.scrollY) }
       };
+      armPendingMaskRelease(e.pointerId);
       setTool('browse');
+      schedulePendingMaskRelease();
       onOpenNewComposer({
         target,
         targetEl: null,
@@ -1924,6 +2492,15 @@
         anchorPoint: { x: x + w / 2, y: y + hVal + 8 }
       });
     });
+
+    for (const evType of ['mousedown', 'mouseup', 'click']) {
+      captureMask.addEventListener(evType, e => {
+        if (!captureMask.hidden) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      });
+    }
 
     // Text selection capture (pointer passes through directly to page)
     function handleTextSelectionCapture(e) {
@@ -1940,7 +2517,15 @@
         onToast('出于隐私保护，划词批注不采集表单或密码输入框内容');
         return;
       }
-      const quote = sel.toString().trim();
+      for (let i = 0; i < sel.rangeCount; i++) {
+        const checkRange = sel.getRangeAt(i);
+        if (rangeIntersectsFormOrEditable(checkRange)) {
+          onToast('出于隐私保护，划词批注不采集表单或密码输入框内容');
+          return;
+        }
+      }
+      const rawSel = sel.toString();
+      const quote = rawSel.trim();
       if (!quote) return;
 
       const range = sel.getRangeAt(0);
@@ -1950,17 +2535,27 @@
       if (!commonEl || host.contains(commonEl) || isInsideFormOrPassword(commonEl)) return;
 
       const r = range.getBoundingClientRect();
-      // Extract up to 40 chars prefix and suffix from safe container text
+      // Extract up to 40 Unicode chars prefix and suffix using exact DOM Range boundaries
       let prefix = '';
       let suffix = '';
       try {
         const block = commonEl.closest ? (commonEl.closest('p,li,td,th,article,section,div,blockquote') || commonEl) : commonEl;
-        const fullText = extractSafeText(block, 4000);
-        const idx = fullText.indexOf(quote);
-        if (idx >= 0) {
-          prefix = fullText.slice(Math.max(0, idx - 40), idx);
-          suffix = fullText.slice(idx + quote.length, idx + quote.length + 40);
-        }
+        const preRange = document.createRange();
+        preRange.selectNodeContents(block);
+        preRange.setEnd(range.startContainer, range.startOffset);
+        const postRange = document.createRange();
+        postRange.selectNodeContents(block);
+        postRange.setStart(range.endContainer, range.endOffset);
+        const leadWs = (rawSel.match(/^\s*/) || [''])[0];
+        const trailWs = (rawSel.match(/\s*$/) || [''])[0];
+        const preRaw = (extractSafeTextFromRange(block, preRange, host) + leadWs)
+          .replace(/\s+/g, ' ')
+          .replace(/^\s+/, '');
+        const postRaw = (trailWs + extractSafeTextFromRange(block, postRange, host))
+          .replace(/\s+/g, ' ')
+          .replace(/\s+$/, '');
+        prefix = takeLastCodePoints(preRaw, 40);
+        suffix = takeFirstCodePoints(postRaw, 40);
       } catch {
         // Ignore context extraction issues
       }
@@ -2074,6 +2669,14 @@
           ? ann.attachmentsCount
           : (ann.attachments ? ann.attachments.length : 0);
 
+        const tipNode = h('div', {
+          className: `wf-pin-tooltip${flipLeft ? ' is-left' : ''}`,
+          style: (!useConstructableStyles && flipLeft) ? { left: 'auto', right: '32px' } : {}
+        }, [
+          h('div', { className: 'wf-pin-tip-head' }, `#${index} · ${kindLabel(t.kind)} · ${describeTargetShort(t)}`),
+          h('div', { className: 'wf-pin-tip-body' }, ann.comment || '（仅附截图）'),
+          h('div', { className: 'wf-pin-tip-foot' }, `${attCount > 0 ? `含 ${attCount} 张图片 · ` : ''}点击编辑 / 删除`)
+        ]);
         const wrap = h('div', {
           className: 'wf-pin-wrap',
           style: { left: `${Math.round(clampedX)}px`, top: `${Math.round(clampedY)}px` }
@@ -2088,12 +2691,14 @@
               onEditAnnotation(ann, { x: clampedX, y: clampedY + 14 });
             }
           }, String(index)),
-          h('div', { className: `wf-pin-tooltip${flipLeft ? ' is-left' : ''}` }, [
-            h('div', { className: 'wf-pin-tip-head' }, `#${index} · ${kindLabel(t.kind)} · ${describeTargetShort(t)}`),
-            h('div', { className: 'wf-pin-tip-body' }, ann.comment || '（仅附截图）'),
-            h('div', { className: 'wf-pin-tip-foot' }, `${attCount > 0 ? `含 ${attCount} 张图片 · ` : ''}点击编辑 / 删除`)
-          ])
+          tipNode
         ]);
+        if (!useConstructableStyles) {
+          wrap.addEventListener('mouseenter', () => { tipNode.style.opacity = '1'; tipNode.style.visibility = 'visible'; });
+          wrap.addEventListener('mouseleave', () => { tipNode.style.opacity = '0'; tipNode.style.visibility = 'hidden'; });
+          wrap.addEventListener('focusin', () => { tipNode.style.opacity = '1'; tipNode.style.visibility = 'visible'; });
+          wrap.addEventListener('focusout', () => { tipNode.style.opacity = '0'; tipNode.style.visibility = 'hidden'; });
+        }
         pinsLayer.appendChild(wrap);
       }
     }
@@ -2112,6 +2717,7 @@
     return {
       syncMaskVisibility,
       showHoverForElement,
+      showHoverForRect,
       hideHoverBox,
       renderPins,
       scheduleRenderPins,
@@ -2161,6 +2767,43 @@
         dataBase64: uint8ToBase64(bytes)
       }
     };
+  }
+
+  function createThumbFallbackNode(att, heightPx) {
+    const byteLen = att.bytes || decodedBase64Bytes(att.dataBase64);
+    return h('div', {
+      className: 'wf-thumb-fallback',
+      style: heightPx && heightPx !== 52 ? { height: `${heightPx}px` } : {},
+      title: `${att.filename}（页面策略限制预览，原图已保留用于提交）`
+    }, [
+      svgIcon('image', heightPx && heightPx < 48 ? 13 : 15),
+      h('span', { className: 'wf-thumb-size tabular' }, formatBytes(byteLen))
+    ]);
+  }
+
+  function createAttachmentThumbNode(att, heightPx) {
+    const hPx = heightPx || 52;
+    if (att.missing) {
+      return h('div', {
+        className: 'wf-thumb-missing',
+        style: hPx !== 52 ? { height: `${hPx}px` } : {}
+      }, hPx < 48 ? '需重贴或移除' : '刷新后缺失，请重贴或移除');
+    }
+    if (att.previewBlocked) {
+      return createThumbFallbackNode(att, hPx);
+    }
+    const img = h('img', {
+      className: 'wf-thumb-img',
+      style: hPx !== 52 ? { height: `${hPx}px` } : {},
+      alt: att.filename
+    });
+    img.addEventListener('error', () => {
+      att.previewBlocked = true;
+      const fallback = createThumbFallbackNode(att, hPx);
+      if (img.parentNode) img.parentNode.replaceChild(fallback, img);
+    }, { once: true });
+    img.src = `data:${att.mime};base64,${att.dataBase64}`;
+    return img;
   }
 
   /* =========================================================================
@@ -2418,13 +3061,7 @@
 
         composer.attachments.length > 0 ? h('div', { className: 'wf-thumbs' }, composer.attachments.map((att, idx) =>
           h('div', { className: `wf-thumb-item${att.missing ? ' is-missing' : ''}` }, [
-            att.missing
-              ? h('div', { className: 'wf-thumb-missing' }, '刷新后缺失，请重贴或移除')
-              : h('img', {
-                  className: 'wf-thumb-img',
-                  src: `data:${att.mime};base64,${att.dataBase64}`,
-                  alt: att.filename
-                }),
+            createAttachmentThumbNode(att, 52),
             h('div', { className: 'wf-thumb-name', title: att.filename }, att.filename),
             h('button', {
               type: 'button',
@@ -2530,6 +3167,7 @@
       bannerEl.textContent = '';
       if (currentTool === 'browse') {
         bannerEl.hidden = true;
+        if (!useConstructableStyles) bannerEl.style.display = 'none';
         return;
       }
       const tips = {
@@ -2538,6 +3176,7 @@
         area: '框选区域：按住拖拽框选任意区域'
       };
       bannerEl.hidden = false;
+      if (!useConstructableStyles) bannerEl.style.display = 'inline-flex';
       bannerEl.appendChild(h('span', null, tips[currentTool] || ''));
       bannerEl.appendChild(h('button', {
         type: 'button',
@@ -2568,12 +3207,14 @@
       onToast: showToast,
       onSave: data => {
         if (data.editId) {
+          if (data.targetEl) capture.registerLiveElement(data.editId, data.targetEl);
           postToHost('wf:annotation-update', {
             id: data.editId,
             comment: data.comment,
             attachments: data.attachments,
             target: data.target
           });
+          capture.scheduleRenderPins();
         } else {
           const id = `ann-${generateUuid().slice(0, 8)}`;
           if (data.targetEl) capture.registerLiveElement(id, data.targetEl);
@@ -2628,6 +3269,7 @@
     });
 
     window.addEventListener('message', e => {
+      if (e.source !== window.parent) return;
       const msg = e.data;
       if (!msg || typeof msg !== 'object' || msg.channel !== COMPARE_CHANNEL || msg.nonce !== nonce) return;
       if (msg.type === 'wf:set-tool') {
@@ -2641,6 +3283,30 @@
           };
         }
         capture.renderPins();
+      } else if (msg.type === 'wf:locate-annotation') {
+        const found = syncedAnnotations.find(a => a.id === msg.id);
+        if (!found) return;
+        composerCtrl.close();
+        const el = capture.resolveAnchorElement(found);
+        if (el) {
+          try { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch { /* ignore */ }
+          capture.showHoverForElement(el);
+          setTimeout(() => {
+            if (!composerCtrl.getComposer() && currentTool !== 'element') capture.hideHoverBox();
+          }, 1400);
+        } else if (found.target && found.target.kind === 'area' && found.target.scroll) {
+          window.scrollTo({
+            top: Math.max(0, found.target.scroll.y),
+            left: Math.max(0, found.target.scroll.x),
+            behavior: 'smooth'
+          });
+        } else if (found.target && found.target.rect) {
+          capture.showHoverForRect(found.target.rect, describeTargetShort(found.target));
+          setTimeout(() => {
+            if (!composerCtrl.getComposer() && currentTool !== 'element') capture.hideHoverBox();
+          }, 1400);
+        }
+        capture.scheduleRenderPins();
       } else if (msg.type === 'wf:open-annotation') {
         const found = syncedAnnotations.find(a => a.id === msg.id);
         if (!found) return;
@@ -2722,7 +3388,15 @@
     const selectionMode = config.selectionMode === 'multi' ? 'multi' : 'single';
     const nonce = config.nonce ? String(config.nonce) : '';
     const source = config.source || 'agent-browser';
-    const draftStorageKey = `wf_draft_v1::${config.mode}::${source}`;
+    const candidateSig = candidates
+      ? candidates.map(c => `${encodeURIComponent(c.id)}=${encodeURIComponent(c.label)}`).join('&')
+      : '';
+    const hostPathKey = (typeof window !== 'undefined' && window.location && window.location.pathname)
+      ? window.location.pathname
+      : '/';
+    const draftStorageKey = isCompareHost
+      ? `wf_draft_v1::${config.mode}::${source}::${hostPathKey}::${candidateSig}`
+      : `wf_draft_v1::${config.mode}::${source}`;
 
     const state = {
       mode: config.mode,
@@ -2739,6 +3413,7 @@
       showMdPreview: false,
       dockPos: null,
       idempotencyKey: generateUuid(),
+      batchExportedOrLocked: false,
       annotations: [],
       prefStatus: 'unanswered', // 'unanswered' | 'preferred' | 'deferred' | 'none_fit'
       prefCandidateIds: [],
@@ -2760,6 +3435,36 @@
         error: null
       }
     };
+
+    function markDraftMutated() {
+      const shouldRotateKey = state.lockedForPull || state.batchExportedOrLocked;
+      state.lockedForPull = false;
+      state.lockedPayload = null;
+      state.deliveryBanner = null;
+      if (shouldRotateKey) {
+        state.idempotencyKey = generateUuid();
+        state.batchExportedOrLocked = false;
+      }
+    }
+
+    function annotationFingerprint(ann) {
+      return JSON.stringify({
+        id: ann.id,
+        createdAt: ann.createdAt,
+        pagePath: ann.pagePath,
+        candidateId: ann.candidateId || null,
+        viewport: ann.viewport || null,
+        target: ann.target,
+        comment: ann.comment,
+        attachments: (ann.attachments || []).map(att => ({
+          clientId: att.clientId,
+          filename: att.filename,
+          mime: att.mime,
+          missing: Boolean(att.missing),
+          dataBase64: att.dataBase64 || null
+        }))
+      });
+    }
 
     // UI mount roots inside Shadow DOM
     const bannerEl = h('div', { className: 'wf-mode-banner', hidden: true });
@@ -2881,8 +3586,8 @@
       for (const ann of payload.annotations) {
         for (const att of ann.attachments) {
           imgCount += 1;
-          const approxBytes = Math.floor((att.dataBase64.length * 3) / 4);
-          if (approxBytes > MAX_IMAGE_BYTES) {
+          const decodedBytes = decodedBase64Bytes(att.dataBase64);
+          if (decodedBytes > MAX_IMAGE_BYTES) {
             return `图片「${att.filename}」超过单图 10 MiB 上限。`;
           }
         }
@@ -2908,6 +3613,7 @@
         }
         const draft = {
           idempotencyKey: state.idempotencyKey,
+          batchExportedOrLocked: Boolean(state.batchExportedOrLocked),
           prefStatus: state.prefStatus,
           prefCandidateIds: state.prefCandidateIds,
           summaryNote: state.summaryNote,
@@ -2942,19 +3648,49 @@
         if (!raw) return;
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== 'object') return;
+        const validCandIds = isMulti && candidates ? new Set(candidates.map(c => c.id)) : null;
         if (typeof parsed.idempotencyKey === 'string' && parsed.idempotencyKey) {
           state.idempotencyKey = parsed.idempotencyKey;
         }
+        state.batchExportedOrLocked = Boolean(parsed.batchExportedOrLocked);
         if (typeof parsed.summaryNote === 'string') state.summaryNote = parsed.summaryNote;
-        if (typeof parsed.prefStatus === 'string') state.prefStatus = parsed.prefStatus;
-        if (Array.isArray(parsed.prefCandidateIds)) state.prefCandidateIds = parsed.prefCandidateIds;
+        if (validCandIds) {
+          const allowedStatuses = new Set(['unanswered', 'preferred', 'deferred', 'none_fit']);
+          const nextStatus = allowedStatuses.has(parsed.prefStatus) ? parsed.prefStatus : 'unanswered';
+          const filteredPrefIds = Array.isArray(parsed.prefCandidateIds)
+            ? Array.from(new Set(parsed.prefCandidateIds.filter(id => typeof id === 'string' && validCandIds.has(id))))
+            : [];
+          if (nextStatus === 'preferred') {
+            const normalizedIds = state.selectionMode === 'single' ? filteredPrefIds.slice(0, 1) : filteredPrefIds;
+            if (normalizedIds.length > 0) {
+              state.prefStatus = 'preferred';
+              state.prefCandidateIds = normalizedIds;
+            } else {
+              state.prefStatus = 'unanswered';
+              state.prefCandidateIds = [];
+            }
+          } else {
+            state.prefStatus = nextStatus;
+            state.prefCandidateIds = [];
+          }
+        } else {
+          state.prefStatus = 'unanswered';
+          state.prefCandidateIds = [];
+        }
         if (Array.isArray(parsed.annotations)) {
-          state.annotations = parsed.annotations.map(a => ({
-            ...a,
-            attachments: Array.isArray(a.attachments)
-              ? a.attachments.map(att => ({ ...att, missing: true }))
-              : []
-          }));
+          state.annotations = parsed.annotations
+            .filter(a => {
+              if (!a || typeof a !== 'object') return false;
+              if (validCandIds) return typeof a.candidateId === 'string' && validCandIds.has(a.candidateId);
+              return true;
+            })
+            .map(a => ({
+              ...a,
+              candidateId: validCandIds ? a.candidateId : null,
+              attachments: Array.isArray(a.attachments)
+                ? a.attachments.map(att => ({ ...att, missing: true }))
+                : []
+            }));
         }
         if (hasMissingAttachments()) {
           showToast('已恢复文字草稿；刷新前的图片附件未保留，请重新粘贴或移除');
@@ -2979,6 +3715,8 @@
     const pullTransport = createAgentBrowserPullTransport(payload => {
       state.lockedForPull = true;
       state.lockedPayload = payload;
+      state.batchExportedOrLocked = true;
+      saveDraftToSession();
     });
     const offlineTransport = createOfflineExportTransport();
 
@@ -2994,15 +3732,15 @@
     function buildOfflineMarkdown() {
       const payload = state.lockedForPull && state.lockedPayload ? state.lockedPayload : buildRawPayload();
       const lines = [];
-      lines.push(`# Web Feedback 反馈导出${payload.title ? `：${payload.title}` : ''}`);
+      lines.push(`# Web Feedback 反馈导出${payload.title ? `：${escapeMarkdownCaption(payload.title)}` : ''}`);
       lines.push('');
       lines.push('> 说明：本导出仅用于反馈收集（`feedback-only`），不代表接受或定稿。');
       lines.push('');
-      lines.push(`- 来源：\`${payload.source}\``);
-      if (payload.revision) lines.push(`- 版本：\`${payload.revision}\``);
+      lines.push(`- 来源：${escapeMarkdownCaption(payload.source)}`);
+      if (payload.revision) lines.push(`- 版本：${escapeMarkdownCaption(payload.revision)}`);
       if (payload.candidates) {
-        lines.push(`- 候选列表：${payload.candidates.map(c => `${c.id}（${c.label}）`).join(' / ')}`);
-        lines.push(`- 候选偏好（可选）：${prefSummaryText()}`);
+        lines.push(`- 候选列表：${payload.candidates.map(c => `${escapeMarkdownCaption(c.id)}（${escapeMarkdownCaption(c.label)}）`).join(' / ')}`);
+        lines.push(`- 候选偏好（可选）：${escapeMarkdownCaption(prefSummaryText())}`);
       }
       lines.push(`- 批注总数：${payload.annotations.length}`);
       lines.push('');
@@ -3010,7 +3748,7 @@
       if (payload.summaryNote) {
         lines.push('## 总备注');
         lines.push('');
-        lines.push(payload.summaryNote);
+        lines.push(escapeMarkdownQuote(payload.summaryNote));
         lines.push('');
       }
 
@@ -3020,29 +3758,33 @@
       }
 
       payload.annotations.forEach((ann, idx) => {
-        const candPrefix = ann.candidateId ? `[${candidateLabel(ann.candidateId)}] ` : '';
-        lines.push(`## ${idx + 1}. ${candPrefix}${kindLabel(ann.target.kind)} — ${describeTargetShort(ann.target)}`);
-        lines.push(`- 页面路径：\`${ann.pagePath}\``);
+        const candPrefix = ann.candidateId ? `\\[${escapeMarkdownCaption(candidateLabel(ann.candidateId))}\\] ` : '';
+        lines.push(`## ${idx + 1}. ${candPrefix}${kindLabel(ann.target.kind)} — ${escapeMarkdownCaption(describeTargetShort(ann.target))}`);
+        lines.push(`- 页面路径：${escapeMarkdownCaption(ann.pagePath)}`);
         if (ann.target.kind === 'element') {
           if (ann.target.precision === 'region-fallback') lines.push('- 定位精度：`region-fallback`（跨源内嵌框/画布/封闭组件降级）');
-          if (ann.target.role) lines.push(`- 语义角色：\`${ann.target.role}\``);
-          if (ann.target.containerLabel) lines.push(`- 所在容器：${ann.target.containerLabel}`);
-          if (ann.target.sourceRef) lines.push(`- 源码引用：\`${ann.target.sourceRef}\``);
-          if (ann.target.stableId) lines.push(`- 稳定标识：\`${ann.target.stableId}\``);
-          if (ann.target.selectorHint) lines.push(`- 选择器线索：\`${ann.target.selectorHint}\``);
+          if (ann.target.role) lines.push(`- 语义角色：${escapeMarkdownCaption(ann.target.role)}`);
+          if (ann.target.text) lines.push(`- 目标文本：${escapeMarkdownCaption(ann.target.text)}`);
+          if (ann.target.containerLabel) lines.push(`- 所在容器：${escapeMarkdownCaption(ann.target.containerLabel)}`);
+          if (ann.target.sourceRef) lines.push(`- 源码引用：${escapeMarkdownCaption(ann.target.sourceRef)}`);
+          if (ann.target.stableId) lines.push(`- 稳定标识：${escapeMarkdownCaption(ann.target.stableId)}`);
+          if (ann.target.selectorHint) lines.push(`- 选择器线索：${escapeMarkdownCaption(ann.target.selectorHint)}`);
           lines.push(`- 坐标：x=${ann.target.rect.x}, y=${ann.target.rect.y}, ${ann.target.rect.w}×${ann.target.rect.h}px`);
         } else if (ann.target.kind === 'text') {
-          lines.push(`- 划词原文：> ${ann.target.quote}`);
+          lines.push('- 划词原文：');
+          lines.push(escapeMarkdownQuote(ann.target.quote));
           if (ann.target.prefix || ann.target.suffix) {
-            lines.push(`- 上下文：\`${ann.target.prefix || ''}[…选文…]${ann.target.suffix || ''}\``);
+            lines.push(`- 上下文：${escapeMarkdownCaption(ann.target.prefix || '')} \\[…选文…\\] ${escapeMarkdownCaption(ann.target.suffix || '')}`);
           }
-          if (ann.target.sourceRef) lines.push(`- 源码引用：\`${ann.target.sourceRef}\``);
+          if (ann.target.sourceRef) lines.push(`- 源码引用：${escapeMarkdownCaption(ann.target.sourceRef)}`);
         } else if (ann.target.kind === 'area') {
           lines.push(`- 框选区域：x=${ann.target.rect.x}, y=${ann.target.rect.y}, ${ann.target.rect.w}×${ann.target.rect.h}px（滚动 ${ann.target.scroll.x}, ${ann.target.scroll.y}）`);
         }
-        lines.push(`- 反馈内容：${ann.comment}`);
+        lines.push('- 反馈内容：');
+        lines.push(escapeMarkdownQuote(ann.comment));
         if (ann.attachments && ann.attachments.length > 0) {
-          for (const att of ann.attachments) {
+          for (const rawAtt of ann.attachments) {
+            const att = { filename: escapeMarkdownFilename(rawAtt.filename) };
             lines.push(`- 附件：[image: ${att.filename} (未随纯文本复制，请通过导出 JSON 或本地接收器提交)]`);
           }
         }
@@ -3084,6 +3826,8 @@
         return;
       }
       const json = JSON.stringify(payload, null, 2);
+      state.batchExportedOrLocked = true;
+      saveDraftToSession();
       const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
@@ -3100,8 +3844,53 @@
 
     /* ----- Compare-Host Iframe Coordination ----- */
 
+    const frameSourceMap = typeof WeakMap === 'function' ? new WeakMap() : null;
+
     function getCandidateFrames() {
       return Array.from(document.querySelectorAll('iframe.wf-candidate-frame'));
+    }
+
+    function refreshFrameSourceMap() {
+      if (!isCompareHost || !candidates || !frameSourceMap) return;
+      const validIds = new Set(candidates.map(c => c.id));
+      for (const frame of getCandidateFrames()) {
+        const cid = frame.getAttribute('data-candidate-id');
+        if (cid && validIds.has(cid) && frame.contentWindow) {
+          frameSourceMap.set(frame.contentWindow, cid);
+        }
+      }
+    }
+
+    function resolveSenderCandidateId(sourceWin) {
+      if (!isCompareHost || !candidates || !sourceWin) return null;
+      let cid = frameSourceMap ? frameSourceMap.get(sourceWin) : null;
+      if (!cid) {
+        refreshFrameSourceMap();
+        cid = frameSourceMap ? frameSourceMap.get(sourceWin) : null;
+      }
+      if (!cid) {
+        const matched = getCandidateFrames().find(f => f.contentWindow === sourceWin);
+        cid = matched ? matched.getAttribute('data-candidate-id') : null;
+      }
+      if (!cid || !candidates.some(c => c.id === cid)) return null;
+      return cid;
+    }
+
+    function resolveComparePagePath(rawPath) {
+      const hostBasePath = sanitizePagePath({ pathname: window.location.pathname || '/', hash: '' });
+      if (typeof rawPath !== 'string' || !rawPath.trim()) {
+        return sanitizePagePath(window.location);
+      }
+      const trimmed = rawPath.trim();
+      const srcdocMatch = /^(?:about:)?\/?srcdoc(?:#([\s\S]*))?$/i.exec(trimmed);
+      if (srcdocMatch) {
+        const frameHash = srcdocMatch[1] !== undefined ? `#${srcdocMatch[1]}` : '';
+        return sanitizePagePath({ pathname: hostBasePath, hash: frameHash });
+      }
+      if (trimmed.startsWith('#')) {
+        return sanitizePagePath({ pathname: hostBasePath, hash: trimmed });
+      }
+      return sanitizePagePath(trimmed);
     }
 
     function postToFrame(candId, type, extra) {
@@ -3195,9 +3984,7 @@
       getExistingBatchImageStats,
       onToast: showToast,
       onSave: data => {
-        state.lockedForPull = false;
-        state.lockedPayload = null;
-        state.deliveryBanner = null;
+        markDraftMutated();
         if (data.editId) {
           const found = state.annotations.find(a => a.id === data.editId);
           if (found) {
@@ -3309,10 +4096,11 @@
     }
 
     function deleteAnnotation(id) {
+      if (state.submitting) return;
+      const beforeLen = state.annotations.length;
       state.annotations = state.annotations.filter(a => a.id !== id);
-      state.lockedForPull = false;
-      state.lockedPayload = null;
-      state.deliveryBanner = null;
+      if (state.annotations.length === beforeLen) return;
+      markDraftMutated();
       saveDraftToSession();
       if (isCompareHost) syncAnnotationsToFrames();
       renderAll();
@@ -3320,10 +4108,13 @@
     }
 
     function clearAllAnnotations() {
+      if (state.submitting) return;
       state.annotations = [];
       state.lockedForPull = false;
       state.lockedPayload = null;
+      state.batchExportedOrLocked = false;
       state.deliveryBanner = null;
+      state.idempotencyKey = generateUuid();
       composerCtrl.close();
       saveDraftToSession();
       if (isCompareHost) {
@@ -3335,6 +4126,7 @@
     }
 
     function jumpOrEditAnnotation(ann, openEdit) {
+      if (openEdit && state.submitting) return;
       state.listOpen = false;
       state.summaryOpen = false;
       if (isCompareHost) {
@@ -3342,18 +4134,22 @@
           switchCandidate(ann.candidateId);
         }
         if (ann.target && ann.target.kind === 'page') {
-          composerCtrl.open({
-            editId: ann.id,
-            candidateId: ann.candidateId,
-            target: ann.target,
-            targetEl: null,
-            elStack: [],
-            anchorPoint: { x: window.innerWidth / 2, y: 180 },
-            comment: ann.comment,
-            attachments: ann.attachments || []
-          });
-        } else {
+          if (openEdit) {
+            composerCtrl.open({
+              editId: ann.id,
+              candidateId: ann.candidateId,
+              target: ann.target,
+              targetEl: null,
+              elStack: [],
+              anchorPoint: { x: window.innerWidth / 2, y: 180 },
+              comment: ann.comment,
+              attachments: ann.attachments || []
+            });
+          }
+        } else if (openEdit) {
           postToFrame(ann.candidateId || state.activeCandidateId, 'wf:open-annotation', { id: ann.id });
+        } else {
+          postToFrame(ann.candidateId || state.activeCandidateId, 'wf:locate-annotation', { id: ann.id });
         }
         renderAll();
         return;
@@ -3388,9 +4184,8 @@
     }
 
     function togglePreference(kind, candId) {
-      if (!isMulti) return;
-      state.lockedForPull = false;
-      state.lockedPayload = null;
+      if (!isMulti || state.submitting) return;
+      markDraftMutated();
       if (kind === 'deferred' || kind === 'none_fit') {
         if (state.prefStatus === kind) {
           state.prefStatus = 'unanswered';
@@ -3489,9 +4284,21 @@
         return;
       }
       const transport = getActiveTransport();
+
+      // Freeze exact submission snapshot before sending so concurrent/subsequent edits are never wiped on res.ok.
+      const submittedFingerprints = new Map();
+      for (const ann of state.annotations) {
+        submittedFingerprints.set(ann.id, annotationFingerprint(ann));
+      }
+      const submittedSummaryNote = state.summaryNote;
+      const submittedPrefStatus = state.prefStatus;
+      const submittedPrefIds = state.prefCandidateIds.slice();
+      const submittedCount = payload.annotations.length;
+
       state.submitting = true;
+      state.batchExportedOrLocked = true;
       state.deliveryBanner = null;
-      renderModal();
+      renderAll();
 
       const res = await transport.submit(payload);
       state.submitting = false;
@@ -3500,34 +4307,51 @@
         if (transport.kind === 'agent-browser-pull') {
           state.deliveryBanner = {
             kind: 'ok',
-            text: `本轮已锁定（共 ${payload.annotations.length} 条批注，${totalAttachmentCount()} 张图片）。请回到对话告知 Agent 拉取保存。`
+            text: `本轮已锁定（共 ${submittedCount} 条批注，${totalAttachmentCount()} 张图片）。请回到对话告知 Agent 拉取保存。`
           };
           renderAll();
           showToast('本轮反馈已锁定待拉取');
           return;
         }
-        // Real receiver delivery succeeded: clear current batch and rotate idempotencyKey
-        const count = payload.annotations.length;
-        state.annotations = [];
-        state.summaryNote = '';
-        state.prefStatus = 'unanswered';
-        state.prefCandidateIds = [];
+        // Real receiver delivery succeeded: clear ONLY exact-matching submitted content and rotate idempotencyKey.
+        state.annotations = state.annotations.filter(ann => {
+          const snap = submittedFingerprints.get(ann.id);
+          if (!snap) return true;
+          return annotationFingerprint(ann) !== snap;
+        });
+        if (state.summaryNote === submittedSummaryNote) {
+          state.summaryNote = '';
+        }
+        if (
+          state.prefStatus === submittedPrefStatus &&
+          state.prefCandidateIds.length === submittedPrefIds.length &&
+          state.prefCandidateIds.every((id, i) => id === submittedPrefIds[i])
+        ) {
+          state.prefStatus = 'unanswered';
+          state.prefCandidateIds = [];
+        }
         state.lockedForPull = false;
         state.lockedPayload = null;
+        state.batchExportedOrLocked = false;
         state.idempotencyKey = generateUuid();
-        clearDraftStorage();
+        if (state.annotations.length === 0 && !state.summaryNote.trim() && state.prefStatus === 'unanswered') {
+          clearDraftStorage();
+        } else {
+          saveDraftToSession();
+        }
         if (isCompareHost) syncAnnotationsToFrames();
         state.deliveryBanner = {
           kind: 'ok',
-          text: `已送达本地接收器（批次 ${res.batchId}${res.deduplicated ? ' · 幂等去重' : ''}，共 ${count} 条批注）。仅完成反馈收集，可继续记录下一批。`
+          text: `已送达本地接收器（批次 ${res.batchId}${res.deduplicated ? ' · 幂等去重' : ''}，共 ${submittedCount} 条批注）。仅完成反馈收集，可继续记录下一批。`
         };
         renderAll();
         refreshReceiverHealth();
         showToast(`反馈已送达 ${res.batchId}`);
       } else {
-        // Keep ALL drafts & attachments intact; keep idempotencyKey for safe retry (rotate only on explicit conflict if user edits)
+        // Keep ALL drafts & attachments intact; keep idempotencyKey for safe retry (rotate on explicit conflict)
         if (res.code === 'conflict') {
           state.idempotencyKey = generateUuid();
+          state.batchExportedOrLocked = false;
           saveDraftToSession();
         }
         state.deliveryBanner = {
@@ -3538,7 +4362,7 @@
           state.receiver.connected = false;
           state.receiver.error = res.message;
         }
-        renderModal();
+        renderAll();
       }
     }
 
@@ -3562,6 +4386,7 @@
       bannerEl.textContent = '';
       if (state.tool === 'browse' || !state.visible) {
         bannerEl.hidden = true;
+        if (!useConstructableStyles) bannerEl.style.display = 'none';
         return;
       }
       const tips = {
@@ -3570,6 +4395,7 @@
         area: '框选区域：按住拖拽框选任意区域'
       };
       bannerEl.hidden = false;
+      if (!useConstructableStyles) bannerEl.style.display = 'inline-flex';
       bannerEl.appendChild(h('span', null, tips[state.tool] || ''));
       bannerEl.appendChild(h('button', {
         type: 'button',
@@ -3614,6 +4440,7 @@
           const top = Math.min(maxTop, Math.max(8, origTop + dy));
           state.dockPos = { left, top };
           dockEl.classList.add('is-dragged');
+          dockEl.style.transform = 'none';
           dockEl.style.left = `${Math.round(left)}px`;
           dockEl.style.top = `${Math.round(top)}px`;
           dockEl.style.bottom = 'auto';
@@ -3657,7 +4484,9 @@
         role: 'toolbar',
         'aria-label': 'Web Feedback 底部浮动工具岛',
         dataset: { wfDock: '1' },
-        style: state.dockPos ? { left: `${Math.round(state.dockPos.left)}px`, top: `${Math.round(state.dockPos.top)}px`, bottom: 'auto' } : {}
+        style: state.dockPos
+          ? { left: `${Math.round(state.dockPos.left)}px`, top: `${Math.round(state.dockPos.top)}px`, bottom: 'auto', transform: 'none' }
+          : {}
       });
 
       const grip = h('button', {
@@ -3774,6 +4603,7 @@
                 className: 'wf-icon-btn',
                 title: '编辑批注',
                 'aria-label': '编辑批注',
+                disabled: state.submitting,
                 onClick: () => jumpOrEditAnnotation(ann, true)
               }, svgIcon('edit', 13)),
               h('button', {
@@ -3781,6 +4611,7 @@
                 className: 'wf-icon-btn is-danger',
                 title: '删除批注',
                 'aria-label': '删除批注',
+                disabled: state.submitting,
                 onClick: () => deleteAnnotation(ann.id)
               }, svgIcon('trash', 13))
             ])
@@ -3794,14 +4625,7 @@
           ann.attachments && ann.attachments.length > 0
             ? h('div', { className: 'wf-thumbs', style: { marginTop: '2px' } }, ann.attachments.map(att =>
                 h('div', { className: `wf-thumb-item${att.missing ? ' is-missing' : ''}`, style: { width: '84px' } }, [
-                  att.missing
-                    ? h('div', { className: 'wf-thumb-missing', style: { height: '42px' } }, '需重贴或移除')
-                    : h('img', {
-                        className: 'wf-thumb-img',
-                        style: { height: '42px' },
-                        src: `data:${att.mime};base64,${att.dataBase64}`,
-                        alt: att.filename
-                      }),
+                  createAttachmentThumbNode(att, 42),
                   h('div', { className: 'wf-thumb-name', title: att.filename }, att.filename)
                 ])
               ))
@@ -3825,7 +4649,7 @@
           h('h3', { className: 'wf-pop-title' }, `批注轻清单（${state.annotations.length}）`),
           h('div', { className: 'wf-row-gap' }, [
             state.annotations.length > 0 ? h('button', {
-              type: 'button', className: 'wf-mini-btn', onClick: clearAllAnnotations
+              type: 'button', className: 'wf-mini-btn', disabled: state.submitting, onClick: clearAllAnnotations
             }, '清空') : null,
             state.dockPos ? h('button', {
               type: 'button', className: 'wf-mini-btn', onClick: () => { state.dockPos = null; renderDock(); }
@@ -4043,18 +4867,21 @@
             ...candidates.map(c => h('button', {
               type: 'button',
               className: 'wf-pref-chip',
+              disabled: state.submitting,
               'aria-pressed': String(state.prefStatus === 'preferred' && state.prefCandidateIds.includes(c.id)),
               onClick: () => togglePreference('preferred', c.id)
             }, `偏好 ${c.label}`)),
             h('button', {
               type: 'button',
               className: 'wf-pref-chip is-neutral',
+              disabled: state.submitting,
               'aria-pressed': String(state.prefStatus === 'deferred'),
               onClick: () => togglePreference('deferred')
             }, '暂不选'),
             h('button', {
               type: 'button',
               className: 'wf-pref-chip is-neutral',
+              disabled: state.submitting,
               'aria-pressed': String(state.prefStatus === 'none_fit'),
               onClick: () => togglePreference('none_fit')
             }, '都不合适')
@@ -4067,14 +4894,26 @@
         h('h3', { className: 'wf-section-title' }, `${isMulti ? '3' : '2'}. 总备注（可选）`),
         h('textarea', {
           className: 'wf-textarea',
+          dataset: { wfSummaryNote: '1' },
           style: { minHeight: '60px' },
           placeholder: '补充跨条目说明或整体建议（可选）...',
+          disabled: state.submitting,
           value: state.summaryNote,
           onInput: e => {
+            const wasLocked = state.lockedForPull;
+            const selStart = e.target.selectionStart;
+            const selEnd = e.target.selectionEnd;
             state.summaryNote = e.target.value;
-            state.lockedForPull = false;
-            state.lockedPayload = null;
+            markDraftMutated();
             saveDraftToSession();
+            if (wasLocked) {
+              renderAll();
+              const nextTa = modalRoot.querySelector('[data-wf-summary-note="1"]');
+              if (nextTa) {
+                nextTa.focus();
+                try { nextTa.setSelectionRange(selStart, selEnd); } catch { /* ignore */ }
+              }
+            }
           }
         })
       ]));
@@ -4089,11 +4928,13 @@
             h('button', {
               type: 'button',
               className: 'wf-mini-btn',
+              disabled: state.submitting,
               onClick: () => setTool('page')
             }, '+ 补充整页意见'),
             state.annotations.length > 0 ? h('button', {
               type: 'button',
               className: 'wf-mini-btn',
+              disabled: state.submitting,
               onClick: clearAllAnnotations
             }, '清空全部') : null,
             h('button', {
@@ -4139,58 +4980,65 @@
       window.addEventListener('message', e => {
         const msg = e.data;
         if (!msg || typeof msg !== 'object' || msg.channel !== COMPARE_CHANNEL || msg.nonce !== nonce) return;
+        const senderCandId = resolveSenderCandidateId(e.source);
+        if (!senderCandId) return;
+
         if (msg.type === 'wf:frame-ready') {
-          const cid = String(msg.candidateId || '');
           applyCandidateFrameVisibility();
-          postToFrame(cid, 'wf:set-tool', { tool: cid === state.activeCandidateId && state.tool !== 'page' ? state.tool : 'browse' });
+          postToFrame(senderCandId, 'wf:set-tool', { tool: senderCandId === state.activeCandidateId && state.tool !== 'page' ? state.tool : 'browse' });
           syncAnnotationsToFrames();
-        } else if (msg.type === 'wf:annotation-create' && msg.item) {
+        } else if (msg.type === 'wf:annotation-create' && msg.item && typeof msg.item === 'object') {
           const item = msg.item;
+          if (!item.target || typeof item.target !== 'object' || !['element', 'text', 'area', 'page'].includes(item.target.kind)) {
+            return;
+          }
           const incomingAtts = Array.isArray(item.attachments) ? item.attachments : [];
           const stats = getExistingBatchImageStats(null);
           if (stats.imageCount + incomingAtts.length > MAX_BATCH_IMAGES) {
             showToast(`单批图片超过 ${MAX_BATCH_IMAGES} 张上限，未保存该批注`);
             return;
           }
+          let nextId = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `ann-${generateUuid().slice(0, 8)}`;
+          if (state.annotations.some(a => a.id === nextId)) {
+            nextId = `ann-${generateUuid().slice(0, 8)}`;
+          }
+          markDraftMutated();
           state.annotations.push({
-            id: item.id || `ann-${generateUuid().slice(0, 8)}`,
-            createdAt: item.createdAt || new Date().toISOString(),
-            pagePath: sanitizePagePath((item.pagePath && item.pagePath !== 'srcdoc' && item.pagePath !== '/srcdoc') ? item.pagePath : window.location),
-            candidateId: String(msg.candidateId || state.activeCandidateId),
+            id: nextId,
+            createdAt: typeof item.createdAt === 'string' && item.createdAt ? item.createdAt : new Date().toISOString(),
+            pagePath: resolveComparePagePath(item.pagePath),
+            candidateId: senderCandId,
             viewport: item.viewport || { w: window.innerWidth, h: window.innerHeight },
             target: item.target,
-            comment: item.comment || '',
+            comment: typeof item.comment === 'string' ? item.comment : '',
             attachments: incomingAtts
           });
-          state.lockedForPull = false;
-          state.lockedPayload = null;
-          state.deliveryBanner = null;
           saveDraftToSession();
           syncAnnotationsToFrames();
           renderAll();
           showToast('已保存批注');
         } else if (msg.type === 'wf:annotation-update') {
-          const found = state.annotations.find(a => a.id === msg.id);
+          const found = state.annotations.find(a => a.id === msg.id && a.candidateId === senderCandId);
           if (found) {
             if (typeof msg.comment === 'string') found.comment = msg.comment;
             if (Array.isArray(msg.attachments)) found.attachments = msg.attachments;
-            if (msg.target) found.target = msg.target;
-            state.lockedForPull = false;
-            state.lockedPayload = null;
-            state.deliveryBanner = null;
+            if (msg.target && typeof msg.target === 'object') found.target = msg.target;
+            markDraftMutated();
             saveDraftToSession();
             syncAnnotationsToFrames();
             renderAll();
             showToast('已更新批注');
           }
         } else if (msg.type === 'wf:annotation-delete') {
-          deleteAnnotation(msg.id);
+          const owned = state.annotations.find(a => a.id === msg.id && a.candidateId === senderCandId);
+          if (owned) deleteAnnotation(owned.id);
         } else if (msg.type === 'wf:tool-reset') {
-          if (state.tool !== 'browse') {
+          if (senderCandId === state.activeCandidateId && state.tool !== 'browse') {
             state.tool = 'browse';
             renderAll();
           }
         } else if (msg.type === 'wf:shortcut') {
+          if (senderCandId !== state.activeCandidateId) return;
           if (msg.key === 'ArrowLeft' && !state.summaryOpen && !composerCtrl.getComposer()) {
             cycleCandidate(-1);
           } else if (msg.key === 'ArrowRight' && !state.summaryOpen && !composerCtrl.getComposer()) {
@@ -4288,17 +5136,47 @@
         if (target && typeof target.focus === 'function') target.focus();
       },
       exportRaw() {
+        if (hasMissingAttachments()) {
+          throw new Error('部分批注包含刷新后丢失的图片占位（missingAttachments），请先重新粘贴或移除缺失图片后再导出。');
+        }
+        state.batchExportedOrLocked = true;
+        saveDraftToSession();
         if (state.lockedForPull && state.lockedPayload) {
           return JSON.parse(JSON.stringify(state.lockedPayload));
         }
         return buildRawPayload();
       },
       lockForPull() {
+        if (hasMissingAttachments()) {
+          const message = '部分批注包含刷新后丢失的图片占位，请先在对应条目中重新粘贴或移除缺失图片后再锁定。';
+          state.deliveryBanner = { kind: 'error', text: message };
+          renderAll();
+          return {
+            ok: false,
+            locked: false,
+            code: 'missingAttachments',
+            message
+          };
+        }
         const payload = buildRawPayload();
+        const validationErr = validateBatchBeforeDelivery(payload);
+        if (validationErr) {
+          state.deliveryBanner = { kind: 'error', text: validationErr };
+          renderAll();
+          return {
+            ok: false,
+            locked: false,
+            code: 'validationError',
+            message: validationErr
+          };
+        }
         state.lockedForPull = true;
         state.lockedPayload = payload;
+        state.batchExportedOrLocked = true;
+        saveDraftToSession();
         renderAll();
         return {
+          ok: true,
           locked: true,
           idempotencyKey: payload.idempotencyKey,
           source: payload.source,
@@ -4343,7 +5221,9 @@
     } catch {
       window.__wf = api;
     }
+    window.__wfBooting = false;
 
+    if (isCompareHost) refreshFrameSourceMap();
     restoreDraftFromSession();
     if (isCompareHost) applyCandidateFrameVisibility();
     renderAll();
