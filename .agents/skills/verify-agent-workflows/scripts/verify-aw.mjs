@@ -4,12 +4,13 @@
  *
  * Subcommands:
  *   doctor          Verify repo identity, build freshness, built CLI vs PATH aw, and staged catalog.
- *   cli-lifecycle   Run full isolated CLI help, target policy reset, authoring, config, deploy, confirmation, and cleanup loop.
+ *   cli-lifecycle   Run full isolated CLI help, target policy reset, authoring, config, deploy, generic host managed-command lifecycle, confirmation, and cleanup loop.
  *   command-plugin  Run isolated hostless command-plugin (kind: "command") authoring, install, execution, TOCTOU guard, and removal loop.
  *   subagent-v8     Verify built-in ACP, standalone command Adapter v8 linkage, and the 7-verb subagent runtime.
+ *   web-feedback    Verify shipped official web-feedback generic managed commands, offline pack, MV3 extension export, loopback receiver, and read-only batch ingest.
  *   tui-pty         Drive real built Ink TUI in isolated POSIX PTY sessions.
  *   delivery        Run selected repo delivery smoke gates serially with persisted logs.
- *   all             Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> tui-pty under one unified evidence directory.
+ *   all             Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> tui-pty under one unified evidence directory.
  *
  * Exit codes:
  *   0  All executed checks passed
@@ -33,7 +34,7 @@ const EXIT_BLOCKED = 3;
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const TUI_SCRIPT = path.join(SCRIPT_DIR, 'tui-pty-verify.py');
 
-const ALLOWED_COMMANDS = new Set(['doctor', 'cli-lifecycle', 'command-plugin', 'subagent-v8', 'tui-pty', 'delivery', 'all']);
+const ALLOWED_COMMANDS = new Set(['doctor', 'cli-lifecycle', 'command-plugin', 'subagent-v8', 'web-feedback', 'tui-pty', 'delivery', 'all']);
 const EXPECTED_PLATFORMS = Object.freeze([
   'codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic',
 ]);
@@ -70,12 +71,13 @@ function printHelp() {
 
 Commands:
   doctor           Verify build freshness, built CLI identity vs PATH aw, and official plugins-dist
-  cli-lifecycle    Run isolated CLI help, target policy reset, authoring, config gate, deploy, confirmation, and cleanup loop
+  cli-lifecycle    Run isolated CLI help, target policy reset, authoring, config gate, deploy, generic host managed-command lifecycle, confirmation, and cleanup loop
   command-plugin   Run isolated hostless command-plugin (kind: "command") authoring, user-only install, command run, and cleanup loop
   subagent-v8      Verify built-in ACP, standalone command Adapter v8 linkage, and the 7-verb subagent runtime
+  web-feedback     Verify shipped official web-feedback generic managed commands, pack, MV3 extension export, loopback receiver, and read-only ingest
   tui-pty          Drive real built Ink TUI in isolated POSIX PTY sessions
   delivery         Run selected repo delivery smoke gates serially
-  all              Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> tui-pty into one evidence directory
+  all              Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> tui-pty into one evidence directory
 
 Options:
   --repo-root <dir>         Repository root (default: auto-detected from script/cwd)
@@ -90,7 +92,7 @@ Options:
   --tui-scenario <name>     For tui-pty/all: all | onboarding-nonrepo | configured-browse | repo-entry-nonrepo | repo-fixtures (default: all)
   --gates <csv>             For delivery: comma list from ${Object.keys(DELIVERY_GATES).join(',')}
                             (default: dist,runtime-owner)
-  --keep-sandbox            Keep isolated temp sandbox after cli-lifecycle/command-plugin/subagent-v8/tui-pty for debugging
+  --keep-sandbox            Keep isolated temp sandbox after cli-lifecycle/command-plugin/subagent-v8/web-feedback/tui-pty for debugging
   -h, --help                Show this help
 
 Exit codes:
@@ -913,12 +915,335 @@ async function runCliLifecycle(ctx) {
     execStep('S20a-tui-json-rejected', ['tui', '--json'], { expectedExit: 2, expectedStatus: 'failed' });
     execStep('S20b-tui-nontty-blocked', ['tui'], { expectedExit: 3 });
 
+    // S21: Platform-agnostic managed commands for kind: "host" plugins on --target generic
+    const capsRes = execStep('S21a-dev-plugin-capabilities-generic', [
+      'dev', 'plugin', 'capabilities', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.plugin.capabilities' });
+    if (!JSON.stringify(capsRes.json.data).includes('aw.managed-commands-generic.v1')) {
+      throw new AssertionFailure('S21a dev plugin capabilities missing aw.managed-commands-generic.v1', capsRes.json.data);
+    }
+    const mcGuide = execStep('S21a2-dev-guide-managed-commands', [
+      'dev', 'guide', 'managed-commands', '--with-capabilities', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.guide' });
+    if (!JSON.stringify(mcGuide.json.data).includes('aw.managed-commands-generic.v1')) {
+      throw new AssertionFailure('S21a2 dev guide managed-commands missing aw.managed-commands-generic.v1', mcGuide.json.data);
+    }
+
+    const gcmdWs = path.join(sandbox.root, 'generic-cmd-ws');
+    fs.mkdirSync(gcmdWs, { recursive: true });
+    execStep('S21b-gcmd-catalog-create', [
+      'dev', 'catalog', 'create', '--workspace-root', gcmdWs,
+      '--owner-name', 'AW Verify Generic Cmd', '--display-name', 'AW Verify Generic Cmd Catalog', '--json',
+    ], { cwd: gcmdWs, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.create' });
+
+    const seedGenericCmdPlugin = (pluginName, manifestObj, cliCode) => {
+      const dir = path.join(gcmdWs, 'plugins', pluginName);
+      fs.mkdirSync(path.join(dir, '.agents-plugin'), { recursive: true });
+      fs.mkdirSync(path.join(dir, 'skills', 'cmd-skill', 'agents'), { recursive: true });
+      fs.mkdirSync(path.join(dir, 'commands'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'README.md'), `# ${pluginName}\n`, 'utf8');
+      fs.writeFileSync(path.join(dir, 'skills', 'cmd-skill', 'README.md'), '# Command Skill\n', 'utf8');
+      fs.writeFileSync(
+        path.join(dir, 'skills', 'cmd-skill', 'agents', 'openai.yaml'),
+        'interface:\n  display_name: "Generic Cmd Skill"\n  short_description: "Verify generic host managed command"\npolicy:\n  allow_implicit_invocation: true\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(dir, 'skills', 'cmd-skill', 'SKILL.md'),
+        '---\nname: cmd-skill\ndescription: Verify platform-agnostic managed command on generic target\n---\n\nRun `{{aw.command}} check`.\n',
+        'utf8',
+      );
+      fs.writeFileSync(path.join(dir, 'commands', 'cli.mjs'), cliCode, 'utf8');
+      writeJson(path.join(dir, '.agents-plugin', 'plugin.json'), manifestObj);
+      return dir;
+    };
+
+    const commonCmdDir = seedGenericCmdPlugin('common-cmd-probe', {
+      schemaVersion: 4,
+      kind: 'host',
+      name: 'common-cmd-probe',
+      version: '0.1.0',
+      description: 'Host plugin with platform-agnostic managed command on generic target',
+      platforms: ['codex', 'generic'],
+      skills: './skills',
+      marketplace: {
+        category: 'workflow',
+        strict: true,
+        policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
+      },
+      requires: {
+        aw: {
+          capabilities: [
+            'aw.managed-commands.v3',
+            'aw.managed-commands-generic.v1',
+            'aw.plugin-config.v5',
+            'aw.installed-runtime-config.v2',
+          ],
+        },
+      },
+      config: {
+        schemaVersion: 5,
+        fields: {
+          greeting: {
+            title: 'Greeting',
+            type: 'string',
+            required: false,
+            default: 'v1',
+            description: 'Common runtime config value for generic command probe',
+          },
+        },
+      },
+      command: {
+        sourceDir: './commands',
+        mode: 'static',
+        runtimeConfig: { scope: 'common', keys: ['greeting'] },
+        routes: {
+          subcommands: [
+            { name: 'check', runner: 'node', entry: 'cli.mjs', args: ['check'] },
+          ],
+        },
+      },
+      extensions: {
+        permissions: [
+          { name: 'probe-read', allow: [{ argsPrefix: ['check'] }] },
+        ],
+      },
+    }, [
+      "import { readCommandRuntimeConfig } from './.aw/command-runtime-config.mjs';",
+      "const cfg = await readCommandRuntimeConfig({ from: import.meta.url, keys: ['greeting'] });",
+      'console.log(JSON.stringify({ ok: true, greeting: cfg.values?.greeting ?? null, scope: cfg.scope ?? null }));',
+      '',
+    ].join('\n'));
+
+    execStep('S21c-gcmd-validate-pass', [
+      'dev', 'plugin', 'validate', commonCmdDir, '--workspace-root', gcmdWs, '--json',
+    ], { cwd: gcmdWs, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.plugin.validate' });
+
+    // Negative authoring guards: platform scope + generic, and explicit agentOverrides.generic
+    const badScopeDir = seedGenericCmdPlugin('bad-platform-scope', {
+      schemaVersion: 4,
+      kind: 'host',
+      name: 'bad-platform-scope',
+      version: '0.1.0',
+      description: 'Invalid platform scope with generic command target',
+      platforms: ['codex', 'generic'],
+      skills: './skills',
+      marketplace: { category: 'workflow', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
+      config: {
+        schemaVersion: 5,
+        fields: { greeting: { title: 'Greeting', type: 'string', required: false, default: 'v1', description: 'Test' } },
+      },
+      command: {
+        sourceDir: './commands',
+        mode: 'static',
+        platforms: ['codex', 'generic'],
+        runtimeConfig: { scope: 'platform', keys: ['greeting'] },
+        routes: { subcommands: [{ name: 'check', runner: 'node', entry: 'cli.mjs' }] },
+      },
+    }, 'console.log("{}")\n');
+    const badScopeVal = execStep('S21c2-gcmd-reject-platform-scope-generic', [
+      'dev', 'plugin', 'validate', badScopeDir, '--workspace-root', gcmdWs, '--json',
+    ], { cwd: gcmdWs, expectedExit: 1, expectedStatus: 'failed', expectedCommand: 'dev.plugin.validate' });
+    if (!/command\.platforms.*Native platforms/i.test(badScopeVal.res.stdout)) {
+      throw new AssertionFailure('S21c2 expected validation error explaining command.platforms requires Native platforms for scope=platform', badScopeVal.json);
+    }
+
+    const badPermDir = seedGenericCmdPlugin('bad-generic-perm', {
+      schemaVersion: 4,
+      kind: 'host',
+      name: 'bad-generic-perm',
+      version: '0.1.0',
+      description: 'Invalid explicit generic permission override',
+      platforms: ['codex', 'generic'],
+      skills: './skills',
+      marketplace: { category: 'workflow', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
+      command: {
+        sourceDir: './commands',
+        mode: 'static',
+        routes: { subcommands: [{ name: 'check', runner: 'node', entry: 'cli.mjs' }] },
+      },
+      extensions: {
+        permissions: [{
+          name: 'bad-perm',
+          allow: [{ argsPrefix: ['check'] }],
+          agentOverrides: { generic: { allow: [{ argsPrefix: ['check'] }] } },
+        }],
+      },
+    }, 'console.log("{}")\n');
+    const badPermVal = execStep('S21c3-gcmd-reject-generic-perm-override', [
+      'dev', 'plugin', 'validate', badPermDir, '--workspace-root', gcmdWs, '--json',
+    ], { cwd: gcmdWs, expectedExit: 1, expectedStatus: 'failed', expectedCommand: 'dev.plugin.validate' });
+    if (!/generic/i.test(badPermVal.res.stdout) || !/permission|agentOverrides/i.test(badPermVal.res.stdout)) {
+      throw new AssertionFailure('S21c3 expected validation error rejecting explicit agentOverrides.generic', badPermVal.json);
+    }
+    fs.rmSync(badScopeDir, { recursive: true, force: true });
+    fs.rmSync(badPermDir, { recursive: true, force: true });
+
+    const gcmdCatBuild = execStep('S21d-gcmd-catalog-build', [
+      'dev', 'catalog', 'build', '--workspace-root', gcmdWs, '--json',
+    ], { cwd: gcmdWs, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.build' });
+    const gcmdSnapDir = gcmdCatBuild.json.data?.outputRoot;
+    const builtCommonManifest = JSON.parse(
+      fs.readFileSync(path.join(gcmdSnapDir, 'plugins', 'common-cmd-probe', '.agents-plugin', 'plugin.json'), 'utf8'),
+    );
+    const builtCmdPlatforms = new Set(builtCommonManifest.command?.platforms ?? []);
+    if (!builtCmdPlatforms.has('codex') || !builtCmdPlatforms.has('generic')
+      || !builtCommonManifest.requires?.aw?.capabilities?.includes('aw.managed-commands-generic.v1')) {
+      throw new AssertionFailure('S21d built manifest did not expand omitted command.platforms to include generic or derive aw.managed-commands-generic.v1', builtCommonManifest);
+    }
+
+    execStep('S21e1-gcmd-source-add', [
+      'source', 'add', 'generic-cmd-local', '--path', gcmdSnapDir, '--no-auto-check', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.add' });
+    execStep('S21e2-gcmd-source-sync', [
+      'source', 'sync', 'generic-cmd-local', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.sync' });
+
+    const gcmdSelector = 'generic-cmd-local/common-cmd-probe';
+    const gcmdSkillPath = path.join(sandbox.project, '.agents', 'skills', 'cmd-skill', 'SKILL.md');
+    const gcmdBlockedInstall = execStep('S21f0-gcmd-install-no-yes-blocked', [
+      'plugin', 'install', gcmdSelector, '--scope', 'project', '--target', 'generic', '--json',
+    ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'plugin.install' });
+    if (!gcmdBlockedInstall.json.diagnostics.some((d) => d.code === 'confirmationRequired') || fs.existsSync(gcmdSkillPath)) {
+      throw new AssertionFailure('S21f0 expected confirmationRequired block without --yes when introducing generic host managed command routes', gcmdBlockedInstall.json);
+    }
+
+    const gcmdInstalled = execStep('S21f-gcmd-install-generic', [
+      'plugin', 'install', gcmdSelector, '--scope', 'project', '--target', 'generic', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
+    if (!gcmdInstalled.json.data?.commandResults?.some((c) => c.selector === gcmdSelector && c.state === 'completed')) {
+      throw new AssertionFailure('S21f generic install did not publish completed commandResults', gcmdInstalled.json.data);
+    }
+    const expandedSkillBody = fs.readFileSync(gcmdSkillPath, 'utf8');
+    if (!expandedSkillBody.includes(`aw command run ${gcmdSelector} --`) || expandedSkillBody.includes('{{aw.command}}')) {
+      throw new AssertionFailure('S21f deployed generic SKILL.md did not expand {{aw.command}} to two-segment selector', { expandedSkillBody });
+    }
+    if (fs.existsSync(path.join(sandbox.env.AW_HOME, 'platforms', 'generic', 'permission-ownership'))) {
+      throw new AssertionFailure('S21f generic install must skip structured permission projection');
+    }
+
+    const gcmdShow = execStep('S21f2-gcmd-command-show', [
+      'command', 'show', gcmdSelector, '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'command.show' });
+    const gcmdRec = gcmdShow.json.data?.commands?.[0];
+    if (gcmdRec?.availability !== 'ready' || gcmdRec?.pluginKind !== 'host'
+      || gcmdRec?.runtimeConfigScope !== 'common' || gcmdRec?.requiresPlatformContext !== false
+      || !gcmdRec?.resourceRoot || !fs.existsSync(gcmdRec.resourceRoot)) {
+      throw new AssertionFailure('S21f2 command show did not expose ready host common command package on disk', gcmdRec);
+    }
+
+    const gcmdRunV1 = execStep('S21f3-gcmd-command-run-v1', [
+      'command', 'run', gcmdSelector, '--', 'check',
+    ], { expectedExit: 0 });
+    let gcmdRunV1Json;
+    try { gcmdRunV1Json = JSON.parse(gcmdRunV1.res.stdout); } catch { gcmdRunV1Json = null; }
+    if (gcmdRunV1Json?.ok !== true || gcmdRunV1Json?.greeting !== 'v1' || gcmdRunV1Json?.scope !== 'common') {
+      throw new AssertionFailure('S21f3 command run did not return expected common config v1 payload', { stdout: gcmdRunV1.res.stdout });
+    }
+
+    // S21g: plugin sync, plugin sync --rebuild, and command package sync on generic
+    execStep('S21g1-gcmd-plugin-sync', [
+      'plugin', 'sync', '--context', 'project', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.sync' });
+    execStep('S21g2-gcmd-plugin-rebuild', [
+      'plugin', 'sync', gcmdSelector, '--context', 'project', '--target', 'generic', '--rebuild', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.sync' });
+    execStep('S21g3-gcmd-package-sync', [
+      'command', 'package', 'sync', gcmdSelector, '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'command.package.sync' });
+    const rebuiltSkillBody = fs.readFileSync(gcmdSkillPath, 'utf8');
+    if (!rebuiltSkillBody.includes(`aw command run ${gcmdSelector} --`) || rebuiltSkillBody.includes('{{aw.command}}')) {
+      throw new AssertionFailure('S21g2 rebuilt generic SKILL.md lost {{aw.command}} expansion', { rebuiltSkillBody });
+    }
+
+    // S21h: Shared common config apply vs --platform generic non-mutation guard
+    execStep('S21h1-gcmd-config-set-common', [
+      'plugin', 'config', 'set', gcmdSelector, 'greeting', '--value-json', '"v2"', '--context', 'user', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.set' });
+    execStep('S21h2-gcmd-config-apply-common', [
+      'plugin', 'config', 'apply', gcmdSelector, '--context', 'project', '--target', 'generic', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.apply' });
+    const gcmdRunV2 = execStep('S21h3-gcmd-command-run-v2', [
+      'command', 'run', gcmdSelector, '--', 'check',
+    ], { expectedExit: 0 });
+    let gcmdRunV2Json;
+    try { gcmdRunV2Json = JSON.parse(gcmdRunV2.res.stdout); } catch { gcmdRunV2Json = null; }
+    if (gcmdRunV2Json?.ok !== true || gcmdRunV2Json?.greeting !== 'v2' || gcmdRunV2Json?.scope !== 'common') {
+      throw new AssertionFailure('S21h3 config apply on generic did not refresh shared common command runtime config to v2', { stdout: gcmdRunV2.res.stdout });
+    }
+    execStep('S21h4-gcmd-config-set-platform-generic', [
+      'plugin', 'config', 'set', gcmdSelector, 'greeting', '--platform', 'generic', '--value-json', '"v3-ignored"', '--context', 'user', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.set' });
+    execStep('S21h5-gcmd-config-apply-platform-generic', [
+      'plugin', 'config', 'apply', gcmdSelector, '--platform', 'generic', '--context', 'user', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.apply' });
+    const gcmdRunAfterPlatGeneric = execStep('S21h6-gcmd-command-run-unchanged', [
+      'command', 'run', gcmdSelector, '--', 'check',
+    ], { expectedExit: 0 });
+    let gcmdRunAfterPlatJson;
+    try { gcmdRunAfterPlatJson = JSON.parse(gcmdRunAfterPlatGeneric.res.stdout); } catch { gcmdRunAfterPlatJson = null; }
+    if (gcmdRunAfterPlatJson?.greeting !== 'v2') {
+      throw new AssertionFailure('S21h6 config apply --platform generic unexpectedly mutated shared common command snapshot', { stdout: gcmdRunAfterPlatGeneric.res.stdout });
+    }
+
+    // S21i: Portable offline export boundary (dev skill export --platform generic MUST fail closed with commandReferenceInvalid)
+    const gcmdExportDir = path.join(sandbox.root, 'gcmd-portable-export');
+    const gcmdExport = execStep('S21i-gcmd-skill-export-rejected', [
+      'dev', 'skill', 'export', gcmdSelector,
+      '--platform', 'generic', '--scope', 'project', '--out', gcmdExportDir, '--json',
+    ], { expectedExit: 1, expectedStatus: 'failed', expectedCommand: 'dev.skill.export' });
+    if (!gcmdExport.json.diagnostics.some((d) => d.code === 'commandReferenceInvalid')
+      || fs.existsSync(gcmdExportDir)) {
+      throw new AssertionFailure('S21i dev skill export --platform generic must fail closed with commandReferenceInvalid and zero output dir', {
+        json: gcmdExport.json,
+        exportDirExists: fs.existsSync(gcmdExportDir),
+      });
+    }
+
+    // S21j-S21k: Normal host plugin remove cleans generic skill outputs while RETAINING shared managed command package
+    execStep('S21j-gcmd-plugin-remove-retains-pkg', [
+      'plugin', 'remove', gcmdSelector, '--scope', 'project', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.remove' });
+    if (fs.existsSync(gcmdSkillPath)) {
+      throw new AssertionFailure('S21j plugin remove did not delete generic SKILL.md');
+    }
+    const gcmdShowRetained = execStep('S21k1-gcmd-show-retained-after-remove', [
+      'command', 'show', gcmdSelector, '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'command.show' });
+    const retainedRoot = gcmdShowRetained.json.data?.commands?.[0]?.resourceRoot;
+    if (gcmdShowRetained.json.data?.commands?.[0]?.availability !== 'ready' || !retainedRoot || !fs.existsSync(retainedRoot)) {
+      throw new AssertionFailure('S21k1 normal host plugin remove unexpectedly deleted shared managed command package', gcmdShowRetained.json.data);
+    }
+    const gcmdRunRetained = execStep('S21k2-gcmd-run-retained-after-remove', [
+      'command', 'run', gcmdSelector, '--', 'check',
+    ], { expectedExit: 0 });
+    let gcmdRunRetainedJson;
+    try { gcmdRunRetainedJson = JSON.parse(gcmdRunRetained.res.stdout); } catch { gcmdRunRetainedJson = null; }
+    if (gcmdRunRetainedJson?.ok !== true || gcmdRunRetainedJson?.greeting !== 'v2') {
+      throw new AssertionFailure('S21k2 retained shared command package failed to run after host plugin remove', { stdout: gcmdRunRetained.res.stdout });
+    }
+
+    // S21l-S21m: Explicit command package remove deletes shared command package
+    execStep('S21l-gcmd-package-remove', [
+      'command', 'package', 'remove', gcmdSelector, '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'command.package.remove' });
+    if (fs.existsSync(retainedRoot)) {
+      throw new AssertionFailure('S21l command package remove left resourceRoot on disk', { retainedRoot });
+    }
+    const gcmdShowAfterPkgRemove = execStep('S21m-gcmd-show-not-found', [
+      'command', 'show', gcmdSelector, '--json',
+    ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'command.show' });
+    if (!gcmdShowAfterPkgRemove.json.diagnostics.some((d) => d.code === 'commandNotFound')) {
+      throw new AssertionFailure('S21m expected commandNotFound after command package remove', gcmdShowAfterPkgRemove.json);
+    }
+
     cleanupResult = cleanupIsolatedSandbox(sandbox, ctx.runId, ctx.opts.keepSandbox);
     const report = {
       status: 'pass',
       stepCount: steps.length,
       steps,
       foreignFilePreserved: true,
+      genericHostManagedCommandVerified: true,
       sandboxCleanup: cleanupResult,
     };
     writeJson(path.join(evidenceSubdir, 'cli-lifecycle.json'), report);
@@ -3478,6 +3803,460 @@ async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
   }
 }
 
+async function runWebFeedback(ctx) {
+  const evidenceSubdir = path.join(ctx.evidenceDir, 'web-feedback');
+  fs.mkdirSync(evidenceSubdir, { recursive: true });
+  const officialDistDir = path.join(ctx.repoRoot, 'packages/cli/plugins-dist');
+  const officialManifestPath = path.join(officialDistDir, 'plugins', 'web-feedback', '.agents-plugin', 'plugin.json');
+  if (!fs.existsSync(officialManifestPath)) {
+    throw new BlockedError(`Staged web-feedback plugin missing at ${officialManifestPath}. Run 'pnpm build' first.`);
+  }
+
+  const sandbox = createIsolatedSandbox('aw-verify-wf-', ctx.runId, ctx.repoRoot);
+  const steps = [];
+  const fbDir = path.join(sandbox.root, 'feedback-out');
+  const selector = 'staged/web-feedback';
+  let receiverStarted = false;
+
+  const execAw = (id, args, { cwd = sandbox.project, input, expectedExit, expectedStatus, expectedCommand, parseAwEnvelope = true } = {}) => {
+    const res = runCmd(process.execPath, [ctx.cliEntry, ...args], { cwd, env: sandbox.env, input });
+    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
+    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
+    let json = null;
+    if (args.includes('--json') && parseAwEnvelope) {
+      json = parseStrictJsonEnvelope(id, res);
+    } else if (args.includes('--json')) {
+      try { json = JSON.parse(res.stdout); } catch { json = null; }
+    }
+    const record = {
+      id,
+      args,
+      exitCode: res.exitCode,
+      durationMs: res.durationMs,
+      status: json?.status ?? (typeof json?.ok === 'boolean' ? (json.ok ? 'ok' : 'error') : null),
+      command: json?.command ?? null,
+      diagnosticCodes: json?.diagnostics?.map((d) => d.code) ?? (json?.code ? [json.code] : []),
+    };
+    steps.push(record);
+    if (expectedExit !== undefined && res.exitCode !== expectedExit) {
+      throw new AssertionFailure(
+        `${id}: expected exit code ${expectedExit}, got ${res.exitCode}`,
+        { record, stdout: res.stdout.slice(0, 600), stderr: res.stderr.slice(0, 600) },
+      );
+    }
+    if (expectedStatus !== undefined && json?.status !== expectedStatus) {
+      throw new AssertionFailure(`${id}: expected JSON status "${expectedStatus}", got "${json?.status}"`, record);
+    }
+    if (expectedCommand !== undefined && json?.command !== expectedCommand) {
+      throw new AssertionFailure(`${id}: expected JSON command "${expectedCommand}", got "${json?.command}"`, record);
+    }
+    return { res, json };
+  };
+
+  let cleanupResult = null;
+  try {
+    const gitInit = runCmd('git', ['init', '-q'], { cwd: sandbox.project, env: sandbox.env });
+    if (gitInit.exitCode !== 0) {
+      throw new BlockedError(`git init failed in sandbox: ${gitInit.stderr}`);
+    }
+
+    // W01: Stage formally built plugins-dist as isolated local source and configure generic target
+    const stagedCatalogDir = path.join(sandbox.root, 'staged-catalog');
+    fs.cpSync(officialDistDir, stagedCatalogDir, { recursive: true });
+    writeJson(path.join(stagedCatalogDir, '.aw-generated.json'), {
+      schemaVersion: 1,
+      kind: 'catalog',
+      workspaceIdentity: `aw-verify-wf:${crypto.createHash('sha256').update(stagedCatalogDir).digest('hex')}`,
+      sourceIdentity: `sha256:${crypto.createHash('sha256').update(`source:${stagedCatalogDir}`).digest('hex')}`,
+    });
+
+    execAw('W01a-source-add-staged', [
+      'source', 'add', 'staged', '--path', stagedCatalogDir, '--no-auto-check', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.add' });
+    execAw('W01b-source-sync-staged', [
+      'source', 'sync', 'staged', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.sync' });
+    execAw('W01c-target-set-generic', [
+      'target', 'set', 'generic', '--context', 'user', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'target.set' });
+
+    const wfGuide = execAw('W01d-plugin-guide', [
+      'plugin', 'guide', selector, '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.guide' });
+    if (wfGuide.json.data?.pluginId !== selector) {
+      throw new AssertionFailure('W01d plugin guide did not return staged/web-feedback', wfGuide.json.data);
+    }
+
+    // W02: Install staged/web-feedback on --target generic and verify SKILL.md expansion + shared command package
+    const wfInstall = execAw('W02a-install-generic', [
+      'plugin', 'install', selector, '--scope', 'user', '--context', 'user', '--target', 'generic', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
+    if (!wfInstall.json.data?.commandResults?.some((c) => c.selector === selector && c.state === 'completed')) {
+      throw new AssertionFailure('W02a install did not publish completed commandResults for staged/web-feedback', wfInstall.json.data);
+    }
+    const wfSkillPath = path.join(sandbox.env.HOME, '.agents', 'skills', 'web-feedback', 'SKILL.md');
+    const wfSkillBody = fs.readFileSync(wfSkillPath, 'utf8');
+    if (!wfSkillBody.includes(`aw command run ${selector} --`) || wfSkillBody.includes('{{aw.command}}')) {
+      throw new AssertionFailure('W02a installed web-feedback SKILL.md did not expand {{aw.command}}', { wfSkillPath });
+    }
+    if (fs.existsSync(path.join(sandbox.env.AW_HOME, 'platforms', 'generic', 'permission-ownership'))) {
+      throw new AssertionFailure('W02a generic install must skip structured permission projection');
+    }
+    const wfStatus = execAw('W02b-status-user', [
+      'plugin', 'status', selector, '--context', 'user', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.status' });
+    if (wfStatus.json.data?.allSatisfied !== true) {
+      throw new AssertionFailure('W02b plugin status did not confirm allSatisfied=true', wfStatus.json.data);
+    }
+
+    // W03: --help --json & overlay-path through real aw command run
+    const wfHelp = execAw('W03a-pack-help-json', [
+      'command', 'run', selector, '--', 'pack', '--help', '--json',
+    ], { expectedExit: 0, parseAwEnvelope: false });
+    if (wfHelp.json?.ok !== true || wfHelp.json?.topic !== 'pack') {
+      throw new AssertionFailure('W03a pack --help --json did not return expected help contract', wfHelp.json);
+    }
+    const wfOverlay = execAw('W03b-overlay-path', [
+      'command', 'run', selector, '--', 'overlay-path', '--json',
+    ], { expectedExit: 0, parseAwEnvelope: false });
+    const packagesRoot = path.join(sandbox.env.AW_HOME, 'commands', 'packages');
+    if (wfOverlay.json?.ok !== true || typeof wfOverlay.json?.path !== 'string'
+      || !wfOverlay.json.path.startsWith(packagesRoot) || !fs.existsSync(wfOverlay.json.path)) {
+      throw new AssertionFailure('W03b overlay-path did not resolve to installed managed command package asset', wfOverlay.json);
+    }
+
+    // W04: pack (standalone, multi-candidate compare shell, and unclosed HTML negative guard)
+    const fixturesDir = path.join(sandbox.root, 'html-fixtures');
+    fs.mkdirSync(fixturesDir, { recursive: true });
+    const pageA = path.join(fixturesDir, 'a.html');
+    const pageB = path.join(fixturesDir, 'b.html');
+    const badHtml = path.join(fixturesDir, 'bad.html');
+    fs.writeFileSync(pageA, '<!doctype html><html><body><h1>Variant A</h1></body></html>\n', 'utf8');
+    fs.writeFileSync(pageB, '<!doctype html><html><body><h1>Variant B</h1></body></html>\n', 'utf8');
+    fs.writeFileSync(badHtml, '<!doctype html><html><body><script>const unclosed = 1;', 'utf8');
+
+    const standaloneOut = path.join(fixturesDir, 'standalone.html');
+    const compareOut = path.join(fixturesDir, 'compare.html');
+    const badOut = path.join(fixturesDir, 'bad-out.html');
+
+    const packSingle = execAw('W04a-pack-standalone', [
+      'command', 'run', selector, '--', 'pack', '--input', pageA, '--title', 'Single Page', '--out', standaloneOut, '--json',
+    ], { expectedExit: 0, parseAwEnvelope: false });
+    if (packSingle.json?.ok !== true || packSingle.json?.mode !== 'standalone'
+      || !Array.isArray(packSingle.json?.candidates) || packSingle.json.candidates.length !== 0
+      || !fs.existsSync(standaloneOut)) {
+      throw new AssertionFailure('W04a pack standalone did not produce expected standalone HTML', packSingle.json);
+    }
+
+    const packCompare = execAw('W04b-pack-compare', [
+      'command', 'run', selector, '--', 'pack',
+      '--candidate', `A:方案A=${pageA}`,
+      '--candidate', `B:方案B=${pageB}`,
+      '--selection-mode', 'multi',
+      '--revision', 'r1',
+      '--out', compareOut,
+      '--json',
+    ], { expectedExit: 0, parseAwEnvelope: false });
+    if (packCompare.json?.ok !== true || packCompare.json?.mode !== 'compare'
+      || JSON.stringify(packCompare.json?.candidates) !== JSON.stringify(['A', 'B'])
+      || !fs.existsSync(compareOut)) {
+      throw new AssertionFailure('W04b pack compare did not produce expected two-candidate compare HTML', packCompare.json);
+    }
+
+    const packBad = execAw('W04c-pack-invalid-html-neg', [
+      'command', 'run', selector, '--', 'pack', '--input', badHtml, '--out', badOut, '--json',
+    ], { expectedExit: 1, parseAwEnvelope: false });
+    if (packBad.json?.ok !== false || packBad.json?.code !== 'invalidHtmlInput' || fs.existsSync(badOut)) {
+      throw new AssertionFailure('W04c unclosed HTML input must fail with invalidHtmlInput and zero output', { json: packBad.json, badOutExists: fs.existsSync(badOut) });
+    }
+
+    // W05: Chrome MV3 extension export + foreign preservation + unowned conflict fail-closed
+    const extDir = path.join(sandbox.root, 'mv3-ext');
+    const extExport = execAw('W05a-extension-export', [
+      'command', 'run', selector, '--', 'extension', 'export', '--out', extDir, '--json',
+    ], { expectedExit: 0, parseAwEnvelope: false });
+    const expectedExtFiles = ['background.js', 'manifest.json', 'overlay.js', 'popup.html', 'popup.js'];
+    if (extExport.json?.ok !== true
+      || !expectedExtFiles.every((f) => fs.existsSync(path.join(extDir, f)))
+      || !fs.existsSync(path.join(extDir, '.wf-extension-meta.json'))) {
+      throw new AssertionFailure('W05a extension export did not write complete MV3 assets and ownership marker', extExport.json);
+    }
+    const extForeign = path.join(extDir, 'user-note.txt');
+    fs.writeFileSync(extForeign, 'keep-foreign-extension-note\n', 'utf8');
+    execAw('W05b-extension-export-refresh', [
+      'command', 'run', selector, '--', 'extension', 'export', '--out', extDir, '--json',
+    ], { expectedExit: 0, parseAwEnvelope: false });
+    if (!fs.existsSync(extForeign) || fs.readFileSync(extForeign, 'utf8') !== 'keep-foreign-extension-note\n') {
+      throw new AssertionFailure('W05b extension export refresh did not preserve foreign file');
+    }
+    const conflictExtDir = path.join(sandbox.root, 'mv3-ext-conflict');
+    fs.mkdirSync(conflictExtDir, { recursive: true });
+    fs.writeFileSync(path.join(conflictExtDir, 'manifest.json'), '{"foreign":true}\n', 'utf8');
+    const extConflict = execAw('W05c-extension-export-conflict-neg', [
+      'command', 'run', selector, '--', 'extension', 'export', '--out', conflictExtDir, '--json',
+    ], { expectedExit: 1, parseAwEnvelope: false });
+    if (extConflict.json?.ok !== false || extConflict.json?.code !== 'extensionOutputConflict'
+      || fs.readFileSync(path.join(conflictExtDir, 'manifest.json'), 'utf8') !== '{"foreign":true}\n') {
+      throw new AssertionFailure('W05c unowned extension collision must fail with extensionOutputConflict and preserve foreign file', extConflict.json);
+    }
+
+    // W06: Loopback receiver start, double-start block, status, extend, HTTP POST /batches + idempotency + cross-origin 403, and stop (preserving batches)
+    const recvStart = execAw('W06a-receiver-start', [
+      'command', 'run', selector, '--', 'receiver', 'start', '--out', fbDir, '--ttl-minutes', '10', '--json',
+    ], { expectedExit: 0, parseAwEnvelope: false });
+    if (recvStart.json?.ok !== true || !/^http:\/\/127\.0\.0\.1:\d+$/.test(recvStart.json?.endpoint ?? '')
+      || typeof recvStart.json?.pairCode !== 'string' || !recvStart.json.pairCode.includes('#')) {
+      throw new AssertionFailure('W06a receiver start did not return loopback endpoint and pairCode', recvStart.json);
+    }
+    receiverStarted = true;
+    const endpoint = recvStart.json.endpoint;
+    const token = recvStart.json.pairCode.split('#')[1];
+    const initialExpiresAt = recvStart.json.expiresAt;
+
+    const recvDouble = execAw('W06b-receiver-double-start-neg', [
+      'command', 'run', selector, '--', 'receiver', 'start', '--out', fbDir, '--json',
+    ], { expectedExit: 1, parseAwEnvelope: false });
+    if (recvDouble.json?.ok !== false || recvDouble.json?.code !== 'receiverAlreadyRunning') {
+      throw new AssertionFailure('W06b second receiver start on same outDir must fail with receiverAlreadyRunning', recvDouble.json);
+    }
+
+    const recvStatus = execAw('W06c-receiver-status', [
+      'command', 'run', selector, '--', 'receiver', 'status', '--out', fbDir, '--json',
+    ], { expectedExit: 0, parseAwEnvelope: false });
+    if (recvStatus.json?.ok !== true || recvStatus.json?.state !== 'running'
+      || recvStatus.json?.batchCount !== 0 || recvStatus.json?.expiresAt !== initialExpiresAt) {
+      throw new AssertionFailure('W06c receiver status must report running, batchCount=0, and leave expiresAt unchanged', recvStatus.json);
+    }
+
+    const recvExtend = execAw('W06d-receiver-extend', [
+      'command', 'run', selector, '--', 'receiver', 'extend', '--out', fbDir, '--minutes', '15', '--json',
+    ], { expectedExit: 0, parseAwEnvelope: false });
+    if (recvExtend.json?.ok !== true || !(Date.parse(recvExtend.json.expiresAt) > Date.parse(initialExpiresAt))) {
+      throw new AssertionFailure('W06d receiver extend did not advance expiresAt', { initialExpiresAt, extend: recvExtend.json });
+    }
+
+    // Real loopback HTTP verification: cross-origin 403 + valid POST /batches with tiny PNG + idempotent replay
+    const tinyPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const batch1Key = crypto.randomUUID();
+    const batch1Payload = {
+      schemaVersion: 1,
+      idempotencyKey: batch1Key,
+      source: 'compare-shell',
+      title: 'Verify Compare',
+      revision: 'r1',
+      candidates: [{ id: 'A', label: '方案A' }, { id: 'B', label: '方案B' }],
+      preference: { status: 'preferred', mode: 'single', candidateIds: ['A'] },
+      annotations: [{
+        id: 'ann-1',
+        createdAt: new Date().toISOString(),
+        pagePath: '/demo?secret=drop#section?token=drop',
+        candidateId: 'A',
+        viewport: { w: 1280, h: 720 },
+        target: { kind: 'page', precision: 'page' },
+        comment: 'Adjust header spacing',
+        attachments: [{
+          clientId: 'att-1',
+          filename: 'shot.png',
+          mime: 'image/png',
+          dataBase64: tinyPngBase64,
+        }],
+      }],
+      summaryNote: 'Feedback only note',
+      verdictSemantics: 'feedback-only',
+    };
+
+    const crossOriginResp = await fetch(`${endpoint}/batches`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        Origin: 'https://evil.example',
+      },
+      body: JSON.stringify(batch1Payload),
+    });
+    const crossOriginBody = await crossOriginResp.json();
+    steps.push({ id: 'W06e1-http-cross-origin-403', exitCode: crossOriginResp.status, status: crossOriginBody?.code ?? null });
+    if (crossOriginResp.status !== 403 || crossOriginBody?.code !== 'invalidOrigin') {
+      throw new AssertionFailure('W06e1 loopback receiver must reject cross-origin http(s) POST with 403 invalidOrigin', { status: crossOriginResp.status, body: crossOriginBody });
+    }
+
+    const post1Resp = await fetch(`${endpoint}/batches`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        Origin: 'null',
+      },
+      body: JSON.stringify(batch1Payload),
+    });
+    const post1Body = await post1Resp.json();
+    steps.push({ id: 'W06e2-http-post-batch1', exitCode: post1Resp.status, status: post1Body?.batchId ?? null });
+    if (post1Resp.status !== 201 || post1Body?.ok !== true || post1Body?.batchId !== 'batch-001'
+      || post1Body?.deduplicated !== false || post1Body?.attachmentCount !== 1) {
+      throw new AssertionFailure('W06e2 POST /batches did not commit batch-001 with 1 attachment', { status: post1Resp.status, body: post1Body });
+    }
+
+    const post1ReplayResp = await fetch(`${endpoint}/batches`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        Origin: 'null',
+      },
+      body: JSON.stringify(batch1Payload),
+    });
+    const post1ReplayBody = await post1ReplayResp.json();
+    steps.push({ id: 'W06e3-http-post-batch1-dedup', exitCode: post1ReplayResp.status, status: String(post1ReplayBody?.deduplicated) });
+    if (post1ReplayResp.status !== 200 || post1ReplayBody?.batchId !== 'batch-001' || post1ReplayBody?.deduplicated !== true) {
+      throw new AssertionFailure('W06e3 duplicate POST /batches did not deduplicate to batch-001', { status: post1ReplayResp.status, body: post1ReplayBody });
+    }
+
+    const batch1JsonPath = path.join(fbDir, 'batches', 'batch-001.json');
+    const batch1MdPath = path.join(fbDir, 'batches', 'batch-001.md');
+    const batch1Disk = JSON.parse(fs.readFileSync(batch1JsonPath, 'utf8'));
+    const batch1Md = fs.readFileSync(batch1MdPath, 'utf8');
+    const attRelPath = batch1Disk.annotations?.[0]?.attachments?.[0]?.relPath;
+    if (batch1Disk.verdictSemantics !== 'feedback-only'
+      || JSON.stringify(batch1Disk).includes(tinyPngBase64)
+      || batch1Md.includes(tinyPngBase64)
+      || !attRelPath || !fs.existsSync(path.join(fbDir, attRelPath))
+      || batch1Disk.annotations?.[0]?.pagePath !== '/demo'
+      || fs.existsSync(path.join(fbDir, 'verdict.md'))) {
+      throw new AssertionFailure('W06e2 persisted batch-001 violated feedback-only, base64-free, attachment, or URL redaction invariants', {
+        batch1Disk,
+        verdictExists: fs.existsSync(path.join(fbDir, 'verdict.md')),
+      });
+    }
+    const batch1JsonDigest = sha256File(batch1JsonPath);
+
+    const recvStop = execAw('W06f1-receiver-stop', [
+      'command', 'run', selector, '--', 'receiver', 'stop', '--out', fbDir, '--json',
+    ], { expectedExit: 0, parseAwEnvelope: false });
+    receiverStarted = false;
+    if (recvStop.json?.ok !== true || recvStop.json?.state !== 'stopped' || recvStop.json?.batchCount !== 1) {
+      throw new AssertionFailure('W06f1 receiver stop did not confirm stopped state with batchCount=1', recvStop.json);
+    }
+    const sessionAfterStop = JSON.parse(fs.readFileSync(path.join(fbDir, 'session.json'), 'utf8'));
+    if (sessionAfterStop.state !== 'stopped' || 'token' in sessionAfterStop
+      || sha256File(batch1JsonPath) !== batch1JsonDigest) {
+      throw new AssertionFailure('W06f1 stop did not clear session token or preserve batch-001 byte-for-byte', sessionAfterStop);
+    }
+    const recvStopIdempotent = execAw('W06f2-receiver-stop-idempotent', [
+      'command', 'run', selector, '--', 'receiver', 'stop', '--out', fbDir, '--json',
+    ], { expectedExit: 0, parseAwEnvelope: false });
+    if (recvStopIdempotent.json?.ok !== true || recvStopIdempotent.json?.state !== 'stopped') {
+      throw new AssertionFailure('W06f2 second receiver stop must remain idempotent', recvStopIdempotent.json);
+    }
+
+    // W07: ingest --stdin, --file deduplication, and idempotencyConflict negative guard
+    const batch2Key = crypto.randomUUID();
+    const batch2Payload = {
+      schemaVersion: 1,
+      idempotencyKey: batch2Key,
+      source: 'agent-browser',
+      title: 'Ingest Test',
+      revision: null,
+      candidates: null,
+      preference: null,
+      annotations: [{
+        id: 'ann-2',
+        createdAt: new Date().toISOString(),
+        pagePath: '/settings?foo=bar#tab-general',
+        candidateId: null,
+        viewport: { w: 1440, h: 900 },
+        target: { kind: 'area', precision: 'area', rect: { x: 10, y: 20, w: 120, h: 60 }, scroll: { x: 0, y: 0 } },
+        comment: 'Check area alignment',
+        attachments: [],
+      }],
+      summaryNote: null,
+      verdictSemantics: 'feedback-only',
+    };
+    const ingestStdin = execAw('W07a-ingest-stdin', [
+      'command', 'run', selector, '--', 'ingest', '--out', fbDir, '--stdin', '--json',
+    ], { input: JSON.stringify(batch2Payload), expectedExit: 0, parseAwEnvelope: false });
+    if (ingestStdin.json?.ok !== true || ingestStdin.json?.batchId !== 'batch-002' || ingestStdin.json?.deduplicated !== false) {
+      throw new AssertionFailure('W07a ingest --stdin did not persist batch-002', ingestStdin.json);
+    }
+    const batch2Disk = JSON.parse(fs.readFileSync(path.join(fbDir, 'batches', 'batch-002.json'), 'utf8'));
+    if (batch2Disk.verdictSemantics !== 'feedback-only' || batch2Disk.annotations?.[0]?.pagePath !== '/settings#tab-general') {
+      throw new AssertionFailure('W07a persisted batch-002 failed pagePath redaction or verdictSemantics check', batch2Disk);
+    }
+    const batch2FilePath = path.join(sandbox.root, 'batch2-replay.json');
+    fs.writeFileSync(batch2FilePath, JSON.stringify(batch2Payload), 'utf8');
+    const ingestFileDedup = execAw('W07b-ingest-file-dedup', [
+      'command', 'run', selector, '--', 'ingest', '--out', fbDir, '--file', batch2FilePath, '--json',
+    ], { expectedExit: 0, parseAwEnvelope: false });
+    if (ingestFileDedup.json?.ok !== true || ingestFileDedup.json?.batchId !== 'batch-002' || ingestFileDedup.json?.deduplicated !== true) {
+      throw new AssertionFailure('W07b ingest --file did not deduplicate identical idempotencyKey', ingestFileDedup.json);
+    }
+    const mutatedBatch2 = { ...batch2Payload, summaryNote: 'mutated-conflict-note' };
+    const ingestConflict = execAw('W07c-ingest-idempotency-conflict-neg', [
+      'command', 'run', selector, '--', 'ingest', '--out', fbDir, '--stdin', '--json',
+    ], { input: JSON.stringify(mutatedBatch2), expectedExit: 1, parseAwEnvelope: false });
+    if (ingestConflict.json?.ok !== false || ingestConflict.json?.code !== 'idempotencyConflict') {
+      throw new AssertionFailure('W07c same idempotencyKey with mutated payload must fail with idempotencyConflict', ingestConflict.json);
+    }
+
+    // W08: Portable offline export boundary (dev skill export --platform generic MUST fail closed with commandReferenceInvalid)
+    const wfExportDir = path.join(sandbox.root, 'wf-portable-export');
+    const wfExport = execAw('W08-dev-skill-export-rejected', [
+      'dev', 'skill', 'export', selector, '--platform', 'generic', '--scope', 'user', '--out', wfExportDir, '--json',
+    ], { expectedExit: 1, expectedStatus: 'failed', expectedCommand: 'dev.skill.export' });
+    if (!wfExport.json.diagnostics.some((d) => d.code === 'commandReferenceInvalid')
+      || fs.existsSync(wfExportDir)) {
+      throw new AssertionFailure('W08 dev skill export --platform generic must fail closed with commandReferenceInvalid and zero output', {
+        json: wfExport.json,
+        exportDirExists: fs.existsSync(wfExportDir),
+      });
+    }
+
+    // W09: Normal plugin remove cleans generic Skill while RETAINING shared command package; explicit command package remove cleans package
+    execAw('W09a-plugin-remove-retains-pkg', [
+      'plugin', 'remove', selector, '--scope', 'user', '--context', 'user', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.remove' });
+    if (fs.existsSync(wfSkillPath)) {
+      throw new AssertionFailure('W09a plugin remove did not delete user generic web-feedback SKILL.md');
+    }
+    const wfShowRetained = execAw('W09b-command-show-retained', [
+      'command', 'show', selector, '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'command.show' });
+    const wfPkgRoot = wfShowRetained.json.data?.commands?.[0]?.resourceRoot;
+    if (wfShowRetained.json.data?.commands?.[0]?.availability !== 'ready' || !wfPkgRoot || !fs.existsSync(wfPkgRoot)) {
+      throw new AssertionFailure('W09b host plugin remove unexpectedly deleted shared web-feedback command package', wfShowRetained.json.data);
+    }
+    execAw('W09c-command-package-remove', [
+      'command', 'package', 'remove', selector, '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'command.package.remove' });
+    const wfShowGone = execAw('W09d-command-show-not-found', [
+      'command', 'show', selector, '--json',
+    ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'command.show' });
+    if (!wfShowGone.json.diagnostics.some((d) => d.code === 'commandNotFound')) {
+      throw new AssertionFailure('W09d expected commandNotFound after command package remove', wfShowGone.json);
+    }
+
+    cleanupResult = cleanupIsolatedSandbox(sandbox, ctx.runId, ctx.opts.keepSandbox);
+    const report = {
+      status: 'pass',
+      stepCount: steps.length,
+      steps,
+      loopbackReceiverStoppedCleanly: true,
+      batchesPersistedAndPreservedOnStop: true,
+      sandboxCleanup: cleanupResult,
+    };
+    writeJson(path.join(evidenceSubdir, 'web-feedback.json'), report);
+    return report;
+  } finally {
+    if (receiverStarted) {
+      runCmd(process.execPath, [
+        ctx.cliEntry, 'command', 'run', selector, '--', 'receiver', 'stop', '--out', fbDir, '--json',
+      ], { cwd: sandbox.project, env: sandbox.env, timeoutMs: 15_000 });
+    }
+    if (cleanupResult === null) {
+      cleanupIsolatedSandbox(sandbox, ctx.runId, ctx.opts.keepSandbox);
+    }
+  }
+}
+
 async function runDelivery(ctx) {
   const evidenceSubdir = path.join(ctx.evidenceDir, 'delivery');
   fs.mkdirSync(evidenceSubdir, { recursive: true });
@@ -3624,6 +4403,9 @@ async function main() {
     } else if (opts.command === 'subagent-v8') {
       summary.sections.doctor = await runDoctor(ctx);
       summary.sections.subagentV8 = await runSubagentV8(ctx);
+    } else if (opts.command === 'web-feedback') {
+      summary.sections.doctor = await runDoctor(ctx);
+      summary.sections.webFeedback = await runWebFeedback(ctx);
     } else if (opts.command === 'tui-pty') {
       summary.sections.doctor = await runDoctor(ctx);
       summary.sections.tuiPty = runTuiPty(ctx);
@@ -3635,6 +4417,7 @@ async function main() {
       summary.sections.cliLifecycle = await runCliLifecycle(ctx);
       summary.sections.commandPlugin = await runCommandPlugin(ctx);
       summary.sections.subagentV8 = await runSubagentV8(ctx);
+      summary.sections.webFeedback = await runWebFeedback(ctx);
       summary.sections.tuiPty = runTuiPty(ctx);
     }
   } catch (err) {

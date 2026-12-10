@@ -6,14 +6,15 @@
 
 | 用户能力 | 定向命令（相对 Skill 根） | 场景文件 / 小节（相对 Skill 根） | 前置条件 | 最近实跑状态 |
 | --- | --- | --- | --- | --- |
-| 构建身份、能力契约与官方 staging Catalog | `node scripts/verify-aw.mjs doctor --ensure-build` | [1. 构建与身份自检](#1-构建与身份自检) | Node >=22、pnpm 10.33.0、已完成 `pnpm build` | 已实跑通过（`8ba6dced3`，macOS arm64，Node v24.14.1，CLI `0.1.0`，`generationId: b08c9459-...`） |
-| 作者工具、离线开发指南、CI 脚手架、本地开发源与目录同步 | `node scripts/verify-aw.mjs cli-lifecycle` | [2. 作者工具与本地目录闭环](#2-作者工具与本地目录闭环) | 仓库外 `realpath` 临时沙箱、隔离 `AW_HOME`/`HOME` | 已实跑通过（`8ba6dced3`，`cli-lifecycle` 36 步含 `dev guide` 8 主题、`S05b` 裸插件名目录提示、CI `init-ci`、`dev source activate/sync/deactivate` 与 TODO 有机负例全过） |
-| 宿主生命周期、Help 契约、`plugin guide`、偏好重置、确认门禁与所有权保护 | `node scripts/verify-aw.mjs cli-lifecycle` | [3. 隔离宿主生命周期偏好重置与所有权保护](#3-隔离宿主生命周期偏好重置与所有权保护) | 独立 `generic` target（离线无需宿主 CLI）、预埋 foreign 哨兵 | 已实跑通过（`8ba6dced3`，S00–S20b 共 36 步全过，含 `plugin guide` `hasDefault` 与 foreign 逐字节完好） |
-| 无宿主独立命令插件与托管命令运行面 | `node scripts/verify-aw.mjs command-plugin` | [4. 无宿主独立命令插件与托管命令运行面](#4-无宿主独立命令插件与托管命令运行面) | 仓库外隔离沙箱、空 `targets`（离线无需宿主 CLI） | 已实跑通过（`8ba6dced3`，C01–C14b 共 16 步全过） |
-| 真实 Ink TUI 终端交互（引导、非仓库清单/范围切换、本地浏览与自然退出） | `node scripts/verify-aw.mjs tui-pty` | [5. 真实 CLI POSIX TUI PTY](#5-真实-cli-posix-tui-pty) | POSIX + Python 3（macOS 启用 `sandbox-exec` 断网）；Windows 不适用 | 已实跑通过（`8ba6dced3`，macOS：真实 CLI 3 会话 + `repo-entry-nonrepo` 2 会话全过；`repo-fixtures` 本轮未重跑） |
-| Eval runtime-owner、角色边界、官方 Catalog 能力矩阵、跨插件 `runtimeExports`/`cacheable`/依赖闭环与打包/发布交付 smoke 门禁 | `node scripts/verify-aw.mjs delivery --gates <csv>` | [6. 构建与打包交付链路](#6-构建与打包交付链路) | 串行执行；完整 10 门禁见 `references/extended-gates.md` | 部分已实跑通过（`8ba6dced3`，`runtime-owner`、`role-boundary`、`shipped-catalog` 与 `cross-plugin-runtime`（含 `X01`–`X04` 共 30 步）4 项门禁通过；其余 6 项重型门禁按需串行执行） |
-| 官方 `agent-subagent` 内建 ACP、独立命令 Adapter v8 联动、自省超时重探与 `config-suggestions` 预算门禁、默认通信与 7 动词耐久运行面 | `node scripts/verify-aw.mjs subagent-v8` | [7. 官方子代理内建 ACP 与 Adapter v8 运行面](#7-官方子代理内建-acp-与-adapter-v8-运行面) | 仓库外隔离沙箱、零网络/零凭据；Part B 需本机 PATH 存在任一受支持原生宿主 CLI（缺则标 `verified-unreachable`） | 已实跑通过（`8ba6dced3`，macOS arm64，Node v24.14.1，`subagent-v8` 76 步全过：`partA=pass` 含 `plugin guide` `agent-guide`、`partB=pass:codex` 含 15s 重探一次/30s 2 次封顶/SIGTERM 取消不重试、`config-suggestions` 单次预算门禁及全部 7 动词与 ACP v2 第二轮掉线磁盘终态） |
-| 真实宿主原生资格、Windows Job 资格与实时外部后端联调 | 见 `references/extended-gates.md` | `references/extended-gates.md` | 精确外部客户端 binary、真实凭据或真实 Windows x64/arm64 主机 | `verified-unreachable`（`8ba6dced3`，Darwin arm64 非 Windows 主机，且离线维护不调用付费在线 LLM 后端或下载精确版本客户端） |
+| 构建身份、能力契约与官方 staging Catalog | `node scripts/verify-aw.mjs doctor --ensure-build` | [1. 构建与身份自检](#1-构建与身份自检) | Node >=22、pnpm 10.33.0、已完成 `pnpm build` | 已实跑通过（`b44d907a5`，macOS arm64，Node v24.14.1，CLI `0.1.0`，`generationId: 8eaefab1-...`） |
+| 作者工具、离线开发指南、CI 脚手架、本地开发源与目录同步 | `node scripts/verify-aw.mjs cli-lifecycle` | [2. 作者工具与本地目录闭环](#2-作者工具与本地目录闭环) | 仓库外 `realpath` 临时沙箱、隔离 `AW_HOME`/`HOME` | 已实跑通过（`b44d907a5`，`cli-lifecycle` 64 步含 `dev guide` 8 主题、`S05b` 裸插件名目录提示、`S21a`–`S21d` 能力派生与负向校验、CI `init-ci`、`dev source activate/sync/deactivate` 与 TODO 有机负例全过） |
+| 宿主生命周期、Help 契约、`plugin guide`、偏好重置、`generic` 宿主托管命令、确认门禁与所有权保护 | `node scripts/verify-aw.mjs cli-lifecycle` | [3. 隔离宿主生命周期偏好重置与所有权保护](#3-隔离宿主生命周期偏好重置与所有权保护) | 独立 `generic` target（离线无需宿主 CLI）、预埋 foreign 哨兵 | 已实跑通过（`b44d907a5`，S00–S21m 共 64 步全过，含 `generic` 宿主托管命令安装/同步/重建/共用 `config apply`、普通卸载保留包、`dev skill export --platform generic` `commandReferenceInvalid` 与 foreign 逐字节完好） |
+| 无宿主独立命令插件与托管命令运行面 | `node scripts/verify-aw.mjs command-plugin` | [4. 无宿主独立命令插件与托管命令运行面](#4-无宿主独立命令插件与托管命令运行面) | 仓库外隔离沙箱、空 `targets`（离线无需宿主 CLI） | 已实跑通过（`b44d907a5`，C01–C14b 共 16 步全过） |
+| 真实 Ink TUI 终端交互（引导、非仓库清单/范围切换、本地浏览与自然退出） | `node scripts/verify-aw.mjs tui-pty` | [5. 真实 CLI POSIX TUI PTY](#5-真实-cli-posix-tui-pty) | POSIX + Python 3（macOS 启用 `sandbox-exec` 断网）；Windows 不适用 | 已实跑通过（`b44d907a5`，macOS：真实 CLI 3 会话含无竞态非仓库范围切换全过；仓库辅助脚本 `repo-entry-nonrepo` 命中 `<repo>/scripts/test/tui-pty.py:947-956` 步进竞态见 Gotchas；`repo-fixtures` 本轮未重跑） |
+| Eval runtime-owner、角色边界、官方 Catalog 能力矩阵、跨插件 `runtimeExports`/`cacheable`/依赖闭环与打包/发布交付 smoke 门禁 | `node scripts/verify-aw.mjs delivery --gates <csv>` | [6. 构建与打包交付链路](#6-构建与打包交付链路) | 串行执行；POSIX 下 Vitest wrapper / `perf-gate` 需允许 `ps` 进程表查询；完整 10 门禁见 `references/extended-gates.md` | 部分已实跑通过（`b44d907a5`，`runtime-owner`、`role-boundary`、`shipped-catalog`、`cross-plugin-runtime`（`X01`–`X04`）与 `publish-catalog` 5 项门禁通过；其余 5 项重型门禁按需串行执行） |
+| 官方 `agent-subagent` 内建 ACP、独立命令 Adapter v8 联动、自省超时重探与 `config-suggestions` 预算门禁、默认通信与 7 动词耐久运行面 | `node scripts/verify-aw.mjs subagent-v8` | [7. 官方子代理内建 ACP 与 Adapter v8 运行面](#7-官方子代理内建-acp-与-adapter-v8-运行面) | 仓库外隔离沙箱、零网络/零凭据；Part B 需本机 PATH 存在任一受支持原生宿主 CLI（缺则标 `verified-unreachable`） | 已实跑通过（`b44d907a5`，macOS arm64，Node v24.14.1，`subagent-v8` 76 步全过：`partA=pass`、`partB=pass:codex`） |
+| 官方 `web-feedback` 跨平台 `generic` 托管命令、离线打包、MV3 扩展导出、回环接收器与只读批次落盘 | `node scripts/verify-aw.mjs web-feedback` | [8. 官方 web-feedback generic 托管命令与批注运行面](#8-官方-web-feedback-generic-托管命令与批注运行面) | 仓库外隔离沙箱、零公网/零浏览器（仅本地 `127.0.0.1` 回环）；可选真实 Chromium 烟测见 `references/extended-gates.md` | 已实跑通过（`b44d907a5`，macOS arm64：`web-feedback` `W01a`–`W09d` 31 步全过、`pnpm plugin:test:built web-feedback` 26/26 通过，且本机 `agent-browser` 实跑 `browser-smoke.mjs` 14 场景全过） |
+| 真实宿主原生资格、Windows Job 资格、真实 Chromium 烟测与实时外部后端联调 | 见 `references/extended-gates.md` | `references/extended-gates.md` | 精确外部客户端 binary、`agent-browser` + Chromium、真实凭据或真实 Windows x64/arm64 主机 | 部分 `verified-unreachable`（`b44d907a5`，macOS arm64 本机已实跑 `web-feedback` `browser-smoke.mjs` 14 场景全过；Windows Job、精确版本原生客户端资格与在线付费 LLM 联调仍为 `verified-unreachable`） |
 
 ---
 
@@ -80,8 +81,8 @@
 
 ## 3. 隔离宿主生命周期偏好重置与所有权保护
 
-- **契约来源**：`<repo>/docs/reference/cli.md`、`<repo>/docs/maintainers/architecture/lifecycle.md`、`<repo>/docs/maintainers/architecture/config-and-status.md`
-- **维护触发**：`--help --json` 契约、支持平台集合、`target set --none` 损坏偏好重置规则、`plugin install/remove/status/config` v3 业务 payload 或退出码、统一确认重试 `nextActions`、`generic` writer 路径或 ownership marker 规则变更。
+- **契约来源**：`<repo>/docs/reference/cli.md`、`<repo>/docs/reference/managed-commands.md`、`<repo>/docs/maintainers/architecture/lifecycle.md`、`<repo>/docs/maintainers/architecture/config-and-status.md`、`<repo>/docs/maintainers/architecture/platforms.md`
+- **维护触发**：`--help --json` 契约、支持平台集合、`target set --none` 损坏偏好重置规则、`plugin install/remove/status/config` v3 业务 payload 或退出码、统一确认重试 `nextActions`、`kind: "host"` 在 `--target generic` 下的平台无关托管命令与 `dev skill export --platform generic` 拒绝边界、`generic` writer 路径或 ownership marker 规则变更。
 
 ### Sub-features
 
@@ -89,14 +90,15 @@
 - 损坏 `deployment-preferences.json` 的 fail-closed 阻断（`deploymentPreferencesInvalid`）与 `target set --none` 原子空偏好重置。
 - 必填配置缺失写前阻断（`requiredConfigMissing`）、敏感值 `--value-stdin` 脱敏写入、真实 Skill 与 owner marker 落盘及 `plugin status` v3 读回。
 - 非交互删除 `--yes` 确认门禁、统一确认重试 `nextActions`（`requiresConfirmation: true` 且不含 `--yes`）、精确清理自有输出且逐字节保留 foreign 文件，以及非法参数与非 TTY `tui` 退出码边界。
+- **`kind: "host"` 面向 `--target generic` 的平台无关托管命令全闭环（`S21a`–`S21m`）**：`aw.managed-commands-generic.v1` 能力投影与 `command.platforms` 自动扩展、拒绝 `runtimeConfig.scope: "platform"` + `generic` 与显式 `agentOverrides.generic`、无 `--yes` 路由变更阻断、`plugin install/sync/sync --rebuild` 与 `command package sync`、Skill 内 `{{aw.command}}` 展开为两段选择器且跳过结构化权限投影、共用 `common` `config apply` 刷新快照而 `--platform generic` 不篡改命令快照、`dev skill export --platform generic` fail-closed 报 `commandReferenceInvalid` 且零产出，以及普通 `plugin remove` 清理 Skill 同时保留共享命令包、仅显式 `aw command package remove` 删除整包。
 
 ### How to get to it (user POV)
 
-- 在已初始化 git 的隔离项目内，用户查询帮助与可用目标、从损坏偏好恢复并启用离线 `generic` target、先尝试无配置安装被阻断、通过 stdin 安全写入敏感密钥后成功安装、检查状态并经历确认门禁后安全移除输出与需求。
+- 在已初始化 git 的隔离项目内，用户查询帮助与可用目标、从损坏偏好恢复并启用离线 `generic` target、先尝试无配置安装被阻断、通过 stdin 安全写入敏感密钥后成功安装、检查状态并经历确认门禁后安全移除输出与需求；并在同一沙箱验证带平台无关托管命令的 `kind: "host"` 插件在 `--target generic` 下的安装、同步、重建、共用配置刷新、便携导出拦截与卸载留包边界。
 
 ### Driving it with `verify-aw.mjs`
 
-- **驱动步骤**：`node scripts/verify-aw.mjs cli-lifecycle`（步骤 `S00`、`S10b` 与 `S11a`–`S20b`，预埋 `.agents/skills/foreign-keep/SKILL.md` 哨兵）。
+- **驱动步骤**：`node scripts/verify-aw.mjs cli-lifecycle`（步骤 `S00`、`S10b`、`S11a`–`S20b` 及 `S21a`–`S21m`，预埋 `.agents/skills/foreign-keep/SKILL.md` 哨兵）。
 - **可观察通过终态**：
   - `S00` / `S10b` / `S11a`：`plugin install --help --json` 与 `target list --json` 均返回 8 个支持平台（`codex,claude,antigravity,opencode,pi,copilot,grok,generic`，不含 `cursor`）；`plugin guide verify-local/probe-plugin --json` 返回 `guide.source === "readme-fallback"`、`untrustedAuthorContent === true` 且 `apiKey` 字段暴露 `required: true`、`hasDefault: false`、`sensitive: true`。
   - `S11b`–`S11c`：写入非法 JSON 到 `deployment-preferences.json` 后，`target set generic` 返回退出码 `3`（`blocked`、`deploymentPreferencesInvalid`、`preferencesChanged: false`）；`target set --none` 返回退出码 `0` 并原子重建空偏好（`targets: []`, `exclusions: []`）。
@@ -104,8 +106,9 @@
   - `S14`–`S15`：`plugin install` 返回 `delivery.kind === "agent-skills"`、`execution === "applied"`、`rootResults[].summary === "ready"`、`satisfaction === "satisfied"`，磁盘存在 `.agent-workflows/plugin-intents.json`、`.agents/skills/probe-skill/SKILL.md`（含渲染正文）与 `.agent-workflows-owner.json`；`plugin status --context project` 返回 `allSatisfied: true`、`summary === "ready"`、`satisfaction === "satisfied"` 且 `skill:probe-skill` 为 `present`。
   - `S16`–`S18`：无 `--yes` 执行 `plugin remove --only outputs --target generic` 返回退出码 `3`（`blocked`、`confirmation.required === true`、`provided === false`、`confirmationRequired` 诊断，且 `nextActions` 含 `requiresConfirmation: true`、带 `--json` 且不含 `--yes` 的重试命令），`SKILL.md` 保持 intact；加 `--yes` 后自有输出与 owner marker 消失、`plugin-intents.json` 保留、**`foreign-keep/SKILL.md` 逐字节不变**；`--only requirements --yes` 后 `intents.roots` 清空为 `[]`。
   - `S19`–`S20b`：非法 `--scope invalid` 与 `tui --json` 返回退出码 `2`（`S19` `data: {}`）；非 TTY `tui` 返回退出码 `3`。
-- **证据采集**：`<evidence-dir>/cli-lifecycle/S00-*.log` 至 `S20b-*.log`、`files-after-install.json`、`files-after-output-remove.json` 与 `cli-lifecycle.json`。
-- **安全负例**：通过 `--cli-entry` 委托临时故障垫片分别注入“篡改 `plugin guide` 的 `apiKey.hasDefault`”、“删除 foreign 文件”、“stderr 泄露 stdin 密钥”、“返回成功 JSON 但删除落盘 `SKILL.md`”，均须以退出码 `1` 报红并留存失败日志。
+  - `S21a`–`S21m`：`dev plugin capabilities` 与 `dev guide managed-commands` 暴露 `aw.managed-commands-generic.v1`；`common-cmd-probe` 省略 `command.platforms` 自动扩展含 `generic` 并派生 `aw.managed-commands-generic.v1`，非法 `scope: "platform"` + `generic` 与 `agentOverrides.generic` 均被 `dev plugin validate` 拒绝（退出码 `1`）；无 `--yes` 安装因引入命令路由退 `3`（`confirmationRequired`），加 `--yes` 安装后 `SKILL.md` 展开 `aw command run generic-cmd-local/common-cmd-probe --` 且零残留 `{{aw.command}}`、跳过 `platforms/generic/permission-ownership`、`command show/run` 返回 `greeting: "v1"`；`plugin sync`、`plugin sync --rebuild` 与 `command package sync` 通过；`plugin config set/apply` 刷新共用命令配置为 `"v2"`，而 `--platform generic` 配置应用不改变共用命令快照；`dev skill export ... --platform generic --json` 返回退出码 `1`、`command: "dev.skill.export"`、`diagnostics` 含 `commandReferenceInvalid` 且零输出目录；完整 `plugin remove ... --yes` 删净 `SKILL.md` 但保留共享命令包（`command show/run` 仍可用），随后 `aw command package remove ... --yes` 删净 `resourceRoot` 且 `command show` 报退出码 `3`（`commandNotFound`）。
+- **证据采集**：`<evidence-dir>/cli-lifecycle/S00-*.log` 至 `S21m-*.log`、`files-after-install.json`、`files-after-output-remove.json` 与 `cli-lifecycle.json`。
+- **安全负例**：通过 `--cli-entry` 委托临时故障垫片分别注入“放行 `S21i` `dev skill export --platform generic`（退出码 `0` 并创建导出目录）”、“篡改 `plugin guide` 的 `apiKey.hasDefault`”、“删除 foreign 文件”、“stderr 泄露 stdin 密钥”、“返回成功 JSON 但删除落盘 `SKILL.md`”，均须以退出码 `1` 报红并留存失败日志。
 
 ### Gotchas
 
@@ -159,7 +162,7 @@
 
 ### Sub-features
 
-- 真实构建 CLI 在空 `AW_HOME` 非仓库目录的首次引导（`欢迎使用 AW` → `稍后再说`）、首页卡片、非仓库 `项目插件` 直入 `个人清单` 与自然退出（`80x24` / `60x18`）。
+- 真实构建 CLI 在空 `AW_HOME` 非仓库目录的首次引导（`欢迎使用 AW` → `稍后再说`）、首页卡片、非仓库 `项目插件` 直入 `个人清单`、无竞态 `切换清单范围`（`选择清单范围` → `当前没有项目；个人清单仍可使用。` → 仅提供 `个人` → 返回 `个人清单`）与自然退出（`80x24` / `60x18`）。
 - 真实构建 CLI 在已配置 `Generic` target 与本地 Catalog 下的免引导直入首页、`插件` 列表渲染、`/` 实时搜索、`Enter` 详情页与自然退出（`80x24`）。
 - 复用仓库 `<repo>/scripts/test/tui-pty.py` 的真实 CLI 非仓库范围切换（`repo-entry-nonrepo`，2 会话）及 6 组真实终端布局/缩放/Review 交互扩展（`repo-fixtures`，12 会话，基于合成 fixture）。
 - `NO_COLOR=1` 零彩色 SGR 断言与 macOS `sandbox-exec` 断网隔离。
@@ -175,9 +178,9 @@
   - 仓库非仓库范围切换：`node scripts/verify-aw.mjs tui-pty --tui-scenario repo-entry-nonrepo`。
   - 仓库 6 组布局/缩放/交互扩展（补充，不替代真实 CLI）：`node scripts/verify-aw.mjs tui-pty --tui-scenario repo-fixtures`。
 - **可观察通过终态**：
-  - `onboarding-nonrepo`（`80x24`、`60x18`）：出现 `欢迎使用 AW` → 选 `稍后再说` 进入 `管理  Agent Workflows 插件` → 进入 `项目插件` 打开 `个人清单`（`清单尚未添加插件。` 且不出现 `当前项目清单`）→ `q` 确认（`退出控制台？`）自然退出码 `0`。
+  - `onboarding-nonrepo`（`80x24`、`60x18`）：出现 `欢迎使用 AW` → 选 `稍后再说` 进入 `管理  Agent Workflows 插件` → 进入 `项目插件` 打开 `个人清单`（`清单尚未添加插件。` 且不出现 `当前项目清单`）→ 逐项等待焦点步进至 `› 切换清单范围` 并回车打开 `选择清单范围`（显示 `当前没有项目；个人清单仍可使用。` 与 `跨项目使用的插件需求`，不出现 `当前项目 ·`）→ 回车返回 `个人清单` → `q` 确认（`退出控制台？`）自然退出码 `0`。
   - `configured-browse`（`80x24`）：跳过引导直入首页并显示 `Generic` → 打开 `插件` 看到 `TUI Probe Plugin` → `/` 出现 `输入搜索内容` 并过滤 `Probe` → `Esc` 回到列表 → `Enter` 查看详情 → `q` 确认自然退出码 `0`。
-  - `repo-entry-nonrepo`（`80x24`、`60x18`）：额外验证 `切换清单范围`（`选择清单范围`）提示 `当前没有项目；个人清单仍可使用。` 且仅提供 `个人`。
+  - `repo-entry-nonrepo`（`80x24`、`60x18`）：仓库侧同名场景，验证 `选择清单范围` 提示与 `个人` 选项。
   - `repo-fixtures`（6 组 × 2 尺寸共 12 会话）：覆盖 `browse`、`native-install`、`source-check`、`config-partial`、`scoped-inventory`、`portable-recheck`。
   - 全部会话 `NO_COLOR=1` 下 `colorSgrObserved === false`。
 - **证据采集**：`<evidence-dir>/tui-pty/` 下的 `.ansi`、`.txt`、`.stages.txt`、`tui-pty-report.json` 及 `runner.stdout.json` / `runner.stderr.log`。
@@ -187,6 +190,7 @@
 
 - Windows 不支持 POSIX PTY，返回退出码 `3`（`blocked`），绝不伪造通过。
 - Linux 缺少 `sandbox-exec` 时：`tui-pty-verify.py` 的 `networkDenied` 记为 `false` 如实汇报；`repo-entry-nonrepo` 按断网要求返回退出码 `3`（`blocked`）。
+- 仓库辅助脚本 `<repo>/scripts/test/tui-pty.py:947-956`（`--tui-scenario repo-entry-nonrepo`）在聚焦 `切换清单范围` 时用固定 120ms `send` 轮询累计输出，高负载下可能多发一次下方向键越过至 `› 重新检查` 后误按回车超时；日常真实 CLI 验收优先用自带无竞态步进等待的默认 `verify-aw.mjs tui-pty`。
 - `repo-fixtures` 依赖 `<repo>/packages/cli/tests/fixtures/tui-pty-fixture.mjs` 合成边界，不能替代真实 CLI 端到端验收。
 
 ---
@@ -216,6 +220,7 @@
 ### Gotchas
 
 - 所有交付门禁共享 `.release/cache/build.lock` 与 `dist` 产物，必须**串行执行**，禁止并发触发多个 `delivery` 或 `pnpm build`。
+- POSIX 环境下，调用 `<repo>/scripts/test/run-vitest.mjs` 或 `<repo>/scripts/perf/run-perf-gate.mjs` 的门禁会通过 `<repo>/scripts/perf/process-tree.mjs` 执行 `ps` 进程表查询以核验子进程树回收；受限沙箱若禁止 `ps` 会导致门禁失败，执行前须确保环境允许 POSIX 进程表检查权限。
 - 离线 A/B 对比（`pnpm perf:compare`）属于基准评审入口，应按 `dev-benchmark` 流程执行而非混入普通 `delivery` 门禁。
 
 ---
@@ -249,6 +254,40 @@
 
 ### Gotchas
 
-- `agent-subagent` 的 `generic` 目标只部署可移植 Skill、不物化托管命令，且 `subagent.mjs` 仅接受 7 个原生宿主平台快照（不含 `generic`）；严禁通过伪造假宿主二进制绕过原生发现。
+- `agent-subagent` 因 `command.runtimeConfig.scope` 缺省为 `"platform"`，其 `generic` 目标只部署可移植 Skill、不物化托管命令（区别于 `web-feedback` 等无平台运行配置的 `generic` 宿主托管命令插件），且 `subagent.mjs` 仅接受 7 个原生宿主平台快照（不含 `generic`）；严禁通过伪造假宿主二进制绕过原生发现。
 - 在隔离 `CODEX_HOME` 下使用真实 `codex` 安装项目级插件时，必须在隔离 `CODEX_HOME/config.toml` 中为临时项目写入 `[projects."<path>"] trust_level = "trusted"`（无需 `auth.json` 与网络），否则 `codex` 会因项目未受信任报 `scopeActivation: "disabled"`。
 - 取消期在途投递证据保留（`83350b2c2`）当前由 `<repo>/plugins/agent-subagent/scripts/subagent-integration-communication.test.mjs`（可通过 `pnpm plugin:test:built agent-subagent` 实跑）精确锁定竞态时序；本子命令聚焦协议与耐久运行面，**不覆盖真实在线 LLM 后端的远端 `thread/read`、付费模型调用或 Windows 原生 ACL/Job 运行面**，涉及这些范围时按 `references/extended-gates.md` 实跑或标为 `verified-unreachable`。
+
+---
+
+## 8. 官方 web-feedback generic 托管命令与批注运行面
+
+- **契约来源**：`<repo>/plugins/web-feedback/skills/web-feedback/SKILL.md`、`<repo>/plugins/web-feedback/skills/web-feedback/references/runtime-and-schema.md`、`<repo>/docs/reference/managed-commands.md`
+- **维护触发**：`web-feedback` 5 组托管命令路由（`pack`/`overlay-path`/`receiver`/`ingest`/`extension`）、`--help --json`/退出码（`0`/`1`/`2`）、离线单页/多候选打包格式、MV3 扩展导出与 `.wf-extension-meta.json` 归属保护、本地回环接收器 HTTP 路由（`GET /health`、`POST /batches`、CORS `403`、`session.json` 停机清 token）、只读批次存储布局（`batches/batch-NNN.json|md`、`attachments/`、`.wf-batch-keys/`、`verdictSemantics: "feedback-only"`、URL 脱敏）或 `generic` 托管命令与 `dev skill export --platform generic` 拒绝规则变更。
+
+### Sub-features
+
+- 官方 `staged/web-feedback` 在隔离 `--target generic` 下的离线部署：`SKILL.md` 中 `{{aw.command}}` 展开为 `aw command run staged/web-feedback --`（零未展开占位符）、跳过 `platforms/generic/permission-ownership`、`plugin guide` 与 `plugin status` `allSatisfied: true`。
+- 通过真实 `aw command run staged/web-feedback -- ...` 验证 5 组托管命令：
+  - `pack --help --json` 与 `overlay-path --json`（指向已安装命令包内的 `overlay.js`）。
+  - `pack` 单页（`--input`）、多候选全屏对比壳（`--candidate` + `--selection-mode multi` + `--revision`）以及未闭合 HTML 负向拒绝（`invalidHtmlInput`，零落盘）。
+  - `extension export` 生成全部 5 项 MV3 资产与 `.wf-extension-meta.json`、二次刷新逐字节保留 foreign 文件，以及未归属同名文件冲突拒绝（`extensionOutputConflict`）。
+  - `receiver start`（绑定 `127.0.0.1` + `pairCode`）、同目录二次启动拒绝（`receiverAlreadyRunning`）、`receiver status`（只读不刷新 `expiresAt`）、`receiver extend`（延后 `expiresAt`）、真实本地 HTTP `POST /batches`（拒绝跨站 `Origin` `403 invalidOrigin`、带 1×1 PNG 附件落盘 `batch-001.json|md` 与 `attachments/`、零 base64、URL query/敏感 hash 脱敏、`verdictSemantics: "feedback-only"`、绝不生成 `verdict.md`、同 `idempotencyKey` 幂等去重返回 `200 deduplicated: true`），以及 `receiver stop`（清 `session.json` `token`、逐字节保留 `batch-001`、二次 `stop` 幂等）。
+  - `ingest --stdin` 落盘 `batch-002`、`ingest --file` 幂等去重及同 key 改载荷报 `idempotencyConflict`。
+- `dev skill export staged/web-feedback --platform generic` 报 `commandReferenceInvalid` 且零产出；普通 `plugin remove` 删除用户 `SKILL.md` 同时保留共享命令包，显式 `aw command package remove` 删净后 `command show` 报 `commandNotFound`。
+
+### How to get to it (user POV)
+
+- 用户在隔离工作区或个人环境启用 `generic`（或任意原生宿主）并安装官方 `web-feedback`，直接通过展开后的 `aw command run <source>/web-feedback -- <pack|overlay-path|receiver|ingest|extension>` 打包离线单页/对比页、导出 Chrome MV3 扩展、启停 `127.0.0.1` 回环接收器并落盘只读反馈批次。
+
+### Driving it with `verify-aw.mjs web-feedback`
+
+- **驱动步骤**：`node scripts/verify-aw.mjs web-feedback --format text`（零浏览器、零公网；真实 Chromium 交互烟测另见 `references/extended-gates.md`）。
+- **可观察通过终态**：`W01a`–`W09d` 共 31 步全过；`receiver` 停机且无遗留后台进程、`batches/batch-001.json` 停机前后 SHA-256 逐字节一致、`verdict.md` 不存在、清理后 `evidencePersistedAfterCleanup: true`。
+- **证据采集**：`<evidence-dir>/web-feedback/W01a-*.log` 至 `W09d-*.log`、`web-feedback.json` 与 `summary.json`。
+- **安全负例**：通过 `--cli-entry` 临时故障垫片在 `W06f1` `receiver stop` 后 `chmod` 并篡改 `batches/batch-001.json`，`verify-aw.mjs web-feedback` 必须以退出码 `1` 报红（`W06f1 stop did not clear session token or preserve batch-001 byte-for-byte`）并保留失败证据。
+
+### Gotchas
+
+- `web-feedback` 落盘的 `batches/batch-NNN.json` 与 `batch-NNN.md` 均以只读权限（`0444`）写入防误覆写；负例篡改脚本或人工清理测试夹具时需注意权限位。
+- 本子命令覆盖真实安装的 CLI 托管命令与 `127.0.0.1` 回环协议，**不启动浏览器验证 DOM 浮层/Shadow DOM/CSP/拖拽/窄屏布局**；改动 `overlay.js`、MV3 扩展 UI 或 `pack.mjs` 前端壳时，须另跑 `<repo>/plugins/web-feedback/scripts/browser-smoke.mjs`（需本机安装 `agent-browser` 与 Chromium，详见 `references/extended-gates.md`）。

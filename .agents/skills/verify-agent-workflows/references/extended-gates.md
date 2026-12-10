@@ -1,6 +1,6 @@
 # 扩展交付门禁与真实宿主资格
 
-当改动触及构建/打包交付、插件脚本、Catalog 发布、性能预算、第三方宿主原生集成或 Windows Job 时读取。所有重型门禁必须**串行执行**（共享仓库构建锁与 `dist` 产物）。
+当改动触及构建/打包交付、插件脚本、Catalog 发布、性能预算、第三方宿主原生集成、真实 Chromium 浏览器烟测或 Windows Job 时读取。所有重型门禁必须**串行执行**（共享仓库构建锁与 `dist` 产物）；POSIX 下调用 `<repo>/scripts/test/run-vitest.mjs` 或 `<repo>/scripts/perf/run-perf-gate.mjs` 的门禁经 `<repo>/scripts/perf/process-tree.mjs` 依赖 `ps` 进程表查询权限，受限沙箱拒绝 `ps` 时须先解除该限制再跑。
 
 ## 1. 交付与发布 Smoke 门禁（`verify-aw.mjs delivery`）
 
@@ -17,9 +17,9 @@
 | `authoring` | `pnpm run test:smoke:authoring:external` | 外部全新 Workspace v1 创建→插件构建→Catalog 构建→安装完整闭环（脱离 monorepo 依赖解析） | 作者工具、Catalog/Plugin manifest、安装器 |
 | `plugin-scripts` | `pnpm run test:smoke:plugin-scripts` | 真实插件脚本 staging、隔离 store 依赖闭包与 bundle 布局 | 插件脚本、`buildImports`、bundler |
 | `publish-catalog` | `pnpm run test:smoke:publish:catalog` | 本地裸 Git 远端 Catalog staging、publish（含 CI-First `publish ci` / `plan` / `apply`）、fetch 与 Git provider 消费（不连公网） | Catalog publisher、CI-First 发布工作流、source fetch/sync |
-| `perf-gate` | `pnpm run test:perf:gate` | 进程生命周期清理 + 17 项确定性工作量/跨作用域/冷启动模块边界预算（`<repo>/scripts/perf/run-perf-gate.mjs` `EXPECTED_PERF_SUMMARY_NAMES`）+ fast unit 2-worker 墙钟基线（性能段串行 1 worker） | 并发/锁/跨作用域状态、启动加载边界、TUI Review 性能、进程树清理 |
+| `perf-gate` | `pnpm run test:perf:gate` | 进程生命周期清理（POSIX 需允许 `ps` 进程表查询）+ 17 项确定性工作量/跨作用域/冷启动模块边界预算（`<repo>/scripts/perf/run-perf-gate.mjs` `EXPECTED_PERF_SUMMARY_NAMES`）+ fast unit 2-worker 墙钟基线（性能段串行 1 worker） | 并发/锁/跨作用域状态、启动加载边界、TUI Review 性能、进程树清理 |
 
-- 单插件确定性测试直接运行 `pnpm plugin:test <plugin> | --all`（在编译前先行校验缺参/非法参数；已完成正式构建时可用 `pnpm plugin:test:built <plugin> | --all`，支持 `--progress <verbose|summary>` 摘要降噪；如 `agent-subagent`、`aw-help`、`aw-development-toolkit`、`aw-skill-eval-runner`、`dev-workflow`、`agent-skill-toolkit`）。
+- 单插件确定性测试直接运行 `pnpm plugin:test <plugin> | --all`（在编译前先行校验缺参/非法参数；已完成正式构建时可用 `pnpm plugin:test:built <plugin> | --all`，支持 `--progress <verbose|summary>` 摘要降噪；当前含 `scripts.tests.node` 的插件包括 `agent-content-toolkit`、`agent-skill-toolkit`、`agent-subagent`、`aw-development-toolkit`、`aw-help`、`aw-skill-eval-runner`、`decision-kit`、`dev-workflow`、`git-toolkit`、`human-content`、`web-feedback`）。
 - 其他按需仓库检查与发布 smoke 入口：`pnpm run test:types`、`pnpm run check:plugin-esm`、`pnpm run plugins:install`、`pnpm run test:workers`（含 `<repo>/scripts/test/root-test-coverage.test.mjs` 与 `<repo>/plugins/browser-use/scripts/fixture.test.mjs`）、`pnpm --filter @lesliechan721/aw-plugin-core run generate:check`、`pnpm run test:smoke:publish:release`、`pnpm run test:smoke:bootstrap:catalog`、`pnpm run test:smoke:fetch`、`pnpm run test:release:automation`，以及 `pnpm run qualification:project-skills-provider` / `pnpm run qualification:project-consumers`。
 - 需要对比两份正式构建的离线 A/B 性能退坡时，使用 `pnpm perf:compare --base <A> --candidate <B>`（16 项对比工作量见 `<repo>/scripts/perf/compare-worker.mjs`）并按 `dev-benchmark` 方法审查结论（不纳入常规 `delivery` 功能门禁）。
 
@@ -38,5 +38,6 @@
 | Windows Job 17 项生产资格 | `pnpm native:windows-job:prepare && pnpm native:windows-job:reproduce && pnpm qualification:windows-job` | **真实 Windows x64/arm64 主机** + 固定 Go 工具链 | 交叉编译、macOS/Linux 运行或 fake harness 均不能关闭 Windows 资格缺口 |
 | 真实外部子代理在线联调（Codex `app-server` 精确 `turnId` 回拉 / Claude / Antigravity / 远程 ACP） | 需显式使用隔离 `HOME`/`AW_HOME`/`CODEX_HOME`（仅复制最小 `auth.json` + 脱敏 `config.toml` 且写入 `[projects.<workspace>] trust_level = "trusted"`）实跑 `aw command run staged/agent-subagent/<target> -- run/read --recover/run --resume` | 本机已登录对应真实后端 CLI + 网络可达 + 接受真实模型调用费用；其中 `agy acp` 缺少独立配置目录环境变量，隔离 `HOME` 下 `session/new` 必遇 `-32000 Authentication required`（`oauth-personal` 凭据绑定宿主 `$HOME`/macOS Keychain），须提供独立 `GEMINI_API_KEY` 或显式非隔离资格前提 | 不纳入默认离线 `verify-aw.mjs`；未实跑或隔离认证阻塞的后端（如 Claude/Antigravity/远程 ACP）必须原样标为 `verified-unreachable`；隔离 `CODEX_HOME` 结束后 `thread-writer-locks` 偶发延迟落盘导致 `rmSync` 报 `ENOTEMPTY`，清理时应加短重试 |
 | 真实客户端端到端安装耗时复测 | `node <repo>/scripts/qualification/plugin-install-latency.mjs --build-root <repo> --catalog <本地快照目录> --target <平台> --plugin <插件名>` | 已构建仓库 + 固定本地快照 + 真实目标客户端 | 涉及多构建对照统计时同步按 `dev-benchmark` 方法核验 |
+| `web-feedback` 真实 Headless Chromium 端到端烟测（14 场景：严格 CSP/Trusted Types、快捷键/IME、file:// 多候选对比与 PNA、390×844 窄屏、脏页免刷新注入、10 MiB 精确边界、多轮幂等键轮换、在途编辑保护、防伪造与零泄漏清理） | `node <repo>/plugins/web-feedback/scripts/browser-smoke.mjs` | 本机已安装 `agent-browser` 与可用 Chromium（未纳入 `plugin.json` 的 `scripts.tests.node`） | 每次使用独立临时输出目录与命名浏览器会话，结束核验 0 泄漏会话与 0 泄漏接收器；缺 `agent-browser`/Chromium 时标 `verified-unreachable` |
 
 详细测试层级、CI 矩阵与发布自动化核验规则继续以仓库权威文档 `<repo>/docs/maintainers/testing.md`、`<repo>/docs/maintainers/ci.md` 与 `<repo>/docs/maintainers/release.md` 为准。

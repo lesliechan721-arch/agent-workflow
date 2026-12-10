@@ -329,6 +329,29 @@ def run_onboarding_nonrepo(
             raise VerificationFailure("non-repo cwd unexpectedly opened project inventory")
         session.mark_stage("nonrepo-personal-inventory")
 
+        # Race-free deterministic focus traversal to 切换清单范围 (wait for each focus marker before next Down)
+        for next_focus in ("› Agent 管理", "› 添加插件需求", "› 切换清单范围"):
+            step_offset = len(session.output)
+            session.send(b"\x1b[B", settle=0.15)
+            session.wait_text(next_focus, offset=step_offset)
+
+        scope_offset = len(session.output)
+        session.send(b"\r", settle=0.2)
+        session.wait_text("选择清单范围", offset=scope_offset)
+        session.wait_text("当前没有项目；个人清单仍可使用。", offset=scope_offset)
+        scope_screen = strip_ansi(bytes(session.output[scope_offset:]))
+        if "当前项目 ·" in scope_screen or "随仓库共享的插件需求" in scope_screen:
+            raise VerificationFailure("non-repo scope choice unexpectedly offered project inventory")
+        if "跨项目使用的插件需求" not in scope_screen:
+            raise VerificationFailure("non-repo scope choice did not offer personal inventory")
+        session.mark_stage("nonrepo-scope-choice")
+
+        return_offset = len(session.output)
+        session.send(b"\r", settle=0.2)
+        session.wait_text("个人清单", offset=return_offset)
+        session.wait_text("清单尚未添加插件。", offset=return_offset)
+        session.mark_stage("return-personal-inventory")
+
         # Exit naturally via q -> confirmation
         exit_code = session.exit_naturally()
         if contains_color_sgr(bytes(session.output)):
