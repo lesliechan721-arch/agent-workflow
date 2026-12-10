@@ -8,7 +8,7 @@
   const MAX_BATCH_IMAGES = 20;
   const MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
   const ALLOWED_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
-  const SENSITIVE_HASH_RE = /(?:^|[&#;/])(?:access_token|id_token|api_key|apikey|token|code|key|secret|auth|sig|session|jwt|password|bearer)(?:=|[&#;/]|$)/i;
+  const SENSITIVE_HASH_RE = /(?:^|[^a-z0-9_])(?:token|access_token|id_token|code|key|secret|auth|sig|session|jwt|password|apikey|api_key|bearer)\s*=/i;
   const DECORATIVE_TAGS = new Set([
     'SVG', 'PATH', 'CIRCLE', 'RECT', 'LINE', 'POLYLINE', 'POLYGON', 'G', 'USE', 'DEFS', 'SYMBOL',
     'ELLIPSE', 'SPAN', 'I', 'B', 'EM', 'STRONG', 'SMALL', 'MARK'
@@ -79,14 +79,14 @@
     }
 
     if (!hash || hash === '#') return pathname;
-    const withoutHashQuery = hash.split('?')[0];
-    if (!withoutHashQuery || withoutHashQuery === '#') return pathname;
-    const fragmentBody = withoutHashQuery.slice(1);
-    if (!fragmentBody) return pathname;
-    if (SENSITIVE_HASH_RE.test(fragmentBody)) {
+    const decodedHash = hash.replace(/%([0-9a-f]{2})/gi, (_, byte) =>
+      String.fromCharCode(Number.parseInt(byte, 16)));
+    if (SENSITIVE_HASH_RE.test(decodedHash)) {
       return pathname;
     }
-    return `${pathname}#${fragmentBody}`;
+    const withoutHashQuery = hash.split('?')[0];
+    if (!withoutHashQuery || withoutHashQuery === '#') return pathname;
+    return `${pathname}${withoutHashQuery}`;
   }
 
   function parsePairCode(raw) {
@@ -121,9 +121,10 @@
   }
 
   function detectMagicMime(bytes) {
-    if (!bytes || bytes.length < 12) return null;
+    if (!bytes || bytes.length < 3) return null;
     // PNG: 89 50 4E 47 0D 0A 1A 0A
     if (
+      bytes.length >= 8 &&
       bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
       bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
     ) {
@@ -135,6 +136,7 @@
     }
     // GIF: GIF87a / GIF89a
     if (
+      bytes.length >= 6 &&
       bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38 &&
       (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61
     ) {
@@ -142,6 +144,7 @@
     }
     // WebP: RIFF....WEBP
     if (
+      bytes.length >= 12 &&
       bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
       bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
     ) {
@@ -1512,8 +1515,8 @@
     if (status === 401 || status === 403) return 'unauthorized';
     if (status === 409 || bodyCode === 'idempotencyConflict') return 'conflict';
     if (status === 410) return 'expired';
-    if (status === 413 || bodyCode === 'payloadTooLarge') return 'too_large';
-    if (status === 415 || status === 422 || bodyCode === 'invalidImage') return 'invalid_image';
+    if (status === 413 || bodyCode === 'too_large' || bodyCode === 'payloadTooLarge') return 'too_large';
+    if (status === 415 || status === 422 || bodyCode === 'invalid_image' || bodyCode === 'invalidImage') return 'invalid_image';
     return 'server_error';
   }
 
@@ -2661,6 +2664,8 @@
     window.addEventListener('keydown', e => {
       if (isImeEvent(e)) return;
       if (e.key === 'Escape') {
+        const insideOverlay = typeof e.composedPath === 'function' && e.composedPath().includes(host);
+        if (!insideOverlay && isEventInEditable(e)) return;
         if (composerCtrl.getComposer()) {
           e.preventDefault();
           composerCtrl.close();
@@ -2672,9 +2677,7 @@
           postToHost('wf:tool-reset');
           return;
         }
-        if (!isEventInEditable(e)) {
-          postToHost('wf:shortcut', { key: 'Escape' });
-        }
+        postToHost('wf:shortcut', { key: 'Escape' });
         return;
       }
       if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -2701,7 +2704,7 @@
     const selectionMode = config.selectionMode === 'multi' ? 'multi' : 'single';
     const nonce = config.nonce ? String(config.nonce) : '';
     const source = config.source || 'agent-browser';
-    const draftStorageKey = `wf_draft_v1::${config.mode}::${source}::${sanitizePagePath(window.location).split('#')[0]}`;
+    const draftStorageKey = `wf_draft_v1::${config.mode}::${source}`;
 
     const state = {
       mode: config.mode,
@@ -4086,7 +4089,7 @@
           state.annotations.push({
             id: item.id || `ann-${generateUuid().slice(0, 8)}`,
             createdAt: item.createdAt || new Date().toISOString(),
-            pagePath: sanitizePagePath(item.pagePath || window.location),
+            pagePath: sanitizePagePath((item.pagePath && item.pagePath !== 'srcdoc' && item.pagePath !== '/srcdoc') ? item.pagePath : window.location),
             candidateId: String(msg.candidateId || state.activeCandidateId),
             viewport: item.viewport || { w: window.innerWidth, h: window.innerHeight },
             target: item.target,

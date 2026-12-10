@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { chmod, cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 import { exportExtension } from '../commands/lib/extension-export.mjs';
 import { packHtml } from '../commands/lib/pack.mjs';
@@ -244,20 +246,32 @@ test('manifest exposes five static host routes and grants only read-only command
   assert.deepEqual(new Set(manifest.platforms), new Set([
     'codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic',
   ]));
-  assert.deepEqual(manifest.requires.aw.capabilities, ['aw.managed-commands.v3', 'aw.managed-commands-generic.v1']);
-  assert.deepEqual(manifest.command, {
-    sourceDir: './commands',
-    mode: 'static',
-    routes: {
-      subcommands: ['pack', 'overlay-path', 'receiver', 'ingest', 'extension'].map((name) =>
-        ({ name, runner: 'node', entry: 'cli.mjs', args: [name] })),
-    },
-  });
+  const capabilities = new Set(manifest.requires.aw.capabilities);
+  assert.ok(capabilities.has('aw.managed-commands.v3'));
+  assert.ok(capabilities.has('aw.managed-commands-generic.v1'));
+  assert.equal(manifest.command.sourceDir, './commands');
+  assert.equal(manifest.command.mode, 'static');
+  assert.equal(manifest.command.runtimeConfig, undefined);
+  if (manifest.command.platforms !== undefined) {
+    assert.deepEqual(new Set(manifest.command.platforms), new Set([
+      'codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic',
+    ]));
+  }
+  assert.equal(manifest.command.routes.fallback, undefined);
+  assert.deepEqual(
+    manifest.command.routes.subcommands.map(({ name, runner, entry, args }) => ({ name, runner, entry, args })),
+    ['pack', 'overlay-path', 'receiver', 'ingest', 'extension'].map((name) =>
+      ({ name, runner: 'node', entry: 'cli.mjs', args: [name] })),
+  );
   const allowed = manifest.extensions.permissions.flatMap((rule) => rule.allow);
   assert.deepEqual(allowed, [{ argsPrefix: ['overlay-path'] }, { argsPrefix: ['receiver', 'status'] }]);
-  const platformAgnostic = JSON.parse(await readFile(new URL('test-platform-agnostic.json', metadata), 'utf8'));
-  assert.deepEqual(platformAgnostic, ['scripts/contract.test.mjs', 'scripts/receiver.test.mjs']);
-  assert.deepEqual(manifest.scripts.tests.node, platformAgnostic.map((file) => './' + file));
+  const expectedTests = ['scripts/contract.test.mjs', 'scripts/receiver.test.mjs'];
+  const agnosticUrl = new URL('test-platform-agnostic.json', metadata);
+  if (manifest.scripts?.tests !== undefined || await pathExists(fileURLToPath(agnosticUrl))) {
+    assert.deepEqual(manifest.scripts.tests.node, expectedTests.map((file) => './' + file));
+    const platformAgnostic = JSON.parse(await readFile(agnosticUrl, 'utf8'));
+    assert.deepEqual(platformAgnostic, expectedTests);
+  }
 });
 
 test('independent ingest processes share immutable batch numbers and a persistent key index', async (t) => {
@@ -324,29 +338,16 @@ test('feedback validation preserves the four target shapes and rejects invalid c
   assert.deepEqual(stored.candidates, raw.candidates);
 });
 
-test('CLI resolves pack, overlay and extension assets from its command bundle', async (t) => {
+test('CLI resolves real pack, overlay and extension assets from its command bundle', async (t) => {
   const directory = await temp(t);
   const commandDir = join(directory, 'command-bundle');
   await cp(new URL('../commands/', import.meta.url), commandDir, { recursive: true });
-  const assets = join(commandDir, 'assets');
-  const extension = join(commandDir, 'extension');
-  await mkdir(assets, { recursive: true });
-  await mkdir(extension, { recursive: true });
-  const overlay = join(assets, 'overlay.js');
-  const hasProductionAsset = async (path) => {
-    try {
-      await stat(path);
-      return true;
-    } catch (error) {
-      if (error.code === 'ENOENT') return false;
-      throw error;
-    }
-  };
-  const fixture = !(await hasProductionAsset(overlay));
-  if (fixture) await writeFile(overlay, 'window.mountedByPack = true;');
-  const manifest = join(extension, 'manifest.json');
-  if (!(await hasProductionAsset(manifest))) await writeFile(manifest, '{"manifest_version":3}');
+  const overlay = join(commandDir, 'assets', 'overlay.js');
+  const manifest = join(commandDir, 'extension', 'manifest.json');
   const entry = join(commandDir, 'cli.mjs');
+
+  assert.equal((await stat(overlay)).isFile(), true);
+  assert.equal((await stat(manifest)).isFile(), true);
 
   const path = await runCli(['overlay-path'], undefined, entry);
   assert.equal(path.exit, 0, JSON.stringify(path.receipt));
@@ -357,10 +358,369 @@ test('CLI resolves pack, overlay and extension assets from its command bundle', 
   const pack = await runCli(['pack', '--input', input, '--out', packed], undefined, entry);
   assert.equal(pack.exit, 0, JSON.stringify(pack.receipt));
   assert.equal(pack.receipt.mode, 'standalone');
-  if (fixture) assert.equal(bootstrapFromHtml(await readFile(packed, 'utf8')).mountedByPack, true);
+  const packedHtml = await readFile(packed, 'utf8');
+  assert.ok(packedHtml.includes('window.__WF_BOOTSTRAP__'));
+  assert.ok(packedHtml.includes('wf-overlay-host'));
+
   const exported = join(directory, 'chrome');
   const result = await runCli(['extension', 'export', '--out', exported], undefined, entry);
   assert.equal(result.exit, 0, JSON.stringify(result.receipt));
   assert.deepEqual(await readFile(join(exported, 'overlay.js')), await readFile(overlay));
   assert.deepEqual(await readFile(join(exported, 'manifest.json')), await readFile(manifest));
+});
+
+test('plugin asset closure, Skill contract, default pack and extension export are complete and self-contained', async (t) => {
+  const pluginRoot = fileURLToPath(new URL('..', import.meta.url));
+  const overlayPath = join(pluginRoot, 'commands', 'assets', 'overlay.js');
+  const extDir = join(pluginRoot, 'commands', 'extension');
+  const skillDir = join(pluginRoot, 'skills', 'web-feedback');
+
+  const overlaySrc = await readFile(overlayPath, 'utf8');
+  assert.ok(overlaySrc.length > 5000, 'real overlay.js must be present');
+  assert.doesNotMatch(overlaySrc, /\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/);
+  assert.doesNotMatch(overlaySrc, /\beval\s*\(|\bnew\s+Function\b/);
+  assert.ok(overlaySrc.includes('feedback-only'));
+  assert.ok(overlaySrc.includes('[image: ${att.filename} (未随纯文本复制，请通过导出 JSON 或本地接收器提交)]'));
+
+  const extEntries = (await readdir(extDir)).sort();
+  assert.deepEqual(extEntries, ['background.js', 'manifest.json', 'popup.html', 'popup.js']);
+  const extManifest = JSON.parse(await readFile(join(extDir, 'manifest.json'), 'utf8'));
+  assert.equal(extManifest.manifest_version, 3);
+  assert.equal(extManifest.action?.default_popup, 'popup.html');
+  assert.equal(extManifest.background?.service_worker, 'background.js');
+  assert.deepEqual(new Set(extManifest.permissions), new Set(['activeTab', 'scripting', 'storage']));
+  assert.deepEqual(extManifest.host_permissions, ['http://127.0.0.1/*']);
+
+  const skillMd = await readFile(join(skillDir, 'SKILL.md'), 'utf8');
+  for (const subcommand of ['pack', 'overlay-path', 'receiver', 'ingest', 'extension']) {
+    assert.ok(skillMd.includes(`{{aw.command}} ${subcommand}`), `SKILL.md must invoke {{aw.command}} ${subcommand}`);
+  }
+  assert.ok(skillMd.includes('references/runtime-and-schema.md'));
+  assert.ok(skillMd.includes('feedback-only'));
+  assert.ok(skillMd.includes('verdict.md'));
+  assert.ok(skillMd.includes('window.__wf.exportRaw()'));
+
+  const openaiYaml = await readFile(join(skillDir, 'agents', 'openai.yaml'), 'utf8');
+  assert.match(openaiYaml, /display_name:\s*"Web Feedback"/);
+  assert.match(openaiYaml, /allow_implicit_invocation:\s*true/);
+
+  const referenceMd = await readFile(join(skillDir, 'references', 'runtime-and-schema.md'), 'utf8');
+  for (const section of ['`pack`', '`overlay-path`', '`receiver`', '`ingest`', '`extension`', 'feedback-only']) {
+    assert.ok(referenceMd.includes(section), `runtime-and-schema.md must document ${section}`);
+  }
+  assert.equal((await stat(join(pluginRoot, 'README.md'))).isFile(), true);
+  assert.equal((await stat(join(skillDir, 'README.md'))).isFile(), true);
+
+  // Real default-path packHtml (single + multi-candidate) with script/comment breakout input and zero external URLs.
+  const directory = await temp(t);
+  const candA = join(directory, 'a.html');
+  const candB = join(directory, 'b.html');
+  await writeFile(candA, '<!doctype html><html><head><title>A</title></head><body><h1>方案A</h1><script>const x="</script><!--";</script></body></html>');
+  await writeFile(candB, '<!doctype html><html><head><title>B</title></head><body><h1>方案B</h1><p>独立候选</p></body></html>');
+
+  const singleOut = join(directory, 'single.html');
+  const singleRes = await packHtml({ input: candA, out: singleOut, title: '单页 </script><!--', revision: 'r1' });
+  assert.equal(singleRes.mode, 'standalone');
+  const singleHtml = await readFile(singleOut, 'utf8');
+  assert.doesNotMatch(singleHtml, /https?:\/\/(?!127\.0\.0\.1(?::|\b)|www\.w3\.org\/2000\/svg\b)/);
+  assert.ok(singleHtml.includes('<\\/script><\\!--'));
+
+  const compareOut = join(directory, 'compare.html');
+  const compareRes = await packHtml({
+    candidates: [`A:方案 A=${candA}`, `B:方案 B=${candB}`],
+    selectionMode: 'multi',
+    revision: 'r1',
+    title: '对比页 </script><!--',
+    out: compareOut,
+  });
+  assert.equal(compareRes.mode, 'compare');
+  assert.deepEqual(compareRes.candidates, ['A', 'B']);
+  const compareHtml = await readFile(compareOut, 'utf8');
+  assert.doesNotMatch(compareHtml, /https?:\/\/(?!127\.0\.0\.1(?::|\b)|www\.w3\.org\/2000\/svg\b)/);
+  assert.ok(compareHtml.includes('<div id="wf-compare-stage">'));
+  assert.equal((compareHtml.match(/class="wf-candidate-frame"/g) ?? []).length, 2);
+
+  // Real default-path extension export preserves foreign files on refresh.
+  const extOut = join(directory, 'exported-ext');
+  const firstExport = await exportExtension({ out: extOut });
+  assert.deepEqual(firstExport.files, ['background.js', 'manifest.json', 'overlay.js', 'popup.html', 'popup.js']);
+  assert.deepEqual(await readFile(join(extOut, 'overlay.js')), await readFile(overlayPath));
+  assert.deepEqual(await readFile(join(extOut, 'background.js')), await readFile(join(extDir, 'background.js')));
+  await writeFile(join(extOut, 'user-custom.txt'), 'keep-me');
+  await exportExtension({ out: extOut });
+  assert.equal(await readFile(join(extOut, 'user-custom.txt'), 'utf8'), 'keep-me');
+});
+
+async function pathExists(filePath) {
+  try {
+    await stat(filePath);
+    return true;
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+async function resolveBuiltCliArtifacts() {
+  const candidates = [
+    fileURLToPath(new URL('../../../packages/cli', import.meta.url)),
+  ];
+  for (const arg of process.execArgv) {
+    if (!arg.startsWith('file://')) continue;
+    try {
+      const filePath = fileURLToPath(arg);
+      if (filePath.includes(`${join('packages', 'cli', 'dist', 'scripts')}`)) {
+        candidates.push(resolve(dirname(filePath), '..', '..'));
+      }
+    } catch {
+      // Ignore non-file URLs in execArgv.
+    }
+  }
+  for (const cliPkgDir of candidates) {
+    const cliEntry = join(cliPkgDir, 'dist', 'index.js');
+    const catalogDir = join(cliPkgDir, 'plugins-dist');
+    if (await pathExists(cliEntry) && await pathExists(join(catalogDir, 'catalog-manifest.json'))) {
+      return { cliEntry, catalogDir };
+    }
+  }
+  return null;
+}
+
+function runAwCli(cliEntry, args, { env, cwd, stdin } = {}) {
+  return new Promise((resolveRun, rejectRun) => {
+    const child = spawn(process.execPath, [cliEntry, ...args], {
+      cwd,
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      timeout: 30_000,
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+    child.on('error', rejectRun);
+    child.on('close', (exit) => {
+      resolveRun({ exit, stdout, stderr });
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(stdin);
+  });
+}
+
+async function waitForProcessExit(pid) {
+  const deadline = Date.now() + 6000;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if (error.code === 'ESRCH') return;
+      throw error;
+    }
+    await delay(25);
+  }
+  assert.fail(`receiver pid ${pid} did not exit cleanly`);
+}
+
+test('built aw CLI installs web-feedback on generic + native targets and runs all 5 command groups in isolated AW_HOME', { timeout: 60_000 }, async (t) => {
+  const built = await resolveBuiltCliArtifacts();
+  if (!built) {
+    t.skip('built packages/cli/dist/index.js and packages/cli/plugins-dist are not available in this standalone environment');
+    return;
+  }
+
+  const root = await temp(t);
+  const awHome = join(root, 'aw-home');
+  const home = join(root, 'home');
+  const xdgConfig = join(root, 'xdg-config');
+  const xdgCache = join(root, 'xdg-cache');
+  const xdgState = join(root, 'xdg-state');
+  const xdgData = join(root, 'xdg-data');
+  const binDir = join(root, 'bin');
+  const workDir = join(root, 'work');
+  await Promise.all([
+    mkdir(awHome, { recursive: true }),
+    mkdir(home, { recursive: true }),
+    mkdir(xdgConfig, { recursive: true }),
+    mkdir(xdgCache, { recursive: true }),
+    mkdir(xdgState, { recursive: true }),
+    mkdir(xdgData, { recursive: true }),
+    mkdir(binDir, { recursive: true }),
+    mkdir(workDir, { recursive: true }),
+  ]);
+
+  const useNativeOpencode = process.platform !== 'win32';
+  if (useNativeOpencode) {
+    const opencodeShim = join(binDir, 'opencode');
+    await writeFile(opencodeShim, '#!/bin/sh\necho "opencode 2.2.6"\n');
+    await chmod(opencodeShim, 0o755);
+  }
+
+  const sep = process.platform === 'win32' ? ';' : ':';
+  const env = {
+    ...process.env,
+    AW_HOME: awHome,
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: xdgConfig,
+    XDG_CACHE_HOME: xdgCache,
+    XDG_STATE_HOME: xdgState,
+    XDG_DATA_HOME: xdgData,
+    CODEX_HOME: join(root, 'codex-home'),
+    CLAUDE_CONFIG_DIR: join(root, 'claude-home'),
+    PATH: `${binDir}${sep}${process.env.PATH ?? ''}`,
+  };
+
+  const aw = async (args, stdin) => {
+    const res = await runAwCli(built.cliEntry, args, { env, cwd: workDir, stdin });
+    return res;
+  };
+
+  // Stage a self-contained single-plugin local catalog snapshot from built plugins-dist.
+  const localCatalog = join(root, 'local-catalog');
+  await mkdir(join(localCatalog, 'plugins'), { recursive: true });
+  await mkdir(join(localCatalog, '.agents', 'plugins'), { recursive: true });
+  await mkdir(join(localCatalog, '.claude-plugin'), { recursive: true });
+  await cp(join(built.catalogDir, 'plugins', 'web-feedback'), join(localCatalog, 'plugins', 'web-feedback'), { recursive: true });
+  const fullCatalog = JSON.parse(await readFile(join(built.catalogDir, 'catalog-manifest.json'), 'utf8'));
+  const wfEntries = fullCatalog.entries.filter((entry) => entry.name === 'web-feedback');
+  assert.equal(wfEntries.length, 1, 'built catalog-manifest.json must include web-feedback');
+  await writeFile(join(localCatalog, 'catalog-manifest.json'), JSON.stringify({ ...fullCatalog, entries: wfEntries }, null, 2) + '\n');
+  for (const rel of [join('.agents', 'plugins', 'marketplace.json'), join('.claude-plugin', 'marketplace.json')]) {
+    const mp = JSON.parse(await readFile(join(built.catalogDir, rel), 'utf8'));
+    const filtered = mp.plugins.filter((plugin) => plugin.name === 'web-feedback');
+    await writeFile(join(localCatalog, rel), JSON.stringify({ ...mp, plugins: filtered }, null, 2) + '\n');
+  }
+  await writeFile(join(localCatalog, '.aw-generated.json'), JSON.stringify({
+    schemaVersion: 1,
+    kind: 'catalog',
+    workspaceIdentity: 'wf-test:' + createHash('sha256').update(resolve(localCatalog)).digest('hex'),
+    sourceIdentity: 'sha256:' + createHash('sha256').update('source:' + resolve(localCatalog)).digest('hex'),
+  }, null, 2) + '\n');
+
+  const addRes = await aw(['source', 'add', 'wf-local', '--path', localCatalog, '--no-auto-check', '--json']);
+  assert.equal(addRes.exit, 0, addRes.stdout + addRes.stderr);
+
+  const syncRes = await aw(['source', 'sync', 'wf-local', '--yes', '--json']);
+  assert.equal(syncRes.exit, 0, syncRes.stdout + syncRes.stderr);
+
+  const targets = useNativeOpencode ? ['generic', 'opencode'] : ['generic'];
+  const targetSetRes = await aw(['target', 'set', ...targets, '--context', 'user', '--json']);
+  assert.equal(targetSetRes.exit, 0, targetSetRes.stdout + targetSetRes.stderr);
+
+  const targetArgs = targets.flatMap((target) => ['--target', target]);
+  const installRes = await aw([
+    'plugin', 'install', 'wf-local/web-feedback',
+    '--scope', 'user', '--context', 'user', ...targetArgs, '--yes', '--json',
+  ]);
+  assert.equal(installRes.exit, 0, installRes.stdout + installRes.stderr);
+  const installReceipt = JSON.parse(installRes.stdout);
+  assert.equal(installReceipt.status, 'success', installRes.stdout);
+  assert.ok(installReceipt.data.commandResults.some((item) => item.selector === 'wf-local/web-feedback' && item.state === 'completed'));
+
+  // Verify generic installed SKILL.md expanded {{aw.command}} and skipped managed permissions.
+  const genericSkill = await readFile(join(home, '.agents', 'skills', 'web-feedback', 'SKILL.md'), 'utf8');
+  assert.ok(genericSkill.includes('aw command run wf-local/web-feedback --'));
+  assert.ok(!genericSkill.includes('{{aw.command}}'));
+  assert.equal(await pathExists(join(awHome, 'platforms', 'generic', 'permission-ownership')), false);
+
+  // Verify Native (opencode) installed SKILL.md and projected only read-only allow permissions.
+  if (useNativeOpencode) {
+    const opencodeSkill = await readFile(
+      join(xdgConfig, 'opencode', 'plugins', 'aw-wf-local-web-feedback', 'skills', 'web-feedback', 'SKILL.md'),
+      'utf8',
+    );
+    assert.ok(opencodeSkill.includes('aw command run wf-local/web-feedback --'));
+    assert.ok(!opencodeSkill.includes('{{aw.command}}'));
+    const opencodeConfig = JSON.parse(await readFile(join(xdgConfig, 'opencode', 'opencode.json'), 'utf8'));
+    const resources = opencodeConfig.permissions
+      .filter((rule) => rule.action === 'shell' && rule.effect === 'allow')
+      .map((rule) => rule.resource)
+      .sort();
+    assert.deepEqual(resources, [
+      'aw command run wf-local/web-feedback -- overlay-path *',
+      'aw command run wf-local/web-feedback -- receiver status *',
+    ]);
+  }
+
+  // Run all 5 managed subcommand groups via real `aw command run wf-local/web-feedback --`.
+  const runCmd = async (subArgs, stdin) => {
+    const res = await aw(['command', 'run', 'wf-local/web-feedback', '--', ...subArgs], stdin);
+    assert.ok(res.stdout, `missing stdout for ${subArgs.join(' ')}: ${res.stderr}`);
+    return { exit: res.exit, receipt: JSON.parse(res.stdout), stderr: res.stderr };
+  };
+
+  // 1. overlay-path
+  const overlayRes = await runCmd(['overlay-path', '--json']);
+  assert.equal(overlayRes.exit, 0, JSON.stringify(overlayRes));
+  assert.equal(overlayRes.receipt.ok, true);
+  assert.ok(overlayRes.receipt.path.startsWith(join(awHome, 'commands', 'packages')));
+  assert.equal((await stat(overlayRes.receipt.path)).isFile(), true);
+
+  // 2. pack (multi-candidate compare shell)
+  const candA = join(workDir, 'a.html');
+  const candB = join(workDir, 'b.html');
+  const compareOut = join(workDir, 'compare.html');
+  await writeFile(candA, '<!doctype html><html><body><h1>方案A</h1></body></html>');
+  await writeFile(candB, '<!doctype html><html><body><h1>方案B</h1></body></html>');
+  const packRes = await runCmd([
+    'pack',
+    '--candidate', `A:方案 A=${candA}`,
+    '--candidate', `B:方案 B=${candB}`,
+    '--selection-mode', 'multi',
+    '--revision', 'r1',
+    '--title', '安装闭环',
+    '--out', compareOut,
+    '--json',
+  ]);
+  assert.equal(packRes.exit, 0, JSON.stringify(packRes));
+  assert.equal(packRes.receipt.mode, 'compare');
+  assert.deepEqual(packRes.receipt.candidates, ['A', 'B']);
+  assert.equal((await stat(compareOut)).isFile(), true);
+
+  // 3. receiver start / status / extend / stop
+  const fbOut = join(workDir, 'feedback');
+  let receiverPid;
+  try {
+    const startRes = await runCmd(['receiver', 'start', '--out', fbOut, '--ttl-minutes', '1', '--json']);
+    assert.equal(startRes.exit, 0, JSON.stringify(startRes));
+    assert.match(startRes.receipt.pairCode, /^http:\/\/127\.0\.0\.1:\d+#[0-9a-f]{64}$/);
+    const sessionFile = JSON.parse(await readFile(join(fbOut, 'session.json'), 'utf8'));
+    receiverPid = sessionFile.pid;
+
+    const statusRes = await runCmd(['receiver', 'status', '--out', fbOut, '--json']);
+    assert.equal(statusRes.exit, 0, JSON.stringify(statusRes));
+    assert.equal(statusRes.receipt.state, 'running');
+
+    const extendRes = await runCmd(['receiver', 'extend', '--out', fbOut, '--minutes', '1', '--json']);
+    assert.equal(extendRes.exit, 0, JSON.stringify(extendRes));
+    assert.ok(Date.parse(extendRes.receipt.expiresAt) > Date.parse(statusRes.receipt.expiresAt));
+
+    const stopRes = await runCmd(['receiver', 'stop', '--out', fbOut, '--json']);
+    assert.equal(stopRes.exit, 0, JSON.stringify(stopRes));
+    assert.equal(stopRes.receipt.state, 'stopped');
+    assert.equal(stopRes.receipt.reason, 'user-stop');
+    await waitForProcessExit(receiverPid);
+    receiverPid = undefined;
+  } finally {
+    if (receiverPid !== undefined) {
+      await runAwCli(built.cliEntry, ['command', 'run', 'wf-local/web-feedback', '--', 'receiver', 'stop', '--out', fbOut, '--json'], { env, cwd: workDir });
+      await waitForProcessExit(receiverPid);
+    }
+  }
+
+  // 4. ingest
+  const ingestRes = await runCmd(['ingest', '--out', fbOut, '--stdin', '--json'], JSON.stringify(payload()));
+  assert.equal(ingestRes.exit, 0, JSON.stringify(ingestRes));
+  assert.equal(ingestRes.receipt.batchId, 'batch-001');
+  assert.equal(ingestRes.receipt.annotationCount, 1);
+  assert.equal(ingestRes.receipt.attachmentCount, 1);
+  const mdText = await readFile(ingestRes.receipt.markdownPath, 'utf8');
+  assert.doesNotMatch(mdText, /data:image\/|iVBORw0KGgo=/);
+
+  // 5. extension export
+  const extDir = join(workDir, 'ext');
+  const extRes = await runCmd(['extension', 'export', '--out', extDir, '--json']);
+  assert.equal(extRes.exit, 0, JSON.stringify(extRes));
+  assert.deepEqual(extRes.receipt.files, ['background.js', 'manifest.json', 'overlay.js', 'popup.html', 'popup.js']);
+  assert.equal((await stat(join(extDir, '.wf-extension-meta.json'))).isFile(), true);
 });

@@ -107,8 +107,8 @@ function mapSubmitErrorCode(status, bodyCode) {
   if (status === 401 || status === 403) return 'unauthorized';
   if (status === 409 || bodyCode === 'idempotencyConflict') return 'conflict';
   if (status === 410) return 'expired';
-  if (status === 413 || bodyCode === 'payloadTooLarge') return 'too_large';
-  if (status === 415 || status === 422 || bodyCode === 'invalidImage') return 'invalid_image';
+  if (status === 413 || bodyCode === 'too_large' || bodyCode === 'payloadTooLarge') return 'too_large';
+  if (status === 415 || status === 422 || bodyCode === 'invalid_image' || bodyCode === 'invalidImage') return 'invalid_image';
   return 'server_error';
 }
 

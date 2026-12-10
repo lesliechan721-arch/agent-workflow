@@ -1367,7 +1367,11 @@ describe('authoring tools (validation)', () => {
     };
     variants['outside-platforms'] = async (variant) => {
       await writeVariantRenderer(variant, [artifact]);
-      await writeAuthoringPluginManifest(variant, { ...manifest, platforms: ['codex', 'claude', 'generic'] });
+      await writeAuthoringPluginManifest(variant, {
+        ...manifest,
+        platforms: ['codex', 'claude', 'generic'],
+        command: { ...manifest.command, platforms: ['codex', 'claude'] },
+      });
       await expect(runValidatePlugin(variant, ['--json'])).rejects.toMatchObject({
         stdout: expect.stringContaining('generic is outside command.platforms'),
       });
