@@ -19,6 +19,7 @@ import {
   os,
   path,
   pathToFileURL,
+  readNodeExecIdentity,
   resolvePnpmInvocation,
   tempDirs,
   vi,
@@ -533,5 +534,44 @@ describe('build cache input and environment identity', () => {
     await buildWithCache(repoRoot, { build });
     await expect(buildWithCache(repoRoot, { build })).resolves.toMatchObject({ reused: true });
     expect(buildCount).toBe(2);
+  });
+
+  it('caches the Node executable digest across repeated cache checks and invalidates on binary changes', async () => {
+    const repoRoot = await createRepo();
+    const nodeRealPath = await fs.realpath(process.execPath);
+    const readFileSpy = vi.spyOn(fs, 'readFile');
+    try {
+      await buildWithCache(repoRoot, { build: () => writeBuildOutputs(repoRoot, 1) });
+      await inspectBuildCache(repoRoot);
+      await buildWithCache(repoRoot, { build: () => writeBuildOutputs(repoRoot, 2) });
+      const nodeReads = readFileSpy.mock.calls.filter(([target]) => target === nodeRealPath);
+      expect(nodeReads.length).toBeLessThanOrEqual(1);
+
+      const binaryA = path.join(repoRoot, 'tools', 'fake-node-a');
+      const binaryB = path.join(repoRoot, 'tools', 'fake-node-b');
+      const alias = path.join(repoRoot, 'tools', 'fake-node');
+      await fs.writeFile(binaryA, 'fake-node-v1\n');
+      await fs.writeFile(binaryB, 'fake-node-v2-longer\n');
+      await fs.symlink(binaryA, alias);
+      const realBinaryA = await fs.realpath(binaryA);
+
+      readFileSpy.mockClear();
+      const first = await readNodeExecIdentity(alias);
+      const second = await readNodeExecIdentity(alias);
+      expect(second).toEqual(first);
+      expect(readFileSpy.mock.calls.filter(([target]) => target === realBinaryA)).toHaveLength(1);
+
+      await fs.writeFile(binaryA, 'fake-node-v1-modified\n');
+      const modified = await readNodeExecIdentity(alias);
+      expect(modified.nodeExecDigest).not.toBe(first.nodeExecDigest);
+
+      await fs.unlink(alias);
+      await fs.symlink(binaryB, alias);
+      const retargeted = await readNodeExecIdentity(alias);
+      expect(retargeted.nodeExecRealPath).toBe(await fs.realpath(binaryB));
+      expect(retargeted.nodeExecDigest).not.toBe(modified.nodeExecDigest);
+    } finally {
+      readFileSpy.mockRestore();
+    }
   });
 });

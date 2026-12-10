@@ -491,6 +491,104 @@ describe('Grok native recovery and trust', () => {
       .toEqual([['aw', 'plugin', 'sync', 'local/base', '--context', 'project', '--target', 'grok']]);
   });
 
+  // Test Value Gate: real Grok inspect discovers ~/.agents/skills and
+  // <project>/.agents/skills (generic). Co-executing Grok with generic must
+  // order Grok ahead of generic so Grok's strict pre-write inventory check
+  // does not fail with operationPlanStale while still rejecting external edits.
+  it('orders Grok before generic during mixed install and remove when Grok inspect observes agent skills', async () => {
+    const { cwd, env, runner, registered } = await grokTrustFixture();
+    const userSkillsDir = path.join(env.HOME!, '.agents', 'skills');
+    const projectSkillsDir = path.join(cwd, '.agents', 'skills');
+    const scanSkills = async (dir: string, type: 'user' | 'project') => {
+      if (!await fs.pathExists(dir)) return [];
+      const entries = await fs.readdir(dir, { withFileTypes: true });
+      const found: Array<{ name: string; source: { type: 'user' | 'project'; path: string } }> = [];
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const skillFile = path.join(dir, entry.name, 'SKILL.md');
+        if (await fs.pathExists(skillFile)) {
+          found.push({ name: entry.name, source: { type, path: skillFile } });
+        }
+      }
+      return found.sort((a, b) => a.name.localeCompare(b.name, 'en'));
+    };
+    const nativeCliRunner = async (invocation: NativeCliInvocation) => {
+      if (invocation.args[0] === 'inspect') {
+        // Real grok inspect is a subprocess (~100ms); a short pause exposes any
+        // concurrent generic filesystem mutation deterministically.
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        const base = await runner(invocation);
+        const inspect = JSON.parse(base.stdout);
+        const isProject = Boolean(invocation.cwd && await fs.realpath(invocation.cwd) === await fs.realpath(cwd));
+        const userSkills = await scanSkills(userSkillsDir, 'user');
+        const projectSkills = isProject ? await scanSkills(projectSkillsDir, 'project') : [];
+        const projectPluginRoot = path.join(cwd, '.grok', 'plugins', 'aw-local-base');
+        if (isProject && await fs.pathExists(path.join(projectPluginRoot, '.grok-plugin', 'plugin.json'))) {
+          inspect.plugins.push({ name: 'base', scope: 'project', path: projectPluginRoot, enabled: true });
+        }
+        const pluginSkills = inspect.plugins.map(({ name, path: root }: { name: string; path: string }) => ({
+          name, source: { type: 'plugin', plugin_name: name, path: path.join(root, 'skills', name, 'SKILL.md') },
+        }));
+        inspect.skills = [...pluginSkills, ...userSkills, ...projectSkills];
+        return { ...base, stdout: JSON.stringify(inspect) };
+      }
+      return runner(invocation);
+    };
+    const cli = async (argv: string[]) => {
+      const result = await runCliEntry([...argv, '--yes', '--json'], { cwd, env, nativeCliRunner, interactive: false });
+      return result.parseJsonStdout<CommandResult<LifecycleData>>();
+    };
+
+    // 1. Mixed User install (generic + grok): grok hits nativeTrustRequired (not operationPlanStale) and generic succeeds.
+    const userInstall = await cli(['plugin', 'install', 'local/base', '--scope', 'user', '--target', 'generic', '--target', 'grok']);
+    expect(userInstall.diagnostics.map((d) => d.code), JSON.stringify(userInstall.diagnostics)).not.toContain('operationPlanStale');
+    expect(userInstall.data.nodeResults).toEqual(expect.arrayContaining([
+      expect.objectContaining({ pluginId: 'local/base', target: 'generic', execution: 'applied', blockerCodes: [] }),
+      expect.objectContaining({ pluginId: 'local/base', target: 'grok', blockerCodes: expect.arrayContaining(['nativeTrustRequired']) }),
+    ]));
+
+    // 2. Mixed User remove (generic + grok): exact B-20261210-2 regression — both grok and generic remove cleanly.
+    const userRemove = await cli(['plugin', 'remove', 'local/base', '--scope', 'user', '--context', 'user']);
+    expect(userRemove.status, JSON.stringify(userRemove.diagnostics)).toBe('success');
+    expect(userRemove.diagnostics.map((d) => d.code)).not.toContain('operationPlanStale');
+    expect(userRemove.data.nodeResults).toEqual(expect.arrayContaining([
+      expect.objectContaining({ pluginId: 'local/base', target: 'generic', execution: 'applied', blockerCodes: [] }),
+      expect.objectContaining({ pluginId: 'local/base', target: 'grok', execution: 'applied', blockerCodes: [] }),
+    ]));
+    expect(await fs.pathExists(path.join(userSkillsDir, 'base', 'SKILL.md'))).toBe(false);
+
+    // 3. Mixed Project install & remove (generic + grok): both succeed without operationPlanStale.
+    const projectInstall = await cli(['plugin', 'install', 'local/base', '--scope', 'project', '--context', 'project', '--target', 'generic', '--target', 'grok']);
+    expect(projectInstall.status, JSON.stringify(projectInstall.diagnostics)).toBe('success');
+    expect(projectInstall.diagnostics.map((d) => d.code)).not.toContain('operationPlanStale');
+    const projectRemove = await cli(['plugin', 'remove', 'local/base', '--scope', 'project', '--context', 'project']);
+    expect(projectRemove.status, JSON.stringify(projectRemove.diagnostics)).toBe('success');
+    expect(projectRemove.diagnostics.map((d) => d.code)).not.toContain('operationPlanStale');
+    expect(await fs.pathExists(path.join(projectSkillsDir, 'base', 'SKILL.md'))).toBe(false);
+
+    // 4. Behavioral sensitivity: an external edit to ~/.agents/skills mid-execution must still fail Grok with operationPlanStale.
+    const projectIntentPath = path.join(cwd, '.agent-workflows', 'plugin-intents.json');
+    let tampered = false;
+    const tamperRunner = async (invocation: NativeCliInvocation) => {
+      if (invocation.args[0] === 'inspect' && !tampered) {
+        // Trigger right after review + locked recheck commit project intent (i.e., during execution pre-write check).
+        const committed = await fs.readJson(projectIntentPath).catch(() => null) as { roots?: unknown[] } | null;
+        if (committed?.roots?.length) {
+          tampered = true;
+          await fs.outputFile(path.join(userSkillsDir, 'external-tamper', 'SKILL.md'), '---\nname: external-tamper\ndescription: External.\n---\n');
+        }
+      }
+      return nativeCliRunner(invocation);
+    };
+    const tamperInstall = (await runCliEntry(
+      ['plugin', 'install', 'local/base', '--scope', 'project', '--context', 'project', '--target', 'grok', '--yes', '--json'],
+      { cwd, env, nativeCliRunner: tamperRunner, interactive: false },
+    )).parseJsonStdout<CommandResult<LifecycleData>>();
+    expect(tampered).toBe(true);
+    expect(tamperInstall.diagnostics.map((d) => d.code), JSON.stringify(tamperInstall.diagnostics)).toContain('operationPlanStale');
+    expect(await fs.pathExists(path.join(cwd, '.grok', 'plugins', 'aw-local-base'))).toBe(false);
+  }, 30_000);
+
 });
 
 // Project Grok inspect exposes exactly one copy per name. Read back the visible

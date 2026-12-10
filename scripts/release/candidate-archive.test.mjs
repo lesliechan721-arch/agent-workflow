@@ -11,8 +11,10 @@ async function fixture(t, product = 'cli') {
   t.after(() => fs.rm(temporary, { recursive: true, force: true }));
   const root = path.join(temporary, 'candidate');
   const write = async (relative, bytes, mode = 0o644) => {
-    await fs.mkdir(path.dirname(path.join(root, relative)), { recursive: true });
-    await fs.writeFile(path.join(root, relative), bytes, { mode });
+    const filePath = path.join(root, relative);
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(filePath, bytes, { mode });
+    if (process.platform !== 'win32') await fs.chmod(filePath, mode);
   };
   if (product === 'cli') {
     await write('cli/prepared/descriptor.json', '{}');

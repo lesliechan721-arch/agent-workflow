@@ -135,16 +135,25 @@ export function parseCommand(argv) {
   const helpHint = Object.hasOwn(allowed, argv[0]) ? `Use ${argv[0]} --help for this command.` : 'Use --help for the current commands.';
   let parsed;
   try { parsed = parseArgs({ args: argv, allowPositionals: true, strict: true, tokens: true, options }); }
-  catch { fail('argumentsInvalid', `An argument is invalid or unsupported. ${helpHint}`); }
+  catch (error) {
+    const unknownOption = error?.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION'
+      ? error.message?.match(/Unknown option '(--?[A-Za-z0-9][A-Za-z0-9_-]{0,63})'/u)?.[1]
+      : null;
+    fail('argumentsInvalid', `${unknownOption ? `Unknown option ${unknownOption}.` : 'An argument is invalid or unsupported.'} ${helpHint}`);
+  }
   const [operation, ...rest] = parsed.positionals;
   if (operation === undefined && parsed.values.help && parsed.tokens.length === 1) return { operation: 'help' };
-  if (!Object.hasOwn(allowed, operation) || rest.length) fail('operationUnsupported', 'Use run, wait, read, stop, list, send, or inspect.');
+  if (!Object.hasOwn(allowed, operation)) fail('operationUnsupported', 'Use run, wait, read, stop, list, send, or inspect.');
+  if (rest.length) fail('argumentsInvalid', `${operation} does not accept positional arguments. ${helpHint}`);
   const supplied = new Set();
   const repeatable = { inspect: 'executor', run: 'instructions-file', wait: 'run' }[operation];
   for (const { kind, name } of parsed.tokens) {
     if (kind !== 'option') continue;
-    if (!['help', 'diagnostics', 'json', ...allowed[operation]].includes(name) || (supplied.has(name) && repeatable !== name)) {
-      fail('argumentsInvalid', `The command contains an unsupported or repeated argument. ${helpHint}`);
+    if (!['help', 'diagnostics', 'json', ...allowed[operation]].includes(name)) {
+      fail('argumentsInvalid', `Unsupported option --${name} for ${operation}. ${helpHint}`);
+    }
+    if (supplied.has(name) && repeatable !== name) {
+      fail('argumentsInvalid', `Repeated option --${name} for ${operation}. ${helpHint}`);
     }
     supplied.add(name);
   }

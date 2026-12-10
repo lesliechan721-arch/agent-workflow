@@ -15,7 +15,7 @@
 日常开发使用以下三个入口：
 
 - **快速反馈**：`pnpm test:unit:fast`，运行 command options、command receipt、hooks contract、platform support 和 template engine 五个稳定文件。
-- **修改范围验证**：在 `packages/cli` 中运行 `node ../../scripts/test/run-vitest.mjs run --project filesystem-isolated tests/unit/<file>.test.ts`；integration 文件使用 `--project integration`，process-lifecycle 文件使用对应项目及单 worker 约束。必要时用 `-t <name>` 缩小到用例。属于 dist config 的文件仍使用同一 wrapper 和对应 config，例如 `node ../../scripts/test/run-vitest.mjs run --config vitest.dist.config.ts tests/integration/authoring-tools.test.ts`。build smoke 需要 `npm_execpath` 读取 build launcher，运行 `pnpm test:smoke:build`；该 script 也使用同一 wrapper。不要向 package 的 `test` 脚本追加文件名，该脚本仍会先运行全量 unit。不使用 Vitest 直接入口。
+- **修改范围验证**：在 `packages/cli` 中运行 `node ../../scripts/test/run-vitest.mjs run --project filesystem-isolated tests/unit/<file>.test.ts`；integration 文件使用 `--project integration`（不含 4 个 `tests/integration/authoring-tools*.test.ts`，它们由 `vitest.config.ts` 排除并归属 `vitest.dist.config.ts`），process-lifecycle 文件使用对应项目及单 worker 约束。必要时用 `-t <name>` 缩小到用例。属于 dist config 的文件仍使用同一 wrapper 和对应 config，例如 `node ../../scripts/test/run-vitest.mjs run --config vitest.dist.config.ts tests/integration/authoring-tools.test.ts`；已有新鲜正式构建时直接跑 `pnpm test:dist:contracts`。smoke 文件使用 `--config vitest.smoke.config.ts`（不存在 `--project smoke`）；build smoke 需要 `npm_execpath` 读取 build launcher，已有新鲜正式构建时可免重建运行 `pnpm --filter @lesliechan721/aw test:smoke:build`（根 `pnpm test:smoke:build` 会先触发 `pnpm build`），该 script 也使用同一 wrapper。不要向 package 的 `test` 脚本追加文件名，该脚本仍会先运行全量 unit。不使用 Vitest 直接入口。
 - **交付验证**：按下方 [Validation Matrix](#validation-matrix) 运行所需的完整命令；默认 unit 和 integration 全量入口是 `pnpm test`。Performance、smoke 和需要 single worker 的锁测试继续使用各自的专用 Vitest 配置。
 
 <a id="1-test-layers测试层级"></a>
@@ -25,7 +25,7 @@
 | 层 | 命令 | 责任 |
 |----|------|------|
 | Unit | `pnpm test:unit` | 纯函数、validator、renderer、source state、ownership、status、config 和编排逻辑 |
-| Integration | `pnpm test:integration` | CLI 入口、作者工具、写命令和平台 adapter 组合 |
+| Integration | `pnpm test:integration` | CLI 入口、写命令和平台 adapter 组合（不含 `tests/integration/authoring-tools*.test.ts`，该 4 个作者合同文件归 `vitest.dist.config.ts` / `pnpm test:dist`） |
 | Performance | `pnpm test:perf` | 独立性能预算；不进入普通 unit |
 | Performance gate | `pnpm test:perf:gate` | 核验正式构建、确定性工作量、冷启动模块边界和 fast unit wall-time |
 | 离线 A/B | `pnpm perf:compare --base <A> --candidate <B>` | 在本机交错运行两份正式构建并报告退坡 |
@@ -42,10 +42,11 @@
 | 命令 | 责任 |
 |------|------|
 | `pnpm test:coverage` | 运行默认 unit/integration 测试并生成覆盖率报告 |
-| `pnpm test:dist` | 正式 build 一次，再运行 Eval、Core、CLI authoring 的 dist contract 和 CLI build smoke |
+| `pnpm test:dist` | 经 `scripts/test/run-dist.mjs` 原地重跑 `pnpm build`（含 `clean-dist`），再运行 `pnpm test:dist:contracts`（Eval、Core、CLI authoring 的 dist contract 与 CLI build smoke）；**不得与并行读取 `packages/cli/dist/` 的探针或测试并发执行** |
+| `pnpm test:dist:contracts` | 复用已有新鲜正式 build，直接运行 Eval、Core、CLI authoring（含 4 个 `authoring-tools*.test.ts`）的 dist contract 和 CLI build smoke，不触发 `clean-dist` 重建 |
 | `pnpm test:dist:dev` | 使用弱目标缓存执行开发 build，再运行与 `test:dist` 相同的 dist contract 和 CLI build smoke；不替代 release 验证 |
-| `pnpm test:smoke` | 运行完整 smoke suite |
-| `pnpm test:smoke:build` | 等价于 `pnpm test:dist`；校验正式 build 产物，并证明官方入口使用 `--strict-requirements` 语义 |
+| `pnpm test:smoke` | 通过 `vitest.smoke.config.ts` 运行完整 smoke suite（无 `--project smoke`） |
+| `pnpm test:smoke:build` | 等价于 `pnpm test:dist`（会先原地重跑 `pnpm build` / `clean-dist`，不可与读 `packages/cli/dist/` 并发）；已有新鲜构建时改用 `pnpm --filter @lesliechan721/aw test:smoke:build` 仅跑 build smoke，校验正式 build 产物并证明官方入口使用 `--strict-requirements` 语义 |
 | `pnpm test:smoke:pack:cli` | 校验 CLI tarball 内容，并在只暴露 tarball 已声明依赖的隔离视图中运行 bin 和关键 ESM import |
 | `pnpm test:smoke:authoring:external` | 从同一版本候选工具包在全新 Workspace v1 执行 `dev catalog create → dev plugin create/validate/test/build → dev catalog build/validate → source add --path → source sync → target set generic → plugin install source/plugin --scope project`，并验证隔离 homes 内的 receipt、项目安装结果及独立 User 声明读取 |
 | `pnpm test:smoke:publish:catalog` | 使用本地 bare remote 校验 catalog staging、Git publish、fetch 和 Git provider 消费 |
@@ -116,6 +117,7 @@ Windows Job 显式生产资格使用 `pnpm native:windows-job:prepare` 构建当
 - JSON 测试同时断言 schema、单一 stdout 对象、stderr 诊断边界和退出码。
 - Eval case 声明 `workspace_valid: true` 时，contract test 必须 materialize `workspace_files`，通过公开 `aw dev catalog status --json` 验证 marker、metadata、inventory、依赖图和 snapshot evidence，并对预期有效插件运行 `aw dev plugin validate --json`。Prose 标记不能代替该 fixture validation。
 - Conversation Eval 的 `environment.pathPrepend` 只能引用相对 suite/case Eval 根的已存在 fixture。Runner 测试必须证明路径不能逃逸或包含符号链接、只有已声明 fixture 被复制和设为 executable，且 PATH 不引用仓库私有 CLI。确定性 contract test 不运行模型 Eval，也不审核 Oracle。
+- 大体积边界（如多 MiB 输出、超限警告或截断路径）优先以轻量动态生成/渲染脚本构造，避免向临时 Git 仓库或静态夹具写入多 MiB 文件；`packages/cli/vitest.config.ts` 已在顶层校准 `slowTestThreshold: 2_000`（取代默认 300ms 噪点），本地单测耗时若已达超时预算较高占比（如 >25%）或触发慢用例标黄，须警惕 2 核 Linux CI 放大超时并先收瘦夹具。
 
 ## Test Value Gate
 
@@ -154,7 +156,7 @@ Skill 和 prompt 的确定性测试只保留结构、模板、平台元数据、
 | Catalog source state 或 source mutation | Unit + Smoke | `packages/cli/tests/unit/catalog-providers.test.ts`、`packages/cli/tests/unit/catalog-source-command.test.ts`、`pnpm test:smoke:fetch` |
 | Offline cleanup 或 `cleanup --force` 恢复 | Unit + Integration | 对应 ownership/rebuild 定向测试；交付前 `pnpm test:unit`、`pnpm test:integration` |
 | 平台输出或 adapter | Unit + Integration | 对应平台 unit/integration；插件产物按所属插件维护文档验证 |
-| 插件作者合同 | Integration + Plugin test | `pnpm test:integration`、`pnpm plugin:test <plugin>` 和专用作者工作流要求的验证 |
+| 插件作者合同 | Dist contract + Integration + Plugin test | `pnpm test:dist`（已有新鲜构建可用 `pnpm test:dist:contracts`，覆盖 `tests/integration/authoring-tools*.test.ts`）、`pnpm test:integration`、`pnpm plugin:test <plugin>` 和专用作者工作流要求的验证 |
 | Catalog 作者与 Publisher 合同 | Plugin test + Smoke | `pnpm plugin:test aw-development-toolkit`、Catalog build/publish smoke 和 [外部 Catalog 参考合同](../reference/catalog.md)要求的隔离验证；CLI 删除行为由 integration 覆盖 |
 | Eval schema、fixture environment 或 conversation runner | Unit + Plugin test | 定向 Eval contract/runner unit、`workspace_valid` fixture validation 和相关 `pnpm plugin:test`；不运行昂贵 model Eval |
 | 第三方作者公开闭环与 tarball dependency closure | Smoke | `pnpm test:smoke:authoring:external`；它不得通过 monorepo cwd、`NODE_PATH` 或 workspace symlink 取得依赖 |

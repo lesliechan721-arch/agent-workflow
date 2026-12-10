@@ -201,6 +201,7 @@ export async function extractCandidate(archivePath, destination, expectedDigest)
       const target = path.join(temporary, entry.path);
       await fs.mkdir(path.dirname(target), { recursive: true });
       await fs.writeFile(target, entry.bytes, { flag: 'wx', mode: entry.mode });
+      if (process.platform !== 'win32') await fs.chmod(target, entry.mode);
     }
     await verifyCandidateDirectory(temporary);
     await fs.rm(destination, { recursive: true, force: true });

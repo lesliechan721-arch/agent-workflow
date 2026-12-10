@@ -226,10 +226,45 @@ export async function executeJointInstall(options: {
   const packageOwner = new Map<PackageTarget, InstallGroup>();
   const providerPositions = new Map<PackageTarget, Position[]>();
   const providerPackages = new Map<PackageTarget, PackageTarget[]>();
+  const isGrokGroup = (group: InstallGroup) =>
+    group.check?.target === 'grok' || group.targets.some((target) => target.agent === 'grok');
+  const touchesGrokObservedSurface = (group: InstallGroup) =>
+    group.check?.target === 'generic' || group.check?.target === 'claude'
+    || group.targets.some((target) => target.agent === 'generic' || target.agent === 'claude');
+  const entryProviderGroups = (entry: PackageTarget): Set<InstallGroup> => {
+    const result = new Set<InstallGroup>();
+    const seen = new Set<PackageTarget>();
+    const queue = [entry];
+    while (queue.length) {
+      const current = queue.pop()!;
+      if (seen.has(current)) continue;
+      seen.add(current);
+      const predecessors = reviewedPackages.get(current)?.dependsOn ?? [];
+      for (const id of predecessors) {
+        const position = positions.get(id);
+        const providerGroup = position && targetGroup.get(positionKey(position));
+        if (providerGroup) result.add(providerGroup);
+      }
+      for (const item of entries) {
+        if (predecessors.includes(reviewedPackages.get(item)?.id ?? '')) queue.push(item);
+      }
+    }
+    return result;
+  };
   for (const entry of entries) {
     const consumers = groups.filter((group) => !group.check && group.targets.some((target) => consumesPackage(target, entry)));
-    const owner = consumers.find((group) => group.targets.some((target) => consumesPackage(target, entry) && target.scope === entry.scope))
-      ?? consumers[0] ?? addGroup([]);
+    const prerequisites = entryProviderGroups(entry);
+    const sameScope = (group: InstallGroup) => group.targets.some((target) => consumesPackage(target, entry) && target.scope === entry.scope);
+    // A multi-target consumer batch that also contains a prerequisite provider
+    // for this command package must own it; splitting to another group cycles.
+    const internalOwners = consumers.filter((group) => prerequisites.has(group));
+    const owner = internalOwners.find((group) => isGrokGroup(group) && sameScope(group))
+      ?? internalOwners.find(isGrokGroup)
+      ?? internalOwners.find(sameScope)
+      ?? internalOwners[0]
+      ?? (consumers.some(isGrokGroup) && consumers.some(touchesGrokObservedSurface)
+        ? addGroup([])
+        : consumers.find(sameScope) ?? consumers[0] ?? addGroup([]));
     owner.packages.push(entry);
     packageOwner.set(entry, owner);
   }
@@ -260,6 +295,34 @@ export async function executeJointInstall(options: {
       for (const item of dependencies) requireGroup(group, packageOwner.get(item));
       providerPackages.set(entry, dependencies);
       providerPositions.set(entry, required);
+    }
+  }
+  // Grok inspect observes sibling .agents/skills (generic) and Claude settings
+  // compatibility surfaces. Run Grok groups before those siblings unless
+  // reviewed dependencies already order a sibling ahead of Grok (e.g., replacement).
+  const grokGroups = groups.filter(isGrokGroup);
+  if (grokGroups.length) {
+    const groupById = new Map(groups.map((group) => [group.id, group]));
+    const dependsOn = (from: InstallGroup, targetId: string): boolean => {
+      const seen = new Set<string>();
+      const queue = [...from.dependencies];
+      while (queue.length) {
+        const id = queue.pop()!;
+        if (id === targetId) return true;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const next = groupById.get(id);
+        if (next) queue.push(...next.dependencies);
+      }
+      return false;
+    };
+    for (const group of groups) {
+      if (!touchesGrokObservedSurface(group)) continue;
+      for (const grokGroup of grokGroups) {
+        if (grokGroup !== group && !dependsOn(grokGroup, group.id)) {
+          requireGroup(group, grokGroup);
+        }
+      }
     }
   }
 

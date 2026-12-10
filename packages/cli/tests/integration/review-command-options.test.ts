@@ -1,6 +1,18 @@
-import { describe, expect, it } from 'vitest'
+import os from 'node:os'
+import path from 'node:path'
+
+import fs from 'fs-extra'
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { initializeCatalogWorkspace } from '@lesliechan721/aw-plugin-core'
 
 import { runCli } from '../../src/index.js'
+
+const roots: string[] = []
+
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => fs.remove(root)))
+})
 
 function capture() {
   let stdout = ''
@@ -89,5 +101,70 @@ describe('review command options', () => {
     expect(output.stdout()).toContain('[catalogWorkspaceMissing]')
     expect(output.stderr()).not.toContain('catalogWorkspaceMissing')
     expect(() => JSON.parse(output.stdout())).toThrow()
+  })
+
+  it('exits 2 for unsafeOutput and unsupportedProfile while preserving recovery issue details', async () => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'aw-review-prepare-cli-')))
+    roots.push(root)
+    const pluginRoot = path.join(root, 'plugins', 'demo')
+    await initializeCatalogWorkspace({ workspaceRoot: root })
+    await fs.outputJson(path.join(pluginRoot, '.agents-plugin', 'plugin.json'), {
+      schemaVersion: 4,
+      name: 'demo',
+      version: '0.1.0',
+      description: 'Review prepare exit code fixture.',
+      platforms: ['codex'],
+      skills: './skills',
+      marketplace: {
+        category: 'test',
+        strict: true,
+        policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
+      },
+    })
+    await fs.outputFile(
+      path.join(pluginRoot, 'skills', 'demo', 'SKILL.md'),
+      '---\nname: demo\ndescription: Fixture skill.\n---\n\n# Demo\n',
+    )
+
+    const existingOut = path.join(root, 'existing-out')
+    await fs.ensureDir(existingOut)
+
+    const jsonOutput = capture()
+    const unsafeJsonExit = await runCli([
+      'dev', 'review', 'prepare', pluginRoot,
+      '--platform', 'codex', '--scope', 'user', '--out', existingOut, '--json',
+    ], { cwd: root, io: jsonOutput.io })
+    expect(unsafeJsonExit).toBe(2)
+    expect(JSON.parse(jsonOutput.stdout())).toMatchObject({
+      schemaVersion: 2,
+      command: 'dev.review.prepare',
+      status: 'failed',
+      diagnostics: [{ code: 'unsafeOutput' }],
+      data: {
+        target: { kind: 'plugin', path: pluginRoot },
+        issues: [{ code: 'unsafeOutput', path: existingOut }],
+      },
+    })
+
+    const textOutput = capture()
+    const unsafeTextExit = await runCli([
+      'dev', 'review', 'prepare', pluginRoot,
+      '--platform', 'codex', '--scope', 'user', '--out', existingOut,
+    ], { cwd: root, io: textOutput.io })
+    expect(unsafeTextExit).toBe(2)
+    expect(textOutput.stdout()).toContain(`[unsafeOutput] ${existingOut}`)
+
+    const unsupportedOutput = capture()
+    const unsupportedExit = await runCli([
+      'dev', 'review', 'prepare', pluginRoot,
+      '--platform', 'claude', '--scope', 'user', '--out', path.join(root, 'fresh-out'), '--json',
+    ], { cwd: root, io: unsupportedOutput.io })
+    expect(unsupportedExit).toBe(2)
+    expect(JSON.parse(unsupportedOutput.stdout())).toMatchObject({
+      schemaVersion: 2,
+      command: 'dev.review.prepare',
+      status: 'failed',
+      diagnostics: [{ code: 'unsupportedProfile' }],
+    })
   })
 })

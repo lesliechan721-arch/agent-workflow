@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { projectRecoveryActionGraph, type SourceActivationEvidence } from '../../src/lifecycle/action-planner.js';
 import { providerKey, type BoundProviderGraph, type BoundProviderNode, type ProviderKey } from '../../src/lifecycle/bound-graph.js';
-import type { RecoveryTarget } from '../../src/recovery/receipt.js';
+import { executeJointInstall } from '../../src/lifecycle/dag-executor.js';
+import { sealExecutionGraph } from '../../src/lifecycle/locked-preparation.js';
+import type { RecoveryPlan } from '../../src/lifecycle/operation-types.js';
+import type { RecoveryReceipt, RecoveryTarget } from '../../src/recovery/receipt.js';
+import type { CommandProducerResult } from '../../src/types.js';
+import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
+import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 type HostProvider = Extract<BoundProviderNode, { kind: 'host' }>;
 
@@ -149,5 +155,172 @@ describe('frozen action graph', () => {
     expect(dependsOn('provider:opencode:user:team/e')).toEqual(['provider:opencode:project:team/c']);
     expect(dependsOn('provider:codex:project:team/d')).toEqual(['provider:codex:project:team/b']);
     expect(dependsOn('provider:codex:user:team/d')).toEqual(['provider:codex:project:team/b']);
+  });
+
+  it('avoids cyclic command-package scheduling in mixed Grok/generic configApply with in-batch provider and orders Grok before claude/generic', async () => {
+    const { env, layout } = getCurrentSourceTestIsolation();
+    const makeHost = (agent: 'grok' | 'generic' | 'claude', name: string, deps: HostProvider[] = []): HostProvider => {
+      const pluginId = `team/${name}`;
+      return {
+        kind: 'host', key: providerKey(agent, 'user', pluginId), pluginId, physicalScope: 'user', target: agent,
+        bindings: [], renderUnits: [], physicalIdentities: [], declaredConsumers: [],
+        edges: deps.map((dep) => ({ kind: 'bound', dependencyPluginId: dep.pluginId, provider: dep.key })),
+      };
+    };
+    const makeTarget = (node: HostProvider): RecoveryTarget => ({
+      pluginId: node.pluginId, agent: node.target, scope: node.physicalScope,
+      delivery: node.target === 'generic'
+        ? { kind: 'agent-skills', provider: 'aw', agentId: 'generic' }
+        : { kind: 'native', platform: node.target },
+      execution: 'not-run', observation: 'verified', blockers: [], requiredBy: [],
+    });
+    const makeChild = (targets: RecoveryTarget[], command: 'sync' | 'cleanup' = 'sync'): RecoveryPlan => ({
+      command,
+      options: { cwd: layout.fixtureCwd, env, scope: 'user' },
+      context: { awHome: env.AW_HOME!, executionCwd: layout.fixtureCwd, callerCwd: layout.fixtureCwd, env, targetHomes: {}, generationRoot: env.AW_HOME!, dispose: async () => {} },
+      runtime: {},
+      nativeGroups: [],
+      portableGroups: [],
+      portableProtectionGroups: [],
+      portableResidues: [],
+      sourceRefreshes: [],
+      sourceRefreshFailures: [],
+      changes: [],
+      warnings: [],
+      plannedImpact: { declaration: false, outputs: true },
+      blockExecution: false,
+      receipt: {
+        ok: true, command, scope: 'user',
+        requestedRoots: [...new Set(targets.map((t) => t.pluginId))],
+        requestedTargets: targets, targetResults: targets, remainingTargets: [],
+        blockers: [], errors: [], warnings: [], recoveryActions: [], outputsMayHaveChanged: false,
+        selection: { agents: [...new Set(targets.map((t) => t.agent))], preferences: 'valid' },
+      },
+    } as unknown as RecoveryPlan);
+    const makePackageResult = (packageId: string, pluginId: string): CommandProducerResult => ({
+      packageId, producer: { sourceId: 'team', pluginName: pluginId.split('/')[1]! }, selector: pluginId,
+      state: 'completed', action: 'updated', availability: 'available', subcommands: [], hasFallback: false,
+      errors: [], recoveryActions: [],
+    });
+
+    await withAwHomeMutationLock({ env, tracksWrites: true, action: async (token) => {
+      // 1. Mixed configApply where grok batch contains both provider (base) and consumer (app).
+      const grokBase = makeHost('grok', 'base');
+      const grokApp = makeHost('grok', 'app', [grokBase]);
+      const genericBase = makeHost('generic', 'base');
+      const genericApp = makeHost('generic', 'app', [genericBase]);
+      const grokTargets = [makeTarget(grokBase), makeTarget(grokApp)];
+      const genericTargets = [makeTarget(genericBase), makeTarget(genericApp)];
+      const children = [makeChild(genericTargets), makeChild(grokTargets)];
+      const rawGraph = projectRecoveryActionGraph(
+        graph(grokBase, grokApp, genericBase, genericApp),
+        [...genericTargets, ...grokTargets],
+        {
+          command: 'sync', configApply: true,
+          commandPackages: [{
+            pluginId: 'team/app', packageId: 'pkg-app', selector: 'team/app',
+            scope: 'user', platforms: ['generic', 'grok'], action: 'sync',
+          }],
+        },
+      );
+      const sealed = sealExecutionGraph(rawGraph, children, token);
+      const events: string[] = [];
+      let publications = 0;
+      const outcome = await executeJointInstall({
+        children, actionGraph: sealed, providerChecks: [], surplusCleanups: [],
+        observeProviders: async () => ({} as never), token,
+        runtime: {
+          awHomeMutationToken: token,
+          scheduledCommandPackages: {
+            targets: [{ pluginId: 'team/app', scope: 'user', packageId: 'pkg-app', platforms: ['generic', 'grok'], dependencies: [] }],
+            evidence: [],
+            blocked: () => [],
+            execute: async (_id, _scope, _tok, packageId) => {
+              publications += 1;
+              events.push(`pkg:${packageId}`);
+              return [makePackageResult(packageId!, 'team/app')];
+            },
+          },
+        },
+        transitionDispatch: async (child, targets, runtime) => {
+          const receipt: RecoveryReceipt = structuredClone({ ...child.receipt, targetResults: targets });
+          for (const item of receipt.targetResults) {
+            if (runtime.nativeTargetExecution?.produces?.({ pluginId: item.pluginId, platform: item.agent as 'grok', scope: item.scope })) {
+              await runtime.nativeTargetExecution.beforeApply({ pluginId: item.pluginId, platform: item.agent as 'grok', scope: item.scope });
+            }
+            events.push(`${item.agent}:${item.pluginId}`);
+            item.execution = 'applied';
+            item.observation = 'verified';
+            item.content = 'satisfied';
+          }
+          return receipt;
+        },
+      });
+      expect(outcome.blockers).toEqual([]);
+      expect(publications).toBe(1);
+      expect(outcome.receipts).toHaveLength(3);
+      expect(events.indexOf('generic:team/base')).toBeLessThan(events.indexOf('pkg:pkg-app'));
+      expect(events.indexOf('grok:team/base')).toBeLessThan(events.indexOf('pkg:pkg-app'));
+      expect(events.indexOf('pkg:pkg-app')).toBeLessThan(events.indexOf('grok:team/app'));
+      expect(events.indexOf('pkg:pkg-app')).toBeLessThan(events.indexOf('generic:team/app'));
+
+      // 2. Standalone mixed grok + claude orders grok ahead of claude without cycles.
+      const gOnly = makeHost('grok', 'solo');
+      const cOnly = makeHost('claude', 'solo');
+      const gTarget = makeTarget(gOnly);
+      const cTarget = makeTarget(cOnly);
+      const mixedChildren = [makeChild([cTarget]), makeChild([gTarget])];
+      const mixedGraph = sealExecutionGraph(
+        projectRecoveryActionGraph(graph(gOnly, cOnly), [cTarget, gTarget], { command: 'sync' }),
+        mixedChildren,
+        token,
+      );
+      const order: string[] = [];
+      const mixed = await executeJointInstall({
+        children: mixedChildren, actionGraph: mixedGraph, providerChecks: [], surplusCleanups: [],
+        observeProviders: async () => ({} as never), token,
+        runtime: { awHomeMutationToken: token },
+        transitionDispatch: async (child, targets) => {
+          const receipt: RecoveryReceipt = structuredClone({ ...child.receipt, targetResults: targets });
+          for (const item of receipt.targetResults) {
+            order.push(item.agent);
+            item.execution = 'applied';
+            item.observation = 'verified';
+          }
+          return receipt;
+        },
+      });
+      expect(mixed.blockers).toEqual([]);
+      expect(order).toEqual(['grok', 'claude']);
+
+      // 3. Reverse replacement (claude replaces grok): respects claude -> grok without cycle.
+      const gRetire = makeTarget(makeHost('grok', 'swap'));
+      const cInstall = makeTarget(makeHost('claude', 'swap'));
+      const swapChildren = [makeChild([cInstall], 'sync'), makeChild([gRetire], 'cleanup')];
+      const swapGraph = sealExecutionGraph(
+        projectRecoveryActionGraph(graph(makeHost('claude', 'swap')), [cInstall, gRetire], {
+          command: 'sync', removalTargets: [gRetire],
+        }),
+        swapChildren,
+        token,
+      );
+      const swapOrder: string[] = [];
+      const swapped = await executeJointInstall({
+        children: swapChildren, actionGraph: swapGraph, providerChecks: [], surplusCleanups: [],
+        observeProviders: async () => ({} as never), token,
+        runtime: { awHomeMutationToken: token },
+        transitionDispatch: async (child, targets) => {
+          const receipt: RecoveryReceipt = structuredClone({ ...child.receipt, targetResults: targets });
+          for (const item of receipt.targetResults) {
+            swapOrder.push(`${child.command}:${item.agent}`);
+            item.execution = 'applied';
+            item.observation = 'verified';
+          }
+          return receipt;
+        },
+      });
+      expect(swapped.blockers).toEqual([]);
+      expect(swapOrder).toEqual(['sync:claude', 'cleanup:grok']);
+    } });
   });
 });

@@ -378,15 +378,54 @@ async function readNpmExecIdentity(invocation = resolvePnpmInvocation()) {
   };
 }
 
-async function readNodeExecIdentity() {
-  const nodeExecPath = path.resolve(process.execPath);
+let cachedNodeExecIdentity = null;
+let pendingNodeExecIdentity = null;
+
+function nodeExecStatFingerprint(realPath, stats) {
+  return `${realPath}\0${stats.dev}\0${stats.ino}\0${stats.size}\0${stats.mtimeNs}\0${stats.ctimeNs}`;
+}
+
+export async function readNodeExecIdentity(execPath = process.execPath) {
+  const nodeExecPath = path.resolve(execPath);
   const nodeExecRealPath = await fs.realpath(nodeExecPath);
-  const contents = await fs.readFile(nodeExecRealPath);
-  return {
-    nodeExecPath,
-    nodeExecRealPath,
-    nodeExecDigest: crypto.createHash('sha256').update(contents).digest('hex'),
-  };
+  const before = await fs.stat(nodeExecRealPath, { bigint: true });
+  const fingerprint = nodeExecStatFingerprint(nodeExecRealPath, before);
+  if (cachedNodeExecIdentity?.fingerprint === fingerprint) {
+    return {
+      nodeExecPath,
+      nodeExecRealPath,
+      nodeExecDigest: cachedNodeExecIdentity.digest,
+    };
+  }
+  if (pendingNodeExecIdentity?.fingerprint === fingerprint) {
+    return {
+      nodeExecPath,
+      nodeExecRealPath,
+      nodeExecDigest: await pendingNodeExecIdentity.promise,
+    };
+  }
+  const promise = (async () => {
+    const contents = await fs.readFile(nodeExecRealPath);
+    const after = await fs.stat(nodeExecRealPath, { bigint: true });
+    const digest = crypto.createHash('sha256').update(contents).digest('hex');
+    if (nodeExecStatFingerprint(nodeExecRealPath, after) === fingerprint) {
+      cachedNodeExecIdentity = { fingerprint, digest };
+    }
+    return digest;
+  })();
+  const pending = { fingerprint, promise };
+  pendingNodeExecIdentity = pending;
+  try {
+    return {
+      nodeExecPath,
+      nodeExecRealPath,
+      nodeExecDigest: await promise,
+    };
+  } finally {
+    if (pendingNodeExecIdentity === pending) {
+      pendingNodeExecIdentity = null;
+    }
+  }
 }
 
 async function readBuildLauncher() {

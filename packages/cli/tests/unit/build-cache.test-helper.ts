@@ -14,6 +14,7 @@ import {
   computeBuildOutputDigest,
   createBuildSnapshot,
   inspectBuildCache,
+  readNodeExecIdentity,
   resolvePnpmInvocation,
   withBuildSnapshot,
 } from '../../../../scripts/build/build-cache.mjs';
@@ -143,6 +144,7 @@ export {
   os,
   path,
   pathToFileURL,
+  readNodeExecIdentity,
   resolvePnpmInvocation,
   tempDirs,
   vi,

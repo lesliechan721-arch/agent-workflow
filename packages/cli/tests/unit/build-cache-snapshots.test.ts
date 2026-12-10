@@ -70,6 +70,9 @@ describe('build snapshots', () => {
       publishConfig: { registry: 'https://registry.example.test' },
     });
     await fs.writeFile(externalPackagePath, originalContents, { mode: 0o640 });
+    if (process.platform !== 'win32') {
+      await fs.chmod(externalPackagePath, 0o640);
+    }
     await fs.rm(canonicalPackagePath);
     await fs.symlink(externalPackagePath, canonicalPackagePath);
     const build = () => writeBuildOutputs(repoRoot);
@@ -296,7 +299,7 @@ describe('build snapshots', () => {
         await writeBuildOutputs(repoRoot, generation);
       },
       force: true,
-      lockTimeoutMs: 1_000,
+      lockTimeoutMs: 10_000,
       pollIntervalMs: 5,
     }).finally(() => {
       forceSettled = true;

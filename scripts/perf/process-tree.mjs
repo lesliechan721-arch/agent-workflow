@@ -236,13 +236,51 @@ export function parseWindowsProcessTree(rootPid, rawProcessTable) {
   };
 }
 
+const MAX_PS_STDERR_CHARS = 512;
+const POSIX_PS_PERMISSION_HINT = 'Process-tree inspection requires permission to query the POSIX process table via ps.';
+
+function appendBoundedStderr(state, chunk) {
+  if (state.truncated) return;
+  const remaining = MAX_PS_STDERR_CHARS - state.text.length;
+  if (remaining <= 0) {
+    state.truncated = true;
+    return;
+  }
+  const text = String(chunk);
+  if (text.length > remaining) {
+    state.text += text.slice(0, remaining);
+    state.truncated = true;
+  } else {
+    state.text += text;
+  }
+}
+
+function formatPosixPsFailure(label, code, closeSignal, stderrState) {
+  const normalized = stderrState.text.replace(/\s+/gu, ' ').trim();
+  const excerpt = normalized ? ` (stderr: ${normalized}${stderrState.truncated ? '...' : ''})` : '';
+  return `${label} failed with exit code ${code ?? 'null'}${closeSignal ? ` and signal ${closeSignal}` : ''}${excerpt}. ${POSIX_PS_PERMISSION_HINT}`;
+}
+
+function formatPosixPsSpawnError(label, error) {
+  const detail = error instanceof Error ? error.message : String(error);
+  const wrapped = new Error(
+    `${label} could not run ps (${detail}). ${POSIX_PS_PERMISSION_HINT}`,
+    error instanceof Error ? { cause: error } : undefined,
+  );
+  if (error && typeof error === 'object' && 'code' in error && error.code !== undefined) {
+    wrapped.code = error.code;
+  }
+  return wrapped;
+}
+
 export function snapshotPosixProcessTree(rootPid, signal) {
   return new Promise((resolve, reject) => {
     const ps = spawn('ps', ['-Ao', 'pid=,ppid=,lstart='], {
       env: { ...process.env, LC_ALL: 'C' },
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = '';
+    const stderrState = { text: '', truncated: false };
     let settled = false;
     const finish = (error) => {
       if (settled) {
@@ -252,6 +290,7 @@ export function snapshotPosixProcessTree(rootPid, signal) {
       signal.removeEventListener('abort', abort);
       if (error) {
         ps.stdout.destroy();
+        ps.stderr.destroy();
         ps.unref();
         reject(error);
       } else {
@@ -261,6 +300,7 @@ export function snapshotPosixProcessTree(rootPid, signal) {
     const abort = () => {
       killDirectChild(ps, 'SIGKILL');
       ps.stdout.destroy();
+      ps.stderr.destroy();
       ps.unref();
       finish(signal.reason instanceof Error ? signal.reason : new Error('ps snapshot aborted'));
     };
@@ -268,12 +308,15 @@ export function snapshotPosixProcessTree(rootPid, signal) {
     ps.stdout.on('data', (chunk) => {
       output += String(chunk);
     });
-    ps.once('error', finish);
+    ps.stderr.on('data', (chunk) => {
+      appendBoundedStderr(stderrState, chunk);
+    });
+    ps.once('error', (error) => {
+      finish(formatPosixPsSpawnError('ps snapshot', error));
+    });
     ps.once('close', (code, closeSignal) => {
       if (code !== 0) {
-        finish(new Error(
-          `ps snapshot failed with exit code ${code ?? 'null'}${closeSignal ? ` and signal ${closeSignal}` : ''}.`,
-        ));
+        finish(new Error(formatPosixPsFailure('ps snapshot', code, closeSignal, stderrState)));
         return;
       }
       finish();
@@ -353,9 +396,10 @@ export function snapshotPosixRunProcesses(
       'pid=,ppid=,pgid=,state=,lstart=,command=',
     ], {
       env: { ...process.env, LC_ALL: 'C' },
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = '';
+    const stderrState = { text: '', truncated: false };
     let settled = false;
     const finish = (error) => {
       if (settled) return;
@@ -363,6 +407,7 @@ export function snapshotPosixRunProcesses(
       signal.removeEventListener('abort', abort);
       if (error) {
         ps.stdout.destroy();
+        ps.stderr.destroy();
         ps.unref();
         reject(error);
         return;
@@ -405,14 +450,13 @@ export function snapshotPosixRunProcesses(
     };
     signal.addEventListener('abort', abort, { once: true });
     ps.stdout.on('data', (chunk) => { output += String(chunk); });
-    ps.once('error', finish);
+    ps.stderr.on('data', (chunk) => { appendBoundedStderr(stderrState, chunk); });
+    ps.once('error', (error) => {
+      finish(formatPosixPsSpawnError('POSIX run audit', error));
+    });
     ps.once('close', (code, closeSignal) => {
       if (code === 0) finish();
-      else finish(new Error(
-        `POSIX run audit failed with exit code ${code ?? 'null'}${
-          closeSignal ? ` and signal ${closeSignal}` : ''
-        }.`,
-      ));
+      else finish(new Error(formatPosixPsFailure('POSIX run audit', code, closeSignal, stderrState)));
     });
   });
 }

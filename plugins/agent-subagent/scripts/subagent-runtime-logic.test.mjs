@@ -103,6 +103,22 @@ test('seven public commands reject invalid flags and preserve the explicit contr
   ];
   for (const args of invalid) assert.throws(() => parseCommand(args), { code: 'argumentsInvalid' }, args.join(' '));
   for (const verb of ['start', 'result']) assert.throws(() => parseCommand([verb]), { code: 'operationUnsupported' });
+  assert.throws(
+    () => parseCommand(['wait', handle, '--wait-ms', '600000']),
+    { code: 'argumentsInvalid', message: /positional arguments.*Use wait --help/u },
+  );
+  assert.throws(
+    () => parseCommand(['wait', '--run', handle, '--wait-ms', '600000']),
+    { code: 'argumentsInvalid', message: /--wait-ms.*Use wait --help/u },
+  );
+  assert.throws(
+    () => parseCommand(['wait', '--run', handle, '--wait_ms', '600000']),
+    { code: 'argumentsInvalid', message: /--wait_ms.*Use wait --help/u },
+  );
+  assert.throws(
+    () => parseCommand(['send', '--run', handle, '--text', 'a', '--text', 'b']),
+    { code: 'argumentsInvalid', message: /--text.*Use send --help/u },
+  );
   assert.deepEqual(parseCommand([...run, '--instructions-file', './-', '--instructions-file', 'a.md']).instructionsFiles, ['./-', 'a.md']);
   assert.equal(parseCommand(['run', '--executor', 'x', '--prompt-file', './-']).promptFile, './-');
   assert.equal(parseCommand(['run', '--resume', handle, '--prompt', 'input']).resume, handle);

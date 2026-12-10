@@ -74,6 +74,7 @@ export default defineConfig({
   },
   test: {
     ...vitestWorkerOptions(),
+    slowTestThreshold: 2_000,
     server: {
       deps: {
         external: useCompiledEval ? [/[/\\]agent-skill-eval[/\\]dist[/\\]/u] : [],

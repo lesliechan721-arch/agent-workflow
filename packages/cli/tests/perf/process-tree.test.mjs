@@ -12,6 +12,8 @@ import {
   parseWindowsProcessTree,
   resolveWindowsJobHelperPath,
   runProcessTree,
+  snapshotPosixProcessTree,
+  snapshotPosixRunProcesses,
   snapshotWindowsProcessTree,
 } from '../../../../scripts/perf/process-tree.mjs';
 
@@ -1235,6 +1237,71 @@ describe('performance gate process tree cleanup', () => {
 
       expect(elapsedMs).toBeLessThan(1_000);
       expect(isProcessAlive(pid)).toBe(false);
+    }
+  });
+
+  itOnPosix('includes bounded stderr and POSIX process-table guidance when ps fails', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-perf-ps-stderr-'));
+    roots.push(root);
+    const fakePs = path.join(root, 'ps');
+    const longDetail = `sandbox denied process table: ${'x'.repeat(1_024)}`;
+    await fs.writeFile(
+      fakePs,
+      `#!/bin/sh\nprintf '%s\\n' ${JSON.stringify(longDetail)} >&2\nexit 1\n`,
+      { mode: 0o755 },
+    );
+    await fs.chmod(fakePs, 0o755);
+
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${root}${path.delimiter}${originalPath ?? ''}`;
+    try {
+      const controller = new AbortController();
+      const snapshotError = await snapshotPosixProcessTree(process.pid, controller.signal)
+        .then(() => null, (error) => error);
+      expect(snapshotError).toBeInstanceOf(Error);
+      expect(snapshotError.message).toContain('ps snapshot failed with exit code 1');
+      expect(snapshotError.message).toContain('sandbox denied process table:');
+      expect(snapshotError.message).toMatch(/POSIX process table/u);
+      expect(snapshotError.message.length).toBeLessThan(768);
+
+      const auditError = await snapshotPosixRunProcesses(
+        process.pid,
+        'run-id',
+        'tree-id',
+        controller.signal,
+      ).then(() => null, (error) => error);
+      expect(auditError).toBeInstanceOf(Error);
+      expect(auditError.message).toContain('POSIX run audit failed with exit code 1');
+      expect(auditError.message).toContain('sandbox denied process table:');
+      expect(auditError.message).toMatch(/POSIX process table/u);
+      expect(auditError.message.length).toBeLessThan(768);
+
+      // Non-executable ps on isolated PATH triggers spawn EACCES (similar to sandbox EPERM).
+      await fs.chmod(fakePs, 0o644);
+      process.env.PATH = root;
+      const spawnSnapshotError = await snapshotPosixProcessTree(process.pid, controller.signal)
+        .then(() => null, (error) => error);
+      expect(spawnSnapshotError).toBeInstanceOf(Error);
+      expect(spawnSnapshotError.code).toBe('EACCES');
+      expect(spawnSnapshotError.message).toContain('EACCES');
+      expect(spawnSnapshotError.message).toMatch(/POSIX process table/u);
+
+      const spawnAuditError = await snapshotPosixRunProcesses(
+        process.pid,
+        'run-id',
+        'tree-id',
+        controller.signal,
+      ).then(() => null, (error) => error);
+      expect(spawnAuditError).toBeInstanceOf(Error);
+      expect(spawnAuditError.code).toBe('EACCES');
+      expect(spawnAuditError.message).toContain('EACCES');
+      expect(spawnAuditError.message).toMatch(/POSIX process table/u);
+    } finally {
+      if (originalPath === undefined) {
+        delete process.env.PATH;
+      } else {
+        process.env.PATH = originalPath;
+      }
     }
   });
 });

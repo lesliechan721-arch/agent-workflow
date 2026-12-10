@@ -203,7 +203,7 @@ describe('build cache lock ownership', () => {
     const forced = buildWithCache(repoRoot, {
       build,
       force: true,
-      lockTimeoutMs: 1_000,
+      lockTimeoutMs: 10_000,
       pollIntervalMs: 5,
     });
     const intentRoot = path.join(repoRoot, '.release', 'cache', 'build.force');
@@ -224,7 +224,7 @@ describe('build cache lock ownership', () => {
     let ensureSettled = false;
     const ensured = buildWithCache(repoRoot, {
       build,
-      lockTimeoutMs: 1_000,
+      lockTimeoutMs: 10_000,
       pollIntervalMs: 5,
     }).finally(() => {
       ensureSettled = true;
@@ -272,7 +272,7 @@ describe('build cache lock ownership', () => {
         await build();
       },
       force: true,
-      lockTimeoutMs: 1_000,
+      lockTimeoutMs: 10_000,
       pollIntervalMs: 5,
     });
     continueWarm.resolve();

@@ -3252,7 +3252,9 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
       : result.diagnostics.some(({ code }) => code === 'unknownGuideTopic'
         || /invalidArguments|invalidOption|missingArgument|sensitiveConfigInputUnsupported/u.test(code));
     if (invalid && result.status !== 'partial') { result.status = 'failed'; result.data = {}; }
-    return emit(result, invalid);
+    const argumentError = invalid
+      || (id === 'dev.review.prepare' && exitCode === 2 && result.status === 'failed');
+    return emit(result, argumentError);
   } catch (error) {
     completeAuthorPhase(true);
     if (error instanceof CommanderError && error.exitCode === 0 && selected && !presentation.invalidShortCluster) {
