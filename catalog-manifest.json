@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.116",
+  "catalogVersion": "0.1.0-beta.117",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -22,7 +22,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "68ed3f71cfdc048ad2be97b807024c83fe2c76c3"
+    "sourceHead": "f240a02a8c157b227cee4e2d66c2244350252a86"
   },
   "entries": [
     {
@@ -301,7 +301,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.34",
+      "version": "0.1.0-beta.35",
       "dependencies": [
         "agent-content-toolkit"
       ],
@@ -316,9 +316,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:01a821f87adf4db323c107f11631a628b26d5021644298ce0c36a914875b5c56",
-      "manifestDigest": "sha256:db1836ee2199acb27b9e808447a55d2ec27a9927ae2c425c08331d7ba2a373be",
-      "contentDigest": "sha256:4fcd6be26236e9c81fb97ff7c589004a9e204512abf5a970d65dae5bac47bd86"
+      "artifactDigest": "sha256:da55323138d3e8d0592b00c1bbe4a7c1c650a4eb4e3b5bddcf48480aa4e40777",
+      "manifestDigest": "sha256:890f085759124ed61506ee3e7c3b2b571a4be4223d6b1c5294cf593edd229909",
+      "contentDigest": "sha256:3ef863f90b640cc024a74a2b95f63f278b32cdbb9c8e96d70784e5b41474afb3"
     },
     {
       "name": "agent-subagent",
@@ -649,10 +649,11 @@
         ]
       },
       "kind": "host",
-      "version": "0.4.0-beta.11",
+      "version": "0.4.0-beta.12",
       "dependencies": [
         "agent-content-toolkit",
         "agent-orchestrate",
+        "agent-skill-toolkit",
         "agent-subagent",
         "decision-kit",
         "human-content"
@@ -693,9 +694,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:41423eced09df67d6bc8eb7cac16ea28beea3ce1d81104a56bdc2e7ce9f580cd",
-      "manifestDigest": "sha256:6bef988d93a9837d2d4e52bbefdf68fe17833974f12a289083507ac453912d9c",
-      "contentDigest": "sha256:7050ffbb3dc946932fa80110fe159807cda2c38b525aa05ac5583537ecbe0c7d"
+      "artifactDigest": "sha256:e2ac3d4d330c6e99c7821e3e8c62fc747039028267cb435669a0c8c0a5d77ed5",
+      "manifestDigest": "sha256:915644e5c5de8e645697aa7dd3d62b22598030b9d3f5d5181503770f4d0049db",
+      "contentDigest": "sha256:cb5746b38ffc55f38a662f3d2dd2ded969fdb7cf2b5f1df3b95d5c8278c550a3"
     },
     {
       "name": "frontend-design",

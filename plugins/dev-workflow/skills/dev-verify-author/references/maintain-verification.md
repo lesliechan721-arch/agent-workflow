@@ -25,4 +25,4 @@
    - 描述不符或漏前置 → `文档漂移`，修功能地图；
    - 产品正常但驱动跑不通 → `驱动缺口`，修脚本/句柄（遵守可执行与正文调用说明）并**重新实跑验证**；
    - 产品行为真实出错 → `产品回归`，保留证据上报用户，绝不混改产品代码。
-   全部复跑结束后执行最终清理并核对证据留存，按 `clean` / `changed` / `blocked` 诚实汇报覆盖率、漂移项与产品回归线索；已覆盖的 `verify` 卡片在 `clean` / `changed` 时按 `references/feedback-backlog.md` 删卡回显（`blocked` 或未覆盖保留）。
+   全部复跑结束后执行最终清理、核对证据留存，并对该验证 Skill 目录运行 `agent-skill` 的静态包检查确认结构与引用闭合（仓库路径统一带 `<repo>/` 前缀；不可用时标明未校验），按 `clean` / `changed` / `blocked` 诚实汇报覆盖率、静态包校验、漂移项与产品回归线索；已覆盖的 `verify` 卡片在 `clean` / `changed` 时按 `references/feedback-backlog.md` 删卡回显（`blocked` 或未覆盖保留）。

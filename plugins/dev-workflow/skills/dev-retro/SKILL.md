@@ -3,7 +3,7 @@ name: dev-retro
 description: 复盘会话环境摩擦或仓库历史重复错的快捷入口：内置完整跨阶段工程判据，先输出只读分级提案，经逐项批准后逐级硬化仓库或落地本仓一手 Skill 改进并验证。
 user-invocable: true
 disable-model-invocation: true
-compatibility: AW 支持的宿主；默认读取当前会话上下文，按需检索项目 Git 历史，仅在用户逐项批准后修改仓库文件、本仓一手 Skill 权威源码和/或更新本地 .dev-workflows/backlog.md 并运行本地检查；本仓一手 Skill 改动按需协作已依赖的 agent-content、已安装的 agent-skill 与 dev-review。
+compatibility: AW 支持的宿主；默认读取当前会话上下文，按需检索项目 Git 历史，仅在用户逐项批准后修改仓库文件、本仓一手 Skill 权威源码和/或更新本地 .dev-workflows/backlog.md 并运行本地检查；本仓一手 Skill 改动依赖 agent-content-toolkit 与 agent-skill-toolkit。
 metadata:
   short-description: 复盘会话摩擦与重复错，先只读提案、批准后硬化仓库或本仓一手 Skill
 ---
@@ -79,7 +79,7 @@ metadata:
   - **严禁原地修改已安装插件缓存与构建生成物**：宿主插件缓存、托管运行包、`AW_HOME` 运行时目录及 `dist/`、`plugins-dist/` 等构建产物一律禁改。
   - **本仓一手权威 Skill 源码**（如 `plugins/` 或 `.agents/skills/`）：
     - *提案筛选（阶段 1）*：先读目标 `SKILL.md` 与相关参考原文并区分待生成/共享模板源码，**剔除一次性事故、原文已写清或不改变未来动作的补丁**，仅将可长期复用的抓手或边界缺陷纳入阶段 1 提案。
-    - *落地与校验（阶段 2）*：获批后在同会话落地——环境已安装 `agent-skill` 时协同其规范与静态包校验，未安装时按已依赖的 `agent-content` 与仓内既有测试落地并明示未跑 Skill 包静态校验；属待生成/共享模板源码时先构建再对构建产物跑包校验与插件测试；**复杂跨文件改动补充独立 `dev-review`**。
+    - *落地与校验（阶段 2）*：获批后在同会话落地——协同 `agent-skill`（及 `agent-content`）规范与静态包校验（单 Skill 导出缺失 `agent-skill` 或其静态校验工具时改跑仓内既有测试并明示未跑 Skill 包静态校验）；属待生成/共享模板源码时先构建再对构建产物跑包校验与插件测试；**复杂跨文件改动补充独立 `dev-review`**。
   - **仅见只读缓存或跨仓深度 Skill 复盘**：严禁改缓存；归入 `Skill Backlog` 并停下，提供选项——记为 `skill` 卡片暂缓、由用户提供权威源码路径、经确认复制到本地覆盖目录，或交由专用手动入口 `reflect-agent-skill` 深度复盘。
 
 ## 4. 两阶段执行协议
