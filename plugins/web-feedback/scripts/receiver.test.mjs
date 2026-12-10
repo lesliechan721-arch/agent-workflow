@@ -1,0 +1,422 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { request } from 'node:http';
+import { execFile } from 'node:child_process';
+import { mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { openReceiver } from '../commands/lib/receiver-core.mjs';
+
+const cli = fileURLToPath(new URL('../commands/cli.mjs', import.meta.url));
+const exec = promisify(execFile);
+
+async function runReceiver(out, action, ...args) {
+  try {
+    const { stdout } = await exec(process.execPath, [cli, 'receiver', action, '--out', out, ...args, '--json'], {
+      timeout: 8000,
+    });
+    return { exit: 0, receipt: JSON.parse(stdout) };
+  } catch (error) {
+    if (!error.stdout) throw error;
+    return { exit: error.code, receipt: JSON.parse(error.stdout) };
+  }
+}
+
+async function waitForExit(pid) {
+  const deadline = Date.now() + 6000;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if (error.code === 'ESRCH') return;
+      throw error;
+    }
+    await delay(25);
+  }
+  assert.fail('detached receiver did not exit');
+}
+
+test('detached CLI recovers damaged metadata, rejects double start and records confirmed stop', async () => {
+  const out = await mkdtemp(join(await realpath(tmpdir()), 'wf-daemon-'));
+  const sessionPath = join(out, 'session.json');
+  let pid;
+  try {
+    await writeFile(sessionPath, '{"damaged"');
+    const stale = await runReceiver(out, 'status');
+    assert.equal(stale.exit, 0, JSON.stringify(stale.receipt));
+    assert.equal(stale.receipt.state, 'stale');
+    const unconfirmed = await runReceiver(out, 'stop');
+    assert.equal(unconfirmed.exit, 1);
+    assert.equal(unconfirmed.receipt.code, 'stopUnconfirmed');
+
+    const starts = await Promise.all([
+      runReceiver(out, 'start', '--ttl-minutes', '0.05'),
+      runReceiver(out, 'start', '--ttl-minutes', '0.05'),
+    ]);
+    const session = JSON.parse(await readFile(sessionPath, 'utf8'));
+    pid = session.state === 'running' ? session.pid : undefined;
+    const [result, duplicate] = starts.sort((left, right) => left.exit - right.exit);
+    assert.equal(result.exit, 0, JSON.stringify(result.receipt));
+    assert.equal(duplicate.exit, 1);
+    assert.equal(duplicate.receipt.code, 'receiverAlreadyRunning');
+    assert.equal(duplicate.receipt.endpoint, result.receipt.endpoint);
+    assert.match(result.receipt.pairCode, /^http:\/\/127\.0\.0\.1:\d+#[0-9a-f]{64}$/);
+    assert.equal(result.receipt.pairCode, session.endpoint + '#' + session.token);
+    if (process.platform !== 'win32') assert.equal((await stat(sessionPath)).mode & 0o777, 0o600);
+
+    const status = await runReceiver(out, 'status');
+    assert.equal(status.receipt.state, 'running');
+    assert.equal(status.receipt.sessionId, result.receipt.sessionId);
+    assert.equal(status.receipt.expiresAt, result.receipt.expiresAt);
+    assert.ok(!JSON.stringify(status.receipt).includes(session.token));
+
+    const extended = await runReceiver(out, 'extend', '--minutes', '0.01');
+    assert.equal(extended.exit, 0);
+    assert.ok(Date.parse(extended.receipt.expiresAt) > Date.parse(status.receipt.expiresAt));
+
+    const stopped = await runReceiver(out, 'stop');
+    assert.deepEqual(stopped, { exit: 0, receipt: { ok: true, state: 'stopped', reason: 'user-stop', batchCount: 0 } });
+    const terminal = JSON.parse(await readFile(sessionPath, 'utf8'));
+    assert.equal(terminal.state, 'stopped');
+    assert.equal(terminal.reason, 'user-stop');
+    assert.ok(!Object.hasOwn(terminal, 'token'));
+    await waitForExit(pid);
+  } finally {
+    if (pid !== undefined) {
+      await runReceiver(out, 'stop');
+      await waitForExit(pid);
+    }
+    await rm(out, { recursive: true, force: true });
+  }
+});
+
+function http(session, path = '/health', { method = 'GET', headers = {}, payload, chunks } = {}) {
+  return new Promise((resolve, reject) => {
+    let receivedResponse = false;
+    const data = payload === undefined ? undefined : JSON.stringify(payload);
+    const req = request(session.endpoint + path, {
+      method,
+      agent: false,
+      headers: {
+        Authorization: 'Bearer ' + session.token,
+        ...(data === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...headers,
+      },
+    }, (response) => {
+      receivedResponse = true;
+      let text = '';
+      response.setEncoding('utf8');
+      response.on('data', (chunk) => { text += chunk; });
+      response.on('error', reject);
+      response.on('end', () => {
+        try {
+          resolve({ status: response.statusCode, headers: response.headers, body: text ? JSON.parse(text) : null });
+        } catch (error) {
+          reject(error);
+        }
+      });
+    });
+    req.setTimeout(5000, () => req.destroy(new Error('request timeout')));
+    req.on('error', (error) => {
+      if (!receivedResponse) reject(error);
+    });
+    if (chunks) {
+      for (const chunk of chunks) req.write(chunk);
+    }
+    req.end(data);
+  });
+}
+
+function rawBatch() {
+  return {
+    schemaVersion: 1,
+    idempotencyKey: randomUUID(),
+    source: 'offline-html',
+    title: null,
+    revision: null,
+    candidates: null,
+    preference: null,
+    annotations: [{
+      id: 'a',
+      createdAt: '2026-12-09T00:00:00Z',
+      pagePath: '/orders?token=redact#%61ccess_token=redact-too',
+      candidateId: null,
+      viewport: { w: 1440, h: 900 },
+      target: { kind: 'page', precision: 'page' },
+      comment: '网页意见',
+      attachments: [],
+    }],
+    summaryNote: null,
+    verdictSemantics: 'feedback-only',
+  };
+}
+
+function attachment(bytes, mime = 'image/png') {
+  return { clientId: randomUUID(), filename: 'capture', mime, dataBase64: bytes.toString('base64') };
+}
+
+async function listen(t, options = {}) {
+  const outDir = await mkdtemp(join(await realpath(tmpdir()), 'wf-http-'));
+  let receiver;
+  t.after(async () => {
+    try {
+      await receiver?.stop();
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  });
+  receiver = await openReceiver({ outDir, ...options });
+  return receiver;
+}
+
+test('real HTTP rejects untrusted requests and allows only the approved CORS and PNA clients', async (t) => {
+  const { session } = await listen(t, { idleMs: 8000 });
+  const options = {
+    method: 'OPTIONS',
+    headers: {
+      Origin: 'null',
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'authorization, content-type',
+      'Access-Control-Request-Private-Network': 'true',
+      Authorization: '',
+    },
+  };
+  const preflight = await http(session, '/batches', options);
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers['access-control-allow-origin'], 'null');
+  assert.equal(preflight.headers['access-control-allow-methods'], 'GET, POST, OPTIONS');
+  assert.equal(preflight.headers['access-control-allow-headers'], 'Authorization, Content-Type');
+  assert.equal(preflight.headers['access-control-allow-private-network'], 'true');
+  assert.match(preflight.headers.vary, /Origin/i);
+
+  const extension = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
+  const extensionHealth = await http(session, '/health', {
+    headers: { Host: 'localhost:' + session.port, Origin: extension },
+  });
+  assert.equal(extensionHealth.status, 200);
+  assert.equal(extensionHealth.headers['access-control-allow-origin'], extension);
+  assert.equal(extensionHealth.body.sessionId, session.sessionId);
+  assert.equal(extensionHealth.body.outLabel, session.outDir.split(/[\\/]/).at(-1));
+  assert.ok(!JSON.stringify(extensionHealth.body).includes(session.outDir));
+  assert.ok(!JSON.stringify(extensionHealth.body).includes(session.token));
+
+  for (const headers of [
+    { Host: 'evil.invalid:' + session.port },
+    { Host: '127.0.0.1:1' },
+    { Origin: 'https://evil.invalid' },
+    { Origin: session.endpoint },
+    { Origin: extension + '/path' },
+  ]) {
+    const refused = await http(session, '/batches', { method: 'POST', payload: rawBatch(), headers });
+    assert.equal(refused.status, 403);
+    assert.equal(refused.headers['access-control-allow-origin'], undefined);
+  }
+  const deniedPreflight = await http(session, '/batches', { ...options, headers: { Origin: 'http://evil.invalid' } });
+  assert.equal(deniedPreflight.status, 403);
+  assert.equal(deniedPreflight.headers['access-control-allow-private-network'], undefined);
+  for (const Authorization of ['', 'Bearer ' + 'f'.repeat(64)]) {
+    for (const [method, path] of [['GET', '/health'], ['POST', '/batches'], ['POST', '/extend'], ['POST', '/stop']]) {
+      const unauthorized = await http(session, path, { method, headers: { Authorization } });
+      assert.equal(unauthorized.status, 401);
+    }
+  }
+  assert.equal((await http(session, '/health')).body.batchCount, 0);
+  await assert.rejects(readdir(join(session.outDir, 'batches')), { code: 'ENOENT' });
+});
+
+test('HTTP enforces MIME signatures, the image limit, image count and both request-size paths', async (t) => {
+  const { session } = await listen(t, { idleMs: 15000 });
+  const send = (payload, headers) => http(session, '/batches', { method: 'POST', payload, headers });
+  const batch = rawBatch();
+  const png = Buffer.from('89504e470d0a1a0a', 'hex');
+  const [item] = batch.annotations;
+  for (const invalid of [
+    attachment(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>')),
+    attachment(png, 'image/jpeg'),
+    attachment(png.subarray(0, 4)),
+    { ...attachment(png), dataBase64: '%%%=' },
+  ]) {
+    item.attachments = [invalid];
+    const rejected = await send(batch);
+    assert.equal(rejected.status, 400);
+    assert.equal(rejected.body.code, 'invalid_image');
+  }
+  item.attachments = Array.from({ length: 21 }, () => attachment(png));
+  assert.equal((await send(batch)).status, 413);
+  const bigPng = Buffer.alloc(10 * 1024 * 1024 + 1);
+  png.copy(bigPng);
+  item.attachments = [attachment(bigPng)];
+  assert.equal((await send(batch)).status, 413);
+  item.attachments = [];
+  assert.equal((await send(batch, { 'Content-Type': 'text/plain' })).status, 415);
+  const oneMiB = Buffer.alloc(1024 * 1024, 0x20);
+  const tooLarge = await http(session, '/batches', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Content-Length': String(32 * oneMiB.length + 1) },
+  });
+  assert.equal(tooLarge.status, 413);
+  const streamed = await http(session, '/batches', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    chunks: [...Array(32).fill(oneMiB), Buffer.from(' ')],
+  });
+  assert.equal(streamed.status, 413);
+  assert.equal((await http(session, '/health')).body.batchCount, 0);
+  await assert.rejects(readdir(join(session.outDir, 'batches')), { code: 'ENOENT' });
+
+  item.attachments = [
+    attachment(bigPng.subarray(0, -1)),
+    attachment(Buffer.from('ffd8ff', 'hex'), 'image/jpeg'),
+    attachment(Buffer.from('GIF87a'), 'image/gif'),
+    attachment(Buffer.from('GIF89a'), 'image/gif'),
+    attachment(Buffer.from('RIFF\0\0\0\0WEBP'), 'image/webp'),
+    ...Array.from({ length: 15 }, () => attachment(png)),
+  ];
+  const valid = await send(batch);
+  assert.equal(valid.status, 201);
+  assert.equal(valid.body.attachmentCount, 20);
+  const stored = JSON.parse(await readFile(join(session.outDir, 'batches', 'batch-001.json'), 'utf8'));
+  assert.deepEqual(stored.annotations[0].attachments.slice(0, 5).map(({ relPath }) => relPath.split('.').at(-1)),
+    ['png', 'jpg', 'gif', 'gif', 'webp']);
+  assert.equal(stored.annotations[0].attachments[0].bytes, 10 * 1024 * 1024);
+});
+
+test('concurrent HTTP submissions persist distinct batches, reuse the first receipt, and keep files on stop', async (t) => {
+  const { session, closed } = await listen(t, { idleMs: 5000 });
+  const a = rawBatch();
+  const b = rawBatch();
+  a.annotations[0].attachments = [attachment(Buffer.from('ffd8ff', 'hex'), 'image/jpeg')];
+  b.annotations[0].comment = '第二批';
+  const send = (payload) => http(session, '/batches', { method: 'POST', payload, headers: { Origin: 'null' } });
+  const [first, second, duplicate] = await Promise.all([send(a), send(b), send(a)]);
+  assert.deepEqual([first.status, duplicate.status].sort(), [200, 201]);
+  assert.equal(second.status, 201);
+  assert.notEqual(first.body.batchId, second.body.batchId);
+  assert.equal(first.body.batchId, duplicate.body.batchId);
+  assert.notEqual(first.body.deduplicated, duplicate.body.deduplicated);
+  assert.equal(first.body.attachmentCount, 1);
+  assert.ok(!JSON.stringify(first.body).includes(session.outDir));
+  const conflict = await send({ ...a, summaryNote: '不同载荷' });
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.body.code, 'idempotencyConflict');
+
+  const files = await readdir(join(session.outDir, 'batches'));
+  assert.deepEqual(files.sort(), ['batch-001.json', 'batch-001.md', 'batch-002.json', 'batch-002.md']);
+  const aSaved = JSON.parse(await readFile(join(session.outDir, 'batches', first.body.batchId + '.json'), 'utf8'));
+  const bSaved = JSON.parse(await readFile(join(session.outDir, 'batches', second.body.batchId + '.json'), 'utf8'));
+  assert.equal(aSaved.annotations[0].pagePath, '/orders');
+  assert.equal(bSaved.annotations[0].comment, '第二批');
+  assert.equal(aSaved.idempotencyKey, a.idempotencyKey);
+  assert.equal(bSaved.idempotencyKey, b.idempotencyKey);
+
+  const stopped = await http(session, '/stop', { method: 'POST' });
+  assert.equal(stopped.status, 200);
+  assert.deepEqual(stopped.body, { ok: true, stopping: true });
+  await closed;
+  const state = JSON.parse(await readFile(join(session.outDir, 'session.json'), 'utf8'));
+  assert.equal(state.reason, 'user-stop');
+  assert.ok(!Object.hasOwn(state, 'token'));
+  assert.deepEqual((await readdir(join(session.outDir, 'batches'))).sort(), files);
+  const attachmentPath = aSaved.annotations[0].attachments[0].relPath;
+  assert.deepEqual(await readFile(join(session.outDir, attachmentPath)), Buffer.from('ffd8ff', 'hex'));
+  await assert.rejects(http(session), { code: 'ECONNREFUSED' });
+});
+
+test('health leaves idle expiry unchanged, writes renew it, and extend cannot pass the hard cap', async (t) => {
+  const { session, closed } = await listen(t, { idleMs: 1800, hardLimitMs: 2200 });
+  await delay(20);
+  assert.equal((await http(session)).body.expiresAt, session.expiresAt);
+  const invalid = await http(session, '/extend', { method: 'POST', payload: null });
+  assert.equal(invalid.status, 400);
+  const submitted = await http(session, '/batches', { method: 'POST', payload: rawBatch() });
+  assert.equal(submitted.status, 201);
+  assert.ok(Date.parse((await http(session)).body.expiresAt) > Date.parse(session.expiresAt));
+  const extended = await http(session, '/extend', { method: 'POST', payload: { minutes: 60 } });
+  const hardCap = new Date(Date.parse(session.createdAt) + 2200).toISOString();
+  assert.deepEqual(extended.body, { ok: true, expiresAt: hardCap });
+  assert.equal((await http(session)).body.expiresAt, hardCap);
+  await closed;
+  const final = JSON.parse(await readFile(join(session.outDir, 'session.json'), 'utf8'));
+  assert.equal(final.state, 'stopped');
+  assert.equal(final.reason, 'hard-cap');
+  assert.ok(!Object.hasOwn(final, 'token'));
+});
+
+test('idle expiry records terminal metadata without requiring any requests', async (t) => {
+  const { session, closed } = await listen(t, { idleMs: 80, hardLimitMs: 800 });
+  await closed;
+  const final = JSON.parse(await readFile(join(session.outDir, 'session.json'), 'utf8'));
+  assert.equal(final.state, 'stopped');
+  assert.equal(final.reason, 'idle-timeout');
+  assert.ok(!Object.hasOwn(final, 'token'));
+});
+
+test('stop closes a connection with an unfinished request and still records terminal metadata', { timeout: 5000 }, async (t) => {
+  const { session, closed } = await listen(t, { idleMs: 8000 });
+  const stalled = request(session.endpoint + '/batches', {
+    method: 'POST',
+    agent: false,
+    headers: {
+      Authorization: 'Bearer ' + session.token,
+      'Content-Type': 'application/json',
+      'Content-Length': '100',
+    },
+  });
+  const clientClosed = new Promise((resolve) => {
+    stalled.on('error', () => {});
+    stalled.once('close', resolve);
+  });
+  t.after(() => stalled.destroy());
+  await new Promise((resolve, reject) => {
+    stalled.once('error', reject);
+    stalled.write('{', resolve);
+  });
+  // Confirm the listener is active while the other client has a pending body.
+  assert.equal((await http(session)).status, 200);
+  const start = performance.now();
+  assert.equal((await http(session, '/stop', { method: 'POST' })).status, 200);
+  await Promise.all([closed, clientClosed]);
+  assert.ok(performance.now() - start < 3000);
+  assert.equal(JSON.parse(await readFile(join(session.outDir, 'session.json'), 'utf8')).reason, 'user-stop');
+  await assert.rejects(readdir(join(session.outDir, 'batches')), { code: 'ENOENT' });
+});
+
+test('a new detached receiver can recover an output directory after process loss', { timeout: 15000 }, async () => {
+  const out = await mkdtemp(join(await realpath(tmpdir()), 'wf-crash-'));
+  const sessionPath = join(out, 'session.json');
+  const pids = new Set();
+  const start = async () => {
+    const started = await runReceiver(out, 'start', '--ttl-minutes', '0.05');
+    assert.equal(started.exit, 0, JSON.stringify(started.receipt));
+    const session = JSON.parse(await readFile(sessionPath, 'utf8'));
+    assert.equal(session.sessionId, started.receipt.sessionId);
+    pids.add(session.pid);
+    return session;
+  };
+  try {
+    const first = await start();
+    // Simulate abrupt process loss for this test's own receiver only.
+    process.kill(first.pid, 'SIGKILL');
+    await waitForExit(first.pid);
+    pids.delete(first.pid);
+    assert.equal((await runReceiver(out, 'status')).receipt.state, 'stale');
+    assert.equal((await runReceiver(out, 'stop')).receipt.code, 'stopUnconfirmed');
+
+    const recovered = await start();
+    assert.notEqual(recovered.sessionId, first.sessionId);
+    assert.equal((await http(recovered)).status, 200);
+    assert.equal((await runReceiver(out, 'stop')).receipt.state, 'stopped');
+    await waitForExit(recovered.pid);
+    pids.delete(recovered.pid);
+  } finally {
+    try {
+      if (pids.size) await runReceiver(out, 'stop');
+      for (const pid of pids) await waitForExit(pid);
+    } finally {
+      await rm(out, { recursive: true, force: true });
+    }
+  }
+});
