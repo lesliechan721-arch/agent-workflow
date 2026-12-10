@@ -78,11 +78,19 @@ function pendingPath(path) {
 
 async function readIndex(path) {
   try {
-    return JSON.parse(await readFile(path, 'utf8'));
+    const index = JSON.parse(await readFile(path, 'utf8'));
+    if (typeof index?.batchId === 'string' && /^batch-\d{3,}$/.test(index.batchId)
+      && typeof index.payloadHash === 'string' && /^[0-9a-f]{64}$/.test(index.payloadHash)
+      && [index.annotationCount, index.attachmentCount].every((count) => Number.isSafeInteger(count) && count >= 0)) {
+      return index;
+    }
   } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    return null;
+    if (error.code === 'ENOENT') return null;
+    if (!(error instanceof SyntaxError)) throw error;
   }
+  throw new FeedbackError('storeCorrupted',
+    '批次索引已损坏：.wf-batch-keys/' + basename(path) + '。请保留已保存的批次，核对并恢复索引后再重试。',
+    { status: 500, exitCode: 1 });
 }
 
 async function finishBatch(out, index, payloadHash, deduplicated) {
@@ -92,7 +100,6 @@ async function finishBatch(out, index, payloadHash, deduplicated) {
       status: 409, exitCode: 1,
     });
   }
-  if (!/^batch-\d{3,}$/.test(batchId)) throw new Error('批次索引无效。');
   const paths = batchPaths(out, batchId);
   // The index winner or a retry can finish publication. JSON is the final commit marker.
   for (const path of [paths.markdownPath, paths.jsonPath]) {

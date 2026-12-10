@@ -25,6 +25,89 @@ const OFFLINE_META = '<meta http-equiv="Content-Security-Policy" content="' + OF
 const FRAME_STYLE = 'position: fixed; inset: 0; width: 100vw; height: 100vh; border: 0; ';
 const HTML_PROLOG = /^(\uFEFF?(?:\s|<!--[\s\S]*?-->)*(?:<!doctype[^>]*>)?)(?<head>(?:\s|<!--[\s\S]*?-->)*(?:<html\b(?:[^"'<>]|"[^"]*"|'[^']*')*>)(?:\s|<!--[\s\S]*?-->)*)?/i;
 const OPEN_HEAD = /^<head\b(?:[^"'<>]|"[^"]*"|'[^']*')*>/i;
+const TAG_NAME = /<(\/?)([a-z][^\t\n\f\r />]*)/iy;
+const TAG_END = /(?:[^"'>]|"[^"]*"|'[^']*')*>/y;
+const TEXT_TAGS = new Set(['script', 'style', 'textarea', 'title', 'iframe', 'xmp', 'noembed', 'noframes', 'noscript']);
+
+function textClosingTag(html, start, tag) {
+  const fence = tag === 'script'
+    ? /<!--|-->|<\/?script(?=[\t\n\f\r />])/gi
+    : new RegExp('</' + tag + '(?=[\\t\\n\\f\\r />])', 'gi');
+  fence.lastIndex = start;
+  let scriptState = 'data';
+  for (let match; (match = fence.exec(html));) {
+    if (tag !== 'script') return match;
+    const token = match[0].toLowerCase();
+    // Script data also has escaped and double-escaped states for legacy HTML comments.
+    if (token === '<!--' && scriptState === 'data') scriptState = 'escaped';
+    if (token === '-->') scriptState = 'data';
+    if (token === '<script' && scriptState === 'escaped') scriptState = 'double-escaped';
+    if (token !== '</script') continue;
+    if (scriptState !== 'double-escaped') return match;
+    scriptState = 'escaped';
+  }
+  return null;
+}
+
+function assertScriptCanBeAppended(html) {
+  function invalid(context) {
+    throw new FeedbackError('invalidHtmlInput', 'HTML 末尾仍在 ' + context + ' 内，无法插入反馈脚本。', { exitCode: 1 });
+  }
+
+  const commentEnd = /--!?>/g;
+  const foreignRoots = [];
+  let templates = 0;
+  for (let index = html.indexOf('<'); index !== -1; index = html.indexOf('<', index)) {
+    if (html.startsWith('<!--', index)) {
+      index += 4;
+      if (html[index] === '>' || html.startsWith('->', index)) {
+        index += html[index] === '>' ? 1 : 2;
+        continue;
+      }
+      commentEnd.lastIndex = index;
+      if (!commentEnd.test(html)) invalid('HTML 注释');
+      index = commentEnd.lastIndex;
+      continue;
+    }
+    if (foreignRoots.length && html.startsWith('<![CDATA[', index)) {
+      index = html.indexOf(']]>', index + 9);
+      if (index === -1) invalid('CDATA');
+      index += 3;
+      continue;
+    }
+    if (html.startsWith('<!', index) || html.startsWith('<?', index)) {
+      index = html.indexOf('>', index + 2);
+      if (index === -1) invalid('HTML 声明');
+      index++;
+      continue;
+    }
+
+    TAG_NAME.lastIndex = index++;
+    const match = TAG_NAME.exec(html);
+    if (!match) continue;
+    const [, closing, name] = match;
+    const tag = name.toLowerCase();
+    TAG_END.lastIndex = TAG_NAME.lastIndex;
+    if (!TAG_END.test(html)) invalid('<' + tag + '> 标签');
+    index = TAG_END.lastIndex;
+    if (closing) {
+      if (tag === foreignRoots.at(-1)) foreignRoots.pop();
+      if (tag === 'template' && templates > 0) templates--;
+      continue;
+    }
+    if (html[index - 2] === '/' && (foreignRoots.length || tag === 'svg' || tag === 'math')) continue;
+    if (tag === 'svg' || tag === 'math') foreignRoots.push(tag);
+    if (tag === 'template') templates++;
+    if (tag === 'plaintext') invalid('<plaintext>');
+    if (!TEXT_TAGS.has(tag)) continue;
+    const end = textClosingTag(html, index, tag);
+    if (!end) invalid('<' + tag + '>');
+    TAG_END.lastIndex = end.index + end[0].length;
+    if (!TAG_END.test(html)) invalid('</' + tag + '> 标签');
+    index = TAG_END.lastIndex;
+  }
+  if (templates) invalid('<template>');
+}
 
 function escapeHtml(value) {
   return String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
@@ -41,6 +124,7 @@ function inlineOverlay(bootstrap, overlay) {
 }
 
 function decorateHtml(html, bootstrap, overlay) {
+  assertScriptCanBeAppended(html);
   const prefix = HTML_PROLOG.exec(html)[0];
   const head = OPEN_HEAD.exec(html.slice(prefix.length))?.[0] ?? '';
   const insertAt = prefix.length + head.length;

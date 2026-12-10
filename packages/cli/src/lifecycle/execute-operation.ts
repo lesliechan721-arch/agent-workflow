@@ -8,7 +8,10 @@ import { handoffReviewedArtifactRenderResults } from '../utils/artifact-renderer
 import {
   disposePreparedPlatformRebuildSession,
 } from '../commands/rebuild-integration.js';
-import { commandPackageProviderSatisfied, publishLifecycleCommandPackage } from '../commands/lifecycle-command-package.js';
+import {
+  commandPackageProviderSatisfied, discoverRetainedManagedCommandPackages,
+  publishLifecycleCommandPackage, retainedManagedCommandPackageResult,
+} from '../commands/lifecycle-command-package.js';
 import { calculateIntentDigest, removeIntentRoot } from '../intent/intent-codec.js';
 import { observeIntent, writeIntent, resolveIntentPath } from '../intent/intent-store.js';
 import { describeStrongStateProblem } from '../intent/diagnostics.js';
@@ -20,6 +23,7 @@ import { awHomeMutationEpoch, isActiveAwHomeMutationToken, withAwHomeMutationLoc
 import { readSafeOperationError } from '../utils/safe-operation-diagnostic.js';
 import { CatalogPreparationReadScope } from '../utils/catalog-operation-context.js';
 import { CatalogGenerationError } from '../utils/catalog-generation-error.js';
+import { parsePluginId } from '../utils/multi-source-catalog.js';
 import type { CheckedPortableProgress } from '../portable/recovery.js';
 import { evaluateObservedStatus } from './status-evaluator.js';
 import { readJointDemand } from '../recovery/joint-demand.js';
@@ -411,6 +415,20 @@ export async function executeJointRecovery(plan: RecoveryPlan,
         delete receipt.rootResults;
         completedReceipt = receipt;
         const commandResults = new Map([...packageResults, ...(receipt.commandResults ?? [])].map((result) => [result.packageId, result]));
+        if (plan.command === 'uninstall') {
+          const portableRemovals = new Set(results.filter((result) => result.command === 'cleanup')
+            .flatMap((result) => result.targetResults
+              .filter((target) => target.agent === 'generic' && target.execution === 'applied' && !target.blockers.length)
+              .map((target) => target.pluginId)));
+          if (portableRemovals.size) {
+            const retained = await discoverRetainedManagedCommandPackages({
+              selectors: [...portableRemovals].map(parsePluginId), env: plan.context.env,
+            });
+            for (const entry of retained) {
+              if (!commandResults.has(entry.packageId)) commandResults.set(entry.packageId, retainedManagedCommandPackageResult(entry));
+            }
+          }
+        }
         const verifiedPortable = new Set(receipt.targetResults.filter((target) => target.delivery?.kind === 'agent-skills'
           && !target.blockers.length && target.observation === 'verified' && ['applied', 'no-op'].includes(target.execution))
           .map(unitActionId));

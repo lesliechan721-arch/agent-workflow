@@ -89,18 +89,28 @@ function rect(value) {
 
 export function redactPagePath(value) {
   string(value, 'pagePath', { nonempty: true });
-  let url;
-  try {
-    url = new URL(value, 'http://127.0.0.1');
-  } catch {
-    throw new FeedbackError('invalidPayload', '反馈字段无效：pagePath');
+  let pathname;
+  let fragment;
+  if (value.startsWith('/')) {
+    // Leading slashes belong to the path, including a leading "//".
+    const hashStart = value.indexOf('#');
+    pathname = (hashStart === -1 ? value : value.slice(0, hashStart)).split('?')[0];
+    fragment = hashStart === -1 ? '' : value.slice(hashStart);
+  } else {
+    try {
+      const url = new URL(value, 'http://127.0.0.1');
+      pathname = url.pathname;
+      fragment = url.hash;
+    } catch {
+      throw new FeedbackError('invalidPayload', '反馈字段无效：pagePath');
+    }
   }
   // Examine the hash before stripping its query so that tokens in an encoded
   // fragment or OAuth callback also suppress the fragment.
-  const decodedHash = url.hash.replace(/%([0-9a-f]{2})/gi, (_, byte) =>
+  const decodedHash = fragment.replace(/%([0-9a-f]{2})/gi, (_, byte) =>
     String.fromCharCode(Number.parseInt(byte, 16)));
-  const hash = SENSITIVE_HASH_KEY.test(decodedHash) ? '' : url.hash.split('?')[0];
-  return (url.pathname || '/') + hash;
+  const hash = SENSITIVE_HASH_KEY.test(decodedHash) ? '' : fragment.split('?')[0];
+  return (pathname || '/') + hash;
 }
 
 function normalizeTarget(value) {

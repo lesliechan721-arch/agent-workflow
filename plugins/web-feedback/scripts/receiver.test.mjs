@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { request } from 'node:http';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -40,7 +40,7 @@ async function waitForExit(pid) {
   assert.fail('detached receiver did not exit');
 }
 
-test('detached CLI recovers damaged metadata, rejects double start and records confirmed stop', async () => {
+test('detached CLI recovers damaged metadata, rejects double start, extends by default and confirms stop', async () => {
   const out = await mkdtemp(join(await realpath(tmpdir()), 'wf-daemon-'));
   const sessionPath = join(out, 'session.json');
   let pid;
@@ -77,6 +77,15 @@ test('detached CLI recovers damaged metadata, rejects double start and records c
     const extended = await runReceiver(out, 'extend', '--minutes', '0.01');
     assert.equal(extended.exit, 0);
     assert.ok(Date.parse(extended.receipt.expiresAt) > Date.parse(status.receipt.expiresAt));
+
+    const extendedByDefault = await runReceiver(out, 'extend');
+    assert.equal(extendedByDefault.exit, 0, JSON.stringify(extendedByDefault.receipt));
+    assert.equal(Date.parse(extendedByDefault.receipt.expiresAt) - Date.parse(extended.receipt.expiresAt), 30 * 60_000);
+    for (const minutes of ['0', '-1', 'abc', 'Infinity']) {
+      const invalid = await runReceiver(out, 'extend', '--minutes=' + minutes);
+      assert.equal(invalid.exit, 2);
+      assert.equal(invalid.receipt.code, 'invalidArguments');
+    }
 
     const stopped = await runReceiver(out, 'stop');
     assert.deepEqual(stopped, { exit: 0, receipt: { ok: true, state: 'stopped', reason: 'user-stop', batchCount: 0 } });
@@ -131,6 +140,95 @@ function http(session, path = '/health', { method = 'GET', headers = {}, payload
   });
 }
 
+test('detached start and status protect foreign session files and non-regular paths', async (t) => {
+  const out = await mkdtemp(join(await realpath(tmpdir()), 'wf-foreign-session-'));
+  t.after(() => rm(out, { recursive: true, force: true }));
+  const sessionPath = join(out, 'session.json');
+  const foreign = '{"app":"other-tool","keep":true}\n';
+
+  async function checkConflict() {
+    const start = await runReceiver(out, 'start', '--ttl-minutes', '0.05');
+    if (start.exit === 0) {
+      const session = JSON.parse(await readFile(sessionPath, 'utf8'));
+      await runReceiver(out, 'stop');
+      await waitForExit(session.pid);
+    }
+    assert.equal(start.exit, 1, 'start must refuse a session.json ownership conflict');
+    assert.equal(start.receipt.code, 'sessionConflict');
+    const status = await runReceiver(out, 'status');
+    assert.equal(status.exit, 0);
+    assert.equal(status.receipt.state, 'stale');
+    assert.equal(status.receipt.code, 'sessionConflict');
+  }
+
+  for (const contents of [foreign, '{"state":"stopped","reason":"user-stop"}', 'null']) {
+    await writeFile(sessionPath, contents);
+    await checkConflict();
+    assert.equal(await readFile(sessionPath, 'utf8'), contents);
+  }
+  await rm(sessionPath);
+  const target = join(out, 'other-tool.json');
+  await writeFile(target, foreign);
+  await symlink(target, sessionPath, 'file');
+  await checkConflict();
+  assert.equal((await lstat(sessionPath)).isSymbolicLink(), true);
+  assert.equal(await readFile(target, 'utf8'), foreign);
+
+  await rm(sessionPath);
+  await mkdir(sessionPath);
+  await writeFile(join(sessionPath, 'keep.json'), foreign);
+  await checkConflict();
+  assert.equal(await readFile(join(sessionPath, 'keep.json'), 'utf8'), foreign);
+});
+
+test('a running receiver preserves foreign metadata placed at its session path', async (t) => {
+  const receiver = await listen(t, { expectedStopError: 'sessionConflict' });
+  const path = join(receiver.session.outDir, 'session.json');
+  const foreign = '{"app":"other-tool","keep":true}\n';
+  await writeFile(path, foreign);
+
+  const extended = await http(receiver.session, '/extend', { method: 'POST', payload: { minutes: 30 } });
+  receiver.stop();
+  await receiver.closed.catch((error) => {
+    assert.equal(error.code, 'sessionConflict');
+  });
+  assert.equal(await readFile(path, 'utf8'), foreign);
+  assert.equal(extended.status, 409);
+  assert.equal(extended.body.code, 'sessionConflict');
+});
+
+test('detached status and stop report unconfirmed state when a live owner loses running metadata', async (t) => {
+  const out = await mkdtemp(join(await realpath(tmpdir()), 'wf-live-owner-'));
+  t.after(() => rm(out, { recursive: true, force: true }));
+  const started = await runReceiver(out, 'start', '--ttl-minutes', '0.2');
+  assert.equal(started.exit, 0, JSON.stringify(started.receipt));
+  const sessionPath = join(out, 'session.json');
+  const contents = await readFile(sessionPath, 'utf8');
+  const session = JSON.parse(contents);
+  const { token, ...terminal } = session;
+  try {
+    await rm(sessionPath);
+    for (const state of ['missing', 'stopped']) {
+      if (state === 'stopped') {
+        await writeFile(sessionPath, JSON.stringify({ ...terminal, state, reason: 'user-stop' }));
+      }
+      const status = await runReceiver(out, 'status');
+      assert.equal(status.exit, 0);
+      assert.equal(status.receipt.state, 'stale', JSON.stringify(status.receipt));
+      assert.match(status.receipt.detail, /session\.json.*活跃/);
+      const stop = await runReceiver(out, 'stop');
+      assert.equal(stop.exit, 1);
+      assert.equal(stop.receipt.state, 'stop-unconfirmed');
+      assert.equal(stop.receipt.code, 'stopUnconfirmed');
+      assert.equal((await http(session)).status, 200);
+    }
+  } finally {
+    await writeFile(sessionPath, contents);
+    await runReceiver(out, 'stop');
+    await waitForExit(session.pid);
+  }
+});
+
 function rawBatch() {
   return {
     schemaVersion: 1,
@@ -159,12 +257,14 @@ function attachment(bytes, mime = 'image/png') {
   return { clientId: randomUUID(), filename: 'capture', mime, dataBase64: bytes.toString('base64') };
 }
 
-async function listen(t, options = {}) {
+async function listen(t, { expectedStopError, ...options } = {}) {
   const outDir = await mkdtemp(join(await realpath(tmpdir()), 'wf-http-'));
   let receiver;
   t.after(async () => {
     try {
-      await receiver?.stop();
+      await receiver?.stop().catch((error) => {
+        if (error.code !== expectedStopError) throw error;
+      });
     } finally {
       await rm(outDir, { recursive: true, force: true });
     }
@@ -398,6 +498,9 @@ test('a new detached receiver can recover an output directory after process loss
   };
   try {
     const first = await start();
+    const { owner, ...legacy } = first;
+    await writeFile(sessionPath, JSON.stringify(legacy));
+    assert.equal((await runReceiver(out, 'status')).receipt.state, 'running');
     // Simulate abrupt process loss for this test's own receiver only.
     process.kill(first.pid, 'SIGKILL');
     await waitForExit(first.pid);

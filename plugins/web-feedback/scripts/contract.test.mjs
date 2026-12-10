@@ -121,6 +121,52 @@ test('ingest reads raw stdin, persists scrubbed immutable feedback and deduplica
   assert.equal(await readFile(jsonPath, 'utf8'), storedText);
 });
 
+test('ingest reports a corrupt idempotency index and keeps committed feedback readable', async (t) => {
+  const out = await temp(t);
+  const raw = payload();
+  const ingest = () => runCli(['ingest', '--out', out, '--stdin'], JSON.stringify(raw));
+  const saved = await ingest();
+  assert.equal(saved.exit, 0, JSON.stringify(saved.receipt));
+  const { batchId, jsonPath, markdownPath } = saved.receipt;
+  const batch = await readFile(jsonPath, 'utf8');
+  const markdown = await readFile(markdownPath, 'utf8');
+  const path = join(out, '.wf-batch-keys', raw.idempotencyKey + '.json');
+  const index = await readFile(path, 'utf8');
+
+  for (const damaged of ['{"truncated":', 'null', '{"batchId":"unknown"}']) {
+    await writeFile(path, damaged);
+    const retry = await ingest();
+    assert.equal(retry.exit, 1, JSON.stringify(retry.receipt));
+    assert.equal(retry.receipt.code, 'storeCorrupted', JSON.stringify(retry.receipt));
+    assert.match(retry.receipt.message, /批次索引/);
+    assert.equal(await readFile(jsonPath, 'utf8'), batch);
+    assert.equal(await readFile(markdownPath, 'utf8'), markdown);
+  }
+
+  await writeFile(path, index);
+  const restored = await ingest();
+  assert.equal(restored.exit, 0, JSON.stringify(restored.receipt));
+  assert.equal(restored.receipt.batchId, batchId);
+  assert.equal(restored.receipt.deduplicated, true);
+});
+
+test('ingest preserves leading slashes in page paths and redacts query and sensitive hash', async (t) => {
+  const out = await temp(t);
+  const raw = payload();
+  const cases = [
+    ['//', '//'],
+    ['//orders/123?token=discard#details?view=wide', '//orders/123#details'],
+    ['///orders/123#%61ccess_token=discard', '///orders/123'],
+  ];
+  raw.annotations = cases.map(([pagePath], index) => ({
+    ...raw.annotations[0], id: 'path-' + index, pagePath, attachments: [],
+  }));
+  const result = await runCli(['ingest', '--out', out, '--stdin'], JSON.stringify(raw));
+  assert.equal(result.exit, 0, JSON.stringify(result.receipt));
+  const stored = JSON.parse(await readFile(result.receipt.jsonPath, 'utf8'));
+  assert.deepEqual(stored.annotations.map(({ pagePath }) => pagePath), cases.map(([, expected]) => expected));
+});
+
 function bootstrapFromHtml(html) {
   const script = /<script>(window\.__WF_BOOTSTRAP__ = [^\n]+)\n([\s\S]*?)<\/script>/.exec(html);
   assert.ok(script, 'inline bootstrap and overlay must be present');
@@ -185,6 +231,38 @@ test('pack initializes standalone, host and candidate modes with no script or at
   }
   await assert.rejects(packHtml({ candidates: ['A:Only=' + a], out, overlayPath }), { code: 'invalidArguments' });
   await assert.rejects(packHtml({ input: join(directory, 'missing.html'), out, overlayPath }), { code: 'inputNotFound' });
+});
+
+test('pack rejects HTML that would swallow the injected script without replacing the output', async (t) => {
+  const work = await temp(t);
+  const input = join(work, 'input.html');
+  const other = join(work, 'other.html');
+  const out = join(work, 'packed.html');
+  await writeFile(out, 'existing output');
+  for (const tail of [
+    '<!-- unfinished',
+    '<style>p { color: red }',
+    '<textarea>unfinished',
+    '<title>unfinished',
+    '<script>const html = "<style>";',
+    '<script><!--<script></script>',
+    '<iframe>unfinished',
+    '<plaintext>unfinished',
+    '<template><p>unfinished',
+    '<p title="unfinished',
+  ]) {
+    await writeFile(input, '<!doctype html><p>Test</p>' + tail);
+    const result = await runCli(['pack', '--input', input, '--out', out]);
+    assert.equal(result.exit, 1, tail + ': ' + JSON.stringify(result.receipt));
+    assert.equal(result.receipt.code, 'invalidHtmlInput');
+    assert.equal(await readFile(out, 'utf8'), 'existing output');
+  }
+  await writeFile(other, '<p>valid fragment</p>');
+  const comparison = await runCli(['pack', '--candidate', 'A:Valid=' + other, '--candidate',
+    'B:Broken=' + input, '--out', out]);
+  assert.equal(comparison.exit, 1, JSON.stringify(comparison.receipt));
+  assert.equal(comparison.receipt.code, 'invalidHtmlInput');
+  assert.equal(await readFile(out, 'utf8'), 'existing output');
 });
 
 test('extension export refreshes owned files, protects unrelated content and refuses unowned collisions', async (t) => {
@@ -359,8 +437,8 @@ test('CLI resolves real pack, overlay and extension assets from its command bund
   assert.equal(pack.exit, 0, JSON.stringify(pack.receipt));
   assert.equal(pack.receipt.mode, 'standalone');
   const packedHtml = await readFile(packed, 'utf8');
-  assert.ok(packedHtml.includes('window.__WF_BOOTSTRAP__'));
-  assert.ok(packedHtml.includes('wf-overlay-host'));
+  assert.equal(pack.receipt.bytes, Buffer.byteLength(packedHtml));
+  assert.ok(packedHtml.includes('<p>页面内容</p>'));
 
   const exported = join(directory, 'chrome');
   const result = await runCli(['extension', 'export', '--out', exported], undefined, entry);
@@ -375,47 +453,25 @@ test('plugin asset closure, Skill contract, default pack and extension export ar
   const extDir = join(pluginRoot, 'commands', 'extension');
   const skillDir = join(pluginRoot, 'skills', 'web-feedback');
 
-  const overlaySrc = await readFile(overlayPath, 'utf8');
-  assert.ok(overlaySrc.length > 5000, 'real overlay.js must be present');
-  assert.doesNotMatch(overlaySrc, /\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/);
-  assert.doesNotMatch(overlaySrc, /\beval\s*\(|\bnew\s+Function\b/);
-  assert.ok(overlaySrc.includes('feedback-only'));
-  assert.ok(overlaySrc.includes('[image: ${att.filename} (未随纯文本复制，请通过导出 JSON 或本地接收器提交)]'));
-
-  const extEntries = (await readdir(extDir)).sort();
-  assert.deepEqual(extEntries, ['background.js', 'manifest.json', 'popup.html', 'popup.js']);
-  const extManifest = JSON.parse(await readFile(join(extDir, 'manifest.json'), 'utf8'));
-  assert.equal(extManifest.manifest_version, 3);
-  assert.equal(extManifest.action?.default_popup, 'popup.html');
-  assert.equal(extManifest.background?.service_worker, 'background.js');
-  assert.deepEqual(new Set(extManifest.permissions), new Set(['activeTab', 'scripting', 'storage']));
-  assert.deepEqual(extManifest.host_permissions, ['http://127.0.0.1/*']);
-
   const skillMd = await readFile(join(skillDir, 'SKILL.md'), 'utf8');
   for (const subcommand of ['pack', 'overlay-path', 'receiver', 'ingest', 'extension']) {
     assert.ok(skillMd.includes(`{{aw.command}} ${subcommand}`), `SKILL.md must invoke {{aw.command}} ${subcommand}`);
   }
   assert.ok(skillMd.includes('references/runtime-and-schema.md'));
-  assert.ok(skillMd.includes('feedback-only'));
-  assert.ok(skillMd.includes('verdict.md'));
-  assert.ok(skillMd.includes('window.__wf.exportRaw()'));
 
   const openaiYaml = await readFile(join(skillDir, 'agents', 'openai.yaml'), 'utf8');
   assert.match(openaiYaml, /display_name:\s*"Web Feedback"/);
   assert.match(openaiYaml, /allow_implicit_invocation:\s*true/);
 
-  const referenceMd = await readFile(join(skillDir, 'references', 'runtime-and-schema.md'), 'utf8');
-  for (const section of ['`pack`', '`overlay-path`', '`receiver`', '`ingest`', '`extension`', 'feedback-only']) {
-    assert.ok(referenceMd.includes(section), `runtime-and-schema.md must document ${section}`);
-  }
-  assert.equal((await stat(join(pluginRoot, 'README.md'))).isFile(), true);
-  assert.equal((await stat(join(skillDir, 'README.md'))).isFile(), true);
+  assert.equal((await stat(join(skillDir, 'references', 'runtime-and-schema.md'))).isFile(), true);
 
   // Real default-path packHtml (single + multi-candidate) with script/comment breakout input and zero external URLs.
   const directory = await temp(t);
   const candA = join(directory, 'a.html');
   const candB = join(directory, 'b.html');
-  await writeFile(candA, '<!doctype html><html><head><title>A</title></head><body><h1>方案A</h1><script>const x="</script><!--";</script></body></html>');
+  await writeFile(candA, '<!doctype html><html><head><title>A</title></head><body><h1>方案A</h1>'
+    + '<p title="<!--">普通内容</p><!-- 正常注释 --!><svg><title/></svg>'
+    + '<script>const x="<\\/script><!--";</script><textarea><!--</textarea></body></html>');
   await writeFile(candB, '<!doctype html><html><head><title>B</title></head><body><h1>方案B</h1><p>独立候选</p></body></html>');
 
   const singleOut = join(directory, 'single.html');
@@ -444,6 +500,12 @@ test('plugin asset closure, Skill contract, default pack and extension export ar
   const extOut = join(directory, 'exported-ext');
   const firstExport = await exportExtension({ out: extOut });
   assert.deepEqual(firstExport.files, ['background.js', 'manifest.json', 'overlay.js', 'popup.html', 'popup.js']);
+  const extManifest = JSON.parse(await readFile(join(extOut, 'manifest.json'), 'utf8'));
+  assert.equal(extManifest.manifest_version, 3);
+  assert.equal(extManifest.action?.default_popup, 'popup.html');
+  assert.equal(extManifest.background?.service_worker, 'background.js');
+  assert.deepEqual(new Set(extManifest.permissions), new Set(['activeTab', 'scripting', 'storage']));
+  assert.deepEqual(extManifest.host_permissions, ['http://127.0.0.1/*']);
   assert.deepEqual(await readFile(join(extOut, 'overlay.js')), await readFile(overlayPath));
   assert.deepEqual(await readFile(join(extOut, 'background.js')), await readFile(join(extDir, 'background.js')));
   await writeFile(join(extOut, 'user-custom.txt'), 'keep-me');

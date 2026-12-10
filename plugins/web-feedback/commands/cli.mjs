@@ -77,7 +77,7 @@ async function run(route, values) {
     case 'receiver status':
       return receiverStatus(values.out);
     case 'receiver extend':
-      return extendReceiver(values.out, minutes(values.minutes));
+      return extendReceiver(values.out, minutes(values.minutes ?? '30'));
     case 'receiver stop':
       return stopReceiver(values.out);
     case 'ingest':

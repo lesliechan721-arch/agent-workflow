@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { lstat, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { basename, join } from 'node:path';
 import { FeedbackError, MAX_BODY_BYTES, readJson, sha256 } from './schema.mjs';
@@ -9,6 +10,47 @@ export const HARD_LIMIT_MS = 4 * IDLE_MS;
 const EXTENSION_ORIGIN = /^chrome-extension:\/\/[a-p]{32}$/;
 const CORS_METHODS = 'GET, POST, OPTIONS';
 const CORS_HEADERS = 'Authorization, Content-Type';
+const SESSION_OWNER = 'web-feedback';
+const SESSION_ID = /^wf-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const STOP_REASONS = ['user-stop', 'idle-timeout', 'hard-cap'];
+
+export async function readSession(outDir) {
+  const path = join(outDir, 'session.json');
+  const conflict = {
+    state: 'stale', code: 'sessionConflict',
+    detail: 'session.json 不是普通文件或无法确认归属。请检查并移开冲突文件，或换用新的输出目录。',
+  };
+  const damaged = { state: 'stale', detail: 'session.json 已损坏。' };
+  let session;
+  try {
+    const file = await lstat(path);
+    if (!file.isFile() || file.size > 8192) return conflict;
+    session = JSON.parse(await readFile(path, 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return { state: 'stopped', reason: 'not-running' };
+    if (error instanceof SyntaxError) return damaged;
+    throw error;
+  }
+  const validIdentity = typeof session?.sessionId === 'string' && SESSION_ID.test(session.sessionId)
+    && Number.isSafeInteger(session.pid) && session.pid > 0
+    && Number.isInteger(session.port) && isReceiverEndpoint(session.endpoint)
+    && session.endpoint === 'http://127.0.0.1:' + session.port
+    && typeof session.outDir === 'string' && session.outDir !== ''
+    && Number.isFinite(Date.parse(session.createdAt)) && Number.isFinite(Date.parse(session.expiresAt));
+  const validState = (session?.state === 'running' && typeof session.token === 'string' && /^[0-9a-f]{64}$/.test(session.token))
+    || (session?.state === 'stopped' && STOP_REASONS.includes(session.reason) && !Object.hasOwn(session, 'token'));
+  // Unmarked records from older receivers need both a full receiver identity and a valid state.
+  if (session?.owner === SESSION_OWNER || (session?.owner === undefined && validIdentity && validState)) {
+    return validIdentity && validState ? session : damaged;
+  }
+  return conflict;
+}
+
+export function assertSessionWritable(session) {
+  if (session.code === 'sessionConflict') {
+    throw new FeedbackError(session.code, session.detail, { status: 409, exitCode: 1 });
+  }
+}
 
 function send(response, status, body) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -74,6 +116,11 @@ export async function openReceiver({ outDir, idleMs = IDLE_MS, hardLimitMs = HAR
     return { ...session, expiresAt: new Date(expiresAt).toISOString() };
   }
 
+  async function saveSession(value) {
+    assertSessionWritable(await readSession(outDir));
+    await writeAtomic(sessionPath, JSON.stringify(value) + '\n');
+  }
+
   function armTimer() {
     clearTimeout(timer);
     timer = setTimeout(() => {
@@ -86,7 +133,7 @@ export async function openReceiver({ outDir, idleMs = IDLE_MS, hardLimitMs = HAR
     expiresAt = Math.min(hardDeadline, Math.max(expiresAt, deadline));
     armTimer();
     const value = snapshot();
-    save = save.catch(() => {}).then(() => writeAtomic(sessionPath, JSON.stringify(value) + '\n'));
+    save = save.catch(() => {}).then(() => saveSession(value));
     return save;
   }
 
@@ -103,7 +150,7 @@ export async function openReceiver({ outDir, idleMs = IDLE_MS, hardLimitMs = HAR
       void (async () => {
         await Promise.allSettled([...requests, save]);
         const { token: credential, ...terminal } = snapshot();
-        await writeAtomic(sessionPath, JSON.stringify({ ...terminal, state: 'stopped', reason }) + '\n');
+        await saveSession({ ...terminal, state: 'stopped', reason });
         resolveClosed();
       })().catch(rejectClosed);
     });
@@ -188,6 +235,7 @@ export async function openReceiver({ outDir, idleMs = IDLE_MS, hardLimitMs = HAR
   hardDeadline = createdAt + hardLimitMs;
   expiresAt = Math.min(hardDeadline, createdAt + idleMs);
   session = {
+    owner: SESSION_OWNER,
     state: 'running',
     sessionId,
     pid: process.pid,
@@ -198,7 +246,7 @@ export async function openReceiver({ outDir, idleMs = IDLE_MS, hardLimitMs = HAR
     token,
   };
   try {
-    await writeAtomic(sessionPath, JSON.stringify(snapshot()) + '\n');
+    await saveSession(snapshot());
   } catch (error) {
     server.close();
     for (const socket of sockets) socket.destroy();
