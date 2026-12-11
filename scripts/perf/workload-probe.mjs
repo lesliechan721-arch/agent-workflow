@@ -14,7 +14,6 @@ const PROBE_PRELOAD_URL = new URL('./workload-probe-preload.mjs', import.meta.ur
 const execFileAsync = promisify(execFile);
 
 export const FORBIDDEN_STARTUP_SUBSYSTEMS = [
-  'tui',
   'agent-skill-eval',
   'lifecycle',
   'recovery',

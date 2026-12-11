@@ -21,11 +21,11 @@ const clientSkillRoots = {
 const mainPlugins = ['human-content', 'frontend-design', 'decision-kit'];
 const mainTargets = ['claude', 'pi', 'codex', 'antigravity', 'generic'];
 const scenarios = {
-  batch: { plugins: mainPlugins, targets: mainTargets, declarations: 'empty', entry: 'tui' },
-  'single-codex': { plugins: ['agent-subagent'], targets: ['codex'], declarations: 'populated', entry: 'tui' },
-  'single-pi': { plugins: ['human-content'], targets: ['pi'], declarations: 'populated', entry: 'tui' },
+  batch: { plugins: mainPlugins, targets: mainTargets, declarations: 'empty', entry: 'cli' },
+  'single-codex': { plugins: ['agent-subagent'], targets: ['codex'], declarations: 'populated', entry: 'cli' },
+  'single-pi': { plugins: ['human-content'], targets: ['pi'], declarations: 'populated', entry: 'cli' },
   'public-cli': { plugins: mainPlugins, targets: mainTargets, declarations: 'empty', entry: 'cli' },
-  'larger-batch': { plugins: [...mainPlugins, 'agent-content-toolkit'], targets: mainTargets, declarations: 'empty', entry: 'tui' },
+  'larger-batch': { plugins: [...mainPlugins, 'agent-content-toolkit'], targets: mainTargets, declarations: 'empty', entry: 'cli' },
 };
 const hash = /^sha256:[a-f\d]{64}$/u;
 const gitObject = /^[a-f\d]{40}$/u;
@@ -95,7 +95,7 @@ function measurements(report) {
     .filter((row) => row.systemRole !== 'windows-job-helper');
   return {
     wallMs: report.wallMs, reviewMs: report.reviewMs, executeMs: report.executeMs,
-    sourceSyncMs: report.stages.sync.ms, tuiLoadMs: report.stages.load.ms,
+    sourceSyncMs: report.stages.sync.ms,
     workerCpuMicroseconds: Object.fromEntries(stages.map((stage) => [stage, report.stages[stage].cpuMicroseconds])),
     workerPeakRssKiB: report.host.workerPeakRssKiB,
     loadAverage: report.host.loadAverage,
@@ -133,8 +133,7 @@ export function verifySample(report, context) {
     && compareStable(report.measuredTargets) === compareStable(scenario.targets), 'Wrong requested targets or roots');
   check(report.userRoots.length === (populated ? 7 : 0) && report.projectRoots.length === (populated ? 2 : 0),
     'Wrong initial declaration counts');
-  check(scenario.entry === 'cli' ? report.cli?.exitCode === 0
-    : report.preview && !report.preview.errors.length && !report.preview.blockers.length, 'Review or public CLI failed');
+  check(report.cli?.exitCode === 0, 'Public CLI failed');
   const receipt = report.result;
   check(receipt?.ok, 'Overall receipt failed');
   const expectedTargets = roots.flatMap((root) => scenario.targets.map((target) => `${root}:${target}`)).sort();

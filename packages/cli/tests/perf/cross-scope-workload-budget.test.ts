@@ -50,9 +50,6 @@ const budgets = {
   'config-set-apply': {
     nativeRunnerCalls: 31, nativeListCallsPerScope: 10, fs: fsWork(22227, 1919, 1572, 4295),
   },
-  'tui-load-status': {
-    nativeRunnerCalls: 4, nativeListCallsPerScope: 1, fs: fsWork(6460, 460, 408, 1175),
-  },
 } satisfies Record<string, WorkloadBudget>;
 const nativeListScopes = ['project/aw-local', 'user/aw-local'] as const;
 

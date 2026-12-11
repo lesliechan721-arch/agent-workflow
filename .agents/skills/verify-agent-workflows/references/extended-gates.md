@@ -18,11 +18,11 @@
 | `authoring` | `pnpm run test:smoke:authoring:external` | 外部全新 Workspace v1 创建→插件构建→Catalog 构建→安装完整闭环（脱离 monorepo 依赖解析） | 作者工具、Catalog/Plugin manifest、安装器 |
 | `plugin-scripts` | `pnpm run test:smoke:plugin-scripts` | 真实插件脚本 staging、隔离 store 依赖闭包与 bundle 布局 | 插件脚本、`buildImports`、bundler |
 | `publish-catalog` | `pnpm run test:smoke:publish:catalog` | 本地裸 Git 远端 Catalog staging、publish（含 CI-First `publish ci` / `plan` / `apply`）、fetch 与 Git provider 消费（不连公网） | Catalog publisher、CI-First 发布工作流、source fetch/sync |
-| `perf-gate` | `pnpm run test:perf:gate` | 进程生命周期清理（POSIX 需允许 `ps` 进程表查询）+ 17 项确定性工作量/跨作用域/冷启动模块边界预算（`<repo>/scripts/perf/run-perf-gate.mjs` `EXPECTED_PERF_SUMMARY_NAMES`）+ fast unit 2-worker 墙钟基线（性能段串行 1 worker） | 并发/锁/跨作用域状态、启动加载边界、TUI Review 性能、进程树清理 |
+| `perf-gate` | `pnpm run test:perf:gate` | 进程生命周期清理（POSIX 需允许 `ps` 进程表查询）+ 13 项确定性工作量/跨作用域/冷启动模块边界预算（`<repo>/scripts/perf/run-perf-gate.mjs` `EXPECTED_PERF_SUMMARY_NAMES`）+ fast unit 2-worker 墙钟基线（性能段串行 1 worker） | 并发/锁/跨作用域状态、启动加载边界、进程树清理 |
 
 - 单插件确定性测试直接运行 `pnpm plugin:test <plugin> | --all`（在编译前先行校验缺参/非法参数；已完成正式构建时可用 `pnpm plugin:test:built <plugin> | --all`，支持 `--progress <verbose|summary>` 摘要降噪；当前含 `scripts.tests.node` 的插件包括 `agent-content-toolkit`、`agent-skill-toolkit`、`agent-subagent`、`aw-development-toolkit`、`aw-help`、`aw-skill-eval-runner`、`decision-kit`、`dev-workflow`、`git-toolkit`、`human-content`、`web-feedback`）。
 - 其他按需仓库检查与发布 smoke 入口：`pnpm run check:static`（统一聚合 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`）、`pnpm run test:types`、`pnpm run plugins:install`、`pnpm run test:workers`（含 `<repo>/scripts/test/root-test-coverage.test.mjs`、`<repo>/scripts/check-cross-os-paths.test.mjs` 与 `<repo>/plugins/browser-use/scripts/fixture.test.mjs`）、`pnpm --filter @lesliechan721/aw-plugin-core run generate:check`、`pnpm run test:smoke:publish:release`、`pnpm run test:smoke:bootstrap:catalog`、`pnpm run test:smoke:fetch`、`pnpm run test:release:automation`，以及 `pnpm run qualification:project-skills-provider` / `pnpm run qualification:project-consumers`；官方插件完整交付验证矩阵见 `<repo>/docs/maintainers/testing.md`。
-- 需要对比两份正式构建的离线 A/B 性能退坡时，使用 `pnpm perf:compare --base <A> --candidate <B>`（16 项对比工作量见 `<repo>/scripts/perf/compare-worker.mjs`）并按 `dev-benchmark` 方法审查结论（不纳入常规 `delivery` 功能门禁）。
+- 需要对比两份正式构建的离线 A/B 性能退坡时，使用 `pnpm perf:compare --base <A> --candidate <B>`（14 项对比工作量见 `<repo>/scripts/perf/compare-worker.mjs`）并按 `dev-benchmark` 方法审查结论（不纳入常规 `delivery` 功能门禁）。
 
 ## 2. 条件分支：真实宿主原生资格、Windows Job 与实时外部后端联调
 
