@@ -109,6 +109,12 @@ describe('Review profile reference validation', () => {
     } })).toThrow(/invalid array value/u)
   })
 
+  it('includes the expected top-level plugin-keyed shape when profile config entries are flat or non-objects', () => {
+    const shapeHint = /\{ "<plugin>": \{ "<key>": <value> \} \}/u
+    expect(() => normalizeReviewProfileConfig(['not-an-object'])).toThrow(shapeHint)
+    expect(() => normalizeReviewProfileConfig({ subagentCommands: [{ key: 'oracle' }] })).toThrow(shapeHint)
+  })
+
   it('checks complete dependency sources without exposing them in selected values and binds their effective interpretation', () => {
     const config = { 'review-profile': { sources: [{ id: 'remote', location: '/first' }], selected: 'remote' } }
     const resolved = resolveReviewPluginProfileConfig({ plugin, scope: 'user', keys: ['selected'], config })

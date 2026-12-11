@@ -131,13 +131,15 @@ function assertConfigValueShape(value: unknown, field: string): PluginConfigValu
   return assertConfigObject(value, field, true)
 }
 
+const reviewProfileConfigShapeHint = 'Expected top-level shape: { "<plugin>": { "<key>": <value> } }.'
+
 export function normalizeReviewProfileConfig(value: unknown): ReviewProfileConfig {
-  if (!isRecord(value)) throw new Error('Review profile config must be an object.')
+  if (!isRecord(value)) throw new Error(`Review profile config must be an object. ${reviewProfileConfigShapeHint}`)
   const entries = Object.entries(value).sort(([left], [right]) => compareText(left, right))
   const result: ReviewProfileConfig = {}
   for (const [plugin, rawConfig] of entries) {
     if (!safeIdPattern.test(plugin) || !isRecord(rawConfig)) {
-      throw new Error('Review profile config plugin entries must be named objects.')
+      throw new Error(`Review profile config plugin entries must be named objects. ${reviewProfileConfigShapeHint}`)
     }
     const config: Record<string, PluginConfigValue> = {}
     for (const [key, rawValue] of Object.entries(rawConfig).sort(([left], [right]) => compareText(left, right))) {

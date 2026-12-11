@@ -272,6 +272,49 @@ test('checker preserves unresolved/external pointers and rejects escaping/symlin
   assert.ok(unsafe.report.diagnostics.some(item => item.code === 'unsafe-node'));
 });
 
+test('checker canonicalizes symlinked ancestor parents while rejecting symlink root leaves and inner symlinks', async t => {
+  const parent = await fixture(t);
+  const realBase = path.join(parent, 'real');
+  const linkedBase = path.join(parent, 'linked');
+  const root = path.join(realBase, 'sample-skill');
+  await put(root, 'SKILL.md', skill('sample-skill', '', 'Read.'));
+  await symlink(realBase, linkedBase);
+
+  const viaAncestor = await jsonRun(check, path.join(linkedBase, 'sample-skill'));
+  assert.equal(viaAncestor.code, 0, JSON.stringify(viaAncestor.report));
+  assert.equal(viaAncestor.report.ok, true);
+  assert.equal(viaAncestor.report.complete, true);
+  assert.equal(viaAncestor.report.target, root);
+
+  const leafLink = path.join(parent, 'linked-skill');
+  await symlink(root, leafLink);
+  const viaLeaf = await jsonRun(check, leafLink);
+  assert.equal(viaLeaf.code, 2, JSON.stringify(viaLeaf.report));
+  assert.ok(viaLeaf.report.diagnostics.some(item => item.code === 'unsafe-path'));
+
+  await symlink(path.join(parent, 'outside'), path.join(root, 'inner-link'));
+  const viaAncestorWithInner = await jsonRun(check, path.join(linkedBase, 'sample-skill'));
+  assert.equal(viaAncestorWithInner.code, 1, JSON.stringify(viaAncestorWithInner.report));
+  assert.equal(viaAncestorWithInner.report.complete, false);
+  assert.ok(viaAncestorWithInner.report.diagnostics.some(item => item.code === 'unsafe-node'));
+
+  const dirA = path.join(parent, 'a');
+  const dirB = path.join(parent, 'b');
+  await put(path.join(dirA, 'sample-skill'), 'SKILL.md', skill('sample-skill', '', 'Read.'));
+  await put(path.join(dirB, 'sample-skill'), 'SKILL.md', 'missing frontmatter\n');
+  await mkdir(path.join(dirB, 'nested'), { recursive: true });
+  await symlink(path.join(dirB, 'nested'), path.join(dirA, 'link'));
+  const entryLink = path.join(parent, 'entry');
+  await symlink(dirA, entryLink);
+  const viaDotDotAfterSymlink = await jsonRun(check, [entryLink, 'link', '..', 'sample-skill'].join(path.sep));
+  assert.equal(viaDotDotAfterSymlink.code, 1, JSON.stringify(viaDotDotAfterSymlink.report));
+  assert.equal(viaDotDotAfterSymlink.report.target, path.join(dirB, 'sample-skill'));
+
+  const viaLeafTrailingDot = await jsonRun(check, `${leafLink}${path.sep}.`);
+  assert.equal(viaLeafTrailingDot.code, 2, JSON.stringify(viaLeafTrailingDot.report));
+  assert.ok(viaLeafTrailingDot.report.diagnostics.some(item => item.code === 'unsafe-path'));
+});
+
 test('checker bounded scans and invalid UTF-8 cannot report complete success', async t => {
   const parent = await fixture(t);
   const root = path.join(parent, 'sample-skill');
