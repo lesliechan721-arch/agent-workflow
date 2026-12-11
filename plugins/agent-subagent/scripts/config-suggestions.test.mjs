@@ -32,10 +32,26 @@ function recommendations(response) {
   return result;
 }
 
-test('native directory probes are limited to supported host profiles', async () => {
+test('native directory probes are limited to supported host profiles while generic still allows external executor probes', async () => {
   for (const profile of ['common', 'generic']) {
     assert.equal((await suggest({ ...request, profile, platform: profile }, { probe: assert.fail })).status, 'no-probe');
   }
+  const genericExternal = await suggest({
+    ...request,
+    profile: 'generic',
+    platform: 'generic',
+    dependencyValues: { executor: 'ext-codex' },
+    providerConfigValues: { subagentCommands: [{ key: 'ext-codex', adapter: 'codex' }] },
+  }, {
+    env: {},
+    probe: (executor) => {
+      assert.equal(executor.key, 'ext-codex');
+      assert.equal(executor.adapter, 'codex');
+      return frame([{ id: 'gpt-generic-ext', efforts: ['medium', 'high'], defaultEffort: 'medium', isDefault: true }]);
+    },
+  });
+  assert.equal(genericExternal.status, 'ok');
+  assert.deepEqual(genericExternal.items.map((item) => item.value), ['gpt-generic-ext']);
   for (const [platform, adapter] of [['codex', 'codex'], ['claude', 'claude-code'], ['antigravity', 'antigravity'],
     ...['opencode', 'pi', 'copilot', 'grok'].map((platform) => [platform, platform])]) {
     const result = await suggest({ ...request, profile: platform, platform }, { env: {}, probe: (e) => {

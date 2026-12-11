@@ -2,9 +2,9 @@
 
 本指南面向协助用户安装、配置与排错 `agent-subagent` 的 Agent。本插件**零必填配置、开箱即用**，在全 8 平台交付 `spawn-subagent`：
 
-- **7 个 Native 平台**（`codex`、`claude`、`antigravity`、`opencode`、`pi`、`copilot`、`grok`）：交付 `spawn-subagent` 与共享托管命令包 `<source/agent-subagent>`，调用入口按平台绑定为 `aw command run <source/agent-subagent>/<platform> -- <subcommand>`（7 个子命令：只读组 `inspect`/`list`/`wait`/`read`，有副作用组 `run`/`send`/`stop`）。未配置外部执行器且无自定义池或模型详情时，渲染器自动折叠为极简原生路径。
+- **全部 8 个本机平台**（7 个 Native：`codex`、`claude`、`antigravity`、`opencode`、`pi`、`copilot`、`grok` + 本机 `generic`）：均交付 `spawn-subagent` 与共享托管命令包 `<source/agent-subagent>`，调用入口按平台绑定为 `aw command run <source/agent-subagent>/<platform> -- <subcommand>`（含 `generic`，7 个子命令：只读组 `inspect`/`list`/`wait`/`read`，有副作用组 `run`/`send`/`stop`；宿主权限自动投影仅适用于支持托管命令权限的 Native 宿主，`generic` 自动跳过）。全 8 平台均支持 `common` 共享、`--platform <target>` 独立覆盖与 `native` 静态模型规则；未配置外部执行器且无自定义池或模型详情时，渲染器自动折叠为极简原生路径。
 - **Antigravity 原生调度**：顶层交互会话默认优先 `swarm`（用 `swarm models` 查看全量原生模型，完成后 `kill`），仅无头 CLI、嵌套子会话或请求点名内置 `TypeName` 时回退 `invoke_subagent`。
-- **`generic` 平台**：仅交付通用原生版 `spawn-subagent`，不含 AW 托管命令与外部执行器能力。
+- **`generic` 与离线导出边界**：本机 `generic` 不产出 `agents/openai.yaml`，同一 `AW_HOME` 下的第三方客户端共用 `generic` 平台快照与运行身份；配置期原生建议对 `generic` 返回 `no-probe`（查询外部执行器须传 `--dep executor=<key>`）。面向无 AW 环境的独立离线导出（`aw dev skill export`，覆盖全部 8 平台）自动识别 `skill.managed-commands` 不可用，忽略 `subagentCommands` 并导出零 `{{aw.command}}` 的纯原生版（保留 `native` 静态规则，同时在下游 `candidate-pool` 片段中剥离外部执行器并将受损 `strict` 池降级 `prefer`）。
 
 ## 顶层配置与分层模型
 
@@ -25,7 +25,7 @@
 
 - 在 `common` 层，仅可为外部执行器锁定 `model` 与 `efforts`（`native` 条目只能占位或写 `tiers`/`useWhen`）。
 - 需为某宿主 `native` 精确锁定 `model` 或 `efforts` 时，必须传入 `--platform <target>` 在对应平台层配置（Antigravity `native` 支持家族通配如 `gemini-4-carbon-*`）。
-- 查询实时模型与强度建议（含对象级复合建议与 `set` 建议；缺省 `--dep` 仅探测 `native` 且在 `common` 视图返回 `no-probe`，查外部执行器须传 `--dep executor=<key>`）：
+- 查询实时模型与强度建议（含对象级复合建议与 `set` 建议；缺省 `--dep` 仅探测 `native` 且在 `common` 与 `generic` 视图返回 `no-probe`，查外部执行器须传 `--dep executor=<key>`）：
 
 ```bash
 aw plugin config suggestions <source/agent-subagent> defaultPool.candidates --platform <target> --json

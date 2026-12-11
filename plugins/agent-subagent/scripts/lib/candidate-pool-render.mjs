@@ -48,9 +48,9 @@ export function renderCandidateTable(candidates) {
   return [columns, columns.map(() => '---'), ...rows].map((cells) => `| ${cells.join(' | ')} |`).join('\n');
 }
 
-export function projectPoolForPlatform(platform, pool) {
+export function projectPoolForPlatform(pool, { allowExternal = false } = {}) {
   if (!pool || !Array.isArray(pool.candidates) || pool.candidates.length === 0) return undefined;
-  if (platform !== 'generic') return pool;
+  if (allowExternal) return pool;
   const candidates = pool.candidates.filter(({ executor = 'native' }) => executor === 'native');
   const hasOverride = candidates.some(
     ({ model, tiers, efforts, useWhen }) =>
@@ -79,8 +79,8 @@ function needsTierGuidance(candidates, isPrefer) {
     || candidates.some(({ efforts }) => !Array.isArray(efforts) || efforts.length === 0);
 }
 
-export function renderCandidatePoolFragment({ platform, pool, params }) {
-  const effectivePool = projectPoolForPlatform(platform, pool);
+export function renderCandidatePoolFragment({ allowExternal = false, pool, params }) {
+  const effectivePool = projectPoolForPlatform(pool, { allowExternal });
   const prefix = params.listPrefix ?? '';
   const suffix = params.roleSuffix ? `；${params.roleSuffix}` : '';
   const indentPrefix = params.indent ? ' '.repeat(params.indent) : '';

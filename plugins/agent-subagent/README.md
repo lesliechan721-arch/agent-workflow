@@ -10,11 +10,12 @@
 aw plugin install agent-subagent --scope user
 ```
 
-- **7 个 Native 平台**（Codex、Claude Code、Antigravity、OpenCode、Pi、GitHub Copilot CLI、Grok Build）：均交付 `spawn-subagent` 技能及共享托管命令包 `<来源>/agent-subagent`，调用入口由 AW 按当前平台自动绑定为 `aw command run <来源>/agent-subagent/<platform> --`。
+- **全部 8 个本机目标**（7 个 Native 平台：Codex、Claude Code、Antigravity、OpenCode、Pi、GitHub Copilot CLI、Grok Build，以及本机 `generic` 通用目标）：均交付 `spawn-subagent` 技能与共享托管命令包 `<来源>/agent-subagent`，调用入口由 AW 按当前平台自动绑定为 `aw command run <来源>/agent-subagent/<platform> --`（含 `generic`：`aw command run <来源>/agent-subagent/generic --`）。全 8 平台均支持 `common` 共享与 `--platform <target>` 独立覆盖及平台级 `native` 静态规则；下游候选池在本机 `generic` 上完整保留外部执行器。
   - **Antigravity 原生调度**：顶层交互会话默认优先使用 `swarm`（涵盖只读调研、独立咨询与代码修改，直接通过 `swarm models` 查看原生全量模型，核验后 `kill` 清理）；仅无头 CLI、嵌套子会话或请求字面点名宿主内置 `TypeName` 时回退 `invoke_subagent`。
+  - **`generic` 宿主边界**：无固定原生客户端，不产出 `agents/openai.yaml`，跳过宿主命令审批权限自动投影，配置期原生模型探针返回 `no-probe`（外部执行器探测与运行时 `inspect` 正常可用）；同一 `AW_HOME` 下使用 `generic` 目录的第三方客户端共用 `generic` 快照与运行身份。
   - 全平台统一默认保留 `assets/task-instructions.md` 通用中性底线（原生内联核心底线、外部运行层自动前置注入），调用方专属角色或可重复的 `--instructions-file` 按序在其后附加，不注册原生专属角色。
-  - 未配置外部执行器且无自定义默认池或模型说明时，渲染器自动折叠为极简原生路径并省略外部执行与通讯文档。
-- **`generic` 通用平台**：交付纯通用版 `spawn-subagent` 与中性任务指令，不含 AW 托管命令与外部委派文档。
+  - 未配置外部执行器且无自定义默认池或模型规则详情时，渲染器自动折叠为极简原生路径并省略外部执行与通讯文档。
+- **离线导出降级（`aw dev skill export`，覆盖全部 8 平台）**：识别 `skill.managed-commands` 不可用时自动忽略 `subagentCommands`、输出零 `{{aw.command}}` 的纯原生 `spawn-subagent` 并保留 `native` 静态规则，同时在 `candidate-pool` 片段中剥离外部执行器并将受损的 `strict` 池降级为 `prefer`。
 
 ## 包含的 Skill
 
