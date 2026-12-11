@@ -255,6 +255,7 @@ pnpm release -- beta --all --cli-bump patch --catalog-bump patch --plugin <plugi
 #### 6.1.3 Actions 上的修复操作
 
 - CLI 部分成功时，在 `Release CLI` Actions 中选择 `repair-cli` 并填写原源码 tag。
+- 若遇 Sigstore/Rekor 透明日志故障导致 `TLOG_CREATE_ENTRY_ERROR`，可在 `repair-cli` 手动触发时勾选 `disable_provenance`（默认关闭，仅 `repair-cli` 允许）：继续走 OIDC Trusted Publishing，仅通过 `NPM_CONFIG_PROVENANCE=false` 跳过当次 provenance 生成，自动发布与默认修复仍保持开启。
 - 若五包均已发布且指纹一致、仅缺完成 tag，使用 `repair-cli-tag`。
 
 ---

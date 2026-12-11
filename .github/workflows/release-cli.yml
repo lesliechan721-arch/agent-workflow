@@ -19,6 +19,10 @@ on:
       tag:
         description: Existing release/cli/v... source tag for repair modes
         type: string
+      disable_provenance:
+        description: Skip npm provenance attestation (repair-cli only; emergency fallback during Sigstore outages)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -63,6 +67,7 @@ jobs:
       AW_TEST_WORKERS: ${{ vars.AW_TEST_WORKERS }}
       RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
       RELEASE_MODE: ${{ inputs.mode }}
+      RELEASE_DISABLE_PROVENANCE: ${{ github.event_name == 'workflow_dispatch' && inputs.disable_provenance == true && 'true' || 'false' }}
       CANDIDATE_DIGEST: ${{ needs.candidate.outputs.bundle_digest }}
       ARCHIVE_NAME: ${{ needs.candidate.outputs.archive_name }}
       GH_TOKEN: ${{ github.token }}
@@ -72,6 +77,11 @@ jobs:
       GIT_COMMITTER_NAME: aw-release[bot]
       GIT_COMMITTER_EMAIL: aw-release[bot]@users.noreply.github.com
     steps:
+      - name: Validate provenance override scope
+        if: env.RELEASE_DISABLE_PROVENANCE == 'true' && env.RELEASE_MODE != 'repair-cli'
+        run: |
+          echo "disable_provenance is only supported for workflow_dispatch mode repair-cli." >&2
+          exit 1
       - uses: actions/checkout@v6
         with:
           ref: ${{ env.RELEASE_TAG }}
@@ -127,6 +137,10 @@ jobs:
             '') ;;
             *) exit 1 ;;
           esac
+          if [ "$RELEASE_DISABLE_PROVENANCE" = "true" ]; then
+            echo "Warning: disabling npm provenance generation for this repair-cli run (NPM_CONFIG_PROVENANCE=false)."
+            export NPM_CONFIG_PROVENANCE=false
+          fi
           node scripts/release/actions-release.mjs publish --product cli --tag "$RELEASE_TAG" --archive ".release/actions/download/$ARCHIVE_NAME" --digest "$CANDIDATE_DIGEST" "${args[@]}"
       - name: Stage the final archive beside its digest
         if: always() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure')
