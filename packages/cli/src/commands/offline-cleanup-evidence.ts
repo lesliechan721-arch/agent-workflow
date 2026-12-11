@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
+import { isPathInside } from '@lesliechan721/aw-plugin-core/fs-entries';
 import fs from 'fs-extra';
 
 import type { PlatformName, Scope } from '../types.js';
@@ -109,12 +110,6 @@ export interface OfflineCleanupPlan {
   actions: OfflineCleanupPlanAction[];
 }
 
-function isPathInside(candidate: string, root: string): boolean {
-  const relative = path.relative(path.resolve(root), path.resolve(candidate));
-  return relative === ''
-    || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
-}
-
 function calculateOfflineCleanupPlanDigest(plan: OfflineCleanupPlan): string {
   return `sha256:${crypto.createHash('sha256').update(JSON.stringify(plan)).digest('hex')}`;
 }
@@ -185,7 +180,7 @@ export function offlineCleanupEvidenceFromInventory(options: {
         && reference.recoveryCandidate.nativeIdentity?.registrationId === `${options.pluginName}@${marketplaceIdentity.marketplaceName}`;
     }
     return reference.kind !== 'namespacedOwner'
-      || !marketplaceRoots.some((root) => isPathInside(reference.location, path.join(root, 'plugins', options.pluginName)));
+      || !marketplaceRoots.some((root) => isPathInside(path.resolve(root, 'plugins', options.pluginName), path.resolve(reference.location)));
   });
   const actions = ownedReferences.flatMap((reference): OfflineCleanupPlanAction[] => {
     if (isMarketplaceRoute && reference.kind === 'namespacedMarketplace' && !marketplaceIdentity.marketplaceName) return [];

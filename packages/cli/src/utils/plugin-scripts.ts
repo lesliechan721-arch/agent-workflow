@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import fs from 'fs-extra';
+import { isPathInside } from '@lesliechan721/aw-plugin-core/fs-entries';
 import type { DistributionName, NormalizedPluginManifest, PlatformTarget, PluginConfigValue, PluginMeta, Scope } from '../types.js';
 import { selectPluginConfigProfile } from '@lesliechan721/aw-plugin-core/manifest';
 import { redactString } from '../output/redact.js';
@@ -80,8 +81,7 @@ export async function resolveBundledPluginFilePath(options: { bundleRoot: string
   const bundleRoot = await fs.realpath(options.bundleRoot);
   const relativePath = options.pluginRelativePath.startsWith('./') ? options.pluginRelativePath.slice(2) : options.pluginRelativePath;
   const entryPath = await fs.realpath(path.join(bundleRoot, relativePath));
-  const relative = path.relative(bundleRoot, entryPath);
-  if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error(`${options.fieldName} resolves outside the plugin bundle root.`);
+  if (!isPathInside(bundleRoot, entryPath)) throw new Error(`${options.fieldName} resolves outside the plugin bundle root.`);
   return entryPath;
 }
 

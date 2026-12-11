@@ -37,7 +37,13 @@ test('OpenCode private executable copy stays inside its scope and preserves acqu
     const copied = await copyOpenCodeExecutable({ root: scope, launcher: { executable: source, prefix: [] } });
     assert.equal(copied.evidence.copiedSha256, sha256(bytes));
     assert.equal(copied.evidence.sourceSha256, sha256(bytes));
-    assert(!path.relative(scope, copied.executable).startsWith('..'));
+    const copiedRelative = path.relative(scope, copied.executable);
+    assert(
+      copiedRelative !== ''
+      && copiedRelative !== '..'
+      && !copiedRelative.startsWith(`..${path.sep}`)
+      && !path.isAbsolute(copiedRelative),
+    );
     assert.deepEqual(await fs.readFile(copied.executable), bytes);
     assert.deepEqual(await fs.readFile(source), bytes);
     await assert.rejects(copyOpenCodeExecutable({ root: scope, launcher: { executable: source, prefix: ['wrapper'] } }), /native-entry-required/);

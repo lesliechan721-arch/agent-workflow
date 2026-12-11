@@ -257,6 +257,7 @@ describe('built-in Eval provider registry', () => {
     }, { transport })).rejects.toThrow('inside evalRoot')
     await expect(runBuiltinEvalProvider('codex-conversation', {
       ...base,
+      // cross-os-path-ok: asserts raw '..' segment rejection before OS resolution (platform-invariant; remove only if raw '..' is allowed).
       workspacePath: `${nested}${path.sep}..${path.sep}workspace`,
     }, { transport })).rejects.toThrow("without '..'")
     await expect(runBuiltinEvalProvider('codex-conversation', {

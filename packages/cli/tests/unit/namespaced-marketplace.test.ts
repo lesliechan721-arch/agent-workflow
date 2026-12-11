@@ -1013,6 +1013,7 @@ describe('current platform marketplace identity', () => {
     expect(identity(await inventoryCatalogSourceReferences({ cwd, env: aliasedEnv, scope: 'user' }), 'claude', 'user'))
       .toEqual({ marketplaceName, nativeRegistration: true });
     // Agreement after normalization must never launder an invalid declaration.
+    // cross-os-path-ok: asserts raw '..' segment rejection before OS resolution (platform-invariant; remove only if raw '..' is allowed).
     await writeDeclaration(`${root}${path.sep}..${path.sep}${sourceId}`);
     expect(identity(await inventoryCatalogSourceReferences({ cwd, env: aliasedEnv, scope: 'user' }), 'claude', 'user'))
       .toEqual({ marketplaceIdentityUnresolved: true });

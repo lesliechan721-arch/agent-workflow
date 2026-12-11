@@ -2,6 +2,8 @@ import path from 'node:path'
 
 import fs from 'fs-extra'
 
+import { isPathInside } from './common.js'
+
 export type AwSkillEvalIsolation = 'standard' | 'strict'
 
 export interface AwSkillEvalTriggerSuite {
@@ -78,15 +80,6 @@ function strings(value: unknown, label: string): string[] {
   return value.map((entry, index) => string(entry, `${label}[${index}]`))
 }
 
-function isPathInsideOrEqual(root: string, candidate: string): boolean {
-  const relative = path.relative(root, candidate)
-  return relative === '' || (
-    relative !== '..'
-    && !relative.startsWith(`..${path.sep}`)
-    && !path.isAbsolute(relative)
-  )
-}
-
 function assertRealPathInside(
   boundary: string,
   candidate: string,
@@ -95,7 +88,7 @@ function assertRealPathInside(
 ): void {
   const canonicalBoundary = fs.realpathSync(boundary)
   const canonicalCandidate = fs.realpathSync(candidate)
-  if (!isPathInsideOrEqual(canonicalBoundary, canonicalCandidate)) {
+  if (!isPathInside(canonicalBoundary, canonicalCandidate)) {
     throw new Error(`${label} must stay inside the ${boundaryLabel}.`)
   }
 }

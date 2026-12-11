@@ -58,6 +58,8 @@ jobs:
         if: matrix.suite == 'unit'
       - run: pnpm check:plugin-skill-deps
         if: matrix.suite == 'unit'
+      - run: pnpm check:cross-os-paths
+        if: matrix.suite == 'unit'
       - name: Save failed test diagnostics
         if: failure()
         uses: actions/upload-artifact@v7

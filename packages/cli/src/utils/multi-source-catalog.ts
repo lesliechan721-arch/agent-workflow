@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import fs from 'fs-extra';
-import { copyFilterExcludingOsMetadata } from '@lesliechan721/aw-plugin-core/fs-entries';
+import { copyFilterExcludingOsMetadata, isPathInside as isPathInsideExact } from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import type {
   CatalogSourceId,
@@ -145,12 +145,7 @@ function isPathInside(rootDir: string, candidate: string): boolean {
   const comparableCandidate = process.platform === 'darwin' || process.platform === 'win32'
     ? candidate.toLowerCase()
     : candidate;
-  const relative = path.relative(comparableRoot, comparableCandidate);
-  return relative === '' || (
-    relative !== '..'
-    && !relative.startsWith(`..${path.sep}`)
-    && !path.isAbsolute(relative)
-  );
+  return isPathInsideExact(comparableRoot, comparableCandidate);
 }
 
 async function assertLeaseSafeString(

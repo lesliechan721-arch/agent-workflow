@@ -319,6 +319,7 @@ describe('confirmed Catalog retirement of shared native routes', () => {
     await fs.ensureDir(foreign);
     const link = path.join(path.dirname(f.market), 'alias');
     await fs.symlink(foreign, link, 'junction');
+    // cross-os-path-ok: asserts raw '..' segment rejection before OS resolution (platform-invariant; remove only if raw '..' is allowed).
     const source = [link, '..', path.basename(f.market)].join(path.sep);
     if (platform === 'codex') await upsertCodexMarketplaceFile(f.configPath(), 'aw-test', { source, sourceType: 'local' });
     if (platform === 'claude') await fs.outputJson(path.join(f.hostRoot, 'plugins', 'known_marketplaces.json'), {

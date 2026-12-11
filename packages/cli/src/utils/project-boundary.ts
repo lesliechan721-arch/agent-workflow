@@ -2,17 +2,13 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
 
+import { isPathInside } from '@lesliechan721/aw-plugin-core/fs-entries';
 import fs from 'fs-extra';
 
 import { resolveAwProjectRoot } from './plugin-config.js';
 import { realpathNative } from './state-paths.js';
 
 const execFileAsync = promisify(execFile);
-
-function isInsidePath(candidate: string, root: string): boolean {
-  const relative = path.relative(root, candidate);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
-}
 
 export async function assertCanonicalProjectManagedRoots(options: {
   cwd: string;
@@ -45,7 +41,7 @@ export async function assertCanonicalProjectManagedRoots(options: {
       if (!stats) break;
     }
     const realTarget = await realpathNative(targetRoot).catch(() => targetRoot);
-    if (!isInsidePath(realTarget, canonicalRepoRoot)) {
+    if (!isPathInside(canonicalRepoRoot, realTarget)) {
       throw new Error(`Project managed root realpath 越界：${targetRoot}`);
     }
   }

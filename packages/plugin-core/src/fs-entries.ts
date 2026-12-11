@@ -13,6 +13,32 @@ function asciiLowerCase(value: string): string {
   return value.replace(/[A-Z]/gu, (char) => char.toLowerCase());
 }
 
+export interface PathInsideOptions {
+  /** Whether `candidate === root` counts as inside (default: `true`). */
+  allowEqual?: boolean;
+  /** Path implementation to evaluate against (default: host `node:path`). */
+  pathApi?: Pick<typeof path, 'relative' | 'isAbsolute' | 'sep'>;
+}
+
+/**
+ * Cross-OS safe containment check for two comparable paths.
+ * Rejects parent traversal (`..` / `..${sep}...`) and Windows cross-drive
+ * relative results (`path.isAbsolute(relative)`), while accepting legitimate
+ * sibling names that start with two dots (such as `..foo`).
+ */
+export function isPathInside(
+  root: string,
+  candidate: string,
+  options: PathInsideOptions = {},
+): boolean {
+  const { allowEqual = true, pathApi = path } = options;
+  const relative = pathApi.relative(root, candidate);
+  if (relative === '') return allowEqual;
+  return relative !== '..'
+    && !relative.startsWith(`..${pathApi.sep}`)
+    && !pathApi.isAbsolute(relative);
+}
+
 /**
  * Pure basename check for OS-generated filesystem metadata files
  * (macOS Finder / AppleDouble, Windows Explorer, Linux KDE Dolphin).

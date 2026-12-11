@@ -1,7 +1,7 @@
 import path from 'node:path';
 
 import fs from 'fs-extra';
-import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
+import { isPathInside, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import type {
   MarketplaceManifest,
@@ -36,15 +36,6 @@ import { validateManagedCommandSourceClosure } from './managed-command-closure.j
 const NODE_RUNTIME_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
 export const CATALOG_MANIFEST_FILENAME = 'catalog-manifest.json';
 
-function isPathInsideOrEqual(parent: string, child: string): boolean {
-  const relative = path.relative(parent, child);
-  return relative === '' || (
-    relative !== '..' &&
-    !relative.startsWith(`..${path.sep}`) &&
-    !path.isAbsolute(relative)
-  );
-}
-
 function assertRelativeBundlePath(
   pluginRoot: string,
   relativePath: string,
@@ -56,13 +47,12 @@ function assertRelativeBundlePath(
   }
 
   const resolved = path.resolve(pluginRoot, relativePath);
-  const relativeToRoot = path.relative(pluginRoot, resolved);
-  if (relativeToRoot.startsWith('..') || path.isAbsolute(relativeToRoot)) {
+  if (!isPathInside(pluginRoot, resolved)) {
     throw new Error(`Invalid ${fieldName}: path escapes plugin root.`);
   }
 
   const expectedRoot = path.resolve(pluginRoot, expectedPrefix);
-  if (!isPathInsideOrEqual(expectedRoot, resolved)) {
+  if (!isPathInside(expectedRoot, resolved)) {
     throw new Error(`Invalid ${fieldName}: path must stay inside "${expectedPrefix}".`);
   }
 
@@ -85,12 +75,12 @@ async function assertRealBundlePath(
     throw new Error(`Invalid ${fieldName}: unable to resolve symlinks (${message}).`);
   }
 
-  if (!isPathInsideOrEqual(realPluginRoot, realResolvedPath)) {
+  if (!isPathInside(realPluginRoot, realResolvedPath)) {
     throw new Error(`Invalid ${fieldName}: resolved target escapes plugin root.`);
   }
 
   const expectedRoot = path.resolve(realPluginRoot, stripDotSlash(expectedPrefix));
-  if (!isPathInsideOrEqual(expectedRoot, realResolvedPath)) {
+  if (!isPathInside(expectedRoot, realResolvedPath)) {
     throw new Error(`Invalid ${fieldName}: resolved target must stay inside "${expectedPrefix}".`);
   }
 
@@ -381,8 +371,7 @@ async function validateRuntimeBareImportResolvesInBundle(
       throw new Error(`Invalid scripts.node runtime import "${specifier}": package is missing from bundle node_modules.`);
     }
 
-    const relativeToPluginRoot = path.relative(realPluginRoot, realPackageDir);
-    if (relativeToPluginRoot.startsWith('..') || path.isAbsolute(relativeToPluginRoot)) {
+    if (!isPathInside(realPluginRoot, realPackageDir)) {
       throw new Error(`Invalid scripts.node runtime import "${specifier}": package resolves outside the bundle.`);
     }
   }

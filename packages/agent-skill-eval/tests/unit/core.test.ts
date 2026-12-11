@@ -17,6 +17,7 @@ import {
   getSchemaDigest,
   runProviderProcess as runProviderProcessWithoutContainment,
 } from '../../src/index.js'
+import { isPathInside } from '../../src/common.js'
 
 const syntheticProcessPath = fileURLToPath(
   new URL('../../../../scripts/test/synthetic-process.mjs', import.meta.url),
@@ -234,5 +235,14 @@ describe('public Eval execution contracts', () => {
     expect(() => assertProviderProcessSupported('linux')).toThrow(
       'explicitly confirmed external containment',
     )
+  })
+
+  it('evaluates isPathInside safely for POSIX and Win32 path rules', () => {
+    expect(isPathInside('/a/b', '/a/b/..foo', { pathApi: path.posix })).toBe(true)
+    expect(isPathInside('/a/b', '/a', { pathApi: path.posix })).toBe(false)
+    expect(isPathInside('/a/b', '/a/b', { pathApi: path.posix, allowEqual: false })).toBe(false)
+    expect(isPathInside('C:\\a\\b', 'D:\\a\\b\\c', { pathApi: path.win32 })).toBe(false)
+    expect(isPathInside('C:\\a\\b', 'C:\\a\\b\\..foo', { pathApi: path.win32 })).toBe(true)
+    expect(isPathInside('C:\\a\\b', 'C:\\a', { pathApi: path.win32 })).toBe(false)
   })
 })

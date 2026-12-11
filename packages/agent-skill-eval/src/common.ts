@@ -7,11 +7,23 @@ export function sha256(data: string | NodeJS.ArrayBufferView): Digest {
   return `sha256:${createHash('sha256').update(data).digest('hex')}`
 }
 
-export function isPathInside(root: string, candidate: string): boolean {
-  const relative = path.relative(root, candidate)
+export interface PathInsideOptions {
+  allowEqual?: boolean
+  pathApi?: Pick<typeof path, 'relative' | 'isAbsolute' | 'sep'>
+}
+
+export function isPathInside(
+  root: string,
+  candidate: string,
+  options: PathInsideOptions = {},
+): boolean {
+  const { allowEqual = true, pathApi = path } = options
+  const relative = pathApi.relative(root, candidate)
+  if (relative === '') return allowEqual
   return (
-    relative === '' ||
-    (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`))
+    relative !== '..'
+    && !relative.startsWith(`..${pathApi.sep}`)
+    && !pathApi.isAbsolute(relative)
   )
 }
 

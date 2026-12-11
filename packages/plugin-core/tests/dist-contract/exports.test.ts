@@ -21,6 +21,7 @@ import {
   getAwCapabilityRegistry,
   PLATFORM_TARGETS,
   isOsMetadataFileName as isCoreOsMetadataFileName,
+  isPathInside as isCorePathInside,
   readDirectoryEntries as readCoreDirectoryEntries,
   readDirectoryEntriesSync as readCoreDirectoryEntriesSync,
   readDirectoryNames as readCoreDirectoryNames,
@@ -69,6 +70,7 @@ import {
 import {
   copyFilterExcludingOsMetadata,
   isOsMetadataFileName,
+  isPathInside,
   readDirectoryEntries,
   readDirectoryEntriesSync,
   readDirectoryNames,
@@ -89,10 +91,13 @@ describe('public package exports', () => {
   })
   it('shares cross-OS metadata directory helpers through the lightweight fs-entries entry', () => {
     expect(isOsMetadataFileName).toBe(isCoreOsMetadataFileName)
+    expect(isPathInside).toBe(isCorePathInside)
     expect(readDirectoryEntries).toBe(readCoreDirectoryEntries)
     expect(readDirectoryEntriesSync).toBe(readCoreDirectoryEntriesSync)
     expect(readDirectoryNames).toBe(readCoreDirectoryNames)
     expect(copyFilterExcludingOsMetadata).toBe(coreCopyFilterExcludingOsMetadata)
+    expect(isPathInside('C:\\a\\b', 'D:\\a\\b\\c', { pathApi: path.win32 })).toBe(false)
+    expect(isPathInside('C:\\a\\b', 'C:\\a\\b\\..foo', { pathApi: path.win32 })).toBe(true)
     expect(isOsMetadataFileName('.DS_Store')).toBe(true)
     expect(isOsMetadataFileName('Thumbs.db')).toBe(true)
     expect(isOsMetadataFileName('desktop.ini')).toBe(true)

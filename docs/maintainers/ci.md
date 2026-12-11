@@ -28,7 +28,7 @@
 CI 覆盖三个主流操作系统平台，固定使用 Node 24（另有 Linux Node 22 兼容验证）：
 
 - **Linux Node 22/24 普通测试**：每个 Node 版本包含一个 unit job 和一个 integration job，默认最多 4 workers：
-  - **Unit 入口**：名称 `Linux x64 / Node <22|24> / unit`，保留前置 `pnpm build`（部分真实作者验证单测依赖已构建的 Core 导出和 CLI dist 合同），然后运行 package 单元测试、`test:workers`，随后运行 `test:types`、`check:plugin-esm` 与 `check:plugin-skill-deps`。
+  - **Unit 入口**：名称 `Linux x64 / Node <22|24> / unit`，保留前置 `pnpm build`（部分真实作者验证单测依赖已构建的 Core 导出和 CLI dist 合同），然后运行 package 单元测试、`test:workers`，随后运行 `test:types`、`check:plugin-esm`、`check:plugin-skill-deps` 与 `check:cross-os-paths`。
   - **Integration 入口**：名称 `Linux x64 / Node <22|24> / integration`，保留前置 build 后运行完整 `pnpm test:integration`（含串行 `process-lifecycle`）；Node 24 在集成测试前执行一次 shipped Catalog User capability matrix 及 `pnpm eval:role-boundary:verify`（离线零模型 `agent-subagent` 公开角色边界契约）。
 - **macOS arm64 普通测试**：普通 integration 按历史耗时分为两个独立 runner，每片默认最多 2 workers；分片 2 随后串行运行 integration 中的 `process-lifecycle` 测试。
 - **Linux 插件环境**：Linux 插件测试执行一次正式构建，并将构建出的 CLI 严格配置到 `PATH` 中；随后通过 `pnpm plugin:test:built` 运行已有 runner，不重复编译。
