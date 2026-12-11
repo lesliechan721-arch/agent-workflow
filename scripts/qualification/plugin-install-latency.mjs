@@ -34,14 +34,14 @@ const targets = ['antigravity', 'claude', 'codex', 'copilot', 'generic', 'grok',
 const namePattern = /^[a-z0-9][a-z0-9-]*$/u;
 const usage = `Usage: node scripts/qualification/plugin-install-latency.mjs --build-root <built checkout>
   --catalog <local snapshot directory> --target <target>... --plugin <plugin>... [--output <JSON file>]
-  [--entry tui|cli] [--declarations populated|empty] [--source <id=local snapshot directory>...]
+  [--entry cli] [--declarations populated|empty] [--source <id=local snapshot directory>...]
   [--build-revision <commit>] [--expected-active-digest <sha256:digest>]
   [--expected-build-digest <sha256:digest>] [--sandbox-root <new isolated directory>]
 
 Repeat --plugin and --target for a batch. Bare plugin names select the official
 source from --catalog. Use source/name for another local snapshot from --source.
 Each invocation activates the snapshots in an isolated home and prepares and
-executes one User install. TUI and populated declarations are the defaults.
+executes one User install. CLI and populated declarations are the defaults.
 The report records buildArtifactDigest from the CLI, Plugin Core and Agent
 Skill Eval dist trees and package manifests. An expected build digest is
 checked before loading the build. The expected Active digest binds --catalog.
@@ -66,7 +66,7 @@ function readOptions(args) {
       target: { type: 'string', multiple: true },
       plugin: { type: 'string', multiple: true },
       source: { type: 'string', multiple: true, default: [] },
-      entry: { type: 'string', default: 'tui' },
+      entry: { type: 'string', default: 'cli' },
       declarations: { type: 'string', default: 'populated' },
       output: { type: 'string' },
       'expected-active-digest': { type: 'string' },
@@ -79,7 +79,7 @@ function readOptions(args) {
     || values.target.some((target) => !targets.includes(target))) {
     throw new Error('Supply a built checkout, local Catalog, targets and plugins. See --help.');
   }
-  if (!['tui', 'cli'].includes(values.entry) || !['populated', 'empty'].includes(values.declarations)) {
+  if (values.entry !== 'cli' || !['populated', 'empty'].includes(values.declarations)) {
     throw new Error('Choose a supported entry and declarations fixture. See --help.');
   }
   const catalogs = { [sourceId]: path.resolve(values.catalog) };
@@ -155,35 +155,10 @@ function diagnostic(value) {
   return { code: value.code, ...(value.message ? { message: value.message } : {}) };
 }
 
-function receiptEvidence(receipt) {
-  return {
-    ok: receipt.ok,
-    declarationChanged: receipt.declarationChanged,
-    outputsMayHaveChanged: receipt.outputsMayHaveChanged,
-    selection: receipt.selection,
-    errors: receipt.errors.map(diagnostic),
-    blockers: receipt.blockers.map(diagnostic),
-    recoveryActions: receipt.recoveryActions,
-    targets: receipt.targetResults.map((target) => ({
-      pluginId: target.pluginId,
-      agent: target.agent,
-      scope: target.scope,
-      execution: target.execution,
-      observation: target.observation,
-      content: target.content,
-      delivery: target.delivery,
-      blockers: target.blockers.map(diagnostic),
-      recoveryActions: target.recoveryActions,
-      backendDiagnostics: (target.deploymentReceipts ?? target.backend?.deploymentReceipts ?? [])
-        .flatMap((deployment) => (deployment.diagnostics ?? []).map(diagnostic)),
-    })),
-  };
-}
-
 async function sample(input, env, project) {
   const { buildRoot, measuredTargets, selectors, expectedActiveDigest, expectedBuildDigest } = input;
   const populated = input.declarations === 'populated';
-  const stages = { sync: stageEvidence(), load: stageEvidence(), review: stageEvidence(),
+  const stages = { sync: stageEvidence(), review: stageEvidence(),
     execute: stageEvidence(), discovery: stageEvidence() };
   const report = {
     schemaVersion: 1,
@@ -208,7 +183,6 @@ async function sample(input, env, project) {
     error: null,
   };
   let phase = 'setup';
-  let controller;
   let measuredReceipt;
   const restore = [];
   const isolatedRoot = path.dirname(project);
@@ -254,12 +228,10 @@ async function sample(input, env, project) {
       throw new Error(`Expected build digest ${expectedBuildDigest}, got ${report.buildArtifactDigest}.`);
     }
     const [
-      { createCliExecutionContext }, { createConsoleTuiV4Controller },
       { getDefaultNativeCliRunner, retainNativeCliRunnerBackend }, { discoverPlatform },
       { syncCatalogSourceGeneration }, { readCatalogGenerationState }, { readCliPackageInfo },
       { catalogPathProviderInternal }, { catalogGitProviderInternal }, { installConcurrencyLimits },
     ] = await Promise.all([
-      fromBuild('commands/runtime.js'), fromBuild('tui/controller-runtime.js'),
       fromBuild('utils/native-cli.js'), fromBuild('platforms/discovery.js'),
       fromBuild('utils/catalog-generation-service.js'), fromBuild('utils/catalog-generation-state.js'),
       fromBuild('utils/local-marketplace.js'), fromBuild('utils/path-catalog-provider.js'),
@@ -382,7 +354,7 @@ async function sample(input, env, project) {
       reporter: { event: async () => {}, notice: async () => {} },
       debugLogger: { async log({ type, data }) {
         if (type !== 'performance:stage' || (phase !== 'review' && phase !== 'execute')) return;
-        if (input.entry === 'cli' && phase === 'review' && data?.name === 'recovery.lock.wait' && data.phase === 'start') {
+        if (phase === 'review' && data?.name === 'recovery.lock.wait' && data.phase === 'start') {
           finishTiming('review', cliTiming);
           cliTiming = startTiming('execute');
         }
@@ -399,54 +371,31 @@ async function sample(input, env, project) {
         });
       } },
     };
-    if (input.entry === 'cli') {
-      const { runCli } = await fromBuild('index.js');
-      let stdout = '';
-      let stderr = '';
-      const argv = ['plugin', 'install', ...selectors, '--scope', 'user', '--yes', '--json',
-        ...measuredTargets.flatMap((target) => ['--target', target])];
-      cliTiming = startTiming('review');
-      try {
-        report.cli = { exitCode: await runCli(argv, { ...runtime, interactive: false,
-          io: { stdout: (text) => { stdout += text; }, stderr: (text) => { stderr += text; } } }), argv, stderr };
-      } finally {
-        finishTiming(phase, cliTiming);
-      }
-      measuredReceipt = JSON.parse(stdout);
-      const data = measuredReceipt.data;
-      // The benchmark can be pointed at an independently built historical arm.
-      const targets = data.schemaVersion === undefined ? data.targetResults.map(target => ({ ...target, agent: target.target }))
-        : data.nodeResults.map(({ pluginId, target, scope, execution, postAssessment }) => {
-          const root = data.rootResults.find(row => row.pluginId === pluginId && row.target === target && row.requirementScope === scope);
-          return { pluginId, agent: target, scope, execution,
-            observation: postAssessment?.deployments.length && postAssessment.deployments.every(unit => unit.observationStatus === 'observed')
-              ? 'verified' : 'unknown',
-            content: root?.satisfaction === 'satisfied' ? 'satisfied' : 'unknown',
-          };
-        });
-      report.result = { ok: measuredReceipt.status === 'success', diagnostics: measuredReceipt.diagnostics, targets };
-    } else {
-      controller = createConsoleTuiV4Controller(createCliExecutionContext(runtime));
-      await timed('load', () => controller.load());
-      if (controller.snapshot.phase !== 'ready') {
-        throw new Error(`TUI failed to load: ${controller.snapshot.loadError?.code ?? controller.snapshot.phase}.`);
-      }
-      const plan = await timed('review', () => controller.prepareScopedTask({
-        kind: 'recovery', command: 'install', scope: 'user', selectors,
-      }));
-      report.preview = receiptEvidence(plan.plan.receipt);
-      report.completePreviewReceipt = structuredClone(plan.plan.receipt);
-      const outcome = await timed('execute', () => controller.executeScopedTask(plan));
-      if (outcome.kind !== 'recovery') {
-        if (outcome.kind === 'recoveryReview') await controller.discardScopedPlan(outcome.plan);
-        throw new Error(`Warm install returned ${outcome.kind} and did not finish in one Review.`);
-      }
-      measuredReceipt = outcome.receipt;
-      report.result = receiptEvidence(measuredReceipt);
-      const { inventoryRecoveryActions } = await fromBuild('commands/public-lifecycle-result.js');
-      const diagnostics = measuredReceipt.targetResults.flatMap((item) => [...item.blockers, ...(item.reasons ?? [])]);
-      report.result.manualRecoveryActions = inventoryRecoveryActions(diagnostics);
+    const { runCli } = await fromBuild('index.js');
+    let stdout = '';
+    let stderr = '';
+    const argv = ['plugin', 'install', ...selectors, '--scope', 'user', '--yes', '--json',
+      ...measuredTargets.flatMap((target) => ['--target', target])];
+    cliTiming = startTiming('review');
+    try {
+      report.cli = { exitCode: await runCli(argv, { ...runtime, interactive: false,
+        io: { stdout: (text) => { stdout += text; }, stderr: (text) => { stderr += text; } } }), argv, stderr };
+    } finally {
+      finishTiming(phase, cliTiming);
     }
+    measuredReceipt = JSON.parse(stdout);
+    const data = measuredReceipt.data;
+    // The benchmark can be pointed at an independently built historical arm.
+    const targets = data.schemaVersion === undefined ? data.targetResults.map(target => ({ ...target, agent: target.target }))
+      : data.nodeResults.map(({ pluginId, target, scope, execution, postAssessment }) => {
+        const root = data.rootResults.find(row => row.pluginId === pluginId && row.target === target && row.requirementScope === scope);
+        return { pluginId, agent: target, scope, execution,
+          observation: postAssessment?.deployments.length && postAssessment.deployments.every(unit => unit.observationStatus === 'observed')
+            ? 'verified' : 'unknown',
+          content: root?.satisfaction === 'satisfied' ? 'satisfied' : 'unknown',
+        };
+      });
+    report.result = { ok: measuredReceipt.status === 'success', diagnostics: measuredReceipt.diagnostics, targets };
     report.completeReceipt = measuredReceipt;
     const discoveries = await timed('discovery', () => Promise.all(measuredTargets.map(async (target) => {
       const discovery = await discoverPlatform(target, { cwd: project, env, runner: countedRunner });
@@ -470,8 +419,8 @@ async function sample(input, env, project) {
     report.skillOutputs = await readSkillOutputs(catalogs,
       [...new Set([...selectors, ...report.result.targets.map((target) => target.pluginId)])], isolatedRoot);
     if (measuredTargets.includes('codex')) report.installedRoleDigests = await readCodexRoleDigests(env.CODEX_HOME);
-    const nativeTargets = input.entry === 'tui' ? measuredReceipt.targetResults
-      : measuredReceipt.data.schemaVersion === undefined ? measuredReceipt.data.targetResults : measuredReceipt.data.nodeResults;
+    const nativeTargets = measuredReceipt.data.schemaVersion === undefined
+      ? measuredReceipt.data.targetResults : measuredReceipt.data.nodeResults;
     report.nativePackages = await readNativePackages(nativeTargets, isolatedRoot);
     if (!stages.review.transportScans) throw new Error('No complete Active transport digest was observed during Review.');
     if ([stages.review, stages.execute].some((stage) => Object.values(stage.providerCalls).some(Boolean))) {
@@ -481,13 +430,7 @@ async function sample(input, env, project) {
     report.error = { phase, code: error.code ?? error.name, message: error.message };
   } finally {
     phase = 'teardown';
-    try {
-      await controller?.dispose();
-    } catch (error) {
-      report.error ??= { phase, code: error.code ?? error.name, message: error.message };
-    } finally {
-      for (const dispose of restore.reverse()) dispose();
-    }
+    for (const dispose of restore.reverse()) dispose();
   }
   const { review, execute } = stages;
   report.host.workerPeakRssKiB = process.resourceUsage().maxRSS;

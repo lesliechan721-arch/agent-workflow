@@ -19,7 +19,7 @@ const nativeClients = ['codex', 'pi', 'claude'];
 const batch = {
   targets: ['claude', 'pi', 'codex', 'generic'],
   plugins: ['human-content', 'frontend-design', 'decision-kit'],
-  declarations: 'empty', entry: 'tui',
+  declarations: 'empty', entry: 'cli',
 };
 const selectors = {
   query: { name: 'SHARED_NATIVE_PROBE_PLATFORMS', file: 'platforms/discovery' },
