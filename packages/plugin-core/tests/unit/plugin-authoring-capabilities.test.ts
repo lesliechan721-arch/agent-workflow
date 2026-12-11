@@ -80,6 +80,7 @@ describe('plugin authoring capability structure registry', () => {
     expect(getPluginAuthoringAcceptedValues('platform-capabilities', 'schemaVersion')).toEqual([3])
     expect(getPluginAuthoringAcceptedValues('platform-capabilities', 'agentNamingMode')).toEqual(['host-plugin', 'aw-prefix', 'unsupported'])
     expect(getPluginAuthoringAcceptedValues('platform-capabilities', 'status')).toEqual(['supported', 'unsupported'])
+    expect(getPluginAuthoringAcceptedValues('platform-capabilities', 'features.skill.managed-commands')).toEqual(['aw.managed-commands.v3'])
     expect(getPluginAuthoringAcceptedValues('platform-components', 'components[].kind')).toEqual(['skill', 'mcp', 'agent', 'hook', 'instruction'])
     expect(() => getPluginAuthoringAcceptedValues('artifacts', 'artifacts.targets[].target')).toThrow()
   })

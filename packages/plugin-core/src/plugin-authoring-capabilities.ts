@@ -205,7 +205,7 @@ const registry = {
       entries: [
         { field: 'command', type: 'single shared plugin command declaration; requires aw.managed-commands.v3', required: 'kind: command' },
         { field: 'command.sourceDir', type: './ plugin-relative ordinary directory; no links, .aw, or protected/author-only content', required: true },
-        { field: 'command.platforms', type: 'host only; defaults to all supported targets; platform snapshots allow only Native targets; generic requires aw.managed-commands-generic.v1', required: false, acceptedValues: PLATFORM_TARGETS },
+        { field: 'command.platforms', type: 'host only; defaults to all supported targets; generic requires aw.managed-commands-generic.v1', required: false, acceptedValues: PLATFORM_TARGETS },
         { field: 'command.mode', type: 'enum', required: true, acceptedValues: ['static', 'dynamic'] },
         { field: 'command.routes', type: '{subcommands?,fallback?}; empty routes allowed', required: 'static' },
         { field: 'command.routes.subcommands', type: 'named CommandLaunch[]; unique case-sensitive names; default []', required: false },
