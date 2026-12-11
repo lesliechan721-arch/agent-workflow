@@ -52,6 +52,7 @@ const codexRuleFields = ['pattern', 'decision', 'match', 'not_match', 'justifica
 const codexStringEscapes: Record<string, string> = { a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };
 type CodexLiteral = string | boolean | CodexLiteral[];
 type CodexPrefixRule = { action: typeof codexDecisions[keyof typeof codexDecisions]; pattern: (string | string[])[] };
+type ParsedCodexPrefixRule = { rule: CodexPrefixRule; hasUnverifiedFields: boolean };
 type CodexStatement = { tokens: string[]; indent: number; inlineSuite: boolean; bindsRuleName: boolean };
 
 const codexToken = /"""(?:\\[\s\S]|(?!""")[^\\])*"""|'''(?:\\[\s\S]|(?!''')[^\\])*'''|"(?!"")(?:[^"\\\r\n]|\\(?:\r\n|[\s\S]))*"|'(?!'')(?:[^'\\\r\n]|\\(?:\r\n|[\s\S]))*'|#[^\r\n]*|\\(?:\r\n?|\n)|\r\n?|\n|[ \t]+|[A-Za-z_]\w*|[=!<>]=|(?:\/\/|<<|>>|[-+*/%&|^])=|[\s\S]/gu;
@@ -124,7 +125,7 @@ function* codexStatements(contents: string): Generator<CodexStatement | null> {
   else if (tokens.length) yield finishStatement();
 }
 
-function readCodexPrefixRule(tokens: string[]): CodexPrefixRule | undefined {
+function readCodexPrefixRule(tokens: string[]): ParsedCodexPrefixRule | undefined {
   let position = 0;
   const unsupported = (): never => { throw new SyntaxError('Unsupported Codex rule syntax.'); };
   const peek = () => tokens[position];
@@ -181,7 +182,8 @@ function readCodexPrefixRule(tokens: string[]): CodexPrefixRule | undefined {
     if (!Array.isArray(pattern) || !pattern.length || !pattern.every(isPatternToken)
       || typeof decision !== 'string' || !Object.hasOwn(codexDecisions, decision)
       || (fields.has('canonical_matching') && fields.get('canonical_matching') !== false)) return undefined;
-    return { action: codexDecisions[decision as keyof typeof codexDecisions], pattern };
+    const hasUnverifiedFields = [...fields.keys()].some((field) => field !== 'pattern' && field !== 'decision');
+    return { rule: { action: codexDecisions[decision as keyof typeof codexDecisions], pattern }, hasUnverifiedFields };
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
     return undefined;
@@ -189,22 +191,25 @@ function readCodexPrefixRule(tokens: string[]): CodexPrefixRule | undefined {
 }
 
 // Inspect independent declarative calls. Other Starlark leaves the file partially unverified.
-function readCodexPrefixRules(contents: string): { rules: CodexPrefixRule[]; incomplete: boolean } {
+function readCodexPrefixRules(contents: string): { rules: CodexPrefixRule[]; incomplete: boolean; hasUnverifiedFields: boolean } {
   const rules: CodexPrefixRule[] = [];
   let incomplete = false;
+  let hasUnverifiedFields = false;
   let functionIndent: number | undefined;
   for (const statement of codexStatements(contents)) {
-    if (!statement) return { rules, incomplete: true };
+    if (!statement) return { rules, incomplete: true, hasUnverifiedFields };
     const { tokens, indent, inlineSuite, bindsRuleName } = statement;
     if (functionIndent !== undefined && (indent > functionIndent || (indent === functionIndent && inlineSuite))) continue;
     functionIndent = tokens[0] === 'def' ? indent : undefined;
     // A module binding shadows the builtin throughout the file.
-    if (bindsRuleName) return { rules: [], incomplete: true };
-    const rule = indent === 0 && !inlineSuite && tokens[0] === 'prefix_rule' ? readCodexPrefixRule(tokens) : undefined;
-    if (rule) rules.push(rule);
-    else incomplete = true;
+    if (bindsRuleName) return { rules: [], incomplete: true, hasUnverifiedFields };
+    const parsed = indent === 0 && !inlineSuite && tokens[0] === 'prefix_rule' ? readCodexPrefixRule(tokens) : undefined;
+    if (parsed) {
+      rules.push(parsed.rule);
+      hasUnverifiedFields ||= parsed.hasUnverifiedFields;
+    } else incomplete = true;
   }
-  return { rules, incomplete };
+  return { rules, incomplete, hasUnverifiedFields };
 }
 
 export function reviewInvocationPlatforms(record?: {
@@ -318,11 +323,14 @@ export async function inspectManagedCommandRouteChanges(options: {
         continue;
       }
       if (!entry.isFile()) continue;
+      let bytes: Buffer | undefined;
       try {
-        const bytes = await fs.readFile(file);
-        codexEvidence.update(JSON.stringify([file, bytes.length])).update(bytes);
-        hasCodexEvidence = true;
-        const { rules, incomplete } = readCodexPrefixRules(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+        bytes = await fs.readFile(file);
+        const { rules, incomplete, hasUnverifiedFields } = readCodexPrefixRules(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+        if (incomplete || hasUnverifiedFields) {
+          codexEvidence.update(JSON.stringify([file, bytes.length])).update(bytes);
+          hasCodexEvidence = true;
+        }
         if (incomplete) review.permissionReadFailures.push(file);
         for (const { action, pattern } of rules) {
           const matchingPrefixes = new Map<string, string[]>();
@@ -343,7 +351,13 @@ export async function inspectManagedCommandRouteChanges(options: {
             }
           }
         }
-      } catch (error) { readFailure(error, file); }
+      } catch (error) {
+        if (bytes) {
+          codexEvidence.update(JSON.stringify([file, bytes.length])).update(bytes);
+          hasCodexEvidence = true;
+        }
+        readFailure(error, file);
+      }
     }
   }
   if (hasCodexEvidence) review.codexRulesDigest = codexEvidence.digest('hex');

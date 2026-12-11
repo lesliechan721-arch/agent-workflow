@@ -186,6 +186,48 @@ prefix_rule(pattern = ${JSON.stringify(argv)}, decision = "allow")
     expect(updated.codexRulesDigest).not.toBe(reviewed.codexRulesDigest);
   });
 
+  it('ignores pure unrelated Codex rules while still binding unverified fields and unparsed Starlark changes', async () => {
+    const cwd = isolated.layout.fixtureCwd;
+    const env = isolated.env;
+    const selector = 'fixture/web-feedback';
+    const options = { selector, cwd, env, after: normalizeCommandRoutes({
+      subcommands: [{ name: 'check', runner: 'node', entry: 'tool.mjs' }],
+    }) };
+    const before = await inspectManagedCommandRouteChanges(options);
+    expect(before.affectedPermissions).toEqual([]);
+    expect(before.codexRulesDigest).toBeUndefined();
+
+    // A sibling plugin writing its own pure pattern+decision rules must not stale this plugin's review.
+    const rulesFile = path.join(getCodexHome(env), 'rules', 'aw-managed.rules');
+    await fs.outputFile(rulesFile, 'prefix_rule(pattern = ["aw", "command", "run", "fixture/other-plugin", "--", "run"], decision = "allow")\n');
+    const afterSibling = await inspectManagedCommandRouteChanges(options);
+    expect(afterSibling).toEqual(before);
+
+    // Rules with host-validated unprojected fields (match/not_match/justification) must bind codexRulesDigest
+    // so a change that makes Codex reject the file invalidates Review, without falsely flagging permissionReadFailures.
+    await fs.outputFile(rulesFile, 'prefix_rule(pattern = ["aw", "command", "run", "fixture/other-plugin", "--", "run"], decision = "allow", match = ["aw command run fixture/other-plugin -- run"])\n');
+    const validMatch = await inspectManagedCommandRouteChanges(options);
+    expect(validMatch.permissionReadFailures).toEqual([]);
+    expect(validMatch.codexRulesDigest).toBeDefined();
+
+    await fs.outputFile(rulesFile, 'prefix_rule(pattern = ["aw", "command", "run", "fixture/other-plugin", "--", "run"], decision = "allow", match = ["git status"])\n');
+    const invalidMatch = await inspectManagedCommandRouteChanges(options);
+    expect(invalidMatch.permissionReadFailures).toEqual([]);
+    expect(invalidMatch.codexRulesDigest).toBeDefined();
+    expect(invalidMatch.codexRulesDigest).not.toBe(validMatch.codexRulesDigest);
+
+    // An incomplete Starlark file must still enter permissionReadFailures and bind codexRulesDigest.
+    await fs.outputFile(rulesFile, 'if True:\n  prefix_rule(pattern = ["aw"], decision = "allow")\n');
+    const incompleteA = await inspectManagedCommandRouteChanges(options);
+    expect(incompleteA.permissionReadFailures).toEqual([rulesFile]);
+    expect(incompleteA.codexRulesDigest).toBeDefined();
+
+    await fs.outputFile(rulesFile, 'if False:\n  prefix_rule(pattern = ["aw"], decision = "allow")\n');
+    const incompleteB = await inspectManagedCommandRouteChanges(options);
+    expect(incompleteB.permissionReadFailures).toEqual([rulesFile]);
+    expect(incompleteB.codexRulesDigest).not.toBe(incompleteA.codexRulesDigest);
+  });
+
   it('reviews OpenCode rule changes in the selected scope and keeps the native pattern visible', async () => {
     const cwd = isolated.layout.fixtureCwd;
     const env = { ...isolated.env, OPENCODE_CONFIG_DIR: path.join(cwd, 'alternate-global') };

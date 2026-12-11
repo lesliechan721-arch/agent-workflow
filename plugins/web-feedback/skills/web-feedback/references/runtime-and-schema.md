@@ -22,7 +22,7 @@
   --out <compare.html> --json
 ```
 
-- **默认值与约束**：`--selection-mode` 默认 `single`；候选 `ID` 必须唯一且不含 `:` 或 `=`；`--input` 与 `--candidate` 互斥，多候选至少传 2 个。输出 HTML 零外部 `http(s)://` 请求，切换候选保留各自滚动与内部交互状态，浮层内置单行配对码入口支持直连本机 `receiver`。
+- **默认值与约束**：`--selection-mode` 默认 `single`；候选 `ID` 必须唯一且不含 `:` 或 `=`；`--input` 与 `--candidate` 互斥，多候选至少传 2 个。输出 HTML 零外部 `http(s)://` 请求，磁盘文件始终不含接收器 token，切换候选保留各自滚动与内部交互状态；浮层与落盘 Markdown 在多候选场景统一标注「方案 A / 方案 B」编号（JSON 仍保留原始 `id`），汇总卡中「连接接收器」入口支持粘贴单行配对码直连本机 `receiver`。`pack` 与 `--serve` 均仅面向**可信的本地原型 HTML**。
 - **成功输出**：`{ "ok": true, "mode": "standalone" | "compare", "out": "<abs-path>", "candidates": ["A", "B"], "bytes": 48210 }`（单页模式 `"candidates": []`）。
 - **典型错误**：缺少输入文件返回 exit `1`、`code: "inputNotFound"`；输入 HTML 末尾停留在未闭合标签/注释/脚本内返回 exit `1`、`code: "invalidHtmlInput"`；参数冲突或格式非法返回 exit `2`、`code: "invalidArguments"`。
 
@@ -37,21 +37,32 @@
 ### 1.3 `receiver` — 短期本地回环接收器
 
 ```bash
-{{aw.command}} receiver start --out <dir> [--ttl-minutes <n>] --json
+{{aw.command}} receiver start --out <dir> [--serve <packed.html> [--open]] [--ttl-minutes <n>] --json
+{{aw.command}} receiver wait --out <dir> [--cursor <token>] [--timeout-ms <ms>] --json
 {{aw.command}} receiver status --out <dir> --json
 {{aw.command}} receiver extend --out <dir> [--minutes <n>] --json
 {{aw.command}} receiver stop --out <dir> --json
 ```
 
 - **`start`**：仅绑定 `127.0.0.1` 随机端口，默认空闲超时 `60` 分钟、累计硬上限 `4` 小时。
-  - 成功返回：`{ "ok": true, "sessionId": "wf-...", "endpoint": "http://127.0.0.1:<port>", "pairCode": "http://127.0.0.1:<port>#<token>", "outDir": "<abs-dir>", "expiresAt": "<ISO-8601>" }`（不加 `--json` 直接输出 `pairCode`）。
+  - **常规模式**：成功返回 `{ "ok": true, "sessionId": "wf-...", "endpoint": "http://127.0.0.1:<port>", "pairCode": "http://127.0.0.1:<port>#<token>", "outDir": "<abs-dir>", "expiresAt": "<ISO-8601>", "batchCount": <n>, "cursor": "v1:..." }`（不加 `--json` 直接输出 `pairCode`）。
+  - **托管预览模式（`--serve <packed.html>`，可选 `--open`）**：
+    - 启动前校验 `<packed.html>` 存在（否则 exit `1`、`code: "inputNotFound"`）、体积 `≤32 MiB`（否则 exit `1`、`code: "too_large"`），且为普通文件并包含 `pack` 引导标记（否则 exit `2`、`code: "invalidServeInput"`）；未传 `--serve` 而单独传 `--open` 返回 exit `2`、`code: "invalidArguments"`。
+    - 仅面向**可信的本地原型 HTML**：仅在内存中为本会话专属随机路径 `GET /s/<launchToken>/` 的响应注入**仅限健康检查与提交反馈的会话配对凭证**（`window.__WF_AUTO_PAIR__`，不可用于 `extend`/`stop`，浮层启动后立即读取并移除该变量与脚本节点），**绝不修改磁盘 HTML**；会话停止或过期后路径与凭证同步失效。每次 `GET` 实时重读磁盘文件，重跑 `pack` 覆盖同路径（递增 `--revision`）后刷新浏览器即生效，且跨修订草稿按 `revision` 隔离不串档。响应附 `Cache-Control: no-store`、`Referrer-Policy: no-referrer`、`X-Content-Type-Options: nosniff`，仅放行 `Sec-Fetch-Site: none`/`same-origin` 与同源 `Origin`。
+    - 返回新增字段：`previewUrl`（`http://127.0.0.1:<port>/s/<launchToken>/`）、`servedFile`（绝对路径）、`opened`（boolean，仅启动器在窗口内返回退出码 `0` 时为 `true`）；若 `--open` 唤起失败或未确认打开（如无头/沙箱环境），仍以 exit `0` 返回可用 `previewUrl` 并附 `opened: false` 与 `openError`，不加 `--json` 时输出 `previewUrl`。
   - 同一输出目录已有存活实例（即使其 `session.json` 损坏）时 fail-closed 返回 exit `1`、`code: "receiverAlreadyRunning"`（可探活时附 `endpoint`）。
-- **`status`**（只读，**不刷新**空闲 TTL）：返回以下三态之一：
-  - `state: "running"`（含 `sessionId`、`pid`、`endpoint`、`outDir`、`createdAt`、`expiresAt`、`batchCount`）
+- **`wait`**（只读，**不刷新**空闲 TTL，且权限位于只读白名单）：阻塞等待 `<dir>/batches/` 出现不在 `--cursor` 已见集合内的新提交批次（`--cursor` 接收 `v1:...` 区间游标，如 `receiver start`/`status`/上轮 `wait` 返回的 `cursor`，空集为 `v1:`；省略时按命令启动时当前已有批次起算；默认 `--timeout-ms` 为 `600000` 即 10 分钟，支持 `0`–`1800000`）。
+  - 收到未见新批次返回 exit `0`、`{ "ok": true, "status": "batch", "batchCount": <n>, "cursor": "v1:...", "batches": [{ "batchId": "batch-NNN", "jsonPath": "<abs>", "markdownPath": "<abs|null>", "submittedAt": "...", "source": "...", "revision": ..., "annotationCount": <n>, "attachmentCount": <n>, "preference": <obj|null>, "summaryNote": <str|null> }] }`（零 base64；同目录若已有未见批次立即返回，并发逆序发布不重报不漏报）。
+  - 发现新到达的批次文件损坏或结构无效时返回 exit `1`、`code: "batchCorrupted"`、`status: "corrupted" | "partial"`，并在 `corruptedBatches` 列出受影响 `batchId`/`jsonPath`/`reason`，同时在 `batches` 保留同批可读结果及最新 `cursor`。
+  - 接收器已停止返回 exit `0`、`{ "ok": true, "status": "stopped", "reason": "...", "batchCount": <n>, "cursor": "v1:..." }`。
+  - 超时返回 exit `0`、`{ "ok": true, "status": "timeout", "state": "running", "batchCount": <n>, "cursor": "v1:..." }`（**不停止**接收器，调用方可沿原 `cursor` 继续下一轮 `wait` 或交用户操作）。
+  - `session.json` 损坏/僵死返回 exit `1`、`status: "stale"`、`code: "receiverStale"`（异源冲突时 `code: "sessionConflict"`）。
+- **`status`**（只读，**不刷新**空闲 TTL，**绝不输出** `token`、`launchToken` 或 `previewUrl`）：返回以下三态之一（均含 `batchCount` 与 `cursor`）：
+  - `state: "running"`（含 `sessionId`、`pid`、`endpoint`、`outDir`、`createdAt`、`expiresAt`、`batchCount`，托管模式下附 `servedFile`）
   - `state: "stopped"`（含 `reason: "user-stop" | "idle-timeout" | "hard-cap" | "not-running"`、`batchCount`）
   - `state: "stale"`（含 `detail`、`batchCount`；若 `session.json` 异源或 `outDir` 失配另附 `code: "sessionConflict"`）
 - **`extend`**：延长运行中接收器的空闲超时（`--minutes` 默认 `30`，不超过 `createdAt + 4h` 硬上限），成功返回 `{ "ok": true, "expiresAt": "<ISO-8601>" }`；无法连通或已停止时报 exit `1`、`code: "receiverUnavailable"`。
-- **`stop`**：优雅停止接收器并写回 `stopped` 终态（清除 `session.json` 中 `token`），**绝不删除** `batches/` 与 `attachments/`。
+- **`stop`**：优雅停止接收器并写回 `stopped` 终态（清除 `session.json` 中 `token` 与 `launchToken`），**绝不删除** `batches/` 与 `attachments/`。
   - 成功或本来未运行时均幂等返回 exit `0`、`{ "ok": true, "state": "stopped", "reason": "user-stop" | "idle-timeout" | "hard-cap" | "not-running", "batchCount": <n> }`。
   - 无法鉴权或无法确认活进程退出时返回 exit `1`、`state: "stop-unconfirmed"`、`code: "stopUnconfirmed"`。
 
@@ -85,8 +96,8 @@ agent-browser --session "$S" eval "window.__wf.exportRaw()" \
   2. 启动 `receiver start --out <feedback-dir>` 获取 `pairCode`。
   3. 用户在目标标签页点击扩展图标打开弹窗，粘贴 `pairCode`（凭证仅存 `chrome.storage.local`，绝不进入网页 DOM）并点击「开始批注」免刷新挂载；未点击的其他标签页绝不被注入或读取；提交经扩展后台代理绕过目标页 `connect-src` CSP。
   4. 受限页（`chrome://`、`chrome-extension://`、`about:`、Chrome Web Store、未开启「允许访问文件网址」的 `file://`）会在弹窗提示中文原因与恢复方式。
-- **离线 `pack` 页直连 `receiver`**：单页或 `compare.html`（`file://`）可在浮层内直接粘贴同一单行 `pairCode` 一键落盘；本地接收器拒绝任意跨站 `http(s)://` 页面直连（返回 `403`）。
-- **受控浏览器（`agent-browser`）**：用户在汇总卡点击「完成并锁定本轮」后告知 Agent 拉取（点「解锁继续编辑」并修改后自动轮换 `idempotencyKey`，可连续提交多批）；批注快捷键为 `⌘/Ctrl+Enter` 保存、`Enter` 换行、`Esc` 逐层关闭、`←`/`→` 切候选（输入框聚焦与 IME 组合期间均不误触发）。
+- **离线 / 托管 `pack` 页直连 `receiver`**：未启 `--serve` 时，本机接收器仍拒绝同源及任意跨站 `http(s)://` 页面直连（返回 `403`）；纯离线 `file://` 打开单页或 `compare.html` 时默认离线简洁态，可在汇总卡点「连接接收器」展开单行配对框粘贴 `pairCode` 一键落盘，或直接复制 Markdown / 下载 JSON。托管模式自动配对与安全边界见上文 §1.3。
+- **受控浏览器（`agent-browser`）**：用户在汇总卡点击「锁定本轮」后告知 Agent 拉取（点「解锁编辑」并修改后自动轮换 `idempotencyKey`，可连续提交多批）；批注快捷键为 `⌘/Ctrl+Enter` 保存、`Enter` 换行、`Esc` 逐层关闭、`←`/`→` 切候选（输入框聚焦与 IME 组合期间均不误触发）。
 
 ## 3. 批次目录、Schema 与隐私上限
 
@@ -107,19 +118,23 @@ agent-browser --session "$S" eval "window.__wf.exportRaw()" \
   - `area`：`precision: "area"`、`rect: { x, y, w, h }`、`scroll: { x, y }`
   - `page`：`precision: "page"`
 - **`AttachmentRef`**：`id`、`filename`（清洗后 basename）、`mime`、`bytes`、`sha256`、`relPath`（`attachments/<id>.<ext>`）。离线复制 Markdown 图片占位：`[image: <filename> (未随纯文本复制，请通过导出 JSON 或本地接收器提交)]`（零 base64）。
-- **容量与隐私上限**：仅放行魔数匹配的 PNG / JPEG / GIF / WebP（拒绝 `svg`/`html`/伪造后缀）；解码后单图 `≤10 MiB`、单批 `≤20` 张、请求体 `≤32 MiB`。`pagePath` 保留 `pathname` + 非敏感 `hash` 路由，默认剥离 query 及含敏感键名（`token`/`access_token`/`id_token`/`code`/`key`/`secret`/`auth`/`sig`/`session`/`jwt`/`password`/`apikey`/`api_key`/`bearer`）的 hash 片段；不自动采集密码或表单输入值。
+- **容量与隐私上限**：仅放行魔数匹配的 PNG / JPEG / GIF / WebP（拒绝 `svg`/`html`/伪造后缀）；解码后单图 `≤10 MiB`、单批 `≤20` 张、请求体 `≤32 MiB`。`pagePath` 保留 `pathname` + 非敏感 `hash` 路由，默认剥离 `/s/<64-hex>` 托管令牌前缀、query 及含敏感键名（`token`/`access_token`/`id_token`/`code`/`key`/`secret`/`auth`/`sig`/`session`/`jwt`/`password`/`apikey`/`api_key`/`bearer`）的 hash 片段；不自动采集密码或表单输入值。
 
 ## 4. 错误码与恢复表
 
 | 现象 / 错误码 | 原因与处理 |
 | --- | --- |
 | `invalidHtmlInput` | `pack` 输入 HTML 末尾未闭合标签、注释、`<template>` 或 `<script>`；修复源 HTML 闭合后重试 |
+| `invalidServeInput` | `receiver start --serve` 指向非普通文件或并非 `pack` 生成的产物（缺文件报 `inputNotFound`、超 32 MiB 报 `too_large`）；先运行 `pack` 生成产物后再传给 `--serve` |
+| `batchCorrupted` | `receiver wait` 发现新落盘的 `batch-NNN.json` 语法或结构损坏；核对 `corruptedBatches` 所列路径（同批可读批次仍保留在 `batches`），修复或排查后再按返回的 `cursor` 继续等待 |
 | `extensionOutputConflict` | `extension export` 目标目录存在未归属同名文件或损坏的 `.wf-extension-meta.json`；不要强删他人文件，换用空目录或人工移开冲突文件 |
-| `receiverAlreadyRunning` | 目标目录已有存活接收器；先跑 `receiver status --out <dir> --json`，可连通时复用或 `receiver stop` 后再启；若元数据损坏且进程仍在运行，交用户排查确认退出，不可盲杀 |
+| `receiverAlreadyRunning` | 目标目录已有存活接收器；先跑 `receiver status --out <dir> --json`（绝不输出 `token`/`launchToken`/`previewUrl`）：仅当前会话仍持有原 `previewUrl`/`pairCode` 且 `servedFile` 匹配时才可复用，否则先 `receiver stop` 再重启；若元数据损坏且进程仍在运行，交用户排查确认退出，不可盲杀 |
 | `receiverUnavailable` | `receiver extend` 找不到运行中的可连通接收器；跑 `receiver status` 核实，已停则重新 `receiver start` 并更新 `pairCode` |
+| `receiverStale` | `receiver wait` 发现 `session.json` 损坏或进程已异常退出；核对既有 `batches/` 后重新 `receiver start` |
+| `status: "stopped"`（`wait` `exit=0`） | 接收器已由用户停止、空闲超时或达 4h 硬上限；核对既有 `batches/`，需继续收集时重新 `receiver start` 并向用户更新 `previewUrl`/`pairCode` |
 | `stopUnconfirmed` | 无法鉴权或无法确认活进程退出；如实告知用户核查端口/进程，不按进程名或裸 PID 盲杀，已有 `batches/` 完好 |
 | `state: "stale"` | 已退出进程残余或损坏的自有 `session.json`；不影响读取既有 `batches/` 与 `attachments/`，确认原进程已退出后可直接重跑 `receiver start` 恢复 |
-| `sessionConflict` | `session.json` 为异源文件、非普通文件或 `outDir` 与 `--out` 不匹配；`start`/`stop`/`extend` 均拒绝覆盖，需人工移开冲突文件或换用新 `--out` 目录 |
+| `sessionConflict` | `session.json` 为异源文件、非普通文件或 `outDir` 与 `--out` 不匹配；`start`/`wait`/`stop`/`extend` 均拒绝覆盖或返回冲突，需人工移开冲突文件或换用新 `--out` 目录 |
 | `missingAttachments`（`exportRaw()` 抛错） | 受控浏览器发生同源硬刷新导致未提交图片二进制丢失；提示用户在页面对应批注中重新粘贴或移除缺失图片后再执行 `eval ... \| ingest` |
 | `idempotencyConflict` / HTTP `409` | 同 `idempotencyKey` 提交了不同载荷；绝不覆盖既有批次，核对是否误导了改动后载荷 |
 | `storeCorrupted` | `.wf-batch-keys/` 索引损坏或与 `batches/` 不匹配；保留已有批次文件，核对并修复索引后再重试 |

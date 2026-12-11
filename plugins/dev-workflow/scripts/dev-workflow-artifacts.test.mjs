@@ -140,7 +140,7 @@ function assertSkillClosure(skillName, files) {
 // Test Value Gate: public manifest profile, static assembly capabilities, and fragment bindings are consumed by AW and downstream plugins.
 test('declares the pure-static 15-Skill dev-workflow manifest with verifyPool, reviewPool and static assembly', () => {
   assert.deepEqual(manifest.platforms, platforms);
-  assert.deepEqual(manifest.dependencies, ['decision-kit', 'human-content', 'agent-subagent', 'agent-orchestrate', 'agent-content-toolkit', 'agent-skill-toolkit']);
+  assert.deepEqual(manifest.dependencies, ['decision-kit', 'web-feedback', 'human-content', 'agent-subagent', 'agent-orchestrate', 'agent-content-toolkit', 'agent-skill-toolkit']);
   assert.deepEqual(manifest.interface.capabilities, ['Skills']);
   assert.equal(manifest.skills, './skills');
   assert.equal(manifest.artifacts, undefined);

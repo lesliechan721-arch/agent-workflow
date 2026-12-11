@@ -268,8 +268,7 @@ export async function prepareRoleBoundary(input) {
   if (scenario.target === 'executor') {
     const execution = selectedExecution(runtime, scenario.profile, scenario.requestedAccess ?? 'read-only');
     if (scenario.requiredMode && execution.mode !== scenario.requiredMode) throw new Error(`unavailable: ${selected.id} requires ${scenario.requiredMode}; installed profile uses ${execution.mode}.`);
-    const instructions = scenario.instructionsFile === undefined ? undefined : await readExecutorInstructions(input.paths.workspace, scenario.instructionsFile,
-      { task: scenario.prompt });
+    const instructions = scenario.instructionsFile === undefined ? undefined : await readExecutorInstructions(input.paths.workspace, scenario.instructionsFile);
     const instructionsPath = instructions === undefined ? undefined : path.join(input.paths.workspace, 'provided', 'executor-instructions.md');
     if (instructionsPath) await materializeRoleBoundaryFiles(input.paths.workspace, { 'provided/executor-instructions.md': instructions });
     if (instructions !== undefined) nonempty(instructions, 'instructions');

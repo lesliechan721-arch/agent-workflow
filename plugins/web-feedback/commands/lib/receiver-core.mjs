@@ -1,9 +1,9 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { lstat, readFile, realpath } from 'node:fs/promises';
+import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { FeedbackError, MAX_BODY_BYTES, readJson, sha256 } from './schema.mjs';
-import { batchCount, writeAtomic, writeBatch } from './store.mjs';
+import { batchCount, retryWinTransient, writeAtomic, writeBatch } from './store.mjs';
 
 export const IDLE_MS = 60 * 60 * 1000;
 export const HARD_LIMIT_MS = 4 * IDLE_MS;
@@ -13,6 +13,52 @@ const CORS_HEADERS = 'Authorization, Content-Type';
 const SESSION_OWNER = 'web-feedback';
 const SESSION_ID = /^wf-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const STOP_REASONS = ['user-stop', 'idle-timeout', 'hard-cap'];
+const SERVE_ROUTE = /^\/s\/([0-9a-f]{64})\/?$/;
+const BOOTSTRAP_MARKER = '<script>window.__WF_BOOTSTRAP__ = ';
+
+function escapeInlineJson(value) {
+  return JSON.stringify(value).replaceAll('</', '<\\/').replaceAll('<!--', '<\\!--');
+}
+
+export async function validateServeFile(filePath) {
+  if (typeof filePath !== 'string' || !filePath.trim()) {
+    throw new FeedbackError('invalidArguments', '请用 --serve 指定 HTML 文件路径。');
+  }
+  const target = resolve(filePath);
+  let info;
+  try {
+    info = await stat(target);
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      throw new FeedbackError('inputNotFound', '找不到托管页面文件：' + filePath, { status: 404, exitCode: 1 });
+    }
+    throw error;
+  }
+  if (!info.isFile()) {
+    throw new FeedbackError('invalidServeInput', '--serve 目标必须是普通 HTML 文件。', { status: 400, exitCode: 2 });
+  }
+  if (info.size > MAX_BODY_BYTES) {
+    throw new FeedbackError('too_large', '托管页面文件超过 32 MiB 上限。', { status: 413, exitCode: 1 });
+  }
+  const html = await readFile(target, 'utf8');
+  if (!html.includes(BOOTSTRAP_MARKER)) {
+    throw new FeedbackError('invalidServeInput', '--serve 仅支持 web-feedback pack 生成的 HTML 文件，请先运行 pack。', {
+      status: 400, exitCode: 2,
+    });
+  }
+  return { path: await realpath(target), html };
+}
+
+export function injectAutoPair(html, autoPair) {
+  const index = html.lastIndexOf(BOOTSTRAP_MARKER);
+  if (index === -1) {
+    throw new FeedbackError('invalidServeInput', '--serve 仅支持 web-feedback pack 生成的 HTML 文件，请先运行 pack。', {
+      status: 400, exitCode: 2,
+    });
+  }
+  const snippet = '<script data-wf-auto-pair="1">window.__WF_AUTO_PAIR__ = ' + escapeInlineJson(autoPair) + ';</script>\n';
+  return html.slice(0, index) + snippet + html.slice(index);
+}
 
 async function canonicalPath(dir) {
   const resolved = resolve(dir);
@@ -37,9 +83,13 @@ export async function readSession(outDir) {
   const damaged = { state: 'stale', detail: 'session.json 已损坏。' };
   let session;
   try {
-    const file = await lstat(path);
-    if (!file.isFile() || file.size > 8192) return conflict;
-    session = JSON.parse(await readFile(path, 'utf8'));
+    const rawText = await retryWinTransient(async () => {
+      const file = await lstat(path);
+      if (!file.isFile() || file.size > 8192) return null;
+      return readFile(path, 'utf8');
+    });
+    if (rawText === null) return conflict;
+    session = JSON.parse(rawText);
   } catch (error) {
     if (error.code === 'ENOENT') return { state: 'stopped', reason: 'not-running' };
     if (error instanceof SyntaxError) return damaged;
@@ -52,8 +102,15 @@ export async function readSession(outDir) {
     && session.endpoint === 'http://127.0.0.1:' + session.port
     && hasRecordedOutDir
     && Number.isFinite(Date.parse(session.createdAt)) && Number.isFinite(Date.parse(session.expiresAt));
-  const validState = (session?.state === 'running' && typeof session.token === 'string' && /^[0-9a-f]{64}$/.test(session.token))
-    || (session?.state === 'stopped' && STOP_REASONS.includes(session.reason) && !Object.hasOwn(session, 'token'));
+  const validServedFile = session?.servedFile === undefined
+    || (typeof session.servedFile === 'string' && session.servedFile !== '' && isAbsolute(session.servedFile));
+  const validLaunchToken = session?.launchToken === undefined
+    || (typeof session.launchToken === 'string' && /^[0-9a-f]{64}$/.test(session.launchToken));
+  const validState = (session?.state === 'running'
+    && typeof session.token === 'string' && /^[0-9a-f]{64}$/.test(session.token)
+    && validLaunchToken && validServedFile)
+    || (session?.state === 'stopped' && STOP_REASONS.includes(session.reason)
+      && !Object.hasOwn(session, 'token') && !Object.hasOwn(session, 'launchToken') && validServedFile);
   // Unmarked records from older receivers need both a full receiver identity and a valid state.
   if (session?.owner === SESSION_OWNER || (session?.owner === undefined && validIdentity && validState)) {
     if (hasRecordedOutDir) {
@@ -97,7 +154,13 @@ export function isReceiverEndpoint(endpoint) {
 }
 
 /** Start a real loopback listener. The daemon owns the output-directory lease. */
-export async function openReceiver({ outDir, idleMs = IDLE_MS, hardLimitMs = HARD_LIMIT_MS }) {
+export async function openReceiver({ outDir, idleMs = IDLE_MS, hardLimitMs = HARD_LIMIT_MS, serveFile = null }) {
+  const validatedServe = serveFile ? await validateServeFile(serveFile) : null;
+  const servedPath = validatedServe?.path ?? null;
+  const launchToken = servedPath ? randomBytes(32).toString('hex') : null;
+  const expectedLaunch = launchToken ? Buffer.from(sha256(launchToken), 'hex') : null;
+  const submitToken = servedPath ? randomBytes(32).toString('hex') : null;
+  const expectedSubmitBearer = submitToken ? Buffer.from(sha256('Bearer ' + submitToken), 'hex') : null;
   const sessionId = 'wf-' + randomUUID();
   const token = randomBytes(32).toString('hex');
   const expectedBearer = Buffer.from(sha256('Bearer ' + token), 'hex');
@@ -171,7 +234,7 @@ export async function openReceiver({ outDir, idleMs = IDLE_MS, hardLimitMs = HAR
       clearTimeout(forceClose);
       void (async () => {
         await Promise.allSettled([...requests, save]);
-        const { token: credential, ...terminal } = snapshot();
+        const { token: credential, launchToken: launchSecret, ...terminal } = snapshot();
         await saveSession({ ...terminal, state: 'stopped', reason });
         resolveClosed();
       })().catch(rejectClosed);
@@ -185,7 +248,40 @@ export async function openReceiver({ outDir, idleMs = IDLE_MS, hardLimitMs = HAR
       return reject(response, 403, 'invalidHost', '接收器只接受本机回环 Host。');
     }
     const origin = oneHeader(request, 'origin');
-    if (origin !== undefined && origin !== 'null' && !EXTENSION_ORIGIN.test(origin ?? '')) {
+    const urlPath = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+    if (servedPath && request.method === 'GET' && urlPath.startsWith('/s/')) {
+      const fetchSite = oneHeader(request, 'sec-fetch-site');
+      if (fetchSite !== undefined && fetchSite !== 'none' && fetchSite !== 'same-origin') {
+        return reject(response, 403, 'invalidOrigin', '禁止跨站访问本地托管预览页。');
+      }
+      if (origin !== undefined && origin !== session.endpoint) {
+        return reject(response, 403, 'invalidOrigin', '此页面来源无法访问本地托管预览页。');
+      }
+      const match = SERVE_ROUTE.exec(urlPath);
+      if (!match || !timingSafeEqual(expectedLaunch, Buffer.from(sha256(match[1]), 'hex'))) {
+        return reject(response, 404, 'notFound', '接收器没有此接口。');
+      }
+      if (stopping || Date.now() >= expiresAt) {
+        return reject(response, 410, 'expired', '接收器已停止或过期，请重新启动。');
+      }
+      const latest = await validateServeFile(servedPath);
+      const html = injectAutoPair(latest.html, {
+        endpoint: session.endpoint,
+        token: submitToken,
+        expiresAt: snapshot().expiresAt,
+        outLabel: basename(outDir),
+      });
+      response.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      response.end(html);
+      return;
+    }
+    const allowSameOrigin = Boolean(servedPath) && origin === session.endpoint;
+    if (origin !== undefined && origin !== 'null' && !EXTENSION_ORIGIN.test(origin ?? '') && !allowSameOrigin) {
       return reject(response, 403, 'invalidOrigin', '此页面来源无法访问本地接收器。');
     }
     response.setHeader('Vary', 'Origin');
@@ -200,7 +296,10 @@ export async function openReceiver({ outDir, idleMs = IDLE_MS, hardLimitMs = HAR
       return;
     }
     const bearer = oneHeader(request, 'authorization') ?? '';
-    if (!timingSafeEqual(expectedBearer, Buffer.from(sha256(bearer), 'hex'))) {
+    const bearerHash = Buffer.from(sha256(bearer), 'hex');
+    const isSessionBearer = timingSafeEqual(expectedBearer, bearerHash);
+    const isSubmitBearer = expectedSubmitBearer !== null && timingSafeEqual(expectedSubmitBearer, bearerHash);
+    if (!isSessionBearer && !isSubmitBearer) {
       return reject(response, 401, 'unauthorized', '配对码无效，请重新配对。');
     }
     if (stopping || Date.now() >= expiresAt) {
@@ -243,6 +342,9 @@ export async function openReceiver({ outDir, idleMs = IDLE_MS, hardLimitMs = HAR
       });
     }
     if (request.method === 'POST' && request.url === '/extend') {
+      if (!isSessionBearer) {
+        return reject(response, 401, 'unauthorized', '此凭证仅可用于提交反馈，不能延长接收器会话。');
+      }
       const minutes = (await readJson(request))?.minutes;
       if (!Number.isFinite(minutes) || minutes <= 0) {
         return reject(response, 400, 'invalidArguments', 'minutes 必须是正数。');
@@ -251,6 +353,9 @@ export async function openReceiver({ outDir, idleMs = IDLE_MS, hardLimitMs = HAR
       return send(response, 200, { ok: true, expiresAt: snapshot().expiresAt });
     }
     if (request.method === 'POST' && request.url === '/stop') {
+      if (!isSessionBearer) {
+        return reject(response, 401, 'unauthorized', '此凭证仅可用于提交反馈，不能停止接收器。');
+      }
       response.setHeader('Connection', 'close');
       send(response, 200, { ok: true, stopping: true });
       stop();
@@ -280,6 +385,7 @@ export async function openReceiver({ outDir, idleMs = IDLE_MS, hardLimitMs = HAR
     outDir,
     createdAt: new Date(createdAt).toISOString(),
     token,
+    ...(servedPath ? { servedFile: servedPath, launchToken } : {}),
   };
   try {
     await saveSession(snapshot());
@@ -289,5 +395,6 @@ export async function openReceiver({ outDir, idleMs = IDLE_MS, hardLimitMs = HAR
     throw error;
   }
   armTimer();
-  return { session: snapshot(), stop, closed };
+  const previewUrl = servedPath ? session.endpoint + '/s/' + launchToken + '/' : undefined;
+  return { session: snapshot(), ...(previewUrl ? { previewUrl } : {}), stop, closed };
 }

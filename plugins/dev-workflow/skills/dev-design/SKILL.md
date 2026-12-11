@@ -3,7 +3,7 @@ name: dev-design
 description: 显式启动的开发设计入口：经事实摸底、需求对齐与原型优先校准、架构与测试接缝，默认落盘可快速人审与跨会话交接的双层轻锚点 spec.md，内置设计期工程判据并严格停在写代码之前。
 user-invocable: true
 disable-model-invocation: true
-compatibility: AW 支持的宿主；按需协作 decision-kit、human-content、agent-orchestrate 与同插件工程能力，不自动修改产品代码。
+compatibility: AW 支持的宿主；按需协作 decision-kit、web-feedback、human-content、agent-orchestrate 与同插件工程能力，不自动修改产品代码。
 metadata:
   short-description: 经对齐与原型优先校准默认落盘可施工轻锚点 spec.md，严格停在写代码前
 ---

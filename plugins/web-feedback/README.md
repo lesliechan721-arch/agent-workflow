@@ -25,7 +25,7 @@ aw plugin install web-feedback --scope user
 
 三种入口共用同一套底部单行胶囊、4 类批注工具（单元素点选、划词、框选空白区域、整页意见）、贴图与居中发送前汇总核对卡，最终收敛到同一套只读 `batches/batch-NNN.{json,md}` 与 `attachments/<id>.<ext>` 目录：
 
-1. **离线单页与多候选对比壳**：把单页 HTML 或 `≥2` 个独立候选 HTML 打包为全视口离线文件（各候选独立 `srcdoc` 隔离样式、切换保留滚动与交互状态），无网无扩展即可复制 Markdown 或下载 JSON，也可填入单行配对码直连本地接收器一键落盘。
+1. **离线单页与多候选对比壳**：把单页 HTML 或 `≥2` 个独立候选 HTML 打包为全视口离线文件（各候选独立 `srcdoc` 隔离样式、统一标注「方案 A / 方案 B」、切换保留滚动与交互状态）；本机桌面场景支持 `receiver start --serve <html-file> --open` 自动打开默认浏览器并免配对直连，纯离线也可复制 Markdown、下载 JSON 或按需粘贴配对码。
 2. **受控浏览器**：通过 `agent-browser` 专用会话注入浮层（已加载脏表单页支持单标签免刷新注入），用户完成锁定后由 Agent 一键拉取落盘。
 3. **Chrome 扩展**：在任意已登录标签页点击扩展图标打开弹窗，粘贴配对码并点击「开始批注」免刷新挂载浮层，经扩展后台回传本地接收器（绕过目标页 CSP）。
 
@@ -45,10 +45,10 @@ aw plugin install web-feedback --scope user
 
 ## 宿主权限与安全边界
 
-- **宿主命令审批**：在 5 个支持通用命令权限投影的 Native 宿主（Codex、Claude Code、Antigravity、OpenCode、Grok Build）上，仅只读查询子命令（`overlay-path`、`receiver status`）投影为默认放行，写盘与进程控制子命令（`pack`、`ingest`、`extension`、`receiver start|extend|stop`）遵循宿主默认审批；Pi 与 GitHub Copilot CLI 暂无通用命令权限投影，安装/同步回执会回报 `invocationPolicyNotApplied` 并沿用宿主默认审批；`generic` 平台自动跳过继承的托管命令权限投影。
-- **只读反馈、绝不代表批准**：提交批注或勾选多候选偏好芯片仅表达“完成本轮反馈收集（`feedback-only`）”，绝不等价于方案已批准，也绝不自动写入 `verdict.md`。
-- **本地回环与隐私隔离**：本地接收器仅绑定 `127.0.0.1` 随机端口并强制校验单行 Bearer 配对码、拒绝跨站 `http(s)://` 请求，默认空闲 60 分钟退出（上限 4 小时），停止或过期绝不删除已有批次与图片；扩展仅在用户主动点击的标签页挂载，配对凭证仅驻扩展本地存储、绝不暴露到目标网页 DOM；批注记录默认剥离 URL query 与敏感 hash，不采集密码或表单值，图片按魔数校验（仅 PNG/JPEG/WebP/GIF，单图 ≤10 MiB、单批 ≤20 张）。
+- **宿主命令审批**：在 5 个支持通用命令权限投影的 Native 宿主（Codex、Claude Code、Antigravity、OpenCode、Grok Build）上，仅只读查询子命令（`overlay-path`、`receiver status`、`receiver wait`）投影为默认放行，写盘与进程控制子命令（`pack`、`ingest`、`extension`、`receiver start|extend|stop`）遵循宿主默认审批；Pi 与 GitHub Copilot CLI 暂无通用命令权限投影，安装/同步回执会回报 `invocationPolicyNotApplied` 并沿用宿主默认审批；`generic` 平台自动跳过继承的托管命令权限投影。
+- **只读反馈、绝不代表批准**：提交批注或勾选多候选偏好芯片仅表达“完成本轮反馈收集（`feedback-only`）”，绝不等价于方案已批准，也绝不自动写入或修改批准/决策结论文件。
+- **本地回环与隐私隔离**：本地接收器仅绑定 `127.0.0.1` 随机端口并强制校验单行 Bearer 配对码、拒绝跨站 `http(s)://` 请求；`pack` 与 `--serve` 均面向可信的本地原型 HTML，托管预览仅在内存中为该会话随机路径 `/s/<launchToken>/` 注入仅限健康检查与提交反馈的会话凭证（不可用于 `extend`/`stop`，绝不改写磁盘 HTML，会话停止或过期后路径与凭证同步失效），默认空闲 60 分钟退出（上限 4 小时），停止或过期绝不删除已有批次与图片；扩展仅在用户主动点击的标签页挂载，配对凭证仅驻扩展本地存储、绝不暴露到目标网页 DOM；批注记录默认剥离 `/s/<launchToken>` 前缀、URL query 与敏感 hash，不采集密码或表单值，图片按魔数校验（仅 PNG/JPEG/WebP/GIF，单图 ≤10 MiB、单批 ≤20 张）。
 - **断连不丢草稿**：接收器未启、过期或断连时保留全部未提交批注与图片草稿，可随时重配对重试，或直接复制 Markdown（零 base64 占位）/ 下载 JSON。
-- **不适合使用**：纯源码、文档或文本评审（无渲染网页）；只需常规浏览器预览、多视口截图或控制台/网络排查而无需页内批注（改用 `browser-use`）；可视化样式编辑或后台阻塞轮询。
+- **不适合使用**：纯源码、文档或文本评审（无渲染网页）；只需常规浏览器预览、多视口截图或控制台/网络排查而无需页内批注；从零制作原型或替用户记录方案批准/接受结论；可视化拖拽改样式或自动修改网页源码。
 
 Skill 详细说明见 [web-feedback Skill](skills/web-feedback/README.md) 与 [SKILL.md](skills/web-feedback/SKILL.md)。

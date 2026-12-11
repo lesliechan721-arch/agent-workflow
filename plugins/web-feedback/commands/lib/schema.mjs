@@ -12,6 +12,7 @@ const IMAGE_FORMATS = {
 };
 const SOURCES = ['offline-html', 'compare-shell', 'agent-browser', 'chrome-extension'];
 const SENSITIVE_HASH_KEY = /(?:^|[^a-z0-9_])(?:token|access_token|id_token|code|key|secret|auth|sig|session|jwt|password|apikey|api_key|bearer)\s*=/i;
+const SERVED_LAUNCH_PATH = /^\/s\/[0-9a-f]{64}(?:\/(.*))?$/i;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const VERDICT_SEMANTICS = 'feedback-only';
 
@@ -107,10 +108,12 @@ export function redactPagePath(value) {
   }
   // Examine the hash before stripping its query so that tokens in an encoded
   // fragment or OAuth callback also suppress the fragment.
+  const servedMatch = SERVED_LAUNCH_PATH.exec(pathname || '/');
+  const cleanPathname = servedMatch ? '/' + (servedMatch[1] ?? '') : (pathname || '/');
   const decodedHash = fragment.replace(/%([0-9a-f]{2})/gi, (_, byte) =>
     String.fromCharCode(Number.parseInt(byte, 16)));
   const hash = SENSITIVE_HASH_KEY.test(decodedHash) ? '' : fragment.split('?')[0];
-  return (pathname || '/') + hash;
+  return cleanPathname + hash;
 }
 
 function normalizeTarget(value) {
@@ -286,8 +289,40 @@ function quoteText(value) {
   return markdownText(value).split(/\r\n?|\n/).map((line) => '> ' + line).join('\n');
 }
 
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isShortCandidateId(id) {
+  return /^[A-Za-z0-9]$/.test(String(id || ''));
+}
+
+export function formatCandidateShort(id) {
+  const raw = String(id || '');
+  if (!raw) return '';
+  return isShortCandidateId(raw) ? '方案 ' + raw.toUpperCase() : raw;
+}
+
+export function formatCandidateDisplay(id, label) {
+  const short = formatCandidateShort(id);
+  const text = String(label ?? '').trim();
+  if (!text || text === id || text === short) return short;
+  const idEsc = escapeRegExp(id);
+  if (isShortCandidateId(id)) {
+    if (new RegExp('^方案\\s*' + idEsc + '(?:$|\\s|[:：·\\-—]|[\\u4e00-\\u9fff])', 'i').test(text)) {
+      return text;
+    }
+    const stripped = new RegExp('^' + idEsc + '\\s*[:：·—]\\s*(.+)$', 'i').exec(text);
+    if (stripped) return short + ' · ' + stripped[1];
+  } else if (new RegExp('^' + idEsc + '(?:$|\\s|[:：·\\-—])', 'i').test(text)) {
+    return text;
+  }
+  return short + ' · ' + text;
+}
+
 export function renderMarkdown(batch) {
   const caption = (value) => markdownText(value).replace(/\r\n?|\n/g, ' ');
+  const candidateLabels = new Map((batch.candidates ?? []).map(({ id, label }) => [id, label]));
   const lines = [
     '# ' + caption(batch.title || '网页反馈'),
     '',
@@ -300,20 +335,29 @@ export function renderMarkdown(batch) {
   if (batch.revision !== null) lines.push('- 修订 ' + caption(batch.revision));
   if (batch.candidates) {
     for (const { id, label } of batch.candidates) {
-      lines.push('- 候选 ' + caption(id) + ' · ' + caption(label));
+      lines.push('- 候选 ' + caption(formatCandidateDisplay(id, label)));
     }
   }
   if (batch.preference) {
-    lines.push('- 偏好 ' + caption([
-      batch.preference.status, ...(batch.preference.candidateIds ?? []),
-    ].join(' · ')));
+    const prefText = batch.preference.status === 'preferred'
+      ? (batch.preference.candidateIds ?? [])
+          .map((id) => formatCandidateDisplay(id, candidateLabels.get(id)))
+          .join(' + ')
+      : batch.preference.status === 'deferred'
+        ? '暂不选'
+        : batch.preference.status === 'none_fit'
+          ? '都不合适'
+          : '未选';
+    lines.push('- 偏好 ' + caption(prefText));
   }
   if (batch.summaryNote !== null) {
     lines.push('', '## 总备注', '', quoteText(batch.summaryNote));
   }
   for (const [index, item] of batch.annotations.entries()) {
     lines.push('', '## 批注 ' + (index + 1), '', '- 页面 ' + caption(item.pagePath));
-    if (item.candidateId !== null) lines.push('- 候选 ' + caption(item.candidateId));
+    if (item.candidateId !== null) {
+      lines.push('- 候选 ' + caption(formatCandidateDisplay(item.candidateId, candidateLabels.get(item.candidateId))));
+    }
     lines.push('- 定位 ' + item.target.precision, '', quoteText(item.comment));
     const context = Object.entries(item.target).filter(([key]) => !['kind', 'precision'].includes(key));
     for (const [key, value] of context) {

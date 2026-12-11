@@ -2,14 +2,17 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { request } from 'node:http';
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { openReceiver } from '../commands/lib/receiver-core.mjs';
+import { EventEmitter } from 'node:events';
+import { openReceiver, readSession } from '../commands/lib/receiver-core.mjs';
+import { openUrlInBrowser, stopReceiver, waitForBatch } from '../commands/lib/receiver-daemon.mjs';
+import { writeAtomic } from '../commands/lib/store.mjs';
 
 const cli = fileURLToPath(new URL('../commands/cli.mjs', import.meta.url));
 const exec = promisify(execFile);
@@ -592,4 +595,517 @@ test('a new detached receiver can recover an output directory after process loss
       await rm(out, { recursive: true, force: true });
     }
   }
+});
+
+async function runCliJson(args) {
+  try {
+    const { stdout } = await exec(process.execPath, [cli, ...args, '--json'], { timeout: 10000 });
+    return { exit: 0, receipt: JSON.parse(stdout) };
+  } catch (error) {
+    if (!error.stdout) throw error;
+    return { exit: error.code, receipt: JSON.parse(error.stdout) };
+  }
+}
+
+function httpRaw(url, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = request(url, { method: 'GET', agent: false, headers }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        body: Buffer.concat(chunks).toString('utf8'),
+      }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+test('--serve serves packed HTML in-memory without mutating disk, enforces launchToken & Origin, refreshes live and scrubs stop metadata', async (t) => {
+  const work = await mkdtemp(join(await realpath(tmpdir()), 'wf-serve-core-'));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const srcA = join(work, 'a.html');
+  const packed = join(work, 'packed.html');
+  await writeFile(srcA, '<!doctype html><html><body><h1 id="rev">REV_ONE</h1></body></html>');
+  const packRes = await runCliJson(['pack', '--input', srcA, '--out', packed, '--revision', 'r1']);
+  assert.equal(packRes.exit, 0, JSON.stringify(packRes));
+  const diskBefore = await readFile(packed, 'utf8');
+
+  const outDir = join(work, 'feedback');
+  await mkdir(outDir, { recursive: true });
+  const { session, previewUrl, closed } = await openReceiver({ outDir, idleMs: 15000, serveFile: packed });
+  t.after(async () => {
+    await http(session, '/stop', { method: 'POST' }).catch(() => {});
+    await closed;
+  });
+
+  assert.match(previewUrl, /^http:\/\/127\.0\.0\.1:\d+\/s\/[0-9a-f]{64}\/$/);
+  const okPage = await httpRaw(previewUrl);
+  assert.equal(okPage.status, 200);
+  assert.equal(okPage.headers['cache-control'], 'no-store');
+  assert.equal(okPage.headers['referrer-policy'], 'no-referrer');
+  assert.equal(okPage.headers['x-content-type-options'], 'nosniff');
+  assert.ok(okPage.body.includes('REV_ONE'));
+  const autoPairMatch = /<script data-wf-auto-pair="1">window\.__WF_AUTO_PAIR__ = (\{[^\n]+\});<\/script>/.exec(okPage.body);
+  assert.ok(autoPairMatch, 'expected tagged auto-pair script');
+  const autoPair = JSON.parse(autoPairMatch[1]);
+  assert.equal(autoPair.endpoint, session.endpoint);
+  assert.notEqual(autoPair.token, session.token, 'auto-pair token must be scoped separately from admin session token');
+  assert.ok(okPage.body.indexOf('window.__WF_AUTO_PAIR__') < okPage.body.lastIndexOf('<script>window.__WF_BOOTSTRAP__ = '));
+
+  // Disk file must remain untouched and token-free
+  const diskAfter = await readFile(packed, 'utf8');
+  assert.equal(diskAfter, diskBefore);
+  assert.ok(!diskAfter.includes(session.token));
+  assert.ok(!diskAfter.includes(autoPair.token));
+  assert.ok(!diskAfter.includes('<script data-wf-auto-pair="1">window.__WF_AUTO_PAIR__ ='));
+
+  // Submit-only auto-pair token works on /health and /batches, but MUST be rejected on /extend and /stop
+  const submitSession = { endpoint: session.endpoint, token: autoPair.token };
+  assert.equal((await http(submitSession, '/health')).status, 200);
+  assert.equal((await http(submitSession, '/extend', { method: 'POST', payload: { minutes: 10 } })).status, 401);
+  assert.equal((await http(submitSession, '/stop', { method: 'POST' })).status, 401);
+
+  // Unauthenticated root path returns 401; wrong launchToken returns 404
+  assert.equal((await httpRaw(`${session.endpoint}/`)).status, 401);
+  assert.equal((await httpRaw(`${session.endpoint}/s/${'0'.repeat(64)}/`)).status, 404);
+
+  // Cross-site navigation / external origin rejected with 403
+  assert.equal((await httpRaw(previewUrl, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  assert.equal((await httpRaw(previewUrl, { Origin: 'https://evil.invalid' })).status, 403);
+
+  // Same-origin POST /batches allowed with submit-only auto-pair token when --serve is active; external Origin still 403
+  const sameOriginBatch = rawBatch();
+  sameOriginBatch.annotations[0].pagePath = `/s/${session.launchToken}/#section-2`;
+  const accepted = await http(submitSession, '/batches', {
+    method: 'POST',
+    payload: sameOriginBatch,
+    headers: { Origin: session.endpoint },
+  });
+  assert.equal(accepted.status, 201);
+  const stored = JSON.parse(await readFile(join(outDir, 'batches', 'batch-001.json'), 'utf8'));
+  assert.equal(stored.annotations[0].pagePath, '/#section-2');
+  assert.ok(!JSON.stringify(stored).includes(session.launchToken));
+
+  const evilOrigin = await http(submitSession, '/batches', {
+    method: 'POST',
+    payload: rawBatch(),
+    headers: { Origin: 'https://evil.invalid' },
+  });
+  assert.equal(evilOrigin.status, 403);
+
+  // Live refresh: overwriting packed HTML with r2 immediately reflects on next GET
+  await writeFile(srcA, '<!doctype html><html><body><h1 id="rev">REV_TWO</h1></body></html>');
+  assert.equal((await runCliJson(['pack', '--input', srcA, '--out', packed, '--revision', 'r2'])).exit, 0);
+  const refreshed = await httpRaw(previewUrl);
+  assert.equal(refreshed.status, 200);
+  assert.ok(refreshed.body.includes('REV_TWO'));
+  assert.ok(!refreshed.body.includes('REV_ONE'));
+
+  // Stop clears both token and launchToken from session.json
+  assert.equal((await http(session, '/stop', { method: 'POST' })).status, 200);
+  await closed;
+  const terminal = JSON.parse(await readFile(join(outDir, 'session.json'), 'utf8'));
+  assert.equal(terminal.state, 'stopped');
+  assert.ok(!Object.hasOwn(terminal, 'token'));
+  assert.ok(!Object.hasOwn(terminal, 'launchToken'));
+});
+
+test('openUrlInBrowser handles exit 0, sync throw, spawn error, non-zero exit, and unconfirmed timeout reliably', async () => {
+  const okRes = await openUrlInBrowser('http://127.0.0.1:1234/s/abc/', {
+    platform: 'darwin',
+    spawner: (cmd, args) => {
+      assert.equal(cmd, 'open');
+      assert.deepEqual(args, ['http://127.0.0.1:1234/s/abc/']);
+      const child = new EventEmitter();
+      child.unref = () => {};
+      setImmediate(() => child.emit('exit', 0, null));
+      return child;
+    },
+  });
+  assert.deepEqual(okRes, { opened: true });
+
+  // Synchronous spawner throw must NOT crash with ReferenceError on grace timer
+  const syncThrowRes = await openUrlInBrowser('http://127.0.0.1:1234/s/abc/', {
+    platform: 'linux',
+    spawner: () => {
+      throw new Error('sync spawn failure');
+    },
+  });
+  assert.equal(syncThrowRes.opened, false);
+  assert.match(syncThrowRes.openError, /sync spawn failure/);
+
+  const failRes = await openUrlInBrowser('http://127.0.0.1:1234/s/abc/', {
+    platform: 'linux',
+    spawner: () => {
+      const child = new EventEmitter();
+      child.unref = () => {};
+      setImmediate(() => child.emit('error', Object.assign(new Error('spawn xdg-open ENOENT'), { code: 'ENOENT' })));
+      return child;
+    },
+  });
+  assert.equal(failRes.opened, false);
+  assert.match(failRes.openError, /ENOENT/);
+
+  const nonZeroRes = await openUrlInBrowser('http://127.0.0.1:1234/s/abc/', {
+    platform: 'linux',
+    spawner: () => {
+      const child = new EventEmitter();
+      child.unref = () => {};
+      setImmediate(() => child.emit('exit', 1, null));
+      return child;
+    },
+  });
+  assert.equal(nonZeroRes.opened, false);
+  assert.match(nonZeroRes.openError, /1/);
+
+  // A launcher that hangs past grace window (or exits 1 later) must NOT be misreported as opened: true
+  const slowRes = await openUrlInBrowser('http://127.0.0.1:1234/s/abc/', {
+    platform: 'linux',
+    graceMs: 80,
+    spawner: () => {
+      const child = new EventEmitter();
+      child.unref = () => {};
+      setTimeout(() => child.emit('exit', 1, null), 160);
+      return child;
+    },
+  });
+  assert.equal(slowRes.opened, false);
+  assert.match(slowRes.openError, /previewUrl/);
+});
+
+test('receiver wait handles out-of-order concurrent batch publication without duplicates or drops, and reports corrupted batches honestly', async (t) => {
+  const work = await mkdtemp(join(await realpath(tmpdir()), 'wf-wait-order-'));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const out = join(work, 'fb');
+  await mkdir(join(out, 'batches'), { recursive: true });
+
+  // Simulate concurrent writers: 001 reserved first, 002 committed first
+  const mkStored = (batchId, comment) => ({
+    schemaVersion: 1,
+    batchId,
+    idempotencyKey: randomUUID(),
+    submittedAt: new Date().toISOString(),
+    source: 'offline-html',
+    title: '并发测试',
+    revision: 'r1',
+    candidates: null,
+    preference: null,
+    annotations: [{
+      id: 'ann-1',
+      createdAt: new Date().toISOString(),
+      pagePath: '/',
+      candidateId: null,
+      viewport: { w: 1200, h: 800 },
+      target: { kind: 'page', precision: 'page' },
+      comment,
+      attachments: [],
+    }],
+    summaryNote: null,
+    verdictSemantics: 'feedback-only',
+  });
+  await writeFile(join(out, 'batches', 'batch-002.md'), '# batch-002\n');
+  await writeFile(join(out, 'batches', 'batch-002.json'), JSON.stringify(mkStored('batch-002', '先发布的002')) + '\n');
+
+  const first = await waitForBatch(out, { cursor: 'v1:', timeoutMs: 0 });
+  assert.equal(first.status, 'batch');
+  assert.equal(first.cursor, 'v1:2');
+  assert.deepEqual(first.batches.map((b) => b.batchId), ['batch-002']);
+
+  // Now delayed 001 commits -> must deliver 001 (NOT re-deliver 002!)
+  await writeFile(join(out, 'batches', 'batch-001.md'), '# batch-001\n');
+  await writeFile(join(out, 'batches', 'batch-001.json'), JSON.stringify(mkStored('batch-001', '后发布的001')) + '\n');
+
+  const second = await waitForBatch(out, { cursor: first.cursor, timeoutMs: 0 });
+  assert.equal(second.status, 'batch');
+  assert.equal(second.cursor, 'v1:1-2');
+  assert.deepEqual(second.batches.map((b) => b.batchId), ['batch-001']);
+
+  // Corrupted batch-003 alone -> throws batchCorrupted (never fakes annotationCount: 0)
+  await writeFile(join(out, 'batches', 'batch-003.json'), '{not-valid-json');
+  await assert.rejects(
+    () => waitForBatch(out, { cursor: second.cursor, timeoutMs: 0 }),
+    (error) => {
+      assert.equal(error.code, 'batchCorrupted');
+      assert.equal(error.exitCode, 1);
+      assert.doesNotMatch(error.message, /details\.batches|其余批次/);
+      assert.equal(error.details.status, 'corrupted');
+      assert.equal(error.details.cursor, 'v1:1-3');
+      assert.deepEqual(error.details.batches, []);
+      assert.equal(error.details.corruptedBatches.length, 1);
+      assert.equal(error.details.corruptedBatches[0].batchId, 'batch-003');
+      return true;
+    },
+  );
+
+  // Valid batch-004 (without .md) alongside corrupted batch-005 -> preserves batch-004 with markdownPath: null AND reports batch-005
+  await writeFile(join(out, 'batches', 'batch-004.json'), JSON.stringify(mkStored('batch-004', '有效批次')) + '\n');
+  await writeFile(join(out, 'batches', 'batch-005.json'), JSON.stringify({ batchId: 'wrong-id' }) + '\n');
+  await assert.rejects(
+    () => waitForBatch(out, { cursor: 'v1:1-3', timeoutMs: 0 }),
+    (error) => {
+      assert.equal(error.code, 'batchCorrupted');
+      assert.doesNotMatch(error.message, /details\.batches/);
+      assert.match(error.message, /保留在 batches 中/);
+      assert.equal(error.details.status, 'partial');
+      assert.equal(error.details.cursor, 'v1:1-5');
+      assert.deepEqual(error.details.batches.map((b) => b.batchId), ['batch-004']);
+      assert.equal(error.details.batches[0].markdownPath, null);
+      assert.deepEqual(error.details.corruptedBatches.map((b) => b.batchId), ['batch-005']);
+      return true;
+    },
+  );
+});
+
+test('detached CLI validates --serve/--open, hides launchToken in status, and receiver wait handles batch/immediate/timeout/stop/stale', { timeout: 20000 }, async () => {
+  const work = await mkdtemp(join(await realpath(tmpdir()), 'wf-wait-cli-'));
+  const out = join(work, 'fb');
+  const rawHtml = join(work, 'plain.html');
+  const packedHtml = join(work, 'packed.html');
+  await writeFile(rawHtml, '<!doctype html><html><body>plain</body></html>');
+  assert.equal((await runCliJson(['pack', '--input', rawHtml, '--out', packedHtml])).exit, 0);
+
+  let pid;
+  try {
+    // Validation errors
+    const openOnly = await runReceiver(out, 'start', '--open');
+    assert.equal(openOnly.exit, 2);
+    assert.equal(openOnly.receipt.code, 'invalidArguments');
+
+    const missingServe = await runReceiver(out, 'start', '--serve', join(work, 'missing.html'));
+    assert.equal(missingServe.exit, 1);
+    assert.equal(missingServe.receipt.code, 'inputNotFound');
+
+    const nonPacked = await runReceiver(out, 'start', '--serve', rawHtml);
+    assert.equal(nonPacked.exit, 2);
+    assert.equal(nonPacked.receipt.code, 'invalidServeInput');
+
+    // Start detached receiver with --serve
+    const started = await runReceiver(out, 'start', '--serve', packedHtml, '--ttl-minutes', '1');
+    assert.equal(started.exit, 0, JSON.stringify(started.receipt));
+    assert.equal(started.receipt.batchCount, 0);
+    assert.equal(started.receipt.cursor, 'v1:');
+    assert.equal(started.receipt.opened, false);
+    assert.match(started.receipt.previewUrl, /^http:\/\/127\.0\.0\.1:\d+\/s\/[0-9a-f]{64}\/$/);
+    const session = JSON.parse(await readFile(join(out, 'session.json'), 'utf8'));
+    pid = session.pid;
+
+    // Argument validation on wait
+    const badCursor = await runReceiver(out, 'wait', '--cursor', 'not-a-cursor');
+    assert.equal(badCursor.exit, 2);
+    assert.equal(badCursor.receipt.code, 'invalidArguments');
+    const overTimeout = await runReceiver(out, 'wait', '--cursor', 'v1:', '--timeout-ms', '1800001');
+    assert.equal(overTimeout.exit, 2);
+    assert.equal(overTimeout.receipt.code, 'invalidArguments');
+
+    // Status exposes servedFile and cursor, but NEVER leaks token, launchToken or previewUrl
+    const st = await runReceiver(out, 'status');
+    assert.equal(st.exit, 0);
+    assert.equal(st.receipt.state, 'running');
+    assert.equal(st.receipt.cursor, 'v1:');
+    assert.equal(st.receipt.servedFile, await realpath(packedHtml));
+    const stText = JSON.stringify(st.receipt);
+    assert.ok(!stText.includes(session.token));
+    assert.ok(!stText.includes(session.launchToken));
+    assert.ok(!stText.includes('/s/'));
+
+    // Concurrent wait wakes up when POST /batches arrives
+    const waitPromise = runReceiver(out, 'wait', '--cursor', started.receipt.cursor, '--timeout-ms', '6000');
+    await delay(120);
+    const b1 = rawBatch();
+    b1.annotations[0].comment = '等待唤醒测试';
+    const postRes = await http(session, '/batches', { method: 'POST', payload: b1, headers: { Origin: session.endpoint } });
+    assert.equal(postRes.status, 201);
+
+    const woken = await waitPromise;
+    assert.equal(woken.exit, 0, JSON.stringify(woken.receipt));
+    assert.equal(woken.receipt.status, 'batch');
+    assert.equal(woken.receipt.batchCount, 1);
+    assert.equal(woken.receipt.cursor, 'v1:1');
+    assert.equal(woken.receipt.batches.length, 1);
+    assert.equal(woken.receipt.batches[0].batchId, 'batch-001');
+    assert.equal(woken.receipt.batches[0].annotationCount, 1);
+    assert.ok(!JSON.stringify(woken.receipt).includes('dataBase64'));
+
+    // Immediate return when unseen batch already exists
+    const immediate = await runReceiver(out, 'wait', '--cursor', 'v1:', '--timeout-ms', '5000');
+    assert.equal(immediate.exit, 0);
+    assert.equal(immediate.receipt.status, 'batch');
+    assert.equal(immediate.receipt.cursor, 'v1:1');
+    assert.equal(immediate.receipt.batches[0].batchId, 'batch-001');
+
+    // Timeout returns exit 0 status=timeout without stopping receiver
+    const timedOut = await runReceiver(out, 'wait', '--cursor', woken.receipt.cursor, '--timeout-ms', '250');
+    assert.equal(timedOut.exit, 0, JSON.stringify(timedOut.receipt));
+    assert.equal(timedOut.receipt.status, 'timeout');
+    assert.equal(timedOut.receipt.batchCount, 1);
+    assert.equal(timedOut.receipt.cursor, 'v1:1');
+    assert.equal((await runReceiver(out, 'status')).receipt.state, 'running');
+
+    // Concurrent wait wakes cleanly when receiver stops
+    const stopWait = runReceiver(out, 'wait', '--cursor', woken.receipt.cursor, '--timeout-ms', '6000');
+    await delay(120);
+    const stopped = await runReceiver(out, 'stop');
+    assert.equal(stopped.exit, 0);
+    await waitForExit(pid);
+    pid = undefined;
+    const stopRes = await stopWait;
+    assert.equal(stopRes.exit, 0, JSON.stringify(stopRes.receipt));
+    assert.equal(stopRes.receipt.status, 'stopped');
+
+    // Stale session returns exit 1 receiverStale
+    await writeFile(join(out, 'session.json'), '{"damaged"');
+    const staleWait = await runReceiver(out, 'wait', '--cursor', woken.receipt.cursor, '--timeout-ms', '1000');
+    assert.equal(staleWait.exit, 1);
+    assert.equal(staleWait.receipt.code, 'receiverStale');
+  } finally {
+    try {
+      if (pid) {
+        await runReceiver(out, 'stop').catch(() => {});
+        await waitForExit(pid);
+      }
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  }
+});
+
+test('waitForBatch tolerates live graceful shutdown transitions while still rejecting genuine stale sessions', async (t) => {
+  const work = await mkdtemp(join(await realpath(tmpdir()), 'wf-wait-shutdown-'));
+  const timers = [];
+  t.after(() => {
+    for (const timer of timers) clearTimeout(timer);
+    return rm(work, { recursive: true, force: true });
+  });
+  const now = new Date();
+  const baseSession = (outDir) => ({
+    owner: 'web-feedback',
+    sessionId: 'wf-' + randomUUID(),
+    pid: process.pid,
+    port: 1,
+    endpoint: 'http://127.0.0.1:1',
+    outDir,
+    createdAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+  });
+
+  // Phase 1 race: /health fails while live daemon has not yet renamed terminal session.json
+  const outA = join(work, 'phase1');
+  await mkdir(outA, { recursive: true });
+  const runningA = { ...baseSession(outA), state: 'running', token: 'a'.repeat(64) };
+  await writeFile(join(outA, 'session.json'), JSON.stringify(runningA) + '\n');
+  const waitA = waitForBatch(outA, { cursor: 'v1:', timeoutMs: 3000 });
+  timers.push(setTimeout(() => {
+    const { token: _t, ...terminalA } = runningA;
+    void writeFile(join(outA, 'session.json'), JSON.stringify({ ...terminalA, state: 'stopped', reason: 'user-stop' }) + '\n');
+  }, 80));
+  const resA = await waitA;
+  assert.equal(resA.status, 'stopped');
+  assert.equal(resA.reason, 'user-stop');
+
+  // Phase 2 race: terminal session.json already written while .wf-receiver-owner is still releasing
+  const outB = join(work, 'phase2');
+  await mkdir(join(outB, '.wf-receiver-owner'), { recursive: true });
+  const ownerFile = join(outB, '.wf-receiver-owner', `${process.pid}-${randomUUID()}`);
+  await writeFile(ownerFile, '');
+  const terminalB = { ...baseSession(outB), state: 'stopped', reason: 'user-stop' };
+  await writeFile(join(outB, 'session.json'), JSON.stringify(terminalB) + '\n');
+  const waitB = waitForBatch(outB, { cursor: 'v1:', timeoutMs: 3000 });
+  timers.push(setTimeout(() => {
+    void rm(join(outB, '.wf-receiver-owner'), { recursive: true, force: true });
+  }, 80));
+  const resB = await waitB;
+  assert.equal(resB.status, 'stopped');
+  assert.equal(resB.reason, 'user-stop');
+
+  // Negative control: persistent stale live-owner (never releases) must still reject with receiverStale
+  const outC = join(work, 'stuck');
+  await mkdir(join(outC, '.wf-receiver-owner'), { recursive: true });
+  await writeFile(join(outC, '.wf-receiver-owner', `${process.pid}-${randomUUID()}`), '');
+  await writeFile(join(outC, 'session.json'), JSON.stringify({ ...baseSession(outC), state: 'stopped', reason: 'user-stop' }) + '\n');
+  await assert.rejects(
+    () => waitForBatch(outC, { cursor: 'v1:', timeoutMs: 3000, staleGraceMs: 120 }),
+    (error) => error.code === 'receiverStale' && error.exitCode === 1,
+  );
+});
+
+test('stopReceiver re-reads terminal session.json when daemon exits right after readSession and still rejects unconfirmed deaths', async (t) => {
+  const out = await mkdtemp(join(await realpath(tmpdir()), 'wf-stop-toctou-'));
+  t.after(() => rm(out, { recursive: true, force: true }));
+  const now = new Date();
+  const running = {
+    owner: 'web-feedback',
+    state: 'running',
+    sessionId: 'wf-' + randomUUID(),
+    pid: 999_999,
+    port: 1,
+    endpoint: 'http://127.0.0.1:1',
+    outDir: out,
+    createdAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+    token: 'b'.repeat(64),
+  };
+  await writeFile(join(out, 'session.json'), JSON.stringify(running) + '\n');
+  let reads = 0;
+  const confirmed = await stopReceiver(out, {
+    callReceiverFn: async () => ({ status: 200, data: { ok: true, stopping: true } }),
+    processExistsFn: () => false,
+    readSessionFn: async (dir) => {
+      reads += 1;
+      const snap = await readSession(dir);
+      if (reads === 2) {
+        const { token: _t, ...terminal } = running;
+        await writeFile(join(out, 'session.json'), JSON.stringify({ ...terminal, state: 'stopped', reason: 'user-stop' }) + '\n');
+      }
+      return snap;
+    },
+  });
+  assert.deepEqual(confirmed, { state: 'stopped', reason: 'user-stop', batchCount: 0 });
+
+  // Negative control: daemon exits while session.json remains running -> still stopUnconfirmed
+  await writeFile(join(out, 'session.json'), JSON.stringify(running) + '\n');
+  await assert.rejects(
+    () => stopReceiver(out, {
+      callReceiverFn: async () => ({ status: 200, data: { ok: true, stopping: true } }),
+      processExistsFn: () => false,
+    }),
+    (error) => error.code === 'stopUnconfirmed' && error.exitCode === 1,
+  );
+});
+
+test('writeAtomic retries transient Windows rename locks and fails fast on non-Windows EPERM', async (t) => {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'wf-atomic-win-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const target = join(dir, 'session.json');
+
+  let attempts = 0;
+  await writeAtomic(target, '{"ok":true}\n', 0o600, {
+    platform: 'win32',
+    retryDelayMs: 5,
+    renamer: async (src, dst) => {
+      attempts += 1;
+      if (attempts <= 2) throw Object.assign(new Error('busy'), { code: attempts === 1 ? 'EBUSY' : 'EPERM' });
+      return rename(src, dst);
+    },
+  });
+  assert.equal(attempts, 3);
+  assert.equal(await readFile(target, 'utf8'), '{"ok":true}\n');
+  assert.deepEqual(await readdir(dir), ['session.json']);
+
+  let posixAttempts = 0;
+  await assert.rejects(
+    () => writeAtomic(target, '{"nope":true}\n', 0o600, {
+      platform: 'linux',
+      retryDelayMs: 5,
+      renamer: async () => {
+        posixAttempts += 1;
+        throw Object.assign(new Error('denied'), { code: 'EPERM' });
+      },
+    }),
+    { code: 'EPERM' },
+  );
+  assert.equal(posixAttempts, 1);
+  assert.equal(await readFile(target, 'utf8'), '{"ok":true}\n');
 });
