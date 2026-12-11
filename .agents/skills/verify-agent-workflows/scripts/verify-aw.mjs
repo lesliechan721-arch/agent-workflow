@@ -7,7 +7,7 @@
  *   cli-lifecycle   Run full isolated CLI help, target policy reset, authoring, config, deploy, generic host managed-command lifecycle, confirmation, and cleanup loop.
  *   command-plugin  Run isolated hostless command-plugin (kind: "command") authoring, install, execution, TOCTOU guard, and removal loop.
  *   subagent-v8     Verify built-in ACP, standalone command Adapter v8 linkage, and the 7-verb subagent runtime.
- *   web-feedback    Verify shipped official web-feedback generic managed commands, offline pack, MV3 extension export, loopback receiver, and read-only batch ingest.
+ *   web-feedback    Verify shipped official web-feedback generic managed commands, offline pack, MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only batch ingest.
  *   tui-pty         Drive real built Ink TUI in isolated POSIX PTY sessions.
  *   delivery        Run selected repo delivery smoke gates serially with persisted logs.
  *   all             Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> tui-pty under one unified evidence directory.
@@ -53,6 +53,7 @@ const ALLOWED_TUI_SCENARIOS = new Set([
   'repo-fixtures',
 ]);
 const DELIVERY_GATES = Object.freeze({
+  'static': { cmd: 'pnpm', args: ['run', 'check:static'], description: 'Unified build-free repo static gate (check:plugin-esm + check:plugin-skill-deps + check:cross-os-paths)' },
   'dist': { cmd: 'pnpm', args: ['run', 'test:dist'], description: 'Formal build + Eval/Core/CLI dist contracts & build smoke' },
   'runtime-owner': { cmd: 'pnpm', args: ['run', 'eval:runtime-owner:verify'], description: 'Eval runtime-owner public command-surface & closure check' },
   'role-boundary': { cmd: 'pnpm', args: ['run', 'eval:role-boundary:verify'], description: 'spawn-subagent role-boundary public contract & closure check' },
@@ -74,7 +75,7 @@ Commands:
   cli-lifecycle    Run isolated CLI help, target policy reset, authoring, config gate, deploy, generic host managed-command lifecycle, confirmation, and cleanup loop
   command-plugin   Run isolated hostless command-plugin (kind: "command") authoring, user-only install, command run, and cleanup loop
   subagent-v8      Verify built-in ACP, standalone command Adapter v8 linkage, and the 7-verb subagent runtime
-  web-feedback     Verify shipped official web-feedback generic managed commands, pack, MV3 extension export, loopback receiver, and read-only ingest
+  web-feedback     Verify shipped official web-feedback generic managed commands, pack, MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only ingest
   tui-pty          Drive real built Ink TUI in isolated POSIX PTY sessions
   delivery         Run selected repo delivery smoke gates serially
   all              Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> tui-pty into one evidence directory
@@ -577,7 +578,7 @@ async function runCliLifecycle(ctx) {
       throw new BlockedError(`git init failed in sandbox: ${gitInit.stderr}`);
     }
 
-    // S00: Agent-First CLI Help --help --json contract & 8-platform boundary (Cursor removed)
+    // S00: Agent-First CLI Help --help --json contract, 8-platform boundary (Cursor removed), and review --config self-description
     const helpJson = execStep('S00-help-json-contract', [
       'plugin', 'install', '--help', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'help' });
@@ -589,6 +590,21 @@ async function runCliLifecycle(ctx) {
         command: helpJson.json.data?.command,
         targetChoices: targetOption?.choices,
       });
+    }
+    for (const [stepId, reviewAction] of [
+      ['S00a2-review-inspect-help-config', 'inspect'],
+      ['S00a3-review-prepare-help-config', 'prepare'],
+    ]) {
+      const reviewHelp = execStep(stepId, [
+        'dev', 'review', reviewAction, '--help', '--json',
+      ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'help' });
+      const configOpt = reviewHelp.json.data?.options?.find((opt) => opt.flags === '--config <file>');
+      const desc = configOpt?.description ?? '';
+      if (!desc.includes('keyed by plugin name') || !desc.includes('{ "<plugin>": { "<key>": <value> } }')) {
+        throw new AssertionFailure(`${stepId}: dev review ${reviewAction} --help --json missing plugin-keyed --config shape`, {
+          configOpt,
+        });
+      }
     }
 
     // S00b-S00d: Offline developer guide catalog (8 topics, --with-capabilities, unknown topic exit 2)
@@ -2683,18 +2699,53 @@ async function runSubagentV8(ctx) {
         });
       }
 
-      // V15: Reject the retired flag and honor policy-disabled communication.
+      // V15: Reject the retired flag, verify CLI parameter error self-healing (compact Usage + nearest/token option hints), and honor policy-disabled communication.
       const negComm = sub('V15a-neg-interactive-removed', [
         'run', '--executor', 'probe-no-comm', '--interactive', '--prompt', 'hello', '--json',
       ], { expectedExit: 2 });
-      if (negComm.payload.error?.code !== 'argumentsInvalid') {
-        throw new AssertionFailure('V15a expected argumentsInvalid for --interactive', negComm.payload);
+      const negCommMsg = negComm.payload.error?.message ?? '';
+      if (negComm.payload.error?.code !== 'argumentsInvalid'
+        || !negCommMsg.includes('Usage: run (')
+        || !negCommMsg.includes('Use run --help for details.')
+        || negCommMsg.includes('--no-interactive?')) {
+        throw new AssertionFailure('V15a expected argumentsInvalid with compact run Usage (and no inverted --no-interactive hint) for --interactive', negComm.payload);
       }
       const policyOff = sub('V15b-run-respects-communication-policy', [
         'run', '--executor', 'probe-no-comm', '--prompt', 'POLICY_OFF', '--wait', '--json',
       ], { expectedExit: 0 });
       if (policyOff.payload.communication !== false || policyOff.payload.state !== 'completed' || policyOff.payload.text !== 'POLICY_OFF') {
         throw new AssertionFailure('V15b configured communication:false did not disable the bridge', policyOff.payload);
+      }
+      const typoHint = sub('V15c-cli-self-heal-typo-hint', [
+        'run', '--executr', 'probe-v8', '--prompt', 'HI', '--json',
+      ], { expectedExit: 2 });
+      const typoMsg = typoHint.payload.error?.message ?? '';
+      if (typoHint.payload.error?.code !== 'argumentsInvalid'
+        || !typoMsg.includes('Unknown option --executr. Did you mean --executor?')
+        || !typoMsg.includes('Usage: run (')
+        || !typoMsg.includes('Use run --help for details.')) {
+        throw new AssertionFailure('V15c parse-time typo must return unique Did you mean --executor? and compact run Usage', typoHint.payload);
+      }
+      const crossVerbTokenHint = sub('V15d1-cli-self-heal-cross-verb-token-hint', [
+        'list', '--all', '--json',
+      ], { expectedExit: 2 });
+      const crossVerbTokenMsg = crossVerbTokenHint.payload.error?.message ?? '';
+      if (crossVerbTokenHint.payload.error?.code !== 'argumentsInvalid'
+        || !crossVerbTokenMsg.includes('Unsupported option --all for list. Did you mean --all-workspaces?')
+        || !crossVerbTokenMsg.includes('Usage: list ')
+        || !crossVerbTokenMsg.includes('Use list --help for details.')) {
+        throw new AssertionFailure('V15d1 cross-subcommand option with unique token match must suggest --all-workspaces and compact list Usage', crossVerbTokenHint.payload);
+      }
+      const crossVerbNoFuzzy = sub('V15d2-cli-self-heal-cross-verb-no-fuzzy', [
+        'read', '--run', 'aw8-placeholder', '--timeout-ms', '1000', '--json',
+      ], { expectedExit: 2 });
+      const crossVerbNoFuzzyMsg = crossVerbNoFuzzy.payload.error?.message ?? '';
+      if (crossVerbNoFuzzy.payload.error?.code !== 'argumentsInvalid'
+        || !crossVerbNoFuzzyMsg.includes('Unsupported option --timeout-ms for read.')
+        || crossVerbNoFuzzyMsg.includes('Did you mean')
+        || !crossVerbNoFuzzyMsg.includes('Usage: read ')
+        || !crossVerbNoFuzzyMsg.includes('Use read --help for details.')) {
+        throw new AssertionFailure('V15d2 cross-subcommand option without token match must omit fuzzy suggestion while keeping compact read Usage', crossVerbNoFuzzy.payload);
       }
 
       // V16: Verb run --wait --output-file + durable file layout & 0600 permissions
@@ -3522,13 +3573,32 @@ async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
     if (!fs.existsSync(snapImported) || fs.lstatSync(snapImported).isSymbolicLink() || fs.readFileSync(snapImported, 'utf8') !== docV1) {
       throw new AssertionFailure('X03b1 repaired catalog build did not materialize regular file matching provider v1 bytes');
     }
-    runCli('X03b2-repaired-review-prepare', authorSandbox, [
+    const reviewV1 = runCli('X03b2-repaired-review-prepare', authorSandbox, [
       'dev', 'review', 'prepare', 'rt-consumer', '--workspace-root', authorSandbox.workspace,
       '--platform', 'generic', '--scope', 'project', '--out', outV1, '--json',
-    ], { cwd: authorSandbox.workspace, expectedExit: 0 });
+    ], { cwd: authorSandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.review.prepare' });
     const reviewV1File = path.join(outV1, 'skills', 'cons-skill', 'references', 'protocol.md');
     if (!fs.existsSync(reviewV1File) || fs.lstatSync(reviewV1File).isSymbolicLink() || fs.readFileSync(reviewV1File, 'utf8') !== docV1) {
       throw new AssertionFailure('X03b2 repaired review prepare did not materialize regular file matching provider v1 bytes', { reviewV1File });
+    }
+    const bindingPathV1 = reviewV1.json?.data?.sourceBindingPath;
+    const skillEntryV1 = Array.isArray(reviewV1.json?.data?.skills)
+      ? reviewV1.json.data.skills.find((s) => s?.skill === 'cons-skill')
+      : null;
+    if (typeof bindingPathV1 !== 'string' || !fs.existsSync(bindingPathV1)
+      || !skillEntryV1
+      || skillEntryV1.state !== 'ready'
+      || skillEntryV1.evidencePath !== bindingPathV1
+      || typeof skillEntryV1.finalPath !== 'string'
+      || !fs.existsSync(skillEntryV1.finalPath)) {
+      throw new AssertionFailure('X03b2 dev review prepare receipt missing data.sourceBindingPath or ready data.skills[] entry', reviewV1.json?.data);
+    }
+    const unsafeOutReview = runCli('X03b3-review-prepare-unsafe-out-exit2', authorSandbox, [
+      'dev', 'review', 'prepare', 'rt-consumer', '--workspace-root', authorSandbox.workspace,
+      '--platform', 'generic', '--scope', 'project', '--out', outV1, '--json',
+    ], { cwd: authorSandbox.workspace, expectedExit: 2, expectedStatus: 'failed', expectedCommand: 'dev.review.prepare' });
+    if (!unsafeOutReview.json?.diagnostics?.some((d) => d.code === 'unsafeOutput')) {
+      throw new AssertionFailure('X03b3 dev review prepare with existing --out must exit 2 with unsafeOutput', unsafeOutReview.json);
     }
 
     // X03c: Modify provider export bytes (v2, consumer untouched) -> rebuild & prepare update to v2 bytes
@@ -4197,6 +4267,268 @@ async function runWebFeedback(ctx) {
       throw new AssertionFailure('W07c same idempotencyKey with mutated payload must fail with idempotencyConflict', ingestConflict.json);
     }
 
+    // W07d-W07i: Local hosted auto-pair preview (--serve) & read-only async wait (receiver wait)
+    const activeWaitChildren = new Set();
+    const spawnAwAsync = (id, args, { timeoutMs = 20_000 } = {}) => {
+      const startedAt = Date.now();
+      const child = spawn(process.execPath, [ctx.cliEntry, ...args], {
+        cwd: sandbox.project,
+        env: sandbox.env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      activeWaitChildren.add(child);
+      let stdout = '';
+      let stderr = '';
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => { stdout += chunk; });
+      child.stderr.on('data', (chunk) => { stderr += chunk; });
+      const done = new Promise((resolveDone, rejectDone) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          try { child.kill('SIGTERM'); } catch { /* ignore */ }
+          activeWaitChildren.delete(child);
+          rejectDone(new AssertionFailure(`${id}: async wait command timed out after ${timeoutMs}ms`, {
+            stdout: stdout.slice(0, 500),
+            stderr: stderr.slice(0, 500),
+          }));
+        }, timeoutMs);
+        child.once('error', (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          activeWaitChildren.delete(child);
+          rejectDone(err);
+        });
+        child.once('close', (code, signal) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          activeWaitChildren.delete(child);
+          fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), stdout, 'utf8');
+          fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), stderr, 'utf8');
+          let json = null;
+          if (stdout.trim()) {
+            try { json = JSON.parse(stdout); } catch { /* validated by caller */ }
+          }
+          steps.push({ id, args, exitCode: code, signal, durationMs: Date.now() - startedAt, status: json?.status ?? null });
+          resolveDone({ exitCode: code, signal, stdout, stderr, json });
+        });
+      });
+      return { child, done };
+    };
+
+    try {
+      const openNoServe = execAw('W07d1-receiver-open-without-serve-neg', [
+        'command', 'run', selector, '--', 'receiver', 'start', '--out', fbDir, '--open', '--json',
+      ], { expectedExit: 2, parseAwEnvelope: false });
+      if (openNoServe.json?.ok !== false || openNoServe.json?.code !== 'invalidArguments') {
+        throw new AssertionFailure('W07d1 receiver start --open without --serve must exit 2 with invalidArguments', openNoServe.json);
+      }
+      const serveUnpacked = execAw('W07d2-receiver-serve-unpacked-neg', [
+        'command', 'run', selector, '--', 'receiver', 'start', '--out', fbDir, '--serve', pageA, '--json',
+      ], { expectedExit: 2, parseAwEnvelope: false });
+      if (serveUnpacked.json?.ok !== false || serveUnpacked.json?.code !== 'invalidServeInput') {
+        throw new AssertionFailure('W07d2 receiver start --serve with raw unpacked HTML must exit 2 with invalidServeInput', serveUnpacked.json);
+      }
+
+      const compareOutDigest = sha256File(compareOut);
+      const recvServeStart = execAw('W07e1-receiver-start-serve', [
+        'command', 'run', selector, '--', 'receiver', 'start', '--out', fbDir, '--serve', compareOut, '--ttl-minutes', '10', '--json',
+      ], { expectedExit: 0, parseAwEnvelope: false });
+      receiverStarted = true;
+      const serveEndpoint = recvServeStart.json?.endpoint;
+      const previewUrl = recvServeStart.json?.previewUrl;
+      const serveSessionToken = recvServeStart.json?.pairCode?.split('#')[1];
+      if (recvServeStart.json?.ok !== true
+        || recvServeStart.json?.opened !== false
+        || !/^http:\/\/127\.0\.0\.1:\d+$/.test(serveEndpoint ?? '')
+        || !/^http:\/\/127\.0\.0\.1:\d+\/s\/[0-9a-f]{64}\/$/.test(previewUrl ?? '')
+        || recvServeStart.json?.cursor !== 'v1:1-2'
+        || recvServeStart.json?.batchCount !== 2
+        || recvServeStart.json?.servedFile !== fs.realpathSync(compareOut)
+        || sha256File(compareOut) !== compareOutDigest
+        || fs.readFileSync(compareOut, 'utf8').includes('<script data-wf-auto-pair="1">window.__WF_AUTO_PAIR__ = ')) {
+        throw new AssertionFailure('W07e1 receiver start --serve violated previewUrl/cursor/servedFile or source-purity invariants', recvServeStart.json);
+      }
+
+      const recvServeStatus = execAw('W07e2-receiver-status-serve', [
+        'command', 'run', selector, '--', 'receiver', 'status', '--out', fbDir, '--json',
+      ], { expectedExit: 0, parseAwEnvelope: false });
+      if (recvServeStatus.json?.ok !== true || recvServeStatus.json?.state !== 'running'
+        || recvServeStatus.json?.cursor !== 'v1:1-2'
+        || recvServeStatus.json?.servedFile !== fs.realpathSync(compareOut)) {
+        throw new AssertionFailure('W07e2 receiver status did not reflect servedFile and cursor v1:1-2', recvServeStatus.json);
+      }
+
+      const crossSitePreviewResp = await fetch(previewUrl, {
+        headers: { 'Sec-Fetch-Site': 'cross-site' },
+      });
+      const crossSitePreviewBody = await crossSitePreviewResp.json();
+      steps.push({ id: 'W07f1-http-serve-cross-site-403', exitCode: crossSitePreviewResp.status, status: crossSitePreviewBody?.code ?? null });
+      if (crossSitePreviewResp.status !== 403 || crossSitePreviewBody?.code !== 'invalidOrigin') {
+        throw new AssertionFailure('W07f1 GET /s/<token>/ with Sec-Fetch-Site: cross-site must return 403 invalidOrigin', {
+          status: crossSitePreviewResp.status,
+          body: crossSitePreviewBody,
+        });
+      }
+
+      const badLaunchResp = await fetch(`${serveEndpoint}/s/${'0'.repeat(64)}/`);
+      const badLaunchBody = await badLaunchResp.json();
+      steps.push({ id: 'W07f2-http-serve-bad-token-404', exitCode: badLaunchResp.status, status: badLaunchBody?.code ?? null });
+      if (badLaunchResp.status !== 404 || badLaunchBody?.code !== 'notFound') {
+        throw new AssertionFailure('W07f2 GET /s/<wrong-token>/ must return 404 notFound', {
+          status: badLaunchResp.status,
+          body: badLaunchBody,
+        });
+      }
+
+      const previewResp = await fetch(previewUrl);
+      const previewHtml = await previewResp.text();
+      const autoPairMatch = /<script data-wf-auto-pair="1">window\.__WF_AUTO_PAIR__ = (\{.*?\});<\/script>/u.exec(previewHtml);
+      const autoPair = autoPairMatch ? JSON.parse(autoPairMatch[1]) : null;
+      steps.push({ id: 'W07f3-http-serve-preview-200', exitCode: previewResp.status, status: autoPair ? 'injected' : 'missing' });
+      if (previewResp.status !== 200
+        || !(previewResp.headers.get('content-type') ?? '').startsWith('text/html')
+        || previewResp.headers.get('cache-control') !== 'no-store'
+        || !autoPair
+        || autoPair.endpoint !== serveEndpoint
+        || !/^[0-9a-f]{64}$/.test(autoPair.token ?? '')
+        || autoPair.token === serveSessionToken
+        || sha256File(compareOut) !== compareOutDigest
+        || fs.readFileSync(compareOut, 'utf8').includes(autoPair.token)) {
+        throw new AssertionFailure('W07f3 GET previewUrl did not inject distinct submit-only auto-pair token while keeping source HTML untouched', {
+          status: previewResp.status,
+          contentType: previewResp.headers.get('content-type'),
+          cacheControl: previewResp.headers.get('cache-control'),
+          autoPairFound: Boolean(autoPair),
+        });
+      }
+
+      const submitStopResp = await fetch(`${serveEndpoint}/stop`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${autoPair.token}`,
+          Origin: serveEndpoint,
+        },
+      });
+      const submitStopBody = await submitStopResp.json();
+      steps.push({ id: 'W07f4-http-submit-token-cannot-stop-401', exitCode: submitStopResp.status, status: submitStopBody?.code ?? null });
+      if (submitStopResp.status !== 401 || submitStopBody?.code !== 'unauthorized') {
+        throw new AssertionFailure('W07f4 submit-only auto-pair token must be rejected by POST /stop with 401 unauthorized', {
+          status: submitStopResp.status,
+          body: submitStopBody,
+        });
+      }
+
+      const waitTimeout0 = execAw('W07g1-receiver-wait-timeout-zero', [
+        'command', 'run', selector, '--', 'receiver', 'wait', '--out', fbDir, '--cursor', 'v1:1-2', '--timeout-ms', '0', '--json',
+      ], { expectedExit: 0, parseAwEnvelope: false });
+      if (waitTimeout0.json?.ok !== true || waitTimeout0.json?.status !== 'timeout'
+        || waitTimeout0.json?.state !== 'running'
+        || waitTimeout0.json?.batchCount !== 2 || waitTimeout0.json?.cursor !== 'v1:1-2') {
+        throw new AssertionFailure('W07g1 receiver wait --timeout-ms 0 did not return non-destructive timeout with cursor v1:1-2', waitTimeout0.json);
+      }
+
+      const waitBadCursor = execAw('W07g2-receiver-wait-bad-cursor-neg', [
+        'command', 'run', selector, '--', 'receiver', 'wait', '--out', fbDir, '--cursor', 'invalid-cursor', '--timeout-ms', '0', '--json',
+      ], { expectedExit: 2, parseAwEnvelope: false });
+      if (waitBadCursor.json?.ok !== false || waitBadCursor.json?.code !== 'invalidArguments') {
+        throw new AssertionFailure('W07g2 receiver wait with invalid cursor must exit 2 with invalidArguments', waitBadCursor.json);
+      }
+
+      const waitBatchTask = spawnAwAsync('W07h-receiver-wait-live-batch-wakeup', [
+        'command', 'run', selector, '--', 'receiver', 'wait', '--out', fbDir, '--cursor', 'v1:1-2', '--timeout-ms', '15000', '--json',
+      ]);
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      const batch3Payload = {
+        schemaVersion: 1,
+        idempotencyKey: crypto.randomUUID(),
+        source: 'compare-shell',
+        title: 'Hosted Preview Wakeup',
+        revision: 'r1',
+        candidates: [{ id: 'A', label: '方案A' }, { id: 'B', label: '方案B' }],
+        preference: { status: 'preferred', mode: 'single', candidateIds: ['B'] },
+        annotations: [{
+          id: 'ann-3',
+          createdAt: new Date().toISOString(),
+          pagePath: '/preview-hosted',
+          candidateId: 'B',
+          viewport: { w: 1280, h: 720 },
+          target: { kind: 'page', precision: 'page' },
+          comment: 'Submitted via same-origin auto-pair preview token',
+          attachments: [],
+        }],
+        summaryNote: 'Hosted preview batch',
+        verdictSemantics: 'feedback-only',
+      };
+      const post3Resp = await fetch(`${serveEndpoint}/batches`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${autoPair.token}`,
+          Origin: serveEndpoint,
+        },
+        body: JSON.stringify(batch3Payload),
+      });
+      const post3Body = await post3Resp.json();
+      steps.push({ id: 'W07h1-http-post-batch3-autopair', exitCode: post3Resp.status, status: post3Body?.batchId ?? null });
+      if (post3Resp.status !== 201 || post3Body?.ok !== true || post3Body?.batchId !== 'batch-003') {
+        throw new AssertionFailure('W07h1 same-origin auto-pair POST /batches did not commit batch-003', {
+          status: post3Resp.status,
+          body: post3Body,
+        });
+      }
+      const waitBatchRes = await waitBatchTask.done;
+      if (waitBatchRes.exitCode !== 0 || waitBatchRes.json?.ok !== true
+        || waitBatchRes.json?.status !== 'batch'
+        || waitBatchRes.json?.batchCount !== 3
+        || waitBatchRes.json?.cursor !== 'v1:1-3'
+        || !Array.isArray(waitBatchRes.json?.batches)
+        || waitBatchRes.json.batches.length !== 1
+        || waitBatchRes.json.batches[0]?.batchId !== 'batch-003'
+        || !fs.existsSync(path.join(fbDir, 'batches', 'batch-003.json'))
+        || !fs.existsSync(path.join(fbDir, 'batches', 'batch-003.md'))) {
+        throw new AssertionFailure('W07h receiver wait did not wake cleanly with batch-003 and cursor v1:1-3', waitBatchRes);
+      }
+
+      const waitStopTask = spawnAwAsync('W07i-receiver-wait-live-stop-wakeup', [
+        'command', 'run', selector, '--', 'receiver', 'wait', '--out', fbDir, '--cursor', 'v1:1-3', '--timeout-ms', '15000', '--json',
+      ]);
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      const recvServeStop = execAw('W07i1-receiver-serve-stop', [
+        'command', 'run', selector, '--', 'receiver', 'stop', '--out', fbDir, '--json',
+      ], { expectedExit: 0, parseAwEnvelope: false });
+      receiverStarted = false;
+      const sessionAfterServeStop = JSON.parse(fs.readFileSync(path.join(fbDir, 'session.json'), 'utf8'));
+      if (recvServeStop.json?.ok !== true || recvServeStop.json?.state !== 'stopped'
+        || recvServeStop.json?.batchCount !== 3
+        || sessionAfterServeStop.state !== 'stopped'
+        || 'token' in sessionAfterServeStop
+        || 'launchToken' in sessionAfterServeStop) {
+        throw new AssertionFailure('W07i1 receiver stop after --serve did not clear both token and launchToken', {
+          stop: recvServeStop.json,
+          sessionAfterServeStop,
+        });
+      }
+      const waitStopRes = await waitStopTask.done;
+      if (waitStopRes.exitCode !== 0 || waitStopRes.json?.ok !== true
+        || waitStopRes.json?.status !== 'stopped'
+        || waitStopRes.json?.reason !== 'user-stop'
+        || waitStopRes.json?.batchCount !== 3
+        || waitStopRes.json?.cursor !== 'v1:1-3'
+        || sha256File(batch1JsonPath) !== batch1JsonDigest) {
+        throw new AssertionFailure('W07i receiver wait did not wake with stopped/user-stop while preserving existing batches', waitStopRes);
+      }
+    } finally {
+      for (const child of activeWaitChildren) {
+        try { child.kill('SIGTERM'); } catch { /* ignore */ }
+      }
+      activeWaitChildren.clear();
+    }
+
     // W08: Portable offline export boundary (dev skill export --platform generic MUST fail closed with commandReferenceInvalid)
     const wfExportDir = path.join(sandbox.root, 'wf-portable-export');
     const wfExport = execAw('W08-dev-skill-export-rejected', [
@@ -4240,6 +4572,7 @@ async function runWebFeedback(ctx) {
       stepCount: steps.length,
       steps,
       loopbackReceiverStoppedCleanly: true,
+      hostedPreviewAndAsyncWaitVerified: true,
       batchesPersistedAndPreservedOnStop: true,
       sandboxCleanup: cleanupResult,
     };
