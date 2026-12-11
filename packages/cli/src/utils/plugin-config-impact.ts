@@ -626,7 +626,8 @@ export async function analyzePluginConfigMutationImpact(options: {
       const routesChanged = !options.platform && await matches(target.refreshKeys);
       const runtimeChanged = options.platform
         ? command?.runtimeConfig?.scope !== 'common'
-          && (command?.platforms.includes(options.platform) ?? target.runtimeConfigPlatforms.includes(options.platform))
+          && (target.availability === 'unavailable' || target.runtimeConfigPlatforms.includes(options.platform))
+          && (command?.platforms.includes(options.platform) ?? true)
           && await matches(target.runtimeConfigKeys, options.platform)
         : await matches(target.runtimeConfigKeys)
           || (await Promise.all(target.runtimeConfigPlatforms.map((platform) => matches(target.runtimeConfigKeys, platform)))).some(Boolean);

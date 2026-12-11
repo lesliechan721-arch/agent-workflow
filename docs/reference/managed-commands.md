@@ -203,7 +203,7 @@ AW 只为声明了运行配置的包生成读取器与快照。调用时仅核�
 
 保存配置只写 Config Store。命令读取上次应用的 snapshot 和路由。配置应用只刷新已安装且存在受影响输入的包，一次最多发布一个新 revision。配置存储分为 `common` 与 `platforms.<target>`（`kind: "command"` 仅允许 `common`）。`--context user` 检查 User 部署，`--context project` 可检查 User 与当前项目，其他项目保留未检查。
 
-- `config apply --platform <target>` 可以刷新所选目标（包括 7 个 Native 目标与 `--platform generic`）的平台快照与受影响 Skill（对 `kind: "command"` 的 `--platform` 请求继续报错）。仅变更 `runtimeConfig.keys` 且不影响 Skill 与静态路由时走 `commandOnly` 快速路径仅刷新对应 `.aw/runtime-config/<target>.json`；共享动态路由和其他平台的已应用值保持原状。
+- `config apply --platform <target>` 可以刷新所选目标（包括 7 个 Native 目标与 `--platform generic`）已发布的平台快照与受影响 Skill（对 `kind: "command"` 的 `--platform` 请求继续报错，且不为从未同步过的平台凭空初始化快照）。对无依赖的静态路由命令包，仅变更 `runtimeConfig.keys` 且不影响 Skill、路由与权限证据时，直接仅刷新对应 `.aw/runtime-config/<target>.json`；共享动态路由和其他平台的已应用值保持原状。
 - 没有 `--platform` 时，公共 `refreshKeys` 的变化触发一次动态重渲染，并在本次可见部署中刷新受影响的 Skill 和权限；`scope: "common"` 的运行配置键变化刷新 `common.json` 并发布新 `revision`；`scope: "platform"` 的公共键变化重算已发布且受影响的平台快照。
 - 刷新前先核对当前 Active Catalog，按顺序处理 `sourceActiveUnavailable` 或 `pluginUnavailable`、原生工具闭包变更 `nativeToolSyncRequired`、版本或来源内容差异 `configApplyVersionMismatch`。核验失败时保留旧包和已保存配置。按诊断同步来源或先更新插件/共享包，再重试应用。[配置写入与回执](../maintainers/architecture/config-and-status.md)
 

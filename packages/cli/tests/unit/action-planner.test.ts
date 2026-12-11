@@ -323,4 +323,102 @@ describe('frozen action graph', () => {
       expect(swapOrder).toEqual(['sync:claude', 'cleanup:grok']);
     } });
   });
+
+  // Test Value Gate: registering generic scheduled command packages must merge into (not overwrite) native command-package
+  // nodes so native prerequisite provider edges are preserved.
+  it('merges native operationPlan and generic commandPackages platforms without dropping native dependency edges', () => {
+    const makeHost = (agent: 'opencode' | 'generic', name: string, dependencies: HostProvider[] = []): HostProvider => {
+      const pluginId = `team/${name}`;
+      return {
+        kind: 'host', key: providerKey(agent, 'user', pluginId), pluginId, physicalScope: 'user', target: agent,
+        bindings: [], renderUnits: [], physicalIdentities: [], declaredConsumers: [],
+        edges: dependencies.map((dep) => ({ kind: 'bound', dependencyPluginId: dep.pluginId, provider: dep.key })),
+      };
+    };
+    const makeTarget = (node: HostProvider): RecoveryTarget => ({
+      pluginId: node.pluginId, agent: node.target, scope: 'user',
+      delivery: node.target === 'generic' ? { kind: 'agent-skills', provider: 'aw', agentId: 'generic' } : { kind: 'native', platform: node.target },
+      execution: 'not-run', observation: 'verified', blockers: [], requiredBy: [],
+    });
+    const ocBase = makeHost('opencode', 'dep-base');
+    const ocCmd = makeHost('opencode', 'upstream-cmd', [ocBase]);
+    const gBase = makeHost('generic', 'dep-base');
+    const gCmd = makeHost('generic', 'upstream-cmd', [gBase]);
+    const producer = { sourceId: 'team', sourceIdentity: `sha256:${'1'.repeat(64)}`, pluginName: 'upstream-cmd' };
+    const actions = projectRecoveryActionGraph(
+      graph(ocBase, ocCmd, gBase, gCmd),
+      [makeTarget(ocBase), makeTarget(ocCmd), makeTarget(gBase), makeTarget(gCmd)],
+      {
+        command: 'sync',
+        operationPlans: [{
+          schemaVersion: 1, planFingerprint: `sha256:${'2'.repeat(64)}`,
+          evidence: {
+            catalogDigests: [], intentDigests: [], configDigests: [],
+            targetOwnerFingerprints: [{ pluginId: 'team/upstream-cmd', platform: 'opencode', scope: 'user', fingerprint: `sha256:${'3'.repeat(64)}` }],
+          },
+          actions: [{
+            kind: 'syncManagedCommandPackage', pluginId: 'team/upstream-cmd', scope: 'user', producer,
+            record: {
+              schemaVersion: 3, pluginKind: 'host', producer, pluginVersion: '1.0.0',
+              sourceContentDigest: `sha256:${'4'.repeat(64)}`, runtimeConfigScope: 'platform',
+              runtimeConfigPlatforms: ['opencode', 'generic'], runtimeConfigKeys: ['mode'],
+              routes: { subcommands: [] },
+            },
+            expectedPackage: null,
+            routeReview: { routeChanges: [], affectedPermissions: [], permissionReadFailures: [], otherProjects: 'unobserved', existingApprovalsMayMatch: false },
+            runtimeConfigChanges: [], contentDigest: `sha256:${'5'.repeat(64)}`,
+          }],
+          changes: [],
+        }],
+        commandPackages: [{
+          pluginId: 'team/upstream-cmd', selector: 'team/upstream-cmd',
+          packageId: 'team-upstream-cmd-pkg',
+          scope: 'user', platforms: ['generic'], dependencies: ['team/dep-base'], action: 'sync',
+        }],
+      },
+    ).nodes;
+    const pkgNodes = actions.filter((node) => node.kind === 'command-package');
+    expect(pkgNodes).toHaveLength(2); // different packageId above — verify exact same packageId merges cleanly!
+    const exactId = actions.find((node) => node.kind === 'command-package' && node.packageId !== 'team-upstream-cmd-pkg')!.packageId!;
+    const mergedActions = projectRecoveryActionGraph(
+      graph(ocBase, ocCmd, gBase, gCmd),
+      [makeTarget(ocBase), makeTarget(ocCmd), makeTarget(gBase), makeTarget(gCmd)],
+      {
+        command: 'sync',
+        operationPlans: [{
+          schemaVersion: 1, planFingerprint: `sha256:${'2'.repeat(64)}`,
+          evidence: {
+            catalogDigests: [], intentDigests: [], configDigests: [],
+            targetOwnerFingerprints: [{ pluginId: 'team/upstream-cmd', platform: 'opencode', scope: 'user', fingerprint: `sha256:${'3'.repeat(64)}` }],
+          },
+          actions: [{
+            kind: 'syncManagedCommandPackage', pluginId: 'team/upstream-cmd', scope: 'user', producer,
+            record: {
+              schemaVersion: 3, pluginKind: 'host', producer, pluginVersion: '1.0.0',
+              sourceContentDigest: `sha256:${'4'.repeat(64)}`, runtimeConfigScope: 'platform',
+              runtimeConfigPlatforms: ['opencode', 'generic'], runtimeConfigKeys: ['mode'],
+              routes: { subcommands: [] },
+            },
+            expectedPackage: null,
+            routeReview: { routeChanges: [], affectedPermissions: [], permissionReadFailures: [], otherProjects: 'unobserved', existingApprovalsMayMatch: false },
+            runtimeConfigChanges: [], contentDigest: `sha256:${'5'.repeat(64)}`,
+          }],
+          changes: [],
+        }],
+        commandPackages: [{
+          pluginId: 'team/upstream-cmd', selector: 'team/upstream-cmd',
+          packageId: exactId,
+          scope: 'user', platforms: ['generic'], dependencies: ['team/dep-base'], action: 'sync',
+        }],
+      },
+    ).nodes;
+    const mergedPkg = mergedActions.find((node) => node.kind === 'command-package' && node.packageId === exactId);
+    expect(mergedPkg).toBeDefined();
+    expect(mergedPkg!.dependsOn).toEqual(expect.arrayContaining([
+      `provider:${ocBase.key}`,
+      `provider:${gBase.key}`,
+    ]));
+    expect(mergedActions.find((node) => node.id === `provider:${ocCmd.key}`)?.dependsOn).toContain(mergedPkg!.id);
+    expect(mergedActions.find((node) => node.id === `provider:${gCmd.key}`)?.dependsOn).toContain(mergedPkg!.id);
+  });
 });

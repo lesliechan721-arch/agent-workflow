@@ -469,6 +469,7 @@ export async function preparePluginConfigApply(
     const command = plugin?.manifest.command;
     const platforms = command?.platforms ?? target.runtimeConfigPlatforms;
     if (options.platform) return command?.runtimeConfig?.scope !== 'common'
+      && (target.availability === 'unavailable' || target.runtimeConfigPlatforms.includes(options.platform))
       && platforms.includes(options.platform) && target.runtimeConfigKeys.length > 0;
     return (target.refreshKeys.length > 0 || target.runtimeConfigKeys.length > 0)
       && (!options.targets || plugin?.manifest.kind === 'command' || platforms.some((platform) => options.targets!.includes(platform)));

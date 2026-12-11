@@ -32,6 +32,9 @@ import {
 } from '../../src/utils/plugin-config.js';
 import type { CatalogSource } from '../../src/types.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
+import { listManagedCommandPackages, syncManagedCommandPackage } from '../../src/utils/managed-command-store.js';
+import { normalizeCommandRoutes, normalizePluginCommand } from '@lesliechan721/aw-plugin-core/manifest';
+import { runSafeCli } from '../helpers/cli-runtime.js';
 
 import {
   installFixturePlugin,
@@ -1120,4 +1123,164 @@ describe('five namespaced write commands', () => {
     await expect(fs.pathExists(path.join(isolation.layout.fixtureCwd, '.codex', 'config.toml')))
       .resolves.toBe(false);
   });
+
+  // Test Value Gate: real unmocked configSaveBatch must allow sequential layers in the same lock to advance a shared
+  // platform-scoped command package revision ([generic, common], [codex, generic], [common, generic], and skill+command),
+  // while still failing closed with operationReviewStale on out-of-band drift.
+  it('applies multi-layer TUI configSaveBatch updates to a shared platform command package without false operationReviewStale', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const { fixtureCwd: cwd, homeDir } = isolation.layout;
+    const env = isolation.env;
+    const codex = await createCodexNativeTestRuntime(isolation);
+    const sourceRoot = path.join(cwd, 'tui-batch-cmd-source');
+    const pluginRoot = path.join(sourceRoot, 'plugins/batch-cmd');
+    await fs.outputFile(path.join(pluginRoot, 'tools/run.mjs'), 'console.log("ok");\n');
+    await fs.outputFile(path.join(pluginRoot, 'scripts/render.mjs'), [
+      "import fs from 'node:fs';",
+      "const ctx = JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT, 'utf8'));",
+      "const files = { 'SKILL.md': { text: '---\\nname: batch-skill\\ndescription: Batch fixture.\\n---\\nmode=' + ctx.config.values.mode + '\\n' }, 'README.md': { text: 'mode=' + ctx.config.values.mode + '\\n' } };",
+      "const components = ctx.allowedOutputKinds.includes('skill') ? [{ id: 'batch-skill', kind: 'skill', name: 'batch-skill', content: { files } }] : [];",
+      "console.log(JSON.stringify({ version: 3, components, omitted: [], unmet: [] }));",
+    ].join('\n'));
+    await createCatalogSnapshotFixture(sourceRoot, 'batch-cmd', [], 'Batch command fixture.\n', (manifest) => {
+      manifest.platforms = ['codex', 'generic'];
+      manifest.config = {
+        schemaVersion: 5,
+        fields: {
+          retention: { type: 'number', default: 72 },
+          mode: { type: 'string', default: 'base' },
+        },
+      };
+      manifest.scripts = { artifacts: { render: { runner: 'node', path: './scripts/render.mjs' } } };
+      manifest.artifacts = { configKeys: ['mode'], scopes: ['user'] };
+      manifest.command = normalizePluginCommand({
+        sourceDir: './tools',
+        mode: 'static',
+        runtimeConfig: { scope: 'platform', keys: ['retention', 'mode'] },
+        routes: { subcommands: [{ name: 'ping', runner: 'node', entry: 'run.mjs' }] },
+      }, manifest);
+    });
+    const runPublic = async (args: string[]) => {
+      const output = createCapturedCliIo();
+      const exitCode = await runSafeCli([...args, '--json'], {
+        cwd, env, io: output.io, interactive: false, nativeCliRunner: codex.nativeCliRunner,
+      });
+      return { exitCode, payload: JSON.parse(output.readStdout()) };
+    };
+    expect(await runPublic(['source', 'add', 'team', '--path', sourceRoot, '--no-auto-check'])).toMatchObject({ exitCode: 0 });
+    expect(await runPublic(['source', 'sync', 'team'])).toMatchObject({ exitCode: 0 });
+    expect(await runPublic(['target', 'set', 'codex', 'generic'])).toMatchObject({ exitCode: 0 });
+    expect(await runPublic(['plugin', 'install', 'team/batch-cmd', '--scope', 'user', '--target', 'codex', '--target', 'generic', '--yes']))
+      .toMatchObject({ exitCode: 0 });
+
+    const readSnapshots = async () => {
+      const pkg = (await listManagedCommandPackages(env)).packages[0]!;
+      return {
+        pkg,
+        codex: (await fs.readJson(path.join(pkg.resourceRoot!, '.aw/runtime-config/codex.json'))).effectiveValues,
+        generic: (await fs.readJson(path.join(pkg.resourceRoot!, '.aw/runtime-config/generic.json'))).effectiveValues,
+      };
+    };
+
+    const dependencies = createTuiControllerDependencies(createCliExecutionContext({
+      cwd, env, interactive: false, nativeCliRunner: codex.nativeCliRunner,
+    }));
+    const runBatch = async (groups: Array<{ scope: 'user'; platform?: 'codex' | 'generic'; updates: Record<string, unknown>; removeKeys: string[] }>) => {
+      const intent = {
+        kind: 'configSaveBatch' as const,
+        pluginId: 'team/batch-cmd',
+        context: 'user' as const,
+        apply: true,
+        groups,
+      };
+      const evidence = await dependencies.captureEvidence(intent, new AbortController().signal);
+      return dependencies.executeIntent(intent, evidence, new AbortController().signal);
+    };
+
+    // 1. [generic, common] runtime-only key
+    const r1 = await runBatch([
+      { scope: 'user', platform: 'generic', updates: { retention: 12 }, removeKeys: [] },
+      { scope: 'user', updates: { retention: 48 }, removeKeys: [] },
+    ]);
+    expect(r1, JSON.stringify(r1)).toMatchObject({
+      status: 'succeeded',
+      groups: [
+        expect.objectContaining({ platform: 'generic', status: 'succeeded', configSaved: true, applyStatus: 'succeeded' }),
+        expect.objectContaining({ platform: undefined, status: 'succeeded', configSaved: true, applyStatus: 'succeeded' }),
+      ],
+    });
+    expect(await readSnapshots()).toMatchObject({
+      codex: { retention: 48, mode: 'base' },
+      generic: { retention: 12, mode: 'base' },
+    });
+
+    // 2. [codex, generic] runtime-only key
+    const r2 = await runBatch([
+      { scope: 'user', platform: 'codex', updates: { retention: 24 }, removeKeys: [] },
+      { scope: 'user', platform: 'generic', updates: { retention: 36 }, removeKeys: [] },
+    ]);
+    expect(r2, JSON.stringify(r2)).toMatchObject({
+      status: 'succeeded',
+      groups: [
+        expect.objectContaining({ platform: 'codex', status: 'succeeded', configSaved: true, applyStatus: 'succeeded' }),
+        expect.objectContaining({ platform: 'generic', status: 'succeeded', configSaved: true, applyStatus: 'succeeded' }),
+      ],
+    });
+    expect(await readSnapshots()).toMatchObject({
+      codex: { retention: 24, mode: 'base' },
+      generic: { retention: 36, mode: 'base' },
+    });
+
+    // 3. [common, generic] reverse order (changes before-value of generic between group 1 and group 2)
+    const r3 = await runBatch([
+      { scope: 'user', updates: { retention: 60 }, removeKeys: [] },
+      { scope: 'user', platform: 'generic', updates: { retention: 18 }, removeKeys: [] },
+    ]);
+    expect(r3, JSON.stringify(r3)).toMatchObject({ status: 'succeeded' });
+    expect(await readSnapshots()).toMatchObject({
+      codex: { retention: 24, mode: 'base' },
+      generic: { retention: 18, mode: 'base' },
+    });
+
+    // 4. [generic, common] key affecting both Skill rendering and command package snapshots
+    const r4 = await runBatch([
+      { scope: 'user', platform: 'generic', updates: { mode: 'ext-g' }, removeKeys: [] },
+      { scope: 'user', updates: { mode: 'ext-c' }, removeKeys: [] },
+    ]);
+    expect(r4, JSON.stringify(r4)).toMatchObject({ status: 'succeeded' });
+    expect(await readSnapshots()).toMatchObject({
+      codex: { retention: 24, mode: 'ext-c' },
+      generic: { retention: 18, mode: 'ext-g' },
+    });
+    expect(await fs.readFile(path.join(homeDir, '.agents/skills/batch-skill/README.md'), 'utf8')).toBe('mode=ext-g\n');
+
+    // 5. Out-of-band command package mutation between Review and execution still fails with operationReviewStale
+    const staleIntent = {
+      kind: 'configSaveBatch' as const,
+      pluginId: 'team/batch-cmd',
+      context: 'user' as const,
+      apply: true,
+      groups: [
+        { scope: 'user' as const, platform: 'generic' as const, updates: { retention: 9 }, removeKeys: [] },
+        { scope: 'user' as const, updates: { retention: 30 }, removeKeys: [] },
+      ],
+    };
+    const staleEvidence = await dependencies.captureEvidence(staleIntent, new AbortController().signal);
+    const { pkg } = await readSnapshots();
+    const tamperedDir = path.join(cwd, 'tampered-cmd');
+    await fs.copy(path.join(pluginRoot, 'tools'), tamperedDir);
+    await syncManagedCommandPackage({
+      producer: pkg.owner.producer,
+      sourceDirectory: tamperedDir,
+      env,
+      record: {
+        schemaVersion: 3, pluginKind: 'host', producer: pkg.owner.producer,
+        pluginVersion: pkg.pluginVersion!, sourceContentDigest: pkg.sourceContentDigest!,
+        runtimeConfigPlatforms: [],
+        routes: normalizeCommandRoutes({ subcommands: [{ name: 'other', runner: 'node', entry: 'run.mjs' }] }),
+      },
+    });
+    await expect(dependencies.executeIntent(staleIntent, staleEvidence, new AbortController().signal))
+      .rejects.toMatchObject({ code: 'operationReviewStale' });
+  }, 60_000);
 });

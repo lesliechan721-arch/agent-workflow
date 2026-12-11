@@ -4,6 +4,9 @@ import { observeIntent } from '../intent/intent-store.js';
 import { resolveConfigurableLayers, classifyResidualConfigLayers } from '../utils/config-platforms.js';
 import { configObjectHasSensitiveChild } from './config-value-presentation.js';
 import { selectPluginConfigProfile, getPluginConfigReferenceChoices, PLATFORM_TARGETS, NATIVE_PLATFORM_TARGETS, resolveSupportedPlatforms, getCommandPackageId } from '@lesliechan721/aw-plugin-core';
+import { canonicalizeIdentityValue } from '@lesliechan721/aw-plugin-core/manifest';
+import { describeManagedCommandRuntimeConfigChanges } from '../output/managed-command-review-text.js';
+import { captureManagedCommandPackageEvidence, readManagedCommandPackageView } from '../utils/managed-command-store.js';
 import { configReferenceKey, configReferenceScalars, type ConfigReferenceContext } from './config-references.js';
 import { preparePluginConfigSuggestions } from '../utils/plugin-config-suggestions.js';
 import crypto from 'node:crypto';
@@ -87,7 +90,7 @@ import {
   type PluginConfigWriteReceipt,
 } from '../utils/plugin-config-write.js';
 import { analyzePluginConfigMutationImpact, pluginSharedNativeConfigRenderUnits, type PluginConfigMutationImpact } from '../utils/plugin-config-impact.js';
-import { describeConfigCommandPackageReviews, type ConfigCommandPackageReview } from '../utils/plugin-config-command-apply.js';
+import { describeConfigCommandPackageReviews, type ConfigCommandPackageEvidence, type ConfigCommandPackageReview } from '../utils/plugin-config-command-apply.js';
 import { pluginCanHaveConfigConsumers, pluginConfigHasExternalReferences, resolvePluginConfigDependencyPlugins, resolvePluginConfigReferenceConsumers, resolvePluginConfigReferencePlugins } from '../utils/plugin-config-references.js';
 import type { RebuildProgressFeed } from '../output/rebuild-progress.js';
 import type { RebuildReviewPreflightEvidence } from '../commands/rebuild-command.js';
@@ -552,6 +555,121 @@ interface SavedProfileConfigImpactEvidence {
 
 function configImpactTargetKey(target: Omit<CurrentConfigTarget, 'observation'>): string {
   return [target.pluginId, target.platform, target.scope].join('\0');
+}
+
+async function reconcileBatchCommandPackageEvidence(
+  reviewedConfig: ConfigOperationEvidence,
+  freshConfig: ConfigOperationEvidence,
+  batchPublishedPackages: ReadonlyMap<string, string>,
+  env: NodeJS.ProcessEnv,
+): Promise<{
+  expectedCommandPackageEvidence: readonly ConfigCommandPackageEvidence[] | undefined;
+  reviewedConfirmation: ConfigOperationEvidence['confirmation'];
+  preserveEmptyCommandPackages: boolean;
+}> {
+  const reviewedEntries = reviewedConfig.commandPackageEvidence;
+  if (!reviewedEntries || batchPublishedPackages.size === 0
+    || !reviewedEntries.some((entry) => batchPublishedPackages.has(entry.packageId))) {
+    return {
+      expectedCommandPackageEvidence: reviewedEntries,
+      reviewedConfirmation: reviewedConfig.confirmation,
+      preserveEmptyCommandPackages: false,
+    };
+  }
+  const freshEntries = freshConfig.commandPackageEvidence ?? [];
+  if (freshEntries.some((fresh) => !reviewedEntries.some((reviewed) => reviewed.packageId === fresh.packageId))) {
+    throw operationReviewStale('同批前一层变更引入了未经确认的命令包更新。');
+  }
+  const reconciled: ConfigCommandPackageEvidence[] = [];
+  const runtimeEffects: NonNullable<ConfigOperationEvidence['confirmation']>['effects'] = [];
+  const stripRecord = (record: NonNullable<ConfigCommandPackageEvidence['record']>) => {
+    const { runtimeConfigCommonDigest: _common, runtimeConfigCommonDigests: _digests, ...rest } = record;
+    return rest;
+  };
+  const stripReview = (review: ConfigCommandPackageReview) => {
+    const { runtimeConfigChanges: _changes, ...rest } = review;
+    return rest;
+  };
+  const hasSensitiveReview = (entry: ConfigCommandPackageEvidence): boolean => Boolean(
+    entry.blocker
+    || entry.review?.routeChanges.length
+    || entry.review?.affectedPermissions.length
+    || entry.review?.permissionReadFailures.length
+    || entry.review?.existingApprovalsMayMatch,
+  );
+  for (const reviewed of reviewedEntries) {
+    const fresh = freshEntries.find((entry) => entry.packageId === reviewed.packageId);
+    const expectedDigest = batchPublishedPackages.get(reviewed.packageId);
+    if (!expectedDigest) {
+      if (!fresh || canonicalizeIdentityValue(fresh) !== canonicalizeIdentityValue(reviewed)) {
+        throw operationReviewStale('保存设置期间命令包基线发生变化。');
+      }
+      reconciled.push(reviewed);
+      continue;
+    }
+    if (!fresh) {
+      if (reviewed.keepRevision || hasSensitiveReview(reviewed)) {
+        throw operationReviewStale('保存设置期间共享命令包状态发生变化。');
+      }
+      const view = await readManagedCommandPackageView(reviewed.packageId, env);
+      const current = await captureManagedCommandPackageEvidence(view, env);
+      if (current.packageDigest !== expectedDigest) {
+        throw operationReviewStale('保存设置期间共享命令包发生锁外漂移。');
+      }
+      continue;
+    }
+    if (fresh.expectedPackage?.packageDigest !== expectedDigest) {
+      throw operationReviewStale('保存设置期间共享命令包发生锁外漂移。');
+    }
+    if (canonicalizeIdentityValue(reviewed.blocker ?? null) !== canonicalizeIdentityValue(fresh.blocker ?? null)) {
+      throw operationReviewStale('保存设置期间共享命令包阻断状态发生变化。');
+    }
+    if (reviewed.blocker) {
+      if (canonicalizeIdentityValue(fresh) !== canonicalizeIdentityValue(reviewed)) {
+        throw operationReviewStale('保存设置期间共享命令包阻断证据发生变化。');
+      }
+      reconciled.push(reviewed);
+      continue;
+    }
+    if (reviewed.keepRevision) {
+      if (!fresh.keepRevision) throw operationReviewStale('保存设置期间共享命令包由免写变为写入。');
+      reconciled.push(fresh);
+      continue;
+    }
+    if (fresh.keepRevision) {
+      if (hasSensitiveReview(reviewed)) throw operationReviewStale('保存设置期间共享命令包影响发生变化。');
+      reconciled.push(fresh);
+      continue;
+    }
+    if (!reviewed.record || !fresh.record || !reviewed.review || !fresh.review) {
+      throw operationReviewStale('保存设置期间共享命令包证据不完整。');
+    }
+    if (canonicalizeIdentityValue(stripRecord(reviewed.record)) !== canonicalizeIdentityValue(stripRecord(fresh.record))
+      || canonicalizeIdentityValue(stripReview(reviewed.review)) !== canonicalizeIdentityValue(stripReview(fresh.review))) {
+      throw operationReviewStale('保存设置期间共享命令包路由或权限证据发生变化。');
+    }
+    const reviewedPlatforms = new Set(reviewed.review.runtimeConfigChanges.map((item) => item.platform));
+    if (fresh.review.runtimeConfigChanges.some((item) => !reviewedPlatforms.has(item.platform))) {
+      throw operationReviewStale('保存设置期间共享命令包扩大了未确认的快照平台范围。');
+    }
+    for (const change of describeManagedCommandRuntimeConfigChanges(fresh.review.runtimeConfigChanges)) {
+      runtimeEffects.push({
+        code: 'reviewCommandPackage',
+        message: `${fresh.review.selector} — ${change}`,
+        subject: { pluginId: fresh.review.selector, scope: 'user' },
+        impact: 'shared',
+      });
+    }
+    reconciled.push(fresh);
+  }
+  const reviewedConfirmation = reviewedConfig.confirmation && runtimeEffects.length > 0
+    ? { ...reviewedConfig.confirmation, effects: [...reviewedConfig.confirmation.effects, ...runtimeEffects] }
+    : reviewedConfig.confirmation;
+  return {
+    expectedCommandPackageEvidence: reconciled,
+    reviewedConfirmation,
+    preserveEmptyCommandPackages: reconciled.length === 0,
+  };
 }
 
 function configSaveBatchGroupIntent(
@@ -2955,6 +3073,7 @@ export function createTuiControllerDependencies(
             const approvedCommandPackages = new Set(reviewedBatch.groups.flatMap((group) =>
               (group.config.commandPackages ?? []).map((target) => target.packageId)));
             const results: ConfigSaveBatchExecutionResult['groups'] = [];
+            const batchPublishedPackages = new Map<string, string>();
             const packageInfo = await readCliPackageInfo();
             let interrupted = false;
             let activeBatchReadScope = catalogReadScope;
@@ -3042,6 +3161,13 @@ export function createTuiControllerDependencies(
                     const applyCommandPackages = intent.apply
                       ? (freshConfig.commandPackages ?? []).map((target) => target.packageId)
                       : [];
+                    const reconciledBatchCommands = intent.apply
+                      ? await reconcileBatchCommandPackageEvidence(reviewedGroup.config, freshConfig, batchPublishedPackages, context.env)
+                      : {
+                          expectedCommandPackageEvidence: reviewedGroup.config.commandPackageEvidence,
+                          reviewedConfirmation: reviewedGroup.config.confirmation,
+                          preserveEmptyCommandPackages: false,
+                        };
                     const beforeDigest = !intent.apply ? await savedStoreDigest(groupIntent, freshSource) : undefined;
                     const selectionDigest = beforeDigest ? await savedSelectionDigest(groupIntent, plugin, referencePlugins) : undefined;
                     const write = await applyPluginConfigWrite({
@@ -3070,14 +3196,23 @@ export function createTuiControllerDependencies(
                       awHomeMutationToken,
                       ...(applyTargets.length ? { applyTargets } : {}),
                       ...(applyGenericTargets.length ? { applyGenericTargets } : {}),
-                      ...(applyCommandPackages.length ? { applyCommandPackages } : {}),
+                      ...(applyCommandPackages.length || reconciledBatchCommands.preserveEmptyCommandPackages
+                        ? { applyCommandPackages } : {}),
                       request: { updates: group.updates, removeKeys: group.removeKeys },
                       sharedNativeApplyConfirmed: true,
-                      expectedCommandPackageEvidence: reviewedGroup.config.commandPackageEvidence,
+                      expectedCommandPackageEvidence: reconciledBatchCommands.expectedCommandPackageEvidence,
                       expectedHostPermissionEffects: reviewedGroup.config.hostPermissionEffects,
-                      reviewedConfirmation: reviewedGroup.config.confirmation
-                        ? { ...reviewedGroup.config.confirmation, provided: true } : undefined,
+                      reviewedConfirmation: reconciledBatchCommands.reviewedConfirmation
+                        ? { ...reconciledBatchCommands.reviewedConfirmation, provided: true } : undefined,
                     });
+                    if (intent.apply && write.apply.commandResults?.length) {
+                      for (const cmd of write.apply.commandResults) {
+                        if (cmd.action !== 'updated' && cmd.action !== 'created') continue;
+                        const view = await readManagedCommandPackageView(cmd.packageId, context.env);
+                        const published = await captureManagedCommandPackageEvidence(view, context.env);
+                        batchPublishedPackages.set(cmd.packageId, published.packageDigest);
+                      }
+                    }
                     await recordSavedImpact(groupIntent, freshEvidence, beforeDigest, selectionDigest, write);
                     return write;
                   },

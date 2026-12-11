@@ -279,7 +279,17 @@ function assembleActions(graph: BoundProviderGraph | undefined,
         if (disposition === 'retain') continue;
         if (existing.action !== 'retain') throw new Error(`operationPlanStale: conflicting reviewed actions for command package ${packageId}.`);
       }
-      packages.set(packageId, { id: `command:${packageId}`, kind: 'command-package', pluginId: action.pluginId, packageId, scope: 'user', selector, action: disposition, dependsOn: [] });
+      const planPlatforms = unique([
+        ...(plan.deploymentPlans ?? []).filter((dp) => dp.binding.plugin.pluginId === action.pluginId).map((dp) => dp.binding.platform),
+        ...plan.evidence.targetOwnerFingerprints.filter((owner) => owner.pluginId === action.pluginId).map((owner) => owner.platform),
+        ...plan.actions.flatMap((entry) => entry.pluginId === action.pluginId && 'platform' in entry && entry.platform ? [entry.platform] : []),
+      ]);
+      const prevPlatforms = existing?.action === disposition ? existing.platforms : undefined;
+      const mergedPlatforms = prevPlatforms || planPlatforms.length
+        ? unique([...(prevPlatforms ?? []), ...planPlatforms])
+        : undefined;
+      packages.set(packageId, { id: `command:${packageId}`, kind: 'command-package', pluginId: action.pluginId, packageId, scope: 'user', selector, action: disposition,
+        ...(mergedPlatforms?.length ? { platforms: mergedPlatforms } : {}), dependsOn: [] });
     }
   }
   for (const entry of options.commandPackages ?? []) {
@@ -290,9 +300,17 @@ function assembleActions(graph: BoundProviderGraph | undefined,
     }
     // The checked native writer already owns this package when both deliveries withdraw it.
     if (entry.portableWithdrawal && recorded?.action === 'remove') continue;
+    const mergeRecorded = recorded && (recorded.action === entry.action || entry.action === 'retain');
+    const recordedPlatforms = mergeRecorded
+      ? recorded.platforms ?? unique(targets.filter((target) => target.pluginId === recorded.pluginId && target.agent !== 'generic').map((target) => target.agent))
+      : undefined;
+    const mergedPlatforms = recordedPlatforms && entry.platforms
+      ? unique([...recordedPlatforms, ...entry.platforms])
+      : entry.platforms ?? (mergeRecorded ? recorded.platforms : undefined);
     packages.set(key, { id: `command:${key}`, kind: 'command-package', pluginId: entry.pluginId, packageId: entry.packageId,
       ...(entry.portableWithdrawal ? { portableWithdrawal: true } : {}),
-      scope: entry.scope ?? 'user', selector: entry.selector, action: entry.action, platforms: entry.platforms, dependsOn: [] });
+      scope: entry.scope ?? 'user', selector: entry.selector, action: entry.action,
+      ...(mergedPlatforms !== undefined ? { platforms: mergedPlatforms } : {}), dependsOn: [] });
   }
   const prerequisitesFor = indexProviderSteps(graph, options.activationOnlyTargets);
   // Include each selected node's provider closure. Sibling declarations only

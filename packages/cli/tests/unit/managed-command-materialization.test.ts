@@ -391,4 +391,20 @@ console.log(JSON.stringify({ version: 2, artifacts: mode === 'malformed' ? [] : 
     expect(commonOp?.kind).toBe('config-apply');
     expect([...(commonOp?.platforms ?? [])].sort()).toEqual(['codex', 'generic']);
   });
+
+  // Test Value Gate: explicit platform config-apply must not initialize snapshots for platforms never synced into the package.
+  it('skips explicit platform config-apply when the target platform is absent from runtimeConfigPlatforms', async () => {
+    const current = await plugin({ platforms: ['codex', 'opencode', 'generic'] });
+    await save(current, 'codex', 'codex-v1');
+    await publish(current, { kind: 'platform-sync', platforms: ['codex'] });
+
+    await save(current, 'generic', 'generic-only-saved');
+    await save(current, 'opencode', 'opencode-only-saved');
+    await expect(inspectManagedCommandConfigApply({
+      ...inputs(current), platform: 'generic', activePlatforms: ['codex', 'opencode', 'generic'],
+    })).resolves.toBeUndefined();
+    await expect(inspectManagedCommandConfigApply({
+      ...inputs(current), platform: 'opencode', activePlatforms: ['codex', 'opencode', 'generic'],
+    })).resolves.toBeUndefined();
+  });
 });

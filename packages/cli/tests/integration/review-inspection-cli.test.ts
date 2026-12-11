@@ -307,7 +307,10 @@ console.log(JSON.stringify({version:3,components:[],omitted:[],unmet:[]}));\n`,
     })
     const workspace = await readCatalogWorkspace(root, { reservedImports: CLI_RESERVED_IMPORTS })
     const materialized = await materializePortableSkills({ plugins: workspace.plugins, pluginId: 'portable-env',
-      platform: 'generic', scope: 'user', cwd: root, env: injectedEnv, outputRoot: materializedRoot })
+      platform: 'generic', scope: 'user', cwd: root, env: injectedEnv, outputRoot: materializedRoot, localCommandRecords: {} })
+    const offlineRoot = path.join(await tempRoot(), 'offline')
+    const offlineMaterialized = await materializePortableSkills({ plugins: workspace.plugins, pluginId: 'portable-env',
+      platform: 'generic', scope: 'user', cwd: root, env: injectedEnv, outputRoot: offlineRoot })
     const rendererTraceBefore = await fs.readFile(rendererTrace, 'utf8')
     await fs.outputJson(path.join(injectedHome, 'plugin-config', 'portable-env', 'config.json'), {
       schemaVersion: 6, common: { flavor: 'ambient-home-value' }, platforms: {},
@@ -324,8 +327,30 @@ console.log(JSON.stringify({version:3,components:[],omitted:[],unmet:[]}));\n`,
         scope: 'user',
         cwd: root,
         env: injectedEnv,
+        managedCommands: true,
       }),
       preparation: materialized.preparation,
+      artifacts: [{
+        kind: 'portable-skill',
+        plugin: 'portable-env',
+        skill: 'portable',
+        path: 'skills/portable',
+      }],
+    })
+    const offlineWritten = await writeAwSourceBinding({
+      rootDir: offlineRoot,
+      source: await resolveWorkspaceBindingSource(workspace),
+      subject: { plugin: 'portable-env' },
+      profile: await resolvePortableProfileBindingInput({
+        platform: 'generic',
+        offlineConfig: { 'portable-env': { flavor: 'injected' } },
+        plugins: workspace.plugins,
+        pluginName: 'portable-env',
+        scope: 'user',
+        cwd: root,
+        env: injectedEnv,
+      }),
+      preparation: offlineMaterialized.preparation,
       artifacts: [{
         kind: 'portable-skill',
         plugin: 'portable-env',
@@ -377,6 +402,23 @@ console.log(JSON.stringify({version:3,components:[],omitted:[],unmet:[]}));\n`,
         view: 'review',
         skills: [{ state: 'ready', evidencePath: written.bindingPath }]
       }
+    })
+    const offlineConfigOutput = capture()
+    expect(await runCli([
+      'dev', 'review', 'inspect', pluginRoot,
+      '--platform', 'generic', '--scope', 'user',
+      '--materialization', offlineWritten.bindingPath,
+      '--config', configFile, '--json',
+    ], { cwd: root, io: offlineConfigOutput.io })).toBe(0)
+    expect(JSON.parse(offlineConfigOutput.stdout())).toMatchObject({
+      schemaVersion: 2,
+      diagnostics: expect.arrayContaining([
+        expect.objectContaining({ code: 'materializationNotSelected' }),
+      ]),
+      data: {
+        view: 'review',
+        skills: [{ state: 'missing', evidencePath: null }],
+      },
     })
     expect(await fs.readFile(rendererTrace, 'utf8')).toBe(rendererTraceBefore)
     await materialized.cleanup()

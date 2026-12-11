@@ -82,7 +82,7 @@
 ## 3. 隔离宿主生命周期偏好重置与所有权保护
 
 - **契约来源**：`<repo>/docs/reference/cli.md`、`<repo>/docs/reference/managed-commands.md`、`<repo>/docs/maintainers/architecture/lifecycle.md`、`<repo>/docs/maintainers/architecture/config-and-status.md`、`<repo>/docs/maintainers/architecture/platforms.md`
-- **维护触发**：`--help --json` 契约（含 `dev review inspect/prepare --config` 嵌套形状自描述）、支持平台集合、`target set --none` 损坏偏好重置规则、`plugin install/remove/status/config` v3 业务 payload 或退出码、统一确认重试 `nextActions`、`kind: "host"` 在 `--target generic` 下的平台无关托管命令与 `dev skill export --platform generic` 拒绝边界、`generic` writer 路径或 ownership marker 规则变更。
+- **维护触发**：`--help --json` 契约（含 `dev review inspect/prepare --config` 嵌套形状自描述）、支持平台集合、`target set --none` 损坏偏好重置规则、`plugin install/remove/status/config` v3 业务 payload 或退出码、统一确认重试 `nextActions`、`kind: "host"` 在 `--target generic` 下的宿主托管命令（含 `scope: "platform"`）与 `dev skill export --platform generic` 拒绝边界、`generic` writer 路径或 ownership marker 规则变更。
 
 ### Sub-features
 
@@ -228,7 +228,7 @@
 ## 7. 官方子代理内建 ACP 与 Adapter v8 运行面
 
 - **契约来源**：`<repo>/plugins/agent-subagent/docs/protocol.md`、`<repo>/plugins/agent-subagent/docs/runtime.md`、`<repo>/plugins/agent-subagent/docs/acp.md`、`<repo>/plugins/agent-subagent/docs/agent-guide.md`、`<repo>/docs/reference/managed-commands.md`
-- **维护触发**：`aw.subagent-adapter.v8` JSONL 帧契约、`agent-subagent` 7 动词（`run`/`wait`/`read`/`stop`/`list`/`send`/`inspect`）参数/CLI 参数错误自愈（单行紧凑 `Usage`、解析期未知选项唯一近邻提示 `Did you mean ...?` 及跨子命令仅词元匹配）/可重复 `--instructions-file`/默认通信/`--no-interactive`/`awaitingParent` 自动唤醒/极简回执与导出保内联/退出码、`inspect` 头部公共强度折叠、15s 单次自省超时自动重探一次 / 30s 总预算 2 次封顶 / 取消不重试、`config-suggestions` 单次预算门禁、`~/.aw-subagent` 耐久分文件存储布局（`binding.json`/`draft.md`/`answer.md`/`final.json`/`recovery.json`/`recovered.md`/`events/`）、`subagentRetentionHours` 默认值（`72`）、双权限切分（`subagent-read`/`subagent-control`）或内建 `acp` 9 预设与 `adapter: "plugin"` 联动变更。
+- **维护触发**：`aw.subagent-adapter.v8` JSONL 帧契约、`agent-subagent` 7 动词（`run`/`wait`/`read`/`stop`/`list`/`send`/`inspect`）参数/CLI 参数错误自愈（单行紧凑 `Usage`、解析期未知选项唯一近邻提示 `Did you mean ...?` 及跨子命令仅词元匹配）/可重复 `--instructions-file`/默认通信/`--no-interactive`/`awaitingParent` 自动唤醒/极简回执与导出保内联/退出码、`inspect` 头部公共强度折叠、15s 单次自省超时自动重探一次 / 30s 总预算 2 次封顶 / 取消不重试、`config-suggestions` 单次预算门禁、`~/.aw-subagent` 耐久分文件存储布局（`binding.json`/`draft.md`/`answer.md`/`final.json`/`recovery.json`/`recovered.md`/`events/`）、`subagentRetentionHours` 默认值（`72`）、双权限切分（`subagent-read`/`subagent-control`）、本机 `generic` 外部子代理与 `skill.managed-commands` 离线降级或内建 `acp` 9 预设与 `adapter: "plugin"` 联动变更。
 
 ### Sub-features
 

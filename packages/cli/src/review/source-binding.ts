@@ -98,7 +98,7 @@ export interface AwSourceBindingSubject {
 
 export type AwSourceBindingProfile =
   | { kind: 'eval'; id: string; platform: PlatformTarget; scope: Scope; inputDigest: string; config?: ReviewProfileConfig }
-  | { kind: 'portable'; id: `${PlatformTarget}-${Scope}`; platform: PlatformTarget; scope: Scope; inputDigest: string }
+  | { kind: 'portable'; id: `${PlatformTarget}-${Scope}`; platform: PlatformTarget; scope: Scope; inputDigest: string; managedCommands?: true }
   | ReviewProfile
 
 export type AwSourceBindingArtifact =
@@ -294,7 +294,8 @@ function normalizeProfile(value: unknown): AwSourceBindingProfile {
   if (row?.kind === 'review') return parseReviewProfile(value)
   if (
     !strictRecord(row, ['kind', 'id', 'platform', 'scope', 'inputDigest',
-      ...(row?.kind === 'eval' && row.config !== undefined ? ['config'] : [])])
+      ...(row?.kind === 'eval' && row.config !== undefined ? ['config'] : []),
+      ...(row?.kind === 'portable' && row.managedCommands !== undefined ? ['managedCommands'] : [])])
     || !PLATFORM_TARGETS.includes(row.platform as PlatformTarget)
     || !scopeValue(row.scope)
     || !digestString(row.inputDigest)
@@ -306,13 +307,15 @@ function normalizeProfile(value: unknown): AwSourceBindingProfile {
     }
   }
   if (row.kind === 'portable' && isPlatformTarget(row.platform)
-    && row.id === `${row.platform}-${row.scope}`) {
+    && row.id === `${row.platform}-${row.scope}`
+    && (row.managedCommands === undefined || row.managedCommands === true)) {
     return {
       kind: 'portable',
       id: `${row.platform as PlatformTarget}-${row.scope}`,
       platform: row.platform as PlatformTarget,
       scope: row.scope,
       inputDigest: row.inputDigest,
+      ...(row.managedCommands === true ? { managedCommands: true } : {}),
     }
   }
   throw new Error('Source binding profile kind or id is invalid.')
@@ -819,6 +822,7 @@ export async function resolvePortableProfileBindingInputs(options: {
     inputDigest: `sha256:${crypto.createHash('sha256')
       .update(JSON.stringify({ platform: options.platform, scope: options.scope, capabilities: getAuthoringPlatformCapabilities(options.platform, options.scope, { portable: true, managedCommands: options.managedCommands }), config: configDigests }))
       .digest('hex')}`,
+    ...(options.managedCommands ? { managedCommands: true as const } : {}),
   }, providerConfigs: configDigests }
 }
 
@@ -839,9 +843,12 @@ async function currentWorkspaceProfile(options: {
   env?: NodeJS.ProcessEnv
   offlineConfig?: ReviewProfileConfig
 }): Promise<AwSourceBindingProfile> {
+  const portable = options.binding.profile.kind === 'portable'
+  const managedCommands = options.binding.profile.kind === 'portable' && options.binding.profile.managedCommands === true
   for (const unit of options.binding.preparation) {
     const current = toPlatformCapabilitiesView(getAuthoringPlatformCapabilities(unit.platform, unit.renderScope, {
-      portable: options.binding.profile.kind === 'portable',
+      portable,
+      ...(managedCommands ? { managedCommands: true } : {}),
     }))
     if (unit.profileId !== getQualifiedPlatformProfile(unit.platform).id || unit.capabilitiesDigest !== artifactValueDigest(current)) {
       throw new Error('The bound platform capability profile changed; prepare again.')
@@ -886,6 +893,7 @@ async function currentWorkspaceProfile(options: {
     cwd: options.cwd,
     env: options.env,
     offlineConfig: options.offlineConfig,
+    ...(managedCommands ? { managedCommands: true } : {}),
     ...(source.kind === 'catalog-snapshot'
       ? {
           sourceId: source.sourceId,

@@ -203,7 +203,7 @@ aw dev review prepare <plugin-or-source-skill> --platform <platform> --scope <sc
 - **三类 Profile 与产物组合门禁**：
   - **Review profile (`kind: 'review'`)**：`profile.id` 必须为 `${platform}-${scope}`（如 `codex-user`）；`subject.suite` 与 `evalInput` 必须未定义；`artifacts` 全部为 `review-skill`，`plugin` 匹配 `subject.plugin`，Skill 名称唯一；若指定 `subject.skill`，产物必须严格包含且仅包含该 Skill；
   - **Eval profile (`kind: 'eval'`)**：`subject.skill` 与 `subject.suite` 必须显式定义；`evalInput` 必须完整存在；`artifacts` 严格包含且仅包含 3 个产物：`['eval-cases', 'eval-target', 'eval-workspace']`，且 `eval-target` 的 skill 匹配 `subject.skill`；
-  - **Portable profile (`kind: 'portable'`)**：`subject.skill`、`subject.suite` 与 `evalInput` 必须未定义；`artifacts` 全部为 `portable-skill`，Skill 名称唯一且每个 Skill 保留真实来源插件身份。
+  - **Portable profile (`kind: 'portable'`)**：`subject.skill`、`subject.suite` 与 `evalInput` 必须未定义；`artifacts` 全部为 `portable-skill`，Skill 名称唯一且每个 Skill 保留真实来源插件身份。本机 `generic` 生命周期物化在 `profile` 中写入 `managedCommands: true`（对应 `skill.managed-commands: supported`），离线 `aw dev skill export` 省略该字段（对应 `skill.managed-commands: unsupported`）；`validateAwSourceBindingForWorkspace` 按此口径分别校验两者。`aw dev review inspect` 仅在 `portable` 绑定的 `preparation[].capabilitiesDigest` 与目标 `review` profile 精确一致时才接受其作为终态候选，离线降级导出在全 8 平台绝不替代 `review`。
 - **Portable 依赖归属与配置来源绑定**：
   - Portable 输出中每个 Skill **必须保留实际来源插件身份**，依赖 Skill 绝不能被归类给根插件；
   - Portable profile 摘要同时绑定有效配置值及其物理来源：**相同配置值从 common 改由具体平台覆盖提供时，旧凭据必须重新物化**（因为 Renderer 可以读取配置来源）。

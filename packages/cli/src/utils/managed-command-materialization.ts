@@ -399,12 +399,12 @@ export async function inspectManagedCommandConfigApply(options: PackageInputs & 
   if (!platform && keys && scope === 'common') {
     const config = await resolveCommandRuntimeConfig(options);
     refreshCommon = commandInputDigest(applyRuntimeConfig(config, keys)) !== record.runtimeConfigCommonDigest;
-  } else if (scope === 'platform' && platform && keys && command.platforms.includes(platform) && options.activePlatforms.includes(platform)) {
+  } else if (scope === 'platform' && platform && keys && record.runtimeConfigPlatforms.includes(platform)
+    && command.platforms.includes(platform) && options.activePlatforms.includes(platform)) {
     const config = await resolveCommandRuntimeConfig(options, platform);
     const values = applyRuntimeConfig(config, keys);
-    const snapshot = record.runtimeConfigPlatforms.includes(platform)
-      ? await readManagedCommandRuntimeConfigSnapshot(previous!.resourceRoot, record, platform) : undefined;
-    if (canonicalizeIdentityValue(values) !== canonicalizeIdentityValue(snapshot?.effectiveValues)) platforms.push(platform);
+    const snapshot = await readManagedCommandRuntimeConfigSnapshot(previous!.resourceRoot, record, platform);
+    if (canonicalizeIdentityValue(values) !== canonicalizeIdentityValue(snapshot.effectiveValues)) platforms.push(platform);
   } else if (!platform && scope === 'platform' && keys && record.runtimeConfigPlatforms.length) {
     const store = await readCommandCommonStore(options);
     for (const target of record.runtimeConfigPlatforms) {
