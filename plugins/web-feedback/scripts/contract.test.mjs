@@ -479,7 +479,11 @@ test('manifest exposes five static host routes and grants only read-only command
       ({ name, runner: 'node', entry: 'cli.mjs', args: [name] })),
   );
   const allowed = manifest.extensions.permissions.flatMap((rule) => rule.allow);
-  assert.deepEqual(allowed, [{ argsPrefix: ['overlay-path'] }, { argsPrefix: ['receiver', 'status'] }]);
+  assert.deepEqual(allowed, [
+    { argsPrefix: ['overlay-path'] },
+    { argsPrefix: ['receiver', 'status'] },
+    { argsPrefix: ['receiver', 'wait'] },
+  ]);
   const expectedTests = ['scripts/contract.test.mjs', 'scripts/receiver.test.mjs'];
   const agnosticUrl = new URL('test-platform-agnostic.json', metadata);
   if (manifest.scripts?.tests !== undefined || await pathExists(fileURLToPath(agnosticUrl))) {
@@ -838,6 +842,7 @@ test('built aw CLI installs web-feedback on generic + native targets and runs al
     assert.deepEqual(resources, [
       'aw command run wf-local/web-feedback -- overlay-path *',
       'aw command run wf-local/web-feedback -- receiver status *',
+      'aw command run wf-local/web-feedback -- receiver wait *',
     ]);
   }
 
@@ -972,6 +977,7 @@ test('cli --help/-h describes usage, options, examples and exit codes without si
   const receiverHelp = await runRaw(['receiver', '--help']);
   assert.equal(receiverHelp.exit, 0, receiverHelp.stderr);
   assert.match(receiverHelp.stdout, /start/);
+  assert.match(receiverHelp.stdout, /wait/);
   assert.match(receiverHelp.stdout, /status/);
   assert.match(receiverHelp.stdout, /extend/);
   assert.match(receiverHelp.stdout, /stop/);
@@ -982,6 +988,16 @@ test('cli --help/-h describes usage, options, examples and exit codes without si
   assert.equal(startData.ok, true);
   assert.equal(startData.topic, 'receiver start');
   assert.match(startData.usage, /--ttl-minutes/);
+  assert.match(startData.usage, /--serve/);
+  assert.match(startData.usage, /--open/);
+
+  const receiverWaitHelp = await runRaw(['receiver', 'wait', '--help', '--json']);
+  assert.equal(receiverWaitHelp.exit, 0, receiverWaitHelp.stderr);
+  const waitData = JSON.parse(receiverWaitHelp.stdout);
+  assert.equal(waitData.ok, true);
+  assert.equal(waitData.topic, 'receiver wait');
+  assert.match(waitData.usage, /--cursor/);
+  assert.match(waitData.usage, /--timeout-ms/);
 
   const extHelp = await runRaw(['extension', '--help']);
   assert.equal(extHelp.exit, 0, extHelp.stderr);
@@ -990,4 +1006,50 @@ test('cli --help/-h describes usage, options, examples and exit codes without si
   const unknownHelp = await runRaw(['bogus', '--help', '--json']);
   assert.equal(unknownHelp.exit, 2);
   assert.equal(JSON.parse(unknownHelp.stdout).code, 'invalidArguments');
+});
+
+test('redactPagePath strips served launchToken prefix, renderMarkdown unifies 方案 labels, and SKILL documents --serve and receiver wait', async () => {
+  const { redactPagePath, renderMarkdown } = await import('../commands/lib/schema.mjs');
+  const launchToken = 'a'.repeat(64);
+  assert.equal(redactPagePath(`/s/${launchToken}/`), '/');
+  assert.equal(redactPagePath(`/s/${launchToken}`), '/');
+  assert.equal(redactPagePath(`/s/${launchToken}/#tab-2?page=1`), '/#tab-2');
+  assert.equal(redactPagePath(`/s/${launchToken}/#tab-2?secret=1`), '/');
+  assert.equal(redactPagePath(`/s/${launchToken}/#token=abc`), '/');
+  assert.equal(redactPagePath(`/s/${launchToken}/sub/page?q=1#sec`), '/sub/page#sec');
+
+  const md = renderMarkdown({
+    batchId: 'batch-001',
+    submittedAt: '2026-12-10T00:00:00.000Z',
+    source: 'compare-shell',
+    title: '方案对照',
+    revision: 'r1',
+    candidates: [
+      { id: 'A', label: '悬浮条' },
+      { id: 'B', label: '方案 B · 侧边栏' },
+    ],
+    preference: { status: 'preferred', mode: 'single', candidateIds: ['A'] },
+    summaryNote: null,
+    annotations: [
+      {
+        id: 'ann-1',
+        createdAt: '2026-12-10T00:00:00.000Z',
+        pagePath: '/',
+        candidateId: 'A',
+        viewport: { w: 1280, h: 720 },
+        target: { kind: 'page', precision: 'page' },
+        comment: '整体不错',
+        attachments: [],
+      },
+    ],
+  });
+  assert.match(md, /- 候选 方案 A · 悬浮条/);
+  assert.match(md, /- 候选 方案 B · 侧边栏/);
+  assert.match(md, /- 偏好 方案 A · 悬浮条/);
+  assert.doesNotMatch(md, /方案 B · 方案 B/);
+
+  const skillText = await readFile(new URL('../skills/web-feedback/SKILL.md', import.meta.url), 'utf8');
+  assert.match(skillText, /--serve/);
+  assert.match(skillText, /receiver wait/);
+  assert.match(skillText, /--cursor/);
 });

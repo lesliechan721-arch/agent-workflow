@@ -27,4 +27,4 @@
 - **外发与降级边界**：遵循 `agent-subagent` 统一裁决优先级（任务禁外发最高，基座 `routingMode=native-only` 全局拦外部）。已配置 `advisorPool` 时遵循其 `scope`（`prefer` 允许缺口落入基座补位，`strict` 全不可用或无匹配项时停报缺口）。并行对比中某路失败时保留已成功结果并如实说明残缺，不静默换模型凑数。
 - 除在原生平台安装 1 条极简主会话触发规则外，不注册原生专属 Agent 角色，全平台统一通过 `spawn-subagent` 委派。
 
-完整执行规范与子代理提示词模板见 [SKILL.md](SKILL.md)。
+完整执行规范见 [SKILL.md](SKILL.md)，子代理不变执行指令见 [assets/worker-instructions.md](assets/worker-instructions.md)。

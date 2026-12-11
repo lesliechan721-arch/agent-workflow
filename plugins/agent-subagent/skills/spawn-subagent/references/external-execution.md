@@ -33,9 +33,9 @@
 | 参数 | 必填或默认值 | 用途与限制 |
 | --- | --- | --- |
 | `--executor KEY` / `--resume HANDLE` | 二选一必填 | 新建传 `--executor`；续跑传 `--resume`（详见 `references/communication.md`，不可与新建配置项混用）。 |
-| `--prompt TEXT` / `--prompt-file PATH` | 二选一必填 | 非空 UTF-8（≤256 KiB，无 NUL）；`--prompt -` 从 stdin 读取；`--prompt-file` 须为普通文件（禁末段 symlink 及 `-`）。 |
+| `--prompt TEXT` / `--prompt-file PATH` | 二选一必填 | 非空 UTF-8（≤256 KiB，无 NUL）；多行正文优先用 `--prompt -` 从 stdin 读取；`--prompt-file` 须为普通文件（禁末段 symlink 及 `-`）。 |
 | `--wait` / `--wait-ms N` | 可选，默认 `0` | `--wait` 等价 `--wait-ms 600000`（`0..1800000`）；遇阻自动返回 `state=running awaiting_parent=true`（`exit=0`），窗口到期返回 `state=running`（`exit=0`）不中断任务。`--wait-ms` 须明显小于宿主命令超时；不确定时用默认异步 `run` 再 `wait`。 |
-| `--no-interactive` | 可选，默认关闭 | 关闭本次双向通信桥（配置 `communication: false` 时自动静默关闭，不报错）。若策略或平台限制无法建桥，任务自动降级 `communication=unsupported` 并按原权限模式继续完成。 |
+| `--no-interactive` | 可选，默认关闭 | 关闭本次双向通信桥。仅在调用方/用户显式要求非交互或无主代理交互会话时传入（不因只读任务自行关闭；配置 `communication: false` 时自动静默关闭，不报错）。若策略或平台限制无法建桥，任务自动降级 `communication=unsupported` 并按原权限模式继续完成。 |
 | `--output-file PATH` | 可选 | 启动前校验父目录存在、目标不存在且非 symlink；`answer.md` 落盘后以 `0600` 独占新建同步写出，镜像失败保留 `answer.md` 并附 `mirrorOutputFailed` 与私有 `path`。 |
 | `--inline-bytes N` | 可选，默认 `6144` | 单任务自动内联上限（`0..32768`）；单席需阅读结果时保持默认，勿传 `0`。 |
 | `--workspace DIR` | 可选，默认当前目录 | 工作目录；需要子代理关注的路径直接写入提示。 |
@@ -43,7 +43,7 @@
 | `--model MODEL` / `--reasoning-effort EFFORT` | 可选 | 传入具体非通配模型 ID 与独立推理强度；`inspect` 标明 `[efforts=none]` 时省略 `--reasoning-effort`。 |
 | `--name NAME` / `--deadline-ms N` | 可选 | `--name` 仅展示（`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`，多席扇出建议起区分名，会在多句柄 `wait` 与 `list` 中显示）；`--deadline-ms` 为正整数执行总时限（默认无期限）。 |
 
-- **路径基准与方法转发**：相对输入/输出路径与 `--workspace` 均按调用者 `cwd` 解析（引用 Skill 或外部标准文件传绝对路径）。调用方要求转发方法全文时，按序重复传 `--instructions-file` 原样附入，不改写摘要或手工拼接。
+- **路径基准与独立指令转发**：相对输入/输出路径与 `--workspace` 均按调用者 `cwd` 解析（引用 Skill 或外部标准文件传绝对路径）。调用方提供独立指令文件或要求转发方法全文时，按序重复传 `--instructions-file` 原样附入，不改写摘要或手工拼接。
 - **模型校验与拒参降级**：`--model` 含 `*` 返回 `modelPatternNotResolved`（`exit=2`，须传具体模型 ID），命中 `disabled` 返回 `modelDisabled`（`exit=1`，停报缺口），`explicit-only` 放行。后端拒绝参数时，软偏好按 `inspect --executor "<key>"` 可用项或省略参数重试并披露实际值（不换执行器、不越过 `strict`）；硬要求停报缺口。
 - **防重复提交**：回执丢失、被截断或非零退出不证明后端未执行，先用 `list`/`read` 核对，绝不自动重提。
 

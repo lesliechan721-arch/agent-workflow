@@ -861,6 +861,7 @@ async function main() {
       const prefChips = Array.from(shadow.querySelectorAll('.wf-pref-chip'));
       prefChips[0].click();
       prefChips[1].click();
+      shadow.querySelector('[data-wf-pair-toggle="1"]').click();
       const pairInput = shadow.querySelector('.wf-pair-row input');
       pairInput.value = ${JSON.stringify(rxStart.receipt.pairCode)};
       pairInput.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1203,6 +1204,7 @@ async function main() {
       root.querySelector('[data-wf-save-note="1"]').click();
 
       root.querySelector('[data-wf-summary-btn="1"]').click();
+      root.querySelector('[data-wf-pair-toggle="1"]').click();
       const pairInput = root.querySelector('.wf-pair-row input');
       pairInput.value = ${JSON.stringify(`http://127.0.0.1:${slowServer.port}#${slowToken}`)};
       pairInput.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1673,6 +1675,7 @@ async function main() {
 
       // Pair and initiate slow submit
       root.querySelector('[data-wf-summary-btn="1"]').click();
+      root.querySelector('[data-wf-pair-toggle="1"]').click();
       const pairInput = root.querySelector('.wf-pair-row input');
       pairInput.value = ${JSON.stringify(`http://127.0.0.1:${r2GuardServer.port}#${r2GuardToken}`)};
       pairInput.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1740,6 +1743,207 @@ async function main() {
     })()`);
     assert.notEqual(keyAfterIdemp, keyBefore409.k0, 'HTTP 409 idempotencyConflict MUST rotate idempotencyKey');
     logStep('Scenario 6H: In-flight pin edit re-enqueue + 409 sessionConflict key stability', 'pin edit preserved with fresh id, sessionConflict kept key, idempotencyConflict rotated key');
+
+    // -------------------------------------------------------------------------
+    // Scenario 7: --serve auto-pair + unified 方案 A/B labels + decluttered modal
+    //   + concurrent receiver wait wakeup + launchToken-free pagePath + r2 live refresh
+    // -------------------------------------------------------------------------
+    const s7A = join(workDir, 's7-a.html');
+    const s7B = join(workDir, 's7-b.html');
+    const s7Compare = join(workDir, 's7-compare.html');
+    const s7FeedbackOut = join(workDir, 's7-feedback');
+    await writeFile(s7A, '<!doctype html><html><body style="padding:40px"><h1 id="s7-title">版本 R1</h1><button id="s7-btn">方案A主操作</button></body></html>');
+    await writeFile(s7B, '<!doctype html><html><body style="padding:40px"><h1>右侧抽屉 B</h1></body></html>');
+    await runCliJson([
+      'pack',
+      '--candidate', `A:悬浮紧凑条=${s7A}`,
+      '--candidate', `B:右侧抽屉=${s7B}`,
+      '--selection-mode', 'single',
+      '--revision', 'r1',
+      '--out', s7Compare,
+    ]);
+    const rxServe = await runCliJson(['receiver', 'start', '--out', s7FeedbackOut, '--serve', s7Compare, '--ttl-minutes', '2']);
+    assert.equal(rxServe.code, 0, JSON.stringify(rxServe));
+    const rxServeSession = JSON.parse(await readFile(join(s7FeedbackOut, 'session.json'), 'utf8'));
+    receivers.push({ outDir: s7FeedbackOut, pid: rxServeSession.pid });
+
+    const sServe = newSession('serve-autopair');
+    await ab(sServe, ['open', rxServe.receipt.previewUrl]);
+    await ab(sServe, ['set', 'viewport', '1440', '900']);
+    await delay(250);
+
+    // Launch concurrent receiver wait before user clicks 发送反馈
+    const wait1Promise = runCliJson(['receiver', 'wait', '--out', s7FeedbackOut, '--cursor', rxServe.receipt.cursor, '--timeout-ms', '10000']);
+    await delay(100);
+
+    const serveUiCheck = await abEval(sServe, `(async () => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      const autoPairAlive = Boolean(window.__WF_AUTO_PAIR__);
+      const autoPairScriptAlive = Boolean(document.querySelector('script[data-wf-auto-pair="1"]'));
+      const dockButtons = Array.from(root.querySelectorAll('.wf-cand-btn')).map((b) => b.innerText.trim());
+      root.querySelector('[data-wf-summary-btn="1"]').click();
+      await new Promise((r) => setTimeout(r, 80));
+      const modal = root.querySelector('.wf-modal');
+      const modalText = modal.textContent;
+      const sectionOrder = Array.from(modal.querySelectorAll('.wf-section-title')).map((el) => el.textContent.trim());
+      const prefChips = Array.from(modal.querySelectorAll('.wf-pref-chip')).map((b) => b.textContent.trim());
+      const emptyText = modal.querySelector('.wf-empty')?.textContent?.trim() || '';
+      const submitBtnText = modal.querySelector('[data-wf-submit-btn="1"]')?.textContent?.trim() || '';
+      const hasPairInput = Boolean(modal.querySelector('.wf-pair-row input'));
+      const connected = window.__wf.getState().receiverConnected;
+
+      // Select 方案 A · 悬浮紧凑条 (0 annotations) and click 发送反馈
+      modal.querySelectorAll('.wf-pref-chip')[0].click();
+      modal.querySelector('[data-wf-submit-btn="1"]').click();
+      let banner = '';
+      for (let i = 0; i < 40; i++) {
+        banner = root.querySelector('.wf-modal .wf-banner.is-ok')?.textContent || '';
+        if (banner.includes('batch-001')) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return {
+        autoPairAlive,
+        autoPairScriptAlive,
+        dockButtons,
+        sectionOrder,
+        prefChips,
+        emptyText,
+        submitBtnText,
+        hasPairInput,
+        connected,
+        banner,
+        hasApprovalWord: /批准|已通过/.test(modalText),
+        hasBase64Jargon: modalText.includes('base64'),
+      };
+    })()`);
+
+    assert.equal(serveUiCheck.autoPairAlive, false, '__WF_AUTO_PAIR__ must be deleted after boot');
+    assert.equal(serveUiCheck.autoPairScriptAlive, false, 'auto-pair script node must be removed from DOM after boot');
+    assert.deepEqual(serveUiCheck.dockButtons, ['方案 A', '方案 B']);
+    assert.equal(serveUiCheck.sectionOrder[0], '候选偏好');
+    assert.equal(serveUiCheck.sectionOrder[1], '批注（0）');
+    assert.deepEqual(serveUiCheck.prefChips, ['方案 A · 悬浮紧凑条', '方案 B · 右侧抽屉', '暂不选', '都不合适']);
+    assert.equal(serveUiCheck.emptyText, '暂无批注');
+    assert.equal(serveUiCheck.submitBtnText, '发送反馈');
+    assert.equal(serveUiCheck.hasPairInput, false, 'auto-paired modal must not show manual pair input');
+    assert.equal(serveUiCheck.connected, true);
+    assert.equal(serveUiCheck.hasApprovalWord, false);
+    assert.equal(serveUiCheck.hasBase64Jargon, false);
+    assert.ok(serveUiCheck.banner.includes('batch-001'), `expected batch-001 banner: ${serveUiCheck.banner}`);
+
+    // Narrow viewport (390x844): visible switcher text must STILL show 方案 A / 方案 B with zero overflow
+    await ab(sServe, ['set', 'viewport', '390', '844']);
+    await delay(100);
+    const narrowS7 = await abEval(sServe, `(() => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      const closeBtn = root.querySelector('button[aria-label="关闭汇总卡"]');
+      if (closeBtn) closeBtn.click();
+      const dock = root.querySelector('[data-wf-dock="1"]');
+      const visibleLabels = Array.from(root.querySelectorAll('.wf-cand-btn')).map((b) => b.innerText.trim());
+      return {
+        visibleLabels,
+        docOverflow: document.documentElement.scrollWidth > window.innerWidth,
+        dockWidth: dock.getBoundingClientRect().width,
+        dockOverflow: dock.scrollWidth > dock.clientWidth + 1,
+      };
+    })()`);
+    assert.deepEqual(narrowS7.visibleLabels, ['方案 A', '方案 B']);
+    assert.equal(narrowS7.docOverflow, false, 'narrow 390x844 page must not overflow horizontally');
+    assert.ok(narrowS7.dockWidth <= 390, `narrow dock width ${narrowS7.dockWidth} must fit 390px`);
+    assert.equal(narrowS7.dockOverflow, false, 'narrow dock must not clip switcher/tools');
+    await ab(sServe, ['set', 'viewport', '1440', '900']);
+
+    const wait1Res = await wait1Promise;
+    assert.equal(wait1Res.code, 0, JSON.stringify(wait1Res));
+    assert.equal(wait1Res.receipt.status, 'batch');
+    assert.equal(wait1Res.receipt.cursor, 'v1:1');
+    assert.equal(wait1Res.receipt.batches.length, 1);
+    assert.equal(wait1Res.receipt.batches[0].batchId, 'batch-001');
+    assert.equal(wait1Res.receipt.batches[0].annotationCount, 0);
+    assert.deepEqual(wait1Res.receipt.batches[0].preference, { status: 'preferred', mode: 'single', candidateIds: ['A'] });
+    const batch1Md = await readFile(wait1Res.receipt.batches[0].markdownPath, 'utf8');
+    assert.match(batch1Md, /- 候选 方案 A · 悬浮紧凑条/);
+    assert.match(batch1Md, /- 偏好 方案 A · 悬浮紧凑条/);
+
+    // Create a page annotation on served previewUrl and verify launchToken is stripped from batch-002 pagePath
+    const wait2Promise = runCliJson(['receiver', 'wait', '--out', s7FeedbackOut, '--cursor', wait1Res.receipt.cursor, '--timeout-ms', '10000']);
+    await abEval(sServe, `(async () => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      root.querySelector('[data-wf-tool="page"]').click();
+      const ta = root.querySelector('.wf-composer-popover textarea');
+      ta.value = '托管预览页整页批注';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector('[data-wf-save-note="1"]').click();
+      root.querySelector('[data-wf-summary-btn="1"]').click();
+      root.querySelector('[data-wf-submit-btn="1"]').click();
+      for (let i = 0; i < 40; i++) {
+        if ((root.querySelector('.wf-modal .wf-banner.is-ok')?.textContent || '').includes('batch-002')) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return true;
+    })()`);
+    const wait2Res = await wait2Promise;
+    assert.equal(wait2Res.code, 0, JSON.stringify(wait2Res));
+    assert.equal(wait2Res.receipt.status, 'batch');
+    assert.equal(wait2Res.receipt.cursor, 'v1:1-2');
+    assert.equal(wait2Res.receipt.batches[0].batchId, 'batch-002');
+    const batch2Json = JSON.parse(await readFile(wait2Res.receipt.batches[0].jsonPath, 'utf8'));
+    assert.equal(batch2Json.annotations[0].pagePath, '/');
+    assert.ok(!JSON.stringify(batch2Json).includes(rxServeSession.launchToken));
+
+    // Draft revision isolation: leave uncommitted r1 preference draft, verify same-revision reload restores it,
+    // then overwrite packed HTML with r2 and reload SAME previewUrl -> r2 MUST NOT inherit uncommitted r1 draft!
+    await abEval(sServe, `(() => {
+      const root = document.getElementById('wf-overlay-host').shadowRoot;
+      if (!root.querySelector('.wf-modal')) root.querySelector('[data-wf-summary-btn="1"]').click();
+      root.querySelectorAll('.wf-pref-chip')[0].click();
+      return window.__wf.exportRaw();
+    })()`);
+    await ab(sServe, ['open', rxServe.receipt.previewUrl]);
+    await delay(200);
+    const sameRevReload = await abEval(sServe, `window.__wf.exportRaw()`);
+    assert.equal(sameRevReload.revision, 'r1');
+    assert.deepEqual(sameRevReload.preference, { status: 'preferred', mode: 'single', candidateIds: ['A'] });
+
+    // Overwrite s7Compare with r2 and reload same previewUrl -> live refresh + clean r2 draft
+    await writeFile(s7A, '<!doctype html><html><body style="padding:40px"><h1 id="s7-title">版本 R2 更新成功</h1></body></html>');
+    await runCliJson([
+      'pack',
+      '--candidate', `A:悬浮紧凑条=${s7A}`,
+      '--candidate', `B:右侧抽屉=${s7B}`,
+      '--selection-mode', 'single',
+      '--revision', 'r2',
+      '--out', s7Compare,
+    ]);
+    await ab(sServe, ['open', rxServe.receipt.previewUrl]);
+    await delay(200);
+    const r2Check = await abEval(sServe, `({
+      heading: document.querySelector('iframe[data-candidate-id="A"]').contentDocument.getElementById('s7-title').textContent,
+      exported: window.__wf.exportRaw(),
+    })`);
+    assert.equal(r2Check.heading, '版本 R2 更新成功');
+    assert.equal(r2Check.exported.revision, 'r2');
+    assert.deepEqual(r2Check.exported.preference, { status: 'unanswered' }, 'uncommitted r1 preference must NOT bleed into r2');
+    assert.equal(r2Check.exported.annotations.length, 0);
+
+    // 5-candidate compare page must also display 方案 A..E on dock switcher
+    const s7Five = join(workDir, 's7-five.html');
+    await runCliJson([
+      'pack',
+      '--candidate', `A:方案1=${s7A}`,
+      '--candidate', `B:方案2=${s7B}`,
+      '--candidate', `C:方案3=${s7A}`,
+      '--candidate', `D:方案4=${s7B}`,
+      '--candidate', `E:方案5=${s7A}`,
+      '--out', s7Five,
+    ]);
+    const sFive = newSession('five-cand');
+    await ab(sFive, ['open', pathToFileURL(s7Five).href]);
+    await ab(sFive, ['set', 'viewport', '1440', '900']);
+    await delay(200);
+    const fiveLabels = await abEval(sFive, `Array.from(document.getElementById('wf-overlay-host').shadowRoot.querySelectorAll('.wf-cand-btn')).map((b) => b.innerText.trim())`);
+    assert.deepEqual(fiveLabels, ['方案 A', '方案 B', '方案 C', '方案 D', '方案 E']);
+    logStep('Scenario 7: --serve auto-pair + 方案 A/B UI + receiver wait + r2 revision isolation', 'auto-paired without pairCode, 方案 A/B visible on desktop+390px+5-cand, receiver wait cursor woke on batch-001/002, disk md unified, r1 draft isolated from r2');
   } finally {
     // Clean up all receivers first
     for (const rx of receivers) {

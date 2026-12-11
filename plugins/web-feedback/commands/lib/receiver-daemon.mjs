@@ -1,13 +1,23 @@
-import { fork } from 'node:child_process';
+import { fork, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { watch } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readdir, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { FeedbackError } from './schema.mjs';
-import { HARD_LIMIT_MS, IDLE_MS, assertSessionWritable, openReceiver, readSession } from './receiver-core.mjs';
-import { batchCount, removeFile } from './store.mjs';
+import { HARD_LIMIT_MS, IDLE_MS, assertSessionWritable, openReceiver, readSession, validateServeFile } from './receiver-core.mjs';
+import {
+  batchCount,
+  cursorHas,
+  formatBatchCursor,
+  mergeCursorIntervals,
+  parseBatchCursor,
+  readBatchEntries,
+  removeFile,
+  scanBatchFiles,
+} from './store.mjs';
 
 const daemonEntry = fileURLToPath(import.meta.url);
 const START_LOCK = '.wf-receiver-owner';
@@ -133,15 +143,67 @@ async function acquireOutput(out) {
   }
 }
 
-export async function startReceiver(output, idleMs = IDLE_MS) {
+const MAX_WAIT_MS = 1_800_000;
+
+export function openUrlInBrowser(url, { platform = process.platform, spawner = spawn, graceMs = 1500 } = {}) {
+  const [command, args] = platform === 'darwin'
+    ? ['open', [url]]
+    : platform === 'win32'
+      ? ['cmd', ['/c', 'start', '', url]]
+      : ['xdg-open', [url]];
+  return new Promise((resolveOpen) => {
+    let settled = false;
+    let grace = null;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      if (grace !== null) clearTimeout(grace);
+      resolveOpen(value);
+    };
+    let child;
+    try {
+      child = spawner(command, args, { detached: true, stdio: 'ignore', windowsHide: true });
+    } catch (error) {
+      finish({ opened: false, openError: error?.message || '无法调用系统浏览器打开页面。' });
+      return;
+    }
+    grace = setTimeout(() => {
+      try { child.unref?.(); } catch { /* ignore */ }
+      finish({
+        opened: false,
+        openError: `${command} 未在规定时间内返回退出状态，无法确认浏览器已打开，请直接打开 previewUrl。`,
+      });
+    }, graceMs);
+    child.once('error', (error) => {
+      finish({ opened: false, openError: error?.message || `调用 ${command} 失败。` });
+    });
+    child.once('exit', (code, signal) => {
+      if (code === 0) finish({ opened: true });
+      else finish({ opened: false, openError: `${command} 以状态 ${code ?? signal ?? 'unknown'} 退出。` });
+    });
+    try { child.unref?.(); } catch { /* ignore */ }
+  });
+}
+
+export async function startReceiver(output, optionsOrIdleMs = IDLE_MS) {
+  const {
+    idleMs = IDLE_MS,
+    serveFile = null,
+    open = false,
+    openBrowser = openUrlInBrowser,
+  } = typeof optionsOrIdleMs === 'number' ? { idleMs: optionsOrIdleMs } : optionsOrIdleMs;
+  if (open && !serveFile) {
+    throw new FeedbackError('invalidArguments', '--open 必须与 --serve <html-file> 一起使用。');
+  }
+  const resolvedServe = serveFile ? (await validateServeFile(serveFile)).path : null;
   const out = resolve(output);
   const existing = await readSession(out);
   assertSessionWritable(existing);
   if (await probe(existing)) throw alreadyRunning(existing.endpoint);
   await mkdir(out, { recursive: true });
   const outDir = await realpath(out);
-  return new Promise((resolveStart, rejectStart) => {
-    const child = fork(daemonEntry, [outDir, String(idleMs)], {
+  const started = await new Promise((resolveStart, rejectStart) => {
+    const child = fork(daemonEntry, [outDir, String(idleMs), ...(resolvedServe ? [resolvedServe] : [])], {
       detached: true,
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       execArgv: [],
@@ -166,23 +228,254 @@ export async function startReceiver(output, idleMs = IDLE_MS) {
       else rejectStart(new FeedbackError(message.code, message.message, { exitCode: 1, details: message.details }));
     });
   });
+  if (open && started.previewUrl) {
+    let openResult;
+    try {
+      openResult = await openBrowser(started.previewUrl);
+    } catch (error) {
+      openResult = { opened: false, openError: error?.message || '无法调用系统浏览器打开页面。' };
+    }
+    return {
+      ...started,
+      opened: Boolean(openResult?.opened),
+      ...(openResult?.openError ? { openError: openResult.openError } : {}),
+    };
+  }
+  return started.previewUrl ? { ...started, opened: false } : started;
 }
 
 export async function receiverStatus(output) {
   const outDir = resolve(output);
   const session = await readSession(outDir);
-  const count = await batchCount(outDir);
+  const files = await scanBatchFiles(outDir);
+  const count = files.length;
+  const cursor = formatBatchCursor(files.map((entry) => entry.sequence));
   if (session.state === 'running') {
     const health = await probe(session);
-    if (!health) return { state: 'stale', detail: '无法确认本地接收器仍在运行。', batchCount: count };
-    const { sessionId, pid, endpoint, createdAt } = session;
-    return { state: 'running', sessionId, pid, endpoint, outDir, createdAt, expiresAt: health.expiresAt, batchCount: count };
+    if (!health) return { state: 'stale', detail: '无法确认本地接收器仍在运行。', batchCount: count, cursor };
+    const { sessionId, pid, endpoint, createdAt, servedFile } = session;
+    return {
+      state: 'running',
+      sessionId,
+      pid,
+      endpoint,
+      outDir,
+      createdAt,
+      expiresAt: health.expiresAt,
+      batchCount: count,
+      cursor,
+      ...(servedFile ? { servedFile } : {}),
+    };
   }
-  if (session.state === 'stale') return { ...session, batchCount: count };
+  if (session.state === 'stale') return { ...session, batchCount: count, cursor };
   if (await hasLiveOwner(outDir)) {
-    return { state: 'stale', detail: 'session.json 缺失或已标为停止，但接收器仍有活跃持有者。', batchCount: count };
+    return { state: 'stale', detail: 'session.json 缺失或已标为停止，但接收器仍有活跃持有者。', batchCount: count, cursor };
   }
-  return { state: 'stopped', reason: session.reason, batchCount: count };
+  return { state: 'stopped', reason: session.reason, batchCount: count, cursor };
+}
+
+export async function waitForBatch(output, { cursor, timeoutMs = 600_000 } = {}) {
+  const seenIntervals = cursor === undefined ? null : parseBatchCursor(cursor);
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > MAX_WAIT_MS) {
+    throw new FeedbackError('invalidArguments', `--timeout-ms 必须在 0 到 ${MAX_WAIT_MS} 之间。`);
+  }
+  const outDir = resolve(output);
+  const initialSession = await readSession(outDir);
+  assertSessionWritable(initialSession);
+  const initialFiles = await scanBatchFiles(outDir);
+  const baselineIntervals = seenIntervals ?? mergeCursorIntervals([], initialFiles.map((entry) => entry.sequence));
+  const baselineCursor = formatBatchCursor(baselineIntervals);
+
+  async function inspect(checkStatus) {
+    const files = await scanBatchFiles(outDir);
+    const unseen = files.filter(({ sequence }) => !cursorHas(baselineIntervals, sequence));
+    if (unseen.length > 0) {
+      const { batches, corruptedBatches, observedSequences } = await readBatchEntries(outDir, unseen);
+      if (observedSequences.length > 0) {
+        const nextCursor = formatBatchCursor(mergeCursorIntervals(baselineIntervals, observedSequences));
+        if (corruptedBatches.length > 0) {
+          const brokenList = corruptedBatches.map((item) => item.batchId).join(', ');
+          const preservedHint = batches.length > 0
+            ? '；已读取的其余批次已保留在 batches 中'
+            : '';
+          throw new FeedbackError(
+            'batchCorrupted',
+            `检测到损坏的批次文件：${brokenList}。请核对对应路径${preservedHint}。`,
+            {
+              exitCode: 1,
+              details: {
+                status: batches.length > 0 ? 'partial' : 'corrupted',
+                batchCount: files.length,
+                cursor: nextCursor,
+                batches,
+                corruptedBatches,
+              },
+            },
+          );
+        }
+        return {
+          done: true,
+          result: {
+            status: 'batch',
+            batchCount: files.length,
+            cursor: nextCursor,
+            batches,
+          },
+        };
+      }
+    }
+    if (checkStatus) {
+      const st = await receiverStatus(outDir);
+      if (st.code === 'sessionConflict') {
+        throw new FeedbackError('sessionConflict', st.detail || 'session.json 存在归属冲突。', {
+          status: 409, exitCode: 1,
+        });
+      }
+      if (st.state === 'stopped') {
+        return {
+          done: true,
+          result: {
+            status: 'stopped',
+            reason: st.reason,
+            batchCount: st.batchCount,
+            cursor: baselineCursor,
+          },
+        };
+      }
+      if (st.state === 'stale') {
+        throw new FeedbackError('receiverStale', st.detail || '本地接收器状态异常。', {
+          exitCode: 1,
+          details: { status: 'stale', batchCount: st.batchCount, cursor: baselineCursor },
+        });
+      }
+    }
+    return { done: false, batchCount: files.length, cursor: baselineCursor };
+  }
+
+  const first = await inspect(true);
+  if (first.done) return first.result;
+  if (timeoutMs === 0) {
+    return { status: 'timeout', state: 'running', batchCount: first.batchCount, cursor: first.cursor };
+  }
+
+  return new Promise((resolveWait, rejectWait) => {
+    let settled = false;
+    let checking = false;
+    let pendingStatus = false;
+    let pendingRecheck = false;
+    let tickCount = 0;
+    let rootWatcher = null;
+    let batchesWatcher = null;
+
+    const cleanup = () => {
+      clearInterval(pollTimer);
+      clearTimeout(deadlineTimer);
+      process.off('SIGINT', onSignal);
+      process.off('SIGTERM', onSignal);
+      try { rootWatcher?.close(); } catch { /* ignore */ }
+      try { batchesWatcher?.close(); } catch { /* ignore */ }
+      rootWatcher = null;
+      batchesWatcher = null;
+    };
+
+    const finishResolve = (value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolveWait(value);
+    };
+
+    const finishReject = (error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      rejectWait(error);
+    };
+
+    const onSignal = (signal) => {
+      const code = signal === 'SIGINT' ? 130 : 143;
+      finishReject(new FeedbackError('interrupted', `等待被信号 ${signal} 中断。`, { exitCode: code }));
+    };
+
+    const attachBatchesWatcher = () => {
+      if (settled || batchesWatcher) return;
+      try {
+        batchesWatcher = watch(join(outDir, 'batches'), () => {
+          void trigger(false);
+        });
+        batchesWatcher.on('error', () => {
+          try { batchesWatcher?.close(); } catch { /* ignore */ }
+          batchesWatcher = null;
+        });
+      } catch {
+        // batches/ directory may not exist yet; retry lazily on changes/polls.
+      }
+    };
+
+    const trigger = async (checkStatus) => {
+      if (settled) return;
+      if (checking) {
+        pendingRecheck = true;
+        if (checkStatus) pendingStatus = true;
+        return;
+      }
+      checking = true;
+      try {
+        attachBatchesWatcher();
+        const res = await inspect(checkStatus);
+        if (res.done) {
+          finishResolve(res.result);
+          return;
+        }
+      } catch (error) {
+        finishReject(error);
+        return;
+      } finally {
+        checking = false;
+      }
+      if (pendingRecheck && !settled) {
+        const nextStatus = pendingStatus;
+        pendingRecheck = false;
+        pendingStatus = false;
+        void trigger(nextStatus);
+      }
+    };
+
+    try {
+      rootWatcher = watch(outDir, (_, filename) => {
+        const isSession = typeof filename === 'string' && filename.includes('session.json');
+        attachBatchesWatcher();
+        void trigger(isSession);
+      });
+      rootWatcher.on('error', () => {
+        try { rootWatcher?.close(); } catch { /* ignore */ }
+        rootWatcher = null;
+      });
+    } catch {
+      // Fallback polling still handles delivery cleanly.
+    }
+    attachBatchesWatcher();
+
+    const pollTimer = setInterval(() => {
+      tickCount += 1;
+      void trigger(tickCount % 4 === 0);
+    }, 250);
+
+    const deadlineTimer = setTimeout(() => {
+      void (async () => {
+        try {
+          const final = await inspect(true);
+          if (final.done) finishResolve(final.result);
+          else finishResolve({ status: 'timeout', state: 'running', batchCount: final.batchCount, cursor: final.cursor });
+        } catch (error) {
+          finishReject(error);
+        }
+      })();
+    }, timeoutMs);
+
+    process.once('SIGINT', onSignal);
+    process.once('SIGTERM', onSignal);
+  });
 }
 
 export async function extendReceiver(out, minutes) {
@@ -231,7 +524,7 @@ export async function stopReceiver(output) {
   });
 }
 
-async function runDaemon(outDir, idleMs) {
+async function runDaemon(outDir, idleMs, serveFile = null) {
   let ready = false;
   let disconnected = false;
   let receiver;
@@ -246,8 +539,15 @@ async function runDaemon(outDir, idleMs) {
     assertSessionWritable(previous);
     if (await probe(previous)) throw alreadyRunning(previous.endpoint);
     if (disconnected) return;
-    receiver = await openReceiver({ outDir, idleMs: Math.min(idleMs, HARD_LIMIT_MS) });
-    const { sessionId, endpoint, token, expiresAt } = receiver.session;
+    receiver = await openReceiver({
+      outDir,
+      idleMs: Math.min(idleMs, HARD_LIMIT_MS),
+      serveFile: serveFile || null,
+    });
+    const { sessionId, endpoint, token, expiresAt, servedFile } = receiver.session;
+    const files = await scanBatchFiles(outDir);
+    const count = files.length;
+    const cursor = formatBatchCursor(files.map((entry) => entry.sequence));
     if (!process.connected) {
       receiver.stop();
       await receiver.closed;
@@ -258,7 +558,16 @@ async function runDaemon(outDir, idleMs) {
     ready = true;
     process.send({
       ok: true,
-      result: { sessionId, endpoint, pairCode: endpoint + '#' + token, outDir, expiresAt },
+      result: {
+        sessionId,
+        endpoint,
+        pairCode: endpoint + '#' + token,
+        outDir,
+        expiresAt,
+        batchCount: count,
+        cursor,
+        ...(receiver.previewUrl ? { previewUrl: receiver.previewUrl, servedFile } : {}),
+      },
     }, (error) => { if (error) receiver.stop(); });
     await receiver.closed;
   } catch (error) {
@@ -276,5 +585,5 @@ async function runDaemon(outDir, idleMs) {
 }
 
 if (process.send && process.argv[1] === daemonEntry) {
-  await runDaemon(process.argv[2], Number(process.argv[3]));
+  await runDaemon(process.argv[2], Number(process.argv[3]), process.argv[4] || null);
 }

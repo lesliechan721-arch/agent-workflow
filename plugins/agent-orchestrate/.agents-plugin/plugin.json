@@ -204,8 +204,7 @@
         "poolKey": "swarmPool",
         "lead": "选定并一次并行启动 **N 名**干净上下文 worker",
         "defaultGuidance": "偏向 `standard`",
-        "effortGuidance": "同质机械分片偏轻，高歧义核查、复杂定位或同题竞速偏重",
-        "roleSuffix": "默认中性执行角色"
+        "effortGuidance": "同质机械分片偏轻，高歧义核查、复杂定位或同题竞速偏重"
       }
     },
     "arena-candidates": {
@@ -218,8 +217,7 @@
         "poolKey": "arenaPool",
         "lead": "选定 **2–3 席**隔离竞争候选并一次并行启动全新干净上下文子代理",
         "defaultGuidance": "偏向 `strong`",
-        "effortGuidance": "接口、局部结构或单点方案比选偏轻，核心算法、状态机、跨模块架构或高返工战略方案竞争偏重",
-        "roleSuffix": "默认中性执行角色"
+        "effortGuidance": "接口、局部结构或单点方案比选偏轻，核心算法、状态机、跨模块架构或高返工战略方案竞争偏重"
       }
     },
     "arena-judge": {
@@ -233,8 +231,7 @@
         "listPrefix": "全部候选完成后，",
         "lead": "启动 **1 名**全新干净上下文独立只读裁判",
         "defaultGuidance": "偏向 `frontier`",
-        "effortGuidance": "候选收敛清晰偏轻，候选分歧大或高返工方案裁决偏重",
-        "roleSuffix": "默认中性执行角色"
+        "effortGuidance": "候选收敛清晰偏轻，候选分歧大或高返工方案裁决偏重"
       }
     }
   },

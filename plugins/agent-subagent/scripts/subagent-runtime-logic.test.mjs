@@ -78,6 +78,25 @@ test('run accepts stdin and defaults to an asynchronous receipt', () => {
   assert.throws(() => cli.parseCommand([...args, '--wait', '--wait-ms', '5']), { code: 'argumentsInvalid' });
 });
 
+// Test Value Gate: markdown bullet prompts and replies starting with '-' must not
+// be misread as CLI flags, while omitted values before real flags still fail.
+test('prompt and text accept leading-hyphen prose while rejecting omitted flag values', () => {
+  const bulletPrompt = '- **Goal**: inspect timeout settings\n- **Scope**: config/';
+  assert.equal(cli.parseCommand(['run', '--executor', 'fixture', '--prompt', bulletPrompt]).prompt, bulletPrompt);
+  assert.equal(cli.parseCommand(['run', '--executor', 'fixture', '--prompt', '---']).prompt, '---');
+  assert.equal(cli.parseCommand(['send', '--run', handle, '--text', '- answer 1\n- answer 2']).text, '- answer 1\n- answer 2');
+  for (const invalidArgs of [
+    ['run', '--executor', 'fixture', '--prompt', '--wait'],
+    ['run', '--executor', 'fixture', '--prompt', '-h'],
+    ['run', '--executor', 'fixture', '--prompt', '--'],
+    ['run', '--executor', 'fixture', '--prompt', '--unknown-flag'],
+    ['send', '--run', handle, '--text', '--json'],
+    ['send', '--run', handle, '--text', '-h'],
+  ]) {
+    assert.throws(() => parseCommand(invalidArgs), { code: 'argumentsInvalid' }, invalidArgs.join(' '));
+  }
+});
+
 // Test Value Gate: illegal mixes and out-of-range values cannot schedule an
 // execution or consume stdin. Help works without opening the runtime.
 test('seven public commands reject invalid flags and preserve the explicit controls', async () => {

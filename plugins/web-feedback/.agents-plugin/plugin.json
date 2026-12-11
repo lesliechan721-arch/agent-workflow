@@ -53,7 +53,8 @@
         "name": "web-feedback-read",
         "allow": [
           { "argsPrefix": ["overlay-path"] },
-          { "argsPrefix": ["receiver", "status"] }
+          { "argsPrefix": ["receiver", "status"] },
+          { "argsPrefix": ["receiver", "wait"] }
         ]
       }
     ]

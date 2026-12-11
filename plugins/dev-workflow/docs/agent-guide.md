@@ -2,7 +2,7 @@
 
 本指南面向协助用户选型、配置与排错 `dev-workflow` 的 Agent。本插件为**零动态 Renderer（无 `artifacts`）、零必填配置**的开发工作流与工程验证插件（经构建期静态组装与跨插件 `fragments` 交付），支持全 8 平台（`generic` 仅交付通用 Skills）。
 
-- **同源直接依赖**：`decision-kit`、`human-content`、`agent-subagent`、`agent-orchestrate`、`agent-content-toolkit`、`agent-skill-toolkit`。
+- **同源直接依赖**：`decision-kit`、`web-feedback`、`human-content`、`agent-subagent`、`agent-orchestrate`、`agent-content-toolkit`、`agent-skill-toolkit`。
 - **跨插件片段绑定（`fragments`）**：消费 `agent-subagent` 的 `candidate-pool` 提供方，分别向 `dev-verify`（`verify-independent`）与 `dev-review`（`review-independent`、`review-adversarial`）渲染候选池规则。
 
 ## 入口触发分层与易混边界

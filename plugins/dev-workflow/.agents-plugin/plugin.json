@@ -402,7 +402,7 @@
         "lead": "启动 **1 席**全新干净上下文独立验真者",
         "defaultGuidance": "偏向 `standard`",
         "effortGuidance": "单表面常规实测偏轻，多表面联动、异步恢复或复杂状态对照偏重",
-        "roleSuffix": "默认中性执行角色；UI/视觉核对显式传入前端/视觉专长；严禁修改产品源码",
+        "roleSuffix": "UI/视觉核对显式传入前端/视觉专长；严禁修改产品源码",
         "noneEnding": "。"
       }
     },
@@ -418,7 +418,7 @@
         "lead": "启动 **1 席**干净上下文独立审查者",
         "defaultGuidance": "偏向 `strong`",
         "effortGuidance": "局部单模块改动偏轻，跨边界、并发或核心契约改动偏重",
-        "roleSuffix": "默认中性执行角色；优先与作者模型家族异构",
+        "roleSuffix": "优先与作者模型家族异构",
         "noneEnding": "。"
       }
     },
@@ -434,7 +434,6 @@
         "lead": "并行启动 **2 席**彼此隔离、不互看结论且未参与被审版本编写的对抗者",
         "defaultGuidance": "偏向 `frontier`",
         "effortGuidance": "单边界常规破防偏轻，高危并发、状态或安全边界破防偏重",
-        "roleSuffix": "默认中性执行角色",
         "indent": 3,
         "noneEnding": "。"
       }
@@ -471,6 +470,7 @@
   },
   "dependencies": [
     "decision-kit",
+    "web-feedback",
     "human-content",
     "agent-subagent",
     "agent-orchestrate",

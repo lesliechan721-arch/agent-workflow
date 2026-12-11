@@ -29,7 +29,7 @@ it('installs the five routing plugins without initialization, uses their shared 
   const catalog = path.join(cwd, 'shipped-catalog');
   const staged = fileURLToPath(new URL('../../plugins-dist/', import.meta.url));
   const manifest = await fs.readJson(path.join(staged, 'catalog-manifest.json'));
-  const names = ['agent-subagent', 'agent-explore', 'agent-advisor', 'agent-orchestrate', 'dev-workflow', 'decision-kit', 'human-content', 'agent-content-toolkit', 'agent-skill-toolkit'];
+  const names = ['agent-subagent', 'agent-explore', 'agent-advisor', 'agent-orchestrate', 'dev-workflow', 'decision-kit', 'web-feedback', 'human-content', 'agent-content-toolkit', 'agent-skill-toolkit'];
   // Use the actual built bundles and their original integrity entries, without
   // revalidating unrelated plugins on every CLI read or mutation.
   const entries = manifest.entries.filter((entry: { name: string }) => names.includes(entry.name));
@@ -98,7 +98,11 @@ it('installs the five routing plugins without initialization, uses their shared 
     }
   }
   const commandList = await run<{ packages: Array<{ selector: string; availability: string }> }>(['command', 'list']);
-  expect(commandList.packages).toEqual([expect.objectContaining({ selector: guide, availability: 'ready' })]);
+  expect(commandList.packages).toEqual(expect.arrayContaining([
+    expect.objectContaining({ selector: guide, availability: 'ready' }),
+    expect.objectContaining({ selector: 'staged/web-feedback', availability: 'ready' }),
+  ]));
+  expect(commandList.packages).toHaveLength(2);
 
   // A static override makes this a deterministic test of the actual provider
   // and its protocol, while never invoking a model or probing a real backend.

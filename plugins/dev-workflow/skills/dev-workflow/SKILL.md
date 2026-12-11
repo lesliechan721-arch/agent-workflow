@@ -3,7 +3,7 @@ name: dev-workflow
 description: 启动完整开发工作流：内置跨阶段工程判据与自主边界，按目标进入十条正交专业路线（调研、设计、实现、故障修复、重构简化、性能、持续寻优、自定义元路线、积压账本分诊、会话环境复盘）并完成跨能力协作与真实验证闭环。
 user-invocable: true
 disable-model-invocation: true
-compatibility: AW 支持的宿主；子代理委派依赖可用的 spawn-subagent，平行扇出与多方案竞争按需协作 agent-orchestrate，Agent-Facing 审查与本仓一手 Skill 改进依赖 agent-content-toolkit 与 agent-skill-toolkit，决策台账脚本需要 Node.js 22+，产品对齐与复杂材料呈现按需协作 decision-kit 与 human-content。
+compatibility: AW 支持的宿主；子代理委派依赖可用的 spawn-subagent，平行扇出与多方案竞争按需协作 agent-orchestrate，Agent-Facing 审查与本仓一手 Skill 改进依赖 agent-content-toolkit 与 agent-skill-toolkit，决策台账脚本需要 Node.js 22+，产品对齐、原型批注与复杂材料呈现按需协作 decision-kit、web-feedback 与 human-content。
 metadata:
   short-description: 按用户目标选入开发、积压分诊或复盘路线，内置工程判据并完成验证闭环
 ---
@@ -40,9 +40,9 @@ metadata:
 
 ## 子代理委派、意图映射与纪律传递
 
-- **编码、重构、调试或切片实现子代理**：经 `spawn-subagent`（默认中性执行角色、全新干净上下文）采用 `assets/implementation-task-template.md` 委派；4 档模型复杂度选型由 `spawn-subagent` 单真相源负责，调用方按单元性质传入领域专长提示（如 `backend`、`frontend`、`cli`、`testing` 等）与已落盘文件指针。
+- **编码、重构、调试或切片实现子代理**：经 `spawn-subagent`（全新干净上下文）采用 `assets/implementation-task-template.md` 委派；4 档模型复杂度选型由 `spawn-subagent` 单真相源负责，调用方按单元性质传入领域专长提示（如 `backend`、`frontend`、`cli`、`testing` 等）与已落盘文件指针。
 - **批量平行扇出、同题竞速与多方案竞争**：批量分片覆盖或同题竞速调用 `orchestrate-swarm`；高代价或存在实质分歧的多方案竞争与独立裁判调用 `orchestrate-arena`。
-- **只读调查、独立验真及专业评审内部委派的独立子代理**：经 `spawn-subagent` 使用默认中性执行角色与对应专业 Skill 的路由意图及专用 brief，不附带编码实施模板且不修改产品源码（`dev-verify` 与 `dev-review` 均先由主协调者直接加载读取选席规则后再按需派生独立子代理，不绕过直接整体外包）。
+- **只读调查、独立验真及专业评审内部委派的独立子代理**：经 `spawn-subagent` 按对应专业 Skill 的路由意图及专用 brief 委派，不附带编码实施模板且不修改产品源码（`dev-verify` 与 `dev-review` 均先由主协调者直接加载读取选席规则后再按需派生独立子代理，不绕过直接整体外包）。
 
 ## 工作位置与中断恢复
 

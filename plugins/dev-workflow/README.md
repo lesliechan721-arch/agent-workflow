@@ -14,6 +14,7 @@ aw plugin install dev-workflow --scope user
 安装会自动检查同源依赖：
 
 - `decision-kit`：产品决策访谈与原型校准
+- `web-feedback`：多候选 UI 原型对比壳打包、托管预览与页内结构化批注落盘
 - `human-content`：复杂结构与决策材料清晰呈现
 - `agent-subagent`：跨平台子代理 4 档路由、领域专长选型与外部 `run` 生命周期管理
 - `agent-orchestrate`：通用平行扇出/竞速聚合（`orchestrate-swarm`）与多方案竞争融合（`orchestrate-arena`）
