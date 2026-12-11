@@ -50,7 +50,7 @@ aw plugin install agent-orchestrate --scope user
 
 每条候选均沿用 `agent-subagent` 统一结构 `{ executor?, model?, tiers?, efforts?, useWhen? }`：
 - `scope: "prefer"` 优先匹配池内符合 `tiers` 与 `useWhen` 的候选，缺口或异构补位回落到 `agent-subagent` 基座策略；
-- `scope: "strict"` 在原生平台完全封闭，全池不可用或无匹配项时停报缺口（需兜底宿主时在池内显式加入 `native`）；在 `generic` 通用 Skill 投影或任务禁外发剥离池内外部执行器时，受损的 `strict` 池会按 `agent-subagent` 统一防死锁规则降级为 `prefer` 仅保留原生成员。
+- `scope: "strict"` 在原生与本机 `generic` 平台均完全封闭，全池不可用或无匹配项时停报缺口（需兜底宿主时在池内显式加入 `native`）；在离线导出（`skill.managed-commands` 为 `unsupported`）或任务禁外发剥离池内外部执行器时，受损的 `strict` 池会按 `agent-subagent` 统一防死锁规则降级为 `prefer` 仅保留原生成员。
 
 ## 边界
 
