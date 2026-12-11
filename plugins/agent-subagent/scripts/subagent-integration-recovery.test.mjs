@@ -257,9 +257,9 @@ test('lost worker result is fixed once and expires without regenerating work', {
 
 // Test Value Gate: platform-scoped launch looks up the current applied
 // registry. A key unique to each registry detects reuse of another platform.
-test('installed run selects the applied registry for each Native platform', { timeout: testTimeoutMs }, async (t) => {
+test('installed run selects the applied registry for all supported platforms including generic', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const platforms = ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok'];
+  const platforms = ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic'];
   for (const platform of platforms) f.snapshots[platform].values.subagentCommands[0].key = `${platform}-fixture`;
   await f.save();
   const missingWorkspace = path.join(f.directory, 'missing-workspace');
@@ -268,6 +268,66 @@ test('installed run selects the applied registry for each Native platform', { ti
     assert.equal(field(response.stderr, 'code'), 'workspaceMissing', platform);
   }
   assert.equal(await fs.stat(f.generations).catch(() => null), null);
+});
+
+// Test Value Gate: generic runs record platform=generic, support all verbs,
+// enforce cross-platform send (platformMismatch) and resume (resumeExecutionChanged)
+// isolation, and apply generic's independent retention TTL.
+test('generic platform runs support full lifecycle with cross-platform send, resume, and TTL isolation', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  f.snapshots.generic.values.subagentCommands[0].args = ['from-generic'];
+  await f.save();
+
+  const inspected = await f.command(['inspect'], { platform: 'generic' });
+  assert.equal(inspected.code, 0, inspected.stderr);
+  assert.match(inspected.stdout, /fixture\tplugin\tauto/u);
+
+  const genericRun = await f.run({ resume: true, echo: true, finalText: 'Generic initial.' }, { platform: 'generic' });
+  await f.initialized(genericRun);
+  assert.deepEqual((await genericRun.observed()).request.args, ['from-generic']);
+  assert.equal((await f.evidence(genericRun.run)).meta.installedIdentity.platform, 'generic');
+
+  const crossSend = await f.command(['send', '--run', genericRun.run, '--text', 'Wrong platform.'], { platform: 'codex' });
+  assert.equal(crossSend.code, 1);
+  assert.equal(field(crossSend.stderr, 'code'), 'platformMismatch');
+
+  const ownSend = await f.command(['send', '--run', genericRun.run, '--text', 'Generic follow-up.'], { platform: 'generic' });
+  successful(ownSend, 'send');
+  await genericRun.inputs(1);
+
+  const listed = await f.command(['list', '--json'], { platform: 'generic' });
+  assert.equal(listed.code, 0, listed.stderr);
+  assert.deepEqual(JSON.parse(listed.stdout).runs.map(({ run }) => run), [genericRun.run]);
+
+  await genericRun.finish();
+  await f.stopped(genericRun.run);
+
+  const crossResume = await f.resume(genericRun, 'Wrong platform resume.', { resume: true }, { platform: 'codex' });
+  assert.equal(crossResume.code, 1);
+  assert.equal(field(crossResume.stderr, 'code'), 'resumeExecutionChanged');
+
+  const ownResume = await f.resume(genericRun, 'Resume on generic.', { resume: true, finishImmediately: true, finalText: 'Generic resumed.' }, { platform: 'generic' });
+  await f.initialized(ownResume);
+  const stoppedGeneric = await f.stopped(genericRun.run);
+  assert.equal(stoppedGeneric.meta.installedIdentity.platform, 'generic');
+
+  const codexRun = await f.run({ finishImmediately: true, finalText: 'Codex report.' }, { platform: 'codex' });
+  const stoppedCodex = await f.stopped(codexRun.run);
+
+  f.snapshots.generic.values.subagentRetentionHours = 1;
+  await f.save();
+  const future = await f.clock(['read'], { now: Math.max(stoppedGeneric.meta.terminalAt, stoppedCodex.meta.terminalAt) + 3600001 });
+  const expiredGeneric = await f.command(['read', '--run', genericRun.run], { platform: 'generic', env: future.environment });
+  assert.equal(expiredGeneric.code, 1);
+  assert.equal(field(expiredGeneric.stderr, 'code'), 'runExpired');
+
+  const codexReadsGeneric = await f.command(['read', '--run', genericRun.run], { platform: 'codex', env: future.environment });
+  successful(codexReadsGeneric, 'read');
+  assert.deepEqual(blocks(codexReadsGeneric.stdout, 'FINAL'), ['Generic resumed.']);
+
+  const genericReadsCodex = await f.command(['read', '--run', codexRun.run], { platform: 'generic', env: future.environment });
+  successful(genericReadsCodex, 'read');
+  assert.deepEqual(blocks(genericReadsCodex.stdout, 'FINAL'), ['Codex report.']);
 });
 
 // Test Value Gate: read a foreign result and mix handles in one wait. Only the

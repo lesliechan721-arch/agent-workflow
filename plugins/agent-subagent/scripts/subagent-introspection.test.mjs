@@ -85,7 +85,7 @@ test('inspect prevalidates requested keys and runs distinct probes concurrently'
 });
 
 test('runtime inspect rejects native probing and reads subagentCommands and budgetProfile', async () => {
-  for (const platform of ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok']) {
+  for (const platform of ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic']) {
     const calls = [];
     const snapshot = { platform, installedIdentity: { platform }, values: { subagentCommands: [configured], budgetProfile: 'balanced' } };
     const run = (args) => executeCommand(parseCommand(['inspect', ...args]), {
