@@ -75,6 +75,18 @@ function commandFailure(error: unknown, env: NodeJS.ProcessEnv, abortReason?: un
   return failure;
 }
 
+async function resolveWindowsTestJobHelperPath(env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  if (process.platform !== 'win32') return undefined;
+  if (Object.keys(env).some((key) => key.toUpperCase() === NATIVE_TOOL_CONTEXT_ENV)) {
+    const helper = readNativeTool('windows-job', 'aw.windows-job.v1', env);
+    if (helper.state === 'unavailable') {
+      throw new Error(`Windows test helper is unavailable (${helper.code}).`);
+    }
+    return helper.executable;
+  }
+  return processOperations.prepareWindowsJobHelper();
+}
+
 /** Only these failure-prone tests use this local scope; no process-wide runner override. */
 export class TestCommandDiagnostics {
   readonly id = randomUUID();
@@ -174,12 +186,9 @@ export class TestCommandDiagnostics {
       }
       try {
         const env = options.env ?? process.env;
-        const helper = process.platform === 'win32' &&
-          Object.keys(env).some((key) => key.toUpperCase() === NATIVE_TOOL_CONTEXT_ENV)
-          ? readNativeTool('windows-job', 'aw.windows-job.v1', env)
-          : undefined;
-        if (helper?.state === 'unavailable') {
-          throw new Error(`Windows test helper is unavailable (${helper.code}).`);
+        const windowsJobHelperPath = await resolveWindowsTestJobHelperPath(env);
+        if (this.controller.signal.aborted) {
+          throw this.controller.signal.reason;
         }
         this.active.set(label, undefined);
         await this.save();
@@ -188,9 +197,9 @@ export class TestCommandDiagnostics {
           void this.save();
         };
         const runner = createExecFileNativeCliRunner(processOperations, {
-          ...(helper && {
+          ...(windowsJobHelperPath && {
             createWindowsJobInvocation: (executable, argv) =>
-              processOperations.createWindowsJobInvocation(executable, argv, { helperPath: helper.executable }),
+              processOperations.createWindowsJobInvocation(executable, argv, { helperPath: windowsJobHelperPath }),
           }),
           observeProcessTree: (pid) => processOperations.observeProcessTree(pid, marker, {
             markerEnvironmentVariable: markerVariable,
@@ -225,8 +234,13 @@ export class TestCommandDiagnostics {
           : this.active.has(label) ? error : undefined;
         metrics.cleanupFailureCount = cleanupError ? 1 : 0;
         metrics.leakedProcessCount = cleanupError ? null : 0;
-        throw commandFailure(error, diagnosticEnv,
-          this.controller.signal.aborted ? this.controller.signal.reason : undefined);
+        throw commandFailure(
+          error,
+          diagnosticEnv,
+          this.controller.signal.aborted && error !== this.controller.signal.reason
+            ? this.controller.signal.reason
+            : undefined,
+        );
       } finally {
         // A nonzero cleanup count means termination was not confirmed. Keep it visible.
         if (!metrics.cleanupFailureCount) this.active.delete(label);

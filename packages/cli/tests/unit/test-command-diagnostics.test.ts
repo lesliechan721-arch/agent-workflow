@@ -11,6 +11,7 @@ import { sanitizeTestDiagnostic, TestCommandDiagnostics } from '../helpers/test-
 import { createIsolatedTestEnv } from '../helpers/test-isolation.js';
 import { waitForProcessExit } from '../support/process-tree.js';
 import { writeFixtureConfig } from '../helpers/vitest-fixture.js';
+import * as processOperations from '../../src/utils/process-tree.js';
 
 const packageRoot = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -114,12 +115,16 @@ describe('test command diagnostics', () => {
       spawned.mockRestore();
       await scope.finish();
       expect(directories).toEqual([root]);
-      const helper = process.platform === 'win32' &&
-        Object.keys(env).some((key) => key.toUpperCase() === NATIVE_TOOL_CONTEXT_ENV)
-        ? readNativeTool('windows-job', 'aw.windows-job.v1', env)
-        : undefined;
-      if (helper) expect(helper.state).toBe('ready');
-      expect(executables).toEqual([helper?.state === 'ready' ? helper.executable : process.execPath]);
+      const expectedExecutable = process.platform !== 'win32'
+        ? process.execPath
+        : Object.keys(env).some((key) => key.toUpperCase() === NATIVE_TOOL_CONTEXT_ENV)
+          ? (() => {
+              const helper = readNativeTool('windows-job', 'aw.windows-job.v1', env);
+              expect(helper.state).toBe('ready');
+              return helper.state === 'ready' ? helper.executable : '';
+            })()
+          : await processOperations.prepareWindowsJobHelper();
+      expect(executables).toEqual([expectedExecutable]);
     }
     expect(Object.getPrototypeOf(failure)).toBe(Error.prototype);
     expect(failure).toMatchObject({
@@ -141,24 +146,81 @@ describe('test command diagnostics', () => {
     }
   });
 
-  it('runs a Windows command without a native tool context', async ({ task, signal }) => {
+  it('runs a Windows command via prepareWindowsJobHelper when no native tool context is present', async ({ task, signal }) => {
     const env = Object.fromEntries(Object.entries(process.env)
       .filter(([key]) => key.toUpperCase() !== NATIVE_TOOL_CONTEXT_ENV));
     const scope = new TestCommandDiagnostics('publisher', task.name, signal);
-    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const hasRealWindowsCandidate = process.platform === 'win32' &&
+      Object.keys(process.env).some((key) => key.toUpperCase() === NATIVE_TOOL_CONTEXT_ENV);
+    const expectedHelper = hasRealWindowsCandidate
+      ? await processOperations.prepareWindowsJobHelper()
+      : 'C:\\fake\\aw-windows-job.exe';
+    const platform = hasRealWindowsCandidate
+      ? undefined
+      : vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const prepareHelper = hasRealWindowsCandidate
+      ? vi.spyOn(processOperations, 'prepareWindowsJobHelper')
+      : vi.spyOn(processOperations, 'prepareWindowsJobHelper').mockResolvedValue(expectedHelper);
     const execFile = childProcess.execFile;
-    const spawned = vi.spyOn(childProcess, 'execFile').mockImplementation((...args) => {
-      // On non-Windows hosts, run the Windows runner branch with real host process inspection.
-      platform.mockRestore();
-      return execFile(...args);
-    });
+    const spawned = hasRealWindowsCandidate
+      ? vi.spyOn(childProcess, 'execFile')
+      : vi.spyOn(childProcess, 'execFile').mockImplementation(((
+          executable: string,
+          argv?: readonly string[] | null,
+          spawnOptions?: childProcess.ExecFileOptions | null,
+          callback?: unknown,
+        ) => {
+          // Keep process.platform === 'win32' across the full lifecycle so falling back to
+          // observed-tree instead of windows-job fails here just as it does on real Windows.
+          if (executable === expectedHelper && Array.isArray(argv) && argv[0] === '--config' && typeof argv[1] === 'string') {
+            const config = JSON.parse(Buffer.from(argv[1], 'base64url').toString('utf8')) as {
+              executable: string;
+              args: string[];
+            };
+            return execFile(config.executable, config.args, spawnOptions ?? undefined, callback as never);
+          }
+          return execFile(executable, argv ?? undefined, spawnOptions ?? undefined, callback as never);
+        }) as typeof childProcess.execFile);
     try {
       await expect(scope.command(process.execPath, ['-e', "console.log('ran')"], { env }))
         .resolves.toMatchObject({ stdout: 'ran\n' });
-      expect(spawned.mock.calls.map(([executable]) => executable)).toEqual([process.execPath]);
+      expect(prepareHelper).toHaveBeenCalledOnce();
+      expect(spawned.mock.calls.map(([executable]) => executable)).toEqual([expectedHelper]);
+      const spawnedArgs = spawned.mock.calls[0]?.[1];
+      expect(spawnedArgs).toEqual(['--config', expect.any(String)]);
+      const config = JSON.parse(Buffer.from(spawnedArgs![1]!, 'base64url').toString('utf8')) as Record<string, unknown>;
+      expect(config).toEqual({
+        schemaVersion: 1,
+        executable: process.execPath,
+        args: ['-e', "console.log('ran')"],
+        parentPid: process.pid,
+      });
       await expect(scope.finish()).resolves.toBeUndefined();
     } finally {
       spawned.mockRestore();
+      prepareHelper.mockRestore();
+      platform?.mockRestore();
+    }
+  });
+
+  it('blocks Windows spawn without a native tool context when prepareWindowsJobHelper fails', async () => {
+    const env = Object.fromEntries(Object.entries(process.env)
+      .filter(([key]) => key.toUpperCase() !== NATIVE_TOOL_CONTEXT_ENV));
+    const scope = new TestCommandDiagnostics('publisher', 'missing Windows helper');
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const prepareHelper = vi.spyOn(processOperations, 'prepareWindowsJobHelper').mockRejectedValue(
+      Object.assign(new Error('Windows Job helper dependency is unavailable.'), { code: 'nativePackageUnavailable' }),
+    );
+    const spawned = vi.spyOn(childProcess, 'execFile');
+    try {
+      await expect(scope.command(process.execPath, ['-e', 'process.exit(0)'], { env }))
+        .rejects.toMatchObject({ code: 'nativePackageUnavailable' });
+      expect(prepareHelper).toHaveBeenCalledOnce();
+      expect(spawned).not.toHaveBeenCalled();
+      await expect(scope.finish()).resolves.toBeUndefined();
+    } finally {
+      spawned.mockRestore();
+      prepareHelper.mockRestore();
       platform.mockRestore();
     }
   });
@@ -177,13 +239,16 @@ describe('test command diagnostics', () => {
     const env = { aw_native_tool_context: context };
     const scope = new TestCommandDiagnostics('publisher', 'explicit Windows context');
     const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const prepareHelper = vi.spyOn(processOperations, 'prepareWindowsJobHelper');
     const spawned = vi.spyOn(childProcess, 'execFile');
     try {
       await expect(scope.command(process.execPath, ['-e', 'process.exit(0)'], { env })).rejects.toThrow(error);
+      expect(prepareHelper).not.toHaveBeenCalled();
       expect(spawned).not.toHaveBeenCalled();
       await expect(scope.finish()).resolves.toBeUndefined();
     } finally {
       spawned.mockRestore();
+      prepareHelper.mockRestore();
       platform.mockRestore();
     }
   });
