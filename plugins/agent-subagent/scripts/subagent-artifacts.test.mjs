@@ -303,7 +303,11 @@ for (const { id, platform, basis, config, selection = false, external = false, c
       assert.match(output[executionPath], /--no-interactive/u);
       assert.match(output[executionPath], /awaiting_parent=true/u);
       assert.match(output[executionPath], /严禁对未回复的 `awaiting_parent=true` 句柄直接重跑 `wait`/u);
+      assert.match(output[executionPath], /\{\{aw\.command\}\} run --executor "<key>" --prompt-file "<path>"/u);
+      assert.match(output[executionPath], /\{\{aw\.command\}\} send --run "<run>" --text-file "<path>"/u);
       assert.match(output[executionPath], /\{\{aw\.command\}\} send --run "<run>" --text "<msg>"/u);
+      assert.match(output[executionPath], /先用文件写工具写仓外临时 UTF-8 文件再传 `--prompt-file`/u);
+      assert.match(output[executionPath], /协作不扩权/u);
       assert.match(output[executionPath], /异步 `run --resume` 回执的 `prev_execution`/u);
       assert.match(output[executionPath], /不要传 `--inline-bytes 0`/u);
       assert.match(output[executionPath], /不要再二次读盘读取导出文件/u);

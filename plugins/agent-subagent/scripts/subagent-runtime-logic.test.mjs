@@ -136,7 +136,112 @@ test('seven public commands reject invalid flags and preserve the explicit contr
   );
   assert.throws(
     () => parseCommand(['send', '--run', handle, '--text', 'a', '--text', 'b']),
-    { code: 'argumentsInvalid', message: /--text.*Use send --help/u },
+    { code: 'argumentsInvalid', message: /--text.*Usage: send .*Use send --help/u },
+  );
+  assert.throws(
+    () => parseCommand(['run', '--executor', 'codex', '--model', 'gpt-6.2-sol', '--reasoning', 'high', '--prompt', 'task']),
+    { code: 'argumentsInvalid', message: /^Unknown option --reasoning\. Did you mean --reasoning-effort\? Usage: run .*--reasoning-effort EFFORT.*Use run --help/u },
+  );
+  assert.throws(
+    () => parseCommand(['run', '--executor', 'codex', '--model', 'gpt-6.2-sol', '--effort', 'high', '--prompt', 'task']),
+    { code: 'argumentsInvalid', message: /^Unknown option --effort\. Did you mean --reasoning-effort\? Usage: run .*--reasoning-effort EFFORT.*Use run --help/u },
+  );
+  assert.throws(
+    () => parseCommand(['run', '--executor', 'codex', '--modle', 'gpt-6.2-sol', '--prompt', 'task']),
+    { code: 'argumentsInvalid', message: /^Unknown option --modle\. Did you mean --model\? Usage: run .*Use run --help/u },
+  );
+  assert.throws(
+    () => parseCommand(['run', '--executor', 'codex', '--prompt_file', 'task.md']),
+    { code: 'argumentsInvalid', message: /^Unknown option --prompt_file\. Did you mean --prompt-file\? Usage: run .*Use run --help/u },
+  );
+  assert.throws(
+    () => parseCommand(['run', '--executor', 'codex', '--file', 'task.md']),
+    (error) => {
+      assert.equal(error.code, 'argumentsInvalid');
+      assert.doesNotMatch(error.message, /Did you mean/u);
+      assert.match(error.message, /Usage: run .*Use run --help/u);
+      assert.doesNotMatch(error.message, /[\r\n]/u);
+      return true;
+    },
+  );
+  assert.throws(
+    () => parseCommand(['send', '--run', handle, '--message', 'hello']),
+    (error) => {
+      assert.equal(error.code, 'argumentsInvalid');
+      assert.doesNotMatch(error.message, /Did you mean/u);
+      assert.match(error.message, /^Unknown option --message\. Usage: send --run HANDLE \(--text TEXT \| --text-file PATH\).*Use send --help/u);
+      assert.doesNotMatch(error.message, /[\r\n]/u);
+      return true;
+    },
+  );
+  assert.throws(
+    () => parseCommand(['run', '--executor', 'codex']),
+    { code: 'argumentsInvalid', message: /--prompt TEXT or --prompt-file PATH.*Usage: run .*Use run --help/u },
+  );
+  assert.throws(
+    () => parseCommand(['send', '--run', handle]),
+    { code: 'argumentsInvalid', message: /--text TEXT or --text-file PATH.*Usage: send .*Use send --help/u },
+  );
+  assert.throws(
+    () => parseCommand(['run', '--executor', 'codex', '--interactive', '--prompt', 'task']),
+    (error) => {
+      assert.equal(error.code, 'argumentsInvalid');
+      assert.doesNotMatch(error.message, /Did you mean/u);
+      assert.match(error.message, /Usage: run .*Use run --help/u);
+      return true;
+    },
+  );
+  assert.throws(
+    () => parseCommand(['list', '--no-all-workspaces']),
+    (error) => {
+      assert.equal(error.code, 'argumentsInvalid');
+      assert.doesNotMatch(error.message, /Did you mean/u);
+      assert.match(error.message, /Usage: list .*Use list --help/u);
+      return true;
+    },
+  );
+  assert.throws(
+    () => parseCommand(['list', '--all']),
+    { code: 'argumentsInvalid', message: /^Unsupported option --all for list\. Did you mean --all-workspaces\? Usage: list .*Use list --help/u },
+  );
+  assert.throws(
+    () => parseCommand(['run', '--executor', 'codex', '--prompt', 'task', '--mode', 'all']),
+    (error) => {
+      assert.equal(error.code, 'argumentsInvalid');
+      assert.doesNotMatch(error.message, /Did you mean/u);
+      assert.match(error.message, /^Unsupported option --mode for run\. Usage: run .*Use run --help/u);
+      return true;
+    },
+  );
+  assert.throws(
+    () => parseCommand(['wait', '--run', handle, '--model', 'gpt-6.2-sol']),
+    (error) => {
+      assert.equal(error.code, 'argumentsInvalid');
+      assert.doesNotMatch(error.message, /Did you mean/u);
+      assert.match(error.message, /^Unsupported option --model for wait\. Usage: wait .*Use wait --help/u);
+      return true;
+    },
+  );
+  assert.throws(
+    () => parseCommand(['read', '--run', handle, '--offset', '0']),
+    { code: 'argumentsInvalid', message: /--offset.*Usage: read .*Use read --help/u },
+  );
+  assert.throws(
+    () => parseCommand(['inspect', '--include-explicit']),
+    { code: 'argumentsInvalid', message: /--include-explicit.*Usage: inspect .*Use inspect --help/u },
+  );
+  assert.throws(
+    () => parseCommand(['run', '--executor', 'codex', '--prompt', 'hi', '--wait', '--wait-ms', '1']),
+    { code: 'argumentsInvalid', message: /--wait or --wait-ms.*Usage: run .*Use run --help/u },
+  );
+  assert.throws(
+    () => parseCommand(['--unknown']),
+    (error) => {
+      assert.equal(error.code, 'argumentsInvalid');
+      assert.doesNotMatch(error.message, /Did you mean|Usage:/u);
+      assert.match(error.message, /Use --help for the current commands\./u);
+      return true;
+    },
   );
   assert.deepEqual(parseCommand([...run, '--instructions-file', './-', '--instructions-file', 'a.md']).instructionsFiles, ['./-', 'a.md']);
   assert.equal(parseCommand(['run', '--executor', 'x', '--prompt-file', './-']).promptFile, './-');

@@ -28,12 +28,19 @@ Use <command> --help for details.
 Exit: 0 accepted or successful, 1 operation failed, 2 invalid input.
 `;
 
+const commandUsage = {
+  run: 'run (--executor KEY | --resume HANDLE) (--prompt TEXT | --prompt-file PATH) [--wait | --wait-ms N] [--no-interactive] [--output-file PATH] [--inline-bytes N] [--json] [--diagnostics] [--deadline-ms N] [--name NAME] [--workspace DIR] [--instructions-file FILE]... [--model MODEL] [--reasoning-effort EFFORT]',
+  wait: 'wait --run HANDLE [--run HANDLE]... [--mode any|all] [--timeout-ms N] [--since SEQ] [--inline-bytes N] [--json] [--diagnostics]',
+  read: 'read --run HANDLE [--execution EXEC_ID] [--meta | --offset N --limit N] [--output-file PATH] [--inline-bytes N] [--since SEQ] [--recover] [--json] [--diagnostics]',
+  stop: 'stop --run HANDLE [--json] [--diagnostics]',
+  list: 'list [--all-workspaces] [--state STATE] [--limit N] [--json] [--diagnostics]',
+  send: 'send --run HANDLE (--text TEXT | --text-file PATH) [--json] [--diagnostics]',
+  inspect: 'inspect [--all | --executor KEY [--executor KEY]... [--include-explicit]] [--json] [--diagnostics]',
+};
+
 const commandHelp = {
   run: `Start an external execution.
-Usage: run (--executor KEY | --resume HANDLE) (--prompt TEXT | --prompt-file PATH)
-    [--wait | --wait-ms N] [--no-interactive] [--output-file PATH] [--inline-bytes N] [--json] [--diagnostics]
-    [--deadline-ms N]
-    [--name NAME] [--workspace DIR] [--instructions-file FILE]... [--model MODEL] [--reasoning-effort EFFORT]
+Usage: ${commandUsage.run}
 
 --prompt - reads UTF-8 from stdin. The task must be nonblank, without NUL, and at most 256 KiB.
 New runs prepend the installed default instructions and up to 16 optional instructions files.
@@ -46,7 +53,7 @@ If the child is waiting for a reply, the command returns immediately with its un
 --resume uses the original executor configuration and deadline unless you override the deadline. Pass --no-interactive or --output-file for the new execution as needed. Resume requires a bound session and confirmed local stopping.
 `,
   wait: `Wait for terminal evidence or interactive events.
-Usage: wait --run HANDLE [--run HANDLE]... [--mode any|all] [--timeout-ms N] [--since SEQ] [--inline-bytes N] [--json] [--diagnostics]
+Usage: ${commandUsage.wait}
 
 Provide 1-16 distinct handles. --mode defaults to any. --timeout-ms defaults to 600000. Range: 0-1800000.
 Without --since, either mode wakes with status=events when any child is waiting for a reply and has no queued parent input. The receipt includes its unanswered events.
@@ -54,8 +61,7 @@ For one run, --since SEQ reads interactive events after SEQ and wakes early with
 Non-terminal waits and multiple runs return paths and byte counts without inlining body text.
 `,
   read: `Read or export the best saved answer for an execution.
-Usage: read --run HANDLE [--execution EXEC_ID] [--meta | --offset N --limit N] [--output-file PATH]
-    [--inline-bytes N] [--since SEQ] [--recover] [--json] [--diagnostics]
+Usage: ${commandUsage.read}
 
 --offset and --limit read UTF-8 bytes up to a character boundary. Use next_offset to continue.
 --meta shows metadata. --output-file creates a new file without overwriting.
@@ -64,24 +70,24 @@ Terminal delivery gaps (input lines) appear when reading without --since, --meta
 Automatic inlining defaults to 6144 bytes. Use --inline-bytes 0 to disable it, or up to 32768 to increase it.
 `,
   stop: `Stop a task's proven owned local processes.
-Usage: stop --run HANDLE [--json] [--diagnostics]
+Usage: ${commandUsage.stop}
 
 Waits at most 30 seconds for the worker. remote_stop_confirmed separately reports true, false, or unknown.
 `,
   list: `List recent runs owned by this installation.
-Usage: list [--all-workspaces] [--state STATE] [--limit N] [--json] [--diagnostics]
+Usage: ${commandUsage.list}
 
 Defaults to runs whose workspace matches the current directory (20 most recently updated). Use --all-workspaces to include runs started with --workspace elsewhere.
 `,
   send: `Queue input to a running interactive execution.
-Usage: send --run HANDLE (--text TEXT | --text-file PATH) [--json] [--diagnostics]
+Usage: ${commandUsage.send}
 
 --text - reads UTF-8 from stdin. Input must be nonblank, without NUL, and at most 24576 bytes.
 Queued input still needs backend delivery. Check interactive events before deciding whether to resend.
 Resume a stopped task explicitly with run --resume HANDLE.
 `,
   inspect: `List configured external executors offline, or probe model directories.
-Usage: inspect [--all | --executor KEY [--executor KEY]... [--include-explicit]] [--json] [--diagnostics]
+Usage: ${commandUsage.inspect}
 
 Omit --all and --executor to list configured external executors offline.
 --all probes auto-scope external executors.
@@ -117,18 +123,73 @@ const allowed = {
   inspect: ['executor', 'all', 'include-explicit'],
 };
 
-function integer(value, name, minimum = 0, maximum = Number.MAX_SAFE_INTEGER) {
+function integer(value, name, minimum = 0, maximum = Number.MAX_SAFE_INTEGER, onInvalid = (message) => fail('argumentsInvalid', message)) {
   const number = Number(value);
   if (!/^(0|[1-9][0-9]*)$/.test(value) || !Number.isSafeInteger(number) || number < minimum || number > maximum) {
-    fail('argumentsInvalid', `${name} must be an integer from ${minimum} to ${maximum}.`);
+    onInvalid(`${name} must be an integer from ${minimum} to ${maximum}.`);
   }
   return number;
 }
 
-function checkTextOptions(text, file, option) {
+function checkTextOptions(text, file, option, onInvalid) {
   if ((text === undefined) === (file === undefined) || file === '' || file === '-') {
-    fail('argumentsInvalid', `Supply exactly one of --${option} TEXT or --${option}-file PATH.`);
+    onInvalid(`Supply exactly one of --${option} TEXT or --${option}-file PATH.`);
   }
+}
+
+function usageHint(operation) {
+  return operation && Object.hasOwn(commandUsage, operation)
+    ? `Usage: ${commandUsage[operation]} Use ${operation} --help for details.`
+    : 'Use --help for the current commands.';
+}
+
+function editDistance(left, right) {
+  const rows = left.length + 1;
+  const cols = right.length + 1;
+  const prev = Array.from({ length: cols }, (_, index) => index);
+  const curr = new Array(cols);
+  for (let i = 1; i < rows; i += 1) {
+    curr[0] = i;
+    for (let j = 1; j < cols; j += 1) {
+      const cost = left[i - 1] === right[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j < cols; j += 1) prev[j] = curr[j];
+  }
+  return prev[cols - 1];
+}
+
+function suggestOption(rawOption, operation, { allowFuzzy = true } = {}) {
+  if (!rawOption || !operation || !Object.hasOwn(allowed, operation)) return null;
+  const normalized = rawOption.replace(/^-+/u, '').toLowerCase().replaceAll('_', '-');
+  if (!normalized) return null;
+  const isNegated = (name) => /^(?:no|non)-/u.test(name);
+  const normalizedNegated = isNegated(normalized);
+  const candidates = ['help', 'diagnostics', 'json', ...allowed[operation]]
+    .filter((candidate) => isNegated(candidate) === normalizedNegated);
+  if (candidates.includes(normalized)) return `--${normalized}`;
+  const inputTokens = normalized.split('-').filter((token) => token.length >= 3 && token !== 'non');
+  if (inputTokens.length) {
+    const tokenMatches = candidates.filter((candidate) => {
+      const parts = candidate.split('-');
+      return inputTokens.every((token) => parts.includes(token));
+    });
+    if (tokenMatches.length === 1) return `--${tokenMatches[0]}`;
+  }
+  if (!allowFuzzy || normalized.length < 3) return null;
+  const maxDistance = normalized.length >= 5 ? 2 : 1;
+  let bestDistance = maxDistance + 1;
+  let matches = [];
+  for (const candidate of candidates) {
+    const distance = editDistance(normalized, candidate);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      matches = [candidate];
+    } else if (distance === bestDistance) {
+      matches.push(candidate);
+    }
+  }
+  return bestDistance <= maxDistance && matches.length === 1 ? `--${matches[0]}` : null;
 }
 
 function normalizeTextOptionArgs(argv) {
@@ -159,28 +220,35 @@ function normalizeTextOptionArgs(argv) {
 }
 
 export function parseCommand(argv) {
-  const helpHint = Object.hasOwn(allowed, argv[0]) ? `Use ${argv[0]} --help for this command.` : 'Use --help for the current commands.';
+  const operationHint = Object.hasOwn(allowed, argv[0]) ? argv[0] : undefined;
   let parsed;
   try { parsed = parseArgs({ args: normalizeTextOptionArgs(argv), allowPositionals: true, strict: true, tokens: true, options }); }
   catch (error) {
     const unknownOption = error?.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION'
       ? error.message?.match(/Unknown option '(--?[A-Za-z0-9][A-Za-z0-9_-]{0,63})'/u)?.[1]
       : null;
-    fail('argumentsInvalid', `${unknownOption ? `Unknown option ${unknownOption}.` : 'An argument is invalid or unsupported.'} ${helpHint}`);
+    const suggestion = suggestOption(unknownOption, operationHint);
+    const detail = unknownOption
+      ? `Unknown option ${unknownOption}.${suggestion ? ` Did you mean ${suggestion}?` : ''}`
+      : 'An argument is invalid or unsupported.';
+    fail('argumentsInvalid', `${detail} ${usageHint(operationHint)}`);
   }
   const [operation, ...rest] = parsed.positionals;
   if (operation === undefined && parsed.values.help && parsed.tokens.length === 1) return { operation: 'help' };
   if (!Object.hasOwn(allowed, operation)) fail('operationUnsupported', 'Use run, wait, read, stop, list, send, or inspect.');
-  if (rest.length) fail('argumentsInvalid', `${operation} does not accept positional arguments. ${helpHint}`);
+  const invalid = (message) => fail('argumentsInvalid', `${message} ${usageHint(operation)}`);
+  const intOption = (raw, name, minimum = 0, maximum = Number.MAX_SAFE_INTEGER) => integer(raw, name, minimum, maximum, invalid);
+  if (rest.length) invalid(`${operation} does not accept positional arguments.`);
   const supplied = new Set();
   const repeatable = { inspect: 'executor', run: 'instructions-file', wait: 'run' }[operation];
   for (const { kind, name } of parsed.tokens) {
     if (kind !== 'option') continue;
     if (!['help', 'diagnostics', 'json', ...allowed[operation]].includes(name)) {
-      fail('argumentsInvalid', `Unsupported option --${name} for ${operation}. ${helpHint}`);
+      const suggestion = suggestOption(`--${name}`, operation, { allowFuzzy: false });
+      invalid(`Unsupported option --${name} for ${operation}.${suggestion ? ` Did you mean ${suggestion}?` : ''}`);
     }
     if (supplied.has(name) && repeatable !== name) {
-      fail('argumentsInvalid', `Repeated option --${name} for ${operation}. ${helpHint}`);
+      invalid(`Repeated option --${name} for ${operation}.`);
     }
     supplied.add(name);
   }
@@ -189,64 +257,64 @@ export function parseCommand(argv) {
   const base = { operation, showDiagnostics: value.diagnostics === true, json: value.json === true };
   if (operation === 'inspect') {
     const executors = [...new Set(value.executor ?? [])];
-    if (value.all && executors.length || value.json && !value.all && !executors.length) fail('argumentsInvalid', 'Use --all or --executor KEY to probe; --json requires a probe.');
-    if (value['include-explicit'] && (value.all || !executors.length)) fail('argumentsInvalid', '--include-explicit requires --executor KEY and cannot be combined with --all.');
-    if (executors.length > 16) fail('argumentsInvalid', 'inspect accepts at most 16 distinct --executor keys.');
+    if (value.all && executors.length || value.json && !value.all && !executors.length) invalid('Use --all or --executor KEY to probe; --json requires a probe.');
+    if (value['include-explicit'] && (value.all || !executors.length)) invalid('--include-explicit requires --executor KEY and cannot be combined with --all.');
+    if (executors.length > 16) invalid('inspect accepts at most 16 distinct --executor keys.');
     return { ...base, executors, all: value.all === true, includeExplicit: value['include-explicit'] === true };
   }
   const outputFile = value['output-file'];
   if (outputFile !== undefined && (!outputFile.trim() || outputFile === '-' || outputFile.includes('\0') || !outputFile.isWellFormed())) {
-    fail('argumentsInvalid', 'Supply a normal output file path.');
+    invalid('Supply a normal output file path.');
   }
-  const inlineBytes = value['inline-bytes'] === undefined ? DEFAULT_INLINE_BYTES : integer(value['inline-bytes'], '--inline-bytes', 0, MAX_INLINE_BYTES);
+  const inlineBytes = value['inline-bytes'] === undefined ? DEFAULT_INLINE_BYTES : intOption(value['inline-bytes'], '--inline-bytes', 0, MAX_INLINE_BYTES);
   if (operation === 'run') {
     const executor = value.executor?.[0], resume = value.resume;
     if ((!executor && !resume) || supplied.has('executor') && supplied.has('resume')) {
-      fail('argumentsInvalid', 'Supply exactly one of --executor KEY or --resume HANDLE.');
+      invalid('Supply exactly one of --executor KEY or --resume HANDLE.');
     }
     if (resume) {
       parseHandle(resume);
-      if (newRunOptions.some((name) => supplied.has(name))) fail('argumentsInvalid', '--resume uses the original executor configuration.');
+      if (newRunOptions.some((name) => supplied.has(name))) invalid('--resume uses the original executor configuration.');
     }
-    checkTextOptions(value.prompt, value['prompt-file'], 'prompt');
-    if (value.wait && supplied.has('wait-ms')) fail('argumentsInvalid', 'Supply either --wait or --wait-ms.');
+    checkTextOptions(value.prompt, value['prompt-file'], 'prompt', invalid);
+    if (value.wait && supplied.has('wait-ms')) invalid('Supply either --wait or --wait-ms.');
     if (value.name !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value.name)) fail('nameInvalid', 'Use 1-64 ASCII letters, digits, dot, underscore, or hyphen; start with a letter or digit.');
     const instructionsFiles = value['instructions-file'] ?? [];
-    if (instructionsFiles.length > 16 || instructionsFiles.includes('-')) fail('argumentsInvalid', 'Supply at most 16 regular instructions files.');
+    if (instructionsFiles.length > 16 || instructionsFiles.includes('-')) invalid('Supply at most 16 regular instructions files.');
     return { ...base, executor, resume, prompt: value.prompt, promptFile: value['prompt-file'], name: value.name, workspace: value.workspace,
       instructionsFiles, model: value.model, reasoningEffort: value['reasoning-effort'], outputFile, inlineBytes,
-      waitMs: value.wait ? DEFAULT_WAIT_MS : integer(value['wait-ms'] ?? '0', '--wait-ms', 0, MAX_WAIT_MS),
+      waitMs: value.wait ? DEFAULT_WAIT_MS : intOption(value['wait-ms'] ?? '0', '--wait-ms', 0, MAX_WAIT_MS),
       noInteractive: value['no-interactive'] === true,
-      deadlineMs: value['deadline-ms'] === undefined ? undefined : integer(value['deadline-ms'], '--deadline-ms', 1, Number.MAX_SAFE_INTEGER - Date.now()),
+      deadlineMs: value['deadline-ms'] === undefined ? undefined : intOption(value['deadline-ms'], '--deadline-ms', 1, Number.MAX_SAFE_INTEGER - Date.now()),
     };
   }
   if (operation === 'list') {
-    if (value.state !== undefined && !['starting', 'running', 'closing', ...STATES].includes(value.state)) fail('argumentsInvalid', '--state must be a run state.');
-    return { ...base, allWorkspaces: value['all-workspaces'] === true, state: value.state, limit: integer(value.limit ?? '20', '--limit', 1) };
+    if (value.state !== undefined && !['starting', 'running', 'closing', ...STATES].includes(value.state)) invalid('--state must be a run state.');
+    return { ...base, allWorkspaces: value['all-workspaces'] === true, state: value.state, limit: intOption(value.limit ?? '20', '--limit', 1) };
   }
   const runs = value.run ?? [];
-  if (!runs.length || runs.some((handle) => !/^[\x21-\x7e]{1,256}$/.test(handle))) fail('argumentsInvalid', `Supply a nonempty run handle. ${helpHint}`);
-  const since = value.since === undefined ? undefined : integer(value.since, '--since');
+  if (!runs.length || runs.some((handle) => !/^[\x21-\x7e]{1,256}$/.test(handle))) invalid('Supply a nonempty run handle.');
+  const since = value.since === undefined ? undefined : intOption(value.since, '--since');
   if (operation === 'wait') {
-    if (runs.length > 16 || new Set(runs).size !== runs.length) fail('argumentsInvalid', 'wait accepts at most 16 distinct runs.');
-    if (runs.length > 1 && since !== undefined) fail('argumentsInvalid', '--since requires one run.');
+    if (runs.length > 16 || new Set(runs).size !== runs.length) invalid('wait accepts at most 16 distinct runs.');
+    if (runs.length > 1 && since !== undefined) invalid('--since requires one run.');
     const mode = value.mode ?? 'any';
-    if (!['any', 'all'].includes(mode)) fail('argumentsInvalid', '--mode must be any or all.');
-    return { ...base, runs, mode, since, inlineBytes, timeoutMs: integer(value['timeout-ms'] ?? String(DEFAULT_WAIT_MS), '--timeout-ms', 0, MAX_WAIT_MS) };
+    if (!['any', 'all'].includes(mode)) invalid('--mode must be any or all.');
+    return { ...base, runs, mode, since, inlineBytes, timeoutMs: intOption(value['timeout-ms'] ?? String(DEFAULT_WAIT_MS), '--timeout-ms', 0, MAX_WAIT_MS) };
   }
-  if (runs.length !== 1) fail('argumentsInvalid', 'This command requires exactly one --run.');
+  if (runs.length !== 1) invalid('This command requires exactly one --run.');
   if (operation === 'send') {
-    checkTextOptions(value.text, value['text-file'], 'text');
+    checkTextOptions(value.text, value['text-file'], 'text', invalid);
     return { ...base, runs, text: value.text, textFile: value['text-file'] };
   }
   if (operation === 'read') {
     if (supplied.has('offset') !== supplied.has('limit') || value.meta && (supplied.has('offset') || outputFile !== undefined)) {
-      fail('argumentsInvalid', 'Use --meta or pair --offset with --limit. File export requires an answer.');
+      invalid('Use --meta or pair --offset with --limit. File export requires an answer.');
     }
-    if (value.execution !== undefined && !/^[A-Za-z0-9_-]{22}$/.test(value.execution)) fail('argumentsInvalid', 'Supply a valid execution identity.');
+    if (value.execution !== undefined && !/^[A-Za-z0-9_-]{22}$/.test(value.execution)) invalid('Supply a valid execution identity.');
     return { ...base, runs, inlineBytes, outputFile, since, executionId: value.execution, meta: value.meta === true, recover: value.recover === true,
-      offset: value.offset === undefined ? undefined : integer(value.offset, '--offset'),
-      limit: value.limit === undefined ? undefined : integer(value.limit, '--limit'),
+      offset: value.offset === undefined ? undefined : intOption(value.offset, '--offset'),
+      limit: value.limit === undefined ? undefined : intOption(value.limit, '--limit'),
     };
   }
   return { ...base, runs };

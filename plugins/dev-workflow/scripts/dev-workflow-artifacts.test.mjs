@@ -438,7 +438,7 @@ test('shipped decision ledger accepts implement phase, escapes literal flags, pr
   assert.equal(literalHelp.row.decision, "'--help");
   assert.equal(literalHelp.row.why, "'-h");
 
-  for (const args of [['--help'], ['append', '--help']]) {
+  for (const args of [['--help'], ['append', '--help'], ['list', '--help']]) {
     const help = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
     assert.equal(help.status, 0, help.stderr);
     assert.match(help.stdout, /^Usage:/u);
@@ -480,4 +480,61 @@ test('shipped decision ledger accepts implement phase, escapes literal flags, pr
     assert.equal(payload.ok, false);
     assert.equal(typeof payload.error, 'string');
   }
+
+  const badCommand = spawnSync(process.execPath, [script, 'list', '--log', log], { encoding: 'utf8' });
+  assert.equal(badCommand.status, 2);
+  assert.match(badCommand.stderr, /Unknown command "list"\. Valid commands: init, append, tail, check\./u);
+  assert.match(badCommand.stderr, /Usage:/u);
+  assert.match(badCommand.stderr, /decision-log\.mjs tail <file> \[--n <count>\]/u);
+
+  const missingPositional = spawnSync(process.execPath, [script, 'append', '--log', log, '--stage', 'review'], { encoding: 'utf8' });
+  assert.equal(missingPositional.status, 2);
+  assert.match(missingPositional.stderr, /Command "append" requires exactly one <file> argument\./u);
+  assert.match(missingPositional.stderr, /Usage: node scripts\/decision-log\.mjs append <file> --phase <text> --decision <text> --why <text> --evidence <text> --result <text>/u);
+
+  const badTailFlag = spawnSync(process.execPath, [script, 'tail', log, '--limit', '5'], { encoding: 'utf8' });
+  assert.equal(badTailFlag.status, 2);
+  assert.match(badTailFlag.stderr, /Unknown flag --limit for tail\./u);
+  assert.match(badTailFlag.stderr, /Usage: node scripts\/decision-log\.mjs tail <file> \[--n <count>\] \[--json\]/u);
+
+  const badTailFlagJson = spawnSync(process.execPath, [script, 'tail', log, '--limit', '5', '--json'], { encoding: 'utf8' });
+  assert.equal(badTailFlagJson.status, 2);
+  const badPayload = JSON.parse(badTailFlagJson.stderr);
+  assert.equal(badPayload.ok, false);
+  assert.match(badPayload.error, /Unknown flag --limit for tail\./u);
+  assert.match(badPayload.usage, /decision-log\.mjs tail <file> \[--n <count>\]/u);
+
+  const badCheckBoolFlag = spawnSync(process.execPath, [script, 'check', log, '--verbose'], { encoding: 'utf8' });
+  assert.equal(badCheckBoolFlag.status, 2);
+  assert.match(badCheckBoolFlag.stderr, /Unknown flag --verbose for check\./u);
+  assert.match(badCheckBoolFlag.stderr, /Usage: node scripts\/decision-log\.mjs check <file> \[--json\]/u);
+
+  const badInitBoolFlagJson = spawnSync(process.execPath, [script, 'init', log, '--force', '--json'], { encoding: 'utf8' });
+  assert.equal(badInitBoolFlagJson.status, 2);
+  const badInitPayload = JSON.parse(badInitBoolFlagJson.stderr);
+  assert.equal(badInitPayload.ok, false);
+  assert.match(badInitPayload.error, /Unknown flag --force for init\./u);
+  assert.match(badInitPayload.usage, /decision-log\.mjs init <file> \[--json\]/u);
+
+  const badUnknownEquals = spawnSync(process.execPath, [script, 'append', log, '--unknown='], { encoding: 'utf8' });
+  assert.equal(badUnknownEquals.status, 2);
+  assert.match(badUnknownEquals.stderr, /Unknown flag --unknown for append\./u);
+
+  const missingPhaseValue = spawnSync(process.execPath, [script, 'append', log, '--phase', '--json'], { encoding: 'utf8' });
+  assert.equal(missingPhaseValue.status, 2);
+  const missingPhasePayload = JSON.parse(missingPhaseValue.stderr);
+  assert.equal(missingPhasePayload.ok, false);
+  assert.match(missingPhasePayload.error, /Flag --phase requires a value\./u);
+  assert.match(missingPhasePayload.usage, /decision-log\.mjs append <file>/u);
+
+  const badCommandJson = spawnSync(process.execPath, [script, 'list', '--json'], { encoding: 'utf8' });
+  assert.equal(badCommandJson.status, 2);
+  const badCommandPayload = JSON.parse(badCommandJson.stderr);
+  assert.equal(badCommandPayload.ok, false);
+  assert.match(badCommandPayload.error, /Unknown command "list"\./u);
+  assert.match(badCommandPayload.usage, /^node scripts\/decision-log\.mjs init <file>/u);
+
+  const helpAfterUnknownFlag = spawnSync(process.execPath, [script, 'append', '--unknown', '--help'], { encoding: 'utf8' });
+  assert.equal(helpAfterUnknownFlag.status, 0, helpAfterUnknownFlag.stderr);
+  assert.match(helpAfterUnknownFlag.stdout, /^Usage:/u);
 });

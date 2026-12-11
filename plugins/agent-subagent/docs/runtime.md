@@ -6,7 +6,7 @@
 
 程序控制 token、code、help、工具描述与诊断使用英文；任务、父子消息和最终正文保留原语言。敏感值按整块脱敏规则处理。
 
-父侧公开 7 个正交动词：`run`、`wait`、`read`、`stop`、`list`、`send`、`inspect`。`run` 支持 `--prompt TEXT`、`--prompt-file PATH` 及显式 `--prompt -`（从 stdin 读取 UTF-8）；`send` 支持 `--text TEXT`、`--text-file PATH` 及显式 `--text -`（stdin）；供非 MCP 第三方 `plugin` 适配器使用的子侧通信脚本 `commands/scripts/message.mjs` 仍仅接受 `--text TEXT` 或 `--text-file PATH`、拒绝 `-` 与 stdin。单值参数重复、输入形式互斥冲突、跨命令参数或未知参数返回 `argumentsInvalid`、exit=2。
+父侧公开 7 个正交动词：`run`、`wait`、`read`、`stop`、`list`、`send`、`inspect`。`run` 支持 `--prompt TEXT`、`--prompt-file PATH` 及显式 `--prompt -`（从 stdin 读取 UTF-8）；`send` 支持 `--text TEXT`、`--text-file PATH` 及显式 `--text -`（stdin）；供非 MCP 第三方 `plugin` 适配器使用的子侧通信脚本 `commands/scripts/message.mjs` 仍仅接受 `--text TEXT` 或 `--text-file PATH`、拒绝 `-` 与 stdin。单值参数重复、输入形式互斥冲突、跨命令参数或未知参数返回 `argumentsInvalid`、`exit=2`，并在已知子命令下附带单行紧凑 `Usage` 及唯一近邻选项提示（`Did you mean ...?`）。
 
 `aw command show <来源>/agent-subagent` 列出包内操作。`run|wait|read|stop|list|send|inspect --help`（或 `-h`）在读取任务配置、扫描运行目录或启动 worker 前直接返回。
 
