@@ -73,6 +73,6 @@ aw dev plugin test <plugin-dir> --json
 aw dev plugin build <plugin-dir> --json
 ```
 
-若默认构建输出目录已存在，传 `--out <new-dir>` 输出到新目录，或经确认后再加 `--force --yes` 覆盖；需要核对修改后的最终运行包时，向新隔离目录重新 `prepare` 并读取新 `finalPath` 与 binding。
+若默认构建输出目录已存在，传 `--out <new-dir>` 输出到 **Catalog Workspace 内**的新目录（不可指向仓外 `$TMPDIR`，临时输出目录用后清理以免残留未跟踪产物），或经确认后再加 `--force --yes` 覆盖；需要核对修改后的最终运行包时，按第 2 节向 `$TMPDIR` 等仓外新隔离目录重新 `prepare` 并读取新 `finalPath` 与 binding。
 
 交付时明确列出：权威源与修改 owner、实际核对的 `finalPath`/profile/digest/binding、已执行的验证结果，以及未物化或未验证的平台、配置与模型行为范围。
