@@ -54,7 +54,7 @@
 | Review/Eval 准备、取证、执行或来源绑定 | [Review 与 Eval 架构说明](architecture/review-eval.md) 与 [Review 取证与 Eval 评估合同](../reference/review-and-eval.md) | 具体 runner 用法和插件协议读取所属插件的 README、SKILL 和条件引用。 |
 | `aw` 工具本体的设计/复杂度门禁、并发、配置/状态写入、恢复、跨系统一致性及相关评审 | 本页的[AW 工具设计约束](#aw-工具设计约束) | 再读相应架构主题；发布与发布恢复另读[发布流程](release.md)。 |
 | CLI 命令、输出协议或非交互边界 | [CLI 合同](../reference/cli.md) | 业务语义再读对应架构；同批更新调用方、能力声明、脚本与 TUI 等价命令。 |
-| 修改 TypeScript | [编码约定](coding-conventions.md) | 再读本次变更触及的产品合同。 |
+| 修改代码或跨 OS 路径 | [编码约定](coding-conventions.md) | 再读本次变更触及的产品合同。 |
 | 添加或修改测试、选择测试层级或验证命令 | [测试指南](testing.md) | 须通过 Test Value Gate；涉及 CI 读[CI 说明](ci.md)；涉及发版读[发布流程](release.md)。 |
 | CI 工作流或发版流水线 | [CI 说明](ci.md) | 涉及发版流程读[发布流程](release.md)。 |
 | 官方 CLI/Catalog 发布与恢复 | [发布流程](release.md) | 第三方外部 Catalog 合同与恢复见[外部 Catalog 参考合同](../reference/catalog.md#publication-recovery)。 |

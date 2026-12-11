@@ -38,7 +38,7 @@ import {
   isAuthorOnlySkillDirectory,
   SOURCE_PLUGIN_MANIFEST_CONTRACT_VERSION,
 } from '@lesliechan721/aw-plugin-core/manifest';
-import { isIgnoredOsMetadataStat, isOsMetadataFileName, readDirectoryEntriesSync } from '@lesliechan721/aw-plugin-core/fs-entries';
+import { isIgnoredOsMetadataStat, isOsMetadataFileName, isPathInside, readDirectoryEntriesSync } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { readCatalogWorkspace } from '@lesliechan721/aw-plugin-core';
 
 import { checkPluginVersions } from './lib/plugin-version-check.mjs';
@@ -1073,8 +1073,7 @@ function normalizePluginScriptPath(pluginDir, value, fieldName) {
   }
 
   const absolutePath = path.resolve(pluginDir, relativePath);
-  const relativeFromRoot = path.relative(pluginDir, absolutePath);
-  if (relativeFromRoot.startsWith('..') || path.isAbsolute(relativeFromRoot)) {
+  if (!isPathInside(pluginDir, absolutePath)) {
     error(`${fieldName} must stay inside the plugin root`);
     return null;
   }

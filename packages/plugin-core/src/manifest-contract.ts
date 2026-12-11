@@ -6,7 +6,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import fs from 'fs-extra';
-import { isOsMetadataFileName, readDirectoryEntries, readDirectoryNames } from './fs-entries.js';
+import { isOsMetadataFileName, isPathInside, readDirectoryEntries, readDirectoryNames } from './fs-entries.js';
 import {
   computeAwCapabilitySetDigest,
   normalizeAwCapabilities,
@@ -399,8 +399,7 @@ function normalizePluginChildPath(
   }
 
   const resolved = path.resolve(pluginRoot, normalized);
-  const relativeToRoot = path.relative(pluginRoot, resolved);
-  if (relativeToRoot === '' || relativeToRoot === '.' || relativeToRoot.startsWith('..')) {
+  if (!isPathInside(pluginRoot, resolved, { allowEqual: false })) {
     throw new Error(`Invalid ${fieldName}: path must point to a child path inside the plugin root.`);
   }
 

@@ -38,7 +38,7 @@
 | 原生工具或原生制品 | `docs/reference/native-tools.md` |
 | 平台边界、Native/Portable 投影或 Windows helper | `docs/maintainers/architecture/platforms.md` |
 | Review/Eval 准备、取证、执行或来源绑定 | `docs/maintainers/architecture/review-eval.md`、`docs/reference/review-and-eval.md` |
-| TypeScript 改动 | `docs/maintainers/coding-conventions.md` |
+| 代码或跨 OS 路径改动 | `docs/maintainers/coding-conventions.md` |
 | 测试改动、测试层级或验证命令选择 | `docs/maintainers/testing.md`，先通过 Test Value Gate |
 | CI 工作流 | `docs/maintainers/ci.md` |
 | 本地安装、打包、发布或发布恢复 | `docs/maintainers/release.md` |

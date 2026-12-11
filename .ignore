@@ -1,0 +1,3 @@
+!/plugins/*/.agents-plugin/
+!/.agents/
+!/.github/

@@ -5,6 +5,7 @@ import type { Readable, Writable } from 'node:stream';
 
 import fs from 'fs-extra';
 
+import { isPathInside } from './common.js';
 import {
   assertProcessTreeInspectionAvailable,
   CODEX_EVAL_PROCESS_TREE_ID_ENV,
@@ -309,15 +310,6 @@ export class CodexEvalAttemptControl {
 function comparablePath(value: string): string {
   const normalized = value.replaceAll('\\', '/');
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
-}
-
-function isPathInsideOrEqual(root: string, candidate: string): boolean {
-  const relative = path.relative(root, candidate);
-  return relative === '' || (
-    relative !== '..' &&
-    !relative.startsWith(`..${path.sep}`) &&
-    !path.isAbsolute(relative)
-  );
 }
 
 function containsForbiddenHostRoot(value: unknown, forbiddenHostRoots: string[]): boolean {
@@ -1110,7 +1102,7 @@ export function normalizeConversationProviderCase(options: {
 async function assertFixtureTreeSafe(root: string, target: string, label: string): Promise<void> {
   const rootRealPath = await fs.realpath(root);
   const targetRealPath = await fs.realpath(target);
-  if (!isPathInsideOrEqual(rootRealPath, targetRealPath)) {
+  if (!isPathInside(rootRealPath, targetRealPath)) {
     throw new Error(`${label} must stay inside its Eval fixture root.`);
   }
   const relative = path.relative(root, target);
@@ -1155,7 +1147,7 @@ async function materializeConversationEnvironment(options: {
       `Conversation PATH fixture ${JSON.stringify(relativePath)}`,
     );
     const target = path.resolve(options.workspaceRoot, relativePath);
-    if (!isPathInsideOrEqual(options.workspaceRoot, target)) {
+    if (!isPathInside(options.workspaceRoot, target)) {
       throw new Error(`Conversation PATH fixture must stay inside the eval workspace: ${relativePath}`);
     }
     const sourceRealPath = await fs.realpath(source);

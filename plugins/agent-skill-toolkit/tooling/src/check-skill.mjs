@@ -11,8 +11,8 @@ function baseReport(target) {
 }
 
 export async function checkSkill(input, { limits } = {}) {
-  const report = baseReport(path.resolve(input));
   const root = await resolveRoot(input);
+  const report = baseReport(root);
   const state = scanState(root, report.diagnostics, limits);
   await enumerateTree(state);
   const main = state.nodes.get('SKILL.md');

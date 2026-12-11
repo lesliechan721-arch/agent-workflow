@@ -323,7 +323,7 @@
       "reviewPool": {
         "type": "object",
         "title": "Review 审查与对抗候选池",
-        "description": "可选。共用于 dev-review 常规独立视角审查（偏向 strong，择优 1 席与作者异构）与对抗实测破防（偏向 frontier，择优 2 席跨家族异构）；留空沿用 agent-subagent 策略与自省选席；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内；若设为 strict 且条目声明 tiers，请同时覆盖 strong 与 frontier 或留空 tiers，避免对抗实测无可用条目）并填入至少 1 条候选。",
+        "description": "可选。共用于 dev-review 常规独立视角审查（偏向 strong，默认择优 1 席与作者异构，支持按需多席拆分）与对抗实测破防（偏向 frontier，择优 2 席跨家族异构）；留空沿用 agent-subagent 策略与自省选席；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内；若设为 strict 且条目声明 tiers，请同时覆盖 strong 与 frontier 或留空 tiers，避免对抗实测无可用条目）并填入至少 1 条候选。",
         "properties": {
           "scope": {
             "$ref": "agent-subagent#/config/definitions/poolScope"
@@ -415,7 +415,7 @@
       "params": {
         "poolKey": "reviewPool",
         "listPrefix": "**常规审查独立视角**：仅在常规审查中、且被审对象由当前会话刚编写或由本轮多代理实现合入、需要正式独立审查时，",
-        "lead": "启动 **1 席**干净上下文独立审查者",
+        "lead": "默认启动 **1 席**干净上下文独立审查者",
         "defaultGuidance": "偏向 `strong`",
         "effortGuidance": "局部单模块改动偏轻，跨边界、并发或核心契约改动偏重",
         "roleSuffix": "优先与作者模型家族异构",

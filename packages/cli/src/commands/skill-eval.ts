@@ -13,7 +13,7 @@ import {
   type SelectedCasesDocument,
 } from '@lesliechan721/agent-skill-eval'
 import { readCatalogWorkspace, type PlatformTarget } from '@lesliechan721/aw-plugin-core'
-import { copyFilterExcludingOsMetadata } from '@lesliechan721/aw-plugin-core/fs-entries'
+import { copyFilterExcludingOsMetadata, isPathInside } from '@lesliechan721/aw-plugin-core/fs-entries'
 import fs from 'fs-extra'
 
 import {
@@ -119,23 +119,8 @@ function prettyJson(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`
 }
 
-function isPathInsideOrEqual(root: string, candidate: string): boolean {
-  const relative = path.relative(root, candidate)
-  return relative === '' || (
-    relative !== '..'
-    && !relative.startsWith(`..${path.sep}`)
-    && !path.isAbsolute(relative)
-  )
-}
-
-function isStrictPathInside(root: string, candidate: string): boolean {
-  const relative = path.relative(root, candidate)
-  return relative !== '' && relative !== '..' &&
-    !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
-}
-
 function pathsOverlap(left: string, right: string): boolean {
-  return isPathInsideOrEqual(left, right) || isPathInsideOrEqual(right, left)
+  return isPathInside(left, right) || isPathInside(right, left)
 }
 
 async function assertNoSymlinkOutputPath(target: string): Promise<string> {
@@ -201,7 +186,7 @@ async function assertAbsentSafeOutputDirectory(options: {
     ...options.pluginRoots.map((root) => fs.realpath(root)),
   ])
   const workspaceEvalRoot = path.join(workspaceRoot, '.aw', 'evals')
-  const allowedWorkspaceOutput = isStrictPathInside(workspaceEvalRoot, target)
+  const allowedWorkspaceOutput = isPathInside(workspaceEvalRoot, target, { allowEqual: false })
   const blocked = [
     path.parse(target).root,
     cwd,
@@ -210,9 +195,9 @@ async function assertAbsentSafeOutputDirectory(options: {
     home,
   ]
   if (
-    blocked.some((entry) => isPathInsideOrEqual(target, entry))
-    || (!allowedWorkspaceOutput && isPathInsideOrEqual(workspaceRoot, target))
-    || pluginRoots.some((root) => isPathInsideOrEqual(root, target))
+    blocked.some((entry) => isPathInside(target, entry))
+    || (!allowedWorkspaceOutput && isPathInside(workspaceRoot, target))
+    || pluginRoots.some((root) => isPathInside(root, target))
   ) {
     throw new Error('EvalSpec output target is too broad or overlaps source content.')
   }

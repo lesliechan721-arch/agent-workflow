@@ -1,5 +1,5 @@
 import { constants, realpathSync } from 'node:fs';
-import { lstat, open, opendir } from 'node:fs/promises';
+import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -41,11 +41,48 @@ export async function assertPathChain(target, { missingLeaf = false } = {}) {
   return lstat(absolute);
 }
 
+function trimInputPath(input) {
+  if (typeof input !== 'string' || !input) throw new ToolError('io-error', '路径不能为空。');
+  const root = path.parse(input).root;
+  const isSep = ch => ch === '/' || (path.sep === '\\' && ch === '\\');
+  let trimmed = input;
+  while (trimmed.length > root.length) {
+    if (isSep(trimmed.at(-1))) {
+      trimmed = trimmed.slice(0, -1);
+    } else if (trimmed.endsWith('.') && trimmed.length - 1 > root.length && isSep(trimmed.at(-2))) {
+      trimmed = trimmed.slice(0, -2);
+    } else if (root && trimmed === `${root}.`) {
+      trimmed = root;
+    } else {
+      break;
+    }
+  }
+  return { trimmed, root };
+}
+
 export async function resolveRoot(input) {
-  const target = path.resolve(input);
-  const stat = await assertPathChain(target);
-  if (!stat.isDirectory()) throw new ToolError('unsafe-path', '根路径必须是普通目录。');
-  return target;
+  const { trimmed, root } = trimInputPath(input);
+  let leafStat;
+  try { leafStat = await lstat(trimmed); } catch (error) {
+    throw new ToolError('io-error', `路径无法读取（${error.code ?? 'I/O'}）。`);
+  }
+  if (leafStat.isSymbolicLink()) throw new ToolError('unsafe-path', '根路径本身不能是符号链接。');
+  if (!leafStat.isDirectory()) throw new ToolError('unsafe-path', '根路径必须是普通目录。');
+  const leaf = trimmed === root ? '' : path.basename(trimmed);
+  let canonicalTarget;
+  try {
+    if (!leaf || leaf === '.' || leaf === '..') {
+      canonicalTarget = await realpath(trimmed);
+    } else {
+      const canonicalParent = await realpath(path.dirname(trimmed));
+      canonicalTarget = path.join(canonicalParent, leaf);
+    }
+  } catch (error) {
+    throw new ToolError('io-error', `路径无法读取（${error.code ?? 'I/O'}）。`);
+  }
+  const stat = await assertPathChain(canonicalTarget);
+  if (!stat.isDirectory() || !sameNode(stat, leafStat)) throw new ToolError('unsafe-path', '根路径在解析期间发生变化。');
+  return canonicalTarget;
 }
 
 export function scanState(root, diagnostics, limits = SCAN_LIMITS) {

@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import fs from 'fs-extra';
 
 import type { AwSkillEvalIsolation } from './codex-eval-cases.js';
+import { isPathInside } from './common.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -107,13 +108,8 @@ function canonicalPath(value: string): string {
   }
 }
 
-function isPathInsideOrEqual(root: string, candidate: string): boolean {
-  const relative = path.relative(canonicalPath(root), canonicalPath(candidate));
-  return relative === '' || (
-    relative !== '..' &&
-    !relative.startsWith(`..${path.sep}`) &&
-    !path.isAbsolute(relative)
-  );
+function isCanonicalPathInside(root: string, candidate: string): boolean {
+  return isPathInside(canonicalPath(root), canonicalPath(candidate));
 }
 
 function valueAtPath(root: Record<string, unknown>, keyPath: string): unknown {
@@ -439,7 +435,7 @@ function validateConfigLayers(
       continue;
     }
     if (type === 'user') {
-      if (typeof name.file !== 'string' || !isPathInsideOrEqual(codexHome, name.file)) {
+      if (typeof name.file !== 'string' || !isCanonicalPathInside(codexHome, name.file)) {
         throw new Error('Strict Codex eval found a user config layer outside isolated CODEX_HOME.');
       }
       continue;
@@ -524,8 +520,8 @@ function validateSkills(
     const entry = expectRecord(value, `skills/list.data[${index}]`);
     if (
       typeof entry.cwd !== 'string' ||
-      !isPathInsideOrEqual(workspaceRoot, entry.cwd) ||
-      !isPathInsideOrEqual(entry.cwd, workspaceRoot)
+      !isCanonicalPathInside(workspaceRoot, entry.cwd) ||
+      !isCanonicalPathInside(entry.cwd, workspaceRoot)
     ) {
       throw new Error('Strict Codex eval skills/list returned an unexpected workspace.');
     }
@@ -542,7 +538,7 @@ function validateSkills(
       }
       const normalizedPath = canonicalPath(skill.path);
       const expected = expectedSkills.get(normalizedPath);
-      if (!expected || !isPathInsideOrEqual(expected.root, skill.path)) {
+      if (!expected || !isCanonicalPathInside(expected.root, skill.path)) {
         throw new Error(`Strict Codex eval found non-target Skill ${skill.path}.`);
       }
       if (

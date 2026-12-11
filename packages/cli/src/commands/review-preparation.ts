@@ -1,6 +1,7 @@
 import path from 'node:path'
 
 import { calculateCatalogWorkspaceSourceIdentity, PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core'
+import { isPathInside } from '@lesliechan721/aw-plugin-core/fs-entries'
 import fs from 'fs-extra'
 
 import { resolveReviewSelection } from '../review/review-selection.js'
@@ -95,13 +96,8 @@ class ReviewPreparationError extends Error {
   }
 }
 
-function isPathInsideOrEqual(root: string, candidate: string): boolean {
-  const relative = path.relative(root, candidate)
-  return relative === '' || (!relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
-}
-
 function pathsOverlap(left: string, right: string): boolean {
-  return isPathInsideOrEqual(left, right) || isPathInsideOrEqual(right, left)
+  return isPathInside(left, right) || isPathInside(right, left)
 }
 
 async function resolvePhysicalPath(target: string): Promise<string> {

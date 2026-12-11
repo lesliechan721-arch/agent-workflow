@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { open } from 'node:fs/promises';
 
+import { isPathInside } from '@lesliechan721/aw-plugin-core/fs-entries';
 import fs from 'fs-extra';
 
 import { readEnvironmentValue } from './state-paths.js';
@@ -69,11 +70,6 @@ export function renderNpmCmdShim(target: string): string {
   ].join('\n');
 }
 
-function isPathWithin(root: string, candidate: string): boolean {
-  const relative = path.relative(root, candidate);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
-}
-
 async function resolveNpmShim(
   shimPath: string,
   options: WindowsNpmCommandOptions,
@@ -122,8 +118,8 @@ async function resolveNpmShim(
       fs.realpath(launcherPath),
     ]);
     if (
-      !isPathWithin(canonicalPrefix, canonicalPackageRoot)
-      || !isPathWithin(canonicalPackageRoot, canonicalLauncher)
+      !isPathInside(canonicalPrefix, canonicalPackageRoot)
+      || !isPathInside(canonicalPackageRoot, canonicalLauncher)
     ) {
       throw new Error('the package or launcher resolves outside its npm prefix');
     }
