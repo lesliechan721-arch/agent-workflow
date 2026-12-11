@@ -307,8 +307,18 @@ test('checker canonicalizes symlinked ancestor parents while rejecting symlink r
   const entryLink = path.join(parent, 'entry');
   await symlink(dirA, entryLink);
   const viaDotDotAfterSymlink = await jsonRun(check, [entryLink, 'link', '..', 'sample-skill'].join(path.sep));
-  assert.equal(viaDotDotAfterSymlink.code, 1, JSON.stringify(viaDotDotAfterSymlink.report));
-  assert.equal(viaDotDotAfterSymlink.report.target, path.join(dirB, 'sample-skill'));
+  if (process.platform === 'win32') {
+    // Win32 collapses <symlink>\.. lexically before traversing reparse points,
+    // so the host OS resolves entry\link\..\sample-skill to dirA\sample-skill.
+    assert.equal(viaDotDotAfterSymlink.code, 0, JSON.stringify(viaDotDotAfterSymlink.report));
+    assert.equal(viaDotDotAfterSymlink.report.ok, true);
+    assert.equal(viaDotDotAfterSymlink.report.complete, true);
+    assert.equal(viaDotDotAfterSymlink.report.target, path.join(dirA, 'sample-skill'));
+  } else {
+    assert.equal(viaDotDotAfterSymlink.code, 1, JSON.stringify(viaDotDotAfterSymlink.report));
+    assert.equal(viaDotDotAfterSymlink.report.ok, false);
+    assert.equal(viaDotDotAfterSymlink.report.target, path.join(dirB, 'sample-skill'));
+  }
 
   const viaLeafTrailingDot = await jsonRun(check, `${leafLink}${path.sep}.`);
   assert.equal(viaLeafTrailingDot.code, 2, JSON.stringify(viaLeafTrailingDot.report));
