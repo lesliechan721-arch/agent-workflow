@@ -12,9 +12,6 @@ import { runPublicPluginStatus } from '../../src/commands/public-plugin-query.js
 import { runPublicLifecycle } from '../../src/commands/public-lifecycle.js';
 import { runCli } from '../../src/index.js';
 import { createCapturedCliIo } from '../helpers/cli-entry.js';
-import { createCliExecutionContext } from '../../src/commands/runtime.js';
-import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
-import { TuiController } from '../../src/tui/controller.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { writeIntent, observeIntent, resolveIntentPath } from '../../src/intent/intent-store.js';

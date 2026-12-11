@@ -1,10 +1,7 @@
 import { describe, beforeEach, expect, it, vi } from 'vitest';
 import { writePreferences, createEmptyPreferences } from '../../src/intent/deployment-preferences.js';
 import type { NativeCliRunner } from '../../src/utils/native-cli.js';
-import { createCliExecutionContext } from '../../src/commands/runtime.js';
 import { OFFICIAL_CATALOG_SOURCE_SSH_URL, OFFICIAL_CATALOG_SOURCE_URL } from '../../src/constants.js';
-import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
-import { TuiController } from '../../src/tui/controller.js';
 import { runCli } from '../../src/index.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import path from 'node:path';
@@ -139,7 +136,7 @@ describe('five namespaced write commands', () => {
     30_000,
   );
 
-  it('keeps warm write, config, and status provider-free after the TUI background check', async () => {
+  it('keeps warm write and status operations provider-free', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const sourceRoot = path.join(isolation.layout.fixtureCwd, 'warm-active-source');
     await createCatalogSnapshotFixture(sourceRoot, 'demo', [], 'warm\n', (manifest) => {
@@ -189,56 +186,7 @@ describe('five namespaced write commands', () => {
     }, writeRuntime)).resolves.toMatchObject({ overallState: 'succeeded' });
     await expect(readPublicStatus({ cwd: isolation.layout.fixtureCwd, env: isolation.env, nativeCliRunner }))
       .resolves.toMatchObject({ exitCode: 0, payload: { command: 'plugin.status', status: 'success', data: { allSatisfied: true } } });
-
-    const context = createCliExecutionContext({
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      nativeCliRunner,
-      interactive: false,
-    });
-    const controller = new TuiController(createTuiControllerDependencies(
-      context,
-      undefined,
-      { catalogGenerationRuntime },
-    ));
-    await controller.load();
-    await vi.waitFor(() => expect(providerCalls).toBe(1));
-    const review = await controller.buildOperationReview({
-      kind: 'configSave',
-      pluginId: 'team/demo',
-      scope: 'user',
-      context: 'project',
-      updates: { mode: 'strict' },
-    });
-    expect(review.technicalDetails).toContainEqual(
-      expect.stringMatching(/^Catalog generation：[0-9a-f]{8}$/u),
-    );
-    const pinnedGeneration = review.technicalDetails!.find((detail) =>
-      detail.startsWith('Catalog generation：'))!;
-    const saved = await controller.executeOperation(review.reviewToken);
-    expect(saved, JSON.stringify(saved)).toMatchObject({ state: 'succeeded' });
-    await createCatalogSnapshotFixture(sourceRoot, 'demo', [], 'changed\n', (manifest) => {
-      manifest.platforms = ['codex'];
-      manifest.extensions = {
-        instructions: [{ coverage: ['main'], name: 'warm', title: 'Warm', content: 'Changed.' }],
-      };
-      manifest.config = { fields: { mode: { type: 'string', title: 'Mode' } } };
-    });
-    await syncCatalogSourceGeneration({
-      sourceId: 'team', cliVersion: '1.0.0', env: isolation.env,
-    });
-    const staleReview = await controller.buildOperationReview({
-      kind: 'configSave',
-      pluginId: 'team/demo',
-      scope: 'user',
-      context: 'project',
-      updates: { mode: 'new' },
-    });
-    expect(staleReview.technicalDetails).toContain(pinnedGeneration);
-    await expect(controller.executeOperation(staleReview.reviewToken))
-      .resolves.toMatchObject({ state: 'stale' });
-    controller.dispose();
-    expect(providerCalls).toBe(1);
+    expect(providerCalls).toBe(0);
   });
 
   it('keeps owner and config identity after the official HTTPS transport changes to SSH', async () => {
@@ -497,138 +445,6 @@ describe('five namespaced write commands', () => {
       diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'identityMismatch' })]),
       nextActions: expect.any(Array),
     });
-  });
-
-  it('pins successful TUI source generations when another source is unavailable', async () => {
-    const isolation = getCurrentSourceTestIsolation();
-    await writePreferences({ scope: 'user', cwd: isolation.layout.fixtureCwd, env: isolation.env }, {
-      ...createEmptyPreferences(), targets: ['codex'],
-    });
-    const sourceRoot = path.join(isolation.layout.fixtureCwd, 'partial-session-good');
-    const writeGoodSource = (version: string, field: string, content: string) =>
-      createCatalogSnapshotFixture(sourceRoot, 'demo', [], `${content}\n`, (manifest) => {
-        manifest.version = version;
-        manifest.platforms = ['codex'];
-        manifest.extensions = {
-          instructions: [{ coverage: ['main'], name: 'session', title: 'Session', content }],
-        };
-        manifest.config = { schemaVersion: 5,
-          fields: {
-            oldMode: { type: 'string', title: 'oldMode' },
-            ...(field === 'oldMode' ? {} : { [field]: { type: 'string', title: field } }),
-          },
-        };
-      });
-    await writeGoodSource('1.0.0', 'oldMode', 'old generation');
-    const snapshot = await readCatalogSourcesConfigSnapshot(isolation.env);
-    await replaceCatalogSourcesConfig({
-      config: {
-        schemaVersion: 2,
-        sources: [
-          { id: 'good', type: 'path', primary: true, path: sourceRoot },
-          {
-            id: 'missing', type: 'git', primary: false,
-            url: 'https://example.invalid/missing-session.git',
-            refPolicy: { type: 'explicit', ref: 'refs/heads/catalog/latest' },
-          },
-        ],
-      },
-      expectedDigest: snapshot.digest,
-      env: isolation.env,
-    });
-    let goodProviderCalls = 0;
-    let missingProviderCalls = 0;
-    const catalogGenerationRuntime = {
-      providers: {
-        path: async (...args: Parameters<typeof catalogPathProviderInternal.resolve>) => {
-          goodProviderCalls += 1;
-          return catalogPathProviderInternal.resolve(...args);
-        },
-        git: async () => {
-          missingProviderCalls += 1;
-          throw new Error('missing source is offline');
-        },
-      },
-    };
-    const { nativeCliRunner } = await createCodexNativeTestRuntime(isolation);
-    const controller = new TuiController(createTuiControllerDependencies(
-      createCliExecutionContext({
-        cwd: isolation.layout.fixtureCwd,
-        env: isolation.env,
-        nativeCliRunner,
-        interactive: false,
-      }),
-      undefined,
-      { catalogGenerationRuntime },
-    ));
-    await controller.load();
-    expect(controller.getPluginOverview('good/demo')).toMatchObject({ version: '1.0.0' });
-    await vi.waitFor(() => {
-      expect(controller.snapshot.sourceHealth).toEqual(expect.arrayContaining([
-        expect.objectContaining({ sourceId: 'good', state: 'ready' }),
-        expect.objectContaining({ sourceId: 'missing', state: 'unavailable' }),
-      ]));
-    });
-    await vi.waitFor(() => {
-      // Active health and call counts do not mean the background check has
-      // finished copying the source that the fixture is about to rewrite.
-      expect(controller.snapshot.catalogFreshness).toEqual(expect.arrayContaining([
-        expect.objectContaining({ sourceId: 'good', state: 'current' }),
-        expect.objectContaining({ sourceId: 'missing', state: 'checkFailed' }),
-      ]));
-      expect(goodProviderCalls).toBe(1);
-      expect(missingProviderCalls).toBe(1);
-    }, { timeout: 5000 });
-
-    await writeGoodSource('2.0.0', 'newMode', 'new generation');
-    await syncCatalogSourceGeneration({
-      sourceId: 'good', cliVersion: '1.0.0', env: isolation.env,
-    });
-    expect(controller.getPluginOverview('good/demo')).toMatchObject({ version: '1.0.0' });
-    const page = await controller.getConfigPage(
-      'good/demo',
-      { context: 'project' },
-    );
-    expect(page.groups.flatMap((group) => group.fields.map((field) => field.key)))
-      .toContain('oldMode');
-    expect(page.groups.flatMap((group) => group.fields.map((field) => field.key)))
-      .not.toContain('newMode');
-    const review = await controller.buildOperationReview({
-      kind: 'configSave',
-      pluginId: 'good/demo',
-      scope: 'user',
-      context: 'project',
-      updates: { oldMode: 'strict' },
-    });
-    const executeResult = await controller.executeOperation(review.reviewToken);
-    expect(executeResult, JSON.stringify(executeResult)).toMatchObject({ state: 'stale' });
-    const sourceIdentity = await calculateCatalogSourceIdentity({
-      id: 'good', type: 'path', primary: true, path: sourceRoot,
-    });
-    const logicalIdentity = await readCatalogLogicalIdentity(sourceRoot);
-    await expect(readPluginConfigStore({
-      sourceId: 'good',
-      sourceIdentity,
-      logicalIdentity,
-      pluginName: 'demo',
-      scope: 'user',
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-    })).resolves.toMatchObject({ exists: false });
-    const missingPlan = await controller.prepareScopedTask({
-      kind: 'recovery', command: 'install', scope: 'project',
-      selectors: ['missing/demo'],
-    });
-    expect(missingPlan).toMatchObject({ kind: 'recovery', scope: 'project' });
-    if (missingPlan.kind !== 'recovery') throw new Error('Expected recovery plan.');
-    expect(missingPlan.plan.receipt.blockers).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: 'sourceActiveUnavailable' }),
-    ]));
-    expect(goodProviderCalls).toBe(1);
-    await vi.waitFor(() => {
-      expect(missingProviderCalls).toBe(1);
-    });
-    controller.dispose();
   });
 
   it('keeps a Codex user install healthy when the project config aliases the user home', async () => {

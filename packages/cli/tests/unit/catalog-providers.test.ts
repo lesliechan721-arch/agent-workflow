@@ -268,7 +268,7 @@ describe('Catalog providers', () => {
       await resolution.cleanup();
     }
 
-    // A TUI ref probe needs no payload and peels custom annotated-tag refs too.
+    // A lightweight ref probe needs no payload and peels custom annotated-tag refs too.
     await fs.remove(tracePath);
     const remote = await catalogGitProviderInternal.probeRef(source, {
       cliVersion: '1.0.0', env: { ...isolation.env, GIT_TRACE: tracePath },

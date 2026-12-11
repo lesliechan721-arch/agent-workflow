@@ -55,7 +55,7 @@ describe('skipped product recovery', () => {
     const actions = projectPublicNextAction(deriveStatusRecoveryFrontier(evidence));
     expect(actions).toEqual([inspect,
       { kind: 'manual', message: expect.stringMatching(/team\/dep.*user/iu) },
-      { kind: 'manual', message: expect.stringMatching(/TUI.*Project.*team\/a/u) },
+      { kind: 'manual', message: expect.stringMatching(/Inspect.*Project location.*team\/a.*aw plugin status/u) },
     ]);
   });
 
@@ -71,10 +71,10 @@ describe('skipped product recovery', () => {
     expect(projectPublicNextAction(deriveStatusRecoveryFrontier({
       ...selected, rootResults: [...rootResults, projectRootTarget(target('team/user', 'project', false))],
       exclusionRecovery: { complete: true, declaredProjectRoots: ['team/project', 'team/user'] },
-    }))).toEqual([inspect, { kind: 'manual', message: expect.stringMatching(/TUI.*Project.*team\/project/u) }, sync('user')]);
+    }))).toEqual([inspect, { kind: 'manual', message: expect.stringMatching(/Inspect.*Project location.*team\/project.*aw plugin status/u) }, sync('user')]);
   });
 
-  it.each(['install', 'sync'] as const)('projects skipped faces in %s receipts without adding actions to TUI history', (command) => {
+  it.each(['install', 'sync'] as const)('projects skipped faces in %s receipts without adding receipt recovery actions', (command) => {
     const selected = target('team/a', 'user', false);
     const dependency = { ...target('team/dep', 'user'), relation: 'dependency' as const,
       contributions: [{ root: 'team/a', scope: 'user' as const, path: ['team/a', 'team/dep'] }] };

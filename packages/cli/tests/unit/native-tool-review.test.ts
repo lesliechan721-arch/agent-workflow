@@ -8,7 +8,6 @@ import { createCommandExecutionContext } from '../../src/commands/runtime.js';
 import { createRebuildIntegration, disposePreparedPlatformRebuildSession } from '../../src/commands/rebuild-integration.js';
 import { executeRebuildOperation } from '../../src/commands/rebuild-operations.js';
 import { createOperationPlan } from '../../src/commands/operation-plan.js';
-import { buildOperationReviewProjection } from '../../src/tui/operation-review-planner.js';
 import { buildRebuildReceiptJson } from '../../src/output/command-receipt.js';
 import type { CatalogResolution } from '../../src/types.js';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
@@ -46,13 +45,11 @@ describe('native producer Review and receipt', () => {
         await integration.sealMarketplaceGenerations([target]);
         const plan = createOperationPlan({ intentChanges: [], changes: [], warnings: [], actions: target.operationActions ?? [],
           deploymentPlans: target.platformDeployment?.plans, evidence: { catalogDigests: [], intentDigests: [], configDigests: [], targetOwnerFingerprints: [] } });
-        const review = buildOperationReviewProjection({ intent: { kind: 'pluginWrite', action: 'sync', pluginId: plugin.pluginId, platform: 'opencode', scope: 'user' }, evidence: { catalog: { configDigest: 'fixture', compositeDigest: 'fixture' }, operationPlan: plan } });
         const receipt = buildRebuildReceiptJson('sync', { platforms: ['opencode'], plugins: [plugin.pluginId], warnings: [], overallState: 'succeeded', operationPlan: plan });
-        return { plugin, plan, review, receipt, target, integration };
+        return { plugin, plan, receipt, target, integration };
       }
       const added = await prepare();
       expect(added.receipt.nativeToolChanges).toEqual([{ producer: expect.objectContaining({ sourceId: 'fixture', pluginName: 'native-review' }), before: null, after: fixture.closure }]);
-      expect(added.review.changes).toContainEqual(expect.objectContaining({ description: expect.stringContaining('aw.windows-job.v1') }));
       const result = await executeRebuildOperation({ command: 'sync', target: added.target, driver: added.integration.driver });
       expect(result.status, JSON.stringify(result)).toBe('succeeded');
       manifest.nativeTools.consumers[0].tools[0] = { key: 'job', platforms: ['win32'], policy: 'preferred', fallback: 'portable' };
@@ -62,14 +59,11 @@ describe('native producer Review and receipt', () => {
       expect(change.before!.definitions).toEqual(change.after!.definitions);
       expect(change.before!.consumers[0]!.tools[0]!.policy).toBe('required');
       expect(change.after!.consumers[0]!.tools[0]).toMatchObject({ policy: 'preferred', fallback: 'portable' });
-      expect(changed.review.changes).toContainEqual(expect.objectContaining({ title: `撤销原生工具 · fixture/native-review`, description: expect.stringContaining('required') }));
-      expect(changed.review.changes).toContainEqual(expect.objectContaining({ title: `使用原生工具 · fixture/native-review`, description: expect.stringContaining('preferred · fallback=portable') }));
       delete manifest.nativeTools;
       manifest.requires.aw.capabilities = ['aw.managed-commands.v3'];
       await fs.outputJson(manifestPath, manifest);
       const removed = await prepare();
       expect(removed.receipt.nativeToolChanges).toEqual([{ producer: change.producer, before: fixture.closure, after: null }]);
-      expect(removed.review.changes).toContainEqual(expect.objectContaining({ title: `撤销原生工具 · fixture/native-review` }));
     } finally { await Promise.all(sessions.map(disposePreparedPlatformRebuildSession)); await isolated.cleanup(); }
   });
 });

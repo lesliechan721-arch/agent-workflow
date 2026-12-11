@@ -2,7 +2,6 @@ import { writeIntentFixture } from '../helpers/plugin-intent-fixture.js';
 import { createNativeTestExecution, installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import { describe, beforeEach, expect, it, vi } from 'vitest';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
-import { render } from 'ink-testing-library';
 import { runRecovery } from '../../src/lifecycle/operation.js';
 import { prepareRetire, runRetire } from '../../src/lifecycle/retirement.js';
 import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
@@ -11,9 +10,6 @@ import { observeIntent } from '../../src/intent/intent-store.js';
 import { portableJsonDigest } from '../../src/portable/historical-materialization.js';
 import { observePortableSkill, portableOwnedTreeDigest, publishPortableSkill } from '../../src/portable/writer.js';
 import { runRebuildCommand } from '../../src/commands/rebuild-command.js';
-import { createCliExecutionContext } from '../../src/commands/runtime.js';
-import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
-import { TuiController } from '../../src/tui/controller.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import path from 'node:path';
 import fs from 'fs-extra';
@@ -632,38 +628,25 @@ describe('five namespaced write commands', () => {
           platform: 'codex', scope: 'project',
         } });
     }
-    const controller = new TuiController(createTuiControllerDependencies(createCliExecutionContext({
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      nativeCliRunner: defaultNativeRuntime.nativeCliRunner,
-      interactive: false,
-    })));
+    const current = await readRecoveryStatus({ cwd: isolation.layout.fixtureCwd, env: isolation.env,
+      cliVersion: '1.0.0', targets: ['codex'], nativeCliRunner: defaultNativeRuntime.nativeCliRunner });
+    expect(current.ownedTargets).not.toContainEqual(expect.objectContaining({ pluginId: 'removed/demo' }));
+    const historicalBytes = await Promise.all(identities.map((entry) => fs.readFile(path.join(entry.root, SKILL_OWNER_MARKER))));
+    const plan = await prepareRetire({
+      scope: 'project', cwd: isolation.layout.fixtureCwd, env: isolation.env,
+      selector: 'removed/demo', targets: ['codex'],
+    }, { env: isolation.env, nativeCliRunner: async () => ({
+      exitCode: 0, stdout: 'codex-cli 99.0.0', stderr: '',
+    }) });
     try {
-      await controller.load();
-      expect(controller.snapshot.scopedInventories.project?.declaredRoots)
-        .not.toContainEqual(expect.objectContaining({ pluginId: 'removed/demo', state: 'ready' }));
-      const current = await readRecoveryStatus({ cwd: isolation.layout.fixtureCwd, env: isolation.env,
-        cliVersion: '1.0.0', targets: ['codex'], nativeCliRunner: defaultNativeRuntime.nativeCliRunner });
-      expect(current.ownedTargets).not.toContainEqual(expect.objectContaining({ pluginId: 'removed/demo' }));
-      const historicalBytes = await Promise.all(identities.map((entry) => fs.readFile(path.join(entry.root, SKILL_OWNER_MARKER))));
-      const plan = await prepareRetire({
-        scope: 'project', cwd: isolation.layout.fixtureCwd, env: isolation.env,
-        selector: 'removed/demo', targets: ['codex'],
-      }, { env: isolation.env, nativeCliRunner: async () => ({
-        exitCode: 0, stdout: 'codex-cli 99.0.0', stderr: '',
-      }) });
-      try {
-        expect(plan.receipt.blockers).toContainEqual(expect.objectContaining({
-          code: 'removedPluginActiveUnavailable',
-        }));
-      } finally {
-        await plan.context.dispose();
-      }
-      for (const [index, entry] of identities.entries()) {
-        await expect(fs.readFile(path.join(entry.root, SKILL_OWNER_MARKER))).resolves.toEqual(historicalBytes[index]);
-      }
+      expect(plan.receipt.blockers).toContainEqual(expect.objectContaining({
+        code: 'removedPluginActiveUnavailable',
+      }));
     } finally {
-      controller.dispose();
+      await plan.context.dispose();
+    }
+    for (const [index, entry] of identities.entries()) {
+      await expect(fs.readFile(path.join(entry.root, SKILL_OWNER_MARKER))).resolves.toEqual(historicalBytes[index]);
     }
   });
 

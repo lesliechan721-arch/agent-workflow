@@ -8,10 +8,7 @@ import { runRecovery } from '../../src/lifecycle/operation.js';
 import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { resolvePreferencesPath, writePreferences, createEmptyPreferences, observePreferences } from '../../src/intent/deployment-preferences.js';
 import { observeIntent } from '../../src/intent/intent-store.js';
-import { createCliExecutionContext } from '../../src/commands/runtime.js';
 import { runPublicLifecycle } from '../../src/commands/public-lifecycle.js';
-import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
-import { TuiController } from '../../src/tui/controller.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import path from 'node:path';
 import fs from 'fs-extra';
@@ -198,27 +195,6 @@ describe('five namespaced write commands', () => {
     ]));
     expect(installedStatus.observedTargets?.flatMap((target) => target.blockers))
       .not.toContainEqual(expect.objectContaining({ code: 'dependencyMissing' }));
-    const controller = new TuiController(createTuiControllerDependencies(createCliExecutionContext({
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      nativeCliRunner: runtime.nativeCliRunner,
-      interactive: false,
-    })));
-    await controller.load();
-    checkpoint('tui-loaded');
-    const issues = controller.listUserIssues();
-    expect(issues).not.toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        category: 'dependencyMissing',
-        rootEntity: expect.objectContaining({ pluginId: 'team/leaf', scope: 'project' }),
-      }),
-    ]));
-    expect(issues.flatMap((issue) => issue.actions)).not.toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        id: expect.stringMatching(/^(install|reinstall)Dependency$/),
-        pluginId: 'team/leaf', platform: 'codex', scope: 'project',
-      }),
-    ]));
     const repeated = await runRecovery('install', ['team/root'], {
       cwd: isolation.layout.fixtureCwd, env: isolation.env, cliVersion: '1.0.0', scope: 'project', yes: true,
     }, runtime);
@@ -265,24 +241,9 @@ describe('five namespaced write commands', () => {
     })]);
     await expect(fs.pathExists(path.join(isolation.layout.fixtureCwd, '.codex', 'agents', 'aw-team-demo-worker.toml')))
       .resolves.toBe(false);
-    const controller = new TuiController(createTuiControllerDependencies(createCliExecutionContext({
-      cwd: isolation.layout.fixtureCwd, env: isolation.env, nativeCliRunner: runtime.nativeCliRunner, interactive: false,
-    })));
-    try {
-      await controller.load();
-      expect(controller.snapshot.scopedInventories.user?.declaredRoots).toEqual([expect.objectContaining({
-        pluginId: 'team/demo', state: 'ready', targets: expect.arrayContaining([
-          expect.objectContaining({ scope: 'user', state: 'ready' }),
-        ]),
-      })]);
-      expect(controller.snapshot.scopedInventories.project?.declaredRoots).toEqual([]);
-      expect(controller.listUserIssues().flatMap((issue) => issue.actions)).not.toContainEqual(expect.objectContaining({
-        id: expect.stringMatching(/^(install|reinstall)Dependency$/), pluginId: 'team/demo', scope: 'project',
-      }));
-    } finally { controller.dispose(); }
   });
 
-  it('reuses a user native dependency through a project transitive consumer in status and TUI', async () => {
+  it('reuses a user native dependency through a project transitive consumer in recovery status', async () => {
     // Test Value Gate: distinct roots reuse one indirect User provider; Project false needs activation only.
     const isolation = getCurrentSourceTestIsolation();
     const sourceRoot = path.join(isolation.layout.fixtureCwd, 'native-cross-scope-status-source');
@@ -363,16 +324,6 @@ describe('five namespaced write commands', () => {
     expect(status.observedTargets?.flatMap((target) => target.blockers)).not.toEqual(expect.arrayContaining([
       expect.objectContaining({ code: 'dependencyMissing' }), expect.objectContaining({ code: 'codexActivationDrift' }),
     ]));
-    const controller = new TuiController(createTuiControllerDependencies(createCliExecutionContext({
-      cwd: isolation.layout.fixtureCwd, env: isolation.env, nativeCliRunner: runtime.nativeCliRunner, interactive: false,
-    })));
-    try {
-      await controller.load();
-      expect(controller.listUserIssues().flatMap((issue) => issue.actions)).not.toContainEqual(expect.objectContaining({
-        id: expect.stringMatching(/^(install|reinstall)Dependency$/),
-        pluginId: 'official/agent-content-toolkit', scope: 'project',
-      }));
-    } finally { controller.dispose(); }
   });
 
   it.each([true, false])('preserves project activation %s when restoring a user dependency of a project root', async (projectEnabled) => {
