@@ -1035,16 +1035,26 @@ async function runCliLifecycle(ctx) {
       'dev', 'plugin', 'validate', commonCmdDir, '--workspace-root', gcmdWs, '--json',
     ], { cwd: gcmdWs, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.plugin.validate' });
 
-    // Negative authoring guards: platform scope + generic, and explicit agentOverrides.generic
-    const badScopeDir = seedGenericCmdPlugin('bad-platform-scope', {
+    // Authoring guards: scope=platform + generic is accepted with aw.managed-commands-generic.v1; explicit agentOverrides.generic is rejected
+    const platScopeDir = seedGenericCmdPlugin('platform-scope-generic-probe', {
       schemaVersion: 4,
       kind: 'host',
-      name: 'bad-platform-scope',
+      name: 'platform-scope-generic-probe',
       version: '0.1.0',
-      description: 'Invalid platform scope with generic command target',
+      description: 'Valid platform scope with generic command target',
       platforms: ['codex', 'generic'],
       skills: './skills',
       marketplace: { category: 'workflow', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
+      requires: {
+        aw: {
+          capabilities: [
+            'aw.managed-commands.v3',
+            'aw.managed-commands-generic.v1',
+            'aw.plugin-config.v5',
+            'aw.installed-runtime-config.v2',
+          ],
+        },
+      },
       config: {
         schemaVersion: 5,
         fields: { greeting: { title: 'Greeting', type: 'string', required: false, default: 'v1', description: 'Test' } },
@@ -1057,12 +1067,9 @@ async function runCliLifecycle(ctx) {
         routes: { subcommands: [{ name: 'check', runner: 'node', entry: 'cli.mjs' }] },
       },
     }, 'console.log("{}")\n');
-    const badScopeVal = execStep('S21c2-gcmd-reject-platform-scope-generic', [
-      'dev', 'plugin', 'validate', badScopeDir, '--workspace-root', gcmdWs, '--json',
-    ], { cwd: gcmdWs, expectedExit: 1, expectedStatus: 'failed', expectedCommand: 'dev.plugin.validate' });
-    if (!/command\.platforms.*Native platforms/i.test(badScopeVal.res.stdout)) {
-      throw new AssertionFailure('S21c2 expected validation error explaining command.platforms requires Native platforms for scope=platform', badScopeVal.json);
-    }
+    execStep('S21c2-gcmd-accept-platform-scope-generic', [
+      'dev', 'plugin', 'validate', platScopeDir, '--workspace-root', gcmdWs, '--json',
+    ], { cwd: gcmdWs, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.plugin.validate' });
 
     const badPermDir = seedGenericCmdPlugin('bad-generic-perm', {
       schemaVersion: 4,
@@ -1092,7 +1099,7 @@ async function runCliLifecycle(ctx) {
     if (!/generic/i.test(badPermVal.res.stdout) || !/permission|agentOverrides/i.test(badPermVal.res.stdout)) {
       throw new AssertionFailure('S21c3 expected validation error rejecting explicit agentOverrides.generic', badPermVal.json);
     }
-    fs.rmSync(badScopeDir, { recursive: true, force: true });
+    fs.rmSync(platScopeDir, { recursive: true, force: true });
     fs.rmSync(badPermDir, { recursive: true, force: true });
 
     const gcmdCatBuild = execStep('S21d-gcmd-catalog-build', [
@@ -2063,7 +2070,7 @@ async function runSubagentV8(ctx) {
       throw new AssertionFailure('V05c built-in ACP recover did not return recoveryUnsupported', recoverFrames);
     }
 
-    // V06-V08: Official staged/agent-subagent generic offline surface (portable skills only; no managed commands)
+    // V06-V08: Official staged/agent-subagent local --target generic install (publishes generic platform snapshot; zero-config folds Skill to native-only)
     execAw('V06a-target-set-generic', [
       'target', 'set', 'generic', '--context', 'project', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'target.set' });
@@ -2071,21 +2078,50 @@ async function runSubagentV8(ctx) {
       'plugin', 'install', 'staged/agent-subagent', '--scope', 'project', '--target', 'generic', '--yes', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
 
-    const genericSkillPath = path.join(sandbox.project, '.agents/skills/spawn-subagent/SKILL.md');
-    const genericInstructionsPath = path.join(sandbox.project, '.agents/skills/spawn-subagent/assets/task-instructions.md');
-    const genericOwnerPath = path.join(sandbox.project, '.agents/skills/spawn-subagent/.agent-workflows-owner.json');
+    const genericSkillDir = path.join(sandbox.project, '.agents/skills/spawn-subagent');
+    const genericSkillPath = path.join(genericSkillDir, 'SKILL.md');
+    const genericInstructionsPath = path.join(genericSkillDir, 'assets/task-instructions.md');
+    const genericOwnerPath = path.join(genericSkillDir, '.agent-workflows-owner.json');
+    const genericExternalRefPath = path.join(genericSkillDir, 'references/external-execution.md');
     if (!fs.existsSync(genericSkillPath) || !fs.existsSync(genericInstructionsPath) || !fs.existsSync(genericOwnerPath)) {
       throw new AssertionFailure('V06b staged/agent-subagent generic install missed SKILL.md, task-instructions.md, or owner marker on disk');
     }
-    if ((genericInstall.json.data?.commandResults?.length ?? -1) !== 0) {
-      throw new AssertionFailure('V06b generic-only install should not materialize managed command packages', genericInstall.json.data?.commandResults);
+    if (fs.existsSync(genericExternalRefPath)) {
+      throw new AssertionFailure('V06b zero-config generic install should fold to minimal native skill without references/external-execution.md');
+    }
+    const genericCmdInstallResult = genericInstall.json.data?.commandResults?.find(
+      (c) => c.selector === 'staged/agent-subagent' && c.state === 'completed',
+    );
+    if (!genericCmdInstallResult
+      || !genericCmdInstallResult.invocationSelectors?.includes('staged/agent-subagent/generic')) {
+      throw new AssertionFailure('V06b local generic install did not publish completed staged/agent-subagent command package with staged/agent-subagent/generic selector', genericInstall.json.data?.commandResults);
+    }
+    if (fs.existsSync(path.join(sandbox.env.AW_HOME, 'platforms', 'generic', 'permission-ownership'))) {
+      throw new AssertionFailure('V06b generic install must skip structured host permission projection');
     }
 
-    const genericNoCmd = execAw('V07-generic-no-managed-command', [
+    const expectedGuideSubcommands = ['inspect', 'list', 'read', 'run', 'send', 'stop', 'wait'];
+    const genericCmdShow = execAw('V07-generic-managed-command-show', [
       'command', 'show', 'staged/agent-subagent', '--json',
-    ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'command.show' });
-    if (!genericNoCmd.json.diagnostics.some((d) => d.code === 'commandNotFound')) {
-      throw new AssertionFailure('V07 expected commandNotFound when agent-subagent is installed only on generic target', genericNoCmd.json);
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'command.show' });
+    const genericCmdRec = genericCmdShow.json.data?.commands?.[0];
+    if (!genericCmdRec || genericCmdRec.availability !== 'ready'
+      || genericCmdRec.runtimeConfigScope !== 'platform'
+      || genericCmdRec.requiresPlatformContext !== true
+      || !genericCmdRec.runtimeConfigPlatforms?.includes('generic')
+      || [...(genericCmdRec.subcommands ?? [])].sort().join(',') !== expectedGuideSubcommands.join(',')
+      || !genericCmdRec.resourceRoot || !fs.existsSync(genericCmdRec.resourceRoot)) {
+      throw new AssertionFailure('V07 staged/agent-subagent command show did not expose ready platform-scoped generic snapshot and 7 routes', genericCmdRec);
+    }
+    const genericSnapPath0 = path.join(genericCmdRec.resourceRoot, '.aw', 'runtime-config', 'generic.json');
+    if (!fs.existsSync(genericSnapPath0)) {
+      throw new AssertionFailure('V07 missing .aw/runtime-config/generic.json in published command revision', { genericSnapPath0 });
+    }
+    const genericSnap0 = JSON.parse(fs.readFileSync(genericSnapPath0, 'utf8'));
+    if (genericSnap0.kind !== 'aw-command-runtime-config' || genericSnap0.scope !== 'platform'
+      || genericSnap0.platform !== 'generic'
+      || genericSnap0.effectiveValues?.subagentRetentionHours !== 72) {
+      throw new AssertionFailure('V07 .aw/runtime-config/generic.json did not match expected platform-scoped generic snapshot', genericSnap0);
     }
 
     const retentionCfg = execAw('V08-config-retention-default', [
@@ -2111,13 +2147,373 @@ async function runSubagentV8(ctx) {
       throw new AssertionFailure('V08b staged/agent-subagent plugin guide did not expose agent-guide source and hasDefault metadata', subagentGuide.json.data);
     }
 
+    // V08c: Author & install hostless kind: "command" Adapter v8 probe plugin (probe-local/probe-v8-adapter) for offline generic + native verification
+    execAw('V08c1-probe-catalog-create', [
+      'dev', 'catalog', 'create', '--workspace-root', sandbox.workspace,
+      '--owner-name', 'AW Verify', '--display-name', 'AW Probe V8 Catalog', '--json',
+    ], { cwd: sandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.create' });
+
+    const probeDir = path.join(sandbox.workspace, 'plugins', 'probe-v8-adapter');
+    fs.mkdirSync(path.join(probeDir, '.agents-plugin'), { recursive: true });
+    fs.mkdirSync(path.join(probeDir, 'commands'), { recursive: true });
+    writeJson(path.join(probeDir, '.agents-plugin', 'plugin.json'), {
+      schemaVersion: 4,
+      kind: 'command',
+      name: 'probe-v8-adapter',
+      version: '0.1.0',
+      description: 'Offline deterministic Adapter v8 verification probe',
+      marketplace: {
+        category: 'workflow',
+        strict: true,
+        policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
+      },
+      requires: {
+        aw: { capabilities: ['aw.command-plugin.v1', 'aw.managed-commands.v3', 'aw.plugin-manifest.v4'] },
+      },
+      command: {
+        sourceDir: './commands',
+        mode: 'static',
+        routes: {
+          subcommands: [
+            {
+              name: 'serve',
+              runner: 'node',
+              entry: 'adapter.mjs',
+              args: [],
+              contracts: [{ id: 'aw.subagent-adapter.v8', title: 'Probe V8 Adapter', defaultKey: 'probe-v8' }],
+            },
+          ],
+        },
+      },
+    });
+    writeProbeV8AdapterSource(path.join(probeDir, 'commands', 'adapter.mjs'));
+    fs.writeFileSync(path.join(probeDir, 'README.md'), '# Probe V8 Adapter\n\nDeterministic Adapter v8 probe.\n', 'utf8');
+
+    execAw('V08c2-probe-validate', [
+      'dev', 'plugin', 'validate', probeDir, '--workspace-root', sandbox.workspace, '--json',
+    ], { cwd: sandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.plugin.validate' });
+    const probeBuild = execAw('V08c3-probe-catalog-build', [
+      'dev', 'catalog', 'build', '--workspace-root', sandbox.workspace, '--json',
+    ], { cwd: sandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.build' });
+    const probeSnap = probeBuild.json.data?.outputRoot;
+    if (!probeSnap || !fs.existsSync(probeSnap)) {
+      throw new AssertionFailure('V08c3 probe-v8-adapter catalog build did not produce outputRoot');
+    }
+    execAw('V08c4-probe-source-add', [
+      'source', 'add', 'probe-local', '--path', probeSnap, '--no-auto-check', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.add' });
+    execAw('V08c5-probe-source-sync', [
+      'source', 'sync', 'probe-local', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.sync' });
+    execAw('V08c6-probe-install', [
+      'plugin', 'install', 'probe-local/probe-v8-adapter', '--scope', 'user', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
+    const probeShow = execAw('V08c7-show-probe-command', [
+      'command', 'show', 'probe-local/probe-v8-adapter', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'command.show' });
+    const probeCommand = probeShow.json.data?.commands?.[0];
+    if (probeCommand?.availability !== 'ready' || probeCommand.pluginKind !== 'command'
+      || !probeCommand.revision || !probeCommand.resourceRoot || !fs.existsSync(probeCommand.resourceRoot)
+      || !probeCommand.contracts?.some(({ contract, route }) => contract?.id === 'aw.subagent-adapter.v8'
+        && route?.kind === 'subcommand' && route.name === 'serve')) {
+      throw new AssertionFailure('V08c7 standalone command plugin did not expose a ready Adapter v8 contract on disk', probeCommand);
+    }
+
+    // V09a: Configure --platform generic subagentCommands + native static rules, verify Skill expansion & subagentRetentionHours snapshot refresh
+    const genericLedgerPath = path.join(sandbox.root, 'probe-v8-generic-ledger.json');
+    const genericSubagentCommands = [
+      {
+        key: 'probe-v8',
+        adapter: 'plugin',
+        plugin: 'probe-local/probe-v8-adapter',
+        subcommand: 'serve',
+        args: [genericLedgerPath],
+        description: 'Generic offline deterministic Adapter v8 probe executor',
+      },
+      {
+        key: 'acp-offline',
+        adapter: 'acp',
+        acpPreset: 'custom',
+        acpCommand: process.execPath,
+        args: [acpResponderPath],
+        description: 'Generic built-in ACP with a local stdio responder',
+      },
+    ];
+    const genericNativeRules = {
+      modelsPolicy: 'override',
+      models: [
+        { id: 'generic-fast-model', routingScope: 'auto', tiers: ['fast'] },
+        { id: 'legacy-*', routingScope: 'disabled', description: 'Generic disabled test rule' },
+      ],
+    };
+    execAw('V09a1-generic-config-set-executors', [
+      'plugin', 'config', 'set', 'staged/agent-subagent', 'subagentCommands',
+      '--context', 'project', '--platform', 'generic',
+      '--value-json', JSON.stringify(genericSubagentCommands), '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.set' });
+    execAw('V09a2-generic-config-set-native-apply', [
+      'plugin', 'config', 'set', 'staged/agent-subagent', 'native',
+      '--context', 'project', '--platform', 'generic',
+      '--value-json', JSON.stringify(genericNativeRules), '--apply', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.set' });
+
+    const genericSkillBody = fs.readFileSync(genericSkillPath, 'utf8');
+    const genericSelectionRefPath = path.join(genericSkillDir, 'references/executor-selection.md');
+    const genericCommRefPath = path.join(genericSkillDir, 'references/communication.md');
+    if (!fs.existsSync(genericExternalRefPath) || !fs.existsSync(genericSelectionRefPath) || !fs.existsSync(genericCommRefPath)) {
+      throw new AssertionFailure('V09a2 generic config apply with subagentCommands did not render references/executor-selection.md, external-execution.md, and communication.md');
+    }
+    const genericSelectionRefBody = fs.readFileSync(genericSelectionRefPath, 'utf8');
+    const genericExternalRefBody = fs.readFileSync(genericExternalRefPath, 'utf8');
+    const genericCommRefBody = fs.readFileSync(genericCommRefPath, 'utf8');
+    const expectedGenericCmdPrefix = 'aw command run staged/agent-subagent/generic --';
+    for (const rel of walkRelativeFiles(genericSkillDir)) {
+      if (fs.readFileSync(path.join(genericSkillDir, rel), 'utf8').includes('{{aw.command}}')) {
+        throw new AssertionFailure(`V09a2 deployed generic spawn-subagent file "${rel}" leaked unresolved {{aw.command}}`);
+      }
+    }
+    if (!genericSkillBody.includes('references/external-execution.md')
+      || !genericSelectionRefBody.includes(`${expectedGenericCmdPrefix} inspect`)
+      || !genericExternalRefBody.includes(`${expectedGenericCmdPrefix} run`)
+      || !genericCommRefBody.includes(`${expectedGenericCmdPrefix} read`)
+      || !genericSkillBody.includes('generic-fast-model')
+      || !genericSkillBody.includes('legacy-*')
+      || fs.existsSync(path.join(genericSkillDir, 'agents', 'openai.yaml'))) {
+      throw new AssertionFailure('V09a2 generic spawn-subagent Skill did not expand generic selector across references, render native static rules, or omit openai.yaml', {
+        hasRefLink: genericSkillBody.includes('references/external-execution.md'),
+        hasSelectionPrefix: genericSelectionRefBody.includes(`${expectedGenericCmdPrefix} inspect`),
+        hasExternalPrefix: genericExternalRefBody.includes(`${expectedGenericCmdPrefix} run`),
+        hasCommPrefix: genericCommRefBody.includes(`${expectedGenericCmdPrefix} read`),
+        hasNativeAllow: genericSkillBody.includes('generic-fast-model'),
+        hasNativeDisabled: genericSkillBody.includes('legacy-*'),
+      });
+    }
+
+    const genericCmdAfterExec = execAw('V09a3-generic-command-show-after-executors', [
+      'command', 'show', 'staged/agent-subagent', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'command.show' });
+    const revBeforeRetention = genericCmdAfterExec.json.data?.commands?.[0]?.revision;
+    if (!revBeforeRetention) {
+      throw new AssertionFailure('V09a3 missing revision after generic executor apply', genericCmdAfterExec.json.data);
+    }
+
+    execAw('V09a4-generic-retention-commandonly-refresh', [
+      'plugin', 'config', 'set', 'staged/agent-subagent', 'subagentRetentionHours',
+      '--context', 'project', '--platform', 'generic',
+      '--value-json', '24', '--apply', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.set' });
+    const genericCmdAfterRetention = execAw('V09a5-generic-command-show-after-retention', [
+      'command', 'show', 'staged/agent-subagent', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'command.show' });
+    const genericCmdRecAfter = genericCmdAfterRetention.json.data?.commands?.[0];
+    if (!genericCmdRecAfter?.revision || genericCmdRecAfter.revision === revBeforeRetention
+      || !genericCmdRecAfter.runtimeConfigPlatforms?.includes('generic')) {
+      throw new AssertionFailure('V09a5 standalone subagentRetentionHours update on generic did not generate a new revision', {
+        revBeforeRetention,
+        genericCmdRecAfter,
+      });
+    }
+    const genericSnapAfter = JSON.parse(
+      fs.readFileSync(path.join(genericCmdRecAfter.resourceRoot, '.aw', 'runtime-config', 'generic.json'), 'utf8'),
+    );
+    if (genericSnapAfter.kind !== 'aw-command-runtime-config' || genericSnapAfter.scope !== 'platform'
+      || genericSnapAfter.platform !== 'generic'
+      || genericSnapAfter.effectiveValues?.subagentRetentionHours !== 24
+      || !genericSnapAfter.effectiveValues?.subagentCommands?.some((c) => c.key === 'probe-v8')) {
+      throw new AssertionFailure('V09a5 refreshed .aw/runtime-config/generic.json missing updated retention=24 or probe-v8', genericSnapAfter);
+    }
+
+    // V09b: Real 7-verb runtime via `aw command run staged/agent-subagent/generic --` + installedIdentity.platform === 'generic'
+    const subGeneric = (id, subArgs, opts = {}) => {
+      const out = execAw(id, ['command', 'run', 'staged/agent-subagent/generic', '--', ...subArgs], opts);
+      let payload = null;
+      if (subArgs.includes('--json')) {
+        try {
+          payload = JSON.parse(out.res.stdout);
+        } catch (err) {
+          throw new AssertionFailure(`${id}: generic subagent --json stdout was not valid JSON (${err.message})`, {
+            stdout: out.res.stdout.slice(0, 500),
+            stderr: out.res.stderr.slice(0, 500),
+          });
+        }
+      }
+      return { ...out, payload };
+    };
+
+    const gInspect = subGeneric('V09b1-generic-verb-inspect', ['inspect', '--executor', 'probe-v8', '--json'], { expectedExit: 0 });
+    if (gInspect.payload.source !== 'dynamic' || gInspect.payload.environment !== 'available'
+      || !gInspect.payload.models?.some((m) => m.id === 'probe-fast')) {
+      throw new AssertionFailure('V09b1 generic inspect --executor probe-v8 did not return expected dynamic models', gInspect.payload);
+    }
+    const gRun = subGeneric('V09b2-generic-verb-run-wait', [
+      'run', '--executor', 'probe-v8', '--model', 'probe-fast', '--name', 'generic-v8-sync',
+      '--prompt', 'GENERIC_V8_SYNC_OK', '--no-interactive', '--wait', '--json',
+    ], { expectedExit: 0 });
+    const gHandle = gRun.payload.run;
+    if (!gHandle || gRun.payload.state !== 'completed' || gRun.payload.answer !== 'complete'
+      || gRun.payload.text !== 'GENERIC_V8_SYNC_OK' || !gRun.payload.path) {
+      throw new AssertionFailure('V09b2 generic run --wait did not satisfy v8 contract', gRun.payload);
+    }
+    const gExecDir = path.dirname(gRun.payload.path);
+    const gOwner = JSON.parse(fs.readFileSync(path.join(gExecDir, 'owner.json'), 'utf8'));
+    const gCurrent = JSON.parse(fs.readFileSync(path.resolve(gExecDir, '..', '..', 'current.json'), 'utf8'));
+    if (gOwner.installedIdentity?.platform !== 'generic' || gCurrent.installedIdentity?.platform !== 'generic') {
+      throw new AssertionFailure('V09b2 durable run metadata did not record installedIdentity.platform === "generic"', {
+        ownerPlatform: gOwner.installedIdentity?.platform,
+        currentPlatform: gCurrent.installedIdentity?.platform,
+      });
+    }
+    const gRead = subGeneric('V09b3-generic-verb-read', ['read', '--run', gHandle, '--json'], { expectedExit: 0 });
+    if (gRead.payload.source !== 'live' || gRead.payload.text !== 'GENERIC_V8_SYNC_OK') {
+      throw new AssertionFailure('V09b3 generic read did not return expected answer text', gRead.payload);
+    }
+    const gList = subGeneric('V09b4-generic-verb-list', ['list', '--json'], { expectedExit: 0 });
+    if (!gList.payload.runs?.some((r) => r.run === gHandle && r.state === 'completed')) {
+      throw new AssertionFailure('V09b4 generic list missing completed generic run', gList.payload);
+    }
+    const gStop = subGeneric('V09b5-generic-verb-stop', ['stop', '--run', gHandle, '--json'], { expectedExit: 0 });
+    if (gStop.payload.local_stopped !== true) {
+      throw new AssertionFailure('V09b5 generic stop did not confirm local_stopped=true', gStop.payload);
+    }
+    const gLiveStart = subGeneric('V09b6-generic-verb-run-live', [
+      'run', '--executor', 'probe-v8', '--name', 'generic-v8-live', '--prompt', 'GENERIC_LIVE_INIT', '--json',
+    ], { expectedExit: 0 });
+    const gLiveHandle = gLiveStart.payload.run;
+    const gLiveWait1 = subGeneric('V09b7-generic-verb-wait-events', [
+      'wait', '--run', gLiveHandle, '--since', '0', '--timeout-ms', '15000', '--json',
+    ], { expectedExit: 0 });
+    const gLiveNextSince = gLiveWait1.payload.runs?.[0]?.next_since;
+    if (gLiveWait1.payload.status !== 'events' || typeof gLiveNextSince !== 'number'
+      || !gLiveWait1.payload.runs?.[0]?.events?.some((ev) => ev.text === 'READY_FOR_PARENT_INPUT')) {
+      throw new AssertionFailure('V09b7 generic wait --since 0 did not observe READY_FOR_PARENT_INPUT', gLiveWait1.payload);
+    }
+    const gLiveSend = subGeneric('V09b8-generic-verb-send', [
+      'send', '--run', gLiveHandle, '--text', 'GENERIC_PARENT_REPLY', '--json',
+    ], { expectedExit: 0 });
+    if (gLiveSend.payload.delivery !== 'queued') {
+      throw new AssertionFailure('V09b8 generic send did not return delivery=queued', gLiveSend.payload);
+    }
+    const gLiveWait2 = subGeneric('V09b9-generic-verb-wait-settled', [
+      'wait', '--run', gLiveHandle, '--mode', 'all', '--since', String(gLiveNextSince), '--timeout-ms', '15000', '--json',
+    ], { expectedExit: 0 });
+    if (gLiveWait2.payload.status !== 'settled' || gLiveWait2.payload.runs?.[0]?.state !== 'completed'
+      || gLiveWait2.payload.runs?.[0]?.text !== 'INTERACTIVE_FINAL:GENERIC_PARENT_REPLY') {
+      throw new AssertionFailure('V09b9 generic interactive run did not settle with parent reply', gLiveWait2.payload);
+    }
+
+    // V09c: Downstream staged/agent-explore on --target generic preserves external executor in candidate pool
+    const explorePoolConfig = {
+      scope: 'strict',
+      candidates: [
+        { executor: 'probe-v8', tiers: ['fast'] },
+        { executor: 'native', tiers: ['fast'] },
+      ],
+    };
+    execAw('V09c1-explore-config-set-generic-pool', [
+      'plugin', 'config', 'set', 'staged/agent-explore', 'explorePool',
+      '--context', 'project', '--platform', 'generic',
+      '--value-json', JSON.stringify(explorePoolConfig), '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.set' });
+    execAw('V09c2-explore-install-generic', [
+      'plugin', 'install', 'staged/agent-explore', '--scope', 'project', '--target', 'generic', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
+    const genericExploreSkillPath = path.join(sandbox.project, '.agents/skills/explore-facts/SKILL.md');
+    if (!fs.existsSync(genericExploreSkillPath)) {
+      throw new AssertionFailure('V09c2 staged/agent-explore generic install did not write explore-facts/SKILL.md');
+    }
+    const genericExploreBody = fs.readFileSync(genericExploreSkillPath, 'utf8');
+    if (!genericExploreBody.includes('`probe-v8`') || !genericExploreBody.includes('`scope: strict`')
+      || genericExploreBody.includes('{{aw.fragment')) {
+      throw new AssertionFailure('V09c2 generic explore-facts/SKILL.md did not preserve external executor probe-v8 and strict pool scope', {
+        hasProbeV8: genericExploreBody.includes('`probe-v8`'),
+        hasStrict: genericExploreBody.includes('`scope: strict`'),
+      });
+    }
+
+    // V09d: Offline `aw dev skill export --platform generic` degrades agent-subagent & agent-explore to pure native while rejecting static web-feedback
+    const exportSubagentDir = path.join(sandbox.root, 'offline-export-subagent-generic');
+    execAw('V09d1-offline-export-subagent-generic', [
+      'dev', 'skill', 'export', 'staged/agent-subagent',
+      '--platform', 'generic', '--scope', 'project', '--out', exportSubagentDir, '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.skill.export' });
+    const exportedSubagentFiles = walkRelativeFiles(exportSubagentDir);
+    const exportedSubagentSkillPath = path.join(exportSubagentDir, 'skills', 'spawn-subagent', 'SKILL.md');
+    if (!fs.existsSync(exportedSubagentSkillPath)
+      || exportedSubagentFiles.some((f) => f.endsWith('references/external-execution.md') || f.endsWith('references/communication.md'))) {
+      throw new AssertionFailure('V09d1 offline export of agent-subagent missed SKILL.md or retained external-execution/communication docs', {
+        exportedSubagentFiles,
+      });
+    }
+    for (const rel of exportedSubagentFiles) {
+      const content = fs.readFileSync(path.join(exportSubagentDir, rel), 'utf8');
+      if (content.includes('{{aw.command}}')) {
+        throw new AssertionFailure(`V09d1 offline exported agent-subagent file "${rel}" leaked {{aw.command}}`);
+      }
+    }
+    const exportedSubagentBody = fs.readFileSync(exportedSubagentSkillPath, 'utf8');
+    if (exportedSubagentBody.includes('probe-v8')
+      || !exportedSubagentBody.includes('generic-fast-model')
+      || !exportedSubagentBody.includes('legacy-*')) {
+      throw new AssertionFailure('V09d1 offline exported agent-subagent must strip external executors while retaining native static rules', {
+        hasProbeV8: exportedSubagentBody.includes('probe-v8'),
+        hasNativeAllow: exportedSubagentBody.includes('generic-fast-model'),
+        hasNativeDisabled: exportedSubagentBody.includes('legacy-*'),
+      });
+    }
+
+    const exportExploreDir = path.join(sandbox.root, 'offline-export-explore-generic');
+    execAw('V09d2-offline-export-explore-generic', [
+      'dev', 'skill', 'export', 'staged/agent-explore',
+      '--platform', 'generic', '--scope', 'project', '--out', exportExploreDir, '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.skill.export' });
+    const exportedExploreFiles = walkRelativeFiles(exportExploreDir);
+    const exportedExploreSkillPath = path.join(exportExploreDir, 'skills', 'explore-facts', 'SKILL.md');
+    if (!fs.existsSync(exportedExploreSkillPath)) {
+      throw new AssertionFailure('V09d2 offline export of agent-explore missed explore-facts/SKILL.md', { exportedExploreFiles });
+    }
+    for (const rel of exportedExploreFiles) {
+      const content = fs.readFileSync(path.join(exportExploreDir, rel), 'utf8');
+      if (content.includes('{{aw.command}}') || content.includes('{{aw.fragment')) {
+        throw new AssertionFailure(`V09d2 offline exported agent-explore file "${rel}" leaked unresolved placeholder`);
+      }
+    }
+    const exportedExploreBody = fs.readFileSync(exportedExploreSkillPath, 'utf8');
+    if (exportedExploreBody.includes('probe-v8')
+      || !exportedExploreBody.includes('`scope: prefer`')
+      || exportedExploreBody.includes('`scope: strict`')) {
+      throw new AssertionFailure('V09d2 offline exported agent-explore must strip external candidate and downgrade damaged strict pool to prefer', {
+        hasProbeV8: exportedExploreBody.includes('probe-v8'),
+        hasPrefer: exportedExploreBody.includes('`scope: prefer`'),
+        hasStrict: exportedExploreBody.includes('`scope: strict`'),
+      });
+    }
+
+    const exportWebFeedbackDir = path.join(sandbox.root, 'offline-export-web-feedback-generic');
+    const wfExportRejected = execAw('V09d3-offline-export-web-feedback-rejected', [
+      'dev', 'skill', 'export', 'staged/web-feedback',
+      '--platform', 'generic', '--scope', 'project', '--out', exportWebFeedbackDir, '--json',
+    ], { expectedExit: 1, expectedStatus: 'failed', expectedCommand: 'dev.skill.export' });
+    if (!wfExportRejected.json.diagnostics.some((d) => d.code === 'commandReferenceInvalid')
+      || fs.existsSync(exportWebFeedbackDir)) {
+      throw new AssertionFailure('V09d3 offline export of static command plugin web-feedback must fail closed with commandReferenceInvalid and zero output dir', {
+        diagnostics: wfExportRejected.json.diagnostics,
+        exportDirExists: fs.existsSync(exportWebFeedbackDir),
+      });
+    }
+
     const partAReport = {
       status: 'pass',
       guideArtifactDigest: guide.artifactDigest,
       acpPresets,
       agentGuideVerified: true,
       genericSkillDeployed: true,
-      genericManagedCommandOmitted: true,
+      genericManagedCommandVerified: true,
+      genericRetentionRevisionRefreshed: true,
+      genericSevenVerbsVerified: true,
+      genericInstalledIdentityPlatform: gOwner.installedIdentity.platform,
+      genericDownstreamExplorePoolVerified: true,
+      genericOfflineExportDegradationVerified: true,
+      staticWebFeedbackOfflineExportRejected: true,
       subagentRetentionHoursDefault: effectiveRetention,
     };
 
@@ -2165,79 +2561,7 @@ async function runSubagentV8(ctx) {
         );
       }
 
-      // V11: Author & install local kind: "command" Adapter v8 probe plugin (probe-local/probe-v8-adapter)
-      execAw('V11a-probe-catalog-create', [
-        'dev', 'catalog', 'create', '--workspace-root', sandbox.workspace,
-        '--owner-name', 'AW Verify', '--display-name', 'AW Probe V8 Catalog', '--json',
-      ], { cwd: sandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.create' });
-
-      const probeDir = path.join(sandbox.workspace, 'plugins', 'probe-v8-adapter');
-      fs.mkdirSync(path.join(probeDir, '.agents-plugin'), { recursive: true });
-      fs.mkdirSync(path.join(probeDir, 'commands'), { recursive: true });
-      writeJson(path.join(probeDir, '.agents-plugin', 'plugin.json'), {
-        schemaVersion: 4,
-        kind: 'command',
-        name: 'probe-v8-adapter',
-        version: '0.1.0',
-        description: 'Offline deterministic Adapter v8 verification probe',
-        marketplace: {
-          category: 'workflow',
-          strict: true,
-          policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
-        },
-        requires: {
-          aw: { capabilities: ['aw.command-plugin.v1', 'aw.managed-commands.v3', 'aw.plugin-manifest.v4'] },
-        },
-        command: {
-          sourceDir: './commands',
-          mode: 'static',
-          routes: {
-            subcommands: [
-              {
-                name: 'serve',
-                runner: 'node',
-                entry: 'adapter.mjs',
-                args: [],
-                contracts: [{ id: 'aw.subagent-adapter.v8', title: 'Probe V8 Adapter', defaultKey: 'probe-v8' }],
-              },
-            ],
-          },
-        },
-      });
-      writeProbeV8AdapterSource(path.join(probeDir, 'commands', 'adapter.mjs'));
-      fs.writeFileSync(path.join(probeDir, 'README.md'), '# Probe V8 Adapter\n\nDeterministic Adapter v8 probe.\n', 'utf8');
-
-      execAw('V11b-probe-validate', [
-        'dev', 'plugin', 'validate', probeDir, '--workspace-root', sandbox.workspace, '--json',
-      ], { cwd: sandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.plugin.validate' });
-      const probeBuild = execAw('V11c-probe-catalog-build', [
-        'dev', 'catalog', 'build', '--workspace-root', sandbox.workspace, '--json',
-      ], { cwd: sandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.build' });
-      const probeSnap = probeBuild.json.data?.outputRoot;
-      if (!probeSnap || !fs.existsSync(probeSnap)) {
-        throw new AssertionFailure('V11c probe-v8-adapter catalog build did not produce outputRoot');
-      }
-      execAw('V11d-probe-source-add', [
-        'source', 'add', 'probe-local', '--path', probeSnap, '--no-auto-check', '--yes', '--json',
-      ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.add' });
-      execAw('V11e-probe-source-sync', [
-        'source', 'sync', 'probe-local', '--yes', '--json',
-      ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.sync' });
-      execAw('V11f-probe-install', [
-        'plugin', 'install', 'probe-local/probe-v8-adapter', '--scope', 'user', '--yes', '--json',
-      ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
-      const probeShow = execAw('V11g-show-probe-command', [
-        'command', 'show', 'probe-local/probe-v8-adapter', '--json',
-      ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'command.show' });
-      const probeCommand = probeShow.json.data?.commands?.[0];
-      if (probeCommand?.availability !== 'ready' || probeCommand.pluginKind !== 'command'
-        || !probeCommand.revision || !probeCommand.resourceRoot || !fs.existsSync(probeCommand.resourceRoot)
-        || !probeCommand.contracts?.some(({ contract, route }) => contract?.id === 'aw.subagent-adapter.v8'
-          && route?.kind === 'subcommand' && route.name === 'serve')) {
-        throw new AssertionFailure('V11g standalone command plugin did not expose a ready Adapter v8 contract on disk', probeCommand);
-      }
-
-      // V12: Install staged/agent-subagent on the real detected native target (offline, zero auth)
+      // V12: Install staged/agent-subagent on the real detected native target (offline, zero auth); reuses probe-local/probe-v8-adapter from Part A
       const nativeScope = ['copilot', 'grok'].includes(selectedNativeTarget) ? 'user' : 'project';
       execAw('V12a-target-set-native', [
         'target', 'set', selectedNativeTarget, '--context', nativeScope, '--json',
@@ -2246,16 +2570,16 @@ async function runSubagentV8(ctx) {
         'plugin', 'install', 'staged/agent-subagent', '--scope', nativeScope, '--target', selectedNativeTarget, '--yes', '--json',
       ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
 
-      // V12c: Verify the seven public v8 routes and their materialized package.
+      // V12c: Verify the seven public v8 routes and preservation of both generic and native platform snapshots.
       const guideShow = execAw('V12c-show-subagent-command', [
         'command', 'show', 'staged/agent-subagent', '--json',
       ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'command.show' });
       const guideCmd = guideShow.json.data?.commands?.[0];
-      const expectedGuideSubcommands = ['inspect', 'list', 'read', 'run', 'send', 'stop', 'wait'];
       if (!guideCmd || guideCmd.availability !== 'ready' || !guideCmd.resourceRoot || !fs.existsSync(guideCmd.resourceRoot)
         || [...(guideCmd.subcommands ?? [])].sort().join(',') !== expectedGuideSubcommands.join(',')
-        || !guideCmd.runtimeConfigPlatforms?.includes(selectedNativeTarget)) {
-        throw new AssertionFailure('V12c staged/agent-subagent command show did not expose seven v8 routes and native runtimeConfigPlatform', guideCmd);
+        || !guideCmd.runtimeConfigPlatforms?.includes(selectedNativeTarget)
+        || !guideCmd.runtimeConfigPlatforms?.includes('generic')) {
+        throw new AssertionFailure('V12c staged/agent-subagent command show did not expose seven v8 routes and both native + generic runtimeConfigPlatforms', guideCmd);
       }
       for (const route of ['start', 'message']) {
         const removed = execAw(`V12d-neg-route-${route}-removed`, [
@@ -3148,10 +3472,37 @@ async function runSubagentV8(ctx) {
         }
       }
 
+      // V25: Cross-platform send from native platform to a live generic run MUST fail closed with platformMismatch
+      const xplatStart = subGeneric('V25a-xplat-generic-run-start', [
+        'run', '--executor', 'probe-v8', '--name', 'generic-xplat', '--prompt', 'GENERIC_XPLAT_INIT', '--json',
+      ], { expectedExit: 0 });
+      const xplatHandle = xplatStart.payload.run;
+      const xplatWait = subGeneric('V25b-xplat-generic-wait-ready', [
+        'wait', '--run', xplatHandle, '--since', '0', '--timeout-ms', '15000', '--json',
+      ], { expectedExit: 0 });
+      if (xplatWait.payload.status !== 'events'
+        || !xplatWait.payload.runs?.[0]?.events?.some((ev) => ev.text === 'READY_FOR_PARENT_INPUT')) {
+        throw new AssertionFailure('V25b generic cross-platform probe run did not reach running ready state', xplatWait.payload);
+      }
+      const xplatSend = sub('V25c-xplat-native-send-platform-mismatch', [
+        'send', '--run', xplatHandle, '--text', 'CROSS_PLATFORM_REJECT', '--json',
+      ], { expectedExit: 1 });
+      if (xplatSend.payload.error?.code !== 'platformMismatch'
+        || !String(xplatSend.payload.error?.message ?? '').includes('generic')) {
+        throw new AssertionFailure('V25c cross-platform send from native target to generic run must fail with platformMismatch', xplatSend.payload);
+      }
+      const xplatStop = subGeneric('V25d-xplat-generic-stop', [
+        'stop', '--run', xplatHandle, '--json',
+      ], { expectedExit: 0 });
+      if (xplatStop.payload.local_stopped !== true) {
+        throw new AssertionFailure('V25d failed to stop generic cross-platform probe run', xplatStop.payload);
+      }
+
       partBReport = {
         status: 'pass',
         nativeTarget: selectedNativeTarget,
         permissionsVerified,
+        crossPlatformSendMismatchVerified: true,
         introspectionResilience: {
           timeoutRetryAttempts: retryRecoverState.attempts,
           persistentTimeoutAttempts: timeoutCapState.attempts,
