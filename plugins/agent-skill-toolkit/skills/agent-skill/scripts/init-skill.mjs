@@ -7373,7 +7373,7 @@ import path2 from "node:path";
 
 // src/common.mjs
 import { constants, realpathSync } from "node:fs";
-import { lstat, open, opendir } from "node:fs/promises";
+import { lstat, open, opendir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 var SCAN_LIMITS = Object.freeze({

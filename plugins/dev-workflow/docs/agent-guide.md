@@ -31,7 +31,7 @@
 | 字段 | 消费入口与用途 | 推荐档位与选席策略 | 配置陷阱 |
 | --- | --- | --- | --- |
 | `verifyPool` | `dev-verify` 独立干净上下文实测验真（**1 席**） | 偏向 `standard`；UI/视觉与 CLI/API 可用 `useWhen` 分流，视觉核对避开纯文本模型 | 留空沿用 `agent-subagent` 路由与自省；推荐 `scope: "prefer"` |
-| `reviewPool` | `dev-review` 常规独立视角审查（**1 席**，与作者异构）与对抗实测破防（**2 席**，跨家族异构） | 常规偏向 `strong`；对抗偏向 `frontier` | **若设 `scope: "strict"` 且条目填了 `tiers`，必须同时覆盖 `strong` 与 `frontier`**（或留空 `tiers`），否则升级对抗实测时无可用条目；多席异构补位条目请留空 `useWhen` |
+| `reviewPool` | `dev-review` 常规独立视角审查（默认 **1 席**，按需多席拆分，与作者异构）与对抗实测破防（**2 席**，跨家族异构） | 常规偏向 `strong`；对抗偏向 `frontier` | **若设 `scope: "strict"` 且条目填了 `tiers`，必须同时覆盖 `strong` 与 `frontier`**（或留空 `tiers`），否则升级对抗实测时无可用条目；多席异构补位条目请留空 `useWhen` |
 
 - **配置顺序与动态建议**：
   1. 若要在候选池使用外部执行器，必须先在 `agent-subagent` 的 `subagentCommands` 中保存该 `key`（跨插件 `valueRef` 只读上游已保存配置，不读草稿），并执行 `agent-subagent` 的 `apply` 使其运行态命令包生效。

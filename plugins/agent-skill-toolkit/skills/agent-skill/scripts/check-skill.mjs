@@ -7372,7 +7372,7 @@ import path3 from "node:path";
 
 // src/common.mjs
 import { constants, realpathSync } from "node:fs";
-import { lstat, open, opendir } from "node:fs/promises";
+import { lstat, open, opendir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 var SCAN_LIMITS = Object.freeze({
@@ -7412,11 +7412,49 @@ async function assertPathChain(target, { missingLeaf = false } = {}) {
   }
   return lstat(absolute);
 }
+function trimInputPath(input) {
+  if (typeof input !== "string" || !input) throw new ToolError("io-error", "\u8DEF\u5F84\u4E0D\u80FD\u4E3A\u7A7A\u3002");
+  const root = path.parse(input).root;
+  const isSep = (ch) => ch === "/" || path.sep === "\\" && ch === "\\";
+  let trimmed = input;
+  while (trimmed.length > root.length) {
+    if (isSep(trimmed.at(-1))) {
+      trimmed = trimmed.slice(0, -1);
+    } else if (trimmed.endsWith(".") && trimmed.length - 1 > root.length && isSep(trimmed.at(-2))) {
+      trimmed = trimmed.slice(0, -2);
+    } else if (root && trimmed === `${root}.`) {
+      trimmed = root;
+    } else {
+      break;
+    }
+  }
+  return { trimmed, root };
+}
 async function resolveRoot(input) {
-  const target = path.resolve(input);
-  const stat = await assertPathChain(target);
-  if (!stat.isDirectory()) throw new ToolError("unsafe-path", "\u6839\u8DEF\u5F84\u5FC5\u987B\u662F\u666E\u901A\u76EE\u5F55\u3002");
-  return target;
+  const { trimmed, root } = trimInputPath(input);
+  let leafStat;
+  try {
+    leafStat = await lstat(trimmed);
+  } catch (error) {
+    throw new ToolError("io-error", `\u8DEF\u5F84\u65E0\u6CD5\u8BFB\u53D6\uFF08${error.code ?? "I/O"}\uFF09\u3002`);
+  }
+  if (leafStat.isSymbolicLink()) throw new ToolError("unsafe-path", "\u6839\u8DEF\u5F84\u672C\u8EAB\u4E0D\u80FD\u662F\u7B26\u53F7\u94FE\u63A5\u3002");
+  if (!leafStat.isDirectory()) throw new ToolError("unsafe-path", "\u6839\u8DEF\u5F84\u5FC5\u987B\u662F\u666E\u901A\u76EE\u5F55\u3002");
+  const leaf = trimmed === root ? "" : path.basename(trimmed);
+  let canonicalTarget;
+  try {
+    if (!leaf || leaf === "." || leaf === "..") {
+      canonicalTarget = await realpath(trimmed);
+    } else {
+      const canonicalParent = await realpath(path.dirname(trimmed));
+      canonicalTarget = path.join(canonicalParent, leaf);
+    }
+  } catch (error) {
+    throw new ToolError("io-error", `\u8DEF\u5F84\u65E0\u6CD5\u8BFB\u53D6\uFF08${error.code ?? "I/O"}\uFF09\u3002`);
+  }
+  const stat = await assertPathChain(canonicalTarget);
+  if (!stat.isDirectory() || !sameNode(stat, leafStat)) throw new ToolError("unsafe-path", "\u6839\u8DEF\u5F84\u5728\u89E3\u6790\u671F\u95F4\u53D1\u751F\u53D8\u5316\u3002");
+  return canonicalTarget;
 }
 function scanState(root, diagnostics, limits = SCAN_LIMITS) {
   return {
@@ -9092,8 +9130,8 @@ function baseReport(target) {
   };
 }
 async function checkSkill(input, { limits } = {}) {
-  const report = baseReport(path3.resolve(input));
   const root = await resolveRoot(input);
+  const report = baseReport(root);
   const state = scanState(root, report.diagnostics, limits);
   await enumerateTree(state);
   const main2 = state.nodes.get("SKILL.md");
