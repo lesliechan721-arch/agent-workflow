@@ -82,7 +82,6 @@
       "tests/integration/skill-eval-command.test.ts": 15.52,
       "tests/integration/skipped-command-permissions.test.ts": 15.465,
       "tests/integration/target-availability-cli.test.ts": 0.563,
-      "tests/integration/tui-catalog-source-v4.test.tsx": 63.158,
       "tests/integration/workspace-authoring.test.ts": 17.66,
       "tests/integration/write-commands-catalog.test.ts": 12.545,
       "tests/integration/write-commands-cleanup-dependencies.test.ts": 41.54,
@@ -98,8 +97,7 @@
       "tests/integration/write-commands-native-recovery.test.ts": 67.986,
       "tests/integration/write-commands-public-plugins-isolation.test.ts": 38.729,
       "tests/integration/write-commands-public-plugins.test.ts": 57.366,
-      "tests/integration/write-commands-retirement.test.ts": 43.023,
-      "tests/integration/write-commands-tui.test.ts": 30.599
+      "tests/integration/write-commands-retirement.test.ts": 43.023
     },
     "darwin": {
       "tests/integration/agent-reference-install.test.ts": 6.994,
@@ -178,8 +176,6 @@
       "tests/integration/skill-eval-command.test.ts": 11.919,
       "tests/integration/skipped-command-permissions.test.ts": 5.668,
       "tests/integration/target-availability-cli.test.ts": 3.121,
-      "tests/integration/tui-catalog-source-v4.test.tsx": 31.539,
-      "tests/integration/tui-subagent-guided-setup.test.tsx": 35.263,
       "tests/integration/workspace-authoring.test.ts": 16.959,
       "tests/integration/write-commands-catalog.test.ts": 8.822,
       "tests/integration/write-commands-cleanup-dependencies.test.ts": 22.349,
@@ -195,8 +191,7 @@
       "tests/integration/write-commands-native-recovery.test.ts": 40.406,
       "tests/integration/write-commands-public-plugins-isolation.test.ts": 19.158,
       "tests/integration/write-commands-public-plugins.test.ts": 44.357,
-      "tests/integration/write-commands-retirement.test.ts": 25.548,
-      "tests/integration/write-commands-tui.test.ts": 18.158
+      "tests/integration/write-commands-retirement.test.ts": 25.548
     },
     "linux": {
       "tests/integration/agent-reference-install.test.ts": 9.172,
@@ -275,8 +270,6 @@
       "tests/integration/skill-eval-command.test.ts": 12.937,
       "tests/integration/skipped-command-permissions.test.ts": 8.771,
       "tests/integration/target-availability-cli.test.ts": 3.651,
-      "tests/integration/tui-catalog-source-v4.test.tsx": 33.161,
-      "tests/integration/tui-subagent-guided-setup.test.tsx": 47.288,
       "tests/integration/workspace-authoring.test.ts": 18.753,
       "tests/integration/write-commands-catalog.test.ts": 6.819,
       "tests/integration/write-commands-cleanup-dependencies.test.ts": 20.475,
@@ -292,8 +285,7 @@
       "tests/integration/write-commands-native-recovery.test.ts": 44.234,
       "tests/integration/write-commands-public-plugins-isolation.test.ts": 23.719,
       "tests/integration/write-commands-public-plugins.test.ts": 46.216,
-      "tests/integration/write-commands-retirement.test.ts": 24.678,
-      "tests/integration/write-commands-tui.test.ts": 16.502
+      "tests/integration/write-commands-retirement.test.ts": 24.678
     }
   }
 }

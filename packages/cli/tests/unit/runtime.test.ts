@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { PassThrough, Readable } from 'node:stream';
+import { PassThrough } from 'node:stream';
 
 import fs from 'fs-extra';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -112,25 +112,27 @@ describe('command runtime', () => {
     }
   });
 
-  it('uses the injected prompt output sink instead of stdout', async () => {
-    const { createReadlinePrompt } = await import('../../src/commands/runtime.js');
-    const input = Readable.from(['\n']);
-    const output: string[] = [];
-    const prompt = createReadlinePrompt({
-      input,
-      outputSink: {
+  it('provides an unavailable prompt by default even in an interactive TTY context', async () => {
+    const { createCliExecutionContext } = await import('../../src/commands/runtime.js');
+    const stdin = new PassThrough() as PassThrough & { isTTY?: boolean };
+    const stdout = new PassThrough() as PassThrough & { isTTY?: boolean };
+    stdin.isTTY = true;
+    stdout.isTTY = true;
+
+    const context = createCliExecutionContext({
+      stdin,
+      stdout,
+      interactive: true,
+      promptOutputSink: {
         isTTY: true,
-        write: (text) => output.push(text),
+        write: vi.fn(),
       },
+      env: process.env,
     });
 
-    await expect(prompt.confirm!({ message: '继续吗？', defaultValue: true })).resolves.toEqual({
-      action: 'select',
-      cancelled: false,
-      value: true,
-    });
-
-    expect(output.join('')).toContain('继续吗？');
+    await expect(context.prompt.confirm!({ message: 'Continue?' })).rejects.toThrow('Interactive prompt is not available');
+    await expect(context.prompt.input!({ message: 'Value' })).rejects.toThrow('Interactive prompt is not available');
+    await expect(context.prompt.password!({ message: 'Secret' })).rejects.toThrow('Interactive prompt is not available');
   });
 
   it('treats prompt interactivity as stdin, stdout, and prompt output TTY', async () => {
@@ -191,223 +193,6 @@ describe('command runtime', () => {
       stdoutIsTty: false,
       promptOutputIsTty: true,
       interactiveEnabled: false,
-    });
-  });
-
-  it('rejects fake config prompt results that select a scope outside the allowed candidates', async () => {
-    const { validateCliConfigPromptResult } = await import('../../src/commands/runtime.js');
-
-    expect(() => validateCliConfigPromptResult(
-      {
-        allowedScopes: ['user'],
-        schema: {
-          token: {
-            type: 'string',
-            sensitive: true,
-          },
-        },
-      },
-      {
-        selectedScope: 'project',
-        updates: {},
-        updatedKeys: [],
-      },
-    )).toThrow('Unsupported config scope "project"');
-  });
-
-  it('hides sensitive string input from the prompt output sink', async () => {
-    const { createReadlinePrompt } = await import('../../src/commands/runtime.js');
-    const input = Readable.from(['hunter2\n']);
-    const output: string[] = [];
-    const prompt = createReadlinePrompt({
-      input,
-      outputSink: {
-        isTTY: true,
-        write: (text) => output.push(text),
-      },
-    });
-
-    const result = await prompt.configurePlugin!({
-      pluginName: 'secret-plugin',
-      schema: {
-        token: {
-          type: 'string',
-          label: 'API token',
-          required: true,
-          sensitive: true,
-        },
-      },
-      initialScope: 'user',
-      allowedScopes: ['user'],
-    });
-
-    expect(result).toMatchObject({
-      selectedScope: 'user',
-      updates: {
-        token: 'hunter2',
-      },
-      updatedKeys: ['token'],
-      cancelled: false,
-    });
-    expect(output.join('')).toContain('API token');
-    expect(output.join('')).not.toContain('hunter2');
-  });
-
-  it('renders the all-platform install choice in Chinese', async () => {
-    const { createReadlinePrompt } = await import('../../src/commands/runtime.js');
-    const input = Readable.from(['3\n']);
-    const output: string[] = [];
-    const prompt = createReadlinePrompt({
-      input,
-      outputSink: {
-        isTTY: true,
-        write: (text) => output.push(text),
-      },
-    });
-
-    await expect(prompt.selectPlatform!({
-      available: ['codex', 'claude', 'both'],
-      defaultValue: 'both',
-    })).resolves.toBe('both');
-
-    expect(output.join('')).toContain('全部支持平台');
-  });
-
-  it('allows the readline config prompt to edit an existing optional key', async () => {
-    const { createReadlinePrompt } = await import('../../src/commands/runtime.js');
-    const input = new PassThrough() as PassThrough & { isTTY?: boolean };
-    input.isTTY = true;
-    const output: string[] = [];
-    let selectedKey = false;
-    let answeredValue = false;
-    const prompt = createReadlinePrompt({
-      input,
-      outputSink: {
-        isTTY: true,
-        write: (text) => {
-          output.push(text);
-          if (!selectedKey && text.includes('直接回车跳过')) {
-            selectedKey = true;
-            queueMicrotask(() => input.write('1\n'));
-          } else if (!answeredValue && text.includes('Retries（当前：1）:')) {
-            answeredValue = true;
-            queueMicrotask(() => input.write('2\n'));
-          }
-        },
-      },
-    });
-
-    const result = await prompt.configurePlugin!({
-      pluginName: 'optional-plugin',
-      schema: {
-        retries: {
-          type: 'number',
-          label: 'Retries',
-        },
-      },
-      initialScope: 'user',
-      allowedScopes: ['user'],
-      currentValues: {
-        retries: 1,
-      },
-      requiredKeys: [],
-    });
-    input.end();
-
-    expect(result).toMatchObject({
-      selectedScope: 'user',
-      updates: {
-        retries: 2,
-      },
-      updatedKeys: ['retries'],
-      cancelled: false,
-    });
-    expect(output.join('')).toContain('Retries（当前：1）');
-  });
-
-  it('returns the actual boolean from a closed legacy prompt enum', async () => {
-    const { createReadlinePrompt } = await import('../../src/commands/runtime.js');
-    const prompt = createReadlinePrompt({
-      input: Readable.from(['1\n']),
-      outputSink: { isTTY: true, write: vi.fn() },
-    });
-
-    await expect(prompt.configurePlugin!({
-      pluginName: 'boolean-plugin',
-      schema: {
-        enabled: { type: 'boolean', required: true, enum: [true] },
-      },
-      initialScope: 'user',
-      allowedScopes: ['user'],
-    })).resolves.toMatchObject({
-      updates: { enabled: true },
-      updatedKeys: ['enabled'],
-      cancelled: false,
-    });
-  });
-
-  it('maps menu shortcuts to stable navigation results while preserving text input', async () => {
-    const { createReadlinePrompt } = await import('../../src/commands/runtime.js');
-    const createPrompt = (answer: string) => createReadlinePrompt({
-      input: Readable.from([answer]),
-      outputSink: {
-        isTTY: true,
-        write: vi.fn(),
-      },
-    });
-    const menuChoices = [
-      { value: 'first', label: 'First' },
-      { value: 'menu-back', label: '返回', role: 'back' as const },
-      { value: 'menu-exit', label: '退出', role: 'exit' as const },
-    ];
-
-    await expect(createPrompt('b\n').select!({
-      message: '选择功能',
-      choices: menuChoices,
-    })).resolves.toMatchObject({
-      action: 'back',
-      cancelled: false,
-    });
-    await expect(createPrompt('q\n').select!({
-      message: '选择功能',
-      choices: menuChoices,
-    })).resolves.toMatchObject({
-      action: 'exit',
-      cancelled: false,
-    });
-    await expect(createPrompt('\u001B\n').select!({
-      message: '选择功能',
-      choices: menuChoices,
-    })).resolves.toMatchObject({
-      action: 'back',
-      cancelled: false,
-    });
-    await expect(createPrompt('\u0003\n').select!({
-      message: '选择功能',
-      choices: menuChoices,
-    })).resolves.toMatchObject({
-      action: 'exit',
-      cancelled: false,
-    });
-
-    await expect(createPrompt('b\n').input!({ message: 'Value' })).resolves.toMatchObject({
-      action: 'select',
-      cancelled: false,
-      value: 'b',
-    });
-    await expect(createPrompt('q\n').input!({ message: 'Value' })).resolves.toMatchObject({
-      action: 'select',
-      cancelled: false,
-      value: 'q',
-    });
-    await expect(createPrompt('b\n').password!({ message: 'Secret' })).resolves.toMatchObject({
-      action: 'select',
-      cancelled: false,
-      value: 'b',
-    });
-    await expect(createPrompt('\u001B\n').input!({ message: 'Value' })).resolves.toMatchObject({
-      action: 'cancel',
-      cancelled: true,
     });
   });
 

@@ -85,7 +85,7 @@ describe('platform configuration diagnostic lifecycle', () => {
       data: { changes: { requirements: 'none', sources: 'none', outputs: 'none' } } } });
     expect(await observeIntent(location)).toEqual(intentBefore);
     expect(invalidBlocked.payload.nextActions).not.toContainEqual(expect.objectContaining({ argv: expect.arrayContaining(['plugin', 'sync']) }));
-    // The shared plan/execute entry used by TUI must likewise preserve Intent;
+    // The shared plan/execute entry must likewise preserve Intent;
     // a policy-excluded target does not make an otherwise blocked install actionable.
     await writePreferences(location, { ...createEmptyPreferences(), targets: ['claude', 'generic'],
       exclusions: [{ plugin: 'team/demo', target: 'generic' }] });

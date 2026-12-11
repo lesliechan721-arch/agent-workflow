@@ -98,12 +98,18 @@ describe('public CLI presentation boundary', () => {
     expect((await invoke(['--version', '--json'], tty)).stdout).not.toContain('\x1b[');
   });
 
-  it('accepts display options at the bare entry and advertises them only for non-passthrough commands', async () => {
-    const bare = await invoke(['--no-color', '--no-progress'], { interactive: false });
-    expect(bare.code).toBe(3);
-    expect(bare.stdout).toContain('! BLOCKED  tui');
-    expect(bare.stdout).toContain('[interactiveTerminalRequired]');
-    expect(bare.stderr).toBe('');
+  it('accepts display options on public commands and advertises them only for non-passthrough commands', async () => {
+    const bareHelp = await invoke(['--no-color', '--no-progress', '--help'], { interactive: false });
+    expect(bareHelp.code).toBe(0);
+    expect(bareHelp.stdout).toContain('Usage: aw');
+    expect(bareHelp.stdout).not.toContain('\x1b[');
+    expect(bareHelp.stderr).toBe('');
+    const blocked = await invoke(['plugin', 'list', '--no-color', '--no-progress'], { interactive: false });
+    expect(blocked.code).toBe(3);
+    expect(blocked.stdout).toContain('! BLOCKED  plugin list');
+    expect(blocked.stdout).toContain('[sourceActiveUnavailable]');
+    expect(blocked.stdout).not.toContain('\x1b[');
+    expect(blocked.stderr).toBe('');
     const flags = (output: string) => JSON.parse(output).data.options.map((option: { flags: string }) => option.flags);
     const help = await invoke(['--help', '--json']);
     expect(flags(help.stdout)).toContain('--no-color');

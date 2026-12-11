@@ -3,7 +3,6 @@ import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.
 import { describe, beforeEach, expect, it, vi } from 'vitest';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
 import { promises as nodeFs } from 'node:fs';
-import { render } from 'ink-testing-library';
 import { runPublicLifecycle } from '../../src/commands/public-lifecycle.js';
 import { inventoryCatalogSourceReferences } from '../../src/utils/catalog-source-references.js';
 import * as pluginConfig from '../../src/utils/plugin-config.js';
@@ -18,8 +17,6 @@ import {
   type RemovedPluginCleanupPreparation,
 } from '../../src/commands/rebuild-command.js';
 import { createScopeContext } from '../../src/intent/scope-context.js';
-import { createCliExecutionContext } from '../../src/commands/runtime.js';
-import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import path from 'node:path';
 import fs from 'fs-extra';
@@ -1177,7 +1174,7 @@ describe('five namespaced write commands', () => {
     { mode: 'owned-force', force: true, intentOnly: false },
     { mode: 'intent-only-normal', force: false, intentOnly: true },
   ] as const)(
-    'retires through scoped TUI Review after the Active Catalog drops the plugin ($mode)',
+    'retires through scoped prepareRetire after the Active Catalog drops the plugin ($mode)',
     async ({ force, intentOnly }) => {
       const isolation = getCurrentSourceTestIsolation();
       const sourceRoot = path.join(
@@ -1276,20 +1273,14 @@ describe('five namespaced write commands', () => {
       expect(status.inventory).toContainEqual(expect.objectContaining({
         pluginId: 'team/demo', blockers: expect.arrayContaining([expect.objectContaining({ code: 'pluginUnavailable' })]),
       }));
-      const dependencies = createTuiControllerDependencies(createCliExecutionContext({
-        cwd: isolation.layout.fixtureCwd,
-        env: isolation.env,
-        nativeCliRunner: runtime.nativeCliRunner,
-        interactive: false,
-      }));
-      const review = await dependencies.prepareScopedTask({ kind: 'retire', scope: 'project',
-        selector: 'team/demo', targets: ['codex'], deleteConfig: force },
-      new AbortController().signal);
-      expect(review.kind).toBe('retire');
-      const execution = await dependencies.executeScopedTask(review);
-      expect(execution).toMatchObject({ kind: 'recovery', receipt: {
+      const review = await prepareRetire({
+        scope: 'project', cwd: isolation.layout.fixtureCwd, env: isolation.env,
+        selector: 'team/demo', targets: ['codex'], deleteConfig: force, yes: true,
+      }, { env: isolation.env, nativeCliRunner: runtime.nativeCliRunner });
+      const execution = await executeRetire(review);
+      expect(execution).toMatchObject({
         command: 'intent:retire', ok: true, declarationChanged: true, configChanged: force,
-      } });
+      });
 
       await expect(readFixtureRequirements(projectIntentLocation)).resolves.toMatchObject({
         schemaVersion: 3,
@@ -1312,7 +1303,7 @@ describe('five namespaced write commands', () => {
       })).resolves.toMatchObject(force ? { state: 'missing', exists: false, values: {} } : { values: { retained: true } });
       expect(await fs.pathExists(resolvePluginConfigStorePath({ sourceId: 'team', pluginName: 'demo',
         scope: 'project', cwd: isolation.layout.fixtureCwd, env: isolation.env }))).toBe(!force);
-      expect(await fs.pathExists(ownedRole), JSON.stringify(execution.receipt)).toBe(false);
+      expect(await fs.pathExists(ownedRole), JSON.stringify(execution)).toBe(false);
       await expect(fs.readFile(preferencesPath)).resolves.toEqual(preferencesBefore);
       await expect(readPluginConfigStore({
         sourceId: 'team', sourceIdentity, pluginName: 'other', scope: 'user',

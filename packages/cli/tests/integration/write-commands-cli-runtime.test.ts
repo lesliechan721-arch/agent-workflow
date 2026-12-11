@@ -7,13 +7,10 @@ import { writePreferences, createEmptyPreferences } from '../../src/intent/deplo
 import { observeIntent } from '../../src/intent/intent-store.js';
 import { buildRebuildReceiptJson } from '../../src/output/command-receipt.js';
 import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
-import { createCliExecutionContext } from '../../src/commands/runtime.js';
-import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 import { runCli } from '../../src/index.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import path from 'node:path';
 import fs from 'fs-extra';
-import { projectExecutionDiagnostics } from '../../src/tui/diagnostic-projection.js';
 import { createCatalogSnapshotFixture, createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { createCommandTestTiming } from '../helpers/command-timing.js';
 import { readCatalogSourcesConfigSnapshot } from '../../src/utils/catalog-sources.js';
@@ -861,20 +858,16 @@ describe('five namespaced write commands', () => {
       expectedDigest: snapshot.digest,
       env: isolation.env,
     });
-    const dependencies = createTuiControllerDependencies(createCliExecutionContext({
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      interactive: false,
-      nativeCliRunner: (await createCodexNativeTestRuntime(isolation)).nativeCliRunner,
-    }));
+    const nativeCliRunner = (await createCodexNativeTestRuntime(isolation)).nativeCliRunner;
     const selectors = ['first/alpha', 'first/omega', 'second/beta'];
-    const installPlan = await dependencies.prepareScopedTask!({
-      kind: 'recovery', scope: 'project', command: 'install', selectors,
-    }, new AbortController().signal);
-    const installed = await dependencies.executeScopedTask!(installPlan);
-    expect(installed).toMatchObject({ kind: 'recovery', receipt: { ok: true, scope: 'project' } });
-    if (installed.kind !== 'recovery') throw new Error('Expected recovery receipt.');
-    expect(installed.receipt.targetResults.map((target) => [target.pluginId, target.execution]))
+    const recoveryOptions = {
+      scope: 'project' as const, context: 'project' as const, cwd: isolation.layout.fixtureCwd,
+      env: isolation.env, cliVersion: '1.0.0', nativeCliRunner,
+    };
+    const installPlan = await prepareRecovery('install', selectors, recoveryOptions, { env: isolation.env, nativeCliRunner });
+    const installed = await executeRecovery(installPlan, { yes: true });
+    expect(installed).toMatchObject({ ok: true, scope: 'project' });
+    expect(installed.targetResults.map((target) => [target.pluginId, target.execution]))
       .toEqual(expect.arrayContaining(selectors.map((pluginId) => [pluginId, 'applied'])));
     await expect(readFixtureRequirements({
       scope: 'project', cwd: isolation.layout.fixtureCwd, env: isolation.env,
@@ -882,13 +875,10 @@ describe('five namespaced write commands', () => {
       roots: selectors.map((pluginId) => ({ pluginId })),
     });
 
-    const syncPlan = await dependencies.prepareScopedTask!({
-      kind: 'recovery', scope: 'project', command: 'sync', selectors,
-    }, new AbortController().signal);
-    const synced = await dependencies.executeScopedTask!(syncPlan);
-    expect(synced).toMatchObject({ kind: 'recovery', receipt: { ok: true, scope: 'project' } });
-    if (synced.kind !== 'recovery') throw new Error('Expected recovery receipt.');
-    expect(synced.receipt.targetResults.map((target) => [target.pluginId, target.observation]))
+    const syncPlan = await prepareRecovery('sync', selectors, recoveryOptions, { env: isolation.env, nativeCliRunner });
+    const synced = await executeRecovery(syncPlan, { yes: true });
+    expect(synced).toMatchObject({ ok: true, scope: 'project' });
+    expect(synced.targetResults.map((target) => [target.pluginId, target.observation]))
       .toEqual(expect.arrayContaining(selectors.map((pluginId) => [pluginId, 'verified'])));
     // This combines two source groups and both install/sync. Windows hosted
     // execution exceeded the generic 15s runner limit; performance has its own gate.
@@ -1046,15 +1036,11 @@ describe('five namespaced write commands', () => {
     expect(runtime.installed.has(nativeId)).toBe(true);
     await expect(snapshotRegularTree(codexLayout.packageRoot)).resolves.toEqual(packageBeforeFailure);
     expect((await readCodexConfigFile(configPath)).snapshot.marketplaces[marketplaceName]).toBeDefined();
-    const diagnostics = projectExecutionDiagnostics(failed, 'reinstall').diagnostics;
-    expect(diagnostics).toContainEqual(expect.objectContaining({
-      code: 'writeFailed', stage: 'native.write', omitted: { reason: 'unsupportedFormat' },
-    }));
     // A nonzero host exit cannot prove no mutation. Keep the exact unfinished effect for recovery.
     expect(failed.rebuildResults.flatMap((result) => result.deploymentReceipts ?? []).flatMap((receipt) => receipt.effects))
       .toEqual(expect.arrayContaining([expect.objectContaining({ status: 'unknown', mutation: 'possible',
         diagnostics: [expect.objectContaining({ code: 'platformMutationFailed' })] })]));
-    expect(JSON.stringify(diagnostics)).not.toContain('private native failure');
+    expect(JSON.stringify(buildRebuildReceiptJson('reinstall', failed))).not.toContain('private native failure');
 
     failRemove = false;
     runtime.nativeCliRunner.mockClear();

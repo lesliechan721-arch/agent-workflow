@@ -7,7 +7,7 @@ import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import path from 'node:path';
 import fs from 'fs-extra';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { buildOperationReviewProjection } from '../../src/tui/operation-review-planner.js';
+import { describeManagedCommandRouteReview } from '../../src/output/managed-command-review-text.js';
 import { listManagedCommandPackages } from '../../src/utils/managed-command-store.js';
 import { commandRuntimeConfigSnapshotPath } from '../../src/utils/managed-command-snapshots.js';
 import {
@@ -236,11 +236,11 @@ describe('five namespaced write commands', () => {
       }
       const preview = await installWriteCommand([guideSelector], { cwd: isolation.layout.fixtureCwd, platform: 'codex', scope: 'project' }, { ...runtime, previewOperationPlan: true });
       expect(preview.operationPlan, JSON.stringify(preview.targetResults)).toBeDefined();
-      const review = buildOperationReviewProjection({ intent: { kind: 'pluginWrite', action: 'install', pluginId: 'team/agent-subagent', platform: 'codex', scope: 'project' }, evidence: { catalog: { configDigest: 'fixture', compositeDigest: 'fixture' }, operationPlan: preview.operationPlan } });
-      expect(review.changes).toContainEqual(expect.objectContaining({
-        title: '命令路由与审批',
-        description: expect.stringContaining(`aw command run ${guideSelector}/codex -- run`),
-      }));
+      const commandAction = preview.operationPlan!.actions.find((action) => action.kind === 'syncManagedCommandPackage');
+      expect(commandAction).toBeDefined();
+      expect(describeManagedCommandRouteReview(commandAction!.routeReview)).toContainEqual(
+        expect.stringContaining(`aw command run ${guideSelector}/codex -- run`),
+      );
       const installed = await runPublic(['plugin', 'install', guideSelector, '--scope', 'project', '--target', 'codex', '--yes']);
       expect(installed, JSON.stringify(installed)).toMatchObject({ exitCode: 0, payload: { schemaVersion: 2, status: 'success' } });
       if (platform === 'claude') {
@@ -259,12 +259,11 @@ describe('five namespaced write commands', () => {
       expect([...guideCommand.subcommands].sort()).toEqual(['inspect', 'list', 'read', 'run', 'send', 'stop', 'wait']);
       const allowedRun = ['aw', 'command', 'run', `${guideSelector}/codex`, '--', 'run'];
       const allowedRead = ['aw', 'command', 'run', `${guideSelector}/codex`, '--', 'read'];
-      expect(review.changes).toContainEqual(expect.objectContaining({
-        title: expect.stringMatching(/^Codex 权限规则/u), description: expect.stringContaining(JSON.stringify(allowedRun)),
-      }));
-      expect(review.changes).toContainEqual(expect.objectContaining({
-        title: expect.stringMatching(/^Codex 权限规则/u), description: expect.stringContaining(JSON.stringify(allowedRead)),
-      }));
+      const codexPermissions = preview.operationPlan!.deploymentPlans!
+        .flatMap((plan) => plan.evidence.managedCommandReview?.permissions ?? [])
+        .filter((entry) => entry.kind === 'codex-rules');
+      expect(codexPermissions).toContainEqual(expect.objectContaining({ content: expect.stringContaining(JSON.stringify(allowedRun)) }));
+      expect(codexPermissions).toContainEqual(expect.objectContaining({ content: expect.stringContaining(JSON.stringify(allowedRead)) }));
       const parseRules = async (fileName: string) => {
         const content = await fs.readFile(path.join(isolation.layout.fixtureCwd, '.codex/rules', fileName), 'utf8');
         return [...content.matchAll(/prefix_rule\(pattern = (\[.*\]), decision = "allow"\)/gu)]

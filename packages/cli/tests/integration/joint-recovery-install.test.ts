@@ -9,9 +9,6 @@ import type { RebuildCommandRuntime } from '../../src/commands/rebuild-command.j
 import { runPublicPluginStatus } from '../../src/commands/public-plugin-query.js';
 import { runPublicLifecycle } from '../../src/commands/public-lifecycle.js';
 import { runCliEntry } from '../helpers/cli-entry.js';
-import { createCliExecutionContext } from '../../src/commands/runtime.js';
-import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
-import { TuiController } from '../../src/tui/controller.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { writeIntent, observeIntent, resolveIntentPath } from '../../src/intent/intent-store.js';
@@ -225,7 +222,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     expect(await positions()).toEqual(expected);
   }, 60000);
 
-  it.each([false, true])('keeps exact TUI pairs and their provider in Review and recovery (provider excluded=%s)', async (blocked) => {
+  it.each([false, true])('keeps exact target pairs and their provider in recovery planning and execution (provider excluded=%s)', async (blocked) => {
     const value = await fixture(false, ['opencode', 'generic'], { a: ['d'], b: [], d: [] });
     const project = { ...value.options, scope: 'project' as const };
     const intent = await observeIntent(project);
@@ -236,39 +233,34 @@ describe('joint recovery through real Catalog and owned outputs', () => {
       targets: ['opencode', 'generic', 'grok'], exclusions: [...exclusions] };
     await writePreferences(project, { ...policy,
       exclusions: [...exclusions, ...(blocked ? [{ plugin: 'team/d', target: 'opencode' as const }] : [])] });
-    const tui = new TuiController(createTuiControllerDependencies(createCliExecutionContext({ ...value.options, interactive: false })));
-    onTestFinished(() => tui.dispose());
     const pairs = [{ pluginId: 'team/a', agent: 'opencode' }, { pluginId: 'team/b', agent: 'generic' }] as const;
-    const prepare = async (exact: Array<{ pluginId: string; agent: 'opencode' | 'generic' | 'grok' }>) => {
-      const reviewed = await tui.prepareScopedTask({ kind: 'recovery', command: 'sync', scope: 'project',
-        selectors: exact.map((pair) => pair.pluginId), targets: exact.map((pair) => pair.agent), exactTargets: exact,
+    const prepare = async (exact: Array<{ pluginId: string; agent: 'opencode' | 'generic' | 'grok' }>) =>
+      prepareRecovery('sync', exact.map((pair) => pair.pluginId), {
+        ...value.options,
+        scope: 'project',
+        context: 'project',
+        targets: exact.map((pair) => pair.agent),
+        exactTargets: exact.map((pair) => ({ ...pair, scope: 'project' as const })),
       });
-      if (reviewed.kind !== 'recovery') throw new Error('Expected recovery Review');
-      return reviewed;
-    };
-    const review = await prepare([...pairs]);
-    const executed = await tui.executeScopedTask(review);
-    if (executed.kind !== 'recovery') throw new Error('Expected recovery receipt');
+    const plan = await prepare([...pairs]);
+    const executed = await executeRecovery(plan, { yes: true });
     const keys = (receipt: RecoveryReceipt) => receipt.targetResults.map((item) => [item.pluginId, item.agent, item.scope]);
     const expected = [
       ...(!blocked ? [['team/d', 'opencode', 'project']] : []),
       ['team/a', 'opencode', 'project'], ['team/b', 'generic', 'project'],
     ];
-    expect(keys(review.plan.receipt)).toEqual(expected);
-    expect(keys(executed.receipt)).toEqual(expected);
-    const history = tui.listOperationHistory();
-    expect(history).toHaveLength(1);
-    expect(tui.getOperationDiagnostic(history[0]!.recordId)?.targets.map((item) => [item.pluginId, item.platform, item.scope])).toEqual(expected);
-    expect(executed.receipt.targetResults.at(-1)).toMatchObject({ execution: 'applied', observation: 'verified' });
+    expect(keys(plan.receipt)).toEqual(expected);
+    expect(keys(executed)).toEqual(expected);
+    expect(executed.targetResults.at(-1)).toMatchObject({ execution: 'applied', observation: 'verified' });
     await expect(fs.readFile(path.join(value.projectRoot, 'b', 'SKILL.md'), 'utf8')).resolves.toContain('Use b.');
-    expect(executed.receipt.ok).toBe(!blocked);
-    const remaining = executed.receipt.remainingTargets.map(({ pluginId, agent, scope }) => ({ pluginId, agent, scope }));
+    expect(executed.ok).toBe(!blocked);
+    const remaining = executed.remainingTargets.map(({ pluginId, agent, scope }) => ({ pluginId, agent, scope }));
     expect(remaining).toEqual(blocked ? [{ ...pairs[0], scope: 'project' }] : []);
     if (blocked) {
-      expect(executed.receipt.targetResults[0]).toMatchObject({ execution: 'not-run', observation: 'unknown', content: 'unknown',
+      expect(executed.targetResults[0]).toMatchObject({ execution: 'not-run', observation: 'unknown', content: 'unknown',
         blockers: [expect.objectContaining({ code: 'dependencyExcluded', pluginId: 'team/d' })] });
-      expect(executed.receipt.recoveryActions).toEqual([
-        'aw target include team/d --target opencode', expect.stringContaining('only the Project location for team/a on opencode'),
+      expect(executed.recoveryActions).toEqual([
+        'aw target include team/d --target opencode', expect.stringContaining('Project location for team/a on opencode'),
       ]);
       const cli = await runPublicLifecycle('sync', ['team/a'], { ...value.options, context: 'user', targets: ['opencode'] });
       expect(cli).toMatchObject({ status: 'blocked', data: { changes: { preferences: 'none', outputs: 'none' },
@@ -277,22 +269,22 @@ describe('joint recovery through real Catalog and owned outputs', () => {
         { argv: ['aw', 'plugin', 'sync', 'team/a', '--context', 'user', '--target', 'opencode'] },
       ] });
       // The other exact pair remains independently complete while this exclusion still exists.
-      expect(await tui.executeScopedTask(await prepare([pairs[1]]))).toMatchObject({ receipt: { ok: true } });
+      expect(await executeRecovery(await prepare([pairs[1]]), { yes: true })).toMatchObject({ ok: true });
       await writePreferences(project, policy);
       const retry = await prepare([pairs[0]]);
-      const recovered = await tui.executeScopedTask(retry);
-      expect(recovered).toMatchObject({ kind: 'recovery', receipt: { ok: true, remainingTargets: [],
+      const recovered = await executeRecovery(retry, { yes: true });
+      expect(recovered).toMatchObject({ ok: true, remainingTargets: [],
         targetResults: [
           { pluginId: 'team/d', agent: 'opencode', scope: 'project', requiredBy: ['team/a'], relation: 'dependency' },
           { pluginId: 'team/a', agent: 'opencode', scope: 'project' },
-        ] } });
+        ] });
     } else {
       const skipped = await prepare([{ pluginId: 'team/b', agent: 'grok' }, { pluginId: 'team/a', agent: 'generic' }]);
-      expect(await tui.executeScopedTask(skipped)).toMatchObject({ receipt: { ok: true, remainingTargets: [],
+      expect(await executeRecovery(skipped, { yes: true })).toMatchObject({ ok: true, remainingTargets: [],
         targetResults: [
           { pluginId: 'team/b', agent: 'grok', satisfaction: 'unsupported', execution: 'no-op' },
           { pluginId: 'team/a', agent: 'generic', satisfaction: 'excluded', execution: 'no-op' },
-        ] } });
+        ] });
     }
     expect(await fs.pathExists(value.nativeSkill('opencode', 'user', 'a'))).toBe(false);
   }, 30000);
@@ -623,7 +615,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     expect(await fs.pathExists(userSkill)).toBe(true);
     expect(await readRecoveryStatus(project)).toMatchObject({ allSatisfied: true, inSync: true });
 
-    // 2. Exact project-scope target sync (TUI "同步当前项目的使用位置").
+    // 2. Exact project-scope target sync.
     await seedDuplicate();
     const exactSync = await runRecovery('sync', ['team/d'], {
       ...project, targets: ['opencode'],
@@ -634,7 +626,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     expect(await fs.pathExists(userSkill)).toBe(true);
     expect(await readRecoveryStatus(project)).toMatchObject({ allSatisfied: true, inSync: true });
 
-    // 3. Full sync prepared with scope='user' in project context (TUI targets/agent sync).
+    // 3. Full sync prepared with scope='user' in project context.
     await seedDuplicate();
     const userScopedSync = await runRecovery('sync', [], { ...project, scope: 'user' });
     expect(userScopedSync.ok, JSON.stringify(userScopedSync.errors)).toBe(true);

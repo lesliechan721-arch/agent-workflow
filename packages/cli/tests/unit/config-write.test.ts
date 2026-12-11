@@ -9,7 +9,7 @@ import type { PluginMeta } from '../../src/types.js';
 import { applyPluginConfig, applyPluginConfigWrite, disposePluginConfigApply, preparePluginConfigApply,
   resetPluginConfigWithHelper } from '../../src/utils/plugin-config-write.js';
 import { patchPluginConfigStore, readPluginConfigStore, resolveConfigRead,
-  resolvePluginConfigStorePath, setAtomicConfigBeforeRenameHookForTests, toCliConfigPromptSchema,
+  resolvePluginConfigStorePath, setAtomicConfigBeforeRenameHookForTests,
   writePluginConfigStore } from '../../src/utils/plugin-config.js';
 import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
 import * as materialization from '../../src/utils/managed-command-materialization.js';
@@ -259,8 +259,14 @@ describe('configuration saves and explicit apply', () => {
       expect.objectContaining({ key: 'optional', value: null, source: 'missing', sourceLayer: null }),
       expect.objectContaining({ key: 'required', value: null, source: 'missing', sourceLayer: null }),
     ]));
-    const prompts = toCliConfigPromptSchema(compilePluginConfigDefinition(f.plugin.manifest.config!).fields);
-    expect(prompts.enabled?.enum).toEqual([false]);
+    const compiled = compilePluginConfigDefinition(f.plugin.manifest.config!);
+    expect(compiled.fields.enabled).toMatchObject({
+      type: 'boolean',
+      choices: { allowCustom: false, presets: [{ id: 'off', title: 'Disabled', value: false }] },
+    });
+    await expect(applyPluginConfigWrite({ ...f.options, request: { updates: { enabled: true } } })).rejects.toThrow();
+    await expect(applyPluginConfigWrite({ ...f.options, request: { updates: { enabled: false } } }))
+      .resolves.toMatchObject({ configWrite: 'succeeded', updatedKeys: ['enabled'] });
   });
 });
 

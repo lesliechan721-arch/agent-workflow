@@ -366,7 +366,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     expect(await readRecoveryStatus(project)).toMatchObject({ allSatisfied: true, inSync: true, extraObserved: [] });
   }, 30000);
 
-  // Test Value Gate: prepareRecovery+executeRecovery (TUI/runRecovery path) must block and preserve
+  // Test Value Gate: prepareRecovery+executeRecovery (runRecovery path) must block and preserve
   // Project Intent when a foreign User directory blocks the Project->User replacement.
   it('blocks prepareRecovery+executeRecovery without mutating Project Intent when replacement collides with a foreign User directory', async () => {
     const value = await fixture(false, ['opencode'], { b: ['d'], d: [] });
