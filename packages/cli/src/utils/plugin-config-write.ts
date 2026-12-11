@@ -964,7 +964,7 @@ export async function applyPluginConfigWrite(
           throw error;
         }
         // Preserve reference classification through the same redaction boundary as the
-        // public error text; saved credentials may not be present in the TUI draft.
+        // public error text; saved credentials may not be present in the caller's patch.
         const safeError = (error instanceof PluginConfigReferenceBlockedError
           ? new PluginConfigReferenceBlockedError(error.blockers.map((blocker) => blocker.kind === 'unreadable'
             ? { kind: 'unreadable', location: redactText(blocker.location) }

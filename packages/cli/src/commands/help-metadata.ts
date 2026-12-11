@@ -557,9 +557,4 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     effects: ['Removes the development source configuration. Affected references or recovery by exact source ID may require --yes.'],
     examples: [['aw', 'dev', 'source', 'deactivate', '--workspace-root', '.']],
   },
-  tui: {
-    description: 'Open the interactive console',
-    rules: ['Requires an interactive terminal. --json is available only with --help.'],
-    examples: [['aw', 'tui']],
-  },
 };

@@ -36,8 +36,6 @@ import type {
   ConfigCatalogSource,
 } from './catalog-operation-context.js';
 import type {
-  CliConfigPromptOptions,
-  CliConfigPromptSchema,
   CommandExecutionContext,
 } from '../commands/runtime.js';
 import type {
@@ -261,29 +259,6 @@ export interface RequiredPluginConfigPreflightResult {
   checked: number;
   prompted: number;
   written: Array<{ pluginName: string; scope: Scope; updatedKeys: string[] }>;
-}
-
-export interface PluginConfigFormFieldModel {
-  key: string;
-  type: Exclude<PluginConfigSchemaField['type'], 'object' | 'array' | 'set'>;
-  label: string;
-  description?: string;
-  required: boolean;
-  sensitive: boolean;
-  defaultValue?: string | number | boolean;
-  enumValues?: Array<string | number | boolean>;
-  min?: number;
-  max?: number;
-  configured: boolean;
-  currentValue?: string | number | boolean;
-}
-
-export interface PluginConfigFormModel {
-  pluginName: string;
-  allowedScopes: Scope[];
-  initialScope: Scope;
-  requiredKeys: string[];
-  fields: PluginConfigFormFieldModel[];
 }
 
 export interface ResolvedConfigRead {
@@ -2134,125 +2109,6 @@ export function createPluginConfigSchemaIdentity(
     }))
     .digest('hex');
   return `${manifest.name}:${hash}`;
-}
-
-function cliConfigPromptEnumValues(
-  field: Exclude<PluginConfigSchemaField, { type: 'object' | 'array' | 'set' }>,
-): Array<string | number | boolean> | undefined {
-  if (!field.choices) return undefined;
-  const values: Array<string | number | boolean> = field.choices.presets
-    .map((preset) => preset.value);
-  if (field.type !== 'boolean') {
-    return field.choices.allowCustom ? undefined : values;
-  }
-  if (field.choices.allowCustom) {
-    for (const value of [true, false]) {
-      if (!values.includes(value)) values.push(value);
-    }
-  }
-  return values;
-}
-
-export function toCliConfigPromptSchema(schema: PluginConfigSchema['fields']): CliConfigPromptSchema {
-  const promptSchema: CliConfigPromptSchema = {};
-  for (const [key, field] of Object.entries(schema)) {
-    if (field.type === 'object' || field.type === 'array' || field.type === 'set') continue;
-    promptSchema[key] = {
-      type: field.type,
-      label: field.title ?? key,
-      description: field.description,
-      required: field.required,
-      sensitive: field.sensitive,
-      default: field.default,
-      enum: cliConfigPromptEnumValues(field),
-      min: field.type === 'number' ? field.validation?.minimum : undefined,
-      max: field.type === 'number' ? field.validation?.maximum : undefined,
-    };
-  }
-  return promptSchema;
-}
-
-export function createPluginConfigFormModel(options: {
-  pluginName?: string;
-  manifest: NormalizedPluginManifest;
-  effective: ResolvedEffectivePluginConfig;
-  initialScope: Scope;
-  allowedScopes?: Scope[];
-}): PluginConfigFormModel {
-  const schema = options.effective.schema;
-  if (!schema) {
-    throw new PluginConfigSchemaResolutionError('configSchemaUnavailable', `Plugin "${options.pluginName ?? options.manifest.name}" does not declare an AW config schema.`);
-  }
-
-  const requiredKeys = [...new Set(
-    options.effective.issues
-      .filter((issue) => issue.type === 'missing-required' || issue.type === 'invalid-config')
-      .map((issue) => issue.key),
-  )];
-  const fields: PluginConfigFormFieldModel[] = Object.entries(schema).flatMap(([key, field]) => {
-    if (field.type === 'object' || field.type === 'array' || field.type === 'set') return [];
-    return [{
-      key,
-      type: field.type,
-      label: field.title ?? key,
-      description: field.description,
-      required: field.required === true,
-      sensitive: field.sensitive === true,
-      defaultValue: field.default,
-      enumValues: cliConfigPromptEnumValues(field),
-      min: field.type === 'number' ? field.validation?.minimum : undefined,
-      max: field.type === 'number' ? field.validation?.maximum : undefined,
-      configured: options.effective.values[key] !== undefined,
-      currentValue: field.sensitive
-        ? undefined
-        : options.effective.values[key] as string | number | boolean | undefined,
-    }];
-  });
-
-  return {
-    pluginName: options.pluginName ?? options.manifest.name,
-    allowedScopes: ['user'],
-    initialScope: 'user',
-    requiredKeys,
-    fields,
-  };
-}
-
-export function toCliConfigPromptOptions(model: PluginConfigFormModel): CliConfigPromptOptions {
-  const currentValues: Record<string, string | number | boolean | undefined> = {};
-  const configuredKeys: string[] = [];
-
-  for (const field of model.fields) {
-    if (field.configured) {
-      configuredKeys.push(field.key);
-    }
-    if (field.currentValue !== undefined) {
-      currentValues[field.key] = field.currentValue;
-    }
-  }
-
-  return {
-    pluginName: model.pluginName,
-    schema: Object.fromEntries(model.fields.map((field) => [
-      field.key,
-      {
-        type: field.type,
-        label: field.label,
-        description: field.description,
-        required: field.required,
-        sensitive: field.sensitive,
-        default: field.defaultValue,
-        enum: field.enumValues,
-        min: field.min,
-        max: field.max,
-      },
-    ])) satisfies CliConfigPromptSchema,
-    initialScope: model.initialScope,
-    allowedScopes: [...model.allowedScopes],
-    currentValues,
-    configuredKeys,
-    requiredKeys: [...model.requiredKeys],
-  };
 }
 
 export function formatPluginConfigSetRecoveryCommand(
