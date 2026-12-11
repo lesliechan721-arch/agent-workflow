@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readFile, readdir, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { FeedbackError, normalizeBatch, renderMarkdown } from './schema.mjs';
 
 const pendingWrites = new Map();
-const BATCH_FILE = /^batch-\d{3,}\.json$/;
+const BATCH_FILE = /^batch-(\d{3,})\.json$/;
 const BATCH_ARTIFACT = /^\.?batch-(\d{3,})\.(?:json|md|reserve|json\.pending|md\.pending)$/;
 
 export async function removeFile(path) {
@@ -15,7 +16,20 @@ export async function removeFile(path) {
   }
 }
 
-export async function writeAtomic(path, contents, mode = 0o600) {
+const WIN_TRANSIENT_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+
+export async function retryWinTransient(action, { platform = process.platform, retries = 6, retryDelayMs = 15 } = {}) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await action();
+    } catch (error) {
+      if (platform !== 'win32' || !WIN_TRANSIENT_CODES.has(error?.code) || attempt >= retries) throw error;
+      await delay(retryDelayMs * attempt);
+    }
+  }
+}
+
+export async function writeAtomic(path, contents, mode = 0o600, { platform = process.platform, renamer = rename, retryDelayMs = 15 } = {}) {
   const temporary = path + '.' + randomUUID() + '.tmp';
   const handle = await open(temporary, 'wx', mode);
   try {
@@ -24,20 +38,176 @@ export async function writeAtomic(path, contents, mode = 0o600) {
     } finally {
       await handle.close();
     }
-    await rename(temporary, path);
+    await retryWinTransient(() => renamer(temporary, path), { platform, retryDelayMs });
   } finally {
     await removeFile(temporary);
   }
 }
 
 export async function batchCount(out) {
-  try {
-    return (await readdir(join(out, 'batches'), { withFileTypes: true }))
-      .filter((entry) => entry.isFile() && BATCH_FILE.test(entry.name)).length;
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    return 0;
+  return (await scanBatchFiles(out)).length;
+}
+
+function normalizeIntervals(rawIntervals) {
+  if (rawIntervals.length === 0) return [];
+  const sorted = rawIntervals
+    .map(([start, end]) => [start, end])
+    .sort((left, right) => left[0] - right[0] || left[1] - right[1]);
+  const merged = [sorted[0]];
+  for (let i = 1; i < sorted.length; i++) {
+    const [start, end] = sorted[i];
+    const last = merged[merged.length - 1];
+    if (start <= last[1] + 1) {
+      if (end > last[1]) last[1] = end;
+    } else {
+      merged.push([start, end]);
+    }
   }
+  return merged;
+}
+
+export function formatBatchCursor(sequencesOrIntervals) {
+  const raw = [];
+  for (const item of sequencesOrIntervals) {
+    raw.push(Array.isArray(item) ? item : [item, item]);
+  }
+  const merged = normalizeIntervals(raw);
+  return 'v1:' + merged.map(([start, end]) => (start === end ? String(start) : `${start}-${end}`)).join(',');
+}
+
+export function parseBatchCursor(token) {
+  if (typeof token !== 'string' || !token.startsWith('v1:')) {
+    throw new FeedbackError('invalidArguments', '--cursor 格式无效，请使用以 v1: 开头的游标（如 v1: 或 v1:1-2）。');
+  }
+  const body = token.slice(3);
+  if (body === '') return [];
+  const parts = body.split(',');
+  if (parts.length > 4096) {
+    throw new FeedbackError('invalidArguments', '--cursor 分段数量超出上限。');
+  }
+  const raw = [];
+  for (const part of parts) {
+    const match = /^(\d+)(?:-(\d+))?$/.exec(part);
+    if (!match) {
+      throw new FeedbackError('invalidArguments', '--cursor 格式无效，请使用以 v1: 开头的游标（如 v1: 或 v1:1-2）。');
+    }
+    const start = Number(match[1]);
+    const end = match[2] === undefined ? start : Number(match[2]);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end) {
+      throw new FeedbackError('invalidArguments', '--cursor 包含非法区间。');
+    }
+    raw.push([start, end]);
+  }
+  return normalizeIntervals(raw);
+}
+
+export function cursorHas(intervals, sequence) {
+  for (const [start, end] of intervals) {
+    if (sequence < start) return false;
+    if (sequence <= end) return true;
+  }
+  return false;
+}
+
+export function mergeCursorIntervals(intervals, sequences) {
+  return normalizeIntervals([...intervals, ...sequences.map((seq) => [seq, seq])]);
+}
+
+export async function scanBatchFiles(output) {
+  const out = resolve(output);
+  let entries;
+  try {
+    entries = await readdir(join(out, 'batches'), { withFileTypes: true });
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+  return entries
+    .map((entry) => {
+      if (!entry.isFile()) return null;
+      const match = BATCH_FILE.exec(entry.name);
+      if (!match) return null;
+      return {
+        batchId: entry.name.slice(0, -'.json'.length),
+        sequence: Number(match[1]),
+      };
+    })
+    .filter(Boolean)
+    .sort((left, right) => left.sequence - right.sequence);
+}
+
+export async function readBatchEntries(output, entries) {
+  const out = resolve(output);
+  const batches = [];
+  const corruptedBatches = [];
+  const observedSequences = [];
+  for (const { batchId, sequence } of entries) {
+    const { jsonPath, markdownPath } = batchPaths(out, batchId);
+    let text;
+    try {
+      text = await readFile(jsonPath, 'utf8');
+    } catch (error) {
+      if (error.code === 'ENOENT') continue;
+      observedSequences.push(sequence);
+      corruptedBatches.push({
+        batchId,
+        jsonPath,
+        reason: error.message || '无法读取批次文件。',
+      });
+      continue;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch (error) {
+      observedSequences.push(sequence);
+      corruptedBatches.push({
+        batchId,
+        jsonPath,
+        reason: '批次 JSON 语法损坏：' + (error.message || 'parse error'),
+      });
+      continue;
+    }
+    if (
+      !parsed
+      || typeof parsed !== 'object'
+      || Array.isArray(parsed)
+      || parsed.batchId !== batchId
+      || !Array.isArray(parsed.annotations)
+    ) {
+      observedSequences.push(sequence);
+      corruptedBatches.push({
+        batchId,
+        jsonPath,
+        reason: '批次 JSON 结构无效或 batchId 不匹配。',
+      });
+      continue;
+    }
+    observedSequences.push(sequence);
+    const hasMarkdown = await stat(markdownPath).then((info) => info.isFile(), () => false);
+    const attachmentCount = parsed.annotations.reduce(
+      (sum, item) => sum + (Array.isArray(item?.attachments) ? item.attachments.length : 0),
+      0,
+    );
+    batches.push({
+      batchId,
+      jsonPath,
+      markdownPath: hasMarkdown ? markdownPath : null,
+      submittedAt: typeof parsed.submittedAt === 'string' ? parsed.submittedAt : null,
+      source: typeof parsed.source === 'string' ? parsed.source : null,
+      revision: parsed.revision ?? null,
+      annotationCount: parsed.annotations.length,
+      attachmentCount,
+      preference: parsed.preference ?? null,
+      summaryNote: typeof parsed.summaryNote === 'string' ? parsed.summaryNote : null,
+    });
+  }
+  return { batches, corruptedBatches, observedSequences };
+}
+
+export async function listBatches(output) {
+  const files = await scanBatchFiles(output);
+  return (await readBatchEntries(output, files)).batches;
 }
 
 function batchPaths(out, batchId) {

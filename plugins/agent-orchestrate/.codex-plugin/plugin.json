@@ -1,6 +1,6 @@
 {
   "name": "agent-orchestrate",
-  "version": "0.1.0-beta.3",
+  "version": "0.1.0-beta.4",
   "description": "面向任意工作的通用多代理并发编排：提供平行分片覆盖与同题竞速聚合（orchestrate-swarm）以及多候选竞争与手工嫁接融合（orchestrate-arena），零必填配置，经统一候选池与 agent-subagent 路由协作。",
   "interface": {
     "displayName": "Agent Orchestrate",

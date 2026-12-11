@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "kind": "host",
   "name": "web-feedback",
-  "version": "0.1.0-beta.1",
+  "version": "0.1.0-beta.2",
   "description": "为网页与多候选原型收集批注和图片反馈，保存为本地只读批次。",
   "marketplace": {
     "category": "workflow",
@@ -60,6 +60,12 @@
             "argsPrefix": [
               "receiver",
               "status"
+            ]
+          },
+          {
+            "argsPrefix": [
+              "receiver",
+              "wait"
             ]
           }
         ]

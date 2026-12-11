@@ -25,4 +25,4 @@
 - 遵循 `agent-subagent` 统一裁决优先级（任务禁外发最高，基座 `routingMode=native-only` 全局拦外部）；已配置 `explorePool` 时遵循其 `scope`（`strict` 全不可用且无池内兜底时停报缺口，`prefer` 允许缺口落入基座补位）；使用外部执行器时的材料访问、网络和费用遵守本次任务授权与 `agent-subagent` 配置。
 - 除在原生平台安装 1 条极简主会话触发规则外，不注册原生专属 Agent 角色，全平台统一通过 `spawn-subagent` 委派。
 
-完整执行规范与子代理提示词模板见 [SKILL.md](SKILL.md)。
+完整执行规范见 [SKILL.md](SKILL.md)，子代理不变执行指令见 [assets/worker-instructions.md](assets/worker-instructions.md)。

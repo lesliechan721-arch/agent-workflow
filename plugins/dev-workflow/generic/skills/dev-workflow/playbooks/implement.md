@@ -42,7 +42,7 @@
    - **Tier 0/1 与串行切片**：直接复用主工作树，不建 worktree。
    - **同波并发写入（≥2 张就绪切片并行写代码）**：**读取 `references/parallel-worktree.md`**，严格执行先决基线提交门禁（不满足则退回主工作树串行）、临时 worktree 隔离、绝对路径与回执兜底、冲突升级及合入后集成复验清理。
 4. **多代理委派与编排协作**：
-   - **常规切片实现**：经 `spawn-subagent`（默认中性执行角色、全新干净上下文）采用 `assets/implementation-task-template.md` 派发；4 档模型选型交由 `spawn-subagent` 单真相源裁定，调用方传入领域与复杂度提示及已落盘文件指针。涉及行为新增或修改的切片须在回执中显式二选一（交付对应新增、更新或复用的有效行为测试及红/绿证据，或写明命中 `dev-tdd` 跳过条件的理由与替代实测）；若改动改变了既有 `verify-*` 依赖的公开契约，将其纳入本波消费者同步更新（严禁削弱断言换绿灯）。
+   - **常规切片实现**：经 `spawn-subagent`（全新干净上下文）采用 `assets/implementation-task-template.md` 派发；4 档模型选型交由 `spawn-subagent` 单真相源裁定，调用方传入领域与复杂度提示及已落盘文件指针。涉及行为新增或修改的切片须在回执中显式二选一（交付对应新增、更新或复用的有效行为测试及红/绿证据，或写明命中 `dev-tdd` 跳过条件的理由与替代实测）；若改动改变了既有 `verify-*` 依赖的公开契约，将其纳入本波消费者同步更新（严禁削弱断言换绿灯）。
    - **执行状态登记（Tier 1/2 外派必做）**：凡派发切片子代理（无论串行或并发），派发时在 `plan.md` 将该切片置 `Status: in_progress` 并登记 `Active Executions`；worker 退出并完成核验对账后（无论 `VERIFIED`、驳回还是中止），立即从 `Active Executions` 移出对应条目并更新 `Status`。
    - **批量覆盖或同题竞速**：调用 `orchestrate-swarm`（确定性机械批改优先 `Build the Lever`）。
    - **高代价多方案分歧**：调用 `orchestrate-arena`。

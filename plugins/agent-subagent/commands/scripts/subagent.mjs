@@ -131,10 +131,37 @@ function checkTextOptions(text, file, option) {
   }
 }
 
+function normalizeTextOptionArgs(argv) {
+  const normalized = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--') {
+      normalized.push(...argv.slice(i));
+      break;
+    }
+    const next = argv[i + 1];
+    if (
+      (arg === '--prompt' || arg === '--text')
+      && next !== undefined
+      && next.startsWith('-')
+      && next !== '-'
+      && next !== '--'
+      && next !== '-h'
+      && !/^--[A-Za-z0-9][A-Za-z0-9_-]*(?:=.*)?$/u.test(next)
+    ) {
+      normalized.push(`${arg}=${next}`);
+      i += 1;
+      continue;
+    }
+    normalized.push(arg);
+  }
+  return normalized;
+}
+
 export function parseCommand(argv) {
   const helpHint = Object.hasOwn(allowed, argv[0]) ? `Use ${argv[0]} --help for this command.` : 'Use --help for the current commands.';
   let parsed;
-  try { parsed = parseArgs({ args: argv, allowPositionals: true, strict: true, tokens: true, options }); }
+  try { parsed = parseArgs({ args: normalizeTextOptionArgs(argv), allowPositionals: true, strict: true, tokens: true, options }); }
   catch (error) {
     const unknownOption = error?.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION'
       ? error.message?.match(/Unknown option '(--?[A-Za-z0-9][A-Za-z0-9_-]{0,63})'/u)?.[1]
