@@ -22,7 +22,7 @@ import {
   type CommandRoutes,
   type CommandRouteContract,
   type PluginKind,
-  type PlatformName,
+  type PlatformTarget,
   type CommandLaunch,
   type ProducerIdentity,
   type InstalledCommandProducer,
@@ -72,7 +72,7 @@ export interface ManagedCommandPackageView {
     contract: CommandRouteContract;
   }>;
   runtimeConfigScope: 'platform' | 'common' | null;
-  runtimeConfigPlatforms: PlatformName[];
+  runtimeConfigPlatforms: PlatformTarget[];
   requiresPlatformContext: boolean | null;
   nativeTools: NativeToolClosure | null;
 }

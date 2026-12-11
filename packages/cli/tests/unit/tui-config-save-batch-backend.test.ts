@@ -3,7 +3,9 @@ import fs from 'fs-extra';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { getCommandPackageId, normalizeCommandRoutes, normalizePluginCommand } from '@lesliechan721/aw-plugin-core/manifest';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
+import { syncManagedCommandPackage } from '../../src/utils/managed-command-store.js';
 import type { RecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { createCliExecutionContext } from '../../src/commands/runtime.js';
 import type { PluginMeta } from '../../src/types.js';
@@ -17,6 +19,7 @@ import {
   replaceCatalogSourcesConfig,
 } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
+import { calculateCatalogSourceIdentity } from '../../src/utils/catalog-source-identity.js';
 import {
   readPluginConfigStore,
   writePluginConfigStore,
@@ -355,5 +358,153 @@ describe('TUI multi-profile config save backend', () => {
     });
     expect(codex.values).toEqual({ rules: { level: 'strict', token: 'codex-secret' } });
     expect(claude.values).toEqual({ mode: 'external-change' });
+  });
+
+  // Test Value Gate: TUI configSave and configSaveBatch must forward generic targets and
+  // platform-scoped command packages to applyPluginConfigWrite instead of dropping them.
+  it('forwards generic targets and generic command packages during TUI configSave and configSaveBatch', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const cwd = isolation.layout.fixtureCwd;
+    const env = isolation.env;
+    await fs.ensureDir(path.join(cwd, '.git'));
+    await setTargets({ scope: 'user', cwd, env }, ['codex', 'generic']);
+    const sourceRoot = path.join(cwd, 'generic-tui-config-source');
+    const pluginRoot = path.join(sourceRoot, 'plugins', 'demo');
+    await fs.outputFile(path.join(pluginRoot, 'tools', 'main.mjs'), 'export {};\n');
+    await fs.outputFile(path.join(pluginRoot, 'scripts', 'render.mjs'), `
+console.log(JSON.stringify({ version: 3, components: [{
+  id: 'demo', kind: 'skill', name: 'demo',
+  content: { files: {
+    'SKILL.md': { text: '---\\nname: demo\\ndescription: Demo.\\n---\\nBody.\\n' },
+    'README.md': { text: '# Demo\\n' },
+  } },
+}], omitted: [], unmet: [] }));
+`);
+    await createCatalogSnapshotFixture(sourceRoot, 'demo', [], 'demo\n', (manifest) => {
+      manifest.platforms = ['codex', 'generic'];
+      manifest.skills = undefined;
+      manifest.requires = { aw: { capabilities: ['aw.managed-commands.v3', 'aw.managed-commands-generic.v1'] } };
+      manifest.scripts = { artifacts: { render: { runner: 'node', path: './scripts/render.mjs' } } };
+      manifest.artifacts = { configKeys: ['mode'], scopes: ['user'] };
+      manifest.config = {
+        schemaVersion: 5,
+        fields: {
+          mode: { type: 'string', title: 'Mode', default: 'fast' },
+          retention: { type: 'number', title: 'Retention', default: 12 },
+        },
+      };
+      manifest.command = normalizePluginCommand({
+        sourceDir: './tools',
+        mode: 'static',
+        runtimeConfig: { scope: 'platform', keys: ['mode', 'retention'] },
+        routes: { fallback: { runner: 'node', entry: 'main.mjs' } },
+      }, manifest);
+    });
+    const initial = await readCatalogSourcesConfigSnapshot(env);
+    const source = { id: 'team', type: 'path' as const, primary: true, path: sourceRoot };
+    await replaceCatalogSourcesConfig({
+      config: { schemaVersion: 2, sources: [source] },
+      expectedDigest: initial.digest, env,
+    });
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
+    const producer = { sourceId: 'team', sourceIdentity: await calculateCatalogSourceIdentity(source), pluginName: 'demo' };
+    const packageId = getCommandPackageId(producer);
+    const cmdSrc = path.join(cwd, 'cmd-src');
+    await fs.outputFile(path.join(cmdSrc, 'main.mjs'), 'export {};\n');
+    await fs.ensureDir(path.join(cmdSrc, '.aw'));
+    await fs.copyFile(new URL('../../authoring/assets/command-runtime-config.mjs', import.meta.url), path.join(cmdSrc, '.aw', 'command-runtime-config.mjs'));
+    const sourceContentDigest = `sha256:${'a'.repeat(64)}`;
+    for (const platform of ['codex', 'generic'] as const) {
+      await fs.outputJson(path.join(cmdSrc, '.aw', 'runtime-config', `${platform}.json`), {
+        schemaVersion: 1, kind: 'aw-command-runtime-config', scope: 'platform', producer,
+        pluginVersion: '1.0.0', sourceContentDigest, platform,
+        allowedKeys: ['mode', 'retention'], effectiveValues: { mode: 'fast', retention: 12 },
+      });
+    }
+    await syncManagedCommandPackage({
+      producer,
+      sourceDirectory: cmdSrc,
+      env,
+      record: {
+        schemaVersion: 3, pluginKind: 'host', producer, pluginVersion: '1.0.0', sourceContentDigest,
+        runtimeConfigScope: 'platform', runtimeConfigKeys: ['mode', 'retention'],
+        runtimeConfigPlatforms: ['codex', 'generic'],
+        routes: normalizeCommandRoutes({ fallback: { runner: 'node', entry: 'main.mjs' } }),
+      },
+    });
+    const genericTarget = {
+      pluginId: 'team/demo', agent: 'generic' as const, scope: 'user' as const,
+      delivery: { kind: 'agent-skills' as const, platform: 'generic' as const },
+      execution: 'not-run' as const, observation: 'verified' as const,
+      content: 'satisfied' as const, blockers: [], requiredBy: ['team/demo'],
+    };
+    const codexTarget = {
+      pluginId: 'team/demo', agent: 'codex' as const, scope: 'user' as const,
+      delivery: { kind: 'native' as const, platform: 'codex' as const },
+      execution: 'not-run' as const, observation: 'verified' as const,
+      content: 'satisfied' as const, blockers: [], requiredBy: ['team/demo'],
+    };
+    const status: RecoveryStatus = {
+      schemaVersion: 1, kind: 'aw-recovery-status', scope: 'user', ok: true,
+      intent: { state: 'valid' }, selection: { agents: ['codex', 'generic'], origin: 'preference', preferences: 'valid' },
+      inventory: [{ pluginId: 'team/demo', source: 'team', sourceState: 'ready', blockers: [], targetResults: [codexTarget, genericTarget] }],
+      observedTargets: [codexTarget, genericTarget],
+      existingTargets: [
+        { pluginId: 'team/demo', agent: 'codex', scope: 'user' },
+        { pluginId: 'team/demo', agent: 'generic', scope: 'user' },
+      ],
+      extraObserved: [], coverage: { native: true, portable: true, scopes: ['user'], projectRoot: cwd },
+      counts: { blocked: 0, pending: 0, ready: 2, unconfirmed: 0 }, allSatisfied: true, inSync: true, errors: [],
+    };
+    const { readRecoveryStatus } = await vi.importActual<typeof import('../../src/lifecycle/world-observer.js')>(
+      '../../src/lifecycle/world-observer.js',
+    );
+    mocks.readRecoveryStatus.mockImplementation((options: Parameters<typeof readRecoveryStatus>[0],
+      snapshot: Parameters<typeof readRecoveryStatus>[1]) =>
+      snapshot && 'existingOnly' in options && options.existingOnly === true
+        ? readRecoveryStatus(options, snapshot) : Promise.resolve(status));
+    const dependencies = createTuiControllerDependencies(createCliExecutionContext({ cwd, env, interactive: false }));
+    await dependencies.loadStatus(new AbortController().signal);
+
+    const singleIntent: Extract<OperationIntent, { kind: 'configSave' }> = {
+      kind: 'configSave', pluginId: 'team/demo', scope: 'user', platform: 'generic', context: 'user',
+      apply: true, updates: { mode: 'safe' },
+      changes: [{ key: 'mode', title: 'Mode', before: 'fast', after: 'safe' }],
+    };
+    const singleEvidence = await dependencies.prepareReviewEvidence!(singleIntent, new AbortController().signal, () => undefined);
+    expect(singleEvidence.config?.commandPackages?.map((pkg) => pkg.packageId)).toEqual([packageId]);
+    await dependencies.executeIntent(singleIntent, singleEvidence);
+    expect(mocks.applyPluginConfigWrite).toHaveBeenCalledWith(expect.objectContaining({
+      platform: 'generic',
+      applyGenericTargets: [{ pluginId: 'team/demo', pluginName: 'demo', scope: 'user' }],
+      applyCommandPackages: [packageId],
+    }));
+
+    mocks.applyPluginConfigWrite.mockClear();
+    const multiIntent: Extract<OperationIntent, { kind: 'configSaveBatch' }> = {
+      kind: 'configSaveBatch', pluginId: 'team/demo', apply: true, context: 'user',
+      groups: [
+        {
+          scope: 'user', platform: 'generic', updates: { retention: 24 },
+          changes: [{ key: 'retention', title: 'Retention', before: '12', after: '24' }],
+        },
+        {
+          scope: 'user', updates: { mode: 'balanced' },
+          changes: [{ key: 'mode', title: 'Mode', before: 'fast', after: 'balanced' }],
+        },
+      ],
+    };
+    const multiEvidence = await dependencies.prepareReviewEvidence!(multiIntent, new AbortController().signal, () => undefined);
+    await dependencies.executeIntent(multiIntent, multiEvidence);
+    expect(mocks.applyPluginConfigWrite).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      platform: 'generic',
+      applyCommandPackages: [packageId],
+    }));
+    expect(mocks.applyPluginConfigWrite).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      platform: undefined,
+      applyTargets: [{ pluginName: 'demo', platform: 'codex', scope: 'user' }],
+      applyGenericTargets: [{ pluginId: 'team/demo', pluginName: 'demo', scope: 'user' }],
+      applyCommandPackages: [packageId],
+    }));
   });
 });

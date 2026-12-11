@@ -149,7 +149,9 @@ async function conversationEvalInput(options: {
 async function writeInspectionBinding(workspaceRoot: string, options: Omit<Parameters<typeof writeAwSourceBinding>[0], 'preparation'>) {
   const workspace = await readCatalogWorkspace(workspaceRoot, { reservedImports: CLI_RESERVED_IMPORTS });
   const plugin = workspace.plugins.find((entry) => entry.manifest.name === options.subject.plugin)!;
-  const capabilities = getAuthoringPlatformCapabilities(options.profile.platform, options.profile.scope);
+  const capabilities = getAuthoringPlatformCapabilities(options.profile.platform, options.profile.scope, {
+    portable: options.profile.kind === 'portable',
+  });
   const names = options.artifacts.flatMap((artifact) => artifact.kind === 'review-skill' || artifact.kind === 'portable-skill' || artifact.kind === 'eval-target' ? [artifact.skill] : []);
   const dynamic = Boolean(plugin.manifest.artifacts && !plugin.manifest.skills);
   return writeAwSourceBinding({

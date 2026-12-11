@@ -525,7 +525,9 @@ export async function materializePortableSkillsToDirectory(options: {
       const preparedSource = catalogOperationContext.generationSet.sources.find(
         (source) => source.sourceId === materialized.sourceBindingSource!.sourceId,
       );
-      const currentBinding = await recheckPortableCatalogBindingInput({ ...options, scope, preparedSource });
+      const currentBinding = await recheckPortableCatalogBindingInput({
+        ...options, scope, preparedSource, managedCommands: options.localCommandRecords !== undefined,
+      });
       if (
         !currentBinding
         || JSON.stringify(currentBinding.source) !== JSON.stringify(materialized.sourceBindingSource)

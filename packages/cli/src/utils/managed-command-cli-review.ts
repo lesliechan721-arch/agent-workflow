@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
-import { canonicalizeIdentityValue, type CommandLaunch, type CommandRoutes, type PlatformName } from '@lesliechan721/aw-plugin-core/manifest';
+import { canonicalizeIdentityValue, type CommandLaunch, type CommandRoutes, type PlatformTarget } from '@lesliechan721/aw-plugin-core/manifest';
 
 import { managedCommandRouteIsReachable } from '../generators/permissions.js';
 import { antigravityCommandTokens, readAntigravityGlobalPermissions } from '../platforms/antigravity-permissions.js';
@@ -214,14 +214,14 @@ function readCodexPrefixRules(contents: string): { rules: CodexPrefixRule[]; inc
 
 export function reviewInvocationPlatforms(record?: {
   runtimeConfigScope?: 'platform' | 'common' | null;
-  runtimeConfigPlatforms: PlatformName[];
-}): readonly PlatformName[] | undefined {
+  runtimeConfigPlatforms: PlatformTarget[];
+}): readonly PlatformTarget[] | undefined {
   return record?.runtimeConfigScope === 'platform'
     ? record.runtimeConfigPlatforms : undefined;
 }
 
 /** A broken snapshot hides public availability but leaves its verified producer routes reviewable. */
-export async function reviewInstalledInvocationPlatforms(view?: ManagedCommandPackageView): Promise<readonly PlatformName[] | undefined> {
+export async function reviewInstalledInvocationPlatforms(view?: ManagedCommandPackageView): Promise<readonly PlatformTarget[] | undefined> {
   if (view?.requiresPlatformContext === null && view.routes && view.resourceRoot) {
     return reviewInvocationPlatforms(await readInstalledCommandProducer(view.resourceRoot));
   }
@@ -231,16 +231,16 @@ export async function reviewInstalledInvocationPlatforms(view?: ManagedCommandPa
 export async function inspectManagedCommandRouteChanges(options: {
   selector: string;
   before?: CommandRoutes;
-  beforePlatforms?: readonly PlatformName[];
+  beforePlatforms?: readonly PlatformTarget[];
   after?: CommandRoutes;
-  afterPlatforms?: readonly PlatformName[];
+  afterPlatforms?: readonly PlatformTarget[];
   cwd: string;
   userOnly?: boolean;
   inspectInactiveRestrictions?: boolean;
   env: NodeJS.ProcessEnv;
 }): Promise<ManagedCommandRouteReview> {
   const { selector, before, after, cwd, env } = options;
-  const selectors = (platforms?: readonly PlatformName[]) => platforms
+  const selectors = (platforms?: readonly PlatformTarget[]) => platforms
     ? platforms.map((platform) => `${selector}/${platform}`) : [selector];
   const oldSelectors = new Set(before && selectors(options.beforePlatforms));
   const newSelectors = new Set(after && selectors(options.afterPlatforms));

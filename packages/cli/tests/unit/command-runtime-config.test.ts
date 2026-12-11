@@ -7,8 +7,8 @@ import { getCommandPackageId } from '@lesliechan721/aw-plugin-core/manifest';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 // Load the actual installed asset so import.meta.url identifies the revision under test.
-async function fixture(scope: 'platform' | 'common' = 'platform') {
-  const platform = scope === 'platform' ? 'codex' : null;
+async function fixture(scope: 'platform' | 'common' = 'platform', platformTarget: 'codex' | 'generic' = 'codex') {
+  const platform = scope === 'platform' ? platformTarget : null;
   const effectiveValues = { target: 'applied' };
   const root = await fs.realpath(getCurrentSourceTestIsolation().layout.fixtureCwd);
   const producer = { sourceId: 'team', pluginName: 'example', sourceIdentity: `sha256:${'b'.repeat(64)}` };
@@ -52,6 +52,19 @@ describe('installed command runtime configuration', () => {
     await expect(read({ from: import.meta.url })).rejects.toHaveProperty('code', 'commandRuntimeConfigInvalid');
     setContext({ platform: 'claude' });
     await expect(read()).rejects.toHaveProperty('code', 'commandRuntimeConfigMissing');
+    setContext({ platform: 'generic' });
+    await expect(read()).rejects.toHaveProperty('code', 'commandRuntimeConfigMissing');
+  });
+
+  it('reads a published generic platform snapshot with generic installed identity', async () => {
+    const { read, revision, producer, snapshot } = await fixture('platform', 'generic');
+    expect(await read()).toEqual({
+      scope: 'platform', platform: 'generic', resourceRoot: revision, values: { target: 'applied' },
+      installedIdentity: {
+        ...producer, platform: 'generic', pluginId: 'team/example',
+        pluginVersion: snapshot.pluginVersion, sourceContentDigest: snapshot.sourceContentDigest,
+      },
+    });
   });
 
   it('reads common configuration and rejects altered values or a platform context', async () => {
@@ -72,7 +85,7 @@ describe('installed command runtime configuration', () => {
     await expect(read()).rejects.toHaveProperty('code', 'commandRuntimeConfigContextMissing');
     vi.stubEnv('AW_COMMAND_RUNTIME_CONFIG', '{malformed');
     await expect(read()).rejects.toHaveProperty('code', 'commandRuntimeConfigInvalid');
-    for (const change of [{ packageId: `pkg_${'0'.repeat(64)}` }, { revision: randomUUID() }, { platform: 'generic' }]) {
+    for (const change of [{ packageId: `pkg_${'0'.repeat(64)}` }, { revision: randomUUID() }, { platform: 'unknown' }]) {
       setContext(change);
       await expect(read()).rejects.toHaveProperty('code', 'commandRuntimeConfigInvalid');
     }

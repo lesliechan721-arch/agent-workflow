@@ -148,7 +148,7 @@ export async function prepareLifecycleCommandPackage(options: {
         context.nativeObservationBatch?.invalidateAll();
         context.catalogReadScope?.invalidateBundleReads();
       },
-      operation: { kind: 'platform-sync', platforms: options.platforms.filter((target) => target !== 'generic') }, signal: context.signal, scriptTimeoutMs: context.scriptTimeoutMs });
+      operation: { kind: 'platform-sync', platforms: options.platforms }, signal: context.signal, scriptTimeoutMs: context.scriptTimeoutMs });
     cache.set(packageId, preparation);
   }
   const candidate = await preparation;

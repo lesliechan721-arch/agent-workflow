@@ -3031,6 +3031,17 @@ export function createTuiControllerDependencies(
                           scope: target.scope,
                         }))
                       : [];
+                    const applyGenericTargets = intent.apply
+                      ? freshConfig.affectedTargets
+                          .filter((target) => target.platform === 'generic')
+                          .map((target) => {
+                            const pluginName = target.pluginName ?? plugin.manifest.name;
+                            return { pluginId: `${freshSource.sourceId}/${pluginName}`, pluginName, scope: target.scope };
+                          })
+                      : [];
+                    const applyCommandPackages = intent.apply
+                      ? (freshConfig.commandPackages ?? []).map((target) => target.packageId)
+                      : [];
                     const beforeDigest = !intent.apply ? await savedStoreDigest(groupIntent, freshSource) : undefined;
                     const selectionDigest = beforeDigest ? await savedSelectionDigest(groupIntent, plugin, referencePlugins) : undefined;
                     const write = await applyPluginConfigWrite({
@@ -3058,6 +3069,8 @@ export function createTuiControllerDependencies(
                       },
                       awHomeMutationToken,
                       ...(applyTargets.length ? { applyTargets } : {}),
+                      ...(applyGenericTargets.length ? { applyGenericTargets } : {}),
+                      ...(applyCommandPackages.length ? { applyCommandPackages } : {}),
                       request: { updates: group.updates, removeKeys: group.removeKeys },
                       sharedNativeApplyConfirmed: true,
                       expectedCommandPackageEvidence: reviewedGroup.config.commandPackageEvidence,
@@ -3185,6 +3198,17 @@ export function createTuiControllerDependencies(
                       scope: target.scope,
                     })) ?? []
                   : [];
+                const applyGenericTargets = intent.apply && !intent.retryApply
+                  ? currentEvidence.config?.affectedTargets
+                      .filter((target) => target.platform === 'generic')
+                      .map((target) => {
+                        const pluginName = target.pluginName ?? plugin.manifest.name;
+                        return { pluginId: `${currentSource.sourceId}/${pluginName}`, pluginName, scope: target.scope };
+                      }) ?? []
+                  : [];
+                const applyCommandPackages = intent.apply && !intent.retryApply
+                  ? (currentEvidence.config?.commandPackages ?? []).map((target) => target.packageId)
+                  : [];
                 const beforeDigest = !intent.retryApply && !intent.apply ? await savedStoreDigest(intent, currentSource) : undefined;
                 const selectionDigest = beforeDigest ? await savedSelectionDigest(intent, plugin, referencePlugins) : undefined;
                 const result = intent.retryApply
@@ -3241,6 +3265,8 @@ export function createTuiControllerDependencies(
                       },
                       awHomeMutationToken,
                       ...(applyTargets.length ? { applyTargets } : {}),
+                      ...(applyGenericTargets.length ? { applyGenericTargets } : {}),
+                      ...(applyCommandPackages.length ? { applyCommandPackages } : {}),
                       request: { updates: intent.updates, removeKeys: intent.removeKeys },
                       sharedNativeApplyConfirmed: true,
                       expectedCommandPackageEvidence: expectedEvidence.config?.commandPackageEvidence,

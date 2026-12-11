@@ -617,6 +617,7 @@ interface PortablePluginConfigOptions {
   catalogSourceIdentity?: string
   logicalIdentity?: string
   catalogReadScope?: CatalogPreparationReadScope
+  managedCommands?: boolean
 }
 
 export async function resolvePortablePluginProfileConfig(options: PortablePluginConfigOptions): Promise<PortablePluginProfileConfig> {
@@ -633,8 +634,9 @@ function portableConfigDigest(
   scope: Scope,
   config: ResolvedArtifactRenderConfig,
   fragmentInputs: ReadonlyArray<Record<string, unknown>> = [],
+  managedCommands = false,
 ): string {
-  const capabilities = getAuthoringPlatformCapabilities(platform, scope, { portable: true })
+  const capabilities = getAuthoringPlatformCapabilities(platform, scope, { portable: true, managedCommands })
   const empty = !Object.keys(config.values).length && !Object.keys(config.sources).length && fragmentInputs.length === 0
   const known = empty && emptyPortableConfigDigests.get(capabilities)
   if (known) return known
@@ -757,7 +759,7 @@ async function resolvePortableScopeConfig(options: PortablePluginConfigOptions):
         ...resolved.sources,
       }, issues: [], stores: {},
     }
-    return { config, digest: portableConfigDigest(options.platform, options.scope, config, fragmentInputs) }
+    return { config, digest: portableConfigDigest(options.platform, options.scope, config, fragmentInputs, options.managedCommands) }
   }
   const sourceId = options.sourceId ?? options.plugin.sourceId
   const subject = { pluginId: options.plugin.pluginId ?? (sourceId ? `${sourceId}/${options.plugin.manifest.name}` : options.plugin.manifest.name), target: options.platform, scope: options.scope }
@@ -779,7 +781,7 @@ async function resolvePortableScopeConfig(options: PortablePluginConfigOptions):
     configStatusDiagnostics(config.issues).map((diagnostic) => ({ ...diagnostic, subject })))
   return {
     config,
-    digest: portableConfigDigest(options.platform, options.scope, config, fragmentInputs),
+    digest: portableConfigDigest(options.platform, options.scope, config, fragmentInputs, options.managedCommands),
   }
 }
 
@@ -795,6 +797,7 @@ export async function resolvePortableProfileBindingInputs(options: {
   catalogSourceIdentity?: string
   logicalIdentity?: string
   catalogReadScope?: CatalogPreparationReadScope
+  managedCommands?: boolean
 }): Promise<{
   profile: AwSourceBindingProfile & { kind: 'portable' }
   providerConfigs: ReadonlyArray<readonly [string, string]>
@@ -814,7 +817,7 @@ export async function resolvePortableProfileBindingInputs(options: {
     platform: options.platform,
     scope: options.scope,
     inputDigest: `sha256:${crypto.createHash('sha256')
-      .update(JSON.stringify({ platform: options.platform, scope: options.scope, capabilities: getAuthoringPlatformCapabilities(options.platform, options.scope, { portable: true }), config: configDigests }))
+      .update(JSON.stringify({ platform: options.platform, scope: options.scope, capabilities: getAuthoringPlatformCapabilities(options.platform, options.scope, { portable: true, managedCommands: options.managedCommands }), config: configDigests }))
       .digest('hex')}`,
   }, providerConfigs: configDigests }
 }
