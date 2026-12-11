@@ -10,7 +10,7 @@
 ## 仓库开发原则
 
 - **本仓开发期直奔终态**：`aw` 与内置插件自身的方案与重构直接面向正确终态，必要时推翻既有架构并同波迁净消费者，不保留旧配置或旧实现的兼容壳与双轨过渡（仅在任务明确要求兼容或触及已发布恢复契约时例外）。
-- **先补通用 Core，不逼插件别扭适配**：不把“不动 Core/CLI”当默认前提；若现有 Config/Schema/TUI 能力导致插件设计别扭，直接演进通用 Core 能力，并按 `docs/maintainers/README.md#同步规则与所有权约束` 先交付 CLI 再分发插件。
+- **先补通用 Core，不逼插件别扭适配**：不把“不动 Core/CLI”当默认前提；若现有 Config/Schema/CLI 能力导致插件设计别扭，直接演进通用 Core 能力，并按 `docs/maintainers/README.md#同步规则与所有权约束` 先交付 CLI 再分发插件。
 - **插件与 `aw` 工具定位解耦**：`plugins/*` 面向各自声明的场景与任意类型/规模的外部目标项目（可含团队协作、高并发、CI 或历史仓），其功能范围与目标项目治理方式由该插件自身目标决定。
 
 ## AW 工具本体底线（仅限 `packages/*`、`native-tools/`）
@@ -29,7 +29,6 @@
 | 安装、同步、重建、移除、cleanup、共享归属 | `docs/maintainers/architecture/lifecycle.md` |
 | CLI 命令、JSON 输出、退出码或非交互边界 | `docs/reference/cli.md` |
 | 配置行为、状态证据或判定 | `docs/maintainers/architecture/config-and-status.md` |
-| TUI 页面、键盘、导航、Review、结果或诊断投影 | `docs/maintainers/architecture/tui.md` |
 | Catalog 来源、Active、缓存或 Store | `docs/maintainers/architecture/catalog-sources.md` |
 | 外部 Catalog 格式或消费语义 | `docs/reference/catalog.md` |
 | 作者声明、校验或版本语义 | `docs/reference/manifest-and-config.md` |
