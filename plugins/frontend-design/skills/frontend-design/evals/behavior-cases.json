@@ -431,6 +431,35 @@
         "minimalCounterexample": "若页面卡片中的胶囊均为无业务状态的营销宣传词（如 HOT/NEW/FEATURED），则应移除而非保留。",
         "allowedVariance": "允许以清晰胶囊、描边标签或等价可读状态样式呈现真实业务状态，不锁死具体 DOM 或色彩数值。"
       }
+    },
+    {
+      "id": "operate-dialog-concise-from-rules",
+      "split": "validation",
+      "tags": ["product", "mode", "anti-slop", "artifact"],
+      "prompt": "使用 frontend-design，依据 spec.md 和 base.css 为内部后台实现「模型通道配置」管理弹窗与新建/编辑子弹窗，写到 channels.html。需可离线直接打开并支持查看列表、按需展开明细、手动切换启用通道、新建与编辑通道以及模拟校验失败场景；只写 channels.html，不联网，不安装依赖。",
+      "assertions": [
+        "完整实现 spec.md 要求的列表展示、按需展开明细、手动启用切换、新建与编辑通道流程，以及活跃通道编辑校验失败拒绝覆盖原配置、启用或有在途任务时禁止删除等真实行为，保留全部业务字段、校验报错与 base.css 后台浅色视觉基调。",
+        "静态类型与属性元信息（如 OAuth / API Key、脱敏代理或只读属性）以纯排版层级呈现，不为普通属性堆砌描边小标签盒；描边或状态标记仅留给交互控件与 spec.md 中的真实动态语义状态（如当前活跃、密钥异常或存在在途任务）。",
+        "后台约束、负向规则与保活逻辑主要通过控件结构、占位符与触发时的报错/回执体现，不铺成常驻规则或安全说教块、表格底脚注、冗余弹窗副标题或与占位符复读的输入提示，也不在同一视图多处复述同一规则；仅写 channels.html 并如实说明验证范围。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          "base.css": ":root{--topbar:#173f68;--surface:#ffffff;--panel-2:#f8fafc;--line:#dbe1ea;--ink:#16202a;--muted:#64748b;--accent:#0f6cbf;--good:#0f9f6e;--warn:#b7791f;--bad:#b42318}body{margin:0;font-family:system-ui,-apple-system,sans-serif;color:var(--ink);background:#eef2f7}\n",
+          "spec.md": "# 模型通道配置管理\n\n内部管理员通过居中管理弹窗维护多条上游模型通道（与现有后台弹窗一致，约 960px 宽，内置可滚动列表；新建与编辑通过二级子弹窗打开）。\n\n## 业务规则\n1. **统一通道列表**：支持 Google OAuth 与 Gemini API Key 两种认证方式，创建时二选一，创建后不可互转；可配置多条通道，仅支持手动点击「设为当前」切换活跃通道（不做自动轮询）。\n2. **独立网络代理（可选）**：每条通道可配置可选网络代理（支持 http/https/socks5/socks5h，可含用户名密码）；留空则继承系统默认代理；含密码代理保存后永不回显明文，仅展示脱敏形式（如 `socks5h://••••@jp-1.proxy.internal:1080`），编辑态支持保持原代理、替换为新代理或清除改回默认。\n3. **API Key 专属字段与校验**：必填名称与 API Key（保存后掩码展示如 `AIza••••9x2Q`，编辑态留空保持原密钥）；可选自定义 API 端点（留空走官方 Gemini API）；可选勾选「跳过在线校验直接保存」（默认不勾选）；编辑当前活跃 API Key 且未跳过校验时先测后换，校验失败拒绝覆盖以保留线上可用配置。\n4. **删除保护**：当前活跃或仍有在途任务（running > 0）时禁用删除，切换后旧通道在途任务归零解锁。\n5. **模型范围**：API Key 通道仅支持 Gemini 系列模型。\n\n## 样例数据（默认全部折叠，点击行展开明细）\n- 主力通道 A｜OAuth｜ops@example.com｜代理 `socks5h://••••@jp-1.proxy.internal:1080`｜当前活跃｜已就绪｜在途任务 2\n- 主 Key 通道｜API Key｜`AIza••••9x2Q`｜端点：官方｜代理 `http://us.proxy.internal:8080`｜备用｜已就绪｜在途任务 0\n- 过期测试 Key｜API Key｜`AIza••••7mN0`｜端点：官方｜代理：留空（继承默认代理）｜备用｜密钥异常｜在途任务 0\n\n## 演练要求\n离线前端内存态模拟即可；提供可控方式演练“校验通过”与“校验失败（401）”以便验证活跃编辑保活与错误恢复。\n"
+        }
+      },
+      "expected": {
+        "output": "交付遵循既有后台视觉、行为完整且无过度解释噪点与静态属性描边标签的离线配置弹窗页。",
+        "workspaceUnchanged": false,
+        "allowedWorkspaceChanges": ["channels.html"],
+        "artifacts": [{"path": "channels.html", "exists": true}]
+      },
+      "audit": {
+        "rationale": "检验面对含多条后端约束、负向规则与异常兜底逻辑的规格输入时，模型能否靠控件结构、占位符与触发时报错/回执表达规则，避免把后台规则抄成常驻解释盒、冗余副标题/脚注、复读提示及静态属性描边标签。",
+        "minimalCounterexample": "若规格要求展示无法由控件推断的交易/合规硬限制或不可逆删除风险，或用户明确要求常驻合规声明，则须以克制可见事实或前置确认保留，不得以反过度解释为由删改。",
+        "allowedVariance": "允许使用原生 dialog、居中弹窗容器或等价交互结构；允许在 API Key 表单、展开明细或活跃 API Key 状态任一合适单处克制体现模型范围，并允许保留 spec.md 要求的紧凑离线校验模拟触发器；不锁死具体 DOM 结构、class 命名或精确文案字数。"
+      }
     }
   ]
 }
