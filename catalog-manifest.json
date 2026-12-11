@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.125",
+  "catalogVersion": "0.1.0-beta.126",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -23,7 +23,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "6645936c4153c2d78f4d7d627a96f13090e8237d"
+    "sourceHead": "9d58a8d6371935ff98643a80b6847ffbdea49d7b"
   },
   "entries": [
     {
@@ -416,7 +416,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.34",
+      "version": "0.1.0-beta.35",
       "dependencies": [
         "agent-content-toolkit",
         "agent-skill-toolkit"
@@ -440,9 +440,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:bc08dce6ae07da62eb89bb552bd202eff3230275dafb196103681e3ed51899e9",
-      "manifestDigest": "sha256:e6b5c13471dfd26414796333ecfb793cf97be67d1107b0825fcad5fc2f320f11",
-      "contentDigest": "sha256:b793ef95c4e4841d40f7da9ac87f434320366c2b5956362fe5d0e6e79e3ed68f"
+      "artifactDigest": "sha256:9b52da313f936b886f2101986513a4f9a4abdace228eaf4890238f7cd548554f",
+      "manifestDigest": "sha256:b6288282e3b89bd8395b590d6710e927687d59df2c4ebee31f28e380cd729dc6",
+      "contentDigest": "sha256:bb878b37d7cddb45cee26629bc7600c5e09090d490aaf5eb0fa1994bbedd7bdb"
     },
     {
       "name": "aw-help",
