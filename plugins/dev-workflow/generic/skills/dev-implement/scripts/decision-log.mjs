@@ -7,11 +7,18 @@ const HEADER = COLUMNS.join("\t");
 const FORMULA_PREFIX = /^[=+\-@]/;
 const SIGNED_NUMBER_PREFIX = /^[+-]\d/;
 
+const COMMAND_USAGE = {
+  init: "node scripts/decision-log.mjs init <file> [--json]",
+  append:
+    "node scripts/decision-log.mjs append <file> --phase <text> --decision <text> --why <text> --evidence <text> --result <text> [--ts <iso>] [--json]",
+  tail: "node scripts/decision-log.mjs tail <file> [--n <count>] [--json]",
+  check: "node scripts/decision-log.mjs check <file> [--json]",
+};
+const ALL_USAGE = Object.values(COMMAND_USAGE).join("\n");
+const HELP_USAGE = Object.values(COMMAND_USAGE).map((line) => `  ${line}`).join("\n");
+
 const HELP = `Usage:
-  node scripts/decision-log.mjs init <file> [--json]
-  node scripts/decision-log.mjs append <file> --phase <text> --decision <text> --why <text> --evidence <text> --result <text> [--ts <iso>] [--json]
-  node scripts/decision-log.mjs tail <file> [--n <count>] [--json]
-  node scripts/decision-log.mjs check <file> [--json]
+${HELP_USAGE}
 
 Purpose:
   Append-only TSV decision trail for implement, hillclimb, and compose runs.
@@ -24,11 +31,19 @@ Exit codes:
   2  Invalid CLI arguments or missing required flags
 `;
 
-function fail(code, message, json = false) {
+function fail(code, message, json = false, usage = undefined) {
   if (json) {
-    process.stderr.write(JSON.stringify({ ok: false, error: message }) + "\n");
+    process.stderr.write(JSON.stringify({ ok: false, error: message, ...(usage ? { usage } : {}) }) + "\n");
   } else {
     process.stderr.write(`Error: ${message}\n`);
+    if (usage) {
+      if (usage.includes("\n")) {
+        const indented = usage.split("\n").map((line) => `  ${line}`).join("\n");
+        process.stderr.write(`Usage:\n${indented}\n`);
+      } else {
+        process.stderr.write(`Usage: ${usage}\n`);
+      }
+    }
   }
   process.exit(code);
 }
@@ -43,16 +58,8 @@ function sanitizeCell(value) {
   return FORMULA_PREFIX.test(cleaned) ? `'${cleaned}` : cleaned;
 }
 
-const KNOWN_FLAGS = new Set([
-  "--json",
-  "--phase",
-  "--decision",
-  "--why",
-  "--evidence",
-  "--result",
-  "--ts",
-  "--n",
-]);
+const VALUE_FLAGS = new Set(["phase", "decision", "why", "evidence", "result", "ts", "n"]);
+const KNOWN_FLAGS = new Set(["--json", ...Array.from(VALUE_FLAGS, (name) => `--${name}`)]);
 
 function parseFlags(argv) {
   const flags = {};
@@ -68,18 +75,27 @@ function parseFlags(argv) {
       if (eq !== -1) {
         const key = arg.slice(2, eq);
         const val = arg.slice(eq + 1);
-        if (!val) {
+        if (!val && VALUE_FLAGS.has(key)) {
           return { error: `Flag --${key} requires a non-empty value.` };
         }
         flags[key] = val;
         continue;
       }
       const key = arg.slice(2);
-      if (i + 1 >= argv.length || KNOWN_FLAGS.has(argv[i + 1])) {
-        return { error: `Flag --${key} requires a value.` };
+      if (VALUE_FLAGS.has(key)) {
+        if (i + 1 >= argv.length || KNOWN_FLAGS.has(argv[i + 1])) {
+          return { error: `Flag --${key} requires a value.` };
+        }
+        flags[key] = argv[i + 1];
+        i += 1;
+        continue;
       }
-      flags[key] = argv[i + 1];
-      i += 1;
+      if (i + 1 < argv.length && !argv[i + 1].startsWith("--") && argv[i + 1] !== "-h") {
+        flags[key] = argv[i + 1];
+        i += 1;
+      } else {
+        flags[key] = true;
+      }
     } else {
       positionals.push(arg);
     }
@@ -156,25 +172,29 @@ function main() {
 
   const command = argv[0];
   const parsed = parseFlags(argv.slice(1));
-  if (parsed.error) {
-    fail(2, parsed.error, argv.includes("--json"));
-  }
-  const { flags, positionals } = parsed;
-  if (flags.help) {
+  if (parsed.flags?.help) {
     process.stdout.write(HELP);
     process.exit(0);
   }
+  if (!Object.hasOwn(COMMAND_USAGE, command)) {
+    fail(2, `Unknown command "${command}". Valid commands: init, append, tail, check.`, argv.includes("--json"), ALL_USAGE);
+  }
+  const usage = COMMAND_USAGE[command];
+  if (parsed.error) {
+    fail(2, parsed.error, argv.includes("--json"), usage);
+  }
+  const { flags, positionals } = parsed;
   const json = Boolean(flags.json);
 
   if (positionals.length !== 1) {
-    fail(2, `Command "${command}" requires exactly one <file> argument.`, json);
+    fail(2, `Command "${command}" requires exactly one <file> argument.`, json, usage);
   }
   const filePath = positionals[0];
 
   if (command === "init") {
     const allowed = new Set(["json"]);
     for (const key of Object.keys(flags)) {
-      if (!allowed.has(key)) fail(2, `Unknown flag --${key} for init.`, json);
+      if (!allowed.has(key)) fail(2, `Unknown flag --${key} for init.`, json, usage);
     }
     try {
       const created = ensureHeader(filePath);
@@ -192,18 +212,18 @@ function main() {
   if (command === "append") {
     const allowed = new Set(["phase", "decision", "why", "evidence", "result", "ts", "json"]);
     for (const key of Object.keys(flags)) {
-      if (!allowed.has(key)) fail(2, `Unknown flag --${key} for append.`, json);
+      if (!allowed.has(key)) fail(2, `Unknown flag --${key} for append.`, json, usage);
     }
     const required = ["phase", "decision", "why", "evidence", "result"];
     for (const key of required) {
       if (!flags[key] || !sanitizeCell(flags[key])) {
-        fail(2, `Missing or empty required flag --${key}.`, json);
+        fail(2, `Missing or empty required flag --${key}.`, json, usage);
       }
     }
     const tsRaw = flags.ts ?? new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
     const ts = sanitizeCell(tsRaw);
     if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(ts)) {
-      fail(2, `Invalid --ts value "${tsRaw}". Use ISO8601 format (e.g. 2026-11-21T10:00:00Z).`, json);
+      fail(2, `Invalid --ts value "${tsRaw}". Use ISO8601 format (e.g. 2026-11-21T10:00:00Z).`, json, usage);
     }
 
     const row = {
@@ -234,11 +254,11 @@ function main() {
   if (command === "tail") {
     const allowed = new Set(["n", "json"]);
     for (const key of Object.keys(flags)) {
-      if (!allowed.has(key)) fail(2, `Unknown flag --${key} for tail.`, json);
+      if (!allowed.has(key)) fail(2, `Unknown flag --${key} for tail.`, json, usage);
     }
     const n = flags.n === undefined ? 10 : Number(flags.n);
     if (!Number.isInteger(n) || n < 1) {
-      fail(2, `Flag --n must be a positive integer, got "${flags.n}".`, json);
+      fail(2, `Flag --n must be a positive integer, got "${flags.n}".`, json, usage);
     }
     let result;
     try {
@@ -267,7 +287,7 @@ function main() {
   if (command === "check") {
     const allowed = new Set(["json"]);
     for (const key of Object.keys(flags)) {
-      if (!allowed.has(key)) fail(2, `Unknown flag --${key} for check.`, json);
+      if (!allowed.has(key)) fail(2, `Unknown flag --${key} for check.`, json, usage);
     }
     let result;
     try {
@@ -285,8 +305,6 @@ function main() {
     }
     return;
   }
-
-  fail(2, `Unknown command "${command}". Valid commands: init, append, tail, check.`, json);
 }
 
 main();

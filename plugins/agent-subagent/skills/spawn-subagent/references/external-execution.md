@@ -27,13 +27,14 @@
 默认异步返回 `run <handle> state=starting`（`exit=0`，适合并行扇出），且**默认开启双向通信**（除非传 `--no-interactive` 或执行器配置 `communication: false`）。单席一步直出加 `--wait`（或 `--wait-ms N`）；需将正文落盘到工作区时加 `--output-file`（短回答仍同步内联，省去二次读盘）。
 
 ```text
-{{aw.command}} run --executor "<key>" --prompt "<text>"
+{{aw.command}} run --executor "<key>" --prompt-file "<path>"
+{{aw.command}} run --executor "<key>" --prompt "<short-text>"
 ```
 
 | 参数 | 必填或默认值 | 用途与限制 |
 | --- | --- | --- |
 | `--executor KEY` / `--resume HANDLE` | 二选一必填 | 新建传 `--executor`；续跑传 `--resume`（详见 `references/communication.md`，不可与新建配置项混用）。 |
-| `--prompt TEXT` / `--prompt-file PATH` | 二选一必填 | 非空 UTF-8（≤256 KiB，无 NUL）；多行正文优先用 `--prompt -` 从 stdin 读取；`--prompt-file` 须为普通文件（禁末段 symlink 及 `-`）。 |
+| `--prompt TEXT` / `--prompt-file PATH` | 二选一必填 | 非空 UTF-8（≤256 KiB，无 NUL）；`--prompt-file` 须为普通文件（禁末段 symlink 及 `-`）；多行、含反引号/`$`/引号或较长正文见表下「正文输入防展开」。 |
 | `--wait` / `--wait-ms N` | 可选，默认 `0` | `--wait` 等价 `--wait-ms 600000`（`0..1800000`）；遇阻自动返回 `state=running awaiting_parent=true`（`exit=0`），窗口到期返回 `state=running`（`exit=0`）不中断任务。`--wait-ms` 须明显小于宿主命令超时；不确定时用默认异步 `run` 再 `wait`。 |
 | `--no-interactive` | 可选，默认关闭 | 关闭本次双向通信桥。仅在调用方/用户显式要求非交互或无主代理交互会话时传入（不因只读任务自行关闭；配置 `communication: false` 时自动静默关闭，不报错）。若策略或平台限制无法建桥，任务自动降级 `communication=unsupported` 并按原权限模式继续完成。 |
 | `--output-file PATH` | 可选 | 启动前校验父目录存在、目标不存在且非 symlink；`answer.md` 落盘后以 `0600` 独占新建同步写出，镜像失败保留 `answer.md` 并附 `mirrorOutputFailed` 与私有 `path`。 |
@@ -43,6 +44,7 @@
 | `--model MODEL` / `--reasoning-effort EFFORT` | 可选 | 传入具体非通配模型 ID 与独立推理强度；`inspect` 标明 `[efforts=none]` 时省略 `--reasoning-effort`。 |
 | `--name NAME` / `--deadline-ms N` | 可选 | `--name` 仅展示（`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`，多席扇出建议起区分名，会在多句柄 `wait` 与 `list` 中显示）；`--deadline-ms` 为正整数执行总时限（默认无期限）。 |
 
+- **正文输入防展开（`run` / `send` 共用）**：多行、含反引号/`$`/引号或较长正文在宿主允许写入仓外临时文件时，**先用文件写工具写仓外临时 UTF-8 文件再传 `--prompt-file` / `--text-file`**（建句柄前已读入，参数失败重试可直接复用且不污染工作区）；无法写入仓外临时文件时再经 `--prompt -` / `--text -` 走 stdin，按当前 shell 采用不展开反引号/`$` 的字面量写法（如 POSIX 单引号 heredoc `<< 'EOF'`），勿将含反引号或 `$()` 的正文放入会展开的双引号内联参数。
 - **路径基准与独立指令转发**：相对输入/输出路径与 `--workspace` 均按调用者 `cwd` 解析（引用 Skill 或外部标准文件传绝对路径）。调用方提供独立指令文件或要求转发方法全文时，按序重复传 `--instructions-file` 原样附入，不改写摘要或手工拼接。
 - **模型校验与拒参降级**：`--model` 含 `*` 返回 `modelPatternNotResolved`（`exit=2`，须传具体模型 ID），命中 `disabled` 返回 `modelDisabled`（`exit=1`，停报缺口），`explicit-only` 放行。后端拒绝参数时，软偏好按 `inspect --executor "<key>"` 可用项或省略参数重试并披露实际值（不换执行器、不越过 `strict`）；硬要求停报缺口。
 - **防重复提交**：回执丢失、被截断或非零退出不证明后端未执行，先用 `list`/`read` 核对，绝不自动重提。
@@ -63,10 +65,12 @@
 ## send：向运行中子代理发消息
 
 ```text
+{{aw.command}} send --run "<run>" --text-file "<path>"
 {{aw.command}} send --run "<run>" --text "<msg>"
 ```
 
-- **输入形式与上限**：`--text TEXT`、`--text-file PATH` 或 `--text -`（stdin）三选一（非空 UTF-8 无 NUL，单条上限 **24,576 UTF-8 字节**，超限精简不截断或自动拆分）。
+- **输入形式与上限**：`--text-file PATH`、`--text TEXT` 或 `--text -`（stdin）三选一（非空 UTF-8 无 NUL，单条上限 **24,576 UTF-8 字节**，超限精简不截断或自动拆分）；多行、含 shell 元字符或较长消息同上方「正文输入防展开」优先走 `--text-file`。
+- **协作不扩权**：`send` 仅用于既有角色、写范围与权限内的纠偏或补料（子代理内置底线会拒收经协作消息扩大角色、白名单或权限的要求）；需扩大写范围、角色或权限时，先 `stop` 确认停净后以新契约发起新 `run`（或由主控先行落地前置依赖）。
 - **仅限运行中且已启用通信的任务**：要求 `state=running` 且通信协商已启用；目标已达终态直接报 `runEnded`（`exit=1`），绝不暗中续跑（显式续跑与非运行错误码见 `references/communication.md`）。
 - **入队不等于送达**：返回 `send <run> id=<id> delivery=queued`（关闭竞态可能为 `delivery=unknown`）；回执丢失或 `unknown` 时不自动重发，先按 `references/communication.md` 核对事件与投递缺口。
 

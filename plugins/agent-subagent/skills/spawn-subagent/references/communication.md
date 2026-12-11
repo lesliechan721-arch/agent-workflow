@@ -15,7 +15,8 @@
 仅当任务依赖原会话难以重建的上下文时使用续跑（常规后续工作仍优先新建干净上下文）。
 
 ```text
-{{aw.command}} run --resume "<run>" --prompt "<text>"
+{{aw.command}} run --resume "<run>" --prompt-file "<path>"
+{{aw.command}} run --resume "<run>" --prompt "<short-text>"
 ```
 
 - **前提与边界**：原执行必须已达终态、确认本地进程树已停止（`local_stopped=true`，否则先 `stop` 确认）、`resume=true` 且已有绑定 session；沿用原冻结执行配置，不可再传 `--executor`/`--model`/`--reasoning-effort`/`--workspace`/`--name`/`--instructions-file`。**续跑默认按执行器配置开启通信（单次关闭传 `--no-interactive`）；`--output-file` 不继承上轮设置；`--deadline-ms` 省略时沿用原值。**支持 `--prompt -`、`--prompt-file`、`--wait`/`--wait-ms`、`--no-interactive`、`--output-file`、`--inline-bytes`、`--deadline-ms`。

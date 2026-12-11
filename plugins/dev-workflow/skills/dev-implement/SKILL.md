@@ -120,6 +120,7 @@ node scripts/decision-log.mjs append <logfile> --phase implement --decision "<�
    - **其余改动**：全部切片合入、核对相对基线的累计 diff 并将 `plan.md`（如有）置 `Stage: verifying` 后，依次完成两道收口：
      - **`dev-verify`（主防线）**：由主协调者直接加载 `dev-verify`，按其委派模板启动 1 席独立验真（**不附带** `assets/implementation-task-template.md`），传入 `spec.md` §4/§6（或 `plan.md` `Done Predicate` / 原始请求）、接受原型 `verdict.md`、Ready Gate 构建身份与已通过真实测试回执及本轮 `evidence/`（或系统临时目录）。**Fail-Fast**：核心用户行为判 `失败` 时先交新上下文修复并定向复验，不送入 `dev-review`；命中 `需求/Spec 疑点` 按第 3 条分层处置。
      - **`dev-review`（聚焦盲区与质量）**：`dev-verify` 通过（或次要环境受阻但核心面已验）后，由主协调者直接加载执行，传入累计改动、主要实现模型家族、`dev-verify` 的 Delta 对账/实测结果/未覆盖盲区及 `spec.md` §4 与 Out of Scope（无 `spec.md` 传原始请求与 `plan.md`/`tasks/`），完成独立双轴审查、主控分诊及按需对抗实测。
+     - **证据即时落盘**：回收独立验真、审查与对抗报告后，将尚未落盘至本轮目录的原始正文（如子代理回复、消息板、私有目录或临时文件）即时保存至 `runs/<round>/evidence/`（无过程目录且尚未形成可读文件时存系统临时目录），分诊后同步留存分诊原表，下游修复与复审改传文件路径指针。
 3. **Spec 疑点分流、阻塞修复与收敛硬停**：
    - **`需求/Spec 疑点` 分层处置**：属 `工程默认(可改)` 或技术基线失实的，主控回流架构/修订 `spec.md` §5 并推进；属 `用户已确认` 产品规则、体验或边界冲突的，**立即暂停**并将运行/代码证据交用户裁决。
    - **阻塞修复与分级重验**：仅 `dev-review` 判为 `阻塞` 的项交全新干净上下文的 fresh implementer 修复（传冲突证据与目标不变量，不逐字口述新增正文以免架空干净上下文；`非阻塞建议` 与 `基线旧债` 不拦交付、不开新审查轮，可顺手处理，有实证的延后旧债或核心漏测可在末尾经确认记入 `.dev-workflows/backlog.md` 卡片）。局部小修/单点守卫只重跑**失效验证项 + 相关回归门禁**；命中 `dev-review` 完整复审门槛时，同步重跑完整独立 `dev-verify` + `dev-review`。
