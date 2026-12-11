@@ -82,13 +82,15 @@ export function createPublisherFixture() {
       roots.splice(0);
       throw error;
     }
+    const cleanup = () => Promise.all(roots.splice(0).map((root) =>
+      rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }),
+    ));
     if (diagnostics) {
       // Windows can briefly hold directory handles after confirmed process-tree termination.
-      await diagnostics.stage('cleanup', () => Promise.all(roots.splice(0).map((root) =>
-        rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }),
-      )));
+      await diagnostics.stage('cleanup', cleanup);
     } else {
-      await Promise.all(roots.splice(0).map((root) => fs.remove(root)));
+      // Windows can also briefly hold Git/file handles after in-process fixture work completes.
+      await cleanup();
     }
   });
 
@@ -97,7 +99,10 @@ export function createPublisherFixture() {
     await diagnostics.run(async () => {
       const childRoot = await fs.mkdtemp(path.join(publisherTempBase, 'awp-'));
       roots.push(childRoot);
-      const childIsolation = await createIsolatedTestEnv({ rootDir: childRoot, baseEnv: process.env });
+      // Git environment overrides can redirect config, templates, and repository paths.
+      const baseEnv = Object.fromEntries(Object.entries(process.env)
+        .filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
+      const childIsolation = await createIsolatedTestEnv({ rootDir: childRoot, baseEnv });
       // Each case keeps its own process and fixtures. The managed command confirms tree cleanup
       // before afterEach removes the directory, including when the Vitest signal is cancelled.
       await diagnostics!.command(process.execPath, [
@@ -106,7 +111,11 @@ export function createPublisherFixture() {
         childRoot,
       ], {
         cwd: childIsolation.layout.fixtureCwd,
-        env: childIsolation.env,
+        env: {
+          ...childIsolation.env,
+          GIT_CONFIG_GLOBAL: path.join(childIsolation.layout.homeDir, '.gitconfig'),
+          GIT_CONFIG_NOSYSTEM: '1',
+        },
         onStderr: (text) => process.stderr.write(text),
       });
     });

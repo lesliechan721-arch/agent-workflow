@@ -1,17 +1,26 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
 import fs from 'fs-extra';
-import { preparePublishedCatalogWorkspace } from '@lesliechan721/aw-plugin-core';
+import { preparePublishedCatalogWorkspace, validatePublishedCatalogSnapshot } from '@lesliechan721/aw-plugin-core';
 
 import { runCli } from '../../dist/src/index.js';
 import { bundleLocalPlugin, createCatalogRuntimeImportResolver } from '../../dist/scripts/plugin-staging.js';
 import { CLI_RESERVED_IMPORTS } from '../../dist/src/utils/manifest.js';
+import {
+  calculateCatalogEntryArtifactDigest,
+  calculateCatalogEntryContentDigest,
+  calculateCatalogEntryManifestDigest,
+} from '../../dist/src/utils/catalog-digests.js';
 import { applyCatalogPublicationPlan, prepareCatalogPublicationPlan } from '../../dist/src/commands/catalog-publish.js';
-import { readCatalogPublicationPluginHistory } from '../../dist/src/commands/catalog-publication-inspection.js';
+import {
+  readCatalogPublicationBranchState,
+  readCatalogPublicationPluginHistory,
+} from '../../dist/src/commands/catalog-publication-inspection.js';
 import { prepareCatalogRelease } from '../../../../scripts/release/catalog-publication.mjs';
 import { setTestPathFenceHookForTests } from '../../dist/src/utils/test-path-fence.js';
 import { execFileNativeCliRunner, setNativeCliRunnerOverrideForTests } from '../../dist/src/utils/native-cli.js';
@@ -43,6 +52,9 @@ assert.ok(inside(childRoot, process.cwd()));
 for (const key of ['HOME', 'USERPROFILE', 'AW_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR']) {
   assert.ok(process.env[key] && inside(childRoot, process.env[key]), `Unisolated ${key}`);
 }
+const gitConfig = process.env.GIT_CONFIG_GLOBAL;
+assert.ok(gitConfig && path.isAbsolute(gitConfig) && inside(childRoot, gitConfig), 'Unisolated GIT_CONFIG_GLOBAL');
+assert.equal(process.env.GIT_CONFIG_NOSYSTEM, '1', 'Git system config must be disabled');
 setTestPathFenceHookForTests((check) => {
   assert.ok(inside(childRoot, check.path), `Unsafe ${check.access} from ${check.source}: ${check.path}`);
 });
@@ -156,7 +168,7 @@ async function pushPreparedRef(publication, ref) {
 }
 
 // Build valid history snapshots without repeating the journal apply contract.
-async function publishHistoryFixture({ root, remote, branch = 'catalog/latest', previous, parent }) {
+async function publishHistoryFixture({ root, remote, branch = 'catalog/latest', previous, parent, mutateSnapshot }) {
   const prepared = await stage('history.build', async () => preparePublishedCatalogWorkspace({
     workspaceRoot: root, sourceHead: await git(root, ['rev-parse', 'HEAD']),
     previousSnapshotRoot: previous?.repositoryPath, reservedImports: CLI_RESERVED_IMPORTS,
@@ -166,6 +178,9 @@ async function publishHistoryFixture({ root, remote, branch = 'catalog/latest', 
       });
     } },
   }));
+  if (mutateSnapshot !== undefined) {
+    await stage('history.mutate', () => mutateSnapshot(prepared.outputRoot));
+  }
   return stage('history.publish', async () => {
     const repository = await temporaryRoot();
     await git(repository, ['init', '--quiet']);
@@ -187,6 +202,108 @@ async function publishHistoryFixture({ root, remote, branch = 'catalog/latest', 
 }
 
 async function runCase() {
+  if (testName === 'rejects damaged historical snapshot content before creating a new publication plan') {
+    const { root, remote } = await stage('createWorkspace', () => createWorkspace());
+    const previous = await stage('publish.damaged', () => publishHistoryFixture({
+      root, remote,
+      mutateSnapshot: async (snapshotRoot) => {
+        await fs.writeFile(path.join(snapshotRoot, 'plugins', 'journal-test', 'README.md'), 'damaged history\n');
+      },
+    }));
+    await stage('advance.version', async () => {
+      await setCatalogVersion(root, '1.0.1');
+      await commitAll(root, 'advance over damaged history');
+    });
+    await stage('reject.plan', () => assert.rejects(plan(root), (error) => {
+      assert.equal(error?.code, 'remoteSnapshotInvalid');
+      assert.match(String(error?.message ?? ''), /does not match its plugin bundle/u);
+      return true;
+    }));
+    await stage('verify.noWrites', async () => {
+      assert.equal(
+        await git(root, ['ls-remote', remote, 'refs/heads/catalog/latest']),
+        `${previous.commit}\trefs/heads/catalog/latest`,
+      );
+      assert.equal(await fs.pathExists(path.join(root, '.aw', 'publish', '1.0.1')), false);
+    });
+    return;
+  }
+  if (testName === 'publishes a new Catalog over a legacy plugin snapshot without revalidating its plugin contract') {
+    const { root, remote } = await stage('createWorkspace', () => createWorkspace());
+    const previous = await stage('publish.legacy', () => publishHistoryFixture({
+      root, remote,
+      mutateSnapshot: async (snapshotRoot) => {
+        const pluginRoot = path.join(snapshotRoot, 'plugins', 'journal-test');
+        const pluginPath = path.join(pluginRoot, '.agents-plugin', 'plugin.json');
+        const plugin = await fs.readJson(pluginPath);
+        plugin.marketplace.policy.products = ['CODEX', 'CLAUDE'];
+        await fs.writeJson(pluginPath, plugin, { spaces: 2 });
+        const manifestPath = path.join(snapshotRoot, 'catalog-manifest.json');
+        const manifest = await fs.readJson(manifestPath);
+        Object.assign(manifest.entries[0], {
+          artifactDigest: await calculateCatalogEntryArtifactDigest(pluginRoot),
+          contentDigest: await calculateCatalogEntryContentDigest(pluginRoot),
+          manifestDigest: calculateCatalogEntryManifestDigest(plugin),
+        });
+        await fs.writeJson(manifestPath, manifest, { spaces: 2 });
+        await assert.rejects(validatePublishedCatalogSnapshot(snapshotRoot), /\/marketplace\/policy/u);
+      },
+    }));
+    const previousState = await stage('read.previous', () => readCatalogPublicationBranchState({
+      workspaceRoot: root, remote: 'origin', branch: 'catalog/latest', env: process.env,
+    }));
+    assert.equal(previousState.commit, previous.commit);
+    assert.equal(previousState.version, '1.0.0');
+
+    await stage('advance.version', async () => {
+      await setCatalogVersion(root, '1.0.1');
+      await setPluginVersion(root, '0.1.1');
+      await commitAll(root, 'advance the Catalog and migrate the plugin contract');
+    });
+    const publication = await stage('plan.next', () => plan(root));
+    assert.equal(publication.parent, previous.commit);
+    const applied = await stage('apply.next', () => apply(root, publication));
+    assert.equal(applied.state, 'published');
+    const nextState = await stage('read.next', () => readCatalogPublicationBranchState({
+      workspaceRoot: root, remote: 'origin', branch: publication.branch, env: process.env,
+    }));
+    assert.equal(nextState.commit, publication.expectedCommit);
+    assert.equal(nextState.version, '1.0.1');
+    return;
+  }
+  if (testName === 'preserves snapshot bytes when user Git settings enable CRLF conversion') {
+    await stage('configure.autocrlf', async () => {
+      await fs.ensureDir(process.env.HOME);
+      await execFileAsync('git', ['config', '--global', 'core.autocrlf', 'true']);
+    });
+    const { root } = await stage('createWorkspace', () => createWorkspace());
+    const manifestPath = path.join(root, 'plugins', 'journal-test', '.agents-plugin', 'plugin.json');
+    await stage('checkout.crlf', async () => {
+      await fs.remove(manifestPath);
+      await git(root, ['checkout', 'HEAD', '--', 'plugins/journal-test/.agents-plugin/plugin.json']);
+      assert.match(await fs.readFile(manifestPath, 'utf8'), /\r\n/u);
+    });
+    const publication = await stage('plan.first', () => plan(root));
+    assert.equal((await stage('apply.first', () => apply(root, publication))).state, 'published');
+    const branchState = await stage('read.branchState', () => readCatalogPublicationBranchState({
+      workspaceRoot: root, remote: 'origin', branch: publication.branch, env: process.env,
+    }));
+    assert.equal(branchState.commit, publication.expectedCommit);
+    assert.equal(branchState.snapshotDigest, publication.snapshotDigest);
+    const history = await stage('read.history', () => readCatalogPublicationPluginHistory({
+      workspaceRoot: root, remote: 'origin', branches: [publication.branch], env: process.env,
+    }));
+    assert.equal(history.length, 1);
+    assert.equal(history[0]?.name, 'journal-test');
+    assert.equal(history[0]?.version, '0.1.0');
+    await stage('advance.version', async () => {
+      await setCatalogVersion(root, '1.0.1');
+      await commitAll(root, 'advance Catalog under CRLF checkout settings');
+    });
+    const nextPlan = await stage('plan.next', () => plan(root));
+    assert.equal(nextPlan.parent, publication.expectedCommit);
+    return;
+  }
   if (testName === 'stops first-parent history recovery before reading an older commit with an oversized manifest blob') {
     const { root, remote } = await stage('createWorkspace', () => createWorkspace('1.0.0'));
     const pluginRoot = path.join(root, 'plugins', 'journal-test');
@@ -626,9 +743,18 @@ async function runCase() {
   await stage('apply.readded', () => apply(root, readded));
 }
 
+// Cancellation terminates this process tree first; the outer scope then removes childRoot.
+const cleanup = () => stage('cleanup', () => Promise.all(roots.map((root) =>
+  rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }),
+)));
 try {
   await runCase();
-} finally {
-  // Cancellation terminates this process tree first; the outer scope then removes childRoot.
-  await stage('cleanup', () => Promise.all(roots.map((root) => fs.remove(root))));
+} catch (error) {
+  try {
+    await cleanup();
+  } catch (cleanupError) {
+    throw new AggregateError([error, cleanupError], 'Publisher case and cleanup both failed.');
+  }
+  throw error;
 }
+await cleanup();

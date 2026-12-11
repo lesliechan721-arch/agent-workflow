@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
 import fs from 'fs-extra';
-import { readNativeTool } from '@lesliechan721/aw-native-runtime/reader';
+import { NATIVE_TOOL_CONTEXT_ENV, readNativeTool } from '@lesliechan721/aw-native-runtime/reader';
 
 import { createExecFileNativeCliRunner, NativeCliError } from '../../src/utils/native-cli.js';
 import * as processOperations from '../../src/utils/process-tree.js';
@@ -172,19 +172,26 @@ export class TestCommandDiagnostics {
       if (this.controller.signal.aborted) {
         throw commandFailure(this.controller.signal.reason, diagnosticEnv);
       }
-      this.active.set(label, undefined);
-      await this.save();
       try {
+        const env = options.env ?? process.env;
+        const helper = process.platform === 'win32' &&
+          Object.keys(env).some((key) => key.toUpperCase() === NATIVE_TOOL_CONTEXT_ENV)
+          ? readNativeTool('windows-job', 'aw.windows-job.v1', env)
+          : undefined;
+        if (helper?.state === 'unavailable') {
+          throw new Error(`Windows test helper is unavailable (${helper.code}).`);
+        }
+        this.active.set(label, undefined);
+        await this.save();
         const reportSpawn = (pid: number | undefined): void => {
           this.active.set(label, pid);
           void this.save();
         };
         const runner = createExecFileNativeCliRunner(processOperations, {
-          createWindowsJobInvocation: (executable, argv) => {
-            const helper = readNativeTool('windows-job', 'aw.windows-job.v1', options.env ?? process.env);
-            if (helper.state !== 'ready') throw new Error(`Windows test helper is unavailable (${helper.code}).`);
-            return processOperations.createWindowsJobInvocation(executable, argv, { helperPath: helper.executable });
-          },
+          ...(helper && {
+            createWindowsJobInvocation: (executable, argv) =>
+              processOperations.createWindowsJobInvocation(executable, argv, { helperPath: helper.executable }),
+          }),
           observeProcessTree: (pid) => processOperations.observeProcessTree(pid, marker, {
             markerEnvironmentVariable: markerVariable,
           }),
@@ -207,14 +214,15 @@ export class TestCommandDiagnostics {
           command,
           args,
           cwd: options.cwd,
-          env: { ...(options.env ?? process.env), [markerVariable]: marker },
+          env: { ...env, [markerVariable]: marker },
           signal: this.controller.signal,
           timeoutMs: options.timeoutMs,
         });
         metrics.leakedProcessCount = 0;
         return result;
       } catch (error) {
-        const cleanupError = error instanceof NativeCliError ? error.cleanupError : error;
+        const cleanupError = error instanceof NativeCliError ? error.cleanupError
+          : this.active.has(label) ? error : undefined;
         metrics.cleanupFailureCount = cleanupError ? 1 : 0;
         metrics.leakedProcessCount = cleanupError ? null : 0;
         throw commandFailure(error, diagnosticEnv,

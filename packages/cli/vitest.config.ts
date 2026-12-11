@@ -107,6 +107,9 @@ export default defineConfig({
         test: {
           ...common,
           name: 'integration',
+          // Windows CI runners experience periodic multi-second I/O and process-creation
+          // stalls; give integration tests 2x default headroom without loosening unit/POSIX budgets.
+          testTimeout: process.platform === 'win32' ? 30_000 : common.testTimeout,
           include: ['tests/integration/**/*.test.{ts,tsx}'],
           exclude: [...processTests, ...distContractTests],
           setupFiles: ['tests/setup/test-isolation.ts'],

@@ -58,6 +58,7 @@ CI 覆盖三个主流操作系统平台，固定使用 Node 24（另有 Linux No
 - **分片 6 附加任务**：
   除集成测试外，分片 6 额外承接串行 `process-lifecycle` 测试（`node ../../scripts/test/run-vitest.mjs run --project process-lifecycle --pool=forks --maxWorkers=1 --no-file-parallelism tests/integration tests/unit/test-command-diagnostics.test.ts`）与诊断回归，并运行 `tests/unit/command-runtime-config.test.ts`。
 - **作业超时**：该集成测试 Job 超时上限设置为 60 分钟。
+- **默认用例超时**：`packages/cli/vitest.config.ts` 仅为 Windows `integration` 项目设置 `30_000ms` 默认 `testTimeout` 余量（吸收 Windows runner 偶发数秒级 I/O 与进程创建抖动）；其它项目与 Linux/macOS 保持 `15_000ms`，显式声明超时（如 publisher 历史用例 60s/90s）仍以各自配置为准。
 
 #### 普通集成测试的耗时分配
 

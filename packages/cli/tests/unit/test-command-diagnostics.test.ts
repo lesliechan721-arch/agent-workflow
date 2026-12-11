@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import fs from 'fs-extra';
-import { readNativeTool } from '@lesliechan721/aw-native-runtime/reader';
+import { NATIVE_TOOL_CONTEXT_ENV, readNativeTool } from '@lesliechan721/aw-native-runtime/reader';
 import { describe, expect, it, vi } from 'vitest';
 
 import { sanitizeTestDiagnostic, TestCommandDiagnostics } from '../helpers/test-command-diagnostics.js';
@@ -94,6 +94,7 @@ describe('test command diagnostics', () => {
     process.env.AW_TEST_DIAGNOSTICS_DIR = path.join(root, 'diagnostics');
     const scope = new TestCommandDiagnostics('publisher', task.name, signal);
     const spawned = vi.spyOn(childProcess, 'execFile');
+    const env = { ...process.env, AW_TEST_COMMAND_TOKEN: secret, AW_TEST_ENV_SENTINEL: environmentValue };
     let failure: unknown;
     try {
       await scope.command(process.execPath, ['-e', [
@@ -102,7 +103,7 @@ describe('test command diagnostics', () => {
         'process.exit(7);',
       ].join('\n')], {
         cwd: root,
-        env: { ...process.env, AW_TEST_COMMAND_TOKEN: secret, AW_TEST_ENV_SENTINEL: environmentValue },
+        env,
       });
     } catch (error) {
       failure = error;
@@ -113,7 +114,10 @@ describe('test command diagnostics', () => {
       spawned.mockRestore();
       await scope.finish();
       expect(directories).toEqual([root]);
-      const helper = process.platform === 'win32' ? readNativeTool('windows-job', 'aw.windows-job.v1') : undefined;
+      const helper = process.platform === 'win32' &&
+        Object.keys(env).some((key) => key.toUpperCase() === NATIVE_TOOL_CONTEXT_ENV)
+        ? readNativeTool('windows-job', 'aw.windows-job.v1', env)
+        : undefined;
       if (helper) expect(helper.state).toBe('ready');
       expect(executables).toEqual([helper?.state === 'ready' ? helper.executable : process.execPath]);
     }
@@ -134,6 +138,53 @@ describe('test command diagnostics', () => {
     for (const value of [secret, environmentValue]) {
       expect(JSON.stringify(serialized)).not.toContain(value);
       expect(archived).not.toContain(value);
+    }
+  });
+
+  it('runs a Windows command without a native tool context', async ({ task, signal }) => {
+    const env = Object.fromEntries(Object.entries(process.env)
+      .filter(([key]) => key.toUpperCase() !== NATIVE_TOOL_CONTEXT_ENV));
+    const scope = new TestCommandDiagnostics('publisher', task.name, signal);
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const execFile = childProcess.execFile;
+    const spawned = vi.spyOn(childProcess, 'execFile').mockImplementation((...args) => {
+      // On non-Windows hosts, run the Windows runner branch with real host process inspection.
+      platform.mockRestore();
+      return execFile(...args);
+    });
+    try {
+      await expect(scope.command(process.execPath, ['-e', "console.log('ran')"], { env }))
+        .resolves.toMatchObject({ stdout: 'ran\n' });
+      expect(spawned.mock.calls.map(([executable]) => executable)).toEqual([process.execPath]);
+      await expect(scope.finish()).resolves.toBeUndefined();
+    } finally {
+      spawned.mockRestore();
+      platform.mockRestore();
+    }
+  });
+
+  it.each([
+    { description: 'invalid', context: '', error: 'nativeContextInvalid' },
+    {
+      description: 'unavailable',
+      context: JSON.stringify({
+        schemaVersion: 1,
+        tools: { 'windows-job': { protocol: 'aw.windows-job.v1', state: 'unavailable', code: 'fixtureUnavailable' } },
+      }),
+      error: 'Windows test helper is unavailable (fixtureUnavailable).',
+    },
+  ])('blocks Windows spawn with an explicit $description native tool context', async ({ context, error }) => {
+    const env = { aw_native_tool_context: context };
+    const scope = new TestCommandDiagnostics('publisher', 'explicit Windows context');
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const spawned = vi.spyOn(childProcess, 'execFile');
+    try {
+      await expect(scope.command(process.execPath, ['-e', 'process.exit(0)'], { env })).rejects.toThrow(error);
+      expect(spawned).not.toHaveBeenCalled();
+      await expect(scope.finish()).resolves.toBeUndefined();
+    } finally {
+      spawned.mockRestore();
+      platform.mockRestore();
     }
   });
 
