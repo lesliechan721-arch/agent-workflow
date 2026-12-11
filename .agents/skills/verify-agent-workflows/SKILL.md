@@ -2,7 +2,7 @@
 name: verify-agent-workflows
 description: >-
   在 agent-workflows 仓库的真实运行表面（本地构建 CLI、宿主与独立命令插件隔离生命周期、generic 宿主托管命令与平台级运行快照、官方 agent-subagent 内建 ACP / generic 外部子代理与独立命令 Adapter v8 7 动词耐久运行面、官方 web-feedback 托管命令与回环批注运行面、POSIX TUI PTY、作者与打包交付链路，及按需真实宿主与 Chromium 资格）执行端到端验证并留证时使用，也是在本仓库运行 dev-verify 的项目验证入口。写单元测试改用 dev-tdd，代码审查改用 dev-review，性能基准改用 dev-benchmark，验证其它外部项目不使用。
-compatibility: Node.js >=22、pnpm 10.33.0；TUI PTY 验证需要 POSIX 与 Python 3（macOS 额外使用 sandbox-exec 断网隔离）；`delivery` 中涉及 Vitest wrapper 与性能门禁（`<repo>/scripts/test/run-vitest.mjs`、`<repo>/scripts/perf/run-perf-gate.mjs` 经 `<repo>/scripts/perf/process-tree.mjs`）在 POSIX 上需要允许 `ps` 进程表查询权限；`subagent-v8` 的 Part A 零宿主覆盖本机 `generic` 7 动词运行面与离线降级，仅 Part B 依赖本机 PATH 存在任一受支持原生宿主 CLI（零凭据离线），无宿主 CLI 时如实报 `verified-unreachable`；`web-feedback` 可选真实 Chromium 浏览器烟测依赖本机 `agent-browser` 与 Chromium；原生宿主资格与真实在线后端联调按需依赖精确客户端、凭据或 Windows 主机。
+compatibility: Node.js >=22、pnpm 10.33.0；TUI PTY 验证需要 POSIX 与 Python 3（macOS 额外使用 sandbox-exec 断网隔离）；`delivery` 中涉及 Vitest wrapper 与性能门禁（`<repo>/scripts/test/run-vitest.mjs`、`<repo>/scripts/perf/run-perf-gate.mjs` 经 `<repo>/scripts/perf/process-tree.mjs`）在 POSIX 上需要允许 `ps` 进程表查询权限；`subagent-v8` Part A 零宿主覆盖 `generic` 7 动词与离线降级，Part B 依赖 PATH 存在任一受支持原生宿主 CLI，缺失报 `verified-unreachable`；`web-feedback` 可选真实 Chromium 浏览器烟测依赖本机 `agent-browser` 与 Chromium；原生宿主资格与真实在线后端联调按需依赖精确客户端、凭据或 Windows 主机。
 metadata:
   short-description: 在 agent-workflows 真实运行表面执行隔离构建、CLI、命令插件、子代理 v8、web-feedback、TUI 与交付验证并留证
 ---
