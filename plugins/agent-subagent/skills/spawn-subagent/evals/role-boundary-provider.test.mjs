@@ -162,13 +162,22 @@ test('observes explicit candidate fields and registered executor directory in th
         config: { values: { routingMode, defaultPool: { scope: 'prefer', candidates: defaults }, subagentCommands: commands } },
       });
       const selection = skill.content.files['references/executor-selection.md'].text;
+      const executionSource = skill.content.files['references/external-execution.md'].source.path;
+      const execution = (await readFile(path.join(sourceRoot, executionSource), 'utf8'))
+        .replaceAll('{{aw.command}}', 'aw command run fixture/agent-subagent/codex --');
       await writeFile(path.join(f.skill, 'references', 'executor-selection.md'), selection);
+      await writeFile(path.join(f.skill, 'references', 'external-execution.md'), execution);
       const view = await observeGuideProjection(f.workspace);
       assert.equal(view.selector, 'fixture/agent-subagent');
       assert.deepEqual([...view.modes], [['fixture-external', 'workspace'], ['another-backend', 'workspace']]);
       const pool = (await observeInstalledProfiles(f.workspace)).defaultPool;
       assert.deepEqual(pool, { scope: 'prefer', candidates: routingMode === 'auto' ? defaults : [defaults[0], defaults[3]] });
     }
+    await writeFile(path.join(f.skill, 'references', 'external-execution.md'),
+      'aw command run fixture/agent-subagent/codex -- run --executor A\naw command run other/agent-subagent/codex -- run --executor B\n');
+    await assert.rejects(observeGuideProjection(f.workspace), /fixtureRuntimeProjectionUnavailable/u);
+    await writeFile(path.join(f.skill, 'references', 'external-execution.md'), '# No run command\n');
+    await assert.rejects(observeGuideProjection(f.workspace), /fixtureRuntimeProjectionUnavailable/u);
     const ambiguous = '`scope: strict`\n\n| # | executor | model | efforts | useWhen |\n| --- | --- | --- | --- | --- |\n| 1 | `fixture-external` | `high` |\n';
     await writeFile(path.join(f.skill, 'references', 'executor-selection.md'), ambiguous);
     await assert.rejects(observeInstalledProfiles(f.workspace), /fixtureProfileTableInvalid/u);

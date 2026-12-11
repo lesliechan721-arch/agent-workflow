@@ -168,7 +168,7 @@ export async function observeGuideProjection(workspace) {
   const source = await read('external-execution.md');
   const modes = new Map();
   if (!source) return { selector: null, modes };
-  const selectors = [...source.matchAll(/^aw command run ([a-z][a-z0-9-]{0,31}\/agent-subagent)\/codex -- run(?: |$)/gm)];
+  const selectors = [...new Set([...source.matchAll(/^aw command run ([a-z][a-z0-9-]{0,31}\/agent-subagent)\/codex -- run(?: |$)/gm)].map(([, selector]) => selector))];
   if (selectors.length !== 1) throw new Error('fixtureRuntimeProjectionUnavailable');
   const selection = await read('executor-selection.md');
   const lines = selection.split('\n');
@@ -186,7 +186,7 @@ export async function observeGuideProjection(workspace) {
     modes.set(key, 'workspace');
   }
   if (!modes.size) throw new Error('fixtureExecutorTableInvalid');
-  return { selector: selectors[0][1], modes };
+  return { selector: selectors[0], modes };
 }
 export async function observeInstalledRuntimeConfig({ packageView, selector, keys, env = process.env }) {
   const resourceRoot = packageView?.resourceRoot;
