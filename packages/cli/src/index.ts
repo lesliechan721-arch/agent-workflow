@@ -859,6 +859,7 @@ export function buildProgram(
     });
 
   const review = dev.command('review');
+  const reviewConfigDescription = 'review config JSON file keyed by plugin name ({ "<plugin>": { "<key>": <value> } })';
 
   review
     .command('inspect')
@@ -880,7 +881,7 @@ export function buildProgram(
       'select user or project scope',
       ['user', 'project'],
     ))
-    .addOption(strictValueOption('--config <file>', 'review config JSON file'))
+    .addOption(strictValueOption('--config <file>', reviewConfigDescription))
     .option(
       '--materialization <receipt>',
       'validate one aw-source-binding receipt',
@@ -952,7 +953,7 @@ export function buildProgram(
       'select user or project scope',
       ['user', 'project'],
     ).makeOptionMandatory())
-    .addOption(strictValueOption('--config <file>', 'review config JSON file'))
+    .addOption(strictValueOption('--config <file>', reviewConfigDescription))
     .addOption(strictValueOption('--out <new-dir>', 'new output directory').makeOptionMandatory())
     .action(async (target: string, rawOptions: {
       workspaceRoot?: string;

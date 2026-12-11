@@ -54,11 +54,7 @@ jobs:
         if: matrix.suite == 'integration'
       - run: pnpm test:types
         if: matrix.suite == 'unit'
-      - run: pnpm check:plugin-esm
-        if: matrix.suite == 'unit'
-      - run: pnpm check:plugin-skill-deps
-        if: matrix.suite == 'unit'
-      - run: pnpm check:cross-os-paths
+      - run: pnpm check:static
         if: matrix.suite == 'unit'
       - name: Save failed test diagnostics
         if: failure()

@@ -37,7 +37,7 @@ aw self check --from <skill-root> --json
 aw dev review inspect <target> --view review --skill <name> --platform <platform> --scope <scope> --json
 ```
 
-审查单个 Skill 或固定 profile 时，优先传该 Skill 目录为 `<target>` 或显式附带 `--skill`、`--platform`、`--scope`（仅全插件盘点时省略过滤，避免多 Skill 插件展开全部 `skills × 8 平台 × 2 作用域` 产生大量无关诊断）；按需追加 `--config` 与 `--materialization <aw-source-binding.json 路径>`。注意 `aw dev review inspect` 在缺产物或动态组件尚未枚举时顶层仍返回 `status === "success"`（如 `requiredFinalMissing`，或 `data.skills: []` 伴随 `dynamicComponentsUnprepared`），因此**必须确认 `data.skills` 非空、目标项 `state === "ready"` 且 profile/config 与当前请求完全匹配**，才代表当前产物；空列表、非 `ready` 状态、未绑定文件或其它平台结果均不得当作当前 profile 通过。
+审查单个 Skill 或固定 profile 时，优先传该 Skill 目录为 `<target>` 或显式附带 `--skill`、`--platform`、`--scope`（仅全插件盘点时省略过滤，避免多 Skill 插件展开全部 `skills × 8 平台 × 2 作用域` 产生大量无关诊断）；按需追加 `--config <file>`（JSON 顶层按插件名嵌套，见第 2 节）与 `--materialization <aw-source-binding.json 路径>`。注意 `aw dev review inspect` 在缺产物或动态组件尚未枚举时顶层仍返回 `status === "success"`（如 `requiredFinalMissing`，或 `data.skills: []` 伴随 `dynamicComponentsUnprepared`），因此**必须确认 `data.skills` 非空、目标项 `state === "ready"` 且 profile/config 与当前请求完全匹配**，才代表当前产物；空列表、非 `ready` 状态、未绑定文件或其它平台结果均不得当作当前 profile 通过。
 
 ## 2. 按授权物化固定 Profile 运行包
 
@@ -50,8 +50,8 @@ aw dev review inspect <target> --view review --skill <name> --platform <platform
 aw dev review prepare <target> --platform <platform> --scope <scope> --out <new-dir> --json
 ```
 
-   按需追加 `--skill`、`--config <file>`、`--workspace-root`。需核验完整插件构建产物时，另按第 4 节运行 `aw dev plugin build <plugin-dir> --json`。
-   - 从成功结果的 `data` 读取真实 `skills[].finalPath`、profile、digest 与 `sourceBindingPath`；不以先创建 Eval 为物化前提。
+   按需追加 `--skill`、`--config <file>`（JSON 顶层须按插件名嵌套：`{ "<plugin>": { "<key>": <value> } }`）、`--workspace-root`。需核验完整插件构建产物时，另按第 4 节运行 `aw dev plugin build <plugin-dir> --json`。
+   - 从成功结果读取 `data.sourceBindingPath`，并从各 `data.skills[]` 项读取 `skill`、`finalPath`、`profile` 与 `digest`；不以先创建 Eval 为物化前提。
    - 准备失败时如实报告诊断与源码观察，绝不为让准备通过而私自修改源码。
 3. **基线 vs 候选对照前提**：需要比较两版本时，每份输入须保留完整 Workspace（marker、metadata、manifest、依赖、共享 provider 及未提交/未跟踪输入，不用 `HEAD` 或孤立 Skill 子目录替代），在相同 `platform`/`scope`/解析后配置下分别 `prepare` 生成独立 binding；任一源码或 provider 变更即令旧 binding 失效，必须重新 `prepare`。
 

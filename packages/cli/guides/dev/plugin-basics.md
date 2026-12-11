@@ -59,7 +59,7 @@ aw dev plugin build plugins/demo --json
 - **删除插件源**：先核对反向依赖与 Git 状态，再执行 `aw dev plugin remove <plugin> --yes --json`。该命令要求目标已存在于 Git `HEAD` 且内容、权限位与目录形态与 `HEAD` 完全一致（含未跟踪、ignored 或符号链接均会拒绝）；遇保护性拒绝时报告根因，严禁改用 `rm -rf` 或改写 `HEAD`。
 - **源码取证与物化**：
   - 纯静态取证（不运行插件代码、build 或 renderer）：`aw dev review inspect <target> --view review --json`；只有 `ready` final 代表匹配当前输入。
-  - 物化缺失的平台/配置 final 与来源绑定：`aw dev review prepare <target> --platform <platform> --scope <scope> --out <new-dir> --json`（按需传 `--skill`、`--config <file>`）。
+  - 物化缺失的平台/配置 final 与来源绑定：`aw dev review prepare <target> --platform <platform> --scope <scope> --out <new-dir> --json`（按需传 `--skill`、`--config <file>`；`--config <file>` 的 JSON 顶层对象须按插件名嵌套：`{ "<plugin>": { "<key>": <value> } }`）。
   - 注意：`aw dev plugin validate` 可能执行 renderer fixture，`aw dev plugin status` 可能准备 bundle；严格只读审查场景不得用它们绕过执行限制。
 
 ## 后续主题指针

@@ -21,7 +21,7 @@ aw dev review inspect <target> [--materialization <receipt>]... [--skill <name>]
 - **输入选项与选择门禁**：
   - **可重复 `--skill <name>`**：显式筛选本次审阅的一个或多个声明 Skill；省略时审阅目标中包含的全部 Skill。默认**绝不把单个 Skill 静默扩大到整个插件**；
   - **可重复 `--materialization <receipt>`**：指定一个或多个 `aw-source-binding.json` 物化回执文件路径；
-  - **`--config <file>`**：传入审阅配置 JSON 文件路径（**注意：Review 使用 `--config`，而非 Eval 的 `--config-file`**）；
+  - **`--config <file>`**：传入审阅配置 JSON 文件路径，顶层对象须按插件名嵌套 `{ "<plugin>": { "<key>": <value> } }`（**注意：Review 使用 `--config`，而非 Eval 的 `--config-file`**）；
   - **`--workspace-root <root>`**：显式指定 Catalog Workspace 根路径；
   - **`--platform <platform>` 与 `--scope <scope>`**：未显式指定 profile 时，从 manifest 声明的 profiles 中自动枚举解析，不无据猜测；
   - **`--view <view>`**：合法域仅为 `'review'`（默认为 `'review'`）；
@@ -87,7 +87,7 @@ aw dev review prepare <plugin-or-source-skill> --platform <platform> --scope <sc
 ```
 
 - **目标与平台**：准备单插件、单平台（`codex`、`claude`、`antigravity`、`opencode`、`pi`、`copilot`、`grok`、`generic`）的所选 Skill；`--platform`、`--scope` 与 `--out` 为必填项。
-- **Skill 与配置选项**：支持可重复的 `--skill <name>` 筛选具体 Skill；配置覆盖使用 `--config <file>`（传入普通 JSON 文件的非敏感覆盖，**严禁使用 `--config-file`**）；支持 `--workspace-root <root>` 显式指定工作区根。
+- **Skill 与配置选项**：支持可重复的 `--skill <name>` 筛选具体 Skill；配置覆盖使用 `--config <file>`（传入普通 JSON 文件的非敏感覆盖，顶层对象须按插件名嵌套 `{ "<plugin>": { "<key>": <value> } }`，**严禁使用 `--config-file`**）；支持 `--workspace-root <root>` 显式指定工作区根。
 - **配置来源隔离**：配置仅来自对应平台 manifest 默认值与 `--config <file>` 显式非敏感覆盖，**绝不读取真实用户的持久配置 Store**。
 - **安全新目录门禁（`--out`）**：
   - 输出路径 `--out` 必须是一个**全新的、尚不存在的安全目录**；

@@ -149,7 +149,7 @@ Windows 原子文件发布对 rename 的 `EPERM`/`EACCES`/`EBUSY` 最多重试�
 
 Adapter 端采用 v8（`protocolVersion: 8`、`aw.subagent-adapter.v8`）及 `aw8-` 句柄，拒绝其他协议版本帧与非 `aw8-` 句柄。升级、重装或移除 Guide 及托管 adapter 前先结束活跃任务。配置快照换版后可续跑来源及代码一致的 run，插件版本或内容摘要变化时返回 `resumeExecutionChanged`。
 
-确定性验证采用 `pnpm plugin:test agent-subagent` 和 [测试指南](https://github.com/lesliechan721-arch/agent-workflow/blob/main/docs/maintainers/testing.md) 的最低足够真实层级。协议、helper 和 fake 后端保护本地合同及副作用。产物测试验证 7 动词路由、只读/副作用双权限组（`subagent-read` / `subagent-control`）、72 小时默认留存、Skill 渲染闭包和命令引用。
+确定性验证采用 `pnpm plugin:test agent-subagent` 和 [测试指南](https://github.com/lesliechan721-arch/agent-workflow/blob/main/docs/maintainers/testing.md) 的最低足够真实层级。协议、helper 和 fake 后端保护本地合同及副作用。产物测试验证 7 动词路由、只读/副作用双权限组（`subagent-read` / `subagent-control`）、72 小时默认留存、Skill 渲染闭包和命令引用。改动 `spawn-subagent` 外部执行/选型参考文档、角色边界或 Eval 契约时，完成 `pnpm build` 后须补跑 `pnpm eval:role-boundary:verify`（与 Linux Node 24 integration CI 同步）。
 
 ### 插件专属测试与 Windows 原生验证边界
 

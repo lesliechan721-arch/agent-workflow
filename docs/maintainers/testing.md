@@ -87,7 +87,7 @@ Windows Job 显式生产资格使用 `pnpm native:windows-job:prepare` 构建当
 
 ## 插件测试与 Native Mode
 
-通用插件测试入口为 `pnpm plugin:test <plugin>`（单插件）或 `pnpm plugin:test --all`（全部插件）。 已完成正式 build 后可使用 `pnpm plugin:test:built` 及相同参数直接运行已有产物，不重复编译；日常入口仍先编译。
+通用插件测试入口为 `pnpm plugin:test <plugin>`（单插件）或 `pnpm plugin:test --all`（全部插件）。已完成正式 build 后可使用 `pnpm plugin:test:built` 及相同参数直接运行已有产物，不重复编译；日常入口仍先编译。本仓维护官方插件时优先使用 `pnpm plugin:test <plugin>` / `pnpm plugin:test:built <plugin>`：不要用全局 `PATH` 中的 `aw` 验证本仓改动，也不要对含 `scripts.node.build` 构建生成物的插件绕过 `plugin:test` 裸跑源码 `node --test`。仓库级免构建静态门禁统一入口为 `pnpm check:static`（聚合 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`）。
 
 - **全新 `git worktree` 独立插件依赖**：`pnpm-workspace.yaml` 仅包含 `packages/*`；在未跑 `pnpm build` / `pnpm plugin:test` 的全新 worktree 中直接运行插件 `node --test` 前，先执行 `pnpm plugins:install -- --offline`（为各插件 manifest 声明的 `scripts.node.packageRoot` 执行 `--ignore-workspace --frozen-lockfile` 安装，避免被根 workspace 接管导致缺 `esbuild` 等依赖）。静态校验全部 `plugins/**/*.mjs`（及最近 `package.json` 声明 `"type": "module"` 的相对 `.js` 目标）语法与相对 ESM 命名导出可执行 `pnpm check:plugin-esm`。
 
@@ -157,6 +157,7 @@ Skill 和 prompt 的确定性测试只保留结构、模板、平台元数据、
 | Catalog source state 或 source mutation | Unit + Smoke | `packages/cli/tests/unit/catalog-providers.test.ts`、`packages/cli/tests/unit/catalog-source-command.test.ts`、`pnpm test:smoke:fetch` |
 | Offline cleanup 或 `cleanup --force` 恢复 | Unit + Integration | 对应 ownership/rebuild 定向测试；交付前 `pnpm test:unit`、`pnpm test:integration` |
 | 平台输出或 adapter | Unit + Integration | 对应平台 unit/integration；插件产物按所属插件维护文档验证 |
+| 官方插件（`plugins/*`）Skill、脚本、manifest 或 Eval 改动 | Plugin test + Static checks + Contract/Qualification | `pnpm plugin:test <plugin>`、`pnpm check:static`；涉及 `pnpm build` 后公共投影/官方 Catalog 闭环时补跑 `node scripts/qualification/shipped-catalog-user.mjs`；涉及 `agent-subagent` / `agent-advisor` / `agent-explore` 角色边界或外部执行文档投影时补跑 `pnpm eval:role-boundary:verify`（完整交付留证入口见仓库技能 `verify-agent-workflows`） |
 | 插件作者合同 | Dist contract + Integration + Plugin test | `pnpm test:dist`（已有新鲜构建可用 `pnpm test:dist:contracts`，覆盖 `tests/integration/authoring-tools*.test.ts`）、`pnpm test:integration`、`pnpm plugin:test <plugin>` 和专用作者工作流要求的验证 |
 | Catalog 作者与 Publisher 合同 | Plugin test + Smoke | `pnpm plugin:test aw-development-toolkit`、Catalog build/publish smoke 和 [外部 Catalog 参考合同](../reference/catalog.md)要求的隔离验证；CLI 删除行为由 integration 覆盖 |
 | Eval schema、fixture environment 或 conversation runner | Unit + Plugin test | 定向 Eval contract/runner unit、`workspace_valid` fixture validation 和相关 `pnpm plugin:test`；不运行昂贵 model Eval |

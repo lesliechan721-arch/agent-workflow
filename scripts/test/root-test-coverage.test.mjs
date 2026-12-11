@@ -5,6 +5,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { parse } from 'yaml';
+
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 function stripQuotes(token) {
@@ -15,7 +17,9 @@ function parsePnpmInvocations(scriptCommand) {
   const targeted = new Map();
   const recursive = new Set();
 
-  for (const segment of scriptCommand.split(/&&|;/u)) {
+  // Keep shell separators inside quoted arguments from becoming command boundaries.
+  const segments = scriptCommand.match(/&&|(?:\\.|"(?:\\.|[^"\\])*"|'[^']*'|[^"'\\&;\n]|&(?!&))+/gu) ?? [];
+  for (const segment of segments) {
     const tokens = segment.match(/"[^"]*"|'[^']*'|\S+/gu)?.map(stripQuotes) ?? [];
     if (tokens[0] !== 'pnpm') continue;
 
@@ -104,6 +108,119 @@ function findMissingRootTestPackages(rootDir) {
   }
 
   return violations;
+}
+
+function findMissingStaticChecks(rootDir) {
+  const { scripts = {} } = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+  const aggregate = scripts['check:static'];
+  const requiredChecks = Object.keys(scripts).filter((name) => name.startsWith('check:') && name !== 'check:static');
+  if (typeof aggregate !== 'string' || !aggregate.trim()) {
+    return ['Root package.json is missing scripts["check:static"]. Add it and explicitly invoke every check:* script with pnpm.'];
+  }
+
+  const violations = [];
+  const invoked = new Set();
+  if (/[\r\n]/u.test(aggregate)) {
+    violations.push('Root package.json scripts["check:static"] must chain direct "pnpm check:*" commands with "&&" only (newlines are not allowed).');
+  } else {
+    const rawSegments = [];
+    let current = '';
+    let quote = null;
+    for (let i = 0; i < aggregate.length; i += 1) {
+      const ch = aggregate[i];
+      if (quote) {
+        current += ch;
+        if (ch === '\\' && quote === '"' && i + 1 < aggregate.length) {
+          i += 1;
+          current += aggregate[i];
+        } else if (ch === quote) {
+          quote = null;
+        }
+        continue;
+      }
+      if (ch === '#') {
+        // Shell comments hide the rest of the line from execution.
+        current += aggregate.slice(i);
+        break;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        current += ch;
+        continue;
+      }
+      if (ch === '&' && aggregate[i + 1] === '&') {
+        rawSegments.push(current);
+        current = '';
+        i += 1;
+        continue;
+      }
+      current += ch;
+    }
+    rawSegments.push(current);
+
+    for (const rawSegment of rawSegments) {
+      const segment = rawSegment.trim();
+      const match = /^pnpm[ \t]+(?:run[ \t]+)?(check:[A-Za-z0-9:_-]+)$/u.exec(segment);
+      if (!match) {
+        violations.push(`Root package.json scripts["check:static"] must chain direct "pnpm check:*" commands with "&&" only (invalid segment: ${segment || '<empty>'}).`);
+        continue;
+      }
+      invoked.add(match[1]);
+    }
+  }
+
+  for (const name of requiredChecks) {
+    if (!invoked.has(name)) {
+      violations.push(`Root package.json scripts["check:static"] omits ${name}. Add "pnpm ${name}" to scripts["check:static"].`);
+    }
+  }
+  return violations;
+}
+
+function expandActiveMatrixCombinations(matrix) {
+  if (!matrix || typeof matrix !== 'object') return [];
+  const axisEntries = Object.entries(matrix).filter(([key, value]) =>
+    key !== 'exclude' && key !== 'include' && Array.isArray(value));
+  let combos = axisEntries.length > 0 ? [{}] : [];
+  for (const [axis, values] of axisEntries) {
+    combos = combos.flatMap((combo) => values.map((value) => ({ ...combo, [axis]: value })));
+  }
+
+  const excludes = Array.isArray(matrix.exclude) ? matrix.exclude : [];
+  combos = combos.filter((combo) => !excludes.some((rule) =>
+    rule && typeof rule === 'object' && Object.keys(rule).length > 0
+      && Object.entries(rule).every(([key, value]) => key in combo && String(combo[key]) === String(value))));
+
+  const includes = Array.isArray(matrix.include) ? matrix.include : [];
+  for (const entry of includes) {
+    if (!entry || typeof entry !== 'object') continue;
+    const alreadyPresent = combos.some((combo) =>
+      Object.entries(entry).every(([key, value]) => key in combo && String(combo[key]) === String(value)));
+    if (!alreadyPresent) combos.push({ ...entry });
+  }
+  return combos;
+}
+
+function isFailingStepAllowed(value) {
+  return value === undefined || value === false;
+}
+
+function findMissingCiStaticCheck(rootDir) {
+  const workflow = parse(fs.readFileSync(path.join(rootDir, '.github', 'workflows', 'ci.yml'), 'utf8'));
+  const linuxTests = workflow?.jobs?.['linux-tests'];
+  const matrix = linuxTests?.strategy?.matrix;
+  const activeUnitCombos = expandActiveMatrixCombinations(matrix).filter((combo) => String(combo.suite) === 'unit');
+  const declaredNodes = Array.isArray(matrix?.node) ? matrix.node : [];
+  const allNodesHaveActiveUnit = activeUnitCombos.length > 0
+    && declaredNodes.every((node) => activeUnitCombos.some((combo) => String(combo.node) === String(node)));
+  const jobFailsOnError = isFailingStepAllowed(linuxTests?.['continue-on-error']);
+  const hasFailingUnitStaticStep = Array.isArray(linuxTests?.steps) && linuxTests.steps.some((step) =>
+    /^pnpm[ \t]+(?:run[ \t]+)?check:static$/u.test(String(step.run ?? '').trim())
+      && /^matrix\.suite\s*==\s*'unit'$/u.test(String(step.if ?? '').trim().replace(/^\$\{\{\s*|\s*\}\}$/gu, ''))
+      && isFailingStepAllowed(step['continue-on-error']));
+  return allNodesHaveActiveUnit && jobFailsOnError && hasFailingUnitStaticStep
+    ? []
+    : [".github/workflows/ci.yml jobs.linux-tests does not run check:static in its unit lane. Add `run: pnpm check:static` with `if: matrix.suite == 'unit'` (without excluding unit jobs or setting `continue-on-error: true`)."];
 }
 
 const PLUGIN_TEST_FILE_RE = /\.test\.(?:mjs|cjs|js|ts)$/u;
@@ -243,6 +360,100 @@ function findUncoveredPluginTests(rootDir, exceptions = PLUGIN_TEST_COVERAGE_EXC
 test('root package.json test and test:unit include every testable workspace package', () => {
   const violations = findMissingRootTestPackages(repoRoot);
   assert.deepEqual(violations, [], violations.join('\n'));
+});
+
+test('root check:static explicitly invokes every check script', () => {
+  const violations = findMissingStaticChecks(repoRoot);
+  assert.deepEqual(violations, [], violations.join('\n'));
+});
+
+test('the linux-tests unit lane runs the root check:static script', () => {
+  const violations = findMissingCiStaticCheck(repoRoot);
+  assert.deepEqual(violations, [], violations.join('\n'));
+});
+
+test('static check guards report how to wire an omitted check, reject non-&& chaining, and enforce active failing unit CI steps', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-static-check-guard-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+    scripts: {
+      'check:static': 'pnpm run check:dummy-extra && echo "hint && pnpm check:dummy && hint"',
+      'check:dummy-extra': 'echo ok',
+      'check:dummy': 'echo ok',
+    },
+  }));
+  const workflowsDir = path.join(root, '.github', 'workflows');
+  fs.mkdirSync(workflowsDir, { recursive: true });
+  fs.writeFileSync(path.join(workflowsDir, 'ci.yml'), `jobs:
+  linux-tests:
+    strategy:
+      matrix:
+        node: ['22', '24']
+        suite: [unit, integration]
+    steps:
+      - if: matrix.suite == 'unit'
+        run: echo "pnpm check:static"
+      - if: matrix.suite == 'integration'
+        run: pnpm check:static
+`);
+
+  const missingChecks = findMissingStaticChecks(root);
+  assert.ok(missingChecks.some((msg) => /Add "pnpm check:dummy" to scripts\["check:static"\]/u.test(msg)), missingChecks.join('\n'));
+  assert.ok(missingChecks.some((msg) => /must chain direct "pnpm check:\*" commands with "&&" only/u.test(msg)), missingChecks.join('\n'));
+
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+    scripts: {
+      'check:static': 'pnpm check:a ; pnpm check:b',
+      'check:a': 'exit 9',
+      'check:b': 'echo ok',
+    },
+  }));
+  const semicolonViolations = findMissingStaticChecks(root);
+  assert.ok(semicolonViolations.some((msg) => /must chain direct "pnpm check:\*" commands with "&&" only/u.test(msg)), semicolonViolations.join('\n'));
+
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+    scripts: {
+      'check:static': 'pnpm check:a # && pnpm check:b',
+      'check:a': 'echo ok',
+      'check:b': 'echo ok',
+    },
+  }));
+  const commentViolations = findMissingStaticChecks(root);
+  assert.ok(commentViolations.some((msg) => /must chain direct "pnpm check:\*" commands with "&&" only/u.test(msg)), commentViolations.join('\n'));
+
+  const missingCiCheck = findMissingCiStaticCheck(root);
+  assert.equal(missingCiCheck.length, 1, missingCiCheck.join('\n'));
+  assert.match(missingCiCheck[0], /Add `run: pnpm check:static` with `if: matrix\.suite == 'unit'`/u);
+
+  fs.writeFileSync(path.join(workflowsDir, 'ci.yml'), `jobs:
+  linux-tests:
+    strategy:
+      matrix:
+        node: ['22', '24']
+        suite: [unit, integration]
+        exclude:
+          - suite: unit
+    steps:
+      - if: matrix.suite == 'unit'
+        run: pnpm check:static
+`);
+  const excludedUnitViolations = findMissingCiStaticCheck(root);
+  assert.equal(excludedUnitViolations.length, 1, excludedUnitViolations.join('\n'));
+
+  fs.writeFileSync(path.join(workflowsDir, 'ci.yml'), `jobs:
+  linux-tests:
+    strategy:
+      matrix:
+        node: ['22', '24']
+        suite: [unit, integration]
+    steps:
+      - if: matrix.suite == 'unit'
+        run: pnpm check:static
+        continue-on-error: true
+`);
+  const continueOnErrorViolations = findMissingCiStaticCheck(root);
+  assert.equal(continueOnErrorViolations.length, 1, continueOnErrorViolations.join('\n'));
 });
 
 test('every plugin test file is declared in plugin.json or wired into root test:workers', () => {

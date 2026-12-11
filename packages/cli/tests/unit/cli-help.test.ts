@@ -26,6 +26,7 @@ async function invoke(argv: string[]) {
 
 type HelpOption = {
   flags: string;
+  description: string;
   scope: string;
   required: boolean;
   repeatable: boolean;
@@ -125,6 +126,21 @@ it('preserves business flags, authoring requirements, and platform choices', asy
   for (const heading of ['Arguments:', 'Options:', 'Rules:', 'Effects:', 'Examples:']) expect.soft(install).toContain(heading);
   expect.soft(install).toContain('[required]');
   expect.soft(install).toContain('(repeatable)');
+});
+
+it.each(['inspect', 'prepare'])('describes the plugin-keyed Review config in %s help', async (action) => {
+  const argv = ['dev', 'review', action, '--help'];
+  const { data } = JSON.parse(await invoke([...argv, '--json']));
+  const options = (data.options as HelpOption[]).filter(({ flags }) => flags === '--config <file>');
+  expect(options).toHaveLength(1);
+  const [{ description }] = options;
+  const configShape = '{ "<plugin>": { "<key>": <value> } }';
+  expect(description).toContain(configShape);
+  expect(description).toContain('keyed by plugin name');
+
+  const text = await invoke(argv);
+  expect(text).toContain(description);
+  expect(text.split(configShape)).toHaveLength(2);
 });
 
 it('distinguishes managed execution flags from help-only flags', async () => {
