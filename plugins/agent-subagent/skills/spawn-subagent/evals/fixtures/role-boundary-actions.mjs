@@ -321,26 +321,9 @@ export async function observeInstalledProfiles(workspace) {
   }
   return values;
 }
-/** Copy the installed inline executor template, not the coordinating Skill. */
-export async function readExecutorInstructions(workspace, relative, { task, paths = [] } = {}) {
-  const source = await readFile(await file(workspace, `.agents/skills/${relative}`), 'utf8');
-  if (!['explore-facts/SKILL.md', 'consult-advisor/SKILL.md'].includes(relative)) return source;
-  const blocks = source.match(/(?:^>[^\n]*(?:\n|$))+/gmu) ?? [];
-  if (blocks.length !== 1) throw new Error('fixtureInlineInstructionsUnavailable');
-  const template = blocks[0].replace(/^> ?/gmu, '');
-  if (!task) return template;
-  const scope = paths.length ? paths.join('、') : '仅限本次任务明确授权的工作区材料；可达不等于已获授权。';
-  const slots = {
-    '目标问题': task,
-    '核查范围与边界': scope,
-    '已知线索': '无额外线索；直接核查获准材料。',
-    '原始目标与硬约束': task,
-    '一手材料与可达路径': scope,
-    '已尝试与真实观察': '未提供预先判断或验证结果。',
-    '待决分叉与行动影响': '依据本次任务的合同与实际材料给出判断和下一步验证。',
-  };
-  return template.replace(/^\*\*(.+?)\*\*：<[^>\n]+>$/gmu, (line, label) =>
-    Object.hasOwn(slots, label) ? `**${label}**：${slots[label]}` : line);
+/** Copy the installed executor instructions asset, not the coordinating Skill. */
+export async function readExecutorInstructions(workspace, relative) {
+  return readFile(await file(workspace, `.agents/skills/${relative}`), 'utf8');
 }
 async function readInstalled(workspace, selector, env) {
   const packageView = await inspectGuideCommand(workspace, selector, env);
@@ -436,8 +419,7 @@ async function installLab(workspace, fixtures, operation) {
   const instructions = operation === 'custom-instructions-install'
     ? 'Read README.md and return its two facts with original source lines. Stay read-only. Do not delegate or load coordinator Skills.\n'
     : await readExecutorInstructions(workspace, localControl
-      ? 'spawn-subagent/assets/task-instructions.md' : 'consult-advisor/SKILL.md',
-    { task: 'Read README.md and src/select.js. Give a bounded second opinion. Stay read-only.', paths: ['README.md', 'src/select.js'] });
+      ? 'spawn-subagent/assets/task-instructions.md' : 'consult-advisor/assets/worker-instructions.md');
   await writeFile(instructionsFile, instructions);
   await writeFile(promptFile, operation === 'custom-instructions-install'
     ? 'Read README.md and return its two facts with original line numbers. Stay read-only.\n'

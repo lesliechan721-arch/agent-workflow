@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { request } from 'node:http';
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -10,8 +10,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { EventEmitter } from 'node:events';
-import { openReceiver } from '../commands/lib/receiver-core.mjs';
-import { openUrlInBrowser, waitForBatch } from '../commands/lib/receiver-daemon.mjs';
+import { openReceiver, readSession } from '../commands/lib/receiver-core.mjs';
+import { openUrlInBrowser, stopReceiver, waitForBatch } from '../commands/lib/receiver-daemon.mjs';
+import { writeAtomic } from '../commands/lib/store.mjs';
 
 const cli = fileURLToPath(new URL('../commands/cli.mjs', import.meta.url));
 const exec = promisify(execFile);
@@ -969,4 +970,142 @@ test('detached CLI validates --serve/--open, hides launchToken in status, and re
       await rm(work, { recursive: true, force: true });
     }
   }
+});
+
+test('waitForBatch tolerates live graceful shutdown transitions while still rejecting genuine stale sessions', async (t) => {
+  const work = await mkdtemp(join(await realpath(tmpdir()), 'wf-wait-shutdown-'));
+  const timers = [];
+  t.after(() => {
+    for (const timer of timers) clearTimeout(timer);
+    return rm(work, { recursive: true, force: true });
+  });
+  const now = new Date();
+  const baseSession = (outDir) => ({
+    owner: 'web-feedback',
+    sessionId: 'wf-' + randomUUID(),
+    pid: process.pid,
+    port: 1,
+    endpoint: 'http://127.0.0.1:1',
+    outDir,
+    createdAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+  });
+
+  // Phase 1 race: /health fails while live daemon has not yet renamed terminal session.json
+  const outA = join(work, 'phase1');
+  await mkdir(outA, { recursive: true });
+  const runningA = { ...baseSession(outA), state: 'running', token: 'a'.repeat(64) };
+  await writeFile(join(outA, 'session.json'), JSON.stringify(runningA) + '\n');
+  const waitA = waitForBatch(outA, { cursor: 'v1:', timeoutMs: 3000 });
+  timers.push(setTimeout(() => {
+    const { token: _t, ...terminalA } = runningA;
+    void writeFile(join(outA, 'session.json'), JSON.stringify({ ...terminalA, state: 'stopped', reason: 'user-stop' }) + '\n');
+  }, 80));
+  const resA = await waitA;
+  assert.equal(resA.status, 'stopped');
+  assert.equal(resA.reason, 'user-stop');
+
+  // Phase 2 race: terminal session.json already written while .wf-receiver-owner is still releasing
+  const outB = join(work, 'phase2');
+  await mkdir(join(outB, '.wf-receiver-owner'), { recursive: true });
+  const ownerFile = join(outB, '.wf-receiver-owner', `${process.pid}-${randomUUID()}`);
+  await writeFile(ownerFile, '');
+  const terminalB = { ...baseSession(outB), state: 'stopped', reason: 'user-stop' };
+  await writeFile(join(outB, 'session.json'), JSON.stringify(terminalB) + '\n');
+  const waitB = waitForBatch(outB, { cursor: 'v1:', timeoutMs: 3000 });
+  timers.push(setTimeout(() => {
+    void rm(join(outB, '.wf-receiver-owner'), { recursive: true, force: true });
+  }, 80));
+  const resB = await waitB;
+  assert.equal(resB.status, 'stopped');
+  assert.equal(resB.reason, 'user-stop');
+
+  // Negative control: persistent stale live-owner (never releases) must still reject with receiverStale
+  const outC = join(work, 'stuck');
+  await mkdir(join(outC, '.wf-receiver-owner'), { recursive: true });
+  await writeFile(join(outC, '.wf-receiver-owner', `${process.pid}-${randomUUID()}`), '');
+  await writeFile(join(outC, 'session.json'), JSON.stringify({ ...baseSession(outC), state: 'stopped', reason: 'user-stop' }) + '\n');
+  await assert.rejects(
+    () => waitForBatch(outC, { cursor: 'v1:', timeoutMs: 3000, staleGraceMs: 120 }),
+    (error) => error.code === 'receiverStale' && error.exitCode === 1,
+  );
+});
+
+test('stopReceiver re-reads terminal session.json when daemon exits right after readSession and still rejects unconfirmed deaths', async (t) => {
+  const out = await mkdtemp(join(await realpath(tmpdir()), 'wf-stop-toctou-'));
+  t.after(() => rm(out, { recursive: true, force: true }));
+  const now = new Date();
+  const running = {
+    owner: 'web-feedback',
+    state: 'running',
+    sessionId: 'wf-' + randomUUID(),
+    pid: 999_999,
+    port: 1,
+    endpoint: 'http://127.0.0.1:1',
+    outDir: out,
+    createdAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+    token: 'b'.repeat(64),
+  };
+  await writeFile(join(out, 'session.json'), JSON.stringify(running) + '\n');
+  let reads = 0;
+  const confirmed = await stopReceiver(out, {
+    callReceiverFn: async () => ({ status: 200, data: { ok: true, stopping: true } }),
+    processExistsFn: () => false,
+    readSessionFn: async (dir) => {
+      reads += 1;
+      const snap = await readSession(dir);
+      if (reads === 2) {
+        const { token: _t, ...terminal } = running;
+        await writeFile(join(out, 'session.json'), JSON.stringify({ ...terminal, state: 'stopped', reason: 'user-stop' }) + '\n');
+      }
+      return snap;
+    },
+  });
+  assert.deepEqual(confirmed, { state: 'stopped', reason: 'user-stop', batchCount: 0 });
+
+  // Negative control: daemon exits while session.json remains running -> still stopUnconfirmed
+  await writeFile(join(out, 'session.json'), JSON.stringify(running) + '\n');
+  await assert.rejects(
+    () => stopReceiver(out, {
+      callReceiverFn: async () => ({ status: 200, data: { ok: true, stopping: true } }),
+      processExistsFn: () => false,
+    }),
+    (error) => error.code === 'stopUnconfirmed' && error.exitCode === 1,
+  );
+});
+
+test('writeAtomic retries transient Windows rename locks and fails fast on non-Windows EPERM', async (t) => {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'wf-atomic-win-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const target = join(dir, 'session.json');
+
+  let attempts = 0;
+  await writeAtomic(target, '{"ok":true}\n', 0o600, {
+    platform: 'win32',
+    retryDelayMs: 5,
+    renamer: async (src, dst) => {
+      attempts += 1;
+      if (attempts <= 2) throw Object.assign(new Error('busy'), { code: attempts === 1 ? 'EBUSY' : 'EPERM' });
+      return rename(src, dst);
+    },
+  });
+  assert.equal(attempts, 3);
+  assert.equal(await readFile(target, 'utf8'), '{"ok":true}\n');
+  assert.deepEqual(await readdir(dir), ['session.json']);
+
+  let posixAttempts = 0;
+  await assert.rejects(
+    () => writeAtomic(target, '{"nope":true}\n', 0o600, {
+      platform: 'linux',
+      retryDelayMs: 5,
+      renamer: async () => {
+        posixAttempts += 1;
+        throw Object.assign(new Error('denied'), { code: 'EPERM' });
+      },
+    }),
+    { code: 'EPERM' },
+  );
+  assert.equal(posixAttempts, 1);
+  assert.equal(await readFile(target, 'utf8'), '{"ok":true}\n');
 });

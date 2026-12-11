@@ -16,6 +16,7 @@ import {
   parseBatchCursor,
   readBatchEntries,
   removeFile,
+  retryWinTransient,
   scanBatchFiles,
 } from './store.mjs';
 
@@ -102,7 +103,7 @@ async function hasLiveOwner(out) {
 
 async function removeEmptyOwnerDirectory(lock) {
   try {
-    await rmdir(lock);
+    await retryWinTransient(() => rmdir(lock));
   } catch (error) {
     if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error;
   }
@@ -274,7 +275,15 @@ export async function receiverStatus(output) {
   return { state: 'stopped', reason: session.reason, batchCount: count, cursor };
 }
 
-export async function waitForBatch(output, { cursor, timeoutMs = 600_000 } = {}) {
+async function isTransientShutdown(outDir) {
+  const raw = await readSession(outDir);
+  if (raw.code === 'sessionConflict') return false;
+  if (raw.state === 'running' && processExists(raw.pid)) return true;
+  if (raw.state === 'stopped' && raw.sessionId && await hasLiveOwner(outDir)) return true;
+  return false;
+}
+
+export async function waitForBatch(output, { cursor, timeoutMs = 600_000, staleGraceMs = 2500 } = {}) {
   const seenIntervals = cursor === undefined ? null : parseBatchCursor(cursor);
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > MAX_WAIT_MS) {
     throw new FeedbackError('invalidArguments', `--timeout-ms 必须在 0 到 ${MAX_WAIT_MS} 之间。`);
@@ -343,9 +352,45 @@ export async function waitForBatch(output, { cursor, timeoutMs = 600_000 } = {})
         };
       }
       if (st.state === 'stale') {
-        throw new FeedbackError('receiverStale', st.detail || '本地接收器状态异常。', {
+        let resolved = st;
+        if (staleGraceMs > 0 && await isTransientShutdown(outDir)) {
+          const graceDeadline = Date.now() + staleGraceMs;
+          while (Date.now() < graceDeadline) {
+            await delay(25);
+            const lateFiles = await scanBatchFiles(outDir);
+            if (lateFiles.some(({ sequence }) => !cursorHas(baselineIntervals, sequence))) {
+              return inspect(checkStatus);
+            }
+            resolved = await receiverStatus(outDir);
+            if (resolved.state !== 'stale') break;
+            if (!(await isTransientShutdown(outDir))) {
+              resolved = await receiverStatus(outDir);
+              break;
+            }
+          }
+        }
+        if (resolved.code === 'sessionConflict') {
+          throw new FeedbackError('sessionConflict', resolved.detail || 'session.json 存在归属冲突。', {
+            status: 409, exitCode: 1,
+          });
+        }
+        if (resolved.state === 'stopped') {
+          return {
+            done: true,
+            result: {
+              status: 'stopped',
+              reason: resolved.reason,
+              batchCount: resolved.batchCount,
+              cursor: baselineCursor,
+            },
+          };
+        }
+        if (resolved.state === 'running') {
+          return { done: false, batchCount: resolved.batchCount, cursor: baselineCursor };
+        }
+        throw new FeedbackError('receiverStale', resolved.detail || '本地接收器状态异常。', {
           exitCode: 1,
-          details: { status: 'stale', batchCount: st.batchCount, cursor: baselineCursor },
+          details: { status: 'stale', batchCount: resolved.batchCount, cursor: baselineCursor },
         });
       }
     }
@@ -443,7 +488,7 @@ export async function waitForBatch(output, { cursor, timeoutMs = 600_000 } = {})
 
     try {
       rootWatcher = watch(outDir, (_, filename) => {
-        const isSession = typeof filename === 'string' && filename.includes('session.json');
+        const isSession = filename === null || filename === 'session.json';
         attachBatchesWatcher();
         void trigger(isSession);
       });
@@ -493,27 +538,38 @@ export async function extendReceiver(out, minutes) {
   throw new FeedbackError('receiverUnavailable', '无法延长接收器会话，请先查看 receiver status。', { exitCode: 1 });
 }
 
-export async function stopReceiver(output) {
+export async function stopReceiver(output, {
+  readSessionFn = readSession,
+  processExistsFn = processExists,
+  callReceiverFn = callReceiver,
+} = {}) {
   const out = resolve(output);
-  const session = await readSession(out);
+  const session = await readSessionFn(out);
   assertSessionWritable(session);
   if (session.state === 'stopped' && !(await hasLiveOwner(out))) {
     return { state: 'stopped', reason: session.reason, batchCount: await batchCount(out) };
   }
   if (session.state === 'running') {
     try {
-      await callReceiver(session, 'POST', '/stop');
+      await callReceiverFn(session, 'POST', '/stop');
     } catch {
       // The response can be lost during shutdown. Only the terminal record confirms it.
     }
     const deadline = Date.now() + 3000;
     do {
-      const current = await readSession(out);
+      const current = await readSessionFn(out);
       if (current.state === 'stopped' && current.sessionId === session.sessionId) {
         if (!(await hasLiveOwner(out))) {
           return { state: 'stopped', reason: current.reason, batchCount: await batchCount(out) };
         }
-      } else if (current.sessionId !== session.sessionId || !processExists(session.pid)) {
+      } else if (current.sessionId !== session.sessionId) {
+        break;
+      } else if (!processExistsFn(session.pid)) {
+        // Re-read once in case the daemon wrote terminal state and exited between readSession and processExists.
+        const final = await readSessionFn(out);
+        if (final.state === 'stopped' && final.sessionId === session.sessionId && !(await hasLiveOwner(out))) {
+          return { state: 'stopped', reason: final.reason, batchCount: await batchCount(out) };
+        }
         break;
       }
       await delay(25);

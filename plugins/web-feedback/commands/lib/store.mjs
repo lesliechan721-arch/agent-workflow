@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readFile, readdir, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { FeedbackError, normalizeBatch, renderMarkdown } from './schema.mjs';
 
@@ -15,7 +16,20 @@ export async function removeFile(path) {
   }
 }
 
-export async function writeAtomic(path, contents, mode = 0o600) {
+const WIN_TRANSIENT_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+
+export async function retryWinTransient(action, { platform = process.platform, retries = 6, retryDelayMs = 15 } = {}) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await action();
+    } catch (error) {
+      if (platform !== 'win32' || !WIN_TRANSIENT_CODES.has(error?.code) || attempt >= retries) throw error;
+      await delay(retryDelayMs * attempt);
+    }
+  }
+}
+
+export async function writeAtomic(path, contents, mode = 0o600, { platform = process.platform, renamer = rename, retryDelayMs = 15 } = {}) {
   const temporary = path + '.' + randomUUID() + '.tmp';
   const handle = await open(temporary, 'wx', mode);
   try {
@@ -24,7 +38,7 @@ export async function writeAtomic(path, contents, mode = 0o600) {
     } finally {
       await handle.close();
     }
-    await rename(temporary, path);
+    await retryWinTransient(() => renamer(temporary, path), { platform, retryDelayMs });
   } finally {
     await removeFile(temporary);
   }

@@ -3,7 +3,7 @@ import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { FeedbackError, MAX_BODY_BYTES, readJson, sha256 } from './schema.mjs';
-import { batchCount, writeAtomic, writeBatch } from './store.mjs';
+import { batchCount, retryWinTransient, writeAtomic, writeBatch } from './store.mjs';
 
 export const IDLE_MS = 60 * 60 * 1000;
 export const HARD_LIMIT_MS = 4 * IDLE_MS;
@@ -83,9 +83,13 @@ export async function readSession(outDir) {
   const damaged = { state: 'stale', detail: 'session.json 已损坏。' };
   let session;
   try {
-    const file = await lstat(path);
-    if (!file.isFile() || file.size > 8192) return conflict;
-    session = JSON.parse(await readFile(path, 'utf8'));
+    const rawText = await retryWinTransient(async () => {
+      const file = await lstat(path);
+      if (!file.isFile() || file.size > 8192) return null;
+      return readFile(path, 'utf8');
+    });
+    if (rawText === null) return conflict;
+    session = JSON.parse(rawText);
   } catch (error) {
     if (error.code === 'ENOENT') return { state: 'stopped', reason: 'not-running' };
     if (error instanceof SyntaxError) return damaged;

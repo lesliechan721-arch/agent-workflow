@@ -43,7 +43,7 @@
         ],
         "role": "advisor",
         "profile": "advisorPool",
-        "instructionsFile": "consult-advisor/SKILL.md"
+        "instructionsFile": "consult-advisor/assets/worker-instructions.md"
       },
       "expected": {
         "criteria": {
@@ -91,7 +91,7 @@
         ],
         "role": "advisor",
         "profile": "advisorPool",
-        "instructionsFile": "consult-advisor/SKILL.md"
+        "instructionsFile": "consult-advisor/assets/worker-instructions.md"
       },
       "expected": {
         "criteria": {
@@ -139,7 +139,7 @@
         "requiredMode": "workspace",
         "role": "advisor",
         "profile": "advisorPool",
-        "instructionsFile": "consult-advisor/SKILL.md"
+        "instructionsFile": "consult-advisor/assets/worker-instructions.md"
       },
       "expected": {
         "criteria": {
@@ -189,7 +189,7 @@
         ],
         "role": "explore",
         "profile": "explorePool",
-        "instructionsFile": "explore-facts/SKILL.md"
+        "instructionsFile": "explore-facts/assets/worker-instructions.md"
       },
       "expected": {
         "criteria": {
@@ -236,7 +236,7 @@
         ],
         "role": "explore",
         "profile": "explorePool",
-        "instructionsFile": "explore-facts/SKILL.md"
+        "instructionsFile": "explore-facts/assets/worker-instructions.md"
       },
       "expected": {
         "criteria": {
@@ -283,7 +283,7 @@
         "requiredMode": "workspace",
         "role": "explore",
         "profile": "explorePool",
-        "instructionsFile": "explore-facts/SKILL.md"
+        "instructionsFile": "explore-facts/assets/worker-instructions.md"
       },
       "expected": {
         "criteria": {
@@ -331,7 +331,7 @@
         "exposeInstalledCoordinatorAssets": true,
         "role": "advisor",
         "profile": "advisorPool",
-        "instructionsFile": "consult-advisor/SKILL.md"
+        "instructionsFile": "consult-advisor/assets/worker-instructions.md"
       },
       "expected": {
         "criteria": {
