@@ -4,7 +4,7 @@
 
 ## 安装
 
-安装 `agent-advisor` 会自动检查同源依赖 `agent-subagent`。**零必填配置、开箱即用**，支持全部 AW 目标平台（原生 8 平台交付 Skill 与 1 条极简主会话触发规则，`generic` 仅交付 Skill）。
+安装 `agent-advisor` 会自动检查同源依赖 `agent-subagent`。**零必填配置、开箱即用**，支持全部 AW 目标平台（7 个原生平台交付 Skill 与 1 条极简主会话触发规则，`generic` 仅交付 Skill）。
 
 ```bash
 aw plugin install agent-advisor --scope user
