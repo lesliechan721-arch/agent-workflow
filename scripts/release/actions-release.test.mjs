@@ -6,8 +6,9 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { computeBuildInputDigest, computeBuildOutputDigest, computeCliPackageDigest } from '../build/build-cache.mjs';
+import { REQUIRED_CANDIDATE_PLUGIN_JOBS, REQUIRED_CANDIDATE_PREPARE_JOB, REQUIRED_CANDIDATE_SMOKE_JOBS } from './actions-inspection.mjs';
 import { runActionsRelease } from './actions-release.mjs';
-import { bytesDigest, extractCandidate, verifyCandidateDirectory } from './candidate-archive.mjs';
+import { archiveCandidate, bytesDigest, extractCandidate, verifyCandidateDirectory } from './candidate-archive.mjs';
 import { captureCommand } from './common.mjs';
 
 const packages = [
@@ -86,13 +87,63 @@ async function fixture(t) {
   return { temporary, repoRoot, remote, sourceHead, git, snapshot, pack };
 }
 
-// Test Value Gate: the public Actions entry must carry the same candidate from
-// preparation to a fresh checkout, without rebuilding or granting another write intent.
-test('Actions hands the exact CLI archive to a fresh publisher and saves its consumed intent', async (t) => {
+function publishArgs(archive, digest) {
+  return ['publish', '--product', 'cli', '--tag', tag, '--archive', archive, '--digest', digest];
+}
+
+test('inspect restores the latest repair archive using the original verified matrix', async (t) => {
+  const { repoRoot, temporary, sourceHead } = await fixture(t);
+  const original = { id: 40, run_attempt: 1, status: 'completed', event: 'push', head_branch: tag,
+    head_sha: sourceHead, head_repository: { full_name: 'owner/repo' } };
+  const repair = { ...original, id: 41, event: 'workflow_dispatch', head_branch: 'main', head_sha: 'c'.repeat(40) };
+  const names = [REQUIRED_CANDIDATE_PREPARE_JOB, ...REQUIRED_CANDIDATE_SMOKE_JOBS, ...REQUIRED_CANDIDATE_PLUGIN_JOBS];
+  const requests = [];
+  const logs = [];
+  let jobsUnavailable = false;
+  const output = path.join(temporary, 'output');
+  const inspect = () => runActionsRelease(['inspect', '--product', 'cli', '--tag', tag], {
+    repoRoot, log: (message) => logs.push(message),
+    env: { GITHUB_REPOSITORY: 'owner/repo', GITHUB_RUN_ID: '42', GITHUB_RUN_ATTEMPT: '1',
+      GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_OUTPUT: output },
+    githubRequest: async (endpoint) => {
+      requests.push(endpoint);
+      if (endpoint.includes('/jobs')) {
+        if (jobsUnavailable) throw new Error('jobs unavailable');
+        return { json: async () => ({ jobs: names.map((name) => ({ name, status: 'completed',
+          conclusion: endpoint.includes('/runs/40/') || name === REQUIRED_CANDIDATE_PREPARE_JOB ? 'success' : 'skipped' })) }) };
+      }
+      if (endpoint.includes('/artifacts')) {
+        const first = endpoint.includes('/runs/40/');
+        return { json: async () => ({ artifacts: [{ id: first ? 80 : 81, expired: false,
+          name: first ? `candidate-cli-${version}` : `final-cli-${version}-41-1`,
+          workflow_run: { head_sha: first ? original.head_sha : repair.head_sha } }] }) };
+      }
+      return { json: async () => ({ workflow_runs: endpoint.includes('event=push') ? [original] : [repair] }) };
+    },
+    readArtifactDigest: async (artifact) => { assert.equal(artifact.id, 81); return `sha256:${'b'.repeat(64)}`; },
+  });
+  const result = await inspect();
+  assert.equal(result.recovery_run, '41');
+  assert.equal(result.recovery_archive, 'final.tar');
+  assert.equal(result.recovery_verified, 'true');
+  assert.equal(result.reuse_main_ci, 'false');
+  assert.equal(JSON.parse(logs.at(-1)).recoveryVerified, true);
+  assert.match(await fs.readFile(output, 'utf8'), /^recovery_verified=true$/mu);
+  assert.equal(requests.filter((endpoint) => endpoint.includes('/workflows/')).length, 2);
+  assert.equal(requests.filter((endpoint) => endpoint.includes('/artifacts')).length, 2);
+
+  jobsUnavailable = true;
+  logs.length = 0;
+  assert.equal((await inspect()).recovery_verified, 'false');
+  assert.equal(JSON.parse(logs.at(-1)).recoveryVerified, false);
+  assert.ok(logs.some((message) => /unavailable/iu.test(message)));
+});
+
+async function preparedFixture(t) {
   const value = await fixture(t);
   const { repoRoot, temporary, snapshot, pack } = value;
   const prepared = await runActionsRelease(['prepare', '--product', 'cli', '--tag', tag], {
-    repoRoot, log() {}, withSnapshot: async (callback) => callback(snapshot),
+    repoRoot, env: {}, log() {}, withSnapshot: async (callback) => callback(snapshot),
     prepareWindowsJobTarballs: async ({ destination }) => {
       const root = path.join(temporary, 'native');
       await fs.mkdir(root, { recursive: true });
@@ -105,6 +156,14 @@ test('Actions hands the exact CLI archive to a fresh publisher and saves its con
   const archive = path.join(temporary, 'candidate.tar');
   await fs.copyFile(path.join(repoRoot, '.release/actions/candidate.tar'), archive);
   assert.equal(bytesDigest(await fs.readFile(archive)), prepared.bundle_digest);
+  return { ...value, prepared, archive, args: publishArgs(archive, prepared.bundle_digest) };
+}
+
+// Test Value Gate: the public Actions entry must carry the same candidate from
+// preparation to a fresh checkout, without rebuilding or granting another write intent.
+test('Actions hands the exact CLI archive to a fresh publisher and saves its consumed intent', async (t) => {
+  const value = await preparedFixture(t);
+  const { repoRoot, temporary, prepared, archive, args } = value;
   const publisher = path.join(temporary, 'publisher');
   await value.git(temporary, 'clone', value.remote, publisher);
   assert.equal(await fs.stat(path.join(publisher, '.release')).catch(() => null), null);
@@ -112,13 +171,16 @@ test('Actions hands the exact CLI archive to a fresh publisher and saves its con
   // A new repair run has no native artifact of its own. Its plugin job must
   // consume this exact old CLI archive, even if the first run failed plugins.
   const oldRun = { id: 42, event: 'push', head_sha: value.sourceHead, head_branch: tag,
-    head_repository: { full_name: 'owner/repo' }, run_attempt: 1 };
+    head_repository: { full_name: 'owner/repo' }, run_attempt: 1, status: 'completed' };
   const oldArtifact = { id: 84, name: `candidate-cli-${version}`, created_at: '2026-10-15T01:00:00Z',
     expired: false, workflow_run: { head_sha: value.sourceHead } };
   const recovery = await runActionsRelease(['inspect', '--product', 'cli', '--tag', tag], {
     repoRoot: publisher, log() {},
     env: { ...process.env, GITHUB_REPOSITORY: 'owner/repo', GITHUB_RUN_ID: '99', GITHUB_RUN_ATTEMPT: '1', GITHUB_EVENT_NAME: 'workflow_dispatch' },
-    githubRequest: async (endpoint) => ({ json: async () => endpoint.includes('/artifacts')
+    githubRequest: async (endpoint) => ({ json: async () => endpoint.includes('/jobs')
+      ? { jobs: [REQUIRED_CANDIDATE_PREPARE_JOB, ...REQUIRED_CANDIDATE_SMOKE_JOBS, ...REQUIRED_CANDIDATE_PLUGIN_JOBS]
+        .map((name) => ({ name, status: 'completed', conclusion: name === REQUIRED_CANDIDATE_PLUGIN_JOBS[0] ? 'failure' : 'success' })) }
+      : endpoint.includes('/artifacts')
       ? { artifacts: endpoint.includes('/runs/42/') ? [oldArtifact] : [] }
       : { workflow_runs: endpoint.includes('event=push') ? [oldRun] : [] } }),
     readArtifactDigest: async (artifact) => { assert.equal(artifact.id, 84); return prepared.bundle_digest; },
@@ -126,6 +188,7 @@ test('Actions hands the exact CLI archive to a fresh publisher and saves its con
   assert.equal(recovery.recovery_run, '42');
   assert.equal(recovery.recovery_artifact, '84');
   assert.equal(recovery.reuse_main_ci, 'false');
+  assert.equal(recovery.recovery_verified, 'false');
   assert.equal(recovery.recovery_archive, 'candidate.tar');
   await runActionsRelease(['unpack', '--archive', archive, '--digest', recovery.recovery_digest], { repoRoot: publisher });
   const pluginCandidate = path.join(publisher, '.release/actions/candidate');
@@ -161,7 +224,6 @@ test('Actions hands the exact CLI archive to a fresh publisher and saves its con
       writes.push(manifest.name);
     },
   };
-  const args = ['publish', '--product', 'cli', '--tag', tag, '--archive', archive, '--digest', prepared.bundle_digest];
   await runActionsRelease(args, options);
   assert.deepEqual(writes, [...packages.slice(3), ...packages.slice(0, 3)].map(([, name]) => name));
   assert.equal((await value.git(publisher, 'ls-remote', 'origin', `refs/tags/cli-v${version}^{}`)).stdout.trim(), `${value.sourceHead}\trefs/tags/cli-v${version}^{}`);
@@ -174,6 +236,219 @@ test('Actions hands the exact CLI archive to a fresh publisher and saves its con
   assert.equal(JSON.parse(await fs.readFile(path.join(restored, 'cli/attempted.json'), 'utf8')).publicationStarted, true);
   await assert.rejects(runActionsRelease(args, options), /attempt|repair/iu);
   assert.equal(writes.length, 5);
+});
+
+async function freshPublisher(value, runId, attempt, directory = `publisher-${runId}-${attempt}`) {
+  const repoRoot = path.join(value.temporary, directory);
+  await value.git(value.temporary, 'clone', value.remote, repoRoot);
+  const output = path.join(value.temporary, `${directory}-output`);
+  await fs.writeFile(output, '');
+  return {
+    repoRoot, log() {}, registryUrl: 'https://registry.example.invalid/',
+    env: { GITHUB_REPOSITORY: 'owner/repo', GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: attempt, GITHUB_OUTPUT: output },
+    githubRequest: async (endpoint) => ({ json: async () => endpoint.includes('/jobs') ? { jobs: [{ name: 'publish' }] }
+      : { workflow_runs: endpoint.includes('event=push') ? [{
+        id: 12, run_attempt: Number(attempt), event: 'push', head_sha: value.sourceHead, head_branch: tag,
+        head_repository: { full_name: 'owner/repo' },
+      }] : [] } }),
+  };
+}
+
+test('a same-run retry verifies two published tarballs and completes the remaining three from the original intent', async (t) => {
+  const value = await preparedFixture(t);
+  const registry = new Map();
+  const downloads = [];
+  const writes = [];
+  const registryOptions = {
+    readPackageVersions: async (name) => registry.has(name) ? [version] : [],
+    readPackageChannelVersion: async (name) => registry.has(name) ? version : null,
+    captureCommand: async (command, args, options) => {
+      if (command !== 'npm') return captureCommand(command, args, options);
+      assert.equal(args[0], 'view');
+      const { manifest } = registry.get(args[1].slice(0, -(version.length + 1)));
+      return { stdout: JSON.stringify({ ...manifest, dist: { tarball: 'saved.tgz', integrity: 'fixture' } }) };
+    },
+    downloadExactPackageTarball: async (name, requestedVersion, _manifest, destination) => {
+      assert.equal(requestedVersion, version);
+      downloads.push(name);
+      const tarballPath = path.join(destination, 'saved.tgz');
+      await fs.writeFile(tarballPath, registry.get(name).bytes);
+      return { tarballPath };
+    },
+    runNpmCommand: async (command, [verb, tarball]) => {
+      assert.equal(command, 'npm');
+      assert.equal(verb, 'publish');
+      const manifest = JSON.parse((await captureCommand('tar', ['-xOf', tarball, 'package/package.json'])).stdout);
+      assert.equal(manifest.version, version);
+      assert.equal(registry.has(manifest.name), false);
+      registry.set(manifest.name, { manifest, bytes: await fs.readFile(tarball) });
+      writes.push(manifest.name);
+    },
+  };
+  const first = await freshPublisher(value, '12', '1');
+  await assert.rejects(runActionsRelease(value.args, { ...first, ...registryOptions,
+    runNpmCommand: (...args) => {
+      if (registry.size === 2) throw new Error('E403');
+      return registryOptions.runNpmCommand(...args);
+    },
+  }), (error) => {
+    assert.match(error.message, /Re-run failed jobs/u);
+    assert.ok(error.message.includes(`gh workflow run release-cli.yml --ref main -f mode=repair-cli -f tag=${tag}`));
+    return true;
+  });
+  assert.deepEqual(writes, packages.slice(3).map(([, name]) => name));
+  const firstOutput = await fs.readFile(first.env.GITHUB_OUTPUT, 'utf8');
+  assert.match(firstOutput, /^final_digest=sha256:[a-f0-9]{64}\n$/u);
+
+  // Even a genuine final from an earlier run cannot authorize ordinary publication in a new run.
+  const other = await freshPublisher(value, '99', '1');
+  const savedFinal = path.join(first.repoRoot, '.release/actions/final.tar');
+  const savedDigest = firstOutput.trim().slice('final_digest='.length);
+  await assert.rejects(runActionsRelease(publishArgs(savedFinal, savedDigest), {
+    ...other, ...registryOptions,
+  }), (error) => {
+    assert.match(error.message, /run 12 attempt 1/iu);
+    assert.ok(error.message.includes(`gh workflow run release-cli.yml --ref main -f mode=repair-cli -f tag=${tag}`));
+    return true;
+  });
+  await assertNoFinal(other);
+
+  const retry = await freshPublisher(value, '12', '2');
+  const logs = [];
+  await runActionsRelease(value.args, { ...retry, ...registryOptions, log: (line) => logs.push(line) });
+  assert.match(logs.join('\n'), /same-run-repair/u);
+  assert.deepEqual(downloads, packages.slice(3).map(([, name]) => name));
+  assert.deepEqual(writes.slice(2), packages.slice(0, 3).map(([, name]) => name));
+  assert.equal((await value.git(retry.repoRoot, 'ls-remote', 'origin', `refs/tags/cli-v${version}^{}`)).stdout.trim(),
+    `${value.sourceHead}\trefs/tags/cli-v${version}^{}`);
+  const digest = (await fs.readFile(retry.env.GITHUB_OUTPUT, 'utf8')).trim().split('=');
+  assert.equal(digest[0], 'final_digest');
+  const restored = path.join(value.temporary, 'repaired-final');
+  await extractCandidate(path.join(retry.repoRoot, '.release/actions/final.tar'), restored, digest[1]);
+  assert.equal(JSON.parse(await fs.readFile(path.join(restored, 'cli/attempted.json'), 'utf8')).publicationStarted, true);
+});
+
+async function assertNoFinal(options) {
+  await assert.rejects(fs.stat(path.join(options.repoRoot, '.release/actions/final.tar')), { code: 'ENOENT' });
+  assert.doesNotMatch(await fs.readFile(options.env.GITHUB_OUTPUT, 'utf8'), /^final_digest=/mu);
+}
+
+test('CLI publication preflight failures leave no final archive or digest', async (t) => {
+  const value = await preparedFixture(t);
+  const candidateRoot = path.join(value.repoRoot, '.release/actions/candidate');
+  const manifestPath = path.join(candidateRoot, 'candidate.json');
+  const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+  const wrongDigest = `sha256:${'0'.repeat(64)}`;
+  await json(manifestPath, { ...manifest, intentDigest: wrongDigest });
+  const wrongIntent = path.join(value.temporary, 'wrong-intent.tar');
+  const wrongIntentDigest = await archiveCandidate(candidateRoot, wrongIntent);
+
+  const preflightCases = [
+    { name: 'missing run identity', runId: '', error: /exact workflow run identity/u },
+    { name: 'incorrect archive digest', args: publishArgs(value.archive, wrongDigest), error: /archive digest does not match/u },
+    { name: 'incorrect initial intent digest', args: publishArgs(wrongIntent, wrongIntentDigest), error: /write intent is not eligible/u },
+    { name: 'CLI tag unavailable', occupiedTag: true, error: /CLI tag .* already exists/u },
+    { name: 'initial dry run', dryRun: true, error: /dry-run enabled/u },
+    { name: 'same-run repair dry run', attempt: '2', dryRun: true, error: /dry-run enabled/u },
+    { name: 'explicit repair dry run', args: [...value.args, '--repair-cli'], dryRun: true, error: /dry-run enabled/u },
+  ];
+  for (const entry of preflightCases) {
+    await t.test(entry.name, async () => {
+      const options = await freshPublisher(value, entry.runId ?? '12', entry.attempt ?? '1', entry.name);
+      if (entry.occupiedTag) await value.git(options.repoRoot, '-c', 'tag.gpgsign=false', 'tag', `cli-v${version}`, value.sourceHead);
+      if (entry.dryRun) options.env.NPM_CONFIG_DRY_RUN = 'true';
+      await assert.rejects(runActionsRelease(entry.args ?? value.args, {
+        ...options, readPackageVersions: async () => [], readPackageChannelVersion: async () => null,
+        runNpmCommand: async () => assert.fail('preflight must precede npm writes'),
+      }), entry.error);
+      await assertNoFinal(options);
+    });
+  }
+
+  // Produce a genuine final.tar (publicationStarted: true) from an interrupted initial run,
+  // then prove preflight failures against final.tar also emit neither final.tar nor final_digest.
+  const seeded = await freshPublisher(value, '12', '1', 'seeded-final');
+  await assert.rejects(runActionsRelease(value.args, {
+    ...seeded,
+    readPackageVersions: async () => [],
+    readPackageChannelVersion: async () => null,
+    runNpmCommand: async () => { throw new Error('npm error code E403'); },
+  }), /Do not retry/u);
+  const finalArchive = path.join(seeded.repoRoot, '.release/actions/final.tar');
+  const finalDigest = (await fs.readFile(seeded.env.GITHUB_OUTPUT, 'utf8')).trim().slice('final_digest='.length);
+  const finalArgs = publishArgs(finalArchive, finalDigest);
+
+  const finalPreflightCases = [
+    { name: 'final.tar explicit repair dry run', args: [...finalArgs, '--repair-cli'], runId: '13', dryRun: true, error: /dry-run enabled/u },
+    { name: 'final.tar same-run repair dry run', args: finalArgs, runId: '12', attempt: '2', dryRun: true, error: /dry-run enabled/u },
+    {
+      name: 'final.tar repair-cli-tag failing read-only verification',
+      args: [...finalArgs, '--repair-cli-tag'],
+      runId: '14',
+      extra: {
+        visibilityTimeoutMs: 10,
+        visibilityRetryMs: 1,
+        assertPublishedPackageMatches: async () => { throw Object.assign(new Error('not published yet'), { code: 'releasePackageMismatch' }); },
+      },
+      error: /not published yet/u,
+    },
+    {
+      name: 'final.tar ordinary publish rejecting consumed write intent',
+      args: finalArgs,
+      runId: '15',
+      extra: { githubRequest: async () => ({ json: async () => ({ workflow_runs: [] }) }) },
+      error: /write intent is not eligible/u,
+    },
+  ];
+  for (const entry of finalPreflightCases) {
+    await t.test(entry.name, async () => {
+      const options = await freshPublisher(value, entry.runId, entry.attempt ?? '1', entry.name);
+      if (entry.dryRun) options.env.NPM_CONFIG_DRY_RUN = 'true';
+      await assert.rejects(runActionsRelease(entry.args, {
+        ...options,
+        readPackageVersions: async () => assert.fail('preflight must precede registry reads'),
+        runNpmCommand: async () => assert.fail('preflight must precede npm writes'),
+        ...(entry.extra ?? {}),
+      }), entry.error);
+      await assertNoFinal(options);
+    });
+  }
+});
+
+test('repair-cli promotes legacy attempt without publicationStarted before remote writes and saves final archive', async (t) => {
+  const value = await preparedFixture(t);
+  const legacyDir = path.join(value.temporary, 'legacy-candidate');
+  await extractCandidate(value.archive, legacyDir, value.prepared.bundle_digest);
+  const attemptFile = path.join(legacyDir, 'cli/attempted.json');
+  const attempt = JSON.parse(await fs.readFile(attemptFile, 'utf8'));
+  delete attempt.publicationStarted;
+  await json(attemptFile, attempt);
+  const { files: _ignored, ...metadata } = JSON.parse(await fs.readFile(path.join(legacyDir, 'candidate.json'), 'utf8'));
+  const { sealCandidateDirectory } = await import('./candidate-archive.mjs');
+  await sealCandidateDirectory(legacyDir, metadata);
+  const legacyArchive = path.join(value.temporary, 'legacy.tar');
+  const legacyDigest = await archiveCandidate(legacyDir, legacyArchive);
+
+  const publisher = await freshPublisher(value, '200', '1', 'legacy-repair');
+  const writes = [];
+  await assert.rejects(runActionsRelease([...publishArgs(legacyArchive, legacyDigest), '--repair-cli'], {
+    ...publisher,
+    readPackageVersions: async () => [],
+    readPackageChannelVersion: async () => null,
+    assertPublishedPackageMatches: async () => { throw new Error('E404'); },
+    runNpmCommand: async (_cmd, args) => {
+      if (writes.length === 2) throw Object.assign(new Error('auth fail'), { stderr: 'npm error code E401' });
+      writes.push(path.basename(args[1]));
+    },
+  }), /Re-run failed jobs/u);
+  assert.equal(writes.length, 2);
+  const savedAttempt = JSON.parse(await fs.readFile(path.join(publisher.repoRoot, '.release/attempted.json'), 'utf8'));
+  assert.equal(savedAttempt.publicationStarted, true);
+  const output = (await fs.readFile(publisher.env.GITHUB_OUTPUT, 'utf8')).trim();
+  assert.match(output, /^final_digest=sha256:[a-f0-9]{64}$/u);
+  const restored = path.join(value.temporary, 'legacy-final-restored');
+  await extractCandidate(path.join(publisher.repoRoot, '.release/actions/final.tar'), restored, output.slice('final_digest='.length));
+  assert.equal(JSON.parse(await fs.readFile(path.join(restored, 'cli/attempted.json'), 'utf8')).publicationStarted, true);
 });
 
 // Test Value Gate: a deferred Catalog source tag must not trigger publication

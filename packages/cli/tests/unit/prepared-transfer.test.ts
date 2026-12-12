@@ -164,6 +164,31 @@ describe('portable prepared CLI release', () => {
     expect(repeat).not.toHaveBeenCalled();
   });
 
+  it('marks an imported intent started only after validation and before the first repair registry read', async () => {
+    const value = await fixture();
+    const imported = await importPreparedRelease(value.importOptions);
+    const options = publicationOptions(value, imported);
+    const file = path.join(options.releaseRoot, 'attempted.json');
+    const original = await fs.readFile(file);
+    const runNpmCommand = vi.fn();
+    await expect(repairPreparedCliRelease({
+      ...options, runNpmCommand, env: { npm_config_dry_run: 'true' },
+    })).rejects.toThrow('dry-run');
+    expect(await fs.readFile(file)).toEqual(original);
+    const unavailable = new Error('registry unavailable');
+    await expect(repairPreparedCliRelease({
+      ...options, runNpmCommand, readPackageVersions: async () => {
+        expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({
+          ...JSON.parse(original.toString()), publicationStarted: true,
+        });
+        throw unavailable;
+      },
+    })).rejects.toBe(unavailable);
+    expect(runNpmCommand).not.toHaveBeenCalled();
+    const final = await exportPreparedRelease({ ...options, destination: path.join(value.repoRoot, 'final'), requireAttempt: true });
+    expect(final.attempt.publicationStarted).toBe(true);
+  });
+
   it('keeps partial npm success and repairs only missing packages from the same imported bytes', async () => {
     const value = await fixture();
     const imported = await importPreparedRelease(value.importOptions);
@@ -178,7 +203,9 @@ describe('portable prepared CLI release', () => {
         published.add(packageNames[index]!);
       },
     })).rejects.toThrow('Do not retry');
-    const attemptBeforeRepair = await fs.readFile(path.join(value.importOptions.releaseRoot, 'attempted.json'));
+    const attemptPath = path.join(value.importOptions.releaseRoot, 'attempted.json');
+    const attemptBeforeRepair = Buffer.from(JSON.stringify(JSON.parse(await fs.readFile(attemptPath, 'utf8'))));
+    await fs.writeFile(attemptPath, attemptBeforeRepair);
     const repaired: string[] = [];
     await repairPreparedCliRelease({
       ...options,

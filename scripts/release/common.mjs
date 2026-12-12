@@ -155,6 +155,12 @@ export async function readCliPackageJson() {
   return readPackageJson(cliPackageJsonPath);
 }
 
+export function cliRecoveryHint(context, mode, localHint) {
+  if (context?.surface !== 'actions') return localHint;
+  return 'Select Re-run failed jobs in the current run. To recover in a new run, use ' +
+    `gh workflow run release-cli.yml --ref main -f mode=${mode} -f tag=${context.tag}`;
+}
+
 export async function runCommand(command, args, options = {}) {
   const inheritedPnpmExecPath = process.env.npm_execpath?.trim();
   const useInheritedPnpm = command === 'pnpm'
@@ -180,11 +186,20 @@ export async function runCommand(command, args, options = {}) {
         : {}),
     });
 
-    if (options.stdio === undefined) forwardRedactedStderr(child);
-
-    child.on('error', reject);
+    const stderrTail = child.stderr ? forwardRedactedStderr(child.stderr) : null;
+    let settled = false;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      if (stderrTail) error.stderr = stderrTail();
+      reject(error);
+    };
+    child.on('error', fail);
     child.on('close', (code, signal) => {
+      if (settled) return;
       if (code === 0) {
+        settled = true;
+        stderrTail?.();
         resolve();
         return;
       }
@@ -193,7 +208,7 @@ export async function runCommand(command, args, options = {}) {
         signal === null
           ? `exit code ${code ?? 'unknown'}`
           : `signal ${signal}`;
-      reject(new Error(`Command failed: ${invocation} (${reason})`));
+      fail(new Error(`Command failed: ${invocation} (${reason})`));
     });
   });
 }
@@ -248,35 +263,173 @@ export async function captureCommand(command, args, options = {}) {
   });
 }
 
-const URL_USERINFO_PATTERN = /([a-z][a-z\d+.-]*:\/\/)[^/\s?#]*@/giu;
+const STDERR_TAIL_BYTES = 16 * 1024;
+const OVERSIZED_WORD_TAIL_CHARS = 64;
+const URL_USERINFO_PATTERN = /(?<![a-z\d+.-])([a-z][a-z\d+.-]*:\/\/)[^/\s?#]*@/giu;
+const AUTH_TOKEN_CONFIG_PATTERN = /(_authToken=)[^\s]+/giu;
+const KNOWN_TOKEN_PATTERN = /\b(?:npm_|gh[pousr]_|github_pat_)[\w-]+/gu;
+const AUTH_HEADER_TAIL = /\b(?:proxy-)?authorization["']?:$/iu;
+const AUTH_HEADER_SCHEME_TAIL = /\b(?:proxy-)?authorization["']?:["']?(?:Bearer|Basic|Token)$/iu;
+const STANDALONE_AUTH_SCHEME_TAIL = /\b(?:Bearer|Basic)$/iu;
+const HEADER_AUTH_SCHEME = /^["'(\[]?(?:Bearer|Basic|Token)$/iu;
+const ADJACENT_AUTH_KEYWORD = /^["'(\[]?(?:Bearer|Basic|Token)[:=]?$/iu;
+const AUTH_TOKEN_EQUALS_TAIL = /_authToken=$/iu;
 
-function redactReleaseDiagnostic(value) {
-  return String(value).replace(
-    URL_USERINFO_PATTERN,
-    '$1<redacted>@',
-  );
+function redactWord(word) {
+  return word
+    .replace(URL_USERINFO_PATTERN, '$1<redacted>@')
+    .replace(AUTH_TOKEN_CONFIG_PATTERN, '$1<redacted>')
+    .replace(KNOWN_TOKEN_PATTERN, '<redacted>');
+}
+
+function createDiagnosticRedactor() {
+  let afterAuthHeader = false;
+  let redactNext = false;
+  return {
+    word(text, isOversized = false) {
+      const safe = isOversized || redactNext ? '<redacted>' : redactWord(text);
+      const nextRedact = AUTH_TOKEN_EQUALS_TAIL.test(text)
+        || AUTH_HEADER_SCHEME_TAIL.test(text)
+        || STANDALONE_AUTH_SCHEME_TAIL.test(text)
+        || (afterAuthHeader && !isOversized && HEADER_AUTH_SCHEME.test(text))
+        || (redactNext && !isOversized && ADJACENT_AUTH_KEYWORD.test(text));
+      afterAuthHeader = !nextRedact && AUTH_HEADER_TAIL.test(text);
+      redactNext = nextRedact;
+      return safe;
+    },
+    space(whitespace) {
+      if (/[\r\n]/u.test(whitespace)) {
+        afterAuthHeader = false;
+        redactNext = false;
+      }
+      return whitespace;
+    },
+  };
+}
+
+export function redactReleaseDiagnostic(value) {
+  const text = String(value);
+  const redactor = createDiagnosticRedactor();
+  let output = '';
+  let start = 0;
+  for (const match of text.matchAll(/\s+/gu)) {
+    if (match.index > start) output += redactor.word(text.slice(start, match.index));
+    output += redactor.space(match[0]);
+    start = match.index + match[0].length;
+  }
+  if (start < text.length) output += redactor.word(text.slice(start));
+  return output;
 }
 
 function formatCommandInvocation(command, args) {
-  return [command, ...args].map((value) => redactReleaseDiagnostic(value)).join(' ');
+  return redactReleaseDiagnostic([command, ...args].join(' '));
 }
 
-function forwardRedactedStderr(child) {
-  if (!child.stderr) return;
+function forwardRedactedStderr(stream) {
+  let tail = Buffer.alloc(0);
+  let word = '';
+  let oversized = false;
+  let oversizedTail = '';
+  let stopped = false;
+  let onDrain = null;
+  const redactor = createDiagnosticRedactor();
 
-  let pending = '';
-  child.stderr.setEncoding('utf8');
-  child.stderr.on('data', (chunk) => {
-    pending += chunk;
-    const boundary = pending.lastIndexOf('\n');
-    if (boundary < 0) return;
-    process.stderr.write(redactReleaseDiagnostic(pending.slice(0, boundary + 1)));
-    pending = pending.slice(boundary + 1);
-  });
-  child.stderr.on('end', () => {
-    if (pending) process.stderr.write(redactReleaseDiagnostic(pending));
-    pending = '';
-  });
+  // A URL or credential can span chunks. Keep at most one bounded word until
+  // its delimiter arrives. Suppress an oversized word through its delimiter
+  // while keeping only a bounded suffix to detect trailing auth contexts.
+  function finishWord() {
+    if (!word && !oversized) return '';
+    const safe = redactor.word(oversized ? oversizedTail : word, oversized);
+    word = '';
+    oversized = false;
+    oversizedTail = '';
+    return safe;
+  }
+
+  function appendTail(value) {
+    if (!value) return;
+    const combined = Buffer.concat([tail, Buffer.from(value)]);
+    let start = Math.max(0, combined.length - STDERR_TAIL_BYTES);
+    while ((combined[start] & 0xc0) === 0x80) start++;
+    tail = combined.subarray(start);
+  }
+
+  function forward(value) {
+    if (!value || stopped) return;
+    appendTail(value);
+    if (process.stderr.write(value) === false) {
+      stream.pause();
+      if (!onDrain) {
+        onDrain = () => {
+          onDrain = null;
+          if (!stopped) stream.resume();
+        };
+        process.stderr.once('drain', onDrain);
+      }
+    }
+  }
+
+  function processChunk(chunk) {
+    let output = '';
+    let start = 0;
+    for (const match of chunk.matchAll(/\s+|$/gu)) {
+      const piece = chunk.slice(start, match.index);
+      if (oversized) {
+        if (piece.length >= OVERSIZED_WORD_TAIL_CHARS) {
+          oversizedTail = piece.slice(-OVERSIZED_WORD_TAIL_CHARS);
+        } else if (piece) {
+          oversizedTail = (oversizedTail + piece).slice(-OVERSIZED_WORD_TAIL_CHARS);
+        }
+      } else if (piece) {
+        word += piece;
+        if (word.length > STDERR_TAIL_BYTES) {
+          oversizedTail = word.slice(-OVERSIZED_WORD_TAIL_CHARS);
+          word = '';
+          oversized = true;
+        }
+      }
+      if (match[0]) {
+        output += finishWord() + redactor.space(match[0]);
+      }
+      start = match.index + match[0].length;
+    }
+    return output;
+  }
+
+  const onData = (chunk) => {
+    if (stopped) return;
+    forward(processChunk(chunk));
+  };
+  const onEnd = () => {
+    if (stopped) return;
+    forward(finishWord());
+  };
+
+  stream.setEncoding('utf8');
+  stream.on('data', onData);
+  stream.on('end', onEnd);
+  return () => {
+    if (stopped) return tail.toString('utf8');
+    stopped = true;
+    stream.off('data', onData);
+    stream.off('end', onEnd);
+    if (onDrain) {
+      process.stderr.off('drain', onDrain);
+      onDrain = null;
+    }
+    let extra = '';
+    let buffered;
+    while ((buffered = stream.read()) !== null) {
+      extra += processChunk(buffered);
+    }
+    const remaining = extra + finishWord();
+    if (remaining) {
+      appendTail(remaining);
+      process.stderr.write(remaining);
+    }
+    stream.resume();
+    return tail.toString('utf8');
+  };
 }
 
 function releaseGitEnvironment(env = process.env) {

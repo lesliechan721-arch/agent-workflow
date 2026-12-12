@@ -71,7 +71,7 @@
 | 刷新来源／升级安装 | 取得候选、启用 Active 和升级已安装插件是不同动作。见[来源](architecture/catalog-sources.md)与 [TUI 来源更新](architecture/tui.md#来源与插件更新)。 |
 | 移除需求／清理输出 | Intent、安装事实和物理输出分层；取消项目需求不授予共享内容删除权。见[生命周期](architecture/lifecycle.md)。 |
 | 成功／部分成功／失败／未知 | 独立目标可以部分成功；观测不足时保留 unknown，不推断未安装或安全可写。见[状态与配置](architecture/config-and-status.md)和[确认与结果](architecture/tui.md#确认与结果)。 |
-| 普通恢复／绑定原始证据的修复 | CLI 新版本发布、精确 descriptor/attempt repair 和 Catalog 同 plan 恢复各有条件。pending journal/repo 缺失或损坏不能盲目重建；published tag 仍占用版本。见[发布流程](release.md)与[外部 Catalog 参考合同](../reference/catalog.md)。 |
+| 普通恢复／绑定原始证据的修复 | 本地新版本发布、跨 Run 显式 repair、同 Run 重跑自动对账 repair（仍严格绑定原始候选与远端实查）及 Catalog 同 plan 恢复各有边界，不能互相替代。pending journal/repo 缺失或损坏不能盲目重建；published tag 仍占用版本。见[发布流程](release.md)与[外部 Catalog 参考合同](../reference/catalog.md)。 |
 | AW 所有／共享／归属未证实 | 管理记录和路径存在不授予删除权；force 也必须保持精确身份、foreign/shared/unknown 保护。见[Ownership 与删除权限](architecture/lifecycle.md#ownership-与删除权限)。 |
 | 静态产物合格／真实客户端可用 | 构建、闭包、smoke 和真实客户端资格分别报告；静态通过不代表客户端已加载。见[测试指南](testing.md)与[CI 说明](ci.md)。 |
 

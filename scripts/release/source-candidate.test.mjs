@@ -14,7 +14,12 @@ import {
 } from './source-candidate.mjs';
 import { setReleaseTargets } from './release-target.mjs';
 import { runActionsRelease } from './actions-release.mjs';
-import { canReuseMainCi } from './actions-inspection.mjs';
+import {
+  canReuseMainCi,
+  REQUIRED_CANDIDATE_PLUGIN_JOBS,
+  REQUIRED_CANDIDATE_PREPARE_JOB,
+  REQUIRED_CANDIDATE_SMOKE_JOBS,
+} from './actions-inspection.mjs';
 
 const exec = promisify(execFile);
 const packageNames = {
@@ -219,6 +224,58 @@ test('automatic beta inspection reuses only the recorded successful main CI atte
   assert.equal(await canReuseMainCi(candidate, {
     ...options, env: { ...options.env, GITHUB_EVENT_NAME: 'workflow_dispatch' },
   }), false);
+  assert.equal(await canReuseMainCi(candidate, {
+    ...options, env: { ...options.env, GITHUB_EVENT_NAME: 'workflow_dispatch' }, allowNonPushEvent: true,
+  }), true);
+  // A repair dispatched on main can use the tag's original main push for plugins
+  // once a prior attempt of the candidate itself passed prepare and every smoke.
+  const dispatch = { ...options.env, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_RUN_ATTEMPT: '3' };
+  const repairRun = { id: 99, event: 'workflow_dispatch', head_sha: sourceHead, head_branch: 'main',
+    head_repository: ci.head_repository, run_attempt: 3, status: 'in_progress' };
+  const smokeJobs = [REQUIRED_CANDIDATE_PREPARE_JOB, ...REQUIRED_CANDIDATE_SMOKE_JOBS]
+    .map((name) => ({ name, status: 'completed', conclusion: 'success' }));
+  let ciQueries = 0;
+  let repairAttemptJobs = smokeJobs;
+  const inspectRepair = () => inspect({ env: dispatch, readArtifactDigest: async () => `sha256:${'a'.repeat(64)}`,
+    githubRequest: async (endpoint) => {
+      if (endpoint.includes('/ci.yml/')) ciQueries++;
+      if (endpoint.includes('/runs/99/artifacts')) return { json: async () => ({ artifacts: [
+        { id: 17, name: `final-cli-${candidate.version}-99-1`, workflow_run: { head_sha: sourceHead }, expired: false },
+      ] }) };
+      if (endpoint.includes('/runs/99/attempts/')) return { json: async () => ({ jobs: repairAttemptJobs }) };
+      if (endpoint.includes('/release-cli.yml/')) return { json: async () => ({
+        workflow_runs: endpoint.includes('event=workflow_dispatch') ? [repairRun] : [],
+      }) };
+      return options.githubRequest(endpoint);
+    } });
+  const verified = await inspectRepair();
+  assert.equal(verified.recovery_verified, 'true');
+  assert.equal(verified.reuse_main_ci, 'false');
+  assert.equal(ciQueries, 1);
+  ciQueries = 0;
+  repairAttemptJobs = [
+    ...smokeJobs,
+    ...REQUIRED_CANDIDATE_PLUGIN_JOBS.map((name) => ({ name, status: 'completed', conclusion: 'skipped' })),
+  ];
+  assert.equal((await inspectRepair()).recovery_verified, 'true');
+  assert.equal(ciQueries, 1);
+  for (const badConclusion of ['failure', 'cancelled']) {
+    ciQueries = 0;
+    repairAttemptJobs = [
+      ...smokeJobs,
+      ...REQUIRED_CANDIDATE_PLUGIN_JOBS.map((name, index) => ({
+        name, status: 'completed', conclusion: index === 2 ? badConclusion : 'success',
+      })),
+    ];
+    assert.equal((await inspectRepair()).recovery_verified, 'false', badConclusion);
+    assert.equal(ciQueries, 0, `failed/cancelled candidate plugin-tests (${badConclusion}) must not fall back to AW-CI`);
+  }
+  repairAttemptJobs = smokeJobs;
+  ciQueries = 0;
+  requiredJobs[0].conclusion = 'failure';
+  assert.equal((await inspectRepair()).recovery_verified, 'false');
+  assert.equal(ciQueries, 1);
+  requiredJobs[0].conclusion = 'success';
   for (const [field, invalid] of [
     ['head_sha', candidate.candidateHead], ['head_branch', 'other'], ['event', 'pull_request'],
     ['id', 43], ['run_attempt', 1], ['head_repository', { full_name: 'other/repo' }],
@@ -304,6 +361,25 @@ test('Catalog preparation uses the public mutation and modifies only requested p
     product: 'catalog', version: '2.0.0-beta.2', channel: 'beta', sourceHead, candidateHead: candidate.candidateHead, tag: candidate.tag,
   });
   assert.equal(await git(repoRoot, 'diff', '--name-only', sourceHead, candidate.candidateHead), 'plugins/marketplace-source.json');
+
+  await t.test('Catalog resume reuses prepare and seven smokes without CLI plugin or main CI evidence', async () => {
+    const run = { id: 11, run_attempt: 1, event: 'push', status: 'completed', head_branch: candidate.tag,
+      head_sha: candidate.candidateHead, head_repository: { full_name: 'owner/repo' } };
+    const artifact = { id: 80, name: `candidate-catalog-${candidate.version}`, expired: false, workflow_run: { head_sha: run.head_sha } };
+    const result = await runActionsRelease(['inspect', '--product', 'catalog', '--tag', candidate.tag], {
+      repoRoot, log() {}, env: { GITHUB_REPOSITORY: 'owner/repo', GITHUB_RUN_ID: '12', GITHUB_RUN_ATTEMPT: '1', GITHUB_EVENT_NAME: 'workflow_dispatch' },
+      readArtifactDigest: async () => `sha256:${'a'.repeat(64)}`,
+      githubRequest: async (endpoint) => {
+        if (endpoint.includes('/jobs')) return { json: async () => ({ jobs: [REQUIRED_CANDIDATE_PREPARE_JOB, ...REQUIRED_CANDIDATE_SMOKE_JOBS]
+          .map((name) => ({ name, status: 'completed', conclusion: 'success' })) }) };
+        if (endpoint.includes('/artifacts')) return { json: async () => ({ artifacts: [artifact] }) };
+        assert.ok(endpoint.includes('/release-catalog.yml/'));
+        return { json: async () => ({ workflow_runs: endpoint.includes('event=push') ? [run] : [] }) };
+      },
+    });
+    assert.equal(result.recovery_artifact, '80');
+    assert.equal(result.recovery_verified, 'true');
+  });
 
   await writeJson(repoRoot, 'plugins/p/.agents-plugin/plugin.json', { name: 'p', version: '1.0.0', description: 'keep' });
   await writeJson(repoRoot, 'plugins/q/.agents-plugin/plugin.json', { name: 'q', version: '1.0.0', description: 'keep' });
