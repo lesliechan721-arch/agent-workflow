@@ -76,7 +76,17 @@ describe('CLI root entry', () => {
 
     expect(exitCode).toBe(2);
     expect(captured.readStdout()).toContain('invalidArguments');
+    expect(captured.readStdout()).toContain('Missing command. Run "aw --help" for usage.');
+    expect(captured.readStdout()).not.toContain('(outputHelp)');
     expect(captured.readStdout()).not.toContain('\u001B[');
+
+    const groupCaptured = createCapturedCliIo();
+    expect(await runCli(['plugin'], {
+      interactive: true,
+      io: groupCaptured.io,
+    })).toBe(2);
+    expect(groupCaptured.readStdout()).toContain('Missing subcommand. Run "aw plugin --help" for usage.');
+    expect(groupCaptured.readStdout()).not.toContain('(outputHelp)');
 
     const jsonCaptured = createCapturedCliIo();
     expect(await runCli(['--debug', '--json'], {

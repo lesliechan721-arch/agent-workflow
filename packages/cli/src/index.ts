@@ -3139,6 +3139,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
       else if (error.code === 'commander.unknownCommand') message = 'Unknown command.';
       else if (error.code === 'commander.invalidArgument') message = field ? `Invalid value for --${field}.` : 'Invalid argument value.';
       else if (error.code === 'commander.excessArguments') message = 'Too many positional arguments.';
+      else if (error.code === 'commander.help') message = id ? `Missing subcommand. Run "aw ${id.replaceAll('.', ' ')} --help" for usage.` : 'Missing command. Run "aw --help" for usage.';
     }
     const preparedConfirmation = (error as { confirmation?: Confirmation })?.confirmation ?? confirmation;
     const unknownAuthoringChanges = (error as { authoringChanges?: unknown })?.authoringChanges === 'unknown';

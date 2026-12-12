@@ -115,38 +115,6 @@ export interface CliPromptOutputSink {
   columns?: number;
 }
 
-interface ReporterRoute {
-  current: CommandReporter;
-}
-
-const reporterRoutes = new WeakMap<CommandReporter, ReporterRoute>();
-
-function createSessionAwareReporter(defaultReporter: CommandReporter): CommandReporter {
-  const route: ReporterRoute = { current: defaultReporter };
-  const reporter: CommandReporter = {
-    event: (event) => route.current.event(event),
-    notice: (notice) => route.current.notice(notice),
-  };
-  reporterRoutes.set(reporter, route);
-  return reporter;
-}
-
-export async function withCommandReporterSession<T>(
-  reporter: CommandReporter,
-  sessionReporter: CommandReporter,
-  task: () => Promise<T>,
-): Promise<T> {
-  const route = reporterRoutes.get(reporter);
-  if (!route) return task();
-  const previous = route.current;
-  route.current = sessionReporter;
-  try {
-    return await task();
-  } finally {
-    route.current = previous;
-  }
-}
-
 function createDefaultIo(): CliIo {
   return {
     stdout: (text) => process.stdout.write(text),
@@ -438,9 +406,7 @@ export function createCliExecutionContext(
       interactiveEnabled: interactive,
     },
   }, env);
-  const reporter = createSessionAwareReporter(
-    input.reporter ?? createIoReporter(io, diagnostics),
-  );
+  const reporter = input.reporter ?? createIoReporter(io, diagnostics);
   const debugLogger = input.debugLogger ?? createFileDebugLogger(diagnostics);
   const prompt = input.prompt ?? createUnavailablePrompt();
   const commandContext = createCommandExecutionContext({
