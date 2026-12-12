@@ -6,8 +6,9 @@ const portableProfiles = new Map<string, PlatformCapabilitiesV3>();
 
 /** An explicit author profile describes an interface; it is never local discovery evidence. */
 export function getAuthoringPlatformCapabilities(platform: PlatformTarget, scope: Scope,
-  options: { portable?: boolean } = {}): PlatformCapabilitiesV3 {
-  const key = `${platform}:${scope}`;
+  options: { portable?: boolean; managedCommands?: boolean } = {}): PlatformCapabilitiesV3 {
+  const managedCommands = options.managedCommands === true;
+  const key = `${platform}:${scope}:${managedCommands ? 'managed' : 'offline'}`;
   const cached = options.portable && portableProfiles.get(key);
   if (cached) return cached;
   const capabilities = capabilitiesFromProfile(getQualifiedPlatformProfile(platform), scope, 'profile');
@@ -16,6 +17,11 @@ export function getAuthoringPlatformCapabilities(platform: PlatformTarget, scope
     for (const id of ['skill.invocation.manual', 'skill.invocation.model', 'skill.visibility']) {
       capabilities.features[id] = { status: 'unsupported', reasonCodes: ['interface-unsupported'], values: [] };
     }
+  }
+  if (options.portable && !managedCommands) {
+    capabilities.features['skill.managed-commands'] = {
+      status: 'unsupported', reasonCodes: ['interface-unsupported'], values: [],
+    };
   }
   const view = toPlatformCapabilitiesView(capabilities);
   if (!options.portable) return view;

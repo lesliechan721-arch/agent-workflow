@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { RUNTIME_KEYS, INSPECT_RUNTIME_KEYS, NATIVE_PLATFORMS, LIMITS, STATES, fail, safeError } from './runtime/contracts.mjs';
+import { RUNTIME_KEYS, INSPECT_RUNTIME_KEYS, SUPPORTED_PLATFORMS, LIMITS, STATES, fail, safeError } from './runtime/contracts.mjs';
 import { windowsJobExecutable } from './runtime/windows-native.mjs';
 import { inspectRegistry } from './introspection/inspect.mjs';
 import { selectExecution } from './runtime/plan.mjs';
@@ -328,7 +328,7 @@ async function readPlatformSnapshot(keys, dependencies) {
   }
   try {
     const snapshot = await read({ from: import.meta.url, keys });
-    if (!NATIVE_PLATFORMS.includes(snapshot?.platform) || snapshot.installedIdentity?.platform !== snapshot.platform) {
+    if (!SUPPORTED_PLATFORMS.includes(snapshot?.platform) || snapshot.installedIdentity?.platform !== snapshot.platform) {
       fail('commandRuntimeConfigInvalid', 'The agent-subagent platform configuration is invalid.');
     }
     return snapshot;

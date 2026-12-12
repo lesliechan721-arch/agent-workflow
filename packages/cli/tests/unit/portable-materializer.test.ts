@@ -5,11 +5,14 @@ import fs from 'fs-extra';
 import YAML from 'yaml';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { normalizeInstalledCommandProducer } from '@lesliechan721/aw-plugin-core/manifest';
 import type { PluginManifestSource, PluginMeta } from '../../src/types.js';
 import {
   materializePortableSkills,
   materializePortableSkillsFromCatalog,
+  resolvePortableCatalogBindingInput,
 } from '../../src/portable/materializer.js';
+import { materializePortableSkillsToDirectory } from '../../src/portable/commands.js';
 import { bundleLocalPlugin } from '../../src/generators/local-plugin.js';
 import { createCatalogRuntimeImportResolver } from '../../src/utils/catalog-runtime-projection.js';
 import { createAwPluginRequirementsReceipt, readPluginManifest } from '../../src/utils/manifest.js';
@@ -18,6 +21,7 @@ import {
   replaceCatalogSourcesConfig,
 } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
+import { calculateCatalogSourceIdentity } from '../../src/utils/catalog-source-identity.js';
 import { createCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { writePluginConfigStore } from '../../src/utils/plugin-config.js';
 import * as processTree from '../../src/utils/process-tree.js';
@@ -704,5 +708,103 @@ console.log(JSON.stringify({version:3,components:[{id:key,kind:'skill',name:key,
         platform: 'generic', plugins: [plugin], pluginId: plugin.pluginId!, scope: 'project', cwd: root, env,
       })).rejects.toThrow('Portable Skill "portable" has an unresolved template in assets/prompt.md.');
     }
+  });
+
+  // Test Value Gate: local generic lifecycle and offline export must expose opposite
+  // skill.managed-commands capabilities, keep distinct configDigests, and pass recheck without reviewStale.
+  it('switches skill.managed-commands between local generic lifecycle and offline export without cache collision', async () => {
+    const root = await tempRoot('aw-portable-managed-capability-');
+    const sourceRoot = path.join(root, 'source');
+    const pluginRoot = path.join(sourceRoot, 'plugins', 'adaptive');
+    const rendererScript = `
+import fs from 'node:fs';
+const context = JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT, 'utf8'));
+const managed = context.platformCapabilities?.features?.['skill.managed-commands']?.status === 'supported';
+const body = managed ? 'Run {{aw.command}} run' : 'Native only without managed commands.';
+console.log(JSON.stringify({
+  version: 3,
+  components: [{
+    id: 'adaptive',
+    kind: 'skill',
+    name: 'adaptive',
+    content: {
+      files: {
+        'SKILL.md': { text: '---\\nname: adaptive\\ndescription: Adaptive fixture.\\n---\\n' + body + '\\n' },
+        'README.md': { text: '# Adaptive\\n' },
+      },
+    },
+  }],
+  omitted: [],
+  unmet: [],
+}));
+`;
+    await fs.outputFile(path.join(pluginRoot, 'scripts', 'render.mjs'), rendererScript);
+    await fs.outputFile(path.join(pluginRoot, 'tools', 'tool.mjs'), 'export {};\n');
+    await createCatalogSnapshotFixture(sourceRoot, 'adaptive', [], 'adaptive\n', (manifest) => {
+      manifest.platforms = ['codex', 'generic'];
+      manifest.skills = undefined;
+      manifest.requires = { aw: { capabilities: ['aw.managed-commands.v3', 'aw.managed-commands-generic.v1'] } };
+      manifest.scripts = { artifacts: { render: { runner: 'node', path: './scripts/render.mjs' } } };
+      manifest.artifacts = { configKeys: [], scopes: ['user'] };
+      manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'normal' } } };
+      manifest.command = {
+        sourceDir: './tools',
+        platforms: ['codex', 'generic'],
+        mode: 'static',
+        runtimeConfig: { scope: 'platform', keys: ['mode'] },
+        routes: { subcommands: [{ name: 'run', runner: 'node', entry: 'tool.mjs' }] },
+      };
+    });
+    const env = { ...process.env, AW_HOME: path.join(root, 'home') };
+    const initial = await readCatalogSourcesConfigSnapshot(env);
+    const source = { id: 'team', type: 'path' as const, primary: true, path: sourceRoot };
+    await replaceCatalogSourcesConfig({
+      config: { schemaVersion: 2, sources: [source] },
+      expectedDigest: initial.digest, env,
+    });
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
+    const sourceIdentity = await calculateCatalogSourceIdentity(source);
+    const commandRecord = normalizeInstalledCommandProducer({
+      schemaVersion: 3,
+      pluginKind: 'host',
+      producer: { sourceId: 'team', sourceIdentity, pluginName: 'adaptive' },
+      pluginVersion: '1.0.0',
+      sourceContentDigest: `sha256:${'d'.repeat(64)}`,
+      runtimeConfigScope: 'platform',
+      runtimeConfigKeys: ['mode'],
+      runtimeConfigPlatforms: ['generic'],
+      routes: { subcommands: [{ name: 'run', runner: 'node', entry: 'tool.mjs', args: [], env: {}, envFrom: {}, cwd: 'caller' }] },
+    });
+
+    const localOut = path.join(root, 'local-out');
+    const localBinding = await resolvePortableCatalogBindingInput({
+      selector: 'team/adaptive', platform: 'generic', scope: 'user', cwd: root, cliVersion: '1.0.0', env,
+      resolveCommandRecord: async () => commandRecord,
+    });
+    const localReceipt = await materializePortableSkillsToDirectory({
+      selector: 'team/adaptive', platform: 'generic', scope: 'user', out: localOut,
+      cwd: root, cliVersion: '1.0.0', env, localCommandRecords: localBinding.localCommandRecords,
+    });
+    const localSkill = await fs.readFile(path.join(localOut, 'skills', 'adaptive', 'SKILL.md'), 'utf8');
+    expect(localSkill).toContain('Run aw command run team/adaptive/generic -- run');
+    expect(localSkill).not.toContain('{{aw.command}}');
+
+    const offlineOut = path.join(root, 'offline-out');
+    const offlineReceipt = await materializePortableSkillsToDirectory({
+      selector: 'team/adaptive', platform: 'generic', scope: 'user', out: offlineOut,
+      cwd: root, cliVersion: '1.0.0', env,
+    });
+    const offlineSkill = await fs.readFile(path.join(offlineOut, 'skills', 'adaptive', 'SKILL.md'), 'utf8');
+    expect(offlineSkill).toContain('Native only without managed commands.');
+    expect(offlineSkill).not.toContain('{{aw.command}}');
+    expect(offlineReceipt.configDigest).not.toBe(localReceipt.configDigest);
+
+    const offlineCodexOut = path.join(root, 'offline-codex-out');
+    await materializePortableSkillsToDirectory({
+      selector: 'team/adaptive', platform: 'codex', scope: 'user', out: offlineCodexOut,
+      cwd: root, cliVersion: '1.0.0', env,
+    });
+    const offlineCodexSkill = await fs.readFile(path.join(offlineCodexOut, 'skills', 'adaptive', 'SKILL.md'), 'utf8');
+    expect(offlineCodexSkill).toContain('Native only without managed commands.');
   });
 });

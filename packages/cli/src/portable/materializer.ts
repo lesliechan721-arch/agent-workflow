@@ -243,7 +243,8 @@ async function materializePluginCandidates(options: {
   recordConfigDigest: (pluginId: string, configDigest: string) => void;
   recordPreparation: (preparation: ComponentPreparationBinding[]) => void;
 }): Promise<CandidateTree[]> {
-  const profileConfig = options.profileConfig ?? await resolvePortablePluginProfileConfig({ ...options });
+  const managedCommands = options.commandRecord !== undefined;
+  const profileConfig = options.profileConfig ?? await resolvePortablePluginProfileConfig({ ...options, managedCommands });
   options.recordConfigDigest(pluginId(options.plugin), profileConfig.digest);
   const stagingRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-profile-skills-'));
   try {
@@ -328,7 +329,9 @@ async function resolvePortableCatalogPlugins(options: {
   return bindPortableCatalogPlugins(options.source, plugins);
 }
 
-type PortableBindingOptions = Pick<MaterializePortableSkillsFromCatalogOptions, 'platform' | 'scope' | 'cwd' | 'env' | 'catalogReadScope'>;
+type PortableBindingOptions = Pick<MaterializePortableSkillsFromCatalogOptions, 'platform' | 'scope' | 'cwd' | 'env' | 'catalogReadScope'> & {
+  managedCommands?: boolean;
+};
 type PortableBindingSource = Pick<CatalogSourceResolution, 'sourceId' | 'sourceIdentity' | 'logicalIdentity' | 'snapshotDigest' | 'rootDir'>;
 
 async function resolvePortableCatalogProfileInput(
@@ -348,6 +351,7 @@ async function resolvePortableCatalogProfileInput(
     catalogSourceIdentity: source.sourceIdentity,
     logicalIdentity: source.logicalIdentity,
     catalogReadScope: options.catalogReadScope,
+    managedCommands: options.managedCommands,
   });
   return {
     source: await resolveCatalogSnapshotBindingSource(source),
@@ -412,16 +416,17 @@ export async function recheckPortableCatalogBindingInput(
 // the fixed target profile completely determine this marker field across them.
 const staticInputDigests = new WeakMap<CatalogPreparationReadScope, Map<string, string>>();
 
-function staticProviderInputs(options: MaterializePortableSkillsFromCatalogOptions,
+function staticProviderInputs(options: MaterializePortableSkillsFromCatalogOptions & { managedCommands?: boolean },
   source: CatalogSourceResolution, plugins: PluginMeta[]): Record<string, string> {
   const digests = options.catalogReadScope && (staticInputDigests.get(options.catalogReadScope) ?? new Map<string, string>());
   if (options.catalogReadScope && digests) staticInputDigests.set(options.catalogReadScope, digests);
   const contents = new Map(source.manifest.entries.map((entry) => [entry.name, entry.contentDigest]));
-  const profile = getAuthoringPlatformCapabilities(options.platform, options.scope, { portable: true });
+  const managedCommands = options.managedCommands === true;
+  const profile = getAuthoringPlatformCapabilities(options.platform, options.scope, { portable: true, managedCommands });
   return Object.fromEntries(plugins.filter((plugin) => hasInheritableSkills(plugin)
     && !plugin.manifest.command?.platforms.includes(options.platform)).map((plugin) => {
     const content = contents.get(plugin.manifest.name)!;
-    const key = `${options.platform}:${options.scope}:${content}`;
+    const key = `${options.platform}:${options.scope}:${managedCommands ? 'managed' : 'offline'}:${content}`;
     const digest = digests?.get(key) ?? portableJsonDigest({ content, profile });
     digests?.set(key, digest);
     return [pluginId(plugin), digest];
@@ -444,7 +449,7 @@ export async function resolvePortableCatalogBindingInput(
       : {}),
     consume: async ({ source, plugin: requestedPlugin }) => {
       const plugins = await resolvePortableCatalogPlugins({ source, requestedPlugin, catalogReadScope: options.catalogReadScope });
-      const bindingInput = await resolvePortableCatalogProfileInput(options, source, requestedPlugin.manifest.name, plugins);
+      const bindingInput = await resolvePortableCatalogProfileInput({ ...options, managedCommands: true }, source, requestedPlugin.manifest.name, plugins);
       const localCommandRecords = Object.fromEntries(await Promise.all(plugins.filter((plugin) =>
         plugin.manifest.command?.platforms.includes(options.platform)).map(async (plugin) => {
         const resolve = options.resolveCommandRecord;
@@ -454,7 +459,7 @@ export async function resolvePortableCatalogBindingInput(
       })));
       return {
         ...bindingInput, localCommandRecords,
-        staticProviderInputs: staticProviderInputs(options, source, plugins),
+        staticProviderInputs: staticProviderInputs({ ...options, managedCommands: true }, source, plugins),
         ...(options.platform === 'generic' ? { policyNotices: plugins.flatMap((plugin) =>
           selectPlatformInvocationPolicy(resolveInvocationPolicy(plugin.manifest, options.platform), {
             pluginId: pluginId(plugin), target: options.platform, scope: options.scope,
@@ -552,9 +557,10 @@ export async function materializePortableSkills(
     await fs.ensureDir(rootDir);
   }
   const skillsRoot = path.join(rootDir, 'skills');
+  const managedCommands = options.localCommandRecords !== undefined;
   const profileConfigs = await Promise.all(closure.map(async (plugin) => ({
     plugin,
-    config: await resolvePortablePluginProfileConfig({ ...options, plugin, env: options.env ?? process.env }),
+    config: await resolvePortablePluginProfileConfig({ ...options, plugin, env: options.env ?? process.env, managedCommands }),
   })));
   const env = await createIsolatedSkillEnv(options.env ?? process.env, path.join(rootDir, '.environment'));
   for (const { plugin, config } of profileConfigs) {
@@ -651,7 +657,7 @@ export async function materializePortableSkills(
       .filter((plugin) => plugin.manifest.name !== requested.manifest.name)
       .map(pluginId);
     const configDigest = `sha256:${crypto.createHash('sha256')
-      .update(JSON.stringify({ platform: options.platform, scope: options.scope, capabilities: getAuthoringPlatformCapabilities(options.platform, options.scope, { portable: true }), config: configDigests }))
+      .update(JSON.stringify({ platform: options.platform, scope: options.scope, capabilities: getAuthoringPlatformCapabilities(options.platform, options.scope, { portable: true, managedCommands }), config: configDigests }))
       .digest('hex')}`;
     const digest = `sha256:${crypto.createHash('sha256')
       .update(JSON.stringify({ platform: options.platform, scope: options.scope, skills: candidates.map((candidate) => [candidate.name, candidate.filesDigest]) }))

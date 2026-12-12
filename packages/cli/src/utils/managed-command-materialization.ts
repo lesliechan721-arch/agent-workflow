@@ -20,7 +20,7 @@ import {
   type CommandRoutes,
   type InstalledCommandProducer,
   type NativeToolClosure,
-  type PlatformName,
+  type PlatformTarget,
   type PluginConfigCompiledDefinition,
   type ProducerIdentity,
 } from '@lesliechan721/aw-plugin-core/manifest';
@@ -67,8 +67,8 @@ export { readManagedCommandSource } from './managed-command-closure.js';
 export type ManagedCommandPackageOperation =
   | { kind: 'materialize' }
   | { kind: 'explicit-sync' }
-  | { kind: 'platform-sync'; platforms: readonly PlatformName[] }
-  | { kind: 'config-apply'; platforms: readonly PlatformName[]; refreshRoutes: boolean; refreshCommon?: boolean };
+  | { kind: 'platform-sync'; platforms: readonly PlatformTarget[] }
+  | { kind: 'config-apply'; platforms: readonly PlatformTarget[]; refreshRoutes: boolean; refreshCommon?: boolean };
 
 export interface ManagedCommandRoutesRenderOptions {
   plugin: PluginMeta;
@@ -90,7 +90,7 @@ interface PackageInputs {
   cwd: string;
   env: NodeJS.ProcessEnv;
   referencePlugins?: readonly PluginMeta[];
-  resolveConfig?: (platform?: PlatformName) => Promise<ResolvedEffectivePluginConfig>;
+  resolveConfig?: (platform?: PlatformTarget) => Promise<ResolvedEffectivePluginConfig>;
 }
 
 interface PreparedManagedCommandPackageOptions extends PackageInputs {
@@ -107,7 +107,7 @@ interface InstalledPackage {
 }
 
 interface RuntimeConfigChange {
-  platform: PlatformName | null;
+  platform: PlatformTarget | null;
   before?: Record<string, PluginConfigValue>;
   after?: Record<string, PluginConfigValue>;
 }
@@ -120,7 +120,7 @@ export interface PreparedManagedCommandPackage {
   expectedPackage: ManagedCommandPackageEvidence | null;
   runtimeConfigChanges: RuntimeConfigChange[];
   /** Config inputs read to build the reviewed snapshots. A null key represents common config. */
-  runtimeConfigEvidence: ReadonlyMap<PlatformName | null, string>;
+  runtimeConfigEvidence: ReadonlyMap<PlatformTarget | null, string>;
   /** Dynamic rendering uses the common user config store. */
   routeConfigEvidence?: string;
   cleanup(): Promise<void>;
@@ -208,7 +208,7 @@ function routeConfigKeyDigests(config: ReturnType<typeof selectManagedCommandRen
   ]));
 }
 
-async function resolveCommandRuntimeConfig(options: PackageInputs, platform?: PlatformName): Promise<ResolvedEffectivePluginConfig> {
+async function resolveCommandRuntimeConfig(options: PackageInputs, platform?: PlatformTarget): Promise<ResolvedEffectivePluginConfig> {
   return options.resolveConfig?.(platform)
     ?? resolveEffectivePluginConfig({ ...configReadOptions(options), platform, targetScope: 'user' });
 }
@@ -225,7 +225,7 @@ function runtimeConfigEvidence(config: ResolvedEffectivePluginConfig, keys: read
   });
 }
 
-function commonRuntimeConfigDigest(plugin: PluginMeta, platform: PlatformName, store: PluginConfigStore, keys: readonly string[]): string {
+function commonRuntimeConfigDigest(plugin: PluginMeta, platform: PlatformTarget, store: PluginConfigStore, keys: readonly string[]): string {
   assertReadyPluginConfigStore(store);
   const definition = selectPluginConfigProfile(plugin.manifest.config!, platform);
   const commonFields = selectPluginConfigProfile(plugin.manifest.config!, undefined).fields;
@@ -269,8 +269,8 @@ function previousConfigCompatible(
   });
 }
 
-async function readPreviousSnapshots(previous?: InstalledPackage): Promise<Map<PlatformName | null, CommandRuntimeConfigSnapshot>> {
-  const snapshots = new Map<PlatformName | null, CommandRuntimeConfigSnapshot>();
+async function readPreviousSnapshots(previous?: InstalledPackage): Promise<Map<PlatformTarget | null, CommandRuntimeConfigSnapshot>> {
+  const snapshots = new Map<PlatformTarget | null, CommandRuntimeConfigSnapshot>();
   if (!previous) return snapshots;
   const targets = previous.record.runtimeConfigScope === 'common' ? [null] : previous.record.runtimeConfigPlatforms;
   for (const platform of targets) {
@@ -288,17 +288,17 @@ async function prepareRuntimeConfig(options: PreparedManagedCommandPackageOption
   record: InstalledCommandProducer;
   previous?: InstalledPackage;
 }): Promise<{
-  snapshots: Map<PlatformName | null, CommandRuntimeConfigSnapshot>;
+  snapshots: Map<PlatformTarget | null, CommandRuntimeConfigSnapshot>;
   changes: RuntimeConfigChange[];
-  evidence: ReadonlyMap<PlatformName | null, string>;
+  evidence: ReadonlyMap<PlatformTarget | null, string>;
 }> {
   const { operation, previous, record } = options;
   const command = declaredCommand(options.plugin);
   const oldSnapshots = await readPreviousSnapshots(previous);
   const oldPlatforms = previous?.record.runtimeConfigPlatforms ?? [];
   const keys = record.runtimeConfigKeys;
-  const snapshots = new Map<PlatformName | null, CommandRuntimeConfigSnapshot>();
-  const evidence = new Map<PlatformName | null, string>();
+  const snapshots = new Map<PlatformTarget | null, CommandRuntimeConfigSnapshot>();
+  const evidence = new Map<PlatformTarget | null, string>();
   if (record.runtimeConfigScope === 'common' && keys) {
     let effectiveValues: Record<string, PluginConfigValue>;
     const old = oldSnapshots.get(null);
@@ -319,12 +319,11 @@ async function prepareRuntimeConfig(options: PreparedManagedCommandPackageOption
       allowedKeys: keys, effectiveValues,
     });
   }
-  const commonDigests: Partial<Record<PlatformName, string>> = {};
+  const commonDigests: Partial<Record<PlatformTarget, string>> = {};
   const refresh = new Set(operation.kind === 'explicit-sync'
     ? previous?.record.runtimeConfigScope === 'platform' ? oldPlatforms : command.platforms
     : 'platforms' in operation ? operation.platforms : []);
   if (record.runtimeConfigScope === 'platform' && keys) for (const platform of command.platforms) {
-    if (platform === 'generic') continue;
     const old = oldSnapshots.get(platform);
     if (!refresh.has(platform) && !oldPlatforms.includes(platform)) continue;
 
@@ -385,8 +384,8 @@ async function verifyCommandConfigApplySource(
 
 /** Select only the snapshots and routes whose applied inputs differ. */
 export async function inspectManagedCommandConfigApply(options: PackageInputs & {
-  platform?: PlatformName;
-  activePlatforms: readonly PlatformName[];
+  platform?: PlatformTarget;
+  activePlatforms: readonly PlatformTarget[];
 }): Promise<Extract<ManagedCommandPackageOperation, { kind: 'config-apply' }> | undefined> {
   const { plugin, platform } = options;
   const { previous, view } = await previousPackage(managedCommandProducerIdentity(options), options.env, false, false);
@@ -395,17 +394,17 @@ export async function inspectManagedCommandConfigApply(options: PackageInputs & 
   const record = previous!.record;
   const command = declaredCommand(plugin);
   const { keys, scope } = command.runtimeConfig ?? {};
-  const platforms: PlatformName[] = [];
+  const platforms: PlatformTarget[] = [];
   let refreshCommon = false;
   if (!platform && keys && scope === 'common') {
     const config = await resolveCommandRuntimeConfig(options);
     refreshCommon = commandInputDigest(applyRuntimeConfig(config, keys)) !== record.runtimeConfigCommonDigest;
-  } else if (scope === 'platform' && platform && keys && command.platforms.includes(platform) && options.activePlatforms.includes(platform)) {
+  } else if (scope === 'platform' && platform && keys && record.runtimeConfigPlatforms.includes(platform)
+    && command.platforms.includes(platform) && options.activePlatforms.includes(platform)) {
     const config = await resolveCommandRuntimeConfig(options, platform);
     const values = applyRuntimeConfig(config, keys);
-    const snapshot = record.runtimeConfigPlatforms.includes(platform)
-      ? await readManagedCommandRuntimeConfigSnapshot(previous!.resourceRoot, record, platform) : undefined;
-    if (canonicalizeIdentityValue(values) !== canonicalizeIdentityValue(snapshot?.effectiveValues)) platforms.push(platform);
+    const snapshot = await readManagedCommandRuntimeConfigSnapshot(previous!.resourceRoot, record, platform);
+    if (canonicalizeIdentityValue(values) !== canonicalizeIdentityValue(snapshot.effectiveValues)) platforms.push(platform);
   } else if (!platform && scope === 'platform' && keys && record.runtimeConfigPlatforms.length) {
     const store = await readCommandCommonStore(options);
     for (const target of record.runtimeConfigPlatforms) {
@@ -426,7 +425,6 @@ export async function prepareManagedCommandPackage(options: PreparedManagedComma
   const declaration = declaredCommand(plugin);
   const pluginKind = resolvePluginKind(plugin.manifest);
   if (operation.kind === 'platform-sync' && pluginKind !== 'command' && declaration.runtimeConfig?.scope !== 'common'
-    && !(operation.platforms.length === 0 && declaration.platforms.includes('generic'))
     && !operation.platforms.some((platform) => declaration.platforms.includes(platform))) {
     throw new ManagedCommandError('commandDefinitionInvalid', 'No selected platform supports this command package.');
   }

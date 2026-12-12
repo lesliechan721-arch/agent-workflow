@@ -500,6 +500,7 @@ export async function materializePortableSkillsToDirectory(options: {
       if (!materialized.sourceBindingSource) {
         throw new Error('Portable Catalog materialization is missing validated snapshot identity.');
       }
+      const managedCommands = options.localCommandRecords !== undefined;
       await writeAwSourceBinding({
         rootDir: staging,
         source: materialized.sourceBindingSource,
@@ -510,6 +511,7 @@ export async function materializePortableSkillsToDirectory(options: {
           platform: options.platform,
           scope,
           inputDigest: materialized.configDigest,
+          ...(managedCommands ? { managedCommands: true as const } : {}),
         },
         preparation: materialized.preparation,
         artifacts: selected.map((candidate) => ({
@@ -525,7 +527,9 @@ export async function materializePortableSkillsToDirectory(options: {
       const preparedSource = catalogOperationContext.generationSet.sources.find(
         (source) => source.sourceId === materialized.sourceBindingSource!.sourceId,
       );
-      const currentBinding = await recheckPortableCatalogBindingInput({ ...options, scope, preparedSource });
+      const currentBinding = await recheckPortableCatalogBindingInput({
+        ...options, scope, preparedSource, managedCommands,
+      });
       if (
         !currentBinding
         || JSON.stringify(currentBinding.source) !== JSON.stringify(materialized.sourceBindingSource)

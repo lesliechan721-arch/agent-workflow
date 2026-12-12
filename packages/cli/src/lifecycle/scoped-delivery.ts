@@ -669,6 +669,59 @@ async function readOfflineCleanupInputs(options: RecoveryOptions & { scope: Scop
   return { scope: options.scope, intent, preferences, roots, plugins: [], errors: [] };
 }
 
+function scheduledCommandPackageBlocker(
+  pluginId: string,
+  deliveryPlatform: AgentId,
+  options: RecoveryOptions & { scope: Scope },
+  demand: DemandSnapshot,
+  runtime: RebuildCommandRuntime,
+): RecoveryDiagnostic | undefined {
+  const scheduled = runtime.scheduledCommandPackages?.targets;
+  if (!options.existingOnly || !scheduled?.length) return undefined;
+  const matchesTarget = (target: NonNullable<RebuildCommandRuntime['scheduledCommandPackages']>['targets'][number]) =>
+    Boolean(target.blocker) && (target.platforms.length === 0 || target.platforms.includes(deliveryPlatform));
+  const direct = scheduled.find((target) => target.pluginId === pluginId && matchesTarget(target))?.blocker;
+  if (direct) return direct;
+  if (!isPortableAgent(deliveryPlatform)) return undefined;
+  const closureIds = new Set<string>([pluginId]);
+  const graph = options.boundGraph;
+  if (graph) {
+    const visited = new Set<ReturnType<typeof providerKey>>();
+    const visit = (key: ReturnType<typeof providerKey>): void => {
+      if (visited.has(key)) return;
+      visited.add(key);
+      const node = graph.providers.get(key);
+      if (!node) return;
+      closureIds.add(node.pluginId);
+      for (const edge of node.edges) {
+        if (edge.kind === 'bound') visit(edge.provider);
+        else closureIds.add(edge.dependencyPluginId);
+      }
+    };
+    visit(providerKey(deliveryPlatform, options.scope, pluginId));
+  }
+  const parsed = parsePluginId(pluginId);
+  const byName = new Map<string, DemandSnapshot['plugins'][number]>();
+  for (const entry of [...(demand.plugins ?? []), ...(runtime.referencePlugins ?? [])]) {
+    if (parsed.sourceId && entry.sourceId && entry.sourceId !== parsed.sourceId) continue;
+    if (!byName.has(entry.manifest.name)) byName.set(entry.manifest.name, entry);
+  }
+  const seenNames = new Set<string>();
+  const walkManifest = (name: string): void => {
+    if (seenNames.has(name)) return;
+    seenNames.add(name);
+    const entry = byName.get(name);
+    if (!entry) return;
+    closureIds.add(entry.pluginId ?? (parsed.sourceId ? `${parsed.sourceId}/${entry.manifest.name}` : entry.manifest.name));
+    for (const depName of entry.manifest.dependencies ?? []) {
+      closureIds.add(parsed.sourceId ? `${parsed.sourceId}/${depName}` : depName);
+      walkManifest(depName);
+    }
+  };
+  walkManifest(parsed.pluginName);
+  return scheduled.find((target) => closureIds.has(target.pluginId) && matchesTarget(target))?.blocker;
+}
+
 export async function prepareScopedRecovery(command: RecoveryCommand, selectors: readonly string[],
   options: RecoveryOptions & { scope: Scope }, runtime: RebuildCommandRuntime = {},
   { catalogReadScope = new CatalogPreparationReadScope(options), nativeObservationBatch, portableGenerations = new Map(), portableRenderResults = new Map() }: RecoveryPreparationReads = {}): Promise<RecoveryPlan> {
@@ -791,9 +844,14 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
         ? { kind: 'agent-skills' as const, provider: 'aw' as const, agentId: 'generic' as const }
         : { kind: 'native' as const, platform: agent }
         : root?.plugin ? resolveDelivery(root.plugin.manifest, agent, options.scope) ?? null : null;
-      const configPackageBlocker = delivery?.kind === 'native' && options.existingOnly
-        ? runtime.scheduledCommandPackages?.targets.find((target) => target.pluginId === pluginId
-          && target.platforms.includes(delivery.platform))?.blocker : undefined;
+      const deliveryPlatform = delivery?.kind === 'native'
+        ? delivery.platform
+        : delivery?.kind === 'agent-skills'
+          ? delivery.agentId
+          : undefined;
+      const configPackageBlocker = deliveryPlatform
+        ? scheduledCommandPackageBlocker(pluginId, deliveryPlatform, options, demand, runtime)
+        : undefined;
       receipt.targetResults.push({ pluginId, agent, scope: options.scope, delivery, execution: 'not-run', observation: 'unknown',
         blockers: [...(preciseCleanup ? [] : root?.blockers ?? []).map(diagnostic),
           ...(configPackageBlocker ? [configPackageBlocker] : []),
@@ -907,7 +965,9 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
       ...(demand.preferences.state === 'valid' ? demand.preferences.value.targets : [])]);
     const protection = await mapInstallReads(demand.roots ?? [], async (root) => {
       const portableAgents = [...desiredAgents].filter(isPortableAgent).filter((agent) => root.plugin
-        && resolveDelivery(root.plugin.manifest, agent, options.scope)?.kind === 'agent-skills');
+        && resolveDelivery(root.plugin.manifest, agent, options.scope)?.kind === 'agent-skills'
+        && !pair(plan, root.pluginId, agent)?.blockers.length
+        && !scheduledCommandPackageBlocker(root.pluginId, agent, options, demand, runtime));
       if (!portableAgents.length || plan.portableGroups.some((group) => group.options.selector === root.pluginId
         && portableAgents.every((agent) => group.options.agents.includes(agent)))) return;
       try {

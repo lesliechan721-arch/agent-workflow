@@ -42,7 +42,7 @@
 ## `verify-*`、`agent-subagent` 与工作区安全边界
 
 - **`verify-*` 资产协作**：`dev-verify` 只消费项目既有 `verify-*`（按变更对账 `Hit` 跑定向命令，`Gap`/`Stale` 现场补实测，并在末尾提出沉淀建议），绝不自动改写项目验证资产；创建或系统维护 `verify-*` 与 `verify-formal-*` 分别交由用户显式调用 `dev-verify-author` 与 `dev-formal-verify-author`。
-- **与 `agent-subagent` 的裁决优先级**：所有候选池均服从基座裁决——任务明确禁外发最高，`agent-subagent` 的 `routingMode: "native-only"` 全局拦截所有外部候选池成员；`generic` 目标渲染时会剥离外部执行器条目，若剩余原生条目仍含约束则回落 `prefer`，否则回落默认。
+- **与 `agent-subagent` 的裁决优先级**：所有候选池均服从基座裁决——任务明确禁外发最高，`agent-subagent` 的 `routingMode: "native-only"` 全局拦截所有外部候选池成员；包括本机 `generic` 在内的全部 8 个本机目标均完整保留池内外部执行器，仅在任务禁外发或 `native-only` 剥离外部条目导致 `strict` 池受损时按基座规则回落 `prefer` 防死锁。
 - **账本读写与审批边界**：`.dev-workflows/backlog.md` 统一落主工作树根（含 linked worktree），常规开发启动**零读取**，仅 `dev-workflow`（全量 5 类整理/复盘或点名 `ID`）、`dev-implement`（点名 `ID`）、`dev-retro` 与验证作者入口按需读取，或交付经确认后由主会话单写（独立子代理严禁写账本，严禁改动 `.gitignore`）。`backlog`/`retro` 路线与 `dev-retro` 阶段 1 严格只读暂停；命中专用手动入口（`dev-verify-author`、`dev-formal-verify-author` 或 `reflect-agent-skill`）时仅提示手动切换，**绝不宣称自动静默拉起**。
 - **本仓 Skill 与插件缓存红线**：复盘或分诊获批后仅允许改本仓一手 Skill 权威源码，**严禁原地修改已安装插件缓存与构建生成物**；仅见缓存副本或需跨仓深度复盘既有 Skill 时停下，改由用户提供权威源码路径、确认复制到本地覆盖目录，或切入依赖插件 `agent-skill-toolkit` 的手动入口 `reflect-agent-skill`。
 - **只读、过程目录与 Git 底线**：`dev-research`、`dev-design`、`dev-investigate`、`dev-review` 与自动收口中的独立 `dev-verify` 严守不改产品源码；`.dev-workflows/<task>/` 过程目录与 `.dev-workflows/backlog.md` 默认不自动 `git add`/提交；实施中绝不自动 `git push` 或建 PR。
@@ -53,6 +53,6 @@
 | --- | --- | --- |
 | 配置 `verifyPool` / `reviewPool` 时外部执行器 `key` 校验不通过 | 跨插件 `valueRef` 找不到上游已保存 `key` | 先查 `aw plugin config get <source/agent-subagent> subagentCommands --json`，确认已保存对应 `key`（且非未保存草稿） |
 | 改完 `verifyPool` / `reviewPool` 但审查或验证仍沿用旧路由 | 保存后未 `apply`，或 `agent-subagent` 未同步 | 执行 `aw plugin config apply <source/dev-workflow>`；若片段渲染报错，先同步 `agent-subagent` |
-| 候选池配了外部执行器却始终只走宿主原生 | 基座开启全局禁外发，或当前目标为 `generic` | 检查 `aw plugin config get <source/agent-subagent> routingMode --json` 是否为 `"native-only"`，以及 `aw target list --json` |
+| 候选池配了外部执行器却始终只走宿主原生 | 基座开启全局禁外发，或修改候选池后尚未 `apply` | 检查 `aw plugin config get <source/agent-subagent> routingMode --json` 是否为 `"native-only"`，并确认已执行 `aw plugin config apply <source/dev-workflow>` |
 | `dev-review` 升级对抗实测时无可用候选 | `reviewPool.scope: "strict"` 且条目 `tiers` 未覆盖 `frontier`（或全部条目填了互斥 `useWhen`） | 放宽为 `"prefer"`，或补充覆盖 `frontier` 且留空 `useWhen` 的异构候选 |
 | 日常对话未自动触发 `dev-workflow` / `dev-design` / `dev-implement` / `dev-retro`，或找不到 `dev-backlog` | 主流程、复盘与资产维护入口按设计关闭了模型隐式调用，且本插件不设独立 `dev-backlog` | 提示用户显式调用（如 `$dev-workflow`、`$dev-workflow 整理 backlog`、`$dev-retro` 或 `/dev-workflow:dev-design`） |

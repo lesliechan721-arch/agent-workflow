@@ -147,13 +147,29 @@ it.each([
       expect(local.kinds[kind]).toEqual(expected ? { status: 'supported', delivery: [expected], reasonCodes: [] }
         : { status: 'unsupported', delivery: [], reasonCodes: ['interface-unsupported'] });
     }
+    expect(local.features['skill.managed-commands']).toEqual({
+      status: 'supported', reasonCodes: [], values: ['aw.managed-commands.v3'],
+    });
+    expect(author.features['skill.managed-commands']).toEqual({
+      status: 'supported', reasonCodes: [], values: ['aw.managed-commands.v3'],
+    });
     const portable = getAuthoringPlatformCapabilities(platform, scope, { portable: true });
+    const managedPortable = getAuthoringPlatformCapabilities(platform, scope, { portable: true, managedCommands: true });
+    expect(portable).not.toBe(managedPortable);
+    expect(portable.features['skill.managed-commands']).toEqual({
+      status: 'unsupported', reasonCodes: ['interface-unsupported'], values: [],
+    });
+    expect(managedPortable.features['skill.managed-commands']).toEqual({
+      status: 'supported', reasonCodes: [], values: ['aw.managed-commands.v3'],
+    });
     for (const feature of ['skill.invocation.manual', 'skill.invocation.model', 'skill.visibility']) {
       expect(portable.features[feature]).toEqual(platform === 'codex' || platform === 'opencode' ? author.features[feature]
         : { status: 'unsupported', reasonCodes: ['interface-unsupported'], values: [] });
+      expect(managedPortable.features[feature]).toEqual(portable.features[feature]);
     }
     if (platform === 'generic') {
-      expect(Object.values(local.features).every(({ status }) => status === 'unsupported')).toBe(true);
+      expect(Object.entries(local.features).filter(([id]) => id !== 'skill.managed-commands')
+        .every(([, fact]) => fact.status === 'unsupported')).toBe(true);
     } else {
       const mcpTransports = ['claude', 'copilot', 'grok'].includes(platform) ? ['http', 'sse', 'stdio'] : ['http', 'stdio'];
       expect(local.features['mcp.transport']?.values).toEqual(mcpTransports);

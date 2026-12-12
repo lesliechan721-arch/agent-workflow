@@ -1,5 +1,5 @@
 import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges } from '../output/managed-command-review-text.js';
-import { canonicalizeIdentityValue, getManagedCommandInvocationSelectors, selectPluginConfigProfile, type PlatformName } from '@lesliechan721/aw-plugin-core/manifest';
+import { canonicalizeIdentityValue, getManagedCommandInvocationSelectors, selectPluginConfigProfile, type PlatformTarget } from '@lesliechan721/aw-plugin-core/manifest';
 
 import type { CommandProducerResult, PluginMeta } from '../types.js';
 import { observePreferences } from '../intent/deployment-preferences.js';
@@ -128,7 +128,7 @@ function createMutationConfigReader(options: ApplyPluginConfigOptions & {
     logicalIdentity: plugin.catalogLogicalIdentity, pluginName: plugin.manifest.name });
   let candidateStore: ReturnType<typeof proposeConfigMutationStore> | undefined;
 
-  return (plugin: PluginMeta) => async (platform?: PlatformName) => {
+  return (plugin: PluginMeta) => async (platform?: PlatformTarget) => {
     const candidate = await (candidateStore ??= proposeConfigMutationStore(options));
     const { manifest } = plugin;
     const user = plugin.manifest.name === options.plugin.manifest.name ? candidate
@@ -165,10 +165,8 @@ export async function prepareConfigCommandPackages(options: ApplyPluginConfigOpt
       const entry = { target, plugin, evidence, candidate: undefined as PreparedManagedCommandPackage | undefined };
       entries.push(entry);
       try {
-        if (options.platform === 'generic') continue;
         const activePlatforms = resolveActiveConfigPlatforms(packageSelector(target), plugin.manifest, preferences)
-          .filter((platform): platform is PlatformName => platform !== 'generic'
-            && (!options.targets || options.targets.includes(platform)));
+          .filter((platform) => !options.targets || options.targets.includes(platform));
         const operation = await inspectManagedCommandConfigApply({ ...input, platform: options.platform, activePlatforms });
         if (!operation) {
           if (!target.installed) continue;

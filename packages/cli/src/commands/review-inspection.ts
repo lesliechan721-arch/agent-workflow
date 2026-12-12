@@ -32,6 +32,9 @@ import type {
 import { resolvePluginMetaDependencyClosure } from '../utils/plugin-dependencies.js'
 import { pluginConfigHasExternalReferences } from '../utils/plugin-config-references.js'
 import { normalizeReviewProfileConfig, resolveReviewPluginProfileConfig } from '../review/review-profile.js'
+import { getAuthoringPlatformCapabilities } from '../review/platform-profile.js'
+import { toPlatformCapabilitiesView } from '../platforms/capabilities.js'
+import { artifactValueDigest } from '../utils/artifact-plan.js'
 
 export type ReviewInspectionView = 'review'
 export type ReviewInspectionPlatform = PlatformTarget
@@ -208,9 +211,10 @@ async function otherBindingMatchesSelection(options: {
   requestedProfile: ReviewResolvedProfile
   skill: ReviewSelectedSkill
   binding: Awaited<ReturnType<typeof readAwSourceBinding>>
+  actualUnit: Awaited<ReturnType<typeof readAwSourceBinding>>['preparation'][number]
   env?: NodeJS.ProcessEnv
 }): Promise<boolean> {
-  const { binding, requestedProfile, skill } = options
+  const { binding, requestedProfile, skill, actualUnit } = options
   if (binding.profile.scope !== requestedProfile.scope
     || binding.profile.platform !== requestedProfile.platform) return false
   const requested = selectedSkillConfig(requestedProfile, skill)
@@ -234,12 +238,16 @@ async function otherBindingMatchesSelection(options: {
       })
       return sameResolvedConfig(requested, selectResolvedConfig(effective, skill.refreshKeys))
     }
-    if (binding.profile.kind !== 'portable' || requestedProfile.platform === 'codex'
-      || requestedProfile.platform === 'claude') return false
+    if (binding.profile.kind !== 'portable') return false
+    const expectedCapabilities = toPlatformCapabilitiesView(
+      getAuthoringPlatformCapabilities(requestedProfile.platform, skill.configScope),
+    )
+    if (actualUnit.capabilitiesDigest !== artifactValueDigest(expectedCapabilities)) return false
     const current = await resolvePortablePluginProfileConfig({
       plugin: skill.plugin, plugins: options.selection.workspace.plugins,
       platform: requestedProfile.platform, offlineConfig: requestedProfile.profile.config,
       scope: skill.configScope, cwd: options.selection.workspace.workspaceRoot, env: options.env,
+      managedCommands: binding.profile.managedCommands === true,
     })
     return sameResolvedConfig(requested, selectResolvedConfig(current.config, skill.refreshKeys))
   } catch {
@@ -370,6 +378,7 @@ async function inspectNavigationBindings(options: {
             requestedProfile,
             skill,
             binding,
+            actualUnit,
             env: options.env,
           })
         ) continue

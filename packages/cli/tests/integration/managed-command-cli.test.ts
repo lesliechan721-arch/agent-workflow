@@ -137,7 +137,7 @@ describe('managed command CLI', () => {
     ['routing', '--'], ['official/routing'], ['official/routing', '--no-fallback', '--'],
     ['official/routing', '--unknown', '--'], ['official/routing', '--no-color', '--'], ['official/routing', '--no-progress', '--'], ['official/routing', '-xh', '--'], ['official/route/extra', '--'],
     ['OFFICIAL/routing', '--'], ['official/Routing', '--'], ['official/routing', '--no-fallback=true', '--', 'export'],
-    ['official/routing/generic', '--'], ['official/routing/codex/extra', '--'], ['official/routing/', '--'],
+    ['official/routing/unknown', '--'], ['official/routing/codex/extra', '--'], ['official/routing/', '--'],
     ['official/routing', '--contract', 'unversioned', '--'], ['official/routing', '--contract=', '--'],
     ['official/routing', '--revision', 'invalid', '--'], ['official/routing', '--revision=', '--'],
     ['official/routing', '--contract', '-h', '--', 'foo'], ['official/routing', '--revision', '--help', '--', 'foo'],
@@ -151,7 +151,7 @@ describe('managed command CLI', () => {
     const producer = await officialProducer('configured');
     const selector = 'official/configured';
     const report = path.join(isolated.layout.fixtureCwd, 'runtime.json');
-    const runtimeConfigPlatforms = ['codex', 'claude'] as const;
+    const runtimeConfigPlatforms = ['codex', 'claude', 'generic'] as const;
     const record = {
       schemaVersion: 3 as const, pluginKind: 'host' as const, producer, pluginVersion: '1.0.0', sourceContentDigest: `sha256:${'a'.repeat(64)}`,
       runtimeConfigScope: 'platform' as const, runtimeConfigPlatforms: [...runtimeConfigPlatforms], runtimeConfigKeys: ['mode'],
@@ -177,7 +177,7 @@ fs.writeFileSync(process.env.REPORT, JSON.stringify({ result, context: JSON.pars
     expect(await show()).toMatchObject({ requiresPlatformContext: true, runtimeConfigPlatforms });
     expect(await list()).toMatchObject({ requiresPlatformContext: true });
     expect(await invoke(['run', selector, '--', 'unknown'])).toMatchObject({
-      exitCode: 2, stdout: '', stderr: expect.stringMatching(/aw: commandPlatformRequired:.*codex, claude/u),
+      exitCode: 2, stdout: '', stderr: expect.stringMatching(/aw: commandPlatformRequired:.*codex, claude, generic/u),
     });
     expect(await invoke(['run', `${selector}/grok`, '--', 'unknown']))
       .toMatchObject({ exitCode: 2, stdout: '', stderr: expect.stringContaining('aw: commandRouteNotFound:') });
@@ -205,6 +205,13 @@ fs.writeFileSync(process.env.REPORT, JSON.stringify({ result, context: JSON.pars
       result: { values: { mode: 'claude' }, platform: 'claude', resourceRoot: installed.resourceRoot,
         installedIdentity: { ...producer, pluginId: selector, platform: 'claude', pluginVersion: record.pluginVersion } },
       context: { schemaVersion: 1, scope: 'platform', platform: 'claude', packageId: installed.id, revision: path.basename(installed.resourceRoot) },
+    });
+    expect(await invoke(['run', `${selector}/generic`, '--', 'read']))
+      .toMatchObject({ exitCode: 0, stdout: '', stderr: '' });
+    expect(JSON.parse(await fs.readFile(report, 'utf8'))).toMatchObject({
+      result: { values: { mode: 'generic' }, platform: 'generic', resourceRoot: installed.resourceRoot,
+        installedIdentity: { ...producer, pluginId: selector, platform: 'generic', pluginVersion: record.pluginVersion } },
+      context: { schemaVersion: 1, scope: 'platform', platform: 'generic', packageId: installed.id, revision: path.basename(installed.resourceRoot) },
     });
     await fs.rm(path.join(installed.resourceRoot, '.aw', 'command-runtime-config.mjs'));
     expect(await invoke(['run', `${selector}/claude`, '--', 'read']))

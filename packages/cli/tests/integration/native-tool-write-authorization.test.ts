@@ -13,7 +13,7 @@ import { readIntentFixture, writeIntentFixture } from '../helpers/plugin-intent-
 import { createNativeTestExecution, installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import { resolvePreferencesPath, writePreferences } from '../../src/intent/deployment-preferences.js';
 import { observeIntent } from '../../src/intent/intent-store.js';
-import { createCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
+import { createCatalogSnapshotFixture, createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
 import { createCapturedCliIo } from '../helpers/cli-entry.js';
 import { runSafeCli } from '../helpers/cli-runtime.js';
@@ -124,6 +124,159 @@ describe('native declaration confirmation at ordinary write entries', () => {
       diagnostics: [expect.objectContaining({ code: 'commandReferenceInvalid' })],
     } });
     expect(await fs.pathExists(out)).toBe(false);
+  });
+
+  // Test Value Gate: platform-scoped generic snapshots must publish, preserve native snapshots,
+  // support commandOnly and full config apply (--platform generic and common), and run via generic selector.
+  it.each(['generic-only', 'mixed'] as const)('publishes, applies, and executes platform-scoped generic snapshots (%s)', async (selection) => {
+    const isolation = getCurrentSourceTestIsolation();
+    const { fixtureCwd: cwd, homeDir } = isolation.layout;
+    const env = isolation.env;
+    const native = await createClaudeNativeTestRuntime(isolation);
+    const sourceRoot = path.join(cwd, 'generic-platform-command-source');
+    const selector = 'team/platform-cmd';
+    const root = path.join(sourceRoot, 'plugins/platform-cmd');
+    const skillPath = path.join(homeDir, '.agents', 'skills', 'helper', 'SKILL.md');
+    const targets = selection === 'mixed' ? ['generic', 'claude'] as const : ['generic'] as const;
+    const targetArgs = targets.flatMap((target) => ['--target', target]);
+    const reportPath = path.join(cwd, 'generic-run-report.json');
+    await fs.outputFile(path.join(root, 'tools/main.mjs'), `
+import fs from 'node:fs';
+import { readCommandRuntimeConfig } from './.aw/command-runtime-config.mjs';
+const config = await readCommandRuntimeConfig({ from: import.meta.url, keys: ['mode', 'retention'] });
+fs.writeFileSync(process.env.REPORT_PATH, JSON.stringify(config));
+`);
+    await fs.outputFile(path.join(root, 'scripts/render.mjs'), `
+import fs from 'node:fs';
+const context = JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT, 'utf8'));
+const mode = context.config.values.mode ?? 'initial';
+const components = context.allowedOutputKinds.includes('skill') ? [{
+  id: 'helper',
+  kind: 'skill',
+  name: 'helper',
+  content: {
+    files: {
+      'SKILL.md': { text: '---\\nname: helper\\ndescription: Generic platform command fixture.\\n---\\nMode=' + mode + '\\nUse \`{{aw.command}}\` now.\\n' },
+      'README.md': { text: '# Helper\\n' },
+    },
+  },
+}] : [];
+console.log(JSON.stringify({ version: 3, components, omitted: [], unmet: [] }));
+`);
+    await createCatalogSnapshotFixture(sourceRoot, 'platform-cmd', [], 'Generic platform command fixture.\n', (manifest) => {
+      manifest.platforms = ['generic', 'claude'];
+      manifest.skills = undefined;
+      manifest.requires = { aw: { capabilities: ['aw.managed-commands.v3', 'aw.managed-commands-generic.v1'] } };
+      manifest.scripts = { artifacts: { render: { runner: 'node', path: './scripts/render.mjs' } } };
+      manifest.artifacts = { configKeys: ['mode'], scopes: ['user'] };
+      manifest.config = {
+        schemaVersion: 5,
+        fields: {
+          mode: { type: 'string', default: 'initial' },
+          retention: { type: 'number', default: 12 },
+        },
+      };
+      manifest.command = normalizePluginCommand({
+        sourceDir: './tools',
+        mode: 'static',
+        runtimeConfig: { scope: 'platform', keys: ['mode', 'retention'] },
+        routes: { fallback: { runner: 'node', entry: 'main.mjs', env: { REPORT_PATH: reportPath } } },
+      }, manifest);
+    });
+    async function run(args: string[], json = true) {
+      const output = createCapturedCliIo();
+      const code = await runSafeCli(json ? [...args, '--json'] : args, {
+        cwd, env, io: output.io, interactive: false, nativeCliRunner: native.nativeCliRunner,
+      });
+      return { code, receipt: json ? JSON.parse(output.readStdout()) : undefined, stdout: output.readStdout(), stderr: output.readStderr() };
+    }
+    await writePreferences({ scope: 'user', cwd, env }, {
+      schemaVersion: 2, kind: 'aw-deployment-preferences', targets: [...targets], exclusions: [],
+    });
+    expect(await run(['source', 'add', 'team', '--path', sourceRoot, '--no-auto-check'])).toMatchObject({ code: 0 });
+    expect(await run(['source', 'sync', 'team', '--yes'])).toMatchObject({ code: 0 });
+
+    const install = await run(['plugin', 'install', selector, '--scope', 'user', '--context', 'user', ...targetArgs, '--yes']);
+    expect(install, JSON.stringify(install.receipt)).toMatchObject({
+      code: 0,
+      receipt: {
+        data: {
+          commandResults: [{
+            selector, action: 'created', state: 'completed',
+            invocationSelectors: expect.arrayContaining([`${selector}/generic`]),
+          }],
+        },
+      },
+    });
+    const showAfterInstall = await run(['command', 'show', selector]);
+    expect(showAfterInstall.receipt.data.commands[0]).toMatchObject({
+      selector, runtimeConfigScope: 'platform', requiresPlatformContext: true,
+      runtimeConfigPlatforms: expect.arrayContaining([...targets]),
+    });
+    const listAfterInstall = await run(['command', 'list']);
+    expect(listAfterInstall.receipt.data.packages[0]).toMatchObject({
+      selector, runtimeConfigPlatforms: expect.arrayContaining([...targets]),
+    });
+    expect(await fs.readFile(skillPath, 'utf8')).toContain(`Mode=initial\nUse \`aw command run ${selector}/generic --\` now.`);
+
+    const runResult = await run(['command', 'run', `${selector}/generic`, '--'], false);
+    expect(runResult, runResult.stderr).toMatchObject({ code: 0 });
+    expect(await fs.readJson(reportPath)).toMatchObject({
+      scope: 'platform', platform: 'generic', values: { mode: 'initial', retention: 12 },
+      installedIdentity: { pluginId: selector, platform: 'generic' },
+    });
+
+    // commandOnly fast path: only runtimeConfig key (retention) changes on generic
+    const retentionApply = await run([
+      'plugin', 'config', 'set', selector, 'retention', '--platform', 'generic', '--context', 'user',
+      '--value-json', '48', '--apply', '--yes',
+    ]);
+    expect(retentionApply, JSON.stringify(retentionApply.receipt)).toMatchObject({
+      code: 0,
+      receipt: {
+        data: {
+          apply: {
+            state: 'succeeded',
+            nodeResults: [],
+            commandResults: [{ selector, action: 'updated', state: 'completed' }],
+          },
+        },
+      },
+    });
+    expect(await run(['command', 'run', `${selector}/generic`, '--'], false)).toMatchObject({ code: 0 });
+    expect(await fs.readJson(reportPath)).toMatchObject({ values: { mode: 'initial', retention: 48 } });
+
+    // Skill + snapshot path: mode changes on generic
+    const modeApply = await run([
+      'plugin', 'config', 'set', selector, 'mode', '--platform', 'generic', '--context', 'user',
+      '--value-json', JSON.stringify('generic-mode'), '--apply', '--yes',
+    ]);
+    expect(modeApply, JSON.stringify(modeApply.receipt)).toMatchObject({
+      code: 0,
+      receipt: {
+        data: {
+          apply: {
+            state: 'succeeded',
+            commandResults: [{ selector, action: 'updated', state: 'completed' }],
+          },
+        },
+      },
+    });
+    expect(await fs.readFile(skillPath, 'utf8')).toContain('Mode=generic-mode');
+    expect(await run(['command', 'run', `${selector}/generic`, '--'], false)).toMatchObject({ code: 0 });
+    expect(await fs.readJson(reportPath)).toMatchObject({ values: { mode: 'generic-mode', retention: 48 } });
+
+    // common layer change refreshes generic snapshot via runtimeConfigCommonDigests.generic
+    const commonUnset = await run(['plugin', 'config', 'unset', selector, 'mode', '--platform', 'generic', '--context', 'user', '--apply', '--yes']);
+    expect(commonUnset, JSON.stringify(commonUnset.receipt)).toMatchObject({ code: 0 });
+    const commonApply = await run([
+      'plugin', 'config', 'set', selector, 'mode', '--context', 'user',
+      '--value-json', JSON.stringify('common-mode'), '--apply', '--yes',
+    ]);
+    expect(commonApply, JSON.stringify(commonApply.receipt)).toMatchObject({ code: 0 });
+    expect(await fs.readFile(skillPath, 'utf8')).toContain('Mode=common-mode');
+    expect(await run(['command', 'run', `${selector}/generic`, '--'], false)).toMatchObject({ code: 0 });
+    expect(await fs.readJson(reportPath)).toMatchObject({ values: { mode: 'common-mode', retention: 48 } });
   });
 
   // Test Value Gate: projection-only tests cannot prove confirmation precedes
@@ -320,18 +473,25 @@ describe('native declaration confirmation at ordinary write entries', () => {
       await writePreferences({ scope: 'user', cwd, env }, { schemaVersion: 2, kind: 'aw-deployment-preferences',
         targets: ['claude', 'opencode', 'generic'], exclusions: [] });
       const portable = await publicCli('plugin', 'sync', selector, '--context', 'user', '--target', 'generic', '--yes');
-      expect(portable, JSON.stringify(portable)).toMatchObject({ code: 0, receipt: { data: { commandResults: [],
+      expect(portable, JSON.stringify(portable)).toMatchObject({ code: 0, receipt: { data: {
+        commandResults: [{ selector, action: 'updated', state: 'completed' }],
         nodeResults: [{ target: 'generic', execution: 'applied' }],
       } } });
-      expect((await listManagedCommandPackages(env)).packages[0]!.resourceRoot).toBe(packages[0]!.resourceRoot);
+      const afterGenericSync = (await listManagedCommandPackages(env)).packages[0]!;
+      expect([...afterGenericSync.runtimeConfigPlatforms].sort()).toEqual(['claude', 'generic', 'opencode']);
+      expect(await fs.readJson(path.join(afterGenericSync.resourceRoot!, '.aw/runtime-config/generic.json')))
+        .toMatchObject({ scope: 'platform', platform: 'generic', effectiveValues: { mode: 'test' } });
       if (delivery === 'generic-target') {
         expect(await publicCli('plugin', 'config', 'set', selector, 'mode', '--platform', 'generic', '--context', 'user',
           '--value-json', JSON.stringify('generic-only'))).toMatchObject({ code: 0 });
         const apply = await publicCli('plugin', 'config', 'apply', selector, '--platform', 'generic', '--context', 'user', '--yes');
-        expect(apply).toMatchObject({ code: 0, receipt: { data: { apply: { commandResults: [] } } } });
+        expect(apply, JSON.stringify(apply)).toMatchObject({ code: 0, receipt: { data: {
+          apply: { commandResults: [{ selector, action: 'updated', state: 'completed' }] },
+        } } });
         const { packages: afterApply } = await listManagedCommandPackages(env);
-        expect(afterApply[0]).toMatchObject({ resourceRoot: packages[0]!.resourceRoot, runtimeConfigPlatforms: ['claude', 'opencode'] });
-        expect(await fs.pathExists(path.join(afterApply[0]!.resourceRoot!, '.aw/runtime-config/generic.json'))).toBe(false);
+        expect([...afterApply[0]!.runtimeConfigPlatforms].sort()).toEqual(['claude', 'generic', 'opencode']);
+        expect(await fs.readJson(path.join(afterApply[0]!.resourceRoot!, '.aw/runtime-config/generic.json')))
+          .toMatchObject({ scope: 'platform', platform: 'generic', effectiveValues: { mode: 'generic-only' } });
       }
     }
     await snapshot(false);
@@ -530,4 +690,160 @@ describe('native declaration confirmation at ordinary write entries', () => {
     expect(await readIntentFixture(intentOptions)).toEqual(beforeIntent);
     expect(await fs.readFile(preferencesPath)).toEqual(beforePreferences);
   });
+
+  // Test Value Gate: in mixed Native + generic installs, a blocked platform must never receive a published
+  // runtime-config snapshot or become runnable via aw command run.
+  it('isolates blocked platform snapshots in both directions of mixed Native + generic installs', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const { fixtureCwd: cwd, homeDir } = isolation.layout;
+    const env = isolation.env;
+    const native = await createClaudeNativeTestRuntime(isolation);
+    const run = async (args: string[]) => {
+      const output = createCapturedCliIo();
+      const exitCode = await runSafeCli([...args, '--json'], {
+        cwd, env, io: output.io, interactive: false, nativeCliRunner: native.nativeCliRunner,
+      });
+      return { exitCode, payload: JSON.parse(output.readStdout()), stderr: output.readStderr() };
+    };
+
+    // Part A: claude healthy, generic blocked by foreign skill
+    const sourceA = path.join(cwd, 'mixed-block-a');
+    await fs.outputFile(path.join(sourceA, 'plugins/mix-a/tools/echo.mjs'), 'console.log("ok");\n');
+    await fs.outputFile(path.join(sourceA, 'plugins/mix-a/skills/mix-skill/README.md'), '# mix\n');
+    await fs.outputFile(path.join(sourceA, 'plugins/mix-a/skills/mix-skill/SKILL.md'), '---\nname: mix-skill\ndescription: mix\n---\nMix\n');
+    await createCatalogSnapshotFixture(sourceA, 'mix-a', [], 'Mix A\n', (manifest) => {
+      manifest.platforms = ['claude', 'generic'];
+      manifest.skills = './skills';
+      manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'v1' } } };
+      manifest.command = normalizePluginCommand({
+        sourceDir: './tools', mode: 'static',
+        runtimeConfig: { scope: 'platform', keys: ['mode'] },
+        routes: { subcommands: [{ name: 'echo', runner: 'node', entry: 'echo.mjs' }] },
+      }, manifest);
+    });
+    await fs.outputFile(path.join(homeDir, '.agents/skills/mix-skill/SKILL.md'), '---\nname: mix-skill\ndescription: foreign\n---\nFOREIGN\n');
+    expect(await run(['source', 'add', 'mixa', '--path', sourceA, '--no-auto-check'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['source', 'sync', 'mixa'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['target', 'set', 'claude', 'generic'])).toMatchObject({ exitCode: 0 });
+    const instA = await run(['plugin', 'install', 'mixa/mix-a', '--scope', 'user', '--target', 'claude', '--target', 'generic', '--yes']);
+    expect(instA, JSON.stringify(instA)).toMatchObject({
+      exitCode: 4,
+      payload: {
+        status: 'partial',
+        data: {
+          nodeResults: expect.arrayContaining([
+            expect.objectContaining({ pluginId: 'mixa/mix-a', target: 'claude', execution: 'applied' }),
+            expect.objectContaining({ pluginId: 'mixa/mix-a', target: 'generic', execution: 'not-run' }),
+          ]),
+        },
+      },
+    });
+    const pkgA = (await listManagedCommandPackages(env)).packages.find((pkg) => pkg.selector === 'mixa/mix-a');
+    expect(pkgA?.runtimeConfigPlatforms).toEqual(['claude']);
+    await expect(resolveManagedCommand('mixa/mix-a/generic', env, { args: ['echo'] })).rejects.toMatchObject({ code: 'commandRuntimeConfigMissing' });
+
+    // Part B: dependency-bearing command plugin where opencode is blocked by foreign dep-base skill and generic is healthy
+    const sourceB = path.join(cwd, 'mixed-block-b');
+    await fs.outputFile(path.join(sourceB, 'plugins/dep-base/skills/base-skill/README.md'), '# base\n');
+    await fs.outputFile(path.join(sourceB, 'plugins/dep-base/skills/base-skill/SKILL.md'), '---\nname: base-skill\ndescription: base\n---\nBase\n');
+    await fs.outputFile(path.join(sourceB, 'plugins/upstream-cmd/skills/up-skill/README.md'), '# up\n');
+    await fs.outputFile(path.join(sourceB, 'plugins/upstream-cmd/skills/up-skill/SKILL.md'), '---\nname: up-skill\ndescription: up\n---\nUp\n');
+    await fs.outputFile(path.join(sourceB, 'plugins/upstream-cmd/tools/echo.mjs'), 'console.log("ok");\n');
+    await fs.outputFile(path.join(sourceB, 'plugins/downstream-app/skills/app-skill/README.md'), '# app\n');
+    await fs.outputFile(path.join(sourceB, 'plugins/downstream-app/skills/app-skill/SKILL.md'), '---\nname: app-skill\ndescription: app\n---\nApp\n');
+    await createDependencyCatalogSnapshotFixture(sourceB, [
+      { name: 'dep-base', configureManifest(manifest) { manifest.platforms = ['opencode', 'generic']; manifest.skills = './skills'; } },
+      { name: 'upstream-cmd', dependencies: ['dep-base'], configureManifest(manifest) {
+        manifest.platforms = ['opencode', 'generic'];
+        manifest.skills = './skills';
+        manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'v1' } } };
+        manifest.command = normalizePluginCommand({
+          sourceDir: './tools', mode: 'static',
+          runtimeConfig: { scope: 'platform', keys: ['mode'] },
+          routes: { subcommands: [{ name: 'echo', runner: 'node', entry: 'echo.mjs' }] },
+        }, manifest);
+      } },
+      { name: 'downstream-app', dependencies: ['upstream-cmd'], configureManifest(manifest) {
+        manifest.platforms = ['opencode', 'generic']; manifest.skills = './skills';
+      } },
+    ]);
+    const opencodeConfigDir = env.OPENCODE_CONFIG_DIR ?? path.join(env.XDG_CONFIG_HOME ?? path.join(homeDir, '.config'), 'opencode');
+    await fs.outputFile(path.join(opencodeConfigDir, 'plugins/aw-mixb-dep-base/skills/base-skill/FOREIGN.txt'), 'foreign\n');
+    expect(await run(['source', 'add', 'mixb', '--path', sourceB, '--no-auto-check'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['source', 'sync', 'mixb'])).toMatchObject({ exitCode: 0 });
+    await writePreferences({ scope: 'user', cwd, env }, {
+      schemaVersion: 2, kind: 'aw-deployment-preferences', targets: ['opencode', 'generic'], exclusions: [],
+    });
+    const instB = await run(['plugin', 'install', 'mixb/downstream-app', '--scope', 'user', '--target', 'opencode', '--target', 'generic', '--yes']);
+    expect(instB, JSON.stringify(instB)).toMatchObject({
+      exitCode: 4,
+      payload: {
+        status: 'partial',
+        data: {
+          nodeResults: expect.arrayContaining([
+            expect.objectContaining({ pluginId: 'mixb/dep-base', target: 'opencode', execution: 'not-run' }),
+            expect.objectContaining({ pluginId: 'mixb/upstream-cmd', target: 'opencode', execution: 'not-run' }),
+            expect.objectContaining({ pluginId: 'mixb/downstream-app', target: 'opencode', execution: 'not-run' }),
+            expect.objectContaining({ pluginId: 'mixb/dep-base', target: 'generic', execution: 'applied' }),
+            expect.objectContaining({ pluginId: 'mixb/upstream-cmd', target: 'generic', execution: 'applied' }),
+            expect.objectContaining({ pluginId: 'mixb/downstream-app', target: 'generic', execution: 'applied' }),
+          ]),
+        },
+      },
+    });
+    const pkgB = (await listManagedCommandPackages(env)).packages.find((pkg) => pkg.selector === 'mixb/upstream-cmd');
+    expect(pkgB?.runtimeConfigPlatforms).toEqual(['generic']);
+    await expect(resolveManagedCommand('mixb/upstream-cmd/opencode', env, { args: ['echo'] })).rejects.toMatchObject({ code: 'commandRuntimeConfigMissing' });
+  }, 60_000);
+
+  // Test Value Gate: config set --platform <uninstalled> --apply on a runtime-only key must never synthesize a snapshot
+  // or activate aw command run for an uninstalled generic or native platform.
+  it('does not initialize command runtime snapshots for uninstalled generic or native targets during platform config apply', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const { fixtureCwd: cwd, homeDir } = isolation.layout;
+    const env = isolation.env;
+    const native = await createClaudeNativeTestRuntime(isolation);
+    const sourceRoot = path.join(cwd, 'uninstalled-apply-source');
+    await fs.outputFile(path.join(sourceRoot, 'plugins/uninst-cmd/tools/run.mjs'), 'console.log("ok");\n');
+    await fs.outputFile(path.join(sourceRoot, 'plugins/uninst-cmd/skills/uninst-skill/README.md'), '# uninst\n');
+    await fs.outputFile(path.join(sourceRoot, 'plugins/uninst-cmd/skills/uninst-skill/SKILL.md'), '---\nname: uninst-skill\ndescription: uninst\n---\nUninst\n');
+    await createCatalogSnapshotFixture(sourceRoot, 'uninst-cmd', [], 'Uninstalled platform apply fixture\n', (manifest) => {
+      manifest.platforms = ['claude', 'opencode', 'generic'];
+      manifest.skills = './skills';
+      manifest.config = { schemaVersion: 5, fields: { retention: { type: 'number', default: 72 } } };
+      manifest.command = normalizePluginCommand({
+        sourceDir: './tools', mode: 'static',
+        runtimeConfig: { scope: 'platform', keys: ['retention'] },
+        routes: { subcommands: [{ name: 'list', runner: 'node', entry: 'run.mjs' }] },
+      }, manifest);
+    });
+    const run = async (args: string[]) => {
+      const output = createCapturedCliIo();
+      const exitCode = await runSafeCli([...args, '--json'], {
+        cwd, env, io: output.io, interactive: false, nativeCliRunner: native.nativeCliRunner,
+      });
+      return { exitCode, payload: JSON.parse(output.readStdout()) };
+    };
+    expect(await run(['source', 'add', 'team', '--path', sourceRoot, '--no-auto-check'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['source', 'sync', 'team'])).toMatchObject({ exitCode: 0 });
+    await writePreferences({ scope: 'user', cwd, env }, {
+      schemaVersion: 2, kind: 'aw-deployment-preferences', targets: ['claude', 'opencode', 'generic'], exclusions: [],
+    });
+    expect(await run(['plugin', 'install', 'team/uninst-cmd', '--scope', 'user', '--target', 'claude', '--yes'])).toMatchObject({ exitCode: 0 });
+
+    const before = (await listManagedCommandPackages(env)).packages[0]!;
+    expect(before.runtimeConfigPlatforms).toEqual(['claude']);
+    await expect(resolveManagedCommand('team/uninst-cmd/generic', env, { args: ['list'] })).rejects.toMatchObject({ code: 'commandRuntimeConfigMissing' });
+    await expect(resolveManagedCommand('team/uninst-cmd/opencode', env, { args: ['list'] })).rejects.toMatchObject({ code: 'commandRuntimeConfigMissing' });
+
+    for (const targetPlatform of ['generic', 'opencode'] as const) {
+      const applied = await run(['plugin', 'config', 'set', 'team/uninst-cmd', 'retention', '--value-json', '24', '--platform', targetPlatform, '--apply', '--yes']);
+      expect(applied, JSON.stringify(applied)).toMatchObject({ exitCode: 0, payload: { data: { configWrite: 'succeeded' } } });
+      expect(applied.payload.data.apply.commandResults).toBeUndefined();
+      const after = (await listManagedCommandPackages(env)).packages[0]!;
+      expect(after.runtimeConfigPlatforms).toEqual(['claude']);
+      await expect(resolveManagedCommand(`team/uninst-cmd/${targetPlatform}`, env, { args: ['list'] })).rejects.toMatchObject({ code: 'commandRuntimeConfigMissing' });
+    }
+    expect(await fs.pathExists(path.join(homeDir, '.agents/skills/uninst-skill/SKILL.md'))).toBe(false);
+  }, 45_000);
 });

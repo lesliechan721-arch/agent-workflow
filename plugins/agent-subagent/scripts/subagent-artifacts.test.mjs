@@ -29,7 +29,7 @@ const customConfig = {
 };
 
 // Configuration in this test exercises renderer inputs independently of native host qualification.
-function context(platform = 'codex', overrides = {}, basis = 'local') {
+function context(platform = 'codex', overrides = {}, basis = 'local', { managedCommands = true } = {}) {
   const unsupportedAgent = ['opencode', 'generic'].includes(platform);
   const agentNamingMode = unsupportedAgent ? 'unsupported' : platform === 'claude' ? 'host-plugin' : 'aw-prefix';
   const filePrefix = agentNamingMode === 'aw-prefix' ? 'aw-fixture-agent-subagent-' : '';
@@ -50,7 +50,11 @@ function context(platform = 'codex', overrides = {}, basis = 'local') {
           ? { status: 'unsupported', reasonCodes: ['delivery-unavailable'], delivery: [] }
           : { status: 'supported', reasonCodes: [], delivery: [agentDelivery] },
       },
-      features: {},
+      features: {
+        'skill.managed-commands': managedCommands
+          ? { status: 'supported', reasonCodes: [], values: ['aw.managed-commands.v3'] }
+          : { status: 'unsupported', reasonCodes: ['interface-unsupported'], values: [] },
+      },
     },
     config: { values: {
       ...structuredClone(defaults),
@@ -141,6 +145,8 @@ test('declares v5.2 candidate pool, native rules, fragment provider and shared c
     'aw.plugin-config-nested-object-suggestions.v1',
     'aw.plugin-config-set-suggestions.v1',
     'aw.artifact-fragments.v1',
+    'aw.managed-commands.v3',
+    'aw.managed-commands-generic.v1',
   ]) {
     assert.ok(manifest.requires.aw.capabilities.includes(capability), capability);
   }
@@ -165,7 +171,7 @@ test('declares v5.2 candidate pool, native rules, fragment provider and shared c
   assert.deepEqual(fields.subagentRetentionHours.validation, { integer: true, minimum: 0, maximum: 2501999792 });
   const { sourceDir, platforms, mode, runtimeConfig, routes } = manifest.command;
   assert.equal(mode, 'static');
-  assert.deepEqual(platforms ?? manifest.platforms.filter((platform) => platform !== 'generic'), nativePlatforms);
+  assert.deepEqual(platforms ?? manifest.platforms, [...nativePlatforms, 'generic']);
   assert.deepEqual(
     { scope: runtimeConfig.scope ?? 'platform', keys: runtimeConfig.keys },
     { scope: 'platform', keys: ['subagentCommands', 'subagentRetentionHours', 'budgetProfile'] },
@@ -209,15 +215,22 @@ const scenarios = [
   }, selection: true, external: true, custom: true },
   { id: 'native-bare-default', platform: 'codex', config: { defaultPool: { scope: 'strict', candidates: [{}] } } },
   { id: 'native-no-probe-effort-only', platform: 'pi', config: { defaultPool: { scope: 'strict', candidates: [{ efforts: ['low'] }] } }, selection: true, custom: true },
-  { id: 'generic-zero', platform: 'generic', config: externalConfig },
-  { id: 'generic-filtered', platform: 'generic', config: nativeOnly },
-  { id: 'generic-mixed-pool', platform: 'generic', config: customConfig, selection: true, custom: true },
+  { id: 'generic-zero', platform: 'generic' },
+  { id: 'generic-external-defaults', platform: 'generic', config: externalConfig, selection: true, external: true },
+  { id: 'generic-external-custom', platform: 'generic', config: customConfig, selection: true, external: true, custom: true },
+  { id: 'generic-external-native-only', platform: 'generic', config: nativeOnly, selection: true, external: true },
   { id: 'generic-native-override', platform: 'generic', config: nativeOverrides, selection: true, custom: true },
+  { id: 'generic-offline-external', platform: 'generic', managedCommands: false, config: externalConfig },
+  { id: 'generic-offline-filtered', platform: 'generic', managedCommands: false, config: nativeOnly },
+  { id: 'generic-offline-mixed-pool', platform: 'generic', managedCommands: false, config: customConfig, selection: true, custom: true },
+  { id: 'codex-offline-external', platform: 'codex', managedCommands: false, config: externalConfig },
+  { id: 'codex-offline-mixed-pool', platform: 'codex', managedCommands: false, config: customConfig, selection: true, custom: true },
+  { id: 'antigravity-offline-external', platform: 'antigravity', managedCommands: false, config: externalConfig },
 ];
 
-for (const { id, platform, basis, config, selection = false, external = false, custom = false } of scenarios) {
+for (const { id, platform, basis, managedCommands = true, config, selection = false, external = false, custom = false } of scenarios) {
   test(`renders a closed Skill with zero agent components for ${id}`, async () => {
-    const { components, omitted, unmet } = await renderArtifactPlan(context(platform, config, basis));
+    const { components, omitted, unmet } = await renderArtifactPlan(context(platform, config, basis, { managedCommands }));
     assert.equal(components.length, 1);
     const [skill] = components;
     assert.deepEqual(omitted, []);
@@ -322,11 +335,17 @@ for (const { id, platform, basis, config, selection = false, external = false, c
     }
 
     assert.doesNotMatch(skillText + selectionText, /inspect --executor native|--include-native/u);
-    if (platform === 'generic') {
+    if (!managedCommands) {
       assert.doesNotMatch(skillText.split('---')[1], /(?:description:).*外部执行器/u);
       for (const [name, body] of Object.entries(output)) {
         if (name !== 'README.md') assert.doesNotMatch(body, /自省/u, name);
       }
+    } else if (platform === 'generic' && external) {
+      assert.match(skillText.split('---')[1], /(?:description:).*外部执行器/u);
+      assert.doesNotMatch(skillText, /不含 AW 托管外部执行器/u);
+      assert.doesNotMatch(skillText, /明确要求 AW 托管外部执行器[^\n]*停止并报告缺口/u);
+    } else if (platform === 'generic') {
+      assert.doesNotMatch(skillText, /不含 AW 托管外部执行器/u);
     }
   });
 }
@@ -360,22 +379,25 @@ test('preserves candidate order, safe vs escaped code formatting, and dynamic co
 test('keeps bare native rows beside specific rows and downgrades strict pool to prefer when external entries are stripped', async () => {
   const nativeRows = [{}, { model: 'fixed-model' }];
   const mixed = [...nativeRows, { executor: 'agy-local', model: 'external-model' }];
-  for (const [platform, config, candidates, scope, includeExternal = false] of [
+  for (const [platform, config, candidates, scope, includeExternal = false, managedCommands = true] of [
     ['codex', {}, nativeRows, 'strict'],
     ['codex', externalConfig, mixed, 'strict', true],
     ['codex', { ...externalConfig, routingMode: 'native-only' }, mixed, 'prefer'],
-    ['generic', externalConfig, mixed, 'prefer'],
-    ['generic', externalConfig, nativeRows, 'strict'],
+    ['codex', externalConfig, mixed, 'prefer', false, false],
+    ['generic', externalConfig, mixed, 'strict', true, true],
+    ['generic', { ...externalConfig, routingMode: 'native-only' }, mixed, 'prefer', false, true],
+    ['generic', externalConfig, mixed, 'prefer', false, false],
+    ['generic', externalConfig, nativeRows, 'strict', false, false],
     ['grok', { ...externalConfig, routingMode: 'native-only' }, nativeRows, 'strict'],
   ]) {
     const { components: [skill] } = await renderArtifactPlan(context(platform, {
       ...config, defaultPool: { scope: 'strict', candidates },
-    }));
+    }, 'local', { managedCommands }));
     const selection = skill.content.files['references/executor-selection.md'].text;
     const lines = selection.split('\n');
     const header = lines.indexOf('| # | executor | model |');
-    assert.notEqual(header, -1, platform);
-    assert.ok(lines.some((line) => line.startsWith('`scope: ' + scope + '`（')), platform);
+    assert.notEqual(header, -1, `${platform}:${managedCommands}`);
+    assert.ok(lines.some((line) => line.startsWith('`scope: ' + scope + '`（')), `${platform}:${managedCommands}`);
     assert.deepEqual(lines.slice(header + 2, header + 4), [
       '| 1 | `native` | — |', '| 2 | `native` | `fixed-model` |',
     ]);
@@ -438,6 +460,27 @@ test('renders native redlines, counter-override exceptions, and override whiteli
   const mixedSelection = mixedSkill.content.files['references/executor-selection.md'].text;
   assert.ok(mixedSelection.includes('| executor | id / pattern | routingScope | tiers | efforts | 说明 |'));
   assert.ok(mixedSelection.includes('| `ext` | `ext-fast` | `auto` | `fast` | — | — |'));
+
+  // Generic renders native redlines, override whitelist, and rules table across both local and offline modes
+  const { components: [genericRedlineSkill] } = await renderArtifactPlan(context('generic', pureRedline));
+  assert.equal(genericRedlineSkill.content.files['references/executor-selection.md'], undefined);
+  assert.match(genericRedlineSkill.content.files['SKILL.md'].text, /\*\*原生模型红线\*\*/u);
+  assert.match(genericRedlineSkill.content.files['SKILL.md'].text, /`claude-\*`（`explicit-only` — 消耗单独配额/u);
+  assert.match(genericRedlineSkill.content.files['SKILL.md'].text, /模型命中 `disabled`/u);
+
+  for (const platform of ['generic', 'codex']) {
+    const { components: [offlineWithNative] } = await renderArtifactPlan(context(platform, {
+      ...nativeOverride,
+      subagentCommands: [{ key: 'ext', adapter: 'codex', models: [{ id: 'ext-fast', tiers: ['fast'] }] }],
+    }, 'local', { managedCommands: false }));
+    const offlineFiles = await materializedFiles(offlineWithNative);
+    assert.equal(Object.values(offlineFiles).some((body) => body.includes('{{aw.command}}')), false, platform);
+    assert.equal(Object.hasOwn(offlineFiles, 'references/external-execution.md'), false, platform);
+    assert.match(offlineFiles['SKILL.md'], /原生仅限精确白名单自动选型（`gpt-5\.4`）/u, platform);
+    assert.ok(offlineFiles['references/executor-selection.md'].includes('| `gpt-5.4` | `auto` | `standard`, `strong` | `medium`, `high` | main · 默认强度: `medium` · 默认 |'), platform);
+    assert.ok(!offlineFiles['references/executor-selection.md'].includes('`ext-fast`'), platform);
+    assert.ok(!offlineFiles['references/executor-selection.md'].includes('| executor |'), platform);
+  }
 });
 
 // Test Value Gate: non-skill output batches must return empty plans without reading Skill configuration.
@@ -478,13 +521,13 @@ test('override native redline filters wildcard-disabled entries, escapes backtic
   assert.ok(!noRulesSelection.includes('叠加下方原生模型规则'));
   assert.ok(noRulesSelection.includes('直接从宿主原生工具暴露的模型与推理强度枚举筛选可用原生模型。'));
 
-  // Generic inline and selection outputs prune the external-stripping clause, and disabled-only guard omits explicit-only phrase
-  const { components: [genericInline] } = await renderArtifactPlan(context('generic'));
-  assert.ok(!genericInline.content.files['SKILL.md'].text.includes('未因禁外发剥离外部项'));
-  const { components: [genericSelection] } = await renderArtifactPlan(context('generic', {
+  // Offline inline and selection outputs prune the external-stripping clause, and disabled-only guard omits explicit-only phrase
+  const { components: [offlineInline] } = await renderArtifactPlan(context('generic', {}, 'local', { managedCommands: false }));
+  assert.ok(!offlineInline.content.files['SKILL.md'].text.includes('未因禁外发剥离外部项'));
+  const { components: [offlineSelection] } = await renderArtifactPlan(context('generic', {
     defaultPool: { scope: 'strict', candidates: [{ executor: 'native', model: 'm1' }] },
-  }));
-  assert.ok(!genericSelection.content.files['references/executor-selection.md'].text.includes('未因禁外发剥离外部项'));
+  }, 'local', { managedCommands: false }));
+  assert.ok(!offlineSelection.content.files['references/executor-selection.md'].text.includes('未因禁外发剥离外部项'));
   const { components: [disabledOnlySkill] } = await renderArtifactPlan(context('antigravity', {
     native: {
       modelsPolicy: 'override',

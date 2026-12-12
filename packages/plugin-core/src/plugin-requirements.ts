@@ -181,7 +181,9 @@ export function deriveAwCapabilitiesFromManifest(
       permission && [permission.allow, permission.ask, permission.deny].some((items) => items?.some((item: unknown) => typeof item !== 'string'))))) {
     capabilities.push('aw.managed-commands.v3')
   }
-  if (manifest.kind !== 'command' && manifest.command?.platforms?.includes('generic')) {
+  if (manifest.kind !== 'command' && manifest.command !== undefined
+    && (manifest.command.platforms?.includes('generic')
+      ?? resolveSupportedPlatforms(manifest).has('generic'))) {
     capabilities.push('aw.managed-commands-generic.v1')
   }
   if (permissions.some((entry) => entry.agentOverrides?.claude?.sandbox !== undefined)) {

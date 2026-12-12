@@ -353,11 +353,17 @@ export async function renderExpectedFragments({
   scope = 'user',
   configValues = {},
   providerConfigValuesByPlugin = {},
+  platformCapabilities = null,
 }) {
   const fragments = manifest.fragments ?? {};
   const entries = Object.entries(fragments);
   const rendered = new Map();
   if (entries.length === 0) return rendered;
+  let resolvedCapabilities = platformCapabilities;
+  if (!resolvedCapabilities) {
+    const { getAuthoringPlatformCapabilities } = await import('../../packages/cli/dist/src/review/platform-profile.js');
+    resolvedCapabilities = getAuthoringPlatformCapabilities(platform, scope);
+  }
   const catalogManifest = JSON.parse(await fs.readFile(path.join(catalog, 'catalog-manifest.json'), 'utf8'));
   const byProvider = new Map();
   for (const [id, binding] of entries) {
@@ -377,6 +383,7 @@ export async function renderExpectedFragments({
       schemaVersion: 1,
       platform,
       scope,
+      platformCapabilities: resolvedCapabilities,
       consumer: {
         pluginId: `qualification/${manifest.name}`,
         name: manifest.name,
@@ -446,8 +453,10 @@ async function readShippedSkills(ctx, catalog, entry, id, receipt) {
       // The staged platform tree already contains the build-time template expansion.
       // Only managed command binding and host frontmatter translation remain at install.
       if (skill.includes('{{aw.command}}')) {
-        assert(ctx.platform !== 'generic' && manifest.command?.platforms?.includes(ctx.platform), 'Unexpected Skill command binding');
-        const selector = manifest.command.runtimeConfig ? id + '/' + ctx.platform : id;
+        assert(manifest.command?.platforms?.includes(ctx.platform), 'Unexpected Skill command binding');
+        const selector = manifest.command.runtimeConfig && manifest.command.runtimeConfig.scope !== 'common'
+          ? id + '/' + ctx.platform
+          : id;
         skill = skill.replaceAll('{{aw.command}}', 'aw command run ' + selector + ' --');
       }
       const header = /^---\r?\n[\s\S]*?\r?\n---\r?\n/u;

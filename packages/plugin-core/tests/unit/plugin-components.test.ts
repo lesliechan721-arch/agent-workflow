@@ -3,7 +3,7 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  applyStaticSkillAgentUnmet, evaluateStaticAgentRegistry, assertPlatformCapabilities, assertPlatformComponentPlan, assertPlatformRenderContext,
+  applyStaticSkillAgentUnmet, assertFeatureRequirement, evaluateStaticAgentRegistry, assertPlatformCapabilities, assertPlatformComponentPlan, assertPlatformRenderContext,
   CAPABILITY_REASON_CODES, COMPONENT_KINDS, getHookHandlerContract, getComponentFeatureRequirements, getMissingDeliveryRequirements, getUnmetFeatureRequirements, normalizeStaticPluginComponents,
   partitionStaticPluginComponents, PLATFORM_FEATURE_REGISTRY, validatePluginManifest,
   type PlatformCapabilitiesV3, type PlatformComponentPlanV3, type PlatformRenderContextV3, type PluginComponent,
@@ -157,6 +157,35 @@ describe('platform component contract', () => {
     const profile = capabilities(); delete profile.features['mcp.transport'];
     expect(getUnmetFeatureRequirements([{ feature: 'mcp.transport', values: ['sse'] }], profile)).toEqual([{ feature: 'mcp.transport', values: ['sse'] }]);
     for (const features of [{ future: { status: 'supported', reasonCodes: [] } }, { 'mcp.transport': { status: 'supported', reasonCodes: [], values: ['invented'] } }]) expect(() => assertPlatformCapabilities({ ...profile, features })).toThrow();
+  });
+  it('registers skill.managed-commands with aw.managed-commands.v3 and rejects invalid enum values', () => {
+    expect(PLATFORM_FEATURE_REGISTRY['skill.managed-commands']?.values).toEqual(['aw.managed-commands.v3']);
+    assertFeatureRequirement({ feature: 'skill.managed-commands' });
+    assertFeatureRequirement({ feature: 'skill.managed-commands', values: ['aw.managed-commands.v3'] });
+    for (const invalid of [
+      { feature: 'skill.managed-commands', values: [] },
+      { feature: 'skill.managed-commands', values: ['aw.managed-commands.v2'] },
+      { feature: 'skill.managed-commands', values: ['aw.managed-commands.v3', 'aw.managed-commands.v3'] },
+    ]) expect(() => assertFeatureRequirement(invalid)).toThrow(/feature requirement/u);
+    const profile = capabilities();
+    profile.platform = 'generic';
+    profile.agentNamingMode = 'unsupported';
+    profile.features = {
+      'skill.managed-commands': { status: 'supported', reasonCodes: [], values: ['aw.managed-commands.v3'] },
+    };
+    assertPlatformCapabilities(profile);
+    expect(getUnmetFeatureRequirements([{ feature: 'skill.managed-commands', values: ['aw.managed-commands.v3'] }], profile)).toEqual([]);
+    const offline: PlatformCapabilitiesV3 = {
+      ...profile,
+      features: { 'skill.managed-commands': { status: 'unsupported', reasonCodes: ['interface-unsupported'], values: [] } },
+    };
+    assertPlatformCapabilities(offline);
+    expect(getUnmetFeatureRequirements([{ feature: 'skill.managed-commands', values: ['aw.managed-commands.v3'] }], offline))
+      .toEqual([{ feature: 'skill.managed-commands', values: ['aw.managed-commands.v3'] }]);
+    for (const invalidFact of [
+      { status: 'supported', reasonCodes: [], values: ['aw.managed-commands.v2'] },
+      { status: 'unsupported', reasonCodes: ['interface-unsupported'], values: ['aw.managed-commands.v3'] },
+    ]) expect(() => assertPlatformCapabilities({ ...profile, features: { 'skill.managed-commands': invalidFact } })).toThrow(/platform capabilities/u);
   });
   it('keeps local discovery evidence outside the public capability schema', () => {
     const local = { ...capabilities(), platform: 'pi', basis: 'local', features: {} };
