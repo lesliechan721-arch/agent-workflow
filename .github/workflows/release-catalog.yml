@@ -116,10 +116,10 @@ jobs:
         id: publish
         run: node scripts/release/actions-release.mjs publish --product catalog --tag "$RELEASE_TAG" --archive ".release/actions/download/$ARCHIVE_NAME" --digest "$CANDIDATE_DIGEST"
       - name: Stage the final archive beside its digest
-        if: always() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure')
+        if: always() && steps.publish.outputs.final_digest != ''
         run: cp .release/actions/final.tar .release/actions/final/final.tar
       - name: Save the final recovery record
-        if: always() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure')
+        if: always() && steps.publish.outputs.final_digest != ''
         uses: actions/upload-artifact@v7
         with:
           name: final-catalog-${{ needs.candidate.outputs.version }}-${{ github.run_id }}-${{ github.run_attempt }}

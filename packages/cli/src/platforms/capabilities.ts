@@ -29,12 +29,12 @@ export function getQualifiedPlatformProfile(platform: PlatformId): QualifiedPlat
       status: 'unsupported', reasonCodes: ['interface-unsupported'], ...(definition.values ? { values: [] } : {}),
     }]),
   );
-  const profile = { id: `${platform}:${PROFILE_BASELINES[platform]}`, platform, kinds, features };
-  if (platform === 'generic') return profile;
-
   const support = (id: string, values?: string[]): void => {
     features[id] = { status: 'supported', reasonCodes: [], ...(values === undefined ? {} : { values }) };
   };
+  support('skill.managed-commands', ['aw.managed-commands.v3']);
+  const profile = { id: `${platform}:${PROFILE_BASELINES[platform]}`, platform, kinds, features };
+  if (platform === 'generic') return profile;
   if (kinds.agent.status === 'supported') {
     support('agent.execution', ['isolated-context']);
     support('agent.prompt-mode', platform === 'claude' ? ['host-default', 'replace'] : ['host-default']);

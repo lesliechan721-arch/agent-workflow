@@ -32,7 +32,7 @@
 - **路由与预算**：`routingMode` 默认为 `auto`。`native-only` 将配置候选限定为原生，只有任务允许且用户当轮明确点名时才可使用外部执行器。`budgetProfile` 可选 `economy`、`balanced`（默认）或 `quality`，同时驱动运行时 `inspect` 预计算 `tier_efforts` 与原生档位预算锚点。
 - **统一默认候选池（`defaultPool`）**：可选对象 `{ scope: "prefer" | "strict", candidates: CandidateEntry[1..32] }`。每条候选支持 `{ executor?, model?, tiers?, efforts?, useWhen? }`，`executor` 省略时按 `native` 解释；`tiers` 与 `efforts` 为 `type: "set"` 集合（`tiers` 为 4 档能力标签 `fast`/`standard`/`strong`/`frontier`，`efforts` 为允许的推理强度子集或 Antigravity 家族自适应集合）；`useWhen` 用于声明触发条件或适用场景（与 `tiers` 做 AND 硬过滤，留空表示不限）。要给原生候选指定模型或强度，请写入具体平台层；外部候选可在公共层锁定模型与强度。
 - **平台级原生模型规则（`native`）**：顶层 `platformOnly: true` 对象 `{ modelsPolicy?: "merge" | "override", models?: ModelCatalogRule[] }`，条目复用 `modelCatalogRule`（支持精确模型 ID 或 `*` 通配，含 `routingScope` 三态 `auto`/`explicit-only`/`disabled`、`tiers`、`efforts`、`defaultEffort`、`default` 与 `description`；Antigravity 平台默认预置 `claude-*` 为 `explicit-only`、`gemini-pro-orchestrator*` 为 `disabled`）。用于声明原生模型红线、白名单与专长画像并参与配置期补全（运行时不通过 `inspect` 探测宿主）。
-- **跨插件配置引用与片段提供方**：本插件导出 `agentExecutor`、`agentModel`、`agentTiers`、`agentEfforts`、`candidateEntry`、`poolScope`、`poolScopeStrict` 及 `poolSummary`/`candidateSummary` 供下游消费方经跨插件 `$ref` 复用；同时声明 `fragmentProviders["candidate-pool"]`（`providerConfigKeys: []`）与 `scripts.fragments.render`，由 AW 在物化下游 Skill 时按消费方候选池配置实时替换双花括号包裹的 `aw.fragment:<slot>` 占位符。
+- **跨插件配置引用与片段提供方**：本插件导出 `agentExecutor`、`agentModel`、`agentTiers`、`agentEfforts`、`candidateEntry`、`poolScope`、`poolScopeStrict` 及 `poolSummary`/`candidateSummary` 供下游消费方经跨插件 `$ref` 复用；同时声明 `fragmentProviders["candidate-pool"]`（`providerConfigKeys: []`）与 `scripts.fragments.render`，由 AW 在物化下游 Skill 时按 `platformCapabilities.features["skill.managed-commands"]` 实时替换双花括号包裹的 `aw.fragment:<slot>` 占位符（本机全部 8 平台含 `generic` 完整保留外部执行器；离线导出时自动剥离外部执行器并将受损的 `strict` 池降级为 `prefer`）。
 - **跨平台共享外部执行器注册表**：`subagentCommands` 与 `subagentRetentionHours` 保持非 `platformOnly`，支持在 `common` 共享配置并按平台覆盖。`subagentCommands` 每项具有 `key`、`adapter`；`key` 大小写敏感、唯一，`native` 为保留值。配置中的 `executor` 精确引用 `key`；`routingScope` 默认为 `auto`，设为 `explicit-only` 可将该项排除在自动发现范围之外；运行入口必须显式传入 `executor`；`key` 只在 `agent-subagent` 自身的安装配置中查找，其他插件（如 `agent-explore`、`agent-advisor`、`dev-workflow`）经跨插件 `valueRef` 引用该注册表但不扩大来源。
 
 | adapter | 用户配置入口 |
@@ -81,13 +81,13 @@ Config Definition v5 的有限对象分支（含二层嵌套对象数组 `varian
 
 当前平台没有外部执行器、没有有效自定义 `defaultPool`、且 `native` 仅为空或纯 `explicit-only`/`disabled` 红线时，渲染器把委派步骤直接写入 `SKILL.md`（并在正文中内联原生模型红线）。存在外部执行器、有效自定义 `defaultPool`、`native.modelsPolicy: "override"` 或带 `auto`/画像详情的 `native.models` 时，按需读取 `references/executor-selection.md`。
 
-七个原生目标使用同一个 `<来源>/agent-subagent` 命令包。AW 在包内注入 `.aw/command-runtime-config.mjs` 和 `.aw/runtime-config/<platform>.json`（`runtimeConfig.keys` 为 `subagentCommands`、`subagentRetentionHours`、`budgetProfile`）。运行时使用 `aw command run <来源>/agent-subagent/<平台> -- <子命令>`，按子命令最小权限读取选定平台的已应用快照（新建 `run` 读 `subagentCommands`/`subagentRetentionHours`，`inspect` 读 `subagentCommands`/`budgetProfile`，其余操作仅读 `subagentRetentionHours`）。只保存配置时仍使用已应用快照。同一 `AW_HOME` 下的各安装可共享相同平台快照。缺失或损坏可通过 `aw plugin sync` 或 `aw command package sync <来源>/agent-subagent` 恢复。
+全部 8 个本机目标（7 个 Native 平台与本机 `generic`）共用同一个 `<来源>/agent-subagent` 命令包。AW 在包内注入 `.aw/command-runtime-config.mjs` 和 `.aw/runtime-config/<platform>.json`（含 `generic.json`，`runtimeConfig.keys` 为 `subagentCommands`、`subagentRetentionHours`、`budgetProfile`）。运行时使用 `aw command run <来源>/agent-subagent/<平台> -- <子命令>`，按子命令最小权限读取选定平台的已应用快照（新建 `run` 读 `subagentCommands`/`subagentRetentionHours`，`inspect` 读 `subagentCommands`/`budgetProfile`，其余操作仅读 `subagentRetentionHours`）。只保存配置时仍使用已应用快照。同一 `AW_HOME` 下的各安装（含共用 `generic` 目录的第三方客户端）可共享相同平台快照。缺失或损坏可通过 `aw plugin sync` 或 `aw command package sync <来源>/agent-subagent` 恢复，绝不静默回退读取 `common` 或其他平台快照。
 
-命令包仅暴露 7 个公开子命令（`run`/`wait`/`read`/`stop`/`list`/`send`/`inspect`）。宿主权限声明在 `extensions.permissions` 中拆分为两个独立命名组：
+命令包仅暴露 7 个公开子命令（`run`/`wait`/`read`/`stop`/`list`/`send`/`inspect`）。宿主权限声明在 `extensions.permissions` 中拆分为两个独立命名组（适用于支持托管命令权限的 Native 宿主，`generic` 自动跳过继承且不允许 `agentOverrides.generic` 声明托管命令权限）：
 - `subagent-read`（只读组）：`inspect`、`list`、`wait`、`read`
 - `subagent-control`（有副作用组）：`run`、`send`、`stop`
 
-本插件为共享包声明 Windows 下必需的 Job 工具。AW 在命令启动前校验当前 Node 架构的工具，后台 worker、adapter 和扫描器继承准备好的上下文。缓存有效时可离线运行。工具取得失败时，命令在业务副作用前停止，可通过 AW 的离线导入或显式预取恢复。`generic` 通用目标仅交付 Skill。更新、重装或删除命令包前，先结束活跃任务。
+本插件为共享包声明 Windows 下必需的 Job 工具。AW 在命令启动前校验当前 Node 架构的工具，后台 worker、adapter 和扫描器继承准备好的上下文。缓存有效时可离线运行。工具取得失败时，命令在业务副作用前停止，可通过 AW 的离线导入或显式预取恢复。本机 `generic` 目标不产出 `agents/openai.yaml`；面向无 AW 环境的独立离线导出（`aw dev skill export`，覆盖全部 8 平台）由 `skill.managed-commands` 能力信号驱动，自动降级为纯原生 Skill（忽略 `subagentCommands`、零 `{{aw.command}}`、保留 `native` 静态规则）。更新、重装或删除命令包前，先结束活跃任务。
 
 ## 资料保留与恢复配置
 
@@ -141,7 +141,7 @@ CLI `run` 必须二选一提供 `--executor KEY`（新建）或 `--resume HANDLE
 
 ## 自省和模型建议（Suggestions v2、`native` 规则与 4 档预算预计算）
 
-配置期可探测 Codex、Claude Code、Antigravity、OpenCode、Pi、Grok 和 Copilot 的原生目录。Copilot 尝试清理探测创建的空骨架会话目录，并保留来源或内容无法确认的目录。外部执行器注册表及运行时 `inspect` 仍按各自的执行器入口工作。
+配置期可探测 Codex、Claude Code、Antigravity、OpenCode、Pi、Grok 和 Copilot 的原生目录；`generic` 无固定原生宿主，原生建议返回 `no-probe`，外部执行器建议与运行时 `inspect` 仍按各自执行器入口正常工作。Copilot 尝试清理探测创建的空骨架会话目录，并保留来源或内容无法确认的目录。
 
 `aw command run <来源>/agent-subagent/<平台> -- inspect --executor <key>` 返回该外部执行器的环境、有效模型目录、三态推理强度（`separate` / `none` / `unknown`）、按当前 `budgetProfile` 预计算的 `tier_efforts` 和来源；传入 `native` 返回 `nativeUnsupported`（运行时原生模型直接依赖宿主原生枚举与静态渲染的 `native` 规则；Antigravity 宿主原生的 `agy models` 探针与变体家族聚合保留在 `native-probes.mjs` 专供配置期建议，外部 `adapter: "acp"` 则经 ACP 探针返回分离的模型 ID 与独立推理强度）。文本模式下，若最常见的 `(efforts, tier_efforts)` 至少有 2 个模型共享且共享模型数多于档位未知的模型数，则将该组合提升至执行器头部 `efforts:` / `tier_efforts:`，各模型行仅在存在差异或 `[efforts=none]` 时输出覆盖标签（`[default_effort=...]` 亦仅在与头部不同时输出）；`--json` 始终保留逐模型完整字段。默认跳过 `explicit-only` 与 `disabled` 模型，并在底部通过 `explicit_only_models: ...` 提示；使用 `--include-explicit`（仅可配合 `--executor`，与 `--all` 互斥）可在本次探针结果中展开 `explicit-only` 条目。无参调用离线列出所有已配置外部执行器及其 `routing_scope`。重复 `--executor` 可以并行查询最多 16 个不同外部目标（超出时按每批最多 16 个分批查询）。`--all` 查询全部 `auto` 外部执行器；单目标与批量文本输出共享对称的模型/折叠/预算映射与截断保护（超 32 KiB 时均优先保留默认模型与主诊断）。单目标的 `--json` 返回对象，批量查询返回 `subagent-inspect-batch`。单次只读探针的时限为 15 秒；发生超时且总预算（上限 30 秒）未耗尽时自动重探一次（非超时错误或取消不重试）。后端入口缺失时，环境显示 `unavailable`，仍可查看已配置的静态模型；**`inspect` 严禁注入配置期 `builtin` 别名**。登录、额度、账户策略和模型生成以实际任务的反馈为准。
 

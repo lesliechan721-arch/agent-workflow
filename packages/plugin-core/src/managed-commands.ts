@@ -5,12 +5,12 @@ import fs from 'fs-extra';
 
 import { applyPlatformOverride } from './platform-entries.js';
 import { getPluginConfigDependencyKeys, selectPluginConfigProfile } from './plugin-config.js';
-import { NATIVE_PLATFORM_TARGETS, normalizePlatformTargets, resolvePluginKind, resolveSupportedNativePlatforms, resolveSupportedPlatforms } from './platform-support.js';
+import { PLATFORM_TARGETS, normalizePlatformTargets, resolvePluginKind, resolveSupportedPlatforms } from './platform-support.js';
 import { isOsMetadataFileName, readDirectoryEntries } from './fs-entries.js';
 import { isSkillAuthorOnlyPath } from './skill-authoring.js';
 import { DEFAULT_NATIVE_TOOL_READER, normalizeNativeToolClosure, type NativeToolClosure } from './native-tools.js';
 import { assertStrictSemVer } from './strict-semver.js';
-import type { NormalizedPluginManifest, PlatformName, PlatformTarget, PluginKind, PluginManifestSource } from './types.js';
+import type { NormalizedPluginManifest, PlatformTarget, PluginKind, PluginManifestSource } from './types.js';
 
 export interface CommandRouteContract {
   id: string;
@@ -66,10 +66,10 @@ export interface InstalledCommandProducer {
   routeConfigKeyDigests?: Record<string, string>;
   nativeTools?: NativeToolClosure;
   runtimeConfigScope?: NonNullable<CommandRuntimeConfig['scope']>;
-  runtimeConfigPlatforms: PlatformName[];
+  runtimeConfigPlatforms: PlatformTarget[];
   runtimeConfigKeys?: string[];
   runtimeConfigCommonDigest?: string;
-  runtimeConfigCommonDigests?: Partial<Record<PlatformName, string>>;
+  runtimeConfigCommonDigests?: Partial<Record<PlatformTarget, string>>;
 }
 
 export interface CommandRoutesArtifact {
@@ -298,10 +298,6 @@ function configKeys(value: unknown, field: string, requireNonempty = false): str
   return keys;
 }
 
-function nativePlatforms(value: unknown, field: string): PlatformName[] {
-  return strings(value, field, true).map((platform) => enumeration(platform, field, NATIVE_PLATFORM_TARGETS));
-}
-
 function isProtectedCommandPath(segment: string): boolean {
   // The injected directory must also stay reserved on case-insensitive filesystems.
   return segment.toLowerCase() === '.aw' || PACKAGE_PROTECTED_NAMES.has(segment);
@@ -334,12 +330,10 @@ export function normalizePluginCommand(value: unknown, manifest: Pick<PluginMani
   if (pluginKind === 'command') {
     if (input.platforms !== undefined) throw new Error('Invalid command.platforms: forbidden for command plugins.');
   } else {
-    const platformScoped = runtimeConfig?.scope === 'platform';
-    const supported: ReadonlySet<PlatformTarget> = platformScoped ? resolveSupportedNativePlatforms(manifest) : resolveSupportedPlatforms(manifest);
+    const supported = resolveSupportedPlatforms(manifest);
     platforms = input.platforms === undefined ? [...supported] : normalizePlatformTargets(input.platforms, 'command.platforms');
     if (platforms.length === 0 || platforms.some((platform) => !supported.has(platform))) {
-      const targets = platformScoped ? 'supported Native platforms' : 'supported platforms';
-      throw new Error(`Invalid command.platforms: expected a non-empty subset of ${targets}.`);
+      throw new Error('Invalid command.platforms: expected a non-empty subset of supported platforms.');
     }
   }
   const base = { sourceDir, platforms, ...(runtimeConfig ? { runtimeConfig } : {}) };
@@ -368,7 +362,7 @@ export function normalizeCommandSelector(value: unknown): Pick<ProducerIdentity,
   return normalizeCommandNameParts(parts[0], parts[1], 'command selector');
 }
 
-export function parseCommandInvocationSelector(value: unknown): { packageSelector: string; platform?: PlatformName } {
+export function parseCommandInvocationSelector(value: unknown): { packageSelector: string; platform?: PlatformTarget } {
   const parts = text(value, 'command invocation selector').split('/');
   if (parts.length !== 2 && parts.length !== 3) {
     throw new Error('Invalid command invocation selector: expected <source/plugin> or <source/plugin/platform>.');
@@ -376,7 +370,7 @@ export function parseCommandInvocationSelector(value: unknown): { packageSelecto
   const { sourceId, pluginName } = normalizeCommandNameParts(parts[0], parts[1], 'command invocation selector');
   const packageSelector = `${sourceId}/${pluginName}`;
   if (parts.length === 2) return { packageSelector };
-  return { packageSelector, platform: enumeration(parts[2], 'command invocation selector platform', NATIVE_PLATFORM_TARGETS) };
+  return { packageSelector, platform: enumeration(parts[2], 'command invocation selector platform', PLATFORM_TARGETS) };
 }
 
 export function normalizeCommandInvocationSelector(value: unknown): string {
@@ -387,7 +381,7 @@ export function normalizeCommandInvocationSelector(value: unknown): string {
 export function getManagedCommandInvocationSelectors(
   packageSelector: string,
   requiresPlatformContext: boolean | null,
-  platforms: readonly PlatformName[],
+  platforms: readonly PlatformTarget[],
 ): string[] {
   if (requiresPlatformContext === null) return [];
   return requiresPlatformContext ? platforms.map((platform) => `${packageSelector}/${platform}`) : [packageSelector];
@@ -430,7 +424,7 @@ export function normalizeInstalledCommandProducer(value: unknown): InstalledComm
   if (nativeTools?.consumers.some((consumer) => consumer.kind !== 'plugin-command')) {
     throw new Error(`Invalid ${field}: native closure must contain only the plugin command consumer.`);
   }
-  const runtimeConfigPlatforms = nativePlatforms(input.runtimeConfigPlatforms, `${field}.runtimeConfigPlatforms`);
+  const runtimeConfigPlatforms = normalizePlatformTargets(input.runtimeConfigPlatforms, `${field}.runtimeConfigPlatforms`);
   const runtimeConfigScope = input.runtimeConfigScope === undefined
     ? undefined : enumeration(input.runtimeConfigScope, `${field}.runtimeConfigScope`, ['platform', 'common']);
   const runtimeConfigKeys = input.runtimeConfigKeys === undefined
@@ -525,7 +519,7 @@ export function assertManagedCommandPlatform(
 }
 
 export function validateManagedCommandManifest(manifest: NormalizedPluginManifest): void {
-  const validateKeys = (keys: string[], field: string, platform?: PlatformName): void => {
+  const validateKeys = (keys: string[], field: string, platform?: PlatformTarget): void => {
     if (keys.length === 0) return;
     if (!manifest.config) throw new Error(`Invalid ${field}: requires a config definition.`);
     const config = selectPluginConfigProfile(manifest.config, platform);
@@ -555,7 +549,7 @@ export function validateManagedCommandManifest(manifest: NormalizedPluginManifes
     const { scope, keys } = command.runtimeConfig;
     if (scope === 'common') validateKeys(keys, 'command.runtimeConfig.keys');
     else for (const platform of command.platforms) {
-      if (platform !== 'generic') validateKeys(keys, 'command.runtimeConfig.keys', platform);
+      validateKeys(keys, 'command.runtimeConfig.keys', platform);
     }
   }
   for (const [index, permission] of (manifest.extensions?.permissions ?? []).entries()) {

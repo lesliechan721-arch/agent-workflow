@@ -13,7 +13,7 @@ aw command run <来源/插件/平台> [--no-fallback] [--contract <id>] [--revis
 
 插件选择器由来源 ID（`[a-z][a-z0-9-]{0,31}`）和插件名（`[a-z0-9]+(?:-[a-z0-9]+)*`）组成。必须提供字面分隔符 `--`，即使业务参数为空。缺少分隔符、裸插件名、传入已移除的 `cmdu_` ID、分隔符前存在未知选项或非法 `--contract`/`--revision`，或对空参数使用 `--no-fallback`，均在启动前以 `invalidArguments` 和退出码 `2` 停止。帮助选项放在分隔符前。
 
-仅声明平台级运行配置（`command.runtimeConfig.scope === "platform"`，`kind: "host"` 缺省）的包必须在调用时追加一个 Native 平台；省略平台时报 `commandPlatformRequired` 并列出已发布平台。无 `runtimeConfig` 或声明 `command.runtimeConfig.scope === "common"` 的包固定使用两段 `<来源/插件>` 选择器，追加 `/<平台>` 报 `commandPlatformUnexpected`。两者均在匹配路由前以退出码 `2` 停止。非法平台、`generic`、空段和四段以上选择器均报 `invalidArguments`。查询、同步和移除继续使用两段包名。
+仅声明平台级运行配置（`command.runtimeConfig.scope === "platform"`，`kind: "host"` 缺省）的包必须在调用时追加一个受支持平台（7 个 Native 平台或 `generic`）；省略平台时报 `commandPlatformRequired` 并列出已发布平台。无 `runtimeConfig` 或声明 `command.runtimeConfig.scope === "common"` 的包固定使用两段 `<来源/插件>` 选择器，追加 `/<平台>` 报 `commandPlatformUnexpected`。两者均在匹配路由前以退出码 `2` 停止。非法平台、空段和四段以上选择器均报 `invalidArguments`。查询、同步和移除继续使用两段包名。
 
 AW 在单次 `current.json` revision 读取与路由解析中原子校验 `--revision` 与 `--contract`，消除 `show` 到 `run` 之间的竞态（TOCTOU）：
 - 指定 `--revision <uuid>` 且与当前生效 revision 不一致时，在启动子进程前 fail-closed 返回 `commandRevisionMismatch`（退出码 `2`）。
@@ -64,7 +64,7 @@ AW 以 `--` 后第一个完整 argv 元素区分大小写地匹配子命令。�
 | --- | --- |
 | 顶层 `kind` | 可选，`"host"`（缺省）或 `"command"`。`"command"` 必填 `command`，自动派生 `aw.command-plugin.v1` 与 `aw.managed-commands.v3`，禁止声明 `platforms`、`command.platforms`、`skills`、`mcpServers`、`extensions`、`artifacts`、`fragmentProviders`、`fragments`、`config.platforms`、任意 `platformOnly: true` 及 `command.runtimeConfig.scope: "platform"`；允许纯公共 `config`、`nativeTools`（仅 `plugin-command`）、`scripts.config.suggestions`、`scripts.node`、`buildConfig`，以及在 `mode: "dynamic"` 时允许 `scripts.artifacts.render` 渲染 `managed-commands` surface。 |
 | `sourceDir` | 必填的 `./` 插件相对目录，内含独立运行所需的文件和依赖。只允许普通文件和目录，链接、受保护或仅供作者使用的路径、顶层 `codex`、`claude`、`agent-skills` 产物根及自带 `.aw/` 均拒绝。AW 保留 `.aw/` 用于注入运行时资源。 |
-| `platforms` | 仅 `kind: "host"` 允许：插件支持目标的非空、无重复子集，缺省覆盖全部支持目标。若 `runtimeConfig.scope` 为 `"platform"`，可选目标及缺省值均限于插件支持的 Native 平台。声明或默认包含 `generic` 时，自动派生 `aw.managed-commands-generic.v1`。选择集合外的目标时跳过命令包及其原生工具依赖。`kind: "command"` 严禁声明此字段。 |
+| `platforms` | 仅 `kind: "host"` 允许：插件支持目标的非空、无重复子集，缺省覆盖全部支持目标（含 `generic`，无论是否声明 `runtimeConfig.scope: "platform"`）。声明或默认包含 `generic` 时，自动派生 `aw.managed-commands-generic.v1`。选择集合外的目标时跳过命令包及其原生工具依赖。`kind: "command"` 严禁声明此字段。 |
 | `mode` | `"static"` 或 `"dynamic"`，必填。 |
 | `routes` | 仅静态模式必填，包含可选 `subcommands`（默认 `[]`）和至多一个 `fallback`。空表合法。子命令 `name` 在包内唯一，匹配 `[A-Za-z][A-Za-z0-9_.-]{0,63}`。 |
 | `refreshKeys` | 仅动态模式必填，可为 `[]`。使用顶层 `config.fields` 中非敏感公共键，且校验依赖也须非敏感且非 `platformOnly`。 |
@@ -123,7 +123,7 @@ AW 以 `--` 后第一个完整 argv 元素区分大小写地匹配子命令。�
 
 ## Skill 引用与宿主权限
 
-在最终 Skill 的 Markdown 中，`{{aw.command}}` 展开为当前包的调用入口，包括代码块在内。仅当 `command.runtimeConfig.scope === "platform"` 时展开为 `aw command run <来源/插件/平台> --`，无运行配置或 `scope === "common"` 时展开为 `aw command run <来源/插件> --`。本机安装时，引用要求同一插件有可运行命令且当前目标属于 `command.platforms`，包括支持平台无关命令的 `generic`。空路由导致引用该命令的 Skill 不可用，独立组件继续。`aw dev skill export --platform generic` 面向没有 AW 的环境，遇到该占位符会返回 `commandReferenceInvalid`。离线分发须提供独立可用的正文和资源。[Portable 合同](plugin-runtime.md)
+在最终 Skill 的 Markdown 中，`{{aw.command}}` 展开为当前包的调用入口，包括代码块在内。仅当 `command.runtimeConfig.scope === "platform"` 时展开为 `aw command run <来源/插件/平台> --`（含 `generic`），无运行配置或 `scope === "common"` 时展开为 `aw command run <来源/插件> --`。本机安装时，引用要求同一插件有可运行命令且当前目标属于 `command.platforms`，包括支持共享命令与平台级快照的 `generic`。空路由导致引用该命令的 Skill 不可用，独立组件继续。面向无 AW 环境的独立离线导出 `aw dev skill export --platform <target>`（含 `generic` 与全部 7 个 Native 目标）中，`PlatformCapabilitiesV3.features['skill.managed-commands']` 为 `unsupported`，静态 Skill 遇到该占位符仍 fail-closed 返回 `commandReferenceInvalid`（动态 renderer 与 `fragments` 消费方按该能力信号降级为纯原生输出）。离线分发须提供独立可用的正文和资源。[Portable 合同](plugin-runtime.md)
 
 `extensions.permissions[].allow/ask/deny` 可使用原有的字符串命令前缀或结构化 `{ "argsPrefix": ["export"] }`。结构化项要求 `aw.managed-commands.v3`、`kind: "host"` 插件有 `command` 且目标属于 `command.platforms`。带命令包的插件在 `generic` 上自动跳过继承的结构化权限，普通字符串权限仍参与能力检查。显式为 `generic` 配置托管权限会报错。每个 token 必须匹配 `[A-Za-z0-9_./:@%+=,-]+`。`argsPrefix` 必填。`[]` 明确匹配插件入口的所有直接调用，按实际需要缩小为命名路由或其参数前缀。
 
@@ -203,7 +203,7 @@ AW 只为声明了运行配置的包生成读取器与快照。调用时仅核�
 
 保存配置只写 Config Store。命令读取上次应用的 snapshot 和路由。配置应用只刷新已安装且存在受影响输入的包，一次最多发布一个新 revision。配置存储分为 `common` 与 `platforms.<target>`（`kind: "command"` 仅允许 `common`）。`--context user` 检查 User 部署，`--context project` 可检查 User 与当前项目，其他项目保留未检查。
 
-- `config apply --platform <target>` 可以刷新所选 Native 目标的平台快照。`--platform generic` 只应用通用 Skill 配置，对 `kind: "command"` 的平台配置请求会报错。共享动态路由和其他平台的已应用值保持原状。
+- `config apply --platform <target>` 可以刷新所选目标（包括 7 个 Native 目标与 `--platform generic`）已发布的平台快照与受影响 Skill（对 `kind: "command"` 的 `--platform` 请求继续报错，且不为从未同步过的平台凭空初始化快照）。对无依赖的静态路由命令包，仅变更 `runtimeConfig.keys` 且不影响 Skill、路由与权限证据时，直接仅刷新对应 `.aw/runtime-config/<target>.json`；共享动态路由和其他平台的已应用值保持原状。
 - 没有 `--platform` 时，公共 `refreshKeys` 的变化触发一次动态重渲染，并在本次可见部署中刷新受影响的 Skill 和权限；`scope: "common"` 的运行配置键变化刷新 `common.json` 并发布新 `revision`；`scope: "platform"` 的公共键变化重算已发布且受影响的平台快照。
 - 刷新前先核对当前 Active Catalog，按顺序处理 `sourceActiveUnavailable` 或 `pluginUnavailable`、原生工具闭包变更 `nativeToolSyncRequired`、版本或来源内容差异 `configApplyVersionMismatch`。核验失败时保留旧包和已保存配置。按诊断同步来源或先更新插件/共享包，再重试应用。[配置写入与回执](../maintainers/architecture/config-and-status.md)
 

@@ -152,6 +152,7 @@ export async function materializeProfilePluginComponents(options: {
   const preparedResults: PreparedArtifactRenderResults = options.preparedResults ?? new Map();
   const preparedUnits: Array<{ unit: RenderUnit; capabilities: PlatformCapabilitiesV3;
     finalized: Awaited<ReturnType<typeof finalizePlatformSkillProducers>> }> = [];
+  const managedCommands = options.commandRecord !== undefined;
   try {
     for (const unit of resolution.renderUnits) {
       const kinds = unit.output === 'generic' && options.portable && options.kinds ? options.kinds
@@ -159,6 +160,7 @@ export async function materializeProfilePluginComponents(options: {
       if (!kinds.length) continue;
       const capabilities: PlatformCapabilitiesV3 = getAuthoringPlatformCapabilities(options.platform, unit.renderScope.kind, {
         portable: options.portable,
+        managedCommands,
       });
       const sharedCodexPackage = options.platform === 'codex' && unit.output === 'package' && unit.renderScope.kind === 'user';
       const supplied = sharedCodexPackage && options.config?.targetScope === 'project' ? options.userConfig : options.config;
@@ -186,7 +188,7 @@ export async function materializeProfilePluginComponents(options: {
     for (const raw of rawUnits) {
       const { unit, prepared, request: { capabilities } } = raw;
       const finalized = await finalizePlatformSkillProducers({
-        ...options, portable: options.portable && options.commandRecord === undefined,
+        ...options, portable: Boolean(options.portable && !managedCommands),
         renderUnit: unit, prepared, agentBinding: skillAgentBinding(raw, rawUnits),
         skillWorkRoot: path.join(options.outputRoot, '.prepare-skills', unit.id.replace(/[^a-z0-9]/gu, '')),
       });

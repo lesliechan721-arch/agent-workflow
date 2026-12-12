@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
   assertManagedCommandPlatform, assertPluginManifestStructure, deriveAwCapabilitiesFromManifest, getAwCapabilityRegistry,
   getCatalogBuildCapabilities, getCommandPackageId, getCommandPackageInjectedReaders, getManagedCommandArtifactTargets,
+  getManagedCommandInvocationSelectors,
   normalizeCommandInvocationSelector, normalizeCommandLaunch, normalizeCommandRoutesArtifact, normalizeCommandSelector,
   normalizeInstalledCommandProducer,
   parseCommandInvocationSelector, parseManagedCommandPlaceholders, replaceManagedCommandPlaceholders, resolveInvocationPolicy,
@@ -92,11 +93,13 @@ describe('shared plugin command author contract', () => {
   });
 
   it.each([
-    ['default without snapshots', {}],
-    ['explicit without snapshots', { platforms: ['generic', 'codex'] }],
-    ['default with common snapshots', { runtimeConfig: { scope: 'common', keys: ['mode'] } }],
-    ['explicit with common snapshots', { platforms: ['generic', 'codex'], runtimeConfig: { scope: 'common', keys: ['mode'] } }],
-  ])('supports generic for host commands: %s', (_label, overrides) => {
+    ['default without snapshots', {}, false],
+    ['explicit without snapshots', { platforms: ['generic', 'codex'] }, false],
+    ['default with common snapshots', { runtimeConfig: { scope: 'common', keys: ['mode'] } }, false],
+    ['explicit with common snapshots', { platforms: ['generic', 'codex'], runtimeConfig: { scope: 'common', keys: ['mode'] } }, false],
+    ['default with platform snapshots', { runtimeConfig: { keys: ['mode'] } }, true],
+    ['explicit with platform snapshots', { platforms: ['generic', 'codex'], runtimeConfig: { scope: 'platform', keys: ['mode'] } }, true],
+  ] as const)('supports generic for host commands: %s', (_label, overrides, platformScoped) => {
     const input = manifest({
       kind: 'host', platforms: ['generic', 'codex'],
       config: { schemaVersion: 5, fields: { mode: { type: 'string' } } },
@@ -104,6 +107,9 @@ describe('shared plugin command author contract', () => {
     });
     const normalized = validatePluginManifest('/plugin', input);
     expect(normalized.command?.platforms).toEqual(['generic', 'codex']);
+    expect(deriveAwCapabilitiesFromManifest(input as never)).toEqual(expect.arrayContaining([
+      'aw.managed-commands-generic.v1', 'aw.managed-commands.v3',
+    ]));
     expect(deriveAwCapabilitiesFromManifest(normalized)).toEqual(expect.arrayContaining([
       'aw.managed-commands-generic.v1', 'aw.managed-commands.v3',
     ]));
@@ -112,11 +118,11 @@ describe('shared plugin command author contract', () => {
     expect(() => assertManagedCommandPlatform(normalized, 'generic', 'Skill')).not.toThrow();
     for (const platform of ['generic', 'codex'] as const) {
       expect(resolveInvocationPolicy(normalized, platform, 'official/example-plugin').invocationSelector)
-        .toBe('official/example-plugin');
+        .toBe(platformScoped ? `official/example-plugin/${platform}` : 'official/example-plugin');
     }
   });
 
-  it('uses two selector segments for a host command with common snapshots', () => {
+  it('uses two selector segments for a host command with common snapshots and three for platform snapshots including generic', () => {
     const config = { schemaVersion: 5, fields: {
       mode: { type: 'string' },
       perPlatform: { type: 'string', platformOnly: true },
@@ -140,14 +146,28 @@ describe('shared plugin command author contract', () => {
       config, command: { ...staticCommand, runtimeConfig: { keys: ['perPlatform'] } },
     }));
     expect(platform.command?.runtimeConfig?.scope).toBe('platform');
-    expect(platform.command?.platforms).not.toContain('generic');
-    expect(deriveAwCapabilitiesFromManifest(platform)).not.toContain('aw.managed-commands-generic.v1');
-    expect(() => validatePluginManifest('/plugin', manifest({
+    expect(platform.command?.platforms).toContain('generic');
+    expect(deriveAwCapabilitiesFromManifest(platform)).toContain('aw.managed-commands-generic.v1');
+    const explicitGeneric = validatePluginManifest('/plugin', manifest({
       kind: 'host', platforms: ['claude', 'generic'], config,
+      command: { ...staticCommand, platforms: ['claude', 'generic'], runtimeConfig: { scope: 'platform', keys: ['perPlatform'] } },
+    }));
+    expect(explicitGeneric.command?.platforms).toEqual(['claude', 'generic']);
+    expect(resolveInvocationPolicy(explicitGeneric, 'generic', 'official/example-plugin').invocationSelector)
+      .toBe('official/example-plugin/generic');
+    const claudeOnly = validatePluginManifest('/plugin', manifest({
+      kind: 'host', platforms: ['claude'], config,
+      command: { ...staticCommand, runtimeConfig: { scope: 'platform', keys: ['perPlatform'] } },
+    }));
+    expect(deriveAwCapabilitiesFromManifest(claudeOnly)).not.toContain('aw.managed-commands-generic.v1');
+    expect(() => validatePluginManifest('/plugin', manifest({
+      kind: 'host', platforms: ['claude'], config,
       command: { ...staticCommand, platforms: ['claude', 'generic'], runtimeConfig: { scope: 'platform', keys: ['perPlatform'] } },
     }))).toThrow(/command.platforms/u);
     expect(resolveInvocationPolicy(platform, 'claude', 'official/example-plugin').invocationSelector)
       .toBe('official/example-plugin/claude');
+    expect(resolveInvocationPolicy(platform, 'generic', 'official/example-plugin').invocationSelector)
+      .toBe('official/example-plugin/generic');
   });
 
   it('keeps declared contracts on dynamically rendered fallback routes', () => {
@@ -235,9 +255,14 @@ describe('shared plugin command author contract', () => {
   it('requires plugin-supported targets and rejects all legacy declaration structure', () => {
     expect(validatePluginManifest('/plugin', manifest({ platforms: ['generic'], command: staticCommand })).command?.platforms)
       .toEqual(['generic']);
+    expect(validatePluginManifest('/plugin', manifest({
+      platforms: ['generic'],
+      config: { schemaVersion: 5, fields: { mode: { type: 'string' } } },
+      command: { ...staticCommand, runtimeConfig: { scope: 'platform', keys: ['mode'] } },
+    })).command?.platforms).toEqual(['generic']);
     expect(() => validatePluginManifest('/plugin', manifest({
       platforms: ['generic'], command: { ...staticCommand, runtimeConfig: { scope: 'platform', keys: ['mode'] } },
-    }))).toThrow(/Native platforms/u);
+    }))).toThrow(/runtimeConfig.keys.*config definition/u);
     expect(() => validatePluginManifest('/plugin', manifest({
       platforms: ['claude'], command: { ...staticCommand, platforms: ['codex'] },
     }))).toThrow(/command.platforms/u);
@@ -279,12 +304,13 @@ describe('shared plugin command author contract', () => {
     }
   });
 
-  it('checks runtime snapshot keys in every effective platform profile', () => {
+  it('checks runtime snapshot keys in every effective platform profile including generic', () => {
     const input = manifest({
       platforms: ['codex', 'claude', 'generic'],
       config: { schemaVersion: 5, fields: { mode: { type: 'string' } }, platforms: {
         codex: { fields: { mode: { type: 'string', sensitive: true } } },
         claude: { fields: { claudeOnly: { type: 'boolean' } } },
+        generic: { fields: { genericOnly: { type: 'boolean' }, genericSecret: { type: 'string', sensitive: true } } },
       } },
     });
     expect(() => validatePluginManifest('/plugin', {
@@ -294,7 +320,16 @@ describe('shared plugin command author contract', () => {
       ...input, command: { ...staticCommand, runtimeConfig: { keys: ['claudeOnly'] } },
     })).toThrow(/runtimeConfig.keys for codex.*unknown/u);
     expect(() => validatePluginManifest('/plugin', {
+      ...input, command: { ...staticCommand, platforms: ['claude', 'generic'], runtimeConfig: { keys: ['claudeOnly'] } },
+    })).toThrow(/runtimeConfig.keys for generic.*unknown/u);
+    expect(() => validatePluginManifest('/plugin', {
+      ...input, command: { ...staticCommand, platforms: ['generic'], runtimeConfig: { keys: ['genericSecret'] } },
+    })).toThrow(/runtimeConfig.keys for generic.*sensitive/u);
+    expect(() => validatePluginManifest('/plugin', {
       ...input, command: { ...staticCommand, platforms: ['claude'], runtimeConfig: { keys: ['mode', 'claudeOnly'] } },
+    })).not.toThrow();
+    expect(() => validatePluginManifest('/plugin', {
+      ...input, command: { ...staticCommand, platforms: ['generic'], runtimeConfig: { keys: ['mode', 'genericOnly'] } },
     })).not.toThrow();
   });
 
@@ -358,6 +393,22 @@ describe('shared plugin command author contract', () => {
       ...input, command: { ...command, platforms: ['generic', 'codex'] }, platforms: ['generic', 'codex', 'claude'],
     })))
       .toThrow(/claude.*outside command.platforms/u);
+    const platformScoped = validatePluginManifest('/plugin', manifest({
+      ...input,
+      config: { schemaVersion: 5, fields: { mode: { type: 'string' } } },
+      command: { ...command, runtimeConfig: { scope: 'platform', keys: ['mode'] } },
+    }));
+    expect(resolveInvocationPolicy(platformScoped, 'generic', 'official/example-plugin')).toEqual({
+      platform: 'generic', invocationSelector: 'official/example-plugin/generic', permissions: [
+        { name: 'mixed', ask: ['git status'] }, { name: 'override', deny: ['git reset'] },
+      ],
+    });
+    expect(() => validatePluginManifest('/plugin', manifest({
+      ...input,
+      config: { schemaVersion: 5, fields: { mode: { type: 'string' } } },
+      command: { ...command, runtimeConfig: { scope: 'platform', keys: ['mode'] } },
+      extensions: { permissions: [{ ...permissions[0], agentOverrides: { generic: { allow: [{ argsPrefix: ['wait'] }] } } }] },
+    }))).toThrow(/extensions.permissions.*generic/u);
   });
 
   it('expands exact Skill placeholders using package and invocation selectors', () => {
@@ -370,6 +421,9 @@ describe('shared plugin command author contract', () => {
     expect(replaceManagedCommandPlaceholders(input, 'official/example-plugin/claude')).toBe(
       'Run `aw command run official/example-plugin/claude --`\naw command run official/example-plugin/claude -- wait',
     );
+    expect(replaceManagedCommandPlaceholders(input, 'official/example-plugin/generic')).toBe(
+      'Run `aw command run official/example-plugin/generic --`\naw command run official/example-plugin/generic -- wait',
+    );
     for (const malformed of ['{{aw.command:tools/check}}', '{{aw.command.tools.check.default}}', '{{aw.command}']) {
       expect(() => parseManagedCommandPlaceholders(malformed)).toThrow(/commandReferenceInvalid/u);
     }
@@ -379,13 +433,21 @@ describe('shared plugin command author contract', () => {
     expect(() => assertManagedCommandPlatform({}, 'codex', 'Skill')).toThrow(/requires a command declaration/u);
   });
 
-  it('parses optional Native context only for invocation selectors', () => {
+  it('parses optional platform context including generic for invocation selectors', () => {
     const packageSelector = 'official/example-plugin';
     expect(parseCommandInvocationSelector(packageSelector)).toEqual({ packageSelector });
     expect(parseCommandInvocationSelector(`${packageSelector}/opencode`)).toEqual({ packageSelector, platform: 'opencode' });
+    expect(parseCommandInvocationSelector(`${packageSelector}/generic`)).toEqual({ packageSelector, platform: 'generic' });
     expect(normalizeCommandInvocationSelector(`${packageSelector}/opencode`)).toBe(`${packageSelector}/opencode`);
+    expect(normalizeCommandInvocationSelector(`${packageSelector}/generic`)).toBe(`${packageSelector}/generic`);
+    expect(getManagedCommandInvocationSelectors(packageSelector, true, ['opencode', 'generic'])).toEqual([
+      `${packageSelector}/opencode`, `${packageSelector}/generic`,
+    ]);
+    expect(getManagedCommandInvocationSelectors(packageSelector, false, ['generic'])).toEqual([packageSelector]);
+    expect(getManagedCommandInvocationSelectors(packageSelector, null, ['generic'])).toEqual([]);
     expect(() => normalizeCommandSelector(`${packageSelector}/opencode`)).toThrow();
-    for (const invalid of [`${packageSelector}/generic`, `${packageSelector}/unknown`, `${packageSelector}/`,
+    expect(() => normalizeCommandSelector(`${packageSelector}/generic`)).toThrow();
+    for (const invalid of [`${packageSelector}/unknown`, `${packageSelector}/`,
       `${packageSelector}/codex/other`, '/example-plugin/codex', 'official//codex']) {
       expect(() => parseCommandInvocationSelector(invalid)).toThrow();
     }
@@ -450,11 +512,13 @@ describe('command launches and installed records', () => {
   it('requires normalized installed launch records and the snapshot allowlist when snapshots exist', () => {
     const record = {
       schemaVersion: 3, pluginKind: 'host', producer, pluginVersion: '1.0.0', sourceContentDigest: `sha256:${'b'.repeat(64)}`,
-      routes: { subcommands: [], fallback: normalizeCommandLaunch(launch) }, runtimeConfigPlatforms: ['claude'],
+      routes: { subcommands: [], fallback: normalizeCommandLaunch(launch) }, runtimeConfigPlatforms: ['claude', 'generic'],
       runtimeConfigScope: 'platform', runtimeConfigKeys: ['mode'],
-      runtimeConfigCommonDigests: { claude: `sha256:${'c'.repeat(64)}` },
+      runtimeConfigCommonDigests: { claude: `sha256:${'c'.repeat(64)}`, generic: `sha256:${'d'.repeat(64)}` },
     };
     expect(normalizeInstalledCommandProducer(record)).toEqual(record);
+    expect(() => normalizeInstalledCommandProducer({ ...record, runtimeConfigPlatforms: ['claude'] }))
+      .toThrow(/runtimeConfigCommonDigests.*generic/u);
     expect(() => normalizeInstalledCommandProducer({ ...record, schemaVersion: 2 })).toThrow(/expected 3/u);
     expect(() => normalizeInstalledCommandProducer({ ...record, runtimeConfigKeys: undefined })).toThrow(/runtimeConfigKeys/u);
     expect(() => normalizeInstalledCommandProducer({ ...record, runtimeConfigCommonDigest: record.sourceContentDigest }))
@@ -473,6 +537,7 @@ describe('command launches and installed records', () => {
     expect(normalizeInstalledCommandProducer(record)).toEqual(record);
     for (const invalid of [
       { schemaVersion: 2 }, { pluginKind: undefined }, { runtimeConfigPlatforms: ['claude'] },
+      { runtimeConfigPlatforms: ['generic'] },
       { runtimeConfigCommonDigest: undefined }, { runtimeConfigCommonDigests: {} },
       { runtimeConfigKeys: undefined }, { runtimeConfigScope: undefined },
       { runtimeConfigScope: 'platform', runtimeConfigPlatforms: ['claude'], runtimeConfigCommonDigest: undefined },

@@ -296,7 +296,7 @@ async function fixture(t, { diagnostics = false } = {}) {
     subagentRetentionHours: 0,
     subagentCommands: [{ key: 'fixture', ...pluginBinding }] } };
   const snapshots = { codex: snapshot };
-  for (const platform of ['claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok']) {
+  for (const platform of ['claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic']) {
     const value = structuredClone(snapshot);
     value.platform = value.installedIdentity.platform = platform;
     snapshots[platform] = value;
@@ -408,13 +408,14 @@ export async function readCommandRuntimeConfig({from, keys, ...extra}) {
     }, 'same run reaching running state', windows ? 120000 : 15000);
     phase('pendingRunInitialized');
   }
-  async function resume(previous, text, scenario = {}, { env = {}, extra = [] } = {}) {
+  async function resume(previous, text, scenario = {}, { env = {}, extra = [], platform = 'codex' } = {}) {
     const runDirectory = path.join(directory, `scenario-${++nextScenario}`);
     scenarios.push({ index: nextScenario, directory: runDirectory });
     await fs.mkdir(runDirectory);
     const scenarioFile = path.join(runDirectory, 'scenario.json');
     await fs.writeFile(scenarioFile, JSON.stringify(scenario));
     const response = await command(['run', '--resume', previous.run, '--prompt', text, ...extra], {
+      platform,
       env: { ...env, FIXTURE_SCENARIO_FILE: scenarioFile, FIXTURE_RUN_DIRECTORY: runDirectory, FIXTURE_GENERATIONS: generations },
     });
     return { ...response, run: previous.run, runDirectory, scenario,

@@ -1,7 +1,7 @@
 import path from 'node:path';
 import fs from 'fs-extra';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { getCommandPackageId, type PlatformName } from '@lesliechan721/aw-plugin-core/manifest';
+import { getCommandPackageId, type PlatformName, type PlatformTarget } from '@lesliechan721/aw-plugin-core/manifest';
 
 import {
   inspectManagedCommandConfigApply,
@@ -42,17 +42,24 @@ describe('shared command package materialization', () => {
   async function plugin(options: {
     version?: string;
     newSchema?: boolean;
-    platforms?: PlatformName[];
+    platforms?: PlatformTarget[];
+    commandPlatforms?: PlatformTarget[];
     renderer?: boolean;
     withNativeTools?: boolean;
     withReference?: boolean;
     withoutRuntimeConfig?: boolean;
   } = {}): Promise<PluginMeta> {
+    const supportedPlatforms = options.platforms ?? ['codex', 'claude'];
+    const commandPlatforms = options.commandPlatforms ?? supportedPlatforms;
     await fs.outputJson(manifestPath, {
       schemaVersion: 4, name: 'routing', version: options.version ?? '1.0.0', description: 'Command package fixture.',
-      platforms: ['codex', 'claude'], marketplace: { category: 'test', strict: true,
+      platforms: supportedPlatforms, marketplace: { category: 'test', strict: true,
         policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
-      command: { sourceDir: './tools', platforms: options.platforms ?? ['codex', 'claude'],
+      requires: { aw: { capabilities: [
+        'aw.managed-commands.v3',
+        ...(commandPlatforms.includes('generic') ? ['aw.managed-commands-generic.v1'] : []),
+      ] } },
+      command: { sourceDir: './tools', platforms: commandPlatforms,
         mode: 'static', routes: { fallback: { runner: 'node', entry: 'entry.mjs' } },
         ...(options.withoutRuntimeConfig ? {} : { runtimeConfig: { keys: ['mode'] } }) },
       config: { schemaVersion: 5, fields: { mode: { type: 'string', default: 'normal',
@@ -71,9 +78,9 @@ describe('shared command package materialization', () => {
     return { plugin: current, cwd: isolated.layout.fixtureCwd, env: isolated.env };
   }
 
-  async function save(current: PluginMeta, platform: PlatformName, mode: string): Promise<void> {
+  async function save(current: PluginMeta, platform: PlatformTarget | undefined, mode: string): Promise<void> {
     await writePluginConfigStore({ ...inputs(current), pluginName: current.manifest.name, sourceId: current.sourceId,
-      sourceIdentity: current.sourceIdentity, scope: 'user', platform, values: { mode } });
+      sourceIdentity: current.sourceIdentity, scope: 'user', ...(platform ? { platform } : {}), values: { mode } });
   }
 
   async function publish(current: PluginMeta, operation: ManagedCommandPackageOperation) {
@@ -153,7 +160,7 @@ describe('shared command package materialization', () => {
     const diff = await publish(revised, { kind: 'platform-sync', platforms: ['codex'] });
     expect(diff.changes).toContainEqual({ platform: 'claude', before: { mode: 'old' }, after: { mode: 'changed' } });
 
-    const codexOnly = await plugin({ version: '3.0.0', platforms: ['codex'] });
+    const codexOnly = await plugin({ version: '3.0.0', platforms: ['codex', 'claude'], commandPlatforms: ['codex'] });
     const narrowed = await publish(codexOnly, { kind: 'explicit-sync' });
     expect(narrowed.record.runtimeConfigPlatforms).toEqual(['codex']);
     expect(narrowed.changes).toContainEqual({ platform: 'claude', before: { mode: 'changed' } });
@@ -344,5 +351,60 @@ console.log(JSON.stringify({ version: 2, artifacts: mode === 'malformed' ? [] : 
     await fs.outputFile(path.join(pluginRoot, 'outside.mjs'), 'export {};');
     await fs.writeFile(path.join(sourceRoot, 'entry.mjs'), 'import "../outside.mjs";');
     await expect(validateManagedCommandSourceClosure(pluginRoot, current.manifest)).rejects.toHaveProperty('code', 'commandResourceInvalid');
+  });
+
+  it('publishes, retains, and refreshes generic platform snapshots via platform-sync and config-apply', async () => {
+    const current = await plugin({ platforms: ['codex', 'generic'] });
+    await save(current, 'generic', 'generic-v1');
+    await save(current, 'codex', 'codex-v1');
+
+    const first = await publish(current, { kind: 'platform-sync', platforms: ['generic'] });
+    expect(first.record.runtimeConfigPlatforms).toEqual(['generic']);
+    expect(first.record.runtimeConfigCommonDigests?.generic).toMatch(/^sha256:[a-f0-9]{64}$/u);
+    await expect(readManagedCommandRuntimeConfigSnapshot(first.resourceRoot, first.record, 'generic'))
+      .resolves.toMatchObject({ scope: 'platform', platform: 'generic', effectiveValues: { mode: 'generic-v1' } });
+    await expect(readManagedCommandRuntimeConfigSnapshot(first.resourceRoot, first.record, 'codex'))
+      .rejects.toHaveProperty('code', 'commandRuntimeConfigMissing');
+
+    const mixed = await publish(current, { kind: 'platform-sync', platforms: ['codex'] });
+    expect([...mixed.record.runtimeConfigPlatforms].sort()).toEqual(['codex', 'generic']);
+    await expect(readManagedCommandRuntimeConfigSnapshot(mixed.resourceRoot, mixed.record, 'generic'))
+      .resolves.toMatchObject({ effectiveValues: { mode: 'generic-v1' } });
+    await expect(readManagedCommandRuntimeConfigSnapshot(mixed.resourceRoot, mixed.record, 'codex'))
+      .resolves.toMatchObject({ effectiveValues: { mode: 'codex-v1' } });
+
+    await save(current, 'generic', 'generic-v2');
+    const genericOp = await inspectManagedCommandConfigApply({
+      ...inputs(current), platform: 'generic', activePlatforms: ['codex', 'generic'],
+    });
+    expect(genericOp).toEqual({ kind: 'config-apply', platforms: ['generic'], refreshRoutes: false });
+    const genericApplied = await publish(current, genericOp!);
+    await expect(readManagedCommandRuntimeConfigSnapshot(genericApplied.resourceRoot, genericApplied.record, 'generic'))
+      .resolves.toMatchObject({ effectiveValues: { mode: 'generic-v2' } });
+    await expect(readManagedCommandRuntimeConfigSnapshot(genericApplied.resourceRoot, genericApplied.record, 'codex'))
+      .resolves.toMatchObject({ effectiveValues: { mode: 'codex-v1' } });
+
+    await save(current, undefined, 'common-v2');
+    const commonOp = await inspectManagedCommandConfigApply({
+      ...inputs(current), activePlatforms: ['codex', 'generic'],
+    });
+    expect(commonOp?.kind).toBe('config-apply');
+    expect([...(commonOp?.platforms ?? [])].sort()).toEqual(['codex', 'generic']);
+  });
+
+  // Test Value Gate: explicit platform config-apply must not initialize snapshots for platforms never synced into the package.
+  it('skips explicit platform config-apply when the target platform is absent from runtimeConfigPlatforms', async () => {
+    const current = await plugin({ platforms: ['codex', 'opencode', 'generic'] });
+    await save(current, 'codex', 'codex-v1');
+    await publish(current, { kind: 'platform-sync', platforms: ['codex'] });
+
+    await save(current, 'generic', 'generic-only-saved');
+    await save(current, 'opencode', 'opencode-only-saved');
+    await expect(inspectManagedCommandConfigApply({
+      ...inputs(current), platform: 'generic', activePlatforms: ['codex', 'opencode', 'generic'],
+    })).resolves.toBeUndefined();
+    await expect(inspectManagedCommandConfigApply({
+      ...inputs(current), platform: 'opencode', activePlatforms: ['codex', 'opencode', 'generic'],
+    })).resolves.toBeUndefined();
   });
 });

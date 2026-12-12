@@ -48,12 +48,13 @@ const BUDGET_LABELS = {
 };
 
 const SKILL_SECTION_NAMES = [
-  'compatibility-generic',
+  'compatibility-offline',
   'compatibility-native-only',
   'compatibility-with-external',
-  'generic-description',
+  'offline-description',
   'antigravity-description',
-  'generic-short-description',
+  'antigravity-offline-description',
+  'offline-short-description',
   'tier-quick-table',
   'routing-inline',
   'routing-selection',
@@ -74,9 +75,9 @@ const SKILL_SECTION_NAMES = [
   'default-pool-section',
   'readme-body-external',
   'readme-body-native',
-  'readme-body-generic',
-  'readme-references-generic-inline',
-  'readme-references-generic-selection',
+  'readme-body-offline',
+  'readme-references-offline-inline',
+  'readme-references-offline-selection',
   'readme-references-native-inline',
   'readme-references-native-selection',
   'readme-references-external',
@@ -237,16 +238,17 @@ function resolveConfigValues(context) {
   }
   const platform = context.platform;
   const isGeneric = platform === 'generic';
+  const supportsManagedCommands = context.platformCapabilities?.features?.['skill.managed-commands']?.status === 'supported';
   const routingMode = values.routingMode ?? 'auto';
   const budgetProfile = values.budgetProfile ?? 'balanced';
   if (!['auto', 'native-only'].includes(routingMode) || !Object.hasOwn(BUDGET_LABELS, budgetProfile)) {
     throw new Error('Invalid resolved routingMode or budgetProfile.');
   }
-  const commands = isGeneric ? [] : values.subagentCommands;
+  const commands = supportsManagedCommands ? values.subagentCommands : [];
   const hasExternal = commands.length > 0;
   const autoExternal = hasExternal && routingMode === 'auto';
   const defaultPool = resolveDefaultPool(values.defaultPool, commands, autoExternal);
-  const nativeConfig = isGeneric ? undefined : values.native;
+  const nativeConfig = values.native;
   const nativeModels = nativeConfig?.models ?? [];
   const catalogRows = nativeModels.map((model) => ({ executor: 'native', model }));
   if (hasExternal) {
@@ -261,6 +263,7 @@ function resolveConfigValues(context) {
   return {
     platform,
     isGeneric,
+    supportsManagedCommands,
     routingMode,
     budgetProfile,
     commands,
@@ -286,7 +289,6 @@ function nativeSourcesLabel(cfg) {
 }
 
 function nativeStopCondition(cfg, hasDisabled) {
-  if (cfg.isGeneric) return '明确要求 AW 托管外部执行器、不可用硬约束或生效的 `scope: strict` 池无可用匹配项';
   const disabledPart = hasDisabled ? '、命中 `disabled`' : '';
   if (cfg.platform === 'antigravity') return `明确要求外部执行器${disabledPart}、宿主原生未提供的硬约束或生效的 \`scope: strict\` 池无可用匹配项`;
   return `明确要求外部执行器${disabledPart}、不可用硬约束或生效的 \`scope: strict\` 池无可用匹配项`;
@@ -323,9 +325,10 @@ function buildModelGuardRule({ hasCatalogRows, isNativeOnlyScope, hasAnyOverride
   return `${tableRef}${specificityNote}判定策略，${failClause}${explicitClause}。`;
 }
 
-function renderGenericSkillFrontmatter(sections, skillText) {
-  let out = replaceExact(skillText, NATIVE_SKILL_DESCRIPTION, renderSection(sections, 'generic-description'), 'description');
-  out = replaceExact(out, NATIVE_SHORT_DESCRIPTION, `  ${renderSection(sections, 'generic-short-description')}`, 'short-description');
+function renderOfflineSkillFrontmatter(sections, skillText, platform) {
+  const descriptionSection = platform === 'antigravity' ? 'antigravity-offline-description' : 'offline-description';
+  let out = replaceExact(skillText, NATIVE_SKILL_DESCRIPTION, renderSection(sections, descriptionSection), 'description');
+  out = replaceExact(out, NATIVE_SHORT_DESCRIPTION, `  ${renderSection(sections, 'offline-short-description')}`, 'short-description');
   return out;
 }
 
@@ -368,9 +371,11 @@ function validateContext(context) {
   }
   const capabilities = context.platformCapabilities;
   if (
-    capabilities?.schemaVersion !== 3
+    !isRecord(capabilities)
+    || capabilities.schemaVersion !== 3
     || capabilities.platform !== context.platform
     || capabilities.scope !== context.scope
+    || !isRecord(capabilities.features)
   ) {
     throw new Error('Matching platformCapabilities v3 are required.');
   }
@@ -392,6 +397,7 @@ export async function renderArtifactPlan(context) {
     const {
       platform,
       isGeneric,
+      supportsManagedCommands,
       hasExternal,
       autoExternal,
       routingMode,
@@ -412,13 +418,14 @@ export async function renderArtifactPlan(context) {
     const isNativeOverride = nativeConfig?.modelsPolicy === 'override';
     const hasAnyOverride = isNativeOverride || commands.some((c) => c.modelsPolicy === 'override');
 
-    const summary = isGeneric
-      ? '当前执行器：`native`（通用宿主原生，不含 AW 托管外部执行器）。'
-      : hasExternal
-        ? isNativeOnlyExternal
-          ? `当前执行器：\`native\`（全局仅原生，默认剥离池内外部项）；仅任务允许外发且当轮明确点名时放行已注册外部执行器：${commands.map((c) => formatExternalSummaryItem(c, false)).join('、')}。`
-          : `当前执行器：\`native\`（当前宿主）；允许自动选用已启用外部执行器：${commands.map((c) => formatExternalSummaryItem(c, true)).join('、')}。`
-        : '当前执行器：`native`（当前宿主，未启用外部执行器）。';
+    const hostScopeLabel = isGeneric ? '通用宿主' : '当前宿主';
+    const summary = hasExternal
+      ? isNativeOnlyExternal
+        ? `当前执行器：\`native\`（全局仅原生，默认剥离池内外部项）；仅任务允许外发且当轮明确点名时放行已注册外部执行器：${commands.map((c) => formatExternalSummaryItem(c, false)).join('、')}。`
+        : `当前执行器：\`native\`（${hostScopeLabel}）；允许自动选用已启用外部执行器：${commands.map((c) => formatExternalSummaryItem(c, true)).join('、')}。`
+      : !supportsManagedCommands
+        ? `当前执行器：\`native\`（${hostScopeLabel}，当前离线产物不含 AW 托管外部执行器）。`
+        : `当前执行器：\`native\`（${hostScopeLabel}，未启用外部执行器）。`;
 
     const precedence = isNativeOnlyExternal
       ? defaultPool
@@ -432,7 +439,7 @@ export async function renderArtifactPlan(context) {
           ? '`禁外发 > 当轮明确指定 > 上层候选池 > 基座默认池 > 宿主原生`'
           : '`禁外发 > 当轮明确指定 > 上层候选池 > 宿主原生`';
 
-    const poolScopeClause = isGeneric
+    const poolScopeClause = !supportsManagedCommands
       ? '`scope: strict` 池绝不向外溢出；`scope: prefer` 仅对缺失席位下探'
       : isNativeOnlyExternal
         ? '纯原生 `scope: strict` 池止于本池，因禁外发或全局仅原生剥离外部项的 `strict` 池降级 `prefer` 防死锁；`scope: prefer` 仅缺口下探'
@@ -463,7 +470,7 @@ export async function renderArtifactPlan(context) {
         NATIVE_EFFORT_PHRASE: platform === 'antigravity' ? '' : '（及推理强度）',
         NATIVE_REDLINE_FILTER_HINT: redlineFilterHint,
         INLINE_LOCKED_EFFORT_LINE: inlineLockedEffortLine,
-        INLINE_STRICT_STOP_CLAUSE: isGeneric
+        INLINE_STRICT_STOP_CLAUSE: !supportsManagedCommands
           ? '`scope: strict` 池全排空或全不可用即停报缺口。'
           : '未因禁外发剥离外部项的 `scope: strict` 池全排空或全不可用即停报缺口。',
         NATIVE_HETEROGENEITY_HINT: renderSection(
@@ -510,24 +517,22 @@ export async function renderArtifactPlan(context) {
     const nativeDelegationStopPrefix = !includeSelectionFile
       ? '明确要求外部执行器、生效的 `scope: strict` 池无可用匹配项、'
       : '';
+    const nativeDelegationValues = {
+      NATIVE_DELEGATION_STOP: nativeDelegationStopPrefix,
+      DELEGATION_DISABLED_PHRASE: redline.hasDisabled ? '、模型命中 `disabled` ' : '',
+    };
     const nativeDelegation = isGeneric
-      ? renderSection(sections, 'delegation-generic')
+      ? renderSection(sections, 'delegation-generic', nativeDelegationValues)
       : platform === 'antigravity'
-        ? renderSection(sections, 'delegation-antigravity', {
-            NATIVE_DELEGATION_STOP: nativeDelegationStopPrefix,
-            DELEGATION_DISABLED_PHRASE: redline.hasDisabled ? '、模型命中 `disabled` ' : '',
-          })
-        : renderSection(sections, 'delegation-native', {
-            NATIVE_DELEGATION_STOP: nativeDelegationStopPrefix,
-            DELEGATION_DISABLED_PHRASE: redline.hasDisabled ? '、模型命中 `disabled` ' : '',
-          });
+        ? renderSection(sections, 'delegation-antigravity', nativeDelegationValues)
+        : renderSection(sections, 'delegation-native', nativeDelegationValues);
     const delegationBranches = hasExternal
       ? `${nativeDelegation}\n\n${renderSection(sections, 'delegation-external')}`
       : nativeDelegation;
 
     let skillTemplate = await readFile(path.join(sourceRoot, 'SKILL.md'), 'utf8');
-    if (isGeneric) {
-      skillTemplate = renderGenericSkillFrontmatter(sections, skillTemplate);
+    if (!supportsManagedCommands) {
+      skillTemplate = renderOfflineSkillFrontmatter(sections, skillTemplate, platform);
     } else if (platform === 'antigravity') {
       skillTemplate = replaceExact(
         skillTemplate,
@@ -538,7 +543,8 @@ export async function renderArtifactPlan(context) {
     }
     const compatibility = renderSection(
       sections,
-      isGeneric ? 'compatibility-generic' : hasExternal ? 'compatibility-with-external' : 'compatibility-native-only',
+      !supportsManagedCommands ? 'compatibility-offline' : hasExternal ? 'compatibility-with-external' : 'compatibility-native-only',
+      { COMPAT_HOST: isGeneric ? '支持子代理委派的通用 Agent 宿主' : 'AW 支持的宿主' },
     );
     const trustedSources = includeSelectionFile
       ? hasExternal
@@ -557,13 +563,13 @@ export async function renderArtifactPlan(context) {
     skillTemplate = slot(skillTemplate, 'trusted-source-rule', trustedSourceRule);
     skillTemplate = slot(skillTemplate, 'delegation-branches', delegationBranches);
 
-    const readmeBodyKey = isGeneric
-      ? 'readme-body-generic'
+    const readmeBodyKey = !supportsManagedCommands
+      ? 'readme-body-offline'
       : hasExternal
         ? 'readme-body-external'
         : 'readme-body-native';
-    const readmeRefKey = isGeneric
-      ? (includeSelectionFile ? 'readme-references-generic-selection' : 'readme-references-generic-inline')
+    const readmeRefKey = !supportsManagedCommands
+      ? (includeSelectionFile ? 'readme-references-offline-selection' : 'readme-references-offline-inline')
       : hasExternal
         ? 'readme-references-external'
         : includeSelectionFile
@@ -581,7 +587,7 @@ export async function renderArtifactPlan(context) {
     };
 
     if (includeSelectionFile) {
-      const poolScopeDetail = isGeneric
+      const poolScopeDetail = !supportsManagedCommands
         ? '`scope: strict` 池止于本池，全过滤或全不可用（且无池内兜底）即停报缺口；`scope: prefer` 仅对缺失席位落入下一层。'
         : isNativeOnlyExternal
           ? '纯原生 `scope: strict` 池止于本池，全过滤或全不可用即停报缺口；因禁外发或全局仅原生剥离外部项的 `strict` 池降级为 `prefer` 避免死锁；`scope: prefer` 仅对缺失席位落入宿主原生。'

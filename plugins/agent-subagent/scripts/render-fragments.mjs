@@ -38,9 +38,21 @@ export function renderFragments(request) {
   if (typeof request.platform !== 'string' || !request.platform.trim()) {
     throw new Error('ArtifactFragmentRenderRequestV1 requires a valid platform.');
   }
+  const capabilities = request.platformCapabilities;
+  if (
+    !isRecord(capabilities)
+    || capabilities.schemaVersion !== 3
+    || capabilities.platform !== request.platform
+    || (request.scope !== undefined && capabilities.scope !== request.scope)
+    || !isRecord(capabilities.features)
+  ) {
+    throw new Error('ArtifactFragmentRenderRequestV1 requires matching platformCapabilities v3.');
+  }
   if (!Array.isArray(request.requests)) {
     throw new Error('ArtifactFragmentRenderRequestV1 requires a requests array.');
   }
+
+  const allowExternal = capabilities.features['skill.managed-commands']?.status === 'supported';
 
   const fragments = {};
   for (const item of request.requests) {
@@ -54,7 +66,7 @@ export function renderFragments(request) {
     const configValues = isRecord(item.configValues) ? item.configValues : {};
     const pool = configValues[params.poolKey];
     const text = renderCandidatePoolFragment({
-      platform: request.platform,
+      allowExternal,
       pool,
       params,
     });

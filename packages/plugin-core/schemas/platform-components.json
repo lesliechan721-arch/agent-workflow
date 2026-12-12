@@ -871,6 +871,38 @@
                 "reasonCodes"
               ]
             },
+            "skill.managed-commands": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "status": {
+                  "enum": [
+                    "supported",
+                    "unsupported"
+                  ]
+                },
+                "reasonCodes": {
+                  "$ref": "#/$defs/capabilityReasonCodes"
+                },
+                "maxBytes": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "values": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "aw.managed-commands.v3"
+                    ]
+                  },
+                  "uniqueItems": true
+                }
+              },
+              "required": [
+                "status",
+                "reasonCodes"
+              ]
+            },
             "mcp.transport": {
               "type": "object",
               "additionalProperties": false,

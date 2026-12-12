@@ -118,7 +118,7 @@ Codex、Claude Code 与内建 ACP（含 `agy` 等 9 预设）均使用每次执�
 
 ## 平台绑定与自省
 
-父侧命令通过 `aw command run <来源>/agent-subagent/<平台> -- <子命令>` 选择已应用的平台快照。当前平台的 TTL 仅用于该平台的运行记录。异平台句柄可用于 `wait`/`read` 或本机 `stop`；运行中异平台 `send` 返回 `platformMismatch`，异平台 `run --resume` 返回 `resumeExecutionChanged`。
+父侧命令通过 `aw command run <来源>/agent-subagent/<平台> -- <子命令>` 选择已应用的平台快照（`<平台>` 覆盖 7 个 Native 平台与本机 `generic`；同一 `AW_HOME` 下使用 `generic` 目录的第三方客户端共用 `generic` 快照与 `installedIdentity.platform === "generic"`）。当前平台的 TTL 仅用于该平台的运行记录。异平台句柄可用于 `wait`/`read` 或本机 `stop`；运行中异平台 `send` 返回 `platformMismatch`，异平台 `run --resume` 返回 `resumeExecutionChanged`。
 
 `inspect` 离线列出当前平台已配置的外部执行器及其自动路由范围。`inspect --all` 并行探测全部 `auto` 外部执行器；`inspect --executor <key> [--executor <key> ...] [--include-explicit] [--json]` 精确查询外部执行器的可用模型、推理强度和环境（`native` 返回 `nativeUnsupported`；文本模式仅在共享菜单的模型数至少为 2 且多于档位未知的模型数时，将最常见的 `(efforts, tier_efforts)` 提到执行器头部。`--json` 保持逐模型完整字段）。批量查询时，ACP 配置错误会在对应执行器下显示诊断，其余执行器继续返回各自的目录。此调用不创建 run，不触发过期扫描。`inspect` 与 `read --recover` 中断时先清理子进程树，`run --wait` 中断时尽量先向 stdout 输出已启动句柄回执并保持后台 worker 继续运行；三者收到 `SIGINT`/`SIGTERM` 退出码分别为 `130`/`143`，POSIX 上收到 `SIGHUP` 以该信号退出。详见 [配置与接入](configuration.md#自省和模型建议suggestions-v2native-规则与-4-档预算预计算)。
 

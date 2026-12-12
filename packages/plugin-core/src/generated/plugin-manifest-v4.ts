@@ -47,6 +47,9 @@ values?: ("visible" | "hidden")[]
 feature: "skill.runtime-config"
 values?: ("aw.installed-runtime-config.v2")[]
 } | {
+feature: "skill.managed-commands"
+values?: ("aw.managed-commands.v3")[]
+} | {
 feature: "mcp.transport"
 values?: ("stdio" | "http" | "sse")[]
 } | {

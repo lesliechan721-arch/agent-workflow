@@ -74,4 +74,60 @@ describe('component command preparation', () => {
       expect(await fs.pathExists(trace)).toBe(false);
     } finally { await isolated.cleanup(); }
   });
+
+  it('expands platform-scoped {{aw.command}} for generic and skips inherited host permissions', async () => {
+    const isolated = await createIsolatedTestEnv();
+    try {
+      const cwd = isolated.layout.fixtureCwd;
+      const root = path.join(cwd, 'plugin');
+      const manifest = {
+        schemaVersion: 4, name: 'generic-command-profile', version: '1.0.0', description: 'Generic command fixture.',
+        platforms: ['generic', 'claude'], skills: './skills',
+        marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
+        requires: { aw: { capabilities: ['aw.managed-commands.v3', 'aw.managed-commands-generic.v1'] } },
+        config: { schemaVersion: 5, fields: { mode: { type: 'string', default: 'normal' } } },
+        command: {
+          sourceDir: './commands', mode: 'static',
+          runtimeConfig: { scope: 'platform', keys: ['mode'] },
+          routes: { subcommands: [{ name: 'check', runner: 'node', entry: 'check.mjs' }] },
+        },
+        extensions: { permissions: [{ name: 'run', allow: [{ argsPrefix: ['check'] }] }] },
+      };
+      await fs.outputJson(path.join(root, '.agents-plugin', 'plugin.json'), manifest);
+      await fs.outputFile(path.join(root, 'commands', 'check.mjs'), 'process.exitCode = 0;\n');
+      await fs.outputFile(path.join(root, 'skills', 'helper', 'SKILL.md'), '---\nname: helper\ndescription: Generic helper.\n---\n{{aw.command}} check\n');
+      const plugin = {
+        ...await readPluginManifest(root), sourceId: 'fixture', sourceIdentity: `sha256:${'a'.repeat(64)}`,
+        pluginId: 'fixture/generic-command-profile',
+      };
+      const capabilities = getAuthoringPlatformCapabilities('generic', 'user', { portable: true, managedCommands: true });
+      expect(capabilities.features['skill.managed-commands']).toEqual({
+        status: 'supported', reasonCodes: [], values: ['aw.managed-commands.v3'],
+      });
+      const config = await resolveArtifactRenderConfig({
+        pluginName: plugin.manifest.name, manifest: plugin.manifest,
+        platform: 'generic', scope: 'user', cwd, env: isolated.env,
+      });
+      const prepared = await preparePlatformComponents({
+        plugin, platform: 'generic', renderScope: 'user', kinds: ['skill'],
+        capabilities, config, cwd, commandEnv: isolated.env,
+      });
+      const commandRecord = normalizeInstalledCommandProducer({
+        schemaVersion: 3, pluginKind: 'host',
+        producer: { sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity, pluginName: plugin.manifest.name },
+        pluginVersion: manifest.version, sourceContentDigest: `sha256:${'c'.repeat(64)}`,
+        runtimeConfigScope: 'platform', runtimeConfigKeys: ['mode'], runtimeConfigPlatforms: ['generic'],
+        routes: { subcommands: [{ name: 'check', runner: 'node', entry: 'check.mjs', args: [], env: {}, envFrom: {}, cwd: 'caller' }] },
+      });
+      const finalized = await finalizePlatformSkillProducers({
+        plugin, platform: 'generic', prepared, commandRecord,
+        renderUnit: { renderScope: { kind: 'user' }, kinds: ['skill'] },
+        skillWorkRoot: path.join(cwd, 'skill-candidates'), cwd, env: isolated.env,
+      });
+      const helper = finalized.skills.find(({ componentId }) => componentId === 'skill:helper');
+      expect(helper?.tree.files['SKILL.md']?.toString('utf8'))
+        .toContain('aw command run fixture/generic-command-profile/generic -- check');
+      expect(finalized.invocationPolicy.policy.permissions).toEqual([]);
+    } finally { await isolated.cleanup(); }
+  });
 });

@@ -78,7 +78,7 @@ export interface ConfigCommandPackage {
   packageId: string;
   refreshKeys: string[];
   runtimeConfigKeys: string[];
-  runtimeConfigPlatforms: PlatformName[];
+  runtimeConfigPlatforms: PlatformTarget[];
   requiresPlatformContext?: boolean | null;
   availability?: 'ready' | 'empty' | 'unavailable';
   subcommands?: string[];
@@ -625,8 +625,9 @@ export async function analyzePluginConfigMutationImpact(options: {
       };
       const routesChanged = !options.platform && await matches(target.refreshKeys);
       const runtimeChanged = options.platform
-        ? options.platform !== 'generic' && command?.runtimeConfig?.scope !== 'common'
-          && (command?.platforms.includes(options.platform) ?? target.runtimeConfigPlatforms.includes(options.platform))
+        ? command?.runtimeConfig?.scope !== 'common'
+          && (target.availability === 'unavailable' || target.runtimeConfigPlatforms.includes(options.platform))
+          && (command?.platforms.includes(options.platform) ?? true)
           && await matches(target.runtimeConfigKeys, options.platform)
         : await matches(target.runtimeConfigKeys)
           || (await Promise.all(target.runtimeConfigPlatforms.map((platform) => matches(target.runtimeConfigKeys, platform)))).some(Boolean);
@@ -773,7 +774,12 @@ export async function selectConfigMutationApply(options: ApplyPluginConfigOption
   const selectedNative = dedupeTargets([...impact.affectedTargets, ...packageHosts])
     .filter((target) => !options.applyTargets || options.applyTargets.some((selected) => selected.pluginName === target.pluginName
       && selected.platform === target.platform && selected.scope === target.scope));
-  const selectedGeneric = impact.affectedGenericTargets.filter((target) => !options.applyGenericTargets
+  const genericPackageHosts = generic.filter((target) => impact.affectedCommandPackages.some((entry) =>
+    entry.producer.pluginName === target.pluginName && entry.runtimeConfigPlatforms.includes('generic')
+    && consumers.some((owner) => owner.manifest.name === target.pluginName && owner.manifest.dependencies?.length)));
+  const selectedGeneric = [...new Map([...impact.affectedGenericTargets, ...genericPackageHosts].map((target) => [
+    `${target.pluginId}\0${target.scope}`, target,
+  ])).values()].filter((target) => !options.applyGenericTargets
     || options.applyGenericTargets.some((selected) => selected.pluginId === target.pluginId && selected.scope === target.scope));
   const graph = status?.boundGraph;
   if (!status || status.inventory === null || (status.coverage.requestComplete === false && !graph?.complete)) {

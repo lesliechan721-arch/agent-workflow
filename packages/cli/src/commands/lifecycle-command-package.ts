@@ -95,6 +95,25 @@ export async function preparePortableCommandWithdrawal(plugin: PluginMeta, cwd: 
 // package changes approved for that host in the original multi-host Review.
 const reviewedPackages = new WeakMap<NonNullable<RebuildExecutionContext['packagePreparationCache']>, Map<string, PreparedPackageAction>>();
 
+/** Evict a cached command package preparation when blocked platforms narrow the healthy snapshot set. */
+export async function invalidatePreparedLifecycleCommandPackage(
+  cache: RebuildExecutionContext['packagePreparationCache'],
+  packageId: string,
+): Promise<void> {
+  if (!cache) return;
+  const pending = cache.get(packageId);
+  cache.delete(packageId);
+  const reviewed = reviewedPackages.get(cache);
+  if (reviewed) {
+    for (const key of [...reviewed.keys()]) {
+      try {
+        if ((JSON.parse(key) as [string, string])[0] === packageId) reviewed.delete(key);
+      } catch { /* ignore non-JSON keys */ }
+    }
+  }
+  if (pending) await pending.then((candidate) => candidate.cleanup(), () => undefined);
+}
+
 export async function prepareLifecycleCommandPackage(options: {
   plugin: PluginMeta; platform?: PlatformTarget; platforms: readonly PlatformTarget[]; cwd: string;
   removing: boolean; context: Pick<RebuildExecutionContext, 'env' | 'packagePreparationCache' | 'nativeObservationBatch'
@@ -114,6 +133,13 @@ export async function prepareLifecycleCommandPackage(options: {
   if (context.configApply) {
     if (!declaration || options.removing) return empty;
     const prepared = await cache.get(packageId);
+    if (prepared) return { record: prepared.record, actions: [] };
+    const installed = await installedPackage(packageId, env);
+    if (installed?.availability === 'unavailable' || !installed?.resourceRoot) return empty;
+    return { record: await readInstalledCommandProducer(installed.resourceRoot), actions: [] };
+  }
+  if (declaration && platform && !options.removing && !context.retainCommandPackages && !options.platforms.includes(platform)) {
+    const prepared = await cache.get(packageId)?.catch(() => undefined);
     if (prepared) return { record: prepared.record, actions: [] };
     const installed = await installedPackage(packageId, env);
     if (installed?.availability === 'unavailable' || !installed?.resourceRoot) return empty;
@@ -148,7 +174,7 @@ export async function prepareLifecycleCommandPackage(options: {
         context.nativeObservationBatch?.invalidateAll();
         context.catalogReadScope?.invalidateBundleReads();
       },
-      operation: { kind: 'platform-sync', platforms: options.platforms.filter((target) => target !== 'generic') }, signal: context.signal, scriptTimeoutMs: context.scriptTimeoutMs });
+      operation: { kind: 'platform-sync', platforms: options.platforms }, signal: context.signal, scriptTimeoutMs: context.scriptTimeoutMs });
     cache.set(packageId, preparation);
   }
   const candidate = await preparation;

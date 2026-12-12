@@ -371,4 +371,132 @@ describe('public config command', () => {
     expect(await fs.readFile(commandEntry)).toEqual(oldCommandEntry);
     expect(await fs.readFile(consumerOutput, 'utf8')).toBe(oldConsumerOutput);
   }, 30_000);
+
+  // Test Value Gate: Active changes block generic config reset/set before any unsynced renderer executes across the dependency closure.
+  it.each([
+    { change: 'native and version', version: '2.0.0', preferred: true, code: 'nativeToolSyncRequired' },
+    { change: 'version', version: '2.0.0', preferred: false, code: 'configApplyVersionMismatch' },
+    { change: 'source bytes', version: '1.0.0', preferred: false, code: 'configApplyVersionMismatch' },
+  ] as const)('keeps the previous revision on generic without running unsynced renderers when Active changes $change', async ({ version, preferred, code }) => {
+    const isolation = getCurrentSourceTestIsolation();
+    const { fixtureCwd: cwd, homeDir } = isolation.layout;
+    const env = isolation.env;
+    const catalog = path.join(cwd, 'generic-catalog');
+    const pluginRoot = path.join(catalog, 'plugins/ver-cmd');
+    const marker = path.join(cwd, 'generic-renders.log');
+    const writeSnapshot = async (native: ReturnType<typeof nativeToolFixture>, pluginVersion: string, entry: string) => {
+      for (const [relative, content] of Object.entries(native.files)) await fs.outputFile(path.join(pluginRoot, relative), content);
+      await fs.outputFile(path.join(pluginRoot, 'tools/tool.mjs'), entry);
+      await fs.outputFile(path.join(pluginRoot, 'render.mjs'), [
+        "import fs from 'node:fs';",
+        "const c = JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT, 'utf8'));",
+        `fs.appendFileSync(${JSON.stringify(marker)}, ${JSON.stringify(pluginVersion)} + ':' + c.platform + ':' + (c.config?.values?.mode ?? '') + '\\n');`,
+        `const files = { 'SKILL.md': { text: '---\\nname: ver-skill\\ndescription: Generic command guard fixture.\\n---\\nmode=' + c.config.values.mode + '\\n' }, 'README.md': { text: 'v=' + ${JSON.stringify(pluginVersion)} + ' mode=' + c.config.values.mode + '\\n' } };`,
+        "const components = c.allowedOutputKinds.includes('skill') ? [{ id: 'ver-skill', kind: 'skill', name: 'ver-skill', content: { files } }] : [];",
+        "console.log(JSON.stringify({ version: 3, components, omitted: [], unmet: [] }));",
+      ].join('\n'));
+      await fs.outputFile(path.join(catalog, 'plugins/consumer/render.mjs'), [
+        "import fs from 'node:fs';",
+        "const c = JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT, 'utf8'));",
+        `fs.appendFileSync(${JSON.stringify(marker)}, 'consumer:' + ${JSON.stringify(pluginVersion)} + ':' + c.platform + '\\n');`,
+        `const files = { 'SKILL.md': { text: '---\\nname: consumer\\ndescription: Generic consumer fixture.\\n---\\n' }, 'README.md': { text: 'selected=' + c.config.values.selected + '\\n' } };`,
+        "const components = c.allowedOutputKinds.includes('skill') ? [{ id: 'consumer', kind: 'skill', name: 'consumer', content: { files } }] : [];",
+        "console.log(JSON.stringify({ version: 3, components, omitted: [], unmet: [] }));",
+      ].join('\n'));
+      await createDependencyCatalogSnapshotFixture(catalog, [
+        { name: 'ver-cmd', configureManifest(manifest) {
+          manifest.version = pluginVersion;
+          manifest.platforms = ['generic'];
+          manifest.config = { schemaVersion: 5, fields: {
+            mode: { type: 'string', default: 'init' },
+            registry: { type: 'array', default: [], validation: { uniqueBy: 'key' },
+              items: { type: 'object', properties: { key: { type: 'string', required: true } }, additionalProperties: false } },
+          } };
+          manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
+          manifest.artifacts = { configKeys: ['mode', 'registry'], scopes: ['user'] };
+          manifest.command = normalizePluginCommand({
+            sourceDir: './tools', mode: 'static',
+            runtimeConfig: { scope: 'platform', keys: ['mode', 'registry'] },
+            routes: { fallback: { runner: 'node', entry: 'tool.mjs' } },
+          }, manifest);
+          manifest.nativeTools = { reader: native.closure.reader, definitions: native.closure.definitions,
+            consumers: native.closure.consumers };
+        } },
+        { name: 'consumer', dependencies: ['ver-cmd'], configureManifest(manifest) {
+          manifest.version = pluginVersion;
+          manifest.platforms = ['generic'];
+          manifest.config = { schemaVersion: 5, fields: { selected: { type: 'string', default: 'local',
+            valueRef: { plugin: 'ver-cmd', field: 'registry', key: 'key', include: ['local'] },
+          } } };
+          manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
+          manifest.artifacts = { configKeys: ['selected'], scopes: ['user'] };
+        } },
+      ]);
+    };
+    const run = async (args: string[]) => {
+      const output = createCapturedCliIo();
+      const exitCode = await runSafeCli([...args, '--json'], { cwd, env, io: output.io, interactive: false });
+      return { exitCode, payload: JSON.parse(output.readStdout()), stderr: output.readStderr() };
+    };
+    const selector = 'team/ver-cmd';
+    await writeSnapshot(nativeToolFixture(), '1.0.0', 'process.exitCode = 0;');
+    expect(await run(['source', 'add', 'team', '--path', catalog, '--no-auto-check'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['source', 'sync', 'team'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['target', 'set', 'generic'])).toMatchObject({ exitCode: 0 });
+    const installed = await run(['plugin', 'install', 'team/consumer', '--scope', 'user', '--target', 'generic', '--yes']);
+    expect(installed, JSON.stringify(installed)).toMatchObject({ exitCode: 0 });
+
+    const packageId = await resolveManagedCommandPackageId(selector, env);
+    const before = await readManagedCommandPackageView(packageId, env);
+    const oldRecord = await readInstalledCommandProducer(before.resourceRoot!);
+    const commandEntry = path.join(before.resourceRoot!, 'tool.mjs');
+    const oldCommandEntry = await fs.readFile(commandEntry);
+    const genericSkillReadme = path.join(homeDir, '.agents/skills/ver-skill/README.md');
+    const consumerSkillReadme = path.join(homeDir, '.agents/skills/consumer/README.md');
+    expect(await fs.readFile(genericSkillReadme, 'utf8')).toBe('v=1.0.0 mode=init\n');
+    expect(await fs.readFile(consumerSkillReadme, 'utf8')).toBe('selected=local\n');
+
+    await fs.remove(marker);
+    await writeSnapshot(nativeToolFixture({ policy: preferred ? 'preferred' : 'required' }), version,
+      version === '1.0.0' ? 'process.exitCode = 1;' : 'process.exitCode = 0;');
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
+    const source = (await resolveCatalogOperationContext({ sourceIds: ['team'], env })).catalog.sources[0]!.resolution!;
+    await writePluginConfigStore({ sourceId: 'team', sourceIdentity: source.sourceIdentity, logicalIdentity: source.logicalIdentity,
+      pluginName: 'consumer', scope: 'user', platform: 'generic', cwd, env, values: { selected: 'remote' } });
+    const store = resolvePluginConfigStorePath({ sourceId: 'team', pluginName: 'ver-cmd', scope: 'user', cwd, env });
+    await writePluginConfigStore({ sourceId: 'team', sourceIdentity: source.sourceIdentity, logicalIdentity: source.logicalIdentity,
+      pluginName: 'ver-cmd', scope: 'user', platform: 'generic', cwd, env, values: { mode: 'custom', registry: [{ key: 'local' }] } });
+    const saved = await fs.readFile(store);
+
+    const reset = await run(['plugin', 'config', 'reset', selector, '--platform', 'generic', '--apply']);
+    expect(reset, JSON.stringify(reset)).toMatchObject({ exitCode: 3, payload: {
+      status: 'blocked', data: { configWrite: 'notStarted' },
+      nextActions: [{ kind: 'manual' }],
+    } });
+    await expect(fs.readFile(store)).resolves.toEqual(saved);
+    expect(await fs.pathExists(marker)).toBe(false);
+
+    const applied = await run(['plugin', 'config', 'set', selector, 'registry', '--value-json', '[{"key":"remote"}]', '--platform', 'generic', '--apply', '--yes']);
+    expect(applied, JSON.stringify(applied)).toMatchObject({
+      exitCode: 4, payload: {
+        status: 'partial',
+        data: { configWrite: 'succeeded', apply: { schemaVersion: 3, state: 'partial', nodeResults: expect.arrayContaining([
+          expect.objectContaining({ pluginId: selector, target: 'generic', scope: 'user', execution: 'not-run', blockerCodes: [code] }),
+          expect.objectContaining({ pluginId: 'team/consumer', target: 'generic', scope: 'user', execution: 'not-run',
+            blockerCodes: expect.arrayContaining([code]) }),
+        ]), commandResults: [
+          { packageId, selector, action: 'unchanged', availability: 'ready', state: 'failed', blockerCodes: [code], errors: [{ code }] },
+        ] } },
+        nextActions: expect.arrayContaining([expect.objectContaining({ kind: 'command', argv: ['aw', 'command', 'package', 'sync', selector] })]),
+      },
+    });
+    expect(applied.payload.data.apply.nodeResults.flatMap((node: { blockerCodes: string[] }) => node.blockerCodes))
+      .not.toContain('commandPackageProviderNotSatisfied');
+    expect(await fs.pathExists(marker)).toBe(false);
+    expect(await readManagedCommandPackageView(packageId, env)).toEqual(before);
+    expect(await readInstalledCommandProducer(before.resourceRoot!)).toEqual(oldRecord);
+    expect(await fs.readFile(commandEntry)).toEqual(oldCommandEntry);
+    expect(await fs.readFile(genericSkillReadme, 'utf8')).toBe('v=1.0.0 mode=init\n');
+    expect(await fs.readFile(consumerSkillReadme, 'utf8')).toBe('selected=local\n');
+  }, 30_000);
 });

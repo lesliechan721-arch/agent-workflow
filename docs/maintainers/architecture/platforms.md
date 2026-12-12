@@ -132,7 +132,7 @@ Codex 共享 package 单元中的 Agent 引用总是按 user 渲染视图评估�
 | Grok / grok-cli、grok-directory | .grok-plugin 的四类包及同 scope AW rules，AW Agent 组合正文 | user 完整新包发布后按审核计划卸载重装；project .grok/plugins 独占目录；启用、范围授权与实际来源分别观测 |
 | generic / generic-skills | 通用 Skills writer | 精确 owner/digest 写入与清理，无原生注册/激活/加载承诺 |
 
-本机 `generic` 生命周期在插件的 `command.platforms` 命中时使用共享命令包，并将 Skill 的 `{{aw.command}}` 绑定到两段 `<source/plugin>` 选择器。混选 Native 时各目标使用同一份包，平台级快照只支持 Native。独立的 `aw dev skill export --platform generic` 要求 Skill 可离线使用，有命令占位符时拒绝导出。见[托管命令](../../reference/managed-commands.md)。
+本机 `generic` 生命周期在插件的 `command.platforms` 命中时使用共享命令包，并按 `command.runtimeConfig.scope` 将 Skill 的 `{{aw.command}}` 绑定到两段 `<source/plugin>`（无运行配置或 `common`）或三段 `<source/plugin/generic>`（`platform` 级快照，写入 `.aw/runtime-config/generic.json`）。混选 Native 时各目标使用同一份共享命令包并各自保留独立平台快照，不覆盖其他已发布平台快照；`generic` 仍跳过托管命令权限继承与显式覆盖。独立的 `aw dev skill export --platform <target>`（含 `generic` 与全部 Native 目标）中 `skill.managed-commands` 为 `unsupported`，静态命令占位符仍 fail-closed 报 `commandReferenceInvalid`，动态/片段消费方按该能力降级为纯原生导出。见[托管命令](../../reference/managed-commands.md)。
 
 表格定义固定适配方式。AW 检查实际入口、scope 和组件映射后发布可交付的内容，并记录具体缺口。各版本、宿主和产品面的会话资格另按实际证据记录。
 

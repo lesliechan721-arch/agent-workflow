@@ -52,6 +52,9 @@ import {
   PLUGIN_MANIFEST_SCHEMA_VERSION,
   getCommandPackageId,
   getManagedCommandArtifactTargets,
+  getManagedCommandInvocationSelectors,
+  normalizeInstalledCommandProducer,
+  parseCommandInvocationSelector,
   validatePluginManifest,
   resolvePluginKind,
   resolveSupportedPlatforms,
@@ -214,6 +217,23 @@ process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.
     expect(getCommandPackageId({
       sourceId: 'official', sourceIdentity: `sha256:${'a'.repeat(64)}`, pluginName: 'example-plugin',
     })).toMatch(/^pkg_[0-9a-f]{64}$/u);
+    expect(parseCommandInvocationSelector('official/example-plugin/generic')).toEqual({
+      packageSelector: 'official/example-plugin', platform: 'generic',
+    });
+    expect(getManagedCommandInvocationSelectors('official/example-plugin', true, ['codex', 'generic'])).toEqual([
+      'official/example-plugin/codex', 'official/example-plugin/generic',
+    ]);
+    const digest = `sha256:${'a'.repeat(64)}`;
+    expect(normalizeInstalledCommandProducer({
+      schemaVersion: 3, pluginKind: 'host',
+      producer: { sourceId: 'official', sourceIdentity: digest, pluginName: 'example-plugin' },
+      pluginVersion: '1.0.0', sourceContentDigest: digest,
+      routes: { subcommands: [] },
+      runtimeConfigScope: 'platform',
+      runtimeConfigPlatforms: ['generic'],
+      runtimeConfigKeys: ['mode'],
+      runtimeConfigCommonDigests: { generic: digest },
+    })).toMatchObject({ runtimeConfigPlatforms: ['generic'], runtimeConfigCommonDigests: { generic: digest } });
   });
   it('ships the v4 schema, capability and shared branch resolver through public exports', () => {
     const config = { schemaVersion: 4, fields: { backend: { type: 'object', properties: {
@@ -275,7 +295,10 @@ process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.
     }
     const platformCapabilities: PlatformCapabilitiesV3 = { schemaVersion: 3, platform: 'codex', scope: 'user', basis: 'profile', agentNamingMode: 'aw-prefix',
       kinds: Object.fromEntries(COMPONENT_KINDS.map((kind) => [kind, { status: 'supported', reasonCodes: [], delivery: ['native-package'] }])) as PlatformCapabilitiesV3['kinds'],
-      features: { 'agent.model': { status: 'supported', reasonCodes: [], values: ['example/model'] } },
+      features: {
+        'agent.model': { status: 'supported', reasonCodes: [], values: ['example/model'] },
+        'skill.managed-commands': { status: 'supported', reasonCodes: [], values: ['aw.managed-commands.v3'] },
+      },
     }
     const plugin = { pluginId: 'official/demo', name: 'demo', version: '1.0.0' }
     const agentNaming = resolvePlatformAgentNaming('codex', plugin)
@@ -284,6 +307,14 @@ process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.
       changedConfigKeys: [], allowedOutputKinds: ['agent'], platformCapabilities, agentNaming, resources: [], previousComponents: [],
     }
     expect(validateCapabilities(platformCapabilities)).toBe(true)
+    expect(validateCapabilities({
+      ...platformCapabilities, platform: 'generic', agentNamingMode: 'unsupported',
+      features: { 'skill.managed-commands': { status: 'unsupported', reasonCodes: ['interface-unsupported'], values: [] } },
+    })).toBe(true)
+    expect(validateCapabilities({
+      ...platformCapabilities,
+      features: { 'skill.managed-commands': { status: 'supported', reasonCodes: [], values: ['aw.managed-commands.v2'] } },
+    })).toBe(false)
     expect(validateContext(rendererContext)).toBe(true)
     const removedPlatformCapabilities = { ...platformCapabilities, platform: 'cursor' }
     expect(validateCapabilities(removedPlatformCapabilities)).toBe(false)
@@ -324,7 +355,7 @@ process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.
     const probe = `
       import { createRequire } from 'node:module';
       const req = createRequire(import.meta.url);
-      const { assertPluginManifestStructure, assertFeatureRequirement } = await import('@lesliechan721/aw-plugin-core/manifest');
+      const { assertPluginManifestStructure, assertFeatureRequirement, assertPlatformCapabilities, COMPONENT_KINDS } = await import('@lesliechan721/aw-plugin-core/manifest');
       const manifest = {
         schemaVersion: 4, name: 'precompiled-check', version: '1.0.0', description: 'Check',
         marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
@@ -333,11 +364,22 @@ process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.
       let rejectedManifest = false;
       try { assertPluginManifestStructure({ ...manifest, version: 'not-semver' }); } catch (e) { rejectedManifest = /strict SemVer/u.test(e.message); }
       assertFeatureRequirement({ feature: 'component.kind.skill' });
+      assertFeatureRequirement({ feature: 'skill.managed-commands', values: ['aw.managed-commands.v3'] });
       let rejectedFeature = false;
       try { assertFeatureRequirement({ feature: 'unknown.feature' }); } catch (e) { rejectedFeature = /Invalid feature requirement/u.test(e.message); }
+      let rejectedManagedCommandsValue = false;
+      try { assertFeatureRequirement({ feature: 'skill.managed-commands', values: ['aw.managed-commands.v2'] }); } catch (e) { rejectedManagedCommandsValue = /Invalid feature requirement/u.test(e.message); }
+      const baseCaps = {
+        schemaVersion: 3, platform: 'generic', scope: 'user', basis: 'profile', agentNamingMode: 'unsupported',
+        kinds: Object.fromEntries(COMPONENT_KINDS.map((kind) => [kind, { status: kind === 'skill' ? 'supported' : 'unsupported', reasonCodes: kind === 'skill' ? [] : ['interface-unsupported'], delivery: kind === 'skill' ? ['generic-files'] : [] }])),
+        features: { 'skill.managed-commands': { status: 'supported', reasonCodes: [], values: ['aw.managed-commands.v3'] } },
+      };
+      assertPlatformCapabilities(baseCaps);
+      let rejectedCapabilitiesValue = false;
+      try { assertPlatformCapabilities({ ...baseCaps, features: { 'skill.managed-commands': { status: 'supported', reasonCodes: [], values: ['aw.managed-commands.v2'] } } }); } catch (e) { rejectedCapabilitiesValue = /Invalid platform capabilities/u.test(e.message); }
       const loadedAjv2020 = Object.keys(req.cache).some((id) => id.includes('ajv') && id.includes('2020'));
       const loadedStandalone = Object.keys(req.cache).some((id) => id.endsWith('schema-validators.cjs'));
-      console.log(JSON.stringify({ rejectedManifest, rejectedFeature, loadedAjv2020, loadedStandalone }));
+      console.log(JSON.stringify({ rejectedManifest, rejectedFeature, rejectedManagedCommandsValue, rejectedCapabilitiesValue, loadedAjv2020, loadedStandalone }));
     `
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', probe], {
       cwd: packageRoot, encoding: 'utf8',
@@ -346,6 +388,8 @@ process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.
     expect(JSON.parse(result.stdout.trim())).toEqual({
       rejectedManifest: true,
       rejectedFeature: true,
+      rejectedManagedCommandsValue: true,
+      rejectedCapabilitiesValue: true,
       loadedAjv2020: false,
       loadedStandalone: true,
     })

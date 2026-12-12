@@ -254,6 +254,7 @@ feature registry 定义 ID、合法取值与默认 unsupported。至少覆盖：
 | `component.kind.<kind>` | 五类组件的基础交付前提，无 values，状态与原因从 kinds 统一派生 |
 | skill.invocation.manual、skill.invocation.model、skill.visibility | 当前 Skill metadata 的调用与可见性控制 |
 | skill.runtime-config | AW 已安装配置合同版本 |
+| skill.managed-commands | `aw.managed-commands.v3`；本机生命周期（含本机 `generic`）与 `review` / `eval` `prepare` 为 `supported`，无 AW 环境的独立离线 `aw dev skill export` 为 `unsupported` |
 | skill.tools | allowlist、denylist、none；对应实际工具限制 |
 | skill.model、skill.agent | 指定模型与角色的执行语义 |
 | skill.execution | isolated-context；对应 fork 独立上下文 |
@@ -375,9 +376,9 @@ Review 冻结实际组件、资源字节、输出位置、删除候选、能力�
 
 ### 4.2 generic 与通用 Skills 导出
 
-generic 安装根据作者声明的 Skill 名称校验并写入通用目录，writer 核对 owner 和内容，保留 foreign/shared/unknown。每个直接子目录必须完整，保留生产 README.md。每个 Skill 都可保留作者的调用意图。通用文件的自动发现及实际调用取决于以后读取它的客户端，AW 安装结果会提示这一限制。实际请求的非 Skill 声明按能力缺口报告。作者可提供通用 Skill 正文，使其工作流程适合通用环境。
+generic 安装根据作者声明的 Skill 名称校验并写入通用目录，writer 核对 owner 和内容，保留 foreign/shared/unknown。每个直接子目录必须完整，保留生产 README.md。每个 Skill 都可保留作者的调用意图。通用文件的自动发现及实际调用取决于以后读取它的客户端，AW 安装结果会提示这一限制。实际请求的非 Skill 声明按能力缺口报告。作者可提供通用 Skill 正文，使其工作流程适合通用环境；本机 `generic` 生命周期同时支持共享托管命令（含 `scope: "common"` 与 `scope: "platform"` 快照）并保持 `skill.managed-commands: supported`。
 
-明确选择 profile 的通用 Skills 导出独立于安装机制；profile 准备不依赖本机客户端，不构成真实加载资格。不得以导出成功声明该 Agent 支持其余组件或本机命令运行。
+明确选择 profile 的通用 Skills 导出（`aw dev skill export`）独立于安装机制，面向无 AW 的离线环境，将 `skill.managed-commands` 标为 `unsupported`（动态/片段插件据此降级为纯原生输出，静态 `{{aw.command}}` 仍 fail-closed 报 `commandReferenceInvalid`）；profile 准备不依赖本机客户端，不构成真实加载资格。不得以导出成功声明该 Agent 支持其余组件或本机命令运行。
 
 ### 4.3 敏感文本扫描合同
 

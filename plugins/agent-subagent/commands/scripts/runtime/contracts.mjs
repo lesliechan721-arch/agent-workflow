@@ -9,6 +9,7 @@ export const isPluginCommandSelector = (value) => typeof value === 'string' && /
 export const isPermissionMode = (value) => ['default', 'auto', 'full-access'].includes(value);
 
 export const NATIVE_PLATFORMS = Object.freeze(['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok']);
+export const SUPPORTED_PLATFORMS = Object.freeze([...NATIVE_PLATFORMS, 'generic']);
 
 export const LIMITS = Object.freeze({
   taskBytes: 262144, instructionBytes: 262144,

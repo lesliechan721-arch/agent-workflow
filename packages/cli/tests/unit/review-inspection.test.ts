@@ -149,7 +149,10 @@ async function conversationEvalInput(options: {
 async function writeInspectionBinding(workspaceRoot: string, options: Omit<Parameters<typeof writeAwSourceBinding>[0], 'preparation'>) {
   const workspace = await readCatalogWorkspace(workspaceRoot, { reservedImports: CLI_RESERVED_IMPORTS });
   const plugin = workspace.plugins.find((entry) => entry.manifest.name === options.subject.plugin)!;
-  const capabilities = getAuthoringPlatformCapabilities(options.profile.platform, options.profile.scope);
+  const capabilities = getAuthoringPlatformCapabilities(options.profile.platform, options.profile.scope, {
+    portable: options.profile.kind === 'portable',
+    ...(options.profile.kind === 'portable' && options.profile.managedCommands ? { managedCommands: true } : {}),
+  });
   const names = options.artifacts.flatMap((artifact) => artifact.kind === 'review-skill' || artifact.kind === 'portable-skill' || artifact.kind === 'eval-target' ? [artifact.skill] : []);
   const dynamic = Boolean(plugin.manifest.artifacts && !plugin.manifest.skills);
   return writeAwSourceBinding({
@@ -240,6 +243,7 @@ describe('AW Review static inspection', () => {
         pluginName: 'portable-leaves',
         scope: 'project',
         cwd: root,
+        managedCommands: true,
       }),
       artifacts: [{
         kind: 'portable-skill',
@@ -334,7 +338,7 @@ describe('AW Review static inspection', () => {
       source: await resolveWorkspaceBindingSource(workspace), subject: { plugin: 'portable-config-consumer' },
       profile: await resolvePortableProfileBindingInput({
         platform: 'generic', plugins: workspace.plugins,
-        pluginName: 'portable-config-consumer', scope: 'project', cwd: root
+        pluginName: 'portable-config-consumer', scope: 'project', cwd: root, managedCommands: true,
       }),
       artifacts: [{ kind: 'portable-skill', plugin: 'portable-config-consumer', skill: 'portable-selected', path: 'portable-selected' }],
     });
@@ -696,5 +700,66 @@ describe('AW Review static inspection', () => {
       platform: 'codex',
       expectedSource: rendererSource,
     });
+  });
+
+  // Test Value Gate: offline portable exports omit skill.managed-commands and must never satisfy Review across any platform,
+  // while a local generic materialization with matching capabilities remains valid Review evidence.
+  it('rejects offline portable exports across all 8 platforms while accepting local generic managed-command bindings', async () => {
+    const root = await tempRoot();
+    await initializeCatalogWorkspace({ workspaceRoot: root });
+    const allPlatforms = ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic'] as const;
+    const pluginRoot = await writePlugin(root, manifest('adaptive', {
+      platforms: [...allPlatforms],
+      skills: './skills',
+      marketplace: {
+        category: 'test', strict: true,
+        policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
+      },
+    }));
+    const skillRoot = await writeSkill(pluginRoot, 'adaptive-skill', 'skills');
+    const workspace = await readCatalogWorkspace(root, { reservedImports: CLI_RESERVED_IMPORTS });
+    const source = await resolveWorkspaceBindingSource(workspace);
+
+    for (const platform of allPlatforms) {
+      const offlineRoot = await tempRoot(`aw-review-offline-${platform}-`);
+      await fs.copy(skillRoot, path.join(offlineRoot, 'adaptive-skill'));
+      const offlineBinding = await writeInspectionBinding(root, {
+        rootDir: offlineRoot,
+        source,
+        subject: { plugin: 'adaptive' },
+        profile: await resolvePortableProfileBindingInput({
+          platform, plugins: workspace.plugins, pluginName: 'adaptive', scope: 'user', cwd: root,
+        }),
+        artifacts: [{ kind: 'portable-skill', plugin: 'adaptive', skill: 'adaptive-skill', path: 'adaptive-skill' }],
+      });
+      const offlineReceipt = await inspectReviewTarget({
+        cwd: root, target: pluginRoot, platform, scope: 'user', materializations: [offlineBinding.bindingPath],
+      });
+      expect(offlineReceipt.skills, `offline export on ${platform}`).toEqual([
+        expect.objectContaining({ skill: 'adaptive-skill', state: 'missing', evidencePath: null }),
+      ]);
+      expect(offlineReceipt.issues, `offline export issues on ${platform}`).toContainEqual(expect.objectContaining({
+        code: 'materializationNotSelected', path: offlineBinding.bindingPath,
+      }));
+    }
+
+    const localGenericRoot = await tempRoot('aw-review-local-generic-');
+    await fs.copy(skillRoot, path.join(localGenericRoot, 'adaptive-skill'));
+    const localGenericBinding = await writeInspectionBinding(root, {
+      rootDir: localGenericRoot,
+      source,
+      subject: { plugin: 'adaptive' },
+      profile: await resolvePortableProfileBindingInput({
+        platform: 'generic', plugins: workspace.plugins, pluginName: 'adaptive', scope: 'user', cwd: root, managedCommands: true,
+      }),
+      artifacts: [{ kind: 'portable-skill', plugin: 'adaptive', skill: 'adaptive-skill', path: 'adaptive-skill' }],
+    });
+    const localGenericReceipt = await inspectReviewTarget({
+      cwd: root, target: pluginRoot, platform: 'generic', scope: 'user', materializations: [localGenericBinding.bindingPath],
+    });
+    expect(localGenericReceipt.skills).toEqual([
+      expect.objectContaining({ skill: 'adaptive-skill', state: 'ready', evidencePath: localGenericBinding.bindingPath }),
+    ]);
+    expect(localGenericReceipt.issues).toEqual([]);
   });
 });

@@ -124,7 +124,7 @@ aw dev plugin capabilities --surface config --json
   - `aw.skill-agent-placeholder.v1`：静态或构建后 Skill Markdown 引用同包 Agent 时派生；动态 renderer 生成该占位符时显式声明。详见[Skill 引用同包 Agent](#skill-agent-placeholder)。
   - `aw.command-plugin.v1`：声明 `kind: "command"` 独立命令插件时派生。
   - `aw.managed-commands.v3`：声明 `command`、结构化命令权限或调用托管命令 CLI 时派生。
-  - `aw.managed-commands-generic.v1`：宿主插件的有效 `command.platforms` 含 `generic` 时派生，供本机通用目标安装共享命令包。平台级快照只接受 Native 目标。见[托管命令](managed-commands.md)。
+  - `aw.managed-commands-generic.v1`：宿主插件的有效 `command.platforms` 含 `generic` 时派生，供本机通用目标安装共享命令包（含 `scope: "common"` 与 `scope: "platform"` 平台级快照）。见[托管命令](managed-commands.md)。
   - `aw.installed-runtime-config.v2`：使用运行时配置读取时声明。
 - `dependencies`：同 Catalog 来源内的运行时依赖插件名称数组（仅写裸插件名，不得包含来源前缀）。依赖图必须无环：`kind: "host"` 可依赖同源 `host`（依赖平台支持集合须覆盖当前插件）或 `command` 插件（绑定到无平台 User 命令提供者节点）；`kind: "command"` 仅允许依赖同源 `kind: "command"` 插件，依赖 `host` 在校验期拒绝。运行时按目标平台和已观察到的提供位置逐边绑定，同一提供者的下游依赖在该提供者范围内解析。配置或安装的影响见[依赖与部分成功](../maintainers/architecture/lifecycle.md#依赖与部分成功)。
 

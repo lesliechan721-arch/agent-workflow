@@ -297,3 +297,36 @@ test('run hard-guards unresolved wildcards and disabled rules, while allowing ex
   }
   assert.throws(() => parseCommand(['run', '--executor', 'agy', '--prompt-file', '-']), { code: 'argumentsInvalid' });
 });
+
+test('runtime platform snapshot accepts generic alongside the seven native platforms and rejects mismatched or unknown platforms', async () => {
+  const genericInspect = await executeCommand(parseCommand(['inspect']), {
+    readCommandRuntimeConfig: () => ({
+      platform: 'generic',
+      installedIdentity: { platform: 'generic', pluginName: 'agent-subagent' },
+      resourceRoot,
+      values: { subagentCommands: [{ key: 'codex-local', adapter: 'codex' }], budgetProfile: 'balanced' },
+    }),
+  });
+  assert.equal(genericInspect.exitCode, 0);
+  assert.match(genericInspect.text, /codex-local\tcodex\tauto/u);
+
+  const genericWildcard = await executeCommand(parseCommand(['run', '--executor', 'agy', '--model', 'gemini-*', '--prompt', 'hi']), {
+    readCommandRuntimeConfig: () => ({
+      platform: 'generic',
+      installedIdentity: { platform: 'generic', pluginName: 'agent-subagent' },
+      resourceRoot,
+      values: { subagentCommands: [{ key: 'agy', adapter: 'acp', acpPreset: 'agy' }], subagentRetentionHours: 24 },
+    }),
+  }).catch((error) => error);
+  assert.equal(genericWildcard.code, 'modelPatternNotResolved');
+
+  for (const snapshot of [
+    { platform: 'unknown-host', installedIdentity: { platform: 'unknown-host' }, values: { subagentCommands: [] } },
+    { platform: 'generic', installedIdentity: { platform: 'codex' }, values: { subagentCommands: [] } },
+  ]) {
+    await assert.rejects(
+      executeCommand(parseCommand(['inspect']), { readCommandRuntimeConfig: () => snapshot }),
+      { code: 'commandRuntimeConfigInvalid' },
+    );
+  }
+});

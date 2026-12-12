@@ -156,7 +156,11 @@ test('observes explicit candidate fields and registered executor directory in th
     for (const routingMode of ['auto', 'native-only']) {
       const { components: [skill] } = await renderArtifactPlan({
         schemaVersion: 3, surface: 'agent-plugin', platform: 'codex', scope: 'project',
-        allowedOutputKinds: ['skill'], platformCapabilities: { schemaVersion: 3, platform: 'codex', scope: 'project' },
+        allowedOutputKinds: ['skill'],
+        platformCapabilities: {
+          schemaVersion: 3, platform: 'codex', scope: 'project',
+          features: { 'skill.managed-commands': { status: 'supported', reasonCodes: [], values: ['aw.managed-commands.v3'] } },
+        },
         resources: ['./shared', './skills/spawn-subagent'].map((name) =>
           ({ kind: 'bundle', name, root: path.join(sourceRoot, name) })),
         config: { values: { routingMode, defaultPool: { scope: 'prefer', candidates: defaults }, subagentCommands: commands } },

@@ -12,9 +12,12 @@ import type { RebuildCommandRuntime } from '../commands/rebuild-command.js';
 import type { PreparedArtifactRenderResults } from '../utils/artifact-renderer.js';
 import { finalizePreparedPlatformRebuildSession, getCommandPackagePreparationCache } from '../commands/rebuild-integration.js';
 import {
-  commandPackagePath, prepareLifecycleCommandPackage, preparePortableCommandWithdrawal, scheduleGenericCommandPackages,
+  commandPackagePath, invalidatePreparedLifecycleCommandPackage, prepareLifecycleCommandPackage,
+  preparePortableCommandWithdrawal, scheduleGenericCommandPackages,
   type GenericCommandPublication,
 } from '../commands/lifecycle-command-package.js';
+import { managedCommandProducerIdentity } from '../utils/managed-command-materialization.js';
+import { operationPlanNativeToolChanges } from '../commands/operation-plan.js';
 import { addRequirements } from '../commands/intent-command.js';
 import { createEmptyIntent, calculateIntentDigest, removeIntentRoot, type PluginIntent } from '../intent/intent-codec.js';
 import type { IntentObservation } from '../intent/intent-store.js';
@@ -1385,18 +1388,108 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
       }, { signal: options.signal });
       plan.portableCommandWithdrawals = prepared.filter((entry) => entry !== undefined);
     }
-    if (genericPublications.length || genericPreparationErrors.size) {
+    if (genericPublications.length || genericPreparationErrors.size || (command !== 'uninstall' && !options.existingOnly && commandPackagePlatforms.size)) {
       const genericTargets = children.flatMap((child) => child.receipt.targetResults)
         .filter((target) => target.agent === 'generic' && target.delivery?.kind === 'agent-skills');
       for (const target of genericTargets) {
         const code = genericPreparationErrors.get(target.pluginId);
         if (code && !target.blockers.some((entry) => entry.code === code)) target.blockers.push(diagnostic(code));
       }
-      const ready = new Set(genericTargets.filter((target) => !target.blockers.length).map((target) => target.pluginId));
-      const scheduled = runtime.scheduledCommandPackages;
-      if (scheduled) {
-        scheduled.targets = scheduled.targets.filter(({ pluginId }) => ready.has(pluginId));
-        plan.genericCommandPublications = genericPublications.filter(({ action }) => ready.has(action.pluginId)).map(({ action }) => action);
+      const nonCleanupTargets = children.filter((child) => child.command !== 'cleanup')
+        .flatMap((child) => child.receipt.targetResults);
+      const targetsByKey = new Map(nonCleanupTargets.map((target) => [targetKey(target), target]));
+      const isTransitivelyUnblocked = (target: RecoveryTarget): boolean => {
+        if (target.blockers.length > 0) return false;
+        const prerequisites = new Set(prerequisitesFor(providerKey(target.agent, target.scope, target.pluginId)));
+        for (const step of prerequisites) {
+          for (const next of prerequisitesFor(step.key)) prerequisites.add(next);
+          const dep = targetsByKey.get(targetKey({ pluginId: step.pluginId, agent: step.target, scope: step.physicalScope }));
+          if (dep && dep.blockers.length > 0) return false;
+        }
+        return true;
+      };
+      const shrunkPluginIds = new Set<string>();
+      const genericRepreparePlugins: typeof preparedPlacements[number]['plugin'][] = [];
+      const updatedGenericPublications = new Map(genericPublications.map((entry) => [entry.action.pluginId, entry]));
+      const packageCache = runtime.packagePreparationCache ?? getCommandPackagePreparationCache(runtime.preparedArtifactRenderResults!);
+      if (command !== 'uninstall' && !options.existingOnly) {
+        for (const [pluginId, plannedPlatforms] of [...commandPackagePlatforms.entries()]) {
+          const healthyPlatforms = plannedPlatforms.filter((platform) =>
+            nonCleanupTargets.some((target) => target.pluginId === pluginId && target.agent === platform && isTransitivelyUnblocked(target)));
+          if (healthyPlatforms.length === plannedPlatforms.length) continue;
+          const plugin = preparedPlacements.find((item) => item.pluginId === pluginId)?.plugin;
+          if (!plugin) continue;
+          shrunkPluginIds.add(pluginId);
+          commandPackagePlatforms.set(pluginId, healthyPlatforms);
+          const packageId = getCommandPackageId(managedCommandProducerIdentity({ plugin }));
+          await invalidatePreparedLifecycleCommandPackage(packageCache, packageId);
+          if (healthyPlatforms.includes('generic')) genericRepreparePlugins.push(plugin);
+          else updatedGenericPublications.delete(pluginId);
+        }
+      }
+      if (shrunkPluginIds.size > 0) {
+        const cwd = snapshot.context.projectRoot ?? context.executionCwd;
+        const referencePlugins = [...snapshot.user.plugins, ...snapshot.project?.plugins ?? []];
+        const packageContext = {
+          ...runtime,
+          packagePreparationCache: packageCache,
+          managedCommandProducerCache: runtime.managedCommandProducerCache ?? new Map(),
+          env: context.env, referencePlugins, catalogReadScope, nativeObservationBatch, signal: options.signal,
+        };
+        if (genericRepreparePlugins.length > 0) {
+          const reprepared = await mapInstallReads(genericRepreparePlugins, async (plugin) => {
+            const id = plugin.pluginId!;
+            const platforms = commandPackagePlatforms.get(id)!;
+            try {
+              const { actions } = await prepareLifecycleCommandPackage({
+                plugin, platform: 'generic', platforms, cwd, context: packageContext, removing: false,
+              });
+              const action = actions.find((entry) => entry.kind === 'syncManagedCommandPackage');
+              if (action) return { action, plugin, dependencies: dependencies(id) ?? [] };
+            } catch (error) {
+              if (recoveryInterruptionCode(error, options.signal)) throw error;
+              const code = errorCode(error, 'commandPackagePreparationFailed');
+              for (const target of genericTargets.filter((item) => item.pluginId === id)) {
+                if (!target.blockers.some((entry) => entry.code === code)) target.blockers.push(diagnostic(code));
+              }
+            }
+          }, { signal: options.signal });
+          for (const plugin of genericRepreparePlugins) updatedGenericPublications.delete(plugin.pluginId!);
+          for (const entry of reprepared) {
+            if (entry) updatedGenericPublications.set(entry.action.pluginId, entry);
+          }
+        }
+        for (const child of children) {
+          if (child.command === 'cleanup') continue;
+          const affectedGroups = child.nativeGroups.filter((group) =>
+            group.preview.operationPlan?.actions.some((action) =>
+              action.kind === 'syncManagedCommandPackage' && shrunkPluginIds.has(action.pluginId)));
+          if (!affectedGroups.length) continue;
+          await refreshRecoveryNativePreviews(child, catalogReadScope, options.signal, affectedGroups, nativeObservationBatch, false);
+          const refreshedToolChanges = child.nativeGroups.flatMap((group) =>
+            group.preview.operationPlan ? operationPlanNativeToolChanges(group.preview.operationPlan) : []);
+          child.receipt.nativeToolChanges = refreshedToolChanges.length ? refreshedToolChanges : undefined;
+        }
+        const activeGeneric = [...updatedGenericPublications.values()].filter(({ action }) =>
+          commandPackagePlatforms.get(action.pluginId)?.includes('generic')
+          && genericTargets.some((target) => target.pluginId === action.pluginId && isTransitivelyUnblocked(target)));
+        if (activeGeneric.length > 0) {
+          const reviewedSources = [snapshot.user, snapshot.project].flatMap((scope) =>
+            scope?.catalogOperationContext?.generationSet.sources ?? []);
+          runtime.scheduledCommandPackages = scheduleGenericCommandPackages(activeGeneric, cwd, context.env,
+            packageContext, reviewedSources);
+          plan.genericCommandPublications = activeGeneric.map(({ action }) => action);
+        } else {
+          if (runtime.scheduledCommandPackages) runtime.scheduledCommandPackages.targets = [];
+          plan.genericCommandPublications = [];
+        }
+      } else {
+        const ready = new Set(genericTargets.filter((target) => isTransitivelyUnblocked(target)).map((target) => target.pluginId));
+        const scheduled = runtime.scheduledCommandPackages;
+        if (scheduled) {
+          scheduled.targets = scheduled.targets.filter(({ pluginId }) => ready.has(pluginId));
+          plan.genericCommandPublications = genericPublications.filter(({ action }) => ready.has(action.pluginId)).map(({ action }) => action);
+        }
       }
     }
     finalizePreparedPlatformRebuildSession(runtime.preparedArtifactRenderResults!);

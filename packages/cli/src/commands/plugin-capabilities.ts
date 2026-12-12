@@ -166,6 +166,9 @@ const adapterFacts: Readonly<Partial<Record<
   'platform-capabilities': {
     agentNamingMode: { requires: 'Identifies the platform naming strategy. The renderer receives plugin-specific prefixes in agentNaming.' },
     'features.agent.model': { requires: 'On Antigravity, values lists the accepted model identifiers: inherit, flash_lite, flash, pro.' },
+    'features.skill.managed-commands': {
+      requires: 'Supported for local lifecycle (all 8 targets including generic), validate, review prepare, and eval prepare when the target is available; unsupported during standalone offline aw dev skill export.',
+    },
     basis: { requires: 'Author preparation uses profile; local is reserved for actual consumer observations.' },
   },
   'native-tools': {
@@ -195,8 +198,8 @@ const adapterFacts: Readonly<Partial<Record<
       conflicts: 'Links, protected trees, and the reserved .aw directory.',
     },
     'command.platforms': {
-      requires: 'A non-empty subset of supported targets. Omission selects all supported targets, or all supported Native targets for platform snapshots. Local generic managed commands require aw.managed-commands-generic.v1.',
-      conflicts: 'generic with platform snapshots, and targets the plugin does not support.',
+      requires: 'A non-empty subset of supported targets. Omission selects all supported targets (including generic). Local generic managed commands (including platform snapshots) require aw.managed-commands-generic.v1.',
+      conflicts: 'Targets the plugin does not support.',
       provenance: ['CLI managed command materialization and resolver'],
     },
     'command.runtimeConfig.scope': {

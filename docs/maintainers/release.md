@@ -104,7 +104,7 @@ Codex native qualification 是显式、本机、离线的维护者入口，不�
   pnpm release:actions source --product cli --version 0.2.1 --source <main-sha>
   pnpm release:actions source --product catalog --version 0.5.1 --source <main-sha>
   ```
-- **单次构建与跨平台 Smoke**：每个候选只构建一次，六种 OS/CPU 的 Node 24 smoke 和精确 Node 22.0.0 最低版本 smoke 消费同一恢复包。Windows 两架构从本次平台包安装和运行 helper，不能只根据 npm 安装退出 0 判断可选依赖完整。任一门禁未通过就不准许发布。CLI 五包使用 npm Trusted Publisher；Catalog 消费原 snapshot/plan。原生 qualification 使用本次候选；Catalog 的 fake native runner 不表示真实 Codex/Claude 已通过 qualification。
+- **单次构建与跨平台 Smoke**：每个候选只构建一次，六种 OS/CPU 的 Node 24 smoke 和精确 Node 22.0.0 最低版本 smoke 消费同一恢复包。Windows 两架构从本次平台包安装和运行 helper，不能只根据 npm 安装退出 0 判断可选依赖完整。任一门禁未通过就不准许发布。当显式恢复或重跑命中已保存的不可变恢复包，且受信任历史运行中已有单次已完成 attempt 全量通过 `prepare`、7 项候选 smoke 及（CLI 产品的）5 项 `plugins*` 或（在 5 项 `plugins*` 均未实际执行失败时）已核验的 `AW-CI` main CI 检查时，`release-candidate.yml` 在下载并重新校验归档 SHA-256 摘要后跳过重复验证矩阵；任一证据缺失或 API 查询失败即 fail-closed 回退完整矩阵。CLI 五包使用 npm Trusted Publisher；Catalog 消费原 snapshot/plan。原生 qualification 使用本次候选；Catalog 的 fake native runner 不表示真实 Codex/Claude 已通过 qualification。
 
 ### 3.2 串行发布队列与候选 Commit 铁律
 
@@ -128,7 +128,7 @@ Codex native qualification 是显式、本机、离线的维护者入口，不�
    - 确认六种 hosted runner 可用于本仓库，并允许 30 天 artifact 保留期。
    - 可设置 repository variable `AW_TEST_WORKERS` 调整普通测试并发；串行和性能入口保持固定约束。
 4. **恢复包生命周期与白名单规范**：
-   - 恢复包在首次远端写入前上传，按精确 run/artifact ID 与 digest 查找并恢复；最终状态另存。
+   - 恢复包在首次远端写入前上传，按精确 run/artifact ID 与 digest 查找并恢复；`release-cli.yml` 的 `final-cli-*` 与 `release-catalog.yml` 的 `final-catalog-*` 均仅在 `publish` 步骤实际落盘并写出 `final_digest` 后暂存并上传（CLI 额外要求进入远端发布或修复且 `publicationStarted: true`），前置拦截（如跨 Run 占用、缺少运行身份、工具链完成校验、摘要或干跑校验失败）绝不触发 `final-*` 暂存或写回覆盖既有有效记录。
    - **Tar 白名单规范**：Actions 恢复包只保存 CLI 候选或 Catalog journal/pending repo 与固定版本的五包工具链；**绝对不包含凭据、任意 node_modules 或用户 home 目录**。白名单 regular-file tar 严格保留 `.git` 与 executable mode，在解包前必须严格核验 archive digest、路径、类型和完整文件清单。
    - 恢复包缺失、损坏或超过 30 天保留期时必须提升版本；**空 runner 绝对不代表首次发布**，不得盲目重新运行旧发布。本地与 Actions 严禁同时操作同一候选。
 
@@ -195,8 +195,8 @@ pnpm release -- beta --all --cli-bump patch --catalog-bump patch --plugin <plugi
    - `.release/attempted.json` 是 CLI/npm 的强安全门禁。已尝试占号，与未尝试的 prepared 状态完全不同。
    - **本地强 Build Generation 绑定**：本地 prepare 与发布必须在 `withReleaseBuildSnapshot` 保护下，严格核验 `generationId`、`inputDigest`、`outputDigest` 与 `cliPackageDigest` 四项强 build 证据均未发生变化。若任一发生变化，抛错阻止发布并要求重新 prepare。
    - **跨 Runner Portable 绑定分支**：跨 runner 导出/导入完整 descriptor、五包、原 build/资格证据和 attempt 时，按受信 artifact 中的 descriptor digest、精确 source/version 和每个产物摘要核验（`options.portable` 分支），产生进程内绑定供 publish/repair 使用，不重建本机 generation，也不改写保存的 descriptor。此分支属于跨 runner 传输例外，不取代本地的强 build generation 校验。
-   - **写意图单向流转**：在上传恢复包前保存 `publicationStarted: false` 写意图，在首次执行 npm 写入前原子更新为 `true`。普通重跑绝对不能消费已使用意图。
-   - Actions 还检查原运行和历史 publish job，防止失败 job 重跑复用旧初始包。
+   - **写意图单向流转**：在上传恢复包前保存 `publicationStarted: false` 写意图；首次执行 npm 写入前，或显式/同 Run 修复通过全部前置校验进入远端核验写入前，原子更新为 `true`（仅允许 `false → true` 单向流转）。本地普通重跑与跨 Actions Run 的普通触发绝不能消费已使用意图。
+   - Actions 在 CLI 普通发布入口统一通过受信任 Run/Attempt 的 `publish` 作业历史判定模式：本 Run 首次进入发布（含此前 attempt 中 `publish` 被跳过、`steps: []` 且 `runner_id === null`）且无其他 Run 进入过发布时走首次发布；本 Run 重跑（`GITHUB_RUN_ATTEMPT > 1`）且无其他 Run 进入过发布时自动切入 `same-run-repair` 对账补发；存在其他 Run 进入过发布时直接拒绝（不写回 `final-cli-*`）并给出手动 `gh workflow run` 命令。
 5. **依序发布**：按 `两个 Windows 平台包 → Eval → Core → CLI → cli-v<version> 完成 tag → Catalog` 发布。五包使用相同版本和渠道；任一已存在同版本包都占用候选版本。Catalog 轴最后调用公共 publisher；CLI tag 推送到 `origin`，当前分支不自动推送。
 
 ---
@@ -225,11 +225,18 @@ pnpm release -- beta --all --cli-bump patch --catalog-bump patch --plugin <plugi
 
 ### 6.1 CLI 远端失败：普通升级 vs 显式修复（Repair）
 
-当 CLI/npm 发布过程中发生网络中断、远端超时或结果不确定时，严禁直接重试单个 `npm publish`，也不得删除 `.release/attempted.json`：
+当 CLI/npm 发布过程中发生网络中断、远端超时或结果不确定时，严禁人工跳过对账直接重试单个 `npm publish`，也不得删除 `.release/attempted.json`。发布器在单包写入内提供有界安全退避重试（仅限明确上游瞬态白名单），重试耗尽或遇非白名单错误时按运行环境分别恢复：
+
+- **内置单包瞬态重试白名单**（Actions 与本地 `pnpm release` 共用）：仅匹配 `TLOG_CREATE_ENTRY_ERROR`（Sigstore 透明日志上传失败，含 5xx/409/超时/传输中断）、npm registry 5xx（`E500`/`E502`/`E503`/`E504` 或明确 HTTP 5xx）、限流（`E429` 或明确 HTTP 429）及明确瞬时网络中断（`ECONNRESET`/`ETIMEDOUT`/`EAI_AGAIN`/`ENOTFOUND`/`EPIPE`/`socket hang up`/`fetch failed`）。默认每包最多自动重试 2 次（退避 `5s → 15s`），每次重试前强制先查询 npm 版本列表：
+  - 目标版本已出现在 npm 时不再重复 `npm publish`，改核验已发布 tarball 的规范化 `treeDigest`（一致则继续下一包，不一致直接原样抛出 `releasePackageMismatch` 硬停机）；
+  - 目标版本未出现在 npm 时重新校验 live source binding 与全组渠道版本未领先后再重试；若查询 npm 失败则立即停机，不在远端状态不明时盲目再写；
+  - 若重试因读缓存延迟撞上 `E403` / 不可重复发布同版本错误，执行有界只读可见性核验（摘要匹配则收敛，不匹配或超时则停机）。
+  - 非白名单错误（`E400`/`E401`/`E403`/`E404`/`E422`/`EOTP`/`EPUBLISHCONFLICT`/`releasePackageMismatch`、干跑或本地校验失败）首次即停，绝不重试。
+- **上下文感知恢复提示**：本地运行继续提示 `pnpm release -- --repair-cli` / `--repair-cli-tag`；Actions 运行提示优先在原失败运行点击 `Re-run failed jobs`，并给出跨 Run 手动命令 `gh workflow run release-cli.yml --ref main -f mode=repair-cli -f tag=<tag>`（tag 失败为 `mode=repair-cli-tag`）。
 
 #### 6.1.1 普通恢复必须提升版本（Bump Version）
 
-- **铁律**：若 CLI 或 npm 发布失败或结果不确定，普通发布必须提升版本号，严禁在未进入显式修复模式下直接重跑同一候选版本。
+- **铁律**：若 CLI 或 npm 发布失败或结果不确定，本地普通发布（`pnpm release`）与跨 Actions Run 的普通触发必须提升版本号或走显式修复，严禁绕过对账重跑同一候选版本；仅同一次 Actions Run 的 `Re-run failed jobs` 允许自动切入绑定原始证据的 `same-run-repair`。
 - beta CLI 的普通恢复是用相同轴重新运行 `pnpm release`；工具保留稳定 target，自动选择下一个 beta，并重新准备和发布五包整组。稳定 CLI 仍需指定 `--cli-bump`。
 
 #### 6.1.2 本地显式修复（Explicit Repair）
@@ -254,9 +261,14 @@ pnpm release -- beta --all --cli-bump patch --catalog-bump patch --plugin <plugi
 
 #### 6.1.3 Actions 上的修复操作
 
-- CLI 部分成功时，在 `Release CLI` Actions 中选择 `repair-cli` 并填写原源码 tag。
-- 若遇 Sigstore/Rekor 透明日志故障导致 `TLOG_CREATE_ENTRY_ERROR`，可在 `repair-cli` 手动触发时勾选 `disable_provenance`（默认关闭，仅 `repair-cli` 允许）：继续走 OIDC Trusted Publishing，仅通过 `NPM_CONFIG_PROVENANCE=false` 跳过当次 provenance 生成，自动发布与默认修复仍保持开启。
-- 若五包均已发布且指纹一致、仅缺完成 tag，使用 `repair-cli-tag`。
+- **同 Run 一键重跑（首选）**：当 `Release CLI` 的 `publish` 作业因瞬态故障重试耗尽或其他可恢复原因失败后，直接在该失败运行页点击 `Re-run failed jobs`。工作流跳过已通过的验证矩阵，自动识别同 Run 发布历史并切入 `same-run-repair`，按原不可变候选逐包核验已有包、按拓扑序补发缺失包、幂等补推 `cli-v<version>`，完成后下游 `catalog` 作业自动接续同批 Catalog。
+- **跨 Run 显式修复**：跨不同运行不会静默自动修复；若需另起新运行修复，或在 Sigstore/Rekor 持续故障下启用应急 `disable_provenance`，在 `main` 上触发 `workflow_dispatch`（失败日志会打印精确命令）：
+  ```sh
+  gh workflow run release-cli.yml --ref main -f mode=repair-cli -f tag=<release/cli/v...>
+  ```
+- 若遇 Sigstore/Rekor 透明日志故障导致 `TLOG_CREATE_ENTRY_ERROR` 且内置退避重试耗尽，可在 `repair-cli` 手动触发时勾选 `disable_provenance`（默认关闭，仅 `repair-cli` 允许）：继续走 OIDC Trusted Publishing，仅通过 `NPM_CONFIG_PROVENANCE=false` 跳过当次 provenance 生成，自动发布与默认修复仍保持开启。
+- 若五包均已发布且指纹一致、仅缺完成 tag，使用 `mode=repair-cli-tag`（`gh workflow run release-cli.yml --ref main -f mode=repair-cli-tag -f tag=<release/cli/v...>`）。
+- **验证矩阵复用与 `final-*` 门禁**：显式修复（`repair-cli` / `repair-cli-tag`）或全量重跑命中已保存恢复包且受信任历史 attempt 已全量通过必需验证时，在 `prepare` 下载并校验归档 SHA-256 后跳过重复的 `plugin-tests`、6 平台 `smoke` 与 `minimum-node` 作业；任一验证证据缺失或 API 报错即回退全量矩阵。被前置拦截而未进入远端发布的运行不产出 `final_digest`，工作流自动跳过 `final-cli-*` 暂存与上传。
 
 ---
 
@@ -268,7 +280,7 @@ Catalog 发布使用版本作用域的 Publication Journal 状态机（`.aw/publ
 
 1. **同计划恢复命令**：
    - 本地已有待恢复的 Catalog plan 时，使用原渠道的 `pnpm release <beta|release> --catalog` 续跑。命令核验原 prepared descriptor、五包和 journal，并使用原工具验证同一 plan，不再查询浮动标签。
-   - 在 Actions 中选择 `resume` 工作流并填写原 tag，继续原 plan。
+   - 在 Actions 中选择 `resume` 工作流并填写原 tag，继续原 plan；当受信任历史 attempt 已全量通过 `prepare` 与 7 项候选 smoke 时，`prepare` 校验归档 SHA-256 后直接跳过重复 smoke 矩阵进入发布。
    - 若同批 CLI 尚未完成，先用 `--repair-cli` 或 `--repair-cli-tag` 修复 CLI，再恢复 Catalog；完成检查失败会保留原 CLI repair 材料。
 2. **改动计划必须提升版本**：
    若修改了源码、调整了插件列表或重新打包生成了不同 Plan，必须提升 Catalog 版本号。若要同时发布新 CLI 或修改插件，先提升 Catalog version，再使用 `--all` 或 `--plugin` 创建新候选。
@@ -287,7 +299,7 @@ Catalog 发布使用版本作用域的 Publication Journal 状态机（`.aw/publ
 为确保发版自动化在真实网络中断或部分失败时能够可靠收敛，发布相关测试采用严格的环境隔离与风险分层：
 
 - **隔离测试环境**：发布自动化测试一律使用本地 bare Git remote 与假 GitHub API 桩（fake GitHub API），**严禁写真实 `origin`，严禁访问真实 official 远端或真实 npm registry**。
-- **覆盖范围**：必须全面覆盖参数互斥、白名单元数据 commit、所选轴远端隔离、空远端首个 beta 候选、所选轴无候选短路、注解 CLI tag 的创建/幂等补发/冲突拒绝、以及 Catalog publication journal 的状态流转。
+- **覆盖范围**：必须全面覆盖参数互斥、白名单元数据 commit、所选轴远端隔离、空远端首个 beta 候选、所选轴无候选短路、单包瞬态重试白名单与脱敏 stderr 截断、注解 CLI tag 的创建/幂等补发/冲突拒绝、Actions 同 Run 自动对账恢复与跨 Run 拦截、`final_digest` 上传门禁、不可变候选验证复用及工作流 YAML 合同同步、以及 Catalog publication journal 的状态流转。
 - **发布风险到最低证据映射表**：
 
 | 发布风险场景 | 最低验证层级与证据要求 |

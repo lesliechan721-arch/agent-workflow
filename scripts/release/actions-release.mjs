@@ -216,22 +216,40 @@ async function publishCandidate(args, options) {
       ...options, from: path.join(root, 'cli'), expectedSourceHead: candidate.candidateHead,
       expectedVersion: candidate.version, expectedDescriptorDigest: candidate.descriptorDigest,
     });
+    let enteredPublication = false;
     const publication = { ...options, portable: true, portableBinding: binding.portableBinding,
-      expectedDescriptorDigest: candidate.descriptorDigest, npmCommand: 'npm' };
+      expectedDescriptorDigest: candidate.descriptorDigest, npmCommand: 'npm',
+      recoveryContext: { surface: 'actions', tag: candidate.tag },
+      onCliPublicationEntered: () => { enteredPublication = true; } };
+    let repairCli = args['repair-cli'];
+    if (!repairCli && !args['repair-cli-tag']) {
+      const { resolveCliPublicationMode } = await import('./actions-inspection.mjs');
+      const decision = await resolveCliPublicationMode(candidate, options);
+      if (decision.mode === 'reject-cross-run') {
+        throw new Error(`Run ${decision.blockingRunId} attempt ${decision.blockingAttempt} already entered publication. ` +
+          `To repair this candidate, use gh workflow run release-cli.yml --ref main -f mode=repair-cli -f tag=${candidate.tag}`);
+      }
+      if (decision.mode === 'same-run-repair') {
+        (options.log ?? console.log)(`Run ${decision.previousRunId} attempt ${decision.previousAttempt} entered publication. Switching to same-run-repair.`);
+        repairCli = true;
+      }
+    }
     try {
-      if (args['repair-cli']) await service.repairPreparedCliRelease(publication);
+      if (repairCli) await service.repairPreparedCliRelease(publication);
       else if (args['repair-cli-tag']) {
         const { assertPublishedCliArtifactsMatch, ensureCliTag } = await import('./cli-git-tag.mjs');
         await service.assertPreparedCliAttempt(binding.descriptor, options);
         await assertPublishedCliArtifactsMatch(binding.root, binding.descriptor, publication);
+        enteredPublication = true;
         await ensureCliTag(candidate.version, candidate.candidateHead, publication);
       } else {
-        const { assertFirstPublication } = await import('./actions-inspection.mjs');
-        await assertFirstPublication(candidate, options);
         await service.publishPreparedRelease({ ...publication, initialAttemptDigest: candidate.intentDigest });
       }
     } finally {
-      await saveFinal(root, candidate, options);
+      if (enteredPublication) {
+        const attempt = await service.assertPreparedCliAttempt(binding.descriptor, options);
+        if (attempt.publicationStarted === true) await saveFinal(root, candidate, options);
+      }
     }
   } else {
     // The publisher is loaded from the saved tooling packages. A fresh runner
@@ -331,14 +349,16 @@ export async function runActionsRelease(argv = process.argv.slice(2), supplied =
   const candidate = await candidateFor(args, options);
   if (args.command === 'complete-batch') return completeBatch(candidate, options);
   if (args.command === 'inspect') {
-    const { readRemoteCompletion, findRecoveryArtifact, canReuseMainCi } = await import('./actions-inspection.mjs');
+    const { readRemoteCompletion, releaseRuns, findRecoveryArtifact, canReuseCandidateVerification, canReuseMainCi } = await import('./actions-inspection.mjs');
     const completed = await readRemoteCompletion(candidate, options);
+    const history = completed ? null : { ...options, runs: await releaseRuns(candidate, options), artifactsByRun: new Map() };
     const recovery = completed ? { recovery_run: '', recovery_artifact: '', recovery_digest: '', recovery_archive: 'candidate.tar' }
-      : await findRecoveryArtifact(candidate, options);
+      : await findRecoveryArtifact(candidate, history);
+    const recoveryVerified = !completed && recovery.recovery_artifact !== '' && await canReuseCandidateVerification(candidate, recovery, history);
     const reuseMainCi = !completed && recovery.recovery_artifact === '' && await canReuseMainCi(candidate, options);
-    await summary({ ...candidate, completed, ...recovery, reuseMainCi }, options);
+    await summary({ ...candidate, completed, ...recovery, reuseMainCi, recoveryVerified }, options);
     const batch = candidate.product === 'catalog' && !completed ? await batchCli(candidate, options) : null;
-    return outputs({ ...recovery, ...(batch ? { cli_recovery_run: batch.recovery.recovery_run, cli_recovery_artifact: batch.recovery.recovery_artifact, cli_recovery_digest: batch.recovery.recovery_digest, cli_recovery_archive: batch.recovery.recovery_archive } : {}), completed: String(completed), version: candidate.version, reuse_main_ci: String(reuseMainCi) }, options);
+    return outputs({ ...recovery, ...(batch ? { cli_recovery_run: batch.recovery.recovery_run, cli_recovery_artifact: batch.recovery.recovery_artifact, cli_recovery_digest: batch.recovery.recovery_digest, cli_recovery_archive: batch.recovery.recovery_archive } : {}), completed: String(completed), version: candidate.version, reuse_main_ci: String(reuseMainCi), recovery_verified: String(recoveryVerified) }, options);
   }
   if (args.command === 'prepare') return prepareCandidate(candidate, options);
   return publishCandidate(args, options);

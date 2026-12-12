@@ -4,7 +4,7 @@ import {
   COMMAND_RUNTIME_CONFIG_READER,
   canonicalizeIdentityValue,
   type InstalledCommandProducer,
-  type PlatformName,
+  type PlatformTarget,
   type PluginConfigValue,
   type ProducerIdentity,
 } from '@lesliechan721/aw-plugin-core/manifest';
@@ -18,7 +18,7 @@ export const COMMAND_RUNTIME_CONFIG_DIRECTORY = '.aw/runtime-config';
 const SNAPSHOT_KIND = 'aw-command-runtime-config';
 
 type RuntimeConfigTarget =
-  | { scope: 'platform'; platform: PlatformName }
+  | { scope: 'platform'; platform: PlatformTarget }
   | { scope: 'common'; platform: null };
 
 export type CommandRuntimeConfigContext = RuntimeConfigTarget & {
@@ -37,7 +37,7 @@ export type CommandRuntimeConfigSnapshot = RuntimeConfigTarget & {
   effectiveValues: Record<string, PluginConfigValue>;
 };
 
-export function commandRuntimeConfigSnapshotPath(platform: PlatformName | null): string {
+export function commandRuntimeConfigSnapshotPath(platform: PlatformTarget | null): string {
   return `${COMMAND_RUNTIME_CONFIG_DIRECTORY}/${platform ?? 'common'}.json`;
 }
 
@@ -84,7 +84,7 @@ async function readRegularConfigFile(root: string, relative: string): Promise<Bu
 }
 
 export async function readManagedCommandRuntimeConfigSnapshot(
-  resourceRoot: string, record: InstalledCommandProducer, platform: PlatformName | null,
+  resourceRoot: string, record: InstalledCommandProducer, platform: PlatformTarget | null,
 ): Promise<CommandRuntimeConfigSnapshot> {
   const keys = record.runtimeConfigKeys;
   const scope = platform === null ? 'common' : 'platform';
@@ -113,7 +113,7 @@ export async function readManagedCommandRuntimeConfigSnapshot(
 }
 
 export async function validateManagedCommandRuntimeConfigFiles(
-  resourceRoot: string, record: InstalledCommandProducer, platform?: PlatformName | null,
+  resourceRoot: string, record: InstalledCommandProducer, platform?: PlatformTarget | null,
 ): Promise<void> {
   if (!record.runtimeConfigKeys) return;
   const platforms = platform === undefined

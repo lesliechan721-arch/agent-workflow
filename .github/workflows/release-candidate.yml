@@ -71,6 +71,7 @@ jobs:
     outputs:
       completed: ${{ steps.inspect.outputs.completed }}
       reuse_main_ci: ${{ steps.inspect.outputs.reuse_main_ci }}
+      recovery_verified: ${{ steps.inspect.outputs.recovery_verified }}
       artifact_id: ${{ steps.upload.outputs.artifact-id || steps.inspect.outputs.recovery_artifact }}
       artifact_run: ${{ steps.upload.outputs.artifact-id && github.run_id || steps.inspect.outputs.recovery_run }}
       archive_name: ${{ steps.inspect.outputs.recovery_archive || 'candidate.tar' }}
@@ -204,7 +205,7 @@ jobs:
 
   plugin-tests:
     needs: prepare
-    if: inputs.product == 'cli' && needs.prepare.outputs.completed != 'true' && needs.prepare.outputs.reuse_main_ci != 'true'
+    if: inputs.product == 'cli' && needs.prepare.outputs.completed != 'true' && needs.prepare.outputs.reuse_main_ci != 'true' && needs.prepare.outputs.recovery_verified != 'true'
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -262,7 +263,7 @@ jobs:
           shard: ${{ matrix.shard }}
   smoke:
     needs: prepare
-    if: needs.prepare.outputs.completed != 'true'
+    if: needs.prepare.outputs.completed != 'true' && needs.prepare.outputs.recovery_verified != 'true'
     name: ${{ matrix.os }} ${{ matrix.arch }} / Node 24 candidate smoke
     strategy:
       fail-fast: false
@@ -319,7 +320,7 @@ jobs:
 
   minimum-node:
     needs: prepare
-    if: needs.prepare.outputs.completed != 'true'
+    if: needs.prepare.outputs.completed != 'true' && needs.prepare.outputs.recovery_verified != 'true'
     name: Linux x64 / Node 22.0.0 minimum candidate smoke
     runs-on: ubuntu-24.04
     timeout-minutes: 30

@@ -312,6 +312,7 @@ export async function qualifyShippedCatalog({ staticOnly = false } = {}) {
                 platform,
                 scope: unit.renderScope.kind,
                 configValues: resolvedRenderConfig?.values ?? {},
+                platformCapabilities: capabilities,
               });
               for (const component of components.filter(c => c.kind === 'skill')) {
                 const staged = declared.get(component.name);

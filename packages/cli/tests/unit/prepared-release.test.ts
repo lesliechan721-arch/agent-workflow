@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   assertTrackedHeadClean,
+  classifyTransientNpmPublishFailure,
+  markPreparedCliAttempt,
   prepareLocalRelease,
   publishPreparedRelease,
   repairPreparedCliRelease,
@@ -729,6 +731,319 @@ describe('local prepared release', () => {
     expect(verify).not.toHaveBeenCalled();
   });
 
+  it('backs off before checking npm and retries only a still-missing package', async () => {
+    const fixture = await publicationFixture({ cli: true, catalog: false });
+    const events: string[] = [];
+    let attempts = 0;
+    await publishPreparedRelease({
+      ...publishOptions(fixture),
+      sleep: async (ms: number) => { events.push(`wait ${ms}`); },
+      readPackageVersions: async (name: string) => {
+        if (attempts > 0) events.push(`read ${name}`);
+        return [];
+      },
+      runNpmCommand: async (_command: string, args: string[]) => {
+        if (path.basename(args[1]!) !== 'windows-x64.tgz') return;
+        events.push('publish');
+        attempts++;
+        if (attempts <= 2) throw Object.assign(new Error('npm publish failed'), {
+          stderr: attempts === 1 ? 'npm error TLOG_CREATE_ENTRY_ERROR: 409' : 'npm error code E429',
+        });
+      },
+    });
+    const read = 'read @lesliechan721/aw-windows-job-win32-x64';
+    expect(events).toEqual(['publish', 'wait 5000', read, 'publish', 'wait 15000', read, 'publish']);
+  });
+
+  it('recognizes only explicit npm, HTTP, tlog and network failure diagnostics', () => {
+    for (const status of [429, 500, 502, 503, 504]) {
+      for (const diagnostic of [`npm error code E${status}`, `HTTP/1.1 ${status}`, `HTTP status: ${status}`]) {
+        expect(classifyTransientNpmPublishFailure({ stderr: diagnostic }), diagnostic)
+          .toBe(status === 429 ? 'registry-rate-limit' : 'registry-server-error');
+      }
+    }
+    for (const diagnostic of ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'ENOTFOUND', 'EPIPE', 'socket hang up', 'fetch failed']) {
+      expect(classifyTransientNpmPublishFailure(new Error(diagnostic))).toBe('network-transient');
+    }
+    expect(classifyTransientNpmPublishFailure({ stderr: 'TLOG_CREATE_ENTRY_ERROR: HTTP 409' })).toBe('tlog-server-error');
+    expect(classifyTransientNpmPublishFailure({ stderr: 'npm error 503 Service Unavailable - PUT https://example.test/pkg' }))
+      .toBe('registry-server-error');
+    expect(classifyTransientNpmPublishFailure({
+      stderr: 'Proxy: HTTP/1.1 200 Connection Established\nnpm error 503 Service Unavailable - PUT https://example.test/pkg',
+    })).toBe('registry-server-error');
+    expect(classifyTransientNpmPublishFailure({ stderr: 'HTTP/1.1 200 OK\nHTTP 503 Service Unavailable' }))
+      .toBe('registry-server-error');
+    expect(classifyTransientNpmPublishFailure({ stderr: 'HTTP/1.1 302 Found\nHTTP/1.1 502 Bad Gateway' }))
+      .toBe('registry-server-error');
+    expect(classifyTransientNpmPublishFailure(Object.assign(new Error('npm error code E503'), { stderr: '' })))
+      .toBe('registry-server-error');
+    for (const diagnostic of [
+      'invalid file /tmp/503/429.tgz at localhost:500', 'failed to load /tmp/EPIPE/file',
+      'invalid checksum E503.txt', 'ENOENT /tmp/TLOG_CREATE_ENTRY_ERROR/report', 'HTTP 501 Not Implemented', 'HTTP 5030', '503 bytes written',
+      'npm error code E401\nfetch failed', 'HTTP 403 Forbidden: fetch failed', 'dry-run is enabled',
+      'npm warn retry ECONNRESET\nnpm error code ENEEDAUTH\nnpm error need auth',
+      'npm warn retry: HTTP 503 Service Unavailable\nnpm error 403 Forbidden - PUT https://example.test/pkg',
+      'attempt 1: HTTP/1.1 503\nattempt 2: HTTP/1.1 403',
+      '<redacted> E403 fetch failed',
+      'Invalid token E401 (fetch failed)',
+      'npm error Invalid token E401\nnpm error network socket hang up',
+    ]) {
+      expect(classifyTransientNpmPublishFailure(new Error(diagnostic)), diagnostic).toBeNull();
+    }
+    expect(classifyTransientNpmPublishFailure({ code: 'releasePackageMismatch', stderr: 'npm error code E503' })).toBeNull();
+    expect(classifyTransientNpmPublishFailure({ code: 'ENOENT', message: 'fetch failed' })).toBeNull();
+    expect(classifyTransientNpmPublishFailure(null)).toBeNull();
+  });
+
+  it('recognizes ERR_PNPM_FETCH_404 through captureCommand and pnpm view --json E404 as absent packages', async () => {
+    await expect(resolvePreparedCandidates('beta', targets, {
+      axes: { cli: true, catalog: false },
+      registryUrl: 'http://127.0.0.1:1',
+      captureCommand: () => captureCommand(process.execPath, [
+        '-e',
+        'process.stderr.write("ERR_PNPM_FETCH_404 GET http://127.0.0.1:1/@lesliechan721/aw: Not Found\\n"); process.exit(1);',
+      ]),
+    })).resolves.toEqual({ cli: '1.2.0-beta.1', catalog: null });
+
+    const json404 = JSON.stringify({
+      error: {
+        code: 'E404',
+        summary: 'Not Found - GET http://127.0.0.1:1/@lesliechan721%2faw - Not found',
+      },
+    }, null, 2);
+    await expect(resolvePreparedCandidates('beta', targets, {
+      axes: { cli: true, catalog: false },
+      registryUrl: 'http://127.0.0.1:1',
+      captureCommand: async () => { throw new Error(`${json404}\nCommand failed: pnpm view (exit code 1)`); },
+    })).resolves.toEqual({ cli: '1.2.0-beta.1', catalog: null });
+  });
+
+  it.each(['E400', 'E401', 'E403', 'E404', 'E422', 'EOTP', 'EPUBLISHCONFLICT', 'releasePackageMismatch'])(
+    'stops immediately on initial %s without a retry or verification', async (code) => {
+      const fixture = await publicationFixture({ cli: true, catalog: false });
+      const failure = Object.assign(new Error(`npm error code ${code}`), { code });
+      const runNpmCommand = vi.fn().mockRejectedValue(failure);
+      const sleep = vi.fn();
+      const assertPublishedPackageMatches = vi.fn();
+      const result = publishPreparedRelease({ ...publishOptions(fixture), runNpmCommand, sleep, assertPublishedPackageMatches });
+      if (code === 'releasePackageMismatch') await expect(result).rejects.toBe(failure);
+      else await expect(result).rejects.toThrow('pnpm release -- --repair-cli');
+      expect(runNpmCommand).toHaveBeenCalledTimes(1);
+      expect(sleep).not.toHaveBeenCalled();
+      expect(assertPublishedPackageMatches).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['E401', 'E403', 'EOTP'])('propagates a definite repair refusal (%s) without a remote probe', async (code) => {
+    const fixture = await publicationFixture({ cli: true, catalog: false });
+    const options = publishOptions(fixture);
+    await markPreparedCliAttempt(options);
+    const verify = vi.fn();
+    const writes = vi.fn().mockRejectedValue(new Error(`npm error code ${code}`));
+    await expect(repairPreparedCliRelease({
+      ...options, runNpmCommand: writes, assertPublishedPackageMatches: verify,
+    })).rejects.toThrow('pnpm release -- --repair-cli');
+    expect(writes).toHaveBeenCalledOnce();
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  it.each(['match', 'mismatch'] as const)('reconciles a visible version after a lost publish response (%s)', async (outcome) => {
+    const fixture = await publicationFixture({ cli: true, catalog: false });
+    const first = fixture.descriptor.npm!.packages[0]!;
+    const writes: string[] = [];
+    const mismatch = Object.assign(new Error('different files'), { code: 'releasePackageMismatch' });
+    const verify = vi.fn(async () => { if (outcome === 'mismatch') throw mismatch; });
+    const result = publishPreparedRelease({
+      ...publishOptions(fixture), sleep: async () => undefined,
+      readPackageVersions: async (name: string) => writes.length && name === first.name ? ['1.2.0'] : [],
+      assertPublishedPackageMatches: verify,
+      runNpmCommand: async (_command: string, args: string[]) => {
+        writes.push(path.basename(args[1]!));
+        if (writes.length === 1) throw new Error('npm error code E503');
+      },
+    });
+    if (outcome === 'mismatch') await expect(result).rejects.toBe(mismatch);
+    else await expect(result).resolves.toBe(fixture.descriptor);
+    expect(writes).toEqual(outcome === 'mismatch' ? ['windows-x64.tgz'] :
+      fixture.descriptor.npm!.packages.map((entry) => path.basename(entry.path)));
+    expect(verify.mock.calls).toEqual([[first.name, '1.2.0', expect.any(String),
+      path.join(fixture.root, first.path), expect.any(Object)]]);
+  });
+
+  it.each(['publish', 'repair'] as const)('uses bounded visibility retry and recovery hints after post-backoff version appearance (%s)', async (mode) => {
+    const fixture = await publicationFixture({ cli: true, catalog: false });
+    const first = fixture.descriptor.npm!.packages[0]!;
+    const options = publishOptions(fixture);
+    if (mode === 'repair') await markPreparedCliAttempt(options);
+    const invoke = mode === 'repair' ? repairPreparedCliRelease : publishPreparedRelease;
+    let publishCalls = 0;
+    let verifyCalls = 0;
+    await invoke({
+      ...options,
+      recoveryContext: { surface: 'actions', tag: 'release/cli/v1.2.0' },
+      sleep: async () => undefined,
+      visibilityTimeoutMs: 20,
+      visibilityRetryMs: 5,
+      waitForVisibility: async () => undefined,
+      readPackageVersions: async (name: string) => publishCalls > 0 && name === first.name ? ['1.2.0'] : [],
+      assertPublishedPackageMatches: async () => {
+        verifyCalls += 1;
+        if (verifyCalls === 1) throw new Error('npm error code E404 (CDN propagation lag)');
+      },
+      runNpmCommand: async () => {
+        publishCalls += 1;
+        if (publishCalls === 1) throw Object.assign(new Error('fail'), { stderr: 'npm error code E503' });
+      },
+    });
+    expect(verifyCalls).toBe(2);
+
+    const exhaustedFixture = await publicationFixture({ cli: true, catalog: false });
+    const exhaustedOptions = publishOptions(exhaustedFixture);
+    if (mode === 'repair') await markPreparedCliAttempt(exhaustedOptions);
+    let clock = 0;
+    let exhaustedPublishes = 0;
+    await expect(invoke({
+      ...exhaustedOptions,
+      recoveryContext: { surface: 'actions', tag: 'release/cli/v1.2.0' },
+      sleep: async () => undefined,
+      now: () => clock,
+      visibilityTimeoutMs: 10,
+      visibilityRetryMs: 5,
+      waitForVisibility: async (ms: number) => { clock += ms; },
+      readPackageVersions: async (name: string) => exhaustedPublishes > 0 && name === first.name ? ['1.2.0'] : [],
+      assertPublishedPackageMatches: async () => { throw new Error('npm error code E404'); },
+      runNpmCommand: async () => {
+        exhaustedPublishes += 1;
+        throw Object.assign(new Error('fail'), { stderr: 'npm error code E503' });
+      },
+    })).rejects.toThrow(/Registry verification failed.*E404.*Re-run failed jobs.*gh workflow run release-cli\.yml/u);
+  });
+
+  it('fails immediately on explicit non-duplicate retry 403 refusal without visibility wait and preserves 403 diagnostics', async () => {
+    const fixture = await publicationFixture({ cli: true, catalog: false });
+    let clock = 0;
+    const verify = vi.fn(async () => { throw new Error('npm error code E404'); });
+    const noticePreamble = Array.from({ length: 12 }, (_, i) => `npm notice file-${i} ${'a'.repeat(50)}`).join('\n');
+    const writes = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('fail'), { stderr: 'npm error code TLOG_CREATE_ENTRY_ERROR' }))
+      .mockRejectedValueOnce(Object.assign(new Error('fail'), {
+        stderr: [
+          noticePreamble,
+          'npm error code E403',
+          'npm error 403 Forbidden - PUT https://user:secret-password@registry.example/@pkg - Two-factor authentication or granular access token with bypass 2fa enabled is required',
+          'npm error A complete log of this run can be found in: /tmp/debug.log',
+        ].join('\n'),
+      }));
+    const failure = await publishPreparedRelease({
+      ...publishOptions(fixture),
+      recoveryContext: { surface: 'actions', tag: 'release/cli/v1.2.0' },
+      sleep: async () => undefined,
+      now: () => clock,
+      visibilityTimeoutMs: 20,
+      visibilityRetryMs: 5,
+      waitForVisibility: async (ms: number) => { clock += ms; },
+      assertPublishedPackageMatches: verify,
+      runNpmCommand: writes,
+    }).then(() => { throw new Error('expected 403 failure'); }, (error) => error);
+    expect(failure.message).toMatch(/403 Forbidden.*Two-factor authentication.*Re-run failed jobs.*gh workflow run release-cli\.yml/u);
+    expect(failure.message).not.toContain('npm notice');
+    expect(failure.message).not.toContain('secret-password');
+    expect(writes).toHaveBeenCalledTimes(2);
+    expect(verify).not.toHaveBeenCalled();
+    expect(clock).toBe(0);
+  });
+
+  it.each(['versions', 'channel', 'source'] as const)('halts repair when the retry %s check fails', async (gate) => {
+    const fixture = await publicationFixture({ cli: true, catalog: false });
+    const options = publishOptions(fixture);
+    await markPreparedCliAttempt(options);
+    const writes = vi.fn().mockRejectedValue(new Error('ECONNRESET'));
+    const verify = vi.fn();
+    const unavailable = new Error('version query unavailable');
+    const result = repairPreparedCliRelease({
+      ...options, runNpmCommand: writes, sleep: async () => undefined, assertPublishedPackageMatches: verify,
+      readPackageVersions: async () => {
+        if (writes.mock.calls.length && gate === 'versions') throw unavailable;
+        return [];
+      },
+      readPackageChannelVersion: async () => writes.mock.calls.length && gate === 'channel' ? '1.2.1' : null,
+      resolveHead: async () => writes.mock.calls.length && gate === 'source' ? 'b'.repeat(40) : head,
+    });
+    if (gate === 'versions') await expect(result).rejects.toBe(unavailable);
+    else await expect(result).rejects.toThrow(gate === 'channel' ? 'newer version' : 'HEAD changed');
+    expect(writes).toHaveBeenCalledTimes(1);
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  it.each(['versions', 'channel'])('does not treat an E404 path in a failed %s query as an absent version', async (query) => {
+    const fixture = await publicationFixture({ cli: true, catalog: false });
+    const options = publishOptions(fixture);
+    await markPreparedCliAttempt(options);
+    const unavailable = new Error('request to https://registry.example/E404/cache failed: network unavailable');
+    const writes = vi.fn().mockRejectedValueOnce(new Error('socket hang up'));
+    await expect(repairPreparedCliRelease({
+      ...options, readPackageVersions: undefined, readPackageChannelVersion: undefined,
+      runNpmCommand: writes, sleep: async () => undefined,
+      captureCommand: async (_command: string, args: string[]) => {
+        const versions = args[2] === 'versions';
+        if (writes.mock.calls.length && versions === (query === 'versions')) throw unavailable;
+        return { stdout: versions ? '[]' : '"1.1.0"' };
+      },
+    })).rejects.toBe(unavailable);
+    expect(writes).toHaveBeenCalledOnce();
+  });
+
+  it.each(['match', 'mismatch', 'timeout', 'stalled clock'] as const)('resolves a retry version conflict with bounded read-only verification (%s)', async (outcome) => {
+    const fixture = await publicationFixture({ cli: true, catalog: false });
+    const options = publishOptions(fixture);
+    await markPreparedCliAttempt(options);
+    let clock = 0;
+    const writes = vi.fn().mockRejectedValueOnce(new Error('EPIPE'))
+      .mockRejectedValueOnce(new Error(outcome === 'match' ? 'cannot publish over the previously published versions' : 'npm error code E403'))
+      .mockResolvedValue(undefined);
+    const mismatch = Object.assign(new Error('different tarball'), { code: 'releasePackageMismatch' });
+    const verify = vi.fn(async () => {
+      if (outcome === 'mismatch') throw mismatch;
+      if (clock === 0 || outcome === 'timeout') throw new Error('E404');
+    });
+    const waits: number[] = [];
+    const result = repairPreparedCliRelease({
+      ...options, runNpmCommand: writes, sleep: async () => undefined, assertPublishedPackageMatches: verify,
+      now: () => clock, visibilityTimeoutMs: 7, visibilityRetryMs: 4,
+      waitForVisibility: async (ms: number) => {
+        if (outcome !== 'stalled clock') clock += ms;
+        waits.push(ms);
+        if (waits.length > 2) throw new Error('registry wait exceeded its budget');
+      },
+    });
+    if (outcome === 'match') await expect(result).resolves.toBeUndefined();
+    else if (outcome === 'mismatch') await expect(result).rejects.toBe(mismatch);
+    else await expect(result).rejects.toThrow(/Registry verification failed.*E404.*after publish error:.*E403.*pnpm release -- --repair-cli/u);
+    expect(waits).toEqual(outcome === 'match' ? [4] : outcome === 'mismatch' ? [] : [4, 3]);
+    expect(verify).toHaveBeenCalledTimes(outcome === 'mismatch' ? 1 : 2);
+    expect(writes).toHaveBeenCalledTimes(outcome === 'match' ? 6 : 2);
+  });
+
+  it.each(['publish', 'repair'] as const)('gives executable local and Actions guidance after an uncertain %s', async (mode) => {
+    for (const surface of ['local', 'actions']) {
+      const fixture = await publicationFixture({ cli: true, catalog: false });
+      const options = publishOptions(fixture);
+      if (mode === 'repair') await markPreparedCliAttempt(options);
+      const invoke = mode === 'repair' ? repairPreparedCliRelease : publishPreparedRelease;
+      const tag = 'release/cli/v1.2.0';
+      const result = invoke({
+        ...options, recoveryContext: { surface, tag },
+        runNpmCommand: async () => { throw new Error('unknown upload result'); },
+        assertPublishedPackageMatches: async () => { throw new Error('registry unavailable'); },
+      });
+      const error = await result.then(() => { throw new Error('expected publication failure'); }, (failure) => failure);
+      if (surface === 'actions') {
+        expect(error.message).toContain('Re-run failed jobs');
+        expect(error.message).toContain(`gh workflow run release-cli.yml --ref main -f mode=repair-cli -f tag=${tag}`);
+      } else expect(error.message).toContain('pnpm release -- --repair-cli');
+    }
+  });
+
   it('consumes a candidate before the first write and refuses a same-version retry', async () => {
     const fixture = await publicationFixture({ cli: true, catalog: false });
     const runCommand = vi.fn(async () => { throw new Error('uncertain'); });
@@ -789,6 +1104,30 @@ describe('local prepared release', () => {
       '@lesliechan721/aw-plugin-core',
     ]);
     expect(publishCliTag).toHaveBeenCalledOnce();
+    expect(JSON.parse(await fs.readFile(path.join(fixture.root, 'attempted.json'), 'utf8')).publicationStarted).toBe(true);
+  });
+
+  it('promotes legacy attempt without publicationStarted to true before tag push when all five packages already exist', async () => {
+    const fixture = await publicationFixture({ cli: true, catalog: false });
+    const attemptPath = path.join(fixture.root, 'attempted.json');
+    await fs.writeFile(attemptPath, JSON.stringify({
+      schemaVersion: 1,
+      targetsDigest: fixture.descriptor.source.targetsDigest,
+      candidates: { cli: fixture.descriptor.candidates.cli },
+      descriptorDigest: calculateCanonicalDigest(fixture.descriptor),
+    }));
+    const publishCliTag = vi.fn(async () => {
+      expect(JSON.parse(await fs.readFile(attemptPath, 'utf8')).publicationStarted).toBe(true);
+      return { version: fixture.descriptor.candidates.cli, sourceHead: fixture.descriptor.source.head, status: 'published' };
+    });
+    await repairPreparedCliRelease({
+      ...publishOptions(fixture),
+      readPackageVersions: async () => [fixture.descriptor.candidates.cli],
+      assertPublishedPackageMatches: async () => undefined,
+      runNpmCommand: vi.fn(),
+      publishCliTag,
+    });
+    expect(publishCliTag).toHaveBeenCalledOnce();
   });
 
   it('completes CLI repair without downloading newly published packages when npm propagation lags', async () => {
@@ -845,6 +1184,7 @@ describe('local prepared release', () => {
       descriptorDigest: calculateCanonicalDigest(fixture.descriptor),
     }));
     const probed: string[] = [];
+    const sleep = vi.fn(async () => undefined);
     const publishCliTag = vi.fn(async () => ({
       version: fixture.descriptor.candidates.cli,
       sourceHead: fixture.descriptor.source.head,
@@ -855,6 +1195,7 @@ describe('local prepared release', () => {
       ...publishOptions(fixture),
       readPackageVersions: async () => [],
       readPackageChannelVersion: async () => '1.1.9',
+      sleep,
       runNpmCommand: async (_command: string, args: string[]) => {
         if (path.basename(args[1]!) === 'eval.tgz') throw new Error('socket hang up');
       },
@@ -865,6 +1206,7 @@ describe('local prepared release', () => {
     })).resolves.toMatchObject({ status: 'published' });
 
     expect(probed).toEqual(['@lesliechan721/agent-skill-eval']);
+    expect(sleep.mock.calls).toEqual([[5000], [15000]]);
     expect(publishCliTag).toHaveBeenCalledOnce();
 
     const mismatch = Object.assign(new Error('Published package differs from candidate.'), { code: 'releasePackageMismatch' });

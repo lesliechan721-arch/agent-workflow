@@ -50,11 +50,24 @@ describe('CLI Git tag publisher', () => {
       return { stdout: '', stderr: '' };
     });
 
+    const options = { readRemoteTag: async () => null, readLocalTag: async () => null, runGit };
+    const tag = 'release/cli/v0.1.0-beta.1';
     await expect(ensureCliTag(version, sourceHead, {
-      readRemoteTag: async () => null,
+      ...options, recoveryContext: { surface: 'actions', tag },
+    })).rejects.toThrow(/Re-run failed jobs[\s\S]*gh workflow run release-cli.yml --ref main -f mode=repair-cli-tag -f tag=release\/cli\/v0\.1\.0-beta\.1/u);
+    await expect(ensureCliTag(version, sourceHead, options)).rejects.toThrow(/pnpm release -- --repair-cli-tag[\s\S]*connection closed/u);
+  });
+
+  it('gives tag recovery guidance when the remote cannot be read after a push', async () => {
+    const tag = `release/cli/v${version}`;
+    const result = ensureCliTag(version, sourceHead, {
+      recoveryContext: { surface: 'actions', tag },
+      readRemoteTag: vi.fn().mockResolvedValueOnce(null).mockRejectedValue(new Error('remote unavailable')),
       readLocalTag: async () => null,
-      runGit,
-    })).rejects.toThrow(/pnpm release -- --repair-cli-tag[\s\S]*connection closed/u);
+      runGit: async () => ({}),
+    });
+    await expect(result).rejects.toThrow('remote unavailable');
+    await expect(result).rejects.toThrow(`gh workflow run release-cli.yml --ref main -f mode=repair-cli-tag -f tag=${tag}`);
   });
 
   it('matches all five published CLI packages against the prepared artifacts before repair', async () => {

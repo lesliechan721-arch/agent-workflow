@@ -3,6 +3,7 @@ import path from 'node:path';
 import {
   assertPublishedPackageTarballMatchesCandidate,
   CLI_RELEASE_PACKAGES,
+  cliRecoveryHint,
   RELEASE_NETWORK_TIMEOUT_MS,
   assertValidVersion,
   repoRoot as defaultRepoRoot,
@@ -81,6 +82,16 @@ export async function assertCliTagAvailable(version, options = {}) {
 export async function ensureCliTag(version, sourceHead, options = {}) {
   assertValidVersion(version);
   assertSourceHead(sourceHead);
+  try {
+    return await publishCliTag(version, sourceHead, options);
+  } catch (error) {
+    const hint = cliRecoveryHint(options.recoveryContext, 'repair-cli-tag',
+      'Run pnpm release -- --repair-cli-tag with the unchanged prepared release.');
+    throw new Error(`CLI tag ${cliTagName(version)} could not be completed. ${hint}\n${error.message ?? error}`, { cause: error });
+  }
+}
+
+async function publishCliTag(version, sourceHead, options) {
   const readRemoteTag = options.readRemoteTag ?? readRemoteCliTag;
   const readLocalTag = options.readLocalTag ?? readLocalCliTag;
   const existingRemote = await readRemoteTag(version, options);
@@ -119,7 +130,6 @@ export async function ensureCliTag(version, sourceHead, options = {}) {
     }
     throw new Error(
       `CLI tag ${cliTagName(version)} push failed or its result is uncertain. ` +
-      'Run pnpm release -- --repair-cli-tag with the unchanged prepared release.\n' +
       (error instanceof Error ? error.message : String(error)),
       { cause: error },
     );
@@ -150,27 +160,39 @@ export async function assertPublishedCliArtifactsMatch(root, descriptor, options
   if (descriptor.npm.packages.map((entry) => entry.name).join('\n') !== [...CLI_PACKAGES.keys()].join('\n')) {
     throw new Error('Published CLI verification requires all five prepared packages.');
   }
+  await assertVisiblePublishedCliArtifacts(root, descriptor, descriptor.npm.packages, options);
+}
+
+export async function assertPublishedCliArtifact(root, descriptor, artifact, options) {
+  await (options.assertPublishedPackageMatches ?? assertPublishedPackageTarballMatchesCandidate)(
+    artifact.name, descriptor.candidates.cli, CLI_PACKAGES.get(artifact.name),
+    resolvePreparedPath(root, artifact.path), options,
+  );
+}
+
+export async function assertVisiblePublishedCliArtifacts(root, descriptor, artifacts, options) {
   const now = options.now ?? Date.now;
-  const deadline = now() + (options.visibilityTimeoutMs ?? RELEASE_NETWORK_TIMEOUT_MS);
+  let waitBudget = options.visibilityTimeoutMs ?? RELEASE_NETWORK_TIMEOUT_MS;
+  const deadline = now() + waitBudget;
   const wait = options.waitForVisibility ?? ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
   let checkingPackage;
   for (;;) {
     try {
-      for (const artifact of descriptor.npm.packages) {
+      for (const artifact of artifacts) {
         checkingPackage = artifact.name;
         if (now() >= deadline) throw new Error('Registry visibility deadline expired.');
-        await (options.assertPublishedPackageMatches ?? assertPublishedPackageTarballMatchesCandidate)(
-          artifact.name, descriptor.candidates.cli, CLI_PACKAGES.get(artifact.name),
-          resolvePreparedPath(root, artifact.path),
-          { ...options, visibilityDeadline: deadline, timeoutMs: Math.max(1, deadline - now()) },
-        );
+        await assertPublishedCliArtifact(root, descriptor, artifact, {
+          ...options, visibilityDeadline: deadline, timeoutMs: Math.max(1, deadline - now()),
+        });
       }
       return;
     } catch (error) {
       if (error?.code === 'releasePackageMismatch') throw error;
-      if (now() < deadline) {
-        await wait(Math.min(options.visibilityRetryMs ?? 2000, Math.max(1, deadline - now())));
-        if (now() < deadline) continue;
+      const delay = Math.min(Math.max(1, options.visibilityRetryMs ?? 2000), deadline - now(), waitBudget);
+      if (delay > 0) {
+        await wait(delay);
+        waitBudget -= delay;
+        if (now() < deadline && waitBudget > 0) continue;
       }
       throw new Error(`Registry verification failed for ${checkingPackage}@${descriptor.candidates.cli}: ${error.message}`, { cause: error });
     }

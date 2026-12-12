@@ -3,13 +3,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import {
-  assertPublishedPackageTarballMatchesCandidate,
   CLI_RELEASE_PACKAGES,
   WINDOWS_JOB_PACKAGE_NAMES,
   assertPublicPackageVersions,
   assertReleaseWorktreeClean,
   captureCommand,
   cliPackageJsonPath,
+  cliRecoveryHint,
   compareReleaseSemVer,
   computePackageTarballTreeDigest,
   corePackageJsonPath,
@@ -18,10 +18,12 @@ import {
   packCore,
   packEval,
   readPackageJson,
+  redactReleaseDiagnostic,
   releaseRoot,
   repoRoot as defaultRepoRoot,
   resolveRegistryUrl,
   resolveReleaseHead,
+  runCommand,
   withReleaseBuildSnapshot,
   writePackageJson,
 } from './common.mjs';
@@ -35,6 +37,8 @@ import {
 } from './catalog-publication.mjs';
 import {
   assertCliTagAvailable,
+  assertPublishedCliArtifact,
+  assertVisiblePublishedCliArtifacts,
   ensureCliTag,
 } from './cli-git-tag.mjs';
 import { calculateCanonicalDigest } from './release-model.mjs';
@@ -48,7 +52,6 @@ export const preparedReleaseRoot = path.join(releaseRoot, 'prepared');
 export const preparedDescriptorPath = path.join(preparedReleaseRoot, 'descriptor.json');
 export const releaseAttemptPath = path.join(releaseRoot, 'attempted.json');
 const CLI_PACKAGES = CLI_RELEASE_PACKAGES.map((entry) => entry.name);
-const CLI_PACKAGE_JSON_PATHS = CLI_RELEASE_PACKAGES.map((entry) => path.join(defaultRepoRoot, entry.relativePath));
 
 function digest(value) {
   return `sha256:${crypto.createHash('sha256').update(value).digest('hex')}`;
@@ -105,6 +108,7 @@ export async function assertPreparedCliAttempt(descriptor, options = {}) {
       'Cannot repair the CLI tag: the local attempt marker does not match the prepared release.',
     );
   }
+  return attempt;
 }
 
 async function writeAttempt(marker, options = {}) {
@@ -163,6 +167,15 @@ export async function assertTrackedHeadClean(repoRoot = defaultRepoRoot, options
   });
 }
 
+const JSON_E404 = /"code"\s*:\s*"E404"/u;
+
+function isRegistryNotFound(error) {
+  const diagnostic = publishDiagnostic(error);
+  return /(?:^|\s)(?:E404|ERR_PNPM_FETCH_404|404 Not Found)(?=\s|:|$)|\bis not in this registry\b/imu.test(diagnostic)
+    || JSON_E404.test(diagnostic)
+    || registryStatus(diagnostic) === '404';
+}
+
 async function readPackageVersions(packageName, options = {}) {
   const registryUrl = options.registryUrl ?? await resolveRegistryUrl(
     options.packageJsonPath ?? cliPackageJsonPath,
@@ -178,7 +191,7 @@ async function readPackageVersions(packageName, options = {}) {
     }
     return versions;
   } catch (error) {
-    if (/E404|404 Not Found|is not in this registry/iu.test(String(error?.message))) return [];
+    if (isRegistryNotFound(error)) return [];
     throw error;
   }
 }
@@ -197,7 +210,7 @@ async function readPackageChannelVersion(packageName, channel, options = {}) {
     if (typeof version !== 'string') throw new Error(`Registry returned invalid ${tag} version for ${packageName}.`);
     return version;
   } catch (error) {
-    if (/E404|404 Not Found|is not in this registry|No match found/iu.test(String(error?.message))) return null;
+    if (isRegistryNotFound(error) || /No match found/iu.test(error?.message)) return null;
     throw error;
   }
 }
@@ -700,38 +713,155 @@ async function assertNpmDryRunDisabled(repoRoot, options = {}) {
   }
 }
 
-async function publishNpm(packageName, tarballPath, version, channel, options = {}) {
-  await options.beforeRemoteWrite?.(packageName);
-  const registryUrl = options.registryUrl ?? await resolveRegistryUrl(
-    options.packageJsonPath ?? cliPackageJsonPath,
-    options.env ?? process.env,
-  );
+function publishDiagnostic(error) {
+  // runCommand.message contains the invocation (including local paths), while
+  // its stderr contains npm's diagnostic. Injected runners can use Error.message.
+  const stderr = typeof error?.stderr === 'string' && error.stderr.trim() !== '' ? error.stderr : undefined;
+  const message = stderr ?? error?.message ?? (typeof error === 'string' ? error : '');
+  return [error?.code, message].join('\n');
+}
+
+const DIAGNOSTIC_NOISE_LINE = /^(?:npm (?:notice|warn)(?:\s|$)|npm (?:error|ERR!)\s+A complete log of this run\b)/iu;
+const DIAGNOSTIC_ERROR_LINE = /\b(?:error|ERR!|E\d{3}|4\d\d|5\d\d|TLOG_|forbidden|unauthorized|denied|refused|conflict|2fa|two[- ]factor|otp)\b/iu;
+
+function summarizeDiagnostic(diagnostic) {
+  const lines = redactReleaseDiagnostic(String(diagnostic ?? ''))
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const substantive = lines.filter((line) => !DIAGNOSTIC_NOISE_LINE.test(line));
+  const base = substantive.length > 0 ? substantive : lines;
+  const joined = base.join(' | ');
+  if (joined.length <= 512) return joined;
+  const prioritized = base.filter((line) => DIAGNOSTIC_ERROR_LINE.test(line));
+  return (prioritized.length > 0 ? prioritized.join(' | ') : joined).slice(0, 512);
+}
+
+const NPM_STATUS = /(?:^|\bnpm (?:error|ERR!)\s+code\s+)E(\d{3})(?=$|[\s:,;)])/gimu;
+const HTTP_STATUS = /\bHTTP(?:\/\d+(?:\.\d+)?)?(?:\s+(?:error|status)(?: code)?)?:?\s+(\d{3})(?=$|[\s:,;)])/giu;
+const HTTP_REASON = /(?:^|[\s:(])(\d{3})\s+(?:Bad Request|Unauthorized|Forbidden|Not Found|Unprocessable (?:Entity|Content)|Too Many Requests|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)\b/gimu;
+const REFUSED_HTTP_STATUSES = new Set(['400', '401', '403', '404', '422']);
+const TRANSIENT_SERVER_STATUSES = new Set(['500', '502', '503', '504']);
+const LOCAL_OR_PERMANENT_FAILURE = /(?:^|[\s:(])(?:E400|E401|E403|E404|E422|ENEEDAUTH|EOTP|EPUBLISHCONFLICT|ENOENT|EACCES|EPERM|EINTEGRITY|releasePackageMismatch)(?=$|[\s:,;)])/mu;
+const TLOG_FAILURE = /(?:^|[\s:(])TLOG_CREATE_ENTRY_ERROR(?=$|[\s:,;)])/mu;
+const NETWORK_FAILURE = /(?:^|[\s:(])(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|socket hang up|fetch failed)(?=$|[\s:,;)])/imu;
+const DUPLICATE_VERSION = /\b(?:EPUBLISHCONFLICT|cannot publish over (?:the )?previously published versions?|403 version conflict)\b/iu;
+const EXPLICIT_403_REFUSAL = /\b(?:two[- ]factor|2fa|bypass 2fa|one[- ]time pass(?:word|code)|eotp|otp|granular access token|access token|do not have permission|permission denied|not allowed to publish|not authorized|unauthorized|must verify your email|email\b[^\n]*not verified|account\b[^\n]*(?:locked|suspended)|private package|payment required|trusted publish|oidc|automation token)\b/iu;
+
+function collectRegistryStatuses(diagnostic) {
+  const statuses = [];
+  for (const pattern of [NPM_STATUS, HTTP_STATUS, HTTP_REASON]) {
+    for (const match of diagnostic.matchAll(pattern)) {
+      const code = match[1];
+      if (code.startsWith('2') || code.startsWith('3')) continue;
+      statuses.push(code);
+    }
+  }
+  return statuses;
+}
+
+function registryStatus(diagnostic) {
+  const statuses = collectRegistryStatuses(diagnostic);
+  const refused = statuses.find((code) => REFUSED_HTTP_STATUSES.has(code));
+  if (refused) return refused;
+  if (statuses.includes('429')) return '429';
+  const serverError = statuses.find((code) => TRANSIENT_SERVER_STATUSES.has(code));
+  if (serverError) return serverError;
+  return statuses.at(-1);
+}
+
+function isPublishRefused(diagnostic, status) {
+  return REFUSED_HTTP_STATUSES.has(status) || LOCAL_OR_PERMANENT_FAILURE.test(diagnostic);
+}
+
+export function classifyTransientNpmPublishFailure(error) {
+  const diagnostic = publishDiagnostic(error);
+  const status = registryStatus(diagnostic);
+  if (isPublishRefused(diagnostic, status)) return null;
+  if (TLOG_FAILURE.test(diagnostic)) return 'tlog-server-error';
+  if (status === '429') return 'registry-rate-limit';
+  if (TRANSIENT_SERVER_STATUSES.has(status)) return 'registry-server-error';
+  if (NETWORK_FAILURE.test(diagnostic)) return 'network-transient';
+  return null;
+}
+
+class UncertainNpmPublish extends Error {}
+
+function publishRecoveryHint(options, channel) {
+  const next = channel === 'beta'
+    ? 'with the intended CLI axis to publish the next beta version.'
+    : 'with --cli-bump and the intended CLI axis.';
+  return cliRecoveryHint(options.recoveryContext, 'repair-cli',
+    'Run pnpm release -- --repair-cli with the unchanged prepared release, or run pnpm release again ' + next);
+}
+
+async function verifyVisibleArtifactOrThrow(root, descriptor, artifact, options, channel, originalDiagnostic = '') {
   try {
-    const command = options.npmCommand ?? 'pnpm';
-    if (!['npm', 'pnpm'].includes(command)) throw new Error('npmCommand must be npm or pnpm.');
-    await (options.runNpmCommand ?? options.runCommand ?? (await import('./common.mjs')).runCommand)(command, [
-      'publish', tarballPath, '--ignore-scripts', '--access', 'public',
-      '--tag', channel === 'stable' ? 'latest' : 'beta',
-      '--registry', registryUrl,
-    ], {
-      env: {
-        ...(options.env ?? process.env),
-        AW_RELEASE_NPM_REGISTRY_URL: registryUrl,
-        npm_config_registry: registryUrl,
-        NPM_CONFIG_REGISTRY: registryUrl,
-      },
-    });
-  } catch (error) {
-    const recovery = channel === 'beta'
-      ? 'Run pnpm release -- --repair-cli with the unchanged prepared release, or run pnpm release again '
-        + 'with the intended CLI axis to publish the next beta version.'
-      : 'Run pnpm release -- --repair-cli with the unchanged prepared release, or run pnpm release again '
-        + 'with --cli-bump and the intended CLI axis.';
+    return await assertVisiblePublishedCliArtifacts(root, descriptor, [artifact], options);
+  } catch (verificationError) {
+    if (verificationError?.code === 'releasePackageMismatch') throw verificationError;
+    const detail = originalDiagnostic ? ` (after publish error: ${originalDiagnostic})` : '';
     throw new Error(
-      `${packageName}@${version} publish failed or its result is uncertain. ` +
-      `Do not retry this package directly. ${recovery}`,
-      { cause: error },
+      `${verificationError.message}${detail} ${publishRecoveryHint(options, channel)}`,
+      { cause: verificationError },
     );
+  }
+}
+
+async function publishNpm(root, descriptor, artifact, options, beforePublish) {
+  const { channel, candidates: { cli: version } } = descriptor;
+  const tarballPath = resolvePreparedPath(root, artifact.path);
+  const registryUrl = options.registryUrl ?? await resolveRegistryUrl(
+    options.packageJsonPath ?? cliPackageJsonPath, options.env ?? process.env,
+  );
+  const command = options.npmCommand ?? 'pnpm';
+  if (!['npm', 'pnpm'].includes(command)) throw new Error('npmCommand must be npm or pnpm.');
+  const publish = options.runNpmCommand ?? options.runCommand ?? runCommand;
+  const delays = options.npmPublishRetryDelaysMs ?? [5_000, 15_000];
+  const sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  for (let attempt = 0; ; attempt++) {
+    await options.beforeRemoteWrite?.(artifact.name);
+    await assertCliChannelNotNewer(descriptor, options);
+    await beforePublish?.();
+    try {
+      await publish(command, [
+        'publish', tarballPath, '--ignore-scripts', '--access', 'public',
+        '--tag', channel === 'stable' ? 'latest' : 'beta',
+        '--registry', registryUrl,
+      ], {
+        env: {
+          ...(options.env ?? process.env),
+          AW_RELEASE_NPM_REGISTRY_URL: registryUrl,
+          npm_config_registry: registryUrl,
+          NPM_CONFIG_REGISTRY: registryUrl,
+        },
+      });
+      return;
+    } catch (error) {
+      if (error?.code === 'releasePackageMismatch') throw error;
+      const diagnostic = publishDiagnostic(error);
+      const status = registryStatus(diagnostic);
+      const duplicate = DUPLICATE_VERSION.test(diagnostic);
+      const explicit403Refusal = status === '403' && !duplicate && EXPLICIT_403_REFUSAL.test(diagnostic);
+      if (attempt > 0 && (duplicate || (status === '403' && !explicit403Refusal))) {
+        return await verifyVisibleArtifactOrThrow(
+          root, descriptor, artifact, options, channel, summarizeDiagnostic(diagnostic),
+        );
+      }
+      if (attempt >= delays.length || !classifyTransientNpmPublishFailure(error)) {
+        const Failure = isPublishRefused(diagnostic, status) && !duplicate ? Error : UncertainNpmPublish;
+        const detail = explicit403Refusal ? summarizeDiagnostic(diagnostic) : '';
+        throw new Failure(
+          `${artifact.name}@${version} publish failed or its result is uncertain${detail ? ` (${detail})` : ''}. ` +
+          `Do not retry this package directly. ${publishRecoveryHint(options, channel)}`, { cause: error },
+        );
+      }
+    }
+    await sleep(delays[attempt]);
+    const versions = await (options.readPackageVersions ?? readPackageVersions)(artifact.name, options);
+    if (versions.includes(version)) {
+      return await verifyVisibleArtifactOrThrow(root, descriptor, artifact, options, channel);
+    }
   }
 }
 
@@ -776,17 +906,6 @@ async function assertPreparedBuildBinding(root, descriptor, repoRoot, options = 
   }, { repoRoot });
 }
 
-async function assertPublishedCliArtifact(root, descriptor, artifact, index, options = {}) {
-  await (options.assertPublishedPackageMatches
-    ?? assertPublishedPackageTarballMatchesCandidate)(
-    artifact.name,
-    descriptor.candidates.cli,
-    CLI_PACKAGE_JSON_PATHS[index],
-    resolvePreparedPath(root, artifact.path),
-    options,
-  );
-}
-
 export async function repairPreparedCliRelease(options = {}) {
   const repoRoot = options.repoRoot ?? defaultRepoRoot;
   const { root, descriptor } = await (options.readDescriptor ?? readPreparedDescriptor)(options);
@@ -794,11 +913,22 @@ export async function repairPreparedCliRelease(options = {}) {
   if (!descriptor.axes.cli || !descriptor.npm) {
     throw new Error('The prepared release does not contain a CLI candidate to repair.');
   }
-  await (options.assertPreparedCliAttempt ?? assertPreparedCliAttempt)(descriptor, options);
+  const attempt = await (options.assertPreparedCliAttempt ?? assertPreparedCliAttempt)(descriptor, options);
   await assertLiveSourceBinding(descriptor, repoRoot, options);
   await assertPreparedBuildBinding(root, descriptor, repoRoot, options);
   await assertPreparedCliArtifacts(root, descriptor, options);
   await assertNpmDryRunDisabled(repoRoot, options);
+
+  let publicationMarkedStarted = attempt?.publicationStarted === true;
+  const ensurePublicationStarted = async () => {
+    if (publicationMarkedStarted) return;
+    await writeAttempt({ ...attempt, publicationStarted: true }, options);
+    publicationMarkedStarted = true;
+  };
+  if (attempt?.publicationStarted === false) {
+    await ensurePublicationStarted();
+  }
+  options.onCliPublicationEntered?.();
 
   const publicationOptions = {
     ...options,
@@ -808,30 +938,24 @@ export async function repairPreparedCliRelease(options = {}) {
     },
   };
   const readVersions = options.readPackageVersions ?? readPackageVersions;
-  for (const [index, artifact] of descriptor.npm.packages.entries()) {
+  for (const artifact of descriptor.npm.packages) {
     const versions = await readVersions(artifact.name, options);
     if (versions.includes(descriptor.candidates.cli)) {
-      await assertPublishedCliArtifact(root, descriptor, artifact, index, options);
+      await assertPublishedCliArtifact(root, descriptor, artifact, options);
       continue;
     }
-    await assertCliChannelNotNewer(descriptor, options);
     try {
-      await publishNpm(
-        artifact.name,
-        resolvePreparedPath(root, artifact.path),
-        descriptor.candidates.cli,
-        descriptor.channel,
-        publicationOptions,
-      );
+      await publishNpm(root, descriptor, artifact, publicationOptions, ensurePublicationStarted);
     } catch (error) {
+      if (!(error instanceof UncertainNpmPublish)) throw error;
       try {
-        await assertPublishedCliArtifact(root, descriptor, artifact, index, options);
+        await assertPublishedCliArtifact(root, descriptor, artifact, options);
       } catch (verificationError) {
         if (verificationError?.code === 'releasePackageMismatch') throw verificationError;
         throw new Error(
           `${artifact.name}@${descriptor.candidates.cli} repair publish failed or remains uncertain. ` +
-          'Run pnpm release -- --repair-cli again with the unchanged prepared release, ' +
-          'or publish a new version.',
+          cliRecoveryHint(options.recoveryContext, 'repair-cli',
+            'Run pnpm release -- --repair-cli again with the unchanged prepared release, or publish a new version.'),
           { cause: error },
         );
       }
@@ -839,6 +963,7 @@ export async function repairPreparedCliRelease(options = {}) {
   }
 
   await assertLiveSourceBinding(descriptor, repoRoot, options);
+  await ensurePublicationStarted();
   return (options.publishCliTag ?? ensureCliTag)(
     descriptor.candidates.cli,
     descriptor.source.head,
@@ -885,10 +1010,9 @@ export async function publishPreparedRelease(options = {}) {
   if (descriptor.axes.cli) {
     await assertNpmDryRunDisabled(repoRoot, options);
     await (options.consumeCandidate ?? consumePreparedCandidate)(descriptor, 'cli', options);
+    options.onCliPublicationEntered?.();
     for (const artifact of descriptor.npm.packages) {
-      await assertCliChannelNotNewer(descriptor, options);
-      await publishNpm(artifact.name, resolvePreparedPath(root, artifact.path),
-        descriptor.candidates.cli, descriptor.channel, publicationOptions);
+      await publishNpm(root, descriptor, artifact, publicationOptions);
     }
     await (options.publishCliTag ?? ensureCliTag)(
       descriptor.candidates.cli,

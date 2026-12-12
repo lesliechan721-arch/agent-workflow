@@ -1244,6 +1244,7 @@
         "aw.plugin-config-ref-override.v1",
         "aw.artifact-fragments.v1",
         "aw.managed-commands.v3",
+        "aw.managed-commands-generic.v1",
         "aw.cli-output.v2",
         "aw.native-tools.v3",
         "aw.plugin-agent-guide.v1"
