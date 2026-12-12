@@ -93,7 +93,7 @@ aw plugin install dev-workflow --scope user
 - `verifyPool`：用于 `dev-verify` 独立干净上下文实测验真（偏向 `standard`，按表面专长匹配，UI/视觉核对避开纯文本模型）；留空沿用 `agent-subagent` 策略与自省选席，推荐 `scope: "prefer"`。
 - `reviewPool`：共用于 `dev-review` 常规独立视角审查（偏向 `strong`，默认择优 1 席与作者异构，支持按需多席拆分）与对抗实测（偏向 `frontier`，择优 2 席跨家族异构）；留空沿用 `agent-subagent` 策略与自省选席，推荐 `scope: "prefer"`。若设为 `strict` 且条目声明了 `tiers`，请同时覆盖 `strong` 与 `frontier` 或留空 `tiers`，避免对抗实测无可用条目；多席异构补位项请留空 `useWhen`。
 
-所有候选池均遵循 `agent-subagent` 统一裁决优先级（任务禁外发最高，基座 `routingMode=native-only` 全局拦外部；`generic` 目标渲染时会剥离外部执行器条目，若剩余原生条目仍含模型/档位/强度/条件约束则回落 `prefer`，否则回落默认）。
+所有候选池均遵循 `agent-subagent` 统一裁决优先级（任务禁外发最高，基座 `routingMode=native-only` 全局拦外部；包括本机 `generic` 在内的全部 8 个本机目标均完整保留池内外部执行器；因本插件依赖静态命令插件 `web-feedback`，不支持离线 `aw dev skill export`）。
 
 ## 边界
 
