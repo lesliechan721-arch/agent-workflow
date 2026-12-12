@@ -109,7 +109,8 @@ CI 显式设置 `AW_TEST_SHARD_PLATFORM` 为 `win32`、`darwin` 或 `linux`；�
 
 ### 3.2 检查清单同步与 API 容错
 
-- **Job 名称硬性同步**：CI job 名称发生变更时，**必须同步更新 `scripts/release/actions-inspection.mjs` 中的必要检查列表**和 `scripts/release/source-candidate.test.mjs` 中对应的验证。发布检查要求 `Linux x64 / Node 24 / release delivery` 和 `Linux x64 / Node 24 / release native evidence` 两项成功。缺少任一项（包括只有旧 `release verification` 的 main CI 证据）均安全回退至完整验证。`native-windows-job / qualified` 由 `release native evidence` 对整个 reusable workflow 的成功依赖与同次 `windows-job-qualified` 制品校验传递保护，不重复列为独立必要项；当前完整普通 CI 的 23 个非跳过作业对应 22 个显式必要检查。
+- **Job 名称硬性同步**：CI job 名称发生变更时，**必须同步更新 `scripts/release/actions-inspection.mjs` 中的必要检查列表**和 `scripts/release/source-candidate.test.mjs` 中对应的验证。发布检查要求 `Linux x64 / Node 24 / release delivery` 和 `Linux x64 / Node 24 / release native evidence` 两项成功。缺少任一项（包括只有旧 `release verification` 的 main CI 证据）均安全回退至完整验证。`native-windows-job / qualified` 由 `release native evidence` 对整个 reusable workflow 的成功依赖与同次 `windows-job-qualified` 制品校验传递保护，不重复列为独立必要项；当前完整普通 CI 的 23 个非跳过作业对应 22 个显式必要检查。首次自动 Beta 的 `reuse_main_ci` 仅限 `push` 事件；显式恢复校验历史候选验证复用时（`canReuseCandidateVerification`）允许在 `workflow_dispatch` 下按同一 `AW-CI` 注解 tag 复核这 22 项 main CI 检查。
+- **候选验证作业清单同步**：`.github/workflows/release-candidate.yml` 的 13 个候选验证作业名（`candidate / prepare`、6 个 `candidate / <os> <arch> / Node 24 candidate smoke`、`candidate / Linux x64 / Node 22.0.0 minimum candidate smoke` 与 CLI 的 5 项 `candidate / ... / plugins*`）集中定义在 `scripts/release/actions-inspection.mjs`，并由 `scripts/release/actions-inspection.test.mjs` 结构化解析工作流 YAML 校验同步。工作流改名时必须同步更新常量，否则 fail-closed 回退全量验证矩阵。
 - **历史快照 Transport 校验**：自动 Beta 比较 Catalog 时，当前候选执行完整校验；历史基线快照只执行 transport 校验（检查快照布局、摘要与 marketplace 投影），不按当前插件合同重新校验旧插件。历史快照无法读取或完整性校验失败时，按生产内容有变化选择新版本。
 
 ---
@@ -126,7 +127,7 @@ CI 的 Linux Node 24 发布验证分为两个独立必要检查：
 
 正式发布候选的验证仍保留以下门禁：
 
-- **跨平台 Smoke 消费同一候选**：六种 OS/CPU（Linux x64、Linux arm64、macOS x64、macOS arm64、Windows x64、Windows arm64）的 Node 24 smoke 和精确 Node 22.0.0 最低版本 smoke 消费同一恢复包，绝不重新编译源码。
+- **跨平台 Smoke 消费同一候选与恢复矩阵复用**：六种 OS/CPU（Linux x64、Linux arm64、macOS x64、macOS arm64、Windows x64、Windows arm64）的 Node 24 smoke 和精确 Node 22.0.0 最低版本 smoke 消费同一恢复包，绝不重新编译源码。在显式恢复（`repair-cli`、`repair-cli-tag`、`resume`）或重跑命中已保存的不可变恢复包时，若受信任历史 Run（持有本候选未过期 `initial`/`final` 归档）中存在单次已完成 attempt（排除当前进行中 attempt）全量通过 `prepare`、全部 7 项候选 smoke 及（CLI 产品的）5 项 `plugins*` 或已核验的 `AW-CI` 22 项 main CI 检查，`inspect` 输出 `recovery_verified=true`；`prepare` 仍强制下载并校验归档 SHA-256 摘要，随后跳过重复的 `plugin-tests`、`smoke` 与 `minimum-node` 作业。任一检查缺失、未成功或 GitHub API 报错时 `recovery_verified` 均为 `false` 并回退执行完整验证矩阵。
 - **安装入口版本校验**：通过已安装的 `aw` shim 执行 `--version --json`，核验输出协议版本、`command: version`、`status: success` 和 `data.version` 与候选包版本一致；不解析默认英文文本。
 - **Fake 边界**：fake native runner 的 Catalog smoke 仅用于确定性参数接线测试，**绝不能冒充真实 Codex/Claude 已通过 qualification**。任一门禁未通过就不准许发布。
 

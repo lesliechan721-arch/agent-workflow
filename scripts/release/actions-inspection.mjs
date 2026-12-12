@@ -65,9 +65,29 @@ const REQUIRED_MAIN_CI_JOBS = [
   'win32 x64 / Node 24 / integration 6 of 6',
 ];
 
+export const REQUIRED_CANDIDATE_PREPARE_JOB = 'candidate / prepare';
+export const REQUIRED_CANDIDATE_SMOKE_JOBS = [
+  'candidate / linux x64 / Node 24 candidate smoke',
+  'candidate / linux arm64 / Node 24 candidate smoke',
+  'candidate / darwin x64 / Node 24 candidate smoke',
+  'candidate / darwin arm64 / Node 24 candidate smoke',
+  'candidate / win32 x64 / Node 24 candidate smoke',
+  'candidate / win32 arm64 / Node 24 candidate smoke',
+  'candidate / Linux x64 / Node 22.0.0 minimum candidate smoke',
+];
+export const REQUIRED_CANDIDATE_PLUGIN_JOBS = [
+  'candidate / Linux x64 / Node 24 / plugins',
+  'candidate / macOS arm64 / Node 24 / plugins',
+  'candidate / Windows x64 / Node 24 / plugins 1 of 3',
+  'candidate / Windows x64 / Node 24 / plugins 2 of 3',
+  'candidate / Windows x64 / Node 24 / plugins 3 of 3',
+];
+
 export async function canReuseMainCi(candidate, options = {}) {
   const env = options.env ?? process.env;
-  if (candidate.channel !== 'beta' || env.GITHUB_EVENT_NAME !== 'push') return false;
+  const eligibleEvent = env.GITHUB_EVENT_NAME === 'push'
+    || (options.allowNonPushEvent === true && env.GITHUB_EVENT_NAME === 'workflow_dispatch');
+  if (candidate.channel !== 'beta' || !eligibleEvent) return false;
   try {
     const { stdout } = await (options.runGit ?? runReleaseGit)([
       'for-each-ref', '--format=%(objecttype)%0a%(contents)', `refs/tags/${candidate.tag}`,
@@ -146,7 +166,7 @@ export async function findRecoveryArtifact(candidate, options = {}) {
   const runs = options.runs ?? await releaseRuns(candidate, options);
   const artifacts = [];
   for (const run of runs) {
-    const files = run.candidateArtifacts ?? await pages(`/repos/${repository(options)}/actions/runs/${run.id}/artifacts`, 'artifacts', options);
+    const files = await runArtifacts(run, options);
     for (const artifact of files) {
       const kind = candidateArtifactKind(artifact, candidate, run);
       const final = kind === 'final';
@@ -168,6 +188,56 @@ export async function findRecoveryArtifact(candidate, options = {}) {
     || runs.some((run) => String(run.id) !== env.GITHUB_RUN_ID);
   if (previous) throw new Error('A previous candidate run has no complete recovery artifact. Publish a new version.');
   return { recovery_run: '', recovery_artifact: '', recovery_digest: '', recovery_final: 'false', recovery_archive: 'candidate.tar' };
+}
+
+async function runArtifacts(run, options) {
+  const cached = run.candidateArtifacts ?? options.artifactsByRun?.get(run.id);
+  if (cached) return cached;
+  const files = await pages(`/repos/${repository(options)}/actions/runs/${run.id}/artifacts`, 'artifacts', options);
+  options.artifactsByRun?.set(run.id, files);
+  return files;
+}
+
+export async function canReuseCandidateVerification(candidate, recovery, options = {}) {
+  if (!/^[1-9]\d*$/u.test(recovery?.recovery_artifact ?? '')) return false;
+  try {
+    const env = options.env ?? process.env;
+    const currentRun = String(publicationAttempt(env.GITHUB_RUN_ID, 'GITHUB_RUN_ID'));
+    const currentAttempt = publicationAttempt(env.GITHUB_RUN_ATTEMPT, 'GITHUB_RUN_ATTEMPT');
+    const runs = options.runs ?? await releaseRuns(candidate, options);
+    let needsMainCi = false;
+    for (const run of runs) {
+      const current = String(run.id) === currentRun;
+      const lastAttempt = current ? currentAttempt - 1 : publicationAttempt(run.run_attempt ?? 1, 'run_attempt');
+      const files = await runArtifacts(run, options);
+      if (!files.some((file) => !file.expired && ['initial', 'final'].includes(candidateArtifactKind(file, candidate, run)))) continue;
+      for (let attempt = lastAttempt; attempt >= 1; attempt -= 1) {
+        if (!current && attempt === lastAttempt && run.status !== 'completed') continue;
+        const jobs = await pages(`/repos/${repository(options)}/actions/runs/${run.id}/attempts/${attempt}/jobs`, 'jobs', options);
+        const passed = (name) => {
+          const matching = jobs.filter((job) => job.name === name);
+          return matching.length > 0 && matching.every((job) => job.status === 'completed' && job.conclusion === 'success');
+        };
+        const skipped = (name) => {
+          const matching = jobs.filter((job) => job.name === name);
+          return matching.length > 0 && matching.every((job) => job.status === 'completed' && job.conclusion === 'skipped');
+        };
+        const absent = (name) => jobs.every((job) => job.name !== name);
+        const parentPluginJobNotFailed = jobs.every((job) => job.name !== 'candidate / plugin-tests'
+          || (job.status === 'completed' && job.conclusion === 'skipped'));
+        if (!passed(REQUIRED_CANDIDATE_PREPARE_JOB) || !REQUIRED_CANDIDATE_SMOKE_JOBS.every(passed)) continue;
+        if (candidate.product !== 'cli' || REQUIRED_CANDIDATE_PLUGIN_JOBS.every(passed)) return true;
+        if (parentPluginJobNotFailed && (REQUIRED_CANDIDATE_PLUGIN_JOBS.every(skipped) || REQUIRED_CANDIDATE_PLUGIN_JOBS.every(absent))) {
+          needsMainCi = true;
+        }
+      }
+    }
+    // All attempts for this candidate share the same annotated source tag.
+    return needsMainCi && await canReuseMainCi(candidate, { ...options, allowNonPushEvent: true });
+  } catch {
+    (options.log ?? console.warn)('Candidate verification evidence is unavailable; full release verification is required.');
+    return false;
+  }
 }
 
 export async function readRemoteCompletion(candidate, options = {}) {
@@ -221,23 +291,39 @@ function publishJobEnteredPublication(job) {
     && job.runner_id === null);
 }
 
-// A rerun of only the failed publish job does not execute inspect again. Check
-// the previous attempts here too, before granting the saved initial write intent.
-export async function assertFirstPublication(candidate, options = {}) {
+function publicationAttempt(value, field) {
+  if ((typeof value !== 'string' && typeof value !== 'number')
+    || !/^[1-9]\d*$/u.test(String(value))
+    || !Number.isSafeInteger(Number(value))) {
+    throw new Error(`${field} must be a positive integer to inspect publication history.`);
+  }
+  return Number(value);
+}
+
+// Re-running a failed publish job can skip inspect. Decide from the job history
+// before granting the original write intent or reconciling a partial release.
+export async function resolveCliPublicationMode(candidate, options = {}) {
   const env = options.env ?? process.env;
-  if (!env.GITHUB_RUN_ID) {
-    if (options.allowLocalPublication === true) return;
+  if (env.GITHUB_RUN_ID === undefined || env.GITHUB_RUN_ID === '') {
+    if (options.allowLocalPublication === true) return { mode: 'initial' };
     throw new Error('Actions publication requires the exact workflow run identity.');
   }
+  const currentRunId = String(publicationAttempt(env.GITHUB_RUN_ID, 'GITHUB_RUN_ID'));
+  const currentAttempt = publicationAttempt(env.GITHUB_RUN_ATTEMPT, 'GITHUB_RUN_ATTEMPT');
   const runs = await releaseRuns(candidate, options);
+  let sameRunRepair;
+  let crossRunBlock;
   for (const run of runs) {
-    const current = String(run.id) === env.GITHUB_RUN_ID;
-    const previousAttempts = current ? Number(env.GITHUB_RUN_ATTEMPT ?? 1) - 1 : Number(run.run_attempt ?? 1);
-    for (let attempt = 1; attempt <= previousAttempts; attempt += 1) {
-      const jobs = await pages(`/repos/${repository(options)}/actions/runs/${run.id}/attempts/${attempt}/jobs`, 'jobs', options);
-      if (jobs.some(publishJobEnteredPublication)) {
-        throw new Error('This candidate entered publication in a previous attempt. Use explicit repair with its unchanged artifact, or publish a new version.');
-      }
+    const runId = String(run.id);
+    const current = runId === currentRunId;
+    const lastAttempt = current ? currentAttempt - 1 : publicationAttempt(run.run_attempt, 'run_attempt');
+    for (let attempt = lastAttempt; attempt >= 1; attempt -= 1) {
+      const jobs = await pages(`/repos/${repository(options)}/actions/runs/${runId}/attempts/${attempt}/jobs`, 'jobs', options);
+      if (!jobs.some(publishJobEnteredPublication)) continue;
+      if (current) sameRunRepair = { mode: 'same-run-repair', previousRunId: runId, previousAttempt: attempt };
+      else crossRunBlock ??= { mode: 'reject-cross-run', blockingRunId: runId, blockingAttempt: attempt };
+      break;
     }
   }
+  return crossRunBlock ?? sameRunRepair ?? { mode: 'initial' };
 }
