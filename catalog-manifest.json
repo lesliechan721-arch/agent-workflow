@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.127",
+  "catalogVersion": "0.1.0-beta.128",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -23,7 +23,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "e09500d96ab024556d3fbd6bc8ad9a9663fa686c"
+    "sourceHead": "10e0ae8aba223c83d495b99847cad972f27f313b"
   },
   "entries": [
     {
@@ -474,7 +474,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.1",
+      "version": "0.1.0-beta.2",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -492,9 +492,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:3e42d8526f79e829e4d68d505d8904ba7ecfdefa1f7a9937ff311a9cd692a6d1",
-      "manifestDigest": "sha256:8608978059eb09bef4e32fb87d0ec00fcbece0a845c40dcc9894cc5d200b999c",
-      "contentDigest": "sha256:d9895658d24a3c12859900903c91c5b48c97a0473b565f81465100758e7f8d9f"
+      "artifactDigest": "sha256:3d3d4d2a3212b6c7ac3cd1b59ee585b1003a2b4110650d32a163af29d84f22ce",
+      "manifestDigest": "sha256:66ef1df5ea5f259e3c804e04dadeb07223a7d9f7a2806d5f7dda8c91330dce20",
+      "contentDigest": "sha256:3339e3133adc1bb93a8e9f2199d5c6ff6597bdfde46e48a704100c637a820021"
     },
     {
       "name": "aw-skill-eval-runner",
