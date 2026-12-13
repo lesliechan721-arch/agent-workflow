@@ -69,7 +69,7 @@ test('publishes one zero-dependency 8-platform manual Skill with current AW capa
   const skillMarkdown = readFileSync(path.join(skillRoot, 'SKILL.md'), 'utf8');
   assert.doesNotMatch(
     skillMarkdown,
-    /\bcursor\b|pre-apply|\bpreApply\b|plugin config edit|aw\.plugin-recovery\.v2|aw\.managed-commands\.v2/iu,
+    /\bcursor\b|pre-apply|\bpreApply\b|plugin config edit|\btui\b|aw\.plugin-recovery\.v2|aw\.managed-commands\.v2/iu,
   );
   assert.match(skillMarkdown, /untrustedAuthorContent/u);
   assert.match(skillMarkdown, /confirmation\.effects/u);

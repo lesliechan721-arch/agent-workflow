@@ -316,7 +316,7 @@ Config v5 的非敏感标量字段、`type: "set"` 字段及固定对象的标�
 - `provider` 匹配 `^[a-z][a-z0-9-]{0,63}$`。省略 `plugin` 时由本插件的 `scripts.config.suggestions` 处理。跨插件时填写同源直接依赖的插件裸名，Catalog 会核对提供方脚本。
 - `dependsOn` 最多列出 8 个互不重复的同级非敏感标量属性，包括当前变体的属性。顶层字段省略此项或填空数组。可选 `hint` 匹配 `^[a-z0-9][a-z0-9-]{0,31}$`，用于同一提供方的不同推荐档位。
 - 顶层固定对象及两层数组的固定对象项可声明复合建议。对象须有非空 `properties` 和显式 `additionalProperties: false`，并允许自由输入。除 `provider`、`plugin`、`dependsOn`、`hint` 外，复合声明要求 `targets`，可选 `title`（1–64 个字符）和 `description`（1–256 个字符）。`targets` 包含 1–8 个不同的可编辑标量或 `set` 属性（含 `set` 时额外派生 `aw.plugin-config-set-suggestions.v1`），可来自公共或变体分支，不能含敏感值、常量、值引用、封闭预设（含 `items.choices.allowCustom: false`）、分支判别属性或依赖属性。请求只含当前配置层与变体分支可用的目标；仍声明复合建议但当前分支没有可用目标时不启动建议脚本。所有目标均被公共视图剥离时，公共视图也移除该建议声明。
-- 固定对象的标量属性可用 `clearsOnChange` 指定 1–8 个不同的同级属性。在 TUI 草稿中修改或删除该属性，会请求确认并清理这些已设置的兄弟值。目标可来自变体，不能是自身、常量或分支判别属性。可复用的标量定义可以携带此声明，直接用作顶层字段时会被拒绝。CLI 提交完整值时按原值校验。
+- 固定对象的标量属性可用 `clearsOnChange` 指定 1–8 个不同的同级属性，声明配置编辑器草稿修改或删除该属性时应连带清理的同级属性集合。目标可来自变体，不能是自身、常量或分支判别属性。可复用的标量定义可以携带此声明，直接用作顶层字段时会被拒绝。CLI 提交完整值时按原值校验。
 - 建议仅供选择，自由输入、值校验、保存和应用沿用字段 schema。脚本声明、输入输出及限额见[配置建议脚本](plugin-runtime.md#配置建议脚本)。
 
 #### 数组内唯一键（`uniqueBy`）与值引用（`valueRef`）
@@ -355,7 +355,7 @@ Config v5 的非敏感标量字段、`type: "set"` 字段及固定对象的标�
 - **仅限顶层 string**：仅允许顶层 `type: "string"` 的字段声明 `sensitive: true`。
 - **严禁默认值与枚举**：敏感字段严禁声明 `default` 或 `choices`。
 - **禁止复合类型声明**：`object`、对象子属性、KV child、`number`、`boolean`、`array` 严禁声明 sensitive。
-- 交互与写入保护：`aw plugin config set` 严禁通过 argv `--value-json` 或 `--preset` 提交敏感值；必须使用 `--value-stdin`（读取原始 UTF-8 直至 EOF，不自动 trim）或交互式 TTY 隐藏输入。
+- 写入保护：`aw plugin config set` 严禁通过 argv `--value-json` 或 `--preset` 提交敏感值；必须经标准输入使用 `--value-stdin`（读取原始 UTF-8 直至 EOF，不自动 trim，支持从环境变量、文件、剪贴板或密码管理器管道传入）。
 
 #### 正则模式与长度校验（RE2-WASM）
 
@@ -367,7 +367,7 @@ Config v5 的非敏感标量字段、`type: "set"` 字段及固定对象的标�
 
 ### 3.4 摘要展示（`presentation.summaries` 与 `presentation.fieldViews`）
 
-用于在 TUI 清单和紧凑视图中展示配置摘要：
+用于在配置清单和紧凑视图中展示配置摘要：
 - `presentation.summaries.<name>` 结构：`{ kind: "join", parts: [{ path, format? }], separator, missing, omitMissing? }`，或在 v5 中通过跨插件引用 `{ "$ref": "<pluginName>#/config/presentation/summaries/<Name>" }` 复用直接依赖的摘要定义（构建期展开）。
 - 字段关联：固定对象字段使用 `fieldViews.<field>.summary` 关联本地摘要；固定对象数组元素使用 `fieldViews.<field>.itemSummary` 关联元素摘要。Config v5 可另用 `fieldViews.<field>.propertyViews.<property>.itemSummary` 指向内层固定对象数组项的本地摘要，最多 32 个属性视图，可单独声明或与所属字段的 `summary`/`itemSummary` 共存。该属性必须展开为固定对象数组（含变体分支中的属性），摘要路径针对其元素校验。
 - `path`：已声明属性的单个 JSON Pointer token，支持 `~0` 和 `~1` 转义，不遍历原型、其他字段或外部引用。
@@ -400,7 +400,7 @@ Store v6 内部隔离维护两类配置值容器：
 
 在 `Config Mutation Receipt v7` 中，配置保存与实际应用完全解耦：
 1. **保存提交（configWrite）**：进行 schema 预检与依赖闭包校验，验证通过后原子提交用户文档。一旦写入成功，回执标记 `configWrite: "succeeded"`。
-2. **应用刷新（apply）**：刷新已有的受影响原生、generic 或命令包输出。若必须先在个人范围恢复绑定的依赖，回执和交互 Review 显示相应影响，CLI 需 `--yes`。
+2. **应用刷新（apply）**：刷新已有的受影响原生、generic 或命令包输出。若必须先在个人范围恢复绑定的依赖，回执的确认影响列表（`data.confirmation.effects`）显示相应影响，CLI 需 `--yes`。
 3. **失败保留原则**：若保存成功后应用阶段失败（例如目标平台缺少依赖、渲染异常或现场被占用），**已保存的强配置绝不回滚**。回执与 CLI 状态将状态报告为部分完成（`status: "partial"`）并附带明确的安全恢复入口（如 `aw plugin sync`），不得判定为“配置未修改”。
 
 ### 4.3 配置变更命令行为

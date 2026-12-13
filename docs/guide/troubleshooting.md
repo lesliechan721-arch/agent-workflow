@@ -1,7 +1,7 @@
 # AW 用户排障指南
 
 本指南按**用户可观察的症状**组织故障诊断与恢复方案。每个故障均清晰说明：
-- **可观察症状**：命令行输出或 TUI 中看到的具体现象与错误码。
+- **可观察症状**：命令行输出或 `--json` 回执中看到的具体现象与错误码。
 - **保留状态**：哪些数据或配置已安全持久化且未受损。
 - **未完成影响**：哪些操作尚未生效或哪些组件暂不可用。
 - **恢复条件与下一步**：明确的可恢复命令与操作步骤。
@@ -60,7 +60,7 @@
    aw plugin sync <plugin> --rebuild
    ```
 4. **若需恢复或重置配置**：
-   - **恢复指定字段到已知原值**：使用 `aw plugin config set <plugin> <key> --value-json '<previous-value>'`，或使用 `unset` 移除自定义项；
+   - **恢复指定字段到已知原值**：使用 `aw plugin config set <plugin> <key> --value-json '<previous-value>'`（敏感字段改用 `--value-stdin`），或使用 `unset` 移除自定义项；
    - **重置整个 Profile（注意：不是单次编辑撤销）**：若需彻底放弃自定义配置并回退到 Schema 默认值或继承值，执行：
      ```bash
      # 清除整个 common profile（或指定 --platform profile）并回退默认值

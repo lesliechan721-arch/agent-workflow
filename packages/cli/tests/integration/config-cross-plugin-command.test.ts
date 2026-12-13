@@ -17,10 +17,6 @@ import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.
 import { createCodexNativeTestRuntime } from '../helpers/codex-native-fixture.js';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
-import { createCliExecutionContext } from '../../src/commands/runtime.js';
-import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
-import type { OperationIntent } from '../../src/tui/controller.js';
-import type { PluginConfigWriteReceipt } from '../../src/utils/plugin-config-write.js';
 
 function isClaudeInvocation(invocation: NativeCliInvocation): boolean {
   return path.basename(invocation.command).replace(/\.(?:cmd|exe)$/iu, '') === 'claude'
@@ -330,71 +326,6 @@ describe('cross-plugin public config apply', () => {
     expect((await fs.readJson(consumerBinding)).effectiveValues).toEqual({ selected: 'remote' });
     expect((await fs.readJson(providerBinding)).effectiveValues.registry).toEqual([{ key: 'remote' }]);
   }, process.platform === 'win32' ? 60_000 : 30_000);
-  // Test Value Gate: a TUI save-only handoff updates the actually affected output; an
-  // independently saved new configuration must not inherit that narrower authorization.
-  it('applies only the saved profile impact and falls back when its saved store changes', async () => {
-    const { cwd, env, runner, store, binding, providerBinding } = await createNativeReferenceFixture();
-    const dependencies = createTuiControllerDependencies(createCliExecutionContext({ cwd, env, nativeCliRunner: runner, interactive: false }));
-    const signal = new AbortController().signal;
-    await dependencies.loadStatus(signal);
-    const save: OperationIntent = { kind: 'configSaveBatch', pluginId: 'team/provider', context: 'project',
-      apply: false, groups: [{ scope: 'user', updates: { label: 'updated' } }] };
-    const review = await dependencies.prepareReviewEvidence!(save, signal, () => undefined);
-    await expect(dependencies.executeIntent(save, review, signal)).resolves.toMatchObject({
-      status: 'succeeded', groups: [{ configSaved: true }],
-    });
-    const applyIntent: OperationIntent = { kind: 'configSave', pluginId: 'team/provider', scope: 'user', context: 'project', apply: true,
-      retryApply: true, savedProfiles: ['common'] };
-    const savedReview = await dependencies.prepareReviewEvidence!(applyIntent, signal, () => undefined);
-    expect(savedReview.config?.affectedTargets).toEqual([{ pluginName: 'provider', platform: 'codex', scope: 'project' }]);
-    const consumerBefore = await fs.readFile(binding);
-    await expect(dependencies.executeIntent(applyIntent, savedReview, signal)).resolves.toMatchObject({
-      configWrite: 'notStarted', apply: { state: 'succeeded' },
-    });
-    expect((await fs.readJson(providerBinding)).effectiveValues.label).toBe('updated');
-    expect(await fs.readFile(binding)).toEqual(consumerBefore);
-
-    // A new TUI refresh is a separate read operation: the completed Apply
-    // must not hide intervening native, intent, preference or config changes.
-    runner.mockClear();
-    const refreshed = await dependencies.loadStatus(signal);
-    expect(refreshed.configStoreInventory).toContainEqual(expect.objectContaining({ pluginId: 'team/provider' }));
-    expect(refreshed.scopedRecovery?.project?.existingTargets).toEqual(expect.arrayContaining([
-      expect.objectContaining({ pluginId: 'team/provider', agent: 'codex', scope: 'project' }),
-      expect.objectContaining({ pluginId: 'team/consumer', agent: 'codex', scope: 'project' }),
-    ]));
-    expect(refreshed.dependencyOverviews).toEqual(expect.arrayContaining([
-      expect.objectContaining({ pluginId: 'team/consumer' }),
-    ]));
-    expect(runner.mock.calls.some(([invocation]) => invocation.args.includes('list'))).toBe(true);
-
-    const saveAgain: OperationIntent = { ...save, groups: [{ scope: 'user', updates: { label: 'pending' } }] };
-    const again = await dependencies.prepareReviewEvidence!(saveAgain, signal, () => undefined);
-    await expect(dependencies.executeIntent(saveAgain, again, signal)).resolves.toMatchObject({ status: 'succeeded' });
-    const pending = await dependencies.prepareReviewEvidence!(applyIntent, signal, () => undefined);
-    expect(pending.config?.affectedTargets).toEqual([{ pluginName: 'provider', platform: 'codex', scope: 'project' }]);
-    const standalone = await dependencies.prepareReviewEvidence!({ ...applyIntent, savedProfiles: undefined }, signal, () => undefined);
-    expect(standalone.config?.affectedTargets).toEqual(expect.arrayContaining([
-      { pluginName: 'consumer', platform: 'codex', scope: 'project' },
-    ]));
-    await writePluginConfigStore({ ...store('provider'), values: { label: 'external', registry: [] } });
-    const fallback = await dependencies.prepareReviewEvidence!(applyIntent, signal, () => undefined);
-    expect(fallback.config?.affectedTargets).toEqual(expect.arrayContaining([
-      { pluginName: 'provider', platform: 'codex', scope: 'project' },
-      { pluginName: 'consumer', platform: 'codex', scope: 'project' },
-    ]));
-    expect(await fs.readFile(binding)).toEqual(consumerBefore);
-
-    await dependencies.loadStatus(signal);
-    const noChange: OperationIntent = { ...save, groups: [{ scope: 'user', updates: { label: 'external' } }] };
-    const noChangeReview = await dependencies.prepareReviewEvidence!(noChange, signal, () => undefined);
-    await expect(dependencies.executeIntent(noChange, noChangeReview, signal)).resolves.toMatchObject({ status: 'succeeded' });
-    const noChangeApply = await dependencies.prepareReviewEvidence!(applyIntent, signal, () => undefined);
-    expect(noChangeApply.config?.affectedTargets).toEqual(expect.arrayContaining([
-      { pluginName: 'provider', platform: 'codex', scope: 'project' },
-      { pluginName: 'consumer', platform: 'codex', scope: 'project' },
-    ]));
-  }, 120_000);
 
   // Test Value Gate: a fresh process has no mutation to replay. A verified consumer must
   // keep both its published bytes and its renderer untouched when only the provider drifted.
@@ -444,9 +375,9 @@ describe('cross-plugin public config apply', () => {
     } finally { plan.mockRestore(); }
   }, 30_000);
 
-  // Test Value Gate: missing CLI confirmation preserves config and shared output; TUI retry uses independently saved values.
-  it('requires CLI confirmation before saving shared native changes and retains TUI project apply', async () => {
-    const { cwd, env, runner, run, store, binding } = await createNativeReferenceFixture();
+  // Test Value Gate: missing CLI confirmation preserves config and shared output; standalone CLI apply updates both provider and consumer.
+  it('requires CLI confirmation before saving shared native changes and applies saved values to provider and consumer', async () => {
+    const { run, store, binding } = await createNativeReferenceFixture();
     await writePluginConfigStore({ ...store('provider'), values: { registry: [] } });
     await writePluginConfigStore({ ...store('consumer'), values: { selected: 'remote' } });
     const configFile = resolvePluginConfigStorePath(store('provider'));
@@ -473,30 +404,44 @@ describe('cross-plugin public config apply', () => {
     expect(await fs.readFile(binding)).toEqual(artifactBefore);
     expect(await run(['plugin', 'config', 'set', 'team/provider', 'registry', '--context', 'project', '--value-json', '[{"key":"remote"}]']))
       .toMatchObject({ exitCode: 0, payload: { data: { configWrite: 'succeeded', apply: { reason: 'notRequested' } } } });
-    const dependencies = createTuiControllerDependencies(createCliExecutionContext({ cwd, env, nativeCliRunner: runner, interactive: false }));
-    await dependencies.loadStatus(new AbortController().signal);
-    const intent: OperationIntent = { kind: 'configSave', pluginId: 'team/provider', scope: 'user', context: 'project', apply: true,
-      retryApply: true };
-    const review = await dependencies.prepareReviewEvidence!(intent, new AbortController().signal, () => undefined);
-    expect(review.config?.affectedTargets).toEqual(expect.arrayContaining([
-      expect.objectContaining({ pluginName: 'provider', platform: 'codex', scope: 'project' }),
-      expect.objectContaining({ pluginName: 'consumer', platform: 'codex', scope: 'project' }),
-    ]));
-    expect(review.config?.sharedNativeRenderUnits).toEqual(expect.arrayContaining([
-      expect.objectContaining({ pluginName: 'provider', dynamicComponents: true, renderScope: 'user' }),
-      expect.objectContaining({ pluginName: 'consumer', dynamicComponents: true, renderScope: 'user' }),
-    ]));
-    const changed = await dependencies.executeIntent(intent, review, new AbortController().signal) as PluginConfigWriteReceipt;
-    expect(changed, JSON.stringify(changed)).toMatchObject({ configWrite: 'notStarted', apply: { state: 'succeeded' } });
+    const applyBlocked = await run(['plugin', 'config', 'apply', 'team/provider', '--context', 'project']);
+    expect(applyBlocked, JSON.stringify(applyBlocked)).toMatchObject({
+      exitCode: 3, payload: {
+        command: 'plugin.config.apply', status: 'blocked',
+        data: {
+          confirmation: {
+            required: true, provided: false, effects: expect.arrayContaining([
+              expect.objectContaining({
+                code: 'replaceSharedOutput', impact: 'shared',
+                subject: expect.objectContaining({ pluginId: 'team/provider', target: 'codex', scope: 'project' }),
+              }),
+              expect.objectContaining({
+                code: 'replaceSharedOutput', impact: 'shared',
+                subject: expect.objectContaining({ pluginId: 'team/consumer', target: 'codex', scope: 'project' }),
+              }),
+            ]),
+          },
+        },
+        diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'confirmationRequired' })]),
+      },
+    });
+    expect(await fs.readFile(binding)).toEqual(artifactBefore);
+    const changed = await run(['plugin', 'config', 'apply', 'team/provider', '--context', 'project', '--yes']);
+    expect(changed, JSON.stringify(changed)).toMatchObject({
+      exitCode: 0, payload: {
+        command: 'plugin.config.apply', status: 'success',
+        data: {
+          configWrite: 'notStarted',
+          apply: {
+            state: 'succeeded',
+            nodeResults: expect.arrayContaining([
+              expect.objectContaining({ pluginId: 'team/provider', target: 'codex', scope: 'project' }),
+              expect.objectContaining({ pluginId: 'team/consumer', target: 'codex', scope: 'project', execution: 'applied' }),
+            ]),
+          },
+        },
+      },
+    });
     expect((await fs.readJson(binding)).effectiveValues).toEqual({ selected: 'remote' });
-    expect(changed.apply.targetResults).toEqual(expect.arrayContaining([expect.objectContaining({
-      target: expect.objectContaining({ pluginName: 'consumer', platform: 'codex', scope: 'project' }), state: 'completed',
-    })]));
-    await dependencies.loadStatus(new AbortController().signal);
-    const retry = await dependencies.prepareReviewEvidence!({ ...intent, updates: undefined, retryApply: true }, new AbortController().signal, () => undefined);
-    expect(retry.config?.sharedNativeRenderUnits).toEqual(expect.arrayContaining([
-      expect.objectContaining({ pluginName: 'provider', dynamicComponents: true, renderScope: 'user' }),
-      expect.objectContaining({ pluginName: 'consumer', dynamicComponents: true, renderScope: 'user' }),
-    ]));
   }, 30_000);
 });

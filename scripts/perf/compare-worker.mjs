@@ -21,12 +21,10 @@ export const WORKLOAD_NAMES = Object.freeze([
   'sync-single-noop',
   'sync-single-upgrade',
   'config-set-apply',
-  'tui-load-status',
   'native-status-project',
   'native-sync-single-noop',
   'native-sync-single-upgrade',
   'native-config-set-apply',
-  'native-tui-load-status',
   ...Object.keys(cliArgs),
 ]);
 

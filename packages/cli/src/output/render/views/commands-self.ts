@@ -201,5 +201,3 @@ export const versionView: ViewProjector = (result) => {
   const data = result.data as { version?: string };
   return { summary: data.version ? [{ label: 'Version', value: data.version }] : [], sections: [] };
 };
-
-export const tuiView: ViewProjector = () => ({ sections: [] });

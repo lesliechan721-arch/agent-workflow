@@ -61,5 +61,4 @@
 - [配置与状态](maintainers/architecture/config-and-status.md)：意图声明、五类现场互斥状态、Store v6 结构与保存/生效解耦架构。
 - [Catalog 来源](maintainers/architecture/catalog-sources.md)：多来源管理、Candidate/Active/Installed 三层分层、Active store 损坏恢复与缓存回收。
 - [平台边界](maintainers/architecture/platforms.md)：Codex 与 Claude 生产环境解析、Native 与 Portable 投影、Windows Job Helper。
-- [TUI 交互与能力覆盖](maintainers/architecture/tui.md)：全屏交互终端架构、四主面板、Review 取证展示与完整能力覆盖。
 - [Review 与 Eval 架构](maintainers/architecture/review-eval.md)：审计引擎、评估数据流、进程收容与证据验证。

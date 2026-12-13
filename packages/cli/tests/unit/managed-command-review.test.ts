@@ -7,27 +7,28 @@ import { normalizePluginCommand } from '@lesliechan721/aw-plugin-core/manifest';
 import { createRebuildIntegration, disposePreparedPlatformRebuildSession, type RebuildExecutionContext } from '../../src/commands/rebuild-integration.js';
 import { createCliExecutionContext, createCommandExecutionContext } from '../../src/commands/runtime.js';
 import { createOperationPlan } from '../../src/commands/operation-plan.js';
+import { preparePublicConfigConfirmation } from '../../src/commands/public-config-confirmation.js';
 import { bundleLocalPlugin } from '../../src/generators/local-plugin.js';
 import { executeRecovery, prepareRecovery } from '../../src/lifecycle/operation.js';
-import { inactiveCommandPermissionEffects } from '../../src/lifecycle/confirmation.js';
+import { deploymentConfirmationEffects, inactiveCommandPermissionEffects } from '../../src/lifecycle/confirmation.js';
+import { describeManagedCommandRouteReview } from '../../src/output/managed-command-review-text.js';
 import type { DeploymentBinding } from '../../src/platforms/contracts.js';
 import { resolvePlatformConfigRoot } from '../../src/platforms/discovery.js';
 import { getInvocationPolicyPath, getInvocationPolicyPhysicalKey } from '../../src/platforms/layout.js';
 import { permissionComponent, previewOpenCodePermissions, updateHostPermissions } from '../../src/platforms/permission-ownership.js';
-import { TuiController } from '../../src/tui/controller.js';
-import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
-import { buildOperationReviewProjection } from '../../src/tui/operation-review-planner.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
+import { resolveCatalogOperationContext } from '../../src/utils/catalog-operation-context.js';
 import { resolveManagedCommand } from '../../src/utils/managed-command-store.js';
 import { readPluginManifest } from '../../src/utils/manifest.js';
+import { selectConfigMutationApply } from '../../src/utils/plugin-config-impact.js';
+import { applyPluginConfig, applyPluginConfigWrite, disposePluginConfigApply, preparePluginConfigApply } from '../../src/utils/plugin-config-write.js';
 import type { CatalogResolution, PluginMeta } from '../../src/types.js';
 import { createIsolatedTestEnv } from '../helpers/test-isolation.js';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import { createCodexNativeTestRuntime } from '../helpers/codex-native-fixture.js';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
 import { createCatalogSnapshotFixture, createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
-import type { OperationIntent } from '../../src/tui/controller.js';
 import { writeIntentFixture } from '../helpers/plugin-intent-fixture.js';
 
 // Review must use the same frozen routes, Skill substitutions, and host rules as execution.
@@ -107,38 +108,44 @@ describe('prepared managed command Review', () => {
       }
       await disposePreparedPlatformRebuildSession(context.preparedArtifactRenderResults!);
       expect(await fs.pathExists(contribution.stagingPath)).toBe(false);
-      const review = buildOperationReviewProjection({
-        intent: { kind: 'pluginWrite', action: 'install', pluginId: plugin.pluginId!, platform, scope },
-        evidence: { catalog: { configDigest: 'fixture', compositeDigest: 'fixture' }, operationPlan },
-      });
-      expect(review.changes).toContainEqual(expect.objectContaining({
-        title: '命令路由与审批', description: expect.stringMatching(new RegExp(`${invocationSelector} -- check.*tool\\.mjs.*--fixed`, 'u')),
-      }));
-      expect(review.changes).toContainEqual(expect.objectContaining({ description: expect.stringContaining(`${invocationSelector} -- unreachable`) }));
+      const commandAction = operationPlan.actions.find((action) => action.kind === 'syncManagedCommandPackage');
+      expect(commandAction).toBeDefined();
+      expect(describeManagedCommandRouteReview(commandAction!.routeReview)).toContainEqual(
+        expect.stringMatching(new RegExp(`${invocationSelector} -- check.*tool\\.mjs.*--fixed`, 'u')),
+      );
+      const permissionReview = plans.flatMap((plan) => plan.evidence.managedCommandReview?.permissions ?? []);
+      const confirmationEffects = plans.flatMap(deploymentConfirmationEffects);
       if (platform === 'codex') {
         expect(rules).toContain(JSON.stringify(['aw', 'command', 'run', invocationSelector, '--', 'check']));
         for (const decision of ['allow', 'prompt', 'forbidden']) expect(rules).toContain(`decision = "${decision}"`);
-        expect(review.changes).toContainEqual(expect.objectContaining({ description: rules.trim() }));
+        expect(permissionReview).toContainEqual(expect.objectContaining({
+          kind: 'codex-rules', pluginId: plugin.pluginId, path: contribution.destination, content: rules,
+        }));
       } else if (platform === 'opencode') {
         const effective = JSON.parse(rules).effective as Array<{ action: string; resource: string; effect: string }>;
         expect(effective).toHaveLength(process.platform === 'win32' ? 0 : 4);
         if (process.platform !== 'win32') {
           expect(effective).toContainEqual({ action: 'shell', resource: 'fixture inspect *', effect: 'ask' });
           expect(effective.filter((rule) => rule.resource === 'git status *')).toEqual([{ action: 'shell', resource: 'git status *', effect: 'ask' }]);
-          expect(review.changes.filter((change) => change.description?.startsWith('shell git status *'))).toHaveLength(1);
-          expect(review.changes).toContainEqual(expect.objectContaining({ kind: 'warning', pluginId: plugin.pluginId,
-            description: expect.stringContaining('permissions.old-generation') }));
+          expect(confirmationEffects).toContainEqual(expect.objectContaining({
+            subject: expect.objectContaining({ pluginId: plugin.pluginId }),
+            message: expect.stringContaining('permissions.old-generation'),
+          }));
+          const opencodePermissions = permissionReview.find((entry) => entry.kind === 'opencode-permissions' && entry.pluginId === plugin.pluginId);
+          expect(opencodePermissions).toMatchObject({ path: contribution.destination, permissions: effective });
         }
         for (const rule of effective) {
-          expect(review.changes).toContainEqual(expect.objectContaining({ title: `OpenCode · ${rule.effect}`,
-            description: `${rule.action} ${rule.resource} · ${contribution.destination}` }));
+          expect(confirmationEffects).toContainEqual(expect.objectContaining({
+            code: 'changeHostPermissions',
+            message: expect.stringContaining(`${rule.effect} ${rule.action} ${rule.resource}`),
+          }));
         }
       } else {
         const permissions = JSON.parse(rules).permissions as Record<string, string[]>;
         expect(permissions.allow).toEqual([`Bash(aw command run ${invocationSelector} -- check *)`]);
-        for (const key of ['allow', 'ask', 'deny', 'excludedCommands']) {
-          expect(review.changes).toContainEqual(expect.objectContaining({ description: permissions[key]!.join('；') }));
-        }
+        expect(permissionReview).toContainEqual(expect.objectContaining({
+          kind: 'claude-permissions', pluginId: plugin.pluginId, path: contribution.destination, permissions,
+        }));
       }
     } finally {
       if (context?.preparedArtifactRenderResults) await disposePreparedPlatformRebuildSession(context.preparedArtifactRenderResults);
@@ -148,7 +155,7 @@ describe('prepared managed command Review', () => {
 
   // Test Value Gate: a runtime-only config mutation must still include the installed
   // host of a dependency-bearing package when reviewing the later saved-config apply.
-  it('retains the dependency-bearing command package host in saved-config Review', async () => {
+  it('retains the dependency-bearing command package host in saved-config apply preparation', async () => {
     installNativeTestDiscovery({ platforms: ['codex'] });
     const isolated = await createIsolatedTestEnv();
     try {
@@ -184,22 +191,37 @@ describe('prepared managed command Review', () => {
       await writeIntentFixture(options, { roots: [{ pluginId }], targets: ['codex'] });
       const installed = await executeRecovery(await prepareRecovery('sync', [pluginId], options, runtime), { yes: true });
       expect(installed.ok, JSON.stringify(installed)).toBe(true);
-      const dependencies = createTuiControllerDependencies(runtime);
-      const save: Extract<OperationIntent, { kind: 'configSave' }> = { kind: 'configSave', pluginId, scope: 'user',
-        context: 'user', apply: false, updates: { mode: 'saved' } };
-      const beforeSave = await dependencies.captureEvidence(save);
-      expect(beforeSave.config?.commandPackages).toContainEqual(expect.objectContaining({ producer: expect.objectContaining({ pluginName: 'consumer' }) }));
-      expect(await dependencies.executeIntent(save, beforeSave)).toMatchObject({ configWrite: 'succeeded' });
-      const reviewed = await dependencies.captureEvidence({ kind: 'configSave', pluginId, scope: 'user', context: 'user',
-        apply: true, retryApply: true, savedProfiles: ['common'], updates: {} });
-      expect(reviewed.config?.affectedTargets).toContainEqual({ pluginName: 'consumer', platform: 'codex', scope: 'user' });
+      const operation = await resolveCatalogOperationContext({ sourceIds: ['team'], env });
+      const source = operation.catalog.sources[0]!.resolution!;
+      const consumerPlugin: PluginMeta = {
+        ...await readPluginManifest(path.join(source.rootDir, 'plugins/consumer'), { mode: 'bundle' }),
+        sourceId: source.sourceId, sourceIdentity: source.sourceIdentity,
+        catalogLogicalIdentity: source.logicalIdentity, pluginId,
+      };
+      const beforeSave = await selectConfigMutationApply({
+        plugin: consumerPlugin, scope: 'user', context: 'user', cwd, env, cliVersion: '1.0.0',
+        nativeCliRunner: external.nativeCliRunner,
+      }, { kind: 'patch', updates: { mode: 'saved' } });
+      expect(beforeSave.impact.commandPackages).toContainEqual(expect.objectContaining({ producer: expect.objectContaining({ pluginName: 'consumer' }) }));
+      expect(await applyPluginConfigWrite({
+        plugin: consumerPlugin, scope: 'user', context: 'user', cwd, env, apply: false,
+        request: { updates: { mode: 'saved' } },
+      })).toMatchObject({ configWrite: 'succeeded' });
+      const reviewed = await preparePluginConfigApply({
+        plugin: consumerPlugin, scope: 'user', context: 'user', cwd, env, cliVersion: '1.0.0',
+        nativeCliRunner: external.nativeCliRunner,
+      });
+      try {
+        expect(reviewed.plan.receipt.requestedTargets).toContainEqual(expect.objectContaining({ pluginId, agent: 'codex', scope: 'user' }));
+      } finally {
+        await disposePluginConfigApply(reviewed.plan);
+      }
     } finally { await isolated.cleanup(); }
   });
 
-  it('reviews the first saved-config apply through the real controller', async () => {
+  it('requires confirmation and updates dynamic command routes on saved-config apply', async () => {
     installNativeTestDiscovery({ platforms: ['codex'] });
     const isolated = await createIsolatedTestEnv();
-    let controller: TuiController | undefined;
     try {
       const cwd = isolated.layout.fixtureCwd;
       const sourceRoot = path.join(cwd, 'catalog');
@@ -237,18 +259,40 @@ console.log(JSON.stringify({ version: 2, artifacts: [{
       const install = await prepareRecovery('sync', [pluginId], options, runtime);
       const installed = await executeRecovery(install, { yes: true });
       expect(installed.ok, JSON.stringify(installed)).toBe(true);
-      controller = new TuiController(createTuiControllerDependencies(runtime));
-      await controller.load();
-      const saved = await controller.saveConfigDraft({ kind: 'configSave', pluginId, context: 'user', apply: false, updates: { mode: 'saved' } });
-      expect(saved.status).toBe('succeeded');
+      const operation = await resolveCatalogOperationContext({ sourceIds: ['team'], env });
+      const source = operation.catalog.sources[0]!.resolution!;
+      const demoPlugin: PluginMeta = {
+        ...await readPluginManifest(path.join(source.rootDir, 'plugins/demo'), { mode: 'bundle' }),
+        sourceId: source.sourceId, sourceIdentity: source.sourceIdentity,
+        catalogLogicalIdentity: source.logicalIdentity, pluginId,
+      };
+      const saved = await applyPluginConfigWrite({
+        plugin: demoPlugin, scope: 'user', context: 'user', cwd, env, apply: false,
+        request: { updates: { mode: 'saved' } },
+      });
+      expect(saved.configWrite).toBe('succeeded');
       expect((await resolve()).launch.args).toEqual(['old']);
-      const review = await controller.buildOperationReview({ kind: 'configSave', pluginId, context: 'user', apply: true, retryApply: true, updates: {} });
-      expect(review.changes).toContainEqual(expect.objectContaining({ description: expect.stringMatching(/team\/demo -- check.*"old".*"saved"/u) }));
-      expect(review.changes).toContainEqual(expect.objectContaining({ description: expect.stringMatching(/codex allow.*team\/demo.*may apply/u) }));
+      await expect(preparePublicConfigConfirmation({
+        plugin: demoPlugin, scope: 'user', context: 'user', cwd, env, cliVersion: '1.0.0',
+        nativeCliRunner: external.nativeCliRunner, yes: false,
+      })).rejects.toMatchObject({
+        code: 'confirmationRequired',
+        confirmation: {
+          required: true,
+          provided: false,
+          effects: expect.arrayContaining([
+            expect.objectContaining({ code: 'reviewCommandPackage', message: expect.stringMatching(/team\/demo -- check.*"old".*"saved"/u) }),
+            expect.objectContaining({ code: 'reviewCommandPackage', message: expect.stringMatching(/codex allow.*team\/demo.*may apply/u) }),
+          ]),
+        },
+      });
       expect((await resolve()).launch.args).toEqual(['old']);
-      const result = await controller.executeOperation(review.reviewToken);
-      expect(result.state, JSON.stringify(result)).toBe('succeeded');
+      const applied = await applyPluginConfig({
+        plugin: demoPlugin, scope: 'user', context: 'user', cwd, env, cliVersion: '1.0.0',
+        nativeCliRunner: external.nativeCliRunner, sharedNativeApplyConfirmed: true,
+      });
+      expect(applied.apply.state, JSON.stringify(applied)).toBe('succeeded');
       expect((await resolve()).launch.args).toEqual(['saved']);
-    } finally { controller?.dispose(); await isolated.cleanup(); }
+    } finally { await isolated.cleanup(); }
   });
 });

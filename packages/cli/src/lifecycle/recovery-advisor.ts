@@ -35,7 +35,7 @@ function retryCommand(root: RecoveryRetryDisposition): string[] {
 }
 
 function exactProjectRetry(root: RecoveryRetryDisposition): string {
-  return `In the TUI, review only the Project location for ${root.pluginId} on ${root.agent}.`;
+  return `Inspect the Project location for ${root.pluginId} on ${root.agent} with aw plugin status --context project --target ${root.agent} before deciding whether to run a project-context sync.`;
 }
 
 /** Native permissions belong to the physical provider. Only pending declared roots can authorize an AW retry. */
@@ -220,7 +220,7 @@ function inventoryCandidate(issue: RecoveryIssue, issues: readonly RecoveryIssue
       && ['platformMutationFailed', 'providerPostcheckFailed', 'nativeMutationPostcheckFailed', 'nativeInstallContentPostcheckFailed',
         'deploymentPostcheckFailed', 'permissionOwnershipWriteFailed', 'permissionConfigurationConflict',
         'dependencyApplyFailed', 'dependencyInstallFailed'].includes(entry.code));
-    return manual(`OpenCode: ${retryUserFirst ? 'Retry the failed User OpenCode targets first. ' : ''}Review ${JSON.stringify(detail.path)}. In that project, review the Project OpenCode location in the TUI or run aw plugin sync --context project --target opencode if the User outputs should also be visited.`, code, subject);
+    return manual(`OpenCode: ${retryUserFirst ? 'Retry the failed User OpenCode targets first. ' : ''}Review ${JSON.stringify(detail.path)}. In that project, inspect the Project OpenCode location with aw plugin status --context project --target opencode or run aw plugin sync --context project --target opencode if the User outputs should also be visited.`, code, subject);
   }
 }
 
@@ -352,7 +352,7 @@ function trustIssue({ code, detail }: RecoveryIssue): boolean {
 
 function retryCandidate(root: RecoveryRetryDisposition, code: string, reason: string, rebuild = false): RecoveryCandidate {
   const action = root.kind === 'exact-project' ? manual(rebuild
-    ? `In the TUI, prepare a fresh rebuild for only the Project location of ${root.pluginId} on ${root.agent}.`
+    ? `Inspect the Project location of ${root.pluginId} on ${root.agent} with aw plugin status --context project --target ${root.agent} before preparing a fresh rebuild.`
     : exactProjectRetry(root), code, subjectFor(root))
     : command(['aw', 'plugin', 'sync', root.pluginId, '--context', root.scope, '--target', root.agent,
         ...(rebuild ? ['--rebuild'] : [])], reason, code, true, subjectFor(root));
@@ -536,7 +536,7 @@ function skippedDeploymentRetries(
     affected.set(position.agent, scopes);
   }
   const actions = [...unresolved].filter(([key]) => !covered.has(key)).map(([, position]) =>
-    manual(`After updating or repairing the client, verify the skipped product for ${position.pluginId} (${position.agent}/${position.scope}) and review its provider in the TUI.`,
+    manual(`After updating or repairing the client, verify the skipped product for ${position.pluginId} (${position.agent}/${position.scope}) with aw plugin status.`,
       'reviewSkippedProvider', subjectFor(position)));
   for (const [agent, scopes] of affected) {
     if (enabledTargets && !enabledTargets.includes(agent)) {
@@ -848,7 +848,7 @@ export function deriveConfigRecoveryFrontier(apply: ConfigApplyResult | undefine
         inspection.push(manual(`Inspect the verified and unfinished outputs for ${location} before preparing a new apply.`, 'partialDelivery', subject));
       } else if (!entries.some((entry) => entry.state === 'completed')) {
         if (entries.some((entry) => entry.relation === 'dependency')) {
-          inspection.push(manual(`Identify the declared root that requires ${location} and review the affected location in the TUI.`, 'identifyDeclaredRoot', subject));
+          inspection.push(manual(`Identify the declared root that requires ${location} with aw plugin status and review the affected location.`, 'identifyDeclaredRoot', subject));
         } else if (!bothPending || scope === 'project') {
           roots.push({ position: retry, causes: diagnostics.filter((entry) => matchesRecoveryPosition(entry.subject, { ...position, scope })) });
         }

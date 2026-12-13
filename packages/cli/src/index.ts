@@ -35,7 +35,7 @@ import {
   resolveScriptTimeoutMs,
 } from './commands/options.js';
 import { createNoopReporter } from './output/reporter.js';
-import { redactString, redactValue } from './output/redact.js';
+import { redactString } from './output/redact.js';
 import { resolveCliPackageRoot } from './utils/paths.js';
 import type { ConfigApplyInterruptedError } from './utils/plugin-config-write.js';
 import { assertStrictSemVer } from '@lesliechan721/aw-plugin-core/semver';
@@ -265,13 +265,6 @@ function toCliDiagnosticsOptions(
   };
 }
 
-function isWizardAvailable(
-  context: CliExecutionContext,
-  rawOptions: { json?: boolean },
-): boolean {
-  return context.interactive && context.isTty && !context.isCi && rawOptions.json !== true;
-}
-
 async function readUtf8Stdin(stdin: NodeJS.ReadableStream): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const chunk of stdin as AsyncIterable<string | Buffer | Uint8Array>) {
@@ -484,62 +477,6 @@ function recoveryRuntime(
   };
 }
 
-function parseBareConsoleOptions(
-  argv: string[],
-): RawDiagnosticsOptions | null {
-  if (argv.length === 0) {
-    return {};
-  }
-
-  const parsed: RawDiagnosticsOptions = {};
-  for (let index = 0; index < argv.length; index += 1) {
-    const token = argv[index];
-    if (!token) {
-      continue;
-    }
-    if (token === '--help' || token === '-h' || token === '--version' || token === '-V') {
-      return null;
-    }
-    if (token === '--no-color' || token === '--no-progress') {
-      parsed[token === '--no-color' ? 'color' : 'progress'] = false;
-      continue;
-    }
-    if (token === '-v' || token === '--verbose') {
-      parsed.verbose = true;
-      continue;
-    }
-    if (token === '-D' || token === '--debug') {
-      parsed.debug = true;
-      continue;
-    }
-    if (token === '--log-file') {
-      parsed.logFile = readBareConsoleOptionValue(argv[index + 1], '--log-file <path>');
-      index += 1;
-      continue;
-    }
-    if (token.startsWith('--log-file=')) {
-      parsed.logFile = readBareConsoleOptionValue(
-        token.slice('--log-file='.length),
-        '--log-file <path>',
-      );
-      continue;
-    }
-    return null;
-  }
-
-  return parsed;
-}
-
-function readBareConsoleOptionValue(
-  value: string | undefined,
-  option: string,
-): string {
-  if (!value || value.startsWith('-')) {
-    throw new Error(`option '${option}' argument missing`);
-  }
-  return value;
-}
-
 async function runActionWithContext<T>(
   context: CliExecutionContext,
   action: () => Promise<T>,
@@ -564,37 +501,16 @@ async function runActionWithContext<T>(
     }
     return result;
   } catch (error) {
-    const { WizardExecutionError } = await import('./commands/wizard.js');
-    if (error instanceof WizardExecutionError) {
-      const diagnostic = error.diagnostic;
-      await Promise.allSettled([
-        Promise.resolve().then(() => context.reporter.event({
-          type: 'command:error',
-          commandName: context.diagnostics.commandName,
-          message: error.message,
-          data: { name: error.name },
-        })),
-        Promise.resolve().then(() => context.debugLogger.log(redactValue({
-          type: 'command:error',
-          commandName: context.diagnostics.commandName,
-          message: diagnostic instanceof Error ? diagnostic.message : error.message,
-          data: diagnostic instanceof Error
-            ? { name: diagnostic.name, stack: diagnostic.stack }
-            : { result: diagnostic },
-        }) as Parameters<typeof context.debugLogger.log>[0])),
-      ]);
-    } else {
-      await emitCommandEvent(context, {
-        type: 'command:error',
-        message: error instanceof Error ? error.message : String(error),
-        data: error instanceof Error
-          ? {
-              name: error.name,
-              stack: error.stack,
-            }
-          : undefined,
-      });
-    }
+    await emitCommandEvent(context, {
+      type: 'command:error',
+      message: error instanceof Error ? error.message : String(error),
+      data: error instanceof Error
+        ? {
+            name: error.name,
+            stack: error.stack,
+          }
+        : undefined,
+    });
     await Promise.allSettled([
       Promise.resolve().then(() => context.debugLogger.flush?.()),
     ]);
@@ -2270,14 +2186,13 @@ export function buildProgram(
     });
   }
 
-  for (const command of ['set', 'edit', 'unset'] as const) {
-    const entry = configMutation((command === 'edit' ? new Command(command) : config.command(command)).argument('<plugin>'));
-    if (command !== 'edit') entry.argument('<field>');
+  for (const command of ['set', 'unset'] as const) {
+    const entry = configMutation(config.command(command).argument('<plugin>').argument('<field>'));
     if (command === 'set') entry
       .option('--value-json <json>', 'set an exact JSON value')
       .option('--value-stdin', 'read the exact string value until stdin EOF', false)
       .option('--preset <id>', 'use a declared preset');
-    entry.action(async (...args: unknown[]) => {
+    entry.action(async (selector: string, key: string, rawOptions: RawConfigOptions) => {
       const { preparePublicConfigConfirmation } = await import('./commands/public-config-confirmation.js');
       const { projectReceipt } = await import('./output/receipt-projection.js');
       const { observePreferences } = await import('./intent/deployment-preferences.js');
@@ -2293,9 +2208,6 @@ export function buildProgram(
         buildConfigMutationReceipt,
         configApplyLayerFailure,
       } = await import('./utils/plugin-config-write.js');
-      const selector = args[0] as string;
-      const rawOptions = args[command === 'edit' ? 1 : 2] as RawConfigOptions;
-      let key = command === 'edit' ? undefined : args[1] as string;
       const context = createActionContext(`config:${command}`, rawOptions);
       let resolvedPluginId: string | undefined;
       try {
@@ -2303,13 +2215,9 @@ export function buildProgram(
         const work = await configContext(context, rawOptions);
         const platform = configPlatform(rawOptions);
         const scriptTimeoutMs = normalizeWriteRequest(() => resolveScriptTimeoutMs(rawOptions));
-        if (command === 'edit' && (!isWizardAvailable(context, rawOptions) || !context.prompt.select || !context.prompt.input)) {
-          throw new WriteCommandRequestError('config edit requires an interactive terminal. Use config set for scripts.');
-        }
         const explicitValueCount = [rawOptions.valueJson !== undefined, rawOptions.valueStdin === true,
           rawOptions.preset !== undefined].filter(Boolean).length;
-        if (command === 'set' && (explicitValueCount > 1 || explicitValueCount === 0
-          && !(context.interactive && context.isTty && !context.isCi && !rawOptions.json))) {
+        if (command === 'set' && explicitValueCount !== 1) {
           throw new WriteCommandRequestError('Use exactly one of --value-json, --value-stdin, or --preset.');
         }
         const receipt = await runActionWithContext(context, () => withResolvedConfigMutationPlugin(
@@ -2328,19 +2236,13 @@ export function buildProgram(
               `configSchemaUnavailable: Plugin "${plugin.manifest.name}" does not declare an AW config schema.`),
             { code: 'configSchemaUnavailable' });
             const fields = plugin.manifest.config ? selectPluginConfigProfile(plugin.manifest.config, platform).fields : {};
-            if (command === 'edit') {
-              const selected = await context.prompt.select!({ message: `编辑用户${platform ?? 'common'}配置`,
-                choices: Object.entries(fields).map(([value, field]) => ({ value, label: field.title ?? value })) });
-              if (selected.cancelled || selected.action !== 'select' || selected.value === undefined) return undefined;
-              key = selected.value;
-            }
-            const field = fields[key!];
+            const field = fields[key];
             const store = await readPluginConfigStore({ sourceId: source.sourceId,
               sourceIdentity: source.sourceIdentity, logicalIdentity: source.logicalIdentity,
               pluginName: plugin.manifest.name, scope: 'user', platform, cwd: context.cwd, env: context.env,
               schema: fields });
             if (command === 'unset') {
-              if (!Object.hasOwn(store.values, key!)) throw new WriteCommandRequestError(`Unknown config key "${key}" in the selected layer.`);
+              if (!Object.hasOwn(store.values, key)) throw new WriteCommandRequestError(`Unknown config key "${key}" in the selected layer.`);
             } else if (!field) throw new WriteCommandRequestError(`Unknown config key "${key}".`);
             let inputValue: unknown;
             if (command !== 'unset') {
@@ -2349,21 +2251,7 @@ export function buildProgram(
                 throw Object.assign(new WriteCommandRequestError('Sensitive config requires --value-stdin.'), { code: 'sensitiveConfigInputUnsupported' });
               }
               if (rawOptions.valueStdin) inputValue = await readUtf8Stdin(context.stdin);
-              else if (sensitive) {
-                if (!context.interactive || !context.isTty || context.isCi || rawOptions.json || !context.prompt.password) {
-                  throw new Error('sensitiveConfigStdinRequired: Use --value-stdin outside an interactive terminal.');
-                }
-                const response = await context.prompt.password({ message: `输入 ${field!.title ?? key}`, mask: true });
-                if (response.cancelled || response.action !== 'select' || response.value === undefined) return undefined;
-                inputValue = response.value;
-              } else if (command === 'edit' || explicitValueCount === 0) {
-                if (!context.prompt.input) throw new WriteCommandRequestError('Use --value-json, --value-stdin, or --preset.');
-                const response = await context.prompt.input({ message: `输入 ${field!.title ?? key} 的 JSON 值`,
-                  defaultValue: JSON.stringify(store.values[key!]) });
-                if (response.cancelled || response.action !== 'select' || response.value === undefined) return undefined;
-                try { inputValue = JSON.parse(response.value) as unknown; }
-                catch { throw new WriteCommandRequestError('Enter a valid JSON value.'); }
-              } else if (rawOptions.valueJson !== undefined) {
+              else if (rawOptions.valueJson !== undefined) {
                 try { inputValue = JSON.parse(rawOptions.valueJson) as unknown; }
                 catch { throw new WriteCommandRequestError('--value-json must contain valid JSON.'); }
               } else {
@@ -2376,7 +2264,7 @@ export function buildProgram(
               }
             }
             if (command !== 'unset') {
-              try { inputValue = (await coercePluginConfigUpdates({ schema: fields, updates: { [key!]: inputValue }, cwd: context.cwd }))[key!]; }
+              try { inputValue = (await coercePluginConfigUpdates({ schema: fields, updates: { [key]: inputValue }, cwd: context.cwd }))[key]; }
               catch (error) {
                 throw new WriteCommandRequestError(
                   (error instanceof PluginConfigValueValidationError ? error.publicMessage : undefined)
@@ -2395,11 +2283,11 @@ export function buildProgram(
                 logicalIdentity: source.logicalIdentity, pluginName: plugin.manifest.name, manifest: plugin.manifest,
                 scope: work.context, platform, cwd: context.cwd, env: context.env,
                 catalogSource: source, operationContext: catalogOperationContext, catalogReadScope,
-                updates: command === 'unset' ? {} : { [key!]: inputValue as import('./utils/plugin-config.js').PluginConfigValue },
-                removeKeys: command === 'unset' ? [key!] : [],
+                updates: command === 'unset' ? {} : { [key]: inputValue as import('./utils/plugin-config.js').PluginConfigValue },
+                removeKeys: command === 'unset' ? [key] : [],
               }).catch(mapCandidateError);
             }
-            const mutation = command === 'unset' ? { kind: 'patch' as const, removeKeys: [key!] } : { kind: 'patch' as const, updates: { [key!]: inputValue } };
+            const mutation = command === 'unset' ? { kind: 'patch' as const, removeKeys: [key] } : { kind: 'patch' as const, updates: { [key]: inputValue } };
             const apply = rawOptions.apply === true && !cleanupApplyError;
             const rebuildRuntime = { ...context, awHomeMutationToken, catalogSource: source, catalogReadScope, scriptTimeoutMs,
               ...(catalogOperationContext ? { catalogOperationContext, expectedGenerationSetDigest: catalogOperationContext.generationSetDigest } : {}) };
@@ -2412,7 +2300,7 @@ export function buildProgram(
               scope: work.context, context: work.context, platform, cliVersion: resolveCliVersion(),
               cwd: context.cwd, env: context.env, nativeCliRunner: context.nativeCliRunner,
               rebuildRuntime,
-              awHomeMutationToken, request: command === 'unset' ? { removeKeys: [key!] } : { updates: { [key!]: inputValue } },
+              awHomeMutationToken, request: command === 'unset' ? { removeKeys: [key] } : { updates: { [key]: inputValue } },
               reviewedSelection: reviewed?.selection, reviewedSelectionToken: awHomeMutationToken,
               reviewedConfirmation: reviewed?.confirmation, lockedCommands: reviewed?.lockedCommands,
               expectedCommandPackageEvidence: reviewed?.commandPackageEvidence,
@@ -2427,9 +2315,9 @@ export function buildProgram(
               pluginName: plugin.manifest.name, pluginId, sourceId: source.sourceId, sourceIdentity: source.sourceIdentity,
               context: work, platform: platform ?? 'common',
               ...(command === 'unset' ? { removedKey: key, existed: true } : {}),
-              affectedFields: [{ key: key!, title: field?.title ?? key!, kind: 'manifest' as const, reserved: false,
+              affectedFields: [{ key, title: field?.title ?? key, kind: 'manifest' as const, reserved: false,
                 action: command === 'unset' ? 'unset' as const : 'set' as const, scope: 'user' as const,
-                ...(writeReceipt.staleRemovedKeys?.includes(key!) ? { stale: true as const } : {}) }],
+                ...(writeReceipt.staleRemovedKeys?.includes(key) ? { stale: true as const } : {}) }],
             });
           }, { validationMode: rawOptions.apply ? 'transport' : 'manifest-only' }));
         if (!receipt) return;
@@ -2875,7 +2763,6 @@ function configurePublicCommands(program: Command, options: ProgramOptions, io: 
       attach(cmd);
     }
   };
-  program.command('tui').action(() => undefined);
   attach(program);
   attachGlobalOptions(program);
   program.hook('preAction', (_root, action) => { action.setOptionValue('json', true); });
@@ -3122,38 +3009,13 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     return 0;
   };
   if (selected && presentation.help) return emitHelp(selected);
-  if (argv.length === 0 && !context.interactive
+  if (argv.length === 0
     || selected === program && json && !presentation.hasUnknownOption && (delimiter < 0 || delimiter === argv.length - 1)) {
     return emitHelp(program);
   }
-  let bareOptions: RawDiagnosticsOptions | null;
-  try { bareOptions = parseBareConsoleOptions(argv); }
-  catch { return emit(commandResult(null, {}, { status: 'failed', diagnostics: [{ code: 'invalidArguments', severity: 'error', message: 'A diagnostic option requires a value.' }] }), true); }
-  if (bareOptions !== null || id === 'tui') {
-    if (id === 'tui') {
-      try { await program.parseAsync(['node', 'aw', ...argv]); }
-      catch { return emit(commandResult('tui', {}, { status: 'failed', diagnostics: [{ code: 'invalidArguments', severity: 'error', message: 'Invalid TUI arguments.' }] }), true); }
-    }
-    if (json) return emit(commandResult('tui', {}, { status: 'failed', diagnostics: [{ code: 'invalidOptionCombination', severity: 'error', message: 'tui cannot use --json.' }] }), true);
-    if (!context.interactive) return emit(commandResult('tui', {}, { status: 'blocked', diagnostics: [{ code: 'interactiveTerminalRequired', severity: 'error', message: 'The TUI requires an interactive terminal.' }] }));
-    const tuiContext = createCliExecutionContext({ ...options, io, interruption,
-      signal: options.signal ? AbortSignal.any([options.signal, interruption.signal]) : interruption.signal, diagnostics: toCliDiagnosticsOptions('console', bareOptions ?? {}, options.diagnostics) });
-    const stopListening = interruption.listen();
-    try { return await runActionWithContext(tuiContext, async () => {
-      const { runConsoleController } = await import('./commands/console.js');
-      const code = await runConsoleController(tuiContext);
-      if (interruption.cleanupFailed) {
-        io.stderr('processCleanupUnconfirmed: Process cleanup could not be confirmed.\n');
-        return 1;
-      }
-      return interruption.exitCode ?? code;
-    }); }
-    catch (error) { return emit(commandResult('tui', {}, { status: 'failed', diagnostics: [{ code: 'tuiFailed', severity: 'error', message: safePublicMessage(error instanceof Error ? error.message : String(error)) }] })); }
-    finally { stopListening(); }
-  }
   // Only these adapters carry cancellation through every long-running child.
   // Other routes retain Node's normal signal termination until their domain
-  // runner provides the same cleanup contract. Managed run and TUI exited above.
+  // runner provides the same cleanup contract. Managed run exited above.
   const stopListening = controlledInterrupt ? interruption.listen() : () => undefined;
   const progressMode = resolveCliProgressMode({
     json, verbose, noProgress: presentation.noProgress, capabilities,
@@ -3277,6 +3139,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
       else if (error.code === 'commander.unknownCommand') message = 'Unknown command.';
       else if (error.code === 'commander.invalidArgument') message = field ? `Invalid value for --${field}.` : 'Invalid argument value.';
       else if (error.code === 'commander.excessArguments') message = 'Too many positional arguments.';
+      else if (error.code === 'commander.help') message = id ? `Missing subcommand. Run "aw ${id.replaceAll('.', ' ')} --help" for usage.` : 'Missing command. Run "aw --help" for usage.';
     }
     const preparedConfirmation = (error as { confirmation?: Confirmation })?.confirmation ?? confirmation;
     const unknownAuthoringChanges = (error as { authoringChanges?: unknown })?.authoringChanges === 'unknown';

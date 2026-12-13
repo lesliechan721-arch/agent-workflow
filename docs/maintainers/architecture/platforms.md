@@ -8,7 +8,7 @@ target 为 codex、claude、antigravity、opencode、pi、copilot、grok、gener
 
 七个原生目标在 User 和 Project 范围按标准映射处理 Skill、Agent、MCP、Hook 和 Instruction。V3 能力输入由平台协议、AW 标准写入器和已确认宿主限制决定；所有类别及跨类别要求使用同一份二态能力真值。OpenCode 不交付 Agent；generic 在宿主组件维度仅交付 Skill（共享托管命令包独立发布）。现场入口可用性与真实宿主运行取证分别保留；历史取证不进入生产能力输入。作者输入和映射字段见[运行时合同](../../reference/plugin-runtime.md#33-平台能力与具体要求)，结果与恢复见[生命周期](lifecycle.md#平台执行入口与结果)。
 
-CLI/TUI 共用只读发现与 adapter 注册表。可用性分为 available、missing、unsupported、unknown、notApplicable（仅 generic）。它与用户选择、插件能力、实际安装、登录和模型可用性分开。同名可执行文件或配置目录不能证明身份；probe 有时限、输出限制和安全诊断，不下载、不登录、不调用模型。显式 status `--observe-native` 的 OpenCode 私有本地服务启动与副作用见[状态与配置](config-and-status.md#31-只读观察)。
+各命令共用同一只读发现与 adapter 注册表。可用性分为 available、missing、unsupported、unknown、notApplicable（仅 generic）。它与用户选择、插件能力、实际安装、登录和模型可用性分开。同名可执行文件或配置目录不能证明身份；probe 有时限、输出限制和安全诊断，不下载、不登录、不调用模型。显式 status `--observe-native` 的 OpenCode 私有本地服务启动与副作用见[状态与配置](config-and-status.md#31-只读观察)。
 
 一个 target 包含本机已识别且受支持的 CLI/App；Claude 与 Copilot 只识别 CLI。未安装的另一产品面不自动成为要求。某产品面可用即可选择 target，其他已发现面仍保留限制；没有基础可用路径时依事实报告 missing/unsupported/unknown。App 已存在但缺少可用入口不能报 missing。发现覆盖不足也不能报 missing。
 
@@ -25,7 +25,7 @@ Codex 使用 CODEX_HOME，缺省用户 .codex；Claude 使用 CLAUDE_CONFIG_DIR�
 | Pi | 核心 >=1.0.0 | CLI；无产品名的版本输出须由官方帮助身份补证；固定 1.5.0 官方 npm 入口可按下述元数据规则省去 help，Windows npm 入口验证 `@earendil-works/pi-coding-agent`；Agents 消费者身份/版本另验 |
 | Copilot CLI | >=1.0.95 | 仅 CLI，保留 managed/repo overlay |
 | Grok Build | install/list JSON/enable/disable/uninstall 与 trust 接口合同 | CLI；Windows npm 入口验证 `@xai-official/grok`，没有已证明数字最低版本 |
-| generic | 无客户端条件 | notApplicable，手动选择，不默认勾选 |
+| generic | 无客户端条件 | notApplicable，需显式选择 |
 
 数字门槛是必要接口条件，不是完整运行资格。所有组件使用同一确定性平台基线，不要求版本等于历史实测值。作者 profile ID 为平台 ID 与接口基线拼接（如 codex:0.155.0），不含 OS、架构或取证版本。本机存在任一可用入口即可采用该能力基线，若无可用入口则按缺失、不支持或未知原因报告。无需 CLI 且没有必要版本门槛的目录路由，身份和接口已确认时可 available，另显示版本未知；代码扩展仍检查实际 runtime API。Copilot 官方版本句末的单个句点只在完整品牌行内规范化，随后仍走严格版本解析；其他客户端和非法版本不放宽。历史记录未覆盖的 OS、产品面、消费者或子能力仍缺少实测证据，不由相邻版本或文档推定运行成功。Pi 的 npm JS 入口每次运行原生版本 probe。仅在原生输出为 `1.5.0`、元数据为 `@earendil-works/pi-coding-agent@1.5.0` 且 `bin.pi` 精确指向本次 `dist/bundle/cli.js` 时省去重复 help。元数据读取有界，不是发布者签名；缺失、损坏、不匹配或越界时回到原帮助身份 probe，不缓存版本或降低最低版本条件。
 
@@ -308,5 +308,5 @@ Linux 容器中，已退出的进程可能仍等 PID 1 回收。若 TERM 和 KIL
 ### 5.3 低频 PowerShell 查询例外
 
 为避免不必要的子进程开销，系统对 PowerShell 的调用施加严格限制：
-- **受保护的低频例外**：仅低频 Codex App 注册包发现（通过 Get-AppxPackage）和用户剪贴板操作允许使用固定的单行 PowerShell 查询。
+- **受保护的低频例外**：仅低频 Windows 宿主 App 发现（如 Codex 注册包 `Get-AppxPackage` 与 App 可执行文件版本元数据读取）允许使用固定的单行 PowerShell 查询。
 - **CI 与测试隔离**：CI 外层的 `pwsh` 运行、独立 ACL 核验、文件占用与跨卷资格验证属于构建与测试基础设施，不属于产品运行时重复启动 PowerShell 的替换范围。

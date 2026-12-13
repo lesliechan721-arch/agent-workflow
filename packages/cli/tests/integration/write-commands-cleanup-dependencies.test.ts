@@ -2,18 +2,16 @@ import { writeIntentFixture, readIntentFixture } from '../helpers/plugin-intent-
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import { describe, beforeEach, expect, it, vi } from 'vitest';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
-import { render } from 'ink-testing-library';
 import { providerKey } from '../../src/lifecycle/bound-graph.js';
-import { runRecovery } from '../../src/lifecycle/operation.js';
+import { executeRecovery, prepareRecovery, runRecovery } from '../../src/lifecycle/operation.js';
 import { runPublicLifecycle } from '../../src/commands/public-lifecycle.js';
 import { inventoryCatalogSourceReferences } from '../../src/utils/catalog-source-references.js';
 import { renderOwnedTextFile } from '../../src/utils/ownership.js';
 import { runRetire } from '../../src/lifecycle/retirement.js';
 import { removeRoot } from '../../src/intent/intent-store.js';
 import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
-import { createCliExecutionContext } from '../../src/commands/runtime.js';
-import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
-import { TuiController } from '../../src/tui/controller.js';
+import { runCli } from '../../src/index.js';
+import { createCapturedCliIo } from '../helpers/cli-entry.js';
 import { getCurrentSourceTestIsolation, registerCurrentTestWritableStateRoot } from '../setup/test-isolation.js';
 import path from 'node:path';
 import fs from 'fs-extra';
@@ -1243,20 +1241,14 @@ describe('five namespaced write commands', () => {
       pluginId: 'team/demo', sourceState: 'missing',
       blockers: expect.arrayContaining([expect.objectContaining({ code: 'sourceMissing' })]),
     })]);
-    const dependencies = createTuiControllerDependencies(createCliExecutionContext({
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      nativeCliRunner,
-      interactive: false,
-    }));
-    const review = await dependencies.prepareScopedTask({
-      kind: 'recovery', scope: 'project', command: 'cleanup',
-      selectors: ['team/demo'], targets: ['codex'],
-    }, new AbortController().signal);
-    const execution = await dependencies.executeScopedTask(review);
-    expect(execution).toMatchObject({ kind: 'recovery', receipt: {
+    const review = await prepareRecovery('cleanup', ['team/demo'], {
+      scope: 'project', context: 'project', cwd: isolation.layout.fixtureCwd, env: isolation.env,
+      cliVersion: '1.0.0', targets: ['codex'], nativeCliRunner,
+    }, { env: isolation.env, nativeCliRunner });
+    const execution = await executeRecovery(review, { yes: true });
+    expect(execution).toMatchObject({
       command: 'cleanup', ok: true,
-    } });
+    });
     await expect(fs.readFile(configPath, 'utf8')).resolves.not.toBe(before);
     await expect(fs.readFile(configPath, 'utf8')).resolves.not.toContain('aw-owner-v3:');
     await expect(readPluginConfigStore({
@@ -1320,18 +1312,11 @@ describe('five namespaced write commands', () => {
     });
     expect(after.errors).toContainEqual(expect.objectContaining({ code: 'pluginUnavailable' }));
     expect(after.inventory).toEqual([]);
-    const controller = new TuiController(createTuiControllerDependencies(createCliExecutionContext({
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      nativeCliRunner: runtime.nativeCliRunner,
-      interactive: false,
-    })));
-    await controller.load();
-    expect(controller.listPlugins({ mode: 'browse' }).map((plugin) => plugin.pluginId),
-      JSON.stringify({ retired, scopedInventories: controller.snapshot.scopedInventories }))
+    const listed = createCapturedCliIo();
+    expect(await runCli(['plugin', 'list', '--json'], {
+      cwd: isolation.layout.fixtureCwd, env: isolation.env, io: listed.io, interactive: false,
+    })).toBe(0);
+    expect(JSON.parse(listed.readStdout()).data.items.map((plugin: { pluginId: string }) => plugin.pluginId))
       .not.toContain('official/demo');
-    expect(controller.listPlugins({ mode: 'browse', installFilter: 'uninstalled' })
-      .map((plugin) => plugin.pluginId)).not.toContain('official/demo');
-    controller.dispose();
   });
 });

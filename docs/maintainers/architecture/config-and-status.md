@@ -1,6 +1,6 @@
 # 状态与配置架构说明
 
-本文件面向仓库维护者，定义用户意图（Intent）、状态判定（Live Status）的分层模型与数据流、配置持久化（Config Store v6）的内部架构设计与恢复语义。面向插件作者的 Manifest、配置声明及 Schema 格式定义参见公开合同 [Plugin Manifest 与配置声明合同](../../reference/manifest-and-config.md)；TUI 中的交互与草稿呈现参见 [TUI 当前交互与能力](tui.md)；安装、重建与清理的物理动作参见[插件生命周期](lifecycle.md)。
+本文件面向仓库维护者，定义用户意图（Intent）、状态判定（Live Status）的分层模型与数据流、配置持久化（Config Store v6）的内部架构设计与恢复语义。面向插件作者的 Manifest、配置声明及 Schema 格式定义参见公开合同 [Plugin Manifest 与配置声明合同](../../reference/manifest-and-config.md)；安装、重建与清理的物理动作参见[插件生命周期](lifecycle.md)。
 
 ---
 
@@ -12,7 +12,7 @@
 - **项目级意图（Project Intent）**：保存在当前项目根目录的声明文件中（`<projectRoot>/.agent-workflows/plugin-intents.json`），记录当前仓库共享的插件需求。
 - **本机部署偏好（DeploymentPreferences schema 2）**：记录用户在本机上选择的目标客户端平台（`codex`、`claude` 等），由 `aw target set` 维护。
 - **可配置平台**：宿主插件按规范平台顺序取插件支持与本机 `targets` 的交集，再减去该插件的 `exclusions`；独立命令插件（`kind: "command"`）支持平台集为空，配置层仅暴露 `common`（CLI `--platform` 读写或应用直接报错拒绝）。偏好缺失或目标为空时，宿主平台列表为空，但 `kind: "command"` 的 `common` 配置与 User 命令包生命周期不受影响。偏好损坏或不可读时返回对应的强配置诊断，先修复偏好再继续写入。
-- **选择与可用性分离**：八个 target 的选择仅由用户保存；发现结果不自动删除已选项。可用性为 available/missing/unsupported/unknown/notApplicable，generic 为 notApplicable。CLI 新增不可用目标需要显式 force；TUI 的本机草稿与保存时确认规则见 [TUI](tui.md)。
+- **选择与可用性分离**：八个 target 的选择仅由用户保存；发现结果不自动删除已选项。可用性为 available/missing/unsupported/unknown/notApplicable，generic 为 notApplicable。CLI 新增不可用目标需要显式 `--force`，详见 [CLI 合同：本机 target 选择](../../reference/cli.md#11-本机-target-选择)。
 - **意图与清理边界**：
   取消项目需求（Intent）仅代表逻辑诉求的移除，**绝对不授予删除共享产物或未证实归属输出的权限**。具体清理门禁参见[插件生命周期](lifecycle.md#ownership-与删除权限)。
 
@@ -31,7 +31,7 @@ flowchart LR
     O --> G
     G --> S["按物理事实、目标匹配和根摘要判定"]
     O --> S
-    S --> P["CLI 与 TUI 消费同一状态"]
+    S --> P["CLI 文本与 JSON 消费同一状态"]
 ```
 
 ### 2.1 公开恢复状态合同（Public Recovery Status Contract）
@@ -83,7 +83,7 @@ generic 的受管 Skill 从安装证据读取组件和版本。仍在场的归�
 
 ### 3.1 只读观察
 
-TUI 安装在准备 Review 和取得写锁后各自校验当前 Active Catalog。同一阶段内，来源绑定、store 实际根和快照身份均匹配的消费者可共用整树摘要校验。每个根仍由 Core 校验自己的条目和依赖闭包。锁内执行 generic 子计划时，如果安装组和保护组在同一段只读检查中引用同一来源与同一代，先重新绑定当前 Active，再逐组核对目标文件与归属。若此时发现变化，回执保留联合操作已经保存的声明和已完成的目标。首次发布 Portable 准备产物，在提交 staging 前独立校验来源。联合安装写完后，最终状态重新读取当前 Active，User 和 Project 的各根共享同一来源、同一代的整树验证。写入前提供的旧 Store 即使仍然完整，也要与当前来源重新核对。成功执行且没有原生写入和宿主窗口失效时，可在同一锁内复用当期原生执行窗口；需求、部署偏好、配置和 Portable 等状态仍重新投影。若无法确认本次目标的最终状态，回执保留已完成的写入，并给出当前上下文的只读 status 命令。
+两阶段写操作在准备 Review 和取得写锁后各自校验当前 Active Catalog。同一阶段内，来源绑定、store 实际根和快照身份均匹配的消费者可共用整树摘要校验。每个根仍由 Core 校验自己的条目和依赖闭包。锁内执行 generic 子计划时，如果安装组和保护组在同一段只读检查中引用同一来源与同一代，先重新绑定当前 Active，再逐组核对目标文件与归属。若此时发现变化，回执保留联合操作已经保存的声明和已完成的目标。首次发布 Portable 准备产物，在提交 staging 前独立校验来源。联合安装写完后，最终状态重新读取当前 Active，User 和 Project 的各根共享同一来源、同一代的整树验证。写入前提供的旧 Store 即使仍然完整，也要与当前来源重新核对。成功执行且没有原生写入和宿主窗口失效时，可在同一锁内复用当期原生执行窗口；需求、部署偏好、配置和 Portable 等状态仍重新投影。若无法确认本次目标的最终状态，回执保留已完成的写入，并给出当前上下文的只读 status 命令。
 
 安装准备和状态查询可以并行读取多个平台。项目上下文中的 User 和 Project 共用中立工作目录中的客户端发现，分别在 User 中立目录和精确项目目录查询原生清单。通用原生查询会话中的同平台清单保留 User 先发起、Project 不等待其返回的顺序；各根的配置与现场可在有界并发下读取（双 scope 同平台读者总数至多 4），结果按原根顺序归并。写入、作者脚本和后续独立校验结束前一窗口的复用，最终状态重新取证。
 
@@ -97,9 +97,9 @@ Pi 的 Project 移除可按本次原生命令确认撤销：正式 runner 正常
 
 Grok inspect.projectTrusted 仅表示当前目录与运行时信任，不是新插件来源的安装授权。首次 User 安装发布 AW 源包后返回 nativeTrustRequired，用户须用回执中的精确原生命令显式授予 --trust，再执行 AW sync；AW --yes 不代表该授权。只有已原生登记、精确同源且独占的 AW 包可按已审核计划刷新。
 
-显式 `--observe-native` 在符合 V2 接口最低条件的 OpenCode CLI 探测路径启动私有本地服务。该服务可能创建日志、状态和 cache，读取既有认证，加载已安装插件代码并按宿主现有配置连接外部服务。OpenCode 使用单次 --standalone API 绑定精确 location，不复用远程或版本不明的服务；active 确认当前 CLI 的启用与加载，failed 单独报告加载失败，异步激活尚未出现的条目保持 unknown，不将 CLI 结果提升为 Desktop 结果。进入启动路径时，公开结果通过 `nativeObservationSideEffects` 披露相关范围和副作用。该观察无需登录或模型会话。普通 status、TUI 和复用观察 session 的其他消费者默认不启用此模式。
+显式 `--observe-native` 在符合 V2 接口最低条件的 OpenCode CLI 探测路径启动私有本地服务。该服务可能创建日志、状态和 cache，读取既有认证，加载已安装插件代码并按宿主现有配置连接外部服务。OpenCode 使用单次 --standalone API 绑定精确 location，不复用远程或版本不明的服务；active 确认当前 CLI 的启用与加载，failed 单独报告加载失败，异步激活尚未出现的条目保持 unknown，不将 CLI 结果提升为 Desktop 结果。进入启动路径时，公开结果通过 `nativeObservationSideEffects` 披露相关范围和副作用。该观察无需登录或模型会话。普通 status 和复用观察 session 的其他消费者默认不启用此模式。
 
-同一次只读 status 可复用相同 Active snapshot 校验、manifest 与入口发现。已绑定的 snapshot 内可共享同一物理静态声明文件及解析结果（包括跨平台共用布局），并复用 bundle 字节摘要；平台布局和 override 仍独立选择，输入证据保持未分区声明摘要，最终能力分区按各渲染单元及实际角色接收者分别判断。复用部分 Catalog 上下文时，必须补读现场残留候选所需的缺失来源，不能因该插件已无 Intent 而漏掉已安装目标。补读只限缺失的已配置来源，结果及失败仅在本次读取内共享；原生清单按真实入口、配置根、scope、cwd 和来源区分，neutral 与 Project 不能混为一次。TUI 重新检查及下一命令使用新会话。Review、锁内执行及写后观察不能共用过期 snapshot。
+同一次只读 status 可复用相同 Active snapshot 校验、manifest 与入口发现。已绑定的 snapshot 内可共享同一物理静态声明文件及解析结果（包括跨平台共用布局），并复用 bundle 字节摘要；平台布局和 override 仍独立选择，输入证据保持未分区声明摘要，最终能力分区按各渲染单元及实际角色接收者分别判断。复用部分 Catalog 上下文时，必须补读现场残留候选所需的缺失来源，不能因该插件已无 Intent 而漏掉已安装目标。补读只限缺失的已配置来源，结果及失败仅在本次读取内共享；原生清单按真实入口、配置根、scope、cwd 和来源区分，neutral 与 Project 不能混为一次。下一命令使用新会话。Review、锁内执行及写后观察不能共用过期 snapshot。
 
 Copilot 与 Pi 在同一次证据检查内可并行读取独立的不可变输入与可变现场，两项都结束后再比较，常规检查逐次重新读取，并保留不可变输入失败与 stale 的优先级。新建单个 Pi ensure 目标时，若同 session 仅有该目标、单 binding/plan 且无阻断或缺项，紧邻返回前的检查可复用同 build 渲染后取得的 discovery；原生事实与完整本地副本、配置、owner 等 observation 仍重新读取。此复用只交给首次创建者，缓存命中、执行和写后检查保持 fresh；并入其他可写目标时回退完整检查。首次返回检查失败不污染已构建目标的缓存，恢复输入后同 key 再准备仍执行完整检查。
 
@@ -115,7 +115,7 @@ Pi 的首包登记可能使原生清单显示此前不可见的 Project 段。�
 
 继承的共享包以 User 观察报告包缺失、输入漂移、归属及该位置的产品排除。当前项目的生效状态来自项目观察。项目独有的激活和取证问题保留 Project 作用域，继承的 User 停用保留 User 作用域。
 
-个人 Skill 依赖已经可用、当前项目还留有经核实的旧副本时，需求可以满足，同时全量状态显示 `inSync: false`。项目根的 `projectSkillDuplicatePending` 提示标出具体依赖，按根查询也能取得清理副本的同步命令。TUI 将对应项目根列为待同步。只同步项目却遇到损坏的个人依赖时，回执先给出提供依赖的个人根，再给出项目根的恢复动作。
+个人 Skill 依赖已经可用、当前项目还留有经核实的旧副本时，需求可以满足，同时全量状态显示 `inSync: false`。项目根的 `projectSkillDuplicatePending` 提示标出具体依赖，按根查询也能取得清理副本的同步命令。只同步项目却遇到损坏的个人依赖时，回执先给出提供依赖的个人根，再给出项目根的恢复动作。
 
 移除个人需求时，如果项目的替代副本写入或核验失败，原个人输出继续可用。同步项目根可恢复项目依赖。原移除回执给出核对项目状态和按目标清理个人残留的指引。需求已撤销后，是否保留这份个人输出由用户决定。
 
@@ -201,7 +201,7 @@ sequenceDiagram
 - **配置写入结果**：领域内部 Config Mutation Receipt v7 经 CLI 显式投影到统一结果的 data，存储版本不变。
   - 普通保存先通过 schema 和引用预检，再提交用户文档；按请求另行准备既有输出刷新。
   - `configWrite` 精确报告 `notStarted`、`failed`、`succeeded`，独立 apply 不重复保存。
-  - 应用配置时，已交付 Skill 的调用限制沿用安装和同步的警告，保留插件、目标、作用域和 Skill 身份。保存并应用、批量保存及单独重试应用若在中途停止，回执保留已经确认的目标、对应警告和失败目标。单独重试只应用已保存配置，界面据此显示本次写入状态。 后续重试沿用上一次 Review 选定的平台，完成的位置从待办中移出。同一位置只有部分内容确认交付时，结果标明仍需检查的输出。项目失败按实际项目位置记录，即使配置保存在个人层。
+  - 应用配置时，已交付 Skill 的调用限制沿用安装和同步的警告，保留插件、目标、作用域和 Skill 身份。保存并应用及单独 `config apply` 若在中途停止，回执保留已经确认的目标、对应警告和失败目标；独立 `config apply` 只应用已保存配置，`configWrite` 保持 `notStarted`。同一位置只有部分内容确认交付时，结果标明仍需检查的输出。项目失败按实际项目位置记录，即使配置保存在个人层。
   - **已保存配置绝不回滚**：一旦原子提交完成，无论后续的平台发现、依赖解析或 renderer 抛出何种异常，**已提交的配置文档绝不被撤销**。回执以 `partial` 或 `unavailable` 报告，并附带安全恢复指引（如 `aw plugin sync`）。
   - JSON stdout 仅输出一个安全回执，敏感值不进入 argv、诊断或 Review。
 - **Config Review 证据绑定**：
@@ -211,13 +211,11 @@ sequenceDiagram
   - apply 通过同一动作图刷新已有的受影响原生、generic 与共享命令包输出。只有刷新确需的提供者才进入恢复闭包；若绑定个人提供者需要跨范围写入，使用[生命周期规定的确认和归属门禁](lifecycle.md#依赖与部分成功)。其他缺失输出提示同步。命令包发布前复核 Active 版本、现有归属、安装证据、资源与可见权限影响。证据变动时重新准备 Review。失败阻断相关消费者，独立目标继续。apply 沿用现有 Intent 与目标。
   - 平台共享影响以实际渲染单元和组件为依据。命令包单独记录路由变化和配置快照差异（`scope: "common"` 与 `scope: "platform"`）。带 `--platform` 的应用仅更新该平台快照（对 `kind: "command"` 报错拒绝）。公共配置改变时刷新动态路由、`scope: "common"` 快照及已受影响的平台快照，并发布新 `revision`。完整条件见[命令包维护与配置应用](../../reference/managed-commands.md#包维护与配置应用)。
 
-配置变化先定位受影响的消费者，再为实际执行的目标展开依赖。影响分析同时纳入 `artifacts.configKeys`、消费方 `fragments.*.configKeys` 与提供方 `fragmentProviders.*.providerConfigKeys`：仅修改消费方自身 `fragments` 引用的键时只刷新该消费方；修改提供方未列在 `providerConfigKeys` 的键（如 `providerConfigKeys: []` 时）不会级联刷新下游片段消费方。已知没有任何受影响消费者时，即使现场清单不完整也只保存配置；清单不完整不能证明未安装，但不能扩大到无关产物的刷新。只有变更键全部用于已安装命令包的运行时配置、平台与 Portable 输出均无影响、路由与权限证据也相符时，才能直接刷新命令快照。发布仍检查经过 Review 的候选与现场权限。 旧 Store 损坏或影响无法确定时，保守把当前上下文的可见且有效策略下的原生和 generic 消费位置纳入影响范围；只有已知影响为空才可缩小到不刷新。TUI 保存、批保存及重置 Review 共用该影响结果，重置仅保存配置层。
+配置变化先定位受影响的消费者，再为实际执行的目标展开依赖。影响分析同时纳入 `artifacts.configKeys`、消费方 `fragments.*.configKeys` 与提供方 `fragmentProviders.*.providerConfigKeys`：仅修改消费方自身 `fragments` 引用的键时只刷新该消费方；修改提供方未列在 `providerConfigKeys` 的键（如 `providerConfigKeys: []` 时）不会级联刷新下游片段消费方。已知没有任何受影响消费者时，即使现场清单不完整也只保存配置；清单不完整不能证明未安装，但不能扩大到无关产物的刷新。只有变更键全部用于已安装命令包的运行时配置、平台与 Portable 输出均无影响、路由与权限证据也相符时，才能直接刷新命令快照。发布仍检查经过 Review 的候选与现场权限。 旧 Store 损坏或影响无法确定时，保守把当前上下文的可见且有效策略下的原生和 generic 消费位置纳入影响范围；只有已知影响为空才可缩小到不刷新。配置保存及重置 Review 共用该影响结果。
 
 单独运行 CLI `plugin config apply` 时，若锁内状态已核实全部候选 Native 位置，且只有部分产物与已保存配置或现场内容不符，就为这些位置及其提供者准备刷新。需要复核的权限仍进入 Review。当前输入对应的空交付已经核实时，重复应用直接完成。命令包变更、Portable 输出或现场证据不足时沿用完整准备。
 
-TUI 保存前记录各 profile 的影响范围，与成功写入的配置摘要和 Catalog 代际一起交给随后执行的更新操作。独立重试、配置被外部改动、代际变化，或无法证明受影响命令包的生产者无依赖时，重新准备现有输出及其提供者。TUI 操作结果后的页面刷新独立重新读取需求、部署偏好、配置、Portable、宿主与来源状态，不复用操作回执的最终状态。
-
-配置编辑器与 CLI 的动态建议只读当前来源、profile 及非敏感配置，TUI 可叠加同插件草稿。查询无需写锁，候选与失败诊断均不进入 Store、有效值计算、Review 或 stale 证据。[配置建议脚本](../../reference/plugin-runtime.md#配置建议脚本)
+CLI 的动态建议只读当前来源、profile 及非敏感配置（由调用方通过 `--dep` 显式覆盖依赖值）。查询无需写锁，候选与失败诊断均不进入 Store、有效值计算、Review 或 stale 证据。[配置建议脚本](../../reference/plugin-runtime.md#配置建议脚本)
 
 ### 4.3 配置变更命令行为与显式恢复（Set / Unset / Reset）
 
@@ -231,18 +229,3 @@ TUI 保存前记录各 profile 的影响范围，与成功写入的配置摘要�
     - 特殊节点（FIFO、socket、设备节点等）直接拒绝。
   - **四种重置处置结果（Reset Disposition）**：回执中通过 `absent | clearedLayer | deletedFile | unlinkedSymlink | quarantinedDirectory` 明确处理结果。
   - 保存成功后 apply 失败不回滚；独立 apply 回执的 `configWrite` 为 `notStarted`。其它项目在下次 status/sync 时识别自己的过期输出。
-
-### 4.4 TUI 状态与配置错误分类处理
-
-TUI 在界面上将配置相关的故障严格区分为三类独立流程处理：
-1. **结构损坏的 Store（Corrupted Store）**：
-   - 页面仅显示 profile、脱敏 target 摘要和稳定错误码。
-   - 仅允许整层 reset 或返回，不提供部分编辑；qualified plugin ID 和 profile 可直接建立 reset Review，不要求 Catalog 或 schema 可用。
-2. **Catalog / Schema 不可用（Catalog/Schema Unavailable）**：
-   - 不打开字段编辑器；可确定设置层目标时仍可整层 reset。
-   - 用户可从该页进入嵌套来源恢复；完成后返回原 plugin、profile、group 和 field 锚点，重新读取 schema 并重新校验父草稿。
-   - 消失或变为无效的字段必须显式显示并阻止保存，直到用户放弃该项草稿；旧 Review ticket、evidence 和确认不能复用，也不能自动提交。
-3. **字段覆盖无效（Invalid Field Override）**：
-   - 继续提供字段修改、unset 和整层 reset。
-   - 仅把低层脱敏值显示为“删除后恢复”的解释，**绝不把它投影为可运行 effective**。
-   - 配置已提交但 apply 失败的结果页明确保留设置，并可通过新的 Review 重新采集 evidence 后调用现有 runtime replay；`invalidConfig` 结果只返回设置修复，不提供直接 retry apply。

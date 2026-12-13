@@ -1,10 +1,10 @@
 # AW CLI 命令与输出合同
 
-本文件供脚本和 Agent 调用 AW，定义非交互边界、统一输出、退出码与生命周期数据。命令参数和示例从实际注册生成：`aw --help`、`aw plugin install --help --json`。日常操作见[快速入门](../guide/getting-started.md)，TUI 交互见[维护者 TUI 说明](../maintainers/architecture/tui.md)。
+本文件供脚本和 Agent 调用 AW，定义非交互边界、统一输出、退出码与生命周期数据。命令参数和示例从实际注册生成：`aw --help`、`aw plugin install --help --json`。日常操作见[快速入门](../guide/getting-started.md)。
 
 ## 1. 入口、请求与确认
 
-日常管理按对象分组：`plugin`、`source`、`target`、`cache`、`command`、`self`。作者操作统一在 `dev plugin/catalog/skill/source/review/eval` 下。裸 `aw` 在交互终端进入 TUI，在非终端显示帮助。`--help`、`--version` 和裸 `--json` 优先返回明确请求的结果；`aw tui --json` 是参数错误。
+日常管理按对象分组：`plugin`、`source`、`target`、`cache`、`command`、`self`。作者操作统一在 `dev plugin/catalog/skill/source/review/eval` 下。裸 `aw` 无论是否处于交互终端均输出命令帮助并退出 0；`aw --json` 输出 Schema v2 JSON 帮助载荷并退出 0；`--help` 与 `--version` 优先返回明确请求的结果。
 
 普通 CLI 不选择、输入、询问密码或弹出确认。参数不完整时返回错误；stdin 仅用于显式 `--value-stdin` 或子程序透传。敏感配置只通过 `--value-stdin` 输入，读取 UTF-8 到 EOF，不 trim。原始配置、路径和插件内容不翻译。
 
@@ -27,9 +27,9 @@
 
 首次 install 只获取所选来源确实缺少的 Active，以及同来源必要依赖；已有 Active 不隐式升级，损坏 Active 不当作首次安装。`sync --refresh` 先准备来源刷新，须激活新来源时确认 `changeSource`，激活后按新 Active 重做部署准备。单个来源刷新失败时，其它健康来源仍可继续。查询不取源、不运行 renderer、不创建工作区或配置。`source status --remote` 只允许临时获取并清理材料，不写 store、Active、lastSync。作者缺少工作区时使用 `dev catalog create` 显式建立。
 
-`aw plugin status [plugins...] --observe-native` 显式允许对所选的 OpenCode 目标启动一次满足 V2 接口最低条件的私有本地服务，观察插件加载。OpenCode 使用 `--standalone`，缺少加载证据时保留未知。启动可加载插件代码，创建日志、状态和缓存，读取既有认证并按现有配置访问外部服务。进入 OpenCode 原生观察路径时，文本与 JSON 诊断均包含 `nativeObservationSideEffects`。普通 status 和 TUI 保持只读，使用已有证据判断安装状态。精确证据边界见[状态与配置](../maintainers/architecture/config-and-status.md#22-平台产品面与组件事实)。
+`aw plugin status [plugins...] --observe-native` 显式允许对所选的 OpenCode 目标启动一次满足 V2 接口最低条件的私有本地服务，观察插件加载。OpenCode 使用 `--standalone`，缺少加载证据时保留未知。启动可加载插件代码，创建日志、状态和缓存，读取既有认证并按现有配置访问外部服务。进入 OpenCode 原生观察路径时，文本与 JSON 诊断均包含 `nativeObservationSideEffects`。普通 status 保持只读，使用已有证据判断安装状态。精确证据边界见[状态与配置](../maintainers/architecture/config-and-status.md#22-平台产品面与组件事实)。
 
-普通需求、平台策略和配置保存由命令表达写入意图。删除输出、配置重置、共享替换、重要来源变化、作者源码删除、远端发布，以及跨范围恢复或更新共享依赖包，均要求 `--yes`。显式 run/build/test 与准备/导出所必需的构建渲染不重复要求执行确认。缺少确认不先提交需求或配置；必要来源候选可临时准备，确认前不启用。待确认的 install 或 sync 保留原插件、位置、目标与行为选项。回执的 `data.confirmation.required: true` 提示用户审阅影响后显式加 `--yes`。TUI 保留其 Review 确认。
+普通需求、平台策略和配置保存由命令表达写入意图。删除输出、配置重置、共享替换、重要来源变化、作者源码删除、远端发布，以及跨范围恢复或更新共享依赖包，均要求 `--yes`。显式 run/build/test 与准备/导出所必需的构建渲染不重复要求执行确认。缺少确认不先提交需求或配置；必要来源候选可临时准备，确认前不启用。待确认的 install 或 sync 保留原插件、位置、目标与行为选项。回执的 `data.confirmation.required: true` 提示用户审阅影响后显式加 `--yes`。
 
 `--yes` 不绕过 ownership、依赖、scope、stale、发布 digest 或宿主审批。执行开始后出现新影响不得扩大原授权；按真实变化报告 blocked 或 partial。cache prune preview 和 publication plan 分别保持 preview/prepared，不表示已经删除或发布。
 
@@ -49,7 +49,7 @@
 
 ## 2. 统一结果结构
 
-所有 AW 自管、非 TUI、非子程序透传命令使用同一个结果外壳。脚本以 `schemaVersion: 2` 读取 JSON，可通过 `aw self describe --json` 核对 `aw.cli-output.v2` 能力。文本是同一结果的英文呈现。成功、部分完成、业务阻断和受控错误均走同一序列化出口。
+所有 AW 自管、非子程序透传命令使用同一个结果外壳。脚本以 `schemaVersion: 2` 读取 JSON，可通过 `aw self describe --json` 核对 `aw.cli-output.v2` 能力。文本是同一结果的英文呈现。成功、部分完成、业务阻断和受控错误均走同一序列化出口。
 
 ```typescript
 type CommandResult<T extends object> = {
@@ -166,7 +166,7 @@ aw plugin config suggestions official/agent-subagent defaultPool.candidates --pl
 
 字段路径按点分段，支持两层固定对象数组，数组路径可省略数字索引。直接查询对象数组（如 `defaultPool.candidates`）时，为新元素提供组合建议。指定行号（如 `defaultPool.candidates.0`）可使用已有行的依赖；指定该行的属性（如 `defaultPool.candidates.0.model`）返回单值候选。省略任一数组索引时，建议只使用 `--dep` 提供的依赖值。`--platform` 缺省为 common，`--context` 默认为 user。`--dep key=value` 可重复，按第一个等号分割并按声明类型解析。路径定位到已有配置对象时，未覆盖的依赖取该对象中的有效值。`--timeout-ms` 接受由 `0` 到 `9` 组成的十进制整数，取值范围为 1000 至 30000 毫秒。结果的 `data` 含 `kind`、`pluginId`、`fieldPath`、`profile`、`provider`、`providerPluginId`、`status` 与 `items`。直接查询固定对象或对象数组项返回复合候选，查询标量属性返回单值候选。当前配置层仍声明复合建议、但选中变体分支没有可编辑目标时（如 common 层查询原生模型组合），直接返回 `not-applicable`，不启动脚本；若整项建议声明已从该配置层移除，则按无动态建议的路径处理。`ok`、`not-applicable` 和 `no-probe` 退出 0，后两种带警告；`unavailable` 退出 1。无效参数或字段路径退出 2。
 
-`set`、`edit`、`suggestions` 及显式选择平台的 `apply` 使用插件支持、本机已启用且未被该插件排除的目标。不可配置平台返回 `configPlatformNotEnabled`，缺少公共字段时写入或请求公共建议返回 `configCommonLayerUnavailable`，均为 `blocked`、退出 3。可用 `get`、`schema` 查看历史层，用 `unset` 清除指定旧键，或用 `reset --platform <target>` 清除停用平台保存的整层值。重新启用目标会重新检查保留的配置。安装或同步全部候选目标因缺少或无效配置受阻且没有业务变更时退出 3；有完成部分或业务变更（例如 `sync --refresh` 已启用新的 Active）时退出 4。
+`set`、`suggestions` 及显式选择平台的 `apply` 使用插件支持、本机已启用且未被该插件排除的目标。不可配置平台返回 `configPlatformNotEnabled`，缺少公共字段时写入或请求公共建议返回 `configCommonLayerUnavailable`，均为 `blocked`、退出 3。可用 `get`、`schema` 查看历史层，用 `unset` 清除指定旧键，或用 `reset --platform <target>` 清除停用平台保存的整层值。重新启用目标会重新检查保留的配置。安装或同步全部候选目标因缺少或无效配置受阻且没有业务变更时退出 3；有完成部分或业务变更（例如 `sync --refresh` 已启用新的 Active）时退出 4。
 
 `plugin.status` 的物理事实位于 `inventory[].targetResults[].own.deployments[]`，依赖的同类证据位于绑定条目的 `assessment.deployments[]`。生命周期的 `nodeResults` 保留实际执行及各部署回执，`postAssessment` 表达写后状态。产品面的登记、启用、加载、归属和组件是独立证据。部署的 `platformObservation` 以 `bindingId`、`products` 和 `after` 保存宿主观察，其中 `after` 保留专有字段，例如 Codex 的独立 `scopeActivation` 和 Grok 的 `grokScopeAuthorization`。各路由字段的含义见[平台状态证据](../maintainers/architecture/config-and-status.md#22-平台产品面与组件事实)。
 
@@ -231,9 +231,9 @@ plugin.show 的 components 只报告五类静态声明事实；权限在 invocat
 
 `summary` 取 `ready`、`update-available`、`dependency-update-needed`、`not-installed`、`action-required`、`damaged`、`blocked`、`unconfirmed`、`excluded` 或 `unsupported`。完好的旧包仍报告 `package: "present"`、`integrity: "intact"`、`installedVersion` 和 `installedComponents`，用 `inputMatch: "outdated"` 表示当前目标要求升级。即使根被阻断，已经观察到的事实仍可读取。状态查询成功表示查询已完成，安装条件是否满足看业务数据。
 
-安装、同步、重建或配置应用交付 Skill 后，`diagnostics` 按实际插件、Skill、平台和范围最多给出一次 `skillInvocationPolicyNotGuaranteed`。`subject.field` 形如 `skill.<name>`。`detail.skillInvocationControls` 列出受影响的显式调用、模型自动调用或可见性控制及声明值、原因和适用产品。只有三类明确情况生成提示：generic 目录无绑定执行器（`noBoundExecutor`）、平台能力不支持所请求的特性或取值（`invocationControlUnsupported`）、现场观测策略实际降级（`invocationControlDegraded`）。Antigravity User/Project、Codex、OpenCode 和 Pi 没有原生隐藏 Skill 开关，对 `user-invocable: false` 统一报告不支持。仅 Antigravity 按实际读者在相关控制项携带 `product: 'cli' | 'app'`；同一控制项既不支持又被观测降级时优先报告降级。未登录、未取证或查询失败本身不产生提示。CLI 文本、JSON、TUI、历史和导出表达同一结果。警告不影响成功退出码或重试范围。
+安装、同步、重建或配置应用交付 Skill 后，`diagnostics` 按实际插件、Skill、平台和范围最多给出一次 `skillInvocationPolicyNotGuaranteed`。`subject.field` 形如 `skill.<name>`。`detail.skillInvocationControls` 列出受影响的显式调用、模型自动调用或可见性控制及声明值、原因和适用产品。只有三类明确情况生成提示：generic 目录无绑定执行器（`noBoundExecutor`）、平台能力不支持所请求的特性或取值（`invocationControlUnsupported`）、现场观测策略实际降级（`invocationControlDegraded`）。Antigravity User/Project、Codex、OpenCode 和 Pi 没有原生隐藏 Skill 开关，对 `user-invocable: false` 统一报告不支持。仅 Antigravity 按实际读者在相关控制项携带 `product: 'cli' | 'app'`；同一控制项既不支持又被观测降级时优先报告降级。未登录、未取证或查询失败本身不产生提示。CLI 文本、JSON 与导出表达同一结果。警告不影响成功退出码或重试范围。
 
-命令规则部分或全部未施加时，`invocationPolicyNotApplied` 通过 `detail.skippedPermissionActions` 列出具体动作。`sandbox` 指沙箱排除。`subject.field` 形如 `permissions.<name>`，`detail.reasonCode` 标明跳过原因。不可达的命令路由使用 `command-route-unreachable`。CLI 文本、JSON、TUI、历史和导出均报告这些动作。`plugin.status` 在有适用证据时也保留提示。诊断使用安全标识和固定动作，省略作者命令及参数。OpenCode 已知 Project 的手工规则与本次 User 限制冲突时，`detail.path` 标明该 Project 权限配置。其他适用动作照常交付，提示不影响成功退出码或重试范围。
+命令规则部分或全部未施加时，`invocationPolicyNotApplied` 通过 `detail.skippedPermissionActions` 列出具体动作。`sandbox` 指沙箱排除。`subject.field` 形如 `permissions.<name>`，`detail.reasonCode` 标明跳过原因。不可达的命令路由使用 `command-route-unreachable`。CLI 文本、JSON 与导出均报告这些动作。`plugin.status` 在有适用证据时也保留提示。诊断使用安全标识和固定动作，省略作者命令及参数。OpenCode 已知 Project 的手工规则与本次 User 限制冲突时，`detail.path` 标明该 Project 权限配置。其他适用动作照常交付，提示不影响成功退出码或重试范围。
 
 | `invocationPolicyNotApplied` 的 `detail.reasonCode` | 含义 |
 | --- | --- |
@@ -270,7 +270,7 @@ plugin.show 的 components 只报告五类静态声明事实；权限在 invocat
 
 独立运行 `plugin config apply` 时，`configWrite` 为 `notStarted`。中断回执保留当时已解析的请求、已完成的确认以及已有的应用结果。收到 SIGINT 或 SIGTERM 后等待清理并分别退出 130 或 143，清理无法确认时退出 1。如果所有目标已完成并通过核验，收尾时收到信号仍保留成功回执和已交付 Skill 的警告。
 
-配置应用的文本回执按插件、平台和范围列出每个位置的状态和已有错误码，也列出共享命令包的选择器、动作和可用状态。命令包回执字段见[命令管理与 JSON](managed-commands.md#命令管理与-json)。同一目标若有部分输出已读回、其余输出仍失败，`data.apply.nodeResults[]` 保留失败原因和 `partialDelivery: true`。已交付 Skill 的提示保留在对应的 `diagnostics` 中。此时回执引导用户检查未完成的输出。仅需恢复项目位置、公开同步命令会重跑已完成的个人位置时，回执指向 TUI 中的项目选择。
+配置应用的文本回执按插件、平台和范围列出每个位置的状态和已有错误码，也列出共享命令包的选择器、动作和可用状态。命令包回执字段见[命令管理与 JSON](managed-commands.md#命令管理与-json)。同一目标若有部分输出已读回、其余输出仍失败，`data.apply.nodeResults[]` 保留失败原因和 `partialDelivery: true`。已交付 Skill 的提示保留在对应的 `diagnostics` 中。此时回执引导用户检查未完成的输出。仅需恢复项目位置、公开同步命令会重跑已完成的个人位置时，回执以 manual 动作提示先通过 `aw plugin status --context project --target <target>` 核对项目位置，再决定是否执行项目上下文同步。
 
 生命周期数据中，`target` 表示目标平台，`requirements` 表示需求；state、roots、合法性和空值含义由对应领域定义。`blockerCodes` 关联顶层含同 subject 的完整诊断；节点保留交付类别和依赖关系，根结果保留需求范围和提供范围。
 
@@ -286,7 +286,7 @@ remainingTargets 只列本次请求选择中未完成的目标，不能把过滤
 
 安装或同步收到进程中断信号时，回执保留已保存的声明、偏好以及各目标的执行结果。已验证节点保留 `execution` 和可用的 `postAssessment`，尚未派发的目标显示 `not-run`，已启动但效果无法确认的目标保留不确定影响。等待写锁时也可以中断。若直接确认的安装或同步尚未取得写锁、尚未准备计划，回执只提供 `data.schemaVersion: 3` 与各项为 `none` 的 `changes`。已有计划时保留其未派发目标。`remainingTargets` 和重试命令仅列出本次尚未完成的已知位置。进程树清理无法确认时，诊断包含 `processCleanupUnconfirmed`，退出码为 1。
 
-安装或同步在首次写入前发现整批确认依据已改变时，回执按原顺序列出目标和依赖，标记各个待执行位置为 `not-run`。恢复提示要求按原插件、范围、平台和选项重新准备。声明或偏好已保存但读回不符时，回执保留已提交的事实与待观察位置，先提示在原检查范围查看状态。部分执行后，已经核实无需修改的目标也算有效结果。恢复命令使用入口支持的范围、选择器和目标。依赖修复先于消费者重试。如果只有 Project 待恢复，且普通同步还会执行 User 声明，回执提示在 TUI 选择该插件的项目位置。
+安装或同步在首次写入前发现整批确认依据已改变时，回执按原顺序列出目标和依赖，标记各个待执行位置为 `not-run`。恢复提示要求按原插件、范围、平台和选项重新准备。声明或偏好已保存但读回不符时，回执保留已提交的事实与待观察位置，先提示在原检查范围查看状态。部分执行后，已经核实无需修改的目标也算有效结果。恢复命令使用入口支持的范围、选择器和目标。依赖修复先于消费者重试。如果只有 Project 待恢复，且普通同步还会执行 User 声明，回执以 manual 动作提示先通过 `aw plugin status --context project --target <target>` 核对项目位置，再决定是否执行项目上下文同步或重建。
 
 联合安装已完成写入，但最终读取本次目标状态失败时，回执返回 `partial` 和 `statusUnavailable`，保留已确认的变更。若全部目标已写完，`remainingTargets` 为空。`nextActions` 提供 `aw plugin status --context <user|project> --json` 供调用方只读复查。
 
@@ -304,7 +304,7 @@ remainingTargets 只列本次请求选择中未完成的目标，不能把过滤
 
 自动化应忽略未知可选字段。新增命令、新的非必填字段和新的诊断 code 可作为兼容扩展；删除/改义字段、收窄有效值或改变 status 含义须提升输出 schemaVersion。输出协议版本与 CLI 包版本、持久文件格式分别管理。
 
-命令帮助和 JSON 帮助都来自实际命令注册。`aw plugin install --help --json` 返回同一外壳，command 为 help，data 指明所查询命令、参数、选项、互斥规则、重要副作用及示例；`aw --version --json` 返回结构化版本结果。help/version 明确请求优先于 TUI 默认入口。
+命令帮助和 JSON 帮助都来自实际命令注册。`aw plugin install --help --json` 返回同一外壳，command 为 help，data 指明所查询命令、参数、选项、互斥规则、重要副作用及示例；`aw --version --json` 返回结构化版本结果。裸 `aw`、`--help` 与 `--version` 均按实际注册事实返回帮助或版本信息。
 
 ## 6. stdout、stderr 与英文文本
 
@@ -313,11 +313,10 @@ remainingTargets 只列本次请求选择中未完成的目标，不能把过滤
 - 默认文本收拢详细部署证据，健康目标单行；组件缺口及跳过的产品面仍显示（跳过产品面按产品面与原因码汇总受影响部署数，`--verbose` 展开具体部署）。`--verbose` / `-v` 展开组件 ID、逐产品部署观测、回执、安装路径和原因码等；不使用内部对象 dump 代替友好文本。stdout 非 TTY 时不做两行 `…` 截断，也不按 100 列强制劈断中文、URL 或标识符；交互 TTY 仅对明确可摘要的描述列在非 verbose 下截断。`cache status` 与 `cache prune` 的非 JSON 文本（含 TTY 与非 TTY）默认显示两段缩写 `storeKey`（`…/…`），`--verbose` 与 `--json` 保留完整 `storeKey`。
 - JSON 模式 stdout 在受控结束时只有一个完整 schemaVersion 2 JSON 文档和结尾换行。保留既有 stderr 的诊断（code: message）和 `dev plugin test` 脱敏测试日志回放。默认 JSON 无中间进度；`--json --verbose` 允许 stderr 英文里程碑。`--verbose` 不改变 JSON 业务字段，`--debug` / `--log-file` 沿用脱敏调试用途。
 - 非 JSON 在交互 stderr TTY（非 CI、非 TERM=dumb）中显示延迟 200ms、节流的实时进度，最多两行，结束或受控中断前清行且不隐藏光标；非 TTY、CI 或 `TERM=dumb` 默认静默不输出中间进度，显式传入 `--verbose`（且未传 `--no-progress`）时使用无 ANSI、无回车的英文里程碑。只读查询在 200ms 内完成不输出进度，空扫描不刷屏。进度只使用安全公开标识与计数，不输出内部路径、凭据或异常原文。stderr 管道读端关闭（EPIPE）后停止写入 stderr，不改变命令退出码或 stdout 结果。非 JSON stderr 还保留 `dev plugin test` 的脱敏测试日志回放及 verbose 缓冲运行日志。
-- 全局 `--no-color` 禁用结果和进度的 ANSI SGR 配色（不禁用 TTY 进度清行）；JSON 始终无配色。未显式关闭时，`FORCE_COLOR=0` 禁用颜色，非零且非空的 `FORCE_COLOR` 优先于非空 `NO_COLOR`，否则仅非 dumb TTY 启用配色。`--no-progress` 禁用所有中间进度（包括 JSON+verbose），不抑制诊断或测试/verbose 日志。两项均可用于裸 `aw` 入口，不改变 TUI 的独立呈现。
+- 全局 `--no-color` 禁用结果和进度的 ANSI SGR 配色（不禁用 TTY 进度清行）；JSON 始终无配色。未显式关闭时，`FORCE_COLOR=0` 禁用颜色，非零且非空的 `FORCE_COLOR` 优先于非空 `NO_COLOR`，否则仅非 dumb TTY 启用配色。`--no-progress` 禁用所有中间进度（包括 JSON+verbose），不抑制诊断或测试/verbose 日志。两项均为全局选项，适用于 `--help` 与所有统一结果命令（不适用于 `command run` 的 `--` 之前）。
 - AW 生成的帮助、摘要、错误、进度、状态标签与枚举说明均为英文。配置原值、插件原始内容、路径和子程序字节保持原样；不为界面语言改写用户数据。
 - 对公开字段使用领域既有路径和敏感信息边界。作者明确请求的产物路径可以返回；内部 AW_HOME、marketplace、临时执行上下文、credential、原始异常栈不得顺带暴露。
 
-**两个必要的协议边界：**
+**子程序透传协议边界：**
 
-1. 有运行配置的插件使用 `来源/插件/平台`，其他插件使用 `来源/插件`。`aw command run <调用选择器> [--no-fallback] -- [args...]` 与 `aw command run <cmdu-id> -- [args...]` 透传 stdin/stdout/stderr、二进制或流式字节和子程序退出码。AW 根据 `--` 后的首词匹配插件子命令，剩余参数按原 argv 传入业务入口。启动前错误使用安全英文 stderr，语法和路由错误退出码为 2，其他启动错误退出码为 1。`command run` 不支持 `--` 前的 `--no-color` / `--no-progress`；这些参数在 `--` 后由子程序自行解释且原样透传。[调用与路由](managed-commands.md#调用与路由)
-2. TUI 是单独的交互呈现，不把画面输出视为 CLI 机器协议。`aw tui --json` 是无效组合，不启动界面；TUI 继续直接使用共享领域服务和 Review 证据。
+有运行配置的插件使用 `来源/插件/平台`，其他插件使用 `来源/插件`。`aw command run <调用选择器> [--no-fallback] -- [args...]` 与 `aw command run <cmdu-id> -- [args...]` 透传 stdin/stdout/stderr、二进制或流式字节和子程序退出码。AW 根据 `--` 后的首词匹配插件子命令，剩余参数按原 argv 传入业务入口。启动前错误使用安全英文 stderr，语法和路由错误退出码为 2，其他启动错误退出码为 1。`command run` 不支持 `--` 前的 `--no-color` / `--no-progress`；这些参数在 `--` 后由子程序自行解释且原样透传。[调用与路由](managed-commands.md#调用与路由)

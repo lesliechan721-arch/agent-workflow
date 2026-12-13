@@ -8,15 +8,14 @@
  *   command-plugin  Run isolated hostless command-plugin (kind: "command") authoring, install, execution, TOCTOU guard, and removal loop.
  *   subagent-v8     Verify built-in ACP, standalone command Adapter v8 linkage, and the 7-verb subagent runtime.
  *   web-feedback    Verify shipped official web-feedback generic managed commands, offline pack, MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only batch ingest.
- *   tui-pty         Drive real built Ink TUI in isolated POSIX PTY sessions.
  *   delivery        Run selected repo delivery smoke gates serially with persisted logs.
- *   all             Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> tui-pty under one unified evidence directory.
+ *   all             Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> delivery under one unified evidence directory.
  *
  * Exit codes:
  *   0  All executed checks passed
  *   1  One or more verification/product assertions failed
  *   2  Invalid arguments or unknown subcommand
- *   3  Environment prerequisite blocked (missing dist, stale build, non-POSIX PTY, missing tool)
+ *   3  Environment prerequisite blocked (missing dist, stale build, missing tool)
  */
 
 import crypto from 'node:crypto';
@@ -32,9 +31,8 @@ const EXIT_USAGE = 2;
 const EXIT_BLOCKED = 3;
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
-const TUI_SCRIPT = path.join(SCRIPT_DIR, 'tui-pty-verify.py');
 
-const ALLOWED_COMMANDS = new Set(['doctor', 'cli-lifecycle', 'command-plugin', 'subagent-v8', 'web-feedback', 'tui-pty', 'delivery', 'all']);
+const ALLOWED_COMMANDS = new Set(['doctor', 'cli-lifecycle', 'command-plugin', 'subagent-v8', 'web-feedback', 'delivery', 'all']);
 const EXPECTED_PLATFORMS = Object.freeze([
   'codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic',
 ]);
@@ -45,13 +43,6 @@ const PREFERRED_SUBAGENT_NATIVE_TARGETS = Object.freeze([
   'codex', 'claude', 'opencode', 'antigravity', 'pi', 'copilot', 'grok',
 ]);
 const ALLOWED_FORMATS = new Set(['json', 'text']);
-const ALLOWED_TUI_SCENARIOS = new Set([
-  'all',
-  'onboarding-nonrepo',
-  'configured-browse',
-  'repo-entry-nonrepo',
-  'repo-fixtures',
-]);
 const DELIVERY_GATES = Object.freeze({
   'static': { cmd: 'pnpm', args: ['run', 'check:static'], description: 'Unified build-free repo static gate (check:plugin-esm + check:plugin-skill-deps + check:cross-os-paths)' },
   'dist': { cmd: 'pnpm', args: ['run', 'test:dist'], description: 'Formal build + Eval/Core/CLI dist contracts & build smoke' },
@@ -63,7 +54,7 @@ const DELIVERY_GATES = Object.freeze({
   'authoring': { cmd: 'pnpm', args: ['run', 'test:smoke:authoring:external'], description: 'External Workspace v1 authoring -> catalog -> project install smoke' },
   'plugin-scripts': { cmd: 'pnpm', args: ['run', 'test:smoke:plugin-scripts'], description: 'Plugin scripts staging & bundle dependency closure smoke' },
   'publish-catalog': { cmd: 'pnpm', args: ['run', 'test:smoke:publish:catalog'], description: 'Local bare Git remote catalog publish/fetch/provider smoke' },
-  'perf-gate': { cmd: 'pnpm', args: ['run', 'test:perf:gate'], description: 'Process-lifecycle + 17 deterministic cross-scope/cold-start perf budget checks + fast unit wall gate' },
+  'perf-gate': { cmd: 'pnpm', args: ['run', 'test:perf:gate'], description: 'Process-lifecycle + 13 deterministic cross-scope/cold-start perf budget checks + fast unit wall gate' },
 });
 
 function printHelp() {
@@ -76,9 +67,8 @@ Commands:
   command-plugin   Run isolated hostless command-plugin (kind: "command") authoring, user-only install, command run, and cleanup loop
   subagent-v8      Verify built-in ACP, standalone command Adapter v8 linkage, and the 7-verb subagent runtime
   web-feedback     Verify shipped official web-feedback generic managed commands, pack, MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only ingest
-  tui-pty          Drive real built Ink TUI in isolated POSIX PTY sessions
   delivery         Run selected repo delivery smoke gates serially
-  all              Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> tui-pty into one evidence directory
+  all              Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> delivery into one evidence directory
 
 Options:
   --repo-root <dir>         Repository root (default: auto-detected from script/cwd)
@@ -90,10 +80,9 @@ Options:
   --allow-stale-build       Do not block if build-stamp.json differs from working tree
   --native-target <name>    For subagent-v8/all: force native host target (${NATIVE_PLATFORMS.join('|')})
   --require-native-host     For subagent-v8/all: exit 3 (blocked) instead of verified-unreachable if no native host CLI is on PATH
-  --tui-scenario <name>     For tui-pty/all: all | onboarding-nonrepo | configured-browse | repo-entry-nonrepo | repo-fixtures (default: all)
-  --gates <csv>             For delivery: comma list from ${Object.keys(DELIVERY_GATES).join(',')}
+  --gates <csv>             For delivery/all: comma list from ${Object.keys(DELIVERY_GATES).join(',')}
                             (default: dist,runtime-owner)
-  --keep-sandbox            Keep isolated temp sandbox after cli-lifecycle/command-plugin/subagent-v8/web-feedback/tui-pty for debugging
+  --keep-sandbox            Keep isolated temp sandbox after cli-lifecycle/command-plugin/subagent-v8/web-feedback for debugging
   -h, --help                Show this help
 
 Exit codes:
@@ -124,7 +113,6 @@ function parseArgs(argv) {
     allowStaleBuild: false,
     nativeTarget: null,
     requireNativeHost: false,
-    tuiScenario: 'all',
     gates: ['dist', 'runtime-owner'],
     keepSandbox: false,
   };
@@ -152,13 +140,7 @@ function parseArgs(argv) {
       }
       opts.nativeTarget = v;
     } else if (arg === '--require-native-host') opts.requireNativeHost = true;
-    else if (arg === '--tui-scenario') {
-      const v = next();
-      if (!ALLOWED_TUI_SCENARIOS.has(v)) {
-        throw new UsageError(`Invalid --tui-scenario "${v}". Expected: ${Array.from(ALLOWED_TUI_SCENARIOS).join(', ')}`);
-      }
-      opts.tuiScenario = v;
-    } else if (arg === '--gates') {
+    else if (arg === '--gates') {
       const list = next().split(',').map((s) => s.trim()).filter(Boolean);
       if (list.length === 0) throw new UsageError('--gates requires at least one gate name');
       for (const g of list) {
@@ -927,9 +909,41 @@ async function runCliLifecycle(ctx) {
       throw new AssertionFailure('S19 expected empty data {} on argument parse failure', invalidArg.json.data);
     }
 
-    // S20: Non-TTY TUI guard boundaries (tui --json => exit 2; non-TTY tui => exit 3)
-    execStep('S20a-tui-json-rejected', ['tui', '--json'], { expectedExit: 2, expectedStatus: 'failed' });
-    execStep('S20b-tui-nontty-blocked', ['tui'], { expectedExit: 3 });
+    // S20: Bare aw help (exit 0) and removed aw tui / aw tui --json (invalidArguments, exit 2)
+    const bareHelp = execStep('S20a-bare-aw-help', [], { expectedExit: 0 });
+    if (!bareHelp.res.stdout.includes('Usage: aw') || /^\s*tui\b/mu.test(bareHelp.res.stdout)) {
+      throw new AssertionFailure('S20a bare aw did not print help without removed tui command', {
+        stdout: bareHelp.res.stdout.slice(0, 600),
+      });
+    }
+    const bareJsonHelp = execStep('S20b-bare-aw-json-help', ['--json'], {
+      expectedExit: 0, expectedStatus: 'success', expectedCommand: 'help',
+    });
+    const helpCommands = bareJsonHelp.json.data?.commands;
+    if (bareJsonHelp.json.data?.command !== 'aw'
+      || !Array.isArray(helpCommands)
+      || helpCommands.length === 0
+      || helpCommands.some((entry) => entry?.name === 'tui')) {
+      throw new AssertionFailure('S20b bare aw --json did not return root help without removed tui command', {
+        command: bareJsonHelp.json.data?.command,
+        commands: helpCommands?.map((entry) => entry?.name),
+      });
+    }
+    const tuiJson = execStep('S20c-tui-json-removed', ['tui', '--json'], { expectedExit: 2, expectedStatus: 'failed' });
+    if (Object.keys(tuiJson.json.data ?? {}).length !== 0
+      || !tuiJson.json.diagnostics?.some((d) => d.code === 'invalidArguments')) {
+      throw new AssertionFailure('S20c expected invalidArguments diagnostic with empty data {} for removed aw tui --json', {
+        data: tuiJson.json.data,
+        diagnostics: tuiJson.json.diagnostics,
+      });
+    }
+    const tuiText = execStep('S20d-tui-removed', ['tui'], { expectedExit: 2 });
+    if (!`${tuiText.res.stdout}\n${tuiText.res.stderr}`.includes('invalidArguments')) {
+      throw new AssertionFailure('S20d expected invalidArguments error for removed aw tui', {
+        stdout: tuiText.res.stdout.slice(0, 400),
+        stderr: tuiText.res.stderr.slice(0, 400),
+      });
+    }
 
     // S21: Platform-agnostic managed commands for kind: "host" plugins on --target generic
     const capsRes = execStep('S21a-dev-plugin-capabilities-generic', [
@@ -3542,77 +3556,6 @@ async function runSubagentV8(ctx) {
   }
 }
 
-function runTuiPty(ctx) {
-  const evidenceSubdir = path.join(ctx.evidenceDir, 'tui-pty');
-  fs.mkdirSync(evidenceSubdir, { recursive: true });
-  if (process.platform === 'win32') {
-    const blocked = { status: 'blocked', reason: 'POSIX PTY TUI verification is unsupported on Windows' };
-    writeJson(path.join(evidenceSubdir, 'tui-pty-report.json'), blocked);
-    throw new BlockedError(blocked.reason);
-  }
-  const repoTuiScript = path.join(ctx.repoRoot, 'scripts/test/tui-pty.py');
-  if (ctx.opts.tuiScenario === 'repo-entry-nonrepo' || ctx.opts.tuiScenario === 'repo-fixtures') {
-    if (!fs.existsSync(repoTuiScript)) {
-      throw new BlockedError(`Repository TUI PTY harness missing: ${repoTuiScript}`);
-    }
-    const isRealEntry = ctx.opts.tuiScenario === 'repo-entry-nonrepo';
-    if (isRealEntry) {
-      const sandboxCheck = runCmd('which', ['sandbox-exec'], { cwd: ctx.repoRoot });
-      if (sandboxCheck.exitCode !== 0 || !sandboxCheck.stdout.trim()) {
-        const blocked = { status: 'blocked', reason: 'repo-entry-nonrepo requires sandbox-exec for network isolation' };
-        writeJson(path.join(evidenceSubdir, 'tui-pty-report.json'), blocked);
-        throw new BlockedError(blocked.reason);
-      }
-    }
-    const repoArgs = [
-      repoTuiScript,
-      '--scenario', isRealEntry ? 'entry-nonrepo' : 'all',
-      ...(isRealEntry ? ['--cli-entry', ctx.cliEntry] : []),
-    ];
-    const repoEnv = { ...process.env, AW_TUI_PTY_EVIDENCE_DIR: evidenceSubdir };
-    const res = runCmd('python3', repoArgs, { cwd: ctx.repoRoot, env: repoEnv, timeoutMs: 180_000 });
-    fs.writeFileSync(path.join(evidenceSubdir, 'runner.stdout.json'), res.stdout, 'utf8');
-    fs.writeFileSync(path.join(evidenceSubdir, 'runner.stderr.log'), res.stderr, 'utf8');
-    if (res.error) {
-      throw new BlockedError(`Failed to execute python3 repo TUI PTY harness: ${res.error}`);
-    }
-    if (res.exitCode !== 0) {
-      throw new AssertionFailure(`Repo TUI PTY (${ctx.opts.tuiScenario}) failed (exit ${res.exitCode})`, {
-        stderr: res.stderr.slice(-1000),
-        stdout: res.stdout.slice(-600),
-      });
-    }
-    const parsed = JSON.parse(res.stdout);
-    const report = { status: 'pass', scenarioGroup: ctx.opts.tuiScenario, ...parsed };
-    writeJson(path.join(evidenceSubdir, 'tui-pty-report.json'), report);
-    return report;
-  }
-  const args = [
-    TUI_SCRIPT,
-    '--cli-entry', ctx.cliEntry,
-    '--repo-root', ctx.repoRoot,
-    '--scenario', ctx.opts.tuiScenario,
-    '--evidence-dir', evidenceSubdir,
-  ];
-  if (ctx.opts.keepSandbox) args.push('--keep-sandbox');
-  const res = runCmd('python3', args, { cwd: ctx.repoRoot, env: process.env, timeoutMs: 120_000 });
-  fs.writeFileSync(path.join(evidenceSubdir, 'runner.stdout.json'), res.stdout, 'utf8');
-  fs.writeFileSync(path.join(evidenceSubdir, 'runner.stderr.log'), res.stderr, 'utf8');
-  if (res.error) {
-    throw new BlockedError(`Failed to execute python3 TUI PTY runner: ${res.error}`);
-  }
-  if (res.exitCode === EXIT_BLOCKED) {
-    throw new BlockedError(res.stderr.trim() || res.stdout.trim() || 'TUI PTY runner blocked');
-  }
-  if (res.exitCode !== 0) {
-    throw new AssertionFailure(`TUI PTY verification failed (exit ${res.exitCode})`, {
-      stderr: res.stderr.slice(-1000),
-      stdout: res.stdout.slice(-600),
-    });
-  }
-  return JSON.parse(res.stdout);
-}
-
 async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
   const gateDir = path.join(evidenceSubdir, 'cross-plugin-runtime');
   fs.mkdirSync(gateDir, { recursive: true });
@@ -5090,9 +5033,6 @@ async function main() {
     } else if (opts.command === 'web-feedback') {
       summary.sections.doctor = await runDoctor(ctx);
       summary.sections.webFeedback = await runWebFeedback(ctx);
-    } else if (opts.command === 'tui-pty') {
-      summary.sections.doctor = await runDoctor(ctx);
-      summary.sections.tuiPty = runTuiPty(ctx);
     } else if (opts.command === 'delivery') {
       summary.sections.doctor = await runDoctor(ctx);
       summary.sections.delivery = await runDelivery(ctx);
@@ -5102,7 +5042,7 @@ async function main() {
       summary.sections.commandPlugin = await runCommandPlugin(ctx);
       summary.sections.subagentV8 = await runSubagentV8(ctx);
       summary.sections.webFeedback = await runWebFeedback(ctx);
-      summary.sections.tuiPty = runTuiPty(ctx);
+      summary.sections.delivery = await runDelivery(ctx);
     }
   } catch (err) {
     if (err instanceof BlockedError) {

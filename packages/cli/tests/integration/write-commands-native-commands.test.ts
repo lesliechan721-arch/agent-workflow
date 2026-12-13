@@ -1,7 +1,6 @@
 import { writeIntentFixture } from '../helpers/plugin-intent-fixture.js';
 import { describe, beforeEach, expect, it } from 'vitest';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
-import { render } from 'ink-testing-library';
 import { syncWriteCommand as nativeSyncWriteCommand } from '../../src/commands/write-commands.js';
 import { runRecovery } from '../../src/lifecycle/operation.js';
 import { createScopeContext } from '../../src/intent/scope-context.js';

@@ -44,7 +44,7 @@
 
 ## 敏感字段与运行时读取边界
 
-- **敏感字段硬约束**：`sensitive: true` 仅允许声明在**顶层 `string` 字段**，且禁止配置 `default` 或 `choices`。用户仅可通过 `--value-stdin` 或交互式 TUI 写入，严禁出现在 `--value-json`、Skill 产物、日志或运行配置快照中。
+- **敏感字段硬约束**：`sensitive: true` 仅允许声明在**顶层 `string` 字段**，且禁止配置 `default` 或 `choices`。用户仅可通过 `--value-stdin` 从标准输入管道写入，严禁出现在 `--value-json`、`--preset`、Skill 产物、日志或运行配置快照中。
 - **运行时读取已应用快照（绝不直读全局 Config Store）**：
   - 仅保存配置（`set`/`unset`/`reset`）不改变已安装产物，必须 `apply` 后生效。
   - **动态 Skill** 读取非敏感配置：前提是目标平台支持 `skill.runtime-config`（renderer 须核对 `context.platformCapabilities.features["skill.runtime-config"]?.status === "supported"` 且 `values` 含 `aw.installed-runtime-config.v2`，不能只做对象真值判断；完整定义见 `aw dev plugin capabilities --surface platform-capabilities --json`）。满足前提时，在 Renderer 输出组件上声明 `runtimeConfig.keys`（非空、无重复、属于 `artifacts.configKeys` 非敏感闭包）并显式声明 `aw.installed-runtime-config.v2`；AW 向该 Skill 目录注入 `.aw-runtime-config.json` 与 `scripts/aw-runtime-config.mjs`，脚本相对自身导入并 `await readRuntimeConfig({ from: import.meta.url, keys })`，返回 `{ installedIdentity, effectiveValues, resourceRoot }`（静态 Skill 不支持 `runtimeConfig`）。

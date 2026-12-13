@@ -6,9 +6,6 @@ import { describe, expect, it } from 'vitest';
 
 import { runCli } from '../../src/index.js';
 import { setTargets, writePreferences } from '../../src/intent/deployment-preferences.js';
-import { createCliExecutionContext } from '../../src/commands/runtime.js';
-import { TuiController } from '../../src/tui/controller.js';
-import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { withResolvedCatalogPlugin } from '../../src/utils/multi-source-catalog.js';
@@ -389,64 +386,6 @@ describe('plugin config suggestions', () => {
     expect(await fs.pathExists(store('consumer'))).toBe(false);
   });
 
-  it('shares hint-aware object probes, isolates legacy hint slots and removes both slots on refresh', async () => {
-    const { cwd, env } = await fixture();
-    const dependencies = createTuiControllerDependencies(createCliExecutionContext({ cwd, env, interactive: false }));
-    const original = dependencies.getConfigSuggestions!;
-    let launches = 0;
-    dependencies.getConfigSuggestions = (lookup, use, signal) => original(lookup, (prepared) => use({
-      ...prepared, run: (runSignal) => { launches++; return prepared.run(runSignal); },
-    }), signal);
-    const controller = new TuiController(dependencies);
-    const query = (field: string, refresh = false) => controller.getConfigSuggestions({
-      pluginId: consumerId, options: { platform: 'codex' }, fieldPath: [field],
-    }, refresh, new AbortController().signal);
-    const selectedChild = (result: Awaited<ReturnType<typeof query>>) => {
-      expect(result.status).toBe('ok');
-      return result.items.flatMap((item) => 'value' in item ? [] : item.children?.items ?? [])
-        .find((item) => item.recommended)?.title;
-    };
-    try {
-      expect(selectedChild(await query('fastProfile'))).toBe('Fast');
-      expect(selectedChild(await query('strongProfile'))).toBe('Strong');
-      expect(launches).toBe(1);
-      expect(selectedChild(await query('legacyFast'))).toBeUndefined();
-      expect(selectedChild(await query('legacyStrong'))).toBeUndefined();
-      expect(launches).toBe(3);
-      await query('legacyFast');
-      expect(launches).toBe(3);
-      // Install a hint-specific entry, then populate the shared slot using a different hint.
-      const modePath = path.join(cwd, 'cache-mode');
-      await fs.writeFile(modePath, 'legacy');
-      await query('fastProfile', true);
-      expect(launches).toBe(4);
-      await fs.remove(modePath);
-      expect(selectedChild(await query('strongProfile'))).toBe('Strong');
-      expect(launches).toBe(5);
-      // Refresh removes the shared entry and the fast-specific entry even when the refreshed probe changes modes.
-      await fs.writeFile(modePath, 'legacy');
-      expect(selectedChild(await query('fastProfile', true))).toBeUndefined();
-      expect(launches).toBe(6);
-      expect(selectedChild(await query('strongProfile'))).toBeUndefined();
-      expect(launches).toBe(7);
-      await query('failed');
-      await query('failed');
-      expect(launches).toBe(9);
-      for (const [field, value] of [['scalarFast', 'fast'], ['scalarStrong', 'strong'], ['scalarPlain', 'no-hint']]) {
-        expect(await query(field)).toMatchObject({ items: [{ value }] });
-        expect(await query(field)).toMatchObject({ items: [{ value }] });
-      }
-      expect(launches).toBe(12);
-      await setTargets({ scope: 'user', cwd, env }, []);
-      for (const refresh of [false, true]) {
-        await expect(query('scalarFast', refresh)).rejects.toMatchObject({ code: 'configPlatformNotEnabled' });
-      }
-      expect(launches).toBe(12);
-    } finally {
-      controller.dispose();
-    }
-  });
-
   it('distinguishes argument errors, not-applicable/no-probe providers, unavailable providers, and timeouts', async () => {
     const { run } = await fixture();
     const query = (field: string, ...options: string[]) => run('suggestions', consumerId, field, ...options);
@@ -554,68 +493,53 @@ describe('plugin config suggestions', () => {
     else expect(await fs.readFile(file, 'utf8')).toBe(damage);
   });
 
-  it('redacts newly sensitive values and text when the TUI reuses a successful suggestion response', async () => {
+  it('redacts newly saved sensitive values from suggestion responses and projection reuse', async () => {
     const { cwd, env, run, saveSecret } = await fixture();
-    const dependencies = createTuiControllerDependencies(createCliExecutionContext({ cwd, env, interactive: false }));
-    const original = dependencies.getConfigSuggestions!;
-    let launches = 0;
-    dependencies.getConfigSuggestions = (lookup, use, signal) => original(lookup, (prepared) => use({
-      ...prepared,
-      run: (runSignal) => {
-        launches++;
-        return prepared.run(runSignal);
-      },
-    }), signal);
-    const controller = new TuiController(dependencies);
-    const query = (pluginId: string) => controller.getConfigSuggestions({ pluginId, options: {}, fieldPath: ['cache'] },
-      false, new AbortController().signal);
-    try {
-      const first = await query(providerId);
-      expect(first.items.map((item) => 'value' in item ? item.value : undefined)).toEqual([futureSecret, 'visible']);
-      expect(first.items.map(({ recommended }) => recommended)).toEqual([true, false]);
-      const saved = await saveSecret(futureSecret, consumerId);
-      expect(saved.exitCode, saved.stdout).toBe(0);
-      const cached = await query(consumerId);
-      expect(cached.items).toMatchObject([{ value: 'visible', recommended: true }]);
-      expect(cached.diagnostics).toEqual([{ code: 'configSuggestionsProviderDiagnostic', message: '[REDACTED]' }]);
-      expect(JSON.stringify(cached)).not.toContain(futureSecret);
-      expect(await query(providerId)).toEqual(cached);
-      expect(launches).toBe(1);
-      const fresh = await run('suggestions', consumerId, 'cache');
-      expect(fresh, fresh.stdout).toMatchObject({ exitCode: 0, data: { data: {
-        status: 'ok', items: [{ value: 'visible' }],
-      } } });
-      expect(fresh.stdout).not.toContain(futureSecret);
-    } finally {
-      controller.dispose();
-    }
+    const { before, beforeProjected } = await withResolvedCatalogPlugin({ selector: providerId, cliVersion: '1.0.0', env, consume: async ({ plugin }) => {
+      const prepared = await preparePluginConfigSuggestions({ plugin, context: 'user', cwd, env, fieldPath: ['cache'] });
+      const raw = await prepared.run();
+      return { before: raw, beforeProjected: prepared.project(raw) };
+    } });
+    expect(beforeProjected.items.map((item) => 'value' in item ? item.value : undefined)).toEqual([futureSecret, 'visible']);
+    expect(beforeProjected.items.map(({ recommended }) => recommended)).toEqual([true, false]);
+    const saved = await saveSecret(futureSecret, consumerId);
+    expect(saved.exitCode, saved.stdout).toBe(0);
+    await withResolvedCatalogPlugin({ selector: consumerId, cliVersion: '1.0.0', env, consume: async ({ plugin }) => {
+      const prepared = await preparePluginConfigSuggestions({ plugin, context: 'user', cwd, env, fieldPath: ['cache'] });
+      const projected = prepared.project(before);
+      expect(projected.items).toMatchObject([{ value: 'visible', recommended: true }]);
+      expect(projected.diagnostics).toEqual([{ code: 'configSuggestionsProviderDiagnostic', message: '[REDACTED]' }]);
+      expect(JSON.stringify(projected)).not.toContain(futureSecret);
+    } });
+    const fresh = await run('suggestions', consumerId, 'cache');
+    expect(fresh, fresh.stdout).toMatchObject({ exitCode: 0, data: { data: {
+      status: 'ok', items: [{ value: 'visible' }],
+    } } });
+    expect(fresh.stdout).not.toContain(futureSecret);
   });
 
-  it('isolates TUI suggestion cache entries across distinct nested array rows and containers using the same provider', async () => {
+  it('isolates suggestion cache keys and values across distinct nested array rows and containers using the same provider', async () => {
     const { cwd, env } = await fixture();
-    const dependencies = createTuiControllerDependencies(createCliExecutionContext({ cwd, env, interactive: false }));
-    const controller = new TuiController(dependencies);
     const draftValues = {
       executors: [
         { key: 'alpha', models: [{ id: 'a' }] },
         { key: 'bravo', models: [{ id: 'b' }] },
       ],
     };
-    const query = (fieldPath: Array<string | number>) => controller.getConfigSuggestions({
-      pluginId: providerId,
-      options: {},
-      fieldPath,
-      draftValues,
-    }, false, new AbortController().signal);
-    try {
-      const row0 = await query(['executors', 0, 'models', 0, 'id']);
-      const row1 = await query(['executors', 1, 'models', 0, 'id']);
-      const nativeRow = await query(['native', 'models', 0, 'id']);
+    await withResolvedCatalogPlugin({ selector: providerId, cliVersion: '1.0.0', env, consume: async ({ plugin }) => {
+      const prepare = (fieldPath: Array<string | number>) => preparePluginConfigSuggestions({
+        plugin, context: 'user', cwd, env, fieldPath, draftValues,
+      });
+      const [row0Prep, row1Prep, nativePrep] = await Promise.all([
+        prepare(['executors', 0, 'models', 0, 'id']),
+        prepare(['executors', 1, 'models', 0, 'id']),
+        prepare(['native', 'models', 0, 'id']),
+      ]);
+      expect(new Set([row0Prep.sharedCacheKey, row1Prep.sharedCacheKey, nativePrep.sharedCacheKey]).size).toBe(3);
+      const [row0, row1, nativeRow] = await Promise.all([row0Prep.run(), row1Prep.run(), nativePrep.run()]);
       expect(row0.items.map((item) => 'value' in item ? item.value : undefined)).toEqual(['alpha-model']);
       expect(row1.items.map((item) => 'value' in item ? item.value : undefined)).toEqual(['bravo-model']);
       expect(nativeRow.items.map((item) => 'value' in item ? item.value : undefined)).toEqual(['native-model']);
-    } finally {
-      controller.dispose();
-    }
+    } });
   });
 });

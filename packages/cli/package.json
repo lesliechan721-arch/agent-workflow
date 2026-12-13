@@ -46,16 +46,13 @@
     "prepublishOnly": "node ../../scripts/release/reject-direct-publish.mjs"
   },
   "dependencies": {
-    "@inkjs/ui": "^2.0.0",
     "@lesliechan721/agent-skill-eval": "workspace:0.1.0",
     "@lesliechan721/aw-plugin-core": "workspace:0.1.0",
     "commander": "^14.0.1",
     "fs-extra": "^11.3.0",
-    "ink": "^7.1.1",
     "jsonc-parser": "^3.3.1",
     "minimatch": "^10.2.5",
     "pnpm": "10.33.0",
-    "react": "^19.2.8",
     "string-width": "^8.2.2",
     "toml-eslint-parser": "^1.0.3",
     "yaml": "^2.8.3"
@@ -63,9 +60,7 @@
   "devDependencies": {
     "@types/fs-extra": "^11.0.4",
     "@types/node": "^24.0.0",
-    "@types/react": "^19.2.18",
     "@vitest/coverage-v8": "^3.2.4",
-    "ink-testing-library": "^4.0.0",
     "typescript": "^5.9.3",
     "vitest": "^3.2.4",
     "@lesliechan721/aw-native-runtime": "workspace:*"

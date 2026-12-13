@@ -243,7 +243,7 @@ aw dev catalog init-ci --provider github [--workspace-root <path>] [--branch <na
 ### 5.4 来源损坏恢复与 Store 清理接口
 
 - **来源损坏恢复操作入口**：
-  当 Active store 物理条目缺失或损坏时，CLI/TUI 提供精确修复（`exactRepair`）；若旧 commit 不可得或 Path 内容变更导致无法原地修复，需通过 `--replace-damaged --yes`（或 TUI 独立替换 Review）显式授权替换。四项身份绑定校验、CLI/TUI 终止差异与授权重验状态机参见 [Catalog 来源架构说明：四种激活策略定义](../maintainers/architecture/catalog-sources.md#52-四种激活策略定义)。
+  当 Active store 物理条目缺失或损坏时，CLI 提供精确修复（`exactRepair`）；若旧 commit 不可得或 Path 内容变更导致无法原地修复，需通过 `--replace-damaged --yes` 显式授权替换。四项身份绑定校验与授权重验状态机参见 [Catalog 来源架构说明：四种激活策略定义](../maintainers/architecture/catalog-sources.md#52-四种激活策略定义)。
 - **Store Prune 显式运维接口**：
   `cache prune` 是显式的人工运维与恢复命令，非后台自动 GC。默认 dry-run 预览；`--dry-run` 与 `--yes` 互斥，只有 `--yes` 执行删除。非 Active 弱快照被删除后可随时通过 `aw source sync` 重新拉取重建。
 - **本地开发源（Development Source）**：
