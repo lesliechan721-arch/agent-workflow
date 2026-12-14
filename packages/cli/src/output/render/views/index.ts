@@ -7,7 +7,7 @@ import { lifecycleView, pluginStatusView, pluginListView, pluginShowView } from 
 import { targetsView } from './targets.js';
 import { configView } from './config.js';
 import { sourcesView, cacheView } from './sources-cache.js';
-import { commandsView, selfView, helpView, versionView, tuiView } from './commands-self.js';
+import { commandsView, selfView, helpView, versionView } from './commands-self.js';
 import { devGuideView, devView, pluginGuideView } from './dev.js';
 
 const views: Record<PublicResultCommandId, ViewProjector> = {
@@ -72,7 +72,6 @@ const views: Record<PublicResultCommandId, ViewProjector> = {
   'dev.source.status': devView,
   'dev.source.deactivate': devView,
   help: helpView,
-  tui: tuiView,
   version: versionView,
 };
 

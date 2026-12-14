@@ -7,7 +7,6 @@ import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import path from 'node:path';
 import fs from 'fs-extra';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { buildOperationReviewProjection } from '../../src/tui/operation-review-planner.js';
 import { listManagedCommandPackages } from '../../src/utils/managed-command-store.js';
 import { commandRuntimeConfigSnapshotPath } from '../../src/utils/managed-command-snapshots.js';
 import {

@@ -1,6 +1,6 @@
 # Catalog 来源架构说明
 
-本文件面向仓库维护者，是 Catalog 多来源管理、快照持久化存储、三层版本状态分层、来源变更政策、Preflight Inventory 影响评估、四种激活策略、Git 安全网络模型以及 Store Prune 垃圾回收算法的**唯一权威定义**。面向外部分发者和 Catalog 作者的公开格式、版本语法与发布计划合同参见 [外部 Catalog 参考合同](../../reference/catalog.md)；TUI 中的来源页面与交互状态参见 [TUI 当前交互与能力](tui.md)。
+本文件面向仓库维护者，是 Catalog 多来源管理、快照持久化存储、三层版本状态分层、来源变更政策、Preflight Inventory 影响评估、四种激活策略、Git 安全网络模型以及 Store Prune 垃圾回收算法的**唯一权威定义**。面向外部分发者和 Catalog 作者的公开格式、版本语法与发布计划合同参见 [外部 Catalog 参考合同](../../reference/catalog.md)。
 
 ---
 
@@ -27,7 +27,7 @@ AW 支持多个独立的 Catalog 来源并发存在。每个来源独立拉取�
   默认 `official` 来源的常量定义位于 `packages/cli/src/constants.ts` 与 `packages/cli/src/utils/catalog-sources.ts`：
   - URL：`https://github.com/lesliechan721-arch/agent-workflow.git`（SSH 地址为 `git@github.com:lesliechan721-arch/agent-workflow.git`）。
   - 分支引用：release 渠道（稳定版 CLI）使用 `refs/heads/catalog/latest`；beta 渠道（预发布版 CLI）使用 `refs/heads/catalog/beta`。
-- **`catalog-sources.json`（schema 2）**：强配置，记录已配置的来源列表。缺失时默认使用内置的 `official` 来源；文件修改必须通过原子文件替换提交。损坏时，TUI 提供显式恢复：备份原始字节后原子恢复唯一的 primary `official` 来源（不触动 `catalog-state.json` 与 `catalog-store/`）。检测到 stale 配置时重新加载。
+- **`catalog-sources.json`（schema 2）**：强配置，记录已配置的来源列表。缺失时默认使用内置的 `official` 来源；文件修改必须通过原子文件替换提交。损坏时，底层提供显式恢复入口（`recoverInvalidCatalogSourcesConfig`）：备份原始字节后原子恢复唯一的 primary `official` 来源（不触动 `catalog-state.json` 与 `catalog-store/`）。检测到 stale 配置时重新加载。
 - **`catalog-state.json`**：强状态，仅为每个已配置来源保存 `Active` 和 `lastSync`。`Active` 绑定 logical identity、snapshot digest 以及 Catalog store 目录。系统中无 Candidate、Previous、current、last-good 持久层，也不设后台自动 refresh policy。
 - **`catalog-store/`**：内容寻址的快照存储，属于可删除、可随时重建的弱状态，**绝对不决定插件的 live ownership**。metadata 文件必须保存原始 logical identity。系统不读取或迁移旧 URI identity 布局，旧 cache 目录不自动读取也不自动静默删除。
 - **来源兼容性（Compatibility）**：
@@ -109,7 +109,7 @@ stateDiagram-v2
 ### 5.1 探针与锁机制
 
 - **Probe 阶段**：执行完整的 Transport Validation（核验快照目录结构、路径合法性、快照摘要、插件项 artifact/content 摘要、Marketplace 投影与 release metadata；**绝不解析未选插件的 bundle 内容，亦不是 Complete Validation**）。Probe 返回绑定 `sourceConfigFingerprint`、`sourceIdentity`、`logicalIdentity`、`ref`、`commit`、`version`、`channel`、`manifestDigest` 与 `snapshotDigest` 的 candidate evidence，清理临时 staging 目录，不取得写锁，不持久化 candidate，不写 store、Active 或 state。
-- **Active 读窗口的校验复用**：一次只读查询、准备或锁内重检通过单一 `CatalogPreparationReadScope` 绑定来源读窗口，按消费面执行分级校验。安装/同步/状态查询、CLI `--apply` / `config apply` 以及 TUI 带应用的设置保存与重试执行完整 Transport 校验（`resolve`），按来源绑定复用同一次 Transport 校验及已核对的条目摘要，并在同一窗口内按需完整校验每个插件一次。纯配置读写（CLI `plugin config get` / `schema` / `set` / `unset` / `reset` 及 TUI 设置页、引用上下文与纯保存/重置预检）和动态配置建议（`suggestions` / TUI `getConfigSuggestions`）执行清单级 Active 校验（`resolveManifestOnly`，每次返回独立 manifest 副本且在途请求遇 `invalidateBundleReads()` 时不复用失效前条目）：仅核验来源控制态、store 目录、`metadata.json`、生成完成标记、`catalog-manifest.json` 摘要与能力兼容性，不扫描无关插件目录或核验无关插件 payload；配置相关的单个 `plugin.json` 按需校验安全路径（拒绝 symlink）、拒绝 UTF-8 BOM 与重复 JSON 键、核验 `entry.manifestDigest`（基于 schema v7 标准化 JSON 摘要；仅空白或键序变化由完整 Transport 检出）与 bundle schema，并在窗口内缓存标准化副本（每次返回独立副本）及其原始文件字节摘要。前向依赖沿权威 `plugin.manifest.dependencies` 做 BFS 仅读取依赖闭包（`schema`/`get`/`set`/`unset` 均核验完整传递闭包）；当目标插件具备被其他插件引用的能力（顶层对象数组字段或 `fragmentProviders`）时，反向消费者扫描按 `entry.manifestDigest` 逐个核验同源全部 `plugin.json`（窗口内至多一次，零目录遍历，任一同源 `plugin.json` 损坏即 fail-closed 报 `catalogGenerationMetadataInvalid`）。动态配置建议在准备与 `prepared.run()` 启动提供方脚本前均对提供方单包执行当期磁盘完整 bundle 校验（`artifactDigest`、`contentDigest`、`manifestDigest`、输入树与脚本常规文件，`run()` 强制绕过准备期缓存复核）。配置引用解析使用该次 Catalog 证据，不依赖宿主发现或清单的读窗口；完整条目/闭包校验可向配置读取供给 manifest 证据，清单级读取不替代完整条目校验。未绑定来源仍读取实际文件；不透明脚本（含配置建议脚本）执行后保留已绑定的来源元数据，但清空其文件摘要、条目、manifest、声明与 bundle 读取证据（失效关联的 store entry 在后续 `resolveManifestOnly` 时重新核验 `catalog-manifest.json`），后续受影响条目重新校验实际磁盘字节；独立写前、写后 mutation epoch 推进（含批量保存 `configSaveBatch` 组间 `belongsToLease` 失配重绑）及终态仍按各自边界重新绑定和核对。配置文档及所需引用 manifest 仍按当期证据读取。Transport 内部可有界并行读取互相独立的目录和文件，仍检查全部节点、当期文件内容和条目状态；快照摘要及摘要遍历发现的首个错误保持原确定性顺序，返回前等待本次已启动的读取结束。同一窗口内完整条目验证也可有界并行，重叠请求共用条目校验，保留当期文件清单和 runtime receipt 的检查。每次请求条目集合仍须校验该集合的完整依赖图与配置引用（已校验插件不代表新请求的依赖闭包成立）。不同来源别名、改变的 Active 绑定及未绑定的来源对象不沿用旧证据；跨命令、跨锁、候选激活后及独立写前检查重新读盘，不持久化校验缓存。
+- **Active 读窗口的校验复用**：一次只读查询、准备或锁内重检通过单一 `CatalogPreparationReadScope` 绑定来源读窗口，按消费面执行分级校验。安装/同步/状态查询以及 CLI `--apply` / `config apply` 执行完整 Transport 校验（`resolve`），按来源绑定复用同一次 Transport 校验及已核对的条目摘要，并在同一窗口内按需完整校验每个插件一次。纯配置读写（CLI `plugin config get` / `schema` / `set` / `unset` / `reset` 及引用上下文与纯保存/重置预检）和动态配置建议（`plugin config suggestions`）执行清单级 Active 校验（`resolveManifestOnly`，每次返回独立 manifest 副本且在途请求遇 `invalidateBundleReads()` 时不复用失效前条目）：仅核验来源控制态、store 目录、`metadata.json`、生成完成标记、`catalog-manifest.json` 摘要与能力兼容性，不扫描无关插件目录或核验无关插件 payload；配置相关的单个 `plugin.json` 按需校验安全路径（拒绝 symlink）、拒绝 UTF-8 BOM 与重复 JSON 键、核验 `entry.manifestDigest`（基于 schema v7 标准化 JSON 摘要；仅空白或键序变化由完整 Transport 检出）与 bundle schema，并在窗口内缓存标准化副本（每次返回独立副本）及其原始文件字节摘要。前向依赖沿权威 `plugin.manifest.dependencies` 做 BFS 仅读取依赖闭包（`schema`/`get`/`set`/`unset` 均核验完整传递闭包）；当目标插件具备被其他插件引用的能力（顶层对象数组字段或 `fragmentProviders`）时，反向消费者扫描按 `entry.manifestDigest` 逐个核验同源全部 `plugin.json`（窗口内至多一次，零目录遍历，任一同源 `plugin.json` 损坏即 fail-closed 报 `catalogGenerationMetadataInvalid`）。动态配置建议在准备与 `prepared.run()` 启动提供方脚本前均对提供方单包执行当期磁盘完整 bundle 校验（`artifactDigest`、`contentDigest`、`manifestDigest`、输入树与脚本常规文件，`run()` 强制绕过准备期缓存复核）。配置引用解析使用该次 Catalog 证据，不依赖宿主发现或清单的读窗口；完整条目/闭包校验可向配置读取供给 manifest 证据，清单级读取不替代完整条目校验。未绑定来源仍读取实际文件；不透明脚本（含配置建议脚本）执行后保留已绑定的来源元数据，但清空其文件摘要、条目、manifest、声明与 bundle 读取证据（失效关联的 store entry 在后续 `resolveManifestOnly` 时重新核验 `catalog-manifest.json`），后续受影响条目重新校验实际磁盘字节；独立写前、写后 mutation epoch 推进（含锁内 `belongsToLease` 失配重绑）及终态仍按各自边界重新绑定和核对。配置文档及所需引用 manifest 仍按当期证据读取。Transport 内部可有界并行读取互相独立的目录和文件，仍检查全部节点、当期文件内容和条目状态；快照摘要及摘要遍历发现的首个错误保持原确定性顺序，返回前等待本次已启动的读取结束。同一窗口内完整条目验证也可有界并行，重叠请求共用条目校验，保留当期文件清单和 runtime receipt 的检查。每次请求条目集合仍须校验该集合的完整依赖图与配置引用（已校验插件不代表新请求的依赖闭包成立）。不同来源别名、改变的 Active 绑定及未绑定的来源对象不沿用旧证据；跨命令、跨锁、候选激活后及独立写前检查重新读盘，不持久化校验缓存。
 - **提交前与写间闭包复检**：`aw source sync` 等来源激活路径、生命周期命令以及 `--apply` / `config apply` 的入口与终态校验对整库执行完整 Transport 校验（检查快照布局、清单投影与全部插件完整性；与纯配置读写或 `suggestions` 无关的插件 payload 损坏由这些整库 Transport 路径检出）。在 Portable 输出暂存后提交前、锁内联合原生安装子组的执行入口，以及锁内写间复检及恢复执行路径（`recheckCatalogClosureForCommit` / `recheckPortableRecovery`）中，不使用准备期缓存，重新读取所需来源的配置、Active 指针、Store metadata 与生成标记，核验 Catalog manifest 摘要和能力兼容性，并仅对当前操作触及的目标插件及其传递依赖闭包执行当期磁盘文件、bundle/platform 投影、依赖图和配置引用复检（以及重新计算当前有效配置的 profile input digest；缺少 `CatalogOperationContext` 时 fail-closed 回退至完整校验）。来源绑定、插件或配置漂移拒绝提交（`reviewStale`），损坏同样拒绝提交；两者均清理本次 staging。与该操作无关的插件文件不在本次闭包复检范围内，但命令末尾 `status` 或下一次独立 Transport 校验仍会立即检出其损坏。
 - **`source status --remote` 模式**：返回本次远端候选与影响，成功和失败都只读。移动 Git ref 与 Active 的提交、来源身份及配置绑定一致时，直接校验磁盘上的 Active 快照。若快照缺失、损坏或提交变化，则解包并完整校验远端候选。两条路径都在返回前清理临时材料，保留原有 Active 和最后一次同步记录。
 - **普通 `sync` 提交流程**：
@@ -119,14 +119,14 @@ stateDiagram-v2
 
 ### 5.2 四种激活策略定义
 
-系统严格实现四种互斥的激活策略，`sync`、`refresh`、TUI generation 以及 `dev activate` 均共用该策略引擎：
+系统严格实现四种互斥的激活策略，`source sync`、`plugin sync --refresh` 与 `dev source activate` 均共用该策略引擎：
 
 | 策略标识 | 触发场景 | 核心校验与前置条件 | 失败恢复语义 |
 | --- | --- | --- | --- |
 | **`normal`（普通同步）** | 日常执行 `aw source sync <id>` | Git 来源严格要求更高 Catalog version（SemVer 递增）。**若 logical identity 与 snapshot digest 与当前 Active 完全一致，判定为正常 no-op，不切换现有 Active 快照；仅可刷新该提交已核实的 Git ref 绑定**。**严格拒绝相同 version 不同 digest 或较低 version**，且**严格拒绝 logical identity 发生任何变化**。Path 来源允许内容发生变化。若存在删除插件、新能力不兼容或依赖传递破坏的现有引用，需 `--yes`。 | 失败保持旧 Active 不变。 |
 | **`explicitSourceChange`（显式来源切换）** | 来源配置发生变更（如切换 URL、分支或类型）后的首次同步 | 必须由 service 证明来源配置相对于 Active 所记录的 fingerprint / identity 发生了已核验的变化。允许合法的版本重置或内容调整。 | 失败保持旧 Active，提示重新同步。 |
-| **`exactRepair`（精确修复）** | Active state 有效但物理 store 缺失或损坏 | Git 来源使用当前 transport 配置与 `Active.resolvedCommit` 拉取旧快照。必须在 `logicalIdentity`、`snapshotDigest`、`manifestDigest` 与 `resolvedCommit` 四项全部严格匹配时原地修复旧 key；来源配置不变。CLI 修复后继续执行当前候选的 normal sync；TUI 修复成功后立即停止。 | 旧 commit 不可取得或 Path 内容不是旧 key 时，返回 typed `replace-required`。只替换精确 key，失败还原目标，清理失败仅产生 warning。 |
-| **`replaceDamaged`（替换损坏条目）** | 旧 commit 不可取得，或开发 Path 内容变更导致无法原地修复 | 必须显式传入 `--replace-damaged --yes`，或在 TUI 独立替换 Review 中授权。在短锁内重新绑定 expected Active、candidate 和 source config digest，确认旧 entry 确已损坏。仅跳过无法完成的旧版本比较；未经核验证明的 source config 变更严禁改变 logical identity。 | 失败保持原样，拒绝未经授权的身份迁移。 |
+| **`exactRepair`（精确修复）** | Active state 有效但物理 store 缺失或损坏 | Git 来源使用当前 transport 配置与 `Active.resolvedCommit` 拉取旧快照。必须在 `logicalIdentity`、`snapshotDigest`、`manifestDigest` 与 `resolvedCommit` 四项全部严格匹配时原地修复旧 key；来源配置不变。CLI 修复后继续执行当前候选的 normal sync。 | 旧 commit 不可取得或 Path 内容不是旧 key 时，返回 typed `replace-required`。只替换精确 key，失败还原目标，清理失败仅产生 warning。 |
+| **`replaceDamaged`（替换损坏条目）** | 旧 commit 不可取得，或开发 Path 内容变更导致无法原地修复 | 必须显式传入 `--replace-damaged --yes` 授权。在短锁内重新绑定 expected Active、candidate 和 source config digest，确认旧 entry 确已损坏。仅跳过无法完成的旧版本比较；未经核验证明的 source config 变更严禁改变 logical identity。 | 失败保持原样，拒绝未经授权的身份迁移。 |
 
 ---
 
@@ -158,11 +158,11 @@ Git 来源连接保持非交互与确定性，杜绝悬挂阻塞与凭据泄漏�
 
 ### 7.1 探针与超时策略
 
-完整解析显式 `refs/*` 时，直接浅拉取指定 ref 并在本地解析到 commit，一次成功的远端往返可处理 branch、annotated tag 和自定义 ref。短名先用定向 `ls-remote` 同时匹配 branch、tag 与 peeled tag，发现歧义即停止。显式同步、远端状态查询及 TUI 执行固定 SHA 时总是访问远端。服务端明确不支持 shallow 时，完整 ref 或固定 SHA 可回退一次普通 fetch；其他失败（包括认证、超时及进程清理未确认）不因此重试。TUI 新鲜度先探测移动 ref，不在这一步下载对象；固定 SHA 返回 fixed 状态。需要完整验证时仍走远端解析。
+完整解析显式 `refs/*` 时，直接浅拉取指定 ref 并在本地解析到 commit，一次成功的远端往返可处理 branch、annotated tag 和自定义 ref。短名先用定向 `ls-remote` 同时匹配 branch、tag 与 peeled tag，发现歧义即停止。显式同步与远端状态查询执行固定 SHA 时总是访问远端。服务端明确不支持 shallow 时，完整 ref 或固定 SHA 可回退一次普通 fetch；其他失败（包括认证、超时及进程清理未确认）不因此重试。新鲜度探针先探测移动 ref，不在这一步下载对象；固定 SHA 返回 fixed 状态。需要完整验证时仍走远端解析。
 
 对经 Git URL 重写后仍指向本机仓库或 Git bundle 文件路径的完整 ref，读取其对象格式，以便首次拉取即可接收 SHA-256 对象。未知格式的完整 ref 先按 SHA-1 拉取。Git 普通退出失败且已确认完成进程清理时（例如静态 HTTPS 读取打包的 SHA-256 对象时报 `SHA1 mismatch`），最多额外进行一次精确 ref 的定向 `ls-remote`。只有确认 SHA-256 才按该格式重试一次；认证失败、明确缺少 ref、超时或进程清理未确认不触发探测。已知的 shallow 能力限制继续生效。成功的 SHA-1 直连路径不增加远端探测。
 
-Git bundle 的带注释标签可能只公布 tag 对象，不能把它当成 commit。完整拉取证明该对象可解引用为 commit 后，Active 对该来源和请求 ref 另外记录对象 ID。再次观测到相同对象可复用已验证的 commit；未记录的旧 Active 或对象变化时重新解析。健康 Active 的同一已证实绑定允许远端状态和 TUI freshness 只读取 ref，不下载对象。
+Git bundle 的带注释标签可能只公布 tag 对象，不能把它当成 commit。完整拉取证明该对象可解引用为 commit 后，Active 对该来源和请求 ref 另外记录对象 ID。再次观测到相同对象可复用已验证的 commit；未记录的旧 Active 或对象变化时重新解析。健康 Active 的同一已证实绑定允许远端状态和 freshness 探针只读取 ref，不下载对象。
 
 普通同步在移动 ref 仍指向同一提交时可以省去解包和发布。锁内仍重新核对来源、Active 物理完整性、能力、影响和激活策略。同 commit 切换 channel 会更新实际请求的 ref。若锁内才发现快照损坏，使用本次取得的远端候选和既有修复规则处理。
 
@@ -181,12 +181,6 @@ Git bundle 的带注释标签可能只公布 tag 对象，不能把它当成 com
   消费端保留用户的 SSH agent、credential helper、自定义 SSH 配置、proxy 和 `insteadOf`。
   **严禁在 Git URL 中包含明文凭据**，遇到含凭据的 URL 立即阻断。AW 自身不持久化存储任何 Git 凭据。
 - **诊断脱敏**：所有诊断日志、错误消息与 receipt 对 Git URL 敏感信息、query 参数与 private hash 进行强制脱敏与截断。
-
-### 7.3 TUI 会话级缓存机制
-
-- TUI 自动检查与“重新检查”先执行轻量 Git ref probe，若 commit 未变则跳过完整 fetch；用户点击“完整验证”时强制执行 full resolve。
-- 完整拉取到的 candidate 可在当前会话内复用于普通 Review preparation，但必须持续匹配 session token、source config fingerprint 以及 Active store key。
-- 最终 Execute 阶段总是重新 resolve。会话缓存不持久化 Candidate，不改变 Active 或 Status。若候选要求当前 AW 不支持的 capability，TUI 显示 missing capability IDs，保留旧 Active，并阻止普通 update。
 
 ---
 
@@ -260,11 +254,3 @@ Store Item 状态与保留期限：
    - 公开 schema v2 使用统一的应用级错误分类：明确的应用 code 保留，底层操作系统 errno 不作为公开 code，store 根读取失败统一为 `catalogStoreInspectionFailed`。
    - Receipt 仅包含相对 store key 和脱敏原因，严禁包含 `AW_HOME` 绝对路径。
    - 被删除的非 Active 弱快照可随时通过 `aw source sync` 重新拉取重建。
-
-### 8.5 TUI 集成交互
-
-TUI 的 Store 维护页面直接调用同一 status 与 prune 服务：
-- 清理 Review 从只读 dry-run 检查中冻结精确的 `authorizedItems` 集合。
-- 确认执行时将该精确集合交给 prune 服务。
-- 用户确认之后新出现的候选不在授权集合内，绝不能被本次操作删除。
-- 清理大小无法完整证明时显示为“未知”，绝不显示为零。TUI 不新增独立的锁、GC 任务或持久清理账本。

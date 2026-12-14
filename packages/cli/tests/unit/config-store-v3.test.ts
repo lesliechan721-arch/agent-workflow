@@ -4,7 +4,6 @@ import fs from 'fs-extra';
 import { describe, expect, it } from 'vitest';
 import { normalizePluginConfigDefinition } from '@lesliechan721/aw-plugin-core/manifest';
 
-import { buildConfigGroups } from '../../src/tui/model.js';
 import type { NormalizedPluginManifest, PluginMeta } from '../../src/types.js';
 import {
   createPluginConfigSchemaIdentity,
@@ -58,9 +57,14 @@ describe('plugin config Store v6 structured values', () => {
     });
     const current = { ...manifest, config: v3Config };
     const read = await f.read(undefined, current);
-    const field = buildConfigGroups({ schema: v3Config, read, effectiveRawValues: values })[0]!.fields[0]!;
-    expect(field.displayValue).toBe('local/west');
-    expect(field.summary).toEqual(v3Config.presentation!.summaries!.compact);
+    expect(read.fields).toEqual([expect.objectContaining({
+      key: 'connection',
+      effectiveValue: values.connection,
+    })]);
+    expect(v3Config.presentation?.summaries?.compact).toEqual({
+      kind: 'join', parts: [{ path: '/display-name' }, { path: '/region' }], separator: '/', missing: 'unset',
+    });
+    expect(v3Config.presentation?.fieldViews?.connection).toEqual({ summary: 'compact' });
     expect((await f.resolve(undefined, current)).values).toEqual(values);
     expect(await fs.readFile(file)).toEqual(before);
     expect(JSON.parse(before.toString()).schemaVersion).toBe(6);

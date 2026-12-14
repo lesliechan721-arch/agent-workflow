@@ -31,21 +31,9 @@ aw source status official --remote
 aw source sync official
 ```
 
-### 启动交互式界面 (TUI)
+### 命令帮助与非交互边界
 
-在任何支持 TTY 的终端中直接运行 `aw`（不带参数）即可进入全屏交互式控制台：
-
-```bash
-aw
-```
-
-TUI 包含四个主面板：
-- **插件管理**：浏览官方与第三方来源插件、查看详情与安装状态。
-- **项目插件**：查看并管理当前工作区声明的项目级插件。
-- **来源管理**：管理 Catalog 订阅、手动同步来源（等效于执行 `source sync`）与检查候选版本。
-- **Agent 管理**：配置本机偏好的平台目标（如 Codex、Claude Code 等）。
-
-裸 `aw` 在非终端中显示帮助；`aw --help` 和 `aw --json` 显示帮助，不启动 TUI。普通 CLI 始终非交互，缺参数立即返回错误。配置编辑与 Review 确认继续在 TUI 中提供。
+直接运行裸 `aw`（或 `aw --help`、`aw --json`）即可输出完整命令帮助（正常退出 `0`）。所有公开 CLI 子命令均严格非交互，不补问参数、不弹出终端交互提示，缺参数或缺少必要 `--yes` / `--value-stdin` 时直接返回结构化错误或待确认影响列表。
 
 ---
 
@@ -63,7 +51,7 @@ aw target set codex claude
 aw target list
 ```
 
-target list 同时显示是否选择与本机可用性。新增不可用目标时，普通 CLI 请求整体拒绝；明确保留该选择可用 --force。选择保存不代表插件已经安装。TUI 首次只默认勾选 available，generic 需手动选择；以后保留已存选择，刷新不会改写草稿。
+`target list` 同时显示是否选择与本机可用性。新增不可用目标时，普通 CLI 请求整体拒绝；明确保留该选择可用 `--force`。`generic` 需显式选择，选择保存不代表插件已经安装。
 
 ### 两种需求范围 (User vs Project)
 
@@ -141,8 +129,8 @@ aw plugin config set agent-explore explorePool --platform codex --value-json '{"
 aw plugin config set agent-advisor advisorPool --platform codex --value-json '{"scope":"prefer","candidates":[{"executor":"native"}]}'
 aw plugin config set agent-orchestrate swarmPool --platform codex --value-json '{"scope":"prefer","candidates":[{"executor":"native"}]}'
 
-# 在 TUI 中交互编辑插件配置
-aw
+# 敏感字段（sensitive: true）必须经标准输入管道写入，严禁使用 --value-json 明文传参
+printf '%s' "$API_KEY" | aw plugin config set <source/plugin> <sensitive-key> --value-stdin
 ```
 
 候选池的 `scope: "prefer"` 允许缺少适用候选时向池外补位，`scope: "strict"` 只允许池内候选。公共层可设置跨平台池，但原生模型与推理强度须在具体平台层锁定；`native` 也是平台专属配置。

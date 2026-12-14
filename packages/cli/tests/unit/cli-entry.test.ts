@@ -219,7 +219,7 @@ describe('CLI entry', () => {
   });
 
   it.each(['install', 'remove'])(
-    'rejects incomplete %s arguments without starting the TUI', async (command) => {
+    'rejects incomplete %s arguments without prompting interactively', async (command) => {
       const output = capture();
       expect(await runCli(['plugin', command, '--scope', 'user', '--json'], { interactive: true, io: output.io })).toBe(2);
       expect(JSON.parse(output.stdout())).toMatchObject({ schemaVersion: 2, command: `plugin.${command}`, status: 'failed', data: {}, diagnostics: [{ code: 'invalidArguments' }] });
@@ -227,7 +227,7 @@ describe('CLI entry', () => {
     });
 
   it.each(['schema', 'get', 'set', 'unset', 'reset'])(
-    'rejects incomplete config %s arguments without starting the TUI', async (command) => {
+    'rejects incomplete config %s arguments without prompting interactively', async (command) => {
       const output = capture();
       expect(await runCli(['plugin', 'config', command, '--json'], { interactive: true, io: output.io })).toBe(2);
       expect(JSON.parse(output.stdout())).toMatchObject({ schemaVersion: 2, command: `plugin.config.${command}`, status: 'failed', data: {}, diagnostics: [{ code: 'invalidArguments' }] });

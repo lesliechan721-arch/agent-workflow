@@ -5,7 +5,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizePluginCommand } from '@lesliechan721/aw-plugin-core/manifest';
 
 import { syncWriteCommand as nativeSyncWriteCommand, uninstallWriteCommand as nativeUninstallWriteCommand } from '../../src/commands/write-commands.js';
-import { buildOperationReviewProjection, managedCommandRecoveryPlanChanges } from '../../src/tui/operation-review-planner.js';
 import { executeRecovery, prepareRecovery } from '../../src/lifecycle/operation.js';
 import { operationPlanNativeToolChanges } from '../../src/commands/operation-plan.js';
 import { listManagedCommandPackages, readInstalledCommandProducer, resolveManagedCommand } from '../../src/utils/managed-command-store.js';
@@ -387,9 +386,14 @@ console.log(JSON.stringify({ version: 3, components, omitted: [], unmet: [] }));
       await unchanged();
     }
     const reviewed = await syncWriteCommand(['team/native-review'], writeOptions, { ...native.runtime, previewOperationPlan: true });
-    const projection = buildOperationReviewProjection({ intent: { kind: 'pluginWrite', action: 'sync', pluginId: 'team/native-review', platform: 'claude', scope: 'user' },
-      evidence: { catalog: { configDigest: 'fixture', compositeDigest: 'fixture' }, operationPlan: reviewed.operationPlan! } });
-    expect(projection.changes).toContainEqual(expect.objectContaining({ title: '使用原生工具 · team/native-review', description: expect.stringContaining('preferred · fallback=portable') }));
+    expect(operationPlanNativeToolChanges(reviewed.operationPlan!)).toEqual([expect.objectContaining({
+      producer: expect.objectContaining({ sourceId: 'team', pluginName: 'native-review' }),
+      after: expect.objectContaining({
+        consumers: [expect.objectContaining({
+          tools: [expect.objectContaining({ policy: 'preferred', fallback: 'portable' })],
+        })],
+      }),
+    })]);
     const acceptedReview = { ...native.runtime, reviewedNativePlan: reviewed.operationPlan!, expectedPlanFingerprint: reviewed.operationPlan!.planFingerprint };
     await snapshot(preferred, 'portable-two');
     expect(await sourceSync()).toMatchObject({ exitCode: 0 });
@@ -506,7 +510,7 @@ console.log(JSON.stringify({ version: 3, components, omitted: [], unmet: [] }));
       const review = await prepareRecovery('sync', [selector], {
         cwd, env, scope: 'user', context: 'user', cliVersion: '99.0.0', targets: ['generic'],
       }, native.runtime);
-      expect(managedCommandRecoveryPlanChanges(review)).toContainEqual(expect.objectContaining({ kind: 'remove', pluginId: selector }));
+      expect(review.portableCommandWithdrawals).toContainEqual(expect.objectContaining({ kind: 'removeManagedCommandPackage', pluginId: selector }));
       const portable = review.actionGraph?.nodes.find((node) => node.kind === 'unit-mutation'
         && node.subject.pluginId === selector && node.subject.target === 'generic' && node.subject.scope === 'user');
       expect(portable).toBeDefined();

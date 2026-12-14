@@ -112,7 +112,6 @@ Windows Job 显式生产资格使用 `pnpm native:windows-job:prepare` 构建当
 - Catalog source 测试只构造 source、state、store 和 snapshot fixture，不依赖安装状态 fixture。
 - Source mutation 测试验证 add/update 只提交 config；`aw source status <id>` 失败不撤销原 Active；该命令的 `--remote` 不写 store、Active 或 lastSync。
 - Offline cleanup 测试验证 source 缺失时仍能删除可证明属于 AW 的输出，且两种 scope 的普通清理都不改 Intent、偏好或配置。`cleanup --force` 测试还必须证明它只删除专属目标、保留 foreign/shared 内容，并报告 dependent 的 partial 风险。普通 remove 的停用分支测试验证健康 Active 缺席门禁、单 scope 强配置提交、默认保留设置和残留可重试。
-- TUI unit 和入口测试使用真实 Ink mount；不要用静态组件快照代替交互行为。
 - Platform tests 断言 MCP、apps、hooks、permissions、roles、instructions、Skill 和 command 的最终平台输出，不建立独立安装健康数据库。
 - JSON 测试同时断言 schema、单一 stdout 对象、stderr 诊断边界和退出码。
 - Eval case 声明 `workspace_valid: true` 时，contract test 必须 materialize `workspace_files`，通过公开 `aw dev catalog status --json` 验证 marker、metadata、inventory、依赖图和 snapshot evidence，并对预期有效插件运行 `aw dev plugin validate --json`。Prose 标记不能代替该 fixture validation。
@@ -153,7 +152,7 @@ Skill 和 prompt 的确定性测试只保留结构、模板、平台元数据、
 | 变更域 | 负责层级 | 交付验证 |
 |--------|----------|----------|
 | 纯函数、helper、validator、renderer | Unit | 相关定向 unit；交付前 `pnpm test:unit` |
-| CLI 入口、write、status、config、TUI | Unit + Integration | 相关定向测试；交付前 `pnpm test:unit`、`pnpm test:integration` 和 `pnpm build` |
+| CLI 入口、write、status、config | Unit + Integration | 相关定向测试；交付前 `pnpm test:unit`、`pnpm test:integration` 和 `pnpm build` |
 | Catalog source state 或 source mutation | Unit + Smoke | `packages/cli/tests/unit/catalog-providers.test.ts`、`packages/cli/tests/unit/catalog-source-command.test.ts`、`pnpm test:smoke:fetch` |
 | Offline cleanup 或 `cleanup --force` 恢复 | Unit + Integration | 对应 ownership/rebuild 定向测试；交付前 `pnpm test:unit`、`pnpm test:integration` |
 | 平台输出或 adapter | Unit + Integration | 对应平台 unit/integration；插件产物按所属插件维护文档验证 |
@@ -203,15 +202,13 @@ Catalog publisher 测试必须覆盖 plan 的授权身份、`apply --expected-pl
 
 先在工作树根目录运行 `pnpm build`，再运行 `pnpm test:perf:gate`。门禁只读校验正式构建的输入与输出摘要。缺少构建或摘要失配时会提示重建。性能 suite 串行运行，fast unit lane 固定两个 worker。
 
-`cross-scope-mixed-workload-warm` 在同一张 User / Project 依赖图上启用 Codex、OpenCode 和 Generic，检查全量与精确 status、零依赖 no-op 与升级、配置保存并应用及 TUI 状态加载。每项先核对业务结果，再比较沙箱内的文件操作、原生 runner 调用与 Catalog provider 调用。既有 `generic-cross-scope-observation-warm` 单独锁定 Generic 交付内容的读取范围。
+`cross-scope-mixed-workload-warm` 在同一张 User / Project 依赖图上启用 Codex、OpenCode 和 Generic，检查全量与精确 status、零依赖 no-op 与升级以及配置保存并应用。每项先核对业务结果，再比较沙箱内的文件操作、原生 runner 调用与 Catalog provider 调用。既有 `generic-cross-scope-observation-warm` 单独锁定 Generic 交付内容的读取范围。
 
-`cli-startup-module-boundary` 在 Node 子进程执行构建后的 `aw --version --json` 和 `aw --help`，用 ESM loader 记录实际加载的文件 URL。两条命令均须成功，并满足包内及总模块数上界。TUI、Eval、lifecycle、recovery、platforms、portable、review、authoring 任一子系统被加载都会使门禁失败，错误会列出命令和模块 URL。
+`cli-startup-module-boundary` 在 Node 子进程执行构建后的 `aw --version --json` 和 `aw --help`，用 ESM loader 记录实际加载的文件 URL。两条命令均须成功，并满足包内及总模块数上界。Eval、lifecycle、recovery、platforms、portable、review、authoring 任一子系统被加载都会使门禁失败，错误会列出命令和模块 URL。
 
-TUI 安装的离线性能门禁经过真实的 Review 和确认入口。对同一来源，比较一个与三个 Project 根，并保留 User 共用的依赖。预热物化后，Review 和锁内复查各只扫描一次整树。冷物化在每次发布前独立扫描。门禁还核对实际写出的 Skill 和 provider 调用次数。
+真实客户端复测使用 `node scripts/qualification/plugin-install-latency.mjs --build-root <已构建仓库> --catalog <固定的本地快照目录> --target <平台> --plugin <插件名>`。同一条命令可以重复 `--target` 和 `--plugin`，例如 `--target claude --target pi --plugin human-content --plugin frontend-design`。入口走公开 CLI 命令，默认使用已有 User/Project 声明，`--declarations empty` 从空声明开始。`--source <id=快照目录>` 可加入另一个来源，并以 `id/name` 选择插件。
 
-真实客户端复测使用 `node scripts/qualification/plugin-install-latency.mjs --build-root <已构建仓库> --catalog <固定的本地快照目录> --target <平台> --plugin <插件名>`。同一条命令可以重复 `--target` 和 `--plugin`，例如 `--target claude --target pi --plugin human-content --plugin frontend-design`。默认使用 TUI 和已有 User/Project 声明，`--entry cli` 走公开命令，`--declarations empty` 从空声明开始。`--source <id=快照目录>` 可加入另一个来源，并以 `id/name` 选择插件。
-
-首次记录构建产物与 Active Catalog 摘要，后续运行传 `--expected-build-digest <构建摘要>` 和 `--expected-active-digest <Catalog 摘要>`。每轮使用独立的临时 home 和项目，在同一台机器交错运行两份构建。整单耗时取 Review 与确认执行之和，TUI 首页和来源同步另计。结果包含整树扫描、实际子进程起止、Portable 文件复制和发布区间。逐目标核对回执、客户端版本、原生登记与落盘内容后再比较耗时。
+首次记录构建产物与 Active Catalog 摘要，后续运行传 `--expected-build-digest <构建摘要>` 和 `--expected-active-digest <Catalog 摘要>`。每轮使用独立的临时 home 和项目，在同一台机器交错运行两份构建。整单耗时取准备、确认与执行之和，来源同步另计。结果包含整树扫描、实际子进程起止、Portable 文件复制和发布区间。逐目标核对回执、客户端版本、原生登记与落盘内容后再比较耗时。
 
 性能测试位于 `packages/cli/tests/perf/`。每个预算必须输出一条具有唯一名称的结构化摘要：
 
@@ -221,11 +218,11 @@ AW_PERF_SUMMARY {"name":"..."}
 
 Performance gate 必须校验摘要名称集合。缺少、重复或未知名称都必须让门禁失败。
 
-性能预算使用宽松、跨平台的上限。它们用于发现数量级回退，不用于比较微小波动。source 预算使用确定性的本地 path 和 bare Git fixture，覆盖至少两个 Git source 与一个 Path source、large Catalog、Active store 读取、`aw source status <id> --remote`、普通 source sync、remote deadline 失败和进程清理确认；不依赖公网。TUI/Review 与公开 install/write 预算使用隔离 home 和受控 fake native runner，并通过结构化阶段事件验证单份 state snapshot、Active validation、依赖 collision 传播和 dependency plan。普通 warm 路径 provider 调用必须为零，本地 Catalog 阶段 p95 上限为 500ms；命令总时长只使用宽松的测试 runner 门槛，不代表第三方 native CLI 保证。失败时先确认机器负载，再检查远程调用次数、重复 catalog 校验和 live component probe 数量。
+性能预算使用宽松、跨平台的上限。它们用于发现数量级回退，不用于比较微小波动。source 预算使用确定性的本地 path 和 bare Git fixture，覆盖至少两个 Git source 与一个 Path source、large Catalog、Active store 读取、`aw source status <id> --remote`、普通 source sync、remote deadline 失败和进程清理确认；不依赖公网。公开 install/write 与配置读取预算使用隔离 home 和受控 fake native runner，并通过结构化阶段事件验证单份 state snapshot、Active validation、依赖 collision 传播和 dependency plan。普通 warm 路径 provider 调用必须为零，本地 Catalog 阶段 p95 上限为 500ms；命令总时长只使用宽松的测试 runner 门槛，不代表第三方 native CLI 保证。失败时先确认机器负载，再检查远程调用次数、重复 catalog 校验和 live component probe 数量。
 
-状态查询的性能门禁首先核对实际调用次数与检查范围：同一只读操作内，相同客户端入口的版本与 App 身份发现至多一次，相同 Active snapshot 校验与 manifest 读取不因 User/Project 重复；不同 scope/cwd 的必要清单仍分别执行。指定插件时，无关插件不得扩大 adapter inspect、原生清单和内容字节检查集合；完整依赖、共享和碰撞关系不因选择而省略。跨命令、写入复核及写后检查必须重新取证。真实耗时用相同机器与现场的预热、交错前后样本记录，不把 fake runner 预算当第三方 CLI 保证。非交互命令的启动测量单独记录，TUI 加载只在实际交互时发生。
+状态查询的性能门禁首先核对实际调用次数与检查范围：同一只读操作内，相同客户端入口的版本与 App 身份发现至多一次，相同 Active snapshot 校验与 manifest 读取不因 User/Project 重复；不同 scope/cwd 的必要清单仍分别执行。指定插件时，无关插件不得扩大 adapter inspect、原生清单和内容字节检查集合；完整依赖、共享和碰撞关系不因选择而省略。跨命令、写入复核及写后检查必须重新取证。真实耗时用相同机器与现场的预热、交错前后样本记录，不把 fake runner 预算当第三方 CLI 保证。命令冷启动与模块边界测量单独记录。
 
-Codex 优化的主要门禁是确定性计数，不是 500ms fake runner 断言。最低层测试分别验证：成功 native CLI 的 process-table observation/scan 为 0；20 个同 marketplace target 的 project/all-scope list 不超过 2；user-only generation 不超过 1；所有 Codex list 都是 `plugin list --marketplace <name> --json`；锁内 no-op 不超过 2，真实 mutation 的 pre/post 合计不超过 4，含 Preview 的完整 TUI project mutation 不超过 6；root 和五个同源依赖只建立并提交一个 marketplace generation；plugin validate 使用一个 `cat-file --batch`，Git 总进程不超过 5。已有 timeout、abort 和进程树清理测试负责失败路径，不在 performance suite 重复。wall-clock 只保留线性时间回退、宽松 runner deadline 和显式真实 qualification 证据。
+Codex 优化的主要门禁是确定性计数，不是 500ms fake runner 断言。最低层测试分别验证：成功 native CLI 的 process-table observation/scan 为 0；20 个同 marketplace target 的 project/all-scope list 不超过 2；user-only generation 不超过 1；所有 Codex list 都是 `plugin list --marketplace <name> --json`；锁内 no-op 不超过 2，真实 mutation 的 pre/post 合计不超过 4；root 和五个同源依赖只建立并提交一个 marketplace generation；plugin validate 使用一个 `cat-file --batch`，Git 总进程不超过 5。已有 timeout、abort 和进程树清理测试负责失败路径，不在 performance suite 重复。wall-clock 只保留线性时间回退、宽松 runner deadline 和显式真实 qualification 证据。
 
 ### 本地对照两份构建
 
@@ -235,7 +232,7 @@ Codex 优化的主要门禁是确定性计数，不是 500ms fake runner 断言�
 pnpm perf:compare --base . --candidate ../candidate --rounds 5 --fail-on-regression --json-out comparison.json
 ```
 
-默认运行 16 项负载，覆盖 Generic 跨作用域依赖图、混合目标及真实 CLI 子进程。用 `pnpm perf:compare --help` 查看名称，或用 `--workloads status-project,cli-cold-start-version` 只运行指定项。默认允许未提交改动，报告会记录两侧的 Git HEAD、变更文件数、构建代次、构建输出摘要（`buildOutputDigest`）、CLI 入口 SHA-256 以及宿主机负载均值（`loadAvg`）。夹具模板在各臂预热阶段按固定临时路径构建一次并快照，后续每轮与变更型负载间按需原子还原到相同路径以兼顾速度与零状态污染；HOME、配置目录与原生 fake runner 均隔离在临时沙箱内，结束或中断后整体清理。
+默认运行 14 项负载，覆盖 Generic 跨作用域依赖图、混合目标及真实 CLI 子进程。用 `pnpm perf:compare --help` 查看名称，或用 `--workloads status-project,cli-cold-start-version` 只运行指定项。默认允许未提交改动，报告会记录两侧的 Git HEAD、变更文件数、构建代次、构建输出摘要（`buildOutputDigest`）、CLI 入口 SHA-256 以及宿主机负载均值（`loadAvg`）。夹具模板在各臂预热阶段按固定临时路径构建一次并快照，后续每轮与变更型负载间按需原子还原到相同路径以兼顾速度与零状态污染；HOME、配置目录与原生 fake runner 均隔离在临时沙箱内，结束或中断后整体清理。
 
 每侧先执行一次轻量预热（同时生成该臂快照模板并预热页缓存，结果丢弃），随后每轮各起独立 worker 采样一次，顺序交替为 A/B、B/A。计时包含墙钟和进程 CPU，文件操作、原生调用数及冷启动模块数在计时后单独采集。业务回执或预期落盘检查失败时，命令退出非零并报告失败工作负载。
 

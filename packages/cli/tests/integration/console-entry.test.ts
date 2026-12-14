@@ -1,27 +1,17 @@
 import path from 'node:path';
 
 import fs from 'fs-extra';
-import { render } from 'ink-testing-library';
-import type { ReactElement } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import { runCli } from '../../src/index.js';
-import { SessionConsoleApp } from '../../src/tui/session-console-app.js';
-import type { ConsoleExitRequest } from '../../src/tui/console-app-v4.js';
-import type { SessionHost } from '../../src/tui/session-host.js';
 import { createCapturedCliIo } from '../helpers/cli-entry.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
-function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
-  let resolve!: (value: T) => void;
-  return { promise: new Promise<T>((settle) => { resolve = settle; }), resolve };
-}
-
-describe('console entry', () => {
-  it('shows help for bare aw in a non-interactive runtime', async () => {
+describe('CLI root entry', () => {
+  it.each([false, true])('shows help for bare aw regardless of interactivity (interactive=%s)', async (interactive) => {
     const captured = createCapturedCliIo();
     const exitCode = await runCli([], {
-      interactive: false,
+      interactive,
       io: captured.io,
     });
 
@@ -29,167 +19,85 @@ describe('console entry', () => {
     expect(captured.readStderr()).toBe('');
     expect(captured.readStdout()).toContain('Usage: aw');
     expect(captured.readStdout()).toContain('plugin');
+    expect(captured.readStdout()).not.toMatch(/^\s+tui\b/mu);
   });
 
-  it('launches one V4 controller session, completes through onExit, and disposes ownership once', async () => {
+  it.each([false, true])('returns Schema v2 JSON help for bare aw --json (interactive=%s)', async (interactive) => {
     const captured = createCapturedCliIo();
-    let mountedController: { snapshot: { phase: string } } | undefined;
-    const launch = vi.fn(async (request: {
-      render: (complete: (result: { exitCode: number }) => void) => {
-        type: unknown;
-        props: { host: { snapshot: { controller: { snapshot: { phase: string } } } }; onExit: (request: ConsoleExitRequest) => void };
-      };
-    }) => {
-      let result: { exitCode: number } | undefined;
-      const element = request.render((value) => { result = value; });
-      expect(element.type).toBe(SessionConsoleApp);
-      expect(element.props.host.snapshot.controller.snapshot.phase).toBe('idle');
-      mountedController = element.props.host.snapshot.controller;
-      element.props.onExit({ code: 0, reason: 'user' });
-      return result!;
-    });
-    const exitCode = await runCli([], {
-      interactive: true,
+    const exitCode = await runCli(['--json'], {
+      interactive,
       io: captured.io,
-      tuiRunner: { launch } as never,
     });
 
     expect(exitCode).toBe(0);
-    expect(launch).toHaveBeenCalledTimes(1);
-    expect(mountedController?.snapshot.phase).toBe('disposed');
-    expect(captured.readStdout()).toBe('');
-  });
-
-  it('drains an active TUI read before returning the process signal exit code', async () => {
-    const captured = createCapturedCliIo();
-    const entered = deferred<void>();
-    const cancelled = deferred<void>();
-    const release = deferred<void>();
-    const previousListeners = new Set(process.listeners('SIGTERM'));
-    let signalListener: NodeJS.SignalsListener;
-    const launch = async (request: {
-      render: (complete: (result: { exitCode: number }) => void) => ReactElement<{ host: SessionHost }>;
-    }) => {
-      const completed = deferred<{ exitCode: number }>();
-      const element = request.render(completed.resolve);
-      element.props.host.snapshot.controller.dependencies.loadStatus = async (signal) => {
-        signal.addEventListener('abort', () => cancelled.resolve(), { once: true });
-        entered.resolve();
-        await release.promise;
-        throw signal.reason;
-      };
-      // Only deliver the signal to this invocation. Ink and Vitest own their own handlers.
-      const listeners = process.listeners('SIGTERM').filter((listener) => !previousListeners.has(listener));
-      expect(listeners).toHaveLength(1);
-      signalListener = listeners[0]!;
-      const app = render(element);
-      try { return await completed.promise; }
-      finally { app.unmount(); }
-    };
-    let settled = false;
-    const running = runCli(['tui'], { interactive: true, io: captured.io, tuiRunner: { launch } as never })
-      .finally(() => { settled = true; });
-    try {
-      await entered.promise;
-      signalListener!('SIGTERM');
-      await cancelled.promise;
-      expect(settled).toBe(false);
-    } finally { release.resolve(); }
-    expect(await running).toBe(143);
-    expect(process.listeners('SIGTERM')).not.toContain(signalListener!);
-  });
-
-  it('returns the exit code supplied by the mounted V4 component callback', async () => {
-    const captured = createCapturedCliIo();
-    const launch = vi.fn(async (request: {
-      render: (complete: (result: { exitCode: number }) => void) => {
-        props: { onExit: (request: ConsoleExitRequest) => void };
-      };
-    }) => {
-      let result: { exitCode: number } | undefined;
-      const element = request.render((value) => { result = value; });
-      element.props.onExit({ code: 1, reason: 'initialError' });
-      return result!;
+    expect(captured.readStderr()).toBe('');
+    const payload = JSON.parse(captured.readStdout());
+    expect(payload).toMatchObject({
+      schemaVersion: 2,
+      command: 'help',
+      status: 'success',
+      data: {
+        usage: expect.stringContaining('aw'),
+      },
     });
+    expect(payload.data.commands.map((sub: { name: string }) => sub.name)).not.toContain('tui');
+  });
 
-    expect(await runCli([], {
+  it.each([
+    { argv: ['tui'], json: false },
+    { argv: ['tui', '--json'], json: true },
+  ])('rejects the removed tui command ($argv) with exit code 2', async ({ argv, json }) => {
+    const captured = createCapturedCliIo();
+    const exitCode = await runCli(argv, {
       interactive: true,
       io: captured.io,
-      tuiRunner: { launch } as never,
-    })).toBe(1);
+    });
+
+    expect(exitCode).toBe(2);
+    if (json) {
+      expect(JSON.parse(captured.readStdout())).toMatchObject({
+        schemaVersion: 2,
+        status: 'failed',
+        diagnostics: [expect.objectContaining({ code: 'invalidArguments' })],
+      });
+    } else {
+      expect(captured.readStdout()).toContain('invalidArguments');
+      expect(captured.readStdout()).toMatch(/unknown command/iu);
+      expect(captured.readStderr()).not.toContain('invalidArguments');
+    }
   });
 
-  it.each(['success', 'failure'])('drains an active session read before restoring the reporter on %s exit', async (outcome) => {
+  it('does not start any console when given bare --debug without a subcommand', async () => {
     const captured = createCapturedCliIo();
-    const read = deferred<never>();
-    const launch = vi.fn(async (request: {
-      render: (complete: (result: { exitCode: number }) => void) => {
-        props: { host: SessionHost; onExit: (request: ConsoleExitRequest) => void };
-      };
-    }) => {
-      let result: { exitCode: number } | undefined;
-      const element = request.render((value) => { result = value; });
-      const controller = element.props.host.snapshot.controller;
-      controller.dependencies.loadStatus = vi.fn(() => read.promise);
-      void controller.load();
-      if (outcome === 'failure') throw new Error('terminal session failed');
-      element.props.onExit({ code: 0, reason: 'user' });
-      return result!;
-    });
-    let settled = false;
-    const running = runCli([], {
+    const exitCode = await runCli(['--debug'], {
       interactive: true,
       io: captured.io,
-      tuiRunner: { launch } as never,
-    }).finally(() => { settled = true; });
+    });
 
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(settled).toBe(false);
-    read.resolve(undefined as never);
-    await expect(running).resolves.toBe(outcome === 'failure' ? 1 : 0);
-  });
+    expect(exitCode).toBe(2);
+    expect(captured.readStdout()).toContain('invalidArguments');
+    expect(captured.readStdout()).toContain('Missing command. Run "aw --help" for usage.');
+    expect(captured.readStdout()).not.toContain('(outputHelp)');
+    expect(captured.readStdout()).not.toContain('\u001B[');
 
-  it('applies bare console verbose and debug options to diagnostics', async () => {
-    const isolation = getCurrentSourceTestIsolation();
-    const captured = createCapturedCliIo();
-    const debugLog = vi.fn();
-    const logFile = path.join(isolation.layout.debugLogsDir, 'bare-console.log');
-    const exitCode = await runCli(['--verbose', '--debug', '--log-file', logFile], {
-      env: isolation.env,
+    const groupCaptured = createCapturedCliIo();
+    expect(await runCli(['plugin'], {
       interactive: true,
-      io: captured.io,
-      debugLogger: { log: debugLog },
-      tuiRunner: { launch: vi.fn(async () => ({ exitCode: 0 })) } as never,
-    });
+      io: groupCaptured.io,
+    })).toBe(2);
+    expect(groupCaptured.readStdout()).toContain('Missing subcommand. Run "aw plugin --help" for usage.');
+    expect(groupCaptured.readStdout()).not.toContain('(outputHelp)');
 
-    expect(exitCode).toBe(0);
-    expect(captured.readStderr()).toContain('command:start');
-    expect(debugLog).toHaveBeenCalledWith(expect.objectContaining({
-      type: 'command:start',
-      data: expect.objectContaining({ verbose: true, debug: true, logFile }),
-    }));
-  });
-
-  it('keeps a successful console result when terminal diagnostics fail', async () => {
-    const captured = createCapturedCliIo();
-    const debugLog = vi.fn((event: { type: string }) => {
-      if (event.type === 'command:success') throw new Error('debug sink failed');
-    });
-    const reportEvent = vi.fn((event: { type: string }) => {
-      if (event.type === 'command:success') throw new Error('reporter sink failed');
-    });
-
-    const exitCode = await runCli([], {
+    const jsonCaptured = createCapturedCliIo();
+    expect(await runCli(['--debug', '--json'], {
       interactive: true,
-      io: captured.io,
-      reporter: { event: reportEvent, notice: vi.fn() },
-      debugLogger: { log: debugLog, flush: vi.fn(() => { throw new Error('flush failed'); }) },
-      tuiRunner: { launch: vi.fn(async () => ({ exitCode: 0 })) } as never,
+      io: jsonCaptured.io,
+    })).toBe(0);
+    expect(JSON.parse(jsonCaptured.readStdout())).toMatchObject({
+      schemaVersion: 2,
+      command: 'help',
+      status: 'success',
     });
-
-    expect(exitCode).toBe(0);
-    expect(reportEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'command:success' }));
-    expect(debugLog).toHaveBeenCalledWith(expect.objectContaining({ type: 'command:success' }));
   });
 
   it('does not persist config values from argv in a real debug log', async () => {
@@ -216,7 +124,7 @@ describe('console entry', () => {
   });
 
   it(
-    'rejects a bare console log file option without its required value',
+    'rejects a bare log file option without its required value',
     async () => {
       const captured = createCapturedCliIo();
       const exitCode = await runCli(['--log-file'], {

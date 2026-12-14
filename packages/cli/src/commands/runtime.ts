@@ -1,7 +1,5 @@
 import os from 'node:os';
 import path from 'node:path';
-import { createInterface } from 'node:readline/promises';
-import { Writable } from 'node:stream';
 
 import { createFileDebugLogger } from '../output/debug-log.js';
 import type {
@@ -19,9 +17,6 @@ import { NativeCliError, bindNativeCliRunnerSignal, getDefaultNativeCliRunner, r
 import type { PublicCommandInterruption } from './public-interruption.js';
 import { resolveAwHome } from '../utils/paths.js';
 import { assertTestWritablePath } from '../utils/test-path-fence.js';
-import type { Scope } from '../types.js';
-import type { InkPromptOptions } from '../tui/prompt.js';
-import type { TuiRunner } from '../tui/runner.js';
 
 export type {
   CommandEvent,
@@ -58,16 +53,7 @@ export interface CommandDiagnosticsInput {
   metadata?: Record<string, unknown>;
 }
 
-export interface CliPromptChoice {
-  value: string;
-  label: string;
-  description?: string;
-  short?: string;
-  disabled?: boolean | string;
-  role?: 'option' | 'back' | 'exit';
-}
-
-export type CliPromptAction = 'select' | 'back' | 'exit' | 'cancel';
+export type CliPromptAction = 'select' | 'cancel' | 'exit';
 
 export interface CliPromptResult<T> {
   action: CliPromptAction;
@@ -75,67 +61,7 @@ export interface CliPromptResult<T> {
   value?: T;
 }
 
-export interface CliPromptCandidate {
-  id: string;
-  pluginName: string;
-  platform?: string;
-  scope?: string;
-  projectKey?: string;
-  executionCwd?: string;
-  selectable: boolean;
-  disabledReason?: string;
-  compatiblePlatforms?: string[];
-}
-
-export type CliConfigPromptScope = Scope;
-export type CliConfigPromptValue = string | number | boolean;
-export type CliConfigPromptValueType = 'string' | 'number' | 'boolean' | 'file' | 'directory';
-
-export interface CliConfigPromptSchemaEntry {
-  type: CliConfigPromptValueType;
-  label?: string;
-  description?: string;
-  required?: boolean;
-  sensitive?: boolean;
-  default?: CliConfigPromptValue;
-  enum?: CliConfigPromptValue[];
-  min?: number;
-  max?: number;
-}
-
-export type CliConfigPromptSchema = Record<string, CliConfigPromptSchemaEntry>;
-
-export interface CliConfigPromptOptions {
-  pluginName: string;
-  schema: CliConfigPromptSchema;
-  initialScope: CliConfigPromptScope;
-  allowedScopes: CliConfigPromptScope[];
-  currentValues?: Record<string, CliConfigPromptValue | undefined>;
-  configuredKeys?: string[];
-  requiredKeys?: string[];
-}
-
-export interface CliConfigPromptResult {
-  selectedScope: CliConfigPromptScope;
-  updates: Record<string, CliConfigPromptValue>;
-  updatedKeys: string[];
-  removeKeys?: string[];
-  cancelled?: boolean;
-}
-
 export interface CliPrompt {
-  select?: (options: {
-    message: string;
-    choices: CliPromptChoice[];
-    defaultValue?: string;
-    pageSize?: number;
-  }) => Promise<CliPromptResult<string>>;
-  multiSelect?: (options: {
-    message: string;
-    choices: CliPromptChoice[];
-    defaultValues?: string[];
-    pageSize?: number;
-  }) => Promise<CliPromptResult<string[]>>;
   confirm?: (options: {
     message: string;
     defaultValue?: boolean;
@@ -148,21 +74,6 @@ export interface CliPrompt {
     message: string;
     mask?: boolean;
   }) => Promise<CliPromptResult<string>>;
-  selectPlatform?: (options: {
-    available: string[];
-    defaultValue?: string;
-    message?: string;
-  }) => Promise<string>;
-  selectScope?: (options: {
-    defaultValue?: 'user' | 'project';
-  }) => Promise<'user' | 'project' | string>;
-  selectPlugins?: (options: {
-    command: 'install' | 'uninstall';
-    candidates: CliPromptCandidate[];
-    defaultValues?: string[];
-    allowMultiple: boolean;
-  }) => Promise<string[]>;
-  configurePlugin?: (options: CliConfigPromptOptions) => Promise<CliConfigPromptResult>;
 }
 
 export interface CommandExecutionContext {
@@ -188,8 +99,6 @@ export interface CliExecutionContext extends CommandExecutionContext {
   stdin: NodeJS.ReadableStream;
   isTty: boolean;
   isCi: boolean;
-  tuiRunner: TuiRunner;
-  tuiOutput: CliPromptOutputSink;
 }
 
 export interface CliExecutionContextInput extends CommandExecutionContextInput {
@@ -198,45 +107,12 @@ export interface CliExecutionContextInput extends CommandExecutionContextInput {
   stdin?: NodeJS.ReadableStream;
   stdout?: { isTTY?: boolean; columns?: number };
   promptOutputSink?: CliPromptOutputSink;
-  tuiRunner?: TuiRunner;
 }
 
 export interface CliPromptOutputSink {
   write: (text: string) => unknown;
   isTTY?: boolean;
   columns?: number;
-}
-
-interface ReporterRoute {
-  current: CommandReporter;
-}
-
-const reporterRoutes = new WeakMap<CommandReporter, ReporterRoute>();
-
-function createSessionAwareReporter(defaultReporter: CommandReporter): CommandReporter {
-  const route: ReporterRoute = { current: defaultReporter };
-  const reporter: CommandReporter = {
-    event: (event) => route.current.event(event),
-    notice: (notice) => route.current.notice(notice),
-  };
-  reporterRoutes.set(reporter, route);
-  return reporter;
-}
-
-export async function withCommandReporterSession<T>(
-  reporter: CommandReporter,
-  sessionReporter: CommandReporter,
-  task: () => Promise<T>,
-): Promise<T> {
-  const route = reporterRoutes.get(reporter);
-  if (!route) return task();
-  const previous = route.current;
-  route.current = sessionReporter;
-  try {
-    return await task();
-  } finally {
-    route.current = previous;
-  }
 }
 
 function createDefaultIo(): CliIo {
@@ -318,588 +194,14 @@ export function createCommandDiagnostics(
   };
 }
 
-export function validateCliConfigPromptResult(
-  options: Pick<CliConfigPromptOptions, 'allowedScopes' | 'schema'>,
-  result: CliConfigPromptResult,
-): CliConfigPromptResult {
-  if (!options.allowedScopes.includes(result.selectedScope)) {
-    throw new Error(
-      `Unsupported config scope "${result.selectedScope}". Expected one of: ${options.allowedScopes.join(', ')}.`,
-    );
-  }
-
-  const schemaKeys = new Set(Object.keys(options.schema));
-  const updateKeys = Object.keys(result.updates);
-  const removeKeys = result.removeKeys ?? [];
-  for (const key of [...result.updatedKeys, ...updateKeys, ...removeKeys]) {
-    if (!schemaKeys.has(key)) {
-      throw new Error(`Unsupported config key "${key}".`);
-    }
-  }
-
-  const updatedKeySet = new Set(result.updatedKeys);
-  for (const key of updateKeys) {
-    if (!updatedKeySet.has(key)) {
-      throw new Error(`Config prompt result update "${key}" is missing from updatedKeys.`);
-    }
-  }
-  for (const key of result.updatedKeys) {
-    if (!Object.hasOwn(result.updates, key)) {
-      throw new Error(`Config prompt result updatedKeys contains "${key}" without an update value.`);
-    }
-  }
-  for (const key of removeKeys) {
-    if (Object.hasOwn(result.updates, key)) {
-      throw new Error(`Config prompt result cannot update and remove "${key}" in the same submission.`);
-    }
-  }
-
-  return result;
-}
-
-function createDeferredInkPrompt(options: InkPromptOptions): CliPrompt {
-  let prompt: Promise<CliPrompt> | undefined;
-  const load = (): Promise<CliPrompt> => prompt ??= import('../tui/prompt.js')
-    .then(({ createInkPrompt }) => createInkPrompt(options));
-  return {
-    select: async (input) => (await load()).select!(input),
-    multiSelect: async (input) => (await load()).multiSelect!(input),
-    confirm: async (input) => (await load()).confirm!(input),
-    input: async (input) => (await load()).input!(input),
-    password: async (input) => (await load()).password!(input),
-    selectPlatform: async (input) => (await load()).selectPlatform!(input),
-    selectScope: async (input) => (await load()).selectScope!(input),
-    selectPlugins: async (input) => (await load()).selectPlugins!(input),
-    configurePlugin: async (input) => (await load()).configurePlugin!(input),
-  };
-}
-
 function createUnavailablePrompt(): CliPrompt {
   const unavailable = async (): Promise<never> => {
     throw new Error('Interactive prompt is not available in this runtime.');
   };
   return {
-    select: unavailable,
-    multiSelect: unavailable,
     confirm: unavailable,
     input: unavailable,
     password: unavailable,
-    selectPlatform: unavailable,
-    selectScope: unavailable,
-    selectPlugins: unavailable,
-    configurePlugin: unavailable,
-  };
-}
-
-function formatChoice(choice: CliPromptChoice, index: number, defaultValues: Set<string>): string {
-  const marker = defaultValues.has(choice.value) ? ' (默认)' : '';
-  const disabled = choice.disabled
-    ? ` - ${typeof choice.disabled === 'string' ? choice.disabled : '不可选'}`
-    : '';
-  return `${index + 1}. ${choice.label}${marker}${disabled}`;
-}
-
-function parseSelectionInput(
-  answer: string,
-  choices: CliPromptChoice[],
-  defaults: string[],
-  allowMultiple: boolean,
-): string[] {
-  const trimmed = answer.trim();
-  if (!trimmed) {
-    return defaults;
-  }
-
-  const tokens = allowMultiple
-    ? trimmed.split(',').map((entry) => entry.trim()).filter(Boolean)
-    : [trimmed];
-  const selected: string[] = [];
-  for (const token of tokens) {
-    const numericIndex = Number(token);
-    const choice = Number.isInteger(numericIndex)
-      ? choices[numericIndex - 1]
-      : choices.find((entry) => entry.value === token);
-    if (!choice) {
-      throw new Error(`无效选择：${token}`);
-    }
-    if (choice.disabled) {
-      throw new Error(`不可选择 ${choice.label}：${typeof choice.disabled === 'string' ? choice.disabled : '已禁用'}`);
-    }
-    selected.push(choice.value);
-  }
-
-  return [...new Set(selected)];
-}
-
-function createPromptWritable(outputSink: CliPromptOutputSink): NodeJS.WritableStream {
-  const writable = new Writable({
-    write(chunk, _encoding, callback) {
-      outputSink.write(typeof chunk === 'string' ? chunk : chunk.toString('utf8'));
-      callback();
-    },
-  }) as NodeJS.WritableStream & { isTTY?: boolean };
-  writable.isTTY = outputSink.isTTY;
-  return writable;
-}
-
-function createPromptResult<T>(value: T): CliPromptResult<T> {
-  return {
-    action: 'select',
-    cancelled: false,
-    value,
-  };
-}
-
-function createPromptActionResult<T>(action: Exclude<CliPromptAction, 'select'>): CliPromptResult<T> {
-  return {
-    action,
-    cancelled: action === 'cancel',
-  };
-}
-
-function unwrapPromptResult<T>(
-  result: CliPromptResult<T>,
-  message = 'Interactive prompt cancelled.',
-): T {
-  if (result.action !== 'select' || result.value === undefined) {
-    throw new Error(message);
-  }
-  return result.value;
-}
-
-function shouldPromptConfigKey(
-  key: string,
-  definition: CliConfigPromptSchemaEntry,
-  options: CliConfigPromptOptions,
-): boolean {
-  const currentValue = options.currentValues?.[key];
-  const configured = currentValue !== undefined || options.configuredKeys?.includes(key) === true;
-  return Boolean(
-    definition.required ||
-      options.requiredKeys?.includes(key) ||
-      !configured,
-  );
-}
-
-function formatConfigKeyChoiceLabel(
-  key: string,
-  definition: CliConfigPromptSchemaEntry,
-  options: CliConfigPromptOptions,
-): string {
-  const label = definition.label ?? key;
-  const currentValue = options.currentValues?.[key];
-  const configured = currentValue !== undefined || options.configuredKeys?.includes(key) === true;
-  if (!configured) {
-    return label;
-  }
-  if (definition.sensitive) {
-    return `${label}（当前：已配置）`;
-  }
-  return `${label}（当前：${String(currentValue)}）`;
-}
-
-function parsePromptedConfigValue(
-  key: string,
-  definition: CliConfigPromptSchemaEntry,
-  answer: string,
-): CliConfigPromptValue | undefined {
-  const trimmed = answer.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-
-  if (definition.type === 'number') {
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed)) {
-      throw new Error(`配置项 ${key} 需要数字。`);
-    }
-    return parsed;
-  }
-
-  if (definition.type === 'boolean') {
-    const normalized = trimmed.toLowerCase();
-    if (['true', '1', 'yes', 'y'].includes(normalized)) {
-      return true;
-    }
-    if (['false', '0', 'no', 'n'].includes(normalized)) {
-      return false;
-    }
-    throw new Error(`配置项 ${key} 需要布尔值。`);
-  }
-
-  return answer;
-}
-
-type PromptInteractionMode = 'menu' | 'confirm' | 'text';
-
-interface PromptInteractionOptions {
-  allowBack?: boolean;
-  allowExit?: boolean;
-  mode?: PromptInteractionMode;
-}
-
-function normalizePromptInput(value: string): string {
-  return value.trim();
-}
-
-function resolveTypedPromptAction(
-  answer: string,
-  options: PromptInteractionOptions = {},
-): Exclude<CliPromptAction, 'select'> | null {
-  const mode = options.mode ?? 'text';
-  const normalized = normalizePromptInput(answer);
-
-  if (normalized === '\u0003') {
-    return 'exit';
-  }
-
-  if (normalized === '\u001B') {
-    if (mode === 'menu') {
-      return options.allowBack ? 'back' : 'exit';
-    }
-    return 'cancel';
-  }
-
-  if (mode !== 'menu') {
-    return null;
-  }
-
-  if (options.allowBack && ['b', 'B'].includes(normalized)) {
-    return 'back';
-  }
-  if ((options.allowExit ?? true) && ['q', 'Q'].includes(normalized)) {
-    return 'exit';
-  }
-
-  return null;
-}
-
-function resolveChoiceResult(
-  value: string,
-  choices: CliPromptChoice[],
-): CliPromptResult<string> {
-  const choice = choices.find((entry) => entry.value === value);
-  if (choice?.role === 'back') {
-    return createPromptActionResult('back');
-  }
-  if (choice?.role === 'exit') {
-    return createPromptActionResult('exit');
-  }
-  return createPromptResult(value);
-}
-
-function createMutedOutput(outputSink: CliPromptOutputSink): NodeJS.WritableStream {
-  const mutedOutput = new Writable({
-    write(_chunk, _encoding, callback) {
-      callback();
-    },
-  }) as NodeJS.WritableStream & { isTTY?: boolean };
-  mutedOutput.isTTY = outputSink.isTTY;
-  return mutedOutput;
-}
-
-export interface ReadlinePromptOptions {
-  input?: NodeJS.ReadableStream;
-  outputSink?: CliPromptOutputSink;
-}
-
-export function createReadlinePrompt(options: ReadlinePromptOptions = {}): CliPrompt {
-  const input = options.input ?? process.stdin;
-  const outputSink = options.outputSink ?? process.stderr;
-  const output = createPromptWritable(outputSink);
-
-  async function ask(
-    message: string,
-    askOptions: { hidden?: boolean } & PromptInteractionOptions = {},
-  ): Promise<CliPromptResult<string>> {
-    const hidden = askOptions.hidden === true;
-    if (hidden) {
-      outputSink.write(message);
-    }
-    const rl = createInterface({
-      input,
-      output: hidden ? createMutedOutput(outputSink) : output,
-      terminal: Boolean((input as { isTTY?: boolean }).isTTY && outputSink.isTTY),
-    });
-    const promptText = hidden ? '' : message;
-    try {
-      const result = await new Promise<CliPromptResult<string>>((resolve, reject) => {
-        const handleSigint = () => {
-          resolve(createPromptActionResult('exit'));
-        };
-        rl.once('SIGINT', handleSigint);
-        rl.question(promptText)
-          .then((answer) => {
-            const action = resolveTypedPromptAction(answer, askOptions);
-            resolve(action ? createPromptActionResult(action) : createPromptResult(answer));
-          })
-          .catch(reject)
-          .finally(() => {
-            rl.off('SIGINT', handleSigint);
-          });
-      });
-      if (hidden) {
-        outputSink.write('\n');
-      }
-      return result;
-    } finally {
-      rl.close();
-    }
-  }
-
-  const select: NonNullable<CliPrompt['select']> = async ({ message, choices, defaultValue }) => {
-    const enabledChoices = choices.filter((choice) => !choice.disabled);
-    if (enabledChoices.length === 0) {
-      throw new Error('没有可选择的候选项。');
-    }
-    const defaultValues = [defaultValue ?? enabledChoices[0].value];
-    const body = choices
-      .map((choice, index) => formatChoice(choice, index, new Set(defaultValues)))
-      .join('\n');
-    const answer = await ask(`${message}\n${body}\n选择编号：`, {
-      mode: 'menu',
-      allowBack: choices.some((choice) => choice.role === 'back'),
-      allowExit: true,
-    });
-    if (answer.action !== 'select') {
-      return answer;
-    }
-    const selected = parseSelectionInput(
-      answer.value!,
-      choices,
-      defaultValues,
-      false,
-    );
-    return resolveChoiceResult(selected[0], choices);
-  };
-
-  const multiSelect: NonNullable<CliPrompt['multiSelect']> = async ({
-    message,
-    choices,
-    defaultValues,
-  }) => {
-    const enabledChoices = choices.filter((choice) => !choice.disabled);
-    if (enabledChoices.length === 0) {
-      throw new Error('没有可选择的候选项。');
-    }
-    const defaults = defaultValues && defaultValues.length > 0
-      ? defaultValues
-      : [enabledChoices[0].value];
-    const body = choices
-      .map((choice, index) => formatChoice(choice, index, new Set(defaults)))
-      .join('\n');
-    const answer = await ask(`${message}\n${body}\n选择编号，可用逗号分隔多个：`, {
-      mode: 'menu',
-      allowBack: choices.some((choice) => choice.role === 'back'),
-      allowExit: true,
-    });
-    if (answer.action !== 'select') {
-      return createPromptActionResult(answer.action);
-    }
-    return createPromptResult(parseSelectionInput(
-      answer.value!,
-      choices,
-      defaults,
-      true,
-    ));
-  };
-
-  const confirm: NonNullable<CliPrompt['confirm']> = async ({ message, defaultValue = true }) => {
-    const suffix = defaultValue ? 'Y/n' : 'y/N';
-    const answer = await ask(`${message} [${suffix}] `, { mode: 'confirm' });
-    if (answer.action !== 'select') {
-      return createPromptActionResult(answer.action);
-    }
-    const normalized = answer.value!.trim().toLowerCase();
-    if (!normalized) {
-      return createPromptResult(defaultValue);
-    }
-    return createPromptResult(normalized === 'y' || normalized === 'yes');
-  };
-
-  const inputPrompt: NonNullable<CliPrompt['input']> = async ({ message, defaultValue }) => {
-    const answer = await ask(defaultValue === undefined
-      ? `${message}: `
-      : `${message}（默认：${defaultValue}）: `, { mode: 'text' });
-    if (answer.action !== 'select') {
-      return answer;
-    }
-    return createPromptResult(answer.value!.trim() === '' && defaultValue !== undefined ? defaultValue : answer.value!);
-  };
-
-  const passwordPrompt: NonNullable<CliPrompt['password']> = async ({ message }) => {
-    const answer = await ask(`${message}: `, { hidden: true, mode: 'text' });
-    if (answer.action !== 'select') {
-      return answer;
-    }
-    return createPromptResult(answer.value!);
-  };
-
-  return {
-    select,
-    multiSelect,
-    confirm,
-    input: inputPrompt,
-    password: passwordPrompt,
-    selectPlatform: async ({ available, defaultValue, message }) =>
-      unwrapPromptResult(await select({
-        message: message ?? '选择目标平台',
-        choices: available.map((value) => ({
-          value,
-          label: value === 'both' ? '全部支持平台' : value === 'codex' ? 'Codex' : 'Claude Code',
-        })),
-        defaultValue,
-      })),
-    selectScope: async ({ defaultValue = 'user' }) =>
-      unwrapPromptResult(await select({
-        message: '选择安装范围',
-        choices: [
-          { value: 'user', label: 'user' },
-          { value: 'project', label: 'project' },
-        ],
-        defaultValue,
-      })),
-    selectPlugins: async ({ command, candidates, defaultValues, allowMultiple }) => {
-      const choices = candidates.map((candidate) => ({
-        value: candidate.id,
-        label: `${candidate.pluginName}${candidate.platform ? ` / ${candidate.platform}` : ''}${candidate.scope ? ` / ${candidate.scope}` : ''}`,
-        disabled: candidate.selectable ? undefined : candidate.disabledReason ?? true,
-      }));
-      return allowMultiple
-        ? unwrapPromptResult(await multiSelect({
-            message: `选择要${command === 'install' ? '安装' : '卸载'}的插件`,
-            choices,
-            defaultValues,
-          }))
-        : [unwrapPromptResult(await select({
-            message: `选择要${command === 'install' ? '安装' : '卸载'}的插件`,
-            choices,
-            defaultValue: defaultValues?.[0],
-          }))];
-    },
-    configurePlugin: async (configOptions) => {
-      const selectedScope = configOptions.allowedScopes.length > 1
-        ? unwrapPromptResult(await select({
-            message: `选择 ${configOptions.pluginName} 配置写入范围`,
-            choices: configOptions.allowedScopes.map((value) => ({ value, label: value })),
-            defaultValue: configOptions.initialScope,
-          })) as CliConfigPromptScope
-        : configOptions.initialScope;
-      const updates: Record<string, CliConfigPromptValue> = {};
-      const removeKeys: string[] = [];
-      const keysToPrompt = new Set<string>();
-      const optionalConfiguredChoices: CliPromptChoice[] = [];
-
-      for (const [key, definition] of Object.entries(configOptions.schema)) {
-        if (shouldPromptConfigKey(key, definition, configOptions)) {
-          keysToPrompt.add(key);
-          continue;
-        }
-
-        optionalConfiguredChoices.push({
-          value: key,
-          label: formatConfigKeyChoiceLabel(key, definition, configOptions),
-        });
-      }
-
-      if (optionalConfiguredChoices.length > 0) {
-        const body = optionalConfiguredChoices
-          .map((choice, index) => formatChoice(choice, index, new Set<string>()))
-          .join('\n');
-        const selectedKeysAnswer = await ask(
-          `选择要更新的 ${configOptions.pluginName} 配置项\n${body}\n选择编号，可用逗号分隔多个，直接回车跳过：`,
-          { mode: 'menu', allowExit: true },
-        );
-        if (selectedKeysAnswer.action !== 'select') {
-          return {
-            selectedScope,
-            updates: {},
-            updatedKeys: [],
-            removeKeys: [],
-            cancelled: true,
-          };
-        }
-        const selectedKeys = parseSelectionInput(
-          selectedKeysAnswer.value!,
-          optionalConfiguredChoices,
-          [],
-          true,
-        );
-        for (const key of selectedKeys) {
-          keysToPrompt.add(key);
-        }
-      }
-
-      for (const [key, definition] of Object.entries(configOptions.schema)) {
-        if (!keysToPrompt.has(key)) {
-          continue;
-        }
-
-        const label = definition.label ?? key;
-        if (definition.enum && definition.enum.length > 0) {
-          const selected = unwrapPromptResult(await select({
-            message: label,
-            choices: definition.enum.map((value) => ({
-              value: String(value),
-              label: String(value),
-            })),
-            defaultValue: configOptions.currentValues?.[key] === undefined
-              ? undefined
-              : String(configOptions.currentValues[key]),
-          }));
-          updates[key] = definition.enum.find((value) => String(value) === selected)!;
-          continue;
-        }
-
-        if (definition.type === 'boolean') {
-          updates[key] = await (async () => {
-            const current = configOptions.currentValues?.[key];
-            return unwrapPromptResult(
-              current === undefined
-                ? await confirm({ message: label, defaultValue: Boolean(definition.default) })
-                : await confirm({ message: label, defaultValue: Boolean(current) }),
-            );
-          })();
-          continue;
-        }
-
-        const current = configOptions.currentValues?.[key];
-        const configured = current !== undefined || configOptions.configuredKeys?.includes(key) === true;
-        const suffix = !configured || definition.sensitive
-          ? definition.sensitive && configured
-            ? '（当前：已配置）'
-            : ''
-          : `（当前：${String(current)}）`;
-        const answer = await ask(`${label}${suffix}: `, {
-          hidden: definition.sensitive && definition.type === 'string',
-          mode: 'text',
-        });
-        if (answer.action !== 'select') {
-          return {
-            selectedScope,
-            updates,
-            updatedKeys: Object.keys(updates),
-            removeKeys,
-            cancelled: true,
-          };
-        }
-        const parsed = parsePromptedConfigValue(key, definition, answer.value!);
-        if (parsed !== undefined) {
-          updates[key] = parsed;
-        } else if (!definition.required && configured) {
-          removeKeys.push(key);
-        }
-      }
-
-      const result: CliConfigPromptResult = {
-        selectedScope,
-        updates,
-        updatedKeys: Object.keys(updates),
-        removeKeys,
-        cancelled: false,
-      };
-      return validateCliConfigPromptResult(configOptions, result);
-    },
   };
 }
 
@@ -1085,11 +387,10 @@ export function createCliExecutionContext(
   const isTty = stdinIsTty && stdoutIsTty && promptOutputIsTty;
   const isCi = isTruthy(env.CI);
   const hasInjectedPrompt = Boolean(input.prompt);
-  const hasInjectedTuiRunner = Boolean(input.tuiRunner);
-  const requestedInteractive = input.interactive ?? (hasInjectedPrompt || hasInjectedTuiRunner ? true : isTty);
+  const requestedInteractive = input.interactive ?? (hasInjectedPrompt ? true : isTty);
   const interactive = requestedInteractive
     && !isCi
-    && (isTty || hasInjectedPrompt || hasInjectedTuiRunner);
+    && (isTty || hasInjectedPrompt);
   const diagnostics = createCommandDiagnostics({
     ...input.diagnostics,
     metadata: {
@@ -1105,22 +406,9 @@ export function createCliExecutionContext(
       interactiveEnabled: interactive,
     },
   }, env);
-  const reporter = createSessionAwareReporter(
-    input.reporter ?? createIoReporter(io, diagnostics),
-  );
+  const reporter = input.reporter ?? createIoReporter(io, diagnostics);
   const debugLogger = input.debugLogger ?? createFileDebugLogger(diagnostics);
-  const prompt = input.prompt ?? (interactive
-    ? createDeferredInkPrompt({
-        input: stdin,
-        outputSink: promptOutputSink,
-      })
-    : createUnavailablePrompt());
-  const tuiRunner: TuiRunner = input.tuiRunner ?? {
-    launch: async (request) => {
-      const { createInkTuiRunner } = await import('../tui/runner.js');
-      return createInkTuiRunner().launch(request);
-    },
-  };
+  const prompt = input.prompt ?? createUnavailablePrompt();
   const commandContext = createCommandExecutionContext({
     ...input,
     env,
@@ -1138,7 +426,5 @@ export function createCliExecutionContext(
     stdin,
     isTty,
     isCi,
-    tuiRunner,
-    tuiOutput: promptOutputSink,
   };
 }

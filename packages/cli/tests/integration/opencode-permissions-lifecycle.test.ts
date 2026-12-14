@@ -6,12 +6,10 @@ import fs from 'fs-extra';
 import { expect, it, onTestFinished, vi } from 'vitest';
 
 import cliPackage from '../../package.json' with { type: 'json' };
-import { createCliExecutionContext } from '../../src/commands/runtime.js';
 import { runCli } from '../../src/index.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
 import { renderPublicResult, type CommandResult } from '../../src/output/public-result.js';
 import * as registry from '../../src/platforms/registry.js';
-import { createConsoleTuiV4Controller } from '../../src/tui/controller-runtime.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { addCatalogSource, readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import * as safeFiles from '../../src/utils/safe-fs.js';
@@ -326,17 +324,6 @@ it('requires configuration apply confirmation to update a known OpenCode Project
   expect(previewText).toContain('Confirmation');
   expect(previewText).toContain(`allow ${sharedAllow.resource} · ${projectConfig}`);
   expect(await cli(projectB, set)).toMatchObject({ exitCode: 3, result: { data: { confirmation, configWrite: 'notStarted' } } });
-  const controller = createConsoleTuiV4Controller(createCliExecutionContext({ cwd: projectB, env, interactive: false }));
-  await controller.load();
-  const tui = await controller.buildOperationReview({ kind: 'configSave', pluginId: otherOwner, context: 'user',
-    apply: true, retryApply: true, targets: ['opencode'] });
-  expect(tui.requiresConfirmation).toBe(true);
-  expect(tui.changes).toContainEqual(expect.objectContaining({ kind: 'change', description: expect.stringContaining(projectConfig) }));
-  expect(tui.changes).toContainEqual(expect.objectContaining({ kind: 'warning', description: expect.stringContaining('unquoted words separated by single spaces') }));
-  const tuiSave = await controller.buildOperationReview({ kind: 'configSave', pluginId: otherOwner, context: 'user',
-    apply: true, updates: { flag: true } });
-  expect(tuiSave.requiresConfirmation).toBe(true);
-  expect(tuiSave.changes).toContainEqual(expect.objectContaining({ kind: 'change', description: expect.stringContaining(projectConfig) }));
   expect(await fs.readFile(userConfig)).toEqual(userBefore);
   expect(await fs.readJson(projectConfig)).toEqual(projectBefore);
   const applied = await success(projectB, [...apply, '--yes']);

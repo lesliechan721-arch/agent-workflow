@@ -10,9 +10,6 @@ import { runCli } from '../../src/index.js';
 import { createCapturedCliIo, runCliEntry } from '../helpers/cli-entry.js';
 import { publicExitCode, type CommandResult } from '../../src/output/public-result.js';
 import { setAtomicConfigAfterRenameHookForTests } from '../../src/utils/plugin-config.js';
-import { createCliExecutionContext } from '../../src/commands/runtime.js';
-import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
-import { TuiController } from '../../src/tui/controller.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig, resolveCatalogSourcesConfigPath } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { resolveActiveCatalogGeneration } from '../../src/utils/catalog-generation-resolver.js';
@@ -606,11 +603,14 @@ describe('joint recovery through real Catalog and owned outputs', () => {
       } else {
         expect(result.nextActions).toContainEqual(
           { kind: 'manual', message: expect.stringContaining('Project location for team/b on generic') });
-        const tui = new TuiController(createTuiControllerDependencies(createCliExecutionContext({ ...value.options, interactive: false })));
-        onTestFinished(() => tui.dispose());
-        const retry = await tui.prepareScopedTask({ kind: 'recovery', command: 'sync', selectors: ['team/b'], scope: 'project',
-          targets: ['generic'], exactTargets: [{ pluginId: 'team/b', agent: 'generic', scope: 'project' }] });
-        expect(await tui.executeScopedTask(retry)).toMatchObject({ receipt: { ok: true, remainingTargets: [] } });
+        const retry = await prepareRecovery('sync', ['team/b'], {
+          ...value.options,
+          scope: 'project',
+          context: 'project',
+          targets: ['generic'],
+          exactTargets: [{ pluginId: 'team/b', agent: 'generic', scope: 'project' }],
+        });
+        expect(await executeRecovery(retry, { yes: true })).toMatchObject({ ok: true, remainingTargets: [] });
       }
       await expect(fs.readFile(path.join(value.projectRoot, 'b', 'SKILL.md'), 'utf8')).resolves.toContain('Use b.');
     });
@@ -654,7 +654,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
       const next = retried.nextActions.find((entry) => entry.kind === 'command');
       if (next?.kind !== 'command') throw new Error('Expected a root retry after rebuild failed');
       expect(next.argv.filter((value) => value !== '--rebuild')).toEqual(['aw', 'plugin', 'sync', root, '--context', scope, '--target', 'generic']);
-      // Explicitly selecting both declarations still makes each failed root independently selectable in the TUI.
+      // Explicitly selecting both declarations still makes each failed root independently selectable for targeted recovery.
       const both = await runRecovery('sync', [root, 'team/d'], location);
       expect(both.targetResults.find((item) => item.pluginId === 'team/d')).toMatchObject({ relation: 'root' });
       expect(recoveryRetryTargets(both, both.targetResults).map((item) => item.pluginId).sort()).toEqual([root, 'team/d'].sort());

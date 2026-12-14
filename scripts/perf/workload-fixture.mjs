@@ -127,18 +127,6 @@ function assertWorkloadReceipt(name, receipt, mixed) {
       `${name} did not save and apply configuration: ${JSON.stringify(receipt)}`);
     return;
   }
-  if (workload === 'tui-load-status') {
-    assert(receipt?.payload?.catalog?.sources?.some(({ id }) => id === 'local'),
-      `${name} did not load the local Catalog`);
-    for (const [scope, names] of [['project', projectRoots], ['user', userRoots]]) {
-      for (const plugin of names) {
-        const roots = receipt.scopedRecovery?.[scope]?.statusReport?.rootResults;
-        assertReadyTargets(`${name} ${scope} ${pluginId(plugin)}`,
-          roots?.filter(({ pluginId: id }) => id === pluginId(plugin)), targets);
-      }
-    }
-    return;
-  }
   throw new Error(`Unknown performance workload: ${name}`);
 }
 
@@ -288,7 +276,6 @@ async function attachWorkloadFixture({
   let configMode = 'initial';
   let configFile;
   let writeAndApplyConfig;
-  let loadTuiStatus;
   async function prepare(name) {
     const workload = shortName(name);
     if (workload.startsWith('sync-single-')) {
@@ -330,12 +317,6 @@ async function attachWorkloadFixture({
       configFile = resolvePluginConfigStorePath({
         sourceId: 'local', pluginName: 'cfg', scope: 'user', cwd: projectRoot, env,
       });
-    } else if (workload === 'tui-load-status') {
-      const { createCliExecutionContext } = await importCli('commands/runtime.js');
-      const { createTuiControllerDependencies } = await importCli('tui/controller-runtime.js');
-      ({ loadStatus: loadTuiStatus } = createTuiControllerDependencies(createCliExecutionContext({
-        cwd: projectRoot, env, interactive: false, ...commandInput,
-      })));
     }
     native?.reset();
     fanoutProviderInvocations = 0;
@@ -348,7 +329,6 @@ async function attachWorkloadFixture({
       if (workload === 'status-exact-root') return runPublicPluginStatus(['local/app'], request, commandInput);
       if (workload === 'status-exact-solo') return runPublicPluginStatus(['local/solo'], request, commandInput);
       if (workload.startsWith('sync-single-')) return runPublicLifecycle('sync', ['local/solo'], request, commandInput);
-      if (workload === 'tui-load-status') return loadTuiStatus(new AbortController().signal);
       if (workload === 'config-set-apply') return writeAndApplyConfig();
       throw new Error(`Unknown in-process workload: ${name}`);
     };

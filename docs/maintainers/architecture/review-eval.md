@@ -55,7 +55,7 @@ flowchart TD
 <a id="12-快照复用与锁内执行隔离"></a>
 ### 2.3 快照复用与锁内执行隔离机制
 
-在 CLI 与 TUI 的 Review 流程中，状态快照严格区分预览与执行两阶段：
+在 CLI 的 Review 流程中，状态快照严格区分预览与执行两阶段：
 
 - **预览阶段（Preview Session）**：按 Marketplace 复用 operation-local exact/neutral list snapshot，只创建并清理一个独立的 neutral 临时 cwd。
 - **执行阶段（Locked Execution Session）**：

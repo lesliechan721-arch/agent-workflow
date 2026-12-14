@@ -1,9 +1,8 @@
 import { writeIntentFixture, readIntentFixture } from '../helpers/plugin-intent-fixture.js';
 import { describe, beforeEach, expect, it, vi } from 'vitest';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
-import { render } from 'ink-testing-library';
 import { providerKey } from '../../src/lifecycle/bound-graph.js';
-import { runRecovery } from '../../src/lifecycle/operation.js';
+import { executeRecovery, prepareRecovery, runRecovery } from '../../src/lifecycle/operation.js';
 import type { RootTargetStatus } from '../../src/lifecycle/status-evaluator.js';
 import { readRecoveryStatus, type RecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import * as platformRegistry from '../../src/platforms/registry.js';
@@ -11,12 +10,10 @@ import * as manifests from '../../src/utils/manifest.js';
 import * as catalogContexts from '../../src/utils/catalog-operation-context.js';
 import { writePreferences, createEmptyPreferences } from '../../src/intent/deployment-preferences.js';
 import { setRebuildCommandTestHooksForTests, type RebuildCommandRuntime } from '../../src/commands/rebuild-command.js';
-import { createCliExecutionContext } from '../../src/commands/runtime.js';
 import type { LifecycleData } from '../../src/commands/public-lifecycle-result.js';
 import type { CommandResult } from '../../src/output/public-result.js';
 import { PlatformRebuildSession } from '../../src/commands/rebuild-platform-integration.js';
 import type { FrozenDeploymentPlan } from '../../src/platforms/contracts.js';
-import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 import { runCli } from '../../src/index.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import path from 'node:path';
@@ -187,16 +184,14 @@ describe('five namespaced write commands', () => {
         expect.objectContaining({ kind: 'agent', providerPluginId: 'team/mixed', agent: 'codex', renderScope: 'project',
           requiredFeatures: [{ feature: 'agent.tools', values: ['none'] }] }),
       ]) };
-    const tui = createTuiControllerDependencies(createCliExecutionContext({ cwd, env, nativeCliRunner, interactive: false }));
-    const preview = await tui.prepareScopedTask({
-      kind: 'recovery', command: 'install', scope: 'project', selectors: ['team/mixed'],
-    }, new AbortController().signal);
-    if (preview.kind !== 'recovery') throw new Error('Expected recovery plan.');
+    const preview = await prepareRecovery('install', ['team/mixed'], {
+      cwd, env, scope: 'project', context: 'project', cliVersion: '1.0.0', nativeCliRunner,
+    }, { env, nativeCliRunner });
     try {
-      expect(preview.plan.receipt.targetResults).toMatchObject([{ pluginId: 'team/mixed', agent: 'codex', scope: 'project',
+      expect(preview.receipt.targetResults).toMatchObject([{ pluginId: 'team/mixed', agent: 'codex', scope: 'project',
         componentGaps: requestedTarget.componentGaps }]);
     } finally {
-      await preview.plan.context.dispose();
+      await preview.context.dispose();
     }
     const install = await aw('install', 'team/mixed', '--scope', 'project', '--yes');
     expect(install.exitCode, install.stdout).toBe(0);
@@ -288,20 +283,14 @@ describe('five namespaced write commands', () => {
       expectedDigest: snapshot.digest, env: isolation.env,
     });
     const runtime = await createCodexNativeTestRuntime(isolation);
-    const dependencies = createTuiControllerDependencies(createCliExecutionContext({
-      cwd: isolation.layout.fixtureCwd, env: isolation.env,
-      nativeCliRunner: runtime.nativeCliRunner, interactive: false,
-    }));
-    const plan = await dependencies.prepareScopedTask({
-      kind: 'recovery', command: 'install', scope: 'project',
-      selectors: ['team/first', 'team/second'],
-    }, new AbortController().signal);
-    expect(plan.kind).toBe('recovery');
-    const result = await dependencies.executeScopedTask(plan);
-    expect(result, JSON.stringify(result)).toMatchObject({ kind: 'recovery', receipt: { kind: 'aw-recovery', ok: true } });
-    if (result.kind !== 'recovery') throw new Error('Expected recovery receipt.');
-    expect(result.receipt.requestedRoots).toEqual(['team/first', 'team/second']);
-    const backend = result.receipt.targetResults.find((target) => target.pluginId === 'team/first')
+    const plan = await prepareRecovery('install', ['team/first', 'team/second'], {
+      cwd: isolation.layout.fixtureCwd, env: isolation.env, scope: 'project', context: 'project',
+      cliVersion: '1.0.0', nativeCliRunner: runtime.nativeCliRunner,
+    }, { env: isolation.env, nativeCliRunner: runtime.nativeCliRunner });
+    const result = await executeRecovery(plan, { yes: true });
+    expect(result, JSON.stringify(result)).toMatchObject({ kind: 'aw-recovery', ok: true });
+    expect(result.requestedRoots).toEqual(['team/first', 'team/second']);
+    const backend = result.targetResults.find((target) => target.pluginId === 'team/first')
       ?.backend as { targetResults?: Array<{ target: { pluginId: string }; action: string }> } | undefined;
     expect(backend?.targetResults?.filter((target) => target.target.pluginId === 'team/leaf'))
       .toHaveLength(1);
@@ -422,20 +411,18 @@ describe('five namespaced write commands', () => {
     await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env: isolation.env });
     for (const name of pluginNames) await fs.writeFile(path.join(counterRoot, `render-count-${name}.txt`), '0');
     const callStart = runtime.nativeCliRunner.mock.calls.length;
-    const dependencies = createTuiControllerDependencies(createCliExecutionContext({ cwd: isolation.layout.fixtureCwd,
-      env: isolation.env, nativeCliRunner: runtime.nativeCliRunner, interactive: false }));
-    const plan = await dependencies.prepareScopedTask({ kind: 'recovery', command: 'sync', selectors: ['team/root'], scope: 'project' }, new AbortController().signal);
-    expect(plan.kind).toBe('recovery');
-    if (plan.kind !== 'recovery') throw new Error('Expected recovery plan.');
-    const children = plan.plan.joint?.children ?? [plan.plan];
+    const plan = await prepareRecovery('sync', ['team/root'], {
+      cwd: isolation.layout.fixtureCwd, env: isolation.env, scope: 'project', context: 'project',
+      cliVersion: '1.0.0', nativeCliRunner: runtime.nativeCliRunner,
+    }, { env: isolation.env, nativeCliRunner: runtime.nativeCliRunner });
+    const children = plan.joint?.children ?? [plan];
     const reviewed = new Map(children.flatMap((child) => child.nativeGroups.flatMap((group) => group.preview.operationPlan?.deploymentPlans ?? []))
       .flatMap((deployment) => deployment.effects.map((effect) => [effect.id, effect] as const)));
     expect([...reviewed.values()].filter((effect) => effect.kind === 'publish-package')).toHaveLength(pluginNames.length);
     const executionStart = runtime.nativeCliRunner.mock.calls.length;
-    const result = await dependencies.executeScopedTask(plan);
-    expect(result, JSON.stringify(result)).toMatchObject({ kind: 'recovery', receipt: { kind: 'aw-recovery', ok: true } });
-    if (result.kind !== 'recovery') throw new Error('Expected recovery receipt.');
-    const confirmed = result.receipt.targetResults.flatMap((target) => target.deploymentReceipts ?? []).flatMap((receipt) => receipt.effects)
+    const result = await executeRecovery(plan, { yes: true });
+    expect(result, JSON.stringify(result)).toMatchObject({ kind: 'aw-recovery', ok: true });
+    const confirmed = result.targetResults.flatMap((target) => target.deploymentReceipts ?? []).flatMap((receipt) => receipt.effects)
       .filter((effect) => effect.status === 'applied' && effect.mutation === 'confirmed' && reviewed.get(effect.id)?.kind === 'publish-package');
     expect(new Set(confirmed.map((effect) => effect.id)).size).toBe(pluginNames.length);
     const calls = runtime.nativeCliRunner.mock.calls.slice(callStart).map(([call]) => call);

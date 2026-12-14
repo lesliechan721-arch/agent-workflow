@@ -25,8 +25,9 @@
 
 ## 同步规则与所有权约束
 
+- **CLI 与 Core 为完整权威真值**：CLI 与 Core 是公开能力与行为的完整权威真值，改动底层类型、命令、配置、目标或生命周期时独立演进并同步实际消费者，不再要求同步维护旧 TUI。
 - **跨仓库与公共同步责任**：改动插件基础架构、manifest/schema、adapter 行为、scope 语义、分发或安装流程，或任何影响插件作者使用方式的能力时，必须同时检查公开 CLI、canonical registry、CLI 同源离线指南（`packages/cli/guides/dev/` / `aw dev guide`）与 `aw-development-toolkit`。
-- **配置能力发布顺序**：Config Definition v5 的结构能力由 Core、公开 schema、registry、CLI 与 TUI 共用实现，先交付支持新 capability 的 CLI，再分发依赖该能力的插件。
+- **配置能力发布顺序**：Config Definition v5 的结构能力由 Core、公开 schema、registry 与 CLI 共用实现，先交付支持新 capability 的 CLI，再分发依赖该能力的插件。
 - **导入扫描器的单一真值**：CLI 作者 validator 的 JavaScript import scanner 是唯一实现；门禁覆盖 static import、export-from、dynamic import、`require()`、`require.resolve()`、非代码文本过滤和 `${...}` 代码扫描。严禁建立第二套扫描器实现。
 - **插件组合验证**：三层插件应分别验证，并增加同时安装三个插件的组合测试。
 
@@ -46,14 +47,13 @@
 | 当前任务 | 当前正文 | 追加读取条件 |
 | --- | --- | --- |
 | 安装、同步、重建、移除、cleanup 或共享归属 | [插件生命周期](architecture/lifecycle.md) | 改状态证据或配置时读[状态与配置](architecture/config-and-status.md)；改平台投影时读[平台边界](architecture/platforms.md)。 |
-| TUI 页面、键盘、导航、Review、结果或诊断投影 | [TUI 当前交互与能力](architecture/tui.md) | 仅改交互不追加底层合同；改变底层业务语义追加生命周期、状态、来源或公开 Review 合同。 |
-| 配置行为、状态证据或判定 | [状态与配置](architecture/config-and-status.md) | 改作者声明、校验或版本语义读[Plugin Manifest 与配置声明合同](../reference/manifest-and-config.md)；改交互时读 TUI。 |
+| 配置行为、状态证据或判定 | [状态与配置](architecture/config-and-status.md) | 改作者声明、校验或版本语义读[Plugin Manifest 与配置声明合同](../reference/manifest-and-config.md)；改命令或输出协议读[CLI 合同](../reference/cli.md)。 |
 | Catalog 来源、Active、缓存或 Store | [Catalog Sources](architecture/catalog-sources.md) | 改外部格式或消费语义读[外部 Catalog 参考合同](../reference/catalog.md)；改发布流程读[发布流程](release.md)，改 CI 工作流读[CI 说明](ci.md)。 |
 | manifest、资源或 renderer | [Plugin Manifest 与配置声明合同](../reference/manifest-and-config.md) 与 [插件运行时合同](../reference/plugin-runtime.md) | 触及平台投影读[平台边界](architecture/platforms.md)；生命周期顺序读[写入流程与确认](architecture/lifecycle.md#写入流程与确认)；涉及命令或原生制品读[托管命令](../reference/managed-commands.md)或[原生工具](../reference/native-tools.md)。 |
 | 平台边界、原生/Portable 投影或 Windows helper | [平台边界](architecture/platforms.md) | 涉及命令或原生制品追加[托管命令](../reference/managed-commands.md)或[原生工具](../reference/native-tools.md)。 |
 | Review/Eval 准备、取证、执行或来源绑定 | [Review 与 Eval 架构说明](architecture/review-eval.md) 与 [Review 取证与 Eval 评估合同](../reference/review-and-eval.md) | 具体 runner 用法和插件协议读取所属插件的 README、SKILL 和条件引用。 |
 | `aw` 工具本体的设计/复杂度门禁、并发、配置/状态写入、恢复、跨系统一致性及相关评审 | 本页的[AW 工具设计约束](#aw-工具设计约束) | 再读相应架构主题；发布与发布恢复另读[发布流程](release.md)。 |
-| CLI 命令、输出协议或非交互边界 | [CLI 合同](../reference/cli.md) | 业务语义再读对应架构；同批更新调用方、能力声明、脚本与 TUI 等价命令。 |
+| CLI 命令、输出协议或非交互边界 | [CLI 合同](../reference/cli.md) | 业务语义再读对应架构；同批更新调用方、能力声明与脚本。 |
 | 修改代码或跨 OS 路径 | [编码约定](coding-conventions.md) | 再读本次变更触及的产品合同。 |
 | 添加或修改测试、选择测试层级或验证命令 | [测试指南](testing.md) | 须通过 Test Value Gate；涉及 CI 读[CI 说明](ci.md)；涉及发版读[发布流程](release.md)。 |
 | CI 工作流或发版流水线 | [CI 说明](ci.md) | 涉及发版流程读[发布流程](release.md)。 |
@@ -68,9 +68,9 @@
 | 区别 | 维护时要保留的判断与入口 |
 | --- | --- |
 | 保存配置／应用配置 | 保存成功后，apply 或 status 失败仍保留已保存值；分别说明保存、未生效影响和恢复。见[状态与配置](architecture/config-and-status.md)。 |
-| 刷新来源／升级安装 | 取得候选、启用 Active 和升级已安装插件是不同动作。见[来源](architecture/catalog-sources.md)与 [TUI 来源更新](architecture/tui.md#来源与插件更新)。 |
+| 刷新来源／升级安装 | 取得候选、启用 Active 和升级已安装插件是不同动作。见[来源](architecture/catalog-sources.md)与[生命周期](architecture/lifecycle.md)。 |
 | 移除需求／清理输出 | Intent、安装事实和物理输出分层；取消项目需求不授予共享内容删除权。见[生命周期](architecture/lifecycle.md)。 |
-| 成功／部分成功／失败／未知 | 独立目标可以部分成功；观测不足时保留 unknown，不推断未安装或安全可写。见[状态与配置](architecture/config-and-status.md)和[确认与结果](architecture/tui.md#确认与结果)。 |
+| 成功／部分成功／失败／未知 | 独立目标可以部分成功；观测不足时保留 unknown，不推断未安装或安全可写。见[状态与配置](architecture/config-and-status.md)和[CLI 合同](../reference/cli.md#2-统一结果结构)。 |
 | 普通恢复／绑定原始证据的修复 | 本地新版本发布、跨 Run 显式 repair、同 Run 重跑自动对账 repair（仍严格绑定原始候选与远端实查）及 Catalog 同 plan 恢复各有边界，不能互相替代。pending journal/repo 缺失或损坏不能盲目重建；published tag 仍占用版本。见[发布流程](release.md)与[外部 Catalog 参考合同](../reference/catalog.md)。 |
 | AW 所有／共享／归属未证实 | 管理记录和路径存在不授予删除权；force 也必须保持精确身份、foreign/shared/unknown 保护。见[Ownership 与删除权限](architecture/lifecycle.md#ownership-与删除权限)。 |
 | 静态产物合格／真实客户端可用 | 构建、闭包、smoke 和真实客户端资格分别报告；静态通过不代表客户端已加载。见[测试指南](testing.md)与[CI 说明](ci.md)。 |

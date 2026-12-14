@@ -9,8 +9,6 @@ import {
   updateCatalogSourceCommand,
 } from '../../src/commands/catalog-source.js';
 import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
-import { createCliExecutionContext } from '../../src/commands/runtime.js';
-import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 import { runCli } from '../../src/index.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
 import { calculateCatalogSourceIdentity } from '../../src/utils/catalog-source-identity.js';
@@ -75,13 +73,6 @@ async function configureTwoPaths(validRoot: string, invalidRoot: string): Promis
     env: isolation.env,
   });
   return isolation.env;
-}
-
-async function loadDashboard(env = getCurrentSourceTestIsolation().env) {
-  const { layout } = getCurrentSourceTestIsolation();
-  return createTuiControllerDependencies(createCliExecutionContext({
-    cwd: layout.fixtureCwd, env, interactive: false,
-  })).loadStatus(new AbortController().signal);
 }
 
 async function withSuccessfulCodexPluginList<T>(operation: () => Promise<T>): Promise<T> {
@@ -247,30 +238,6 @@ describe('multi-source read commands', () => {
     );
   });
 
-  it('keeps the dashboard catalog loadable after one source failure', async () => {
-    installNativeTestDiscovery({ platforms: ['codex', 'claude'] });
-    const good = fixturePath('good');
-    const bad = fixturePath('bad');
-    await Promise.all([createCatalogSnapshotFixture(good), fs.ensureDir(bad)]);
-    const env = await configureTwoPaths(good, bad);
-    const result = await loadDashboard(env);
-    expect(result.payload.catalog).toMatchObject({
-      primarySourceId: 'good',
-      configDigest: expect.stringMatching(/^sha256:/),
-      compositeDigest: expect.stringMatching(/^sha256:/),
-      sources: expect.arrayContaining([
-        expect.objectContaining({ id: 'good', freshness: 'active' }),
-        expect.objectContaining({
-          id: 'bad', error: expect.any(String), errorCode: 'catalogGenerationUnavailable',
-        }),
-      ]),
-    });
-    expect(result.pluginSummaries).toEqual([
-      expect.objectContaining({ pluginName: 'demo', pluginId: 'good/demo', version: '1.0.0' }),
-    ]);
-    expect(result.scopedRecovery?.user?.inventory).toEqual([]);
-  });
-
   it('keeps typed config preflight details internal and isolates a safe read diagnostic', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const root = fixturePath('status-config-preflight');
@@ -397,13 +364,14 @@ describe('multi-source read commands', () => {
     expect(ordinaryPayload.coverage.currentProject).toBe(true);
     expect(JSON.stringify(ordinaryPayload.inventory)).not.toContain(isolation.layout.rootDir);
 
-    const dashboard = await loadDashboard();
-    const project = dashboard.scopedRecovery?.project;
-    expect(project?.inventory).toContainEqual(expect.objectContaining({
+    const project = await readRecoveryStatus({
+      cwd: isolation.layout.fixtureCwd, env: isolation.env, cliVersion: '1.0.0', context: 'project',
+    });
+    expect(project.inventory).toContainEqual(expect.objectContaining({
       pluginId: 'team/demo',
       targetResults: [expect.objectContaining({ agent: 'codex', content: 'unknown' })],
     }));
-    expect(project?.inventory?.flatMap((entry) => entry.targetResults).flatMap((entry) => entry.installedComponentIds ?? []))
+    expect(project.inventory?.flatMap((entry) => entry.targetResults).flatMap((entry) => entry.installedComponentIds ?? []))
       .not.toContain('review');
 
     const ordinaryHuman = createCapturedCliIo();
@@ -436,8 +404,10 @@ describe('multi-source read commands', () => {
       inventory: [expect.objectContaining({ targetResults: [expect.objectContaining({ summary: 'unconfirmed' })] })],
     });
     expect(JSON.stringify(brokenPayload.inventory[0]!.targetResults)).not.toContain('"key":"review"');
-    const brokenDashboard = await loadDashboard();
-    expect(brokenDashboard.scopedRecovery?.project?.inventory).toContainEqual(expect.objectContaining({
+    const brokenStatus = await readRecoveryStatus({
+      cwd: isolation.layout.fixtureCwd, env: isolation.env, cliVersion: '1.0.0', context: 'project',
+    });
+    expect(brokenStatus.inventory).toContainEqual(expect.objectContaining({
       pluginId: 'team/demo',
       targetResults: [expect.objectContaining({ agent: 'codex', content: 'unknown' })],
     }));
@@ -703,7 +673,7 @@ describe('multi-source read commands', () => {
       diagnostics: [expect.objectContaining({ code: 'identityMismatch' })] });
   });
 
-  it('uses qualified plugin IDs in the multi-source dashboard', async () => {
+  it('uses qualified plugin IDs in multi-source plugin list', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const first = fixturePath('first');
     const second = fixturePath('second');
@@ -720,9 +690,16 @@ describe('multi-source read commands', () => {
       expectedDigest: initial.digest,
       env: isolation.env,
     });
-    const loaded = await loadDashboard();
-    expect(loaded.payload.catalog.sources.every((source) => !source.error)).toBe(true);
-    expect(loaded.pluginSummaries.map((item) => item.pluginId)).toEqual(['first/demo', 'second/demo']);
+    const captured = createCapturedCliIo();
+    expect(await runCli(['plugin', 'list', '--json'], {
+      cwd: isolation.layout.fixtureCwd,
+      env: isolation.env,
+      io: captured.io,
+      interactive: false,
+    })).toBe(0);
+    const payload = JSON.parse(captured.readStdout());
+    expect(payload.data.items.map((item: { pluginId: string }) => item.pluginId)).toEqual(['first/demo', 'second/demo']);
+    expect(captured.readStdout()).not.toContain('rootDir');
   });
 
   it('rejects an ambiguous mixed write selector and accepts a qualified selector', async () => {
@@ -872,8 +849,14 @@ describe('multi-source read commands', () => {
       env: isolation.env,
     });
 
-    const dashboard = await loadDashboard();
-    expect(dashboard.pluginSummaries[0]?.supportedTargets).toEqual({ claude: ['user', 'project'] });
+    const shown = createCapturedCliIo();
+    expect(await runCli(['plugin', 'show', 'local/demo', '--json'], {
+      cwd: isolation.layout.fixtureCwd,
+      env: isolation.env,
+      io: shown.io,
+      interactive: false,
+    })).toBe(0);
+    expect(JSON.parse(shown.readStdout()).data.targets).toEqual(['claude']);
 
     const filtered = createCapturedCliIo();
     const filteredExit = await runCli(['plugin', 'status', '--context', 'user', '--json'], {
@@ -996,9 +979,9 @@ describe('multi-source read commands', () => {
     await expect(listCatalogSources({ env: isolation.env })).resolves.toMatchObject({
       sources: [{ id: 'local', sourceIdentity: expect.stringMatching(/^sha256:/) }],
     });
-    const unavailable = await loadDashboard();
-    expect(unavailable.payload.catalog.sources).toEqual([
-      expect.objectContaining({ id: 'local', error: expect.any(String) }),
+    const unavailable = await initCommand({ env: isolation.env });
+    expect(unavailable.sources).toEqual([
+      expect.objectContaining({ id: 'local', ok: false, error: expect.any(String) }),
     ]);
 
     await createCatalogSnapshotFixture(valid);
@@ -1374,36 +1357,5 @@ describe('multi-source read commands', () => {
           })] } });
       expect(`${stdout}${captured.readStderr()}`).not.toContain(missingSource);
     }
-  });
-
-  it('exposes qualified configuration metadata in the multi-source dashboard', async () => {
-    const isolation = getCurrentSourceTestIsolation();
-    const good = fixturePath('configurable');
-    await createCatalogSnapshotFixture(
-      good,
-      'demo',
-      [],
-      'demo\n',
-      (manifest) => {
-        manifest.config = { fields: { mode: { type: 'string', default: 'fast' } } };
-      },
-    );
-    const initial = await readCatalogSourcesConfigSnapshot(isolation.env);
-    await replaceCatalogSourcesConfig({
-      config: {
-        schemaVersion: 2,
-        sources: [{ id: 'good', type: 'path', primary: true, path: good }],
-      },
-      expectedDigest: initial.digest,
-      env: isolation.env,
-    });
-    const loaded = await loadDashboard();
-    const item = loaded.pluginSummaries[0]!;
-    expect(item).toMatchObject({
-      pluginId: 'good/demo',
-      description: 'demo plugin',
-      configSchema: { mode: { type: 'string', default: 'fast' } },
-    });
-    expect(JSON.stringify(item)).not.toContain('rootDir');
   });
 });

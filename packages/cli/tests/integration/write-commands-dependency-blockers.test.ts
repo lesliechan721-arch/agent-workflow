@@ -7,9 +7,8 @@ import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { resolvePreferencesPath, writePreferences, createEmptyPreferences } from '../../src/intent/deployment-preferences.js';
 import { observeIntent } from '../../src/intent/intent-store.js';
 import { type RebuildCommandRuntime } from '../../src/commands/rebuild-command.js';
-import { createCliExecutionContext } from '../../src/commands/runtime.js';
-import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
-import { TuiController } from '../../src/tui/controller.js';
+import { runCli } from '../../src/index.js';
+import { createCapturedCliIo } from '../helpers/cli-entry.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import path from 'node:path';
 import fs from 'fs-extra';
@@ -89,31 +88,26 @@ describe('five namespaced write commands', () => {
     expect(result.overallState, JSON.stringify(result.rebuildResults)).toBe('succeeded');
     expect(result.dependencyPlan?.resolvedPluginIds).toEqual(['team/root']);
     // Test Value Gate: future bundles in a shared Catalog must not block an
-    // unrelated supported plugin's ordinary config Review or save.
-    const controller = new TuiController(createTuiControllerDependencies(createCliExecutionContext({
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      interactive: false,
-      nativeCliRunner: defaultNativeRuntime.nativeCliRunner,
-    })));
-    try {
-      await controller.load();
-      const review = await controller.buildOperationReview({
-        kind: 'configSave', pluginId: 'team/root', scope: 'user', apply: false,
-        updates: { mode: 'strict' },
-      });
-      expect(await controller.executeOperation(review.reviewToken)).toMatchObject({ state: 'succeeded' });
-      const stored = await fs.readJson(resolvePluginConfigStorePath({
-        sourceId: 'team', pluginName: 'root', scope: 'user', cwd: isolation.layout.fixtureCwd, env: isolation.env,
-      }));
-      expect(stored.common).toEqual({ mode: 'strict' });
-    } finally {
-      await controller.cancelAndWaitForReads();
-      controller.dispose();
-    }
+    // unrelated supported plugin's ordinary config save.
+    const captured = createCapturedCliIo();
+    const exitCode = await runCli(
+      ['plugin', 'config', 'set', 'team/root', 'mode', '--value-json', '"strict"', '--json'],
+      {
+        cwd: isolation.layout.fixtureCwd,
+        env: isolation.env,
+        io: captured.io,
+        interactive: false,
+        nativeCliRunner: defaultNativeRuntime.nativeCliRunner,
+      },
+    );
+    expect(exitCode, captured.readStdout()).toBe(0);
+    const stored = await fs.readJson(resolvePluginConfigStorePath({
+      sourceId: 'team', pluginName: 'root', scope: 'user', cwd: isolation.layout.fixtureCwd, env: isolation.env,
+    }));
+    expect(stored.common).toEqual({ mode: 'strict' });
   });
 
-  it('lists supported and future entries in status and TUI without parsing the future bundle', async () => {
+  it('lists supported and future entries in plugin list and status without parsing the future bundle', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const sourceRoot = path.join(isolation.layout.fixtureCwd, 'mixed-future-status-source');
     await createDependencyCatalogSnapshotFixture(sourceRoot, [
@@ -147,33 +141,45 @@ describe('five namespaced write commands', () => {
       sourceId: 'team', cliVersion: '1.0.0', env: isolation.env,
     });
 
-    const controller = new TuiController(createTuiControllerDependencies(createCliExecutionContext({
+    const listCaptured = createCapturedCliIo();
+    expect(await runCli(['plugin', 'list', '--json'], {
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
-      nativeCliRunner: defaultNativeRuntime.nativeCliRunner,
+      io: listCaptured.io,
       interactive: false,
-    })));
-    await controller.load();
-    expect(controller.snapshot.phase).toBe('ready');
-    expect(controller.snapshot.viewModel?.plugins.map((entry) => entry.pluginId).sort()).toEqual([
+      nativeCliRunner: defaultNativeRuntime.nativeCliRunner,
+    })).toBe(0);
+    const listPayload = JSON.parse(listCaptured.readStdout());
+    expect(listPayload.data.items.map((entry: { pluginId: string }) => entry.pluginId).sort()).toEqual([
       'team/future',
       'team/leaf',
       'team/root',
     ]);
-    expect(controller.snapshot.viewModel?.plugins.find((entry) => entry.pluginId === 'team/future'))
-      .toMatchObject({ aggregateStatus: 'unavailable', missingCapabilities: ['aw.future-feature.v3'] });
-    expect(controller.snapshot.viewModel?.plugins.find((entry) => entry.pluginId === 'team/root'))
-      .toMatchObject({ dependencySummary: { directCount: 2, totalCount: 2 } });
-    expect(controller.snapshot.viewModel?.dependencyOverviews.find((entry) =>
-      entry.pluginId === 'team/root')?.dependencies.find((entry) =>
-        entry.pluginId === 'team/future')).toMatchObject({ aggregateStatus: 'unavailable' });
-    for (let attempt = 0; attempt < 100
-      && ['notChecked', 'checking'].includes(controller.getCatalogFreshness('team')?.state ?? 'notChecked');
-      attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    expect(controller.getCatalogFreshness('team')?.state).toBe('current');
-    controller.dispose();
+    expect(listPayload.data.items.find((entry: { pluginId: string }) => entry.pluginId === 'team/future')).toMatchObject({
+      requires: { aw: { capabilities: expect.arrayContaining(['aw.future-feature.v3']) } },
+    });
+    expect(listPayload.data.items.find((entry: { pluginId: string }) => entry.pluginId === 'team/root')).toMatchObject({
+      dependencies: ['team/future', 'team/leaf'],
+    });
+    await writeIntentFixture(
+      { scope: 'project', cwd: isolation.layout.fixtureCwd, env: isolation.env },
+      { roots: [{ pluginId: 'team/root' }], targets: ['codex'] },
+    );
+    const status = await readRecoveryStatus({
+      plugins: ['team/root'],
+      cwd: isolation.layout.fixtureCwd,
+      env: isolation.env,
+      cliVersion: '1.0.0',
+      targets: ['codex'],
+      context: 'project',
+      nativeCliRunner: defaultNativeRuntime.nativeCliRunner,
+    });
+    expect(status.inventory?.find((entry) => entry.pluginId === 'team/root')?.targetResults[0]?.blockers)
+      .toContainEqual(expect.objectContaining({
+        code: 'providerUnobserved',
+        pluginId: 'team/future',
+        detail: expect.objectContaining({ reasonCode: 'pluginManifestUnavailable' }),
+      }));
   });
 
   it('reports an unsupported direct dependency as a stable dependency root', async () => {
@@ -527,56 +533,12 @@ describe('five namespaced write commands', () => {
     const missingConsumer = missing.inventory?.find((entry) => entry.pluginId === 'team/root')?.targetResults[0];
     expect(missingConsumer).toMatchObject({ pluginId: 'team/root', scope: 'project', content: 'absent', observation: 'missing' });
     expect(missingConsumer?.backend).toContainEqual(expect.objectContaining({ pluginId: 'team/leaf', scope: 'project', content: 'absent' }));
-    const createController = () => new TuiController(createTuiControllerDependencies(createCliExecutionContext({
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      nativeCliRunner: runtime.nativeCliRunner,
-      interactive: false,
-    })));
-    const missingController = createController();
-    await missingController.load();
-    const missingIssue = missingController.listUserIssues().find((issue) =>
-      issue.issueId === 'dependencyMissing:team/leaf:codex:project');
-    expect(missingIssue).toMatchObject({
-      relationship: 'consumer',
-      rootEntity: { pluginId: 'team/leaf', platform: 'codex', scope: 'project' },
-      affectedTargets: [expect.objectContaining({
-        pluginId: 'team/root', relationship: 'consumer',
-      })],
-    });
-    expect(missingIssue?.actions).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        id: 'sync', pluginId: 'team/root', platform: 'codex',
-        scope: 'project', writeAction: 'sync',
-      }),
-      expect.objectContaining({ id: 'viewDependencyIssue', pluginId: 'team/leaf' }),
-    ]));
-    missingController.dispose();
 
     await expect(reinstallWriteCommand(['team/leaf'], {
       cwd: isolation.layout.fixtureCwd, platform: 'codex', scope: 'project',
     }, runtime)).resolves.toMatchObject({ overallState: 'succeeded' });
     await fs.remove(leafAgent);
     await fs.ensureDir(leafAgent);
-    const notReadyController = createController();
-    await notReadyController.load();
-    const collisionIssue = notReadyController.listUserIssues().find((issue) =>
-      issue.category === 'artifactCollision'
-      && issue.pluginId === 'team/leaf'
-      && issue.platform === 'codex'
-      && issue.scope === 'project');
-    expect(collisionIssue).toMatchObject({
-      group: 'artifactCollision',
-      relationship: 'direct',
-      rootEntity: { pluginId: 'team/leaf', platform: 'codex', scope: 'project' },
-      affectedTargets: expect.arrayContaining([expect.objectContaining({
-        pluginId: 'team/root',
-        platform: 'codex',
-        scope: 'project',
-        relationship: 'consumer',
-      })]),
-      technicalDetails: expect.arrayContaining([expect.objectContaining({ code: 'dependencyNotReady' })]),
-    });
     const collisionStatus = await status();
     const collisionLeaf = collisionStatus.observedTargets?.find((target) => target.pluginId === 'team/leaf');
     expect(collisionStatus.allSatisfied, JSON.stringify(collisionStatus)).toBe(false);
@@ -586,10 +548,9 @@ describe('five namespaced write commands', () => {
     const collisionConsumer = collisionStatus.inventory?.find((entry) => entry.pluginId === 'team/root')?.targetResults[0];
     expect(collisionConsumer).toMatchObject({ pluginId: 'team/root', content: 'conflict', observation: 'unknown' });
     expect(collisionConsumer?.backend).toContainEqual(expect.objectContaining({ pluginId: 'team/leaf', scope: 'project', content: 'conflict' }));
-    notReadyController.dispose();
   });
 
-  it('projects a dependency target blocker through a real controller load', async () => {
+  it('reports an unsupported dependency target blocker in recovery status', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const targetRoot = path.join(isolation.layout.fixtureCwd, 'dependency-target-issue-source');
     await createDependencyCatalogSnapshotFixture(targetRoot, [
@@ -610,23 +571,20 @@ describe('five namespaced write commands', () => {
       expectedDigest: snapshot.digest,
       env: isolation.env,
     });
-    const controller = new TuiController(createTuiControllerDependencies(createCliExecutionContext({
+    await writeIntentFixture(
+      { scope: 'project', cwd: isolation.layout.fixtureCwd, env: isolation.env },
+      { roots: [{ pluginId: 'target/root' }], targets: ['claude'] },
+    );
+    const status = await readRecoveryStatus({
+      plugins: ['target/root'],
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
-      interactive: false,
-    })));
-    await controller.load();
-
-    expect(controller.listUserIssues()).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        category: 'dependencyTargetUnsupported',
-        group: 'dependency',
-        pluginId: 'target/root',
-      }),
-    ]));
-    expect(controller.getPluginOverview('target/root')?.primaryAttention?.code)
-      .toBe('dependencyTargetUnsupported');
-    controller.dispose();
+      cliVersion: '1.0.0',
+      targets: ['claude'],
+      context: 'project',
+    });
+    expect(status.inventory?.find((entry) => entry.pluginId === 'target/root')?.targetResults[0]?.blockers)
+      .toContainEqual(expect.objectContaining({ code: 'deliveryUnsupported', pluginId: 'target/leaf' }));
   });
 
   it('projects one shared dependency placement with both consuming roots', async () => {

@@ -10,17 +10,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import type { PluginMeta } from '../../src/types.js';
 import { writePreferences } from '../../src/intent/deployment-preferences.js';
-import { createEmptyIntent } from '../../src/intent/intent-codec.js';
-import { writeIntent } from '../../src/intent/intent-store.js';
-import { createCliExecutionContext } from '../../src/commands/runtime.js';
 import { runCli } from '../../src/index.js';
 import { runPublicLifecycle } from '../../src/commands/public-lifecycle.js';
 import { runPublicPluginStatus } from '../../src/commands/public-plugin-query.js';
 import { installWriteCommand } from '../../src/commands/write-commands.js';
 import type { CommandEvent } from '../../src/output/model.js';
 import { runRecovery } from '../../src/lifecycle/operation.js';
-import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
-import { TuiController } from '../../src/tui/controller.js';
 import { readCatalogSourcesConfigSnapshot } from '../../src/utils/catalog-sources.js';
 import { readCatalogGenerationState } from '../../src/utils/catalog-generation-state.js';
 import { resolveCatalogStoreLocation } from '../../src/utils/catalog-generation-store.js';
@@ -147,7 +142,7 @@ describe('multi-source performance budgets', () => {
     ({ nativeCliRunner: fanoutNativeCliRunner } = await createCodexNativeTestRuntime({
       env: fanoutEnv, layout: { fixtureCwd: root },
     }));
-    // Active-only budgets exclude the TUI's separate background freshness probes.
+    // Active-only budgets disable automatic background freshness checks.
     await fs.outputJson(path.join(fanoutEnv.AW_HOME!, 'catalog-sources.json'), {
       schemaVersion: 2,
       sources: [
@@ -264,39 +259,6 @@ describe('multi-source performance budgets', () => {
     expect(summary.maxMs).toBeLessThanOrEqual(BUDGET_MS);
   });
 
-  it('keeps warm multi-source status and console loading within budget', async () => {
-    setNativeCliRunnerOverrideForTests(nativeCliRunner);
-    // Current status observes declarations/residue rather than all Catalog entries.
-    // Establish a real requested deployment independently of other benchmark cases.
-    const installed = await runRecovery('install', ['local/demo'], {
-      cwd: root, env, targets: ['codex'], scope: 'user', context: 'user', cliVersion: '1.0.0', yes: true,
-    }, { env, nativeCliRunner });
-    expect(installed.ok, JSON.stringify(installed)).toBe(true);
-    const durations = await sample(async () => {
-      const result = await runPublicPluginStatus(['local/demo'], {
-        cwd: root, env, cliVersion: '1.0.0', context: 'user',
-      }, { nativeCliRunner });
-      const consoleResult = await createTuiControllerDependencies(createCliExecutionContext({
-        cwd: root, env, interactive: false, nativeCliRunner,
-      })).loadStatus(new AbortController().signal);
-      expect(result).toMatchObject({ status: 'success', data: { inventory: [
-        expect.objectContaining({ pluginId: 'local/demo', targetResults: [expect.objectContaining({ summary: 'ready' })] }),
-      ] } });
-      expect(consoleResult.payload.catalog.sources[0]?.id).toBe('local');
-      expect(consoleResult.pluginSummaries[0]?.pluginId).toBe('local/demo');
-      expect(consoleResult.scopedRecovery?.user?.inventory).toContainEqual(expect.objectContaining({
-        pluginId: 'local/demo', targetResults: [expect.objectContaining({ content: 'satisfied' })],
-      }));
-    });
-    const summary = createPerfSummary(
-      'multi-source-status-console-warm',
-      durations,
-      DIAGNOSTIC_COMMAND_BUDGET_MS,
-    );
-    printPerfSummary(summary);
-    expect(summary.p95Ms).toBeLessThanOrEqual(DIAGNOSTIC_COMMAND_BUDGET_MS);
-  });
-
   it('keeps source config reads within budget', async () => {
     const durations = await sample(async () => {
       const snapshot = await readCatalogSourcesConfigSnapshot(env);
@@ -345,84 +307,6 @@ describe('multi-source performance budgets', () => {
     );
     printPerfSummary(summary);
     expect(summary.p95Ms).toBeLessThanOrEqual(DIAGNOSTIC_COMMAND_BUDGET_MS);
-  });
-
-  it('keeps a large Active-only TUI load plus Review within the local budget', async () => {
-    const installed = await runRecovery('install', [
-      'path-a/root', 'path-a/write-root', 'path-a/config-target',
-    ], { cwd: root, env: fanoutEnv, targets: ['codex'], scope: 'project', context: 'project',
-      cliVersion: '1.0.0', yes: true }, {
-      env: fanoutEnv, nativeCliRunner: fanoutNativeCliRunner,
-    });
-    expect(installed.ok, JSON.stringify(installed)).toBe(true);
-    const leafLayout = await getNativeTestLayout({
-      platform: 'codex', sourceId: 'path-a', pluginId: 'path-a/leaf', cwd: root, env: fanoutEnv,
-    });
-    const leafAgent = path.join(leafLayout.supplementRoot!, 'aw-path-a-leaf-leaf-role.toml');
-    await expect(fs.pathExists(leafAgent)).resolves.toBe(true);
-    await fs.remove(leafAgent);
-    await fs.ensureDir(leafAgent);
-    fanoutProviderInvocations = 0;
-    const catalogStageDurations: number[] = [];
-    const durations = await sample(async () => {
-      const events: CommandEvent[] = [];
-      const context = createCliExecutionContext({
-        cwd: root,
-        env: fanoutEnv,
-        interactive: false,
-        nativeCliRunner: fanoutNativeCliRunner,
-        debugLogger: { log: (event) => { events.push(event); } },
-      });
-      const controller = new TuiController(createTuiControllerDependencies(context));
-      try {
-        await controller.load();
-        expect(controller.snapshot.phase).toBe('ready');
-        await controller.buildOperationReview({
-          kind: 'configSave',
-          apply: false,
-          pluginId: 'path-a/config-target',
-          scope: 'user',
-          context: 'project',
-          updates: { mode: 'strict' },
-        });
-      } finally {
-        controller.dispose();
-      }
-      const contextStages = events.filter((event) =>
-        event.type === 'performance:stage' && event.data?.name === 'catalog.load');
-      const validationStages = events.filter((event) =>
-        event.type === 'performance:stage' && event.data?.name === 'catalog.validation');
-      expect(contextStages).toHaveLength(1);
-      expect(contextStages[0]?.data).toMatchObject({ sourceCount: 4 });
-      expect(validationStages).toHaveLength(1);
-      expect(validationStages[0]?.data).toMatchObject({
-        pointerCount: 4,
-        fullValidationCount: 0,
-        reusedValidationCount: 4,
-      });
-      catalogStageDurations.push([...contextStages, ...validationStages].reduce(
-        (total, event) => total
-          + (typeof event.data?.durationMs === 'number' ? event.data.durationMs : 0),
-        0,
-      ));
-      expect(events.some((event) => event.type === 'review.prepare.config')).toBe(true);
-      expect(events.some((event) => event.type === 'review.prepare.evidence')).toBe(true);
-    }, 8);
-    expect(fanoutProviderInvocations).toBe(0);
-    const summary = createPerfSummary(
-      'tui-review-preparation-warm-large',
-      durations,
-      DIAGNOSTIC_COMMAND_BUDGET_MS,
-    );
-    printPerfSummary(summary);
-    expect(summary.p95Ms).toBeLessThanOrEqual(DIAGNOSTIC_COMMAND_BUDGET_MS);
-    const catalogSummary = createPerfSummary(
-      'tui-catalog-local-stages-warm',
-      catalogStageDurations.slice(1),
-      BUDGET_MS,
-    );
-    printPerfSummary(catalogSummary);
-    expect(catalogSummary.p95Ms).toBeLessThanOrEqual(BUDGET_MS);
   });
 
   it('keeps a real warm install path observable with local stage budgets', async () => {
@@ -644,128 +528,7 @@ describe('multi-source performance budgets', () => {
     }
   });
 
-  it('bounds Active Catalog tree reads in warm generic TUI install preparation', async () => {
-    // Selecting more same-source roots must not multiply full Catalog reads, and
-    // confirming the Review must still read the current Active tree under the lock.
-    const catalog = path.join(root, 'tui-generic-catalog');
-    const sourceId = 'local';
-    const shared = 'shared-skill';
-    const savedRoot = 'saved-root';
-    const roots = ['first-root', 'second-root', 'third-root'];
-    const plugins = [shared, savedRoot, ...roots];
-    const skillText = (name: string) => `---\nname: ${name}\ndescription: Use ${name}.\n---\nFixture for ${name}.\n`;
-    await Promise.all(plugins.flatMap((name) => {
-      const skill = path.join(catalog, 'plugins', name, 'skills', name);
-      return [fs.outputFile(path.join(skill, 'SKILL.md'), skillText(name)),
-        fs.outputFile(path.join(skill, 'README.md'), `Use ${name}.\n`)];
-    }));
-    await createDependencyCatalogSnapshotFixture(catalog, plugins.map((name) => ({
-      name,
-      dependencies: name === shared ? [] : [shared],
-      configureManifest: (manifest) => {
-        manifest.platforms = ['generic'];
-        manifest.skills = './skills';
-        delete manifest.extensions;
-      },
-    })));
-
-    const cases = [];
-    for (const selected of [roots.slice(0, 1), roots]) {
-      const { env, layout } = await createIsolatedTestEnv({
-        rootDir: path.join(root, `tui-generic-${selected.length}`),
-      });
-      const cwd = layout.fixtureCwd;
-      await fs.ensureDir(path.join(cwd, '.git'));
-      await fs.outputJson(path.join(layout.awHomeDir, 'catalog-sources.json'), {
-        schemaVersion: 2,
-        sources: [{ id: sourceId, type: 'path', primary: true, autoCheck: false, path: catalog }],
-      });
-      const { active } = await syncCatalogSourceGeneration({
-        sourceId, cliVersion: '1.0.0', cwd, env, impactConfirmed: true,
-      });
-      if (!active) throw new Error('Expected an Active Catalog snapshot');
-      await writePreferences({ scope: 'user', cwd, env }, {
-        schemaVersion: 2, kind: 'aw-deployment-preferences', targets: ['generic'], exclusions: [],
-      });
-      await writeIntent({ scope: 'user', cwd, env }, {
-        ...createEmptyIntent(),
-        sources: { [sourceId]: { logicalIdentity: active.logicalIdentity } },
-        roots: [{ pluginId: `${sourceId}/${savedRoot}` }],
-      });
-
-      const { snapshotRoot } = resolveCatalogStoreLocation({
-        logicalIdentity: active.logicalIdentity, snapshotDigest: active.snapshotDigest, env,
-      });
-      // The tree digest reads this snapshot-wide file's bytes. Marketplace JSON
-      // parsing uses readJson, and individual plugin reads never touch this path.
-      const treeDigestProbe = path.join(snapshotRoot, '.agents', 'plugins', 'marketplace.json');
-      const readFile = vi.spyOn(fs, 'readFile');
-      const treeReads = () => readFile.mock.calls.filter(([file]) => file === treeDigestProbe).length;
-      let lockedStart: number | undefined;
-      let lockedPreparation: number | undefined;
-      let statusStart: number | undefined;
-      let finalStatus: number | undefined;
-      const nativeCliRunner = vi.fn<NativeCliRunner>(async () => { throw new Error('Unexpected native CLI call'); });
-      const controller = new TuiController(createTuiControllerDependencies(createCliExecutionContext({
-        cwd, env, interactive: false, nativeCliRunner,
-        debugLogger: { log: (event) => {
-          if (event.type !== 'performance:stage') return;
-          const { name, phase } = event.data ?? {};
-          if (name === 'recovery.locked.demand' && phase === 'start') lockedStart = treeReads();
-          if (name === 'recovery.locked.recheck' && phase === 'success' && lockedStart !== undefined) {
-            lockedPreparation = treeReads() - lockedStart;
-          }
-          if (name === 'recovery.status' && phase === 'start') statusStart = treeReads();
-          if (name === 'recovery.status' && phase === 'success' && statusStart !== undefined) {
-            finalStatus = treeReads() - statusStart;
-          }
-        } },
-      })));
-      try {
-        fanoutProviderInvocations = 0;
-        const selectors = selected.map((name) => `${sourceId}/${name}`);
-        const request = { kind: 'recovery', command: 'install', scope: 'project', selectors } as const;
-        // Prime only temporary materializations. Staging each new generation
-        // has its own validation before commit, so report this Review separately.
-        await controller.discardScopedPlan(await controller.prepareScopedTask(request));
-        const materializingReview = treeReads();
-        await expect(fs.pathExists(path.join(cwd, '.agents', 'skills'))).resolves.toBe(false);
-        await expect(fs.pathExists(path.join(layout.homeDir, '.agents', 'skills'))).resolves.toBe(false);
-        const review = await controller.prepareScopedTask(request);
-        const afterReview = treeReads();
-        const result = await controller.executeScopedTask(review);
-        cases.push({
-          roots: selected.length,
-          materializingReview,
-          review: afterReview - materializingReview,
-          lockedPreparation,
-          finalStatus,
-          execution: treeReads() - afterReview,
-        });
-        expect(result, JSON.stringify(result)).toMatchObject({
-          kind: 'recovery', receipt: { ok: true, declarationChanged: true, intent: { roots: selectors },
-            allSatisfied: false, inSync: false, coverage: { scopes: ['user', 'project'] }, remainingTargets: [] },
-        });
-        expect(fanoutProviderInvocations).toBe(0);
-        expect(nativeCliRunner).not.toHaveBeenCalled();
-        const outputs = [[layout.homeDir, shared] as const, ...selected.map((name) => [cwd, name] as const)];
-        for (const [directory, name] of outputs) {
-          await expect(fs.readFile(path.join(directory, '.agents', 'skills', name, 'SKILL.md'), 'utf8'))
-            .resolves.toContain(`Fixture for ${name}.`);
-        }
-      } finally {
-        readFile.mockRestore();
-        controller.dispose();
-      }
-    }
-
-    const budget = { review: 1, lockedPreparation: 1, finalStatus: 1 };
-    const summary = { name: 'tui-install-active-tree-reads-warm', budget, cases };
-    printPerfSummary(summary);
-    for (const result of cases) expect(result).toMatchObject(budget);
-  });
-
-  it('bounds Active catalog reads across CLI and TUI configuration paths', async () => {
+  it('bounds Active catalog reads across CLI configuration paths', async () => {
     const scenarioRoot = path.join(root, 'config-reads-warm');
     const cwd = path.join(scenarioRoot, 'project');
     const catalogRoot = path.join(scenarioRoot, 'catalog');
@@ -924,40 +687,6 @@ describe('multi-source performance budgets', () => {
       ]);
       const cliApply = await runConfigCli(['apply', 'team/consumer', '--yes']);
 
-      const dependencies = createTuiControllerDependencies(createCliExecutionContext({
-        cwd,
-        env: configEnv,
-        interactive: false,
-        nativeCliRunner: unexpectedNativeCliRunner,
-      }));
-      const signal = new AbortController().signal;
-      const tuiGetConfigPage = await measure(async () => {
-        const page = await dependencies.getConfigPage!('team/consumer', {}, signal);
-        expect(page.groups.length).toBeGreaterThan(0);
-      });
-      const tuiGetConfigReferenceContext = await measure(async () => {
-        const referenceContext = await dependencies.getConfigReferenceContext!(
-          'team/consumer', {}, { updates: {}, removes: [] }, signal,
-        );
-        expect(Object.keys(referenceContext.selections).length).toBeGreaterThan(0);
-      });
-      const tuiGetConfigSuggestions = await measure(async () => {
-        const suggestionResult = await dependencies.getConfigSuggestions!(
-          { pluginId: 'team/consumer', options: {}, fieldPath: ['suggested'] },
-          (prepared) => prepared.run(),
-          signal,
-        );
-        expect(suggestionResult).toMatchObject({ status: 'ok', items: [{ value: 'remote' }] });
-      });
-      const tuiConfigResetReview = await measure(async () => {
-        const evidence = await dependencies.prepareReviewEvidence!(
-          { kind: 'configReset', pluginId: 'team/consumer', scope: 'user' },
-          signal,
-          () => undefined,
-        );
-        expect(evidence.config?.impactState).toBe('known');
-      });
-
       const cases = {
         cliConsumerSet,
         cliConsumerGet,
@@ -967,10 +696,6 @@ describe('multi-source performance budgets', () => {
         cliSuggestions,
         cliSetApply,
         cliApply,
-        tuiGetConfigPage: tuiGetConfigPage.counts,
-        tuiGetConfigReferenceContext: tuiGetConfigReferenceContext.counts,
-        tuiGetConfigSuggestions: tuiGetConfigSuggestions.counts,
-        tuiConfigResetReview: tuiConfigResetReview.counts,
       };
       const exactConsumerRead = {
         treeReads: 0,
@@ -1007,24 +732,18 @@ describe('multi-source performance budgets', () => {
         expect(providerCase.unrelatedManifestReads).toBeLessThanOrEqual(1);
       }
 
-      for (const suggestionCase of [cliSuggestions, tuiGetConfigSuggestions.counts]) {
-        expect(suggestionCase).toMatchObject({
-          treeReads: 0,
-          consumerManifestReads: 1,
-          unrelatedManifestReads: 0,
-          unrelatedPayloadReads: 0,
-          nonProviderPluginReaddirs: 0,
-        });
-        expect(suggestionCase.providerManifestReads).toBeGreaterThanOrEqual(1);
-      }
+      expect(cliSuggestions).toMatchObject({
+        treeReads: 0,
+        consumerManifestReads: 1,
+        unrelatedManifestReads: 0,
+        unrelatedPayloadReads: 0,
+        nonProviderPluginReaddirs: 0,
+      });
+      expect(cliSuggestions.providerManifestReads).toBeGreaterThanOrEqual(1);
 
       expect(cliSetApply.treeReads).toBe(1);
       expect(cliSetApply.pluginDirReaddirs).toBeGreaterThan(0);
       expect(cliApply.treeReads).toBe(1);
-
-      expect(tuiGetConfigPage.counts).toMatchObject(exactConsumerRead);
-      expect(tuiGetConfigReferenceContext.counts).toMatchObject(exactConsumerRead);
-      expect(tuiConfigResetReview.counts).toMatchObject(exactConsumerRead);
     } finally {
       readdir.mockRestore();
       readFile.mockRestore();
