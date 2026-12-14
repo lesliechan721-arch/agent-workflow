@@ -6,7 +6,8 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { guideRuntimeScripts } from './fixtures/guide-runtime-resources.mjs';
 import { resolveProbeExecutable, runProbeProcess } from '../commands/scripts/introspection/process.mjs';
@@ -370,18 +371,24 @@ test('Antigravity checks agy and parses only model rows', async (t) => {
 test('external ACP inspect reads capability options and static mode uses configured models', async (t) => {
   const { root, env } = await fixture(t);
   const trace = path.join(root, 'acp.jsonl');
-  await fs.writeFile(path.join(root, 'acp'), `import(${JSON.stringify(new URL('./fixtures/acp-agent.mjs', import.meta.url).href)});`);
+  const require = createRequire(import.meta.url);
+  const agent = require.resolve('./fixtures/acp-agent.mjs');
+  await fs.writeFile(path.join(root, 'acp'), `import(${JSON.stringify(pathToFileURL(agent).href)});`);
   const executor = { key: 'agy', adapter: 'acp', acpPreset: 'agy',
     acpCommand: process.execPath, models: [{ id: 'static-model' }] };
   const inspect = (settings) => inspectRegistry([{ ...executor, ...settings }], { executors: ['agy'], json: true }, {
+    modelProfiles: [{ id: 'gemini-*', tiers: ['standard'], minEffort: 'medium' }],
     platform: 'antigravity', workspace: root, env: { ...env, ACP_TEST_TRACE: trace, ACP_TEST_CASE: '{"agyModels":true}' },
   });
   const result = JSON.parse(await inspect({}));
+  assert.deepEqual(result.diagnostics, []);
   assert.equal(result.adapter, 'acp');
   assert.equal(result.defaultModel, 'gemini-4-neon');
   assert.equal(result.defaultEffort, 'high');
   assert.deepEqual(result.supportedEfforts, ['low', 'medium', 'high', 'xhigh']);
   assert.deepEqual(result.models.map(({ id }) => id), ['gemini-flash', 'gemini-4-neon', 'static-model']);
+  assert.deepEqual(result.models[1].tiers, ['standard']);
+  assert.deepEqual(result.models[1].tierEfforts, { fast: 'medium', standard: 'medium', strong: 'high', frontier: 'xhigh' });
   assert.equal(result.families, undefined);
   const calls = (await fs.readFile(trace, 'utf8')).trim().split('\n').map(JSON.parse);
   assert.ok(calls.some(({ method }) => method === 'session/new'));

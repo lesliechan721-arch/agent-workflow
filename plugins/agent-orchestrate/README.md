@@ -40,17 +40,17 @@ aw plugin install agent-orchestrate --scope user
 
 ## 候选池配置（零必填，支持 `common` 跨平台共享）
 
-本插件不自带执行器定义，所有子代理派发、模型自省与权限边界均通过 `agent-subagent` 完成。零配置即可按默认档位开箱运行；如需为特定编排角色固定或优先选用成员，可按需配置以下 3 个可选池对象（支持 `common` 跨平台共享，仅给 `native` 锁模型或强度时在目标平台层配置）：
+本插件不自带执行器定义，所有子代理派发、模型画像、自省与权限边界均通过 `agent-subagent` 完成。零配置即可按各角色目标档位开箱运行；如需为特定编排角色固定或优先选用成员，可按需配置以下 3 个可选池对象（支持 `common` 跨平台共享，仅给 `native` 锁模型或上下限时在目标平台层配置）：
 
-| 配置字段 | 作用范围 | 默认偏向档位 | 推荐边界 (`scope`) |
+| 配置字段 | 作用范围 | 目标档位 | 推荐边界 (`scope`) |
 | --- | --- | --- | --- |
 | `swarmPool` | `orchestrate-swarm` 并行 worker | `standard` | `prefer`（允许缺口回落基座） |
 | `arenaPool` | `orchestrate-arena` Phase B 竞争候选 | `strong` | `prefer`（允许缺口回落基座） |
 | `arenaJudgePool` | `orchestrate-arena` Phase C 独立只读裁判 | `frontier` | `strict`（仅限池内，绝不溢出） |
 
-每条候选均沿用 `agent-subagent` 统一结构 `{ executor?, model?, tiers?, efforts?, useWhen? }`：
-- `scope: "prefer"` 优先匹配池内符合 `tiers` 与 `useWhen` 的候选，缺口或异构补位回落到 `agent-subagent` 基座策略；
-- `scope: "strict"` 在原生与本机 `generic` 平台均完全封闭，全池不可用或无匹配项时停报缺口（需兜底宿主时在池内显式加入 `native`）；在离线导出（`skill.managed-commands` 为 `unsupported`）或任务禁外发剥离池内外部执行器时，受损的 `strict` 池会按 `agent-subagent` 统一防死锁规则降级为 `prefer` 仅保留原生成员。
+每条候选均沿用 `agent-subagent` 统一结构 `{ executor?, model?, minEffort?, maxEffort?, useWhen? }`（列入角色池即授权、不按 `modelProfiles.tiers` 排除，模型专长与保底统一在 `agent-subagent` 的 `modelProfiles` 中维护）：
+- `scope: "prefer"` 优先匹配池内符合 `useWhen` 与模型画像专长的候选，缺口或异构补位回落到 `agent-subagent` 基座策略；
+- `scope: "strict"` 在原生与本机 `generic` 平台均完全封闭，全池不可用或全被 `useWhen` 排除时停报缺口（需兜底宿主时在池内显式加入 `native`）；在离线导出（`skill.managed-commands` 为 `unsupported`）或任务禁外发剥离池内外部执行器时，受损的 `strict` 池会按 `agent-subagent` 统一防死锁规则降级为 `prefer` 仅保留原生成员。
 
 ## 边界
 

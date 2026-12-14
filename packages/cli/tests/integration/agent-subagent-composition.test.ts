@@ -118,17 +118,22 @@ it('installs the five routing plugins without initialization, uses their shared 
   ] as const;
   const registry = [...pools.map(([, field]) => field), 'historical-fixture'].map((field) => ({
     key: `external-${field.toLowerCase()}`, adapter: 'codex', routingScope: 'explicit-only',
-    modelsPolicy: 'override', models: [{ id: 'fixture-model', efforts: ['high'], defaultEffort: 'high', default: true }],
+    modelsPolicy: 'override', models: [{ id: 'fixture-model', reason: 'Review only', efforts: ['high'], defaultEffort: 'high', default: true }],
   }));
   await run(set(guide, 'subagentCommands', registry));
   const external = (field: string) => ({
-    executor: `external-${field.toLowerCase()}`, model: 'fixture-model', efforts: ['high'],
+    executor: `external-${field.toLowerCase()}`, model: 'fixture-model', minEffort: 'high', maxEffort: 'high',
   });
   const native = { executor: 'native' };
-  const nativeOverride = { ...native, model: 'host-model', efforts: ['medium'] };
+  const nativeOverride = { ...native, model: 'host-model', minEffort: 'low', maxEffort: 'medium' };
   const get = (pluginId: string, field: string, platform?: string) => run([
     ...config, 'get', pluginId, field, '--context', 'user', ...(platform ? ['--platform', platform] : []),
   ]);
+  const channelEfforts = await run([...config, 'suggestions', guide, 'subagentCommands.0.models.0.efforts', '--platform', 'codex']);
+  expect(channelEfforts).toMatchObject({
+    kind: 'set', provider: 'executor-efforts', providerPluginId: guide, status: 'ok',
+    items: [expect.objectContaining({ value: 'high', source: 'configured' })],
+  });
   for (const [pluginId, field, hint] of pools) {
     const selected = external(field);
     const pool = {
@@ -139,43 +144,111 @@ it('installs the five routing plugins without initialization, uses their shared 
     expect(await get(pluginId, field, 'codex')).toMatchObject({
       fields: [expect.objectContaining({ key: field, effectiveValue: pool, sourceLayer: 'common' })],
     });
-    // The actual Guide suggestions provider serves the nested array item
-    // query, scalar model query, and set efforts query across plugin boundaries.
+    // The provider can clear the whole selection, inherit both bounds, or lock both.
     const object = await run([...config, 'suggestions', pluginId, `${field}.candidates`, '--platform', 'codex', '--dep', `executor=${selected.executor}`]);
     expect(object).toMatchObject({
       kind: 'object', provider: 'executor-model-profile', providerPluginId: guide, status: 'ok',
-      items: expect.arrayContaining([expect.objectContaining({
-        set: { model: 'fixture-model' }, children: expect.objectContaining({ items: expect.arrayContaining([expect.objectContaining({
-          set: { efforts: ['high'] }, recommendedHints: expect.arrayContaining([hint]), recommended: true,
-        })]) }),
-      })]),
+      items: [
+        { unset: ['model', 'minEffort', 'maxEffort'] },
+        { set: { model: 'fixture-model' }, children: { items: [
+          { unset: ['minEffort', 'maxEffort'] },
+          { set: { minEffort: 'high', maxEffort: 'high' }, recommendedHints: expect.arrayContaining([hint]), recommended: true },
+        ] } },
+      ],
     });
     const scalar = await run([...config, 'suggestions', pluginId, `${field}.candidates.0.model`, '--platform', 'codex']);
     expect(scalar).toMatchObject({
       kind: 'scalar', provider: 'executor-models', providerPluginId: guide, status: 'ok',
       items: [expect.objectContaining({ value: 'fixture-model', source: 'configured' })],
     });
-    const effortSet = await run([...config, 'suggestions', pluginId, `${field}.candidates.0.efforts`, '--platform', 'codex']);
-    expect(effortSet).toMatchObject({
-      kind: 'set', provider: 'executor-efforts', providerPluginId: guide, status: 'ok',
-      items: [expect.objectContaining({ value: 'high', source: 'configured' })],
+    for (const bound of ['minEffort', 'maxEffort']) {
+      const effort = await run([...config, 'suggestions', pluginId, `${field}.candidates.0.${bound}`, '--platform', 'codex']);
+      expect(effort).toMatchObject({
+        kind: 'scalar', provider: 'executor-effort', providerPluginId: guide, status: 'ok',
+        items: [{ value: 'high', source: 'configured' }],
+      });
+    }
+  }
+  // Apply each consumer once, then check the installed rows and all eight fragment slots.
+  for (const pluginId of [guide, explorer, advisor, orchestrate, workflow]) {
+    const applied = await run([...config, 'apply', pluginId, '--context', 'user', '--platform', 'codex', '--yes']);
+    expect(applied).toMatchObject({ apply: { state: 'succeeded' } });
+  }
+  const installedFile = (pluginId: string, relative: string) => {
+    const name = pluginId.split('/')[1];
+    const roots = [...runtime.packageRoots].filter(([id]) => id.startsWith(`${name}@`));
+    expect(roots).toHaveLength(1);
+    return fs.readFile(path.join(roots[0]![1], 'skills', relative), 'utf8');
+  };
+  const selection = await installedFile(guide, 'spawn-subagent/references/executor-selection.md');
+  expect(selection).toContain('`external-defaultpool` | `fixture-model` | `high`');
+  expect(selection).toContain('Review only');
+  const fragments = [
+    [explorer, 'explore-facts/SKILL.md', 'explorePool', 'fast'],
+    [advisor, 'consult-advisor/SKILL.md', 'advisorPool', 'frontier'],
+    [orchestrate, 'orchestrate-swarm/SKILL.md', 'swarmPool', 'standard'],
+    [orchestrate, 'orchestrate-arena/SKILL.md', 'arenaPool', 'strong'],
+    [orchestrate, 'orchestrate-arena/SKILL.md', 'arenaJudgePool', 'frontier'],
+    [workflow, 'dev-verify/SKILL.md', 'verifyPool', 'standard'],
+    [workflow, 'dev-review/SKILL.md', 'reviewPool', 'strong'],
+    [workflow, 'dev-review/references/adversarial-interrogate.md', 'reviewPool', 'frontier'],
+  ] as const;
+  const readFragments = () => Promise.all(fragments.map(([pluginId, file]) => installedFile(pluginId, file)));
+  const materialized = await readFragments();
+  for (const [index, [, file, field, tier]] of fragments.entries()) {
+    const text = materialized[index]!;
+    expect(text, file).not.toContain('{{aw.fragment:');
+    const row = `\`${external(field).executor}\` | \`fixture-model\` | \`high\``;
+    expect(text, file).toContain(row);
+    // Both Arena slots share one file. Check the first tier following this row.
+    expect(text.slice(text.indexOf(row)).match(/目标档位：`([a-z]+)`/u)?.[1], field).toBe(tier);
+  }
+  // A profile update must reach spawn-subagent without rebuilding any fragment consumer.
+  const modelProfiles = [{ id: 'fixture-model', tiers: ['strong'], minEffort: 'medium', maxEffort: 'high', strengths: 'Fixture review' }];
+  await run(set(guide, 'modelProfiles', modelProfiles));
+  for (const platform of ['codex', 'claude']) {
+    expect(await get(guide, 'modelProfiles', platform)).toMatchObject({
+      fields: [{ key: 'modelProfiles', effectiveValue: modelProfiles, sourceLayer: 'common' }],
     });
   }
-  // Applying explorePool rematerializes explore-facts via cross-plugin fragments,
-  // whereas updating agent-subagent.budgetProfile does not cascade to downstream plugins.
-  const [, exploreRoot] = [...runtime.packageRoots].find(([id]) => id.startsWith('agent-explore@'))!;
-  const exploreSkillPath = path.join(exploreRoot, 'skills', 'explore-facts', 'SKILL.md');
-  await run([...config, 'apply', explorer, '--context', 'user', '--platform', 'codex', '--yes']);
-  const materializedExplore = await fs.readFile(exploreSkillPath, 'utf8');
-  expect(materializedExplore).toContain('`external-explorepool`');
-  expect(materializedExplore).toContain('`fixture-model`');
-  expect(materializedExplore).not.toContain('{{aw.fragment:');
+  // Both profiles are enabled for reading, but only Codex has installed outputs.
+  const profileApply = await run<{ apply: Pick<LifecycleData, 'nodeResults'> }>([
+    ...config, 'apply', guide, '--context', 'user', '--platform', 'codex', '--yes',
+  ]);
+  expect(profileApply).toMatchObject({ configWrite: 'notStarted', apply: { state: 'succeeded' } });
+  // Standalone apply prepares the full graph when the command snapshot changes.
+  expect(profileApply.apply.nodeResults).toHaveLength(names.length);
+  expect(profileApply.apply.nodeResults).toEqual(expect.arrayContaining(names.map((name) =>
+    expect.objectContaining({
+      pluginId: `staged/${name}`, target: 'codex', execution: name === 'agent-subagent' ? 'applied' : 'no-op',
+    }))));
+  const guideSkill = await installedFile(guide, 'spawn-subagent/SKILL.md');
+  const guideSelection = await installedFile(guide, 'spawn-subagent/references/executor-selection.md');
+  expect(guideSkill).not.toContain('### 全局模型画像');
+  expect(guideSelection).toContain('| `fixture-model` | `strong` | `medium..high` | Fixture review |');
+  expect(await readFragments()).toEqual(materialized);
+  const codexProfiles = [{ id: 'host-model', minEffort: 'medium' }];
+  expect(await run([...set(guide, 'modelProfiles', codexProfiles, 'codex'), '--apply', '--yes'])).toMatchObject({
+    configWrite: 'succeeded', apply: { state: 'succeeded', nodeResults: [{ pluginId: guide, target: 'codex', execution: 'applied' }] },
+  });
+  expect(await get(guide, 'modelProfiles', 'codex')).toMatchObject({
+    fields: [{ storedValue: codexProfiles, effectiveValue: codexProfiles, sourceLayer: 'platform' }],
+  });
+  expect(await get(guide, 'modelProfiles', 'claude')).toMatchObject({
+    fields: [{ effectiveValue: modelProfiles, sourceLayer: 'common' }],
+  });
+  const overriddenSkill = await installedFile(guide, 'spawn-subagent/SKILL.md');
+  const overriddenSelection = await installedFile(guide, 'spawn-subagent/references/executor-selection.md');
+  expect(overriddenSkill).not.toContain('### 全局模型画像');
+  expect(overriddenSelection).toContain('| `host-model` | `>=medium` |');
+  expect(overriddenSelection).not.toContain('Fixture review');
+  expect(await readFragments()).toEqual(materialized);
   const budgetApply = await run<{ apply?: { state?: string; nodeResults?: Array<{ pluginId: string }> } }>([
     ...set(guide, 'budgetProfile', 'economy', 'codex'), '--apply', '--yes',
   ]);
   expect(budgetApply.apply?.state).toBe('succeeded');
   expect(budgetApply.apply?.nodeResults?.map((node) => node.pluginId)).toEqual([guide]);
-  expect(await fs.readFile(exploreSkillPath, 'utf8')).toBe(materializedExplore);
+  expect(await readFragments()).toEqual(materialized);
   // The common layer exposes the same provider for external rows, while a
   // native row has no editable targets until the platform is specified.
   const commonExternal = await run([...config, 'suggestions', advisor, 'advisorPool.candidates.0']);

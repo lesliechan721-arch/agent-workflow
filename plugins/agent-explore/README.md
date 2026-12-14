@@ -31,14 +31,14 @@ aw plugin install agent-explore --scope user
 
 ## 候选池配置（零必填，支持 `common` 跨平台共享）
 
-零配置即可开箱使用（固定偏向 `fast` 档位低冷启动选型，并按检索复杂度自适应推理强度：常规检索定位偏轻，跨多源高歧义或冲突核对偏重）。如需指定专属探索成员，仅需配置 1 个可选对象字段（支持在 `common` 跨平台共享，仅给 `native` 精确锁模型或强度时在目标平台层配置）：
+零配置即可开箱使用（目标档位 `fast`，并按检索复杂度在基线上微调推理强度：常规检索定位偏轻，跨多源高歧义或冲突核对偏重）。如需指定专属探索成员，仅需配置 1 个可选对象字段（支持在 `common` 跨平台共享，仅给 `native` 精确锁模型或上下限时在目标平台层配置）：
 
 - `explorePool`：可选统一候选池对象 `{ scope: "strict" | "prefer", candidates: CandidateEntry[1..16] }`。
-  - 每条候选支持 `{ executor?, model?, tiers?, efforts?, useWhen? }`，可用 `tiers`（4 档集合：`fast`/`standard`/`strong`/`frontier`）、`efforts`（推理强度集合：单选锁定、多选自适应）与 `useWhen` 区分“常规大范围扫描”与“多源高歧义深查”；非匹配场景将直接排除该条目，留空 `tiers`/`useWhen` 为全场景通用候选；
-  - `scope: "strict"`（推荐）完全封闭——仅限池内候选，绝不溢出池外，全池不可用时停报缺口（需故障兜底宿主可在池内显式加入 `{ "executor": "native", "useWhen": "外部不可用时兜底" }`）；
+  - 每条候选支持 `{ executor?, model?, minEffort?, maxEffort?, useWhen? }`：列入即授权，**不会因 `agent-subagent` 全局 `modelProfiles.tiers` 不含 `fast` 而被排除**（可直接放入 `strong`/`frontier` 模型实现高配低用）；`minEffort`/`maxEffort` 按侧覆写画像约束（同值即锁定单一强度）；`useWhen` 仅用于区分执行器、场景或故障兜底，留空为全场景通用候选；
+  - `scope: "strict"`（推荐）完全封闭——仅限池内候选，绝不溢出池外，全池不可用或全被 `useWhen` 排除时停报缺口（需故障兜底宿主可在池内显式加入 `{ "executor": "native", "useWhen": "外部不可用时兜底" }`）；
   - `scope: "prefer"` 支持部分定制——优先匹配池内候选，无适用项或候选离线时落入基座策略补位。
 
-> **跨技能共用建议**：如果希望 `explore-facts` 与其它技能发起的只读调查统一使用同一探索模型，优先在 `agent-subagent` 的 `defaultPool` 中配置通用快查/只读候选，此处保持 `explorePool` 留空即可；仅当需要为 `explore-facts` 单独锁死封闭边界（`scope: "strict"`）或指定独立模型时再配置 `explorePool`。
+> **跨技能共用建议**：如果希望 `explore-facts` 与其它技能发起的只读调查统一使用同一探索模型，优先在 `agent-subagent` 的 `modelProfiles` 标注 `tiers: ["fast"]`（按需设 `minEffort` 保底）并在 `defaultPool` 配置该候选，此处保持 `explorePool` 留空即可；仅当需要为 `explore-facts` 单独锁死封闭边界（`scope: "strict"`）或指定独立模型（含高配低用）时再配置 `explorePool`。
 
 ## 升级说明（`0.2.0 → 0.3.0`）
 

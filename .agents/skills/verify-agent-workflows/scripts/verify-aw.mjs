@@ -2242,8 +2242,8 @@ async function runSubagentV8(ctx) {
     const genericNativeRules = {
       modelsPolicy: 'override',
       models: [
-        { id: 'generic-fast-model', routingScope: 'auto', tiers: ['fast'] },
-        { id: 'legacy-*', routingScope: 'disabled', description: 'Generic disabled test rule' },
+        { id: 'generic-fast-model', routingScope: 'auto' },
+        { id: 'legacy-*', routingScope: 'disabled', reason: 'Generic disabled test rule' },
       ],
     };
     execAw('V09a1-generic-config-set-executors', [
@@ -2405,8 +2405,8 @@ async function runSubagentV8(ctx) {
     const explorePoolConfig = {
       scope: 'strict',
       candidates: [
-        { executor: 'probe-v8', tiers: ['fast'] },
-        { executor: 'native', tiers: ['fast'] },
+        { executor: 'probe-v8', minEffort: 'low', maxEffort: 'medium' },
+        { executor: 'native', minEffort: 'medium' },
       ],
     };
     execAw('V09c1-explore-config-set-generic-pool', [

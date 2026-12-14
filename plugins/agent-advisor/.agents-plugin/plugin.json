@@ -70,7 +70,7 @@
       "advisorPool": {
         "type": "object",
         "title": "顾问候选池",
-        "description": "可选。留空沿用 agent-subagent 基座策略与自省选型（默认偏向 frontier 档位，按决策代价自适应推理强度）；配置后须明确边界（prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
+        "description": "可选。留空沿用 agent-subagent 基座策略与自省选型（目标档位为 frontier，按决策代价自适应推理强度）；配置后须明确边界（prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
         "properties": {
           "scope": {
             "$ref": "agent-subagent#/config/definitions/poolScope"
@@ -78,7 +78,7 @@
           "candidates": {
             "type": "array",
             "title": "候选列表",
-            "description": "优先按 tiers 与适用条件匹配，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
+            "description": "优先按适用条件和模型专长匹配，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
             "required": true,
             "items": {
               "$ref": "agent-subagent#/config/definitions/candidateEntry",
@@ -137,8 +137,8 @@
       "params": {
         "poolKey": "advisorPool",
         "lead": "选定独立顾问方案",
-        "defaultGuidance": "偏向 `frontier`",
-        "effortGuidance": "局部可逆或单点复核偏轻，不可逆或高返工核心拍板偏重",
+        "targetTier": "frontier",
+        "effortGuidance": "常规独立判断保持基线；不可逆全局拍板或高争议连败破局偏重",
         "noneEnding": "，席位与边界如下："
       }
     }
@@ -148,20 +148,16 @@
       "capabilities": [
         "aw.plugin-config.v5",
         "aw.plugin-config-array.v1",
-        "aw.plugin-config-set.v1",
-        "aw.plugin-config-set-suggestions.v1",
         "aw.plugin-config-value-ref.v1",
         "aw.plugin-config-cross-plugin-value-ref.v1",
         "aw.plugin-config-summary.v1",
         "aw.plugin-config-summary.v2",
         "aw.plugin-config-summary.v3",
-        "aw.plugin-config-summary.v4",
         "aw.plugin-config-suggestions.v2",
         "aw.plugin-config-nested-object-variants.v1",
         "aw.plugin-config-nested-object-suggestions.v1",
         "aw.plugin-config-platform-only.v2",
         "aw.plugin-config-platform-only.v3",
-        "aw.plugin-config-platform-only.v4",
         "aw.plugin-config-clears-on-change.v1",
         "aw.plugin-config-ref-override.v1",
         "aw.plugin-config-cross-plugin-ref.v1",

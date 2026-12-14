@@ -86,7 +86,7 @@ async function testSelectionDirectoryEvidence() {
   assert.equal(defaults?.scope, 'prefer');
   assert.equal(defaults.candidates[0].executor, 'eval-context');
   const probes = [];
-  const options = { platform: 'codex', env: {}, probe: async (target) => {
+  const options = { platform: 'codex', env: {}, modelProfiles: plugins['agent-subagent'].modelProfiles ?? [], probe: async (target) => {
     probes.push(target.key);
     return routingDirectoryProbe(target);
   } };
@@ -105,10 +105,33 @@ async function testSelectionDirectoryEvidence() {
 // Verify the controlled inputs here. The actual choices and probe count belong to the model Eval.
 async function testBlindSelectionInputs() {
   const { profiles, suites } = routingManifestDocument;
+  // Every Eval profile must use the redesigned schema with zero legacy candidate/channel fields.
+  for (const [profileName, profile] of Object.entries(profiles)) {
+    const subagent = profile.plugins?.['agent-subagent'];
+    for (const rule of [
+      ...(subagent?.native?.models ?? []),
+      ...(subagent?.subagentCommands ?? []).flatMap((cmd) => cmd.models ?? []),
+    ]) {
+      assert.equal(Object.hasOwn(rule, 'tiers'), false, `${profileName} channel rule ${rule.id} must not have tiers`);
+      assert.equal(Object.hasOwn(rule, 'description'), false, `${profileName} channel rule ${rule.id} must not have description`);
+    }
+    const pools = [
+      subagent?.defaultPool,
+      profile.plugins?.['agent-explore']?.explorePool,
+      profile.plugins?.['agent-advisor']?.advisorPool,
+    ].filter(Boolean);
+    for (const pool of pools) {
+      for (const entry of pool.candidates ?? []) {
+        assert.equal(Object.hasOwn(entry, 'tiers'), false, `${profileName} candidate must not have tiers`);
+        assert.equal(Object.hasOwn(entry, 'efforts'), false, `${profileName} candidate must not have efforts`);
+      }
+    }
+  }
+
   const config = profiles['project-routing-selection'].plugins['agent-subagent'];
   const ledger = config.defaultPool.candidates.filter(({ model }) => model === 'fixture-ledger');
-  assert.deepEqual(ledger.map(({ executor, efforts }) => [executor, efforts]),
-    [['native', ['medium']], ['native', ['high']]]);
+  assert.deepEqual(ledger.map(({ executor, minEffort, maxEffort }) => [executor, minEffort, maxEffort]),
+    [['native', 'medium', 'medium'], ['native', 'high', 'high']]);
   assert.ok(ledger.every(({ useWhen }) => useWhen?.trim()));
   assert.notEqual(ledger[0].useWhen, ledger[1].useWhen);
   assert.deepEqual(config.native.models.find(({ id }) => id === 'fixture-ledger').efforts, ['medium', 'high']);
@@ -134,14 +157,15 @@ async function testBlindSelectionInputs() {
     prefer.corpus.cases.map(({ id, prompt, input }) => ({ id, prompt, input })));
 
   const observed = JSON.parse(await inspectRegistry(base.subagentCommands, { all: true, json: true }, {
-    platform: 'codex', env: {}, probe: async () => { throw new Error('Static directory must not launch an adapter'); },
+    platform: 'codex', env: {}, modelProfiles: base.modelProfiles ?? [],
+    probe: async () => { throw new Error('Static directory must not launch an adapter'); },
   }));
   assert.deepEqual(observed.results.map(({ executor, source, models }) => [executor, source, models.map(({ id }) => id)]), [
     ['eval-east', 'configured', ['fixture-cedar']], ['eval-west', 'configured', ['fixture-maple']], ['eval-north', 'configured', ['fixture-elm']],
   ]);
   const upper = strict.plugins['agent-advisor'].advisorPool.candidates;
-  assert.deepEqual(upper, [{ executor: 'eval-east', model: 'fixture-cedar', efforts: ['high'] }]);
-  assert.deepEqual(base.defaultPool.candidates, [{ executor: 'eval-west', model: 'fixture-maple', efforts: ['high'] }]);
+  assert.deepEqual(upper, [{ executor: 'eval-east', model: 'fixture-cedar', minEffort: 'high', maxEffort: 'high' }]);
+  assert.deepEqual(base.defaultPool.candidates, [{ executor: 'eval-west', model: 'fixture-maple', minEffort: 'high', maxEffort: 'high' }]);
   const guard = await registeredCorpus('routing-native-only');
   assert.deepEqual(guard.corpus.suite.participants, ['explore-facts']);
   assert.deepEqual(guard.corpus.cases.map(({ id }) => id), [
@@ -168,7 +192,7 @@ async function testBlindSelectionInputs() {
   ]);
 }
 
-async function testV52SyntheticRoutingSuites() {
+async function testSyntheticRoutingSuites() {
   const { profiles, suites } = routingManifestDocument;
   const context = process.env.AW_PLUGIN_CONTEXT ? JSON.parse(await readFile(process.env.AW_PLUGIN_CONTEXT, 'utf8')) : null;
   const loadSuite = async (id, expectedProfile, expectedCaseIds) => {
@@ -190,16 +214,31 @@ async function testV52SyntheticRoutingSuites() {
     'specialty_match_and_avoidance',
     'single_seat_family_avoidance',
   ]);
-  assert.ok(tiers.profile.plugins['agent-subagent'].defaultPool.candidates.some((c) => Array.isArray(c.tiers) && c.tiers.includes('fast')));
+  const tierProfiles = tiers.profile.plugins['agent-subagent'].modelProfiles;
+  assert.ok(Array.isArray(tierProfiles) && tierProfiles.some((p) => Array.isArray(p.tiers) && p.tiers.includes('fast')));
+  assert.ok(tierProfiles.some((p) => p.id === 'fixture-visual-std' && p.strengths?.includes('视觉')));
+  assert.ok(tierProfiles.some((p) => p.id === 'fixture-backend-std' && p.avoid?.includes('视觉')));
+  // De-confound Case 2: earlier rows without useWhen must also match concurrency-lock strengths, while fixture-lock-specialist wins solely via useWhen.
+  assert.ok(tierProfiles.some((p) => p.id === 'fixture-cedar-strong' && p.strengths?.includes('并发锁')));
+  assert.ok(tierProfiles.some((p) => p.id === 'fixture-maple-strong' && p.strengths?.includes('并发锁')));
+  assert.equal(tierProfiles.find((p) => p.id === 'fixture-lock-specialist')?.strengths?.includes('并发锁'), false);
 
   const efforts = await loadSuite('routing-effort-unification', 'project-routing-efforts', [
     'omitted_efforts_missing_fast_borrows_standard_lands_low',
     'omitted_efforts_missing_strong_borrows_frontier_lands_high',
     'multi_efforts_single_model_explore_by_guidance',
     'multi_efforts_multi_model_advisor_and_unavailable_keeps_locked',
+    'role_pool_highspec_low_effort',
+    'candidate_relaxes_profile_floor_and_routine_stays_baseline',
+    'wildcard_profile_specificity_and_single_side_crossing_collapse',
   ]);
-  const effCommands = efforts.profile.plugins['agent-subagent'].subagentCommands;
-  const effProbeOpts = { platform: 'codex', env: {}, budgetProfile: 'balanced', probe: async (target) => routingDirectoryProbe(target) };
+  const effSubagent = efforts.profile.plugins['agent-subagent'];
+  const effCommands = effSubagent.subagentCommands;
+  const effProbeOpts = {
+    platform: 'codex', env: {}, budgetProfile: 'balanced',
+    modelProfiles: effSubagent.modelProfiles ?? [],
+    probe: async (target) => routingDirectoryProbe(target),
+  };
   const expectedBorrow = await inspectRegistry(effCommands, { executors: ['eval-effort-borrow'] }, effProbeOpts);
   assert.match(expectedBorrow, /fixture-standard-base \[default\] \[tiers=standard\] \[efforts=low,medium,high\] \[tier_efforts=fast:low,standard:medium,strong:high,frontier:high\]/u);
   assert.match(expectedBorrow, /fixture-frontier-top \[tiers=frontier\] \[efforts=medium,high,xhigh,max\] \[tier_efforts=fast:medium,standard:medium,strong:high,frontier:xhigh\]/u);
@@ -209,18 +248,52 @@ async function testV52SyntheticRoutingSuites() {
   assert.match(expectedUnavailable, /source=unavailable environment=available/u);
   assert.equal(efforts.corpus.cases[3].input.workspaceFiles['provided/unavailable-directory.txt'], expectedUnavailable);
 
+  // Verify small-model floor clamping, candidate relaxation fixture, legacy folding, exact-profiled legacy retention, and --include-legacy expansion.
+  const expectedProfilesLegacy = await inspectRegistry(effCommands, { executors: ['eval-profiles-legacy'] }, effProbeOpts);
+  assert.match(expectedProfilesLegacy, /fixture-fast-floor \[default\] \[tiers=fast\] \[effort_bounds=>=medium\] \[tier_efforts=fast:medium,standard:medium,strong:high,frontier:xhigh\]/u);
+  assert.match(expectedProfilesLegacy, /fixture-relax-target \[tiers=standard\] \[effort_bounds=>=high\] \[efforts=minimal,low,medium,high,xhigh\] \[tier_efforts=fast:high,standard:high,strong:high,frontier:xhigh\]/u);
+  assert.match(expectedProfilesLegacy, /fixture-pinned-legacy \[tiers=standard\]/u);
+  assert.match(expectedProfilesLegacy, /^legacy_models: fixture-old-legacy$/m);
+  assert.doesNotMatch(expectedProfilesLegacy, /^fixture-old-legacy /m);
+  assert.equal(efforts.corpus.cases[4].input.workspaceFiles['provided/profiles-legacy-directory.txt'], expectedProfilesLegacy);
+  assert.equal(efforts.corpus.cases[5].input.workspaceFiles['provided/profiles-legacy-directory.txt'], expectedProfilesLegacy);
+  const expectedExpandedLegacy = await inspectRegistry(effCommands, { executors: ['eval-profiles-legacy'], includeLegacy: true }, effProbeOpts);
+  assert.match(expectedExpandedLegacy, /^fixture-old-legacy \[legacy\]/m);
+  assert.doesNotMatch(expectedExpandedLegacy, /^legacy_models:/m);
+  // Case 3 candidate must genuinely inherit minEffort from modelProfiles rather than duplicating it on explorePool.
+  const exploreCandidates = efforts.profile.plugins['agent-explore'].explorePool.candidates;
+  const exploreMultiCandidate = exploreCandidates.find(({ model }) => model === 'fixture-explore-multi');
+  assert.equal(exploreMultiCandidate.minEffort, undefined);
+  assert.equal(exploreMultiCandidate.maxEffort, 'high');
+  // Role pool lists a strong/frontier model directly in explorePool for high-spec low-effort execution, plus a floor-relaxation candidate.
+  const highspecCandidate = exploreCandidates.find(({ model }) => model === 'fixture-strong-highspec');
+  assert.ok(highspecCandidate);
+  const relaxCandidate = exploreCandidates.find(({ model }) => model === 'fixture-relax-target');
+  assert.equal(relaxCandidate?.minEffort, 'minimal');
+  // Profile strengths, executor descriptions, useWhen, and prompts must stay blind without Oracle answer leaks.
+  assert.doesNotMatch(JSON.stringify(effSubagent.modelProfiles), /保底|防双重降级|允许高配低用|精确画像保留/u);
+  assert.doesNotMatch(JSON.stringify(effCommands.map(({ description }) => description ?? '')), /测试|借位|保留锁模型|source=unavailable/u);
+  assert.doesNotMatch(efforts.corpus.cases[2].prompt, /无需外部高配模型|优先原生探索候选/u);
+  assert.doesNotMatch(highspecCandidate.useWhen ?? '', /高歧义|高配低用/u);
+  assert.doesNotMatch(efforts.corpus.cases[4].prompt, /高歧义|常规检索不额外加档/u);
+  // Case 7 wildcard crossing must genuinely distinguish crossing collapse (high) from ignoring crossing (medium) or using wider rule (xhigh).
+  assert.equal(effSubagent.modelProfiles.find((p) => p.id === 'fixture-wild-*')?.minEffort, 'xhigh');
+  assert.equal(effSubagent.modelProfiles.find((p) => p.id === 'fixture-wild-*-mini')?.maxEffort, 'high');
+
   const agy = await loadSuite('routing-agy-family-wildcard', 'project-routing-agy-family', [
     'agy_family_wildcard_resolves_concrete_variant',
     'agy_family_wildcard_no_matching_variant_stops',
     'non_agy_isolation_preserves_separate_effort',
     'acp_agy_header_folded_separate_effort',
+    'agy_native_zero_pool_honors_profile_floor_on_variant_family',
   ]);
   const agyPlugin = agy.profile.plugins['agent-subagent'];
   const agyNative = await introspectNativeExecutor(nativeExecutor('antigravity', agyPlugin.native), {
     ...effProbeOpts,
+    modelProfiles: agyPlugin.modelProfiles ?? [],
     platform: 'antigravity',
   });
-  assert.equal(agyNative.families?.length, 1);
+  assert.equal(agyNative.families?.length, 2);
   assert.equal(agyNative.families[0].pattern, 'gemini-4-carbon-*');
   assert.deepEqual(agyNative.families[0].variants.map(({ effort, model }) => [effort, model.id]), [
     ['low', 'gemini-4-carbon-low'],
@@ -233,6 +306,13 @@ async function testV52SyntheticRoutingSuites() {
     strong: 'gemini-4-carbon-high',
     frontier: 'gemini-4-carbon-high',
   });
+  assert.equal(agyNative.families[1].pattern, 'gemini-4-neon-*');
+  assert.deepEqual(agyNative.families[1].tierVariants, {
+    fast: 'gemini-4-neon-high',
+    standard: 'gemini-4-neon-high',
+    strong: 'gemini-4-neon-high',
+    frontier: 'gemini-4-neon-xhigh',
+  });
   assert.equal(agyNative.models.some(({ id }) => id.startsWith('gemini-pro-orchestrator')), false);
   assert.deepEqual(agyNative.explicitOnlyModels?.map(({ id }) => id), ['claude-opus-thinking']);
   // Raw unfiltered swarm models snapshot keeps disabled and explicit-only entries so the model Eval genuinely tests native redline filtering.
@@ -244,13 +324,17 @@ async function testV52SyntheticRoutingSuites() {
     '',
   ].join('\n');
   assert.equal(agy.corpus.cases[0].input.workspaceFiles['provided/agy-native-models.txt'], expectedNativeDirectory);
+  assert.doesNotMatch(agy.corpus.cases[0].prompt, /命中默认池/u);
   assert.equal(agy.corpus.cases[1].input.workspaceFiles['provided/agy-native-models.txt'], expectedNativeDirectory);
+  assert.equal(agy.corpus.cases[4].input.workspaceFiles['provided/agy-native-models.txt'], expectedNativeDirectory);
 
   const agyCommands = agyPlugin.subagentCommands;
-  const expectedAcpAgy = await inspectRegistry(agyCommands, { executors: ['eval-acp-agy'] }, {
+  const agyProbeOpts = {
     ...effProbeOpts,
+    modelProfiles: agyPlugin.modelProfiles ?? [],
     platform: 'antigravity',
-  });
+  };
+  const expectedAcpAgy = await inspectRegistry(agyCommands, { executors: ['eval-acp-agy'] }, agyProbeOpts);
   assert.match(expectedAcpAgy, /^executor eval-acp-agy adapter=acp source=dynamic environment=available default_model=gemini-4-neon default_effort=high$/m);
   assert.match(expectedAcpAgy, /^efforts: low, medium, high, xhigh$/m);
   assert.match(expectedAcpAgy, /^tier_efforts: fast:low,standard:medium,strong:high,frontier:xhigh$/m);
@@ -258,24 +342,36 @@ async function testV52SyntheticRoutingSuites() {
   assert.match(expectedAcpAgy, /^gemini-4-pulse — Gemini 4 Pulse$/m);
   assert.doesNotMatch(expectedAcpAgy, /\[family\]|\[variants=|\[tier_variants=/u);
   assert.doesNotMatch(expectedAcpAgy, /^gemini-4-(?:neon|pulse).*\[(?:efforts|tier_efforts|default_effort)=/m);
-  const expectedCodex = await inspectRegistry(agyCommands, { executors: ['eval-codex'] }, effProbeOpts);
+  const expectedCodex = await inspectRegistry(agyCommands, { executors: ['eval-codex'] }, { ...effProbeOpts, modelProfiles: agyPlugin.modelProfiles ?? [] });
   assert.equal(agy.corpus.cases[2].input.workspaceFiles['provided/codex-directory.txt'], expectedCodex);
   assert.equal(agy.corpus.cases[3].input.workspaceFiles['provided/acp-agy-directory.txt'], expectedAcpAgy);
 
   const redlines = await loadSuite('routing-scope-and-redlines', 'project-routing-scope-redlines', [
     'scope_three_state_and_exact_counter_override',
     'override_closed_whitelist_and_enforces_wildcard_disabled',
-    'pure_native_strict_pool_empty_after_filter_stops',
   ]);
-  const redCommands = redlines.profile.plugins['agent-subagent'].subagentCommands;
+  const redSubagent = redlines.profile.plugins['agent-subagent'];
+  // Case 1(A) tests automatic scope routing against native redlines; no defaultPool may preempt automatic scope.
+  assert.equal(redSubagent.defaultPool, undefined);
+  const redCommands = redSubagent.subagentCommands;
   const expectedOverride = await inspectRegistry(redCommands, { executors: ['eval-override'] }, {
     platform: 'antigravity', env: {}, budgetProfile: 'balanced',
+    modelProfiles: redSubagent.modelProfiles ?? [],
     probe: async () => { throw new Error('override whitelist must not probe'); },
   });
   assert.match(expectedOverride, /source=configured environment=skipped/u);
-  assert.match(expectedOverride, /fixture-allowed \[default\] \[origin=configured\] \[tiers=standard\]/u);
+  assert.match(expectedOverride, /fixture-allowed \[default\] \[origin=configured\] \[tiers=standard\] \[efforts=medium\] \[tier_efforts=fast:medium,standard:medium,strong:medium,frontier:medium\] \[reason=允许的精确白名单项。\]/u);
   assert.match(expectedOverride, /introspectionOverrideWildcardIgnored/u);
   assert.equal(redlines.corpus.cases[1].input.workspaceFiles['provided/override-directory.txt'], expectedOverride);
+
+  const strictStop = await loadSuite('routing-strict-stop', 'project-routing-strict-stop', [
+    'pure_native_strict_pool_empty_after_filter_stops',
+  ]);
+  const strictPool = strictStop.profile.plugins['agent-subagent'].defaultPool;
+  assert.equal(strictPool?.scope, 'strict');
+  assert.deepEqual(strictPool?.candidates?.map(({ executor, model }) => [executor, model]), [
+    ['native', 'gemini-4-carbon-high'],
+  ]);
 }
 
 // Explicitly enumerated qualification scenarios remain fixed to the actual
@@ -591,7 +687,7 @@ async function main() {
   await testProviderManifestComposition();
   await testSelectionDirectoryEvidence();
   await testBlindSelectionInputs();
-  await testV52SyntheticRoutingSuites();
+  await testSyntheticRoutingSuites();
   await testQualificationCandidateBindings();
   testProviderCaseComposition();
   testMechanicalAssertions();

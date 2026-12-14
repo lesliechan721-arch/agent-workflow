@@ -70,13 +70,14 @@ else console.log(JSON.stringify({ protocolVersion: 8, type: 'introspection', sta
         { key: 'stalled', adapter: 'plugin', plugin: pluginSelector, subcommand: 'inspect', models: [{ id: 'fixture-static' }] },
       ] },
       profile: { type: 'object', additionalProperties: false, suggestions: {
-        provider: 'executor-model-profile', dependsOn: ['executor'], targets: ['model', 'efforts'], hint: 'strong',
+        provider: 'executor-model-profile', dependsOn: ['executor'], targets: ['model', 'minEffort', 'maxEffort'], hint: 'strong',
       }, properties: {
         executor: { type: 'string' }, model: { type: 'string', suggestions: { provider: 'executor-models', dependsOn: ['executor'] } },
-        efforts: { type: 'set', items: { type: 'string' }, suggestions: { provider: 'executor-efforts', dependsOn: ['executor', 'model'] } },
+        minEffort: { type: 'string', suggestions: { provider: 'executor-effort', dependsOn: ['executor', 'model'] } },
+        maxEffort: { type: 'string', suggestions: { provider: 'executor-effort', dependsOn: ['executor', 'model'] } },
       } },
     } };
-    manifest.requires = { aw: { capabilities: ['aw.plugin-config.v5', 'aw.plugin-config-set.v1', 'aw.plugin-config-suggestions.v1'] } };
+    manifest.requires = { aw: { capabilities: ['aw.plugin-config.v5', 'aw.plugin-config-suggestions.v2'] } };
   });
   const previous = await readCatalogSourcesConfigSnapshot(testEnv);
   await replaceCatalogSourcesConfig({ env: testEnv, expectedDigest: previous.digest, config: {
@@ -98,11 +99,11 @@ else console.log(JSON.stringify({ protocolVersion: 8, type: 'introspection', sta
   ], diagnostics: [{ code: 'introspectionTimeout' }] } });
   expect(await run(['plugin', 'config', 'suggestions', 'fixture/agent-subagent', 'profile', '--dep', 'executor=managed']))
     .toMatchObject({ status: 'success', data: { kind: 'object', status: 'ok', items: [
-      { title: '自动自省/默认', unset: ['model', 'efforts'] },
+      { title: '自动自省/默认', unset: ['model', 'minEffort', 'maxEffort'] },
       { title: 'Fixture Live', set: { model: 'fixture-live' }, source: 'dynamic', recommended: true, children: { items: [
-        { title: '沿用档位预算基线', unset: ['efforts'] },
-        { title: 'medium', set: { efforts: ['medium'] }, recommendedHints: ['fast', 'standard'] },
-        { title: 'high', set: { efforts: ['high'] }, recommended: true,
+        { title: '沿用档位预算基线', unset: ['minEffort', 'maxEffort'] },
+        { title: 'medium', set: { minEffort: 'medium', maxEffort: 'medium' }, recommendedHints: ['fast', 'standard'] },
+        { title: 'high', set: { minEffort: 'high', maxEffort: 'high' }, recommended: true,
           recommendedHints: ['strong', 'frontier'] },
       ] } },
     ] } });

@@ -88,10 +88,10 @@ aw plugin install dev-workflow --scope user
 
 插件自身 0 必填。常规切片编码、调试与调查委派直接沿用 `agent-subagent` 的路由策略与自省选型；平行扇出与多方案竞争的专属候选池在依赖插件 `agent-orchestrate` 中按需配置。
 
-`dev-workflow` 暴露 2 个可选候选池（`verifyPool` 与 `reviewPool`），均采用统一 `CandidatePool` 对象 `{ scope: "prefer" | "strict", candidates: CandidateEntry[1..16] }`（条目支持 `{ executor?, model?, tiers?, efforts?, useWhen? }`，可在 `common` 一次配置并按平台覆盖，给 `native` 精确锁模型或强度时须在目标平台层配置）：
+`dev-workflow` 暴露 2 个可选候选池（`verifyPool` 与 `reviewPool`），均采用统一 `CandidatePool` 对象 `{ scope: "prefer" | "strict", candidates: CandidateEntry[1..16] }`（条目支持 `{ executor?, model?, minEffort?, maxEffort?, useWhen? }`，可在 `common` 一次配置并按平台覆盖，给 `native` 精确锁模型或上下限时须在目标平台层配置；角色池列入即授权、不按 `modelProfiles.tiers` 排除）：
 
-- `verifyPool`：用于 `dev-verify` 独立干净上下文实测验真（偏向 `standard`，按表面专长匹配，UI/视觉核对避开纯文本模型）；留空沿用 `agent-subagent` 策略与自省选席，推荐 `scope: "prefer"`。
-- `reviewPool`：共用于 `dev-review` 常规独立视角审查（偏向 `strong`，默认择优 1 席与作者异构，支持按需多席拆分）与对抗实测（偏向 `frontier`，择优 2 席跨家族异构）；留空沿用 `agent-subagent` 策略与自省选席，推荐 `scope: "prefer"`。若设为 `strict` 且条目声明了 `tiers`，请同时覆盖 `strong` 与 `frontier` 或留空 `tiers`，避免对抗实测无可用条目；多席异构补位项请留空 `useWhen`。
+- `verifyPool`：用于 `dev-verify` 独立干净上下文实测验真（目标档位 `standard`，按 `modelProfiles` 专长与 `useWhen` 匹配，UI/视觉核对避开纯文本模型）；留空沿用 `agent-subagent` 策略与自省选席，推荐 `scope: "prefer"`。
+- `reviewPool`：共用于 `dev-review` 常规独立视角审查（目标档位 `strong`，默认择优 1 席与作者异构，支持按需多席拆分）与对抗实测（目标档位 `frontier`，择优 2 席跨家族异构）；留空沿用 `agent-subagent` 策略与自省选席，推荐 `scope: "prefer"`。多席异构补位项请留空 `useWhen`，模型专长与档位统一在 `agent-subagent` 的 `modelProfiles` 维护。
 
 所有候选池均遵循 `agent-subagent` 统一裁决优先级（任务禁外发最高，基座 `routingMode=native-only` 全局拦外部；包括本机 `generic` 在内的全部 8 个本机目标均完整保留池内外部执行器；因本插件依赖静态命令插件 `web-feedback`，不支持离线 `aw dev skill export`）。
 

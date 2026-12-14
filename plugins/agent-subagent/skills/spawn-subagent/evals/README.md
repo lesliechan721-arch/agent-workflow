@@ -102,11 +102,12 @@ aw dev eval prepare agent-subagent spawn-subagent --suite routing-native-only --
 aw dev eval prepare agent-subagent spawn-subagent --suite routing-native-bias --profile project-default --runs 1 --output /tmp/aw-eval-specs/spawn-subagent-routing-native-bias --json
 ```
 
-另有 4 组 v5.2 合成目录路由 suite 覆盖新模型政策与自适应强度合同（所有合成目录均由 `routing-evals.test.mjs` 通过真实 `inspectRegistry` 逐字校验）：
-- `routing-tiers-and-ordering`（`project-routing-tiers`）：4 档 `tiers` 硬过滤、`useWhen > tiers > 通用项` 排座、领域专长匹配与单席同级家族避让；
-- `routing-effort-unification`（`project-routing-efforts`）：按 `efforts` 形态统一强度（省略 `efforts` 缺 `fast`/`strong` 借位仍按原始档位取基线 vs 多选 `efforts` 按 `effortGuidance` 全档可达，以及 `source=unavailable` 保留锁模型）；
-- `routing-agy-family-wildcard`（`project-routing-agy-family`）：Antigravity 宿主原生未过滤 `swarm models` 目录的红线过滤与家族通配解析（不传额外推理强度参数）、无匹配变体停报，以及外部 ACP (`agy` 头部折叠) / Codex 执行器独立推理强度隔离；
-- `routing-scope-and-redlines`（`project-routing-scope-redlines`）：`routingScope` 三态、`override` 白名单封闭并保留通配 `disabled`、精确反覆盖，以及纯原生 `strict` 池全过滤停报。
+另有 5 组合成目录路由 suite 覆盖 `modelProfiles`、统一强度上下限、Antigravity 原生家族与渠道红线合同（所有合成目录均由 `routing-evals.test.mjs` 通过真实 `inspectRegistry` 逐字校验，且旧代模型折叠与 `--include-legacy` 展开由 `routing-evals.test.mjs` 与 `subagent-introspection.test.mjs` 确定性验证）：
+- `routing-tiers-and-ordering`（`project-routing-tiers`）：`defaultPool` 按 `modelProfiles.tiers` 过滤、`显式 useWhen 命中 > 专长匹配（strengths/avoid）> 通用项` 排座与单席同级家族避让；
+- `routing-effort-unification`（`project-routing-efforts`）：两步统一强度语义（无上下限缺 `fast`/`strong` 借位仍按原始档位取基线、从全局画像继承 `minEffort` + ±1 轻重微调、角色池高配低用不被 `modelProfiles.tiers` 排除、候选条目放宽画像下限重落常规档且常规探索不掉 `minimal`、重叠通配画像降序查表与单侧交叉收拢，以及 `source=unavailable` 保留锁模型）；
+- `routing-agy-family-wildcard`（`project-routing-agy-family`）：Antigravity 宿主原生未过滤 `swarm models` 目录的红线过滤与家族通配解析（不传额外推理强度参数）、无池原生自动选型遵循 `modelProfiles` 下限、无匹配变体停报，以及外部 ACP (`agy` 头部折叠) / Codex 执行器独立推理强度隔离；
+- `routing-scope-and-redlines`（`project-routing-scope-redlines`）：`routingScope` 三态、`override` 白名单封闭并保留通配 `disabled`，以及精确反覆盖；
+- `routing-strict-stop`（`project-routing-strict-stop`）：纯原生 `strict` 默认池经 `useWhen` 硬过滤后全排除停报。
 
 ## 等待与清理评估
 

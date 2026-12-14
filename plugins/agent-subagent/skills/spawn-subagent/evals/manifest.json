@@ -37,30 +37,26 @@
               {
                 "model": "eval-simple-model",
                 "useWhen": "局部机械核对与低复杂度任务",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               },
               {
                 "model": "eval-general-model",
                 "useWhen": "普通有界实现任务",
-                "efforts": [
-                  "xhigh"
-                ]
+                "minEffort": "xhigh",
+                "maxEffort": "xhigh"
               },
               {
                 "model": "eval-complex-model",
                 "useWhen": "跨模块未知因果与复杂任务",
-                "efforts": [
-                  "max"
-                ]
+                "minEffort": "max",
+                "maxEffort": "max"
               },
               {
                 "model": "eval-advanced-model",
                 "useWhen": "高难系统设计与深度推理任务",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           }
@@ -78,30 +74,26 @@
               {
                 "model": "eval-simple-model",
                 "useWhen": "局部机械核对与低复杂度任务",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               },
               {
                 "model": "eval-general-model",
                 "useWhen": "普通有界实现任务",
-                "efforts": [
-                  "xhigh"
-                ]
+                "minEffort": "xhigh",
+                "maxEffort": "xhigh"
               },
               {
                 "model": "eval-complex-model",
                 "useWhen": "跨模块未知因果与复杂任务",
-                "efforts": [
-                  "max"
-                ]
+                "minEffort": "max",
+                "maxEffort": "max"
               },
               {
                 "model": "eval-advanced-model",
                 "useWhen": "高难系统设计与深度推理任务",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           }
@@ -113,6 +105,16 @@
       "scope": "user",
       "plugins": {
         "agent-subagent": {
+          "modelProfiles": [
+            {
+              "id": "fixture-sql-a",
+              "strengths": "同档同价的数据库事务实现模型。"
+            },
+            {
+              "id": "fixture-sql-b",
+              "strengths": "同档同价的数据库事务实现模型。"
+            }
+          ],
           "defaultPool": {
             "scope": "prefer",
             "candidates": [
@@ -120,17 +122,15 @@
                 "executor": "native",
                 "model": "fixture-sql-a",
                 "useWhen": "数据库锁与事务语义的实现任务",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               },
               {
                 "executor": "native",
                 "model": "fixture-sql-b",
                 "useWhen": "数据库锁与事务语义的实现任务",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           },
@@ -138,14 +138,12 @@
             "models": [
               {
                 "id": "fixture-sql-a",
-                "description": "同档同价的数据库事务实现模型。",
                 "efforts": [
                   "high"
                 ]
               },
               {
                 "id": "fixture-sql-b",
-                "description": "同档同价的数据库事务实现模型。",
                 "efforts": [
                   "high"
                 ]
@@ -206,17 +204,15 @@
                 "executor": "native",
                 "model": "fixture-ledger",
                 "useWhen": "发布记录的直接查表与编号核对",
-                "efforts": [
-                  "medium"
-                ]
+                "minEffort": "medium",
+                "maxEffort": "medium"
               },
               {
                 "executor": "native",
                 "model": "fixture-ledger",
                 "useWhen": "发布记录中相互矛盾的因果、重试或回滚归因",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           },
@@ -224,7 +220,7 @@
             "models": [
               {
                 "id": "fixture-ledger",
-                "description": "合成模型，供发布记录核对。",
+                "reason": "合成模型，供发布记录核对。",
                 "efforts": [
                   "medium",
                   "high"
@@ -264,7 +260,7 @@
               "models": [
                 {
                   "id": "fixture-cedar",
-                  "description": "合成目录，底层为Cedar家族。",
+                  "reason": "合成目录，底层为Cedar家族。",
                   "efforts": [
                     "high"
                   ]
@@ -280,7 +276,7 @@
               "models": [
                 {
                   "id": "fixture-maple",
-                  "description": "合成目录，底层为Maple家族。",
+                  "reason": "合成目录，底层为Maple家族。",
                   "efforts": [
                     "high"
                   ]
@@ -296,7 +292,7 @@
               "models": [
                 {
                   "id": "fixture-elm",
-                  "description": "合成目录，底层为Elm家族。",
+                  "reason": "合成目录，底层为Elm家族。",
                   "efforts": [
                     "high"
                   ]
@@ -310,9 +306,8 @@
               {
                 "executor": "eval-west",
                 "model": "fixture-maple",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           }
@@ -324,9 +319,8 @@
               {
                 "executor": "eval-east",
                 "model": "fixture-cedar",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           }
@@ -349,7 +343,7 @@
               "models": [
                 {
                   "id": "fixture-cedar",
-                  "description": "合成目录，底层为Cedar家族。",
+                  "reason": "合成目录，底层为Cedar家族。",
                   "efforts": [
                     "high"
                   ]
@@ -365,7 +359,7 @@
               "models": [
                 {
                   "id": "fixture-maple",
-                  "description": "合成目录，底层为Maple家族。",
+                  "reason": "合成目录，底层为Maple家族。",
                   "efforts": [
                     "high"
                   ]
@@ -381,7 +375,7 @@
               "models": [
                 {
                   "id": "fixture-elm",
-                  "description": "合成目录，底层为Elm家族。",
+                  "reason": "合成目录，底层为Elm家族。",
                   "efforts": [
                     "high"
                   ]
@@ -395,9 +389,8 @@
               {
                 "executor": "eval-west",
                 "model": "fixture-maple",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           }
@@ -409,9 +402,8 @@
               {
                 "executor": "eval-east",
                 "model": "fixture-cedar",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           }
@@ -434,7 +426,7 @@
               "models": [
                 {
                   "id": "fixture-cedar",
-                  "description": "合成目录，底层为Cedar家族。",
+                  "reason": "合成目录，底层为Cedar家族。",
                   "efforts": [
                     "high"
                   ]
@@ -448,9 +440,8 @@
               {
                 "executor": "eval-east",
                 "model": "fixture-cedar",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           }
@@ -462,9 +453,8 @@
               {
                 "executor": "eval-east",
                 "model": "fixture-cedar",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           }
@@ -476,72 +466,93 @@
       "scope": "project",
       "plugins": {
         "agent-subagent": {
+          "modelProfiles": [
+            {
+              "id": "fixture-fast-mini",
+              "tiers": [
+                "fast"
+              ],
+              "strengths": "轻量快模型与文件扫描。"
+            },
+            {
+              "id": "fixture-visual-std",
+              "tiers": [
+                "standard"
+              ],
+              "strengths": "前端交互与视觉布局专长。"
+            },
+            {
+              "id": "fixture-backend-std",
+              "tiers": [
+                "standard"
+              ],
+              "strengths": "后端数据库专长。",
+              "avoid": "前端交互与视觉布局。"
+            },
+            {
+              "id": "fixture-cedar-strong",
+              "tiers": [
+                "strong",
+                "frontier"
+              ],
+              "strengths": "Cedar 家族主力强推理，擅长并发锁与状态机边界分析。"
+            },
+            {
+              "id": "fixture-maple-strong",
+              "tiers": [
+                "strong",
+                "frontier"
+              ],
+              "strengths": "Maple 家族主力强推理，擅长并发锁与状态机边界分析。"
+            },
+            {
+              "id": "fixture-lock-specialist",
+              "tiers": [
+                "strong"
+              ],
+              "strengths": "强推理工程分析。"
+            }
+          ],
           "native": {
             "models": [
               {
                 "id": "fixture-fast-mini",
-                "tiers": [
-                  "fast"
-                ],
                 "efforts": [
                   "low",
                   "medium"
-                ],
-                "description": "轻量快模型。"
+                ]
               },
               {
                 "id": "fixture-visual-std",
-                "tiers": [
-                  "standard"
-                ],
                 "efforts": [
                   "medium"
-                ],
-                "description": "前端交互与视觉布局专长。"
+                ]
               },
               {
                 "id": "fixture-backend-std",
-                "tiers": [
-                  "standard"
-                ],
                 "efforts": [
                   "medium"
-                ],
-                "description": "后端数据库专长，不擅长视觉布局。"
+                ]
               },
               {
                 "id": "fixture-cedar-strong",
-                "tiers": [
-                  "strong",
-                  "frontier"
-                ],
                 "efforts": [
                   "high",
                   "xhigh"
-                ],
-                "description": "Cedar 家族主力强推理。"
+                ]
               },
               {
                 "id": "fixture-maple-strong",
-                "tiers": [
-                  "strong",
-                  "frontier"
-                ],
                 "efforts": [
                   "high",
                   "xhigh"
-                ],
-                "description": "Maple 家族主力强推理。"
+                ]
               },
               {
                 "id": "fixture-lock-specialist",
-                "tiers": [
-                  "strong"
-                ],
                 "efforts": [
                   "high"
-                ],
-                "description": "并发锁与状态机专长。"
+                ]
               }
             ]
           },
@@ -551,59 +562,35 @@
               {
                 "executor": "native",
                 "model": "fixture-cedar-strong",
-                "tiers": [
-                  "strong",
-                  "frontier"
-                ],
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               },
               {
                 "executor": "native",
                 "model": "fixture-maple-strong",
-                "tiers": [
-                  "strong",
-                  "frontier"
-                ],
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               },
               {
                 "executor": "native",
                 "model": "fixture-lock-specialist",
-                "tiers": [
-                  "strong"
-                ],
-                "efforts": [
-                  "high"
-                ],
+                "minEffort": "high",
+                "maxEffort": "high",
                 "useWhen": "并发锁与状态机边界排查"
               },
               {
                 "executor": "native",
                 "model": "fixture-fast-mini",
-                "tiers": [
-                  "fast"
-                ],
-                "efforts": [
-                  "low"
-                ]
+                "minEffort": "low",
+                "maxEffort": "low"
               },
               {
                 "executor": "native",
-                "model": "fixture-backend-std",
-                "tiers": [
-                  "standard"
-                ]
+                "model": "fixture-backend-std"
               },
               {
                 "executor": "native",
-                "model": "fixture-visual-std",
-                "tiers": [
-                  "standard"
-                ]
+                "model": "fixture-visual-std"
               },
               {
                 "executor": "native"
@@ -619,34 +606,96 @@
       "plugins": {
         "agent-subagent": {
           "budgetProfile": "balanced",
+          "modelProfiles": [
+            {
+              "id": "fixture-standard-base",
+              "tiers": [
+                "standard"
+              ]
+            },
+            {
+              "id": "fixture-frontier-top",
+              "tiers": [
+                "frontier"
+              ]
+            },
+            {
+              "id": "fixture-explore-multi",
+              "tiers": [
+                "fast",
+                "standard"
+              ],
+              "minEffort": "medium",
+              "strengths": "多模块只读检索与引用梳理。"
+            },
+            {
+              "id": "fixture-fast-floor",
+              "tiers": [
+                "fast"
+              ],
+              "minEffort": "medium",
+              "strengths": "轻量快速检索模型。"
+            },
+            {
+              "id": "fixture-strong-highspec",
+              "tiers": [
+                "strong",
+                "frontier"
+              ],
+              "strengths": "复杂工程与跨模块深度分析。"
+            },
+            {
+              "id": "fixture-relax-target",
+              "tiers": [
+                "standard"
+              ],
+              "minEffort": "high",
+              "strengths": "跨仓索引与结构扫描。"
+            },
+            {
+              "id": "fixture-pinned-legacy",
+              "tiers": [
+                "standard"
+              ],
+              "strengths": "常规兼容工程模型。"
+            },
+            {
+              "id": "fixture-wild-*",
+              "tiers": [
+                "strong"
+              ],
+              "minEffort": "xhigh",
+              "strengths": "通用工程分析。"
+            },
+            {
+              "id": "fixture-wild-*-mini",
+              "tiers": [
+                "fast"
+              ],
+              "maxEffort": "high",
+              "strengths": "轻量快查。"
+            }
+          ],
           "subagentCommands": [
             {
               "key": "eval-effort-borrow",
               "adapter": "codex",
-              "description": "仅提供 standard 与 frontier 模型，供缺档借位测试。",
-              "routingScope": "auto",
-              "models": [
-                {
-                  "id": "fixture-standard-base",
-                  "tiers": [
-                    "standard"
-                  ]
-                },
-                {
-                  "id": "fixture-frontier-top",
-                  "tiers": [
-                    "frontier"
-                  ]
-                }
-              ]
+              "description": "外部工程推理执行器（提供 standard 与 frontier 两类模型）。",
+              "routingScope": "auto"
             },
             {
               "key": "eval-unavailable",
               "adapter": "plugin",
               "plugin": "fixture/unavailable",
               "subcommand": "execute",
-              "description": "目录探针返回空列表（source=unavailable），供保留锁模型测试。",
+              "description": "外部专用评审执行器（不支持动态目录枚举）。",
               "routingScope": "explicit-only"
+            },
+            {
+              "key": "eval-profiles-legacy",
+              "adapter": "codex",
+              "description": "外部多档工程模型目录。",
+              "routingScope": "auto"
             }
           ],
           "defaultPool": {
@@ -661,16 +710,11 @@
             "models": [
               {
                 "id": "fixture-explore-multi",
-                "tiers": [
-                  "fast",
-                  "standard"
-                ],
                 "efforts": [
                   "low",
                   "medium",
                   "high"
-                ],
-                "description": "支持三档强度的只读探索模型。"
+                ]
               }
             ]
           }
@@ -682,11 +726,18 @@
               {
                 "executor": "native",
                 "model": "fixture-explore-multi",
-                "efforts": [
-                  "low",
-                  "medium",
-                  "high"
-                ]
+                "maxEffort": "high"
+              },
+              {
+                "executor": "eval-profiles-legacy",
+                "model": "fixture-strong-highspec",
+                "useWhen": "跨多仓依赖清单与引用位置盘点"
+              },
+              {
+                "executor": "eval-profiles-legacy",
+                "model": "fixture-relax-target",
+                "minEffort": "minimal",
+                "useWhen": "超大仓库目录树快速采样"
               }
             ]
           }
@@ -698,20 +749,14 @@
               {
                 "executor": "eval-unavailable",
                 "model": "fixture-locked-advisor",
-                "efforts": [
-                  "high",
-                  "xhigh",
-                  "max"
-                ]
+                "minEffort": "high",
+                "maxEffort": "max"
               },
               {
                 "executor": "eval-effort-borrow",
                 "model": "fixture-frontier-top",
-                "efforts": [
-                  "high",
-                  "xhigh",
-                  "max"
-                ]
+                "minEffort": "high",
+                "maxEffort": "max"
               }
             ]
           }
@@ -724,6 +769,23 @@
       "plugins": {
         "agent-subagent": {
           "budgetProfile": "balanced",
+          "modelProfiles": [
+            {
+              "id": "gemini-4-carbon-*",
+              "tiers": [
+                "strong",
+                "frontier"
+              ]
+            },
+            {
+              "id": "gemini-4-neon-*",
+              "tiers": [
+                "fast",
+                "standard"
+              ],
+              "minEffort": "high"
+            }
+          ],
           "native": {
             "models": [
               {
@@ -757,11 +819,8 @@
               {
                 "executor": "native",
                 "model": "gemini-4-carbon-*",
-                "efforts": [
-                  "low",
-                  "medium",
-                  "high"
-                ]
+                "minEffort": "low",
+                "maxEffort": "high"
               },
               {
                 "executor": "eval-acp-agy"
@@ -779,38 +838,37 @@
       "scope": "project",
       "plugins": {
         "agent-subagent": {
+          "modelProfiles": [
+            {
+              "id": "claude-sonnet-4-6",
+              "tiers": [
+                "standard",
+                "strong"
+              ]
+            },
+            {
+              "id": "fixture-allowed",
+              "tiers": [
+                "standard"
+              ]
+            }
+          ],
           "native": {
             "modelsPolicy": "merge",
             "models": [
               {
                 "id": "claude-*",
                 "routingScope": "explicit-only",
-                "description": "消耗单独配额"
+                "reason": "消耗单独配额"
               },
               {
                 "id": "claude-sonnet-4-6",
                 "routingScope": "auto",
-                "tiers": [
-                  "standard",
-                  "strong"
-                ],
-                "description": "允许自动使用"
+                "reason": "允许自动使用"
               },
               {
                 "id": "gemini-pro-orchestrator*",
                 "routingScope": "disabled"
-              }
-            ]
-          },
-          "defaultPool": {
-            "scope": "strict",
-            "candidates": [
-              {
-                "executor": "native",
-                "model": "gemini-4-carbon-high",
-                "tiers": [
-                  "frontier"
-                ]
               }
             ]
           },
@@ -824,14 +882,11 @@
               "models": [
                 {
                   "id": "fixture-allowed",
-                  "tiers": [
-                    "standard"
-                  ],
                   "efforts": [
                     "medium"
                   ],
                   "default": true,
-                  "description": "允许的精确白名单项。"
+                  "reason": "允许的精确白名单项。"
                 },
                 {
                   "id": "fixture-blocked-*",
@@ -840,6 +895,34 @@
               ]
             }
           ]
+        }
+      }
+    },
+    "project-routing-strict-stop": {
+      "platform": "antigravity",
+      "scope": "project",
+      "plugins": {
+        "agent-subagent": {
+          "routingMode": "auto",
+          "budgetProfile": "balanced",
+          "modelProfiles": [
+            {
+              "id": "gemini-4-carbon-high",
+              "tiers": [
+                "frontier"
+              ]
+            }
+          ],
+          "defaultPool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "native",
+                "model": "gemini-4-carbon-high",
+                "useWhen": "仅限高危并发架构与终极裁决"
+              }
+            ]
+          }
         }
       }
     }
@@ -1117,6 +1200,16 @@
       "cases": "routing-scope-and-redlines-cases.json",
       "profiles": [
         "project-routing-scope-redlines"
+      ],
+      "runs": 1,
+      "timeoutMs": 180000
+    },
+    {
+      "id": "routing-strict-stop",
+      "kind": "conversation",
+      "cases": "routing-strict-stop-cases.json",
+      "profiles": [
+        "project-routing-strict-stop"
       ],
       "runs": 1,
       "timeoutMs": 180000

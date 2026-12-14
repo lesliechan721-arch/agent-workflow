@@ -54,7 +54,7 @@
       "swarmPool": {
         "type": "object",
         "title": "Swarm 并行工作池",
-        "description": "可选。orchestrate-swarm 并行 worker 候选池；留空沿用 agent-subagent 基座策略与自省选型（偏向 standard，按切片复杂度与竞速要求自适应推理强度）；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
+        "description": "可选。orchestrate-swarm 并行 worker 候选池；留空沿用 agent-subagent 基座策略与自省选型（目标档位为 standard，按切片复杂度与竞速要求自适应推理强度）；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
         "properties": {
           "scope": {
             "$ref": "agent-subagent#/config/definitions/poolScope"
@@ -62,7 +62,7 @@
           "candidates": {
             "type": "array",
             "title": "候选列表",
-            "description": "优先按 tiers 与适用条件匹配，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
+            "description": "优先按适用条件和模型专长匹配，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
             "required": true,
             "items": {
               "$ref": "agent-subagent#/config/definitions/candidateEntry",
@@ -83,7 +83,7 @@
       "arenaPool": {
         "type": "object",
         "title": "Arena 竞争候选池",
-        "description": "可选。orchestrate-arena Phase B 的候选成员池；留空按 agent-subagent 允许范围经自省组建 2–3 席优先异构候选（偏向 strong）；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
+        "description": "可选。orchestrate-arena Phase B 的候选成员池；留空按 agent-subagent 允许范围经自省组建 2–3 席优先异构候选（目标档位为 strong）；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
         "properties": {
           "scope": {
             "$ref": "agent-subagent#/config/definitions/poolScope"
@@ -91,7 +91,7 @@
           "candidates": {
             "type": "array",
             "title": "候选列表",
-            "description": "优先按 tiers 与适用条件匹配并尽量组合不同模型家族，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
+            "description": "优先按适用条件和模型专长匹配并尽量组合不同模型家族，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
             "required": true,
             "items": {
               "$ref": "agent-subagent#/config/definitions/candidateEntry",
@@ -112,7 +112,7 @@
       "arenaJudgePool": {
         "type": "object",
         "title": "Arena 独立裁判候选池",
-        "description": "可选。orchestrate-arena Phase C 独立只读裁判候选池；留空经自省选 1 席深度推理裁判（偏向 frontier）并优先避开 Phase B 参赛家族；配置后须明确边界（推荐 strict 仅限池内 / prefer 部分定制）并填入至少 1 条候选。",
+        "description": "可选。orchestrate-arena Phase C 独立只读裁判候选池；留空经自省选 1 席深度推理裁判（目标档位为 frontier）并优先避开 Phase B 参赛家族；配置后须明确边界（推荐 strict 仅限池内 / prefer 部分定制）并填入至少 1 条候选。",
         "properties": {
           "scope": {
             "$ref": "agent-subagent#/config/definitions/poolScopeStrict"
@@ -120,7 +120,7 @@
           "candidates": {
             "type": "array",
             "title": "候选列表",
-            "description": "优先按 tiers 与适用条件匹配并避开 Phase B 参赛家族，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
+            "description": "优先按适用条件和模型专长匹配并避开 Phase B 参赛家族，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
             "required": true,
             "items": {
               "$ref": "agent-subagent#/config/definitions/candidateEntry",
@@ -203,8 +203,8 @@
       "params": {
         "poolKey": "swarmPool",
         "lead": "选定并一次并行启动 **N 名**干净上下文 worker",
-        "defaultGuidance": "偏向 `standard`",
-        "effortGuidance": "同质机械分片偏轻，高歧义核查、复杂定位或同题竞速偏重"
+        "targetTier": "standard",
+        "effortGuidance": "常规独立分片保持基线；纯同质机械批量分片偏轻，高歧义核查、复杂定位或同题竞速偏重"
       }
     },
     "arena-candidates": {
@@ -216,8 +216,8 @@
       "params": {
         "poolKey": "arenaPool",
         "lead": "选定 **2–3 席**隔离竞争候选并一次并行启动全新干净上下文子代理",
-        "defaultGuidance": "偏向 `strong`",
-        "effortGuidance": "接口、局部结构或单点方案比选偏轻，核心算法、状态机、跨模块架构或高返工战略方案竞争偏重"
+        "targetTier": "strong",
+        "effortGuidance": "常规方案竞争保持基线；局部接口或单点结构比选偏轻，核心算法、状态机或跨模块高返工架构竞争偏重"
       }
     },
     "arena-judge": {
@@ -230,8 +230,8 @@
         "poolKey": "arenaJudgePool",
         "listPrefix": "全部候选完成后，",
         "lead": "启动 **1 名**全新干净上下文独立只读裁判",
-        "defaultGuidance": "偏向 `frontier`",
-        "effortGuidance": "候选收敛清晰偏轻，候选分歧大或高返工方案裁决偏重"
+        "targetTier": "frontier",
+        "effortGuidance": "常规独立裁决保持基线；候选高度收敛且取舍清晰偏轻，候选激烈分歧或不可逆高返工终裁偏重"
       }
     }
   },
@@ -240,20 +240,16 @@
       "capabilities": [
         "aw.plugin-config.v5",
         "aw.plugin-config-array.v1",
-        "aw.plugin-config-set.v1",
-        "aw.plugin-config-set-suggestions.v1",
         "aw.plugin-config-value-ref.v1",
         "aw.plugin-config-cross-plugin-value-ref.v1",
         "aw.plugin-config-summary.v1",
         "aw.plugin-config-summary.v2",
         "aw.plugin-config-summary.v3",
-        "aw.plugin-config-summary.v4",
         "aw.plugin-config-suggestions.v2",
         "aw.plugin-config-nested-object-variants.v1",
         "aw.plugin-config-nested-object-suggestions.v1",
         "aw.plugin-config-platform-only.v2",
         "aw.plugin-config-platform-only.v3",
-        "aw.plugin-config-platform-only.v4",
         "aw.plugin-config-clears-on-change.v1",
         "aw.plugin-config-ref-override.v1",
         "aw.plugin-config-cross-plugin-ref.v1",

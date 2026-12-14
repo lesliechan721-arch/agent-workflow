@@ -294,7 +294,7 @@
       "verifyPool": {
         "type": "object",
         "title": "Verify 独立验真候选池",
-        "description": "可选。用于 dev-verify 独立干净上下文实测验真（偏向 standard，按表面专长匹配，UI/视觉核对避开纯文本模型）；留空沿用 agent-subagent 策略与自省选席；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内；Generic 目标剥离外部项后，若剩余原生项仍含模型/档位/强度/条件约束则回落 prefer，否则回落默认）并填入至少 1 条候选。",
+        "description": "可选。用于 dev-verify 独立干净上下文实测验真（目标档位为 standard，按表面专长匹配，UI/视觉核对避开纯文本模型）；留空沿用 agent-subagent 策略与自省选席；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
         "properties": {
           "scope": {
             "$ref": "agent-subagent#/config/definitions/poolScope"
@@ -302,7 +302,7 @@
           "candidates": {
             "type": "array",
             "title": "候选列表",
-            "description": "优先按 tiers 与适用条件匹配（UI/视觉与 CLI/API 可用 useWhen 分流），同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
+            "description": "优先按适用条件和模型专长匹配（UI/视觉与 CLI/API 可用 useWhen 分流），同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
             "required": true,
             "items": {
               "$ref": "agent-subagent#/config/definitions/candidateEntry",
@@ -323,7 +323,7 @@
       "reviewPool": {
         "type": "object",
         "title": "Review 审查与对抗候选池",
-        "description": "可选。共用于 dev-review 常规独立视角审查（偏向 strong，默认择优 1 席与作者异构，支持按需多席拆分）与对抗实测破防（偏向 frontier，择优 2 席跨家族异构）；留空沿用 agent-subagent 策略与自省选席；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内；若设为 strict 且条目声明 tiers，请同时覆盖 strong 与 frontier 或留空 tiers，避免对抗实测无可用条目）并填入至少 1 条候选。",
+        "description": "可选。共用于 dev-review 常规独立视角审查（目标档位为 strong，默认择优 1 席与作者异构，支持按需多席拆分）与对抗实测破防（目标档位为 frontier，择优 2 席跨家族异构）；留空沿用 agent-subagent 策略与自省选席；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
         "properties": {
           "scope": {
             "$ref": "agent-subagent#/config/definitions/poolScope"
@@ -331,7 +331,7 @@
           "candidates": {
             "type": "array",
             "title": "候选列表",
-            "description": "优先按 tiers 与适用条件匹配（非匹配项排除，多席异构补位项请留空 useWhen），同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
+            "description": "优先按适用条件和模型专长匹配（非匹配项排除，多席异构补位项请留空 useWhen），同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
             "required": true,
             "items": {
               "$ref": "agent-subagent#/config/definitions/candidateEntry",
@@ -400,8 +400,8 @@
         "poolKey": "verifyPool",
         "listPrefix": "**独立验真视角**：仅当待验改动由当前会话刚编写或由本轮多代理实现合入（且非低风险单点无跨边界改动），或用户/上游显式要求额外独立实测时，",
         "lead": "启动 **1 席**全新干净上下文独立验真者",
-        "defaultGuidance": "偏向 `standard`",
-        "effortGuidance": "单表面常规实测偏轻，多表面联动、异步恢复或复杂状态对照偏重",
+        "targetTier": "standard",
+        "effortGuidance": "单表面常规实测保持基线；极简冒烟或单条命令复核偏轻，多表面联动、异步恢复或复杂状态对照偏重",
         "roleSuffix": "UI/视觉核对显式传入前端/视觉专长；严禁修改产品源码",
         "noneEnding": "。"
       }
@@ -416,8 +416,8 @@
         "poolKey": "reviewPool",
         "listPrefix": "**常规审查独立视角**：仅在常规审查中、且被审对象由当前会话刚编写或由本轮多代理实现合入、需要正式独立审查时，",
         "lead": "默认启动 **1 席**干净上下文独立审查者",
-        "defaultGuidance": "偏向 `strong`",
-        "effortGuidance": "局部单模块改动偏轻，跨边界、并发或核心契约改动偏重",
+        "targetTier": "strong",
+        "effortGuidance": "常规改动审查保持基线；单文件小范围清晰改动偏轻，跨边界、并发或核心契约改动偏重",
         "roleSuffix": "优先与作者模型家族异构",
         "noneEnding": "。"
       }
@@ -432,8 +432,8 @@
         "poolKey": "reviewPool",
         "listPrefix": "2. ",
         "lead": "并行启动 **2 席**彼此隔离、不互看结论且未参与被审版本编写的对抗者",
-        "defaultGuidance": "偏向 `frontier`",
-        "effortGuidance": "单边界常规破防偏轻，高危并发、状态或安全边界破防偏重",
+        "targetTier": "frontier",
+        "effortGuidance": "常规对抗压测保持基线；单边界低耦合探针偏轻，高危并发、状态机或安全边界深层破防偏重",
         "indent": 3,
         "noneEnding": "。"
       }
@@ -444,20 +444,16 @@
       "capabilities": [
         "aw.plugin-config.v5",
         "aw.plugin-config-array.v1",
-        "aw.plugin-config-set.v1",
-        "aw.plugin-config-set-suggestions.v1",
         "aw.plugin-config-value-ref.v1",
         "aw.plugin-config-cross-plugin-value-ref.v1",
         "aw.plugin-config-summary.v1",
         "aw.plugin-config-summary.v2",
         "aw.plugin-config-summary.v3",
-        "aw.plugin-config-summary.v4",
         "aw.plugin-config-suggestions.v2",
         "aw.plugin-config-nested-object-variants.v1",
         "aw.plugin-config-nested-object-suggestions.v1",
         "aw.plugin-config-platform-only.v2",
         "aw.plugin-config-platform-only.v3",
-        "aw.plugin-config-platform-only.v4",
         "aw.plugin-config-clears-on-change.v1",
         "aw.plugin-config-ref-override.v1",
         "aw.plugin-config-cross-plugin-ref.v1",

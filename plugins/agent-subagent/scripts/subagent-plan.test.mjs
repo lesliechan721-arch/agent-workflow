@@ -13,11 +13,11 @@ import { executeCommand, parseCommand } from '../commands/scripts/subagent.mjs';
 const resourceRoot = path.dirname(guideRuntimeScripts(import.meta.url));
 const defaultInstructions = await fs.readFile(path.join(resourceRoot, 'assets', 'task-instructions.md'), 'utf8');
 
-function select(command, request = {}) {
+function select(command, request = {}, env = {}) {
   return selectExecution({
     installedIdentity: { pluginName: 'agent-subagent' }, resourceRoot,
     values: { subagentCommands: [{ key: 'selected', ...command }] },
-  }, { executor: 'selected', ...request });
+  }, { executor: 'selected', ...request }, env);
 }
 
 test('plans built-in ACP with resolved defaults and validates dedicated settings', () => {
@@ -296,6 +296,177 @@ test('run hard-guards unresolved wildcards and disabled rules, while allowing ex
     assert.doesNotMatch(out.text, /\bGuide\b|subagentCommands|routingMode/u, argv.join(' '));
   }
   assert.throws(() => parseCommand(['run', '--executor', 'agy', '--prompt-file', '-']), { code: 'argumentsInvalid' });
+});
+
+test('run checks resolved static effort capabilities without restricting dynamic merge menus', () => {
+  const request = { model: 'Model-A', reasoningEffort: 'high' };
+  const models = [{ id: 'model-*', efforts: [] }, { id: 'model-a', efforts: ['low', 'medium'] }];
+  const acp = { adapter: 'acp', acpPreset: 'agy' };
+  const unsupported = { code: 'reasoningEffortUnsupported' };
+  for (const command of [{ adapter: 'codex' }, { adapter: 'claude-code' }, pluginBinding, acp]) {
+    const merge = { ...command, models, modelsPolicy: 'merge' };
+    assert.deepEqual(select(merge, request).execution, { executor: 'selected', ...request });
+    assert.throws(() => select(merge, { ...request, model: 'model-b' }), { ...unsupported, message: /no independent|does not support/i });
+    assert.throws(() => select({ ...merge, modelsPolicy: 'override' }, request), { ...unsupported, message: /low.*medium/ });
+    assert.throws(() => select({ ...merge, modelsPolicy: 'override', models: [{ id: 'model-a', efforts: [] }] }, request), unsupported);
+  }
+  const fixed = { ...acp, acpInspectMode: 'static', models };
+  assert.throws(() => select(fixed, request), { ...unsupported, message: /low.*medium/ });
+  assert.equal(select(fixed, { ...request, reasoningEffort: 'medium' }).execution.reasoningEffort, 'medium');
+  assert.equal(select(fixed, { model: 'model-b' }).execution.reasoningEffort, undefined);
+  assert.equal(select(fixed, { reasoningEffort: 'high' }).execution.reasoningEffort, 'high');
+  assert.equal(select(fixed, { ...request, model: 'unknown' }).execution.reasoningEffort, 'high');
+  assert.throws(() => select({ adapter: 'generic', models }, request), { code: 'executorInvalid' });
+});
+
+test('omitting the model cannot bypass a universal authoritative effort ban without a possible exception', () => {
+  const request = { reasoningEffort: 'high' };
+  for (const [command, efforts] of [
+    [{ adapter: 'codex' }, []],
+    [{ adapter: 'acp', acpPreset: 'agy', acpInspectMode: 'static' }, ['low']],
+  ]) {
+    const run = (...rules) => select({ ...command, models: [{ id: '*', efforts }, ...rules] }, request);
+    assert.throws(() => run(), { code: 'reasoningEffortUnsupported' });
+    assert.throws(() => run({ id: 'blocked', routingScope: 'disabled', efforts: ['high'] }), { code: 'reasoningEffortUnsupported' });
+    assert.throws(() => run({ id: 'blocked-*', routingScope: 'disabled' }, { id: 'blocked-x', efforts: ['high'] }),
+      { code: 'reasoningEffortUnsupported' });
+    assert.throws(() => run({ id: 'possible' }), { code: 'reasoningEffortUnsupported' });
+    assert.throws(() => run({ id: 'm', default: true }), { code: 'reasoningEffortUnsupported' });
+    assert.throws(() => run({ id: 'm-*', reason: 'quota' }), { code: 'reasoningEffortUnsupported' });
+    assert.equal(run({ id: 'allowed', efforts: ['high'] }).execution.reasoningEffort, 'high');
+    assert.equal(run({ id: 'allowed-*', efforts: ['high'] }).execution.reasoningEffort, 'high');
+  }
+  assert.equal(select({ adapter: 'codex', models: [{ id: '*', efforts: ['low'] }] }, request).execution.reasoningEffort, 'high');
+});
+
+test('override mode ignores wildcard effort rules symmetrically whether --model is explicit or omitted', () => {
+  const request = { reasoningEffort: 'high' };
+  for (const [command, models] of [
+    [{ adapter: 'codex', modelsPolicy: 'override' }, [{ id: '*', efforts: ['low'] }]],
+    [{ adapter: 'codex', modelsPolicy: 'override' }, [{ id: '**', efforts: [] }]],
+    [{ adapter: 'codex', modelsPolicy: 'override' }, [{ id: '*', efforts: ['low'] }, { id: 'm', default: true }]],
+    [{ adapter: 'acp', acpPreset: 'agy', acpInspectMode: 'static', modelsPolicy: 'override' }, [{ id: '*', efforts: ['low'] }]],
+  ]) {
+    const executor = { ...command, models };
+    assert.equal(select(executor, request).execution.reasoningEffort, 'high');
+    assert.equal(select(executor, { ...request, model: 'unlisted' }).execution.reasoningEffort, 'high');
+    assert.equal(select(executor, { ...request, model: 'm' }).execution.reasoningEffort, 'high');
+  }
+  // Exact-model effort constraints in override mode remain enforced when that exact model is targeted.
+  const withExact = {
+    adapter: 'codex',
+    modelsPolicy: 'override',
+    models: [{ id: '*', efforts: ['low'] }, { id: 'exact-only', efforts: ['low'] }],
+  };
+  assert.throws(() => select(withExact, { model: 'exact-only', reasoningEffort: 'high' }), { code: 'reasoningEffortUnsupported' });
+  assert.equal(select(withExact, { model: 'exact-only', reasoningEffort: 'low' }).execution.reasoningEffort, 'low');
+  assert.equal(select(withExact, request).execution.reasoningEffort, 'high');
+});
+
+test('equivalent catch-all patterns inherit efforts in declaration order without becoming exceptions', () => {
+  const run = (...models) => select({ adapter: 'codex', models }, { reasoningEffort: 'high' }).execution;
+  const ban = { id: '**', efforts: [] };
+  const allow = { id: '*', efforts: ['high'] };
+  assert.throws(() => run(ban, { id: 'm', default: true }), { code: 'reasoningEffortUnsupported' });
+  assert.throws(() => run(ban, allow), { code: 'reasoningEffortUnsupported' });
+  assert.throws(() => run(ban, { id: 'M', efforts: [] }, { id: 'm', efforts: ['high'] }),
+    { code: 'reasoningEffortUnsupported' });
+  assert.throws(() => run({ id: '***', reason: 'quota' }, ban), { code: 'reasoningEffortUnsupported' });
+  assert.equal(run(allow, ban).reasoningEffort, 'high');
+  assert.equal(run(ban, { id: 'm', efforts: ['low'] }).reasoningEffort, 'high');
+  assert.equal(run({ id: 'm-*', efforts: [] }).reasoningEffort, 'high');
+  assert.throws(() => run({ ...ban, routingScope: 'disabled' }, { id: 'm-*', efforts: ['high'] }),
+    { code: 'reasoningEffortUnsupported' });
+});
+
+test('omitted-model effort precheck honors multi-rule exact and wildcard exceptions over disabled wildcards', () => {
+  const request = { reasoningEffort: 'high' };
+  for (const [command, banEfforts] of [
+    [{ adapter: 'codex' }, []],
+    [{ adapter: 'acp', acpPreset: 'agy', acpInspectMode: 'static' }, ['low']],
+  ]) {
+    const run = (...rules) => select({ ...command, models: [{ id: '*', efforts: banEfforts }, ...rules] }, request);
+    // Exact auto model inherits efforts: ['high'] from disabled wildcard m-*
+    assert.equal(
+      run({ id: 'm-*', routingScope: 'disabled', efforts: ['high'] }, { id: 'm-x', routingScope: 'auto', default: true }).execution.reasoningEffort,
+      'high',
+    );
+    // Narrower non-disabled wildcard inherits efforts: ['high'] from disabled wildcard m-*
+    assert.equal(
+      run({ id: 'm-*', routingScope: 'disabled', efforts: ['high'] }, { id: 'm-a-*', routingScope: 'auto' }).execution.reasoningEffort,
+      'high',
+    );
+    // Exact rule without overriding scope still inherits disabled -> must reject
+    assert.throws(
+      () => run({ id: 'm-*', routingScope: 'disabled', efforts: ['high'] }, { id: 'm-x', default: true }),
+      { code: 'reasoningEffortUnsupported' },
+    );
+    // Wider auto wildcard does NOT rescue narrower disabled wildcard -> must reject
+    assert.throws(
+      () => run({ id: 'm-*', routingScope: 'auto' }, { id: 'm-a-*', routingScope: 'disabled', efforts: ['high'] }),
+      { code: 'reasoningEffortUnsupported' },
+    );
+    // Narrower auto wildcard with its own rejecting efforts -> must reject
+    assert.throws(
+      () => run({ id: 'm-*', routingScope: 'disabled', efforts: ['high'] }, { id: 'm-a-*', routingScope: 'auto', efforts: banEfforts }),
+      { code: 'reasoningEffortUnsupported' },
+    );
+  }
+
+  // Decision 1A: narrower effort-only wildcard inheriting auto from wider non-universal wildcard over disabled catch-all.
+  for (const [command, banEfforts] of [
+    [{ adapter: 'codex' }, []],
+    [{ adapter: 'acp', acpPreset: 'agy', acpInspectMode: 'static' }, ['low']],
+  ]) {
+    assert.equal(
+      select({
+        ...command,
+        models: [
+          { id: '*', routingScope: 'disabled', efforts: banEfforts },
+          { id: 'm-*', routingScope: 'auto' },
+          { id: 'm-x*', efforts: ['high'] },
+        ],
+      }, request).execution.reasoningEffort,
+      'high',
+    );
+    // Wider auto rule with rejecting efforts still lets narrower wildcard override efforts.
+    assert.equal(
+      select({
+        ...command,
+        models: [
+          { id: '*', routingScope: 'disabled', efforts: banEfforts },
+          { id: 'm-*', routingScope: 'auto', efforts: banEfforts },
+          { id: 'm-x*', efforts: ['high'] },
+        ],
+      }, request).execution.reasoningEffort,
+      'high',
+    );
+    // Decision 1A: multi-layer overlapping wildcards fail open conservatively when omitted-model precheck cannot prove exclusion without general wildcard set-difference solving.
+    assert.equal(
+      select({
+        ...command,
+        models: [
+          { id: '*', efforts: banEfforts },
+          { id: 'm-*', routingScope: 'disabled', efforts: ['high'] },
+          { id: 'm-x*', efforts: banEfforts },
+          { id: 'm-xy*', routingScope: 'auto' },
+        ],
+      }, request).execution.reasoningEffort,
+      'high',
+    );
+  }
+});
+
+test('unsupported effort diagnostics expose only actionable non-secret values', () => {
+  const hidden = ['sk-proj-1234567890abcdef', 'executor-secret', 'host-value', '[redacted]'];
+  const reject = (efforts) => select({
+    adapter: 'codex', modelsPolicy: 'override', models: [{ id: 'm', efforts }],
+    env: { API_KEY: 'executor-secret' }, envFrom: { BIND: 'LOCAL' },
+  }, { model: 'm', reasoningEffort: 'low' }, { LOCAL: 'host-value' });
+  const code = 'reasoningEffortUnsupported';
+  const message = 'Unsupported --reasoning-effort for this model.';
+  assert.throws(() => reject(hidden), { code, message });
+  assert.throws(() => reject(['high', ...hidden]), { code, message: message + ' Allowed values: high.' });
 });
 
 test('runtime platform snapshot accepts generic alongside the seven native platforms and rejects mismatched or unknown platforms', async () => {

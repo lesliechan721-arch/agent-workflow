@@ -152,12 +152,8 @@ test('declares the pure-static 15-Skill dev-workflow manifest with verifyPool, r
   assert.deepEqual(Object.keys(sourceManifest.config.platforms ?? {}), []);
 
   for (const capability of [
-    'aw.plugin-config-set.v1',
-    'aw.plugin-config-set-suggestions.v1',
     'aw.plugin-config-platform-only.v3',
-    'aw.plugin-config-platform-only.v4',
     'aw.plugin-config-summary.v3',
-    'aw.plugin-config-summary.v4',
     'aw.plugin-config-nested-object-variants.v1',
     'aw.plugin-config-nested-object-suggestions.v1',
     'aw.plugin-config-cross-plugin-ref.v1',
@@ -182,15 +178,37 @@ test('declares the pure-static 15-Skill dev-workflow manifest with verifyPool, r
   }
 
   assert.deepEqual(Object.keys(manifest.fragments).sort(), ['review-adversarial', 'review-independent', 'verify-independent']);
-  for (const [slotName, expectedPoolKey] of [
-    ['verify-independent', 'verifyPool'],
-    ['review-independent', 'reviewPool'],
-    ['review-adversarial', 'reviewPool'],
+  for (const [slotName, expectedPoolKey, targetTier] of [
+    ['verify-independent', 'verifyPool', 'standard'],
+    ['review-independent', 'reviewPool', 'strong'],
+    ['review-adversarial', 'reviewPool', 'frontier'],
   ]) {
     assert.equal(manifest.fragments[slotName].plugin, 'agent-subagent');
     assert.equal(manifest.fragments[slotName].provider, 'candidate-pool');
     assert.deepEqual(manifest.fragments[slotName].configKeys, [expectedPoolKey]);
     assert.equal(manifest.fragments[slotName].params.poolKey, expectedPoolKey);
+    assert.equal(manifest.fragments[slotName].params.targetTier, targetTier);
+  }
+  for (const unused of [
+    'aw.plugin-config-set.v1',
+    'aw.plugin-config-set-suggestions.v1',
+    'aw.plugin-config-platform-only.v4',
+    'aw.plugin-config-summary.v4',
+  ]) {
+    assert.ok(!manifest.requires.aw.capabilities.includes(unused), unused);
+  }
+  if (testContext) {
+    for (const field of Object.values(manifest.config.fields)) {
+      const candidate = field.properties.candidates.items;
+      assert.deepEqual(candidate.suggestions.targets, ['model', 'minEffort', 'maxEffort']);
+      for (const bound of ['minEffort', 'maxEffort']) {
+        const nativeBound = candidate.variants.cases.native.properties[bound];
+        assert.equal(nativeBound.platformOnly, true);
+        assert.equal(nativeBound.suggestions.provider, 'executor-effort');
+        assert.equal(nativeBound.suggestions.plugin, 'agent-subagent');
+        assert.deepEqual(nativeBound.suggestions.dependsOn, ['executor', 'model']);
+      }
+    }
   }
   assert.match(manifest.fragments['verify-independent'].params.roleSuffix, /前端\/视觉专长/u);
   assert.match(manifest.fragments['verify-independent'].params.roleSuffix, /严禁修改产品源码/u);

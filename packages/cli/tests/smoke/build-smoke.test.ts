@@ -642,18 +642,25 @@ describe('build smoke', () => {
         },
       });
     }
+    const modelSetCapabilities = [
+      'aw.plugin-config-set.v1',
+      'aw.plugin-config-set-suggestions.v1',
+      'aw.plugin-config-summary.v4',
+    ];
     for (const plugin of ['agent-subagent', 'agent-explore', 'agent-advisor', 'agent-orchestrate', 'dev-workflow']) {
-      expect(catalogManifest.entries.find(entry => entry.name === plugin)?.requires.aw.capabilities).toEqual(expect.arrayContaining([
-        'aw.plugin-config-set.v1',
-        'aw.plugin-config-set-suggestions.v1',
+      const capabilities = catalogManifest.entries.find(entry => entry.name === plugin)?.requires.aw.capabilities;
+      expect(capabilities).toEqual(expect.arrayContaining([
         'aw.plugin-config-nested-object-variants.v1',
         'aw.plugin-config-nested-object-suggestions.v1',
         'aw.plugin-config-platform-only.v3',
-        'aw.plugin-config-platform-only.v4',
         'aw.plugin-config-summary.v3',
-        'aw.plugin-config-summary.v4',
         'aw.artifact-fragments.v1',
       ]));
+      expect(capabilities).not.toContain('aw.plugin-config-platform-only.v4');
+      // Only the provider still exposes sets for model tiers and channel capabilities.
+      for (const capability of modelSetCapabilities) {
+        expect(capabilities?.includes(capability), `${plugin}: ${capability}`).toBe(plugin === 'agent-subagent');
+      }
     }
     await expect(fs.readJson(path.join(outputRoot, 'plugins/agent-orchestrate/.agents-plugin/plugin.json'))).resolves.toMatchObject({
       skills: './skills',
@@ -685,9 +692,14 @@ describe('build smoke', () => {
     // Dynamic components are determined at preparation; the published bundle must carry their declared inputs and renderer.
     expect(subagentBundle.artifacts).not.toHaveProperty('targets');
     expect(subagentBundle).toMatchObject({
-      artifacts: { configKeys: ['routingMode', 'budgetProfile', 'defaultPool', 'native', 'subagentCommands'] },
-      command: { runtimeConfig: { keys: ['subagentCommands', 'subagentRetentionHours', 'budgetProfile'] } },
-      fragmentProviders: { 'candidate-pool': expect.any(Object) },
+      artifacts: { configKeys: ['routingMode', 'budgetProfile', 'modelProfiles', 'defaultPool', 'native', 'subagentCommands'] },
+      command: { runtimeConfig: { keys: ['subagentCommands', 'subagentRetentionHours', 'budgetProfile', 'modelProfiles'] } },
+      fragmentProviders: { 'candidate-pool': { providerConfigKeys: [] } },
+      config: { presentation: { summaries: {
+        candidateSummary: { parts: [{ path: '/executor' }, { path: '/model' }, { path: '/minEffort' }, { path: '/maxEffort' }] },
+        modelProfileSummary: { parts: [{ path: '/id' }, { path: '/tiers', format: 'list' }, { path: '/minEffort' }, { path: '/maxEffort' }] },
+        modelChannelRuleSummary: { parts: [{ path: '/id' }, { path: '/routingScope' }, { path: '/reason' }, { path: '/efforts', format: 'list' }] },
+      } } },
     });
     expect(subagentBundle.artifacts.sourceDirs).toContain('./skills/spawn-subagent');
     expect((await fs.stat(path.join(subagentRoot, subagentBundle.scripts.artifacts.render.path))).isFile()).toBe(true);

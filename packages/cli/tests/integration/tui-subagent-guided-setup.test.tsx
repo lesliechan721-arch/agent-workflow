@@ -32,14 +32,14 @@ const guide = 'staged/agent-subagent';
 const explorer = 'staged/agent-explore';
 const advisor = 'staged/agent-advisor';
 
-const codexBaseline = { executor: 'native', model: 'fixture-main', efforts: ['medium'] };
+const codexBaseline = { executor: 'native', model: 'fixture-main', minEffort: 'medium', maxEffort: 'medium' };
 const antigravityBaseline = { executor: 'native', model: 'gemini-4-neon-medium' };
 const expectedProfiles = {
   codex: {
     setupBaseline: codexBaseline,
-    setupFast: { executor: 'native', model: 'fixture-mini', efforts: ['low'] },
-    setupStrong: { executor: 'native', model: 'fixture-pro', efforts: ['high'] },
-    setupFrontier: { executor: 'native', model: 'fixture-pro', efforts: ['xhigh'] },
+    setupFast: { executor: 'native', model: 'fixture-mini', minEffort: 'low', maxEffort: 'low' },
+    setupStrong: { executor: 'native', model: 'fixture-pro', minEffort: 'high', maxEffort: 'high' },
+    setupFrontier: { executor: 'native', model: 'fixture-pro', minEffort: 'xhigh', maxEffort: 'xhigh' },
   },
   antigravity: {
     setupBaseline: antigravityBaseline,
@@ -166,12 +166,13 @@ async function fixture(syntheticRequired = false) {
         ...(key === 'setupBaseline' ? { required: true } : {}),
         properties: {
           executor: { type: 'string', valueRef: { field: 'subagentCommands', key: 'key', include: ['native'] },
-            clearsOnChange: ['model', 'efforts'] },
+            clearsOnChange: ['model', 'minEffort', 'maxEffort'] },
           model: { type: 'string', suggestions: { provider: 'executor-models', dependsOn: ['executor'] } },
-          efforts: { type: 'set', items: { type: 'string' }, suggestions: { provider: 'executor-efforts', dependsOn: ['executor', 'model'] } },
+          minEffort: { type: 'string', suggestions: { provider: 'executor-effort', dependsOn: ['executor', 'model'] } },
+          maxEffort: { type: 'string', suggestions: { provider: 'executor-effort', dependsOn: ['executor', 'model'] } },
         },
         additionalProperties: false,
-        suggestions: { provider: 'executor-model-profile', hint, dependsOn: ['executor'], targets: ['model', 'efforts'] },
+        suggestions: { provider: 'executor-model-profile', hint, dependsOn: ['executor'], targets: ['model', 'minEffort', 'maxEffort'] },
       };
     }
     synthetic.config.presentation.groups.unshift({
@@ -314,6 +315,7 @@ it.skipIf(process.platform === 'win32')('initializes both platforms for a synthe
     completed.add(platform);
   }
   expect(completed).toEqual(new Set(['codex', 'antigravity']));
+  expect((await fs.readJson(f.store(guide))).platforms).toEqual(expectedProfiles);
   expect(await f.readProbes()).toEqual(expect.arrayContaining(['codex', 'antigravity']));
   expect(await f.readProbes()).toHaveLength(2);
   await waitFrame(screen, '确认恢复可执行目标');
@@ -366,7 +368,7 @@ it.skipIf(process.platform === 'win32')('installs the real zero-required Guide w
   await f.run(['target', 'set', 'codex', '--context', 'user']);
   await f.set(guide, 'subagentCommands', []);
   const activeOverride = {
-    scope: 'prefer', candidates: [{ executor: 'native', model: 'fixture-main', efforts: ['low'] }],
+    scope: 'prefer', candidates: [{ executor: 'native', model: 'fixture-main', minEffort: 'low', maxEffort: 'low' }],
   };
   await f.set(guide, 'defaultPool', activeOverride, 'codex');
   const inactiveStatus = await f.status();
@@ -431,12 +433,12 @@ it.skipIf(process.platform === 'win32')('applies a nested Explore pool chosen fr
   await choose('选择推荐探索模型组合');
   await choose('fixture-pro');
   await choose('high');
-  await waitFrame(screen, 'fixture-pro / high');
+  await waitFrame(screen, 'fixture-pro / high / high');
   expect(await f.readProbes()).toEqual(['codex']);
   await choose('适用条件');
   const useWhen = '核对调用顺序';
   await input(screen, useWhen, '\r', 'c');
-  const rowSummary = 'pool-codex / fixture-pro / high';
+  const rowSummary = 'pool-codex / fixture-pro / high / high';
   await waitFrame(screen, `01  ${rowSummary}`);
   await input(screen, 'c');
   await waitFrame(screen, rowSummary);
@@ -455,7 +457,7 @@ it.skipIf(process.platform === 'win32')('applies a nested Explore pool chosen fr
     expect(screen.lastFrame()).toContain('已保存，是否更新插件？');
   }, { timeout: 25_000 });
   const expected = {
-    scope: 'strict', candidates: [{ executor: 'pool-codex', model: 'fixture-pro', efforts: ['high'], useWhen }],
+    scope: 'strict', candidates: [{ executor: 'pool-codex', model: 'fixture-pro', minEffort: 'high', maxEffort: 'high', useWhen }],
   };
   expect(await f.get(explorer, 'explorePool', 'antigravity')).toMatchObject({
     fields: [{ key: 'explorePool', storedValue: expected }],
