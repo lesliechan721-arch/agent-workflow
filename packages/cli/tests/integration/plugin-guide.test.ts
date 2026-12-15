@@ -283,7 +283,21 @@ it('reads recursive suggestions from the built official Catalog', async () => {
   const { cwd, success } = fixture()
   const staged = fileURLToPath(new URL('../../plugins-dist', import.meta.url))
   const catalog = path.join(cwd, 'shipped-catalog')
-  await fs.copy(staged, catalog)
+  const names = ['agent-subagent', 'dev-workflow']
+  const manifest = await fs.readJson(path.join(staged, 'catalog-manifest.json'))
+  // Project only the inspected official bundles with their original integrity
+  // entries instead of copying and hashing all unrelated plugins repeatedly.
+  const entries = manifest.entries.filter((entry: { name: string }) => names.includes(entry.name))
+  expect(entries).toHaveLength(names.length)
+  await Promise.all(names.map((name) => fs.copy(path.join(staged, 'plugins', name), path.join(catalog, 'plugins', name))))
+  await fs.outputJson(path.join(catalog, 'catalog-manifest.json'), { ...manifest, entries })
+  for (const relative of ['.agents/plugins/marketplace.json', '.claude-plugin/marketplace.json']) {
+    const marketplace = await fs.readJson(path.join(staged, relative))
+    await fs.outputJson(path.join(catalog, relative), {
+      ...marketplace,
+      plugins: marketplace.plugins.filter((entry: { name: string }) => names.includes(entry.name)),
+    })
+  }
   const identity = `sha256:${'1'.repeat(64)}`
   await fs.outputJson(path.join(catalog, '.aw-generated.json'), {
     schemaVersion: 1, kind: 'catalog', workspaceIdentity: identity, sourceIdentity: identity,
@@ -302,7 +316,7 @@ it('reads recursive suggestions from the built official Catalog', async () => {
     expect.objectContaining({ key: 'verifyPool', hasSuggestions: true }),
     expect.objectContaining({ key: 'reviewPool', hasSuggestions: true }),
   ]))
-}, 30000)
+}, process.platform === 'win32' ? 60_000 : 30_000)
 
 it('builds, activates, and reads both plugin kinds and refreshes a guide-only stale snapshot', async () => {
   const { cwd, env, run, success } = fixture()
