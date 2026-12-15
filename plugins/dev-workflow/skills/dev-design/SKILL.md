@@ -3,7 +3,7 @@ name: dev-design
 description: 显式启动的开发设计入口：经事实摸底、需求对齐与原型优先校准、架构与测试接缝，默认落盘可快速人审与跨会话交接的双层轻锚点 spec.md，内置设计期工程判据并严格停在写代码之前。
 user-invocable: true
 disable-model-invocation: true
-compatibility: AW 支持的宿主；按需协作 decision-kit、web-feedback、human-content、agent-orchestrate 与同插件工程能力，不自动修改产品代码。
+compatibility: AW 支持的宿主；按需协作 decision-kit、web-feedback、human-content、agent-orchestrate、agent-content-toolkit、agent-skill-toolkit 与同插件工程能力，不自动修改产品代码。
 metadata:
   short-description: 经对齐与原型优先校准默认落盘可施工轻锚点 spec.md，严格停在写代码前
 ---
@@ -45,6 +45,7 @@ metadata:
 
 先读原始请求、补充要求、既有源码（含同级现行界面）、配置、领域词汇/ADR、已有 `<task>/research/` 笔记、真实消费者与已有接受原型（核对版本与适用范围）。现行机制、限制或历史动机不明时调 `dev-investigate`；大范围多源调查交给隔离只读探索。**凡能查仓库或跑最小技术实验确认的事实绝不问人。**
 
+- **Agent-Facing 对象**：设计实质触及 `SKILL.md`、规则、Prompt、Playbook 或多 Skill 组合时，此时即加载当前环境可用的 `agent-content`（涉及 Skill 同步加载 `agent-skill`），贯穿对齐、定形与落盘；缺失对应技能时按“可确定逻辑下沉代码/渲染期、正文只留判断”底线自检并在交付中披露。
 - **跳过条件**：仅全新空仓且无外部文档时简化为记录初始约束。
 
 ## Stage 2：需求对齐与原型校准（Align & Prototype-First）
