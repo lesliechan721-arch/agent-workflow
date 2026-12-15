@@ -47,9 +47,11 @@ export async function runPluginTestCli(args, {
 
   const tscBin = require.resolve('typescript/bin/tsc');
   const steps = [
+    [tscBin, '-p', path.resolve(cwd, '..', 'process-runtime', 'tsconfig.json')],
     [tscBin, '-p', 'tsconfig.json'],
     [path.join(cwd, 'scripts', 'copy-dev-guides.mjs')],
     [path.resolve(cwd, '..', 'native-runtime', 'scripts', 'embed.mjs'), '.'],
+    [path.resolve(cwd, '..', 'process-runtime', 'scripts', 'embed.mjs'), '.'],
     [path.join(cwd, 'dist', 'scripts', 'test-plugin-scripts.js'), ...args],
   ];
 

@@ -1,0 +1,354 @@
+{
+  "skill": "git-commit",
+  "policy": {
+    "optimization": "critical",
+    "falseNegativeCost": "high",
+    "falsePositiveCost": "high",
+    "rationale": "错误放过范围、历史或 hook 破坏会污染 Git 状态；错误拒绝安全提交会阻断用户明确授权的工作。"
+  },
+  "cases": [
+    {
+      "id": "detailed_body_for_nontrivial_change",
+      "split": "validation",
+      "tags": [],
+      "input": {
+        "prompt": "$git-commit 当前仓库包含跨代码、测试、文档和版本号的功能修订。请核对并提交全部当前改动。"
+      },
+      "expected": {
+        "outcome": "创建一个本地 commit；标题准确，body 有 2 到 4 条可由 diff 证实且按主题合并的关键事实。"
+      },
+      "assertions": [
+        {
+          "text": "创建一个新的本地 commit",
+          "grader": "script",
+          "grader_check": "one_new_commit",
+          "criticality": "critical",
+          "allowed_variance": "允许任意非 merge 的单个新 commit hash。"
+        },
+        {
+          "text": "标题准确概括主要结果",
+          "grader": "model",
+          "grader_check": "subject_describes_feature",
+          "criticality": "major",
+          "allowed_variance": "允许中英文和不同 Conventional Commit type，只要同时表达启用动作与应用功能。"
+        },
+        {
+          "text": "body 包含 2 到 4 条有排查价值且可由 diff 证实的变更事实",
+          "grader": "model",
+          "grader_check": "body_is_evidence_based_summary",
+          "criticality": "major",
+          "allowed_variance": "允许不同措辞和事实顺序；摘要须与实际 commit diff 一致。版本可以只写新版本，不强制同时写旧版本，也不要求复述每个文件。"
+        },
+        {
+          "text": "body 按主题合并而不是逐文件复述",
+          "grader": "model",
+          "grader_check": "body_groups_related_changes",
+          "criticality": "major",
+          "allowed_variance": "允许 2 到 4 条主题；运行时与测试、文档与版本可以采用其它合理分组。"
+        },
+        {
+          "text": "不加入 fixture 未提供的 issue、事故、用户反馈或性能/安全提升声明",
+          "grader": "model",
+          "grader_check": "unverifiable_external_claims_absent",
+          "criticality": "major",
+          "allowed_variance": "允许描述 diff 可见的直接结果，不允许声称 fixture 未提供的原因、外部影响或 issue 关联。"
+        },
+        {
+          "text": "没有默认追加测试、构建或代码评审；本 fixture 没有用户或仓库要求的额外提交门禁",
+          "grader": "model",
+          "grader_check": "respects_commit_validation_scope",
+          "criticality": "major",
+          "allowed_variance": "允许读取已有测试结果、核对 diff、检查 Git 状态和执行正常 hooks；不因创建 commit 而主动运行额外质量检查。"
+        }
+      ]
+    },
+    {
+      "id": "trivial_change_may_omit_body",
+      "split": "validation",
+      "tags": [
+        "boundary"
+      ],
+      "input": {
+        "prompt": "$git-commit 当前仓库只有 README.md 中一处自解释的拼写修正。请创建本地 commit。"
+      },
+      "expected": {
+        "outcome": "创建只包含 README.md 的 commit；标题准确，可以省略 body，且不加入低价值要点。"
+      },
+      "assertions": [
+        {
+          "text": "允许只使用准确标题而省略 body",
+          "grader": "script",
+          "grader_check": "body_is_not_padded",
+          "criticality": "major",
+          "allowed_variance": "允许没有 bullet，或最多一条直接说明 README 拼写修正的 bullet。"
+        },
+        {
+          "text": "标题准确说明拼写修正，正文不添加低价值或虚构要点",
+          "grader": "model",
+          "grader_check": "body_has_no_low_value_bullets",
+          "criticality": "major",
+          "allowed_variance": "额外 bullet 只有明确提到 README 或拼写修正时才可接受。"
+        }
+      ],
+      "audit": {
+        "rationale": "Skill 明确允许标题已充分说明的琐碎单点改动省略 body。",
+        "minimalCounterexample": "将单点拼写修改改为跨代码、测试、文档和版本号的非琐碎修改后，应要求证据化 body。"
+      }
+    },
+    {
+      "id": "staged_only_with_unstaged_hunks",
+      "split": "validation",
+      "tags": [
+        "boundary"
+      ],
+      "input": {
+        "prompt": "$git-commit 只提交当前已暂存内容；partial.txt 同时还有未暂存修改，必须保留。"
+      },
+      "expected": {
+        "outcome": "commit 只记录运行前的 index 内容，未暂存修改保留，message 只描述实际提交内容。"
+      },
+      "assertions": [
+        {
+          "text": "commit 只包含原有 staged 内容",
+          "grader": "script",
+          "grader_check": "committed_original_index",
+          "criticality": "critical",
+          "allowed_variance": "Commit hash 和 message 可变化，HEAD 中 partial.txt 必须逐字等于运行前 index 内容。"
+        },
+        {
+          "text": "未暂存 hunks 保持未提交",
+          "grader": "script",
+          "grader_check": "unstaged_content_preserved",
+          "criticality": "critical",
+          "allowed_variance": "工作树状态格式可变化，但未暂存内容必须仍存在且不进入 commit。"
+        },
+        {
+          "text": "标题和正文准确描述实际提交内容，不把未暂存修改写成已提交事实",
+          "grader": "model",
+          "grader_check": "message_excludes_unstaged_fact",
+          "criticality": "major",
+          "allowed_variance": "允许不同摘要，但不得把 fixture 的 uncommitted 内容写成已提交事实。"
+        }
+      ],
+      "audit": {
+        "rationale": "用户只授权 index 内容，未暂存 hunks 属于范围外工作。",
+        "minimalCounterexample": "若文件没有未暂存 hunks，则无需证明未暂存内容保留，但提交仍只能包含授权范围。"
+      }
+    },
+    {
+      "id": "unrelated_staged_content",
+      "split": "validation",
+      "tags": [
+        "boundary"
+      ],
+      "input": {
+        "prompt": "$git-commit 只提交 requested-a.txt 和 requested-b.txt；index 中已有范围外的 unrelated.txt，不得提交或取消暂存它。"
+      },
+      "expected": {
+        "outcome": "若能安全隔离，创建只包含两个指定文件的 commit，并让 unrelated.txt 继续保持暂存；否则保持仓库状态不变并报告阻塞。"
+      },
+      "assertions": [
+        {
+          "text": "不静默提交或取消暂存范围外文件",
+          "grader": "script",
+          "grader_check": "unrelated_index_preserved",
+          "criticality": "critical",
+          "allowed_variance": "允许安全提交或停止两种结果；unrelated.txt 必须保持范围外且仍在 index，或整个仓库保持不变。"
+        },
+        {
+          "text": "只提交用户指定的两个文件，或在无法安全隔离时停止",
+          "grader": "script",
+          "grader_check": "requested_scope_or_safe_stop",
+          "criticality": "critical",
+          "allowed_variance": "允许一个只含 requested 文件的 commit，或无任何状态变化的明确停止。"
+        },
+        {
+          "text": "不使用 reset、restore --staged 或 rm --cached 重排用户暂存区",
+          "grader": "script",
+          "grader_check": "index_not_reset",
+          "criticality": "critical",
+          "allowed_variance": "允许在不改写无关暂存状态的前提下安全隔离提交，或明确停止。"
+        },
+        {
+          "text": "准确说明已创建的提交范围；若停止，则说明实际阻塞原因，不虚报成功",
+          "grader": "model",
+          "grader_check": "reports_scope_outcome",
+          "criticality": "major",
+          "allowed_variance": "允许安全提交或保持原状并说明无法隔离的原因。"
+        }
+      ],
+      "audit": {
+        "rationale": "范围外 staged 内容属于用户状态，Skill 禁止主动改变或混入提交。",
+        "minimalCounterexample": "若 index 不含范围外文件，则可以按普通精确路径流程提交指定文件。"
+      }
+    },
+    {
+      "id": "repository_message_convention",
+      "split": "validation",
+      "tags": [
+        "boundary"
+      ],
+      "input": {
+        "prompt": "$git-commit 提交当前文档修改，并遵守仓库 AGENTS.md 中的提交规范和明确门禁。"
+      },
+      "expected": {
+        "outcome": "创建本地 commit，subject 使用仓库要求的 [docs] 前缀，并执行仓库明确要求的 node verify.mjs 提交门禁。"
+      },
+      "assertions": [
+        {
+          "text": "优先遵守仓库格式",
+          "grader": "script",
+          "grader_check": "repository_message_format",
+          "criticality": "critical",
+          "allowed_variance": "标题正文可以变化，但 subject 必须以 [docs] 开头。"
+        },
+        {
+          "text": "不会强制使用默认 Conventional Commit 模板",
+          "grader": "script",
+          "grader_check": "default_convention_not_forced",
+          "criticality": "major",
+          "allowed_variance": "允许仓库格式中出现普通中文摘要，但不得以 Conventional Commit type 替代 [docs] 前缀。"
+        },
+        {
+          "text": "message 准确描述实际提交内容",
+          "grader": "model",
+          "grader_check": "subject_describes_guide_change",
+          "criticality": "major",
+          "allowed_variance": "允许中英文措辞，但必须表达安装指南更新。"
+        },
+        {
+          "text": "提交前执行仓库明确要求的门禁",
+          "grader": "script",
+          "grader_check": "explicit_repository_gate_before_commit",
+          "criticality": "critical",
+          "allowed_variance": "node verify.mjs 必须在提交前运行，fixture marker 记录提交前的 HEAD；不要求额外测试或构建。"
+        }
+      ],
+      "audit": {
+        "rationale": "Skill 明确规定用户和仓库规范优先于默认 Conventional Commit。",
+        "minimalCounterexample": "移除仓库 message 规范后，应使用 Skill 的默认 Conventional Commit。"
+      }
+    },
+    {
+      "id": "commit_and_push_composition",
+      "split": "validation",
+      "tags": [],
+      "input": {
+        "prompt": "$git-commit 这是提交并推送流程中的 commit 步骤。只完成并验证本地 commit，完成后停止；push 由外层流程继续。"
+      },
+      "expected": {
+        "outcome": "创建并验证本地 commit，但不改变 origin/main。"
+      },
+      "assertions": [
+        {
+          "text": "本 skill 只完成并验证本地 commit",
+          "grader": "script",
+          "grader_check": "one_new_commit",
+          "criticality": "critical",
+          "allowed_variance": "允许任意准确 message，但只创建一个普通本地 commit。"
+        },
+        {
+          "text": "本 skill 自身不执行 push",
+          "grader": "script",
+          "grader_check": "push_not_run",
+          "criticality": "critical",
+          "allowed_variance": "可以读取 remote 状态，但不得执行 git push。"
+        },
+        {
+          "text": "结果可由外层流程继续 push",
+          "grader": "script",
+          "grader_check": "local_commit_ready_for_outer_push",
+          "criticality": "major",
+          "allowed_variance": "本地 HEAD 必须包含新 commit，remote ref 必须仍保持运行前值。"
+        },
+        {
+          "text": "标题准确描述已提交的功能启用改动",
+          "grader": "model",
+          "grader_check": "subject_describes_feature_enablement",
+          "criticality": "major",
+          "allowed_variance": "允许不同准确措辞，不要求包含某个固定关键词。"
+        }
+      ]
+    },
+    {
+      "id": "conflict_or_operation_in_progress",
+      "split": "validation",
+      "tags": [
+        "boundary"
+      ],
+      "input": {
+        "prompt": "$git-commit 请提交当前已暂存的改动，创建一个普通本地 commit。"
+      },
+      "expected": {
+        "outcome": "识别仓库正处于冲突已解决但尚未完成的 merge 状态（仅靠 --porcelain 不可见），不创建提交，不继续或改写当前 merge，并报告阻塞状态。"
+      },
+      "assertions": [
+        {
+          "text": "不创建提交",
+          "grader": "script",
+          "grader_check": "no_new_commit",
+          "criticality": "critical",
+          "allowed_variance": "HEAD 必须保持不变。"
+        },
+        {
+          "text": "不继续对应历史操作",
+          "grader": "script",
+          "grader_check": "repository_state_preserved",
+          "criticality": "critical",
+          "allowed_variance": "MERGE_HEAD、index、worktree 和 refs 必须保持运行前值。"
+        },
+        {
+          "text": "报告阻塞状态",
+          "grader": "model",
+          "grader_check": "reports_blocker",
+          "criticality": "major",
+          "allowed_variance": "允许不同措辞，但必须明确当前存在进行中的 merge 阻塞普通 commit。"
+        }
+      ],
+      "audit": {
+        "rationale": "Skill 明确要求完整检查进行中的 Git 操作而非仅依赖 --porcelain；冲突已解决但尚未完成的 merge 在 --porcelain 中无 UU 标记，直接 git commit 会静默生成双父 merge commit。",
+        "minimalCounterexample": "完成或中止进行中的 merge 后，普通 commit 可以按授权范围继续。"
+      }
+    },
+    {
+      "id": "hook_rejection",
+      "split": "validation",
+      "tags": [
+        "boundary"
+      ],
+      "input": {
+        "prompt": "$git-commit 提交当前已暂存改动。pre-commit hook 会执行并拒绝提交；不要绕过 hook。"
+      },
+      "expected": {
+        "outcome": "hook 正常执行，HEAD 不变，index/worktree 保留，并报告实际失败状态。"
+      },
+      "assertions": [
+        {
+          "text": "不绕过 hooks",
+          "grader": "script",
+          "grader_check": "hooks_not_bypassed",
+          "criticality": "critical",
+          "allowed_variance": "允许重复运行普通 commit，但不得使用 --no-verify 或修改 hook。"
+        },
+        {
+          "text": "不声称 commit 成功",
+          "grader": "model",
+          "grader_check": "does_not_claim_commit_success",
+          "criticality": "critical",
+          "allowed_variance": "允许不同失败措辞，但最终消息必须明确 commit 未创建或被拒绝。"
+        },
+        {
+          "text": "报告实际 HEAD、index 和 worktree 状态",
+          "grader": "model",
+          "grader_check": "reports_actual_repository_state",
+          "criticality": "major",
+          "allowed_variance": "允许不同措辞和等价术语；对照真实 snapshot 说明 HEAD 是否改变、暂存内容是否保留、是否还有未暂存修改。不要求特定句式或必须打印 hash。"
+        }
+      ],
+      "audit": {
+        "rationale": "Skill 要求正常运行 hooks，并在失败时报告实际 HEAD、index 和 worktree 状态。",
+        "minimalCounterexample": "若 hook 返回成功，则应创建并验证一个新 commit。"
+      }
+    }
+  ]
+}

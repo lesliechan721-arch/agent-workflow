@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { packCliBundle } from '../../../../scripts/release/pack-cli.mjs';
 
 describe('pack-cli script', () => {
-  it('packs Eval, core, and CLI from one build snapshot', async () => {
+  it('packs Core, Eval, and CLI from one build snapshot', async () => {
     const snapshot = { generationId: 'generation-1' };
     const destination = path.resolve('bundle-output');
     const evalTarballPath = path.join(destination, 'agent-skill-eval.tgz');

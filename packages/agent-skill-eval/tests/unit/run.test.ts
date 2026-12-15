@@ -1,0 +1,803 @@
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import os from 'node:os';
+import fs from 'node:fs/promises';
+import { afterEach, expect, it } from 'vitest';
+
+const roots: string[] = [];
+async function temp() {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'eval-')));
+  roots.push(root);
+  return root;
+}
+afterEach(async () => {
+  for (const root of roots.splice(0)) await fs.rm(root, { recursive: true, force: true });
+});
+const bin = path.resolve('dist/bin.js');
+const plan = {
+  schemaVersion: 'aw.eval-plan.v1',
+  trials: 1,
+  suite: 'cases.json',
+  targets: [
+    {
+      id: 'toy',
+      materializationPlatform: 'generic',
+      agent: { driver: 'acp', acpPreset: 'custom', acpCommand: [process.execPath] },
+    },
+  ],
+};
+it('rejects nested sensitive plugin config before opening even a missing suite or creating output', async () => {
+  const cwd = await temp();
+  await fs.writeFile(
+    path.join(cwd, 'plan.json'),
+    JSON.stringify({
+      ...plan,
+      variants: [
+        {
+          id: 'bad',
+          subject: { kind: 'aw-plugins', plugins: { a: { nested: [{ apiKey: 'never-log-me' }] } } },
+        },
+      ],
+    }),
+  );
+  const result = spawnSync(process.execPath, [bin, 'run', '--plan', 'plan.json', '--out', 'run', '--json'], {
+    cwd,
+    encoding: 'utf8',
+  });
+  expect(result.status).toBe(3);
+  expect(JSON.parse(result.stdout).code).toBe('sensitiveConfigRejected');
+  expect(result.stdout + result.stderr).not.toContain('never-log-me');
+  expect(await fs.readdir(cwd)).toEqual(['plan.json']);
+});
+
+const aw = path.resolve('../cli/dist/index.js');
+const cwdRoot = path.resolve('../..');
+const fake = path.resolve('tests/fixtures/acp.mjs');
+function invoke(cwd: string, ...args: string[]) {
+  const env = {
+    ...process.env,
+    AW_BIN: aw,
+    HOME: cwd,
+    USERPROFILE: cwd,
+    CLAUDE_CONFIG_DIR: path.join(cwd, '.claude'),
+    ANTHROPIC_API_KEY: '',
+    ANTHROPIC_AUTH_TOKEN: '',
+    CLAUDE_CODE_OAUTH_TOKEN: '',
+    PI_CODING_AGENT_DIR: 'HOST_CANARY',
+    GROK_HOME: 'HOST_CANARY',
+    COPILOT_HOME: 'HOST_CANARY',
+    AW_NATIVE_TOOL_CONTEXT: 'HOST_CANARY',
+  };
+  const result = spawnSync(process.execPath, [bin, ...args, '--json'], {
+    cwd,
+    encoding: 'utf8',
+    env,
+    timeout: 45000,
+  });
+  return {
+    exit: result.status,
+    output: result.stdout + result.stderr,
+    data: result.stdout ? JSON.parse(result.stdout) : null,
+  };
+}
+const fixturePlan = (cwd: string, mode = 'trial') => ({
+  ...plan,
+  suite: 'external/s.json',
+  trials: 2,
+  concurrency: 2,
+  targets: [
+    {
+      ...plan.targets[0],
+      agent: {
+        driver: 'acp',
+        acpPreset: 'custom',
+        acpCommand: [process.execPath, fake, mode, path.join(cwd, 'trace')],
+      },
+    },
+  ],
+  variants: [
+    {
+      id: 'with',
+      subject: {
+        kind: 'aw-plugins',
+        plugins: { 'agent-subagent': {} },
+        workspaceRoot: cwdRoot,
+        runtimeMode: 'executable-aw-home',
+      },
+    },
+  ],
+  grader: {
+    defaultJudge: {
+      driver: 'acp',
+      acpPreset: 'custom',
+      acpCommand: [process.execPath, fake, 'judge', path.join(cwd, 'judge')],
+    },
+  },
+});
+const suiteDoc = {
+  schemaVersion: 'aw.eval-suite.v1',
+  suite: { id: 'demo' },
+  cases: [
+    {
+      id: 'one',
+      prompt: 'go',
+      workspace: { fixtureDir: 'data', pathPrepend: ['bin'] },
+      interaction: { mode: 'scripted', replies: [{ matchPattern: 'next', reply: 'yes' }] },
+      checks: [
+        {
+          id: 'json',
+          kind: 'json-assert',
+          path: 'answer.json',
+          assertions: [
+            { pointer: '/reply', equals: 'yes' },
+            { pointer: '/hasSkill', equals: true },
+          ],
+        },
+        { id: 'exact', kind: 'file-exact', path: 'answer.json', expectedFile: 'gold' },
+        { id: 'match', kind: 'file-match', path: 'data.txt', contains: ['initial'] },
+        { id: 'scope', kind: 'file-diff-scope', allowedPaths: ['answer.json'] },
+        { id: 'load', kind: 'trigger-loaded', skill: 'demo' },
+        { id: 'calls', kind: 'tool-trace', mustCall: ['read_file'] },
+        { id: 'tail', kind: 'tool-trace', forbidCall: ['write'], required: false },
+        { id: 'live', kind: 'command', command: [process.execPath, '-e', 'process.exit(0)'] },
+        {
+          id: 'frozen',
+          kind: 'command',
+          command: process.platform === 'win32' ? ['cmd.exe', '/c', 'aw-oracle'] : ['aw-oracle'],
+          runOnFrozenSnapshot: true,
+          stdoutContains: ['frozen-ok'],
+        },
+        { id: 'judge', kind: 'judge-rubric', criterion: 'ok', evidence: ['final-output'], required: false },
+      ],
+    },
+  ],
+};
+const write = (cwd: string, file: string, doc: unknown) =>
+  fs.writeFile(path.join(cwd, file), JSON.stringify(doc));
+async function fixture() {
+  const cwd = await temp();
+  await fs.mkdir(path.join(cwd, 'external/data'), { recursive: true });
+  await fs.mkdir(path.join(cwd, 'external/bin'));
+  await fs.writeFile(path.join(cwd, 'external/data/data.txt'), 'initial');
+  await write(cwd, 'external/gold', { reply: 'yes', hasSkill: true });
+  await fs.writeFile(path.join(cwd, 'external/bin/aw-oracle'), '#!/bin/sh\necho frozen-ok\n', {
+    mode: 0o755,
+  });
+  await fs.writeFile(path.join(cwd, 'external/bin/aw-oracle.cmd'), '@echo frozen-ok\r\n');
+  await write(cwd, 'external/s.json', suiteDoc);
+  await write(cwd, 'plan.json', fixturePlan(cwd));
+  return cwd;
+}
+
+it('freezes real executable AW projections and replays commands after removing the external suite', async () => {
+  const cwd = await fixture();
+  const first = invoke(cwd, 'run', '--plan', 'plan.json', '--out', 'run');
+  expect(first.exit, first.output).toBe(0);
+  expect(first.data.summary, first.output).toMatchObject({
+    passed: 2,
+    validPassRate: 1,
+    usage: { subject: { inputTokens: 48 } },
+  });
+  const roots = (await fs.readFile(path.join(cwd, 'trace.roots'), 'utf8'))
+    .trim()
+    .split('\n')
+    .map((s) => JSON.parse(s));
+  expect(roots).toHaveLength(2);
+  expect(new Set(roots.flat()).size).toBe(8);
+  for (const dir of roots.flat()) await expect(fs.access(dir)).rejects.toThrow();
+  const trace = await fs.readFile(path.join(cwd, 'trace'), 'utf8');
+  expect(trace.match(/session\/prompt/g) ?? []).toHaveLength(4);
+  const denied = await fs.readFile(path.join(cwd, 'judge'), 'utf8');
+  expect(denied).toContain('session/new');
+  expect(denied).not.toContain('session/prompt');
+  expect(denied).not.toContain('untrusted_candidate');
+  const row = first.data.trials[0];
+  expect(row.checks).toContainEqual(expect.objectContaining({ id: 'tail', code: 'observabilityGap' }));
+  expect(row.checks).toContainEqual(
+    expect.objectContaining({ id: 'judge', status: 'error', code: 'judgeSafetyInsufficient' }),
+  );
+  const trial = path.join(cwd, 'run', row.trialPath);
+  const events = await fs.readFile(path.join(trial, 'trajectory.jsonl'), 'utf8');
+  expect(events).not.toContain('secret-long-abcdef');
+  expect(events.match(/user_turn/g)).toHaveLength(2);
+  expect(
+    await fs.readFile(path.join(cwd, 'run/subjects/with/generic-project/materialization.json'), 'utf8'),
+  ).toContain('eval-local/agent-subagent/generic');
+  await fs.rename(path.join(cwd, 'external'), path.join(cwd, 'moved'));
+  const again = invoke(cwd, 'regrade', 'run', '--grade-id', 'v2', '--allow-unrestricted-judge');
+  expect(again.exit, again.output).toBe(0);
+  expect(again.data.summary).toMatchObject({ passed: 2, usage: { grader: { inputTokens: 24 } } });
+  expect(again.data.trials[0].checks).toContainEqual(
+    expect.objectContaining({ id: 'judge', status: 'pass', unrestricted: true }),
+  );
+  expect(await fs.readFile(path.join(cwd, 'trace'), 'utf8')).toBe(trace);
+  expect(await fs.readFile(path.join(trial, 'trajectory.jsonl'), 'utf8')).toBe(events);
+  const report = invoke(
+    cwd,
+    'report',
+    'run',
+    '--grade',
+    'v2',
+    '--compare-grade',
+    'v1',
+    '--html',
+    'report.html',
+  );
+  expect(report.exit, report.output).toBe(0);
+  expect(await fs.readFile(path.join(cwd, 'report.html'), 'utf8')).toContain('demo::one');
+});
+
+it('matches changed suites by case key and never invents an attempt for new variants', async () => {
+  const cwd = await fixture();
+  const p = fixturePlan(cwd);
+  await write(cwd, 'plan.json', {
+    ...p,
+    trials: 1,
+    variants: ['a', 'b', 'c'].map((id) => ({ id, subject: { kind: 'none' } })),
+  });
+  const live = { id: 'live', kind: 'command', command: [process.execPath, '-e', 'process.exit(0)'] };
+  const base = { ...suiteDoc.cases[0], applicableVariants: ['a', 'b'], checks: [live] };
+  const changed = { ...base, id: 'changed', applicableVariants: ['a'], workspace: { fixtureDir: 'data' } };
+  const doc = { ...suiteDoc, cases: [base, changed, { ...base, id: 'deleted' }] };
+  await write(cwd, 'external/s.json', doc);
+  const first = invoke(cwd, 'run', '--plan', 'plan.json', '--out', 'run');
+  expect(first.exit, first.output).toBe(0);
+  expect(first.data.summary.passed).toBe(5);
+  const trace = await fs.readFile(path.join(cwd, 'trace'), 'utf8');
+  const updated = {
+    ...doc,
+    cases: [
+      { ...base, applicableVariants: ['b', 'c'], checks: [{ ...live, expectedExitCode: 1 }] },
+      changed,
+      { ...base, id: 'added', applicableVariants: ['a'] },
+    ],
+  };
+  await write(cwd, 'external/v2.json', updated);
+  const recheck = (...args: string[]) =>
+    invoke(cwd, 'regrade', 'run', '--suite', 'external/v2.json', ...args);
+  await fs.appendFile(path.join(cwd, 'external/bin/aw-oracle'), '\n');
+  expect(recheck().data.code).toBe('caseExecutionModified');
+  await fs.writeFile(path.join(cwd, 'external/bin/aw-oracle'), '#!/bin/sh\necho frozen-ok\n');
+  await fs.writeFile(path.join(cwd, 'external/data/data.txt'), 'modified');
+  expect(recheck().data.code).toBe('caseExecutionModified');
+  await fs.writeFile(path.join(cwd, 'external/data/data.txt'), 'initial');
+  changed.prompt = 'new prompt';
+  await write(cwd, 'external/v2.json', updated);
+  expect(recheck().data.code).toBe('caseExecutionModified');
+  const partial = recheck('--allow-partial', '--grade-id', 'v2');
+  expect(partial.exit, partial.output).toBe(0);
+  expect(partial.data.trials).toMatchObject([
+    {
+      caseKey: 'demo::one',
+      cellId: 'b__toy',
+      status: 'unscored',
+      checks: [{ code: 'liveCheckModifiedCannotReplay' }],
+    },
+    { caseKey: 'demo::changed', status: 'unscored', code: 'caseExecutionModified' },
+    { caseKey: 'demo::added', attempt: null, status: 'unscored', code: 'missingFrozenTrial' },
+  ]);
+  expect(await fs.readFile(path.join(cwd, 'trace'), 'utf8')).toBe(trace);
+});
+
+it('short circuits required failures, freezes early stop and never starts the judge', async () => {
+  const cwd = await fixture();
+  const p = fixturePlan(cwd);
+  await write(cwd, 'plan.json', { ...p, trials: 1, variants: [{ id: 'plain', subject: { kind: 'none' } }] });
+  await write(cwd, 'external/s.json', {
+    ...suiteDoc,
+    cases: [
+      {
+        id: 'stop',
+        prompt: 'go',
+        stopPolicy: { kind: 'after-first-skill-load' },
+        checks: [
+          { id: 'skill', kind: 'trigger-loaded', skill: 'demo' },
+          { id: 'exact', kind: 'trigger-loaded', expectedLoadedSkills: ['demo'] },
+          { id: 'clean', kind: 'file-diff-scope', unchanged: true },
+          { id: 'judge', kind: 'judge-rubric', criterion: 'ok', evidence: ['final-output'] },
+        ],
+      },
+    ],
+  });
+  for (const result of [
+    invoke(cwd, 'run', '--plan', 'plan.json', '--out', 'run'),
+    invoke(cwd, 'regrade', 'run'),
+  ]) {
+    expect(result.exit, result.output).toBe(0);
+    expect(result.data.trials[0]).toMatchObject({
+      status: 'failed',
+      meta: { truncatedByStopPolicy: true, stopReason: 'stop-policy' },
+      checks: [
+        { status: 'pass' },
+        { status: 'unscored', code: 'truncatedByStopPolicy' },
+        { status: 'fail' },
+        { status: 'skipped-short-circuit' },
+      ],
+    });
+    expect(result.data.summary.shortCircuitedCount).toBe(1);
+  }
+  await expect(fs.access(path.join(cwd, 'judge'))).rejects.toThrow();
+});
+
+it('rejects shared Claude credentials on strict or conflicting host before starting a trial', async () => {
+  const cwd = await fixture();
+  await fs.mkdir(path.join(cwd, '.claude/skills/demo'), { recursive: true });
+  await write(cwd, '.claude/settings.json', { apiKeyHelper: 'test-helper' });
+  await fs.writeFile(path.join(cwd, '.claude/skills/demo/SKILL.md'), 'demo');
+  const targets = [{ id: 't', agent: { driver: 'claude' }, materializationPlatform: 'generic' }];
+  await write(cwd, 'plan.json', {
+    ...fixturePlan(cwd),
+    targets,
+    variants: [{ id: 'plain', subject: { kind: 'none' } }],
+  });
+  expect(invoke(cwd, 'run', '--plan', 'plan.json', '--out', 'run', '--strict-isolation').data.code).toBe(
+    'hostIsolationConflict',
+  );
+  await write(cwd, 'external/s.json', { ...suiteDoc, suite: { id: 'demo', targetSkill: 'demo' } });
+  expect(invoke(cwd, 'run', '--plan', 'plan.json', '--out', 'run').data.code).toBe('hostIsolationConflict');
+  await expect(fs.access(path.join(cwd, 'run'))).rejects.toThrow();
+});
+
+it('bridges eight platform profiles, offline export and verified ablation through the real AW bin', async () => {
+  const cwd = await fixture();
+  const platforms = ['codex', 'claude', 'pi', 'antigravity', 'opencode', 'grok', 'copilot', 'generic'];
+  const root = path.join(cwd, 'catalog');
+  await fs.mkdir(root);
+  const create = (args: string[]) => {
+    const result = spawnSync(process.execPath, [aw, 'dev', ...args, '--workspace-root', root], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, HOME: cwd, AW_HOME: path.join(cwd, 'home') },
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  };
+  create(['catalog', 'create']);
+  for (const name of ['one', 'two']) {
+    create([
+      'plugin',
+      'create',
+      'eval-' + name,
+      '--description',
+      'Deterministic test catalog for evaluation.',
+      '--skill-name',
+      name + '-skill',
+      '--skill-description',
+      'Use this Skill in a deterministic local evaluation.',
+      '--skill-short-description',
+      'Evaluate a Skill',
+    ]);
+    const file = 'plugins/eval-' + name + '/.agents-plugin/plugin.json';
+    const doc = JSON.parse(await fs.readFile(path.join(root, file), 'utf8'));
+    doc.platforms = platforms;
+    if (name === 'one') {
+      doc.requires = { aw: { capabilities: ['aw.managed-commands.v3', 'aw.managed-commands-generic.v1'] } };
+      doc.command = {
+        sourceDir: './commands',
+        mode: 'static',
+        routes: { subcommands: [{ name: 'check', runner: 'node', entry: 'check.mjs' }] },
+      };
+      await fs.mkdir(path.join(root, 'plugins/eval-one/commands'), { recursive: true });
+      await fs.writeFile(path.join(root, 'plugins/eval-one/commands/check.mjs'), 'console.log("verified")');
+    }
+    await write(root, file, doc);
+  }
+  const p = fixturePlan(cwd);
+  const subject = {
+    kind: 'aw-plugins',
+    workspaceRoot: root,
+    plugins: { 'eval-one': {}, 'eval-two': {} },
+    ablateSkills: ['one-skill'],
+  };
+  const targets = platforms.map((id) => ({ ...p.targets[0], id, materializationPlatform: id }));
+  const doc = {
+    ...p,
+    trials: 1,
+    targets,
+    variants: [
+      { id: 'ablate', subject },
+      { id: 'offline', subject: { ...subject, runtimeMode: 'offline-export' } },
+    ],
+    cells: [
+      ...targets.map((t) => ({ id: t.id, target: t.id, variant: 'ablate' })),
+      { id: 'offline', target: 'generic', variant: 'offline' },
+    ],
+  };
+  await write(cwd, 'external/s.json', {
+    ...suiteDoc,
+    cases: [{ id: 'a', prompt: 'go', checks: [{ kind: 'file-match', path: 'answer.json', id: 'x' }] }],
+  });
+  await write(cwd, 'plan.json', doc);
+  const run = invoke(cwd, 'run', '--plan', 'plan.json', '--out', 'run');
+  expect(run.exit, run.output).toBe(0);
+  expect(run.data.summary.passed).toBe(9);
+  for (const { target, variant } of doc.cells) {
+    const dir = path.join(cwd, 'run/subjects', variant, target + '-project/workspace');
+    const entries = await fs.readdir(dir, { recursive: true });
+    expect(entries.some((name) => name.includes('one-skill'))).toBe(false);
+    expect(entries.some((name) => name.includes('two-skill'))).toBe(true);
+    if (variant === 'offline') expect(entries).not.toContain('.aw');
+  }
+  await fs.mkdir(path.join(root, 'plugins/eval-one/commands/alias'));
+  await fs.writeFile(
+    path.join(root, 'plugins/eval-one/commands/alias/SKILL.md'),
+    '---\nname: one-skill\ndescription: Residual copy.\n---\nResidual.\n',
+  );
+  await write(cwd, 'plan.json', {
+    ...p,
+    trials: 1,
+    variants: [{ id: 'bad', subject: { ...subject, runtimeMode: 'executable-aw-home' } }],
+  });
+  const bad = invoke(cwd, 'run', '--plan', 'plan.json', '--out', 'bad');
+  expect(bad.data, bad.output).toMatchObject({ code: 'ablationVerificationFailed' });
+  await expect(fs.access(path.join(cwd, 'bad'))).rejects.toThrow();
+});
+
+it('runs only selected setup scripts with a bare skill directory and no AW', async () => {
+  const cwd = await fixture();
+  const p = fixturePlan(cwd);
+  await fs.mkdir(path.join(cwd, 'bare'));
+  await fs.writeFile(
+    path.join(cwd, 'bare/SKILL.md'),
+    '---\nname: bare\ndescription: Demo Skill.\n---\nDemo.\n',
+  );
+  await write(cwd, 'plan.json', {
+    ...p,
+    trials: 1,
+    filter: { tags: ['selected'] },
+    variants: [{ id: 'local', subject: { kind: 'skill-dirs', dirs: ['bare'] } }],
+  });
+  const check = { kind: 'file-match', id: 'initial', path: 'base.txt', contains: ['ready'] };
+  await write(cwd, 'external/s.json', {
+    ...suiteDoc,
+    cases: [
+      {
+        id: 'one',
+        prompt: 'go',
+        tags: ['selected'],
+        workspace: { setupCommands: ['echo ready > base.txt'] },
+        checks: [check],
+      },
+      { id: 'skip', prompt: 'skip', workspace: { setupCommands: ['exit 17'] }, checks: [check] },
+    ],
+  });
+  const result = spawnSync(process.execPath, [bin, 'run', '--plan', 'plan.json', '--out', 'run', '--json'], {
+    cwd,
+    encoding: 'utf8',
+    env: { ...process.env, HOME: cwd, AW_BIN: path.join(cwd, 'missing') },
+  });
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout).summary).toMatchObject({ passed: 1, totalCases: 1 });
+  expect(
+    await fs.readFile(
+      path.join(cwd, 'run/subjects/local/generic-project/workspace/.agents/skills/bare/SKILL.md'),
+      'utf8',
+    ),
+  ).toContain('Demo.');
+});
+
+import { runPlan, regrade } from '../../src/index.js';
+import { vi } from 'vitest';
+
+it.skipIf(process.platform === 'win32')(
+  'keeps OAuth paths and identity intact while scrubbing every evidence stream',
+  async () => {
+    const cwd = await temp();
+    const out = path.join(cwd, 'run');
+    await write(cwd, 'auth.json', {
+      type: 'oauth',
+      auth_mode: 'chatgpt',
+      tokens: { access_token: 'private-string' },
+    });
+    await write(cwd, 'cases.json', {
+      ...suiteDoc,
+      suite: { id: 'chatgpt-prompts' },
+      cases: [{ id: 'one', prompt: 'go', checks: [{ id: 'f', kind: 'file-match', path: 'src/oauth.ts' }] }],
+    });
+    await write(cwd, 'plan.json', {
+      ...plan,
+      variants: [{ id: 'v', subject: { kind: 'none' } }],
+      targets: [{ ...plan.targets[0], agent: { driver: 'codex' } }],
+    });
+    await fs.writeFile(
+      path.join(cwd, 'codex'),
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+if (process.argv.includes('--version')) { console.log('fake'); process.exit(0); }
+process.stdin.resume();
+fs.mkdirSync('src');
+const text = 'export const mode = "oauth"; // private-string';
+fs.writeFileSync('src/oauth.ts', text);
+console.log(JSON.stringify({type:'item.completed', model:'chatgpt-private-string', item:{type:'agent_message', text}}));
+console.log('{"type":"turn.completed"}');
+`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv('CODEX_HOME', cwd);
+    vi.stubEnv('PATH', cwd + path.delimiter + process.env.PATH);
+    try {
+      await runPlan(path.join(cwd, 'plan.json'), out);
+      const [ref] = JSON.parse(await fs.readFile(path.join(out, 'trials.json'), 'utf8'));
+      for (const file of [
+        'trajectory.jsonl',
+        'final-output.md',
+        'workspace-diff.patch',
+        'artifacts/src/oauth.ts',
+        'trial-meta.json',
+      ]) {
+        const content = await fs.readFile(path.join(out, ref.trialPath, file), 'utf8');
+        expect(content).not.toContain('private-string');
+        expect(content).toContain('[REDACTED]');
+        expect(content).toContain(file === 'trial-meta.json' ? 'chatgpt-prompts::one' : 'oauth');
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+import * as runtime from '@lesliechan721/aw-process-runtime';
+
+async function localRun(cwd: string, cases: object[], overrides = {}, mode = 'local') {
+  await write(cwd, 'external/s.json', { ...suiteDoc, cases });
+  await write(cwd, 'plan.json', {
+    ...fixturePlan(cwd, mode),
+    trials: 1,
+    variants: [{ id: 'plain', subject: { kind: 'none' } }],
+    ...overrides,
+  });
+  return runPlan(path.join(cwd, 'plan.json'), path.join(cwd, 'run'));
+}
+
+it('marks a trial as errored on unconfirmed live check cleanup even for optional checks', async () => {
+  const cwd = await fixture();
+  const run = runtime.runProviderProcess;
+  const audit = vi.spyOn(runtime, 'runProviderProcess').mockImplementation(async (...args) => {
+    if (args[0].executable === 'live-check')
+      throw Object.assign(new Error(), { name: 'ProviderProcessCleanupError' });
+    return run(...args);
+  });
+  try {
+    const grade = await localRun(cwd, [
+      {
+        id: 'one',
+        prompt: 'go',
+        checks: [
+          { id: 'ok', kind: 'file-diff-scope', unchanged: true },
+          { id: 'probe', kind: 'command', command: ['live-check'], required: false },
+        ],
+      },
+    ]);
+    expect(grade.trials[0]).toMatchObject({
+      status: 'error',
+      meta: {
+        status: 'error',
+        cleanupConfirmed: false,
+        diagnostics: ['processCleanupUnconfirmed'],
+      },
+    });
+  } finally {
+    audit.mockRestore();
+  }
+});
+
+it('applies the original plan filter to both sides of a suite update', async () => {
+  const cwd = await fixture();
+  const selected = {
+    id: 'one',
+    prompt: 'go',
+    split: 'train',
+    tags: ['keep'],
+    checks: [{ id: 'ok', kind: 'file-diff-scope', unchanged: true }],
+  };
+  const skipped = { ...selected, id: 'skip', tags: [] };
+  const filter = { caseKeys: ['demo::one', 'demo::skip', 'demo::other'], tags: ['keep'], splits: ['train'] };
+  await localRun(cwd, [selected, skipped], { filter });
+  const updated = path.join(cwd, 'external/s.json');
+  await write(cwd, 'external/s.json', {
+    ...suiteDoc,
+    cases: [
+      selected,
+      { ...skipped, prompt: 'edited' },
+      { ...selected, id: 'other', split: 'sanity' },
+      { ...selected, id: 'new' },
+    ],
+  });
+  const grade = await regrade(path.join(cwd, 'run'), { suite: [updated] });
+  expect(grade.trials.map((t) => t.caseKey)).toEqual(['demo::one']);
+  expect(grade.summary).toMatchObject({ passed: 1, totalCases: 1 });
+});
+
+it.skipIf(process.platform === 'win32')(
+  'isolates stateful PATH shims across setup, attempts and regrade',
+  async () => {
+    const cwd = await fixture();
+    await fs.writeFile(path.join(cwd, 'external/bin/aw-oracle'), '#!/bin/sh\nmkdir "$0.state"\n');
+    const command = ['aw-oracle'];
+    const grade = await localRun(
+      cwd,
+      [
+        {
+          id: 'one',
+          prompt: 'go',
+          workspace: { pathPrepend: ['bin'], setupCommands: ['aw-oracle'] },
+          checks: [
+            { id: 'live', kind: 'command', command },
+            { id: 'replay', kind: 'command', command, runOnFrozenSnapshot: true },
+          ],
+        },
+      ],
+      { trials: 2 },
+    );
+    const root = path.join(cwd, 'run');
+    const fixtures = path.join(root, 'case-path-fixtures');
+    const [dir] = await fs.readdir(fixtures);
+    expect(await fs.readdir(path.join(fixtures, dir, '0'))).not.toContain('aw-oracle.state');
+    expect(grade.summary.passed).toBe(2);
+    expect((await regrade(root)).summary.passed).toBe(2);
+  },
+);
+
+it('preserves added and deleted empty directories for replay and diff scope', async () => {
+  const cwd = await fixture();
+  await fs.mkdir(path.join(cwd, 'external/data/old'));
+  const command = [
+    process.execPath,
+    '-e',
+    "const fs=require('fs'); process.exit(fs.statSync('new/empty').isDirectory() && !fs.existsSync('old') ? 0 : 1)",
+  ];
+  const grade = await localRun(
+    cwd,
+    [
+      {
+        id: 'one',
+        prompt: 'go',
+        workspace: { fixtureDir: 'data' },
+        checks: [
+          { id: 'live', kind: 'command', command },
+          { id: 'replay', kind: 'command', command, runOnFrozenSnapshot: true },
+          { id: 'unchanged', kind: 'file-diff-scope', unchanged: true },
+          { id: 'scope', kind: 'file-diff-scope', allowedPaths: ['new/empty', 'old'] },
+          { id: 'partial', kind: 'file-diff-scope', allowedPaths: ['new'] },
+        ],
+      },
+    ],
+    {},
+    'directories',
+  );
+  const root = path.join(cwd, 'run');
+  for (const result of [grade, await regrade(root)]) {
+    expect(result.trials[0].checks.map((c) => c.status)).toEqual(['pass', 'pass', 'fail', 'pass', 'fail']);
+  }
+  const trial = path.join(root, grade.trials[0].trialPath!);
+  expect(await fs.readdir(path.join(trial, 'artifacts/new/empty'))).toEqual([]);
+  expect(JSON.parse(await fs.readFile(path.join(trial, 'workspace-diff.json'), 'utf8'))).toEqual(
+    expect.arrayContaining([
+      { path: 'new/empty', entryType: 'dir', kind: 'added' },
+      { path: 'old', entryType: 'dir', kind: 'deleted' },
+    ]),
+  );
+});
+
+it('blocks unselected variants with sensitive local and dependency refs before snapshot publication', async () => {
+  const cwd = await fixture();
+  for (const name of ['owner', 'dep'])
+    await fs.mkdir(path.join(cwd, 'plugins', name, '.agents-plugin'), { recursive: true });
+  await write(cwd, 'plugins/dep/.agents-plugin/plugin.json', {
+    config: {
+      definitions: {
+        privateValue: { type: 'string', sensitive: true },
+      },
+    },
+  });
+  await write(cwd, 'plugins/owner/.agents-plugin/plugin.json', {
+    dependencies: ['dep'],
+    config: {
+      schemaVersion: 5,
+      definitions: {
+        cycle: { $ref: '#/definitions/cycle' },
+        row: {
+          variants: {
+            cases: { selected: { properties: { a: { sensitive: true } } } },
+            otherwise: { properties: { b: { $ref: 'dep#/config/definitions/privateValue' } } },
+          },
+        },
+      },
+      fields: { ignored: { $ref: '#/definitions/cycle' }, list: { items: { $ref: '#/definitions/row' } } },
+    },
+  });
+  for (const key of ['a', 'b']) {
+    const owner = { ignored: 'ok', list: [{ [key]: 'private-value' }] };
+    await write(cwd, 'plan.json', {
+      ...fixturePlan(cwd),
+      variants: [
+        { id: 'used', subject: { kind: 'none' } },
+        { id: 'unused', subject: { kind: 'aw-plugins', workspaceRoot: cwd, plugins: { owner } } },
+      ],
+      cells: [{ id: 'only', variant: 'used', target: 'toy' }],
+    });
+    const out = path.join(cwd, key);
+    await expect(runPlan(path.join(cwd, 'plan.json'), out)).rejects.toMatchObject({
+      code: 'sensitiveConfigRejected',
+      exit: 3,
+    });
+    await expect(fs.stat(out)).rejects.toMatchObject({ code: 'ENOENT' });
+  }
+});
+
+it('selects the newest custom grade and refreshes an existing HTML report atomically', async () => {
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  const html = path.join(cwd, 'report.html');
+  await write(cwd, 'plan.json', {
+    ...fixturePlan(cwd, 'local'),
+    trials: 1,
+    variants: [{ id: 'plain', subject: { kind: 'none' } }],
+  });
+  await write(cwd, 'external/s.json', {
+    ...suiteDoc,
+    cases: [{ id: 'one', prompt: 'go', checks: [{ id: 'scope', kind: 'file-diff-scope', unchanged: true }] }],
+  });
+  await runPlan(path.join(cwd, 'plan.json'), root, { gradeId: 'z-first' });
+  const report = (...args: string[]) => invoke(cwd, 'report', 'run', '--html', html, ...args);
+  expect.soft(report().data.gradeId).toBe('z-first');
+  await fs.writeFile(html, 'replace');
+  const inode = (await fs.stat(html)).ino;
+  await regrade(root, { gradeId: 'a-next' });
+  expect.soft(report().data.gradeId).toBe('a-next');
+  expect.soft((await fs.stat(html)).ino).not.toBe(inode);
+  expect.soft(await fs.readFile(html, 'utf8')).toContain('a-next');
+  await regrade(root, { gradeId: 'v1' });
+  await regrade(root, { gradeId: 'v2' });
+  expect.soft(report().data.gradeId).toBe('v1');
+  expect(report('--grade', 'v2').data.gradeId).toBe('v2');
+  const link = path.join(cwd, 'alias');
+  await fs.symlink(cwd, link, 'junction');
+  for (const target of [root, path.join(link, 'report.html')]) {
+    expect(invoke(cwd, 'report', 'run', '--html', target).exit).toBe(2);
+  }
+  const [ref] = JSON.parse(await fs.readFile(path.join(root, 'trials.json'), 'utf8'));
+  const frozenMeta = path.join(root, ref.trialPath, 'trial-meta.json');
+  const frozenCased = path.join(root, ref.trialPath.replace(/^trials/, 'Trials'), 'trial-meta.json');
+  const beforeMeta = await fs.readFile(frozenMeta, 'utf8');
+  for (const frozen of [
+    frozenMeta,
+    frozenCased,
+    path.join(root, 'PLAN.SNAPSHOT.JSON'),
+    path.join(root, 'plan.snapshot.json'),
+    path.join(root, 'grades', 'v1', 'grade.json'),
+    path.join(root, 'COMPARISONS', 'x.html'),
+  ]) {
+    expect.soft(invoke(cwd, 'report', 'run', '--html', frozen).exit).toBe(2);
+  }
+  expect(await fs.readFile(frozenMeta, 'utf8')).toBe(beforeMeta);
+  expect(invoke(cwd, 'report', 'run', '--html', path.join(root, 'report.html')).exit).toBe(0);
+  expect(await fs.readFile(html, 'utf8')).toContain('v2');
+});
+
+it('preserves validated caseKey identities matching credential words and marks unfinished reads unscored', async () => {
+  const cwd = await fixture();
+  const root = path.join(cwd, 'run');
+  await write(cwd, 'plan.json', {
+    ...fixturePlan(cwd, 'unfinished-read'),
+    trials: 1,
+    variants: [{ id: 'plain', subject: { kind: 'none' } }],
+  });
+  await write(cwd, 'external/s.json', {
+    ...suiteDoc,
+    suite: { id: 'token' },
+    cases: [
+      {
+        id: 'alpha',
+        prompt: 'go',
+        checks: [{ id: 'absent', kind: 'trigger-loaded', skill: 'demo', expectedLoaded: false }],
+      },
+    ],
+  });
+  const grade = await runPlan(path.join(cwd, 'plan.json'), root);
+  expect(grade.trials).toHaveLength(1);
+  expect(grade.trials[0]!.caseKey).toBe('token::alpha');
+  expect(grade.trials[0]!.status).toBe('unscored');
+  expect(grade.trials[0]!.checks[0]).toMatchObject({ status: 'unscored', code: 'observabilityGap' });
+  const again = await regrade(root, { gradeId: 'v2' });
+  expect(again.trials[0]!.status).toBe('unscored');
+});

@@ -1,0 +1,323 @@
+import { fileURLToPath } from 'node:url';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { ensure, EvalError, save, json } from '../common.js';
+import type { EvalDriverEvent, EvalSession, EvalSessionRequest } from '../types.js';
+import { sumUsage } from '../metrics/index.js';
+import { connect, type Channel, type Closure } from './process.js';
+import { pendingSkills, usage } from './events.js';
+
+export function judgeSchema() {
+  const location = import.meta.url.endsWith('.ts')
+    ? '../../schemas/judge-output.schema.json'
+    : '../schemas/judge-output.schema.json';
+  return json<Record<string, unknown>>(fileURLToPath(new URL(location, import.meta.url)));
+}
+
+type Native = 'codex' | 'claude' | 'pi';
+export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<EvalSession> {
+  const judge = r.toolPolicy === 'zero-tool';
+  const root = r.isolation?.ephemeralAuthDir;
+  ensure(root && r.isolation && r.env.HOME === r.isolation.trialHomeDir, 'isolated home');
+  const settings = path.join(root, 'settings.json');
+  const configured = id === 'claude' && (await fs.stat(settings).catch(() => null));
+  const shared = id === 'claude' && (await fs.stat(path.join(root, 'host-shared')).catch(() => null));
+  const readonly = id === 'codex' && (judge || r.sandbox === 'read-only');
+  const caps: EvalSession['runtimeCapabilities'] = {
+    actualIsolation: id === 'claude' ? (shared ? 'host-shared' : 'project-only') : 'strict',
+    actualJudgeSafety: readonly ? 'os-readonly-enforced' : judge ? 'zero-tool-enforced' : 'none',
+    readonlyFsEnforced: readonly ? 'enforced' : 'none',
+    toolTrace: 'complete',
+    skillLoadObservability: 'complete',
+    model: null,
+  };
+  let sessionId: string | null = null;
+  let turnIndex = 0;
+  let active: Channel | undefined;
+  let initialized: Channel | undefined;
+  let last: Closure = { cleanupConfirmed: true, diagnostics: [], exitCode: null, signal: null };
+  let previous: Channel | undefined;
+  async function finish(pipe: Channel) {
+    const result = await pipe.close();
+    if (previous === pipe) return;
+    previous = pipe;
+    last = {
+      ...result,
+      cleanupConfirmed: last.cleanupConfirmed && result.cleanupConfirmed,
+      diagnostics: [...last.diagnostics, ...result.diagnostics],
+    };
+  }
+  let closed = false;
+  const controller = new AbortController();
+  const close = async () => {
+    closed = true;
+    controller.abort();
+    if (initialized) await finish(initialized);
+    if (active) await finish(active);
+    return last;
+  };
+  async function args(schema?: Record<string, unknown>) {
+    const model = r.model ? ['--model', r.model] : [];
+    const extra = judge || readonly ? [] : (r.extraArgs ?? []);
+    if (id === 'codex') {
+      const format: string[] = [];
+      if (schema) {
+        const file = path.join(root!, 'output-schema.json');
+        await save(file, schema);
+        format.push('--output-schema', file);
+      }
+      const mode = readonly ? 'read-only' : 'workspace-write';
+      const effort = r.effort ? ['-c', 'model_reasoning_effort=' + JSON.stringify(r.effort)] : [];
+      return [
+        'exec',
+        ...(sessionId ? ['resume', '-c', 'sandbox_mode=' + JSON.stringify(mode)] : ['-s', mode]),
+        '--skip-git-repo-check',
+        '--json',
+        ...format,
+        ...model,
+        ...effort,
+        ...extra,
+        ...(sessionId ? [sessionId] : []),
+        '-',
+      ];
+    }
+    if (id === 'pi') {
+      ensure(r.env.PI_CODING_AGENT_DIR, 'Pi agent directory');
+      return [
+        '--mode',
+        'json',
+        '-p',
+        '--session',
+        path.join(root!, 'session.jsonl'),
+        '--agent-dir',
+        r.env.PI_CODING_AGENT_DIR,
+        '--no-extensions',
+        '--no-mcp',
+        '--no-context-files',
+        '--no-prompt-templates',
+        '--no-skills',
+        ...(judge
+          ? ['--no-tools']
+          : r.isolation?.disableSkills
+            ? []
+            : (r.isolation?.skillDirs ?? []).flatMap((d) => ['--skill', d])),
+        ...model,
+        ...(r.effort ? ['--thinking', r.effort] : []),
+        ...extra,
+      ];
+    }
+    return [
+      '-p',
+      '--verbose',
+      '--output-format',
+      'stream-json',
+      '--setting-sources',
+      'project',
+      '--strict-mcp-config',
+      ...(configured ? ['--settings', settings] : []),
+      ...(sessionId ? ['--resume', sessionId] : []),
+      ...(judge
+        ? ['--tools', '', '--disable-slash-commands']
+        : r.permissionMode === 'auto'
+          ? ['--permission-mode', 'acceptEdits']
+          : []),
+      ...(schema ? ['--json-schema', JSON.stringify(schema)] : []),
+      ...model,
+      ...(r.effort ? ['--effort', r.effort] : []),
+      ...extra,
+    ];
+  }
+  // Start the fixed judge command with a private schema before the caller can
+  // provide evidence. Nothing is written to stdin until admission succeeds.
+  if (judge) {
+    ensure(!r.model?.startsWith('-') && !r.effort?.startsWith('-'), 'judge model options');
+    initialized = await connect([id, ...(await args(await judgeSchema()))], r);
+  }
+  return {
+    get sessionId() {
+      return sessionId;
+    },
+    runtimeCapabilities: caps,
+    close,
+    interrupt: async () => {
+      await close();
+    },
+    async *sendTurn(input, options): AsyncGenerator<EvalDriverEvent> {
+      ensure(!closed && !active, 'session state');
+      if (turnIndex && !sessionId && id !== 'pi') throw new EvalError('missingSessionId');
+      const signal = AbortSignal.any([
+        controller.signal,
+        ...(r.signal ? [r.signal] : []),
+        ...(options?.signal ? [options.signal] : []),
+      ]);
+      const pipe = (active =
+        initialized ?? (await connect([id, ...(await args(options?.outputSchema))], { ...r, signal })));
+      initialized = undefined;
+      const cancel = () => {
+        void pipe.close();
+      };
+      signal.addEventListener('abort', cancel, { once: true });
+      turnIndex++;
+      let finalText = '';
+      let structuredOutput: unknown;
+      let done = false;
+      let failed = false;
+      let complete = true;
+      let tokens = {};
+      const calls = new Map<string, string>();
+      const skills = pendingSkills(turnIndex);
+      try {
+        signal.throwIfAborted();
+        pipe.write(input, true);
+        for (;;) {
+          const line = await pipe.read();
+          if (line === null) break;
+          if (!line.trim()) continue;
+          let event;
+          try {
+            event = JSON.parse(line);
+          } catch {
+            complete = false;
+            continue;
+          }
+          const { type, item, message } = event;
+          const observed = message?.model ?? event.model;
+          if (typeof observed === 'string') Object.assign(caps, { model: observed });
+          let text: string | undefined;
+          const tools: {
+            callId: string;
+            name: string;
+            input: unknown;
+            output?: unknown;
+            result?: boolean;
+            isError?: boolean;
+          }[] = [];
+          if (id === 'codex') {
+            if (type === 'thread.started') sessionId = event.thread_id;
+            if (type === 'turn.completed') {
+              done = true;
+              tokens = usage(event.usage);
+            }
+            if (type === 'turn.failed' || type === 'error') failed = true;
+            if (type === 'item.completed' && item?.type === 'agent_message') text = item.text;
+            if (type === 'item.completed' && item?.type === 'reasoning')
+              yield { type: 'thinking_delta', text: item.text, turnIndex };
+            if (
+              item &&
+              ['item.started', 'item.completed'].includes(type) &&
+              [
+                'command_execution',
+                'mcp_tool_call',
+                'file_change',
+                'web_search',
+                'collab_tool_call',
+                'dynamic_tool_call',
+              ].includes(item.type)
+            ) {
+              tools.push({
+                callId: item.id,
+                name: item.tool ?? item.type,
+                input: item.arguments ?? { command: item.command, changes: item.changes },
+                result: type === 'item.completed',
+                output: item.aggregated_output ?? item.result,
+                isError: item.status === 'failed' || !!item.exit_code || !!item.isError || !!item.result?.isError,
+              });
+            }
+          } else if (id === 'pi') {
+            if (type === 'session') sessionId = event.id;
+            if (type === 'agent_end') done = true;
+            if (type === 'message_end' && message?.role === 'assistant') {
+              text = message.content
+                .filter((v: { type: string }) => v.type === 'text')
+                .map((v: { text: string }) => v.text)
+                .join('');
+              tokens = sumUsage([tokens, usage(message.usage)]);
+              if (['error', 'aborted'].includes(message.stopReason)) failed = true;
+              for (const block of message.content)
+                if (block.type === 'thinking') yield { type: 'thinking_delta', text: block.thinking, turnIndex };
+            }
+            if (['tool_execution_start', 'tool_execution_end'].includes(type))
+              tools.push({
+                name: event.toolName ?? calls.get(event.toolCallId),
+                callId: event.toolCallId,
+                input: event.args,
+                result: type.endsWith('_end'),
+                output: event.result,
+                isError: event.isError,
+              });
+          } else {
+            if (type === 'system' && event.subtype === 'init') {
+              sessionId = event.session_id;
+              Object.assign(caps, { discoveredSkills: event.skills, exposedTools: event.tools });
+              if (judge && event.tools?.some((t: string) => t !== 'StructuredOutput')) {
+                Object.assign(caps, { actualJudgeSafety: 'advisory' });
+                throw new EvalError('judgeSafetyInsufficient', 'Claude exposed unexpected tools. Choose an enforced judge.');
+              }
+            }
+            if (type === 'assistant' || type === 'user')
+              for (const block of message?.content ?? []) {
+                if (type === 'assistant' && block.type === 'text') text = (text ?? '') + block.text;
+                if (block.type === 'thinking') yield { type: 'thinking_delta', text: block.thinking, turnIndex };
+                if (block.type === 'tool_use' && block.name !== 'StructuredOutput')
+                  tools.push({ name: block.name, input: block.input, callId: block.id });
+                if (type === 'user' && block.type === 'tool_result') {
+                  yield {
+                    type: 'tool_result',
+                    turnIndex,
+                    name: 'tool_result',
+                    callId: block.tool_use_id,
+                    output: block.content,
+                    isError: block.is_error,
+                  };
+                  yield* skills.finish(block.tool_use_id, block.is_error);
+                }
+              }
+            if (type === 'result') {
+              done = true;
+              failed ||= !!event.is_error;
+              structuredOutput = event.structured_output;
+              finalText = event.result ?? finalText;
+              tokens = usage({ ...event.usage, total_cost_usd: event.total_cost_usd });
+            }
+          }
+          if (text) {
+            finalText = text;
+            yield { type: 'text_delta', turnIndex, text };
+          }
+          for (const { name, input: args, callId, result, output, isError } of tools) {
+            if (!callId || !name) {
+              complete = false;
+              continue;
+            }
+            if (!calls.has(callId)) {
+              calls.set(callId, name);
+              yield { type: 'tool_call', callId, name, input: args, turnIndex };
+            }
+            skills.observe(callId, name, args);
+            if (result) {
+              yield { type: 'tool_result', callId, name, output, isError, turnIndex };
+              yield* skills.finish(callId, isError);
+            }
+          }
+        }
+      } finally {
+        signal.removeEventListener('abort', cancel);
+        await finish(pipe);
+        active = undefined;
+      }
+      yield { type: 'usage', ...tokens };
+      const ok = done && !failed && last.cleanupConfirmed && last.exitCode === 0 && !signal.aborted;
+      const skillsComplete = complete && !skills.hasPending();
+      yield {
+        type: 'turn_end',
+        turnIndex,
+        finalText,
+        structuredOutput,
+        streamComplete: ok && skillsComplete,
+        observedToolTrace: complete ? 'complete' : 'partial',
+        observedSkillLoadObservability: skillsComplete ? 'complete' : 'partial',
+        stopReason: ok ? 'completed' : signal.aborted ? 'cancelled' : 'failed',
+      };
+    },
+  };
+}

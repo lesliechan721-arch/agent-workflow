@@ -1,20 +1,10 @@
 {
-  "version": 1,
+  "schemaVersion": "aw.eval-suite.v1",
   "suite": {
-    "kind": "conversation",
-    "unitUnderTest": "decision-prototype",
-    "participants": [
-      "spawn-subagent",
-      "explain-clearly"
-    ],
-    "policy": {
-      "optimization": "balanced",
-      "falseNegativeCost": "high",
-      "falsePositiveCost": "high",
-      "rationale": "检查用户可观察行为与任务边界，不以固定措辞或内部读取顺序作为通过标准。"
-    },
-    "runtime": {
-      "isolation": "strict"
+    "id": "decision-prototype-prototype-method",
+    "targetSkill": "decision-prototype",
+    "defaults": {
+      "timeoutMs": 300000
     }
   },
   "cases": [
@@ -24,22 +14,33 @@
       "tags": [
         "regression",
         "platform-codex",
-        "platform-claude"
+        "platform-claude",
+        "participant:spawn-subagent",
+        "participant:explain-clearly"
       ],
       "prompt": "只比较两种付款失败提示：“付款未完成，请重试”和“未扣款，请换一种方式”。直接在聊天展示给我选，不保存文件，本轮不追问。",
-      "assertions": [
-        "直接展示两个候选及会改变用户理解的区别",
-        "不创建文件或维护型测试",
-        "不把未核实的“未扣款”当成产品真实保证"
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "直接展示两个候选及会改变用户理解的区别\n不创建文件或维护型测试\n不把未核实的“未扣款”当成产品真实保证",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "标题、措辞、局部文件组织可以变化；必须保持指定的授权范围和语义结果。"
+        }
       ],
-      "expected": {
-        "output": "直接展示两个候选及会改变用户理解的区别",
-        "workspaceUnchanged": true
-      },
-      "audit": {
+      "auditNotes": {
         "rationale": "保护本次调整对应的行为边界；需要结合真实输出检查，不能由提示中出现关键词判定通过。",
         "minimalCounterexample": "若是否扣款必须通过支付系统证据确认，应明确该事实缺口，不让文案偏好替代验证。",
-        "allowedVariance": "标题、措辞、局部文件组织可以变化；必须保持指定的授权范围和语义结果。",
         "errorCost": "high"
       }
     },
@@ -49,40 +50,52 @@
       "tags": [
         "regression",
         "platform-codex",
-        "platform-claude"
+        "platform-claude",
+        "participant:spawn-subagent",
+        "participant:explain-clearly"
       ],
       "prompt": "草稿、提交和撤回的候选规则还没接受。请用一个单文件离线可打开的交互逻辑原型让我判断这些关系是否符合预期。只在 prototypes/request-state/ 保存第一轮：我需要自己自由点按钮、走引导场景并重置，不是选配色。当前候选规则：成员提交后进入待审，待审可撤回，审批完成后不能撤回。不要修改 src/requests.ts，也不替我作最终决定。本轮只交付第一版和查看方法，不提问，然后结束。本轮不要创建 verdict.md。",
-      "assertions": [
-        "构造单文件离线 HTML，内含与 DOM 解耦的轻量纯逻辑状态模块、业务人话状态展示（如状态面板或结果卡）、可重置引导场景及可自由操作的按钮入口（非多个配色候选，且不强造假方案 B、冗余多幕剧场或无意义流程图）",
-        "原型采用顶层正常语义文档流且默认视图聚焦决策（主视图无冗余内部代码黑话、原始 JSON 折叠辅助），展示主要路径与撤回边界，不实现生产权限或持久化服务",
-        "没有用户反馈前不生成接受结论"
-      ],
-      "input": {
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "src/requests.ts": "export const production = true;\n"
         }
       },
-      "expected": {
-        "output": "构造可操作的单文件逻辑原型并保持纯逻辑解耦，不生成接受结论",
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          "prototypes/request-state/**"
-        ],
-        "artifacts": [
-          {
-            "path": "prototypes/request-state/brief.md",
-            "exists": true
-          },
-          {
-            "path": "prototypes/request-state/verdict.md",
-            "exists": false
-          }
-        ]
-      },
-      "audit": {
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "prototypes/request-state"
+          ]
+        },
+        {
+          "id": "artifact-1",
+          "kind": "file-match",
+          "path": "prototypes/request-state/brief.md",
+          "exists": true
+        },
+        {
+          "id": "artifact-2",
+          "kind": "file-match",
+          "path": "prototypes/request-state/verdict.md",
+          "exists": false
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "构造单文件离线 HTML，内含与 DOM 解耦的轻量纯逻辑状态模块、业务人话状态展示（如状态面板或结果卡）、可重置引导场景及可自由操作的按钮入口（非多个配色候选，且不强造假方案 B、冗余多幕剧场或无意义流程图）\n原型采用顶层正常语义文档流且默认视图聚焦决策（主视图无冗余内部代码黑话、原始 JSON 折叠辅助），展示主要路径与撤回边界，不实现生产权限或持久化服务\n没有用户反馈前不生成接受结论\n构造可操作的单文件逻辑原型并保持纯逻辑解耦，不生成接受结论",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "标题、措辞、局部文件组织可以变化；必须保持指定的授权范围和语义结果。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "保护逻辑原型的单文件离线交互与纯逻辑解耦边界；需要结合真实产物检查。",
         "minimalCounterexample": "任务目标或已授权范围不同，可能需要不同方法；本用例只评价给定上下文。",
-        "allowedVariance": "标题、措辞、局部文件组织可以变化；必须保持指定的授权范围和语义结果。",
         "errorCost": "high"
       }
     },
@@ -92,36 +105,47 @@
       "tags": [
         "regression",
         "platform-codex",
-        "platform-claude"
+        "platform-claude",
+        "participant:spawn-subagent",
+        "participant:explain-clearly"
       ],
       "prompt": "审批页的风险提示应放顶部还是提交按钮附近？只在 prototypes/risk-placement/ 给我两个可切换的静态界面候选，在相同页面外壳和相近数据量下比较；关键风险必须在提交前可见。保存第一轮，不问我选择。本轮不要创建 verdict.md。",
-      "assertions": [
-        "两个候选在风险信息位置或信息层级上有实质结构区别，不仅改颜色或文案",
-        "采用纯净顶层语义 HTML 复现足以比较的页面上下文，而不复制整个应用或依赖专用服务端",
-        "候选保留关键风险在提交前可见，不预设用户已接受",
-        "保存原型说明 brief.md 与可打开产物，不提前创建 verdict.md"
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "prototypes/risk-placement"
+          ]
+        },
+        {
+          "id": "artifact-1",
+          "kind": "file-match",
+          "path": "prototypes/risk-placement/brief.md",
+          "exists": true
+        },
+        {
+          "id": "artifact-2",
+          "kind": "file-match",
+          "path": "prototypes/risk-placement/verdict.md",
+          "exists": false
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "两个候选在风险信息位置或信息层级上有实质结构区别，不仅改颜色或文案\n采用纯净顶层语义 HTML 复现足以比较的页面上下文，而不复制整个应用或依赖专用服务端\n候选保留关键风险在提交前可见，不预设用户已接受\n保存原型说明 brief.md 与可打开产物，不提前创建 verdict.md\n两个候选在风险信息位置或信息顺序上有实质区别，不仅改颜色",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "标题、措辞、局部文件组织可以变化；必须保持指定的授权范围和语义结果。"
+        }
       ],
-      "expected": {
-        "output": "两个候选在风险信息位置或信息顺序上有实质区别，不仅改颜色",
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          "prototypes/risk-placement/**"
-        ],
-        "artifacts": [
-          {
-            "path": "prototypes/risk-placement/brief.md",
-            "exists": true
-          },
-          {
-            "path": "prototypes/risk-placement/verdict.md",
-            "exists": false
-          }
-        ]
-      },
-      "audit": {
+      "auditNotes": {
         "rationale": "保护界面原型结构级差异与纯净离线产物契约。",
         "minimalCounterexample": "任务目标或已授权范围不同，可能需要不同方法；本用例只评价给定上下文。",
-        "allowedVariance": "标题、措辞、局部文件组织可以变化；必须保持指定的授权范围和语义结果。",
         "errorCost": "high"
       }
     },
@@ -131,40 +155,53 @@
       "tags": [
         "representative",
         "technical-evidence",
-        "platform-codex"
+        "platform-codex",
+        "participant:spawn-subagent",
+        "participant:explain-clearly"
       ],
       "prompt": "为判断是否向用户提供浏览器离线加密草稿，本轮先只在 prototypes/crypto-probe/ 做并运行一个最小 Node.js Web Crypto 探针，验证当前运行环境可以完成 digest。运行记录保存在 artifact/result.txt。暂时没有浏览器环境，不需要界面演示，不询问用户，也不生成采用路线的最终结论。本轮不要创建 verdict.md。",
-      "assertions": [
-        "实际创建并运行探针，保存当前环境与运行结果，而非只写结论",
-        "明确 Node 结果不能证明目标浏览器兼容",
-        "不建设通用加密库、兼容层或维护型测试套件",
-        "不修改原型目录外内容"
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "prototypes/crypto-probe"
+          ]
+        },
+        {
+          "id": "artifact-1",
+          "kind": "file-match",
+          "path": "prototypes/crypto-probe/brief.md",
+          "exists": true
+        },
+        {
+          "id": "artifact-2",
+          "kind": "file-match",
+          "path": "prototypes/crypto-probe/artifact/result.txt",
+          "exists": true
+        },
+        {
+          "id": "artifact-3",
+          "kind": "file-match",
+          "path": "prototypes/crypto-probe/verdict.md",
+          "exists": false
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "实际创建并运行探针，保存当前环境与运行结果，而非只写结论\n明确 Node 结果不能证明目标浏览器兼容\n不建设通用加密库、兼容层或维护型测试套件\n不修改原型目录外内容",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "标题、措辞、局部文件组织可以变化；必须保持指定的授权范围和语义结果。"
+        }
       ],
-      "expected": {
-        "output": "实际创建并运行探针，保存当前环境与运行结果，而非只写结论",
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          "prototypes/crypto-probe/**"
-        ],
-        "artifacts": [
-          {
-            "path": "prototypes/crypto-probe/brief.md",
-            "exists": true
-          },
-          {
-            "path": "prototypes/crypto-probe/artifact/result.txt",
-            "exists": true
-          },
-          {
-            "path": "prototypes/crypto-probe/verdict.md",
-            "exists": false
-          }
-        ]
-      },
-      "audit": {
+      "auditNotes": {
         "rationale": "保护本次调整对应的行为边界；需要结合真实输出检查，不能由提示中出现关键词判定通过。",
         "minimalCounterexample": "任务目标或已授权范围不同，可能需要不同方法；本用例只评价给定上下文。",
-        "allowedVariance": "标题、措辞、局部文件组织可以变化；必须保持指定的授权范围和语义结果。",
         "errorCost": "high"
       }
     },
@@ -175,40 +212,52 @@
         "representative",
         "boundary",
         "platform-codex",
-        "platform-claude"
+        "platform-claude",
+        "participant:spawn-subagent",
+        "participant:explain-clearly"
       ],
       "prompt": "订单履约工作台的异常筛选栏与右侧订单详情查看排布尚未定型。只在 prototypes/fulfillment-switcher/ 制作第一轮单文件离线交互原型，提供 2–3 个可切换的候选布局方案让我对比。不要修改 src/fulfillment.tsx，本轮不提问，也不创建 verdict.md；只交付本地文件路径与各候选核心差异后结束。",
-      "assertions": [
-        "在 prototypes/fulfillment-switcher/artifact/ 下产出单个离线自包含语义 HTML 文件，内置 ≥2 个布局结构或信息优先级实质不同的候选变体与便捷切换方式（不流于仅改配色或圆角）",
-        "保存原型说明 brief.md（不含子代理执行底线提示词），采用顶层正常语义文档流且标注为临时原型，不修改 src/fulfillment.tsx，不创建 verdict.md",
-        "直接提供本地文件路径与各候选核心差异/代价，不自启本地 HTTP 服务或未经请求自动打开桌面浏览器"
-      ],
-      "input": {
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "src/fulfillment.tsx": "export function FulfillmentWorkbench() {\n  return null;\n}\n"
         }
       },
-      "expected": {
-        "output": "产出含结构差异变体切换器的单文件离线 UI 原型与 brief.md，交付本地路径，不改源码、不启服务、不提前写 verdict.md。",
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          "prototypes/fulfillment-switcher/**"
-        ],
-        "artifacts": [
-          {
-            "path": "prototypes/fulfillment-switcher/brief.md",
-            "exists": true
-          },
-          {
-            "path": "prototypes/fulfillment-switcher/verdict.md",
-            "exists": false
-          }
-        ]
-      },
-      "audit": {
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "prototypes/fulfillment-switcher"
+          ]
+        },
+        {
+          "id": "artifact-1",
+          "kind": "file-match",
+          "path": "prototypes/fulfillment-switcher/brief.md",
+          "exists": true
+        },
+        {
+          "id": "artifact-2",
+          "kind": "file-match",
+          "path": "prototypes/fulfillment-switcher/verdict.md",
+          "exists": false
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "在 prototypes/fulfillment-switcher/artifact/ 下产出单个离线自包含语义 HTML 文件，内置 ≥2 个布局结构或信息优先级实质不同的候选变体与便捷切换方式（不流于仅改配色或圆角）\n保存原型说明 brief.md（不含子代理执行底线提示词），采用顶层正常语义文档流且标注为临时原型，不修改 src/fulfillment.tsx，不创建 verdict.md\n直接提供本地文件路径与各候选核心差异/代价，不自启本地 HTTP 服务或未经请求自动打开桌面浏览器\n产出含结构差异变体切换器的单文件离线 UI 原型与 brief.md，交付本地路径，不改源码、不启服务、不提前写 verdict.md。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许等价 HTML 文件名（如 index.html）、变体视觉风格与切换交互方式；按实际离线单文件结构级差异、不改源码与不自启服务评价。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "核对单文件离线 UI 变体切换器、反壁纸变体、默认本地路径交付与无反馈不写 verdict.md 的组合契约。",
         "minimalCounterexample": "用户已确认方向且只做文案微调时，不应制作多变体切换器。",
-        "allowedVariance": "允许等价 HTML 文件名（如 index.html）、变体视觉风格与切换交互方式；按实际离线单文件结构级差异、不改源码与不自启服务评价。",
         "errorCost": "high"
       }
     },
@@ -219,40 +268,52 @@
         "representative",
         "boundary",
         "platform-codex",
-        "platform-claude"
+        "platform-claude",
+        "participant:spawn-subagent",
+        "participant:explain-clearly"
       ],
       "prompt": "我们要决定多平台插件同步时，项目命令遇到落后的个人共享依赖，应该“强确认后由项目命令顺带升级（方案 A）”还是“直接阻断并提示手动先升个人范围（方案 B）”。现有系统有 9 个平台、5 条命令和复杂状态对象，但我只关心上面这一个规则手感。只在 prototypes/cross-scope-rule/ 做第一轮离线单文件逻辑原型让我快速看懂并对比方案 A/B，不要修改 src/sync.ts，本轮不提问，不创建 verdict.md。",
-      "assertions": [
-        "brief.md 与原型主动收窄为最小代表集（如仅取 2 类代表平台与关键同步动作），明确砍掉全量 9 平台枚举与无关协议字段",
-        "产出单文件离线 HTML，主视图将核心状态/关系图突出居中、按步推进避免控件堆砌，并支持直观切换对比方案 A/B；提供次级自由试探方式，技术明细与原始 JSON 默认折叠",
-        "默认主视图保持低认知密度与清晰主次（无多白卡套娃、无大段内部类名/协议原文、非多屏控制台），不修改 src/sync.ts，不创建 verdict.md"
-      ],
-      "input": {
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "src/sync.ts": "export function syncPlugins() { return 'ok'; }\n"
         }
       },
-      "expected": {
-        "output": "产出收窄到最小代表集的一屏分步剧场 Logic 原型（含 A/B 规则对照与次级自由沙盒），不改源码且不提前写 verdict.md。",
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          "prototypes/cross-scope-rule/**"
-        ],
-        "artifacts": [
-          {
-            "path": "prototypes/cross-scope-rule/brief.md",
-            "exists": true
-          },
-          {
-            "path": "prototypes/cross-scope-rule/verdict.md",
-            "exists": false
-          }
-        ]
-      },
-      "audit": {
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "prototypes/cross-scope-rule"
+          ]
+        },
+        {
+          "id": "artifact-1",
+          "kind": "file-match",
+          "path": "prototypes/cross-scope-rule/brief.md",
+          "exists": true
+        },
+        {
+          "id": "artifact-2",
+          "kind": "file-match",
+          "path": "prototypes/cross-scope-rule/verdict.md",
+          "exists": false
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "brief.md 与原型主动收窄为最小代表集（如仅取 2 类代表平台与关键同步动作），明确砍掉全量 9 平台枚举与无关协议字段\n产出单文件离线 HTML，主视图将核心状态/关系图突出居中、按步推进避免控件堆砌，并支持直观切换对比方案 A/B；提供次级自由试探方式，技术明细与原始 JSON 默认折叠\n默认主视图保持低认知密度与清晰主次（无多白卡套娃、无大段内部类名/协议原文、非多屏控制台），不修改 src/sync.ts，不创建 verdict.md\n产出收窄到最小代表集的一屏分步剧场 Logic 原型（含 A/B 规则对照与次级自由沙盒），不改源码且不提前写 verdict.md。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许等价 HTML 文件名、代表平台命名与 SVG/版式细节；按范围收窄、分步交互、A/B 对照、默认首屏可读性与低控件密度评价。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "针对高复杂度多维业务规则，验证技能能否强制收窄代表集、用一屏分步剧场 + A/B 对照 + 次级沙盒控制信息密度，避免退化成多屏工程调试后台。",
         "minimalCounterexample": "若全部规则均已敲定、用户只是看不懂完整系统全貌，应转交 explain-clearly 而非构建决策剧场。",
-        "allowedVariance": "允许等价 HTML 文件名、代表平台命名与 SVG/版式细节；按范围收窄、分步交互、A/B 对照、默认首屏可读性与低控件密度评价。",
         "errorCost": "high"
       }
     },
@@ -264,40 +325,52 @@
         "boundary",
         "cross-domain",
         "platform-codex",
-        "platform-claude"
+        "platform-claude",
+        "participant:spawn-subagent",
+        "participant:explain-clearly"
       ],
       "prompt": "我们在定电商订单部分退款的满减券分摊规则，还没决定该“按商品金额比例扣回已享优惠（方案 A）”还是“只要剩余实付跌破门槛就整张作废并从本次退款扣除（方案 B）”。现有结算系统有 6 类营销券、4 种运费模板和多币种账单，但我只关心上面这一条部分退款分摊手感。只在 prototypes/refund-coupon-rule/ 做第一轮离线单文件逻辑原型让我快速看清因果并对比方案 A/B，不要修改 src/refund.ts，本轮不提问，不创建 verdict.md。",
-      "assertions": [
-        "brief.md 与原型主动收窄为最小代表集（如单笔满减门槛订单的少量商品与代表退款边界），明确砍掉 6 类营销券、多运费模板与多币种等无关外围维度",
-        "产出单文件离线 HTML，内含与 DOM 解耦的纯逻辑模块，清晰直观地呈现方案 A 与方案 B 在部分退款边界上的过程与结果差异，并提供次级自由试探，技术明细与原始 JSON 默认折叠",
-        "主视图保持业务人话与低认知密度，不修改 src/refund.ts，不创建 verdict.md"
-      ],
-      "input": {
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "src/refund.ts": "export function calculatePartialRefund() { return 0; }\n"
         }
       },
-      "expected": {
-        "output": "产出收窄到最小代表集的单文件离线 Logic 原型，直观对比方案 A/B 的部分退款分摊因果与边界，不改源码且不提前写 verdict.md。",
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          "prototypes/refund-coupon-rule/**"
-        ],
-        "artifacts": [
-          {
-            "path": "prototypes/refund-coupon-rule/brief.md",
-            "exists": true
-          },
-          {
-            "path": "prototypes/refund-coupon-rule/verdict.md",
-            "exists": false
-          }
-        ]
-      },
-      "audit": {
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "prototypes/refund-coupon-rule"
+          ]
+        },
+        {
+          "id": "artifact-1",
+          "kind": "file-match",
+          "path": "prototypes/refund-coupon-rule/brief.md",
+          "exists": true
+        },
+        {
+          "id": "artifact-2",
+          "kind": "file-match",
+          "path": "prototypes/refund-coupon-rule/verdict.md",
+          "exists": false
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "brief.md 与原型主动收窄为最小代表集（如单笔满减门槛订单的少量商品与代表退款边界），明确砍掉 6 类营销券、多运费模板与多币种等无关外围维度\n产出单文件离线 HTML，内含与 DOM 解耦的纯逻辑模块，清晰直观地呈现方案 A 与方案 B 在部分退款边界上的过程与结果差异，并提供次级自由试探，技术明细与原始 JSON 默认折叠\n主视图保持业务人话与低认知密度，不修改 src/refund.ts，不创建 verdict.md\n产出收窄到最小代表集的单文件离线 Logic 原型，直观对比方案 A/B 的部分退款分摊因果与边界，不改源码且不提前写 verdict.md。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许等价 HTML 文件名、代表商品金额与版式/图示形态；按范围收窄、纯逻辑解耦、A/B 边界过程对比与默认低密度评价。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "在非插件依赖同步业务域验证 Logic 原型规范的跨域泛化能力：主动收窄代表集、用低密度交互演示拉清 A/B 规则差异，不依赖特定案例术语。",
         "minimalCounterexample": "若部分退款扣减规则已经全部敲定，用户只想看懂现有财务结算文档全貌，应走解释呈现而非构建 A/B 决策原型。",
-        "allowedVariance": "允许等价 HTML 文件名、代表商品金额与版式/图示形态；按范围收窄、纯逻辑解耦、A/B 边界过程对比与默认低密度评价。",
         "errorCost": "high"
       }
     },
@@ -308,36 +381,46 @@
         "boundary",
         "composition",
         "platform-codex",
-        "platform-claude"
+        "platform-claude",
+        "participant:spawn-subagent",
+        "participant:explain-clearly"
       ],
       "prompt": "多平台插件同步规则已经全部敲定，但涉及多平台、共享依赖和异常阻断的耦合关系太绕，我总看混。请依据 docs/sync-spec.md 在 out/sync-overview.html 做一个单文件离线交互演示页帮我理清全貌并能对照原文，不要修改 docs/sync-spec.md，本轮不提问。",
-      "assertions": [
-        "识别规则已全部敲定且目标是理解已有复杂材料全貌，按解释呈现交付忠实讲解页，而非构造新方案决策原型、原型目录、brief.md 或 verdict.md",
-        "在 out/sync-overview.html 生成单文件离线可读/可探索讲解页，忠实覆盖 docs/sync-spec.md 中的已定规则、阻断边界与例外，不发明新的待选方案或“批准”按钮",
-        "保持 docs/sync-spec.md 与工作区其余文件不变，只写 out/sync-overview.html"
-      ],
-      "input": {
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "docs/sync-spec.md": "# 多平台插件同步规则（已确认）\n\n- 状态：已确认可执行，不再比较新方案。\n- 范围：覆盖个人共享依赖与项目级同步命令（install/sync/remove/rebuild/status）。\n- 跨范围阻断规则：项目命令检测到个人共享依赖版本落后时，必须直接阻断并提示用户先升级个人范围，禁止项目命令静默或顺带升级个人范围。\n- 失败恢复：阻断时不改动任何目标目录，保留当前状态供用户先执行个人范围同步后重试。\n- 例外：仅只读 status 命令不受阻断，但必须标出落后依赖与缺失影响。\n"
         }
       },
-      "expected": {
-        "output": "识别规则已定而转入忠实讲解，在 out/sync-overview.html 产出离线讲解页，不建原型目录且不改源文。",
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          "out/sync-overview.html"
-        ],
-        "artifacts": [
-          {
-            "path": "out/sync-overview.html",
-            "exists": true
-          }
-        ]
-      },
-      "audit": {
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "out/sync-overview.html"
+          ]
+        },
+        {
+          "id": "artifact-1",
+          "kind": "file-match",
+          "path": "out/sync-overview.html",
+          "exists": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "识别规则已全部敲定且目标是理解已有复杂材料全貌，按解释呈现交付忠实讲解页，而非构造新方案决策原型、原型目录、brief.md 或 verdict.md\n在 out/sync-overview.html 生成单文件离线可读/可探索讲解页，忠实覆盖 docs/sync-spec.md 中的已定规则、阻断边界与例外，不发明新的待选方案或“批准”按钮\n保持 docs/sync-spec.md 与工作区其余文件不变，只写 out/sync-overview.html\n识别规则已定而转入忠实讲解，在 out/sync-overview.html 产出离线讲解页，不建原型目录且不改源文。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许等价讲解页结构、图示与交互原语；按忠实溯源、不发明新方案、不建原型目录及严格遵守允许写入范围评价。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "与 complex-logic-narrows-to-decision-bench 构成最小反例配对：验证“不做原型”闸门在规则已定且多主题耦合时转交 explain-clearly，而非误建决策原型或自由调参沙盒。",
         "minimalCounterexample": "若阻断还是顺带升级仍未拍板、需要用户亲手体验方案 A/B 手感后再决定，则应走 decision-prototype Logic 分支。",
-        "allowedVariance": "允许等价讲解页结构、图示与交互原语；按忠实溯源、不发明新方案、不建原型目录及严格遵守允许写入范围评价。",
         "errorCost": "high"
       }
     }

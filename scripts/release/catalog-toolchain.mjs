@@ -4,7 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { captureCommand, downloadExactPackageTarball, repoRoot as defaultRoot, resolveRegistryUrl, runReleaseGit } from './common.mjs';
-import { installCandidatePackages } from './candidate-smoke.mjs';
+import { installCandidatePackages, installedCliDist } from './candidate-smoke.mjs';
 
 export const TOOLCHAIN_PACKAGES = [
   '@lesliechan721/aw', '@lesliechan721/agent-skill-eval', '@lesliechan721/aw-plugin-core',
@@ -134,9 +134,9 @@ export async function prepareCatalogToolchain(channel, options = {}) {
     await fs.rm(installRoot, { recursive: true, force: true });
     await fs.mkdir(installRoot);
     await (options.installCandidatePackages ?? installCandidatePackages)(destination, {
-      product: 'catalog', toolchain, files: saved.map((file) => ({ path: path.relative(destination, file) })),
+      product: 'catalog', toolchain, files: saved.map((file, index) => ({ packageName: TOOLCHAIN_PACKAGES[index], path: path.relative(destination, file) })),
     }, installRoot, env);
-    const cliDistRoot = path.join(installRoot, 'node_modules/@lesliechan721/aw/dist');
+    const cliDistRoot = installedCliDist(installRoot);
     const capability = await (options.loadToolchainCapabilities ?? (async () => import(pathToFileURL(path.join(cliDistRoot, 'src/commands/aw-capabilities.js')).href)))();
     const requiredCapabilities = new Set([
       'aw.catalog-publication.v2',
@@ -167,9 +167,9 @@ export async function installSavedCatalogToolchain(root, catalog, options = {}) 
   await fs.mkdir(destination, { recursive: true });
   await (options.installCandidatePackages ?? installCandidatePackages)(root, {
     product: 'catalog', toolchain: catalog.toolchain,
-    files: catalog.tools.map((entry) => ({ path: entry.path })),
+    files: catalog.tools.map((entry, index) => ({ packageName: TOOLCHAIN_PACKAGES[index], path: entry.path })),
   }, destination, options.env ?? process.env);
-  return { cliDistRoot: path.join(destination, 'node_modules/@lesliechan721/aw/dist') };
+  return { cliDistRoot: installedCliDist(destination) };
 }
 
 async function assertSavedCatalogTools(root, catalog) {

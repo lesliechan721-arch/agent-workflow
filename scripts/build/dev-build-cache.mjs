@@ -18,26 +18,22 @@ const DEPENDENCY_INPUT_PATHS = [
 
 const TARGETS = [
   {
-    id: 'agent-skill-eval',
+    id: 'process-runtime',
     inputPaths: [
       ...DEPENDENCY_INPUT_PATHS,
       'tsconfig.base.json',
-      'packages/agent-skill-eval/package.json',
-      'packages/agent-skill-eval/tsconfig.json',
-      'packages/agent-skill-eval/tsconfig.dev.json',
-      'packages/agent-skill-eval/src',
-      'packages/agent-skill-eval/schemas',
-      'packages/agent-skill-eval/scripts/embed-schemas.mjs',
-      'packages/plugin-core/schemas/os-metadata-files.json',
+      'packages/process-runtime/package.json',
+      'packages/process-runtime/tsconfig.json',
+      'packages/process-runtime/tsconfig.dev.json',
+      'packages/process-runtime/src',
     ],
-    outputRoots: ['packages/agent-skill-eval/dist'],
+    outputRoots: ['packages/process-runtime/dist'],
     requiredOutputs: [
-      { path: 'packages/agent-skill-eval/dist/index.js', type: 'text' },
-      { path: 'packages/agent-skill-eval/dist/bin.js', type: 'text' },
-      { path: 'packages/agent-skill-eval/dist/schemas/digests.json', type: 'text' },
+      { path: 'packages/process-runtime/dist/index.js', type: 'text' },
+      { path: 'packages/process-runtime/dist/index.d.ts', type: 'text' },
     ],
-    tsBuildInfoPath: '.release/cache/dev-build/agent-skill-eval.tsbuildinfo',
-    packageName: '@lesliechan721/agent-skill-eval',
+    tsBuildInfoPath: '.release/cache/dev-build/process-runtime.tsbuildinfo',
+    packageName: '@lesliechan721/aw-process-runtime',
     scriptName: 'build:dev',
   },
   {
@@ -57,10 +53,38 @@ const TARGETS = [
     outputRoots: ['packages/plugin-core/dist'],
     requiredOutputs: [
       { path: 'packages/plugin-core/dist/index.js', type: 'text' },
+      { path: 'packages/plugin-core/dist/skill-digest.js', type: 'text' },
       { path: 'packages/plugin-core/dist/generated/schema-validators.cjs', type: 'text' },
     ],
     tsBuildInfoPath: '.release/cache/dev-build/plugin-core.tsbuildinfo',
     packageName: '@lesliechan721/aw-plugin-core',
+    scriptName: 'build:dev',
+  },
+  {
+    id: 'agent-skill-eval',
+    inputPaths: [
+      ...DEPENDENCY_INPUT_PATHS,
+      'tsconfig.base.json',
+      'packages/agent-skill-eval/package.json',
+      'packages/process-runtime/package.json',
+      'packages/process-runtime/scripts/embed.mjs',
+      'packages/plugin-core/package.json',
+      'packages/agent-skill-eval/tsconfig.json',
+      'packages/agent-skill-eval/tsconfig.dev.json',
+      'packages/agent-skill-eval/src',
+      'packages/agent-skill-eval/schemas',
+      'packages/agent-skill-eval/scripts/embed-schemas.mjs',
+      'packages/plugin-core/schemas/os-metadata-files.json',
+    ],
+    outputRoots: ['packages/agent-skill-eval/dist'],
+    requiredOutputs: [
+      { path: 'packages/agent-skill-eval/dist/index.js', type: 'text' },
+      { path: 'packages/agent-skill-eval/dist/process-runtime/index.js', type: 'text' },
+      { path: 'packages/agent-skill-eval/dist/bin.js', type: 'text' },
+      { path: 'packages/agent-skill-eval/dist/schemas/digests.json', type: 'text' },
+    ],
+    tsBuildInfoPath: '.release/cache/dev-build/agent-skill-eval.tsbuildinfo',
+    packageName: '@lesliechan721/agent-skill-eval',
     scriptName: 'build:dev',
   },
   {
@@ -69,6 +93,9 @@ const TARGETS = [
       ...DEPENDENCY_INPUT_PATHS,
       'tsconfig.base.json',
       'packages/cli/package.json',
+      'packages/process-runtime/package.json',
+      'packages/process-runtime/scripts/embed.mjs',
+      'packages/plugin-core/package.json',
       'packages/cli/tsconfig.json',
       'packages/cli/tsconfig.dev.json',
       'packages/cli/index.ts',
@@ -81,6 +108,7 @@ const TARGETS = [
     outputRoots: ['packages/cli/dist'],
     requiredOutputs: [
       { path: 'packages/cli/dist/index.js', type: 'text' },
+      { path: 'packages/cli/dist/process-runtime/index.js', type: 'text' },
       { path: 'packages/cli/dist/scripts/bundle-plugins.js', type: 'text' },
     ],
     tsBuildInfoPath: '.release/cache/dev-build/cli-typescript.tsbuildinfo',
@@ -385,11 +413,8 @@ export async function buildDevWithCache(repoRoot, options = {}) {
   const results = [];
   const upstream = {};
   for (const target of TARGETS) {
-    const targetUpstream = [
-      'agent-skill-eval',
-      'plugin-core',
-    ].includes(target.id)
-      ? {}
+    const targetUpstream = target.id === 'plugin-core' ? {}
+      : target.id === 'cli-typescript' ? { 'process-runtime': upstream['process-runtime'], 'plugin-core': upstream['plugin-core'] }
       : { ...upstream };
     const result = await buildTarget(repoRoot, target, targetUpstream, options);
     results.push(result);

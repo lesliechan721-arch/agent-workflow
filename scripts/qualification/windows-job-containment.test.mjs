@@ -62,13 +62,17 @@ test('abort qualification passes an AbortSignal to the production entry', async 
   assert.deepEqual(exits, [201, 202])
 })
 
-test('candidate qualification sends timeout and abort to the candidate Eval runner and helper', async () => {
+test('candidate qualification sends timeout and abort to the embedded Eval process runner and helper', async () => {
   const helperPath = process.platform === 'win32' ? 'C:\\candidate\\aw-windows-job.exe' : '/candidate/aw-windows-job.exe'
   const calls = []
   const dependencies = {
     helperPath,
     runProviderProcess: async (request, hooks, options) => {
       const invocation = options.createWindowsJobInvocation(request.executable, request.args)
+      assert.equal(options.containment, 'verified-observed')
+      assert.equal(invocation.config.parentPid, process.pid)
+      assert.equal(invocation.config.executable, request.executable)
+      assert.deepEqual(invocation.config.args, request.args)
       calls.push({ request, invocation })
       assert.equal(invocation.command, helperPath)
       assert.deepEqual(JSON.parse(Buffer.from(invocation.args[1], 'base64url').toString('utf8')), invocation.config)

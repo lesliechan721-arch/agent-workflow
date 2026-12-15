@@ -10,37 +10,57 @@ import {
   setupTriggerWorkspace,
   TRIGGER_WORKSPACE_FIXTURES,
 } from '../skills/spawn-subagent/evals/trigger-fixture.mjs';
-import manifestDocument from '../skills/spawn-subagent/evals/manifest.json' with { type: 'json' };
+import regressions from '../skills/spawn-subagent/evals/regressions.json' with { type: 'json' };
 import triggerCorpusDocument from '../skills/spawn-subagent/evals/trigger-cases.json' with { type: 'json' };
 import compositionCorpusDocument from '../skills/spawn-subagent/evals/trigger-composition-cases.json' with { type: 'json' };
 
 const DEFAULT_ROLE_NAMES = [];
 
 async function testEvalCorpus() {
-  const manifest = manifestDocument;
-  const triggerSuite = manifest.suites.find((entry) => entry.id === 'trigger');
-  const compositionSuite = manifest.suites.find((entry) => entry.id === 'trigger-composition');
-  assert.equal(manifest.version, 1);
-  assert.equal(triggerSuite?.cases, 'trigger-cases.json');
-  assert.equal(compositionSuite?.cases, 'trigger-composition-cases.json');
+  const { groups } = regressions;
+  const triggerSuite = groups.find((entry) => entry.id === 'trigger');
+  const compositionSuite = groups.find((entry) => entry.id === 'trigger-composition');
+  assert.equal(triggerSuite?.file, 'trigger-cases.json');
+  assert.equal(compositionSuite?.file, 'trigger-composition-cases.json');
+
+  // Every local corpus must be reachable, nonempty and bound to its routing profile.
+  const context = process.env.AW_PLUGIN_CONTEXT ? JSON.parse(await readFile(process.env.AW_PLUGIN_CONTEXT, 'utf8')) : null;
+  const ids = new Set();
+  assert.equal(new Set(groups.map(group => group.file)).size, groups.length);
+  for (const group of groups) {
+    assert.ok(regressions.profiles[group.profile], group.profile);
+    assert.equal(path.basename(group.file), group.file);
+    const url = context?.sourceRoot
+      ? path.join(context.sourceRoot, 'skills', 'spawn-subagent', 'evals', group.file)
+      : new URL('../skills/spawn-subagent/evals/' + group.file, import.meta.url);
+    const { regression, cases } = JSON.parse(await readFile(url, 'utf8'));
+    assert.equal(regression.unitUnderTest, 'spawn-subagent');
+    assert.equal(regression.kind, group.runner ? 'workflow' : group.id.includes('trigger') ? 'trigger' : 'conversation');
+    assert.ok(cases.length > 0);
+    for (const item of cases) {
+      assert.ok(item.id && (item.prompt || item.input?.prompt || item.input?.query), group.file);
+      const key = group.id + '::' + item.id;
+      assert.ok(!ids.has(key), key);
+      ids.add(key);
+    }
+  }
+  assert.equal(ids.size, 156);
 
   const triggerDocument = triggerCorpusDocument;
   const compositionDocument = compositionCorpusDocument;
   const triggerCases = triggerDocument.cases;
   const compositionCases = compositionDocument.cases;
   const cases = [...triggerCases, ...compositionCases];
-  assert.equal(triggerDocument.version, 1);
-  assert.equal(triggerDocument.suite.kind, 'trigger');
-  assert.equal(triggerDocument.suite.unitUnderTest, 'spawn-subagent');
-  assert.equal(triggerDocument.suite.runtime.isolation, 'strict');
-  assert.deepEqual(triggerDocument.suite.runtime.strictNegativeSplits, ['validation', 'sanity']);
-  assert.equal(compositionDocument.version, 1);
-  assert.equal(compositionDocument.suite.kind, 'trigger');
-  assert.equal(compositionDocument.suite.unitUnderTest, 'spawn-subagent');
-  assert.deepEqual(compositionDocument.suite.participants, ['explore-facts']);
-  assert.equal(compositionDocument.suite.runtime.isolation, 'standard');
-  assert.deepEqual(compositionDocument.suite.runtime.strictNegativeSplits, ['validation', 'sanity']);
-  assert.equal(compositionDocument.suite.runtime.forbidMultipleSkillLoads, false);
+  assert.equal(triggerDocument.regression.kind, 'trigger');
+  assert.equal(triggerDocument.regression.unitUnderTest, 'spawn-subagent');
+  assert.equal(triggerDocument.regression.runtime.isolation, 'strict');
+  assert.deepEqual(triggerDocument.regression.runtime.strictNegativeSplits, ['validation', 'sanity']);
+  assert.equal(compositionDocument.regression.kind, 'trigger');
+  assert.equal(compositionDocument.regression.unitUnderTest, 'spawn-subagent');
+  assert.deepEqual(compositionDocument.regression.participants, ['explore-facts']);
+  assert.equal(compositionDocument.regression.runtime.isolation, 'standard');
+  assert.deepEqual(compositionDocument.regression.runtime.strictNegativeSplits, ['validation', 'sanity']);
+  assert.equal(compositionDocument.regression.runtime.forbidMultipleSkillLoads, false);
   assert.equal(triggerCases.length > 0, true);
   assert.equal(compositionCases.length > 0, true);
   assert.equal(new Set(cases.map((entry) => entry.id)).size, cases.length);

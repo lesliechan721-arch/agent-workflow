@@ -1,26 +1,19 @@
 import { vitestWorkerOptions } from '../cli/scripts/test-workers.mjs';
 
-import { defineConfig } from 'vitest/config'
+import { defineConfig } from 'vitest/config';
 
-const pureTests = [
-  'tests/unit/codex-trigger-eval.test.ts',
-  'tests/unit/eval-process-management.test.ts',
-]
+const pureTests = ['tests/unit/pure.test.ts'];
 const processTests = [
-  'tests/unit/codex-eval-app-server.test.ts',
-  'tests/unit/codex-eval-isolation.test.ts',
-  'tests/unit/codex-workflow.test.ts',
-  'tests/unit/codex-workflow-fixtures.test.ts',
-  'tests/unit/core.test.ts',
-  'tests/unit/phase3-run.test.ts',
+  'tests/unit/runtime-contract.test.ts',
   'tests/unit/process.test.ts',
-  'tests/unit/stage2-providers.test.ts',
-]
+  'tests/unit/drivers.test.ts',
+  'tests/unit/run.test.ts',
+];
 const common = {
   environment: 'node' as const,
-  testTimeout: 15_000,
+  testTimeout: 60_000,
   hookTimeout: 15_000,
-}
+};
 
 export default defineConfig({
   test: {
@@ -56,4 +49,4 @@ export default defineConfig({
       },
     ],
   },
-})
+});

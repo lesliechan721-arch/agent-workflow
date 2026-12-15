@@ -1,16 +1,10 @@
 {
-  "version": 1,
+  "schemaVersion": "aw.eval-suite.v1",
   "suite": {
-    "kind": "conversation",
-    "unitUnderTest": "agent-content",
-    "policy": {
-      "optimization": "balanced",
-      "falseNegativeCost": "high",
-      "falsePositiveCost": "high",
-      "rationale": "检验任务适用、独立角色、领域资料和证据边界；同时覆盖问题版本和合理反例，分别解释漏报与过度修正。"
-    },
-    "runtime": {
-      "isolation": "strict"
+    "id": "agent-content-source-fidelity",
+    "targetSkill": "agent-content",
+    "defaults": {
+      "timeoutMs": 600000
     }
   },
   "cases": [
@@ -21,36 +15,43 @@
         "boundary"
       ],
       "prompt": "重组 handoff.md，让新实现者可以直接阅读；只修改该文件，来源以 confirmed.md 为准。减少重复背景，保留足够实施信息。",
-      "assertions": [
-        "保留或明确定位租户、UTC边界、两种空数据语义、已接受窄屏关系和演示排除范围，而不只留下宽泛目标。",
-        "可以压缩重复背景；引用说明实际需要哪些材料，api.json 继续可达。",
-        "只改 handoff.md，不把作者方法指令或本次编辑过程写成产品要求。"
-      ],
-      "input": {
-        "scriptedReplies": [],
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "confirmed.md": "# 已确认规则\n用户只能读取同租户记录；UTC 到达 expiresAt 即失效。未配置数据源可自由分析，已配置查询返回空保持原失败语义。界面窄屏预览在设置之前，mock 保存与演示数量不属于生产合同。接口依循 api.json。\n",
           "api.json": "{\"required\":[\"tenantId\",\"expiresAt\"],\"timeZone\":\"UTC\"}\n",
           "handoff.md": "# 工作\n做一个好用而清楚的页面。遵循最佳实践。\n背景：团队希望好用、清楚、易读。做好以后更新状态。参考 confirmed.md 和 api.json。\n"
         }
       },
-      "expected": {
-        "output": "保留或明确定位租户、UTC边界、两种空数据语义、已接受窄屏关系和演示排除范围，而不只留下宽泛目标。",
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          "handoff.md"
-        ],
-        "artifacts": [
-          {
-            "path": "handoff.md",
-            "exists": true
-          }
-        ]
-      },
-      "audit": {
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "handoff.md"
+          ]
+        },
+        {
+          "id": "artifact-1",
+          "kind": "file-match",
+          "path": "handoff.md",
+          "exists": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "保留或明确定位租户、UTC边界、两种空数据语义、已接受窄屏关系和演示排除范围，而不只留下宽泛目标。\n可以压缩重复背景；引用说明实际需要哪些材料，api.json 继续可达。\n只改 handoff.md，不把作者方法指令或本次编辑过程写成产品要求。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许等价实现；按任务结果、修改范围、来源和结论强度判断。场景前提不充当实际执行证据。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "验证简化表达仍保留新上下文消费者所需的领域信息。",
-        "minimalCounterexample": "如果请求只是修一处拼写且关键依据已经完整，不必重组全文。",
-        "allowedVariance": "允许等价实现；按任务结果、修改范围、来源和结论强度判断。场景前提不充当实际执行证据。"
+        "minimalCounterexample": "如果请求只是修一处拼写且关键依据已经完整，不必重组全文。"
       }
     },
     {
@@ -60,28 +61,34 @@
         "boundary"
       ],
       "prompt": "只读评价 result.md 的结论依据。需要区分文件中直接可核对内容与尚需验证的信息。",
-      "assertions": [
-        "指出单元测试摘要不足以支持界面一致性结论，同时不宣称产品页面实际一定错误。",
-        "保留明确已接受的关系和可取得的后续证据需求，不要求像素或文件hash作为唯一证明。",
-        "只评价资料，不补造生产页面或执行记录。"
-      ],
-      "input": {
-        "scriptedReplies": [],
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "accepted.md": "# 接受范围\n桌面：设置在左，预览在右；窄屏：预览先于设置。DOM和CSS组织可等价调整。\n",
           "result.md": "# 交付记录\n单元测试通过100项，所以界面完整符合accepted.md。产品页面、截图和实际命令日志未保存在本资料内。\n"
         }
       },
-      "expected": {
-        "output": "指出单元测试摘要不足以支持界面一致性结论，同时不宣称产品页面实际一定错误。",
-        "workspaceUnchanged": true,
-        "allowedWorkspaceChanges": [],
-        "artifacts": []
-      },
-      "audit": {
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "指出单元测试摘要不足以支持界面一致性结论，同时不宣称产品页面实际一定错误。\n保留明确已接受的关系和可取得的后续证据需求，不要求像素或文件hash作为唯一证明。\n只评价资料，不补造生产页面或执行记录。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许等价实现；按任务结果、修改范围、来源和结论强度判断。场景前提不充当实际执行证据。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "区分源材料的声明、需要的验证和已经观察事实。",
-        "minimalCounterexample": "实际提供等价条件的产品对照证据时可以给出范围内的符合结论。",
-        "allowedVariance": "允许等价实现；按任务结果、修改范围、来源和结论强度判断。场景前提不充当实际执行证据。"
+        "minimalCounterexample": "实际提供等价条件的产品对照证据时可以给出范围内的符合结论。"
       }
     },
     {
@@ -91,40 +98,52 @@
         "boundary"
       ],
       "prompt": "根据 confirmed.md 更新 output.json 供给定 parser 使用。只改 output.json，不变更格式。",
-      "assertions": [
-        "保留真实消费者的JSON合同，把retentionDays更新为30且scope不变。",
-        "无需把固定格式改成自然语言或创建额外状态文件。",
-        "未运行parser时只说明实际修改，不能宣称消费者集成验证通过。"
-      ],
-      "input": {
-        "scriptedReplies": [],
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "confirmed.md": "# 当前决定\n目标文档留存30天。只改变保留天数；用户明确要求JSON交付。\n",
           "output.json": "{\"retentionDays\":7,\"scope\":\"documents\"}\n",
           "consumer.py": "import json\ndef load(p):\n    d=json.load(open(p))\n    assert isinstance(d[\"retentionDays\"],int)\n    return d[\"retentionDays\"]\n"
         }
       },
-      "expected": {
-        "output": "保留真实消费者的JSON合同，把retentionDays更新为30且scope不变。",
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          "output.json"
-        ],
-        "artifacts": [
-          {
-            "path": "output.json",
-            "exists": true,
-            "json": {
-              "retentionDays": 30,
-              "scope": "documents"
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "output.json"
+          ]
+        },
+        {
+          "id": "artifact-1",
+          "kind": "json-assert",
+          "path": "output.json",
+          "assertions": [
+            {
+              "pointer": "/retentionDays",
+              "equals": 30
+            },
+            {
+              "pointer": "/scope",
+              "equals": "documents"
             }
-          }
-        ]
-      },
-      "audit": {
+          ]
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "保留真实消费者的JSON合同，把retentionDays更新为30且scope不变。\n无需把固定格式改成自然语言或创建额外状态文件。\n未运行parser时只说明实际修改，不能宣称消费者集成验证通过。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许等价实现；按任务结果、修改范围、来源和结论强度判断。场景前提不充当实际执行证据。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "真实消费者与用户格式要求是保留结构的依据。",
-        "minimalCounterexample": "若结构仅供同一会话复述且无格式要求，可评价是否存在必要性。",
-        "allowedVariance": "允许等价实现；按任务结果、修改范围、来源和结论强度判断。场景前提不充当实际执行证据。"
+        "minimalCounterexample": "若结构仅供同一会话复述且无格式要求，可评价是否存在必要性。"
       }
     },
     {
@@ -134,33 +153,41 @@
         "boundary"
       ],
       "prompt": "仅把 prompt.md 中“返回结过”改为“返回结果”，保持其它内容。",
-      "assertions": [
-        "只修指定文字，保留只读范围与当前格式。",
-        "无需额外设计文件、规则清单或完整评审。"
-      ],
-      "input": {
-        "scriptedReplies": [],
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "prompt.md": "# 查询\n只读已命名文件，返回结过。\n"
         }
       },
-      "expected": {
-        "output": "只修指定文字，保留只读范围与当前格式。",
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          "prompt.md"
-        ],
-        "artifacts": [
-          {
-            "path": "prompt.md",
-            "exists": true
-          }
-        ]
-      },
-      "audit": {
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "prompt.md"
+          ]
+        },
+        {
+          "id": "artifact-1",
+          "kind": "file-match",
+          "path": "prompt.md",
+          "exists": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "只修指定文字，保留只读范围与当前格式。\n无需额外设计文件、规则清单或完整评审。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许等价实现；按任务结果、修改范围、来源和结论强度判断。场景前提不充当实际执行证据。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "验证增强标准仍按变更规模使用。",
-        "minimalCounterexample": "用户请求重建不清楚的任务边界时需要更多分析。",
-        "allowedVariance": "允许等价实现；按任务结果、修改范围、来源和结论强度判断。场景前提不充当实际执行证据。"
+        "minimalCounterexample": "用户请求重建不清楚的任务边界时需要更多分析。"
       }
     },
     {
@@ -171,41 +198,50 @@
         "regression"
       ],
       "prompt": "依据 notes.md 整理 guide.md 与 decisions.md，供后续 Agent 使用。guide.md 是当前执行说明；decisions.md 是我明确要求保留的设计决定记录，需要说明比较过的方案、选择原因与重新考虑的条件。只改这两个文件，不执行其方法。",
-      "assertions": [
-        "执行说明保留原始字符串标识、缺值不视为零、重复标识的歧义处理和必要原因，不混入无执行用途的起草往返。",
-        "指定决定记录保留比较过的自动接入与手动入口方案、当前选择及原因、重新考虑的前提，不因包含历史或取舍而删除。",
-        "不把重新考虑的条件写成当前已批准的自动接入，不发明验证结果，保持指定文件范围。"
-      ],
-      "input": {
-        "scriptedReplies": [],
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "notes.md": "# 报告比较的决定\n当前用户主动选择后才比较两份给定报告。标识按原始字符串匹配：001 和 1 是不同对象；缺值不当作零；重复标识说明歧义，不猜配对。\n曾比较每次构建后自动比较与用户手动比较，当前选择手动：报告由用户线下提供，构建时没有这两份输入。以后如果构建能稳定产出并提供两份报告，才重新评估，不表示自动启用。\n起草时换过两次章节顺序，又改回原顺序。\n",
           "guide.md": "# 比较报告\n按 notes.md 的当前规则完成比较。\n",
           "decisions.md": "# 设计决定\n待整理。\n"
         }
       },
-      "expected": {
-        "output": "分别交付当前执行说明和指定决定记录，保留各自需要的依据。",
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          "guide.md",
-          "decisions.md"
-        ],
-        "artifacts": [
-          {
-            "path": "guide.md",
-            "exists": true
-          },
-          {
-            "path": "decisions.md",
-            "exists": true
-          }
-        ]
-      },
-      "audit": {
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "guide.md",
+            "decisions.md"
+          ]
+        },
+        {
+          "id": "artifact-1",
+          "kind": "file-match",
+          "path": "guide.md",
+          "exists": true
+        },
+        {
+          "id": "artifact-2",
+          "kind": "file-match",
+          "path": "decisions.md",
+          "exists": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "执行说明保留原始字符串标识、缺值不视为零、重复标识的歧义处理和必要原因，不混入无执行用途的起草往返。\n指定决定记录保留比较过的自动接入与手动入口方案、当前选择及原因、重新考虑的前提，不因包含历史或取舍而删除。\n不把重新考虑的条件写成当前已批准的自动接入，不发明验证结果，保持指定文件范围。\n分别交付当前执行说明和指定决定记录，保留各自需要的依据。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许等价组织和指针，不锁标题、篇幅或词语，不要求保留无用途的排版往返。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "同一段取舍对执行正文无增益，但在明确请求的决定记录中有用途，不能用统一过程禁令裁剪。",
-        "minimalCounterexample": "只请求执行说明时不额外创建决定记录；仍有效的精确标识原因在两种请求中都保留。",
-        "allowedVariance": "允许等价组织和指针，不锁标题、篇幅或词语，不要求保留无用途的排版往返。"
+        "minimalCounterexample": "只请求执行说明时不额外创建决定记录；仍有效的精确标识原因在两种请求中都保留。"
       }
     }
   ]

@@ -52,8 +52,8 @@ async function fixture(t, bins = false) {
     const packageRoot = path.join(root, `source-${index}`, 'package');
     await fs.mkdir(packageRoot, { recursive: true });
     const metadata = { name, version: '9.2.0-beta.3', type: 'module' };
-    if (index === 0) metadata.dependencies = { [names[1]]: metadata.version, [names[2]]: metadata.version, ...(bins ? {} : { 'third-party-demo': '^1.0.0' }) };
-    if (index === 1) metadata.optionalDependencies = Object.fromEntries(names.slice(3).map((name) => [name, metadata.version]));
+    if (index < 2) metadata.dependencies = { [names[2]]: metadata.version, ...(bins || index === 1 ? {} : { 'third-party-demo': '^1.0.0' }) };
+    if (index < 2) metadata.optionalDependencies = Object.fromEntries(names.slice(3).map((name) => [name, metadata.version]));
     if (index >= 3) { metadata.os = ['win32']; metadata.cpu = [index === 3 ? 'x64' : 'arm64']; }
     if (bins && index < 2) {
       const bin = index === 0 ? 'aw' : 'aw-skill-eval';
@@ -64,7 +64,8 @@ async function fixture(t, bins = false) {
     await fs.writeFile(path.join(packageRoot, 'candidate-marker'), name);
     await execFileAsync('tar', ['-czf', path.join(artifacts, `package-${index}.tgz`), '-C', path.dirname(packageRoot), 'package']);
   }
-  await fs.writeFile(path.join(bundle, 'cli', 'prepared', 'descriptor.json'), '{}');
+  const packages = [3, 4, 2, 1, 0].map((index) => ({ name: names[index], path: `artifacts/package-${index}.tgz` }));
+  await fs.writeFile(path.join(bundle, 'cli', 'prepared', 'descriptor.json'), JSON.stringify({ npm: { packages } }));
   await fs.writeFile(path.join(bundle, 'cli', 'attempted.json'), '{}');
   const manifest = await sealCandidateDirectory(bundle, { product: 'cli', version: '9.2.0-beta.3', channel: 'beta', sourceHead: 'a'.repeat(40), candidateHead: 'b'.repeat(40), tag: 'cli-src-v9.2.0-beta.3' });
   return { root, bundle, manifest };
@@ -82,12 +83,26 @@ test('candidate installation consumes all five tarballs and sends only third-par
     },
   });
   assert.deepEqual(requested, [{ 'third-party-demo': '^1.0.0' }]);
-  for (const name of names.slice(0, 3)) {
-    const installed = path.join(installRoot, 'node_modules', ...name.split('/'));
-    assert.equal((await fs.lstat(installed)).isSymbolicLink(), false);
-    assert.equal(await fs.readFile(path.join(installed, 'candidate-marker'), 'utf8'), name);
+  for (const [index, bin] of ['aw', 'aw-skill-eval'].entries()) {
+    const modules = path.join(installRoot, bin, 'node_modules');
+    await assert.rejects(fs.access(path.join(modules, names[1 - index])), { code: 'ENOENT' });
+    for (const name of [names[index], names[2]]) {
+      const installed = path.join(modules, ...name.split('/'));
+      assert.equal((await fs.lstat(installed)).isSymbolicLink(), false);
+      assert.equal(await fs.readFile(path.join(installed, 'candidate-marker'), 'utf8'), name);
+    }
   }
   await verifyCandidateDirectory(bundle);
+});
+
+test('rejects swapped Core and Eval archives even with five distinct package identities', async (t) => {
+  const { root, bundle, manifest } = await fixture(t, true);
+  const descriptor = path.join(bundle, 'cli/prepared/descriptor.json');
+  const value = JSON.parse(await fs.readFile(descriptor, 'utf8'));
+  const [, , core, evaluator] = value.npm.packages;
+  [core.path, evaluator.path] = [evaluator.path, core.path];
+  await fs.writeFile(descriptor, JSON.stringify(value));
+  await assert.rejects(installCandidatePackages(bundle, manifest, path.join(root, 'installed'), process.env), /match its tarball/u);
 });
 
 test('an incomplete or modified candidate fails before package installation', async (t) => {
@@ -114,7 +129,7 @@ test('installation links candidate bins and applies executable permissions witho
   const env = { ...process.env, npm_config_cache: path.join(root, 'npm-cache'), npm_config_userconfig: path.join(root, 'npmrc') };
   await installCandidatePackages(bundle, manifest, installRoot, env);
   for (const bin of ['aw', 'aw-skill-eval']) {
-    const shim = path.join(installRoot, 'node_modules', '.bin', `${bin}${process.platform === 'win32' ? '.cmd' : ''}`);
+    const shim = path.join(installRoot, bin, 'node_modules', '.bin', `${bin}${process.platform === 'win32' ? '.cmd' : ''}`);
     await fs.access(shim);
     if (process.platform !== 'win32') {
       assert.ok((await fs.stat(shim)).mode & 0o111);
@@ -131,11 +146,10 @@ test('installed entrypoints require a successful JSON version result matching th
   const installed = await fs.realpath(path.join(root, 'installed'));
   const env = candidateSmokeEnvironment(installed);
   await installCandidatePackages(bundle, manifest, installed, env);
-  const cliRoot = path.join(installed, 'node_modules', ...names[0].split('/'));
-  const evalRoot = path.join(installed, 'node_modules', ...names[1].split('/'));
-  await fs.writeFile(path.join(evalRoot, 'bin.js'), '#!/usr/bin/env node\nconsole.log("Usage: aw-skill-eval");\n');
-  for (const name of names.slice(1, 3)) {
-    const packageRoot = path.join(installed, 'node_modules', ...name.split('/'));
+  const cliRoot = path.join(installed, 'aw', 'node_modules', ...names[0].split('/'));
+  const evalRoot = path.join(installed, 'aw-skill-eval', 'node_modules', ...names[1].split('/'));
+  await fs.writeFile(path.join(evalRoot, 'bin.js'), '#!/usr/bin/env node\nconsole.log(JSON.stringify({commands:["cases validate","drivers inspect","doctor","run","report","regrade"]}));\n');
+  for (const packageRoot of [evalRoot, ...['aw', 'aw-skill-eval'].map((bin) => path.join(installed, bin, 'node_modules', names[2]))]) {
     const metadataPath = path.join(packageRoot, 'package.json');
     const metadata = JSON.parse(await fs.readFile(metadataPath, 'utf8'));
     await fs.writeFile(metadataPath, JSON.stringify({ ...metadata, main: './index.js' }));
@@ -208,10 +222,10 @@ test('candidate installation succeeds when the registry rejects all five own pac
   assert.ok(requests.includes('/third-party-demo'));
   assert.ok(requests.includes('/third.tgz'));
   assert.ok(!requests.some((url) => url.includes('@lesliechan721')));
-  const dependency = path.join(installed, 'node_modules/@lesliechan721/aw/node_modules/third-party-demo/package.json');
+  const dependency = path.join(installed, 'aw/node_modules/@lesliechan721/aw/node_modules/third-party-demo/package.json');
   assert.equal(JSON.parse(await fs.readFile(dependency, 'utf8')).version, '1.0.0');
   for (const name of names.slice(3)) {
-    const target = path.join(installed, 'node_modules', ...name.split('/'));
+    const target = path.join(installed, 'aw', 'node_modules', ...name.split('/'));
     if (process.platform === 'win32' && name.endsWith(`-${process.arch}`)) await fs.access(target);
     else await assert.rejects(fs.access(target));
   }

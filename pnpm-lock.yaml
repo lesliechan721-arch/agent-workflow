@@ -17,16 +17,13 @@ importers:
 
   packages/agent-skill-eval:
     dependencies:
-      fs-extra:
-        specifier: ^11.3.0
-        version: 11.3.4
-      toml-eslint-parser:
-        specifier: ^1.0.3
-        version: 1.0.3
+      '@lesliechan721/aw-plugin-core':
+        specifier: workspace:0.1.0
+        version: link:../plugin-core
     devDependencies:
-      '@types/fs-extra':
-        specifier: ^11.0.4
-        version: 11.0.4
+      '@lesliechan721/aw-process-runtime':
+        specifier: workspace:*
+        version: link:../process-runtime
       '@types/node':
         specifier: ^24.0.0
         version: 24.12.2
@@ -50,9 +47,6 @@ importers:
 
   packages/cli:
     dependencies:
-      '@lesliechan721/agent-skill-eval':
-        specifier: workspace:0.1.0
-        version: link:../agent-skill-eval
       '@lesliechan721/aw-plugin-core':
         specifier: workspace:0.1.0
         version: link:../plugin-core
@@ -84,6 +78,9 @@ importers:
       '@lesliechan721/aw-native-runtime':
         specifier: workspace:*
         version: link:../native-runtime
+      '@lesliechan721/aw-process-runtime':
+        specifier: workspace:*
+        version: link:../process-runtime
       '@types/fs-extra':
         specifier: ^11.0.4
         version: 11.0.4
@@ -99,6 +96,13 @@ importers:
       vitest:
         specifier: ^3.2.4
         version: 3.2.4(@types/node@24.12.2)(yaml@2.8.3)
+    optionalDependencies:
+      '@lesliechan721/aw-windows-job-win32-arm64':
+        specifier: workspace:0.1.0
+        version: link:../aw-windows-job-win32-arm64
+      '@lesliechan721/aw-windows-job-win32-x64':
+        specifier: workspace:0.1.0
+        version: link:../aw-windows-job-win32-x64
 
   packages/native-runtime: {}
 
@@ -129,6 +133,18 @@ importers:
       json-schema-to-typescript:
         specifier: ^15.0.4
         version: 15.0.4
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.4(@types/node@24.12.2)(yaml@2.8.3)
+
+  packages/process-runtime:
+    devDependencies:
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.12.2
       typescript:
         specifier: ^5.9.3
         version: 5.9.3

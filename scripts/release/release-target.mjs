@@ -1,12 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { parse } from 'yaml';
 
 import {
   calculateCanonicalDigest,
   normalizeStableTargetVersion,
 } from './release-model.mjs';
-import { CLI_RELEASE_PACKAGES, WINDOWS_JOB_PACKAGE_NAMES, repoRoot as defaultRepoRoot, runReleaseGit } from './common.mjs';
+import { CLI_RELEASE_PACKAGES, assertProductDependencies, productDependencies, stampProductDependencies, repoRoot as defaultRepoRoot, runReleaseGit } from './common.mjs';
 
 const BUMPS = new Set(['major', 'minor', 'patch']);
 const PLUGIN_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -93,14 +94,47 @@ export function bumpStableVersion(version, bump) {
   return `${major}.${minor}.${patch + 1n}`;
 }
 
-export function synchronizeCliLockfile(contents, currentVersion, nextVersion) {
+function versionedLockfile(contents, currentVersion, nextVersion, historical) {
   normalizeStableTargetVersion(currentVersion);
   normalizeStableTargetVersion(nextVersion);
+  const { importers } = parse(contents);
   const specifier = new RegExp(`^([ \\t]*specifier: workspace:)${currentVersion.replaceAll('.', '\\.')}(?=\\r?$)`, 'gm');
-  if ([...contents.matchAll(specifier)].length !== 4) {
-    throw new Error(`pnpm-lock.yaml must contain four exact specifier: workspace:${currentVersion} entries.`);
+  const count = historical ? 4 : 6;
+  if ([...contents.matchAll(specifier)].length !== count) {
+    throw new Error(`pnpm-lock.yaml must contain ${historical ? 'four' : 'six'} exact specifier: workspace:${currentVersion} entries.`);
+  }
+  for (const { name, relativePath } of CLI_RELEASE_PACKAGES) {
+    const importer = importers?.[path.posix.dirname(relativePath)];
+    const manifest = { name };
+    for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'devDependencies']) {
+      manifest[field] = Object.fromEntries(Object.entries(importer?.[field] ?? {}).map(([key, entry]) => [key, entry.specifier]));
+    }
+    assertProductDependencies(manifest, `workspace:${currentVersion}`, historical);
+    for (const [field, names] of Object.entries(productDependencies(name, historical))) {
+      for (const dependency of names) {
+        const target = CLI_RELEASE_PACKAGES.find((entry) => entry.name === dependency);
+        const directory = path.posix.basename(path.posix.dirname(target.relativePath));
+        if (importer[field][dependency].version !== `link:../${directory}`) {
+          throw new Error(`Invalid pnpm-lock.yaml link for ${name} -> ${dependency}.`);
+        }
+      }
+    }
   }
   return contents.replace(specifier, (_match, prefix) => `${prefix}${nextVersion}`);
+}
+
+export function synchronizeCliLockfile(contents, currentVersion, nextVersion) {
+  return versionedLockfile(contents, currentVersion, nextVersion, false);
+}
+
+export function assertLegacyCliLockfile(contents, version) {
+  versionedLockfile(contents, version, version, true);
+}
+
+// Only provenance checks may compare an old four-edge version bump.
+export function matchesHistoricalLockfile(before, after, currentVersion, nextVersion) {
+  const legacy = Boolean(parse(before).importers?.['packages/cli']?.dependencies?.['@lesliechan721/agent-skill-eval']);
+  return after === versionedLockfile(before, currentVersion, nextVersion, legacy);
 }
 
 export function parseTargetArgs(argv) {
@@ -247,33 +281,7 @@ async function applyReleaseTargets(requested, options, exact = false) {
       'before release metadata can update it.',
     );
   }
-  if (
-    requested.cli
-    && cliPackages[4].manifest.dependencies?.['@lesliechan721/agent-skill-eval']
-      !== `workspace:${current.cli}`
-  ) {
-    throw new Error(
-      `packages/cli/package.json must exactly depend on ` +
-      `@lesliechan721/agent-skill-eval@workspace:${current.cli}.`,
-    );
-  }
-  if (
-    requested.cli
-    && cliPackages[4].manifest.dependencies?.['@lesliechan721/aw-plugin-core']
-      !== `workspace:${current.cli}`
-  ) {
-    throw new Error(
-      `packages/cli/package.json must exactly depend on ` +
-      `@lesliechan721/aw-plugin-core@workspace:${current.cli}.`,
-    );
-  }
-  if (requested.cli) {
-    for (const name of WINDOWS_JOB_PACKAGE_NAMES) {
-      if (cliPackages[2].manifest.optionalDependencies?.[name] !== `workspace:${current.cli}`) {
-        throw new Error(`Eval must exactly optionally depend on ${name}@workspace:${current.cli}.`);
-      }
-    }
-  }
+  for (const { manifest } of cliPackages) assertProductDependencies(manifest, `workspace:${current.cli}`);
   const next = current === null ? null : {
     ...current,
     cli: exact ? requested.cli : bumpStableVersion(current.cli, requested.cli),
@@ -300,22 +308,8 @@ async function applyReleaseTargets(requested, options, exact = false) {
   }
   if (requested.cli) {
     for (const entry of cliPackages) {
-      const manifest = entry.name === '@lesliechan721/aw'
-        ? {
-            ...entry.manifest,
-            version: next.cli,
-            dependencies: {
-              ...entry.manifest.dependencies,
-              '@lesliechan721/agent-skill-eval': `workspace:${next.cli}`,
-              '@lesliechan721/aw-plugin-core': `workspace:${next.cli}`,
-            },
-          }
-        : entry.name === '@lesliechan721/agent-skill-eval'
-          ? { ...entry.manifest, version: next.cli, optionalDependencies: {
-              ...entry.manifest.optionalDependencies,
-              ...Object.fromEntries(WINDOWS_JOB_PACKAGE_NAMES.map((name) => [name, `workspace:${next.cli}`])),
-            } }
-          : { ...entry.manifest, version: next.cli };
+      const manifest = { ...entry.manifest, version: next.cli };
+      stampProductDependencies(manifest, `workspace:${next.cli}`);
       changes.push({
         path: entry.packagePath,
         contents: `${JSON.stringify(manifest, null, 2)}\n`,

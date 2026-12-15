@@ -82,6 +82,12 @@ import {
 const require = createRequire(import.meta.url)
 
 describe('public package exports', () => {
+  it('provides stable JSON for Review and Eval consumers', async () => {
+    const { canonicalJson } = await import('@lesliechan721/aw-plugin-core/skill-digest')
+    expect(canonicalJson({ z: [null, { b: true, a: 1 }], a: '你好' }))
+      .toBe('{"a":"你好","z":[null,{"a":1,"b":true}]}')
+  })
+
   it('shares strict version parsing and errors through the lightweight semver entry', () => {
     expect(parseStrictSemVer).toBe(parseManifestSemVer)
     expect(parseStrictSemVer('1.2.3-beta.2+build.7', 'client.version')).toMatchObject({

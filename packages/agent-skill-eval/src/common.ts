@@ -1,42 +1,123 @@
-import { createHash } from 'node:crypto'
-import path from 'node:path'
-import { canonicalJson } from './corpus-digest.js'
-import type { Digest } from './types.js'
+import path from 'node:path';
+import fs from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { isPathInside, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
+import { canonicalJson } from '@lesliechan721/aw-plugin-core/skill-digest';
 
-export function sha256(data: string | NodeJS.ArrayBufferView): Digest {
-  return `sha256:${createHash('sha256').update(data).digest('hex')}`
+export { isPathInside };
+export class EvalError extends Error {
+  constructor(
+    readonly code: string,
+    message = code,
+    readonly exit = 1,
+  ) {
+    super(message);
+  }
 }
 
-export interface PathInsideOptions {
-  allowEqual?: boolean
-  pathApi?: Pick<typeof path, 'relative' | 'isAbsolute' | 'sep'>
+export function ensure(condition: unknown, context: string): asserts condition {
+  if (!condition) throw new EvalError('invalidArguments', 'Invalid ' + context, 2);
 }
 
-export function isPathInside(
+export const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
+export const digest = (value: unknown) => 'sha256:' + sha(canonicalJson(value));
+export const json = async <T = unknown>(file: string): Promise<T> => JSON.parse(await fs.readFile(file, 'utf8'));
+export const save = (file: string, value: unknown) => fs.writeFile(file, JSON.stringify(value, null, 2) + '\n');
+
+export function segment(name: string): string {
+  ensure(
+    typeof name === 'string' &&
+      /^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,119}$/.test(name) &&
+      !name.endsWith('.') &&
+      !/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name),
+    'identifier',
+  );
+  return name;
+}
+
+export function relative(name: string, workspace = true): string {
+  ensure(
+    typeof name === 'string' &&
+      (!workspace || !/(^|\/)\.github\/skills(\/|$)/i.test(name)) &&
+      name
+        .split('/')
+        .every(
+          (part) =>
+            part &&
+            !/[\\:\0<>"|?*]|[. ]$/.test(part) &&
+            !/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(part) &&
+            (!workspace || !/^\.(git|agents|codex|aw|claude|gemini|pi|copilot|grok|opencode)$/i.test(part)),
+        ),
+    'relative path',
+  );
+  return name;
+}
+
+export async function safePath(root: string, name: string): Promise<string> {
+  const file = path.resolve(root, relative(name, false));
+  ensure(isPathInside(root, file, { allowEqual: false }), 'path containment');
+  await noLinks(file);
+  return file;
+}
+
+export async function noLinks(filename: string): Promise<void> {
+  const file = path.resolve(filename);
+  let dir = path.parse(file).root;
+  for (const part of file.slice(dir.length).split(path.sep)) {
+    dir = path.join(dir, part);
+    const stat = await fs.lstat(dir).catch((e: NodeJS.ErrnoException) => {
+      if (e.code !== 'ENOENT') throw e;
+    });
+    if (!stat) break;
+    ensure(stat.isDirectory() || (stat.isFile() && stat.nlink === 1), 'link or special file');
+  }
+}
+
+export async function walk(
   root: string,
-  candidate: string,
-  options: PathInsideOptions = {},
-): boolean {
-  const { allowEqual = true, pathApi = path } = options
-  const relative = pathApi.relative(root, candidate)
-  if (relative === '') return allowEqual
-  return (
-    relative !== '..'
-    && !relative.startsWith(`..${pathApi.sep}`)
-    && !pathApi.isAbsolute(relative)
-  )
+  visit: (name: string, directory: boolean) => Promise<void>,
+  prefix = '',
+): Promise<void> {
+  if (!prefix) await noLinks(root);
+  for (const entry of await readDirectoryEntries(path.join(root, prefix), { osMetadata: 'include' })) {
+    const name = relative(prefix + entry.name, false);
+    const stat = await fs.lstat(path.join(root, name));
+    ensure(stat.isDirectory() || (stat.isFile() && stat.nlink === 1), 'snapshot node');
+    await visit(name, stat.isDirectory());
+    if (stat.isDirectory()) await walk(root, visit, name + '/');
+  }
 }
 
-export function pathsOverlap(left: string, right: string): boolean {
-  return isPathInside(left, right) || isPathInside(right, left)
+export async function copyTree(source: string, out: string, workspace = false): Promise<void> {
+  ensure(!isPathInside(source, out) && !isPathInside(out, source), 'overlapping directories');
+  await fs.mkdir(out, { recursive: true });
+  await walk(source, async (name, dir) => {
+    if (workspace) relative(name);
+    const dst = path.join(out, name);
+    if (dir) await fs.mkdir(dst, { recursive: true });
+    else {
+      const src = path.join(source, name);
+      await fs.copyFile(src, dst);
+      await fs.chmod(dst, (await fs.stat(src)).mode & 0o111 ? 0o755 : 0o644);
+    }
+  });
 }
 
-export function safeSegment(value: string): boolean {
-  return /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(value)
-}
-
-export const stable = canonicalJson
-
-export function toPosixRelative(root: string, candidate: string): string {
-  return path.relative(root, candidate).split(path.sep).join('/')
+// Publish only complete trees. Leave directories removable for weak-state cleanup.
+export async function publish(out: string, fill: (stage: string) => Promise<void>): Promise<void> {
+  await noLinks(out);
+  ensure(!(await fs.lstat(out).catch(() => null)), 'existing output');
+  await fs.mkdir(path.dirname(out), { recursive: true });
+  const stage = await fs.mkdtemp(path.join(path.dirname(out), '.stage-'));
+  try {
+    await fill(stage);
+    await walk(stage, async (name, dir) => {
+      const file = path.join(stage, name);
+      if (!dir) await fs.chmod(file, (await fs.stat(file)).mode & 0o111 ? 0o555 : 0o444);
+    });
+    ensure(!(await fs.lstat(out).catch(() => null)), 'existing output');
+    await fs.rename(stage, out);
+  } finally {
+    await fs.rm(stage, { recursive: true, force: true });
+  }
 }

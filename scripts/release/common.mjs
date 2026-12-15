@@ -40,11 +40,50 @@ export const cliDistRoot = path.join(cliPackageRoot, 'dist');
 export const WINDOWS_JOB_PACKAGE_NAMES = ['x64', 'arm64'].map((arch) => `@lesliechan721/aw-windows-job-win32-${arch}`);
 export const CLI_RELEASE_PACKAGES = [
   ...WINDOWS_JOB_PACKAGE_NAMES.map((name, index) => ({ name, relativePath: `packages/aw-windows-job-win32-${['x64', 'arm64'][index]}/package.json` })),
-  { name: EVAL_PACKAGE_NAME, relativePath: 'packages/agent-skill-eval/package.json' },
   { name: CORE_PACKAGE_NAME, relativePath: 'packages/plugin-core/package.json' },
+  { name: EVAL_PACKAGE_NAME, relativePath: 'packages/agent-skill-eval/package.json' },
   { name: CLI_PACKAGE_NAME, relativePath: 'packages/cli/package.json' },
 ];
 export const catalogReleaseStagingRoot = path.join(releaseRoot, 'catalog-staging');
+
+export function productDependencies(name, historical = false) {
+  if (historical && name === CLI_PACKAGE_NAME) return { dependencies: [EVAL_PACKAGE_NAME, CORE_PACKAGE_NAME] };
+  if (historical && name === EVAL_PACKAGE_NAME) return { optionalDependencies: WINDOWS_JOB_PACKAGE_NAMES };
+  return [CLI_PACKAGE_NAME, EVAL_PACKAGE_NAME].includes(name)
+    ? { dependencies: [CORE_PACKAGE_NAME], optionalDependencies: WINDOWS_JOB_PACKAGE_NAMES }
+    : {};
+}
+
+export function assertProductDependencies(manifest, version, historical = false) {
+  const expected = productDependencies(manifest.name, historical);
+  if (!historical) {
+    const buildOnly = ['@lesliechan721/aw-native-runtime', '@lesliechan721/aw-process-runtime'];
+    for (const name of Object.keys(manifest.devDependencies ?? {})) {
+      if (name.startsWith('@lesliechan721/') && !(version.startsWith('workspace:') && buildOnly.includes(name))) {
+        throw new Error(`${manifest.name} must not depend on ${name} in devDependencies.`);
+      }
+    }
+  }
+  for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
+    const names = expected[field] ?? [];
+    for (const name of names) {
+      if (manifest[field]?.[name] !== version) {
+        throw new Error(`Release mismatched internal dependency: ${manifest.name} must depend on ${name} at its exact package version ${version} in ${field}.`);
+      }
+    }
+    for (const name of Object.keys(manifest[field] ?? {})) {
+      if (name.startsWith('@lesliechan721/') && !names.includes(name)) {
+        throw new Error(`${manifest.name} must not depend on ${name} in ${field}.`);
+      }
+    }
+  }
+}
+
+export function stampProductDependencies(manifest, version) {
+  for (const [field, names] of Object.entries(productDependencies(manifest.name))) {
+    for (const name of names) manifest[field][name] = version;
+  }
+}
 
 const cachedCatalogModules = new Map();
 
@@ -696,34 +735,10 @@ export async function computePackageTarballTreeDigest(tarballPath, options = {})
           `Packed ${packageJson.name} version must be ${options.expectedVersion}.`,
         );
       }
-      const trainDependency = packageJson.dependencies?.[EVAL_PACKAGE_NAME];
-      const coreDependency = packageJson.dependencies?.[CORE_PACKAGE_NAME];
-      if (packageJson.name === CLI_PACKAGE_NAME) {
-        if (trainDependency !== packageJson.version) {
-          throw new Error(
-            `Packed ${CLI_PACKAGE_NAME} must depend on ${EVAL_PACKAGE_NAME}@${packageJson.version}.`,
-          );
-        }
-        packageJson.dependencies[EVAL_PACKAGE_NAME] = RELEASE_VERSION_SENTINEL;
-        if (coreDependency !== packageJson.version) {
-          throw new Error(
-            `Packed ${CLI_PACKAGE_NAME} must depend on ${CORE_PACKAGE_NAME}@${packageJson.version}.`,
-          );
-        }
-        packageJson.dependencies[CORE_PACKAGE_NAME] = RELEASE_VERSION_SENTINEL;
-      } else if (trainDependency !== undefined) {
-        throw new Error(`Packed ${packageJson.name} must not depend on ${EVAL_PACKAGE_NAME}.`);
-      } else if (coreDependency !== undefined) {
-        throw new Error(`Packed ${packageJson.name} must not depend on ${CORE_PACKAGE_NAME}.`);
-      }
-
-      if (packageJson.name === EVAL_PACKAGE_NAME) {
-        for (const name of WINDOWS_JOB_PACKAGE_NAMES) {
-          if (packageJson.optionalDependencies?.[name] !== packageJson.version) {
-            throw new Error(`Packed ${EVAL_PACKAGE_NAME} must optionally depend on ${name}@${packageJson.version}.`);
-          }
-          packageJson.optionalDependencies[name] = RELEASE_VERSION_SENTINEL;
-        }
+      const historical = options.historicalTopology === true;
+      assertProductDependencies(packageJson, packageJson.version, historical);
+      for (const [field, names] of Object.entries(productDependencies(packageJson.name, historical))) {
+        for (const name of names) packageJson[field][name] = RELEASE_VERSION_SENTINEL;
       }
       const nativeIndex = WINDOWS_JOB_PACKAGE_NAMES.indexOf(packageJson.name);
       if (nativeIndex >= 0 && (JSON.stringify(packageJson.os) !== '["win32"]'
@@ -831,11 +846,10 @@ export async function assertPublishedPackageTarballMatchesCandidate(
     throw Object.assign(new Error(`Registry metadata for ${packageName}@${version} has incorrect OS or CPU.`), { code: 'releasePackageMismatch' });
   }
 
-  const expectedDependencies = packageName === CLI_PACKAGE_NAME ? [EVAL_PACKAGE_NAME, CORE_PACKAGE_NAME] : [];
-  const expectedOptional = packageName === EVAL_PACKAGE_NAME ? WINDOWS_JOB_PACKAGE_NAMES : [];
-  if (expectedDependencies.some((name) => metadata.dependencies?.[name] !== version)
-    || expectedOptional.some((name) => metadata.optionalDependencies?.[name] !== version)) {
-    throw Object.assign(new Error(`Registry metadata for ${packageName}@${version} has incorrect CLI product dependencies.`), { code: 'releasePackageMismatch' });
+  try {
+    assertProductDependencies(metadata, version);
+  } catch (cause) {
+    throw Object.assign(new Error(`Registry metadata for ${packageName}@${version} has incorrect CLI product dependencies.`, { cause }), { code: 'releasePackageMismatch' });
   }
   return withOwnedTemporaryDirectory(
     path.join(os.tmpdir(), 'aw-registry-package-'),
@@ -1206,18 +1220,28 @@ export async function assertPublicPackageVersions(repoRootPath = repoRoot) {
   if (packages.some((manifest, index) => manifest.name !== CLI_RELEASE_PACKAGES[index].name || assertValidVersion(manifest.version) !== targetVersion)) {
     throw new Error('Version mismatch: all five CLI product packages must match release/version-targets.json.');
   }
-  const evalPackageJson = packages[2];
-  const cliPackageJson = packages[4];
-  for (const name of [EVAL_PACKAGE_NAME, CORE_PACKAGE_NAME]) {
-    if (cliPackageJson.dependencies?.[name] !== `workspace:${targetVersion}`) throw new Error(`${CLI_PACKAGE_NAME} must exactly depend on ${name}@workspace:${targetVersion}.`);
-  }
-  for (const name of WINDOWS_JOB_PACKAGE_NAMES) {
-    if (evalPackageJson.optionalDependencies?.[name] !== `workspace:${targetVersion}`) throw new Error(`${EVAL_PACKAGE_NAME} must exactly optionally depend on ${name}@workspace:${targetVersion}.`);
-  }
+  for (const manifest of packages) assertProductDependencies(manifest, `workspace:${targetVersion}`);
+  const { synchronizeCliLockfile } = await import('./release-target.mjs');
+  synchronizeCliLockfile(await fs.readFile(path.join(repoRootPath, 'pnpm-lock.yaml'), 'utf8'), targetVersion, targetVersion);
   return { targetVersion, evalVersion: targetVersion, coreVersion: targetVersion, cliVersion: targetVersion };
 }
 
+// Only mutate the owned pack snapshot. Workspace links (including optional
+// packages for another CPU) are not part of the published dependency graph.
+async function preparePackManifest(root) {
+  const file = path.join(root, 'package.json');
+  const manifest = await readPackageJson(file);
+  const version = manifest.dependencies?.[CORE_PACKAGE_NAME]?.startsWith('workspace:')
+    ? `workspace:${manifest.version}` : manifest.version;
+  delete manifest.devDependencies?.['@lesliechan721/aw-native-runtime'];
+  delete manifest.devDependencies?.['@lesliechan721/aw-process-runtime'];
+  assertProductDependencies(manifest, version);
+  stampProductDependencies(manifest, manifest.version);
+  await writePackageJson(file, manifest);
+}
+
 async function packCliFromSnapshot(snapshot, destination, options = {}) {
+  await preparePackManifest(snapshot.cliPackageRoot);
   const targetDir = path.resolve(repoRoot, destination);
   await ensureDirectory(targetDir);
 
@@ -1299,6 +1323,7 @@ export async function withPrivateCliTarball(snapshot, callback, options = {}) {
 }
 
 async function packEvalFromSnapshot(snapshot, destination, options = {}) {
+  await preparePackManifest(snapshot.evalPackageRoot);
   const targetDir = path.resolve(repoRoot, destination);
   await ensureDirectory(targetDir);
   return withOwnedTemporaryDirectory(
@@ -1315,7 +1340,7 @@ async function packEvalFromSnapshot(snapshot, destination, options = {}) {
       });
       const tarballs = await listTarballs(packDirectory);
       if (tarballs.length !== 1) {
-        throw new Error(`Expected shared Eval pack to produce exactly one tarball, found ${tarballs.length}.`);
+        throw new Error(`Expected Eval pack to produce exactly one tarball, found ${tarballs.length}.`);
       }
       const targetPath = path.join(targetDir, path.basename(tarballs[0]));
       await fs.rename(tarballs[0], targetPath).catch(async (error) => {
@@ -1342,6 +1367,7 @@ export async function packEval({
 }
 
 async function packCoreFromSnapshot(snapshot, destination, options = {}) {
+  await preparePackManifest(snapshot.corePackageRoot);
   const targetDir = path.resolve(repoRoot, destination);
   await ensureDirectory(targetDir);
   return withOwnedTemporaryDirectory(

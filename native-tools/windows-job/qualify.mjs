@@ -14,7 +14,12 @@ export async function qualifyWindowsJobCandidate(options = {}) {
   const temporary = await realpath(await mkdtemp(path.join(os.tmpdir(), 'aw-native-qualification-')));
   try {
     const ready = await extractCandidateHelper(selected, { destination: temporary });
-    const evaluator = await import(pathToFileURL(path.resolve(windowsJobArtifactContract.toolRoot, '../../packages/agent-skill-eval/dist/index.js')).href);
+    const dist = pathToFileURL(path.resolve(windowsJobArtifactContract.toolRoot, '../../packages/agent-skill-eval/dist/index.js'));
+    const evaluator = await import(dist.href);
+    const runtime = await import(new URL('./process-runtime/index.js', dist).href);
+    if (typeof runtime.runProviderProcess !== 'function' || evaluator.runProviderProcess !== runtime.runProviderProcess) {
+      throw new Error('Windows qualification requires the process runtime embedded in the Eval candidate.');
+    }
     const report = await runWindowsJobQualification({ helperPath: ready.executable, runProviderProcess: evaluator.runProviderProcess });
     const context = candidateToolContext(ready);
     if (report.status === 'passed') {

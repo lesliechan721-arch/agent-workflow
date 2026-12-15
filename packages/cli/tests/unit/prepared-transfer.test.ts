@@ -24,12 +24,12 @@ const targets = { schemaVersion: 2, cli: '1.2.0' };
 const packageNames = [
   '@lesliechan721/aw-windows-job-win32-x64',
   '@lesliechan721/aw-windows-job-win32-arm64',
-  '@lesliechan721/agent-skill-eval',
   '@lesliechan721/aw-plugin-core',
+  '@lesliechan721/agent-skill-eval',
   '@lesliechan721/aw',
 ];
 const packageDirectories = [
-  'aw-windows-job-win32-x64', 'aw-windows-job-win32-arm64', 'agent-skill-eval', 'plugin-core', 'cli',
+  'aw-windows-job-win32-x64', 'aw-windows-job-win32-arm64', 'plugin-core', 'agent-skill-eval', 'cli',
 ];
 const hash = (value: string) => `sha256:${crypto.createHash('sha256').update(value).digest('hex')}`;
 
@@ -48,10 +48,13 @@ async function fixture() {
     await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({
       name: packageNames[index],
       version: targets.cli,
-      ...(index === 4 ? { dependencies: {
-        [packageNames[2]]: `workspace:${targets.cli}`,
-        [packageNames[3]]: `workspace:${targets.cli}`,
-      } } : index === 2 ? { optionalDependencies: { [packageNames[0]]: `workspace:${targets.cli}`, [packageNames[1]]: `workspace:${targets.cli}` } } : index < 2 ? { os: ['win32'], cpu: [['x64', 'arm64'][index]] } : {}),
+      ...(index === 3 || index === 4 ? {
+        dependencies: { [packageNames[2]!]: `workspace:${targets.cli}` },
+        optionalDependencies: {
+          [packageNames[0]!]: `workspace:${targets.cli}`,
+          [packageNames[1]!]: `workspace:${targets.cli}`,
+        },
+      } : index < 2 ? { os: ['win32'], cpu: [['x64', 'arm64'][index]] } : {}),
     }));
     await fs.writeFile(path.join(root, 'package', 'index.js'), `export const packageIndex = ${index};\n`);
   }));
@@ -61,7 +64,7 @@ async function fixture() {
     inputDigest: await computeBuildInputDigest(snapshotRoot),
     outputDigest: await computeBuildOutputDigest(snapshotRoot),
     cliPackageDigest: await computeCliPackageDigest(snapshotRoot),
-    evalPackageRoot: packageRoots[2], corePackageRoot: packageRoots[3], cliPackageRoot: packageRoots[4],
+    corePackageRoot: packageRoots[2], evalPackageRoot: packageRoots[3], cliPackageRoot: packageRoots[4],
   };
   const pack = (index: number) => async ({ destination }: { destination: string }) => {
     const root = packageRoots[index]!;
@@ -95,7 +98,7 @@ async function fixture() {
     ...sourceOptions,
     exactCandidates: { cli: version, catalog: null },
     resolveCandidates,
-    packEval: pack(2), packCore: pack(3), packCli: pack(4),
+    packCore: pack(2), packEval: pack(3), packCli: pack(4),
   });
   expect(resolveCandidates).not.toHaveBeenCalled();
   const intent = await markPreparedCliAttempt(sourceOptions);

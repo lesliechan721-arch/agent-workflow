@@ -1,174 +1,168 @@
 # Review 与 Eval 架构说明
 
-本文件面向仓库维护者，阐明只读 Review 取证管线、快照隔离、以及 Eval 评测引擎的内部调用链、组件交互、进程观察机制与测试架构。面向外部开发者与自动化审计者的机器数据合同（`EvalSpec v1`、`EvalAudit v1`、`EvalResult v2`、`aw-source-binding.json` schema 2 等）参见公开精确合同 [Review 取证与 Eval 评估合同](../../reference/review-and-eval.md)。各插件专属评测用例由拥有该能力或 runner 的插件维护。
+本文件面向仓库维护者，阐明 Review 取证与物化管线、5 包无环兄弟拓扑、`packages/process-runtime` 共享进程生命周期监控，以及 `@lesliechan721/agent-skill-eval` 内部执行架构与弱状态恢复策略。面向外部开发者与自动化工具的公开精确合同（`aw dev review inspect/prepare`、`aw-source-binding.json` schema 2、`aw dev eval materialize` / `aw.skill-eval.v4`、`aw.eval-suite.v1`、`aw.eval-plan.v1`、评判安全与 `regrade`）参见 [Review 取证与 Eval 评估合同](../../reference/review-and-eval.md)。各插件专属评测资产由对应插件维护。
 
 ---
 
-## 1. 架构定位与单一事实源分工
+## 1. 架构定位、单一事实源分工与 5 包无环拓扑
 
-Review 与 Eval 子系统在架构设计上严格执行**外部公开合同**与**内部实现机制**的分层解耦：
+### 1.1 文档职责边界
 
-- **公开机器与协议合同**：统一归属于公开合同 [Review 取证与 Eval 评估合同](../../reference/review-and-eval.md)。包括：
-  - `aw dev review inspect` 的取证参数、回执结构与状态码；
-  - `aw dev review prepare` 的安全目录约束与退出状态码；
-  - `aw-source-binding.json` schema 2 的完整字段、版本门禁与弱证据定位；
-  - `EvalSpec v1`、`EvalAudit v1` 与 `EvalResult v2` 的模式枚举与不承诺清理保证；
-  - 外部 `custom-process` 与 `codex-workflow`（含 `instruction-v2`）的通信协议。
-  **本架构文件不重复声明上述公开 schema 全表，统一引用公开合同**。
-- **内部实现与控制流**：本文件专注于解释 CLI 与 Eval 引擎的内部组织、快照隔离机制、进程生命周期监控与弱状态恢复策略。
+- **公开机器与协议合同**：统一归属 [Review 取证与 Eval 评估合同](../../reference/review-and-eval.md)（Review 命令与回执、`aw-source-binding.json` schema 2、`aw dev eval materialize` 选项/回执/错误码，以及 `aw-skill-eval` 套件、计划、冻结包、评判准入、`regrade` 与统计口径）。本文件不重复公开 schema 全表。
+- **内部实现与控制流**：本文件阐明包依赖拓扑、CLI 与 Eval 内部模块交互、共享进程树监控与弱状态恢复机制。
+
+### 1.2 5 公开包无环兄弟拓扑与私有运行私包
+
+```mermaid
+flowchart TD
+    WJ["@lesliechan721/aw-windows-job-win32-{x64,arm64}<br/>(2 平台包，optionalDependencies)"]
+    NR["@lesliechan721/aw-native-runtime<br/>(private，构建期嵌入)"]
+    PR["@lesliechan721/aw-process-runtime<br/>(private，构建期嵌入)"]
+    CORE["@lesliechan721/aw-plugin-core<br/>(Manifest/Schema/Catalog/确定性摘要)"]
+    CLI["@lesliechan721/aw<br/>(CLI 主包)"]
+    EVAL["@lesliechan721/agent-skill-eval<br/>(独立 Eval 引擎与 CLI)"]
+
+    CORE --> CLI
+    CORE --> EVAL
+    WJ -. optional .-> CLI
+    WJ -. optional .-> EVAL
+    NR -. embed .-> CLI
+    PR -. embed .-> CLI
+    PR -. embed .-> EVAL
+    EVAL -- "仅 aw-plugins 变体经子进程调用<br/>aw dev eval materialize" --> CLI
+```
+
+- **`aw` 与 `agent-skill-eval` 平级解耦**：`@lesliechan721/aw` 零运行时依赖 `@lesliechan721/agent-skill-eval`，两者并列依赖 `@lesliechan721/aw-plugin-core` 并各自声明 2 个 Windows Job 平台包 `optionalDependencies`，可完全独立安装。仅在执行 `aw-plugins` 变体时，`aw-skill-eval` 通过子进程调用公开 `aw dev eval materialize`。
+- **确定性摘要归属 Core**：`canonicalJson`、`computeCanonicalDirectoryDigest`、`computeSkillDigest`、`computeSkillDigestFromTree`（保留 `includeOsMetadata` 历史分支）与 `createRuntimeSkillSnapshot` 集中归入 `@lesliechan721/aw-plugin-core/skill-digest`，同时注册 `aw.skill-eval.v4` 能力 ID。
+- **进程原语归属私有 `packages/process-runtime/`**：`@lesliechan721/aw-process-runtime` 为仓库私有包（不发布 npm），统一承载进程树监控、POSIX marker 采样与 Windows Job helper 调度；构建期由 `packages/process-runtime/scripts/embed.mjs` 分别嵌入 `packages/cli/dist/process-runtime/` 与 `packages/agent-skill-eval/dist/process-runtime/`，确保发布 tarball 零私有包外泄。
+- **与 `agent-subagent` 驱动层解耦**：`plugins/agent-subagent` 的适配器与自省层保留在插件自身内，不与 Eval 引擎共享驱动抽象。
 
 ---
 
-<a id="1-只读-review-取证管线架构"></a>
-## 2. 只读 Review 取证管线内部实现
+## 2. Review 取证与 AW 侧物化管线内部实现
 
-Review 取证管线负责在不产生副作用的前提下，为插件质量与安全提供确定性的现场证据。
-
-<a id="11-静态检查与隔离设计"></a>
-### 2.1 取证器内部架构（`commands/review-inspection.ts`）
-
-`aw dev review inspect` 内部执行流程如下：
+### 2.1 只读取证器内部架构（`commands/review-inspection.ts`）
 
 ```mermaid
 flowchart TD
     A["解析输入目标 (Target: Skill / Plugin / Catalog)"] --> B["探测 Catalog Snapshot (若存在)"]
     B --> C["筛选目标包含的 Skills 集合"]
     C --> D["读取已声明或显式传入的物化回执 (Materialization / Binding)"]
-    D --> E["校验 Source Binding v2 匹配性 (核对 Workspace / Profile / Artifacts)"]
+    D --> E["校验 Source Binding v2 匹配性 (Workspace / Review 或 Portable Profile / Artifacts)"]
     E --> F["组装并返回 ReviewInspectionNavigationReceipt (Schema 2)"]
 ```
 
-1. **纯只读实现保证**：实现位于 `packages/cli/src/commands/review-inspection.ts`。取证逻辑仅读取文件系统元数据、源码文本、Catalog 快照与指定的物化回执，**绝对不调用任何带有副作用的构建器或 renderer，不加载外部大模型，不发起网络请求**。
-2. **事实与缺口模型（Fact & Gap）**：若依赖或物化现场缺失，内部取证器不进行猜测，而是直接输出已知源码事实并将缺失部分记录在 `issues` 数组中，标记为证据缺口（evidence gap）。取证操作仍正常退出 0，由上层审阅者或工具做出判断。
-3. **歧义防护**：当发现多个候选物化产物具有相同输入选择但 digest 不一致时，抛出 `ReviewInspectionInputError` 并退出码 2，杜绝不一致证据混入审阅流程。
+1. **纯只读实现保证**：实现位于 `packages/cli/src/commands/review-inspection.ts`。取证逻辑仅读取文件系统元数据、源码文本、Catalog 快照与指定的物化回执，**绝对不执行被审插件的构建器、renderer 或脚本，不发起网络请求**。
+2. **事实与缺口模型（Fact & Gap）**：依赖或物化现场缺失时不猜测，输出已知源码事实并在 `issues` 中记录缺口，仍正常退出 `0` 交由上层审阅者裁决。
+3. **歧义防护**：同一输入选择下发现多个候选物化产物且 digest 不一致时，抛出 `ReviewInspectionInputError`（退出码 `2`）。
 
-### 2.2 准备器内部架构（`commands/review-preparation.ts`）
+### 2.2 Review 准备器与 Eval 物化引擎（`commands/review-preparation.ts` / `commands/skill-eval.ts`）
 
-当本地缺少物化产物时，`aw dev review prepare` 负责在完全隔离的环境中生成审核副本：
+Review 准备与 Eval 物化共用底层隔离物化能力（`packages/cli/src/review/skill-materialization.ts`），职责保持清晰分离：
 
-1. **物理路径安全校验**：通过 `resolvePhysicalPath` 解析物理真实路径，检查路径链上的每个祖先节点；若发现任何符号链接（symlink），立即抛出 `unsafeOutput` 错误并退出码 2。
-2. **临时环境隔离**：通过 `createIsolatedSkillEnv` 为被测插件构建临时的、由 AW 托管的 `HOME` 与工作目录，确保配置仅由平台 manifest defaults 与传入的 `--config <file>`（注意 Review 使用 `--config`，而非 `--config-file`）决定，**绝不读取用户本地真实配置 Store**。
-3. **构建与物化执行**：调用 `prepareSkillPluginBundle`，在 staging 生成 bundle，随后复用 `preparePlatformComponents`、命令 producer 收束与固定 adapter project。作者入口使用固定 profile 的确定性平台能力，无需本机客户端。标准映射及跨类别前提按该 profile 判定；实际会话执行证据另行取得。准备失败和合法空集合分别处理。[交付映射与能力要求](../../reference/plugin-runtime.md#33-平台能力与具体要求)
-4. **生成 Source Binding v2**：调用 `writeAwSourceBinding`，在审核输出根目录下写入 `aw-source-binding.json`（schema 2），精确绑定 Workspace 身份、Profile 输入（Review profile 的 `id` 规范化为 `${platform}-${scope}` 如 `codex-user`）和生成的所有产物摘要。绑定同时保存完整组件集合、能力、资源与投影的准备摘要。inspect 只重算来源/profile/config 并校验产物，不重新运行脚本。
-5. **原子提交通知**：全部产物和绑定校验通过后，原子移动至目标 `--out` 目录；若准备失败，仅清理内部 staging 目录，保留已产生的错误日志。后续 inspect 通过原源目标结合 `--materialization <new-dir>/aw-source-binding.json` 进行闭环核验。
+1. **隔离环境与敏感配置门禁**：
+   - `createIsolatedSkillEnv` 清理并覆写全量宿主配置覆盖环境变量（`HOME`、`AW_HOME`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`PI_CODING_AGENT_DIR`、`COPILOT_HOME`、`GROK_HOME`、`OPENCODE_CONFIG_DIR`、`OPENCODE_CONFIG`、`OPENCODE_CONFIG_CONTENT`、`OPENCODE_CONFIG_PROJECT_DISABLE`、`OPENCODE_DISABLE_PROJECT_CONFIG`、`XDG_*` 及 Windows 大小写不敏感的 `USERPROFILE`/`APPDATA`/`LOCALAPPDATA`），确保配置仅由 manifest 默认值与显式 `--config <file>` 决定，不读取真实用户 Store。
+   - `commands/skill-eval.ts` 在编译前（`checkUncompiledOverrides`）与选择后（`rejectSensitive`）双重拦截 `sensitive: true` 字段与嵌套敏感属性，命中即返回 `sensitiveConfigRejected`（`blocked` / 退出码 `3`）。
+2. **`aw dev review prepare`（单插件只读审阅副本）**：
+   - 物理路径无 symlink 校验 → `prepareSkillPluginBundle` + `preparePlatformComponents`（固定作者 profile 确定性能力，见 [交付映射与能力要求](../../reference/plugin-runtime.md#33-平台能力与具体要求)）→ `writeAwSourceBinding` 写出 `aw-source-binding.json`（schema 2，仅支持 `review` / `portable` 两类 profile）→ 原子移动提交。
+3. **`aw dev eval materialize`（多插件 8 平台 Eval 模板）**：
+   - 解析依赖闭包与 common/平台分层配置，按 `runtimeMode`（`static` / `executable-aw-home` / `offline-export`）物化到临时 staging；
+   - `executable-aw-home` 仅发布隔离 `aw-home/` 模板与命令包并验证 `commandSelectors` 可解析，严禁预写 `AW_NATIVE_TOOL_CONTEXT`；
+   - 传入 `--ablate-skill` 时向 `materializeProfilePluginComponents` 传入 `excludeSkills`，并在发布前对整个物理模板目录执行 `{ osMetadata: 'include' }` 深度扫描（`verifyAblation`，覆盖目录名、frontmatter `name` 与部署资源键别名），核验缺失或残留即 fail closed；
+   - 通过 `computeCanonicalDirectoryDigest` 计算 `materializationDigest` 后原子重命名至 `--out`，返回 `CommandResult<EvalMaterializeDataV1>`。
 
-<a id="12-快照复用与锁内执行隔离"></a>
 ### 2.3 快照复用与锁内执行隔离机制
 
-在 CLI 的 Review 流程中，状态快照严格区分预览与执行两阶段：
+在 CLI 生命周期与 Review 观察流程中，状态快照严格区分预览与执行两阶段：
 
 - **预览阶段（Preview Session）**：按 Marketplace 复用 operation-local exact/neutral list snapshot，只创建并清理一个独立的 neutral 临时 cwd。
 - **执行阶段（Locked Execution Session）**：
-  - 预览快照**严禁跨入锁内执行阶段复用**。
-  - 锁内执行启动时捕获 pre-snapshot。
-  - 全部 native registration 与 activation 修改完成后，每个发生了实际变更的 marketplace 仅捕获一代 post-snapshot，供该市场下所有 target 的后置校验复用。无实际变更（no-op）时不捕获 post-snapshot。
+  - 预览快照**严禁跨入锁内执行阶段复用**；
+  - 锁内执行启动时捕获 pre-snapshot；
+  - 全部 native registration 与 activation 修改完成后，每个发生了实际变更的 marketplace 仅捕获一代 post-snapshot，供该市场下所有 target 的后置校验复用；无实际变更（no-op）时不捕获 post-snapshot。
 
 ---
 
-<a id="2-eval-评测引擎内部数据流"></a>
-## 3. Eval 评测引擎内部架构与组件调用链
+## 3. Eval 评测引擎内部架构（`packages/agent-skill-eval`）
 
-评测子系统的权威归属为 npm 包 `@lesliechan721/agent-skill-eval`，执行入口为 `aw-skill-eval`。
+评测引擎位于 `packages/agent-skill-eval/src/`，采用单向、薄分层结构：
 
-<a id="21-阶段流转与不可变绑定"></a>
-### 3.1 三阶段生命周期与不可变绑定
+### 3.1 模块边界与执行流
 
 ```mermaid
 flowchart TD
-    subgraph 阶段 1: 准备 (Prepare - CLI 调度)
-        A["Skill evals/manifest.json"] --> B["aw dev eval prepare"]
-        B --> C["EvalSpec v1 (物化工作区与用例集)"]
-    end
-    subgraph 阶段 2: 审计 (Audit - 独立审核)
-        C --> D["独立 Auditor 审核"]
-        D --> E["EvalAudit v1 (状态必须为 pass)"]
-    end
-    subgraph 阶段 3: 执行 (Run - Eval Engine 拥有)
-        C & E --> F["aw-skill-eval run"]
-        F --> G["EvalResult v2 (记录耗时、得分与进程证据)"]
-    end
+    S["suite/ · loadSuites<br/>解析 aw.eval-suite.v1 + 双摘要 + 防碰撞 caseDir"] --> R["runner/ · runPlan<br/>隔离检查 + 原子冻结准备产物 + 并发调度"]
+    P["plan/ · loadPlan<br/>解析 aw.eval-plan.v1 + 敏感配置拒绝"] --> R
+    R --> M["materialize/ · materialize<br/>none / skill-dirs / 子进程调用 aw dev eval materialize"]
+    R --> T["runner/trial.ts · runTrial<br/>每 Trial 独立可写沙箱 + 轮次级脚本多轮"]
+    T --> D["drivers/ · EvalDriver<br/>codex / pi / claude / acp(agy, custom)"]
+    T --> F["冻结 Trial 证据包<br/>trials/&lt;caseDir&gt;/&lt;cellId&gt;/attempt-&lt;n&gt;/"]
+    F --> G["grader/ · regrade<br/>7 类机械检查 + 短路 + 发送前安全准入评判"]
+    G --> MT["metrics/ · summarize<br/>唯一 Trial 终态分母 + 无偏 pass@k / pass^k"]
+    MT --> RP["report/ · html-report.ts<br/>终端表 / JSON / 单文件静态 HTML"]
 ```
 
-- **阶段 1：准备（Prepare）**：
-  CLI 通过 Catalog Workspace 解析规范插件，按所选 plugin、Skill、suite 和 profile 生成 `EvalSpec v1`。内置 suite backend 仅支持 `codex` 平台（其他平台需显式 `custom-process`）；若 profile 包含任何声明为敏感（`sensitive: true`）的配置字段，`assertNoSensitiveProfileConfig` 立即抛错拒绝，绝不进行静默自动剥离。随后计算被测工作区（移除被测 Skill 后）的完整指纹，并在临时 staging 校验后原子发布。
-- **阶段 2：审计（Audit）**：
-  由独立的 Auditor 模块或安全工具执行。核对 Spec 的工作区摘要、提供者摘要（`calculated.providerDigest`）与测试用例，校验通过后签发 `EvalAudit v1` 授权文档（状态必须为 `pass` 且无 `blocked` case）。
-- **阶段 3：执行（Run）**：
-  `aw-skill-eval run` 接收 Spec 与 Audit，通过机器校验门禁核对 Spec 与 Audit 在 workspace、provider、target 及 case 集合上的精确摘要绑定一致性，执行环境预检后启动 Provider，并在运行结束时持久化 `EvalResult v2`。**注意：EvalAudit 是基于机器校验的输入与准入门禁，产品绝不提供公钥数字签名或防篡改存储保证**。
+- **单写者与状态隔离**：
+  - `<runDir>` 根下的 `plan.snapshot.json`、`suites.snapshot.json`、`trials.json`、`expected-files/`、`case-workspaces/`、`case-path-fixtures/` 与 `subjects/` 仅在准备期经 `publish()` 原子写入并以只读权限落盘；
+  - 每个 Trial 在 `<runDir>` 之外的系统临时目录持有独占可写沙箱（`trialHome`、`trialAwHome`、`trialAuth`、`trialWork`），避免并发 Trial 串写共享状态目录；结束后仅将脱敏产物原子发布至 `trials/<caseDir>/<cellId>/attempt-<n>/` 并销毁临时沙箱与认证目录；
+  - 每次初评或 `regrade` 在 `grades/<gradeId>/` 独占新建目录，永不改写已冻结 Trial。
 
-### 3.2 内部 Provider 架构与调度
+### 3.2 4 驱动精简架构（`src/drivers/`）
 
-Eval 引擎通过内部 Provider 注册表调度不同的执行后端：
-- **`codex-trigger`**：负责单次单轮的动作触发与轻量级响应评测。
-- **`codex-conversation`**：负责交互式会话评测。内部维护根线程 ID，仅以根线程事件推进生命周期，子线程仅记录于 trace 中；fixture 使用 `environment.pathPrepend`；通过 `workspace_valid: true` 执行公开 preflight；异常结果由 Auditor 在全新上下文中安排独立 result-triage。
-- **`custom-process`**：外部协作式进程适配器。引擎通过轮询或信号监控其进程组，要求其完整保留 `AW_AGENT_SKILL_EVAL_PROCESS_MARKER`，绝不脱离初始进程组。
-- **`codex-workflow`**：对象级工作流执行器。仅接受 `prepare` 与 `grade` 两个固定 phase；默认 transport 为 `app-server`，`instruction-v2` transport 绝对不支持隐藏交互与 `setupPrompt`；独立 grader 产生额外真实模型费用与调用；`hostRoleAdoption` 恒保持为 `'unknown'`；缺失 trace 证据时 checks 强制为 `'unknown'`，且必需 check 缺失或 unknown 时 Engine 坚决拒绝通过。完整公开合同参见[Review 取证与 Eval 评估合同](../../reference/review-and-eval.md#7-外部-providerworkflow-与-conversation-公开协议)。
+引擎通过统一 `EvalDriver` / `EvalSession` 接口（`types.ts`）驱动 4 类后端，不引入第三方通用驱动中间层：
+
+| 驱动 | 传输与隔离实现（`native.ts` / `acp.ts` / `auth.ts`） | 评判安全能力（`actualJudgeSafety`） |
+| --- | --- | --- |
+| `codex` | `codex exec --json` / `resume`；`CODEX_HOME` + `HOME` 双隔离，仅白名单复制 `auth.json` 至临时认证根（`strict`） | `os-readonly-enforced`（`-s read-only --output-schema`，`readonlyFsEnforced: 'enforced'`） |
+| `pi` | `pi --mode json -p --session` + `--agent-dir --no-extensions --no-mcp --no-context-files --no-prompt-templates --no-skills --skill`（`strict`） | `zero-tool-enforced`（附加 `--no-tools`） |
+| `claude` | `claude -p --verbose --output-format stream-json --setting-sources project --strict-mcp-config`；独立凭证或白名单 `--settings` 透传达 `project-only`，无法剥离 `~/.claude/settings.json` 时降级 `host-shared` 并标警 | `zero-tool-enforced`（附加 `--tools "" --disable-slash-commands --json-schema`，并核验 `init` 仅暴露 `StructuredOutput`） |
+| `acp` | JSON-RPC 2.0 `initialize` → `session/new` → `session/prompt`；内置 `agy` 预设（独立 `HOME` 仅复制 `antigravity-oauth-token` 达 `strict`），支持 `custom` 外部 `acpCommand` | 当前报告 `advisory`（默认在 `openSession()` 后、发送候选数据前拒评，仅 `--allow-unrestricted-judge` 显式放行） |
+
+- **发送前准入与逐轮观测聚合**：评判阶段在 `openSession()` 返回 `runtimeCapabilities` 后立即核验 `actualJudgeSafety` 与 `readonlyFsEnforced`，未达标直接关闭会话并零字节发送候选数据。执行阶段 `runner/trial.ts` 经 `grader/results.ts#aggregate` 对初始能力与全部 `turn_end` 事件做保守最低档聚合，并与 `regrade` 共用同一 `grader/mechanical.ts#eventCheck` 与 `trialStatus` 终态判定逻辑。
 
 ---
 
-<a id="3-评测进程树监控与收容边界"></a>
-## 4. 进程生命周期监控与收尾实现
+## 4. 共享进程生命周期监控与收尾实现（`packages/process-runtime`）
 
-真实 Agent 评测涉及大模型与外部工具调用，必须具备可靠的进程生命周期控制：
+CLI 托管命令/插件脚本、Native 客户端资格以及 Eval 驱动子进程共用私有包 `packages/process-runtime/src/` 提供的进程树观察与收尾原语（构建期嵌入消费包 `dist/process-runtime/`）。
 
-<a id="31-macos--linux-标记采样与收尾"></a><a id="33-失败证据保留"></a>
-### 4.1 POSIX 进程监控实现（`eval-process-management.ts`）
+### 4.1 POSIX 进程树监控与标记采样
 
-在 macOS 与 Linux 环境下，评测进程监控逻辑由 `packages/agent-skill-eval/src/eval-process-management.ts` 与 `process-tree.ts` 实现：
+- **严格无环模块分层**：
+  - `process-tree.ts`（薄公共门面）← `process-tree-types.ts`（公开/内部类型、超时常量与 Windows 表纯辅助）← `process-tree-posix-query.ts`（POSIX `ps` 统一附 `LC_ALL=C` 查询解析、Darwin `KERN_PROCARGS2` marker 补证与 Linux `/proc` 桥接）← `process-tree-posix-reconcile.ts`（单观测器快照调和、不可读 PID 单次复查、Linux `ps` 退出占位独立二次确认与诊断生成）← `process-tree-posix-sampler.ts`（共享采样器注册表、独立解耦的 250ms `identityTimer` 与 1,000ms `markerTimer` 双定时调度、订阅者交付队列与 lease 管理）← `process-tree-termination.ts`（即时快照、Windows `taskkill` 与 POSIX 信号/进程组终态确认）。
+  - `process.ts` 提供统一受管子进程执行器 `runProviderProcess`（CLI 与 Eval 均通过嵌入导出调用）；`darwin-process-marker.ts` 与 `linux-process-marker.ts` 分别封装平台 marker 核验细节。
+- **Marker 三值语义与补证边界**：
+  - `markerMatches` 严格区分 `true`（可读且匹配）、`false`（可读但缺匹配标记）与 `null`（不可读或查询失败）；已退出与僵尸进程（状态 `Z`）免于复查，存活且不可读候选在当轮截止内最多执行一次复查。
+  - **Linux `/proc` 直接观察**：通过同一 PID 目录文件描述符顺序读取 `stat → environ → stat`，核对启动 ticks、环境区间与字节数后匹配精确 NUL 分隔环境项，覆盖自建进程组但仍持本次标记的后代。进程被回收瞬间 `stat` 返回 `ppid=0, pgid=-1, sid=-1, threads=0` 时在原截止内对同句柄最多重读一次；持续缺身份、启动时间变化、超字节上限或缺观察器自身身份均保留失败。
+  - **Linux `ps` 不可读形式与退出占位身份**：`ps` 未匹配正标记且完整 command 为 `[comm]`（可带 `<defunct>`）按不可读形式在原预算内复查一次；运行期复查后仍为 `null` 的同身份候选，或读取到退出占位行（状态 `X`、PPID `0`、PGID `4294967295`）时，在原截止内共用一次直接启动的完整新身份查询（不复用共享在途查询）；仅新表完整可解析、观察器/哨兵锚点有效且原 PID 完全缺行时排除本次失败判断，绝不覆盖已锁存离组违规或授权新信号。
+  - **macOS `KERN_PROCARGS2` 标题改写补证**：当 `process.title` NUL 填充导致 `ps` 截断漏读标记时，对相关存活且缺失/不可读 PID 通过系统 JXA 调用 `KERN_PROCARGS2` 在内核返回启动字符串区匹配 NUL 边界精确随机标记，并立即核对新 PID/启动时间；不跨次缓存成功，原行与新表离组违规均保留。
+  - **预算上限**：Linux 原始读取、新身份查询、复查与阶段等待共用 2 秒；macOS 预检与运行期首次查询最多 5 秒、第二次完整进程表最多 5 秒、内核补证与身份确认共用 2 秒（全程受首轮起 7 秒与调用方截止约束）；终止开始、升级信号与最终核验各共用 2 秒，且终止各阶段均立即发起新查询，不复用边界前共享查询。
+- **共享采样器租约与显式收尾条件**：
+  - 预检成功前已启动的共享 marker 查询不作为新租约证据，新观察器独立完成首次 marker 读取并按原序在其专属交付队列处理后续共享投递，不阻塞其他订阅者。
+  - 内部选项 `requireDescendantsExitedBeforeCompletion` 独立于共享进程组要求：显式启用时，正常完成瞬间仍存活的已归属后代（不含 root 与 zombie）即使随后清理完毕仍判失败。公开 AW 兼容性探针与独立 procfs 租约的额外 50ms 局部复核边界见 [CI 无认证资格](../ci.md#6-无认证-native-客户端资格)。
+- **Fail-Closed 与诊断脱敏**：
+  - 发现离组、marker 缺失或清理未确认时立即 fail closed，绝不盲杀 foreign 进程。
+  - `ProviderProcessCleanupError.processTreeDiagnostics` 最多保留首次与末次两条 verified-observed 观察器诊断（仅含 PID、PPID、PGID、启动身份、状态、哨兵核对与三值 marker 字段，不含命令正文、环境变量或 marker 值）；身份扫描未验证 marker 时对应字段保持 `null`，不被早先扫描覆盖。
 
-- **实现职责分工**：
-  - `eval-process-management.ts`：负责执行运行前置预检（Codex permission profile、macOS keychain、进程树检查可用性与 Windows Job helper 准备），并返回受管元数据（`processManagement`）；
-  - `process-tree.ts` 作为薄公共门面，由 5 个严格无环内部模块组成：`process-tree-types.ts`（公开/内部类型、超时常量与 Windows 表纯辅助）← `process-tree-posix-query.ts`（POSIX `ps` 统一附 `LC_ALL=C` 查询解析、Darwin marker 确认与 Linux `/proc` 桥接）← `process-tree-posix-reconcile.ts`（单观测器快照调和、不可读 PID 复查、Linux `ps` 退出占位独立二次确认与诊断生成）← `process-tree-posix-sampler.ts`（共享采样器注册表、独立解耦的 250ms `identityTimer` 与 1,000ms `markerTimer` 双定时调度、订阅者交付队列与 lease 管理）← `process-tree-termination.ts`（即时快照、Windows `taskkill` 与 POSIX 信号/进程组终态确认）；
-  - 进程生命周期、信号分发与直接子进程收尾的实际执行入口由各 Provider 运行时组件（`process.ts`、`custom-process.ts`、`codex-eval-process-tree.ts`）负责。
-- Linux 原生 CLI 和插件脚本的默认按需观察从 `/proc` 直接取得进程表。每一轮枚举可见 PID，通过同一进程目录的文件描述符读 `stat → environ → stat`，核对启动 ticks、环境区间和完整字节数，再匹配 NUL 分隔的精确环境项。扫描覆盖已脱离原组但持有本次标记的进程。进程正被回收时，内核的 `stat` 可能同时返回父 PID 为 0、进程组和会话 ID 为 -1、线程数为 0。读到这组值时，在原截止内对同一已打开的 PID 目录最多再读一次。若内核确认该进程已消失，沿用当前阶段的消失处理。若进程仍可见，须取得相同启动时间及完整身份才能继续。该记录持续缺少身份、启动时间变化、全表超过字节上限或缺少观察器自身身份时，扫描保留失败并报告固定错误码。读数不完整或区间发生变化时记录不可读，按当轮截止复核。收尾阶段每次重新采样，复查时以最新完整表重新核对全部 PID 和组成员。相关进程的标记持续不可读时保留首个失败和最近清理阶段的查询记录，该读数不能授权逐 PID 或整组信号。同轮独立核实的其他标记成员仍按 PID 清理并复查。
-- 在 Linux 上，资格工具为每条公开 AW 命令单独取得 procfs 检查租约，预检哨兵的启动身份和标记，再分别轮询身份与标记。每张完整标记表均检查同一张表能确认的后代，包括自建进程组的子进程。相关活进程的可读负标记立即记为失败。复查时已退出或成为僵尸的原候选可以从本次不可读判定中排除。复查表也可能首次读到另一个短命子进程，或读到首表中标记正常、此时已不可读的子进程。若复查表里的相关进程仍不可读，观察器按下文核对 PID 和启动身份。复查中遇到同一 PID 的新启动身份，须由后续独立扫描确认其标记后才能按 PID 清理。已证实原组长被替换后，原组号不再提供清理权限。
-- 清理开始时先查新表。如果要求后代在命令正常结束前退出，就记录该表已证实的活后代。若运行期查询和收尾重叠，在同一阶段的剩余时间内取得较晚的标记表，按表中当前仍能核实的进程发送信号。查询、归属或标记失败时保留诊断。外部合作式 Provider 和显式命令后端继续各自的观察方式。
-- **内部显式收尾条件**：`requireDescendantsExitedBeforeCompletion` 独立于共享进程组要求。显式请求该条件时，即使后代最后已被清理，正常完成时仍存活的已归属后代也使请求失败；root 和 zombie 不算活后代。此内部选项不改变 custom-process 必须共享初始组的公开协议。公开 AW 兼容性探针使用独立组观察的边界见 [CI 无认证资格](../ci.md#6-无认证-native-客户端资格)。
-  终止开始、升级信号及最终核验均立即发起本阶段的新查询，不复用边界前启动的共享查询作为完成或清理事实。marker 模式的身份表、匹配和不可读集合来自同一次查询，但不构成内核原子快照。在 marker 不可读的补证路径，Linux 仅在运行期 `observation` 的一次 marker 复查后，共用一次新身份查询。外部 Provider 核对原表与复查表中同一启动身份的不可读候选。身份表须完整可解析，且观察器或哨兵的启动身份须有效。原 PID 已消失时可排除该次不可读。外部 Provider 遇到同一身份仍在时，沿用标记检查的失败结果。
-
-  对采用共享 `ps` 采样器的租约，预检成功前已启动且仍在途的 marker 查询不作为新租约的观察证据：新哨兵可能尚未创建。仅该新观察器在原始首次查询预算内启动独立 marker 读取并验证自己的哨兵；旧查询仍正常投递给原订阅者。预检成功后启动的共享查询继续复用；若本观察器的独立首张标记表尚未处理，随后启动的共享 identity 或 marker delivery 在该观察器自己的投递队列中先等待首表，按原查询顺序及原绝对截止处理，以保留同一启动身份随后的真实离组与 marker 违规；其他订阅者可立即处理并继续采样，不被晚到观察器的独立首读阻塞。常规采样间隔从物理查询返回时计算，不把慢查询后的剩余间隔降为零；查询原始起点及确认截止保持。共享查询保存本轮各订阅者的 delivery 完成结果；首次观察及终止只等待本观察器适用的 delivery（包括终止前排队的自身投递），不等待被排除的旧查询或其他订阅者的独立首读/复查。共享 marker 查询已返回并确定投递对象后，新加入的观察器执行自己的首次 marker 读取；已返回的共享 identity 表和查询失败则显式投递给新订阅者，不能把缺少该订阅者的 delivery 当成核验成功。新读取失败仍锁存，不能由后续清理成功覆盖。
-
-  Linux `ps` 的周期 identity delivery 和 marker delivery（原表及复查表）另处理[公开协议中的退出占位身份](../../reference/review-and-eval.md#provider-process-contract)。同次 delivery 的相关候选共用一次限定的新完整身份查询；marker 复查后的身份补证已取得该查询时复用，原始查询的绝对截止不变。先锁存已证实的有效离组；marker 复查包括原表及复查表实际正标记的启动身份，不把无标记的替换身份或复查行加入清理授权。首次 root 占位行也须补证，不能据此建立组归属。补证仍计入对应的 identityInFlight 或 markerInFlight。终止开始时冻结该观察器已在途的 delivery 集合，在本阶段预算内等待其结论；共享采样器可继续为其他观察器服务，但不会向该观察器投递随后启动的查询。不会将旧表改写为完成证据或改变 marker/信号合同。
-
-  通过独立 procfs 租约运行的公开 AW 资格命令还会处理一种情况。第二张完整标记表发现相关进程不可读，随后独立的身份查询确认相同 PID 和启动时间仍在。若在本轮的 2 秒预算内还能等待并查询，观察器等待 50 毫秒，再读取这些候选、观察器和哨兵，并核对 procfs 可见性及哨兵归属。若该 PID 已消失，或局部标记扫描在相同启动身份读到僵尸状态，可结束该进程的本次不可读检查。同一活进程重新读到匹配标记时，观察器保留该身份，后续仍会检查它的归属。启动身份已替换、存活且明确缺标记、持续不可读或租约核对失败时保留故障。局部取样只说明本次读取的进程，各清理阶段依然从新的完整表核实归属和发送信号。该查询使用 `min(markerScanStartedAt + 2000, callerDeadline)` 的剩余预算，查询前及解析后检查同一截止，不增加宽限。可选诊断回调只传有限 PID/启动身份、阶段、毫秒查询时间与 `absent | present | unknown`，异常不改变门禁，成功事件不进入失败诊断首尾队列。终止开始时，已在途的 identity/marker delivery 与新查询并行完成；在阶段预算内，观察器保持活动以保留旧 delivery 中的运行期违规，完成或超时后停止。旧活表仅能用于运行期观察，不能单独证明完成时后代仍活。macOS 预检及运行期观察的首次查询最多 5 秒。运行期相关进程的标记不可读时，第二张完整进程表可使用最多 5 秒。若还需启动字符串与身份补证，两项合用最多 2 秒。每一步都以首次查询开始后 7 秒与调用方截止中更早的时刻为限。Linux 各步共用 2 秒。终止阶段的等待、新查询、一次 marker 复查及 macOS 启动字符串补证仍共用本阶段2秒绝对预算，超时不退回旧表、不取消或缩短其他观察器的共享查询；外层清理截止保持不变。
-- **公共协议与收敛链接**：
-  面向外部 Provider 与运行期的完整协议规范（包含原生 Codex 进程树监控、`custom-process` 协作式协议硬约束、Marker 检查三值语义、单次复查、僵尸豁免、Fail-closed 保护、以及 `--allow-unmanaged-processes` 直接子进程收尾与 `descendantCleanupGuaranteed: false` 边界）统一收敛于[Review 取证与 Eval 评估合同 §7.1 内置 Provider 与 custom-process 外部协议](../../reference/review-and-eval.md#provider-process-contract)。
-- **失败证据保留实现**：
-  `ProviderProcessCleanupError.processTreeDiagnostics` 保留 verified-observed 首次与末次观察器诊断，最多两项；只含既有 PID、启动身份、进程状态和 marker 匹配元数据，不含命令、环境或 marker 值。清理错误重包装及随后 lease 释放失败时仍保留这些诊断，不能由其存在推定清理成功。POSIX 诊断另列当前 lease 哨兵的 PID、已知／本次启动身份、是否在同次快照中、身份是否匹配和三值 marker 匹配。查询未取得快照时保留 null；哨兵不混入 root／后代列表，不新增查询、信号或成功条件。缺行、身份变化与 marker 缺失可独立定位，仍按原门禁失败。
-  完成前活后代失败使用触发时的 `termination-start` 快照，并列出实际匹配的活后代 PID。离组失败若由身份扫描触发，保存该次身份表中的 PID、PPID、PGID、启动时间和状态；该表未同时验证 marker，因此 `markerMatches` 和 `markerLookupSucceeded` 保持 `null`，不补用较早的 marker 扫描。随后空清理快照不能覆盖首次失败。
-  运行或清理失败时在 `outputDir` 中安全持久化脱敏证据（`provider-evidence.json` 与 `provider-trace.json`）并清理符号链接的具体实现与脱敏边界，统一收敛于[Review 取证与 Eval 评估合同 §6.4 失败证据保留与 outputDir 安全清理](../../reference/review-and-eval.md#64-失败证据保留与-outputdir-安全清理)。
-
-<a id="32-windows-原生-job-隔离"></a>
 ### 4.2 Windows 原生 Job 隔离机制
 
-在 Windows 环境下，由于缺乏可靠的用户态进程树清理能力，引擎强制依赖专用的 Windows 原生辅助程序：
+在 Windows 环境下，引擎通过 `packages/process-runtime/src/windows-job.ts` 与 `windows-native.ts` 驱动专用原生 helper：
 
-- **Helper 动态加载**：
-  - 引擎在启动模型或创建 run 输出前，通过 `prepareWindowsJobHelper` 从自身已安装的可选依赖中解析并定位 `aw-windows-job.exe`；
-  - 若依赖缺失，立即抛出错误并安全停止，绝不回退至仅依靠 PPID 观察的伪受管模式。
-- **挂起启动与 Job 绑定**：
-  - Helper 先以挂起（suspended）状态启动 root 进程；
-  - 将 root 进程成功加入配置有 `KILL_ON_JOB_CLOSE` 标志的 Windows Job 对象后，方才恢复子进程执行；
-  - 无论父进程正常退出、超时中断或异常崩溃，Windows 内核自动强行终止 Job 内所有后代进程。
-- **审计与清空确认**：
-  - 停止后 Helper 通过 Windows Job accounting 接口确认 Job 内进程计数归零。
+- **Helper 动态解析**：启动前通过 `prepareWindowsJobHelper` 从当前消费包（`@lesliechan721/aw` 或 `@lesliechan721/agent-skill-eval`）自身已安装的 `optionalDependencies` 解析当前架构的 `aw-windows-job.exe`；缺失时立即报错提示重装（含 optional dependencies），绝不联网下载或回退至伪受管模式。
+- **挂起启动与 `KILL_ON_JOB_CLOSE` 绑定**：Helper 以挂起状态启动 root 进程，将其绑定至配置 `KILL_ON_JOB_CLOSE` 的 Windows Job 对象后再恢复执行；无论正常退出、超时或父进程异常终止，内核强制终止 Job 内全部后代。
+- **Job 清空确认**：停止后通过 Windows Job accounting 确认活跃进程计数归零；未确认归零时抛出清理未确认错误。
 
 ### 4.3 Git 凭据与临时 HOME 隔离机制
 
-- 引擎为评测进程创建专有的临时 `HOME` 与环境上下文，**显式不继承宿主的 Git credential helper**；
-- 评测中所有组件（conversation、trigger、workflow、custom process）均被注入配置，禁用 Git system config 与终端交互式认证提示（`GIT_TERMINAL_PROMPT=0`），彻底防止触发 macOS SecurityAgent 弹窗或泄露开发者私有凭据。
+- CLI 物化与 Eval 执行均为子进程构造独立临时 `HOME` 与最小 Git 环境，显式注入 `GIT_TERMINAL_PROMPT=0` 并禁用宿主 Git system/global 配置与 credential helper，避免触发 macOS SecurityAgent 弹窗或读写开发者私有凭据。
 
 ---
 
 ## 5. 弱状态与恢复策略
 
-评测与审阅涉及的中间产物与输出在架构上统一归类为**弱状态**：
+审阅准备、Eval 物化与评测运行产物在架构上统一归类为**可删除、可重建的弱状态**：
 
-- **Spec 与 Run 输出的弱状态属性**：
-  - `EvalSpec` 目录、物化产物以及每次运行输出（`outputDir`）均属于**可删除、可重建的弱状态**；
-  - 若准备或执行中途发生网络断开、超时中断或异常崩溃，恢复策略非常明确：**直接删除不完整的临时输出，重新执行 `prepare`、`audit` 与 `run`**；
-  - 评测引擎**绝不维护 batch checkpoint ledger，也不承诺自动重试**，以保持架构的精简与状态的确定性。
-- **辅助诊断命令的内部触发条件**：
-  - `aw dev eval check --json`：仅在首次安装升级、用户显式请求环境诊断、或模型启动后的 run 失败时调用；
-  - `aw-skill-eval inspect-result`：仅在异常结果需要按 case、attempt 与 variant 分组深度排查时使用；
-  - 正常的评测成功流程（clean success）在结果交付后直接结束，不触发任何额外的模型调用或诊断分析。
+- **弱状态目录边界**：`aw dev review prepare` 输出目录、`aw dev eval materialize` 输出目录及 `aw-skill-eval run` 产出的整个 `<runDir>` 均可随时安全删除并重建，不属于强配置或安装账本。
+- **中断恢复**：准备或运行因网络中断、超时或 `SIGINT`/`SIGTERM` 终止后，直接删除不完整输出目录并重新执行；引擎**不维护批次断点账本（checkpoint ledger），不静默自动重试**。
+- **离线重评优先复用**：若被测 Trial 已完整冻结于 `<runDir>`，修改评判判据、切换评判模型或补充机械断言时直接执行 `aw-skill-eval regrade <runDir>` 产出新 `grades/<gradeId>/`，无需重跑被测 Agent。
+- **诊断入口分工**：排查驱动安装、版本与宿主机隔离状态使用 `aw-skill-eval drivers inspect` / `aw-skill-eval doctor`；排查多平台插件物化、单 Skill 消融或可执行 `AW_HOME` 模板使用 `aw dev eval materialize`；存在 `unscored` / `error`、改判、基线回归或候选变体失败时，于干净隔离上下文执行结果归因。

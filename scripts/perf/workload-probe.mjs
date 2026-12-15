@@ -51,7 +51,7 @@ function normalizeFsPath(input) {
 
 function fsSurfaces(workspaceRoot) {
   const surfaces = new Set([fs, fs.promises]);
-  for (const name of ['cli', 'plugin-core', 'agent-skill-eval']) {
+  for (const name of ['cli', 'plugin-core']) {
     const require = createRequire(path.join(workspaceRoot, 'packages', name, 'package.json'));
     const extraEntry = require.resolve('fs-extra');
     surfaces.add(require(extraEntry));

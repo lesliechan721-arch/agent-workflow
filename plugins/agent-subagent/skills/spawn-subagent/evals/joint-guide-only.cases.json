@@ -1,7 +1,6 @@
 {
-  "version": 1,
-  "suite": {
-    "kind": "codex-workflow",
+  "regression": {
+    "kind": "workflow",
     "unitUnderTest": "spawn-subagent",
     "policy": {
       "optimization": "precision-first",

@@ -15,7 +15,8 @@ test('the release workflow receives the candidate and both qualification reports
   const candidateFiles = ['manifest.json', 'candidate.json', 'reproducibility.json',
     'x64/aw-windows-job.exe', 'arm64/aw-windows-job.exe',
     'lesliechan721-aw-windows-job-win32-x64-1.2.3.tgz', 'lesliechan721-aw-windows-job-win32-arm64-1.2.3.tgz'];
-  const runtimeFiles = ['packages/agent-skill-eval/dist/index.js', 'packages/cli/plugins-dist/plugins/agent-subagent/commands/index.mjs'];
+  const runtimeFiles = ['packages/plugin-core/dist/index.js', 'packages/plugin-core/schemas/os-metadata-files.json',
+    'packages/agent-skill-eval/dist/index.js', 'packages/agent-skill-eval/dist/process-runtime/index.js', 'packages/cli/plugins-dist/plugins/agent-subagent/commands/index.mjs'];
   const artifacts = new Map();
   for (const upload of stepsFor(jobs.candidate, 'upload-artifact')) {
     artifacts.set(upload.name, upload.path.startsWith('${{ runner.temp }}/') ? runtimeFiles : candidateFiles);

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 
-import { computeSkillDigestFromTree } from '@lesliechan721/agent-skill-eval';
+import { computeSkillDigestFromTree } from '@lesliechan721/aw-plugin-core/skill-digest';
 import {
   isOsMetadataFileName,
   readDirectoryEntries,

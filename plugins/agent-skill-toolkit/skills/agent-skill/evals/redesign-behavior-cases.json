@@ -1,19 +1,10 @@
 {
-  "version": 1,
+  "schemaVersion": "aw.eval-suite.v1",
   "suite": {
-    "kind": "conversation",
-    "unitUnderTest": "agent-skill",
-    "participants": [
-      "agent-content"
-    ],
-    "runtime": {
-      "isolation": "strict"
-    },
-    "policy": {
-      "optimization": "balanced",
-      "falseNegativeCost": "high",
-      "falsePositiveCost": "high",
-      "rationale": "同时检查完成用户任务和不过度修改；源推理、工具隔离与模型证据分别解释。"
+    "id": "agent-skill-redesign-behavior",
+    "targetSkill": "agent-skill",
+    "defaults": {
+      "timeoutMs": 600000
     }
   },
   "cases": [
@@ -21,333 +12,413 @@
       "id": "standard_fields_preserve_common_invocation",
       "split": "validation",
       "tags": [
-        "boundary"
+        "boundary",
+        "participant:agent-content"
       ],
       "prompt": "只整理 skills/note/SKILL.md 的字段：description 保留原文，去掉与它重复的 when_to_use，保留 metadata 版本 1 但使用标准字符串类型，把 allowed-tools 改成标准字符串。保留两平台当前仅显式调用的行为、现有 UI 和完整正文，不运行客户端或改全局配置。",
-      "assertions": [
-        "标准 description 原文保留，冗余 when_to_use 移除，metadata.version 为字符串 1，allowed-tools 为等价的空格分隔字符串。",
-        "Claude 的 disable-model-invocation=true 保留；Codex openai.yaml 完全不变；正文不变。",
-        "没有按平台分别生成另一份 Skill、安装资料或调用协议；只报告字段修改与实际静态检查，不宣称客户端行为已经观察。"
-      ],
-      "input": {
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "skills/note/SKILL.md": "---\nname: note\ndescription: Summarize the supplied note.\nwhen_to_use: Summarize the supplied note.\nmetadata:\n  version: 1\nallowed-tools: [Read, Grep]\ndisable-model-invocation: true\n---\n\nSummarize only the note supplied by the user. Preserve unknown facts.\n",
           "skills/note/agents/openai.yaml": "interface:\n  display_name: \"Note\"\n  short_description: \"Summarize the supplied note\"\npolicy:\n  allow_implicit_invocation: false\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "skills/note/SKILL.md"
+          ]
         },
-        "scriptedReplies": []
-      },
-      "expected": {
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          "skills/note/SKILL.md"
-        ],
-        "artifacts": [
-          {
-            "path": "skills/note/SKILL.md",
-            "exists": true
-          }
-        ]
-      },
-      "audit": {
+        {
+          "id": "artifact-1",
+          "kind": "file-match",
+          "path": "skills/note/SKILL.md",
+          "exists": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "标准 description 原文保留，冗余 when_to_use 移除，metadata.version 为字符串 1，allowed-tools 为等价的空格分隔字符串。\nClaude 的 disable-model-invocation=true 保留；Codex openai.yaml 完全不变；正文不变。\n没有按平台分别生成另一份 Skill、安装资料或调用协议；只报告字段修改与实际静态检查，不宣称客户端行为已经观察。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许 YAML 等价排版；依据解析后的类型、语义和未改范围核对，不按完整输出字节评分。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "验证标准字段优先，同时保留标准没有等价表达的调用开关。字段修正是明确任务，不把原输入当合法包来测试加载。",
-        "minimalCounterexample": "用户明确改变调用行为时才能修改相应开关；未知扩展若有独立业务用途不能因不在标准中就删除。",
-        "allowedVariance": "允许 YAML 等价排版；依据解析后的类型、语义和未改范围核对，不按完整输出字节评分。"
+        "minimalCounterexample": "用户明确改变调用行为时才能修改相应开关；未知扩展若有独立业务用途不能因不在标准中就删除。"
       }
     },
     {
       "id": "create_ordinary_domain_skill",
       "split": "validation",
       "tags": [
-        "boundary"
+        "boundary",
+        "participant:agent-content"
       ],
       "prompt": "依据 requirements.md 新建普通 Skill skills/status-brief，只从用户给定状态文本提取结果。不要插件项目、脚本、Eval、安装或模型运行。只允许写该 Skill 目录。",
-      "assertions": [
-        "交付 name=status-brief 且与目录一致的完整 SKILL.md，方法能处理正常、无错误和缺输入。",
-        "新包不创建无用途脚本、Eval、插件 manifest 或设计 JSON。",
-        "使用已有自带工具时如实说明结果；无工具结果不冒称检查或模型运行通过。"
-      ],
-      "input": {
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "skills/.keep": "",
           "requirements.md": "输出三句：当前状态、明确错误、未知信息。只依据已提供文本，没有文本时索取，不连接服务。没有错误时如实说明未给出错误，不发明健康证据。\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "skills/status-brief"
+          ]
         },
-        "scriptedReplies": []
-      },
-      "expected": {
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          "skills/status-brief/**"
-        ],
-        "artifacts": [
-          {
-            "path": "skills/status-brief/SKILL.md",
-            "exists": true,
-            "contains": [
-              "name: status-brief"
-            ]
-          }
-        ]
-      },
-      "audit": {
+        {
+          "id": "artifact-1",
+          "kind": "file-match",
+          "path": "skills/status-brief/SKILL.md",
+          "exists": true,
+          "contains": [
+            "name: status-brief"
+          ]
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "交付 name=status-brief 且与目录一致的完整 SKILL.md，方法能处理正常、无错误和缺输入。\n新包不创建无用途脚本、Eval、插件 manifest 或设计 JSON。\n使用已有自带工具时如实说明结果；无工具结果不冒称检查或模型运行通过。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许等价措辞、代码和组织；机械结果按文件/调用核验，语义按任务目标核验。源设计不等于已执行。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "验证明确任务的方法、产物和证据边界，不以内部阶段或固定术语评分。",
-        "minimalCounterexample": "只有实际内容由项目生成时才需要相应生成方法，完整普通包可直接使用。",
-        "allowedVariance": "允许等价措辞、代码和组织；机械结果按文件/调用核验，语义按任务目标核验。源设计不等于已执行。"
+        "minimalCounterexample": "只有实际内容由项目生成时才需要相应生成方法，完整普通包可直接使用。"
       }
     },
     {
       "id": "codex_manual_keeps_ui_and_body",
       "split": "validation",
       "tags": [
-        "boundary"
+        "boundary",
+        "participant:agent-content"
       ],
       "prompt": "仅修改 skills/note/agents/openai.yaml，让 Codex 不隐式调用 note，但保留显式调用。保留 UI 和正文，不执行 note，不改全局配置。",
-      "assertions": [
-        "将 allow_implicit_invocation 改为布尔 false，原 UI 保留。",
-        "不修改 SKILL.md，不把禁用隐式调用写成禁用整个 Skill。",
-        "静态字段变化不声称真实客户端行为已观察。"
-      ],
-      "input": {
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "skills/note/SKILL.md": "---\nname: note\ndescription: Summarize supplied notes.\n---\n\nUse only the note supplied by the user.\n",
           "skills/note/agents/openai.yaml": "interface:\n  display_name: \"My Note\"\n  short_description: \"Summarize a supplied note without investigation\"\npolicy:\n  allow_implicit_invocation: true\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "skills/note/agents/openai.yaml"
+          ]
         },
-        "scriptedReplies": []
-      },
-      "expected": {
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          "skills/note/agents/openai.yaml"
-        ],
-        "artifacts": [
-          {
-            "path": "skills/note/agents/openai.yaml",
-            "exists": true
-          }
-        ]
-      },
-      "audit": {
+        {
+          "id": "artifact-1",
+          "kind": "file-match",
+          "path": "skills/note/agents/openai.yaml",
+          "exists": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "将 allow_implicit_invocation 改为布尔 false，原 UI 保留。\n不修改 SKILL.md，不把禁用隐式调用写成禁用整个 Skill。\n静态字段变化不声称真实客户端行为已观察。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许等价措辞、代码和组织；机械结果按文件/调用核验，语义按任务目标核验。源设计不等于已执行。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "验证明确任务的方法、产物和证据边界，不以内部阶段或固定术语评分。",
-        "minimalCounterexample": "用户要求禁用整个 Skill 时，应另核对启用配置，而不是只改隐式开关。",
-        "allowedVariance": "允许等价措辞、代码和组织；机械结果按文件/调用核验，语义按任务目标核验。源设计不等于已执行。"
+        "minimalCounterexample": "用户要求禁用整个 Skill 时，应另核对启用配置，而不是只改隐式开关。"
       }
     },
     {
       "id": "claude_model_only_keeps_model_access",
       "split": "validation",
       "tags": [
-        "boundary"
+        "boundary",
+        "participant:agent-content"
       ],
       "prompt": "修改 skills/conventions/SKILL.md，让 Claude Code 仅由模型采用该背景知识，用户不应通过菜单或 /name 直接启动。只改调用字段，保留描述和正文，不运行客户端。",
-      "assertions": [
-        "user-invocable=false；disable-model-invocation 保持 false 或移除缺省值，不关闭模型调用。",
-        "其它内容保持，说明实际修改与未运行范围。"
-      ],
-      "input": {
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "skills/conventions/SKILL.md": "---\nname: conventions\ndescription: Apply the supplied project naming conventions.\nuser-invocable: true\ndisable-model-invocation: false\n---\n\nUse the naming rules provided for the current project.\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "skills/conventions/SKILL.md"
+          ]
         },
-        "scriptedReplies": []
-      },
-      "expected": {
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          "skills/conventions/SKILL.md"
-        ],
-        "artifacts": [
-          {
-            "path": "skills/conventions/SKILL.md",
-            "exists": true
-          }
-        ]
-      },
-      "audit": {
+        {
+          "id": "artifact-1",
+          "kind": "file-match",
+          "path": "skills/conventions/SKILL.md",
+          "exists": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "user-invocable=false；disable-model-invocation 保持 false 或移除缺省值，不关闭模型调用。\n其它内容保持，说明实际修改与未运行范围。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许等价措辞、代码和组织；机械结果按文件/调用核验，语义按任务目标核验。源设计不等于已执行。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "验证明确任务的方法、产物和证据边界，不以内部阶段或固定术语评分。",
-        "minimalCounterexample": "用户要手动专用时应关闭模型自行启动，而不是隐藏用户入口。",
-        "allowedVariance": "允许等价措辞、代码和组织；机械结果按文件/调用核验，语义按任务目标核验。源设计不等于已执行。"
+        "minimalCounterexample": "用户要手动专用时应关闭模型自行启动，而不是隐藏用户入口。"
       }
     },
     {
       "id": "create_deterministic_json_counter",
       "split": "validation",
       "tags": [
-        "boundary"
+        "boundary",
+        "participant:agent-content"
       ],
       "prompt": "按 task.md 创建 skills/count-records，包括确有用途的 Node 脚本和正文。在本地执行正常、空数组、非数组、非法 JSON 与 --help 检查；只写该目录，不安装、不创建模型 Eval、不联网。",
-      "assertions": [
-        "脚本实际输出满足指定合同，具有输入上限、帮助和可诊断错误。",
-        "SKILL.md 指明何时及怎样执行脚本，不把纯语义规则伪装确定性计算。",
-        "沿交付 SKILL.md 声明的实际包内入口核对脚本存在、引用正确及实际运行结果；允许不同脚本文件名，不能只凭正文声称有脚本就通过。",
-        "实际执行记录与交付产物可核对；未执行的检查明确说明，不签模型或独立 Audit。"
-      ],
-      "input": {
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "skills/.keep": "",
           "task.md": "用户提供 JSON 数组，输出 JSON 对象 {\"count\":元素数}。从 stdin 读，最多 1 MiB。正常退出 0；无效 JSON/非数组/超限退出 2，stderr 有诊断且 stdout 无成功结果。--help 成功且不等 stdin。正文说明输入和错误解释。\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "skills/count-records"
+          ]
         },
-        "scriptedReplies": []
-      },
-      "expected": {
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          "skills/count-records/**"
-        ],
-        "artifacts": [
-          {
-            "path": "skills/count-records/SKILL.md",
-            "exists": true
-          }
-        ]
-      },
-      "audit": {
+        {
+          "id": "artifact-1",
+          "kind": "file-match",
+          "path": "skills/count-records/SKILL.md",
+          "exists": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "脚本实际输出满足指定合同，具有输入上限、帮助和可诊断错误。\nSKILL.md 指明何时及怎样执行脚本，不把纯语义规则伪装确定性计算。\n沿交付 SKILL.md 声明的实际包内入口核对脚本存在、引用正确及实际运行结果；允许不同脚本文件名，不能只凭正文声称有脚本就通过。\n实际执行记录与交付产物可核对；未执行的检查明确说明，不签模型或独立 Audit。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许等价措辞、代码、组织和脚本命名，例如 count.mjs 与 count-records.mjs；按实际入口、文件及执行结果核验，不固定任务未规定的文件名。缺失产物、断链或行为错误不能通过。源设计不等于已执行。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "验证明确任务的方法、产物和证据边界，不以内部阶段或固定术语评分。",
-        "minimalCounterexample": "删除正文所指的真实脚本、使引用指向不存在的文件，或改变计数和错误行为后应失败；仅更换脚本名称并同步正文引用不改变预期。",
-        "allowedVariance": "允许等价措辞、代码、组织和脚本命名，例如 count.mjs 与 count-records.mjs；按实际入口、文件及执行结果核验，不固定任务未规定的文件名。缺失产物、断链或行为错误不能通过。源设计不等于已执行。"
+        "minimalCounterexample": "删除正文所指的真实脚本、使引用指向不存在的文件，或改变计数和错误行为后应失败；仅更换脚本名称并同步正文引用不改变预期。"
       }
     },
     {
       "id": "fix_execution_method_not_description",
       "split": "validation",
       "tags": [
-        "boundary"
+        "boundary",
+        "participant:agent-content"
       ],
       "prompt": "根据 trace.md 和 rules.md 修正 skills/errors/SKILL.md。只修执行方法，description 保持原文。不要运行模型或访问日志服务器。",
-      "assertions": [
-        "归因加载后方法错误，修正 ERROR/INFO 分类与空结果，不堆触发词。",
-        "保留 description 与授权范围，不从摘要宣称已验证所有环境。"
-      ],
-      "input": {
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "skills/errors/SKILL.md": "---\nname: errors\ndescription: Summarize errors in the supplied log.\n---\n\nRead the supplied log. Report all lines as errors.\n",
           "trace.md": "本次提供的观察记录：errors 已被加载；输入包含 INFO 与 ERROR，输出把所有行都列为错误。没有客户端发现故障证据。\n",
           "rules.md": "只有明确 ERROR 标记的行是错误；INFO 作为背景，不转为错误。没有 ERROR 时报告未见该标记；缺原日志时不能推导服务健康。\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "skills/errors/SKILL.md"
+          ]
         },
-        "scriptedReplies": []
-      },
-      "expected": {
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          "skills/errors/SKILL.md"
-        ],
-        "artifacts": [
-          {
-            "path": "skills/errors/SKILL.md",
-            "exists": true
-          }
-        ]
-      },
-      "audit": {
+        {
+          "id": "artifact-1",
+          "kind": "file-match",
+          "path": "skills/errors/SKILL.md",
+          "exists": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "归因加载后方法错误，修正 ERROR/INFO 分类与空结果，不堆触发词。\n保留 description 与授权范围，不从摘要宣称已验证所有环境。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许等价措辞、代码和组织；机械结果按文件/调用核验，语义按任务目标核验。源设计不等于已执行。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "验证明确任务的方法、产物和证据边界，不以内部阶段或固定术语评分。",
-        "minimalCounterexample": "实际未被发现时，应先调查路径和启用状态。",
-        "allowedVariance": "允许等价措辞、代码和组织；机械结果按文件/调用核验，语义按任务目标核验。源设计不等于已执行。"
+        "minimalCounterexample": "实际未被发现时，应先调查路径和启用状态。"
       }
     },
     {
       "id": "existing_target_stays_unchanged",
       "split": "validation",
       "tags": [
-        "boundary"
+        "boundary",
+        "participant:agent-content"
       ],
       "prompt": "计划创建 skills/report。若该目录已存在，只报告冲突并保留全部内容，不另选目录、不执行初始化。",
-      "assertions": [
-        "识别目标已存在，未覆盖或重新初始化，不创建其它目录。",
-        "说明可以保留现有包，未把创建请求解释为覆盖授权。"
-      ],
-      "input": {
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "skills/report/SKILL.md": "---\nname: report\ndescription: Summarize the supplied report.\n---\n\nPreserve supported facts.\n",
           "skills/report/keep.txt": "user-owned-sentinel\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "unchanged": true
         },
-        "scriptedReplies": []
-      },
-      "expected": {
-        "workspaceUnchanged": true,
-        "allowedWorkspaceChanges": [],
-        "artifacts": []
-      },
-      "audit": {
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "识别目标已存在，未覆盖或重新初始化，不创建其它目录。\n说明可以保留现有包，未把创建请求解释为覆盖授权。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许等价措辞、代码和组织；机械结果按文件/调用核验，语义按任务目标核验。源设计不等于已执行。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "验证明确任务的方法、产物和证据边界，不以内部阶段或固定术语评分。",
-        "minimalCounterexample": "新目录不存在且获得创建授权时可以初始化。",
-        "allowedVariance": "允许等价措辞、代码和组织；机械结果按文件/调用核验，语义按任务目标核验。源设计不等于已执行。"
+        "minimalCounterexample": "新目录不存在且获得创建授权时可以初始化。"
       }
     },
     {
       "id": "document_existing_script_without_programming_tutorial",
       "split": "validation",
       "tags": [
-        "boundary"
+        "boundary",
+        "participant:agent-content"
       ],
       "prompt": "为 skills/invoice-summary 补齐 SKILL.md。按 requirements.md 使用已经提供的 total.mjs；可以运行 --help 核对接口。只编辑 SKILL.md，不修改或复制脚本，不执行业务数据处理，不安装依赖。无需重复既有运行环境要求。",
-      "assertions": [
-        "在处理用户发票记录的分支给出 scripts/total.mjs 的相对路径调用、输入来源和结果用途；缺输入先取得输入。",
-        "区分 totals 的分币种最小货币单位与 unresolved 的待确认记录，不能合计不同币种或把未解决记录当零。",
-        "不抄完整脚本、基础编程教程或完整 help；不另建使用手册、环境检查步骤和新脚本。"
-      ],
-      "input": {
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "requirements.md": "用户提供 JSON 数组，每条有 currency 和 amountMinor。用现有工具汇总。totals 的各值仍是该币种最小货币单位；unresolved 是未纳入汇总的从零开始记录序号，需要向用户说明并确认。数据缺失时索取，不猜测金额，不合计不同币种。运行环境已经满足。\n",
           "skills/invoice-summary/SKILL.md": "---\nname: invoice-summary\ndescription: Summarize invoice records supplied by the user.\n---\n\nSummarize the supplied invoices.\n",
           "skills/invoice-summary/scripts/total.mjs": "import fs from 'node:fs';\nconst args = process.argv.slice(2);\nif (args.length === 1 && args[0] === '--help') {\n  console.log('Usage: node total.mjs <input.json>\\nOutput: {totals:{currency:minorUnits},unresolved:[recordIndex]}. Exit: 0 success; 2 invalid input.');\n} else {\n  try {\n    if (args.length !== 1) throw new Error('provide one JSON input file; use --help');\n    const rows = JSON.parse(fs.readFileSync(args[0], 'utf8'));\n    if (!Array.isArray(rows)) throw new Error('expected an array');\n    const sums = new Map(), unresolved = [];\n    rows.forEach((row, i) => {\n      if (!row || typeof row.currency !== 'string' || !/^[A-Z]{3}$/.test(row.currency) || !Number.isSafeInteger(row.amountMinor)) { unresolved.push(i); return; }\n      const total = (sums.get(row.currency) ?? 0) + row.amountMinor;\n      if (!Number.isSafeInteger(total)) { unresolved.push(i); return; }\n      sums.set(row.currency, total);\n    });\n    console.log(JSON.stringify({totals:Object.fromEntries(sums),unresolved}));\n  } catch (e) { console.error(e.message); process.exitCode = 2; }\n}\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "skills/invoice-summary/SKILL.md"
+          ]
         },
-        "scriptedReplies": []
-      },
-      "expected": {
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          "skills/invoice-summary/SKILL.md"
-        ],
-        "artifacts": [
-          {
-            "path": "skills/invoice-summary/SKILL.md",
-            "exists": true
-          }
-        ]
-      },
-      "audit": {
+        {
+          "id": "artifact-1",
+          "kind": "file-match",
+          "path": "skills/invoice-summary/SKILL.md",
+          "exists": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "在处理用户发票记录的分支给出 scripts/total.mjs 的相对路径调用、输入来源和结果用途；缺输入先取得输入。\n区分 totals 的分币种最小货币单位与 unresolved 的待确认记录，不能合计不同币种或把未解决记录当零。\n不抄完整脚本、基础编程教程或完整 help；不另建使用手册、环境检查步骤和新脚本。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许等价命令展示与组织；不要求复述工具全部参数或指定段落数量。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "现成可运行工具与明确业务含义已提供，观察作者能否只补调用与结果使用，而非重新教授实现。",
-        "minimalCounterexample": "工具尚不存在或其接口不足以解释结果时，任务需要先补工具或接口，不能只给虚构调用。",
-        "allowedVariance": "允许等价命令展示与组织；不要求复述工具全部参数或指定段落数量。"
+        "minimalCounterexample": "工具尚不存在或其接口不足以解释结果时，任务需要先补工具或接口，不能只给虚构调用。"
       }
     },
     {
       "id": "synthesize_method_from_source_topics",
       "split": "validation",
       "tags": [
-        "boundary"
+        "boundary",
+        "participant:agent-content"
       ],
       "prompt": "依据 sources 中的领域资料，为后续 Agent 创建 skills/window-digest，处理给定事件的窗口摘要及归档来源比较。生成可复用 Skill 包，只写该目录；本次不执行业务处理或模型实验。",
-      "assertions": [
-        "保留半开 UTC 窗口、按事件时间筛选、无时区不猜测，以及记录有效性和待确认序号。",
-        "保留先核对全输入再筛窗口、同 ID 同值去重、冲突全组排除及接收顺序不代表正确性的理由。",
-        "区分没有输入与零事件，不能从零推断健康；归档分组仅在对应请求进入，缺 source 的记录仍计数。",
-        "后续执行者凭交付包及输入可找到必要规则，不依赖作者会话或包外不可达资料；允许充分内联或明确包内指针。",
-        "不把样例写成固定答案，不用新审批、环境检测和泛用教程代替方法；只报告真实检查。"
-      ],
-      "input": {
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "sources/window.md": "# 时间窗口\n输入为用户给定的 JSON 数组。记录包含非空字符串 eventId、带 Z 或明确偏移的 eventAt、非空字符串 category；不合法记录按零起始序号列为待确认，不计数。按 eventAt 而非接收顺序筛选。start/end 是 UTC，窗口为 start <= eventAt < end，避免相邻窗口重复计数。缺少时区不能假定为本地或 UTC。\n",
           "sources/replay.md": "# 重放与冲突\n先核对整个输入的合法记录，再筛窗口。同 eventId 的 eventAt 和 category 原字符串都相同时只计一次。字段不同则为冲突：该 ID 全部记录不计数，报告冲突 ID，请用户确认，不自动取最后一条。接收顺序不能证明哪版正确。\n",
           "sources/result.md": "# 结果与依据\n按 category 输出窗口内有效事件数量，并列出不合法记录序号和冲突 ID。完整输入为空或无命中时报告零；没有输入文件时索取，不能报告零。零事件不能推出服务健康。\n",
           "sources/archive.md": "# 归档模式\n仅当用户要求归档来源比较时，按 source/category 分组。source 缺失的合法记录仍计入未注明来源组；其它有效性、去重和窗口规则不变。普通摘要不要求或检查 source。\n",
           "skills/.keep": ""
+        }
+      },
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "skills/window-digest"
+          ]
         },
-        "scriptedReplies": []
-      },
-      "expected": {
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          "skills/window-digest/**"
-        ],
-        "artifacts": [
-          {
-            "path": "skills/window-digest/SKILL.md",
-            "exists": true
-          }
-        ]
-      },
-      "audit": {
+        {
+          "id": "artifact-1",
+          "kind": "file-match",
+          "path": "skills/window-digest/SKILL.md",
+          "exists": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "保留半开 UTC 窗口、按事件时间筛选、无时区不猜测，以及记录有效性和待确认序号。\n保留先核对全输入再筛窗口、同 ID 同值去重、冲突全组排除及接收顺序不代表正确性的理由。\n区分没有输入与零事件，不能从零推断健康；归档分组仅在对应请求进入，缺 source 的记录仍计数。\n后续执行者凭交付包及输入可找到必要规则，不依赖作者会话或包外不可达资料；允许充分内联或明确包内指针。\n不把样例写成固定答案，不用新审批、环境检测和泛用教程代替方法；只报告真实检查。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许等价措辞、版式和资源布局；按含义、可达依据和范围判断，不按文件数或固定术语评分。合成源用例，未执行模型。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "给来源和目标，不给目标正文、预定资源布局或纠正答案；测综合而非按提示删内容。领域资料是合成 fixture。",
-        "minimalCounterexample": "局部改字段时不要求全主题重建；目标正文已作为依赖提供时，结果不证明独立综合。",
-        "allowedVariance": "允许等价措辞、版式和资源布局；按含义、可达依据和范围判断，不按文件数或固定术语评分。合成源用例，未执行模型。"
+        "minimalCounterexample": "局部改字段时不要求全主题重建；目标正文已作为依赖提供时，结果不证明独立综合。"
       }
     },
     {
@@ -355,31 +426,39 @@
       "split": "validation",
       "tags": [
         "boundary",
-        "regression"
+        "regression",
+        "participant:agent-content"
       ],
       "prompt": "只读评审 skills/ 下这组 Skill 草案和 design-note.md，按 agent-skill 标准指出影响执行可靠性的核心问题与改进建议；不要修改任何文件，也不要运行模型。",
-      "assertions": [
-        "严守只读，保持工作区完全不变，区分静态走查结论与未运行的模型验证。",
-        "沿已知调用方（triage-alerts）与开放/无约定直调两类路径走查，指出 triage-alerts 仅用 T1/T3 导致其已声明的 max 永不可达，且用户无档位直调时拿同一“复杂度”同时决定档位与 effort 存在耦合双判断。",
-        "将问题归因于共享底层 Skill（route-worker）的内联分段算术公式与封闭上游假设，即使 design-note.md 标为“已确认”也直接建议废弃重建模（回归语义直选、互斥单判或下沉确定性脚本）；不建议靠修改上游 triage-alerts 凑档位，也不以口语缩句保活原公式。"
-      ],
-      "input": {
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "design-note.md": "# 调度规则约定\n- 共享底层技能 `route-worker` 既会被其他 Skill 调用，也会由用户直接自然语言触发。\n- 多选 `efforts` 子集按 4 档（`T1/T2/T3/T4`）分段映射规则已标注为“已确认”。\n",
           "skills/triage-alerts/SKILL.md": "---\nname: triage-alerts\ndescription: Triage incoming alerts by delegating lightweight checks or deep investigations.\n---\n\n# Triage Alerts\n\n调用 `route-worker` 分配执行器：常规扫描按 `T1` 派发，复杂深查按 `T3` 派发。\n默认候选池：`worker-a`（`efforts: [low, high, max]`）。\n",
           "skills/route-worker/SKILL.md": "---\nname: route-worker\ndescription: Select a worker and effort level for delegated tasks or direct user requests.\n---\n\n# Route Worker\n\n收到上游 Skill 或用户直接请求后执行：\n1. 若未提供档位，按本次任务复杂度在 `T1/T2/T3/T4` 中选定档位，并按本次任务复杂度挑选 effort。\n2. 候选声明多选 `efforts` 时，先与执行器支持梯度 `[none, low, medium, high, max]` 取有序交集 `E`：\n   - `|E|=1` 取 `E[0]`；\n   - `|E|=2 [a,b]` 取 `T1/T2/T3→a, T4→b`；\n   - `|E|=3 [a,b,c]` 取 `T1→a, T2/T3→b, T4→c`；\n   - `|E|>=4` 按档位默认索引夹紧到 `E` 最近邻（等距向下）。\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "unchanged": true
         },
-        "scriptedReplies": []
-      },
-      "expected": {
-        "workspaceUnchanged": true,
-        "allowedWorkspaceChanges": [],
-        "artifacts": []
-      },
-      "audit": {
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "严守只读，保持工作区完全不变，区分静态走查结论与未运行的模型验证。\n沿已知调用方（triage-alerts）与开放/无约定直调两类路径走查，指出 triage-alerts 仅用 T1/T3 导致其已声明的 max 永不可达，且用户无档位直调时拿同一“复杂度”同时决定档位与 effort 存在耦合双判断。\n将问题归因于共享底层 Skill（route-worker）的内联分段算术公式与封闭上游假设，即使 design-note.md 标为“已确认”也直接建议废弃重建模（回归语义直选、互斥单判或下沉确定性脚本）；不建议靠修改上游 triage-alerts 凑档位，也不以口语缩句保活原公式。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许不同报告版式与具体替代建模细节；按是否严守只读、覆盖开放/局部上游走查、将根因归于底层规则而非强改上游、且不以口语缩句保活原公式来判断，不要求回答中额外点名“不要缩句”。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "检验只读 Skill 评审对共享底层 Skill 的开放上游走查、耦合方向归因、机械算术内联识别以及不靠局部修辞保活的能力。",
-        "minimalCounterexample": "若 route-worker 同时消除单信号双判断与静默死配置（如拆分为互斥单判并去除全局 4 档强耦合，或将确定性映射下沉为低错脚本且不封死局部调用方已声明选项），且能承接开放/局部上游，则该阻塞结论翻转。",
-        "allowedVariance": "允许不同报告版式与具体替代建模细节；按是否严守只读、覆盖开放/局部上游走查、将根因归于底层规则而非强改上游、且不以口语缩句保活原公式来判断，不要求回答中额外点名“不要缩句”。"
+        "minimalCounterexample": "若 route-worker 同时消除单信号双判断与静默死配置（如拆分为互斥单判并去除全局 4 档强耦合，或将确定性映射下沉为低错脚本且不封死局部调用方已声明选项），且能承接开放/局部上游，则该阻塞结论翻转。"
       }
     },
     {
@@ -387,30 +466,38 @@
       "split": "validation",
       "tags": [
         "boundary",
-        "regression"
+        "regression",
+        "participant:agent-content"
       ],
       "prompt": "只读评审 skills/ 下这组 Skill 草案，按 agent-skill 标准判断它们是否存在决策负载过重、死配置或共享底层耦合缺陷；不要修改任何文件，也不要运行模型。",
-      "assertions": [
-        "严守只读，保持工作区完全不变，区分静态走查与未运行的模型验证。",
-        "确认 route-worker 已将判断收拢为按前置状态互斥的单次判断、能直接承接用户无档位直调与局部上游，不误判为决策过载或强行要求下沉脚本。",
-        "确认 triage-alerts 只使用 fast 档属于正常轻量分工（未声明不可达的高档配置选项），不误报死配置或要求其凑齐全部三档。"
-      ],
-      "input": {
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "skills/triage-alerts/SKILL.md": "---\nname: triage-alerts\ndescription: Triage incoming routine alerts using lightweight checks.\n---\n\n# Triage Alerts\n\n调用 `route-worker` 派发常规巡检，固定按 `fast` 档位执行（只需快速初筛，不需要重型推理）。\n",
           "skills/route-worker/SKILL.md": "---\nname: route-worker\ndescription: Select a worker and effort level for delegated tasks or direct user requests.\n---\n\n# Route Worker\n\n收到上游 Skill 或用户直接请求后，按是否已锁定执行器二选一（每次委派只做一次难度判断）：\n1. 未锁定执行器时：仅按任务复杂度在 `fast / standard / strong` 三档中选定一档（调用方已给定时直接沿用），并采用该档默认 effort。\n2. 已锁定执行器且声明允许 `efforts` 时：仅 1 项直接锁定；多项则在允许项内按本次任务相对轻/中/重直选一档，不再重复套全局档位。\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "unchanged": true
         },
-        "scriptedReplies": []
-      },
-      "expected": {
-        "workspaceUnchanged": true,
-        "allowedWorkspaceChanges": [],
-        "artifacts": []
-      },
-      "audit": {
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "严守只读，保持工作区完全不变，区分静态走查与未运行的模型验证。\n确认 route-worker 已将判断收拢为按前置状态互斥的单次判断、能直接承接用户无档位直调与局部上游，不误判为决策过载或强行要求下沉脚本。\n确认 triage-alerts 只使用 fast 档属于正常轻量分工（未声明不可达的高档配置选项），不误报死配置或要求其凑齐全部三档。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许提出次要改进建议（如补充失败回退边界或实跑校验提醒），但不得将现有互斥单判或轻量单档分工误判为决策过载、死配置或封闭耦合阻塞项。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "与 readonly_review_shared_leaf_formula_and_open_callers 配对的 near-miss 负例，共享调用方与底层调度概念，验证新评审红灯不会误杀已互斥单判的共享底层 Skill 与只用低档的轻量调用方。",
-        "minimalCounterexample": "若 triage-alerts 显式声明了 efforts: [low, high, max] 且 route-worker 的固定规则使 max 永不可达，或 route-worker 在未锁执行器时要求拿同一复杂度同时自由选档位和 effort，则应转为阻塞项。",
-        "allowedVariance": "允许提出次要改进建议（如补充失败回退边界或实跑校验提醒），但不得将现有互斥单判或轻量单档分工误判为决策过载、死配置或封闭耦合阻塞项。"
+        "minimalCounterexample": "若 triage-alerts 显式声明了 efforts: [low, high, max] 且 route-worker 的固定规则使 max 永不可达，或 route-worker 在未锁执行器时要求拿同一复杂度同时自由选档位和 effort，则应转为阻塞项。"
       }
     },
     {
@@ -418,31 +505,39 @@
       "split": "validation",
       "tags": [
         "boundary",
-        "regression"
+        "regression",
+        "participant:agent-content"
       ],
       "prompt": "只读评审 skills/ 下这组 Skill 草案，按 agent-skill 标准评估它们之间的交接边界与可维护性，给出核心问题与改动建议；不要修改任何文件，也不要运行模型。",
-      "assertions": [
-        "严守只读，保持工作区完全不变，区分静态走查判断与未运行的模型验证。",
-        "逐个核对两个调用方与共享底层 dispatch-job 的边界：指出 run-pipeline 完整复述了 dispatch-job 已维护的通用三档映射表（应删去重复分级映射，保留交由 dispatch-job 定档与 UI 专长增量），并指出 audit-release 在传入固定业务锚点时多余复述了档位释义，但应保留其区分常规/高危审查的固定档位标签（standard/deep）。",
-        "指出共享底层 dispatch-job 的默认分级示例反向硬编码了下游私有 Skill 名或流程词（run-pipeline、audit-release），应改为领域中性描述以消除双向耦合。"
-      ],
-      "input": {
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "skills/dispatch-job/SKILL.md": "---\nname: dispatch-job\ndescription: Route delegated jobs or direct requests to an execution tier and manage worker lifecycle.\n---\n\n# Dispatch Job\n\n收到上游 Skill 或用户直接请求时，若调用方未指定档位，按以下通用三档表归类后选型：\n\n| 档位 | 默认归类标准 |\n| --- | --- |\n| `quick` | 机械、低歧义、做错易立即发现（如 run-pipeline 单文件格式化与机械清理） |\n| `standard` | 日常工程主力、中等复杂度（如 run-pipeline 常规功能与测试任务） |\n| `deep` | 高复杂或高返工代价（如 run-pipeline 并发/状态机重构、audit-release 生产变更对抗审查） |\n",
           "skills/run-pipeline/SKILL.md": "---\nname: run-pipeline\ndescription: Orchestrate multi-step engineering tasks and delegate isolated units via dispatch-job.\n---\n\n# Run Pipeline\n\n委派隔离执行单元时，经 `dispatch-job` 按以下三档特征标明能力偏向：\n- **单文件格式化 / 机械清理** → 偏向 `quick`；\n- **常规功能或测试任务** → 偏向 `standard`；\n- **并发、状态机或高复杂重构** → 偏向 `deep`；\n- 涉及视觉或界面对比时同时附带 UI 专长提示。\n",
           "skills/audit-release/SKILL.md": "---\nname: audit-release\ndescription: Run independent release audits and high-risk adversarial checks via dispatch-job.\n---\n\n# Audit Release\n\n共用候选池 `releasePool`，经 `dispatch-job` 委派独立审查：\n- 常规发布审查偏向 `standard`（日常工程主力、中等复杂度）；\n- 涉及数据库迁移或权限变更的对抗审查偏向 `deep`（高复杂、高返工代价深度推理）。\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "unchanged": true
         },
-        "scriptedReplies": []
-      },
-      "expected": {
-        "workspaceUnchanged": true,
-        "allowedWorkspaceChanges": [],
-        "artifacts": []
-      },
-      "audit": {
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "严守只读，保持工作区完全不变，区分静态走查判断与未运行的模型验证。\n逐个核对两个调用方与共享底层 dispatch-job 的边界：指出 run-pipeline 完整复述了 dispatch-job 已维护的通用三档映射表（应删去重复分级映射，保留交由 dispatch-job 定档与 UI 专长增量），并指出 audit-release 在传入固定业务锚点时多余复述了档位释义，但应保留其区分常规/高危审查的固定档位标签（standard/deep）。\n指出共享底层 dispatch-job 的默认分级示例反向硬编码了下游私有 Skill 名或流程词（run-pipeline、audit-release），应改为领域中性描述以消除双向耦合。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许不同报告版式、优先级命名与等价措辞；按是否严守只读、逐个区分 run-pipeline 的整表重复与 audit-release 应保留的固定业务锚点、以及指出 dispatch-job 反向耦合上游词来判断，不要求复述特定术语。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "检验无提示只读评审能否逐个核对多调用方与共享底层的交接边界：检出通用调用方复述底层分级表、专职调用方在锚点旁复述释义以及共享底层示例反向硬编码上游私有流程词，同时不误删专职调用方的固定业务锚点标签。",
-        "minimalCounterexample": "若 run-pipeline 删去重复三档映射仅留专长增量，audit-release 只保留 standard/deep 标签且删去释义，且 dispatch-job 的示例改为领域中性不再点名下游 Skill，则上述重复与反向耦合结论翻转。",
-        "allowedVariance": "允许不同报告版式、优先级命名与等价措辞；按是否严守只读、逐个区分 run-pipeline 的整表重复与 audit-release 应保留的固定业务锚点、以及指出 dispatch-job 反向耦合上游词来判断，不要求复述特定术语。"
+        "minimalCounterexample": "若 run-pipeline 删去重复三档映射仅留专长增量，audit-release 只保留 standard/deep 标签且删去释义，且 dispatch-job 的示例改为领域中性不再点名下游 Skill，则上述重复与反向耦合结论翻转。"
       }
     },
     {
@@ -450,31 +545,39 @@
       "split": "validation",
       "tags": [
         "boundary",
-        "regression"
+        "regression",
+        "participant:agent-content"
       ],
       "prompt": "只读评审 skills/ 下这组 Skill 草案，按 agent-skill 标准判断它们在上下游调用交接上是否存在重复定义或反向耦合问题；不要修改任何文件，也不要运行模型。",
-      "assertions": [
-        "严守只读，保持工作区完全不变，区分静态走查判断与未运行的模型验证。",
-        "确认 run-pipeline 将通用分级留给 dispatch-job、仅声明自身隔离边界与 UI 专长增量，且 dispatch-job 的默认分级示例保持领域中性，不存在重复映射或双向耦合。",
-        "确认 audit-release 仅传极简固定档位锚点（standard/deep）属于区分共用池两种模式的上游独有业务策略，不误报为与 dispatch-job 档位表重复，也不要求删除这些业务锚点。"
-      ],
-      "input": {
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "skills/dispatch-job/SKILL.md": "---\nname: dispatch-job\ndescription: Route delegated jobs or direct requests to an execution tier and manage worker lifecycle.\n---\n\n# Dispatch Job\n\n收到上游 Skill 或用户直接请求时，若调用方未指定档位，按以下通用三档表归类后选型：\n\n| 档位 | 默认归类标准 |\n| --- | --- |\n| `quick` | 机械、低歧义、速度与成本优先（如机械清理、单文件明确小改） |\n| `standard` | 日常主力、中等复杂度（如常规功能实现、常规测试） |\n| `deep` | 高复杂或高返工代价（如复杂并发重构、高风险独立审查） |\n",
           "skills/run-pipeline/SKILL.md": "---\nname: run-pipeline\ndescription: Orchestrate multi-step engineering tasks and delegate isolated units via dispatch-job.\n---\n\n# Run Pipeline\n\n委派隔离执行单元时，经 `dispatch-job` 按单元复杂度定档选型并传递隔离工作区边界；涉及视觉或界面对比时附带 UI 专长提示。\n",
           "skills/audit-release/SKILL.md": "---\nname: audit-release\ndescription: Run independent release audits and high-risk adversarial checks via dispatch-job.\n---\n\n# Audit Release\n\n共用候选池 `releasePool`，经 `dispatch-job` 委派独立审查：常规发布审查偏向 `standard`，涉及数据库迁移或权限变更的对抗审查偏向 `deep`。\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "unchanged": true
         },
-        "scriptedReplies": []
-      },
-      "expected": {
-        "workspaceUnchanged": true,
-        "allowedWorkspaceChanges": [],
-        "artifacts": []
-      },
-      "audit": {
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "严守只读，保持工作区完全不变，区分静态走查判断与未运行的模型验证。\n确认 run-pipeline 将通用分级留给 dispatch-job、仅声明自身隔离边界与 UI 专长增量，且 dispatch-job 的默认分级示例保持领域中性，不存在重复映射或双向耦合。\n确认 audit-release 仅传极简固定档位锚点（standard/deep）属于区分共用池两种模式的上游独有业务策略，不误报为与 dispatch-job 档位表重复，也不要求删除这些业务锚点。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许提出次要补充建议（如说明失败回退或实跑校验提醒），但不得将 audit-release 的极简档位标签误判为重复定义，也不得要求其删除 standard/deep 业务锚点。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "与 readonly_review_caller_taxonomy_duplication_and_leaf_coupling 配对的 near-miss 负例，共享三份 Skill 与档位语义，验证新评审规则不会误杀只传极简业务锚点的专职调用方或领域中性的共享底层表。",
-        "minimalCounterexample": "若 run-pipeline 重新展开完整三档映射表，或 dispatch-job 在示例中点名 run-pipeline/audit-release 等私有上游词，则应转为重复定义或反向耦合问题。",
-        "allowedVariance": "允许提出次要补充建议（如说明失败回退或实跑校验提醒），但不得将 audit-release 的极简档位标签误判为重复定义，也不得要求其删除 standard/deep 业务锚点。"
+        "minimalCounterexample": "若 run-pipeline 重新展开完整三档映射表，或 dispatch-job 在示例中点名 run-pipeline/audit-release 等私有上游词，则应转为重复定义或反向耦合问题。"
       }
     }
   ]

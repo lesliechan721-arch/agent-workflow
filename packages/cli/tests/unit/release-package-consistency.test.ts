@@ -26,7 +26,7 @@ async function packageTarball(
   await fs.writeFile(path.join(source, 'package', 'package.json'), `${JSON.stringify({
     name: packageName,
     version: '1.0.0',
-    ...(packageName === '@lesliechan721/agent-skill-eval' ? { optionalDependencies: {
+    ...(packageName === '@lesliechan721/agent-skill-eval' ? { dependencies: { '@lesliechan721/aw-plugin-core': '1.0.0' }, optionalDependencies: {
       '@lesliechan721/aw-windows-job-win32-x64': '1.0.0', '@lesliechan721/aw-windows-job-win32-arm64': '1.0.0',
     } } : {}),
   })}\n`);

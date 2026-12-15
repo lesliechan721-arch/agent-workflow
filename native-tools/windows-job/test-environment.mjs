@@ -33,14 +33,14 @@ export async function prepareWindowsJobSourceTestEnvironment(options = {}) {
     if (existing && (!existing.isFile() || existing.isSymbolicLink())) throw new Error('The workspace Windows helper output must be a regular file.');
     await writeFile(expectedExecutable, bytes, { mode: 0o755 });
 
-    // CI prepares dependencies before building Eval. Anchor Node's normal
-    // package resolution to Eval, then reject any dependency outside the
-    // workspace package just materialized from this candidate.
-    const requireFromEval = createRequire(path.join(repoRoot, 'packages/agent-skill-eval/package.json'));
-    const executable = requireFromEval.resolve(`@lesliechan721/${packageName}/aw-windows-job.exe`);
-    if (await realpath(executable) !== await realpath(expectedExecutable)
-      || !(await readFile(executable)).equals(bytes)) throw new Error('Eval must resolve the workspace platform package from this source candidate.');
-    return { state: 'ready', protocol: WINDOWS_JOB_PROTOCOL, executable };
+    // Check each consumer's own dependency context before handing off the helper.
+    for (const consumer of ['cli', 'agent-skill-eval']) {
+      const requireFrom = createRequire(path.join(repoRoot, 'packages', consumer, 'package.json'));
+      const executable = requireFrom.resolve(`@lesliechan721/${packageName}/aw-windows-job.exe`);
+      if (await realpath(executable) !== await realpath(expectedExecutable)
+        || !(await readFile(executable)).equals(bytes)) throw new Error(`${consumer} must resolve the workspace platform package from this source candidate.`);
+    }
+    return { state: 'ready', protocol: WINDOWS_JOB_PROTOCOL, executable: expectedExecutable };
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }

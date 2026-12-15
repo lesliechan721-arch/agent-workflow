@@ -255,10 +255,8 @@ async function materializePluginCandidates(options: {
     options.recordPreparation(materialized.preparation.map((unit) => ({ ...unit, outputs: [] })));
     const output: CandidateTree[] = [];
     for (const skill of materialized.skills) {
-      const tree = await validatePortableSkillDirectory(skill.path);
-      const candidate = { plugin: options.plugin, relation: options.relation, dynamic: skill.dynamic, tree };
-      assertNoUnresolvedTemplates(candidate);
-      output.push(candidate);
+      const tree = await validateExportedSkill(skill.path);
+      output.push({ plugin: options.plugin, relation: options.relation, dynamic: skill.dynamic, tree });
     }
     return output;
   } finally {
@@ -270,12 +268,14 @@ async function materializePluginCandidates(options: {
 // placeholders) without rejecting prose placeholders like {{用户目标}} in Skill assets.
 const UNRESOLVED_AW_TEMPLATE_PATTERN = /\{\{(?:aw\.[^{}\r\n]+|(?:#(?:if|unless)\s+)?[A-Za-z0-9_]+|\/(?:if|unless))\}\}/u;
 
-function assertNoUnresolvedTemplates(candidate: CandidateTree): void {
-  for (const [file, bytes] of Object.entries(candidate.tree.files)) {
+export async function validateExportedSkill(dir: string): Promise<DynamicSkillTree> {
+  const tree = await validatePortableSkillDirectory(dir);
+  for (const [file, bytes] of Object.entries(tree.files)) {
     if (UNRESOLVED_AW_TEMPLATE_PATTERN.test(bytes.toString('utf8'))) {
-      throw new Error(`Portable Skill "${candidate.tree.skillKey}" has an unresolved template in ${file}.`);
+      throw new Error(`Portable Skill "${tree.skillKey}" has an unresolved template in ${file}.`);
     }
   }
+  return tree;
 }
 
 function resolvePortableCatalogClosureEntries(

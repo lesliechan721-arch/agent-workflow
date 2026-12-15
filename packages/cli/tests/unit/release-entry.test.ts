@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -9,7 +10,7 @@ import {
 } from '../../../../scripts/release/release.mjs';
 import { calculateCanonicalDigest } from '../../../../scripts/release/release-model.mjs';
 import { assertPreparedCliAttempt } from '../../../../scripts/release/prepared-release.mjs';
-import { normalizeVersionTargets } from '../../../../scripts/release/release-target.mjs';
+import { normalizeVersionTargets, synchronizeCliLockfile } from '../../../../scripts/release/release-target.mjs';
 
 const targets = { schemaVersion: 2, cli: '0.1.0' };
 
@@ -27,6 +28,15 @@ describe('one-command release entry', () => {
       cli: '1.2.3',
       catalog: '2.0.0',
     })).toThrow('unknown field "catalog"');
+  });
+
+  it('changes both Core and all four platform specifiers and rejects a swapped platform link', async () => {
+    const lock = await fs.readFile(new URL('../../../../pnpm-lock.yaml', import.meta.url), 'utf8');
+    const { cli } = JSON.parse(await fs.readFile(new URL('../../../../release/version-targets.json', import.meta.url), 'utf8'));
+    const updated = synchronizeCliLockfile(lock, cli, '99.1.2');
+    expect(updated.split('specifier: workspace:99.1.2')).toHaveLength(7);
+    const wrong = lock.replace('link:../aw-windows-job-win32-arm64', 'link:../aw-windows-job-win32-x64');
+    expect(() => synchronizeCliLockfile(wrong, cli, '99.1.2')).toThrow(/Invalid pnpm-lock.yaml link/u);
   });
 
   it('parses channels, explicit axes, bumps, and tag repair as separate contracts', () => {

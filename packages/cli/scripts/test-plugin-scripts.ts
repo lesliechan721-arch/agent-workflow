@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 
 import fs from 'fs-extra';
 import { readNativeTool } from '@lesliechan721/aw-native-runtime/reader';
-import type { prepareWindowsJobHelper } from '@lesliechan721/agent-skill-eval';
+import type { prepareWindowsJobHelper } from '@lesliechan721/aw-process-runtime';
 import {
   COMMAND_RUNTIME_CONFIG_READER,
   createNativeToolReaderSource,

@@ -10,8 +10,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { inspectReviewTarget } from '../../src/commands/review-inspection.js';
 import { prepareReviewTarget } from '../../src/commands/review-preparation.js';
-import { prepareSkillEval } from '../../src/commands/skill-eval.js';
-import { readAwSkillEvalManifest } from '../../src/eval/manifest-v1.js';
 import { materializePortableSkills } from '../../src/portable/materializer.js';
 import { readAwSourceBinding, resolvePortableProfileBindingInput } from '../../src/review/source-binding.js';
 import { readPluginManifest } from '../../src/utils/manifest.js';
@@ -201,27 +199,4 @@ describe('author canonical platforms', () => {
     expect(await fs.pathExists(path.join(root, 'invalid'))).toBe(false);
   });
 
-  it('requires Eval platform and rejects an unsupported execution backend before materialization', async () => {
-    const { root, pluginRoot, env } = await fixture();
-    const evalRoot = path.join(pluginRoot, 'skills', 'static', 'evals');
-    const manifest = { version: 1, defaults: {}, profiles: { selected: {
-      scope: 'project', plugins: { 'platform-fixture': {} },
-    } }, suites: [{ id: 'trigger', kind: 'trigger', cases: 'cases.json' }] };
-    await fs.outputJson(path.join(evalRoot, 'cases.json'), { version: 1,
-      suite: { kind: 'trigger', unitUnderTest: 'static' }, cases: [{ id: 'loads', split: 'validation', tags: [],
-        input: { query: 'Use static.', expectedLoad: true } }] });
-    await fs.outputJson(path.join(evalRoot, 'manifest.json'), manifest);
-    const plugin = await readPluginManifest(pluginRoot);
-    await expect(readAwSkillEvalManifest({ plugin, skill: 'static' })).rejects.toThrow(/explicit canonical platform/u);
-    const profile = manifest.profiles.selected as typeof manifest.profiles.selected & { platform: string };
-    profile.platform = 'agent-skills';
-    await fs.writeJson(path.join(evalRoot, 'manifest.json'), manifest);
-    await expect(readAwSkillEvalManifest({ plugin, skill: 'static' })).rejects.toThrow(/explicit canonical platform/u);
-    profile.platform = 'pi';
-    await fs.writeJson(path.join(evalRoot, 'manifest.json'), manifest);
-    await expect(prepareSkillEval({ workspaceRoot: root, workspaceRootResolvedFrom: 'explicit',
-      pluginName: plugin.manifest.name, skillName: 'static', cwd: root, output: path.join(root, 'eval-output'), env }))
-      .rejects.toThrow(/no supported backend for platform "pi"/u);
-    expect(await fs.pathExists(path.join(root, 'eval-output'))).toBe(false);
-  });
 });

@@ -671,107 +671,23 @@ export function buildProgram(
 
   const skill = dev.command('skill');
 
-  const skillEval = dev.command('eval');
-
-  skillEval
-    .command('check')
-    .action(async () => {
-      const { doctorEvalProviders } = await import('@lesliechan721/agent-skill-eval');
-      try {
-        writeJsonReceipt(io.stdout, await doctorEvalProviders({
-          sourceEnv: env,
-        }));
-      } catch (error) {
-        writeJsonReceipt(io.stdout, {
-          ok: false,
-          error: redactString(error instanceof Error ? error.message : String(error)),
-        });
-        commandExitState.exitCode = 1;
-      }
-    });
-
-  skillEval
-    .command('prepare')
-    .argument('<plugin>')
-    .argument('<skill>')
-    .option('--suite <suite>', 'Eval suite ID')
-    .option('--profile <profile>', 'Eval profile ID')
-    .option('--config-file <path>', 'non-sensitive plugin config overrides for the Eval profile')
-    .option('--workspace-root <root>', 'Catalog Workspace root')
-    .option('--split <split>', 'case split filter')
-    .option('--case <id>', 'case ID filter')
-    .option('--runs <count>', 'runs per selected case')
-    .option('--timeout-ms <milliseconds>', 'timeout for each provider attempt')
-    .option('--baseline <mode>', 'append without-skill comparison')
-    .option('--previous-version <runtime-skill-root>', 'append a previous-version comparison')
-    .option('--keep-workspace', 'retain the preparation materialization workspace', false)
-    .requiredOption('--output <spec-directory>', 'new EvalSpec directory')
-    .action(async (pluginName: string, skillName: string, rawOptions: {
-      suite?: string;
-      profile?: string;
-      configFile?: string;
-      workspaceRoot?: string;
-      split?: string;
-      case?: string;
-      runs?: string;
-      timeoutMs?: string;
-      baseline?: string;
-      previousVersion?: string;
-      keepWorkspace?: boolean;
-      output: string;
-    }) => {
-      const { CatalogWorkspaceMissingError, resolveCatalogWorkspaceRoot } = await import('./commands/catalog-workspace-resolution.js');
-      const { prepareSkillEval } = await import('./commands/skill-eval.js');
-      try {
-        const workspace = await resolveCatalogWorkspaceRoot({
-          cwd,
-          ...(rawOptions.workspaceRoot === undefined ? {} : { explicitRoot: rawOptions.workspaceRoot }),
-          mode: 'existing',
-          env,
-        });
-        const runs = rawOptions.runs === undefined
-          ? undefined
-          : (/^[1-9][0-9]*$/u.test(rawOptions.runs) ? Number(rawOptions.runs) : Number.NaN);
-        const timeoutMs = rawOptions.timeoutMs === undefined
-          ? undefined
-          : (/^[1-9][0-9]*$/u.test(rawOptions.timeoutMs) ? Number(rawOptions.timeoutMs) : Number.NaN);
-        const receipt = await prepareSkillEval({
-          workspaceRoot: workspace.workspaceRoot,
-          workspaceRootResolvedFrom: workspace.workspaceRootResolvedFrom,
-          pluginName,
-          skillName,
-          ...(rawOptions.suite === undefined ? {} : { suiteId: rawOptions.suite }),
-          ...(rawOptions.profile === undefined ? {} : { profileId: rawOptions.profile }),
-          ...(rawOptions.configFile === undefined ? {} : { configFile: path.resolve(cwd, rawOptions.configFile) }),
-          output: rawOptions.output,
-          cwd,
-          env,
-          ...(rawOptions.split === undefined ? {} : { split: rawOptions.split }),
-          ...(rawOptions.case === undefined ? {} : { caseId: rawOptions.case }),
-          ...(runs === undefined ? {} : { runs }),
-          ...(timeoutMs === undefined ? {} : { timeoutMs }),
-          ...(rawOptions.baseline === undefined ? {} : {
-            baseline: rawOptions.baseline as 'without-skill',
-          }),
-          ...(rawOptions.previousVersion === undefined ? {} : {
-            previousVersion: rawOptions.previousVersion,
-          }),
-          ...(rawOptions.keepWorkspace === true ? { keepWorkspace: true } : {}),
-        });
-        writeJsonReceipt(io.stdout, receipt);
-      } catch (error) {
-        if (error instanceof CatalogWorkspaceMissingError) throw error;
-        writeJsonReceipt(io.stdout, {
-          schemaVersion: 1,
-          command: 'skill:eval:prepare',
-          ok: false,
-          errors: [{
-            code: 'evalPreparationFailed',
-            message: redactString(error instanceof Error ? error.message : String(error)),
-          }],
-        });
-        commandExitState.exitCode = 1;
-      }
+  dev.command('eval')
+    .command('materialize')
+    .addOption(strictValueOption('--platform <target>', 'Platform target profile', PLATFORM_TARGETS).makeOptionMandatory())
+    .addOption(strictValueOption('--scope <scope>', 'artifact scope', ['user', 'project']).makeOptionMandatory())
+    .addOption(strictValueOption('--plugins <names>', 'comma-separated Workspace plugin names'))
+    .option('--plugin <name>', 'include a Workspace plugin', collectUniqueOption, [])
+    .option('--ablate-skill <name>', 'remove a Skill from every projection', collectUniqueOption, [])
+    .addOption(strictValueOption('--config <file>', 'non-sensitive JSON overrides keyed by plugin name'))
+    .addOption(strictValueOption('--workspace-root <root>', 'Catalog Workspace root'))
+    .addOption(strictValueOption('--runtime-mode <mode>', 'template runtime mode',
+      ['static', 'executable-aw-home', 'offline-export']).default('static'))
+    .addOption(strictValueOption('--out <new-dir>', 'new output directory').makeOptionMandatory())
+    .action(async (options: import('./commands/skill-eval.js').EvalMaterializeOptions) => {
+      const { materializeEval } = await import('./commands/skill-eval.js');
+      const result = await materializeEval(options, cwd, env);
+      writeJsonReceipt(io.stdout, result);
+      commandExitState.exitCode = publicExitCode(result, result.diagnostics.some(({ code }) => code === 'invalidArguments'));
     });
 
   const review = dev.command('review');
@@ -2990,7 +2906,9 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
           : 'The command was interrupted. Completed changes are retained in the result.' });
       }
     }
-    io.stdout(json ? `${JSON.stringify(result)}\n` : renderPublicResult(result, {
+    const wireResult = result.command === 'dev.eval.materialize' && result.status !== 'success'
+      ? { ...result, data: null } : result;
+    io.stdout(json ? `${JSON.stringify(wireResult)}\n` : renderPublicResult(result, {
       verbose, color: capabilities.colorStdout, tty: capabilities.stdoutIsTty, width: capabilities.stdoutColumns,
     }));
     if (json) for (const diagnostic of result.diagnostics) io.stderr(`${diagnostic.code}: ${diagnostic.message}\n`);
@@ -3030,7 +2948,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     'dev.plugin.build': 'build-plugin', 'dev.plugin.test': 'test-plugin',
     'dev.catalog.build': 'build-catalog', 'dev.catalog.publish.plan': 'publish-plan',
     'dev.catalog.publish.apply': 'publish-apply', 'dev.review.prepare': 'prepare-review',
-    'dev.eval.prepare': 'prepare-eval',
+    'dev.eval.materialize': 'prepare-eval',
   };
   const completeAuthorPhase = (failed: boolean): void => {
     if (!authorPhase) return;
@@ -3044,7 +2962,6 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
       interruption.signal.throwIfAborted();
       const raw = command.opts();
       const current = commandId(command);
-      if (current === 'dev.eval.prepare') for (const field of ['runs', 'timeoutMs']) if (raw[field] !== undefined && (!/^[1-9][0-9]*$/u.test(raw[field]) || !Number.isSafeInteger(Number(raw[field])))) throw new WriteCommandRequestError(`${field} must be a positive safe integer.`);
       if (current === 'dev.plugin.capabilities' && raw.surface !== undefined) normalizeWriteRequest(() => parsePluginCapabilitySurface(raw.surface));
       if (current === 'dev.catalog.version') {
         const version = command.args[0];
@@ -3127,7 +3044,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     const raw = id?.startsWith('plugin.config.') && !(error instanceof CommanderError) && !(error instanceof WriteCommandRequestError)
       ? await configMutationFailure(error, options.env ?? process.env, options.cwd ?? process.cwd())
       : error as { code?: string; message?: string };
-    const invalidOption = id !== 'plugin.config.suggestions'
+    const invalidOption = id !== 'dev.eval.materialize' && id !== 'plugin.config.suggestions'
       && (error instanceof InvalidArgumentError || error instanceof CommanderError && error.code === 'commander.invalidArgument');
     const code = argumentError ? invalidOption ? 'invalidOptionValue' : 'invalidArguments' : raw.code ?? catalogGenerationErrorCode(error);
     const blocked = code === 'confirmationRequired' || /unavailable|missing|stale|conflict|unsupported|identityMismatch/iu.test(code);

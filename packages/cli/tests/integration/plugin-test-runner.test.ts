@@ -1812,11 +1812,14 @@ describe('plugin test native preparation', () => {
       runStep: (stepArgs: string[]) => { steps.push(stepArgs); return 0; },
       stderr: (text: string) => { errors.push(text); },
     })).toBe(0);
-    expect(steps).toHaveLength(4);
+    expect(steps).toHaveLength(6);
     expect(steps[0]?.[0]).toContain('tsc');
-    expect(steps[1]?.[0]).toMatch(/copy-dev-guides\.mjs$/u);
-    expect(steps[2]?.[0]).toMatch(/embed\.mjs$/u);
-    expect(steps[3]?.[0]).toMatch(/test-plugin-scripts\.js$/u);
-    expect(steps[3]?.slice(1)).toEqual(['--all', '--progress', 'summary']);
+    expect(steps[0]?.[2]).toContain(path.join('process-runtime', 'tsconfig.json'));
+    expect(steps[1]?.[0]).toContain('tsc');
+    expect(steps[2]?.[0]).toMatch(/copy-dev-guides\.mjs$/u);
+    expect(steps[3]?.[0]).toContain(path.join('native-runtime', 'scripts', 'embed.mjs'));
+    expect(steps[4]?.[0]).toContain(path.join('process-runtime', 'scripts', 'embed.mjs'));
+    expect(steps[5]?.[0]).toMatch(/test-plugin-scripts\.js$/u);
+    expect(steps[5]?.slice(1)).toEqual(['--all', '--progress', 'summary']);
   });
 });

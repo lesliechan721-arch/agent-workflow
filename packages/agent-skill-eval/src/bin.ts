@@ -1,300 +1,218 @@
 #!/usr/bin/env node
-import path from 'node:path'
-import process from 'node:process'
-import { sha256 } from './common.js'
-import { decodeEvalContractUtf8, readEvalContractFileBytes } from './eval-file.js'
-import {
-  createEvalResultBinding,
-  doctorEvalProviders,
-  runEvalSpec,
-  validateEvalAuditFile,
-  validateEvalResultFile,
-  validateEvalSpecFile,
-  validateEvalProviderSuiteKind,
-  validateSelectedCases,
-  validateSelectedCasesFile,
-  type CasesValidateOutput,
-} from './index.js'
+import fs from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { loadSuites } from './suite/index.js';
+import { parseAgent } from './plan/index.js';
+import { ensure, EvalError, noLinks } from './common.js';
+import { getDriver } from './drivers/index.js';
+import { runPlan } from './runner/index.js';
+import { redactor, sandbox } from './runner/environment.js';
+import { regrade, type Grade } from './grader/index.js';
+import { buildHtmlReportModel, loadGrade, renderHtmlReport, terminalTable } from './report/html-report.js';
+import type { EvalDriverId } from './types.js';
 
-const casesValidateUsage = 'cases validate <cases.json> [--strict]'
-const help = `Usage: aw-skill-eval <command>
+const controller = new AbortController();
+const cancel = (signal: NodeJS.Signals) => controller.abort(signal);
+process.on('SIGINT', cancel);
+process.on('SIGTERM', cancel);
 
-Commands:
-  spec validate <spec.json>
-  ${casesValidateUsage}
-  audit validate <audit.json> --spec <spec.json>
-  run <spec.json> --audit <audit.json> [--allow-unmanaged-processes]
-  result validate <result.json> --spec <spec.json> --audit <audit.json>
-  inspect-result <result.json> --spec <spec.json> --audit <audit.json>
-  doctor --json
-`
-
-function requirePath(value: string | undefined, usage: string): string {
-  if (!value) throw new Error(usage)
-  return path.resolve(value)
+async function defaultGrade(root: string): Promise<Grade> {
+  const dir = path.resolve(root, 'grades');
+  await noLinks(dir);
+  const ids = (await readDirectoryEntries(dir))
+    .filter(entry => entry.isDirectory() && !entry.name.startsWith('.'))
+    .map(entry => entry.name);
+  if (ids.includes('v1')) return loadGrade(root, 'v1');
+  let latest: Grade | undefined;
+  for (const id of ids.sort()) {
+    const candidate = await loadGrade(root, id);
+    if (!latest || candidate.createdAt >= latest.createdAt) latest = candidate;
+  }
+  ensure(latest, 'missing grade');
+  return latest;
 }
 
-function optionPath(argv: string[], name: string, usage: string): string {
-  const index = argv.indexOf(name)
-  if (index < 0 || !argv[index + 1] || argv.indexOf(name, index + 1) >= 0) throw new Error(usage)
-  return requirePath(argv[index + 1], usage)
-}
-
-async function validateCasesCommand(
-  action: string | undefined,
-  value: string | undefined,
-  extra: string[],
-): Promise<void> {
-  const strict = extra[0] === '--strict'
-  let bytes: Buffer
-  try {
-    if (action !== 'validate' || !value || value.startsWith('-') || extra.length !== Number(strict)) {
-      throw new Error(`Usage: aw-skill-eval ${casesValidateUsage}`)
-    }
-    bytes = await readEvalContractFileBytes(path.resolve(value), 'selected cases')
-  } catch (error) {
-    process.exitCode = 2
-    throw error
-  }
-
-  let output: CasesValidateOutput
-  try {
-    const { valid, errors, calculated } = await validateSelectedCases(
-      JSON.parse(decodeEvalContractUtf8(bytes)),
-      { strict },
-    )
-    output = {
-      valid,
-      errors,
-      strict,
-      calculated: calculated && {
-        version: calculated.version,
-        suite: {
-          kind: calculated.suite.kind,
-          unitUnderTest: calculated.suite.unitUnderTest,
-          hasPolicy: Object.keys(calculated.suite.policy ?? {}).length > 0,
-        },
-        caseCount: calculated.cases.length,
-        caseIds: calculated.cases.map((entry) => entry.id),
-        casesDigest: sha256(bytes),
-      },
-    }
-  } catch (error) {
-    if (!(error instanceof TypeError || error instanceof SyntaxError)) throw error
-    const format = error instanceof TypeError ? 'UTF-8' : 'JSON'
-    output = { valid: false, errors: [`Invalid ${format}: ${error.message}`], strict, calculated: null }
-  }
-  process.stdout.write(`${JSON.stringify(output, null, 2)}\n`)
-  if (!output.valid) process.exitCode = 1
-}
-
-async function boundSpec(specPath: string): Promise<{
-  spec: NonNullable<Awaited<ReturnType<typeof validateEvalSpecFile>>['calculated']>
-  cases: NonNullable<Awaited<ReturnType<typeof validateSelectedCasesFile>>['calculated']>
-}> {
-  const validation = await validateEvalSpecFile(specPath)
-  if (!validation.valid || !validation.calculated) {
-    throw new Error(`EvalSpec is invalid: ${validation.errors.join('; ')}`)
-  }
-  const cases = await validateSelectedCasesFile(validation.calculated.paths.cases)
-  if (!cases.valid || !cases.calculated) {
-    throw new Error(`Selected cases are invalid: ${cases.errors.join('; ')}`)
-  }
-  if (cases.calculated.suite.unitUnderTest !== validation.calculated.spec.source.skill) {
-    throw new Error('Selected cases unitUnderTest does not match EvalSpec source.skill.')
-  }
-  const providerErrors = validateEvalProviderSuiteKind(
-    validation.calculated.spec.provider,
-    cases.calculated.suite.kind,
-  )
-  if (providerErrors.length > 0) throw new Error(providerErrors.join('; '))
-  return { spec: validation.calculated, cases: cases.calculated }
-}
-
-async function boundResult(specPath: string, auditPath: string) {
-  const binding = await boundSpec(specPath)
-  const audit = await validateEvalAuditFile(auditPath, {
-    spec: binding.spec.spec,
-    selectedCaseIds: binding.cases.cases.map((entry) => entry.id),
-  })
-  if (!audit.valid || !audit.calculated) {
-    throw new Error(`EvalAudit is invalid: ${audit.errors.join('; ')}`)
-  }
-  return createEvalResultBinding(
-    binding.spec,
-    audit.calculated.auditDigest,
-    binding.cases,
-  )
-}
-
-async function main(argv: string[]): Promise<void> {
-  if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h') {
-    process.stdout.write(help)
-    return
-  }
-  const [command, action, value, ...extra] = argv
-  if (command === 'cases') {
-    await validateCasesCommand(action, value, extra)
-    return
-  }
-  if (command === 'doctor') {
-    if (action !== '--json' || value !== undefined || extra.length !== 0) {
-      throw new Error('Usage: aw-skill-eval doctor --json')
-    }
-    process.stdout.write(`${JSON.stringify(await doctorEvalProviders(), null, 2)}\n`)
-    return
-  }
-  if (command === 'spec') {
-    if (action !== 'validate' || !value || extra.length > 0) {
-      throw new Error('Usage: aw-skill-eval spec validate <spec.json>')
-    }
-    const specPath = requirePath(value, 'Usage: aw-skill-eval spec validate <spec.json>')
-    const validation = await validateEvalSpecFile(specPath)
-    const cases = validation.valid && validation.calculated
-      ? await validateSelectedCasesFile(validation.calculated.paths.cases)
-      : null
-    const errors = [...validation.errors, ...(cases?.errors ?? [])]
-    const unitMatches = !validation.calculated || !cases?.calculated ||
-      cases.calculated.suite.unitUnderTest === validation.calculated.spec.source.skill
-    if (!unitMatches) errors.push('Selected cases unitUnderTest does not match EvalSpec source.skill.')
-    if (validation.calculated && cases?.calculated) {
-      errors.push(...validateEvalProviderSuiteKind(
-        validation.calculated.spec.provider,
-        cases.calculated.suite.kind,
-      ))
-    }
-    const result = {
-      valid: errors.length === 0,
-      errors,
-      calculated: errors.length === 0 ? validation.calculated : null,
-    }
-    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
-    if (!result.valid) process.exitCode = 1
-    return
-  }
-  if (command === 'run') {
-    const usage = 'Usage: aw-skill-eval run <spec.json> --audit <audit.json> [--allow-unmanaged-processes]'
-    const runPath = requirePath(action, usage)
-    const runOptions = value === undefined ? [...extra] : [value, ...extra]
-    const allowUnmanagedCount = runOptions.filter((entry) =>
-      entry === '--allow-unmanaged-processes').length
-    const allowUnmanagedProcesses = allowUnmanagedCount === 1
-    const auditPath = optionPath(runOptions, '--audit', usage)
-    const expectedLength = 2 + (allowUnmanagedProcesses ? 1 : 0)
-    if (
-      allowUnmanagedCount > 1
-      || runOptions.length !== expectedLength
-      || runOptions.some((entry, index) =>
-        entry !== '--audit'
-        && entry !== '--allow-unmanaged-processes'
-        && index !== runOptions.indexOf('--audit') + 1)
-    ) throw new Error(usage)
-    const controller = new AbortController()
-    let receivedSignal: NodeJS.Signals | null = null
-    const handleSignal = (signal: NodeJS.Signals): void => {
-      if (receivedSignal) return
-      receivedSignal = signal
-      controller.abort()
-    }
-    const handleSigint = (): void => handleSignal('SIGINT')
-    const handleSigterm = (): void => handleSignal('SIGTERM')
-    process.on('SIGINT', handleSigint)
-    process.on('SIGTERM', handleSigterm)
+async function canonicalizeExistingAncestor(target: string): Promise<string> {
+  const resolved = path.resolve(target);
+  const tail: string[] = [];
+  let current = resolved;
+  while (true) {
     try {
-      const result = await runEvalSpec(runPath, {
-        auditPath,
-        allowUnmanagedProcesses,
-        signal: controller.signal,
-        onProcessManagementResolved: (evidence) => {
-          if (evidence.mode !== 'unmanaged-confirmed') return
-          process.stderr.write(
-            '[WARNING] Unmanaged process execution was explicitly authorized. ' +
-            'Only the direct provider child is targeted; descendant discovery and cleanup ' +
-            'are not available, so descendants can remain running. macOS keychain and cmux ' +
-            'checks still apply.\n',
-          )
-        },
-      })
-      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
-    } finally {
-      process.off('SIGINT', handleSigint)
-      process.off('SIGTERM', handleSigterm)
-      if (receivedSignal) process.exitCode = receivedSignal === 'SIGINT' ? 130 : 143
+      const real = await fs.realpath(current);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      const parent = path.dirname(current);
+      if (parent === current) return resolved;
+      tail.push(path.basename(current));
+      current = parent;
     }
-    return
   }
-  if (command === 'result') {
-    if (action !== 'validate' || !value || extra.length !== 4) {
-      throw new Error('Usage: aw-skill-eval result validate <result.json> --spec <spec.json> --audit <audit.json>')
-    }
-    const specPath = optionPath(extra, '--spec', 'result validate requires one --spec path')
-    const auditPath = optionPath(extra, '--audit', 'result validate requires one --audit path')
-    const binding = await boundResult(specPath, auditPath)
-    const result = await validateEvalResultFile(
-      requirePath(value, 'result validate requires a result path'),
-      binding,
-    )
-    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
-    if (!result.valid) process.exitCode = 1
-    return
-  }
-  if (command === 'inspect-result') {
-    const options = value === undefined ? [] : [value, ...extra]
-    if (!action || options.length !== 4) {
-      throw new Error('Usage: aw-skill-eval inspect-result <result.json> --spec <spec.json> --audit <audit.json>')
-    }
-    const binding = await boundResult(
-      optionPath(options, '--spec', 'inspect-result requires one --spec path'),
-      optionPath(options, '--audit', 'inspect-result requires one --audit path'),
-    )
-    const validation = await validateEvalResultFile(
-      requirePath(action, 'inspect-result requires a result path'),
-      binding,
-    )
-    if (!validation.valid || !validation.calculated) {
-      process.stdout.write(`${JSON.stringify(validation, null, 2)}\n`)
-      process.exitCode = 1
-      return
-    }
-    const groups = new Map<string, {
-      caseId: string
-      attempt: number
-      variants: Record<string, unknown>
-    }>()
-    for (const run of validation.calculated.result.runs) {
-      const key = `${run.caseId}\0${run.attempt}`
-      const group = groups.get(key) ?? { caseId: run.caseId, attempt: run.attempt, variants: {} }
-      group.variants[run.variant] = {
-        status: run.status,
-        durationMs: run.durationMs,
-        outputDir: run.outputDir,
-        usage: run.usage,
-        grade: run.grade,
-        error: run.error,
-      }
-      groups.set(key, group)
-    }
-    process.stdout.write(`${JSON.stringify({
-      version: 1,
-      summary: validation.calculated.result.summary,
-      groups: [...groups.values()],
-    }, null, 2)}\n`)
-    return
-  }
-  if (command === 'audit' && action === 'validate' && value && extra.length === 2 && extra[0] === '--spec') {
-    const binding = await boundSpec(requirePath(extra[1], 'audit validate requires a --spec path'))
-    const result = await validateEvalAuditFile(requirePath(value, 'audit validate requires an audit path'), {
-      spec: binding.spec.spec,
-      selectedCaseIds: binding.cases.cases.map((entry) => entry.id),
-    })
-    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
-    if (!result.valid) process.exitCode = 1
-    return
-  }
-  throw new Error(`Unknown command: ${command}. Use --help for usage.`)
 }
 
-main(process.argv.slice(2)).catch((error: unknown) => {
-  process.stderr.write(`[ERROR] ${(error as Error).message}\n`)
-  if (!process.exitCode) process.exitCode = 1
-})
+const RESERVED_RUN_ENTRIES = new Set([
+  'plan.snapshot.json',
+  'suites.snapshot.json',
+  'trials.json',
+  'trials',
+  'grades',
+  'subjects',
+  'expected-files',
+  'case-workspaces',
+  'case-path-fixtures',
+  'comparisons',
+]);
+
+async function assertSafeHtmlOutput(root: string, html: string): Promise<void> {
+  const runRoot = await canonicalizeExistingAncestor(root);
+  const target = await canonicalizeExistingAncestor(html);
+  const relative =
+    process.platform === 'darwin' || process.platform === 'win32'
+      ? path.relative(runRoot.toLowerCase(), target.toLowerCase())
+      : path.relative(runRoot, target);
+  if (relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))) {
+    const first = relative.split(path.sep)[0]?.toLowerCase() ?? '';
+    ensure(first !== '' && !RESERVED_RUN_ENTRIES.has(first), 'HTML output file');
+  }
+}
+
+async function publishHtml(html: string, text: string) {
+  const parent = path.dirname(html);
+  await fs.mkdir(parent, { recursive: true });
+  const temp = path.join(parent, '.report-' + randomUUID());
+  const file = await fs.open(temp, 'wx');
+  try {
+    try {
+      await file.writeFile(text);
+    } finally {
+      await file.close();
+    }
+    await fs.rename(temp, html);
+  } finally {
+    await fs.rm(temp, { force: true });
+  }
+}
+
+async function main() {
+  const flag = { type: 'boolean' } as const;
+  const value = { type: 'string' } as const;
+  const {
+    values: v,
+    positionals: [cmd, sub, ...args],
+  } = parseArgs({
+    allowPositionals: true,
+    options: {
+      json: flag,
+      plan: value,
+      out: value,
+      suite: { ...value, multiple: true },
+      judge: value,
+      agent: value,
+      html: value,
+      grade: value,
+      'compare-grade': value,
+      'grade-id': value,
+      'allow-partial': flag,
+      'strict-isolation': flag,
+      'allow-unrestricted-judge': flag,
+      help: flag,
+    },
+  });
+  if (v.help)
+    return {
+      commands: [
+        'cases validate <suite...>',
+        'drivers inspect [driver[/preset]:model]',
+        'doctor',
+        'run --plan FILE --out DIR [--strict-isolation]',
+        'regrade DIR [--suite FILE...] [--grade-id ID] [--judge driver[/preset]:model]',
+        'report DIR [--html FILE] [--grade ID] [--compare-grade ID]',
+      ],
+    };
+  if (cmd === 'cases' && sub === 'validate') {
+    return { cases: (await loadSuites([...(v.suite ?? []), ...args])).flatMap((s) => s.cases) };
+  }
+  if (cmd === 'doctor' || (cmd === 'drivers' && sub === 'inspect')) {
+    const arg = v.agent ?? args[0];
+    const list = arg
+      ? [parseAgent(arg.includes(':') ? arg : arg + ':default')]
+      : (['codex', 'pi', 'claude', 'acp'] as EvalDriverId[]).map((driver) => parseAgent(driver + ':default'));
+    const temp = await sandbox(path.resolve('.aw-eval-doctor'));
+    try {
+      const drivers = [];
+      for (const ref of list) {
+        const driver = getDriver(ref.driver);
+        const result = await driver.inspect({ cwd: temp.cwd, env: temp.env, acpPreset: ref.acpPreset });
+        const isolation = await driver.inspectHostIsolation({
+          env: process.env,
+          targetSkills: [],
+          acpPreset: ref.acpPreset,
+        });
+        drivers.push({ ...result, ...isolation });
+      }
+      return { drivers };
+    } finally {
+      await temp.dispose();
+    }
+  }
+  const opts = {
+    signal: controller.signal,
+    gradeId: v['grade-id'],
+    judge: v.judge ? parseAgent(v.judge) : undefined,
+    allowUnrestrictedJudge: v['allow-unrestricted-judge'],
+  };
+  let grade: Grade;
+  let root: string;
+  if (cmd === 'run') {
+    ensure(v.plan && v.out && !sub, '--plan and --out');
+    root = v.out;
+    grade = await runPlan(v.plan, root, { ...opts, strictIsolation: v['strict-isolation'] });
+  } else if (cmd === 'regrade' || cmd === 'report') {
+    ensure(sub, 'run directory');
+    root = sub;
+    if (cmd === 'regrade') {
+      ensure(!args.length || v.suite, '--suite');
+      grade = await regrade(root, { ...opts, suite: v.suite?.concat(args), allowPartial: v['allow-partial'] });
+    } else grade = v.grade === undefined ? await defaultGrade(root) : await loadGrade(root, v.grade);
+  } else throw new EvalError('invalidArguments', 'Use --help to list commands.', 2);
+  if (v.html) {
+    const html = path.resolve(v.html);
+    await noLinks(html);
+    await assertSafeHtmlOutput(root, html);
+    const existing = await fs.lstat(html).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    ensure(!existing || existing.isFile(), 'HTML output file');
+    const model = await buildHtmlReportModel(root, {
+      grade: grade.gradeId,
+      compareGrade: v['compare-grade'],
+      html,
+    });
+    await publishHtml(html, renderHtmlReport(model));
+  }
+  return v.json ? grade : terminalTable(grade);
+}
+try {
+  const output = await main();
+  console.log(
+    typeof output === 'string' ? output : JSON.stringify(output, null, process.argv.includes('--json') ? 0 : 2),
+  );
+} catch (error) {
+  const e =
+    error instanceof EvalError
+      ? error
+      : new EvalError(
+          'evaluationFailed',
+          String(error),
+          error instanceof SyntaxError || error instanceof TypeError ? 2 : 1,
+        );
+  process.exitCode = e.exit;
+  console.log(JSON.stringify({ code: e.code, message: redactor()(e.message) }));
+} finally {
+  if (controller.signal.aborted) process.exitCode = controller.signal.reason === 'SIGINT' ? 130 : 143;
+  process.off('SIGINT', cancel);
+  process.off('SIGTERM', cancel);
+}

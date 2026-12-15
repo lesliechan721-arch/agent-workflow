@@ -40,10 +40,10 @@ async function fixture(t) {
     const manifest = {
       name, version: base,
       ...(index >= 3 ? { os: ['win32'], cpu: [index === 3 ? 'x64' : 'arm64'] } : {}),
-      ...(index === 0 ? { optionalDependencies: Object.fromEntries(packages.slice(3).map(([, name]) => [name, `workspace:${base}`])) } : {}),
-      ...(index === 2 ? { dependencies: {
-        [packages[0][1]]: `workspace:${base}`, [packages[1][1]]: `workspace:${base}`,
-      } } : {}),
+      ...(index === 0 || index === 2 ? {
+        dependencies: { [packages[1][1]]: `workspace:${base}` },
+        optionalDependencies: Object.fromEntries(packages.slice(3).map(([, name]) => [name, `workspace:${base}`])),
+      } : {}),
     };
     await json(path.join(repoRoot, 'packages', directory, 'package.json'), manifest);
     const staged = path.join(temporary, 'snapshot', directory);
@@ -57,10 +57,12 @@ async function fixture(t) {
   await fs.writeFile(path.join(repoRoot, '.gitignore'), '.release/\n');
   await fs.writeFile(path.join(repoRoot, 'pnpm-lock.yaml'), [
     "lockfileVersion: '9.0'", 'importers:',
-    '  packages/agent-skill-eval:', '    optionalDependencies:',
-    ...packages.slice(3).flatMap(([, name]) => [`      '${name}':`, `        specifier: workspace:${base}`, '        version: link:../fixture']),
-    '  packages/cli:', '    dependencies:',
-    ...packages.slice(0, 2).flatMap(([, name]) => [`      '${name}':`, `        specifier: workspace:${base}`, '        version: link:../fixture']),
+    ...['agent-skill-eval', 'cli'].flatMap((directory) => [
+      `  packages/${directory}:`, '    dependencies:',
+      "      '@lesliechan721/aw-plugin-core':", `        specifier: workspace:${base}`, '        version: link:../plugin-core',
+      '    optionalDependencies:',
+      ...packages.slice(3).flatMap(([folder, name]) => [`      '${name}':`, `        specifier: workspace:${base}`, `        version: link:../${folder}`]),
+    ]),
     '',
   ].join('\n'));
   await git(repoRoot, 'add', '.');
@@ -225,7 +227,7 @@ test('Actions hands the exact CLI archive to a fresh publisher and saves its con
     },
   };
   await runActionsRelease(args, options);
-  assert.deepEqual(writes, [...packages.slice(3), ...packages.slice(0, 3)].map(([, name]) => name));
+  assert.deepEqual(writes, [...packages.slice(3), packages[1], packages[0], packages[2]].map(([, name]) => name));
   assert.equal((await value.git(publisher, 'ls-remote', 'origin', `refs/tags/cli-v${version}^{}`)).stdout.trim(), `${value.sourceHead}\trefs/tags/cli-v${version}^{}`);
   assert.equal((await value.git(publisher, 'ls-remote', 'origin', 'refs/heads/main')).stdout.trim(), `${value.sourceHead}\trefs/heads/main`);
   const final = path.join(publisher, '.release/actions/final.tar');
@@ -318,7 +320,7 @@ test('a same-run retry verifies two published tarballs and completes the remaini
   await runActionsRelease(value.args, { ...retry, ...registryOptions, log: (line) => logs.push(line) });
   assert.match(logs.join('\n'), /same-run-repair/u);
   assert.deepEqual(downloads, packages.slice(3).map(([, name]) => name));
-  assert.deepEqual(writes.slice(2), packages.slice(0, 3).map(([, name]) => name));
+  assert.deepEqual(writes.slice(2), [packages[1], packages[0], packages[2]].map(([, name]) => name));
   assert.equal((await value.git(retry.repoRoot, 'ls-remote', 'origin', `refs/tags/cli-v${version}^{}`)).stdout.trim(),
     `${value.sourceHead}\trefs/tags/cli-v${version}^{}`);
   const digest = (await fs.readFile(retry.env.GITHUB_OUTPUT, 'utf8')).trim().split('=');

@@ -1,13 +1,7 @@
 import crypto from 'node:crypto'
 import path from 'node:path'
 
-import {
-  canonicalJson,
-  computeCanonicalDirectoryDigest,
-  computeEvalFileDigest,
-  computeEvalProviderDigest,
-  computeSkillDigest,
-} from '@lesliechan721/agent-skill-eval'
+import { canonicalJson, computeCanonicalDirectoryDigest, computeSkillDigest } from '@lesliechan721/aw-plugin-core/skill-digest'
 import {
   calculateCatalogWorkspaceSourceIdentity,
   assertFeatureRequirement,
@@ -25,43 +19,19 @@ import {
 import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries'
 import fs from 'fs-extra'
 
-import type { AwSkillEvalMaterializationProfile } from '../../scripts/aw-skill-eval-materializer.js'
-import {
-  assertNoSensitiveProfileConfig,
-  readAwSkillEvalManifest,
-  type AwSkillEvalManifestV1Profile,
-} from '../eval/manifest-v1.js'
 import type { CatalogSourceResolution, PluginMeta, Scope } from '../types.js'
 import { CatalogPreparationReadScope } from '../utils/catalog-operation-context.js'
 import { resolveArtifactRenderConfig, type ResolvedArtifactRenderConfig } from '../utils/artifact-renderer.js'
 import { configIssueDiagnostic, configStatusDiagnostics, configReadDiagnostic, PluginConfigDiagnosticError } from '../utils/plugin-config-diagnostics.js'
-import { getProfileRenderScopes } from '../platforms/layout.js'
 import { getQualifiedPlatformProfile, toPlatformCapabilitiesView } from '../platforms/capabilities.js'
 import { artifactValueDigest } from '../utils/artifact-plan.js'
 import { getAuthoringPlatformCapabilities } from './platform-profile.js'
 import type { ComponentPreparationBinding } from './skill-materialization.js'
 import { CLI_RESERVED_IMPORTS } from '../utils/manifest.js'
 import { resolvePluginMetaDependencyClosure } from '../utils/plugin-dependencies.js'
-import {
-  parseAwSourceBindingEvalInput,
-  resolveAwSourceBindingEvalProvider,
-  resolveEvalSourceBindingInput,
-  type AwSourceBindingEvalInput,
-} from './eval-source-input.js'
-import { normalizeReviewProfileConfig, parseReviewProfile, resolveReviewPluginProfileConfig } from './review-profile.js'
+import { parseReviewProfile, resolveReviewPluginProfileConfig } from './review-profile.js'
 import { resolveReviewSelection } from './review-selection.js'
 import type { ReviewProfile, ReviewProfileConfig } from './review-types.js'
-
-export {
-  computeAwSourceBindingSelectedCasesDigest,
-  computeAwSourceBindingSuiteDefaultsDigest,
-  resolveAwSourceBindingEvalProvider,
-  resolveEvalSourceBindingInput,
-  selectAwSourceBindingEvalCases,
-  type AwSourceBindingEvalCaseSelection,
-  type AwSourceBindingEvalInput,
-  type ResolvedEvalSourceBindingInput,
-} from './eval-source-input.js'
 
 export const AW_SOURCE_BINDING_FILENAME = 'aw-source-binding.json'
 
@@ -69,7 +39,7 @@ const digestPattern = /^sha256:[0-9a-f]{64}$/u
 const safeIdPattern = /^[a-z0-9][a-z0-9-]*$/u
 const missingPreparationMessage = 'Source binding preparation is missing; prepare again in a new directory.'
 const unsupportedV1Message =
-  'AW source binding schema version 1 is unsupported. Run "aw dev eval prepare" or "aw dev skill export" again.'
+  'AW source binding schema version 1 is unsupported. Run "aw dev review prepare" or "aw dev skill export" again.'
 
 
 export interface AwWorkspaceBindingSource {
@@ -93,25 +63,17 @@ export type AwSourceBindingSource = AwWorkspaceBindingSource | AwCatalogSnapshot
 export interface AwSourceBindingSubject {
   plugin: string
   skill?: string
-  suite?: string
 }
 
 export type AwSourceBindingProfile =
-  | { kind: 'eval'; id: string; platform: PlatformTarget; scope: Scope; inputDigest: string; config?: ReviewProfileConfig }
   | { kind: 'portable'; id: `${PlatformTarget}-${Scope}`; platform: PlatformTarget; scope: Scope; inputDigest: string; managedCommands?: true }
   | ReviewProfile
 
 export type AwSourceBindingArtifact =
-  | { kind: 'eval-target'; skill: string; path: string; digest: string }
-  | { kind: 'eval-workspace'; path: string; digest: string }
-  | { kind: 'eval-cases'; path: string; digest: string }
   | { kind: 'portable-skill'; plugin: string; skill: string; path: string; digest: string }
   | { kind: 'review-skill'; plugin: string; skill: string; path: string; digest: string }
 
 export type AwSourceBindingArtifactInput =
-  | { kind: 'eval-target'; skill: string; path: string }
-  | { kind: 'eval-workspace'; path: string }
-  | { kind: 'eval-cases'; path: string }
   | { kind: 'portable-skill'; plugin: string; skill: string; path: string }
   | { kind: 'review-skill'; plugin: string; skill: string; path: string }
 
@@ -123,7 +85,6 @@ export interface AwSourceBindingV2 {
   source: AwSourceBindingSource
   subject: AwSourceBindingSubject
   profile: AwSourceBindingProfile
-  evalInput?: AwSourceBindingEvalInput
   preparation: ComponentPreparationBinding[]
   artifacts: AwSourceBindingArtifact[]
   finalDigest: string
@@ -136,7 +97,6 @@ export interface AwSourceBindingIssue {
     | 'sourceBindingSubjectDrift'
     | 'sourceBindingSourceDrift'
     | 'sourceBindingProfileDrift'
-    | 'sourceBindingEvalInputDrift'
     | 'sourceBindingArtifactDrift'
   message: string
 }
@@ -160,7 +120,6 @@ export interface WriteAwSourceBindingOptions {
   source: AwSourceBindingSource
   subject: AwSourceBindingSubject
   profile: AwSourceBindingProfile
-  evalInput?: AwSourceBindingEvalInput
   preparation: ComponentPreparationBinding[]
   artifacts: AwSourceBindingArtifactInput[]
 }
@@ -168,11 +127,6 @@ export interface WriteAwSourceBindingOptions {
 export interface AwSourceBindingWorkspaceValidationContext {
   workspace: CatalogWorkspace
   source: AwWorkspaceBindingSource
-}
-
-export interface EvalProfileBindingInput {
-  profile: AwSourceBindingProfile & { kind: 'eval' }
-  materializationProfile: AwSkillEvalMaterializationProfile
 }
 
 export interface PortablePluginProfileConfig {
@@ -274,18 +228,13 @@ function normalizeSource(value: unknown): AwSourceBindingSource {
 function normalizeSubject(value: unknown): AwSourceBindingSubject {
   const row = value as Record<string, unknown>
   if (
-    !strictRecord(row, ['plugin', ...(row?.skill === undefined ? [] : ['skill']), ...(row?.suite === undefined ? [] : ['suite'])])
+    !strictRecord(row, ['plugin', ...(row?.skill === undefined ? [] : ['skill'])])
     || !safeId(row.plugin)
     || (row.skill !== undefined && !safeId(row.skill))
-    || (row.suite !== undefined && !safeId(row.suite))
   ) throw new Error('Source binding subject is invalid.')
-  if (row.suite !== undefined && row.skill === undefined) {
-    throw new Error('Source binding suite requires a Skill subject.')
-  }
   return {
     plugin: row.plugin,
     ...(row.skill === undefined ? {} : { skill: row.skill }),
-    ...(row.suite === undefined ? {} : { suite: row.suite }),
   }
 }
 
@@ -294,18 +243,11 @@ function normalizeProfile(value: unknown): AwSourceBindingProfile {
   if (row?.kind === 'review') return parseReviewProfile(value)
   if (
     !strictRecord(row, ['kind', 'id', 'platform', 'scope', 'inputDigest',
-      ...(row?.kind === 'eval' && row.config !== undefined ? ['config'] : []),
       ...(row?.kind === 'portable' && row.managedCommands !== undefined ? ['managedCommands'] : [])])
     || !PLATFORM_TARGETS.includes(row.platform as PlatformTarget)
     || !scopeValue(row.scope)
     || !digestString(row.inputDigest)
   ) throw new Error('Source binding profile is invalid.')
-  if (row.kind === 'eval' && safeId(row.id)) {
-    return {
-      kind: 'eval', id: row.id, platform: row.platform as PlatformTarget, scope: row.scope, inputDigest: row.inputDigest,
-      ...(row.config === undefined ? {} : { config: normalizeReviewProfileConfig(row.config) }),
-    }
-  }
   if (row.kind === 'portable' && isPlatformTarget(row.platform)
     && row.id === `${row.platform}-${row.scope}`
     && (row.managedCommands === undefined || row.managedCommands === true)) {
@@ -366,12 +308,6 @@ function normalizeArtifact(value: unknown): AwSourceBindingArtifact {
     throw new Error('Source binding artifact is invalid.')
   }
   const relativePath = normalizeRelativePath(row.path)
-  if (row.kind === 'eval-target') {
-    if (!strictRecord(row, ['kind', 'skill', 'path', 'digest']) || !safeId(row.skill)) {
-      throw new Error('Source binding Eval Skill artifact is invalid.')
-    }
-    return { kind: row.kind, skill: row.skill, path: relativePath, digest: row.digest }
-  }
   if (row.kind === 'portable-skill' || row.kind === 'review-skill') {
     if (
       !strictRecord(row, ['kind', 'plugin', 'skill', 'path', 'digest'])
@@ -385,12 +321,6 @@ function normalizeArtifact(value: unknown): AwSourceBindingArtifact {
       path: relativePath,
       digest: row.digest,
     }
-  }
-  if (row.kind === 'eval-workspace' || row.kind === 'eval-cases') {
-    if (!strictRecord(row, ['kind', 'path', 'digest'])) {
-      throw new Error('Source binding Eval artifact is invalid.')
-    }
-    return { kind: row.kind, path: relativePath, digest: row.digest }
   }
   throw new Error('Source binding artifact kind is invalid.')
 }
@@ -411,7 +341,6 @@ export function parseAwSourceBinding(value: unknown): AwSourceBindingV2 {
       'source',
       'subject',
       'profile',
-      ...(row?.evalInput === undefined ? [] : ['evalInput']),
       'preparation',
       'artifacts',
       'finalDigest',
@@ -428,7 +357,6 @@ export function parseAwSourceBinding(value: unknown): AwSourceBindingV2 {
     source: normalizeSource(row.source),
     subject: normalizeSubject(row.subject),
     profile: normalizeProfile(row.profile),
-    ...(row.evalInput === undefined ? {} : { evalInput: parseAwSourceBindingEvalInput(row.evalInput) }),
     preparation: normalizePreparation(row.preparation),
     artifacts: row.artifacts.map(normalizeArtifact),
     finalDigest: row.finalDigest,
@@ -437,22 +365,9 @@ export function parseAwSourceBinding(value: unknown): AwSourceBindingV2 {
   if (new Set(paths).size !== paths.length || paths.includes(AW_SOURCE_BINDING_FILENAME)) {
     throw new Error('Source binding artifact paths must be unique and exclude the receipt.')
   }
-  if (binding.profile.kind === 'eval') {
-    const expectedKinds = ['eval-cases', 'eval-target', 'eval-workspace']
-    if (
-      binding.artifacts.length !== 3
-      || [...binding.artifacts.map((artifact) => artifact.kind)].sort().join(',') !== expectedKinds.join(',')
-      || binding.subject.skill === undefined
-      || binding.subject.suite === undefined
-      || binding.evalInput === undefined
-      || binding.artifacts.some((artifact) =>
-        artifact.kind === 'eval-target' && artifact.skill !== binding.subject.skill)
-    ) throw new Error('Source binding artifacts do not match the Eval profile.')
-  } else if (binding.profile.kind === 'portable') {
+  if (binding.profile.kind === 'portable') {
     if (
       binding.subject.skill !== undefined
-      || binding.subject.suite !== undefined
-      || binding.evalInput !== undefined
       || binding.artifacts.some((artifact) => artifact.kind !== 'portable-skill')
       || new Set(binding.artifacts.map((artifact) =>
         artifact.kind === 'portable-skill' ? artifact.skill : '')).size !== binding.artifacts.length
@@ -460,9 +375,7 @@ export function parseAwSourceBinding(value: unknown): AwSourceBindingV2 {
   } else {
     const reviewArtifacts = binding.artifacts.filter((artifact) => artifact.kind === 'review-skill')
     if (
-      binding.subject.suite !== undefined
-      || binding.evalInput !== undefined
-      || reviewArtifacts.length !== binding.artifacts.length
+      reviewArtifacts.length !== binding.artifacts.length
       || reviewArtifacts.some((artifact) => artifact.plugin !== binding.subject.plugin)
       || new Set(reviewArtifacts.map((artifact) => artifact.skill)).size !== reviewArtifacts.length
       || (binding.subject.skill !== undefined
@@ -478,7 +391,7 @@ function bindingDigest(binding: Omit<AwSourceBindingV2, 'finalDigest'>): string 
 
 async function artifactDigest(
   rootDir: string,
-  artifact: AwSourceBindingArtifact | AwSourceBindingArtifactInput,
+  artifact: AwSourceBindingArtifactInput | { kind: 'projection'; path: string },
 ): Promise<string> {
   const relativePath = normalizeRelativePath(artifact.path)
   const absolutePath = path.resolve(rootDir, ...relativePath.split('/'))
@@ -492,8 +405,7 @@ async function artifactDigest(
     const info = await fs.lstat(current)
     if (info.isSymbolicLink()) throw new Error('Source binding artifact path contains a symbolic link.')
   }
-  if (artifact.kind === 'eval-workspace') return computeCanonicalDirectoryDigest(absolutePath)
-  if (artifact.kind === 'eval-cases') return computeEvalFileDigest(absolutePath)
+  if (artifact.kind === 'projection') return computeCanonicalDirectoryDigest(absolutePath)
   return computeSkillDigest(absolutePath)
 }
 
@@ -511,7 +423,6 @@ export async function writeAwSourceBinding(
     source: options.source,
     subject: options.subject,
     profile: options.profile,
-    ...(options.evalInput === undefined ? {} : { evalInput: options.evalInput }),
     preparation: options.preparation,
     artifacts,
   }
@@ -558,53 +469,6 @@ export async function resolveCatalogSnapshotBindingSource(
     snapshotDigest: source.snapshotDigest,
     workspaceIdentity: marker.workspaceIdentity,
     workspaceSourceIdentity: marker.sourceIdentity,
-  }
-}
-
-export function resolveEvalProfileBindingInput(
-  profile: AwSkillEvalManifestV1Profile,
-  plugins: readonly PluginMeta[],
-  configOverrides: ReviewProfileConfig = {},
-): EvalProfileBindingInput {
-  if (!PLATFORM_TARGETS.includes(profile.platform)) throw new Error('Eval profile requires a canonical platform.')
-  assertNoSensitiveProfileConfig(profile, plugins)
-  const normalizedConfig = normalizeReviewProfileConfig(configOverrides)
-  const closure = resolvePluginMetaDependencyClosure(plugins, profile.plugins.map((entry) => entry.name))
-  const selectedPlugins = new Set(closure.map((plugin) => plugin.manifest.name))
-  if (Object.keys(normalizedConfig).some((name) => !selectedPlugins.has(name))) {
-    throw new Error('Eval config overrides must name plugins in the selected profile dependency closure.')
-  }
-  for (const plugin of closure) {
-    if (!resolveSupportedPlatforms(plugin.manifest).has(profile.platform)) {
-      throw new Error(`Eval profile "${profile.id}" plugin "${plugin.manifest.name}" does not support ${profile.platform}.`)
-    }
-  }
-  const resolved = getProfileRenderScopes(profile.platform, profile.scope).flatMap((scope) => {
-    const config = normalizeReviewProfileConfig(Object.fromEntries(closure.map((plugin) => [plugin.manifest.name, {
-      ...(profile.plugins.find((entry) => entry.name === plugin.manifest.name)?.config ?? {}),
-      ...(profile.configByScope?.user?.find((entry) => entry.name === plugin.manifest.name)?.config ?? {}),
-      ...(scope === 'project' ? profile.configByScope?.project?.find((entry) => entry.name === plugin.manifest.name)?.config ?? {} : {}),
-      ...(normalizedConfig[plugin.manifest.name] ?? {}),
-    }])))
-    return closure.map((plugin) => resolveReviewPluginProfileConfig({
-      plugin, plugins: closure, platform: profile.platform, scope, config,
-    }))
-  })
-  const materializationProfile: AwSkillEvalMaterializationProfile = {
-    id: profile.id, platform: profile.platform, scope: profile.scope,
-    plugins: closure.map((plugin) => ({ name: plugin.manifest.name, configByScope: Object.fromEntries(
-      resolved.filter((entry) => entry.pluginName === plugin.manifest.name).map((entry) => [entry.scope, entry.overrides]),
-    ) })),
-  }
-  return {
-    materializationProfile,
-    profile: {
-      kind: 'eval', id: profile.id, platform: profile.platform, scope: profile.scope,
-      inputDigest: digestCanonical({ materializationProfile, capabilities: getAuthoringPlatformCapabilities(profile.platform, profile.scope), config: resolved.map((entry) => ({
-        plugin: entry.pluginName, scope: entry.scope, digest: entry.digest,
-      })) }),
-      ...(Object.keys(normalizedConfig).length === 0 ? {} : { config: normalizedConfig }),
-    },
   }
 }
 
@@ -833,7 +697,7 @@ export async function resolvePortableProfileBindingInput(
 }
 
 function sameSubject(left: AwSourceBindingSubject, right: AwSourceBindingSubject): boolean {
-  return left.plugin === right.plugin && left.skill === right.skill && left.suite === right.suite
+  return left.plugin === right.plugin && left.skill === right.skill
 }
 
 async function currentWorkspaceProfile(options: {
@@ -857,17 +721,6 @@ async function currentWorkspaceProfile(options: {
   const plugin = options.workspace.plugins.find((entry) =>
     entry.manifest.name === options.binding.subject.plugin)
   if (!plugin) throw new Error('The bound plugin is not present in the current Workspace.')
-  if (options.binding.profile.kind === 'eval') {
-    const loaded = await readAwSkillEvalManifest({ plugin, skill: options.binding.subject.skill! })
-    const suite = loaded.manifest.suites.find((entry) => entry.id === options.binding.subject.suite)
-    const profile = loaded.manifest.profiles.find((entry) => entry.id === options.binding.profile.id)
-    if (!suite || !profile || suite.profiles && !suite.profiles.includes(profile.id)) {
-      throw new Error('The bound Eval suite or profile is not present in the current Workspace.')
-    }
-    return resolveEvalProfileBindingInput(
-      profile, options.workspace.plugins, options.binding.profile.config,
-    ).profile
-  }
   if (options.binding.profile.kind === 'review') {
     const skills = options.binding.profile.requestedSkills
     const selection = await resolveReviewSelection({
@@ -943,7 +796,6 @@ export async function readAwSourceBinding(bindingPath: string): Promise<AwSource
     source: binding.source,
     subject: binding.subject,
     profile: binding.profile,
-    ...(binding.evalInput === undefined ? {} : { evalInput: binding.evalInput }),
     preparation: binding.preparation,
     artifacts: binding.artifacts,
   }
@@ -997,51 +849,6 @@ async function currentPortableArtifactOwners(options: {
     }
   }
   return owners
-}
-
-async function currentEvalInput(options: {
-  workspace: CatalogWorkspace
-  binding: AwSourceBindingV2
-  preparedRoot: string
-}): Promise<AwSourceBindingEvalInput> {
-  const evalInput = options.binding.evalInput
-  if (options.binding.profile.kind !== 'eval' || !evalInput) {
-    throw new Error('The source binding does not contain Eval input.')
-  }
-  const plugin = options.workspace.plugins.find((entry) =>
-    entry.manifest.name === options.binding.subject.plugin)
-  if (!plugin) throw new Error('The bound plugin is not present in the current Workspace.')
-  const loaded = await readAwSkillEvalManifest({ plugin, skill: options.binding.subject.skill! })
-  const suite = loaded.manifest.suites.find((entry) => entry.id === options.binding.subject.suite)
-  if (!suite) throw new Error('The bound Eval suite is not present in the current Workspace.')
-  const preparedEvalRoot = path.join(options.preparedRoot, 'workspace', 'eval')
-  const provider = await resolveAwSourceBindingEvalProvider({
-    evalRoot: loaded.evalRoot,
-    preparedEvalRoot,
-    suite,
-  })
-  const resolved = await resolveEvalSourceBindingInput({
-    workspaceRoot: options.workspace.workspaceRoot,
-    evalRoot: loaded.evalRoot,
-    manifestPath: loaded.manifestPath,
-    suite,
-    defaults: loaded.manifest.defaults,
-    cases: loaded.casesBySuite.get(suite.id)!,
-    corpusPaths: loaded.manifest.suites.map((entry) => entry.cases),
-    selection: { caseIds: evalInput.selectedCaseIds },
-    providerDigest: computeEvalProviderDigest(provider),
-    preparedEvalRoot,
-  })
-  const casesArtifact = options.binding.artifacts.find((artifact) => artifact.kind === 'eval-cases')
-  if (!casesArtifact) throw new Error('The source binding does not contain prepared Eval cases.')
-  const preparedCases = await fs.readJson(path.join(
-    options.preparedRoot,
-    ...casesArtifact.path.split('/'),
-  )) as unknown
-  if (digestCanonical(preparedCases) !== resolved.input.selectedCasesDigest) {
-    throw new Error('Prepared Eval cases do not match the current selected source cases.')
-  }
-  return resolved.input
 }
 
 export async function validateAwSourceBindingForWorkspace(options: {
@@ -1112,26 +919,6 @@ export async function validateAwSourceBindingForWorkspace(options: {
     issues.push({ code: 'sourceBindingProfileDrift', message: error instanceof Error ? error.message : 'The current profile input cannot be validated.' })
   }
   const rootDir = path.dirname(bindingPath)
-  if (binding.profile.kind === 'eval') {
-    try {
-      const current = await currentEvalInput({
-        workspace: options.context.workspace,
-        binding,
-        preparedRoot: rootDir,
-      })
-      if (canonicalJson(current) !== canonicalJson(binding.evalInput)) {
-        issues.push({
-          code: 'sourceBindingEvalInputDrift',
-          message: 'The current Eval source input differs from the bound source input.',
-        })
-      }
-    } catch {
-      issues.push({
-        code: 'sourceBindingEvalInputDrift',
-        message: 'The current Eval source input cannot be validated against the prepared input.',
-      })
-    }
-  }
   let portableOwners: Map<string, string | null> | null = null
   if (binding.profile.kind === 'portable') {
     try {
@@ -1145,7 +932,7 @@ export async function validateAwSourceBindingForWorkspace(options: {
   }
   for (const output of binding.preparation.flatMap((unit) => unit.outputs)) {
     try {
-      if (await artifactDigest(rootDir, { kind: 'eval-workspace', path: output.path }) !== output.digest) {
+      if (await artifactDigest(rootDir, { kind: 'projection', path: output.path }) !== output.digest) {
         issues.push({ code: 'sourceBindingArtifactDrift', message: `The prepared component package differs from its binding: ${output.path}` })
       }
     } catch {

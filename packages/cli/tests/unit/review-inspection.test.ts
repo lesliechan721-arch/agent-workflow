@@ -4,7 +4,6 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { computeEvalProviderDigest } from '@lesliechan721/agent-skill-eval';
 import {
   buildCatalogWorkspace,
   initializeCatalogWorkspace,
@@ -15,12 +14,9 @@ import {
 import {
   inspectReviewTarget,
 } from '../../src/commands/review-inspection.js';
-import { readAwSkillEvalManifest } from '../../src/eval/manifest-v1.js';
 import { bundleLocalPlugin } from '../../src/generators/local-plugin.js';
 import { resolveReviewSelection } from '../../src/review/review-selection.js';
 import {
-  resolveEvalProfileBindingInput,
-  resolveEvalSourceBindingInput,
   resolvePortableProfileBindingInput,
   resolveWorkspaceBindingSource,
   writeAwSourceBinding,
@@ -78,35 +74,6 @@ async function writeSkill(pluginRoot: string, skill: string, collection = 'skill
   return skillRoot;
 }
 
-async function writeEval(pluginRoot: string, skill: string, options: {
-  profiles?: Array<'project' | 'user'>;
-} = {}): Promise<void> {
-  const evalRoot = path.join(pluginRoot, 'skills', skill, 'evals');
-  const profiles = options.profiles ?? ['project'];
-  await fs.outputJson(path.join(evalRoot, 'manifest.json'), {
-    version: 1,
-    defaults: { runs: 2, timeoutMs: 3000 },
-    profiles: Object.fromEntries(profiles.map((scope) => [`${scope}-default`, {
-      platform: 'codex', scope,
-      plugins: { [path.basename(pluginRoot)]: {} },
-    }])),
-    suites: [{
-      id: 'behavior',
-      kind: 'conversation',
-      cases: 'cases.json',
-      profiles: profiles.map((scope) => `${scope}-default`),
-    }],
-  });
-  await fs.outputJson(path.join(evalRoot, 'cases.json'), {
-    version: 1,
-    suite: { kind: 'conversation', unitUnderTest: skill, runtime: { minimumPassRate: 0.75 } },
-    cases: [
-      { id: 'selected', split: 'validation', tags: [], prompt: 'Run selected.', assertions: ['Selected.'] },
-      { id: 'not-selected', split: 'train', tags: [], prompt: 'Run train.', assertions: ['Train.'] },
-    ],
-  });
-}
-
 async function buildStaticSnapshot(root: string): Promise<void> {
   await buildCatalogWorkspace({
     workspaceRoot: root,
@@ -121,31 +88,6 @@ async function buildStaticSnapshot(root: string): Promise<void> {
   });
 }
 
-async function conversationEvalInput(options: {
-  workspaceRoot: string;
-  materializedRoot: string;
-  loaded: Awaited<ReturnType<typeof readAwSkillEvalManifest>>;
-  caseIds?: readonly string[];
-}) {
-  await fs.ensureDir(path.join(options.materializedRoot, 'workspace', 'eval'));
-  const suite = options.loaded.manifest.suites[0]!;
-  return await resolveEvalSourceBindingInput({
-    workspaceRoot: options.workspaceRoot,
-    evalRoot: options.loaded.evalRoot,
-    manifestPath: options.loaded.manifestPath,
-    suite,
-    defaults: options.loaded.manifest.defaults,
-    cases: options.loaded.casesBySuite.get(suite.id)!,
-    corpusPaths: options.loaded.manifest.suites.map((entry) => entry.cases),
-    selection: {
-      caseIds: options.caseIds
-        ?? options.loaded.casesBySuite.get(suite.id)!.cases.map((entry) => entry.id),
-    },
-    providerDigest: computeEvalProviderDigest('codex-conversation'),
-    preparedEvalRoot: path.join(options.materializedRoot, 'workspace', 'eval'),
-  });
-}
-
 async function writeInspectionBinding(workspaceRoot: string, options: Omit<Parameters<typeof writeAwSourceBinding>[0], 'preparation'>) {
   const workspace = await readCatalogWorkspace(workspaceRoot, { reservedImports: CLI_RESERVED_IMPORTS });
   const plugin = workspace.plugins.find((entry) => entry.manifest.name === options.subject.plugin)!;
@@ -153,7 +95,7 @@ async function writeInspectionBinding(workspaceRoot: string, options: Omit<Param
     portable: options.profile.kind === 'portable',
     ...(options.profile.kind === 'portable' && options.profile.managedCommands ? { managedCommands: true } : {}),
   });
-  const names = options.artifacts.flatMap((artifact) => artifact.kind === 'review-skill' || artifact.kind === 'portable-skill' || artifact.kind === 'eval-target' ? [artifact.skill] : []);
+  const names = options.artifacts.flatMap((artifact) => artifact.kind === 'review-skill' || artifact.kind === 'portable-skill' ? [artifact.skill] : []);
   const dynamic = Boolean(plugin.manifest.artifacts && !plugin.manifest.skills);
   return writeAwSourceBinding({
 ...options, preparation: [{
@@ -354,120 +296,6 @@ describe('AW Review static inspection', () => {
     expect(receipt.issues.some((issue) => issue.code === 'sourceBindingDrifted')).toBe(false);
   });
 
-  it('uses explicit Eval platform config when selecting Review evidence', async () => {
-    const root = await tempRoot();
-    const materializedRoot = await tempRoot('aw-review-eval-shared-config-');
-    await initializeCatalogWorkspace({ workspaceRoot: root });
-    await writePlugin(root, manifest('eval-config-provider', {
-      config: {
-        schemaVersion: 5, fields: {
-          registry: {
-            type: 'array', default: [{ key: 'eval-project-only' }],
-            validation: { uniqueBy: 'key' }, items: {
-              type: 'object',
-              properties: { key: { type: 'string', required: true } }, additionalProperties: false
-            }
-          }
-        }
-      },
-    }));
-    const pluginRoot = await writePlugin(root, manifest('eval-shared-config', {
-      dependencies: ['eval-config-provider'],
-      requires: { aw: { capabilities: ['aw.plugin-config-cross-plugin-value-ref.v1'] } },
-      marketplace: {
-        category: 'test', strict: true,
-        policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
-      },
-      config: {
-        schemaVersion: 5, fields: {
-          shared: { type: 'string', default: 'shared-default' },
-          projectOnly: {
-            type: 'string', default: 'project-default', valueRef: {
-              plugin: 'eval-config-provider', field: 'registry', key: 'key', include: ['project-default'],
-            }
-          },
-        }
-      },
-      scripts: { artifacts: { render: { runner: 'node', path: './scripts/render.mjs' } } },
-      artifacts: { configKeys: ['shared', 'projectOnly'], sourceDirs: ['./templates'] },
-    }));
-    await writeSkill(pluginRoot, 'native', 'templates');
-    const extensionRoot = await writeSkill(pluginRoot, 'extension', 'templates');
-    await writeEval(pluginRoot, 'extension');
-    await fs.outputFile(path.join(pluginRoot, 'scripts', 'render.mjs'), '// fixture renderer\n');
-    const evalManifestPath = path.join(pluginRoot, 'skills', 'extension', 'evals', 'manifest.json');
-    const evalManifest = await fs.readJson(evalManifestPath);
-    evalManifest.profiles['project-default'].plugins['eval-shared-config'] = {
-      shared: 'eval-project-shared',
-      projectOnly: 'eval-project-only',
-    };
-    await fs.writeJson(evalManifestPath, evalManifest);
-    const workspace = await readCatalogWorkspace(root, { reservedImports: CLI_RESERVED_IMPORTS });
-    const plugin = workspace.plugins.find((entry) => entry.manifest.name === 'eval-shared-config')!;
-    const loaded = await readAwSkillEvalManifest({ plugin, skill: 'extension' });
-    await fs.copy(extensionRoot, path.join(materializedRoot, 'target'));
-    await fs.outputFile(path.join(materializedRoot, 'workspace', '.keep'), '');
-    const sourceInput = await conversationEvalInput({
-      workspaceRoot: root,
-      materializedRoot,
-      loaded,
-    });
-    await fs.outputJson(path.join(materializedRoot, 'cases.json'), sourceInput.selectedCases);
-    const binding = await writeInspectionBinding(root, {
-      rootDir: materializedRoot,
-      source: await resolveWorkspaceBindingSource(workspace),
-      subject: { plugin: 'eval-shared-config', skill: 'extension', suite: 'behavior' },
-      profile: resolveEvalProfileBindingInput(loaded.manifest.profiles[0]!, workspace.plugins).profile,
-      evalInput: sourceInput.input,
-      artifacts: [
-        { kind: 'eval-target', skill: 'extension', path: 'target' },
-        { kind: 'eval-workspace', path: 'workspace' },
-        { kind: 'eval-cases', path: 'cases.json' },
-      ],
-    });
-    const matchingConfigFile = path.join(root, 'review-matching-config.json');
-    await fs.outputJson(matchingConfigFile, {
-      'eval-shared-config': { shared: 'eval-project-shared', projectOnly: 'eval-project-only' },
-    });
-
-    const matching = await inspectReviewTarget({
-      cwd: root,
-      target: pluginRoot,
-      skills: ['extension'],
-      platform: 'codex',
-      scope: 'project',
-      configFile: matchingConfigFile,
-      materializations: [binding.bindingPath],
-    });
-    expect(matching.skills).toEqual([
-      expect.objectContaining({ skill: 'extension', state: 'ready', evidencePath: binding.bindingPath }),
-    ]);
-
-    const incompatibleConfigFile = path.join(root, 'review-incompatible-config.json');
-    await fs.outputJson(incompatibleConfigFile, {
-      'eval-shared-config': {
-        shared: 'different-profile',
-        projectOnly: 'eval-project-only',
-      },
-    });
-    const incompatible = await inspectReviewTarget({
-      cwd: root,
-      target: pluginRoot,
-      skills: ['extension'],
-      platform: 'codex',
-      scope: 'project',
-      configFile: incompatibleConfigFile,
-      materializations: [binding.bindingPath],
-    });
-    expect(incompatible.skills).toEqual([
-      expect.objectContaining({ skill: 'extension', state: 'missing' }),
-    ]);
-    expect(incompatible.issues).toContainEqual(expect.objectContaining({
-      code: 'materializationNotSelected',
-      path: binding.bindingPath,
-    }));
-  });
-
   it('navigates a source Skill review and rejects conflicting finals', async () => {
     const root = await tempRoot();
     const firstRoot = await tempRoot('aw-review-navigation-first-');
@@ -481,7 +309,6 @@ describe('AW Review static inspection', () => {
       },
     }));
     const skillRoot = await writeSkill(pluginRoot, 'navigation-skill');
-    await writeEval(pluginRoot, 'navigation-skill');
     await fs.outputFile(path.join(pluginRoot, 'scripts', 'render.mjs'), '// fixture renderer\n');
     const target = path.join(skillRoot, 'SKILL.md');
     const selection = await resolveReviewSelection({
@@ -493,44 +320,6 @@ describe('AW Review static inspection', () => {
     });
     const workspace = selection.workspace;
 
-    const evalRoot = await tempRoot('aw-review-navigation-eval-');
-    const loaded = await readAwSkillEvalManifest({
-      plugin: workspace.plugins[0]!,
-      skill: 'navigation-skill',
-    });
-    await fs.copy(skillRoot, path.join(evalRoot, 'target'));
-    await fs.outputFile(path.join(evalRoot, 'workspace', '.keep'), '');
-    const evalSourceInput = await conversationEvalInput({
-      workspaceRoot: root,
-      materializedRoot: evalRoot,
-      loaded,
-      caseIds: ['selected'],
-    });
-    await fs.outputJson(path.join(evalRoot, 'cases.json'), evalSourceInput.selectedCases);
-    const evalBinding = await writeInspectionBinding(root, {
-      rootDir: evalRoot,
-      source: await resolveWorkspaceBindingSource(workspace),
-      subject: { plugin: 'navigation', skill: 'navigation-skill', suite: 'behavior' },
-      profile: resolveEvalProfileBindingInput(loaded.manifest.profiles[0]!, workspace.plugins).profile,
-      evalInput: evalSourceInput.input,
-      artifacts: [
-        { kind: 'eval-target', skill: 'navigation-skill', path: 'target' },
-        { kind: 'eval-workspace', path: 'workspace' },
-        { kind: 'eval-cases', path: 'cases.json' },
-      ],
-    });
-    const evalReview = await inspectReviewTarget({
-      cwd: root,
-      target,
-      platform: 'codex',
-      scope: 'project',
-      materializations: [evalBinding.bindingPath],
-    });
-    expect(evalReview.skills).toEqual([expect.objectContaining({ state: 'ready' })]);
-    expect(evalReview.issues).not.toContainEqual(expect.objectContaining({
-      code: 'materializationNotSelected',
-      path: evalBinding.bindingPath,
-    }));
     await fs.copy(skillRoot, path.join(firstRoot, 'navigation-skill'));
     const first = await writeInspectionBinding(root, {
       rootDir: firstRoot,

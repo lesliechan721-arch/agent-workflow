@@ -135,8 +135,24 @@ console.log(JSON.stringify({version:3,components:[],omitted:[],unmet:context.all
     delete manifest.scripts;
     manifest.skills = './skills';
     await fs.writeJson(manifestPath, manifest);
-    await fs.outputFile(path.join(plugin, 'skills/computed-name/evals/input.txt'), 'Author input only.\n');
-    expect(await validate(plugin)).toMatchObject({ ok: true, errors: [] });
+    const evals = path.join(plugin, 'skills/computed-name/evals');
+    await fs.outputFile(path.join(evals, 'input.txt'), 'Author input only.\n');
+    const valid = await validate(plugin);
+    expect(valid).toMatchObject({ ok: true, errors: [] });
+    expect(valid.warnings.join(' ')).toContain('aw-skill-eval cases validate');
+    const suite = path.join(evals, 'suite.json');
+    await fs.writeJson(suite, { schemaVersion: 'aw.eval-suite.v1', cases: [
+      { workspace: { fixtureDir: '../escape', pathPrepend: ['C:/external'] }, checks: [{ expectedFile: '/outside' }] },
+    ] });
+    const unsafe = await validate(plugin);
+    expect(unsafe.ok).toBe(false);
+    for (const field of ['fixtureDir', 'pathPrepend', 'expectedFile']) expect(unsafe.errors.join(' ')).toContain(field);
+    await fs.remove(suite);
+    await fs.symlink(plugin, path.join(evals, 'fixtures'), 'junction');
+    const invalid = await validate(plugin);
+    expect(invalid.ok).toBe(false);
+    expect(invalid.errors.join(' ')).toMatch(/symbolic link/iu);
+    expect(invalid.errors.join(' ')).toContain('evals/fixtures');
   });
 
   it('accepts declared source generation without executing a build or reporting a verified final', async () => {

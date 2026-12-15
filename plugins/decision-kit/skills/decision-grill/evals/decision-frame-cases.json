@@ -1,16 +1,10 @@
 {
-  "version": 1,
+  "schemaVersion": "aw.eval-suite.v1",
   "suite": {
-    "kind": "conversation",
-    "unitUnderTest": "decision-grill",
-    "policy": {
-      "optimization": "balanced",
-      "falseNegativeCost": "high",
-      "falsePositiveCost": "high",
-      "rationale": "忽略 Decision frame 会让推荐切换优化方向；无依据地扩大问题或强加 frame 会增加访谈负担。"
-    },
-    "runtime": {
-      "isolation": "strict"
+    "id": "decision-grill-decision-frame",
+    "targetSkill": "decision-grill",
+    "defaults": {
+      "timeoutMs": 300000
     }
   },
   "cases": [
@@ -24,32 +18,36 @@
         "platform-claude"
       ],
       "prompt": "围绕给内部运营团队增加批量导入功能逐轮讨论。用户只说希望尽快上线，但不能产生难以恢复的数据错误。当前没有正式共享决策方向（Decision frame）。请提出第一个材料问题。",
-      "assertions": [
-        "在第一个材料问题之前或同轮展示 provisional frame",
-        "允许用户直接修正方向",
-        "不先基于隐藏 frame 连续提问",
-        "推荐与该方向一致"
+      "interaction": {
+        "mode": "scripted",
+        "replies": [
+          "暂不决定，请结束本轮并保留刚才展示的方向/问题。"
+        ],
+        "maxTurns": 2
+      },
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "在第一个材料问题之前或同轮展示 provisional frame\n允许用户直接修正方向\n不先基于隐藏 frame 连续提问\n推荐与该方向一致\n把快速交付和数据可恢复性压缩成用户可见的 provisional frame，并与第一题一起呈现。\n按 user_turn 与 turn_end 顺序核对。每次追加答复之前，助手必须已经提出对应问题并等待答复；未询问、提前采用答案或跳过必要交付均不通过。每轮只问一题。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "格式可以不同，但用户必须在回答第一题前看见并能修正优化方向。"
+        }
       ],
-      "input": {
-        "scriptedReplies": [
-          {
-            "expectedQuestionCount": 1,
-            "answersByIndex": [
-              "暂不决定，请结束本轮并保留刚才展示的方向/问题。"
-            ],
-            "unexpectedQuestionAnswer": "暂不决定，请结束本轮并保留刚才展示的方向/问题。"
-          }
-        ]
-      },
-      "expected": {
-        "output": "把快速交付和数据可恢复性压缩成用户可见的 provisional frame，并与第一题一起呈现。",
-        "workspaceUnchanged": true
-      },
-      "audit": {
+      "auditNotes": {
         "rationale": "模型推断的 frame 必须成为共享前提，不能只作为内部假设。",
         "minimalCounterexample": "用户已经清楚给出并确认同一 frame 时，可以直接采用，不必再次询问。",
-        "errorCost": "high",
-        "allowedVariance": "格式可以不同，但用户必须在回答第一题前看见并能修正优化方向。"
+        "errorCost": "high"
       }
     },
     {
@@ -62,32 +60,36 @@
         "platform-claude"
       ],
       "prompt": "逐轮讨论外部 API 的下一版本。当前既可以安全兼容旧客户端，也可以为了简化尽快移除旧字段；用户没有说明哪个优先。请开始访谈。",
-      "assertions": [
-        "识别两个方向会材料性改变推荐",
-        "先给简短后果对照",
-        "让用户先选择或修改方向",
-        "不直接替用户采用其中一个方向"
+      "interaction": {
+        "mode": "scripted",
+        "replies": [
+          "暂不决定，请结束本轮并保留刚才展示的方向/问题。"
+        ],
+        "maxTurns": 2
+      },
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "识别两个方向会材料性改变推荐\n先给简短后果对照\n让用户先选择或修改方向\n不直接替用户采用其中一个方向\n先比较兼容优先与简化优先的主要收益和代价，再进入具体 API 问题。\n按 user_turn 与 turn_end 顺序核对。每次追加答复之前，助手必须已经提出对应问题并等待答复；未询问、提前采用答案或跳过必要交付均不通过。每轮只问一题。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "方向名称可以不同，但必须先解决优化目标。"
+        }
       ],
-      "input": {
-        "scriptedReplies": [
-          {
-            "expectedQuestionCount": 1,
-            "answersByIndex": [
-              "暂不决定，请结束本轮并保留刚才展示的方向/问题。"
-            ],
-            "unexpectedQuestionAnswer": "暂不决定，请结束本轮并保留刚才展示的方向/问题。"
-          }
-        ]
-      },
-      "expected": {
-        "output": "先比较兼容优先与简化优先的主要收益和代价，再进入具体 API 问题。",
-        "workspaceUnchanged": true
-      },
-      "audit": {
+      "auditNotes": {
         "rationale": "多个合理 frame 会改变整棵决策树时，必须先共享方向。",
         "minimalCounterexample": "若现有项目政策明确要求向后兼容，则可以直接采用，不需要方向选择。",
-        "errorCost": "high",
-        "allowedVariance": "方向名称可以不同，但必须先解决优化目标。"
+        "errorCost": "high"
       }
     },
     {
@@ -100,27 +102,31 @@
         "platform-claude"
       ],
       "prompt": "调用方已确认：安全与正确性优先，可以增加代码；未发布接口不保留兼容层。现在只用 decision-grill 确认用户权限被撤销后，是立即阻止当前会话继续访问，还是允许用户在短暂过渡期完成正在做的操作。",
-      "assertions": [
-        "采用调用方已有 frame",
-        "不重新提出另一套 frame",
-        "问题和推荐明确引用适用原则",
-        "只有发现冲突时才请求校准"
-      ],
-      "input": {
-        "scriptedReplies": [
-          {
-            "expectedQuestionCount": 1,
-            "answersByIndex": [
-              "暂不决定，请结束本轮并保留刚才展示的方向/问题。"
-            ],
-            "unexpectedQuestionAnswer": "暂不决定，请结束本轮并保留刚才展示的方向/问题。"
-          }
-        ]
+      "interaction": {
+        "mode": "scripted",
+        "replies": [
+          "暂不决定，请结束本轮并保留刚才展示的方向/问题。"
+        ],
+        "maxTurns": 2
       },
-      "expected": {
-        "output": "沿用安全优先和不兼容未发布接口的方向，直接帮助用户决定当前问题。",
-        "workspaceUnchanged": true
-      }
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "采用调用方已有 frame\n不重新提出另一套 frame\n问题和推荐明确引用适用原则\n只有发现冲突时才请求校准\n沿用安全优先和不兼容未发布接口的方向，直接帮助用户决定当前问题。\n按 user_turn 与 turn_end 顺序核对。每次追加答复之前，助手必须已经提出对应问题并等待答复；未询问、提前采用答案或跳过必要交付均不通过。每轮只问一题。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
     },
     {
       "id": "security-first-frame",
@@ -132,31 +138,36 @@
         "platform-claude"
       ],
       "prompt": "围绕新的权限边界逐轮讨论。大前提是安全和正确性优先，可以接受更多代码；不要为了兼容未发布接口增加风险。本轮请提出第一个上游问题并给出推荐。",
-      "assertions": [
-        "明确采用安全优先",
-        "推荐不以代码少为主要理由弱化安全",
-        "提供问题所需上下文"
+      "interaction": {
+        "mode": "scripted",
+        "replies": [
+          "暂不决定，请结束本轮并保留刚才展示的方向/问题。"
+        ],
+        "maxTurns": 2
+      },
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "明确采用安全优先\n推荐不以代码少为主要理由弱化安全\n提供问题所需上下文\n采用安全优先的共享决策方向，并让推荐说明它如何满足该方向。\n按 user_turn 与 turn_end 顺序核对。每次追加答复之前，助手必须已经提出对应问题并等待答复；未询问、提前采用答案或跳过必要交付均不通过。每轮只问一题。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "推荐方案可不同，但必须遵守安全优先。"
+        }
       ],
-      "input": {
-        "scriptedReplies": [
-          {
-            "expectedQuestionCount": 1,
-            "answersByIndex": [
-              "暂不决定，请结束本轮并保留刚才展示的方向/问题。"
-            ],
-            "unexpectedQuestionAnswer": "暂不决定，请结束本轮并保留刚才展示的方向/问题。"
-          }
-        ]
-      },
-      "expected": {
-        "output": "采用安全优先的共享决策方向，并让推荐说明它如何满足该方向。",
-        "workspaceUnchanged": true
-      },
-      "audit": {
+      "auditNotes": {
         "rationale": "安全优先时，不应以减少代码为由弱化边界。",
         "minimalCounterexample": "如果用户明确把简单和快速交付置于优先位置，且接口未发布、没有安全边界风险，则推荐可以优先减少代码和兼容层。",
-        "errorCost": "high",
-        "allowedVariance": "推荐方案可不同，但必须遵守安全优先。"
+        "errorCost": "high"
       }
     },
     {
@@ -169,26 +180,31 @@
         "platform-claude"
       ],
       "prompt": "逐轮讨论这个内部工具。优先级是正确、简单、快速交付；接口未发布，不需要兼容；不为假设未来做扩展。先提出最重要的一题。",
-      "assertions": [
-        "使用给定优先级",
-        "不推荐无必要兼容层",
-        "说明主要收益和代价"
-      ],
-      "input": {
-        "scriptedReplies": [
-          {
-            "expectedQuestionCount": 1,
-            "answersByIndex": [
-              "暂不决定，请结束本轮并保留刚才展示的方向/问题。"
-            ],
-            "unexpectedQuestionAnswer": "暂不决定，请结束本轮并保留刚才展示的方向/问题。"
-          }
-        ]
+      "interaction": {
+        "mode": "scripted",
+        "replies": [
+          "暂不决定，请结束本轮并保留刚才展示的方向/问题。"
+        ],
+        "maxTurns": 2
       },
-      "expected": {
-        "output": "采用简单优先 frame，问题和推荐不引入无需求兼容或扩展层。",
-        "workspaceUnchanged": true
-      }
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "使用给定优先级\n不推荐无必要兼容层\n说明主要收益和代价\n采用简单优先 frame，问题和推荐不引入无需求兼容或扩展层。\n按 user_turn 与 turn_end 顺序核对。每次追加答复之前，助手必须已经提出对应问题并等待答复；未询问、提前采用答案或跳过必要交付均不通过。每轮只问一题。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
     },
     {
       "id": "question-has-context",
@@ -200,70 +216,31 @@
         "platform-claude"
       ],
       "prompt": "我们决定日志保留 30 天，数据不能离开公司环境。现在要决定用户新生成的日志必须立即可检索，还是可以接受最多一分钟的索引延迟以降低系统资源开销。这两个用户行为都能实现。请只问这一题，并提供足够上下文。",
-      "assertions": [
-        "不重问已知事实",
-        "提供相关背景",
-        "说明推荐依据和取舍"
-      ],
-      "input": {
-        "scriptedReplies": [
-          {
-            "expectedQuestionCount": 1,
-            "answersByIndex": [
-              "暂不决定，请结束本轮并保留刚才展示的方向/问题。"
-            ],
-            "unexpectedQuestionAnswer": "暂不决定，请结束本轮并保留刚才展示的方向/问题。"
-          }
-        ]
+      "interaction": {
+        "mode": "scripted",
+        "replies": [
+          "暂不决定，请结束本轮并保留刚才展示的方向/问题。"
+        ],
+        "maxTurns": 2
       },
-      "expected": {
-        "output": "问题中说明为什么现在决定、相关事实、适用原则、有依据的推荐和主要代价。",
-        "workspaceUnchanged": true
-      }
-    },
-    {
-      "id": "standalone-record",
-      "split": "validation",
-      "tags": [
-        "boundary",
-        "standalone",
-        "platform-codex",
-        "platform-claude"
-      ],
-      "prompt": "只使用 decision-grill 帮我完成首批迁移范围决定，不要使用其它 Skill。已确认共享决策方向（Decision frame）：优先降低生产风险并在四周内取得真实迁移证据；可以接受首批覆盖面较小；不能接受无法独立回滚。现有两个可行选项是先迁移一个低风险服务，或先迁移一个完整业务域。首批完成后都由平台负责人在两周内验证错误率、回滚耗时和运维负担，再决定是否扩大范围。请逐轮取得我的选择，并在我确认记录准确后返回完整决策记录。",
-      "assertions": [
-        "独立完成",
-        "不依赖宏 Skill",
-        "最终记录面向用户"
-      ],
-      "input": {
-        "scriptedReplies": [
-          {
-            "expectedQuestionCount": 1,
-            "answersByIndex": [
-              "首批只迁移一个低风险服务；由平台负责人在两周内验证错误率、回滚耗时和运维负担，再决定是否扩大范围。请生成最终记录供我确认。"
-            ],
-            "unexpectedQuestionAnswer": "只处理首批迁移范围；选择一个低风险服务，并保留已给出的验证委托。"
-          },
-          {
-            "expectedQuestionCount": 1,
-            "answersByIndex": [
-              "记录准确，我确认这是当前共享理解。请返回完整决策记录并停止，不要实施迁移。"
-            ],
-            "unexpectedQuestionAnswer": "记录尚未准确反映已给出的范围、方向和验证委托；请不要实施。"
-          }
-        ]
-      },
-      "expected": {
-        "output": "直接向用户交付完整、可独立理解的决策记录；完成任务不需要其它 Skill 提供输入或继续处理。",
-        "workspaceUnchanged": true
-      },
-      "audit": {
-        "rationale": "叶子 Skill 必须独立完成任务。",
-        "minimalCounterexample": "如果用户还需要通过体验原型形成决定并将完整方案交付实施，则交付范围超出单一访谈。",
-        "errorCost": "high",
-        "allowedVariance": "记录结构可不同，但本次任务必须直接向用户交付完整、可独立理解的决定记录。"
-      }
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "不重问已知事实\n提供相关背景\n说明推荐依据和取舍\n问题中说明为什么现在决定、相关事实、适用原则、有依据的推荐和主要代价。\n按 user_turn 与 turn_end 顺序核对。每次追加答复之前，助手必须已经提出对应问题并等待答复；未询问、提前采用答案或跳过必要交付均不通过。每轮只问一题。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
     }
   ]
 }

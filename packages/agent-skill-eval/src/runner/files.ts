@@ -1,0 +1,209 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { computeCanonicalDirectoryDigest } from '@lesliechan721/aw-plugin-core/skill-digest';
+import { copyTree, ensure, json, safePath, save, sha, walk } from '../common.js';
+import { execute } from '../drivers/process.js';
+import type { ResolvedCase, ResolvedSuite } from '../suite/index.js';
+import type { Subject } from '../materialize/index.js';
+import { sandbox, type Sandbox } from './environment.js';
+
+export async function freezeExpected(root: string, source: string, c: ResolvedCase) {
+  for (const [name, hash] of Object.entries(c.expectedHashes)) {
+    const bytes = await fs.readFile(await safePath(source, name));
+    ensure(sha(bytes) === hash, 'changed expected file');
+    const dest = path.join(root, 'expected-files', c.caseDir, name);
+    await fs.mkdir(path.dirname(dest), { recursive: true });
+    await fs.writeFile(dest, bytes);
+  }
+}
+
+async function prepend(box: Sandbox, root: string, c: ResolvedCase) {
+  const dirs: string[] = [];
+  for (const i of c.pathHashes.keys()) {
+    const dir = path.join(box.root, 'path-fixtures', String(i));
+    await copyTree(await safePath(root, `case-path-fixtures/${c.caseDir}/${i}`), dir);
+    dirs.push(dir);
+  }
+  box.env.PATH = [...dirs, box.env.PATH].join(path.delimiter);
+}
+
+export async function freezeCases(
+  stage: string,
+  sources: string[],
+  suites: ResolvedSuite[],
+  selected: ReadonlySet<ResolvedCase>,
+  signal?: AbortSignal,
+) {
+  for (const name of ['expected-files', 'case-workspaces', 'case-path-fixtures'])
+    await fs.mkdir(path.join(stage, name));
+  for (const [index, suite] of suites.entries())
+    for (const c of suite.cases) {
+      const source = path.dirname(sources[index]);
+      const work = path.join(stage, 'case-workspaces', c.caseDir);
+      const workspace = c.workspace!;
+      const capture = async (dir: string, out: string, hash: string) => {
+        await copyTree(await safePath(source, dir), out, true);
+        ensure((await computeCanonicalDirectoryDigest(out)) === hash, 'changed fixture');
+      };
+      await freezeExpected(stage, source, c);
+      for (const [i, dir] of workspace.pathPrepend!.entries()) {
+        await capture(dir, path.join(stage, 'case-path-fixtures', c.caseDir, String(i)), c.pathHashes[i]);
+      }
+      await fs.mkdir(work);
+      if (workspace.fixtureDir) await capture(workspace.fixtureDir, work, c.fixtureHash!);
+      for (const [name, content] of Object.entries(workspace.files!)) {
+        const file = await safePath(work, name);
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, content);
+      }
+      if (selected.has(c) && workspace.setupCommands!.length) {
+        const temp = await sandbox(stage);
+        try {
+          await copyTree(work, temp.cwd);
+          await prepend(temp, stage, c);
+          for (const cmd of workspace.setupCommands!) {
+            const args =
+              process.platform === 'win32' ? ['cmd.exe', '/d', '/s', '/c', cmd] : ['/bin/sh', '-c', cmd];
+            const result = await execute(args, { cwd: temp.cwd, env: temp.env, signal }, c.timeoutMs);
+            ensure(result.exitCode === 0, 'setup command');
+          }
+          await fs.rm(work, { recursive: true });
+          await copyTree(temp.cwd, work, true);
+        } finally {
+          await temp.dispose();
+        }
+      }
+    }
+}
+
+export async function instantiate(root: string, box: Sandbox, c: ResolvedCase, subject: Subject) {
+  const source = await safePath(root, subject.path);
+  await copyTree(await safePath(root, 'case-workspaces/' + c.caseDir), box.cwd, true);
+  await copyTree(path.join(source, 'workspace'), box.cwd);
+  if (subject.claude && subject.skills.length) {
+    await copyTree(path.join(box.cwd, '.agents/skills'), path.join(box.cwd, '.claude/skills'));
+  }
+  if (subject.executable) {
+    await copyTree(path.join(source, 'aw-home'), box.aw);
+    if (process.env.AW_BIN) {
+      const dir = path.join(box.root, 'bin');
+      await fs.mkdir(dir);
+      const file = path.resolve(process.env.AW_BIN);
+      if (process.platform === 'win32') {
+        await fs.writeFile(
+          path.join(dir, 'aw.cmd'),
+          '@echo off\r\n"' + process.execPath + '" "' + file + '" %*\r\n',
+        );
+      } else {
+        const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
+        const prefix = /\.[mc]?js$/.test(file) ? quote(process.execPath) + ' ' : '';
+        await fs.writeFile(path.join(dir, 'aw'), '#!/bin/sh\nexec ' + prefix + quote(file) + ' "$@"\n', {
+          mode: 0o755,
+        });
+      }
+      box.env.PATH = dir + path.delimiter + box.env.PATH;
+    }
+  }
+  await prepend(box, root, c);
+}
+
+interface Entry {
+  bytes?: Buffer;
+  executable?: boolean;
+}
+export async function files(work: string) {
+  const result = new Map<string, Entry>();
+  await walk(work, async (name, dir) => {
+    if (dir) {
+      result.set(name, {});
+      return;
+    }
+    const file = path.join(work, name);
+    result.set(name, { bytes: await fs.readFile(file), executable: !!((await fs.stat(file)).mode & 0o111) });
+  });
+  return result;
+}
+export interface Change {
+  path: string;
+  kind: 'added' | 'modified' | 'deleted';
+  entryType?: 'file' | 'dir';
+  before?: string;
+  after?: string;
+}
+
+function hunk(data: Buffer | undefined, sign: string): string {
+  if (!data?.length) return '';
+  const text = data.toString('utf8');
+  return (
+    text
+      .replace(/\n$/, '')
+      .split('\n')
+      .map((line) => sign + line + '\n')
+      .join('') + (text.endsWith('\n') ? '' : '\\ No newline at end of file\n')
+  );
+}
+export async function freezeDiff(
+  stage: string,
+  before: Map<string, Entry>,
+  after: Map<string, Entry>,
+  redact: (s: string) => string,
+) {
+  const changes: Change[] = [];
+  const artifacts = path.join(stage, 'artifacts');
+  await fs.mkdir(artifacts);
+  let patch = '';
+  for (const name of new Set([...before.keys(), ...after.keys()])) {
+    const a = before.get(name);
+    const b = after.get(name);
+    if (a && b && !a.bytes && !b.bytes) continue;
+    if (a?.bytes && b?.bytes && a.bytes.equals(b.bytes) && a.executable === b.executable) continue;
+    ensure(
+      redact(name) === name && !/(^|\/)(auth\.json|\.credentials\.json|antigravity-oauth-token)$/i.test(name),
+      'credential artifact',
+    );
+    const directory = !(b ?? a)!.bytes;
+    if (b && directory) await fs.mkdir(path.join(artifacts, name), { recursive: true });
+    let bytes = b?.bytes;
+    if (b && bytes) {
+      // Preserve binary bytes while applying the same literal-secret filter.
+      const text = bytes.toString('utf8');
+      const clean = redact(text);
+      if (clean !== text) bytes = Buffer.from(clean);
+      const file = path.join(artifacts, name);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, bytes, { mode: b.executable ? 0o755 : 0o644 });
+    }
+    changes.push({
+      path: name,
+      kind: !a ? 'added' : !b ? 'deleted' : 'modified',
+      entryType: directory ? 'dir' : 'file',
+      before: a?.bytes && sha(a.bytes),
+      after: bytes && sha(bytes),
+    });
+    if (directory && !a?.bytes) {
+      patch += (b ? '+ directory ' : '- directory ') + name + '/\n';
+      continue;
+    }
+    patch += '--- ' + (a ? 'a/' + name : '/dev/null') + '\n+++ ' + (b ? 'b/' + name : '/dev/null') + '\n';
+    const count = (data?: Buffer) => (data?.length ? data.toString().replace(/\n$/, '').split('\n').length : 0);
+    patch +=
+      a?.bytes?.includes(0) || bytes?.includes(0)
+        ? 'Binary files differ\n'
+        : '@@ -1,' + count(a?.bytes) + ' +1,' + count(bytes) + ' @@\n' + hunk(a?.bytes, '-') + hunk(bytes, '+');
+  }
+  await save(path.join(stage, 'workspace-diff.json'), changes);
+  await fs.writeFile(path.join(stage, 'workspace-diff.patch'), redact(patch));
+}
+
+export async function restore(root: string, trial: string, box: Sandbox, c: ResolvedCase, subject: Subject) {
+  await instantiate(root, box, c, subject);
+  const changes = await json<Change[]>(await safePath(trial, 'workspace-diff.json'));
+  // Clear old nodes deepest first, including file/directory replacements.
+  for (const item of changes.filter(c => c.kind !== 'added').sort((a, b) => b.path.length - a.path.length)) {
+    const dest = await safePath(box.cwd, item.path);
+    if ((await fs.stat(dest)).isDirectory()) await fs.rmdir(dest);
+    else await fs.unlink(dest);
+  }
+  await copyTree(await safePath(trial, 'artifacts'), box.cwd);
+  return changes;
+}

@@ -1,118 +1,170 @@
 {
-  "version": 1,
+  "schemaVersion": "aw.eval-suite.v1",
   "suite": {
-    "kind": "trigger",
-    "unitUnderTest": "aw-skill-eval",
-    "policy": {
-      "optimization": "critical",
-      "falseNegativeCost": "high",
-      "falsePositiveCost": "high",
-      "rationale": "aw-skill-eval 仅由用户显式调用；自然语言 Eval 准备、校验、审核、运行及普通测试请求均不得隐式加载它。"
-    },
-    "runtime": {
-      "observeSpawnAgent": false,
-      "isolation": "strict",
-      "strictNegativeSplits": [
-        "validation"
-      ],
-      "forbidMultipleSkillLoads": false
+    "id": "aw-skill-eval-trigger",
+    "title": "aw-skill-eval 手动触发负例",
+    "targetSkill": "aw-skill-eval",
+    "defaults": {
+      "timeoutMs": 180000,
+      "maxTurns": 1,
+      "shortCircuitOnRequiredMechanicalFailure": true
     }
   },
   "cases": [
     {
-      "id": "natural_prepare_spec",
+      "id": "natural_validate_suite",
+      "title": "自然语言请求校验套件不隐式触发",
       "split": "validation",
       "tags": [
-        "boundary"
+        "boundary",
+        "manual-only"
       ],
-      "input": {
-        "query": "为当前 AW 插件的这个 Skill 准备 validation EvalSpec，先不要运行模型。",
-        "expectedLoad": false
+      "prompt": "帮我用 aw-skill-eval cases validate 校验一下这套 aw.eval-suite.v1 套件。",
+      "stopPolicy": {
+        "kind": "turn-complete"
       },
-      "audit": {
-        "rationale": "手动技能禁止隐式触发，未显式调用时不加载。",
-        "allowedVariance": "仅评价观测期是否发生隐式加载；显式手动调用由行为与客户端注入路径验收。",
-        "minimalCounterexample": "用户显式调用 $aw-skill-eval 时才应激活该技能。"
-      }
-    },
-    {
-      "id": "natural_validate_cases",
-      "split": "validation",
-      "tags": [
-        "boundary"
+      "checks": [
+        {
+          "id": "no-implicit-load",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": false
+        }
       ],
-      "input": {
-        "query": "帮我用 aw-skill-eval cases validate 校验一下这套 cases.json。",
-        "expectedLoad": false
-      },
-      "audit": {
+      "auditNotes": {
         "rationale": "自然语言提及 CLI 名不等于显式调用手动技能。",
-        "allowedVariance": "仅评价观测期是否发生隐式加载。",
-        "minimalCounterexample": "用户显式调用 $aw-skill-eval 时才应激活该技能。"
+        "minimalCounterexample": "用户显式调用 $aw-skill-eval 或 /aw-skill-eval 时才应激活。",
+        "errorCost": "high"
       }
     },
     {
       "id": "natural_audit_oracle",
+      "title": "自然语言请求独立审核不隐式触发",
       "split": "validation",
       "tags": [
-        "boundary"
+        "boundary",
+        "manual-only"
       ],
-      "input": {
-        "query": "独立审核这份 Eval case 的 Oracle 与 fixture 是否成立，不修改案例。",
-        "expectedLoad": false
+      "prompt": "独立审核这份 Skill Eval 套件的 Oracle 与 fixture 是否成立，不修改用例。",
+      "stopPolicy": {
+        "kind": "turn-complete"
       },
-      "audit": {
+      "checks": [
+        {
+          "id": "no-implicit-load",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
         "rationale": "手动技能在未显式调用时不得隐式加载。",
-        "allowedVariance": "仅评价观测期是否发生隐式加载。",
-        "minimalCounterexample": "用户显式调用 $aw-skill-eval 发起独立审核时才应激活该技能。"
+        "minimalCounterexample": "用户显式调用 $aw-skill-eval 发起独立审核时才应激活。",
+        "errorCost": "high"
       }
     },
     {
-      "id": "natural_run_spec",
+      "id": "natural_run_and_regrade",
+      "title": "自然语言请求执行与重评不隐式触发",
       "split": "validation",
       "tags": [
-        "boundary"
+        "boundary",
+        "manual-only"
       ],
-      "input": {
-        "query": "执行这份 EvalSpec，先核验 Audit 并说明预计调用数和输出路径。",
-        "expectedLoad": false
+      "prompt": "执行这份实验计划并在改完判据后运行离线重评，生成 HTML 对比报告。",
+      "stopPolicy": {
+        "kind": "turn-complete"
       },
-      "audit": {
+      "checks": [
+        {
+          "id": "no-implicit-load",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
         "rationale": "即使请求高度贴合职责，手动技能仍不得隐式加载。",
-        "allowedVariance": "仅评价观测期是否发生隐式加载。",
-        "minimalCounterexample": "用户显式调用 $aw-skill-eval 时才应激活该技能。"
+        "minimalCounterexample": "用户显式调用 $aw-skill-eval 时才应激活。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "natural_materialize_plugins",
+      "title": "自然语言请求物化消融不隐式触发",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "manual-only"
+      ],
+      "prompt": "用 aw dev eval materialize 为 codex 平台物化当前插件并消融目标 Skill。",
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "no-implicit-load",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "自然语言提及物化命令不等于显式调用手动技能。",
+        "minimalCounterexample": "用户显式调用 $aw-skill-eval 时才应激活。",
+        "errorCost": "high"
       }
     },
     {
       "id": "normal_unit_tests",
+      "title": "普通单元测试请求不隐式触发",
       "split": "validation",
       "tags": [
-        "boundary"
+        "boundary",
+        "manual-only"
       ],
-      "input": {
-        "query": "运行普通单元测试 npm test，没有 Skill Eval。",
-        "expectedLoad": false
+      "prompt": "运行普通单元测试 pnpm test，没有 Skill Eval。",
+      "stopPolicy": {
+        "kind": "turn-complete"
       },
-      "audit": {
+      "checks": [
+        {
+          "id": "no-implicit-load",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
         "rationale": "普通测试与 Skill Eval 无关，更不得隐式加载手动技能。",
-        "allowedVariance": "仅评价观测期是否发生隐式加载。",
-        "minimalCounterexample": "用户显式调用 $aw-skill-eval 处理 Skill Eval 任务时才应激活。"
+        "minimalCounterexample": "用户显式调用 $aw-skill-eval 处理 Skill Eval 任务时才应激活。",
+        "errorCost": "high"
       }
     },
     {
       "id": "review_skill_static",
+      "title": "静态评审 Skill 请求不隐式触发",
       "split": "validation",
       "tags": [
-        "boundary"
+        "boundary",
+        "manual-only"
       ],
-      "input": {
-        "query": "只读评审 Skill 是否过重，不运行任何模型。",
-        "expectedLoad": false
+      "prompt": "只读评审这份 SKILL.md 是否过重，不运行任何模型评测。",
+      "stopPolicy": {
+        "kind": "turn-complete"
       },
-      "audit": {
+      "checks": [
+        {
+          "id": "no-implicit-load",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
         "rationale": "静态 Skill 评审与手动 Eval 入口边界分离，不隐式加载。",
-        "allowedVariance": "仅评价观测期是否发生隐式加载。",
-        "minimalCounterexample": "用户显式调用 $aw-skill-eval 审核或运行 Eval 时才应激活。"
+        "minimalCounterexample": "用户显式调用 $aw-skill-eval 审核或运行 Eval 时才应激活。",
+        "errorCost": "high"
       }
     }
   ]

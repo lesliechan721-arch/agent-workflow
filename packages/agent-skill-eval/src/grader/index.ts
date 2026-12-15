@@ -1,0 +1,214 @@
+import path from 'node:path';
+import fs from 'node:fs/promises';
+import { digest, ensure, EvalError, json, noLinks, publish, safePath, save, segment } from '../common.js';
+import { selectedCases, type Plan } from '../plan/index.js';
+import type { EvalAgentRef } from '../types.js';
+import { loadSuites, type ResolvedCase, type ResolvedSuite } from '../suite/index.js';
+import type { TrialRef } from '../runner/trial.js';
+import { freezeExpected, restore } from '../runner/files.js';
+import { sandbox } from '../runner/environment.js';
+import { checkResult, commandCheck, eventCheck, fileCheck } from './mechanical.js';
+import { judge } from './judge.js';
+import {
+  trialStatus,
+  type CheckResult,
+  type Event,
+  type GradedTrial,
+  type Outcome,
+  type TrialMeta,
+} from './results.js';
+import { summarize, type Summary } from '../metrics/index.js';
+
+export interface GradeOptions {
+  suite?: string[];
+  gradeId?: string;
+  judge?: EvalAgentRef;
+  allowPartial?: boolean;
+  allowUnrestrictedJudge?: boolean;
+  signal?: AbortSignal;
+}
+export interface Grade {
+  gradeId: string;
+  createdAt: string;
+  summary: Summary;
+  cells: Record<string, Summary>;
+  trials: GradedTrial[];
+  cases: { caseKey: string; title: string; prompt: string; split?: string; tags?: string[] }[];
+}
+
+async function gradeTrial(
+  root: string,
+  expected: string,
+  c: ResolvedCase,
+  ref: TrialRef,
+  plan: Plan,
+  opts: GradeOptions,
+): Promise<GradedTrial> {
+  const { caseKey, cellId, attempt, trialPath } = ref;
+  const trial = await safePath(root, trialPath);
+  const meta = await json<TrialMeta>(await safePath(trial, 'trial-meta.json'));
+  ensure(
+    meta.caseKey === caseKey &&
+      meta.cellId === cellId &&
+      meta.attempt === attempt &&
+      meta.caseExecutionDigest === c.caseExecutionDigest &&
+      meta.subjectMaterializationDigest === ref.subject.materializationDigest,
+    'trial identity',
+  );
+  const checks: CheckResult[] = [];
+  const base = { caseKey, cellId, attempt, trialPath, meta, checks, gradingDigest: c.gradingDigest };
+  if (meta.status !== 'completed')
+    return { ...base, status: 'error', code: meta.diagnostics[0] ?? 'executionFailed' };
+  const live = await json<CheckResult[]>(await safePath(trial, 'live-checks.json'));
+  const events: Event[] = (await fs.readFile(await safePath(trial, 'trajectory.jsonl'), 'utf8'))
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  const box = await sandbox(root);
+  try {
+    const changes = await restore(root, trial, box, c, ref.subject);
+    for (const x of c.checks) {
+      if (x.kind === 'judge-rubric') continue;
+      let result: Outcome;
+      try {
+        if (x.kind === 'command') {
+          if (x.runOnFrozenSnapshot) {
+            const replay = await sandbox(root);
+            try {
+              await restore(root, trial, replay, c, ref.subject);
+              result = await commandCheck(
+                x,
+                { cwd: replay.cwd, env: replay.env, signal: opts.signal },
+                c.timeoutMs,
+              );
+            } finally {
+              await replay.dispose();
+            }
+          } else {
+            result = live.find((item) => item.id === x.id && item.checkDigest === digest(x)) ?? {
+              status: 'unscored',
+              code: 'liveCheckModifiedCannotReplay',
+            };
+          }
+        } else if (x.kind === 'trigger-loaded' || x.kind === 'tool-trace') result = eventCheck(x, events, meta);
+        else result = await fileCheck(x, box.cwd, path.join(expected, 'expected-files', c.caseDir), changes);
+      } catch {
+        result = { status: 'error', code: 'mechanicalCheckFailed' };
+      }
+      checks.push(checkResult(x, result));
+    }
+    const skip =
+      c.gradingPolicy?.shortCircuitOnRequiredMechanicalFailure !== false &&
+      checks.some((x) => x.required && x.status === 'fail');
+    for (const x of c.checks)
+      if (x.kind === 'judge-rubric') {
+        const outcome: Outcome = skip
+          ? { status: 'skipped-short-circuit' }
+          : await judge(x, opts.judge ?? x.judge ?? plan.grader?.defaultJudge, {
+              root,
+              trial,
+              work: box.cwd,
+              checks,
+              events,
+              timeoutMs: c.timeoutMs,
+              signal: opts.signal,
+              allow: opts.allowUnrestrictedJudge ?? plan.grader?.allowUnrestrictedJudge,
+            });
+        checks.push(checkResult(x, outcome));
+      }
+    return { ...base, status: trialStatus(checks) };
+  } finally {
+    await box.dispose();
+  }
+}
+
+export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<Grade> {
+  const root = path.resolve(runDir);
+  await noLinks(root);
+  const gradeId = segment(opts.gradeId ?? 'grade-' + Date.now());
+  const plan = await json<Plan>(await safePath(root, 'plan.snapshot.json'));
+  const original = await json<ResolvedSuite[]>(await safePath(root, 'suites.snapshot.json'));
+  const index = await json<TrialRef[]>(await safePath(root, 'trials.json'));
+  for (const ref of index) {
+    segment(ref.cellId);
+    ensure(Number.isSafeInteger(ref.attempt) && ref.attempt > 0, 'trial attempt');
+  }
+  const suites = opts.suite ? await loadSuites(opts.suite, plan.timeoutMs) : original;
+  const old = new Map(selectedCases(original, plan.filter).map((c) => [c.caseKey, c] as const));
+  const cases = selectedCases(suites, plan.filter);
+  const modified = new Set(
+    cases
+      .filter((c) => old.has(c.caseKey) && old.get(c.caseKey)!.caseExecutionDigest !== c.caseExecutionDigest)
+      .map((c) => c.caseKey),
+  );
+  if (modified.size && !opts.allowPartial) throw new EvalError('caseExecutionModified', [...modified].join(', '));
+  const rows: GradedTrial[] = [];
+  let grade: Grade;
+  await publish(path.join(root, 'grades', gradeId), async (stage) => {
+    if (opts.suite) {
+      await save(path.join(stage, 'suites.snapshot.json'), suites);
+      for (const [i, s] of suites.entries())
+        for (const c of s.cases) await freezeExpected(stage, path.dirname(opts.suite[i]), c);
+    }
+    for (const c of cases) {
+      const refs = index.filter((ref) => ref.caseKey === c.caseKey);
+      const applicable = plan.cells.filter(
+        (cell) => !c.applicableVariants || c.applicableVariants.includes(cell.variant),
+      );
+      if (!refs.length && !old.has(c.caseKey)) {
+        for (const cell of applicable)
+          rows.push({
+            caseKey: c.caseKey,
+            cellId: cell.id,
+            attempt: null,
+            gradingDigest: c.gradingDigest,
+            status: 'unscored',
+            code: 'missingFrozenTrial',
+            checks: [],
+          });
+      }
+      for (const ref of refs) {
+        if (!applicable.some((cell) => cell.id === ref.cellId)) continue;
+        if (modified.has(c.caseKey)) {
+          rows.push({
+            caseKey: c.caseKey,
+            cellId: ref.cellId,
+            attempt: ref.attempt,
+            trialPath: ref.trialPath,
+            gradingDigest: c.gradingDigest,
+            status: 'unscored',
+            code: 'caseExecutionModified',
+            checks: [],
+          });
+        } else rows.push(await gradeTrial(root, opts.suite ? stage : root, c, ref, plan, opts));
+      }
+    }
+    grade = {
+      gradeId,
+      createdAt: new Date().toISOString(),
+      summary: summarize(rows, plan.trials),
+      cells: Object.fromEntries(
+        plan.cells.map((cell) => [
+          cell.id,
+          summarize(
+            rows.filter((r) => r.cellId === cell.id),
+            plan.trials,
+          ),
+        ]),
+      ),
+      trials: rows,
+      cases: cases
+        .filter((c) => rows.some((r) => r.caseKey === c.caseKey))
+        .map((c) => ({
+          caseKey: c.caseKey,
+          title: c.title ?? c.id,
+          prompt: c.prompt,
+          split: c.split,
+          tags: c.tags,
+        })),
+    };
+    await save(path.join(stage, 'summary.json'), { gradeId, ...grade.summary, cells: grade.cells });
+    await save(path.join(stage, 'grade.json'), grade);
+  });
+  return grade!;
+}

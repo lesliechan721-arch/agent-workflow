@@ -127,9 +127,8 @@ describe('build smoke', () => {
       'SKILL.md',
       'agents/openai.yaml',
       'aw-plugin-requirements.json',
-      'assets/eval-audit-template.json',
       'references/audit-and-triage.md',
-      'references/aw-eval-profile.md',
+      'references/suite-and-plan.md',
       'references/execution-and-safety.md',
     ]));
     expect(() => assertCompatibleRuntimeVersion({
@@ -288,8 +287,9 @@ describe('build smoke', () => {
         });
     } else {
       for (const target of [
-        'agent-skill-eval',
+        'process-runtime',
         'plugin-core',
+        'agent-skill-eval',
         'cli-typescript',
         'plugin-bundle',
       ]) {

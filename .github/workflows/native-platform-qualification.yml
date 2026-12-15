@@ -68,7 +68,7 @@ jobs:
         shell: bash
         run: |
           node scripts/qualification/native-platforms.mjs --write-candidate "$RUNNER_TEMP/candidate.json" --source-sha "$GITHUB_SHA"
-          tar -czf "$RUNNER_TEMP/native-candidate.tgz" packages/cli/dist packages/cli/plugins-dist packages/plugin-core/dist packages/plugin-core/schemas packages/agent-skill-eval/dist
+          tar -czf "$RUNNER_TEMP/native-candidate.tgz" packages/cli/dist packages/cli/plugins-dist packages/plugin-core/dist packages/plugin-core/schemas
       - uses: actions/upload-artifact@v4
         with:
           name: native-qualification-candidate

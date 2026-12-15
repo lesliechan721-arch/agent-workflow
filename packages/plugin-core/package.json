@@ -32,6 +32,14 @@
       "types": "./dist/fs-entries.d.ts",
       "import": "./dist/fs-entries.js"
     },
+    "./sensitive-config": {
+      "types": "./dist/sensitive-config.d.ts",
+      "import": "./dist/sensitive-config.js"
+    },
+    "./skill-digest": {
+      "types": "./dist/skill-digest.d.ts",
+      "import": "./dist/skill-digest.js"
+    },
     "./schemas/plugin-manifest-v4.json": "./schemas/plugin-manifest-v4.json",
     "./schemas/platform-components.json": "./schemas/platform-components.json",
     "./schemas/platform-component-plan-v3.json": "./schemas/platform-component-plan-v3.json",

@@ -225,7 +225,7 @@ async function runProjectSetupFixture(t, initializeProject) {
   const reportPath = path.join(context.root, 'report.json');
   const candidateRoot = path.join(context.root, 'build');
   for (const directory of ['packages/cli/dist', 'packages/cli/plugins-dist', 'packages/plugin-core/dist',
-    'packages/plugin-core/schemas', 'packages/agent-skill-eval/dist', 'scripts/qualification']) {
+    'packages/plugin-core/schemas', 'packages/cli/dist/process-runtime', 'scripts/qualification']) {
     await fs.mkdir(path.join(candidateRoot, directory), { recursive: true });
   }
   await fs.writeFile(path.join(candidateRoot, 'packages/cli/dist/index.js'), '// controlled candidate');

@@ -12,7 +12,6 @@ import {
   MIN_CODEX_SHORT_DESCRIPTION_LEN,
   SKILL_INVOCATION_MODES,
   renderBehaviorCases,
-  renderEvalManifest,
   renderOpenAiYaml,
   renderSkillMd,
   renderSkillReadme,
@@ -228,7 +227,6 @@ function addSkillsCapability(manifest) {
 
 function createSkillFiles(stageSkillRoot, options) {
   const {
-    pluginName,
     skillName,
     skillDescription,
     skillShortDescription,
@@ -269,16 +267,15 @@ function createSkillFiles(stageSkillRoot, options) {
         skillInvocation,
       ),
     );
-    addJson(path.join('evals', 'manifest.json'), renderEvalManifest(pluginName));
-    addJson(
-      path.join('evals', 'trigger-cases.json'),
-      renderTriggerCases(skillName, skillDescription, skillInvocation),
-    );
-    addJson(
-      path.join('evals', 'behavior-cases.json'),
-      renderBehaviorCases(skillName, skillDescription),
-    );
   }
+  addJson(
+    path.join('evals', 'trigger-cases.json'),
+    renderTriggerCases(skillName, skillDescription, skillInvocation),
+  );
+  addJson(
+    path.join('evals', 'behavior-cases.json'),
+    renderBehaviorCases(skillName, skillDescription),
+  );
   return created;
 }
 
@@ -377,7 +374,7 @@ function main() {
       console.log(`  - ${path.join(finalSkillRoot, relativePath)}`);
     }
     if (!platforms.codex) {
-      console.log('[WARN] Plugin does not support Codex: Codex metadata and v2 model eval starter were not generated.');
+      console.log('[WARN] Plugin does not support Codex: Codex metadata (agents/openai.yaml) was not generated.');
     }
     if (args.skillInvocation === 'claude-model-only' && platforms.codex) {
       console.log('[WARN] Codex has no hidden-user-entry equivalent; Codex remains model-invocable and explicitly invocable.');

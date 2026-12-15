@@ -16,12 +16,22 @@ function runtimeSkill(platform, name) {
   return path.join(runtimeSkillsRoot(platform), name);
 }
 
-test('publishes one zero-dependency manual Skill with valid metadata and no bundled validator script', () => {
+test('publishes one zero-dependency manual Skill for aw.skill-eval.v4 with valid metadata and clean bundle closure', () => {
   const manifest = JSON.parse(readFileSync(path.join(root, '.agents-plugin', 'plugin.json'), 'utf8'));
   assert.equal(manifest.name, 'aw-skill-eval-runner');
   assert.deepEqual(manifest.dependencies ?? [], []);
-  assert.ok(manifest.requires.aw.capabilities.includes('aw.skill-eval.v3'));
+  assert.ok(manifest.requires.aw.capabilities.includes('aw.skill-eval.v4'));
   assert.ok(manifest.requires.aw.capabilities.includes('aw.cli-output.v2'));
+  assert.equal(manifest.requires.aw.capabilities.includes('aw.skill-eval.v3'), false);
+
+  const expectedFiles = [
+    'README.md',
+    'SKILL.md',
+    'agents/openai.yaml',
+    'references/audit-and-triage.md',
+    'references/execution-and-safety.md',
+    'references/suite-and-plan.md',
+  ];
 
   for (const platform of ['codex', 'claude']) {
     assert.deepEqual(readdirSync(runtimeSkillsRoot(platform)).sort(), ['aw-skill-eval']);
@@ -31,16 +41,16 @@ test('publishes one zero-dependency manual Skill with valid metadata and no bund
     assert.equal(frontmatter.includes('user-invocable: true'), true, `${platform}/aw-skill-eval`);
     assert.equal(frontmatter.includes('disable-model-invocation: true'), true, `${platform}/aw-skill-eval`);
 
+    // Must not bundle executable validator/runner scripts or abolished v1/v3 audit templates
     assert.equal(existsSync(path.join(skillRoot, 'scripts')), false, `${platform}/aw-skill-eval/scripts`);
-    for (const relative of [
-      'README.md',
-      'SKILL.md',
-      'agents/openai.yaml',
-      'assets/eval-audit-template.json',
-      'references/audit-and-triage.md',
-      'references/aw-eval-profile.md',
-      'references/execution-and-safety.md',
-    ]) {
+    assert.equal(existsSync(path.join(skillRoot, 'assets')), false, `${platform}/aw-skill-eval/assets`);
+    assert.equal(
+      existsSync(path.join(skillRoot, 'references', 'aw-eval-profile.md')),
+      false,
+      `${platform}/aw-skill-eval/references/aw-eval-profile.md`,
+    );
+
+    for (const relative of expectedFiles) {
       assert.equal(statSync(path.join(skillRoot, relative)).isFile(), true, `${platform}/aw-skill-eval/${relative}`);
     }
   }

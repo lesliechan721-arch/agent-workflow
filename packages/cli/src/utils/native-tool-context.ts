@@ -1,4 +1,4 @@
-import { prepareWindowsJobHelper, type PrepareWindowsJobHelperOptions } from '@lesliechan721/agent-skill-eval';
+import { prepareWindowsJobHelper, type PrepareWindowsJobHelperOptions } from '@lesliechan721/aw-process-runtime';
 import type { NativeToolContext } from '@lesliechan721/aw-native-runtime/reader';
 export type { NativeToolContext } from '@lesliechan721/aw-native-runtime/reader';
 import { getNativeToolConsumerClosure, type NativeToolClosure } from '@lesliechan721/aw-plugin-core/manifest';

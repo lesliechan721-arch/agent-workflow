@@ -136,23 +136,29 @@ test('requires both Windows qualification reports bound to this candidate', asyn
   await assert.rejects(assertWindowsJobCandidateEvidence(selected), /x64 and arm64 reproducibility evidence/)
 })
 
-// Test Value Gate: source Windows integration uses Eval's real dependency
+async function linkConsumers(repoRoot) {
+  for (const directory of ['cli', 'agent-skill-eval']) {
+    const root = path.join(repoRoot, 'packages', directory)
+    await mkdir(path.join(root, 'node_modules/@lesliechan721'), { recursive: true })
+    for (const arch of ['x64', 'arm64']) {
+      const name = `aw-windows-job-win32-${arch}`
+      const packageRoot = path.join(repoRoot, 'packages', name)
+      await mkdir(packageRoot, { recursive: true })
+      await writeFile(path.join(packageRoot, 'package.json'), await readFile(new URL(`../../packages/${name}/package.json`, import.meta.url)))
+      await symlink(packageRoot, path.join(root, 'node_modules/@lesliechan721', name), process.platform === 'win32' ? 'junction' : 'dir')
+    }
+  }
+}
+
+// Test Value Gate: source Windows integration uses each CLI's real dependency
 // context. An environment-only helper must not hide an empty workspace package.
 // Synthetic bytes prove this preparation wiring, not native Windows behavior.
-test('prepares a clean workspace optional dependency from the current architecture candidate', async (t) => {
+for (const consumer of ['cli', 'agent-skill-eval']) test(`prepares and checks the current architecture optional dependency for ${consumer}`, async (t) => {
   const { packWindowsJobCandidate } = await import('./pack.mjs')
   const { prepareWindowsJobSourceTestEnvironment } = await import('./test-environment.mjs')
   const options = await fixture(t)
   const repoRoot = path.join(options.nativeRoot, 'workspace')
-  const evalRoot = path.join(repoRoot, 'packages/agent-skill-eval')
-  await mkdir(path.join(evalRoot, 'node_modules/@lesliechan721'), { recursive: true })
-  await writeFile(path.join(evalRoot, 'package.json'), JSON.stringify({ name: '@lesliechan721/agent-skill-eval', version: '2.3.4' }))
-  for (const arch of ['x64', 'arm64']) {
-    const packageRoot = path.join(repoRoot, `packages/aw-windows-job-win32-${arch}`)
-    await mkdir(packageRoot, { recursive: true })
-    await writeFile(path.join(packageRoot, 'package.json'), await readFile(new URL(`../../packages/aw-windows-job-win32-${arch}/package.json`, import.meta.url)))
-    await symlink(packageRoot, path.join(evalRoot, `node_modules/@lesliechan721/aw-windows-job-win32-${arch}`), process.platform === 'win32' ? 'junction' : 'dir')
-  }
+  await linkConsumers(repoRoot)
   const selected = await packWindowsJobCandidate({ ...options, repoRoot, version: '2.3.4' })
   const x64Path = path.join(repoRoot, 'packages/aw-windows-job-win32-x64/dist/aw-windows-job.exe')
   const arm64Path = path.join(repoRoot, 'packages/aw-windows-job-win32-arm64/dist/aw-windows-job.exe')
@@ -170,10 +176,10 @@ test('prepares a clean workspace optional dependency from the current architectu
   await writeFile(path.join(foreignRoot, 'package.json'), JSON.stringify({ name: '@lesliechan721/aw-windows-job-win32-arm64', exports: { './aw-windows-job.exe': './dist/aw-windows-job.exe' } }))
   const foreignExecutable = path.join(foreignRoot, 'dist/aw-windows-job.exe')
   await writeFile(foreignExecutable, 'foreign helper must remain unchanged')
-  const dependencyLink = path.join(evalRoot, 'node_modules/@lesliechan721/aw-windows-job-win32-arm64')
+  const dependencyLink = path.join(repoRoot, 'packages', consumer, 'node_modules/@lesliechan721/aw-windows-job-win32-arm64')
   await rm(dependencyLink)
   await symlink(foreignRoot, dependencyLink, process.platform === 'win32' ? 'junction' : 'dir')
-  await assert.rejects(prepareWindowsJobSourceTestEnvironment({ ...options, repoRoot, root: selected.root, platform: 'win32', arch: 'arm64' }), /Eval must resolve the workspace platform package/)
+  await assert.rejects(prepareWindowsJobSourceTestEnvironment({ ...options, repoRoot, root: selected.root, platform: 'win32', arch: 'arm64' }), new RegExp(consumer + " must resolve the workspace platform package"))
   assert.equal(await readFile(foreignExecutable, 'utf8'), 'foreign helper must remain unchanged')
 })
 
@@ -190,15 +196,7 @@ test('prepares the original helper from a recovered prepared archive without sou
   const { calculateCanonicalDigest } = await import('../../scripts/release/release-model.mjs')
   const options = await fixture(t)
   const repoRoot = path.join(options.nativeRoot, 'workspace')
-  const evalRoot = path.join(repoRoot, 'packages/agent-skill-eval')
-  await mkdir(path.join(evalRoot, 'node_modules/@lesliechan721'), { recursive: true })
-  await writeFile(path.join(evalRoot, 'package.json'), JSON.stringify({ name: '@lesliechan721/agent-skill-eval', version: '2.3.4' }))
-  for (const arch of ['x64', 'arm64']) {
-    const packageRoot = path.join(repoRoot, `packages/aw-windows-job-win32-${arch}`)
-    await mkdir(packageRoot, { recursive: true })
-    await writeFile(path.join(packageRoot, 'package.json'), await readFile(new URL(`../../packages/aw-windows-job-win32-${arch}/package.json`, import.meta.url)))
-    await symlink(packageRoot, path.join(evalRoot, `node_modules/@lesliechan721/aw-windows-job-win32-${arch}`), process.platform === 'win32' ? 'junction' : 'dir')
-  }
+  await linkConsumers(repoRoot)
   await execFileAsync('git', ['init', '--quiet'], { cwd: repoRoot })
   await execFileAsync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', 'source candidate'], { cwd: repoRoot })
   const head = (await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot })).stdout.trim()
@@ -234,8 +232,8 @@ test('prepares the original helper from a recovered prepared archive without sou
       const packageParent = path.join(options.nativeRoot, `generic-${index}`)
       await mkdir(path.join(packageParent, 'package'), { recursive: true })
       const metadata = { name, version: selected.candidate.version }
-      if (name === '@lesliechan721/agent-skill-eval') metadata.optionalDependencies = Object.fromEntries(selected.candidate.packages.map((entry) => [entry.name, selected.candidate.version]))
-      if (name === '@lesliechan721/aw') metadata.dependencies = { '@lesliechan721/agent-skill-eval': selected.candidate.version, '@lesliechan721/aw-plugin-core': selected.candidate.version }
+      if (name !== '@lesliechan721/aw-plugin-core') metadata.optionalDependencies = Object.fromEntries(selected.candidate.packages.map((entry) => [entry.name, selected.candidate.version]))
+      if (name !== '@lesliechan721/aw-plugin-core') metadata.dependencies = { '@lesliechan721/aw-plugin-core': selected.candidate.version }
       await writeFile(path.join(packageParent, 'package/package.json'), JSON.stringify(metadata))
       await execFileAsync('tar', ['-czf', target, '-C', packageParent, 'package'])
     }

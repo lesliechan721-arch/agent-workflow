@@ -22,6 +22,10 @@ const INPUT_PATHS = [
   'packages/agent-skill-eval/src',
   'packages/agent-skill-eval/schemas',
   'packages/native-runtime',
+  'packages/process-runtime/package.json',
+  'packages/process-runtime/tsconfig.json',
+  'packages/process-runtime/src',
+  'packages/process-runtime/scripts',
   'packages/agent-skill-eval/scripts',
   'packages/aw-windows-job-win32-x64/package.json',
   'packages/aw-windows-job-win32-arm64/package.json',
@@ -43,12 +47,14 @@ const INPUT_PATHS = [
   '.changes',
 ];
 
-const OUTPUT_ROOTS = [
+const DIST_ROOTS = [
+  'packages/process-runtime/dist',
   'packages/agent-skill-eval/dist',
   'packages/plugin-core/dist',
   'packages/cli/dist',
-  'packages/cli/plugins-dist',
 ];
+
+const OUTPUT_ROOTS = [...DIST_ROOTS, 'packages/cli/plugins-dist'];
 
 const GENERATED_INPUT_ROOTS = [
   ...OUTPUT_ROOTS,
@@ -56,6 +62,11 @@ const GENERATED_INPUT_ROOTS = [
 ];
 
 const REQUIRED_OUTPUTS = [
+  { path: 'packages/process-runtime/dist/index.js', type: 'text' },
+  { path: 'packages/process-runtime/dist/index.d.ts', type: 'text' },
+  { path: 'packages/plugin-core/dist/skill-digest.js', type: 'text' },
+  { path: 'packages/agent-skill-eval/dist/process-runtime/index.js', type: 'text' },
+  { path: 'packages/cli/dist/process-runtime/index.js', type: 'text' },
   { path: 'packages/agent-skill-eval/dist/index.js', type: 'text' },
   { path: 'packages/agent-skill-eval/dist/bin.js', type: 'text' },
   { path: 'packages/agent-skill-eval/dist/schemas/digests.json', type: 'text' },
@@ -356,9 +367,11 @@ export function resolvePnpmInvocation(env = process.env) {
     args: [
       path.resolve(npmExecPath),
       '--filter',
-      '@lesliechan721/agent-skill-eval',
+      '@lesliechan721/aw-process-runtime',
       '--filter',
       '@lesliechan721/aw-plugin-core',
+      '--filter',
+      '@lesliechan721/agent-skill-eval',
       '--filter',
       '@lesliechan721/aw',
       'build',
@@ -651,7 +664,7 @@ export async function inspectBuildCache(repoRoot, options = {}) {
   const expected = await readExpectedStampIdentity(repoRoot);
   const outputSymlink = await findRegisteredSymlink(
     repoRoot,
-    ['packages/agent-skill-eval/dist', 'packages/plugin-core/dist', 'packages/cli/dist'],
+    DIST_ROOTS,
   );
   if (outputSymlink) {
     return {
@@ -720,7 +733,7 @@ export async function inspectBuildCache(repoRoot, options = {}) {
   await options.__testBeforeFinalOutputCheck?.();
   const finalOutputSymlink = await findRegisteredSymlink(
     repoRoot,
-    ['packages/agent-skill-eval/dist', 'packages/plugin-core/dist', 'packages/cli/dist'],
+    DIST_ROOTS,
   );
   if (finalOutputSymlink) {
     return {
@@ -952,18 +965,9 @@ export async function acquireBuildLock(repoRoot, options = {}) {
 
 export async function runCliBuild(repoRoot, invocation, options = {}) {
   const fixedInvocation = invocation ?? (await readBuildLauncher()).invocation;
-  await fs.rm(path.join(repoRoot, 'packages', 'cli', 'dist'), {
-    recursive: true,
-    force: true,
-  });
-  await fs.rm(path.join(repoRoot, 'packages', 'agent-skill-eval', 'dist'), {
-    recursive: true,
-    force: true,
-  });
-  await fs.rm(path.join(repoRoot, 'packages', 'plugin-core', 'dist'), {
-    recursive: true,
-    force: true,
-  });
+  for (const root of DIST_ROOTS) {
+    await fs.rm(path.join(repoRoot, root), { recursive: true, force: true });
+  }
   await new Promise((resolve, reject) => {
     const child = spawn(fixedInvocation.command, fixedInvocation.args, {
       cwd: repoRoot,
@@ -1069,7 +1073,7 @@ async function buildUnderLock(repoRoot, settings, inspection) {
   }
   const outputSymlink = await findRegisteredSymlink(
     repoRoot,
-    ['packages/agent-skill-eval/dist', 'packages/plugin-core/dist', 'packages/cli/dist'],
+    DIST_ROOTS,
   );
   if (outputSymlink) {
     throw new Error(
@@ -1262,6 +1266,11 @@ async function createSnapshotUnderLock(repoRoot, settings) {
     });
     await fs.chmod(snapshotPackageJsonPath, cliPackageMaterial.mode);
     await copyPath(
+      path.join(repoRoot, 'packages', 'process-runtime', 'dist'),
+      path.join(snapshotRoot, 'packages', 'process-runtime', 'dist'),
+      { recursive: true, verbatimSymlinks: true, filter: copyFilterExcludingOsMetadata },
+    );
+    await copyPath(
       path.join(repoRoot, 'packages', 'agent-skill-eval', 'dist'),
       path.join(evalPackageRoot, 'dist'),
       { recursive: true, verbatimSymlinks: true, filter: copyFilterExcludingOsMetadata },
@@ -1331,6 +1340,7 @@ async function createSnapshotUnderLock(repoRoot, settings) {
     const snapshotSymlink = await findRegisteredSymlink(
       snapshotRoot,
       [
+        'packages/process-runtime',
         'packages/agent-skill-eval',
         'packages/plugin-core',
         'packages/cli',

@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { createRebuildIntegration, type RebuildExecutionContext } from '../../src/commands/rebuild-integration.js';
 import { materializeProfilePluginComponents } from '../../src/review/skill-materialization.js';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
-import { createRuntimeSkillSnapshot } from '@lesliechan721/agent-skill-eval';
+import { createRuntimeSkillSnapshot } from '@lesliechan721/aw-plugin-core/skill-digest';
 import { executeRebuildOperation } from '../../src/commands/rebuild-operations.js';
 import { createCommandExecutionContext } from '../../src/commands/runtime.js';
 import { bundleLocalPlugin } from '../../src/generators/local-plugin.js';

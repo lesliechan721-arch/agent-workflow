@@ -154,7 +154,7 @@ macOS 和 Linux 上，默认处理 `SIGINT` 或 `SIGTERM` 时，CLI 先清理当
 | plugin list/show | 来源限定身份、可用版本、插件公开元数据；requested 模式明确只列直接需求 |
 | plugin config | 读取层、字段定义、有效值来源、脱敏后的值状态；写入结果与输出 apply 结果分开 |
 | source/cache | 配置与 Active 的区别、版本/健康/影响、检查是否完整、逐项保留/删除结果；缓存大小未知不写成 0 |
-| dev | source/final/profile 身份、验证结果、必要产物与 source-binding 路径；发布计划和发布事实分开 |
+| dev | source/final/profile 身份、验证结果、必要产物与 source-binding 路径；`dev eval materialize` 返回 `EvalMaterializeDataV1`（见 [Eval 物化合同](review-and-eval.md#5-aw-eval-物化合同aw-dev-eval-materialize)）；发布计划和发布事实分开 |
 | command 管理 | 命令与 package 身份、可用性、实际变化、诊断；不把 run 子程序输出包入 data |
 | self/help | 当前 executable 能力、实际参数与结果 schema 信息；使用当前注册事实，不维护另一份手写命令真值 |
 

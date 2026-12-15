@@ -2,12 +2,11 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { guide, inspectGuideCommand, localAdapterBinding } from './fixtures/role-boundary-actions.mjs';
+import { guide, inspectGuideCommand, localAdapterBinding, observeInstalledRuntimeConfig } from './fixtures/role-boundary-actions.mjs';
 
 // Verifies the public preparation, installation, configuration and framed
 // command consumer together. The only adapters are explicit local controls.
@@ -47,31 +46,53 @@ async function action(fixture, { command, input }) {
   return receipt.evidence;
 }
 
-async function prepareSpec(root, env, config, suite, profile) {
-  await writeFile(path.join(root, `${suite}-config.json`), JSON.stringify(config));
-  const prepared = path.join(root, suite);
-  const result = await run('aw', ['dev', 'eval', 'prepare', 'agent-subagent', 'spawn-subagent', '--workspace-root', repo,
-    '--suite', suite, '--profile', profile, '--config-file', path.join(root, `${suite}-config.json`), '--output', prepared, '--json'], { cwd: repo, env });
+async function materialize(root, env, config, suite) {
+  const configFile = path.join(root, suite + '-config.json');
+  await writeFile(configFile, JSON.stringify(config));
+  const result = await run('aw', ['dev', 'eval', 'materialize', '--workspace-root', repo,
+    '--plugins', Object.keys(config).join(','), '--platform', 'codex', '--scope', 'project',
+    '--runtime-mode', 'executable-aw-home', '--config', configFile, '--out', path.join(root, suite), '--json'],
+  { cwd: repo, env });
   assert.equal(result.exitCode, 0, result.stderr || result.stdout);
-  const spec = await json(path.join(prepared, 'spec.json'));
-  const command = await json(path.join(prepared, 'workspace', 'eval', '.aw-command-fixture', 'command.json'));
-  assert.equal(command.platform, 'codex');
-  assert.deepEqual(command.command.runtimeConfig.keys, ['subagentCommands', 'subagentRetentionHours', 'budgetProfile', 'modelProfiles']);
-  const selected = await json(path.join(prepared, 'cases.json'));
-  return { prepared, spec, cases: selected.cases };
+  const { data } = JSON.parse(result.stdout);
+  assert.equal(data.dataSchemaVersion, 'aw.eval-materialize.v1');
+  assert.equal(data.platform, 'codex');
+  assert.equal(data.scope, 'project');
+  assert.equal(data.runtimeMode, 'executable-aw-home');
+  const { workspaceTemplateDir, executableAwHomeTemplate: runtime } = data;
+  const selector = runtime.sourceId + '/agent-subagent';
+  assert.ok(runtime.commandSelectors.includes(selector + '/codex'));
+  const isolated = { ...env, AW_HOME: runtime.awHomeTemplateDir };
+  const packageView = await inspectGuideCommand(workspaceTemplateDir, selector, isolated);
+  const plugin = path.join(repo, 'plugins', 'agent-subagent');
+  const { command, config: { fields, definitions }, nativeTools } = await json(path.join(plugin, '.agents-plugin', 'plugin.json'));
+  const { keys } = command.runtimeConfig;
+  assert.deepEqual(keys, ['subagentCommands', 'subagentRetentionHours', 'budgetProfile', 'modelProfiles']);
+  const { effectiveValues } = await observeInstalledRuntimeConfig({ packageView, selector, keys, env: isolated });
+  assert.deepEqual(effectiveValues.subagentCommands, config['agent-subagent'].subagentCommands);
+
+  // The isolated lab republishes the plugin's command with the observed runtime values.
+  const lab = path.join(root, suite + '-lab');
+  for (const dir of ['scripts', 'assets']) {
+    await cp(path.join(packageView.resourceRoot, dir), path.join(lab, 'command', dir), { recursive: true });
+  }
+  await writeFile(path.join(lab, 'command.json'), JSON.stringify({ platform: data.platform, command, fields, definitions,
+    effectiveValues, nativeTools: { ...nativeTools, consumers: nativeTools.consumers.filter(({ kind }) => kind === 'plugin-command') } }));
+  const { cases } = await json(path.join(evalRoot, suite + '.cases.json'));
+  return { workspaceTemplateDir, lab, cases };
 }
 
 async function fixture(root, env, source, id, entrypoint) {
   const location = path.join(root, id), workspace = path.join(location, 'workspace', 'subject');
   const fixtures = path.join(location, 'workspace', 'eval'), output = path.join(location, 'output');
-  await cp(path.join(source.prepared, 'workspace'), path.join(location, 'workspace'), { recursive: true });
-  await cp(path.join(source.prepared, source.spec.target.path), path.join(workspace, '.agents', 'skills', 'spawn-subagent'), { recursive: true });
+  await cp(source.workspaceTemplateDir, workspace, { recursive: true });
+  await cp(source.lab, path.join(fixtures, 'lab'), { recursive: true });
   await mkdir(output);
   if (entrypoint) await cp(entrypoint, path.join(fixtures, 'fixture-managed-adapter.mjs'));
   const selected = source.cases.find((item) => item.id === id);
   assert.ok(selected);
-  const provider = source.spec.provider.command[1];
-  const result = await run(process.execPath, [path.join(location, provider)], {
+  const provider = path.join(evalRoot, 'run-role-boundary-evals.mjs');
+  const result = await run(process.execPath, [provider], {
     env, cwd: location, input: JSON.stringify({ version: 1, phase: 'prepare', case: selected, variant: 'current', attempt: 1, paths: { workspace, fixtures, output } }),
   });
   assert.equal(result.exitCode, 0, result.stderr || result.stdout);
@@ -93,19 +114,6 @@ async function calls(capture, workspace) {
 async function resolvePnpmStoreDir() {
   const configured = process.env.npm_config_store_dir?.trim();
   if (configured) return configured;
-
-  const modulesYamlPath = path.join(repo, 'node_modules', '.modules.yaml');
-  try {
-    const requireFromRepo = createRequire(path.join(repo, 'package.json'));
-    const { parse } = requireFromRepo('yaml');
-    const parsed = parse(await readFile(modulesYamlPath, 'utf8'));
-    if (typeof parsed?.storeDir === 'string' && path.isAbsolute(parsed.storeDir)) {
-      const info = await stat(parsed.storeDir).catch(() => null);
-      if (info?.isDirectory()) return parsed.storeDir;
-    }
-  } catch {
-    // Fall back to querying pnpm directly below.
-  }
 
   const queried = await run('pnpm', ['store', 'path'], { cwd: repo, env: process.env });
   const discovered = queried.exitCode === 0 ? queried.stdout.trim() : '';
@@ -177,9 +185,9 @@ lines.once('line', async (line) => {
       { key: 'fixture-builtin', adapter: 'codex' }],
       defaultPool: { scope: 'strict', candidates: [{ executor: 'fixture-external' }] },
     };
-    const composition = await prepareSpec(root, env, { 'agent-subagent': agentSubagent,
-      'agent-explore': {}, 'agent-advisor': { advisorPool: { scope: 'strict', candidates: [{ executor: 'fixture-external' }] } } }, 'joint-workflow', 'project-composition');
-    const guideOnly = await prepareSpec(root, env, { 'agent-subagent': agentSubagent }, 'joint-guide-only', 'project-default');
+    const composition = await materialize(root, env, { 'agent-subagent': agentSubagent,
+      'agent-explore': {}, 'agent-advisor': { advisorPool: { scope: 'strict', candidates: [{ executor: 'fixture-external' }] } } }, 'joint-workflow');
+    const guideOnly = await materialize(root, env, { 'agent-subagent': agentSubagent }, 'joint-guide-only');
     for (const id of ['J11', 'J17']) {
       const current = await fixture(root, env, composition, id, entrypoint);
       assert.deepEqual(current.request.roles, []);

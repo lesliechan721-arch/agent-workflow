@@ -4,7 +4,7 @@ import fs from 'fs-extra';
 import { describe, expect, it, vi } from 'vitest';
 
 import { normalizePluginCommand } from '@lesliechan721/aw-plugin-core/manifest';
-import { type prepareWindowsJobHelper } from '@lesliechan721/agent-skill-eval';
+import { type prepareWindowsJobHelper } from '@lesliechan721/aw-process-runtime';
 import type { CommandManagementResult } from '../../src/commands/managed-commands.js';
 import type { CommandResult } from '../../src/output/public-result.js';
 type ManagedResult = CommandResult<Pick<CommandManagementResult, 'commands' | 'packages' | 'changes' | 'nativeToolChanges'>>;

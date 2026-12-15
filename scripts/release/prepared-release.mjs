@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import {
   CLI_RELEASE_PACKAGES,
-  WINDOWS_JOB_PACKAGE_NAMES,
+  stampProductDependencies,
   assertPublicPackageVersions,
   assertReleaseWorktreeClean,
   captureCommand,
@@ -12,8 +12,6 @@ import {
   cliRecoveryHint,
   compareReleaseSemVer,
   computePackageTarballTreeDigest,
-  corePackageJsonPath,
-  evalPackageJsonPath,
   packCli,
   packCore,
   packEval,
@@ -353,19 +351,12 @@ export function assertSelectedCandidates(axes, candidates) {
 }
 
 async function stampCandidatePackages(snapshot, candidateVersion) {
-  const entries = [snapshot.evalPackageRoot, snapshot.corePackageRoot, snapshot.cliPackageRoot];
+  const entries = [snapshot.corePackageRoot, snapshot.evalPackageRoot, snapshot.cliPackageRoot];
   for (const root of entries) {
     const manifestPath = path.join(root, 'package.json');
     const manifest = await readPackageJson(manifestPath);
     manifest.version = candidateVersion;
-    if (root === snapshot.cliPackageRoot) {
-      manifest.dependencies['@lesliechan721/agent-skill-eval'] = candidateVersion;
-      manifest.dependencies['@lesliechan721/aw-plugin-core'] = candidateVersion;
-    }
-    if (root === snapshot.evalPackageRoot) {
-      manifest.optionalDependencies = { ...manifest.optionalDependencies,
-        ...Object.fromEntries(WINDOWS_JOB_PACKAGE_NAMES.map((name) => [name, candidateVersion])) };
-    }
+    stampProductDependencies(manifest, candidateVersion);
     delete manifest.awRelease;
     await writePackageJson(manifestPath, manifest);
   }
@@ -448,8 +439,8 @@ export async function prepareLocalRelease(channel, options = {}) {
           nativeEvidence.push(descriptorArtifact(temporaryRoot, fileName, destination, await fileDigest(destination)));
         }
         const tarballs = [...native.tarballPaths, ...await Promise.all([
-          (options.packEval ?? packEval)({ snapshot, destination: artifactRoot, quiet: true }),
           (options.packCore ?? packCore)({ snapshot, destination: artifactRoot, quiet: true }),
+          (options.packEval ?? packEval)({ snapshot, destination: artifactRoot, quiet: true }),
           (options.packCli ?? packCli)({ snapshot, destination: artifactRoot, quiet: true }),
         ])];
         npm = {

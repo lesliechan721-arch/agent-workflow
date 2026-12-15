@@ -342,3 +342,18 @@ describe('Skill materialization', () => {
     await expect(fs.pathExists(prepared.bundleRoot)).resolves.toBe(false);
   });
 });
+
+it('isolates all host overrides including Windows aliases and transient native context', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-isolated-env-'));
+  tempRoots.push(root);
+  const keys = ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'AW_HOME', 'CODEX_HOME',
+    'CLAUDE_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'COPILOT_HOME', 'GROK_HOME',
+    'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME'];
+  const base = Object.fromEntries([...keys, 'UserProfile', 'AppData', 'LocalAppData', 'grok_home',
+    'AW_NATIVE_TOOL_CONTEXT', 'aw_codex_home', 'OpEnCoDe_Config', 'OPENCODE_CONFIG_DIR',
+    'OPENCODE_CONFIG_CONTENT', 'OPENCODE_DISABLE_PROJECT_CONFIG', 'OPENCODE_CONFIG_PROJECT_DISABLE'].map((key) => [key, 'host-canary']));
+  const env = await createIsolatedSkillEnv(base, root);
+  expect(Object.values(env)).not.toContain('host-canary');
+  for (const key of keys) expect(env[key]).toMatch(root + path.sep);
+  expect(env.AW_NATIVE_TOOL_CONTEXT).toBeUndefined();
+});

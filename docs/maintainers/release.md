@@ -12,21 +12,21 @@ CLI 产品由五个紧密耦合的同版本 npm 包组成：
 | --- | --- |
 | `@lesliechan721/aw-windows-job-win32-x64` | Windows x64 原生可执行 helper；`os: ["win32"]`, `cpu: ["x64"]` |
 | `@lesliechan721/aw-windows-job-win32-arm64` | Windows arm64 原生可执行 helper；`os: ["win32"]`, `cpu: ["arm64"]` |
-| `@lesliechan721/agent-skill-eval` | 同版本平台可选依赖与工具解析能力，Eval 机器合同所有者 |
-| `@lesliechan721/aw-plugin-core` | 平台中立的 Manifest、Schema 与确定性 Catalog 校验合同 |
-| `@lesliechan721/aw` | CLI 顶层发布包，复用 Eval 与 Core |
+| `@lesliechan721/aw-plugin-core` | 平台中立的 Manifest、Schema、确定性 Catalog 校验与确定性摘要合同 |
+| `@lesliechan721/agent-skill-eval` | 独立多 Agent Skill Eval 引擎与 CLI；依赖 Core 并声明两架构 Windows Job `optionalDependencies` |
+| `@lesliechan721/aw` | CLI 顶层发布包；依赖 Core 并声明两架构 Windows Job `optionalDependencies`（与 `agent-skill-eval` 零运行时互依） |
 
 ### 1.1 原生 Windows Helper 与源码边界
 
 - Windows helper 的唯一 Go 源码和固定工具链位于 `native-tools/windows-job/`，工具版本严格取自 CLI。
 - 普通开发构建与测试（`pnpm build` / `pnpm test`）不取得真实 EXE，也不要求安装 Go；npm 安装不编译 Go，不运行下载或复制 EXE 的 postinstall 脚本。
-- 三个通用 npm 包、Skill 和 Catalog 绝不包含 EXE。平台包 EXE 随 npm 平台包依赖安装，运行时绝不另行下载。
+- 三个通用 npm 包、Skill 和 Catalog 绝不包含 EXE；私有运行包 `@lesliechan721/aw-native-runtime` 与 `@lesliechan721/aw-process-runtime` 仅在构建期嵌入消费包 `dist/`，不发 npm 且绝不外泄至发布 manifest 依赖。平台包 EXE 随 npm 平台包依赖安装，运行时绝不另行下载。
 - 显式原生准备和 CLI 发布打包会构建本次两架构平台包；本次候选需通过可复现检查及真实 Windows x64/arm64 资格评测。原生源码、工具链和生产逻辑变化属于 CLI 产品变化。作者声明、包解析和恢复参见[原生工具合同](../reference/native-tools.md)。
 - 候选输出位于 `.native/windows-job/<CLI version>/`，包含两架构 EXE、平台 tarball 和构建、复现及资格证据。插件只声明宿主协议 `aw.windows-job.v1`，不保存工具版本或摘要；升级 CLI 配套工具无需重新发布或重装插件。
 
 ### 1.2 依赖解析与离线边界
 
-- CLI 复用 Eval 从自身依赖解析适用平台包的能力，独立安装 Eval 也可正常运行。
+- `@lesliechan721/aw` 与 `@lesliechan721/agent-skill-eval` 为严格无环平级兄弟包，各自通过构建期嵌入的 `process-runtime` 从自身 `optionalDependencies` 解析适用平台包，两者均可完全独立安装并运行；新候选固定校验 6 项内部锁文件依赖（两包各 1 项 Core `dependencies` + 各 2 项 Windows `optionalDependencies`），同时在对比或读取历史已发布基线（如 `cli-v0.1.0-beta.115`）时保留只读历史拓扑兼容。
 - Windows 缺少 optional dependency 时，需要原生工具的操作在启动前失败；重新安装当前 CLI/Eval 并包含 optional dependencies 即可恢复。
 - 运行时绝对不访问 npm registry，不使用 AW 原生 cache、预取、离线 import 或原生 registry 配置。离线安装沿用包管理器缓存或预先准备的同版本完整依赖包。
 
@@ -36,8 +36,8 @@ CLI 产品由五个紧密耦合的同版本 npm 包组成：
 
 ```mermaid
 flowchart TD
-    P1["1. 两架构 Windows 平台包"] --> P2["2. agent-skill-eval"]
-    P2 --> P3["3. aw-plugin-core"]
+    P1["1. 两架构 Windows 平台包"] --> P2["2. aw-plugin-core"]
+    P2 --> P3["3. agent-skill-eval"]
     P3 --> P4["4. aw (CLI 顶层包)"]
     P4 --> P5["5. CLI 完成 Tag (推送到 Git 远端 origin)"]
     P5 --> P6["6. Catalog 远端写入 (等待 CLI 完成)"]
@@ -197,7 +197,7 @@ pnpm release -- beta --all --cli-bump patch --catalog-bump patch --plugin <plugi
    - **跨 Runner Portable 绑定分支**：跨 runner 导出/导入完整 descriptor、五包、原 build/资格证据和 attempt 时，按受信 artifact 中的 descriptor digest、精确 source/version 和每个产物摘要核验（`options.portable` 分支），产生进程内绑定供 publish/repair 使用，不重建本机 generation，也不改写保存的 descriptor。此分支属于跨 runner 传输例外，不取代本地的强 build generation 校验。
    - **写意图单向流转**：在上传恢复包前保存 `publicationStarted: false` 写意图；首次执行 npm 写入前，或显式/同 Run 修复通过全部前置校验进入远端核验写入前，原子更新为 `true`（仅允许 `false → true` 单向流转）。本地普通重跑与跨 Actions Run 的普通触发绝不能消费已使用意图。
    - Actions 在 CLI 普通发布入口统一通过受信任 Run/Attempt 的 `publish` 作业历史判定模式：本 Run 首次进入发布（含此前 attempt 中 `publish` 被跳过、`steps: []` 且 `runner_id === null`）且无其他 Run 进入过发布时走首次发布；本 Run 重跑（`GITHUB_RUN_ATTEMPT > 1`）且无其他 Run 进入过发布时自动切入 `same-run-repair` 对账补发；存在其他 Run 进入过发布时直接拒绝（不写回 `final-cli-*`）并给出手动 `gh workflow run` 命令。
-5. **依序发布**：按 `两个 Windows 平台包 → Eval → Core → CLI → cli-v<version> 完成 tag → Catalog` 发布。五包使用相同版本和渠道；任一已存在同版本包都占用候选版本。Catalog 轴最后调用公共 publisher；CLI tag 推送到 `origin`，当前分支不自动推送。
+5. **依序发布**：按 `两个 Windows 平台包 → Core → Eval → CLI → cli-v<version> 完成 tag → Catalog` 发布。五包使用相同版本和渠道；任一已存在同版本包都占用候选版本。Catalog 轴最后调用公共 publisher；CLI tag 推送到 `origin`，当前分支不自动推送。
 
 ---
 

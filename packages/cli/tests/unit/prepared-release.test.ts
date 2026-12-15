@@ -93,15 +93,15 @@ async function publicationFixture(axes: { cli: boolean; catalog: boolean }) {
         packages: [
           { name: '@lesliechan721/aw-windows-job-win32-x64', path: 'artifacts/windows-x64.tgz', contentDigest: sha256(windowsX64Bytes) },
           { name: '@lesliechan721/aw-windows-job-win32-arm64', path: 'artifacts/windows-arm64.tgz', contentDigest: sha256(windowsArm64Bytes) },
-          { name: '@lesliechan721/agent-skill-eval', path: 'artifacts/eval.tgz', contentDigest: sha256(evalBytes) },
           { name: '@lesliechan721/aw-plugin-core', path: 'artifacts/core.tgz', contentDigest: sha256(coreBytes) },
+          { name: '@lesliechan721/agent-skill-eval', path: 'artifacts/eval.tgz', contentDigest: sha256(evalBytes) },
           { name: '@lesliechan721/aw', path: 'artifacts/cli.tgz', contentDigest: sha256(cliBytes) },
         ],
         treeDigests: {
           '@lesliechan721/aw-windows-job-win32-x64': 'windows-x64-tree',
           '@lesliechan721/aw-windows-job-win32-arm64': 'windows-arm64-tree',
-          '@lesliechan721/agent-skill-eval': 'eval-tree',
           '@lesliechan721/aw-plugin-core': 'core-tree',
+          '@lesliechan721/agent-skill-eval': 'eval-tree',
           '@lesliechan721/aw': 'cli-tree',
         },
       } : null,
@@ -220,13 +220,14 @@ describe('local prepared release', () => {
     }, null, 2)}\n`);
     await fs.writeFile(path.join(root, 'packages', 'cli', 'package.json'), `${JSON.stringify({
       name: '@lesliechan721/aw', version: '1.2.0',
+      optionalDependencies: { '@lesliechan721/aw-windows-job-win32-x64': 'workspace:1.2.0', '@lesliechan721/aw-windows-job-win32-arm64': 'workspace:1.2.0' },
       dependencies: {
-        '@lesliechan721/agent-skill-eval': 'workspace:1.2.0',
         '@lesliechan721/aw-plugin-core': 'workspace:1.2.0',
       },
     }, null, 2)}\n`);
     await fs.writeFile(path.join(root, 'packages', 'agent-skill-eval', 'package.json'), `${JSON.stringify({
       name: '@lesliechan721/agent-skill-eval', version: '1.2.0',
+      dependencies: { '@lesliechan721/aw-plugin-core': 'workspace:1.2.0' },
       optionalDependencies: { '@lesliechan721/aw-windows-job-win32-x64': 'workspace:1.2.0', '@lesliechan721/aw-windows-job-win32-arm64': 'workspace:1.2.0' },
     }, null, 2)}\n`);
     await fs.writeFile(path.join(root, 'packages', 'aw-windows-job-win32-x64', 'package.json'), `${JSON.stringify({
@@ -241,17 +242,15 @@ describe('local prepared release', () => {
     await fs.writeFile(path.join(root, 'pnpm-lock.yaml'), [
       'lockfileVersion: 9.0',
       'importers:',
-      '  packages/cli:',
-      "    dependencies:",
-      "      '@lesliechan721/agent-skill-eval':",
-      '        specifier: workspace:1.2.0',
-      '        version: link:../agent-skill-eval',
-      "      '@lesliechan721/aw-plugin-core':",
-      '        specifier: workspace:1.2.0',
-      '        version: link:../plugin-core',
-      '  packages/agent-skill-eval:',
-      '    optionalDependencies:',
-      ...['x64', 'arm64'].flatMap((arch) => [`      '@lesliechan721/aw-windows-job-win32-${arch}':`, '        specifier: workspace:1.2.0', '        version: link:../fixture']),
+      ...['cli', 'agent-skill-eval'].flatMap((directory) => [
+        `  packages/${directory}:`, '    dependencies:',
+        "      '@lesliechan721/aw-plugin-core':", '        specifier: workspace:1.2.0', '        version: link:../plugin-core',
+        '    optionalDependencies:',
+        ...['x64', 'arm64'].flatMap((arch) => [
+          `      '@lesliechan721/aw-windows-job-win32-${arch}':`, '        specifier: workspace:1.2.0',
+          `        version: link:../aw-windows-job-win32-${arch}`,
+        ]),
+      ]),
       '',
     ].join('\n'));
 
@@ -274,10 +273,14 @@ describe('local prepared release', () => {
     expect(corePackage.version).toBe('1.2.1');
     expect(windowsX64Package.version).toBe('1.2.1');
     expect(windowsArm64Package.version).toBe('1.2.1');
-    expect(cli.dependencies['@lesliechan721/agent-skill-eval']).toBe('workspace:1.2.1');
-    expect(cli.dependencies['@lesliechan721/aw-plugin-core']).toBe('workspace:1.2.1');
-    expect(await fs.readFile(path.join(root, 'pnpm-lock.yaml'), 'utf8'))
-      .toContain('specifier: workspace:1.2.1');
+    for (const sibling of [cli, evalPackage]) {
+      expect(sibling.dependencies).toEqual({ '@lesliechan721/aw-plugin-core': 'workspace:1.2.1' });
+      expect(sibling.optionalDependencies).toEqual({
+        '@lesliechan721/aw-windows-job-win32-x64': 'workspace:1.2.1',
+        '@lesliechan721/aw-windows-job-win32-arm64': 'workspace:1.2.1',
+      });
+    }
+    expect((await fs.readFile(path.join(root, 'pnpm-lock.yaml'), 'utf8')).match(/specifier: workspace:1\.2\.1$/gm)).toHaveLength(6);
   });
 
   it('prepares and publishes Catalog-only without reading CLI targets or npm state', async () => {
@@ -603,14 +606,16 @@ describe('local prepared release', () => {
     }));
     await fs.writeFile(path.join(evalRoot, 'package.json'), JSON.stringify({
       name: '@lesliechan721/agent-skill-eval', version: '1.2.0',
+      dependencies: { '@lesliechan721/aw-plugin-core': 'workspace:1.2.0' },
+      optionalDependencies: { '@lesliechan721/aw-windows-job-win32-x64': 'workspace:1.2.0', '@lesliechan721/aw-windows-job-win32-arm64': 'workspace:1.2.0' },
     }));
     await fs.writeFile(path.join(coreRoot, 'package.json'), JSON.stringify({
       name: '@lesliechan721/aw-plugin-core', version: '1.2.0',
     }));
     await fs.writeFile(path.join(cliRoot, 'package.json'), JSON.stringify({
       name: '@lesliechan721/aw', version: '1.2.0',
+      optionalDependencies: { '@lesliechan721/aw-windows-job-win32-x64': 'workspace:1.2.0', '@lesliechan721/aw-windows-job-win32-arm64': 'workspace:1.2.0' },
       dependencies: {
-        '@lesliechan721/agent-skill-eval': 'workspace:1.2.0',
         '@lesliechan721/aw-plugin-core': 'workspace:1.2.0',
       },
     }));
@@ -628,7 +633,13 @@ describe('local prepared release', () => {
     }: { destination: string; snapshot: typeof snapshot }) => {
       expect(receivedSnapshot).toBe(snapshot);
       const manifest = JSON.parse(await fs.readFile(path.join(packageRoot, 'package.json'), 'utf8'));
-      if (name === 'cli') expect(manifest.dependencies['@lesliechan721/agent-skill-eval']).toBe('1.2.0');
+      if (name === 'cli' || name === 'eval') {
+        expect(manifest.dependencies).toEqual({ '@lesliechan721/aw-plugin-core': '1.2.0' });
+        expect(manifest.optionalDependencies).toEqual({
+          '@lesliechan721/aw-windows-job-win32-x64': '1.2.0',
+          '@lesliechan721/aw-windows-job-win32-arm64': '1.2.0',
+        });
+      }
       const output = path.join(destination, `${name}.tgz`);
       await fs.writeFile(output, JSON.stringify(manifest));
       return output;
@@ -671,10 +682,10 @@ describe('local prepared release', () => {
   });
 
   it.each([
-    [{ cli: true, catalog: false }, ['windows-x64', 'windows-arm64', 'eval', 'core', 'cli']],
+    [{ cli: true, catalog: false }, ['windows-x64', 'windows-arm64', 'core', 'eval', 'cli']],
     [{ cli: false, catalog: true }, ['catalog']],
-    [{ cli: true, catalog: true }, ['windows-x64', 'windows-arm64', 'eval', 'core', 'cli', 'catalog']],
-  ] as const)('publishes enabled axes in eval, CLI, Catalog order: %j', async (axes, expected) => {
+    [{ cli: true, catalog: true }, ['windows-x64', 'windows-arm64', 'core', 'eval', 'cli', 'catalog']],
+  ] as const)('publishes enabled axes in Core, Eval, CLI, Catalog order: %j', async (axes, expected) => {
     const fixture = await publicationFixture(axes);
     const events: string[] = [];
     await publishPreparedRelease({
@@ -687,7 +698,7 @@ describe('local prepared release', () => {
     expect(events).toEqual(expected);
   });
 
-  it.each(['windows-x64', 'windows-arm64', 'eval', 'core', 'cli'] as const)('stops before Catalog when %s publication is uncertain and requires a bump', async (failure) => {
+  it.each(['windows-x64', 'windows-arm64', 'core', 'eval', 'cli'] as const)('stops before Catalog when %s publication is uncertain and requires a bump', async (failure) => {
     const fixture = await publicationFixture({ cli: true, catalog: true });
     const events: string[] = [];
     const publishCatalog = vi.fn();
@@ -701,7 +712,7 @@ describe('local prepared release', () => {
       publishCatalog,
     })).rejects.toThrow('run pnpm release again with --cli-bump');
     expect(publishCatalog).not.toHaveBeenCalled();
-    const order = ['windows-x64', 'windows-arm64', 'eval', 'core', 'cli'];
+    const order = ['windows-x64', 'windows-arm64', 'core', 'eval', 'cli'];
     expect(events).toEqual(order.slice(0, order.indexOf(failure) + 1));
     expect(JSON.parse(await fs.readFile(path.join(fixture.root, 'attempted.json'), 'utf8')))
       .toMatchObject({ candidates: { cli: '1.2.0' } });
@@ -1087,8 +1098,8 @@ describe('local prepared release', () => {
     const published = new Set([
       '@lesliechan721/aw-windows-job-win32-x64',
       '@lesliechan721/aw-windows-job-win32-arm64',
-      '@lesliechan721/agent-skill-eval',
       '@lesliechan721/aw-plugin-core',
+      '@lesliechan721/agent-skill-eval',
     ]);
     const verified: string[] = [];
     const runNpmCommand = vi.fn(async (_command: string, args: string[]) => {
@@ -1124,8 +1135,8 @@ describe('local prepared release', () => {
     expect(verified).toEqual([
       '@lesliechan721/aw-windows-job-win32-x64',
       '@lesliechan721/aw-windows-job-win32-arm64',
-      '@lesliechan721/agent-skill-eval',
       '@lesliechan721/aw-plugin-core',
+      '@lesliechan721/agent-skill-eval',
     ]);
     expect(publishCliTag).toHaveBeenCalledOnce();
     expect(JSON.parse(await fs.readFile(path.join(fixture.root, 'attempted.json'), 'utf8')).publicationStarted).toBe(true);
@@ -1195,7 +1206,7 @@ describe('local prepared release', () => {
     });
 
     expect(verified).toEqual(['@lesliechan721/aw-windows-job-win32-x64']);
-    expect(uploaded).toEqual(['windows-arm64.tgz', 'eval.tgz', 'core.tgz', 'cli.tgz']);
+    expect(uploaded).toEqual(['windows-arm64.tgz', 'core.tgz', 'eval.tgz', 'cli.tgz']);
     expect(publishCliTag).toHaveBeenCalledOnce();
   });
 

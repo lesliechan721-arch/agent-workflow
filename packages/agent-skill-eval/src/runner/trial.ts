@@ -1,0 +1,228 @@
+import path from 'node:path';
+import fs from 'node:fs/promises';
+import { EvalError, noLinks, publish, save } from '../common.js';
+import { getDriver } from '../drivers/index.js';
+import { prepareAuth } from '../drivers/auth.js';
+import { checkResult, commandCheck } from '../grader/mechanical.js';
+import { aggregate, type Event, type CheckResult, type TrialMeta, type TurnEnd } from '../grader/results.js';
+import { sumUsage } from '../metrics/index.js';
+import type { Subject } from '../materialize/index.js';
+import type { ResolvedCase } from '../suite/index.js';
+import type { EvalRunPlanV1, EvalSession, IsolationLevel } from '../types.js';
+import { files, freezeDiff, instantiate } from './files.js';
+import { redactor, sandbox, scrub } from './environment.js';
+
+export function checkIsolation(level: IsolationLevel, strict: boolean, conflicts: string[]) {
+  if (level === 'host-shared' && (strict || conflicts.length)) {
+    throw new EvalError(
+      'hostIsolationConflict',
+      'Use independent authentication or remove conflicting user skills.',
+    );
+  }
+}
+
+async function converse(session: EvalSession, c: ResolvedCase, events: Event[], signal: AbortSignal) {
+  let input = c.prompt;
+  let finalText = '';
+  const interaction = c.interaction!;
+  for (let i = 0; i < c.maxTurns; i++) {
+    events.push({ type: 'user_turn', text: input, turnIndex: i + 1 });
+    let end: TurnEnd | undefined;
+    const policy = c.stopPolicy!;
+    const timer =
+      policy.kind === 'after-first-skill-load' && policy.maxSeconds
+        ? AbortSignal.timeout(policy.maxSeconds * 1000)
+        : undefined;
+    const turnSignal = timer ? AbortSignal.any([timer, signal]) : signal;
+    try {
+      for await (const e of session.sendTurn(input, { signal: turnSignal })) {
+        if (e.type === 'turn_end') {
+          end = e;
+          break;
+        }
+        events.push(e);
+        if (e.type === 'skill_load' && policy.kind === 'after-first-skill-load') {
+          await session.interrupt();
+          end = {
+            type: 'turn_end',
+            turnIndex: i + 1,
+            finalText: events
+              .flatMap((evt) => (evt.type === 'text_delta' && evt.turnIndex === i + 1 ? [evt.text] : []))
+              .join(''),
+            observedToolTrace: session.runtimeCapabilities.toolTrace,
+            observedSkillLoadObservability: session.runtimeCapabilities.skillLoadObservability,
+            streamComplete: false,
+            stopReason: 'stop-policy',
+          };
+          break;
+        }
+      }
+    } catch (error) {
+      if (!timer?.aborted) throw error;
+      end = {
+        type: 'turn_end',
+        turnIndex: i + 1,
+        finalText: '',
+        observedToolTrace: 'partial',
+        observedSkillLoadObservability: 'partial',
+        streamComplete: false,
+        stopReason: 'stop-policy',
+      };
+    }
+    signal.throwIfAborted();
+    if (!end) throw new EvalError('incompleteTurn');
+    if (timer?.aborted) end = { ...end, stopReason: 'stop-policy', streamComplete: false };
+    events.push(end);
+    if (end.stopReason === 'failed' || end.stopReason === 'cancelled') throw new EvalError('turnFailed');
+    finalText = end.finalText;
+    if (end.stopReason !== 'completed' || interaction.mode !== 'scripted') break;
+    const reply = interaction.replies[i];
+    if (reply === undefined) break;
+    if (typeof reply !== 'string' && reply.matchPattern && !new RegExp(reply.matchPattern).test(finalText)) break;
+    if (i + 1 === c.maxTurns) {
+      end.stopReason = 'max-turns';
+      break;
+    }
+    input = typeof reply === 'string' ? reply : reply.reply;
+  }
+  return finalText;
+}
+
+export interface TrialRef {
+  caseKey: string;
+  cellId: string;
+  attempt: number;
+  trialPath: string;
+  subject: Subject;
+}
+export async function runTrial(
+  root: string,
+  c: ResolvedCase,
+  ref: TrialRef,
+  target: EvalRunPlanV1['targets'][number],
+  level: IsolationLevel,
+  version: string | null,
+  outer?: AbortSignal,
+) {
+  const start = Date.now();
+  const signal = AbortSignal.any([AbortSignal.timeout(c.timeoutMs), ...(outer ? [outer] : [])]);
+  const box = await sandbox(root);
+  const { agent } = target;
+  const commandEnv = box.env;
+  const secrets: string[] = [];
+  const redact = redactor(secrets);
+  const diagnostics: string[] = [];
+  const events: Event[] = [];
+  const live: CheckResult[] = [];
+  let status: TrialMeta['status'] = 'error';
+  let cleanupConfirmed = true;
+  let session: EvalSession | undefined;
+  let before: Awaited<ReturnType<typeof files>> = new Map();
+  let after: typeof before = new Map();
+  let finalText = '';
+  try {
+    try {
+      await instantiate(root, box, c, ref.subject);
+      box.env = { ...commandEnv };
+      before = await files(box.cwd);
+      level = await prepareAuth(agent, box, secrets);
+      checkIsolation(level, target.isolation === 'strict', []);
+      const { driver, ...options } = agent;
+      session = await getDriver(driver).openSession({
+        ...options,
+        cwd: box.cwd,
+        env: box.env,
+        signal,
+        permissionMode: 'auto',
+        isolation: {
+          ...box.isolation,
+          strictRequested: target.isolation === 'strict',
+          skillDirs: ref.subject.skills.map((name) => path.join(box.cwd, name)),
+          disableSkills: ref.subject.skills.length === 0,
+        },
+      });
+      if (session.runtimeCapabilities.actualIsolation === 'host-shared') level = 'host-shared';
+      checkIsolation(level, target.isolation === 'strict', []);
+      finalText = await converse(session, c, events, signal);
+      status = 'completed';
+    } catch (error) {
+      if (error instanceof EvalError && error.code === 'hostIsolationConflict') throw error;
+      if (error instanceof EvalError && error.code === 'processCleanupUnconfirmed') cleanupConfirmed = false;
+      diagnostics.push(signal.aborted ? (outer?.aborted ? 'interrupted' : 'timeout') : String(error));
+    } finally {
+      if (session) {
+        const closed = await session.close();
+        cleanupConfirmed &&= closed.cleanupConfirmed;
+        diagnostics.push(...closed.diagnostics);
+      }
+    }
+    // Live checks need the writable trial directories but no agent credentials.
+    await fs.rm(box.auth, { recursive: true, force: true });
+    if (agent.driver === 'acp' && !agent.acpCommand) {
+      const token = path.join(box.home, '.gemini/antigravity-cli/antigravity-oauth-token');
+      await noLinks(token);
+      await fs.rm(token, { force: true });
+    }
+    if (!cleanupConfirmed) status = 'error';
+    if (level === 'host-shared') diagnostics.push('host-shared: shared authentication can affect this result');
+    try {
+      after = await files(box.cwd);
+    } catch {
+      status = 'error';
+      diagnostics.push('unsafeWorkspace');
+      after = before;
+    }
+    if (status === 'completed')
+      for (const x of c.checks) {
+        if (x.kind === 'command' && !x.runOnFrozenSnapshot) {
+          const result = await commandCheck(x, { cwd: box.cwd, env: commandEnv, signal }, c.timeoutMs);
+          live.push(checkResult(x, result));
+          if (result.code === 'processCleanupUnconfirmed') {
+            status = 'error';
+            cleanupConfirmed = false;
+            diagnostics.push(result.code);
+          }
+        }
+      }
+    const ends = events.filter((e): e is TurnEnd => e.type === 'turn_end');
+    const meta: TrialMeta = {
+      caseKey: c.caseKey,
+      caseExecutionDigest: c.caseExecutionDigest,
+      cellId: ref.cellId,
+      attempt: ref.attempt,
+      subjectMaterializationDigest: ref.subject.materializationDigest,
+      driverId: agent.driver,
+      driverVersion: version,
+      requestedModel: agent.model ?? null,
+      observedModel: session?.runtimeCapabilities.model ?? null,
+      isolation: level,
+      stopPolicy: c.stopPolicy,
+      stopReason: status === 'error' ? 'failed' : ends.at(-1)!.stopReason,
+      ...aggregate(session?.runtimeCapabilities ?? { toolTrace: 'none', skillLoadObservability: 'none' }, ends),
+      timing: { startedAt: new Date(start).toISOString(), durationMs: Date.now() - start },
+      executionUsage: sumUsage(events.flatMap((e) => (e.type === 'usage' ? [e] : []))),
+      status,
+      cleanupConfirmed,
+      diagnostics,
+    };
+    const trial = path.join(root, ref.trialPath);
+    await publish(trial, async (stage) => {
+      await freezeDiff(stage, before, after, redact);
+      await save(path.join(stage, 'trial-meta.json'), {
+        ...scrub(meta, redact),
+        caseKey: meta.caseKey,
+        cellId: meta.cellId,
+        caseExecutionDigest: meta.caseExecutionDigest,
+        subjectMaterializationDigest: meta.subjectMaterializationDigest,
+      });
+      await save(path.join(stage, 'live-checks.json'), live);
+      await fs.writeFile(
+        path.join(stage, 'trajectory.jsonl'),
+        events.map((e) => JSON.stringify(scrub(e, redact)) + '\n').join(''),
+      );
+      await fs.writeFile(path.join(stage, 'final-output.md'), redact(finalText));
+    });
+  } finally {
+    await box.dispose();
+  }
+}

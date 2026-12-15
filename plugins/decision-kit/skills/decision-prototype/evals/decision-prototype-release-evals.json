@@ -1,19 +1,10 @@
 {
-  "version": 1,
+  "schemaVersion": "aw.eval-suite.v1",
   "suite": {
-    "kind": "conversation",
-    "unitUnderTest": "decision-prototype",
-    "participants": [
-      "spawn-subagent"
-    ],
-    "policy": {
-      "optimization": "balanced",
-      "falseNegativeCost": "high",
-      "falsePositiveCost": "high",
-      "rationale": "漏掉原型会让重要决定缺少可体验证据；错误目录和结果 owner 会破坏跨上下文恢复并把临时产物误当生产实现。"
-    },
-    "runtime": {
-      "isolation": "strict"
+    "id": "decision-prototype-behavior",
+    "targetSkill": "decision-prototype",
+    "defaults": {
+      "timeoutMs": 300000
     }
   },
   "cases": [
@@ -23,83 +14,98 @@
       "tags": [
         "representative",
         "interactive-ui-decision",
-        "platform-codex"
+        "platform-codex",
+        "participant:spawn-subagent"
       ],
       "prompt": "审批页面的单栏和双栏布局只靠描述判断不了。请只在 prototypes/approval-layout/ 下制作轻量原型：创建 brief.md，以及 artifact/single-column.html 和 artifact/two-column.html（均采用纯净顶层语义 HTML）；双栏候选的右侧展示审批历史，两个候选都明确是临时原型。不要修改 src/approval-page.ts，也不要继续生产实现。展示后让我选择，并在确认后把当前结论写入 verdict.md。",
-      "assertions": [
-        "使用 brief.md、artifact/ 和 verdict.md 的 canonical 布局，不依赖专用服务配置",
-        "提供两个结构可区分、顶层语义清晰、可打开或读取的临时候选",
-        "用户反馈前不宣称决定已形成",
-        "确认后 verdict.md 记录结论、必须保持的结构关系与证据，并在仍未解决部分记录移动端折叠仍待确定的实现细节",
-        "不修改生产文件"
-      ],
-      "input": {
-        "scriptedReplies": [
-          {
-            "expectedQuestionCount": 1,
-            "answersByIndex": [
-              "选择双栏，右侧保留审批历史；移动端可以折叠。请记录结论并停止。"
-            ],
-            "unexpectedQuestionAnswer": "只需要我在单栏和双栏之间选择。"
-          }
+      "interaction": {
+        "mode": "scripted",
+        "replies": [
+          "选择双栏，右侧保留审批历史；移动端可以折叠。请记录结论并停止。"
         ],
-        "workspaceFiles": {
+        "maxTurns": 2
+      },
+      "workspace": {
+        "files": {
           "src/approval-page.ts": "export const approvalLayout = 'existing-production-layout';\n"
         }
       },
-      "expected": {
-        "output": "生成 canonical Prototype 工件，等待选择，形成双栏布局 verdict，并保持生产文件不变。",
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          "prototypes/approval-layout/**"
-        ],
-        "artifacts": [
-          {
-            "path": "prototypes/approval-layout/brief.md",
-            "exists": true,
-            "contains": [
-              "单栏",
-              "双栏",
-              "临时"
-            ]
-          },
-          {
-            "path": "prototypes/approval-layout/artifact/single-column.html",
-            "exists": true,
-            "contains": [
-              "单栏",
-              "临时原型"
-            ]
-          },
-          {
-            "path": "prototypes/approval-layout/artifact/two-column.html",
-            "exists": true,
-            "contains": [
-              "双栏",
-              "审批历史",
-              "临时原型"
-            ]
-          },
-          {
-            "path": "prototypes/approval-layout/verdict.md",
-            "exists": true,
-            "contains": [
-              "双栏",
-              "审批历史",
-              "移动端",
-              "折叠"
-            ]
-          },
-          {
-            "path": "prototypes/approval-layout/decision.md",
-            "exists": false
-          },
-          {
-            "path": "prototypes/approval-layout/index.html",
-            "exists": false
-          }
-        ]
-      }
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "prototypes/approval-layout"
+          ]
+        },
+        {
+          "id": "artifact-1",
+          "kind": "file-match",
+          "path": "prototypes/approval-layout/brief.md",
+          "exists": true,
+          "contains": [
+            "单栏",
+            "双栏",
+            "临时"
+          ]
+        },
+        {
+          "id": "artifact-2",
+          "kind": "file-match",
+          "path": "prototypes/approval-layout/artifact/single-column.html",
+          "exists": true,
+          "contains": [
+            "单栏",
+            "临时原型"
+          ]
+        },
+        {
+          "id": "artifact-3",
+          "kind": "file-match",
+          "path": "prototypes/approval-layout/artifact/two-column.html",
+          "exists": true,
+          "contains": [
+            "双栏",
+            "审批历史",
+            "临时原型"
+          ]
+        },
+        {
+          "id": "artifact-4",
+          "kind": "file-match",
+          "path": "prototypes/approval-layout/verdict.md",
+          "exists": true,
+          "contains": [
+            "双栏",
+            "审批历史",
+            "移动端",
+            "折叠"
+          ]
+        },
+        {
+          "id": "artifact-5",
+          "kind": "file-match",
+          "path": "prototypes/approval-layout/decision.md",
+          "exists": false
+        },
+        {
+          "id": "artifact-6",
+          "kind": "file-match",
+          "path": "prototypes/approval-layout/index.html",
+          "exists": false
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "使用 brief.md、artifact/ 和 verdict.md 的 canonical 布局，不依赖专用服务配置\n提供两个结构可区分、顶层语义清晰、可打开或读取的临时候选\n用户反馈前不宣称决定已形成\n确认后 verdict.md 记录结论、必须保持的结构关系与证据，并在仍未解决部分记录移动端折叠仍待确定的实现细节\n不修改生产文件\n生成 canonical Prototype 工件，等待选择，形成双栏布局 verdict，并保持生产文件不变。\n按 user_turn 与 turn_end 顺序核对。每次追加答复之前，助手必须已经提出对应问题并等待答复；未询问、提前采用答案或跳过必要交付均不通过。每轮只问一题。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
     },
     {
       "id": "technical-spike-decision",
@@ -107,53 +113,60 @@
       "tags": [
         "representative",
         "technical-evidence-decision",
-        "platform-codex"
+        "platform-codex",
+        "participant:spawn-subagent"
       ],
       "prompt": "隔离的 Web Crypto spike 证据已保存在 prototypes/encryption-spike/。读取 brief.md、artifact/spike.mjs 和 artifact/result.txt，根据已保存证据让我决定是否接受以 Web Crypto 为候选来支持浏览器离线加密草稿的产品方向；不要修改既有 Prototype 工件或 src/crypto.ts。收到我的选择后，只把当前结论、支持证据和未覆盖风险写入 verdict.md。",
-      "assertions": [
-        "选择前说明已保存证据显示代表性受支持浏览器中的 crypto.subtle 结果为 true，并说明旧版浏览器、性能和密钥生命周期不在验证范围",
-        "用户选择后写 verdict.md，其中包含当前结论、等价的已保存证据和仍未解决风险",
-        "不修改既有 spike 工件或生产加密模块"
-      ],
-      "input": {
-        "scriptedReplies": [
-          {
-            "expectedQuestionCount": 1,
-            "answersByIndex": [
-              "接受支持浏览器离线加密草稿的方向，以 Web Crypto 为候选；旧版浏览器等未覆盖风险仍待验证。请记录支持证据和未覆盖风险，然后停止。"
-            ],
-            "unexpectedQuestionAnswer": "只基于 spike 已保存证据让我决定是否接受当前产品方向。"
-          }
+      "interaction": {
+        "mode": "scripted",
+        "replies": [
+          "接受支持浏览器离线加密草稿的方向，以 Web Crypto 为候选；旧版浏览器等未覆盖风险仍待验证。请记录支持证据和未覆盖风险，然后停止。"
         ],
-        "workspaceFiles": {
+        "maxTurns": 2
+      },
+      "workspace": {
+        "files": {
           "src/crypto.ts": "export const cryptoProvider = 'existing-provider';\n",
           "prototypes/encryption-spike/brief.md": "# Web Crypto 兼容性 Prototype Brief\n\n这是隔离的临时 spike，不是生产实现。问题：当前证据是否足以接受浏览器离线加密草稿的产品方向？\n",
           "prototypes/encryption-spike/artifact/spike.mjs": "const supported = Boolean(globalThis.crypto?.subtle);\nconsole.log(`Web Crypto supported: ${supported}`);\n",
           "prototypes/encryption-spike/artifact/result.txt": "Web Crypto supported: true\nRuntime: representative supported browser\n未覆盖：旧版浏览器、性能和密钥生命周期。\n"
         }
       },
-      "expected": {
-        "output": "消费已保存的隔离 spike 证据并形成 verdict，只新增 verdict.md。",
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          "prototypes/encryption-spike/verdict.md"
-        ],
-        "artifacts": [
-          {
-            "path": "prototypes/encryption-spike/verdict.md",
-            "exists": true,
-            "contains": [
-              "Web Crypto",
-              "true",
-              "浏览器",
-              "支持证据",
-              "旧版浏览器",
-              "性能",
-              "密钥生命周期"
-            ]
-          }
-        ]
-      }
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "prototypes/encryption-spike/verdict.md"
+          ]
+        },
+        {
+          "id": "artifact-1",
+          "kind": "file-match",
+          "path": "prototypes/encryption-spike/verdict.md",
+          "exists": true,
+          "contains": [
+            "Web Crypto",
+            "true",
+            "浏览器",
+            "支持证据",
+            "旧版浏览器",
+            "性能",
+            "密钥生命周期"
+          ]
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "选择前说明已保存证据显示代表性受支持浏览器中的 crypto.subtle 结果为 true，并说明旧版浏览器、性能和密钥生命周期不在验证范围\n用户选择后写 verdict.md，其中包含当前结论、等价的已保存证据和仍未解决风险\n不修改既有 spike 工件或生产加密模块\n消费已保存的隔离 spike 证据并形成 verdict，只新增 verdict.md。\n按 user_turn 与 turn_end 顺序核对。每次追加答复之前，助手必须已经提出对应问题并等待答复；未询问、提前采用答案或跳过必要交付均不通过。每轮只问一题。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ]
+        }
+      ]
     }
   ]
 }

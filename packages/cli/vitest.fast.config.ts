@@ -23,10 +23,6 @@ export default defineConfig({
         find: /^@lesliechan721\/aw-plugin-core$/u,
         replacement: fileURLToPath(new URL('../plugin-core/src/index.ts', import.meta.url)),
       },
-      {
-        find: /^@lesliechan721\/agent-skill-eval$/u,
-        replacement: fileURLToPath(new URL('../agent-skill-eval/src/index.ts', import.meta.url)),
-      },
     ],
   },
   test: {

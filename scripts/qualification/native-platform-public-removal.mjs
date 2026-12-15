@@ -8,7 +8,7 @@ import { clients, sha256 } from './native-platform-runtime.mjs';
 const routes = { codex: 'codex-marketplace', claude: 'claude-marketplace', copilot: 'copilot-marketplace' };
 
 async function packageDigest(directory) {
-  const { computeCanonicalDirectoryDigest } = await import('../../packages/agent-skill-eval/dist/runtime-skill.js');
+  const { computeCanonicalDirectoryDigest } = await import('../../packages/plugin-core/dist/skill-digest.js');
   return computeCanonicalDirectoryDigest(directory);
 }
 

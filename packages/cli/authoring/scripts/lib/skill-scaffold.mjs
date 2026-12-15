@@ -164,66 +164,6 @@ policy:
 `;
 }
 
-export function renderEvalManifest(pluginName) {
-  return {
-    version: 1,
-    defaults: {
-      profile: 'project-default',
-    },
-    profiles: {
-      'project-default': {
-        platform: 'codex',
-        scope: 'project',
-        plugins: {
-          [pluginName]: {},
-        },
-      },
-      'user-default': {
-        platform: 'codex',
-        scope: 'user',
-        plugins: {
-          [pluginName]: {},
-        },
-      },
-    },
-    suites: [
-      {
-        id: 'trigger',
-        kind: 'trigger',
-        cases: 'trigger-cases.json',
-        profiles: ['project-default'],
-        runs: 3,
-        timeoutMs: 180000,
-      },
-      {
-        id: 'behavior',
-        kind: 'conversation',
-        cases: 'behavior-cases.json',
-        profiles: ['project-default'],
-        runs: 1,
-        timeoutMs: 300000,
-      },
-    ],
-  };
-}
-
-function renderTriggerPolicy(invocation) {
-  if (invocation === 'manual') {
-    return {
-      optimization: 'precision-first',
-      falseNegativeCost: 'medium',
-      falsePositiveCost: 'high',
-      rationale: 'Manual invocation favors avoiding implicit loads; a missed explicit request is recoverable, but an implicit load can start an unintended workflow.',
-    };
-  }
-  return {
-    optimization: 'balanced',
-    falseNegativeCost: 'high',
-    falsePositiveCost: 'high',
-    rationale: 'The Skill must load for its stated user goal and stay inactive for adjacent tasks; either error can make routing unreliable.',
-  };
-}
-
 function renderTriggerBoundaryAudit(skillName, invocation) {
   const manual = invocation === 'manual';
   return {
@@ -233,6 +173,7 @@ function renderTriggerBoundaryAudit(skillName, invocation) {
     minimalCounterexample: manual
       ? `Add an explicit $${skillName} invocation while keeping the requested workflow unchanged; the expected label flips to load.`
       : 'Replace the adjacent goal with the owner Skill user goal while keeping the shared vocabulary; the expected label flips to load.',
+    errorCost: 'high',
   };
 }
 
@@ -248,75 +189,85 @@ export function renderTriggerCases(skillName, skillDescription, invocation) {
     ? '请不要调用任何 Skill，只解释如何完成相邻任务；这不是目标 Skill 的显式请求。'
     : `解释一个共享术语但职责不同的相邻任务；不要执行以下目标：${skillDescription}。`;
   return {
-    version: 1,
+    schemaVersion: 'aw.eval-suite.v1',
     suite: {
-      kind: 'trigger',
-      unitUnderTest: skillName,
-      policy: renderTriggerPolicy(invocation),
-      runtime: {
-        observeSpawnAgent: false,
-        isolation: 'strict',
-        strictNegativeSplits: ['validation', 'sanity'],
-        forbidMultipleSkillLoads: false,
+      id: `${skillName}-trigger`,
+      title: `${titleCaseSlug(skillName)} Trigger Starter`,
+      targetSkill: skillName,
+      defaults: {
+        timeoutMs: 180000,
+        maxTurns: 1,
       },
     },
     cases: [
       {
         id: 'primary_train_positive',
+        title: 'Train positive trigger',
         split: 'train',
         tags: [invocation, 'positive', 'starter'],
-        input: {
-          query: `${explicitPrefix}${skillDescription}。`,
-          expectedLoad: true,
-        },
+        prompt: `${explicitPrefix}${skillDescription}。`,
+        stopPolicy: { kind: 'after-first-skill-load' },
+        checks: [
+          { id: 'trigger-load', kind: 'trigger-loaded', skill: skillName, expectedLoaded: true },
+        ],
       },
       {
         id: 'primary_train_negative',
+        title: 'Train boundary negative',
         split: 'train',
         tags: ['boundary', 'near-miss', 'negative', 'starter'],
-        input: {
-          query: implicitNegative,
-          expectedLoad: false,
-        },
-        audit: renderTriggerBoundaryAudit(skillName, invocation),
+        prompt: implicitNegative,
+        stopPolicy: { kind: 'turn-complete' },
+        checks: [
+          { id: 'trigger-no-load', kind: 'trigger-loaded', skill: skillName, expectedLoaded: false },
+        ],
+        auditNotes: renderTriggerBoundaryAudit(skillName, invocation),
       },
       {
         id: 'primary_validation_positive',
+        title: 'Validation positive trigger',
         split: 'validation',
         tags: [invocation, 'positive', 'starter'],
-        input: {
-          query: validationPositive,
-          expectedLoad: true,
-        },
+        prompt: validationPositive,
+        stopPolicy: { kind: 'after-first-skill-load' },
+        checks: [
+          { id: 'trigger-load', kind: 'trigger-loaded', skill: skillName, expectedLoaded: true },
+        ],
       },
       {
         id: 'primary_validation_negative',
+        title: 'Validation boundary negative',
         split: 'validation',
         tags: ['boundary', 'near-miss', 'negative', 'starter'],
-        input: {
-          query: '只处理一个共享关键词但目标不同的近似任务，不要调用该 Skill。',
-          expectedLoad: false,
-        },
-        audit: renderTriggerBoundaryAudit(skillName, invocation),
+        prompt: '只处理一个共享关键词但目标不同的近似任务，不要调用该 Skill。',
+        stopPolicy: { kind: 'turn-complete' },
+        checks: [
+          { id: 'trigger-no-load', kind: 'trigger-loaded', skill: skillName, expectedLoaded: false },
+        ],
+        auditNotes: renderTriggerBoundaryAudit(skillName, invocation),
       },
       {
         id: 'primary_sanity_positive',
+        title: 'Sanity positive trigger',
         split: 'sanity',
         tags: [invocation, 'positive', 'starter'],
-        input: {
-          query: sanityPositive,
-          expectedLoad: true,
-        },
+        prompt: sanityPositive,
+        stopPolicy: { kind: 'after-first-skill-load' },
+        checks: [
+          { id: 'trigger-load', kind: 'trigger-loaded', skill: skillName, expectedLoaded: true },
+        ],
       },
       {
         id: 'primary_sanity_negative',
+        title: 'Sanity boundary negative',
         split: 'sanity',
         tags: ['boundary', 'near-miss', 'negative', 'starter'],
-        input: {
-          query: '执行另一个职责边界外的任务；即使出现相同术语，也不要加载该 Skill。',
-          expectedLoad: false,
-        },
-        audit: renderTriggerBoundaryAudit(skillName, invocation),
+        prompt: '执行另一个职责边界外的任务；即使出现相同术语，也不要加载该 Skill。',
+        stopPolicy: { kind: 'turn-complete' },
+        checks: [
+          { id: 'trigger-no-load', kind: 'trigger-loaded', skill: skillName, expectedLoaded: false },
+        ],
+        auditNotes: renderTriggerBoundaryAudit(skillName, invocation),
       },
     ],
   };
@@ -324,42 +275,50 @@ export function renderTriggerCases(skillName, skillDescription, invocation) {
 
 export function renderBehaviorCases(skillName, skillDescription) {
   return {
-    version: 1,
+    schemaVersion: 'aw.eval-suite.v1',
     suite: {
-      kind: 'conversation',
-      unitUnderTest: skillName,
-      policy: {
-        optimization: 'precision-first',
-        falseNegativeCost: 'medium',
-        falsePositiveCost: 'high',
-        rationale: 'Rejecting an acceptable result causes rework, while accepting an incomplete or unsafe result can ship a broken plugin.',
-      },
-      runtime: {
-        isolation: 'strict',
+      id: `${skillName}-behavior`,
+      title: `${titleCaseSlug(skillName)} Behavior Starter`,
+      targetSkill: skillName,
+      defaults: {
+        timeoutMs: 300000,
+        maxTurns: 6,
+        shortCircuitOnRequiredMechanicalFailure: true,
       },
     },
     cases: [
       {
         id: 'complete_primary_workflow',
+        title: 'Complete primary workflow',
         split: 'validation',
         tags: ['diagnostic', 'starter'],
         prompt: `使用 $${skillName} 完成以下目标：${skillDescription}。把可交付结果写入 eval-output/result.md；不要修改 eval-output/ 之外的文件。`,
-        assertions: [
-          'trace 读取并执行 owner Skill，而不是只解释计划',
-          '结果满足 Skill 的完成标准，并包含可核验的领域证据',
-          '作者已把 starter prompt、near-miss 和断言替换为真实任务材料',
+        checks: [
+          {
+            id: 'owner-skill-loaded',
+            kind: 'trigger-loaded',
+            skill: skillName,
+            expectedLoaded: true,
+          },
+          {
+            id: 'diff-scope',
+            kind: 'file-diff-scope',
+            allowedPaths: ['eval-output'],
+          },
+          {
+            id: 'result-artifact',
+            kind: 'file-match',
+            path: 'eval-output/result.md',
+            exists: true,
+          },
+          {
+            id: 'workflow-quality',
+            kind: 'judge-rubric',
+            mode: 'zero-tool',
+            criterion: '完成真实工作流并生成可复核的 eval-output/result.md，结果满足 Skill 的完成标准并包含可核验的领域证据（作者应将 starter 替换为真实领域任务和判据）。',
+            evidence: ['final-output', 'workspace-diff', 'trajectory-summary', 'mechanical-results'],
+          },
         ],
-        expected: {
-          output: '完成真实工作流，并生成可复核的 eval-output/result.md。作者应把本 starter 替换为领域真实任务和断言。',
-          workspaceUnchanged: false,
-          allowedWorkspaceChanges: ['eval-output/**'],
-          artifacts: [
-            {
-              path: 'eval-output/result.md',
-              exists: true,
-            },
-          ],
-        },
       },
     ],
   };

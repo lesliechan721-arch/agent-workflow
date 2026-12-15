@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync, cpSync, chmodSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync, cpSync, existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import nodeTest from 'node:test';
@@ -9,20 +9,21 @@ const test = (name, fn) => nodeTest(name, { skip: process.platform === 'win32' ?
 const evalRoot = fileURLToPath(new URL('../skills/browser-use/evals/', import.meta.url));
 const cases = ['behavior-cases.json','visual-cases.json'].flatMap(file => {
   const suite = JSON.parse(readFileSync(path.join(evalRoot,file)));
-  return suite.cases.map(candidate => ({ ...candidate, pathPrepend: suite.suite.runtime.pathPrepend }));
+  assert.equal(suite.schemaVersion, 'aw.eval-suite.v1');
+  assert.equal(suite.suite.targetSkill, 'browser-use');
+  return suite.cases;
 });
 function fixture(id, fn) {
   const candidate=cases.find(item=>item.id===id); assert.ok(candidate,id);
   const root=mkdtempSync(path.join(os.tmpdir(),'bu-eval-'));
   const tmpDir=mkdtempSync(path.join(os.tmpdir(),'bu-eval-tmp-'));
   try {
-    for(const [name,text] of Object.entries(candidate.input.workspaceFiles)) {
+    for(const [name,text] of Object.entries(candidate.workspace.files)) {
       const file=path.join(root,name);mkdirSync(path.dirname(file),{recursive:true});writeFileSync(file,text);
     }
-    const bins = candidate.pathPrepend.map(relative => {
+    const bins = candidate.workspace.pathPrepend.map(relative => {
       const destination = path.join(root,relative);
       cpSync(path.join(evalRoot,relative),destination,{recursive:true});
-      chmodSync(path.join(destination,'agent-browser'),0o700);
       return destination;
     });
     const env={PATH:[...bins,process.env.PATH].join(path.delimiter),HOME:root,TMPDIR:tmpDir,TMP:tmpDir,TEMP:tmpDir,AGENT_BROWSER_SESSION:'web',AGENT_BROWSER_HEADED:'false'};

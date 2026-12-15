@@ -4,22 +4,15 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
-import { CLI_RELEASE_PACKAGES, WINDOWS_JOB_PACKAGE_NAMES, repoRoot as defaultRepoRoot, runReleaseGit } from './common.mjs';
+import { CLI_RELEASE_PACKAGES, assertProductDependencies, productDependencies, repoRoot as defaultRepoRoot, runReleaseGit } from './common.mjs';
 import { normalizeStableTargetVersion } from './release-model.mjs';
-import { normalizeVersionTargets, setReleaseTargets, synchronizeCliLockfile } from './release-target.mjs';
+import { matchesHistoricalLockfile, normalizeVersionTargets, setReleaseTargets, synchronizeCliLockfile } from './release-target.mjs';
 
 const VERSION = '(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-beta\\.([1-9]\\d*))?';
 const SOURCE_TAG = new RegExp(`^release/(cli|catalog)/v(${VERSION})$`);
 const CATALOG_METADATA = 'plugins/marketplace-source.json';
 const CLI_TARGETS = 'release/version-targets.json';
 const CLI_PACKAGES = CLI_RELEASE_PACKAGES.map(({ name, relativePath }) => ({ name, path: relativePath }));
-const INTERNAL_DEPENDENCIES = {
-  'packages/cli/package.json': {
-    dependencies: ['@lesliechan721/agent-skill-eval', '@lesliechan721/aw-plugin-core'],
-  },
-  'packages/agent-skill-eval/package.json': { optionalDependencies: WINDOWS_JOB_PACKAGE_NAMES },
-};
-
 function git(repoRoot, args) {
   return runReleaseGit(args, { cwd: repoRoot });
 }
@@ -64,7 +57,7 @@ async function readJson(repoRoot, commit, relativePath) {
   return { ...blob, value };
 }
 
-function withoutVersionFields(value, relativePath) {
+function withoutVersionFields(value, relativePath, historical) {
   const normalized = structuredClone(value);
   if (relativePath === CATALOG_METADATA) {
     if (normalized.catalog) delete normalized.catalog.version;
@@ -72,7 +65,7 @@ function withoutVersionFields(value, relativePath) {
     delete normalized.cli;
   } else {
     delete normalized.version;
-    for (const [field, names] of Object.entries(INTERNAL_DEPENDENCIES[relativePath] ?? {})) {
+    for (const [field, names] of Object.entries(productDependencies(value.name, historical))) {
       for (const name of names) delete normalized[field]?.[name];
     }
   }
@@ -97,7 +90,9 @@ async function assertVersionOnlyDiff(repoRoot, sourceHead, candidateHead, produc
     if (relativePath === 'pnpm-lock.yaml') {
       const oldTarget = normalizeVersionTargets((await readJson(repoRoot, sourceHead, CLI_TARGETS)).value);
       const nextTarget = normalizeVersionTargets((await readJson(repoRoot, candidateHead, CLI_TARGETS)).value);
-      if (after.contents !== synchronizeCliLockfile(before.contents, oldTarget.cli, nextTarget.cli)) {
+      if (allowLegacyHistory
+        ? !matchesHistoricalLockfile(before.contents, after.contents, oldTarget.cli, nextTarget.cli)
+        : after.contents !== synchronizeCliLockfile(before.contents, oldTarget.cli, nextTarget.cli)) {
         throw new Error('Source candidate lockfile changes exceed necessary CLI version synchronization.');
       }
       continue;
@@ -110,8 +105,11 @@ async function assertVersionOnlyDiff(repoRoot, sourceHead, candidateHead, produc
     } catch (error) {
       throw new Error(`Invalid candidate JSON: ${relativePath}.`, { cause: error });
     }
+    const historical = allowLegacyHistory && (oldValue.name === '@lesliechan721/aw'
+      ? Boolean(oldValue.dependencies?.['@lesliechan721/agent-skill-eval'])
+      : !oldValue.dependencies?.['@lesliechan721/aw-plugin-core']);
     if (!isDeepStrictEqual(
-      withoutVersionFields(oldValue, relativePath), withoutVersionFields(nextValue, relativePath),
+      withoutVersionFields(oldValue, relativePath, historical), withoutVersionFields(nextValue, relativePath, historical),
     )) throw new Error(`Source candidate changes non-version fields: ${relativePath}.`);
     if (relativePath.endsWith('/.agents-plugin/plugin.json')) {
       normalizeStableTargetVersion(nextValue.version, `${relativePath} version`);
@@ -203,13 +201,7 @@ async function assertCandidateMetadata(repoRoot, candidateHead, parsed) {
     if (value.name !== entry.name || value.version !== baseVersion) {
       throw new Error(`CLI source tag must match all five package stable versions: ${entry.path}.`);
     }
-    for (const [field, names] of Object.entries(INTERNAL_DEPENDENCIES[entry.path] ?? {})) {
-      for (const name of names) {
-        if (value[field]?.[name] !== `workspace:${baseVersion}`) {
-          throw new Error(`CLI source candidate has a mismatched internal dependency: ${name}.`);
-        }
-      }
-    }
+    assertProductDependencies(value, `workspace:${baseVersion}`);
   }
   const lock = await readBlob(repoRoot, candidateHead, 'pnpm-lock.yaml');
   synchronizeCliLockfile(lock.contents, baseVersion, baseVersion);

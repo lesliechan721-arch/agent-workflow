@@ -7,8 +7,8 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { bytesDigest, verifyCandidateDirectory } from './candidate-archive.mjs';
-import { computePackageTarballTreeDigest } from './common.mjs';
-import { validateLocalTarballBundle } from './install-local-tarball.mjs';
+import { CLI_RELEASE_PACKAGES, computePackageTarballTreeDigest } from './common.mjs';
+import { validateLocalTarballBundle } from './tarball-bundle.mjs';
 
 const PACKAGE_NAMES = [
   '@lesliechan721/aw',
@@ -17,6 +17,10 @@ const PACKAGE_NAMES = [
 ];
 const NATIVE_PACKAGE_NAMES = ['x64', 'arm64'].map((arch) => `@lesliechan721/aw-windows-job-win32-${arch}`);
 const ALL_PACKAGE_NAMES = [...PACKAGE_NAMES, ...NATIVE_PACKAGE_NAMES];
+const bins = ['aw', 'aw-skill-eval'];
+export function installedCliDist(root) {
+  return path.join(packagePath(path.join(root, bins[0]), PACKAGE_NAMES[0]), 'dist');
+}
 const scriptPath = fileURLToPath(import.meta.url);
 
 export function parseCandidateSmokeArgs(argv) {
@@ -98,6 +102,14 @@ async function npmEntry(env) {
 export async function installCandidatePackages(bundleRoot, manifest, root, env, options = {}) {
   const entries = manifest.files.filter((entry) => entry.path.endsWith('.tgz'));
   if (entries.length !== 5) throw new Error('Candidate smoke requires exactly five tarballs.');
+  const expected = new Map();
+  if (manifest.product === 'cli' && manifest.files.some((entry) => entry.path === 'cli/prepared/descriptor.json')) {
+    const descriptor = JSON.parse(await fs.readFile(path.join(bundleRoot, 'cli/prepared/descriptor.json'), 'utf8'));
+    const artifacts = descriptor.npm?.packages;
+    assert.deepEqual(artifacts?.map((entry) => entry.name), CLI_RELEASE_PACKAGES.map(({ name }) => name));
+    for (const artifact of artifacts) expected.set('cli/prepared/' + artifact.path.replaceAll('\\', '/'), artifact.name);
+    assert.ok(entries.every(({ path }) => expected.has(path)), 'Candidate package paths differ from the prepared descriptor.');
+  }
   const packages = new Map();
   for (const [index, entry] of entries.entries()) {
     const tarball = path.join(bundleRoot, entry.path);
@@ -109,6 +121,8 @@ export async function installCandidatePackages(bundleRoot, manifest, root, env, 
     await capture('tar', ['-xzf', 'candidate.tgz'], { cwd: unpack, env });
     const unpackedRoot = path.join(unpack, 'package');
     const metadata = JSON.parse(await fs.readFile(path.join(unpackedRoot, 'package.json'), 'utf8'));
+    const requiredName = expected.get(entry.path) ?? entry.packageName;
+    if (requiredName && requiredName !== metadata.name) throw new Error('Toolchain package does not match its tarball.');
     if (!ALL_PACKAGE_NAMES.includes(metadata.name) || packages.has(metadata.name)) throw new Error('Candidate tarballs must contain each of the five release packages once.');
     packages.set(metadata.name, { metadata, tarball, unpackedRoot });
   }
@@ -124,27 +138,35 @@ export async function installCandidatePackages(bundleRoot, manifest, root, env, 
   });
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? process.arch;
-  const installedNames = [...PACKAGE_NAMES, ...(platform === 'win32' ? [`@lesliechan721/aw-windows-job-win32-${arch}`] : [])];
-  for (const name of installedNames) {
+  const shared = [PACKAGE_NAMES[2], ...(platform === 'win32' ? [`@lesliechan721/aw-windows-job-win32-${arch}`] : [])];
+  // Install third parties once per package. Copy the shared packages into each
+  // prefix so neither CLI can resolve its sibling or borrow its optional deps.
+  for (const name of [...shared, ...PACKAGE_NAMES.slice(0, 2)]) {
     const entry = packages.get(name);
-    const destination = packagePath(root, name);
-    await fs.mkdir(path.dirname(destination), { recursive: true });
-    await fs.rename(entry.unpackedRoot, destination);
     const dependencies = Object.fromEntries(Object.entries({ ...entry.metadata.dependencies, ...entry.metadata.optionalDependencies }).filter(([dependency]) => !ALL_PACKAGE_NAMES.includes(dependency)));
     if (Object.keys(dependencies).length > 0) {
       const dependencyRoot = path.join(root, `dependencies-${ALL_PACKAGE_NAMES.indexOf(name)}`);
       await fs.mkdir(dependencyRoot);
       await fs.writeFile(path.join(dependencyRoot, 'package.json'), JSON.stringify({ private: true, dependencies }));
       await installDependencies(dependencyRoot, dependencies);
-      await fs.rename(path.join(dependencyRoot, 'node_modules'), path.join(destination, 'node_modules'));
+      await fs.rename(path.join(dependencyRoot, 'node_modules'), path.join(entry.unpackedRoot, 'node_modules'));
     }
-    assert.equal((await fs.lstat(destination)).isSymbolicLink(), false);
   }
-  await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({ private: true }));
-  if ([...packages.values()].some((entry) => entry.metadata.bin)) {
-    // Rebuild links installed bins and sets their executable mode. It does not
-    // install or fetch packages; lifecycle scripts remain disabled.
-    await capture(process.execPath, [await npmEntry(env), 'rebuild', '--ignore-scripts', ...PACKAGE_NAMES.slice(0, 2)], { cwd: root, env });
+  for (const [index, bin] of bins.entries()) {
+    const prefix = path.join(root, bin);
+    const consumer = PACKAGE_NAMES[index];
+    for (const name of [...shared, consumer]) {
+      const destination = packagePath(prefix, name);
+      await fs.mkdir(path.dirname(destination), { recursive: true });
+      const source = packages.get(name).unpackedRoot;
+      if (index === 0 && shared.includes(name)) await fs.cp(source, destination, { recursive: true, verbatimSymlinks: true });
+      else await fs.rename(source, destination);
+      assert.equal((await fs.lstat(destination)).isSymbolicLink(), false);
+    }
+    await fs.writeFile(path.join(prefix, 'package.json'), JSON.stringify({ private: true }));
+    if (packages.get(consumer).metadata.bin) {
+      await capture(process.execPath, [await npmEntry(env), 'rebuild', '--ignore-scripts', consumer], { cwd: prefix, env });
+    }
   }
   return { version: packages.get(PACKAGE_NAMES[0]).metadata.version };
 }
@@ -158,38 +180,46 @@ function candidateCliImport(root, relative) {
 }
 
 export async function checkInstalledEntrypoints(root, env) {
-  const cliRoot = packagePath(root, PACKAGE_NAMES[0]);
-  const evalRoot = packagePath(root, PACKAGE_NAMES[1]);
-  const cli = JSON.parse(await fs.readFile(path.join(cliRoot, 'package.json'), 'utf8'));
-  const evaluator = JSON.parse(await fs.readFile(path.join(evalRoot, 'package.json'), 'utf8'));
-  for (const [packageRoot, metadata, bin, args] of [[cliRoot, cli, 'aw', ['--version', '--json']], [evalRoot, evaluator, 'aw-skill-eval', ['--help']]]) {
+  for (const [index, bin] of bins.entries()) {
+    const prefix = path.join(root, bin);
+    const packageRoot = packagePath(prefix, PACKAGE_NAMES[index]);
+    await assert.rejects(fs.access(packagePath(prefix, PACKAGE_NAMES[1 - index])), { code: 'ENOENT' });
+    const metadata = JSON.parse(await fs.readFile(path.join(packageRoot, 'package.json'), 'utf8'));
+    const args = index === 0 ? ['--version', '--json'] : ['--help'];
+    if (typeof metadata.bin?.[bin] !== 'string') throw new Error(`Missing installed bin: ${bin}.`);
     const entry = path.resolve(packageRoot, metadata.bin[bin]);
     assert.ok(entry.startsWith(`${packageRoot}${path.sep}`));
     const stats = await fs.lstat(entry);
     assert.ok(stats.isFile() && !stats.isSymbolicLink());
     if (process.platform !== 'win32') assert.ok(stats.mode & 0o111, `${bin} must be executable`);
-    const shim = path.join(root, 'node_modules', '.bin', `${bin}${process.platform === 'win32' ? '.cmd' : ''}`);
+    const shim = path.join(prefix, 'node_modules', '.bin', `${bin}${process.platform === 'win32' ? '.cmd' : ''}`);
     await fs.access(shim);
     const result = process.platform === 'win32'
-      ? await capture('cmd.exe', ['/d', '/s', '/c', `""${shim}" ${args.join(' ')}"`], { cwd: root, env, windowsVerbatimArguments: true })
-      : await capture(shim, args, { cwd: root, env });
+      ? await capture('cmd.exe', ['/d', '/s', '/c', `""${shim}" ${args.join(' ')}"`], { cwd: prefix, env, windowsVerbatimArguments: true })
+      : await capture(shim, args, { cwd: prefix, env });
     if (bin === 'aw') {
       const version = JSON.parse(result.stdout);
       assert.equal(version.schemaVersion, 2);
       assert.equal(version.command, 'version');
       assert.equal(version.status, 'success');
-      assert.equal(version.data.version, cli.version);
+      assert.equal(version.data.version, metadata.version);
       assert.equal(version.data.resultSchemaVersion, 2);
-    } else assert.match(result.stdout, /Usage: aw-skill-eval/u);
+    } else {
+      const { commands } = JSON.parse(result.stdout);
+      for (const name of ['cases validate', 'drivers inspect', 'doctor', 'run', 'regrade', 'report']) {
+        assert.ok(commands.some((item) => item === name || item.startsWith(name + ' ')), name);
+      }
+    }
+    const imports = PACKAGE_NAMES.slice(index === 0 ? 2 : 1);
+    const resolved = await capture(process.execPath, ['--input-type=module', '--eval', "const resolved = []; for (const name of process.argv.slice(1)) { await import(name); resolved.push(import.meta.resolve(name)); } console.log(JSON.stringify(resolved));", ...imports], { cwd: packageRoot, env });
+    for (const [i, url] of JSON.parse(resolved.stdout).entries()) assert.ok(fileURLToPath(url).startsWith(`${packagePath(prefix, imports[i])}${path.sep}`));
   }
-  const resolved = await capture(process.execPath, ['--input-type=module', '--eval', "const resolved = []; for (const name of process.argv.slice(1)) { await import(name); resolved.push(import.meta.resolve(name)); } console.log(JSON.stringify(resolved));", ...PACKAGE_NAMES.slice(1, 3)], { cwd: cliRoot, env });
-  for (const [index, url] of JSON.parse(resolved.stdout).entries()) assert.ok(fileURLToPath(url).startsWith(`${packagePath(root, PACKAGE_NAMES[index + 1])}${path.sep}`));
 }
 
-async function checkInstalledImportsAndPaths(root, env) {
+async function checkInstalledImportsAndPaths(root, evalRoot, env) {
   const [core, manifest, evaluator, paths] = await Promise.all([
     candidateImport(root, PACKAGE_NAMES[2]), candidateImport(root, PACKAGE_NAMES[2], 'dist/manifest.js'),
-    candidateImport(root, PACKAGE_NAMES[1]), candidateCliImport(root, 'utils/paths'),
+    candidateImport(evalRoot, PACKAGE_NAMES[1]), candidateCliImport(root, 'utils/paths'),
   ]);
   assert.equal(typeof core.validateCatalogSnapshotComplete, 'function');
   assert.equal(typeof manifest.readPluginManifest, 'function');
@@ -215,7 +245,9 @@ async function checkTextOnlyPackages(root) {
       }
     }
   }
-  for (const name of PACKAGE_NAMES) await inspect(packagePath(root, name));
+  for (const [index, bin] of bins.entries()) {
+    for (const name of [PACKAGE_NAMES[index], PACKAGE_NAMES[2]]) await inspect(packagePath(path.join(root, bin), name));
+  }
 }
 
 async function checkCatalog(root, bundleRoot, candidate, env, record) {
@@ -309,6 +341,29 @@ export async function probeInstalledCatalogCandidate({ root, bundleRoot, candida
   await materialize(root, bundleRoot, candidate, env, record);
 }
 
+export async function checkInstalledHelpers(root) {
+  for (const [index, bin] of bins.entries()) {
+    const prefix = path.join(root, bin);
+    const runtime = await candidateImport(prefix, PACKAGE_NAMES[index], index === 0 ? 'dist/process-runtime/windows-job.js' : 'dist/index.js');
+    for (const arch of ['x64', 'arm64']) {
+      const name = `@lesliechan721/aw-windows-job-win32-${arch}`;
+      if (process.platform !== 'win32' || process.arch !== arch) {
+        await assert.rejects(fs.access(packagePath(prefix, name)), { code: 'ENOENT' });
+        await assert.rejects(runtime.prepareWindowsJobHelper({ platform: 'win32', arch }), {
+          code: 'nativePackageUnavailable', message: /Reinstall .*optional dependencies/u,
+        });
+        continue;
+      }
+      const helper = await runtime.prepareWindowsJobHelper();
+      assert.equal(helper, path.join(packagePath(prefix, name), 'dist/aw-windows-job.exe'));
+      const result = await capture(helper, ['--operation'], { cwd: prefix, signal: AbortSignal.timeout(30_000), input: JSON.stringify({ schemaVersion: 1, operation: 'processTable', input: { requiredPids: [process.pid] } }) });
+      const response = JSON.parse(result.stdout);
+      assert.equal(response.schemaVersion, 1);
+      assert.ok(response.result, 'Installed Windows helper must inspect the current process');
+    }
+  }
+}
+
 // Run in a fresh Node process: imported candidate code sees only isolated homes
 // and its own installed dependency closure.
 export async function probeInstalledCandidate({ root, bundleRoot, candidate, minimumNode = false }) {
@@ -316,24 +371,12 @@ export async function probeInstalledCandidate({ root, bundleRoot, candidate, min
   const record = (id, detail = {}) => checks.push({ id, passed: true, ...detail });
   try {
     await checkInstalledEntrypoints(root, process.env); record('installed-bins');
-    await checkInstalledImportsAndPaths(root, process.env); record('esm-imports-and-config-paths');
+    const cliRoot = path.join(root, bins[0]);
+    await checkInstalledImportsAndPaths(cliRoot, path.join(root, bins[1]), process.env); record('esm-imports-and-config-paths');
     await checkTextOnlyPackages(root); record('text-only-packages');
-    if (process.platform === 'win32') {
-      const foreign = NATIVE_PACKAGE_NAMES.find((name) => !name.endsWith(`-${process.arch}`));
-      await assert.rejects(fs.access(packagePath(root, foreign)));
-      const evaluator = await candidateImport(root, PACKAGE_NAMES[1]);
-      const helper = await evaluator.prepareWindowsJobHelper();
-      const result = await capture(helper, ['--operation'], { cwd: root, env: process.env, signal: AbortSignal.timeout(30_000), input: JSON.stringify({ schemaVersion: 1, operation: 'processTable', input: { requiredPids: [process.pid] } }) });
-      const response = JSON.parse(result.stdout);
-      assert.equal(response.schemaVersion, 1);
-      assert.ok(response.result, 'Installed Windows helper must inspect the current process');
-      record('installed-windows-helper');
-    } else {
-      for (const name of NATIVE_PACKAGE_NAMES) await assert.rejects(fs.access(packagePath(root, name)));
-      record('platform-package-selection');
-    }
-    await probeInstalledCatalogCandidate({ root, bundleRoot, candidate, minimumNode, env: process.env }, checkCatalog, record);
-
+    await checkInstalledHelpers(root);
+    record(process.platform === 'win32' ? 'installed-windows-helper' : 'platform-package-selection');
+    await probeInstalledCatalogCandidate({ root: cliRoot, bundleRoot, candidate, minimumNode, env: process.env }, checkCatalog, record);
   } catch (error) {
     checks.push({ id: 'installed-probe-failure', passed: false, message: error instanceof Error ? error.message : String(error) });
   }
@@ -357,6 +400,18 @@ export function candidateSmokeEnvironment(root, environment = process.env) {
   return env;
 }
 
+export async function installAndProbe(bundleRoot, candidate, root, minimumNode = false) {
+  const env = candidateSmokeEnvironment(root);
+  for (const directory of [env.HOME, env.AW_HOME, env.AW_CODEX_HOME, env.AW_CLAUDE_HOME]) await fs.mkdir(directory, { recursive: true });
+  await installCandidatePackages(bundleRoot, candidate, root, env);
+  const probe = { root, bundleRoot, candidate, minimumNode };
+  const input = path.join(root, 'probe.json');
+  await fs.writeFile(input, JSON.stringify(probe));
+  const runtimeEnv = { ...env, HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1', ALL_PROXY: 'http://127.0.0.1:1', npm_config_registry: 'http://127.0.0.1:1/' };
+  const result = await capture(process.execPath, ['--input-type=module', '--eval', `import fs from 'node:fs/promises'; const { probeInstalledCandidate } = await import(process.argv[1]); console.log(JSON.stringify(await probeInstalledCandidate(JSON.parse(await fs.readFile(process.argv[2], 'utf8')))));`, pathToFileURL(scriptPath).href, input], { cwd: root, env: runtimeEnv });
+  return JSON.parse(result.stdout);
+}
+
 export async function runCandidateSmoke(options) {
   const report = {
     schemaVersion: 1, kind: 'candidate-smoke', product: options.product,
@@ -373,15 +428,9 @@ export async function runCandidateSmoke(options) {
     report.candidateDigest = bytesDigest(await fs.readFile(path.join(options.bundleRoot, 'candidate.json')));
     record('candidate-integrity');
     root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'aw-candidate-smoke-')));
-    const env = candidateSmokeEnvironment(root);
-    for (const directory of [env.HOME, env.AW_HOME, env.AW_CODEX_HOME, env.AW_CLAUDE_HOME]) await fs.mkdir(directory, { recursive: true });
-    await installCandidatePackages(options.bundleRoot, candidate, root, env); record('five-package-closure');
-    const probe = { root, bundleRoot: options.bundleRoot, candidate, minimumNode: options.minimumNode === true };
-    const input = path.join(root, 'probe.json');
-    await fs.writeFile(input, JSON.stringify(probe));
-    const runtimeEnv = { ...env, HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1', ALL_PROXY: 'http://127.0.0.1:1', npm_config_registry: 'http://127.0.0.1:1/' };
-    const result = await capture(process.execPath, ['--input-type=module', '--eval', `import fs from 'node:fs/promises'; const { probeInstalledCandidate } = await import(process.argv[1]); console.log(JSON.stringify(await probeInstalledCandidate(JSON.parse(await fs.readFile(process.argv[2], 'utf8')))));`, pathToFileURL(scriptPath).href, input], { cwd: root, env: runtimeEnv });
-    report.checks.push(...JSON.parse(result.stdout));
+    const checks = await installAndProbe(options.bundleRoot, candidate, root, options.minimumNode === true);
+    record('five-package-closure');
+    report.checks.push(...checks);
     assertRequiredChecks(report.checks, requiredCandidateChecks(options));
     report.status = 'passed';
   } catch (error) {

@@ -123,9 +123,9 @@ export function publicAwNodeLauncher(entry, trace = false, frozenRoot) {
 // observation, not a cooperative custom provider or OS containment guarantee.
 export async function executePublicAw(launcher, args, options, processTree = {}) {
   if (process.platform === 'win32') return execute(launcher, args, options);
-  const { runProviderProcess } = await import('../../packages/agent-skill-eval/dist/process.js');
+  const { runProviderProcess } = await import('../../packages/cli/dist/process-runtime/process.js');
   const { acquireProcessTreeInspectionLease, observeProcessTree, terminateProcessTree } =
-    await import('../../packages/agent-skill-eval/dist/process-tree.js');
+    await import('../../packages/cli/dist/process-runtime/process-tree.js');
   if (options.signal?.aborted) {
     const error = options.signal.reason ?? new Error('public-aw-cancelled');
     if (error && typeof error === 'object') {

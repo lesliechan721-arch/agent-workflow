@@ -22,8 +22,8 @@ async function fixture(change?: (manifests: Array<Record<string, any>>) => void)
   roots.push(root);
   const manifests = names.map((name, index) => ({
     name, version: '1.2.3',
-    ...(index === 0 ? { dependencies: { [names[1]!]: '1.2.3', [names[2]!]: '1.2.3' } } : {}),
-    ...(index === 1 ? { optionalDependencies: Object.fromEntries(nativeNames.map((entry) => [entry, '1.2.3'])) } : {}),
+    ...(index < 2 ? { dependencies: { [names[2]!]: '1.2.3' } } : {}),
+    ...(index < 2 ? { optionalDependencies: Object.fromEntries(nativeNames.map((entry) => [entry, '1.2.3'])) } : {}),
     ...(index >= 3 ? { os: ['win32'], cpu: [['x64', 'arm64'][index - 3]] } : {}),
   }));
   change?.(manifests);
@@ -45,12 +45,20 @@ describe('local five-package CLI installation', () => {
   it.each(['linux', 'darwin', 'win32'])('installs only the native package selected for %s', async (platform) => {
     const { bundle } = await fixture();
     const runCommand = vi.fn(async () => undefined);
-    await expect(installLocalTarball(undefined, { packCliBundle: async () => bundle, platform, arch: 'arm64', runCommand })).resolves.toEqual(bundle);
+    await expect(installLocalTarball(undefined, { packCliBundle: async () => bundle, platform, arch: 'arm64', verifyInstallation: async () => {}, runCommand })).resolves.toEqual(bundle);
     expect(runCommand).toHaveBeenCalledWith('npm', [
       'install', '-g', '--ignore-scripts',
       ...(platform === 'win32' ? [bundle.windowsJobTarballPaths[1]] : []),
-      bundle.evalTarballPath, bundle.coreTarballPath, bundle.cliTarballPath,
+      bundle.coreTarballPath, bundle.evalTarballPath, bundle.cliTarballPath,
     ]);
+  });
+
+  it('does not install globally when a valid package set lacks its executable entrypoints', async () => {
+    const { bundle } = await fixture();
+    const runCommand = vi.fn();
+    await expect(installLocalTarball(undefined, { packCliBundle: async () => bundle, runCommand }))
+      .rejects.toThrow(/installed-bins|missing.*bin/iu);
+    expect(runCommand).not.toHaveBeenCalled();
   });
 
   it('uses the explicit five archives without preparing another candidate', async () => {
@@ -58,7 +66,7 @@ describe('local five-package CLI installation', () => {
     const packCliBundle = vi.fn();
     await expect(installLocalTarball('0.tgz', {
       cwd: root, evalTarballArg: '1.tgz', coreTarballArg: '2.tgz', windowsJobTarballArgs: ['3.tgz', '4.tgz'],
-      platform: 'linux', packCliBundle, runCommand: async () => undefined,
+      platform: 'linux', packCliBundle, verifyInstallation: async () => {}, runCommand: async () => undefined,
     })).resolves.toEqual(bundle);
     expect(packCliBundle).not.toHaveBeenCalled();
   });
@@ -67,6 +75,10 @@ describe('local five-package CLI installation', () => {
     ['foreign package', (entries: any[]) => { entries[0].name = '@foreign/cli'; }, 'CLI tarball must contain'],
     ['different version', (entries: any[]) => { entries[1].version = '1.2.4'; }, 'same package version'],
     ['workspace reference', (entries: any[]) => { entries[1].optionalDependencies[nativeNames[0]!] = 'workspace:*'; }, 'exact package version'],
+    ['sibling', (entries: any[]) => { entries[0].dependencies[names[1]!] = '1.2.3'; }, 'must not depend'],
+    ['private dependency', (entries: any[]) => { entries[1].dependencies['@lesliechan721/aw-process-runtime'] = '*'; }, 'must not depend'],
+    ['missing CLI helper', (entries: any[]) => { delete entries[0].optionalDependencies[nativeNames[1]!]; }, 'exact package version'],
+    ['missing Eval Core', (entries: any[]) => { delete entries[1].dependencies[names[2]!]; }, 'exact package version'],
     ['wrong platform', (entries: any[]) => { entries[3].os = ['linux']; }, 'correct OS and CPU'],
     ['wrong CPU', (entries: any[]) => { entries[3].cpu = ['arm64']; }, 'correct OS and CPU'],
   ] as const)('rejects %s before npm install', async (_label, change, expected) => {

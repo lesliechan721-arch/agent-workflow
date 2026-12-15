@@ -248,7 +248,7 @@ async function preparePackedCli(): Promise<{
     await execFileAsync(
       process.execPath, ['--input-type=module', '--eval',
         'const { withReleaseBuildSnapshot, packEval, packCore, packCli } = await import(process.argv[1]); ' +
-        'await withReleaseBuildSnapshot(async (snapshot) => { for (const pack of [packEval, packCore, packCli]) await pack({ snapshot, destination: process.argv[2] }); });',
+        'await withReleaseBuildSnapshot(async (snapshot) => { for (const pack of [packCore, packEval, packCli]) await pack({ snapshot, destination: process.argv[2] }); });',
         pathToFileURL(path.join(root, 'scripts/release/common.mjs')).href, packDir],
       {
         cwd: root,
@@ -535,7 +535,13 @@ describe('pack smoke', () => {
       }
       const metadata = await fs.readJson(path.join(packageRoot, 'package.json'));
       expect(metadata.dependencies?.['@lesliechan721/aw-native-runtime']).toBeUndefined();
-      if (name === 'eval') {
+      for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'devDependencies']) {
+        for (const dependency of ['aw-native-runtime', 'aw-process-runtime', 'aw', 'agent-skill-eval']) {
+          expect(metadata[field]?.[`@lesliechan721/${dependency}`]).toBeUndefined();
+        }
+      }
+      if (name !== 'core') {
+        expect(metadata.dependencies['@lesliechan721/aw-plugin-core']).toEqual(metadata.version);
         expect(metadata.optionalDependencies).toEqual({
           '@lesliechan721/aw-windows-job-win32-x64': metadata.version,
           '@lesliechan721/aw-windows-job-win32-arm64': metadata.version,
@@ -557,6 +563,9 @@ describe('pack smoke', () => {
     } = await preparePackedCli();
     markStage('prepare tarballs end');
     const installPrefix = path.join(tempRoot, 'install-prefix');
+    const evalPrefix = path.join(tempRoot, 'eval-prefix');
+    registerSmokeWritableRoot(evalPrefix, 'independent Eval npm install prefix');
+    await fs.ensureDir(evalPrefix);
     registerSmokeWritableRoot(installPrefix, 'pack smoke clean npm install prefix');
     await fs.ensureDir(installPrefix);
     const envWithoutNodePath = Object.fromEntries(
@@ -575,28 +584,15 @@ describe('pack smoke', () => {
     npmLogSource.cache = npmCache.trim();
     markStage('npm install tarballs start');
     try {
-      await execFileAsync(
-        process.execPath,
-        [
-          npmCli,
-          'install',
-          ...npmDiagnosticsArgs,
-          '--global',
+      for (const [prefix, consumer] of [[installPrefix, cliTarballPath], [evalPrefix, evalTarballPath]] as const) {
+        await execFileAsync(process.execPath, [
+          npmCli, 'install', ...npmDiagnosticsArgs, '--global',
           ...(process.platform === 'win32' ? [] : ['--omit=optional']),
-          '--ignore-scripts',
-          '--prefix',
-          installPrefix,
+          '--ignore-scripts', '--prefix', prefix,
           ...(windowsJobTarballPath ? [windowsJobTarballPath] : []),
-          evalTarballPath,
-          coreTarballPath,
-          cliTarballPath,
-        ],
-        {
-          cwd: tempRoot,
-          env: envWithoutNodePath,
-          maxBuffer: 20 * 1024 * 1024,
-        },
-      );
+          coreTarballPath, consumer,
+        ], { cwd: tempRoot, env: envWithoutNodePath, maxBuffer: 20 * 1024 * 1024 });
+      }
     } finally {
       // Collect only numeric timers and cache counters before any temporary state is removed.
       await commands.npmLogs(npmLogsDir, npmCache.trim());
@@ -662,13 +658,54 @@ describe('pack smoke', () => {
     const binRoot = process.platform === 'win32' ? installPrefix : path.join(installPrefix, 'bin');
     const awBin = path.join(binRoot, process.platform === 'win32' ? 'aw.cmd' : 'aw');
     const evalBin = path.join(
-      binRoot,
+      process.platform === 'win32' ? evalPrefix : path.join(evalPrefix, 'bin'),
       process.platform === 'win32' ? 'aw-skill-eval.cmd' : 'aw-skill-eval',
     );
     const globalNodeModules = process.platform === 'win32'
       ? path.join(installPrefix, 'node_modules')
       : path.join(installPrefix, 'lib', 'node_modules');
     const installedCliRoot = path.join(globalNodeModules, '@lesliechan721', 'aw');
+    const evalModules = path.join(evalPrefix, process.platform === 'win32' ? '' : 'lib', 'node_modules');
+    const installedEvalRoot = path.join(evalModules, '@lesliechan721', 'agent-skill-eval');
+    for (const [consumer, sibling, entry] of [
+      [installedCliRoot, 'agent-skill-eval', 'dist/process-runtime/windows-job.js'],
+      [installedEvalRoot, 'aw', 'dist/index.js'],
+    ] as const) {
+      const modules = path.dirname(path.dirname(consumer));
+      expect((await fs.lstat(path.join(modules, '@lesliechan721/aw-plugin-core'))).isSymbolicLink()).toBe(false);
+      await expect(fs.pathExists(path.join(modules, '@lesliechan721', sibling))).resolves.toBe(false);
+      const probe = [
+        "import assert from 'node:assert/strict';",
+        "import { realpath } from 'node:fs/promises';",
+        "const {prepareWindowsJobHelper} = await import(process.argv[1]);",
+        "const core = await import('@lesliechan721/aw-plugin-core/skill-digest');",
+        "assert.equal(typeof core.computeCanonicalDirectoryDigest, 'function');",
+        "await assert.rejects(import('@lesliechan721/' + process.argv[2]), {code:'ERR_MODULE_NOT_FOUND'});",
+        "const arch = process.argv[3];",
+        "const resolve = () => prepareWindowsJobHelper({platform:'win32', arch});",
+        "if (process.argv[4]) assert.equal(await realpath(await resolve()), await realpath(process.argv[4]));",
+        "else await assert.rejects(resolve(), {code:'nativePackageUnavailable',message:/Reinstall .*optional dependencies/u});",
+      ].join('\n');
+      const check = (arch: string, helper?: string) => execFileAsync(process.execPath, [
+        '--input-type=module', '--eval', probe, pathToFileURL(path.join(consumer, entry)).href,
+        sibling, arch, ...(helper ? [helper] : []),
+      ], { cwd: consumer, env: envWithoutNodePath });
+      for (const arch of ['x64', 'arm64']) {
+        const platformPackage = `aw-windows-job-win32-${arch}`;
+        if (process.platform === 'win32' && process.arch === arch) {
+          await check(arch, path.join(modules, '@lesliechan721', platformPackage, 'dist/aw-windows-job.exe'));
+        } else {
+          await check(arch);
+          // Exercise package exports with inert bytes. Only Windows CI executes the helper.
+          const fixture = path.join(consumer, 'node_modules', '@lesliechan721', platformPackage);
+          const helper = path.join(fixture, 'dist/aw-windows-job.exe');
+          await fs.outputFile(helper, 'resolution only');
+          await fs.copyFile(path.join(repoRoot(), 'packages', platformPackage, 'package.json'), path.join(fixture, 'package.json'));
+          await check(arch, helper);
+          await fs.remove(fixture);
+        }
+      }
+    }
     const installedCliManifest = await fs.readJson(path.join(installedCliRoot, 'package.json')) as {
       bin: { aw: string };
     };
@@ -733,7 +770,6 @@ describe('pack smoke', () => {
     for (const packageName of [
       '@lesliechan721/aw',
       '@lesliechan721/aw-plugin-core',
-      '@lesliechan721/agent-skill-eval',
     ]) {
       const packageStats = await fs.lstat(path.join(globalNodeModules, ...packageName.split('/')));
       expect(packageStats.isSymbolicLink()).toBe(false);
@@ -1617,7 +1653,6 @@ describe('pack smoke', () => {
       'second-skill',
       'SKILL.md',
     ))).resolves.toBe(true);
-    const installedEvalRoot = path.join(globalNodeModules, '@lesliechan721', 'agent-skill-eval');
     const installedEvalManifest = await fs.readJson(path.join(installedEvalRoot, 'package.json')) as {
       bin: { 'aw-skill-eval': string };
     };
@@ -1634,10 +1669,11 @@ describe('pack smoke', () => {
       },
     );
     markStage('installed Eval help end');
-    expect(evalHelp.stdout).toContain('spec validate <spec.json>');
-    expect(evalHelp.stdout).toContain('audit validate <audit.json> --spec <spec.json>');
-    expect(evalHelp.stdout).toContain('result validate <result.json> --spec <spec.json> --audit <audit.json>');
-    expect(evalHelp.stdout).not.toContain('capabilities');
+    expect(JSON.parse(evalHelp.stdout).commands).toEqual(expect.arrayContaining([
+      expect.stringMatching(/^cases validate /u), expect.stringMatching(/^drivers inspect /u),
+      'doctor', expect.stringMatching(/^run --plan /u), expect.stringMatching(/^regrade /u), expect.stringMatching(/^report /u),
+    ]));
+    expect(evalHelp.stdout).not.toMatch(/capabilities|spec validate|audit validate|result validate/u);
     expect(evalHelp.stderr).toBe('');
 
     expect((await fs.lstat(installedEvalRoot)).isSymbolicLink()).toBe(false);
@@ -1698,8 +1734,7 @@ describe('pack smoke', () => {
       },
       files: ['dist/'],
     });
-    expect(unpackedPackageJson.dependencies['@lesliechan721/agent-skill-eval'])
-      .toBe(unpackedPackageJson.version);
+    expect(unpackedPackageJson.dependencies['@lesliechan721/agent-skill-eval']).toBeUndefined();
     expect(unpackedPackageJson.dependencies['@lesliechan721/aw-plugin-core'])
       .toBe(unpackedPackageJson.version);
     expect(unpackedPackageJson.bin).toEqual({ aw: './dist/index.js' });
