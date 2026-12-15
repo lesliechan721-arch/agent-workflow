@@ -169,7 +169,7 @@ pnpm release -- beta --all --cli-bump patch --catalog-bump patch --plugin <plugi
 官方插件版本由 Core 统一分配，具有以下完整规则：
 - **唯一 Owner 与合并历史**：Core 是版本计算的唯一 owner；合并 `catalog/latest` 与 `catalog/beta` 的完整 first-parent 成功历史，按完整 SemVer 最高 entry 恢复基线；同版本但内容不同的插件提交直接拒绝。
 - **未变化插件复用**：source stable base 未提高且生产内容未变时，beta 渠道复用已有完整 stable 或 beta；latest 渠道沿用 stable 基线并将已有 beta 转正；较高 base 按下文分支处理。
-- **渠道分支与内容变化分配（`workspace.ts:957–1000`）**：
+- **渠道分支与内容变化分配（`packages/plugin-core/src/workspace.ts` `resolvePublishedPluginVersions`）**：
   - **`latest` 渠道（正式发布）**：产出稳定版本。
     - 历史已发布 stable（如 `1.2.3`）且生产内容变化时，自动推进为对应 patch 的稳定版本（`1.2.4`）；
     - 历史仅在 beta 发布（如 `1.2.3-beta.2`）时，转正为其稳定基线版本（`1.2.3`）；
@@ -178,7 +178,7 @@ pnpm release -- beta --all --cli-bump patch --catalog-bump patch --plugin <plugi
     - 历史已发布 stable（如 `1.2.3`）且生产内容变化时，推进为 patch 预发布版本（`1.2.4-beta.1`）；
     - 已有 beta 且同一 base 内内容变化时，递增 beta 序号（如 `${base}-beta.1` 推进至 `${base}-beta.2`）；
     - 显式声明较高 base 或无历史时，开启新版本线，统一从 `beta.1` 开始（`${sourceVersion}-beta.1`）。
-- **Catalog 版本元数据转换（`prepared-release.mjs:254–275`、`release.mjs:232–243`）**：
+- **Catalog 版本元数据转换（`scripts/release/prepared-release.mjs` `selectCatalogReleaseCandidate`、`scripts/release/release.mjs` `prepareCatalogReleaseMetadata`）**：
   - 当 `plugins/marketplace-source.json` 中的 Catalog metadata 为 stable 版本时，在 beta 渠道发布自动选择同 base 的 beta 候选（如 `1.2.3` 转换为 `1.2.3-beta.1` 或下一可用序号）；
   - 当 Catalog metadata 为 beta 版本时，在 stable/release 渠道发布自动提升为同 base 的 stable 候选（如 `1.2.3-beta.2` 转换为 `1.2.3`）。
 - **删除后重新加入**：插件被删除后重新加入时，继续使用删除前的最近历史基线。

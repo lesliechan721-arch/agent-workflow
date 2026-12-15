@@ -953,6 +953,30 @@ describe('local prepared release', () => {
     expect(clock).toBe(0);
   });
 
+  it('preserves npm ERR! and TLOG_* lines when summarizing verbose >512-char retry diagnostics', async () => {
+    const fixture = await publicationFixture({ cli: true, catalog: false });
+    const verbosePreamble = Array.from({ length: 12 }, (_, i) => `verbose context line ${i}: ${'x'.repeat(50)}`).join('\n');
+    const writes = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('fail'), { stderr: 'npm error code E503' }))
+      .mockRejectedValueOnce(Object.assign(new Error('fail'), {
+        stderr: [
+          verbosePreamble,
+          'npm ERR! code E403',
+          'npm ERR! registry policy check failed for account',
+          'TLOG_CREATE_ENTRY_ERROR',
+          'npm ERR! Two-factor authentication required',
+        ].join('\n'),
+      }));
+    const failure = await publishPreparedRelease({
+      ...publishOptions(fixture),
+      sleep: async () => undefined,
+      runNpmCommand: writes,
+    }).then(() => { throw new Error('expected 403 failure'); }, (error) => error);
+    expect(failure.message).toContain('npm ERR! registry policy check failed for account');
+    expect(failure.message).toContain('TLOG_CREATE_ENTRY_ERROR');
+    expect(failure.message).not.toContain('verbose context line 0');
+  });
+
   it.each(['versions', 'channel', 'source'] as const)('halts repair when the retry %s check fails', async (gate) => {
     const fixture = await publicationFixture({ cli: true, catalog: false });
     const options = publishOptions(fixture);

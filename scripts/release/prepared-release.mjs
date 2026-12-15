@@ -722,7 +722,7 @@ function publishDiagnostic(error) {
 }
 
 const DIAGNOSTIC_NOISE_LINE = /^(?:npm (?:notice|warn)(?:\s|$)|npm (?:error|ERR!)\s+A complete log of this run\b)/iu;
-const DIAGNOSTIC_ERROR_LINE = /\b(?:error|ERR!|E\d{3}|4\d\d|5\d\d|TLOG_|forbidden|unauthorized|denied|refused|conflict|2fa|two[- ]factor|otp)\b/iu;
+const DIAGNOSTIC_ERROR_LINE = /(?:\b(?:error|E\d{3}|4\d\d|5\d\d|TLOG_\w+|forbidden|unauthorized|denied|refused|conflict|2fa|two[- ]factor|otp)\b|\bERR!(?=\s|$))/iu;
 
 function summarizeDiagnostic(diagnostic) {
   const lines = redactReleaseDiagnostic(String(diagnostic ?? ''))
