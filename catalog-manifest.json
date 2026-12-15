@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.128",
+  "catalogVersion": "0.1.0-beta.129",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -23,7 +23,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "10e0ae8aba223c83d495b99847cad972f27f313b"
+    "sourceHead": "05a3c38f88c80bbf47384333d42fbe103bd58421"
   },
   "entries": [
     {
@@ -58,7 +58,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.3.0-beta.7",
+      "version": "0.3.0-beta.8",
       "dependencies": [
         "agent-subagent"
       ],
@@ -75,15 +75,11 @@
             "aw.plugin-config-nested-object-variants.v1",
             "aw.plugin-config-platform-only.v2",
             "aw.plugin-config-platform-only.v3",
-            "aw.plugin-config-platform-only.v4",
             "aw.plugin-config-ref-override.v1",
-            "aw.plugin-config-set-suggestions.v1",
-            "aw.plugin-config-set.v1",
             "aw.plugin-config-suggestions.v2",
             "aw.plugin-config-summary.v1",
             "aw.plugin-config-summary.v2",
             "aw.plugin-config-summary.v3",
-            "aw.plugin-config-summary.v4",
             "aw.plugin-config-value-ref.v1",
             "aw.plugin-config.v2",
             "aw.plugin-config.v3",
@@ -95,9 +91,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:d59595bb4b7c9fd47f524c0248e54d57ce66f62301420603fab3acc189a2cc1e",
-      "manifestDigest": "sha256:e03331165ef95178a8df16d37a55d306ef1f9684433c8915122262713ccdbae4",
-      "contentDigest": "sha256:f277b1ab9d8d37f92a2b1817ee8ffb00553d25b254924df923c9a1ecdfd376b7"
+      "artifactDigest": "sha256:9e453306e5f6956e82a2a5c138ed189d7a489e6ee6cec1658c0943fd2109691e",
+      "manifestDigest": "sha256:d70ac03de3e056ae8a4739285831d111ec832f0c0b2e351a0bcff1b75ed1e2de",
+      "contentDigest": "sha256:56dc63a01329c98f31c5b55785aa6b3d769d15f4e32fd38d70df2f50d1eab01f"
     },
     {
       "name": "agent-content-toolkit",
@@ -167,7 +163,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.3.0-beta.8",
+      "version": "0.3.0-beta.9",
       "dependencies": [
         "agent-subagent"
       ],
@@ -184,15 +180,11 @@
             "aw.plugin-config-nested-object-variants.v1",
             "aw.plugin-config-platform-only.v2",
             "aw.plugin-config-platform-only.v3",
-            "aw.plugin-config-platform-only.v4",
             "aw.plugin-config-ref-override.v1",
-            "aw.plugin-config-set-suggestions.v1",
-            "aw.plugin-config-set.v1",
             "aw.plugin-config-suggestions.v2",
             "aw.plugin-config-summary.v1",
             "aw.plugin-config-summary.v2",
             "aw.plugin-config-summary.v3",
-            "aw.plugin-config-summary.v4",
             "aw.plugin-config-value-ref.v1",
             "aw.plugin-config.v2",
             "aw.plugin-config.v3",
@@ -204,9 +196,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:43d66183f12e7c37be5cbdc89a2c1a950a24b58ec7e8fc3621dee8902f73da45",
-      "manifestDigest": "sha256:d5e1de31ab0ccbbe2644be466c55822e91d2c64f2c83af8bb6938819d5dcc166",
-      "contentDigest": "sha256:94c921d2160dcb93d316787450ada3a6c938fd1dd2fc6032dfc086a28af6d79e"
+      "artifactDigest": "sha256:beb74f899f5fea494b0026997546cb4c1604d63beb38c739ce07cec503b6066b",
+      "manifestDigest": "sha256:096cc1b05a49fcf2b76977ce76df94165bde8971aa2c07b2152f7d6b8252f53b",
+      "contentDigest": "sha256:57f7fcc9a69f7ad5ae9c30f86471effba640264b10550c96e3c13806edb253d1"
     },
     {
       "name": "agent-orchestrate",
@@ -239,7 +231,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.5",
+      "version": "0.1.0-beta.6",
       "dependencies": [
         "agent-subagent"
       ],
@@ -256,15 +248,11 @@
             "aw.plugin-config-nested-object-variants.v1",
             "aw.plugin-config-platform-only.v2",
             "aw.plugin-config-platform-only.v3",
-            "aw.plugin-config-platform-only.v4",
             "aw.plugin-config-ref-override.v1",
-            "aw.plugin-config-set-suggestions.v1",
-            "aw.plugin-config-set.v1",
             "aw.plugin-config-suggestions.v2",
             "aw.plugin-config-summary.v1",
             "aw.plugin-config-summary.v2",
             "aw.plugin-config-summary.v3",
-            "aw.plugin-config-summary.v4",
             "aw.plugin-config-value-ref.v1",
             "aw.plugin-config.v2",
             "aw.plugin-config.v3",
@@ -276,9 +264,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:81df64f3fa549ce326836bcb4a6b6cab6ef262c47dde58af07d50cf70d6f04b3",
-      "manifestDigest": "sha256:605630df7cf571de74c8f4ef5a3ace8f183508a1ae1ec50b56f70f0d03fd4015",
-      "contentDigest": "sha256:ebda9de5ee4d63d4f8d8cd1c6c41b8521599e73adc11709cc4261eccee18c4f9"
+      "artifactDigest": "sha256:7e6e55d363235ed377a4c143d4a54833d9740f03b9c1db3017fd6bd3cb5dfb8f",
+      "manifestDigest": "sha256:f5f1b4e8900a45ab9bb39cbafbabb108e15d8e76aa9593255354fa8478578d81",
+      "contentDigest": "sha256:c3cb94f5a889058009e65a308daeeb75f0672e938e3fb888705404396fb875fb"
     },
     {
       "name": "agent-skill-toolkit",
@@ -350,7 +338,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.4.0-beta.15",
+      "version": "0.4.0-beta.16",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -371,7 +359,6 @@
             "aw.plugin-config-platform-only.v1",
             "aw.plugin-config-platform-only.v2",
             "aw.plugin-config-platform-only.v3",
-            "aw.plugin-config-platform-only.v4",
             "aw.plugin-config-ref-override.v1",
             "aw.plugin-config-set-suggestions.v1",
             "aw.plugin-config-set.v1",
@@ -391,9 +378,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:83719f1ce68e8022356b60f714e67321c1e84c0f7e79487304ece6dca4e30837",
-      "manifestDigest": "sha256:d65ad73025388faa3392919b87ed8fa1702f1f0ab28022d223a15ab5a773a882",
-      "contentDigest": "sha256:51c620e6c49d337aec314f80064d975d9f71162b04febc0d5a2de798a7ac5deb"
+      "artifactDigest": "sha256:e9fad6d935ec2fef06cf1969ad7c71c38e386a802d6786717f9183bb5915de1f",
+      "manifestDigest": "sha256:b903b680b18ec29570c5ec3b6c27ce99aea67044b4e931c0ce79e9ca29b74b95",
+      "contentDigest": "sha256:d0c502b32ad77c61b6563621bc84a5464a14ea308193fd2dcffb39c65b1a9ee3"
     },
     {
       "name": "aw-development-toolkit",
@@ -651,7 +638,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.4.0-beta.19",
+      "version": "0.4.0-beta.20",
       "dependencies": [
         "agent-content-toolkit",
         "agent-orchestrate",
@@ -675,15 +662,11 @@
             "aw.plugin-config-nested-object-variants.v1",
             "aw.plugin-config-platform-only.v2",
             "aw.plugin-config-platform-only.v3",
-            "aw.plugin-config-platform-only.v4",
             "aw.plugin-config-ref-override.v1",
-            "aw.plugin-config-set-suggestions.v1",
-            "aw.plugin-config-set.v1",
             "aw.plugin-config-suggestions.v2",
             "aw.plugin-config-summary.v1",
             "aw.plugin-config-summary.v2",
             "aw.plugin-config-summary.v3",
-            "aw.plugin-config-summary.v4",
             "aw.plugin-config-value-ref.v1",
             "aw.plugin-config.v2",
             "aw.plugin-config.v3",
@@ -697,9 +680,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:fec9dbf11f37bc5322f902b2d91a1c8010df832326cfe26e0a4711d892d1703a",
-      "manifestDigest": "sha256:51f323cf2218bf020f173b537dcce54888ee405688c7dd4f2f13bce60b8f845f",
-      "contentDigest": "sha256:8d8a8ba7cd9527350057b69b897c17c2c19819351f2e3e48aa3af89a72e50d44"
+      "artifactDigest": "sha256:31a5ed1f472e1ba106e4134706bc1f50e4dd67f9d5fc26cee00e96be9fdda4be",
+      "manifestDigest": "sha256:15e466275335c2c66913f54181c436555aac5676fb655f5ab0929f7905b55381",
+      "contentDigest": "sha256:5c46d0a50181711c010faa19966c341fdba378c5f67c3bd6ce5afd4b015568cf"
     },
     {
       "name": "frontend-design",

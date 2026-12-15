@@ -1,6 +1,12 @@
 import path from 'node:path';
 import { validateConfiguredModels } from '../introspection/models.mjs';
-import { resolveModelPolicy } from '../introspection/model-policy.mjs';
+import {
+  compareSpecificity,
+  patternSpecificity,
+  patternsOverlap,
+  resolveChannelModelPolicy,
+} from '../introspection/model-policy.mjs';
+import { executorPresentation } from '../introspection/presentation.mjs';
 import { cleanString, configuredAcp, fail, isPermissionMode } from './contracts.mjs';
 import { checkCodexArguments } from '../adapters/codex-arguments.mjs';
 
@@ -13,8 +19,55 @@ import { validateEnvironmentConfig } from './adapter-environment.mjs';
 export { validateEnvironmentConfig } from './adapter-environment.mjs';
 const plainObject = (value) => value && typeof value === 'object' && !Array.isArray(value);
 
+function checkEffort(executor, acp, execution, policy, env) {
+  const { reasoningEffort } = execution;
+  if (reasoningEffort === undefined) return;
+  // Live menus can outgrow a merge fallback. An explicit opt-out always wins.
+  const staticMenu = executor.modelsPolicy === 'override' || acp?.inspectMode === 'static';
+  const rejects = (efforts) => Array.isArray(efforts) && (!efforts.length || staticMenu) && !efforts.includes(reasoningEffort);
+  // All-star patterns tie on specificity. The first declaration of each field wins.
+  // Override mode ignores wildcard metadata (only disabled bans constrain scope),
+  // so wildcards never form a universal effort rule when --model is omitted.
+  const universal = (rule) => /^\*+$/u.test(rule.id);
+  const catchAll = policy || executor.modelsPolicy === 'override' ? [] : (executor.models ?? []).filter(universal);
+  const efforts = policy ? policy.efforts : catchAll.find((rule) => Array.isArray(rule.efforts))?.efforts;
+  if (!rejects(efforts)) return;
+  // Without a model ID only a universal rule with no possible exception is conclusive.
+  // Multi-layer overlapping wildcards fail open conservatively rather than solving
+  // general wildcard set differences during CLI precheck.
+  if (!policy) {
+    const catchAllScope = catchAll.find((entry) => entry.routingScope)?.routingScope;
+    const models = executor.models ?? [];
+    const hasException = models.some((rule, index) => {
+      if (universal(rule)) return false;
+      if (!rule.id.includes('*')) {
+        const resolved = resolveChannelModelPolicy(rule.id, executor);
+        return resolved.routingScope !== 'disabled' && !rejects(resolved.efforts);
+      }
+      if (!Array.isArray(rule.efforts) || rejects(rule.efforts)) return false;
+      if ((rule.routingScope ?? catchAllScope) !== 'disabled') return true;
+      const ruleSpec = patternSpecificity(rule.id, index);
+      return models.some((other, otherIndex) => {
+        if (otherIndex === index || universal(other) || !other.id.includes('*')) return false;
+        if (other.routingScope === undefined || other.routingScope === 'disabled') return false;
+        const moreSpecific = compareSpecificity(patternSpecificity(other.id, otherIndex), ruleSpec) > 0;
+        if (rule.routingScope === 'disabled' && !moreSpecific) return false;
+        if (moreSpecific && Array.isArray(other.efforts) && rejects(other.efforts)) return false;
+        return patternsOverlap(other.id, rule.id);
+      });
+    });
+    if (hasException) return;
+  }
+  if (!efforts.length) {
+    fail('reasoningEffortUnsupported', 'This model does not support an independent --reasoning-effort. Omit the option.');
+  }
+  const visible = efforts.filter(executorPresentation(executor, env).action);
+  fail('reasoningEffortUnsupported', 'Unsupported --reasoning-effort for this model.'
+    + (visible.length ? ` Allowed values: ${visible.join(', ')}.` : ''));
+}
+
 /** Select the caller's exact key. No role classification or fallback occurs here. */
-export function selectExecution(snapshot, request) {
+export function selectExecution(snapshot, request, env = process.env) {
   if (!snapshot?.installedIdentity || !path.isAbsolute(snapshot.resourceRoot ?? '')) fail('runtimeSnapshotInvalid', 'The installed runtime is incomplete. Sync or reinstall agent-subagent.', ['sync', 'reinstall']);
   const executorKey = request.executor;
   if (!cleanString(executorKey)) fail('executorInvalid', 'The executor key must be a nonempty string.');
@@ -31,8 +84,9 @@ export function selectExecution(snapshot, request) {
   if (!executor) fail('executorUnknown', 'The selected executor is missing. Correct the registry and sync.', ['config', 'sync']);
   validateConfiguredModels(executor);
   const acp = configuredAcp(executor);
+  let policy;
   if (execution.model !== undefined) {
-    const policy = resolveModelPolicy(execution.model, executor);
+    policy = resolveChannelModelPolicy(execution.model, executor);
     if (policy.invalidWildcard) {
       fail('modelPatternNotResolved', 'Model wildcards ("*") must be resolved to a concrete model ID before calling run.');
     }
@@ -55,6 +109,7 @@ export function selectExecution(snapshot, request) {
   const entrypoint = descriptor ? path.join(snapshot.resourceRoot, 'scripts', 'adapters', descriptor.entrypoint) : undefined;
   if (executor.args !== undefined && (!Array.isArray(executor.args) || executor.args.some((value) => typeof value !== 'string' || value.includes('\0') || !value.isWellFormed()))) fail('argumentsInvalid', 'Executor args must be a string array without NUL.');
   validateEnvironmentConfig(executor);
+  checkEffort(executor, acp, execution, policy, env);
   const args = [...(executor.args ?? [])];
   if (executor.codexProfile !== undefined) {
     checkCodexArguments({ args, execution }, ['--profile', '-p']);

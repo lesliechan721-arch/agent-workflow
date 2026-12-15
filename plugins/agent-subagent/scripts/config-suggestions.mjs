@@ -5,15 +5,20 @@ import {
   introspectNativeExecutor,
   nativeExecutor,
   validModelCatalogItem,
+  validModelProfile,
   MAXIMUM_INTROSPECTION_TIMEOUT_MS,
 } from '../commands/scripts/introspection/models.mjs';
 import {
   CAPABILITY_TIERS,
+  computeFamilyBudget,
   groupAntigravityFamilies,
+  isLegacyModelDescription,
   isWildcardPattern,
-  resolveModelPolicy,
+  resolveChannelModelPolicy,
+  resolveModelProfile,
 } from '../commands/scripts/introspection/model-policy.mjs';
-import { effectiveModelEfforts, probePresentation } from '../commands/scripts/introspection/presentation.mjs';
+import { clampEfforts, computeTierEfforts, effortKey, STANDARD_EFFORT_GRADIENT, validateEffortBounds } from '../commands/scripts/introspection/effort-policy.mjs';
+import { effectiveModelEfforts, executorPresentation, presentModelProfile, probePresentation } from '../commands/scripts/introspection/presentation.mjs';
 import { INTROSPECTION_TIMEOUT_MS } from '../commands/scripts/introspection/process.mjs';
 import { listContractCommands, pluginAdapterRoutes, validateCommandHost, validateCommandHostCoordinates } from '../commands/scripts/runtime/managed-host.mjs';
 import { isPluginCommandSelector, label, NATIVE_PLATFORMS, RuntimeError, SUBAGENT_ADAPTER_CONTRACT } from '../commands/scripts/runtime/contracts.mjs';
@@ -47,12 +52,13 @@ function modelDescription(model) {
       ? 'Reasoning effort support unknown.'
       : `Reasoning efforts: ${model.efforts.join(', ')}.`;
   const note = shorten(`${scopeNote}${effortNote}`, 256);
-  return model.description && [...note].length < 253
-    ? `${shorten(model.description, 255 - [...note].length)} ${note}`
+  const details = [model.reason, model.description].filter(Boolean).join(' ');
+  return details && [...note].length < 253
+    ? `${shorten(details, 255 - [...note].length)} ${note}`
     : note;
 }
 
-function modelDirectory(executor, result) {
+function modelDirectory(executor, result, { env = process.env, modelProfiles, budgetProfile }) {
   const normalizeModel = (model) => ({
     ...model,
     efforts: effectiveModelEfforts(model, result.supportedEfforts),
@@ -60,16 +66,20 @@ function modelDirectory(executor, result) {
   });
   const autoModels = result.models.map(normalizeModel);
   const explicitOnlyModels = (result.explicitOnlyModels ?? []).map(normalizeModel);
+  const legacyModels = (result.legacyModels ?? []).map(normalizeModel);
+  if (!autoModels.length && !explicitOnlyModels.length) autoModels.push(...legacyModels);
   const models = [...autoModels, ...explicitOnlyModels];
   const online = result.environment === 'available' && ['dynamic', 'merged'].includes(result.source);
   let message;
   if (!online && executor.adapter === 'claude-code' && !hasModelOverride(executor)) {
     const configuredIds = new Set(models.map((model) => model.id.toLowerCase()));
+    const presentation = executorPresentation(executor, env);
+    const profiles = modelProfiles.map((profile) => presentModelProfile(profile, presentation)).filter(Boolean);
     const fallbackAuto = [];
     const fallbackAll = [];
     for (const model of builtinClaudeModels) {
       if (configuredIds.has(model.id)) continue;
-      const policy = resolveModelPolicy(model.id, executor);
+      const policy = resolveChannelModelPolicy(model.id, executor);
       if (policy.routingScope === 'disabled') continue;
       const efforts = policy.efforts !== undefined
         ? policy.efforts
@@ -80,12 +90,16 @@ function modelDirectory(executor, result) {
       const entry = {
         ...model,
         routingScope: policy.routingScope,
-        ...(policy.description !== undefined ? { description: policy.description } : {}),
+        ...(policy.reason && { reason: presentation.display(policy.reason) }),
         ...(policy.defaultEffort !== undefined ? { defaultEffort: policy.defaultEffort } : {}),
-        ...(policy.tiers !== undefined ? { tiers: policy.tiers } : {}),
         effortSupport,
         ...(efforts !== undefined ? { efforts } : {}),
       };
+      const { bounds, valid } = validateEffortBounds(resolveModelProfile(model.id, profiles, efforts));
+      if (valid && (bounds.minEffort || bounds.maxEffort)) {
+        entry.effortBounds = bounds;
+        entry.tierEfforts = computeTierEfforts(efforts, budgetProfile, bounds).tierEfforts;
+      }
       fallbackAll.push(entry);
       if (policy.routingScope !== 'explicit-only') {
         fallbackAuto.push(entry);
@@ -100,6 +114,7 @@ function modelDirectory(executor, result) {
   return {
     models,
     autoModels,
+    legacyModels,
     message,
     missingStatus: result.environment === 'unavailable' ? 'unavailable' : 'no-probe',
   };
@@ -111,7 +126,7 @@ const nonEmptyFilter = (items, test) => {
   const matching = items.filter(test);
   return matching.length ? matching : items;
 };
-const codexActivePool = (models) => nonEmptyFilter(models, (model) => !/\b(?:legacy|previous generation)\b/i.test(model.description ?? ''));
+const codexActivePool = (models) => nonEmptyFilter(models, (model) => !isLegacyModelDescription(model.description));
 const codexSpecialist = (model) => /\b(?:visual understanding|computer use)\b/i.test(model.description ?? '');
 const isUltra = (effort) => /^ultra$/i.test(effort);
 
@@ -174,27 +189,53 @@ function antigravityChoice(entries, hint) {
   return { model: (options.map((effort) => group.variants.find((variant) => variant.effort === effort)).find(Boolean) ?? fallback).model };
 }
 
+function defaultChoice(executor, autoModels, agyEntries, hint) {
+  let pool = autoModels;
+  if (executor.adapter === 'codex') {
+    pool = codexActivePool(autoModels);
+    if (['strong', 'frontier'].includes(hint)) pool = nonEmptyFilter(pool, (model) => !codexSpecialist(model));
+  } else if (agyEntries) {
+    pool = nonEmptyFilter(autoModels, (model) => !/orchestrator/i.test(`${model.id} ${model.displayName ?? ''}`));
+  }
+  const model = defaultModel(pool);
+  const efforts = (model.efforts ?? []).filter((effort) => executor.adapter !== 'codex' || !isUltra(effort));
+  const baseline = ['codex', 'claude-code'].includes(executor.adapter)
+    ? model.defaultEffort : model.tierEfforts?.[hint] ?? model.defaultEffort;
+  return { model, effort: agyEntries ? undefined : firstSupported([baseline], efforts) };
+}
+
+function boundedChoiceEffort(adapter, model, hint) {
+  const tier = model.tierEfforts?.[hint];
+  if (adapter !== 'codex' || !isUltra(tier) || Object.values(model.effortBounds).some(isUltra)) return tier;
+  // Quality may budget ultra, but a recommendation writes a persistent lock.
+  const { allowedEfforts } = clampEfforts(model.efforts, model.effortBounds);
+  const available = allowedEfforts.filter((effort) => !isUltra(effort));
+  const rank = (effort) => STANDARD_EFFORT_GRADIENT.indexOf(effortKey(effort));
+  return available.toSorted((a, b) => rank(a) - rank(b)).at(-1);
+}
+
 function recommendedChoices(executor, autoModels, agyEntries) {
   if (!autoModels.length) return new Map();
   const staticOnly = autoModels.every((model) => model.source === 'configured');
-  return new Map(hints.map((hint) => {
+  const choose = (hint) => {
     if (!staticOnly) {
-      if (executor.adapter === 'codex') return [hint, codexChoice(autoModels, hint)];
-      if (executor.adapter === 'claude-code') return [hint, claudeChoice(autoModels, hint)];
-      if (agyEntries) return [hint, antigravityChoice(agyEntries, hint)];
+      if (executor.adapter === 'codex') return codexChoice(autoModels, hint);
+      if (executor.adapter === 'claude-code') return claudeChoice(autoModels, hint);
+      if (agyEntries) return antigravityChoice(agyEntries, hint);
     }
-    let pool = autoModels;
-    if (executor.adapter === 'codex') {
-      pool = codexActivePool(autoModels);
-      if (['strong', 'frontier'].includes(hint)) pool = nonEmptyFilter(pool, (model) => !codexSpecialist(model));
-    } else if (agyEntries) {
-      pool = nonEmptyFilter(autoModels, (model) => !/orchestrator/i.test(`${model.id} ${model.displayName ?? ''}`));
+    return defaultChoice(executor, autoModels, agyEntries, hint);
+  };
+  return new Map(hints.map((hint) => {
+    const choice = choose(hint);
+    const { model } = choice;
+    // Use the catalog's bounded tier only for constrained choices. Keep the
+    // adapter's usual preferences and the full manual menu otherwise.
+    if (model.tierVariants?.[hint]) {
+      choice.model = autoModels.find((entry) => entry.id === model.tierVariants[hint]);
+    } else if (!agyEntries && model.effortBounds && choice.effort !== undefined) {
+      choice.effort = boundedChoiceEffort(executor.adapter, model, hint);
     }
-    const model = defaultModel(pool);
-    const efforts = (model.efforts ?? []).filter((effort) => executor.adapter !== 'codex' || !isUltra(effort));
-    const baseline = ['codex', 'claude-code'].includes(executor.adapter)
-      ? model.defaultEffort : model.tierEfforts?.[hint] ?? model.defaultEffort;
-    return [hint, { model, effort: agyEntries ? undefined : firstSupported([baseline], efforts) }];
+    return [hint, choice];
   }));
 }
 
@@ -268,12 +309,19 @@ function buildWildcardModelSuggestions(executor, models) {
   return [...patterns.values()];
 }
 
-function modelProfiles(executor, models, autoModels, request) {
+function modelProfiles(executor, models, autoModels, request, budgetProfile) {
   const targets = new Set(request.targets);
-  const canSetEfforts = targets.has('efforts');
-  const unsetEfforts = canSetEfforts ? { unset: ['efforts'] } : {};
+  const bounds = ['minEffort', 'maxEffort'].filter((key) => targets.has(key));
+  const canLockEffort = bounds.length === 2;
+  const unsetBounds = bounds.length ? { unset: bounds } : {};
   const agyAll = executor.adapter === 'antigravity' ? groupAntigravityFamilies(models) : undefined;
   const agyAuto = executor.adapter === 'antigravity' ? groupAntigravityFamilies(autoModels) : undefined;
+  for (const family of agyAuto?.families ?? []) {
+    if (family.variants.some(({ model }) => model.effortBounds)) {
+      const { tierVariants } = computeFamilyBudget(family, budgetProfile);
+      for (const { model } of family.variants) model.tierVariants = tierVariants;
+    }
+  }
   const recommendations = recommendedChoices(executor, autoModels, agyAuto?.entries);
   const hint = hints.includes(request.hint) ? request.hint : 'standard';
 
@@ -281,7 +329,7 @@ function modelProfiles(executor, models, autoModels, request) {
     if (model.routingScope === 'explicit-only') return {};
     const recommendedHints = hints.filter((name) => {
       const choice = recommendations.get(name);
-      return choice && choice.model === model && (!canSetEfforts || choice.effort === effort);
+      return choice && choice.model === model && (!canLockEffort || choice.effort === effort);
     });
     return recommendedHints.length
       ? { recommendedHints, ...(recommendedHints.includes(hint) && { recommended: true }) }
@@ -290,7 +338,7 @@ function modelProfiles(executor, models, autoModels, request) {
 
   const items = [{
     title: executor.key === 'native' ? '沿用宿主默认' : '自动自省/默认',
-    unset: canSetEfforts ? ['model', 'efforts'] : ['model'],
+    unset: ['model', ...bounds],
   }];
   const modelPatch = (model) => ({ set: { model: model.id } });
   const base = (model) => ({ title: modelTitle(model), description: modelDescription(model), source: model.source });
@@ -299,7 +347,7 @@ function modelProfiles(executor, models, autoModels, request) {
     for (const entry of agyAll.entries) {
       if (entry.kind === 'standalone') {
         const { model } = entry;
-        items.push({ ...base(model), ...modelPatch(model), ...unsetEfforts, ...mark(model) });
+        items.push({ ...base(model), ...modelPatch(model), ...unsetBounds, ...mark(model) });
         continue;
       }
       const group = entry.family;
@@ -307,7 +355,7 @@ function modelProfiles(executor, models, autoModels, request) {
         ...base(model),
         title: effort,
         ...modelPatch(model),
-        ...unsetEfforts,
+        ...unsetBounds,
         ...mark(model),
       }));
       const source = variantItems.every((item) => item.source === variantItems[0].source)
@@ -320,10 +368,8 @@ function modelProfiles(executor, models, autoModels, request) {
         title: '整个家族（按需自适应）',
         description: shorten(`按任务轻重在 ${adaptiveEfforts.join('/')} 变体间自动解析精确模型 ID。`, 256),
         source,
-        set: {
-          model: group.pattern,
-          ...(canSetEfforts ? { efforts: adaptiveEfforts } : {}),
-        },
+        set: { model: group.pattern },
+        ...unsetBounds,
       };
       items.push({
         title: shorten(group.title, 128),
@@ -337,26 +383,26 @@ function modelProfiles(executor, models, autoModels, request) {
   } else {
     for (const model of models) {
       const item = { ...base(model), ...modelPatch(model) };
-      if (canSetEfforts && model.effortSupport === 'separate') {
+      if (canLockEffort && model.effortSupport === 'separate') {
         const efforts = boundedItems(model.efforts, 31, (effort) => [...recommendations.values()]
           .some((choice) => choice.model === model && choice.effort === effort));
         items.push({
           ...item,
           children: {
-            title: '选择允许推理强度',
+            title: '选择推理强度',
             items: [
-              { title: '沿用档位预算基线', source: model.source, ...unsetEfforts, ...mark(model, undefined) },
+              { title: '沿用档位预算基线', source: model.source, ...unsetBounds, ...mark(model, undefined) },
               ...efforts.map((effort) => ({
                 title: shorten(effort, 128),
                 source: model.source,
-                set: { efforts: [effort] },
+                set: { minEffort: effort, maxEffort: effort },
                 ...mark(model, effort),
               })),
             ],
           },
         });
       } else {
-        items.push({ ...item, ...(model.effortSupport === 'none' && unsetEfforts), ...mark(model) });
+        items.push({ ...item, ...(model.effortSupport === 'none' && unsetBounds), ...mark(model) });
       }
     }
   }
@@ -373,16 +419,21 @@ function modelProfiles(executor, models, autoModels, request) {
 // Only structurally incomplete or duplicate-ID draft rows are skipped here;
 // saveable relationship warnings (multiple defaults / unsupported defaultEffort)
 // surface through introspection diagnostics.
-function sanitizeModelDraft(value) {
+function sanitizeModelDraft(value, valid = validModelCatalogItem) {
   const models = [];
   const seen = new Set();
   for (const model of Array.isArray(value) ? value : []) {
-    if (!validModelCatalogItem(model) || seen.has(model.id)) continue;
+    if (!valid(model) || seen.has(model.id)) continue;
     models.push(model);
     seen.add(model.id);
     if (models.length === 64) break;
   }
   return models;
+}
+
+function sanitizeModelProfileDraft(value) {
+  return sanitizeModelDraft(value, (profile) => validModelProfile(profile)
+    && [profile.id, profile.minEffort, profile.maxEffort].every((value) => value === undefined || value === value.trim()));
 }
 
 function resolveTargetExecutor(request) {
@@ -457,19 +508,21 @@ async function suggestPluginAdapter(request, { env = process.env, signal } = {})
   }
 }
 
+const executorProviders = new Map([
+  ['executor-model-profile', 'object'],
+  ['executor-models', 'scalar'],
+  ['executor-effort', 'scalar'],
+  ['executor-efforts', 'set'],
+]);
+
 export async function suggest(request, options = {}) {
   if (request.schemaVersion === 2 && discoveryProviders.get(request.provider) === request.kind && discoveryProviders.has(request.provider)) {
     return suggestPluginAdapter(request, options);
   }
+  const kind = executorProviders.get(request.provider);
   const objectProvider = request.provider === 'executor-model-profile';
-  const effortProvider = request.provider === 'executor-efforts';
-  const modelProvider = request.provider === 'executor-models';
-  const validKind = objectProvider
-    ? request.kind === 'object'
-    : effortProvider
-      ? request.kind === 'set'
-      : modelProvider && request.kind === 'scalar';
-  if (request.schemaVersion !== 2 || !validKind) {
+  const effortProvider = request.provider === 'executor-effort' || request.provider === 'executor-efforts';
+  if (request.schemaVersion !== 2 || !kind || kind !== request.kind) {
     return response('no-probe', [], 'Unknown suggestion provider.');
   }
   if (objectProvider && !request.targets?.includes('model')) {
@@ -477,7 +530,7 @@ export async function suggest(request, options = {}) {
   }
 
   const { key, executor: externalExecutor } = resolveTargetExecutor(request);
-  const modelId = request.dependencyValues?.model;
+  const modelId = request.provider === 'executor-efforts' ? request.dependencyValues?.id : request.dependencyValues?.model;
   let executor;
   if (key === 'native') {
     if (['common', 'generic'].includes(request.profile) || !NATIVE_PLATFORMS.includes(request.platform)) {
@@ -507,31 +560,33 @@ export async function suggest(request, options = {}) {
 
   const budget = Number.isSafeInteger(request.deadlineAt) ? request.deadlineAt - Date.now() : INTROSPECTION_TIMEOUT_MS;
   const timeoutMs = Math.min(budget, MAXIMUM_INTROSPECTION_TIMEOUT_MS) - responseReserveMs;
+  const probeOptions = {
+    workspace: request.cwd,
+    commandHost: request.commandHost,
+    timeoutMs,
+    attemptTimeoutMs: timeoutMs,
+    maxTimeoutRetries: 0,
+    budgetProfile: request.providerConfigValues?.budgetProfile,
+    ...options,
+    modelProfiles: sanitizeModelProfileDraft(options.modelProfiles ?? request.providerConfigValues?.modelProfiles),
+    platform: request.platform,
+  };
   let result;
   try {
     const introspect = key === 'native' ? introspectNativeExecutor : introspectExecutor;
-    result = await introspect(executor, {
-      workspace: request.cwd,
-      commandHost: request.commandHost,
-      timeoutMs,
-      attemptTimeoutMs: timeoutMs,
-      maxTimeoutRetries: 0,
-      budgetProfile: request.providerConfigValues?.budgetProfile,
-      ...options,
-      platform: request.platform,
-    });
+    result = await introspect(executor, probeOptions);
   } catch (error) {
     if (!(error instanceof RuntimeError) || !['executorInvalid', 'adapterArgumentConflict'].includes(error.code)) throw error;
     return response('unavailable', [], undefined, [{ code: error.code, message: error.message }]);
   }
 
   const diagnostics = result.diagnostics.slice(0, 8).map(({ code, message }) => ({ code, message: shorten(message, 256) }));
-  const { models, autoModels, message, missingStatus } = modelDirectory(executor, result);
+  const { models, autoModels, legacyModels, message, missingStatus } = modelDirectory(executor, result, probeOptions);
 
   if (!effortProvider) {
     if (!models.length) return response(missingStatus, [], 'The executor lists no models.', diagnostics);
     if (objectProvider) {
-      return response('ok', modelProfiles(executor, models, autoModels, request), message, diagnostics);
+      return response('ok', modelProfiles(executor, models, autoModels, request, probeOptions.budgetProfile), message, diagnostics);
     }
     const exactItems = models.map((model) => ({
       value: model.id,
@@ -547,10 +602,11 @@ export async function suggest(request, options = {}) {
     return response('ok', combined, message, diagnostics);
   }
 
-  // executor-efforts (kind: "set")
+  // Scalar bounds and set members share the same menu of individual effort tokens.
   if (executor.adapter === 'antigravity' && typeof modelId === 'string' && isWildcardPattern(modelId)) {
-    const { families } = groupAntigravityFamilies(models);
-    const matchedFamily = families.find((family) => family.pattern.toLowerCase() === modelId.toLowerCase());
+    const matches = (family) => family.pattern.toLowerCase() === modelId.toLowerCase();
+    const matchedFamily = groupAntigravityFamilies(models).families.find(matches)
+      ?? groupAntigravityFamilies(legacyModels).families.find(matches);
     if (matchedFamily) {
       const source = matchedFamily.variants.every((v) => v.model.source === matchedFamily.variants[0].model.source)
         ? matchedFamily.variants[0].model.source
@@ -559,13 +615,14 @@ export async function suggest(request, options = {}) {
         value: effort,
         title: shorten(effort, 128),
         source,
-        ...(!isUltra(effort) ? { recommended: true } : {}),
+        ...(request.kind === 'set' && !isUltra(effort) ? { recommended: true } : {}),
       }));
       return response('ok', items, undefined, diagnostics);
     }
   }
 
-  const model = models.find((entry) => entry.id === (modelId ?? result.defaultModel));
+  const model = models.find((entry) => entry.id === (modelId ?? result.defaultModel))
+    ?? legacyModels.find((entry) => entry.id === modelId);
   if (model?.effortSupport === 'none') {
     return response('not-applicable', [], 'The selected model does not support a separate reasoning effort. Leave this field empty.', diagnostics);
   }

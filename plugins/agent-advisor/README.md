@@ -29,12 +29,12 @@ aw plugin install agent-advisor --scope user
 
 ## 候选池配置（零必填，支持 `common` 跨平台共享）
 
-零配置即可开箱使用（默认偏向 `frontier` 档位自适应推理强度：常规卡点派 1 名优先异构顾问；不可逆高代价实质对立分歧自动升为 2 名异构对比，允许范围内无第二家族时保持 1 名独立顾问并说明限制）。如需指定专属顾问成员，仅需配置 1 个可选对象字段（支持在 `common` 跨平台共享，仅给 `native` 精确锁模型或强度时在目标平台层配置）：
+零配置即可开箱使用（目标档位 `frontier`，并按决策风险在基线上微调推理强度：常规卡点派 1 名优先异构顾问；不可逆高代价实质对立分歧自动升为 2 名异构对比，允许范围内无第二家族时保持 1 名独立顾问并说明限制）。如需指定专属顾问成员，仅需配置 1 个可选对象字段（支持在 `common` 跨平台共享，仅给 `native` 精确锁模型或上下限时在目标平台层配置）：
 
 - `advisorPool`：可选统一候选池对象 `{ scope: "prefer" | "strict", candidates: CandidateEntry[1..16] }`。
-  - 每条候选支持 `{ executor?, model?, tiers?, efforts?, useWhen? }`，可用 `tiers`（4 档集合）、`efforts`（推理强度集合：单选锁定、多选自适应）与 `useWhen` 指定触发条件/适用场景（如“后端架构首选（较慢）”）；非匹配场景将直接排除该条目，若条目需参与 2 席异构对比补位或全场景通用请留空 `useWhen`；
+  - 每条候选支持 `{ executor?, model?, minEffort?, maxEffort?, useWhen? }`：列入即授权，不按 `modelProfiles.tiers` 排除；单席排座优先匹配 `useWhen` 与 `agent-subagent` 全局 `modelProfiles` 的 `strengths`/`avoid`；`minEffort`/`maxEffort` 按侧覆写画像约束（同值即锁定单一强度）；若条目需参与 2 席异构对比补位或全场景通用请留空 `useWhen`；
   - `scope: "prefer"`（推荐）支持部分定制——优先匹配池内首选，未命中、离线或 2 席对比缺少第二模型家族时，仅对缺失席位落入基座策略补位；
-  - `scope: "strict"` 完全封闭——仅限池内候选，绝不溢出池外，全池不可用且无池内兜底时停报缺口。
+  - `scope: "strict"` 完全封闭——仅限池内候选，绝不溢出池外，全池不可用或全被 `useWhen` 排除且无池内兜底时停报缺口。
 
 ## 升级说明（`0.2.0 → 0.3.0`）
 

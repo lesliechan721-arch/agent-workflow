@@ -1,19 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
-import { computeTierEfforts } from './effort-policy.mjs';
+import { computeTierEfforts, effortKey, mergeEffortBounds, STANDARD_EFFORT_GRADIENT, validateEffortBounds } from './effort-policy.mjs';
 import { effectiveModelEfforts, effortSupport, supportedDefaultEffort } from './presentation.mjs';
 
 export const CAPABILITY_TIERS = Object.freeze(['fast', 'standard', 'strong', 'frontier']);
 export const MODEL_ROUTING_SCOPES = Object.freeze(['auto', 'explicit-only', 'disabled']);
 export const BUDGET_PROFILES = Object.freeze(['economy', 'balanced', 'quality']);
-export const STANDARD_EFFORT_GRADIENT = Object.freeze([
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-  'ultra',
-]);
+export { STANDARD_EFFORT_GRADIENT };
 
 const AGY_ID_VARIANT_PATTERN = /^(?<base>.+)-(?<effort>minimal|low|medium|high|xhigh|max|ultra)$/iu;
 const AGY_LABEL_VARIANT_PATTERN = /^(?<family>.+?)\s*\((Minimal|Low|Medium|High|XHigh|Max|Ultra)\)$/iu;
@@ -209,135 +201,106 @@ export function groupAntigravityFamilies(models = []) {
   return { families, standalone, entries };
 }
 
-/**
- * Pure single-model policy resolver (no dynamic catalog needed):
- * 1. Wildcard modelId ('*') -> invalidWildcard: true
- * 2. merge mode: case-insensitive match all exact & wildcard rules, overlay fields by specificity
- *    (exact > more literalChars > more literalSegments > earlier array index); omitted routingScope
- *    inherits lower-specificity rule or defaults to 'auto'.
- * 3. override mode: exact entry determines whitelisted; ALL exact & wildcard disabled rules still
- *    evaluated by specificity so disabled bans are never bypassed when switching to override.
- */
-export function resolveModelPolicy(modelId, config = {}) {
+export function computeFamilyBudget(family, budgetProfile) {
+  const bounds = {};
+  for (const key of ['minEffort', 'maxEffort']) {
+    const values = family.variants.map(({ model }) => effortKey(model.effortBounds?.[key]));
+    const ranks = values.map((value) => STANDARD_EFFORT_GRADIENT.indexOf(value));
+    if (ranks.every((rank) => rank >= 0)) {
+      const shared = key === 'minEffort' ? Math.min(...ranks) : Math.max(...ranks);
+      bounds[key] = STANDARD_EFFORT_GRADIENT[shared];
+    } else if (values[0] && values.every((value) => value === values[0])) {
+      bounds[key] = values[0];
+    }
+  }
+  const levels = family.variants.map((variant) => variant.effort);
+  const { tierEfforts, clamped, invalidRange } = computeTierEfforts(levels, budgetProfile, bounds);
+  const tierVariants = tierEfforts
+    ? Object.fromEntries(CAPABILITY_TIERS.map((tier) => [tier, family.familyVariants[tierEfforts[tier]]]))
+    : undefined;
+  return { tierVariants, clamped, invalidRange };
+}
+
+function matchingRules(modelId, rules) {
+  const matches = [];
+  if (Array.isArray(rules)) {
+    for (const [index, rule] of rules.entries()) {
+      const spec = matchModelPattern(rule?.id, modelId, index);
+      if (spec) matches.push({ rule, spec });
+    }
+  }
+  return matches.sort((a, b) => compareSpecificity(b.spec, a.spec));
+}
+
+export function resolveModelProfile(modelId, modelProfiles, availableEfforts) {
+  const matches = matchingRules(modelId, modelProfiles);
+  const profile = {
+    exactMatch: matches[0]?.spec.exact ?? false,
+    matchedProfileIds: matches.map(({ rule }) => rule.id),
+  };
+  for (const { rule } of matches.reverse()) {
+    Object.assign(profile, mergeEffortBounds(profile, rule, availableEfforts));
+    if (Array.isArray(rule.tiers) && rule.tiers.length) profile.tiers = [...rule.tiers];
+    for (const key of ['strengths', 'avoid']) {
+      if (typeof rule[key] === 'string' && rule[key].trim()) profile[key] = rule[key];
+    }
+  }
+  return profile;
+}
+
+export function resolveChannelModelPolicy(modelId, config = {}) {
   if (typeof modelId !== 'string' || !modelId.trim() || isWildcardPattern(modelId)) {
     return {
       invalidWildcard: true,
       whitelisted: false,
       routingScope: 'disabled',
+      exactMatch: false,
       matchedRuleIds: [],
     };
   }
 
-  const modelsPolicy = config?.modelsPolicy === 'override' ? 'override' : 'merge';
-  const rules = Array.isArray(config?.models) ? config.models : [];
-
-  if (modelsPolicy === 'override') {
-    let exactMatch = null;
-    const participating = [];
-
-    for (let index = 0; index < rules.length; index += 1) {
-      const rule = rules[index];
-      if (!rule || typeof rule.id !== 'string') continue;
-      const spec = matchModelPattern(rule.id, modelId, index);
-      if (!spec) continue;
-      if (spec.exact) {
-        if (!exactMatch || compareSpecificity(spec, exactMatch.spec) > 0) {
-          exactMatch = { rule, spec };
-        }
-        participating.push({ rule, spec });
-      } else if (rule.routingScope === 'disabled') {
-        participating.push({ rule, spec });
-      }
-    }
-
-    participating.sort((a, b) => compareSpecificity(a.spec, b.spec));
-
-    let routingScope;
-    let tiers;
-    let efforts;
-    let defaultEffort;
-    let description;
-
-    for (const { rule } of participating) {
-      const exact = !isWildcardPattern(rule.id);
-      if (rule.routingScope !== undefined) routingScope = rule.routingScope;
-      else if (exact && routingScope === undefined) routingScope = 'auto';
-      if (exact) {
-        if (Array.isArray(rule.tiers) && rule.tiers.length > 0) tiers = [...rule.tiers];
-        if (Array.isArray(rule.efforts)) efforts = [...rule.efforts];
-        if (rule.defaultEffort !== undefined) defaultEffort = rule.defaultEffort;
-        if (rule.description !== undefined) description = rule.description;
-      }
-    }
-
-    const effectiveScope = routingScope ?? 'auto';
-    const whitelisted = Boolean(exactMatch) && effectiveScope !== 'disabled';
-
-    return {
-      whitelisted,
-      routingScope: effectiveScope,
-      ...(tiers !== undefined ? { tiers } : {}),
-      ...(efforts !== undefined ? { efforts } : {}),
-      ...(defaultEffort !== undefined ? { defaultEffort } : {}),
-      ...(description !== undefined ? { description } : {}),
-      matchedRuleIds: [...participating].reverse().map(({ rule }) => rule.id),
-    };
-  }
-
-  // merge mode
-  const matched = [];
-  for (let index = 0; index < rules.length; index += 1) {
-    const rule = rules[index];
-    if (!rule || typeof rule.id !== 'string') continue;
-    const spec = matchModelPattern(rule.id, modelId, index);
-    if (spec) matched.push({ rule, spec });
-  }
-  matched.sort((a, b) => compareSpecificity(a.spec, b.spec));
-
-  let routingScope;
-  let tiers;
-  let efforts;
-  let defaultEffort;
-  let description;
-
-  for (const { rule } of matched) {
-    if (rule.routingScope !== undefined) routingScope = rule.routingScope;
-    if (Array.isArray(rule.tiers) && rule.tiers.length > 0) tiers = [...rule.tiers];
-    if (Array.isArray(rule.efforts)) efforts = [...rule.efforts];
-    if (rule.defaultEffort !== undefined) defaultEffort = rule.defaultEffort;
-    if (rule.description !== undefined) description = rule.description;
-  }
-
-  const effectiveScope = routingScope ?? 'auto';
-  return {
-    whitelisted: effectiveScope !== 'disabled',
-    routingScope: effectiveScope,
-    ...(tiers !== undefined ? { tiers } : {}),
-    ...(efforts !== undefined ? { efforts } : {}),
-    ...(defaultEffort !== undefined ? { defaultEffort } : {}),
-    ...(description !== undefined ? { description } : {}),
-    matchedRuleIds: [...matched].reverse().map(({ rule }) => rule.id),
+  const override = config.modelsPolicy === 'override';
+  const matches = matchingRules(modelId, config.models)
+    .filter(({ rule, spec }) => !override || spec.exact || rule.routingScope === 'disabled');
+  const exactMatch = matches[0]?.spec.exact ?? false;
+  const routingScope = matches.find(({ rule }) => rule.routingScope !== undefined)?.rule.routingScope ?? 'auto';
+  const policy = {
+    whitelisted: routingScope !== 'disabled' && (!override || exactMatch),
+    routingScope,
+    exactMatch,
+    matchedRuleIds: matches.map(({ rule }) => rule.id),
   };
+  let effortsDeclared = false;
+  for (const { rule, spec } of matches) {
+    // In override mode wildcard bans constrain scope only, including under an exact exception.
+    if (override && !spec.exact) continue;
+    if (!effortsDeclared && Object.hasOwn(rule, 'efforts')) {
+      effortsDeclared = true;
+      if (Array.isArray(rule.efforts)) policy.efforts = [...rule.efforts];
+    }
+    for (const key of ['defaultEffort', 'reason']) {
+      if (typeof rule[key] === 'string' && rule[key].trim()) policy[key] ??= rule[key];
+    }
+  }
+  return policy;
+}
+
+export function isLegacyModelDescription(description) {
+  return typeof description === 'string' && /\b(?:legacy|previous generation)\b/iu.test(description);
 }
 
 function mergeFamilyTiers(variants) {
-  const collected = [];
   const seen = new Set();
   for (const { model } of variants) {
     if (!Array.isArray(model.tiers)) continue;
-    for (const tier of model.tiers) {
-      if (!seen.has(tier)) {
-        seen.add(tier);
-        collected.push(tier);
-      }
-    }
+    for (const tier of model.tiers) seen.add(tier);
   }
-  return collected.length > 0 ? CAPABILITY_TIERS.filter((tier) => seen.has(tier)) : undefined;
+  return seen.size > 0 ? CAPABILITY_TIERS.filter((tier) => seen.has(tier)) : undefined;
 }
 
 /**
  * Enumerate the effective model directory for an executor:
- * - merge: dynamic base + resolveModelPolicy overlay + exact configured additions (wildcards never emitted as models)
+ * - merge: dynamic base + channel and profile overlays + exact configured additions (wildcards never emitted as models)
  * - override: exact configured entries only (wildcards ignored with warning; empty whitelist returns empty + warning)
  * - Antigravity probe defaults filter gemini-pro-orchestrator* unless overridden by a more-specific auto rule
  * - Attaches effortSupport, tierEfforts, and Antigravity families + tierVariants based on budgetProfile.
@@ -345,16 +308,33 @@ function mergeFamilyTiers(variants) {
 export function buildEffectiveCatalog({
   adapter = 'plugin',
   modelsPolicy = 'merge',
-  configuredModels = [],
+  channelModels = [],
+  modelProfiles = [],
   dynamicModels = [],
   supportedEfforts,
   budgetProfile = 'balanced',
 } = {}) {
   const isOverride = modelsPolicy === 'override';
-  const rules = Array.isArray(configuredModels) ? configuredModels : [];
+  const rules = Array.isArray(channelModels) ? channelModels : [];
   const dynamic = isOverride || !Array.isArray(dynamicModels) ? [] : dynamicModels;
   const diagnostics = [];
   const ruleDiagnostics = [];
+
+  function reportBudget(id, { invalidRange, clamped }) {
+    if (invalidRange) {
+      diagnostics.push({
+        code: 'introspectionEffortRangeInvalid',
+        severity: 'warning',
+        message: `Ignoring inverted minEffort and maxEffort for ${id}.`,
+      });
+    } else if (clamped) {
+      diagnostics.push({
+        code: 'introspectionEffortBoundsClamped',
+        severity: 'warning',
+        message: `Using the nearest supported effort for ${id} because its effort bounds exclude all levels.`,
+      });
+    }
+  }
 
   let wildcardDefaultWarned = false;
   let overrideWildcardWarned = false;
@@ -401,124 +381,80 @@ export function buildEffectiveCatalog({
     : rules;
   const policyConfig = { modelsPolicy, models: effectiveRules };
 
-  const allModels = new Map();
-  const seenLower = new Map();
-  let merged = false;
-
-  // 1. Dynamic base (merge mode only)
-  for (const rawModel of dynamic) {
-    if (!rawModel || typeof rawModel.id !== 'string') continue;
-    const policy = resolveModelPolicy(rawModel.id, policyConfig);
-    if (policy.routingScope === 'disabled') {
-      if (!policy.matchedRuleIds.every((id) => id === AGY_ORCHESTRATOR_RULE.id)) {
-        merged = true;
-      }
-      continue;
+  // Probe IDs are executable values. Case folding applies to policy matches only.
+  const candidates = [];
+  const seenIds = new Map();
+  for (const raw of dynamic) {
+    if (typeof raw?.id !== 'string') continue;
+    const candidate = { id: raw.id };
+    for (const key of ['displayName', 'description', 'defaultEffort']) {
+      if (typeof raw[key] === 'string') candidate[key] = raw[key];
     }
-    const baseModel = { ...rawModel };
-    const candidateEfforts = Array.isArray(policy.efforts) ? policy.efforts : baseModel.efforts;
-    const allowedEfforts = effectiveModelEfforts(
-      candidateEfforts !== undefined ? { efforts: candidateEfforts } : baseModel,
-      supportedEfforts,
-    );
-    let nextDefaultEffort = supportedDefaultEffort(baseModel.defaultEffort, allowedEfforts);
-    if (policy.defaultEffort !== undefined) {
-      if (supportedDefaultEffort(policy.defaultEffort, allowedEfforts)) {
-        nextDefaultEffort = policy.defaultEffort;
-      } else {
-        diagnostics.push({
-          code: 'introspectionDefaultEffortUnsupported',
-          severity: 'warning',
-          message: 'A configured defaultEffort is not in the effective model efforts and was ignored.',
-        });
-      }
-    }
-    const overlaid = {
-      ...baseModel,
-      ...(policy.description !== undefined ? { description: policy.description } : {}),
-      ...(policy.tiers !== undefined ? { tiers: policy.tiers } : {}),
-      ...(Array.isArray(policy.efforts) ? { efforts: policy.efforts } : {}),
-      ...(policy.routingScope === 'explicit-only' ? { routingScope: 'explicit-only' } : {}),
-    };
-    if (nextDefaultEffort !== undefined) overlaid.defaultEffort = nextDefaultEffort;
-    else delete overlaid.defaultEffort;
-    if (!isDeepStrictEqual(baseModel, overlaid)) {
-      merged = true;
-    }
-    allModels.set(overlaid.id, overlaid);
-    seenLower.set(overlaid.id.toLowerCase(), overlaid.id);
+    if (Array.isArray(raw.efforts)) candidate.efforts = raw.efforts;
+    if (raw.isDefault === true) candidate.isDefault = true;
+    candidates.push(candidate);
+    seenIds.set(raw.id.toLowerCase(), raw.id);
   }
-
-  // 2. Exact configured entries (additions in merge mode; entire catalog in override mode)
   for (const rule of rules) {
-    if (!rule || typeof rule.id !== 'string' || isWildcardPattern(rule.id)) continue;
-    if (seenLower.has(rule.id.toLowerCase())) continue;
-    const policy = resolveModelPolicy(rule.id, policyConfig);
-    if (policy.routingScope === 'disabled') continue;
-    const allowedEfforts = effectiveModelEfforts(
-      Array.isArray(policy.efforts) ? { efforts: policy.efforts } : undefined,
-      supportedEfforts,
-    );
-    let nextDefaultEffort;
-    if (policy.defaultEffort !== undefined) {
-      if (supportedDefaultEffort(policy.defaultEffort, allowedEfforts)) {
-        nextDefaultEffort = policy.defaultEffort;
-      } else {
-        diagnostics.push({
-          code: 'introspectionDefaultEffortUnsupported',
-          severity: 'warning',
-          message: 'A configured defaultEffort is not in the effective model efforts and was ignored.',
-        });
-      }
-    }
-    const entry = {
-      id: rule.id,
-      origin: 'configured',
-      ...(policy.routingScope === 'explicit-only' ? { routingScope: 'explicit-only' } : {}),
-      ...(policy.description !== undefined ? { description: policy.description } : {}),
-      ...(policy.tiers !== undefined ? { tiers: policy.tiers } : {}),
-      ...(Array.isArray(policy.efforts) ? { efforts: policy.efforts } : {}),
-      ...(nextDefaultEffort !== undefined ? { defaultEffort: nextDefaultEffort } : {}),
-    };
-    allModels.set(entry.id, entry);
-    seenLower.set(entry.id.toLowerCase(), entry.id);
-    if (!isOverride) merged = true;
+    if (typeof rule?.id !== 'string' || isWildcardPattern(rule.id)) continue;
+    const key = rule.id.toLowerCase();
+    if (seenIds.has(key)) continue;
+    candidates.push({ id: rule.id, origin: 'configured' });
+    seenIds.set(key, rule.id);
   }
 
-  // 3. Compute effortSupport & tierEfforts, determine defaultModel
+  const dynamicDefault = candidates.find((model) => model.isDefault)?.id;
   let defaultModelId = configuredDefaultId
-    ? seenLower.get(configuredDefaultId.toLowerCase())
-    : [...allModels.values()].find((m) => m.isDefault)?.id;
-
-  if (configuredDefaultId !== undefined) {
-    const dynamicDefault = dynamic.find((m) => m.isDefault)?.id;
-    if (dynamicDefault !== defaultModelId) merged = true;
-  }
-
+    ? seenIds.get(configuredDefaultId.toLowerCase())
+    : dynamicDefault;
+  let merged = defaultModelId !== dynamicDefault;
   const autoModels = [];
   const explicitOnlyModels = [];
+  const legacyModels = [];
+  for (const raw of candidates) {
+    const policy = resolveChannelModelPolicy(raw.id, policyConfig);
+    if (!policy.whitelisted) {
+      if (!raw.origin && policy.matchedRuleIds.some((id) => id !== AGY_ORCHESTRATOR_RULE.id)) merged = true;
+      continue;
+    }
 
-  for (const model of allModels.values()) {
-    const effectiveEfforts = effectiveModelEfforts(model, supportedEfforts);
-    model.effortSupport = effortSupport(effectiveEfforts);
-    if (!supportedDefaultEffort(model.defaultEffort, effectiveEfforts)) {
-      delete model.defaultEffort;
-    }
-    if (model.effortSupport === 'separate') {
-      const tierEfforts = computeTierEfforts(effectiveEfforts, budgetProfile, {
-        adapter,
-        defaultEffort: model.defaultEffort,
+    const model = { ...raw };
+    const liveEfforts = raw.origin === 'configured' ? undefined : effectiveModelEfforts(raw, supportedEfforts);
+    if (policy.efforts && (!policy.efforts.length || liveEfforts === undefined)) model.efforts = policy.efforts;
+    const effectiveEfforts = effectiveModelEfforts(model, isOverride ? undefined : supportedEfforts);
+    const profile = resolveModelProfile(raw.id, modelProfiles, effectiveEfforts);
+    if (policy.routingScope === 'explicit-only') model.routingScope = policy.routingScope;
+    if (policy.reason) model.reason = policy.reason;
+    if (profile.tiers) model.tiers = profile.tiers;
+    if (profile.strengths) model.strengths = profile.strengths;
+    if (profile.avoid) model.avoid = profile.avoid;
+    const { bounds } = validateEffortBounds(profile);
+    const configuredDefault = supportedDefaultEffort(policy.defaultEffort, effectiveEfforts);
+    if (policy.defaultEffort !== undefined && !configuredDefault) {
+      diagnostics.push({
+        code: 'introspectionDefaultEffortUnsupported',
+        severity: 'warning',
+        message: 'A configured defaultEffort is not in the effective model efforts and was ignored.',
       });
-      if (tierEfforts) model.tierEfforts = tierEfforts;
-    } else {
-      delete model.tierEfforts;
     }
-    if (model.routingScope === 'explicit-only') {
-      delete model.isDefault;
+    const defaultEffort = configuredDefault ?? supportedDefaultEffort(raw.defaultEffort, effectiveEfforts);
+    if (defaultEffort) model.defaultEffort = defaultEffort;
+    else delete model.defaultEffort;
+    const budget = computeTierEfforts(effectiveEfforts, budgetProfile, bounds);
+    reportBudget(model.id, budget);
+    if (!budget.invalidRange && (bounds.minEffort || bounds.maxEffort)) model.effortBounds = bounds;
+    if (!isOverride && (raw.origin === 'configured' || !isDeepStrictEqual(raw, model))) merged = true;
+
+    model.effortSupport = effortSupport(effectiveEfforts);
+    if (budget.tierEfforts) model.tierEfforts = budget.tierEfforts;
+    if (policy.routingScope === 'auto' && model.id === defaultModelId) model.isDefault = true;
+    else delete model.isDefault;
+    if (policy.routingScope === 'explicit-only') {
       explicitOnlyModels.push(model);
+    } else if (!isOverride && !model.isDefault && !profile.exactMatch && !policy.exactMatch
+      && isLegacyModelDescription(model.description)) {
+      legacyModels.push(model);
     } else {
-      if (model.id === defaultModelId) model.isDefault = true;
-      else delete model.isDefault;
       autoModels.push(model);
     }
   }
@@ -551,11 +487,9 @@ export function buildEffectiveCatalog({
   if (adapter === 'antigravity') {
     const grouped = groupAntigravityFamilies(autoModels);
     families = grouped.families.map((family) => {
-      const variantLevels = family.variants.map((variant) => variant.effort);
-      const tierEfforts = computeTierEfforts(variantLevels, budgetProfile, { adapter });
-      const tierVariants = tierEfforts
-        ? Object.fromEntries(CAPABILITY_TIERS.map((tier) => [tier, family.familyVariants[tierEfforts[tier]]]))
-        : undefined;
+      const budget = computeFamilyBudget(family, budgetProfile);
+      reportBudget(family.pattern, budget);
+      const { tierVariants } = budget;
       const tiers = mergeFamilyTiers(family.variants);
       const isDefault = family.variants.some((variant) => variant.model.isDefault);
       return {
@@ -576,6 +510,7 @@ export function buildEffectiveCatalog({
     autoModels,
     explicitOnlyModels,
     explicitOnlyRules,
+    legacyModels,
     families,
     standalone,
     entries,

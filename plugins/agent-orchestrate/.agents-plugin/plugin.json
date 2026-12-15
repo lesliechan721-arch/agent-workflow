@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "kind": "host",
   "name": "agent-orchestrate",
-  "version": "0.1.0-beta.5",
+  "version": "0.1.0-beta.6",
   "description": "面向任意工作的通用多代理并发编排：提供平行分片覆盖与同题竞速聚合（orchestrate-swarm）以及多候选竞争与手工嫁接融合（orchestrate-arena），零必填配置，经统一候选池与 agent-subagent 路由协作。",
   "marketplace": {
     "category": "workflow",
@@ -34,15 +34,11 @@
         "aw.plugin-config-nested-object-variants.v1",
         "aw.plugin-config-platform-only.v2",
         "aw.plugin-config-platform-only.v3",
-        "aw.plugin-config-platform-only.v4",
         "aw.plugin-config-ref-override.v1",
-        "aw.plugin-config-set-suggestions.v1",
-        "aw.plugin-config-set.v1",
         "aw.plugin-config-suggestions.v2",
         "aw.plugin-config-summary.v1",
         "aw.plugin-config-summary.v2",
         "aw.plugin-config-summary.v3",
-        "aw.plugin-config-summary.v4",
         "aw.plugin-config-value-ref.v1",
         "aw.plugin-config.v2",
         "aw.plugin-config.v3",
@@ -91,7 +87,7 @@
       "swarmPool": {
         "type": "object",
         "title": "Swarm 并行工作池",
-        "description": "可选。orchestrate-swarm 并行 worker 候选池；留空沿用 agent-subagent 基座策略与自省选型（偏向 standard，按切片复杂度与竞速要求自适应推理强度）；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
+        "description": "可选。orchestrate-swarm 并行 worker 候选池；留空沿用 agent-subagent 基座策略与自省选型（目标档位为 standard，按切片复杂度与竞速要求自适应推理强度）；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
         "properties": {
           "scope": {
             "type": "string",
@@ -104,7 +100,7 @@
                 {
                   "id": "prefer",
                   "title": "优先池内（允许池外补位）",
-                  "description": "优先按本池 tiers 与适用说明匹配；无适用项、候选离线或需补足异构模型家族时，仅对缺口落入下一层路由与自省。",
+                  "description": "优先按池内适用条件匹配；无适用项、候选离线或需补足异构模型家族时，仅对缺口落入下一层路由与自省。",
                   "value": "prefer",
                   "recommended": true
                 },
@@ -120,7 +116,7 @@
           "candidates": {
             "type": "array",
             "title": "候选列表",
-            "description": "优先按 tiers 与适用条件匹配，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
+            "description": "优先按适用条件和模型专长匹配，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
             "required": true,
             "items": {
               "type": "object",
@@ -139,53 +135,17 @@
                   },
                   "clearsOnChange": [
                     "model",
-                    "efforts"
+                    "minEffort",
+                    "maxEffort"
                   ],
                   "validation": {
                     "minLength": 1
                   }
                 },
-                "tiers": {
-                  "type": "set",
-                  "title": "能力档位",
-                  "description": "可选（留空表示不限档位）。候选池中声明后，仅匹配命中对应档位的任务；模型目录中声明后用于按 4 档选模型。",
-                  "items": {
-                    "type": "string",
-                    "choices": {
-                      "allowCustom": false,
-                      "presets": [
-                        {
-                          "id": "fast",
-                          "title": "fast（轻量快查）",
-                          "value": "fast"
-                        },
-                        {
-                          "id": "standard",
-                          "title": "standard（日常主力）",
-                          "value": "standard"
-                        },
-                        {
-                          "id": "strong",
-                          "title": "strong（高难工程/把关）",
-                          "value": "strong"
-                        },
-                        {
-                          "id": "frontier",
-                          "title": "frontier（终极裁决/破局）",
-                          "value": "frontier"
-                        }
-                      ]
-                    }
-                  },
-                  "validation": {
-                    "minItems": 1,
-                    "maxItems": 4
-                  }
-                },
                 "useWhen": {
                   "type": "string",
                   "title": "适用条件",
-                  "description": "可选。填写触发条件或适用场景（如“后端复杂算法与并发”“外部不可用时兜底”）；非匹配场景将直接排除此项且不放行 explicit-only。若条目需参与多席异构补位或全场景通用，请留空。",
+                  "description": "仅用于区分执行器、场景或故障兜底。条件不匹配时排除此项。多席补位或通用候选请留空。模型专长请填入模型画像。",
                   "validation": {
                     "minLength": 1,
                     "maxLength": 256
@@ -211,99 +171,32 @@
                           ]
                         },
                         "validation": {
-                          "minLength": 1
+                          "minLength": 1,
+                          "maxLength": 256,
+                          "pattern": "^[^\\s\\x00-\\x1f\\x7f](?:[^\\x00-\\x1f\\x7f]*[^\\s\\x00-\\x1f\\x7f])?$"
                         }
                       },
-                      "efforts": {
-                        "type": "set",
-                        "title": "允许推理强度",
-                        "description": "可选（留空按任务原始档位与预算基线自选）。选 1 项锁定固定强度；选多项限定调度期按任务轻重自适应的子集。",
+                      "minEffort": {
+                        "type": "string",
+                        "title": "推理强度下限",
+                        "description": "留空继承模型画像的同侧限制。上下限相同即锁定强度。",
                         "platformOnly": true,
-                        "items": {
-                          "type": "string",
-                          "choices": {
-                            "allowCustom": true,
-                            "presets": [
-                              {
-                                "id": "low",
-                                "title": "low",
-                                "value": "low"
-                              },
-                              {
-                                "id": "medium",
-                                "title": "medium",
-                                "value": "medium"
-                              },
-                              {
-                                "id": "high",
-                                "title": "high",
-                                "value": "high"
-                              },
-                              {
-                                "id": "xhigh",
-                                "title": "xhigh",
-                                "value": "xhigh"
-                              },
-                              {
-                                "id": "max",
-                                "title": "max",
-                                "value": "max"
-                              },
-                              {
-                                "id": "ultra",
-                                "title": "ultra",
-                                "value": "ultra"
-                              }
-                            ]
-                          },
-                          "validation": {
-                            "minLength": 1,
-                            "maxLength": 64
-                          }
-                        },
                         "suggestions": {
-                          "provider": "executor-efforts",
+                          "provider": "executor-effort",
                           "plugin": "agent-subagent",
                           "dependsOn": [
                             "executor",
                             "model"
                           ]
                         },
-                        "validation": {
-                          "minItems": 1,
-                          "maxItems": 16
-                        }
-                      }
-                    }
-                  }
-                },
-                "missing": "native",
-                "otherwise": {
-                  "properties": {
-                    "model": {
-                      "type": "string",
-                      "title": "模型",
-                      "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；Antigravity 宿主 native 候选也可填家族通配模式（如 gemini-4-carbon-*）。",
-                      "suggestions": {
-                        "provider": "executor-models",
-                        "plugin": "agent-subagent",
-                        "dependsOn": [
-                          "executor"
-                        ]
-                      },
-                      "validation": {
-                        "minLength": 1
-                      }
-                    },
-                    "efforts": {
-                      "type": "set",
-                      "title": "允许推理强度",
-                      "description": "可选（留空按任务原始档位与预算基线自选）。选 1 项锁定固定强度；选多项限定调度期按任务轻重自适应的子集。",
-                      "items": {
-                        "type": "string",
                         "choices": {
                           "allowCustom": true,
                           "presets": [
+                            {
+                              "id": "minimal",
+                              "title": "minimal",
+                              "value": "minimal"
+                            },
                             {
                               "id": "low",
                               "title": "low",
@@ -338,20 +231,206 @@
                         },
                         "validation": {
                           "minLength": 1,
-                          "maxLength": 64
+                          "maxLength": 64,
+                          "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$"
                         }
                       },
+                      "maxEffort": {
+                        "type": "string",
+                        "title": "推理强度上限",
+                        "description": "留空继承模型画像的同侧限制。上下限相同即锁定强度。",
+                        "platformOnly": true,
+                        "suggestions": {
+                          "provider": "executor-effort",
+                          "plugin": "agent-subagent",
+                          "dependsOn": [
+                            "executor",
+                            "model"
+                          ]
+                        },
+                        "choices": {
+                          "allowCustom": true,
+                          "presets": [
+                            {
+                              "id": "minimal",
+                              "title": "minimal",
+                              "value": "minimal"
+                            },
+                            {
+                              "id": "low",
+                              "title": "low",
+                              "value": "low"
+                            },
+                            {
+                              "id": "medium",
+                              "title": "medium",
+                              "value": "medium"
+                            },
+                            {
+                              "id": "high",
+                              "title": "high",
+                              "value": "high"
+                            },
+                            {
+                              "id": "xhigh",
+                              "title": "xhigh",
+                              "value": "xhigh"
+                            },
+                            {
+                              "id": "max",
+                              "title": "max",
+                              "value": "max"
+                            },
+                            {
+                              "id": "ultra",
+                              "title": "ultra",
+                              "value": "ultra"
+                            }
+                          ]
+                        },
+                        "validation": {
+                          "minLength": 1,
+                          "maxLength": 64,
+                          "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$"
+                        }
+                      }
+                    }
+                  }
+                },
+                "missing": "native",
+                "otherwise": {
+                  "properties": {
+                    "model": {
+                      "type": "string",
+                      "title": "模型",
+                      "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；Antigravity 宿主 native 候选也可填家族通配模式（如 gemini-4-carbon-*）。",
                       "suggestions": {
-                        "provider": "executor-efforts",
+                        "provider": "executor-models",
+                        "plugin": "agent-subagent",
+                        "dependsOn": [
+                          "executor"
+                        ]
+                      },
+                      "validation": {
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "pattern": "^[^\\s\\x00-\\x1f\\x7f](?:[^\\x00-\\x1f\\x7f]*[^\\s\\x00-\\x1f\\x7f])?$"
+                      }
+                    },
+                    "minEffort": {
+                      "type": "string",
+                      "title": "推理强度下限",
+                      "description": "留空继承模型画像的同侧限制。上下限相同即锁定强度。",
+                      "suggestions": {
+                        "provider": "executor-effort",
                         "plugin": "agent-subagent",
                         "dependsOn": [
                           "executor",
                           "model"
                         ]
                       },
+                      "choices": {
+                        "allowCustom": true,
+                        "presets": [
+                          {
+                            "id": "minimal",
+                            "title": "minimal",
+                            "value": "minimal"
+                          },
+                          {
+                            "id": "low",
+                            "title": "low",
+                            "value": "low"
+                          },
+                          {
+                            "id": "medium",
+                            "title": "medium",
+                            "value": "medium"
+                          },
+                          {
+                            "id": "high",
+                            "title": "high",
+                            "value": "high"
+                          },
+                          {
+                            "id": "xhigh",
+                            "title": "xhigh",
+                            "value": "xhigh"
+                          },
+                          {
+                            "id": "max",
+                            "title": "max",
+                            "value": "max"
+                          },
+                          {
+                            "id": "ultra",
+                            "title": "ultra",
+                            "value": "ultra"
+                          }
+                        ]
+                      },
                       "validation": {
-                        "minItems": 1,
-                        "maxItems": 16
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$"
+                      }
+                    },
+                    "maxEffort": {
+                      "type": "string",
+                      "title": "推理强度上限",
+                      "description": "留空继承模型画像的同侧限制。上下限相同即锁定强度。",
+                      "suggestions": {
+                        "provider": "executor-effort",
+                        "plugin": "agent-subagent",
+                        "dependsOn": [
+                          "executor",
+                          "model"
+                        ]
+                      },
+                      "choices": {
+                        "allowCustom": true,
+                        "presets": [
+                          {
+                            "id": "minimal",
+                            "title": "minimal",
+                            "value": "minimal"
+                          },
+                          {
+                            "id": "low",
+                            "title": "low",
+                            "value": "low"
+                          },
+                          {
+                            "id": "medium",
+                            "title": "medium",
+                            "value": "medium"
+                          },
+                          {
+                            "id": "high",
+                            "title": "high",
+                            "value": "high"
+                          },
+                          {
+                            "id": "xhigh",
+                            "title": "xhigh",
+                            "value": "xhigh"
+                          },
+                          {
+                            "id": "max",
+                            "title": "max",
+                            "value": "max"
+                          },
+                          {
+                            "id": "ultra",
+                            "title": "ultra",
+                            "value": "ultra"
+                          }
+                        ]
+                      },
+                      "validation": {
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$"
                       }
                     }
                   }
@@ -366,7 +445,8 @@
                 ],
                 "targets": [
                   "model",
-                  "efforts"
+                  "minEffort",
+                  "maxEffort"
                 ],
                 "title": "选择推荐并行工作组合",
                 "description": "优先推荐吞吐与质量均衡的主力并行组合，或留空交由调度期自省。"
@@ -383,7 +463,7 @@
       "arenaPool": {
         "type": "object",
         "title": "Arena 竞争候选池",
-        "description": "可选。orchestrate-arena Phase B 的候选成员池；留空按 agent-subagent 允许范围经自省组建 2–3 席优先异构候选（偏向 strong）；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
+        "description": "可选。orchestrate-arena Phase B 的候选成员池；留空按 agent-subagent 允许范围经自省组建 2–3 席优先异构候选（目标档位为 strong）；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
         "properties": {
           "scope": {
             "type": "string",
@@ -396,7 +476,7 @@
                 {
                   "id": "prefer",
                   "title": "优先池内（允许池外补位）",
-                  "description": "优先按本池 tiers 与适用说明匹配；无适用项、候选离线或需补足异构模型家族时，仅对缺口落入下一层路由与自省。",
+                  "description": "优先按池内适用条件匹配；无适用项、候选离线或需补足异构模型家族时，仅对缺口落入下一层路由与自省。",
                   "value": "prefer",
                   "recommended": true
                 },
@@ -412,7 +492,7 @@
           "candidates": {
             "type": "array",
             "title": "候选列表",
-            "description": "优先按 tiers 与适用条件匹配并尽量组合不同模型家族，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
+            "description": "优先按适用条件和模型专长匹配并尽量组合不同模型家族，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
             "required": true,
             "items": {
               "type": "object",
@@ -431,53 +511,17 @@
                   },
                   "clearsOnChange": [
                     "model",
-                    "efforts"
+                    "minEffort",
+                    "maxEffort"
                   ],
                   "validation": {
                     "minLength": 1
                   }
                 },
-                "tiers": {
-                  "type": "set",
-                  "title": "能力档位",
-                  "description": "可选（留空表示不限档位）。候选池中声明后，仅匹配命中对应档位的任务；模型目录中声明后用于按 4 档选模型。",
-                  "items": {
-                    "type": "string",
-                    "choices": {
-                      "allowCustom": false,
-                      "presets": [
-                        {
-                          "id": "fast",
-                          "title": "fast（轻量快查）",
-                          "value": "fast"
-                        },
-                        {
-                          "id": "standard",
-                          "title": "standard（日常主力）",
-                          "value": "standard"
-                        },
-                        {
-                          "id": "strong",
-                          "title": "strong（高难工程/把关）",
-                          "value": "strong"
-                        },
-                        {
-                          "id": "frontier",
-                          "title": "frontier（终极裁决/破局）",
-                          "value": "frontier"
-                        }
-                      ]
-                    }
-                  },
-                  "validation": {
-                    "minItems": 1,
-                    "maxItems": 4
-                  }
-                },
                 "useWhen": {
                   "type": "string",
                   "title": "适用条件",
-                  "description": "可选。填写触发条件或适用场景（如“后端复杂算法与并发”“外部不可用时兜底”）；非匹配场景将直接排除此项且不放行 explicit-only。若条目需参与多席异构补位或全场景通用，请留空。",
+                  "description": "仅用于区分执行器、场景或故障兜底。条件不匹配时排除此项。多席补位或通用候选请留空。模型专长请填入模型画像。",
                   "validation": {
                     "minLength": 1,
                     "maxLength": 256
@@ -503,99 +547,32 @@
                           ]
                         },
                         "validation": {
-                          "minLength": 1
+                          "minLength": 1,
+                          "maxLength": 256,
+                          "pattern": "^[^\\s\\x00-\\x1f\\x7f](?:[^\\x00-\\x1f\\x7f]*[^\\s\\x00-\\x1f\\x7f])?$"
                         }
                       },
-                      "efforts": {
-                        "type": "set",
-                        "title": "允许推理强度",
-                        "description": "可选（留空按任务原始档位与预算基线自选）。选 1 项锁定固定强度；选多项限定调度期按任务轻重自适应的子集。",
+                      "minEffort": {
+                        "type": "string",
+                        "title": "推理强度下限",
+                        "description": "留空继承模型画像的同侧限制。上下限相同即锁定强度。",
                         "platformOnly": true,
-                        "items": {
-                          "type": "string",
-                          "choices": {
-                            "allowCustom": true,
-                            "presets": [
-                              {
-                                "id": "low",
-                                "title": "low",
-                                "value": "low"
-                              },
-                              {
-                                "id": "medium",
-                                "title": "medium",
-                                "value": "medium"
-                              },
-                              {
-                                "id": "high",
-                                "title": "high",
-                                "value": "high"
-                              },
-                              {
-                                "id": "xhigh",
-                                "title": "xhigh",
-                                "value": "xhigh"
-                              },
-                              {
-                                "id": "max",
-                                "title": "max",
-                                "value": "max"
-                              },
-                              {
-                                "id": "ultra",
-                                "title": "ultra",
-                                "value": "ultra"
-                              }
-                            ]
-                          },
-                          "validation": {
-                            "minLength": 1,
-                            "maxLength": 64
-                          }
-                        },
                         "suggestions": {
-                          "provider": "executor-efforts",
+                          "provider": "executor-effort",
                           "plugin": "agent-subagent",
                           "dependsOn": [
                             "executor",
                             "model"
                           ]
                         },
-                        "validation": {
-                          "minItems": 1,
-                          "maxItems": 16
-                        }
-                      }
-                    }
-                  }
-                },
-                "missing": "native",
-                "otherwise": {
-                  "properties": {
-                    "model": {
-                      "type": "string",
-                      "title": "模型",
-                      "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；Antigravity 宿主 native 候选也可填家族通配模式（如 gemini-4-carbon-*）。",
-                      "suggestions": {
-                        "provider": "executor-models",
-                        "plugin": "agent-subagent",
-                        "dependsOn": [
-                          "executor"
-                        ]
-                      },
-                      "validation": {
-                        "minLength": 1
-                      }
-                    },
-                    "efforts": {
-                      "type": "set",
-                      "title": "允许推理强度",
-                      "description": "可选（留空按任务原始档位与预算基线自选）。选 1 项锁定固定强度；选多项限定调度期按任务轻重自适应的子集。",
-                      "items": {
-                        "type": "string",
                         "choices": {
                           "allowCustom": true,
                           "presets": [
+                            {
+                              "id": "minimal",
+                              "title": "minimal",
+                              "value": "minimal"
+                            },
                             {
                               "id": "low",
                               "title": "low",
@@ -630,20 +607,206 @@
                         },
                         "validation": {
                           "minLength": 1,
-                          "maxLength": 64
+                          "maxLength": 64,
+                          "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$"
                         }
                       },
+                      "maxEffort": {
+                        "type": "string",
+                        "title": "推理强度上限",
+                        "description": "留空继承模型画像的同侧限制。上下限相同即锁定强度。",
+                        "platformOnly": true,
+                        "suggestions": {
+                          "provider": "executor-effort",
+                          "plugin": "agent-subagent",
+                          "dependsOn": [
+                            "executor",
+                            "model"
+                          ]
+                        },
+                        "choices": {
+                          "allowCustom": true,
+                          "presets": [
+                            {
+                              "id": "minimal",
+                              "title": "minimal",
+                              "value": "minimal"
+                            },
+                            {
+                              "id": "low",
+                              "title": "low",
+                              "value": "low"
+                            },
+                            {
+                              "id": "medium",
+                              "title": "medium",
+                              "value": "medium"
+                            },
+                            {
+                              "id": "high",
+                              "title": "high",
+                              "value": "high"
+                            },
+                            {
+                              "id": "xhigh",
+                              "title": "xhigh",
+                              "value": "xhigh"
+                            },
+                            {
+                              "id": "max",
+                              "title": "max",
+                              "value": "max"
+                            },
+                            {
+                              "id": "ultra",
+                              "title": "ultra",
+                              "value": "ultra"
+                            }
+                          ]
+                        },
+                        "validation": {
+                          "minLength": 1,
+                          "maxLength": 64,
+                          "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$"
+                        }
+                      }
+                    }
+                  }
+                },
+                "missing": "native",
+                "otherwise": {
+                  "properties": {
+                    "model": {
+                      "type": "string",
+                      "title": "模型",
+                      "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；Antigravity 宿主 native 候选也可填家族通配模式（如 gemini-4-carbon-*）。",
                       "suggestions": {
-                        "provider": "executor-efforts",
+                        "provider": "executor-models",
+                        "plugin": "agent-subagent",
+                        "dependsOn": [
+                          "executor"
+                        ]
+                      },
+                      "validation": {
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "pattern": "^[^\\s\\x00-\\x1f\\x7f](?:[^\\x00-\\x1f\\x7f]*[^\\s\\x00-\\x1f\\x7f])?$"
+                      }
+                    },
+                    "minEffort": {
+                      "type": "string",
+                      "title": "推理强度下限",
+                      "description": "留空继承模型画像的同侧限制。上下限相同即锁定强度。",
+                      "suggestions": {
+                        "provider": "executor-effort",
                         "plugin": "agent-subagent",
                         "dependsOn": [
                           "executor",
                           "model"
                         ]
                       },
+                      "choices": {
+                        "allowCustom": true,
+                        "presets": [
+                          {
+                            "id": "minimal",
+                            "title": "minimal",
+                            "value": "minimal"
+                          },
+                          {
+                            "id": "low",
+                            "title": "low",
+                            "value": "low"
+                          },
+                          {
+                            "id": "medium",
+                            "title": "medium",
+                            "value": "medium"
+                          },
+                          {
+                            "id": "high",
+                            "title": "high",
+                            "value": "high"
+                          },
+                          {
+                            "id": "xhigh",
+                            "title": "xhigh",
+                            "value": "xhigh"
+                          },
+                          {
+                            "id": "max",
+                            "title": "max",
+                            "value": "max"
+                          },
+                          {
+                            "id": "ultra",
+                            "title": "ultra",
+                            "value": "ultra"
+                          }
+                        ]
+                      },
                       "validation": {
-                        "minItems": 1,
-                        "maxItems": 16
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$"
+                      }
+                    },
+                    "maxEffort": {
+                      "type": "string",
+                      "title": "推理强度上限",
+                      "description": "留空继承模型画像的同侧限制。上下限相同即锁定强度。",
+                      "suggestions": {
+                        "provider": "executor-effort",
+                        "plugin": "agent-subagent",
+                        "dependsOn": [
+                          "executor",
+                          "model"
+                        ]
+                      },
+                      "choices": {
+                        "allowCustom": true,
+                        "presets": [
+                          {
+                            "id": "minimal",
+                            "title": "minimal",
+                            "value": "minimal"
+                          },
+                          {
+                            "id": "low",
+                            "title": "low",
+                            "value": "low"
+                          },
+                          {
+                            "id": "medium",
+                            "title": "medium",
+                            "value": "medium"
+                          },
+                          {
+                            "id": "high",
+                            "title": "high",
+                            "value": "high"
+                          },
+                          {
+                            "id": "xhigh",
+                            "title": "xhigh",
+                            "value": "xhigh"
+                          },
+                          {
+                            "id": "max",
+                            "title": "max",
+                            "value": "max"
+                          },
+                          {
+                            "id": "ultra",
+                            "title": "ultra",
+                            "value": "ultra"
+                          }
+                        ]
+                      },
+                      "validation": {
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$"
                       }
                     }
                   }
@@ -658,7 +821,8 @@
                 ],
                 "targets": [
                   "model",
-                  "efforts"
+                  "minEffort",
+                  "maxEffort"
                 ],
                 "title": "选择推荐竞争候选组合",
                 "description": "优先推荐强推理、架构设计与复杂方案主力组合，或留空交由调度期自省。"
@@ -675,7 +839,7 @@
       "arenaJudgePool": {
         "type": "object",
         "title": "Arena 独立裁判候选池",
-        "description": "可选。orchestrate-arena Phase C 独立只读裁判候选池；留空经自省选 1 席深度推理裁判（偏向 frontier）并优先避开 Phase B 参赛家族；配置后须明确边界（推荐 strict 仅限池内 / prefer 部分定制）并填入至少 1 条候选。",
+        "description": "可选。orchestrate-arena Phase C 独立只读裁判候选池；留空经自省选 1 席深度推理裁判（目标档位为 frontier）并优先避开 Phase B 参赛家族；配置后须明确边界（推荐 strict 仅限池内 / prefer 部分定制）并填入至少 1 条候选。",
         "properties": {
           "scope": {
             "type": "string",
@@ -695,7 +859,7 @@
                 {
                   "id": "prefer",
                   "title": "优先池内（允许池外补位）",
-                  "description": "优先按本池 tiers 与适用说明匹配；无适用项、候选离线或需避开既有家族时，仅对缺口落入下一层路由与自省。",
+                  "description": "优先按池内适用条件匹配；无适用项、候选离线或需避开既有家族时，仅对缺口落入下一层路由与自省。",
                   "value": "prefer"
                 }
               ]
@@ -704,7 +868,7 @@
           "candidates": {
             "type": "array",
             "title": "候选列表",
-            "description": "优先按 tiers 与适用条件匹配并避开 Phase B 参赛家族，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
+            "description": "优先按适用条件和模型专长匹配并避开 Phase B 参赛家族，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
             "required": true,
             "items": {
               "type": "object",
@@ -723,53 +887,17 @@
                   },
                   "clearsOnChange": [
                     "model",
-                    "efforts"
+                    "minEffort",
+                    "maxEffort"
                   ],
                   "validation": {
                     "minLength": 1
                   }
                 },
-                "tiers": {
-                  "type": "set",
-                  "title": "能力档位",
-                  "description": "可选（留空表示不限档位）。候选池中声明后，仅匹配命中对应档位的任务；模型目录中声明后用于按 4 档选模型。",
-                  "items": {
-                    "type": "string",
-                    "choices": {
-                      "allowCustom": false,
-                      "presets": [
-                        {
-                          "id": "fast",
-                          "title": "fast（轻量快查）",
-                          "value": "fast"
-                        },
-                        {
-                          "id": "standard",
-                          "title": "standard（日常主力）",
-                          "value": "standard"
-                        },
-                        {
-                          "id": "strong",
-                          "title": "strong（高难工程/把关）",
-                          "value": "strong"
-                        },
-                        {
-                          "id": "frontier",
-                          "title": "frontier（终极裁决/破局）",
-                          "value": "frontier"
-                        }
-                      ]
-                    }
-                  },
-                  "validation": {
-                    "minItems": 1,
-                    "maxItems": 4
-                  }
-                },
                 "useWhen": {
                   "type": "string",
                   "title": "适用条件",
-                  "description": "可选。填写触发条件或适用场景（如“后端复杂算法与并发”“外部不可用时兜底”）；非匹配场景将直接排除此项且不放行 explicit-only。若条目需参与多席异构补位或全场景通用，请留空。",
+                  "description": "仅用于区分执行器、场景或故障兜底。条件不匹配时排除此项。多席补位或通用候选请留空。模型专长请填入模型画像。",
                   "validation": {
                     "minLength": 1,
                     "maxLength": 256
@@ -795,99 +923,32 @@
                           ]
                         },
                         "validation": {
-                          "minLength": 1
+                          "minLength": 1,
+                          "maxLength": 256,
+                          "pattern": "^[^\\s\\x00-\\x1f\\x7f](?:[^\\x00-\\x1f\\x7f]*[^\\s\\x00-\\x1f\\x7f])?$"
                         }
                       },
-                      "efforts": {
-                        "type": "set",
-                        "title": "允许推理强度",
-                        "description": "可选（留空按任务原始档位与预算基线自选）。选 1 项锁定固定强度；选多项限定调度期按任务轻重自适应的子集。",
+                      "minEffort": {
+                        "type": "string",
+                        "title": "推理强度下限",
+                        "description": "留空继承模型画像的同侧限制。上下限相同即锁定强度。",
                         "platformOnly": true,
-                        "items": {
-                          "type": "string",
-                          "choices": {
-                            "allowCustom": true,
-                            "presets": [
-                              {
-                                "id": "low",
-                                "title": "low",
-                                "value": "low"
-                              },
-                              {
-                                "id": "medium",
-                                "title": "medium",
-                                "value": "medium"
-                              },
-                              {
-                                "id": "high",
-                                "title": "high",
-                                "value": "high"
-                              },
-                              {
-                                "id": "xhigh",
-                                "title": "xhigh",
-                                "value": "xhigh"
-                              },
-                              {
-                                "id": "max",
-                                "title": "max",
-                                "value": "max"
-                              },
-                              {
-                                "id": "ultra",
-                                "title": "ultra",
-                                "value": "ultra"
-                              }
-                            ]
-                          },
-                          "validation": {
-                            "minLength": 1,
-                            "maxLength": 64
-                          }
-                        },
                         "suggestions": {
-                          "provider": "executor-efforts",
+                          "provider": "executor-effort",
                           "plugin": "agent-subagent",
                           "dependsOn": [
                             "executor",
                             "model"
                           ]
                         },
-                        "validation": {
-                          "minItems": 1,
-                          "maxItems": 16
-                        }
-                      }
-                    }
-                  }
-                },
-                "missing": "native",
-                "otherwise": {
-                  "properties": {
-                    "model": {
-                      "type": "string",
-                      "title": "模型",
-                      "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；Antigravity 宿主 native 候选也可填家族通配模式（如 gemini-4-carbon-*）。",
-                      "suggestions": {
-                        "provider": "executor-models",
-                        "plugin": "agent-subagent",
-                        "dependsOn": [
-                          "executor"
-                        ]
-                      },
-                      "validation": {
-                        "minLength": 1
-                      }
-                    },
-                    "efforts": {
-                      "type": "set",
-                      "title": "允许推理强度",
-                      "description": "可选（留空按任务原始档位与预算基线自选）。选 1 项锁定固定强度；选多项限定调度期按任务轻重自适应的子集。",
-                      "items": {
-                        "type": "string",
                         "choices": {
                           "allowCustom": true,
                           "presets": [
+                            {
+                              "id": "minimal",
+                              "title": "minimal",
+                              "value": "minimal"
+                            },
                             {
                               "id": "low",
                               "title": "low",
@@ -922,20 +983,206 @@
                         },
                         "validation": {
                           "minLength": 1,
-                          "maxLength": 64
+                          "maxLength": 64,
+                          "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$"
                         }
                       },
+                      "maxEffort": {
+                        "type": "string",
+                        "title": "推理强度上限",
+                        "description": "留空继承模型画像的同侧限制。上下限相同即锁定强度。",
+                        "platformOnly": true,
+                        "suggestions": {
+                          "provider": "executor-effort",
+                          "plugin": "agent-subagent",
+                          "dependsOn": [
+                            "executor",
+                            "model"
+                          ]
+                        },
+                        "choices": {
+                          "allowCustom": true,
+                          "presets": [
+                            {
+                              "id": "minimal",
+                              "title": "minimal",
+                              "value": "minimal"
+                            },
+                            {
+                              "id": "low",
+                              "title": "low",
+                              "value": "low"
+                            },
+                            {
+                              "id": "medium",
+                              "title": "medium",
+                              "value": "medium"
+                            },
+                            {
+                              "id": "high",
+                              "title": "high",
+                              "value": "high"
+                            },
+                            {
+                              "id": "xhigh",
+                              "title": "xhigh",
+                              "value": "xhigh"
+                            },
+                            {
+                              "id": "max",
+                              "title": "max",
+                              "value": "max"
+                            },
+                            {
+                              "id": "ultra",
+                              "title": "ultra",
+                              "value": "ultra"
+                            }
+                          ]
+                        },
+                        "validation": {
+                          "minLength": 1,
+                          "maxLength": 64,
+                          "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$"
+                        }
+                      }
+                    }
+                  }
+                },
+                "missing": "native",
+                "otherwise": {
+                  "properties": {
+                    "model": {
+                      "type": "string",
+                      "title": "模型",
+                      "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；Antigravity 宿主 native 候选也可填家族通配模式（如 gemini-4-carbon-*）。",
                       "suggestions": {
-                        "provider": "executor-efforts",
+                        "provider": "executor-models",
+                        "plugin": "agent-subagent",
+                        "dependsOn": [
+                          "executor"
+                        ]
+                      },
+                      "validation": {
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "pattern": "^[^\\s\\x00-\\x1f\\x7f](?:[^\\x00-\\x1f\\x7f]*[^\\s\\x00-\\x1f\\x7f])?$"
+                      }
+                    },
+                    "minEffort": {
+                      "type": "string",
+                      "title": "推理强度下限",
+                      "description": "留空继承模型画像的同侧限制。上下限相同即锁定强度。",
+                      "suggestions": {
+                        "provider": "executor-effort",
                         "plugin": "agent-subagent",
                         "dependsOn": [
                           "executor",
                           "model"
                         ]
                       },
+                      "choices": {
+                        "allowCustom": true,
+                        "presets": [
+                          {
+                            "id": "minimal",
+                            "title": "minimal",
+                            "value": "minimal"
+                          },
+                          {
+                            "id": "low",
+                            "title": "low",
+                            "value": "low"
+                          },
+                          {
+                            "id": "medium",
+                            "title": "medium",
+                            "value": "medium"
+                          },
+                          {
+                            "id": "high",
+                            "title": "high",
+                            "value": "high"
+                          },
+                          {
+                            "id": "xhigh",
+                            "title": "xhigh",
+                            "value": "xhigh"
+                          },
+                          {
+                            "id": "max",
+                            "title": "max",
+                            "value": "max"
+                          },
+                          {
+                            "id": "ultra",
+                            "title": "ultra",
+                            "value": "ultra"
+                          }
+                        ]
+                      },
                       "validation": {
-                        "minItems": 1,
-                        "maxItems": 16
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$"
+                      }
+                    },
+                    "maxEffort": {
+                      "type": "string",
+                      "title": "推理强度上限",
+                      "description": "留空继承模型画像的同侧限制。上下限相同即锁定强度。",
+                      "suggestions": {
+                        "provider": "executor-effort",
+                        "plugin": "agent-subagent",
+                        "dependsOn": [
+                          "executor",
+                          "model"
+                        ]
+                      },
+                      "choices": {
+                        "allowCustom": true,
+                        "presets": [
+                          {
+                            "id": "minimal",
+                            "title": "minimal",
+                            "value": "minimal"
+                          },
+                          {
+                            "id": "low",
+                            "title": "low",
+                            "value": "low"
+                          },
+                          {
+                            "id": "medium",
+                            "title": "medium",
+                            "value": "medium"
+                          },
+                          {
+                            "id": "high",
+                            "title": "high",
+                            "value": "high"
+                          },
+                          {
+                            "id": "xhigh",
+                            "title": "xhigh",
+                            "value": "xhigh"
+                          },
+                          {
+                            "id": "max",
+                            "title": "max",
+                            "value": "max"
+                          },
+                          {
+                            "id": "ultra",
+                            "title": "ultra",
+                            "value": "ultra"
+                          }
+                        ]
+                      },
+                      "validation": {
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$"
                       }
                     }
                   }
@@ -950,7 +1197,8 @@
                 ],
                 "targets": [
                   "model",
-                  "efforts"
+                  "minEffort",
+                  "maxEffort"
                 ],
                 "title": "选择推荐独立裁判组合",
                 "description": "优先推荐最高深度推理与审辩能力组合，或留空交由调度期自省。"
@@ -986,8 +1234,7 @@
         "candidateSummary": {
           "kind": "join",
           "separator": " / ",
-          "missing": "native(自动自省)",
-          "omitMissing": true,
+          "missing": "—",
           "parts": [
             {
               "path": "/executor"
@@ -996,12 +1243,10 @@
               "path": "/model"
             },
             {
-              "path": "/tiers",
-              "format": "list"
+              "path": "/minEffort"
             },
             {
-              "path": "/efforts",
-              "format": "list"
+              "path": "/maxEffort"
             }
           ]
         }
@@ -1061,8 +1306,8 @@
       "params": {
         "poolKey": "swarmPool",
         "lead": "选定并一次并行启动 **N 名**干净上下文 worker",
-        "defaultGuidance": "偏向 `standard`",
-        "effortGuidance": "同质机械分片偏轻，高歧义核查、复杂定位或同题竞速偏重"
+        "targetTier": "standard",
+        "effortGuidance": "常规独立分片保持基线；纯同质机械批量分片偏轻，高歧义核查、复杂定位或同题竞速偏重"
       }
     },
     "arena-candidates": {
@@ -1074,8 +1319,8 @@
       "params": {
         "poolKey": "arenaPool",
         "lead": "选定 **2–3 席**隔离竞争候选并一次并行启动全新干净上下文子代理",
-        "defaultGuidance": "偏向 `strong`",
-        "effortGuidance": "接口、局部结构或单点方案比选偏轻，核心算法、状态机、跨模块架构或高返工战略方案竞争偏重"
+        "targetTier": "strong",
+        "effortGuidance": "常规方案竞争保持基线；局部接口或单点结构比选偏轻，核心算法、状态机或跨模块高返工架构竞争偏重"
       }
     },
     "arena-judge": {
@@ -1088,8 +1333,8 @@
         "poolKey": "arenaJudgePool",
         "listPrefix": "全部候选完成后，",
         "lead": "启动 **1 名**全新干净上下文独立只读裁判",
-        "defaultGuidance": "偏向 `frontier`",
-        "effortGuidance": "候选收敛清晰偏轻，候选分歧大或高返工方案裁决偏重"
+        "targetTier": "frontier",
+        "effortGuidance": "常规独立裁决保持基线；候选高度收敛且取舍清晰偏轻，候选激烈分歧或不可逆高返工终裁偏重"
       }
     }
   }

@@ -5,7 +5,7 @@ import { managedCommandInvocation, managedLaunch, validateCommandHost, validateC
 import { runBuiltinIntrospection, runNativeIntrospection } from './builtin.mjs';
 import { INTROSPECTION_TIMEOUT_HINT, INTROSPECTION_TIMEOUT_MESSAGE, INTROSPECTION_TIMEOUT_MS, runProbeProcess } from './process.mjs';
 import { boundedText, isIntrospectionResponse, validEfforts, validateIntrospectionRequest } from './protocol.mjs';
-import { presentIntrospectionFrame, presentModel, executorPresentation } from './presentation.mjs';
+import { presentChannelModel, presentIntrospectionFrame, presentModelProfile, executorPresentation } from './presentation.mjs';
 import { buildEffectiveCatalog, CAPABILITY_TIERS, MODEL_ROUTING_SCOPES } from './model-policy.mjs';
 
 const NATIVE_INTROSPECTION_ADAPTERS = new Map([
@@ -25,15 +25,32 @@ function validTiers(tiers) {
     && new Set(tiers).size === tiers.length;
 }
 
+const validEffort = (value) => identifier(value) && boundedText(value, 64);
+const validNote = (value) => boundedText(value, 256) && value.length > 0;
+
+export function validModelProfile(profile) {
+  return fields(profile, ['id', 'tiers', 'minEffort', 'maxEffort', 'strengths', 'avoid'])
+    && identifier(profile.id)
+    && (profile.tiers === undefined || validTiers(profile.tiers))
+    && ['minEffort', 'maxEffort'].every((key) => profile[key] === undefined || validEffort(profile[key]))
+    && ['strengths', 'avoid'].every((key) => profile[key] === undefined || validNote(profile[key]));
+}
+
+export function validateModelProfiles(profiles = []) {
+  if (!Array.isArray(profiles) || profiles.length > 64 || profiles.some((profile) => !validModelProfile(profile))
+    || new Set(profiles.map(({ id }) => id)).size !== profiles.length) {
+    fail('commandRuntimeConfigInvalid', 'Configure at most 64 valid modelProfiles with unique IDs.', ['config', 'sync']);
+  }
+}
+
 export function validModelCatalogItem(m) {
-  return fields(m, ['id', 'routingScope', 'tiers', 'description', 'efforts', 'default', 'defaultEffort'])
+  return fields(m, ['id', 'routingScope', 'reason', 'efforts', 'default', 'defaultEffort'])
     && identifier(m.id)
     && (m.routingScope === undefined || MODEL_ROUTING_SCOPES.includes(m.routingScope))
-    && (m.tiers === undefined || validTiers(m.tiers))
-    && (m.description === undefined || boundedText(m.description, 512))
-    && (m.efforts === undefined || validEfforts(m.efforts))
+    && (m.reason === undefined || validNote(m.reason))
+    && (m.efforts === undefined || (validEfforts(m.efforts) && m.efforts.length <= 16 && m.efforts.every(validEffort)))
     && (m.default === undefined || typeof m.default === 'boolean')
-    && (m.defaultEffort === undefined || (identifier(m.defaultEffort) && boundedText(m.defaultEffort, 64)));
+    && (m.defaultEffort === undefined || validEffort(m.defaultEffort));
 }
 
 export function validateModelCatalogItems(models) {
@@ -71,7 +88,7 @@ function validateModelSettings(executor) {
   validateModelCatalogItems(models);
 }
 
-// Config-time TUI suggestion helpers only; runtime inspect targets external executors.
+// Config-time suggestion helpers only; runtime inspect targets external executors.
 export function nativeExecutor(platform, nativeConfig = {}) {
   if (nativeConfig !== undefined && (!object(nativeConfig) || !fields(nativeConfig, ['modelsPolicy', 'models']))) {
     return { key: 'native', adapter: NATIVE_INTROSPECTION_ADAPTERS.get(platform) ?? platform, modelsPolicy: null, models: null };
@@ -90,7 +107,7 @@ export async function introspectNativeExecutor(executor, options) {
         runNativeIntrospection(adapter, workspace, environment, options);
     return inspectDirectory(executor, { probe, ...options });
   }
-  const result = presentDirectory(executor, options.env ?? process.env, undefined, undefined, 'skipped', options.budgetProfile);
+  const result = presentDirectory(executor, options.env ?? process.env, undefined, undefined, 'skipped', options);
   return {
     ...result,
     diagnostics: [
@@ -138,7 +155,7 @@ export async function introspectExecutor(executor, options) {
 async function inspectDirectory(executor, {
   workspace = process.cwd(), env = process.env, probe = probeExecutor, containment, signal, commandHost,
   timeoutMs = MAXIMUM_INTROSPECTION_TIMEOUT_MS, attemptTimeoutMs = INTROSPECTION_TIMEOUT_MS,
-  maxTimeoutRetries = 1, budgetProfile = 'balanced', acp,
+  maxTimeoutRetries = 1, budgetProfile = 'balanced', modelProfiles, acp,
 } = {}) {
   let frame;
   let failure;
@@ -208,30 +225,28 @@ async function inspectDirectory(executor, {
       }
     }
   }
-  return presentDirectory(executor, env, frame, failure, environment, budgetProfile);
+  return presentDirectory(executor, env, frame, failure, environment, { budgetProfile, modelProfiles });
 }
 
-function presentDirectory(executor, env, frame, failure, environment, budgetProfile = 'balanced') {
+function presentDirectory(executor, env, frame, failure, environment, { budgetProfile, modelProfiles }) {
   const configured = executor.models ?? [];
   const presentation = executorPresentation(executor, env);
   const safeFrame = frame && presentIntrospectionFrame(frame, presentation);
   const dynamic = environment === 'available' ? safeFrame : undefined;
   const supportedEfforts = dynamic?.supportedEfforts;
 
-  const sanitizedConfigured = configured
-    .map((configuredModel) => presentModel(configuredModel, presentation))
-    .filter(Boolean);
-
   const catalog = buildEffectiveCatalog({
     adapter: executor.adapter,
     modelsPolicy: executor.modelsPolicy ?? 'merge',
-    configuredModels: sanitizedConfigured,
+    channelModels: configured.map((rule) => presentChannelModel(rule, presentation)).filter(Boolean),
+    modelProfiles: Array.isArray(modelProfiles)
+      ? modelProfiles.map((profile) => presentModelProfile(profile, presentation)).filter(Boolean) : [],
     dynamicModels: dynamic?.models ?? [],
     supportedEfforts,
     budgetProfile,
   });
 
-  const hasAnyModel = catalog.autoModels.length > 0 || catalog.explicitOnlyModels.length > 0;
+  const hasAnyModel = catalog.autoModels.length > 0 || catalog.explicitOnlyModels.length > 0 || catalog.legacyModels.length > 0;
   const isOverrideWhitelistEmpty = catalog.diagnostics.some((entry) => entry.code === 'introspectionOverrideWhitelistEmpty');
 
   let diagnostics = safeFrame?.diagnostics ?? [];
@@ -274,6 +289,7 @@ function presentDirectory(executor, env, frame, failure, environment, budgetProf
     ...(defaultEffort && { defaultEffort }),
     ...(supportedEfforts && { supportedEfforts }),
     models: catalog.autoModels,
+    legacyModels: catalog.legacyModels,
     ...(catalog.explicitOnlyModels.length > 0 ? { explicitOnlyModels: catalog.explicitOnlyModels } : {}),
     ...(catalog.explicitOnlyRules.length > 0 ? { explicitOnlyRules: catalog.explicitOnlyRules } : {}),
     ...(catalog.families.length > 0 ? { families: catalog.families } : {}),

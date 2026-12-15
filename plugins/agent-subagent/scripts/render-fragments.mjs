@@ -1,6 +1,7 @@
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { CAPABILITY_TIERS } from '../commands/scripts/introspection/model-policy.mjs';
 import { renderCandidatePoolFragment } from './lib/candidate-pool-render.mjs';
 
 function isRecord(value) {
@@ -17,8 +18,8 @@ function validateCandidatePoolParams(params, id) {
   if (typeof params.lead !== 'string' || !params.lead.trim()) {
     throw new Error(`Fragment "${id}" requires a non-empty string params.lead.`);
   }
-  if (typeof params.defaultGuidance !== 'string' || !params.defaultGuidance.trim()) {
-    throw new Error(`Fragment "${id}" requires a non-empty string params.defaultGuidance.`);
+  if (!CAPABILITY_TIERS.includes(params.targetTier)) {
+    throw new Error(`Fragment "${id}" requires params.targetTier to be one of ${CAPABILITY_TIERS.join(', ')}.`);
   }
   if (params.indent !== undefined && (!Number.isInteger(params.indent) || params.indent < 0 || params.indent > 32)) {
     throw new Error(`Fragment "${id}" params.indent must be an integer between 0 and 32.`);

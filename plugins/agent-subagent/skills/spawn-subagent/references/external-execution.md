@@ -46,7 +46,7 @@
 
 - **正文输入防展开（`run` / `send` 共用）**：多行、含反引号/`$`/引号或较长正文在宿主允许写入仓外临时文件时，**先用文件写工具写仓外临时 UTF-8 文件再传 `--prompt-file` / `--text-file`**（建句柄前已读入，参数失败重试可直接复用且不污染工作区）；无法写入仓外临时文件时再经 `--prompt -` / `--text -` 走 stdin，按当前 shell 采用不展开反引号/`$` 的字面量写法（如 POSIX 单引号 heredoc `<< 'EOF'`），勿将含反引号或 `$()` 的正文放入会展开的双引号内联参数。
 - **路径基准与独立指令转发**：相对输入/输出路径与 `--workspace` 均按调用者 `cwd` 解析（引用 Skill 或外部标准文件传绝对路径）。调用方提供独立指令文件或要求转发方法全文时，按序重复传 `--instructions-file` 原样附入，不改写摘要或手工拼接。
-- **模型校验与拒参降级**：`--model` 含 `*` 返回 `modelPatternNotResolved`（`exit=2`，须传具体模型 ID），命中 `disabled` 返回 `modelDisabled`（`exit=1`，停报缺口），`explicit-only` 放行。后端拒绝参数时，软偏好按 `inspect --executor "<key>"` 可用项或省略参数重试并披露实际值（不换执行器、不越过 `strict`）；硬要求停报缺口。
+- **模型与强度校验及拒参降级**：`--model` 含 `*` 返回 `modelPatternNotResolved`（`exit=2`，须传具体模型 ID），命中 `disabled` 返回 `modelDisabled`（`exit=1`，停报缺口），`explicit-only` 放行；`--reasoning-effort` 违反静态权威 `efforts` 预检返回 `reasoningEffortUnsupported`（`exit=2`，不启动后端）。静态强度预检失败或后端拒绝参数时，软偏好按报错允许值、`inspect --executor "<key>"` 可用项或省略参数重试并披露实际值（不换执行器、不越过 `strict`）；硬要求停报缺口。
 - **防重复提交**：回执丢失、被截断或非零退出不证明后端未执行，先用 `list`/`read` 核对，绝不自动重提。
 
 ## wait：等待任务收敛或遇阻唤醒

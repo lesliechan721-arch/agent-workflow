@@ -58,8 +58,9 @@ function sanitizeCell(value) {
   return FORMULA_PREFIX.test(cleaned) ? `'${cleaned}` : cleaned;
 }
 
-const VALUE_FLAGS = new Set(["phase", "decision", "why", "evidence", "result", "ts", "n"]);
-const KNOWN_FLAGS = new Set(["--json", ...Array.from(VALUE_FLAGS, (name) => `--${name}`)]);
+const TEXT_VALUE_FLAGS = new Set(["phase", "decision", "why", "evidence", "result", "ts", "n"]);
+const VALUE_FLAGS = new Set(["file", ...TEXT_VALUE_FLAGS]);
+const KNOWN_FLAGS = new Set(["--json", ...Array.from(TEXT_VALUE_FLAGS, (name) => `--${name}`)]);
 
 function parseFlags(argv) {
   const flags = {};
@@ -78,10 +79,25 @@ function parseFlags(argv) {
         if (!val && VALUE_FLAGS.has(key)) {
           return { error: `Flag --${key} requires a non-empty value.` };
         }
+        if (key === "file" && Object.hasOwn(flags, "file")) {
+          return { error: "Flag --file cannot be specified more than once." };
+        }
         flags[key] = val;
         continue;
       }
       const key = arg.slice(2);
+      if (key === "file") {
+        if (Object.hasOwn(flags, "file")) {
+          return { error: "Flag --file cannot be specified more than once." };
+        }
+        const next = argv[i + 1];
+        if (i + 1 >= argv.length || next === "-h" || next === "--help" || next.startsWith("--")) {
+          return { error: "Flag --file requires a value." };
+        }
+        flags.file = next;
+        i += 1;
+        continue;
+      }
       if (VALUE_FLAGS.has(key)) {
         if (i + 1 >= argv.length || KNOWN_FLAGS.has(argv[i + 1])) {
           return { error: `Flag --${key} requires a value.` };
@@ -186,13 +202,20 @@ function main() {
   const { flags, positionals } = parsed;
   const json = Boolean(flags.json);
 
-  if (positionals.length !== 1) {
+  const hasFileFlag = Object.hasOwn(flags, "file");
+  if (hasFileFlag && !String(flags.file).trim()) {
+    fail(2, "Flag --file requires a non-empty value.", json, usage);
+  }
+  if (hasFileFlag && positionals.length > 0) {
+    fail(2, `Command "${command}" cannot accept both a positional <file> argument and --file.`, json, usage);
+  }
+  if (!hasFileFlag && positionals.length !== 1) {
     fail(2, `Command "${command}" requires exactly one <file> argument.`, json, usage);
   }
-  const filePath = positionals[0];
+  const filePath = hasFileFlag ? flags.file : positionals[0];
 
   if (command === "init") {
-    const allowed = new Set(["json"]);
+    const allowed = new Set(["file", "json"]);
     for (const key of Object.keys(flags)) {
       if (!allowed.has(key)) fail(2, `Unknown flag --${key} for init.`, json, usage);
     }
@@ -210,7 +233,7 @@ function main() {
   }
 
   if (command === "append") {
-    const allowed = new Set(["phase", "decision", "why", "evidence", "result", "ts", "json"]);
+    const allowed = new Set(["file", "phase", "decision", "why", "evidence", "result", "ts", "json"]);
     for (const key of Object.keys(flags)) {
       if (!allowed.has(key)) fail(2, `Unknown flag --${key} for append.`, json, usage);
     }
@@ -252,7 +275,7 @@ function main() {
   }
 
   if (command === "tail") {
-    const allowed = new Set(["n", "json"]);
+    const allowed = new Set(["file", "n", "json"]);
     for (const key of Object.keys(flags)) {
       if (!allowed.has(key)) fail(2, `Unknown flag --${key} for tail.`, json, usage);
     }
@@ -285,7 +308,7 @@ function main() {
   }
 
   if (command === "check") {
-    const allowed = new Set(["json"]);
+    const allowed = new Set(["file", "json"]);
     for (const key of Object.keys(flags)) {
       if (!allowed.has(key)) fail(2, `Unknown flag --${key} for check.`, json, usage);
     }

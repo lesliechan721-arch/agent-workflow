@@ -22,7 +22,7 @@ Usage: <command> [options]
   stop     Stop the owned local process tree.
   list     List recent runs.
   send     Queue input to a running interactive execution.
-  inspect  List configured executors or inspect a model directory.
+  inspect  List executors or probe model directories.
 
 Use <command> --help for details.
 Exit: 0 accepted or successful, 1 operation failed, 2 invalid input.
@@ -35,7 +35,7 @@ const commandUsage = {
   stop: 'stop --run HANDLE [--json] [--diagnostics]',
   list: 'list [--all-workspaces] [--state STATE] [--limit N] [--json] [--diagnostics]',
   send: 'send --run HANDLE (--text TEXT | --text-file PATH) [--json] [--diagnostics]',
-  inspect: 'inspect [--all | --executor KEY [--executor KEY]... [--include-explicit]] [--json] [--diagnostics]',
+  inspect: 'inspect [--all | --executor KEY [--executor KEY]... [--include-explicit] [--include-legacy]] [--json] [--diagnostics]',
 };
 
 const commandHelp = {
@@ -94,6 +94,7 @@ Omit --all and --executor to list configured external executors offline.
 --executor accepts up to 16 distinct configured external keys, including explicit-only keys; native uses host tools and configured native model rules.
 Probe output hides disabled models, omits explicit-only models from <models> (summarized at bottom), and includes budget-adjusted [tier_efforts].
 --include-explicit works only with --executor probes to include [scope=explicit-only] models for effort verification; disabled models remain hidden.
+--include-legacy expands legacy_models into [legacy] rows with --executor only. JSON always lists legacyModels separately.
 Multiple probes run concurrently. --all and multiple distinct keys produce a batch.
 --json is available for probes, not the offline list.
 Example: inspect --executor codex
@@ -104,6 +105,7 @@ const options = {
   json: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' }, diagnostics: { type: 'boolean' },
   executor: { type: 'string', multiple: true }, all: { type: 'boolean' }, 'include-explicit': { type: 'boolean' },
+  'include-legacy': { type: 'boolean' },
   prompt: { type: 'string' }, 'prompt-file': { type: 'string' }, name: { type: 'string' },
   workspace: { type: 'string' }, 'instructions-file': { type: 'string', multiple: true },
   model: { type: 'string' }, 'reasoning-effort': { type: 'string' }, 'deadline-ms': { type: 'string' },
@@ -120,7 +122,7 @@ const allowed = {
   wait: ['run', 'mode', 'timeout-ms', 'since', 'inline-bytes'],
   read: ['run', 'execution', 'meta', 'offset', 'limit', 'output-file', 'inline-bytes', 'since', 'recover'],
   stop: ['run'], list: ['all-workspaces', 'state', 'limit'], send: ['run', 'text', 'text-file'],
-  inspect: ['executor', 'all', 'include-explicit'],
+  inspect: ['executor', 'all', 'include-explicit', 'include-legacy'],
 };
 
 function integer(value, name, minimum = 0, maximum = Number.MAX_SAFE_INTEGER, onInvalid = (message) => fail('argumentsInvalid', message)) {
@@ -258,9 +260,12 @@ export function parseCommand(argv) {
   if (operation === 'inspect') {
     const executors = [...new Set(value.executor ?? [])];
     if (value.all && executors.length || value.json && !value.all && !executors.length) invalid('Use --all or --executor KEY to probe; --json requires a probe.');
-    if (value['include-explicit'] && (value.all || !executors.length)) invalid('--include-explicit requires --executor KEY and cannot be combined with --all.');
+    for (const flag of ['include-explicit', 'include-legacy']) {
+      if (value[flag] && (value.all || !executors.length)) invalid(`--${flag} requires --executor KEY and cannot be combined with --all.`);
+    }
     if (executors.length > 16) invalid('inspect accepts at most 16 distinct --executor keys.');
-    return { ...base, executors, all: value.all === true, includeExplicit: value['include-explicit'] === true };
+    return { ...base, executors, all: value.all === true,
+      includeExplicit: value['include-explicit'] === true, includeLegacy: value['include-legacy'] === true };
   }
   const outputFile = value['output-file'];
   if (outputFile !== undefined && (!outputFile.trim() || outputFile === '-' || outputFile.includes('\0') || !outputFile.isWellFormed())) {
@@ -383,6 +388,7 @@ export async function executeCommand(request, dependencies = {}) {
     dependencies.signal?.throwIfAborted();
     const text = await inspectRegistry(snapshot.values.subagentCommands ?? [], request,
       { platform: snapshot.platform, workspace: callerCwd, budgetProfile: snapshot.values.budgetProfile ?? 'balanced',
+        modelProfiles: snapshot.values.modelProfiles,
         env: dependencies.environment ?? process.env, containment: { windowsJobExecutable }, signal: dependencies.signal });
     return { text, exitCode: 0 };
   }
@@ -404,7 +410,7 @@ export async function executeCommand(request, dependencies = {}) {
 }
 
 const invalidInput = new Set(['argumentsInvalid', 'operationUnsupported', 'nameInvalid', 'executorInvalid', 'executorUnknown', 'nativeUnsupported',
-  'parameterInvalid', 'modelPatternNotResolved', 'registryInvalid', 'environmentInvalid', 'environmentConflict', 'promptInvalid', 'taskTooLarge',
+  'parameterInvalid', 'modelPatternNotResolved', 'reasoningEffortUnsupported', 'registryInvalid', 'environmentInvalid', 'environmentConflict', 'promptInvalid', 'taskTooLarge',
   'inputEmpty', 'inputFileInvalid', 'messageInvalid', 'messageTooLarge', 'instructionsInvalid', 'instructionsTooLarge', 'binaryUnsupported',
   'offsetInvalid', 'limitInvalid', 'outputFileInvalid', 'resumeInputInvalid']);
 
