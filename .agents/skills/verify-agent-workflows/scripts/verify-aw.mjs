@@ -44,7 +44,7 @@ const PREFERRED_SUBAGENT_NATIVE_TARGETS = Object.freeze([
 ]);
 const ALLOWED_FORMATS = new Set(['json', 'text']);
 const DELIVERY_GATES = Object.freeze({
-  'static': { cmd: 'pnpm', args: ['run', 'check:static'], description: 'Unified build-free repo static gate (check:plugin-esm + check:plugin-skill-deps + check:cross-os-paths)' },
+  'static': { cmd: 'pnpm', args: ['run', 'check:static'], description: 'Unified build-free repo static gate (check:plugin-esm + check:plugin-skill-deps + check:cross-os-paths + check:orphan-src)' },
   'dist': { cmd: 'pnpm', args: ['run', 'test:dist'], description: 'Formal build + Eval/Core/CLI dist contracts & build smoke' },
   'runtime-owner': { cmd: 'pnpm', args: ['run', 'eval:runtime-owner:verify'], description: 'Eval runtime-owner public command-surface & closure check' },
   'role-boundary': { cmd: 'pnpm', args: ['run', 'eval:role-boundary:verify'], description: 'spawn-subagent role-boundary public contract & closure check' },
@@ -1717,6 +1717,60 @@ rl.on('line', (line) => {
       const modeIdx = (frame.args ?? []).indexOf('--introspect-mode');
       const introspectMode = modeIdx >= 0 ? frame.args[modeIdx + 1] : null;
       const statePath = modeIdx >= 0 ? frame.args[modeIdx + 2] : null;
+      if (introspectMode === 'routing-matrix') {
+        emit('introspection', {
+          status: 'supported',
+          environment: { status: 'available' },
+          defaultModel: 'matrix-alpha',
+          defaultEffort: 'medium',
+          models: [
+            {
+              id: 'matrix-alpha',
+              efforts: ['low', 'medium', 'high', 'xhigh'],
+              defaultEffort: 'medium',
+              isDefault: true,
+              displayName: 'Matrix Alpha',
+            },
+            {
+              id: 'matrix-peer-a',
+              efforts: ['low', 'medium'],
+              displayName: 'Matrix Peer A',
+            },
+            {
+              id: 'matrix-peer-b',
+              efforts: ['low', 'medium'],
+              displayName: 'Matrix Peer B',
+            },
+            {
+              id: 'matrix-legacy',
+              efforts: ['low', 'medium'],
+              displayName: 'Matrix Legacy',
+              description: 'Legacy model for compatibility',
+            },
+            {
+              id: 'matrix-lit-none',
+              efforts: ['none'],
+              displayName: 'Literal None Effort',
+            },
+            {
+              id: 'matrix-lit-unknown',
+              efforts: ['unknown'],
+              displayName: 'Literal Unknown Effort',
+            },
+            {
+              id: 'matrix-no-effort',
+              efforts: ['low', 'medium'],
+              displayName: 'Channel Opt-Out Effort',
+            },
+            {
+              id: 'matrix-unknown-support',
+              displayName: 'Unknown Effort Support',
+            },
+          ],
+        });
+        rl.close();
+        process.exit(0);
+      }
       if (introspectMode && statePath) {
         let state = { attempts: 0, pids: [] };
         try {
@@ -2515,6 +2569,258 @@ async function runSubagentV8(ctx) {
       });
     }
 
+    // V09e: PR #241 modelProfiles specificity merge, two-step minEffort/maxEffort clamping,
+    // merge online-priority, legacy folding / --include-legacy, "none"/"unknown" text disambiguation,
+    // authoritative static efforts fail-closed run pre-check, and config-suggestions profile/effort providers.
+    const routingModelProfiles = [
+      {
+        id: 'matrix-*',
+        tiers: ['standard'],
+        minEffort: 'medium',
+        strengths: 'Wildcard family strength',
+      },
+      {
+        id: 'matrix-alpha',
+        tiers: ['strong', 'frontier'],
+        maxEffort: 'high',
+        avoid: 'Exact avoid note',
+      },
+    ];
+    const genericRoutingCommands = [
+      ...genericSubagentCommands,
+      {
+        key: 'probe-routing',
+        adapter: 'plugin',
+        plugin: 'probe-local/probe-v8-adapter',
+        subcommand: 'serve',
+        args: [genericLedgerPath, '--introspect-mode', 'routing-matrix'],
+        communication: false,
+        modelsPolicy: 'merge',
+        models: [
+          { id: 'matrix-alpha', efforts: ['low'], reason: 'Channel note on alpha' },
+          { id: 'matrix-no-effort', efforts: [], reason: 'Explicit opt-out' },
+          { id: 'matrix-explicit', routingScope: 'explicit-only', reason: 'Manual only' },
+        ],
+        description: 'Routing matrix probe for modelProfiles, clamping, legacy folding, and disambiguation',
+      },
+      {
+        key: 'probe-override',
+        adapter: 'plugin',
+        plugin: 'probe-local/probe-v8-adapter',
+        subcommand: 'serve',
+        args: [genericLedgerPath],
+        communication: false,
+        modelsPolicy: 'override',
+        models: [
+          { id: 'override-only', efforts: ['low', 'medium'] },
+        ],
+        description: 'Override static menu probe for fail-closed run effort pre-check',
+      },
+      {
+        key: 'acp-static',
+        adapter: 'acp',
+        acpPreset: 'custom',
+        acpCommand: process.execPath,
+        acpInspectMode: 'static',
+        args: [acpResponderPath],
+        communication: false,
+        models: [
+          { id: 'acp-static-m1', efforts: ['low'] },
+        ],
+        description: 'Static ACP inspectMode probe for fail-closed run effort pre-check',
+      },
+    ];
+    execAw('V09e1a-config-set-model-profiles', [
+      'plugin', 'config', 'set', 'staged/agent-subagent', 'modelProfiles',
+      '--context', 'project',
+      '--value-json', JSON.stringify(routingModelProfiles), '--apply', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.set' });
+    execAw('V09e1b-config-set-generic-routing-commands', [
+      'plugin', 'config', 'set', 'staged/agent-subagent', 'subagentCommands',
+      '--context', 'project', '--platform', 'generic',
+      '--value-json', JSON.stringify(genericRoutingCommands), '--apply', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.set' });
+    const genericSelectionAfterProfiles = fs.readFileSync(
+      path.join(genericSkillDir, 'references/executor-selection.md'),
+      'utf8',
+    );
+    if (!genericSelectionAfterProfiles.includes('matrix-alpha')
+      || !genericSelectionAfterProfiles.includes('Wildcard family strength')
+      || !genericSelectionAfterProfiles.includes('Exact avoid note')) {
+      throw new AssertionFailure('V09e1b rendered generic executor-selection.md did not project specificity-merged modelProfiles', {
+        excerpt: genericSelectionAfterProfiles.slice(0, 600),
+      });
+    }
+
+    const routingInspectJson = subGeneric('V09e2-inspect-routing-matrix-json', [
+      'inspect', '--executor', 'probe-routing', '--json',
+    ], { expectedExit: 0 });
+    const alphaModel = routingInspectJson.payload.models?.find((m) => m.id === 'matrix-alpha');
+    const noEffortModel = routingInspectJson.payload.models?.find((m) => m.id === 'matrix-no-effort');
+    const unknownSupportModel = routingInspectJson.payload.models?.find((m) => m.id === 'matrix-unknown-support');
+    const litNoneModel = routingInspectJson.payload.models?.find((m) => m.id === 'matrix-lit-none');
+    const litUnknownModel = routingInspectJson.payload.models?.find((m) => m.id === 'matrix-lit-unknown');
+    const legacyFolded = routingInspectJson.payload.legacyModels?.find((m) => m.id === 'matrix-legacy');
+    if (!alphaModel
+      || alphaModel.efforts?.join(',') !== 'low,medium,high,xhigh'
+      || alphaModel.tiers?.join(',') !== 'strong,frontier'
+      || alphaModel.effortBounds?.minEffort !== 'medium' || alphaModel.effortBounds?.maxEffort !== 'high'
+      || alphaModel.tierEfforts?.fast !== 'medium' || alphaModel.tierEfforts?.standard !== 'medium'
+      || alphaModel.tierEfforts?.strong !== 'high' || alphaModel.tierEfforts?.frontier !== 'high'
+      || alphaModel.strengths !== 'Wildcard family strength'
+      || alphaModel.avoid !== 'Exact avoid note'
+      || alphaModel.reason !== 'Channel note on alpha'
+      || routingInspectJson.payload.models?.some((m) => m.id === 'matrix-legacy')
+      || !legacyFolded
+      || noEffortModel?.effortSupport !== 'none'
+      || unknownSupportModel?.effortSupport !== 'unknown'
+      || litNoneModel?.effortSupport !== 'separate' || litNoneModel.efforts?.join(',') !== 'none'
+      || litUnknownModel?.effortSupport !== 'separate' || litUnknownModel.efforts?.join(',') !== 'unknown') {
+      throw new AssertionFailure('V09e2 inspect routing-matrix JSON did not satisfy modelProfiles merge, two-step clamping, merge online-priority, legacy folding, and effortSupport semantics', routingInspectJson.payload);
+    }
+
+    const routingInspectText = subGeneric('V09e3-inspect-routing-matrix-text', [
+      'inspect', '--executor', 'probe-routing',
+    ], { expectedExit: 0 }).res.stdout;
+    if (!/^efforts: low, medium$/m.test(routingInspectText)
+      || !/^matrix-alpha \[default\].*\[tiers=strong,frontier\].*\[effort_bounds=medium\.\.high\].*\[efforts=low,medium,high,xhigh\].*\[tier_efforts=fast:medium,standard:medium,strong:high,frontier:high\].*\[strengths=Wildcard family strength\].*\[avoid=Exact avoid note\].*\[reason=Channel note on alpha\]/m.test(routingInspectText)
+      || !/^matrix-lit-none .*\[efforts="none"\]/m.test(routingInspectText)
+      || !/^matrix-lit-unknown .*\[efforts="unknown"\]/m.test(routingInspectText)
+      || !/^matrix-no-effort .*\[efforts=none\]/m.test(routingInspectText)
+      || !/^matrix-unknown-support .*\[efforts=unknown\]/m.test(routingInspectText)
+      || !/^explicit_only_models: matrix-explicit$/m.test(routingInspectText)
+      || !/^legacy_models: matrix-legacy$/m.test(routingInspectText)
+      || !routingInspectText.includes('code="introspectionEffortBoundsClamped"')
+      || /^matrix-legacy /m.test(routingInspectText)) {
+      throw new AssertionFailure('V09e3 inspect routing-matrix text failed profile/bounds/disambiguation/legacy-folding assertions', routingInspectText);
+    }
+
+    const includeLegacyText = subGeneric('V09e4-inspect-include-legacy-text', [
+      'inspect', '--executor', 'probe-routing', '--include-legacy',
+    ], { expectedExit: 0 }).res.stdout;
+    if (!/^matrix-legacy \[legacy\]/m.test(includeLegacyText) || /^legacy_models:/m.test(includeLegacyText)) {
+      throw new AssertionFailure('V09e4 inspect --include-legacy did not unfold legacy model into <models>', includeLegacyText);
+    }
+
+    const includeLegacyAllRejected = subGeneric('V09e5-inspect-include-legacy-all-rejected', [
+      'inspect', '--all', '--include-legacy',
+    ], { expectedExit: 2 });
+    if (!includeLegacyAllRejected.res.stderr.includes('code=argumentsInvalid')
+      || !includeLegacyAllRejected.res.stderr.includes('--include-legacy requires --executor KEY')) {
+      throw new AssertionFailure('V09e5 inspect --all --include-legacy must fail with argumentsInvalid (exit 2)', {
+        stderr: includeLegacyAllRejected.res.stderr,
+        stdout: includeLegacyAllRejected.res.stdout,
+      });
+    }
+
+    const overrideEffortRejected = subGeneric('V09e6-run-override-effort-rejected', [
+      'run', '--executor', 'probe-override', '--model', 'override-only', '--reasoning-effort', 'high', '--prompt', 'OVERRIDE_REJECT', '--json',
+    ], { expectedExit: 2 });
+    if (overrideEffortRejected.payload.error?.code !== 'reasoningEffortUnsupported'
+      || !String(overrideEffortRejected.payload.error?.message ?? '').includes('low, medium')) {
+      throw new AssertionFailure('V09e6 override static efforts pre-check must reject unsupported --reasoning-effort with reasoningEffortUnsupported (exit 2)', overrideEffortRejected.payload);
+    }
+    const overrideEffortAllowed = subGeneric('V09e7-run-override-effort-allowed', [
+      'run', '--executor', 'probe-override', '--model', 'override-only', '--reasoning-effort', 'medium', '--wait', '--prompt', 'OVERRIDE_ALLOW_OK', '--json',
+    ], { expectedExit: 0 });
+    if (overrideEffortAllowed.payload.state !== 'completed' || overrideEffortAllowed.payload.answer !== 'complete') {
+      throw new AssertionFailure('V09e7 override static efforts pre-check must allow supported --reasoning-effort', overrideEffortAllowed.payload);
+    }
+
+    const acpStaticEffortRejected = subGeneric('V09e8-run-acp-static-effort-rejected', [
+      'run', '--executor', 'acp-static', '--model', 'acp-static-m1', '--reasoning-effort', 'high', '--prompt', 'ACP_STATIC_REJECT', '--json',
+    ], { expectedExit: 2 });
+    if (acpStaticEffortRejected.payload.error?.code !== 'reasoningEffortUnsupported') {
+      throw new AssertionFailure('V09e8 ACP static inspectMode must reject unsupported --reasoning-effort with reasoningEffortUnsupported (exit 2)', acpStaticEffortRejected.payload);
+    }
+
+    const mergeOptOutRejected = subGeneric('V09e9a-run-merge-optout-effort-rejected', [
+      'run', '--executor', 'probe-routing', '--model', 'matrix-no-effort', '--reasoning-effort', 'low', '--prompt', 'OPTOUT_REJECT', '--json',
+    ], { expectedExit: 2 });
+    if (mergeOptOutRejected.payload.error?.code !== 'reasoningEffortUnsupported') {
+      throw new AssertionFailure('V09e9a explicit empty efforts: [] must reject --reasoning-effort even in merge mode', mergeOptOutRejected.payload);
+    }
+    const mergeFallbackAllowed = subGeneric('V09e9b-run-merge-fallback-effort-allowed', [
+      'run', '--executor', 'probe-routing', '--model', 'matrix-alpha', '--reasoning-effort', 'high', '--wait', '--prompt', 'MERGE_FALLBACK_ALLOW', '--json',
+    ], { expectedExit: 0 });
+    if (mergeFallbackAllowed.payload.state !== 'completed' || mergeFallbackAllowed.payload.answer !== 'complete') {
+      throw new AssertionFailure('V09e9b non-empty static efforts fallback in merge mode must not reject online-supported --reasoning-effort', mergeFallbackAllowed.payload);
+    }
+
+    const partAConfigSuggestionsEntry = path.join(guideRoot, 'scripts', 'config-suggestions.mjs');
+    const partACommandHost = {
+      schemaVersion: 1,
+      nodeExecutable: process.execPath,
+      cliEntry: ctx.cliEntry,
+      awHome: sandbox.env.AW_HOME,
+    };
+    const runPartASuggest = (id, requestBody) => {
+      const res = runCmd(process.execPath, [partAConfigSuggestionsEntry], {
+        cwd: sandbox.project,
+        env: sandbox.env,
+        input: JSON.stringify(requestBody),
+        timeoutMs: 15_000,
+      });
+      fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
+      fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
+      steps.push({
+        id,
+        args: [],
+        entry: partAConfigSuggestionsEntry,
+        exitCode: res.exitCode,
+        durationMs: res.durationMs,
+        status: null,
+        command: null,
+        diagnosticCodes: [],
+      });
+      if (res.exitCode !== 0) {
+        throw new AssertionFailure(`${id}: expected exit code 0, got ${res.exitCode}`, {
+          stdout: res.stdout.slice(0, 500),
+          stderr: res.stderr.slice(0, 500),
+        });
+      }
+      return JSON.parse(res.stdout);
+    };
+    const suggestModelProfile = runPartASuggest('V09e10-config-suggestions-model-profile', {
+      schemaVersion: 2,
+      provider: 'executor-model-profile',
+      kind: 'object',
+      platform: 'generic',
+      cwd: sandbox.project,
+      commandHost: partACommandHost,
+      targets: ['model', 'minEffort', 'maxEffort'],
+      hint: 'strong',
+      dependencyValues: { executor: 'probe-routing' },
+      providerConfigValues: { subagentCommands: genericRoutingCommands, modelProfiles: routingModelProfiles },
+      deadlineAt: Date.now() + 10_000,
+    });
+    const alphaProfileItem = suggestModelProfile.items?.find((item) => item.set?.model === 'matrix-alpha');
+    const alphaHighEffortChild = alphaProfileItem?.children?.items?.find((child) => child.set?.minEffort === 'high' && child.set?.maxEffort === 'high');
+    if (suggestModelProfile.schemaVersion !== 2
+      || suggestModelProfile.status !== 'ok'
+      || suggestModelProfile.items?.[0]?.unset?.join(',') !== 'model,minEffort,maxEffort'
+      || !alphaProfileItem?.children?.items?.some((child) => child.unset?.join(',') === 'minEffort,maxEffort')
+      || !alphaHighEffortChild?.recommendedHints?.includes('strong')
+      || alphaHighEffortChild?.recommended !== true) {
+      throw new AssertionFailure('V09e10 config-suggestions executor-model-profile did not return expected object/children/recommendedHints contract', suggestModelProfile);
+    }
+    const suggestScalarEffort = runPartASuggest('V09e11-config-suggestions-scalar-effort', {
+      schemaVersion: 2,
+      provider: 'executor-effort',
+      kind: 'scalar',
+      platform: 'generic',
+      cwd: sandbox.project,
+      commandHost: partACommandHost,
+      dependencyValues: { executor: 'probe-routing', model: 'matrix-alpha' },
+      providerConfigValues: { subagentCommands: genericRoutingCommands, modelProfiles: routingModelProfiles },
+      deadlineAt: Date.now() + 10_000,
+    });
+    if (suggestScalarEffort.schemaVersion !== 2
+      || suggestScalarEffort.status !== 'ok'
+      || suggestScalarEffort.items?.map((item) => item.value).join(',') !== 'low,medium,high,xhigh') {
+      throw new AssertionFailure('V09e11 config-suggestions executor-effort did not return online effort menu for matrix-alpha', suggestScalarEffort);
+    }
+
     const partAReport = {
       status: 'pass',
       guideArtifactDigest: guide.artifactDigest,
@@ -2528,6 +2834,9 @@ async function runSubagentV8(ctx) {
       genericDownstreamExplorePoolVerified: true,
       genericOfflineExportDegradationVerified: true,
       staticWebFeedbackOfflineExportRejected: true,
+      modelProfilesAndRoutingMatrixVerified: true,
+      staticEffortPrecheckVerified: true,
+      configSuggestionsProfileAndEffortVerified: true,
       subagentRetentionHoursDefault: effectiveRetention,
     };
 
