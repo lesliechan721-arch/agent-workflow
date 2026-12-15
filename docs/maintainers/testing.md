@@ -42,8 +42,8 @@
 | 命令 | 责任 |
 |------|------|
 | `pnpm test:coverage` | 运行默认 unit/integration 测试并生成覆盖率报告 |
-| `pnpm test:dist` | 经 `scripts/test/run-dist.mjs` 原地重跑 `pnpm build`（含 `clean-dist`），再运行 `pnpm test:dist:contracts`（Eval、Core、CLI authoring 的 dist contract 与 CLI build smoke）；**不得与并行读取 `packages/cli/dist/` 的探针或测试并发执行** |
-| `pnpm test:dist:contracts` | 复用已有新鲜正式 build，直接运行 Eval、Core、CLI authoring（含 4 个 `authoring-tools*.test.ts`）的 dist contract 和 CLI build smoke，不触发 `clean-dist` 重建 |
+| `pnpm test:dist` | 经 `scripts/test/run-dist.mjs` 原地重跑 `pnpm build`（含 `clean-dist`），再运行 `pnpm test:dist:contracts`（Eval、Core、CLI authoring 的 dist contract、CLI build smoke 与 `browser-use` Eval 用例契约）；**不得与并行读取 `packages/cli/dist/` 的探针或测试并发执行** |
+| `pnpm test:dist:contracts` | 复用已有新鲜正式 build，直接运行 Eval、Core、CLI authoring（含 4 个 `authoring-tools*.test.ts`）的 dist contract、CLI build smoke 与 `plugins/browser-use/scripts/check-evals.mjs`，不触发 `clean-dist` 重建 |
 | `pnpm test:dist:dev` | 使用弱目标缓存执行开发 build，再运行与 `test:dist` 相同的 dist contract 和 CLI build smoke；不替代 release 验证 |
 | `pnpm test:smoke` | 通过 `vitest.smoke.config.ts` 运行完整 smoke suite（无 `--project smoke`） |
 | `pnpm test:smoke:build` | 等价于 `pnpm test:dist`（会先原地重跑 `pnpm build` / `clean-dist`，不可与读 `packages/cli/dist/` 并发）；已有新鲜构建时改用 `pnpm --filter @lesliechan721/aw test:smoke:build` 仅跑 build smoke，校验正式 build 产物并证明官方入口使用 `--strict-requirements` 语义 |
@@ -87,7 +87,7 @@ Windows Job 显式生产资格使用 `pnpm native:windows-job:prepare` 构建当
 
 ## 插件测试与 Native Mode
 
-通用插件测试入口为 `pnpm plugin:test <plugin>`（单插件）或 `pnpm plugin:test --all`（全部插件）。已完成正式 build 后可使用 `pnpm plugin:test:built` 及相同参数直接运行已有产物，不重复编译；日常入口仍先编译。本仓维护官方插件时优先使用 `pnpm plugin:test <plugin>` / `pnpm plugin:test:built <plugin>`：不要用全局 `PATH` 中的 `aw` 验证本仓改动，也不要对含 `scripts.node.build` 构建生成物的插件绕过 `plugin:test` 裸跑源码 `node --test`。仓库级免构建静态门禁统一入口为 `pnpm check:static`（聚合 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`、`check:orphan-src`）。
+通用插件测试入口为 `pnpm plugin:test <plugin>`（单插件）或 `pnpm plugin:test --all`（全部插件）。已完成正式 build 后可使用 `pnpm plugin:test:built` 及相同参数直接运行已有产物，不重复编译；日常入口仍先编译。本仓维护官方插件时优先使用 `pnpm plugin:test <plugin>` / `pnpm plugin:test:built <plugin>`：不要用全局 `PATH` 中的 `aw` 验证本仓改动，也不要对含 `scripts.node.build` 构建生成物的插件绕过 `plugin:test` 裸跑源码 `node --test`。仓库级免构建静态门禁统一入口为 `pnpm check:static`（聚合 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`、`check:orphan-src`、`check:repo-skills`）。
 
 - **全新 `git worktree` 独立插件依赖**：`pnpm-workspace.yaml` 仅包含 `packages/*`；在未跑 `pnpm build` / `pnpm plugin:test` 的全新 worktree 中直接运行插件 `node --test` 前，先执行 `pnpm plugins:install -- --offline`（为各插件 manifest 声明的 `scripts.node.packageRoot` 执行 `--ignore-workspace --frozen-lockfile` 安装，避免被根 workspace 接管导致缺 `esbuild` 等依赖）。静态校验全部 `plugins/**/*.mjs`（及最近 `package.json` 声明 `"type": "module"` 的相对 `.js` 目标）语法与相对 ESM 命名导出可执行 `pnpm check:plugin-esm`。
 
@@ -118,6 +118,11 @@ Windows Job 显式生产资格使用 `pnpm native:windows-job:prepare` 构建当
 - Conversation Eval 的 `environment.pathPrepend` 只能引用相对 suite/case Eval 根的已存在 fixture。Runner 测试必须证明路径不能逃逸或包含符号链接、只有已声明 fixture 被复制和设为 executable，且 PATH 不引用仓库私有 CLI。确定性 contract test 不运行模型 Eval，也不审核 Oracle。
 - 大体积边界（如多 MiB 输出、超限警告或截断路径）优先以轻量动态生成/渲染脚本构造，避免向临时 Git 仓库或静态夹具写入多 MiB 文件；`packages/cli/vitest.config.ts` 已在顶层校准 `slowTestThreshold: 2_000`（取代默认 300ms 噪点），本地单测耗时若已达超时预算较高占比（如 >25%）或触发慢用例标黄，须警惕 2 核 Linux CI 放大超时并先收瘦夹具。
 - 跨 OS 路径测试必须遵守 [编码约定 — Cross-OS Path Handling](coding-conventions.md#cross-os-path-handling)：纯路径 helper 单测同时覆盖 `path.posix` 与 `path.win32`（含跨盘、UNC、`..foo` 合法兄弟名与盘符边界）；涉及原始未折叠 `..` 与 `symlink` 组合的真实 FS 用例按 `process.platform === 'win32'` 分别断言宿主 OS 语义，且跨 OS FS 内核行为仍须以目标平台真实 CI runner 为最终证据。
+- 编写独立临时 CLI/Catalog 探针脚本时，优先复用 `packages/cli/tests/helpers/catalog-source-fixture.ts`（`createCatalogSnapshotFixture`）或通过 `aw dev catalog create` / `aw dev plugin create` 起步，并遵守 4 条 Catalog Workspace 硬约束：
+  1. 临时根先经 `fs.realpathSync(os.tmpdir())` 解析（避免 macOS `/var` → `/private/var` 符号链接拒收）；
+  2. `dev catalog build` 的 `--out` 必须落在 Catalog Workspace 根目录内；
+  3. `.agents-plugin/plugin.json`、`plugins/marketplace-source.json` 与 `catalog-manifest.json` 的 `schemaVersion` 及 `marketplace` 字段勿凭记忆手写；
+  4. AW 能力 ID 与插件作者能力面分别以 `packages/plugin-core/src/aw-capabilities.ts`（`AW_CAPABILITY_IDS`）与 `packages/plugin-core/src/plugin-authoring-capabilities.ts`（`aw dev plugin capabilities`）为唯一真相源。
 
 ## Test Value Gate
 

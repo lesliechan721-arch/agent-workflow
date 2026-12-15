@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { adapterDescriptor, pluginBinding, contractId, revision } from './fixtures/managed-adapter.mjs';
 import { pathToFileURL } from 'node:url';
 import { fixture, eventually, terminalPattern, testTimeoutMs, blocks, field, bounded, successful, windows } from './fixtures/subagent-integration.mjs';
@@ -476,11 +476,14 @@ test('completed command communication retains its question and final result', { 
   assert.equal(send.code, 1); assert.equal(field(send.stderr, 'code'), 'runEnded');
 });
 
+const require = createRequire(import.meta.url);
+const acpAgentFixture = require.resolve('./fixtures/acp-agent.mjs');
+
 test('installed ACP v1 can receive again in a second turn without ACP updates', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
   f.snapshot.values.subagentCommands = [{
     key: 'fixture', adapter: 'acp', acpPreset: 'custom', acpCommand: process.execPath,
-    args: [fileURLToPath(new URL('./fixtures/acp-agent.mjs', import.meta.url))],
+    args: [acpAgentFixture],
   }];
   await f.save();
   const waitMs = windows ? '30000' : '7500';

@@ -21,6 +21,7 @@ import {
   type InstalledCommandProducer,
   type NativeToolClosure,
   type PlatformTarget,
+  type PluginCommand,
   type PluginConfigCompiledDefinition,
   type ProducerIdentity,
 } from '@lesliechan721/aw-plugin-core/manifest';
@@ -382,6 +383,22 @@ async function verifyCommandConfigApplySource(
   return source;
 }
 
+/**
+ * Discovery can still see installed keys after the active declaration has been withdrawn.
+ * Apply requires declared keys, whose normalized scope is always common or platform.
+ */
+export function canRefreshPlatformScopedCommandConfig(
+  platform: PlatformTarget,
+  command: Pick<PluginCommand, 'platforms' | 'runtimeConfig'> | undefined,
+  installed: Pick<InstalledCommandProducer, 'runtimeConfigPlatforms'> & { availability?: ManagedCommandPackageView['availability'] },
+  options: { allowUnavailable?: boolean; activePlatforms?: readonly PlatformTarget[] } = {},
+): boolean {
+  if (command?.runtimeConfig?.scope === 'common' || (command && !command.platforms.includes(platform))) return false;
+  if (options.activePlatforms && !options.activePlatforms.includes(platform)) return false;
+  if (installed.availability === 'unavailable') return options.allowUnavailable === true;
+  return installed.runtimeConfigPlatforms.includes(platform);
+}
+
 /** Select only the snapshots and routes whose applied inputs differ. */
 export async function inspectManagedCommandConfigApply(options: PackageInputs & {
   platform?: PlatformTarget;
@@ -394,13 +411,14 @@ export async function inspectManagedCommandConfigApply(options: PackageInputs & 
   const record = previous!.record;
   const command = declaredCommand(plugin);
   const { keys, scope } = command.runtimeConfig ?? {};
+  const canRefresh = (target: PlatformTarget) =>
+    canRefreshPlatformScopedCommandConfig(target, command, record, { activePlatforms: options.activePlatforms });
   const platforms: PlatformTarget[] = [];
   let refreshCommon = false;
   if (!platform && keys && scope === 'common') {
     const config = await resolveCommandRuntimeConfig(options);
     refreshCommon = commandInputDigest(applyRuntimeConfig(config, keys)) !== record.runtimeConfigCommonDigest;
-  } else if (scope === 'platform' && platform && keys && record.runtimeConfigPlatforms.includes(platform)
-    && command.platforms.includes(platform) && options.activePlatforms.includes(platform)) {
+  } else if (platform && keys && canRefresh(platform)) {
     const config = await resolveCommandRuntimeConfig(options, platform);
     const values = applyRuntimeConfig(config, keys);
     const snapshot = await readManagedCommandRuntimeConfigSnapshot(previous!.resourceRoot, record, platform);
@@ -408,7 +426,7 @@ export async function inspectManagedCommandConfigApply(options: PackageInputs & 
   } else if (!platform && scope === 'platform' && keys && record.runtimeConfigPlatforms.length) {
     const store = await readCommandCommonStore(options);
     for (const target of record.runtimeConfigPlatforms) {
-      if (command.platforms.includes(target) && options.activePlatforms.includes(target)
+      if (canRefresh(target)
         && record.runtimeConfigCommonDigests?.[target] !== commonRuntimeConfigDigest(plugin, target, store, keys)) platforms.push(target);
     }
   }

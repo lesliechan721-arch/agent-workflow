@@ -44,8 +44,8 @@ const PREFERRED_SUBAGENT_NATIVE_TARGETS = Object.freeze([
 ]);
 const ALLOWED_FORMATS = new Set(['json', 'text']);
 const DELIVERY_GATES = Object.freeze({
-  'static': { cmd: 'pnpm', args: ['run', 'check:static'], description: 'Unified build-free repo static gate (check:plugin-esm + check:plugin-skill-deps + check:cross-os-paths + check:orphan-src)' },
-  'dist': { cmd: 'pnpm', args: ['run', 'test:dist'], description: 'Formal build + Eval/Core/CLI dist contracts & build smoke' },
+  'static': { cmd: 'pnpm', args: ['run', 'check:static'], description: 'Unified build-free repo static gate (check:plugin-esm + check:plugin-skill-deps + check:cross-os-paths + check:orphan-src + check:repo-skills)' },
+  'dist': { cmd: 'pnpm', args: ['run', 'test:dist'], description: 'Formal build + Eval/Core/CLI dist contracts, build smoke & browser-use eval contract' },
   'runtime-owner': { cmd: 'pnpm', args: ['run', 'eval:runtime-owner:verify'], description: 'Eval runtime-owner public command-surface & closure check' },
   'role-boundary': { cmd: 'pnpm', args: ['run', 'eval:role-boundary:verify'], description: 'spawn-subagent role-boundary public contract & closure check' },
   'shipped-catalog': { cmd: process.execPath, args: ['scripts/qualification/shipped-catalog-user.mjs'], description: 'Shipped official Catalog 8-platform capability matrix & agent-subagent v8 projection check' },

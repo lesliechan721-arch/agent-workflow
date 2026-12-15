@@ -20,6 +20,7 @@ import type {
   ReceiptTargetIdentity,
   Scope,
 } from '../types.js';
+import { canRefreshPlatformScopedCommandConfig } from './managed-command-materialization.js';
 import { ManagedCommandError, managedCommandDiagnostic, readManagedCommandPackage, readManagedCommandPackageView } from './managed-command-store.js';
 import type { AwHomeMutationToken } from './aw-home-mutation-lock.js';
 import { observePreferences } from '../intent/deployment-preferences.js';
@@ -625,9 +626,7 @@ export async function analyzePluginConfigMutationImpact(options: {
       };
       const routesChanged = !options.platform && await matches(target.refreshKeys);
       const runtimeChanged = options.platform
-        ? command?.runtimeConfig?.scope !== 'common'
-          && (target.availability === 'unavailable' || target.runtimeConfigPlatforms.includes(options.platform))
-          && (command?.platforms.includes(options.platform) ?? true)
+        ? canRefreshPlatformScopedCommandConfig(options.platform, command, target, { allowUnavailable: true })
           && await matches(target.runtimeConfigKeys, options.platform)
         : await matches(target.runtimeConfigKeys)
           || (await Promise.all(target.runtimeConfigPlatforms.map((platform) => matches(target.runtimeConfigKeys, platform)))).some(Boolean);

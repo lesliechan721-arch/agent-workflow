@@ -68,6 +68,7 @@ node scripts/verify-aw.mjs doctor --format text
   - 常用调用：`node scripts/verify-aw.mjs <doctor|cli-lifecycle|command-plugin|subagent-v8|web-feedback|delivery|all> [--ensure-build|--build] [--format json|text] [--native-target <platform>] [--require-native-host] [--gates <csv>] [--cli-entry <path>] [--evidence-dir <dir>] [--keep-sandbox]`。
   - 帮助入口：`node scripts/verify-aw.mjs --help`。
   - 退出码契约：`0` 通过、`1` 断言/产品失败、`2` 参数错误、`3` 环境前提阻塞（缺失/陈旧构建、缺工具、显式 `--native-target`/`--require-native-host` 宿主缺失等）。
+- 编写独立临时 CLI/Catalog 探针脚本时，先读 `<repo>/docs/maintainers/testing.md#fixture-and-assertion-rules` 的独立临时探针避坑速查，优先复用 `<repo>/packages/cli/tests/helpers/catalog-source-fixture.ts` 或 `aw dev catalog create` / `aw dev plugin create`。
 
 ## 失败归因与收尾标准
 

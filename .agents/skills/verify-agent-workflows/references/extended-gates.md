@@ -8,8 +8,8 @@
 
 | Gate 名称 | 底层命令 | 覆盖的真实表面 | 适用改动域 |
 | --- | --- | --- | --- |
-| `static` | `pnpm run check:static` | 统一免构建仓库静态门禁（聚合 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`、`check:orphan-src`，同步 Linux unit CI） | 任意 `packages/*/src`、`plugins/*` Skill/脚本/ESM 导出、跨 OS 路径或插件依赖 |
-| `dist` | `pnpm run test:dist` | 正式构建一次 + Eval/Core/CLI dist 契约 + build smoke（含 `--strict-requirements`） | 任意 `packages/*`、构建脚本、公开 schema/导出 |
+| `static` | `pnpm run check:static` | 统一免构建仓库静态门禁（聚合 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`、`check:orphan-src`、`check:repo-skills`，同步 Linux unit CI） | 任意 `packages/*/src`、`plugins/*` Skill/脚本/ESM 导出、`.agents/skills/*`、跨 OS 路径或插件依赖 |
+| `dist` | `pnpm run test:dist` | 正式构建一次 + Eval/Core/CLI dist 契约 + build smoke（含 `--strict-requirements`）+ `browser-use` Eval 契约 | 任意 `packages/*`、构建脚本、公开 schema/导出或 `plugins/browser-use` Eval 契约 |
 | `runtime-owner` | `pnpm run eval:runtime-owner:verify` | `aw-skill-eval-runner` 与 `aw-skill-eval` 公共命令面（含 `cases validate`）、允许文件与反符号链接边界 | `plugins/aw-skill-eval-runner`、`packages/agent-skill-eval`、Eval CLI 入口 |
 | `role-boundary` | `pnpm run eval:role-boundary:verify` | `spawn-subagent` 角色边界公共契约与发布闭包校验（同步 Linux Node 24 integration CI） | `plugins/agent-subagent`、`plugins/agent-advisor`、`plugins/agent-explore`、子代理角色边界与 Eval 契约 |
 | `shipped-catalog` | `node scripts/qualification/shipped-catalog-user.mjs` | 官方 `packages/cli/plugins-dist` 8 平台能力矩阵、动态渲染与 `agent-subagent` v8 投影（离线确定性；加 `--static-only` 仅做静态结构校核） | 官方插件、manifest/schema、adapter 投影、Catalog staging |

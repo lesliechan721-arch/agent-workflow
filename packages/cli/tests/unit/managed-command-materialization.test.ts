@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getCommandPackageId, type PlatformName, type PlatformTarget } from '@lesliechan721/aw-plugin-core/manifest';
 
 import {
+  canRefreshPlatformScopedCommandConfig,
   inspectManagedCommandConfigApply,
   managedCommandProducerIdentity,
   prepareManagedCommandPackage,
@@ -18,6 +19,35 @@ import { readPluginManifest } from '../../src/utils/manifest.js';
 import { writePluginConfigStore } from '../../src/utils/plugin-config.js';
 import type { PluginMeta } from '../../src/types.js';
 import { createIsolatedTestEnv, type IsolatedTestEnvironment } from '../helpers/test-isolation.js';
+
+describe('platform command config refresh eligibility', () => {
+  const command = { platforms: ['codex', 'generic'] satisfies PlatformTarget[], runtimeConfig: { scope: 'platform' as const, keys: ['mode'] } };
+  const installed = { runtimeConfigPlatforms: ['codex'] satisfies PlatformTarget[] };
+  const unavailable = { runtimeConfigPlatforms: [], availability: 'unavailable' as const };
+  const discovery = { allowUnavailable: true };
+
+  it('requires an installed snapshot on a supported, active platform and excludes common config', () => {
+    const common = { ...command, runtimeConfig: { scope: 'common' as const, keys: ['mode'] } };
+    expect(canRefreshPlatformScopedCommandConfig('codex', command, installed, { activePlatforms: ['codex'] })).toBe(true);
+    expect(canRefreshPlatformScopedCommandConfig('codex', common, installed)).toBe(false);
+    expect(canRefreshPlatformScopedCommandConfig('generic', command, installed, discovery)).toBe(false);
+    expect(canRefreshPlatformScopedCommandConfig('codex', { ...command, platforms: ['generic'] }, installed)).toBe(false);
+    expect(canRefreshPlatformScopedCommandConfig('codex', command, installed, { activePlatforms: ['generic'] })).toBe(false);
+  });
+
+  it('allows unavailable packages only during opted-in discovery and still checks platform support', () => {
+    expect(canRefreshPlatformScopedCommandConfig('codex', command, unavailable)).toBe(false);
+    expect(canRefreshPlatformScopedCommandConfig('codex', command, unavailable, discovery)).toBe(true);
+    expect(canRefreshPlatformScopedCommandConfig('claude', command, unavailable, discovery)).toBe(false);
+    expect(canRefreshPlatformScopedCommandConfig('codex', command, unavailable, { ...discovery, activePlatforms: [] })).toBe(false);
+  });
+
+  it('preserves the distinction between an unknown declaration and a known installed platform list', () => {
+    expect(canRefreshPlatformScopedCommandConfig('codex', { platforms: ['codex'] }, installed, discovery)).toBe(true);
+    expect(canRefreshPlatformScopedCommandConfig('codex', undefined, unavailable, discovery)).toBe(true);
+    expect(canRefreshPlatformScopedCommandConfig('codex', { platforms: unavailable.runtimeConfigPlatforms }, unavailable, discovery)).toBe(false);
+  });
+});
 
 describe('shared command package materialization', () => {
   let isolated: IsolatedTestEnvironment;

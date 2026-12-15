@@ -62,7 +62,7 @@ import {
 import { collectPluginConfigReferenceEvidence, resolvePluginConfigReferencePlugins, resolvePluginConfigReferenceConsumers,
   formatPluginConfigReferenceBlocker, PluginConfigReferenceBlockedError } from './plugin-config-references.js';
 import { resolvePluginMetaDependencyClosure } from './plugin-dependencies.js';
-import { publishPreparedManagedCommandPackage } from './managed-command-materialization.js';
+import { canRefreshPlatformScopedCommandConfig, publishPreparedManagedCommandPackage } from './managed-command-materialization.js';
 import { captureManagedCommandPackageEvidence, ManagedCommandError, managedCommandDiagnostic, readManagedCommandPackageView } from './managed-command-store.js';
 import { configPackageResult, inspectConfigCommandPackageReview, prepareConfigCommandPackages, prepareConfigSelectionPackages, proposeConfigMutationStore, verifyConfigSelectionPackages, commandOnlyCandidatesMatch, type LockedConfigCommandCandidates, type ConfigCommandApplyCandidate,
   type ConfigCommandPackageEvidence, type ConfigCommandPackageReview } from './plugin-config-command-apply.js';
@@ -466,13 +466,11 @@ export async function preparePluginConfigApply(
   let selectedPackages = commands.packages.filter((target) => {
     if (options.applyCommandPackages && !options.applyCommandPackages.includes(target.packageId)) return false;
     const plugin = plugins.find((entry) => entry.manifest.name === target.producer.pluginName);
-    const command = plugin?.manifest.command;
-    const platforms = command?.platforms ?? target.runtimeConfigPlatforms;
-    if (options.platform) return command?.runtimeConfig?.scope !== 'common'
-      && (target.availability === 'unavailable' || target.runtimeConfigPlatforms.includes(options.platform))
-      && platforms.includes(options.platform) && target.runtimeConfigKeys.length > 0;
+    const command = plugin?.manifest.command ?? { platforms: target.runtimeConfigPlatforms };
+    if (options.platform) return target.runtimeConfigKeys.length > 0
+      && canRefreshPlatformScopedCommandConfig(options.platform, command, target, { allowUnavailable: true });
     return (target.refreshKeys.length > 0 || target.runtimeConfigKeys.length > 0)
-      && (!options.targets || plugin?.manifest.kind === 'command' || platforms.some((platform) => options.targets!.includes(platform)));
+      && (!options.targets || plugin?.manifest.kind === 'command' || command.platforms.some((platform) => options.targets!.includes(platform)));
   });
   if (options.mutation && options.applyCommandPackages === undefined) {
     const { selection: { applyCommandPackages } } = await projectConfigMutation(options, options.mutation);

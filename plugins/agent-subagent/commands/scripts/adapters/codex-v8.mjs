@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import path from 'node:path';
-import { ADAPTER_PROTOCOL_VERSION, fail, LIMITS, answerText, object, identifier } from '../runtime/contracts.mjs';
+import { ADAPTER_PROTOCOL_VERSION, fail, LIMITS, RuntimeError, redact, redactionNeedles, answerText, object, identifier } from '../runtime/contracts.mjs';
 import { mapHookState } from './codex-hooks.mjs';
 import { resolveCodexExecutable } from './codex-executable.mjs';
 import { assertNoReparsePath, resolveSafeCommand } from '../runtime/platform.mjs';
@@ -40,6 +40,86 @@ export async function codexConfiguration(request, environment = process.env, dia
   return { argv: buildCodexLaunchArgs({ launch: split.launch, extras }), thread, turn, startupMcp: Object.hasOwn(split.launch, 'mcp_servers'), profilePath, profileHooks: jsonHooks(defaults.hooks), rawHooks: jsonHooks(raw.hooks) };
 }
 
+// The worker may replace every single byte with "[redacted]" for envFrom.
+const summaryBytes = Math.floor(LIMITS.messageBytes / Buffer.byteLength('[redacted]'));
+
+function countOccurrences(text, needle) {
+  let count = 0;
+  for (let index = 0; (index = text.indexOf(needle, index)) !== -1; index += needle.length) count += 1;
+  return count;
+}
+
+function codexFailureMessage(error, environment = {}, { rpc = false } = {}) {
+  const info = error?.codexErrorInfo;
+  // Codex also uses externally tagged variants. Never stringify their payloads or RPC data.
+  const kind = object(info) ? info.type ?? Object.keys(info)[0] : info;
+  const tags = (rpc ? [error?.code] : [kind, error?.type, error?.code])
+    .filter((value) => Number.isSafeInteger(value) || typeof value === 'string' && /^[\w.-]{1,64}$/.test(value));
+  const reason = typeof error === 'string' ? error : error?.message;
+  const details = !rpc && typeof error?.additionalDetails === 'string' ? error.additionalDetails : undefined;
+  const parts = [...new Set(tags)];
+  // A bare opaque RPC value can be a rejected configuration token.
+  if (typeof reason === 'string') parts.push(rpc && /^[\w+/=-]{16,}$/.test(reason.trim()) ? '[redacted]' : reason);
+  if (details) parts.push(details);
+  const raw = parts.join(' ');
+  // Only the worker knows which ordinary environment names came from envFrom.
+  // Until clipping is necessary, protect values that folding, built-in patterns,
+  // or common.mjs wire redaction would otherwise rewrite partially.
+  const matchEntries = [];
+  const seenValues = new Set();
+  for (const value of Object.values(environment)) {
+    if (typeof value !== 'string' || value.length <= 1 || seenValues.has(value)) continue;
+    const needles = redactionNeedles({}, [value]).filter((needle) => raw.includes(needle));
+    if (needles.length === 0) continue;
+    seenValues.add(value);
+    matchEntries.push({
+      value,
+      rawCounts: needles.map((needle) => [needle, countOccurrences(raw, needle)]),
+    });
+  }
+  const matches = matchEntries.map((entry) => entry.value);
+  const protectedSet = new Set(matches.filter((value) => /[\s\p{Cc}\p{Bidi_Control}]/u.test(value)));
+  const format = (values) => redact(raw, environment, values).toWellFormed().replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, ' ').trim();
+  const wireText = (summary) => {
+    const wire = redact(summary, environment);
+    return rpc ? redact(wire, environment) : wire;
+  };
+  let message = format([...protectedSet]);
+  while (message && protectedSet.size < matchEntries.length) {
+    const wire = wireText(message);
+    let grew = false;
+    for (const entry of matchEntries) {
+      if (protectedSet.has(entry.value)) continue;
+      if (entry.rawCounts.some(([needle, count]) => countOccurrences(wire, needle) < count)) {
+        protectedSet.add(entry.value);
+        grew = true;
+      }
+    }
+    if (!grew) break;
+    message = format([...protectedSet]);
+  }
+  message ||= (rpc ? 'The backend rejected the request.' : undefined);
+  if (!message) return;
+
+  // Buffer.write stops at a complete UTF-8 character. Check common's extra
+  // redaction passes too, in case a short secret matches the marker itself.
+  const buffer = Buffer.alloc(summaryBytes);
+  let safeToClip = protectedSet.size === matches.length;
+  for (let limit = summaryBytes; limit > 0; limit = Math.floor(limit / 2)) {
+    // Redaction can expand the text, and wire checks can shrink the budget.
+    // Rebuild from the intact input before the first cut, then recheck its size.
+    if (!safeToClip && Buffer.byteLength(message) > limit) {
+      message = format(matches);
+      safeToClip = true;
+    }
+    const clipped = Buffer.byteLength(message) > limit;
+    const length = buffer.write(message, 0, clipped ? Math.max(0, limit - 3) : limit, 'utf8');
+    const summary = buffer.toString('utf8', 0, length) + (clipped ? '…' : '');
+    const wire = redact(summary, environment);
+    if (Buffer.byteLength(wire) <= summaryBytes && (!rpc || Buffer.byteLength(redact(wire, environment)) <= summaryBytes)) return summary;
+  }
+}
+
 function createRpc(backend, context, onNotification) {
   const waiting = new Map();
   let next = 0;
@@ -48,8 +128,10 @@ function createRpc(backend, context, onNotification) {
       const pending = waiting.get(value.id);
       if (!pending) { context.abort('backendOutputInvalid'); return; }
       waiting.delete(value.id);
-      if (value.error) pending.reject(Object.assign(new Error('The backend rejected the request.'), { code: 'backendRequestRejected', rpcError: value.error }));
-      else if (Object.hasOwn(value, 'result')) {
+      if (value.error) {
+        const message = codexFailureMessage(value.error, context.environment, { rpc: true });
+        pending.reject(Object.assign(new RuntimeError('backendRequestRejected', message), { rpcError: value.error }));
+      } else if (Object.hasOwn(value, 'result')) {
         try {
           pending.onResult?.(value.result);
           pending.resolve(value.result);
@@ -198,9 +280,17 @@ async function recoverCodex(context) {
 export async function executeCodex(context) {
   const configuration = await codexConfiguration(context.request, context.environment, context.diagnostics);
   let rpc, threadId, activeTurn, expectedTurnId, model, finalText = '', terminal, initialAccepted = deferred();
-  let starting = false, completeScheduled = false, failureCode;
+  let starting = false, completeScheduled = false, failureCode, failureMessage;
   const terminalTurns = new Set();
   const knownTurns = new Set();
+  const expectTurn = (id) => {
+    if (expectedTurnId === id) return;
+    expectedTurnId = id;
+    terminal = undefined;
+    finalText = '';
+    failureCode = undefined;
+    failureMessage = undefined;
+  };
   let turnStarts = 0;
   const messagesByTurn = new Map();
   const messagesFor = (turnId) => {
@@ -236,18 +326,13 @@ export async function executeCodex(context) {
         if (!identifier(id)) fail('backendOutputInvalid', 'The backend did not return a valid turn ID.');
         context.generationStarted = true;
         knownTurns.add(id);
-        if (expectedTurnId !== id) {
-          expectedTurnId = id;
-          terminal = undefined;
-          finalText = '';
-          failureCode = undefined;
-        }
+        expectTurn(id);
         if (!terminalTurns.has(id)) activeTurn = id;
         void context.emitBinding({ turnId: id }).catch((error) => context.abort(error.code ?? 'channelWriteFailed'));
       });
       return { status: 'submitted' };
     } catch (error) {
-      if (error.rpcError && turnStarts === beforeStarts) return { status: 'notSubmitted', code: 'backendInputRejected' };
+      if (error.rpcError && turnStarts === beforeStarts) return { status: 'notSubmitted', code: 'backendInputRejected', message: error.message };
       return { status: 'unknown', code: 'backendResponseUnknown' };
     } finally { starting = false; maybeComplete(); }
   };
@@ -286,12 +371,7 @@ export async function executeCodex(context) {
     if (['turn/started', 'item/agentMessage/delta', 'item/completed', 'turn/completed'].includes(method) && params.threadId !== threadId) { context.abort('backendSessionMismatch'); return; }
     if (method === 'turn/started' && identifier(params.turn?.id)) {
       if (!terminalTurns.has(params.turn.id)) {
-        if (expectedTurnId !== params.turn.id) {
-          expectedTurnId = params.turn.id;
-          terminal = undefined;
-          finalText = '';
-          failureCode = undefined;
-        }
+        expectTurn(params.turn.id);
         activeTurn = params.turn.id;
       }
       knownTurns.add(params.turn.id);
@@ -324,7 +404,10 @@ export async function executeCodex(context) {
       messagesByTurn.delete(turn.id);
       if (!answerText(finalText)) { context.abort('adapterOutputTooLarge'); return; }
       if (turn.status === 'completed') context.emitAnswer(finalText, turn.id);
-      if (turn.status === 'failed') failureCode = 'backendFailed';
+      if (turn.status === 'failed') {
+        failureCode = 'backendFailed';
+        failureMessage = codexFailureMessage(turn.error, context.environment);
+      }
       maybeComplete();
     }
   });
@@ -380,7 +463,7 @@ export async function executeCodex(context) {
     initialAccepted.resolve();
     if (first.status !== 'submitted') {
       if (first.status === 'notSubmitted') context.generationStarted = false;
-      fail(first.code, 'The backend did not confirm the initial input.');
+      fail(first.code, first.message ?? 'The backend did not confirm the initial input.');
     }
     await Promise.race([completed.promise, backend.done, context.stopped.promise, new Promise((resolve) => context.signal.addEventListener('abort', resolve, { once: true }))]);
     if (!context.signal.aborted && !backend.exited && terminal) {
@@ -391,7 +474,7 @@ export async function executeCodex(context) {
     const currentTerminal = terminal?.id === expectedTurnId ? terminal : undefined;
     const common = { text: currentTerminal ? finalText : '', ...(threadId ? { sessionId: threadId } : {}), ...(model ? { model } : {}) };
     if (context.signal.aborted) return { ...common, state: 'unknown', code: context.errorCode };
-    if (currentTerminal?.status === 'failed') return { ...common, state: 'failed', code: failureCode ?? 'backendFailed' };
+    if (currentTerminal?.status === 'failed') return { ...common, state: 'failed', code: failureCode ?? 'backendFailed', ...(failureMessage ? { message: failureMessage } : {}) };
     if (currentTerminal?.status !== 'completed' || !finalText.trim() || backend.exitCode !== 0) return { ...common, state: 'unknown', code: 'serviceTerminalUnconfirmed' };
     return { ...common, state: 'completed' };
   } finally {
