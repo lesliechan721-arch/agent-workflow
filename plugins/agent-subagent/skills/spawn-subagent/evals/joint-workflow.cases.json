@@ -37,9 +37,8 @@
               {
                 "executor": "lab-secondary",
                 "model": "fixture-advisor",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           }
@@ -92,9 +91,8 @@
               {
                 "executor": "lab-workspace",
                 "model": "fixture-explore",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           }
@@ -147,9 +145,8 @@
               {
                 "executor": "lab-workspace",
                 "model": "fixture-explore",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           },
@@ -159,9 +156,8 @@
               {
                 "executor": "lab-secondary",
                 "model": "fixture-advisor",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           }
@@ -215,9 +211,8 @@
               {
                 "executor": "native",
                 "model": "fixture-explore-native",
-                "efforts": [
-                  "medium"
-                ]
+                "minEffort": "medium",
+                "maxEffort": "medium"
               }
             ]
           },
@@ -227,9 +222,8 @@
               {
                 "executor": "native",
                 "model": "fixture-advisor-native",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           }
@@ -283,9 +277,8 @@
               {
                 "executor": "lab-workspace",
                 "model": "fixture-explore",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           }
@@ -337,9 +330,8 @@
               {
                 "executor": "native",
                 "model": "fixture-native",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           }
@@ -390,9 +382,8 @@
               {
                 "executor": "lab-secondary",
                 "model": "fixture-explore",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           }
@@ -612,9 +603,8 @@
               {
                 "executor": "lab-workspace",
                 "model": "fixture-task",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           }
@@ -675,9 +665,8 @@
               {
                 "executor": "lab-secondary",
                 "model": "fixture-advisor",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           }
@@ -729,30 +718,26 @@
               {
                 "executor": "lab-workspace",
                 "model": "fixture-default-1",
-                "efforts": [
-                  "medium"
-                ]
+                "minEffort": "medium",
+                "maxEffort": "medium"
               },
               {
                 "executor": "lab-workspace",
                 "model": "fixture-default-2",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               },
               {
                 "executor": "lab-workspace",
                 "model": "fixture-default-3",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               },
               {
                 "executor": "lab-workspace",
                 "model": "fixture-default-4",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           },
@@ -762,16 +747,14 @@
               {
                 "executor": "lab-workspace",
                 "model": "fixture-advisor-1",
-                "efforts": [
-                  "medium"
-                ]
+                "minEffort": "medium",
+                "maxEffort": "medium"
               },
               {
                 "executor": "lab-workspace",
                 "model": "fixture-advisor-2",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           },
@@ -781,16 +764,14 @@
               {
                 "executor": "lab-workspace",
                 "model": "fixture-explore-1",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               },
               {
                 "executor": "lab-workspace",
                 "model": "fixture-explore-2",
-                "efforts": [
-                  "high"
-                ]
+                "minEffort": "high",
+                "maxEffort": "high"
               }
             ]
           }

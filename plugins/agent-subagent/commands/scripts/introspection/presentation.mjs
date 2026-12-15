@@ -17,7 +17,7 @@ export function probePresentation(environment, secrets = []) {
     .flatMap((value) => [value, sanitize(value)])
     .filter((value) => [...value].length >= minimumInferredSecretLength);
   const display = (value) => redact(sanitize(String(value)), {}, cleanTokens);
-  const action = (value) => identifier(value) && display(value) === value ? value : undefined;
+  const action = (value) => identifier(value) && !value.includes('[redacted]') && display(value) === value ? value : undefined;
   const diagnosticCode = (value) => code(value) && display(value) === value ? value : 'introspectionDiagnostic';
   return { display, action, diagnosticCode };
 }
@@ -44,29 +44,55 @@ export function effortSupport(efforts) {
   return !Array.isArray(efforts) ? 'unknown' : efforts.length ? 'separate' : 'none';
 }
 
-const validCapabilityTiers = new Set(['fast', 'standard', 'strong', 'frontier']);
-const validModelScopes = new Set(['auto', 'explicit-only', 'disabled']);
+function presentEfforts(efforts, action) {
+  if (!Array.isArray(efforts)) return undefined;
+  const visible = efforts.filter(action);
+  // Only the original empty array is an explicit opt-out.
+  return efforts.length && !visible.length ? undefined : visible;
+}
+
+export function presentModelProfile(profile, { display, action }) {
+  if (!profile || typeof profile !== 'object' || Array.isArray(profile) || !action(profile.id)) return undefined;
+  const strengths = profile.strengths && bounded(display(profile.strengths), 256);
+  const avoid = profile.avoid && bounded(display(profile.avoid), 256);
+  return {
+    id: profile.id,
+    tiers: profile.tiers,
+    minEffort: action(profile.minEffort),
+    maxEffort: action(profile.maxEffort),
+    ...(strengths && { strengths }),
+    ...(avoid && { avoid }),
+  };
+}
+
+export function presentChannelModel(rule, { display, action }) {
+  if (!action(rule.id)) return undefined;
+  const reason = rule.reason && bounded(display(rule.reason), 256);
+  const efforts = presentEfforts(rule.efforts, action);
+  return {
+    id: rule.id,
+    default: rule.default,
+    routingScope: rule.routingScope,
+    ...(reason && { reason }),
+    // Keep a declared but fully hidden menu distinct from an inherited one.
+    ...(Array.isArray(rule.efforts) && { efforts }),
+    defaultEffort: action(rule.defaultEffort),
+  };
+}
 
 export function presentModel(model, { display, action }) {
   if (!action(model.id)) return undefined;
   const displayName = model.displayName && bounded(display(model.displayName), 256);
   const description = model.description && bounded(display(model.description), 512);
-  const efforts = model.efforts?.filter(action);
+  const efforts = presentEfforts(model.efforts, action);
   const defaultEffort = action(model.defaultEffort);
-  const tiers = Array.isArray(model.tiers)
-    ? model.tiers.filter((tier) => validCapabilityTiers.has(tier))
-    : undefined;
-  const routingScope = validModelScopes.has(model.routingScope) ? model.routingScope : undefined;
   return {
     id: model.id,
     ...(displayName && { displayName }),
     ...(description && { description }),
-    ...(tiers?.length && { tiers }),
-    ...(routingScope && { routingScope }),
     ...(efforts && { efforts }),
     ...(defaultEffort && { defaultEffort }),
     ...(model.isDefault && { isDefault: true }),
-    ...(model.default === true && { default: true }),
   };
 }
 
@@ -75,7 +101,7 @@ export function presentIntrospectionFrame(frame, presentation) {
   const { models: rawModels, defaultModel: rawDefault, defaultEffort: rawEffort, supportedEfforts: rawEfforts,
     environment: rawEnvironment, diagnostics: rawDiagnostics, ...rest } = frame;
   const models = rawModels?.map((model) => presentModel(model, presentation)).filter(Boolean);
-  const supportedEfforts = rawEfforts?.filter(action);
+  const supportedEfforts = presentEfforts(rawEfforts, action);
   const requestedDefault = rawDefault ?? rawModels?.find((model) => model.isDefault)?.id;
   const defaultModel = models?.find((model) => model.id === requestedDefault);
   const effort = action(rawEffort);

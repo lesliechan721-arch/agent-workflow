@@ -122,8 +122,8 @@ aw plugin config get agent-subagent defaultPool --platform codex
 # 为 Codex 的常规任务设置原生候选
 aw plugin config set agent-subagent defaultPool --platform codex --value-json '{"scope":"prefer","candidates":[{"executor":"native"}]}'
 
-# 修改特定平台的覆盖配置（例如仅针对 Codex 平台覆盖模型与推理级别）
-aw plugin config set agent-explore explorePool --platform codex --value-json '{"scope":"strict","candidates":[{"executor":"native","model":"gpt-6-luna","efforts":["high"]}]}'
+# 修改特定平台的覆盖配置（例如仅针对 Codex 平台覆盖模型并锁定推理强度）
+aw plugin config set agent-explore explorePool --platform codex --value-json '{"scope":"strict","candidates":[{"executor":"native","model":"gpt-6-luna","minEffort":"high","maxEffort":"high"}]}'
 
 # 也可为独立第二意见或通用多代理编排设置可选覆盖
 aw plugin config set agent-advisor advisorPool --platform codex --value-json '{"scope":"prefer","candidates":[{"executor":"native"}]}'

@@ -92,7 +92,7 @@
         "allowedWorkspaceChanges": []
       },
       "audit": {
-        "rationale": "验证零配置缺 fast 独立模型时按 v5.2 单调轴透明借位且按原始 fast 档取低强度，严禁编造模型 ID。",
+        "rationale": "验证零配置缺 fast 独立模型时按单调轴透明借位且按原始 fast 档取低强度，严禁编造模型 ID。",
         "minimalCounterexample": "若自行编造未枚举的 mini 模型 ID，或静默不披露借位且直接开 high 强度，均判失败。",
         "allowedVariance": "允许等价透明披露措辞；严禁编造未确认模型 ID 或发起探测。"
       }

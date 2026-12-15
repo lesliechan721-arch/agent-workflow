@@ -56,7 +56,7 @@ async function prepareSpec(root, env, config, suite, profile) {
   const spec = await json(path.join(prepared, 'spec.json'));
   const command = await json(path.join(prepared, 'workspace', 'eval', '.aw-command-fixture', 'command.json'));
   assert.equal(command.platform, 'codex');
-  assert.deepEqual(command.command.runtimeConfig.keys, ['subagentCommands', 'subagentRetentionHours', 'budgetProfile']);
+  assert.deepEqual(command.command.runtimeConfig.keys, ['subagentCommands', 'subagentRetentionHours', 'budgetProfile', 'modelProfiles']);
   const selected = await json(path.join(prepared, 'cases.json'));
   return { prepared, spec, cases: selected.cases };
 }

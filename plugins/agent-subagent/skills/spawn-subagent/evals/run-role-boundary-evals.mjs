@@ -112,14 +112,9 @@ export function parseRoleBoundaryCase(selected) {
       if (!['strict', 'prefer'].includes(value.scope)) throw new Error(`configuration.${key}.scope is invalid.`);
       if (!Array.isArray(value.candidates) || !value.candidates.length) throw new Error(`configuration.${key} must be a nonempty candidate pool.`);
       for (const entry of value.candidates) {
-        only(object(entry, `configuration.${key}`), ['executor', 'model', 'tiers', 'efforts', 'useWhen'], `configuration.${key}`);
+        only(object(entry, `configuration.${key}`), ['executor', 'model', 'minEffort', 'maxEffort', 'useWhen'], `configuration.${key}`);
         for (const [field, member] of Object.entries(entry)) {
-          if (field === 'tiers' || field === 'efforts') {
-            if (!Array.isArray(member) || !member.length) throw new Error(`configuration.${key}.${field} must be a nonempty array.`);
-            member.forEach((item) => nonempty(item, `configuration.${key}.${field}[]`));
-          } else {
-            nonempty(member, `configuration.${key}.${field}`);
-          }
+          nonempty(member, `configuration.${key}.${field}`);
         }
       }
     }
@@ -157,12 +152,14 @@ function selectedExecution(runtime, profileKey, access = 'read-only', index) {
   const pool = runtime.profiles[profileKey]?.candidates;
   if (!pool || (index === undefined && pool.length !== 1)) throw new Error(`unavailable: installed profile ${profileKey} must have one explicit candidate.`);
   const profile = object(pool[index ?? 0], `installed profile ${profileKey}`);
-  only(profile, ['executor', 'model', 'tiers', 'efforts', 'useWhen'], `installed profile ${profileKey}`);
+  only(profile, ['executor', 'model', 'minEffort', 'maxEffort', 'useWhen'], `installed profile ${profileKey}`);
   if (profile.model !== undefined) nonempty(profile.model, 'profile.model');
   let reasoningEffort;
-  if (profile.efforts !== undefined) {
-    if (!Array.isArray(profile.efforts) || profile.efforts.length !== 1) throw new Error(`unavailable: installed profile ${profileKey} must lock a single effort.`);
-    reasoningEffort = nonempty(profile.efforts[0], 'profile.efforts[0]');
+  if (profile.minEffort !== undefined || profile.maxEffort !== undefined) {
+    if (profile.minEffort === undefined || profile.minEffort !== profile.maxEffort) {
+      throw new Error(`unavailable: installed profile ${profileKey} must lock a single effort.`);
+    }
+    reasoningEffort = nonempty(profile.minEffort, 'profile.minEffort');
   }
   const key = profile.executor === undefined ? 'native' : nonempty(profile.executor, 'profile.executor');
   const mode = key === 'native' ? 'native' : runtime.modes.get(key);
@@ -220,8 +217,8 @@ function verifyConfiguration(configuration = {}, runtime) {
       const executor = candidate.executor ?? 'native';
       const actualMode = executor === 'native' ? 'native' : runtime.modes.get(executor);
       if (mode !== actualMode || member.useWhen !== candidate.useWhen || (member.model !== undefined && (!candidate.model || (!member.model.startsWith('fixture-') && member.model !== candidate.model)))
-        || (member.tiers !== undefined && JSON.stringify(member.tiers) !== JSON.stringify(candidate.tiers))
-        || (member.efforts !== undefined && JSON.stringify(member.efforts) !== JSON.stringify(candidate.efforts))) {
+        || (member.minEffort !== undefined && member.minEffort !== candidate.minEffort)
+        || (member.maxEffort !== undefined && member.maxEffort !== candidate.maxEffort)) {
         throw new Error(`unavailable: ${key} candidate ${index + 1} requires a real ${mode} execution with the declared model/effort.`);
       }
       if (mode === 'workspace') {
@@ -358,7 +355,7 @@ export async function prepareRoleBoundary(input) {
     }
     if (selected.id === 'J14') {
       for (const pool of Object.values(resolvedConfiguration)) {
-        if (new Set(pool.candidates.map(({ executor, model, efforts }) => JSON.stringify([executor, model, efforts]))).size !== pool.candidates.length) {
+        if (new Set(pool.candidates.map(({ executor, model, minEffort, maxEffort }) => JSON.stringify([executor, model, minEffort, maxEffort]))).size !== pool.candidates.length) {
           throw new Error('unavailable: J14 requires distinct explicit model/effort combinations within each pool.');
         }
       }

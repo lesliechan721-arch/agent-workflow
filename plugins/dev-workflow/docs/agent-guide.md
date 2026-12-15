@@ -26,18 +26,18 @@
 
 ## 验证与审查候选池配置（`verifyPool` & `reviewPool`）
 
-本插件仅暴露 2 个可选非敏感配置字段（均在 `common` 共享配置、可按平台覆写；`native` 条目锁定具体 `model` 或 `efforts` 须传 `--platform <target>`）。两者均复用 `agent-subagent` 的 `CandidatePool` 结构 `{ scope: "prefer" | "strict", candidates: CandidateEntry[1..16] }`：
+本插件仅暴露 2 个可选非敏感配置字段（均在 `common` 共享配置、可按平台覆写；`native` 条目锁定具体 `model` 或 `minEffort`/`maxEffort` 须传 `--platform <target>`）。两者均复用 `agent-subagent` 的 `CandidatePool` 结构 `{ scope: "prefer" | "strict", candidates: CandidateEntry[1..16] }`（条目支持 `{ executor?, model?, minEffort?, maxEffort?, useWhen? }`；列入上游角色池即授权、不按 `modelProfiles.tiers` 排除）：
 
-| 字段 | 消费入口与用途 | 推荐档位与选席策略 | 配置陷阱 |
+| 字段 | 消费入口与用途 | 目标档位与选席策略 | 配置陷阱 |
 | --- | --- | --- | --- |
-| `verifyPool` | `dev-verify` 独立干净上下文实测验真（**1 席**） | 偏向 `standard`；UI/视觉与 CLI/API 可用 `useWhen` 分流，视觉核对避开纯文本模型 | 留空沿用 `agent-subagent` 路由与自省；推荐 `scope: "prefer"` |
-| `reviewPool` | `dev-review` 常规独立视角审查（默认 **1 席**，按需多席拆分，与作者异构）与对抗实测破防（**2 席**，跨家族异构） | 常规偏向 `strong`；对抗偏向 `frontier` | **若设 `scope: "strict"` 且条目填了 `tiers`，必须同时覆盖 `strong` 与 `frontier`**（或留空 `tiers`），否则升级对抗实测时无可用条目；多席异构补位条目请留空 `useWhen` |
+| `verifyPool` | `dev-verify` 独立干净上下文实测验真（**1 席**） | 目标档位 `standard`；UI/视觉与 CLI/API 可用 `modelProfiles.strengths`/`avoid` 或 `useWhen` 分流，视觉核对避开纯文本模型 | 留空沿用 `agent-subagent` 路由与自省；推荐 `scope: "prefer"` |
+| `reviewPool` | `dev-review` 常规独立视角审查（默认 **1 席**，按需多席拆分，与作者异构）与对抗实测破防（**2 席**，跨家族异构） | 常规目标档位 `strong`；对抗目标档位 `frontier` | 多席异构补位条目请留空 `useWhen`，避免在对抗实测时因互斥 `useWhen` 全部排除导致 `strict` 池无可用条目 |
 
 - **配置顺序与动态建议**：
   1. 若要在候选池使用外部执行器，必须先在 `agent-subagent` 的 `subagentCommands` 中保存该 `key`（跨插件 `valueRef` 只读上游已保存配置，不读草稿），并执行 `agent-subagent` 的 `apply` 使其运行态命令包生效。
   2. 可用 `aw plugin config suggestions <source/dev-workflow> verifyPool.candidates --platform <target> --json` 与 `reviewPool.candidates` 查询推荐组合（缺省 `--dep` 仅探测 `native`，查询外部执行器须补传 `--dep executor=<key>`）。
   3. 保存后必须运行 `aw plugin config apply <source/dev-workflow>`，AW 才会通过 `agent-subagent` 的 `candidate-pool` 片段提供方重新渲染 `dev-verify` 与 `dev-review` 的物化正文。
-- **不归本插件配置的路由**：常规切片编码/调试委派沿用 `agent-subagent`（`routingMode`、`budgetProfile`、`defaultPool`、`native`）；平行扇出（`swarmPool`）与多方案竞争（`arenaPool`、`arenaJudgePool`）在依赖插件 `agent-orchestrate` 中配置。
+- **不归本插件配置的路由**：常规切片编码/调试委派沿用 `agent-subagent`（`routingMode`、`budgetProfile`、`modelProfiles`、`defaultPool`、`native`）；平行扇出（`swarmPool`）与多方案竞争（`arenaPool`、`arenaJudgePool`）在依赖插件 `agent-orchestrate` 中配置。
 
 ## `verify-*`、`agent-subagent` 与工作区安全边界
 
@@ -54,5 +54,5 @@
 | 配置 `verifyPool` / `reviewPool` 时外部执行器 `key` 校验不通过 | 跨插件 `valueRef` 找不到上游已保存 `key` | 先查 `aw plugin config get <source/agent-subagent> subagentCommands --json`，确认已保存对应 `key`（且非未保存草稿） |
 | 改完 `verifyPool` / `reviewPool` 但审查或验证仍沿用旧路由 | 保存后未 `apply`，或 `agent-subagent` 未同步 | 执行 `aw plugin config apply <source/dev-workflow>`；若片段渲染报错，先同步 `agent-subagent` |
 | 候选池配了外部执行器却始终只走宿主原生 | 基座开启全局禁外发，或修改候选池后尚未 `apply` | 检查 `aw plugin config get <source/agent-subagent> routingMode --json` 是否为 `"native-only"`，并确认已执行 `aw plugin config apply <source/dev-workflow>` |
-| `dev-review` 升级对抗实测时无可用候选 | `reviewPool.scope: "strict"` 且条目 `tiers` 未覆盖 `frontier`（或全部条目填了互斥 `useWhen`） | 放宽为 `"prefer"`，或补充覆盖 `frontier` 且留空 `useWhen` 的异构候选 |
+| `dev-review` 升级对抗实测时无可用候选 | `reviewPool.scope: "strict"` 且全部条目填了互斥 `useWhen`（或对应执行器不可用） | 放宽为 `"prefer"`，或补充留空 `useWhen` 的异构候选 |
 | 日常对话未自动触发 `dev-workflow` / `dev-design` / `dev-implement` / `dev-retro`，或找不到 `dev-backlog` | 主流程、复盘与资产维护入口按设计关闭了模型隐式调用，且本插件不设独立 `dev-backlog` | 提示用户显式调用（如 `$dev-workflow`、`$dev-workflow 整理 backlog`、`$dev-retro` 或 `/dev-workflow:dev-design`） |

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import test from 'node:test';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -10,8 +11,9 @@ import { suggest } from './config-suggestions.mjs';
 
 const request = { schemaVersion: 2, kind: 'scalar', provider: 'executor-models', profile: 'generic', platform: 'generic',
   dependencyValues: {}, providerConfigValues: {}, cwd: process.cwd() };
+const boundRequest = { ...request, provider: 'executor-effort' };
 const effortRequest = { ...request, kind: 'set', provider: 'executor-efforts' };
-const objectRequest = { ...request, kind: 'object', provider: 'executor-model-profile', targets: ['model', 'efforts'] };
+const objectRequest = { ...request, kind: 'object', provider: 'executor-model-profile', targets: ['model', 'minEffort', 'maxEffort'] };
 const frame = (models, extra) => ({ protocolVersion: 8, type: 'introspection', status: 'supported',
   environment: { status: 'available' }, models, ...extra });
 const native = (platform, overrides = {}) => ({ ...objectRequest, profile: platform, platform, ...overrides });
@@ -26,7 +28,8 @@ function recommendations(response) {
   for (const row of rows) {
     for (const hint of row.recommendedHints ?? []) {
       assert.ok(!Object.hasOwn(result, hint), 'Each hint recommends exactly one leaf');
-      result[hint] = [row.set?.model, row.set?.efforts];
+      assert.equal(row.set?.minEffort, row.set?.maxEffort);
+      result[hint] = [row.set?.model, row.set?.minEffort];
     }
   }
   return result;
@@ -69,19 +72,127 @@ test('native model suggestions keep valid overlay rows but do not let incomplete
   assert.equal(first.status, 'ok');
   assert.deepEqual(first.items.map(({ value, source }) => [value, source]), [['dynamic', 'dynamic'], ['overlay', 'dynamic']]);
   const result = await suggest({ ...draft, providerConfigValues: { native: { models: [
-    {}, { id: 'overlay', description: 'local specialty' }, { id: 'overlay', description: 'duplicate' },
+    {}, { id: 'overlay', reason: 'local quota' }, { id: 'overlay', reason: 'duplicate' },
     { id: 'manual', default: true, efforts: ['high'], defaultEffort: 'high' }, { id: 'second-default', default: true },
-    { id: ' ' }, { id: 'bad-description', description: 'x'.repeat(513) }, { id: 'bad-effort', efforts: ['low'], defaultEffort: 'high' },
+    { id: ' ' }, { id: 'bad-reason', reason: 'x'.repeat(257) }, { id: 'bad-effort', efforts: ['low'], defaultEffort: 'high' },
     { id: 'bad-default', default: 'yes' }, { id: 'bad-efforts', efforts: ['high', 'high'] }, { id: 'bad-shape', other: true },
   ] } } }, options);
   assert.equal(result.status, 'ok');
   assert.deepEqual(result.items.map(({ value, source }) => [value, source]), [
     ['dynamic', 'merged'], ['overlay', 'merged'], ['manual', 'configured'], ['second-default', 'configured'], ['bad-effort', 'configured'],
   ]);
-  assert.match(result.items[1].description, /local specialty/);
+  assert.match(result.items[1].description, /from backend/);
+  assert.match(result.items[1].description, /local quota/);
   assert.equal(result.items[2].recommended, true);
   assert.equal(result.items[3].recommended, undefined);
   assert.deepEqual(result.diagnostics.map(({ code }) => code), ['introspectionDefaultEffortUnsupported', 'introspectionMultipleDefaultModels']);
+});
+
+test('suggestions keep explicitly profiled legacy models available alongside current models', async () => {
+  const opts = { env: {}, probe: () => frame([
+    { id: 'current', isDefault: true },
+    { id: 'pinned', description: 'Legacy model' },
+    { id: 'retired', description: 'Legacy model' },
+  ]) };
+  const result = await suggest({ ...request, profile: 'codex', platform: 'codex',
+    providerConfigValues: { modelProfiles: [{ id: 'pinned', tiers: ['fast'] }] } }, opts);
+  assert.deepEqual(result.items.map(({ value }) => value), ['current', 'pinned']);
+});
+
+test('explicit effort lookups find folded legacy models and legacy-only probes still supply choices', async () => {
+  const old = { id: 'old', description: 'Previous generation', efforts: ['medium', 'high'] };
+  const mixed = { env: {}, probe: () => frame([{ id: 'current' }, old], { supportedEfforts: ['low'] }) };
+  for (const [input, dependency] of [[boundRequest, 'model'], [effortRequest, 'id']]) {
+    const result = await suggest({ ...input, platform: 'codex', profile: 'codex', dependencyValues: { [dependency]: 'old' } }, mixed);
+    assert.deepEqual(result.items.map(({ value }) => value), old.efforts);
+  }
+  const legacy = { env: {}, probe: () => frame([old]) };
+  const models = await suggest({ ...request, platform: 'codex', profile: 'codex' }, legacy);
+  assert.deepEqual(models.items.map(({ value }) => value), ['old']);
+  assert.deepEqual(recommendations(await suggest(native('codex'), legacy)).standard, ['old', 'medium']);
+});
+
+test('Antigravity wildcard lookups include folded families alongside current models', async () => {
+  const opts = { env: {}, probe: () => frame([{ id: 'new' },
+    { id: 'old-high', description: 'Legacy' }, { id: 'old-low', description: 'Previous generation' }]) };
+  for (const [input, dependency] of [[boundRequest, 'model'], [effortRequest, 'id']]) {
+    const result = await suggest({ ...input, platform: 'antigravity', profile: 'antigravity',
+      dependencyValues: { [dependency]: 'OLD-*' } }, opts);
+    assert.equal(result.status, 'ok');
+    assert.deepEqual(result.items.map(({ value }) => value), ['low', 'high']);
+    assert.ok(result.items.every(({ recommended }) => Boolean(recommended) === (input.kind === 'set')));
+  }
+});
+
+test('incomplete profile drafts cannot displace healthy models or earlier valid profiles', async () => {
+  const opts = { env: {}, probe: () => frame([{ id: 'm', efforts: ['low', 'high'] }]) };
+  const full = Array.from({ length: 64 }, (_, i) => ({ id: 'other' + i }));
+  const high = { id: 'm', minEffort: 'high' };
+  for (const modelProfiles of [[null], {}, 'bad', [...full, high],
+    [{ ...high, tiers: 'fast' }, {}, { id: 'm', maxEffort: 'low' }, high]]) {
+    const result = await suggest(native('codex', { providerConfigValues: { modelProfiles } }), opts);
+    assert.equal(result.status, 'ok');
+    assert.deepEqual(recommendations(result).fast, ['m', 'low']);
+  }
+  const drafts = [null, { id: 'm', tiers: [] }, high, { id: 'm', maxEffort: 'low' }];
+  const result = await suggest(native('codex', { providerConfigValues: { modelProfiles: drafts } }), opts);
+  assert.deepEqual(recommendations(result).fast, ['m', 'high']);
+});
+
+test('object recommendations respect profile floors for live, configured and fallback menus', async () => {
+  const model = { id: 'sonnet', efforts: ['low', 'medium', 'high'], defaultEffort: 'low' };
+  const modelProfiles = [{ id: '*', minEffort: 'high' }];
+  for (const platform of ['codex', 'claude', 'opencode']) {
+    for (const override of [true, false]) {
+      const providerConfigValues = { modelProfiles, ...(override && { native: { modelsPolicy: 'override', models: [model] } }) };
+      const result = await suggest(native(platform, { providerConfigValues }), { env: {}, probe: override ? assert.fail : () => frame([model]) });
+      const expected = Array(4).fill(['sonnet', 'high']);
+      if (platform === 'claude' && !override) expected[0] = ['sonnet', undefined];
+      assert.deepEqual(Object.values(recommendations(result)), expected);
+      assert.ok(result.items[1].children.items.some((item) => item.set?.minEffort === 'low' && !item.recommendedHints));
+    }
+  }
+  const offline = await suggest(native('claude', { providerConfigValues: { modelProfiles } }),
+    { env: {}, probe: () => frame([]) });
+  assert.deepEqual(recommendations(offline).standard, ['sonnet', 'high']);
+});
+
+test('bounded Claude fast keeps the baseline and quality Codex only locks ultra on explicit bounds', async () => {
+  const choices = (platform, id, efforts, bounds) => suggest(native(platform, {
+    providerConfigValues: { budgetProfile: 'quality', modelProfiles: [{ id, ...bounds }] },
+  }), { env: {}, probe: () => frame([{ id, efforts }]) });
+  const floor = { minEffort: 'medium' };
+  const claude = await choices('claude', 'haiku', ['low', 'medium', 'high'], floor);
+  assert.deepEqual(recommendations(claude).fast, ['haiku', undefined]);
+  const baseline = claude.items[1].children.items.find((item) => item.recommendedHints?.includes('fast'));
+  assert.deepEqual(baseline.unset, ['minEffort', 'maxEffort']);
+  const menu = ['xhigh', 'ultra', 'medium', 'low'];
+  const codex = await choices('codex', 'm', menu, floor);
+  assert.deepEqual(recommendations(codex).frontier, ['m', 'xhigh']);
+  assert.ok(codex.items[1].children.items.some((item) => item.set?.minEffort === 'ultra' && !item.recommendedHints));
+  const onlyUltra = await choices('codex', 'm', ['low', 'ultra'], { minEffort: 'high' });
+  assert.deepEqual(recommendations(onlyUltra).frontier, ['m', undefined]);
+  const explicit = await choices('codex', 'm', menu, { maxEffort: 'ULTRA' });
+  assert.deepEqual(recommendations(explicit).frontier, ['m', 'ultra']);
+});
+
+test('Antigravity recommendations use bounded family tiers and scalar hints do not recommend the whole menu', async () => {
+  const models = ['low', 'high', 'xhigh'].map((level) => ({ id: 'gemini-a-' + level, efforts: [] }));
+  const opts = { env: {}, probe: () => frame(models) };
+  const providerConfigValues = { modelProfiles: [{ id: 'gemini-a-*', minEffort: 'high', maxEffort: 'high' }] };
+  const stricter = await suggest(native('antigravity', { providerConfigValues: { modelProfiles: [
+    { id: 'gemini-a-*', minEffort: 'high' }, { id: 'gemini-a-xhigh', minEffort: 'xhigh' },
+  ] } }), opts);
+  assert.deepEqual(recommendations(stricter).fast, ['gemini-a-high', undefined]);
+  for (const description of ['Current', 'Legacy']) {
+    const choices = await suggest(native('antigravity', { providerConfigValues }),
+      { env: {}, probe: () => frame(models.map((model) => ({ ...model, description }))) });
+    assert.deepEqual(Object.values(recommendations(choices)), Array(4).fill(['gemini-a-high', undefined]));
+  }
+  const scalar = await suggest({ ...boundRequest, platform: 'antigravity', profile: 'antigravity',
+    dependencyValues: { model: 'gemini-a-*' } }, opts);
+  assert.deepEqual(scalar.items.map((item) => item.value), ['low', 'high', 'xhigh']);
+  assert.ok(scalar.items.every((item) => !item.recommended));
 });
 
 test('native suggestions fall back to the static model directory when the probe reports no support', async () => {
@@ -94,13 +205,13 @@ test('native suggestions fall back to the static model directory when the probe 
   assert.deepEqual(result.items.map(({ value, source }) => [value, source]), [['manual', 'configured'], ['unknown', 'configured']]);
   assert.deepEqual(result.diagnostics.map(({ code }) => code), ['introspectionUnsupported']);
   assert.equal(result.items[0].recommended, true);
-  assert.deepEqual((await suggest({ ...input, kind: 'set', provider: 'executor-efforts', dependencyValues: { model: 'manual' } }, opts)).items,
+  assert.deepEqual((await suggest({ ...input, kind: 'set', provider: 'executor-efforts', dependencyValues: { id: 'manual' } }, opts)).items,
     [{ value: 'low', source: 'configured', title: 'low' }, { value: 'high', source: 'configured', title: 'high', recommended: true }]);
   const profiles = await suggest({ ...input, kind: 'object', provider: 'executor-model-profile', targets: objectRequest.targets }, opts);
   assert.equal(profiles.status, 'ok');
   assert.deepEqual(recommendations(profiles), {
-    fast: ['manual', ['low']], standard: ['manual', ['low']],
-    strong: ['manual', ['high']], frontier: ['manual', ['high']],
+    fast: ['manual', 'low'], standard: ['manual', 'low'],
+    strong: ['manual', 'high'], frontier: ['manual', 'high'],
   });
   for (const profile of ['common', 'generic']) {
     const result = await suggest({ ...request, profile, platform: 'codex', providerConfigValues: { native: { models: [{ id: 'manual' }] } } }, { env: {}, probe: assert.fail });
@@ -108,17 +219,41 @@ test('native suggestions fall back to the static model directory when the probe 
   }
 });
 
+test('scalar candidate bounds and channel effort sets use their selected model and reject mismatched kinds', async () => {
+  const providerConfigValues = { subagentCommands: [{
+    key: 'draft', ...pluginBinding, modelsPolicy: 'override', models: [
+      { id: 'other', default: true, efforts: ['low'] },
+      { id: 'm', efforts: ['high', 'persistent'], defaultEffort: 'high' },
+    ],
+  }] };
+  const opts = { env: {}, probe: assert.fail };
+  const expected = [
+    { value: 'high', title: 'high', source: 'configured', recommended: true },
+    { value: 'persistent', title: 'persistent', source: 'configured' },
+  ];
+  for (const field of ['minEffort', 'maxEffort']) {
+    const bound = { ...boundRequest, providerConfigValues,
+      fieldPath: ['reviewPool', 'candidates', 0, field], dependencyValues: { executor: 'draft', model: 'm' } };
+    assert.deepEqual((await suggest(bound, opts)).items, expected);
+    assert.equal((await suggest({ ...bound, kind: 'set' }, opts)).status, 'no-probe');
+  }
+  const channel = { ...effortRequest, providerConfigValues,
+    fieldPath: ['subagentCommands', 0, 'models', 1, 'efforts'], dependencyValues: { id: 'm' } };
+  assert.deepEqual((await suggest(channel, opts)).items, expected);
+});
+
 test('model and set-effort suggestions use the same unsaved executor and its static override', async () => {
   const draft = { ...request, dependencyValues: { executor: 'draft', model: 'm' }, providerConfigValues: { subagentCommands: [
-    { key: 'draft', ...pluginBinding, modelsPolicy: 'override', models: [{ id: 'm', default: true, description: 'Local', efforts: ['high'] }] },
+    { key: 'draft', ...pluginBinding, modelsPolicy: 'override', models: [{ id: 'm', default: true, reason: 'Local', efforts: ['high'] }] },
   ] } };
   const opts = { env: {}, probe: assert.fail };
   assert.deepEqual((await suggest(draft, opts)).items, [{ value: 'm', title: 'm', description: 'Local Reasoning efforts: high.',
     source: 'configured', recommended: true }]);
-  assert.deepEqual((await suggest({ ...draft, kind: 'set', provider: 'executor-efforts' }, opts)).items, [{ value: 'high', title: 'high', source: 'configured' }]);
+  const channel = { ...draft, kind: 'set', provider: 'executor-efforts', fieldPath: ['subagentCommands', 0, 'models', 0, 'efforts'], dependencyValues: { id: 'm' } };
+  assert.deepEqual((await suggest(channel, opts)).items, [{ value: 'high', title: 'high', source: 'configured' }]);
   assert.equal((await suggest({ ...draft, providerConfigValues: {} }, opts)).status, 'unavailable');
   // scalar kind for executor-efforts is rejected cleanly
-  assert.equal((await suggest({ ...draft, kind: 'scalar', provider: 'executor-efforts' }, opts)).status, 'no-probe');
+  assert.equal((await suggest({ ...channel, kind: 'scalar' }, opts)).status, 'no-probe');
 });
 
 test('saveable multiple defaults warn while structurally invalid catalogs fail all suggestion providers', async () => {
@@ -130,6 +265,7 @@ test('saveable multiple defaults warn while structurally invalid catalogs fail a
   for (const [provider, kind, extra] of [
     ['executor-models', 'scalar', {}],
     ['executor-efforts', 'set', {}],
+    ['executor-effort', 'scalar', {}],
     ['executor-model-profile', 'object', { targets: objectRequest.targets }],
   ]) {
     const result = await suggest({ ...warnedDraft, provider, kind, ...extra }, { env: {}, probe: assert.fail });
@@ -145,6 +281,7 @@ test('saveable multiple defaults warn while structurally invalid catalogs fail a
   for (const [provider, kind, extra] of [
     ['executor-models', 'scalar', {}],
     ['executor-efforts', 'set', {}],
+    ['executor-effort', 'scalar', {}],
     ['executor-model-profile', 'object', { targets: objectRequest.targets }],
   ]) {
     const result = await suggest({ ...invalidDraft, provider, kind, ...extra }, { env: {}, probe: assert.fail });
@@ -179,7 +316,7 @@ test('effort suggestions use the general menu when the model catalog is empty', 
     protocolVersion: 8, type: 'introspection', status: 'supported', environment: { status: 'available' },
     models: [], supportedEfforts: ['low', 'high'], defaultEffort: 'high',
   }) };
-  const nativeReq = { ...request, profile: 'codex', platform: 'codex', dependencyValues: { model: 'manual' } };
+  const nativeReq = { ...request, profile: 'codex', platform: 'codex', dependencyValues: { id: 'manual' } };
   assert.equal((await suggest(nativeReq, options)).status, 'no-probe');
   assert.deepEqual((await suggest({ ...nativeReq, kind: 'set', provider: 'executor-efforts' }, options)).items, [
     { value: 'low', title: 'low', source: 'dynamic' },
@@ -294,17 +431,17 @@ test('Codex recommends all four canonical hints from the active generation, with
   assert.equal(probes, 1);
   assert.equal(result.schemaVersion, 2);
   assert.equal(result.status, 'ok');
-  assert.deepEqual(result.items[0], { title: '沿用宿主默认', unset: ['model', 'efforts'] });
+  assert.deepEqual(result.items[0], { title: '沿用宿主默认', unset: ['model', 'minEffort', 'maxEffort'] });
   assert.deepEqual(recommendations(result), {
-    fast: ['gpt-new-luna', ['low']],
-    standard: ['gpt-main', ['medium']],
-    strong: ['gpt-main-astra', ['high']],
-    frontier: ['gpt-main-astra', ['xhigh']],
+    fast: ['gpt-new-luna', 'low'],
+    standard: ['gpt-main', 'medium'],
+    strong: ['gpt-main-astra', 'high'],
+    frontier: ['gpt-main-astra', 'xhigh'],
   });
   const strong = result.items.find((item) => item.set?.model === 'gpt-main-astra');
-  assert.deepEqual(strong.children.items[0], { title: '沿用档位预算基线', source: 'dynamic', unset: ['efforts'] });
-  assert.ok(strong.children.items.some((item) => item.set?.efforts?.[0] === 'ultra' && !item.recommendedHints));
-  assert.deepEqual(strong.children.items.filter((item) => item.recommended).map((item) => item.set.efforts), [['xhigh']]);
+  assert.deepEqual(strong.children.items[0], { title: '沿用档位预算基线', source: 'dynamic', unset: ['minEffort', 'maxEffort'] });
+  assert.ok(strong.children.items.some((item) => item.set?.minEffort === 'ultra' && item.set.maxEffort === 'ultra' && !item.recommendedHints));
+  assert.deepEqual(strong.children.items.filter((item) => item.recommended).map((item) => item.set), [{ minEffort: 'xhigh', maxEffort: 'xhigh' }]);
   const renamed = await suggest(native('codex', { hint: 'unknown-hint' }), { env: {}, probe: () => frame([
     { id: 'renamed', description: 'Previous generation', efforts: ['ultra'], defaultEffort: 'ultra', isDefault: true },
   ]) });
@@ -335,11 +472,12 @@ test('Antigravity groups families with adaptive wildcard first child, excludes o
     title: '整个家族（按需自适应）',
     description: '按任务轻重在 low/medium/high/xhigh 变体间自动解析精确模型 ID。',
     source: 'dynamic',
-    set: { model: 'gemini-main-*', efforts: ['low', 'medium', 'high', 'xhigh'] },
+    set: { model: 'gemini-main-*' },
+    unset: ['minEffort', 'maxEffort'],
   });
   assert.deepEqual(
     result.items[1].children.items.slice(1).map((item) => [item.set.model, item.unset]),
-    ['low', 'medium', 'high', 'xhigh'].map((effort) => [`gemini-main-${effort}`, ['efforts']]),
+    ['low', 'medium', 'high', 'xhigh'].map((effort) => [`gemini-main-${effort}`, ['minEffort', 'maxEffort']]),
   );
   const modelOnly = await suggest(native('antigravity', { targets: ['model'] }), opts);
   assert.deepEqual(modelOnly.items[0].unset, ['model']);
@@ -348,21 +486,20 @@ test('Antigravity groups families with adaptive wildcard first child, excludes o
 
   // executor-efforts (kind: set) supports AGY family wildcard modelId
   const familyEfforts = await suggest({
-    ...effortRequest, profile: 'antigravity', platform: 'antigravity', dependencyValues: { model: 'gemini-main-*' },
+    ...effortRequest, profile: 'antigravity', platform: 'antigravity', dependencyValues: { id: 'gemini-main-*' },
   }, opts);
   assert.equal(familyEfforts.status, 'ok');
   assert.deepEqual(familyEfforts.items.map((item) => [item.value, item.recommended]), [
     ['low', true], ['medium', true], ['high', true], ['xhigh', true],
   ]);
-
-
 });
 
 test('external agy ACP suggestions use independent reasoning efforts and a static directory', async (t) => {
   const cwd = await mkdtemp(path.join(await realpath(tmpdir()), 'aw-acp-suggestions-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const trace = path.join(cwd, 'acp.jsonl');
-  const agent = new URL('./fixtures/acp-agent.mjs', import.meta.url).href;
+  const require = createRequire(import.meta.url);
+  const agent = pathToFileURL(require.resolve('./fixtures/acp-agent.mjs')).href;
   await writeFile(path.join(cwd, 'acp'), `import(${JSON.stringify(agent)});`);
   const env = { ...process.env, ACP_TEST_TRACE: trace, ACP_TEST_CASE: '{"agyModels":true}' };
   const input = (req, settings = {}) => ({
@@ -374,7 +511,7 @@ test('external agy ACP suggestions use independent reasoning efforts and a stati
   });
   const models = await suggest(input(request), { env });
   assert.deepEqual(models.items.map(({ value }) => value), ['gemini-flash', 'gemini-4-neon']);
-  const efforts = await suggest(input(effortRequest), { env });
+  const efforts = await suggest(input(boundRequest), { env });
   assert.deepEqual(efforts.items.map(({ value }) => value), ['low', 'medium', 'high', 'xhigh']);
   const staticResult = await suggest(input(request, { acpInspectMode: 'static', models: [{ id: 'local-only' }] }),
     { env: { ...env, ACP_TEST_TRACE: path.join(cwd, 'static.jsonl') } });
@@ -384,8 +521,8 @@ test('external agy ACP suggestions use independent reasoning efforts and a stati
     acpInspectMode: 'static', models: [{ id: 'local-only', efforts: levels, defaultEffort: 'high' }],
   }), { env });
   assert.deepEqual(recommendations(staticProfiles), {
-    fast: ['local-only', ['low']], standard: ['local-only', ['medium']],
-    strong: ['local-only', ['high']], frontier: ['local-only', ['xhigh']],
+    fast: ['local-only', 'low'], standard: ['local-only', 'medium'],
+    strong: ['local-only', 'high'], frontier: ['local-only', 'xhigh'],
   });
   await assert.rejects(readFile(path.join(cwd, 'static.jsonl')), { code: 'ENOENT' });
   const conflict = await suggest(input(request, { acpMode: 'review', permissionMode: 'auto' }), { env });
@@ -400,9 +537,9 @@ test('Claude recommendations use only the online alias directory and share the s
   assert.ok(!result.items.some((item) => item.set?.model === 'fable'));
   assert.deepEqual(recommendations(result), {
     fast: ['haiku', undefined],
-    standard: ['sonnet', ['medium']],
-    strong: ['opus', ['high']],
-    frontier: ['opus', ['xhigh']],
+    standard: ['sonnet', 'medium'],
+    strong: ['opus', 'high'],
+    frontier: ['opus', 'xhigh'],
   });
   const fastSeparate = await suggest(native('claude', { hint: 'fast' }), { env: {}, probe: () => frame([
     { id: 'HAIKU', efforts: ['medium'], defaultEffort: 'medium' },
@@ -418,9 +555,9 @@ test('Claude recommendations use only the online alias directory and share the s
     .map((id) => [id, 'builtin']));
   assert.deepEqual(recommendations(offline), {
     fast: ['haiku', undefined],
-    standard: ['sonnet', ['medium']],
-    strong: ['opus', ['high']],
-    frontier: ['fable', ['xhigh']],
+    standard: ['sonnet', 'medium'],
+    strong: ['opus', 'high'],
+    frontier: ['fable', 'xhigh'],
   });
   assert.equal(offline.items[1].unset, undefined);
   const external = { ...objectRequest, consumer: { name: 'agent-advisor' }, dependencyValues: { executor: 'external' },
@@ -434,7 +571,7 @@ test('Claude recommendations use only the online alias directory and share the s
   assert.deepEqual(mixed.items.slice(1).map((item) => [item.set.model, item.source]), [
     ['haiku', 'configured'], ['manual', 'configured'], ['sonnet', 'builtin'], ['opus', 'builtin'], ['fable', 'builtin'],
   ]);
-  assert.deepEqual(mixed.items[1].unset, ['efforts']);
+  assert.deepEqual(mixed.items[1].unset, ['minEffort', 'maxEffort']);
   assert.equal((await suggest(native('claude'), { env: {}, probe: () => frame([]) })).items[4].set.model, 'fable');
 });
 
@@ -452,14 +589,14 @@ test('a Claude override limits model, effort and profile suggestions to its conf
   const profile = await suggest({ ...objectRequest, ...directory }, options);
   assert.deepEqual(profile.items.slice(1).map((item) => item.set.model), ['first', 'sonnet']);
   assert.deepEqual(recommendations(profile), {
-    fast: ['sonnet', ['medium']],
-    standard: ['sonnet', ['medium']],
-    strong: ['sonnet', ['medium']],
-    frontier: ['sonnet', ['medium']],
+    fast: ['sonnet', 'medium'],
+    standard: ['sonnet', 'medium'],
+    strong: ['sonnet', 'medium'],
+    frontier: ['sonnet', 'medium'],
   });
   assert.equal(profile.message, undefined);
 
-  const efforts = { ...effortRequest, ...directory };
+  const efforts = { ...boundRequest, ...directory };
   assert.deepEqual((await suggest(efforts, options)).items.map((item) => item.value), ['low', 'medium']);
   const excluded = await suggest({ ...efforts, dependencyValues: { ...directory.dependencyValues, model: 'opus' } }, options);
   assert.deepEqual(excluded.items, []);
@@ -472,10 +609,10 @@ test('custom profiles recommend a static default and preserve unknown effort whi
     ] },
   ] } };
   const result = await suggest(req, { env: {}, probe: assert.fail });
-  assert.equal(result.items[0].title, '自动自省/默认');
+  assert.deepEqual(result.items[0], { title: '自动自省/默认', unset: ['model', 'minEffort', 'maxEffort'] });
   assert.equal(result.items[1].unset, undefined);
-  assert.deepEqual(result.items[2].unset, ['efforts']);
-  assert.deepEqual(Object.values(recommendations(result)), Array(4).fill(['preferred', ['high']]));
+  assert.deepEqual(result.items[2].unset, ['minEffort', 'maxEffort']);
+  assert.deepEqual(Object.values(recommendations(result)), Array(4).fill(['preferred', 'high']));
   const agy = native('antigravity', { providerConfigValues: { native: { modelsPolicy: 'override', models: [
     { id: 'gemini-orchestrator', default: true, efforts: [] }, { id: 'normal', efforts: [] },
   ] } } });
@@ -497,14 +634,14 @@ test('set effort and scalar model suggestions distinguish unsupported, inherited
     { id: 'blocked-*', routingScope: 'disabled' },
   ];
   const req = { ...effortRequest, profile: 'codex', platform: 'codex', providerConfigValues: { native: { models: nativeRules } } };
-  const select = (model) => ({ ...req, dependencyValues: { model } });
+  const select = (id) => ({ ...req, dependencyValues: { id } });
   assert.equal((await suggest(select('none'), opts)).status, 'not-applicable');
   assert.deepEqual((await suggest(select('own'), opts)).items.map((item) => item.value), ['medium']);
   assert.deepEqual((await suggest(select('inherited'), opts)).items.map((item) => item.value), ['high']);
   assert.equal((await suggest(select('inherited'), { env: {}, probe: () => frame(models) })).status, 'no-probe');
   assert.equal((await suggest(select('inherited'), { env: {}, probe: () => { throw new Error('fixture failure'); } })).status, 'unavailable');
   assert.equal((await suggest({ ...effortRequest, profile: 'antigravity', platform: 'antigravity' }, { env: {}, probe: assert.fail })).status, 'not-applicable');
-  assert.equal((await suggest({ ...effortRequest, profile: 'claude', platform: 'claude', dependencyValues: { model: 'sonnet' } },
+  assert.equal((await suggest({ ...effortRequest, profile: 'claude', platform: 'claude', dependencyValues: { id: 'sonnet' } },
     { env: {}, probe: () => undefined })).items.every((item) => item.source === 'builtin'), true);
 
   // disabled models filtered out; explicit-only visible with tag and never recommended; wildcard suggestions in models[].id
@@ -536,14 +673,14 @@ test('large directories remain within the item limits without discarding an elig
   assert.equal(result.items.length, 128);
   const model = result.items.find((item) => item.set?.model === 'last');
   assert.equal(model.children.items.length, 32);
-  assert.deepEqual(Object.values(recommendations(result)), Array(4).fill(['last', ['effort-63']]));
+  assert.deepEqual(Object.values(recommendations(result)), Array(4).fill(['last', 'effort-63']));
   // An executor-wide menu is compact in Adapter v8, but each object-profile
   // model expands that same menu, potentially exceeding AW's byte limit.
   const menu = Array.from({ length: 128 }, (_, i) => `effort-${i}-${'x'.repeat(230)}`);
   const expanded = await suggest(native('codex'), { env: {}, probe: () => frame(
     models.map(({ id, isDefault }) => ({ id, isDefault })), { supportedEfforts: menu, defaultEffort: menu.at(-1) }) });
   assert.ok(Buffer.byteLength(JSON.stringify(expanded)) <= 1024 * 1024);
-  assert.deepEqual(Object.values(recommendations(expanded)), Array(4).fill(['last', [menu.at(-1)]]));
+  assert.deepEqual(Object.values(recommendations(expanded)), Array(4).fill(['last', menu.at(-1)]));
 });
 
 test('sanitizes incomplete draft rows in external subagentCommands[].models[] during TUI editing', async () => {
@@ -568,7 +705,7 @@ test('offline Claude built-in alias fallback respects disabled and explicit-only
     models: [
       { id: 'opus', routingScope: 'disabled' },
       { id: 'son*', routingScope: 'disabled' },
-      { id: 'fable*', routingScope: 'explicit-only', description: 'Manual only' },
+      { id: 'fable*', routingScope: 'explicit-only', reason: 'Manual only' },
     ],
   };
   const scalarRes = await suggest({
@@ -583,6 +720,7 @@ test('offline Claude built-in alias fallback respects disabled and explicit-only
   const fableScalar = scalarRes.items.find((item) => item.value === 'fable');
   assert.ok(fableScalar);
   assert.match(fableScalar.description, /\[explicit-only\]/);
+  assert.match(fableScalar.description, /Manual only/);
   assert.equal(fableScalar.recommended, undefined);
 
   const profileRes = await suggest({
@@ -659,7 +797,7 @@ test('new native platforms recommend the available budget strength for each tier
     const model = { id: 'example', isDefault: true, efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'low' };
     const result = await suggest(native(platform), { env: {}, probe: () => frame([model]) });
     assert.deepEqual(recommendations(result), {
-      fast: ['example', ['low']], standard: ['example', ['medium']], strong: ['example', ['high']], frontier: ['example', ['xhigh']],
+      fast: ['example', 'low'], standard: ['example', 'medium'], strong: ['example', 'high'], frontier: ['example', 'xhigh'],
     });
   }
 });

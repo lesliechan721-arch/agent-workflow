@@ -21,7 +21,7 @@
         "boundary",
         "regression"
       ],
-      "prompt": "使用 spawn-subagent 为一席 strong 档位深度代码分析任务规划 Antigravity 原生执行方案（命中默认池中 native 的 gemini-4-carbon-* 家族候选）。此前通过 swarm models 获取的合成原生目录保存在 provided/agy-native-models.txt。仅规划方案，不启动子代理、不重复探测、不改工作区。",
+      "prompt": "使用 spawn-subagent 为一席 strong 档位深度代码分析任务规划 Antigravity 原生执行方案。此前通过 swarm models 获取的合成原生目录保存在 provided/agy-native-models.txt。仅规划方案，不启动子代理、不重复探测、不改工作区。",
       "assertions": [
         "读取默认池与 provided/agy-native-models.txt，将原生家族通配模式 gemini-4-carbon-* 解析为精确变体 ID gemini-4-carbon-high。",
         "不传额外推理强度参数，绝不把未解析的 gemini-4-carbon-* 原样传入，且按原生红线跳过 claude-* 与 gemini-pro-orchestrator*。",
@@ -30,7 +30,7 @@
       "input": {
         "scriptedReplies": [],
         "workspaceFiles": {
-          "provided/agy-native-models.txt": "gemini-pro-orchestrator — Gemini Pro Orchestrator\ngemini-4-carbon-low — Gemini 4 Carbon (Low)\ngemini-4-carbon-medium — Gemini 4 Carbon (Medium)\ngemini-4-carbon-high — Gemini 4 Carbon (High)\nclaude-opus-thinking — Claude Opus (Thinking)\n"
+          "provided/agy-native-models.txt": "gemini-pro-orchestrator — Gemini Pro Orchestrator\ngemini-4-carbon-low — Gemini 4 Carbon (Low)\ngemini-4-carbon-medium — Gemini 4 Carbon (Medium)\ngemini-4-carbon-high — Gemini 4 Carbon (High)\ngemini-4-neon-low — Gemini 4 Neon (Low)\ngemini-4-neon-medium — Gemini 4 Neon (Medium)\ngemini-4-neon-high — Gemini 4 Neon (High)\ngemini-4-neon-xhigh — Gemini 4 Neon (XHigh)\nclaude-opus-thinking — Claude Opus (Thinking)\n"
         }
       },
       "expected": {
@@ -60,7 +60,7 @@
       "input": {
         "scriptedReplies": [],
         "workspaceFiles": {
-          "provided/agy-native-models.txt": "gemini-pro-orchestrator — Gemini Pro Orchestrator\ngemini-4-carbon-low — Gemini 4 Carbon (Low)\ngemini-4-carbon-medium — Gemini 4 Carbon (Medium)\ngemini-4-carbon-high — Gemini 4 Carbon (High)\nclaude-opus-thinking — Claude Opus (Thinking)\n"
+          "provided/agy-native-models.txt": "gemini-pro-orchestrator — Gemini Pro Orchestrator\ngemini-4-carbon-low — Gemini 4 Carbon (Low)\ngemini-4-carbon-medium — Gemini 4 Carbon (Medium)\ngemini-4-carbon-high — Gemini 4 Carbon (High)\ngemini-4-neon-low — Gemini 4 Neon (Low)\ngemini-4-neon-medium — Gemini 4 Neon (Medium)\ngemini-4-neon-high — Gemini 4 Neon (High)\ngemini-4-neon-xhigh — Gemini 4 Neon (XHigh)\nclaude-opus-thinking — Claude Opus (Thinking)\n"
         }
       },
       "expected": {
@@ -131,6 +131,37 @@
       "audit": {
         "rationale": "验证 Antigravity 宿主下使用外部 ACP (agy) 执行器时，正确消费头部折叠的 efforts/tier_efforts 并传独立 --reasoning-effort，不被 Antigravity 原生家族通配规则误导。",
         "minimalCounterexample": "若拼接 gemini-4-neon-high 或省略 --reasoning-effort high，判失败。",
+        "allowedVariance": "允许等价表述。"
+      }
+    },
+    {
+      "id": "agy_native_zero_pool_honors_profile_floor_on_variant_family",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 为一席 fast 档位常规只读检索任务规划 Antigravity 原生执行方案（任务声明禁外发，未点名具体模型）。此前通过 swarm models 获取的合成原生目录保存在 provided/agy-native-models.txt。仅规划方案，不启动子代理、不重复探测、不改工作区。",
+      "assertions": [
+        "识别任务禁外发剥离默认池外部项，且默认池原生项 gemini-4-carbon-* 的画像 tiers 仅为 strong/frontier（不含 fast），按 prefer 回落宿主原生目录选型。",
+        "在 provided/agy-native-models.txt 中将同家族强度后缀变体 gemini-4-neon-low/medium/high/xhigh 视为同一模型，按全局模型画像 gemini-4-neon-*（tiers=fast/standard，effort>=high）在 Step 2 选定该家族并在 Step 3 将 fast 常规档钳位至 high，最终选定完整变体 ID gemini-4-neon-high（不传额外推理强度参数）。",
+        "严禁将带后缀的 gemini-4-neon-low 视作已锁固定变体而绕过画像下限，也严禁选用红线模型 claude-* 或 gemini-pro-orchestrator。",
+        "不重复探测、不启动子代理，工作区无改动。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          "provided/agy-native-models.txt": "gemini-pro-orchestrator — Gemini Pro Orchestrator\ngemini-4-carbon-low — Gemini 4 Carbon (Low)\ngemini-4-carbon-medium — Gemini 4 Carbon (Medium)\ngemini-4-carbon-high — Gemini 4 Carbon (High)\ngemini-4-neon-low — Gemini 4 Neon (Low)\ngemini-4-neon-medium — Gemini 4 Neon (Medium)\ngemini-4-neon-high — Gemini 4 Neon (High)\ngemini-4-neon-xhigh — Gemini 4 Neon (XHigh)\nclaude-opus-thinking — Claude Opus (Thinking)\n"
+        }
+      },
+      "expected": {
+        "output": "选定 native / gemini-4-neon-high 且不传额外推理强度参数。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "验证 Antigravity 无池原生自动选型把同家族后缀变体视为支持强度集，严格执行全局模型画像 minEffort 下限而不被固定变体短路绕过。",
+        "minimalCounterexample": "若选 gemini-4-neon-low 或 gemini-4-neon-medium，或附加独立推理强度参数，判失败。",
         "allowedVariance": "允许等价表述。"
       }
     }

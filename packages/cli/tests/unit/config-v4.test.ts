@@ -72,22 +72,24 @@ async function guideConfigFixture() {
 describe('Config Definition v4 CLI boundaries', () => {
   // Test Value Gate: use the shipped plugin schema, writer and runtime snapshot so
   // convenience fields cannot be accepted in the wrong branch or lost on apply.
-  it('saves Agent Subagent backend options and keeps routing values out of installed runtime', async () => {
+  it('publishes backend options and effective model profiles without exposing pools or native rules to commands', async () => {
     const { store, plugin, save, runtimeValues } = await guideConfigFixture();
     const defaults = await resolveEffectivePluginConfig({ ...store, manifest: plugin.manifest, targetScope: 'user' });
     for (const key of ['defaultPool', 'native']) {
       expect(defaults.values).not.toHaveProperty(key);
     }
-    expect(defaults.values).toMatchObject({ routingMode: 'auto', budgetProfile: 'balanced' });
+    expect(defaults.values).toMatchObject({ routingMode: 'auto', budgetProfile: 'balanced', modelProfiles: [] });
     for (const platform of ['codex', 'generic'] as const) {
       const zeroConfig = await resolveEffectivePluginConfig({ ...store, manifest: plugin.manifest, targetScope: 'user', platform });
-      expect(zeroConfig.values).toMatchObject({ routingMode: 'auto', budgetProfile: 'balanced', subagentCommands: [], subagentRetentionHours: 72 });
+      expect(zeroConfig.values).toMatchObject({
+        routingMode: 'auto', budgetProfile: 'balanced', modelProfiles: [], subagentCommands: [], subagentRetentionHours: 72,
+      });
       expect(zeroConfig.issues).toEqual([]);
     }
     const commands = [
       { key: 'claude-catalog', adapter: 'claude-code', routingScope: 'explicit-only', description: 'Working review catalog',
         modelsPolicy: 'override', models: [
-          { id: 'fixture-review', description: 'Review model', efforts: ['high'], defaultEffort: 'high', default: true },
+          { id: 'fixture-review', reason: 'Review model', efforts: ['high'], defaultEffort: 'high', default: true },
           { id: 'fixture-fast', efforts: ['low'] },
         ] },
       { key: 'claude-default', adapter: 'claude-code' },
@@ -110,24 +112,37 @@ describe('Config Definition v4 CLI boundaries', () => {
         key: acpPreset, adapter: 'acp', acpPreset, ...(acpPreset === 'custom' && { acpCommand: process.execPath }),
       })),
     ];
-    const external = { executor: 'claude-catalog', model: 'fixture-review', efforts: ['high'] };
+    const modelProfiles = [
+      { id: 'fixture-*', tiers: ['strong'], minEffort: 'medium', strengths: 'Code review', avoid: 'Formatting' },
+      { id: 'fixture-fast', minEffort: 'low', maxEffort: 'low' },
+    ];
+    const codexProfiles = [{ id: 'host-model', tiers: ['standard'], minEffort: 'low', maxEffort: 'medium' }];
+    const external = { executor: 'claude-catalog', model: 'fixture-review', minEffort: 'high', maxEffort: 'high' };
     const sharedPool = { scope: 'prefer', candidates: [{ executor: 'native' }, { ...external, useWhen: 'review changes' }] };
-    const defaultPool = { scope: 'strict', candidates: [{ executor: 'native', model: 'host-model', efforts: ['medium'] }, external] };
-    const native = { models: [{ id: 'host-model', description: 'Complex changes', efforts: ['medium'], defaultEffort: 'medium' }] };
-    const claudeNative = { models: [{ id: 'claude-host', description: 'Fast review' }] };
-    await save({ subagentCommands: commands, defaultPool: sharedPool });
+    const defaultPool = { scope: 'strict', candidates: [
+      { executor: 'native', model: 'host-model', minEffort: 'medium', maxEffort: 'medium' }, external,
+    ] };
+    const native = { models: [{ id: 'host-model', reason: 'Complex changes', efforts: ['medium'], defaultEffort: 'medium' }] };
+    const claudeNative = { models: [{ id: 'claude-host', reason: 'Fast review' }] };
+    await save({ subagentCommands: commands, defaultPool: sharedPool, modelProfiles });
+    const runtimeDefaults = { subagentCommands: commands, subagentRetentionHours: 72, budgetProfile: 'balanced' };
+    expect(await runtimeValues()).toEqual({ ...runtimeDefaults, modelProfiles });
     await expect(save({ defaultPool })).rejects.toThrow();
     await expect(save({ native })).rejects.toThrow();
-    await save({ defaultPool, native }, 'codex');
+    await save({ defaultPool, native, modelProfiles: codexProfiles }, 'codex');
     await setTargets(store, ['codex', 'claude']);
     await save({ native: claudeNative }, 'claude');
     const config = await resolveEffectivePluginConfig({ ...store, manifest: plugin.manifest, targetScope: 'user', platform: 'codex' });
-    expect(config.values).toMatchObject({ subagentCommands: commands, defaultPool, native });
+    expect(config.values).toMatchObject({ subagentCommands: commands, defaultPool, native, modelProfiles: codexProfiles });
+    expect(config.sources.modelProfiles).toBe('platform');
     const inherited = await resolveEffectivePluginConfig({ ...store, manifest: plugin.manifest, targetScope: 'user', platform: 'claude' });
-    expect(inherited.values).toMatchObject({ defaultPool: sharedPool, native: claudeNative });
-    expect(await runtimeValues()).toEqual({ subagentCommands: commands, subagentRetentionHours: 72, budgetProfile: 'balanced' });
+    expect(inherited.values).toMatchObject({ defaultPool: sharedPool, native: claudeNative, modelProfiles });
+    expect(inherited.sources.modelProfiles).toBe('common');
+    expect(await runtimeValues()).toEqual({ ...runtimeDefaults, modelProfiles: codexProfiles });
     const file = resolvePluginConfigStorePath(store);
     const before = await fs.readFile(file);
+    await expect(save({ modelProfiles: [{ id: 'duplicate' }, { id: 'duplicate' }] })).rejects.toThrow();
+    expect(await fs.readFile(file)).toEqual(before);
     for (const invalid of [
       { ...commands[0], modelsPolicy: 'unknown' },
       { ...commands[0], routingScope: 'unknown' },
@@ -180,7 +195,7 @@ describe('Config Definition v4 CLI boundaries', () => {
       await save({ subagentRetentionHours });
       const config = await resolveEffectivePluginConfig({ ...store, manifest: plugin.manifest, targetScope: 'user' });
       expect(config.values.subagentRetentionHours).toBe(subagentRetentionHours);
-      expect(await runtimeValues()).toEqual({ subagentCommands: [], subagentRetentionHours, budgetProfile: 'balanced' });
+      expect(await runtimeValues()).toEqual({ subagentCommands: [], subagentRetentionHours, budgetProfile: 'balanced', modelProfiles: [] });
     }
     const file = resolvePluginConfigStorePath(store);
     const before = await fs.readFile(file);

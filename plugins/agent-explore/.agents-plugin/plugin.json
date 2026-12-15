@@ -69,7 +69,7 @@
       "explorePool": {
         "type": "object",
         "title": "探索候选池",
-        "description": "可选。留空沿用 agent-subagent 基座策略与自省选型（固定偏向 fast 档位，按检索复杂度自适应推理强度）；配置后须明确边界（推荐 strict 仅限池内 / prefer 部分定制）并填入至少 1 条候选。",
+        "description": "可选。留空沿用 agent-subagent 基座策略与自省选型（目标档位为 fast，按检索复杂度自适应推理强度）；配置后须明确边界（推荐 strict 仅限池内 / prefer 部分定制）并填入至少 1 条候选。",
         "properties": {
           "scope": {
             "$ref": "agent-subagent#/config/definitions/poolScopeStrict"
@@ -77,7 +77,7 @@
           "candidates": {
             "type": "array",
             "title": "候选列表",
-            "description": "优先按 tiers 与适用条件匹配，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
+            "description": "优先按适用条件和模型专长匹配，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
             "required": true,
             "items": {
               "$ref": "agent-subagent#/config/definitions/candidateEntry",
@@ -136,8 +136,8 @@
       "params": {
         "poolKey": "explorePool",
         "lead": "选定执行方案",
-        "defaultGuidance": "偏向 `fast`",
-        "effortGuidance": "常规检索定位偏轻，跨多源高歧义或冲突核对偏重",
+        "targetTier": "fast",
+        "effortGuidance": "常规大范围检索保持基线；跨多源高歧义或冲突核对偏重",
         "roleSuffix": "无需跨模型异构",
         "noneEnding": "。"
       }
@@ -148,20 +148,16 @@
       "capabilities": [
         "aw.plugin-config.v5",
         "aw.plugin-config-array.v1",
-        "aw.plugin-config-set.v1",
-        "aw.plugin-config-set-suggestions.v1",
         "aw.plugin-config-value-ref.v1",
         "aw.plugin-config-cross-plugin-value-ref.v1",
         "aw.plugin-config-summary.v1",
         "aw.plugin-config-summary.v2",
         "aw.plugin-config-summary.v3",
-        "aw.plugin-config-summary.v4",
         "aw.plugin-config-suggestions.v2",
         "aw.plugin-config-nested-object-variants.v1",
         "aw.plugin-config-nested-object-suggestions.v1",
         "aw.plugin-config-platform-only.v2",
         "aw.plugin-config-platform-only.v3",
-        "aw.plugin-config-platform-only.v4",
         "aw.plugin-config-clears-on-change.v1",
         "aw.plugin-config-ref-override.v1",
         "aw.plugin-config-cross-plugin-ref.v1",

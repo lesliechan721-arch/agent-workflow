@@ -4,7 +4,9 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
+  escapeTableText,
   formatCodeValue,
+  formatEffortBoundsCell,
   projectPoolForPlatform,
   renderCandidatePoolFragment,
   renderCandidateTable,
@@ -24,56 +26,34 @@ const managedCapabilities = (platform, scope = 'project', managedCommands = true
   },
 });
 
-test('renderCandidatePoolFragment handles none, prefer, strict, effortGuidance, and conditional fallback tier', () => {
+test('renderCandidatePoolFragment always names the target tier and guides only unlocked efforts', () => {
   const exploreParams = {
     poolKey: 'explorePool',
     lead: '选定执行方案',
-    defaultGuidance: '偏向 `fast`',
+    targetTier: 'fast',
     effortGuidance: '常规检索定位偏轻，跨多源高歧义或冲突核对偏重',
     roleSuffix: '无需跨模型异构',
     noneEnding: '。',
   };
+  const render = (pool) => renderCandidatePoolFragment({ allowExternal: true, pool, params: exploreParams });
+  const noneText = render();
+  assert.match(noneText, /目标档位：`fast`/u);
+  assert.match(noneText, /轻重微调：常规检索定位偏轻/u);
+  assert.ok(noneText.endsWith('无需跨模型异构）。'));
 
-  // No pool configured
-  const noneText = renderCandidatePoolFragment({ allowExternal: true, pool: undefined, params: exploreParams });
-  assert.equal(noneText, '通过 `spawn-subagent` 选定执行方案（偏向 `fast`；无需跨模型异构）。');
-
-  // Strict single locked external candidate with single effort: no 目标档位, YES 回落档位
-  const strictLocked = renderCandidatePoolFragment({
-    allowExternal: true,
-    pool: { scope: 'strict', candidates: [{ executor: 'codex-fast', model: 'gpt-6-luna', efforts: ['low'] }] },
-    params: exploreParams,
-  });
-  assert.match(strictLocked, /`scope: strict`，仅限池内；无需跨模型异构/u);
-  assert.doesNotMatch(strictLocked, /目标档位：/u);
-  assert.doesNotMatch(strictLocked, /多选强度：/u);
-  assert.match(strictLocked, /回落档位：偏向 `fast`（仅因禁外发或全局仅原生剥离池内外部项回落时生效）。/u);
-
-  // Strict single locked native candidate with single effort: neither 目标档位 nor 回落档位
-  const strictNativeLocked = renderCandidatePoolFragment({
-    allowExternal: true,
-    pool: { scope: 'strict', candidates: [{ executor: 'native', model: 'gemini-4-hydrogen-low', efforts: ['low'] }] },
-    params: exploreParams,
-  });
-  assert.doesNotMatch(strictNativeLocked, /目标档位：/u);
-  assert.doesNotMatch(strictNativeLocked, /回落档位：/u);
-
-  // Strict external candidate with multi-effort: effortGuidance + 回落档位, no 目标档位
-  const strictMulti = renderCandidatePoolFragment({
-    allowExternal: true,
-    pool: { scope: 'strict', candidates: [{ executor: 'codex-fast', model: 'gpt-6-luna', efforts: ['low', 'high', 'max'] }] },
-    params: exploreParams,
-  });
-  assert.doesNotMatch(strictMulti, /目标档位：/u);
-  assert.match(strictMulti, /多选强度：常规检索定位偏轻，跨多源高歧义或冲突核对偏重。/u);
-  assert.match(strictMulti, /回落档位：偏向 `fast`/u);
+  for (const executor of ['native', 'codex-fast']) {
+    const locked = render({ scope: 'strict', candidates: [{ executor, model: 'fixed', minEffort: 'low', maxEffort: 'low' }] });
+    assert.match(locked, /`scope: strict`，仅限池内；无需跨模型异构/u);
+    assert.match(locked, /目标档位：`fast`/u);
+    assert.doesNotMatch(locked, /偏向|轻重微调|回落档位/u);
+  }
 
   // Capability-driven external projection: allowExternal keeps mixed strict pools; offline strips external and downgrades strict -> prefer
   const mixed = {
     scope: 'strict',
     candidates: [
-      { executor: 'codex-fast', model: 'gpt-6-luna', efforts: ['low', 'high'] },
-      { executor: 'native', model: 'gemini-4-hydrogen-*', tiers: ['fast', 'standard'], efforts: ['low', 'medium'] },
+      { executor: 'codex-fast', model: 'gpt-6-luna', minEffort: 'low', maxEffort: 'high' },
+      { executor: 'native', model: 'gemini-4-hydrogen-*', maxEffort: 'medium' },
     ],
   };
   const localProjected = projectPoolForPlatform(mixed, { allowExternal: true });
@@ -99,23 +79,146 @@ test('renderCandidatePoolFragment handles none, prefer, strict, effortGuidance, 
   const offlineText = renderCandidatePoolFragment({ allowExternal: false, pool: mixed, params: exploreParams });
   assert.match(offlineText, /`scope: prefer`/u);
   assert.doesNotMatch(offlineText, /codex-fast/u);
-  assert.match(offlineText, /目标档位：偏向 `fast`。多选强度：/u);
+  assert.match(offlineText, /目标档位：`fast`。轻重微调：常规检索定位偏轻/u);
+});
+
+test('renderFragments rejects inverted standard bounds, preserves custom levels and projects native bounds offline', () => {
+  const render = (candidates, managed = true) => renderFragments({
+    schemaVersion: 1,
+    platform: 'generic',
+    platformCapabilities: managedCapabilities('generic', 'project', managed),
+    requests: [{
+      id: 'swarm', provider: 'candidate-pool',
+      params: { poolKey: 'swarmPool', lead: '派发', targetTier: 'standard' },
+      configValues: { swarmPool: { scope: 'strict', candidates } },
+    }],
+  }).fragments.swarm.text;
+  assert.throws(() => render([{ minEffort: 'xhigh', maxEffort: 'low' }]), /minEffort.*maxEffort/u);
+  assert.throws(() => render([
+    { executor: 'external', minEffort: 'high', maxEffort: 'low' },
+  ], false), /minEffort.*maxEffort/u);
+  assert.throws(() => render([
+    { executor: 'external' }, { minEffort: 'max', maxEffort: 'minimal' },
+  ], false), /candidates\[1\].*minEffort.*maxEffort/u);
+  const text = render([
+    { minEffort: 'high' }, { maxEffort: 'xhigh' }, { minEffort: 'persistent', maxEffort: 'low' },
+    { minEffort: 'high', maxEffort: 'high' }, {},
+  ], false);
+  assert.match(text, /`>=high`/u);
+  assert.match(text, /`<=xhigh`/u);
+  assert.match(text, /`persistent\.\.low`/u);
+  assert.match(text, /\| 4 \| `native` \| — \| `high` \|/u);
+  assert.match(text, /\| 5 \| `native` \| — \| — \|/u);
+  assert.match(text, /轻重微调/u);
 });
 
 test('renderCandidateTable escapes unsafe tokens and table separators safely', () => {
   assert.equal(formatCodeValue('codex'), '`codex`');
   assert.equal(formatCodeValue('bad|model`name'), '`"bad\\u007cmodel\\u0060name"`');
   const table = renderCandidateTable([
-    { executor: 'codex', model: 'gpt-6.2-sol', tiers: ['strong'], efforts: ['high', 'xhigh'], useWhen: 'locks | <retries>' },
+    { executor: 'codex', model: 'gpt-6.2-sol', minEffort: 'high', maxEffort: 'xhigh', useWhen: 'locks | <retries>' },
   ]);
-  assert.match(table, /\| # \| executor \| model \| tiers \| efforts \| useWhen \|/u);
-  assert.match(table, /\| 1 \| `codex` \| `gpt-6\.2-sol` \| `strong` \| `high`, `xhigh` \| locks &#124; &lt;retries&gt; \|/u);
+  assert.match(table, /\| # \| executor \| model \| effort \| useWhen \|/u);
+  assert.match(table, /\| 1 \| `codex` \| `gpt-6\.2-sol` \| `high\.\.xhigh` \| locks &#124; &lt;retries&gt; \|/u);
 
   const noEffortsTable = renderCandidateTable([
     { executor: 'native', model: 'gemini-4-hydrogen-low' },
   ]);
   assert.equal(noEffortsTable.split('\n')[0], '| # | executor | model |');
   assert.equal(noEffortsTable.split('\n')[2], '| 1 | `native` | `gemini-4-hydrogen-low` |');
+});
+
+test('escapeTableText strips ANSI/OSC/control characters while preserving newline-to-space and table escapes', () => {
+  assert.equal(escapeTableText('\x1b[31mRED\x1b[0m'), 'RED');
+  assert.equal(escapeTableText('\x1b]8;;https://evil.example\x07CLICK\x1b]8;;\x07'), 'CLICK');
+  assert.equal(
+    escapeTableText('A\u202EB\u0000C\u2028D\u2029E\nF|G`<H>&\\I'),
+    'ABCDE F&#124;G&#96;&lt;H&gt;&amp;&#92;I',
+  );
+  assert.equal(escapeTableText('\x1b[31m\n\x1b[0m'), '');
+
+  const controlOnlyTable = renderCandidateTable([
+    { executor: 'native', model: 'm1', useWhen: '\x1b[31m\n\x1b[0m' },
+  ]);
+  assert.equal(controlOnlyTable.split('\n')[0], '| # | executor | model |');
+  assert.equal(
+    projectPoolForPlatform({ scope: 'prefer', candidates: [{ executor: 'native', useWhen: '\x1b[31m\x1b[0m' }] }, { allowExternal: false }),
+    undefined,
+  );
+});
+
+test('normalizes whitespace/case effort bounds and omits effort guidance only for strict single-locked pools', () => {
+  const params = {
+    poolKey: 'explorePool',
+    lead: '选定探索方案',
+    targetTier: 'fast',
+    effortGuidance: '常规检索定位偏轻，跨多源高歧义或冲突核对偏重',
+  };
+
+  // Whitespace-only bounds count as unbounded: omit effort column, fold bare native, keep effort guidance.
+  const blankStrict = renderCandidatePoolFragment({
+    allowExternal: true,
+    pool: { scope: 'strict', candidates: [{ executor: 'codex', model: 'gpt-6-luna', minEffort: '   ', maxEffort: '   ' }] },
+    params,
+  });
+  assert.doesNotMatch(blankStrict, /\| effort \|/u);
+  assert.match(blankStrict, /轻重微调：常规检索定位偏轻/u);
+  assert.equal(
+    projectPoolForPlatform({ scope: 'prefer', candidates: [{ executor: 'native', minEffort: '   ', maxEffort: '   ' }] }, { allowExternal: false }),
+    undefined,
+  );
+
+  // Padded or mixed-case standard tokens collapse to canonical lowercase lock and omit guidance in strict pools.
+  for (const [minEffort, maxEffort, expectedCell] of [
+    [' medium ', 'medium', '`medium`'],
+    ['HIGH', 'high', '`high`'],
+    ['RAPID', 'RAPID', '`RAPID`'],
+  ]) {
+    assert.equal(formatEffortBoundsCell({ minEffort, maxEffort }), expectedCell);
+    const strictLocked = renderCandidatePoolFragment({
+      allowExternal: true,
+      pool: { scope: 'strict', candidates: [{ executor: 'codex', model: 'gpt-6-luna', minEffort, maxEffort }] },
+      params,
+    });
+    assert.ok(strictLocked.includes(`| 1 | \`codex\` | \`gpt-6-luna\` | ${expectedCell} |`), expectedCell);
+    assert.doesNotMatch(strictLocked, /轻重微调/u, expectedCell);
+  }
+
+  // Custom non-standard tokens remain case-sensitive: rapid != RAPID is not locked.
+  assert.equal(formatEffortBoundsCell({ minEffort: 'rapid', maxEffort: 'RAPID' }), '`rapid..RAPID`');
+  const customCaseStrict = renderCandidatePoolFragment({
+    allowExternal: true,
+    pool: { scope: 'strict', candidates: [{ executor: 'codex', model: 'gpt-6-luna', minEffort: 'rapid', maxEffort: 'RAPID' }] },
+    params,
+  });
+  assert.ok(customCaseStrict.includes('| `rapid..RAPID` |'));
+  assert.match(customCaseStrict, /轻重微调：常规检索定位偏轻/u);
+
+  // scope: prefer pools (including strict pools downgraded offline) must always keep effort guidance for fallback seats.
+  const preferLocked = renderCandidatePoolFragment({
+    allowExternal: true,
+    pool: {
+      scope: 'prefer',
+      candidates: [{ executor: 'codex', model: 'gpt-6-luna', minEffort: 'medium', maxEffort: 'medium', useWhen: '仅限 SQL 查询' }],
+    },
+    params,
+  });
+  assert.match(preferLocked, /`scope: prefer`/u);
+  assert.match(preferLocked, /轻重微调：常规检索定位偏轻/u);
+
+  const downgradedLocked = renderCandidatePoolFragment({
+    allowExternal: false,
+    pool: {
+      scope: 'strict',
+      candidates: [
+        { executor: 'codex', model: 'gpt-6-luna', minEffort: 'medium', maxEffort: 'medium' },
+        { executor: 'native', model: 'local-m', minEffort: 'high', maxEffort: 'high' },
+      ],
+    },
+    params,
+  });
+  assert.match(downgradedLocked, /`scope: prefer`/u);
+  assert.match(downgradedLocked, /轻重微调：常规检索定位偏轻/u);
 });
 
 test('render-fragments CLI contract processes batch requests, gates external pools by skill.managed-commands, and rejects invalid requests', async () => {
@@ -136,8 +239,8 @@ test('render-fragments CLI contract processes batch requests, gates external poo
           reviewPool: {
             scope: 'strict',
             candidates: [
-              { executor: 'codex', model: 'gpt-6.2-astra', tiers: ['frontier'], efforts: ['high', 'xhigh'] },
-              { executor: 'native', model: 'local-fallback', tiers: ['frontier'], efforts: ['high'] },
+              { executor: 'codex', model: 'gpt-6.2-astra', minEffort: 'high', maxEffort: 'xhigh' },
+              { executor: 'native', model: 'local-fallback', minEffort: 'high', maxEffort: 'high' },
             ],
           },
         },
@@ -145,7 +248,7 @@ test('render-fragments CLI contract processes batch requests, gates external poo
           poolKey: 'reviewPool',
           listPrefix: '2. ',
           lead: '并行启动 **2 席**对抗者',
-          defaultGuidance: '偏向 `frontier`',
+          targetTier: 'frontier',
           effortGuidance: '单边界常规破防偏轻，高危并发破防偏重',
           roleSuffix: '默认中性执行角色',
           indent: 3,
@@ -155,7 +258,14 @@ test('render-fragments CLI contract processes batch requests, gates external poo
     ],
   };
 
+  const [slot] = request.requests;
+  for (const targetTier of [undefined, 'unknown', ['fast']]) {
+    assert.throws(() => renderFragments({
+      ...request, requests: [{ ...slot, params: { ...slot.params, targetTier } }],
+    }), /params\.targetTier/u);
+  }
   const direct = renderFragments(request);
+  assert.match(direct.fragments[slot.id].text, /目标档位：`frontier`。轻重微调：单边界常规破防偏轻/u);
   assert.equal(direct.schemaVersion, 1);
   assert.deepEqual(Object.keys(direct.fragments), ['review-adversarial']);
   assert.match(direct.fragments['review-adversarial'].text, /^2\. 通过 `spawn-subagent`/u);
@@ -213,15 +323,64 @@ test('render-fragments CLI contract processes batch requests, gates external poo
   assert.throws(
     () => renderFragments({
       ...request,
-      requests: [{ id: 'bad-opt', provider: 'candidate-pool', configValues: {}, params: { poolKey: 'p', lead: 'L', defaultGuidance: 'G', effortGuidance: '' } }],
+      requests: [{ id: 'bad-opt', provider: 'candidate-pool', configValues: {}, params: { poolKey: 'p', lead: 'L', targetTier: 'standard', effortGuidance: '' } }],
     }),
     /params\.effortGuidance must be a non-empty string/u,
   );
   assert.throws(
     () => renderFragments({
       ...request,
-      requests: [{ id: 'bad-type', provider: 'candidate-pool', configValues: {}, params: { poolKey: 'p', lead: 'L', defaultGuidance: 'G', roleSuffix: 123 } }],
+      requests: [{ id: 'bad-type', provider: 'candidate-pool', configValues: {}, params: { poolKey: 'p', lead: 'L', targetTier: 'standard', roleSuffix: 123 } }],
     }),
     /params\.roleSuffix must be a non-empty string/u,
   );
+});
+
+test('preserves backend standard effort casing from suggestion through pool rendering to run precheck', async () => {
+  assert.equal(formatEffortBoundsCell({ minEffort: 'HIGH', maxEffort: 'HIGH' }), '`HIGH`');
+  assert.equal(formatEffortBoundsCell({ minEffort: 'HIGH' }), '`>=HIGH`');
+  assert.equal(formatEffortBoundsCell({ maxEffort: 'HIGH' }), '`<=HIGH`');
+  assert.equal(formatEffortBoundsCell({ minEffort: 'LOW', maxEffort: 'HIGH' }), '`LOW..HIGH`');
+
+  const { suggest } = await import('./config-suggestions.mjs');
+  const { selectExecution } = await import('../commands/scripts/runtime/plan.mjs');
+  const executor = {
+    key: 'upper-static',
+    adapter: 'codex',
+    modelsPolicy: 'override',
+    models: [{ id: 'm-upper', efforts: ['HIGH'] }],
+  };
+  const suggestion = await suggest({
+    schemaVersion: 2,
+    kind: 'object',
+    provider: 'executor-model-profile',
+    targets: ['model', 'minEffort', 'maxEffort'],
+    profile: 'codex',
+    platform: 'codex',
+    cwd: process.cwd(),
+    providerConfigValues: { subagentCommands: [executor] },
+    dependencyValues: { executor: 'upper-static' },
+  }, { env: {}, probe: assert.fail });
+  const modelItem = suggestion.items.find((item) => item.set?.model === 'm-upper');
+  const lockItem = modelItem?.children?.items?.find((item) => item.set?.minEffort === 'HIGH');
+  assert.deepEqual(lockItem?.set, { minEffort: 'HIGH', maxEffort: 'HIGH' });
+
+  const fragment = renderCandidatePoolFragment({
+    allowExternal: true,
+    pool: {
+      scope: 'strict',
+      candidates: [{ executor: 'upper-static', model: 'm-upper', ...lockItem.set }],
+    },
+    params: { poolKey: 'explorePool', lead: '探索池：', targetTier: 'fast', effortGuidance: '常规基线' },
+  });
+  const renderedEffort = fragment.match(/\| 1 \| `upper-static` \| `m-upper` \| `([^`]+)` \|/u)?.[1];
+  assert.equal(renderedEffort, 'HIGH');
+  assert.doesNotMatch(fragment, /轻重微调/u);
+
+  const selected = selectExecution({
+    installedIdentity: { platform: 'codex', pluginName: 'agent-subagent' },
+    resourceRoot: '/tmp/aw-resource-root',
+    values: { subagentCommands: [executor] },
+  }, { executor: 'upper-static', model: 'm-upper', reasoningEffort: renderedEffort });
+  assert.equal(selected.execution.reasoningEffort, 'HIGH');
 });

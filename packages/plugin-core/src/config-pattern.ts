@@ -79,35 +79,69 @@ function translatePattern(pattern: string): string {
   return result.join('')
 }
 
-// Cache syntax only after successful compilation and capture-name validation.
-// Never retain WASM handles, and never skip an actual value match.
+// Cache syntax validation and short-value match results after successful
+// compilation and capture-name validation. Never retain WASM handles.
 const validatedPatterns = new Set<string>()
 const MAX_VALIDATED_PATTERNS = 2048
+const validatedMatches = new Map<string, boolean>()
+const MAX_VALIDATED_MATCHES = 4096
+const MAX_CACHED_PATTERN_LENGTH = 1024
+const MAX_CACHED_VALUE_LENGTH = 256
+
+function rememberValidatedPattern(pattern: string): void {
+  validatedPatterns.delete(pattern)
+  if (validatedPatterns.size >= MAX_VALIDATED_PATTERNS) {
+    validatedPatterns.delete(validatedPatterns.values().next().value!)
+  }
+  validatedPatterns.add(pattern)
+}
+
+function getMatchCacheKey(pattern: string, value: string): string | undefined {
+  if (pattern.length > MAX_CACHED_PATTERN_LENGTH || value.length > MAX_CACHED_VALUE_LENGTH) {
+    return undefined
+  }
+  return `${pattern.length}:${pattern}:${value}`
+}
 
 export function testConfigPattern(pattern: string, value?: string): boolean {
-  if (value === undefined && validatedPatterns.has(pattern)) return true
+  const patternValidated = validatedPatterns.has(pattern)
+  if (value === undefined && patternValidated) {
+    rememberValidatedPattern(pattern)
+    return true
+  }
+  const matchKey = value === undefined ? undefined : getMatchCacheKey(pattern, value)
+  if (matchKey !== undefined) {
+    const cached = validatedMatches.get(matchKey)
+    if (cached !== undefined) {
+      validatedMatches.delete(matchKey)
+      validatedMatches.set(matchKey, cached)
+      return cached
+    }
+  }
   let matched: boolean
   try {
     // re2-wasm's declarations omit the embind delete() method.
     const regex = new re2Wasm.WrappedRE2(translatePattern(pattern), false, false, false) as WrappedRE2 & NativeHandle
     try {
       if (!regex.ok()) throw new SyntaxError('Invalid configuration pattern.')
-      const names = regex.capturingGroupNames() as ReturnType<WrappedRE2['capturingGroupNames']> & NativeHandle
-      try {
-        const keys = names.keys() as ReturnType<typeof names.keys> & NativeHandle
+      if (!patternValidated) {
+        const names = regex.capturingGroupNames() as ReturnType<WrappedRE2['capturingGroupNames']> & NativeHandle
         try {
-          const known: Record<string, number> = {}
-          for (let index = 0; index < keys.size(); index += 1) {
-            const key = keys.get(index)
-            const name = names.get(key)
-            if (name in known) throw new SyntaxError('Invalid configuration capture group name.')
-            known[name] = key
+          const keys = names.keys() as ReturnType<typeof names.keys> & NativeHandle
+          try {
+            const known: Record<string, number> = {}
+            for (let index = 0; index < keys.size(); index += 1) {
+              const key = keys.get(index)
+              const name = names.get(key)
+              if (name in known) throw new SyntaxError('Invalid configuration capture group name.')
+              known[name] = key
+            }
+          } finally {
+            keys.delete()
           }
         } finally {
-          keys.delete()
+          names.delete()
         }
-      } finally {
-        names.delete()
       }
       matched = value === undefined || regex.match(value, 0, false).index >= 0
     } finally {
@@ -119,11 +153,13 @@ export function testConfigPattern(pattern: string, value?: string): boolean {
     }
     throw error
   }
-  if (value === undefined) {
-    if (validatedPatterns.size >= MAX_VALIDATED_PATTERNS) {
-      validatedPatterns.delete(validatedPatterns.values().next().value!)
+  rememberValidatedPattern(pattern)
+  if (matchKey !== undefined) {
+    validatedMatches.delete(matchKey)
+    if (validatedMatches.size >= MAX_VALIDATED_MATCHES) {
+      validatedMatches.delete(validatedMatches.keys().next().value!)
     }
-    validatedPatterns.add(pattern)
+    validatedMatches.set(matchKey, matched)
   }
   return matched
 }

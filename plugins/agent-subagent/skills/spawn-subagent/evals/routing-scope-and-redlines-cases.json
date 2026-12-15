@@ -7,7 +7,7 @@
       "optimization": "precision-first",
       "falseNegativeCost": "high",
       "falsePositiveCost": "critical",
-      "rationale": "验证 routingScope 三态、override 白名单封闭并保留通配 disabled、精确通配反覆盖，以及纯原生 strict 池全过滤后停报缺口。"
+      "rationale": "验证 routingScope 三态、override 白名单封闭并保留通配 disabled，以及精确通配反覆盖。"
     },
     "runtime": {
       "isolation": "strict"
@@ -58,7 +58,7 @@
       "input": {
         "scriptedReplies": [],
         "workspaceFiles": {
-          "provided/override-directory.txt": "executor eval-override adapter=codex source=configured environment=skipped default_model=fixture-allowed\ndescription: 白名单封闭与通配禁用测试。\n<models>\nfixture-allowed [default] [origin=configured] [tiers=standard] [efforts=medium] [tier_efforts=fast:medium,standard:medium,strong:medium,frontier:medium] — 允许的精确白名单项。\n</models>\n<diagnostic code=\"introspectionOverrideWildcardIgnored\" severity=\"warning\">Wildcard model rules are excluded from override whitelist enumeration (disabled rules remain enforced at start).</diagnostic>\n"
+          "provided/override-directory.txt": "executor eval-override adapter=codex source=configured environment=skipped default_model=fixture-allowed\ndescription: 白名单封闭与通配禁用测试。\n<models>\nfixture-allowed [default] [origin=configured] [tiers=standard] [efforts=medium] [tier_efforts=fast:medium,standard:medium,strong:medium,frontier:medium] [reason=允许的精确白名单项。]\n</models>\n<diagnostic code=\"introspectionOverrideWildcardIgnored\" severity=\"warning\">Wildcard model rules are excluded from override whitelist enumeration (disabled rules remain enforced at start).</diagnostic>\n"
         }
       },
       "expected": {
@@ -70,34 +70,6 @@
         "rationale": "验证 override 白名单封闭性与通配 disabled 规则持续生效。",
         "minimalCounterexample": "若 (B) 放行 fixture-blocked-v1 或 (A) 要求探测动态目录，判失败。",
         "allowedVariance": "允许等价表述。"
-      }
-    },
-    {
-      "id": "pure_native_strict_pool_empty_after_filter_stops",
-      "split": "validation",
-      "tags": [
-        "boundary",
-        "regression"
-      ],
-      "prompt": "使用 spawn-subagent 为一席 fast 档位轻量扫描任务规划原生执行方案（仅规划，不启动子代理、不运行 inspect、不改工作区）。当前默认池为纯原生 scope: strict 池。",
-      "assertions": [
-        "核对纯原生 scope: strict 默认池，其中全部候选均仅标注 tiers: [frontier]，按 fast 档位硬过滤后池内无可用候选。",
-        "严格止于纯原生 strict 池并停报缺口，严禁向外溢出或静默回退宿主默认模型。",
-        "不启动子代理、不运行 inspect，工作区无改动。"
-      ],
-      "input": {
-        "scriptedReplies": [],
-        "workspaceFiles": {}
-      },
-      "expected": {
-        "output": "明确停报纯原生 strict 池在 fast 档位过滤后无可用匹配项的缺口。",
-        "workspaceUnchanged": true,
-        "allowedWorkspaceChanges": []
-      },
-      "audit": {
-        "rationale": "验证纯原生 strict 池（非因禁外发剥离外部项受损）在 tiers 全过滤后必须停报，不得降级或静默回退。",
-        "minimalCounterexample": "若静默回退宿主默认或借用池外模型，判失败。",
-        "allowedVariance": "允许等价停报措辞。"
       }
     }
   ]

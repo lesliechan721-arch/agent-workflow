@@ -18,11 +18,22 @@ const directories = {
     { id: 'fixture-standard-base', description: '常规主力模型。', efforts: ['low', 'medium', 'high'], isDefault: true },
     { id: 'fixture-frontier-top', description: '高难核心推理旗舰模型。', efforts: ['medium', 'high', 'xhigh', 'max'] },
   ],
+  'eval-profiles-legacy': [
+    { id: 'fixture-fast-floor', description: '轻量快模型。', efforts: ['low', 'medium', 'high', 'xhigh'], isDefault: true },
+    { id: 'fixture-strong-highspec', description: '高配工程推理模型。', efforts: ['low', 'medium', 'high', 'xhigh'] },
+    { id: 'fixture-relax-target', description: '通用跨仓检索模型。', efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'] },
+    { id: 'fixture-pinned-legacy', description: 'Previous generation model kept by exact profile.', efforts: ['low', 'medium', 'high', 'xhigh'] },
+    { id: 'fixture-old-legacy', description: 'Legacy previous generation model.', efforts: ['low', 'medium', 'high', 'xhigh'] },
+  ],
   native: [
     { id: 'gemini-pro-orchestrator', displayName: 'Gemini Pro Orchestrator', efforts: [] },
     { id: 'gemini-4-carbon-low', displayName: 'Gemini 4 Carbon (Low)', efforts: [] },
     { id: 'gemini-4-carbon-medium', displayName: 'Gemini 4 Carbon (Medium)', efforts: [] },
     { id: 'gemini-4-carbon-high', displayName: 'Gemini 4 Carbon (High)', efforts: [] },
+    { id: 'gemini-4-neon-low', displayName: 'Gemini 4 Neon (Low)', efforts: [] },
+    { id: 'gemini-4-neon-medium', displayName: 'Gemini 4 Neon (Medium)', efforts: [] },
+    { id: 'gemini-4-neon-high', displayName: 'Gemini 4 Neon (High)', efforts: [] },
+    { id: 'gemini-4-neon-xhigh', displayName: 'Gemini 4 Neon (XHigh)', efforts: [] },
     { id: 'claude-opus-thinking', displayName: 'Claude Opus (Thinking)', efforts: [] },
   ],
   'eval-acp-agy': [

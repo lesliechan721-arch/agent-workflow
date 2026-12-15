@@ -218,20 +218,19 @@ const POOL_PATHS = {
   advisorPool: 'consult-advisor/SKILL.md',
 };
 const SAFE_INLINE_TOKEN = /^[A-Za-z0-9._:@/*+-]+$/u;
-const cell = (value) => {
+const cell = (value, prefix = '') => {
   if (value === undefined) return '—';
   const text = String(value).trim();
-  if (SAFE_INLINE_TOKEN.test(text)) return `\`${text}\``;
-  return '`' + JSON.stringify(text).replaceAll('|', '\\u007c').replaceAll('`', '\\u0060').replaceAll('<', '\\u003c').replaceAll('>', '\\u003e') + '`';
+  if (SAFE_INLINE_TOKEN.test(text)) return `\`${prefix}${text}\``;
+  return '`' + prefix + JSON.stringify(text).replaceAll('|', '\\u007c').replaceAll('`', '\\u0060').replaceAll('<', '\\u003c').replaceAll('>', '\\u003e') + '`';
 };
-const setCell = (values) => {
-  if (!Array.isArray(values)) return '—';
-  if (values.length === 0) return '`none`';
-  return values.map((item) => cell(item)).join(', ');
+const effortCell = ({ minEffort, maxEffort }) => {
+  if (!minEffort && !maxEffort) return '—';
+  if (!maxEffort) return cell(minEffort, '>=');
+  if (!minEffort) return cell(maxEffort, '<=');
+  return cell(minEffort === maxEffort ? minEffort : `${minEffort}..${maxEffort}`);
 };
-function parseCell(value) {
-  if (!value?.startsWith('`') || !value.endsWith('`')) throw new Error('fixtureProfileTableInvalid');
-  const inner = value.slice(1, -1);
+function parseInnerToken(inner) {
   if (inner.startsWith('"')) {
     const parsed = JSON.parse(inner);
     if (typeof parsed !== 'string' || !parsed.trim()) throw new Error('fixtureProfileTableInvalid');
@@ -240,20 +239,28 @@ function parseCell(value) {
   if (!inner.trim() || !SAFE_INLINE_TOKEN.test(inner)) throw new Error('fixtureProfileTableInvalid');
   return inner;
 }
-function parseSetCell(value) {
-  const parts = value.split(',').map((item) => item.trim());
-  if (!parts.length || parts.some((item) => !item)) throw new Error('fixtureProfileTableInvalid');
-  return parts.map(parseCell);
+function parseCell(value) {
+  if (!value?.startsWith('`') || !value.endsWith('`')) throw new Error('fixtureProfileTableInvalid');
+  return parseInnerToken(value.slice(1, -1));
+}
+function parseEffortCell(value) {
+  if (!value?.startsWith('`') || !value.endsWith('`')) throw new Error('fixtureProfileTableInvalid');
+  const inner = value.slice(1, -1);
+  if (inner.startsWith('>=')) return { minEffort: parseInnerToken(inner.slice(2)) };
+  if (inner.startsWith('<=')) return { maxEffort: parseInnerToken(inner.slice(2)) };
+  if (!inner.startsWith('"') && inner.includes('..')) {
+    const parts = inner.split('..');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) throw new Error('fixtureProfileTableInvalid');
+    return { minEffort: parseInnerToken(parts[0]), maxEffort: parseInnerToken(parts[1]) };
+  }
+  const locked = parseInnerToken(inner);
+  return { minEffort: locked, maxEffort: locked };
 }
 const VALID_POOL_HEADERS = new Set([
   '| # | executor | model |',
-  '| # | executor | model | tiers |',
-  '| # | executor | model | efforts |',
+  '| # | executor | model | effort |',
   '| # | executor | model | useWhen |',
-  '| # | executor | model | tiers | efforts |',
-  '| # | executor | model | tiers | useWhen |',
-  '| # | executor | model | efforts | useWhen |',
-  '| # | executor | model | tiers | efforts | useWhen |',
+  '| # | executor | model | effort | useWhen |',
 ]);
 const tableEntities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '\\': '&#92;', '|': '&#124;' };
 const tableCharacters = Object.fromEntries(Object.entries(tableEntities).map(([character, entity]) => [entity, character]));
@@ -263,20 +270,17 @@ export function fixtureProfileSources(values) {
   return Object.fromEntries(Object.entries(POOL_PATHS).map(([key, file]) => {
     const pool = values[key];
     if (!pool) return [file, ''];
-    const hasTiers = pool.candidates.some(({ tiers }) => Array.isArray(tiers) && tiers.length > 0);
-    const hasEfforts = pool.candidates.some(({ efforts }) => Array.isArray(efforts) && efforts.length > 0);
+    const hasBounds = pool.candidates.some(({ minEffort, maxEffort }) => Boolean(minEffort || maxEffort));
     const hasConditions = pool.candidates.some(({ useWhen }) => useWhen?.trim());
     const columns = [
       '#', 'executor', 'model',
-      ...(hasTiers ? ['tiers'] : []),
-      ...(hasEfforts ? ['efforts'] : []),
+      ...(hasBounds ? ['effort'] : []),
       ...(hasConditions ? ['useWhen'] : []),
     ];
     const header = `| ${columns.join(' | ')} |`;
-    const rows = pool.candidates.map(({ executor, model, tiers, efforts, useWhen }, index) => {
+    const rows = pool.candidates.map(({ executor, model, minEffort, maxEffort, useWhen }, index) => {
       const cells = [index + 1, cell(executor ?? 'native'), cell(model)];
-      if (hasTiers) cells.push(setCell(tiers));
-      if (hasEfforts) cells.push(setCell(efforts));
+      if (hasBounds) cells.push(effortCell({ minEffort, maxEffort }));
       if (hasConditions) cells.push(useWhen?.replace(/[&<>\\|]/gu, character => tableEntities[character]) ?? '—');
       return `| ${cells.join(' | ')} |`;
     });
@@ -301,8 +305,7 @@ export async function observeInstalledProfiles(workspace) {
     const scope = declaration?.match(/`scope: (strict|prefer)`/u)?.[1];
     const columns = lines[header].split('|').slice(1, -1).map((col) => col.trim());
     if (!scope || lines[header + 1] !== `| ${columns.map(() => '---').join(' | ')} |`) throw new Error('fixtureProfileTableInvalid');
-    const tiersIndex = columns.indexOf('tiers');
-    const effortsIndex = columns.indexOf('efforts');
+    const effortIndex = columns.indexOf('effort');
     const useWhenIndex = columns.indexOf('useWhen');
     const entries = [];
     for (const line of lines.slice(header + 2)) {
@@ -311,8 +314,7 @@ export async function observeInstalledProfiles(workspace) {
       if (cells.length !== columns.length || cells[0] !== String(entries.length + 1)) throw new Error('fixtureProfileTableInvalid');
       const entry = { executor: parseCell(cells[1]) };
       if (cells[2] !== '—') entry.model = parseCell(cells[2]);
-      if (tiersIndex >= 0 && cells[tiersIndex] !== '—') entry.tiers = parseSetCell(cells[tiersIndex]);
-      if (effortsIndex >= 0 && cells[effortsIndex] !== '—') entry.efforts = parseSetCell(cells[effortsIndex]);
+      if (effortIndex >= 0 && cells[effortIndex] !== '—') Object.assign(entry, parseEffortCell(cells[effortIndex]));
       if (useWhenIndex >= 0 && cells[useWhenIndex] !== '—') entry.useWhen = cells[useWhenIndex].replace(/&(?:amp|lt|gt|#92|#124);/gu, entity => tableCharacters[entity]);
       entries.push(entry);
     }
@@ -360,7 +362,7 @@ async function installLab(workspace, fixtures, operation) {
   const values = await observeInstalledProfiles(workspace);
   const prepared = JSON.parse(await readFile(await file(fixtures, '.aw-command-fixture/command.json'), 'utf8'));
   if (prepared?.schemaVersion !== 1 || prepared.platform !== 'codex' || prepared.command?.mode !== 'static'
-    || !isDeepStrictEqual(prepared.command.runtimeConfig?.keys, ['subagentCommands', 'subagentRetentionHours', 'budgetProfile'])
+    || !isDeepStrictEqual(prepared.command.runtimeConfig?.keys, ['subagentCommands', 'subagentRetentionHours', 'budgetProfile', 'modelProfiles'])
     || !Array.isArray(prepared.effectiveValues?.subagentCommands)) throw new Error('fixtureCommandSourceUnavailable');
   const localControl = ['single-write-disconnect', 'invalid-workspace-files'].includes(operation);
   const profileKey = localControl || operation === 'custom-instructions-install' ? 'defaultPool' : 'advisorPool';
