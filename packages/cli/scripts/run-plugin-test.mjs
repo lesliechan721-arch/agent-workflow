@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { parsePluginTestArgs } from './plugin-test-args.mjs';
+import { parsePluginTestArgs, PLUGIN_TEST_USAGE } from './plugin-test-args.mjs';
 
 const require = createRequire(import.meta.url);
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -30,11 +30,16 @@ export async function runPluginTestCli(args, {
   cwd = cliRoot,
   platformTargets,
   runStep = defaultRunStep,
+  stdout = (text) => process.stdout.write(`${text}\n`),
   stderr = (text) => process.stderr.write(`${text}\n`),
 } = {}) {
   const resolvedPlatformTargets = platformTargets ?? await loadPlatformTargets();
   try {
-    parsePluginTestArgs(args, { platformTargets: resolvedPlatformTargets });
+    const parsed = parsePluginTestArgs(args, { platformTargets: resolvedPlatformTargets });
+    if (parsed.help) {
+      stdout(PLUGIN_TEST_USAGE);
+      return 0;
+    }
   } catch (error) {
     stderr(error instanceof Error ? error.message : String(error));
     return 1;

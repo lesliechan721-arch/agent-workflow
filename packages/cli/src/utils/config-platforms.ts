@@ -61,7 +61,7 @@ export function assertConfigLayerWritable(pluginId: string, manifest: ConfigMani
   if (!platform) throw new ConfigLayerError('configCommonLayerUnavailable', 'This plugin has no common configuration fields.',
     [{ kind: 'manual', message: 'Select an enabled platform with --platform.' }]);
   throw new ConfigLayerError('configPlatformNotEnabled', `The ${platform} configuration layer is unavailable for ${pluginId}.`, [
-    { kind: 'manual', message: 'Check supported targets, enable the target, and review this plugin’s exclusions.' },
+    { kind: 'manual', message: 'Check supported targets, enable the target with "aw target set", and review this plugin’s exclusions.' },
     { kind: 'command', argv: ['aw', 'plugin', 'config', 'reset', pluginId, '--platform', platform],
       reason: 'Clear the saved layer if it is no longer needed.', requiresConfirmation: true },
   ], platform);

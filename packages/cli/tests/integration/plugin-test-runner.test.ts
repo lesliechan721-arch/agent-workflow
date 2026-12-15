@@ -12,6 +12,7 @@ import { bundlePlugins } from '../../scripts/bundle-plugins.js';
 import { runPluginScriptTests } from '../../scripts/test-plugin-scripts.js';
 import * as pluginTestRunner from '../../scripts/test-plugin-scripts.js';
 import { runPluginTestCli } from '../../scripts/run-plugin-test.mjs';
+import { PLUGIN_TEST_USAGE } from '../../scripts/plugin-test-args.mjs';
 import { pluginTestContextGuardUrl } from '../../scripts/plugin-test-context-guard.mjs';
 
 const tempDirs: string[] = [];
@@ -196,6 +197,61 @@ afterEach(async () => {
 });
 
 describe('plugin script test runner', () => {
+  it.each([
+    ['--test-file', 'scripts/reader.test.mjs'],
+    ['--exclude-test-file', 'scripts/sibling.test.mjs'],
+  ])('keeps shared fixtures without running the sibling for %s', async (flag, file) => {
+    const repoRoot = await makeTempRepo();
+    await configureTestManifest({
+      repoRoot, platforms: ['codex'], testEntries: ['./scripts/reader.test.mjs', './scripts/sibling.test.mjs'],
+    });
+    await writeNodeTestFile(repoRoot, 'fixtures/shared-helper.mjs', 'export default 42;');
+    await writeNodeTestFile(repoRoot, 'sibling.test.mjs', `
+      import './fixtures/shared-helper.mjs';
+      throw new Error('unselected sibling ran');
+    `);
+    await writeNodeTestFile(repoRoot, 'reader.test.mjs', `
+      import test from 'node:test';
+      import { readFile } from 'node:fs/promises';
+      test('reads shared fixture', async () => {
+        await readFile(new URL('./fixtures/shared-helper.mjs', import.meta.url));
+      });
+    `);
+    const output = captureOutput();
+    const code = await runPluginScriptTests(['git-commit', '--platform', 'codex', flag, file], { repoRoot, ...output });
+    expect(code, output.readStdout() + output.readStderr()).toBe(0);
+    expect(output.readStdout()).toContain('reads shared fixture');
+  });
+
+  it.each([['--help'], ['git-commit', '--help'], ['-h']])('prints usage without preparing tests for %s', async (...args) => {
+    const output = captureOutput();
+    expect(await runPluginScriptTests(args, output)).toBe(0);
+    expect(output.readStdout()).toContain(PLUGIN_TEST_USAGE);
+    expect(output.readStderr()).toBe('');
+  });
+
+  it('prints usage without compiling for --help', async () => {
+    const output = captureOutput();
+    const runStep = vi.fn(() => 0);
+    expect(await runPluginTestCli(['--help'], { ...output, runStep })).toBe(0);
+    expect(output.readStdout()).toContain(PLUGIN_TEST_USAGE);
+    expect(output.readStderr()).toBe('');
+    expect(runStep).not.toHaveBeenCalled();
+  });
+
+  it('reports unknown options with usage on stderr at both entry points', async () => {
+    const runStep = vi.fn(() => 0);
+    for (const run of [runPluginScriptTests, runPluginTestCli]) {
+      const output = captureOutput();
+      const options = { ...output, runStep };
+      expect(await run(['--unknown'], options)).toBe(1);
+      expect(output.readStderr()).toContain('Unknown option "--unknown".');
+      expect(output.readStderr()).toContain(PLUGIN_TEST_USAGE);
+      expect(output.readStdout()).toBe('');
+    }
+    expect(runStep).not.toHaveBeenCalled();
+  });
+
   it('runs a standalone command plugin once with its bundled command source and no platform', async () => {
     const repoRoot = await makeTempRepo();
     const manifest = await readManifest(repoRoot);

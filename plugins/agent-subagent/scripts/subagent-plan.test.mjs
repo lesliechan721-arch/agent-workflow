@@ -4,14 +4,14 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import test from 'node:test';
 import { adapterDescriptor, pluginBinding, contractId, revision } from './fixtures/managed-adapter.mjs';
-import { guideRuntimeScripts } from './fixtures/guide-runtime-resources.mjs';
+import { guideRuntimeScripts, readBuiltCommandAsset } from './fixtures/guide-runtime-resources.mjs';
 
 import { prepareRun, prepareResume, prepareRecover, executionConfiguration, validateCommandHost } from '../commands/scripts/runtime/runner.mjs';
 import { selectExecution } from '../commands/scripts/runtime/plan.mjs';
 import { executeCommand, parseCommand } from '../commands/scripts/subagent.mjs';
 
 const resourceRoot = path.dirname(guideRuntimeScripts(import.meta.url));
-const defaultInstructions = await fs.readFile(path.join(resourceRoot, 'assets', 'task-instructions.md'), 'utf8');
+const defaultInstructions = await readBuiltCommandAsset(import.meta.url, 'task-instructions.md');
 
 function select(command, request = {}, env = {}) {
   return selectExecution({

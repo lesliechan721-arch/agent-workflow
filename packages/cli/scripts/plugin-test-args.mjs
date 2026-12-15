@@ -9,6 +9,7 @@ export const PLUGIN_TEST_USAGE =
 
 export function parsePluginTestArgs(args, { platformTargets } = {}) {
   const parsed = {
+    help: false,
     all: false,
     scope: 'user',
     platform: 'both',
@@ -22,6 +23,9 @@ export function parsePluginTestArgs(args, { platformTargets } = {}) {
     const arg = args[index];
     if (arg === '--') {
       continue;
+    } else if (arg === '-h' || arg === '--help') {
+      parsed.help = true;
+      return parsed;
     } else if (arg === '--all') {
       parsed.all = true;
     } else if (arg === '--scope') {
@@ -89,7 +93,7 @@ export function parsePluginTestArgs(args, { platformTargets } = {}) {
       }
       parsed.progressMode = value;
     } else if (arg.startsWith('-')) {
-      throw new Error(`Unknown option "${arg}".`);
+      throw new Error(`Unknown option "${arg}".\n${PLUGIN_TEST_USAGE}`);
     } else {
       positional.push(arg);
     }

@@ -22,7 +22,12 @@ describe('configurable plugin platforms', () => {
     expect(classifyResidualConfigLayers({
       common: { profile: 'hidden' }, platforms: { codex: { profile: 'active' }, claude: { profile: 'hidden' }, pi: {} },
     }, layers)).toEqual([{ layer: 'common', fieldCount: 1 }, { layer: 'claude', fieldCount: 1 }]);
-    expect(() => assertConfigLayerWritable(pluginId, manifest, selected, 'claude')).toThrow(expect.objectContaining({ code: 'configPlatformNotEnabled' }));
+    expect(() => assertConfigLayerWritable(pluginId, manifest, selected, 'claude')).toThrow(expect.objectContaining({
+      code: 'configPlatformNotEnabled',
+      nextActions: expect.arrayContaining([
+        expect.objectContaining({ kind: 'manual', message: expect.stringContaining('aw target set') }),
+      ]),
+    }));
     expect(() => assertConfigLayerWritable(pluginId, manifest, selected)).toThrow(expect.objectContaining({ code: 'configCommonLayerUnavailable' }));
   });
 

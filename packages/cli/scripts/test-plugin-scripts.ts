@@ -21,7 +21,7 @@ import { assertSupportedNativeToolProtocol, prepareNativeToolContext, removeNati
 import { readCommandRuntimeConfigReaderSource } from '../src/utils/managed-command-snapshots.js';
 
 import { formatTestWorkers, nodeTestWorkerOptions } from './test-workers.mjs';
-import { parsePluginTestArgs } from './plugin-test-args.mjs';
+import { parsePluginTestArgs, PLUGIN_TEST_USAGE } from './plugin-test-args.mjs';
 import { pluginTestReporterUrl } from './plugin-test-reporter.mjs';
 import { pluginTestContextGuardUrl } from './plugin-test-context-guard.mjs';
 import { preparePluginScriptDirectories } from '../src/utils/plugin-scripts.js';
@@ -72,6 +72,7 @@ export interface PluginTestRunnerOptions {
 }
 
 interface ParsedArgs {
+  help: boolean;
   pluginName?: string;
   all: boolean;
   scope: Scope;
@@ -873,7 +874,7 @@ async function runPreparedPluginSelection(options: {
           nativePrepare: options.nativePrepare,
           scope: parsed.scope,
           ...batch,
-          bundleEntries: entries,
+          bundleEntries: matched,
           testName: parsed.testName,
           testConcurrency: parsed.testConcurrency,
           testShard: parsed.testShard,
@@ -907,6 +908,10 @@ export async function runPluginScriptTests(
   let parsed: ParsedArgs;
   try {
     parsed = parseArgs(args);
+    if (parsed.help) {
+      print(stdout, PLUGIN_TEST_USAGE);
+      return 0;
+    }
     nodeTestWorkerOptions({ env, explicit: parsed.testConcurrency });
   } catch (error) {
     print(stderr, error instanceof Error ? error.message : String(error));
