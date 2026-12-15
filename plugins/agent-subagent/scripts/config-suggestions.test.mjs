@@ -683,7 +683,7 @@ test('large directories remain within the item limits without discarding an elig
   assert.deepEqual(Object.values(recommendations(expanded)), Array(4).fill(['last', menu.at(-1)]));
 });
 
-test('sanitizes incomplete draft rows in external subagentCommands[].models[] during TUI editing', async () => {
+test('sanitizes incomplete draft rows in external subagentCommands[].models[] during draft editing', async () => {
   const res = await suggest({
     ...request,
     profile: 'codex',

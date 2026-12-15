@@ -327,14 +327,21 @@ function parseArgs(argv) {
     }
   }
 
+  const missing = [];
   if (!options.pluginName) {
-    fail('plugin_name is required.');
+    missing.push('plugin_name is required.');
   }
   if (!options.description) {
-    fail('--description is required.');
+    missing.push('--description is required.');
   }
   if (!options.noSkills && !options.skillDescription) {
-    fail('--skill-description is required unless --no-skills is used.');
+    missing.push('--skill-description is required unless --no-skills is used.');
+  }
+  if (missing.length > 0) {
+    for (const message of missing) {
+      console.error(`[ERROR] ${message}`);
+    }
+    process.exit(1);
   }
 
   return options;

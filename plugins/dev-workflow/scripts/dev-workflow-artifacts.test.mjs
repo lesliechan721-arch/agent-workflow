@@ -556,3 +556,149 @@ test('shipped decision ledger accepts implement phase, escapes literal flags, pr
   assert.equal(helpAfterUnknownFlag.status, 0, helpAfterUnknownFlag.stderr);
   assert.match(helpAfterUnknownFlag.stdout, /^Usage:/u);
 });
+
+test('decision-log supports --file <path> and --file=<path> aliases and rejects invalid --file combinations', async (t) => {
+  const scriptSource = testContext
+    ? path.join(root, 'skills/dev-implement/scripts/decision-log.mjs')
+    : path.join(sourceRoot, 'shared/scripts/decision-log.mjs');
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'aw-dev-workflow-ledger-file-flag-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const script = path.join(directory, 'decision-log.mjs');
+  const logSpace = path.join(directory, 'space-decisions.tsv');
+  const logEquals = path.join(directory, 'equals-decisions.tsv');
+  await writeFile(script, await readFile(scriptSource, 'utf8'));
+
+  const runJson = (args) => {
+    const result = spawnSync(process.execPath, [script, ...args, '--json'], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+
+  assert.equal(runJson(['init', '--file', logSpace]).created, true);
+  const appendedSpace = runJson([
+    'append',
+    '--file',
+    logSpace,
+    '--phase=implement',
+    '--decision=use-flag',
+    '--why=alias-test',
+    '--evidence=observed',
+    '--result=ok',
+    '--ts=2026-01-01T00:00:00Z',
+  ]);
+  assert.equal(appendedSpace.file, logSpace);
+  assert.equal(appendedSpace.row.decision, 'use-flag');
+  assert.equal(runJson(['check', '--file', logSpace]).rowCount, 1);
+  assert.deepEqual(runJson(['tail', '--file', logSpace, '--n=1']).rows, [appendedSpace.row]);
+
+  assert.equal(runJson(['init', `--file=${logEquals}`]).created, true);
+  const appendedEquals = runJson([
+    'append',
+    `--file=${logEquals}`,
+    '--phase=compose',
+    '--decision=use-equals',
+    '--why=alias-test',
+    '--evidence=observed',
+    '--result=ok',
+    '--ts=2026-01-01T00:00:01Z',
+  ]);
+  assert.equal(appendedEquals.file, logEquals);
+  assert.equal(appendedEquals.row.decision, 'use-equals');
+  assert.equal(runJson(['check', `--file=${logEquals}`]).rowCount, 1);
+  assert.deepEqual(runJson(['tail', `--file=${logEquals}`, '--n', '1']).rows, [appendedEquals.row]);
+
+  const emptyEqualsText = spawnSync(process.execPath, [script, 'init', '--file='], { encoding: 'utf8' });
+  assert.equal(emptyEqualsText.status, 2);
+  assert.match(emptyEqualsText.stderr, /Flag --file requires a non-empty value\./u);
+  assert.match(emptyEqualsText.stderr, /Usage: node scripts\/decision-log\.mjs init <file> \[--json\]/u);
+
+  const emptyEqualsJson = spawnSync(process.execPath, [script, 'init', '--file=', '--json'], { encoding: 'utf8' });
+  assert.equal(emptyEqualsJson.status, 2);
+  const emptyEqualsPayload = JSON.parse(emptyEqualsJson.stderr);
+  assert.equal(emptyEqualsPayload.ok, false);
+  assert.match(emptyEqualsPayload.error, /Flag --file requires a non-empty value\./u);
+  assert.match(emptyEqualsPayload.usage, /decision-log\.mjs init <file> \[--json\]/u);
+
+  const missingFileValText = spawnSync(process.execPath, [script, 'check', '--file'], { encoding: 'utf8' });
+  assert.equal(missingFileValText.status, 2);
+  assert.match(missingFileValText.stderr, /Flag --file requires a value\./u);
+  assert.match(missingFileValText.stderr, /Usage: node scripts\/decision-log\.mjs check <file> \[--json\]/u);
+
+  const missingFileValJson = spawnSync(process.execPath, [script, 'check', '--file', '--json'], { encoding: 'utf8' });
+  assert.equal(missingFileValJson.status, 2);
+  const missingFileValPayload = JSON.parse(missingFileValJson.stderr);
+  assert.equal(missingFileValPayload.ok, false);
+  assert.match(missingFileValPayload.error, /Flag --file requires a value\./u);
+  assert.match(missingFileValPayload.usage, /decision-log\.mjs check <file> \[--json\]/u);
+
+  const bothText = spawnSync(process.execPath, [script, 'tail', logSpace, '--file', logSpace], { encoding: 'utf8' });
+  assert.equal(bothText.status, 2);
+  assert.match(bothText.stderr, /cannot accept both a positional <file> argument and --file\./u);
+  assert.match(bothText.stderr, /Usage: node scripts\/decision-log\.mjs tail <file> \[--n <count>\] \[--json\]/u);
+
+  const bothJson = spawnSync(process.execPath, [script, 'append', logSpace, `--file=${logEquals}`, '--json'], { encoding: 'utf8' });
+  assert.equal(bothJson.status, 2);
+  const bothPayload = JSON.parse(bothJson.stderr);
+  assert.equal(bothPayload.ok, false);
+  assert.match(bothPayload.error, /cannot accept both a positional <file> argument and --file\./u);
+  assert.match(bothPayload.usage, /decision-log\.mjs append <file>/u);
+
+  // P3 · A3: space-separated --file must reject -h, --help, or any --* token without creating files
+  const workDir = await mkdtemp(path.join(directory, 'isolated-'));
+  for (const badNext of ['--help', '-h', '--phase=impl', '--file=c']) {
+    const res = spawnSync(process.execPath, [script, 'init', '--file', badNext, '--json'], {
+      cwd: workDir,
+      encoding: 'utf8',
+    });
+    assert.equal(res.status, 2, `expected exit 2 for --file ${badNext}, got ${res.status}: ${res.stderr}`);
+    const payload = JSON.parse(res.stderr);
+    assert.equal(payload.ok, false);
+    assert.match(payload.error, /Flag --file requires a value\./u);
+    assert.match(payload.usage, /decision-log\.mjs init <file> \[--json\]/u);
+    assert.deepEqual(await readdir(workDir), [], `unexpected file created for --file ${badNext}`);
+  }
+
+  // P3 · duplicate --file: multiple --file flags must be rejected with exit 2 + usage and create no files
+  for (const dupArgs of [
+    ['init', '--file', 'a', '--file=b', '--json'],
+    ['init', '--file', '  ', '--file', 'd', '--json'],
+    ['init', '--file=a', '--file', 'b', '--json'],
+    ['init', '--file=a', '--file=b', '--json'],
+  ]) {
+    const res = spawnSync(process.execPath, [script, ...dupArgs], {
+      cwd: workDir,
+      encoding: 'utf8',
+    });
+    assert.equal(res.status, 2, `expected exit 2 for ${dupArgs.join(' ')}, got ${res.status}: ${res.stderr}`);
+    const payload = JSON.parse(res.stderr);
+    assert.equal(payload.ok, false);
+    assert.match(payload.error, /Flag --file cannot be specified more than once\./u);
+    assert.match(payload.usage, /decision-log\.mjs init <file> \[--json\]/u);
+    assert.deepEqual(await readdir(workDir), [], `unexpected file created for ${dupArgs.join(' ')}`);
+  }
+
+  // Literal leading-dash filename via --file=<path> works as intended
+  const literalDashRes = spawnSync(process.execPath, [script, 'init', '--file=--literal.tsv', '--json'], {
+    cwd: workDir,
+    encoding: 'utf8',
+  });
+  assert.equal(literalDashRes.status, 0, literalDashRes.stderr);
+  assert.equal(JSON.parse(literalDashRes.stdout).created, true);
+  assert.deepEqual(await readdir(workDir), ['--literal.tsv']);
+
+  // P3 · B2: ordinary text flags preserve literal "--file" as a value (backward compatibility)
+  const compatLog = path.join(directory, 'compat-literal-file.tsv');
+  const compatAppend = runJson([
+    'append',
+    compatLog,
+    '--phase=p',
+    '--decision',
+    '--file',
+    '--why=w',
+    '--evidence=e',
+    '--result=r',
+    '--ts=2026-01-01T00:00:02Z',
+  ]);
+  assert.equal(compatAppend.row.decision, "'--file");
+  assert.equal(runJson(['check', compatLog]).rowCount, 1);
+});

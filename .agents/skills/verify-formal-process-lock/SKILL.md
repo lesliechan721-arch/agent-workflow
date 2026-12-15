@@ -17,7 +17,7 @@ metadata:
   2. **活持有者不被抹除（`LiveHolderNotDeleted`）**：进程持有写锁期间，锁目录存在且其专属 `owner-<token>.json` 记录完整保留、不会被竞争者误删或篡改。
   3. **无活进程永久死锁与无误报释放失败（`NoAbandonedLiveOwnerDeadlock` / `NoSpuriousReleaseError`）**：在无持久磁盘 I/O 故障前提下，全部存活进程离开锁协议后，磁盘上残留的 `owner-<token>.json` 绝不指向任何仍存活且已放弃/结束租约的进程；存活持有者执行 `release()` 时其 `owner-<token>.json` 绝不会意外消失或失配。
   4. **无误删在持锁目录与单 owner 结构不变（`NoIllegalCrossGenDirDeletion` / `SingleOwnerFileAtMost`）**：任何 `rmdir(lockPath)` 都绝不会删掉仍由存活持有者持有的锁目录（持有者主动 `unlink(owner-<token>.json)` 离开临界区后产生的空目录属无主残留，允许任意后续或延迟 `rmdir` 清理），且正常新协议运行下 `lockPath` 内至多只存在 1 个 `owner-<token>.json`。
-- **违约危害**：一旦互斥失守，两个并发 `aw` 写命令可同时修改 `AW_HOME` 强配置/强状态导致数据覆盖或损坏；一旦出现活进程残留 owner 死锁，长驻进程（如 TUI 或持续运行的宿主/测试进程）会令全部后续写命令持续阻塞直至 10 分钟超时失败。
+- **违约危害**：一旦互斥失守，两个并发 `aw` 写命令可同时修改 `AW_HOME` 强配置/强状态导致数据覆盖或损坏；一旦出现活进程残留 owner 死锁，长驻进程（如持续运行的宿主或测试进程）会令全部后续写命令持续阻塞直至 10 分钟超时失败。
 - **前提与跨平台语义**：
   - 协议先在同盘私有暂存目录 `<lockPath>.stage-<token>` 内写入 `owner-<token>.json`，再通过单次原子 `rename(stageDir, lockPath)` 发布——活进程永远不创建空的 `lockPath`；竞争等待期立即清理暂存目录，仅在锁空闲或回收后重建暂存目录发布。
   - 模型对空 `lockPath` 上的 `rename(stageDir, lockPath)` 同时允许“原子替换成功（POSIX）”与“失败进入回收（Windows `MoveFileExW`）”两种非确定性分支，在单次 TLC 检查中同时覆盖 POSIX 与 Windows 目录重命名语义。

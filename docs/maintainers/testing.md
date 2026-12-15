@@ -87,7 +87,7 @@ Windows Job 显式生产资格使用 `pnpm native:windows-job:prepare` 构建当
 
 ## 插件测试与 Native Mode
 
-通用插件测试入口为 `pnpm plugin:test <plugin>`（单插件）或 `pnpm plugin:test --all`（全部插件）。已完成正式 build 后可使用 `pnpm plugin:test:built` 及相同参数直接运行已有产物，不重复编译；日常入口仍先编译。本仓维护官方插件时优先使用 `pnpm plugin:test <plugin>` / `pnpm plugin:test:built <plugin>`：不要用全局 `PATH` 中的 `aw` 验证本仓改动，也不要对含 `scripts.node.build` 构建生成物的插件绕过 `plugin:test` 裸跑源码 `node --test`。仓库级免构建静态门禁统一入口为 `pnpm check:static`（聚合 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`）。
+通用插件测试入口为 `pnpm plugin:test <plugin>`（单插件）或 `pnpm plugin:test --all`（全部插件）。已完成正式 build 后可使用 `pnpm plugin:test:built` 及相同参数直接运行已有产物，不重复编译；日常入口仍先编译。本仓维护官方插件时优先使用 `pnpm plugin:test <plugin>` / `pnpm plugin:test:built <plugin>`：不要用全局 `PATH` 中的 `aw` 验证本仓改动，也不要对含 `scripts.node.build` 构建生成物的插件绕过 `plugin:test` 裸跑源码 `node --test`。仓库级免构建静态门禁统一入口为 `pnpm check:static`（聚合 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`、`check:orphan-src`）。
 
 - **全新 `git worktree` 独立插件依赖**：`pnpm-workspace.yaml` 仅包含 `packages/*`；在未跑 `pnpm build` / `pnpm plugin:test` 的全新 worktree 中直接运行插件 `node --test` 前，先执行 `pnpm plugins:install -- --offline`（为各插件 manifest 声明的 `scripts.node.packageRoot` 执行 `--ignore-workspace --frozen-lockfile` 安装，避免被根 workspace 接管导致缺 `esbuild` 等依赖）。静态校验全部 `plugins/**/*.mjs`（及最近 `package.json` 声明 `"type": "module"` 的相对 `.js` 目标）语法与相对 ESM 命名导出可执行 `pnpm check:plugin-esm`。
 

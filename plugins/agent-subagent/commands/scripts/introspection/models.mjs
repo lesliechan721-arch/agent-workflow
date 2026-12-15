@@ -88,7 +88,7 @@ function validateModelSettings(executor) {
   validateModelCatalogItems(models);
 }
 
-// Config-time TUI suggestion helpers only; runtime inspect targets external executors.
+// Config-time suggestion helpers only; runtime inspect targets external executors.
 export function nativeExecutor(platform, nativeConfig = {}) {
   if (nativeConfig !== undefined && (!object(nativeConfig) || !fields(nativeConfig, ['modelsPolicy', 'models']))) {
     return { key: 'native', adapter: NATIVE_INTROSPECTION_ADAPTERS.get(platform) ?? platform, modelsPolicy: null, models: null };

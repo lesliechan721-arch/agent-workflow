@@ -463,6 +463,60 @@ describe('authoring tools', () => {
     await mapWithConcurrency(tasks, authoringBatchConcurrency, (task) => task());
   });
 
+  it('reports all missing required flags in a single failure for init-plugin and add-skill', async () => {
+    const initScript = authoringScriptPath('init-plugin.mjs');
+    const addSkillScript = authoringScriptPath('add-skill.mjs');
+
+    await execFileAsync('node', [
+      initScript,
+      'demo',
+      '--workspace-root',
+      repoRoot(),
+    ], { cwd: repoRoot(), env: process.env }).then(
+      () => {
+        throw new Error('Expected init-plugin.mjs to fail when required flags are missing');
+      },
+      (error: { code?: number; stderr?: string }) => {
+        expect(error.code).toBe(1);
+        expect(error.stderr).toContain('--description is required.');
+        expect(error.stderr).toContain('--skill-description is required unless --no-skills is used.');
+      },
+    );
+
+    await execFileAsync('node', [
+      initScript,
+      'demo',
+      '--no-skills',
+      '--workspace-root',
+      repoRoot(),
+    ], { cwd: repoRoot(), env: process.env }).then(
+      () => {
+        throw new Error('Expected init-plugin.mjs --no-skills to fail when --description is missing');
+      },
+      (error: { code?: number; stderr?: string }) => {
+        expect(error.code).toBe(1);
+        expect(error.stderr).toContain('--description is required.');
+        expect(error.stderr).not.toContain('--skill-description is required');
+      },
+    );
+
+    await execFileAsync('node', [
+      addSkillScript,
+      'demo',
+      '--workspace-root',
+      repoRoot(),
+    ], { cwd: repoRoot(), env: process.env }).then(
+      () => {
+        throw new Error('Expected add-skill.mjs to fail when required flags are missing');
+      },
+      (error: { code?: number; stderr?: string }) => {
+        expect(error.code).toBe(1);
+        expect(error.stderr).toContain('--skill-name is required.');
+        expect(error.stderr).toContain('--skill-description is required.');
+      },
+    );
+  });
+
   it('requires a Skill-specific description and maps explicit invocation modes', async () => {
     const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-authoring-invocation-'));
     tempDirs.push(tempRoot);

@@ -131,9 +131,16 @@ function parseArgs(argv) {
     }
   }
 
-  if (!options.pluginName) fail('plugin-name is required.');
-  if (!options.skillName) fail('--skill-name is required.');
-  if (!options.skillDescription) fail('--skill-description is required.');
+  const missing = [];
+  if (!options.pluginName) missing.push('plugin-name is required.');
+  if (!options.skillName) missing.push('--skill-name is required.');
+  if (!options.skillDescription) missing.push('--skill-description is required.');
+  if (missing.length > 0) {
+    for (const message of missing) {
+      console.error(`[ERROR] ${message}`);
+    }
+    process.exit(1);
+  }
   return options;
 }
 
