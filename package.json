@@ -49,6 +49,7 @@
     "test:qualification:project-skills-provider:harness": "node --test scripts/qualification/project-skills-provider.test.mjs",
     "qualification:project-consumers": "node scripts/qualification/project-consumers.mjs",
     "test:qualification:project-consumers:harness": "node --test scripts/qualification/project-consumers.test.mjs",
+    "aw": "node packages/cli/dist/index.js",
     "plugin:test": "pnpm --filter @lesliechan721/aw plugin:test --",
     "plugin:test:built": "pnpm --filter @lesliechan721/aw plugin:test:built --",
     "plugin:status": "node packages/cli/dist/index.js dev plugin status",

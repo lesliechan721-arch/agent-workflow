@@ -38,9 +38,9 @@
 | 平台边界、Native/Portable 投影或 Windows helper | `docs/maintainers/architecture/platforms.md` |
 | Review/Eval 准备、取证、执行或来源绑定 | `docs/maintainers/architecture/review-eval.md`、`docs/reference/review-and-eval.md` |
 | 代码或跨 OS 路径改动 | `docs/maintainers/coding-conventions.md` |
-| 测试改动、测试层级或验证命令选择 | `docs/maintainers/testing.md`，先通过 Test Value Gate |
+| 测试改动、测试层级或验证命令选择（含修改 `plugins/*` / `.agents` Skill 后的校验与 `aw dev …` / `check-skill` 入口） | `docs/maintainers/testing.md`，先通过 Test Value Gate |
 | CI 工作流 | `docs/maintainers/ci.md` |
 | 本地安装、打包、发布或发布恢复 | `docs/maintainers/release.md` |
-| 具体插件维护、runner 用法或插件协议 | 该插件 README、相关 SKILL 及其条件引用；公共合同按对应 Reference 主题读取 |
+| 具体插件维护、runner 用法或插件协议 | 该插件 README、相关 SKILL 及其条件引用；本仓校验与物化入口见 `docs/maintainers/testing.md#插件测试与-native-mode`；公共合同按对应 Reference 主题读取 |
 | 插件或 Skill 的用户说明 | `docs/authoring/readme-standard.md` |
 | 插件基础架构、manifest/schema、adapter、scope、分发/安装或作者工具 | `docs/maintainers/README.md#同步规则与所有权约束` |
