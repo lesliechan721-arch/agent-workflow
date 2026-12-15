@@ -370,6 +370,16 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     }) : rootIds;
   }
   const targets = options.targets ? normalizeAgents(options.targets) : snapshot.preferences?.targets ?? [];
+  const selectionDemand = command === 'uninstall' ? previousDemand : demand;
+  const exactTargetInDemand = (exact: NonNullable<RecoveryOptions['exactTargets']>[number]): boolean =>
+    targets.includes(exact.agent) && (selectionDemand.roots.some((root) => root.pluginId === exact.pluginId
+      && requested.includes(root.pluginId) && root.target === exact.agent && (!exact.scope || root.scope === exact.scope))
+    || selectionDemand.placements.some((placement) => placement.pluginId === exact.pluginId && placement.target === exact.agent
+      && (!exact.scope || placement.scope === exact.scope || placement.contributions.some((item) => item.scope === exact.scope))
+      && (requested.includes(placement.pluginId) || placement.contributions.some((item) => requested.includes(item.root)))));
+  if (options.exactTargets && options.filterExactTargets) {
+    options = { ...options, exactTargets: options.exactTargets.filter(exactTargetInDemand) };
+  }
   const unplacedRoots = demand.roots.filter((root) => root.state !== 'required'
     && requested.includes(root.pluginId) && targets.includes(root.target)
     && (!options.exactTargets || options.exactTargets.some((exact) => exact.pluginId === root.pluginId
@@ -398,13 +408,8 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         `${pluginId} 仍被 ${[...new Set(consumers)].join('、')} 依赖。使用 --force 可强制移除所选输出。`));
     }
   }
-  const selectionDemand = command === 'uninstall' ? previousDemand : demand;
-  if (options.exactTargets && (!options.exactTargets.length && !options.existingOnly || options.exactTargets.some((exact) =>
-    !targets.includes(exact.agent) || !selectionDemand.roots.some((root) => root.pluginId === exact.pluginId
-      && requested.includes(root.pluginId) && root.target === exact.agent && (!exact.scope || root.scope === exact.scope))
-    && !selectionDemand.placements.some((placement) => placement.pluginId === exact.pluginId && placement.target === exact.agent
-      && (!exact.scope || placement.scope === exact.scope || placement.contributions.some((item) => item.scope === exact.scope))
-      && (requested.includes(placement.pluginId) || placement.contributions.some((item) => requested.includes(item.root))))))) {
+  if (options.exactTargets && (!options.exactTargets.length && !options.existingOnly
+    || options.exactTargets.some((exact) => !exactTargetInDemand(exact)))) {
     errors.push(diagnostic('invalidExactTargets', '精确重试目标不属于当前请求，请重新检查并选择。'));
   }
   const dependencyGraph = indexJointDependencies(demand);

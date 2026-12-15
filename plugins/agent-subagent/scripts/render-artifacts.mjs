@@ -844,7 +844,7 @@ export async function renderArtifactPlan(context) {
       'SKILL.md': { text: skillTemplate },
       'README.md': { text: readmeTemplate },
       'assets/task-instructions.md': { text: instructions },
-      ...(isGeneric ? {} : await collectFiles(sourceRoot, `skills/${key}`, 'agents')),
+      ...(platform === 'codex' ? await collectFiles(sourceRoot, `skills/${key}`, 'agents') : {}),
     };
 
     if (includeSelectionFile) {

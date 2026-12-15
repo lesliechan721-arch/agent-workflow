@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { prepareNativeTestEnvironment } from './native-test-environment.mjs';
 import { runProcessTree } from '../perf/process-tree.mjs';
@@ -12,10 +12,34 @@ import { formatTestWorkers, vitestWorkerInvocation } from '../../packages/cli/sc
 const TEST_RUNNER_PROCESS_TREE_ENV = 'AW_TEST_RUNNER_PROCESS_TREE';
 const TEST_RUN_ID_ENV = 'AW_TEST_RUN_ID';
 const TEST_METRICS_DIR_ENV = 'AW_TEST_METRICS_DIR';
+const VITEST_LIST_COLLECTION_ERROR_MARKER = 'There were unhandled errors during test collection';
 const SIGNAL_EXIT_CODES = new Map([
   ['SIGINT', 130],
   ['SIGTERM', 143],
 ]);
+
+async function inspectVitestListInvocation(args, cwd) {
+  const doubleDash = args.indexOf('--');
+  const cliArgs = doubleDash === -1 ? args : args.slice(0, doubleDash);
+  if (!cliArgs.includes('list')) return { isList: false, expectsStdoutJson: false };
+  if (cliArgs.some((arg) => arg === '--help' || arg === '-h' || arg === '--version' || arg === '-v')) {
+    return { isList: false, expectsStdoutJson: false };
+  }
+  try {
+    const require = createRequire(path.join(cwd, 'package.json'));
+    const { parseCLI } = await import(pathToFileURL(require.resolve('vitest/node')).href);
+    const probe = parseCLI(['vitest', 'run', ...args]);
+    const parsed = parseCLI(['vitest', ...args]);
+    const isList = probe.filter[0] === 'list'
+      || (parsed.options.filesOnly === true && !parsed.filter.includes('list'));
+    if (!isList || parsed.options.help || parsed.options.version) {
+      return { isList: false, expectsStdoutJson: false };
+    }
+    return { isList: true, expectsStdoutJson: typeof parsed.options.json === 'boolean' };
+  } catch {
+    return { isList: true, expectsStdoutJson: false };
+  }
+}
 
 function resolveVitestEntry(cwd) {
   const require = createRequire(path.join(cwd, 'package.json'));
@@ -32,6 +56,10 @@ export async function runVitest(args = process.argv.slice(2)) {
   const correlationRunId = process.env[TEST_RUN_ID_ENV] || undefined;
   const runId = randomUUID();
   const processTreeMetrics = {};
+  const listInvocation = await inspectVitestListInvocation(args, process.cwd());
+  let listStdout = '';
+  let listStderrTail = '';
+  let listCollectionError = false;
   const controller = new AbortController();
   const forceController = new AbortController();
   let receivedSignal;
@@ -69,14 +97,46 @@ export async function runVitest(args = process.argv.slice(2)) {
       timeoutMs: null,
       allowNonZeroExitCode: true,
       captureOutput: false,
-      onStdout: (text) => process.stdout.write(text),
-      onStderr: (text) => process.stderr.write(text),
+      onStdout: (text) => {
+        if (listInvocation.expectsStdoutJson) listStdout += text;
+        process.stdout.write(text);
+      },
+      onStderr: (text) => {
+        if (listInvocation.isList && !listCollectionError) {
+          const combined = listStderrTail + text;
+          if (combined.includes(VITEST_LIST_COLLECTION_ERROR_MARKER)) {
+            listCollectionError = true;
+          } else {
+            listStderrTail = combined.slice(-VITEST_LIST_COLLECTION_ERROR_MARKER.length);
+          }
+        }
+        process.stderr.write(text);
+      },
     });
     processTreeCleaned = true;
     if (receivedSignal) {
       return SIGNAL_EXIT_CODES.get(receivedSignal);
     }
-    return result.exitCode ?? 1;
+    const exitCode = result.exitCode ?? 1;
+    if (exitCode === 0 && listInvocation.isList) {
+      if (listCollectionError) {
+        process.stderr.write('Vitest list exited 0 after unhandled test collection errors; failing closed.\n');
+        return 1;
+      }
+      if (listInvocation.expectsStdoutJson) {
+        let validJsonArray = false;
+        try {
+          validJsonArray = Array.isArray(JSON.parse(listStdout));
+        } catch {
+          validJsonArray = false;
+        }
+        if (!validJsonArray) {
+          process.stderr.write('Vitest list --json exited 0 without a valid JSON array on stdout; failing closed.\n');
+          return 1;
+        }
+      }
+    }
+    return exitCode;
   } catch (error) {
     if (receivedSignal && error === controller.signal.reason) {
       processTreeCleaned = true;

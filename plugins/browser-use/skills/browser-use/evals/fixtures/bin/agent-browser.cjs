@@ -89,7 +89,7 @@ function isWithin(baseDir, candidatePath) {
   const resolvedParent = fs.existsSync(parent) ? fs.realpathSync(parent) : parent;
   const resolvedCandidate = path.join(resolvedParent, path.basename(candidatePath));
   const rel = path.relative(resolvedBase, resolvedCandidate);
-  return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
+  return Boolean(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 function runActionOnRef(ref, action, value) {
   if (action === 'click') return run(['click', ref]);

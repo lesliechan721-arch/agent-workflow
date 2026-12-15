@@ -70,6 +70,7 @@ export interface RecoveryOptions {
   interactive?: boolean;
   prompt?: CliPrompt;
   exactTargets?: readonly { pluginId: string; agent: AgentId; scope?: Scope }[];
+  filterExactTargets?: boolean;
   boundGraph?: import('./bound-graph.js').BoundProviderGraph;
   rebuildTargets?: readonly Pick<RecoveryTarget, 'pluginId' | 'agent' | 'scope'>[];
   demandOverride?: DemandSnapshot;

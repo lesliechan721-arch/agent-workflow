@@ -677,6 +677,7 @@ export interface ConfigMutationApplySelection {
   impact: PluginConfigMutationImpact;
   applyTargets?: ReceiptTargetIdentity[];
   applyGenericTargets?: readonly GenericConfigTarget[];
+  candidateTargetsUnverified?: boolean;
   applyCommandPackages: string[];
   commandOnly: boolean;
   allNativeTargetsLive?: boolean;
@@ -753,7 +754,6 @@ export async function selectConfigMutationApply(options: ApplyPluginConfigOption
   const { readRecoveryStatus } = await import('../lifecycle/world-observer.js');
   const status = await readRecoveryStatus({ ...options, scope, context: scope, plugins: consumers.map((entry) => entry.pluginId ?? entry.manifest.name),
     targets: options.platform ? [options.platform] : options.targets, signal: options.rebuildRuntime?.signal,
-    catalogOperationContext: options.rebuildRuntime?.catalogOperationContext,
     catalogReadScope: options.rebuildRuntime?.catalogReadScope,
     nativeCliRunner: options.nativeCliRunner ?? options.rebuildRuntime?.nativeCliRunner }).catch((error: unknown) => {
     if (recoveryInterruptionCode(error, options.rebuildRuntime?.signal)) throw error;
@@ -782,8 +782,14 @@ export async function selectConfigMutationApply(options: ApplyPluginConfigOption
     || options.applyGenericTargets.some((selected) => selected.pluginId === target.pluginId && selected.scope === target.scope));
   const graph = status?.boundGraph;
   if (!status || status.inventory === null || (status.coverage.requestComplete === false && !graph?.complete)) {
-    // The lifecycle planner still requires live output evidence for each selected consumer.
-    return { ...selection, applyTargets: selectedNative, applyGenericTargets: selectedGeneric };
+    // Without verified visibility, preserve the exact affected (plugin, platform, scope)
+    // candidates and let existingOnly planning intersect them with live installed outputs.
+    return {
+      ...selection,
+      applyTargets: selectedNative,
+      applyGenericTargets: selectedGeneric,
+      ...(selectedNative.length || selectedGeneric.length ? { candidateTargetsUnverified: true } : {}),
+    };
   }
   // Invalid config can obscure output health while the bound positions remain known.
   const positions = [...status.existingTargets ?? [], ...status.inventory.flatMap((row) => row.targetResults)]

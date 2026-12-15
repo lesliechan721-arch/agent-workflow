@@ -84,7 +84,7 @@ function systemEnvironment(source) {
   const env = Object.fromEntries(Object.entries(source).filter(([name]) => systemKeys.has(name.toUpperCase())));
   const pathKey = Object.keys(env).find((name) => name.toUpperCase() === 'PATH');
   if (pathKey) env[pathKey] = env[pathKey].split(path.delimiter).filter((entry) => path.isAbsolute(entry)).join(path.delimiter);
-  return { ...env, LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: os.devNull, GIT_TERMINAL_PROMPT: '0' };
+  return { ...env, LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' };
 }
 
 async function sandboxEnvironment(root, systemEnv) {
