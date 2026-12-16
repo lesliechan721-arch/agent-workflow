@@ -66,12 +66,13 @@ test('Windows root publication preserves a competing existing directory or file'
     await fs.mkdir(isolated);
     const context = await storeContext({ homeRoot: isolated, sourceIdentity: testIdentity });
     const mkdtemp = fs.mkdtemp; const rmdir = fs.rmdir;
+    const expectedPrefix = path.toNamespacedPath(`${context.root}-`);
     let staging, inserted, sourceRetained = false;
     fs.mkdtemp = async (prefix, ...options) => {
       const created = await mkdtemp(prefix, ...options);
-      if (prefix !== `${context.root}-`) return created;
+      if (prefix !== expectedPrefix) return created;
       assert.equal(inserted, undefined);
-      staging = created;
+      staging = path.join(path.dirname(context.root), path.basename(created));
       if (kind === 'file') await fs.writeFile(context.root, 'Foreign fixture content.');
       else {
         await fs.mkdir(context.root);

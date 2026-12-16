@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { useWindowsNativeFixture, windowsNativeSpawn } from './fixtures/windows-native-host.mjs';
 import { safeError } from '../commands/scripts/runtime/contracts.mjs';
@@ -18,6 +20,19 @@ let executeNative;
 useWindowsNativeFixture();
 const originalExecFile = childProcess.execFile;
 const originalSpawn = childProcess.spawn;
+const hostPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+const hostIsWindows = process.platform === 'win32';
+const originalToNamespacedPath = path.toNamespacedPath;
+const originalMkdtemp = fs.mkdtemp;
+const windowsNamespacePrefix = '\\\\?\\';
+const pluginRoot = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const excludedNamespaceRoots = [...new Set([pluginRoot, realpathSync(pluginRoot)])];
+
+function isInsideAnyRoot(candidate, roots) {
+  if (typeof candidate !== 'string' || !path.isAbsolute(candidate)) return false;
+  return roots.some((root) => candidate === root || candidate.startsWith(`${root}${path.sep}`));
+}
+
 let api;
 try {
   childProcess.execFile = Object.assign(() => {}, { [promisify.custom]: (...args) => executeNative(...args) });
@@ -31,16 +46,37 @@ try {
 }
 
 function windowsHostFixture(t, execute) {
-  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
   const systemRootKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'systemroot') ?? 'SystemRoot';
   const systemRoot = process.env[systemRootKey];
   t.after(() => {
-    Object.defineProperty(process, 'platform', platform);
+    Object.defineProperty(process, 'platform', hostPlatformDescriptor);
     if (systemRoot === undefined) delete process.env[systemRootKey];
     else process.env[systemRootKey] = systemRoot;
+    path.toNamespacedPath = originalToNamespacedPath;
+    fs.mkdtemp = originalMkdtemp;
   });
-  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  Object.defineProperty(process, 'platform', { ...hostPlatformDescriptor, value: 'win32' });
   process.env[systemRootKey] = path.resolve(os.tmpdir(), 'aw-test-windows-system');
+  if (!hostIsWindows) {
+    const tempRoots = [...new Set([path.resolve(os.tmpdir()), realpathSync(os.tmpdir())])];
+    const shouldNamespace = (candidate) => isInsideAnyRoot(candidate, tempRoots) && !isInsideAnyRoot(candidate, excludedNamespaceRoots);
+    path.toNamespacedPath = (value) => {
+      if (typeof value === 'string' && !value.startsWith(windowsNamespacePrefix) && shouldNamespace(value)) {
+        return `${windowsNamespacePrefix}${value}`;
+      }
+      return originalToNamespacedPath.call(path, value);
+    };
+    fs.mkdtemp = async (prefix, ...options) => {
+      if (typeof prefix === 'string' && prefix.startsWith(windowsNamespacePrefix)) {
+        const ordinaryPrefix = prefix.slice(windowsNamespacePrefix.length);
+        if (shouldNamespace(ordinaryPrefix)) {
+          const created = await originalMkdtemp.call(fs, ordinaryPrefix, ...options);
+          return `${windowsNamespacePrefix}${created}`;
+        }
+      }
+      return originalMkdtemp.call(fs, prefix, ...options);
+    };
+  }
   executeNative = execute;
   return api;
 }
@@ -956,4 +992,192 @@ test('Windows answer verification distinguishes vanished turn files from native 
       assert.equal(failed, true);
     });
   }
+});
+
+// Test Value Gate: Windows staging directories must pass namespaced \\?\ prefixes
+// to mkdtemp for long paths while handing ordinary unprefixed paths to native
+// ACL/publication operations, Job launch configs, and staging cleanup.
+test('Windows staging directories use namespaced mkdtemp prefixes without leaking them downstream', async (t) => {
+  const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-win-namespaced-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  await t.test('root publication fresh and collision paths keep ordinary staging paths', async (t) => {
+    for (const mode of ['fresh', 'competingPrivateDirectory', 'competingInheritedDirectory', 'competingFile']) {
+      await t.test(mode, async (t) => {
+        const isolated = path.join(root, mode);
+        await fs.mkdir(isolated);
+        const nativeOps = [];
+        const protectedPaths = new Set();
+        windowsHostFixture(t, async (_command, _args, _options, request) => {
+          if (!request) return { stdout: '"fixture","S-1-5-21-123-456-789-1001"\r\n' };
+          const { operation, input } = request;
+          nativeOps.push({ operation, input });
+          if (operation === 'aclProtect') {
+            for (const item of input.resources) protectedPaths.add(item.target);
+            return { result: true };
+          }
+          if (operation === 'aclVerify') {
+            for (const item of input.resources) {
+              const stat = await fs.lstat(item.target).catch(() => null);
+              const matchesKind = item.kind === 'directory' ? stat?.isDirectory() : stat?.isFile();
+              if (!matchesKind || !protectedPaths.has(item.target)) return { code: 1 };
+            }
+            return { result: true };
+          }
+          if (operation === 'rootPublish') {
+            const exists = await fs.lstat(input.destination).then(() => true, (error) => error.code !== 'ENOENT');
+            if (exists) return { code: 1 };
+            await fs.rename(input.source, input.destination);
+            if (protectedPaths.delete(input.source)) protectedPaths.add(input.destination);
+            return { result: true };
+          }
+          return { result: true };
+        });
+        const { createRun, storeContext } = await import('../commands/scripts/runtime/store.mjs');
+        const context = await storeContext({ homeRoot: isolated, sourceIdentity });
+        const expectedPrefix = path.toNamespacedPath(`${context.root}-`);
+        assert.equal(expectedPrefix.startsWith(windowsNamespacePrefix), true);
+        const mkdtemp = fs.mkdtemp;
+        const rmdir = fs.rmdir;
+        const seenPrefixes = [];
+        const removedDirs = [];
+        let expectedStaging;
+        fs.mkdtemp = async (prefix, ...options) => {
+          seenPrefixes.push(prefix);
+          const created = await mkdtemp(prefix, ...options);
+          if (prefix === expectedPrefix) {
+            assert.equal(created.startsWith(windowsNamespacePrefix), true);
+            expectedStaging = path.join(path.dirname(context.root), path.basename(created));
+            if (mode === 'competingPrivateDirectory') {
+              await fs.mkdir(context.root);
+              protectedPaths.add(context.root);
+            } else if (mode === 'competingInheritedDirectory') {
+              await fs.mkdir(context.root);
+            } else if (mode === 'competingFile') {
+              await fs.writeFile(context.root, 'Foreign content.');
+            }
+          }
+          return created;
+        };
+        fs.rmdir = async (directory, ...options) => {
+          removedDirs.push(directory);
+          return rmdir(directory, ...options);
+        };
+        try {
+          if (mode === 'competingFile') {
+            await assert.rejects(createRun(context, mode, isolated, sourceIdentity, { executor: 'fixture' }), { code: 'pathInvalid' });
+          } else if (mode === 'competingInheritedDirectory') {
+            await assert.rejects(createRun(context, mode, isolated, sourceIdentity, { executor: 'fixture' }), { code: 'platformOperationFailed' });
+          } else {
+            const run = await createRun(context, mode, isolated, sourceIdentity, { executor: 'fixture' });
+            assert.equal(run.meta.name, mode);
+          }
+        } finally {
+          fs.mkdtemp = mkdtemp;
+          fs.rmdir = rmdir;
+        }
+        assert.deepEqual(seenPrefixes, [expectedPrefix]);
+        assert.ok(expectedStaging && !expectedStaging.startsWith(windowsNamespacePrefix));
+        const publishOp = nativeOps.find(({ operation }) => operation === 'rootPublish');
+        assert.ok(publishOp);
+        assert.equal(publishOp.input.source, expectedStaging);
+        assert.equal(publishOp.input.destination, context.root);
+        assert.equal(
+          nativeOps.some(({ operation, input }) => operation === 'aclProtect' && input.resources.some(({ target }) => target === expectedStaging)),
+          true,
+        );
+        assert.deepEqual(removedDirs, [expectedStaging]);
+        assert.deepEqual(await fs.readdir(isolated), [path.basename(context.root)]);
+        if (mode === 'competingFile') assert.equal(await fs.readFile(context.root, 'utf8'), 'Foreign content.');
+      });
+    }
+  });
+
+  await t.test('Windows Job launch uses namespaced mkdtemp, ordinary config paths, and ordinary failure cleanup', async (t) => {
+    const jobRoot = path.join(root, 'job-launch');
+    await fs.mkdir(jobRoot);
+    const executableFile = path.join(jobRoot, 'node.exe');
+    await fs.writeFile(executableFile, '');
+    const executable = await fs.realpath(executableFile);
+    const expectedPrefix = path.join(jobRoot, 'job-');
+    let rejectConfigProtect = false;
+    const protectedTargets = [];
+    const spawnCalls = [];
+    const helperExecutable = JSON.parse(process.env.AW_NATIVE_TOOL_CONTEXT).tools['windows-job'].executable;
+
+    const hostApi = windowsHostFixture(t, async (_command, _args, _options, request) => {
+      if (!request) return { stdout: '"fixture","S-1-5-21-123-456-789-1001"\r\n' };
+      const { operation, input } = request;
+      if (operation === 'aclProtect') {
+        for (const item of input.resources) {
+          protectedTargets.push(item.target);
+          if (rejectConfigProtect && item.kind === 'file' && path.basename(item.target) === 'launch.json') return { code: 1 };
+        }
+      }
+      if (operation === 'processIdentity') return { result: { pid: input.pid, ppid: process.pid, pgid: null, started: '10' } };
+      return { result: true };
+    });
+
+    const namespacedJobPrefix = path.toNamespacedPath(expectedPrefix);
+    assert.equal(namespacedJobPrefix.startsWith(windowsNamespacePrefix), true);
+    const seenPrefixes = [];
+    const mkdtemp = fs.mkdtemp;
+    const child = Object.assign(new EventEmitter(), { pid: 434343, exitCode: null, signalCode: null, kill() { return true; } });
+    t.mock.method(childProcess, 'spawn', (command, args, options) => {
+      if (command !== helperExecutable) return originalSpawn(command, args, options);
+      spawnCalls.push({ command, args });
+      const configPath = args[1];
+      queueMicrotask(async () => {
+        const config = JSON.parse(await fs.readFile(configPath, 'utf8'));
+        await fs.writeFile(config.status, JSON.stringify({ ready: true, pid: child.pid }));
+        child.emit('spawn');
+      });
+      return child;
+    });
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+    fs.mkdtemp = async (prefix, ...options) => {
+      seenPrefixes.push(prefix);
+      const created = await mkdtemp(prefix, ...options);
+      if (prefix === namespacedJobPrefix) assert.equal(created.startsWith(windowsNamespacePrefix), true);
+      return created;
+    };
+    try {
+      const token = 'a'.repeat(48);
+      const launched = await hostApi.safeSpawn(executable, ['--version'], {
+        cwd: jobRoot,
+        resourceDirectory: jobRoot,
+        env: { ...process.env, AW_SUBAGENT_PROCESS_TOKEN: token },
+      });
+      await launched.identityReady;
+      assert.equal(spawnCalls.length, 1);
+      assert.equal(spawnCalls[0].args[0], '--plugin-config');
+      const configPath = spawnCalls[0].args[1];
+      assert.equal(configPath.startsWith(windowsNamespacePrefix), false);
+      const launchDir = path.dirname(configPath);
+      assert.equal(path.dirname(launchDir), jobRoot);
+      assert.equal(path.basename(configPath), 'launch.json');
+      const launchConfig = JSON.parse(await fs.readFile(configPath, 'utf8'));
+      assert.equal(launchConfig.status, path.join(launchDir, 'ready.json'));
+      assert.equal(launchConfig.status.startsWith(windowsNamespacePrefix), false);
+      assert.ok(protectedTargets.includes(launchDir));
+      assert.ok(protectedTargets.includes(configPath));
+      await fs.rm(launchDir, { recursive: true, force: true });
+
+      rejectConfigProtect = true;
+      await assert.rejects(
+        hostApi.safeSpawn(executable, ['--version'], {
+          cwd: jobRoot,
+          resourceDirectory: jobRoot,
+          env: { ...process.env, AW_SUBAGENT_PROCESS_TOKEN: token },
+        }),
+        { code: 'platformOperationFailed' },
+      );
+      assert.deepEqual(seenPrefixes, [namespacedJobPrefix, namespacedJobPrefix]);
+      assert.deepEqual(await fs.readdir(jobRoot), ['node.exe']);
+    } finally {
+      fs.mkdtemp = mkdtemp;
+    }
+  });
 });
