@@ -2,6 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import fs from 'fs-extra';
+import { createOrdinaryTempDir } from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import type { Scope } from '../types.js';
 import {
@@ -121,7 +122,7 @@ export async function createSafeNeutralCwd(env: NodeJS.ProcessEnv, forGrok = fal
     try {
       const parent = await assertNeutralAncestorChain(candidate, grokUserHome);
       assertTestWritablePath(parent, 'neutral temporary root', '用隔离临时目录登记可写路径。');
-      const executionCwd = await fs.mkdtemp(path.join(parent, 'aw-user-neutral-'));
+      const executionCwd = await createOrdinaryTempDir(parent, 'aw-user-neutral-');
       const created = await fs.lstat(executionCwd);
       try {
         await assertNeutralAncestorChain(executionCwd, grokUserHome);

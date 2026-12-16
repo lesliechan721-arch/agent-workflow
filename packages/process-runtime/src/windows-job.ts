@@ -39,17 +39,36 @@ export async function resolveWindowsJobHelperPath(
       code: 'nativePlatformUnsupported',
     })
   }
+  if (typeof import.meta.resolve !== 'function') {
+    throw Object.assign(new TypeError(
+      'The current module loader lacks native ESM import.meta.resolve. ' +
+      'Externalize windows-job.js to bypass vite-node/SSR transforms.',
+    ), { code: 'nativeResolverUnavailable' })
+  }
   const packageName = `@lesliechan721/aw-windows-job-win32-${arch}`
-  try {
-    const executable = fileURLToPath(import.meta.resolve(`${packageName}/aw-windows-job.exe`))
-    if (!(await stat(executable)).isFile()) throw new Error('Windows Job helper is not a file.')
-    return executable
-  } catch {
-    throw Object.assign(new Error(
+  function unavailable(cause: unknown): Error {
+    return Object.assign(new Error(
       `Windows Job helper dependency ${packageName} is unavailable. ` +
       'Reinstall the current AW CLI or Eval package with optional dependencies included.',
+      { cause },
     ), { code: 'nativePackageUnavailable' })
   }
+
+  let executable: string
+  let info
+  try {
+    executable = fileURLToPath(import.meta.resolve(`${packageName}/aw-windows-job.exe`))
+    info = await stat(executable)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (code === 'ERR_MODULE_NOT_FOUND' || code === 'ERR_PACKAGE_PATH_NOT_EXPORTED' ||
+        code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES' || code === 'EPERM') {
+      throw unavailable(error)
+    }
+    throw error
+  }
+  if (!info.isFile()) throw unavailable(new Error('Windows Job helper is not a file.'))
+  return executable
 }
 
 export function encodeWindowsJobHelperConfig(config: WindowsJobHelperConfig): string {

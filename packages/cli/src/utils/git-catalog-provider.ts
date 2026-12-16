@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import fs from 'fs-extra';
+import { createOrdinaryTempDir } from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import type {
   CatalogProviderRuntimeOptions,
@@ -806,7 +807,7 @@ async function prepareGitCatalogSource(
       'tmp',
     );
     await ensureRegularDirectoryPath(temporaryRoot, 'Catalog provider temporary directory');
-    refreshRoot = await fs.mkdtemp(path.join(temporaryRoot, 'catalog-git-'));
+    refreshRoot = await createOrdinaryTempDir(temporaryRoot, 'catalog-git-');
     const objectsDir = path.join(refreshRoot, 'objects.git');
     const stagingRoot = path.join(refreshRoot, 'snapshot');
     const initialFormat: GitObjectFormat = fixed && requestedRef.length === 64 ? 'sha256' : 'sha1';

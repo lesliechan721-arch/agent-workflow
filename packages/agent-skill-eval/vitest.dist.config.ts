@@ -2,8 +2,11 @@ import { vitestWorkerOptions } from '../cli/scripts/test-workers.mjs';
 
 import { defineConfig } from 'vitest/config'
 
+import { runtimeServer } from '../cli/vitest.config.js'
+
 export default defineConfig({
   test: {
+    server: runtimeServer,
     environment: 'node',
     include: ['tests/dist-contract/**/*.test.ts'],
     pool: 'forks',

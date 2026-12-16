@@ -5,6 +5,7 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import { isPortablePlatformTarget, type PlatformTarget } from '@lesliechan721/aw-plugin-core';
 import {
+  createOrdinaryTempDir,
   copyFilterExcludingOsMetadata,
   readDirectoryEntries,
 } from '@lesliechan721/aw-plugin-core/fs-entries';
@@ -444,10 +445,7 @@ export async function materializePortableSkillsToDirectory(options: {
     } catch {
       throw new PortableCommandError('portableOutputConflict', '输出目标的父目录不是安全的普通目录。');
     }
-    const stagingPrefix = path.join(path.dirname(target), `.${path.basename(target)}.aw-stage-`);
-    // Node's mkdtemp does not add the Windows extended-length prefix itself.
-    const createdStaging = await fs.mkdtemp(path.toNamespacedPath(stagingPrefix));
-    const staging = path.join(path.dirname(target), path.basename(createdStaging));
+    const staging = await createOrdinaryTempDir(path.dirname(target), `.${path.basename(target)}.aw-stage-`);
     let committed = false;
     try {
       await fs.ensureDir(path.join(staging, 'skills'));

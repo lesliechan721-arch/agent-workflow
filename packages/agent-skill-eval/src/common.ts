@@ -1,10 +1,10 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { isPathInside, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
+import { createOrdinaryTempDir, isPathInside, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { canonicalJson } from '@lesliechan721/aw-plugin-core/skill-digest';
 
-export { isPathInside };
+export { createOrdinaryTempDir, isPathInside };
 export class EvalError extends Error {
   constructor(
     readonly code: string,
@@ -109,9 +109,7 @@ export async function publish(out: string, fill: (stage: string) => Promise<void
   ensure(!(await fs.lstat(out).catch(() => null)), 'existing output');
   const parent = path.dirname(out);
   await fs.mkdir(parent, { recursive: true });
-  // Node's mkdtemp does not add the Windows extended-length prefix itself.
-  const createdStage = await fs.mkdtemp(path.toNamespacedPath(path.join(parent, '.stage-')));
-  const stage = path.join(parent, path.basename(createdStage));
+  const stage = await createOrdinaryTempDir(parent, '.stage-');
   try {
     await fill(stage);
     await walk(stage, async (name, dir) => {

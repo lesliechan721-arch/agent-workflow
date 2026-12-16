@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import fs from 'fs-extra';
+import { createOrdinaryTempDir } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { resolvePlatformAgentNaming, type PlatformAgentNaming, type PluginComponent, type ResourceFile } from '@lesliechan721/aw-plugin-core/manifest';
 import type { DeploymentBinding, ProjectionInput, ProjectionResult } from './contracts.js';
 import { getNativePackageName } from './layout.js';
@@ -109,7 +110,5 @@ export async function prepareProjectionRoot(stagingRoot: string): Promise<string
   }
   const canonicalRoot = await canonicalizePathThroughExistingAncestor(stagingRoot);
   await fs.ensureDir(canonicalRoot);
-  // Node's mkdtemp does not add the Windows extended-length prefix itself.
-  const createdRoot = await fs.mkdtemp(path.toNamespacedPath(path.join(canonicalRoot, 'projection-')));
-  return path.join(canonicalRoot, path.basename(createdRoot));
+  return createOrdinaryTempDir(canonicalRoot, 'projection-');
 }

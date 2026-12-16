@@ -7,7 +7,7 @@ import { defineConfig } from 'vitest/config';
 // vite-node lacks import.meta.resolve. Keep the runtime barrel transformable
 // for vi.spyOn and let Node resolve the helper from its own ESM module.
 export const runtimeServer = {
-  deps: { external: [/[/\\]process-runtime[/\\]dist[/\\]windows-job\.js$/u] },
+  deps: { external: [/[/\\](?:process-runtime[/\\]dist|dist[/\\]process-runtime)[/\\]windows-job\.js$/u] },
 };
 
 const pureTests = [

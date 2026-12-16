@@ -62,6 +62,15 @@ describe('Windows Job helper contract', () => {
       .rejects.toMatchObject({ code: 'nativePlatformUnsupported' })
   })
 
+  it('reports the missing native ESM resolver under vite-node', async () => {
+    const resolution = resolveWindowsJobHelperPath({ platform: 'win32', arch: 'x64' })
+    await expect(resolution).rejects.toMatchObject({
+      code: 'nativeResolverUnavailable',
+      message: expect.stringContaining('import.meta.resolve'),
+    })
+    await expect(resolution).rejects.toBeInstanceOf(TypeError)
+  })
+
   it('requires a prepared path for process launch', () => {
     expect(() => createWindowsJobInvocation('agent.exe', [], { helperPath: '' }))
       .toThrow('prepared native helper')

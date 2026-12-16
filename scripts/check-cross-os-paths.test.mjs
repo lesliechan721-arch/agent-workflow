@@ -154,3 +154,60 @@ test('ratchet baseline flags both excess violations and stale fixed entries, and
   }
   assert.equal(failed, true);
 });
+
+test('bare-mkdtemp requires the shared helper even for namespaced package calls', (t) => {
+  const calls = 'await fs.mkdtemp(prefix);\nmkdtempSync(path.toNamespacedPath(prefix));';
+  const root = makeFixture(t, {
+    'packages/cli/src/temp.ts': calls,
+    'packages/agent-skill-eval/src/temp.ts': calls,
+    'packages/plugin-core/src/other.ts': calls,
+    'packages/plugin-core/src/fs-entries.ts': calls,
+    'packages/process-runtime/src/temp.ts': 'await fs.mkdtemp(prefix);\nawait fs.mkdtemp(path.win32.toNamespacedPath(prefix));',
+    'packages/cli/tests/temp.ts': calls,
+    'packages/cli/src/temp.test.ts': calls,
+    'packages/cli/src/waived.ts': 'mkdtemp(prefix); // cross-os-path-ok: platform fixture',
+  });
+  const { violations } = checkCrossOsPaths({ root });
+  assert.equal(violations.length, 7);
+  const expectedEntries = [
+    ['cli', 'temp.ts', '@lesliechan721/aw-plugin-core/fs-entries'],
+    ['agent-skill-eval', 'temp.ts', './common.js'],
+    ['plugin-core', 'other.ts', './fs-entries.js'],
+  ];
+  for (const [pkg, file, entry] of expectedEntries) {
+    const hits = violations.filter((hit) => hit.file === `packages/${pkg}/src/${file}`);
+    assert.deepEqual(hits.map(({ line }) => line), [1, 2]);
+    for (const hit of hits) {
+      assert.equal(hit.rule, 'bare-mkdtemp');
+      assert.ok(hit.message.includes('createOrdinaryTempDir(parentDir, prefix)'));
+      assert.ok(hit.message.includes(entry));
+    }
+  }
+  const runtimeHits = violations.filter((hit) => hit.file === 'packages/process-runtime/src/temp.ts');
+  assert.deepEqual(runtimeHits.map(({ line }) => line), [1]);
+  assert.match(runtimeHits[0].message, /path\.toNamespacedPath.*ordinary path/u);
+});
+
+test('bare-mkdtemp checks each plugin call prefix independently and skips non-production code', (t) => {
+  const root = makeFixture(t, {
+    'plugins/example/commands/main.mjs': [
+      'await mkdtemp(prefix);',
+      'fs.mkdtempSync(',
+      '  path.win32.toNamespacedPath(prefix),',
+      ');',
+      'await mkdtemp(toNamespacedPath(prefix)); fs.mkdtempSync(prefix);',
+      'await mkdtemp(prefix); // cross-os-path-ok: POSIX only',
+    ].join('\n'),
+    'plugins/example/commands/tests/main.mjs': 'mkdtemp(prefix);',
+    'plugins/example/commands/main.test.mjs': 'mkdtemp(prefix);',
+    'plugins/example/commands/fixtures/main.mjs': 'mkdtemp(prefix);',
+    'plugins/example/commands/evals/main.mjs': 'mkdtemp(prefix);',
+    'plugins/example/scripts/main.mjs': 'mkdtemp(prefix);',
+  });
+  const { violations } = checkCrossOsPaths({ root });
+  assert.deepEqual(violations.map(({ line }) => line), [1, 5]);
+  for (const hit of violations) {
+    assert.equal(hit.rule, 'bare-mkdtemp');
+    assert.match(hit.message, /path\.toNamespacedPath.*ordinary path/u);
+  }
+});

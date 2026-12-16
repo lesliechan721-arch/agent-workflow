@@ -64,7 +64,8 @@ async function prepareRoot(context) {
   if (process.platform === 'win32') {
     const existing = await fs.lstat(context.root).catch((error) => { if (error.code === 'ENOENT') return null; throw error; });
     if (!existing) {
-      const staging = await fs.mkdtemp(`${context.root}-`);
+      const created = await fs.mkdtemp(path.toNamespacedPath(`${context.root}-`));
+      const staging = path.join(path.dirname(context.root), path.basename(created));
       try {
         await protectPrivatePath(staging, 'directory');
         // MoveFile publishes without replacing an existing resource.

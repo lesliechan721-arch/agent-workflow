@@ -72,6 +72,7 @@ import {
 } from '@lesliechan721/aw-plugin-core/semver'
 import {
   copyFilterExcludingOsMetadata,
+  createOrdinaryTempDir,
   isOsMetadataFileName,
   isPathInside,
   readDirectoryEntries,
@@ -99,6 +100,7 @@ describe('public package exports', () => {
     expect(() => parseStrictSemVer('latest', 'client.version')).toThrow(StrictSemVerValidationError)
   })
   it('shares cross-OS metadata directory helpers through the lightweight fs-entries entry', () => {
+    expect(createOrdinaryTempDir).toBeTypeOf('function')
     expect(isOsMetadataFileName).toBe(isCoreOsMetadataFileName)
     expect(isPathInside).toBe(isCorePathInside)
     expect(readDirectoryEntries).toBe(readCoreDirectoryEntries)

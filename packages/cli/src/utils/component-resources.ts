@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'fs-extra';
-import { isOsMetadataFileName, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
+import { createOrdinaryTempDir, isOsMetadataFileName, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import {
   getComponentFeatureRequirements,
   isSkillAgentReferenceMarkdown,
@@ -192,7 +192,7 @@ export async function verifyPlatformComponentResources(options: {
   const bundleRoot = await realpathNative(options.plugin.rootDir);
   const files: VerifiedComponentFile[] = [];
   const { bundleFiles, commandResources } = await collectBundleResources(options);
-  const staging = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-component-closure-'));
+  const staging = await createOrdinaryTempDir(os.tmpdir(), 'aw-component-closure-');
   try {
     for (const component of options.expected.components) {
       if (component.kind !== 'skill') continue;

@@ -1,8 +1,32 @@
+import os from 'node:os';
 import path from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import fs from 'fs-extra';
+import { describe, expect, it, vi } from 'vitest';
 
-import { isPathInside } from '../../src/fs-entries.js';
+import { createOrdinaryTempDir, isPathInside } from '../../src/fs-entries.js';
+
+it('namespaces the creation prefix but returns the child under the original parent', async () => {
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-temp-'));
+  const namespacedPrefix = path.toNamespacedPath(path.join(parent, 'stage-'));
+  const namespace = vi.spyOn(path, 'toNamespacedPath').mockReturnValueOnce(namespacedPrefix);
+  try {
+    const child = await createOrdinaryTempDir('ordinary', 'stage-');
+    expect(namespace).toHaveBeenCalledWith(path.join('ordinary', 'stage-'));
+    expect(path.dirname(child)).toBe('ordinary');
+    expect(path.basename(child)).toMatch(/^stage-.+$/u);
+    expect((await fs.stat(path.join(parent, path.basename(child)))).isDirectory()).toBe(true);
+  } finally {
+    namespace.mockRestore();
+    await fs.remove(parent);
+  }
+});
+
+it('rejects empty or multi-segment prefixes in createOrdinaryTempDir', async () => {
+  for (const invalid of ['', '.', '..', 'a/b', 'a\\b']) {
+    await expect(createOrdinaryTempDir(os.tmpdir(), invalid)).rejects.toBeInstanceOf(RangeError);
+  }
+});
 
 describe('isPathInside (cross-OS path containment)', () => {
   it('evaluates POSIX paths including equal, strict child, parent, and ..foo siblings', () => {

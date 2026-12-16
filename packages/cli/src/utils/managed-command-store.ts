@@ -4,6 +4,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 
 import {
+  createOrdinaryTempDir,
   isOsMetadataFileName,
   readDirectoryEntries,
   readDirectoryNames,
@@ -39,7 +40,7 @@ import {
   validateManagedCommandRuntimeConfigFiles,
   type CommandRuntimeConfigContext,
 } from './managed-command-snapshots.js';
-import { atomicReplaceSafeFile, createOrdinaryTempDir } from './safe-fs.js';
+import { atomicReplaceSafeFile } from './safe-fs.js';
 import {
   canonicalizePathThroughExistingAncestor,
   ensureRegularDirectoryPath,

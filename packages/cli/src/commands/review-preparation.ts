@@ -1,7 +1,7 @@
 import path from 'node:path'
 
 import { calculateCatalogWorkspaceSourceIdentity, PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core'
-import { isPathInside } from '@lesliechan721/aw-plugin-core/fs-entries'
+import { createOrdinaryTempDir, isPathInside } from '@lesliechan721/aw-plugin-core/fs-entries'
 import fs from 'fs-extra'
 
 import { resolveReviewSelection } from '../review/review-selection.js'
@@ -428,10 +428,10 @@ export async function prepareReviewTarget(
       cwd: options.cwd,
       env: baseEnv,
     })
-    stagingRoot = await fs.mkdtemp(path.join(
+    stagingRoot = await createOrdinaryTempDir(
       path.dirname(finalOutput),
       `.aw-review-${path.basename(finalOutput)}-`,
-    ))
+    )
     const stagedOutput = path.join(stagingRoot, 'output')
     const workRoot = path.join(stagingRoot, 'work')
     const materializationCwd = path.join(stagingRoot, 'project')

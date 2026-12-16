@@ -1,7 +1,7 @@
 import path from 'node:path';
 
 import fs from 'fs-extra';
-import { copyFilterExcludingOsMetadata } from '@lesliechan721/aw-plugin-core/fs-entries';
+import { createOrdinaryTempDir, copyFilterExcludingOsMetadata } from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import type {
   CatalogProviderRuntimeOptions,
@@ -32,7 +32,7 @@ async function resolvePathCatalogSource(
     'tmp',
   );
   await ensureRegularDirectoryPath(temporaryRoot, 'Catalog provider temporary directory');
-  const stagingDir = await fs.mkdtemp(path.join(temporaryRoot, 'catalog-path-'));
+  const stagingDir = await createOrdinaryTempDir(temporaryRoot, 'catalog-path-');
   let returned = false;
   try {
     const sourceRoot = await fs.realpath(source.path);

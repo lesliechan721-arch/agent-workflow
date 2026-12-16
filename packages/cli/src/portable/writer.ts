@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { isPortablePlatformTarget } from '@lesliechan721/aw-plugin-core';
 import {
+  createOrdinaryTempDir,
   copyFilterExcludingOsMetadata,
   isOsMetadataFileName,
   readDirectoryEntries,
@@ -362,7 +363,7 @@ export async function publishPortableSkill(options: {
   owner.deployment = options.deployment;
   owner.sourceIdentity = options.sourceIdentity;
   await ensureRegularDirectoryPath(options.destinationRoot, 'Portable destination');
-  const staging = await fs.mkdtemp(path.join(path.dirname(options.destinationRoot), '.aw-portable-stage-'));
+  const staging = await createOrdinaryTempDir(path.dirname(options.destinationRoot), '.aw-portable-stage-');
   const stagingStat = await fs.lstat(staging);
   const stagedSkill = path.join(staging, owner.skill);
   const old = path.join(staging, 'previous');

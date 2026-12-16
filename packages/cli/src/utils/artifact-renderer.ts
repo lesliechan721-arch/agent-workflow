@@ -1,6 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'fs-extra';
+import { createOrdinaryTempDir } from '@lesliechan721/aw-plugin-core/fs-entries';
 import {
   normalizeStaticPluginComponents,
   hasDeliverableInstructionAgent,
@@ -233,7 +234,7 @@ export async function runPreparedArtifactRenderer(options: {
   }) : undefined;
   const run = async (): Promise<PluginProcessResult> => {
     checkReviewedAuthorScript(options.preparedResults, options.plugin, String(context.platform), scope);
-    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-plugin-artifact-render-'));
+    const tempDir = await createOrdinaryTempDir(os.tmpdir(), 'aw-plugin-artifact-render-');
     try {
       const { isolatedHomes, invocation } = invocationFor(tempDir);
       const contextPath = invocation.env.AW_PLUGIN_CONTEXT!;

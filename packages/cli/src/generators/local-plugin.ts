@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 
 import fs from 'fs-extra';
 import {
+  createOrdinaryTempDir,
   copyFilterExcludingOsMetadata,
   readDirectoryEntries,
   readDirectoryNames,
@@ -1574,12 +1575,11 @@ async function createStagedPlugin(
   runtimeContext: PreparedPluginRuntimeContext;
   cleanup(): Promise<void>;
 }> {
-  const stagingRoot = await fs.mkdtemp(
-    assertLocalPluginStagingPathForTests(
-      path.join(os.tmpdir(), 'aw-plugin-staging-'),
-      'local plugin bundle staging root',
-    ),
+  const stagingPrefix = assertLocalPluginStagingPathForTests(
+    path.join(os.tmpdir(), 'aw-plugin-staging-'),
+    'local plugin bundle staging root',
   );
+  const stagingRoot = await createOrdinaryTempDir(path.dirname(stagingPrefix), path.basename(stagingPrefix));
   const stagingPluginRoot = assertLocalPluginStagingPathForTests(
     path.join(stagingRoot, 'plugin'),
     'local plugin staged plugin root',

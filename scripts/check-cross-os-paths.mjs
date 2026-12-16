@@ -151,15 +151,52 @@ function containmentSuggestion(fileRelative) {
   return "Check relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative).";
 }
 
+function tempDirScope(file) {
+  if (file === 'packages/plugin-core/src/fs-entries.ts'
+    || /\/(?:tests|fixtures|evals)\/|\.test\.[^/]+$/u.test(file)) return null;
+  if (/^packages\/(?:plugin-core|cli|agent-skill-eval)\/src\//u.test(file)) return 'package';
+  if (/^packages\/[^/]+\/src\//u.test(file) || /^plugins\/[^/]+\/commands\//u.test(file)) return 'namespaced';
+  return null;
+}
+
+function tempDirSuggestion(fileRelative, tempScope) {
+  if (tempScope === 'namespaced') {
+    return 'Wrap the prefix in path.toNamespacedPath(...) and restore the ordinary path with path.join(parent, path.basename(created)).';
+  }
+  if (fileRelative.startsWith('packages/plugin-core/')) {
+    return "Use createOrdinaryTempDir(parentDir, prefix) from './fs-entries.js'.";
+  }
+  if (fileRelative.startsWith('packages/agent-skill-eval/')) {
+    return "Use createOrdinaryTempDir(parentDir, prefix) from './common.js'.";
+  }
+  return "Use createOrdinaryTempDir(parentDir, prefix) from '@lesliechan721/aw-plugin-core/fs-entries'.";
+}
+
 function inspectFile(fileRelative, source) {
   const rawLines = source.split(/\r?\n/u);
   const codeLines = stripCommentsPreserveLines(source).split(/\r?\n/u);
   const findings = [];
+  const tempScope = tempDirScope(fileRelative);
 
   for (let index = 0; index < codeLines.length; index += 1) {
     const line = codeLines[index];
     const lineNumber = index + 1;
     if (hasWaiver(rawLines, index)) continue;
+
+    if (tempScope) {
+      for (const call of line.matchAll(/\bmkdtemp(?:Sync)?\s*\(/gu)) {
+        if (tempScope === 'namespaced') {
+          const argument = codeLines.slice(index, index + 3).join('\n').slice(call.index + call[0].length);
+          if (/^\s*(?:\w+\s*\.\s*)*toNamespacedPath\s*\(/u.test(argument)) continue;
+        }
+        findings.push({
+          file: fileRelative,
+          line: lineNumber,
+          rule: 'bare-mkdtemp',
+          message: tempDirSuggestion(fileRelative, tempScope),
+        });
+      }
+    }
 
     // Rule 3: Git for Windows maps '/dev/null' itself; Node's os.devNull (\\.\nul) fails as a Git path.
     if (GIT_DEVNULL_RE.test(line)) {

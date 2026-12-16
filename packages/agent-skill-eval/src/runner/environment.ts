@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { ensure, isPathInside, noLinks } from '../common.js';
+import { createOrdinaryTempDir, ensure, isPathInside, noLinks } from '../common.js';
 
 export function isolatedEnv(host: NodeJS.ProcessEnv, home: string, aw: string, auth: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
@@ -45,7 +45,7 @@ export function isolatedEnv(host: NodeJS.ProcessEnv, home: string, aw: string, a
 export async function sandbox(runDir: string, host = process.env) {
   const tmp = await fs.realpath(os.tmpdir());
   ensure(!isPathInside(runDir, tmp), 'temporary directory inside evidence');
-  const root = await fs.mkdtemp(path.join(tmp, 'aw-trial-'));
+  const root = await createOrdinaryTempDir(tmp, 'aw-trial-');
   const [home, aw, auth, cwd] = ['trialHome', 'trialAwHome', 'trialAuth', 'trialWork'].map((name) =>
     path.join(root, name),
   );

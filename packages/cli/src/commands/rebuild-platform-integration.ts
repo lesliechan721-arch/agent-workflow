@@ -7,6 +7,7 @@ import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
 import { sealPermissionBatches } from './permission-batch.js';
 import { COMMAND_ROUTE_UNREACHABLE, HOST_PERMISSION_ADDITIONAL_IMPACT, publicHostPermissionResource } from '../output/component-delivery.js';
 import {
+  createOrdinaryTempDir,
   copyFilterExcludingOsMetadata,
   readDirectoryEntries,
   readDirectoryNames,
@@ -517,10 +518,7 @@ async function publishDirectory(source: string, component: OwnedComponent, nativ
   await requireWritable(component);
   await assertSafeFileMutationPath({ filePath: path.join(component.allowedRoot, '.aw-publication-probe'),
     allowedRoot: component.allowedRoot, label: 'Native package', createParent: true });
-  // mkdtemp does not add the Windows extended-length prefix itself. Keep the
-  // resulting paths ordinary for ownership checks and publication comparisons.
-  const createdStaging = await fs.mkdtemp(path.toNamespacedPath(path.join(component.allowedRoot, '.aw-package-')));
-  const staging = path.join(component.allowedRoot, path.basename(createdStaging));
+  const staging = await createOrdinaryTempDir(component.allowedRoot, '.aw-package-');
   const candidate = path.join(staging, component.identity.artifactKey);
   const verifiesContents = component.identity.platform === 'antigravity' && component.identity.scope === 'project';
   const backupRoot = `${staging}.previous`;
@@ -703,7 +701,7 @@ export class PlatformRebuildSession {
     for (const ctx of this.contexts) Object.assign(ctx, readContext(context, ctx.cwd, ctx.confirmedCatalogRetirement));
   }
   setOwnershipExecutor(executor: OwnedComponentExecutor): void { this.ownership = executor; }
-  private root(): Promise<string> { return this.staging ??= fs.mkdtemp(path.join(os.tmpdir(), 'aw-deployment-')); }
+  private root(): Promise<string> { return this.staging ??= createOrdinaryTempDir(os.tmpdir(), 'aw-deployment-'); }
   private readWindow(input: TargetInput, kind: NativeObservationWindowKind, base: ReadContext): ReadContext {
     if (base.confirmedCatalogRetirement || this.rejectedTargets.has(this.key(input))) return base;
     const batch = input.observationBatch ?? this.context.nativeObservationBatch;
@@ -1929,7 +1927,7 @@ export class PlatformRebuildSession {
       && ['pi-package', 'claude-marketplace'].includes(packagePlan.binding.route)
       && packagePlan.effects.some((effect) => effect.kind === 'publish-package') ? {
         prepare: async () => {
-          privateStaging = await fs.mkdtemp(path.join(await this.root(), 'private-package-'));
+          privateStaging = await createOrdinaryTempDir(await this.root(), 'private-package-');
           stagedPackage = path.join(privateStaging, input.plugin.manifest.name);
           await fs.copy(bundle.stagingRoot, stagedPackage, { dereference: false, filter: copyFilterExcludingOsMetadata });
         },

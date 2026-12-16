@@ -22,7 +22,12 @@ function windowsFixture(marker = '.codex', environment: NodeJS.ProcessEnv = {}) 
   const removals: string[] = [];
   let sequence = 0;
   let denied = false;
-  const key = (value: string): string => paths.resolve(value).toLowerCase();
+  const stripNamespaced = (value: string): string => (
+    value.startsWith('\\\\?\\UNC\\')
+      ? `\\\\${value.slice(8)}`
+      : value.startsWith('\\\\?\\') ? value.slice(4) : value
+  );
+  const key = (value: string): string => paths.resolve(stripNamespaced(value)).toLowerCase();
   const missing = (): never => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); };
   function directory(value: string): void {
     const resolved = paths.resolve(value);
@@ -46,13 +51,15 @@ function windowsFixture(marker = '.codex', environment: NodeJS.ProcessEnv = {}) 
     lstat: async (value: string) => stat(value),
     mkdir: async (value: string) => { directory(value); writes.push(value); },
     mkdtemp: async (prefix: string) => {
-      const parent = entries.get(key(paths.dirname(prefix))) ?? missing();
+      const ordinaryPrefix = stripNamespaced(prefix);
+      const parent = entries.get(key(paths.dirname(ordinaryPrefix))) ?? missing();
       if (!parent.directory) throw Object.assign(new Error('not a directory'), { code: 'ENOTDIR' });
       if (denied) throw Object.assign(new Error('denied'), { code: 'EACCES' });
-      const created = `${prefix}${++sequence}`;
-      directory(created);
-      writes.push(created);
-      return created;
+      const suffix = ++sequence;
+      const ordinaryCreated = `${ordinaryPrefix}${suffix}`;
+      directory(ordinaryCreated);
+      writes.push(ordinaryCreated);
+      return `${prefix}${suffix}`;
     },
     remove: async (value: string) => {
       removals.push(value);
@@ -76,14 +83,17 @@ async function loadWindowsContext(fixture: ReturnType<typeof windowsFixture>) {
   // A local loader binds only the required dependencies and executes the current helpers without rewriting them.
   const modules = new Map<string, object>();
   const filenames = new Map([
+    ['@lesliechan721/aw-plugin-core/fs-entries', new URL('../../../plugin-core/src/fs-entries.ts', import.meta.url)],
     ['../utils/state-paths.js', new URL('../../src/utils/state-paths.ts', import.meta.url)],
     ['scope-context', new URL('../../src/intent/scope-context.ts', import.meta.url)],
   ]);
+  const osMetadataRules = await fs.readJson(new URL('../../../plugin-core/schemas/os-metadata-files.json', import.meta.url));
   const dependencies: Record<string, unknown> = {
     'node:path': path.win32,
     'node:crypto': crypto,
     'node:os': { tmpdir: () => fixture.userTemp, userInfo: () => ({ homedir: fixture.profile }) },
     'fs-extra': fixture.memoryFs,
+    '../schemas/os-metadata-files.json': osMetadataRules,
     './test-path-fence.js': { assertTestWritablePath: (value: string) => value },
     '../utils/test-path-fence.js': { assertTestWritablePath: (value: string) => value },
   };

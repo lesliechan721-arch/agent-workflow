@@ -11,6 +11,7 @@ import {
   type CatalogManifestV7Entry,
 } from '@lesliechan721/aw-plugin-core';
 import {
+  createOrdinaryTempDir,
   copyFilterExcludingOsMetadata,
   isOsMetadataFileName,
   readDirectoryEntries,
@@ -585,7 +586,7 @@ async function validatePersistentRepository(
         : parentList.length !== 1 || parentList[0] !== journal.descriptor.parent)
     ) throw new Error('Pending Catalog publication repository identity changed.');
     // Reconciliation can run in read-only mode. Git checkout also writes its index.
-    const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-catalog-verify-'));
+    const scratch = await createOrdinaryTempDir(os.tmpdir(), 'aw-catalog-verify-');
     const verificationRoot = path.join(scratch, 'tree');
     try {
       await fs.ensureDir(verificationRoot);

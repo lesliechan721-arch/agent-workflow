@@ -2,6 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import fs from 'fs-extra';
+import { createOrdinaryTempDir } from '@lesliechan721/aw-plugin-core/fs-entries';
 import {
   canonicalizeIdentityValue,
   getCommandPackageId,
@@ -62,7 +63,6 @@ import {
   type PluginConfigStore,
   type ResolvedEffectivePluginConfig,
 } from './plugin-config.js';
-import { createOrdinaryTempDir } from './safe-fs.js';
 
 export { readManagedCommandSource } from './managed-command-closure.js';
 

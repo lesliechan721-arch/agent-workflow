@@ -3,7 +3,7 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import YAML from 'yaml';
 import { catalogFileMode } from '@lesliechan721/aw-plugin-core';
-import { isOsMetadataFileName, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
+import { createOrdinaryTempDir, isOsMetadataFileName, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import {
   validatePortableSkillDirectoriesRoot as validateCorePortableSkillDirectoriesRoot,
   validatePortableSkillDirectory as validateCorePortableSkillDirectory,
@@ -522,10 +522,7 @@ export async function writeDynamicSkillTree(
     }
   }
   const stagingParent = path.dirname(rootDir);
-  const stagingPrefix = path.join(stagingParent, `.${path.basename(rootDir)}-staging-`);
-  // Node's mkdtemp does not add the Windows extended-length prefix itself.
-  const createdStagingRoot = await fs.mkdtemp(path.toNamespacedPath(stagingPrefix));
-  const stagingRoot = path.join(stagingParent, path.basename(createdStagingRoot));
+  const stagingRoot = await createOrdinaryTempDir(stagingParent, `.${path.basename(rootDir)}-staging-`);
   const backupRoot = `${stagingRoot}-backup`;
   const targetExists = await fs.pathExists(rootDir);
   let preserveBackup = false;

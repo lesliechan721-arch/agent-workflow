@@ -85,3 +85,25 @@ test('resolves workspace Windows Job helper packages from process-runtime source
     assert.equal(path.relative(packageRoot, resolved), path.join('dist', 'aw-windows-job.exe'));
   }
 });
+
+test('preserves the cause for missing Windows helper packages and non-file exports', async (t) => {
+  const dist = await fixture(t);
+  await embedProcessRuntime(dist);
+  const { resolveWindowsJobHelperPath } = await import(pathToFileURL(path.join(dist, 'process-runtime/index.js')).href);
+  const resolve = (arch) => resolveWindowsJobHelperPath({ platform: 'win32', arch });
+  const modules = path.join(dist, 'node_modules/@lesliechan721');
+  const helper = path.join(modules, 'aw-windows-job-win32-x64');
+  await assert.rejects(resolve('arm64'), (error) => {
+    assert.equal(error.code, 'nativePackageUnavailable');
+    assert.equal(error.cause.code, 'ERR_MODULE_NOT_FOUND');
+    return true;
+  });
+
+  await fs.mkdir(path.join(helper, 'aw-windows-job.exe'), { recursive: true });
+  await fs.writeFile(path.join(helper, 'package.json'), '{"exports":{"./aw-windows-job.exe":"./aw-windows-job.exe"}}');
+  await assert.rejects(resolve('x64'), (error) => {
+    assert.equal(error.code, 'nativePackageUnavailable');
+    assert.match(error.cause.message, /not a file/u);
+    return true;
+  });
+});

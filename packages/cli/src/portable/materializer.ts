@@ -4,6 +4,7 @@ import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 
 import fs from 'fs-extra';
+import { createOrdinaryTempDir } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { isPlatformTarget, PLATFORM_TARGETS, resolveCatalogBundleLayoutMode, resolveSupportedPlatforms, validateCatalogPluginClosureComplete, type PlatformTarget } from '@lesliechan721/aw-plugin-core';
 import { COMPONENT_KINDS, resolveInvocationPolicy, type InstalledCommandProducer } from '@lesliechan721/aw-plugin-core/manifest';
 import { createIsolatedSkillEnv, materializeProfilePluginComponents, prepareSkillPluginBundle, type ComponentPreparationBinding } from '../review/skill-materialization.js';
@@ -246,7 +247,7 @@ async function materializePluginCandidates(options: {
   const managedCommands = options.commandRecord !== undefined;
   const profileConfig = options.profileConfig ?? await resolvePortablePluginProfileConfig({ ...options, managedCommands });
   options.recordConfigDigest(pluginId(options.plugin), profileConfig.digest);
-  const stagingRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-profile-skills-'));
+  const stagingRoot = await createOrdinaryTempDir(os.tmpdir(), 'aw-profile-skills-');
   try {
     const materialized = await materializeProfilePluginComponents({
       ...options, outputRoot: stagingRoot, kinds: options.includeComponentGaps ? COMPONENT_KINDS : ['skill'], portable: true, config: profileConfig.config, userConfig: profileConfig.userConfig,
@@ -473,7 +474,7 @@ export async function materializePortableSkillsFromCatalog(
   options: MaterializePortableSkillsFromCatalogOptions,
 ): Promise<MaterializedPortableSkills> {
   assertPortablePlatform(options.platform);
-  const operationRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-portable-operation-'));
+  const operationRoot = await createOrdinaryTempDir(os.tmpdir(), 'aw-portable-operation-');
   const outputRoot = path.join(operationRoot, 'materialized');
   try {
     const metadata = await withResolvedCatalogPlugin({
@@ -549,7 +550,7 @@ export async function materializePortableSkills(
   const createdRoot = options.outputRoot === undefined;
   const rootDir = options.outputRoot
     ? path.resolve(options.outputRoot)
-    : await fs.mkdtemp(path.join(os.tmpdir(), 'aw-portable-materialize-'));
+    : await createOrdinaryTempDir(os.tmpdir(), 'aw-portable-materialize-');
   if (options.outputRoot) {
     if (await fs.pathExists(rootDir)) {
       throw new Error(`Portable output root already exists: ${rootDir}.`);

@@ -2,7 +2,7 @@ import path from 'node:path';
 
 import fs from 'fs-extra';
 import { computeCanonicalDirectoryDigest } from '@lesliechan721/aw-plugin-core/skill-digest';
-import { copyFilterExcludingOsMetadata } from '@lesliechan721/aw-plugin-core/fs-entries';
+import { createOrdinaryTempDir, copyFilterExcludingOsMetadata } from '@lesliechan721/aw-plugin-core/fs-entries';
 import {
   COMPONENT_KINDS,
   resolveBundlePlatformRoot,
@@ -22,7 +22,6 @@ import { preparePlatformComponents, resolveArtifactRenderConfig, type ResolvedAr
 import { createCatalogRuntimeImportResolver } from '../utils/catalog-runtime-projection.js';
 import { skillAgentBinding, type RawPlatformUnit } from '../utils/component-agent-binding.js';
 import { finalizePlatformSkillProducers } from '../utils/component-command-preparation.js';
-import { createOrdinaryTempDir } from '../utils/safe-fs.js';
 import { getAuthoringPlatformCapabilities } from './platform-profile.js';
 
 export interface ComponentPreparationBinding {

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 import fs from 'fs-extra';
+import { createOrdinaryTempDir } from '@lesliechan721/aw-plugin-core/fs-entries';
 import {
   CATALOG_MANIFEST_FILENAME,
   GENERATED_OUTPUT_MARKER_FILENAME,
@@ -863,7 +864,7 @@ export async function prepareCatalogPublicationInspection(options: {
         );
       }
     }
-    temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-public-catalog-'));
+    temporaryRoot = await createOrdinaryTempDir(os.tmpdir(), 'aw-public-catalog-');
     const branchRef = `refs/heads/${branch}`;
     const pushSensitiveValues = remoteSensitiveValues(pushUrl);
     const repositoryRoot = path.join(temporaryRoot, 'repository');
@@ -1481,7 +1482,7 @@ export async function listCatalogPublicationVersions(options: {
 }): Promise<string[]> {
   const resolved = await resolveRemoteUrlForInspection(options);
   const sensitiveValues = remoteSensitiveValues(resolved.remoteUrl);
-  const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-catalog-remote-read-'));
+  const temporaryRoot = await createOrdinaryTempDir(os.tmpdir(), 'aw-catalog-remote-read-');
   try {
     await publicationGit(temporaryRoot, ['init', '--quiet'], resolved.env, 'temporaryRepositoryFailed', 'Could not create the Catalog inspection repository.');
     const refs = parseRemoteRefs(await publicationGit(temporaryRoot, [
@@ -1508,7 +1509,7 @@ export async function readCatalogPublicationPluginHistory(options: {
     `refs/heads/${assertSafeBranchValue(branch)}`))];
   if (branchRefs.length === 0) throw new Error('Catalog Plugin history requires at least one branch.');
   const sensitiveValues = remoteSensitiveValues(resolved.remoteUrl);
-  const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-catalog-plugin-history-'));
+  const temporaryRoot = await createOrdinaryTempDir(os.tmpdir(), 'aw-catalog-plugin-history-');
   try {
     await publicationGit(temporaryRoot, ['init', '--quiet'], resolved.env, 'temporaryRepositoryFailed', 'Could not create the Catalog history repository.');
     const refs = parseRemoteRefs(await publicationGit(temporaryRoot, [
@@ -1593,7 +1594,7 @@ export async function readCatalogPublicationBranchState(options: {
   const marker = await readCatalogWorkspaceMarker(options.workspaceRoot);
   const resolved = await resolveRemoteUrlForInspection(options);
   const sensitiveValues = remoteSensitiveValues(resolved.remoteUrl);
-  const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-catalog-remote-read-'));
+  const temporaryRoot = await createOrdinaryTempDir(os.tmpdir(), 'aw-catalog-remote-read-');
   try {
     await publicationGit(options.workspaceRoot, [
       'check-ref-format', '--branch', options.branch,

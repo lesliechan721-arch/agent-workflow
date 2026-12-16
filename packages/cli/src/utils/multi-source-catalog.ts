@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import fs from 'fs-extra';
-import { copyFilterExcludingOsMetadata, isPathInside as isPathInsideExact } from '@lesliechan721/aw-plugin-core/fs-entries';
+import { createOrdinaryTempDir, copyFilterExcludingOsMetadata, isPathInside as isPathInsideExact } from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import type {
   CatalogSourceId,
@@ -257,7 +257,7 @@ async function materializeCallbackGeneration(
   resolution: MultiSourceCatalogResolution,
   signal?: AbortSignal,
 ): Promise<{ resolution: MultiSourceCatalogResolution; generationRoot: string }> {
-  const generationRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-catalog-generation-'));
+  const generationRoot = await createOrdinaryTempDir(os.tmpdir(), 'aw-catalog-generation-');
   try {
     const sources: MultiSourceResolutionItem[] = [];
     for (const item of resolution.sources) {

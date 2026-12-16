@@ -1,6 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'fs-extra';
+import { createOrdinaryTempDir } from '@lesliechan721/aw-plugin-core/fs-entries';
 import {
   ARTIFACT_FRAGMENTS_TIMEOUT_DEFAULT_MS,
   ARTIFACT_FRAGMENTS_TIMEOUT_MAX_MS,
@@ -231,7 +232,7 @@ export async function runPreparedFragmentProvider(options: {
       options.request.platform,
       options.request.scope,
     );
-    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-plugin-fragment-render-'));
+    const tempDir = await createOrdinaryTempDir(os.tmpdir(), 'aw-plugin-fragment-render-');
     try {
       const { isolatedHomes, invocation } = invocationFor(tempDir);
       await preparePluginScriptDirectories(tempDir);

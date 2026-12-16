@@ -13,6 +13,18 @@ function asciiLowerCase(value: string): string {
   return value.replace(/[A-Z]/gu, (char) => char.toLowerCase());
 }
 
+export async function createOrdinaryTempDir(
+  parentDir: string,
+  prefix: string,
+): Promise<string> {
+  if (!prefix || prefix.includes('/') || prefix.includes('\\') || prefix === '.' || prefix === '..') {
+    throw new RangeError('createOrdinaryTempDir prefix must be a non-empty single path segment.');
+  }
+  // Node's mkdtemp does not add the Windows extended-length prefix itself.
+  const created = await fs.mkdtemp(path.toNamespacedPath(path.join(parentDir, prefix)));
+  return path.join(parentDir, path.basename(created));
+}
+
 export interface PathInsideOptions {
   /** Whether `candidate === root` counts as inside (default: `true`). */
   allowEqual?: boolean;
