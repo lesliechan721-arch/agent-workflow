@@ -17,9 +17,7 @@ async function writeRunnerSkill(commands: string | string[]): Promise<string> {
   await fs.outputFile(path.join(root, 'SKILL.md'), [
     '---',
     'name: aw-skill-eval',
-    'description: Validate, audit, prepare, run, and triage AW Agent Skill Evals.',
-    'user-invocable: true',
-    'disable-model-invocation: true',
+    'description: Validate, inspect, dry-run, execute, regrade, report, and triage AW Agent Skill Evals.',
     '---',
     '',
     'Requires @lesliechan721/agent-skill-eval >=0.1.0.',
@@ -32,10 +30,10 @@ async function writeRunnerSkill(commands: string | string[]): Promise<string> {
   await fs.outputFile(path.join(root, 'README.md'), '# AW Skill Eval\n')
   await fs.outputFile(
     path.join(root, 'agents', 'openai.yaml'),
-    'interface:\n  display_name: AW Skill Eval\npolicy:\n  allow_implicit_invocation: false\n',
+    'interface:\n  display_name: AW Skill Eval\npolicy:\n  allow_implicit_invocation: true\n',
   )
   await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), { schemaVersion: 1, requiredCapabilities: ['aw.skill-eval.v4', 'aw.cli-output.v2'] })
-  for (const name of ['audit-and-triage', 'suite-and-plan', 'execution-and-safety']) {
+  for (const name of ['triage', 'suite-and-plan', 'execution-and-safety']) {
     await fs.outputFile(path.join(root, 'references', name + '.md'), '# Reference\n')
   }
   return root
@@ -49,10 +47,21 @@ describe('Eval runtime owner gate', () => {
   it.each([
     'aw dev eval materialize --help',
     'aw-skill-eval cases validate <suite.json...> --json',
-    'aw-skill-eval drivers inspect [driver[/preset]:model] --json',
+    'aw-skill-eval config show --json',
+    'aw-skill-eval config show [--config <file>] [--no-config] --json',
+    'aw-skill-eval drivers inspect --json',
+    'aw-skill-eval drivers inspect --models --json',
+    'aw-skill-eval drivers inspect [driver[/preset]:model[@effort]] [--models] [--acp-command <arg>...] --json',
     'aw-skill-eval doctor --json',
+    'aw-skill-eval doctor [--models] [--config <file>] [--no-config] --json',
+    'aw-skill-eval run --plan <plan.json> --dry-run --json',
+    'aw-skill-eval run --plan <plan.json> [--suite <file>...] [--target <preset>...] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-unrestricted-judge] --dry-run --json',
     'aw-skill-eval run --plan <plan.json> --out <new-run-dir> --json',
+    'aw-skill-eval run --plan <plan.json> --out <new-run-dir> [--suite <file>...] [--target <preset>...] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--grade-id <id>] [--allow-unrestricted-judge] [--html <report.html>] --json',
+    'aw-skill-eval regrade <run-dir> --dry-run --json',
+    'aw-skill-eval regrade <run-dir> [--suite <updated.json>...] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--allow-partial] [--allow-unrestricted-judge] --dry-run --json',
     'aw-skill-eval regrade <run-dir> --json',
+    'aw-skill-eval regrade <run-dir> [--suite <updated.json>...] [--grade-id <id>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--allow-partial] [--allow-unrestricted-judge] [--html <report.html>] [--compare-grade <base-id>] --json',
     'aw-skill-eval report <run-dir> --html <report.html> --json',
   ])('accepts a public command %s', async (command) => {
     await expect(assertRunnerSkillBundle(await writeRunnerSkill(command))).resolves.toBeDefined()
@@ -63,6 +72,7 @@ describe('Eval runtime owner gate', () => {
     'aw-skill-eval spec validate <spec>', 'aw-skill-eval audit validate <audit> --spec <spec>',
     'aw-skill-eval run <spec>', 'aw-skill-eval run', 'aw-skill-eval run --plan <plan.json> --out <new-run-dir> --unsafe',
     'aw-skill-eval result validate <result> --spec <spec> --audit <audit>',
+    'aw-skill-eval config show [--config <file> | --no-config] --json',
   ])('rejects an undocumented invocation %s', async (command) => {
     await expect(assertRunnerSkillBundle(await writeRunnerSkill(command))).rejects.toThrow(/undocumented/u)
   })
@@ -123,7 +133,7 @@ describe('Eval runtime owner gate', () => {
     await expect(assertRunnerSkillBundle(root)).rejects.toThrow('unexpected directory: scripts')
   })
 
-  it.each(['references/aw-eval-profile.md', 'references/other.md'])('rejects an unapproved Runner file: %s', async (file) => {
+  it.each(['references/aw-eval-profile.md', 'references/audit-and-triage.md', 'references/other.md'])('rejects an unapproved Runner file: %s', async (file) => {
     const root = await writeRunnerSkill('aw-skill-eval doctor --json')
     await fs.outputFile(path.join(root, file), '# unapproved\n')
 

@@ -127,7 +127,7 @@ describe('build smoke', () => {
       'SKILL.md',
       'agents/openai.yaml',
       'aw-plugin-requirements.json',
-      'references/audit-and-triage.md',
+      'references/triage.md',
       'references/suite-and-plan.md',
       'references/execution-and-safety.md',
     ]));

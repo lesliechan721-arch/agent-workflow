@@ -14,23 +14,34 @@ const runnerSkillFiles = new Set([
   'SKILL.md',
   'aw-plugin-requirements.json',
   'agents/openai.yaml',
-  'references/audit-and-triage.md',
+  'references/triage.md',
   'references/suite-and-plan.md',
   'references/execution-and-safety.md',
 ])
 const runnerSkillDirectories = new Set(['agents', 'references'])
 // Prose may name a command without providing a runnable example.
 const inlineReferences = new Set([
-  'aw command run', 'aw dev eval materialize', 'aw-skill-eval cases validate', 'aw-skill-eval run',
-  'aw-skill-eval regrade', 'aw-skill-eval regrade <runDir>', 'aw-skill-eval report --html',
+  'aw command run',
+  'aw dev eval materialize',
+  'aw-skill-eval cases validate',
+  'aw-skill-eval config show',
+  'aw-skill-eval drivers inspect',
+  'aw-skill-eval doctor',
+  'aw-skill-eval run',
+  'aw-skill-eval regrade',
+  'aw-skill-eval regrade <runDir>',
+  'aw-skill-eval report --html',
 ])
 const allowedAwCommands = [/^aw dev eval materialize --help$/u]
 const allowedEvalCommands = [
   /^aw-skill-eval cases validate <suite\.json\.\.\.> --json$/u,
-  /^aw-skill-eval drivers inspect(?: \[driver\[\/preset\]:model\])? --json$/u,
-  /^aw-skill-eval doctor --json$/u,
-  /^aw-skill-eval run --plan <plan\.json> --out <new-run-dir>(?: \[--strict-isolation\])?(?: \[--grade-id <id>\])?(?: \[--judge <driver\[\/preset\]:model>\])?(?: \[--html <report\.html>\])? --json$/u,
-  /^aw-skill-eval regrade <run-dir>(?: \[--suite <updated\.json>\.\.\.\])?(?: \[--grade-id <id>\])?(?: \[--judge <driver\[\/preset\]:model>\])?(?: \[--allow-partial\])?(?: \[--html <report\.html>\])?(?: \[--compare-grade <base-id>\])? --json$/u,
+  /^aw-skill-eval config show(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
+  /^aw-skill-eval drivers inspect(?: \[driver\[\/preset\]:model(?:\[@effort\])?\])?(?: \[--agent <spec>\])?(?: \[--models\]| --models)?(?: \[--acp-command <arg>\.\.\.\])?(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
+  /^aw-skill-eval doctor(?: \[--models\]| --models)?(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
+  /^aw-skill-eval run --plan <plan\.json>(?: \[--suite <file>\.\.\.\])?(?: \[--target <preset>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
+  /^aw-skill-eval run --plan <plan\.json> --out <new-run-dir>(?: \[--suite <file>\.\.\.\])?(?: \[--target <preset>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--grade-id <id>\])?(?: \[--allow-unrestricted-judge\])?(?: \[--html <report\.html>\])? --json$/u,
+  /^aw-skill-eval regrade <run-dir>(?: \[--suite <updated\.json>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--allow-partial\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
+  /^aw-skill-eval regrade <run-dir>(?: \[--suite <updated\.json>\.\.\.\])?(?: \[--grade-id <id>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--allow-partial\])?(?: \[--allow-unrestricted-judge\])?(?: \[--html <report\.html>\])?(?: \[--compare-grade <base-id>\])? --json$/u,
   /^aw-skill-eval report <run-dir>(?: \[--grade <id>\])?(?: \[--compare-grade <base-id>\])? --html <report\.html> --json$/u,
 ]
 

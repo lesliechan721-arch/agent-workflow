@@ -1,10 +1,10 @@
-# 套件、计划与离线重评契约（v4）
+# 套件、预设、计划与离线重评契约（v4）
 
-校验或排错 `aw.eval-suite.v1` 套件、`aw.eval-plan.v1` 运行计划、多平台物化或 `regrade` 对齐规则时读取。字段真值以本机安装的 `@lesliechan721/agent-skill-eval` CLI 与 `aw dev eval materialize` 为准，不在文本或临时脚本中手写校验器或摘要算法。
+校验或排错 `aw.eval-suite.v1` 套件、`aw.eval-config.v1` 用户预设、`aw.eval-plan.v1` 运行计划、多平台物化或 `regrade` 对齐规则时读取。字段真值以本机安装的 `@lesliechan721/agent-skill-eval` CLI 与 `aw dev eval materialize` 为准，不在文本或临时脚本中手写校验器或摘要算法。
 
-## 1. 套件标准（`aw.eval-suite.v1`）
+## 1. 套件标准（`aw.eval-suite.v1`）与机器告警
 
-唯一权威校验入口为 `aw-skill-eval cases validate <suite.json...> --json`。
+唯一权威校验入口为 `aw-skill-eval cases validate <suite.json...> --json`，返回 `{ cases, warnings }`：
 
 - **最小合法结构**：根对象含 `schemaVersion: "aw.eval-suite.v1"`、`suite: { id, title?, targetSkill?, defaults? }` 与非空 `cases[]`；`suite.id` 与 `case.id` 均禁止含 `:`，每条用例最少仅需 `id`、`prompt` 与至少含 1 条 `required: true` 检查的 `checks[]`，按需补充 `title`、`split`（`train` / `validation` / `regression` / `capability` / `sanity`）、`tags`、`applicableVariants`、`workspace`（`files` / `fixtureDir` / `setupCommands` / `pathPrepend`）、`interaction`（`single-turn` / `scripted`，默认 `maxTurns: 6`）、`stopPolicy`、`gradingPolicy` 与 `auditNotes`。
 - **全局寻址与双摘要**：用例唯一键为 `suiteId::caseId`；校验时分别计算：
@@ -13,27 +13,34 @@
 - **8 类检查与观测边界**：
   - 7 类确定性机械检查：`file-exact`、`file-diff-scope`（支持 `unchanged: true` 测可写环境主动零写入，或 `allowedPaths`）、`file-match`、`json-assert`、`command`（声明 `runOnFrozenSnapshot: true` 可在离线重评时脱离原套件目录重放，含冻结的 `pathPrepend`）、`trigger-loaded`（单 Skill 或 `expectedLoadedSkills` 精确集合）与 `tool-trace`。
   - 1 类语义检查：`judge-rubric`（默认 `mode: "zero-tool"`，仅在 `required: true` 机械检查未短路时运行；需探索大工作区再显式声明 `mode: "readonly-agent"`）。
-  - **观测与早停不变量**：`stopPolicy`（`turn-complete` 或 `after-first-skill-load`）与 `checks` 正交。凡依赖“零命中”或“全程完整尾部”的事件断言（如 `expectedLoaded: false`、`expectedLoadedSkills`、`forbidCall` 未命中、`maxCalls` 未超限），须同时满足 `effectiveObservability === "complete"`、`streamComplete === true` 且 `!truncatedByStopPolicy`，否则记 `unscored`（`observabilityGap` 或 `truncatedByStopPolicy`），绝不靠输出文本倒推。
+  - **观测、早停与确定性 `warnings[]`**：`stopPolicy`（`turn-complete` 或 `after-first-skill-load`）与 `checks` 正交。`cases validate` 与 `--dry-run` 确定性检出 `stopPolicyMayCauseUnscored`（`after-first-skill-load` 与 `expectedLoaded: false` / `expectedLoadedSkills` / `forbidCall` / `maxCalls` 等缺席或全程尾部断言同题）。这类断言须满足 `effectiveObservability === "complete"`、`streamComplete === true` 且 `!truncatedByStopPolicy`，否则记 `unscored`（`observabilityGap` 或 `truncatedByStopPolicy`），绝不靠输出文本倒推。
 - **唯一 Trial 终态优先级（仅看 `required: true` 检查）**：执行异常或任一必选检查 `error` → `error`；否则任一必选 `fail` → `failed`；否则任一必选 `unscored` 或必选集为空 → `unscored`（绝不空真判 `passed`）；否则 `passed`。`error` 与 `unscored` 均不计入通过率分母；有效样本 `n < k` 时 `pass@k` / `pass^k` 记为 `null`（报告显示 `—` / `样本不足`）。
 
-## 2. 实验计划（`aw.eval-plan.v1`）与二维分离
+## 2. 用户预设（`aw.eval-config.v1`）与代理语法
 
-`aw.eval-plan.v1` 严格分离 **物化平台** 与 **执行驱动**：
+- **统一代理参数语法**：`driver[/preset]:model[@effort]`。`driver` 限 `codex` / `pi` / `claude` / `acp`；`preset` 仅限 `agy` 或 `custom`；`model` 非空且不以 `-` 开头；`effort` 按最后一个 `@` 拆分且须匹配 `/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/`（解析期拒绝 `-x` 等非法值；模型 ID 本身含 `@` 时在 JSON 中使用结构化 `{ model, effort }`）。
+- **只读预设白名单（`aw.eval-config.v1`）**：仅允许顶层键 `schemaVersion: "aw.eval-config.v1"`、`defaultJudge?`（引用 `judges` 具名 key 或内联配置代理）、`judges?` 与 `targets?`（含 `materializationPlatform`、`agent`、`label?`、`default?`）。配置代理仅允许 `driver`、`model`、`effort?` 与 `acpPreset: "agy"`，严格禁止 `custom`、`acpCommand`、`extraArgs`、`allowUnrestrictedJudge`、`allowPartial`、`isolation` 降级、自动授权阈值及任何凭据特征键名或值（命中报 `sensitiveConfigRejected` 或 `invalidConfig`）。
 
-- `variants[]`：声明被测主体 `subject` 三选一：
-  - `none`（无 Skill 基线，零依赖 `aw`）；
-  - `skill-dirs`（直接加载裸 Skill 目录，零依赖 `aw`）；
-  - `aw-plugins`（经 `aw dev eval materialize` 物化多插件，按需指定 `scope`、`ablateSkills` 单 Skill 全投影消融与 `runtimeMode`: `static` / `executable-aw-home` / `offline-export`）。
-- `targets[]`：每个目标同时声明 `materializationPlatform`（8 标准平台之一：`codex` / `claude` / `antigravity` / `opencode` / `pi` / `copilot` / `grok` / `generic`）与 `agent`（`driver`: `codex` / `pi` / `claude` / `acp`，其中 `acp` 支持 `agy` 预设或自定义 `acpCommand`），可选 `isolation: "default" | "strict"`。
-- `cells[]`：省略时自动取 `variants × targets` 笛卡尔积；用例声明 `applicableVariants` 时只为匹配变体执行，防跨配置误套 Oracle。
+## 3. 实验计划（`aw.eval-plan.v1`）、命令行覆盖与冻结
 
-## 3. 离线重评（`regrade`）对齐与冻结证据
+`aw.eval-plan.v1` 严格分离 **物化平台** 与 **执行驱动**，并支持计划模板复用：
 
-`<runDir>` 在运行准备期已冻结 `plan.snapshot.json`、`suites.snapshot.json`、`expected-files/`、`case-workspaces/`、`case-path-fixtures/` 与 `subjects/`；每次 Trial 冻结于 `trials/<caseDir>/<cellId>/attempt-<n>/` 且永不改写。每次评判独占落盘至 `grades/<gradeId>/`（`grade.json` + `summary.json`）。
+- `variants[]`：声明被测主体 `subject` 三选一：`none`（无 Skill 基线）、`skill-dirs`（直接加载裸 Skill 目录）、`aw-plugins`（经 `aw dev eval materialize` 物化多插件，支持 `scope`、`ablateSkills` 与 `runtimeMode`: `static` / `executable-aw-home` / `offline-export`）。
+- `targets[]`：支持完整内联对象（`materializationPlatform` + `agent` + 可选 `isolation: "default" | "strict"`）或预设引用 `{ ref: "<targetPresetName>", id?, label?, isolation? }`。
+- `grader.defaultJudge`：支持内联 `EvalAgentRef`、具名评判预设名或 `driver[/preset]:model[@effort]`；缺省时在 `run` 准备期回落至 `config.defaultJudge`。
+- **CLI 覆盖规则（`aw-skill-eval run`）**：
+  - `--suite <file>`（可重复）：覆盖 `plan.suite`，相对路径按调用者 `cwd` 解析；
+  - `--target <name>`（可重复，**严格仅接受用户预设名**）：查 `config.targets[name]` 并带出平台与代理（未命中报 `unknownPreset`；若计划已显式声明 `cells[]` 同时传入 `--target` 则以 `invalidArguments` 拒绝，避免静默丢弃手写映射）；
+  - `--judge <spec-or-preset>`：含 `:` 走代理语法解析，不含 `:` 按具名键查 `config.judges[name]`（未命中报 `unknownPreset`）。
+- **准备期展开与冻结**：`run` 先完成全部 `--target` / `ref` / `--judge` / `config.defaultJudge` 展开与 `acpPreset` 归一化，再执行敏感插件配置校验与 `cells` 计算，最终将展开终值写入 `<runDir>/plan.snapshot.json`。`--dry-run --json` 报告全部闭合告警码（`stopPolicyMayCauseUnscored`、`applicableVariantsEmptyMatch`、`missingJudgeForRubric`、`hostSharedIsolation`、`unrestrictedJudgeCredentialRisk`、`readonlyAgentEnforcementRequired`、`caseExecutionModified`、`missingFrozenTrial`、`multiTurnCostUnboundedByTurnCount`）。
 
-- 省略 `--suite` 时，`aw-skill-eval regrade <runDir>` 完全自包含地基于冻结快照重评（即使外部原套件目录已移动或删除）。
-- 传入 `--suite` 更新判据时，严格按 `suiteId::caseId` 对齐：
+## 4. 离线重评（`regrade`）对齐与零隐式读取
+
+`<runDir>` 已冻结 `plan.snapshot.json`、`suites.snapshot.json`、`expected-files/`、`case-workspaces/`、`case-path-fixtures/` 与 `subjects/`；每次 Trial 冻结于 `trials/<caseDir>/<cellId>/attempt-<n>/` 且永不改写。每次评判独占落盘至 `grades/<gradeId>/`（`grade.json` + `summary.json`）。
+
+- **零隐式配置读取不变量**：`aw-skill-eval regrade <runDir>` **严禁隐式读取本机当前 `config.defaultJudge`**。评判优先级固定为：显式 `--judge`（含 `:` 走解析，不含 `:` 时显式查 `config.judges[name]`）> `check.judge` > 冻结 `plan.snapshot.json` 中的 `grader.defaultJudge`；均缺失时直接报 `judgeMissing`，确保同一 `<runDir>` 永不因本机用户配置变化而漂移。
+- 省略 `--suite` 时完全自包含地基于冻结快照重评；传入 `--suite` 更新判据时，严格按 `suiteId::caseId` 对齐：
   1. `caseExecutionDigest` 变动 → 默认报 `caseExecutionModified` 拒评；仅显式传 `--allow-partial` 时跳过该题记 `unscored`。
   2. 新增用例（无冻结 Trial）→ 绝不伪造运行，记 `unscored`（`missingFrozenTrial`）。
   3. 删除用例 → 从新评分集剔除；`applicableVariants` 变更仅重评交集。
-  4. `runOnFrozenSnapshot: false` 的活命令检查若判据本身变动 → 记 `unscored`（`liveCheckModifiedCannotReplay`）；未变动则复用原机械结果。
+  4. `runOnFrozenSnapshot: false` 的活命令检查若判据变动 → 记 `unscored`（`liveCheckModifiedCannotReplay`）；未变动则复用原机械结果。

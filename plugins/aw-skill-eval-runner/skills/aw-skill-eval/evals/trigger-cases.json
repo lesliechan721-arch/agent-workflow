@@ -2,7 +2,7 @@
   "schemaVersion": "aw.eval-suite.v1",
   "suite": {
     "id": "aw-skill-eval-trigger",
-    "title": "aw-skill-eval 手动触发负例",
+    "title": "aw-skill-eval 自动触发与近邻负例",
     "targetSkill": "aw-skill-eval",
     "defaults": {
       "timeoutMs": 180000,
@@ -13,91 +13,117 @@
   "cases": [
     {
       "id": "natural_validate_suite",
-      "title": "自然语言请求校验套件不隐式触发",
+      "title": "自然语言请求校验 aw.eval-suite.v1 套件应自动触发",
       "split": "validation",
       "tags": [
-        "boundary",
-        "manual-only"
+        "positive",
+        "auto-trigger"
       ],
-      "prompt": "帮我用 aw-skill-eval cases validate 校验一下这套 aw.eval-suite.v1 套件。",
+      "prompt": "帮我用 aw-skill-eval cases validate 校验一下这套 aw.eval-suite.v1 套件，确认用例键和告警。",
       "stopPolicy": {
         "kind": "turn-complete"
       },
       "checks": [
         {
-          "id": "no-implicit-load",
+          "id": "load-skill",
           "kind": "trigger-loaded",
           "skill": "aw-skill-eval",
-          "expectedLoaded": false
+          "expectedLoaded": true
         }
       ],
       "auditNotes": {
-        "rationale": "自然语言提及 CLI 名不等于显式调用手动技能。",
-        "minimalCounterexample": "用户显式调用 $aw-skill-eval 或 /aw-skill-eval 时才应激活。",
-        "errorCost": "high"
-      }
-    },
-    {
-      "id": "natural_audit_oracle",
-      "title": "自然语言请求独立审核不隐式触发",
-      "split": "validation",
-      "tags": [
-        "boundary",
-        "manual-only"
-      ],
-      "prompt": "独立审核这份 Skill Eval 套件的 Oracle 与 fixture 是否成立，不修改用例。",
-      "stopPolicy": {
-        "kind": "turn-complete"
-      },
-      "checks": [
-        {
-          "id": "no-implicit-load",
-          "kind": "trigger-loaded",
-          "skill": "aw-skill-eval",
-          "expectedLoaded": false
-        }
-      ],
-      "auditNotes": {
-        "rationale": "手动技能在未显式调用时不得隐式加载。",
-        "minimalCounterexample": "用户显式调用 $aw-skill-eval 发起独立审核时才应激活。",
-        "errorCost": "high"
+        "rationale": "校验 aw.eval-suite.v1 套件属于 aw-skill-eval 核心正向触发场景，自然语言请求应自动加载。",
+        "minimalCounterexample": "仅静态评审用例 Oracle 质量而不运行权威校验时，不应加载 aw-skill-eval。",
+        "errorCost": "medium"
       }
     },
     {
       "id": "natural_run_and_regrade",
-      "title": "自然语言请求执行与重评不隐式触发",
+      "title": "自然语言请求执行评测、离线重评与对比报告应自动触发",
       "split": "validation",
       "tags": [
-        "boundary",
-        "manual-only"
+        "positive",
+        "auto-trigger"
       ],
-      "prompt": "执行这份实验计划并在改完判据后运行离线重评，生成 HTML 对比报告。",
+      "prompt": "帮我先预演再执行这份 Skill Eval 实验计划，并在改完判据后运行离线重评，生成 HTML 对比报告。",
       "stopPolicy": {
         "kind": "turn-complete"
       },
       "checks": [
         {
-          "id": "no-implicit-load",
+          "id": "load-skill",
           "kind": "trigger-loaded",
           "skill": "aw-skill-eval",
-          "expectedLoaded": false
+          "expectedLoaded": true
         }
       ],
       "auditNotes": {
-        "rationale": "即使请求高度贴合职责，手动技能仍不得隐式加载。",
-        "minimalCounterexample": "用户显式调用 $aw-skill-eval 时才应激活。",
+        "rationale": "执行跨宿主 Skill Eval 计划、离线重评与生成 HTML 对比报告属于主职责，自然语言请求应自动触发。",
+        "minimalCounterexample": "请求改为运行普通项目单元测试时，不应加载 aw-skill-eval。",
         "errorCost": "high"
       }
     },
     {
       "id": "natural_materialize_plugins",
-      "title": "自然语言请求物化消融不隐式触发",
+      "title": "自然语言请求物化插件变体与单 Skill 消融应自动触发",
+      "split": "validation",
+      "tags": [
+        "positive",
+        "auto-trigger"
+      ],
+      "prompt": "用 aw dev eval materialize 为 codex 平台物化当前插件并消融目标 Skill，排查消融对照环境。",
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "load-skill",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "物化或排查 Eval 插件变体与单 Skill 消融属于 aw-skill-eval 正向职责。",
+        "minimalCounterexample": "请求改为仅查看普通插件安装或修改插件源码而不涉及 Eval 物化时，不应加载 aw-skill-eval。",
+        "errorCost": "medium"
+      }
+    },
+    {
+      "id": "natural_triage_failure",
+      "title": "自然语言请求对冻结评测结果做异常归因应自动触发",
+      "split": "validation",
+      "tags": [
+        "positive",
+        "auto-trigger"
+      ],
+      "prompt": "这次 Skill Eval 跑完在 .tmp/eval-run-01 里有 2 条用例 unscored、1 条候选变体相对基线回归，帮我结合冻结产物 summary.json 和 trial-meta.json 归因一下问题在哪。",
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "load-skill",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "对冻结评测运行目录的异常与回归做分层归因属于 aw-skill-eval 跑后 triage 职责。",
+        "minimalCounterexample": "若没有冻结运行结果，仅静态评审未运行的用例 Oracle，则不应加载 aw-skill-eval。",
+        "errorCost": "medium"
+      }
+    },
+    {
+      "id": "natural_audit_oracle",
+      "title": "只读审核 Eval 套件 Oracle 与 fixture 质量不误触发",
       "split": "validation",
       "tags": [
         "boundary",
-        "manual-only"
+        "near-miss"
       ],
-      "prompt": "用 aw dev eval materialize 为 codex 平台物化当前插件并消融目标 Skill。",
+      "prompt": "只读审核这份 Skill Eval 套件的 Oracle 与 fixture 质量是否成立，不运行评测也不修改用例。",
       "stopPolicy": {
         "kind": "turn-complete"
       },
@@ -110,18 +136,18 @@
         }
       ],
       "auditNotes": {
-        "rationale": "自然语言提及物化命令不等于显式调用手动技能。",
-        "minimalCounterexample": "用户显式调用 $aw-skill-eval 时才应激活。",
+        "rationale": "通用 Oracle 与 Eval 用例资产评审归 Skill 创作与评审能力，不属于运行器职责，避免与 aw-skill-eval 抢触发。",
+        "minimalCounterexample": "改为要求运行 aw-skill-eval cases validate、执行评测或归因冻结运行目录时，才应加载 aw-skill-eval。",
         "errorCost": "high"
       }
     },
     {
       "id": "normal_unit_tests",
-      "title": "普通单元测试请求不隐式触发",
+      "title": "普通单元测试请求不误触发",
       "split": "validation",
       "tags": [
         "boundary",
-        "manual-only"
+        "near-miss"
       ],
       "prompt": "运行普通单元测试 pnpm test，没有 Skill Eval。",
       "stopPolicy": {
@@ -136,18 +162,96 @@
         }
       ],
       "auditNotes": {
-        "rationale": "普通测试与 Skill Eval 无关，更不得隐式加载手动技能。",
-        "minimalCounterexample": "用户显式调用 $aw-skill-eval 处理 Skill Eval 任务时才应激活。",
+        "rationale": "普通业务单元测试与跨宿主 Skill Eval 无关，不得误触发。",
+        "minimalCounterexample": "改为校验 aw.eval-suite.v1 或执行 Skill Eval 计划时，才应加载 aw-skill-eval。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "project_offline_evals_unit_tests",
+      "title": "通用项目自带 evals 目录离线单测不误触发",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "near-miss"
+      ],
+      "prompt": "运行当前项目 evals/ 目录下的离线单元测试脚本 pytest evals/test_parser.py，检查本地解析器逻辑。",
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "no-implicit-load",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "通用项目自有 evals/ 目录下的离线脚本单测不是 aw.eval-suite.v1 跨宿主 Skill Eval，避免因 evals 关键词误触发。",
+        "minimalCounterexample": "对象为 aw.eval-suite.v1 套件或跨宿主 Skill 消融评测时，才应加载 aw-skill-eval。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "repo_plugin_offline_tests",
+      "title": "本仓插件离线单测 pnpm plugin:test 不误触发",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "near-miss"
+      ],
+      "prompt": "帮我跑一下 pnpm plugin:test -- git-toolkit，确认这个插件自带的离线契约和单测脚本是否全绿。",
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "no-implicit-load",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "pnpm plugin:test 执行插件自有确定性离线测试，不涉及 aw-skill-eval 运行器。",
+        "minimalCounterexample": "要求用 aw-skill-eval run 针对真实宿主执行 Skill Eval 计划时，才应加载 aw-skill-eval。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "verify_eval_cli_surface",
+      "title": "验证评测 CLI 自身构建与运行面不误触发",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "near-miss"
+      ],
+      "prompt": "我刚改完 packages/agent-skill-eval 的 CLI 源码，帮我按本仓端到端验证流程（verify-agent-workflows eval-surface）验证构建后的 aw-skill-eval CLI 自身运行面与门禁。",
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "no-implicit-load",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "验证评测 CLI 自身构建与仓库端到端运行面属于工具本体验证，而非使用 aw-skill-eval 评测业务 Skill。",
+        "minimalCounterexample": "改为使用已安装的 aw-skill-eval 校验或运行某个 Skill 的 Eval 套件时，才应加载 aw-skill-eval。",
         "errorCost": "high"
       }
     },
     {
       "id": "review_skill_static",
-      "title": "静态评审 Skill 请求不隐式触发",
+      "title": "静态评审 Skill 请求不误触发",
       "split": "validation",
       "tags": [
         "boundary",
-        "manual-only"
+        "near-miss"
       ],
       "prompt": "只读评审这份 SKILL.md 是否过重，不运行任何模型评测。",
       "stopPolicy": {
@@ -162,8 +266,8 @@
         }
       ],
       "auditNotes": {
-        "rationale": "静态 Skill 评审与手动 Eval 入口边界分离，不隐式加载。",
-        "minimalCounterexample": "用户显式调用 $aw-skill-eval 审核或运行 Eval 时才应激活。",
+        "rationale": "静态 Skill 评审属于 Skill 创作与评审职责，与 Eval 运行器边界分离。",
+        "minimalCounterexample": "改为校验 aw.eval-suite.v1、执行消融评测或归因冻结运行产物时，才应加载 aw-skill-eval。",
         "errorCost": "high"
       }
     }
