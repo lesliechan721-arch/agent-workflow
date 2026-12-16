@@ -1,7 +1,7 @@
 ---
 name: agent-skill
 description: >-
-  创建、修改、重构或只读评审 Agent Skill 及多 Skill 组合架构时使用，包括任务方法、description、调用字段、references、脚本、模板与 Eval 用例。写作与内容重构采用 agent-content，并完成相称自检。不用于执行模型评测或签发运行器正式准入。
+  创建、修改、重构或只读评审 Agent Skill 及多 Skill 组合架构时使用，包括任务方法、description、调用字段、references、脚本、模板与 Eval 用例。写作与内容重构采用 agent-content，并完成相称自检。不用于执行模型评测。
 metadata:
   short-description: 设计、创建、重构和评审 Agent Skill 及其组合架构
 ---
@@ -56,7 +56,7 @@ node scripts/init-skill.mjs <new-directory> --description "说明该技能处理
    - 多 Skill 交接、共享底层边界、耦合方向或公开面 → `references/skill-composition.md`
    - 触发边界与 `description` → `references/skill-invocation.md`
    - 复杂确定性逻辑先删后沉脚本 → `references/script-authoring.md`
-   - Eval 用例与 Oracle 复核 → `references/eval-design.md`（正式执行前须在干净隔离上下文独立复核，作者自检不代替独立通过）
+   - Eval 用例与 Oracle 复核 → `references/eval-design.md`（日常运行不设跑前准入门禁；主动评审或需排除作者偏误再改生产 Skill 时，在未参与本次设计的干净隔离上下文独立复核）
 4. **静态包检查**：目录可读时运行下方 `check-skill.mjs`，结合源码或运行包形态解释诊断。
 5. **诚实交付结论**：按“整体判断 → 具体问题（位置、依据、影响、建议）→ 未知与未验证项”交付；区分静态判断与运行证据，不虚构问题或量化打分（独立性来自干净隔离上下文，不来自换 Skill 名称）。
    - **破产即建议重建模**：局部问题给最小改动；若策略、决策建模或底层封闭假设破产，即使标为“已确认”，也单列阻塞项建议废弃重建模（不靠补丁或改上游迁就底层）。

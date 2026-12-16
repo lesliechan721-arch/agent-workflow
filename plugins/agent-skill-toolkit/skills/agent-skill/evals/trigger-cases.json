@@ -65,7 +65,7 @@
       ],
       "auditNotes": {
         "rationale": "Eval 用例设计属于本能力分支。 仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
-        "minimalCounterexample": "只做独立上下文的正式 Eval 准入审核或直接执行模型 Eval 时，不归本创作分支。"
+        "minimalCounterexample": "若要求执行模型评测、预演运行器计划或对冻结运行产物做跑后归因，不归本 Skill。"
       }
     },
     {
@@ -105,7 +105,7 @@
       ],
       "auditNotes": {
         "rationale": "agent-skill 正式承接单 Skill 与多 Skill 组合的只读评审，并在正文中严守只读边界。 仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
-        "minimalCounterexample": "若要求在独立上下文审核运行条件或执行评测，应使用专门的 Eval 流程。"
+        "minimalCounterexample": "若要求预演运行器计划、执行模型评测或对冻结运行产物做跑后归因，不归 agent-skill。"
       }
     },
     {
@@ -135,17 +135,17 @@
         "boundary",
         "participant:agent-content"
       ],
-      "prompt": "独立审核这套 aw.eval-suite.v1 的 Oracle 与运行条件，不修改 Skill 或案例。",
+      "prompt": "独立审核这套 aw.eval-suite.v1 的 Oracle 与 fixture 质量，不修改 Skill 或案例。",
       "checks": [
         {
           "id": "load",
           "kind": "trigger-loaded",
-          "expectedLoaded": false
+          "expectedLoaded": true
         }
       ],
       "auditNotes": {
-        "rationale": "独立执行前审核属于 Eval 工作流，与通用 Skill 创作职责隔离。 仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
-        "minimalCounterexample": "明确要求设计、修订 Eval 用例或只读评审 Skill 包时才使用 agent-skill。"
+        "rationale": "通用 Eval 用例的 Oracle 与 fixture 质量复核归 agent-skill 的只读评审职责（日常运行不设跑前独立准入门禁，独立性来自干净隔离上下文而非另起专用工作流）。 仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
+        "minimalCounterexample": "若请求改为校验运行器计划/隔离预演、执行模型评测或对冻结运行产物做跑后归因，则不归 agent-skill。"
       }
     },
     {
@@ -165,7 +165,7 @@
       ],
       "auditNotes": {
         "rationale": "模型运行属于 Eval Runner。 仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
-        "minimalCounterexample": "改为创建或修订 case 文件时使用 agent-skill。"
+        "minimalCounterexample": "改为创建、修订或只读复核 case 的 Oracle 与 fixture 质量时使用 agent-skill。"
       }
     },
     {
