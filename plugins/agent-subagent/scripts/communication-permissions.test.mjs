@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
+import { negotiatePi } from '../commands/scripts/adapters/pi-v8.mjs';
 import { executeCodex } from '../commands/scripts/adapters/codex-v8.mjs';
 import { claudeArguments, executeClaude, negotiateClaudeCommunication } from '../commands/scripts/adapters/claude-code-v8.mjs';
 import { deferred } from '../commands/scripts/adapters/common.mjs';
@@ -192,5 +193,22 @@ test('Claude rejects explicit ask and deny conflicts and resolves explicit setti
     assert.equal(ordinary.result.state, 'completed');
     assert.ok(ordinary.argv.includes(tools[0]));
     assert.ok(ordinary.argv.includes(tools[1]));
+  }
+});
+
+test('Pi negotiates only this channel’s private tool names and respects explicit denials', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-pi-policy-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.writeFile(path.join(root, process.platform === 'win32' ? 'pi.exe' : 'pi'), '', { mode: 0o700 });
+  for (const [args, denied] of [
+    [['-nt'], true], [['-xt', '*__send_parent'], true], [['-t', '-private__receive_parent'], true],
+    [['-nbt', '-xt', 'aw_parent_*'], false], [['--no-mcp', '-ne'], false],
+  ]) {
+    const context = { request: request({ args, runtime: { communication: { serverName: 'private' } } }),
+      environment: { PATH: root }, diagnostics: [] };
+    const { capabilities } = await negotiatePi(context);
+    assert.deepEqual(capabilities.communication, denied ? { supported: false }
+      : { supported: true, transport: 'tool', passiveDelivery: 'in-turn' });
+    assert.deepEqual(context.diagnostics.map((entry) => entry.code), denied ? ['communicationToolDenied'] : []);
   }
 });

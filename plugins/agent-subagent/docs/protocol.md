@@ -109,7 +109,7 @@ stdout 不得透传后端日志、原始服务事件或 MCP stdout。adapter 负
 | sessionId | 可选 Identifier；缺省表示首次执行，存在表示 `run --resume` 续跑绑定的原 session，不由主代理指定。续跑 prompt 仅为本次新消息，不重放初始任务、角色或旧输入 |
 | permissionMode | 所有适配器必填，取 `default` / `auto` / `full-access`。plan 将省略的配置归一化为 `default` |
 | options | 仅插件适配器可选（与 `codex`/`acp` 互斥）。非敏感字符串字典，最多 32 项。键匹配 `^[A-Za-z][A-Za-z0-9_.-]{0,63}$`，值为无 NUL 的合法 UTF-8，最多 4096 个 Unicode 字符。凭据通过环境变量交付 |
-| codex | 仅 Codex 请求携带且必填（与 `acp`/`options` 互斥）；严格对象，必填 cliSource（auto/cli/app）与 bypassHookTrust（boolean），可选 profile（名称，不是路径）。其它 adapter 不携带或解析它；缺字段、类型错误和未知值按协议错误拒绝 |
+| codex | 仅 Codex 请求携带且必填（与 `acp`/`options` 互斥）；严格对象，必填 cliSource（auto/cli/app）与 bypassHookTrust（boolean），可选 profile（名称，不是路径）与 serviceTier（非空、无空白及控制字符、≤128 字符，缺省省略）。其它 adapter 不携带或解析它；缺字段、类型错误和未知值按协议错误拒绝 |
 | acp | 仅内建 ACP 请求携带且必填（与 `codex`/`options` 互斥）；严格对象，必填 `preset`（9 预设之一）、`command`（解析后的可执行名或绝对路径）、`inspectMode`（`probe`/`static`），可选 `acpMode`（仅 `permissionMode: "default"` 时允许）。其它 adapter 不携带或解析它 |
 | runtime.directory | worker 创建的本次专属私有目录；POSIX 为 0700，Windows 使用等效的实际访问控制。只供 adapter 及其工具临时使用，不包含父侧状态或最终结果缓存 |
 | runtime.communication | 仅当 `communication: true` 时必填，`communication: false` 时禁止出现。由 worker 在启动适配器前创建本次私有子侧桥（`<execDir>/bridge`）并交付语言无关描述符：`serverName`（稳定 `Label`）、`tools`（固定 `["send_parent","receive_parent"]`）、`mcpServer: { command, args }` 与 `script: { command, args }`。适配器直接挂载对应入口，不自建 MCP/文件桥、不导入内部模块，不在运行时下载依赖 |
@@ -120,7 +120,7 @@ runtime.directory 是 adapter 的可写临时边界；正文经 `draft`/`answer`
 
 ##### introspect
 
-自省使用独立连接，首帧为 `{"protocolVersion":8,"type":"introspect","executor":"plugin-local","workspace":"/absolute/project","args":[]}`。Codex 携带与 start 同形的 `codex` 对象，内建 ACP 携带与 start 同形的 `acp` 对象，插件适配器可携带与 start 同形的 `options`（三者互斥）。发送完即关闭 stdin，适配器在 15 秒单次观测窗口内返回一行 `introspection`，关闭后端子进程并以 0 退出（调用方在总预算 30 秒内遇超时可自动重探一次）。该操作只查询环境和模型信息。
+自省使用独立连接，首帧为 `{"protocolVersion":8,"type":"introspect","executor":"plugin-local","workspace":"/absolute/project","args":[]}`。Codex 携带与 start 同形的 `codex` 对象（含可选 `serviceTier`），内建 ACP 携带与 start 同形的 `acp` 对象，插件适配器可携带与 start 同形的 `options`（三者互斥）；内建 `claude-code` 与 `pi` 不携带专属后端对象。发送完即关闭 stdin，适配器在 15 秒单次观测窗口内返回一行 `introspection`，关闭后端子进程并以 0 退出（调用方在总预算 30 秒内遇超时可自动重探一次）。该操作只查询环境和模型信息。
 
 响应包含 `protocolVersion:8`、`type:"introspection"`、`status:"supported"|"unsupported"` 和 `environment`。环境可用为 `{status:"available"}`，不可用带稳定 `code`。可选 `models` 最多 128 个唯一模型，每项必填 `id`，可含 `displayName`、`description`、`efforts`、`defaultEffort`、`isDefault`，默认模型至多一个。响应还可带 `supportedEfforts`、`defaultModel`、`defaultEffort` 和脱敏 `diagnostics`。整行响应上限为 1 MiB，计入行尾换行。缺少有效响应时调用方可以继续使用已配置的静态模型信息。普通生命周期由独立的 start 连接承担。
 
@@ -188,9 +188,9 @@ adapter 停止接受新任务输入，调用后端正式中断方法，结束子
 
 | status | 完整形状与含义 |
 | --- | --- |
-| enabled | 必填 transport=mcp/command、passiveDelivery=in-turn/turn-boundary/none；本次发送入口及声明的收件/自动输入入口已配置 |
+| enabled | 必填 transport=mcp/tool/command、passiveDelivery=in-turn/turn-boundary/none；本次发送入口及声明的收件/自动输入入口已配置 |
 | disabled | 仅 `{ "status": "disabled" }`；请求关闭，跳过通讯检查和准备，仍检查环境及权限模式，不建 AW 桥、不注入工具或通讯说明 |
-| unsupported | 仅 `{ "status": "unsupported" }`；已查询且后端因能力或权限策略限制无法启用双向通信（如 Claude 显式 `deny`/`ask` 拦截或 ACP 后端不支持/拒绝 stdio MCP），附清晰诊断码并按原 `permissionMode` 继续普通任务 |
+| unsupported | 仅 `{ "status": "unsupported" }`；已查询且后端因能力或权限策略限制无法启用双向通信（如 Claude 显式 `deny`/`ask` 拦截、Pi `--no-tools`/`--exclude-tools` 禁用通信工具或 ACP 后端不支持/拒绝 stdio MCP），附清晰诊断码并按原权限/工具配置继续普通任务 |
 
 enabled 必须同时支持子→父发送和主动接收；passiveDelivery 只控制自动输入与提示词，none 也保留 receive。disabled/unsupported 不带其它字段。communication=false 必须 disabled，不能 enabled；协议错、超时、缺字段、可执行文件缺失或用户配置损坏（如 `claudeSettingsInvalid`）都不能报 unsupported。必须在首次模型提交之前完成 ready 写入；只有 enabled 注入按实际能力生成的说明。
 
@@ -374,15 +374,15 @@ cancelled 要求本次存在停止意图、本地执行已停止；已经提交�
 
 每次 adapter 初始化均调用 `descriptor.negotiate(context)`；所有 adapter、所有 communication 值均执行。context 包含本次 workspace、安装配置、解析后的后端选项、有效环境及可检查资源。协商只读，不提交模型、不修改用户配置、不读最新 AW store。它同时返回环境与命名能力（`communication`、`resume`、`recovery`）的候选；具体 executable、准备参数及权限规则计划只留在 adapter 内存，不加入 wire。
 
-环境检查确认所需 CLI 或插件绑定可按当前平台规则找到并执行。Codex 遵守 codexCliSource 的完整选择规则；Claude/ACP 使用有效 PATH（或 ACP 显式 `acpCommand`）；插件使用已核验的命名路由和 revision。缺失、不可执行、平台不支持分别返回稳定原因；不得以通讯 unsupported 代替。选定入口固定，失败不切换来源或重发。可执行有界无模型的原生初始化/查询，不建独立能力服务或持久健康缓存；该检查不证明认证或账户/模型资格。
+环境检查确认所需 CLI 或插件绑定可按当前平台规则找到并执行。Codex 遵守 codexCliSource 的完整选择规则；Claude/Pi/ACP 使用有效 PATH（Pi 在 Windows `.cmd` shim 下匹配 `@earendil-works/pi-coding-agent` / `pi`，ACP 可使用显式 `acpCommand`）；插件使用已核验的命名路由和 revision。缺失、不可执行、平台不支持分别返回稳定原因；不得以通讯 unsupported 代替。选定入口固定，失败不切换来源或重发。可执行有界无模型的原生初始化/查询，不建独立能力服务或持久健康缓存；该检查不证明认证或账户/模型资格。
 
 候选 capabilities 必须分别提供 `communication`、`resume` 与 `recovery`；`resume` 候选为 `{supported:boolean}`，`recovery` 为 `{status:"enabled"|"unsupported"}`。公共 helper 校验环境及三项能力候选，仅环境可用才进入准备。恢复按请求 resume=false 映射 disabled，否则依候选映射 enabled/unsupported；传入 sessionId 而后端不支持时明确失败。`communication=false`（传 `--no-interactive` 或配置 `communication: false`）时 worker 不创建私有桥也不传递 `runtime.communication`，适配器跳过通讯检查、挂载及说明，但不跳过环境或权限模式。权限策略或平台能力不支持通信时（如 Claude 显式 `deny`/`ask` 拦截或 ACP 后端不支持/拒绝 stdio MCP），协商期降级为 `unsupported` 并附诊断继续执行；用户配置损坏（如 `claudeSettingsInvalid`）、资源缺失或协议错误仍明确失败并收尾，不能降为 unsupported。
 
 候选 supported 不等于 ready。准备阶段读取 `start.runtime.communication`、完成后端无模型初始化、挂载实际工具并生成说明；全部必要准备成功后才发送 enabled ready，再提交首次模型输入；若适配器报告 `unsupported` 或失败退出，worker 立即关闭并回收私有桥目录。插件适配器直接挂载 `start.runtime.communication.mcpServer` 或 `script`（支持任意语言实现），无需重复实现 MCP server 或私有文件桥；声明、实际入口及说明必须一致。
 
-外部通讯 prose 的唯一来源为 `commands/assets/communication-instructions.md`（Codex、Claude Code、内建 ACP 与第三方 `plugin` 适配器均统一通过 `renderCommunicationInstructions` 渲染）。模板按公共、MCP/command、被动输入和主动收件片段组合，不在 common 或各适配器中维护另一份文案。只在 enabled 时生成；模板或安装资源缺失按 runtime resource 错误失败，不退回旧固定文案。native 不注入这些外部桥指令。
+外部通讯 prose 的唯一来源为 `commands/assets/communication-instructions.md`（Codex、Claude Code、Pi、内建 ACP 与第三方 `plugin` 适配器均统一通过 `renderCommunicationInstructions` 渲染）。模板按公共、MCP/tool/command、被动输入和主动收件片段组合，不在 common 或各适配器中维护另一份文案。只在 enabled 时生成；模板或安装资源缺失按 runtime resource 错误失败，不退回旧固定文案。native 不注入这些外部桥指令。
 
-MCP 片段使用实际注册工具名；command 片段供非 MCP 第三方 `adapter: "plugin"` 适配器使用 `runtime.communication.script`（`message.mjs` + `--bridge <binding.json>`）生成完整 send/receive 调用：@@SEND@@ 使用 send --text MESSAGE_TEXT，@@SENDFILE@@ 使用 send --text-file MESSAGE_FILE；保留私有 binding，不要求模型填 run ID 或路径。按实际命令工具 shell 正确引用；未知 shell 不使用伪通用引用。in-turn 明确当前上下文自动输入，turn-boundary 明确等当前轮结束，none 不承诺自动输入。通信启用时按实际载体分别选用 `active-receive-mcp` 或 `active-receive-command` 主动收件片段，要求子代理发送阻塞问题后**立即调用 `receive_parent` / `receive` 等待回复**（默认 600000、最高 1800000 ms），没有待处理输入及必要答复时通过 `idle` / `drain` 正常关闭，不增加 idle 保活或周期拉取。
+MCP 片段使用实际注册工具名；`tool` 片段（`<!-- aw:tool -->` 与 `<!-- aw:active-receive-tool -->`）供内建 Pi 扩展工具等非 MCP 原生工具载体使用（校验 `sendTool`/`receiveTool`，禁止传 `serverName`，不提及 MCP）；command 片段供非 MCP 第三方 `adapter: "plugin"` 适配器使用 `runtime.communication.script`（`message.mjs` + `--bridge <binding.json>`）生成完整 send/receive 调用：@@SEND@@ 使用 send --text MESSAGE_TEXT，@@SENDFILE@@ 使用 send --text-file MESSAGE_FILE；保留私有 binding，不要求模型填 run ID 或路径。按实际命令工具 shell 正确引用；未知 shell 不使用伪通用引用。in-turn 明确当前上下文自动输入，turn-boundary 明确等当前轮结束，none 不承诺自动输入。通信启用时按实际载体分别选用 `active-receive-mcp`、`active-receive-tool` 或 `active-receive-command` 主动收件片段，要求子代理发送阻塞问题后**立即调用 `receive_parent` / `receive` 等待回复**（默认 600000、最高 1800000 ms），没有待处理输入及必要答复时通过 `idle` / `drain` 正常关闭，不增加 idle 保活或周期拉取。
 
 公共片段保留 24 KiB（24,576 UTF-8 字节）单条上限、无累计额度、不自动拆分/截断/重发不明消息、自动输入不由 receive 重放、父消息不扩张授权，以及最终结果不能由过程消息替代。角色只含角色内容，初始任务组合一次；后续输入保留协作标识，不重复整份角色与说明。
 

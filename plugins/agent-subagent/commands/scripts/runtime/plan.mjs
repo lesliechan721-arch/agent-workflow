@@ -7,12 +7,13 @@ import {
   resolveChannelModelPolicy,
 } from '../introspection/model-policy.mjs';
 import { executorPresentation } from '../introspection/presentation.mjs';
-import { cleanString, configuredAcp, fail, isPermissionMode } from './contracts.mjs';
+import { cleanString, configuredAcp, fail, isCodexServiceTier, isPermissionMode } from './contracts.mjs';
 import { checkCodexArguments } from '../adapters/codex-arguments.mjs';
 
 export const ADAPTERS = Object.freeze({
   codex: { entrypoint: 'codex-v8.mjs' },
   'claude-code': { entrypoint: 'claude-code-v8.mjs' },
+  pi: { entrypoint: 'pi-v8.mjs' },
   acp: { entrypoint: 'acp-v8.mjs' },
 });
 import { validateEnvironmentConfig } from './adapter-environment.mjs';
@@ -82,6 +83,9 @@ export function selectExecution(snapshot, request, env = process.env) {
   if (!Array.isArray(commands) || commands.some((entry) => !plainObject(entry) || !cleanString(entry.key) || entry.key === 'native') || new Set(commands.map((entry) => entry.key)).size !== commands.length) fail('registryInvalid', 'The installed command registry has invalid or duplicate keys. Correct the registry and sync.', ['config', 'sync']);
   const executor = commands.find((entry) => entry.key === executorKey);
   if (!executor) fail('executorUnknown', 'The selected executor is missing. Correct the registry and sync.', ['config', 'sync']);
+  if (executor.adapter === 'pi' && Object.hasOwn(executor, 'permissionMode')) {
+    fail('executorInvalid', 'Remove permissionMode from the Pi executor.', ['config', 'sync']);
+  }
   validateConfiguredModels(executor);
   const acp = configuredAcp(executor);
   let policy;
@@ -94,7 +98,7 @@ export function selectExecution(snapshot, request, env = process.env) {
       fail('modelDisabled', 'The requested model is disabled by the executor model policy.');
     }
   }
-  const allowed = ['key', 'adapter', 'description', 'models', 'modelsPolicy', 'routingScope', 'plugin', 'subcommand', 'options', 'args', 'env', 'envFrom', 'communication', 'resume', 'codexProfile', 'codexCliSource', 'codexBypassHookTrust', 'acpPreset', 'acpCommand', 'acpInspectMode', 'acpMode', 'permissionMode'];
+  const allowed = ['key', 'adapter', 'description', 'models', 'modelsPolicy', 'routingScope', 'plugin', 'subcommand', 'options', 'args', 'env', 'envFrom', 'communication', 'resume', 'codexProfile', 'codexServiceTier', 'codexCliSource', 'codexBypassHookTrust', 'acpPreset', 'acpCommand', 'acpInspectMode', 'acpMode', 'permissionMode'];
   if (Object.keys(executor).some((key) => !allowed.includes(key))) fail('executorInvalid', 'Update the executor to the current adapter configuration and sync.', ['config', 'sync']);
   for (const field of ['communication', 'resume']) {
     if (Object.hasOwn(executor, field) && typeof executor[field] !== 'boolean') fail('executorInvalid', `${field} must be a boolean.`, ['config', 'sync']);
@@ -102,6 +106,10 @@ export function selectExecution(snapshot, request, env = process.env) {
   if (Object.hasOwn(executor, 'codexCliSource') && (executor.adapter !== 'codex' || !['auto', 'cli', 'app'].includes(executor.codexCliSource))) fail('executorInvalid', 'codexCliSource is only available for Codex and must be auto, cli or app.', ['config', 'sync']);
   if (Object.hasOwn(executor, 'codexBypassHookTrust') && (executor.adapter !== 'codex' || typeof executor.codexBypassHookTrust !== 'boolean')) fail('executorInvalid', 'codexBypassHookTrust is only available for Codex and must be a boolean.', ['config', 'sync']);
   if (Object.hasOwn(executor, 'permissionMode') && !isPermissionMode(executor.permissionMode)) fail('executorInvalid', 'permissionMode must be default, auto or full-access.', ['config', 'sync']);
+  const { codexServiceTier } = executor;
+  if (Object.hasOwn(executor, 'codexServiceTier') && (executor.adapter !== 'codex' || !isCodexServiceTier(codexServiceTier))) {
+    fail('executorInvalid', 'codexServiceTier requires Codex and 1 to 128 characters without whitespace or control characters.', ['config', 'sync']);
+  }
   const codexProfile = executor.codexProfile;
   if (Object.hasOwn(executor, 'codexProfile') && (executor.adapter !== 'codex' || typeof codexProfile !== 'string' || !codexProfile.trim() || codexProfile.includes('\0') || !codexProfile.isWellFormed() || [...codexProfile].length > 4096)) fail('executorInvalid', 'codexProfile is only available for Codex and must be a nonempty profile name of at most 4096 characters.', ['config', 'sync']);
   const descriptor = ADAPTERS[executor.adapter];
@@ -111,14 +119,15 @@ export function selectExecution(snapshot, request, env = process.env) {
   validateEnvironmentConfig(executor);
   checkEffort(executor, acp, execution, policy, env);
   const args = [...(executor.args ?? [])];
-  if (executor.codexProfile !== undefined) {
-    checkCodexArguments({ args, execution }, ['--profile', '-p']);
-  }
   const codex = executor.adapter === 'codex' ? {
     cliSource: executor.codexCliSource ?? 'auto',
     bypassHookTrust: executor.codexBypassHookTrust ?? false,
+    ...(codexServiceTier === undefined ? {} : { serviceTier: codexServiceTier }),
     ...(codexProfile === undefined ? {} : { profile: codexProfile }),
   } : undefined;
+  if (codexProfile !== undefined || codexServiceTier !== undefined) {
+    checkCodexArguments({ args, execution, codex }, codexProfile === undefined ? [] : ['--profile', '-p']);
+  }
   return { execution, communication: executor.communication ?? true, resume: executor.resume ?? true,
     permissionMode: executor.permissionMode ?? 'default',
     ...(codex ? { codex } : {}), ...(acp ? { acp } : {}), resourceRoot: snapshot.resourceRoot, installedIdentity: snapshot.installedIdentity,

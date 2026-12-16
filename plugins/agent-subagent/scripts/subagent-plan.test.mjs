@@ -7,6 +7,7 @@ import { adapterDescriptor, pluginBinding, contractId, revision } from './fixtur
 import { guideRuntimeScripts, readBuiltCommandAsset } from './fixtures/guide-runtime-resources.mjs';
 
 import { prepareRun, prepareResume, prepareRecover, executionConfiguration, validateCommandHost } from '../commands/scripts/runtime/runner.mjs';
+import { validateBackendOptions } from '../commands/scripts/runtime/contracts.mjs';
 import { selectExecution } from '../commands/scripts/runtime/plan.mjs';
 import { executeCommand, parseCommand } from '../commands/scripts/subagent.mjs';
 
@@ -126,6 +127,29 @@ test('accepts explicit-only executors without changing their execution selection
 
 // Test Value Gate: malformed installed controls must fail before spawning a
 // backend, including foreign controls that might otherwise bypass trust checks.
+test('Codex service tier survives planning and wire validation only for valid Codex inputs', () => {
+  const codex = { cliSource: 'auto', bypassHookTrust: false };
+  for (const serviceTier of ['fast', 'ultrafast', 'flex', 'default', '🚀'.repeat(128)]) {
+    const plan = select({ adapter: 'codex', codexServiceTier: serviceTier });
+    assert.deepEqual(plan.codex, { ...codex, serviceTier });
+    validateBackendOptions(plan);
+  }
+  for (const serviceTier of ['', 'a b', '\t', '\0', '\x1f', '\x7f', '\ud800', 'x'.repeat(129), false, 1, null]) {
+    assert.throws(() => select({ adapter: 'codex', codexServiceTier: serviceTier }), { code: 'executorInvalid' });
+    assert.throws(() => validateBackendOptions({ codex: { ...codex, serviceTier } }), { code: 'protocolInvalid' });
+  }
+});
+
+test('Codex service tier rejects competing raw root assignments before execution', () => {
+  for (const args of [['-c', 'service_tier=flex'], ['--config', '"service_tier"="flex"'],
+    ['--config=service_tier.x=true'], ["-c'service_tier' . x=true"]]) {
+    assert.throws(() => select({ adapter: 'codex', codexServiceTier: 'fast', args }), { code: 'adapterArgumentConflict' });
+    assert.deepEqual(select({ adapter: 'codex', args }).executor.args, args);
+  }
+  const args = ['-c', 'service_tier_extra=true', '--config', '"service_tier.x"=true'];
+  assert.deepEqual(select({ adapter: 'codex', codexServiceTier: 'fast', args }).executor.args, args);
+});
+
 test('rejects invalid controls and duplicate dedicated/raw Codex profiles', () => {
   const invalid = [
     ...['false', 0, null].map((communication) => ({ adapter: 'codex', communication })),
@@ -133,8 +157,8 @@ test('rejects invalid controls and duplicate dedicated/raw Codex profiles', () =
     ...['path', '', false, null].map((codexCliSource) => ({ adapter: 'codex', codexCliSource })),
     ...['false', 0, null].map((codexBypassHookTrust) => ({ adapter: 'codex', codexBypassHookTrust })),
     { adapter: 'acp', acpPreset: 'agy', mode: 'bundle' },
-    ...['claude-code', 'acp', 'plugin'].flatMap((adapter) =>
-      ['codexProfile', 'codexCliSource', 'codexBypassHookTrust'].map((key) => ({
+    ...['claude-code', 'acp', 'pi', 'plugin'].flatMap((adapter) =>
+      ['codexProfile', 'codexServiceTier', 'codexCliSource', 'codexBypassHookTrust'].map((key) => ({
         adapter, ...(adapter === 'plugin' ? pluginBinding : {}), ...(adapter === 'acp' && { acpPreset: 'agy' }),
         [key]: key === 'codexBypassHookTrust' ? false : key === 'codexCliSource' ? 'auto' : 'review',
       }))),
@@ -144,6 +168,20 @@ test('rejects invalid controls and duplicate dedicated/raw Codex profiles', () =
     assert.throws(() => select({ adapter: 'codex', codexProfile: 'selected', args }),
       { code: 'adapterArgumentConflict' });
     assert.deepEqual(select({ adapter: 'codex', args }).executor.args, args);
+  }
+});
+
+test('Pi selects the built-in adapter and only accepts shared executor fields', () => {
+  const base = { adapter: 'pi', args: ['--no-mcp'], communication: false, resume: true };
+  const plan = select(base, { model: 'provider/model', reasoningEffort: 'low' });
+  assert.equal(plan.entrypoint, path.join(resourceRoot, 'scripts', 'adapters', 'pi-v8.mjs'));
+  assert.equal(plan.command, process.execPath);
+  assert.equal(plan.permissionMode, 'default');
+  assert.deepEqual(plan.executor, { key: 'selected', ...base });
+  for (const extra of [...['default', 'auto', 'full-access', undefined].map((permissionMode) => ({ permissionMode })),
+    { acpCommand: 'agy' }, { acpPreset: 'agy' }, { acpInspectMode: 'probe' }, { acpMode: 'review' },
+    { plugin: 'fixture/adapter' }, { subcommand: 'inspect' }, { options: {} }]) {
+    assert.throws(() => select({ ...base, ...extra }), { code: 'executorInvalid' });
   }
 });
 
@@ -184,7 +222,7 @@ test('plugin plans require a two-part selector and named subcommand, with unifor
     }
     assert.throws(() => select({ ...base, env: { VALUE: 'x' }, envFrom: { VALUE: 'SOURCE' } }), { code: 'environmentConflict' });
   }
-  for (const adapter of ['opencode', 'pi', 'grok', 'copilot', 'custom', 'custom-' + 'managed']) {
+  for (const adapter of ['opencode', 'grok', 'copilot', 'custom', 'custom-' + 'managed']) {
     assert.throws(() => select({ adapter }), { code: 'executorInvalid' });
   }
   assert.throws(() => select({ adapter: 'codex', options: { inspectMode: 'static' } }), { code: 'executorInvalid' });

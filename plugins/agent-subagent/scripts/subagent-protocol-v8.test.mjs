@@ -245,7 +245,7 @@ test('initialization validates environment, named capabilities, and immutable re
 });
 
 test('ready describes exact capabilities and rejects disabled mismatches and invalid diagnostics', () => {
-  for (const transport of ['mcp', 'command']) for (const passiveDelivery of ['in-turn', 'turn-boundary', 'none']) {
+  for (const transport of ['mcp', 'tool', 'command']) for (const passiveDelivery of ['in-turn', 'turn-boundary', 'none']) {
     const communication = { status: 'enabled', transport, passiveDelivery };
     assert.deepEqual(validateFrame({ ...ready(), initialization: initialization(communication) }, 'adapter').initialization.capabilities.communication, communication);
   }

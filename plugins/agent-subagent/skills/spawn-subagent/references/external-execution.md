@@ -18,7 +18,7 @@
 | --- | --- |
 | `awaiting_parent=true`（附 `next_since`，通常伴随未答复 `event` 行） | 子代理已阻塞等待回复；先用下方 `send` 回复该句柄再续等（若无 `event` 行，结合已掌握上下文或按 `references/communication.md` 用 `read --since 0` 核对历史再 `send`）。**严禁对未回复的 `awaiting_parent=true` 句柄直接重跑 `wait`（会立刻空转返回）；多句柄若暂不能答复该句柄，先将其移出本批 `wait` 参数列表，等其余句柄收敛或准备好答复后再 `send` 并续等。** |
 | 终态 `answer=complete`（即使 `state=unknown`、`exit=1` 或后置收尾报错） | 正文已完整保存，直接采用（内联正文或 `exported`/`path`/`read`），不要重跑；若同时 `local_stopped=false`，在续跑或复用同一写范围前另行 `stop`。 |
-| 终态且 `answer=draft\|missing` | 不把 `draft` 当最终结论，绝不自动重跑。因 `code=workerLost` 或收尾异常丢正文时（当前仅非 `--ephemeral` Codex 支持），先试 `read --run "<run>" --recover`（详见 `references/communication.md`）；不适用或失败时保留 `draft.md` 与诊断报告缺口，仅确认 `local_stopped=true` 并核对既有产物后由主代理显式决定是否另派新子代理。 |
+| 终态且 `answer=draft\|missing` | 不把 `draft` 当最终结论，绝不自动重跑。因 `code=workerLost` 或收尾异常丢正文时（当前仅非 `--ephemeral` Codex 与非 `--no-session` Pi 支持），先试 `read --run "<run>" --recover`（详见 `references/communication.md`）；不适用或失败时保留 `draft.md` 与诊断报告缺口，仅确认 `local_stopped=true` 并核对既有产物后由主代理显式决定是否另派新子代理。 |
 | `state=starting\|running\|closing`（含窗口到期） | 任务仍在运行，继续 `wait` 或按原句柄 `read`，不重发新 `run`。 |
 | 终态且 `local_stopped=false`（含 `workerLost` 残留进程） | 残留进程可能仍在写盘；在 `run --resume` 或复用同一写范围前，先 `stop` 确认 `local_stopped=true`。 |
 

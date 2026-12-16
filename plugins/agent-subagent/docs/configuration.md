@@ -21,7 +21,7 @@
 | `commands/scripts/introspection/*.mjs` | 外部执行器模型目录自省（`model-policy.mjs` / `effort-policy.mjs` / `models.mjs` / `inspect.mjs` / `builtin.mjs` / `native-probes.mjs`），含全局 `modelProfiles` 叠加、统一强度上下限钳位、三态 `routingScope`、旧代折叠至 `legacy_models`（`--include-legacy` 展开）、文本头部公共 `efforts`/`tier_efforts` 折叠、4 档预算预计算与宿主原生配置期探针（含 Antigravity 原生变体家族聚合）。 |
 | `scripts/config-suggestions.mjs` | Config Suggestions v2（`executor-model-profile` `targets: ["model", "minEffort", "maxEffort"]` / `executor-models` / 标量 `executor-effort` / 集合 `executor-efforts` `kind: "set"`）、嵌套草稿清洗（跳过 `native.models` 未填完草稿行）、4 档 `hint`（`fast`/`standard`/`strong`/`frontier`）、Antigravity 宿主原生家族自适应首子项与配置期 Claude 逻辑别名 `builtin` 兜底。 |
 | `scripts/render-fragments.mjs` / `scripts/lib/candidate-pool-render.mjs` | 运行时跨插件片段渲染器（`fragmentProviders["candidate-pool"]`，`providerConfigKeys: []`，基于 `params.targetTier`）与共享候选池表格/短句渲染库（`effort` 区间符号与渲染期倒置校验）。 |
-| 内建 `adapters/*-v8.mjs` | Codex（`codex-v8.mjs`）、Claude Code（`claude-code-v8.mjs`）、ACP（`acp-v8.mjs` 及 `acp-presets.mjs`/`acp-protocol.mjs`/`acp-session.mjs`/`acp-transport.mjs`）后端映射；真实支持范围分别验证。 |
+| 内建 `adapters/*-v8.mjs` | Codex（`codex-v8.mjs`）、Claude Code（`claude-code-v8.mjs`）、Pi（`pi-v8.mjs` 及 `pi-arguments.mjs`/`pi-communication-extension.mjs`）、ACP（`acp-v8.mjs` 及 `acp-presets.mjs`/`acp-protocol.mjs`/`acp-session.mjs`/`acp-transport.mjs`）后端映射；真实支持范围分别验证。 |
 
 `agent-subagent` 保留调用方角色和任务约束。调用方先选定 `executor`/`model`/`reasoningEffort`，运行层只消费传入值；外部委派始终自动前置注入命令包内的中性默认底线，按序重复传入 `--instructions-file <path>`（最多 16 个）时由父侧逐文件读取一次并以纯 `\n\n` 附加在默认底线之后。
 
@@ -38,8 +38,9 @@
 
 | adapter | 用户配置入口 |
 | --- | --- |
-| `codex` | `permissionMode`、`codexProfile`、`codexCliSource`、`codexBypassHookTrust`，以及 `args`、`env`、`envFrom`。 |
+| `codex` | `permissionMode`、`codexProfile`、`codexServiceTier`、`codexCliSource`、`codexBypassHookTrust`，以及 `args`、`env`、`envFrom`。 |
 | `claude-code` | `permissionMode`、`args`、`env`、`envFrom`。 |
+| `pi` | 不暴露 `permissionMode`；使用公共字段（`communication`、`resume`、`args`、`env`、`envFrom` 等），工具筛选与项目信任经 `args` 透传。 |
 | `acp` | 必填 `acpPreset`（`agy`/`opencode`/`copilot`/`grok`/`gemini`/`kimi`/`qwen`/`kiro`/`custom`），可选 `acpCommand`（`custom` 必填）、`acpInspectMode`（`probe`/`static`）、`acpMode`（仅 `permissionMode: "default"` 可用）、`permissionMode`、`args`、`env`、`envFrom`。 |
 | `plugin` | `plugin`、`subcommand`，以及可选的 `permissionMode`、`options`、`args`、`env`、`envFrom`。 |
 
@@ -47,7 +48,7 @@
 
 所有分支均可设置独立的布尔 `communication` 和 `resume`，两者缺省均为 `true`。单次 `run`（含 `run --resume`）的有效通信开关为 `!request.noInteractive && executor.communication !== false`：默认开启双向通信桥；执行器配置 `communication: false` 或单次传入 `--no-interactive` 时静默以 `communication: false` 启动（免建桥、不注入通讯工具与说明，不报错）。若后端因权限策略或平台能力限制无法建桥（如 Claude 显式 `deny`/`ask` 拦截或 ACP 后端不支持/拒绝 stdio MCP），协商期优雅降级为 `communication: { status: "unsupported" }` 并附诊断，任务保持原 `permissionMode` 继续完成。`resume` 请求会话续跑能力，实际由适配器确认；关闭通信但启用续跑合法。非交互执行仍检查环境并应用权限模式，保留完整 7 动词和分文件持久化；用户已有 MCP、插件和工具继续由后端管理。
 
-Codex 的 `codexCliSource` 为 `auto`/`cli`/`app`，缺省 `auto`；`codexBypassHookTrust` 为布尔值，缺省 `false`。后者使本次线程已启用但未信任或内容已修改的普通 hook 可执行，范围包括所选 profile 之外的适用 hooks；仍保留禁用状态与管理策略，不授予审批或沙箱绕过权限。两个字段在其它 adapter 上均拒绝，错误类型或枚举同样拒绝。它们与 `codexProfile`、`communication` 独立组合，固定读取本产物已安装配置。
+Codex 的 `codexCliSource` 为 `auto`/`cli`/`app`，缺省 `auto`；`codexBypassHookTrust` 为布尔值，缺省 `false`。后者使本次线程已启用但未信任或内容已修改的普通 hook 可执行，范围包括所选 profile 之外的适用 hooks；仍保留禁用状态与管理策略，不授予审批或沙箱绕过权限。可选 `codexServiceTier` 缺省留空不传，预设 `fast`/`ultrafast`/`flex`/`default` 并允许合法自定义字符串（1–128 字符，无空白及控制字符），显式设置时覆盖 `codexProfile` 中的 `service_tier` 并拒绝与 `args` 中的 `-c`/`--config service_tier` 并存。上述 Codex 专属字段在其它 adapter 上均拒绝，错误类型或非法值同样拒绝；它们与 `codexProfile`、`communication` 独立组合，固定读取本产物已安装配置。
 
 ```json
 {
@@ -61,8 +62,9 @@ Codex 的 `codexCliSource` 为 `auto`/`cli`/`app`，缺省 `auto`；`codexBypass
     ]
   },
   "subagentCommands": [
-    { "key": "codex-local", "adapter": "codex", "codexProfile": "advanced", "codexCliSource": "auto", "codexBypassHookTrust": false, "communication": true, "resume": true },
+    { "key": "codex-local", "adapter": "codex", "codexProfile": "advanced", "codexServiceTier": "fast", "codexCliSource": "auto", "codexBypassHookTrust": false, "communication": true, "resume": true },
     { "key": "claude-local", "adapter": "claude-code" },
+    { "key": "pi-local", "adapter": "pi", "args": ["--tools", "read,grep,find,ls"] },
     { "key": "agy-acp", "adapter": "acp", "acpPreset": "agy", "permissionMode": "auto" },
     { "key": "grok-acp", "adapter": "acp", "acpPreset": "grok", "acpInspectMode": "static" },
     {
@@ -112,7 +114,7 @@ run 资料放在用户 home 下的 `~/.aw-subagent`。`run --resume` 切换当�
 
 ## 执行器权限模式
 
-外部执行器的 `permissionMode` 可选 `default` / `auto` / `full-access`，缺省 `default`。执行时读取已安装配置。插件适配器按自身合同应用或拒绝请求的模式。原生执行使用宿主权限。
+外部执行器（`codex`、`claude-code`、`acp`、`plugin`）的 `permissionMode` 可选 `default` / `auto` / `full-access`，缺省 `default`。执行时读取已安装配置。`pi` 不暴露 `permissionMode`（配置时返回 `executorInvalid`），工具筛选与项目信任经 `args` 透传，详见 [Pi](pi.md)。插件适配器按自身合同应用或拒绝请求的模式。原生执行使用宿主权限。
 
 | 模式 | Codex app-server | Claude Code | ACP（内建） |
 | --- | --- | --- | --- |
@@ -122,7 +124,7 @@ run 资料放在用户 home 下的 `~/.aw-subagent`。`run --resume` 切换当�
 
 `default` 保留用户 `args`、`profile` 及后端正常加载的用户、项目和管理配置；用户显式 `full-access` 不会被撤销。这是保留用户选择，不是 AW 默认提权。`auto`/`full-access` 高于 Codex profile 同类默认值，其它字段保留；后续轮次沿用同一线程配置，不写用户 Codex config。Codex `--full-auto` 的 `on-request + workspace-write` 不等于 `auto_review`；Claude `--allow-dangerously-skip-permissions` 只允许以后切换，不能证明启动时已进入完整权限。
 
-通信专用许可独立于全局模式：三大内建适配器（Codex、Claude Code、ACP）均使用每次执行的私有 stdio MCP server。非完整权限时，Codex 为本次两个私有 MCP 工具注入 `approval_mode=approve` 与 `tool_timeout_sec=1860`；Claude 合并精确工具 `--allowedTools`（若显式 `deny`/`ask` 拦截则降级 `communication=unsupported` 并附诊断，保持原 `permissionMode`）；ACP 仅对已核验为本次私有通信工具的 `session/request_permission` 回调返回 `allow_once`（后端不支持或拒绝 stdio MCP 时同样降级 `communication=unsupported`）。`communication=false` 跳过私有桥与专属许可。各后端的识别来源、降级与真实验收见 [Codex](codex.md)、[Claude Code](claude-code.md) 和 [ACP](acp.md)。
+通信专用许可独立于全局模式：Codex、Claude Code 与 ACP 使用每次执行的私有 stdio MCP server；Pi 使用零依赖私有扩展直调 `adapter-channel`（`transport: "tool"`）。非完整权限时，Codex 为本次两个私有 MCP 工具注入 `approval_mode=approve` 与 `tool_timeout_sec=1860`；Claude 合并精确工具 `--allowedTools`（若显式 `deny`/`ask` 拦截则降级 `communication=unsupported` 并附诊断，保持原 `permissionMode`）；Pi 在普通 `--tools`/`-t` 白名单模式下自动合并本次两个私有工具（命中 `--no-tools`/`-nt`、匹配私有工具的 `--exclude-tools`/`-xt` 或增量 `-<tool>` 时同样降级 `communication=unsupported` 并附 `communicationToolDenied` 诊断）；ACP 仅对已核验为本次私有通信工具的 `session/request_permission` 回调返回 `allow_once`（后端不支持或拒绝 stdio MCP 时同样降级 `communication=unsupported`）。`communication=false` 跳过私有桥与专属许可。各后端的识别来源、降级与真实验收见 [Codex](codex.md)、[Claude Code](claude-code.md)、[Pi](pi.md) 和 [ACP](acp.md)。
 
 非 `default` 时，`args` 中重复控制本模式的显式参数在后端启动或授权准备前返回 `adapterArgumentConflict`，即使值相同也拒绝。Codex 包括审批策略、reviewer、`full-auto`、完整 bypass；`full-access` 另包括沙箱模式及别名，`auto` 可保留显式沙箱限制。短选项、`--name=value`、分离值及 `-c` 同类叶子都检查。Claude 包括 `--permission-mode` 和主动跳过审批入口；ACP 包括在 `permissionMode !== "default"` 时同时配置 `acpMode`，以及 `agy` 预设下重复传入 `--dangerously-skip-permissions` 或 `grok` 预设下传入 `--leader`。原 `model`/`effort` 冲突规则不变。
 

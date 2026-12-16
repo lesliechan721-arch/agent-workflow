@@ -34,9 +34,9 @@
 
 Adapter v8 的 `initialization.capabilities` 同时包含 `communication`、`resume` 与 `recovery`（`{ status: "enabled" | "unsupported" }`）。`transport` 与 `passiveDelivery` 仅在 adapter/worker 内部使用，不直接暴露为父侧控制开关。
 
-Codex、Claude Code 与内建 ACP（含 `agy` 等 9 预设）均使用每次执行的私有 stdio MCP server：Codex 在非完整权限时为两项私有工具注入 `approval_mode=approve` 并固定设置 `tool_timeout_sec=1860`；Claude Code 合并精确 `--allowedTools` 并在命中显式 `deny`/`ask` 规则时优雅降级为 `communication: { status: "unsupported" }`（附 `communicationToolDenied`/`communicationToolApprovalRequired` 诊断，继续按原 `permissionMode` 执行）；ACP 仅放行已核验私有通信工具（`agy` 预设附 `eagerMcpServers` 与 `kind==="other"` 精确工具名识别），后端不支持或拒绝 stdio MCP 时降级为 `unsupported`。通用命令行脚本 `commands/scripts/message.mjs` 与 `runtime.communication.script` 完整保留供非 MCP 第三方 `adapter: "plugin"` 使用。具体边界见 [配置权限模式](configuration.md#执行器权限模式) 与 [ACP 适配器](acp.md)。
+Codex、Claude Code 与内建 ACP（含 `agy` 等 9 预设）均使用每次执行的私有 stdio MCP server：Codex 在非完整权限时为两项私有工具注入 `approval_mode=approve` 并固定设置 `tool_timeout_sec=1860`；Claude Code 合并精确 `--allowedTools` 并在命中显式 `deny`/`ask` 规则时优雅降级为 `communication: { status: "unsupported" }`（附 `communicationToolDenied`/`communicationToolApprovalRequired` 诊断，继续按原 `permissionMode` 执行）；ACP 仅放行已核验私有通信工具（`agy` 预设附 `eagerMcpServers` 与 `kind==="other"` 精确工具名识别），后端不支持或拒绝 stdio MCP 时降级为 `unsupported`。内建 Pi 使用 `transport: "tool"` 随包零依赖私有扩展直调 `adapter-channel`（`AW_SUBAGENT_PI_*` 环境变量于扩展加载期读取后即刻抹除；普通 `--tools`/`-t` 白名单自动合并两项私有工具；命中 `--no-tools`/`-nt`、匹配私有工具的 `--exclude-tools`/`-xt` 或增量 `-<tool>` 时优雅降级为 `unsupported` 并附 `communicationToolDenied` 诊断）。通用命令行脚本 `commands/scripts/message.mjs` 与 `runtime.communication.script` 完整保留供非 MCP 第三方 `adapter: "plugin"` 使用。具体边界见 [配置权限模式](configuration.md#执行器权限模式)、[Pi 适配器](pi.md) 与 [ACP 适配器](acp.md)。
 
-子代理通信提示词统一由 `commands/assets/communication-instructions.md` 按 common、transport、passiveDelivery 与 active-receive 片段组合，仅在通信协商 `enabled` 时注入（Codex、Claude Code、内建 ACP 与第三方 `plugin` 适配器共用该唯一来源），并明确引导子代理仅在发送阻塞问题后立即调用 `receive_parent` / `receive` 等待回复。
+子代理通信提示词统一由 `commands/assets/communication-instructions.md` 按 common、transport、passiveDelivery 与 active-receive 片段组合，仅在通信协商 `enabled` 时注入（Codex、Claude Code、内建 Pi、内建 ACP 与第三方 `plugin` 适配器共用该唯一来源），并明确引导子代理仅在发送阻塞问题后立即调用 `receive_parent` / `receive` 等待回复。
 
 ## 非破坏性读取、遇阻自动唤醒与交互游标
 
@@ -96,7 +96,7 @@ Codex、Claude Code 与内建 ACP（含 `agy` 等 9 预设）均使用每次执�
 **只读后端回拉（`read --run <handle> --recover`）**：
 - 若本地已有 `answer.md`，幂等直接返回原完整正文（`recovery_status=already_complete`）且不拉起后端。
 - 若 worker 仍存活，拒绝返回 `recoveryWorkerAlive`（`exit=1`）。
-- 仅在 `!workerAlive` 且无 `answer.md` 时，读取 `binding.json` 与 `execution.json`，发起一次性 Adapter v8 `recover` 短连接（15 秒上限，零模型生成）：Codex 调 `thread/read` 严格按 `binding.json.turnId` 匹配唯一目标轮；缺少或无法证明唯一轮次归属时拒绝返回 `recoveryAmbiguous`，绝不回退读取 `lastTurn`；其余后端与 `--ephemeral` 报 `recoveryUnsupported`。
+- 仅在 `!workerAlive` 且无 `answer.md` 时，读取 `binding.json` 与 `execution.json`，发起一次性 Adapter v8 `recover` 短连接（15 秒上限，零模型生成）：Codex 调 `thread/read` 严格按 `binding.json.turnId` 匹配唯一目标轮；非 `--no-session` Pi 经一次性离线只读 RPC 调 `get_entries` 严格沿 `leafId` 活跃分支校验唯一 `binding.json.turnId`；缺少或无法证明唯一轮次归属时均拒绝返回 `recoveryAmbiguous`，绝不回退读取最后一轮（`lastTurn`）；其余后端及 `--ephemeral` / `--no-session` 报 `recoveryUnsupported`。
 - 回拉成功后将脱敏正文与元数据原子写入独立 `recovered.md` 与 `recovery.json`，返回 `answer=complete source=recovered recovery_status=recovered`，**不修改原执行的 `local_stopped` 或 `final.json`**。失败保留已有 `draft.md`，绝不自动重发任务。
 
 **保留期与独立过期扫描**：`subagentRetentionHours` 默认 **72 小时**（允许 `0` 至 `floor(Number.MAX_SAFE_INTEGER / 3,600,000)` 整数，`0` 表示永不过期且不扫描）。正 TTL 从每个执行目录自身的 `terminalAt` 起算，各轮历史执行独立过期；读取、`list`、拒绝的 `send` 与重复 `stop` 均不续期。入口元数据 `current.json` 仅在 `executions/` 容器为空且其 mtime 严格超过 `max(2 × TTL, 24 小时)`（默认 72 小时对应严格超过 144 小时）时清理。

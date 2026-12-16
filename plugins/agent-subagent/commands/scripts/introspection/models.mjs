@@ -123,6 +123,7 @@ async function probeExecutor(executor, workspace, environment, hostEnvironment, 
     request.codex = {
       cliSource: executor.codexCliSource ?? 'auto',
       bypassHookTrust: executor.codexBypassHookTrust ?? false,
+      ...(executor.codexServiceTier === undefined ? {} : { serviceTier: executor.codexServiceTier }),
       ...(executor.codexProfile ? { profile: executor.codexProfile } : {}),
     };
   }

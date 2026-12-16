@@ -103,6 +103,10 @@ describe('Config Definition v4 CLI boundaries', () => {
         env: { ORDINARY: 'literal' }, envFrom: { TOKEN: 'HOST_TOKEN' } },
       { key: 'local-adapter', adapter: 'plugin', plugin: 'fixture/adapter', subcommand: 'inspect',
         options: { model: 'fixture-model' }, communication: true },
+      { key: 'pi-local', adapter: 'pi', args: ['--no-mcp'], communication: true, resume: false },
+      ...['fast', 'ultrafast', 'flex', 'default', '🚀'.repeat(128)].map((codexServiceTier, index) => ({
+        key: `codex-tier-${index}`, adapter: 'codex', codexServiceTier,
+      })),
       ...['codex', 'claude-code', 'acp'].flatMap((adapter) =>
         ['default', 'auto', 'full-access'].map((permissionMode) => ({
           key: `${adapter}-${permissionMode}-permission`, adapter, permissionMode, communication: false,
@@ -148,6 +152,9 @@ describe('Config Definition v4 CLI boundaries', () => {
       { ...commands[0], routingScope: 'unknown' },
       { ...commands[0], models: [{ id: 'duplicate' }, { id: 'duplicate' }] },
       { ...commands[2], adapter: 'oracle' }, { ...commands[2], adapter: 'claude-code' },
+      ...['', 'a b', '\t', '\0', '\x1f', '\x7f', 'x'.repeat(129), false, 1, null]
+        .map((codexServiceTier) => ({ ...commands[3], codexServiceTier })),
+      ...[commands[1], commands[7], commands[8]].map((command) => ({ ...command, codexServiceTier: 'fast' })),
       ...['', '  ', '\0', 'x'.repeat(4097)].map((codexProfile) => ({ ...commands[2], codexProfile })),
       ...['codex', 'claude-code', 'acp', 'plugin'].flatMap((adapter) =>
         ['false', 0, null].map((communication) => ({ key: 'invalid', adapter, communication,
@@ -170,6 +177,10 @@ describe('Config Definition v4 CLI boundaries', () => {
         { key: 'invalid', adapter: 'custom', command: process.execPath, permissionMode },
         { key: 'invalid', adapter: 'custom-managed', commandId: 'fixture/adapter', permissionMode },
       ]),
+      ...['default', 'auto', 'full-access'].map((permissionMode) => ({ adapter: 'pi', permissionMode })),
+      ...[{ codexServiceTier: 'fast' }, { codexProfile: 'work' }, { acpPreset: 'agy' },
+        { plugin: 'fixture/adapter', subcommand: 'inspect' }, { options: { model: 'fixture' } }]
+        .map((fields) => ({ adapter: 'pi', ...fields })),
       { key: 'invalid', adapter: 'antigravity' },
       { key: 'invalid', adapter: 'acp' },
       { ...commands[7], acpPreset: 'unknown' },

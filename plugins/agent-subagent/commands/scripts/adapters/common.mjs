@@ -57,7 +57,7 @@ function validateNegotiation(value, context) {
   context.communicationCandidate = structuredClone(capability);
 }
 
-const instructionSections = ['common', 'mcp', 'command', 'in-turn', 'turn-boundary', 'none', 'active-receive-mcp', 'active-receive-command'];
+const instructionSections = ['common', 'mcp', 'tool', 'command', 'in-turn', 'turn-boundary', 'none', 'active-receive-mcp', 'active-receive-tool', 'active-receive-command'];
 
 function quoteCommand(parts, shell) {
   if (shell === 'posix') return parts.map((part) => `'${part.replaceAll("'", "'\\''")}'`).join(' ');
@@ -82,10 +82,11 @@ export async function renderCommunicationInstructions(communication, bridge, bin
   }
   if (sections.size !== instructionSections.length || template.replace(expression, '').trim()) fail('runtimeResourceInvalid', 'The communication template is incomplete. Run source sync or reinstall this plugin.', ['source sync', 'reinstall']);
   const values = {};
-  if (communication.transport === 'mcp') {
-    values.SEND = bindings.sendTool ?? 'send_parent';
-    values.RECEIVE = bindings.receiveTool ?? 'receive_parent';
-    if (![values.SEND, values.RECEIVE].every((value) => typeof value === 'string' && /^[A-Za-z0-9_.-]+$/.test(value))) fail('runtimeResourceInvalid', 'The registered MCP tool names are invalid.');
+  if (communication.transport !== 'command') {
+    const mcp = communication.transport === 'mcp';
+    values.SEND = bindings.sendTool ?? (mcp ? 'send_parent' : undefined);
+    values.RECEIVE = bindings.receiveTool ?? (mcp ? 'receive_parent' : undefined);
+    if (![values.SEND, values.RECEIVE].every((value) => typeof value === 'string' && /^[A-Za-z0-9_.-]+$/.test(value))) fail('runtimeResourceInvalid', 'The registered tool names are invalid.');
     if (Object.hasOwn(bindings, 'serverName')) {
       if (typeof bindings.serverName !== 'string' || !/^[A-Za-z0-9_.-]+$/.test(bindings.serverName)) fail('runtimeResourceInvalid', 'The registered MCP server name is invalid.');
       values.MCPSERVER = ` on private MCP server \`${bindings.serverName}\``;
@@ -99,7 +100,7 @@ export async function renderCommunicationInstructions(communication, bridge, bin
     values.SENDFILE = quoteCommand([...invocation, 'send', '--text-file', 'MESSAGE_FILE'], bindings.shell);
     values.RECEIVE = quoteCommand([...invocation, 'receive', '--timeout-ms', '600000'], bindings.shell);
   }
-  const selected = ['common', communication.transport, communication.passiveDelivery, communication.transport === 'mcp' ? 'active-receive-mcp' : 'active-receive-command'];
+  const selected = ['common', communication.transport, communication.passiveDelivery, `active-receive-${communication.transport}`];
   const result = selected.map((name) => sections.get(name)).join('\n\n').replace(/@@([A-Z]+)@@/g, (_match, key) => values[key] ?? fail('runtimeResourceInvalid', 'The communication template has an undefined binding.'));
   if (/@@[A-Z]+@@/.test(result)) fail('runtimeResourceInvalid', 'The communication template contains an invalid binding.');
   return result;
