@@ -248,7 +248,7 @@ export interface ConfigSuggestionsResponseData {
 }
 
 export interface ConfigApplyData {
-  state?: 'succeeded' | 'partial' | 'failed' | 'skipped' | 'unavailable';
+  state?: 'succeeded' | 'applied' | 'partial' | 'failed' | 'skipped' | 'unavailable';
   reason?: string;
   nodeResults?: LifecycleNodeResult[];
   rootResults?: RootTargetStatus[];
@@ -307,9 +307,10 @@ export interface PerAgentApplyEntry {
 }
 
 export interface ConfigReceiptBanner {
-  kind: 'saved-only' | 'saved-applied' | 'saved-partial' | 'reset-done' | 'error';
+  kind: 'saved-only' | 'saved-applied' | 'saved-skipped' | 'saved-partial' | 'reset-done' | 'error';
   savedOk: boolean;
   applyState?: string;
+  applyReason?: string;
   agents: PerAgentApplyEntry[];
   retryableTargets: PlatformTarget[];
   diagnostics: Diagnostic[];

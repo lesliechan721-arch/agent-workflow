@@ -5,6 +5,8 @@ import { Icon } from '../../components/Icons.tsx';
 import { ModalDialog } from '../../components/ModalDialog.tsx';
 import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
 import type {
+  ConfirmationEffect,
+  Diagnostic,
   PlatformTarget,
   PluginCatalogItem,
   TargetAvailabilityEntry,
@@ -40,6 +42,11 @@ export function OnboardingFlow({
   const [selectedTargets, setSelectedTargets] = useState<PlatformTarget[]>([]);
   const [selectedPlugins, setSelectedPlugins] = useState<string[]>([]);
   const [pendingForceTarget, setPendingForceTarget] = useState<TargetAvailabilityEntry | null>(null);
+  const [pendingInstallConfirm, setPendingInstallConfirm] = useState<{
+    plugins: string[];
+    effects: ConfirmationEffect[];
+    diagnostics: Diagnostic[];
+  } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -86,6 +93,11 @@ export function OnboardingFlow({
     setPendingForceTarget(null);
   }
 
+  function formatReceiptError(diagnostics: readonly Diagnostic[] | undefined, fallback: string): string {
+    const msgs = (diagnostics ?? []).map((d) => d.message).filter(Boolean);
+    return msgs.length > 0 ? msgs.join(' ') : fallback;
+  }
+
   async function handleStep1Next(): Promise<void> {
     setSaving(true);
     setError(null);
@@ -94,12 +106,47 @@ export function OnboardingFlow({
         const entry = targets.find((t) => t.id === id);
         return entry ? FORCE_REQUIRED_STATES.has(entry.availability) : false;
       });
-      await apiClient.setTargets({
+      const receipt = await apiClient.setTargets({
         context: 'user',
         targets: selectedTargets,
         ...(needsForce ? { force: true } : {}),
       });
+      if (receipt.result.status === 'failed' || receipt.result.status === 'blocked') {
+        setError(formatReceiptError(receipt.result.diagnostics, m.errRequestFailed));
+        return;
+      }
       setStep(2);
+    } catch (err) {
+      const code = err instanceof ApiClientError ? err.code : 'requestFailed';
+      setError(code === 'writeInProgress' ? m.errWriteInProgress : m.errRequestFailed);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function executeOnboardingInstall(plugins: string[], needsYes: boolean): Promise<void> {
+    setSaving(true);
+    setError(null);
+    try {
+      const exec = await apiClient.executeLifecycle({
+        action: 'install',
+        plugins,
+        scope: 'user',
+        context: 'user',
+        ...(needsYes ? { yes: true } : {}),
+      });
+      if (exec.result.status !== 'success') {
+        const fallback =
+          exec.result.status === 'partial'
+            ? m.outcomePartial
+            : exec.result.status === 'blocked'
+              ? m.outcomeBlocked
+              : m.outcomeFailed;
+        setError(formatReceiptError(exec.result.diagnostics, fallback));
+        return;
+      }
+      await apiClient.patchUiState({ onboardingDismissed: true });
+      await onCompleted();
     } catch (err) {
       const code = err instanceof ApiClientError ? err.code : 'requestFailed';
       setError(code === 'writeInProgress' ? m.errWriteInProgress : m.errRequestFailed);
@@ -113,20 +160,42 @@ export function OnboardingFlow({
     setError(null);
     try {
       if (installSelected && selectedPlugins.length > 0) {
+        const pluginsToInstall = [...selectedPlugins];
         const preview = await apiClient.previewLifecycle({
           action: 'install',
-          plugins: selectedPlugins,
+          plugins: pluginsToInstall,
           scope: 'user',
           context: 'user',
         });
-        const needsYes = Boolean(preview.result.data.confirmation?.required);
-        await apiClient.executeLifecycle({
+        if (preview.result.status === 'blocked' || preview.result.status === 'failed') {
+          setError(formatReceiptError(preview.result.diagnostics, m.confirmBlockedTitle));
+          return;
+        }
+        if (preview.result.data.confirmation?.required === true) {
+          setPendingInstallConfirm({
+            plugins: pluginsToInstall,
+            effects: preview.result.data.confirmation.effects ?? [],
+            diagnostics: preview.result.diagnostics ?? [],
+          });
+          return;
+        }
+        // No confirmation required -> execute without yes: true
+        const exec = await apiClient.executeLifecycle({
           action: 'install',
-          plugins: selectedPlugins,
+          plugins: pluginsToInstall,
           scope: 'user',
           context: 'user',
-          ...(needsYes ? { yes: true } : {}),
         });
+        if (exec.result.status !== 'success') {
+          const fallback =
+            exec.result.status === 'partial'
+              ? m.outcomePartial
+              : exec.result.status === 'blocked'
+                ? m.outcomeBlocked
+                : m.outcomeFailed;
+          setError(formatReceiptError(exec.result.diagnostics, fallback));
+          return;
+        }
       }
       await apiClient.patchUiState({ onboardingDismissed: true });
       await onCompleted();
@@ -371,6 +440,58 @@ export function OnboardingFlow({
             {' · '}
             {renderAvailabilityLabel(pendingForceTarget)}
           </div>
+        ) : null}
+      </ModalDialog>
+      <ModalDialog
+        open={Boolean(pendingInstallConfirm)}
+        wide
+        title={m.onboardConfirmTitle}
+        closeLabel={m.close}
+        onClose={() => setPendingInstallConfirm(null)}
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-quiet"
+              disabled={saving}
+              onClick={() => setPendingInstallConfirm(null)}
+            >
+              {m.cancel}
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={saving}
+              onClick={() => {
+                const pending = pendingInstallConfirm;
+                setPendingInstallConfirm(null);
+                if (!pending) return;
+                void executeOnboardingInstall(pending.plugins, true);
+              }}
+            >
+              {m.confirmProceed}
+            </button>
+          </>
+        }
+      >
+        <p className="modal-copy">{m.onboardConfirmDesc}</p>
+        {pendingInstallConfirm?.effects.length ? (
+          <ul className={styles.list}>
+            {pendingInstallConfirm.effects.map((eff, idx) => (
+              <li key={`${eff.code}-${idx}`} className="inline-warn">
+                {eff.message}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {pendingInstallConfirm?.diagnostics.length ? (
+          <ul className={styles.list}>
+            {pendingInstallConfirm.diagnostics.map((diag, idx) => (
+              <li key={`${diag.code}-${idx}`} className="field-hint">
+                {diag.message}
+              </li>
+            ))}
+          </ul>
         ) : null}
       </ModalDialog>
     </main>

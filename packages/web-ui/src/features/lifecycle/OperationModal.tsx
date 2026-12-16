@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 
 import { ApiClientError, type ApiClient } from '../../api/apiClient.ts';
 import { Icon } from '../../components/Icons.tsx';
@@ -8,8 +8,10 @@ import type {
   CliReceipt,
   CommandStatus,
   LifecycleData,
+  LifecycleNodeResult,
   LifecycleRequest,
   PlatformTarget,
+  RootTargetStatus,
   SourceMutationData,
   SourceMutationRequest,
   UiLocale,
@@ -71,11 +73,35 @@ function outcomeClass(status: CommandStatus): string {
   }
 }
 
-function executionLabel(execution: string | undefined, locale: UiLocale): string {
+function executionLabel(
+  node: LifecycleNodeResult,
+  rootResult: RootTargetStatus | undefined,
+  locale: UiLocale,
+): string {
   const m = getMessages(locale);
-  switch (execution) {
+  if (node.execution === 'no-op') {
+    if (!rootResult || rootResult.summary === 'ready' || rootResult.satisfaction === 'satisfied') {
+      return m.stateUpToDate;
+    }
+    switch (rootResult.summary) {
+      case 'blocked':
+        return m.stateBlocked;
+      case 'damaged':
+      case 'action-required':
+        return m.stateDamaged;
+      case 'excluded':
+        return m.stateExcluded;
+      case 'unsupported':
+        return m.stateUnsupported;
+      case 'unconfirmed':
+        return m.stateUnconfirmed;
+      default:
+        return m.stateUpToDate;
+    }
+  }
+  switch (node.execution) {
     case 'applied':
-      return m.stateReady;
+      return rootResult?.summary === 'unconfirmed' ? m.stateUnconfirmed : m.stateReady;
     case 'partial':
       return m.statePartial;
     case 'failed':
@@ -85,6 +111,12 @@ function executionLabel(execution: string | undefined, locale: UiLocale): string
     default:
       return m.stateUnconfirmed;
   }
+}
+
+interface FrozenPreviewState {
+  requestId: number;
+  operation: PendingOperationSpec;
+  receipt: CliReceipt<LifecycleData | SourceMutationData>;
 }
 
 export function OperationModal({
@@ -97,24 +129,43 @@ export function OperationModal({
 }: OperationModalProps): ReactElement | null {
   const m = getMessages(locale);
   const [phase, setPhase] = useState<ModalPhase>('previewing');
-  const [previewReceipt, setPreviewReceipt] = useState<CliReceipt<LifecycleData | SourceMutationData> | null>(null);
+  const [previewState, setPreviewState] = useState<FrozenPreviewState | null>(null);
   const [execReceipt, setExecReceipt] = useState<CliReceipt<LifecycleData | SourceMutationData> | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const runPreview = useCallback(async (op: PendingOperationSpec, signal?: AbortSignal) => {
+  const requestIdRef = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const abortActiveRequest = useCallback(() => {
+    requestIdRef.current += 1;
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+  }, []);
+
+  const runPreview = useCallback(async (op: PendingOperationSpec) => {
+    abortActiveRequest();
+    const myRequestId = requestIdRef.current;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    const frozenOp: PendingOperationSpec =
+      op.kind === 'lifecycle'
+        ? { ...op, request: structuredClone(op.request) }
+        : { ...op, request: structuredClone(op.request) };
+
     setPhase('previewing');
-    setPreviewReceipt(null);
+    setPreviewState(null);
     setExecReceipt(null);
     setErrorMsg(null);
     try {
-      const receipt = op.kind === 'lifecycle'
-        ? await apiClient.previewLifecycle(op.request, signal)
-        : await apiClient.previewSourceMutation(op.request, signal);
-      if (signal?.aborted) return;
-      setPreviewReceipt(receipt);
+      const receipt = frozenOp.kind === 'lifecycle'
+        ? await apiClient.previewLifecycle(frozenOp.request, controller.signal)
+        : await apiClient.previewSourceMutation(frozenOp.request, controller.signal);
+      if (controller.signal.aborted || myRequestId !== requestIdRef.current) return;
+      setPreviewState({ requestId: myRequestId, operation: frozenOp, receipt });
       setPhase('confirm');
     } catch (err) {
-      if (signal?.aborted) return;
+      if (controller.signal.aborted || myRequestId !== requestIdRef.current) return;
       const code = err instanceof ApiClientError ? err.code : 'requestFailed';
       setErrorMsg(
         code === 'writeInProgress'
@@ -125,36 +176,63 @@ export function OperationModal({
       );
       setPhase('error');
     }
-  }, [apiClient, m.errRequestFailed, m.errShuttingDown, m.errWriteInProgress]);
+  }, [abortActiveRequest, apiClient, m.errRequestFailed, m.errShuttingDown, m.errWriteInProgress]);
 
   useEffect(() => {
-    if (!operation) return;
-    const controller = new AbortController();
-    void runPreview(operation, controller.signal);
-    return () => controller.abort();
-  }, [operation, runPreview]);
+    if (!operation) {
+      abortActiveRequest();
+      setPreviewState(null);
+      setExecReceipt(null);
+      setErrorMsg(null);
+      return;
+    }
+    void runPreview(operation);
+    return () => {
+      abortActiveRequest();
+    };
+  }, [operation, runPreview, abortActiveRequest]);
 
   if (!operation) return null;
 
+  function handleClose(): void {
+    abortActiveRequest();
+    onClose();
+  }
+
   async function handleConfirmExecute(): Promise<void> {
-    if (!operation) return;
+    if (!previewState || previewState.requestId !== requestIdRef.current) return;
+    const frozenOp = previewState.operation;
+    const needsYes = Boolean(previewState.receipt.result.data.confirmation?.required);
+
+    abortActiveRequest();
+    const myRequestId = requestIdRef.current;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setPhase('executing');
     setErrorMsg(null);
-    const needsYes = Boolean(previewReceipt?.result.data.confirmation?.required);
     try {
-      const receipt = operation.kind === 'lifecycle'
-        ? await apiClient.executeLifecycle({
-            ...operation.request,
-            ...(needsYes ? { yes: true } : {}),
-          })
-        : await apiClient.executeSourceMutation({
-            ...operation.request,
-            ...(needsYes ? { yes: true } : {}),
-          });
+      const receipt = frozenOp.kind === 'lifecycle'
+        ? await apiClient.executeLifecycle(
+            {
+              ...frozenOp.request,
+              ...(needsYes ? { yes: true } : {}),
+            },
+            controller.signal,
+          )
+        : await apiClient.executeSourceMutation(
+            {
+              ...frozenOp.request,
+              ...(needsYes ? { yes: true } : {}),
+            },
+            controller.signal,
+          );
+      if (controller.signal.aborted || myRequestId !== requestIdRef.current) return;
       setExecReceipt(receipt);
       setPhase('result');
       await onCompleted();
     } catch (err) {
+      if (controller.signal.aborted || myRequestId !== requestIdRef.current) return;
       const code = err instanceof ApiClientError ? err.code : 'requestFailed';
       setErrorMsg(
         code === 'writeInProgress'
@@ -167,6 +245,7 @@ export function OperationModal({
     }
   }
 
+  const previewReceipt = previewState?.receipt ?? null;
   const previewStatus = previewReceipt?.result.status;
   const previewBlocked = previewStatus === 'blocked' || previewStatus === 'failed';
   const previewEffects = previewReceipt?.result.data.confirmation?.effects ?? [];
@@ -182,11 +261,13 @@ export function OperationModal({
 
   function handleRetry(): void {
     if (!operation || operation.kind !== 'lifecycle' || retryableTargets.length === 0) return;
+    abortActiveRequest();
     onRetryTargets({
       ...operation,
       request: {
         ...operation.request,
         targets: retryableTargets,
+        ...(operation.request.action === 'remove' ? { only: 'outputs' as const } : {}),
       },
     });
   }
@@ -194,7 +275,7 @@ export function OperationModal({
   function renderFooter(): ReactElement {
     if (phase === 'previewing' || phase === 'executing') {
       return (
-        <button type="button" className="btn btn-quiet" onClick={onClose}>
+        <button type="button" className="btn btn-quiet" onClick={handleClose}>
           {m.cancel}
         </button>
       );
@@ -202,7 +283,7 @@ export function OperationModal({
     if (phase === 'error') {
       return (
         <>
-          <button type="button" className="btn btn-quiet" onClick={onClose}>
+          <button type="button" className="btn btn-quiet" onClick={handleClose}>
             {m.close}
           </button>
           <button type="button" className="btn btn-soft" onClick={() => void runPreview(operation!)}>
@@ -214,7 +295,7 @@ export function OperationModal({
     if (phase === 'confirm') {
       return (
         <>
-          <button type="button" className="btn btn-quiet" onClick={onClose}>
+          <button type="button" className="btn btn-quiet" onClick={handleClose}>
             {m.cancel}
           </button>
           {previewBlocked ? (
@@ -222,7 +303,12 @@ export function OperationModal({
               {m.outcomeRePreview}
             </button>
           ) : (
-            <button type="button" className="btn btn-primary" onClick={() => void handleConfirmExecute()}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!previewState || previewState.requestId !== requestIdRef.current}
+              onClick={() => void handleConfirmExecute()}
+            >
               {m.confirmProceed}
             </button>
           )}
@@ -242,7 +328,7 @@ export function OperationModal({
             {m.outcomeRetryFailed}
           </button>
         ) : null}
-        <button type="button" className="btn btn-primary" onClick={onClose}>
+        <button type="button" className="btn btn-primary" onClick={handleClose}>
           {m.outcomeClose}
         </button>
       </>
@@ -255,7 +341,7 @@ export function OperationModal({
       wide
       title={operation.title}
       closeLabel={m.close}
-      onClose={onClose}
+      onClose={handleClose}
       footer={renderFooter()}
     >
       <p className="modal-copy">{operation.summary}</p>
@@ -334,13 +420,21 @@ export function OperationModal({
               <div>
                 {execLifecycle.nodeResults.map((node, idx) => {
                   const targetName = TARGET_DISPLAY_NAMES[node.target]?.[locale] ?? node.target;
+                  const matchedRoot = execLifecycle.rootResults?.find(
+                    (r) =>
+                      r.pluginId === node.pluginId
+                      && r.target === node.target
+                      && r.requirementScope === node.scope,
+                  ) ?? execLifecycle.rootResults?.find(
+                    (r) => r.pluginId === node.pluginId && r.target === node.target,
+                  );
                   return (
                     <div key={`${node.pluginId}-${node.target}-${idx}`} className={styles.targetRow}>
                       <span className={styles.targetName}>
                         {targetName} · {node.pluginId}
                       </span>
                       <span className={styles.targetState}>
-                        {executionLabel(node.execution, locale)}
+                        {executionLabel(node, matchedRoot, locale)}
                       </span>
                     </div>
                   );

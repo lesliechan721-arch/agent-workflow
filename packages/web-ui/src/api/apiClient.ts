@@ -204,10 +204,11 @@ export function createApiClient(options: ApiClientOptions) {
         yes?: boolean;
         scriptTimeoutMs?: number;
       },
+      signal?: AbortSignal,
     ): Promise<CliReceipt> {
       return request<CliReceipt>(
         `/plugins/${encodeURIComponent(sourceId)}/${encodeURIComponent(pluginName)}/config`,
-        { method: 'POST', body },
+        { method: 'POST', body, signal },
       );
     },
 
@@ -220,10 +221,11 @@ export function createApiClient(options: ApiClientOptions) {
         yes?: boolean;
         scriptTimeoutMs?: number;
       },
+      signal?: AbortSignal,
     ): Promise<CliReceipt> {
       return request<CliReceipt>(
         `/plugins/${encodeURIComponent(sourceId)}/${encodeURIComponent(pluginName)}/config/apply`,
-        { method: 'POST', body },
+        { method: 'POST', body, signal },
       );
     },
 
@@ -236,10 +238,11 @@ export function createApiClient(options: ApiClientOptions) {
         apply?: boolean;
         scriptTimeoutMs?: number;
       },
+      signal?: AbortSignal,
     ): Promise<CliReceipt> {
       return request<CliReceipt>(
         `/plugins/${encodeURIComponent(sourceId)}/${encodeURIComponent(pluginName)}/config/reset`,
-        { method: 'POST', body },
+        { method: 'POST', body, signal },
       );
     },
 
@@ -252,10 +255,11 @@ export function createApiClient(options: ApiClientOptions) {
       });
     },
 
-    executeLifecycle(body: LifecycleRequest): Promise<CliReceipt<LifecycleData>> {
+    executeLifecycle(body: LifecycleRequest, signal?: AbortSignal): Promise<CliReceipt<LifecycleData>> {
       return request<CliReceipt<LifecycleData>>('/lifecycle/execute', {
         method: 'POST',
         body,
+        signal,
       });
     },
 
@@ -280,10 +284,11 @@ export function createApiClient(options: ApiClientOptions) {
       });
     },
 
-    executeSourceMutation(body: SourceMutationRequest): Promise<CliReceipt<SourceMutationData>> {
+    executeSourceMutation(body: SourceMutationRequest, signal?: AbortSignal): Promise<CliReceipt<SourceMutationData>> {
       return request<CliReceipt<SourceMutationData>>('/sources/execute', {
         method: 'POST',
         body,
+        signal,
       });
     },
 

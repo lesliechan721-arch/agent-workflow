@@ -6,7 +6,7 @@ import {
   getMessages,
   shouldShowOriginalLanguageNote,
 } from '../../i18n/messages.ts';
-import type { UiLocale } from '../../types.ts';
+import type { Diagnostic, UiLocale } from '../../types.ts';
 import type { PluginScene, PluginSummaryView } from '../../utils/pluginStatus.ts';
 import styles from './PluginsGridView.module.css';
 
@@ -17,6 +17,9 @@ interface PluginsGridViewProps {
   summaries: readonly PluginSummaryView[];
   loading: boolean;
   hasNoTargets: boolean;
+  statusUnreadable?: boolean;
+  statusDiagnostics?: readonly Diagnostic[];
+  onRefreshStatus?: () => void;
   onOpenDetail: (summary: PluginSummaryView) => void;
   onInstall: (summary: PluginSummaryView) => void;
   onUpdate: (summary: PluginSummaryView) => void;
@@ -35,6 +38,9 @@ export function PluginsGridView({
   summaries,
   loading,
   hasNoTargets,
+  statusUnreadable = false,
+  statusDiagnostics = [],
+  onRefreshStatus,
   onOpenDetail,
   onInstall,
   onUpdate,
@@ -74,6 +80,17 @@ export function PluginsGridView({
   const attentionCount = baseItems.filter((s) => s.visualState === 'attention').length;
 
   function renderActionButton(entry: PluginSummaryView): ReactElement {
+    if (entry.visualState === 'unknown') {
+      return (
+        <button
+          type="button"
+          className="btn btn-amber-soft btn-pill"
+          onClick={() => onOpenDetail(entry)}
+        >
+          {m.stateStatusUnknown}
+        </button>
+      );
+    }
     if (!entry.installedInActiveScope) {
       return (
         <button
@@ -134,6 +151,23 @@ export function PluginsGridView({
           </button>
         ) : null}
       </header>
+
+      {statusUnreadable ? (
+        <div className="notice-line notice-line-warn" role="alert">
+          <span className="notice-line-main">
+            <span className="status-dot status-dot-warn" aria-hidden="true" />
+            <span className="notice-line-text">
+              {m.noticeStatusUnknown}
+              {statusDiagnostics[0]?.code ? ` (${statusDiagnostics[0].code})` : ''}
+            </span>
+          </span>
+          {onRefreshStatus ? (
+            <button type="button" className="notice-action" onClick={onRefreshStatus}>
+              {m.refresh}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       {hasNoTargets ? (
         <div className="notice-line notice-line-warn">
@@ -203,13 +237,28 @@ export function PluginsGridView({
           <p className="empty-desc">{m.loadingConsole}</p>
         </div>
       ) : baseItems.length === 0 && mode === 'installed' ? (
-        <div className="empty-state">
-          <p className="empty-title">{m.emptyInstalledTitle}</p>
-          <p className="empty-desc">{m.emptyInstalledDesc}</p>
-          <button type="button" className="btn btn-primary" onClick={onGoExplore}>
-            {m.browseExplore}
-          </button>
-        </div>
+        statusUnreadable ? (
+          <div className="empty-state" role="alert">
+            <p className="empty-title">{m.emptyStatusUnknownTitle}</p>
+            <p className="empty-desc">
+              {m.emptyStatusUnknownDesc}
+              {statusDiagnostics[0]?.message ? ` ${statusDiagnostics[0].message}` : ''}
+            </p>
+            {onRefreshStatus ? (
+              <button type="button" className="btn btn-soft" onClick={onRefreshStatus}>
+                {m.refresh}
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          <div className="empty-state">
+            <p className="empty-title">{m.emptyInstalledTitle}</p>
+            <p className="empty-desc">{m.emptyInstalledDesc}</p>
+            <button type="button" className="btn btn-primary" onClick={onGoExplore}>
+              {m.browseExplore}
+            </button>
+          </div>
+        )
       ) : filtered.length === 0 ? (
         <div className="empty-state">
           <p className="empty-title">{m.emptySearchTitle}</p>
@@ -247,10 +296,10 @@ export function PluginsGridView({
                           className="status-dot status-dot-update"
                           title={m.stateUpdateAvailable}
                         />
-                      ) : entry.visualState === 'attention' ? (
+                      ) : entry.visualState === 'attention' || entry.visualState === 'unknown' ? (
                         <span
                           className="status-dot status-dot-warn"
-                          title={m.stateNeedsAttention}
+                          title={entry.visualState === 'unknown' ? m.stateStatusUnknown : m.stateNeedsAttention}
                         />
                       ) : null}
                       {showFallback ? (

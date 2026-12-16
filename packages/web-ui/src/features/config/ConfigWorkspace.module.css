@@ -226,6 +226,27 @@
   min-width: 0;
 }
 
+.formFieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.boolArrayCell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+}
+
+.confirmSensitiveBlock {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 /* Receipt / Feedback Bar (Rendered ONLY after save / apply / reset) */
 .receiptBar {
   display: flex;

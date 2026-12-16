@@ -24,7 +24,6 @@ import type {
 import {
   ObjectPropertiesEditor,
   ProvenanceInline,
-  ScalarFieldControl,
 } from './FieldRenderers.tsx';
 import { NestedArrayDialog } from './NestedArrayDialog.tsx';
 import styles from './ConfigWorkspace.module.css';
@@ -433,44 +432,23 @@ export function CollectionSection({
 
       {field.description ? <p className={styles.secDesc}>{field.description}</p> : null}
 
-      {nonArrayScalarKeys.length > 0 ? (
-        <div className={styles.settingList}>
-          {nonArrayScalarKeys.map((propKey) => {
-            const propSchema = properties[propKey]!;
-            const propPath = `${fieldKey}.${propKey}`;
-            return (
-              <div key={propKey} className={styles.settingRow}>
-                <div className={styles.settingText}>
-                  <div className={styles.settingTitleLine}>
-                    <span className={styles.settingTitle}>{propSchema.title ?? propKey}</span>
-                  </div>
-                  {propSchema.description ? (
-                    <p className={styles.settingDesc}>{propSchema.description}</p>
-                  ) : null}
-                </div>
-                <div className={styles.settingControl}>
-                  <ScalarFieldControl
-                    fieldPath={propPath}
-                    field={propSchema}
-                    label={propSchema.title ?? propKey}
-                    value={objValue[propKey]}
-                    siblingObj={objValue}
-                    localValues={localValues}
-                    externalPluginValues={externalPluginValues}
-                    error={validationErrors[propPath]}
-                    locale={locale}
-                    onChange={(nextVal) => {
-                      const nextObj = { ...objValue };
-                      if (nextVal === undefined) delete nextObj[propKey];
-                      else nextObj[propKey] = nextVal;
-                      onChange(nextObj);
-                    }}
-                    onOpenSuggestions={onOpenSuggestions}
-                  />
-                </div>
-              </div>
-            );
-          })}
+      {primaryArrayProp && nonArrayScalarKeys.length > 0 ? (
+        <div className={styles.itemEditor}>
+          <ObjectPropertiesEditor
+            objectPath={fieldKey}
+            objectSchema={field}
+            value={objValue}
+            isCommonLayer={isCommonLayer}
+            locale={locale}
+            validationErrors={validationErrors}
+            localValues={localValues}
+            externalPluginValues={externalPluginValues}
+            availablePlatforms={availablePlatforms}
+            skipPropertyKeys={new Set([primaryArrayProp])}
+            onSwitchPlatform={onSwitchPlatform}
+            onChange={onChange}
+            onOpenSuggestions={onOpenSuggestions}
+          />
         </div>
       ) : null}
 

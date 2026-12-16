@@ -263,7 +263,7 @@ export interface LifecycleNodeResult {
   target: PlatformTarget;
   scope: 'user' | 'project';
   delivery?: string;
-  execution?: 'not-run' | 'applied' | 'skipped' | 'partial' | 'failed';
+  execution?: 'not-run' | 'applied' | 'no-op' | 'skipped' | 'partial' | 'failed';
   blockerCodes?: string[];
   partialDelivery?: boolean;
 }
@@ -294,6 +294,7 @@ export interface SourceStatusEntry {
     resolvedCommit?: string;
     activatedAt?: string;
     manifestDigest?: string;
+    snapshotDigest?: string;
   } | null;
   activeReady?: boolean;
   configMatchesActive?: boolean;
@@ -331,6 +332,8 @@ export interface SourceRemoteEntry {
     catalogVersion?: string;
     resolvedCommit?: string;
     requestedRef?: string;
+    manifestDigest?: string;
+    snapshotDigest?: string;
   };
   impact?: {
     inventoryComplete?: boolean;

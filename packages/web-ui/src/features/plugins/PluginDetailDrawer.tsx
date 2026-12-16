@@ -131,15 +131,18 @@ export function PluginDetailDrawer({
   const fallbackMeta = showData?.i18n ?? summary.item.i18n;
   const description = showData?.description || summary.shortDescription;
 
-  const scopeText = isCommand
-    ? m.scopeCommandFixed
-    : summary.installedInUser && summary.installedInProject
-      ? m.scopeBoth
-      : summary.installedInProject
-        ? m.scopeProject
-        : summary.installedInUser
-          ? m.scopeUser
-          : m.stateNotInstalled;
+  const isStatusUnknown = summary.visualState === 'unknown';
+  const scopeText = isStatusUnknown
+    ? m.stateStatusUnknown
+    : isCommand
+      ? m.scopeCommandFixed
+      : summary.installedInUser && summary.installedInProject
+        ? m.scopeBoth
+        : summary.installedInProject
+          ? m.scopeProject
+          : summary.installedInUser
+            ? m.scopeUser
+            : m.stateNotInstalled;
 
   const targetRows = detail?.status.result.data.inventory
     ?.find((entry) => entry.pluginId === summary.item.pluginId)
@@ -193,8 +196,14 @@ export function PluginDetailDrawer({
             </div>
           ) : null}
 
+          {isStatusUnknown ? (
+            <div className="notice-line notice-line-warn" role="alert">
+              <span className="notice-line-text">{m.noticeStatusUnknown}</span>
+            </div>
+          ) : null}
+
           <div className={styles.actionRow}>
-            {isCommand ? (
+            {!isStatusUnknown && isCommand ? (
               !summary.installedInUser ? (
                 <button
                   type="button"
@@ -204,7 +213,7 @@ export function PluginDetailDrawer({
                   {m.installToUser}
                 </button>
               ) : null
-            ) : (
+            ) : !isStatusUnknown ? (
               <>
                 {isProjectContext && !summary.installedInProject ? (
                   <button
@@ -225,7 +234,7 @@ export function PluginDetailDrawer({
                   </button>
                 ) : null}
               </>
-            )}
+            ) : null}
 
             {summary.visualState === 'update-available' ? (
               <button

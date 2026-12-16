@@ -202,12 +202,27 @@ export function SensitiveFieldRow({
 interface KvRowItem {
   id: number;
   k: string;
-  v: string;
+  v: string | number | boolean;
+}
+
+function normalizeKvValue(
+  raw: unknown,
+  valType: 'string' | 'number' | 'boolean',
+): string | number | boolean {
+  if (valType === 'boolean') return Boolean(raw);
+  if (valType === 'number') {
+    if (typeof raw === 'number') return raw;
+    if (raw === undefined || raw === null || raw === '') return '';
+    const num = Number(raw);
+    return Number.isFinite(num) ? num : String(raw);
+  }
+  return raw === undefined || raw === null ? '' : String(raw);
 }
 
 export function KvObjectControl({
   label,
   description,
+  valueSchema,
   value,
   error,
   locale,
@@ -215,18 +230,25 @@ export function KvObjectControl({
 }: {
   label: string;
   description?: string;
+  valueSchema?: ConfigSchemaField;
   value: Record<string, unknown> | undefined;
   error?: string;
   locale: UiLocale;
-  onChange: (next: Record<string, string>) => void;
+  onChange: (next: Record<string, unknown>) => void;
 }): ReactElement {
   const m = getConfigMessages(locale);
+  const valType: 'string' | 'number' | 'boolean' =
+    valueSchema?.type === 'boolean'
+      ? 'boolean'
+      : valueSchema?.type === 'number'
+        ? 'number'
+        : 'string';
   const nextIdRef = useRef(1);
   const [rows, setRows] = useState<KvRowItem[]>(() =>
     Object.entries(value ?? {}).map(([k, v]) => ({
       id: nextIdRef.current++,
       k,
-      v: v === undefined || v === null ? '' : String(v),
+      v: normalizeKvValue(v, valType),
     })),
   );
 
@@ -236,7 +258,7 @@ export function KvObjectControl({
   );
   const serializedProp = JSON.stringify(
     Object.fromEntries(
-      Object.entries(value ?? {}).map(([k, v]) => [k, v === undefined || v === null ? '' : String(v)]),
+      Object.entries(value ?? {}).map(([k, v]) => [k, normalizeKvValue(v, valType)]),
     ),
   );
   if (serializedCurrent !== serializedProp && rows.every((r) => r.k.length > 0)) {
@@ -244,19 +266,22 @@ export function KvObjectControl({
       Object.entries(value ?? {}).map(([k, v]) => ({
         id: nextIdRef.current++,
         k,
-        v: v === undefined || v === null ? '' : String(v),
+        v: normalizeKvValue(v, valType),
       })),
     );
   }
 
   function emit(nextRows: KvRowItem[]): void {
     setRows(nextRows);
-    const out: Record<string, string> = {};
+    const out: Record<string, unknown> = {};
     for (const r of nextRows) {
       if (r.k.trim()) out[r.k] = r.v;
     }
     onChange(out);
   }
+
+  const defaultNewValue: string | number | boolean =
+    valType === 'boolean' ? false : valType === 'number' ? 0 : '';
 
   return (
     <div className={styles.kvBlock}>
@@ -265,7 +290,7 @@ export function KvObjectControl({
         <button
           type="button"
           className={styles.textAction}
-          onClick={() => emit([...rows, { id: nextIdRef.current++, k: '', v: '' }])}
+          onClick={() => emit([...rows, { id: nextIdRef.current++, k: '', v: defaultNewValue }])}
         >
           <Icon name="plus" size="xs" />
           <span>{m.addPair}</span>
@@ -286,16 +311,54 @@ export function KvObjectControl({
                   emit(rows.map((r) => (r.id === row.id ? { ...r, k: e.target.value } : r)))
                 }
               />
-              <input
-                type="text"
-                className="input mono"
-                aria-label={`${label} ${m.kvValuePlaceholder}`}
-                placeholder={m.kvValuePlaceholder}
-                value={row.v}
-                onChange={(e) =>
-                  emit(rows.map((r) => (r.id === row.id ? { ...r, v: e.target.value } : r)))
-                }
-              />
+              {valType === 'boolean' ? (
+                <div className={styles.boolArrayCell}>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(row.v)}
+                    aria-label={`${label} ${row.k || m.kvValuePlaceholder}`}
+                    className="switch-btn"
+                    onClick={() =>
+                      emit(rows.map((r) => (r.id === row.id ? { ...r, v: !Boolean(r.v) } : r)))
+                    }
+                  >
+                    <span className="switch-track">
+                      <span className="switch-thumb" />
+                    </span>
+                  </button>
+                  <span className={styles.originMuted}>
+                    {Boolean(row.v) ? m.boolTrue : m.boolFalse}
+                  </span>
+                </div>
+              ) : valType === 'number' ? (
+                <input
+                  type="number"
+                  className="input mono tabular"
+                  step={valueSchema?.validation?.integer ? 1 : 'any'}
+                  min={valueSchema?.validation?.minimum}
+                  max={valueSchema?.validation?.maximum}
+                  aria-label={`${label} ${row.k || m.kvValuePlaceholder}`}
+                  placeholder={m.kvValuePlaceholder}
+                  value={row.v === '' ? '' : String(row.v)}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    const parsed = raw === '' ? '' : Number.isFinite(Number(raw)) ? Number(raw) : raw;
+                    emit(rows.map((r) => (r.id === row.id ? { ...r, v: parsed } : r)));
+                  }}
+                />
+              ) : (
+                <input
+                  type="text"
+                  className="input mono"
+                  aria-label={`${label} ${row.k || m.kvValuePlaceholder}`}
+                  placeholder={m.kvValuePlaceholder}
+                  value={String(row.v)}
+                  onChange={(e) =>
+                    emit(rows.map((r) => (r.id === row.id ? { ...r, v: e.target.value } : r)))
+                  }
+                />
+              )}
               <button
                 type="button"
                 className={styles.smallIconBtn}
@@ -314,7 +377,7 @@ export function KvObjectControl({
 }
 
 /* ============================================================================
-   Scalar Array Control (e.g., `args`)
+   Scalar Array Control (e.g., `args`, boolean flags, numeric lists)
    ============================================================================ */
 export function ScalarArrayControl({
   label,
@@ -338,6 +401,9 @@ export function ScalarArrayControl({
     ? (value as Array<string | number | boolean>)
     : [];
 
+  const defaultNewEntry: string | number | boolean =
+    itemType === 'boolean' ? false : itemType === 'number' ? 0 : '';
+
   return (
     <div className={styles.kvBlock}>
       <div className={styles.kvHead}>
@@ -345,7 +411,7 @@ export function ScalarArrayControl({
         <button
           type="button"
           className={styles.textAction}
-          onClick={() => onChange([...list, itemType === 'number' ? 0 : ''])}
+          onClick={() => onChange([...list, defaultNewEntry])}
         >
           <Icon name="plus" size="xs" />
           <span>{m.addEntry}</span>
@@ -356,16 +422,49 @@ export function ScalarArrayControl({
         <div className={styles.kvRows}>
           {list.map((entry, idx) => (
             <div key={idx} className={styles.argRow}>
-              <input
-                type={itemType === 'number' ? 'number' : 'text'}
-                className="input mono"
-                aria-label={`${label} #${idx + 1}`}
-                value={String(entry)}
-                onChange={(e) => {
-                  const nextVal = itemType === 'number' ? Number(e.target.value) : e.target.value;
-                  onChange(list.map((v, i) => (i === idx ? nextVal : v)));
-                }}
-              />
+              {itemType === 'boolean' ? (
+                <div className={styles.boolArrayCell}>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(entry)}
+                    aria-label={`${label} #${idx + 1}`}
+                    className="switch-btn"
+                    onClick={() =>
+                      onChange(list.map((v, i) => (i === idx ? !Boolean(v) : v)))
+                    }
+                  >
+                    <span className="switch-track">
+                      <span className="switch-thumb" />
+                    </span>
+                  </button>
+                  <span className={styles.originMuted}>
+                    {Boolean(entry) ? m.boolTrue : m.boolFalse}
+                  </span>
+                </div>
+              ) : itemType === 'number' ? (
+                <input
+                  type="number"
+                  className="input mono tabular"
+                  aria-label={`${label} #${idx + 1}`}
+                  value={entry === '' ? '' : String(entry)}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    const nextVal = raw === '' ? '' : Number.isFinite(Number(raw)) ? Number(raw) : raw;
+                    onChange(list.map((v, i) => (i === idx ? nextVal : v)));
+                  }}
+                />
+              ) : (
+                <input
+                  type="text"
+                  className="input mono"
+                  aria-label={`${label} #${idx + 1}`}
+                  value={typeof entry === 'string' ? entry : String(entry ?? '')}
+                  onChange={(e) => {
+                    onChange(list.map((v, i) => (i === idx ? e.target.value : v)));
+                  }}
+                />
+              )}
               <div className={styles.itemControls}>
                 <button
                   type="button"
@@ -996,12 +1095,38 @@ export function ObjectPropertiesEditor({
       );
     }
 
+    if (propSchema.type === 'object' && propSchema.properties) {
+      return (
+        <div key={propKey} className={styles.gridFull}>
+          <div className="field">
+            <span className="field-label">{propLabel}</span>
+            {propSchema.description ? <p className="field-hint">{propSchema.description}</p> : null}
+            <ObjectPropertiesEditor
+              objectPath={propPath}
+              objectSchema={propSchema}
+              value={isRecord(propValue) ? propValue : {}}
+              isCommonLayer={isCommonLayer}
+              locale={locale}
+              validationErrors={validationErrors}
+              localValues={localValues}
+              externalPluginValues={externalPluginValues}
+              availablePlatforms={availablePlatforms}
+              onSwitchPlatform={onSwitchPlatform}
+              onChange={(nextObj) => handlePropChange(propKey, nextObj)}
+              onOpenSuggestions={onOpenSuggestions}
+            />
+          </div>
+        </div>
+      );
+    }
+
     if (propSchema.type === 'object' && propSchema.additionalProperties) {
       return (
         <div key={propKey} className={styles.gridFull}>
           <KvObjectControl
             label={propLabel}
             description={propSchema.description}
+            valueSchema={typeof propSchema.additionalProperties === 'object' ? propSchema.additionalProperties : undefined}
             value={isRecord(propValue) ? propValue : undefined}
             error={propError}
             locale={locale}

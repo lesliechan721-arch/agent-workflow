@@ -1,5 +1,7 @@
 import type {
   CommandPluginStatusEntry,
+  CommandStatus,
+  Diagnostic,
   PlatformTarget,
   PluginCatalogItem,
   PluginStatusData,
@@ -13,7 +15,49 @@ export type PluginVisualState =
   | 'not-installed'
   | 'healthy'
   | 'update-available'
-  | 'attention';
+  | 'attention'
+  | 'unknown';
+
+export interface PluginStatusMeta {
+  status?: CommandStatus;
+  diagnostics?: readonly Diagnostic[];
+}
+
+export function isPluginStatusUnreadable(
+  status: PluginStatusData | undefined,
+  meta?: PluginStatusMeta,
+): boolean {
+  if (meta?.status === 'blocked' || meta?.status === 'failed') return true;
+  if (
+    meta?.diagnostics?.some(
+      (d) =>
+        d.code === 'pluginIntentStateInvalid'
+        || d.code === 'statusUnavailable'
+        || d.code === 'preferencesStateInvalid',
+    )
+  ) {
+    return true;
+  }
+  if (!status) return false;
+  if (status.inventory === null) return true;
+  if (
+    status.requirements?.state
+    && status.requirements.state !== 'valid'
+    && status.requirements.state !== 'absent'
+  ) {
+    return true;
+  }
+  if (
+    status.requirements?.declarations?.some(
+      (decl) =>
+        decl.roots === null
+        || (decl.state !== 'valid' && decl.state !== 'absent'),
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export interface PluginSummaryView {
   item: PluginCatalogItem;
@@ -102,7 +146,9 @@ export function buildPluginSummaries(
   items: readonly PluginCatalogItem[],
   status: PluginStatusData | undefined,
   activeScope: 'user' | 'project',
+  statusMeta?: PluginStatusMeta,
 ): PluginSummaryView[] {
+  const statusUnreadable = isPluginStatusUnreadable(status, statusMeta);
   const userRoots = new Set<string>(
     status?.requirements?.declarations?.find((d) => d.scope === 'user')?.roots ?? [],
   );
@@ -120,6 +166,25 @@ export function buildPluginSummaries(
     const kind = item.kind ?? 'host';
     const commandEntry = commandById.get(item.pluginId) ?? null;
     const inv = inventoryById.get(item.pluginId) ?? null;
+
+    if (statusUnreadable) {
+      return {
+        item,
+        displayName: getPluginDisplayName(item),
+        shortDescription: getPluginShortDescription(item),
+        kind,
+        scene: classifyPluginScene(item),
+        installedInUser: false,
+        installedInProject: false,
+        installedInActiveScope: false,
+        installedAny: false,
+        visualState: 'unknown' as const,
+        worstSummary: null,
+        targetResults: inv?.targetResults ?? [],
+        retryableTargets: [],
+        commandEntry,
+      };
+    }
 
     const installedInUser = userRoots.has(item.pluginId)
       || Boolean(commandEntry && commandEntry.required);

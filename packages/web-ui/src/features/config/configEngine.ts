@@ -745,7 +745,19 @@ export function validateSchemaValue(
 
     if (field.items) {
       value.forEach((item, idx) => {
-        validateSchemaValue(field.items!, item, `${path}.${idx}`, isCommonLayer, messages, errors);
+        const itemPath = `${path}.${idx}`;
+        if (field.items!.type === 'number' && (item === '' || item === null || item === undefined)) {
+          errors[itemPath] = messages.errInvalidNumber;
+          return;
+        }
+        if (field.items!.type === 'string' && item === '' && field.items!.validation) {
+          const strErr = validateStringRules('', field.items!.validation, messages);
+          if (strErr) {
+            errors[itemPath] = strErr;
+            return;
+          }
+        }
+        validateSchemaValue(field.items!, item, itemPath, isCommonLayer, messages, errors);
       });
     }
     return;
@@ -826,12 +838,13 @@ export function sanitizeValueForPatch(
   field: ConfigSchemaField,
   value: unknown,
   isCommonLayer: boolean,
+  preserveEmptyString = false,
 ): unknown {
   if (value === undefined || value === null) return undefined;
 
   if (field.type === 'string') {
     if (typeof value !== 'string') return value;
-    if (value === '' && !field.required) return undefined;
+    if (value === '' && !field.required && !preserveEmptyString) return undefined;
     return value;
   }
 
@@ -855,11 +868,10 @@ export function sanitizeValueForPatch(
     if (!Array.isArray(value)) return undefined;
     const itemSchema = field.items;
     if (!itemSchema) return value;
-    const cleaned = value.map((item) => sanitizeValueForPatch(itemSchema, item, isCommonLayer));
-    const filtered = itemSchema.type === 'object'
-      ? cleaned.filter((item) => item !== undefined)
-      : cleaned.filter((item) => item !== undefined && item !== '');
-    return filtered;
+    const cleaned = value.map((item) =>
+      sanitizeValueForPatch(itemSchema, item, isCommonLayer, true),
+    );
+    return cleaned.filter((item) => item !== undefined);
   }
 
   if (field.type === 'object') {
@@ -881,7 +893,7 @@ export function sanitizeValueForPatch(
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(value)) {
         if (!k.trim()) continue;
-        const cleaned = sanitizeValueForPatch(field.additionalProperties, v, isCommonLayer);
+        const cleaned = sanitizeValueForPatch(field.additionalProperties, v, isCommonLayer, true);
         if (cleaned !== undefined) out[k] = cleaned;
       }
       if (Object.keys(out).length === 0 && !field.required) return undefined;
@@ -1056,7 +1068,7 @@ export function buildReceiptBanner(
     if (!node.target || agentMap.has(node.target)) continue;
     let status: PerAgentApplyEntry['status'] = 'applied';
     let retryable = false;
-    if (node.execution === 'applied') status = 'applied';
+    if (node.execution === 'applied' || node.execution === 'no-op') status = 'applied';
     else if (node.execution === 'partial') {
       status = 'partial';
       retryable = true;
@@ -1091,15 +1103,29 @@ export function buildReceiptBanner(
     };
   }
 
+  if (apply?.state === 'skipped') {
+    return {
+      kind: 'saved-skipped',
+      savedOk: true,
+      applyState: 'skipped',
+      applyReason: apply.reason,
+      agents,
+      retryableTargets: [],
+      diagnostics,
+      otherProjectsMayRequireSync: data.otherProjectsMayRequireSync,
+    };
+  }
+
   const allApplied =
     result.status === 'success'
-    && (apply?.state === 'succeeded' || apply?.state === 'skipped' || apply === undefined)
+    && (apply?.state === 'succeeded' || apply?.state === 'applied' || apply === undefined)
     && retryableTargets.length === 0;
 
   return {
     kind: allApplied ? 'saved-applied' : 'saved-partial',
     savedOk: true,
     applyState: apply?.state,
+    applyReason: apply?.reason,
     agents,
     retryableTargets,
     diagnostics,

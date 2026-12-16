@@ -14,6 +14,7 @@ import {
 import { ModalDialog } from './components/ModalDialog.tsx';
 import { AgentsView } from './features/agents/AgentsView.tsx';
 import { TokenGate } from './features/auth/TokenGate.tsx';
+import { getConfigMessages } from './features/config/configMessages.ts';
 import { ConfigWorkspace } from './features/config/ConfigWorkspace.tsx';
 import { OperationModal, type PendingOperationSpec } from './features/lifecycle/OperationModal.tsx';
 import { OnboardingFlow } from './features/onboarding/OnboardingFlow.tsx';
@@ -26,6 +27,8 @@ import { detectBrowserLocale, getMessages } from './i18n/messages.ts';
 import type {
   ActiveWorkContextRef,
   BootstrapResponse,
+  CommandStatus,
+  Diagnostic,
   PlatformTarget,
   PluginCatalogItem,
   PluginStatusData,
@@ -36,7 +39,12 @@ import type {
   UiLocale,
   UiStateSnapshot,
 } from './types.ts';
-import { buildPluginSummaries, type PluginSummaryView } from './utils/pluginStatus.ts';
+import {
+  buildPluginSummaries,
+  isPluginStatusUnreadable,
+  type PluginStatusMeta,
+  type PluginSummaryView,
+} from './utils/pluginStatus.ts';
 import styles from './App.module.css';
 
 interface ConfigTargetState {
@@ -46,6 +54,12 @@ interface ConfigTargetState {
   pluginDisplayName: string;
   pluginKind: 'host' | 'command';
 }
+
+type PendingAppNav =
+  | { kind: 'nav'; nav: NavSection }
+  | { kind: 'user-context' }
+  | { kind: 'project'; project: ProjectHistoryEntry }
+  | { kind: 'add-project' };
 
 export interface AppProps {
   apiClient?: ApiClient;
@@ -95,6 +109,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
 
   const [pluginItems, setPluginItems] = useState<PluginCatalogItem[]>([]);
   const [pluginStatus, setPluginStatus] = useState<PluginStatusData | undefined>(undefined);
+  const [pluginStatusMeta, setPluginStatusMeta] = useState<PluginStatusMeta | undefined>(undefined);
   const [pluginsLoading, setPluginsLoading] = useState(false);
 
   const [sources, setSources] = useState<SourceStatusEntry[]>([]);
@@ -105,16 +120,21 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   const [selectedUnavailable, setSelectedUnavailable] = useState<ProjectHistoryEntry | null>(null);
   const [drawerPluginId, setDrawerPluginId] = useState<string | null>(null);
   const [configTarget, setConfigTarget] = useState<ConfigTargetState | null>(null);
+  const [configDirty, setConfigDirty] = useState(false);
+  const [configBusy, setConfigBusy] = useState(false);
+  const [pendingAppNav, setPendingAppNav] = useState<PendingAppNav | null>(null);
   const [addProjectOpen, setAddProjectOpen] = useState(false);
   const [pendingOp, setPendingOp] = useState<PendingOperationSpec | null>(null);
   const [quitOpen, setQuitOpen] = useState(false);
   const [sessionState, setSessionState] = useState<'active' | 'stopping' | 'stopped'>('active');
   const [toast, setToast] = useState<string | null>(null);
+  const [warningCode, setWarningCode] = useState<string | null>(null);
 
   const shellRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
   const m = getMessages(locale);
+  const cm = getConfigMessages(locale);
 
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -142,8 +162,12 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     try {
       const data = await apiClient.getBootstrap(signal);
       if (signal?.aborted) return;
+      const nextLocale = data.uiState.locale ?? detectBrowserLocale();
       setBootstrap(data);
-      setLocale(data.uiState.locale ?? detectBrowserLocale());
+      setLocale(nextLocale);
+      if (data.warning === 'uiStateNotSaved' || data.warning === 'allProjectsPinned') {
+        setWarningCode(data.warning);
+      }
     } catch (err) {
       if (signal?.aborted) return;
       if (err instanceof ApiClientError && err.status === 401) {
@@ -153,7 +177,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     } finally {
       if (!signal?.aborted) setBootLoading(false);
     }
-  }, [apiClient]);
+  }, [apiClient, showToast]);
 
   useEffect(() => {
     if (!token || sessionState === 'stopped') return;
@@ -187,6 +211,10 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
       if (signal?.aborted) return;
       setPluginItems(res.list.result.data.items ?? []);
       setPluginStatus(res.status.result.data);
+      setPluginStatusMeta({
+        status: res.status.result.status as CommandStatus,
+        diagnostics: (res.status.result.diagnostics ?? []) as Diagnostic[],
+      });
     } catch {
       // Keep previous list on transient error
     } finally {
@@ -226,9 +254,14 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
 
   const activeScope: 'user' | 'project' = activeContext === 'user' ? 'user' : 'project';
 
+  const pluginStatusUnreadable = useMemo(
+    () => isPluginStatusUnreadable(pluginStatus, pluginStatusMeta),
+    [pluginStatus, pluginStatusMeta],
+  );
+
   const pluginSummaries = useMemo(
-    () => buildPluginSummaries(pluginItems, pluginStatus, activeScope),
-    [pluginItems, pluginStatus, activeScope],
+    () => buildPluginSummaries(pluginItems, pluginStatus, activeScope, pluginStatusMeta),
+    [pluginItems, pluginStatus, activeScope, pluginStatusMeta],
   );
 
   const drawerSummary = useMemo(
@@ -245,8 +278,12 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
 
   function applySnapshot(snapshot: UiStateSnapshot): void {
     setBootstrap((prev) => (prev ? { ...prev, ...snapshot } : prev));
-    if (snapshot.warning === 'uiStateNotSaved') showToast(m.errUiStateNotSaved);
-    if (snapshot.warning === 'allProjectsPinned') showToast(m.errAllProjectsPinned);
+    if (snapshot.warning === 'uiStateNotSaved') {
+      setWarningCode('uiStateNotSaved');
+    }
+    if (snapshot.warning === 'allProjectsPinned') {
+      setWarningCode('allProjectsPinned');
+    }
   }
 
   async function handleToggleLocale(): Promise<void> {
@@ -262,9 +299,10 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     }
   }
 
-  async function handleSelectUserContext(): Promise<void> {
+  async function performSelectUserContext(): Promise<void> {
     setSelectedUnavailable(null);
     setConfigTarget(null);
+    setConfigDirty(false);
     setDrawerPluginId(null);
     try {
       const snapshot = await apiClient.patchUiState({ lastActiveContext: 'user' });
@@ -274,8 +312,9 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     }
   }
 
-  async function handleSelectProject(project: ProjectHistoryEntry): Promise<void> {
+  async function performSelectProject(project: ProjectHistoryEntry): Promise<void> {
     setConfigTarget(null);
+    setConfigDirty(false);
     setDrawerPluginId(null);
     if (project.availability !== 'ready') {
       setSelectedUnavailable(project);
@@ -290,6 +329,40 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     } catch {
       showToast(m.errRequestFailed);
     }
+  }
+
+  function guardConfigLeave(action: PendingAppNav): void {
+    if (configTarget) {
+      if (configBusy) return;
+      if (configDirty) {
+        setPendingAppNav(action);
+        return;
+      }
+    }
+    executeAppNav(action);
+  }
+
+  function executeAppNav(action: PendingAppNav): void {
+    if (action.kind === 'nav') {
+      setActiveNav(action.nav);
+      setConfigTarget(null);
+      setConfigDirty(false);
+      setSelectedUnavailable(null);
+    } else if (action.kind === 'user-context') {
+      void performSelectUserContext();
+    } else if (action.kind === 'project') {
+      void performSelectProject(action.project);
+    } else if (action.kind === 'add-project') {
+      setAddProjectOpen(true);
+    }
+  }
+
+  function handleSelectUserContext(): void {
+    guardConfigLeave({ kind: 'user-context' });
+  }
+
+  function handleSelectProject(project: ProjectHistoryEntry): void {
+    guardConfigLeave({ kind: 'project', project });
   }
 
   async function handleTogglePinProject(project: ProjectHistoryEntry): Promise<void> {
@@ -513,7 +586,20 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
 
   const installedSummaries = pluginSummaries.filter((s) => s.installedInActiveScope);
   const hasInstalledUpdates = installedSummaries.some((s) => s.visualState === 'update-available');
-  const hasInstalledAttention = installedSummaries.some((s) => s.visualState === 'attention');
+  const hasInstalledAttention = pluginStatusUnreadable
+    || installedSummaries.some((s) => s.visualState === 'attention');
+
+  const liveConfigDisplayName = configTarget
+    ? (pluginSummaries.find((s) => s.item.pluginId === configTarget.pluginId)?.displayName
+        ?? configTarget.pluginDisplayName)
+    : '';
+
+  const warningMessage =
+    warningCode === 'allProjectsPinned'
+      ? m.errAllProjectsPinned
+      : warningCode === 'uiStateNotSaved'
+        ? m.errUiStateNotSaved
+        : null;
 
   return (
     <>
@@ -526,16 +612,12 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
           projects={bootstrap?.projects ?? []}
           hasInstalledUpdates={hasInstalledUpdates}
           hasInstalledAttention={hasInstalledAttention}
-          onSelectNav={(nav) => {
-            setActiveNav(nav);
-            setConfigTarget(null);
-            setSelectedUnavailable(null);
-          }}
-          onSelectUserContext={() => void handleSelectUserContext()}
-          onSelectProject={(project) => void handleSelectProject(project)}
+          onSelectNav={(nav) => guardConfigLeave({ kind: 'nav', nav })}
+          onSelectUserContext={handleSelectUserContext}
+          onSelectProject={handleSelectProject}
           onTogglePinProject={(project) => void handleTogglePinProject(project)}
           onRemoveProjectRecord={(project) => void handleRemoveProjectRecord(project)}
-          onOpenAddProject={() => setAddProjectOpen(true)}
+          onOpenAddProject={() => guardConfigLeave({ kind: 'add-project' })}
           onToggleLocale={() => void handleToggleLocale()}
           onRequestQuit={() => setQuitOpen(true)}
         />
@@ -545,6 +627,21 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
             <div className={styles.topNotice}>
               <div className="notice-line notice-line-warn">
                 <span className="notice-line-text">{m.storageFallbackNotice}</span>
+              </div>
+            </div>
+          ) : null}
+
+          {warningMessage ? (
+            <div className={styles.topNotice}>
+              <div className="notice-line notice-line-warn" role="status">
+                <span className="notice-line-text">{warningMessage}</span>
+                <button
+                  type="button"
+                  className="notice-action"
+                  onClick={() => setWarningCode(null)}
+                >
+                  {m.close}
+                </button>
               </div>
             </div>
           ) : null}
@@ -580,17 +677,22 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
               pluginId={configTarget.pluginId}
               sourceId={configTarget.sourceId}
               pluginName={configTarget.pluginName}
-              pluginDisplayName={configTarget.pluginDisplayName}
+              pluginDisplayName={liveConfigDisplayName}
               pluginKind={configTarget.pluginKind}
               activeContext={activeContext}
               locale={locale}
               apiClient={apiClient}
               targets={targets}
-              onBack={() => setConfigTarget(null)}
+              onBack={() => {
+                setConfigTarget(null);
+                setConfigDirty(false);
+              }}
               onSaved={() => showToast(m.outcomeSuccess)}
               onRefreshPlugins={async () => {
                 await loadPlugins();
               }}
+              onDirtyChange={setConfigDirty}
+              onBusyChange={setConfigBusy}
             />
           ) : activeNav === 'explore' || activeNav === 'installed' ? (
             <PluginsGridView
@@ -600,6 +702,9 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
               summaries={pluginSummaries}
               loading={pluginsLoading}
               hasNoTargets={targetsLoaded && !hasSavedTargets}
+              statusUnreadable={pluginStatusUnreadable}
+              statusDiagnostics={pluginStatusMeta?.diagnostics ?? []}
+              onRefreshStatus={() => void loadPlugins()}
               onOpenDetail={(summary) => setDrawerPluginId(summary.item.pluginId)}
               onInstall={(summary) => handleInstallPlugin(summary)}
               onUpdate={(summary) => handleUpdatePlugin(summary)}
@@ -681,6 +786,39 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         }}
         onRetryTargets={(next) => setPendingOp(next)}
       />
+
+      <ModalDialog
+        open={Boolean(pendingAppNav)}
+        title={cm.dirtySwitchTitle}
+        closeLabel={cm.close}
+        onClose={() => setPendingAppNav(null)}
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-quiet"
+              onClick={() => setPendingAppNav(null)}
+            >
+              {cm.dirtySwitchStay}
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => {
+                const nav = pendingAppNav;
+                setPendingAppNav(null);
+                if (!nav) return;
+                setConfigDirty(false);
+                executeAppNav(nav);
+              }}
+            >
+              {cm.dirtySwitchDiscard}
+            </button>
+          </>
+        }
+      >
+        <p className="modal-copy">{cm.dirtySwitchDesc}</p>
+      </ModalDialog>
 
       <ModalDialog
         open={quitOpen}

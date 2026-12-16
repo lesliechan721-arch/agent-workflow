@@ -73,7 +73,7 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & run' }));
 
     await waitFor(() => {
-      expect(executeLifecycle).toHaveBeenCalledWith(expect.objectContaining({ yes: true }));
+      expect(executeLifecycle).toHaveBeenCalledWith(expect.objectContaining({ yes: true }), expect.any(AbortSignal));
     });
     expect(await screen.findByText(/Partially completed/i)).toBeTruthy();
     expect(screen.getByText(/Claude timed out/i)).toBeTruthy();

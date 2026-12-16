@@ -16,6 +16,7 @@ import {
 import type {
   ActiveWorkContextRef,
   Confirmation,
+  ContextQuery,
   Diagnostic,
   PlatformTarget,
   TargetAvailabilityEntry,
@@ -28,6 +29,7 @@ import {
   cloneValue,
   collectExternalValueRefPlugins,
   countSectionItems,
+  createEmptyObjectFromSchema,
   deriveConfigSections,
   isRecord,
   isStoredInCurrentLayer,
@@ -48,6 +50,7 @@ import type {
 } from './configTypes.ts';
 import {
   KvObjectControl,
+  ObjectPropertiesEditor,
   ProvenanceInline,
   ScalarArrayControl,
   ScalarFieldControl,
@@ -70,15 +73,38 @@ export interface ConfigWorkspaceProps {
   onBack: () => void;
   onSaved: () => void;
   onRefreshPlugins: () => Promise<void>;
+  onDirtyChange?: (dirty: boolean) => void;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 type PendingNavigation =
   | { kind: 'layer'; targetLayer: ConfigLayerSelection }
   | { kind: 'back' };
 
-type PendingConfirmationAction =
-  | { kind: 'patch'; apply: boolean }
-  | { kind: 'apply'; targets?: PlatformTarget[] };
+type FrozenConfirmationAction =
+  | {
+      kind: 'patch';
+      requestId: number;
+      identity: string;
+      sourceId: string;
+      pluginName: string;
+      contextQuery: ContextQuery;
+      platform?: PlatformTarget;
+      apply: boolean;
+      set: Record<string, unknown>;
+      unset: string[];
+      sensitiveKeys: string[];
+    }
+  | {
+      kind: 'apply';
+      requestId: number;
+      identity: string;
+      sourceId: string;
+      pluginName: string;
+      contextQuery: ContextQuery;
+      platform?: PlatformTarget;
+      targets?: PlatformTarget[];
+    };
 
 interface LoadFailureState {
   kind: 'schema-unavailable' | 'store-corrupted';
@@ -108,6 +134,8 @@ export function ConfigWorkspace({
   onBack,
   onSaved,
   onRefreshPlugins,
+  onDirtyChange,
+  onBusyChange,
 }: ConfigWorkspaceProps): ReactElement {
   const globalM = getMessages(locale);
   const cm = getConfigMessages(locale);
@@ -133,14 +161,21 @@ export function ConfigWorkspace({
   const [pendingNav, setPendingNav] = useState<PendingNavigation | null>(null);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [pendingConfirm, setPendingConfirm] = useState<{
-    action: PendingConfirmationAction;
+    action: FrozenConfirmationAction;
     confirmation: Confirmation;
   } | null>(null);
+  const [confirmSensitiveInputs, setConfirmSensitiveInputs] = useState<Record<string, string>>({});
   const [suggestionsTarget, setSuggestionsTarget] = useState<SuggestionsModalTarget | null>(null);
 
   const loadSeqRef = useRef(0);
+  const mutationSeqRef = useRef(0);
+  const mutationAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const prevLayerIdentityRef = useRef<string>('');
   const isDirtyRef = useRef(false);
+  const dirtyKeysRef = useRef<Set<string>>(new Set());
+  const unsetKeysRef = useRef<Set<string>>(new Set());
+  unsetKeysRef.current = unsetKeys;
 
   const isCommonLayer = selectedLayer === 'all';
   const selectedPlatform: PlatformTarget | undefined =
@@ -155,6 +190,37 @@ export function ConfigWorkspace({
 
   const contextQuery = useMemo(() => contextRefToQuery(activeContext), [activeContext]);
   const layerIdentity = `${sourceId}/${pluginName}@${JSON.stringify(contextQuery)}#${selectedPlatform ?? 'all'}`;
+  const activeIdentityRef = useRef(layerIdentity);
+  activeIdentityRef.current = layerIdentity;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      mutationSeqRef.current += 1;
+      mutationAbortRef.current?.abort();
+      mutationAbortRef.current = null;
+      onDirtyChange?.(false);
+      onBusyChange?.(false);
+    };
+  }, [onDirtyChange, onBusyChange]);
+
+  const wipeSensitivePlaintext = useCallback(() => {
+    setSensitiveDrafts((prev) => {
+      let changed = false;
+      const next: Record<string, SensitiveDraftState> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (v.mode === 'set') {
+          changed = true;
+          next[k] = { mode: 'keep' };
+        } else {
+          next[k] = v;
+        }
+      }
+      return changed ? next : prev;
+    });
+    setConfirmSensitiveInputs({});
+  }, []);
 
   const clearDraftState = useCallback((nextBaseline: Record<string, unknown>) => {
     setBaselineValues(nextBaseline);
@@ -180,6 +246,7 @@ export function ConfigWorkspace({
       }
 
       const mySeq = ++loadSeqRef.current;
+      const requestIdentity = layerIdentity;
       if (!options.preserveDraft) {
         setLoading(true);
       }
@@ -193,7 +260,14 @@ export function ConfigWorkspace({
           selectedPlatform,
           options.signal,
         );
-        if (options.signal?.aborted || mySeq !== loadSeqRef.current) return;
+        if (
+          !mountedRef.current
+          || options.signal?.aborted
+          || mySeq !== loadSeqRef.current
+          || activeIdentityRef.current !== requestIdentity
+        ) {
+          return;
+        }
 
         const schemaResult = res.schema.result;
         const getResult = res.get.result;
@@ -272,7 +346,33 @@ export function ConfigWorkspace({
         if (!options.preserveDraft) {
           clearDraftState(nextBaseline);
         } else {
+          // R1-F8: refresh baseline to latest backend values and overlay ONLY user-edited dirtyKeys
+          const preservedDirtyKeys = new Set(dirtyKeysRef.current);
+          const preservedUnsetKeys = new Set(unsetKeysRef.current);
           setBaselineValues(nextBaseline);
+          setDraftValues((prevDraft) => {
+            const merged = cloneValue(nextBaseline);
+            for (const key of preservedDirtyKeys) {
+              if (sData.fields?.[key]?.sensitive) continue;
+              if (preservedUnsetKeys.has(key)) {
+                const entry = entryMap[key];
+                const field = sData.fields?.[key];
+                const fallbackVal =
+                  entry?.fallback?.state === 'valid'
+                    ? cloneValue(entry.fallback.effectiveValue)
+                    : field?.default !== undefined
+                      ? cloneValue(field.default)
+                      : undefined;
+                if (fallbackVal === undefined) delete merged[key];
+                else merged[key] = fallbackVal;
+              } else if (Object.hasOwn(prevDraft, key)) {
+                merged[key] = prevDraft[key];
+              } else {
+                delete merged[key];
+              }
+            }
+            return merged;
+          });
         }
 
         // Lazily load cross-plugin valueRef provider configs (e.g. agent-subagent for agent-advisor/dev-workflow)
@@ -289,7 +389,14 @@ export function ConfigWorkspace({
                   selectedPlatform,
                   options.signal,
                 );
-                if (options.signal?.aborted || mySeq !== loadSeqRef.current) return;
+                if (
+                  !mountedRef.current
+                  || options.signal?.aborted
+                  || mySeq !== loadSeqRef.current
+                  || activeIdentityRef.current !== requestIdentity
+                ) {
+                  return;
+                }
                 const refFields = ((refRes.get.result.data ?? {}) as ConfigGetData).fields ?? [];
                 const refValues: Record<string, unknown> = {};
                 for (const rf of refFields) {
@@ -305,7 +412,14 @@ export function ConfigWorkspace({
           );
         }
       } catch (err) {
-        if (options.signal?.aborted || mySeq !== loadSeqRef.current) return;
+        if (
+          !mountedRef.current
+          || options.signal?.aborted
+          || mySeq !== loadSeqRef.current
+          || activeIdentityRef.current !== requestIdentity
+        ) {
+          return;
+        }
         const code = err instanceof ApiClientError ? err.code : 'configSchemaUnavailable';
         setLoadFailure({
           kind: CORRUPT_STORE_CODES.has(code) ? 'store-corrupted' : 'schema-unavailable',
@@ -313,7 +427,12 @@ export function ConfigWorkspace({
           code,
         });
       } finally {
-        if (!options.signal?.aborted && mySeq === loadSeqRef.current) {
+        if (
+          mountedRef.current
+          && !options.signal?.aborted
+          && mySeq === loadSeqRef.current
+          && activeIdentityRef.current === requestIdentity
+        ) {
           setLoading(false);
         }
       }
@@ -324,6 +443,7 @@ export function ConfigWorkspace({
       cm.errorSchemaDesc,
       contextQuery,
       isCommonLayer,
+      layerIdentity,
       locale,
       pluginName,
       selectedPlatform,
@@ -332,12 +452,18 @@ export function ConfigWorkspace({
   );
 
   // Reload on layer / plugin / context / locale change.
-  // If only locale changed while user has unsaved edits, preserve their draft!
+  // If only locale changed while user has unsaved edits, preserve ONLY user-edited dirtyKeys!
   useEffect(() => {
     const controller = new AbortController();
     const sameLayer = prevLayerIdentityRef.current === layerIdentity;
     prevLayerIdentityRef.current = layerIdentity;
     if (!sameLayer) {
+      mutationSeqRef.current += 1;
+      mutationAbortRef.current?.abort();
+      mutationAbortRef.current = null;
+      setBusyAction(null);
+      setPendingConfirm(null);
+      setConfirmSensitiveInputs({});
       setReceiptBanner(null);
       setSuggestionsTarget(null);
     }
@@ -378,6 +504,15 @@ export function ConfigWorkspace({
   const isDirty = patchInfo.changeCount > 0;
   isDirtyRef.current = isDirty;
   const dirtyKeySet = useMemo(() => new Set(patchInfo.dirtyKeys), [patchInfo.dirtyKeys]);
+  dirtyKeysRef.current = dirtyKeySet;
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    onBusyChange?.(busyAction !== null);
+  }, [busyAction, onBusyChange]);
 
   const touchedOrStoredKeys = useMemo(() => {
     const set = new Set<string>(touchedKeys);
@@ -408,6 +543,7 @@ export function ConfigWorkspace({
   );
 
   function updateFieldDraft(key: string, nextVal: unknown): void {
+    if (busyAction !== null) return;
     setDraftValues((prev) => {
       const next = { ...prev };
       if (nextVal === undefined) delete next[key];
@@ -429,6 +565,7 @@ export function ConfigWorkspace({
   }
 
   function restoreField(key: string): void {
+    if (busyAction !== null) return;
     const field = fields[key];
     const entry = entriesByKey[key];
     const storedHere = isStoredInCurrentLayer(entry, selectedLayer);
@@ -463,11 +600,13 @@ export function ConfigWorkspace({
   }
 
   function handleDiscard(): void {
+    if (busyAction !== null) return;
     clearDraftState(baselineValues);
     setReceiptBanner(null);
   }
 
   function requestLayerSwitch(nextLayer: ConfigLayerSelection): void {
+    if (busyAction !== null) return;
     if (nextLayer === selectedLayer) return;
     if (isDirty) {
       setPendingNav({ kind: 'layer', targetLayer: nextLayer });
@@ -478,6 +617,7 @@ export function ConfigWorkspace({
   }
 
   function requestBack(): void {
+    if (busyAction !== null) return;
     if (isDirty) {
       setPendingNav({ kind: 'back' });
       return;
@@ -487,6 +627,7 @@ export function ConfigWorkspace({
   }
 
   function confirmPendingNavigation(): void {
+    if (busyAction !== null) return;
     const nav = pendingNav;
     setPendingNav(null);
     setSensitiveDrafts({});
@@ -499,7 +640,117 @@ export function ConfigWorkspace({
     }
   }
 
-  async function executePatch(apply: boolean, yes = false): Promise<void> {
+  async function submitPatchRequest(
+    frozen: Extract<FrozenConfirmationAction, { kind: 'patch' }>,
+    sensitivePayload: Record<string, string>,
+    yes: boolean,
+  ): Promise<void> {
+    mutationAbortRef.current?.abort();
+    const controller = new AbortController();
+    mutationAbortRef.current = controller;
+    const myMutationSeq = ++mutationSeqRef.current;
+
+    setBusyAction(frozen.apply ? 'apply' : 'save');
+    // Immediately wipe any sensitive plaintext from React memory on submit exit/start
+    wipeSensitivePlaintext();
+
+    const mergedSet: Record<string, unknown> = {
+      ...cloneValue(frozen.set),
+      ...sensitivePayload,
+    };
+
+    try {
+      const receipt = await apiClient.patchPluginConfig(
+        frozen.sourceId,
+        frozen.pluginName,
+        {
+          ...frozen.contextQuery,
+          ...(Object.keys(mergedSet).length > 0 ? { set: mergedSet } : {}),
+          ...(frozen.unset.length > 0 ? { unset: [...frozen.unset] } : {}),
+          ...(frozen.platform ? { platform: frozen.platform } : {}),
+          apply: frozen.apply,
+          ...(yes ? { yes: true } : {}),
+        },
+      );
+
+      if (
+        !mountedRef.current
+        || controller.signal.aborted
+        || myMutationSeq !== mutationSeqRef.current
+        || activeIdentityRef.current !== frozen.identity
+      ) {
+        return;
+      }
+
+      if (needsConfirmation(receipt)) {
+        const data = (receipt.result.data ?? {}) as ConfigMutationData;
+        setConfirmSensitiveInputs({});
+        setPendingConfirm({
+          action: { ...frozen, requestId: myMutationSeq },
+          confirmation: data.confirmation ?? {
+            required: true,
+            provided: false,
+            effects: receipt.result.diagnostics.map((d) => ({
+              code: d.code,
+              message: d.message,
+              impact: 'shared' as const,
+            })),
+          },
+        });
+        return;
+      }
+
+      const banner = buildReceiptBanner(receipt, frozen.apply ? 'save-and-apply' : 'save-only');
+      setReceiptBanner(banner);
+
+      if (banner.savedOk) {
+        setSensitiveDrafts({});
+        await loadConfig({ preserveDraft: false });
+        if (
+          !mountedRef.current
+          || myMutationSeq !== mutationSeqRef.current
+          || activeIdentityRef.current !== frozen.identity
+        ) {
+          return;
+        }
+        if (frozen.apply) {
+          await onRefreshPlugins();
+        }
+        onSaved();
+      }
+    } catch (err) {
+      if (
+        !mountedRef.current
+        || controller.signal.aborted
+        || myMutationSeq !== mutationSeqRef.current
+        || activeIdentityRef.current !== frozen.identity
+      ) {
+        return;
+      }
+      const code = err instanceof ApiClientError ? err.code : 'requestFailed';
+      setReceiptBanner({
+        kind: 'error',
+        savedOk: false,
+        agents: [],
+        retryableTargets: [],
+        diagnostics: [
+          {
+            code,
+            severity: 'error',
+            message: code === 'writeInProgress' ? globalM.errWriteInProgress : globalM.errRequestFailed,
+          },
+        ],
+      });
+    } finally {
+      wipeSensitivePlaintext();
+      if (mountedRef.current && myMutationSeq === mutationSeqRef.current) {
+        setBusyAction(null);
+      }
+    }
+  }
+
+  async function executePatch(apply: boolean): Promise<void> {
+    if (busyAction !== null) return;
     setValidationVisible(true);
     const errorPaths = Object.keys(validation.byPath);
     if (errorPaths.length > 0) {
@@ -522,74 +773,71 @@ export function ConfigWorkspace({
 
     if (patchInfo.changeCount === 0) return;
 
-    setBusyAction(apply ? 'apply' : 'save');
-    try {
-      const receipt = await apiClient.patchPluginConfig(sourceId, pluginName, {
-        ...contextQuery,
-        ...(Object.keys(patchInfo.set).length > 0 ? { set: patchInfo.set } : {}),
-        ...(patchInfo.unset.length > 0 ? { unset: patchInfo.unset } : {}),
-        ...(selectedPlatform ? { platform: selectedPlatform } : {}),
-        apply,
-        ...(yes ? { yes: true } : {}),
-      });
+    const nonSensitiveSet: Record<string, unknown> = {};
+    const sensitivePayload: Record<string, string> = {};
+    const sensitiveKeys: string[] = [];
 
-      if (needsConfirmation(receipt)) {
-        const data = (receipt.result.data ?? {}) as ConfigMutationData;
-        setPendingConfirm({
-          action: { kind: 'patch', apply },
-          confirmation: data.confirmation ?? {
-            required: true,
-            provided: false,
-            effects: receipt.result.diagnostics.map((d) => ({
-              code: d.code,
-              message: d.message,
-              impact: 'shared' as const,
-            })),
-          },
-        });
+    for (const [k, v] of Object.entries(patchInfo.set)) {
+      if (fields[k]?.sensitive) {
+        sensitivePayload[k] = String(v);
+        sensitiveKeys.push(k);
+      } else {
+        nonSensitiveSet[k] = cloneValue(v);
+      }
+    }
+
+    const frozen: Extract<FrozenConfirmationAction, { kind: 'patch' }> = {
+      kind: 'patch',
+      requestId: mutationSeqRef.current + 1,
+      identity: layerIdentity,
+      sourceId,
+      pluginName,
+      contextQuery: cloneValue(contextQuery),
+      platform: selectedPlatform,
+      apply,
+      set: nonSensitiveSet,
+      unset: [...patchInfo.unset],
+      sensitiveKeys,
+    };
+
+    await submitPatchRequest(frozen, sensitivePayload, false);
+  }
+
+  async function submitApplyRequest(
+    frozen: Extract<FrozenConfirmationAction, { kind: 'apply' }>,
+    yes: boolean,
+  ): Promise<void> {
+    mutationAbortRef.current?.abort();
+    const controller = new AbortController();
+    mutationAbortRef.current = controller;
+    const myMutationSeq = ++mutationSeqRef.current;
+
+    setBusyAction('apply');
+    try {
+      const receipt = await apiClient.applyPluginConfig(
+        frozen.sourceId,
+        frozen.pluginName,
+        {
+          ...frozen.contextQuery,
+          ...(frozen.targets && frozen.targets.length > 0 ? { targets: [...frozen.targets] } : {}),
+          ...(frozen.platform ? { platform: frozen.platform } : {}),
+          ...(yes ? { yes: true } : {}),
+        },
+      );
+
+      if (
+        !mountedRef.current
+        || controller.signal.aborted
+        || myMutationSeq !== mutationSeqRef.current
+        || activeIdentityRef.current !== frozen.identity
+      ) {
         return;
       }
 
-      const banner = buildReceiptBanner(receipt, apply ? 'save-and-apply' : 'save-only');
-      setReceiptBanner(banner);
-
-      if (banner.savedOk) {
-        // Immediately wipe sensitive inputs from React memory
-        setSensitiveDrafts({});
-        await loadConfig({ preserveDraft: false });
-        if (apply) {
-          await onRefreshPlugins();
-        }
-        onSaved();
-      }
-    } catch (err) {
-      const code = err instanceof ApiClientError ? err.code : 'requestFailed';
-      setReceiptBanner({
-        kind: 'error',
-        savedOk: false,
-        agents: [],
-        retryableTargets: [],
-        diagnostics: [{ code, severity: 'error', message: globalM.errRequestFailed }],
-      });
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  async function executeApplyOnly(retryTargets?: PlatformTarget[], yes = false): Promise<void> {
-    setBusyAction('apply');
-    try {
-      const receipt = await apiClient.applyPluginConfig(sourceId, pluginName, {
-        ...contextQuery,
-        ...(retryTargets && retryTargets.length > 0 ? { targets: retryTargets } : {}),
-        ...(selectedPlatform ? { platform: selectedPlatform } : {}),
-        ...(yes ? { yes: true } : {}),
-      });
-
       if (needsConfirmation(receipt)) {
         const data = (receipt.result.data ?? {}) as ConfigMutationData;
         setPendingConfirm({
-          action: { kind: 'apply', targets: retryTargets },
+          action: { ...frozen, requestId: myMutationSeq },
           confirmation: data.confirmation ?? {
             required: true,
             provided: false,
@@ -607,44 +855,118 @@ export function ConfigWorkspace({
       setReceiptBanner(banner);
       await onRefreshPlugins();
     } catch (err) {
+      if (
+        !mountedRef.current
+        || controller.signal.aborted
+        || myMutationSeq !== mutationSeqRef.current
+        || activeIdentityRef.current !== frozen.identity
+      ) {
+        return;
+      }
       const code = err instanceof ApiClientError ? err.code : 'requestFailed';
       setReceiptBanner({
         kind: 'error',
         savedOk: false,
         agents: [],
-        retryableTargets: retryTargets ?? [],
-        diagnostics: [{ code, severity: 'error', message: globalM.errRequestFailed }],
+        retryableTargets: frozen.targets ?? [],
+        diagnostics: [
+          {
+            code,
+            severity: 'error',
+            message: code === 'writeInProgress' ? globalM.errWriteInProgress : globalM.errRequestFailed,
+          },
+        ],
       });
     } finally {
-      setBusyAction(null);
+      if (mountedRef.current && myMutationSeq === mutationSeqRef.current) {
+        setBusyAction(null);
+      }
     }
   }
 
+  async function executeApplyOnly(retryTargets?: PlatformTarget[]): Promise<void> {
+    if (busyAction !== null) return;
+    const frozen: Extract<FrozenConfirmationAction, { kind: 'apply' }> = {
+      kind: 'apply',
+      requestId: mutationSeqRef.current + 1,
+      identity: layerIdentity,
+      sourceId,
+      pluginName,
+      contextQuery: cloneValue(contextQuery),
+      platform: selectedPlatform,
+      targets: retryTargets ? [...retryTargets] : undefined,
+    };
+    await submitApplyRequest(frozen, false);
+  }
+
   async function executeResetLayer(): Promise<void> {
+    if (busyAction !== null) return;
     setResetConfirmOpen(false);
+    mutationAbortRef.current?.abort();
+    const controller = new AbortController();
+    mutationAbortRef.current = controller;
+    const myMutationSeq = ++mutationSeqRef.current;
+    const requestIdentity = layerIdentity;
+
     setBusyAction('reset');
+    wipeSensitivePlaintext();
     try {
-      const receipt = await apiClient.resetPluginConfig(sourceId, pluginName, {
-        ...contextQuery,
-        yes: true,
-        ...(selectedPlatform ? { platform: selectedPlatform } : {}),
-      });
+      const receipt = await apiClient.resetPluginConfig(
+        sourceId,
+        pluginName,
+        {
+          ...contextQuery,
+          yes: true,
+          ...(selectedPlatform ? { platform: selectedPlatform } : {}),
+        },
+      );
+      if (
+        !mountedRef.current
+        || controller.signal.aborted
+        || myMutationSeq !== mutationSeqRef.current
+        || activeIdentityRef.current !== requestIdentity
+      ) {
+        return;
+      }
       setSensitiveDrafts({});
       const banner = buildReceiptBanner(receipt, 'reset');
       setReceiptBanner(banner);
       await loadConfig({ preserveDraft: false });
+      if (
+        !mountedRef.current
+        || myMutationSeq !== mutationSeqRef.current
+        || activeIdentityRef.current !== requestIdentity
+      ) {
+        return;
+      }
       await onRefreshPlugins();
     } catch (err) {
+      if (
+        !mountedRef.current
+        || controller.signal.aborted
+        || myMutationSeq !== mutationSeqRef.current
+        || activeIdentityRef.current !== requestIdentity
+      ) {
+        return;
+      }
       const code = err instanceof ApiClientError ? err.code : 'requestFailed';
       setReceiptBanner({
         kind: 'error',
         savedOk: false,
         agents: [],
         retryableTargets: [],
-        diagnostics: [{ code, severity: 'error', message: globalM.errRequestFailed }],
+        diagnostics: [
+          {
+            code,
+            severity: 'error',
+            message: code === 'writeInProgress' ? globalM.errWriteInProgress : globalM.errRequestFailed,
+          },
+        ],
       });
     } finally {
-      setBusyAction(null);
+      if (mountedRef.current && myMutationSeq === mutationSeqRef.current) {
+        setBusyAction(null);
+      }
     }
   }
 
@@ -728,6 +1050,53 @@ export function ConfigWorkspace({
       );
     }
 
+    if (field.type === 'object' && field.properties) {
+      const objVal = isRecord(draftValues[key]) ? draftValues[key] : null;
+      return (
+        <div key={key} className={styles.settingRowStacked}>
+          <div className={styles.settingTitleLine}>
+            <span className={styles.settingTitle}>{field.title ?? key}</span>
+            <ProvenanceInline
+              entry={entry}
+              isDirty={fieldDirty}
+              isCommonLayer={isCommonLayer}
+              canRestore={canRestore}
+              locale={locale}
+              onRestore={() => restoreField(key)}
+            />
+          </div>
+          {field.description ? <p className={styles.settingDesc}>{field.description}</p> : null}
+          {objVal || field.required ? (
+            <ObjectPropertiesEditor
+              objectPath={key}
+              objectSchema={field}
+              value={objVal ?? {}}
+              isCommonLayer={isCommonLayer}
+              locale={locale}
+              validationErrors={visibleValidationErrors}
+              localValues={draftValues}
+              externalPluginValues={externalPluginValues}
+              availablePlatforms={availablePlatforms}
+              onSwitchPlatform={(target) => requestLayerSwitch(target)}
+              onChange={(nextObj) => updateFieldDraft(key, nextObj)}
+              onOpenSuggestions={(spec) => setSuggestionsTarget(spec)}
+            />
+          ) : (
+            <div>
+              <button
+                type="button"
+                className="btn btn-soft"
+                onClick={() => updateFieldDraft(key, createEmptyObjectFromSchema(field))}
+              >
+                <Icon name="plus" size="xs" />
+                <span>{cm.configureObjectBtn}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      );
+    }
+
     if (field.type === 'object' && field.additionalProperties) {
       return (
         <div key={key} className={styles.settingRowStacked}>
@@ -745,6 +1114,7 @@ export function ConfigWorkspace({
           <KvObjectControl
             label={field.title ?? key}
             description={field.description}
+            valueSchema={typeof field.additionalProperties === 'object' ? field.additionalProperties : undefined}
             value={isRecord(draftValues[key]) ? (draftValues[key] as Record<string, unknown>) : undefined}
             error={visibleValidationErrors[key]}
             locale={locale}
@@ -837,9 +1207,29 @@ export function ConfigWorkspace({
     }
   }
 
+  function formatSkipReason(reason: string | undefined): string {
+    switch (reason) {
+      case 'noVisibleTarget':
+        return cm.receiptSkipNoVisibleTarget;
+      case 'noEffectiveConfigChange':
+      case 'noConfigChange':
+        return cm.receiptSkipNoChange;
+      case 'notRequested':
+        return cm.receiptSkipNotRequested;
+      default:
+        return reason ? `${cm.receiptSkipGenericPrefix}${reason}` : cm.receiptSkipNoVisibleTarget;
+    }
+  }
+
   const fallbackLangNote = shouldShowOriginalLanguageNote(locale, schemaData?.i18n)
     ? formatOriginalLanguageNote(locale, schemaData?.i18n?.defaultLocale)
     : null;
+
+  const confirmSensitiveKeys =
+    pendingConfirm?.action.kind === 'patch' ? pendingConfirm.action.sensitiveKeys : [];
+  const confirmSensitiveComplete = confirmSensitiveKeys.every(
+    (k) => Boolean(confirmSensitiveInputs[k] && confirmSensitiveInputs[k]!.length > 0),
+  );
 
   return (
     <section className={styles.wrap} aria-label={pluginDisplayName}>
@@ -849,6 +1239,7 @@ export function ConfigWorkspace({
           type="button"
           className={styles.backBtn}
           aria-label={globalM.configBreadcrumbBack}
+          disabled={busyAction !== null}
           onClick={requestBack}
         >
           <Icon name="arrowLeft" size="xs" />
@@ -888,6 +1279,7 @@ export function ConfigWorkspace({
                   id="config-layer-select"
                   className={`select ${styles.layerSelect}`}
                   value={selectedLayer}
+                  disabled={busyAction !== null}
                   onChange={(e) => requestLayerSwitch(e.target.value as ConfigLayerSelection)}
                 >
                   <option value="all">{cm.allAgentsOption}</option>
@@ -934,17 +1326,23 @@ export function ConfigWorkspace({
                 ? cm.receiptSavedOnlyTitle
                 : receiptBanner.kind === 'saved-applied'
                   ? cm.receiptAppliedAllTitle
-                  : receiptBanner.kind === 'saved-partial'
-                    ? (receiptBanner.applyState === 'failed'
-                        ? cm.receiptAppliedFailedTitle
-                        : cm.receiptAppliedPartialTitle)
-                    : receiptBanner.kind === 'reset-done'
-                      ? cm.resetLayerDone
-                      : (receiptBanner.message ?? globalM.outcomeFailed)}
+                  : receiptBanner.kind === 'saved-skipped'
+                    ? cm.receiptAppliedSkippedTitle
+                    : receiptBanner.kind === 'saved-partial'
+                      ? (receiptBanner.applyState === 'failed'
+                          ? cm.receiptAppliedFailedTitle
+                          : cm.receiptAppliedPartialTitle)
+                      : receiptBanner.kind === 'reset-done'
+                        ? cm.resetLayerDone
+                        : (receiptBanner.message ?? globalM.outcomeFailed)}
             </div>
 
             {receiptBanner.kind === 'saved-only' ? (
               <p className={styles.receiptCopy}>{cm.receiptSavedOnlyDesc}</p>
+            ) : null}
+
+            {receiptBanner.kind === 'saved-skipped' ? (
+              <p className={styles.receiptCopy}>{formatSkipReason(receiptBanner.applyReason)}</p>
             ) : null}
 
             {receiptBanner.kind === 'saved-partial' ? (
@@ -1104,36 +1502,38 @@ export function ConfigWorkspace({
 
           {/* Active Section Panel */}
           {activeSection ? (
-            <div role={showTabs ? 'tabpanel' : undefined} className={styles.sectionPanel}>
-              {activeSection.kind === 'collection' && activeSection.primaryFieldKey ? (
-                <CollectionSection
-                  fieldKey={activeSection.primaryFieldKey}
-                  field={fields[activeSection.primaryFieldKey]!}
-                  entry={entriesByKey[activeSection.primaryFieldKey]}
-                  value={draftValues[activeSection.primaryFieldKey]}
-                  isDirty={dirtyKeySet.has(activeSection.primaryFieldKey)}
-                  canRestore={
-                    isStoredInCurrentLayer(entriesByKey[activeSection.primaryFieldKey], selectedLayer)
-                    || dirtyKeySet.has(activeSection.primaryFieldKey)
-                  }
-                  isCommonLayer={isCommonLayer}
-                  presentation={presentation}
-                  locale={locale}
-                  validationErrors={visibleValidationErrors}
-                  localValues={draftValues}
-                  externalPluginValues={externalPluginValues}
-                  availablePlatforms={availablePlatforms}
-                  onSwitchPlatform={(target) => requestLayerSwitch(target)}
-                  onChange={(nextVal) => updateFieldDraft(activeSection.primaryFieldKey!, nextVal)}
-                  onRestore={() => restoreField(activeSection.primaryFieldKey!)}
-                  onOpenSuggestions={(spec) => setSuggestionsTarget(spec)}
-                />
-              ) : (
-                <div className={styles.settingList}>
-                  {activeSection.fieldKeys.map((key) => renderTopLevelFieldRow(key))}
-                </div>
-              )}
-            </div>
+            <fieldset disabled={busyAction !== null} className={styles.formFieldset}>
+              <div role={showTabs ? 'tabpanel' : undefined} className={styles.sectionPanel}>
+                {activeSection.kind === 'collection' && activeSection.primaryFieldKey ? (
+                  <CollectionSection
+                    fieldKey={activeSection.primaryFieldKey}
+                    field={fields[activeSection.primaryFieldKey]!}
+                    entry={entriesByKey[activeSection.primaryFieldKey]}
+                    value={draftValues[activeSection.primaryFieldKey]}
+                    isDirty={dirtyKeySet.has(activeSection.primaryFieldKey)}
+                    canRestore={
+                      isStoredInCurrentLayer(entriesByKey[activeSection.primaryFieldKey], selectedLayer)
+                      || dirtyKeySet.has(activeSection.primaryFieldKey)
+                    }
+                    isCommonLayer={isCommonLayer}
+                    presentation={presentation}
+                    locale={locale}
+                    validationErrors={visibleValidationErrors}
+                    localValues={draftValues}
+                    externalPluginValues={externalPluginValues}
+                    availablePlatforms={availablePlatforms}
+                    onSwitchPlatform={(target) => requestLayerSwitch(target)}
+                    onChange={(nextVal) => updateFieldDraft(activeSection.primaryFieldKey!, nextVal)}
+                    onRestore={() => restoreField(activeSection.primaryFieldKey!)}
+                    onOpenSuggestions={(spec) => setSuggestionsTarget(spec)}
+                  />
+                ) : (
+                  <div className={styles.settingList}>
+                    {activeSection.fieldKeys.map((key) => renderTopLevelFieldRow(key))}
+                  </div>
+                )}
+              </div>
+            </fieldset>
           ) : null}
         </>
       )}
@@ -1243,27 +1643,36 @@ export function ConfigWorkspace({
         open={Boolean(pendingConfirm)}
         title={cm.confirmApplyTitle}
         closeLabel={cm.close}
-        onClose={() => setPendingConfirm(null)}
+        onClose={() => {
+          setConfirmSensitiveInputs({});
+          setPendingConfirm(null);
+        }}
         footer={
           <>
             <button
               type="button"
               className="btn btn-quiet"
-              onClick={() => setPendingConfirm(null)}
+              onClick={() => {
+                setConfirmSensitiveInputs({});
+                setPendingConfirm(null);
+              }}
             >
               {cm.cancel}
             </button>
             <button
               type="button"
               className="btn btn-primary"
+              disabled={!confirmSensitiveComplete || busyAction !== null}
               onClick={() => {
                 const action = pendingConfirm?.action;
+                const reentered = { ...confirmSensitiveInputs };
+                setConfirmSensitiveInputs({});
                 setPendingConfirm(null);
-                if (!action) return;
+                if (!action || activeIdentityRef.current !== action.identity) return;
                 if (action.kind === 'patch') {
-                  void executePatch(action.apply, true);
+                  void submitPatchRequest(action, reentered, true);
                 } else {
-                  void executeApplyOnly(action.targets, true);
+                  void submitApplyRequest(action, true);
                 }
               }}
             >
@@ -1279,6 +1688,33 @@ export function ConfigWorkspace({
               <li key={`${effect.code}-${idx}`}>{effect.message}</li>
             ))}
           </ul>
+        ) : null}
+        {confirmSensitiveKeys.length > 0 ? (
+          <div className={styles.confirmSensitiveBlock}>
+            <p className="field-hint">{cm.confirmSensitiveReenterNotice}</p>
+            {confirmSensitiveKeys.map((sKey) => {
+              const sLabel = fields[sKey]?.title ?? sKey;
+              const inputId = `confirm-sensitive-${sKey}`;
+              return (
+                <div key={sKey} className="field">
+                  <label htmlFor={inputId} className="field-label">
+                    {sLabel}
+                  </label>
+                  <input
+                    id={inputId}
+                    type="password"
+                    className="input"
+                    autoComplete="new-password"
+                    placeholder={cm.confirmSensitiveReenterPlaceholder}
+                    value={confirmSensitiveInputs[sKey] ?? ''}
+                    onChange={(e) =>
+                      setConfirmSensitiveInputs((prev) => ({ ...prev, [sKey]: e.target.value }))
+                    }
+                  />
+                </div>
+              );
+            })}
+          </div>
         ) : null}
       </ModalDialog>
 

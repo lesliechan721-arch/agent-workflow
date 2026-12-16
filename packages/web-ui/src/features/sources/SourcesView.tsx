@@ -11,7 +11,7 @@ import type {
   SourceStatusEntry,
   UiLocale,
 } from '../../types.ts';
-import { runWithConcurrencyLimit } from '../../utils/concurrency.ts';
+import { createConcurrencyPool, type ConcurrencyPool } from '../../utils/concurrency.ts';
 import styles from './SourcesView.module.css';
 
 interface SourcesViewProps {
@@ -31,6 +31,56 @@ interface RemoteCheckState {
   failed?: boolean;
 }
 
+export function hasSourceUpdate(
+  src: SourceStatusEntry,
+  remoteEntry: SourceRemoteEntry | undefined,
+): boolean {
+  if (src.configMatchesActive === false) return true;
+  if (!remoteEntry || remoteEntry.checked === false) return false;
+  const candidate = remoteEntry.candidate;
+  if (
+    candidate?.snapshotDigest
+    && src.active?.snapshotDigest
+    && candidate.snapshotDigest !== src.active.snapshotDigest
+  ) {
+    return true;
+  }
+  if (
+    candidate?.manifestDigest
+    && src.active?.manifestDigest
+    && candidate.manifestDigest !== src.active.manifestDigest
+  ) {
+    return true;
+  }
+  if (
+    candidate?.resolvedCommit
+    && src.active?.resolvedCommit
+    && candidate.resolvedCommit !== src.active.resolvedCommit
+  ) {
+    return true;
+  }
+  const changes = remoteEntry.impact?.changes;
+  if (
+    changes
+    && ((changes.added?.length ?? 0) > 0
+      || (changes.changed?.length ?? 0) > 0
+      || (changes.removed?.length ?? 0) > 0)
+  ) {
+    return true;
+  }
+  if (
+    candidate?.catalogVersion
+    && src.catalogVersion
+    && candidate.catalogVersion !== src.catalogVersion
+  ) {
+    return true;
+  }
+  if (candidate && !src.active) {
+    return true;
+  }
+  return false;
+}
+
 export function SourcesView({
   locale,
   activeContext,
@@ -43,99 +93,190 @@ export function SourcesView({
 }: SourcesViewProps): ReactElement {
   const m = getMessages(locale);
   const [checks, setChecks] = useState<Record<string, RemoteCheckState>>({});
-  const [checkingAll, setCheckingAll] = useState(false);
-  const [addOpen, setAddOpen] = useState(false);
+  const [checkingAny, setCheckingAny] = useState(false);
+  const [formOpen, setFormOpen] = useState(false);
+  const [formMode, setFormMode] = useState<'add' | 'edit'>('add');
+  const [editingSource, setEditingSource] = useState<SourceStatusEntry | null>(null);
 
-  // Add source form state
+  // Add / Edit source form state
   const [sourceId, setSourceId] = useState('');
   const [sourceType, setSourceType] = useState<'git' | 'path'>('git');
   const [gitUrl, setGitUrl] = useState('');
   const [gitRef, setGitRef] = useState('');
   const [localPath, setLocalPath] = useState('');
   const [subdir, setSubdir] = useState('');
+  const [autoCheck, setAutoCheck] = useState(true);
   const [setPrimary, setSetPrimary] = useState(false);
 
-  const checkAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const poolRef = useRef<ConcurrencyPool | null>(null);
+  if (poolRef.current === null) {
+    poolRef.current = createConcurrencyPool(2, () => {
+      if (mountedRef.current) setCheckingAny(false);
+    });
+  }
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      checkAbortRef.current?.abort();
+      mountedRef.current = false;
+      poolRef.current?.abortAll();
     };
   }, []);
 
-  const checkSingleSource = useCallback(async (id: string, signal?: AbortSignal) => {
-    setChecks((prev) => ({ ...prev, [id]: { ...prev[id], checking: true, failed: false } }));
-    try {
-      const receipt = await apiClient.checkSource(id, signal);
-      if (signal?.aborted) return;
-      const remoteEntry = receipt.result.data.remote?.find((r) => r.sourceId === id)
-        ?? receipt.result.data.remote?.[0];
-      const ok = receipt.result.status === 'success' || receipt.result.status === 'partial';
-      setChecks((prev) => ({
-        ...prev,
-        [id]: {
-          checking: false,
-          entry: remoteEntry,
-          failed: !ok || remoteEntry?.checked === false,
-        },
-      }));
-    } catch {
-      if (signal?.aborted) {
-        setChecks((prev) => ({ ...prev, [id]: { ...prev[id], checking: false } }));
-        return;
+  const enqueueSourceCheck = useCallback((id: string) => {
+    const pool = poolRef.current;
+    if (!pool) return;
+    const accepted = pool.enqueue(id, async (signal) => {
+      try {
+        const receipt = await apiClient.checkSource(id, signal);
+        if (!mountedRef.current || signal.aborted) return;
+        const remoteEntry = receipt.result.data.remote?.find((r) => r.sourceId === id)
+          ?? receipt.result.data.remote?.[0];
+        const ok = receipt.result.status === 'success' || receipt.result.status === 'partial';
+        setChecks((prev) => ({
+          ...prev,
+          [id]: {
+            checking: false,
+            entry: remoteEntry,
+            failed: !ok || remoteEntry?.checked === false,
+          },
+        }));
+      } catch {
+        if (!mountedRef.current) return;
+        if (signal.aborted) {
+          setChecks((prev) => ({ ...prev, [id]: { ...prev[id], checking: false } }));
+          return;
+        }
+        setChecks((prev) => ({ ...prev, [id]: { checking: false, failed: true } }));
       }
-      setChecks((prev) => ({ ...prev, [id]: { checking: false, failed: true } }));
+    });
+    if (accepted) {
+      setCheckingAny(true);
+      setChecks((prev) => ({ ...prev, [id]: { ...prev[id], checking: true, failed: false } }));
     }
   }, [apiClient]);
 
-  async function handleCheckAll(): Promise<void> {
+  function handleCheckAll(): void {
     if (sources.length === 0) return;
-    checkAbortRef.current?.abort();
-    const controller = new AbortController();
-    checkAbortRef.current = controller;
-    setCheckingAll(true);
-    try {
-      await runWithConcurrencyLimit(
-        sources,
-        2,
-        async (src, signal) => {
-          await checkSingleSource(src.sourceId, signal);
-        },
-        controller.signal,
-      );
-    } finally {
-      if (checkAbortRef.current === controller) {
-        checkAbortRef.current = null;
+    poolRef.current?.abortAll();
+    setChecks((prev) => {
+      const next = { ...prev };
+      for (const k of Object.keys(next)) {
+        next[k] = { ...next[k], checking: false };
       }
-      setCheckingAll(false);
+      return next;
+    });
+    for (const src of sources) {
+      enqueueSourceCheck(src.sourceId);
     }
   }
 
   function handleCancelCheck(): void {
-    checkAbortRef.current?.abort();
-    checkAbortRef.current = null;
-    setCheckingAll(false);
+    poolRef.current?.abortAll();
+    setCheckingAny(false);
+    setChecks((prev) => {
+      const next: Record<string, RemoteCheckState> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        next[k] = { ...v, checking: false };
+      }
+      return next;
+    });
   }
 
-  function handleAddSubmit(event: FormEvent): void {
+  function openAddModal(): void {
+    setFormMode('add');
+    setEditingSource(null);
+    setSourceId('');
+    setSourceType('git');
+    setGitUrl('');
+    setGitRef('');
+    setLocalPath('');
+    setSubdir('');
+    setAutoCheck(true);
+    setSetPrimary(false);
+    setFormOpen(true);
+  }
+
+  function openEditModal(src: SourceStatusEntry): void {
+    const isPath =
+      src.configuration?.type === 'path'
+      || src.configuration?.type === 'local'
+      || Boolean(src.configuration?.path && !src.configuration?.url);
+    const refPolicy = src.configuration?.refPolicy;
+    const initialRef =
+      refPolicy?.type === 'default'
+        ? ''
+        : (refPolicy?.ref ?? src.active?.requestedRef ?? '');
+    const isPrimary = src.sourceId === primarySourceId || Boolean(src.configuration?.primary);
+
+    setFormMode('edit');
+    setEditingSource(src);
+    setSourceId(src.sourceId);
+    setSourceType(isPath ? 'path' : 'git');
+    setGitUrl(src.configuration?.url ?? '');
+    setGitRef(initialRef);
+    setLocalPath(src.configuration?.path ?? '');
+    setSubdir(src.configuration?.subdir ?? '');
+    setAutoCheck(src.configuration?.autoCheck ?? true);
+    setSetPrimary(isPrimary);
+    setFormOpen(true);
+  }
+
+  function handleFormSubmit(event: FormEvent): void {
     event.preventDefault();
-    const cleanId = sourceId.trim();
+    const cleanId = formMode === 'edit' && editingSource ? editingSource.sourceId : sourceId.trim();
     if (!cleanId) return;
-    const req: SourceMutationRequest = {
-      action: 'add',
-      id: cleanId,
-      ...(sourceType === 'git'
-        ? { git: gitUrl.trim(), ...(gitRef.trim() ? { ref: gitRef.trim() } : {}) }
-        : { path: localPath.trim() }),
-      ...(subdir.trim() ? { subdir: subdir.trim() } : {}),
-      ...(setPrimary ? { primary: true } : {}),
-    };
-    setAddOpen(false);
+
+    let req: SourceMutationRequest;
+    if (formMode === 'edit' && editingSource) {
+      const prevSubdir = editingSource.configuration?.subdir;
+      const cleanSubdir = subdir.trim();
+      const wasPrimary =
+        editingSource.sourceId === primarySourceId || Boolean(editingSource.configuration?.primary);
+
+      req = {
+        action: 'update',
+        id: cleanId,
+        ...(sourceType === 'git'
+          ? {
+              git: gitUrl.trim(),
+              ...(gitRef.trim() ? { ref: gitRef.trim() } : { defaultRef: true }),
+              ...(cleanSubdir
+                ? { subdir: cleanSubdir }
+                : prevSubdir
+                  ? { subdir: false }
+                  : {}),
+            }
+          : { path: localPath.trim() }),
+        autoCheck,
+        ...(setPrimary && !wasPrimary ? { primary: true } : {}),
+      };
+    } else {
+      const cleanSubdir = subdir.trim();
+      req = {
+        action: 'add',
+        id: cleanId,
+        ...(sourceType === 'git'
+          ? {
+              git: gitUrl.trim(),
+              ...(gitRef.trim() ? { ref: gitRef.trim() } : { defaultRef: true }),
+              ...(cleanSubdir ? { subdir: cleanSubdir } : {}),
+            }
+          : { path: localPath.trim() }),
+        ...(autoCheck === false ? { autoCheck: false } : {}),
+        ...(setPrimary ? { primary: true } : {}),
+      };
+    }
+
+    setFormOpen(false);
+    setEditingSource(null);
     setSourceId('');
     setGitUrl('');
     setGitRef('');
     setLocalPath('');
     setSubdir('');
+    setAutoCheck(true);
     setSetPrimary(false);
     onRequestSourceMutation(req);
   }
@@ -154,7 +295,7 @@ export function SourcesView({
       <header className={styles.head}>
         <h1 className={styles.title}>{m.sourcesTitle}</h1>
         <div className={styles.headActions}>
-          {checkingAll ? (
+          {checkingAny ? (
             <button type="button" className="btn btn-soft" onClick={handleCancelCheck}>
               {m.sourcesCancelCheck}
             </button>
@@ -163,7 +304,7 @@ export function SourcesView({
               type="button"
               className="btn btn-soft"
               disabled={sources.length === 0 || loading}
-              onClick={() => void handleCheckAll()}
+              onClick={handleCheckAll}
             >
               <Icon name="refresh" size="xs" />
               <span>{m.sourcesCheckAll}</span>
@@ -172,7 +313,7 @@ export function SourcesView({
           <button
             type="button"
             className="btn btn-primary"
-            onClick={() => setAddOpen(true)}
+            onClick={openAddModal}
           >
             <Icon name="plus" size="xs" />
             <span>{m.sourcesAddBtn}</span>
@@ -194,14 +335,7 @@ export function SourcesView({
             const check = checks[src.sourceId];
             const isPrimary = src.sourceId === primarySourceId || Boolean(src.configuration?.primary);
             const location = src.configuration?.url ?? src.configuration?.path ?? '';
-            const hasUpdate = check?.entry?.outcome === 'update-available'
-              || check?.entry?.outcome === 'changed'
-              || Boolean(
-                check?.entry?.candidate?.catalogVersion
-                  && src.catalogVersion
-                  && check.entry.candidate.catalogVersion !== src.catalogVersion,
-              )
-              || src.configMatchesActive === false;
+            const hasUpdate = hasSourceUpdate(src, check?.entry);
 
             return (
               <li key={src.sourceId} className={styles.row}>
@@ -241,7 +375,7 @@ export function SourcesView({
                     type="button"
                     className="btn btn-soft"
                     disabled={Boolean(check?.checking)}
-                    onClick={() => void checkSingleSource(src.sourceId)}
+                    onClick={() => enqueueSourceCheck(src.sourceId)}
                   >
                     {check?.checking ? m.sourcesChecking : m.sourceCheckOne}
                   </button>
@@ -251,6 +385,13 @@ export function SourcesView({
                     onClick={() => onRequestSourceMutation({ action: 'sync', id: src.sourceId })}
                   >
                     {hasUpdate ? m.sourceActivate : m.sourceSync}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-quiet"
+                    onClick={() => openEditModal(src)}
+                  >
+                    {m.sourceEdit}
                   </button>
                   {!isPrimary ? (
                     <button
@@ -291,30 +432,30 @@ export function SourcesView({
       </details>
 
       <ModalDialog
-        open={addOpen}
-        title={m.sourceAddTitle}
+        open={formOpen}
+        title={formMode === 'edit' ? m.sourceEditTitle : m.sourceAddTitle}
         closeLabel={m.close}
-        onClose={() => setAddOpen(false)}
+        onClose={() => setFormOpen(false)}
         footer={
           <>
-            <button type="button" className="btn btn-quiet" onClick={() => setAddOpen(false)}>
+            <button type="button" className="btn btn-quiet" onClick={() => setFormOpen(false)}>
               {m.cancel}
             </button>
             <button
               type="submit"
-              form="aw-add-source-form"
+              form="aw-source-form"
               className="btn btn-primary"
               disabled={
                 !sourceId.trim()
                 || (sourceType === 'git' ? !gitUrl.trim() : !localPath.trim())
               }
             >
-              {m.sourceAddSubmit}
+              {formMode === 'edit' ? m.sourceEditSubmit : m.sourceAddSubmit}
             </button>
           </>
         }
       >
-        <form id="aw-add-source-form" className={styles.formGrid} onSubmit={handleAddSubmit}>
+        <form id="aw-source-form" className={styles.formGrid} onSubmit={handleFormSubmit}>
           <div className="field">
             <label htmlFor="aw-src-id" className="field-label">{m.sourceIdLabel}</label>
             <input
@@ -322,6 +463,8 @@ export function SourcesView({
               type="text"
               className="input"
               value={sourceId}
+              disabled={formMode === 'edit'}
+              readOnly={formMode === 'edit'}
               onChange={(e) => setSourceId(e.target.value)}
               placeholder={m.sourceIdPlaceholder}
               required
@@ -375,6 +518,17 @@ export function SourcesView({
                   placeholder={m.sourceRefPlaceholder}
                 />
               </div>
+              <div className="field">
+                <label htmlFor="aw-src-subdir" className="field-label">{m.sourceSubdirLabel}</label>
+                <input
+                  id="aw-src-subdir"
+                  type="text"
+                  className="input"
+                  value={subdir}
+                  onChange={(e) => setSubdir(e.target.value)}
+                  placeholder={m.sourceSubdirPlaceholder}
+                />
+              </div>
             </>
           ) : (
             <div className="field">
@@ -391,17 +545,14 @@ export function SourcesView({
             </div>
           )}
 
-          <div className="field">
-            <label htmlFor="aw-src-subdir" className="field-label">{m.sourceSubdirLabel}</label>
+          <label className="check-row">
             <input
-              id="aw-src-subdir"
-              type="text"
-              className="input"
-              value={subdir}
-              onChange={(e) => setSubdir(e.target.value)}
-              placeholder={m.sourceSubdirPlaceholder}
+              type="checkbox"
+              checked={autoCheck}
+              onChange={(e) => setAutoCheck(e.target.checked)}
             />
-          </div>
+            <span>{m.sourceAutoCheckCheckbox}</span>
+          </label>
 
           <label className="check-row">
             <input
