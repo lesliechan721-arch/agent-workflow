@@ -6,10 +6,11 @@
  *   doctor          Verify repo identity, build freshness, built CLI vs PATH aw, and staged catalog.
  *   cli-lifecycle   Run full isolated CLI help, target policy reset, authoring, config, deploy, generic host managed-command lifecycle, confirmation, and cleanup loop.
  *   command-plugin  Run isolated hostless command-plugin (kind: "command") authoring, install, execution, TOCTOU guard, and removal loop.
- *   subagent-v8     Verify built-in ACP, standalone command Adapter v8 linkage, and the 7-verb subagent runtime.
+ *   subagent-v8     Verify built-in ACP/Pi/Codex Adapter v8, standalone command Adapter v8 linkage, and the 7-verb subagent runtime.
  *   web-feedback    Verify shipped official web-feedback generic managed commands, offline pack, MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only batch ingest.
+ *   eval-surface    Verify aw dev eval materialize (static, ablation, sensitive/existing-out guards, executable-aw-home) and standalone aw-skill-eval CLI (help, cases validate, doctor, drivers inspect, invalid-args).
  *   delivery        Run selected repo delivery smoke gates serially with persisted logs.
- *   all             Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> delivery under one unified evidence directory.
+ *   all             Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> eval-surface -> delivery under one unified evidence directory.
  *
  * Exit codes:
  *   0  All executed checks passed
@@ -32,7 +33,7 @@ const EXIT_BLOCKED = 3;
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 
-const ALLOWED_COMMANDS = new Set(['doctor', 'cli-lifecycle', 'command-plugin', 'subagent-v8', 'web-feedback', 'delivery', 'all']);
+const ALLOWED_COMMANDS = new Set(['doctor', 'cli-lifecycle', 'command-plugin', 'subagent-v8', 'web-feedback', 'eval-surface', 'delivery', 'all']);
 const EXPECTED_PLATFORMS = Object.freeze([
   'codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic',
 ]);
@@ -46,11 +47,11 @@ const ALLOWED_FORMATS = new Set(['json', 'text']);
 const DELIVERY_GATES = Object.freeze({
   'static': { cmd: 'pnpm', args: ['run', 'check:static'], description: 'Unified build-free repo static gate (check:plugin-esm + check:plugin-skill-deps + check:cross-os-paths + check:orphan-src + check:repo-skills)' },
   'dist': { cmd: 'pnpm', args: ['run', 'test:dist'], description: 'Formal build + Eval/Core/CLI dist contracts, build smoke & browser-use eval contract' },
-  'runtime-owner': { cmd: 'pnpm', args: ['run', 'eval:runtime-owner:verify'], description: 'Eval runtime-owner public command-surface & closure check' },
+  'runtime-owner': { cmd: 'pnpm', args: ['run', 'eval:runtime-owner:verify'], description: 'aw-skill-eval-runner Skill closure, minimum agent-skill-eval version & aw/aw-skill-eval public command-surface contract check' },
   'role-boundary': { cmd: 'pnpm', args: ['run', 'eval:role-boundary:verify'], description: 'spawn-subagent role-boundary public contract & closure check' },
   'shipped-catalog': { cmd: process.execPath, args: ['scripts/qualification/shipped-catalog-user.mjs'], description: 'Shipped official Catalog 8-platform capability matrix & agent-subagent v8 projection check' },
   'cross-plugin-runtime': { kind: 'builtin', description: 'Cross-plugin runtimeExports + skillRuntimeFiles[].import detached cold install, cacheable:true provider byte-change invalidation, missing-export zero-output failure/recovery, and dev-workflow -> agent-skill-toolkit -> agent-content-toolkit dependency closure & shared-root preservation' },
-  'pack': { cmd: 'pnpm', args: ['run', 'test:smoke:pack:cli'], description: 'CLI tarball content & isolated dependency closure smoke' },
+  'pack': { cmd: 'pnpm', args: ['run', 'test:smoke:pack:cli'], description: '3-package tarball content (aw, agent-skill-eval, aw-plugin-core), zero aw->eval runtime dependency & isolated bin/ESM closure smoke' },
   'authoring': { cmd: 'pnpm', args: ['run', 'test:smoke:authoring:external'], description: 'External Workspace v1 authoring -> catalog -> project install smoke' },
   'plugin-scripts': { cmd: 'pnpm', args: ['run', 'test:smoke:plugin-scripts'], description: 'Plugin scripts staging & bundle dependency closure smoke' },
   'publish-catalog': { cmd: 'pnpm', args: ['run', 'test:smoke:publish:catalog'], description: 'Local bare Git remote catalog publish/fetch/provider smoke' },
@@ -65,10 +66,11 @@ Commands:
   doctor           Verify build freshness, built CLI identity vs PATH aw, and official plugins-dist
   cli-lifecycle    Run isolated CLI help, target policy reset, authoring, config gate, deploy, generic host managed-command lifecycle, confirmation, and cleanup loop
   command-plugin   Run isolated hostless command-plugin (kind: "command") authoring, user-only install, command run, and cleanup loop
-  subagent-v8      Verify built-in ACP, standalone command Adapter v8 linkage, and the 7-verb subagent runtime
+  subagent-v8      Verify built-in ACP/Pi/Codex Adapter v8, standalone command Adapter v8 linkage, and the 7-verb subagent runtime
   web-feedback     Verify shipped official web-feedback generic managed commands, pack, MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only ingest
+  eval-surface     Verify aw dev eval materialize and standalone aw-skill-eval CLI surfaces offline in an isolated sandbox
   delivery         Run selected repo delivery smoke gates serially
-  all              Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> delivery into one evidence directory
+  all              Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> eval-surface -> delivery into one evidence directory
 
 Options:
   --repo-root <dir>         Repository root (default: auto-detected from script/cwd)
@@ -82,7 +84,7 @@ Options:
   --require-native-host     For subagent-v8/all: exit 3 (blocked) instead of verified-unreachable if no native host CLI is on PATH
   --gates <csv>             For delivery/all: comma list from ${Object.keys(DELIVERY_GATES).join(',')}
                             (default: dist,runtime-owner)
-  --keep-sandbox            Keep isolated temp sandbox after cli-lifecycle/command-plugin/subagent-v8/web-feedback for debugging
+  --keep-sandbox            Keep isolated temp sandbox after cli-lifecycle/command-plugin/subagent-v8/web-feedback/eval-surface for debugging
   -h, --help                Show this help
 
 Exit codes:
@@ -550,6 +552,22 @@ async function runCliLifecycle(ctx) {
       throw new AssertionFailure(`${id}: expected plugin payload schemaVersion 3`, record);
     }
     return { res, json };
+  };
+
+  const execAdapterV8 = async (id, entry, frame, { cwd = sandbox.project, env = sandbox.env, timeoutMs = 30_000, expectedExit = 0 } = {}) => {
+    const res = await runAdapterV8Session(entry, frame, { cwd, env, timeoutMs });
+    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
+    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
+    const record = { id, args: [], entry, exitCode: res.exitCode, durationMs: res.durationMs, status: null, command: null, diagnosticCodes: [] };
+    steps.push(record);
+    if (expectedExit !== undefined && res.exitCode !== expectedExit) {
+      throw new AssertionFailure(`${id}: expected exit code ${expectedExit}, got ${res.exitCode}`, {
+        record,
+        stderr: res.stderr.slice(0, 600),
+        stdout: res.stdout.slice(0, 600),
+      });
+    }
+    return { res, frames: parseJsonlFrames(id, res.stdout) };
   };
 
   let cleanupResult = null;
@@ -1331,6 +1349,22 @@ async function runCommandPlugin(ctx) {
     return { res, json };
   };
 
+  const execAdapterV8 = async (id, entry, frame, { cwd = sandbox.project, env = sandbox.env, timeoutMs = 30_000, expectedExit = 0 } = {}) => {
+    const res = await runAdapterV8Session(entry, frame, { cwd, env, timeoutMs });
+    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
+    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
+    const record = { id, args: [], entry, exitCode: res.exitCode, durationMs: res.durationMs, status: null, command: null, diagnosticCodes: [] };
+    steps.push(record);
+    if (expectedExit !== undefined && res.exitCode !== expectedExit) {
+      throw new AssertionFailure(`${id}: expected exit code ${expectedExit}, got ${res.exitCode}`, {
+        record,
+        stderr: res.stderr.slice(0, 600),
+        stdout: res.stdout.slice(0, 600),
+      });
+    }
+    return { res, frames: parseJsonlFrames(id, res.stdout) };
+  };
+
   let cleanupResult = null;
   try {
     const gitInit = runCmd('git', ['init', '-q'], { cwd: sandbox.project, env: sandbox.env });
@@ -1968,6 +2002,242 @@ rl.on('line', (line) => {
   fs.writeFileSync(filePath, source, 'utf8');
 }
 
+function writeCrossOsFakeBinary(binDir, name, packageName, scriptSource) {
+  fs.mkdirSync(binDir, { recursive: true });
+  if (process.platform === 'win32') {
+    const pkgDir = path.join(binDir, 'node_modules', ...packageName.split('/'));
+    fs.mkdirSync(pkgDir, { recursive: true });
+    writeJson(path.join(pkgDir, 'package.json'), {
+      name: packageName,
+      private: true,
+      type: 'module',
+      bin: { [name]: 'backend.mjs' },
+    });
+    fs.writeFileSync(path.join(pkgDir, 'backend.mjs'), scriptSource, 'utf8');
+    const relTarget = path.win32.join('node_modules', ...packageName.split('/'), 'backend.mjs');
+    const shim = [
+      '@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0', '',
+      'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"',
+      '  SET PATHEXT=%PATHEXT:;.JS;=;%', ')', '',
+      `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${relTarget}" %*`, '',
+    ].join('\r\n');
+    fs.writeFileSync(path.join(binDir, `${name}.cmd`), shim, 'utf8');
+    return;
+  }
+  const binPath = path.join(binDir, name);
+  fs.writeFileSync(binPath, `#!/usr/bin/env node\n${scriptSource}`, 'utf8');
+  fs.chmodSync(binPath, 0o755);
+}
+
+function writeOfflinePiResponder(binDir) {
+  const source = String.raw`import fs from 'node:fs';
+import readline from 'node:readline';
+
+const tracePath = process.env.VERIFY_PI_TRACE;
+const recoverMode = process.env.VERIFY_PI_RECOVER_MODE === '1';
+const thinkingLevel = process.env.VERIFY_PI_THINKING_LEVEL || 'high';
+const sessionId = process.env.VERIFY_PI_SESSION_ID || 'pi-verify-sess-1';
+const emit = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+const record = (obj) => { if (tracePath) fs.appendFileSync(tracePath, JSON.stringify(obj) + '\n', 'utf8'); };
+record({ args: process.argv.slice(2) });
+
+const entries = recoverMode
+  ? [
+      { id: 'pi-turn-1', type: 'message', parentId: null, message: { role: 'user', content: 'Recover prompt', timestamp: 1 } },
+      {
+        id: 'pi-ans-1',
+        type: 'message',
+        parentId: 'pi-turn-1',
+        message: {
+          role: 'assistant',
+          stopReason: 'stop',
+          content: [
+            { type: 'thinking', thinking: 'HIDDEN_PI_THINKING_MUST_NOT_LEAK' },
+            { type: 'text', text: 'PI_RECOVERED_中文_OK' },
+          ],
+        },
+      },
+    ]
+  : [];
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  record({ req });
+  const reply = (data, success = true) => emit({ type: 'response', command: req.type, id: req.id, success, data });
+  if (req.type === 'get_state') {
+    reply({
+      sessionId,
+      isStreaming: false,
+      model: { provider: 'verify-prov', id: 'verify-model', reasoning: true },
+      thinkingLevel,
+    });
+    return;
+  }
+  if (req.type === 'get_available_thinking_levels') {
+    reply({ levels: ['low', 'medium', 'high'] });
+    return;
+  }
+  if (req.type === 'get_entries') {
+    const start = req.since ? entries.findIndex((entry) => entry.id === req.since) + 1 : 0;
+    reply({ entries: entries.slice(start), leafId: entries.at(-1)?.id ?? null });
+    return;
+  }
+  if (req.type === 'prompt') {
+    reply({ disposition: 'started' });
+    const userMsg = { role: 'user', content: req.message, timestamp: 100 };
+    entries.push({ id: 'pi-turn-1', type: 'message', parentId: null, message: userMsg });
+    emit({ type: 'message_end', message: userMsg });
+    emit({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'HIDDEN_PI_THINKING_MUST_NOT_LEAK' } });
+    emit({ type: 'message_update', assistantMessageEvent: { type: 'thinking_end', contentIndex: 0, content: 'HIDDEN_PI_THINKING_MUST_NOT_LEAK' } });
+    emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 1, delta: 'PI_DRAFT_' } });
+    emit({ type: 'message_update', assistantMessageEvent: { type: 'text_end', contentIndex: 1, content: 'PI_VERIFIED_中文_OK' } });
+    const assistantMsg = {
+      role: 'assistant',
+      stopReason: 'stop',
+      content: [
+        { type: 'thinking', thinking: 'HIDDEN_PI_THINKING_MUST_NOT_LEAK' },
+        { type: 'text', text: 'PI_VERIFIED_中文_OK' },
+      ],
+    };
+    entries.push({ id: 'pi-ans-1', type: 'message', parentId: 'pi-turn-1', message: assistantMsg });
+    emit({ type: 'message_end', message: assistantMsg });
+    emit({ type: 'agent_settled', aborted: false });
+    return;
+  }
+  if (req.type === 'clear_queue' || req.type === 'abort') {
+    reply({});
+  }
+});
+rl.on('close', () => process.exit(0));
+`;
+  writeCrossOsFakeBinary(binDir, 'pi', '@earendil-works/pi-coding-agent', source);
+}
+
+function writeOfflineCodexResponder(binDir) {
+  const source = String.raw`import fs from 'node:fs';
+import readline from 'node:readline';
+
+const args = process.argv.slice(2);
+if (args.includes('--version')) {
+  process.stdout.write('codex-cli 0.153.0\n');
+  process.exit(0);
+}
+const capturePath = process.env.VERIFY_CODEX_CAPTURE;
+const failTurn = process.env.VERIFY_CODEX_FAIL === '1';
+const secret = process.env.VERIFY_CODEX_SECRET || 'SYNTHETIC_CODEX_SECRET_99887766';
+const emit = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+const record = (obj) => { if (capturePath) fs.appendFileSync(capturePath, JSON.stringify(obj) + '\n', 'utf8'); };
+record({ args });
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  record({ input: msg });
+  if (msg.method === 'initialize') {
+    emit({ id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === 'thread/start') {
+    emit({ id: msg.id, result: { thread: { id: 'codex-verify-thread-1' }, model: 'gpt-6.3-astra' } });
+    return;
+  }
+  if (msg.method === 'turn/start') {
+    emit({ id: msg.id, result: { turn: { id: 'codex-verify-turn-1' } } });
+    emit({ method: 'turn/started', params: { threadId: 'codex-verify-thread-1', turn: { id: 'codex-verify-turn-1' } } });
+    if (failTurn) {
+      emit({
+        method: 'turn/completed',
+        params: {
+          threadId: 'codex-verify-thread-1',
+          turn: {
+            id: 'codex-verify-turn-1',
+            status: 'failed',
+            error: {
+              codexErrorInfo: 'rate_limit_exceeded',
+              message: 'Upstream rejected Bearer ' + secret,
+              additionalDetails: 'Retry after 5s',
+            },
+          },
+        },
+      });
+    } else {
+      const item = { id: 'item-1', type: 'agentMessage', phase: 'final_answer', text: 'CODEX_TIER_VERIFIED_OK' };
+      emit({ method: 'item/completed', params: { threadId: 'codex-verify-thread-1', turnId: 'codex-verify-turn-1', item } });
+      emit({
+        method: 'turn/completed',
+        params: { threadId: 'codex-verify-thread-1', turn: { id: 'codex-verify-turn-1', status: 'completed', items: [item] } },
+      });
+    }
+    return;
+  }
+  if (msg.method === 'thread/unsubscribe' || msg.method === 'turn/interrupt') {
+    emit({ id: msg.id, result: {} });
+  }
+});
+rl.on('close', () => process.exit(0));
+`;
+  writeCrossOsFakeBinary(binDir, 'codex', '@openai/codex', source);
+}
+
+function runAdapterV8Session(entry, frame, { cwd, env, timeoutMs = 30_000 }) {
+  return new Promise((resolve, reject) => {
+    const start = Date.now();
+    const detached = process.platform !== 'win32';
+    const child = spawn(process.execPath, [entry], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        if (detached && child.pid) process.kill(-child.pid, 'SIGKILL');
+        else child.kill('SIGKILL');
+      } catch {
+        child.kill('SIGKILL');
+      }
+      reject(new Error(`Adapter v8 session timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    timer.unref();
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+      for (const line of chunk.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        try {
+          const parsed = JSON.parse(line);
+          if (parsed.type === 'result' || parsed.type === 'recovery' || parsed.type === 'introspection') {
+            child.stdin.end();
+          }
+        } catch {
+          // Ignore partial chunks until complete lines arrive.
+        }
+      }
+    });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ exitCode: code ?? 1, stdout, stderr, durationMs: Date.now() - start });
+    });
+    child.stdin.write(JSON.stringify(frame) + '\n');
+    if (frame.type !== 'start') {
+      child.stdin.end();
+    }
+  });
+}
+
 async function runSubagentV8(ctx) {
   const evidenceSubdir = path.join(ctx.evidenceDir, 'subagent-v8');
   fs.mkdirSync(evidenceSubdir, { recursive: true });
@@ -1980,8 +2250,8 @@ async function runSubagentV8(ctx) {
   const steps = [];
   const tempCleanupPaths = [];
 
-  const execAw = (id, args, { cwd = sandbox.project, input, timeoutMs = 60_000, expectedExit, expectedStatus, expectedCommand, entry = ctx.cliEntry } = {}) => {
-    const res = runCmd(process.execPath, [entry, ...args], { cwd, env: sandbox.env, input, timeoutMs });
+  const execAw = (id, args, { cwd = sandbox.project, env = sandbox.env, input, timeoutMs = 60_000, expectedExit, expectedStatus, expectedCommand, entry = ctx.cliEntry } = {}) => {
+    const res = runCmd(process.execPath, [entry, ...args], { cwd, env, input, timeoutMs });
     fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
     fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
     let json = null;
@@ -2012,6 +2282,22 @@ async function runSubagentV8(ctx) {
       throw new AssertionFailure(`${id}: expected JSON command "${expectedCommand}", got "${json?.command}"`, record);
     }
     return { res, json };
+  };
+
+  const execAdapterV8 = async (id, entry, frame, { cwd = sandbox.project, env = sandbox.env, timeoutMs = 30_000, expectedExit = 0 } = {}) => {
+    const res = await runAdapterV8Session(entry, frame, { cwd, env, timeoutMs });
+    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
+    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
+    const record = { id, args: [], entry, exitCode: res.exitCode, durationMs: res.durationMs, status: null, command: null, diagnosticCodes: [] };
+    steps.push(record);
+    if (expectedExit !== undefined && res.exitCode !== expectedExit) {
+      throw new AssertionFailure(`${id}: expected exit code ${expectedExit}, got ${res.exitCode}`, {
+        record,
+        stderr: res.stderr.slice(0, 600),
+        stdout: res.stdout.slice(0, 600),
+      });
+    }
+    return { res, frames: parseJsonlFrames(id, res.stdout) };
   };
 
   let cleanupResult = null;
@@ -2136,6 +2422,246 @@ async function runSubagentV8(ctx) {
       || recoverFrames[0].status !== 'unsupported'
       || recoverFrames[0].code !== 'recoveryUnsupported') {
       throw new AssertionFailure('V05c built-in ACP recover did not return recoveryUnsupported', recoverFrames);
+    }
+
+    // V04b: Verify staged agent-subagent ships built-in Pi adapter and Codex codexServiceTier schema.
+    const piEntry = path.join(guideRoot, 'commands', 'scripts', 'adapters', 'pi-v8.mjs');
+    const piArgsEntry = path.join(guideRoot, 'commands', 'scripts', 'adapters', 'pi-arguments.mjs');
+    const piExtEntry = path.join(guideRoot, 'commands', 'scripts', 'adapters', 'pi-communication-extension.mjs');
+    const codexEntry = path.join(guideRoot, 'commands', 'scripts', 'adapters', 'codex-v8.mjs');
+    for (const reqFile of [piEntry, piArgsEntry, piExtEntry, codexEntry]) {
+      if (!fs.existsSync(reqFile)) {
+        throw new AssertionFailure(`V04b staged agent-subagent missing adapter file: ${path.basename(reqFile)}`);
+      }
+    }
+    const piCaseProps = guideManifest.config.fields.subagentCommands.items.variants.cases.pi?.properties;
+    if (!piCaseProps || Object.hasOwn(piCaseProps, 'permissionMode')) {
+      throw new AssertionFailure('V04b staged agent-subagent Pi schema must exist and omit permissionMode', piCaseProps);
+    }
+    const codexTierPresets = guideManifest.config.fields.subagentCommands.items.variants.cases.codex?.properties?.codexServiceTier?.choices?.presets
+      ?.map(({ value }) => value).sort() ?? [];
+    if (codexTierPresets.join(',') !== 'default,fast,flex,ultrafast') {
+      throw new AssertionFailure('V04b staged agent-subagent Codex codexServiceTier presets mismatch', codexTierPresets);
+    }
+
+    // V05d-V05g: Offline built-in Pi Adapter v8 protocol (start, thinking non-leak, effort fail-closed, recover, --no-session).
+    const fakePiBin = path.join(sandbox.root, 'fake-pi-bin');
+    writeOfflinePiResponder(fakePiBin);
+    const piEnvBase = {
+      ...sandbox.env,
+      PATH: `${fakePiBin}${path.delimiter}${sandbox.env.PATH ?? ''}`,
+      AW_SUBAGENT_PROCESS_TOKEN: crypto.randomBytes(24).toString('hex'),
+    };
+    const piRuntimeDir = path.join(sandbox.root, 'pi-runtime');
+    fs.mkdirSync(piRuntimeDir, { recursive: true, mode: 0o700 });
+    const piStartTrace = path.join(sandbox.root, 'pi-start.trace.jsonl');
+    const piStartReq = {
+      protocolVersion: 8,
+      type: 'start',
+      run: { id: 'verifyPi001', name: 'verify-pi', deadlineAt: null },
+      execution: { executor: 'pi-offline', model: 'verify-prov/verify-model', reasoningEffort: 'high' },
+      workspace: sandbox.project,
+      prompt: 'Run offline Pi v8 probe.',
+      args: [],
+      communication: false,
+      resume: true,
+      permissionMode: 'default',
+      runtime: { directory: piRuntimeDir },
+    };
+    const piStart = await execAdapterV8('V05d-pi-v8-start', piEntry, piStartReq, {
+      env: { ...piEnvBase, VERIFY_PI_TRACE: piStartTrace, VERIFY_PI_THINKING_LEVEL: 'high' },
+    });
+    const piStartFrames = piStart.frames;
+    const piReady = piStartFrames.find((f) => f.type === 'ready');
+    const piSessionBind = piStartFrames.find((f) => f.type === 'binding' && f.sessionId);
+    const piTurnBind = piStartFrames.find((f) => f.type === 'binding' && f.turnId);
+    const piAnswer = piStartFrames.find((f) => f.type === 'answer');
+    const piClosing = piStartFrames.find((f) => f.type === 'closing');
+    const piResult = piStartFrames.find((f) => f.type === 'result');
+    if (piStartFrames.some((f) => f.protocolVersion !== 8)
+      || !piReady
+      || piReady.initialization?.capabilities?.resume?.status !== 'enabled'
+      || piReady.initialization?.capabilities?.recovery?.status !== 'enabled'
+      || piSessionBind?.sessionId !== 'pi-verify-sess-1'
+      || piTurnBind?.turnId !== 'pi-turn-1'
+      || !piAnswer?.text?.includes('PI_VERIFIED_中文_OK')
+      || piStart.res.stdout.includes('HIDDEN_PI_THINKING_MUST_NOT_LEAK')
+      || piClosing?.reason !== 'completed'
+      || piResult?.state !== 'completed'
+      || piResult.generationStarted !== true
+      || piResult.backendExitCode !== 0) {
+      throw new AssertionFailure('V05d built-in Pi start lifecycle frames did not satisfy Adapter v8 contract', piStartFrames);
+    }
+
+    // V05e: Pi Adapter v8 fail-closed on unsupported thinking level before submitting prompt.
+    const piEffortTrace = path.join(sandbox.root, 'pi-effort.trace.jsonl');
+    const piEffortReq = {
+      protocolVersion: 8,
+      type: 'start',
+      run: { id: 'verifyPi002', name: 'verify-pi-effort', deadlineAt: null },
+      execution: { executor: 'pi-offline', model: 'verify-prov/verify-model', reasoningEffort: 'xhigh' },
+      workspace: sandbox.project,
+      prompt: 'Must fail before prompt.',
+      args: [],
+      communication: false,
+      resume: true,
+      permissionMode: 'default',
+      runtime: { directory: piRuntimeDir },
+    };
+    const piEffort = await execAdapterV8('V05e-pi-v8-effort-reject', piEntry, piEffortReq, {
+      env: { ...piEnvBase, VERIFY_PI_TRACE: piEffortTrace, VERIFY_PI_THINKING_LEVEL: 'high' },
+    });
+    const piEffortFrames = piEffort.frames;
+    const piEffortResult = piEffortFrames.find((f) => f.type === 'result');
+    const piEffortTraceText = fs.existsSync(piEffortTrace) ? fs.readFileSync(piEffortTrace, 'utf8') : '';
+    if (!piEffortResult
+      || piEffortResult.state !== 'failed'
+      || piEffortResult.code !== 'reasoningEffortUnsupported'
+      || piEffortResult.generationStarted !== false
+      || piEffortTraceText.includes('"type":"prompt"')) {
+      throw new AssertionFailure('V05e built-in Pi did not fail closed on unsupported reasoningEffort before prompt', { piEffortFrames, piEffortTraceText });
+    }
+
+    // V05f: Pi Adapter v8 offline zero-cost read-only recover strictly matching binding.turnId.
+    const piRecoverReq = {
+      protocolVersion: 8,
+      type: 'recover',
+      executor: 'pi-offline',
+      workspace: sandbox.project,
+      args: [],
+      binding: { sessionId: 'pi-verify-sess-1', turnId: 'pi-turn-1' },
+    };
+    const piRecover = await execAdapterV8('V05f-pi-v8-recover', piEntry, piRecoverReq, {
+      env: { ...piEnvBase, VERIFY_PI_RECOVER_MODE: '1' },
+    });
+    const piRecoverFrames = piRecover.frames;
+    if (piRecoverFrames.length !== 1
+      || piRecoverFrames[0].type !== 'recovery'
+      || piRecoverFrames[0].status !== 'recovered'
+      || piRecoverFrames[0].turnStatus !== 'completed'
+      || piRecoverFrames[0].text !== 'PI_RECOVERED_中文_OK'
+      || piRecover.res.stdout.includes('HIDDEN_PI_THINKING_MUST_NOT_LEAK')) {
+      throw new AssertionFailure('V05f built-in Pi recover did not return exact visible text for bound turnId', piRecoverFrames);
+    }
+
+    // V05g: Pi Adapter v8 with --no-session explicitly returns recoveryUnsupported.
+    const piNoSessRecoverReq = {
+      protocolVersion: 8,
+      type: 'recover',
+      executor: 'pi-offline',
+      workspace: sandbox.project,
+      args: ['--no-session'],
+      binding: { sessionId: 'pi-verify-sess-1', turnId: 'pi-turn-1' },
+    };
+    const piNoSessRecover = await execAdapterV8('V05g-pi-v8-no-session-recover', piEntry, piNoSessRecoverReq, {
+      env: piEnvBase,
+    });
+    const piNoSessFrames = piNoSessRecover.frames;
+    if (piNoSessFrames.length !== 1
+      || piNoSessFrames[0].type !== 'recovery'
+      || piNoSessFrames[0].status !== 'unsupported'
+      || piNoSessFrames[0].code !== 'recoveryUnsupported') {
+      throw new AssertionFailure('V05g built-in Pi --no-session recover did not return recoveryUnsupported', piNoSessFrames);
+    }
+
+    // V05h-V05j: Offline built-in Codex Adapter v8 codexServiceTier propagation, -c conflict rejection & sanitized turn.error diagnostics.
+    const fakeCodexBin = path.join(sandbox.root, 'fake-codex-bin');
+    writeOfflineCodexResponder(fakeCodexBin);
+    const codexEnvBase = {
+      ...sandbox.env,
+      PATH: `${fakeCodexBin}${path.delimiter}${sandbox.env.PATH ?? ''}`,
+      AW_SUBAGENT_PROCESS_TOKEN: crypto.randomBytes(24).toString('hex'),
+    };
+    const codexRuntimeDir = path.join(sandbox.root, 'codex-runtime');
+    fs.mkdirSync(codexRuntimeDir, { recursive: true, mode: 0o700 });
+    const codexTierCapture = path.join(sandbox.root, 'codex-tier.capture.jsonl');
+    const codexTierReq = {
+      protocolVersion: 8,
+      type: 'start',
+      run: { id: 'verifyCdx01', name: 'verify-codex-tier', deadlineAt: null },
+      execution: { executor: 'codex-offline', model: 'gpt-6.3-astra', reasoningEffort: 'low' },
+      workspace: sandbox.project,
+      prompt: 'Verify codexServiceTier.',
+      args: [],
+      codex: { cliSource: 'cli', bypassHookTrust: false, serviceTier: 'fast' },
+      communication: false,
+      resume: true,
+      permissionMode: 'default',
+      runtime: { directory: codexRuntimeDir },
+    };
+    const codexTier = await execAdapterV8('V05h-codex-v8-service-tier', codexEntry, codexTierReq, {
+      env: { ...codexEnvBase, VERIFY_CODEX_CAPTURE: codexTierCapture },
+    });
+    const codexTierFrames = codexTier.frames;
+    const codexTierResult = codexTierFrames.find((f) => f.type === 'result');
+    const codexTierCaptured = fs.readFileSync(codexTierCapture, 'utf8')
+      .split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+    const threadStartCall = codexTierCaptured.find((entry) => entry.input?.method === 'thread/start');
+    if (!codexTierResult || codexTierResult.state !== 'completed'
+      || !threadStartCall
+      || threadStartCall.input.params?.config?.service_tier !== 'fast'
+      || Object.hasOwn(threadStartCall.input.params ?? {}, 'serviceTier')) {
+      throw new AssertionFailure('V05h built-in Codex did not pass config.service_tier="fast" without top-level serviceTier', { codexTierFrames, threadStartCall });
+    }
+
+    // V05i: codexServiceTier conflicts with raw -c service_tier before starting backend.
+    const codexConflictCapture = path.join(sandbox.root, 'codex-conflict.capture.jsonl');
+    const codexConflictReq = {
+      protocolVersion: 8,
+      type: 'start',
+      run: { id: 'verifyCdx02', name: 'verify-codex-conflict', deadlineAt: null },
+      execution: { executor: 'codex-offline', model: 'gpt-6.3-astra', reasoningEffort: 'low' },
+      workspace: sandbox.project,
+      prompt: 'Must reject service_tier conflict.',
+      args: ['-c', 'service_tier="flex"'],
+      codex: { cliSource: 'cli', bypassHookTrust: false, serviceTier: 'fast' },
+      communication: false,
+      resume: true,
+      permissionMode: 'default',
+      runtime: { directory: codexRuntimeDir },
+    };
+    const codexConflict = await execAdapterV8('V05i-codex-v8-service-tier-conflict', codexEntry, codexConflictReq, {
+      env: { ...codexEnvBase, VERIFY_CODEX_CAPTURE: codexConflictCapture },
+    });
+    const codexConflictFrames = codexConflict.frames;
+    const codexConflictResult = codexConflictFrames.find((f) => f.type === 'result');
+    if (!codexConflictResult
+      || codexConflictResult.state !== 'failed'
+      || codexConflictResult.code !== 'adapterArgumentConflict'
+      || codexConflictResult.generationStarted !== false
+      || fs.existsSync(codexConflictCapture)) {
+      throw new AssertionFailure('V05i built-in Codex did not fail closed with adapterArgumentConflict before launch', { codexConflictFrames, captureExists: fs.existsSync(codexConflictCapture) });
+    }
+
+    // V05j: Codex turn.error preserves safe error tag/details while redacting bearer/env secret.
+    const codexSecret = 'SYNTHETIC_CODEX_SECRET_99887766';
+    const codexFailReq = {
+      protocolVersion: 8,
+      type: 'start',
+      run: { id: 'verifyCdx03', name: 'verify-codex-error', deadlineAt: null },
+      execution: { executor: 'codex-offline', model: 'gpt-6.3-astra', reasoningEffort: 'low' },
+      workspace: sandbox.project,
+      prompt: 'Trigger sanitized turn failure.',
+      args: [],
+      codex: { cliSource: 'cli', bypassHookTrust: false },
+      communication: false,
+      resume: true,
+      permissionMode: 'default',
+      runtime: { directory: codexRuntimeDir },
+    };
+    const codexFail = await execAdapterV8('V05j-codex-v8-sanitized-turn-error', codexEntry, codexFailReq, {
+      env: { ...codexEnvBase, VERIFY_CODEX_FAIL: '1', VERIFY_CODEX_SECRET: codexSecret },
+    });
+    const codexFailFrames = codexFail.frames;
+    const codexFailResult = codexFailFrames.find((f) => f.type === 'result');
+    if (!codexFailResult
+      || codexFailResult.state !== 'failed'
+      || codexFailResult.code !== 'backendFailed'
+      || typeof codexFailResult.message !== 'string'
+      || !codexFailResult.message.includes('rate_limit_exceeded')
+      || !codexFailResult.message.includes('Retry after 5s')
+      || codexFail.res.stdout.includes(codexSecret)) {
+      throw new AssertionFailure('V05j built-in Codex turn.error failed to preserve safe diagnostics or leaked secret', codexFailFrames);
     }
 
     // V06-V08: Official staged/agent-subagent local --target generic install (publishes generic platform snapshot; zero-config folds Skill to native-only)
@@ -4526,6 +5052,22 @@ async function runWebFeedback(ctx) {
     return { res, json };
   };
 
+  const execAdapterV8 = async (id, entry, frame, { cwd = sandbox.project, env = sandbox.env, timeoutMs = 30_000, expectedExit = 0 } = {}) => {
+    const res = await runAdapterV8Session(entry, frame, { cwd, env, timeoutMs });
+    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
+    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
+    const record = { id, args: [], entry, exitCode: res.exitCode, durationMs: res.durationMs, status: null, command: null, diagnosticCodes: [] };
+    steps.push(record);
+    if (expectedExit !== undefined && res.exitCode !== expectedExit) {
+      throw new AssertionFailure(`${id}: expected exit code ${expectedExit}, got ${res.exitCode}`, {
+        record,
+        stderr: res.stderr.slice(0, 600),
+        stdout: res.stdout.slice(0, 600),
+      });
+    }
+    return { res, frames: parseJsonlFrames(id, res.stdout) };
+  };
+
   let cleanupResult = null;
   try {
     const gitInit = runCmd('git', ['init', '-q'], { cwd: sandbox.project, env: sandbox.env });
@@ -5193,6 +5735,321 @@ async function runWebFeedback(ctx) {
   }
 }
 
+async function runEvalSurface(ctx) {
+  const evidenceSubdir = path.join(ctx.evidenceDir, 'eval-surface');
+  fs.mkdirSync(evidenceSubdir, { recursive: true });
+  const evalBinEntry = path.join(ctx.repoRoot, 'packages/agent-skill-eval/dist/bin.js');
+  if (!fs.existsSync(evalBinEntry)) {
+    throw new BlockedError(`Built aw-skill-eval CLI missing: ${evalBinEntry}. Run 'pnpm build' first.`);
+  }
+
+  const sandbox = createIsolatedSandbox('aw-verify-eval-', ctx.runId, ctx.repoRoot);
+  const steps = [];
+
+  const execNode = (id, entry, args, { cwd = sandbox.project, env = sandbox.env, expectedExit, expectedStatus, expectedCommand, parseAwEnvelope = false } = {}) => {
+    const res = runCmd(process.execPath, [entry, ...args], { cwd, env, timeoutMs: 60_000 });
+    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
+    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
+    const json = parseAwEnvelope ? parseStrictJsonEnvelope(id, res) : null;
+    const record = {
+      id,
+      entry: path.basename(entry),
+      args,
+      exitCode: res.exitCode,
+      durationMs: res.durationMs,
+      status: json?.status ?? null,
+      command: json?.command ?? null,
+      diagnosticCodes: json?.diagnostics?.map((d) => d.code) ?? [],
+    };
+    steps.push(record);
+    if (expectedExit !== undefined && res.exitCode !== expectedExit) {
+      throw new AssertionFailure(`${id}: expected exit code ${expectedExit}, got ${res.exitCode}`, {
+        record,
+        stderr: res.stderr.slice(0, 600),
+        stdout: res.stdout.slice(0, 600),
+      });
+    }
+    if (expectedStatus !== undefined && json?.status !== expectedStatus) {
+      throw new AssertionFailure(`${id}: expected JSON status "${expectedStatus}", got "${json?.status}"`, record);
+    }
+    if (expectedCommand !== undefined && json?.command !== expectedCommand) {
+      throw new AssertionFailure(`${id}: expected JSON command "${expectedCommand}", got "${json?.command}"`, record);
+    }
+    return { res, json };
+  };
+
+  const execAdapterV8 = async (id, entry, frame, { cwd = sandbox.project, env = sandbox.env, timeoutMs = 30_000, expectedExit = 0 } = {}) => {
+    const res = await runAdapterV8Session(entry, frame, { cwd, env, timeoutMs });
+    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
+    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
+    const record = { id, args: [], entry, exitCode: res.exitCode, durationMs: res.durationMs, status: null, command: null, diagnosticCodes: [] };
+    steps.push(record);
+    if (expectedExit !== undefined && res.exitCode !== expectedExit) {
+      throw new AssertionFailure(`${id}: expected exit code ${expectedExit}, got ${res.exitCode}`, {
+        record,
+        stderr: res.stderr.slice(0, 600),
+        stdout: res.stdout.slice(0, 600),
+      });
+    }
+    return { res, frames: parseJsonlFrames(id, res.stdout) };
+  };
+
+  let cleanupResult = null;
+  try {
+    // E01: aw dev eval materialize --help --json public contract.
+    const helpRes = execNode('E01-dev-eval-materialize-help', ctx.cliEntry, [
+      'dev', 'eval', 'materialize', '--help', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'help', parseAwEnvelope: true });
+    const helpFlags = (helpRes.json.data?.options ?? []).map((o) => o.flags);
+    for (const requiredFlag of ['--platform <target>', '--scope <scope>', '--ablate-skill <name>', '--config <file>', '--runtime-mode <mode>', '--out <new-dir>']) {
+      if (!helpFlags.includes(requiredFlag)) {
+        throw new AssertionFailure(`E01 dev eval materialize help missing option ${requiredFlag}`, helpFlags);
+      }
+    }
+
+    // E02: Build isolated Catalog workspace with non-sensitive + sensitive config and managed command.
+    const evalWs = path.join(sandbox.root, 'eval-workspace');
+    const evalOutputs = path.join(sandbox.root, 'eval-outputs');
+    fs.mkdirSync(evalWs, { recursive: true });
+    fs.mkdirSync(evalOutputs, { recursive: true });
+    execNode('E02a-dev-catalog-create', ctx.cliEntry, [
+      'dev', 'catalog', 'create', '--workspace-root', evalWs, '--json',
+    ], { cwd: evalWs, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.create', parseAwEnvelope: true });
+    execNode('E02b-dev-plugin-create', ctx.cliEntry, [
+      'dev', 'plugin', 'create', 'eval-probe',
+      '--description', 'Eval materialize probe plugin.',
+      '--skill-name', 'eval-probe-skill',
+      '--skill-description', 'Deterministic probe skill for eval surface verification.',
+      '--skill-short-description', 'Eval probe skill',
+      '--workspace-root', evalWs,
+      '--json',
+    ], { cwd: evalWs, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.plugin.create', parseAwEnvelope: true });
+    const probeRoot = path.join(evalWs, 'plugins', 'eval-probe');
+    const probeManifestPath = path.join(probeRoot, '.agents-plugin', 'plugin.json');
+    const probeManifest = JSON.parse(fs.readFileSync(probeManifestPath, 'utf8'));
+    probeManifest.platforms = [...EXPECTED_PLATFORMS];
+    probeManifest.requires = { aw: { capabilities: ['aw.managed-commands.v3', 'aw.managed-commands-generic.v1'] } };
+    probeManifest.config = {
+      fields: {
+        mode: { type: 'string', default: 'default-mode' },
+        secretToken: { type: 'string', sensitive: true },
+      },
+    };
+    probeManifest.command = {
+      sourceDir: './commands',
+      mode: 'static',
+      runtimeConfig: { scope: 'platform', keys: ['mode'] },
+      routes: { subcommands: [{ name: 'echo-mode', runner: 'node', entry: 'echo-mode.mjs' }] },
+    };
+    writeJson(probeManifestPath, probeManifest);
+    fs.mkdirSync(path.join(probeRoot, 'commands'), { recursive: true });
+    fs.writeFileSync(
+      path.join(probeRoot, 'commands', 'echo-mode.mjs'),
+      "import { readCommandRuntimeConfig } from './.aw/command-runtime-config.mjs';\nconst cfg = await readCommandRuntimeConfig({ from: import.meta.url, keys: ['mode'] });\nprocess.stdout.write(JSON.stringify({ mode: cfg.values.mode }) + '\\n');\n",
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(probeRoot, 'skills', 'eval-probe-skill', 'SKILL.md'),
+      '---\nname: eval-probe-skill\ndescription: Deterministic probe skill for eval surface verification.\n---\n\n# Eval Probe Skill\n\nUse `{{aw.command}} echo-mode`.\n',
+      'utf8',
+    );
+    fs.writeFileSync(path.join(probeRoot, 'README.md'), '# Eval Probe\n\nDeterministic eval probe.\n', 'utf8');
+
+    // E03: aw dev eval materialize static mode + verify disk SKILL.md and digest.
+    const staticOut = path.join(evalOutputs, 'static-template');
+    const staticRes = execNode('E03-dev-eval-materialize-static', ctx.cliEntry, [
+      'dev', 'eval', 'materialize',
+      '--workspace-root', evalWs,
+      '--platform', 'generic',
+      '--scope', 'project',
+      '--plugin', 'eval-probe',
+      '--out', staticOut,
+      '--json',
+    ], { cwd: evalWs, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.eval.materialize', parseAwEnvelope: true });
+    const staticData = staticRes.json.data;
+    if (staticData?.dataSchemaVersion !== 'aw.eval-materialize.v1'
+      || staticData.runtimeMode !== 'static'
+      || !/^sha256:[a-f0-9]{64}$/u.test(staticData.materializationDigest ?? '')
+      || !Array.isArray(staticData.materializedSkills)
+      || staticData.materializedSkills.length !== 1
+      || staticData.materializedSkills[0].skillName !== 'eval-probe-skill') {
+      throw new AssertionFailure('E03 dev eval materialize static payload invalid', staticData);
+    }
+    const materializedSkillPath = path.join(staticData.workspaceTemplateDir, staticData.materializedSkills[0].relativePath, 'SKILL.md');
+    if (!fs.existsSync(materializedSkillPath)) {
+      throw new AssertionFailure(`E03 materialized SKILL.md missing on disk: ${materializedSkillPath}`);
+    }
+
+    // E04: aw dev eval materialize executable-aw-home + --ablate-skill + real aw command run from copied AW_HOME template.
+    const nonSensitiveCfg = path.join(sandbox.root, 'eval-non-sensitive.json');
+    writeJson(nonSensitiveCfg, { 'eval-probe': { mode: 'eval-isolated-v1' } });
+    const execOut = path.join(evalOutputs, 'exec-ablated-template');
+    const execRes = execNode('E04a-dev-eval-materialize-executable-ablate', ctx.cliEntry, [
+      'dev', 'eval', 'materialize',
+      '--workspace-root', evalWs,
+      '--platform', 'generic',
+      '--scope', 'project',
+      '--plugin', 'eval-probe',
+      '--runtime-mode', 'executable-aw-home',
+      '--config', nonSensitiveCfg,
+      '--ablate-skill', 'eval-probe-skill',
+      '--out', execOut,
+      '--json',
+    ], { cwd: evalWs, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.eval.materialize', parseAwEnvelope: true });
+    const execData = execRes.json.data;
+    const selector = execData?.executableAwHomeTemplate?.commandSelectors?.[0];
+    if (execData?.runtimeMode !== 'executable-aw-home'
+      || !selector
+      || !execData.ablatedSkills?.some((s) => s.skillName === 'eval-probe-skill' && s.verifiedAbsentFromAllProjections === true)
+      || (execData.materializedSkills ?? []).length !== 0) {
+      throw new AssertionFailure('E04a executable-aw-home ablation result invalid', execData);
+    }
+    const walkSkillFiles = (dir) => {
+      const found = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) found.push(...walkSkillFiles(full));
+        else if (entry.name.toLowerCase() === 'skill.md') found.push(full);
+      }
+      return found;
+    };
+    const survivingSkills = walkSkillFiles(execOut);
+    if (survivingSkills.length !== 0) {
+      throw new AssertionFailure('E04a ablated SKILL.md still exists on disk inside template', survivingSkills);
+    }
+    const trialAwHome = path.join(sandbox.root, 'eval-trial-aw-home');
+    fs.cpSync(execData.executableAwHomeTemplate.awHomeTemplateDir, trialAwHome, { recursive: true });
+    const cmdRun = execNode('E04b-eval-template-command-run', ctx.cliEntry, [
+      'command', 'run', selector, '--', 'echo-mode',
+    ], { cwd: sandbox.project, env: { ...sandbox.env, AW_HOME: trialAwHome }, expectedExit: 0 });
+    const cmdRunJson = JSON.parse(cmdRun.res.stdout.trim());
+    if (cmdRunJson.mode !== 'eval-isolated-v1') {
+      throw new AssertionFailure('E04b executable-aw-home template did not execute with configured mode', cmdRunJson);
+    }
+
+    // E05: Sensitive config rejected before staging with zero output created.
+    const sensitiveCfg = path.join(sandbox.root, 'eval-sensitive.json');
+    writeJson(sensitiveCfg, { 'eval-probe': { secretToken: 'MUST_REJECT_SENSITIVE_EVAL_TOKEN' } });
+    const sensitiveOut = path.join(evalOutputs, 'sensitive-must-not-exist');
+    const sensRes = execNode('E05-dev-eval-materialize-sensitive-reject', ctx.cliEntry, [
+      'dev', 'eval', 'materialize',
+      '--workspace-root', evalWs,
+      '--platform', 'generic',
+      '--scope', 'project',
+      '--plugin', 'eval-probe',
+      '--config', sensitiveCfg,
+      '--out', sensitiveOut,
+      '--json',
+    ], { cwd: evalWs, expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'dev.eval.materialize', parseAwEnvelope: true });
+    if (!sensRes.json.diagnostics?.some((d) => d.code === 'sensitiveConfigRejected') || fs.existsSync(sensitiveOut)) {
+      throw new AssertionFailure('E05 sensitive config override was not blocked with zero output', { sensRes: sensRes.json, outExists: fs.existsSync(sensitiveOut) });
+    }
+
+    // E06: Existing --out rejected without touching existing template.
+    const existingRes = execNode('E06-dev-eval-materialize-existing-out-reject', ctx.cliEntry, [
+      'dev', 'eval', 'materialize',
+      '--workspace-root', evalWs,
+      '--platform', 'generic',
+      '--scope', 'project',
+      '--plugin', 'eval-probe',
+      '--out', staticOut,
+      '--json',
+    ], { cwd: evalWs, expectedExit: 2, expectedStatus: 'failed', expectedCommand: 'dev.eval.materialize', parseAwEnvelope: true });
+    if (!existingRes.json.diagnostics?.some((d) => d.code === 'invalidArguments') || !fs.existsSync(materializedSkillPath)) {
+      throw new AssertionFailure('E06 existing --out did not fail cleanly or damaged existing template', existingRes.json);
+    }
+
+    // E07: Standalone aw-skill-eval --help lists all 6 public commands.
+    const evalHelp = execNode('E07-eval-bin-help', evalBinEntry, ['--help'], { expectedExit: 0 });
+    const evalHelpJson = JSON.parse(evalHelp.res.stdout);
+    const expectedCmdPrefixes = ['cases validate', 'drivers inspect', 'doctor', 'run ', 'regrade ', 'report '];
+    if (!Array.isArray(evalHelpJson.commands)
+      || evalHelpJson.commands.length !== 6
+      || expectedCmdPrefixes.some((prefix) => !evalHelpJson.commands.some((cmd) => cmd.startsWith(prefix)))) {
+      throw new AssertionFailure('E07 aw-skill-eval --help command list mismatch', evalHelpJson);
+    }
+
+    // E08a-E08b: aw-skill-eval cases validate on minimal suite AND real official repo trigger suite.
+    const validSuitePath = path.join(sandbox.root, 'minimal-suite.json');
+    writeJson(validSuitePath, {
+      schemaVersion: 'aw.eval-suite.v1',
+      suite: { id: 'verify-suite' },
+      cases: [{ id: 'case-1', prompt: 'Check suite schema', checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }] }],
+    });
+    const validSuite = execNode('E08a-eval-cases-validate-minimal', evalBinEntry, [
+      'cases', 'validate', validSuitePath, '--json',
+    ], { expectedExit: 0 });
+    const validSuiteJson = JSON.parse(validSuite.res.stdout);
+    if (!Array.isArray(validSuiteJson.cases) || validSuiteJson.cases[0]?.caseKey !== 'verify-suite::case-1') {
+      throw new AssertionFailure('E08a aw-skill-eval cases validate minimal suite failed', validSuiteJson);
+    }
+    const repoSuitePath = path.join(ctx.repoRoot, 'plugins/browser-use/skills/browser-use/evals/trigger-cases.json');
+    if (fs.existsSync(repoSuitePath)) {
+      const repoSuite = execNode('E08b-eval-cases-validate-repo-suite', evalBinEntry, [
+        'cases', 'validate', repoSuitePath, '--json',
+      ], { expectedExit: 0 });
+      const repoSuiteJson = JSON.parse(repoSuite.res.stdout);
+      if (!Array.isArray(repoSuiteJson.cases) || repoSuiteJson.cases.length === 0) {
+        throw new AssertionFailure('E08b aw-skill-eval cases validate repo suite returned zero cases', repoSuiteJson);
+      }
+    }
+
+    // E09: aw-skill-eval cases validate rejects malformed suite with structured JSON error.
+    const invalidSuitePath = path.join(sandbox.root, 'invalid-suite.json');
+    writeJson(invalidSuitePath, { schemaVersion: 'aw.eval-suite.v1', suite: { id: 'bad' }, cases: [] });
+    const invalidSuite = execNode('E09-eval-cases-validate-invalid', evalBinEntry, [
+      'cases', 'validate', invalidSuitePath, '--json',
+    ], { expectedExit: 2 });
+    const invalidSuiteJson = JSON.parse(invalidSuite.res.stdout);
+    if (typeof invalidSuiteJson.code !== 'string' || typeof invalidSuiteJson.message !== 'string') {
+      throw new AssertionFailure('E09 invalid suite did not return structured JSON error', invalidSuiteJson);
+    }
+
+    // E10a-E10b: aw-skill-eval doctor & drivers inspect in empty-PATH isolated sandbox.
+    const emptyBin = path.join(sandbox.root, 'empty-bin');
+    fs.mkdirSync(emptyBin, { recursive: true });
+    const emptyPathEnv = { ...sandbox.env, PATH: emptyBin };
+    const evalDoctor = execNode('E10a-eval-bin-doctor-isolated', evalBinEntry, [
+      'doctor', '--json',
+    ], { cwd: sandbox.project, env: emptyPathEnv, expectedExit: 0 });
+    const evalDoctorJson = JSON.parse(evalDoctor.res.stdout);
+    const doctorDrivers = (evalDoctorJson.drivers ?? []).map((d) => d.driver);
+    if (doctorDrivers.join(',') !== 'codex,pi,claude,acp'
+      || !evalDoctorJson.drivers.every((d) => d.available === false)) {
+      throw new AssertionFailure('E10a aw-skill-eval doctor isolated drivers mismatch', evalDoctorJson);
+    }
+    const evalInspect = execNode('E10b-eval-bin-drivers-inspect', evalBinEntry, [
+      'drivers', 'inspect', 'acp/agy:fake', '--json',
+    ], { cwd: sandbox.project, env: emptyPathEnv, expectedExit: 0 });
+    const evalInspectJson = JSON.parse(evalInspect.res.stdout);
+    if ((evalInspectJson.drivers ?? []).length !== 1
+      || evalInspectJson.drivers[0].driver !== 'acp'
+      || evalInspectJson.drivers[0].available !== false) {
+      throw new AssertionFailure('E10b aw-skill-eval drivers inspect mismatch', evalInspectJson);
+    }
+
+    // E11: Unknown aw-skill-eval subcommand exits 2 with invalidArguments.
+    const evalBadCmd = execNode('E11-eval-bin-invalid-args', evalBinEntry, [
+      'nonexistent-subcommand', '--json',
+    ], { expectedExit: 2 });
+    const evalBadJson = JSON.parse(evalBadCmd.res.stdout);
+    if (evalBadJson.code !== 'invalidArguments') {
+      throw new AssertionFailure('E11 unknown aw-skill-eval subcommand did not return invalidArguments', evalBadJson);
+    }
+
+    const report = {
+      status: 'pass',
+      stepCount: steps.length,
+      steps,
+    };
+    writeJson(path.join(evidenceSubdir, 'eval-surface.json'), report);
+    return report;
+  } finally {
+    cleanupResult = cleanupIsolatedSandbox(sandbox, ctx.runId, ctx.opts.keepSandbox);
+    writeJson(path.join(evidenceSubdir, 'cleanup.json'), cleanupResult);
+  }
+}
+
 async function runDelivery(ctx) {
   const evidenceSubdir = path.join(ctx.evidenceDir, 'delivery');
   fs.mkdirSync(evidenceSubdir, { recursive: true });
@@ -5342,6 +6199,9 @@ async function main() {
     } else if (opts.command === 'web-feedback') {
       summary.sections.doctor = await runDoctor(ctx);
       summary.sections.webFeedback = await runWebFeedback(ctx);
+    } else if (opts.command === 'eval-surface') {
+      summary.sections.doctor = await runDoctor(ctx);
+      summary.sections.evalSurface = await runEvalSurface(ctx);
     } else if (opts.command === 'delivery') {
       summary.sections.doctor = await runDoctor(ctx);
       summary.sections.delivery = await runDelivery(ctx);
@@ -5351,6 +6211,7 @@ async function main() {
       summary.sections.commandPlugin = await runCommandPlugin(ctx);
       summary.sections.subagentV8 = await runSubagentV8(ctx);
       summary.sections.webFeedback = await runWebFeedback(ctx);
+      summary.sections.evalSurface = await runEvalSurface(ctx);
       summary.sections.delivery = await runDelivery(ctx);
     }
   } catch (err) {

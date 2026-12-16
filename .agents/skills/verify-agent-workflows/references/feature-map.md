@@ -6,14 +6,15 @@
 
 | 用户能力 | 定向命令（相对 Skill 根） | 场景文件 / 小节（相对 Skill 根） | 前置条件 | 最近实跑状态 |
 | --- | --- | --- | --- | --- |
-| 构建身份、能力契约与官方 staging Catalog | `node scripts/verify-aw.mjs doctor --ensure-build` | [1. 构建与身份自检](#1-构建与身份自检) | Node >=22、pnpm 10.33.0、已完成 `pnpm build` | 已实跑通过（`1dfe22e31`，macOS arm64，Node v24.14.1，CLI `0.1.0`，`generationId: 56a63e38-...` / `d4601e2e-...`） |
-| 作者工具、离线开发指南、CI 脚手架、本地开发源与目录同步 | `node scripts/verify-aw.mjs cli-lifecycle` | [2. 作者工具与本地目录闭环](#2-作者工具与本地目录闭环) | 仓库外 `realpath` 临时沙箱、隔离 `AW_HOME`/`HOME` | 已实跑通过（`1dfe22e31`，`cli-lifecycle` 68 步含 `dev guide` 8 主题、`S05b` 裸插件名目录提示、`S21a`–`S21d` 能力派生与负向校验、CI `init-ci`、`dev source activate/sync/deactivate` 与 TODO 有机负例全过） |
-| 宿主生命周期、Help 契约（含 `dev review --config` 自描述）、`plugin guide`、偏好重置、`generic` 宿主托管命令、确认门禁与所有权保护 | `node scripts/verify-aw.mjs cli-lifecycle` | [3. 隔离宿主生命周期偏好重置与所有权保护](#3-隔离宿主生命周期偏好重置与所有权保护) | 独立 `generic` target（离线无需宿主 CLI）、预埋 foreign 哨兵 | 已实跑通过（`1dfe22e31`，`S00`–`S21m` 共 68 步全过，含 `S20a`–`S20d` 裸帮助与已移除 `aw tui` 边界、`S21c2` `scope: "platform"` + `generic` 作者校验与 `S21c3` `agentOverrides.generic` 拒绝、`generic` 宿主 `common` 托管命令安装/同步/重建/共用 `config apply`、普通卸载保留包、`dev skill export --platform generic` `commandReferenceInvalid` 与 foreign 逐字节完好） |
-| 无宿主独立命令插件与托管命令运行面 | `node scripts/verify-aw.mjs command-plugin` | [4. 无宿主独立命令插件与托管命令运行面](#4-无宿主独立命令插件与托管命令运行面) | 仓库外隔离沙箱、空 `targets`（离线无需宿主 CLI） | 已实跑通过（`1dfe22e31`，C01–C14b 共 16 步全过） |
-| 统一静态门禁、Eval runtime-owner、角色边界、官方 Catalog 能力矩阵、跨插件 `runtimeExports`/`cacheable`/依赖闭环与 `dev review prepare`、打包/发布交付 smoke 门禁 | `node scripts/verify-aw.mjs delivery --gates <csv>` | [5. 构建与打包交付链路](#5-构建与打包交付链路) | 串行执行；POSIX 下 Vitest wrapper / `perf-gate` 需允许 `ps` 进程表查询；完整 11 门禁见 `references/extended-gates.md` | 部分已实跑通过（`1dfe22e31`，`static`、`cross-plugin-runtime`（`X01`–`X04` 含 `X03b2`/`X03b3` `dev review prepare` 契约）、`runtime-owner`、`role-boundary` 与 `shipped-catalog` 5 项门禁全过；其余 6 项重型门禁按需串行执行） |
-| 官方 `agent-subagent` 内建 ACP、`generic` 平台级外部子代理与离线导出降级、`modelProfiles`/强度上下限钳位/`--include-legacy`/静态 `efforts` 前检、独立命令 Adapter v8 联动、CLI 参数错误自愈、自省超时重探与 `config-suggestions` 契约/预算门禁、默认通信与 7 动词耐久运行面 | `node scripts/verify-aw.mjs subagent-v8` | [6. 官方子代理内建 ACP 与 Adapter v8 运行面](#6-官方子代理内建-acp-与-adapter-v8-运行面) | 仓库外隔离沙箱、零网络/零凭据；Part A 零宿主覆盖 `generic` 7 动词、路由画像/前检与离线降级，Part B 需本机 PATH 存在任一受支持原生宿主 CLI（缺则标 `verified-unreachable`） | 已实跑通过（`1dfe22e31`，macOS arm64，Node v24.14.1，`subagent-v8` 115 步全过：`partA=pass`（49 步含 `V06`–`V09d3` `generic` 外部子代理与离线导出降级，及 `V09e1a`–`V09e11` 全局 `modelProfiles`/钳位/`--include-legacy`/静态 `efforts` 前检与 `executor-model-profile`/`executor-effort` 配置建议）、`partB=pass:codex`（66 步含 `V25a`–`V25d` 跨平台 `send` `platformMismatch`）） |
-| 官方 `web-feedback` 跨平台 `generic` 托管命令、离线打包、MV3 扩展导出、回环接收器（`--serve` 免配对预览与 `receiver wait` 异步等待）与只读批次落盘 | `node scripts/verify-aw.mjs web-feedback` | [7. 官方 web-feedback generic 托管命令与批注运行面](#7-官方-web-feedback-generic-托管命令与批注运行面) | 仓库外隔离沙箱、零公网/零浏览器（仅本地 `127.0.0.1` 回环）；可选真实 Chromium 烟测见 `references/extended-gates.md` | 已实跑通过（`1dfe22e31`，macOS arm64：`web-feedback` `W01a`–`W09d` 45 步全过，含 `W07d1`–`W07i1` `--serve` 本地免配对预览与 `receiver wait` 异步唤醒；`browser-smoke.mjs` 本轮未重跑） |
-| 真实宿主原生资格、Windows Job 资格、真实 Chromium 烟测与实时外部后端联调 | 见 `references/extended-gates.md` | `references/extended-gates.md` | 精确外部客户端 binary、`agent-browser` + Chromium、真实凭据或真实 Windows x64/arm64 主机 | 未覆盖 / `verified-unreachable`（`1dfe22e31` 本轮未重跑 `browser-smoke.mjs`；Windows Job、精确版本原生客户端资格与在线付费 LLM 联调仍为 `verified-unreachable`） |
+| 构建身份、能力契约与官方 staging Catalog | `node scripts/verify-aw.mjs doctor --ensure-build` | [1. 构建与身份自检](#1-构建与身份自检) | Node >=22、pnpm 10.33.0、已完成 `pnpm build` | 已实跑通过（`578a1a664`，macOS arm64，Node v24.14.1，CLI `0.1.0`，15 项 `REQUIRED_OUTPUTS`） |
+| 作者工具、离线开发指南、CI 脚手架、本地开发源与目录同步 | `node scripts/verify-aw.mjs cli-lifecycle` | [2. 作者工具与本地目录闭环](#2-作者工具与本地目录闭环) | 仓库外 `realpath` 临时沙箱、隔离 `AW_HOME`/`HOME` | 已实跑通过（`578a1a664`，`cli-lifecycle` 68 步含 `dev guide` 8 主题、`S05b` 裸插件名目录提示、`S21a`–`S21d` 能力派生与负向校验、CI `init-ci`、`dev source activate/sync/deactivate` 与 TODO 有机负例全过） |
+| 宿主生命周期、Help 契约（含 `dev review --config` 自描述）、`plugin guide`、偏好重置、`generic` 宿主托管命令、确认门禁与所有权保护 | `node scripts/verify-aw.mjs cli-lifecycle` | [3. 隔离宿主生命周期偏好重置与所有权保护](#3-隔离宿主生命周期偏好重置与所有权保护) | 独立 `generic` target（离线无需宿主 CLI）、预埋 foreign 哨兵 | 已实跑通过（`578a1a664`，`S00`–`S21m` 共 68 步全过，含 `S20a`–`S20d` 裸帮助与已移除 `aw tui` 边界、`S21c2` `scope: "platform"` + `generic` 作者校验与 `S21c3` `agentOverrides.generic` 拒绝、`generic` 宿主 `common` 托管命令安装/同步/重建/共用 `config apply`、普通卸载保留包、`dev skill export --platform generic` `commandReferenceInvalid` 与 foreign 逐字节完好） |
+| 无宿主独立命令插件与托管命令运行面 | `node scripts/verify-aw.mjs command-plugin` | [4. 无宿主独立命令插件与托管命令运行面](#4-无宿主独立命令插件与托管命令运行面) | 仓库外隔离沙箱、空 `targets`（离线无需宿主 CLI） | 已实跑通过（`578a1a664`，C01–C14b 共 16 步全过） |
+| 统一静态门禁、Eval runtime-owner、角色边界、官方 Catalog 能力矩阵、跨插件 `runtimeExports`/`cacheable`/依赖闭环与 `dev review prepare`、打包/发布交付 smoke 门禁 | `node scripts/verify-aw.mjs delivery --gates <csv>` | [5. 构建与打包交付链路](#5-构建与打包交付链路) | 串行执行；POSIX 下 Vitest wrapper / `perf-gate` 需允许 `ps` 进程表查询；完整 11 门禁见 `references/extended-gates.md` | 部分已实跑通过（`578a1a664`，`static`、`dist`、`runtime-owner`、`role-boundary`、`shipped-catalog` 与 `cross-plugin-runtime` 6 项核心门禁全过；其余 5 项重型门禁按需串行执行） |
+| 官方 `agent-subagent` 内建 ACP / 内建 Pi / Codex `codexServiceTier` 与脱敏诊断、`generic` 平台级外部子代理与离线导出降级、`modelProfiles`/强度上下限钳位/`--include-legacy`/静态 `efforts` 前检、独立命令 Adapter v8 联动、CLI 参数错误自愈、自省超时重探与 `config-suggestions` 契约/预算门禁、默认通信与 7 动词耐久运行面 | `node scripts/verify-aw.mjs subagent-v8` | [6. 官方子代理内建 ACP 与 Adapter v8 运行面](#6-官方子代理内建-acp-与-adapter-v8-运行面) | 仓库外隔离沙箱、零网络/零凭据；Part A 零宿主覆盖内建 ACP/Pi/Codex 协议、`generic` 7 动词、路由画像/前检与离线降级，Part B 需本机 PATH 存在任一受支持原生宿主 CLI（缺则标 `verified-unreachable`） | 已实跑通过（`578a1a664`，macOS arm64，Node v24.14.1，`subagent-v8` 122 步全过：`partA=pass`（56 步含 `V04b`/`V05d`–`V05j` 内建 Pi 与 Codex `codexServiceTier`/脱敏失败诊断、`V06`–`V09d3` `generic` 外部子代理与离线导出降级，及 `V09e1a`–`V09e11` 全局 `modelProfiles`/钳位/`--include-legacy`/静态 `efforts` 前检与 `executor-model-profile`/`executor-effort` 配置建议）、`partB=pass:codex`（66 步含 `V25a`–`V25d` 跨平台 `send` `platformMismatch`）） |
+| 官方 `web-feedback` 跨平台 `generic` 托管命令、离线打包、MV3 扩展导出、回环接收器（`--serve` 免配对预览与 `receiver wait` 异步等待）与只读批次落盘 | `node scripts/verify-aw.mjs web-feedback` | [7. 官方 web-feedback generic 托管命令与批注运行面](#7-官方-web-feedback-generic-托管命令与批注运行面) | 仓库外隔离沙箱、零公网/零浏览器（仅本地 `127.0.0.1` 回环）；可选真实 Chromium 烟测见 `references/extended-gates.md` | 已实跑通过（`578a1a664`，macOS arm64：`web-feedback` `W01a`–`W09d` 45 步全过，含 `W07d1`–`W07i1` `--serve` 本地免配对预览与 `receiver wait` 异步唤醒；`browser-smoke.mjs` 本轮未重跑） |
+| Skill Eval 物化（`aw dev eval materialize`）与独立 `aw-skill-eval` CLI 运行面 | `node scripts/verify-aw.mjs eval-surface` | [8. Skill Eval 物化与独立 aw-skill-eval CLI 运行面](#8-skill-eval-物化与独立-aw-skill-eval-cli-运行面) | 仓库外隔离沙箱、零网络/零付费模型调用、空 `PATH` 隔离 | 已实跑通过（`578a1a664`，macOS arm64：`eval-surface` `E01`–`E11` 共 15 步全过，覆盖 `static`/`executable-aw-home`/`--ablate-skill`、敏感配置与已存在 `--out` 阻断，及独立 `aw-skill-eval` `--help`/`cases validate`/`doctor`/`drivers inspect`/`invalidArguments`） |
+| 真实宿主原生资格、Windows Job 资格、真实 Chromium 烟测与实时外部后端联调 | 见 `references/extended-gates.md` | `references/extended-gates.md` | 精确外部客户端 binary、`agent-browser` + Chromium、真实凭据或真实 Windows x64/arm64 主机 | 未覆盖 / `verified-unreachable`（`578a1a664` 本轮未重跑 `browser-smoke.mjs`；Windows Job、精确版本原生客户端资格与在线付费 LLM 联调仍为 `verified-unreachable`） |
 
 ---
 
@@ -24,7 +25,7 @@
 
 ### Sub-features
 
-- 校验 10 项必需构建产物完整存在且与工作区输入/输出摘要一致。
+- 校验 15 项必需构建产物完整存在且与工作区输入/输出摘要一致（覆盖 `process-runtime`、`plugin-core`、`agent-skill-eval`、`cli` 及官方 Catalog staging 产物）。
 - 校验 `self describe --json` 严格 schema 2 外壳与核心能力声明（`aw.cli-output.v2`、`aw.plugin-recovery.v3`）。
 - 校验官方 `<repo>/packages/cli/plugins-dist` 满足 Catalog schema 7 校验。
 - 只读披露 `PATH` 中全局 `aw` 与本地构建 CLI 的差异（绝不执行全局 `aw` 作为被测对象）。
@@ -36,14 +37,15 @@
 ### Driving it with `verify-aw.mjs`
 
 - **驱动步骤**：`node scripts/verify-aw.mjs doctor --ensure-build --format text`。
-- **可观察通过终态**：退出码 `0`；10 项 `REQUIRED_OUTPUTS` 有效；`.release/cache/build-stamp.json` 的 `inputDigest`/`outputDigest`/`cliPackageDigest` 与工作区匹配；`self describe --json` 返回 `schemaVersion: 2`、`command: "self.describe"`、`status: "success"` 且含 `aw.cli-output.v2` 与 `aw.plugin-recovery.v3`；`dev catalog validate packages/cli/plugins-dist --json` 返回 `status: "success"`。
+- **可观察通过终态**：退出码 `0`；15 项 `REQUIRED_OUTPUTS` 有效；`.release/cache/build-stamp.json` 的 `inputDigest`/`outputDigest`/`cliPackageDigest` 与工作区匹配；`self describe --json` 返回 `schemaVersion: 2`、`command: "self.describe"`、`status: "success"` 且含 `aw.cli-output.v2` 与 `aw.plugin-recovery.v3`；`dev catalog validate packages/cli/plugins-dist --json` 返回 `status: "success"`。
 - **证据采集**：`<evidence-dir>/doctor/doctor.json`、`self-describe.stdout.json`、`official-catalog-validate.stdout.json` 及 `summary.json`。
 - **安全负例**：传 `--cli-entry /nonexistent/index.js` 报 `blocked`（退出码 `3`）；传移除必需能力 ID 的临时脚本垫片报 `fail`（退出码 `1`）。
 
 ### Gotchas
 
 - 源码修改后未重跑 `pnpm build` 时 `doctor` 必须以退出码 `3` 阻塞，绝不能以 `--version` 相同推断 `dist` 新鲜。
-- `PATH` 中的全局 `aw` 往往是已发布 beta 版本，切勿直接运行裸 `aw`。
+- `PATH` 中的全局 `aw` 往往是已发布 beta 版本，切勿直接运行裸 `aw`（需要手动运行本仓 CLI 时使用 `pnpm aw` / `pnpm -s aw` 或 `node packages/cli/dist/index.js`）。
+- 拉取新增 workspace 子包（如 `packages/process-runtime`）的提交后，若对应子包缺少 `node_modules` 导致 `pnpm build` 报 `TS2688: Cannot find type definition file for 'node'`，先运行 `pnpm install --frozen-lockfile --offline`（不改源码）补齐 workspace 依赖再执行 `doctor --ensure-build`。
 
 ---
 
@@ -161,9 +163,9 @@
 
 ### Sub-features
 
-- `static`（统一免构建仓库静态门禁 `pnpm run check:static`：聚合 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`、`check:orphan-src` 与 `check:repo-skills`，覆盖 `.agents/skills/*` 且与 Linux unit CI 同步）、`dist`（正式构建 + Eval/Core/CLI dist 契约 + build smoke + `browser-use` Eval 契约）、`runtime-owner`（`aw-skill-eval-runner` / `aw-skill-eval` 公共命令面与反符号链接边界）、`role-boundary`（`spawn-subagent` 角色边界公共契约，与 Linux Node 24 integration CI 同源）与 `shipped-catalog`（官方 `packages/cli/plugins-dist` 8 平台能力矩阵与 `agent-subagent` v8 投影资格）。
+- `static`（统一免构建仓库静态门禁 `pnpm run check:static`：聚合 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`、`check:orphan-src` 与 `check:repo-skills`，覆盖 `.agents/skills/*` 且与 Linux unit CI 同步）、`dist`（正式构建 + Eval/Core/CLI dist 契约 + build smoke + `browser-use` Eval 契约）、`runtime-owner`（`aw-skill-eval-runner` 物化 Skill 闭包、`@lesliechan721/agent-skill-eval` 最低版本、反符号链接边界与 `aw dev eval materialize`/`aw-skill-eval` 6 子命令公开文档契约）、`role-boundary`（`spawn-subagent` 角色边界公共契约，与 Linux Node 24 integration CI 同源）与 `shipped-catalog`（官方 `packages/cli/plugins-dist` 8 平台能力矩阵与 `agent-subagent` v8 投影资格）。
 - `cross-plugin-runtime`（`X01`–`X04` 隔离内建门禁）：脱离 provider（`dev-workflow`）单装 consumer（`agent-skill-toolkit`）验证普通文件 SHA-256 与删除确认/重装；孤立构建副本实跑生产 `inspectBuildCache` 验证仅改 provider 源字节使 `cacheable: true` 输入摘要失效（恢复原字节重命中）；缺失源导出同时拒绝 `dev catalog build` 与 `dev review prepare` 且零产出，修复导出后重试落盘 v1（同步校验 `data.sourceBindingPath` 与 `data.skills[].skill/state/finalPath/evidencePath`，及向已存在 `--out` 目录调用 `dev review prepare` 以退出码 `2` `unsafeOutput` 拒绝）、仅改源字节再物化 v2；以及安装 `dev-workflow` 自动拉齐 `agent-skill-toolkit` → `agent-content-toolkit` 依赖闭环、无 `--yes` 阻断、单根卸载清理全部孤儿且保留 foreign 哨兵、显式声明 `agent-skill-toolkit` 独立根后移除 `dev-workflow` 仍逐字节保留 `agent-skill-toolkit` 与共享 `agent-content-toolkit`（`plugin status` `allSatisfied: true`）并最终清净收尾。
-- `pack`（CLI tarball 隔离依赖闭包）、`authoring`（外部全新 Workspace v1 全链路）、`plugin-scripts`（插件脚本 staging 闭包）、`publish-catalog`（本地裸 Git 远端发布/拉取与 CI-First 消费）与 `perf-gate`（进程生命周期 + 13 项跨作用域/冷启动预算 + fast unit 墙钟门禁）。
+- `pack`（3 包 tarball `aw`/`agent-skill-eval`/`aw-plugin-core` 内容、零 `aw`→`agent-skill-eval` 运行时依赖与隔离依赖闭包）、`authoring`（外部全新 Workspace v1 全链路）、`plugin-scripts`（插件脚本 staging 闭包）、`publish-catalog`（本地裸 Git 远端发布/拉取与 CI-First 消费）与 `perf-gate`（进程生命周期 + 13 项跨作用域/冷启动预算 + fast unit 墙钟门禁）。
 
 ### How to get to it (user POV)
 
@@ -186,13 +188,14 @@
 
 ## 6. 官方子代理内建 ACP 与 Adapter v8 运行面
 
-- **契约来源**：`<repo>/plugins/agent-subagent/docs/protocol.md`、`<repo>/plugins/agent-subagent/docs/runtime.md`、`<repo>/plugins/agent-subagent/docs/acp.md`、`<repo>/plugins/agent-subagent/docs/agent-guide.md`、`<repo>/docs/reference/managed-commands.md`
-- **维护触发**：`aw.subagent-adapter.v8` JSONL 帧契约、`agent-subagent` 全局 `modelProfiles`（具体度按字段叠加）与候选/画像 `minEffort`/`maxEffort` 统一强度上下限（两步钳位与 `introspectionEffortBoundsClamped` 诊断）、`merge` 在线能力优先与旧代折叠（`--include-legacy`）、单值 `"none"`/`"unknown"` 文本消歧、`run` 对权威静态 `efforts`（`modelsPolicy: "override"`、ACP `acpInspectMode: "static"` 或显式空 `efforts: []`）的 `reasoningEffortUnsupported`（退出码 `2`）fail-closed 前检、`config-suggestions`（`executor-model-profile`/`executor-effort` 及单次预算门禁）、7 动词（`run`/`wait`/`read`/`stop`/`list`/`send`/`inspect`）参数/CLI 参数错误自愈（单行紧凑 `Usage`、解析期未知选项唯一近邻提示 `Did you mean ...?` 及跨子命令仅词元匹配）/可重复 `--instructions-file`/默认通信/`--no-interactive`/`awaitingParent` 自动唤醒/极简回执与导出保内联/退出码、`inspect` 头部公共强度折叠、15s 单次自省超时自动重探一次 / 30s 总预算 2 次封顶 / 取消不重试、`~/.aw-subagent` 耐久分文件存储布局（`binding.json`/`draft.md`/`answer.md`/`final.json`/`recovery.json`/`recovered.md`/`events/`）、`subagentRetentionHours` 默认值（`72`）、双权限切分（`subagent-read`/`subagent-control`）、本机 `generic` 外部子代理与 `skill.managed-commands` 离线降级或内建 `acp` 9 预设与 `adapter: "plugin"` 联动变更。
+- **契约来源**：`<repo>/plugins/agent-subagent/docs/protocol.md`、`<repo>/plugins/agent-subagent/docs/runtime.md`、`<repo>/plugins/agent-subagent/docs/acp.md`、`<repo>/plugins/agent-subagent/docs/pi.md`、`<repo>/plugins/agent-subagent/docs/codex.md`、`<repo>/plugins/agent-subagent/docs/configuration.md`、`<repo>/plugins/agent-subagent/docs/agent-guide.md`、`<repo>/docs/reference/managed-commands.md`
+- **维护触发**：`aw.subagent-adapter.v8` JSONL 帧契约、内建 `adapter: "pi"`（`pi-v8.mjs` / `pi-arguments.mjs` / `pi-communication-extension.mjs` 的无 `permissionMode` schema、可见文本过滤、发提示前思考档位实态核对、扩展桥双向通信与按 `binding.turnId` 零费用只读离线回拉）、Codex `codexServiceTier`（4 预设 + 自定义、`config.service_tier` 透传、与 `-c service_tier` 冲突阻断）及 Codex `turn.error` / JSON-RPC 凭据脱敏失败诊断、`agent-subagent` 全局 `modelProfiles`（具体度按字段叠加）与候选/画像 `minEffort`/`maxEffort` 统一强度上下限（两步钳位与 `introspectionEffortBoundsClamped` 诊断）、`merge` 在线能力优先与旧代折叠（`--include-legacy`）、单值 `"none"`/`"unknown"` 文本消歧、`run` 对权威静态 `efforts`（`modelsPolicy: "override"`、ACP `acpInspectMode: "static"` 或显式空 `efforts: []`）的 `reasoningEffortUnsupported`（退出码 `2`）fail-closed 前检、`config-suggestions`（`executor-model-profile`/`executor-effort` 及单次预算门禁）、7 动词（`run`/`wait`/`read`/`stop`/`list`/`send`/`inspect`）参数/CLI 参数错误自愈（单行紧凑 `Usage`、解析期未知选项唯一近邻提示 `Did you mean ...?` 及跨子命令仅词元匹配）/可重复 `--instructions-file`/默认通信/`--no-interactive`/`awaitingParent` 自动唤醒/极简回执与导出保内联/退出码、`inspect` 头部公共强度折叠、15s 单次自省超时自动重探一次 / 30s 总预算 2 次封顶 / 取消不重试、`~/.aw-subagent` 耐久分文件存储布局（`binding.json`/`draft.md`/`answer.md`/`final.json`/`recovery.json`/`recovered.md`/`events/`）、`subagentRetentionHours` 默认值（`72`）、双权限切分（`subagent-read`/`subagent-control`）、本机 `generic` 外部子代理与 `skill.managed-commands` 离线降级或内建 `acp` 9 预设与 `adapter: "plugin"` 联动变更。
 
 ### Sub-features
 
 - **Part A（零宿主 CLI 恒可离线运行）**：
   - 核验官方 `staged/agent-subagent` 制品摘要、内建 `commands/scripts/adapters/acp-v8.mjs` 入口与全部 9 个 `acpPreset` 预设（`agy`/`opencode`/`copilot`/`grok`/`gemini`/`kimi`/`qwen`/`kiro`/`custom`），并直接驱动真实内建 ACP Adapter v8 JSONL 协议（`introspect` 模型探测、`start` `binding → ready → draft → answer → closing → result` 且不泄露 `agent_thought_chunk`、`recover` 返回 `recoveryUnsupported`）。
+  - **内建 `adapter: "pi"` 与 Codex `codexServiceTier`/脱敏失败诊断离线协议验证（`V04b`、`V05d`–`V05j`）**：核验 staged `agent-subagent` 打包 `pi-v8.mjs`/`pi-arguments.mjs`/`pi-communication-extension.mjs`/`codex-v8.mjs`，`pi` schema 省略 `permissionMode`，`codex` schema 暴露 `codexServiceTier` 4 预设（`default`/`fast`/`flex`/`ultrafast`）；经跨 OS 离线 `pi` 响应器直驱 staged `pi-v8.mjs` 验证 `start` 完整帧序列（`sessionId`/`turnId` 绑定、过滤 `thinking_delta`/`thinking` 零泄露、`answer` 可见正文与 `completed` 终态）、不支持思考档位发提示前 fail-closed 报 `reasoningEffortUnsupported`（`generationStarted: false`、零 `prompt` 提交）、按 `binding.turnId` 精确回拉 `recovered` 可见正文，以及 `--no-session` 显式报 `recoveryUnsupported`；经跨 OS 离线 `codex` app-server 响应器直驱 staged `codex-v8.mjs` 验证 `codex.serviceTier: "fast"` 仅写入 `thread/start.params.config.service_tier`（无顶层 `serviceTier`）、与 `-c service_tier="flex"` 并用时启动前报 `adapterArgumentConflict`（零启动后端），以及 `turn.error` 保留安全错误标签与附加细节同时脱敏 Bearer/环境凭据。
   - 官方 `staged/agent-subagent` 在本机 `--target generic` 下的平台级托管命令与全生命周期验证（`V06a`–`V09d3`）：零配置安装折叠为纯原生 Skill 且物化 `.aw/runtime-config/generic.json`、`command show staged/agent-subagent --json` 报告 `runtimeConfigPlatforms` 含 `generic`、跳过结构化权限投影、`subagentRetentionHours` 默认 `72` 与 `plugin guide` 核验；安装独立 `kind: "command"` Adapter v8 探针（`probe-local/probe-v8-adapter`）；通过 `--platform generic` 配置 `subagentCommands` 与 `native` 静态模型规则（含 `reason`）并应用，验证 `spawn-subagent` 参考文件（`executor-selection.md` / `external-execution.md` / `communication.md`）展开 `aw command run staged/agent-subagent/generic --`（零 `{{aw.command}}`、零 `agents/openai.yaml`）、`SKILL.md` 渲染 `native` 静态规则、`subagentRetentionHours` 单独修改刷新快照并生成新 `revision`；通过 `aw command run staged/agent-subagent/generic --` 实跑全部 7 动词（`inspect`/`run`/`wait`/`send`/`read`/`stop`/`list`）并核对磁盘 `owner.json` 与 `current.json` 记录 `installedIdentity.platform === "generic"`；同沙箱安装 `staged/agent-explore --target generic` 验证候选池（含 `minEffort`/`maxEffort`）完整保留外部执行器与 `scope: strict`；在已配外部执行器下执行离线 `aw dev skill export --platform generic` 验证 `staged/agent-subagent` 与 `staged/agent-explore` 退出 `0`、零 `{{aw.command}}`、保留 `native` 规则、剥离外部项（受损 `strict` 池降级 `prefer`），同时 `staged/web-feedback` 仍以 `commandReferenceInvalid` 非零失败且零落盘。
   - **全局 `modelProfiles`、统一强度上下限钳位、自省路由矩阵、静态 `efforts` 前检与 `config-suggestions` 新 provider（`V09e1a`–`V09e11`）**：配置通配（`matrix-*`）与精确（`matrix-alpha`）全局 `modelProfiles` 并验证投影到 `spawn-subagent` 的 `executor-selection.md`；驱动 `routing-matrix` 探针核验 `inspect --json` 与文本输出的按具体度逐字段叠加、`balanced` 两步钳位（`effort_bounds=medium..high`、`tier_efforts` 钳位至 `medium..high` 及越界钳位警告 `introspectionEffortBoundsClamped`）、`merge` 在线菜单优先于静态回退、默认旧代折叠（`legacy_models: matrix-legacy`）与 `--include-legacy` 展开（及 `--all --include-legacy` 退 `2` `argumentsInvalid`）、单值字面强度 `[efforts="none"]`/`[efforts="unknown"]` 与状态标签 `[efforts=none]`/`[efforts=unknown]` 消歧；实测 `run` 对 `modelsPolicy: "override"`、ACP `acpInspectMode: "static"` 及 `merge` 显式空 `efforts: []` 拒绝越界 `--reasoning-effort`（`reasoningEffortUnsupported` 退出码 `2`），同时放行合法静态强度与 `merge` 非空回退外的在线强度；并直接驱动 staged `<repo>/plugins/agent-subagent/scripts/config-suggestions.mjs` 验证 `executor-model-profile`（`unset`/`set`/嵌套强度 `children`/`recommendedHints`）与 `executor-effort` 标量菜单。
 - **Part B（本机存在任一受支持原生宿主 CLI 时零凭据离线运行；缺宿主 CLI 时如实记 `verified-unreachable`）**：
@@ -207,8 +210,8 @@
 
 - **驱动步骤**：`node scripts/verify-aw.mjs subagent-v8 --format text`（强制指定原生宿主用 `--native-target <platform>`；无原生宿主 CLI 时要求以退出码 `3` 阻塞而非标 `verified-unreachable` 时加 `--require-native-host`）。
 - **可观察通过终态**：
-  - `V01`–`V09e11`（Part A，49 条记录步骤 + `V04` 内联 9 预设断言，无 `V03`）：`staged/agent-subagent` 制品与 9 个内建 ACP 预设完整且 `introspect`/`start`/`recover` 帧契约通过；`staged/agent-subagent` 本机 `--target generic` 平台级命令快照、配置覆盖、`native` 静态规则、`subagentRetentionHours` 新 revision 刷新、`aw command run staged/agent-subagent/generic --` 7 动词耐久运行（`installedIdentity.platform === "generic"`）、`staged/agent-explore` 候选池对称与离线 `dev skill export` 纯原生降级 / `web-feedback` `commandReferenceInvalid` 拒绝，以及 `V09e1a`–`V09e11` 全局 `modelProfiles` 具体度叠加与两步钳位、`merge` 在线优先、旧代折叠/`--include-legacy`、`"none"`/`"unknown"` 文本消歧、`run` 权威静态 `efforts` 前检与 `config-suggestions` `executor-model-profile`/`executor-effort` 全部通过。
-  - `V10`–`V25d`（Part B，66 条记录步骤，总 115 步）：真实原生平台 `agent-subagent` 安装与双平台快照共存（`codex`/`claude` 双权限切分完整）、已移除 `start`/`message` 路由报 `commandRouteNotFound`（退出码 `2`）、`inspect` 15s 重探/30s 2 次封顶/SIGTERM 取消不重试与 `config-suggestions` 预算门禁（`V14e`–`V14h3`）、CLI 参数错误自愈（`V15a`/`V15c`/`V15d1`/`V15d2`）、7 动词、可重复 `--instructions-file`、默认通信/遇阻唤醒/极简回执/导出保内联/头部折叠/恢复幂等/续跑/内建 ACP 联动、ACP v2 第二轮掉线磁盘终态与首轮镜像保留，以及原生平台向 `generic` 运行任务 `send` 报 `platformMismatch`（`V25a`–`V25d`）全部通过；无原生宿主 CLI 时 `partB.status === "verified-unreachable"` 且不伪造宿主。
+  - `V01`–`V09e11`（Part A，56 条记录步骤 + `V04`/`V04b` 内联断言，无 `V03`）：`staged/agent-subagent` 制品、9 个内建 ACP 预设、内建 Pi 无 `permissionMode` schema 与 Codex `codexServiceTier` 4 预设完整，ACP（`V05a`–`V05c`）、Pi（`V05d`–`V05g`）与 Codex `codexServiceTier`/冲突/脱敏失败诊断（`V05h`–`V05j`）协议帧契约全过；`staged/agent-subagent` 本机 `--target generic` 平台级命令快照、配置覆盖、`native` 静态规则、`subagentRetentionHours` 新 revision 刷新、`aw command run staged/agent-subagent/generic --` 7 动词耐久运行（`installedIdentity.platform === "generic"`）、`staged/agent-explore` 候选池对称与离线 `dev skill export` 纯原生降级 / `web-feedback` `commandReferenceInvalid` 拒绝，以及 `V09e1a`–`V09e11` 全局 `modelProfiles` 具体度叠加与两步钳位、`merge` 在线优先、旧代折叠/`--include-legacy`、`"none"`/`"unknown"` 文本消歧、`run` 权威静态 `efforts` 前检与 `config-suggestions` `executor-model-profile`/`executor-effort` 全部通过。
+  - `V10`–`V25d`（Part B，66 条记录步骤，总 122 步）：真实原生平台 `agent-subagent` 安装与双平台快照共存（`codex`/`claude` 双权限切分完整）、已移除 `start`/`message` 路由报 `commandRouteNotFound`（退出码 `2`）、`inspect` 15s 重探/30s 2 次封顶/SIGTERM 取消不重试与 `config-suggestions` 预算门禁（`V14e`–`V14h3`）、CLI 参数错误自愈（`V15a`/`V15c`/`V15d1`/`V15d2`）、7 动词、可重复 `--instructions-file`、默认通信/遇阻唤醒/极简回执/导出保内联/头部折叠/恢复幂等/续跑/内建 ACP 联动、ACP v2 第二轮掉线磁盘终态与首轮镜像保留，以及原生平台向 `generic` 运行任务 `send` 报 `platformMismatch`（`V25a`–`V25d`）全部通过；无原生宿主 CLI 时 `partB.status === "verified-unreachable"` 且不伪造宿主。
 - **证据采集**：`<evidence-dir>/subagent-v8/V01-*.log` 至 `V25d-*.log`、`subagent-v8.json` 与 `summary.json`。
 - **安全负例**：通过 `--cli-entry` 临时故障垫片在 `V09e6` 放行 `override` 静态强度越界（退出码 `0`）、`V20b` 篡改 `recovered.md` 字节、`V18e` 放行中间字节偏移（退出码 `0`）或在 `V24f` 破坏首轮外部镜像 `acp-drop-turn1-mirror.md`，`verify-aw.mjs subagent-v8` 必须以退出码 `1` 报红并保留失败证据。
 
@@ -252,3 +255,33 @@
 
 - `web-feedback` 落盘的 `batches/batch-NNN.json` 与 `batch-NNN.md` 均以只读权限（`0444`）写入防误覆写；负例篡改脚本或人工清理测试夹具时需注意权限位。
 - 本子命令覆盖真实安装的 CLI 托管命令与 `127.0.0.1` 回环协议，**不启动浏览器验证 DOM 浮层/Shadow DOM/CSP/拖拽/窄屏布局**；改动 `overlay.js`、MV3 扩展 UI 或 `pack.mjs` 前端壳时，须另跑 `<repo>/plugins/web-feedback/scripts/browser-smoke.mjs`（需本机安装 `agent-browser` 与 Chromium，详见 `references/extended-gates.md`）。
+
+---
+
+## 8. Skill Eval 物化与独立 `aw-skill-eval` CLI 运行面
+
+- **契约来源**：`<repo>/docs/reference/review-and-eval.md`、`<repo>/docs/maintainers/architecture/review-eval.md`、`<repo>/packages/cli/src/commands/skill-eval.ts`、`<repo>/packages/agent-skill-eval/src/bin.ts`
+- **维护触发**：`aw dev eval materialize`（`aw.eval-materialize.v1`、`--runtime-mode`、`--ablate-skill`、敏感配置与 `--out` 安全边界）或独立 `aw-skill-eval` CLI（6 个子命令、`aw.eval-suite.v1` schema、`doctor` / `drivers inspect` 隔离输出与退出码）变更。
+
+### Sub-features
+
+- `aw dev eval materialize` 公共契约（`--help --json` 选项清单、隔离 Catalog Workspace 的 `static` 模板物化与 `materializationDigest`、磁盘 `SKILL.md` 存在性校验）。
+- `executable-aw-home` 运行模板与 `--ablate-skill` 物理消融：验证目标 Skill 从全部投影彻底删除（磁盘扫描零 `SKILL.md` 残留），同时从复制出的隔离 `AW_HOME` 模板直接经 `aw command run <selector> -- echo-mode` 运行已配置托管命令。
+- 写前安全拦截：含 `sensitive: true` 覆盖的 `--config` 以退出码 `3`（`blocked`、`sensitiveConfigRejected`）阻断且零输出目录创建；指向已存在 `--out` 目录以退出码 `2`（`failed`、`invalidArguments`）拒绝且不破坏原模板。
+- 独立 `aw-skill-eval` CLI（`<repo>/packages/agent-skill-eval/dist/bin.js`）：`--help` 列出全部 6 个子命令（`cases validate`、`drivers inspect`、`doctor`、`run`、`regrade`、`report`）、`cases validate --json` 校验最小 `aw.eval-suite.v1` 用例集与官方真实套件（`<repo>/plugins/browser-use/skills/browser-use/evals/trigger-cases.json`）、非法套件返回退出码 `2` 与结构化 `{ code, message }`、空 `PATH` 隔离沙箱下 `doctor --json` 返回 4 驱动（`codex`/`pi`/`claude`/`acp` 均 `available: false`）与 `drivers inspect acp/agy:fake --json` 返回单驱动，以及未知子命令返回退出码 `2`（`invalidArguments`）。
+
+### How to get to it (user POV)
+
+- 作者或评测维护者在隔离工作区通过 `aw dev eval materialize` 生成静态或带可执行托管命令的评测模板（按需消融指定 Skill），再通过平级独立的 `aw-skill-eval` CLI 校验用例集并检查本机驱动隔离状态（零 `aw` → `agent-skill-eval` 运行时依赖）。
+
+### Driving it with `verify-aw.mjs eval-surface`
+
+- **驱动步骤**：`node scripts/verify-aw.mjs eval-surface --format text`（零公网、零付费模型调用、空 `PATH` 隔离驱动探针）。
+- **可观察通过终态**：`E01`–`E11` 共 15 步全过；`static` 模板磁盘存在 `SKILL.md`、`executable-aw-home` + `--ablate-skill` 磁盘零 `SKILL.md` 残留且复制模板经 `aw command run` 输出 `{"mode":"eval-isolated-v1"}`、敏感配置零产出、已存在 `--out` 保持原模板完好、`aw-skill-eval` 6 子命令/套件校验/空 `PATH` `doctor` 与 `drivers inspect`/非法参数退出码 `2` 全部符合契约；清理后 `evidencePersistedAfterCleanup: true`。
+- **证据采集**：`<evidence-dir>/eval-surface/E01-*.log` 至 `E11-*.log`、`eval-surface.json` 与 `summary.json`。
+- **安全负例**：通过 `--cli-entry` 临时故障垫片在 `E05` 放行含 `sensitive: true` 的 `--config`（伪造退出码 `0` 与 `status: "success"`），`verify-aw.mjs eval-surface` 必须以退出码 `1` 报红并保留失败证据。
+
+### Gotchas
+
+- `aw dev eval materialize --out` 必须是不存在的新目录且不能位于 `workspaceRoot`、`cwd`、`AW_HOME` 或任何平台配置目录之内，否则启动前以 `invalidArguments` 拒绝。
+- 本子命令覆盖离线模板物化、套件校验与驱动自检契约，**不驱动真实在线模型执行 `aw-skill-eval run` / `regrade` 评测轮次**；包级发布闭包与 `aw-skill-eval-runner` 契约见 `delivery --gates dist,runtime-owner,pack`。
