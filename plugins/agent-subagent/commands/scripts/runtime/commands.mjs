@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { atomicJson, readJson, readUtf8Slice, validateOutputFilePreflight, writeExclusiveText } from './files.mjs';
 import { LIMITS, fail, safeError, identifier, redact } from './contracts.mjs';
 import { safeSpawn } from './platform.mjs';
-import { processTable, stopOwnedTree } from './processes.mjs';
+import { OBSERVATION_FAILURE_LIMIT, processTable, stopOwnedTree } from './processes.mjs';
 import { createRun, createExecution, publishRun, removeExecution, openRun, openRuns, observeRun, recordFiles, readRecord,
   latestEventSequence, readEvents, readSnapshot, listRuns, readExecutionAnswer, readExecutionBinding, readExecutionRecovery, saveRecovery,
   classifyVanishedFileError, workerAlive, confirmedTreeStopped, expired, checkExpiry, removeScratch, terminal, delay } from './store.mjs';
@@ -217,10 +217,11 @@ async function reportAwaitingParent(run, snapshot, data) {
 export async function waitRuns(context, request) {
   const until = Date.now() + request.timeoutMs;
   const mode = request.mode ?? 'any';
+  const observationFailures = new Map();
   for (;;) {
     context.table = undefined;
     const opened = await openRuns(context, request.runs);
-    let settled = 0, errors = 0, hasEvents = false, awaitingParent = false;
+    let settled = 0, failed = false, hasEvents = false, awaitingParent = false;
     const runs = [];
     const presentation = { runs: new Map() };
     for (const handle of request.runs) {
@@ -228,6 +229,7 @@ export async function waitRuns(context, request) {
         const { run, error } = opened.get(handle);
         if (error) throw error;
         const current = await observeRun(context, run, { readOnly: true });
+        observationFailures.delete(handle);
         const awaiting = request.since === undefined ? await awaitingParentSnapshot(current) : undefined;
         const observed = awaiting ? { ...current, snapshot: awaiting } : current;
         const data = await reportRun(observed, request,
@@ -244,19 +246,28 @@ export async function waitRuns(context, request) {
       } catch (error) {
         const { code, message } = safeError(error);
         runs.push({ run: handle, code, message });
-        errors++;
+        if (code === 'runObservationFailed') {
+          const failures = (observationFailures.get(handle) ?? 0) + 1;
+          observationFailures.set(handle, failures);
+          if (failures < OBSERVATION_FAILURE_LIMIT) continue;
+        }
+        failed = true;
       }
     }
-    if (awaitingParent) return response(request, { mode, status: 'events', runs }, errors ? 1 : 0, presentation);
-    const status = settled === runs.length ? 'settled'
-      : errors === runs.length ? 'error'
-        : mode === 'any' && settled ? 'ready'
-          : mode === 'any' && hasEvents ? 'events'
-            : (settled + errors === runs.length || mode === 'any') && errors ? 'error'
-              : 'timeout';
+    // Check the window after all peers so a failed observation cannot turn into
+    // a successful timeout or leave a handle out of a multi-run response.
     const remaining = until - Date.now();
-    if (settled + errors === runs.length || mode === 'any' && (settled || hasEvents || errors) || remaining <= 0) {
-      return response(request, { mode, status, runs }, errors ? 1 : 0, presentation);
+    const retryObservation = observationFailures.size > 0 && !failed && remaining > 0;
+    if (!retryObservation) {
+      const hasError = failed || observationFailures.size > 0;
+      const status = awaitingParent ? 'events'
+        : settled === runs.length ? 'settled'
+          : mode === 'any' && settled ? 'ready'
+            : mode === 'any' && hasEvents ? 'events'
+              : hasError ? 'error' : 'timeout';
+      if (status !== 'timeout' || remaining <= 0) {
+        return response(request, { mode, status, runs }, hasError ? 1 : 0, presentation);
+      }
     }
     await delay(Math.min(80, remaining));
   }

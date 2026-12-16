@@ -1,5 +1,5 @@
 import { copyFile, link, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, toNamespacedPath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { overlayInfo, PLUGIN_VERSION } from './pack.mjs';
 import { FeedbackError } from './schema.mjs';
@@ -93,7 +93,8 @@ export async function exportExtension({ out, sourceDir = DEFAULT_SOURCE, overlay
   }
   const files = [...names.map(({ name }) => name), 'overlay.js'].sort();
   await mkdir(dirname(output), { recursive: true });
-  const stage = await mkdtemp(join(dirname(output), '.wf-extension-'));
+  const created = await mkdtemp(toNamespacedPath(join(dirname(output), '.wf-extension-')));
+  const stage = join(dirname(output), basename(created));
   try {
     for (const { name } of names) await copyFile(join(sourceDir, name), join(stage, name));
     await copyFile(overlay.path, join(stage, 'overlay.js'));

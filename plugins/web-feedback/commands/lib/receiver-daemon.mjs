@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { watch } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readdir, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve, toNamespacedPath } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { FeedbackError } from './schema.mjs';
@@ -111,7 +111,8 @@ async function removeEmptyOwnerDirectory(lock) {
 
 async function acquireOutput(out) {
   const lock = join(out, START_LOCK);
-  const stage = await mkdtemp(join(out, '.wf-receiver-start-'));
+  const created = await mkdtemp(toNamespacedPath(join(out, '.wf-receiver-start-')));
+  const stage = join(out, basename(created));
   const name = process.pid + '-' + randomUUID();
   const deadline = Date.now() + 1600;
   try {

@@ -7387,9 +7387,10 @@ function diagnostic(severity, code, targetPath, message, action, line) {
   return { severity, code, path: targetPath, ...line ? { line } : {}, message, action };
 }
 var ToolError = class extends Error {
-  constructor(code, message) {
+  constructor(code, message, action) {
     super(message);
     this.code = code;
+    if (action) this.action = action;
   }
 };
 async function assertPathChain(target, { missingLeaf = false } = {}) {
@@ -7411,30 +7412,54 @@ async function assertPathChain(target, { missingLeaf = false } = {}) {
   }
   return lstat(absolute);
 }
+function displayArg(value) {
+  return String(value).replace(/[\r\n\t\x00-\x1f\x7f]+/g, " ").slice(0, 64);
+}
 function parseArgs(argv, { values = [], flags = [] } = {}) {
   if (argv.length === 1 && argv[0] === "--help") return { help: true };
   const parsed = { format: "text" };
   const seen = /* @__PURE__ */ new Set();
   const valued = /* @__PURE__ */ new Set(["format", ...values]);
+  const allowedOptions = [
+    "--format <text|json>",
+    ...values.map((name) => `--${name} <value>`),
+    ...flags.map((name) => `--${name}`),
+    "--help"
+  ].join("\u3001");
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg.startsWith("-")) {
       const key = arg.slice(2);
-      if (!arg.startsWith("--") || !valued.has(key) && !flags.includes(key) || seen.has(key))
-        throw new ToolError("invalid-arguments", "\u53C2\u6570\u672A\u77E5\u6216\u91CD\u590D\u3002");
+      const shown = displayArg(arg);
+      if (arg.startsWith("--") && seen.has(key)) {
+        throw new ToolError("invalid-arguments", `\u53C2\u6570\u91CD\u590D\uFF1A${shown}\u3002`, `\u79FB\u9664\u91CD\u590D\u7684 ${shown}\uFF1B\u53EF\u7528\u9009\u9879\uFF1A${allowedOptions}\u3002`);
+      }
+      if (!arg.startsWith("--") || !valued.has(key) && !flags.includes(key)) {
+        const action = arg === "--json" ? `\u8BF7\u6539\u7528 --format json\uFF08\u53EF\u7528\u9009\u9879\uFF1A${allowedOptions}\uFF09\u3002` : `\u6838\u5BF9\u53C2\u6570\u6216\u8FD0\u884C --help\uFF08\u53EF\u7528\u9009\u9879\uFF1A${allowedOptions}\uFF09\u3002`;
+        throw new ToolError("invalid-arguments", `\u672A\u77E5\u53C2\u6570\uFF1A${shown}\u3002`, action);
+      }
       seen.add(key);
       if (flags.includes(key)) parsed[key] = true;
       else {
         const value = argv[++index];
-        if (value === void 0 || value.startsWith("--")) throw new ToolError("invalid-arguments", "\u53C2\u6570\u7F3A\u5C11\u503C\u3002");
+        if (value === void 0 || value.startsWith("--")) {
+          throw new ToolError("invalid-arguments", `\u53C2\u6570\u7F3A\u5C11\u503C\uFF1A${shown}\u3002`, `\u4E3A ${shown} \u63D0\u4F9B\u53C2\u6570\u503C\uFF08\u53EF\u7528\u9009\u9879\uFF1A${allowedOptions}\uFF09\u3002`);
+        }
         parsed[key] = value;
       }
     } else {
-      if (parsed.target !== void 0) throw new ToolError("invalid-arguments", "\u53EA\u63A5\u53D7\u4E00\u4E2A\u4F4D\u7F6E\u53C2\u6570\u3002");
+      if (parsed.target !== void 0) {
+        throw new ToolError("invalid-arguments", `\u53EA\u63A5\u53D7\u4E00\u4E2A\u4F4D\u7F6E\u53C2\u6570\uFF0C\u591A\u4F59\u53C2\u6570\uFF1A${displayArg(arg)}\u3002`, "\u4EC5\u4F20\u5165\u4E00\u4E2A\u76EE\u6807\u8DEF\u5F84\uFF0C\u6216\u8FD0\u884C --help \u67E5\u770B\u7528\u6CD5\u3002");
+      }
       parsed.target = arg;
     }
   }
-  if (!parsed.target || !["text", "json"].includes(parsed.format)) throw new ToolError("invalid-arguments", "\u9700\u8981\u76EE\u6807\u8DEF\u5F84\uFF0Cformat \u5FC5\u987B\u662F text \u6216 json\u3002");
+  if (!parsed.target) {
+    throw new ToolError("invalid-arguments", "\u7F3A\u5C11\u76EE\u6807\u8DEF\u5F84\u3002", "\u4F20\u5165\u76EE\u6807\u76EE\u5F55\u8DEF\u5F84\uFF0C\u6216\u8FD0\u884C --help \u67E5\u770B\u7528\u6CD5\u3002");
+  }
+  if (!["text", "json"].includes(parsed.format)) {
+    throw new ToolError("invalid-arguments", `\u65E0\u6548\u7684 --format \u503C\uFF1A${displayArg(parsed.format)}\u3002`, "\u4F7F\u7528 --format text \u6216 --format json\u3002");
+  }
   return parsed;
 }
 function requestedFormat(argv) {
@@ -7595,7 +7620,7 @@ async function main(argv = process.argv.slice(2)) {
       dryRun: false,
       files: [],
       created: [],
-      diagnostics: [diagnostic("error", error.code ?? "io-error", ".", error.code ? error.message : "\u5DE5\u5177\u65E0\u6CD5\u5B8C\u6210\u521B\u5EFA\u3002", "\u6838\u5BF9\u53C2\u6570\u548C\u8DEF\u5F84\u3002")]
+      diagnostics: [diagnostic("error", error.code ?? "io-error", ".", error.code ? error.message : "\u5DE5\u5177\u65E0\u6CD5\u5B8C\u6210\u521B\u5EFA\u3002", error.action ?? "\u6838\u5BF9\u53C2\u6570\u548C\u8DEF\u5F84\u3002")]
     };
     process.exitCode = 2;
   }

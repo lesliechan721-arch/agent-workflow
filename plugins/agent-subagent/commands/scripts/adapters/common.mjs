@@ -6,7 +6,7 @@ import { summarizeDiagnostics } from '../runtime/diagnostics.mjs';
 import { safePath, readLimited, textFromBytes } from '../runtime/files.mjs';
 import { createFrameDecoder, createFrameWriter, createProtocolState } from '../runtime/protocol.mjs';
 import { safeSpawn, resolveSafeCommand } from '../runtime/platform.mjs';
-import { captureProcessScope, observeTree, processIdentity, stopOwnedTree } from '../runtime/processes.mjs';
+import { OBSERVATION_FAILURE_LIMIT, captureProcessScope, observeTree, processIdentity, stopOwnedTree } from '../runtime/processes.mjs';
 import { INTROSPECTION_MAX_BYTES } from '../introspection/protocol.mjs';
 import { INTROSPECTION_TIMEOUT_MS } from '../introspection/process.mjs';
 import { presentIntrospectionFrame, probePresentation } from '../introspection/presentation.mjs';
@@ -173,16 +173,21 @@ async function launchBackend(context, command, args) {
     // Raw backend diagnostics can contain credentials and unbounded service events.
     // The protocol result carries a bounded safe failure code instead.
   });
+  const runningTask = context.request.type === 'start';
+  let observationFailures = 0;
   const observe = () => {
     if (observing) return;
     observing = true;
     observed = observed.then(async () => {
-      try { known = await observeTree(child.pid, known, token); }
-      catch { context.abort('processObservationFailed'); }
-      finally { observing = false; }
+      try {
+        known = await observeTree(child.pid, known, token);
+        observationFailures = 0;
+      } catch {
+        if (!runningTask || ++observationFailures >= OBSERVATION_FAILURE_LIMIT) context.abort('processObservationFailed');
+      } finally { observing = false; }
     });
   };
-  const observer = setInterval(observe, 200);
+  const observer = setInterval(observe, runningTask ? 500 : 200);
   let writeQueue = Promise.resolve();
   let cleanupPromise = null;
   const backend = {
