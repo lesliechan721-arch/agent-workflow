@@ -132,6 +132,24 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
 
   const shellRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const latestLocaleRef = useRef<UiLocale>(locale);
+  latestLocaleRef.current = locale;
+  const localeMutationSeqRef = useRef(0);
+  const pluginsLoadSeqRef = useRef(0);
+  const pluginsAbortRef = useRef<AbortController | null>(null);
+  const targetsLoadSeqRef = useRef(0);
+  const targetsAbortRef = useRef<AbortController | null>(null);
+  const sourcesLoadSeqRef = useRef(0);
+  const sourcesAbortRef = useRef<AbortController | null>(null);
+
+  const rawActiveContext: ActiveWorkContextRef = bootstrap?.activeContext ?? 'user';
+  const activeContextProjectRoot = rawActiveContext === 'user' ? null : rawActiveContext.projectRoot;
+  const activeContext: ActiveWorkContextRef = useMemo(
+    () => (activeContextProjectRoot === null ? 'user' : { kind: 'project', projectRoot: activeContextProjectRoot }),
+    [activeContextProjectRoot],
+  );
+  const latestActiveContextRef = useRef<ActiveWorkContextRef>(activeContext);
+  latestActiveContextRef.current = activeContext;
 
   const m = getMessages(locale);
   const cm = getConfigMessages(locale);
@@ -152,19 +170,27 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   useEffect(() => {
     return () => {
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      pluginsAbortRef.current?.abort();
+      targetsAbortRef.current?.abort();
+      sourcesAbortRef.current?.abort();
     };
   }, []);
 
   // Load bootstrap when token is present
   const loadBootstrap = useCallback(async (signal?: AbortSignal) => {
+    const localeSeqBefore = localeMutationSeqRef.current;
     setBootLoading(true);
     setBootError(null);
     try {
       const data = await apiClient.getBootstrap(signal);
       if (signal?.aborted) return;
-      const nextLocale = data.uiState.locale ?? detectBrowserLocale();
+      latestActiveContextRef.current = data.activeContext;
       setBootstrap(data);
-      setLocale(nextLocale);
+      if (localeMutationSeqRef.current === localeSeqBefore) {
+        const nextLocale = data.uiState.locale ?? detectBrowserLocale();
+        latestLocaleRef.current = nextLocale;
+        setLocale(nextLocale);
+      }
       if (data.warning === 'uiStateNotSaved' || data.warning === 'allProjectsPinned') {
         setWarningCode(data.warning);
       }
@@ -186,29 +212,61 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     return () => controller.abort();
   }, [token, sessionState, loadBootstrap]);
 
-  const activeContext: ActiveWorkContextRef = bootstrap?.activeContext ?? 'user';
-
-  // Async load targets
+  // Async load targets (guarded against out-of-order late responses)
   const loadTargets = useCallback(async (signal?: AbortSignal) => {
+    const seq = ++targetsLoadSeqRef.current;
+    targetsAbortRef.current?.abort();
+    const controller = new AbortController();
+    targetsAbortRef.current = controller;
+    const onExternalAbort = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) controller.abort();
+      else signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
     setTargetsLoading(true);
     try {
-      const receipt = await apiClient.getTargets({ context: 'user' }, signal);
-      if (signal?.aborted) return;
+      const receipt = await apiClient.getTargets({ context: 'user' }, controller.signal);
+      if (controller.signal.aborted || seq !== targetsLoadSeqRef.current) return;
       setTargets(receipt.result.data.availability ?? []);
       setTargetsLoaded(true);
     } catch {
-      if (!signal?.aborted) setTargetsLoaded(true);
+      if (!controller.signal.aborted && seq === targetsLoadSeqRef.current) setTargetsLoaded(true);
     } finally {
-      if (!signal?.aborted) setTargetsLoading(false);
+      signal?.removeEventListener('abort', onExternalAbort);
+      if (seq === targetsLoadSeqRef.current) {
+        if (targetsAbortRef.current === controller) targetsAbortRef.current = null;
+        if (!controller.signal.aborted) setTargetsLoading(false);
+      }
     }
   }, [apiClient]);
 
-  // Async load plugins for active context + locale
+  // Async load plugins for active context + locale (guarded by seq + AbortController + latest context/locale)
   const loadPlugins = useCallback(async (signal?: AbortSignal) => {
+    const seq = ++pluginsLoadSeqRef.current;
+    pluginsAbortRef.current?.abort();
+    const controller = new AbortController();
+    pluginsAbortRef.current = controller;
+    const onExternalAbort = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) controller.abort();
+      else signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    const requestContext = latestActiveContextRef.current;
+    const requestContextKey = requestContext === 'user' ? 'user' : `project:${requestContext.projectRoot}`;
+    const requestLocale = latestLocaleRef.current;
     setPluginsLoading(true);
     try {
-      const res = await apiClient.getPlugins(contextRefToQuery(activeContext), locale, signal);
-      if (signal?.aborted) return;
+      const res = await apiClient.getPlugins(contextRefToQuery(requestContext), requestLocale, controller.signal);
+      const currentContext = latestActiveContextRef.current;
+      const currentContextKey = currentContext === 'user' ? 'user' : `project:${currentContext.projectRoot}`;
+      if (
+        controller.signal.aborted
+        || seq !== pluginsLoadSeqRef.current
+        || requestLocale !== latestLocaleRef.current
+        || requestContextKey !== currentContextKey
+      ) {
+        return;
+      }
       setPluginItems(res.list.result.data.items ?? []);
       setPluginStatus(res.status.result.data);
       setPluginStatusMeta({
@@ -218,22 +276,39 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     } catch {
       // Keep previous list on transient error
     } finally {
-      if (!signal?.aborted) setPluginsLoading(false);
+      signal?.removeEventListener('abort', onExternalAbort);
+      if (seq === pluginsLoadSeqRef.current) {
+        if (pluginsAbortRef.current === controller) pluginsAbortRef.current = null;
+        if (!controller.signal.aborted) setPluginsLoading(false);
+      }
     }
-  }, [apiClient, activeContext, locale]);
+  }, [apiClient]);
 
-  // Async load sources
+  // Async load sources (guarded against out-of-order late responses)
   const loadSources = useCallback(async (signal?: AbortSignal) => {
+    const seq = ++sourcesLoadSeqRef.current;
+    sourcesAbortRef.current?.abort();
+    const controller = new AbortController();
+    sourcesAbortRef.current = controller;
+    const onExternalAbort = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) controller.abort();
+      else signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
     setSourcesLoading(true);
     try {
-      const res = await apiClient.getSources(signal);
-      if (signal?.aborted) return;
+      const res = await apiClient.getSources(controller.signal);
+      if (controller.signal.aborted || seq !== sourcesLoadSeqRef.current) return;
       setSources(res.result.data.sources ?? []);
       setPrimarySourceId(res.result.data.primarySourceId);
     } catch {
       // Ignore transient errors
     } finally {
-      if (!signal?.aborted) setSourcesLoading(false);
+      signal?.removeEventListener('abort', onExternalAbort);
+      if (seq === sourcesLoadSeqRef.current) {
+        if (sourcesAbortRef.current === controller) sourcesAbortRef.current = null;
+        if (!controller.signal.aborted) setSourcesLoading(false);
+      }
     }
   }, [apiClient]);
 
@@ -250,7 +325,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     const controller = new AbortController();
     void loadPlugins(controller.signal);
     return () => controller.abort();
-  }, [bootstrap !== null, activeContext, locale, sessionState, loadPlugins]);
+  }, [bootstrap !== null, activeContextProjectRoot, locale, sessionState, loadPlugins]);
 
   const activeScope: 'user' | 'project' = activeContext === 'user' ? 'user' : 'project';
 
@@ -277,6 +352,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   }, [drawerSummary]);
 
   function applySnapshot(snapshot: UiStateSnapshot): void {
+    latestActiveContextRef.current = snapshot.activeContext;
     setBootstrap((prev) => (prev ? { ...prev, ...snapshot } : prev));
     if (snapshot.warning === 'uiStateNotSaved') {
       setWarningCode('uiStateNotSaved');
@@ -288,6 +364,8 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
 
   async function handleToggleLocale(): Promise<void> {
     const next: UiLocale = locale === 'zh-CN' ? 'en' : 'zh-CN';
+    localeMutationSeqRef.current += 1;
+    latestLocaleRef.current = next;
     setLocale(next);
     if (token && bootstrap) {
       try {

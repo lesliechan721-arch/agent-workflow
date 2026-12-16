@@ -1289,4 +1289,214 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
       endpoint: 'B',
     });
   });
+
+  /* =========================================================================
+     R3-B1: App.tsx loadPlugins() race guard + stable activeContext across snapshots
+     ========================================================================= */
+  it('R3-B1: discards late zh-CN plugin list after switching to EN and avoids duplicate refetch on snapshot activeContext churn', async () => {
+    const projectRoot = '/tmp/repo-main';
+    const makePluginsResponse = (loc: 'zh-CN' | 'en') => ({
+      list: {
+        exitCode: 0,
+        result: {
+          schemaVersion: 2,
+          command: 'plugin.list',
+          status: 'success' as const,
+          data: {
+            items: [
+              {
+                pluginId: 'official/demo',
+                sourceId: 'official',
+                name: 'demo',
+                kind: 'host' as const,
+                version: '1.0.0',
+                displayName: loc === 'en' ? 'Demo Plugin' : '演示插件',
+                shortDescription: loc === 'en' ? 'English description' : '中文简介',
+              },
+            ],
+          },
+          diagnostics: [],
+          nextActions: [],
+        },
+      },
+      status: {
+        exitCode: 0,
+        result: {
+          schemaVersion: 2,
+          command: 'plugin.status',
+          status: 'success' as const,
+          data: {
+            requirements: { state: 'valid', declarations: [] },
+            inventory: [],
+          },
+          diagnostics: [],
+          nextActions: [],
+        },
+      },
+    });
+
+    const slowManualZh = deferred<ReturnType<typeof makePluginsResponse>>();
+    let zhCallCount = 0;
+    const enCalls: Array<{ aborted: boolean }> = [];
+    const patchDeferred = deferred<{
+      uiState: {
+        schemaVersion: 1;
+        locale: 'en';
+        onboardingDismissed: boolean;
+        recentProjects: [];
+        lastActiveContext: { kind: 'project'; projectRoot: string };
+      };
+      projects: Array<{
+        projectRoot: string;
+        label: string;
+        pinned: boolean;
+        lastOpenedAt: string;
+        addedVia: 'cli-cwd';
+        availability: 'ready';
+      }>;
+      activeContext: { kind: 'project'; projectRoot: string };
+    }>();
+
+    let onboardingDone = false;
+    const apiClient = {
+      getBootstrap: vi.fn(async () => ({
+        cwd: projectRoot,
+        uiState: {
+          schemaVersion: 1 as const,
+          locale: 'zh-CN' as const,
+          onboardingDismissed: onboardingDone,
+          recentProjects: [],
+          lastActiveContext: { kind: 'project' as const, projectRoot },
+        },
+        projects: [
+          {
+            projectRoot,
+            label: 'repo-main',
+            pinned: false,
+            lastOpenedAt: '2026-12-16T00:00:00Z',
+            addedVia: 'cli-cwd' as const,
+            availability: 'ready' as const,
+          },
+        ],
+        activeContext: { kind: 'project' as const, projectRoot },
+        cli: { version: '0.1.0', capabilities: [] },
+      })),
+      getTargets: vi.fn(async () => ({
+        exitCode: 0,
+        result: {
+          schemaVersion: 2,
+          command: 'target.list',
+          status: 'success' as const,
+          data: {
+            availability: [
+              { id: 'codex' as const, availability: 'available' as const, selected: onboardingDone },
+              { id: 'generic' as const, availability: 'available' as const, selected: false },
+            ],
+          },
+          diagnostics: [],
+          nextActions: [],
+        },
+      })),
+      setTargets: vi.fn(async () => ({
+        exitCode: 0,
+        result: { schemaVersion: 2, command: 'target.set', status: 'success' as const, data: {}, diagnostics: [], nextActions: [] },
+      })),
+      getPlugins: vi.fn((_ctx: unknown, loc: 'zh-CN' | 'en', signal?: AbortSignal) => {
+        if (loc === 'zh-CN') {
+          zhCallCount += 1;
+          // 1st zh-CN load is initial mount while onboarding; 2nd+ zh-CN load is the delayed post-onboarding load
+          if (zhCallCount === 1) {
+            return Promise.resolve(makePluginsResponse('zh-CN'));
+          }
+          return slowManualZh.promise;
+        }
+        const entry = { aborted: Boolean(signal?.aborted) };
+        signal?.addEventListener('abort', () => {
+          entry.aborted = true;
+        });
+        enCalls.push(entry);
+        return Promise.resolve(makePluginsResponse('en'));
+      }),
+      getSources: vi.fn(async () => ({
+        exitCode: 0,
+        result: { schemaVersion: 2, command: 'source.status', status: 'success' as const, data: { sources: [] }, diagnostics: [], nextActions: [] },
+      })),
+      patchUiState: vi.fn((patch: { onboardingDismissed?: boolean; locale?: 'zh-CN' | 'en' }) => {
+        if (patch.onboardingDismissed) {
+          onboardingDone = true;
+          return Promise.resolve({
+            uiState: {
+              schemaVersion: 1 as const,
+              locale: 'zh-CN' as const,
+              onboardingDismissed: true,
+              recentProjects: [],
+              lastActiveContext: { kind: 'project' as const, projectRoot },
+            },
+            projects: [
+              {
+                projectRoot,
+                label: 'repo-main',
+                pinned: false,
+                lastOpenedAt: '2026-12-16T00:00:00Z',
+                addedVia: 'cli-cwd' as const,
+                availability: 'ready' as const,
+              },
+            ],
+            activeContext: { kind: 'project' as const, projectRoot },
+          });
+        }
+        return patchDeferred.promise;
+      }),
+    } as unknown as ApiClient;
+
+    render(<App apiClient={apiClient} initialToken="test-token-1234567890" />);
+
+    // Complete onboarding (Step 1 -> Step 2 -> skip) -> enters Explore while post-onboarding zh-CN loadPlugins is in flight
+    const continueBtn = await screen.findByRole('button', { name: '下一步' });
+    fireEvent.click(continueBtn);
+    await screen.findByText('第 2 步，共 2 步');
+    const skipBtn = await screen.findByRole('button', { name: '跳过，直接进入' });
+    fireEvent.click(skipBtn);
+
+    // Explore view mounts; immediately toggle locale to EN while slowManualZh is still pending
+    await screen.findByRole('heading', { name: '探索' });
+    const toggleBtn = await screen.findByRole('button', { name: '切换为英文' });
+    fireEvent.click(toggleBtn);
+
+    // EN plugin card arrives first
+    expect(await screen.findByText('Demo Plugin')).toBeTruthy();
+
+    // Resolve PATCH /api/ui-state with a brand-new activeContext object reference for the same projectRoot
+    patchDeferred.resolve({
+      uiState: {
+        schemaVersion: 1,
+        locale: 'en',
+        onboardingDismissed: true,
+        recentProjects: [],
+        lastActiveContext: { kind: 'project', projectRoot },
+      },
+      projects: [
+        {
+          projectRoot,
+          label: 'repo-main',
+          pinned: false,
+          lastOpenedAt: '2026-12-16T00:00:00Z',
+          addedVia: 'cli-cwd',
+          availability: 'ready',
+        },
+      ],
+      activeContext: { kind: 'project', projectRoot },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Now the stale in-flight zh-CN response arrives LATE -> MUST NOT overwrite EN cards!
+    slowManualZh.resolve(makePluginsResponse('zh-CN'));
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(screen.getByText('Demo Plugin')).toBeTruthy();
+    expect(screen.queryByText('演示插件')).toBeNull();
+    // Snapshot with identical activeContext projectRoot must NOT have caused a duplicate EN fetch
+    expect(enCalls.length).toBe(1);
+    expect(enCalls[0]!.aborted).toBe(false);
+  });
 });
