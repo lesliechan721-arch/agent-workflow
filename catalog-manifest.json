@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.134",
+  "catalogVersion": "0.1.0-beta.135",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -23,7 +23,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "1024aaae417e9a61b45e5a0a87f08036b1fd39ba"
+    "sourceHead": "49f93c300d0d1fc0ded7f7455c3ad859fbe3ed55"
   },
   "entries": [
     {
@@ -486,10 +486,10 @@
     {
       "name": "aw-skill-eval-runner",
       "source": "./plugins/aw-skill-eval-runner",
-      "description": "校验 AW Skill Eval 用例、准备与验证 Spec、在独立隔离上下文完成 Oracle 审核与异常归因，并经授权执行评测及验证结果。",
+      "description": "校验 AW Skill Eval 套件、在独立隔离上下文完成 Oracle 审核与异常归因，并经授权执行跨宿主评测、离线重评与对比报告。",
       "interface": {
         "displayName": "AW Skill Eval Runner",
-        "shortDescription": "校验、独立审核、执行并归因 AW Agent Skill Eval",
+        "shortDescription": "校验套件、独立审核与归因、执行跨宿主 Skill Eval 及离线重评",
         "capabilities": [
           "Skills"
         ]
@@ -505,7 +505,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.17",
+      "version": "0.1.0-beta.18",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -514,13 +514,13 @@
             "aw.plugin-manifest.v4",
             "aw.plugin-skills.v1",
             "aw.portable-skills.v1",
-            "aw.skill-eval.v3"
+            "aw.skill-eval.v4"
           ]
         }
       },
-      "artifactDigest": "sha256:56d7c3dd784ea3acb1bdeb149073a1d433b6025fcfa25d9ee79dfafe398ef585",
-      "manifestDigest": "sha256:6e8a01d86d06f430769e442be0bd3f386188d4a5eaa1e3aaa33d5e959322a455",
-      "contentDigest": "sha256:d220d578491c5ebe02a68149f0c55bf2ec72427f5bedb13ebe36746118a61888"
+      "artifactDigest": "sha256:701c1606542bd7b9861e90323c3c6bb854884778e37e6dbbebcd2603ff86c930",
+      "manifestDigest": "sha256:a137a57d03da35daec179252d893b731eb774987c275b3ddf45966541f5a0790",
+      "contentDigest": "sha256:6db13f5382e2a786c2e8fff0272b0fed181065481bf0cc0d7e2f04938b12a5d7"
     },
     {
       "name": "browser-use",

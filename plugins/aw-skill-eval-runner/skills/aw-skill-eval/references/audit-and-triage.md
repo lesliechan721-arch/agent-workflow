@@ -1,46 +1,43 @@
-# 独立审核、正式准入与异常归因
+# 独立审核与异常归因
 
-在干净隔离上下文执行源用例审核（`audit`）、正式运行准入（`preflight`）或异常结果归因（`triage`）时读取。被测 Skill 与用例全程保持只读。
+在干净隔离上下文执行源用例 Oracle 审核（`audit`）或运行/重评异常归因（`triage`）时读取。被测 Skill、套件与冻结 `<runDir>` 全程保持只读。
 
-## 1. 独立性前置门槛
+## 1. 独立性硬门槛
 
-先核对审核者**未参与本次 Oracle 或被测 Skill 的实质设计**，且未继承作者预设结论（仅接收原始需求、代码/fixture、测试、验证命令与待核问题）。新 Agent ID 或带历史上下文的 fork 本身不证明独立性。不满足独立性时只交付受限自检，严禁签发独立通过或 passing Audit。
+先核对当前审核/归因上下文**未参与本次被测 Skill 或 Oracle 的实质设计**，且未继承作者预设结论（仅接收原始需求、套件/计划、fixture、冻结证据与校验命令）。新会话 ID 或携带设计讨论历史的 fork 本身不构成独立性。不满足独立性时只可做受限自检，严禁签发“独立审核通过”或直接据此修改生产 Skill。
 
 ## 2. 源用例前提与 Oracle 审核（`audit`）
 
-从用户目标和领域规则独立推导正确行为，再核对 Oracle，绝不从现有标签或通过率反推正确答案。逐例核查 4 项硬问题与对应可达性/观测边界：
+先从用户目标与领域规则独立推导正确行为，再核对 `checks` 与 `auditNotes`，绝不从已有通过率反推答案。逐例核查 4 项硬问题：
 
 1. **前提是否真实可达**：
-   - 输入是否给出决定性事实？测文件、脚本或修改范围时，fixture 是否真实落地而非口头宣称？
-   - 正常完整包应满足基本格式（如 `name` 与目录名一致）；有意非法包只测拒绝，不同时宣称在测后续方法。
-   - 只读规则须在“具备写工具却主动不写”时验证，单靠禁写 sandbox 只证明环境限制生效；模拟工具只覆盖模拟范围。
+   - 输入与 `workspace`（`files` / `fixtureDir` / `setupCommands` / `pathPrepend`）是否给出决定性事实，而非口头宣称？
+   - 测试“具备写工具却主动不写”时，是否采用 `file-diff-scope: { unchanged: true }` 配合可写环境核验（并结合轨迹查写尝试），而非靠只读沙箱掩盖？
+   - 使用 `pathPrepend` 替身时，是否只宣称覆盖该替身证明的拒绝/边界，未夸大成端到端成功？
 2. **测的到底是什么**：
-   - 分开核对加载、首次入口、合法辅助、自主检出、已知修复与范围控制。
-   - 加载记录只证明是否加载；首次路由需顺序观测；最终质量须核对实际产物；`description` 重叠不证明共载。
-   - 提示故障位置的修复例不能冒充自主检出；只禁多做不能证明正向完成；交接测试须消费本次上游实际产物，不拿两端手工样本拼凑。
-3. **边界、断言与自由度**：
-   - 核对是否存在最小条件变化的 near-miss 反例；触发负例若与目标技能毫无概念或关键词重叠，只会虚高通过率而测不到精度边界。
-   - 除消费者明确要求精确格式（如用户手动复制的 JSON 或 parser 字段）外，允许等价措辞、实现与无关顺序。
-   - 机械检查（文件存在、精确字段、修改范围）与语义质量分工，不以“存在摘要标题”冒充合格摘要。
-   - 基线与候选全过往往只测到模型常识；全挂先查坏前提或坏 Oracle。
+   - 分开核对触发加载（`trigger-loaded`）、工具约束（`tool-trace`）、产物精确性（`file-exact` / `file-match` / `json-assert` / `command`）与语义质量（`judge-rubric`）。
+   - `expectedLoadedSkills` 是精确集合而非允许集合，不得误排合法辅助 Skill；涉及缺席/尾部断言的用例，确认 `stopPolicy` 未截断导致必然 `unscored`。
+   - 多变体计划中，易受变体差异影响的用例是否通过 `applicableVariants` 精确声明适用范围，避免对不适用变体误套 Oracle？
+3. **边界、自由度与短路**：
+   - 核对是否存在最小条件变化的 near-miss 反例（触发负例须与目标 Skill 有真实近邻词或场景重叠，避免毫无关联的虚高通过率）。
+   - 机械检查锁定硬不变量，语义检查放行等价措辞与无关顺序；检查 `required: true` 机械失败短路是否合理（不应因过严的格式正则误杀合格候选）。
+   - 基线与候选全过常提示题目只测到模型常识；全挂先查坏前提、坏 fixture 或坏 Oracle。
 4. **错误代价**：
-   - 漏触发与误触发代价通常不等，高影响边界错误不能被平均通过率掩盖。
+   - 漏触发、误触发、静默越界或假通过的代价通常不等；核对高影响边界是否被平均通过率掩盖，并在 `auditNotes.errorCost` 注明。
 
-## 3. 正式运行准入（`preflight`）
+## 3. 异常结果归因（`triage`）
 
-仅当实际运行要求机器准入文件 `EvalAudit v1` 时执行；普通源审核不需要 Spec，也不产生机器 pass。
+同时检查 `<runDir>/grades/<gradeId>/summary.json`、`grade.json`（及生成的 HTML 对比报告）与具体异常 Trial 的冻结产物（`trial-meta.json`、`trajectory.jsonl`、`final-output.md`、`workspace-diff.patch`），按严格顺序逐层排错：
 
-1. 读取已通过 `aw-skill-eval spec validate <spec.json>` 的 Spec receipt、所选用例、相关 fixture、AW 格式与适配（`references/aw-eval-profile.md`） 与 Audit 模板（`assets/eval-audit-template.json`）。
-2. 所有绑定字段（workspace、provider、`calculated.providerDigest`、current/previous target、case digest、selected cases）严格取自真实 receipt，绝不手工实现摘要算法，也不留全零模板占位。
-3. 语义审核成立**且**独立性成立后，写入授权输出位置并运行 `aw-skill-eval audit validate <audit.json> --spec <spec.json>`。仅当语义审核成立**且**验证零退出、`valid=true`、`status=pass`、覆盖全部 selected cases 且无 blocked case 时签发 passing Audit；输入缺失、绑定变更或验证失败均保持非 pass。
+**用例前提 → Oracle / 判据 → 评判器与观测缺口 → 运行环境与隔离 → 模型方差 → Skill 方法**
 
-## 4. 异常结果归因（`triage`）
+逐项核对以下关键线索，不拿总通过率或自述结论代替冻结轨迹与 Diff：
 
-读取实际产物、调用轨迹、`EvalResult v2`（可用 `aw-skill-eval inspect-result <result.json> --spec <spec.json> --audit <audit.json>` 按 case/attempt/variant 分组）与运行环境，按严格顺序排错：**用例前提 → Oracle → 评价器 → 运行环境 → 模型方差 → Skill 方法**。文件标题、自述或总通过率不能代替真实产物与轨迹。
+- **分母与排除项**：先分清 `failed`、`unscored`（`observabilityGap` / `truncatedByStopPolicy` / `missingFrozenTrial` / `caseExecutionModified`）与 `error`（超时、进程清理未确认、`judgeSafetyInsufficient`、`judgeInvalidStructuredOutput`）。`unscored` 与 `error` 属于观测/运行故障，先修环境或判据，不误判为 Skill 能力退化。
+- **共享宿主机干扰**：检查 `trial-meta.json` 的 `isolation` 与 `diagnostics`；处于 `host-shared` 时核查轨迹是否误读本机残留用户 Skill，将宿主干扰与 Skill 自身缺陷明确分开。
+- **机械短路与重评改判**：区分必选机械检查短路省评（`skipped-short-circuit`）与评判模型打分未过；跨版本重评（如 `v1 → v2`）发生改判时，核对是判据收紧暴露了真实缺陷还是新判据过拟合。
+- **基线公平与反过拟合**：确认对比变体共享一致的领域资料、模型与判据（单 Skill 消融验证 `ablatedSkills` 已清除）；小样本（如 `1/3`、`pass@k` 样本不足）只报计数与不确定性，不为单个极端合成例向生产 Skill 叠补丁；若某用例通过但耗时/Token 明显离群，查轨迹定位多余循环。
 
-- **基线公平**：确认基线与候选共享相同领域资料、工具、权限、模型与评价规则。无 Skill 基线删掉对已删能力的悬空调用，但保留完成任务所需的原始领域资料；工具本身属本次候选干预时单独注明。修改过 Oracle 后，受影响的旧对比作废。
-- **反过拟合与隐性退化**：区分常见任务、回归例与合成 challenge；小样本（如 `1/3`）只报计数与不确定性，不当成稳定概率；不为单个极端合成例给生产 Skill 叠一堆新规则，确认属 Skill 根因后再给覆盖该类任务的最小修改并核对相近正例不退化。同用例多次运行高方差提示指令歧义；单用例耗时或 Token 明显离群（如 3 倍）即使通过也须查轨迹定位死循环或多余步骤。
+## 4. 交付结论
 
-## 5. 交付结论
-
-交付哪些预期成立、具体问题（位置、直接证据、最小修正）、实际准入/验证路径（若执行 `preflight`）与剩余未知。严格区分源审核、正式 `preflight` 准入与模型实跑三类证据；准入通过不等于模型已运行。
+交付明确区分三类证据的简洁结论：① 成立的预期与直接证据路径；② 具体缺陷清单（`caseKey` / `cellId` / `attempt`、归因层级、冻结证据位置与最小修正建议）；③ 剩余未知与受限范围（明确区分静态 `audit`、离线 `regrade` 与实跑结果）。

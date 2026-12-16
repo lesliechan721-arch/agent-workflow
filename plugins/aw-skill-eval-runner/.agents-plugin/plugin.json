@@ -2,8 +2,8 @@
   "schemaVersion": 4,
   "kind": "host",
   "name": "aw-skill-eval-runner",
-  "version": "0.1.0-beta.17",
-  "description": "校验 AW Skill Eval 用例、准备与验证 Spec、在独立隔离上下文完成 Oracle 审核与异常归因，并经授权执行评测及验证结果。",
+  "version": "0.1.0-beta.18",
+  "description": "校验 AW Skill Eval 套件、在独立隔离上下文完成 Oracle 审核与异常归因，并经授权执行跨宿主评测、离线重评与对比报告。",
   "marketplace": {
     "category": "workflow",
     "strict": true,
@@ -19,7 +19,7 @@
         "aw.plugin-manifest.v4",
         "aw.plugin-skills.v1",
         "aw.portable-skills.v1",
-        "aw.skill-eval.v3"
+        "aw.skill-eval.v4"
       ]
     }
   },
@@ -36,7 +36,7 @@
   ],
   "interface": {
     "displayName": "AW Skill Eval Runner",
-    "shortDescription": "校验、独立审核、执行并归因 AW Agent Skill Eval",
+    "shortDescription": "校验套件、独立审核与归因、执行跨宿主 Skill Eval 及离线重评",
     "capabilities": [
       "Skills"
     ]
