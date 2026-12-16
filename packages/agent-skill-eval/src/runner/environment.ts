@@ -93,26 +93,44 @@ export function redactor(secrets: string[] = []) {
   };
 }
 
-const redactKey = redactor();
+const sensitiveField =
+  /^(password|authorization|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token)$/i;
 
 export function scrub<T>(value: T, redact: (s: string) => string): T {
-  return JSON.parse(
-    JSON.stringify(value, function (key, v) {
-      if (v && typeof v === 'object' && !Array.isArray(v))
-        return Object.fromEntries(Object.entries(v).map(([name, item]) => [redactKey(name), item]));
-      if (typeof v !== 'string') return v;
-      if (
-        Array.isArray(this) &&
-        /^--(?:access[_-]?token|api[_-]?key|password|secret|authorization|token)$/i.test(
-          this[Number(key) - 1],
-        )
-      )
-        return '[REDACTED]';
-      return /^(password|authorization|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token)$/i.test(
-        key,
-      )
-        ? '[REDACTED]'
-        : redact(v);
-    }),
-  );
+  // A report may refer to its cells or evidence before the corresponding map is serialized.
+  const aliases = new Map<string, string>();
+  const json = JSON.stringify(value, function (key, v) {
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      const next = new Map<string, number>();
+      return Object.fromEntries(
+        Object.entries(v).map(([name, item]) => {
+          const base = redact(name);
+          let label = base;
+          if (base !== name) {
+            let suffix = next.get(base) ?? 1;
+            do {
+              label = suffix === 1 ? base : base + '#' + suffix;
+              suffix++;
+            } while (next.has(label) || Object.hasOwn(v, label));
+            next.set(base, suffix);
+            next.set(label, suffix);
+            if (label !== base && (key === 'cells' || key === 'evidence')) aliases.set(name, label);
+          }
+          return [label, typeof item === 'string' && sensitiveField.test(name) ? '[REDACTED]' : item];
+        }),
+      );
+    }
+    if (
+      typeof v === 'string' &&
+      Array.isArray(this) &&
+      /^--(?:access[_-]?token|api[_-]?key|password|secret|authorization|token)$/i.test(this[Number(key) - 1])
+    )
+      return '[REDACTED]';
+    return v;
+  });
+  return JSON.parse(json, (key, item) => {
+    if (typeof item !== 'string') return item;
+    if (key === 'trialPath' || key === 'cellId' || key === 'id') return aliases.get(item) ?? redact(item);
+    return redact(item);
+  });
 }

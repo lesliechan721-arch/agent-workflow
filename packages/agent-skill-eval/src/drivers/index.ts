@@ -2,7 +2,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { probeModels, unavailable } from './models.js';
 import { resolveAcpPreset, validateModelOptions } from '../validate.js';
-import { ensure, EvalError } from '../common.js';
+import { sandbox } from '../runner/environment.js';
+import { ensure, envValue, EvalError } from '../common.js';
 import type { EvalAgentRef, EvalDriver, EvalDriverId } from '../types.js';
 import { credentialState, inspectIsolation } from './auth.js';
 import { execute } from './process.js';
@@ -17,9 +18,12 @@ export function judgeCapabilities(id: EvalDriverId) {
 }
 
 async function executable(name: string, cwd: string, env: NodeJS.ProcessEnv) {
-  const dirs = path.basename(name) === name ? (env.PATH ?? '').split(path.delimiter).filter(Boolean) : [cwd];
+  const dirs =
+    path.basename(name) === name
+      ? (envValue(env, 'PATH') ?? '').split(path.delimiter).filter(Boolean)
+      : [cwd];
   const extensions =
-    process.platform === 'win32' ? ['', ...(env.PATHEXT ?? '.EXE;.CMD;.BAT').split(';')] : [''];
+    process.platform === 'win32' ? ['', ...(envValue(env, 'PATHEXT') ?? '.EXE;.CMD;.BAT').split(';')] : [''];
   for (const dir of dirs) {
     for (const ext of extensions) {
       const file = path.resolve(cwd, dir, name + ext);
@@ -36,19 +40,23 @@ async function executable(name: string, cwd: string, env: NodeJS.ProcessEnv) {
 
 export async function driverVersion(
   ref: EvalAgentRef,
-  cwd: string,
-  env: NodeJS.ProcessEnv,
+  runDir: string,
+  host: NodeJS.ProcessEnv,
 ): Promise<string | null> {
   if (ref.driver === 'acp' && resolveAcpPreset(ref) === 'custom') return null;
+  const box = await sandbox(runDir, host);
   try {
     const result = await execute(
       [ref.driver === 'acp' ? 'agy' : ref.driver, '--version'],
-      { cwd, env },
+      { cwd: box.cwd, env: box.env },
       5000,
     );
+    if (result.exitCode !== 0) return null;
     return result.stdout.trim().split('\n')[0]?.slice(0, 160) || null;
   } catch {
     return null;
+  } finally {
+    await box.dispose();
   }
 }
 
@@ -66,6 +74,7 @@ export function getDriver(id: EvalDriverId): EvalDriver {
         acpCommand[0] = path.resolve(cwd, acpCommand[0]);
       const ref = { driver: id, acpPreset, acpCommand };
       const state = await credentialState(ref, env);
+      const version = available ? await driverVersion(ref, path.resolve('.aw-eval-inspect'), env) : null;
       const discovery = !options.models
         ? {}
         : !available
@@ -76,7 +85,7 @@ export function getDriver(id: EvalDriverId): EvalDriver {
       return {
         driver: id,
         available,
-        version: null,
+        version,
         ...(acpPreset ? { acpPreset } : {}),
         ...judgeCapabilities(id),
         credentialState: state,

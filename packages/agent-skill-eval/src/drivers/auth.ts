@@ -2,7 +2,7 @@ import { resolveAcpPreset } from '../validate.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
-import { ensure, json, noLinks } from '../common.js';
+import { ensure, envValue, json, noLinks } from '../common.js';
 import type { EvalAgentRef, IsolationLevel, EvalSessionRequest } from '../types.js';
 import type { Sandbox } from '../runner/environment.js';
 
@@ -28,7 +28,7 @@ function collectCredentials(value: unknown, secrets: string[], key = ''): void {
   }
 }
 
-const homeOf = (env: NodeJS.ProcessEnv) => env.HOME ?? env.USERPROFILE;
+const homeOf = (env: NodeJS.ProcessEnv) => envValue(env, 'HOME') ?? envValue(env, 'USERPROFILE');
 async function exists(file: string) {
   return fs.lstat(file).catch((e: NodeJS.ErrnoException) => {
     if (e.code !== 'ENOENT') throw e;
@@ -37,7 +37,7 @@ async function exists(file: string) {
 
 async function claudeSettings(host: NodeJS.ProcessEnv) {
   const home = homeOf(host);
-  const dir = host.CLAUDE_CONFIG_DIR ?? (home ? path.join(home, '.claude') : undefined);
+  const dir = envValue(host, 'CLAUDE_CONFIG_DIR') ?? (home ? path.join(home, '.claude') : undefined);
   if (Object.entries(host).some(([key, value]) => value && claudeCredential.test(key))) {
     return { dir, env: {}, helper: undefined, level: 'project-only' as const };
   }
@@ -47,7 +47,13 @@ async function claudeSettings(host: NodeJS.ProcessEnv) {
   let helper: string | undefined;
   if (file && (await exists(file))) {
     await noLinks(file);
-    const settings = await json<{ env?: Record<string, unknown>; apiKeyHelper?: string }>(file);
+    type Settings = { env?: Record<string, unknown>; apiKeyHelper?: string };
+    const settings = await json<Settings>(file).catch((error: unknown) => {
+      if (error instanceof SyntaxError) return null;
+      throw error;
+    });
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings))
+      return { dir, env, helper, level: 'host-shared' as const, diagnostic: 'Invalid Claude settings.json.' };
     for (const [key, value] of Object.entries(settings.env ?? {})) {
       if (authEnv.test(key) && typeof value === 'string') env[key] = value;
       else if (/^(AWS_|ANTHROPIC_|CLAUDE_CODE_USE_)/.test(key) && typeof value === 'string') {
@@ -63,18 +69,27 @@ async function claudeSettings(host: NodeJS.ProcessEnv) {
   return { dir, env, helper, level: level as IsolationLevel };
 }
 
+export async function authIsolation(
+  id: EvalAgentRef['driver'],
+  host: NodeJS.ProcessEnv,
+  ref: Pick<EvalSessionRequest, 'acpCommand' | 'acpPreset'>,
+) {
+  const claude = id === 'claude' ? await claudeSettings(host) : undefined;
+  const custom = id === 'acp' && resolveAcpPreset(ref) === 'custom';
+  const level: IsolationLevel = custom ? 'host-shared' : (claude?.level ?? 'strict');
+  return { level, custom, dir: claude?.dir, diagnostic: claude?.diagnostic };
+}
+
 export async function inspectIsolation(
   id: EvalAgentRef['driver'],
   host: NodeJS.ProcessEnv,
   targets: readonly string[],
   ref: Pick<EvalSessionRequest, 'acpCommand' | 'acpPreset'> = {},
 ) {
-  const claude = id === 'claude' ? await claudeSettings(host) : undefined;
-  const custom = id === 'acp' && resolveAcpPreset(ref) === 'custom';
-  const level: IsolationLevel = custom ? 'host-shared' : (claude?.level ?? 'strict');
+  const { level, custom, dir, diagnostic } = await authIsolation(id, host, ref);
   const detected = new Set<string>();
   if (level === 'host-shared') {
-    const roots = [claude?.dir, homeOf(host) && path.join(homeOf(host)!, '.agents')];
+    const roots = [dir, homeOf(host) && path.join(homeOf(host)!, '.agents')];
     async function scan(root: string, depth: number): Promise<void> {
       if (!(await exists(root))?.isDirectory()) return;
       for (const entry of await readDirectoryEntries(root)) {
@@ -97,16 +112,21 @@ export async function inspectIsolation(
     level,
     detectedUserSkills: [...detected],
     conflictingSkills: targets.filter((t) => detected.has(t)),
+    ...(diagnostic ? { credentialState: 'unknown' as const } : {}),
     notes:
       level === 'host-shared'
-        ? [custom ? 'Custom ACP isolation is unverified.' : 'Shared host authentication may affect results.']
+        ? [
+            custom
+              ? 'Custom ACP isolation is unverified.'
+              : (diagnostic ?? 'Shared host authentication may affect results.'),
+          ]
         : [],
   };
 }
 
 const allowedEnv = {
-  codex: /^(OPENAI_API_KEY|CODEX_API_KEY)$/,
-  pi: /^(ANTHROPIC|GOOGLE|GEMINI|OPENAI|OPENROUTER)_API_KEY$/,
+  codex: /^(OPENAI_API_KEY|CODEX_API_KEY)$/i,
+  pi: /^(ANTHROPIC|GOOGLE|GEMINI|OPENAI|OPENROUTER)_API_KEY$/i,
   claude: authEnv,
   acp: /^$/,
 };
@@ -115,11 +135,17 @@ function credentialFile(id: EvalAgentRef['driver'], host: NodeJS.ProcessEnv) {
   const home = homeOf(host);
   switch (id) {
     case 'codex':
-      return [host.CODEX_HOME ?? (home && path.join(home, '.codex')), 'auth.json'] as const;
+      return [envValue(host, 'CODEX_HOME') ?? (home && path.join(home, '.codex')), 'auth.json'] as const;
     case 'pi':
-      return [host.PI_CODING_AGENT_DIR ?? (home && path.join(home, '.pi/agent')), 'auth.json'] as const;
+      return [
+        envValue(host, 'PI_CODING_AGENT_DIR') ?? (home && path.join(home, '.pi/agent')),
+        'auth.json',
+      ] as const;
     case 'claude':
-      return [host.CLAUDE_CONFIG_DIR ?? (home && path.join(home, '.claude')), '.credentials.json'] as const;
+      return [
+        envValue(host, 'CLAUDE_CONFIG_DIR') ?? (home && path.join(home, '.claude')),
+        '.credentials.json',
+      ] as const;
     case 'acp':
       return [home && path.join(home, '.gemini/antigravity-cli'), 'antigravity-oauth-token'] as const;
   }
@@ -188,6 +214,7 @@ export async function prepareAuth(
   await copy(dir, dest, name);
   if (agent.driver === 'claude') {
     const settings = await claudeSettings(host);
+    if (settings.diagnostic) throw new Error(settings.diagnostic);
     const { level } = settings;
     const helper = purpose === 'models' ? undefined : settings.helper;
     const env =

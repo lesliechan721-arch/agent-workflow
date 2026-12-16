@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { writeFile, mkdtemp, rm, realpath } from 'node:fs/promises';
+import { writeFile, mkdir, mkdtemp, rm, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import * as evaluator from '@lesliechan721/agent-skill-eval';
@@ -71,6 +71,45 @@ it('dispatches the published doctor and inspection commands as machine-readable 
       );
       expect(drivers.every((d: { available: boolean }) => !d.available)).toBe(true);
     }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('keeps doctor positionals and implicit config loading separate from drivers inspect', async () => {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'doctor-')));
+  try {
+    const config = path.join(dir, 'aw-skill-eval', 'config.json');
+    await mkdir(path.dirname(config));
+    await writeFile(config, '{broken');
+    const call = (...args: string[]) => {
+      const r = spawnSync(process.execPath, ['dist/bin.js', ...args, '--json'], {
+        env: { HOME: dir, XDG_CONFIG_HOME: dir, PATH: dir, TEST_TOKEN: '1', TEST_SECRET: 'pi' },
+        encoding: 'utf8',
+      });
+      return { exit: r.status, ...JSON.parse(r.stdout) };
+    };
+    for (const args of [
+      ['codex'],
+      ['ignored', 'pi'],
+      [''],
+      ['acp/custom', '--acp-command', process.execPath],
+    ])
+      expect
+        .soft(call('doctor', ...args, '--no-config'))
+        .toMatchObject({ exit: 2, code: 'invalidArguments' });
+    for (const args of [['pi'], ['--agent', 'pi:m']]) {
+      const result = call('drivers', 'inspect', ...args);
+      expect.soft(result).toMatchObject({ exit: 0, drivers: [{ driver: 'pi', version: null }] });
+      expect(result).not.toHaveProperty('config');
+    }
+    for (const args of [['doctor'], ['drivers', 'inspect', '--config', config]])
+      expect(call(...args)).toMatchObject({ exit: 3, code: 'invalidConfig' });
+    expect(call('doctor', '--no-config', '--agent', 'acp', '--acp-command', process.execPath)).toMatchObject({
+      exit: 0,
+      drivers: [{ driver: 'acp', acpPreset: 'custom', available: true, version: null }],
+      config: { config: { schemaVersion: 'aw.eval-config.v1' } },
+    });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

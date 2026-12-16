@@ -138,3 +138,33 @@ it('rejects a linked preset file before reading or echoing its contents', async 
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+it('distinguishes missing configs from existing links and non-files', async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'config-')));
+  try {
+    const link = path.join(root, 'alias');
+    const dir = path.join(root, 'real', 'aw-skill-eval');
+    await fs.mkdir(dir, { recursive: true });
+    await fs.symlink(path.dirname(dir), link, 'junction');
+    const config = path.join(link, 'aw-skill-eval', 'config.json');
+    const env = { XDG_CONFIG_HOME: link };
+    const missing = { code: 'invalidArguments', exit: 2, message: 'Config file not found.' };
+    const invalid = { code: 'invalidConfig', exit: 3 };
+    await expect(loadUserConfig({ env })).resolves.toMatchObject({
+      source: 'default',
+      exists: false,
+      config: { schemaVersion: 'aw.eval-config.v1' },
+    });
+    await expect(loadUserConfig({ config })).rejects.toMatchObject(missing);
+    await expect(loadUserConfig({ env: { AW_SKILL_EVAL_CONFIG: config } })).rejects.toMatchObject(missing);
+    await fs.writeFile(config, JSON.stringify({ schemaVersion: 'aw.eval-config.v1' }));
+    await expect(loadUserConfig({ env })).rejects.toMatchObject(invalid);
+    await expect(loadUserConfig({ config: dir })).rejects.toMatchObject(invalid);
+    await expect(loadUserConfig({ config: path.join(config, 'child') })).rejects.toMatchObject(missing);
+    const dangling = path.join(root, 'dangling');
+    await fs.symlink(path.join(root, 'absent'), dangling, 'junction');
+    await expect(loadUserConfig({ config: dangling })).rejects.toMatchObject(invalid);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

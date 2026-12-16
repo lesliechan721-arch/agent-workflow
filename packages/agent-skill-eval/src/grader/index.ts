@@ -43,14 +43,7 @@ export function selectJudge(check: JudgeRubricCheck, plan: Plan, override?: Eval
   return { source: 'missing', agent: undefined } as const;
 }
 
-async function gradeTrial(
-  root: string,
-  expected: string,
-  c: ResolvedCase,
-  ref: TrialRef,
-  plan: Plan,
-  opts: GradeOptions,
-): Promise<GradedTrial> {
+export async function readTrialMeta(root: string, c: ResolvedCase, ref: TrialRef) {
   const { caseKey, cellId, attempt, trialPath } = ref;
   const trial = await safePath(root, trialPath);
   const meta = await json<TrialMeta>(await safePath(trial, 'trial-meta.json'));
@@ -62,6 +55,19 @@ async function gradeTrial(
       meta.subjectMaterializationDigest === ref.subject.materializationDigest,
     'trial identity',
   );
+  return { trial, meta };
+}
+
+async function gradeTrial(
+  root: string,
+  expected: string,
+  c: ResolvedCase,
+  ref: TrialRef,
+  plan: Plan,
+  opts: GradeOptions,
+): Promise<GradedTrial> {
+  const { caseKey, cellId, attempt, trialPath } = ref;
+  const { trial, meta } = await readTrialMeta(root, c, ref);
   const checks: CheckResult[] = [];
   const base = { caseKey, cellId, attempt, trialPath, meta, checks, gradingDigest: c.gradingDigest };
   if (meta.status !== 'completed')

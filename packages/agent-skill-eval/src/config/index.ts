@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core';
-import { ensure, EvalError, noLinks, segment } from '../common.js';
+import { ensure, envValue, EvalError, noLinks, segment } from '../common.js';
 import { agent, bool, dict, one, parseAgent, shape, string, validateModelOptions } from '../validate.js';
 import type { EvalAgentRef, EvalConfiguredAgentRef, EvalUserConfigV1 } from '../types.js';
 
@@ -23,13 +23,13 @@ export function resolveConfigPath(
 ): Pick<UserConfigResult, 'source' | 'configPath'> {
   if (noConfig) return { source: 'disabled', configPath: null };
   const windows = pathApi.sep === '\\';
-  const get = (name: string) =>
-    windows ? Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1] : env[name];
+  const get = (name: string) => envValue(env, name, windows);
   const absolute = (s?: string): s is string =>
     !!s && pathApi.isAbsolute(s) && (!windows || /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(s));
   const file = config ?? get('AW_SKILL_EVAL_CONFIG');
   if (config !== undefined || file) {
     ensure(absolute(file), 'absolute config path');
+    ensure(!file.split(windows ? /[\\/]/ : '/').includes('..'), 'config path');
     return { source: config === undefined ? 'env' : 'flag', configPath: pathApi.normalize(file) };
   }
   const xdg = get('XDG_CONFIG_HOME');
@@ -40,7 +40,7 @@ export function resolveConfigPath(
 
 function checkSensitive(value: unknown): void {
   const sensitive = (s: string) =>
-    /:\/\/[^/\s@]+:[^/\s@]*@|sk-|gh[pousr]_|github_pat_|bearer\s+|(?:token|password|secret|api[_-]?key)\s*[:=]/i.test(
+    /:\/\/[^/\s@]+@|\b(?:sk-|gh[pousr]_|github_pat_|bearer\s+)|(?:token|password|secret|api[_-]?key)\s*[:=]/i.test(
       s,
     );
   const reject = () => {
@@ -115,15 +115,19 @@ export async function loadUserConfig(options: ConfigOptions = {}): Promise<UserC
     config: { schemaVersion: 'aw.eval-config.v1' },
   };
   if (!location.configPath) return empty;
+  const stat = await fs.lstat(location.configPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') return invalidConfig();
+  });
+  if (!stat) {
+    if (location.source === 'default') return empty;
+    throw new EvalError('invalidArguments', 'Config file not found.', 2);
+  }
+  if (!stat.isFile()) return invalidConfig();
   let input: unknown;
   try {
     await noLinks(location.configPath);
     input = JSON.parse(await fs.readFile(location.configPath, 'utf8'));
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
-      if (location.source === 'default') return empty;
-      throw new EvalError('invalidArguments', 'Config file not found.', 2);
-    }
+  } catch {
     return invalidConfig();
   }
   return { ...location, exists: true, config: parseUserConfig(input) };

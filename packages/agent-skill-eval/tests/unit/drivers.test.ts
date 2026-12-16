@@ -59,7 +59,7 @@ it.skipIf(process.platform === 'win32').each(['codex', 'pi', 'claude', 'acp'] as
 );
 
 import { judge } from '../../src/grader/judge.js';
-import { prepareAuth } from '../../src/drivers/auth.js';
+import { credentialState, prepareAuth } from '../../src/drivers/auth.js';
 import { vi } from 'vitest';
 
 it.skipIf(process.platform === 'win32').each(['codex', 'pi', 'claude'] as const)(
@@ -442,6 +442,9 @@ it.skipIf(process.platform === 'win32')(
         acpPreset: 'custom',
       });
       const quick = inspect('doctor');
+      expect
+        .soft(quick.drivers.map((d: { version: string }) => d.version))
+        .toEqual(['codex', 'pi', 'claude', 'agy'].map((name) => name + ' 1.2.3'));
       expect(quick.config.source).toBe('disabled');
       expect(quick.drivers.map((d: { credentialState: string }) => d.credentialState)).toEqual(
         Array(4).fill('present'),
@@ -457,6 +460,7 @@ it.skipIf(process.platform === 'win32')(
         judgeSafety: 'os-readonly-enforced',
         readonlyFsEnforced: 'enforced',
       });
+      expect.soft(drivers[0].models).toHaveLength(1);
       expect(drivers[0].models[0].efforts).toEqual(['low']);
       const custom = inspect(
         'drivers',
@@ -472,6 +476,7 @@ it.skipIf(process.platform === 'win32')(
         acpPreset: 'custom',
         level: 'host-shared',
         credentialState: 'unknown',
+        version: null,
         models: [{ id: 'v' }],
       });
       for (const name of ['codex', 'pi', 'claude', 'agy', 'custom']) {
@@ -558,3 +563,83 @@ process.stdin.once('data', (data) => {
     }
   },
 );
+
+it('detects mixed-case API key names without launching any driver', async () => {
+  for (const driver of ['codex', 'pi'] as const)
+    await expect(credentialState({ driver }, { OpenAI_Api_Key: 'test-only' })).resolves.toBe('present');
+});
+
+it.runIf(process.platform === 'win32')(
+  'looks up Path and PathExt on copied Windows environments',
+  async () => {
+    const box = await sandbox(path.resolve('evidence'));
+    try {
+      await fs.writeFile(path.join(box.home, 'custom.COM'), '');
+      const info = await getDriver('acp').inspect({
+        cwd: box.cwd,
+        env: { Path: box.home, PathExt: '.COM' },
+        acpCommand: ['custom'],
+      });
+      expect(info).toMatchObject({ available: true, version: null });
+    } finally {
+      await box.dispose();
+    }
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'rejects Pi prose and summaries but keeps real tabular rows',
+  async () => {
+    const box = await sandbox(path.resolve('evidence'));
+    try {
+      const inspect = async (output: string) => {
+        const script = '#!/bin/sh\nif [ "$1" = "--list-models" ]; then\necho "' + output + '"\nfi\n';
+        await fs.writeFile(path.join(box.cwd, 'pi'), script, { mode: 0o755 });
+        return getDriver('pi').inspect({
+          cwd: box.cwd,
+          env: { ...box.env, PATH: box.cwd, OPENAI_API_KEY: 'test-only' },
+          models: true,
+        });
+      };
+      const empty = await inspect(
+        'provider model context max-out\nNo models available\nNo models are available',
+      );
+      expect.soft(empty).toMatchObject({ modelsSource: 'unavailable', models: [] });
+      const real = await inspect(
+        'provider model context max-out thinking images\ngoogle gemini-2.5-flash 1.0M 65.5K yes yes\nShowing 1 model',
+      );
+      expect(real.models).toEqual([{ id: 'google/gemini-2.5-flash', source: 'dynamic' }]);
+    } finally {
+      await box.dispose();
+    }
+  },
+);
+
+it('limits malformed Claude settings to the affected driver', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    await fs.mkdir(box.env.CLAUDE_CONFIG_DIR!);
+    await fs.writeFile(path.join(box.env.CLAUDE_CONFIG_DIR!, 'settings.json'), '{broken-canary');
+    const r = spawnSync(
+      process.execPath,
+      [path.resolve('dist/bin.js'), 'doctor', '--models', '--no-config', '--json'],
+      {
+        env: { ...box.env, PATH: box.cwd },
+        encoding: 'utf8',
+      },
+    );
+    expect(r.status, r.stdout).toBe(0);
+    expect(r.stdout).not.toContain('broken-canary');
+    const { drivers } = JSON.parse(r.stdout);
+    expect(drivers).toHaveLength(4);
+    expect(drivers[2]).toMatchObject({
+      driver: 'claude',
+      credentialState: 'unknown',
+      level: 'host-shared',
+      modelsSource: 'unavailable',
+      notes: expect.arrayContaining([expect.stringContaining('settings.json')]),
+    });
+  } finally {
+    await box.dispose();
+  }
+});

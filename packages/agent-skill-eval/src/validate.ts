@@ -51,25 +51,30 @@ export function resolveAcpPreset(ref: Pick<EvalSessionRequest, 'acpCommand' | 'a
 export const validEffort = (v: unknown): v is string =>
   typeof v === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(v);
 
+export const validModel = (v: unknown): v is string =>
+  typeof v === 'string' && v.length > 0 && !v.startsWith('-') && !/[\s\p{Cc}]/u.test(v);
+
 export function validateModelOptions({ model, effort }: Pick<EvalAgentRef, 'model' | 'effort'>): void {
-  if (model !== undefined) {
-    string(model);
-    ensure(!model.startsWith('-'), 'model');
-  }
+  if (model !== undefined) ensure(validModel(model), 'model');
   if (effort !== undefined) ensure(validEffort(effort), 'effort');
+}
+
+export function parseModelSpec(value: string) {
+  const at = value.lastIndexOf('@');
+  const model = at < 0 ? value : value.slice(0, at);
+  if (!validModel(model)) return;
+  if (at < 0) return { model };
+  const effort = value.slice(at + 1);
+  if (validEffort(effort)) return { model, effort };
 }
 
 export function parseAgent(value: string): EvalAgentRef {
   const parts = /^(codex|pi|claude|acp)(?:\/(agy|custom))?:([^\s]+)$/.exec(value);
   ensure(parts && (!parts[2] || parts[1] === 'acp'), 'driver[/preset]:model[@effort]');
-  const at = parts[3].lastIndexOf('@');
-  const ref: EvalAgentRef = {
-    driver: parts[1] as EvalAgentRef['driver'],
-    model: at < 0 ? parts[3] : parts[3].slice(0, at),
-    ...(at < 0 ? {} : { effort: parts[3].slice(at + 1) }),
-  };
+  const spec = parseModelSpec(parts[3]);
+  ensure(spec, 'model or effort');
+  const ref: EvalAgentRef = { driver: parts[1] as EvalAgentRef['driver'], ...spec };
   if (ref.driver === 'acp') ref.acpPreset = resolveAcpPreset({ acpPreset: parts[2] as AcpPresetId });
-  validateModelOptions(ref);
   return ref;
 }
 

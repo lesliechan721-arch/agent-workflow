@@ -1,10 +1,10 @@
 import path from 'node:path';
 import { judgeCapabilities } from '../drivers/index.js';
 import { credentialRisk, judgeAdmission } from '../grader/judge.js';
-import { alignRegrade, selectJudge, type GradeOptions } from '../grader/index.js';
+import { alignRegrade, readTrialMeta, selectJudge, type GradeOptions } from '../grader/index.js';
 import type { Plan } from '../plan/index.js';
 import { collectSuiteWarnings, type ResolvedCase } from '../suite/index.js';
-import type { EvalDryRunReportV1 as Report, EvalWarning, EvalSuiteV1 } from '../types.js';
+import type { EvalDryRunReportV1 as Report, EvalWarning, EvalSuiteV1, JudgeRubricCheck } from '../types.js';
 import { prepareRun, type RunOptions } from './index.js';
 
 interface Work {
@@ -24,6 +24,7 @@ export function preview(
   targets: Report['targets'],
   options: GradeOptions,
   alignment: EvalWarning[],
+  blockedJudges?: ReadonlySet<JudgeRubricCheck>,
 ): Report {
   const run = mode === 'run';
   const allow = options.allowUnrestrictedJudge ?? plan.grader?.allowUnrestrictedJudge ?? false;
@@ -61,8 +62,8 @@ export function preview(
     if (isolation.conflictingSkills.length) reasons.add('hostIsolationConflict');
   }
   for (const { c, cells, count } of work) {
-    const { caseKey } = c;
-    if (!cells.length && c.applicableVariants)
+    const { caseKey, applicableVariants } = c;
+    if (applicableVariants && !plan.cells.some((cell) => applicableVariants.includes(cell.variant)))
       warnings.push({
         code: 'applicableVariantsEmptyMatch',
         scope: 'suite',
@@ -127,7 +128,17 @@ export function preview(
         requiresReadonlyAgent,
         allow,
       );
-      const blocked = admission.blocked || !!agent.extraArgs?.length;
+      const unsafe = admission.blocked || !!agent.extraArgs?.length;
+      const shared = blockedJudges?.has(x) ?? false;
+      if (shared)
+        warnings.push({
+          scope: 'judge',
+          ref,
+          code: 'hostSharedIsolation',
+          severity: 'blocking',
+          message: 'Strict isolation excludes judges that share state with the host.',
+        });
+      const blocked = unsafe || shared;
       const credentialExposureRisk = admission.unrestricted && !blocked;
       judges.push({ source, ref, agent, ...caps, requiresReadonlyAgent, blocked, credentialExposureRisk });
       if (agent.acpCommand)
@@ -140,7 +151,7 @@ export function preview(
           severity: 'blocking',
           message: 'Readonly agents require enforced filesystem protection.',
         });
-      if (blocked) reasons.add('judgeSafetyInsufficient');
+      if (unsafe) reasons.add('judgeSafetyInsufficient');
       if (credentialExposureRisk)
         warnings.push({
           scope: 'judge',
@@ -216,20 +227,21 @@ export function preview(
 }
 
 export async function dryRunPlan(file: string, options: RunOptions = {}): Promise<Report> {
-  const { plan, suites, cases, cells, targets } = await prepareRun(file, options);
+  const { plan, suites, cases, cells, targets, blockedJudges } = await prepareRun(file, options);
   const work = cases.map((c) => {
     const matched = cells.filter(
       (cell) => !c.applicableVariants || c.applicableVariants.includes(cell.variant),
     );
     return { c, cells: matched, count: matched.length * plan.trials };
   });
-  return preview('run', plan, suites, work, targets, options, []);
+  return preview('run', plan, suites, work, targets, options, [], blockedJudges);
 }
 
 export async function dryRunRegrade(root: string, options: GradeOptions = {}): Promise<Report> {
   const { plan, suites, modified, aligned } = await alignRegrade(root, options);
   const warnings: EvalWarning[] = [];
-  const work = aligned.map(({ c, applicable, refs, missing }) => {
+  const work: Work[] = [];
+  for (const { c, applicable, refs, missing } of aligned) {
     const changed = modified.has(c.caseKey);
     if (changed)
       warnings.push({
@@ -247,8 +259,18 @@ export async function dryRunRegrade(root: string, options: GradeOptions = {}): P
         severity: 'warn',
         message: 'No matching frozen trial.',
       });
-    const cells = applicable.filter((cell) => refs.some((ref) => ref.cellId === cell.id));
-    return { c, cells: refs.length ? cells : applicable, count: changed ? 0 : refs.length };
-  });
+    const completed = new Set<string>();
+    let count = 0;
+    if (!changed) {
+      for (const ref of refs) {
+        const { meta } = await readTrialMeta(root, c, ref);
+        if (meta.status !== 'completed') continue;
+        completed.add(ref.cellId);
+        count++;
+      }
+    }
+    const cells = refs.length && !changed ? applicable.filter((cell) => completed.has(cell.id)) : applicable;
+    work.push({ c, cells, count });
+  }
   return preview('regrade', plan, suites, work, [], options, warnings);
 }

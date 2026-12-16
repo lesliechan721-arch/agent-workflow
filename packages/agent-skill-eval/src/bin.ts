@@ -133,7 +133,7 @@ async function main() {
     return {
       commands: [
         'cases validate <suite...>',
-        'drivers inspect [driver[/preset]:model[@effort]] [--agent SPEC] [--acp-command ARG...] [--models]',
+        'drivers inspect [driver[/preset]:model[@effort]] [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config]',
         'doctor',
         'config show [--config FILE | --no-config]',
         'run --plan FILE [--suite FILE...] [--target NAME...] [--judge SPEC] [--config FILE | --no-config] [--strict-isolation] (--out DIR | --dry-run)',
@@ -153,17 +153,22 @@ async function main() {
     return { cases: suites.flatMap((s) => s.cases), warnings: collectSuiteWarnings(suites) };
   }
   if (cmd === 'doctor' || (cmd === 'drivers' && sub === 'inspect')) {
-    const config = await loadUserConfig(configOptions);
-    const arg = v.agent ?? args[0];
+    if (cmd === 'doctor') ensure(sub === undefined, 'doctor arguments');
+    else ensure(args.length <= 1 && !(args.length && v.agent !== undefined), 'driver selection');
+    const arg = cmd === 'doctor' ? v.agent : (v.agent ?? args[0]);
     const command = v['acp-command'];
-    ensure(args.length <= 1 && !(args.length && v.agent), 'driver selection');
-    const list = arg
-      ? [parseAgent(arg.includes(':') ? arg : arg + ':default')]
-      : (['codex', 'pi', 'claude', 'acp'] as EvalDriverId[]).map((driver) => parseAgent(driver + ':default'));
+    const list =
+      arg !== undefined
+        ? [parseAgent(arg.includes(':') ? arg : arg + ':default')]
+        : (['codex', 'pi', 'claude', 'acp'] as EvalDriverId[]).map((driver) =>
+            parseAgent(driver + ':default'),
+          );
     ensure(
       !command || (list.length === 1 && list[0].driver === 'acp' && command.every((s) => s.trim())),
       '--acp-command',
     );
+    const config =
+      cmd === 'doctor' || v.config !== undefined ? await loadUserConfig(configOptions) : undefined;
     const drivers = await Promise.all(
       list.map(async (ref) => {
         const driver = getDriver(ref.driver);
@@ -238,7 +243,7 @@ async function main() {
 }
 const redact = redactor(
   Object.entries(process.env).flatMap(([key, value]) =>
-    value && /(?:_API_KEY|_TOKEN|_PASSWORD|_SECRET)$/i.test(key) ? [value] : [],
+    value && value.length >= 8 && /(?:_API_KEY|_TOKEN|_PASSWORD|_SECRET)$/i.test(key) ? [value] : [],
   ),
 );
 try {

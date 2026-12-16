@@ -4,6 +4,10 @@ import { existsSync, appendFileSync } from 'node:fs';
 import path from 'node:path';
 
 const id = path.basename(process.argv[1]);
+if (process.argv[2] === '--version') {
+  console.log(id + ' 1.2.3');
+  process.exit(0);
+}
 const env = process.env;
 const trace = (method) => appendFileSync(process.argv[1] + '.log', JSON.stringify([env.HOME, method]) + '\n');
 const send = (data) => console.log(JSON.stringify(data));
@@ -44,6 +48,10 @@ for await (const line of createInterface({ input: process.stdin })) {
             data: [
               { id: 'small', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] },
               { id: env.OPENAI_API_KEY },
+              { id: ' -flag-model' },
+              { id: 'white space' },
+              { id: 'unusable@-flag' },
+              { id: 'control\x01' },
             ],
           }
         : msg.method === 'session/new'

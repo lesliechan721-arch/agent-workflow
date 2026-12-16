@@ -1041,3 +1041,100 @@ it('scrubs command arguments, URL credentials and short tokens in successful CLI
     '[REDACTED]',
   ]);
 });
+
+it.skipIf(process.platform === 'win32').each([undefined, 'custom'])(
+  'rejects a shared judge before probing the subject (%s)',
+  async (acpPreset) => {
+    const cwd = await fixture();
+    const input = fixturePlan(cwd);
+    const judge = { ...input.grader.defaultJudge, acpPreset };
+    const target = { id: 't', materializationPlatform: 'generic', agent: { driver: 'pi' } };
+    await write(cwd, 'plan.json', {
+      ...plan,
+      variants: [{ id: 'plain', subject: { kind: 'none' } }],
+      targets: [{ ...target, isolation: acpPreset ? 'strict' : 'default' }],
+      grader: { defaultJudge: judge },
+    });
+    await write(cwd, 'cases.json', {
+      ...suiteDoc,
+      cases: [{ id: 'c', prompt: 'go', checks: [{ ...suiteDoc.cases[0].checks.at(-1), required: true }] }],
+    });
+    await fs.writeFile(path.join(cwd, 'pi'), '#!/bin/sh\n: > "' + path.join(cwd, 'started') + '"\nexit 7\n', {
+      mode: 0o755,
+    });
+    const args = ['run', '--plan', 'plan.json', '--allow-unrestricted-judge'];
+    if (!acpPreset) args.push('--strict-isolation');
+    vi.stubEnv('PATH', cwd + path.delimiter + process.env.PATH);
+    try {
+      const preview = invoke(cwd, ...args, '--dry-run');
+      expect(preview.exit, preview.output).toBe(0);
+      expect.soft(preview.data.judges).toMatchObject([{ blocked: true, ref: 'demo::c/judge' }]);
+      expect.soft(preview.data.warnings).toContainEqual(
+        expect.objectContaining({
+          scope: 'judge',
+          code: 'hostSharedIsolation',
+          severity: 'blocking',
+        }),
+      );
+      const result = invoke(cwd, ...args, '--out', 'run');
+      expect.soft(result).toMatchObject({ exit: 1, data: { code: 'hostIsolationConflict' } });
+      expect(await fs.readdir(cwd)).toEqual(['cases.json', 'external', 'pi', 'plan.json']);
+      expect(invoke(cwd, ...args, '--judge', 'pi:m', '--dry-run').data.judges).toMatchObject([
+        { blocked: false },
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+it('ignores target skills from suites excluded by the case filter', async () => {
+  const cwd = await fixture();
+  await fs.mkdir(path.join(cwd, '.agents/skills/unused'), { recursive: true });
+  await fs.writeFile(path.join(cwd, '.agents/skills/unused/SKILL.md'), 'unused');
+  const cases = [
+    { id: 'one', prompt: 'go', checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }] },
+  ];
+  await write(cwd, 'cases.json', { ...suiteDoc, cases });
+  await write(cwd, 'other.json', { ...suiteDoc, suite: { id: 'other', targetSkill: 'unused' }, cases });
+  await write(cwd, 'plan.json', {
+    ...fixturePlan(cwd, 'local'),
+    suite: ['cases.json', 'other.json'],
+    trials: 1,
+    variants: [{ id: 'v', subject: { kind: 'none' } }],
+    filter: { caseKeys: ['demo::one'] },
+  });
+  const args = ['run', '--plan', 'plan.json'];
+  expect(invoke(cwd, ...args, '--dry-run').data.targets[0].isolation).toMatchObject({
+    conflictingSkills: [],
+    blocked: false,
+  });
+  expect(invoke(cwd, ...args, '--out', 'run').exit).toBe(0);
+});
+
+it('omits failed trials from regrade judge and command budgets', async () => {
+  const cwd = await fixture();
+  await write(cwd, 'cases.json', {
+    ...suiteDoc,
+    cases: [{ id: 'one', prompt: 'go', checks: suiteDoc.cases[0].checks.slice(-2) }],
+  });
+  await write(cwd, 'plan.json', {
+    ...plan,
+    targets: [
+      {
+        ...plan.targets[0],
+        agent: { driver: 'acp', acpCommand: [process.execPath, '-e', 'process.exit(7)'] },
+      },
+    ],
+    variants: [{ id: 'v', subject: { kind: 'none' } }],
+  });
+  const grade = invoke(cwd, 'run', '--plan', 'plan.json', '--out', 'run');
+  expect(grade.data.trials[0].meta.status).toBe('error');
+  const preview = invoke(cwd, 'regrade', 'run', '--dry-run').data;
+  expect(preview).toMatchObject({
+    estimatedCalls: { maxJudgeCalls: 0 },
+    sideEffects: { commandChecks: [] },
+    judges: [],
+  });
+  expect(preview.blockingReasons).not.toContain('missingJudgeForRubric');
+});

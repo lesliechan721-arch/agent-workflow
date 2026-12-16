@@ -2,7 +2,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { ensure } from '../common.js';
 import type { EvalAgentRef, EvalDriverInspection, EvalDriverModelInfo } from '../types.js';
-import { resolveAcpPreset, validEffort } from '../validate.js';
+import { parseModelSpec, resolveAcpPreset, validEffort, validModel } from '../validate.js';
 import { sandbox, redactor, type Sandbox } from '../runner/environment.js';
 import { isolateCustomEnv, prepareAuth } from './auth.js';
 import { acpSession } from './acp.js';
@@ -16,7 +16,7 @@ const object = (v: unknown): v is Row => !!v && typeof v === 'object' && !Array.
 const rows = (v: unknown): Row[] => (Array.isArray(v) ? v.filter(object) : []);
 
 function model(id: unknown, isDefault?: unknown, levels?: unknown, defaultEffort?: unknown): Model[] {
-  if (typeof id !== 'string' || !id.trim() || id.startsWith('-') || /[\0\r\n]/.test(id)) return [];
+  if (typeof id !== 'string' || !parseModelSpec(id)) return [];
   return [
     {
       id,
@@ -120,13 +120,16 @@ async function discover(ref: EvalAgentRef, box: Sandbox, signal: AbortSignal): P
     const result = await execute(['pi', '--list-models'], ctx, 15000);
     ensure(result.exitCode === 0, 'Pi model directory');
     const lines = result.stdout.replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/);
-    const header = lines.findIndex((s) => /^\s*provider\s+model\b/i.test(s));
+    const header = lines.findIndex((s) => /^\s*provider\s+model\s+context\s+max-out\b/i.test(s));
     ensure(header >= 0, 'Pi model header');
+    const width = lines[header].trim().split(/\s+/).length;
+    const size = /^(?:-|\d+(?:\.\d+)?[kmg]?)$/i;
     return lines.slice(header + 1).flatMap((line) => {
-      const [provider, id] = line.trim().split(/\s+/);
-      return provider && id && /^[\w.-]+$/.test(provider) && !/^[-.]+$/.test(provider)
-        ? model(provider + '/' + id)
-        : [];
+      const fields = line.trim().split(/\s+/);
+      if (fields.length !== width) return [];
+      const [provider, id, context, maxOut] = fields;
+      if (!/^[\w.-]+$/.test(provider) || /^[-.]+$/.test(provider) || !validModel(id)) return [];
+      return size.test(context) && size.test(maxOut) ? model(provider + '/' + id) : [];
     });
   }
   if (ref.driver === 'acp') {

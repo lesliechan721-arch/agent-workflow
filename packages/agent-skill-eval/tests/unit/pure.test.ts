@@ -309,6 +309,8 @@ it('rejects unsafe presets without exposing rejected keys or values', () => {
     'github_pat_canary',
     'Bearer canary',
     'https://u:canary@host',
+    'https://:canary@host',
+    'https://canary@host',
   ]) {
     for (const input of [{ [value]: true }, { defaultJudge: { driver: 'pi', model: value } }])
       expect(() => parseUserConfig({ ...base, ...input })).toThrowError(
@@ -432,4 +434,57 @@ it('counts custom commands per role and drops the subject entirely from regrade 
   expect(repeat.sideEffects.acpCommands).toEqual([]);
   expect(repeat.canAutoAuthorizeForExplicitUserRequest).toBe(true);
   expect(repeat.estimatedCalls).toMatchObject({ subjectTrials: 0, maxJudgeCalls: 1 });
+});
+
+it.each([
+  [path.posix, '/root/link/../cfg'],
+  [path.win32, 'C:\\root\\missing\\..\\cfg'],
+  [path.win32, 'C:/root/link/../cfg'],
+] as const)('rejects raw parent segments in both config sources (%#)', (api, file) => {
+  for (const input of [{ config: file }, { env: { AW_SKILL_EVAL_CONFIG: file } }])
+    expect(() => resolveConfigPath(input, api)).toThrowError(
+      expect.objectContaining({ code: 'invalidArguments', exit: 2 }),
+    );
+});
+
+it('accepts ordinary task and risk names in presets, labels and model paths', () => {
+  const agent = { driver: 'pi', model: 'myorg/risk-v1' };
+  const config = {
+    schemaVersion: 'aw.eval-config.v1',
+    judges: { 'risk-control': agent },
+    targets: { 'task-runner': { label: 'Task-oriented target', materializationPlatform: 'generic', agent } },
+  };
+  expect(parseUserConfig(config)).toEqual(config);
+});
+
+it.each([' -evil', 'gpt-6\n--extra', 'a b', 'a\t', 'm\x01', 'm\x7f', 'm\x85'])(
+  'rejects whitespace and control characters in model IDs (%j)',
+  (model) => {
+    expect(() =>
+      parseUserConfig({
+        schemaVersion: 'aw.eval-config.v1',
+        defaultJudge: { driver: 'pi', model },
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'invalidConfig', exit: 3 }));
+    expect(() => parseAgent('pi:' + model)).toThrow();
+  },
+);
+
+import { redactor, scrub } from '../../src/runner/environment.js';
+
+it('scrubs opaque keys and preserves distinct groups and their evidence references', () => {
+  const secret = 'opaque-canary-98765';
+  const value = {
+    cells: { 'sk-en__t': 1, 'sk-fr__t': 2, '[REDACTED]': 3 },
+    evidence: { ['trials/' + secret]: { [secret]: secret }, 'trials/sk-fr': { marker: 'other' } },
+    trialPath: 'trials/' + secret,
+    trials: [{ cellId: 'sk-en__t' }, { cellId: 'sk-fr__t', trialPath: 'trials/sk-fr' }],
+  };
+  const result = scrub(value, redactor([secret]));
+  expect(JSON.stringify(result)).not.toMatch(/canary|sk-en|sk-fr/);
+  expect(Object.values(result.cells)).toEqual([1, 2, 3]);
+  expect(result.trials.map((t) => t.cellId)).toEqual(Object.keys(result.cells).slice(0, 2));
+  expect(result.evidence[result.trialPath]).toEqual({ '[REDACTED]': '[REDACTED]' });
+  expect(result.evidence[result.trials[1].trialPath!]).toEqual({ marker: 'other' });
+  expect(scrub(value, redactor([secret]))).toEqual(result);
 });

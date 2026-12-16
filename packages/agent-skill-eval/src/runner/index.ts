@@ -1,14 +1,14 @@
 import path from 'node:path';
-import { ensure, publish, save, segment } from '../common.js';
+import { ensure, EvalError, publish, save, segment } from '../common.js';
+import { authIsolation } from '../drivers/auth.js';
 import { getDriver, driverVersion } from '../drivers/index.js';
-import { regrade, type Grade, type GradeOptions } from '../grader/index.js';
+import { regrade, selectJudge, type Grade, type GradeOptions } from '../grader/index.js';
 import { materialize } from '../materialize/index.js';
 import { loadPlan, selectedCases, type Plan, type PlanOptions } from '../plan/index.js';
 import { loadSuites, type ResolvedCase, type ResolvedSuite } from '../suite/index.js';
 import { freezeCases } from './files.js';
-import { sandbox } from './environment.js';
 import { checkIsolation, runTrial, type TrialRef } from './trial.js';
-import type { IsolationLevel } from '../types.js';
+import type { IsolationLevel, JudgeRubricCheck } from '../types.js';
 
 async function inspectTargets(
   plan: Plan,
@@ -17,18 +17,24 @@ async function inspectTargets(
   cells: Plan['cells'],
 ) {
   const targets = [];
+  const strictCases = new Set<ResolvedCase>();
   for (const target of plan.targets) {
-    if (!cells.some((cell) => cell.target === target.id)) continue;
-
-    const skills = suites.flatMap((s) => (s.suite.targetSkill ? [s.suite.targetSkill] : []));
-    for (const c of cases)
+    const variants = new Set(cells.filter((cell) => cell.target === target.id).map((cell) => cell.variant));
+    if (!variants.size) continue;
+    const selected = new Set(
+      cases.filter((c) => !c.applicableVariants || c.applicableVariants.some((v) => variants.has(v))),
+    );
+    const skills = suites.flatMap((s) =>
+      s.suite.targetSkill && s.cases.some((c) => selected.has(c)) ? [s.suite.targetSkill] : [],
+    );
+    for (const c of selected)
       for (const check of c.checks)
         if (check.kind === 'trigger-loaded') {
           if (check.skill) skills.push(check.skill);
           skills.push(...(check.expectedLoadedSkills ?? []));
         }
     for (const { id, subject } of plan.variants) {
-      if (!cells.some((cell) => cell.variant === id && cell.target === target.id)) continue;
+      if (!variants.has(id)) continue;
       if (subject.kind !== 'none' && subject.targetSkill) skills.push(subject.targetSkill);
       if (subject.kind === 'aw-plugins') skills.push(...(subject.ablateSkills ?? []));
       if (subject.kind === 'skill-dirs') skills.push(...subject.dirs.map((d) => path.basename(d)));
@@ -39,6 +45,7 @@ async function inspectTargets(
       ...target.agent,
     });
     const strictRequested = target.isolation === 'strict';
+    if (strictRequested) for (const c of selected) strictCases.add(c);
     const blocked =
       isolation.level === 'host-shared' && (strictRequested || isolation.conflictingSkills.length > 0);
     const { level, detectedUserSkills, conflictingSkills } = isolation;
@@ -49,7 +56,7 @@ async function inspectTargets(
       isolation: { level, detectedUserSkills, conflictingSkills, strictRequested, blocked },
     });
   }
-  return targets;
+  return { targets, strictCases };
 }
 
 export type RunOptions = Omit<GradeOptions, 'suite'> & PlanOptions & { strictIsolation?: boolean };
@@ -63,13 +70,23 @@ export async function prepareRun(file: string, options: RunOptions) {
   const cells = plan.cells.filter((cell) =>
     cases.some((c) => !c.applicableVariants || c.applicableVariants.includes(cell.variant)),
   );
-  const targets = await inspectTargets(plan, suites, cases, cells);
-  return { plan, suites, cases, cells, targets };
+  const { targets, strictCases } = await inspectTargets(plan, suites, cases, cells);
+  const blockedJudges = new Set<JudgeRubricCheck>();
+  for (const c of strictCases) {
+    for (const check of c.checks) {
+      if (check.kind !== 'judge-rubric') continue;
+      const { agent } = selectJudge(check, plan, plan.grader?.judgeOverride);
+      if (!agent) continue;
+      const isolation = await authIsolation(agent.driver, process.env, agent);
+      if (isolation.level === 'host-shared') blockedJudges.add(check);
+    }
+  }
+  return { plan, suites, cases, cells, targets, blockedJudges };
 }
 
 export async function runPlan(file: string, out: string, options: RunOptions = {}): Promise<Grade> {
   const root = path.resolve(out);
-  const { plan, suites, cases, cells, targets } = await prepareRun(file, options);
+  const { plan, suites, cases, cells, targets, blockedJudges } = await prepareRun(file, options);
   ensure(cells.length, 'empty matrix');
   const selected = new Set(
     cases.filter((c) =>
@@ -82,14 +99,14 @@ export async function runPlan(file: string, out: string, options: RunOptions = {
     const { level, strictRequested, conflictingSkills } = target.isolation;
     checkIsolation(level, strictRequested, conflictingSkills);
   }
+  if (blockedJudges.size)
+    throw new EvalError(
+      'hostIsolationConflict',
+      'Strict isolation requires a judge with independent authentication.',
+    );
   for (const target of targets) {
-    const temp = await sandbox(root);
-    try {
-      const version = await driverVersion(target.agent, temp.cwd, temp.env);
-      inspected.set(target.id, { level: target.isolation.level, version });
-    } finally {
-      await temp.dispose();
-    }
+    const version = await driverVersion(target.agent, root, process.env);
+    inspected.set(target.id, { level: target.isolation.level, version });
   }
   await publish(root, async (stage) => {
     const subjects = await materialize(stage, root, { ...plan, cells }, options.signal);
