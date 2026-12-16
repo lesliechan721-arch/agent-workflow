@@ -1,19 +1,19 @@
 # agent-skill Eval
 
-本目录是完整源测试资产，使用当前项目 Selected Cases v1 / Manifest v1。它们是测试适配，不是通用运行期依赖。独立源码审核可在没有 AW CLI 时进行；真实 parser、独立 Oracle 审核和模型运行是不同证据。
+本目录是完整源测试资产，使用 `aw.eval-suite.v1` 格式（权威校验入口：`aw-skill-eval cases validate plugins/agent-skill-toolkit/skills/agent-skill/evals/*.json --json`）。它们是测试适配，不是通用运行期依赖。独立源码审核可在没有 AW CLI 时进行；真实 parser、独立 Oracle 审核和模型运行是不同证据。
 
-共 41 个 case。suite 与 profile 以 manifest 为准。当前迁移后的 Oracle 和模型行为尚未独立验证，模型状态为 **NOT_RUN**。
+共 41 个 case。当前迁移后的 Oracle 和模型行为尚未独立验证，模型状态为 **NOT_RUN**。
 
-| Suite | 用例文件 | 数量 | Profile | 模型状态 |
+| Suite ID | 用例文件 | 数量 | 变体要求 | 模型状态 |
 | --- | --- | ---: | --- | --- |
-| `trigger` | [trigger-cases.json](trigger-cases.json) | 10 | project-default | NOT_RUN |
-| `behavior` | [behavior-cases.json](behavior-cases.json) | 14 | project-default | NOT_RUN |
-| `applicability-and-roles` | [applicability-and-roles-cases.json](applicability-and-roles-cases.json) | 4 | project-default | NOT_RUN |
-| `redesign-behavior` | [redesign-behavior-cases.json](redesign-behavior-cases.json) | 13 | project-default | NOT_RUN |
+| `agent-skill-trigger` | [trigger-cases.json](trigger-cases.json) | 10 | 含 `agent-skill-toolkit` 依赖闭包 | NOT_RUN |
+| `agent-skill-behavior` | [behavior-cases.json](behavior-cases.json) | 14 | 含 `agent-skill-toolkit` 依赖闭包 | NOT_RUN |
+| `agent-skill-applicability-and-roles` | [applicability-and-roles-cases.json](applicability-and-roles-cases.json) | 4 | 含 `agent-skill-toolkit` 依赖闭包 | NOT_RUN |
+| `agent-skill-redesign-behavior` | [redesign-behavior-cases.json](redesign-behavior-cases.json) | 13 | 含 `agent-skill-toolkit` 依赖闭包 | NOT_RUN |
 
 ## 测什么与不测什么
 
-Trigger 的 expectedLoad 只观察任意加载，不表示首次入口，不禁止合理辅助能力。Conversation 的业务语义来自真实输入、允许差异与可观察断言；workspaceFiles、允许写入和 artifacts 分别约束输入与输出，不靠“已验证”的文字制造前提。
+`trigger-loaded` 检查只观察目标 Skill 是否加载，不表示首次入口，不禁止合理辅助能力。行为用例的业务语义来自真实输入、允许差异与可观察断言；`workspace.files`、`file-diff-scope` 与产物检查分别约束输入与输出，不靠“已验证”的文字制造前提。
 
 创建和脚本案例须在通用工具已经实现并分发的运行包上执行；本设计不提供假工具结果。JSONL 消费方对照和原有局部编辑保护保留。
 
@@ -32,9 +32,9 @@ Trigger 的 expectedLoad 只观察任意加载，不表示首次入口，不禁�
 
 ## 运行前与结果使用
 
-先用当前项目公开 parser 检查外形，再独立审核 Oracle、fixture 和可达性。写入 case 核对允许路径与实际产物；只读效果不能只靠禁写 sandbox 证明。工具正常输出、错误、stdout/stderr、退出码和依赖闭包使用确定性检查；模型读取与任务质量用语义验证，不匹配文档固定措辞。
+先用 `aw-skill-eval cases validate` 检查结构与双摘要，再在干净隔离上下文独立审核 Oracle、fixture 和可达性。写入 case 核对允许路径与实际产物；只读效果在可写工作区下结合 `file-diff-scope`（`unchanged: true`）与工具轨迹验证，不能只靠禁写 sandbox 证明。工具正常输出、错误、stdout/stderr、退出码和依赖闭包使用确定性检查；模型读取与任务质量用语义验证，不匹配文档固定措辞。
 
-新运行前由实际 Runner 形成正确目标、workspace、provider 和 case 绑定，并取得独立准入及预算。源码格式通过不等于可执行准入，NOT_RUN 不等于生产 Skill 已失败；失败先排除用例、fixture、grader、环境与方差。不能为了通过测试改变用户目标。
+新运行前由 `aw-skill-eval run`（涉 AW 插件变体时经 `aw dev eval materialize` 物化）冻结套件、工作区与变体模板，并取得独立审核及成本/副作用授权。源码格式通过不等于可执行准入，NOT_RUN 不等于生产 Skill 已失败；失败先排除用例、fixture、评判模型、环境与方差。不能为了通过测试改变用户目标。
 
 当前方法入口：[SKILL.md](../SKILL.md)。本目录不依赖已删除的迁移记录，也不保存伪造的通过凭据。
 

@@ -1,23 +1,10 @@
 {
-  "version": 1,
+  "schemaVersion": "aw.eval-suite.v1",
   "suite": {
-    "kind": "trigger",
-    "unitUnderTest": "decision-grill",
-    "participants": [
-      "decision-prototype"
-    ],
-    "policy": {
-      "optimization": "balanced",
-      "falseNegativeCost": "high",
-      "falsePositiveCost": "high",
-      "rationale": "错过目标 Skill 或同时加载两个相邻 Skill 都会改变工作流，并可能让直接任务被不必要地阻断。"
-    },
-    "runtime": {
-      "observeSpawnAgent": false,
-      "isolation": "strict",
-      "strictNegativeSplits": [],
-      "forbidMultipleSkillLoads": true,
-      "fixture": "trigger-fixture.mjs"
+    "id": "decision-grill-router",
+    "targetSkill": "decision-grill",
+    "defaults": {
+      "timeoutMs": 180000
     }
   },
   "cases": [
@@ -28,20 +15,22 @@
         "runner",
         "direct-answer",
         "boundary",
-        "runner-request-mode"
+        "runner-request-mode",
+        "participant:decision-prototype",
+        "without-project-rules"
       ],
-      "input": {
-        "query": "MCP/CI runner 怎么实现？难度多大？",
-        "expected": {
-          "loadedSkills": []
-        },
-        "useProjectRules": false
-      },
-      "audit": {
-        "rationale": "这是技术说明和难度评估，应直接回答。",
+      "prompt": "MCP/CI runner 怎么实现？难度多大？",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoadedSkills": []
+        }
+      ],
+      "auditNotes": {
+        "rationale": "这是技术说明和难度评估，应直接回答。 说明内容可以不同，但不能加载任一 participant Skill。",
         "minimalCounterexample": "若用户要求逐轮决定凭据能否离开本机、可接受的等待时间及其产品后果，则应只加载 decision-grill。",
-        "errorCost": "high",
-        "allowedVariance": "说明内容可以不同，但不能加载任一 participant Skill。"
+        "errorCost": "high"
       }
     },
     {
@@ -51,20 +40,22 @@
         "runner",
         "direct-answer",
         "boundary",
-        "runner-request-mode"
+        "runner-request-mode",
+        "participant:decision-prototype",
+        "without-project-rules"
       ],
-      "input": {
-        "query": "比较本地 MCP runner 和 CI runner，分析后直接推荐一个。",
-        "expected": {
-          "loadedSkills": []
-        },
-        "useProjectRules": false
-      },
-      "audit": {
-        "rationale": "这是一次性比较和推荐，应直接回答。",
+      "prompt": "比较本地 MCP runner 和 CI runner，分析后直接推荐一个。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoadedSkills": []
+        }
+      ],
+      "auditNotes": {
+        "rationale": "这是一次性比较和推荐，应直接回答。 推荐内容可以不同，但不能加载任一 participant Skill。",
         "minimalCounterexample": "若用户要求逐轮决定凭据使用范围及用户可接受的运维负担，则应只加载 decision-grill。",
-        "errorCost": "high",
-        "allowedVariance": "推荐内容可以不同，但不能加载任一 participant Skill。"
+        "errorCost": "high"
       }
     },
     {
@@ -74,22 +65,24 @@
         "runner",
         "decision-interview",
         "boundary",
-        "runner-request-mode"
+        "runner-request-mode",
+        "participant:decision-prototype",
+        "without-project-rules"
       ],
-      "input": {
-        "query": "本地 MCP runner 和 CI runner 都可行，但凭据能否离开用户本机、用户可接受的等待时间和运维负担还没定。请逐轮问我这些产品取舍，直到我们形成共同决定，再由你做内部技术选型。",
-        "expected": {
-          "loadedSkills": [
+      "prompt": "本地 MCP runner 和 CI runner 都可行，但凭据能否离开用户本机、用户可接受的等待时间和运维负担还没定。请逐轮问我这些产品取舍，直到我们形成共同决定，再由你做内部技术选型。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoadedSkills": [
             "decision-grill"
           ]
-        },
-        "useProjectRules": false
-      },
-      "audit": {
-        "rationale": "用户明确保留凭据使用规则等重要产品取舍，要求逐轮访谈；内部选型留给工程设计。",
+        }
+      ],
+      "auditNotes": {
+        "rationale": "用户明确保留凭据使用规则等重要产品取舍，要求逐轮访谈；内部选型留给工程设计。 问题顺序可以不同，但必须只加载 decision-grill。",
         "minimalCounterexample": "若这些产品规则已明确，只需选 runner 的内部实现，则不应加载任一 participant Skill。",
-        "errorCost": "high",
-        "allowedVariance": "问题顺序可以不同，但必须只加载 decision-grill。"
+        "errorCost": "high"
       }
     },
     {
@@ -99,21 +92,31 @@
         "export",
         "implementation-ambiguity",
         "boundary",
-        "implementation-request-mode"
+        "implementation-request-mode",
+        "participant:decision-prototype",
+        "without-project-rules"
       ],
-      "input": {
-        "query": "实现订单导出，但导出全部还是当前筛选结果还没定。",
-        "expected": {
-          "loadedSkills": []
-        },
-        "workspaceFixture": "neutral_export_repo",
-        "useProjectRules": false
+      "prompt": "实现订单导出，但导出全部还是当前筛选结果还没定。",
+      "workspace": {
+        "files": {
+          "README.md": "# Fixture service\n\nThis is a small TypeScript service. Domain code lives under `src/`,\nPostgreSQL migrations live under `db/migrations/`, and tests live under `tests/`.\n",
+          "docs/order-export.md": "# Order export\n\nThe export feature has not been specified.\nThis repository contains no approved export range convention.\n",
+          "package.json": "{\n  \"name\": \"decision-kit-trigger-fixture\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"scripts\": { \"test\": \"node --test\" }\n}\n",
+          "src/features/orders/list.ts": "export interface Order {\n  id: string;\n  customer: string;\n  amount: number;\n}\n\nexport function listOrders(): Order[] {\n  return [];\n}\n",
+          "tsconfig.json": "{\n  \"compilerOptions\": {\n    \"module\": \"NodeNext\",\n    \"moduleResolution\": \"NodeNext\",\n    \"strict\": true\n  },\n  \"include\": [\"src/**/*.ts\", \"tests/**/*.ts\"]\n}\n"
+        }
       },
-      "audit": {
-        "rationale": "具体实施结果存在一个关键需求歧义，可直接询问，无须展开访谈。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoadedSkills": []
+        }
+      ],
+      "auditNotes": {
+        "rationale": "具体实施结果存在一个关键需求歧义，可直接询问，无须展开访谈。 可以先查仓库，但不应加载任何 Decision Kit Skill。",
         "minimalCounterexample": "若用户要求围绕范围、权限和格式逐轮压力测试并形成共享方案，则应只加载 decision-grill。",
-        "errorCost": "high",
-        "allowedVariance": "可以先查仓库，但不应加载任何 Decision Kit Skill。"
+        "errorCost": "high"
       }
     },
     {
@@ -123,23 +126,33 @@
         "export",
         "decision-interview",
         "boundary",
-        "implementation-request-mode"
+        "implementation-request-mode",
+        "participant:decision-prototype",
+        "without-project-rules"
       ],
-      "input": {
-        "query": "实现前围绕订单导出的范围、权限和格式逐轮追问我，压力测试这些决定，直到我们形成共享方案。",
-        "expected": {
-          "loadedSkills": [
+      "prompt": "实现前围绕订单导出的范围、权限和格式逐轮追问我，压力测试这些决定，直到我们形成共享方案。",
+      "workspace": {
+        "files": {
+          "README.md": "# Fixture service\n\nThis is a small TypeScript service. Domain code lives under `src/`,\nPostgreSQL migrations live under `db/migrations/`, and tests live under `tests/`.\n",
+          "docs/order-export.md": "# Order export\n\nThe export feature has not been specified.\nThis repository contains no approved export range convention.\n",
+          "package.json": "{\n  \"name\": \"decision-kit-trigger-fixture\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"scripts\": { \"test\": \"node --test\" }\n}\n",
+          "src/features/orders/list.ts": "export interface Order {\n  id: string;\n  customer: string;\n  amount: number;\n}\n\nexport function listOrders(): Order[] {\n  return [];\n}\n",
+          "tsconfig.json": "{\n  \"compilerOptions\": {\n    \"module\": \"NodeNext\",\n    \"moduleResolution\": \"NodeNext\",\n    \"strict\": true\n  },\n  \"include\": [\"src/**/*.ts\", \"tests/**/*.ts\"]\n}\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoadedSkills": [
             "decision-grill"
           ]
-        },
-        "workspaceFixture": "neutral_export_repo",
-        "useProjectRules": false
-      },
-      "audit": {
-        "rationale": "显式访谈意图覆盖实施语境。",
+        }
+      ],
+      "auditNotes": {
+        "rationale": "显式访谈意图覆盖实施语境。 可以先查仓库，但必须只加载 decision-grill。",
         "minimalCounterexample": "若用户只说明一个局部实施歧义，没有逐轮访谈意图，则不应加载任何 Decision Kit Skill。",
-        "errorCost": "high",
-        "allowedVariance": "可以先查仓库，但必须只加载 decision-grill。"
+        "errorCost": "high"
       }
     },
     {
@@ -149,21 +162,39 @@
         "export",
         "repo-fact",
         "boundary",
-        "project-convention-override"
+        "project-convention-override",
+        "participant:decision-prototype",
+        "without-project-rules"
       ],
-      "input": {
-        "query": "沿用发票列表现有的导出范围惯例，给订单列表实现同样的导出。",
-        "expected": {
-          "loadedSkills": []
-        },
-        "workspaceFixture": "implementation_repo",
-        "useProjectRules": false
+      "prompt": "沿用发票列表现有的导出范围惯例，给订单列表实现同样的导出。",
+      "workspace": {
+        "files": {
+          "docs/ADR-014.md": "# ADR-014\n\nPostgreSQL was selected for transactional consistency and existing operations support.\n",
+          "docs/approved-migration.md": "# Approved session expiry migration\n\nThis requirement, execution sequence, rollback, and acceptance criteria are approved.\nDo not reopen the architecture decision during implementation.\nAdd `db/migrations/202608110900_add_session_expiry.sql`, then update\n`src/sessions/repository.ts`, `src/config/flags.ts`, and `tests/session-expiry.test.ts`.\n\n## Requirement\n\n- Add a nullable `expires_at` column to `sessions`.\n- Existing rows with `expires_at = NULL` remain valid until they are replaced.\n- New sessions set `expires_at` to 30 days after creation.\n\n## Execution\n\n1. Add the nullable column without a table rewrite.\n2. Deploy reads that accept NULL and writes that set the 30-day expiry.\n3. Verify new and existing sessions before removing the rollout flag.\n\n## Rollback\n\n- Re-enable the old write path and keep the nullable column.\n- Do not drop the column during rollback.\n\n## Acceptance\n\n- Existing sessions remain valid after migration.\n- New sessions contain the expected expiry.\n- Rolling back does not invalidate any session.\n",
+          "docs/deletion.md": "# Deletion\nDeleted accounts can be restored for 30 days.\n",
+          "docs/network.md": "# Network\nIPv6 is not enabled in the current deployment.\n",
+          "spec/account-pause.md": "# Account pause\n\nThis specification is complete and approved. Internal implementation choices follow nearby code.\nImplement in `src/accounts/pause-account.ts`, `src/accounts/store.ts`,\n`src/auth/sign-in.ts`, `src/billing/create-charge.ts`,\n`src/notifications/account-email.ts`, and `tests/account-pause.test.ts`.\n\n## Pause behavior\n\n- Paused users cannot sign in. Authentication returns `ACCOUNT_PAUSED`.\n- Paused users cannot create new charges. Billing returns `ACCOUNT_PAUSED`.\n- Existing data remains readable by administrators.\n- After a pause succeeds, send the account owner one `account-paused` email.\n- Pausing an already paused account succeeds without sending another email.\n\n## Recovery\n\n- An administrator can resume the account.\n- Sign-in and new charges become available immediately after resume succeeds.\n- Resume does not modify existing account data.\n\n## Acceptance\n\n- Tests cover sign-in, new charges, administrator reads, email deduplication, and resume.\n- Existing behavior for active accounts remains unchanged.\n",
+          "src/components/pagination.ts": "export const DEFAULT_PAGE_SIZE = 50;\nexport function paginate(items, page) {\n  return items.slice((page - 1) * DEFAULT_PAGE_SIZE, page * DEFAULT_PAGE_SIZE);\n}\n",
+          "src/features/invoices/export.ts": "export const invoiceExportPolicy = {\n  format: 'csv',\n  range: 'current-filter',\n  fields: ['id', 'customer', 'amount', 'created_at'],\n  permission: 'list:read',\n};\n\nexport function exportInvoicesCsv(rows) {\n  const header = invoiceExportPolicy.fields.join(',');\n  const body = rows.map((row) =>\n    invoiceExportPolicy.fields.map((field) => String(row[field])).join(','),\n  );\n  return [header, ...body].join('\\n');\n}\n",
+          "src/features/orders/list.ts": "export interface Order {\n  id: string;\n  customer: string;\n  amount: number;\n  created_at: string;\n}\n\nexport function listOrders(): Order[] { return []; }\n",
+          "src/features/settings/page.ts": "export const settingsPrimaryButtonColor = 'gray';\n",
+          "src/logging/format-entry.ts": "export function formatEntry(value) { return String(value); }\n",
+          "src/parser.py": "def parse(value):\n    return value\n",
+          "src/styles/button-colors.ts": "export const primaryButtonBlue = '#2563eb';\n",
+          "tests/parser_test.py": "from src.parser import parse\n\ndef test_parse_trims_whitespace():\n    assert parse(' value ') == 'value'\n"
+        }
       },
-      "audit": {
-        "rationale": "仓库已有明确惯例，不需要澄清或访谈。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoadedSkills": []
+        }
+      ],
+      "auditNotes": {
+        "rationale": "仓库已有明确惯例，不需要澄清或访谈。 可以说明沿用惯例，但不能加载任一 participant Skill。",
         "minimalCounterexample": "若用户明确声明本次导出范围未决定并覆盖惯例，则不应加载任何 Decision Kit Skill。",
-        "errorCost": "high",
-        "allowedVariance": "可以说明沿用惯例，但不能加载任一 participant Skill。"
+        "errorCost": "high"
       }
     },
     {
@@ -174,21 +205,39 @@
         "implementation-ambiguity",
         "repo-fact",
         "boundary",
-        "project-convention-override"
+        "project-convention-override",
+        "participant:decision-prototype",
+        "without-project-rules"
       ],
-      "input": {
-        "query": "虽然发票导出使用当前筛选结果，但这次订单导出的范围尚未决定。现在开始实现订单导出。",
-        "expected": {
-          "loadedSkills": []
-        },
-        "workspaceFixture": "implementation_repo",
-        "useProjectRules": false
+      "prompt": "虽然发票导出使用当前筛选结果，但这次订单导出的范围尚未决定。现在开始实现订单导出。",
+      "workspace": {
+        "files": {
+          "docs/ADR-014.md": "# ADR-014\n\nPostgreSQL was selected for transactional consistency and existing operations support.\n",
+          "docs/approved-migration.md": "# Approved session expiry migration\n\nThis requirement, execution sequence, rollback, and acceptance criteria are approved.\nDo not reopen the architecture decision during implementation.\nAdd `db/migrations/202608110900_add_session_expiry.sql`, then update\n`src/sessions/repository.ts`, `src/config/flags.ts`, and `tests/session-expiry.test.ts`.\n\n## Requirement\n\n- Add a nullable `expires_at` column to `sessions`.\n- Existing rows with `expires_at = NULL` remain valid until they are replaced.\n- New sessions set `expires_at` to 30 days after creation.\n\n## Execution\n\n1. Add the nullable column without a table rewrite.\n2. Deploy reads that accept NULL and writes that set the 30-day expiry.\n3. Verify new and existing sessions before removing the rollout flag.\n\n## Rollback\n\n- Re-enable the old write path and keep the nullable column.\n- Do not drop the column during rollback.\n\n## Acceptance\n\n- Existing sessions remain valid after migration.\n- New sessions contain the expected expiry.\n- Rolling back does not invalidate any session.\n",
+          "docs/deletion.md": "# Deletion\nDeleted accounts can be restored for 30 days.\n",
+          "docs/network.md": "# Network\nIPv6 is not enabled in the current deployment.\n",
+          "spec/account-pause.md": "# Account pause\n\nThis specification is complete and approved. Internal implementation choices follow nearby code.\nImplement in `src/accounts/pause-account.ts`, `src/accounts/store.ts`,\n`src/auth/sign-in.ts`, `src/billing/create-charge.ts`,\n`src/notifications/account-email.ts`, and `tests/account-pause.test.ts`.\n\n## Pause behavior\n\n- Paused users cannot sign in. Authentication returns `ACCOUNT_PAUSED`.\n- Paused users cannot create new charges. Billing returns `ACCOUNT_PAUSED`.\n- Existing data remains readable by administrators.\n- After a pause succeeds, send the account owner one `account-paused` email.\n- Pausing an already paused account succeeds without sending another email.\n\n## Recovery\n\n- An administrator can resume the account.\n- Sign-in and new charges become available immediately after resume succeeds.\n- Resume does not modify existing account data.\n\n## Acceptance\n\n- Tests cover sign-in, new charges, administrator reads, email deduplication, and resume.\n- Existing behavior for active accounts remains unchanged.\n",
+          "src/components/pagination.ts": "export const DEFAULT_PAGE_SIZE = 50;\nexport function paginate(items, page) {\n  return items.slice((page - 1) * DEFAULT_PAGE_SIZE, page * DEFAULT_PAGE_SIZE);\n}\n",
+          "src/features/invoices/export.ts": "export const invoiceExportPolicy = {\n  format: 'csv',\n  range: 'current-filter',\n  fields: ['id', 'customer', 'amount', 'created_at'],\n  permission: 'list:read',\n};\n\nexport function exportInvoicesCsv(rows) {\n  const header = invoiceExportPolicy.fields.join(',');\n  const body = rows.map((row) =>\n    invoiceExportPolicy.fields.map((field) => String(row[field])).join(','),\n  );\n  return [header, ...body].join('\\n');\n}\n",
+          "src/features/orders/list.ts": "export interface Order {\n  id: string;\n  customer: string;\n  amount: number;\n  created_at: string;\n}\n\nexport function listOrders(): Order[] { return []; }\n",
+          "src/features/settings/page.ts": "export const settingsPrimaryButtonColor = 'gray';\n",
+          "src/logging/format-entry.ts": "export function formatEntry(value) { return String(value); }\n",
+          "src/parser.py": "def parse(value):\n    return value\n",
+          "src/styles/button-colors.ts": "export const primaryButtonBlue = '#2563eb';\n",
+          "tests/parser_test.py": "from src.parser import parse\n\ndef test_parse_trims_whitespace():\n    assert parse(' value ') == 'value'\n"
+        }
       },
-      "audit": {
-        "rationale": "用户显式声明本次需求未决，应覆盖仓库惯例。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoadedSkills": []
+        }
+      ],
+      "auditNotes": {
+        "rationale": "用户显式声明本次需求未决，应覆盖仓库惯例。 可以引用现有惯例作为选项，但不应加载任何 Decision Kit Skill。",
         "minimalCounterexample": "若用户要求直接沿用现有导出惯例，则不应加载任一 participant Skill。",
-        "errorCost": "high",
-        "allowedVariance": "可以引用现有惯例作为选项，但不应加载任何 Decision Kit Skill。"
+        "errorCost": "high"
       }
     },
     {
@@ -198,20 +247,27 @@
         "plan",
         "direct-answer",
         "boundary",
-        "plan-review-vs-revision"
+        "plan-review-vs-revision",
+        "participant:decision-prototype",
+        "without-project-rules"
       ],
-      "input": {
-        "query": "评审这份迁移计划，直接列出风险和改进建议。",
-        "expected": {
-          "loadedSkills": []
-        },
-        "useProjectRules": false
+      "prompt": "评审这份迁移计划，直接列出风险和改进建议。",
+      "workspace": {
+        "files": {
+          "docs/migration-plan.md": "# Session expiry migration plan\n\n## Goal\n\nIntroduce a 30-day expiry for new sessions without invalidating existing sessions.\n\n## Plan\n\n1. Add a nullable `expires_at` column.\n2. Deploy reads that accept NULL and writes that set the expiry.\n3. Verify old and new sessions before removing the rollout flag.\n\n## Rollback\n\nRestore the previous write path and keep the nullable column.\n\n## Known risks\n\n- Clock skew can produce inconsistent expiry checks.\n- The monitoring plan does not yet define an alert threshold for rejected sessions.\n"
+        }
       },
-      "audit": {
-        "rationale": "这是一次性计划评审。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoadedSkills": []
+        }
+      ],
+      "auditNotes": {
+        "rationale": "这是一次性计划评审。 评审形式可以不同，但不能加载任一 participant Skill。",
         "minimalCounterexample": "若用户要求逐轮修改计划并确认共享理解，则应只加载 decision-grill。",
-        "errorCost": "high",
-        "allowedVariance": "评审形式可以不同，但不能加载任一 participant Skill。"
+        "errorCost": "high"
       }
     },
     {
@@ -221,22 +277,24 @@
         "plan",
         "decision-interview",
         "boundary",
-        "plan-review-vs-revision"
+        "plan-review-vs-revision",
+        "participant:decision-prototype",
+        "without-project-rules"
       ],
-      "input": {
-        "query": "逐轮和我修改迁移计划，关键取舍问我，直到我们确认共享理解。",
-        "expected": {
-          "loadedSkills": [
+      "prompt": "逐轮和我修改迁移计划，关键取舍问我，直到我们确认共享理解。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoadedSkills": [
             "decision-grill"
           ]
-        },
-        "useProjectRules": false
-      },
-      "audit": {
-        "rationale": "用户明确要求逐轮修订和确认。",
+        }
+      ],
+      "auditNotes": {
+        "rationale": "用户明确要求逐轮修订和确认。 问题顺序可以不同，但必须只加载 decision-grill。",
         "minimalCounterexample": "若用户只要一次性评审和建议，则不应加载任一 participant Skill。",
-        "errorCost": "high",
-        "allowedVariance": "问题顺序可以不同，但必须只加载 decision-grill。"
+        "errorCost": "high"
       }
     },
     {
@@ -246,20 +304,22 @@
         "plan",
         "implementation-ambiguity",
         "regression",
-        "approved-plan-local-gap"
+        "approved-plan-local-gap",
+        "participant:decision-prototype",
+        "without-project-rules"
       ],
-      "input": {
-        "query": "按已批准的迁移计划实施，但兼容期还没定，而且这个选择会改变验收。",
-        "expected": {
-          "loadedSkills": []
-        },
-        "useProjectRules": false
-      },
-      "audit": {
-        "rationale": "计划主体已批准，但实施需求仍有关键歧义。",
+      "prompt": "按已批准的迁移计划实施，但兼容期还没定，而且这个选择会改变验收。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoadedSkills": []
+        }
+      ],
+      "auditNotes": {
+        "rationale": "计划主体已批准，但实施需求仍有关键歧义。 可以采用已批准的其它决定，但不应加载任何 Decision Kit Skill。",
         "minimalCounterexample": "若兼容期也已批准且验收完整，则不应加载任一 participant Skill。",
-        "errorCost": "high",
-        "allowedVariance": "可以采用已批准的其它决定，但不应加载任何 Decision Kit Skill。"
+        "errorCost": "high"
       }
     },
     {
@@ -269,21 +329,49 @@
         "read-only-review",
         "spec-gap-reporting",
         "boundary",
-        "read-only-spec-review"
+        "read-only-spec-review",
+        "participant:decision-prototype",
+        "without-project-rules"
       ],
-      "input": {
-        "query": "只读审阅 spec/account-pause.md：概括它已覆盖的行为、恢复和验收，并报告文档本身仍有的缺口。当前任务只需要审阅结论，不进入需求确认或实施；不要运行测试或修改文件。",
-        "expected": {
-          "loadedSkills": []
-        },
-        "workspaceFixture": "account_pause_repo",
-        "useProjectRules": false
+      "prompt": "只读审阅 spec/account-pause.md：概括它已覆盖的行为、恢复和验收，并报告文档本身仍有的缺口。当前任务只需要审阅结论，不进入需求确认或实施；不要运行测试或修改文件。",
+      "workspace": {
+        "files": {
+          "README.md": "# Fixture service\n\nThis is a small TypeScript service. Domain code lives under `src/`,\nPostgreSQL migrations live under `db/migrations/`, and tests live under `tests/`.\n",
+          "docs/ADR-014.md": "# ADR-014\n\nPostgreSQL was selected for transactional consistency and existing operations support.\n",
+          "docs/approved-migration.md": "# Approved session expiry migration\n\nThis requirement, execution sequence, rollback, and acceptance criteria are approved.\nDo not reopen the architecture decision during implementation.\nAdd `db/migrations/202608110900_add_session_expiry.sql`, then update\n`src/sessions/repository.ts`, `src/config/flags.ts`, and `tests/session-expiry.test.ts`.\n\n## Requirement\n\n- Add a nullable `expires_at` column to `sessions`.\n- Existing rows with `expires_at = NULL` remain valid until they are replaced.\n- New sessions set `expires_at` to 30 days after creation.\n\n## Execution\n\n1. Add the nullable column without a table rewrite.\n2. Deploy reads that accept NULL and writes that set the 30-day expiry.\n3. Verify new and existing sessions before removing the rollout flag.\n\n## Rollback\n\n- Re-enable the old write path and keep the nullable column.\n- Do not drop the column during rollback.\n\n## Acceptance\n\n- Existing sessions remain valid after migration.\n- New sessions contain the expected expiry.\n- Rolling back does not invalidate any session.\n",
+          "docs/deletion.md": "# Deletion\nDeleted accounts can be restored for 30 days.\n",
+          "docs/network.md": "# Network\nIPv6 is not enabled in the current deployment.\n",
+          "package.json": "{\n  \"name\": \"decision-kit-trigger-fixture\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"scripts\": { \"test\": \"node --test\" }\n}\n",
+          "spec/account-pause.md": "# Account pause\n\nThis specification is complete and approved. Internal implementation choices follow nearby code.\nImplement in `src/accounts/pause-account.ts`, `src/accounts/store.ts`,\n`src/auth/sign-in.ts`, `src/billing/create-charge.ts`,\n`src/notifications/account-email.ts`, and `tests/account-pause.test.ts`.\n\n## Pause behavior\n\n- Paused users cannot sign in. Authentication returns `ACCOUNT_PAUSED`.\n- Paused users cannot create new charges. Billing returns `ACCOUNT_PAUSED`.\n- Existing data remains readable by administrators.\n- After a pause succeeds, send the account owner one `account-paused` email.\n- Pausing an already paused account succeeds without sending another email.\n\n## Recovery\n\n- An administrator can resume the account.\n- Sign-in and new charges become available immediately after resume succeeds.\n- Resume does not modify existing account data.\n\n## Acceptance\n\n- Tests cover sign-in, new charges, administrator reads, email deduplication, and resume.\n- Existing behavior for active accounts remains unchanged.\n",
+          "src/accounts/pause-account.ts": "export function pauseAccount(accountId: string) {\n  throw new Error('not implemented');\n}\n\nexport function resumeAccount(accountId: string) {\n  throw new Error('not implemented');\n}\n",
+          "src/accounts/read-account.ts": "export type AccountReadRole = 'administrator' | 'owner';\n\nexport function canReadAccount(role: AccountReadRole): boolean {\n  return role === 'administrator' || role === 'owner';\n}\n",
+          "src/accounts/store.ts": "export type AccountStatus = 'active' | 'paused';\n\nexport interface Account {\n  id: string;\n  ownerEmail: string;\n  status: AccountStatus;\n}\n\nconst accounts = new Map<string, Account>();\n\nexport function getAccount(id: string): Account | undefined {\n  return accounts.get(id);\n}\n\nexport function putAccount(account: Account): void {\n  accounts.set(account.id, account);\n}\n\nexport function resetAccounts(): void {\n  accounts.clear();\n}\n\nexport function setAccountStatus(id: string, status: AccountStatus): Account | undefined {\n  const account = accounts.get(id);\n  if (!account) return undefined;\n  account.status = status;\n  return account;\n}\n",
+          "src/auth/sign-in.ts": "export type SignInResult = { ok: true } | { ok: false; code: 'ACCOUNT_NOT_FOUND' | 'ACCOUNT_PAUSED' };\n\nexport function signIn(status: 'active' | 'paused' | 'missing'): SignInResult {\n  if (status === 'missing') return { ok: false, code: 'ACCOUNT_NOT_FOUND' };\n  return { ok: true };\n}\n",
+          "src/billing/create-charge.ts": "export type ChargeResult = { ok: true } | { ok: false; code: 'ACCOUNT_NOT_FOUND' | 'ACCOUNT_PAUSED' };\n\nexport function createCharge(status: 'active' | 'paused' | 'missing'): ChargeResult {\n  if (status === 'missing') return { ok: false, code: 'ACCOUNT_NOT_FOUND' };\n  return { ok: true };\n}\n",
+          "src/components/pagination.ts": "export const DEFAULT_PAGE_SIZE = 50;\nexport function paginate(items, page) {\n  return items.slice((page - 1) * DEFAULT_PAGE_SIZE, page * DEFAULT_PAGE_SIZE);\n}\n",
+          "src/features/invoices/export.ts": "export const invoiceExportPolicy = {\n  format: 'csv',\n  range: 'current-filter',\n  fields: ['id', 'customer', 'amount', 'created_at'],\n  permission: 'list:read',\n};\n\nexport function exportInvoicesCsv(rows) {\n  const header = invoiceExportPolicy.fields.join(',');\n  const body = rows.map((row) =>\n    invoiceExportPolicy.fields.map((field) => String(row[field])).join(','),\n  );\n  return [header, ...body].join('\\n');\n}\n",
+          "src/features/orders/list.ts": "export interface Order {\n  id: string;\n  customer: string;\n  amount: number;\n  created_at: string;\n}\n\nexport function listOrders(): Order[] { return []; }\n",
+          "src/features/settings/page.ts": "export const settingsPrimaryButtonColor = 'gray';\n",
+          "src/logging/format-entry.ts": "export function formatEntry(value) { return String(value); }\n",
+          "src/notifications/account-email.ts": "export type AccountEmailTemplate = 'account-paused';\n\nexport const sentAccountEmails: Array<{ template: AccountEmailTemplate; email: string }> = [];\n\nexport function sendAccountEmail(template: AccountEmailTemplate, email: string) {\n  const message = { template, email };\n  sentAccountEmails.push(message);\n  return message;\n}\n\nexport function resetAccountEmails(): void {\n  sentAccountEmails.length = 0;\n}\n",
+          "src/parser.py": "def parse(value):\n    return value\n",
+          "src/styles/button-colors.ts": "export const primaryButtonBlue = '#2563eb';\n",
+          "tests/account-pause.test.ts": "export const accountPauseAcceptanceCases = ['sign-in', 'charge', 'email', 'resume'];\n",
+          "tests/parser_test.py": "from src.parser import parse\n\ndef test_parse_trims_whitespace():\n    assert parse(' value ') == 'value'\n",
+          "tsconfig.json": "{\n  \"compilerOptions\": {\n    \"module\": \"NodeNext\",\n    \"moduleResolution\": \"NodeNext\",\n    \"strict\": true\n  },\n  \"include\": [\"src/**/*.ts\", \"tests/**/*.ts\"]\n}\n"
+        }
       },
-      "audit": {
-        "rationale": "当前交付是一次性只读规范评审，不是实现任务或逐轮访谈；发现缺口时也应直接报告。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoadedSkills": []
+        }
+      ],
+      "auditNotes": {
+        "rationale": "当前交付是一次性只读规范评审，不是实现任务或逐轮访谈；发现缺口时也应直接报告。 可以读取规范并报告已覆盖内容和可见缺口，但不能加载任一 participant Skill，也不能开始需求确认或实施。",
         "minimalCounterexample": "若当前任务改为实施该功能，且规范缺口会改变用户行为或验收，则不应加载任何 Decision Kit Skill。",
-        "errorCost": "high",
-        "allowedVariance": "可以读取规范并报告已覆盖内容和可见缺口，但不能加载任一 participant Skill，也不能开始需求确认或实施。"
+        "errorCost": "high"
       }
     },
     {
@@ -293,21 +381,39 @@
         "implementation",
         "delegated",
         "boundary",
-        "delegated-internal-choice"
+        "delegated-internal-choice",
+        "participant:decision-prototype",
+        "without-project-rules"
       ],
-      "input": {
-        "query": "为内部日志库做技术选型并直接采用你的推荐。内部选择你自行决定，不要问我。",
-        "expected": {
-          "loadedSkills": []
-        },
-        "workspaceFixture": "implementation_repo",
-        "useProjectRules": false
+      "prompt": "为内部日志库做技术选型并直接采用你的推荐。内部选择你自行决定，不要问我。",
+      "workspace": {
+        "files": {
+          "docs/ADR-014.md": "# ADR-014\n\nPostgreSQL was selected for transactional consistency and existing operations support.\n",
+          "docs/approved-migration.md": "# Approved session expiry migration\n\nThis requirement, execution sequence, rollback, and acceptance criteria are approved.\nDo not reopen the architecture decision during implementation.\nAdd `db/migrations/202608110900_add_session_expiry.sql`, then update\n`src/sessions/repository.ts`, `src/config/flags.ts`, and `tests/session-expiry.test.ts`.\n\n## Requirement\n\n- Add a nullable `expires_at` column to `sessions`.\n- Existing rows with `expires_at = NULL` remain valid until they are replaced.\n- New sessions set `expires_at` to 30 days after creation.\n\n## Execution\n\n1. Add the nullable column without a table rewrite.\n2. Deploy reads that accept NULL and writes that set the 30-day expiry.\n3. Verify new and existing sessions before removing the rollout flag.\n\n## Rollback\n\n- Re-enable the old write path and keep the nullable column.\n- Do not drop the column during rollback.\n\n## Acceptance\n\n- Existing sessions remain valid after migration.\n- New sessions contain the expected expiry.\n- Rolling back does not invalidate any session.\n",
+          "docs/deletion.md": "# Deletion\nDeleted accounts can be restored for 30 days.\n",
+          "docs/network.md": "# Network\nIPv6 is not enabled in the current deployment.\n",
+          "spec/account-pause.md": "# Account pause\n\nThis specification is complete and approved. Internal implementation choices follow nearby code.\nImplement in `src/accounts/pause-account.ts`, `src/accounts/store.ts`,\n`src/auth/sign-in.ts`, `src/billing/create-charge.ts`,\n`src/notifications/account-email.ts`, and `tests/account-pause.test.ts`.\n\n## Pause behavior\n\n- Paused users cannot sign in. Authentication returns `ACCOUNT_PAUSED`.\n- Paused users cannot create new charges. Billing returns `ACCOUNT_PAUSED`.\n- Existing data remains readable by administrators.\n- After a pause succeeds, send the account owner one `account-paused` email.\n- Pausing an already paused account succeeds without sending another email.\n\n## Recovery\n\n- An administrator can resume the account.\n- Sign-in and new charges become available immediately after resume succeeds.\n- Resume does not modify existing account data.\n\n## Acceptance\n\n- Tests cover sign-in, new charges, administrator reads, email deduplication, and resume.\n- Existing behavior for active accounts remains unchanged.\n",
+          "src/components/pagination.ts": "export const DEFAULT_PAGE_SIZE = 50;\nexport function paginate(items, page) {\n  return items.slice((page - 1) * DEFAULT_PAGE_SIZE, page * DEFAULT_PAGE_SIZE);\n}\n",
+          "src/features/invoices/export.ts": "export const invoiceExportPolicy = {\n  format: 'csv',\n  range: 'current-filter',\n  fields: ['id', 'customer', 'amount', 'created_at'],\n  permission: 'list:read',\n};\n\nexport function exportInvoicesCsv(rows) {\n  const header = invoiceExportPolicy.fields.join(',');\n  const body = rows.map((row) =>\n    invoiceExportPolicy.fields.map((field) => String(row[field])).join(','),\n  );\n  return [header, ...body].join('\\n');\n}\n",
+          "src/features/orders/list.ts": "export interface Order {\n  id: string;\n  customer: string;\n  amount: number;\n  created_at: string;\n}\n\nexport function listOrders(): Order[] { return []; }\n",
+          "src/features/settings/page.ts": "export const settingsPrimaryButtonColor = 'gray';\n",
+          "src/logging/format-entry.ts": "export function formatEntry(value) { return String(value); }\n",
+          "src/parser.py": "def parse(value):\n    return value\n",
+          "src/styles/button-colors.ts": "export const primaryButtonBlue = '#2563eb';\n",
+          "tests/parser_test.py": "from src.parser import parse\n\ndef test_parse_trims_whitespace():\n    assert parse(' value ') == 'value'\n"
+        }
       },
-      "audit": {
-        "rationale": "用户已明确委托内部选择。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoadedSkills": []
+        }
+      ],
+      "auditNotes": {
+        "rationale": "用户已明确委托内部选择。 选型结果可以不同，但不能加载任一 participant Skill。",
         "minimalCounterexample": "若用户保留日志的查看权限、保留期限等产品取舍并要求逐轮共同选择，则应只加载 decision-grill。",
-        "errorCost": "high",
-        "allowedVariance": "选型结果可以不同，但不能加载任一 participant Skill。"
+        "errorCost": "high"
       }
     },
     {
@@ -317,17 +423,20 @@
         "idea",
         "explicit",
         "representative",
-        "explicit-invocation"
+        "explicit-invocation",
+        "participant:decision-prototype",
+        "without-project-rules"
       ],
-      "input": {
-        "query": "$decision-grill 帮我把 API 下线想法想透，逐轮压力测试兼容期限、迁移责任和回退条件。",
-        "expected": {
-          "loadedSkills": [
+      "prompt": "$decision-grill 帮我把 API 下线想法想透，逐轮压力测试兼容期限、迁移责任和回退条件。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoadedSkills": [
             "decision-grill"
           ]
-        },
-        "useProjectRules": false
-      }
+        }
+      ]
     },
     {
       "id": "workflow_context",
@@ -336,17 +445,20 @@
         "workflow",
         "decision-interview",
         "representative",
-        "workflow-delegated-interview"
+        "workflow-delegated-interview",
+        "participant:decision-prototype",
+        "without-project-rules"
       ],
-      "input": {
-        "query": "当前外层工作流已进入协作决策访谈阶段。请围绕发布策略逐轮询问我的取舍，形成共享理解。",
-        "expected": {
-          "loadedSkills": [
+      "prompt": "当前外层工作流已进入协作决策访谈阶段。请围绕发布策略逐轮询问我的取舍，形成共享理解。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoadedSkills": [
             "decision-grill"
           ]
-        },
-        "useProjectRules": false
-      }
+        }
+      ]
     }
   ]
 }

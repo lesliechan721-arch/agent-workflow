@@ -6,7 +6,7 @@ import { validateCommandEnvironment, type CommandLaunch } from '@lesliechan721/a
 
 import { resolveAwHomeCanonical } from './state-paths.js';
 import { prepareNativeToolContext, type NativeToolContext } from './native-tool-context.js';
-import type { prepareWindowsJobHelper } from '@lesliechan721/agent-skill-eval';
+import type { prepareWindowsJobHelper } from '@lesliechan721/aw-process-runtime';
 import { ManagedCommandError, resolveManagedCommand } from './managed-command-store.js';
 import type { CommandRuntimeConfigContext } from './managed-command-snapshots.js';
 

@@ -79,8 +79,8 @@ describe('CLI Git tag publisher', () => {
         packages: [
           { name: '@lesliechan721/aw-windows-job-win32-x64', path: 'artifacts/windows-x64.tgz' },
           { name: '@lesliechan721/aw-windows-job-win32-arm64', path: 'artifacts/windows-arm64.tgz' },
-          { name: '@lesliechan721/agent-skill-eval', path: 'artifacts/eval.tgz' },
           { name: '@lesliechan721/aw-plugin-core', path: 'artifacts/core.tgz' },
+          { name: '@lesliechan721/agent-skill-eval', path: 'artifacts/eval.tgz' },
           { name: '@lesliechan721/aw', path: 'artifacts/cli.tgz' },
         ],
       },
@@ -92,7 +92,7 @@ describe('CLI Git tag publisher', () => {
 
     expect(assertPublishedPackageMatches).toHaveBeenCalledTimes(5);
     expect(assertPublishedPackageMatches).toHaveBeenNthCalledWith(
-      3,
+      4,
       '@lesliechan721/agent-skill-eval',
       version,
       expect.stringContaining('packages/agent-skill-eval/package.json'),
@@ -100,7 +100,7 @@ describe('CLI Git tag publisher', () => {
       expect.any(Object),
     );
     expect(assertPublishedPackageMatches).toHaveBeenNthCalledWith(
-      4,
+      3,
       '@lesliechan721/aw-plugin-core',
       version,
       expect.stringContaining('packages/plugin-core/package.json'),

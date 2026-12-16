@@ -28,6 +28,18 @@ import {
   writeRequiredOutputs,
 } from './build-cache.test-helper.js';
 describe('build cache input and environment identity', () => {
+  it('invalidates the production cache for runtime source and embed changes', async () => {
+    const repoRoot = await createRepo();
+    for (const file of ['src/process.ts', 'scripts/embed.mjs']) {
+      const filename = path.join(repoRoot, 'packages/process-runtime', file);
+      await fs.mkdir(path.dirname(filename), { recursive: true });
+      await fs.writeFile(filename, 'export const value = 1');
+      const before = await computeBuildInputDigest(repoRoot);
+      await fs.writeFile(filename, 'export const value = 2');
+      expect(await computeBuildInputDigest(repoRoot)).not.toBe(before);
+    }
+  });
+
   it('changes the full build fingerprint when only a shipped guide changes', async () => {
     const repoRoot = await createRepo();
     const directory = path.join(repoRoot, 'packages/cli/guides/dev');
@@ -194,9 +206,11 @@ describe('build cache input and environment identity', () => {
       args: [
         path.resolve('/tmp/pnpm.cjs'),
         '--filter',
-        '@lesliechan721/agent-skill-eval',
+        '@lesliechan721/aw-process-runtime',
         '--filter',
         '@lesliechan721/aw-plugin-core',
+        '--filter',
+        '@lesliechan721/agent-skill-eval',
         '--filter',
         '@lesliechan721/aw',
         'build',
@@ -296,16 +310,11 @@ describe('build cache input and environment identity', () => {
     await fs.writeFile(fakePnpmPath, [
       "const fs = require('node:fs');",
       "if (fs.existsSync('packages/cli/dist/orphan.js')) process.exit(9);",
-      "fs.mkdirSync('packages/agent-skill-eval/dist/schemas', { recursive: true });",
-      "fs.writeFileSync('packages/agent-skill-eval/dist/index.js', 'export {};\\n');",
-      "fs.writeFileSync('packages/agent-skill-eval/dist/bin.js', 'export {};\\n');",
-      "fs.writeFileSync('packages/agent-skill-eval/dist/schemas/digests.json', '{}\\n');",
-      "fs.mkdirSync('packages/plugin-core/dist/generated', { recursive: true });",
-      "fs.writeFileSync('packages/plugin-core/dist/index.js', 'export {};\\n');",
-      "fs.writeFileSync('packages/plugin-core/dist/generated/schema-validators.cjs', 'module.exports = {};\\n');",
-      "fs.mkdirSync('packages/cli/dist/scripts', { recursive: true });",
-      "fs.writeFileSync('packages/cli/dist/index.js', 'export {};\\n');",
-      "fs.writeFileSync('packages/cli/dist/scripts/bundle-plugins.js', 'export {};\\n');",
+      ...buildCacheContract.requiredOutputs.filter((file: string) => !file.startsWith('packages/cli/plugins-dist/'))
+        .flatMap((file: string) => [
+          `fs.mkdirSync(${JSON.stringify(path.dirname(file))}, { recursive: true });`,
+          `fs.writeFileSync(${JSON.stringify(file)}, 'export {};');`,
+        ]),
       "fs.writeFileSync('launcher-ran', 'yes');",
     ].join('\n'));
 

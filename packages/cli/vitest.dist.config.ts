@@ -2,8 +2,11 @@ import { vitestWorkerOptions } from './scripts/test-workers.mjs';
 
 import { defineConfig } from 'vitest/config';
 
+import { runtimeServer } from './vitest.config.js';
+
 export default defineConfig({
   test: {
+    server: runtimeServer,
     environment: 'node',
     include: [
       'tests/integration/authoring-tools.test.ts',

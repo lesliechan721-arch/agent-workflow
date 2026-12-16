@@ -1,6 +1,5 @@
 {
-  "version": 1,
-  "suite": {
+  "regression": {
     "kind": "trigger",
     "unitUnderTest": "spawn-subagent",
     "policy": {

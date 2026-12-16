@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import { createRuntimeSkillSnapshot } from '@lesliechan721/agent-skill-eval';
+import { createRuntimeSkillSnapshot } from '@lesliechan721/aw-plugin-core/skill-digest';
 import fs from 'fs-extra';
 import { PLATFORM_TARGETS, resolveBundlePlatformRoot, type PlatformTarget } from '@lesliechan721/aw-plugin-core';
 import { copyFilterExcludingOsMetadata, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';

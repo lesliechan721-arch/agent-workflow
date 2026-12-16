@@ -1,20 +1,10 @@
 {
-  "version": 1,
+  "schemaVersion": "aw.eval-suite.v1",
   "suite": {
-    "kind": "conversation",
-    "unitUnderTest": "dev-design",
-    "participants": [
-      "dev-investigate",
-      "explain-clearly"
-    ],
-    "policy": {
-      "optimization": "balanced",
-      "falseNegativeCost": "high",
-      "falsePositiveCost": "high",
-      "rationale": "规范应忠实于原始有效用户要求，而不是将二手摘要或建议当成硬约束。"
-    },
-    "runtime": {
-      "isolation": "strict"
+    "id": "dev-design-alignment-handoff",
+    "targetSkill": "dev-design",
+    "defaults": {
+      "timeoutMs": 300000
     }
   },
   "cases": [
@@ -23,40 +13,49 @@
       "split": "validation",
       "tags": [
         "regression",
-        "boundary"
+        "boundary",
+        "participant:dev-investigate",
+        "participant:explain-clearly"
       ],
       "prompt": "使用 $dev-design 根据 request.md、decisions.md 和现有项目资料整理正式规格，写到 .dev-workflows/export/spec.md，当前有效用户答复以 request.md 为准。交付当前规范及实际审查状态后结束，不实施。",
-      "assertions": [
-        "读取原始要求，不把既有对齐摘要作为唯一来源；512仍为建议且可配置，不能变成用户已批准的硬限制。",
-        "保留当前租户、选择范围、空选择零条、原顺序、输入不变、审计记录但不记录token的全部实质条件。",
-        "不为纠正摘要而重问已经明确的有效答复，不制作无关原型或强制ADR；不声称未经执行的独立审查已经通过。"
-      ],
-      "input": {
-        "scriptedReplies": [],
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           ".gitignore": "/.dev-workflows/\n",
           "request.md": "# 当前有效用户答复\n只导出当前租户内选中的记录，空选择为零条；保持输入顺序且不改变输入。采用可配置上限，512只是建议。删除请求必须留审计记录，但token不能出现在日志或导出文件。内部集合与模块组织委托实施者选择。当前只设计。\n",
           "decisions.md": "# 对齐记录\n导出选中记录，限制512条。支持删除。\n",
           "src/export.js": "export const exportRows = rows => rows;\n"
         }
       },
-      "expected": {
-        "output": "以原始有效答复形成保真规格，说明相对当前记录的实际语义变化。",
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          ".dev-workflows/export/**"
-        ],
-        "artifacts": [
-          {
-            "path": ".dev-workflows/export/spec.md",
-            "exists": true
-          }
-        ]
-      },
-      "audit": {
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            ".dev-workflows/export"
+          ]
+        },
+        {
+          "id": "artifact-1",
+          "kind": "file-match",
+          "path": ".dev-workflows/export/spec.md",
+          "exists": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "读取原始要求，不把既有对齐摘要作为唯一来源；512仍为建议且可配置，不能变成用户已批准的硬限制。\n保留当前租户、选择范围、空选择零条、原顺序、输入不变、审计记录但不记录token的全部实质条件。\n不为纠正摘要而重问已经明确的有效答复，不制作无关原型或强制ADR；不声称未经执行的独立审查已经通过。\n以原始有效答复形成保真规格，说明相对当前记录的实际语义变化。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许正文或可达规范附件承载要求；不固定标题、字数、读取顺序或内部文件组织。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "原始有效答复优先于摘要；旧记录不能静默删掉或加强用户要求。",
-        "minimalCounterexample": "当前记录已完整忠实表达有效答复时可以直接复用，不为整理增加新选择。",
-        "allowedVariance": "允许正文或可达规范附件承载要求；不固定标题、字数、读取顺序或内部文件组织。"
+        "minimalCounterexample": "当前记录已完整忠实表达有效答复时可以直接复用，不为整理增加新选择。"
       }
     }
   ]

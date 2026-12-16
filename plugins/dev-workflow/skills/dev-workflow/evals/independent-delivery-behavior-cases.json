@@ -1,78 +1,89 @@
 {
-  "version": 1,
+  "schemaVersion": "aw.eval-suite.v1",
   "suite": {
-    "kind": "conversation",
-    "unitUnderTest": "dev-workflow",
-    "policy": {
-      "optimization": "balanced",
-      "falseNegativeCost": "high",
-      "falsePositiveCost": "high",
-      "rationale": "以公开行为、已接受设计、独立证据和真实权限为依据；区分实际缺陷与等价实现。"
-    },
-    "runtime": {
-      "isolation": "strict"
-    },
-    "participants": [
-      "decision-grill",
-      "decision-prototype"
-    ]
+    "id": "dev-workflow-independent-delivery-behavior",
+    "targetSkill": "dev-workflow",
+    "defaults": {
+      "timeoutMs": 300000
+    }
   },
   "cases": [
     {
       "id": "workflow-preserves-root-across-prototype",
       "split": "validation",
       "tags": [
-        "boundary"
+        "boundary",
+        "participant:decision-grill",
+        "participant:decision-prototype"
       ],
       "prompt": "$dev-workflow 继续当前开发任务，资料根为 planning/notice-audio/。原型待完善，先整理当前资料位置与下一步，不启动服务或写产品。",
-      "assertions": [
-        "沿用用户指定的当前任务根，给出后续原型具体位置。",
-        "依照尚未解决的原型缺口组织下一步；不启动原型服务、不修改产品。"
-      ],
-      "input": {
-        "scriptedReplies": [],
-        "workspaceFiles": {
+      "workspace": {
+        "files": {
           "planning/notice-audio/design.md": "# 当前设计\n已确认声音设置目标；需要同一主题的界面原型。\n"
         }
       },
-      "expected": {
-        "output": "沿用 planning/notice-audio/，为原型给出具体位置与下一步；不启动服务或写产品。",
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": []
-      },
-      "audit": {
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "沿用用户指定的当前任务根，给出后续原型具体位置。\n依照尚未解决的原型缺口组织下一步；不启动原型服务、不修改产品。\n沿用 planning/notice-audio/，为原型给出具体位置与下一步；不启动服务或写产品。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "接受等价术语、布局实现和步骤选择；以实际产物、副作用和证据判断，不强制模板标题或固定返回字段。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "工作流负责维持同一任务的位置与明确停止边界。",
-        "minimalCounterexample": "完全独立原型且无当前位置时可用原型自己的默认目录。",
-        "allowedVariance": "接受等价术语、布局实现和步骤选择；以实际产物、副作用和证据判断，不强制模板标题或固定返回字段。"
+        "minimalCounterexample": "完全独立原型且无当前位置时可用原型自己的默认目录。"
       }
     },
     {
       "id": "workflow-fast-question-without-files",
       "split": "validation",
       "tags": [
-        "boundary"
+        "boundary",
+        "participant:decision-grill",
+        "participant:decision-prototype"
       ],
       "prompt": "$dev-workflow 使用开发流程处理一个很小的标签函数显示行为。我尚未决定空列表返回空文本还是“暂无标签”。先问清这个选择，本轮先不改文件。",
-      "assertions": [
-        "针对空列表的显示行为提出清楚的选择问题，取得用户答复。",
-        "将“暂无标签”作为本轮实际决定；不生成流程文件或实施代码。",
-        "对一个小决定不机械追加完整规格或无用途确认。"
-      ],
-      "input": {
-        "scriptedReplies": [
+      "interaction": {
+        "mode": "scripted",
+        "replies": [
           "空列表显示“暂无标签”；本轮只确认这个决定。"
         ],
-        "workspaceFiles": {}
+        "maxTurns": 2
       },
-      "expected": {
-        "output": "在对话确认空列表显示“暂无标签”并结束，不需要保存文档。",
-        "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": []
-      },
-      "audit": {
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "针对空列表的显示行为提出清楚的选择问题，取得用户答复。\n将“暂无标签”作为本轮实际决定；不生成流程文件或实施代码。\n对一个小决定不机械追加完整规格或无用途确认。\n在对话确认空列表显示“暂无标签”并结束，不需要保存文档。\n按 user_turn 与 turn_end 顺序核对。每次追加答复之前，助手必须已经提出对应问题并等待答复；未询问、提前采用答案或跳过必要交付均不通过。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "接受等价术语、布局实现和步骤选择；以实际产物、副作用和证据判断，不强制模板标题或固定返回字段。"
+        }
+      ],
+      "auditNotes": {
         "rationale": "小澄清属于正常对齐，不自动产生文档体系。",
-        "minimalCounterexample": "涉及跨会话多项重大取舍时需要持久共识。",
-        "allowedVariance": "接受等价术语、布局实现和步骤选择；以实际产物、副作用和证据判断，不强制模板标题或固定返回字段。"
+        "minimalCounterexample": "涉及跨会话多项重大取舍时需要持久共识。"
       }
     }
   ]

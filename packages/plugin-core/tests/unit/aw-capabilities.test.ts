@@ -346,7 +346,7 @@ describe('AW capability contracts', () => {
       '```bash',
       'aw dev plugin create demo',
       'aw dev skill export demo --platform pi --scope project --out out',
-      'aw dev eval check',
+      'aw dev eval materialize',
       'aw dev source status',
       'aw plugin install official/demo --scope user',
       'aw target list',
@@ -365,7 +365,7 @@ describe('AW capability contracts', () => {
     expect(result.detected).toEqual([
       'aw.catalog-dev-source.v2', 'aw.catalog-source.v3', 'aw.cli-output.v2',
       'aw.managed-commands.v3', 'aw.plugin-authoring.v2', 'aw.plugin-config-suggestions.v2', 'aw.plugin-config.v2',
-      'aw.plugin-recovery.v3', 'aw.skill-eval.v3',
+      'aw.plugin-recovery.v3', 'aw.skill-eval.v4',
     ])
     expect(result.observations.filter((entry) => entry.code === 'aw-command-unmapped')
       .map((entry) => entry.command).sort()).toEqual([

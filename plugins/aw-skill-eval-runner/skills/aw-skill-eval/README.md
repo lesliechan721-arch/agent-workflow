@@ -1,23 +1,23 @@
 # AW Skill Eval
 
-手动显式启动的 AW Agent Skill Eval 入口：统一处理 `cases.json` 校验、EvalSpec 准备与校验、独立上下文 Oracle 审核与异常结果归因，以及经授权的模型评测执行。
+手动显式启动的 AW Agent Skill Eval 入口：处理 `aw.eval-suite.v1` 套件校验、干净隔离上下文的独立 Oracle 审核与异常归因，以及经授权的跨宿主评测执行、离线重评与静态 HTML 对比报告生成。
 
 ## 适合使用
 
-- 校验 `cases.json`（含 `--strict` 策略检查）或验证已有 Spec、Audit、Result 的机器绑定。
-- 按插件、Skill、suite、profile 与筛选条件准备新的 EvalSpec（不启动模型）。
-- 在干净隔离上下文中只读审核用例前提与 Oracle、签发 `EvalAudit v1`，或对失败/混合/回归结果做独立归因。
-- 在具备有效独立 Audit、成本授权与环境预检条件后执行 `aw-skill-eval run <spec.json> --audit <audit.json>` 并验证结果。
+- 使用 `aw-skill-eval cases validate` 校验一个或多个 `aw.eval-suite.v1` 套件（不启动模型）。
+- 在未参与 Skill 或 Oracle 设计的干净隔离上下文中，只读审核用例前提、边界与评判标准，或对已有运行结果的失败/未评分/出错/改判做根因归因。
+- 核查驱动可用性与隔离分级（`drivers inspect` / `doctor`），披露成本、外部脚本副作用与评判安全后执行 `aw-skill-eval run`。
+- 调整判据后运行 `aw-skill-eval regrade`（零次重跑被测 Agent）并用 `aw-skill-eval report --html` 生成单文件离线对比报告。
 
 ## 不适合使用
 
-- 创作、重构或修订 Skill 正文与 Eval 用例本身（由 `agent-skill` 负责）。
-- 运行普通代码单元测试或集成测试。
+- 创作、重构或修订生产 Skill 正文与 Eval 用例本身。
+- 运行普通业务代码单元测试或集成测试。
 
 ## 调用方式与边界
 
-本 Skill 仅支持用户显式调用（如 `$aw-skill-eval` 或 `/aw-skill-eval`），默认关闭模型隐式触发；`generic` 目标保留手动意图元数据并附平台降级提示。
+本 Skill 仅支持用户显式调用（如 `$aw-skill-eval` 或 `/aw-skill-eval`），默认关闭模型隐式触发。
 
-- **独立审核红线**：缺少精确绑定且通过的 Audit，或运行失败、混合、回归、结果将驱动生产 Skill 修改时，必须委派未参与 Oracle 或被测 Skill 设计的干净隔离上下文审核或归因；严禁设计者代签通过。
-- **执行与安全**：真实执行可能访问模型网络、使用现有凭据环境（不读取/显示值）并运行外部进程；超过 10 次内置调用、未知调用量或 `custom-process` 需明确授权；默认要求整个会话的 Full Access 语义与进程树检查，单次提权不足；失败不自动重试，不作发布决定。
-- **旧版 CLI**：若 PATH 中旧版 `aw-skill-eval` 缺少 `cases validate`，需升级 `@lesliechan721/agent-skill-eval` 或新版 `@lesliechan721/aw` 后重试。
+- **独立上下文红线**：审核 Oracle，或针对失败、未评分、出错、回归及将驱动生产 Skill 修改的结果做归因时，必须委派干净隔离上下文；严禁参与设计的上下文代签通过。
+- **成本与外部脚本授权**：执行前必须披露预计被测试验次数、评判调用上限、输出目录、隔离分级，以及用例/计划中声明的 `setupCommands`、`command`、`pathPrepend` 与自定义 `acpCommand` 副作用；高调用量、未知副作用或需显式放行标志（如 `--allow-unrestricted-judge`）时必须先获得明确授权。
+- **安全与失败处理**：不读取或展示凭据值；不自写替代校验脚本；失败不自动重试；若 `PATH` 中旧版 `aw-skill-eval` 不支持 `aw.eval-suite.v1` 公开子命令，停止并提示升级 `@lesliechan721/agent-skill-eval`。

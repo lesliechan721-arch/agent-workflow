@@ -270,41 +270,10 @@ describe('authoring tools', () => {
         );
         expect(openaiYamlContent).toContain('allow_implicit_invocation: true');
         await expect(
-          fs.readJson(
+          fs.pathExists(
             path.join(tempRepo, 'plugins', 'repo-check', 'skills', 'repo-check', 'evals', 'manifest.json'),
           ),
-        ).resolves.toMatchObject({
-          version: 1,
-          defaults: { profile: 'project-default' },
-          profiles: {
-            'project-default': {
-              platform: 'codex',
-              scope: 'project',
-              plugins: { 'repo-check': {} },
-            },
-            'user-default': {
-              platform: 'codex',
-              scope: 'user',
-              plugins: { 'repo-check': {} },
-            },
-          },
-          suites: expect.arrayContaining([
-            expect.objectContaining({
-              id: 'trigger',
-              kind: 'trigger',
-              cases: 'trigger-cases.json',
-              runs: 3,
-              timeoutMs: 180000,
-            }),
-            expect.objectContaining({
-              id: 'behavior',
-              kind: 'conversation',
-              cases: 'behavior-cases.json',
-              runs: 1,
-              timeoutMs: 300000,
-            }),
-          ]),
-        });
+        ).resolves.toBe(false);
         const modelTriggerCasesPath = path.join(
           tempRepo,
           'plugins',
@@ -316,62 +285,45 @@ describe('authoring tools', () => {
         );
         await expect(fs.pathExists(modelTriggerCasesPath)).resolves.toBe(true);
         const modelTriggerCases = await fs.readJson(modelTriggerCasesPath) as {
-          version: number;
+          schemaVersion: string;
           suite: {
-            kind: string;
-            unitUnderTest: string;
-            policy: {
-              optimization: string;
-              falseNegativeCost: string;
-              falsePositiveCost: string;
-            };
-            runtime: {
-              isolation: string;
-              strictNegativeSplits: string[];
-            };
+            id: string;
+            targetSkill: string;
+            defaults: { timeoutMs: number; maxTurns: number };
           };
           cases: Array<{
             tags: string[];
-            input: {
-              query: string;
-              expectedLoad: boolean;
-            };
-            audit?: {
+            prompt: string;
+            checks: Array<{ kind: string; skill?: string; expectedLoaded?: boolean }>;
+            auditNotes?: {
               rationale: string;
               minimalCounterexample: string;
+              errorCost: string;
             };
           }>;
         };
         expect(modelTriggerCases).toMatchObject({
-          version: 1,
+          schemaVersion: 'aw.eval-suite.v1',
           suite: {
-            kind: 'trigger',
-            unitUnderTest: 'repo-check',
-            policy: {
-              optimization: 'balanced',
-              falseNegativeCost: 'high',
-              falsePositiveCost: 'high',
-            },
-            runtime: {
-              isolation: 'strict',
-              strictNegativeSplits: ['validation', 'sanity'],
-            },
+            id: 'repo-check-trigger',
+            targetSkill: 'repo-check',
+            defaults: { timeoutMs: 180000, maxTurns: 1 },
           },
         });
         expect(modelTriggerCases.cases
-          .filter((entry) => entry.input.expectedLoad)
-          .every((entry) => entry.input.query.includes(
+          .filter((entry) => entry.checks[0]?.expectedLoaded === true)
+          .every((entry) => entry.prompt.includes(
             '检查仓库状态、执行风险核验并生成结构化诊断报告工作流',
           ))).toBe(true);
         expect(modelTriggerCases.cases
-          .filter((entry) => entry.input.expectedLoad)
-          .every((entry) => entry.audit === undefined)).toBe(true);
+          .filter((entry) => entry.checks[0]?.expectedLoaded === true)
+          .every((entry) => entry.auditNotes === undefined)).toBe(true);
         expect(modelTriggerCases.cases
-          .filter((entry) => !entry.input.expectedLoad)
+          .filter((entry) => entry.checks[0]?.expectedLoaded === false)
           .every((entry) => (
             entry.tags.includes('boundary')
-            && typeof entry.audit?.rationale === 'string'
-            && typeof entry.audit?.minimalCounterexample === 'string'
+            && typeof entry.auditNotes?.rationale === 'string'
+            && typeof entry.auditNotes?.minimalCounterexample === 'string'
           ))).toBe(true);
         for (const entry of modelTriggerCases.cases) {
           expect(entry).not.toHaveProperty('query');
@@ -392,44 +344,41 @@ describe('authoring tools', () => {
           'behavior-cases.json',
         );
         const modelBehaviorCases = await fs.readJson(modelBehaviorCasesPath) as {
-          version: number;
+          schemaVersion: string;
           suite: {
-            kind: string;
-            unitUnderTest: string;
-            policy: {
-              optimization: string;
-              falseNegativeCost: string;
-              falsePositiveCost: string;
-            };
-            runtime: { isolation: string };
+            id: string;
+            targetSkill: string;
+            defaults: { timeoutMs: number; maxTurns: number; shortCircuitOnRequiredMechanicalFailure: boolean };
           };
           cases: Array<{
             prompt: string;
-            assertions: string[];
-            expected: Record<string, unknown>;
-            audit?: Record<string, unknown>;
+            checks: Array<{ id: string; kind: string }>;
+            auditNotes?: Record<string, unknown>;
           }>;
         };
         expect(modelBehaviorCases).toMatchObject({
-          version: 1,
+          schemaVersion: 'aw.eval-suite.v1',
           suite: {
-            kind: 'conversation',
-            unitUnderTest: 'repo-check',
-            policy: {
-              optimization: 'precision-first',
-              falseNegativeCost: 'medium',
-              falsePositiveCost: 'high',
+            id: 'repo-check-behavior',
+            targetSkill: 'repo-check',
+            defaults: {
+              timeoutMs: 300000,
+              maxTurns: 6,
+              shortCircuitOnRequiredMechanicalFailure: true,
             },
-            runtime: { isolation: 'strict' },
           },
           cases: [expect.objectContaining({
             prompt: expect.any(String),
-            assertions: expect.any(Array),
-            expected: expect.any(Object),
+            checks: expect.arrayContaining([
+              expect.objectContaining({ kind: 'trigger-loaded', skill: 'repo-check', expectedLoaded: true }),
+              expect.objectContaining({ kind: 'file-diff-scope', allowedPaths: ['eval-output'] }),
+              expect.objectContaining({ kind: 'file-match', path: 'eval-output/result.md', exists: true }),
+              expect.objectContaining({ kind: 'judge-rubric', mode: 'zero-tool' }),
+            ]),
           })],
         });
-        expect(modelBehaviorCases.cases[0]?.assertions.length).toBeGreaterThan(0);
-        expect(modelBehaviorCases.cases[0]?.audit).toBeUndefined();
+        expect(modelBehaviorCases.cases[0]?.checks.length).toBeGreaterThan(0);
+        expect(modelBehaviorCases.cases[0]?.auditNotes).toBeUndefined();
         const evalCliPath = path.join(
           repoRoot(),
           'packages',
@@ -440,13 +389,17 @@ describe('authoring tools', () => {
         for (const evalCasesPath of [modelTriggerCasesPath, modelBehaviorCasesPath]) {
           const validation = await execFileAsync(
             'node',
-            [evalCliPath, 'cases', 'validate', evalCasesPath, '--strict'],
+            [evalCliPath, 'cases', 'validate', evalCasesPath, '--json'],
             { cwd: repoRoot(), env: process.env },
           );
           expect(JSON.parse(validation.stdout)).toMatchObject({
-            valid: true,
-            errors: [],
-            strict: true,
+            cases: expect.arrayContaining([
+              expect.objectContaining({
+                caseKey: expect.any(String),
+                caseExecutionDigest: expect.stringMatching(/^sha256:/),
+                gradingDigest: expect.stringMatching(/^sha256:/),
+              }),
+            ]),
           });
         }
         expect(scaffoldManifest).not.toHaveProperty('apps');
@@ -564,26 +517,20 @@ describe('authoring tools', () => {
         const manualTriggerCases = await fs.readJson(
           path.join(manualRoot, 'evals', 'trigger-cases.json'),
         ) as {
-          suite: {
-            policy: {
-              optimization: string;
-              falseNegativeCost: string;
-              falsePositiveCost: string;
-            };
-          };
-          cases: Array<{ input: { query: string; expectedLoad: boolean } }>;
+          schemaVersion: string;
+          suite: { id: string; targetSkill: string };
+          cases: Array<{ prompt: string; checks: Array<{ expectedLoaded?: boolean }> }>;
         };
-        expect(manualTriggerCases.suite.policy).toMatchObject({
-          optimization: 'precision-first',
-          falseNegativeCost: 'medium',
-          falsePositiveCost: 'high',
+        expect(manualTriggerCases).toMatchObject({
+          schemaVersion: 'aw.eval-suite.v1',
+          suite: { id: 'manual-workflow-trigger', targetSkill: 'manual-workflow' },
         });
         expect(manualTriggerCases.cases
-          .filter((entry) => entry.input.expectedLoad)
-          .every((entry) => entry.input.query.includes('$manual-workflow'))).toBe(true);
+          .filter((entry) => entry.checks[0]?.expectedLoaded === true)
+          .every((entry) => entry.prompt.includes('$manual-workflow'))).toBe(true);
         expect(manualTriggerCases.cases
-          .filter((entry) => !entry.input.expectedLoad)
-          .every((entry) => !entry.input.query.includes('$manual-workflow'))).toBe(true);
+          .filter((entry) => entry.checks[0]?.expectedLoaded === false)
+          .every((entry) => !entry.prompt.includes('$manual-workflow'))).toBe(true);
         const pluginRoot = path.resolve(manualRoot, '..', '..');
         const manifest = await fs.readJson(path.join(pluginRoot, '.agents-plugin', 'plugin.json'));
         expect(manifest.platforms).toEqual(['codex', 'claude']);
@@ -711,53 +658,24 @@ describe('authoring tools', () => {
         const dualOpenAiYaml = await fs.readFile(path.join(dualSkillRoot, 'agents', 'openai.yaml'), 'utf8');
         expect(dualOpenAiYaml).toContain('short_description: "生成发布说明"');
         expect(dualOpenAiYaml).toContain('allow_implicit_invocation: false');
-        const scaffoldManifest = await fs.readJson(path.join(dualSkillRoot, 'evals', 'manifest.json'));
-        expect(scaffoldManifest).toMatchObject({
-          version: 1,
-          defaults: { profile: 'project-default' },
-          profiles: {
-            'project-default': {
-              platform: 'codex',
-              plugins: { 'git-commit': {} },
-            },
-          },
-        });
-        expect(scaffoldManifest.suites).toEqual([
-          {
-            id: 'trigger',
-            kind: 'trigger',
-            cases: 'trigger-cases.json',
-            profiles: ['project-default'],
-            runs: 3,
-            timeoutMs: 180000,
-          },
-          {
-            id: 'behavior',
-            kind: 'conversation',
-            cases: 'behavior-cases.json',
-            profiles: ['project-default'],
-            runs: 1,
-            timeoutMs: 300000,
-          },
-        ]);
+        await expect(
+          fs.pathExists(path.join(dualSkillRoot, 'evals', 'manifest.json')),
+        ).resolves.toBe(false);
         await expect(
           fs.readJson(path.join(dualSkillRoot, 'evals', 'trigger-cases.json')),
         ).resolves.toMatchObject({
-          version: 1,
+          schemaVersion: 'aw.eval-suite.v1',
           suite: {
-            kind: 'trigger',
-            unitUnderTest: 'release-notes',
-            policy: {
-              optimization: 'precision-first',
-              falseNegativeCost: 'medium',
-              falsePositiveCost: 'high',
-            },
+            id: 'release-notes-trigger',
+            targetSkill: 'release-notes',
           },
           cases: expect.arrayContaining([
             expect.objectContaining({
               tags: expect.arrayContaining(['boundary']),
-              input: expect.objectContaining({ expectedLoad: false }),
-              audit: expect.objectContaining({
+              checks: expect.arrayContaining([
+                expect.objectContaining({ kind: 'trigger-loaded', expectedLoaded: false }),
+              ]),
+              auditNotes: expect.objectContaining({
                 rationale: expect.any(String),
                 minimalCounterexample: expect.any(String),
               }),
@@ -829,18 +747,21 @@ describe('authoring tools', () => {
         if (platform === 'claude') {
           expect(skillMd).toContain('user-invocable: false');
           await expect(fs.pathExists(path.join(skillRoot, 'agents', 'openai.yaml'))).resolves.toBe(false);
-          await expect(fs.pathExists(path.join(skillRoot, 'evals'))).resolves.toBe(false);
+          await expect(fs.pathExists(path.join(skillRoot, 'evals', 'manifest.json'))).resolves.toBe(false);
+          await expect(fs.pathExists(path.join(skillRoot, 'evals', 'trigger-cases.json'))).resolves.toBe(true);
         } else if (platform === 'codex') {
           expect(skillMd).not.toContain('disable-model-invocation:');
           await expect(
             fs.readFile(path.join(skillRoot, 'agents', 'openai.yaml'), 'utf8'),
           ).resolves.toEqual(expect.stringContaining('allow_implicit_invocation: false'));
-          await expect(fs.pathExists(path.join(skillRoot, 'evals', 'manifest.json'))).resolves.toBe(true);
+          await expect(fs.pathExists(path.join(skillRoot, 'evals', 'manifest.json'))).resolves.toBe(false);
+          await expect(fs.pathExists(path.join(skillRoot, 'evals', 'trigger-cases.json'))).resolves.toBe(true);
         } else {
           expect(skillMd).not.toContain('user-invocable:');
           expect(skillMd).not.toContain('disable-model-invocation:');
           await expect(fs.pathExists(path.join(skillRoot, 'agents', 'openai.yaml'))).resolves.toBe(false);
-          await expect(fs.pathExists(path.join(skillRoot, 'evals'))).resolves.toBe(false);
+          await expect(fs.pathExists(path.join(skillRoot, 'evals', 'manifest.json'))).resolves.toBe(false);
+          await expect(fs.pathExists(path.join(skillRoot, 'evals', 'trigger-cases.json'))).resolves.toBe(true);
         }
       }),
       async () => {

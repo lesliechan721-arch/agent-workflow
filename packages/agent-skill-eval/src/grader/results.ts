@@ -1,0 +1,91 @@
+import type {
+  EvalDriverEvent,
+  EvalSessionRuntimeCapabilities,
+  ObservabilityLevel,
+  EvalCaseV1,
+  IsolationLevel,
+  JudgeSafetyLevel,
+} from '../types.js';
+
+export type Usage = Omit<Extract<EvalDriverEvent, { type: 'usage' }>, 'type'>;
+export type TurnEnd = Extract<EvalDriverEvent, { type: 'turn_end' }>;
+export type Event = EvalDriverEvent | { type: 'user_turn'; text: string; turnIndex: number };
+export interface Observation {
+  effectiveObservability: { toolTrace: ObservabilityLevel; skillLoadObservability: ObservabilityLevel };
+  streamComplete: boolean;
+  truncatedByStopPolicy: boolean;
+}
+export interface TrialMeta extends Observation {
+  caseKey: string;
+  caseExecutionDigest: string;
+  subjectMaterializationDigest: string;
+  cellId: string;
+  attempt: number;
+  driverId: string;
+  driverVersion: string | null;
+  requestedModel: string | null;
+  observedModel: string | null;
+  isolation: IsolationLevel;
+  stopPolicy: EvalCaseV1['stopPolicy'];
+  stopReason: TurnEnd['stopReason'];
+  timing: { startedAt: string; durationMs: number };
+  executionUsage: Usage;
+  status: 'completed' | 'error';
+  cleanupConfirmed: boolean;
+  diagnostics: string[];
+}
+export interface Outcome {
+  status: 'pass' | 'fail' | 'error' | 'unscored' | 'skipped-short-circuit';
+  code?: string;
+  diagnostic?: string;
+  score?: number;
+  evidence?: string;
+  actualJudgeSafety?: JudgeSafetyLevel;
+  unrestricted?: boolean;
+  usage?: Usage;
+}
+export interface CheckResult extends Outcome {
+  id: string;
+  kind: EvalCaseV1['checks'][number]['kind'];
+  required: boolean;
+  checkDigest: string;
+}
+export interface GradedTrial {
+  caseKey: string;
+  cellId: string;
+  attempt: number | null;
+  gradingDigest: string;
+  status: 'passed' | 'failed' | 'error' | 'unscored';
+  code?: string;
+  checks: CheckResult[];
+  meta?: TrialMeta;
+  trialPath?: string;
+}
+export function trialStatus(checks: Pick<CheckResult, 'status' | 'required'>[]): GradedTrial['status'] {
+  const statuses = new Set(checks.filter((c) => c.required).map((c) => c.status));
+  if (!statuses.size) return 'unscored';
+  return statuses.has('error')
+    ? 'error'
+    : statuses.has('fail')
+      ? 'failed'
+      : statuses.has('unscored')
+        ? 'unscored'
+        : 'passed';
+}
+export function aggregate(
+  initial: Pick<EvalSessionRuntimeCapabilities, 'toolTrace' | 'skillLoadObservability'>,
+  ends: Pick<TurnEnd, 'observedToolTrace' | 'observedSkillLoadObservability' | 'streamComplete' | 'stopReason'>[],
+): Observation {
+  const worst = (levels: ObservabilityLevel[]) =>
+    levels.includes('none') ? 'none' : levels.includes('partial') ? 'partial' : 'complete';
+  const toolTrace = worst([initial.toolTrace, ...ends.map((e) => e.observedToolTrace)]);
+  const skillLoadObservability = worst([
+    initial.skillLoadObservability,
+    ...ends.map((e) => e.observedSkillLoadObservability),
+  ]);
+  return {
+    effectiveObservability: { toolTrace, skillLoadObservability },
+    streamComplete: ends.length > 0 && ends.every((e) => e.streamComplete),
+    truncatedByStopPolicy: ends.some((e) => e.stopReason === 'stop-policy'),
+  };
+}

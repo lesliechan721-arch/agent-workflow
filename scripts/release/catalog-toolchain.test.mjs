@@ -200,7 +200,7 @@ async function pendingBatch(t) {
   for (const [field, index] of [['evalPackageRoot', 1], ['corePackageRoot', 2], ['cliPackageRoot', 0]]) {
     const root = path.join(f.root, field);
     await fs.mkdir(root);
-    await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({ name: TOOLCHAIN_PACKAGES[index], version: '2.3.4', dependencies: {} }));
+    await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({ name: TOOLCHAIN_PACKAGES[index], version: '2.3.4', dependencies: {}, optionalDependencies: {} }));
     snapshot[field] = root;
   }
   const nativeRoot = path.join(f.root, 'native');

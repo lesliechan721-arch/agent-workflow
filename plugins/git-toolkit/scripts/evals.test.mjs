@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import {
   chmod,
+  cp,
   mkdir,
   mkdtemp,
   readFile,
@@ -17,16 +18,14 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 import commitTriggerDocument from '../skills/git-commit/evals/trigger-cases.json' with { type: 'json' };
-import commitBehaviorDocument from '../skills/git-commit/evals/behavior-cases.json' with { type: 'json' };
-import commitManifestDocument from '../skills/git-commit/evals/manifest.json' with { type: 'json' };
+import commitBehaviorDocument from '../skills/git-commit/evals/offline-cases.json' with { type: 'json' };
 import reconcileTriggerDocument from '../skills/git-reconcile/evals/trigger-cases.json' with { type: 'json' };
-import reconcileEvalDocument from '../skills/git-reconcile/evals/evals.json' with { type: 'json' };
-import reconcileManifestDocument from '../skills/git-reconcile/evals/manifest.json' with { type: 'json' };
+import reconcileEvalDocument from '../skills/git-reconcile/evals/offline-cases.json' with { type: 'json' };
 
 import {
   captureTriggerWorkspaceState,
   setupTriggerWorkspace,
-} from '../skills/git-commit/evals/trigger-fixture.mjs';
+} from '../skills/git-commit/evals/trigger/trigger-fixture.mjs';
 import {
   commitTaskPrompt,
   evaluateCase as evaluateCommitCase,
@@ -53,7 +52,7 @@ import {
 import {
   captureTriggerWorkspaceState as captureReconcileTriggerWorkspaceState,
   setupTriggerWorkspace as setupReconcileTriggerWorkspace,
-} from '../skills/git-reconcile/evals/trigger-fixture.mjs';
+} from '../skills/git-reconcile/evals/trigger/trigger-fixture.mjs';
 import { waitForEvalChild } from './eval-child-process.mjs';
 import {
   commandRunsScript,
@@ -123,54 +122,23 @@ async function resolveTestContext() {
   };
 }
 
-async function assertCustomProcessManifest(manifest, bundleRoot, expectedSkill, expectedCommands) {
-  assert.equal(manifest.version, 1);
-  const customProcessSuites = manifest.suites.filter((suite) => suite.kind === 'custom-process');
-  assert.deepEqual(
-    customProcessSuites.map((suite) => suite.id),
-    [...expectedCommands.keys()],
-  );
-  const evalRoot = path.join(bundleRoot, 'skills', expectedSkill, 'evals');
-  for (const suite of customProcessSuites) {
-    assert.equal(suite.kind, 'custom-process');
-    assert.equal(Object.hasOwn(suite, 'entry'), false);
-    assert.equal(Object.hasOwn(suite, 'supports'), false);
-    assert.equal(Object.hasOwn(suite, 'suiteTimeoutMs'), false);
-    assert.equal(Object.hasOwn(suite, 'command'), false);
-    assert.ok(suite.provider && typeof suite.provider === 'object');
-    const provider = suite.provider;
-    assert.equal(provider.type, 'custom-process');
-    assert.deepEqual(provider.command, expectedCommands.get(suite.id));
-    for (const field of ['id', 'entry', 'assets', 'credentialEnvironment', 'capabilities', 'describe']) {
-      assert.equal(Object.hasOwn(provider, field), false);
-    }
-    assert.equal(typeof suite.cases, 'string');
-    assert.equal(path.isAbsolute(suite.cases), false);
-    assert.equal(suite.cases.startsWith('./'), false);
-    await readFile(path.join(evalRoot, provider.command[1]), 'utf8');
-  }
-}
-
 async function testEvalCorpora(bundleRoot) {
   const document = commitTriggerDocument;
   const behaviorDocument = commitBehaviorDocument;
   const behaviorCases = behaviorDocument.cases;
-  const commitManifest = commitManifestDocument;
   const { cases } = document;
-  assert.equal(document.version, 1);
-  assert.equal(document.suite.kind, 'trigger');
-  assert.equal(document.suite.unitUnderTest, 'git-commit');
+  assert.equal(document.schemaVersion, 'aw.eval-suite.v1');
+  assert.equal(document.suite.targetSkill, 'git-commit');
+  assert.equal(document.suite.id, 'git-commit-trigger');
   assert.equal(cases.length, 4);
-  assert.ok(cases.every((entry) => entry.split === 'validation' && entry.input.expectedLoad === false));
+  assert.ok(cases.every((entry) => entry.split === 'validation' && entry.checks.some(check => check.kind === 'trigger-loaded' && check.expectedLoaded === false)));
   assert.equal(new Set(cases.map((entry) => entry.id)).size, cases.length);
-  assert.equal(cases.some((entry) => entry.input.query.includes('$git-commit')), false);
+  assert.equal(cases.some((entry) => entry.prompt.includes('$git-commit')), false);
 
-  assert.equal(behaviorDocument.version, 1);
-  assert.equal(behaviorDocument.suite.kind, 'custom-process');
-  assert.equal(behaviorDocument.suite.unitUnderTest, 'git-commit');
-  assert.equal(behaviorDocument.suite.policy.optimization, 'critical');
-  assert.equal(behaviorDocument.suite.policy.falseNegativeCost, 'high');
-  assert.equal(behaviorDocument.suite.policy.falsePositiveCost, 'high');
+  assert.equal(behaviorDocument.skill, 'git-commit');
+  assert.equal(behaviorDocument.policy.optimization, 'critical');
+  assert.equal(behaviorDocument.policy.falseNegativeCost, 'high');
+  assert.equal(behaviorDocument.policy.falsePositiveCost, 'high');
   assert.equal(Array.isArray(behaviorCases), true);
   assert.equal(behaviorCases.length, 8);
   assert.equal(new Set(behaviorCases.map((entry) => entry.id)).size, behaviorCases.length);
@@ -251,40 +219,57 @@ async function testEvalCorpora(bundleRoot) {
       `Missing required behavior assertion for ${id}`,
     );
   }
-  assert.equal(commitManifest.version, 1);
-  assert.equal(commitManifest.suites.length, 2);
-  const commitBehaviorSuite = commitManifest.suites.find((suite) => suite.id === 'behavior');
-  assert.equal(commitBehaviorSuite.kind, 'custom-process');
-  assert.equal(commitBehaviorSuite.cases, 'behavior-cases.json');
-  assert.equal(commitBehaviorSuite.runs, 3);
-  assert.equal(commitBehaviorSuite.timeoutMs, 300000);
-  await assertCustomProcessManifest(
-    commitManifest,
-    bundleRoot,
-    'git-commit',
-    new Map([['behavior', ['node', 'run-commit-evals.mjs']]]),
-  );
+  for (const name of ['commit', 'reconcile']) {
+    const evalRoot = path.join(bundleRoot, 'skills', 'git-' + name, 'evals');
+    await readFile(path.join(evalRoot, 'run-' + name + '-evals.mjs'), 'utf8');
+    await readFile(path.join(evalRoot, 'trigger', 'trigger-fixture.mjs'), 'utf8');
+  }
 
   const reconcileDocument = reconcileTriggerDocument;
   const reconcileCases = reconcileDocument.cases;
   const participants = new Set(['git-reconcile', 'git-commit']);
-  assert.equal(reconcileDocument.version, 1);
-  assert.equal(reconcileDocument.suite.kind, 'trigger');
-  assert.equal(reconcileDocument.suite.unitUnderTest, 'git-reconcile');
-  assert.deepEqual(reconcileDocument.suite.participants, ['git-commit']);
+  assert.equal(reconcileDocument.schemaVersion, 'aw.eval-suite.v1');
+  assert.equal(reconcileDocument.suite.targetSkill, 'git-reconcile');
+  assert.equal(reconcileDocument.suite.id, 'git-reconcile-router');
+  for (const entry of [...cases, ...reconcileCases]) {
+    assert.equal(entry.workspace.fixtureDir, 'trigger');
+    assert.equal(entry.workspace.setupCommands.length, 1);
+    assert.match(entry.workspace.setupCommands[0], /^node trigger-fixture\.mjs [a-z_]+$/);
+  }
+  // Exercise setup as the suite consumer does, with no live Git metadata
+  // crossing from the temporary repository into the trial.
+  for (const [suite, id, expected] of [
+    [document, 'staged_only', /Staged documentation update/],
+    [reconcileDocument, 'source_01', /both modified:.*retention\.py/],
+    [reconcileDocument, 'validation_rebase_conflict', /rebase in progress/i],
+    [reconcileDocument, 'validation_cherry_pick_conflict', /cherry-picking/i],
+  ]) {
+    const { workspace } = suite.cases.find(entry => entry.id === id);
+    const cwd = await realpath(await mkdtemp(path.join(os.tmpdir(), 'git-routing-check-')));
+    try {
+      await cp(path.join(bundleRoot, 'skills', suite.suite.targetSkill, 'evals', workspace.fixtureDir), cwd, { recursive: true });
+      const [, ...args] = workspace.setupCommands[0].split(' ');
+      await execFileAsync(process.execPath, args, { cwd });
+      assert.match(await readFile(path.join(cwd, 'git-state.txt'), 'utf8'), expected);
+      await assert.rejects(stat(path.join(cwd, '.git')), { code: 'ENOENT' });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }
+  const expectedLoads = entry => entry.checks.find(check => check.kind === 'trigger-loaded').expectedLoadedSkills;
   assert.equal(reconcileCases.length, 26);
   assert.equal(reconcileCases.filter((entry) => entry.split === 'train').length, 14);
   assert.equal(reconcileCases.filter((entry) => entry.split === 'validation').length, 12);
   assert.equal(new Set(reconcileCases.map((entry) => entry.id)).size, reconcileCases.length);
   for (const entry of reconcileCases) {
-    assert.equal(Array.isArray(entry.input.expected.loadedSkills), true);
+    assert.equal(Array.isArray(expectedLoads(entry)), true);
     assert.equal(
-      entry.input.expected.loadedSkills.every((skill) => participants.has(skill)),
+      expectedLoads(entry).every((skill) => participants.has(skill)),
       true,
     );
     assert.equal(
-      new Set(entry.input.expected.loadedSkills).size,
-      entry.input.expected.loadedSkills.length,
+      new Set(expectedLoads(entry)).size,
+      expectedLoads(entry).length,
     );
   }
   const expectedReconcileRouting = new Map([
@@ -309,14 +294,11 @@ async function testEvalCorpora(bundleRoot) {
   for (const [id, expectedSkills] of expectedReconcileRouting) {
     const entry = reconcileCases.find((candidate) => candidate.id === id);
     assert.ok(entry, `Missing required reconcile routing case ${id}`);
-    assert.deepEqual(entry.input.expected.loadedSkills, expectedSkills);
+    assert.deepEqual(expectedLoads(entry), expectedSkills);
   }
 
   const reconcileEvals = reconcileEvalDocument;
-  const reconcileManifest = reconcileManifestDocument;
-  assert.equal(reconcileEvals.version, 1);
-  assert.equal(reconcileEvals.suite.kind, 'custom-process');
-  assert.equal(reconcileEvals.suite.unitUnderTest, 'git-reconcile');
+  assert.equal(reconcileEvals.skill, 'git-reconcile');
   assert.equal(reconcileEvals.cases.length, 6);
   assert.deepEqual(
     reconcileEvals.cases.map((entry) => entry.id),
@@ -338,24 +320,6 @@ async function testEvalCorpora(bundleRoot) {
       assert.equal(path.posix.normalize(file).startsWith('../'), false);
     }
   }
-  assert.equal(reconcileManifest.version, 1);
-  assert.equal(reconcileManifest.suites.length, 2);
-  const routerSuite = reconcileManifest.suites.find((suite) => suite.id === 'router');
-  const behaviorSuite = reconcileManifest.suites.find((suite) => suite.id === 'behavior');
-  assert.equal(routerSuite.kind, 'trigger');
-  assert.equal(routerSuite.cases, 'trigger-cases.json');
-  assert.equal(reconcileDocument.suite.runtime.forbidMultipleSkillLoads, true);
-  assert.equal(reconcileDocument.suite.runtime.fixture, 'trigger-fixture.mjs');
-  assert.equal(behaviorSuite.kind, 'custom-process');
-  assert.equal(behaviorSuite.cases, 'evals.json');
-  assert.equal(behaviorSuite.runs, 3);
-  assert.equal(behaviorSuite.timeoutMs, 300000);
-  await assertCustomProcessManifest(
-    reconcileManifest,
-    bundleRoot,
-    'git-reconcile',
-    new Map([['behavior', ['node', 'run-reconcile-evals.mjs']]]),
-  );
   const alignedReconcileFixtures = new Map([
     ['source_01', 'ambiguous_retention'],
     ['source_02', 'semantic_retry'],
@@ -375,7 +339,7 @@ async function testEvalCorpora(bundleRoot) {
   ]);
   for (const [id, fixture] of alignedReconcileFixtures) {
     const entry = reconcileCases.find((candidate) => candidate.id === id);
-    assert.equal(entry.input.workspaceFixture, fixture);
+    assert.deepEqual(entry.workspace.setupCommands, ['node trigger-fixture.mjs ' + fixture]);
   }
 }
 

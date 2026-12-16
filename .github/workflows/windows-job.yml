@@ -51,6 +51,7 @@ jobs:
       - run: pnpm native:windows-job:reproduce -- --candidate ".native/windows-job/${{ steps.tool.outputs.version }}"
       - name: Build only the qualification runtime
         run: |
+          pnpm --filter @lesliechan721/aw-process-runtime --filter @lesliechan721/aw-plugin-core build
           pnpm --filter @lesliechan721/agent-skill-eval build
           # Use the plugin's real runtime build in an isolated staging copy.
           staging=$(mktemp -d)
@@ -68,7 +69,8 @@ jobs:
 
           # Preserve the paths consumed by qualify.mjs without shipping other Catalog files.
           runtime="$RUNNER_TEMP/windows-job-qualification-runtime/packages"
-          mkdir -p "$runtime/agent-skill-eval" "$runtime/cli/plugins-dist/plugins/agent-subagent"
+          mkdir -p "$runtime/plugin-core" "$runtime/agent-skill-eval" "$runtime/cli/plugins-dist/plugins/agent-subagent"
+          cp -R packages/plugin-core/dist packages/plugin-core/schemas "$runtime/plugin-core/"
           cp -R packages/agent-skill-eval/dist "$runtime/agent-skill-eval/"
           cp -R "$plugin/commands" "$runtime/cli/plugins-dist/plugins/agent-subagent/"
       - uses: actions/upload-artifact@v7

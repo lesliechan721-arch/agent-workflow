@@ -432,21 +432,16 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     examples: [['aw', 'dev', 'skill', 'validate', 'plugins/demo/skills/demo']],
   },
   'dev.eval': {
-    description: 'Prepare or diagnose deterministic Agent Skill Eval inputs',
-    examples: [['aw', 'dev', 'eval', 'check']],
+    description: 'Prepare isolated Skill evaluation templates',
+    examples: [['aw', 'dev', 'eval', 'materialize', '--plugin', 'demo', '--platform', 'codex',
+      '--scope', 'project', '--out', './subject']],
   },
-  'dev.eval.check': {
-    description: 'Inspect Agent Skill Eval provider readiness without model execution',
-    examples: [['aw', 'dev', 'eval', 'check', '--json']],
-  },
-  'dev.eval.prepare': {
-    description: 'Prepare one complete Agent Skill Eval input directory',
-    arguments: {
-      plugin: { description: 'Canonical Workspace plugin name', format: 'plugin-name' },
-      skill: { description: 'Name of a Skill owned by that plugin', format: 'skill-name' },
-    },
-    effects: ['Writes the EvalSpec and materialized inputs to a new directory.'],
-    examples: [['aw', 'dev', 'eval', 'prepare', 'demo', 'reconcile', '--output', './eval-spec']],
+  'dev.eval.materialize': {
+    description: 'Materialize Workspace plugins for offline evaluation or isolated command execution',
+    options: { '--plugin': { repeatable: true }, '--ablate-skill': { repeatable: true } },
+    effects: ['Runs plugin preparation scripts and writes a new template directory.'],
+    examples: [['aw', 'dev', 'eval', 'materialize', '--plugins', 'demo', '--platform', 'generic',
+      '--scope', 'project', '--out', './subject', '--json']],
   },
   'dev.review': {
     description: 'Inspect and prepare Skill review materializations',

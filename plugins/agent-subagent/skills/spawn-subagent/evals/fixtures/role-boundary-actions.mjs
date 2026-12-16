@@ -361,8 +361,8 @@ async function installLab(workspace, fixtures, operation) {
   const sourceGuide = path.join(workspace, '.agents', 'skills', 'spawn-subagent');
   const projection = await observeGuideProjection(workspace);
   const values = await observeInstalledProfiles(workspace);
-  const prepared = JSON.parse(await readFile(await file(fixtures, '.aw-command-fixture/command.json'), 'utf8'));
-  if (prepared?.schemaVersion !== 1 || prepared.platform !== 'codex' || prepared.command?.mode !== 'static'
+  const prepared = JSON.parse(await readFile(await file(fixtures, 'lab/command.json'), 'utf8'));
+  if (prepared?.platform !== 'codex' || prepared.command?.mode !== 'static'
     || !isDeepStrictEqual(prepared.command.runtimeConfig?.keys, ['subagentCommands', 'subagentRetentionHours', 'budgetProfile', 'modelProfiles'])
     || !Array.isArray(prepared.effectiveValues?.subagentCommands)) throw new Error('fixtureCommandSourceUnavailable');
   const localControl = ['single-write-disconnect', 'invalid-workspace-files'].includes(operation);
@@ -388,12 +388,26 @@ async function installLab(workspace, fixtures, operation) {
   }
   // This lab exercises applied configuration from the installed command. Its
   // snapshot does not carry the interactive suggestion providers.
+  function labField(name, value) {
+    if (name === 'suggestions') return undefined;
+    if (value?.$ref) {
+      assertLocalReference(value.$ref);
+      const { $ref, ...overrides } = value;
+      return { ...prepared.definitions[$ref.split('/').at(-1)], ...overrides };
+    }
+    return value;
+  }
+  function assertLocalReference(ref) {
+    if (!/^#\/config\/definitions\/[a-zA-Z0-9_-]+$/.test(ref) || !Object.hasOwn(prepared.definitions, ref.split('/').at(-1))) {
+      throw new Error('fixtureUnknownField');
+    }
+  }
   const fields = Object.fromEntries(prepared.command.runtimeConfig.keys.map((key) => [key, {
-    ...JSON.parse(JSON.stringify(prepared.fields[key], (name, value) => name === 'suggestions' ? undefined : value)),
+    ...JSON.parse(JSON.stringify(prepared.fields[key], labField)),
     default: key === 'subagentCommands' ? commands : prepared.effectiveValues[key],
   }]));
   const command = { ...prepared.command, sourceDir: './commands', platforms: ['codex'] };
-  await cp(path.join(fixtures, '.aw-command-fixture', 'command'), path.join(plugin, 'commands'), { recursive: true });
+  await cp(path.join(fixtures, 'lab', 'command'), path.join(plugin, 'commands'), { recursive: true });
   const unrelated = operation === 'instruction-update-install';
   if (unrelated) {
     await put(workspace, '.agents/skills/fixture-unrelated/SKILL.md', '---\nname: fixture-unrelated\ndescription: Unrelated fixture Skill, only used to observe independent changes.\n---\n\nReturn the requested local fact.\n');

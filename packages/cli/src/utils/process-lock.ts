@@ -4,7 +4,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 import fs from 'fs-extra';
-import { readWindowsNativeProcessStart } from '@lesliechan721/agent-skill-eval';
+import { readWindowsNativeProcessStart } from '@lesliechan721/aw-process-runtime';
 import { resolveWindowsJobHelperPath } from './process-tree.js';
 
 const execFileAsync = promisify(execFile);

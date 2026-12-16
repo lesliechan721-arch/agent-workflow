@@ -3,7 +3,7 @@ import fsPromises from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { canonicalJson, computeSkillDigest, computeSkillDigestFromTree } from '@lesliechan721/agent-skill-eval';
+import { canonicalJson, computeSkillDigest, computeSkillDigestFromTree } from '@lesliechan721/aw-plugin-core/skill-digest';
 import fs from 'fs-extra';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { materializePortableSkills } from '../../src/portable/materializer.js';

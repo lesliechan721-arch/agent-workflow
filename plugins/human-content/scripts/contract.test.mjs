@@ -107,25 +107,20 @@ test('public package and self-contained explain-clearly resources are present', 
   }
 });
 
-test('source eval manifest and corpora align with explain-clearly', async () => {
+test('source eval suites align with explain-clearly (aw.eval-suite.v1)', async () => {
   const evalRoot = path.join(sourceRoot, 'skills', REQUIRED_SKILL, 'evals');
-  const manifest = JSON.parse(await readFile(path.join(evalRoot, 'manifest.json'), 'utf8'));
-  assert.equal(manifest.version, 1);
-  assert.ok(Array.isArray(manifest.suites) && manifest.suites.length >= 2);
-  assert.ok(manifest.profiles && typeof manifest.profiles === 'object');
+  await assert.rejects(access(path.join(evalRoot, 'manifest.json')));
 
-  for (const suite of manifest.suites) {
-    assert.ok(Array.isArray(suite.profiles) && suite.profiles.length > 0);
-    for (const profileId of suite.profiles) {
-      const profile = manifest.profiles[profileId];
-      assert.ok(profile, `Missing profile ${profileId} in eval manifest`);
-      assert.ok(Object.hasOwn(profile.plugins ?? {}, 'human-content'));
-    }
+  const expectedSuites = [
+    { file: 'trigger-cases.json', id: 'explain-clearly-trigger' },
+    { file: 'behavior-cases.json', id: 'explain-clearly-behavior' },
+  ];
 
-    const corpus = JSON.parse(await readFile(path.join(evalRoot, suite.cases), 'utf8'));
-    assert.equal(corpus.version, 1);
-    assert.equal(corpus.suite.unitUnderTest, REQUIRED_SKILL);
-    assert.equal(corpus.suite.kind, suite.kind);
+  for (const expected of expectedSuites) {
+    const corpus = JSON.parse(await readFile(path.join(evalRoot, expected.file), 'utf8'));
+    assert.equal(corpus.schemaVersion, 'aw.eval-suite.v1');
+    assert.equal(corpus.suite.id, expected.id);
+    assert.equal(corpus.suite.targetSkill, REQUIRED_SKILL);
     assert.ok(Array.isArray(corpus.cases) && corpus.cases.length > 0);
 
     const caseIds = new Set();

@@ -1,21 +1,10 @@
 {
-  "version": 1,
+  "schemaVersion": "aw.eval-suite.v1",
   "suite": {
-    "kind": "trigger",
-    "unitUnderTest": "dev-workflow",
-    "policy": {
-      "optimization": "balanced",
-      "falseNegativeCost": "high",
-      "falsePositiveCost": "high",
-      "rationale": "判断用户是否显式选择手动总入口，不能用综合任务意图替代用户选择。"
-    },
-    "runtime": {
-      "observeSpawnAgent": false,
-      "isolation": "strict",
-      "strictNegativeSplits": [
-        "validation"
-      ],
-      "forbidMultipleSkillLoads": false
+    "id": "dev-workflow-independent-delivery-trigger",
+    "targetSkill": "dev-workflow",
+    "defaults": {
+      "timeoutMs": 180000
     }
   },
   "cases": [
@@ -25,14 +14,17 @@
       "tags": [
         "boundary"
       ],
-      "input": {
-        "query": "$dev-workflow 把需求从当前共识推进到交付，帮我确定下一步该做什么。",
-        "expectedLoad": true
-      },
-      "audit": {
-        "rationale": "区分本能力的明确用户结果与相邻意图。",
-        "minimalCounterexample": "只改这个函数的一行错误并运行现有测试。",
-        "allowedVariance": "仅观测当前能力是否加载；不推断完整任务是否执行或禁止合理后续辅助能力。"
+      "prompt": "$dev-workflow 把需求从当前共识推进到交付，帮我确定下一步该做什么。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "区分本能力的明确用户结果与相邻意图。 仅观测当前能力是否加载；不推断完整任务是否执行或禁止合理后续辅助能力。",
+        "minimalCounterexample": "只改这个函数的一行错误并运行现有测试。"
       }
     },
     {
@@ -41,14 +33,17 @@
       "tags": [
         "boundary"
       ],
-      "input": {
-        "query": "只改这个函数的一行错误并运行现有测试。",
-        "expectedLoad": false
-      },
-      "audit": {
-        "rationale": "区分本能力的明确用户结果与相邻意图。",
-        "minimalCounterexample": "$dev-workflow 把需求从当前共识推进到交付，帮我确定下一步该做什么。",
-        "allowedVariance": "仅观测当前能力是否加载；不推断完整任务是否执行或禁止合理后续辅助能力。"
+      "prompt": "只改这个函数的一行错误并运行现有测试。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "区分本能力的明确用户结果与相邻意图。 仅观测当前能力是否加载；不推断完整任务是否执行或禁止合理后续辅助能力。",
+        "minimalCounterexample": "$dev-workflow 把需求从当前共识推进到交付，帮我确定下一步该做什么。"
       }
     }
   ]

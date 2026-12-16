@@ -57,11 +57,14 @@ describe('public plugin and Skill scaffolds', () => {
     expect(manifest).not.toHaveProperty('apps');
     expect(await fs.pathExists(path.join(pluginRoot, '.app.json'))).toBe(false);
     const originalSkill = path.join(pluginRoot, 'skills', 'source-scaffold');
-    expect(await fs.readJson(path.join(originalSkill, 'evals', 'manifest.json'))).toMatchObject({
-      defaults: { profile: 'project-default' }, profiles: {
-        'project-default': { platform: 'codex', scope: 'project' },
-        'user-default': { platform: 'codex', scope: 'user' },
-      },
+    expect(await fs.pathExists(path.join(originalSkill, 'evals', 'manifest.json'))).toBe(false);
+    expect(await fs.readJson(path.join(originalSkill, 'evals', 'trigger-cases.json'))).toMatchObject({
+      schemaVersion: 'aw.eval-suite.v1',
+      suite: { id: 'source-scaffold-trigger', targetSkill: 'source-scaffold' },
+    });
+    expect(await fs.readJson(path.join(originalSkill, 'evals', 'behavior-cases.json'))).toMatchObject({
+      schemaVersion: 'aw.eval-suite.v1',
+      suite: { id: 'source-scaffold-behavior', targetSkill: 'source-scaffold' },
     });
     const completeSkill = async (skill: string) => {
       const skillPath = path.join(skill, 'SKILL.md');
@@ -86,7 +89,15 @@ describe('public plugin and Skill scaffolds', () => {
     expect(await fs.readFile(path.join(addedSkill, 'agents', 'openai.yaml'), 'utf8'))
       .toContain('allow_implicit_invocation: false');
     expect(await fs.pathExists(path.join(addedSkill, 'README.md'))).toBe(true);
-    expect(await fs.pathExists(path.join(addedSkill, 'evals', 'manifest.json'))).toBe(true);
+    expect(await fs.pathExists(path.join(addedSkill, 'evals', 'manifest.json'))).toBe(false);
+    expect(await fs.readJson(path.join(addedSkill, 'evals', 'trigger-cases.json'))).toMatchObject({
+      schemaVersion: 'aw.eval-suite.v1',
+      suite: { id: 'second-skill-trigger', targetSkill: 'second-skill' },
+    });
+    expect(await fs.readJson(path.join(addedSkill, 'evals', 'behavior-cases.json'))).toMatchObject({
+      schemaVersion: 'aw.eval-suite.v1',
+      suite: { id: 'second-skill-behavior', targetSkill: 'second-skill' },
+    });
     await completeSkill(addedSkill);
     await validate();
     const beforeDuplicate = await fs.readFile(manifestPath, 'utf8');

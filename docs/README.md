@@ -39,7 +39,7 @@
 | [托管命令参考合同](reference/managed-commands.md) | 插件命令名称、路由、按平台配置快照、宿主权限与命令包维护。 |
 | [原生工具参考合同](reference/native-tools.md) | 原生二进制工具依赖声明（`aw.windows-job.v1`）、平台工具 Reader 协议与平台包按需解析。 |
 | [外部 Catalog 参考合同](reference/catalog.md) | 外部 Catalog Snapshot schema 7 规范、来源配置 schema 2、三层版本分层、发布计划与 Journal 状态机。 |
-| [Review 取证与 Eval 评估合同](reference/review-and-eval.md) | 纯只读 Review 取证回执、证据缺口分析、来源绑定（sourceBinding）、EvalSpec v1 / EvalAudit v1 / EvalResult v2 机器合同。 |
+| [Review 取证与 Eval 评估合同](reference/review-and-eval.md) | 纯只读 Review 取证回执、来源绑定（sourceBinding v2）、`aw dev eval materialize` 多平台物化与消融、`aw.eval-suite.v1` / `aw.eval-plan.v1`、评判安全与离线重评合同。 |
 
 ---
 

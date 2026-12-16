@@ -49,15 +49,17 @@ async function git(root: string, ...args: string[]): Promise<string> {
 }
 
 async function packageTarball(root: string, name: string, version: string, payload: string,
-  options: { thirdParty?: string; executable?: boolean; internalVersion?: string } = {}): Promise<string> {
+  options: { thirdParty?: string; executable?: boolean; internalVersion?: string; legacy?: boolean } = {}): Promise<string> {
   const directory = await fs.mkdtemp(path.join(root, 'pack-'));
   const manifest = {
     name, version, engines: { node: '>=22' }, bin: { fixture: './dist/index.js' },
     exports: './dist/index.js',
-    ...(name === packages[0][1] ? { optionalDependencies: Object.fromEntries(nativeNames.map((name) => [name, version])) } : {}),
+    ...(name === packages[0][1] || (!options.legacy && name === packages[2][1]) ? { optionalDependencies: Object.fromEntries(nativeNames.map((name) => [name, version])) } : {}),
     dependencies: {
       thirdparty: options.thirdParty ?? '1.0.0',
-      ...(name === packages[2][1] ? { [packages[0][1]]: options.internalVersion ?? version, [packages[1][1]]: version } : {}),
+      ...(name === packages[2][1] || (!options.legacy && name === packages[0][1])
+        ? { [packages[1][1]]: options.internalVersion ?? version } : {}),
+      ...(options.legacy && name === packages[2][1] ? { [packages[0][1]]: version } : {}),
     },
 
   };
@@ -90,7 +92,7 @@ async function commit(root: string, message = 'source change') {
   return git(root, 'rev-parse', 'HEAD');
 }
 
-async function fixture(published = true) {
+async function fixture(published = true, legacy: boolean | 'wrong-link' = false) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-beta-plan-test-'));
   roots.push(root);
   const repoRoot = path.join(root, 'source');
@@ -113,7 +115,23 @@ async function fixture(published = true) {
     schemaVersion: 3, name: 'demo', version: '1.0.0',
   });
   await fs.mkdir(path.join(repoRoot, 'packages', 'cli', 'src'), { recursive: true });
-  await writeJson(path.join(repoRoot, 'packages', 'cli', 'package.json'), { name: packages[2][1], version: '1.0.0' });
+  await writeJson(path.join(repoRoot, 'packages', 'cli', 'package.json'), { name: packages[2][1], version: '1.0.0',
+    dependencies: legacy ? { [packages[0][1]]: 'workspace:1.0.0', [packages[1][1]]: 'workspace:1.0.0' } : { [packages[1][1]]: 'workspace:1.0.0' } });
+  if (legacy) {
+    await writeJson(path.join(repoRoot, 'packages/agent-skill-eval/package.json'), {
+      name: packages[0][1], version: '1.0.0',
+      optionalDependencies: Object.fromEntries(nativeNames.map((name) => [name, 'workspace:1.0.0'])),
+    });
+    await fs.writeFile(path.join(repoRoot, 'pnpm-lock.yaml'), [
+      'importers:', '  packages/cli:', '    dependencies:',
+      "      '@lesliechan721/agent-skill-eval':", '        specifier: workspace:1.0.0',
+      legacy === 'wrong-link' ? '        version: link:../plugin-core' : '        version: link:../agent-skill-eval',
+      "      '@lesliechan721/aw-plugin-core':", '        specifier: workspace:1.0.0', '        version: link:../plugin-core',
+      '  packages/agent-skill-eval:', '    optionalDependencies:',
+      ...nativeNames.flatMap((name) => [`      '${name}':`, '        specifier: workspace:1.0.0',
+        `        version: link:../${name.split('/')[1]}`]),
+    ].join('\n'));
+  }
   await fs.writeFile(path.join(repoRoot, 'packages', 'cli', 'src', 'index.ts'), 'export const value = 1;\n');
   const baselineSource = await commit(repoRoot, 'initial source');
   await git(repoRoot, 'remote', 'add', 'origin', remote);
@@ -660,6 +678,29 @@ describe('automatic beta product planning', () => {
 });
 
 describe('release production package normalization', () => {
+  it('rejects a published four-edge dependency pointing to the wrong package', async () => {
+    const f = await fixture(true, 'wrong-link');
+    for (const [, name] of packages) {
+      f.registry.get(name)!.set('1.0.0', await packageTarball(f.root, name, '1.0.0', 'export const value = 1;\n', { legacy: true }));
+    }
+    const result = await planAutomaticBeta(f.options);
+    expect(result.products.cli.error).toMatch(/Invalid pnpm-lock.yaml link/u);
+  });
+
+  it('plans a production beta when only the published four-edge topology changes', async () => {
+    const f = await fixture(true, true);
+    for (const [, name] of packages) {
+      const old = await packageTarball(f.root, name, '1.0.0', 'export const value = 1;\n', { legacy: true });
+      f.registry.get(name)!.set('1.0.0', old);
+      if (name !== packages[1][1]) {
+        await expect(computePackageTarballTreeDigest(old, { normalizeReleaseMetadata: true })).rejects.toThrow();
+      }
+    }
+    const result = await planAutomaticBeta(f.options);
+    expect(result.products.cli).toMatchObject({ changed: true, baselineVersion: '1.0.0', version: '1.0.1-beta.1',
+      reason: 'Production content differs from the successful delivery.' });
+  });
+
   it('normalizes the three CLI release versions and internal dependencies, while retaining actual dependencies and modes', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-beta-package-test-'));
     roots.push(root);
@@ -671,7 +712,7 @@ describe('release production package normalization', () => {
     }
     const original = await computePackageTarballTreeDigest(candidate[2].tarballPath, { normalizeReleaseMetadata: true });
     for (const change of [{ thirdParty: '2.0.0' }, { executable: false }]) {
-      const changed = await packageTarball(root, packages[0][1], '1.0.1-beta.4', 'production\n', change);
+      const changed = await packageTarball(root, packages[2][1], '1.0.1-beta.4', 'production\n', change);
       expect(await computePackageTarballTreeDigest(changed, { normalizeReleaseMetadata: true })).not.toBe(original);
     }
     const invalid = await packageTarball(root, packages[2][1], '1.0.1-beta.4', 'production\n', { internalVersion: '1.0.0' });

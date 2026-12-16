@@ -1,6 +1,6 @@
 import path from 'node:path'
 
-import { canonicalJson, computeSkillDigest } from '@lesliechan721/agent-skill-eval'
+import { canonicalJson, computeSkillDigest } from '@lesliechan721/aw-plugin-core/skill-digest'
 import {
   DEFAULT_CATALOG_OUTPUT_PATH,
   GENERATED_OUTPUT_MARKER_FILENAME,
@@ -12,10 +12,8 @@ import {
 } from '@lesliechan721/aw-plugin-core'
 import fs from 'fs-extra'
 
-import { readAwSkillEvalManifest } from '../eval/manifest-v1.js'
 import {
   readAwSourceBinding,
-  resolveEvalProfileBindingInput,
   resolvePortablePluginProfileConfig,
   validateAwSourceBindingForWorkspace,
   type AwSourceBindingWorkspaceValidationContext,
@@ -31,7 +29,6 @@ import type {
 } from '../review/review-types.js'
 import { resolvePluginMetaDependencyClosure } from '../utils/plugin-dependencies.js'
 import { pluginConfigHasExternalReferences } from '../utils/plugin-config-references.js'
-import { normalizeReviewProfileConfig, resolveReviewPluginProfileConfig } from '../review/review-profile.js'
 import { getAuthoringPlatformCapabilities } from '../review/platform-profile.js'
 import { toPlatformCapabilitiesView } from '../platforms/capabilities.js'
 import { artifactValueDigest } from '../utils/artifact-plan.js'
@@ -220,24 +217,6 @@ async function otherBindingMatchesSelection(options: {
   const requested = selectedSkillConfig(requestedProfile, skill)
   if (!requested) return false
   try {
-    if (binding.profile.kind === 'eval') {
-      if (!binding.subject.skill) return false
-      const plugin = options.selection.workspace.plugins.find((entry) => entry.manifest.name === binding.subject.plugin)
-      if (!plugin) return false
-      const loaded = await readAwSkillEvalManifest({ plugin, skill: binding.subject.skill })
-      const evalProfile = loaded.manifest.profiles.find((entry) => entry.id === binding.profile.id)
-      if (!evalProfile) return false
-      const { materializationProfile } = resolveEvalProfileBindingInput(
-        evalProfile, options.selection.workspace.plugins, binding.profile.config,
-      )
-      const config = normalizeReviewProfileConfig(Object.fromEntries(materializationProfile.plugins.map((entry) =>
-        [entry.name, entry.configByScope[skill.configScope] ?? entry.configByScope.user ?? {}])))
-      const effective = resolveReviewPluginProfileConfig({
-        plugin: skill.plugin, plugins: options.selection.workspace.plugins,
-        platform: requestedProfile.platform, scope: skill.configScope, config, keys: skill.refreshKeys,
-      })
-      return sameResolvedConfig(requested, selectResolvedConfig(effective, skill.refreshKeys))
-    }
     if (binding.profile.kind !== 'portable') return false
     const expectedCapabilities = toPlatformCapabilitiesView(
       getAuthoringPlatformCapabilities(requestedProfile.platform, skill.configScope),
@@ -253,19 +232,6 @@ async function otherBindingMatchesSelection(options: {
   } catch {
     return false
   }
-}
-
-function bindingOutputIdentity(
-  binding: Awaited<ReturnType<typeof readAwSourceBinding>>,
-  artifact: Awaited<ReturnType<typeof readAwSourceBinding>>['artifacts'][number],
-): { plugin: string; skill: string } | null {
-  if (artifact.kind === 'eval-target') {
-    return { plugin: binding.subject.plugin, skill: artifact.skill }
-  }
-  if (artifact.kind === 'portable-skill' || artifact.kind === 'review-skill') {
-    return { plugin: artifact.plugin, skill: artifact.skill }
-  }
-  return null
 }
 
 async function inspectNavigationBindings(options: {
@@ -337,8 +303,7 @@ async function inspectNavigationBindings(options: {
         }
       }
       for (const artifact of binding.artifacts) {
-        const identity = bindingOutputIdentity(binding, artifact)
-        if (!identity) continue
+        const identity = artifact
         const actualUnit = binding.preparation.find((unit) => unit.plugin === identity.plugin
           && unit.platform === requestedProfile.platform && unit.components.some((component) =>
             component.kind === 'skill' && component.name === identity.skill))

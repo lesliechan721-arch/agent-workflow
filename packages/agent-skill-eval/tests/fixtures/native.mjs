@@ -1,0 +1,107 @@
+#!/usr/bin/env node
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
+const args = process.argv.slice(2);
+const id = path.basename(process.argv[1]);
+if (args.includes('--version')) {
+  console.log('replay');
+  process.exit(0);
+}
+let prompt = '';
+for await (const chunk of process.stdin) prompt += chunk;
+writeFileSync(process.argv[1] + '.request', JSON.stringify({ args, prompt }));
+const send = (x) => console.log(JSON.stringify(x).replace('{"type"', '{\r"type"'));
+const final =
+  prompt === 'go'
+    ? '中文\u2028one\u2029two'
+    : prompt.includes('invalid')
+      ? 'broken output'
+      : '{"verdict":"pass","score":1,"evidence":"yes"}';
+const command = 'cat /x/demo/SKILL.md /x/second/SKILL.md /x/demo/SKILL.md';
+if (id === 'codex') {
+  send({ type: 'thread.started', thread_id: 'tid' });
+  if (prompt === 'compound-echo') {
+    send({
+      type: 'item.completed',
+      item: {
+        id: 'e1',
+        type: 'command_execution',
+        command: "cat /x/demo/SKILL.md && echo 'example; cat /x/second/SKILL.md'",
+        exit_code: 0,
+      },
+    });
+  } else if (prompt === 'abs-cat') {
+    send({
+      type: 'item.completed',
+      item: {
+        id: 'e2',
+        type: 'command_execution',
+        command: '/bin/cat /x/demo/SKILL.md /x/other/SKILL.md',
+        exit_code: 0,
+      },
+    });
+  } else if (prompt === 'unfinished-read') {
+    send({
+      type: 'item.started',
+      item: { id: 'u1', type: 'command_execution', command: 'cat /x/demo/SKILL.md' },
+    });
+  } else if (!args.includes('--output-schema')) {
+    const item = { id: 'bad', type: 'command_execution', command: 'cat /x/missing/SKILL.md' };
+    send({ type: 'item.started', item });
+    send({ type: 'item.completed', item: { ...item, exit_code: 1 } });
+    send({ type: 'item.completed', item: { id: 'a', type: 'command_execution', command, exit_code: 0 } });
+  }
+  send({ type: 'item.completed', item: { type: 'agent_message', text: final } });
+  send({ type: 'turn.completed', usage: { input_tokens: 12, output_tokens: 4 } });
+} else if (id === 'pi') {
+  send({ type: 'session', id: 'p' });
+  if (!args.includes('--no-tools')) {
+    for (const [toolCallId, path] of [
+      ['bad', '/x/missing/SKILL.md'],
+      ['a', '/x/demo/SKILL.md /x/second/SKILL.md'],
+    ]) {
+      send({ type: 'tool_execution_start', toolCallId, toolName: 'read', args: { path } });
+      send({ type: 'tool_execution_end', toolCallId, toolName: 'read', isError: toolCallId === 'bad' });
+    }
+  }
+  send({
+    type: 'message_end',
+    message: { role: 'assistant', content: [{ type: 'text', text: final }], usage: { input: 12, output: 4 } },
+  });
+  send({ type: 'agent_end' });
+} else {
+  send({
+    type: 'system',
+    subtype: 'init',
+    session_id: 'c',
+    tools: prompt.includes('unexpected-tool') ? ['Read'] : ['StructuredOutput'],
+  });
+  if (!args.includes('--tools')) {
+    send({
+      type: 'assistant',
+      message: {
+        content: [
+          { type: 'tool_use', id: 'bad', name: 'Read', input: { file_path: '/x/missing/SKILL.md' } },
+          { type: 'tool_use', id: 'a', name: 'Skill', input: { skill: 'demo' } },
+          { type: 'tool_use', id: 'b', name: 'Bash', input: { command: 'cat /x/second/SKILL.md' } },
+        ],
+      },
+    });
+    send({
+      type: 'user',
+      message: {
+        content: ['a', 'bad', 'b'].map((tool_use_id) => ({
+          type: 'tool_result',
+          tool_use_id,
+          is_error: tool_use_id === 'bad',
+        })),
+      },
+    });
+  }
+  send({
+    type: 'result',
+    result: final,
+    structured_output: final.startsWith('{') ? JSON.parse(final) : undefined,
+    usage: { input_tokens: 12, output_tokens: 4 },
+  });
+}

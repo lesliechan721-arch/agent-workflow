@@ -6,7 +6,7 @@ import type { Dirent } from 'node:fs';
 import path from 'node:path';
 
 import fs from 'fs-extra';
-import { computeCanonicalDirectoryDigest } from '@lesliechan721/agent-skill-eval';
+import { computeCanonicalDirectoryDigest } from '@lesliechan721/aw-plugin-core/skill-digest';
 import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { NATIVE_PLATFORM_TARGETS, isPlatformTarget, resolveBundlePlatformRoot } from '@lesliechan721/aw-plugin-core/manifest';
 

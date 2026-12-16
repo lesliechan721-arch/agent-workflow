@@ -97,7 +97,6 @@ const SCRIPT_NODE_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
 const PLUGIN_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 let yamlParser = null;
 let pluginVersionCheckResult = null;
-let skillEvalManifestTools = null;
 let cliManifestToolsLoaded = false;
 let cliManifestToolsCache = null;
 let cliSkillValidationToolsLoaded = false;
@@ -577,53 +576,58 @@ function validateNonEmptyString(value, fieldName, maxLength) {
 }
 
 
-async function loadSkillEvalManifestTools() {
-  if (skillEvalManifestTools) return skillEvalManifestTools;
-  const modulePath = path.join(CLI_PACKAGE_ROOT, 'dist', 'src', 'eval', 'manifest-v1.js');
-  try {
-    skillEvalManifestTools = await import(pathToFileURL(modulePath).href);
-    return skillEvalManifestTools;
-  } catch {
-    return null;
+function validatePluginEvalPaths(pluginDir) {
+  const stat = (file) => fs.lstatSync(file, { throwIfNoEntry: false });
+  if (stat(path.join(pluginDir, 'evals'))) {
+    error('Put evals/ inside its owning static or dynamic Skill directory.');
   }
-}
-
-async function validatePluginEvalManifest(pluginDir, pluginManifest) {
-  const legacyRoot = path.join(pluginDir, 'evals');
-  if (fs.existsSync(legacyRoot)) {
-    error(
-      'Plugin-root evals/ is legacy; put evals/ inside its owning static or dynamic Skill directory.',
-    );
+  const skills = path.join(pluginDir, 'skills');
+  if (!stat(skills)?.isDirectory()) return;
+  function checkSuitePaths(file, relative) {
+    let suite;
+    try { suite = JSON.parse(fs.readFileSync(file, 'utf8')); }
+    catch { return; } // Suite syntax and schema belong to aw-skill-eval.
+    if (suite?.schemaVersion !== 'aw.eval-suite.v1' || !Array.isArray(suite.cases)) return;
+    const check = (key, value) => {
+      if (typeof value !== 'string') return;
+      if (!value || /[\\:\0]/u.test(value) || path.posix.isAbsolute(value)
+        || value.split('/').includes('..') || !isPathInside(path.dirname(file), path.resolve(path.dirname(file), value))) {
+        error(`${relative} ${key} must be a relative path inside the suite directory.`);
+      }
+    };
+    for (const item of suite.cases) {
+      check('fixtureDir', item?.workspace?.fixtureDir);
+      if (Array.isArray(item?.workspace?.pathPrepend)) {
+        for (const value of item.workspace.pathPrepend) check('pathPrepend', value);
+      }
+      if (Array.isArray(item?.checks)) {
+        for (const assertion of item.checks) check('expectedFile', assertion?.expectedFile);
+      }
+    }
   }
-  const sourceSkills = path.join(pluginDir, 'skills');
-  const skillRoots = fs.existsSync(sourceSkills) ? readDirectoryEntriesSync(sourceSkills)
-    .filter((entry) => entry.isDirectory()).map((entry) => ({ skill: entry.name, root: path.join(sourceSkills, entry.name) })) : [];
-  const seenSkills = new Set();
-  let manifestTools = null;
-  for (const owner of skillRoots) {
-    const evalDir = path.join(owner.root, 'evals');
-    const manifestPath = path.join(evalDir, 'manifest.json');
-    if (!fs.existsSync(manifestPath)) continue;
-    const manifestField = path.relative(pluginDir, manifestPath).split(path.sep).join('/');
-    if (seenSkills.has(owner.skill)) {
-      error(`Skill ${JSON.stringify(owner.skill)} has more than one evals/manifest.json owner`);
+  function visit(dir) {
+    for (const entry of readDirectoryEntriesSync(dir, { osMetadata: 'include' })) {
+      const file = path.join(dir, entry.name);
+      const relative = path.relative(pluginDir, file);
+      if (entry.isSymbolicLink() || !isPathInside(pluginDir, file) || /[\\:]/u.test(entry.name)) {
+        error(`${relative} must be a safe relative path without symbolic links.`);
+      } else if (entry.isDirectory()) visit(file);
+      else if (!entry.isFile()) error(`${relative} must be a regular file.`);
+      else if (entry.name.endsWith('.json')) checkSuitePaths(file, relative);
+    }
+  }
+  for (const skill of readDirectoryEntriesSync(skills)) {
+    if (!skill.isDirectory()) continue;
+    const dir = path.join(skills, skill.name, 'evals');
+    const info = stat(dir);
+    if (!info) continue;
+    const relative = path.relative(pluginDir, dir);
+    if (!info.isDirectory()) {
+      error(`${relative} must be a directory without symbolic links.`);
       continue;
     }
-    seenSkills.add(owner.skill);
-    manifestTools ??= await loadSkillEvalManifestTools();
-    if (typeof manifestTools?.validateAwSkillEvalManifest !== 'function') {
-      error('Canonical AwSkillEvalManifest v1 validator is unavailable; run the current built aw CLI.');
-      continue;
-    }
-    const validation = await manifestTools.validateAwSkillEvalManifest({
-      plugin: {
-        rootDir: pluginDir,
-        manifestPath: path.join(pluginDir, '.agents-plugin', 'plugin.json'),
-        manifest: pluginManifest,
-      },
-      skill: owner.skill,
-    });
-    for (const message of validation.errors) error(`${manifestField}: ${message}`);
+    visit(dir);
+    warn(`${relative} paths checked. Use aw-skill-eval cases validate for aw.eval-suite.v1 validation.`);
   }
 }
 
@@ -2287,7 +2291,7 @@ async function validatePluginDir(pluginDir, options) {
   validateNoBuildOutputDirs(pluginDir);
   validateDeclaredNativeAssets(pluginDir, manifest);
   await validateCanonicalSkillLayout(pluginDir, manifest);
-  await validatePluginEvalManifest(pluginDir, manifest);
+  validatePluginEvalPaths(pluginDir);
   validateScriptsLightweight(pluginDir, manifest);
   const runtimeImports = await resolveAuthorRuntimeImports({
     pluginDir,

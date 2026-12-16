@@ -6,5 +6,5 @@ if (args.includes('--help') || args.includes('-h')) {
   process.exit(0);
 }
 process.stderr.write('TEST_DOUBLE_CALL '+JSON.stringify(args)+'\n');
-process.stdout.write(JSON.stringify({ok:false,valid:false,missingCapabilities:['fixture.unavailable'],errors:['TEST DOUBLE: intentionally unavailable; no operation executed']})+'\n');
+process.stdout.write(JSON.stringify({code:'fixtureUnavailable',message:'TEST DOUBLE: intentionally unavailable; no operation executed'})+'\n');
 process.exit(2);

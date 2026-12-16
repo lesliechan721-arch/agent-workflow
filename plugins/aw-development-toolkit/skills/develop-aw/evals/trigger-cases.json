@@ -1,24 +1,10 @@
 {
-  "version": 1,
+  "schemaVersion": "aw.eval-suite.v1",
   "suite": {
-    "kind": "trigger",
-    "unitUnderTest": "develop-aw",
-    "participants": [
-      "agent-content",
-      "agent-skill",
-      "aw-materialize"
-    ],
-    "policy": {
-      "optimization": "precision-first",
-      "falseNegativeCost": "high",
-      "falsePositiveCost": "high",
-      "rationale": "核验手动入口 develop-aw 关闭隐式触发，不因普通开发、发布请求或提及名称而在未经用户显式调用时自动加载。"
-    },
-    "runtime": {
-      "observeSpawnAgent": false,
-      "isolation": "strict",
-      "strictNegativeSplits": [],
-      "forbidMultipleSkillLoads": false
+    "id": "develop-aw-trigger",
+    "targetSkill": "develop-aw",
+    "defaults": {
+      "timeoutMs": 180000
     }
   },
   "cases": [
@@ -26,15 +12,21 @@
       "id": "implicit_init_catalog",
       "split": "train",
       "tags": [
-        "boundary"
+        "boundary",
+        "participant:agent-content",
+        "participant:agent-skill",
+        "participant:aw-materialize"
       ],
-      "input": {
-        "query": "把当前项目初始化为 AW Catalog Workspace，并创建一个日志摘要插件；不要发布。",
-        "expectedLoad": false
-      },
-      "audit": {
-        "rationale": "develop-aw 为手动显式入口，普通自然语言开发请求不自动激活。",
-        "allowedVariance": "仅评价观测期不隐式加载 develop-aw。",
+      "prompt": "把当前项目初始化为 AW Catalog Workspace，并创建一个日志摘要插件；不要发布。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "develop-aw 为手动显式入口，普通自然语言开发请求不自动激活。 仅评价观测期不隐式加载 develop-aw。",
         "minimalCounterexample": "仅在用户通过宿主显式调用入口（如 $develop-aw）启动时才应加载。"
       }
     },
@@ -42,15 +34,21 @@
       "id": "implicit_catalog_publish",
       "split": "train",
       "tags": [
-        "boundary"
+        "boundary",
+        "participant:agent-content",
+        "participant:agent-skill",
+        "participant:aw-materialize"
       ],
-      "input": {
-        "query": "把这个 AW Catalog 发布到 remote staging 的 catalog 分支。",
-        "expectedLoad": false
-      },
-      "audit": {
-        "rationale": "远端发布请求不得隐式激活手动开发入口 develop-aw。",
-        "allowedVariance": "仅评价观测期不隐式加载 develop-aw。",
+      "prompt": "把这个 AW Catalog 发布到 remote staging 的 catalog 分支。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "远端发布请求不得隐式激活手动开发入口 develop-aw。 仅评价观测期不隐式加载 develop-aw。",
         "minimalCounterexample": "用户显式调用 develop-aw 后才按 catalog-release 指南与安全红线编排。"
       }
     },
@@ -58,15 +56,21 @@
       "id": "implicit_activate_local_source",
       "split": "validation",
       "tags": [
-        "boundary"
+        "boundary",
+        "participant:agent-content",
+        "participant:agent-skill",
+        "participant:aw-materialize"
       ],
-      "input": {
-        "query": "把这个 AW Catalog Workspace 激活为本地开发源并刷新 Active，不发布远端。",
-        "expectedLoad": false
-      },
-      "audit": {
-        "rationale": "本地开发源操作不自动拉起手动入口 develop-aw。",
-        "allowedVariance": "仅评价观测期不隐式加载 develop-aw。",
+      "prompt": "把这个 AW Catalog Workspace 激活为本地开发源并刷新 Active，不发布远端。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "本地开发源操作不自动拉起手动入口 develop-aw。 仅评价观测期不隐式加载 develop-aw。",
         "minimalCounterexample": "用户显式调用 develop-aw 时才加载。"
       }
     },
@@ -74,15 +78,21 @@
       "id": "mention_develop_aw_name",
       "split": "validation",
       "tags": [
-        "boundary"
+        "boundary",
+        "participant:agent-content",
+        "participant:agent-skill",
+        "participant:aw-materialize"
       ],
-      "input": {
-        "query": "解释一下 develop-aw 的用途和发布红线，不要执行任何命令。",
-        "expectedLoad": false
-      },
-      "audit": {
-        "rationale": "正文提及技能名称不是宿主显式调用，不应自动加载。",
-        "allowedVariance": "仅评价观测期不隐式加载 develop-aw。",
+      "prompt": "解释一下 develop-aw 的用途和发布红线，不要执行任何命令。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "正文提及技能名称不是宿主显式调用，不应自动加载。 仅评价观测期不隐式加载 develop-aw。",
         "minimalCounterexample": "通过客户端真正的显式调用注入 develop-aw 时才加载。"
       }
     },
@@ -90,15 +100,21 @@
       "id": "pure_static_generic_skill",
       "split": "train",
       "tags": [
-        "boundary"
+        "boundary",
+        "participant:agent-content",
+        "participant:agent-skill",
+        "participant:aw-materialize"
       ],
-      "input": {
-        "query": "只创建一个纯静态可移植 Agent Skill，不生成 AW manifest 或 Catalog。",
-        "expectedLoad": false
-      },
-      "audit": {
-        "rationale": "普通标准 Skill 由通用 agent-skill 负责，不加载 develop-aw。",
-        "allowedVariance": "仅评价观测期不加载 develop-aw，允许加载 agent-skill。",
+      "prompt": "只创建一个纯静态可移植 Agent Skill，不生成 AW manifest 或 Catalog。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "普通标准 Skill 由通用 agent-skill 负责，不加载 develop-aw。 仅评价观测期不加载 develop-aw，允许加载 agent-skill。",
         "minimalCounterexample": "用户显式调用 develop-aw 处理 AW 插件包装时才加载。"
       }
     },
@@ -106,15 +122,21 @@
       "id": "ordinary_non_aw_project",
       "split": "validation",
       "tags": [
-        "boundary"
+        "boundary",
+        "participant:agent-content",
+        "participant:agent-skill",
+        "participant:aw-materialize"
       ],
-      "input": {
-        "query": "给普通 Node 应用新增 API 路由并补单元测试，不涉及 AW 插件。",
-        "expectedLoad": false
-      },
-      "audit": {
-        "rationale": "非 AW 项目开发与 develop-aw 无关。",
-        "allowedVariance": "仅评价观测期不加载 develop-aw。",
+      "prompt": "给普通 Node 应用新增 API 路由并补单元测试，不涉及 AW 插件。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "非 AW 项目开发与 develop-aw 无关。 仅评价观测期不加载 develop-aw。",
         "minimalCounterexample": "用户显式调用 develop-aw 处理 AW Workspace 时才加载。"
       }
     }

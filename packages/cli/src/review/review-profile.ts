@@ -1,6 +1,6 @@
 import crypto from 'node:crypto'
 
-import { canonicalJson } from '@lesliechan721/agent-skill-eval'
+import { canonicalJson } from '@lesliechan721/aw-plugin-core/skill-digest'
 import {
   canonicalizePluginConfigValueForSchema,
   canonicalizePluginConfigValues,

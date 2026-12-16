@@ -62,6 +62,7 @@ import {
   type PluginConfigStore,
   type ResolvedEffectivePluginConfig,
 } from './plugin-config.js';
+import { createOrdinaryTempDir } from './safe-fs.js';
 
 export { readManagedCommandSource } from './managed-command-closure.js';
 
@@ -500,7 +501,7 @@ export async function prepareManagedCommandPackage(options: PreparedManagedComma
   const runtime = await prepareRuntimeConfig({ ...options, record, previous });
   record.runtimeConfigPlatforms = [...runtime.snapshots.keys()].filter((platform) => platform !== null);
 
-  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-command-package-'));
+  const tempRoot = await createOrdinaryTempDir(os.tmpdir(), 'aw-command-package-');
   const resourceRoot = path.join(tempRoot, 'resource');
   const cleanup = () => fs.remove(tempRoot);
   try {

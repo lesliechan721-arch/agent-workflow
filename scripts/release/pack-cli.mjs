@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  assertPublicPackageVersions,
   packCli,
   packCore,
   packEval,
@@ -70,14 +71,15 @@ export async function prepareWindowsJobTarballs(options = {}) {
 export async function packCliBundle(options = {}) {
   const destination = options.destination;
   const snapshotRunner = options.withBuildSnapshot ?? withReleaseBuildSnapshot;
+  await (options.assertPackageVersions ?? assertPublicPackageVersions)(options.repoRoot ?? repoRoot);
   const packEvalTarball = options.packEval ?? packEval;
   const packCoreTarball = options.packCore ?? packCore;
   const packCliTarball = options.packCli ?? packCli;
 
   return snapshotRunner(async (snapshot) => {
     const native = await (options.prepareWindowsJobTarballs ?? prepareWindowsJobTarballs)({ ...options, destination, snapshot });
-    const evalTarballPath = await packEvalTarball({ destination, snapshot });
     const coreTarballPath = await packCoreTarball({ destination, snapshot });
+    const evalTarballPath = await packEvalTarball({ destination, snapshot });
     const cliTarballPath = await packCliTarball({ destination, snapshot });
     return {
       evalTarballPath,
@@ -93,8 +95,8 @@ export async function main(argv = process.argv.slice(2)) {
     const { destination, nativeCandidateRoot } = parseArgs(argv);
     const bundle = await packCliBundle({ destination, nativeCandidateRoot });
     for (const tarball of bundle.windowsJobTarballPaths) console.log(`Packed Windows Job tarball: ${relativeToRepo(tarball)}`);
-    console.log(`Packed shared Eval tarball: ${relativeToRepo(bundle.evalTarballPath)}`);
     console.log(`Packed plugin core tarball: ${relativeToRepo(bundle.coreTarballPath)}`);
+    console.log(`Packed Eval tarball: ${relativeToRepo(bundle.evalTarballPath)}`);
     console.log(`Packed CLI tarball: ${relativeToRepo(bundle.cliTarballPath)}`);
     return bundle;
   } catch (error) {

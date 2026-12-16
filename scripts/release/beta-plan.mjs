@@ -4,6 +4,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import {
+  assertProductDependencies,
+  assertPublicPackageVersions,
   assertReleaseWorktreeClean,
   captureCommand,
   compareReleaseSemVer,
@@ -20,12 +22,13 @@ import {
 } from './common.mjs';
 import { readCatalogAttemptVersions } from './catalog-publication.mjs';
 import { calculateCanonicalDigest } from './release-model.mjs';
+import { assertLegacyCliLockfile } from './release-target.mjs';
 import { resolveMainSource } from './source-candidate.mjs';
 
 const VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-beta\.[1-9]\d*)?$/u;
 const CLI_PACKAGES = [
-  ['agent-skill-eval', '@lesliechan721/agent-skill-eval', packEval],
   ['plugin-core', '@lesliechan721/aw-plugin-core', packCore],
+  ['agent-skill-eval', '@lesliechan721/agent-skill-eval', packEval],
   ['cli', '@lesliechan721/aw', packCli],
 ];
 const NATIVE_PACKAGES = ['x64', 'arm64'].map((arch) => `@lesliechan721/aw-windows-job-win32-${arch}`);
@@ -93,6 +96,21 @@ function git(root, args, env) {
 
 async function jsonAt(root, commit, relativePath, env) {
   return JSON.parse((await git(root, ['show', `${commit}:${relativePath}`], env)).stdout);
+}
+
+// Only an immutable completion can select the old dependency graph. Source
+// candidates always go through the six-edge checks, even for the first beta.
+export async function usesLegacyCliTopology(root, commit, env = process.env) {
+  const cli = await jsonAt(root, commit, 'packages/cli/package.json', env);
+  if (!Object.hasOwn(cli.dependencies ?? {}, '@lesliechan721/agent-skill-eval')) return false;
+  const evaluator = await jsonAt(root, commit, 'packages/agent-skill-eval/package.json', env);
+  if (cli.name !== '@lesliechan721/aw' || evaluator.name !== '@lesliechan721/agent-skill-eval' || cli.version !== evaluator.version) {
+    throw new Error('Invalid published CLI baseline metadata.');
+  }
+  for (const manifest of [cli, evaluator]) assertProductDependencies(manifest, `workspace:${cli.version}`, true);
+  const lock = await git(root, ['show', `${commit}:pnpm-lock.yaml`], env);
+  assertLegacyCliLockfile(lock.stdout, cli.version);
+  return true;
 }
 
 async function declarationAt(root, commit, product, env) {
@@ -252,6 +270,7 @@ async function compareCli(artifacts, baseline, root, options) {
     );
     const publishedDigest = await computePackageTarballTreeDigest(downloaded.tarballPath, {
       normalizeReleaseMetadata: true, expectedPackageName: name, expectedVersion: baseline.version,
+      historicalTopology: baseline.historicalTopology,
     });
     if (candidateDigest !== publishedDigest) changed = true;
   }
@@ -337,6 +356,7 @@ async function withProductionArtifacts({ repoRoot, sourceHead, env }, callback) 
   if ((await git(repoRoot, ['rev-parse', 'HEAD'], env)).stdout.trim() !== sourceHead) {
     throw new Error('Production comparison must build the verified main source HEAD.');
   }
+  await assertPublicPackageVersions(repoRoot);
   const result = await withReleaseBuildSnapshot(async (snapshot) => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-beta-pack-'));
     try {
@@ -422,6 +442,9 @@ export async function planAutomaticBeta({ repoRoot = defaultRepoRoot, sourceHead
           || versions.some((version) => typeof version !== 'string'))) throw new Error('Invalid registry version history.');
         const history = await releaseHistory(cache, tags, product, versionSets, env);
         const baseline = await latestSource(cache, history, env);
+        if (product === 'cli' && baseline) {
+          baseline.historicalTopology = await usesLegacyCliTopology(cache, baseline.commit, env);
+        }
         const declaration = await declarationAt(cache, sourceHead, product, env);
         const previousDeclaration = baseline === null ? null : await declarationAt(cache, baseline.sourceHead, product, env);
         // Deferred Catalog candidates reserve their version with a branch

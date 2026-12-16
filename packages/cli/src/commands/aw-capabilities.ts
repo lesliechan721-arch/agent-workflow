@@ -68,7 +68,7 @@ export const IMPLEMENTED_AW_CAPABILITIES = [
   'aw.runtime-imports.v1',
   'aw.installed-runtime-config.v2',
   'aw.skill-validation.v2',
-  'aw.skill-eval.v3',
+  'aw.skill-eval.v4',
   'aw.plugin-authoring.v2',
   'aw.catalog-authoring.v2',
   'aw.catalog-source.v3',

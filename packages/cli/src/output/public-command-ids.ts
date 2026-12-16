@@ -14,7 +14,6 @@ export const PROJECTED_COMMAND_IDS = [
   'dev.plugin.remove', 'dev.plugin.status',
   'dev.skill.create', 'dev.skill.export', 'dev.skill.validate',
   'dev.review.inspect', 'dev.review.prepare',
-  'dev.eval.check', 'dev.eval.prepare',
   'dev.catalog.create', 'dev.catalog.version', 'dev.catalog.build',
   'dev.catalog.validate', 'dev.catalog.status',
   'dev.catalog.publish.plan', 'dev.catalog.publish.apply',
@@ -24,7 +23,7 @@ export const PROJECTED_COMMAND_IDS = [
 export const DIRECT_RESULT_COMMAND_IDS = [
   'plugin.install', 'plugin.remove', 'plugin.sync',
   'plugin.list', 'plugin.show', 'plugin.status', 'plugin.guide',
-  'dev.guide', 'dev.source.sync', 'dev.catalog.init-ci', 'dev.catalog.publish.ci',
+  'dev.eval.materialize', 'dev.guide', 'dev.source.sync', 'dev.catalog.init-ci', 'dev.catalog.publish.ci',
   'plugin.config.suggestions', 'help', 'version',
 ] as const;
 

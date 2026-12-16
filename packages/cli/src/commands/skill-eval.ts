@@ -1,511 +1,358 @@
-import os from 'node:os'
-import path from 'node:path'
-
+import path from 'node:path';
+import fs from 'fs-extra';
 import {
-  assertEvalProviderSuiteKind,
-  computeCanonicalDirectoryDigest,
-  computeEvalFileDigest,
-  computeEvalProviderDigest,
-  createRuntimeSkillSnapshot,
-  validateEvalSpecFile,
-  validateSelectedCasesFile,
-  type EvalSpec,
-  type SelectedCasesDocument,
-} from '@lesliechan721/agent-skill-eval'
-import { readCatalogWorkspace, type PlatformTarget } from '@lesliechan721/aw-plugin-core'
-import { copyFilterExcludingOsMetadata, isPathInside } from '@lesliechan721/aw-plugin-core/fs-entries'
-import fs from 'fs-extra'
-
+  getPluginConfigDependencyKeys, PLATFORM_TARGETS, readCatalogWorkspace, resolveSupportedPlatforms, selectPluginConfigProfile,
+  type PlatformTarget, type Scope,
+} from '@lesliechan721/aw-plugin-core';
+import { hasSensitiveConfigValue, hasSensitivePluginOverrides } from '@lesliechan721/aw-plugin-core/sensitive-config';
+import { getManagedCommandInvocationSelectors } from '@lesliechan721/aw-plugin-core/manifest';
+import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../utils/catalog-sources.js';
+import { prepareManagedCommandPackage, publishPreparedManagedCommandPackage } from '../utils/managed-command-materialization.js';
+import { resolveManagedCommand } from '../utils/managed-command-store.js';
+import { validateExportedSkill } from '../portable/materializer.js';
+import { getDeploymentResourceKey } from '../platforms/layout.js';
+import { parsePortableSkillFrontmatter } from '../utils/dynamic-skill-tree.js';
+import { isPathInside, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
+import { computeCanonicalDirectoryDigest, computeSkillDigest } from '@lesliechan721/aw-plugin-core/skill-digest';
+import { commandResult, type CommandResult } from '../output/public-result.js';
+import { resolvePlatformConfigRoot } from '../platforms/discovery.js';
+import { normalizeReviewProfileConfig, resolveReviewPluginProfileConfig } from '../review/review-profile.js';
 import {
-  materializeAwSkillEvalSubject,
-  resolveMaterializedSubjectRoot,
-} from '../../scripts/aw-skill-eval-materializer.js'
-import type { CatalogWorkspaceResolvedFrom } from './catalog-workspace-resolution.js'
-import {
-  assertNoSensitiveProfileConfig,
-  readAwSkillEvalManifest,
-  type AwSkillEvalManifestV1Profile,
-  type AwSkillEvalManifestV1Suite,
-} from '../eval/manifest-v1.js'
-import type { PluginMeta } from '../types.js'
-import { validatePortableSkillDirectory, validateSkillDirectory } from '../utils/dynamic-skill-tree.js'
-import { CLI_RESERVED_IMPORTS } from '../utils/manifest.js'
-import { normalizeReviewProfileConfig } from '../review/review-profile.js'
-import { EVAL_COMMAND_FIXTURE } from '../review/eval-source-input.js'
-import type { ReviewProfileConfig } from '../review/review-types.js'
-import {
-  resolveAwSourceBindingEvalProvider,
-  resolveEvalProfileBindingInput,
-  resolveEvalSourceBindingInput,
-  resolveWorkspaceBindingSource,
-  selectAwSourceBindingEvalCases,
-  writeAwSourceBinding,
-} from '../review/source-binding.js'
+  createIsolatedSkillEnv, materializeProfilePluginComponents, prepareSkillPluginBundle,
+  type PreparedSkillPluginBundle,
+} from '../review/skill-materialization.js';
+import { artifactValueDigest } from '../utils/artifact-plan.js';
+import { calculatePluginBundleFingerprint } from '../utils/bundle-integrity.js';
+import { calculateCatalogSourceIdentity } from '../utils/catalog-source-identity.js';
+import { CLI_RESERVED_IMPORTS } from '../utils/manifest.js';
+import { createOrdinaryTempDir } from '../utils/safe-fs.js';
+import { canonicalizePathThroughExistingAncestor } from '../utils/state-paths.js';
+import { resolveAwHome } from '../utils/paths.js';
+import { writePluginConfigStore } from '../utils/plugin-config.js';
+import { resolvePluginMetaDependencyClosure } from '../utils/plugin-dependencies.js';
+import { resolveCatalogWorkspaceRoot } from './catalog-workspace-resolution.js';
 
-export interface SkillEvalSelection {
-  workspaceRoot: string
-  workspaceRootResolvedFrom: CatalogWorkspaceResolvedFrom
-  pluginName: string
-  skillName: string
-  suiteId?: string
-  profileId?: string
-  configFile?: string
+const sourceId = 'eval-local';
+
+export type EvalMaterializeRuntimeMode = 'static' | 'offline-export' | 'executable-aw-home';
+
+export interface EvalMaterializeOptions {
+  platform: PlatformTarget;
+  scope: Scope;
+  plugin: string[];
+  plugins?: string;
+  config?: string;
+  workspaceRoot?: string;
+  runtimeMode: EvalMaterializeRuntimeMode;
+  ablateSkill: string[];
+  out: string;
 }
 
-export interface PrepareSkillEvalOptions extends SkillEvalSelection {
-  output: string
-  cwd: string
-  env?: NodeJS.ProcessEnv
-  split?: string
-  caseId?: string
-  runs?: number
-  baseline?: 'without-skill'
-  previousVersion?: string
-  timeoutMs?: number
-  keepWorkspace?: boolean
+interface EvalMaterializeBaseData {
+  readonly dataSchemaVersion: 'aw.eval-materialize.v1';
+  readonly platform: PlatformTarget;
+  readonly scope: Scope;
+  readonly materializationDigest: string;
+  readonly workspaceTemplateDir: string;
+  readonly resolvedPlugins: ReadonlyArray<{ pluginName: string; version: string; sourceDigest: string; configDigest: string }>;
+  readonly materializedSkills: ReadonlyArray<{ skillName: string; pluginName: string; relativePath: string; digest: string }>;
+  readonly ablatedSkills: ReadonlyArray<{ skillName: string; verifiedAbsentFromAllProjections: true }>;
 }
 
-export interface PrepareSkillEvalReceipt {
-  schemaVersion: 1
-  command: 'skill:eval:prepare'
-  ok: true
-  suite: string
-  profile: string
-  platform: PlatformTarget
-  specPath: string
-  targetDigest: string
-  corpusDigest: string
-  sourceBindingPath: string
-  workspacePath?: string
+interface ExecutableAwHomeTemplate {
+  readonly awHomeTemplateDir: string;
+  readonly sourceId: string;
+  readonly commandSelectors: readonly string[];
+  readonly requiresAwOnPath: boolean;
 }
 
-export interface SkillEvalCommandTestHooks {
-  beforePrepareCommit?: () => Promise<void>
+export type EvalMaterializeDataV1 = EvalMaterializeBaseData & (
+  | { runtimeMode: 'static' | 'offline-export'; executableAwHomeTemplate?: undefined }
+  | { runtimeMode: 'executable-aw-home'; executableAwHomeTemplate: ExecutableAwHomeTemplate }
+);
+
+const errors = {
+  invalidArguments: 'Check the platform, plugins and new output directory.',
+  invalidConfig: 'Check the Workspace and non-sensitive overrides keyed by plugin name.',
+  sensitiveConfigRejected: 'Sensitive configuration cannot be used for evaluation.',
+  ablationTargetMissing: 'An ablation target was not produced by the selected profile.',
+  ablationVerificationFailed: 'An ablated Skill could not be verified absent from all projections.',
+  executableRuntimeUnavailable: 'No usable managed command runtime is available for the selected profile.',
+  materializationFailed: 'Could not prepare and publish the evaluation template.',
+};
+
+type Failure = keyof typeof errors;
+
+function failure(code: Failure): CommandResult<EvalMaterializeDataV1> {
+  const blocked = ['invalidConfig', 'sensitiveConfigRejected', 'ablationTargetMissing'].includes(code);
+  return commandResult<EvalMaterializeDataV1>('dev.eval.materialize', {}, {
+    status: blocked ? 'blocked' : 'failed', diagnostics: [{ code, severity: 'error', message: errors[code] }],
+  });
 }
 
-let skillEvalCommandTestHooks: SkillEvalCommandTestHooks | undefined
-
-export function setSkillEvalCommandTestHooksForTests(
-  hooks: SkillEvalCommandTestHooks | undefined,
-): void {
-  skillEvalCommandTestHooks = hooks
-}
-
-interface ResolvedSelection {
-  workspaceRoot: string
-  workspaceIdentity: string
-  metadataPath: string
-  plugin: PluginMeta
-  plugins: PluginMeta[]
-  evalRoot: string
-  manifestPath: string
-  suite: AwSkillEvalManifestV1Suite
-  profile: AwSkillEvalManifestV1Profile
-  profileConfig: ReviewProfileConfig
-  cases: SelectedCasesDocument
-  defaults: { runs?: number; timeoutMs?: number }
-  corpusPaths: string[]
-}
-
-async function validateEvalRuntimeSkill(root: string, platform: PlatformTarget): Promise<void> {
-  if (platform === 'codex' || platform === 'claude') {
-    await validateSkillDirectory(root, `${platform}.skill`, { ownerMarkerPolicy: 'ignore', requirementsReceiptPolicy: 'allow' })
-  } else {
-    await validatePortableSkillDirectory(root)
+async function assertNewOutput(target: string, cwd: string, workspaceRoot: string, env: NodeJS.ProcessEnv): Promise<void> {
+  const root = path.parse(target).root;
+  const segments = target.slice(root.length).split(path.sep).filter(Boolean);
+  const protectedRoots = [workspaceRoot, cwd, resolveAwHome(env),
+    ...PLATFORM_TARGETS.map((platform) => resolvePlatformConfigRoot(platform, { cwd, env }))];
+  const canonical = await canonicalizePathThroughExistingAncestor(target);
+  const roots = await Promise.all(protectedRoots.map(dir => canonicalizePathThroughExistingAncestor(dir)));
+  if (segments.length < 2 || roots.some(dir => isPathInside(dir, canonical) || isPathInside(canonical, dir))) {
+    throw new Error('Unsafe output directory.');
+  }
+  let current = root;
+  for (const part of segments) {
+    current = path.join(current, part);
+    const stat = await fs.lstat(current).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (!stat) break;
+    if (!stat.isDirectory() || stat.isSymbolicLink() || current === target) throw new Error('Unsafe output path.');
   }
 }
 
-function prettyJson(value: unknown): string {
-  return `${JSON.stringify(value, null, 2)}\n`
-}
-
-function pathsOverlap(left: string, right: string): boolean {
-  return isPathInside(left, right) || isPathInside(right, left)
-}
-
-async function assertNoSymlinkOutputPath(target: string): Promise<string> {
-  const resolved = path.resolve(target)
-  const parsed = path.parse(resolved)
-  let current = parsed.root
-  const segments = resolved.slice(parsed.root.length).split(path.sep).filter(Boolean)
-  for (const [index, segment] of segments.entries()) {
-    current = path.join(current, segment)
-    const info = await fs.lstat(current).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return null
-      throw error
-    })
-    if (!info) break
-    if (info.isSymbolicLink()) throw new Error('Output path must not contain symbolic links.')
-    if (index < segments.length - 1 && !info.isDirectory()) {
-      throw new Error('Output parent must be a regular directory.')
+// Scan the physical template, including managed command resources and native
+// supplements. A copy under an unrelated directory can still declare this name.
+async function verifyAblation(root: string, names: ReadonlySet<string>): Promise<void> {
+  if (names.has(path.basename(root).toLowerCase())) throw new Error('Ablation target still present.');
+  for (const entry of await readDirectoryEntries(root, { osMetadata: 'include' })) {
+    const file = path.join(root, entry.name);
+    if (entry.isDirectory()) await verifyAblation(file, names);
+    else if (!entry.isFile()) throw new Error('Unexpected node in template.');
+    else if (entry.name.toLowerCase() === 'skill.md') {
+      const text = await fs.readFile(file, 'utf8');
+      let name: unknown;
+      try {
+        name = parsePortableSkillFrontmatter(text).name;
+      } catch {
+        // Reference documents may be named SKILL.md without being loadable skills.
+        continue;
+      }
+      if (typeof name === 'string' && names.has(name.toLowerCase())) {
+        throw new Error('Ablation target still present.');
+      }
     }
   }
-  return resolved
 }
 
-async function resolvePhysicalPath(target: string): Promise<string> {
-  let current = path.resolve(target)
-  const suffix: string[] = []
-  while (true) {
-    const info = await fs.lstat(current).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return null
-      throw error
-    })
-    if (info) {
-      if (!info.isDirectory()) throw new Error('Output parent must be a regular directory.')
-      return path.join(await fs.realpath(current), ...suffix)
+class SensitiveConfigError extends Error {}
+
+function record(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+async function resolveInputs(options: EvalMaterializeOptions, cwd: string, host: NodeJS.ProcessEnv, names: string[]) {
+  const { workspaceRoot } = await resolveCatalogWorkspaceRoot({
+    cwd, explicitRoot: options.workspaceRoot, env: host, mode: 'existing',
+  });
+  const file = options.config === undefined ? undefined : path.resolve(cwd, options.config);
+  if (file) {
+    for (let current = file; current !== path.dirname(current); current = path.dirname(current)) {
+      const stat = await fs.lstat(current);
+      if (current === file ? !stat.isFile() : !stat.isDirectory()) throw new Error('Invalid config path.');
     }
-    const parent = path.dirname(current)
-    if (parent === current) throw new Error('Output path has no existing directory ancestor.')
-    suffix.unshift(path.basename(current))
-    current = parent
   }
+  const raw: unknown = file ? await fs.readJson(file) : {};
+  if (await hasSensitivePluginOverrides(await fs.realpath(workspaceRoot), options.platform, raw)) {
+    throw new SensitiveConfigError();
+  }
+  const workspace = await readCatalogWorkspace(workspaceRoot, { reservedImports: CLI_RESERVED_IMPORTS });
+  const source = { id: sourceId, type: 'path' as const, path: workspace.workspaceRoot, primary: true };
+  const sourceIdentity = await calculateCatalogSourceIdentity(source);
+  const plugins = resolvePluginMetaDependencyClosure(workspace.plugins, names).map((plugin) => ({
+    ...plugin, sourceId, sourceIdentity, catalogLogicalIdentity: workspace.workspaceIdentity,
+    pluginId: `${sourceId}/${plugin.manifest.name}`,
+  }));
+  for (const { manifest } of plugins) {
+    if (!manifest.config) continue;
+    const { fields } = selectPluginConfigProfile(manifest.config, options.platform);
+    if (hasSensitiveConfigValue({ properties: fields }, record(raw)[manifest.name])) throw new SensitiveConfigError();
+  }
+  const config = normalizeReviewProfileConfig(raw);
+  if (Object.keys(config).some((key) => !plugins.some(({ manifest }) => manifest.name === key))) throw new Error('Unknown plugin.');
+  const profiles = plugins.map((plugin) => {
+    const { manifest } = plugin;
+    const platform = manifest.kind === 'command' ? undefined : options.platform;
+    const profile = resolveReviewPluginProfileConfig({ plugin, plugins, platform, scope: options.scope, config });
+    // Route renderers and common runtime snapshots read the common layer.
+    // Keep platform-only values out of that layer even for a mixed profile.
+    const command = manifest.command;
+    const commonKeys = [
+      ...(command?.mode === 'dynamic' ? command.refreshKeys : []),
+      ...(command?.runtimeConfig?.scope === 'common' ? command.runtimeConfig.keys : []),
+    ];
+    const common = platform && commonKeys.length && manifest.config
+      ? resolveReviewPluginProfileConfig({ plugin, plugins, scope: 'user', keys: commonKeys,
+        config: { ...config, [manifest.name]: Object.fromEntries(getPluginConfigDependencyKeys(manifest.config, commonKeys)
+          .filter((key) => Object.hasOwn(config[manifest.name] ?? {}, key))
+          .map((key) => [key, config[manifest.name]![key]!])) } })
+      : undefined;
+    return { ...profile, platform, common };
+  });
+  return { workspace, plugins, profiles, source };
 }
 
-async function resolvePhysicalOutputPath(target: string): Promise<string> {
-  await assertNoSymlinkOutputPath(target)
-  return resolvePhysicalPath(target)
-}
-
-async function assertAbsentSafeOutputDirectory(options: {
-  target: string
-  cwd: string
-  workspaceRoot: string
-  pluginRoots: string[]
-}): Promise<string> {
-  const target = await resolvePhysicalOutputPath(options.target)
-  const existing = await fs.lstat(target).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return null
-    throw error
-  })
-  if (existing) throw new Error('EvalSpec output already exists; refusing to replace foreign or existing content.')
-  const [workspaceRoot, cwd, home, ...pluginRoots] = await Promise.all([
-    fs.realpath(options.workspaceRoot),
-    fs.realpath(options.cwd),
-    resolvePhysicalPath(os.homedir()),
-    ...options.pluginRoots.map((root) => fs.realpath(root)),
-  ])
-  const workspaceEvalRoot = path.join(workspaceRoot, '.aw', 'evals')
-  const allowedWorkspaceOutput = isPathInside(workspaceEvalRoot, target, { allowEqual: false })
-  const blocked = [
-    path.parse(target).root,
-    cwd,
-    workspaceRoot,
-    ...pluginRoots,
-    home,
-  ]
-  if (
-    blocked.some((entry) => isPathInside(target, entry))
-    || (!allowedWorkspaceOutput && isPathInside(workspaceRoot, target))
-    || pluginRoots.some((root) => isPathInside(root, target))
-  ) {
-    throw new Error('EvalSpec output target is too broad or overlaps source content.')
+export async function materializeEval(options: EvalMaterializeOptions, cwd: string, host: NodeJS.ProcessEnv): Promise<CommandResult<EvalMaterializeDataV1>> {
+  const { platform, scope, runtimeMode } = options;
+  const names = [...new Set([...options.plugin, ...(options.plugins?.split(',').map((name) => name.trim()) ?? [])])];
+  if (!names.length || !options.out.trim() || [...names, ...options.ablateSkill].some((name) => !/^[a-z0-9][a-z0-9-]*$/u.test(name))) {
+    return failure('invalidArguments');
   }
-  await fs.ensureDir(path.dirname(target))
-  const rechecked = await resolvePhysicalOutputPath(target)
-  if (rechecked !== target) throw new Error('EvalSpec output path changed while it was being prepared.')
-  return rechecked
-}
-
-async function resolveSelection(options: PrepareSkillEvalOptions): Promise<ResolvedSelection> {
-  const workspace = await readCatalogWorkspace(options.workspaceRoot, { reservedImports: CLI_RESERVED_IMPORTS })
-  const plugin = workspace.plugins.find((entry) => entry.manifest.name === options.pluginName)
-  if (!plugin) throw new Error(`Plugin "${options.pluginName}" is not a canonical plugin in this Catalog Workspace.`)
-  const loaded = await readAwSkillEvalManifest({ plugin, skill: options.skillName })
-  const suite = options.suiteId
-    ? loaded.manifest.suites.find((entry) => entry.id === options.suiteId)
-    : loaded.manifest.suites.length === 1
-      ? loaded.manifest.suites[0]
-      : undefined
-  if (!suite) {
-    throw new Error(options.suiteId
-      ? `Eval suite "${options.suiteId}" does not exist.`
-      : 'Eval manifest has multiple suites; --suite is required.')
-  }
-  const profileId = options.profileId ?? loaded.manifest.defaults.profile ?? (
-    loaded.manifest.profiles.length === 1 ? loaded.manifest.profiles[0]!.id : undefined
-  )
-  if (!profileId) throw new Error('Eval profile is ambiguous; use --profile or defaults.profile.')
-  const profile = loaded.manifest.profiles.find((entry) => entry.id === profileId)
-  if (!profile) throw new Error(`Eval profile "${profileId}" does not exist.`)
-  if (suite.profiles && !suite.profiles.includes(profile.id)) {
-    throw new Error(`Eval suite "${suite.id}" does not support profile "${profile.id}".`)
-  }
-  if (profile.platform !== 'codex' && suite.kind !== 'custom-process') {
-    throw new Error(`Eval suite "${suite.id}" has no supported backend for platform "${profile.platform}". Use an explicit custom-process provider for that platform.`)
-  }
-  assertNoSensitiveProfileConfig(profile, workspace.plugins)
-  let profileConfig: ReviewProfileConfig = {}
-  if (options.configFile !== undefined) {
-    const configPath = path.resolve(options.cwd, options.configFile)
-    const info = await fs.lstat(configPath)
-    if (!info.isFile() || info.isSymbolicLink()) {
-      throw new Error('Eval config file must be a regular non-symbolic-link file.')
-    }
-    profileConfig = normalizeReviewProfileConfig(await fs.readJson(configPath) as unknown)
-    resolveEvalProfileBindingInput(profile, workspace.plugins, profileConfig)
-  }
-  return {
-    workspaceRoot: workspace.workspaceRoot,
-    workspaceIdentity: workspace.workspaceIdentity,
-    metadataPath: workspace.metadataPath,
-    plugin,
-    plugins: workspace.plugins,
-    evalRoot: loaded.evalRoot,
-    manifestPath: loaded.manifestPath,
-    suite,
-    profile,
-    profileConfig,
-    cases: loaded.casesBySuite.get(suite.id)!,
-    defaults: loaded.manifest.defaults,
-    corpusPaths: loaded.manifest.suites.map((entry) => entry.cases),
-  }
-}
-
-async function copyEvalWorkspace(
-  selection: ResolvedSelection,
-  destination: string,
-): Promise<void> {
-  const excluded = new Set([
-    'manifest.json',
-    ...selection.corpusPaths,
-  ])
-  await fs.copy(selection.evalRoot, destination, {
-    dereference: false,
-    overwrite: false,
-    errorOnExist: true,
-    filter: async (source) => {
-      const relative = path.relative(selection.evalRoot, source).split(path.sep).join('/')
-      if (relative === '') return true
-      if (excluded.has(relative)) return false
-      return copyFilterExcludingOsMetadata(source)
-    },
-  })
-  await fs.ensureDir(destination)
-  await computeCanonicalDirectoryDigest(destination)
-}
-
-export async function prepareSkillEval(options: PrepareSkillEvalOptions): Promise<PrepareSkillEvalReceipt> {
-  if (options.runs !== undefined && (!Number.isSafeInteger(options.runs) || options.runs < 1)) {
-    throw new Error('--runs must be a positive safe integer.')
-  }
-  if (options.timeoutMs !== undefined && (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1)) {
-    throw new Error('--timeout-ms must be a positive safe integer.')
-  }
-  if (options.baseline !== undefined && options.baseline !== 'without-skill') {
-    throw new Error('--baseline only accepts without-skill.')
-  }
-  if (options.baseline && options.previousVersion) {
-    throw new Error('--baseline and --previous-version are mutually exclusive.')
-  }
-  const selection = await resolveSelection(options)
-  const source = await resolveWorkspaceBindingSource({
-    workspaceRoot: selection.workspaceRoot,
-    workspaceIdentity: selection.workspaceIdentity,
-    metadataPath: selection.metadataPath,
-    plugins: selection.plugins,
-  })
-  const profileBinding = resolveEvalProfileBindingInput(
-    selection.profile, selection.plugins, selection.profileConfig,
-  )
-  const outputBoundary = {
-    target: path.resolve(options.cwd, options.output),
-    cwd: options.cwd,
-    workspaceRoot: selection.workspaceRoot,
-    pluginRoots: selection.plugins.map((plugin) => plugin.rootDir),
-  }
-  const finalOutput = await assertAbsentSafeOutputDirectory(outputBoundary)
-  const operationRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-skill-eval-prepare-v1-'))
-  const staging = await fs.mkdtemp(path.join(path.dirname(finalOutput), `.${path.basename(finalOutput)}.aw-eval-stage-`))
-  let committed = false
-  let keepOperationRoot = false
+  const excluded = new Set(options.ablateSkill);
+  const out = path.resolve(cwd, options.out);
+  let errorCode: Failure = 'invalidConfig';
+  let stage: string | undefined;
+  const prepared: PreparedSkillPluginBundle[] = [];
+  const created: string[] = [];
   try {
-    const caseSelection = {
-      split: options.split ?? null,
-      caseId: options.caseId ?? null,
+    const { workspace, plugins, profiles, source } = await resolveInputs(options, cwd, host, names);
+    errorCode = 'invalidArguments';
+    if (!plugins.length || plugins.some(({ manifest }) => manifest.kind !== 'command' && !resolveSupportedPlatforms(manifest).has(platform))) return failure(errorCode);
+    await assertNewOutput(out, cwd, workspace.workspaceRoot, host);
+    const missing: string[] = [];
+    for (let dir = path.dirname(out); !(await fs.pathExists(dir)); dir = path.dirname(dir)) {
+      if (dir === path.dirname(dir)) throw new Error('Invalid output root.');
+      missing.push(dir);
     }
-    const selected = selectAwSourceBindingEvalCases(selection.cases, caseSelection)
-    const selectedCasesPath = path.join(staging, 'cases.json')
-    await fs.writeFile(selectedCasesPath, prettyJson(selected), { flag: 'wx' })
-    const targetSourceRoot = path.join(operationRoot, 'materialized')
-    const workRoot = path.join(operationRoot, 'work')
-    const commandFixtureRoot = path.join(operationRoot, 'command-fixture')
-    await Promise.all([fs.ensureDir(targetSourceRoot), fs.ensureDir(workRoot)])
-    const requiredSkills = new Set([
-      selection.cases.suite.unitUnderTest,
-      ...(selection.cases.suite.participants ?? []),
-    ])
-    const materialized = await materializeAwSkillEvalSubject({
-      plugin: selection.plugin,
-      plugins: selection.plugins,
-      profile: profileBinding.materializationProfile,
-      requiredSkills,
-      initializeGitRepository: selection.suite.kind === 'conversation',
-      outputRoot: targetSourceRoot,
-      workRoot,
-      sourceIdentity: source.sourceIdentity,
-      workspaceIdentity: source.workspaceIdentity,
-      env: options.env,
-      ...(selection.suite.kind === 'codex-workflow' && {
-        commandFixture: { pluginName: selection.plugin.manifest.name, outputRoot: commandFixtureRoot },
-      }),
-    })
-    const subjectSource = resolveMaterializedSubjectRoot(targetSourceRoot, materialized)
-    const runtimeTarget = path.join(subjectSource, '.agents', 'skills', options.skillName)
-    await validateEvalRuntimeSkill(runtimeTarget, selection.profile.platform)
-    const targetRoot = path.join(staging, 'targets', 'current')
-    const target = await createRuntimeSkillSnapshot(runtimeTarget, targetRoot)
-    const subjectRoot = path.join(staging, 'workspace', 'subject')
-    await fs.copy(subjectSource, subjectRoot, { dereference: false, errorOnExist: true, filter: copyFilterExcludingOsMetadata })
-    await fs.remove(path.join(subjectRoot, '.agents', 'skills', options.skillName))
-    await computeCanonicalDirectoryDigest(subjectRoot)
-    const evalWorkspace = path.join(staging, 'workspace', 'eval')
-    await copyEvalWorkspace(selection, evalWorkspace)
-    if (await fs.pathExists(commandFixtureRoot)) {
-      await fs.copy(commandFixtureRoot, path.join(evalWorkspace, EVAL_COMMAND_FIXTURE), { dereference: false, overwrite: false, errorOnExist: true, filter: copyFilterExcludingOsMetadata })
+    for (const dir of missing.reverse()) {
+      await fs.mkdir(dir);
+      created.push(dir);
     }
-    const workspaceDigest = await computeCanonicalDirectoryDigest(path.join(staging, 'workspace'))
-    let baseline: EvalSpec['baseline'] = options.baseline
-      ? { type: 'without-skill' }
-      : { type: 'none' }
-    if (options.previousVersion) {
-      const source = path.resolve(options.cwd, options.previousVersion)
-      const info = await fs.lstat(source).catch(() => null)
-      if (!info?.isDirectory() || info.isSymbolicLink()) {
-        throw new Error('Previous version must be a regular non-symbolic-link runtime Skill directory.')
+    await assertNewOutput(out, cwd, workspace.workspaceRoot, host);
+    errorCode = 'materializationFailed';
+    stage = await createOrdinaryTempDir(path.dirname(out), '.aw-eval-');
+    const workRoot = path.join(stage, 'work');
+    const template = path.join(stage, 'template');
+    const workspaceDir = path.join(template, 'workspace');
+    const env = await createIsolatedSkillEnv(host, workRoot);
+    const portable = runtimeMode === 'offline-export';
+    const executable = runtimeMode === 'executable-aw-home';
+    const commandSelectors: string[] = [];
+    const commands = [];
+    if (executable) {
+      env.AW_HOME = path.join(template, 'aw-home');
+      await fs.ensureDir(env.AW_HOME);
+      await replaceCatalogSourcesConfig({ env, config: { schemaVersion: 2, sources: [source] },
+        expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest });
+    }
+    const project = path.join(workRoot, 'project');
+    await fs.ensureDir(path.join(project, '.git'));
+    await fs.ensureDir(path.join(workspaceDir, '.agents', 'skills'));
+    for (const profile of profiles) {
+      const { plugin, pluginName, overrides } = profile;
+      const store = { sourceId, sourceIdentity: plugin.sourceIdentity, logicalIdentity: plugin.catalogLogicalIdentity,
+        pluginName, scope: 'user' as const, cwd: project, env };
+      if (profile.common && Object.keys(profile.common.overrides).length) {
+        await writePluginConfigStore({ ...store, values: profile.common.overrides });
       }
-      const actualSource = await fs.realpath(source)
-      if (pathsOverlap(actualSource, finalOutput)) throw new Error('Previous version must not overlap prepared output.')
-      await validateEvalRuntimeSkill(actualSource, selection.profile.platform)
-      const previous = await createRuntimeSkillSnapshot(actualSource, path.join(staging, 'targets', 'previous'))
-      baseline = {
-        type: 'previous-version',
-        target: { path: 'targets/previous', digest: previous.digest },
+      if (Object.keys(overrides).length) {
+        await writePluginConfigStore({ ...store, platform: profile.platform, values: overrides });
+      }
+      prepared.push(await prepareSkillPluginBundle({ plugin, plugins: workspace.plugins, workRoot, env }));
+    }
+    const bundles = prepared.map(({ bundlePlugin }) => bundlePlugin);
+    const resolvedPlugins = [];
+    const materializedSkills = [];
+    const resolvedSkills = new Set<string>();
+    for (const [index, plugin] of bundles.entries()) {
+      const { name: pluginName, version } = plugin.manifest;
+      resolvedPlugins.push({ pluginName, version, sourceDigest: await calculatePluginBundleFingerprint(plugin.rootDir),
+        configDigest: profiles[index]!.common
+          ? artifactValueDigest([profiles[index]!.digest, profiles[index]!.common!.digest]) : profiles[index]!.digest });
+      const outputRoot = path.join(workRoot, 'rendered', pluginName);
+      let commandRecord;
+      if (executable && (plugin.manifest.kind === 'command' || plugin.manifest.command?.platforms.includes(platform))) {
+        errorCode = 'executableRuntimeUnavailable';
+        const inputs = { plugin, referencePlugins: bundles, cwd: project, env };
+        const candidate = await prepareManagedCommandPackage({ ...inputs, operation: { kind: 'platform-sync', platforms: [platform] } });
+        try {
+          const { record } = candidate;
+          const route = record.routes.subcommands[0];
+          if (!route && !record.routes.fallback) return failure(errorCode);
+          await publishPreparedManagedCommandPackage({ ...inputs, candidate });
+          const selectors = getManagedCommandInvocationSelectors(plugin.pluginId!, record.runtimeConfigScope === 'platform',
+            record.runtimeConfigPlatforms);
+          if (!selectors.length) return failure(errorCode);
+          for (const selector of selectors) {
+            await resolveManagedCommand(selector, env, { args: route ? [route.name] : [] });
+            commandSelectors.push(selector);
+          }
+          commandRecord = record;
+          commands.push({ record, resourceDigest: candidate.resourceDigest });
+        } finally {
+          await candidate.cleanup();
+        }
+        errorCode = 'materializationFailed';
+      }
+      if (plugin.manifest.kind === 'command') continue;
+      const rendered = await materializeProfilePluginComponents({
+        ...(portable ? { portable, kinds: ['skill'] } : {}),
+        plugin, plugins: bundles, platform, scope, env, cwd: project, outputRoot, excludeSkills: excluded, relocatableProject: true, commandRecord,
+      });
+      for (const component of rendered.preparation.flatMap((unit) => unit.components)) {
+        if (component.kind === 'skill') resolvedSkills.add(component.name);
+      }
+      for (const skill of rendered.skills) {
+        if (portable) await validateExportedSkill(skill.path);
+        const relativePath = `.agents/skills/${skill.name}`;
+        const destination = path.join(workspaceDir, relativePath);
+        await fs.move(skill.path, destination, { overwrite: false });
+        materializedSkills.push({ pluginName, skillName: skill.name, relativePath, digest: await computeSkillDigest(destination) });
+      }
+      if (portable) continue;
+      for (const file of rendered.codexRoleFiles) {
+        await fs.copy(file, path.join(workspaceDir, '.codex', 'agents', path.basename(file)), { overwrite: false, errorOnExist: true });
+      }
+      for (const [unit, output] of rendered.preparation.flatMap((item) => item.outputs).entries()) {
+        // Projection staging owns a fresh mkdtemp child. Keep its output and
+        // host contributions, excluding the per-run random staging name.
+        const parent = path.join(outputRoot, output.path);
+        const entries = await readDirectoryEntries(parent);
+        if (entries.length !== 1 || !entries[0]!.isDirectory()) throw new Error('Invalid projection directory.');
+        await fs.move(path.join(parent, entries[0]!.name), path.join(workspaceDir, '.aw', 'native', pluginName, String(unit)));
       }
     }
-    const runs = options.runs ?? selection.suite.runs ?? selection.defaults.runs ?? 1
-    const timeoutMs = options.timeoutMs ?? selection.suite.timeoutMs ?? selection.defaults.timeoutMs ?? 120_000
-    const provider = await resolveAwSourceBindingEvalProvider({
-      evalRoot: selection.evalRoot,
-      preparedEvalRoot: path.join(staging, 'workspace', 'eval'),
-      suite: selection.suite,
-    })
-    const evalSourceInput = await resolveEvalSourceBindingInput({
-      workspaceRoot: selection.workspaceRoot,
-      evalRoot: selection.evalRoot,
-      manifestPath: selection.manifestPath,
-      suite: selection.suite,
-      defaults: selection.defaults,
-      cases: selection.cases,
-      corpusPaths: selection.corpusPaths,
-      selection: caseSelection,
-      providerDigest: computeEvalProviderDigest(provider),
-      preparedEvalRoot: path.join(staging, 'workspace', 'eval'),
-    })
-    assertEvalProviderSuiteKind(provider, selected.suite.kind)
-    const spec: EvalSpec = {
-      version: 1,
-      source: {
-        plugin: selection.plugin.manifest.name,
-        skill: options.skillName,
-        suite: selection.suite.id,
-        profile: selection.profile.id,
-      },
-      workspace: { path: 'workspace', digest: workspaceDigest },
-      target: { path: 'targets/current', digest: target.digest },
-      cases: { path: 'cases.json', digest: await computeEvalFileDigest(selectedCasesPath) },
-      provider,
-      runs,
-      timeoutMs,
-      baseline,
-      outputDir: 'output',
+    if ([...excluded].some((name) => !resolvedSkills.has(name))) return failure('ablationTargetMissing');
+    if (executable && !commandSelectors.length) return failure('executableRuntimeUnavailable');
+    if (excluded.size) {
+      errorCode = 'ablationVerificationFailed';
+      const aliases = new Set(excluded);
+      for (const plugin of plugins) {
+        const resource = getDeploymentResourceKey({ sourceId, sourceIdentity: plugin.sourceIdentity,
+          pluginId: plugin.pluginId, version: plugin.manifest.version });
+        for (const name of excluded) aliases.add(`${resource}-${name}`);
+      }
+      await verifyAblation(template, aliases);
+      errorCode = 'materializationFailed';
     }
-    const specPath = path.join(staging, 'spec.json')
-    await fs.writeFile(specPath, prettyJson(spec), { flag: 'wx' })
-    const [specValidation, caseValidation] = await Promise.all([
-      validateEvalSpecFile(specPath),
-      validateSelectedCasesFile(selectedCasesPath),
-    ])
-    if (!specValidation.valid || !specValidation.calculated) {
-      throw new Error(`Prepared EvalSpec is invalid: ${specValidation.errors.join('; ')}`)
-    }
-    if (!caseValidation.valid) {
-      throw new Error(`Prepared selected cases are invalid: ${caseValidation.errors.join('; ')}`)
-    }
-    const sourceBinding = await writeAwSourceBinding({
-      rootDir: staging,
-      source,
-      subject: {
-        plugin: selection.plugin.manifest.name,
-        skill: options.skillName,
-        suite: selection.suite.id,
-      },
-      profile: profileBinding.profile,
-      preparation: materialized.preparation,
-      evalInput: evalSourceInput.input,
-      artifacts: [
-        { kind: 'eval-target', skill: options.skillName, path: 'targets/current' },
-        { kind: 'eval-workspace', path: 'workspace' },
-        { kind: 'eval-cases', path: 'cases.json' },
-      ],
-    })
-    await skillEvalCommandTestHooks?.beforePrepareCommit?.()
-    const currentSelection = await resolveSelection(options)
-    const currentWorkspace = await readCatalogWorkspace(currentSelection.workspaceRoot, {
-      reservedImports: CLI_RESERVED_IMPORTS,
-    })
-    const currentSource = await resolveWorkspaceBindingSource(currentWorkspace)
-    const currentProfile = resolveEvalProfileBindingInput(
-      currentSelection.profile,
-      currentSelection.plugins,
-      currentSelection.profileConfig,
-    ).profile
-    const currentProvider = await resolveAwSourceBindingEvalProvider({
-      evalRoot: currentSelection.evalRoot,
-      preparedEvalRoot: path.join(staging, 'workspace', 'eval'),
-      suite: currentSelection.suite,
-    })
-    const currentEvalInput = await resolveEvalSourceBindingInput({
-      workspaceRoot: currentSelection.workspaceRoot,
-      evalRoot: currentSelection.evalRoot,
-      manifestPath: currentSelection.manifestPath,
-      suite: currentSelection.suite,
-      defaults: currentSelection.defaults,
-      cases: currentSelection.cases,
-      corpusPaths: currentSelection.corpusPaths,
-      selection: caseSelection,
-      providerDigest: computeEvalProviderDigest(currentProvider),
-      preparedEvalRoot: path.join(staging, 'workspace', 'eval'),
-    })
-    if (
-      JSON.stringify(currentSource) !== JSON.stringify(source)
-      || JSON.stringify(currentProfile) !== JSON.stringify(profileBinding.profile)
-      || JSON.stringify(currentEvalInput.input) !== JSON.stringify(evalSourceInput.input)
-    ) {
-      throw new Error('Eval source or profile changed while the prepared output was staged.')
-    }
-    const recheckedOutput = await assertAbsentSafeOutputDirectory(outputBoundary)
-    if (recheckedOutput !== finalOutput) {
-      throw new Error('EvalSpec output path changed before commit.')
-    }
-    await fs.rename(staging, finalOutput)
-    committed = true
-    keepOperationRoot = options.keepWorkspace === true
-    if (!keepOperationRoot) await fs.remove(operationRoot)
-    return {
-      schemaVersion: 1,
-      command: 'skill:eval:prepare',
-      ok: true,
-      suite: selection.suite.id,
-      profile: selection.profile.id,
-      platform: selection.profile.platform,
-      specPath: path.join(finalOutput, 'spec.json'),
-      targetDigest: target.digest,
-      corpusDigest: spec.cases.digest,
-      sourceBindingPath: path.join(finalOutput, path.basename(sourceBinding.bindingPath)),
-      ...(keepOperationRoot ? { workspacePath: operationRoot } : {}),
-    }
+    const data: EvalMaterializeDataV1 = {
+      dataSchemaVersion: 'aw.eval-materialize.v1', platform, scope, resolvedPlugins, materializedSkills,
+      ...(runtimeMode === 'executable-aw-home' ? { runtimeMode, executableAwHomeTemplate: {
+        sourceId, commandSelectors, requiresAwOnPath: true, awHomeTemplateDir: path.join(out, 'aw-home'),
+      } } : { runtimeMode }),
+      workspaceTemplateDir: path.join(out, 'workspace'), ablatedSkills: [...excluded].map((skillName) => ({
+        skillName, verifiedAbsentFromAllProjections: true as const,
+      })),
+      materializationDigest: artifactValueDigest({ platform, scope, runtimeMode, resolvedPlugins, commands,
+        workspace: await computeCanonicalDirectoryDigest(workspaceDir) }),
+    };
+    errorCode = 'invalidArguments';
+    await assertNewOutput(out, cwd, workspace.workspaceRoot, host);
+    errorCode = 'materializationFailed';
+    await fs.rename(template, out);
+    created.length = 0;
+    return commandResult('dev.eval.materialize', data);
+  } catch (error) {
+    return failure(error instanceof SensitiveConfigError ? 'sensitiveConfigRejected' : errorCode);
   } finally {
-    if (!committed) await Promise.allSettled([fs.remove(operationRoot), fs.remove(staging)])
+    await Promise.all(prepared.map((bundle) => bundle.cleanup()));
+    if (stage) await fs.remove(stage);
+    for (const dir of created.reverse()) {
+      // Never remove content placed in these directories by another writer.
+      await fs.rmdir(dir).catch((error: NodeJS.ErrnoException) => {
+        if (!['ENOTEMPTY', 'EEXIST', 'ENOENT'].includes(error.code ?? '')) throw error;
+      });
+    }
   }
 }

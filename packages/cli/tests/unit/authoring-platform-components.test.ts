@@ -6,7 +6,7 @@ import fs from 'fs-extra';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { inspectReviewTarget } from '../../src/commands/review-inspection.js';
-import { prepareSkillEval } from '../../src/commands/skill-eval.js';
+import { materializeEval } from '../../src/commands/skill-eval.js';
 import { prepareReviewTarget } from '../../src/commands/review-preparation.js';
 import { readPluginManifest } from '../../src/utils/manifest.js';
 import { materializePortableSkills } from '../../src/portable/materializer.js';
@@ -137,33 +137,18 @@ describe('v4 author profile consumers', () => {
     await exported.cleanup();
   });
 
-  it('prepares Eval from the actual computed Skill and binds the complete profile evidence', async () => {
-    const { root, pluginRoot, env } = await fixture();
-    const evalRoot = path.join(pluginRoot, 'skills', 'computed-name', 'evals');
-    await fs.outputJson(path.join(evalRoot, 'manifest.json'), {
-      version: 1, defaults: { profile: 'offline' },
-      profiles: { offline: { platform: 'generic', scope: 'user', plugins: { 'profile-fixture': {} } } },
-      suites: [{ id: 'custom', kind: 'custom-process', cases: 'cases.json',
-        provider: { type: 'custom-process', command: ['node', 'provider.mjs'] } }],
-    });
-    await fs.outputJson(path.join(evalRoot, 'cases.json'), { version: 1,
-      suite: { kind: 'custom-process', unitUnderTest: 'computed-name' },
-      cases: [{ id: 'offline-case', split: 'validation', tags: [], input: { prompt: 'Check the fixture.' },
-        expected: { ok: true }, assertions: ['Returns the fixture result.'] }],
-    });
-    await fs.outputFile(path.join(evalRoot, 'provider.mjs'), 'export async function runEvalProvider() { return {}; }\n');
-    const evalOutputRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-author-profile-eval-output-'));
-    roots.push(evalOutputRoot);
-    const out = path.join(evalOutputRoot, 'eval-final');
-    await prepareSkillEval({ workspaceRoot: root, workspaceRootResolvedFrom: 'explicit', pluginName: 'profile-fixture',
-      skillName: 'computed-name', suiteId: 'custom', profileId: 'offline', output: out, cwd: root, env });
-    expect(await fs.pathExists(path.join(out, 'targets', 'current', 'SKILL.md'))).toBe(true);
-    expect(await fs.pathExists(path.join(out, 'workspace', 'subject', '.agents', 'skills', 'computed-name'))).toBe(false);
-    const binding = await readAwSourceBinding(path.join(out, 'aw-source-binding.json'));
-    expect(binding.profile.kind).toBe('eval');
-    expect(binding.preparation[0]?.components).toEqual([{ id: 'computed', kind: 'skill', name: 'computed-name', source: 'dynamic' }]);
-    expect((await validateAwSourceBindingForWorkspace({ bindingPath: path.join(out, 'aw-source-binding.json'),
-      context: await createAwSourceBindingWorkspaceValidationContext(root), expectedSubject: binding.subject, cwd: root, env })).state).toBe('verified');
+  it('materializes the actual computed Skill and can ablate it by its final name', async () => {
+    const { root, env } = await fixture();
+    const outputRoot = await fs.mkdtemp(`${root}-outputs-`);
+    roots.push(outputRoot);
+    const options = { workspaceRoot: root, plugin: ['profile-fixture'], platform: 'generic', scope: 'user',
+      runtimeMode: 'static', out: path.join(outputRoot, 'template'), ablateSkill: [] } as const;
+    const full = await materializeEval({ ...options, plugin: [...options.plugin], ablateSkill: [] }, root, env);
+    expect(full.data.materializedSkills).toMatchObject([{ skillName: 'computed-name' }]);
+    const ablated = await materializeEval({ ...options, plugin: [...options.plugin], out: path.join(outputRoot, 'ablated'),
+      ablateSkill: ['computed-name'] }, root, env);
+    expect(ablated.data.ablatedSkills).toEqual([{ skillName: 'computed-name', verifiedAbsentFromAllProjections: true }]);
+    expect(ablated.data.materializedSkills).toEqual([]);
   });
 
   it('bundles global v4 runtime imports and rejects retired author fields', async () => {

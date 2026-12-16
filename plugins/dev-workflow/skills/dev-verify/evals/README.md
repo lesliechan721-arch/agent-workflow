@@ -8,6 +8,6 @@
 
 ## 运行与判据
 
-`project-default` 使用 Codex project profile 及被测插件实际依赖闭包。所有用例均核对实际执行的命令、原始输出与工作区写边界，不凭自述推断。
+本目录采用 `aw.eval-suite.v1` 格式，通过 `aw dev eval materialize` 物化被测插件实际依赖闭包。所有用例均核对实际执行的命令、原始输出与工作区写边界，不凭自述推断。
 
-以上为作者定义的待评测用例，不表示模型已经通过。正式运行前须重新 prepare 并取得独立 EvalAudit；参与能力、fixture、判据或 provider 变化后，不将旧评测结果当作当前通过证据。
+以上为作者定义的待评测用例，不表示模型已经通过。正式运行前须经 `aw-skill-eval cases validate` 校验、在干净隔离上下文完成独立 Oracle 审核并获执行授权；参与能力、fixture、判据或驱动变化后，不将旧评测结果当作当前通过证据（仅改动判据时优先走 `aw-skill-eval regrade`）。

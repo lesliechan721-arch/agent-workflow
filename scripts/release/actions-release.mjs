@@ -258,12 +258,12 @@ async function publishCandidate(args, options) {
       const { assertToolchainCompletion } = await import('./catalog-toolchain.mjs');
       await assertToolchainCompletion(candidate.toolchain.version, { ...options, expectedCliHead: candidate.toolchain.candidateHead });
     }
-    const { installCandidatePackages } = await import('./candidate-smoke.mjs');
+    const { installCandidatePackages, installedCliDist } = await import('./candidate-smoke.mjs');
     const toolsRoot = path.join(options.repoRoot ?? defaultRoot, '.release/actions/catalog-tools');
     await fs.rm(toolsRoot, { recursive: true, force: true });
     await fs.mkdir(toolsRoot, { recursive: true });
     await installCandidatePackages(root, candidate, toolsRoot, options.env ?? process.env);
-    const toolingOptions = { ...options, cliDistRoot: path.join(toolsRoot, 'node_modules/@lesliechan721/aw/dist') };
+    const toolingOptions = { ...options, cliDistRoot: installedCliDist(toolsRoot) };
     toolingOptions.catalogPublicationService = {
       ...await compiled('catalog-publication-inspection', toolingOptions),
       ...await compiled('catalog-publish', toolingOptions),

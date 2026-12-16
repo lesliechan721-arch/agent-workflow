@@ -1,6 +1,5 @@
 import type { DevGuideData } from '../../../commands/dev-guide.js';
 import type { PluginGuideData } from '../../../commands/plugin-guide.js';
-import type { EvalProviderDoctorResult } from '@lesliechan721/agent-skill-eval';
 import type { CatalogStatusReceipt } from '../../../commands/catalog-status.js';
 import type { CatalogPublishApplyReceipt, CatalogPublishCiData, CatalogPublishPlanReceipt, CatalogPublicationFailureOutcome } from '../../../commands/catalog-publish.js';
 import type { CatalogDevActivateReceipt, CatalogDevDeactivateReceipt, CatalogDevStatusReceipt, DevSourceSyncData } from '../../../commands/catalog-dev-source.js';
@@ -9,7 +8,7 @@ import type { PluginRequirementsResult } from '../../../commands/aw-capabilities
 import { renderPluginCapabilities, type PluginCapabilitiesResult } from '../../../commands/plugin-capabilities.js';
 import type { ReviewInspectionReceipt } from '../../../commands/review-inspection.js';
 import type { ReviewPreparationV1 } from '../../../commands/review-preparation.js';
-import type { PrepareSkillEvalReceipt } from '../../../commands/skill-eval.js';
+import type { EvalMaterializeDataV1 } from '../../../commands/skill-eval.js';
 import type { CatalogSourcePreflightInventory } from '../../../commands/catalog-source.js';
 import type { PortableMaterializeReceipt } from '../../../portable/commands.js';
 import type { SkillValidationResult } from '../../../utils/skill-validation.js';
@@ -256,23 +255,6 @@ function review(data: ReviewData, { verbose }: RenderOptions): ResultDocument {
   return { summary: fields, sections };
 }
 
-function evalCheck(data: Partial<EvalProviderDoctorResult>, { verbose }: RenderOptions): ResultDocument {
-  const fields = summary(['Providers', joined(data.providers)], ['Codex executable', data.codex ? (data.codex.resolvedExecutable ? 'available' : 'not found') : undefined],
-    ['Model', data.codex?.runtimeConfig.model], ['Model provider', data.codex?.runtimeConfig.modelProvider],
-    ['Credential source', data.codex?.runtimeConfig.credentialSource], ['Permission', data.permission?.status],
-    ['Keychain', data.keychain?.status], ['Process management', data.processManagement?.defaultMode],
-    ['Cleanup', data.cleanup ? `${data.cleanup.supported ? 'supported' : 'unsupported'} (${data.cleanup.mechanism})` : undefined]);
-  const sections: DocumentSection[] = [details('Provider readiness', summary(['Managed available', data.processManagement?.managedAvailable],
-    ['Unmanaged available', data.processManagement?.unmanagedAvailable], ['Permission profile', data.permission?.profile],
-    ['Platform', data.cleanup?.platform]))];
-  if (data.credentials) sections.push(table('Credentials', [{ key: 'name' }, { key: 'status' }], data.credentials.map((entry) => ({
-    name: entry.name, status: { text: entry.present ? '✓ present' : '· absent', tone: entry.present ? 'success' : 'muted' },
-  })), 'No credential presence checks.'));
-  if (verbose) sections.push(details('Executable evidence', summary(['Requested executable', data.codex?.requestedExecutable],
-    ['Resolved executable', data.codex?.resolvedExecutable], ['Keychain platform', data.keychain?.platform])));
-  return { summary: fields, sections };
-}
-
 interface DevSourceData {
   state?: CatalogDevActivateReceipt['state'];
   ready?: boolean;
@@ -390,13 +372,14 @@ export const devView: ViewProjector = (result, options) => {
     }
     case 'dev.source.activate': case 'dev.source.status': case 'dev.source.deactivate': return devSource(data as DevSourceData, options);
     case 'dev.review.inspect': case 'dev.review.prepare': return review(data as ReviewData, options);
-    case 'dev.eval.check': return evalCheck(data as Partial<EvalProviderDoctorResult>, options);
-    case 'dev.eval.prepare': {
-      const d = data as Partial<PrepareSkillEvalReceipt>;
-      return { summary: summary(['Suite', d.suite], ['Profile', d.profile], ['Platform', d.platform], ['Spec', d.specPath],
-        ['Source binding', d.sourceBindingPath], ['Workspace', d.workspacePath]), sections: options.verbose ? [details('Eval evidence', summary(
-          ['Target digest', d.targetDigest], ['Corpus digest', d.corpusDigest],
-        ))] : [] };
+    case 'dev.eval.materialize': {
+      const d = data as Partial<EvalMaterializeDataV1>;
+      return { summary: summary(['Platform', d.platform], ['Scope', d.scope], ['Mode', d.runtimeMode],
+        ['Workspace', d.workspaceTemplateDir], ['AW home', d.executableAwHomeTemplate?.awHomeTemplateDir],
+        ['Selectors', joined(d.executableAwHomeTemplate?.commandSelectors)],
+        ['Skills', joined(d.materializedSkills?.map((skill) => skill.skillName))],
+        ['Ablated', joined(d.ablatedSkills?.map((skill) => skill.skillName))],
+        ['Digest', d.materializationDigest]), sections: [] };
     }
     default: return { sections: [] };
   }

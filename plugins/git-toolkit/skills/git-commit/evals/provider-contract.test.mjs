@@ -22,11 +22,11 @@ const testContext = process.env.AW_PLUGIN_CONTEXT
 const fixtureSkillsRoot = testContext ? path.join(testContext.sourceRoot, 'skills') : skillsRoot;
 const providers = [{
   skill: 'git-commit',
-  caseFile: 'behavior-cases.json',
+  runner: 'run-commit-evals.mjs',
   caseId: 'conflict_or_operation_in_progress',
 }, {
   skill: 'git-reconcile',
-  caseFile: 'evals.json',
+  runner: 'run-reconcile-evals.mjs',
   caseId: 'analysis_only_dirty_worktree',
 }];
 const secrets = [
@@ -36,9 +36,6 @@ const secrets = [
 
 async function copyPreparedFixtures(provider, targetRoot) {
   const sourceRoot = path.join(skillsRoot, provider.skill, 'evals');
-  const manifest = JSON.parse(await readFile(path.join(sourceRoot, 'manifest.json'), 'utf8'));
-  const suite = manifest.suites.find((entry) => entry.kind === 'custom-process');
-  assert.ok(suite);
   const fixturesPath = path.join(targetRoot, 'workspace', 'eval');
   await cp(sourceRoot, fixturesPath, { recursive: true });
   // Only fixture attachments use source. The provider must run from prepared files.
@@ -46,11 +43,8 @@ async function copyPreparedFixtures(provider, targetRoot) {
     await cp(path.join(fixtureSkillsRoot, provider.skill, 'evals', 'files'),
       path.join(fixturesPath, 'files'), { recursive: true });
   }
-  await Promise.all([
-    rm(path.join(fixturesPath, 'manifest.json')),
-    ...manifest.suites.map((entry) => rm(path.join(fixturesPath, entry.cases))),
-  ]);
-  return { fixturesPath, sourceRoot, suite };
+  await Promise.all(['offline-cases.json', 'trigger-cases.json'].map(name => rm(path.join(fixturesPath, name))));
+  return { fixturesPath, sourceRoot, command: [process.execPath, provider.runner] };
 }
 
 async function createWorkspace(root, skill) {
@@ -104,7 +98,7 @@ function assertOutput(stdout, calls) {
   for (const secret of secrets) assert.equal(stdout.includes(secret), false);
 }
 
-test('Git custom-process commands run one selected case without exposing secrets', async () => {
+test('Offline Git commands run one selected case without exposing secrets', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'git-provider-contract-'));
   const invocationLog = path.join(root, 'invocations.log');
   const fakeCodex = path.join(root, 'fake-codex.mjs');
@@ -148,19 +142,19 @@ test('Git custom-process commands run one selected case without exposing secrets
   try {
     for (const [index, provider] of providers.entries()) {
       const suiteRoot = path.join(root, `suite-${index}`);
-      const { fixturesPath, sourceRoot, suite } = await copyPreparedFixtures(provider, suiteRoot);
+      const { fixturesPath, sourceRoot, command } = await copyPreparedFixtures(provider, suiteRoot);
       const workspacePath = path.join(suiteRoot, 'workspace', 'subject');
       const outputDir = path.join(suiteRoot, 'output');
       await Promise.all([
         createWorkspace(workspacePath, provider.skill),
         mkdir(outputDir, { recursive: true }),
       ]);
-      const document = JSON.parse(await readFile(path.join(sourceRoot, provider.caseFile), 'utf8'));
+      const document = JSON.parse(await readFile(path.join(sourceRoot, 'offline-cases.json'), 'utf8'));
       const selectedCase = structuredClone(document.cases.find((entry) => entry.id === provider.caseId));
       assert.ok(selectedCase);
       selectedCase.input.prompt += '\nProvider input must reach the subject unchanged.';
 
-      const { stdout, stderr } = await invoke(suite.provider.command, fixturesPath, {
+      const { stdout, stderr } = await invoke(command, fixturesPath, {
         version: 1,
         case: selectedCase,
         variant: 'current',
@@ -194,14 +188,14 @@ test('Git custom-process commands run one selected case without exposing secrets
     const workspacePath = path.join(failureRoot, 'workspace', 'subject');
     await createWorkspace(workspacePath, provider.skill);
     const document = JSON.parse(await readFile(
-      path.join(failureFixture.sourceRoot, provider.caseFile), 'utf8',
+      path.join(failureFixture.sourceRoot, 'offline-cases.json'), 'utf8',
     ));
     const selectedCase = document.cases.find((entry) => entry.id === provider.caseId);
     for (const verdict of ['fail', 'unknown']) {
       const outputDir = path.join(failureRoot, verdict);
       await mkdir(outputDir);
       const { stdout, stderr } = await invoke(
-        failureFixture.suite.provider.command,
+        failureFixture.command,
         failureFixture.fixturesPath,
         {
           version: 1,
@@ -225,9 +219,9 @@ test('Git custom-process commands run one selected case without exposing secrets
       assert.ok(checks.every((check) => check.verdict === verdict && !check.passed));
     }
 
-    const { fixturesPath, suite } = await copyPreparedFixtures(provider, path.join(root, 'invalid'));
+    const { fixturesPath, command } = await copyPreparedFixtures(provider, path.join(root, 'invalid'));
     await assert.rejects(
-      invoke(suite.provider.command, fixturesPath, { version: 1 }, env),
+      invoke(command, fixturesPath, { version: 1 }, env),
       (error) => {
         assert.equal(error.stdout, '');
         assert.match(error.stderr, /must contain only/u);

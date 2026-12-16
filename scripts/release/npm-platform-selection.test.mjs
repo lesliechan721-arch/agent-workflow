@@ -33,7 +33,7 @@ async function archive(root, metadata, files) {
 // Test Value Gate: normal npm installation must use the published OS/CPU
 // metadata to omit Windows optional packages on macOS/Linux. A compatible
 // install proves that missing optional packages cannot make this pass.
-test('npm selects optional Windows packages from real platform package metadata', { timeout: 60_000 }, async (t) => {
+for (const consumer of ['cli', 'agent-skill-eval']) test(`npm selects optional Windows packages for ${consumer} from real platform package metadata`, { timeout: 60_000 }, async (t) => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'aw-npm-platform-selection-')));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const native = await Promise.all(['x64', 'arm64'].map(async (arch) => {
@@ -42,12 +42,12 @@ test('npm selects optional Windows packages from real platform package metadata'
     // are fixtures; the placeholder is never executed as a Windows program.
     return archive(root, { ...metadata, version: fixtureVersion }, { 'dist/aw-windows-job.exe': `fixture-${arch}` });
   }));
-  const evalSource = JSON.parse(await fs.readFile(path.join(repoRoot, 'packages/agent-skill-eval/package.json'), 'utf8'));
-  assert.deepEqual(Object.keys(evalSource.optionalDependencies).sort(), native.map((entry) => entry.metadata.name).sort());
-  const evaluator = await archive(root, {
-    name: evalSource.name,
+  const source = JSON.parse(await fs.readFile(path.join(repoRoot, 'packages', consumer, 'package.json'), 'utf8'));
+  assert.deepEqual(Object.keys(source.optionalDependencies).sort(), native.map((entry) => entry.metadata.name).sort());
+  const product = await archive(root, {
+    name: source.name,
     version: fixtureVersion,
-    optionalDependencies: Object.fromEntries(Object.keys(evalSource.optionalDependencies).map((name) => [name, fixtureVersion])),
+    optionalDependencies: Object.fromEntries(Object.keys(source.optionalDependencies).map((name) => [name, fixtureVersion])),
   }, { 'index.js': 'module.exports = {};\n' });
   const requests = [];
   const unexpected = [];
@@ -88,15 +88,15 @@ test('npm selects optional Windows packages from real platform package metadata'
       const npm = process.platform === 'win32' ? process.execPath : 'npm';
       const npmEntry = process.platform === 'win32' ? [path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js')] : [];
       await exec(npm, [
-        ...npmEntry, 'install', evaluator.tarballPath,
+        ...npmEntry, 'install', product.tarballPath,
         '--ignore-scripts', '--include=optional', '--no-audit', '--no-fund', '--prefer-online', '--update-notifier=false',
         '--registry', registryUrl, '--cache', path.join(project, 'cache'),
         '--userconfig', npmConfig, '--globalconfig', globalConfig,
         ...(target === process.platform ? [] : [`--os=${target}`]),
         ...(target === 'win32' ? ['--cpu=x64'] : []), '--fetch-retries=0',
       ], { cwd: project, env: { ...process.env, NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1' }, timeout: 20_000 });
-      const installedEval = JSON.parse(await fs.readFile(path.join(packagePath(project, evalSource.name), 'package.json'), 'utf8'));
-      assert.equal(installedEval.version, fixtureVersion);
+      const installedProduct = JSON.parse(await fs.readFile(path.join(packagePath(project, source.name), 'package.json'), 'utf8'));
+      assert.equal(installedProduct.version, fixtureVersion);
       const selected = requests.slice(requestStart);
       for (const entry of native) {
         assert.ok(selected.includes(`/${entry.metadata.name}`), 'npm must read the real platform metadata');
@@ -109,7 +109,7 @@ test('npm selects optional Windows packages from real platform package metadata'
           assert.ok(selected.includes(`/archives/${path.basename(entry.tarballPath)}`));
           const probe = await exec(process.execPath, ['--input-type=module', '--eval',
             'import { createRequire } from "node:module"; const require = createRequire(process.argv[1]); console.log(require.resolve(process.argv[2]));',
-            path.join(packagePath(project, evalSource.name), 'index.js'), `${entry.metadata.name}/aw-windows-job.exe`,
+            path.join(packagePath(project, source.name), 'index.js'), `${entry.metadata.name}/aw-windows-job.exe`,
           ], { cwd: project });
           assert.ok(probe.stdout.trim().startsWith(packagePath(project, entry.metadata.name)));
         } else {

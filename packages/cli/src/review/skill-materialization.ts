@@ -1,7 +1,7 @@
 import path from 'node:path';
 
 import fs from 'fs-extra';
-import { computeCanonicalDirectoryDigest } from '@lesliechan721/agent-skill-eval';
+import { computeCanonicalDirectoryDigest } from '@lesliechan721/aw-plugin-core/skill-digest';
 import { copyFilterExcludingOsMetadata } from '@lesliechan721/aw-plugin-core/fs-entries';
 import {
   COMPONENT_KINDS,
@@ -22,6 +22,7 @@ import { preparePlatformComponents, resolveArtifactRenderConfig, type ResolvedAr
 import { createCatalogRuntimeImportResolver } from '../utils/catalog-runtime-projection.js';
 import { skillAgentBinding, type RawPlatformUnit } from '../utils/component-agent-binding.js';
 import { finalizePlatformSkillProducers } from '../utils/component-command-preparation.js';
+import { createOrdinaryTempDir } from '../utils/safe-fs.js';
 import { getAuthoringPlatformCapabilities } from './platform-profile.js';
 
 export interface ComponentPreparationBinding {
@@ -53,7 +54,7 @@ export async function prepareSkillPluginBundle(options: {
   env: NodeJS.ProcessEnv;
 }): Promise<PreparedSkillPluginBundle> {
   await fs.ensureDir(options.workRoot);
-  const tempRoot = await fs.mkdtemp(path.join(options.workRoot, 'bundle-'));
+  const tempRoot = await createOrdinaryTempDir(options.workRoot, 'bundle-');
   let prepared: Awaited<ReturnType<typeof prepareLocalPluginBundleSource>> | undefined;
   try {
     prepared = await prepareLocalPluginBundleSource(options.plugin, {
@@ -107,6 +108,8 @@ export async function materializeProfilePluginComponents(options: {
   env: NodeJS.ProcessEnv;
   outputRoot: string;
   selectedSkills?: readonly string[];
+  excludeSkills?: ReadonlySet<string>;
+  relocatableProject?: boolean;
   portable?: boolean;
   kinds?: readonly ComponentKind[];
   config?: ResolvedArtifactRenderConfig;
@@ -210,8 +213,11 @@ export async function materializeProfilePluginComponents(options: {
         cwd: options.cwd, env: options.env,
         stagingRoot: nativeRoot,
       }, {
-        binding, renderUnit: unit, capabilities,
-        components,
+        binding, capabilities,
+        // OpenCode embeds this scope in the extension. Trials run from the copied workspace.
+        renderUnit: options.relocatableProject && options.platform === 'opencode' && unit.renderScope.kind === 'project'
+          ? { ...unit, renderScope: { ...unit.renderScope, projectRoot: '.' } } : unit,
+        components: components.filter((component) => component.kind !== 'skill' || !options.excludeSkills?.has(component.name)),
         resources: current.resources,
         policy: finalized.invocationPolicy.policy,
       });
@@ -222,6 +228,7 @@ export async function materializeProfilePluginComponents(options: {
         ? [{ path: relativeNativeRoot, digest: await computeCanonicalDirectoryDigest(nativeRoot) }] : [];
       for (const skill of finalized.skills) {
         const component = current.expected.components.find((entry) => entry.id === skill.componentId)!;
+        if (options.excludeSkills?.has(component.name)) continue;
         if (options.selectedSkills?.length && !options.selectedSkills.includes(component.name)) continue;
         const destination = path.join(options.outputRoot, 'skills', component.name);
         // Codex sidecars and OpenCode metadata already fit the standard Skill directory.
@@ -276,8 +283,11 @@ export async function createIsolatedSkillEnv(
   const home = path.join(scopeRoot, 'home');
   const temp = path.join(scopeRoot, 'tmp');
   const codexHome = path.join(scopeRoot, 'codex-home');
-  const env: NodeJS.ProcessEnv = {
-    ...baseEnv,
+  const paths = {
+    APPDATA: path.join(home, 'AppData', 'Roaming'),
+    LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+    PI_CODING_AGENT_DIR: profileHostRoot(home, 'pi'),
+    COPILOT_HOME: profileHostRoot(home, 'copilot'),
     HOME: home,
     USERPROFILE: home,
     XDG_CACHE_HOME: path.join(scopeRoot, 'xdg-cache'),
@@ -292,22 +302,13 @@ export async function createIsolatedSkillEnv(
     CODEX_HOME: codexHome,
     CLAUDE_CONFIG_DIR: path.join(scopeRoot, 'claude-home'),
     GROK_HOME: profileHostRoot(home, 'grok'),
-    NODE_PATH: '',
   };
-  delete env.AW_CODEX_HOME;
-  delete env.AW_CLAUDE_HOME;
-  await Promise.all([
-    fs.ensureDir(env.HOME!),
-    fs.ensureDir(env.XDG_CACHE_HOME!),
-    fs.ensureDir(env.XDG_CONFIG_HOME!),
-    fs.ensureDir(env.XDG_STATE_HOME!),
-    fs.ensureDir(env.XDG_DATA_HOME!),
-    fs.ensureDir(env.XDG_RUNTIME_DIR!),
-    fs.ensureDir(env.TMPDIR!),
-    fs.ensureDir(env.AW_HOME!),
-    fs.ensureDir(env.CODEX_HOME!),
-    fs.ensureDir(env.CLAUDE_CONFIG_DIR!),
-    fs.ensureDir(env.GROK_HOME!),
-  ]);
-  return env;
+  const env = { ...baseEnv };
+  const overrides = new Set([...Object.keys(paths), 'AW_CODEX_HOME', 'AW_CLAUDE_HOME',
+    'AW_NATIVE_TOOL_CONTEXT', 'AW_COMMAND_RUNTIME_CONFIG', 'NODE_PATH']);
+  for (const key of Object.keys(env)) {
+    if (overrides.has(key.toUpperCase()) || /^OPENCODE_/i.test(key)) delete env[key];
+  }
+  await Promise.all([...new Set(Object.values(paths))].map((dir) => fs.ensureDir(dir)));
+  return { ...env, ...paths, NODE_PATH: '' };
 }

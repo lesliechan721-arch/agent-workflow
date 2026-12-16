@@ -135,7 +135,7 @@ function v1RoutingEvidence() {
 }
 
 test('all Subagent Guide commands prepare bounded requests without starting Codex', async () => {
-  const manifest = JSON.parse(await readFile(path.join(evalRoot, 'manifest.json'), 'utf8'));
+  const { groups } = JSON.parse(await readFile(path.join(evalRoot, 'regressions.json'), 'utf8'));
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'subagent-workflow-adapter-')));
   const trap = path.join(root, 'trap');
   const marker = path.join(root, 'codex-started');
@@ -150,9 +150,9 @@ test('all Subagent Guide commands prepare bounded requests without starting Code
     await writeFile(codex, `#!/bin/sh\necho started > ${JSON.stringify(marker)}\n`);
     await chmod(codex, 0o755);
     const env = { PATH: `${trap}${path.delimiter}${process.env.PATH ?? ''}` };
-    for (const suite of manifest.suites.filter((entry) => ['routing', 'lifecycle', 'lifecycle-timeout'].includes(entry.id))) {
-      const document = JSON.parse(await readFile(path.join(sourceEvalRoot, suite.cases), 'utf8'));
-      const result = await invoke(suite.provider.command[1], adapterInput('prepare', document.cases[0], root), env);
+    for (const suite of groups.filter((entry) => ['routing', 'lifecycle', 'lifecycle-timeout'].includes(entry.id))) {
+      const document = JSON.parse(await readFile(path.join(sourceEvalRoot, suite.file), 'utf8'));
+      const result = await invoke(suite.runner, adapterInput('prepare', document.cases[0], root), env);
       assert.equal(result.code, 0, result.stderr);
       const request = JSON.parse(result.stdout);
       assert.equal(request.model, null);

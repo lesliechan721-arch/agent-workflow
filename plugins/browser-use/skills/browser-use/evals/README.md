@@ -10,7 +10,7 @@ Skill 采用单文件行为契约 + 高频骨架 + 本机 `agent-browser` CLI �
 
 ## 共享离线入口
 
-Conversation 的 `suite.runtime.pathPrepend` 指向 `fixtures/bin`。公开 prepare/runner 复制这份 Eval-owned PATH fixture；每例仅提供 `scenario.json` 和必要输入。`agent-browser` 启动器调用相邻的 `agent-browser.cjs`，仅用于离线场景。
+行为套件的 `workspace.pathPrepend` 指向 `fixtures/bin`。`aw-skill-eval` 运行期将该 Eval-owned PATH fixture 冻结复制至 `<runDir>/case-path-fixtures/` 并在执行与离线重评时前置到 `PATH`；每例仅提供 `scenario.json` 和必要输入。`agent-browser` 启动器调用相邻的 `agent-browser.cjs`，仅用于离线场景。
 
 替身建模常用原生命令语义：`session id/info/list`、`open`（含不可达 `ERR_CONNECTION_REFUSED`）、`snapshot`、`read`、`get`（含 `box`/`styles`）、`find role/text/label/placeholder`、`set viewport/media`（支持 `reduced-motion` 组合）、`fill`、`select`、`click`、`press`、`wait`（支持短别名、参数顺序、`--state hidden|detached`/`--fn` 及 HMR 场景 `networkidle` 超时）、`dialog`、`tab`、`console`、`errors`、`network`（含 `route`/`unroute` 与类型/状态/方法过滤）、`screenshot`（支持 `-f`/`--full`/`--annotate`，无路径或 `TMPDIR` 显式路径记为非工作区产物）、`batch`、`close`。未建模命令直接报错，不伪造真实 CSS、网络、配置优先级或宿主权限。
 
@@ -26,7 +26,7 @@ node scripts/check-evals.mjs
 
 这些自检直接在源码中运行，不挂入 `aw dev plugin test`（该入口测试隔离运行包，而 `evals/**` 不进入运行包）；其中 `scripts/fixture.test.mjs` 已接入根 `pnpm test:workers`（在 POSIX 宿主与 Linux CI 随 `pnpm test:unit` 自动运行）。包结构与平台资源闭包由公开 validate/build/materialization 检查。
 
-以上检查只证明夹具可执行和案例格式有效，不代替独立 Oracle Audit、正式模型 Eval 或真实浏览器验收。
+以上检查只证明夹具可执行和 `aw.eval-suite.v1` 套件格式有效，不代替干净隔离上下文的独立 Oracle 审核、正式模型 Eval 或真实浏览器验收。
 
 ## 真实浏览器验收
 
@@ -42,4 +42,4 @@ node scripts/qualify-browser.mjs --out <另一不存在的目录> --headed
 
 ## 后续模型对照
 
-正式运行由公开 AW Eval 流程准备输入、取得独立审核并披露成本后执行，不在普通 plugin test 或 build 中调用模型。与官方 `agent-browser` Skill 对照时，应使用同一原生 CLI、环境与前端任务集，比较实际产物正确性、误操作率、调用步数与上下文消耗。
+正式运行按 `aw.eval-plan.v1` 与公开 `aw-skill-eval run / regrade / report` 流程执行（涉 AW 插件变体时自动经 `aw dev eval materialize` 准备模板），在干净隔离上下文取得独立 Oracle 审核并披露成本与副作用后执行，不在普通 plugin test 或 build 中调用模型。与官方 `agent-browser` Skill 对照时，应使用同一原生 CLI、环境与前端任务集，比较实际产物正确性、误操作率、调用步数与上下文消耗。

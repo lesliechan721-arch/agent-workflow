@@ -90,8 +90,8 @@ async function createCliTrainFixture(t, { onPut, loglevel = 'notice', authToken 
   const metadata = CLI_RELEASE_PACKAGES.map((entry, index) => ({
     name: entry.name, version,
     ...(index < 2 ? { os: ['win32'], cpu: [['x64', 'arm64'][index]] } : {}),
-    ...(index === 2 ? { optionalDependencies: Object.fromEntries(CLI_RELEASE_PACKAGES.slice(0, 2).map((item) => [item.name, version])) } : {}),
-    ...(index === 4 ? { dependencies: Object.fromEntries(CLI_RELEASE_PACKAGES.slice(2, 4).map((item) => [item.name, version])) } : {}),
+    ...(index >= 3 ? { optionalDependencies: Object.fromEntries(CLI_RELEASE_PACKAGES.slice(0, 2).map((item) => [item.name, version])) } : {}),
+    ...(index >= 3 ? { dependencies: { '@lesliechan721/aw-plugin-core': version } } : {}),
   }));
   const packageRoots = await Promise.all(metadata.map(async (manifest, index) => {
     const packageRoot = path.join(root, `source-${index}`);
@@ -100,7 +100,7 @@ async function createCliTrainFixture(t, { onPut, loglevel = 'notice', authToken 
     await fs.writeFile(path.join(packageRoot, 'package', 'payload.txt'), `fixture-${index}`);
     return packageRoot;
   }));
-  Object.assign(snapshot, { evalPackageRoot: packageRoots[2], corePackageRoot: packageRoots[3], cliPackageRoot: packageRoots[4] });
+  Object.assign(snapshot, { evalPackageRoot: packageRoots[3], corePackageRoot: packageRoots[2], cliPackageRoot: packageRoots[4] });
   const pack = (index) => async ({ destination }) => {
     await fs.copyFile(path.join(packageRoots[index], 'package.json'), path.join(packageRoots[index], 'package', 'package.json'));
     const tarball = path.join(destination, `${index}.tgz`);
@@ -131,8 +131,8 @@ async function createCliTrainFixture(t, { onPut, loglevel = 'notice', authToken 
     }),
     // Fixture evidence proves the recovery wiring. Real Windows qualification is separate.
     assertWindowsJobCandidateEvidence: async () => {},
-    packEval: pack(2),
-    packCore: pack(3),
+    packEval: pack(3),
+    packCore: pack(2),
     packCli: pack(4),
     assertCliTagAvailable: async () => {},
     publishCliTag: async () => { events.push('tag'); },

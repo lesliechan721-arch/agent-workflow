@@ -10,7 +10,7 @@ import {
   runReleaseGit,
 } from './common.mjs';
 
-const CLI_PACKAGES = new Map(CLI_RELEASE_PACKAGES.map((entry) => [entry.name, path.join(defaultRepoRoot, entry.relativePath)]));
+const CLI_PACKAGES = new Map(CLI_RELEASE_PACKAGES.map((entry) => [entry.name, entry.relativePath]));
 
 export function cliTagName(version) {
   assertValidVersion(version);
@@ -163,9 +163,11 @@ export async function assertPublishedCliArtifactsMatch(root, descriptor, options
   await assertVisiblePublishedCliArtifacts(root, descriptor, descriptor.npm.packages, options);
 }
 
-export async function assertPublishedCliArtifact(root, descriptor, artifact, options) {
+export async function assertPublishedCliArtifact(root, descriptor, artifact, options = {}) {
+  const manifest = CLI_PACKAGES.get(artifact.name);
+  if (!manifest) throw new Error('Unknown CLI release package.');
   await (options.assertPublishedPackageMatches ?? assertPublishedPackageTarballMatchesCandidate)(
-    artifact.name, descriptor.candidates.cli, CLI_PACKAGES.get(artifact.name),
+    artifact.name, descriptor.candidates.cli, path.join(options.repoRoot ?? defaultRepoRoot, manifest),
     resolvePreparedPath(root, artifact.path), options,
   );
 }

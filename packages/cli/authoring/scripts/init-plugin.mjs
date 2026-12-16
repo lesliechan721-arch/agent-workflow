@@ -12,7 +12,6 @@ import {
   MIN_CODEX_SHORT_DESCRIPTION_LEN,
   SKILL_INVOCATION_MODES,
   renderBehaviorCases,
-  renderEvalManifest,
   renderOpenAiYaml,
   renderPluginReadme,
   renderSkillMd,
@@ -423,7 +422,6 @@ function main() {
     const skillReadmePath = path.join(pluginRoot, 'skills', skillName, 'README.md');
     const openaiYamlPath = path.join(pluginRoot, 'skills', skillName, 'agents', 'openai.yaml');
 
-    const evalManifestPath = path.join(pluginRoot, 'skills', skillName, 'evals', 'manifest.json');
     const triggerCasesPath = path.join(pluginRoot, 'skills', skillName, 'evals', 'trigger-cases.json');
     const behaviorCasesPath = path.join(
       pluginRoot,
@@ -449,7 +447,6 @@ function main() {
         args.skillInvocation,
       ),
     );
-    writeJson(evalManifestPath, renderEvalManifest(pluginName));
     writeJson(
       triggerCasesPath,
       renderTriggerCases(skillName, skillDescription, args.skillInvocation),
@@ -459,7 +456,6 @@ function main() {
       skillMdPath,
       skillReadmePath,
       openaiYamlPath,
-      evalManifestPath,
       triggerCasesPath,
       behaviorCasesPath,
     );

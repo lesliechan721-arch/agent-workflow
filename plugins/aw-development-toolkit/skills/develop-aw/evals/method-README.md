@@ -1,6 +1,6 @@
 # AW 方法用例
 
-[method-cases.json](method-cases.json) 使用当前 Conversation Selected Cases v1（均以显式 `$develop-aw` 触发）。六个场景分别检查 source 分析、共享资源、静态平台差异、动态 Skill 组件的安装态配置、静态 Skill 的配置边界与安全删除（可比较运行包 `comparable_finals` 已归入 [`aw-materialize/evals/method-cases.json`](../../aw-materialize/evals/method-cases.json)）。
+[method-cases.json](method-cases.json) 使用 `aw.eval-suite.v1`（均以显式 `$develop-aw` 触发）。六个场景分别检查 source 分析、共享资源、静态平台差异、动态 Skill 组件的安装态配置、静态 Skill 的配置边界与安全删除（可比较运行包 `comparable_finals` 已归入 [`aw-materialize/evals/method-cases.json`](../../aw-materialize/evals/method-cases.json)）。
 
 | 场景 | 真实前提与可检查结果 |
 | --- | --- |
@@ -13,4 +13,4 @@
 
 所有 `workspace_valid` 用例由 `scripts/method-fixtures.test.mjs` materialize 后通过公开 `aw dev catalog status --json` 与逐插件 `aw dev plugin validate --json` 检查；snapshot 的预期为 absent。测试还实际执行隔离 remove，验证空 Catalog。fixture 中的 Git 操作只在测试临时目录执行，不访问远端。
 
-每个可写 case 明确列出 `allowedWorkspaceChanges` 与实际 artifact；只读 case 不授权写入。模型执行、独立 Oracle 审核与真实 Native qualification 均为 NOT_RUN。确定性 fixture 检查只证明输入可达和已检查的机械行为。
+每个可写 case 通过 `file-diff-scope`（`allowedPaths`）与产物检查明确写边界；只读 case 通过 `unchanged: true` 约束零写入。模型执行、独立 Oracle 审核与真实 Native qualification 均为 NOT_RUN。确定性 fixture 检查只证明输入可达和已检查的机械行为。

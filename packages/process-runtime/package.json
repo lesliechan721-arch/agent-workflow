@@ -1,0 +1,28 @@
+{
+  "name": "@lesliechan721/aw-process-runtime",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.json",
+    "build:dev": "tsc -p tsconfig.dev.json",
+    "test": "pnpm run build && node --test tests/*.test.mjs && node ../../scripts/test/run-vitest.mjs run --pool=forks --maxWorkers=1 --no-file-parallelism"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4"
+  },
+  "optionalDependencies": {
+    "@lesliechan721/aw-windows-job-win32-x64": "workspace:*",
+    "@lesliechan721/aw-windows-job-win32-arm64": "workspace:*"
+  }
+}

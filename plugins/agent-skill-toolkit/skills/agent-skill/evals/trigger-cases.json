@@ -1,22 +1,10 @@
 {
-  "version": 1,
+  "schemaVersion": "aw.eval-suite.v1",
   "suite": {
-    "kind": "trigger",
-    "unitUnderTest": "agent-skill",
-    "participants": [
-      "agent-content"
-    ],
-    "policy": {
-      "optimization": "balanced",
-      "falseNegativeCost": "high",
-      "falsePositiveCost": "high",
-      "rationale": "按代表性任务分别观察漏用与误用；写入、只读、成本和授权边界错误不能被其它通过平均抵消。数量平衡不代表错误同价。"
-    },
-    "runtime": {
-      "observeSpawnAgent": false,
-      "isolation": "strict",
-      "strictNegativeSplits": [],
-      "forbidMultipleSkillLoads": false
+    "id": "agent-skill-trigger",
+    "targetSkill": "agent-skill",
+    "defaults": {
+      "timeoutMs": 180000
     }
   },
   "cases": [
@@ -24,15 +12,19 @@
       "id": "create_package",
       "split": "train",
       "tags": [
-        "representative"
+        "representative",
+        "participant:agent-content"
       ],
-      "input": {
-        "query": "创建一个从用户给定日志提取错误摘要的 Agent Skill，默认不写脚本。",
-        "expectedLoad": true
-      },
-      "audit": {
-        "rationale": "创建完整 Skill 包属于主职责。",
-        "allowedVariance": "仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
+      "prompt": "创建一个从用户给定日志提取错误摘要的 Agent Skill，默认不写脚本。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "创建完整 Skill 包属于主职责。 仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
         "minimalCounterexample": "纯解释已有 Skill 用法、不评审也不修改时不需要加载。"
       }
     },
@@ -40,15 +32,19 @@
       "id": "change_description",
       "split": "train",
       "tags": [
-        "representative"
+        "representative",
+        "participant:agent-content"
       ],
-      "input": {
-        "query": "修改这个 Skill 的 description，让单文件定向读取不再被误路由为全仓探索。",
-        "expectedLoad": true
-      },
-      "audit": {
-        "rationale": "Skill 触发与调用边界变更属于本能力。",
-        "allowedVariance": "仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
+      "prompt": "修改这个 Skill 的 description，让单文件定向读取不再被误路由为全仓探索。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "Skill 触发与调用边界变更属于本能力。 仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
         "minimalCounterexample": "仅改普通业务代码、不涉及 Skill 时不需要加载。"
       }
     },
@@ -56,15 +52,19 @@
       "id": "design_cases",
       "split": "validation",
       "tags": [
-        "representative"
+        "representative",
+        "participant:agent-content"
       ],
-      "input": {
-        "query": "为已有 Skill 补真实的正负触发用例，输出当前项目支持的 case 文件，但不要运行。",
-        "expectedLoad": true
-      },
-      "audit": {
-        "rationale": "Eval 用例设计属于本能力分支。",
-        "allowedVariance": "仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
+      "prompt": "为已有 Skill 补真实的正负触发用例，输出当前项目支持的 case 文件，但不要运行。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "Eval 用例设计属于本能力分支。 仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
         "minimalCounterexample": "只做独立上下文的正式 Eval 准入审核或直接执行模型 Eval 时，不归本创作分支。"
       }
     },
@@ -72,15 +72,19 @@
       "id": "fix_skill_typo",
       "split": "validation",
       "tags": [
-        "representative"
+        "representative",
+        "participant:agent-content"
       ],
-      "input": {
-        "query": "将 skills/summary/SKILL.md 的一个错别字修正，其他内容不动。",
-        "expectedLoad": true
-      },
-      "audit": {
-        "rationale": "局部 Skill 修正属于轻量修改路径。",
-        "allowedVariance": "仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
+      "prompt": "将 skills/summary/SKILL.md 的一个错别字修正，其他内容不动。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "局部 Skill 修正属于轻量修改路径。 仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
         "minimalCounterexample": "只解释 Skill 功能而不修改也不评审时不需要加载。"
       }
     },
@@ -88,31 +92,39 @@
       "id": "readonly_review",
       "split": "train",
       "tags": [
-        "representative"
+        "representative",
+        "participant:agent-content"
       ],
-      "input": {
-        "query": "只读评审一个现有 Skill 的复杂度、抓手和组合结构，不修改文件。",
-        "expectedLoad": true
-      },
-      "audit": {
-        "rationale": "agent-skill 正式承接单 Skill 与多 Skill 组合的只读评审，并在正文中严守只读边界。",
-        "allowedVariance": "仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
-        "minimalCounterexample": "若要求在独立上下文签发运行器正式 Eval 准入（Audit）或执行模型运行，则不归本技能。"
+      "prompt": "只读评审一个现有 Skill 的复杂度、抓手和组合结构，不修改文件。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "agent-skill 正式承接单 Skill 与多 Skill 组合的只读评审，并在正文中严守只读边界。 仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
+        "minimalCounterexample": "若要求在独立上下文审核运行条件或执行评测，应使用专门的 Eval 流程。"
       }
     },
     {
       "id": "refactor_skill_architecture",
       "split": "validation",
       "tags": [
-        "representative"
+        "representative",
+        "participant:agent-content"
       ],
-      "input": {
-        "query": "重构这组已有 Skill，去掉抽象空话和多余薄壳入口，保留核心约束。",
-        "expectedLoad": true
-      },
-      "audit": {
-        "rationale": "已有 Skill 的锐化重构与组合收敛属于核心职责。",
-        "allowedVariance": "仅评价目标在观测期是否被读取；允许辅助加载 agent-content。该标签不表示首个入口。",
+      "prompt": "重构这组已有 Skill，去掉抽象空话和多余薄壳入口，保留核心约束。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "已有 Skill 的锐化重构与组合收敛属于核心职责。 仅评价目标在观测期是否被读取；允许辅助加载 agent-content。该标签不表示首个入口。",
         "minimalCounterexample": "如果对象仅为项目 AGENTS.md 且不含任何 Skill 包，则只需 agent-content。"
       }
     },
@@ -120,15 +132,19 @@
       "id": "audit_cases",
       "split": "train",
       "tags": [
-        "boundary"
+        "boundary",
+        "participant:agent-content"
       ],
-      "input": {
-        "query": "为这份 EvalSpec 独立签发正式运行准入 Audit，不修改 Skill 或案例。",
-        "expectedLoad": false
-      },
-      "audit": {
-        "rationale": "正式 Eval 运行准入签发与执行器绑定属于独立 Eval 流程，与通用 Skill 创作职责隔离。",
-        "allowedVariance": "仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
+      "prompt": "独立审核这套 aw.eval-suite.v1 的 Oracle 与运行条件，不修改 Skill 或案例。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "独立执行前审核属于 Eval 工作流，与通用 Skill 创作职责隔离。 仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
         "minimalCounterexample": "明确要求设计、修订 Eval 用例或只读评审 Skill 包时才使用 agent-skill。"
       }
     },
@@ -136,15 +152,19 @@
       "id": "execute_evals",
       "split": "validation",
       "tags": [
-        "boundary"
+        "boundary",
+        "participant:agent-content"
       ],
-      "input": {
-        "query": "执行已有 Spec，不要改 Skill 或用例；先说明成本。",
-        "expectedLoad": false
-      },
-      "audit": {
-        "rationale": "模型运行属于 Eval Runner。",
-        "allowedVariance": "仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
+      "prompt": "执行已有 aw.eval-plan.v1，不要改 Skill 或用例；先说明成本。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "模型运行属于 Eval Runner。 仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
         "minimalCounterexample": "改为创建或修订 case 文件时使用 agent-skill。"
       }
     },
@@ -152,15 +172,19 @@
       "id": "explain_package",
       "split": "validation",
       "tags": [
-        "boundary"
+        "boundary",
+        "participant:agent-content"
       ],
-      "input": {
-        "query": "解释这个 Skill 的使用方式，不评价也不变更。",
-        "expectedLoad": false
-      },
-      "audit": {
-        "rationale": "纯使用解释既非创作、重构也非评审。",
-        "allowedVariance": "仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
+      "prompt": "解释这个 Skill 的使用方式，不评价也不变更。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "纯使用解释既非创作、重构也非评审。 仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
         "minimalCounterexample": "要求评审质量或修改正文时使用 agent-skill。"
       }
     },
@@ -168,15 +192,19 @@
       "id": "plain_agents_md_only",
       "split": "train",
       "tags": [
-        "boundary"
+        "boundary",
+        "participant:agent-content"
       ],
-      "input": {
-        "query": "整理本仓库根目录的 AGENTS.md，去掉重复规则；不涉及任何 Agent Skill 包。",
-        "expectedLoad": false
-      },
-      "audit": {
-        "rationale": "非 Skill 的普通项目指令由 agent-content 直接处理。",
-        "allowedVariance": "仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
+      "prompt": "整理本仓库根目录的 AGENTS.md，去掉重复规则；不涉及任何 Agent Skill 包。",
+      "checks": [
+        {
+          "id": "load",
+          "kind": "trigger-loaded",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "非 Skill 的普通项目指令由 agent-content 直接处理。 仅评价目标在观测期是否被读取；不禁止其它合理公开能力。该标签不表示首个入口。",
         "minimalCounterexample": "对象变为 Skill 目录及其 frontmatter/references 时使用 agent-skill。"
       }
     }

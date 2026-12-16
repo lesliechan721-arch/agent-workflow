@@ -21,6 +21,11 @@ async function createRepo(): Promise<string> {
     'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
     'release/version-targets.json': '{}\n',
     'tsconfig.base.json': '{}\n',
+    'packages/process-runtime/package.json': '{}\n',
+    'packages/process-runtime/tsconfig.json': '{}\n',
+    'packages/process-runtime/tsconfig.dev.json': '{}\n',
+    'packages/process-runtime/src/index.ts': 'export const processValue = 1\n',
+    'packages/process-runtime/scripts/embed.mjs': 'export {}\n',
     'packages/agent-skill-eval/package.json': '{}\n',
     'packages/agent-skill-eval/tsconfig.json': '{}\n',
     'packages/agent-skill-eval/tsconfig.dev.json': '{}\n',
@@ -64,14 +69,20 @@ function createBuilders(repoRoot: string, builds: string[], generations: Map<str
       builds.push(`${target.id}:${cleaned ? 'clean' : 'incremental'}`);
       const generation = (generations.get(target.id) ?? 0) + 1;
       generations.set(target.id, generation);
-      if (target.id === 'agent-skill-eval') {
+      if (target.id === 'process-runtime') {
+        await write('packages/process-runtime/dist/index.js', `export const generation = ${generation}\n`);
+        await write('packages/process-runtime/dist/index.d.ts', 'export {}\n');
+      } else if (target.id === 'agent-skill-eval') {
+        await write('packages/agent-skill-eval/dist/process-runtime/index.js', 'export {}\n');
         await write('packages/agent-skill-eval/dist/index.js', `export const generation = ${generation}\n`);
         await write('packages/agent-skill-eval/dist/bin.js', 'export {}\n');
         await write('packages/agent-skill-eval/dist/schemas/digests.json', '{}\n');
       } else if (target.id === 'plugin-core') {
+        await write('packages/plugin-core/dist/skill-digest.js', 'export {}\n');
         await write('packages/plugin-core/dist/index.js', `export const generation = ${generation}\n`);
         await write('packages/plugin-core/dist/generated/schema-validators.cjs', `module.exports = { generation: ${generation} };\n`);
       } else if (target.id === 'cli-typescript') {
+        await write('packages/cli/dist/process-runtime/index.js', 'export {}\n');
         await write('packages/cli/dist/index.js', `export const generation = ${generation}\n`);
         await write('packages/cli/dist/scripts/bundle-plugins.js', 'export {}\n');
       } else {
@@ -94,7 +105,7 @@ afterEach(async () => {
 });
 
 describe('development build cache', () => {
-  it('builds four independent targets once and reuses every warm target', async () => {
+  it('builds five targets once and reuses every warm target', async () => {
     const repoRoot = await createRepo();
     const builds: string[] = [];
     const builders = createBuilders(repoRoot, builds, new Map());
@@ -113,6 +124,19 @@ describe('development build cache', () => {
       })),
     });
     expect(builds).toEqual(devBuildCacheContract.targets.map((target) => `${target.id}:clean`));
+  });
+
+  it.each([
+    ['process-runtime/src/index.ts', ['process-runtime', 'agent-skill-eval', 'cli-typescript', 'plugin-bundle']],
+    ['process-runtime/scripts/embed.mjs', ['agent-skill-eval', 'cli-typescript', 'plugin-bundle']],
+    ['plugin-core/src/index.ts', ['plugin-core', 'agent-skill-eval', 'cli-typescript', 'plugin-bundle']],
+  ] as const)('refreshes both consumers when %s changes', async (file, affected) => {
+    const repoRoot = await createRepo();
+    const builders = createBuilders(repoRoot, [], new Map());
+    await buildDevWithCache(repoRoot, { builders });
+    await fs.appendFile(path.join(repoRoot, 'packages', file), 'export const other = 2\n');
+    const { targets } = await buildDevWithCache(repoRoot, { builders });
+    expect(targets.filter(({ reused }) => !reused).map(({ target }) => target)).toEqual(affected);
   });
 
   it('invalidates the CLI TypeScript target when only a shipped guide changes', async () => {
@@ -179,7 +203,7 @@ describe('development build cache', () => {
     ));
   });
 
-  it('invalidates CLI and bundle when upstream public output identity changes', async () => {
+  it('reuses CLI TypeScript when only Eval output changes', async () => {
     const repoRoot = await createRepo();
     const builds: string[] = [];
     const generations = new Map<string, number>();
@@ -194,14 +218,14 @@ describe('development build cache', () => {
     const result = await buildDevWithCache(repoRoot, { builders });
 
     expect(result.targets.map(({ target, reused }) => ({ target, reused }))).toEqual([
-      { target: 'agent-skill-eval', reused: false },
+      { target: 'process-runtime', reused: true },
       { target: 'plugin-core', reused: true },
-      { target: 'cli-typescript', reused: false },
+      { target: 'agent-skill-eval', reused: false },
+      { target: 'cli-typescript', reused: true },
       { target: 'plugin-bundle', reused: false },
     ]);
     expect(builds).toEqual([
       'agent-skill-eval:incremental',
-      'cli-typescript:incremental',
       'plugin-bundle:incremental',
     ]);
   });
@@ -268,7 +292,11 @@ describe('development build cache', () => {
     await damage(repoRoot);
 
     const result = await buildDevWithCache(repoRoot, { builders });
-    expect(result.targets.find((target) => target.target === 'agent-skill-eval')?.reused).toBe(true);
+    expect(result.targets.find((target) => target.target === 'process-runtime')?.reused).toBe(true);
+    expect(result.targets.find((target) => target.target === 'agent-skill-eval')).toMatchObject({
+      reused: false,
+      cleaned: false,
+    });
     expect(result.targets.find((target) => target.target === 'plugin-core')).toMatchObject({
       reused: false,
       cleaned: true,

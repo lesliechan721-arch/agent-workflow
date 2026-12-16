@@ -6,7 +6,6 @@ import type { CatalogGenerationSyncResult, ConfigApplyResult, CommandProducerRes
 import type { CatalogStoreStatusResult, CatalogStorePruneResult } from '../commands/catalog-store.js';
 import type { ReviewInspectionReceipt } from '../commands/review-inspection.js';
 import type { ReviewPreparationV1 } from '../commands/review-preparation.js';
-import type { PrepareSkillEvalReceipt } from '../commands/skill-eval.js';
 import type { CatalogStatusReceipt } from '../commands/catalog-status.js';
 import type { CatalogPublishPlanReceipt, CatalogPublishApplyReceipt } from '../commands/catalog-publish.js';
 import type { CatalogDevActivateReceipt, CatalogDevStatusReceipt, CatalogDevDeactivateReceipt } from '../commands/catalog-dev-source.js';
@@ -175,7 +174,7 @@ function requirementsObservations(value: RecordValue): RecordValue { return { ..
 const writeCommands = new Set(['source.add', 'source.update', 'source.remove', 'source.sync', 'cache.prune', 'target.set', 'target.exclude', 'target.include',
   'plugin.config.set', 'plugin.config.unset', 'plugin.config.reset', 'plugin.config.apply', 'command.package.sync', 'command.package.remove',
   'dev.source.activate', 'dev.source.deactivate', 'dev.plugin.create', 'dev.plugin.remove', 'dev.plugin.build', 'dev.skill.create', 'dev.skill.export', 'dev.catalog.create', 'dev.catalog.version',
-  'dev.catalog.build', 'dev.catalog.publish.plan', 'dev.catalog.publish.apply', 'dev.review.prepare', 'dev.eval.prepare', 'dev.plugin.requirements']);
+  'dev.catalog.build', 'dev.catalog.publish.plan', 'dev.catalog.publish.apply', 'dev.review.prepare', 'dev.plugin.requirements']);
 export function isPublicWrite(command: string): boolean { return writeCommands.has(command); }
 
 function projectData(command: ProjectedCommandId, r: RecordValue, diagnostics: Diagnostic[]): RecordValue {
@@ -291,17 +290,6 @@ function projectData(command: ProjectedCommandId, r: RecordValue, diagnostics: D
       mapField(data, 'target', (entry) => pick(entry, ['kind', 'path']));
       mapField(data, 'snapshot', (entry) => pick(entry, ['path', 'state']));
       mapField(data, 'skills', reviewSkills); mapField(data, 'issues', issue);
-      return data;
-    }
-    case 'dev.eval.prepare': return pick(r as unknown as PrepareSkillEvalReceipt, ['suite', 'profile', 'platform', 'specPath', 'targetDigest', 'corpusDigest', 'sourceBindingPath', 'workspacePath']);
-    case 'dev.eval.check': {
-      const data = pick(r, ['providers', 'codex', 'credentials', 'permission', 'keychain', 'processManagement', 'cleanup']);
-      mapField(data, 'codex', (entry) => ({ ...pick(entry, ['requestedExecutable', 'resolvedExecutable']), runtimeConfig: pick(record(entry.runtimeConfig), ['model', 'modelProvider', 'credentialSource']) }));
-      mapField(data, 'credentials', (entry) => pick(entry, ['name', 'present']));
-      mapField(data, 'permission', (entry) => pick(entry, ['profile', 'status']));
-      mapField(data, 'keychain', (entry) => pick(entry, ['platform', 'status']));
-      mapField(data, 'processManagement', (entry) => pick(entry, ['managedAvailable', 'unmanagedAvailable', 'defaultMode']));
-      mapField(data, 'cleanup', (entry) => pick(entry, ['platform', 'supported', 'mechanism']));
       return data;
     }
     case 'dev.skill.export': {
@@ -470,7 +458,7 @@ function confirmationFor(command: string, r: RecordValue, yes: boolean, supplied
       message: source ? 'Change the selected Catalog source and its references.' : 'Change the selected shared output.',
       subject: source ? { sourceId } : { pluginId, scope: 'user' }, impact: 'unknown' }] };
   }
-  const ordinary = new Set(['source.add', 'target.set', 'target.exclude', 'target.include', 'dev.plugin.create', 'dev.skill.create', 'dev.plugin.build', 'dev.skill.export', 'dev.catalog.create', 'dev.catalog.version', 'dev.catalog.build', 'dev.catalog.publish.plan', 'dev.review.prepare', 'dev.eval.prepare', 'dev.plugin.requirements']);
+  const ordinary = new Set(['source.add', 'target.set', 'target.exclude', 'target.include', 'dev.plugin.create', 'dev.skill.create', 'dev.plugin.build', 'dev.skill.export', 'dev.catalog.create', 'dev.catalog.version', 'dev.catalog.build', 'dev.catalog.publish.plan', 'dev.review.prepare', 'dev.plugin.requirements']);
   if (ordinary.has(command) || command.startsWith('plugin.config.') && (!r.apply || record(r.apply).state === 'skipped')) return { required: false, provided: yes, effects: [] };
   // The handler owns prepared impact evidence. Absence is not evidence of no effects.
   return null;

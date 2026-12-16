@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { assertPublicPackageVersions, captureCommand } from './release/common.mjs'
 import { createHash } from 'node:crypto'
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises'
 import path from 'node:path'
@@ -8,44 +9,29 @@ import { compareStrictSemVer, parseStrictSemVer } from '../packages/cli/authorin
 
 const scriptPath = fileURLToPath(import.meta.url)
 const repositoryRoot = path.resolve(path.dirname(scriptPath), '..')
-const canonicalSchemas = [
-  { name: 'eval-spec', version: 1 },
-  { name: 'eval-audit', version: 1 },
-  { name: 'eval-result', version: 2 },
-]
 const runnerSkillFiles = new Set([
   'README.md',
   'SKILL.md',
   'aw-plugin-requirements.json',
   'agents/openai.yaml',
-  'assets/eval-audit-template.json',
   'references/audit-and-triage.md',
-  'references/aw-eval-profile.md',
+  'references/suite-and-plan.md',
   'references/execution-and-safety.md',
 ])
-const runnerSkillDirectories = new Set(['agents', 'assets', 'references'])
-const allowedRunnerResourceReferences = new Set([
-  'assets/eval-audit-template.json',
+const runnerSkillDirectories = new Set(['agents', 'references'])
+// Prose may name a command without providing a runnable example.
+const inlineReferences = new Set([
+  'aw command run', 'aw dev eval materialize', 'aw-skill-eval cases validate', 'aw-skill-eval run',
+  'aw-skill-eval regrade', 'aw-skill-eval regrade <runDir>', 'aw-skill-eval report --html',
 ])
-const allowedAwCommands = [
-  /^aw dev eval prepare --help$/u,
-  /^aw dev eval prepare <plugin> <skill> --suite <suite> --profile <profile> --output <new-spec-directory> --json$/u,
-  /^aw dev eval check --json$/u,
-]
+const allowedAwCommands = [/^aw dev eval materialize --help$/u]
 const allowedEvalCommands = [
-  /^aw-skill-eval cases validate <cases\.json>(?: (?:--strict|\[--strict\]))?$/u,
-  /^aw-skill-eval cases validate <cases>(?: (?:--strict|\[--strict\]))?$/u,
-  /^aw-skill-eval spec validate <spec\.json>$/u,
-  /^aw-skill-eval spec validate <spec>$/u,
-  /^aw-skill-eval audit validate <audit\.json> --spec <spec\.json>$/u,
-  /^aw-skill-eval audit validate <audit> --spec <spec>$/u,
-  /^aw-skill-eval run <spec\.json> --audit <audit\.json>$/u,
-  /^aw-skill-eval run <spec> --audit <audit>$/u,
-  /^aw-skill-eval result validate <result\.json> --spec <spec\.json> --audit <audit\.json>$/u,
-  /^aw-skill-eval result validate <result> --spec <spec> --audit <audit>$/u,
-  /^aw-skill-eval inspect-result <result\.json> --spec <spec\.json> --audit <audit\.json>$/u,
-  /^aw-skill-eval inspect-result <result> --spec <spec> --audit <audit>$/u,
+  /^aw-skill-eval cases validate <suite\.json\.\.\.> --json$/u,
+  /^aw-skill-eval drivers inspect(?: \[driver\[\/preset\]:model\])? --json$/u,
   /^aw-skill-eval doctor --json$/u,
+  /^aw-skill-eval run --plan <plan\.json> --out <new-run-dir>(?: \[--strict-isolation\])?(?: \[--grade-id <id>\])?(?: \[--judge <driver\[\/preset\]:model>\])?(?: \[--html <report\.html>\])? --json$/u,
+  /^aw-skill-eval regrade <run-dir>(?: \[--suite <updated\.json>\.\.\.\])?(?: \[--grade-id <id>\])?(?: \[--judge <driver\[\/preset\]:model>\])?(?: \[--allow-partial\])?(?: \[--html <report\.html>\])?(?: \[--compare-grade <base-id>\])? --json$/u,
+  /^aw-skill-eval report <run-dir>(?: \[--grade <id>\])?(?: \[--compare-grade <base-id>\])? --html <report\.html> --json$/u,
 ]
 
 function fail(message) {
@@ -153,6 +139,9 @@ function markdownCommandCandidates(markdown) {
     const opening = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/u)
     if (opening && (opening[1][0] === '~' || !opening[2].includes('`'))) {
       const language = opening[2].trim().split(/\s+/u, 1)[0]?.toLowerCase() ?? ''
+      if (/^(?:[cm]?js|javascript|typescript|ts|python|py|node|deno|ruby|go)$/u.test(language)) {
+        fail('Runner references must not contain embedded executable code.')
+      }
       fence = {
         marker: opening[1][0],
         length: opening[1].length,
@@ -168,7 +157,7 @@ function markdownCommandCandidates(markdown) {
     }
 
     for (const match of line.matchAll(/(`+)([^`\n]*?)\1/gu)) {
-      if (looksLikeInlineShellCommand(match[2])) candidates.push(match[2])
+      if (!inlineReferences.has(match[2]) && looksLikeInlineShellCommand(match[2])) candidates.push(match[2])
     }
   }
   return candidates.map((candidate) => candidate
@@ -185,9 +174,9 @@ function shellCommandSegments(candidate) {
 }
 
 export function assertRunnerCommands(markdown, file = 'SKILL.md') {
+  if (/["']\$schema["']\s*:/u.test(markdown)) fail(`Runner final ${file} contains an embedded schema.`)
   for (const candidate of markdownCommandCandidates(markdown)) {
     for (const command of shellCommandSegments(candidate)) {
-      if (allowedRunnerResourceReferences.has(command)) continue
       const executable = command.split(/\s+/u, 1)[0]
       if (executable === 'aw') {
         if (!allowedAwCommands.some((pattern) => pattern.test(command))) {
@@ -217,7 +206,7 @@ export async function assertRunnerSkillBundle(skillRoot) {
   const canonicalRoot = await realpath(skillRoot).catch((error) => {
     fail(`Runner final Skill root is unavailable: ${error.message}`)
   })
-  const rootInfo = await lstat(canonicalRoot)
+  const rootInfo = await lstat(skillRoot)
   if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) {
     fail('Runner final Skill root must be a regular directory.')
   }
@@ -230,6 +219,9 @@ export async function assertRunnerSkillBundle(skillRoot) {
   )
   const entries = await collectBundleFiles(canonicalRoot)
 
+  for (const file of runnerSkillFiles) {
+    if (!entries.includes(file)) fail('Runner final Skill is missing ' + file)
+  }
   for (const entry of entries) {
     const extension = path.extname(entry).toLowerCase()
     if (extension === '.md') {
@@ -239,6 +231,12 @@ export async function assertRunnerSkillBundle(skillRoot) {
       assertRunnerCommands(markdown, entry)
     } else if (extension === '.json') {
       const value = JSON.parse(await readFile(path.join(canonicalRoot, entry), 'utf8'))
+      const capabilities = value.requiredCapabilities
+      if (!Array.isArray(capabilities) || !capabilities.includes('aw.skill-eval.v4')
+        || !capabilities.includes('aw.cli-output.v2')
+        || capabilities.some((id) => id.startsWith('aw.skill-eval.') && id !== 'aw.skill-eval.v4')) {
+        fail('Runner requires aw.skill-eval.v4 and aw.cli-output.v2.')
+      }
       if (containsSchemaMarker(value)) {
         fail(`Runner final Skill contains a machine schema marker: ${entry}`)
       }
@@ -288,16 +286,32 @@ export async function verifyEvalRuntimeOwner() {
   }
   const evalApi = await import(pathToFileURL(evalApiPath).href)
 
-  const schemas = []
-  for (const { name, version } of canonicalSchemas) {
-    const canonical = await evalApi.getSchema(name)
-    if (canonical?.properties?.version?.const !== version) {
-      fail(`${name} canonical version must be ${version}.`)
-    }
-    const digest = await evalApi.getSchemaDigest(name)
-    if (!/^sha256:[0-9a-f]{64}$/u.test(digest)) fail(`${name} canonical schema digest is unreadable.`)
-    if (digest !== sha256(JSON.stringify(canonical))) fail(`${name} canonical schema digest does not match its bytes.`)
-    schemas.push({ name, version, digest })
+  await assertPublicPackageVersions(repositoryRoot)
+  const cliRoot = path.join(repositoryRoot, 'packages/cli')
+  const cli = JSON.parse(await readFile(path.join(cliRoot, 'package.json'), 'utf8'))
+  if (cli.devDependencies?.[packageJson.name]) fail('AW must be independent of Eval.')
+  const { IMPLEMENTED_AW_CAPABILITIES } = await import('../packages/cli/dist/src/commands/aw-capabilities.js')
+  const { stdout } = await captureCommand(process.execPath, [path.join(cliRoot, 'dist/index.js'), 'dev', 'eval', '--help', '--json'])
+  const help = JSON.parse(stdout)
+  if (!IMPLEMENTED_AW_CAPABILITIES.includes('aw.skill-eval.v4') || help.status !== 'success'
+    || help.data.commands.length !== 1 || help.data.commands[0].command !== 'dev.eval.materialize') {
+    fail('AW must expose aw.skill-eval.v4 through aw dev eval materialize.')
+  }
+  const evalHelp = await captureCommand(process.execPath, [path.join(evalRoot, 'dist/bin.js'), '--help'])
+  const commands = JSON.parse(evalHelp.stdout).commands
+  const expected = ['cases validate', 'drivers inspect', 'doctor', 'run', 'regrade', 'report']
+  if (commands.length !== expected.length || expected.some((name) =>
+    !commands.some((entry) => entry === name || entry.startsWith(name + ' ')))) fail('Unexpected Eval command surface.')
+  for (const name of ['loadSuites', 'runPlan', 'regrade', 'renderHtmlReport']) {
+    if (typeof evalApi[name] !== 'function') fail('Missing Eval owner export ' + name)
+  }
+
+  const schema = 'judge-output.schema.json'
+  const digest = sha256(await readFile(path.join(evalRoot, 'schemas', schema)))
+  const schemaRoot = path.join(evalRoot, 'dist/schemas')
+  const digests = JSON.parse(await readFile(path.join(schemaRoot, 'digests.json'), 'utf8'))
+  if (digests['judge-output'] !== digest || sha256(await readFile(path.join(schemaRoot, schema))) !== digest) {
+    fail('Bundled judge output schema digest does not match its source.')
   }
 
   const closureValidator = await import(pathToFileURL(closureValidatorPath).href)
@@ -331,7 +345,9 @@ export async function verifyEvalRuntimeOwner() {
       package: packageJson.name,
       version: packageJson.version,
     },
-    schemas,
+    schemas: [{ name: 'judge-output', digest }],
+    capability: 'aw.skill-eval.v4',
+    commands,
     runnerBundles,
     cleanTarballBins: {
       coveredBy: 'packages/cli/tests/smoke/pack-smoke.test.ts',

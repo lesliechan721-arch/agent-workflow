@@ -103,15 +103,15 @@ async function contractOf(f) { return JSON.parse(await readFile(path.join(f.outp
 // Protect the published case parser and registered suites.
 test('published cases preserve registered suite IDs and reject unknown input contracts', async () => {
   for (const doc of [executors, joint, guideOnly]) {
-    assert.equal(doc.suite.kind, 'codex-workflow');
-    assert.equal(doc.suite.unitUnderTest, 'spawn-subagent');
+    assert.equal(doc.regression.kind, 'workflow');
+    assert.equal(doc.regression.unitUnderTest, 'spawn-subagent');
     const ids = new Set();
     for (const item of doc.cases) { assert.equal(ids.has(item.id), false); ids.add(item.id); assert.ok(Object.keys(parseRoleBoundaryCase(item).criteria).length > 0); }
   }
   assert.deepEqual([...joint.cases, ...guideOnly.cases].map(({ id }) => id).sort(), Array.from({ length: 18 }, (_, index) => `J${String(index + 1).padStart(2, '0')}`));
   assert.equal(executors.cases.length, 8);
-  const manifest = await load('manifest.json');
-  for (const id of ['joint-workflow', 'joint-guide-only', 'executor-instructions', 'routing', 'lifecycle', 'lifecycle-timeout', 'coordinator-behavior', 'trigger']) assert.ok(manifest.suites.some((suite) => suite.id === id));
+  const { groups } = await load('regressions.json');
+  for (const id of ['joint-workflow', 'joint-guide-only', 'executor-instructions', 'routing', 'lifecycle', 'lifecycle-timeout', 'coordinator-behavior', 'trigger']) assert.ok(groups.some((suite) => suite.id === id));
   const unknown = structuredClone(selected); unknown.input.workerKey = 'advisor';
   assert.throws(() => parseRoleBoundaryCase(unknown), /unknown field/u);
   unknown.input = structuredClone(selected.input); unknown.input.executionConditions.unobservedPermission = true;

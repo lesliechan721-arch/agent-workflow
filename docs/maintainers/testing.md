@@ -47,10 +47,10 @@
 | `pnpm test:dist:dev` | 使用弱目标缓存执行开发 build，再运行与 `test:dist` 相同的 dist contract 和 CLI build smoke；不替代 release 验证 |
 | `pnpm test:smoke` | 通过 `vitest.smoke.config.ts` 运行完整 smoke suite（无 `--project smoke`） |
 | `pnpm test:smoke:build` | 等价于 `pnpm test:dist`（会先原地重跑 `pnpm build` / `clean-dist`，不可与读 `packages/cli/dist/` 并发）；已有新鲜构建时改用 `pnpm --filter @lesliechan721/aw test:smoke:build` 仅跑 build smoke，校验正式 build 产物并证明官方入口使用 `--strict-requirements` 语义 |
-| `pnpm test:smoke:pack:cli` | 校验 CLI tarball 内容，并在只暴露 tarball 已声明依赖的隔离视图中运行 bin 和关键 ESM import |
+| `pnpm test:smoke:pack:cli` | 校验五包 tarball 内容与 6 项内部依赖绑定，并在只暴露已声明依赖的隔离视图中分别验证 `aw` 与 `agent-skill-eval` 独立安装、bin 及关键 ESM import |
 | `pnpm test:smoke:authoring:external` | 从同一版本候选工具包在全新 Workspace v1 执行 `dev catalog create → dev plugin create/validate/test/build → dev catalog build/validate → source add --path → source sync → target set generic → plugin install source/plugin --scope project`，并验证隔离 homes 内的 receipt、项目安装结果及独立 User 声明读取 |
 | `pnpm test:smoke:publish:catalog` | 使用本地 bare remote 校验 catalog staging、Git publish、fetch 和 Git provider 消费 |
-| `pnpm test:smoke:publish:release` | 构造 prepared descriptor 并调用 publisher，校验 `两个 Windows 平台包 → Eval → Core → CLI → CLI 完成 tag → Catalog`、显式轴和不确定远端失败 |
+| `pnpm test:smoke:publish:release` | 构造 prepared descriptor 并调用 publisher，校验 `两个 Windows 平台包 → Core → Eval → CLI → CLI 完成 tag → Catalog`、显式轴和不确定远端失败 |
 | `pnpm test:release:automation` | 在已有正式 build 后验证精确 source tag、临时 bare remote、artifact 恢复与真实 smoke harness 边界；不访问官方发布目标 |
 | `pnpm test:smoke:fetch` | 通过本地 bare Git remote 校验 publish、fetch 和 Git provider 消费；复用 publish catalog smoke |
 | `pnpm test:smoke:plugin-scripts` | 校验真实插件脚本 staging、依赖闭包和 bundle 布局 |
@@ -77,7 +77,7 @@ Harness 的确定性测试可以使用 fake executable，但 fake 只验证 runn
 
 Native performance qualification 必须通过 `CODEX_QUALIFICATION_VERSION` 选择 `0.151.0` 或 `0.153.0`，并通过 `CODEX_QUALIFICATION_CLI` 提供本机已有的精确 binary。runner 不自动下载。每个 sample 使用新的临时 home、项目和 local marketplace。两个版本都验证 marketplace-scoped JSON list；`0.153.0` 还要求该 local list 在阻断 proxy 时成功。代表性 local native install 的五次同机中位数必须低于 15 秒（`<15000ms`）。binary 缺失或版本不精确时必须报告未运行或失败，不能用 fake harness 代替。
 
-Windows 工具的确定性测试使用显式 reader context、隔离的包依赖目录和真实临时目录，验证协议与平台选择、从 Eval 自身依赖解析、文件缺失、optional dependency 缺失恢复提示，以及 required 失败不启动消费者。通用包 tarball 检查无 EXE、精确版本依赖及平台包 os/cpu metadata。候选安装 smoke 验证实际 helper 可解析和调用；npm 安装退出 0 不能代替 optional dependency 完整性检查。
+Windows 工具的确定性测试使用显式 reader context、隔离的包依赖目录和真实临时目录，验证协议与平台选择、从各自消费包（CLI / Eval）自身依赖解析、文件缺失、optional dependency 缺失恢复提示，以及 required 失败不启动消费者。通用包 tarball 检查无 EXE、精确版本依赖及平台包 os/cpu metadata。候选安装 smoke 验证实际 helper 可解析和调用；npm 安装退出 0 不能代替 optional dependency 完整性检查。
 
 Windows Job 显式生产资格使用 `pnpm native:windows-job:prepare` 构建当前 CLI 版本的两架构候选，`pnpm native:windows-job:reproduce` 按固定 Go 版本、固定环境和隔离 Go cache 重建，逐字节比较。真实 x64/arm64 runner 从本次 candidate 解包适用平台包，运行 `pnpm qualification:windows-job` 及 source-candidate 原生插件测试。timeout、AbortSignal、forced helper exit、ACL、Job 分配、进程身份和后代回收均须通过对应真实入口；交叉编译、合成 fixture 或 fake 不能关闭 Windows 资格缺口。平台包随本次 CLI 产品统一发布，没有消费者文本锁或独立发布验证。
 
@@ -101,7 +101,7 @@ Windows Job 显式生产资格使用 `pnpm native:windows-job:prepare` 构建当
 - **分片覆盖要求**：非法分片参数在准备插件前拒绝。所有分片合并才是完整覆盖，单片可能没有分配到小插件的文件。先以完整入口集合排序分片，再按目标平台无关声明划分批次；同一文件的各目标平台和后端永远在同一片。 各批次保留分片与分类前的测试入口依赖闭包（`--test-file` / `--exclude-test-file` 同样保留筛选前全量测试入口的依赖闭包，仅缩窄实际执行文件），只执行当批文件，以免丢失其他入口引入的动态复用测试资源。CI 专用 `--test-shard-profile windows-ci` 的适用范围、映射和更新规则见 [CI 插件分片](ci.md#222-windows-插件测试三路分片node-file-shard)。
 - **命令包测试**：Node 测试可经 `command.sourceDir` 中的模块使用声明所需的 AW reader，测试 runner 在隔离 bundle 中注入这些模块。测试已安装的运行配置时，用独立的命令包 revision fixture 提供快照与归属记录。
 - **Native Mode 与 Context 准备**：
-  `plugin:test` 的 `--native-mode` 为 `fixture|installed|source-candidate`，默认 `fixture`。Windows fixture 和 source-candidate 必须显式传 `--native-context <JSON>`；`installed` 使用 Eval 的正常已安装依赖解析。测试入口不从 PATH、旧 AW cache 或仓库 EXE 自动发现工具，也不构建或下载。维护者使用 `node native-tools/windows-job/test-environment.mjs --candidate <directory> --context-file <file>` 从本次候选生成 context；此输入只服务测试，不构成生产路径覆盖能力。普通 build/test 不要求 Go 或真实 EXE。
+  `plugin:test` 的 `--native-mode` 为 `fixture|installed|source-candidate`，默认 `fixture`。Windows fixture 和 source-candidate 必须显式传 `--native-context <JSON>`；`installed` 使用消费包（CLI / Eval）自身的正常已安装依赖解析。测试入口不从 PATH、旧 AW cache 或仓库 EXE 自动发现工具，也不构建或下载。维护者使用 `node native-tools/windows-job/test-environment.mjs --candidate <directory> --context-file <file>` 从本次候选生成 context；此输入只服务测试，不构成生产路径覆盖能力。普通 build/test 不要求 Go 或真实 EXE。
 - **插件专属原生验证边界**：具体插件专属的会话恢复、TTL 扫描、Windows 原子 JSON 以及长时资格等底层验证分工，由所属插件维护入口负责（参见 [Agent Subagent 运行时验证](../../plugins/agent-subagent/docs/runtime.md#插件专属测试与-windows-原生验证边界)）。
 
 ## Fixture and Assertion Rules
@@ -114,8 +114,8 @@ Windows Job 显式生产资格使用 `pnpm native:windows-job:prepare` 构建当
 - Offline cleanup 测试验证 source 缺失时仍能删除可证明属于 AW 的输出，且两种 scope 的普通清理都不改 Intent、偏好或配置。`cleanup --force` 测试还必须证明它只删除专属目标、保留 foreign/shared 内容，并报告 dependent 的 partial 风险。普通 remove 的停用分支测试验证健康 Active 缺席门禁、单 scope 强配置提交、默认保留设置和残留可重试。
 - Platform tests 断言 MCP、apps、hooks、permissions、roles、instructions、Skill 和 command 的最终平台输出，不建立独立安装健康数据库。
 - JSON 测试同时断言 schema、单一 stdout 对象、stderr 诊断边界和退出码。
-- Eval case 声明 `workspace_valid: true` 时，contract test 必须 materialize `workspace_files`，通过公开 `aw dev catalog status --json` 验证 marker、metadata、inventory、依赖图和 snapshot evidence，并对预期有效插件运行 `aw dev plugin validate --json`。Prose 标记不能代替该 fixture validation。
-- Conversation Eval 的 `environment.pathPrepend` 只能引用相对 suite/case Eval 根的已存在 fixture。Runner 测试必须证明路径不能逃逸或包含符号链接、只有已声明 fixture 被复制和设为 executable，且 PATH 不引用仓库私有 CLI。确定性 contract test 不运行模型 Eval，也不审核 Oracle。
+- Eval 用例声明 `workspace_valid` 标签（如 `aw-development-toolkit` 的方法用例）时，contract test 必须物化工作区文件，通过公开 `aw dev catalog status --json` 验证 marker、metadata、inventory、依赖图和 snapshot evidence，并对预期有效插件运行 `aw dev plugin validate --json`。Prose 标记不能代替该 fixture validation。
+- Eval 套件的 `workspace.pathPrepend` 只能引用相对套件目录的已存在无符号链接 fixture。Runner 测试必须证明路径不能逃逸或包含符号链接、只有已声明 fixture 被冻结复制和恢复至 `PATH` 前端，且不引用仓库私有 CLI。确定性 contract test 不运行模型 Eval，也不替代独立 Oracle 审核。
 - 大体积边界（如多 MiB 输出、超限警告或截断路径）优先以轻量动态生成/渲染脚本构造，避免向临时 Git 仓库或静态夹具写入多 MiB 文件；`packages/cli/vitest.config.ts` 已在顶层校准 `slowTestThreshold: 2_000`（取代默认 300ms 噪点），本地单测耗时若已达超时预算较高占比（如 >25%）或触发慢用例标黄，须警惕 2 核 Linux CI 放大超时并先收瘦夹具。
 - 跨 OS 路径测试必须遵守 [编码约定 — Cross-OS Path Handling](coding-conventions.md#cross-os-path-handling)：纯路径 helper 单测同时覆盖 `path.posix` 与 `path.win32`（含跨盘、UNC、`..foo` 合法兄弟名与盘符边界）；涉及原始未折叠 `..` 与 `symlink` 组合的真实 FS 用例按 `process.platform === 'win32'` 分别断言宿主 OS 语义，且跨 OS FS 内核行为仍须以目标平台真实 CI runner 为最终证据。
 - 编写独立临时 CLI/Catalog 探针脚本时，优先复用 `packages/cli/tests/helpers/catalog-source-fixture.ts`（`createCatalogSnapshotFixture`）或通过 `aw dev catalog create` / `aw dev plugin create` 起步，并遵守 4 条 Catalog Workspace 硬约束：
@@ -164,7 +164,7 @@ Skill 和 prompt 的确定性测试只保留结构、模板、平台元数据、
 | 官方插件（`plugins/*`）Skill、脚本、manifest 或 Eval 改动 | Plugin test + Static checks + Contract/Qualification | `pnpm plugin:test <plugin>`、`pnpm check:static`（需物化运行包或单包静态包检查时，先 `pnpm build:ensure` 再用 `pnpm -s aw dev review prepare` 与 `node plugins/agent-skill-toolkit/tooling/src/check-skill.mjs`）；涉及 `pnpm build` 后公共投影/官方 Catalog 闭环时补跑 `node scripts/qualification/shipped-catalog-user.mjs`；涉及 `agent-subagent` / `agent-advisor` / `agent-explore` 角色边界或外部执行文档投影时补跑 `pnpm eval:role-boundary:verify`（完整交付留证入口见仓库技能 `verify-agent-workflows`） |
 | 插件作者合同 | Dist contract + Integration + Plugin test | `pnpm test:dist`（已有新鲜构建可用 `pnpm test:dist:contracts`，覆盖 `tests/integration/authoring-tools*.test.ts`）、`pnpm test:integration`、`pnpm plugin:test <plugin>` 和专用作者工作流要求的验证 |
 | Catalog 作者与 Publisher 合同 | Plugin test + Smoke | `pnpm plugin:test aw-development-toolkit`、Catalog build/publish smoke 和 [外部 Catalog 参考合同](../reference/catalog.md)要求的隔离验证；CLI 删除行为由 integration 覆盖 |
-| Eval schema、fixture environment 或 conversation runner | Unit + Plugin test | 定向 Eval contract/runner unit、`workspace_valid` fixture validation 和相关 `pnpm plugin:test`；不运行昂贵 model Eval |
+| Eval 套件/计划 schema、物化消融、驱动回放或评判/重评引擎 | Unit + Integration + Dist contract + Plugin test | `packages/agent-skill-eval` unit/dist contract、CLI `dev eval materialize` integration、`pnpm eval:runtime-owner:verify` 与相关 `pnpm plugin:test`；不运行昂贵 model Eval |
 | 第三方作者公开闭环与 tarball dependency closure | Smoke | `pnpm test:smoke:authoring:external`；它不得通过 monorepo cwd、`NODE_PATH` 或 workspace symlink 取得依赖 |
 | Build、bundle、staging、Git publisher 或 tarball | Smoke | 对应 build、plugin-scripts、catalog stage/publish 或 CLI pack smoke |
 | 公开 JSON 或 schema | Unit + Integration | 对应 schema 测试、CLI JSON harness，并同步架构和消费者文档 |
@@ -182,9 +182,9 @@ Skill 和 prompt 的确定性测试只保留结构、模板、平台元数据、
 
 Pack smoke 通过 release snapshot 复用匹配的前置构建，同一文件内共享三产品 tarball；它不主动污染 `dist` 来强制重建。陈旧产物清理由 build cache unit 通过真实构建启动 helper 和隔离输出验证。外部安装继续在新 prefix 中真实执行 npm install；CI 只缓存下载数据，并保留 npm timing 和缓存命中诊断。
 
-`pnpm build:dev` 只用于本地开发。它按 Eval、Core、CLI TypeScript 和 plugin bundle 分别计算生产输入与输出 identity；test、Vitest config、docs、change metadata、Eval 和 report 不进入 key。每个 TypeScript 目标使用独立 `tsBuildInfoFile`。输入文件删除、输出损坏、cache metadata 或 `tsbuildinfo` 损坏时，只 clean 并重建该目标。CLI key 还绑定 Eval 和 Core 输出 identity，plugin bundle 使用独立 key 和输出验证。
+`pnpm build:dev` 只用于本地开发。它按 `process-runtime`、`plugin-core`、`agent-skill-eval`、`cli-typescript` 和 `plugin-bundle` 五个目标分别计算生产输入与输出 identity；test、Vitest config、docs、change metadata、Eval 和 report 不进入 key。每个 TypeScript 目标使用独立 `tsBuildInfoFile`。输入文件删除、输出损坏、cache metadata 或 `tsbuildinfo` 损坏时，只 clean 并重建该目标。`agent-skill-eval` 与 `cli-typescript` 分别绑定上游 `process-runtime` 与 `plugin-core` 输出 identity，`plugin-bundle` 使用独立 key 和输出验证。
 
-Release unit/integration 覆盖 schema 2 CLI target 更新的五包同步、Catalog exact version mutation、local prepared artifacts、CLI attempted marker、Catalog publication journal、启用轴的 `两个 Windows 平台包 → Eval → Core → CLI → CLI 完成 tag → Catalog` 顺序，以及 Catalog-only 只读 npm 取得工具、不发布 npm 包或创建 CLI tag 的边界。fixture 使用注入的本地 remote 或 registry 命令，不访问真实 official remote 或 npm registry。
+Release unit/integration 覆盖 schema 2 CLI target 更新的五包同步、Catalog exact version mutation、local prepared artifacts、CLI attempted marker、Catalog publication journal、启用轴的 `两个 Windows 平台包 → Core → Eval → CLI → CLI 完成 tag → Catalog` 顺序，以及 Catalog-only 只读 npm 取得工具、不发布 npm 包或创建 CLI tag 的边界。fixture 使用注入的本地 remote 或 registry 命令，不访问真实 official remote 或 npm registry。
 
 一键发布还必须覆盖参数互斥、白名单元数据 commit、所选轴远端隔离、空远端首个 beta 候选、所选轴无候选短路，以及注解 CLI tag 的创建、幂等补发和冲突拒绝。tag integration 使用本地 bare Git remote；不得写真实 `origin`。
 
@@ -246,10 +246,10 @@ pnpm perf:compare --base . --candidate ../candidate --rounds 5 --fail-on-regress
 ## Test Isolation
 
 - 使用测试构造器提供的隔离 `AW_HOME`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR` 和 workspace。
-- 三个 package 的 Vitest 入口由统一进程树 wrapper 运行。正常结束、`SIGINT` 和 `SIGTERM` 会清理本次 wrapper 通过 PID 与 start identity 证实的进程树；清理期间再次收到中断信号时立即升级强制清理。只有确认清理成功时才返回标准信号退出码，清理无法验证时必须报告错误并以 `1` 退出。wrapper 自身被 `SIGKILL`、宿主崩溃或断电时不承诺清理。
+- 各 workspace package（含 `process-runtime`、`plugin-core`、`agent-skill-eval` 与 `cli`）的 Vitest 入口由统一进程树 wrapper 运行。正常结束、`SIGINT` 和 `SIGTERM` 会清理本次 wrapper 通过 PID 与 start identity 证实的进程树；清理期间再次收到中断信号时立即升级强制清理。只有确认清理成功时才返回标准信号退出码，清理无法验证时必须报告错误并以 `1` 退出。wrapper 自身被 `SIGKILL`、宿主崩溃或断电时不承诺清理。
 - wrapper 为每次运行创建独立临时根，并将子进程的 `TMPDIR`、`TEMP`、`TMP` 指向它；用例的 `aw-test-isolation-*` 等临时目录都位于其中。成功、测试失败或中断后，确认进程树清理完成才整体删除；无法确认时保留并输出路径。各用例仍负责及时清理自己的目录，不扫描或删除其它运行的临时根。
-- 普通 Windows 测试未提供原生 context 时，wrapper 使用已有系统进程身份检查和 `taskkill` 清理，不要求 Go 或候选 EXE。显式原生测试提供本次候选 context 时使用 Job；损坏或 unavailable 的显式 context 仍阻断。source 测试准备还将当前架构候选接入 Eval 的正常依赖上下文，供生产入口解析，不让生产解析器读取测试 context。
-- CLI 源码测试显式提供原生 context 时，先完成同次 build；测试通过 Node ESM 加载该次 Eval dist，使平台包解析与已安装产品一致。无 context 的普通 unit 继续加载 Eval source。
+- 普通 Windows 测试未提供原生 context 时，wrapper 使用已有系统进程身份检查和 `taskkill` 清理，不要求 Go 或候选 EXE。显式原生测试提供本次候选 context 时使用 Job；损坏或 unavailable 的显式 context 仍阻断。source 测试准备将当前架构候选接入 `cli`、`agent-skill-eval` 与 `process-runtime` 各自的依赖上下文，供生产入口解析，不让生产解析器读取测试 context。
+- `cli` 与 `agent-skill-eval` 的 Vitest 配置通过 `server.deps.external` 将已构建的 `packages/process-runtime/dist/windows-job.js` 交由 Node 原生 ESM 加载，保留 `import.meta.resolve` 语义（同时保持 `index.js` 可被测试 spy），使源码测试从 workspace `process-runtime` 的 `optionalDependencies` 解析当前架构平台包；显式原生测试在完成同次 build 后，已构建产物与已安装产品各自通过嵌入其 `dist/process-runtime/` 的副本从自身 `optionalDependencies` 解析。
 - 合成长驻 detached 测试子进程必须设置有界的自退出时限，防止测试宿主被强制终止后永久遗留；行为断言仍必须证明正常路径会在更短的既定期限内主动清理。
 - 平台命令使用 fake native runner。默认 native guard 仅为 Codex/Claude 版本查询提供固定回复，并允许 Catalog fixture 所需的真实 Git、tar 命令；其它调用（包括其它客户端、未知命令和 Node 脚本入口）一律拒绝。需要真实受控子进程的底层测试必须显式注入 runner。
 - 需要进程树检查的测试在允许 POSIX/Windows 进程检查的环境运行。

@@ -100,7 +100,7 @@ describe('command and self human results', () => {
         'aw.catalog-source.v3',
         'aw.plugin-recovery.v3',
         'aw.catalog-authoring.v2',
-        'aw.skill-eval.v3',
+        'aw.skill-eval.v4',
         'aw.plugin-manifest.v4',
       ],
       capabilitySetDigest: 'digest_example',
@@ -108,7 +108,7 @@ describe('command and self human results', () => {
     const output = renderPublicResult(result);
     expect(output).toContain('Capabilities (6)');
     expect(output).toMatch(
-      /aw\.catalog \(2\)\n\s+aw\.catalog-authoring\.v2\n\s+aw\.catalog-source\.v3\n\s+• aw\.plugin \(2\)\n\s+aw\.plugin-manifest\.v4\n\s+aw\.plugin-recovery\.v3\n\s+• aw\.skill \(2\)\n\s+aw\.skill-eval\.v3\n\s+aw\.skill-validation\.v2/u,
+      /aw\.catalog \(2\)\n\s+aw\.catalog-authoring\.v2\n\s+aw\.catalog-source\.v3\n\s+• aw\.plugin \(2\)\n\s+aw\.plugin-manifest\.v4\n\s+aw\.plugin-recovery\.v3\n\s+• aw\.skill \(2\)\n\s+aw\.skill-eval\.v4\n\s+aw\.skill-validation\.v2/u,
     );
     expect(output).not.toContain('digest_example');
     expect(renderPublicResult(result, { verbose: true })).toContain('digest_example');

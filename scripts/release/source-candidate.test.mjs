@@ -12,7 +12,9 @@ import {
   resolveMainSource,
   validateSourceCandidate,
 } from './source-candidate.mjs';
-import { setReleaseTargets } from './release-target.mjs';
+import { usesLegacyCliTopology } from './beta-plan.mjs';
+import { repoRoot } from './common.mjs';
+import { setReleaseTargets, synchronizeCliLockfile } from './release-target.mjs';
 import { runActionsRelease } from './actions-release.mjs';
 import {
   canReuseMainCi,
@@ -57,15 +59,13 @@ async function fixture(t) {
   for (const [directory, name] of Object.entries(packageNames)) {
     await writeJson(repoRoot, `packages/${directory}/package.json`, {
       name, version: '1.2.3',
-      ...(directory === 'cli' ? {
-        dependencies: {
-          [packageNames['agent-skill-eval']]: 'workspace:1.2.3',
-          [packageNames['plugin-core']]: 'workspace:1.2.3',
+      ...(['cli', 'agent-skill-eval'].includes(directory) ? {
+        dependencies: { [packageNames['plugin-core']]: 'workspace:1.2.3' },
+        optionalDependencies: {
+          [packageNames['aw-windows-job-win32-x64']]: 'workspace:1.2.3',
+          [packageNames['aw-windows-job-win32-arm64']]: 'workspace:1.2.3',
         },
-      } : directory === 'agent-skill-eval' ? { optionalDependencies: {
-        [packageNames['aw-windows-job-win32-x64']]: 'workspace:1.2.3',
-        [packageNames['aw-windows-job-win32-arm64']]: 'workspace:1.2.3',
-      } } : {}),
+      } : {}),
     });
   }
   await writeJson(repoRoot, 'release/version-targets.json', { schemaVersion: 2, cli: '1.2.3' });
@@ -73,9 +73,13 @@ async function fixture(t) {
     "lockfileVersion: '9.0'", 'importers:',
     ...Object.entries(packageNames).filter(([directory]) => ['cli', 'agent-skill-eval'].includes(directory))
       .flatMap(([directory]) => [
-        `  packages/${directory}:`, directory === 'cli' ? '    dependencies:' : '    optionalDependencies:',
-        ...(directory === 'cli' ? [packageNames['agent-skill-eval'], packageNames['plugin-core']] : [packageNames['aw-windows-job-win32-x64'], packageNames['aw-windows-job-win32-arm64']])
-          .flatMap((name) => [`      '${name}':`, '        specifier: workspace:1.2.3', '        version: link:../fixture']),
+        `  packages/${directory}:`, '    dependencies:',
+        "      '@lesliechan721/aw-plugin-core':", '        specifier: workspace:1.2.3', '        version: link:../plugin-core',
+        '    optionalDependencies:',
+        ...['x64', 'arm64'].flatMap((arch) => [
+          `      '@lesliechan721/aw-windows-job-win32-${arch}':`, '        specifier: workspace:1.2.3',
+          `        version: link:../aw-windows-job-win32-${arch}`,
+        ]),
       ]),
     '',
   ].join('\n'));
@@ -103,6 +107,17 @@ async function assertRejectedCandidate(t, change, expected) {
   await git(repoRoot, 'tag', 'release/cli/v1.2.3-beta.1');
   await assert.rejects(validateSourceCandidate({ repoRoot, tag: 'release/cli/v1.2.3-beta.1' }), expected);
 }
+
+// Shallow CI checkouts may not include completion tags. The synthetic
+// four-edge beta migration in beta-plan.test.ts runs on every checkout.
+test('reads cli-v0.1.0-beta.115 as a baseline but refuses its lockfile for a new release', async (t) => {
+  const tag = 'cli-v0.1.0-beta.115';
+  if (!await git(repoRoot, 'tag', '--list', tag)) return t.skip('Completion tag unavailable in this checkout');
+  const commit = await git(repoRoot, 'rev-parse', `refs/tags/${tag}^{commit}`);
+  assert.equal(await usesLegacyCliTopology(repoRoot, commit), true);
+  const lock = await git(repoRoot, 'show', `${commit}:pnpm-lock.yaml`);
+  assert.throws(() => synchronizeCliLockfile(lock, '0.1.0', '0.1.1'), /six exact/u);
+});
 
 test('source tags select one product and an exact stable or positive beta version', () => {
   assert.deepEqual(parseSourceTag('release/cli/v1.2.3'), { product: 'cli', version: '1.2.3', channel: 'stable' });
@@ -440,7 +455,7 @@ test('lockfile version prefixes cannot satisfy the exact internal dependency con
   await git(repoRoot, 'commit', '-m', 'inconsistent lockfile');
   await git(repoRoot, 'push', 'origin', 'main');
   await git(repoRoot, 'tag', 'release/cli/v1.2.3');
-  await assert.rejects(validateSourceCandidate({ repoRoot, tag: 'release/cli/v1.2.3' }), /four exact specifier/);
+  await assert.rejects(validateSourceCandidate({ repoRoot, tag: 'release/cli/v1.2.3' }), /six exact specifier/);
 });
 
 test('Catalog candidates reject mismatched exact versions and non-version owner changes', async (t) => {

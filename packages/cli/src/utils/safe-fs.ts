@@ -82,6 +82,15 @@ export async function assertRealFileParentWithinRoot(options: {
   }
 }
 
+export async function createOrdinaryTempDir(
+  parentDir: string,
+  prefix: string,
+): Promise<string> {
+  // Node's mkdtemp does not add the Windows extended-length prefix itself.
+  const created = await fs.mkdtemp(path.toNamespacedPath(path.join(parentDir, prefix)));
+  return path.join(parentDir, path.basename(created));
+}
+
 export async function atomicReplaceSafeFile(options: {
   filePath: string;
   allowedRoot: string;

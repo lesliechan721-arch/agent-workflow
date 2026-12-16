@@ -128,9 +128,9 @@ export async function execute(launcher, args, options) {
     const { executePublicAw } = await import('./native-platform-public-process.mjs');
     return executePublicAw(launcher, args, { ...options, timeoutMs: options.timeoutMs ?? 30_000 });
   }
-  const { runProviderProcess } = await import('../../packages/agent-skill-eval/dist/process.js');
+  const { runProviderProcess } = await import('../../packages/cli/dist/process-runtime/process.js');
   const windowsJobHelperPath = process.platform === 'win32'
-    ? await (await import('../../packages/agent-skill-eval/dist/windows-job.js')).prepareWindowsJobHelper()
+    ? await (await import('../../packages/cli/dist/process-runtime/windows-job.js')).prepareWindowsJobHelper()
     : undefined;
   const hostedDiagnostics = process.env.GITHUB_ACTIONS === 'true'
     && process.env.AW_NATIVE_QUALIFICATION_PROCESS_NAMES === '1';
@@ -180,7 +180,7 @@ export async function execute(launcher, args, options) {
 
 export async function processManagementInfo() {
   if (process.platform !== 'win32') return { mode: 'verified-observed', osContainment: false };
-  const { prepareWindowsJobHelper } = await import('../../packages/agent-skill-eval/dist/windows-job.js');
+  const { prepareWindowsJobHelper } = await import('../../packages/cli/dist/process-runtime/windows-job.js');
   const executable = await prepareWindowsJobHelper();
   return { mode: 'windows-job', osContainment: true, helperSha256: sha256(await fs.readFile(executable)) };
 }
@@ -345,7 +345,7 @@ export async function acquireClient(platform, root) {
 }
 
 const bundleDirectories = ['packages/cli/dist', 'packages/cli/plugins-dist', 'packages/plugin-core/dist',
-  'packages/plugin-core/schemas', 'packages/agent-skill-eval/dist', 'scripts/qualification'];
+  'packages/plugin-core/schemas', 'scripts/qualification'];
 export async function candidateFiles(root = repoRoot) {
   const files = {};
   async function walk(relative) {

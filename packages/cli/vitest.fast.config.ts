@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 
 import { defineConfig } from 'vitest/config';
 
+import { runtimeServer } from './vitest.config.js';
+
 export default defineConfig({
   resolve: {
     alias: [
@@ -23,13 +25,10 @@ export default defineConfig({
         find: /^@lesliechan721\/aw-plugin-core$/u,
         replacement: fileURLToPath(new URL('../plugin-core/src/index.ts', import.meta.url)),
       },
-      {
-        find: /^@lesliechan721\/agent-skill-eval$/u,
-        replacement: fileURLToPath(new URL('../agent-skill-eval/src/index.ts', import.meta.url)),
-      },
     ],
   },
   test: {
+    server: runtimeServer,
     environment: 'node',
     include: [
       'tests/unit/command-options.test.ts',

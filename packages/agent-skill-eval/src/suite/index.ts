@@ -1,0 +1,268 @@
+import path from 'node:path';
+import fs from 'node:fs/promises';
+import { computeCanonicalDirectoryDigest } from '@lesliechan721/aw-plugin-core/skill-digest';
+import { digest, ensure, json, noLinks, relative, safePath, sha, walk } from '../common.js';
+import { agent, bool, content, dict, integer, list, one, shape, string, unique } from '../validate.js';
+import type { EvalCaseV1, EvalSuiteV1 } from '../types.js';
+
+export type ResolvedCase = EvalCaseV1 & {
+  caseKey: string;
+  caseDir: string;
+  timeoutMs: number;
+  maxTurns: number;
+  caseExecutionDigest: string;
+  gradingDigest: string;
+  fixtureHash?: string;
+  pathHashes: string[];
+  expectedHashes: Record<string, string>;
+};
+export interface ResolvedSuite extends EvalSuiteV1 {
+  cases: ResolvedCase[];
+}
+
+export function caseDirectory(suite: string, id: string): string {
+  const clean = (s: string) => s.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  return [clean(suite), clean(id), sha(suite + '\0' + id).slice(0, 8)].join('__');
+}
+export function checkIdentities(cases: Pick<ResolvedCase, 'caseKey' | 'caseDir'>[]): void {
+  unique(cases.map((c) => c.caseKey));
+  unique(cases.map((c) => c.caseDir.toLowerCase()));
+}
+const id = (x: unknown) => {
+  string(x);
+  ensure(!(x as string).includes('::'), 'id');
+};
+const caseKeyPart = (x: unknown) => {
+  string(x);
+  ensure(!(x as string).includes(':'), 'id');
+};
+const file = (x: unknown) => {
+  string(x);
+  relative(x as string);
+};
+const pattern = (x: unknown) => {
+  string(x);
+  new RegExp(x as string);
+};
+const strings = list(string);
+const split = one('train', 'validation', 'regression', 'capability', 'sanity');
+
+function check(value: unknown): void {
+  const c = value as EvalCaseV1['checks'][number];
+  const base = { id, kind: string, 'required?': bool };
+  switch (c?.kind) {
+    case 'file-exact':
+      shape({ ...base, path: file, 'expectedContent?': content, 'expectedFile?': file })(c);
+      ensure((c.expectedContent === undefined) !== (c.expectedFile === undefined), 'exact expectation');
+      break;
+    case 'file-diff-scope':
+      shape({ ...base, 'unchanged?': bool, 'allowedPaths?': list(file) })(c);
+      ensure(!!c.unchanged !== !!c.allowedPaths, 'diff scope');
+      break;
+    case 'file-match':
+      shape({
+        ...base,
+        path: file,
+        'exists?': bool,
+        'contains?': strings,
+        'notContains?': strings,
+        'regex?': list(pattern),
+      })(c);
+      ensure(c.exists !== false || !(c.contains || c.notContains || c.regex), 'absent file constraints');
+      break;
+    case 'json-assert':
+      shape({
+        ...base,
+        path: file,
+        assertions: list(shape({ pointer: content, 'exists?': bool, 'equals?': () => {} }), 1),
+      })(c);
+      for (const a of c.assertions)
+        ensure(
+          /^(?:\/(?:[^~]|~[01])*)?$/.test(a.pointer) &&
+            (a.exists !== undefined || 'equals' in a) &&
+            !(a.exists === false && 'equals' in a),
+          'JSON pointer assertion',
+        );
+      break;
+    case 'command':
+      shape({
+        ...base,
+        command: list(string, 1),
+        'expectedExitCode?': integer(0),
+        'stdoutContains?': strings,
+        'runOnFrozenSnapshot?': bool,
+      })(c);
+      c.expectedExitCode ??= 0;
+      c.runOnFrozenSnapshot ??= false;
+      break;
+    case 'trigger-loaded':
+      shape({ ...base, 'skill?': string, 'expectedLoaded?': bool, 'expectedLoadedSkills?': strings })(c);
+      if (c.expectedLoadedSkills) {
+        ensure(!c.skill && c.expectedLoaded === undefined, 'skill set');
+        unique(c.expectedLoadedSkills);
+      } else c.expectedLoaded ??= true;
+      break;
+    case 'tool-trace':
+      shape({ ...base, 'mustCall?': strings, 'forbidCall?': strings, 'maxCalls?': integer(0) })(c);
+      ensure(c.mustCall?.length || c.forbidCall?.length || c.maxCalls !== undefined, 'trace constraint');
+      break;
+    case 'judge-rubric':
+      shape({
+        ...base,
+        'mode?': one('zero-tool', 'readonly-agent'),
+        criterion: string,
+        'allowedVariance?': string,
+        'scale?': one('binary', 'score-5'),
+        'passThreshold?': integer(0),
+        'judge?': agent,
+        evidence: list(
+          (x) =>
+            typeof x === 'string'
+              ? one('final-output', 'workspace-diff', 'trajectory-summary', 'mechanical-results')(x)
+              : shape({ artifact: file })(x),
+          1,
+        ),
+      })(c);
+      c.mode ??= 'zero-tool';
+      c.scale ??= 'binary';
+      c.passThreshold ??= c.scale === 'binary' ? 1 : 4;
+      ensure(c.passThreshold <= (c.scale === 'binary' ? 1 : 5), 'threshold');
+      break;
+    default:
+      ensure(false, 'check kind');
+  }
+  c.required ??= true;
+}
+
+export function parseSuite(input: unknown): EvalSuiteV1 {
+  const suite = structuredClone(input) as EvalSuiteV1;
+  shape({
+    schemaVersion: one('aw.eval-suite.v1'),
+    suite: shape({
+      id: caseKeyPart,
+      'title?': string,
+      'targetSkill?': string,
+      'defaults?': shape({
+        'timeoutMs?': integer(),
+        'maxTurns?': integer(),
+        'shortCircuitOnRequiredMechanicalFailure?': bool,
+      }),
+    }),
+    cases: list(
+      shape({
+        id: caseKeyPart,
+        prompt: string,
+        checks: list(check, 1),
+        'title?': string,
+        'split?': split,
+        'tags?': strings,
+        'applicableVariants?': list(string, 1),
+        'workspace?': shape({
+          'files?': dict(content),
+          'fixtureDir?': file,
+          'setupCommands?': strings,
+          'pathPrepend?': list(file),
+        }),
+        'interaction?': (x) =>
+          (x as { mode: string })?.mode === 'scripted'
+            ? shape({
+                mode: one('scripted'),
+                replies: list(
+                  (y) =>
+                    typeof y === 'string' ? string(y) : shape({ 'matchPattern?': pattern, reply: string })(y),
+                  1,
+                ),
+                'maxTurns?': integer(),
+              })(x)
+            : shape({ mode: one('single-turn') })(x),
+        'stopPolicy?': (x) =>
+          (x as { kind: string })?.kind === 'turn-complete'
+            ? shape({ kind: one('turn-complete') })(x)
+            : shape({ kind: one('after-first-skill-load'), 'maxSeconds?': integer() })(x),
+        'gradingPolicy?': shape({ 'shortCircuitOnRequiredMechanicalFailure?': bool }),
+        'auditNotes?': shape({
+          'rationale?': string,
+          'minimalCounterexample?': string,
+          'errorCost?': one('high', 'medium', 'low'),
+        }),
+      }),
+      1,
+    ),
+  })(suite);
+  unique(suite.cases.map((c) => c.id));
+  for (const c of suite.cases) {
+    ensure(c.checks.some((check) => check.required), 'required check');
+    unique(c.checks.map((x) => x.id));
+    Object.keys(c.workspace?.files ?? {}).forEach(file);
+    for (const x of c.checks)
+      if (x.kind === 'trigger-loaded' && !x.expectedLoadedSkills) {
+        x.skill ??= suite.suite.targetSkill;
+        ensure(x.skill, 'trigger skill');
+      }
+  }
+  return suite;
+}
+
+export async function loadSuites(files: string[], timeout = 300000): Promise<ResolvedSuite[]> {
+  ensure(files.length, 'suite list');
+  const suites: ResolvedSuite[] = [];
+  for (const source of files) {
+    await noLinks(source);
+    const { suite, cases, schemaVersion } = parseSuite(await json(source));
+    const root = path.dirname(path.resolve(source));
+    const hashTree = async (name: string) => {
+      const dir = await safePath(root, name);
+      await walk(dir, async (entry) => {
+        relative(entry);
+      });
+      return computeCanonicalDirectoryDigest(dir);
+    };
+    const resolved: ResolvedCase[] = [];
+    for (const c of cases) {
+      const { prompt, checks } = c;
+      const workspace = { files: {}, setupCommands: [], pathPrepend: [], ...c.workspace };
+      const fixtureHash = workspace.fixtureDir ? await hashTree(workspace.fixtureDir) : undefined;
+      const pathHashes = await Promise.all(workspace.pathPrepend.map(hashTree));
+      const expectedHashes: Record<string, string> = Object.create(null);
+      for (const x of checks)
+        if (x.kind === 'file-exact' && x.expectedFile) {
+          expectedHashes[x.expectedFile] = sha(await fs.readFile(await safePath(root, x.expectedFile)));
+        }
+      const interaction = c.interaction ?? { mode: 'single-turn' };
+      const maxTurns = (interaction.mode === 'scripted' && interaction.maxTurns) || suite.defaults?.maxTurns || 6;
+      if (interaction.mode === 'scripted') interaction.maxTurns = maxTurns;
+      const timeoutMs = suite.defaults?.timeoutMs ?? timeout;
+      const stopPolicy = c.stopPolicy ?? { kind: 'turn-complete' };
+      const gradingPolicy = {
+        shortCircuitOnRequiredMechanicalFailure:
+          c.gradingPolicy?.shortCircuitOnRequiredMechanicalFailure ??
+          suite.defaults?.shortCircuitOnRequiredMechanicalFailure ??
+          true,
+      };
+      const execution = {
+        prompt,
+        workspace,
+        interaction,
+        stopPolicy,
+        timeoutMs,
+        maxTurns,
+        fixtureHash,
+        pathHashes,
+      };
+      resolved.push({
+        ...c,
+        ...execution,
+        gradingPolicy,
+        expectedHashes,
+        caseKey: suite.id + '::' + c.id,
+        caseDir: caseDirectory(suite.id, c.id),
+        caseExecutionDigest: digest(execution),
+        gradingDigest: digest({ checks, gradingPolicy, expectedHashes }),
+      });
+    }
+    suites.push({ suite, schemaVersion, cases: resolved });
+  }
+  unique(suites.map((s) => s.suite.id));
+  checkIdentities(suites.flatMap((s) => s.cases));
+  return suites;
+}
