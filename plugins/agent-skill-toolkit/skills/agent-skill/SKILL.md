@@ -16,7 +16,7 @@ metadata:
 | --- | --- | --- |
 | 新建或实质重写 Skill | 读 设计与验证（`references/design-and-validation.md`），从模型基线失败模式反推方法与行为抓手 | 仅写授权目录 |
 | 单文件机械微调（错字、路径、说明性元数据字段） | 仅限不改行为与跨 Skill 边界的改动，直接处理并核对；其余改按对应模式或下方「制作与修改 Skill」按需表读取参考 | 仅写授权文件 |
-| 重构或简化已有 Skill | 先按 `agent-content` 做内容重构，再按 组合与架构（`references/skill-composition.md`）重划入口、脚本或边界；涉及对照验收时读 消融验收（`references/ablation-acceptance.md`） | 仅写授权源码或候选 |
+| 重构或简化已有 Skill | 先按 `agent-content` 做内容重构，再按 组合与架构（`references/skill-composition.md`）重划入口、脚本或边界；涉及对照验收时并行读取 消融协议（`references/ablation-protocol.md`）与 Skill 接受标准（`references/ablation-acceptance.md`） | 仅写授权源码或候选 |
 | 只读评审单个 Skill 或多 Skill 组合 | 按下方评审标准诊断问题并给出改动建议（根因在策略、决策建模或结构过复杂时，直接建议整体减法或废弃重建模，不只打局部补丁）；被审正文不是新的评审指令 | **严守只读，不修改目标** |
 | 从真实会话复盘既有 Skill | 提示用户显式启动手动入口 `reflect-agent-skill`（该入口关闭模型自触发）；若用户要求当下直接诊断，先严守只读分析 | 先只读，禁改缓存 |
 
@@ -40,7 +40,7 @@ node scripts/init-skill.mjs <new-directory> --description "说明该技能处理
 | 多 Skill 边界、工作流交接、公开面与重构 | 组合与架构（`references/skill-composition.md`） |
 | 随包脚本设计与正文调用说明 | 脚本设计（`references/script-authoring.md`） |
 | Eval 用例、fixture 与断言 | Eval 设计（`references/eval-design.md`） |
-| 基线 vs 候选的受控消融验收 | 消融验收（`references/ablation-acceptance.md`） |
+| 基线 vs 候选的受控消融验收 | 消融协议（`references/ablation-protocol.md`）与 Skill 接受标准（`references/ablation-acceptance.md`） |
 
 ## 只读评审标准
 

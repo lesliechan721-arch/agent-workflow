@@ -9,6 +9,7 @@
 - **退化不变量**：
   - 缺失文件：被动读取静默按空跳过；显式整理简报无活跃卡片并结束（`locate`/`list`/`check` 绝不新建文件）；
   - 指针不可达：标 `原参考指针不可达`，凭 `事实摘要` 与 `复核谓词` 对照现行源码/`SKILL.md` 重核；
+  - 缺少 Node.js 22+ 运行时：被动读取静默跳过或退化为只读查看文件；写/删操作改在回复中输出手工可粘贴卡片或待删清单，不伪造 CLI 校验；
   - 沙箱读/写/删受限：严禁另建副本或覆写未知内容——读受限标 `未读取（沙箱受限）` 并停止；写/删受限改用 `scripts/backlog.mjs ... --dry-run` 输出可粘贴卡片文本或脱敏待删清单；
   - 局部损坏：`list` 告警并仅返回有效卡片，写命令 fail-closed（退出码 `1` 并保留原文件完整）。
 
@@ -22,19 +23,10 @@
 - **延后已知失败检查前核对必过门禁**：将已失败的测试、构建、校验或契约检查记入账本前，先核对其是否属目标仓必过验证/交付门禁；若属于，写入前须告知用户延后会阻塞门禁，由用户决定先修复、接受阻塞暂缓或按流程调整门禁。
 - **删卡闭集与回执**：仅 `landed`（已实现并验证，免二次确认）与经当轮确认的 `expired` / `issue` / `closed` 可调 `remove` 删整卡；回复保留 `scripts/backlog.mjs` 输出的脱敏回显（转 Issue 传 `--anchor <url>`，规格关闭传规格路径）及标准计数尾行。
 
-## 3. `scripts/backlog.mjs` 精简用法
+## 3. `scripts/backlog.mjs` 调用与陷阱
 
-所有读写与漂移探测统一通过 `scripts/backlog.mjs` 执行（均支持 `--repo <dir>` 指向外部仓与 `--json`；退出码 `0` 成功 / `1` I/O、SHA-256 并发冲突或账本损坏 / `2` 命令行参数无效）：
+所有读写与漂移探测统一经 `node scripts/backlog.mjs <subcommand>` 执行（子命令：`locate` / `list` / `check` / `add` / `bump` / `set-state` / `remove`，完整参数现查 `node scripts/backlog.mjs --help`）：
 
-```sh
-node scripts/backlog.mjs locate [--repo <dir>] [--json]
-node scripts/backlog.mjs list   [--repo <dir>] [--kind <k>] [--state open|deferred|all] [--id <id>] [--drift] [--json]
-node scripts/backlog.mjs check  [--repo <dir>] [--json]
-node scripts/backlog.mjs add    [--repo <dir>] --kind <k> --target <t> --source <entry> --summary <s> --predicate <p> \
-                                [--state open|deferred] [--recheck <cond>] [--ref <path|conversation:id>...] [--expected-sha256 <hex>] [--dry-run] [--json]
-node scripts/backlog.mjs bump   [--repo <dir>] --id <id> [--summary-append <s>] [--ref <ref>...] [--expected-sha256 <hex>] [--dry-run] [--json]
-node scripts/backlog.mjs set-state [--repo <dir>] --id <id> --state open|deferred [--recheck <cond>] [--kind <k>] [--ref <ref>...] [--expected-sha256 <hex>] [--dry-run] [--json]
-node scripts/backlog.mjs remove [--repo <dir>] --id <id> --reason landed|expired|issue|closed [--anchor <text>] [--expected-sha256 <hex>] [--dry-run] [--json]
-```
-
-写操作建议携带前置 `locate` 返回的 `--expected-sha256`（连续多次写入时改用上一写命令返回的最新 `sha256`）防并发覆盖；首次新建若脚本提示未忽略 `.dev-workflows/backlog.md`，仅提醒用户手动配置 `.gitignore`。
+- 均支持 `--repo <dir>`（指向外部仓）与 `--json`（含错误在内的结构化 `{ ok, ... }` JSON 输出至 `stdout`）；退出码 `0` 成功 / `1` I/O、SHA-256 并发冲突或账本损坏 / `2` 命令行参数无效。
+- `--ref` 接受仓库相对路径（根级无扩展名文件写 `./Makefile` 形式；禁止 `#anchor` 锚点）或 `conversation:<id>`；原位收窄摘要/谓词且不递增样本时用 `set-state --summary ... --predicate ...`。
+- 写操作建议携带前置 `locate` 返回的 `--expected-sha256`（连续多次写入时串联上一写命令返回的最新 `sha256`）防并发覆盖；沙箱只读时加 `--dry-run` 预览；首次新建若脚本提示未忽略 `.dev-workflows/backlog.md`，仅提醒用户手动配置 `.gitignore`。

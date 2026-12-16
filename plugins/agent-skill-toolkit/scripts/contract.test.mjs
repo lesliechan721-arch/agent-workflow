@@ -149,6 +149,9 @@ test('materializes co-located references, cross-plugin imports and independent t
       const builtFile = readFileSync(path.join(runtimeSkill(platform, item.skill), item.relative));
       assert.deepEqual(builtFile, item.bytes, `${platform} ${item.skill}/${item.relative} diverged from ${item.label}`);
     }
+    const agentSkillBody = readFileSync(path.join(runtimeSkill(platform, 'agent-skill'), 'SKILL.md'), 'utf8');
+    assert.ok(agentSkillBody.includes('`references/ablation-protocol.md`'), `${platform} agent-skill/SKILL.md must link ablation-protocol.md 1-hop`);
+    assert.ok(agentSkillBody.includes('`references/ablation-acceptance.md`'), `${platform} agent-skill/SKILL.md must link ablation-acceptance.md 1-hop`);
     const ablationAcceptance = readFileSync(path.join(runtimeSkill(platform, 'agent-skill'), 'references/ablation-acceptance.md'), 'utf8');
     assert.ok(ablationAcceptance.includes('`references/ablation-protocol.md`'), `${platform} ablation-acceptance must reference ablation-protocol.md`);
     assert.doesNotMatch(ablationAcceptance, /执行前须独立准入|`aw-skill-eval`\s*仅手动触发/u, `${platform} ablation-acceptance must stay aligned with phase-2a`);

@@ -13,7 +13,7 @@
 3. **判定推荐路由（允许改派初始 `kind`，默认不静默改写卡头）**：
    - 仓内代码/文档/测试修复、实施或设计吸收 → `playbooks/implement.md`、`playbooks/bug-fix.md`、`playbooks/refactor.md`、`playbooks/perf.md` 或 `playbooks/design.md`（含并入既有 `<task>/spec.md`）；
    - 会话摩擦、仓库常规环境防呆与**本仓可定位一手 Skill 权威源码**（如 `plugins/` 或 `.agents/skills/`）→ `playbooks/retro.md`（**严禁原地修改已安装插件缓存与构建生成物**）；
-   - 专用手动入口（涉及 L1/L2 静态防线、自缩减棘轮、行内特例或 CI 门禁建基/维护的 `retro` 卡片 → `dev-guard-author`；运行验证资产 → `dev-verify-author`；形式化验证资产 → `dev-formal-verify-author`；外部/跨仓 Skill → `reflect-agent-skill`）→ 标注 **`需手动切入 <entry>`**，附目标 `ID` 与精简上下文，**绝不宣称自动静默拉起手动 Skill**；
+   - 专用手动入口（涉及原生静态防线、自缩减棘轮、行内特例或 CI 门禁建基/维护的 `retro` 卡片 → `dev-guard-author`；全仓 Agent 指令文档盘点、机械下沉替换与盲测消融裁枝 → `audit-agent-content`；运行验证资产 → `dev-verify-author`；形式化验证资产 → `dev-formal-verify-author`；外部/跨仓 Skill → `reflect-agent-skill`）→ 标注 **`需手动切入 <entry>`**，附目标 `ID` 与精简上下文，**绝不宣称自动静默拉起手动 Skill**；
    - 仅有已安装只读缓存的外部 Skill → 声明禁止原地改缓存，提示提供权威源码路径、确认复制到本地覆盖目录或手动切入 `reflect-agent-skill`。
 4. **三组只读呈现并暂停**：写明核查目标分支与 `HEAD` SHA，按三组汇报（空组写 `无`）并标明 `实测输出 / 推断 / 未验证`：
    - **A. 已过期 / 已修复建议关闭**：`ID`、现行代码/提交反证与拟删卡摘要；
@@ -31,13 +31,13 @@
 1. **仅批准账本变更（零源码写入）**：严守零源码修改；按批准调用 `remove` / `set-state` 落盘并保留脚本输出的删卡回显与标准计数尾行，直接结束。
 2. **混合批准（先收敛账本，再就地消费）**：
    - 先调用 `scripts/backlog.mjs` 落实获批的过期删卡与改态，避免后续中断丢失已确认清理；
-   - 若用户点选标注 `需手动切入 <entry>` 的卡片（含分流至 `dev-guard-author` 的 L1/L2 静态门禁 `retro` 卡片），**严禁宣称自动拉起**，保留原卡并复述切换提示；
+   - 若用户点选标注 `需手动切入 <entry>` 的卡片（含分流至 `dev-guard-author` 或 `audit-agent-content` 的卡片），**严禁宣称自动拉起**，保留原卡并复述切换提示；
    - 对点选的 C 组仓内可执行项按推荐路由依次执行：
      - **实施 / 修复 / 重构 / 性能路线**（`playbooks/implement.md`、`playbooks/bug-fix.md`、`playbooks/refactor.md`、`playbooks/perf.md`）：完成实施、真实验证与必要审查后，调 `scripts/backlog.mjs remove --reason landed` 删卡回显；未落地或阻塞保留原卡并说明原因；
-     - **复盘硬化与本仓一手 Skill 路线**（`playbooks/retro.md`，不含已分流至 `dev-guard-author` 的 L1/L2 静态门禁卡片）：若阶段 1 C 组已列明拟改权威路径与最小改动并获批，跳过 `playbooks/retro.md` 阶段 1，直接按其阶段 2 与第 3 节护栏落地验证后调 `scripts/backlog.mjs remove --reason landed` 删卡回显；若尚未形成具体方案，切入 `playbooks/retro.md` 阶段 1（仅限指定卡片范围）补齐提案并暂停确认（复杂跨文件 Skill 改造可按 `playbooks/implement.md` 切片并沿用 `playbooks/retro.md` 第 3 节校验与缓存护栏）；
+     - **复盘硬化与本仓一手 Skill 路线**（`playbooks/retro.md`，不含已分流至 `dev-guard-author` / `audit-agent-content` 的卡片）：若阶段 1 C 组已列明拟改权威路径与最小改动并获批，跳过 `playbooks/retro.md` 阶段 1，直接按其阶段 2 与第 3 节护栏落地验证后调 `scripts/backlog.mjs remove --reason landed` 删卡回显；若尚未形成具体方案，切入 `playbooks/retro.md` 阶段 1（仅限指定卡片范围）补齐提案并暂停确认（复杂跨文件 Skill 改造可按 `playbooks/implement.md` 切片并沿用 `playbooks/retro.md` 第 3 节校验与缓存护栏）；
      - **设计或并入既有 `<task>/spec.md`**（`playbooks/design.md` 或写入既有 `spec.md` §4/§6 交付与验收范围；**仅写入 `spec.md` 不算消费落地**）：
        - **完整吸收**（已完整写入 `spec.md` §4/§6 交付与验收范围）：默认调 `scripts/backlog.mjs set-state --state deferred --recheck <cond> --ref <spec-rel-path>`（不直接删卡，**绝不依赖 `spec.md` 顶部状态字段**）；`重看条件` 写可机械观察信号且含无 `plan.md` 兜底（如“承接目录 `.dev-workflows/<task>/` 已不存在、其 `runs/*/plan.md` 达到 `Stage: delivered`，或精确目标文件 `<paths>` 在 `<base-sha>` 后出现新提交；无明确单文件或属高频宽目录时改写具体观察日期上限”）；收口附一句轻量选项，若用户当轮已明确要求关闭则调 `remove --reason closed --anchor <spec-rel-path>` 删卡回显；
-       - **部分吸收**：保持 `open`，将 `事实摘要` 与 `复核谓词` 原位收窄至未吸收部分并补录该 `spec.md` 路径（不拆两卡）；
+       - **部分吸收**：保持 `open`，调用 `scripts/backlog.mjs set-state --state open --summary <收窄后摘要> --predicate <收窄后谓词> --ref <spec-rel-path>` 原位收窄至未吸收部分并补录该 `spec.md` 路径（不拆两卡，不递增样本）；
        - **未入交付范围**（口头讨论、只读调研或写入 `Out of Scope`）：不属于吸收，维持原态或按确认改置 `deferred`；
      - **转外部 Issue**：经用户明确要求建 Issue 后调 `scripts/backlog.mjs remove --reason issue --anchor <url>` 删卡回显。
 3. **收口回执**：保留 `scripts/backlog.mjs` 最后一次写操作输出的标准尾行及当前 `open` / `deferred` 计数。

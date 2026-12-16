@@ -12,7 +12,7 @@ const commands = {
   check: [],
   add: ['kind', 'target', 'source', 'summary', 'predicate', 'state', 'recheck', 'ref'],
   bump: ['id', 'summary-append', 'ref'],
-  'set-state': ['id', 'state', 'recheck', 'kind', 'ref'],
+  'set-state': ['id', 'state', 'recheck', 'kind', 'summary', 'predicate', 'ref'],
   remove: ['id', 'reason', 'anchor'],
 };
 const help = `Usage: node scripts/backlog.mjs <command> [--repo <dir>] [--json]
@@ -20,13 +20,15 @@ const help = `Usage: node scripts/backlog.mjs <command> [--repo <dir>] [--json]
   list [--kind <kind>] [--state open|deferred|all] [--id <id>] [--drift]
   check
   add --kind <kind> --target <text> --source <entry> --summary <text> --predicate <text>
-      [--state open|deferred] [--recheck <condition>] [--ref <path|conversation:id>...]
+      [--state open|deferred] [--recheck <condition>] [--ref <path|./file|conversation:id>...]
   bump --id <id> [--summary-append <text>] [--ref <ref>...]
-  set-state --id <id> --state open|deferred [--recheck <condition>] [--kind <kind>] [--ref <ref>...]
+  set-state --id <id> --state open|deferred [--recheck <condition>] [--kind <kind>]
+            [--summary <text>] [--predicate <text>] [--ref <ref>...]
   remove --id <id> --reason landed|expired|issue|closed [--anchor <text>]
 
 Kinds: ${kinds.join('|')}. Only deferred requires and accepts --recheck.
 Writes support [--dry-run] [--expected-sha256 <hex>].
+--json writes { ok, ... } JSON to stdout (including errors).
 Exit: 0 success, 1 I/O, conflict or corrupt ledger, 2 invalid arguments.`;
 
 function invalid(message) {
@@ -179,7 +181,7 @@ function validateFlags(command, flags) {
     if (!validText(flags[name])) invalid(`Invalid --${name} after redaction`);
   }
   if (flags.source?.includes('`')) invalid('Invalid --source');
-  if (flags.ref && !flags.ref.every(validRef)) invalid('Invalid --ref (use a repository path or conversation:<id>)');
+  if (flags.ref && !flags.ref.every(validRef)) invalid('Invalid --ref (use a repository path like dir/file or ./Makefile without #anchors, or conversation:<id>)');
   if (flags['expected-sha256'] && !/^[a-f0-9]{64}$/iu.test(flags['expected-sha256'])) invalid('Invalid --expected-sha256');
   if (flags.reason && !['landed', 'expired', 'issue', 'closed'].includes(flags.reason)) invalid('Invalid --reason');
   if (command === 'add' || command === 'set-state') {
@@ -247,11 +249,12 @@ const baseline = /^`([a-f0-9]{4,64}|no-git)` · `(\d{4}-\d{2}-\d{2})` · 来源 
 const field = /^- \*\*(重看条件|观察基线|事实摘要|复核谓词|参考指针（可选）)\*\*：(.*)$/u;
 
 function validRef(ref) {
-  if (!ref || /[`;；\u0000-\u001f\u007f\u2028\u2029]/u.test(ref) || [...ref].length > 2000) return false;
+  if (!ref || /[`#;；\u0000-\u001f\u007f\u2028\u2029]/u.test(ref) || [...ref].length > 2000) return false;
   if (/^conversation:[^\s:/\\]+$/u.test(ref)) return true;
-  return !path.posix.isAbsolute(ref) && !path.win32.isAbsolute(ref)
-    && !/[:\\]/u.test(ref) && /[./]/u.test(ref)
-    && ref.split('/').every(part => part && part !== '..' && part !== '.');
+  const normalized = ref.startsWith('./') ? ref.slice(2) : ref;
+  if (!normalized || path.posix.isAbsolute(ref) || path.win32.isAbsolute(ref) || /[:\\]/u.test(ref)) return false;
+  if (ref === normalized && !/[./]/u.test(ref)) return false;
+  return normalized.split('/').every(part => part && part !== '..' && part !== '.');
 }
 
 function validText(value) {
@@ -544,7 +547,15 @@ function updateCard(command, flags, headShortSha, entries, current) {
     return { ...current, refs, summary, samples: current.samples + 1, baseSha: headShortSha, date };
   }
   if (command === 'set-state') {
-    return { ...current, refs, state: flags.state, kind: flags.kind ?? current.kind, recheckCondition: flags.recheck };
+    return {
+      ...current,
+      refs,
+      state: flags.state,
+      kind: flags.kind ?? current.kind,
+      recheckCondition: flags.recheck,
+      summary: flags.summary ?? current.summary,
+      predicate: flags.predicate ?? current.predicate,
+    };
   }
   return current;
 }
@@ -578,7 +589,7 @@ function write(command, flags, info, raw, entries) {
   const counts = { open: 0, deferred: 0 };
   for (const item of entries) if (item !== entry) counts[item.card.state]++;
   if (!remove) counts[card.state]++;
-  const footer = `后续可通过工程工作流（如 dev-workflow 整理 backlog）按需查看与核实；当前本地待核：open ${counts.open} 条 / deferred ${counts.deferred} 条。`;
+  const footer = `后续可通过当前环境可用的工程工作流（如已安装 dev-workflow 整理 backlog）按需查看与核实；当前本地待核：open ${counts.open} 条 / deferred ${counts.deferred} 条。`;
   const result = remove ? { id: card.id, target: card.target, reason: flags.reason, anchor: flags.anchor, summary: card.summary } : { card };
   const sha256 = dryRun ? info.sha256 : createHash('sha256').update(content).digest('hex');
   return { ...result, cardText, dryRun, sha256, warnings, counts, footer, text: dryRun ? cardText : cardText + '\n' + footer };
@@ -586,7 +597,9 @@ function write(command, flags, info, raw, entries) {
 
 function drift(card, cwd) {
   if (!cwd || card.baseSha === 'no-git') return 'no-git';
-  const paths = card.refs.filter(ref => !ref.startsWith('conversation:'));
+  const paths = card.refs
+    .filter(ref => !ref.startsWith('conversation:'))
+    .map(ref => (ref.startsWith('./') ? ref.slice(2) : ref));
   if (!paths.length) return 'no-paths';
   const log = git(cwd, ['--literal-pathspecs', 'log', `${card.baseSha}..HEAD`, '--oneline', '--', ...paths], [128]);
   if (log === null) {

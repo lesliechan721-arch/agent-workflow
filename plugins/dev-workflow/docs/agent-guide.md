@@ -12,7 +12,7 @@
 - **主流程与资产维护入口（仅用户显式手动调用，不自动触发）**：
   - `dev-workflow` 为一站式总控，按目标路由至 10 条正交 Playbook：**`research`**（调研）、**`design`**（设计）、**`implement`**（切片实现）、**`bug-fix`**（故障修复）、**`refactor`**（重构简化）、**`perf`**（单次性能优化）、**`hillclimb`**（预算内持续寻优）、**`compose`**（自定义多阶段元路线）、**`backlog`**（全量分诊 `.dev-workflows/backlog.md` 5 类卡片或点名 `ID`，批准后清理、挂靠或就地开工）、**`retro`**（会话/历史复盘硬化）；需求模糊时自动先过前置设计。本插件不设独立 `dev-backlog` 命令。
   - `dev-research`（对话直答不落 `spec.md`）、`dev-design`（严格停在写代码前）、`dev-implement`（分级切片与多代理收口，支持只拆片停开工前、中断续跑与点名卡片 `ID` 消费）为对应单阶段直达入口。
-  - `dev-retro`（复盘快捷入口，与 `dev-workflow` `retro` 路线共用权威复盘正文与 16 条工程判据；仅按需读 `retro` 与本仓一手 `skill` 卡片，不做全量 5 类分诊）、`dev-guard-author`（历史仓建基与常态维护 L1/L2 原生静态门禁、自缩减棘轮、双形态行内特例与 CI 接线；维护期阶段 1 严守零工作区写入暂停、L3/L4/L7 跨层漂移只探不代劳）、`dev-handoff`（脱敏交接单默认写 `$TMPDIR`）、`dev-verify-author`（建/维长期 `verify-*` 资产，维护期禁改产品源码）与 `dev-formal-verify-author`（建/维 `verify-formal-*` 形式化验证资产）须由用户主动点名启动。
+  - `dev-retro`（复盘快捷入口，与 `dev-workflow` `retro` 路线共用权威复盘正文与 16 条工程判据；仅按需读 `retro` 与本仓一手 `skill` 卡片，不做全量 5 类分诊）、`dev-guard-author`（历史仓建基与常态维护原生静态门禁、自缩减棘轮、双形态行内特例与 CI 接线；维护期阶段 1 严守零工作区写入暂停、运行/形式化验证资产与 Agent 指令文档漂移只探不代劳）、`dev-handoff`（脱敏交接单默认写 `$TMPDIR`）、`dev-verify-author`（建/维长期 `verify-*` 资产，维护期禁改产品源码）与 `dev-formal-verify-author`（建/维 `verify-formal-*` 形式化验证资产）须由用户主动点名启动。
 - **专项工程与验证入口（模型可自动触发，也可显式调用）的高频易混分流**：
 
 | 易混对 | 选型分界 |
@@ -20,7 +20,7 @@
 | `dev-investigate` vs `dev-debug` | 只读查机制、历史设计或 profile/trace 用 `dev-investigate`；需要复现故障并二分定位根因改用 `dev-debug` |
 | `dev-review` vs `dev-verify` | 只读双轴代码/规格审查（高危自动升级 2 席对抗实测）用 `dev-review`；在真实 CLI/API/UI/存储表面核验功能行为用 `dev-verify` |
 | `dev-verify` vs `dev-verify-author` | 消费既有 `verify-*` 核验当前改动用 `dev-verify`（不自动改写资产）；新建或系统维护项目 `verify-*` 须显式调用 `dev-verify-author` |
-| `dev-guard-author` vs `dev-retro` / `dev-verify-author` | 历史仓建基或常态维护 L1/L2 原生静态门禁、自缩减棘轮、特例治理与 CI 接线（跨层漂移只探不代劳）须显式调用 `dev-guard-author`；复盘会话环境摩擦或改进本仓一手 Skill 用 `dev-retro`；建/维端到端运行验证 Skill 与功能地图用 `dev-verify-author` |
+| `dev-guard-author` vs `dev-retro` / `dev-verify-author` | 历史仓建基或常态维护原生静态门禁、自缩减棘轮、特例治理与 CI 接线（跨领域漂移只探不代劳）须显式调用 `dev-guard-author`；复盘会话环境摩擦或改进本仓一手 Skill 用 `dev-retro`；建/维端到端运行验证 Skill 与功能地图用 `dev-verify-author` |
 | `dev-benchmark` vs `dev-verify` / `dev-tdd` | 延迟/吞吐/提速声明核验用 `dev-benchmark`；功能正确性验收用 `dev-verify`；新增/评估自动化回归测试用 `dev-tdd` |
 | `dev-architect` vs `dev-design` / 局部小改 | 需求已明但改动跨函数/模块边界或公开接口，写实现前定类型签名与边界形状用 `dev-architect`；需求模糊需对齐规格用 `dev-design`；单文件局部小改无需触发 |
 | `agent-skill`（依赖插件）vs `dev-review` / `dev-*-verify-author` | 纯 Skill 设计、重构或静态结构评审直接用 `agent-skill`；含代码或 Spec 对账的变更审查用 `dev-review`（轴 B 已包含 `agent-skill` 标准）；项目 `verify-*` / `verify-formal-*` 验证资产创建与维护须显式调用 `dev-verify-author` / `dev-formal-verify-author` |
@@ -44,7 +44,7 @@
 
 - **`verify-*` 资产协作**：`dev-verify` 只消费项目既有 `verify-*`（按变更对账 `Hit` 跑定向命令，`Gap`/`Stale` 现场补实测，并在末尾提出沉淀建议），绝不自动改写项目验证资产；创建或系统维护 `verify-*` 与 `verify-formal-*` 分别交由用户显式调用 `dev-verify-author` 与 `dev-formal-verify-author`。
 - **与 `agent-subagent` 的裁决优先级**：所有候选池均服从基座裁决——任务明确禁外发最高，`agent-subagent` 的 `routingMode: "native-only"` 全局拦截所有外部候选池成员；包括本机 `generic` 在内的全部 8 个本机目标均完整保留池内外部执行器，仅在任务禁外发或 `native-only` 剥离外部条目导致 `strict` 池受损时按基座规则回落 `prefer` 防死锁。
-- **账本读写与审批边界**：`.dev-workflows/backlog.md` 统一落主工作树根（含 linked worktree），常规开发启动**零读取**，仅 `dev-workflow`（全量 5 类整理/复盘或点名 `ID`）、`dev-implement`（点名 `ID`）、`dev-retro`、`dev-guard-author` 与验证作者入口按需读取，或交付经确认后由主会话单写（独立子代理严禁写账本，严禁改动 `.gitignore`）。`backlog`/`retro` 路线、`dev-retro` 与 `dev-guard-author` 维护模式阶段 1 严格只读暂停；命中专用手动入口（`dev-guard-author`、`dev-verify-author`、`dev-formal-verify-author` 或 `reflect-agent-skill`）时仅提示手动切换，**绝不宣称自动静默拉起**。
+- **账本读写与审批边界**：`.dev-workflows/backlog.md` 统一落主工作树根（含 linked worktree），常规开发启动**零读取**，仅 `dev-workflow`（全量 5 类整理/复盘或点名 `ID`）、`dev-implement`（点名 `ID`）、`dev-retro`、`dev-guard-author` 与验证作者入口按需读取，或交付经确认后由主会话单写（独立子代理严禁写账本，严禁改动 `.gitignore`）。`backlog`/`retro` 路线、`dev-retro` 与 `dev-guard-author` 维护模式阶段 1 严格只读暂停；命中专用手动入口（`dev-guard-author`、`audit-agent-content`、`dev-verify-author`、`dev-formal-verify-author` 或 `reflect-agent-skill`）时仅提示手动切换，**绝不宣称自动静默拉起**。
 - **本仓 Skill 与插件缓存红线**：复盘或分诊获批后仅允许改本仓一手 Skill 权威源码，**严禁原地修改已安装插件缓存与构建生成物**；仅见缓存副本或需跨仓深度复盘既有 Skill 时停下，改由用户提供权威源码路径、确认复制到本地覆盖目录，或切入依赖插件 `agent-skill-toolkit` 的手动入口 `reflect-agent-skill`。
 - **只读、过程目录与 Git 底线**：`dev-research`、`dev-design`、`dev-investigate`、`dev-review` 与自动收口中的独立 `dev-verify` 严守不改产品源码；`.dev-workflows/<task>/` 过程目录与 `.dev-workflows/backlog.md` 默认不自动 `git add`/提交；实施中绝不自动 `git push` 或建 PR。
 

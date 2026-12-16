@@ -178,7 +178,7 @@ function inspectFile(fileRelative, source, today) {
     if (error) findings.push({ file: fileRelative, line: index + 1, ...error });
     else {
       waived.add(index);
-      waived.add(index + 1);
+      if (codeLines[index].trim() === '') waived.add(index + 1);
     }
   }
 

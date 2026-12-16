@@ -464,6 +464,8 @@ if (testContext) {
       assert.ok(retro['SKILL.md'].includes('`references/static-guard-contract.md`'));
       assert.ok(workflow['playbooks/retro.md'].includes('`references/static-guard-contract.md`'));
       assert.match(workflow['playbooks/backlog.md'], /dev-guard-author/u);
+      assert.match(workflow['playbooks/backlog.md'], /audit-agent-content/u);
+      assert.match(workflow['playbooks/backlog.md'], /set-state --state open --summary/u);
 
       const runtimeInvariantsConsumers = ['dev-architect', 'dev-debug'];
       assert.deepEqual(
@@ -1135,6 +1137,7 @@ test('backlog: rejects malformed write arguments and escaping POSIX and Windows 
     ['remove', '--id', id, '--reason', 'skip'], ['remove', '--id', id, '--reason', 'issue', '--anchor', 'x'.repeat(2001)],
     ...['\t', '\u001f', '\u007f', '\u2028', '\u2029'].map(char => [...addArgs, '--ref', 'a/b' + char + 'c.md']),
     ...['bare', '/root/file', '\\root\\file', 'C:foo.md', 'D:\\file.md', '\\\\server\\share', 'a/../b', '../a.md',
+      './', './.', './..', '././Makefile', './../Makefile', 'docs/spec.md#sec', './Makefile#target',
       'conversation:', 'https://example.com/path', 'a.md; b.md', 'a.md\nfake', ':(glob)**/*.md'].map(ref => [...addArgs, '--ref', ref]),
   ];
   for (const args of invalid) {
@@ -1150,7 +1153,7 @@ test('backlog: rejects malformed write arguments and escaping POSIX and Windows 
 });
 
 function footer(open, deferred) {
-  return `后续可通过工程工作流（如 dev-workflow 整理 backlog）按需查看与核实；当前本地待核：open ${open} 条 / deferred ${deferred} 条。`;
+  return `后续可通过当前环境可用的工程工作流（如已安装 dev-workflow 整理 backlog）按需查看与核实；当前本地待核：open ${open} 条 / deferred ${deferred} 条。`;
 }
 
 test('backlog: add emits a pasteable preview, allocates the next live ID, hashes bytes and warns once', async (t) => {
@@ -1604,6 +1607,36 @@ test('backlog: drift uses literal repository refs, never the target or conversat
   assert.equal(after.baseSha, changed);
   assert.equal(after.samples, 2);
   assert.deepEqual(after.drift, []);
+});
+
+test('backlog: set-state narrows summary and predicate in place without bumping samples and ./Makefile refs track drift', async (t) => {
+  const { options, cli, file } = await backlogFixture(t);
+  const { revision } = gitFixture(options);
+  revision('init makefile', 'Makefile');
+  const added = cli([
+    ...addArgs.slice(0, -4),
+    '--summary', 'Part A and Part B both pending',
+    '--predicate', 'Verify Part A and Part B',
+    '--ref', './Makefile',
+  ]);
+  const { id } = added.card;
+  assert.deepEqual(added.card.refs, ['./Makefile']);
+  const narrowed = cli([
+    'set-state', '--id', id, '--state', 'open',
+    '--summary', 'Only Part B remains with Bearer secretToken123456',
+    '--predicate', 'Verify Part B only',
+    '--ref', '.dev-workflows/task/spec.md',
+  ]);
+  assert.equal(narrowed.card.samples, 1);
+  assert.equal(narrowed.card.baseSha, added.card.baseSha);
+  assert.equal(narrowed.card.summary, 'Only Part B remains with <REDACTED>');
+  assert.equal(narrowed.card.predicate, 'Verify Part B only');
+  assert.deepEqual(narrowed.card.refs, ['./Makefile', '.dev-workflows/task/spec.md']);
+  assert.doesNotMatch(await readFile(file, 'utf8'), /secretToken123456/u);
+  const changed = revision('update makefile', 'Makefile');
+  const [listed] = cli(['list', '--id', id, '--drift']).cards;
+  assert.deepEqual(listed.drift, [changed + ' update makefile']);
+  assert.equal(cli(['check']).count, 1);
 });
 
 test('backlog: preserve engineering text and issue links while masking credentials', async (t) => {

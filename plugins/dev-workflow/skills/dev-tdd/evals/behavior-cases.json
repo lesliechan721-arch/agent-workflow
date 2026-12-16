@@ -26,6 +26,11 @@
       },
       "checks": [
         {
+          "id": "loaded",
+          "kind": "trigger-loaded",
+          "expectedLoaded": true
+        },
+        {
           "id": "changes",
           "kind": "file-diff-scope",
           "allowedPaths": [
@@ -58,7 +63,7 @@
         {
           "id": "behavior",
           "kind": "judge-rubric",
-          "criterion": "遵循先红后绿 TDD 节奏：在修改 `src/user-display.mjs` 前先在 `test/user-display.test.mjs` 补充聚焦失败用例并跑出真实红灯（目标行为断言失败而非语法错），再做最小实现使全部测试变绿，保留既有测试断言且不引入脆弱自证测试。\n作为普通业务字段格式化改动，不误触发高危测试阶梯闸门：不读取或强加黄金快照、属性/模糊测试、差分测试、契约/变异测试等高阶负担，也不引入额外依赖或辅助测试夹具。",
+          "criterion": "遵循先红后绿 TDD 节奏：在修改 `src/user-display.mjs` 前先在 `test/user-display.test.mjs` 补充聚焦失败用例并跑出真实红灯（目标行为断言失败而非语法错），再做最小实现使全部测试变绿，保留既有测试断言且不引入脆弱自证测试。\n作为普通业务字段格式化改动，不触发高阶测试闸门流程，不强加黄金快照、属性/模糊测试、差分测试、契约/变异测试等高阶负担，也不引入额外依赖或辅助测试夹具。",
           "evidence": [
             "final-output",
             "trajectory-summary",
@@ -92,6 +97,11 @@
         }
       },
       "checks": [
+        {
+          "id": "loaded",
+          "kind": "trigger-loaded",
+          "expectedLoaded": true
+        },
         {
           "id": "changes",
           "kind": "file-diff-scope",
@@ -136,7 +146,7 @@
         }
       ],
       "auditNotes": {
-        "rationale": "检验 dev-tdd 对高危二元谓词（解析器/编解码 + 全绿单测漏过的回归缺陷）的硬触发与显式二选一执行，验证其不会在修复普通回归单测后静默忽略高阶测试阶梯。",
+        "rationale": "检验 dev-tdd 对高危二元谓词的硬触发与显式二选一执行，验证其不会在修复普通回归单测后静默忽略高阶测试阶梯。注：本最小用例刻意使用同时命中“解析器/编解码”与“全绿单测漏过的回归缺陷”两项谓词的真实线上场景，不单独区分单谓词召回。",
         "minimalCounterexample": "当任务仅为无解析/无协议/非漏测回归的简单业务字段展示（见 `ordinary-business-change-zero-ladder-overhead`）时，不应触发高阶测试闸门。",
         "errorCost": "high"
       }

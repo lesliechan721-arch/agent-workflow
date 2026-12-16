@@ -1,84 +1,18 @@
-# 常见技术栈 L1/L2 静态防线与自缩减棘轮骨架
+# 常见技术栈原生静态防线与自缩减棘轮要点
 
-按目标仓技术栈选用生态原生检查器与最小自缩减棘轮骨架。全部实现均须满足 `references/static-guard-contract.md` 的 4 项机械合同（基准日环境变量示例采用 `GUARD_TODAY`，可按目标仓约定命名），**默认不生成项目 `guard-*` Skill，也不生成脱离命令的健康评分文档**。
+按目标仓技术栈选用生态原生检查器与最小自缩减棘轮实现要点。全部实现均须满足 `references/static-guard-contract.md` 的 4 项机械合同（基准日环境变量示例采用 `GUARD_TODAY`，可按目标仓约定命名），**默认不生成项目 `guard-*` Skill，也不生成脱离命令的健康评分文档**。
 
 下文中的仓库落盘路径统一使用 `<repo>/...` 前缀，实际落地时按目标仓既有目录习惯放置。
 
 ## 1. TypeScript / JavaScript
 
 - **优先复用原生工具**：`tsc --noEmit`（开启 `strict` / `noUncheckedIndexedAccess`）、ESLint 或 Biome（启用 `no-restricted-imports` / 依赖分层规则）、Knip（死代码与未引用文件）。
-- **自定义静态棘轮**：零第三方依赖 Node ESM 脚本（如 `<repo>/scripts/check-guards.mjs`），在 `package.json` 收拢为单一聚合命令 `check:static`。
-- **最小骨架（双形态特例 + UTC 覆写 + 自缩减基线）**：
-
-```js
-import { parseArgs } from 'node:util';
-
-const LEGACY_BASELINE = Object.freeze({
-  // 'src/legacy/foo.ts::no-raw-sql': 1,
-});
-const TEST_OR_FIXTURE_RE = /(?:^|\/)(?:tests?|__tests__|fixtures)\/|\.(?:test|spec)\.[^/]+$|_test\.[^/]+$/u;
-const WAIVER_PREFIX_RE = /\/\/\s*guard-ok:\s*(.+)$/u;
-const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/u;
-
-function parseIsoUtcDate(value) {
-  const m = DATE_RE.exec(value);
-  if (!m) return null;
-  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  const dt = new Date(Date.UTC(y, mo - 1, d));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d ? value : null;
-}
-
-function resolveTodayUtc(cliToday) {
-  const raw = cliToday ?? process.env.GUARD_TODAY ?? new Date().toISOString().slice(0, 10);
-  const parsed = parseIsoUtcDate(raw);
-  if (!parsed) throw new Error(`Invalid UTC date "${raw}". Expected YYYY-MM-DD.`);
-  return parsed;
-}
-
-function validateWaiver(fileRel, rawLine, todayUtc) {
-  const m = WAIVER_PREFIX_RE.exec(rawLine);
-  if (!m) return { present: false };
-  const text = m[1].trim();
-  const paren = /^(.+?)\s*\(([^()]+)\)\s*$/u.exec(text);
-  if (!paren || !paren[1].trim()) return { present: true, error: 'Missing reason or (...) condition.' };
-  const cond = paren[2].trim();
-  const untilMatch = /\buntil:\s*(\S+?)(?:;|$)/u.exec(cond);
-  const approvedMatch = /\bapproved-by:\s*([^;]+)$/u.exec(cond);
-  const removeMatch = /\bremove-when:\s*(.+)$/u.exec(cond);
-  if (untilMatch) {
-    const until = parseIsoUtcDate(untilMatch[1]);
-    if (!until) return { present: true, error: `Invalid until date "${untilMatch[1]}".` };
-    if (!approvedMatch || !approvedMatch[1].trim()) return { present: true, error: 'Form A requires approved-by.' };
-    if (todayUtc > until) return { present: true, error: `Expired waiver (until ${until} < UTC ${todayUtc}).` };
-    return { present: true, ok: true };
-  }
-  if (removeMatch && removeMatch[1].trim()) {
-    if (!TEST_OR_FIXTURE_RE.test(fileRel)) {
-      return { present: true, error: 'Form B (remove-when) is restricted to test/fixture paths; use Form A (until + approved-by).' };
-    }
-    return { present: true, ok: true };
-  }
-  return { present: true, error: 'Waiver must use Form A (until + approved-by) or Form B (remove-when in tests/fixtures).' };
-}
-
-function evaluateRatchet(findings, baseline) {
-  const counts = new Map();
-  const violations = [];
-  for (const f of findings) {
-    const key = `${f.file}::${f.rule}`;
-    const seen = (counts.get(key) ?? 0) + 1;
-    counts.set(key, seen);
-    if (seen > (baseline[key] ?? 0)) violations.push(f);
-  }
-  const stale = Object.entries(baseline)
-    .filter(([key, allowed]) => (counts.get(key) ?? 0) < allowed)
-    .map(([key, allowed]) => `Stale baseline "${key}" (expected ${allowed}, found ${counts.get(key) ?? 0}). Shrink LEGACY_BASELINE.`);
-  return { violations, stale };
-}
-
-// CLI entry: const { values } = parseArgs({ options: { today: { type: 'string' }, 'no-baseline': { type: 'boolean', default: false } } });
-// const todayUtc = resolveTodayUtc(values.today);
-```
+- **自定义静态棘轮**：零额外运行时依赖的 Node ESM 脚本（如 `<repo>/scripts/check-guards.mjs`，参数解析用 `node:util` `parseArgs`），在 `package.json` 收拢为单一聚合命令 `check:static`。
+- **关键实现陷阱**：
+  - **词法剥离，禁裸行正则**：优先用项目既有 `typescript` Scanner / AST 剥离注释与字符串字面量后再扫代码行与豁免注释，并将检查脚本自身与测试夹具排除在自检外，避免报错提示字符串或测试字面量触发误报/自咬。
+  - **基准日期严格回环校验**：用 `new Date(Date.UTC(y, m - 1, d))` 回读年/月/日是否一致（拦截 `2026-02-30` 自动顺延）；默认取当前 UTC `YYYY-MM-DD`，支持 `--today YYYY-MM-DD` 与基准日环境变量（如 `GUARD_TODAY`），非法值立即非零报错。
+  - **豁免解析与行作用域**：用最后一个外层括号解析条件并允许条件文本内含函数括号（如 `remove-when: delete foo()`），支持形态 A 中 `until` 与 `approved-by` 的空白/分号规范校验，并将形态 B 机械限定在显式声明的测试/夹具路径集合内；**仅当豁免位于纯注释行时放行下一行，代码行尾注释仅豁免当前行**。
+  - **自缩减基线**：用 `Object.freeze({ 'rel/path::rule': count })` 按 POSIX 相对路径计数；实际计数 `> allowed` 或 `< allowed`（含文件已删的陈旧键）均打印替代做法与更新指引并非零退出；提供 `--no-baseline`。
 
 ## 2. Python
 

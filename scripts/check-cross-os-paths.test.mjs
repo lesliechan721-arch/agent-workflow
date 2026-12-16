@@ -439,3 +439,24 @@ test('bare-mkdtemp checks each plugin call prefix independently and skips non-pr
     assert.match(hit.message, /path\.toNamespacedPath.*ordinary path/u);
   }
 });
+
+test('inline trailing waiver covers only its own line and does not spill onto the next code line', (t) => {
+  const root = makeFixture(t, {
+    'packages/demo/tests/inline-scope.test.ts': [
+      'import os from "node:os";',
+      'import path from "node:path";',
+      'const waived = { GIT_CONFIG_GLOBAL: os.devNull }; // cross-os-path-ok: asserts devNull handling (remove-when: test retired)',
+      'const leaked = path.relative(a, b).startsWith("..");',
+      '// cross-os-path-ok: standalone waiver covers next line (remove-when: test retired)',
+      'const standaloneOk = { GIT_CONFIG_GLOBAL: os.devNull };',
+    ].join('\n'),
+  });
+  const { violations } = checkCrossOsPaths({ root, today: '2026-12-16' });
+  assert.deepEqual(
+    violations.map(({ line, rule }) => [line, rule]),
+    [
+      [4, 'bare-dotdot-prefix'],
+      [4, 'missing-is-absolute'],
+    ],
+  );
+});

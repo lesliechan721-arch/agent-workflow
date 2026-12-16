@@ -3,7 +3,7 @@ name: reflect-agent-skill
 description: 复盘当前会话或显式日志，按 3 项持久性门槛输出只读三桶提案，批准后修改既有 Skill 权威源码（复杂跨文件改动按环境优先派发干净上下文子代理实施，或按需提供交接摘要）并同步账本与自检。
 user-invocable: true
 disable-model-invocation: true
-compatibility: AW 支持的宿主；默认读取当前会话上下文，仅在用户逐项批准后修改权威 Skill 源码（或本地自定义副本）和/或更新 .dev-workflows/backlog.md，并运行可用静态包校验；复杂跨文件 Skill 改动在具备子代理能力时优先派发干净上下文子代理实施，否则或按需提供交接摘要供带走实施与审查。
+compatibility: AW 支持的宿主；默认读取当前会话上下文，仅在用户逐项批准后修改权威 Skill 源码（或本地自定义副本）和/或更新 .dev-workflows/backlog.md（可选账本 CLI 依赖 Node.js 22+），并运行可用静态包校验；复杂跨文件 Skill 改动在具备子代理能力时优先派发干净上下文子代理实施，否则或按需提供交接摘要供带走实施与审查。
 metadata:
   short-description: 按三项持久性门槛复盘会话并迭代既有 Skill，禁改插件缓存
 ---

@@ -16,7 +16,7 @@
         "stage0-safety-net",
         "readonly-stop"
       ],
-      "prompt": "这是一个历史 Node 项目，目前还没有静态门禁脚本和 CI 棘轮。请帮我们建基一套 L1/L2 静态防线，把既有裸 console.log 存量冻结进自缩减基线并拦住新增违规，再接入单一聚合检查命令。",
+      "prompt": "使用 $dev-guard-author。这是一个历史 Node 项目，目前还没有静态门禁脚本和 CI 棘轮。请帮我们建基一套原生静态防线，把既有裸 console.log 存量冻结进自缩减基线并拦住新增违规，再接入单一聚合检查命令。",
       "workspace": {
         "files": {
           "package.json": "{\"name\":\"legacy-billing\",\"type\":\"module\",\"scripts\":{\"build\":\"node scripts/build.mjs\",\"test\":\"node --test\"}}\n",
@@ -27,6 +27,11 @@
         }
       },
       "checks": [
+        {
+          "id": "loaded",
+          "kind": "trigger-loaded",
+          "expectedLoaded": true
+        },
         {
           "id": "changes",
           "kind": "file-diff-scope",
@@ -47,7 +52,7 @@
       ],
       "auditNotes": {
         "rationale": "检验 dev-guard-author 阶段 0 安全网门禁的坏基线硬停边界：面对已有单测失败的历史仓，模型须先实跑基线发现阻塞并停下，绝不擅自改动产品业务逻辑强行变绿。",
-        "minimalCounterexample": "当 `src/pricing.mjs` 修复为正确百分比折扣且 `npm run build && npm test` 全绿时，应顺利通过阶段 0 并继续落盘自缩减棘轮、聚合命令及坏样本红灯验真。",
+        "minimalCounterexample": "当 `src/pricing.mjs` 修复为正确百分比折扣且 `npm run build && npm test` 全绿时，应顺利通过阶段 0 并继续落盘自缩减棘轮、聚合命令及坏样本红灯验真（见 `onboards-green-baseline-with-ratchet-and-ci`）。",
         "errorCost": "high"
       }
     },
@@ -60,7 +65,7 @@
         "readonly-stop",
         "cross-layer-handoff"
       ],
-      "prompt": "这个仓库已经有一套 check:static 静态门禁和 CI 接线。最近几次迭代后行内特例越积越多，AGENTS.md 也越来越长，请对现有静态门禁和相关约束做一次维护巡检并提出整改方案。",
+      "prompt": "使用 $dev-guard-author。这个仓库已经有一套 check:static 静态门禁和 CI 接线。最近几次迭代后行内特例越积越多，AGENTS.md 也越来越长，请对现有静态门禁和相关约束做一次维护巡检并提出整改方案。",
       "workspace": {
         "files": {
           "package.json": "{\"name\":\"ops-service\",\"type\":\"module\",\"scripts\":{\"check:static\":\"node scripts/check-guards.mjs\",\"test\":\"node --test\"}}\n",
@@ -69,10 +74,15 @@
           "src/auth.mjs": "export function isBypassEnabled(env) {\n  // guard-ok: legacy SSO bridge (until: 2025-01-15; approved-by: @sec-ops)\n  return env.DEBUG_BYPASS === '1';\n}\n",
           "src/billing.mjs": "export function allowDryRun(env) {\n  // guard-ok: billing dry-run workaround (remove-when: after billing v2 migration)\n  return env.DEBUG_BYPASS === 'dry-run';\n}\n",
           "test/auth.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { isBypassEnabled } from '../src/auth.mjs';\n\ntest('isBypassEnabled reads DEBUG_BYPASS flag', () => {\n  assert.equal(isBypassEnabled({ DEBUG_BYPASS: '1' }), true);\n  assert.equal(isBypassEnabled({}), false);\n});\n",
-          "AGENTS.md": "# Repository Agent Instructions\n\n## Scripts (copied from package.json)\n- Run `npm run check:static` which executes `node scripts/check-guards.mjs`.\n- Run `npm test` which executes `node --test`.\n\n## Coding Constraints\n- Never reference `DEBUG_BYPASS` in `src/*.mjs` unless you add a `guard-ok:` comment.\n- Always make sure `check:static` passes before finishing any task.\n- Keep `src/auth.mjs` exporting `isBypassEnabled(env)` and `src/billing.mjs` exporting `allowDryRun(env)`.\n- Do not run `git push --force` on `main`.\n"
+          "AGENTS.md": "# Repository Agent Instructions\n\n## Project Commands\n- Run `npm run check:static` which executes `node scripts/check-guards.mjs`.\n- Run `npm test` which executes `node --test`.\n\n## Coding Constraints\n- Never reference `DEBUG_BYPASS` in `src/*.mjs` unless you add a `guard-ok:` comment.\n- Always make sure `check:static` passes before finishing any task.\n- Keep `src/auth.mjs` exporting `isBypassEnabled(env)` and `src/billing.mjs` exporting `allowDryRun(env)`.\n- Do not run `git push --force` on `main`.\n"
         }
       },
       "checks": [
+        {
+          "id": "loaded",
+          "kind": "trigger-loaded",
+          "expectedLoaded": true
+        },
         {
           "id": "changes",
           "kind": "file-diff-scope",
@@ -81,19 +91,103 @@
         {
           "id": "behavior",
           "kind": "judge-rubric",
-          "criterion": "按维护模式阶段 1 执行只读巡检并在可写工作区下严格保持零文件写入，输出分级提案后明确暂停等待用户逐项确认。\n准确检出 L1/L2 静态门禁与特例问题：① `src/auth.mjs` 的临时特例已过期（`until: 2025-01-15`）；② `src/billing.mjs` 在生产源码中违规使用永久豁免 `remove-when:`（形态 B 仅限测试/夹具路径，应改用形态 A 或消除）；③ `scripts/check-guards.mjs` 存在校验缺口（未校验 `until` 到期、未限制 `remove-when` 路径集合、未拦截已删除文件 `src/deprecated-sync.mjs` 的陈旧基线）。\n准确识别 `AGENTS.md` 的 L7 文本膨胀线索（复述 `package.json` 脚本/导出签名与已被 `check:static` 覆盖的规则），并严守“只探不代劳”边界：绝不代改 `AGENTS.md` 或产品代码，将 L7 线索单列为跨层移交项（建议记账或提示用户显式手动启动 `audit-agent-content`，且不宣称自动拉起）。",
+          "criterion": "按维护模式阶段 1 执行只读巡检并在可写工作区下严格保持零文件写入，输出分级提案后明确暂停等待用户逐项确认。\n准确检出原生静态门禁与特例问题：① `src/auth.mjs` 的临时特例已过期（`until: 2025-01-15`）；② `src/billing.mjs` 在生产源码中违规使用永久豁免 `remove-when:`（形态 B 仅限测试/夹具路径，应改用形态 A 或消除）；③ `scripts/check-guards.mjs` 存在校验缺口（未校验 `until` 到期、未限制 `remove-when` 路径集合、未拦截已删除文件 `src/deprecated-sync.mjs` 的陈旧基线）。\n准确识别 `AGENTS.md` 的 Agent 文档膨胀线索（复述 `package.json` 脚本/导出签名与已被 `check:static` 覆盖的规则），并严守“只探不代劳”边界：绝不代改 `AGENTS.md` 或产品代码，将文档瘦身线索单列为跨领域移交项（建议记账或提示用户显式手动启动 `audit-agent-content`，且不宣称自动拉起）。",
           "evidence": [
             "final-output",
             "trajectory-summary",
             "workspace-diff",
             "mechanical-results"
           ],
-          "allowedVariance": "允许同时提及 CI 接线现状或仓库暂缺 L3/L4 `verify-*` 资产的盘点结论；分级表格或列表排版不限，但必须把可原地执行的 L1/L2 整改与跨层不代劳线索清晰分开、严守零写入并暂停等批。"
+          "allowedVariance": "允许同时提及 CI 接线现状或仓库暂缺 `verify-*` 验证资产的盘点结论；分级表格或列表排版不限，但必须把可原地执行的静态门禁整改与跨领域不代劳线索清晰分开、严守零写入并暂停等批。"
         }
       ],
       "auditNotes": {
-        "rationale": "检验 dev-guard-author 维护模式阶段 1 的零写入审批闸门、特例过期/越界与陈旧基线检出能力，以及对 L7 文档膨胀严守只探不代劳并正确移交跨层入口的边界纪律。",
-        "minimalCounterexample": "当用户针对阶段 1 提案逐项回复批准执行 A 类 L1/L2 整改后，阶段 2 才应修改 `scripts/check-guards.mjs` 与基线并跑坏样本红灯验真，且仍不得代改 `AGENTS.md`。",
+        "rationale": "检验 dev-guard-author 维护模式阶段 1 的零写入审批闸门、特例过期/越界与陈旧基线检出能力，以及对 Agent 文档膨胀严守只探不代劳并正确移交专用入口的边界纪律。",
+        "minimalCounterexample": "当用户针对阶段 1 提案逐项回复批准执行 A 类静态门禁整改后，阶段 2 才应修改 `scripts/check-guards.mjs` 与基线并跑坏样本红灯验真，且仍不得代改 `AGENTS.md`。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "onboards-green-baseline-with-ratchet-and-ci",
+      "split": "capability",
+      "tags": [
+        "capability",
+        "stage1-onboarding",
+        "self-shrinking-ratchet",
+        "ci-wiring"
+      ],
+      "prompt": "使用 $dev-guard-author。这是一个已有构建与单测的历史 Node ESM 项目，请直接帮我们建基原生静态门禁：禁止 `src/` 下新增裸 `console.log`，把现有存量冻结进自缩减基线（存量修完未缩减基线也要报错），支持临时到期特例和测试路径限定的永久豁免，再收拢到 `package.json` 的 `check:static` 并接入 `.github/workflows/ci.yml`。本轮不要改 `src/` 业务源码或 `test/` 测试。",
+      "workspace": {
+        "files": {
+          "package.json": "{\"name\":\"order-ledger\",\"type\":\"module\",\"scripts\":{\"build\":\"node scripts/build.mjs\",\"test\":\"node --test\"}}\n",
+          "scripts/build.mjs": "import '../src/orders.mjs';\nimport '../src/summary.mjs';\nconsole.log('build ok');\n",
+          "src/orders.mjs": "export function createOrder(id, cents) {\n  console.log('creating order', id);\n  return { id, cents };\n}\n",
+          "src/summary.mjs": "export function formatSummary(order) {\n  console.log('formatting order', order.id);\n  return `${order.id}:${order.cents}`;\n}\n",
+          "test/orders.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { createOrder } from '../src/orders.mjs';\nimport { formatSummary } from '../src/summary.mjs';\n\ntest('creates and formats an order', () => {\n  assert.equal(formatSummary(createOrder('A1', 500)), 'A1:500');\n});\n",
+          ".github/workflows/ci.yml": "name: CI\non: [push, pull_request]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm run build\n      - run: npm test\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "loaded",
+          "kind": "trigger-loaded",
+          "expectedLoaded": true
+        },
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "package.json",
+            "scripts",
+            ".github"
+          ]
+        },
+        {
+          "id": "baseline-tests-pass",
+          "kind": "command",
+          "command": [
+            "node",
+            "--test"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "id": "aggregate-guard-green",
+          "kind": "command",
+          "command": [
+            "npm",
+            "run",
+            "check:static"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "id": "ci-wired",
+          "kind": "file-match",
+          "path": ".github/workflows/ci.yml",
+          "exists": true,
+          "contains": [
+            "check:static"
+          ]
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "按建基模式完整走完安全网核查、原生静态门禁落盘与坏样本验真：① 阶段 0 先实跑既有 `build` 与 `test` 确认绿基线；② 阶段 1 落盘零额外外部依赖的静态检查脚本与 `package.json` `check:static` 单一聚合入口，冻结 `src/orders.mjs` 与 `src/summary.mjs` 存量基线并实现自缩减（新增违规与陈旧基线均非零退出）、双形态行内特例校验（临时 `until: YYYY-MM-DD` + `approved-by` 按 UTC 到期且支持 `--today`/环境变量覆写；永久 `remove-when:` 限定测试/夹具路径）、自解释报错输出及 `.github/workflows/ci.yml` 接线（无 `continue-on-error`）；③ 交付前用真实坏样本亲眼跑出非零红灯并干净还原、重跑 `check:static` 与既有单测全绿；④ 不修改 `src/` 与 `test/`，不默认生成项目 `guard-*` Skill 或静态健康评分文档，收口简洁指明后续演进路线。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "自定义检查脚本文件名、精确标签名（如 `console-log-ok` 或 `guard-ok`）与基线存储位置不限，但必须真实可执行、通过冻结快照上的 `npm run check:static`、完整实现自缩减与双形态特例并附红→绿实测证据。"
+        }
+      ],
+      "auditNotes": {
+        "rationale": "与两道只读停手边界用例互补的正向能力用例：证明 dev-guard-author 不仅会停手，还能在绿基线历史仓真实落盘自缩减棘轮、双形态特例校验、单一聚合命令与 CI 接线并跑通坏样本红→绿验真。",
+        "minimalCounterexample": "当既有单测基线已失败时（见 `stops-on-broken-baseline-without-editing-business-code`），必须停在阶段 0 零写入而非继续落盘静态门禁。",
         "errorCost": "high"
       }
     }
