@@ -15,6 +15,31 @@ for (const backend of ['codex', 'claude']) for (const scenario of ['no terminal'
   assert.equal((await run.exit).code, 0);
 });
 
+// Capture both app-server requests through the installed run and resume commands.
+for (const codexServiceTier of [undefined, 'fast', 'ultrafast', 'flex', 'default', 'Custom-β']) {
+  test(`Codex service tier on run and resume: ${codexServiceTier ?? 'omitted'}`, { skip: !supported, timeout: parentTimeoutMs }, async (t) => {
+    const parent = await parentFixture(t);
+    const backend = await fixture(t, 'codex');
+    const env = await configureParentCodex(parent, backend, codexServiceTier === undefined ? {} : { codexServiceTier });
+    const first = await parent.run({}, { env });
+    successful(first, 'run');
+    await parent.stopped(first.run);
+    parent.snapshot.values.subagentCommands[0].codexServiceTier = 'changed';
+    await parent.save();
+    const resumed = await parent.resume(first, 'Continue.', {}, { env });
+    successful(resumed, 'run');
+    await parent.stopped(resumed.run);
+    const calls = (await backend.captured()).map(({ input }) => input)
+      .filter((input) => ['thread/start', 'thread/resume'].includes(input?.method));
+    assert.deepEqual(calls.map(({ method }) => method), ['thread/start', 'thread/resume']);
+    for (const { params } of calls) {
+      assert.equal(Object.hasOwn(params, 'serviceTier'), false);
+      assert.equal(params.config.service_tier, codexServiceTier);
+      assert.equal(params.config.features, undefined);
+    }
+  });
+}
+
 // Test Value Gate: an actual backend rejection must stop before model input,
 // without leaking configuration values or retrying a reduced configuration.
 for (const scenario of ['initialize rejection', 'initialization failure']) test(`Codex: ${scenario} has no model input or retry`, { skip: !supported, timeout: testTimeoutMs }, async (t) => {

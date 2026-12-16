@@ -12,13 +12,13 @@ const ndjson = (...frames) => frames.map((frame) => JSON.stringify(frame) + '\n'
 const array = (value) => Array.isArray(value) ? value : [];
 const probeFailed = () => fail('introspectionFailed', 'The backend did not return a model directory.');
 
-async function runNative(command, args, packageNames, options) {
+export async function runNative(command, args, packageNames, options) {
   const invocation = await resolveProbeExecutable(command, args, { ...options, packageNames });
   const containment = options.containment ?? (process.platform === 'win32' ? undefined : {});
   return runProbeProcess(invocation, { ...options, maxOutputBytes, containment });
 }
 
-const qualifiedId = (provider, id) => typeof provider === 'string' && provider && typeof id === 'string' &&
+export const qualifiedId = (provider, id) => typeof provider === 'string' && provider && typeof id === 'string' &&
   !id.startsWith(provider + '/') ? provider + '/' + id : id;
 
 async function openCodeModels(options) {
@@ -35,36 +35,6 @@ async function openCodeModels(options) {
       return { id, displayName: item.name, efforts: array(item.variants).map((variant) => variant?.id),
         isDefault: item.isDefault === true || item.default === true || listing.defaultModel === id && id !== undefined };
     }) };
-}
-
-const piId = (model) => qualifiedId(model?.provider, model?.id);
-const piEfforts = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-
-async function piModels(options) {
-  const args = ['--mode', 'rpc', '--no-session', '--no-extensions', '--no-skills', '--no-prompt-templates',
-    '--no-themes', '--no-context-files', '--no-mcp', '--offline'];
-  let state, models;
-  const result = await runNative('pi', args, ['@earendil-works/pi-coding-agent', 'pi'], {
-    ...options, input: ndjson({ id: 'probe-state', type: 'get_state' }, { id: 'probe-models', type: 'get_available_models' }),
-    onLine(line) {
-      const reply = JSON.parse(line);
-      if (reply?.type !== 'response' || !['probe-state', 'probe-models'].includes(reply.id)) return;
-      if (reply.success === false || !object(reply.data)) probeFailed();
-      if (reply.id === 'probe-state') state = reply.data;
-      else models = reply.data.models;
-      if (state && Array.isArray(models)) return models;
-    },
-  });
-  if (!result.result) probeFailed();
-  return { models: result.result.filter(object).map((model) => {
-    const id = piId(model);
-    const isDefault = id !== undefined && id === piId(state.model);
-    const efforts = model.reasoning === false ? [] : object(model.thinkingLevelMap)
-      ? Object.entries(model.thinkingLevelMap).filter(([key, value]) => key !== 'off' && value != null && value !== 'off').map(([key]) => key)
-      : model.reasoning === true ? piEfforts : undefined;
-    return { id, displayName: model.name, isDefault, efforts,
-      defaultEffort: isDefault && state.thinkingLevel !== 'off' ? state.thinkingLevel : undefined };
-  }) };
 }
 
 const effortId = (effort) => effort?.value || effort?.id;
@@ -277,5 +247,5 @@ async function antigravityModels(options) {
 }
 
 export const nativeProbes = new Map([
-  ['antigravity', antigravityModels], ['opencode', openCodeModels], ['pi', piModels], ['grok', grokModels], ['copilot', copilotModels],
+  ['antigravity', antigravityModels], ['opencode', openCodeModels], ['grok', grokModels], ['copilot', copilotModels],
 ]);

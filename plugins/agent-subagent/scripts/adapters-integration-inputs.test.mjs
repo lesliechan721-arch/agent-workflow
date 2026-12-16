@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { PassThrough } from 'node:stream';
+import { introspectExecutor } from '../commands/scripts/introspection/models.mjs';
 import { protectPrivatePath } from '../commands/scripts/runtime/platform.mjs';
 import { createChildBridge, invokeChildTool } from '../commands/scripts/runtime/adapter-channel.mjs';
 import { executeClaude, negotiateClaudeCommunication, claudeArguments } from '../commands/scripts/adapters/claude-code-v8.mjs';
@@ -61,6 +62,25 @@ for (const backend of ['codex', 'claude']) test(`${backend}: parent input uses t
   assert.ok(actual.endsWith(text));
   if (backend === 'codex') assert.equal(inputs.length, 1);
   else assert.equal(inputs.length, 2);
+});
+
+test('Codex service tier conflict also prevents model probing', async () => {
+  const result = await introspectExecutor({
+    key: 'probe', adapter: 'codex', codexCliSource: 'cli', codexServiceTier: 'fast', args: ['-c', 'service_tier=flex'],
+  }, { env: { PATH: '' } });
+  assert.equal(result.diagnostics[0].code, 'adapterArgumentConflict');
+});
+
+test('Codex service tier conflict fails before backend launch', { skip: !supported, timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t, 'codex');
+  f.request.codex.serviceTier = 'fast';
+  f.request.args = ['--config', '"service_tier".x=true'];
+  const run = f.start(); run.send(f.request);
+  const result = await run.waitFor('result');
+  assert.equal(result.code, 'adapterArgumentConflict');
+  assert.equal(result.generationStarted, false);
+  assert.equal((await run.exit).code, 0);
+  await assert.rejects(fs.access(f.capture), { code: 'ENOENT' });
 });
 
 // Test Value Gate: a TOML-only MCP value must not lose the user's whole table

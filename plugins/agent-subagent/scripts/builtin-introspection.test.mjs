@@ -12,6 +12,7 @@ import { build } from 'esbuild';
 import { guideRuntimeScripts } from './fixtures/guide-runtime-resources.mjs';
 import { resolveProbeExecutable, runProbeProcess } from '../commands/scripts/introspection/process.mjs';
 import { inspectRegistry } from '../commands/scripts/introspection/inspect.mjs';
+import { runBuiltinIntrospection } from '../commands/scripts/introspection/builtin.mjs';
 import { introspectNativeExecutor, nativeExecutor } from '../commands/scripts/introspection/models.mjs';
 
 const sourceScripts = guideRuntimeScripts(new URL('./', import.meta.url));
@@ -574,12 +575,23 @@ console.log(JSON.stringify({ models, padding: 'x'.repeat(process.env.FIXTURE_LAR
   assert.equal(rejected.diagnostics[0].code, 'introspectionOutputTooLarge');
 });
 
+test('probe stderr retains only complete UTF-8 characters within the byte budget', async () => {
+  const command = process.execPath;
+  const args = ['-e', "process.stderr.write('prefix界🌏尾')"];
+  for (const [maxStderrBytes, expected] of [[9, '🌏尾'], [6, '尾'], [2, '']]) {
+    const { code, stderr } = await runProbeProcess({ command, args }, { maxStderrBytes });
+    assert.equal(code, 0);
+    assert.equal(stderr, expected);
+  }
+});
+
 test('Pi uses two offline RPC requests, retains a late default and maps available thinking strengths', async (t) => {
   const state = await fixture(t);
   await installCli(state.bin, 'pi', '@earendil-works/pi-coding-agent', `
 const assert = require('node:assert/strict');
 const readline = require('node:readline');
-assert.deepEqual(process.argv.slice(2), ['--mode', 'rpc', '--no-session', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-themes', '--no-context-files', '--no-mcp', '--offline']);
+const extra = process.env.EXPECT_AGENT ? ['--agent-dir', process.env.EXPECT_AGENT] : [];
+assert.deepEqual(process.argv.slice(2), ['--mode', 'rpc', '--no-session', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-themes', '--no-context-files', '--no-mcp', '--offline', ...extra]);
 const current = { provider: 'probe', id: 'default', name: 'Current', reasoning: true, thinkingLevelMap: { off: 'off', low: 'low', medium: null, high: 0 } };
 const lines = readline.createInterface({ input: process.stdin });
 let stateRequest;
@@ -590,6 +602,9 @@ lines.on('line', (line) => {
   const answer = ({ id, type }, data) => console.log(JSON.stringify({ id, type: 'response', command: type, success: true, data }));
   answer(frame, { models: [
     { provider: 'probe', id: 'capable', reasoning: true },
+    { id: 'sparse', reasoning: true, thinkingLevelMap: { max: 'max' } },
+    { id: 'extended', reasoning: true, thinkingLevelMap: { max: 'max', xhigh: 'xhigh' } },
+    { id: 'limited', reasoning: true, thinkingLevelMap: { low: 'off', high: null, xhigh: null, max: 'off' } },
     { id: 'no-reasoning', reasoning: false, thinkingLevelMap: { high: 1 } },
     ...Array.from({ length: 130 }, (_, index) => ({ id: 'model-' + index })),
     current,
@@ -602,9 +617,24 @@ lines.on('line', (line) => {
   assert.equal(directory.defaultEffort, 'high');
   assert.equal(directory.models.length, 128);
   const model = (id) => directory.models.find((model) => model.id === id);
-  assert.deepEqual(model('probe/default').efforts, ['low', 'high']);
-  assert.deepEqual(model('probe/capable').efforts, ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+  const basic = ['minimal', 'low', 'medium', 'high'];
+  assert.deepEqual(model('probe/capable').efforts, basic);
+  assert.deepEqual(model('sparse').efforts, [...basic, 'max']);
+  assert.deepEqual(model('extended').efforts, [...basic, 'xhigh', 'max']);
+  assert.deepEqual(model('limited').efforts, ['minimal', 'medium']);
+  assert.deepEqual(model('probe/default').efforts, ['minimal', 'low', 'high']);
   assert.deepEqual(model('no-reasoning').efforts, []);
+  const frame = await runBuiltinIntrospection('pi', {
+    protocolVersion: 8, type: 'introspect', executor: 'external', workspace: state.root,
+    args: ['--session-dir', 'ignored', '--agent-dir=custom', '--extension', 'ignored', '--tools', 'read'],
+  }, { ...state.env, EXPECT_AGENT: 'custom' });
+  assert.equal(frame.environment.status, 'available');
+  assert.equal(frame.defaultModel, 'probe/default');
+  assert.equal(frame.defaultEffort, 'high');
+  assert.equal(frame.models.length, 128);
+  assert.deepEqual(frame.models.find((item) => item.isDefault), {
+    id: 'probe/default', displayName: 'Current', isDefault: true, efforts: ['minimal', 'low', 'high'], defaultEffort: 'high',
+  });
 });
 
 test('Grok inspects ACP initialize only and maps reasoning metadata', async (t) => {

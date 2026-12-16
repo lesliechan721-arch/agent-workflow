@@ -17,7 +17,7 @@
 | `modelProfiles` | `common`（可按平台整体覆写） | `[]` | 全局模型画像数组（支持精确 ID 与 `*` 通配，按具体度叠加字段）：集中声明 `tiers`、`minEffort`/`maxEffort`（如给小模型设保底 `minEffort: "medium"`）、`strengths` 与 `avoid`，一次配置同时生效于原生选型、外部 `inspect` 与下游角色池；仅在 `spawn-subagent` 的 `references/executor-selection.md` 单点渲染（按具体度降序预排并预合并精确行） |
 | `defaultPool` | `common`（`native` 模型/上下限须按平台） | 省略 | `{ scope: "prefer" \| "strict", candidates: CandidateEntry[1..32] }`；先按 `useWhen` 硬过滤，再对锁定模型且有画像 `tiers` 的条目按档过滤（无命中时 `prefer` 落自动、`strict` 借池内最近可用档并披露）；推荐 `"prefer"`；设为 `"strict"` 且需宿主兜底时须在池内显式加入 `{ "executor": "native" }` |
 | `native` | **`platformOnly: true`**（必带 `--platform`） | Antigravity 预置红线 | `{ modelsPolicy?: "merge" \| "override", models?: ModelChannelRule[] }`，仅管渠道级准入与离线能力事实（`id`、`routingScope` 三态、`reason`、`efforts`、`defaultEffort`、`default`）；Antigravity 默认预置 `claude-*` 为 `explicit-only`、`gemini-pro-orchestrator*` 为 `disabled`（显式存 `[]` 不回退默认） |
-| `subagentCommands` | `common`（可按平台覆写） | `[]` | 外部执行器注册表；`key` 区分大小写唯一且禁止 `"native"`；支持 `routingScope`（`auto` / `explicit-only`）、`modelsPolicy`、`models[]`（同 `ModelChannelRule`）、`communication`（默认 `true`）、`resume`（默认 `true`）、`permissionMode`、`args`、`env`、`envFrom` |
+| `subagentCommands` | `common`（可按平台覆写） | `[]` | 外部执行器注册表；`key` 区分大小写唯一且禁止 `"native"`；支持 `routingScope`（`auto` / `explicit-only`）、`modelsPolicy`、`models[]`（同 `ModelChannelRule`）、`communication`（默认 `true`）、`resume`（默认 `true`）、`permissionMode`（不适用于 `pi`）、`args`、`env`、`envFrom` |
 | `subagentRetentionHours` | `common`（可按平台覆写） | `72` | `~/.aw-subagent` 运行记录保留小时数（整数，`0` 永不过期；`run --resume` 保留历次执行并各自独立过期） |
 
 ### 候选条目与 `platformOnly` 规则
@@ -34,14 +34,15 @@ aw plugin config suggestions <source/agent-subagent> defaultPool.candidates --pl
 aw plugin config suggestions <source/agent-subagent> defaultPool.candidates --dep executor=<key> --json
 ```
 
-## 外部执行器配置（4 类适配器，含内建 ACP）
+## 外部执行器配置（5 类适配器，含内建 Pi 与 ACP）
 
-`subagentCommands[]` 按 `adapter` 分为四类，均以工作区为运行目录：
+`subagentCommands[]` 按 `adapter` 分为五类，均以工作区为运行目录：
 
 | `adapter` | 专属字段与关键边界 |
 | --- | --- |
-| `"codex"` | 可选 `codexProfile`、`codexCliSource`（`auto` / `cli` / `app`）、`codexBypassHookTrust`（默认 `false`，不授予工具审批或沙箱绕过）、`permissionMode`（`default` / `auto` / `full-access`） |
+| `"codex"` | 可选 `codexProfile`、`codexServiceTier`（默认留空，预设 `fast` / `ultrafast` / `flex` / `default` 或自定义非空无空白字符串，覆盖 `codexProfile` 同字段，禁与 `args` 中 `-c`/`--config service_tier` 并存）、`codexCliSource`（`auto` / `cli` / `app`）、`codexBypassHookTrust`（默认 `false`，不授予工具审批或沙箱绕过）、`permissionMode`（`default` / `auto` / `full-access`） |
 | `"claude-code"` | 可选 `permissionMode`（`default` / `auto` / `full-access`）；若通信 MCP 工具被显式 `deny`/`ask` 拦截，自动降级 `communication: unsupported` 并按原权限模式继续完成 |
+| `"pi"` | 无专属字段，**不接受 `permissionMode`**（配置时报错 `executorInvalid`）；工具筛选与项目信任经 `args` 按 Pi 原生规则透传；通信使用随包零依赖私有扩展（`transport: "tool"`，`--no-tools`/`--exclude-tools` 或增量禁用时降级 `communication: unsupported`）；非 `--no-session` 支持 `run --resume` 与零费用离线 `read --recover` |
 | `"acp"`（内建 ACP，取代原独立 `subagent-acp` 插件） | 必填 `acpPreset`（9 预设：`agy` / `opencode` / `copilot` / `grok` / `gemini` / `kimi` / `qwen` / `kiro` / `custom`）；可选 `acpCommand`（`custom` 必填，其余覆盖默认命令）、`acpInspectMode`（`probe` 默认短时探测分离模型与强度 / `static` 仅查可执行文件并用静态 `models[]`）、`acpMode`（**仅允许在 `permissionMode: "default"` 时配置**）、`permissionMode` |
 | `"plugin"` | 绑定已安装且声明 `aw.subagent-adapter.v8` 契约的命令插件：必填 `plugin`（`<source>/<name>`）与 `subcommand`，可选非敏感 `options` 与 `permissionMode`；可用 `aw plugin config suggestions <source/agent-subagent> subagentCommands --dep adapter=plugin --json` 列出已安装预设（省略 `--dep adapter=plugin` 返回 `not-applicable`） |
 
@@ -57,6 +58,7 @@ aw plugin config suggestions <source/agent-subagent> defaultPool.candidates --de
 [
   { "key": "codex-local", "adapter": "codex", "permissionMode": "auto" },
   { "key": "claude-local", "adapter": "claude-code", "permissionMode": "default" },
+  { "key": "pi-local", "adapter": "pi", "args": ["--tools", "read,grep,find,ls"] },
   { "key": "agy-acp", "adapter": "acp", "acpPreset": "agy", "permissionMode": "auto" }
 ]
 ```
@@ -74,8 +76,8 @@ aw plugin config suggestions <source/agent-subagent> defaultPool.candidates --de
 | 配置已保存，但子代理看不到新执行器或新保留时长 | 仅保存配置未刷新已应用快照 | 执行 `aw plugin config apply <source/agent-subagent>`（带 `--platform` 仅刷对应平台快照）；用 `aw command show <source/agent-subagent> --json` 核对当前 revision |
 | 在 `common` 写入 `native` 或原生 `model`/`minEffort`/`maxEffort` 失败 | 字段属 `platformOnly` | 补传 `--platform <target>` 写入对应平台层 |
 | `apply` 报错 `minEffort must not exceed maxEffort` | `modelProfiles[]` 或候选条目内标准梯度上下限倒置 | 修正对应路径的 `minEffort`/`maxEffort` 后重新 `apply`（原健康安装未受损） |
-| `reasoningEffortUnsupported` | 传入 `--reasoning-effort` 与权威静态 `models[].efforts` 冲突（`efforts: []`、`override` 或 ACP `static`） | 省略 `--reasoning-effort` 或改传允许列表内的强度 |
-| `adapterArgumentConflict` | `permissionMode` 非 `default` 时同时配了 `acpMode`，或 `args` 与受控标志冲突（如 `agy` 重复 `--dangerously-skip-permissions`、`grok` 传 `--leader`、重复传 model/effort/审批标志） | 移除冲突 `args` 或仅在 `permissionMode: "default"` 时配置 `acpMode` |
+| `reasoningEffortUnsupported` | 传入 `--reasoning-effort` 与权威静态 `models[].efforts` 冲突（`efforts: []`、`override` 或 ACP `static`），或 Pi 静态 7 档枚举外 / 发提示前实态核对被模型拒绝（防静默钳位） | 省略 `--reasoning-effort` 或改传该模型实际允许列表内的强度 |
+| `adapterArgumentConflict` | `permissionMode` 非 `default` 时同时配了 `acpMode`，或 `args` 与受控标志冲突（如 Codex `codexServiceTier` 与 `-c`/`--config service_tier` 并存、Pi 传位置参数/子命令/受控选项或与 `--model`/`--reasoning-effort` 冲突、`agy` 重复 `--dangerously-skip-permissions`、`grok` 传 `--leader`、重复传 model/effort/审批标志） | 移除冲突 `args`（或改用专属字段），或仅在 `permissionMode: "default"` 时配置 `acpMode` |
 | `permissionModeUnavailable` | 后端（如部分 ACP 端点）未暴露 `"auto"` 模式 | 改用 `"default"`（可选合法 `acpMode`）或 `"full-access"` |
 | `modelPatternNotResolved` / `modelDisabled` | 运行时传入未展开的 `*` 通配，或命中 `disabled` 规则（即使 `override` 模式通配禁用仍拦截） | 检查 `models[]` 中的 `disabled` 规则或先跑 `inspect` 取具体模型 ID |
 | `inspect --executor native` 报 `nativeUnsupported` | `inspect` 仅探测外部执行器 | 外部执行器跑 `aw command run <source/agent-subagent>/<platform> -- inspect --all`（按需加 `--include-explicit` / `--include-legacy` 配合 `--executor`）；原生模型规则看 `native` 配置或宿主原生列表 |

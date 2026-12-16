@@ -27,6 +27,17 @@ function failedOperation(code, message) {
   return { ok: false, state: 'failed', generationStarted: false, code, message, recoveryActions: [] };
 }
 
+test('Codex service tier overrides the profile while omission preserves profile and raw values', async (t) => {
+  const f = await profile(t, 'service_tier = "flex"');
+  const config = async () => (await codexConfiguration(f.request, f.environment)).thread.config;
+  assert.equal((await config()).service_tier, 'flex');
+  f.request.args = ['-c', 'service_tier="default"'];
+  assert.equal((await config()).service_tier, 'default');
+  f.request.args = [];
+  f.request.codex.serviceTier = 'ultrafast';
+  assert.equal((await config()).service_tier, 'ultrafast');
+});
+
 test('preserves the Codex profile diagnostic in the relocated command package', async (t) => {
   const f = await profile(t, 'model = [');
   await assert.rejects(codexConfiguration(f.request, f.environment), (error) => {

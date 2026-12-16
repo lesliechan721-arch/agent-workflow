@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import childProcess, { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -675,4 +676,22 @@ test('stopOwnedTree retains launched root scope even when known contains a scope
   const stopped = await stopOwnedTree(rootId.pid, scopeless, token);
   assert.equal(stopped.stopped, true);
   assert.throws(() => process.kill(gcPid, 0), { code: 'ESRCH' });
+});
+
+test('package aliases stay out of child_process spawn options', async () => {
+  const original = childProcess.spawn;
+  const stop = new Error('spawn boundary');
+  let options;
+  childProcess.spawn = (_command, _args, received) => {
+    options = received;
+    throw stop;
+  };
+  try {
+    syncBuiltinESMExports();
+    await assert.rejects(safeSpawn(process.execPath, [], { packageNames: ['pi'], env: {} }), (error) => error === stop);
+    assert.equal(Object.hasOwn(options, 'packageNames'), false);
+  } finally {
+    childProcess.spawn = original;
+    syncBuiltinESMExports();
+  }
 });
