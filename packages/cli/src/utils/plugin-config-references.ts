@@ -139,6 +139,7 @@ async function resolveConfigSourceForReference(options: {
       const catalog = await options.catalogReadScope.resolveManifestOnly({
         sourceIds: [options.sourceId],
         configSnapshot: configured,
+        env: options.env,
       });
       const item = catalog.sources.find((entry) => entry.sourceId === options.sourceId);
       if (item?.error) throw item.error;

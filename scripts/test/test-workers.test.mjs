@@ -199,3 +199,52 @@ test('performance gate keeps real serial and fast-lane baselines despite invalid
   });
   assert.deepEqual(observed, [1, 2]);
 });
+
+test('run-vitest supports leading --cwd with pnpm -- forwarding and rejects missing --cwd values', async () => {
+  const root = await fixture();
+  const probe = await fs.mkdtemp(path.join(root, 'probe-'));
+  const ok = spawnSync(process.execPath, [
+    path.join(repoRoot, 'scripts/test/run-vitest.mjs'),
+    '--cwd', root, 'run', '--', '--maxWorkers=1',
+  ], {
+    cwd: repoRoot,
+    env: { ...process.env, AW_TEST_WORKERS: '4', AW_TEST_METRICS_DIR: '', PROBE_ROOT: probe, EXPECT_PARALLEL: '1' },
+    encoding: 'utf8',
+    timeout: 20000,
+  });
+  assert.equal(ok.error, undefined);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stderr, /"maxWorkers":1,"source":"explicit parameter"/u);
+  const events = await fs.readFile(path.join(probe, 'events'), 'utf8');
+  let active = 0;
+  let peak = 0;
+  for (const line of events.trim().split('\n').filter(Boolean)) {
+    active += line.startsWith('start') ? 1 : -1;
+    peak = Math.max(peak, active);
+  }
+  assert.equal(peak, 1, events);
+
+  const rejectedWorkers = spawnSync(process.execPath, [
+    path.join(repoRoot, 'scripts/test/run-vitest.mjs'),
+    '--cwd', root, 'run', '--', '--maxWorkers=1',
+  ], {
+    cwd: repoRoot,
+    env: { ...process.env, AW_TEST_WORKERS: '0', AW_TEST_METRICS_DIR: '' },
+    encoding: 'utf8',
+    timeout: 20000,
+  });
+  assert.equal(rejectedWorkers.status, 1);
+  assert.match(rejectedWorkers.stderr, /AW_TEST_WORKERS.*"0"/u);
+
+  const missingCwd = spawnSync(process.execPath, [
+    path.join(repoRoot, 'scripts/test/run-vitest.mjs'),
+    '--cwd',
+  ], {
+    cwd: repoRoot,
+    env: { ...process.env, AW_TEST_WORKERS: '', AW_TEST_METRICS_DIR: '' },
+    encoding: 'utf8',
+    timeout: 20000,
+  });
+  assert.equal(missingCwd.status, 2);
+  assert.match(missingCwd.stderr, /--cwd/u);
+});

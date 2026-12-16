@@ -43,7 +43,7 @@ export function selectsCatalogPluginKind(catalog: CatalogOperationContext, selec
 }
 
 export async function assertProjectCommandScope(options: { cwd: string; env?: NodeJS.ProcessEnv; selectors?: readonly string[];
-  catalogOperationContext?: CatalogOperationContext; catalogReadScope?: CatalogPreparationReadScope; signal?: AbortSignal }): Promise<void> {
+  catalogOperationContext?: CatalogOperationContext; catalogContextMode?: 'pinned' | 'current'; catalogReadScope?: CatalogPreparationReadScope; signal?: AbortSignal }): Promise<void> {
   const intent = await observeIntent({ ...options, scope: 'project' });
   const ids = [...options.selectors ?? [], ...(intent.state === 'valid' ? intent.value.roots.map(({ pluginId }) => pluginId) : [])];
   if (!ids.length) return;
@@ -52,13 +52,14 @@ export async function assertProjectCommandScope(options: { cwd: string; env?: No
     .map(({ id }) => id).filter((sourceId) => ids.some((id) => id.startsWith(`${sourceId}/`)));
   const catalog = await resolvePartialCatalogOperationContext({
     env: options.env, sourceIds, configSnapshot, signal: options.signal, base: options.catalogOperationContext,
+    baseMode: options.catalogContextMode === 'pinned' ? 'pinned' : 'current',
   }, options.catalogReadScope);
   if (selectsCatalogPluginKind(catalog, ids, 'command')) throw new Error('commandPluginUserScopeOnly');
 }
 
 export async function addRequirements(options: IntentCommandOptions & {
   selectors: readonly string[]; dryRun?: boolean; installSelectors?: boolean; catalogOperationContext?: CatalogOperationContext;
-  catalogReadScope?: CatalogPreparationReadScope;
+  catalogContextMode?: 'pinned' | 'current'; catalogReadScope?: CatalogPreparationReadScope;
 }): Promise<IntentAddResult> {
   let roots = [...new Set(options.selectors)];
   let selectors: ReturnType<typeof parsePluginId>[];
@@ -68,8 +69,11 @@ export async function addRequirements(options: IntentCommandOptions & {
   } catch {
     return { changed: false, roots, errors: [diagnostic('invalidArguments')] };
   }
+  // Only dry-run candidate previews (e.g. before first-source activation) may opt into pinned mode;
+  // actual writes and default callers always validate supplied contexts against current disk Active.
+  const baseMode = options.dryRun && options.catalogContextMode === 'pinned' ? 'pinned' : 'current';
   try {
-    if (options.scope === 'project') await assertProjectCommandScope(options);
+    if (options.scope === 'project') await assertProjectCommandScope({ ...options, catalogContextMode: baseMode });
     const action = async (token?: AwHomeMutationToken) => {
       const current = await observeIntent(options);
       if (current.state !== 'valid' && current.state !== 'absent') {
@@ -84,7 +88,7 @@ export async function addRequirements(options: IntentCommandOptions & {
         return { changed: false, roots, errors: [diagnostic('sourceMissing')] };
       }
       const context = await resolvePartialCatalogOperationContext({
-        env: options.env, configSnapshot: config, sourceIds, signal: options.signal, base: options.catalogOperationContext,
+        env: options.env, configSnapshot: config, sourceIds, signal: options.signal, base: options.catalogOperationContext, baseMode,
       }, options.catalogReadScope);
       if (short && context.catalog.sources.some((source) => source.error)) {
         return { changed: false, roots, errors: [diagnostic('sourceActiveUnavailable')] };

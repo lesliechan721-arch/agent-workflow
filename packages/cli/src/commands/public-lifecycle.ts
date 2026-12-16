@@ -569,7 +569,8 @@ async function executePublicLifecycle(
       };
       if (scope === 'project' && selectsCatalogPluginKind(catalog, healthySelectors(), 'command')) return blocked('commandPluginUserScopeOnly');
       if (command === 'install' && !options.only && !targets.length && selectsCatalogPluginKind(catalog, healthySelectors(), 'host')) return blocked('noTargetsEnabled');
-      const preparedOptions = { ...recovery, catalogOperationContext: catalog };
+      const candidatePreviewMode = candidates.length ? { catalogContextMode: 'pinned' as const } : {};
+      const preparedOptions = { ...recovery, catalogOperationContext: catalog, ...candidatePreviewMode };
       const sourceStageOnly = command === 'sync' && options.refresh === true && candidates.length > 0;
       const sourceActivation = candidates.length ? planSourceActivation(candidates.map((candidate) => ({
         ...candidate, configDigest: catalog.generationSet.configDigest,
@@ -583,7 +584,7 @@ async function executePublicLifecycle(
       if (sourceStageOnly) {
         if (!confirm({ sourceActivation })) return withSourceFailures(confirmationRequired(undefined, failures.length === 0));
       } else if (options.only === 'requirements') {
-        const proposed = await addRequirements({ ...location, selectors: plugins, installSelectors: true, dryRun: true, catalogOperationContext: catalog, catalogReadScope });
+        const proposed = await addRequirements({ ...location, selectors: plugins, installSelectors: true, dryRun: true, catalogOperationContext: catalog, ...candidatePreviewMode, catalogReadScope });
         if (proposed.errors.length) return receiptResult(id, data, await intentReceipt('install', location, { ...proposed, changed: false }));
         if (!confirm({ sourceActivation })) return withSourceFailures(confirmationRequired(undefined, failures.length === 0));
       } else {

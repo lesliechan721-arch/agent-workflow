@@ -342,6 +342,7 @@ async function resolveStoredOnlyConfigIdentity(options: {
   }
   const catalog = await options.catalogReadScope.resolveManifestOnly({
     sourceIds: [parsed.sourceId],
+    env: options.context.env,
   });
   const source = catalog.sources.find((entry) => entry.sourceId === parsed.sourceId);
   if (!source?.resolution) {

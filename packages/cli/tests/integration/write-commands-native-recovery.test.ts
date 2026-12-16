@@ -7,7 +7,7 @@ import type { RootTargetStatus } from '../../src/lifecycle/status-evaluator.js';
 import { readRecoveryStatus, type RecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import * as platformRegistry from '../../src/platforms/registry.js';
 import * as manifests from '../../src/utils/manifest.js';
-import * as catalogContexts from '../../src/utils/catalog-operation-context.js';
+import * as catalogSnapshot from '../../src/utils/catalog-snapshot.js';
 import { writePreferences, createEmptyPreferences } from '../../src/intent/deployment-preferences.js';
 import { setRebuildCommandTestHooksForTests, type RebuildCommandRuntime } from '../../src/commands/rebuild-command.js';
 import type { LifecycleData } from '../../src/commands/public-lifecycle-result.js';
@@ -3156,17 +3156,23 @@ describe('five namespaced write commands', () => {
     isolateCodexAppDiscoveryQueries();
     const statusRunner = vi.fn(installedRuntime.nativeCliRunner);
     const manifestReads = vi.spyOn(manifests, 'readPluginManifest');
-    const catalogReads = vi.spyOn(catalogContexts, 'resolvePartialCatalogOperationContext');
-    const status = await readRecoveryStatus({ cwd: isolation.layout.fixtureCwd,
-      env: fixedEnv, nativeCliRunner: statusRunner,
-      cliVersion: '1.0.0', targets: ['codex'], context: 'project' });
-    expect(catalogReads).toHaveBeenCalledTimes(1);
-    // Integrity validation supplies the same bundle to both scopes and to demand resolution.
-    expect(manifestReads).toHaveBeenCalledTimes(1);
-    expect(manifestReads.mock.calls[0]).toEqual([expect.stringContaining(path.join('plugins', 'demo')), { mode: 'bundle' }]);
-    await expect(manifestReads.mock.results[0]!.value).resolves.toMatchObject({ manifest: { name: 'demo', version: '1.0.0' } });
-    catalogReads.mockRestore();
-    manifestReads.mockRestore();
+    const readTransport = vi.spyOn(catalogSnapshot, 'readCatalogSnapshotTransport');
+    const validateTransport = vi.spyOn(catalogSnapshot, 'validateCatalogSnapshotTransport');
+    let status: RecoveryStatus;
+    try {
+      status = await readRecoveryStatus({ cwd: isolation.layout.fixtureCwd,
+        env: fixedEnv, nativeCliRunner: statusRunner,
+        cliVersion: '1.0.0', targets: ['codex'], context: 'project' });
+      // Active snapshot validation and bundle manifest reading are shared across User and Project scopes.
+      expect(readTransport.mock.calls.length + validateTransport.mock.calls.length).toBe(1);
+      expect(manifestReads).toHaveBeenCalledTimes(1);
+      expect(manifestReads.mock.calls[0]).toEqual([expect.stringContaining(path.join('plugins', 'demo')), { mode: 'bundle' }]);
+      await expect(manifestReads.mock.results[0]!.value).resolves.toMatchObject({ manifest: { name: 'demo', version: '1.0.0' } });
+    } finally {
+      readTransport.mockRestore();
+      validateTransport.mockRestore();
+      manifestReads.mockRestore();
+    }
     const projectTarget = observedTarget(status, 'team/demo', 'project');
     expect(projectTarget.content, JSON.stringify(projectTarget)).toBe('satisfied');
     expect(projectTarget.deploymentObservations).toContainEqual(expect.objectContaining({

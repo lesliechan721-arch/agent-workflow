@@ -67,7 +67,40 @@ async function resolveTempPath(directory) {
   }
 }
 
-export async function runVitest(args = process.argv.slice(2)) {
+function parseRunVitestInvocation(rawArgs) {
+  let cwd = process.cwd();
+  let args = [...rawArgs];
+  if (args[0] === '--cwd' || args[0]?.startsWith('--cwd=')) {
+    const value = args[0] === '--cwd' ? args[1] : args[0].slice('--cwd='.length);
+    if (!value || (args[0] === '--cwd' && value.startsWith('-'))) {
+      return { error: 'Missing directory value for --cwd.' };
+    }
+    cwd = path.resolve(process.cwd(), value);
+    args = args.slice(args[0] === '--cwd' ? 2 : 1);
+  }
+  if (args[0] === 'run' && args[1] === '--') {
+    args = ['run', ...args.slice(2)];
+  }
+  return { cwd, args };
+}
+
+export async function runVitest(rawArgs = process.argv.slice(2)) {
+  const parsed = parseRunVitestInvocation(rawArgs);
+  if (parsed.error) {
+    process.stderr.write(`${parsed.error}\n`);
+    return 2;
+  }
+  const { cwd, args } = parsed;
+  try {
+    const stat = await fs.stat(cwd);
+    if (!stat.isDirectory()) {
+      process.stderr.write(`Vitest --cwd target is not a directory: ${cwd}\n`);
+      return 2;
+    }
+  } catch (error) {
+    process.stderr.write(`Vitest --cwd target is unavailable (${cwd}): ${error instanceof Error ? error.message : String(error)}\n`);
+    return 2;
+  }
   const tempDir = os.tmpdir();
   const resolvedTempDir = await resolveTempPath(tempDir);
   if (isPathInsideRoot(await fs.realpath(repoRoot), resolvedTempDir)) {
@@ -87,7 +120,7 @@ export async function runVitest(args = process.argv.slice(2)) {
   const correlationRunId = process.env[TEST_RUN_ID_ENV] || undefined;
   const runId = randomUUID();
   const processTreeMetrics = {};
-  const listInvocation = await inspectVitestListInvocation(args, process.cwd());
+  const listInvocation = await inspectVitestListInvocation(args, cwd);
   let listStdout = '';
   let listStderrTail = '';
   let listCollectionError = false;
@@ -112,8 +145,8 @@ export async function runVitest(args = process.argv.slice(2)) {
     const result = await runProcessTree({
       label: 'Vitest',
       command: process.execPath,
-      args: [resolveVitestEntry(process.cwd()), ...args],
-      cwd: process.cwd(),
+      args: [resolveVitestEntry(cwd), ...args],
+      cwd,
       env: {
         ...nativeEnvironment,
         TMPDIR: tempRoot,

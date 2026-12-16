@@ -151,4 +151,38 @@ describe('platform configuration diagnostic lifecycle', () => {
       data: { changes: { requirements: 'changed', outputs: 'none', sources: 'none' }, nodeResults: [], rootResults: [] } } });
     expect(await observeIntent(location)).toMatchObject({ state: 'valid', value: { roots: [{ pluginId: 'team/demo' }] } });
   }, 30_000);
+
+  it('activates a missing source and saves user requirements on first --only requirements install', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const { env, layout: { fixtureCwd: cwd } } = isolation;
+    const source = path.join(cwd, 'first-req-only');
+    await fs.outputFile(path.join(source, 'plugins/demo/skills/demo/SKILL.md'), '---\nname: demo\ndescription: First install requirements-only fixture.\n---\nFixture.\n');
+    await fs.outputFile(path.join(source, 'plugins/demo/skills/demo/README.md'), 'Fixture skill.\n');
+    await createCatalogSnapshotFixture(source, 'demo', [], 'Fixture plugin.\n', (manifest) => {
+      manifest.platforms = ['generic'];
+      manifest.skills = './skills';
+    });
+    await replaceCatalogSourcesConfig({
+      config: { schemaVersion: 2, sources: [{ id: 'team', type: 'path', primary: true, path: source }] },
+      expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest,
+      env,
+    });
+    const output = createCapturedCliIo();
+    const exitCode = await runCli(
+      ['plugin', 'install', 'team/demo', '--scope', 'user', '--context', 'user', '--only', 'requirements', '--yes', '--json'],
+      { cwd, env, io: output.io, interactive: false },
+    );
+    const payload = JSON.parse(output.readStdout());
+    expect(exitCode, `${output.readStderr()}\n${JSON.stringify(payload)}`).toBe(0);
+    expect(payload).toMatchObject({
+      schemaVersion: 2,
+      status: 'success',
+      data: { changes: { requirements: 'changed', sources: 'changed', outputs: 'none' } },
+    });
+    expect((await readCatalogGenerationState(env)).sources.team?.active).toBeTruthy();
+    expect(await observeIntent({ scope: 'user', cwd, env })).toMatchObject({
+      state: 'valid',
+      value: { roots: [{ pluginId: 'team/demo' }] },
+    });
+  }, 30_000);
 });

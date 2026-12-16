@@ -2,6 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import fs from 'fs-extra';
 import path from 'node:path';
+import { addRequirements, assertProjectCommandScope } from '../../src/commands/intent-command.js';
+import { normalizePluginCommand } from '@lesliechan721/aw-plugin-core/manifest';
 import { deriveJointDemand, deriveSharedReferenceView, projectJointDemand, readJointDemand, type JointDemandSnapshot } from '../../src/recovery/joint-demand.js';
 import { aggregateConvergence, readRecoveryStatus, readScopedRecoveryStatus, type RecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { executeRecovery, prepareRecovery } from '../../src/lifecycle/operation.js';
@@ -13,7 +15,8 @@ import { writePreferences } from '../../src/intent/deployment-preferences.js';
 import { demandNativeProjection, readDemand, resolveDelivery, type DemandSnapshot } from '../../src/recovery/demand.js';
 import { selectConfigMutationApply } from '../../src/utils/plugin-config-impact.js';
 import { disposePluginConfigApply, preparePluginConfigApply } from '../../src/utils/plugin-config-write.js';
-import { withResolvedCatalogPlugin } from '../../src/utils/multi-source-catalog.js';
+import { withResolvedCatalogPlugin, withResolvedConfigPlugin } from '../../src/utils/multi-source-catalog.js';
+import { resolvePluginConfigReferencePlugins } from '../../src/utils/plugin-config-references.js';
 import type { DeploymentObservation } from '../../src/platforms/contracts.js';
 import type { PluginMeta, Scope } from '../../src/types.js';
 import { deriveCandidateBindings, freezeBoundProviderGraph, providerKey, type ProviderBindingEvidence } from '../../src/lifecycle/bound-graph.js';
@@ -372,6 +375,117 @@ describe('recovery catalog evidence', () => {
     });
     expect(status.coverage.requestComplete).toBe(false);
     expect(status.errors).toContainEqual(expect.objectContaining({ code: 'sourceActiveUnavailable', pluginId: 'ch/alpha' }));
+  });
+
+  it('rejects reusing CatalogPreparationReadScope across different AW_HOME environments and freezes construction env', async () => {
+    const { cwd, env, base } = await setupCatalogPair();
+    const mutableEnv: NodeJS.ProcessEnv = { ...env };
+    const scopeA = new CatalogPreparationReadScope({ env: mutableEnv });
+    await resolvePartialCatalogOperationContext({ env: mutableEnv, sourceIds: ['ch'] }, scopeA);
+
+    const otherAwHome = path.join(cwd, 'other-scope-aw-home');
+    await fs.ensureDir(otherAwHome);
+    await fs.copyFile(path.join(env.AW_HOME!, 'catalog-sources.json'), path.join(otherAwHome, 'catalog-sources.json'));
+    await fs.copyFile(path.join(env.AW_HOME!, 'catalog-state.json'), path.join(otherAwHome, 'catalog-state.json'));
+    const envB = { ...env, AW_HOME: otherAwHome };
+    await addRoot({ scope: 'user', cwd, env: envB }, 'ch/alpha', base.catalog.sources[0]!.resolution!.logicalIdentity);
+
+    await expect(resolvePartialCatalogOperationContext({ env: envB, sourceIds: ['ch'] }, scopeA))
+      .rejects.toMatchObject({ code: 'catalogGenerationIdentityMismatch' });
+    await expect(resolveCatalogOperationContext({ env: envB, sourceIds: ['ch'] }, scopeA))
+      .rejects.toMatchObject({ code: 'catalogGenerationIdentityMismatch' });
+    await expect(scopeA.resolveManifestOnly({ env: envB, sourceIds: ['ch'] }))
+      .rejects.toMatchObject({ code: 'catalogGenerationIdentityMismatch' });
+    await expect(withResolvedConfigPlugin({
+      selector: 'ch/alpha', cliVersion: '1.0.0', env: envB, catalogReadScope: scopeA,
+      consume: async ({ pluginId }) => pluginId,
+    })).rejects.toMatchObject({ code: 'catalogGenerationIdentityMismatch' });
+    await expect(resolvePluginConfigReferencePlugins({
+      sourceId: 'ch', env: envB, catalogReadScope: scopeA,
+    })).rejects.toMatchObject({ code: 'catalogGenerationIdentityMismatch' });
+
+    const demand = await readDemand({ scope: 'user', cwd, env: envB, catalogReadScope: scopeA });
+    expect(demand.errors).toContainEqual(expect.objectContaining({ code: 'catalogReadFailed' }));
+    expect(demand.roots?.[0]?.sourceState).toBe('unavailable');
+
+    // Mutating the original env object after construction must neither bypass rejection nor retarget the scope.
+    mutableEnv.AW_HOME = otherAwHome;
+    await expect(resolvePartialCatalogOperationContext({ env: mutableEnv, sourceIds: ['ch'] }, scopeA))
+      .rejects.toMatchObject({ code: 'catalogGenerationIdentityMismatch' });
+    const omittedAfterMutation = await scopeA.resolve({ sourceIds: ['ch'] });
+    expect(omittedAfterMutation.catalog.sources[0]?.resolution?.rootDir).toContain(env.AW_HOME!);
+    const clonedSameHome = await resolvePartialCatalogOperationContext({ env: { ...env }, sourceIds: ['ch'] }, scopeA);
+    expect(clonedSameHome.catalog.sources[0]?.resolution?.rootDir).toContain(env.AW_HOME!);
+
+    // Omitting env at construction still snapshots process.env.AW_HOME.
+    const previousAwHome = process.env.AW_HOME;
+    try {
+      process.env.AW_HOME = env.AW_HOME;
+      const defaultEnvScope = new CatalogPreparationReadScope({});
+      process.env.AW_HOME = otherAwHome;
+      await expect(resolvePartialCatalogOperationContext({ env: process.env, sourceIds: ['ch'] }, defaultEnvScope))
+        .rejects.toMatchObject({ code: 'catalogGenerationIdentityMismatch' });
+      const stillBound = await resolvePartialCatalogOperationContext({ env: { ...env }, sourceIds: ['ch'] }, defaultEnvScope);
+      expect(stillBound.catalog.sources[0]?.resolution?.rootDir).toContain(env.AW_HOME!);
+    } finally {
+      if (previousAwHome === undefined) delete process.env.AW_HOME;
+      else process.env.AW_HOME = previousAwHome;
+    }
+  });
+
+  it('rejects project and user addRequirements against stale historical contexts after Active changes', async () => {
+    const { cwd, env, sources, sync, base } = await setupCatalogPair();
+    const chDir = sources[0]!.path;
+    await fs.remove(chDir);
+    await fs.outputFile(path.join(chDir, 'plugins/alpha/tools/serve.mjs'), 'console.log("ok");\n');
+    await createDependencyCatalogSnapshotFixture(chDir, [{
+      name: 'alpha',
+      version: '2.0.0',
+      configureManifest(manifest) {
+        manifest.kind = 'command';
+        delete (manifest as { platforms?: unknown }).platforms;
+        manifest.skills = undefined;
+        manifest.extensions = undefined;
+        manifest.requires = { aw: { capabilities: ['aw.command-plugin.v1', 'aw.managed-commands.v3', 'aw.plugin-manifest.v4'] } };
+        manifest.command = normalizePluginCommand({
+          sourceDir: './tools', mode: 'static',
+          routes: { subcommands: [{ name: 'serve', runner: 'node', entry: 'serve.mjs' }] },
+        }, manifest);
+      },
+    }]);
+    await sync('ch');
+
+    await expect(assertProjectCommandScope({
+      cwd, env, selectors: ['ch/alpha'], catalogOperationContext: base,
+    })).rejects.toThrow('commandPluginUserScopeOnly');
+
+    const projectResult = await addRequirements({
+      scope: 'project', cwd, env, selectors: ['ch/alpha'], dryRun: true, catalogOperationContext: base,
+    });
+    expect(projectResult.changed).toBe(false);
+    expect(projectResult.errors).toContainEqual(expect.objectContaining({ code: 'commandPluginUserScopeOnly' }));
+
+    // Exercise addRequirements' own current-mode resolution directly (scope='user' bypasses assertProjectCommandScope).
+    await fs.remove(chDir);
+    await createDependencyCatalogSnapshotFixture(chDir, [{
+      name: 'replaced',
+      version: '3.0.0',
+      configureManifest(manifest) { manifest.platforms = ['generic']; },
+    }]);
+    await sync('ch');
+
+    const userResult = await addRequirements({
+      scope: 'user', cwd, env, selectors: ['ch/alpha'], dryRun: true, catalogOperationContext: base,
+    });
+    expect(userResult.changed).toBe(false);
+    expect(userResult.errors).toContainEqual(expect.objectContaining({ code: 'pluginUnavailable' }));
+
+    // Actual writes ignore pinned preview mode and always validate against current disk Active.
+    const writeResult = await addRequirements({
+      scope: 'user', cwd, env, selectors: ['ch/alpha'], dryRun: false, catalogOperationContext: base, catalogContextMode: 'pinned',
+    });
+    expect(writeResult.changed).toBe(false);
+    expect(writeResult.errors).toContainEqual(expect.objectContaining({ code: 'pluginUnavailable' }));
   });
 });
 

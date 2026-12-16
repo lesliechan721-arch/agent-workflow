@@ -542,6 +542,8 @@ export async function withResolvedConfigPlugin<T>(
     catalog = await catalogReadScope.resolveManifestOnly({
       sourceIds: requestedIds,
       configSnapshot: snapshot,
+      env: options.env,
+      signal: options.signal,
     });
   }
   throwSourceErrors(catalog);

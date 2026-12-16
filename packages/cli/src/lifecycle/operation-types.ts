@@ -44,6 +44,8 @@ export interface RecoveryOptions {
   resetInvalidPreferences?: boolean;
   /** Read-only candidate context used before first-source activation. */
   catalogOperationContext?: import('../utils/catalog-operation-context.js').CatalogOperationContext;
+  /** Preview-only reuse mode (`pinned` only for controlled unactivated candidates prior to activation). */
+  catalogContextMode?: 'pinned' | 'current';
   /** Compare the selected install sources before preparing deployment previews. */
   checkInstallCatalog?: (catalog: CatalogOperationContext | undefined, roots: readonly string[]) => void;
   signal?: AbortSignal;

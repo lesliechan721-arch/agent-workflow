@@ -38,6 +38,7 @@ import {
 import { resolveCatalogStoreLocation, type CatalogStoreEntry } from './catalog-generation-store.js';
 import { validateCatalogSnapshotComplete, validateCatalogSnapshotPluginEntriesComplete } from './catalog-snapshot.js';
 import { readCatalogSourcesConfigSnapshot, type CatalogSourcesConfigSnapshot } from './catalog-sources.js';
+import { canonicalizePathThroughExistingAncestor, resolveAwHome } from './state-paths.js';
 import type { MultiSourceCatalogResolution } from './multi-source-catalog.js';
 import type { DebugLogger } from '../output/model.js';
 
@@ -293,8 +294,26 @@ export interface ResolveCatalogOperationContextOptions {
   reuseTransport?: boolean;
 }
 
-type PreparationCatalogOptions = Pick<ResolveCatalogOperationContextOptions, 'sourceIds' | 'configSnapshot' | 'debugLogger'>
+type PreparationCatalogOptions = Pick<ResolveCatalogOperationContextOptions, 'sourceIds' | 'configSnapshot' | 'debugLogger' | 'env' | 'signal'>
   & { base?: CatalogOperationContext; baseMode?: 'pinned' | 'current' };
+
+function tryResolveAwHome(env: NodeJS.ProcessEnv | undefined): string | undefined {
+  try {
+    return resolveAwHome(env);
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeAwHomeForComparison(value: string): string {
+  return process.platform === 'win32' ? value.toLowerCase() : value;
+}
+
+function combineSignals(first: AbortSignal | undefined, second: AbortSignal | undefined): AbortSignal | undefined {
+  if (!first) return second;
+  if (!second || first === second) return first;
+  return AbortSignal.any([first, second]);
+}
 
 interface ValidatedClosureBinding {
   snapshotRoot: string;
@@ -309,6 +328,7 @@ interface ValidatedClosureBinding {
 /** Bound Active evidence may be used by consumers of a single read-only preparation. */
 export class CatalogPreparationReadScope {
   readonly #options: { env?: NodeJS.ProcessEnv; signal?: AbortSignal };
+  readonly #awHome?: string;
   readonly #lease?: { token: AwHomeMutationToken; epoch: number };
   #invalidationEpoch = 0;
   #validatedStoreEntries = new Map<string, CatalogStoreEntry>();
@@ -333,8 +353,27 @@ export class CatalogPreparationReadScope {
     }>();
 
   constructor(options: { env?: NodeJS.ProcessEnv; signal?: AbortSignal; mutationToken?: AwHomeMutationToken }) {
-    this.#options = { env: options.env, signal: options.signal };
+    const envSnapshot: NodeJS.ProcessEnv = { ...(options.env ?? process.env) };
+    this.#options = { env: envSnapshot, signal: options.signal };
+    this.#awHome = tryResolveAwHome(envSnapshot);
     if (options.mutationToken) this.#lease = { token: options.mutationToken, epoch: awHomeMutationEpoch(options.mutationToken) };
+  }
+
+  async #assertMatchingEnv(env: NodeJS.ProcessEnv | undefined): Promise<void> {
+    if (env === undefined) return;
+    const bound = this.#awHome ?? resolveAwHome(this.#options.env);
+    const requested = resolveAwHome(env);
+    if (normalizeAwHomeForComparison(bound) === normalizeAwHomeForComparison(requested)) return;
+    const [boundCanonical, requestedCanonical] = await Promise.all([
+      canonicalizePathThroughExistingAncestor(bound),
+      canonicalizePathThroughExistingAncestor(requested),
+    ]);
+    if (normalizeAwHomeForComparison(boundCanonical) !== normalizeAwHomeForComparison(requestedCanonical)) {
+      throw new CatalogGenerationError({
+        code: 'catalogGenerationIdentityMismatch',
+        message: 'CatalogPreparationReadScope cannot be reused across different AW_HOME environments.',
+      });
+    }
   }
 
   /** Monotonic counter incremented when bundle/preparation reads are invalidated. */
@@ -349,11 +388,15 @@ export class CatalogPreparationReadScope {
   }
 
   async resolve(input: PreparationCatalogOptions, requireAll = false): Promise<CatalogOperationContext> {
-    this.#options.signal?.throwIfAborted();
+    const signal = combineSignals(this.#options.signal, input.signal);
+    signal?.throwIfAborted();
+    await this.#assertMatchingEnv(input.env);
+    signal?.throwIfAborted();
     const resolve = requireAll ? resolveCatalogOperationContext : resolvePartialCatalogOperationContext;
     const windowEntries = this.#validatedStoreEntries;
     const context = await resolve({
       ...input, ...this.#options,
+      ...(signal ? { signal } : {}),
       validatedStoreEntries: windowEntries,
       validatingStoreEntries: this.#validatingStoreEntries,
       reuseTransport: true,
@@ -376,9 +419,14 @@ export class CatalogPreparationReadScope {
   async resolveManifestOnly(input: {
     sourceIds?: CatalogSourceId[];
     configSnapshot?: CatalogSourcesConfigSnapshot;
+    env?: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
   } = {}): Promise<CatalogManifestOnlyCatalog> {
-    this.#options.signal?.throwIfAborted();
-    const env = this.#options.env ?? process.env;
+    const signal = combineSignals(this.#options.signal, input.signal);
+    signal?.throwIfAborted();
+    await this.#assertMatchingEnv(input.env);
+    signal?.throwIfAborted();
+    const env = this.#options.env!;
     const epoch = this.#invalidationEpoch;
     const verifiedManifestEntries = this.#manifestOnlyEntries;
     const verifyingManifestEntries = this.#validatingManifestOnlyEntries;
@@ -386,7 +434,7 @@ export class CatalogPreparationReadScope {
       env,
       configSnapshot: input.configSnapshot,
     });
-    this.#options.signal?.throwIfAborted();
+    signal?.throwIfAborted();
     const stillValid = epoch === this.#invalidationEpoch;
     const activeTransportEntries = new Map<string, CatalogStoreEntry>();
     if (stillValid) {
@@ -400,7 +448,7 @@ export class CatalogPreparationReadScope {
     let resolved = await resolveCatalogManifestSources({
       sourceIds,
       env,
-      signal: this.#options.signal,
+      signal,
       controlSnapshot: control,
       validatedStoreEntries: activeTransportEntries,
       verifiedManifestEntries: stillValid ? verifiedManifestEntries : new Map(),
@@ -415,11 +463,11 @@ export class CatalogPreparationReadScope {
         env,
         configSnapshot: input.configSnapshot,
       });
-      this.#options.signal?.throwIfAborted();
+      signal?.throwIfAborted();
       resolved = await resolveCatalogManifestSources({
         sourceIds: selectedSourceIds(freshControl.configSnapshot, input.sourceIds),
         env,
-        signal: this.#options.signal,
+        signal,
         controlSnapshot: freshControl,
         validatedStoreEntries: new Map(),
         verifiedManifestEntries: new Map(),
