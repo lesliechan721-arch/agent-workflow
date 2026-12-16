@@ -526,7 +526,11 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
       }
     }
   }
-  const context = await createScopeContext({ ...options, scope });
+  const context = await createScopeContext({
+    ...options,
+    scope,
+    ...(options.dryRun ? { readOnly: true, ephemeralGeneration: true } : {}),
+  });
   if (command !== 'uninstall') errors.push(...unplacedRoots.flatMap((root) => root.blockers));
   const baseDemand = scope === 'project' ? snapshot.project! : snapshot.user;
   const rebuildsRequestedRoots = command === 'reinstall' && !options.allowDependencySelectors && !options.existingOnly;

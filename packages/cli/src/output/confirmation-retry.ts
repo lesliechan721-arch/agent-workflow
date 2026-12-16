@@ -101,16 +101,18 @@ export function verifiedConfirmationRetrySpec(
     case 'command.package.remove':
       return withOptions([['--force', raw.force]], { requiresSameCwd: true });
     case 'plugin.config.set':
+    case 'plugin.config.patch':
     case 'plugin.config.unset':
     case 'plugin.config.reset':
     case 'plugin.config.apply': {
       const options: RetryOption[] = [context, ['--platform', raw.platform], ['--target', raw.target], ['--apply', raw.apply],
         ['--script-timeout', raw.scriptTimeout]];
+      if (commandId === 'plugin.config.patch') options.push(['--value-stdin', true]);
       if (commandId === 'plugin.config.set') {
         // The config handler admits value-json/preset only for nonsensitive fields.
         options.push(['--value-stdin', raw.valueStdin], ['--value-json', raw.valueJson], ['--preset', raw.preset]);
       }
-      return withOptions(options, { requiresSameCwd: sameContext, usesStdinValue: raw.valueStdin === true });
+      return withOptions(options, { requiresSameCwd: sameContext, usesStdinValue: commandId === 'plugin.config.patch' || raw.valueStdin === true });
     }
     case 'dev.source.sync':
       return withOptions([workspace, ['--force-build', raw.forceBuild]], { requiresSameCwd: true });

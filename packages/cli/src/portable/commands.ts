@@ -391,6 +391,8 @@ export async function materializePortableSkillsToDirectory(options: {
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   catalogOperationContext?: CatalogOperationContext;
+  catalogContextMode?: 'pinned' | 'current';
+  dryRun?: boolean;
   preparedResults?: PreparedArtifactRenderResults;
   onScriptExecuted?: () => void;
   localCommandRecords?: import('./materializer.js').LocalCommandRecords;
@@ -527,6 +529,7 @@ export async function materializePortableSkillsToDirectory(options: {
       );
       const currentBinding = await recheckPortableCatalogBindingInput({
         ...options, scope, preparedSource, managedCommands,
+        catalogContextMode: options.catalogContextMode, dryRun: options.dryRun,
       });
       if (
         !currentBinding

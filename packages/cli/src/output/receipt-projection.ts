@@ -188,7 +188,7 @@ function reviewSkills(value: RecordValue): RecordValue {
 function requirementsObservations(value: RecordValue): RecordValue { return { ...pick(value, ['code', 'blocking', 'path', 'provenance', 'command', 'capability']), message: message(value.message, String(value.code)) }; }
 
 const writeCommands = new Set(['source.add', 'source.update', 'source.remove', 'source.sync', 'cache.prune', 'target.set', 'target.exclude', 'target.include',
-  'plugin.config.set', 'plugin.config.unset', 'plugin.config.reset', 'plugin.config.apply', 'command.package.sync', 'command.package.remove',
+  'plugin.config.set', 'plugin.config.patch', 'plugin.config.unset', 'plugin.config.reset', 'plugin.config.apply', 'command.package.sync', 'command.package.remove',
   'dev.source.activate', 'dev.source.deactivate', 'dev.plugin.create', 'dev.plugin.remove', 'dev.plugin.build', 'dev.skill.create', 'dev.skill.export', 'dev.catalog.create', 'dev.catalog.version',
   'dev.catalog.build', 'dev.catalog.publish.plan', 'dev.catalog.publish.apply', 'dev.review.prepare', 'dev.plugin.requirements']);
 export function isPublicWrite(command: string): boolean { return writeCommands.has(command); }
@@ -280,7 +280,7 @@ function projectData(command: ProjectedCommandId, r: RecordValue, diagnostics: D
       if (r.apply) data.apply = projectData(command, record(r.apply), diagnostics);
       return data;
     }
-    case 'plugin.config.schema': case 'plugin.config.get': case 'plugin.config.set': case 'plugin.config.unset': case 'plugin.config.reset': case 'plugin.config.apply': {
+    case 'plugin.config.schema': case 'plugin.config.get': case 'plugin.config.set': case 'plugin.config.patch': case 'plugin.config.unset': case 'plugin.config.reset': case 'plugin.config.apply': {
       const data: RecordValue = pick(r, ['configSchemaVersion', 'plugin', 'pluginName', 'pluginId', 'sourceId', 'sourceIdentity', 'scope', 'platform', 'schema', 'fields', 'key', 'configWrite', 'affectedFields', 'removedKey', 'existed', 'deleted', 'resetDisposition', 'quarantineBasename', 'updatedKeys', 'removedKeys', 'effective', 'otherProjectsMayRequireSync', 'staleRemovedKeys']);
       if (typeof r.context === 'string') data.context = r.context;
       else if (r.context) data.context = pick(record(r.context), ['context', 'projectRoot']);
@@ -465,7 +465,7 @@ function confirmationFor(command: string, r: RecordValue, yes: boolean, supplied
   const pluginId = typeof r.pluginId === 'string' ? r.pluginId : typeof r.plugin === 'string' ? r.plugin : undefined;
   if (command === 'source.sync' && r.impact) {
     const impact = r.impact as CatalogSourceImpact;
-    const required = impact.inventoryComplete === false || impact.affectedReferences?.length > 0 || impact.primaryChange !== null && impact.primaryChange !== undefined;
+    const required = r.replaceDamaged === true || impact.inventoryComplete === false || impact.affectedReferences?.length > 0 || impact.primaryChange !== null && impact.primaryChange !== undefined;
     return { required, provided: yes, effects: required ? [{ code: 'changeSource', message: 'Activate the selected source version and affect its existing references.', subject: { sourceId }, impact: impact.inventoryComplete ? 'user-wide' : 'unknown' }] : [] };
   }
   if (command === 'cache.prune') return r.dryRun === true ? { required: false, provided: yes, effects: [] }
@@ -510,6 +510,10 @@ export function projectReceipt(command: string, input: unknown, options: {
   if (r.error || r.ok === false && r.message) diagnostics.push(diagnostic({ code: r.code, message: r.error ?? r.message }, 'error', subject, authorRoots));
   if (Array.isArray(r.warnings)) diagnostics.push(...r.warnings.map((entry) => diagnostic(entry, 'warning', subject, authorRoots)));
   const data = projectData(command, r, diagnostics);
+  if (command.startsWith('source.') && r.dryRun === true) {
+    data.dryRun = true;
+    data.impact ??= null;
+  }
   const capabilityFailure = list(r.errors).find((entry) => entry.code === 'awCapabilityUnsupported');
   if (capabilityFailure) data.compatibility = pick(capabilityFailure, ['missingCapabilities', 'availableCapabilities']);
   if (command === 'self.check' && Array.isArray(r.missingCapabilities) && r.missingCapabilities.length) {

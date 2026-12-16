@@ -46,6 +46,8 @@ export interface RecoveryOptions {
   catalogOperationContext?: import('../utils/catalog-operation-context.js').CatalogOperationContext;
   /** Preview-only reuse mode (`pinned` only for controlled unactivated candidates prior to activation). */
   catalogContextMode?: 'pinned' | 'current';
+  /** Read-only dry-run preview: keep portable generations ephemeral under $AW_HOME/tmp and avoid persistent cwd dirs. */
+  dryRun?: boolean;
   /** Compare the selected install sources before preparing deployment previews. */
   checkInstallCatalog?: (catalog: CatalogOperationContext | undefined, roots: readonly string[]) => void;
   signal?: AbortSignal;

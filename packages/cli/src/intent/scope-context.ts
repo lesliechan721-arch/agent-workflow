@@ -36,6 +36,8 @@ export interface ScopeContextOptions {
   cwd: string;
   env?: NodeJS.ProcessEnv;
   readOnly?: boolean;
+  /** Preview-only generation root under $AW_HOME/tmp, removed on dispose(). */
+  ephemeralGeneration?: boolean;
 }
 
 function absolutePath(value: string, label: string): string {
@@ -168,38 +170,67 @@ export async function createScopeContext(options: ScopeContextOptions): Promise<
   if (new Set(distinctTargets).size !== distinctTargets.length || awHome === home) {
     throw new Error('scopeEnvironmentConflict: configured state or target homes alias.');
   }
-  if (options.scope === 'project') {
-    const projectRoot = await resolveRequiredCanonicalRepoRoot(callerCwd);
-    const projectKey = createProjectLocationKey(projectRoot);
-    return {
-      scope: 'project', callerCwd, executionCwd: projectRoot, projectRoot, projectKey,
-      configProfile: 'project',
-      generationRoot: path.join(projectRoot, '.agent-workflows', '.local', 'portable'),
-      awHome, targetHomes, env, dispose: async () => undefined,
+  let ephemeralGenerationRoot: string | undefined;
+  let disposeEphemeralGeneration = async (): Promise<void> => undefined;
+  if (options.ephemeralGeneration) {
+    const tmpRoot = path.join(awHome, 'tmp');
+    assertTestWritablePath(tmpRoot, 'portable preview temp root', '用隔离 AW_HOME 登记可写路径。');
+    await ensureRegularDirectoryPath(tmpRoot, 'portable preview temp root');
+    const tempDir = await createOrdinaryTempDir(tmpRoot, 'aw-portable-preview-');
+    const created = await fs.lstat(tempDir);
+    ephemeralGenerationRoot = tempDir;
+    disposeEphemeralGeneration = async () => {
+      const stat = await fs.lstat(tempDir).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (stat?.isDirectory() && !stat.isSymbolicLink()
+        && stat.dev === created.dev && stat.ino === created.ino) {
+        await fs.remove(tempDir);
+      }
     };
   }
-  const persistentCwd = path.join(awHome, 'runtime', 'user');
-  if (!options.readOnly) {
-    try {
-      await assertNeutralAncestorChain(persistentCwd);
-      assertTestWritablePath(persistentCwd, 'user neutral cwd', '用隔离 AW_HOME 登记可写路径。');
-      await ensureRegularDirectoryPath(persistentCwd, 'User neutral cwd');
-      const executionCwd = await assertNeutralAncestorChain(persistentCwd);
+  try {
+    if (options.scope === 'project') {
+      const projectRoot = await resolveRequiredCanonicalRepoRoot(callerCwd);
+      const projectKey = createProjectLocationKey(projectRoot);
       return {
-        scope: 'user', callerCwd, executionCwd, configProfile: 'user',
-        generationRoot: path.join(awHome, 'portable', 'user'),
-        awHome, targetHomes, env, dispose: async () => undefined,
+        scope: 'project', callerCwd, executionCwd: projectRoot, projectRoot, projectKey,
+        configProfile: 'project',
+        generationRoot: ephemeralGenerationRoot ?? path.join(projectRoot, '.agent-workflows', '.local', 'portable'),
+        awHome, targetHomes, env, dispose: disposeEphemeralGeneration,
       };
-    } catch {
-      // A poisoned AW_HOME requires an operation-owned neutral directory.
     }
+    const persistentCwd = path.join(awHome, 'runtime', 'user');
+    if (!options.readOnly) {
+      try {
+        await assertNeutralAncestorChain(persistentCwd);
+        assertTestWritablePath(persistentCwd, 'user neutral cwd', '用隔离 AW_HOME 登记可写路径。');
+        await ensureRegularDirectoryPath(persistentCwd, 'User neutral cwd');
+        const executionCwd = await assertNeutralAncestorChain(persistentCwd);
+        return {
+          scope: 'user', callerCwd, executionCwd, configProfile: 'user',
+          generationRoot: ephemeralGenerationRoot ?? path.join(awHome, 'portable', 'user'),
+          awHome, targetHomes, env, dispose: disposeEphemeralGeneration,
+        };
+      } catch {
+        // A poisoned AW_HOME requires an operation-owned neutral directory.
+      }
+    }
+    const temporary = await createSafeNeutralCwd(env);
+    return {
+      scope: 'user', callerCwd, executionCwd: temporary.executionCwd,
+      configProfile: 'user', generationRoot: ephemeralGenerationRoot ?? path.join(awHome, 'portable', 'user'),
+      awHome, targetHomes, env,
+      dispose: async () => {
+        try { await temporary.dispose(); }
+        finally { await disposeEphemeralGeneration(); }
+      },
+    };
+  } catch (error) {
+    await disposeEphemeralGeneration();
+    throw error;
   }
-  const temporary = await createSafeNeutralCwd(env);
-  return {
-    scope: 'user', callerCwd, executionCwd: temporary.executionCwd,
-    configProfile: 'user', generationRoot: path.join(awHome, 'portable', 'user'),
-    awHome, targetHomes, env, dispose: temporary.dispose,
-  };
 }
 
 export async function withScopeContext<T>(

@@ -26,6 +26,7 @@ const views: Record<PublicResultCommandId, ViewProjector> = {
   'plugin.config.schema': configView,
   'plugin.config.get': configView,
   'plugin.config.set': configView,
+  'plugin.config.patch': configView,
   'plugin.config.unset': configView,
   'plugin.config.reset': configView,
   'plugin.config.apply': configView,

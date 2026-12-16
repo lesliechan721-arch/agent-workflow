@@ -250,6 +250,15 @@ function preflightInventory(impact: CatalogSourceImpact): CatalogSourcePreflight
   };
 }
 
+export function sourceMutationPreview(preview: CatalogSourceMutationPreflight) {
+  const { sourceId, references: impact } = preview;
+  return {
+    sourceId, dryRun: true, ok: true, changed: false,
+    primaryChange: impact.primaryChange, references: impact.references, impact,
+    confirmation: sourceMutationConfirmation(sourceId, false, preview),
+  };
+}
+
 export async function preflightCatalogSourceMutation(options: {
   request: CatalogSourceMutationRequest;
   cwd: string;

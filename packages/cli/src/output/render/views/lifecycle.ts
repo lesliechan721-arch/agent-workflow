@@ -67,10 +67,11 @@ function contextLabel(context: Scope, coverage?: Coverage): string {
 }
 
 export const lifecycleView: ViewProjector = (result, options) => {
-  const data = result.data as Partial<LifecycleData>;
+  const data = result.data as Partial<LifecycleData> & { dryRun?: boolean };
   const summary: KeyValue[] = [];
   const sections: DocumentSection[] = [];
   const { request, changes, coverage } = data;
+  if (data.dryRun) summary.push({ label: 'Mode', value: 'Dry run (no changes)' });
   if (request?.plugins.length) summary.push({ label: 'Plugins', value: request.plugins.join(', ') });
   if (request?.scope) summary.push({ label: 'Scope', value: request.scope });
   if (request && (!request.scope || request.context === 'project' || request.context !== request.scope)) {

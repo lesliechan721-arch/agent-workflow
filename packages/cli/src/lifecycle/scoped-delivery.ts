@@ -728,7 +728,12 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
   { catalogReadScope = new CatalogPreparationReadScope(options), nativeObservationBatch, portableGenerations = new Map(), portableRenderResults = new Map() }: RecoveryPreparationReads = {}): Promise<RecoveryPlan> {
   runtime = { ...runtime, preparedArtifactRenderResults: runtime.preparedArtifactRenderResults ?? new Map() };
   options.signal?.throwIfAborted();
-  const context = await createScopeContext({ scope: options.scope, cwd: options.cwd, env: options.env });
+  const context = await createScopeContext({
+    scope: options.scope,
+    cwd: options.cwd,
+    env: options.env,
+    ...(options.dryRun ? { readOnly: true, ephemeralGeneration: true } : {}),
+  });
   try {
   options.signal?.throwIfAborted();
   options = { ...options, cwd: context.executionCwd, env: context.env };
@@ -950,6 +955,8 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
           env: options.env, cliVersion: options.cliVersion, signal: options.signal,
           resolveCommandRecord: (plugin) => genericLifecycleCommandRecord(plugin, context.env, runtime),
           catalogOperationContext: demand.catalogOperationContext,
+          catalogContextMode: options.catalogContextMode,
+          dryRun: options.dryRun,
           excludedPluginIds: boundPortableClosure(options, pluginId)?.excludedPluginIds,
           onScriptExecuted: () => { nativeObservationBatch?.invalidateAll(); catalogReadScope.invalidateBundleReads(); }
         }, catalogReadScope, portableGenerations, portableRenderResults);
@@ -985,6 +992,8 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
             env: options.env, agents: portableAgents, cliVersion: options.cliVersion, signal: options.signal,
           resolveCommandRecord: (plugin) => genericLifecycleCommandRecord(plugin, context.env, runtime),
             catalogOperationContext: demand.catalogOperationContext,
+            catalogContextMode: options.catalogContextMode,
+            dryRun: options.dryRun,
             excludedPluginIds: boundPortableClosure(options, root.pluginId)?.excludedPluginIds,
           onScriptExecuted: () => { nativeObservationBatch?.invalidateAll(); catalogReadScope.invalidateBundleReads(); }
         }, catalogReadScope, portableGenerations, portableRenderResults);
