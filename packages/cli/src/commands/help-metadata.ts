@@ -63,6 +63,11 @@ const authoringWorkflow = [
 ];
 
 export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>> = {
+  ui: {
+    description: 'Open the local AW web console on 127.0.0.1',
+    rules: ['Use --no-open outside an interactive terminal or in CI. The session URL is private. JSON output is unavailable.'],
+    examples: [['aw', 'ui'], ['aw', 'ui', '--no-open']],
+  },
   aw: {
     description: 'Manage and author agent workflows, plugins, and tools from Catalogs.',
     rules: [

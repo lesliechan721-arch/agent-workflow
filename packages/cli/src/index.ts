@@ -40,7 +40,6 @@ import { resolveCliPackageRoot } from './utils/paths.js';
 import type { ConfigApplyInterruptedError } from './utils/plugin-config-write.js';
 import { assertStrictSemVer } from '@lesliechan721/aw-plugin-core/semver';
 import type { ResolvedConfigPlugin } from './utils/multi-source-catalog.js';
-import { catalogGenerationErrorCode, isCatalogMetadataInvalidError } from './utils/catalog-generation-error.js';
 import type { CatalogOperationContext, CatalogPreparationReadScope } from './utils/catalog-operation-context.js';
 import type { AwHomeMutationToken } from './utils/aw-home-mutation-lock.js';
 import type { ConfigMutationCommand, PlatformTarget, Scope } from './types.js';
@@ -65,7 +64,7 @@ export type {
   CatalogStoreStatusResult,
 } from './commands/catalog-store.js';
 export type CliRuntimeOptions = CliExecutionContextInput;
-type ProgramOptions = CliRuntimeOptions & { explicitJson?: boolean };
+type ProgramOptions = CliRuntimeOptions & { explicitJson?: boolean; uiContext?: CliExecutionContext };
 const receiptSinks = new WeakMap<(text: string) => void, (value: unknown) => void>();
 const PLUGIN_SCRIPT_TIMEOUT_HELP = 'Override the plugin script timeout in milliseconds for renderers and fragment providers';
 
@@ -186,6 +185,7 @@ async function configMutationFailure(
     sensitiveRoots: [cwd],
   }).message;
   if (message.includes('Usage:')) return { code: 'invalidArguments', message, configWrite };
+  const { catalogGenerationErrorCode } = await import('./utils/catalog-generation-error.js');
   const generationCode = catalogGenerationErrorCode(error);
   if (generationCode === 'catalogGenerationUnavailable'
     || generationCode === 'catalogGenerationSourceMissing') {
@@ -628,6 +628,16 @@ export function buildProgram(
   const dev = program.command('dev');
   const devPlugin = dev.command('plugin');
   const plugin = program.command('plugin');
+
+  program.command('ui')
+    .option('--port <port>', 'Listen on a port from 1024 to 65535 (default: random)')
+    .option('--cwd <dir>', 'Start in this directory')
+    .option('--no-open', 'Print the session URL without opening a browser')
+    .action(async (raw) => {
+      if (options.explicitJson) throw new WriteCommandRequestError('aw ui does not support --json.');
+      const { runUi } = await import('./commands/ui.js');
+      commandExitState.exitCode = await runUi(raw, options.uiContext ?? createCliExecutionContext(options), cliVersion);
+    });
 
   registerManagedCommandCli(
     program,
@@ -1481,6 +1491,7 @@ export function buildProgram(
     error: unknown,
     dryRun = false,
   ): Promise<void> => {
+    const { catalogGenerationErrorCode } = await import('./utils/catalog-generation-error.js');
     const { sanitizeCatalogSourceError } = await import('./utils/catalog-public-error.js');
     const failure = sanitizeCatalogSourceError(error, env) as Error & {
       impact?: import('./types.js').CatalogSourceImpact;
@@ -2107,6 +2118,7 @@ export function buildProgram(
         }
         const argumentError = error instanceof ConfigSuggestionArgumentError || error instanceof WriteCommandRequestError
           || error instanceof CatalogPluginNotFoundError;
+        const { isCatalogMetadataInvalidError } = await import('./utils/catalog-generation-error.js');
         const catalogDamaged = isCatalogMetadataInvalidError(error);
         const result = commandResult(command, {}, { status: 'failed', diagnostics: [{
           code: argumentError ? 'invalidArguments' : 'configSuggestionsUnavailable', severity: 'error',
@@ -2929,6 +2941,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
   const presentation = scanPresentation(program, awArgs);
   const json = presentation.json;
   commandOptions.explicitJson = json;
+  commandOptions.uiContext = context;
   const verbose = presentation.verbose || options.diagnostics?.verbose === true;
   const capabilities = resolveTerminalCapabilities({ options, env: options.env ?? process.env, noColor: presentation.noColor, json });
   const resolvedCommand = resolveRegisteredCommand(program, awArgs);
@@ -3066,6 +3079,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     });
     await program.parseAsync(['node', 'aw', ...argv]);
     const exitCode = (program as Command & { __awCommandExitState: { exitCode: number } }).__awCommandExitState.exitCode;
+    if (id === 'ui') return exitCode;
     if (receipt === undefined) {
       if (selected?.commands.length) return emitHelp(selected);
       throw new Error('The command did not return a result.');
@@ -3116,7 +3130,8 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
       : error as { code?: string; message?: string };
     const invalidOption = id !== 'dev.eval.materialize' && id !== 'plugin.config.suggestions'
       && (error instanceof InvalidArgumentError || error instanceof CommanderError && error.code === 'commander.invalidArgument');
-    const code = argumentError ? invalidOption ? 'invalidOptionValue' : 'invalidArguments' : raw.code ?? catalogGenerationErrorCode(error);
+    const code = argumentError ? invalidOption ? 'invalidOptionValue' : 'invalidArguments'
+      : raw.code ?? (await import('./utils/catalog-generation-error.js')).catalogGenerationErrorCode(error);
     const blocked = code === 'confirmationRequired' || /unavailable|missing|stale|conflict|unsupported|identityMismatch/iu.test(code);
     let message = raw.message ?? 'The operation failed.';
     if (error instanceof CommanderError) {
