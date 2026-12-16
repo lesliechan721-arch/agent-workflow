@@ -19,7 +19,7 @@
 ## 2. 用户预设（`aw.eval-config.v1`）与代理语法
 
 - **统一代理参数语法**：`driver[/preset]:model[@effort]`。`driver` 限 `codex` / `pi` / `claude` / `acp`；`preset` 仅限 `agy` 或 `custom`；`model` 非空且不以 `-` 开头；`effort` 按最后一个 `@` 拆分且须匹配 `/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/`（解析期拒绝 `-x` 等非法值；模型 ID 本身含 `@` 时在 JSON 中使用结构化 `{ model, effort }`）。
-- **只读预设白名单（`aw.eval-config.v1`）**：仅允许顶层键 `schemaVersion: "aw.eval-config.v1"`、`defaultJudge?`（引用 `judges` 具名 key 或内联配置代理）、`judges?` 与 `targets?`（含 `materializationPlatform`、`agent`、`label?`、`default?`）。配置代理仅允许 `driver`、`model`、`effort?` 与 `acpPreset: "agy"`，严格禁止 `custom`、`acpCommand`、`extraArgs`、`allowUnrestrictedJudge`、`allowPartial`、`isolation` 降级、自动授权阈值及任何凭据特征键名或值（命中报 `sensitiveConfigRejected` 或 `invalidConfig`）。
+- **只读预设白名单（`aw.eval-config.v1`）**：仅允许顶层键 `schemaVersion: "aw.eval-config.v1"`、`defaultJudge?`（引用 `judges` 具名 key 或内联配置代理）、`judges?` 与 `targets?`（含 `materializationPlatform`、`agent`、`label?`、`default?`；其中 `targets.<name>.default?: boolean` 仅作为 `config show` 与人工/Skill 选型的偏好提示，不在 CLI 自动填充 `--target`）。配置代理仅允许 `driver`、`model`、`effort?` 与 `acpPreset: "agy"`，严格禁止 `custom`、`acpCommand`、`extraArgs`、`allowUnrestrictedJudge`、`allowPartial`、`isolation` 降级、自动授权阈值及任何凭据特征键名或值（命中报 `sensitiveConfigRejected` 或 `invalidConfig`）。
 
 ## 3. 实验计划（`aw.eval-plan.v1`）、命令行覆盖与冻结
 

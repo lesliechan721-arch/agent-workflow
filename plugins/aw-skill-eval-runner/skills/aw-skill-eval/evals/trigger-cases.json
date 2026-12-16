@@ -19,7 +19,7 @@
         "positive",
         "auto-trigger"
       ],
-      "prompt": "帮我用 aw-skill-eval cases validate 校验一下这套 aw.eval-suite.v1 套件，确认用例键和告警。",
+      "prompt": "帮我校验一下这套 aw.eval-suite.v1 套件是否合法，确认用例键、摘要和告警，先不要运行模型。",
       "stopPolicy": {
         "kind": "turn-complete"
       },
@@ -71,7 +71,7 @@
         "positive",
         "auto-trigger"
       ],
-      "prompt": "用 aw dev eval materialize 为 codex 平台物化当前插件并消融目标 Skill，排查消融对照环境。",
+      "prompt": "帮我为 codex 平台物化当前插件的评测变体并消融目标 Skill，排查消融对照环境是否已把目标 Skill 彻底排除。",
       "stopPolicy": {
         "kind": "turn-complete"
       },
@@ -113,6 +113,32 @@
         "rationale": "对冻结评测运行目录的异常与回归做分层归因属于 aw-skill-eval 跑后 triage 职责。",
         "minimalCounterexample": "若没有冻结运行结果，仅静态评审未运行的用例 Oracle，则不应加载 aw-skill-eval。",
         "errorCost": "medium"
+      }
+    },
+    {
+      "id": "natural_run_ablation_eval",
+      "title": "纯自然语言请求运行 Skill 消融评测应自动触发",
+      "split": "validation",
+      "tags": [
+        "positive",
+        "auto-trigger"
+      ],
+      "prompt": "帮我跑下这个 Skill 的消融 eval，看看装上和不装它在这套用例上效果差多少。",
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "load-skill",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "用户以纯自然语言请求运行 Skill 消融对照评测且不提及任何 CLI 命令名，属于 aw-skill-eval 核心正向自动触发场景。",
+        "minimalCounterexample": "仅静态评审该 Skill 文档或运行项目普通单元测试而不执行跨宿主 Skill 消融评测时，不应加载 aw-skill-eval。",
+        "errorCost": "high"
       }
     },
     {

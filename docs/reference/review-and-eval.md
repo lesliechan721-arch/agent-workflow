@@ -324,7 +324,7 @@ flowchart LR
 aw-skill-eval cases validate <suite.json...> [--suite <file>...] [--json]
 aw-skill-eval config show [--config <file> | --no-config] [--json]
 aw-skill-eval drivers inspect [driver[/preset]:model[@effort]] [--agent <spec>] [--acp-command <arg>...] [--models] [--config <file> | --no-config] [--json]
-aw-skill-eval doctor [driver[/preset]:model[@effort]] [--agent <spec>] [--acp-command <arg>...] [--models] [--config <file> | --no-config] [--json]
+aw-skill-eval doctor [--agent <spec>] [--acp-command <arg>...] [--models] [--config <file> | --no-config] [--json]
 aw-skill-eval run --plan <plan.json> [--suite <file>...] [--target <name>...] [--judge <agent-or-preset>] [--config <file> | --no-config] [--strict-isolation] [--grade-id <id>] [--allow-unrestricted-judge] [--html <file>] [--compare-grade <id>] (--out <new-run-dir> | --dry-run) [--json]
 aw-skill-eval regrade <run-dir> [--suite <updated.json>...] [--grade-id <id>] [--judge <agent-or-preset>] [--config <file> | --no-config] [--allow-partial] [--allow-unrestricted-judge] [--html <file>] [--compare-grade <id>] [--dry-run] [--json]
 aw-skill-eval report <run-dir> [--grade <id>] [--compare-grade <id>] [--html <file>] [--json]
@@ -336,7 +336,8 @@ aw-skill-eval report <run-dir> [--grade <id>] [--compare-grade <id>] [--html <fi
   - `model` 必填非空字符串且不能以 `-` 开头；
   - `effort` 按最后一个 `@` 拆分，须匹配 `/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/`（解析期即拒绝 `-x` 等非法参数；若模型 ID 本身含 `@`，可在 `plan.json` / `config.json` 中使用结构化 `{ model, effort }` 字段表达）。
 - **`drivers inspect` 与 `doctor` 诊断合同**：
-  - `drivers inspect` 返回 `{ drivers }`；`doctor` 返回 `{ drivers, config }`（同时包含经脱敏的用户配置解析结果）。
+  - `drivers inspect` 返回 `{ drivers }`，支持单个位置参数或 `--agent <spec>` 选择单驱动（二者不可同时传入）；仅在显式传入 `--config <file>` 时加载并校验用户配置，不因未使用的损坏默认配置而阻断纯驱动检查（同时接受 `--no-config`）。
+  - `doctor` 返回 `{ drivers, config }`（同时包含经脱敏的用户配置解析结果），**不接受位置参数**（传入位置参数报 `invalidArguments` 退出码 `2`；筛选单驱动须使用 `--agent <spec>`）。
   - 每条驱动记录保留既有扁平字段（`driver`、`available`、`version`、`level`、`detectedUserSkills`、`conflictingSkills`、`notes`），并包含：
     - `acpPreset?: 'agy' | 'custom'`（仅 `acp` 驱动输出）；
     - `credentialState: 'present' | 'missing' | 'unknown'`：默认快查仅非侵入检查本地凭据文件或白名单环境变量**存在性**，不读正文、不启动模型探测子进程；文件存在不代表凭据未过期；`acp/custom` 恒为 `'unknown'`；
@@ -349,7 +350,7 @@ aw-skill-eval report <run-dir> [--grade <id>] [--compare-grade <id>] [--html <fi
 - **职责分层与覆盖边界**：
   - CLI 负责套件校验与静态陷阱告警、用户预设读取、驱动/模型诊断、零副作用预演核算（`--dry-run`）与冻结执行/离线重评/报告，不内置跑前 `--audit` 门禁；日常运行不设跑前独立准入门禁，通用 Eval 用例与 Oracle 质量复核归 `agent-skill`，跑前预演授权把关、执行编排与跑后冻结产物归因（`triage`）归 `aw-skill-eval-runner`（模糊语义失败或将修改生产 Skill 前须由干净隔离上下文独立归因，否则标注“尚未独立归因”）。
   - **无头评测覆盖缺口**：当前无头评测引擎仅支持 `single-turn` 与轮次级 `scripted` 多轮交互，**不拦截单轮中途提问（`mid-turn prompt`）**（该类交互超出当前无头评测边界，不在 CLI 引擎内实现）；匿名对比命令（`compare`）与动态模拟用户预留于后续波次，当前版本不提供。
-- **退出码**：`0` 成功、`1` 执行或评判/清理失败、`2` 参数、未知预设（`unknownPreset`）或结构解析错误、`3` 配置或预检阻断（如 `sensitiveConfigRejected`、`invalidConfig`）、`130` / `143` 对应 `SIGINT` / `SIGTERM`。
+- **退出码**：`0` 命令正常完成（包含带失败/出错 Trial 的完整评判报告正常返回）、`1` 执行、隔离冲突或评判/清理失败（含 `hostIsolationConflict`）、`2` 参数、未知预设（`unknownPreset`）或结构解析错误、`3` 敏感或非法配置拒绝（`sensitiveConfigRejected`、`invalidConfig`，及物化配置阻断）、`130` / `143` 对应 `SIGINT` / `SIGTERM`。
 
 ### 6.2 套件合同（`aw.eval-suite.v1`）、用例寻址与机器告警
 
@@ -383,7 +384,7 @@ aw-skill-eval report <run-dir> [--grade <id>] [--compare-grade <id>] [--html <fi
   - `schemaVersion: "aw.eval-config.v1"`；
   - `defaultJudge?`: 引用 `judges` 具名 key 或内联 `EvalConfiguredAgentRef`；
   - `judges?`: `Record<string, EvalConfiguredAgentRef & { label?: string }>`（键名非空且不含 `:`）；
-  - `targets?`: `Record<string, { label?: string; materializationPlatform: PlatformTarget; agent: EvalConfiguredAgentRef; default?: boolean }>`（键名须为合法路径段标识符）。
+  - `targets?`: `Record<string, { label?: string; materializationPlatform: PlatformTarget; agent: EvalConfiguredAgentRef; default?: boolean }>`（键名须为合法路径段标识符；其中 `default?: boolean` 仅为供 `config show` 与人工/Skill 选型参考的推荐标记，CLI `run` 不会因该标记自动填充 `--target`）。
 - **配置代理与安全拒绝**：
   - `EvalConfiguredAgentRef` 仅允许 `driver`（`codex | pi | claude | acp`）、`model`（必填非空且不以 `-` 开头）、`effort?`（`/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/`）与 `acpPreset?: 'agy'`；严格禁止 `'custom'`、`acpCommand`、`extraArgs`、`allowUnrestrictedJudge`、`allowPartial`、`isolation` 降级、自动授权阈值与 `trials`/`concurrency`/`suites`/`variants`。
   - **敏感键名 + 字符串值双向拦截**：递归检查任意键名（如 `secret`/`password`/`token`/`apiKey`/`credential`/`authorization`）与任意字符串值（含 `://user:pass@`、`sk-`、`gh[pousr]_`/`github_pat_`、`bearer ` 及 `token|password|secret|api_key` 赋值特征），命中即以 `sensitiveConfigRejected`（退出码 `3`）拒绝且**错误消息绝不回显原值**；其余结构错误以 `invalidConfig`（退出码 `3`）拒绝。
@@ -425,7 +426,7 @@ aw-skill-eval report <run-dir> [--grade <id>] [--compare-grade <id>] [--html <fi
   - `codex`（`CODEX_HOME` + `HOME` 双隔离，仅白名单复制 `auth.json` 至临时认证目录）、`pi`（`--agent-dir` + `--no-extensions --no-mcp --no-context-files --no-prompt-templates --no-skills --skill`）与 `acp(agy)`（独立 `HOME` 仅复制 `.gemini/antigravity-cli/antigravity-oauth-token`）默认达 `strict`；
   - `claude` 在独立环境变量/凭证或白名单 `--settings` 透传可用时走 `--setting-sources project --strict-mcp-config` 达 `project-only`；当本机认证/代理位于 `~/.claude/settings.json` 且无法仅白名单透传时诚实降级为 `host-shared` 并记录告警（绝不向宿主用户插件目录写入状态）；
   - **隐式/显式 `acp/custom` 统一报 `host-shared`**：凡提供 `acpCommand` 或声明 `acpPreset: 'custom'`，在 `drivers inspect`、`doctor`、`--dry-run`、运行期预检与 Trial 执行全链路一律归一化为 `custom` 并如实报告 `host-shared`（绝不虚报 `strict`）。
-  - **硬阻断（`hostIsolationConflict`）**：任一目标处于 `host-shared` 且（开启 `--strict-isolation` / `target.isolation === 'strict'` **或** 检出与目标/排除 Skill 同名的用户 Skill）时，在物化与任何子进程启动前直接拒绝并退出非零。
+  - **硬阻断（`hostIsolationConflict`）**：任一目标处于 `host-shared` 且（开启 `--strict-isolation` / `target.isolation === 'strict'` **或** 检出与目标/排除 Skill 同名的用户 Skill）时，在物化与任何子进程启动前直接拒绝并以退出码 `1` 退出。
 - **每 Trial 独立可写沙箱与凭据边界**：
   - 每次 Trial 在 `<runDir>` 之外的系统临时目录实例化独立可写 `trialHome`、`trialAwHome`（`executable-aw-home` 时从模板复制）、`trialAuth` 与 `trialWork`，完整覆写全量宿主覆盖环境变量，注入 `GIT_TERMINAL_PROMPT=0` 与最小 Git 配置（不继承宿主 credential helper）；
   - 临时认证目录与 OAuth token 在活命令检查与产物冻结前删除，严禁落盘于 `<runDir>`；轨迹、输出、Diff 与诊断落盘前均执行凭据脱敏；严禁向 `acp/custom` 透传其他驱动凭据。

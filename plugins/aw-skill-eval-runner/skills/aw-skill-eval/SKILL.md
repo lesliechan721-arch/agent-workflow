@@ -64,6 +64,6 @@ aw-skill-eval report <run-dir> [--grade <id>] [--compare-grade <base-id>] --html
 - **不自动重试、不绕过拒绝**：命中 `sensitiveConfigRejected`、`invalidConfig`、`unknownPreset`、`hostIsolationConflict`、`ablationVerificationFailed`、`judgeSafetyInsufficient`、`judgeMissing` 或 `caseExecutionModified` 等阻断时，保留原始 `code` 与恢复选项并停止，严禁擅自追加 `--allow-unrestricted-judge`、`--allow-partial` 或改动用户宿主目录/凭据。
 - **交付实据**：报告实际 `<runDir>`、`gradeId`、HTML 报告路径（若生成）、各组合有效通过率 `validPassRate`（单列 `unscoredCount`、`errorCount`、`shortCircuitedCount` 与 `hostShared` / `unrestricted` 告警，不将未评分或出错混入通过率分母），以及实际发生的外部副作用。
 - **跑后 `triage` 与独立归因边界**：
-  - 环境、工具、隔离或观测故障（如 `trial-meta.json` 中的超时、隔离冲突、观测缺口）允许当场诊断交付。
-  - 若出现模糊语义失败、跨重评改判、相对基线回归或结果将驱动生产 Skill 修改，须移交**未参与本次被测 Skill 或 Oracle 设计的干净隔离上下文**读取 跑后异常归因（`references/triage.md`）完成独立归因（仅传客观路径与证据，不传作者预设结论）；仅含预期的无 Skill / 消融基线失败且不修改生产 Skill 时可直接交付。
-  - 若当前上下文参与过被测 Skill/Oracle 设计或无法取得干净隔离上下文，交付结果**必须显式标注“尚未独立归因”**，且任何消费者在完成独立归因前不得据此修改生产 Skill。
+  - 环境、工具、隔离或观测故障（如 `trial-meta.json` 中的超时、隔离冲突、观测缺口）允许当场诊断交付；仅含预期的无 Skill / 消融基线失败且不修改生产 Skill 时可直接交付。
+  - 若出现模糊语义失败、跨重评改判、相对基线回归或结果将驱动生产 Skill 修改，须由**未参与本次被测 Skill 或 Oracle 设计、且未接收作者预设结论的干净隔离上下文**读取 跑后异常归因（`references/triage.md`）完成独立归因：**未参与设计且未接收作者预设结论的当前干净上下文，本身即可直接执行独立归因**；若当前上下文参与过设计或混入作者预设结论，则须另启干净隔离上下文（仅传客观路径与冻结证据，不传作者预设结论）。
+  - 仅当当前上下文参与过被测 Skill/Oracle 设计或混入作者预设结论、且无法另启干净隔离上下文时，交付结果**必须显式标注“尚未独立归因”**，且任何消费者在完成独立归因前不得据此修改生产 Skill。
