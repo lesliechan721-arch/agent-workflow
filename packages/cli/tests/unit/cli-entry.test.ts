@@ -114,14 +114,14 @@ describe('CLI entry', () => {
     });
 
   it('publishes plugin script timeout only on commands that can run plugin scripts', async () => {
-    for (const command of [['install'], ['sync'], ['config', 'set'], ['config', 'unset'], ['config', 'reset'], ['config', 'apply']]) {
+    for (const command of [['install'], ['remove'], ['sync'], ['config', 'set'], ['config', 'unset'], ['config', 'patch'], ['config', 'reset'], ['config', 'apply']]) {
       const output = capture();
       expect(await runCli(['plugin', ...command, '--help'], { io: output.io })).toBe(0);
       expect(output.stdout()).toContain('--script-timeout');
     }
-    for (const command of ['remove']) {
+    for (const command of [['list'], ['show'], ['config', 'get'], ['config', 'schema']]) {
       const output = capture();
-      expect(await runCli(['plugin', command, '--help'], { io: output.io })).toBe(0);
+      expect(await runCli(['plugin', ...command, '--help'], { io: output.io })).toBe(0);
       expect(output.stdout()).not.toContain('--script-timeout');
     }
   });
