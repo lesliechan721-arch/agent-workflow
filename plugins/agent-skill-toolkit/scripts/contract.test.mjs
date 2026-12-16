@@ -82,7 +82,7 @@ test('publishes one model-callable Skill and one manual Skill with valid public 
   }
 });
 
-test('materializes co-located references and independent tools on both platforms', () => {
+test('materializes co-located references, cross-plugin imports and independent tools across platforms', () => {
   const targets = [
     ['agent-skill', 'references/design-and-validation.md'],
     ['agent-skill', 'references/skill-invocation.md'],
@@ -92,26 +92,50 @@ test('materializes co-located references and independent tools on both platforms
     ['agent-skill', 'references/script-authoring.md'],
     ['agent-skill', 'references/eval-design.md'],
     ['agent-skill', 'references/ablation-acceptance.md'],
+    ['agent-skill', 'references/ablation-protocol.md'],
     ['agent-skill', 'scripts/init-skill.mjs'],
     ['agent-skill', 'scripts/check-skill.mjs'],
     ['agent-skill', 'assets/tooling-NOTICE.txt'],
     ['reflect-agent-skill', 'README.md'],
     ['reflect-agent-skill', 'LICENSE.pstack.txt'],
     ['reflect-agent-skill', 'references/feedback-backlog.md'],
+    ['reflect-agent-skill', 'scripts/backlog.mjs'],
   ];
-  const canonicalBacklogSource = sourceRoot
-    ? path.resolve(sourceRoot, '../dev-workflow/shared/references/feedback-backlog.md')
-    : undefined;
+  const crossPluginImports = [
+    {
+      skill: 'agent-skill',
+      relative: 'references/ablation-protocol.md',
+      canonical: sourceRoot ? path.resolve(sourceRoot, '../agent-content-toolkit/shared/references/ablation-protocol.md') : undefined,
+      label: 'agent-content-toolkit ablation-protocol.md',
+    },
+    {
+      skill: 'reflect-agent-skill',
+      relative: 'references/feedback-backlog.md',
+      canonical: sourceRoot ? path.resolve(sourceRoot, '../dev-workflow/shared/references/feedback-backlog.md') : undefined,
+      label: 'dev-workflow feedback-backlog.md',
+    },
+    {
+      skill: 'reflect-agent-skill',
+      relative: 'scripts/backlog.mjs',
+      canonical: sourceRoot ? path.resolve(sourceRoot, '../dev-workflow/shared/scripts/backlog.mjs') : undefined,
+      label: 'dev-workflow backlog.mjs',
+    },
+  ];
   if (sourceRoot) {
-    assert.equal(
-      existsSync(path.join(sourceRoot, 'skills/reflect-agent-skill/references/feedback-backlog.md')),
-      false,
-      'source tree must not retain duplicate reflect-agent-skill/references/feedback-backlog.md',
-    );
-    assert.equal(existsSync(canonicalBacklogSource), true, 'missing dev-workflow canonical feedback-backlog.md');
+    for (const item of crossPluginImports) {
+      assert.equal(
+        existsSync(path.join(sourceRoot, 'skills', item.skill, item.relative)),
+        false,
+        `source tree must not retain duplicate ${item.skill}/${item.relative}`,
+      );
+      assert.equal(existsSync(item.canonical), true, `missing canonical ${item.label}`);
+    }
   }
-  const expectedBacklog = canonicalBacklogSource ? readFileSync(canonicalBacklogSource) : undefined;
-  for (const platform of ['codex', 'claude']) {
+  const expectedBytes = crossPluginImports.map((item) => ({
+    ...item,
+    bytes: item.canonical ? readFileSync(item.canonical) : undefined,
+  }));
+  for (const platform of ['codex', 'claude', 'generic']) {
     for (const [skill, relative] of targets) {
       const file = path.join(runtimeSkill(platform, skill), relative);
       assert.equal(statSync(file).isFile(), true, `${platform}/${skill}/${relative}`);
@@ -120,10 +144,17 @@ test('materializes co-located references and independent tools on both platforms
         assert.equal(result.status, 0, result.stderr || result.stdout);
       }
     }
-    if (expectedBacklog) {
-      const builtBacklog = readFileSync(path.join(runtimeSkill(platform, 'reflect-agent-skill'), 'references/feedback-backlog.md'));
-      assert.deepEqual(builtBacklog, expectedBacklog, `${platform} reflect-agent-skill backlog protocol diverged from dev-workflow`);
+    for (const item of expectedBytes) {
+      if (!item.bytes) continue;
+      const builtFile = readFileSync(path.join(runtimeSkill(platform, item.skill), item.relative));
+      assert.deepEqual(builtFile, item.bytes, `${platform} ${item.skill}/${item.relative} diverged from ${item.label}`);
     }
+    const ablationAcceptance = readFileSync(path.join(runtimeSkill(platform, 'agent-skill'), 'references/ablation-acceptance.md'), 'utf8');
+    assert.ok(ablationAcceptance.includes('`references/ablation-protocol.md`'), `${platform} ablation-acceptance must reference ablation-protocol.md`);
+    assert.doesNotMatch(ablationAcceptance, /执行前须独立准入|`aw-skill-eval`\s*仅手动触发/u, `${platform} ablation-acceptance must stay aligned with phase-2a`);
+    const reflectSkill = readFileSync(path.join(runtimeSkill(platform, 'reflect-agent-skill'), 'SKILL.md'), 'utf8');
+    assert.ok(reflectSkill.includes('scripts/backlog.mjs'), `${platform} reflect-agent-skill must reference scripts/backlog.mjs`);
+
     for (const retired of ['author-agent-skill', 'review-agent-skill', 'simplify-agent-skill']) {
       assert.equal(existsSync(runtimeSkill(platform, retired)), false, `${platform}/${retired}`);
     }
@@ -137,10 +168,5 @@ test('materializes co-located references and independent tools on both platforms
       assert.equal(receipt.ok, true, JSON.stringify(receipt));
       assert.equal(receipt.complete, true, JSON.stringify(receipt));
     }
-  }
-  const genericBacklog = path.join(runtimeSkill('generic', 'reflect-agent-skill'), 'references/feedback-backlog.md');
-  assert.equal(statSync(genericBacklog).isFile(), true, 'generic/reflect-agent-skill/references/feedback-backlog.md');
-  if (expectedBacklog) {
-    assert.deepEqual(readFileSync(genericBacklog), expectedBacklog, 'generic reflect-agent-skill backlog protocol diverged from dev-workflow');
   }
 });

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,6 +27,233 @@ test('current repository passes cross-OS path checks with no new violations or s
   assert.deepEqual(result.violations, []);
   assert.deepEqual(result.staleBaseline, []);
   assert.ok(result.filesChecked > 100);
+});
+
+function assertWaiverExamples(message) {
+  assert.match(message, /\/\/ cross-os-path-ok: .+ \(until: YYYY-MM-DD; approved-by: <owner-or-pr>\)/u);
+  assert.match(message, /\/\/ cross-os-path-ok: .+ \(remove-when: .+\)/u);
+}
+
+test('malformed waivers report their own lines even without a path violation and cannot waive code', (t) => {
+  const file = 'scripts/example.test.mjs';
+  const root = makeFixture(t, {
+    [file]: [
+      '// cross-os-path-ok: legacy reason',
+      'const env = { GIT_CONFIG_GLOBAL: os.devNull };',
+      '// cross-os-path-ok: (until: 2026-12-30; approved-by: team)',
+      '// cross-os-path-ok: reason until: 2026-12-30; approved-by: team',
+      '// cross-os-path-ok: reason (until: 2026-12-30)',
+      '// cross-os-path-ok: reason (until: 2026-12-30; approved-by:   )',
+      '// cross-os-path-ok: reason (remove-when:   )',
+      '// cross-os-path-ok:',
+    ].join('\n'),
+  });
+  const { violations } = checkCrossOsPaths({ root, today: '2026-01-01' });
+  assert.deepEqual(violations.filter(hit => hit.rule === 'invalid-waiver').map(hit => hit.line), [1, 3, 4, 5, 6, 7, 8]);
+  assert.ok(violations.some(hit => hit.rule === 'git-os-devnull' && hit.line === 2));
+  for (const hit of violations) {
+    assert.equal(hit.file, file);
+    assertWaiverExamples(hit.message);
+  }
+});
+
+test('waiver text in strings and block comments cannot suppress a finding or trigger a diagnostic', (t) => {
+  const root = makeFixture(t, {
+    'scripts/example.mjs': [
+      'const sample = "// cross-os-path-ok: example (until: 2026-03-01; approved-by: team)";',
+      'const env = { GIT_CONFIG_GLOBAL: os.devNull };',
+      '/* // cross-os-path-ok: legacy reason */',
+      'const hooks = { "core.hooksPath": os.devNull };',
+    ].join('\n'),
+  });
+  const { violations } = checkCrossOsPaths({ root, today: '2026-01-01' });
+  assert.deepEqual(violations.map(({ line, rule }) => [line, rule]), [[2, 'git-os-devnull'], [4, 'git-os-devnull']]);
+});
+
+test('until accepts only real calendar dates and expires strictly after the UTC deadline', (t) => {
+  const invalid = ['2026-02-30', '2026-13-01', '2026-2-01', '1900-02-29', '2026-04-31', '0000-01-01'];
+  const dates = [...invalid, '2000-02-29', '2020-01-01'];
+  const root = makeFixture(t, {
+    'scripts/debt.mjs': dates.map(date =>
+      `// cross-os-path-ok: migration (until: ${date}; approved-by: #42)`).join('\n'),
+  });
+  const { violations } = checkCrossOsPaths({ root, today: '2000-02-29' });
+  assert.deepEqual(violations.map(hit => hit.line), [1, 2, 3, 4, 5, 6]);
+  for (const hit of violations) {
+    assert.equal(hit.rule, 'invalid-waiver');
+    assert.ok(hit.message.includes(invalid[hit.line - 1]));
+  }
+  for (const [today, expired] of [
+    ['2000-03-01', [7]], ['2020-01-01', [7]], ['2020-01-02', [7, 8]],
+  ]) {
+    const result = checkCrossOsPaths({ root, today });
+    assert.deepEqual(result.violations.filter(hit => hit.rule === 'expired-waiver').map(hit => hit.line), expired);
+  }
+});
+
+test('remove-when applies only to test and fixture directories or test filenames', (t) => {
+  const allowed = ['tests/unit/a.ts', '__tests__/a.ts', 'fixtures/a.js', 'a.test.mjs', 'a_test.ts', 'a.spec.cjs'];
+  const denied = ['a.ts', 'contests/a.ts', 'fixtures-old/a.ts', 'a.test.dir/a.ts', 'evals/a.ts'];
+  const sample = 'const env = { GIT_CONFIG_GLOBAL: os.devNull }; // cross-os-path-ok: git test (remove-when: Git accepts os.devNull)';
+  const root = makeFixture(t, Object.fromEntries(
+    [...allowed, ...denied].map(file => [`packages/cli/src/${file}`, sample]),
+  ));
+  const { violations } = checkCrossOsPaths({ root, today: '9999-12-31' });
+  assert.equal(violations.length, denied.length * 2);
+  for (const file of denied) {
+    const hits = violations.filter(hit => hit.file === `packages/cli/src/${file}` && hit.line === 1);
+    assert.deepEqual(hits.map(hit => hit.rule).sort(), ['git-os-devnull', 'waiver-scope']);
+    const error = hits.find(hit => hit.rule === 'waiver-scope');
+    assert.match(error.message, /use form A/iu);
+    assertWaiverExamples(error.message);
+  }
+});
+
+function runChecker(root, args = [], envToday) {
+  const env = { ...process.env };
+  if (envToday === undefined) delete env.AW_GUARD_TODAY;
+  else env.AW_GUARD_TODAY = envToday;
+  return spawnSync(process.execPath, [checkerScript, '--root', root, ...args], { env, encoding: 'utf8' });
+}
+
+test('CLI applies --today over AW_GUARD_TODAY over the system UTC date', (t) => {
+  const root = makeFixture(t, {
+    'packages/cli/src/debt.ts': 'mkdtemp(prefix); // cross-os-path-ok: migrating (until: 2020-01-01; approved-by: cli)',
+  });
+  const before = new Date().toISOString().slice(0, 10);
+  const expired = runChecker(root);
+  const after = new Date().toISOString().slice(0, 10);
+  assert.equal(expired.status, 1);
+  assert.match(expired.stderr, /packages\/cli\/src\/debt.ts:1 \[expired-waiver\].*2020-01-01/u);
+  assert.ok(expired.stderr.includes(before) || expired.stderr.includes(after));
+  assert.match(expired.stderr, /\[bare-mkdtemp\]/u);
+  assertWaiverExamples(expired.stderr);
+
+  for (const result of [
+    runChecker(root, [], '2019-12-31'),
+    runChecker(root, ['--today', '2019-12-31']),
+    runChecker(root, ['--today', '2020-01-01'], '2020-01-02'),
+  ]) {
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Checked 1 JS\/TS/u);
+  }
+  const overridden = runChecker(root, ['--today', '2020-01-02'], '2019-12-31');
+  assert.equal(overridden.status, 1);
+  assert.match(overridden.stderr, /\[expired-waiver\].*2020-01-02/u);
+});
+
+test('invalid date overrides fail before scanning and identify the offending input', (t) => {
+  const root = makeFixture(t, { 'packages/cli/src/bad.ts': 'mkdtemp(prefix);' });
+  for (const [args, envToday, source] of [
+    [['--today', '2026-02-30'], '2019-12-31', '--today'],
+    [['--today', '2026-1-01'], undefined, '--today'],
+    [['--today'], undefined, '--today'],
+    [[], '2026-13-01', 'AW_GUARD_TODAY'],
+    [[], '', 'AW_GUARD_TODAY'],
+  ]) {
+    const result = runChecker(root, args, envToday);
+    assert.ok(result.status > 0);
+    assert.ok(result.stderr.includes(source), result.stderr);
+    assert.match(result.stderr, /YYYY-MM-DD/u);
+    assert.doesNotMatch(result.stderr, /bare-mkdtemp/u);
+  }
+  assert.throws(() => checkCrossOsPaths({ root, today: '2026-02-30' }), /YYYY-MM-DD/u);
+});
+
+test('CLI help explains the UTC overrides and both forms of waiver', (t) => {
+  const result = runChecker(makeFixture(t, {}), ['--help']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /--today YYYY-MM-DD/u);
+  assert.match(result.stdout, /AW_GUARD_TODAY/u);
+  assert.match(result.stdout, /UTC/u);
+  assertWaiverExamples(result.stdout);
+});
+
+test('scanner terminates on whitespace-only JSX and missing template tails', (t) => {
+  const jsx = 'const view = <div>\n  <span>hello</span>\n</div>;\nconst pair = <div>{a} {b}</div>;\nconst empty = <div>\n</div>;';
+  const root = makeFixture(t, {
+    'scripts/view.tsx': jsx,
+    'scripts/view.js': jsx,
+    'scripts/recovery.ts': 'const x = `hello ${foo;\nconst y = 1;',
+  });
+  const run = spawnSync(process.execPath, [checkerScript, '--root', root], { encoding: 'utf8', timeout: 5000 });
+  assert.ifError(run.error);
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /Checked 3 JS\/TS/u);
+});
+
+test('multiline JSX attributes cannot create diagnostic comments or hide code', (t) => {
+  const jsx = [
+    'const a = <div title="line 1\n // cross-os-path-ok: fake\n end" />;',
+    'const b = <div title="doc:\n// cross-os-path-ok: fake (until: 2099-01-01; approved-by: cli)\n" />; const env = { GIT_CONFIG_GLOBAL: os.devNull };',
+    "const c = <div title='line1\n/* unclosed\nline3' />;",
+    'const hooks = { "core.hooksPath": os.devNull };',
+  ].join('\n');
+  const root = makeFixture(t, { 'scripts/a.tsx': jsx, 'scripts/b.js': jsx });
+  const { violations } = checkCrossOsPaths({ root, today: '2026-12-16' });
+  assert.deepEqual(violations.map(({ file, line, rule }) => [file, line, rule]),
+    ['scripts/a.tsx', 'scripts/b.js'].flatMap(file => [[file, 6, 'git-os-devnull'], [file, 10, 'git-os-devnull']]));
+});
+
+test('Unicode separators preserve string tokens and align comment and code lines', (t) => {
+  for (const sep of ['\u2028', '\u2029']) {
+    const root = makeFixture(t, {
+      'scripts/unicode.ts': "const s = 'a" + sep + "//'; const r = path.relative(a, b).startsWith('..');\r\n"
+        + '/* multi' + sep + 'line */ // cross-os-path-ok: reason (until: 2099-01-01; approved-by: cli)' + sep
+        + 'const waived = { GIT_CONFIG_GLOBAL: os.devNull };\r// comment' + sep
+        + 'const bad = { GIT_CONFIG_GLOBAL: os.devNull };',
+    });
+    const { violations } = checkCrossOsPaths({ root, today: '2026-12-16' });
+    assert.deepEqual(violations.map(({ line, rule }) => [line, rule]), [
+      [2, 'bare-dotdot-prefix'], [2, 'missing-is-absolute'], [7, 'git-os-devnull'],
+    ]);
+  }
+});
+
+test('regex literals and division preserve real waiver comments and their line numbers', (t) => {
+  const root = makeFixture(t, {
+    'scripts/patterns.ts': [
+      'const invalid = /\\s|[;&|<>`]/;', // manifest-contract.ts
+      '// cross-os-path-ok: expired debt (until: 2020-01-01; approved-by: cli)',
+      '// cross-os-path-ok: malformed',
+      '// const env = { GIT_CONFIG_GLOBAL: os.devNull };',
+      'const tick = /`/u; // cross-os-path-ok: malformed',
+      "const quote = /'/u; // cross-os-path-ok: malformed",
+      'const double = /"/u; // cross-os-path-ok: malformed',
+      'if (ok) /[/\'"`]/u.test(text); // cross-os-path-ok: malformed',
+      'const ratio = total / count / 2; // cross-os-path-ok: malformed',
+      'const n = size() / /`/u.exec(text).length; // cross-os-path-ok: malformed',
+    ].join('\r\n'),
+  });
+  const { violations } = checkCrossOsPaths({ root, today: '2026-12-16' });
+  assert.deepEqual(violations.map(({ line, rule }) => [line, rule]), [
+    [2, 'expired-waiver'], ...[3, 5, 6, 7, 8, 9, 10].map(line => [line, 'invalid-waiver']),
+  ]);
+});
+
+test('nested templates distinguish literal waiver examples from comments inside expressions', (t) => {
+  const root = makeFixture(t, {
+    'scripts/templates.mjs': [
+      'const s = `a ${`// cross-os-path-ok: fake`} b`;',
+      'const nested = `a ${({ key: `x ${',
+      '  /* // cross-os-path-ok: fake */ /`/.test(value) // cross-os-path-ok: malformed',
+      '} // cross-os-path-ok: fake` }).key} b`;',
+      'const env = { GIT_CONFIG_GLOBAL: os.devNull };',
+    ].join('\n'),
+  });
+  const { violations } = checkCrossOsPaths({ root, today: '2026-12-16' });
+  assert.deepEqual(violations.map(({ line, rule }) => [line, rule]), [[3, 'invalid-waiver'], [5, 'git-os-devnull']]);
+});
+
+test('a quote in a regular expression does not hide a later standalone waiver', (t) => {
+  const root = makeFixture(t, {
+    'scripts/quotes.js': [
+      "const quote = /'/u;",
+      '// cross-os-path-ok: migration (until: 2020-01-01; approved-by: cli)',
+    ].join('\r\n'),
+  });
+  const { violations } = checkCrossOsPaths({ root, today: '2020-01-02' });
+  assert.deepEqual(violations.map(({ line, rule }) => [line, rule]), [[2, 'expired-waiver']]);
 });
 
 test('flags bare startsWith("..") and missing isAbsolute on path.relative() containment checks', (t) => {
@@ -91,7 +318,7 @@ test('flags unguarded raw symlink + .. traversal while allowing process.platform
       'import path from "node:path";',
       'import { symlink } from "node:fs/promises";',
       'await symlink(dirB, link);',
-      '// cross-os-path-ok: asserts raw .. rejection before OS resolution',
+      '// cross-os-path-ok: asserts raw .. rejection before OS resolution (remove-when: raw .. is allowed)',
       'const raw = `${link}${path.sep}..${path.sep}sample`;',
     ].join('\n'),
   });
@@ -101,6 +328,7 @@ test('flags unguarded raw symlink + .. traversal while allowing process.platform
     result.violations.map((item) => `${item.file}:${item.line}:${item.rule}`),
     ['plugins/demo/scripts/unguarded.test.mjs:4:symlink-dotdot-platform-guard'],
   );
+  assertWaiverExamples(result.violations[0].message);
 });
 
 test('flags os.devNull passed to Git config or hooks paths and ignores comments', (t) => {
@@ -165,9 +393,9 @@ test('bare-mkdtemp requires the shared helper even for namespaced package calls'
     'packages/process-runtime/src/temp.ts': 'await fs.mkdtemp(prefix);\nawait fs.mkdtemp(path.win32.toNamespacedPath(prefix));',
     'packages/cli/tests/temp.ts': calls,
     'packages/cli/src/temp.test.ts': calls,
-    'packages/cli/src/waived.ts': 'mkdtemp(prefix); // cross-os-path-ok: platform fixture',
+    'packages/cli/src/waived.ts': 'mkdtemp(prefix); // cross-os-path-ok: platform fixture (until: 2026-04-01; approved-by: cli)',
   });
-  const { violations } = checkCrossOsPaths({ root });
+  const { violations } = checkCrossOsPaths({ root, today: '2026-03-01' });
   assert.equal(violations.length, 7);
   const expectedEntries = [
     ['cli', 'temp.ts', '@lesliechan721/aw-plugin-core/fs-entries'],
@@ -196,7 +424,7 @@ test('bare-mkdtemp checks each plugin call prefix independently and skips non-pr
       '  path.win32.toNamespacedPath(prefix),',
       ');',
       'await mkdtemp(toNamespacedPath(prefix)); fs.mkdtempSync(prefix);',
-      'await mkdtemp(prefix); // cross-os-path-ok: POSIX only',
+      'await mkdtemp(prefix); // cross-os-path-ok: POSIX only (until: 2026-04-01; approved-by: plugin)',
     ].join('\n'),
     'plugins/example/commands/tests/main.mjs': 'mkdtemp(prefix);',
     'plugins/example/commands/main.test.mjs': 'mkdtemp(prefix);',
@@ -204,7 +432,7 @@ test('bare-mkdtemp checks each plugin call prefix independently and skips non-pr
     'plugins/example/commands/evals/main.mjs': 'mkdtemp(prefix);',
     'plugins/example/scripts/main.mjs': 'mkdtemp(prefix);',
   });
-  const { violations } = checkCrossOsPaths({ root });
+  const { violations } = checkCrossOsPaths({ root, today: '2026-03-01' });
   assert.deepEqual(violations.map(({ line }) => line), [1, 5]);
   for (const hit of violations) {
     assert.equal(hit.rule, 'bare-mkdtemp');

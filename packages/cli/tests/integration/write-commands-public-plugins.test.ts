@@ -119,7 +119,7 @@ describe('five namespaced write commands', () => {
       expect.objectContaining({ pluginId, target: 'codex', scope: 'project', execution: 'applied' }))));
     expect(install.nodeResults).toHaveLength(4);
     const toolkitSkills = Object.entries({
-      'agent-content-toolkit': ['agent-content'],
+      'agent-content-toolkit': ['agent-content', 'audit-agent-content'],
       'agent-skill-toolkit': ['agent-skill', 'reflect-agent-skill'],
       'aw-development-toolkit': ['aw-materialize', 'develop-aw'],
     });

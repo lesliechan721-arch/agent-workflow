@@ -58,6 +58,15 @@
             "capabilities": []
           }
         }
+      },
+      {
+        "name": "feedback-backlog-cli",
+        "source": "./shared/scripts/backlog.mjs",
+        "requires": {
+          "aw": {
+            "capabilities": []
+          }
+        }
       }
     ],
     "fileRules": {
@@ -247,9 +256,24 @@
         "source": "./shared/references/feedback-backlog.md"
       },
       {
+        "skill": "dev-workflow",
+        "target": "scripts/backlog.mjs",
+        "source": "./shared/scripts/backlog.mjs"
+      },
+      {
+        "skill": "dev-workflow",
+        "target": "references/static-guard-contract.md",
+        "source": "./shared/references/static-guard-contract.md"
+      },
+      {
         "skill": "dev-implement",
         "target": "references/feedback-backlog.md",
         "source": "./shared/references/feedback-backlog.md"
+      },
+      {
+        "skill": "dev-implement",
+        "target": "scripts/backlog.mjs",
+        "source": "./shared/scripts/backlog.mjs"
       },
       {
         "skill": "dev-retro",
@@ -267,9 +291,39 @@
         "source": "./shared/references/feedback-backlog.md"
       },
       {
+        "skill": "dev-retro",
+        "target": "scripts/backlog.mjs",
+        "source": "./shared/scripts/backlog.mjs"
+      },
+      {
+        "skill": "dev-retro",
+        "target": "references/static-guard-contract.md",
+        "source": "./shared/references/static-guard-contract.md"
+      },
+      {
+        "skill": "dev-guard-author",
+        "target": "references/feedback-backlog.md",
+        "source": "./shared/references/feedback-backlog.md"
+      },
+      {
+        "skill": "dev-guard-author",
+        "target": "scripts/backlog.mjs",
+        "source": "./shared/scripts/backlog.mjs"
+      },
+      {
+        "skill": "dev-guard-author",
+        "target": "references/static-guard-contract.md",
+        "source": "./shared/references/static-guard-contract.md"
+      },
+      {
         "skill": "dev-verify-author",
         "target": "references/feedback-backlog.md",
         "source": "./shared/references/feedback-backlog.md"
+      },
+      {
+        "skill": "dev-verify-author",
+        "target": "scripts/backlog.mjs",
+        "source": "./shared/scripts/backlog.mjs"
       },
       {
         "skill": "dev-formal-verify-author",
@@ -277,14 +331,39 @@
         "source": "./shared/references/feedback-backlog.md"
       },
       {
+        "skill": "dev-formal-verify-author",
+        "target": "scripts/backlog.mjs",
+        "source": "./shared/scripts/backlog.mjs"
+      },
+      {
         "skill": "dev-verify",
         "target": "references/feedback-backlog.md",
         "source": "./shared/references/feedback-backlog.md"
       },
       {
+        "skill": "dev-verify",
+        "target": "scripts/backlog.mjs",
+        "source": "./shared/scripts/backlog.mjs"
+      },
+      {
         "skill": "dev-review",
         "target": "references/feedback-backlog.md",
         "source": "./shared/references/feedback-backlog.md"
+      },
+      {
+        "skill": "dev-review",
+        "target": "scripts/backlog.mjs",
+        "source": "./shared/scripts/backlog.mjs"
+      },
+      {
+        "skill": "dev-architect",
+        "target": "references/runtime-invariants.md",
+        "source": "./shared/references/runtime-invariants.md"
+      },
+      {
+        "skill": "dev-debug",
+        "target": "references/runtime-invariants.md",
+        "source": "./shared/references/runtime-invariants.md"
       }
     ]
   },

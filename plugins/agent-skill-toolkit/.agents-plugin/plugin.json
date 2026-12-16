@@ -36,11 +36,27 @@
     "cacheable": true,
     "skillRuntimeFiles": [
       {
+        "skill": "agent-skill",
+        "target": "references/ablation-protocol.md",
+        "import": {
+          "plugin": "agent-content-toolkit",
+          "export": "ablation-protocol"
+        }
+      },
+      {
         "skill": "reflect-agent-skill",
         "target": "references/feedback-backlog.md",
         "import": {
           "plugin": "dev-workflow",
           "export": "feedback-backlog-protocol"
+        }
+      },
+      {
+        "skill": "reflect-agent-skill",
+        "target": "scripts/backlog.mjs",
+        "import": {
+          "plugin": "dev-workflow",
+          "export": "feedback-backlog-cli"
         }
       }
     ],

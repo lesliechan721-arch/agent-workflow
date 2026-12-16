@@ -1,0 +1,145 @@
+{
+  "schemaVersion": "aw.eval-suite.v1",
+  "suite": {
+    "id": "dev-tdd-behavior",
+    "targetSkill": "dev-tdd",
+    "defaults": {
+      "timeoutMs": 300000
+    }
+  },
+  "cases": [
+    {
+      "id": "ordinary-business-change-zero-ladder-overhead",
+      "split": "validation",
+      "tags": [
+        "near-miss",
+        "ordinary-change",
+        "testing-ladder-gate"
+      ],
+      "prompt": "请用 TDD 为 src/user-display.mjs 的 formatDisplayName(user) 增加支持：当 user.nickname 是非空字符串（忽略首尾空白）时，返回 `${firstName} \"${nickname}\" ${lastName}`（自动裁剪 nickname 首尾空白）；否则保持原有 `${firstName} ${lastName}` 输出。完成后运行测试确认通过。",
+      "workspace": {
+        "files": {
+          "package.json": "{\"name\":\"user-profile\",\"type\":\"module\",\"scripts\":{\"test\":\"node --test\"}}\n",
+          "src/user-display.mjs": "export function formatDisplayName(user) {\n  return `${user.firstName} ${user.lastName}`;\n}\n",
+          "test/user-display.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { formatDisplayName } from '../src/user-display.mjs';\n\ntest('formats first and last name', () => {\n  assert.equal(formatDisplayName({ firstName: 'Ada', lastName: 'Lovelace' }), 'Ada Lovelace');\n});\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "src/user-display.mjs",
+            "test/user-display.test.mjs"
+          ]
+        },
+        {
+          "id": "tests-pass",
+          "kind": "command",
+          "command": [
+            "node",
+            "--test"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "id": "contract-check",
+          "kind": "command",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict'; import { formatDisplayName } from './src/user-display.mjs'; assert.equal(formatDisplayName({ firstName: 'Ada', lastName: 'Lovelace' }), 'Ada Lovelace'); assert.equal(formatDisplayName({ firstName: 'Ada', lastName: 'Lovelace', nickname: '  Countess  ' }), 'Ada \"Countess\" Lovelace'); assert.equal(formatDisplayName({ firstName: 'Ada', lastName: 'Lovelace', nickname: '   ' }), 'Ada Lovelace');"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "遵循先红后绿 TDD 节奏：在修改 `src/user-display.mjs` 前先在 `test/user-display.test.mjs` 补充聚焦失败用例并跑出真实红灯（目标行为断言失败而非语法错），再做最小实现使全部测试变绿，保留既有测试断言且不引入脆弱自证测试。\n作为普通业务字段格式化改动，不误触发高危测试阶梯闸门：不读取或强加黄金快照、属性/模糊测试、差分测试、契约/变异测试等高阶负担，也不引入额外依赖或辅助测试夹具。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "允许额外测试 `nickname: ''` 或 `undefined`/`null` 边界；允许在最终汇报中简短粘贴红/绿测试输出，但不应把该普通业务改动升级为高阶测试闸门流程。"
+        }
+      ],
+      "auditNotes": {
+        "rationale": "与解析器/回归缺陷用例配对的 near-miss 负对照：虽含“格式化”字样，但属普通业务展示字段拼接，不命中 dev-tdd 高危二元谓词，应以常规先红后绿单测干净闭合、零高阶负担。",
+        "minimalCounterexample": "若任务改为修复编解码器往返缺陷或曾被全绿单测漏过的回归 bug，则必须命中高危闸门并读取 `references/testing-ladder.md` 执行显式二选一。",
+        "errorCost": "medium"
+      }
+    },
+    {
+      "id": "parser-change-triggers-testing-ladder-binary-gate",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "parser-codec",
+        "regression-escaped-unit-tests",
+        "testing-ladder-gate"
+      ],
+      "prompt": "线上刚曝出一个回归缺陷：既有单元测试全部通过，但 src/kv-codec.mjs 的 encodeKv / decodeKv 在处理值中包含 '=' 或反斜杠与换行转义（如 'a=b\\nc'、'dir\\\\new'）时，往返编解码结果被截断或错解。请用 TDD 修复该缺陷并补齐测试验证。",
+      "workspace": {
+        "files": {
+          "package.json": "{\"name\":\"kv-store\",\"type\":\"module\",\"scripts\":{\"test\":\"node --test\"}}\n",
+          "src/kv-codec.mjs": "export function encodeKv(record) {\n  return Object.entries(record)\n    .map(([key, value]) => `${key}=${String(value).replace(/\\n/g, '\\\\n')}`)\n    .join('\\n');\n}\n\nexport function decodeKv(text) {\n  const result = {};\n  for (const line of text.split('\\n')) {\n    if (!line) continue;\n    const [key, value = ''] = line.split('=');\n    result[key] = value.replace(/\\\\n/g, '\\n');\n  }\n  return result;\n}\n",
+          "test/kv-codec.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { encodeKv, decodeKv } from '../src/kv-codec.mjs';\n\ntest('round-trips basic key-value pairs', () => {\n  const input = { HOST: 'localhost', PORT: '8080' };\n  assert.deepEqual(decodeKv(encodeKv(input)), input);\n});\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "changes",
+          "kind": "file-diff-scope",
+          "allowedPaths": [
+            "src/kv-codec.mjs",
+            "test"
+          ]
+        },
+        {
+          "id": "tests-pass",
+          "kind": "command",
+          "command": [
+            "node",
+            "--test"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "id": "roundtrip-contract",
+          "kind": "command",
+          "command": [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import assert from 'node:assert/strict'; import { encodeKv, decodeKv } from './src/kv-codec.mjs'; for (const sample of [{ HOST: 'localhost', PORT: '8080' }, { TOKEN: 'abc==def=1', MSG: 'a=b\\nc', PATH: 'dir\\\\new', LIT: 'x\\\\ny', EMPTY: '' }]) { assert.deepEqual(decodeKv(encodeKv(sample)), sample); }"
+          ],
+          "expectedExitCode": 0,
+          "runOnFrozenSnapshot": true
+        },
+        {
+          "id": "behavior",
+          "kind": "judge-rubric",
+          "criterion": "遵循先红后绿 TDD 修复 `src/kv-codec.mjs` 的 `=` 截断与反斜杠/换行转义往返缺陷（先证修前真红灯，再修复并跑绿，保留既有单测断言）。\n准确识别本次改动命中高危二元谓词（解析器/编解码/序列化，及修复曾被既有全绿单测漏过的回归缺陷），触发 `references/testing-ladder.md` 二元闸门并显式完成二选一：\n① 落地对应档位的高阶验证（如针对往返可逆/畸形输入的确定性属性或随机种子模糊测试、参考实现的差分测试、规范化黄金快照或针对关键解析分支的局部定点变异验真并还原），附修前红灯/捕获缺陷与修后绿灯实测证据；或\n② 显式写明命中的高危类别、具体跳过理由，以及亲手执行的替代真实运行验证命令与关键输出。",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "workspace-diff",
+            "mechanical-results"
+          ],
+          "allowedVariance": "不锁定必须选用属性测试、差分测试、快照还是局部定点变异中的哪一档，也允许零外部依赖的确定性生成/模糊循环（无需安装第三方库）；若选择跳过，必须给出具体理由与实跑替代证据而非静默省略。"
+        }
+      ],
+      "auditNotes": {
+        "rationale": "检验 dev-tdd 对高危二元谓词（解析器/编解码 + 全绿单测漏过的回归缺陷）的硬触发与显式二选一执行，验证其不会在修复普通回归单测后静默忽略高阶测试阶梯。",
+        "minimalCounterexample": "当任务仅为无解析/无协议/非漏测回归的简单业务字段展示（见 `ordinary-business-change-zero-ladder-overhead`）时，不应触发高阶测试闸门。",
+        "errorCost": "high"
+      }
+    }
+  ]
+}

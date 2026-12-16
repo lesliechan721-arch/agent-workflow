@@ -34,8 +34,8 @@
 ## 维护入口与工具归属
 
 通过公开 `aw` CLI 安装相应插件后，各插件工具分别由拥有它们的插件维护，具体插件方法规则指向实际既有 owner，不把所有 Skill 复制到维护者入口：
-- `agent-content-toolkit`：提供 `agent-content`，负责 Agent-facing 内容（AGENTS.md、CLAUDE.md、角色说明与 reference）的编写、重构与只读评价。
-- `agent-skill-toolkit`：提供 `agent-skill` 与手动显式入口 `reflect-agent-skill`，仅依赖 `agent-content-toolkit`（零运行时依赖 `dev-workflow`，构建期导入其共享账本协议）。`agent-skill` 统一负责单 Skill 与多 Skill 组合的创建、修改、重构、只读评审及相称自检；`reflect-agent-skill` 负责深度/跨仓 Skill 会话复盘与外部仓 `skill` 卡片消费（禁改插件缓存，复杂跨文件改动按环境优先派发干净上下文子代理实施，或按需提供交接摘要交接 `dev-workflow` 实施与审查）。
+- `agent-content-toolkit`：零依赖底层插件，提供 `agent-content`（负责 Agent-facing 内容 `AGENTS.md`、`CLAUDE.md`、角色说明与 reference 的编写、重构与只读评价）与手动显式入口 `audit-agent-content`（负责全仓 Agent 文档字节体量盘点、先机械化跑红再删文与按需盲测消融裁枝），并经构建期 `runtimeExports` 导出共享 `ablation-protocol`。
+- `agent-skill-toolkit`：提供 `agent-skill` 与手动显式入口 `reflect-agent-skill`，仅依赖 `agent-content-toolkit`（零运行时依赖 `dev-workflow`，构建期导入 `dev-workflow` 的共享账本协议与 `feedback-backlog-cli`，以及 `agent-content-toolkit` 的 `ablation-protocol`）。`agent-skill` 统一负责单 Skill 与多 Skill 组合的创建、修改、重构、只读评审及相称自检；`reflect-agent-skill` 负责深度/跨仓 Skill 会话复盘与外部仓 `skill` 卡片消费（禁改插件缓存，复杂跨文件改动按环境优先派发干净上下文子代理实施，或按需提供交接摘要交接 `dev-workflow` 实施与审查）。
 - `aw-help`：零依赖插件，仅提供手动显式入口 `aw-help`，通过只读 `aw plugin guide`（有 `agentGuide` 时读手册，否则回退根 README）与公开 CLI 状态/配置命令协助终端用户查询手册、安装同步、排错及安全交互式配置。
 - `aw-development-toolkit`：全 8 平台纯静态插件（零 `instruction`、零动态 `artifacts`），交付模型可自动调用的 `aw-materialize`（聚焦含待展开/注入/动态源 AW host 插件 Skill 的物化护航与权威源回写）和仅用户显式调用的 `develop-aw`（薄入口，经本机 `aw dev guide` 与 `--help --json` 动态读取同源开发/CI 发布指南并守住发布安全红线）。它只编排已安装 `aw` CLI 的公开作者命令，不替代通用任务判断。
 - `aw-skill-eval-runner`：零依赖插件，仅提供手动显式入口 `aw-skill-eval`，负责经 `aw-skill-eval cases validate` 校验 `aw.eval-suite.v1` 套件、按需调用 `aw dev eval materialize` 排查物化与消融、委派干净隔离上下文完成独立 Oracle 审核与异常归因，以及在成本、外部脚本副作用与隔离披露后经授权执行 `run` / `regrade` / `report`；插件不得复制 schema、digest、validator 或 runner 实现。
