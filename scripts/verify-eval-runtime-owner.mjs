@@ -299,7 +299,7 @@ export async function verifyEvalRuntimeOwner() {
   }
   const evalHelp = await captureCommand(process.execPath, [path.join(evalRoot, 'dist/bin.js'), '--help'])
   const commands = JSON.parse(evalHelp.stdout).commands
-  const expected = ['cases validate', 'drivers inspect', 'doctor', 'run', 'regrade', 'report']
+  const expected = ['cases validate', 'drivers inspect', 'doctor', 'config show', 'run', 'regrade', 'report']
   if (commands.length !== expected.length || expected.some((name) =>
     !commands.some((entry) => entry === name || entry.startsWith(name + ' ')))) fail('Unexpected Eval command surface.')
   for (const name of ['loadSuites', 'runPlan', 'regrade', 'renderHtmlReport']) {

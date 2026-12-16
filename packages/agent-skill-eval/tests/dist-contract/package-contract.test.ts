@@ -14,7 +14,14 @@ it('accepts a minimal suite through the published bin and exposes the same ident
       JSON.stringify({
         schemaVersion: 'aw.eval-suite.v1',
         suite: { id: 'a' },
-        cases: [{ id: 'b', prompt: 'test', checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }] }],
+        cases: [
+          {
+            id: 'b',
+            prompt: 'test',
+            stopPolicy: { kind: 'after-first-skill-load' },
+            checks: [{ id: 'clean', kind: 'tool-trace', maxCalls: 0 }],
+          },
+        ],
       }),
     );
     const result = spawnSync(process.execPath, ['dist/bin.js', 'cases', 'validate', file, '--json'], {
@@ -22,9 +29,20 @@ it('accepts a minimal suite through the published bin and exposes the same ident
     });
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout).cases[0].caseKey).toBe('a::b');
-    expect((await evaluator.loadSuites([file]))[0].cases[0].caseKey).toBe('a::b');
+    expect(JSON.parse(result.stdout).warnings).toEqual([
+      expect.objectContaining({ code: 'stopPolicyMayCauseUnscored', ref: 'a::b' }),
+    ]);
+    const suites = await evaluator.loadSuites([file]);
+    expect(suites[0].cases[0].caseKey).toBe('a::b');
+    expect(evaluator.collectSuiteWarnings(suites)).toEqual(JSON.parse(result.stdout).warnings);
     for (const name of [
       'runPlan',
+      'loadUserConfig',
+      'resolveAcpPreset',
+      'resolveTargetPreset',
+      'resolveJudgeSpecOrPreset',
+      'dryRunPlan',
+      'dryRunRegrade',
       'regrade',
       'getDriver',
       'prepareWindowsJobHelper',

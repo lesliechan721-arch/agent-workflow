@@ -1,8 +1,9 @@
+import { resolveAcpPreset } from '../validate.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { ensure, json, noLinks } from '../common.js';
-import type { EvalAgentRef, IsolationLevel } from '../types.js';
+import type { EvalAgentRef, IsolationLevel, EvalSessionRequest } from '../types.js';
 import type { Sandbox } from '../runner/environment.js';
 
 const authEnv =
@@ -15,8 +16,14 @@ function collectCredentials(value: unknown, secrets: string[], key = ''): void {
     for (const item of value) collectCredentials(item, secrets, key);
   } else if (value && typeof value === 'object') {
     for (const [field, item] of Object.entries(value)) collectCredentials(item, secrets, field);
-  } else if (typeof value === 'string' && value &&
-    (secretEnv.test(key) || /^(?:key|token|access|refresh|(?:access|refresh|id|auth|oauth)[_-]?token|api[_-]?key|(?:client[_-]?)?secret|password|credential)$/i.test(key))) {
+  } else if (
+    typeof value === 'string' &&
+    value &&
+    (secretEnv.test(key) ||
+      /^(?:key|token|access|refresh|(?:access|refresh|id|auth|oauth)[_-]?token|api[_-]?key|(?:client[_-]?)?secret|password|credential)$/i.test(
+        key,
+      ))
+  ) {
     secrets.push(value);
   }
 }
@@ -60,9 +67,11 @@ export async function inspectIsolation(
   id: EvalAgentRef['driver'],
   host: NodeJS.ProcessEnv,
   targets: readonly string[],
+  ref: Pick<EvalSessionRequest, 'acpCommand' | 'acpPreset'> = {},
 ) {
   const claude = id === 'claude' ? await claudeSettings(host) : undefined;
-  const level = claude?.level ?? 'strict';
+  const custom = id === 'acp' && resolveAcpPreset(ref) === 'custom';
+  const level: IsolationLevel = custom ? 'host-shared' : (claude?.level ?? 'strict');
   const detected = new Set<string>();
   if (level === 'host-shared') {
     const roots = [claude?.dir, homeOf(host) && path.join(homeOf(host)!, '.agents')];
@@ -88,18 +97,66 @@ export async function inspectIsolation(
     level,
     detectedUserSkills: [...detected],
     conflictingSkills: targets.filter((t) => detected.has(t)),
-    notes: level === 'host-shared' ? ['Shared host authentication may affect results.'] : [],
+    notes:
+      level === 'host-shared'
+        ? [custom ? 'Custom ACP isolation is unverified.' : 'Shared host authentication may affect results.']
+        : [],
   };
 }
 
-export async function prepareAuth(agent: EvalAgentRef, box: Sandbox, secrets: string[], host = process.env) {
+const allowedEnv = {
+  codex: /^(OPENAI_API_KEY|CODEX_API_KEY)$/,
+  pi: /^(ANTHROPIC|GOOGLE|GEMINI|OPENAI|OPENROUTER)_API_KEY$/,
+  claude: authEnv,
+  acp: /^$/,
+};
+
+function credentialFile(id: EvalAgentRef['driver'], host: NodeJS.ProcessEnv) {
   const home = homeOf(host);
-  const allow = {
-    codex: /^(OPENAI_API_KEY|CODEX_API_KEY)$/,
-    pi: /^(ANTHROPIC|GOOGLE|GEMINI|OPENAI|OPENROUTER)_API_KEY$/,
-    claude: authEnv,
-    acp: /^$/,
-  }[agent.driver];
+  switch (id) {
+    case 'codex':
+      return [host.CODEX_HOME ?? (home && path.join(home, '.codex')), 'auth.json'] as const;
+    case 'pi':
+      return [host.PI_CODING_AGENT_DIR ?? (home && path.join(home, '.pi/agent')), 'auth.json'] as const;
+    case 'claude':
+      return [host.CLAUDE_CONFIG_DIR ?? (home && path.join(home, '.claude')), '.credentials.json'] as const;
+    case 'acp':
+      return [home && path.join(home, '.gemini/antigravity-cli'), 'antigravity-oauth-token'] as const;
+  }
+}
+
+export async function credentialState(agent: EvalAgentRef, host: NodeJS.ProcessEnv) {
+  const { driver } = agent;
+  if (driver === 'acp' && resolveAcpPreset(agent) === 'custom') return 'unknown';
+  const keys = driver === 'claude' ? claudeCredential : allowedEnv[driver];
+  if (Object.keys(host).some((key) => keys.test(key) && host[key])) return 'present';
+  const [dir, name] = credentialFile(driver, host);
+  try {
+    if (dir && (await exists(path.join(dir, name)))?.isFile()) return 'present';
+    if (driver === 'claude' && dir && (await exists(path.join(dir, 'settings.json')))?.isFile())
+      return 'unknown';
+    return 'missing';
+  } catch {
+    return 'unknown';
+  }
+}
+
+export function isolateCustomEnv(env: NodeJS.ProcessEnv) {
+  for (const key of Object.keys(env)) if (/^(?:HTTPS?|ALL)_PROXY$/i.test(key)) delete env[key];
+}
+
+export async function prepareAuth(
+  agent: EvalAgentRef,
+  box: Sandbox,
+  secrets: string[],
+  host = process.env,
+  purpose: 'session' | 'models' = 'session',
+) {
+  if (agent.driver === 'acp' && resolveAcpPreset(agent) === 'custom') {
+    isolateCustomEnv(box.env);
+    return 'host-shared';
+  }
+  const allow = allowedEnv[agent.driver];
   for (const [k, v] of Object.entries(host))
     if (allow.test(k) && v) {
       box.env[k] = v;
@@ -121,28 +178,41 @@ export async function prepareAuth(agent: EvalAgentRef, box: Sandbox, secrets: st
     }
     await fs.writeFile(path.join(dest, name), data, { mode: 0o600, flag: 'wx' });
   }
-  if (agent.driver === 'codex')
-    await copy(host.CODEX_HOME ?? (home && path.join(home, '.codex')), box.env.CODEX_HOME!, 'auth.json');
-  if (agent.driver === 'pi')
-    await copy(
-      host.PI_CODING_AGENT_DIR ?? (home && path.join(home, '.pi/agent')),
-      box.env.PI_CODING_AGENT_DIR!,
-      'auth.json',
-    );
-  if (agent.driver === 'acp' && agent.acpPreset !== 'custom' && !agent.acpCommand) {
-    const dir = '.gemini/antigravity-cli';
-    await copy(home && path.join(home, dir), path.join(box.home, dir), 'antigravity-oauth-token');
-  }
+  const [dir, name] = credentialFile(agent.driver, host);
+  const dest = {
+    codex: box.env.CODEX_HOME!,
+    pi: box.env.PI_CODING_AGENT_DIR!,
+    claude: box.env.CLAUDE_CONFIG_DIR!,
+    acp: path.join(box.home, '.gemini/antigravity-cli'),
+  }[agent.driver];
+  await copy(dir, dest, name);
   if (agent.driver === 'claude') {
-    const { dir, env, helper, level } = await claudeSettings(host);
-    await copy(dir, box.env.CLAUDE_CONFIG_DIR!, '.credentials.json');
+    const settings = await claudeSettings(host);
+    const { level } = settings;
+    const helper = purpose === 'models' ? undefined : settings.helper;
+    const env =
+      purpose === 'models'
+        ? Object.fromEntries(Object.entries(settings.env).filter(([key]) => authEnv.test(key)))
+        : settings.env;
+    if (
+      purpose === 'models' &&
+      !(await exists(path.join(dest, name))) &&
+      ![...Object.keys(box.env), ...Object.keys(env)].some(
+        (key) => claudeCredential.test(key) && (box.env[key] || env[key]),
+      )
+    )
+      throw new Error('No isolated Claude credential');
     if (level === 'host-shared') await fs.writeFile(path.join(box.auth, 'host-shared'), '');
     if (Object.keys(env).length || helper) {
       for (const [key, value] of Object.entries(env)) if (secretEnv.test(key)) secrets.push(value);
       ensure(!helper || typeof helper === 'string', 'credential helper');
-      await fs.writeFile(path.join(box.auth, 'settings.json'), JSON.stringify({ env, apiKeyHelper: helper }), {
-        mode: 0o600,
-      });
+      await fs.writeFile(
+        path.join(box.auth, 'settings.json'),
+        JSON.stringify({ env, apiKeyHelper: helper }),
+        {
+          mode: 0o600,
+        },
+      );
     }
     return level;
   }

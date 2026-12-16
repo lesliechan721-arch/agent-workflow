@@ -3,7 +3,12 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { createOrdinaryTempDir, ensure, isPathInside, noLinks } from '../common.js';
 
-export function isolatedEnv(host: NodeJS.ProcessEnv, home: string, aw: string, auth: string): NodeJS.ProcessEnv {
+export function isolatedEnv(
+  host: NodeJS.ProcessEnv,
+  home: string,
+  aw: string,
+  auth: string,
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(host)) {
     if (
@@ -75,20 +80,37 @@ export function redactor(secrets: string[] = []) {
   return (text: string): string => {
     for (const secret of secrets) if (secret) text = text.replaceAll(secret, '[REDACTED]');
     return text
-      .replace(/\b(?:sk-|gh[pousr]_|github_pat_)[\w-]{8,}/gi, '[REDACTED]')
+      .replace(/\b(?:sk-|gh[pousr]_|github_pat_)[\w-]+/gi, '[REDACTED]')
       .replace(
-        /(bearer\s+|(?:access[_-]?token|refresh[_-]?token|api[_-]?key|password|secret|authorization|token)["']?\s*[:=]\s*["']?(?:bearer\s+)?)[^"'\s,}]+/gi,
+        /(bearer\s+|(?:access[_-]?token|refresh[_-]?token|api[_-]?key|password|secret|authorization|token)["']?\s*(?:=|:(?!:))\s*["']?(?:bearer\s+)?)[^"'\s,}]+/gi,
         '$1[REDACTED]',
       )
-      .replace(/(https?:\/\/)[^/\s@]+@/gi, '$1[REDACTED]@');
+      .replace(
+        /(--(?:access[_-]?token|api[_-]?key|password|secret|authorization|token)\s+)\S+/gi,
+        '$1[REDACTED]',
+      )
+      .replace(/([a-z][\w+.-]*:\/\/)[^/\s@]+@/gi, '$1[REDACTED]@');
   };
 }
 
+const redactKey = redactor();
+
 export function scrub<T>(value: T, redact: (s: string) => string): T {
   return JSON.parse(
-    JSON.stringify(value, (key, v) => {
+    JSON.stringify(value, function (key, v) {
+      if (v && typeof v === 'object' && !Array.isArray(v))
+        return Object.fromEntries(Object.entries(v).map(([name, item]) => [redactKey(name), item]));
       if (typeof v !== 'string') return v;
-      return /^(password|authorization|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token)$/i.test(key)
+      if (
+        Array.isArray(this) &&
+        /^--(?:access[_-]?token|api[_-]?key|password|secret|authorization|token)$/i.test(
+          this[Number(key) - 1],
+        )
+      )
+        return '[REDACTED]';
+      return /^(password|authorization|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token)$/i.test(
+        key,
+      )
         ? '[REDACTED]'
         : redact(v);
     }),

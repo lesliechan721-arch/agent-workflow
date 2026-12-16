@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import { computeCanonicalDirectoryDigest } from '@lesliechan721/aw-plugin-core/skill-digest';
 import { digest, ensure, json, noLinks, relative, safePath, sha, walk } from '../common.js';
 import { agent, bool, content, dict, integer, list, one, shape, string, unique } from '../validate.js';
-import type { EvalCaseV1, EvalSuiteV1 } from '../types.js';
+import type { EvalCaseV1, EvalSuiteV1, EvalWarning } from '../types.js';
 
 export type ResolvedCase = EvalCaseV1 & {
   caseKey: string;
@@ -191,7 +191,10 @@ export function parseSuite(input: unknown): EvalSuiteV1 {
   })(suite);
   unique(suite.cases.map((c) => c.id));
   for (const c of suite.cases) {
-    ensure(c.checks.some((check) => check.required), 'required check');
+    ensure(
+      c.checks.some((check) => check.required),
+      'required check',
+    );
     unique(c.checks.map((x) => x.id));
     Object.keys(c.workspace?.files ?? {}).forEach(file);
     for (const x of c.checks)
@@ -229,7 +232,8 @@ export async function loadSuites(files: string[], timeout = 300000): Promise<Res
           expectedHashes[x.expectedFile] = sha(await fs.readFile(await safePath(root, x.expectedFile)));
         }
       const interaction = c.interaction ?? { mode: 'single-turn' };
-      const maxTurns = (interaction.mode === 'scripted' && interaction.maxTurns) || suite.defaults?.maxTurns || 6;
+      const maxTurns =
+        (interaction.mode === 'scripted' && interaction.maxTurns) || suite.defaults?.maxTurns || 6;
       if (interaction.mode === 'scripted') interaction.maxTurns = maxTurns;
       const timeoutMs = suite.defaults?.timeoutMs ?? timeout;
       const stopPolicy = c.stopPolicy ?? { kind: 'turn-complete' };
@@ -265,4 +269,29 @@ export async function loadSuites(files: string[], timeout = 300000): Promise<Res
   unique(suites.map((s) => s.suite.id));
   checkIdentities(suites.flatMap((s) => s.cases));
   return suites;
+}
+
+export function collectSuiteWarnings(suites: readonly EvalSuiteV1[]): EvalWarning[] {
+  const warnings: EvalWarning[] = [];
+  for (const { suite, cases } of suites) {
+    for (const c of cases) {
+      if (c.stopPolicy?.kind !== 'after-first-skill-load') continue;
+      if (
+        c.checks.some(
+          (x) =>
+            (x.kind === 'trigger-loaded' &&
+              (x.expectedLoaded === false || x.expectedLoadedSkills !== undefined)) ||
+            (x.kind === 'tool-trace' && (x.forbidCall?.length || x.maxCalls !== undefined)),
+        )
+      )
+        warnings.push({
+          code: 'stopPolicyMayCauseUnscored',
+          severity: 'warn',
+          scope: 'suite',
+          ref: suite.id + '::' + c.id,
+          message: 'Stopping at the first skill load can leave absence or whole-stream checks unscored.',
+        });
+    }
+  }
+  return warnings;
 }

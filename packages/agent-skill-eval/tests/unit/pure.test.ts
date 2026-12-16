@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { checkIdentities, parseSuite, parseAgent, parsePlan } from '../../src/index.js';
+import { checkIdentities, parseSuite, parseAgent, parsePlan, resolveAcpPreset } from '../../src/index.js';
 
 const suite = (path: string) => ({
   schemaVersion: 'aw.eval-suite.v1',
@@ -251,4 +251,185 @@ it('requires a scoring check even when optional checks exist', () => {
 });
 it('does not count a frozen optional-only error as a pass', () => {
   expect(trialStatus([{ required: false, status: 'error' }])).toBe('unscored');
+});
+
+it('parses effort at the last separator and normalizes command-backed ACP', () => {
+  expect(parseAgent('pi:vendor/name@v1@high')).toEqual({
+    driver: 'pi',
+    model: 'vendor/name@v1',
+    effort: 'high',
+  });
+  for (const spec of ['pi:m@-x', 'pi:m@', 'pi:@x', 'pi:-x', 'pi:x@a+b', 'acp/unknown:x'])
+    expect(() => parseAgent(spec)).toThrowError(expect.objectContaining({ exit: 2 }));
+  expect(resolveAcpPreset({ acpCommand: ['node'] })).toBe('custom');
+  expect(resolveAcpPreset({ acpPreset: 'custom' })).toBe('custom');
+  expect(resolveAcpPreset({})).toBe('agy');
+  const raw = { driver: 'acp', acpPreset: 'agy', acpCommand: ['node'] };
+  const plan = {
+    schemaVersion: 'aw.eval-plan.v1',
+    trials: 1,
+    suite: 's',
+    targets: [{ id: 'a', agent: raw, materializationPlatform: 'generic' }],
+    variants: [{ id: 'v', subject: { kind: 'none' } }],
+  };
+  expect(parsePlan(plan).targets[0].agent.acpPreset).toBe('custom');
+  for (const option of [{ effort: '-x' }, { model: '-flag' }, { model: ' ' }])
+    expect(() => parsePlan({ ...plan, grader: { defaultJudge: { driver: 'pi', ...option } } })).toThrow();
+});
+
+import path from 'node:path';
+import { resolveConfigPath, parseUserConfig } from '../../src/index.js';
+
+it('resolves only fully qualified config paths regardless of host OS', () => {
+  const env = { HOME: '/h', XDG_CONFIG_HOME: '/xdg', AW_SKILL_EVAL_CONFIG: '/env' };
+  expect(resolveConfigPath({ env }, path.posix)).toEqual({ source: 'env', configPath: '/env' });
+  expect(resolveConfigPath({ env, config: '/flag' }, path.posix).source).toBe('flag');
+  expect(resolveConfigPath({ env, noConfig: true }, path.posix).configPath).toBeNull();
+  expect(resolveConfigPath({ env: { ...env, AW_SKILL_EVAL_CONFIG: '' } }, path.posix).configPath).toBe(
+    '/xdg/aw-skill-eval/config.json',
+  );
+  expect(resolveConfigPath({ env: { HOME: '/h' } }, path.posix).configPath).toBe(
+    '/h/.config/aw-skill-eval/config.json',
+  );
+  expect(resolveConfigPath({ env: { HOME: 'h' } }, path.posix).configPath).toBeNull();
+  expect(resolveConfigPath({ env: { AppData: 'D:\\user' } }, path.win32).configPath).toBe(
+    'D:\\user\\aw-skill-eval\\config.json',
+  );
+  for (const file of ['C:foo', '\\foo', '/foo', 'relative']) {
+    expect(resolveConfigPath({ env: { APPDATA: file } }, path.win32).configPath).toBeNull();
+    expect(() => resolveConfigPath({ env: { AW_SKILL_EVAL_CONFIG: file } }, path.win32)).toThrow();
+  }
+});
+
+it('rejects unsafe presets without exposing rejected keys or values', () => {
+  const base = { schemaVersion: 'aw.eval-config.v1' };
+  for (const value of [
+    'sk-canary',
+    'ghp_canary',
+    'github_pat_canary',
+    'Bearer canary',
+    'https://u:canary@host',
+  ]) {
+    for (const input of [{ [value]: true }, { defaultJudge: { driver: 'pi', model: value } }])
+      expect(() => parseUserConfig({ ...base, ...input })).toThrowError(
+        expect.objectContaining({
+          code: 'sensitiveConfigRejected',
+          exit: 3,
+          message: expect.not.stringContaining('canary'),
+        }),
+      );
+  }
+  for (const extra of [
+    { acpCommand: ['x'] },
+    { extraArgs: ['x'] },
+    { acpPreset: 'custom' },
+    { effort: '-x' },
+  ])
+    expect(() =>
+      parseUserConfig({ ...base, defaultJudge: { driver: 'acp', model: 'm', ...extra } }),
+    ).toThrowError(expect.objectContaining({ code: 'invalidConfig', exit: 3 }));
+});
+
+import { collectSuiteWarnings } from '../../src/index.js';
+
+it('warns once per early-stopped case with an absence or tail assertion', () => {
+  const cases = [
+    { kind: 'trigger-loaded', expectedLoaded: false, skill: 'x' },
+    { kind: 'trigger-loaded', expectedLoadedSkills: [] },
+    { kind: 'tool-trace', forbidCall: ['x'] },
+    { kind: 'tool-trace', maxCalls: 0 },
+    { kind: 'tool-trace', mustCall: ['x'] },
+  ].map((check, i) => ({
+    id: String(i),
+    prompt: 'p',
+    checks: [{ id: 'c', ...check }],
+    stopPolicy: { kind: 'after-first-skill-load' },
+  }));
+  const parsed = parseSuite({
+    ...suite('x'),
+    cases: [...cases, { ...cases[0], id: 'full', stopPolicy: { kind: 'turn-complete' } }],
+  });
+  expect(collectSuiteWarnings([parsed]).map((w) => w.ref)).toEqual([
+    'demo::0',
+    'demo::1',
+    'demo::2',
+    'demo::3',
+  ]);
+});
+
+import { judgeAdmission } from '../../src/grader/judge.js';
+
+it('requires effective judge protections even when unrestricted evaluation is enabled', () => {
+  expect(judgeAdmission('none', 'none', false, true).blocked).toBe(true);
+  expect(judgeAdmission('advisory', 'none', true, true).blocked).toBe(true);
+  expect(judgeAdmission('zero-tool-enforced', 'none', false).blocked).toBe(false);
+});
+
+it('resolves named references and rejects ambiguous target overrides', () => {
+  const userConfig = parseUserConfig({
+    schemaVersion: 'aw.eval-config.v1',
+    targets: { main: { materializationPlatform: 'generic', agent: { driver: 'acp', model: 'm' } } },
+  });
+  const input = {
+    schemaVersion: 'aw.eval-plan.v1',
+    suite: 's',
+    trials: 1,
+    targets: [{ ref: 'main', id: 'chosen', isolation: 'strict' }],
+    variants: [{ id: 'base', subject: { kind: 'none' } }],
+    grader: { defaultJudge: 'pi:vendor/m@low' },
+  };
+  expect(parsePlan(input, { userConfig })).toMatchObject({
+    targets: [{ id: 'chosen', isolation: 'strict', agent: { acpPreset: 'agy' } }],
+    cells: [{ id: 'base__chosen' }],
+    grader: { defaultJudge: { effort: 'low' } },
+  });
+  for (const names of [['main', 'main'], ['pi:m'], ['toString']])
+    expect(() => parsePlan(input, { userConfig, targetOverrides: names })).toThrowError(
+      expect.objectContaining({ exit: 2 }),
+    );
+  expect(() => parsePlan({ ...input, cells: [] }, { userConfig, targetOverrides: ['main'] })).toThrowError(
+    expect.objectContaining({ code: 'invalidArguments' }),
+  );
+});
+
+import { preview } from '../../src/runner/dry-run.js';
+it('counts custom commands per role and drops the subject entirely from regrade previews', () => {
+  const target = {
+    id: 't',
+    materializationPlatform: 'generic',
+    agent: { driver: 'acp', acpCommand: ['subject'] },
+  } as const;
+  const plan = parsePlan({
+    schemaVersion: 'aw.eval-plan.v1',
+    suite: 's',
+    trials: 1,
+    targets: [target],
+    variants: [{ id: 'v', subject: { kind: 'none' } }],
+    grader: { defaultJudge: { driver: 'acp', acpCommand: ['judge'] } },
+  });
+  const c = {
+    caseKey: 's::a',
+    maxTurns: 1,
+    checks: [
+      { kind: 'judge-rubric' as const, id: 'check', criterion: 'ok', evidence: ['final-output'] as const },
+    ],
+  };
+  const work = [{ c, count: 1, cells: plan.cells }];
+  const isolation = {
+    level: 'host-shared' as const,
+    strictRequested: true,
+    detectedUserSkills: [],
+    conflictingSkills: [],
+    blocked: true,
+  };
+  const run = preview('run', plan, [], work, [{ ...plan.targets[0], isolation }], {}, []);
+  expect(run.sideEffects.acpCommands.map((x) => x.role)).toEqual(['target', 'judge']);
+  expect(run.warnings).toContainEqual(
+    expect.objectContaining({ code: 'hostSharedIsolation', severity: 'blocking' }),
+  );
+  const repeat = preview('regrade', plan, [], work, [], { judge: parseAgent('codex:x') }, []);
+  expect(repeat.judges[0]).toMatchObject({ source: 'cli', blocked: false });
+  expect(repeat.sideEffects.acpCommands).toEqual([]);
+  expect(repeat.canAutoAuthorizeForExplicitUserRequest).toBe(true);
+  expect(repeat.estimatedCalls).toMatchObject({ subjectTrials: 0, maxJudgeCalls: 1 });
 });

@@ -4,12 +4,14 @@ import { randomUUID } from 'node:crypto';
 import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { loadSuites } from './suite/index.js';
+import { loadUserConfig, resolveJudgeSpecOrPreset } from './config/index.js';
+import { collectSuiteWarnings, loadSuites } from './suite/index.js';
 import { parseAgent } from './plan/index.js';
-import { ensure, EvalError, noLinks } from './common.js';
+import { ensure, EvalError, isPathInside, noLinks } from './common.js';
 import { getDriver } from './drivers/index.js';
+import { dryRunPlan, dryRunRegrade } from './runner/dry-run.js';
 import { runPlan } from './runner/index.js';
-import { redactor, sandbox } from './runner/environment.js';
+import { redactor, scrub } from './runner/environment.js';
 import { regrade, type Grade } from './grader/index.js';
 import { buildHtmlReportModel, loadGrade, renderHtmlReport, terminalTable } from './report/html-report.js';
 import type { EvalDriverId } from './types.js';
@@ -23,8 +25,8 @@ async function defaultGrade(root: string): Promise<Grade> {
   const dir = path.resolve(root, 'grades');
   await noLinks(dir);
   const ids = (await readDirectoryEntries(dir))
-    .filter(entry => entry.isDirectory() && !entry.name.startsWith('.'))
-    .map(entry => entry.name);
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+    .map((entry) => entry.name);
   if (ids.includes('v1')) return loadGrade(root, 'v1');
   let latest: Grade | undefined;
   for (const id of ids.sort()) {
@@ -69,11 +71,11 @@ const RESERVED_RUN_ENTRIES = new Set([
 async function assertSafeHtmlOutput(root: string, html: string): Promise<void> {
   const runRoot = await canonicalizeExistingAncestor(root);
   const target = await canonicalizeExistingAncestor(html);
-  const relative =
-    process.platform === 'darwin' || process.platform === 'win32'
-      ? path.relative(runRoot.toLowerCase(), target.toLowerCase())
-      : path.relative(runRoot, target);
-  if (relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))) {
+  const fold = process.platform === 'darwin' || process.platform === 'win32';
+  const base = fold ? runRoot.toLowerCase() : runRoot;
+  const file = fold ? target.toLowerCase() : target;
+  if (isPathInside(base, file, { allowEqual: true })) {
+    const relative = path.relative(base, file);
     const first = relative.split(path.sep)[0]?.toLowerCase() ?? '';
     ensure(first !== '' && !RESERVED_RUN_ENTRIES.has(first), 'HTML output file');
   }
@@ -106,11 +108,17 @@ async function main() {
     allowPositionals: true,
     options: {
       json: flag,
+      'dry-run': flag,
+      config: value,
+      'no-config': flag,
       plan: value,
       out: value,
+      target: { ...value, multiple: true },
       suite: { ...value, multiple: true },
       judge: value,
       agent: value,
+      models: flag,
+      'acp-command': { ...value, multiple: true },
       html: value,
       grade: value,
       'compare-grade': value,
@@ -125,57 +133,90 @@ async function main() {
     return {
       commands: [
         'cases validate <suite...>',
-        'drivers inspect [driver[/preset]:model]',
+        'drivers inspect [driver[/preset]:model[@effort]] [--agent SPEC] [--acp-command ARG...] [--models]',
         'doctor',
-        'run --plan FILE --out DIR [--strict-isolation]',
-        'regrade DIR [--suite FILE...] [--grade-id ID] [--judge driver[/preset]:model]',
+        'config show [--config FILE | --no-config]',
+        'run --plan FILE [--suite FILE...] [--target NAME...] [--judge SPEC] [--config FILE | --no-config] [--strict-isolation] (--out DIR | --dry-run)',
+        'regrade DIR [--suite FILE...] [--grade-id ID] [--judge SPEC] [--config FILE | --no-config] [--dry-run]',
         'report DIR [--html FILE] [--grade ID] [--compare-grade ID]',
       ],
     };
+  ensure(!v['dry-run'] || cmd === 'run' || cmd === 'regrade', '--dry-run command');
+  ensure(!v.target || cmd === 'run', '--target command');
+  const configOptions = { config: v.config, noConfig: v['no-config'] };
+  if (cmd === 'config' && sub === 'show') {
+    ensure(!args.length, 'config show arguments');
+    return loadUserConfig(configOptions);
+  }
   if (cmd === 'cases' && sub === 'validate') {
-    return { cases: (await loadSuites([...(v.suite ?? []), ...args])).flatMap((s) => s.cases) };
+    const suites = await loadSuites([...(v.suite ?? []), ...args]);
+    return { cases: suites.flatMap((s) => s.cases), warnings: collectSuiteWarnings(suites) };
   }
   if (cmd === 'doctor' || (cmd === 'drivers' && sub === 'inspect')) {
+    const config = await loadUserConfig(configOptions);
     const arg = v.agent ?? args[0];
+    const command = v['acp-command'];
+    ensure(args.length <= 1 && !(args.length && v.agent), 'driver selection');
     const list = arg
       ? [parseAgent(arg.includes(':') ? arg : arg + ':default')]
       : (['codex', 'pi', 'claude', 'acp'] as EvalDriverId[]).map((driver) => parseAgent(driver + ':default'));
-    const temp = await sandbox(path.resolve('.aw-eval-doctor'));
-    try {
-      const drivers = [];
-      for (const ref of list) {
+    ensure(
+      !command || (list.length === 1 && list[0].driver === 'acp' && command.every((s) => s.trim())),
+      '--acp-command',
+    );
+    const drivers = await Promise.all(
+      list.map(async (ref) => {
         const driver = getDriver(ref.driver);
-        const result = await driver.inspect({ cwd: temp.cwd, env: temp.env, acpPreset: ref.acpPreset });
-        const isolation = await driver.inspectHostIsolation({
-          env: process.env,
-          targetSkills: [],
-          acpPreset: ref.acpPreset,
+        const options = { env: process.env, acpCommand: command, acpPreset: ref.acpPreset };
+        const result = await driver.inspect({
+          ...options,
+          cwd: process.cwd(),
+          models: v.models,
+          signal: controller.signal,
         });
-        drivers.push({ ...result, ...isolation });
-      }
-      return { drivers };
-    } finally {
-      await temp.dispose();
-    }
+        const isolation = await driver.inspectHostIsolation({ ...options, targetSkills: [] });
+        if (result.acpPreset === 'custom' && !command)
+          isolation.notes?.push('Specify --acp-command for acp/custom.');
+        return { ...result, ...isolation };
+      }),
+    );
+    return cmd === 'doctor' ? { drivers, config } : { drivers };
   }
   const opts = {
     signal: controller.signal,
     gradeId: v['grade-id'],
-    judge: v.judge ? parseAgent(v.judge) : undefined,
     allowUnrestrictedJudge: v['allow-unrestricted-judge'],
   };
   let grade: Grade;
   let root: string;
   if (cmd === 'run') {
-    ensure(v.plan && v.out && !sub, '--plan and --out');
-    root = v.out;
-    grade = await runPlan(v.plan, root, { ...opts, strictIsolation: v['strict-isolation'] });
+    ensure(v.plan && !sub && (v.out || v['dry-run']), '--plan and --out');
+    const { config } = await loadUserConfig(configOptions);
+    const runOptions = {
+      ...opts,
+      allowPartial: v['allow-partial'],
+      strictIsolation: v['strict-isolation'],
+      userConfig: config,
+      targetOverrides: v.target,
+      suiteOverride: v.suite,
+      judgeOverride: v.judge,
+    };
+    if (v['dry-run']) return dryRunPlan(v.plan, runOptions);
+    root = v.out!;
+    grade = await runPlan(v.plan, root, runOptions);
   } else if (cmd === 'regrade' || cmd === 'report') {
     ensure(sub, 'run directory');
     root = sub;
     if (cmd === 'regrade') {
       ensure(!args.length || v.suite, '--suite');
-      grade = await regrade(root, { ...opts, suite: v.suite?.concat(args), allowPartial: v['allow-partial'] });
+      const config =
+        v.config !== undefined || (v.judge !== undefined && !v.judge.includes(':'))
+          ? (await loadUserConfig(configOptions)).config
+          : undefined;
+      const judge = v.judge === undefined ? undefined : resolveJudgeSpecOrPreset(v.judge, config);
+      const gradeOptions = { ...opts, judge, suite: v.suite?.concat(args), allowPartial: v['allow-partial'] };
+      if (v['dry-run']) return dryRunRegrade(root, gradeOptions);
+      grade = await regrade(root, gradeOptions);
     } else grade = v.grade === undefined ? await defaultGrade(root) : await loadGrade(root, v.grade);
   } else throw new EvalError('invalidArguments', 'Use --help to list commands.', 2);
   if (v.html) {
@@ -191,14 +232,22 @@ async function main() {
       compareGrade: v['compare-grade'],
       html,
     });
-    await publishHtml(html, renderHtmlReport(model));
+    await publishHtml(html, renderHtmlReport(scrub(model, redact)));
   }
   return v.json ? grade : terminalTable(grade);
 }
+const redact = redactor(
+  Object.entries(process.env).flatMap(([key, value]) =>
+    value && /(?:_API_KEY|_TOKEN|_PASSWORD|_SECRET)$/i.test(key) ? [value] : [],
+  ),
+);
 try {
-  const output = await main();
+  const result = await main();
+  const output = typeof result === 'string' ? redact(result) : scrub(result, redact);
   console.log(
-    typeof output === 'string' ? output : JSON.stringify(output, null, process.argv.includes('--json') ? 0 : 2),
+    typeof output === 'string'
+      ? output
+      : JSON.stringify(output, null, process.argv.includes('--json') ? 0 : 2),
   );
 } catch (error) {
   const e =
@@ -210,7 +259,7 @@ try {
           error instanceof SyntaxError || error instanceof TypeError ? 2 : 1,
         );
   process.exitCode = e.exit;
-  console.log(JSON.stringify({ code: e.code, message: redactor()(e.message) }));
+  console.log(JSON.stringify({ code: e.code, message: redact(e.message) }));
 } finally {
   if (controller.signal.aborted) process.exitCode = controller.signal.reason === 'SIGINT' ? 130 : 143;
   process.off('SIGINT', cancel);

@@ -324,7 +324,10 @@ it.skipIf(process.platform === 'win32')(
       const compound = await Array.fromAsync(session.sendTurn('compound-echo'));
       expect(compound.filter((e) => e.type === 'skill_load').map((e) => e.skillName)).toEqual(['demo']);
       const absCat = await Array.fromAsync(session.sendTurn('abs-cat'));
-      expect(absCat.filter((e) => e.type === 'skill_load').map((e) => e.skillName)).toEqual(['demo', 'other']);
+      expect(absCat.filter((e) => e.type === 'skill_load').map((e) => e.skillName)).toEqual([
+        'demo',
+        'other',
+      ]);
       const unfinishedNative = await Array.fromAsync(session.sendTurn('unfinished-read'));
       expect(unfinishedNative.filter((e) => e.type === 'skill_load')).toEqual([]);
       expect(unfinishedNative.at(-1)).toMatchObject({
@@ -351,6 +354,205 @@ it.skipIf(process.platform === 'win32')(
         streamComplete: false,
       });
       await acp.close();
+    } finally {
+      await box.dispose();
+    }
+  },
+);
+
+it('discloses advisory credential risk and never bypasses readonly enforcement', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const trace = path.join(box.root, 'trace');
+    const ref = {
+      driver: 'acp',
+      acpCommand: [process.execPath, path.resolve('tests/fixtures/acp.mjs'), 'judge', trace],
+    } as const;
+    const ctx = {
+      root: box.root,
+      trial: box.cwd,
+      work: box.cwd,
+      events: [],
+      checks: [],
+      timeoutMs: 5000,
+      allow: true,
+    };
+    const check = {
+      id: 'j',
+      kind: 'judge-rubric',
+      criterion: 'grade',
+      evidence: ['mechanical-results'],
+    } as const;
+    const agent = { ...ref, acpCommand: [...ref.acpCommand] };
+    expect(await judge({ ...check, mode: 'readonly-agent' }, agent, ctx)).toMatchObject({
+      code: 'judgeSafetyInsufficient',
+    });
+    expect(await fs.readFile(trace, 'utf8')).not.toContain('session/prompt');
+    expect(await judge(check, agent, ctx)).toMatchObject({
+      status: 'pass',
+      unrestricted: true,
+      diagnostic: expect.stringMatching(/credentials/i),
+    });
+  } finally {
+    await box.dispose();
+  }
+});
+
+import { spawnSync } from 'node:child_process';
+
+it.skipIf(process.platform === 'win32')(
+  'discovers models with isolated auth and zero prompt frames',
+  async () => {
+    const box = await sandbox(path.resolve('evidence'));
+    try {
+      const env = {
+        ...box.env,
+        OPENAI_API_KEY: 'private-openai-value',
+        ANTHROPIC_API_KEY: 'private-claude-value',
+        PATH: box.cwd + path.delimiter + process.env.PATH,
+      };
+      const agy = path.join(box.home, '.gemini/antigravity-cli');
+      await fs.mkdir(agy, { recursive: true });
+      await fs.writeFile(path.join(agy, 'antigravity-oauth-token'), 'private-agy-value');
+      await fs.mkdir(env.PI_CODING_AGENT_DIR!);
+      await fs.writeFile(path.join(env.PI_CODING_AGENT_DIR!, 'auth.json'), '{}');
+      for (const name of ['codex', 'pi', 'claude', 'agy', 'custom']) {
+        await fs.copyFile('tests/fixtures/models.mjs', path.join(box.cwd, name));
+        await fs.chmod(path.join(box.cwd, name), 0o755);
+      }
+      const inspect = (...args: string[]) => {
+        const r = spawnSync(
+          process.execPath,
+          [path.resolve('dist/bin.js'), ...args, '--no-config', '--json'],
+          {
+            cwd: box.cwd,
+            env,
+            encoding: 'utf8',
+            timeout: 25000,
+          },
+        );
+        expect(r.status, r.stdout + r.stderr).toBe(0);
+        expect(r.stdout + r.stderr).not.toContain('private-');
+        return JSON.parse(r.stdout);
+      };
+      expect(inspect('drivers', 'inspect', 'acp/custom').drivers[0]).toMatchObject({
+        available: false,
+        level: 'host-shared',
+        credentialState: 'unknown',
+        acpPreset: 'custom',
+      });
+      const quick = inspect('doctor');
+      expect(quick.config.source).toBe('disabled');
+      expect(quick.drivers.map((d: { credentialState: string }) => d.credentialState)).toEqual(
+        Array(4).fill('present'),
+      );
+      expect((await fs.readdir(box.cwd)).filter((f) => f.endsWith('.log'))).toEqual([]);
+      const { drivers } = inspect('doctor', '--models');
+      expect(
+        drivers.map((d: { models: { id: string }[] }) => d.models[0]?.id),
+        JSON.stringify(drivers),
+      ).toEqual(['small', 'local/tiny', 'opus', 'v']);
+      expect(drivers[0]).toMatchObject({
+        modelsSource: 'dynamic',
+        judgeSafety: 'os-readonly-enforced',
+        readonlyFsEnforced: 'enforced',
+      });
+      expect(drivers[0].models[0].efforts).toEqual(['low']);
+      const custom = inspect(
+        'drivers',
+        'inspect',
+        '--agent',
+        'acp:demo',
+        '--models',
+        '--acp-command',
+        path.join(box.cwd, 'custom'),
+        '--acp-command=--stdio',
+      );
+      expect(custom.drivers[0]).toMatchObject({
+        acpPreset: 'custom',
+        level: 'host-shared',
+        credentialState: 'unknown',
+        models: [{ id: 'v' }],
+      });
+      for (const name of ['codex', 'pi', 'claude', 'agy', 'custom']) {
+        const log = await fs.readFile(path.join(box.cwd, name + '.log'), 'utf8');
+        expect(log).not.toMatch(/prompt|thread\/start/);
+        const home = JSON.parse(log.split('\n')[0])[0];
+        expect(home).not.toBe(box.home);
+        await expect(fs.access(home)).rejects.toThrow();
+      }
+    } finally {
+      await box.dispose();
+    }
+  },
+);
+
+it('times out a silent ACP model probe and disposes its isolated home', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const marker = path.join(box.cwd, 'home');
+    const info = await getDriver('acp').inspect({
+      env: box.env,
+      cwd: box.cwd,
+      models: true,
+      timeoutMs: 1500,
+      acpCommand: [
+        process.execPath,
+        '-e',
+        "require('node:fs').writeFileSync(process.argv[1],process.env.HOME);setTimeout(()=>{},15000)",
+        marker,
+      ],
+    });
+    expect(info).toMatchObject({
+      available: true,
+      modelsSource: 'unavailable',
+      models: [],
+      modelsDiagnostic: expect.stringMatching(/timed out/i),
+    });
+    await expect(fs.access(await fs.readFile(marker, 'utf8'))).rejects.toThrow();
+  } finally {
+    await box.dispose();
+  }
+});
+
+it.skipIf(process.platform === 'win32')(
+  'isolates allowlisted Claude settings for model discovery without invoking helpers',
+  async () => {
+    const box = await sandbox(path.resolve('evidence'));
+    try {
+      await fs.mkdir(box.env.CLAUDE_CONFIG_DIR!);
+      await fs.writeFile(
+        path.join(box.env.CLAUDE_CONFIG_DIR!, 'settings.json'),
+        JSON.stringify({
+          env: { ANTHROPIC_AUTH_TOKEN: 'test-only', AWS_REGION: 'unrelated' },
+          apiKeyHelper: 'untrusted',
+        }),
+      );
+      await fs.writeFile(
+        path.join(box.cwd, 'claude'),
+        `#!/usr/bin/env node
+const fs = require('node:fs');
+const settings = JSON.parse(fs.readFileSync(process.argv[process.argv.indexOf('--settings')+1], 'utf8'));
+if (settings.env.ANTHROPIC_AUTH_TOKEN !== 'test-only' || settings.apiKeyHelper || settings.env.AWS_REGION) process.exit(1);
+process.stdin.once('data', (data) => {
+  const { request_id } = JSON.parse(data);
+  console.log(JSON.stringify({ type: 'control_response', response: {
+    request_id, subtype: 'success', response: { models: [{ value: 'safe' }] },
+  } }));
+});
+`,
+        { mode: 0o755 },
+      );
+      const info = await getDriver('claude').inspect({
+        cwd: box.cwd,
+        env: { ...box.env, PATH: box.cwd + path.delimiter + process.env.PATH },
+        models: true,
+      });
+      expect(info).toMatchObject({
+        credentialState: 'present',
+        modelsSource: 'dynamic',
+        models: [{ id: 'safe' }],
+      });
     } finally {
       await box.dispose();
     }

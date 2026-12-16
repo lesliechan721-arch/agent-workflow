@@ -13,7 +13,7 @@
 | 统一静态门禁、Eval runtime-owner、角色边界、官方 Catalog 能力矩阵、跨插件 `runtimeExports`/`cacheable`/依赖闭环与 `dev review prepare`、打包/发布交付 smoke 门禁 | `node scripts/verify-aw.mjs delivery --gates <csv>` | [5. 构建与打包交付链路](#5-构建与打包交付链路) | 串行执行；POSIX 下 Vitest wrapper / `perf-gate` 需允许 `ps` 进程表查询；完整 11 门禁见 `references/extended-gates.md` | 部分已实跑通过（`578a1a664`，`static`、`dist`、`runtime-owner`、`role-boundary`、`shipped-catalog` 与 `cross-plugin-runtime` 6 项核心门禁全过；其余 5 项重型门禁按需串行执行） |
 | 官方 `agent-subagent` 内建 ACP / 内建 Pi / Codex `codexServiceTier` 与脱敏诊断、`generic` 平台级外部子代理与离线导出降级、`modelProfiles`/强度上下限钳位/`--include-legacy`/静态 `efforts` 前检、独立命令 Adapter v8 联动、CLI 参数错误自愈、自省超时重探与 `config-suggestions` 契约/预算门禁、默认通信与 7 动词耐久运行面 | `node scripts/verify-aw.mjs subagent-v8` | [6. 官方子代理内建 ACP 与 Adapter v8 运行面](#6-官方子代理内建-acp-与-adapter-v8-运行面) | 仓库外隔离沙箱、零网络/零凭据；Part A 零宿主覆盖内建 ACP/Pi/Codex 协议、`generic` 7 动词、路由画像/前检与离线降级，Part B 需本机 PATH 存在任一受支持原生宿主 CLI（缺则标 `verified-unreachable`） | 已实跑通过（`578a1a664`，macOS arm64，Node v24.14.1，`subagent-v8` 122 步全过：`partA=pass`（56 步含 `V04b`/`V05d`–`V05j` 内建 Pi 与 Codex `codexServiceTier`/脱敏失败诊断、`V06`–`V09d3` `generic` 外部子代理与离线导出降级，及 `V09e1a`–`V09e11` 全局 `modelProfiles`/钳位/`--include-legacy`/静态 `efforts` 前检与 `executor-model-profile`/`executor-effort` 配置建议）、`partB=pass:codex`（66 步含 `V25a`–`V25d` 跨平台 `send` `platformMismatch`）） |
 | 官方 `web-feedback` 跨平台 `generic` 托管命令、离线打包、MV3 扩展导出、回环接收器（`--serve` 免配对预览与 `receiver wait` 异步等待）与只读批次落盘 | `node scripts/verify-aw.mjs web-feedback` | [7. 官方 web-feedback generic 托管命令与批注运行面](#7-官方-web-feedback-generic-托管命令与批注运行面) | 仓库外隔离沙箱、零公网/零浏览器（仅本地 `127.0.0.1` 回环）；可选真实 Chromium 烟测见 `references/extended-gates.md` | 已实跑通过（`578a1a664`，macOS arm64：`web-feedback` `W01a`–`W09d` 45 步全过，含 `W07d1`–`W07i1` `--serve` 本地免配对预览与 `receiver wait` 异步唤醒；`browser-smoke.mjs` 本轮未重跑） |
-| Skill Eval 物化（`aw dev eval materialize`）与独立 `aw-skill-eval` CLI 运行面 | `node scripts/verify-aw.mjs eval-surface` | [8. Skill Eval 物化与独立 aw-skill-eval CLI 运行面](#8-skill-eval-物化与独立-aw-skill-eval-cli-运行面) | 仓库外隔离沙箱、零网络/零付费模型调用、空 `PATH` 隔离 | 已实跑通过（`578a1a664`，macOS arm64：`eval-surface` `E01`–`E11` 共 15 步全过，覆盖 `static`/`executable-aw-home`/`--ablate-skill`、敏感配置与已存在 `--out` 阻断，及独立 `aw-skill-eval` `--help`/`cases validate`/`doctor`/`drivers inspect`/`invalidArguments`） |
+| Skill Eval 物化（`aw dev eval materialize`）与独立 `aw-skill-eval` CLI 运行面 | `node scripts/verify-aw.mjs eval-surface` | [8. Skill Eval 物化与独立 aw-skill-eval CLI 运行面](#8-skill-eval-物化与独立-aw-skill-eval-cli-运行面) | 仓库外隔离沙箱、零网络/零付费模型调用、空 `PATH` 隔离 | 覆盖 `E01`–`E14`，包括物化与消融、预设读取、零落盘预演、套件告警与自定义 ACP 隔离。 |
 | 真实宿主原生资格、Windows Job 资格、真实 Chromium 烟测与实时外部后端联调 | 见 `references/extended-gates.md` | `references/extended-gates.md` | 精确外部客户端 binary、`agent-browser` + Chromium、真实凭据或真实 Windows x64/arm64 主机 | 未覆盖 / `verified-unreachable`（`578a1a664` 本轮未重跑 `browser-smoke.mjs`；Windows Job、精确版本原生客户端资格与在线付费 LLM 联调仍为 `verified-unreachable`） |
 
 ---
@@ -163,7 +163,7 @@
 
 ### Sub-features
 
-- `static`（统一免构建仓库静态门禁 `pnpm run check:static`：聚合 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`、`check:orphan-src` 与 `check:repo-skills`，覆盖 `.agents/skills/*` 且与 Linux unit CI 同步）、`dist`（正式构建 + Eval/Core/CLI dist 契约 + build smoke + `browser-use` Eval 契约）、`runtime-owner`（`aw-skill-eval-runner` 物化 Skill 闭包、`@lesliechan721/agent-skill-eval` 最低版本、反符号链接边界与 `aw dev eval materialize`/`aw-skill-eval` 6 子命令公开文档契约）、`role-boundary`（`spawn-subagent` 角色边界公共契约，与 Linux Node 24 integration CI 同源）与 `shipped-catalog`（官方 `packages/cli/plugins-dist` 8 平台能力矩阵与 `agent-subagent` v8 投影资格）。
+- `static`（统一免构建仓库静态门禁 `pnpm run check:static`：聚合 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`、`check:orphan-src` 与 `check:repo-skills`，覆盖 `.agents/skills/*` 且与 Linux unit CI 同步）、`dist`（正式构建 + Eval/Core/CLI dist 契约 + build smoke + `browser-use` Eval 契约）、`runtime-owner`（`aw-skill-eval-runner` 物化 Skill 闭包、`@lesliechan721/agent-skill-eval` 最低版本、反符号链接边界与 `aw dev eval materialize`/`aw-skill-eval` 7 子命令公开文档契约）、`role-boundary`（`spawn-subagent` 角色边界公共契约，与 Linux Node 24 integration CI 同源）与 `shipped-catalog`（官方 `packages/cli/plugins-dist` 8 平台能力矩阵与 `agent-subagent` v8 投影资格）。
 - `cross-plugin-runtime`（`X01`–`X04` 隔离内建门禁）：脱离 provider（`dev-workflow`）单装 consumer（`agent-skill-toolkit`）验证普通文件 SHA-256 与删除确认/重装；孤立构建副本实跑生产 `inspectBuildCache` 验证仅改 provider 源字节使 `cacheable: true` 输入摘要失效（恢复原字节重命中）；缺失源导出同时拒绝 `dev catalog build` 与 `dev review prepare` 且零产出，修复导出后重试落盘 v1（同步校验 `data.sourceBindingPath` 与 `data.skills[].skill/state/finalPath/evidencePath`，及向已存在 `--out` 目录调用 `dev review prepare` 以退出码 `2` `unsafeOutput` 拒绝）、仅改源字节再物化 v2；以及安装 `dev-workflow` 自动拉齐 `agent-skill-toolkit` → `agent-content-toolkit` 依赖闭环、无 `--yes` 阻断、单根卸载清理全部孤儿且保留 foreign 哨兵、显式声明 `agent-skill-toolkit` 独立根后移除 `dev-workflow` 仍逐字节保留 `agent-skill-toolkit` 与共享 `agent-content-toolkit`（`plugin status` `allSatisfied: true`）并最终清净收尾。
 - `pack`（3 包 tarball `aw`/`agent-skill-eval`/`aw-plugin-core` 内容、零 `aw`→`agent-skill-eval` 运行时依赖与隔离依赖闭包）、`authoring`（外部全新 Workspace v1 全链路）、`plugin-scripts`（插件脚本 staging 闭包）、`publish-catalog`（本地裸 Git 远端发布/拉取与 CI-First 消费）与 `perf-gate`（进程生命周期 + 13 项跨作用域/冷启动预算 + fast unit 墙钟门禁）。
 
@@ -261,14 +261,16 @@
 ## 8. Skill Eval 物化与独立 `aw-skill-eval` CLI 运行面
 
 - **契约来源**：`<repo>/docs/reference/review-and-eval.md`、`<repo>/docs/maintainers/architecture/review-eval.md`、`<repo>/packages/cli/src/commands/skill-eval.ts`、`<repo>/packages/agent-skill-eval/src/bin.ts`
-- **维护触发**：`aw dev eval materialize`（`aw.eval-materialize.v1`、`--runtime-mode`、`--ablate-skill`、敏感配置与 `--out` 安全边界）或独立 `aw-skill-eval` CLI（6 个子命令、`aw.eval-suite.v1` schema、`doctor` / `drivers inspect` 隔离输出与退出码）变更。
+- **维护触发**：`aw dev eval materialize`（`aw.eval-materialize.v1`、`--runtime-mode`、`--ablate-skill`、敏感配置与 `--out` 安全边界）或独立 `aw-skill-eval` CLI（7 个子命令、`aw.eval-suite.v1` schema、`doctor` / `drivers inspect` 隔离输出与退出码）变更。
 
 ### Sub-features
 
 - `aw dev eval materialize` 公共契约（`--help --json` 选项清单、隔离 Catalog Workspace 的 `static` 模板物化与 `materializationDigest`、磁盘 `SKILL.md` 存在性校验）。
 - `executable-aw-home` 运行模板与 `--ablate-skill` 物理消融：验证目标 Skill 从全部投影彻底删除（磁盘扫描零 `SKILL.md` 残留），同时从复制出的隔离 `AW_HOME` 模板直接经 `aw command run <selector> -- echo-mode` 运行已配置托管命令。
 - 写前安全拦截：含 `sensitive: true` 覆盖的 `--config` 以退出码 `3`（`blocked`、`sensitiveConfigRejected`）阻断且零输出目录创建；指向已存在 `--out` 目录以退出码 `2`（`failed`、`invalidArguments`）拒绝且不破坏原模板。
-- 独立 `aw-skill-eval` CLI（`<repo>/packages/agent-skill-eval/dist/bin.js`）：`--help` 列出全部 6 个子命令（`cases validate`、`drivers inspect`、`doctor`、`run`、`regrade`、`report`）、`cases validate --json` 校验最小 `aw.eval-suite.v1` 用例集与官方真实套件（`<repo>/plugins/browser-use/skills/browser-use/evals/trigger-cases.json`）、非法套件返回退出码 `2` 与结构化 `{ code, message }`、空 `PATH` 隔离沙箱下 `doctor --json` 返回 4 驱动（`codex`/`pi`/`claude`/`acp` 均 `available: false`）与 `drivers inspect acp/agy:fake --json` 返回单驱动，以及未知子命令返回退出码 `2`（`invalidArguments`）。
+- 独立 `aw-skill-eval` CLI（`<repo>/packages/agent-skill-eval/dist/bin.js`）：`--help` 列出全部 7 个子命令（`cases validate`、`drivers inspect`、`doctor`、`config show`、`run`、`regrade`、`report`）、`cases validate --json` 校验最小 `aw.eval-suite.v1` 用例集与官方真实套件（`<repo>/plugins/browser-use/skills/browser-use/evals/trigger-cases.json`）、非法套件返回退出码 `2` 与结构化 `{ code, message }`、空 `PATH` 隔离沙箱下 `doctor --json` 返回 4 驱动（`codex`/`pi`/`claude`/`acp` 均 `available: false`）与 `drivers inspect acp/agy:fake --json` 返回单驱动，以及未知子命令返回退出码 `2`（`invalidArguments`）。
+
+- `cases validate` 对提早停止的缺席断言返回 `stopPolicyMayCauseUnscored`。`config show` 与 `run --dry-run` 读取同一预设，核算两次调用且不创建输出目录。缺少命令的 `acp/custom` 返回不可用、凭据未知和 `host-shared`。
 
 ### How to get to it (user POV)
 
@@ -277,8 +279,8 @@
 ### Driving it with `verify-aw.mjs eval-surface`
 
 - **驱动步骤**：`node scripts/verify-aw.mjs eval-surface --format text`（零公网、零付费模型调用、空 `PATH` 隔离驱动探针）。
-- **可观察通过终态**：`E01`–`E11` 共 15 步全过；`static` 模板磁盘存在 `SKILL.md`、`executable-aw-home` + `--ablate-skill` 磁盘零 `SKILL.md` 残留且复制模板经 `aw command run` 输出 `{"mode":"eval-isolated-v1"}`、敏感配置零产出、已存在 `--out` 保持原模板完好、`aw-skill-eval` 6 子命令/套件校验/空 `PATH` `doctor` 与 `drivers inspect`/非法参数退出码 `2` 全部符合契约；清理后 `evidencePersistedAfterCleanup: true`。
-- **证据采集**：`<evidence-dir>/eval-surface/E01-*.log` 至 `E11-*.log`、`eval-surface.json` 与 `summary.json`。
+- **可观察通过终态**：`E01`–`E14` 共 19 步全过；`static` 模板磁盘存在 `SKILL.md`、`executable-aw-home` + `--ablate-skill` 磁盘零 `SKILL.md` 残留且复制模板经 `aw command run` 输出 `{"mode":"eval-isolated-v1"}`、敏感配置零产出、已存在 `--out` 保持原模板完好、`aw-skill-eval` 7 子命令/套件校验/空 `PATH` `doctor` 与 `drivers inspect`/非法参数退出码 `2` 全部符合契约；清理后 `evidencePersistedAfterCleanup: true`。
+- **证据采集**：`<evidence-dir>/eval-surface/E01-*.log` 至 `E14-*.log`、`eval-surface.json` 与 `summary.json`。
 - **安全负例**：通过 `--cli-entry` 临时故障垫片在 `E05` 放行含 `sensitive: true` 的 `--config`（伪造退出码 `0` 与 `status: "success"`），`verify-aw.mjs eval-surface` 必须以退出码 `1` 报红并保留失败证据。
 
 ### Gotchas

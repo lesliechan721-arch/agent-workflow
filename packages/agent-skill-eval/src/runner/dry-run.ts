@@ -1,0 +1,254 @@
+import path from 'node:path';
+import { judgeCapabilities } from '../drivers/index.js';
+import { credentialRisk, judgeAdmission } from '../grader/judge.js';
+import { alignRegrade, selectJudge, type GradeOptions } from '../grader/index.js';
+import type { Plan } from '../plan/index.js';
+import { collectSuiteWarnings, type ResolvedCase } from '../suite/index.js';
+import type { EvalDryRunReportV1 as Report, EvalWarning, EvalSuiteV1 } from '../types.js';
+import { prepareRun, type RunOptions } from './index.js';
+
+interface Work {
+  c: Pick<
+    ResolvedCase,
+    'checks' | 'caseKey' | 'workspace' | 'interaction' | 'maxTurns' | 'gradingPolicy' | 'applicableVariants'
+  >;
+  cells: Plan['cells'];
+  count: number;
+}
+
+export function preview(
+  mode: Report['mode'],
+  plan: Plan,
+  suites: EvalSuiteV1[],
+  work: Work[],
+  targets: Report['targets'],
+  options: GradeOptions,
+  alignment: EvalWarning[],
+): Report {
+  const run = mode === 'run';
+  const allow = options.allowUnrestrictedJudge ?? plan.grader?.allowUnrestrictedJudge ?? false;
+  const override = run ? plan.grader?.judgeOverride : options.judge;
+  const judges: Report['judges'][number][] = [];
+  const setupCommands: Report['sideEffects']['setupCommands'][number][] = [];
+  const pathPrepend: Report['sideEffects']['pathPrepend'][number][] = [];
+  const commandChecks: Report['sideEffects']['commandChecks'][number][] = [];
+  const acpCommands: Report['sideEffects']['acpCommands'][number][] = [];
+  const reasons = new Set<string>();
+  const cellIds = new Set<string>();
+  let maxSubjectTurns = 0;
+  let maxJudgeCalls = 0;
+  let subjectTrials = 0;
+  let hasShortCircuitableRubrics = false;
+  const selected = new Set(work.map(({ c }) => c.caseKey));
+  const warnings = alignment.concat(collectSuiteWarnings(suites).filter((w) => selected.has(w.ref!)));
+  for (const { id, agent, isolation } of targets) {
+    if (agent.acpCommand)
+      acpCommands.push({
+        role: 'target',
+        ref: id,
+        command: [...agent.acpCommand, ...(agent.extraArgs ?? [])],
+      });
+    if (isolation.level === 'host-shared') {
+      warnings.push({
+        code: 'hostSharedIsolation',
+        severity: isolation.blocked ? 'blocking' : 'warn',
+        scope: 'target',
+        ref: id,
+        message: 'The driver may share state with the host.',
+      });
+      reasons.add('hostSharedIsolation');
+    }
+    if (isolation.conflictingSkills.length) reasons.add('hostIsolationConflict');
+  }
+  for (const { c, cells, count } of work) {
+    const { caseKey } = c;
+    if (!cells.length && c.applicableVariants)
+      warnings.push({
+        code: 'applicableVariantsEmptyMatch',
+        scope: 'suite',
+        severity: 'warn',
+        ref: caseKey,
+        message: 'No cell matches the applicable variants.',
+      });
+    if (!count) continue;
+    for (const cell of cells) cellIds.add(cell.id);
+    const replay = c.checks.some((x) => x.kind === 'command' && x.runOnFrozenSnapshot);
+    if (run) {
+      subjectTrials += count;
+      const turns =
+        c.interaction?.mode === 'scripted' ? Math.min(c.maxTurns, c.interaction.replies.length + 1) : 1;
+      maxSubjectTurns += turns * count;
+      if (c.workspace?.setupCommands?.length)
+        setupCommands.push({ caseKey, commands: c.workspace.setupCommands });
+    }
+    if ((run || replay) && c.workspace?.pathPrepend?.length)
+      pathPrepend.push({ caseKey, dirs: c.workspace.pathPrepend });
+    for (const x of c.checks) {
+      if (x.kind === 'command' && (run || x.runOnFrozenSnapshot))
+        commandChecks.push({
+          caseKey,
+          checkId: x.id,
+          command: x.command,
+          runOnFrozenSnapshot: !!x.runOnFrozenSnapshot,
+        });
+      if (x.kind !== 'judge-rubric') continue;
+      maxJudgeCalls += count;
+      hasShortCircuitableRubrics ||=
+        c.gradingPolicy?.shortCircuitOnRequiredMechanicalFailure !== false &&
+        c.checks.some((check) => check.kind !== 'judge-rubric' && check.required !== false);
+      const ref = caseKey + '/' + x.id;
+      const requiresReadonlyAgent = x.mode === 'readonly-agent';
+      const { agent, source: selectedSource } = selectJudge(x, plan, override);
+      if (!agent) {
+        judges.push({
+          source: 'missing',
+          ref,
+          requiresReadonlyAgent,
+          judgeSafety: 'missing',
+          readonlyFsEnforced: 'none',
+          blocked: true,
+          credentialExposureRisk: false,
+        });
+        warnings.push({
+          scope: 'judge',
+          ref,
+          code: 'missingJudgeForRubric',
+          severity: 'blocking',
+          message: 'Choose a judge for this rubric.',
+        });
+        continue;
+      }
+      const source =
+        selectedSource === 'plan' && run && plan.grader?.defaultJudgeSource ? 'config' : selectedSource;
+      const caps = judgeCapabilities(agent.driver);
+      const admission = judgeAdmission(
+        caps.judgeSafety,
+        caps.readonlyFsEnforced,
+        requiresReadonlyAgent,
+        allow,
+      );
+      const blocked = admission.blocked || !!agent.extraArgs?.length;
+      const credentialExposureRisk = admission.unrestricted && !blocked;
+      judges.push({ source, ref, agent, ...caps, requiresReadonlyAgent, blocked, credentialExposureRisk });
+      if (agent.acpCommand)
+        acpCommands.push({ role: 'judge', ref, command: [...agent.acpCommand, ...(agent.extraArgs ?? [])] });
+      if (admission.readonlyBlocked)
+        warnings.push({
+          scope: 'judge',
+          ref,
+          code: 'readonlyAgentEnforcementRequired',
+          severity: 'blocking',
+          message: 'Readonly agents require enforced filesystem protection.',
+        });
+      if (blocked) reasons.add('judgeSafetyInsufficient');
+      if (credentialExposureRisk)
+        warnings.push({
+          scope: 'judge',
+          ref,
+          code: 'unrestrictedJudgeCredentialRisk',
+          severity: 'warn',
+          message: credentialRisk,
+        });
+    }
+  }
+  const awMaterializeVariants = run
+    ? plan.variants
+        .filter(
+          (v) =>
+            v.subject.kind === 'aw-plugins' &&
+            plan.cells.some((cell) => cellIds.has(cell.id) && cell.variant === v.id),
+        )
+        .map((v) => v.id)
+    : [];
+  const hasAnyExternalSideEffects = [
+    setupCommands,
+    pathPrepend,
+    commandChecks,
+    acpCommands,
+    awMaterializeVariants,
+  ].some((list) => list.length > 0);
+  const maxEngineInvocations = maxSubjectTurns + maxJudgeCalls;
+  const hasMultiTurn = maxSubjectTurns > subjectTrials;
+  if (!cellIds.size) reasons.add('emptyMatrix');
+  if (maxEngineInvocations > 10) reasons.add('invocationLimitExceeded');
+  if (hasMultiTurn) {
+    reasons.add('multiTurnCostUnboundedByTurnCount');
+    warnings.push({
+      scope: 'plan',
+      severity: 'warn',
+      code: 'multiTurnCostUnboundedByTurnCount',
+      message: 'Agent tool loops can issue multiple provider requests per turn.',
+    });
+  }
+  if (hasAnyExternalSideEffects) reasons.add('externalSideEffects');
+  if (allow) reasons.add('allowUnrestrictedJudge');
+  if (options.allowPartial) reasons.add('allowPartial');
+  for (const warning of warnings) if (warning.severity === 'blocking') reasons.add(warning.code);
+  return {
+    schemaVersion: 'aw.eval-dry-run.v1',
+    mode,
+    resolvedSuites: (options.suite ?? plan.suite).map((s) => path.resolve(s)),
+    selectedCaseCount: work.length,
+    applicableCellCount: cellIds.size,
+    trials: plan.trials,
+    estimatedCalls: {
+      subjectTrials,
+      maxSubjectTurns,
+      maxJudgeCalls,
+      maxEngineInvocations,
+      hasMultiTurn,
+      hasShortCircuitableRubrics,
+    },
+    sideEffects: {
+      setupCommands,
+      pathPrepend,
+      commandChecks,
+      acpCommands,
+      awMaterializeVariants,
+      hasAnyExternalSideEffects,
+    },
+    targets,
+    judges,
+    warnings,
+    canAutoAuthorizeForExplicitUserRequest: reasons.size === 0,
+    blockingReasons: [...reasons],
+  };
+}
+
+export async function dryRunPlan(file: string, options: RunOptions = {}): Promise<Report> {
+  const { plan, suites, cases, cells, targets } = await prepareRun(file, options);
+  const work = cases.map((c) => {
+    const matched = cells.filter(
+      (cell) => !c.applicableVariants || c.applicableVariants.includes(cell.variant),
+    );
+    return { c, cells: matched, count: matched.length * plan.trials };
+  });
+  return preview('run', plan, suites, work, targets, options, []);
+}
+
+export async function dryRunRegrade(root: string, options: GradeOptions = {}): Promise<Report> {
+  const { plan, suites, modified, aligned } = await alignRegrade(root, options);
+  const warnings: EvalWarning[] = [];
+  const work = aligned.map(({ c, applicable, refs, missing }) => {
+    const changed = modified.has(c.caseKey);
+    if (changed)
+      warnings.push({
+        scope: 'suite',
+        ref: c.caseKey,
+        code: 'caseExecutionModified',
+        severity: options.allowPartial ? 'warn' : 'blocking',
+        message: 'Execution inputs differ from the frozen trial.',
+      });
+    else if (missing || (!refs.length && applicable.length))
+      warnings.push({
+        scope: 'suite',
+        ref: c.caseKey,
+        code: 'missingFrozenTrial',
+        severity: 'warn',
+        message: 'No matching frozen trial.',
+      });
+    const cells = applicable.filter((cell) => refs.some((ref) => ref.cellId === cell.id));
+    return { c, cells: refs.length ? cells : applicable, count: changed ? 0 : refs.length };
+  });
+  return preview('regrade', plan, suites, work, [], options, warnings);
+}

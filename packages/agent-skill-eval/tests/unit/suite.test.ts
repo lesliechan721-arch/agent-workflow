@@ -2,7 +2,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import { expect, it } from 'vitest';
-import { loadSuites } from '../../src/index.js';
+import { loadSuites, dryRunPlan, dryRunRegrade, parsePlan } from '../../src/index.js';
 
 it('binds external bytes to the correct domain and rejects linked fixture inputs', async () => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'suite-')));
@@ -64,6 +64,76 @@ it('retains relative paths and clips each large UTF-8 evidence stream to 64 KiB'
       expect(Buffer.byteLength(item.text)).toBeLessThanOrEqual(65536);
       expect(item.text).not.toContain('\ufffd');
     }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('applies the ten-call ceiling and checks readonly, missing judges and inapplicable cells', async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'preview-')));
+  try {
+    const file = path.join(root, 'plan.json');
+    const c = {
+      id: 'one',
+      prompt: 'go',
+      checks: [
+        {
+          id: 'j',
+          kind: 'judge-rubric',
+          mode: 'readonly-agent',
+          criterion: 'ok',
+          evidence: ['final-output'],
+        },
+      ],
+    };
+    const s = path.join(root, 's.json');
+    await fs.writeFile(
+      s,
+      JSON.stringify({
+        schemaVersion: 'aw.eval-suite.v1',
+        suite: { id: 'demo' },
+        cases: [c, { ...c, id: 'skip', applicableVariants: ['missing'] }],
+      }),
+    );
+    const plan = {
+      schemaVersion: 'aw.eval-plan.v1',
+      suite: s,
+      trials: 5,
+      targets: [{ id: 't', materializationPlatform: 'generic', agent: { driver: 'pi' } }],
+      variants: [{ id: 'v', subject: { kind: 'none' } }],
+    };
+    await fs.writeFile(file, JSON.stringify(plan));
+    const preview = await dryRunPlan(file, { judgeOverride: 'codex:x' });
+    expect(preview.canAutoAuthorizeForExplicitUserRequest).toBe(true);
+    expect(preview.estimatedCalls.maxEngineInvocations).toBe(10);
+    expect(preview.warnings.map((w) => w.code)).toEqual(['applicableVariantsEmptyMatch']);
+    expect((await dryRunPlan(file)).blockingReasons).toContain('missingJudgeForRubric');
+    expect(
+      (await dryRunPlan(file, { judgeOverride: 'pi:x', allowUnrestrictedJudge: true })).blockingReasons,
+    ).toContain('readonlyAgentEnforcementRequired');
+    await fs.writeFile(file, JSON.stringify({ ...plan, trials: 6 }));
+    expect(
+      (await dryRunPlan(file, { judgeOverride: 'codex:x' })).canAutoAuthorizeForExplicitUserRequest,
+    ).toBe(false);
+    await fs.writeFile(path.join(root, 'plan.snapshot.json'), JSON.stringify(parsePlan(plan)));
+    await fs.writeFile(path.join(root, 'suites.snapshot.json'), JSON.stringify(await loadSuites([s])));
+    await fs.writeFile(path.join(root, 'trials.json'), '[]');
+    expect((await dryRunRegrade(root)).estimatedCalls.maxEngineInvocations).toBe(0);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+import { loadUserConfig } from '../../src/index.js';
+it('rejects a linked preset file before reading or echoing its contents', async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'config-')));
+  try {
+    const source = path.join(root, 'config.json');
+    await fs.writeFile(source, JSON.stringify({ schemaVersion: 'aw.eval-config.v1' }));
+    const link = path.join(root, 'linked.json');
+    await fs.link(source, link);
+    await expect(loadUserConfig({ config: link })).rejects.toMatchObject({ code: 'invalidConfig', exit: 3 });
+    await expect(loadUserConfig({ env: {} })).resolves.toMatchObject({ exists: false, configPath: null });
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

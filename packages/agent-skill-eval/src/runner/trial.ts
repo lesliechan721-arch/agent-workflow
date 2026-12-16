@@ -1,3 +1,4 @@
+import { resolveAcpPreset } from '../validate.js';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { EvalError, noLinks, publish, save } from '../common.js';
@@ -8,7 +9,7 @@ import { aggregate, type Event, type CheckResult, type TrialMeta, type TurnEnd }
 import { sumUsage } from '../metrics/index.js';
 import type { Subject } from '../materialize/index.js';
 import type { ResolvedCase } from '../suite/index.js';
-import type { EvalRunPlanV1, EvalSession, IsolationLevel } from '../types.js';
+import type { EvalTarget, EvalSession, IsolationLevel } from '../types.js';
 import { files, freezeDiff, instantiate } from './files.js';
 import { redactor, sandbox, scrub } from './environment.js';
 
@@ -99,7 +100,7 @@ export async function runTrial(
   root: string,
   c: ResolvedCase,
   ref: TrialRef,
-  target: EvalRunPlanV1['targets'][number],
+  target: EvalTarget,
   level: IsolationLevel,
   version: string | null,
   outer?: AbortSignal,
@@ -125,7 +126,8 @@ export async function runTrial(
       await instantiate(root, box, c, ref.subject);
       box.env = { ...commandEnv };
       before = await files(box.cwd);
-      level = await prepareAuth(agent, box, secrets);
+      const prepared = await prepareAuth(agent, box, secrets);
+      if (level !== 'host-shared') level = prepared;
       checkIsolation(level, target.isolation === 'strict', []);
       const { driver, ...options } = agent;
       session = await getDriver(driver).openSession({
@@ -158,13 +160,12 @@ export async function runTrial(
     }
     // Live checks need the writable trial directories but no agent credentials.
     await fs.rm(box.auth, { recursive: true, force: true });
-    if (agent.driver === 'acp' && !agent.acpCommand) {
+    if (agent.driver === 'acp' && resolveAcpPreset(agent) === 'agy') {
       const token = path.join(box.home, '.gemini/antigravity-cli/antigravity-oauth-token');
       await noLinks(token);
       await fs.rm(token, { force: true });
     }
     if (!cleanupConfirmed) status = 'error';
-    if (level === 'host-shared') diagnostics.push('host-shared: shared authentication can affect this result');
     try {
       after = await files(box.cwd);
     } catch {
@@ -184,6 +185,8 @@ export async function runTrial(
           }
         }
       }
+    // The first diagnostic is the primary error code consumed by the grader.
+    if (level === 'host-shared') diagnostics.push('host-shared: host state can affect this result');
     const ends = events.filter((e): e is TurnEnd => e.type === 'turn_end');
     const meta: TrialMeta = {
       caseKey: c.caseKey,
