@@ -1,0 +1,1168 @@
+import { useId, useRef, useState, type ReactElement } from 'react';
+
+import { Icon } from '../../components/Icons.tsx';
+import { TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
+import type { PlatformTarget, UiLocale } from '../../types.ts';
+import {
+  applyObjectPropertyChange,
+  deepEqual,
+  extractSuggestionDeps,
+  isRecord,
+  partitionObjectProperties,
+  reorderList,
+  resolveObjectProperties,
+  resolveValueRefOptions,
+} from './configEngine.ts';
+import { ConfigIcon } from './ConfigIcons.tsx';
+import { getConfigMessages } from './configMessages.ts';
+import type {
+  ConfigFieldEntry,
+  ConfigObject,
+  ConfigScalar,
+  ConfigSchemaField,
+  SensitiveDraftState,
+  SuggestionsModalTarget,
+} from './configTypes.ts';
+import styles from './ConfigWorkspace.module.css';
+
+/* ============================================================================
+   Shared helper: Provenance typography label + restore action
+   ============================================================================ */
+export function ProvenanceInline({
+  entry,
+  isDirty,
+  isCommonLayer,
+  canRestore,
+  locale,
+  onRestore,
+}: {
+  entry?: ConfigFieldEntry;
+  isDirty: boolean;
+  isCommonLayer: boolean;
+  canRestore: boolean;
+  locale: UiLocale;
+  onRestore?: () => void;
+}): ReactElement {
+  const m = getConfigMessages(locale);
+
+  let label = m.originDefault;
+  let emphasized = false;
+  if (isDirty) {
+    label = m.originUnsaved;
+    emphasized = true;
+  } else if (entry?.sourceLayer === 'platform') {
+    label = m.originOverride;
+    emphasized = true;
+  } else if (entry?.sourceLayer === 'common') {
+    label = isCommonLayer ? m.originStored : m.originInherited;
+    emphasized = isCommonLayer;
+  } else if (entry?.valueState === 'unset' || entry?.valueState === 'missing') {
+    label = m.originUnset;
+  }
+
+  return (
+    <span className={styles.provenanceWrap}>
+      <span className={emphasized ? styles.originOverridden : styles.originMuted}>{label}</span>
+      {canRestore && onRestore ? (
+        <button type="button" className={styles.textActionMuted} onClick={onRestore}>
+          {isCommonLayer ? m.restoreDefault : m.restoreInherited}
+        </button>
+      ) : null}
+    </span>
+  );
+}
+
+/* ============================================================================
+   Top-level Sensitive String Field (Explicit 3-state, zero plaintext storage)
+   ============================================================================ */
+export function SensitiveFieldRow({
+  fieldKey,
+  field,
+  entry,
+  draft,
+  isCommonLayer,
+  canClear,
+  error,
+  locale,
+  onChange,
+}: {
+  fieldKey: string;
+  field: ConfigSchemaField;
+  entry?: ConfigFieldEntry;
+  draft: SensitiveDraftState;
+  isCommonLayer: boolean;
+  canClear: boolean;
+  error?: string;
+  locale: UiLocale;
+  onChange: (next: SensitiveDraftState) => void;
+}): ReactElement {
+  const m = getConfigMessages(locale);
+  const [revealed, setRevealed] = useState(false);
+  const inputId = useId();
+
+  const isConfigured = entry?.valueState === 'configured' || entry?.effectiveValue === '[redacted]';
+  const sourceText =
+    entry?.sourceLayer === 'platform'
+      ? m.originOverride
+      : entry?.sourceLayer === 'common'
+        ? (isCommonLayer ? m.originStored : m.originInherited)
+        : null;
+
+  return (
+    <div className={styles.settingRowStacked}>
+      <div className={styles.settingTopLine}>
+        <div className={styles.settingText}>
+          <div className={styles.settingTitleLine}>
+            <span className={styles.settingTitle}>{field.title ?? fieldKey}</span>
+            <span className={styles.sensitiveStateText}>
+              <ConfigIcon name="lock" size={13} />
+              <span>{isConfigured ? m.sensitiveConfigured : m.sensitiveUnset}</span>
+              {sourceText ? <span className={styles.originMuted}>· {sourceText}</span> : null}
+              {draft.mode !== 'keep' ? (
+                <span className={styles.originOverridden}>· {m.originUnsaved}</span>
+              ) : null}
+            </span>
+          </div>
+          {field.description ? <p className={styles.settingDesc}>{field.description}</p> : null}
+        </div>
+
+        <div className="segmented" role="group" aria-label={field.title ?? fieldKey}>
+          <button
+            type="button"
+            className="seg-btn"
+            aria-pressed={draft.mode === 'keep'}
+            onClick={() => {
+              setRevealed(false);
+              onChange({ mode: 'keep' });
+            }}
+          >
+            {m.sensitiveKeep}
+          </button>
+          <button
+            type="button"
+            className="seg-btn"
+            aria-pressed={draft.mode === 'set'}
+            onClick={() => onChange({ mode: 'set', value: draft.mode === 'set' ? draft.value : '' })}
+          >
+            {m.sensitiveSetNew}
+          </button>
+          <button
+            type="button"
+            className="seg-btn"
+            aria-pressed={draft.mode === 'clear'}
+            disabled={!canClear}
+            onClick={() => {
+              setRevealed(false);
+              onChange({ mode: 'clear' });
+            }}
+          >
+            {m.sensitiveClear}
+          </button>
+        </div>
+      </div>
+
+      {draft.mode === 'set' ? (
+        <div className={styles.sensitiveInputWrap}>
+          <label htmlFor={inputId} className="field-label">
+            {m.sensitiveInputLabel}
+          </label>
+          <div className={styles.inputRow}>
+            <input
+              id={inputId}
+              type={revealed ? 'text' : 'password'}
+              className={error ? 'input has-error' : 'input'}
+              autoComplete="new-password"
+              placeholder={m.sensitiveInputPlaceholder}
+              value={draft.value}
+              onChange={(e) => onChange({ mode: 'set', value: e.target.value })}
+            />
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={revealed ? m.sensitiveHideInput : m.sensitiveShowInput}
+              onClick={() => setRevealed((r) => !r)}
+            >
+              <ConfigIcon name={revealed ? 'eyeOff' : 'eye'} size={15} />
+            </button>
+          </div>
+          {error ? <p className={styles.fieldError}>{error}</p> : null}
+        </div>
+      ) : null}
+
+      {draft.mode === 'clear' ? (
+        <p className={styles.fieldNotice}>{m.sensitiveClearPending}</p>
+      ) : null}
+    </div>
+  );
+}
+
+/* ============================================================================
+   KV Object Control (`additionalProperties`, e.g., env / envFrom / options)
+   ============================================================================ */
+interface KvRowItem {
+  id: number;
+  k: string;
+  v: string;
+}
+
+export function KvObjectControl({
+  label,
+  description,
+  value,
+  error,
+  locale,
+  onChange,
+}: {
+  label: string;
+  description?: string;
+  value: Record<string, unknown> | undefined;
+  error?: string;
+  locale: UiLocale;
+  onChange: (next: Record<string, string>) => void;
+}): ReactElement {
+  const m = getConfigMessages(locale);
+  const nextIdRef = useRef(1);
+  const [rows, setRows] = useState<KvRowItem[]>(() =>
+    Object.entries(value ?? {}).map(([k, v]) => ({
+      id: nextIdRef.current++,
+      k,
+      v: v === undefined || v === null ? '' : String(v),
+    })),
+  );
+
+  // Sync external reset/discard when value keys/values diverge completely from current rows
+  const serializedCurrent = JSON.stringify(
+    Object.fromEntries(rows.filter((r) => r.k.length > 0).map((r) => [r.k, r.v])),
+  );
+  const serializedProp = JSON.stringify(
+    Object.fromEntries(
+      Object.entries(value ?? {}).map(([k, v]) => [k, v === undefined || v === null ? '' : String(v)]),
+    ),
+  );
+  if (serializedCurrent !== serializedProp && rows.every((r) => r.k.length > 0)) {
+    setRows(
+      Object.entries(value ?? {}).map(([k, v]) => ({
+        id: nextIdRef.current++,
+        k,
+        v: v === undefined || v === null ? '' : String(v),
+      })),
+    );
+  }
+
+  function emit(nextRows: KvRowItem[]): void {
+    setRows(nextRows);
+    const out: Record<string, string> = {};
+    for (const r of nextRows) {
+      if (r.k.trim()) out[r.k] = r.v;
+    }
+    onChange(out);
+  }
+
+  return (
+    <div className={styles.kvBlock}>
+      <div className={styles.kvHead}>
+        <span className="field-label">{label}</span>
+        <button
+          type="button"
+          className={styles.textAction}
+          onClick={() => emit([...rows, { id: nextIdRef.current++, k: '', v: '' }])}
+        >
+          <Icon name="plus" size="xs" />
+          <span>{m.addPair}</span>
+        </button>
+      </div>
+      {description ? <p className="field-hint">{description}</p> : null}
+      {rows.length > 0 ? (
+        <div className={styles.kvRows}>
+          {rows.map((row) => (
+            <div key={row.id} className={styles.kvRow}>
+              <input
+                type="text"
+                className="input mono"
+                aria-label={`${label} ${m.kvKeyPlaceholder}`}
+                placeholder={m.kvKeyPlaceholder}
+                value={row.k}
+                onChange={(e) =>
+                  emit(rows.map((r) => (r.id === row.id ? { ...r, k: e.target.value } : r)))
+                }
+              />
+              <input
+                type="text"
+                className="input mono"
+                aria-label={`${label} ${m.kvValuePlaceholder}`}
+                placeholder={m.kvValuePlaceholder}
+                value={row.v}
+                onChange={(e) =>
+                  emit(rows.map((r) => (r.id === row.id ? { ...r, v: e.target.value } : r)))
+                }
+              />
+              <button
+                type="button"
+                className={styles.smallIconBtn}
+                aria-label={`${m.deleteItem} ${row.k || label}`}
+                onClick={() => emit(rows.filter((r) => r.id !== row.id))}
+              >
+                <Icon name="trash" size="xs" />
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {error ? <p className={styles.fieldError}>{error}</p> : null}
+    </div>
+  );
+}
+
+/* ============================================================================
+   Scalar Array Control (e.g., `args`)
+   ============================================================================ */
+export function ScalarArrayControl({
+  label,
+  description,
+  itemType,
+  value,
+  error,
+  locale,
+  onChange,
+}: {
+  label: string;
+  description?: string;
+  itemType: 'string' | 'number' | 'boolean';
+  value: unknown;
+  error?: string;
+  locale: UiLocale;
+  onChange: (next: Array<string | number | boolean>) => void;
+}): ReactElement {
+  const m = getConfigMessages(locale);
+  const list: Array<string | number | boolean> = Array.isArray(value)
+    ? (value as Array<string | number | boolean>)
+    : [];
+
+  return (
+    <div className={styles.kvBlock}>
+      <div className={styles.kvHead}>
+        <span className="field-label">{label}</span>
+        <button
+          type="button"
+          className={styles.textAction}
+          onClick={() => onChange([...list, itemType === 'number' ? 0 : ''])}
+        >
+          <Icon name="plus" size="xs" />
+          <span>{m.addEntry}</span>
+        </button>
+      </div>
+      {description ? <p className="field-hint">{description}</p> : null}
+      {list.length > 0 ? (
+        <div className={styles.kvRows}>
+          {list.map((entry, idx) => (
+            <div key={idx} className={styles.argRow}>
+              <input
+                type={itemType === 'number' ? 'number' : 'text'}
+                className="input mono"
+                aria-label={`${label} #${idx + 1}`}
+                value={String(entry)}
+                onChange={(e) => {
+                  const nextVal = itemType === 'number' ? Number(e.target.value) : e.target.value;
+                  onChange(list.map((v, i) => (i === idx ? nextVal : v)));
+                }}
+              />
+              <div className={styles.itemControls}>
+                <button
+                  type="button"
+                  className={styles.smallIconBtn}
+                  disabled={idx === 0}
+                  aria-label={`${m.moveUp} ${label} #${idx + 1}`}
+                  onClick={() => onChange(reorderList(list, idx, -1))}
+                >
+                  <ConfigIcon name="arrowUp" size={13} />
+                </button>
+                <button
+                  type="button"
+                  className={styles.smallIconBtn}
+                  disabled={idx === list.length - 1}
+                  aria-label={`${m.moveDown} ${label} #${idx + 1}`}
+                  onClick={() => onChange(reorderList(list, idx, 1))}
+                >
+                  <ConfigIcon name="arrowDown" size={13} />
+                </button>
+                <button
+                  type="button"
+                  className={styles.smallIconBtn}
+                  aria-label={`${m.deleteItem} ${label} #${idx + 1}`}
+                  onClick={() => onChange(list.filter((_, i) => i !== idx))}
+                >
+                  <Icon name="trash" size="xs" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {error ? <p className={styles.fieldError}>{error}</p> : null}
+    </div>
+  );
+}
+
+/* ============================================================================
+   Set Field Control (Multi-select + static presets + allowCustom + suggestions)
+   ============================================================================ */
+export function SetFieldControl({
+  fieldPath,
+  field,
+  label,
+  value,
+  siblingObj,
+  error,
+  locale,
+  onChange,
+  onOpenSuggestions,
+}: {
+  fieldPath: string;
+  field: ConfigSchemaField;
+  label: string;
+  value: unknown;
+  siblingObj?: Record<string, unknown>;
+  error?: string;
+  locale: UiLocale;
+  onChange: (next: ConfigScalar[]) => void;
+  onOpenSuggestions?: (spec: SuggestionsModalTarget) => void;
+}): ReactElement {
+  const m = getConfigMessages(locale);
+  const [customDraft, setCustomDraft] = useState('');
+  const selected: ConfigScalar[] = Array.isArray(value) ? (value as ConfigScalar[]) : [];
+  const presets = field.items?.choices?.presets ?? [];
+  const allowCustom = field.items?.choices ? field.items.choices.allowCustom : true;
+  const presetValues = new Set(presets.map((p) => String(p.value)));
+  const customSelected = selected.filter((v) => !presetValues.has(String(v)));
+
+  function toggleValue(val: ConfigScalar): void {
+    const exists = selected.some((item) => deepEqual(item, val));
+    if (exists) {
+      onChange(selected.filter((item) => !deepEqual(item, val)));
+    } else {
+      onChange([...selected, val]);
+    }
+  }
+
+  function addCustom(): void {
+    const trimmed = customDraft.trim();
+    if (!trimmed) return;
+    const parsed: ConfigScalar =
+      field.items?.type === 'number' && Number.isFinite(Number(trimmed))
+        ? Number(trimmed)
+        : trimmed;
+    if (!selected.some((item) => deepEqual(item, parsed))) {
+      onChange([...selected, parsed]);
+    }
+    setCustomDraft('');
+  }
+
+  return (
+    <div className="field">
+      <div className={styles.fieldHead}>
+        <span className="field-label">
+          {label}
+          {field.required ? <span className={styles.reqMark} aria-hidden="true">*</span> : null}
+        </span>
+        {field.suggestions && onOpenSuggestions ? (
+          <button
+            type="button"
+            className={styles.textAction}
+            onClick={() =>
+              onOpenSuggestions({
+                fieldPath,
+                title: field.suggestions?.title ?? label,
+                description: field.suggestions?.description,
+                kind: 'set',
+                hint: field.suggestions?.hint,
+                deps: extractSuggestionDeps(field.suggestions?.dependsOn, siblingObj),
+                onApplyScalar: (suggested) => {
+                  if (Array.isArray(suggested)) {
+                    onChange(suggested as ConfigScalar[]);
+                  } else if (!selected.some((item) => deepEqual(item, suggested))) {
+                    onChange([...selected, suggested]);
+                  }
+                },
+              })
+            }
+          >
+            <ConfigIcon name="sparkles" size={13} />
+            <span>{field.suggestions.title ?? m.suggestBtn}</span>
+          </button>
+        ) : null}
+      </div>
+
+      {presets.length > 0 ? (
+        <div className={styles.toggleSet} role="group" aria-label={label}>
+          {presets.map((preset) => {
+            const pVal = preset.value as ConfigScalar;
+            const active = selected.some((item) => deepEqual(item, pVal));
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                className={styles.toggleOpt}
+                aria-pressed={active}
+                onClick={() => toggleValue(pVal)}
+              >
+                {preset.title}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {customSelected.length > 0 ? (
+        <div className={styles.toggleSet}>
+          {customSelected.map((val) => (
+            <button
+              key={String(val)}
+              type="button"
+              className={styles.toggleOpt}
+              aria-pressed="true"
+              onClick={() => toggleValue(val)}
+            >
+              <span>{String(val)}</span>
+              <Icon name="close" size="xs" />
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {allowCustom ? (
+        <div className={styles.inputRow}>
+          <input
+            type="text"
+            className="input"
+            aria-label={`${label} (${m.addEntry})`}
+            placeholder={m.customValuePlaceholder}
+            value={customDraft}
+            onChange={(e) => setCustomDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                addCustom();
+              }
+            }}
+          />
+          <button type="button" className="btn btn-soft" onClick={addCustom}>
+            {m.addEntry}
+          </button>
+        </div>
+      ) : null}
+
+      {field.description ? <p className="field-hint">{field.description}</p> : null}
+      {error ? <p className={styles.fieldError}>{error}</p> : null}
+    </div>
+  );
+}
+
+/* ============================================================================
+   Single Scalar Field / Property Control (String / Number / Boolean)
+   ============================================================================ */
+export function ScalarFieldControl({
+  fieldPath,
+  field,
+  label,
+  value,
+  siblingObj,
+  localValues,
+  externalPluginValues,
+  error,
+  locale,
+  compact = false,
+  onChange,
+  onOpenSuggestions,
+}: {
+  fieldPath: string;
+  field: ConfigSchemaField;
+  label: string;
+  value: unknown;
+  siblingObj?: Record<string, unknown>;
+  localValues: Record<string, unknown>;
+  externalPluginValues: Record<string, Record<string, unknown>>;
+  error?: string;
+  locale: UiLocale;
+  compact?: boolean;
+  onChange: (next: unknown) => void;
+  onOpenSuggestions?: (spec: SuggestionsModalTarget) => void;
+}): ReactElement {
+  const m = getConfigMessages(locale);
+  const inputId = useId();
+
+  // Boolean control
+  if (field.type === 'boolean') {
+    const checked = Boolean(value);
+    if (compact) {
+      return (
+        <div className="field">
+          <label className="check-row" htmlFor={inputId}>
+            <input
+              id={inputId}
+              type="checkbox"
+              checked={checked}
+              onChange={(e) => onChange(e.target.checked)}
+            />
+            <span>{label}</span>
+          </label>
+          {field.description ? <p className="field-hint">{field.description}</p> : null}
+          {error ? <p className={styles.fieldError}>{error}</p> : null}
+        </div>
+      );
+    }
+    return (
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        className="switch-btn"
+        onClick={() => onChange(!checked)}
+      >
+        <span className="switch-track">
+          <span className="switch-thumb" />
+        </span>
+      </button>
+    );
+  }
+
+  // Number control
+  if (field.type === 'number') {
+    const strVal = value === undefined || value === null ? '' : String(value);
+    return (
+      <div className="field">
+        {compact ? (
+          <label htmlFor={inputId} className="field-label">
+            {label}
+            {field.required ? <span className={styles.reqMark} aria-hidden="true">*</span> : null}
+          </label>
+        ) : null}
+        <input
+          id={inputId}
+          type="number"
+          className={error ? 'input tabular has-error' : 'input tabular'}
+          aria-label={compact ? undefined : label}
+          step={field.validation?.integer ? 1 : 'any'}
+          min={field.validation?.minimum}
+          max={field.validation?.maximum}
+          value={strVal}
+          onChange={(e) => {
+            const raw = e.target.value;
+            if (raw === '') {
+              onChange(undefined);
+            } else {
+              const num = Number(raw);
+              onChange(Number.isFinite(num) ? num : raw);
+            }
+          }}
+        />
+        {compact && field.description ? <p className="field-hint">{field.description}</p> : null}
+        {error ? <p className={styles.fieldError}>{error}</p> : null}
+      </div>
+    );
+  }
+
+  // String control: const
+  if (field.const !== undefined) {
+    return (
+      <div className="field">
+        {compact ? <span className="field-label">{label}</span> : null}
+        <input
+          type="text"
+          className="input mono"
+          aria-label={label}
+          value={String(field.const)}
+          disabled
+          readOnly
+        />
+      </div>
+    );
+  }
+
+  // String control: valueRef (dropdown from local/external plugin array keys + include)
+  if (field.valueRef) {
+    const options = resolveValueRefOptions(field, localValues, externalPluginValues);
+    const currentStr = value === undefined || value === null ? '' : String(value);
+    const hasCurrent = currentStr !== '' && options.some((o) => o.value === currentStr);
+
+    return (
+      <div className="field">
+        {compact ? (
+          <label htmlFor={inputId} className="field-label">
+            {label}
+            {field.required ? <span className={styles.reqMark} aria-hidden="true">*</span> : null}
+          </label>
+        ) : null}
+        <div className="select-wrap">
+          <select
+            id={inputId}
+            className={error ? 'select has-error' : 'select'}
+            aria-label={compact ? undefined : label}
+            value={currentStr}
+            onChange={(e) => onChange(e.target.value === '' ? undefined : e.target.value)}
+          >
+            {!field.required ? <option value="">{m.unsetOption}</option> : null}
+            {field.required && currentStr === '' ? (
+              <option value="">{m.selectPlaceholder}</option>
+            ) : null}
+            {currentStr !== '' && !hasCurrent ? (
+              <option value={currentStr}>{currentStr}</option>
+            ) : null}
+            {options.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          <Icon name="chevronDown" size="xs" className="select-chevron" />
+        </div>
+        {compact && field.description ? <p className="field-hint">{field.description}</p> : null}
+        {error ? <p className={styles.fieldError}>{error}</p> : null}
+      </div>
+    );
+  }
+
+  // String control: closed choices (allowCustom: false)
+  if (field.choices && !field.choices.allowCustom) {
+    const presets = field.choices.presets;
+    const currentStr = value === undefined || value === null ? '' : String(value);
+    const useSegmented =
+      !compact
+      && presets.length >= 2
+      && presets.length <= 3
+      && (field.required || field.default !== undefined);
+
+    if (useSegmented) {
+      return (
+        <div className={styles.controlStack}>
+          <div className="segmented" role="group" aria-label={label}>
+            {presets.map((preset) => {
+              const pVal = String(preset.value);
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="seg-btn"
+                  aria-pressed={currentStr === pVal}
+                  onClick={() => onChange(preset.value)}
+                >
+                  {preset.title}
+                </button>
+              );
+            })}
+          </div>
+          {error ? <p className={styles.fieldError}>{error}</p> : null}
+        </div>
+      );
+    }
+
+    return (
+      <div className="field">
+        {compact ? (
+          <label htmlFor={inputId} className="field-label">
+            {label}
+            {field.required ? <span className={styles.reqMark} aria-hidden="true">*</span> : null}
+          </label>
+        ) : null}
+        <div className="select-wrap">
+          <select
+            id={inputId}
+            className={error ? 'select has-error' : 'select'}
+            aria-label={compact ? undefined : label}
+            value={currentStr}
+            onChange={(e) => {
+              const raw = e.target.value;
+              if (raw === '') {
+                onChange(undefined);
+              } else {
+                const matched = presets.find((p) => String(p.value) === raw);
+                onChange(matched ? matched.value : raw);
+              }
+            }}
+          >
+            {!field.required && field.default === undefined ? (
+              <option value="">{m.unsetOption}</option>
+            ) : null}
+            {field.required && currentStr === '' ? (
+              <option value="">{m.selectPlaceholder}</option>
+            ) : null}
+            {presets.map((preset) => (
+              <option key={preset.id} value={String(preset.value)}>
+                {preset.title}
+              </option>
+            ))}
+          </select>
+          <Icon name="chevronDown" size="xs" className="select-chevron" />
+        </div>
+        {compact && field.description ? <p className="field-hint">{field.description}</p> : null}
+        {error ? <p className={styles.fieldError}>{error}</p> : null}
+      </div>
+    );
+  }
+
+  // String control: free text + optional allowCustom presets + optional async suggestions
+  const currentStr = value === undefined || value === null ? '' : String(value);
+  const customPresets = field.choices?.allowCustom ? field.choices.presets : [];
+
+  return (
+    <div className="field">
+      {compact ? (
+        <div className={styles.fieldHead}>
+          <label htmlFor={inputId} className="field-label">
+            {label}
+            {field.required ? <span className={styles.reqMark} aria-hidden="true">*</span> : null}
+          </label>
+          {field.suggestions && onOpenSuggestions ? (
+            <button
+              type="button"
+              className={styles.textAction}
+              onClick={() =>
+                onOpenSuggestions({
+                  fieldPath,
+                  title: field.suggestions?.title ?? label,
+                  description: field.suggestions?.description,
+                  kind: 'scalar',
+                  hint: field.suggestions?.hint,
+                  deps: extractSuggestionDeps(field.suggestions?.dependsOn, siblingObj),
+                  onApplyScalar: (suggested) => onChange(String(suggested)),
+                })
+              }
+            >
+              <ConfigIcon name="sparkles" size={13} />
+              <span>{field.suggestions.title ?? m.suggestBtn}</span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className={styles.inputRow}>
+        <input
+          id={inputId}
+          type="text"
+          className={error ? 'input has-error' : 'input'}
+          aria-label={compact ? undefined : label}
+          value={currentStr}
+          onChange={(e) => onChange(e.target.value)}
+        />
+        {!compact && field.suggestions && onOpenSuggestions ? (
+          <button
+            type="button"
+            className="btn btn-soft"
+            onClick={() =>
+              onOpenSuggestions({
+                fieldPath,
+                title: field.suggestions?.title ?? label,
+                description: field.suggestions?.description,
+                kind: 'scalar',
+                hint: field.suggestions?.hint,
+                deps: extractSuggestionDeps(field.suggestions?.dependsOn, siblingObj),
+                onApplyScalar: (suggested) => onChange(String(suggested)),
+              })
+            }
+          >
+            <ConfigIcon name="sparkles" size={13} />
+            <span>{field.suggestions.title ?? m.suggestBtn}</span>
+          </button>
+        ) : null}
+      </div>
+
+      {customPresets.length > 0 ? (
+        <div className={styles.presetQuickRow}>
+          {customPresets.map((preset) => {
+            const pVal = String(preset.value);
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                className={styles.toggleOpt}
+                aria-pressed={currentStr === pVal}
+                onClick={() => onChange(currentStr === pVal && !field.required ? undefined : preset.value)}
+              >
+                {preset.title}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {compact && field.description ? <p className="field-hint">{field.description}</p> : null}
+      {error ? <p className={styles.fieldError}>{error}</p> : null}
+    </div>
+  );
+}
+
+/* ============================================================================
+   Object Properties Editor (Generic for Fixed Objects, Array Items, & Variants)
+   ============================================================================ */
+export function ObjectPropertiesEditor({
+  objectPath,
+  objectSchema,
+  value,
+  isCommonLayer,
+  locale,
+  validationErrors,
+  localValues,
+  externalPluginValues,
+  availablePlatforms,
+  skipPropertyKeys,
+  onSwitchPlatform,
+  onChange,
+  onOpenSuggestions,
+  onOpenNestedArray,
+}: {
+  objectPath: string;
+  objectSchema: ConfigSchemaField;
+  value: ConfigObject;
+  isCommonLayer: boolean;
+  locale: UiLocale;
+  validationErrors: Record<string, string>;
+  localValues: Record<string, unknown>;
+  externalPluginValues: Record<string, Record<string, unknown>>;
+  availablePlatforms: readonly PlatformTarget[];
+  skipPropertyKeys?: ReadonlySet<string>;
+  onSwitchPlatform: (target: PlatformTarget) => void;
+  onChange: (nextObj: ConfigObject) => void;
+  onOpenSuggestions: (spec: SuggestionsModalTarget) => void;
+  onOpenNestedArray?: (propKey: string, propSchema: ConfigSchemaField) => void;
+}): ReactElement {
+  const m = getConfigMessages(locale);
+  const [clearedNotice, setClearedNotice] = useState<string[] | null>(null);
+
+  const { properties } = resolveObjectProperties(objectSchema, value);
+  const { primaryKeys, nestedObjectArrayKeys, disclosureKeys, platformOnlyKeys } =
+    partitionObjectProperties(objectSchema, value);
+
+  const visiblePrimary = primaryKeys.filter((k) => !skipPropertyKeys?.has(k));
+  const visibleNestedArrays = nestedObjectArrayKeys.filter((k) => !skipPropertyKeys?.has(k));
+  const visibleDisclosure = disclosureKeys.filter((k) => !skipPropertyKeys?.has(k));
+  const visiblePlatformOnly = platformOnlyKeys.filter((k) => !skipPropertyKeys?.has(k));
+
+  function handlePropChange(propKey: string, nextPropVal: unknown): void {
+    const { nextObject, clearedKeys } = applyObjectPropertyChange(
+      objectSchema,
+      value,
+      propKey,
+      nextPropVal,
+    );
+    if (clearedKeys.length > 0) {
+      const titles = clearedKeys.map((k) => properties[k]?.title ?? k);
+      setClearedNotice(titles);
+    } else {
+      setClearedNotice(null);
+    }
+    onChange(nextObject);
+  }
+
+  function handleObjectSuggestionPatch(patch: {
+    set?: Record<string, unknown>;
+    unset?: string[];
+  }): void {
+    const next: ConfigObject = { ...value };
+    if (patch.unset) {
+      for (const k of patch.unset) delete next[k];
+    }
+    if (patch.set) {
+      for (const [k, v] of Object.entries(patch.set)) {
+        next[k] = v;
+      }
+    }
+    setClearedNotice(null);
+    onChange(next);
+  }
+
+  function renderProperty(propKey: string): ReactElement | null {
+    const propSchema = properties[propKey];
+    if (!propSchema) return null;
+    const propPath = `${objectPath}.${propKey}`;
+    const propError = validationErrors[propPath];
+    const propLabel = propSchema.title ?? propKey;
+    const propValue = value[propKey];
+
+    if (propSchema.type === 'set') {
+      return (
+        <div key={propKey} className={styles.gridFull}>
+          <SetFieldControl
+            fieldPath={propPath}
+            field={propSchema}
+            label={propLabel}
+            value={propValue}
+            siblingObj={value}
+            error={propError}
+            locale={locale}
+            onChange={(next) => handlePropChange(propKey, next)}
+            onOpenSuggestions={onOpenSuggestions}
+          />
+        </div>
+      );
+    }
+
+    if (propSchema.type === 'object' && propSchema.additionalProperties) {
+      return (
+        <div key={propKey} className={styles.gridFull}>
+          <KvObjectControl
+            label={propLabel}
+            description={propSchema.description}
+            value={isRecord(propValue) ? propValue : undefined}
+            error={propError}
+            locale={locale}
+            onChange={(next) => handlePropChange(propKey, Object.keys(next).length > 0 ? next : undefined)}
+          />
+        </div>
+      );
+    }
+
+    if (propSchema.type === 'array' && propSchema.items && propSchema.items.type !== 'object') {
+      const itemType =
+        propSchema.items.type === 'number' || propSchema.items.type === 'boolean'
+          ? propSchema.items.type
+          : 'string';
+      return (
+        <div key={propKey} className={styles.gridFull}>
+          <ScalarArrayControl
+            label={propLabel}
+            description={propSchema.description}
+            itemType={itemType}
+            value={propValue}
+            error={propError}
+            locale={locale}
+            onChange={(next) => handlePropChange(propKey, next.length > 0 ? next : undefined)}
+          />
+        </div>
+      );
+    }
+
+    const isWideText =
+      propSchema.type === 'string'
+      && !propSchema.choices
+      && !propSchema.valueRef
+      && (propSchema.validation?.maxLength ?? 0) >= 200;
+
+    return (
+      <div key={propKey} className={isWideText ? styles.gridFull : undefined}>
+        <ScalarFieldControl
+          fieldPath={propPath}
+          field={propSchema}
+          label={propLabel}
+          value={propValue}
+          siblingObj={value}
+          localValues={localValues}
+          externalPluginValues={externalPluginValues}
+          error={propError}
+          locale={locale}
+          compact
+          onChange={(next) => handlePropChange(propKey, next)}
+          onOpenSuggestions={onOpenSuggestions}
+        />
+      </div>
+    );
+  }
+
+  // Check if object-level suggestions are applicable (e.g. skip if all targets are platformOnly on common layer)
+  const objSuggestions = objectSchema.suggestions;
+  const objSuggestionTargetsAllPlatformOnly = Boolean(
+    isCommonLayer
+      && objSuggestions?.targets?.length
+      && objSuggestions.targets.every((t) => Boolean(properties[t]?.platformOnly)),
+  );
+
+  return (
+    <div className={styles.objectEditorStack}>
+      {objSuggestions && !objSuggestionTargetsAllPlatformOnly ? (
+        <div className={styles.objectSuggestRow}>
+          <button
+            type="button"
+            className="btn btn-accent-soft"
+            onClick={() =>
+              onOpenSuggestions({
+                fieldPath: objectPath,
+                title: objSuggestions.title ?? m.suggestBtn,
+                description: objSuggestions.description,
+                kind: 'object',
+                hint: objSuggestions.hint,
+                deps: extractSuggestionDeps(objSuggestions.dependsOn, value),
+                onApplyObjectPatch: handleObjectSuggestionPatch,
+              })
+            }
+          >
+            <ConfigIcon name="sparkles" size={14} />
+            <span>{objSuggestions.title ?? m.suggestBtn}</span>
+          </button>
+        </div>
+      ) : null}
+
+      {clearedNotice && clearedNotice.length > 0 ? (
+        <p className={styles.fieldNotice} role="status">
+          {m.clearedFieldsPrefix}
+          {clearedNotice.join('、')}
+        </p>
+      ) : null}
+
+      <div className={styles.fieldGrid}>
+        {visiblePrimary.map((key) => renderProperty(key))}
+        {!isCommonLayer ? visiblePlatformOnly.map((key) => renderProperty(key)) : null}
+      </div>
+
+      {isCommonLayer && visiblePlatformOnly.length > 0 ? (
+        <div className={styles.platformGate}>
+          <p className={styles.platformGateText}>
+            {m.platformOnlyTitle} ({visiblePlatformOnly.map((k) => properties[k]?.title ?? k).join(' / ')})
+          </p>
+          <div className={styles.platformSwitchBtns}>
+            {availablePlatforms.slice(0, 3).map((target) => (
+              <button
+                key={target}
+                type="button"
+                className={styles.textAction}
+                onClick={() => onSwitchPlatform(target)}
+              >
+                {m.platformOnlySwitchTo} {TARGET_DISPLAY_NAMES[target][locale]}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {visibleNestedArrays.map((propKey) => {
+        const propSchema = properties[propKey]!;
+        const list = Array.isArray(value[propKey]) ? value[propKey] : [];
+        const nestedTitle = propSchema.title ?? propKey;
+        const hasNestedError = Object.keys(validationErrors).some((p) =>
+          p.startsWith(`${objectPath}.${propKey}`),
+        );
+        return (
+          <div key={propKey} className={styles.editorActionRow}>
+            <div className={styles.editorActionInfo}>
+              <div className={styles.editorActionTitle}>{nestedTitle}</div>
+              <p className={hasNestedError ? styles.fieldError : styles.editorActionSummary}>
+                {list.length === 0
+                  ? m.nestedEmptySummary
+                  : `${list.length} ${m.nestedCountSuffix}`}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-soft"
+              onClick={() => onOpenNestedArray?.(propKey, propSchema)}
+            >
+              {m.manageNestedBtn}
+            </button>
+          </div>
+        );
+      })}
+
+      {visibleDisclosure.length > 0 ? (
+        <details className="quiet-disclosure">
+          <summary>
+            <Icon name="chevronRight" size="xs" className="chev" />
+            <span>
+              {m.advancedFieldsSummary} ({visibleDisclosure.map((k) => properties[k]?.title ?? k).join(' · ')})
+            </span>
+          </summary>
+          <div className={styles.disclosureStack}>
+            {visibleDisclosure.map((key) => renderProperty(key))}
+          </div>
+        </details>
+      ) : null}
+    </div>
+  );
+}
