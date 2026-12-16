@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { createRequire } from 'node:module';
+import { negotiatePi } from '../commands/scripts/adapters/pi-v8.mjs';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { build } from 'esbuild';
@@ -25,6 +26,11 @@ test('installed adapter permission modes and environment contracts', async (t) =
     const entry = path.join(movedScripts, 'adapters/codex-profile.mjs');
     const bundled = await build({ entryPoints: [path.join(scripts, 'adapters/codex-profile.mjs')], nodePaths: [path.join(packageRoot, 'node_modules')], bundle: true, platform: 'node', format: 'esm', target: 'node22', write: false, logLevel: 'silent', banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" } });
     await fs.writeFile(entry, bundled.outputFiles[0].contents);
+  }
+  // Direct v8 callers bypass planning. Reject unsupported permissions before any executable lookup.
+  for (const permissionMode of ['auto', 'full-access']) {
+    await assert.rejects(negotiatePi({ request: { permissionMode, args: [], workspace: root }, environment: { PATH: root } }),
+      { code: 'permissionModeUnavailable' });
   }
   const movedCases = path.join(root, 'scripts/fixtures/adapter-permission-cases.mjs');
   await fs.mkdir(path.dirname(movedCases), { recursive: true });

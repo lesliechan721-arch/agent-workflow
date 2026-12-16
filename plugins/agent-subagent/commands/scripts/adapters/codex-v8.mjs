@@ -15,7 +15,7 @@ export async function codexConfiguration(request, environment = process.env, dia
   if (!request.codex || !['auto', 'cli', 'app'].includes(request.codex.cliSource) || typeof request.codex.bypassHookTrust !== 'boolean') fail('adapterProtocolInvalid', 'Codex requires an explicit CLI source and hook bypass setting.');
   const { readCodexConfiguration, splitConfiguration, buildCodexLaunchArgs } = await import('./codex-profile.mjs');
   const { merged, defaults, raw, extras, ephemeral, profilePath } = await readCodexConfiguration(request.args, {
-    profile: request.codex.profile, workspace: request.workspace, environment, diagnostics,
+    profile: request.codex.profile, serviceTier: request.codex.serviceTier, workspace: request.workspace, environment, diagnostics,
     privateMcpServer: request.communication !== false && request.run ? `aw_parent_${request.run.id}` : undefined,
     permissionMode: permissionMode(request),
     model: request.execution?.model, reasoningEffort: request.execution?.reasoningEffort,
@@ -25,6 +25,7 @@ export async function codexConfiguration(request, environment = process.env, dia
   if (permissionMode(request) === 'auto') { merged.approval_policy = 'on-request'; merged.approvals_reviewer = 'auto_review'; }
   else if (permissionMode(request) === 'full-access') { merged.approval_policy = 'never'; merged.sandbox_mode = 'danger-full-access'; }
   const { model, reasoningEffort } = request.execution ?? {};
+  if (request.codex.serviceTier !== undefined) merged.service_tier = request.codex.serviceTier;
   if (model !== undefined) merged.model = model;
   if (reasoningEffort !== undefined) {
     merged.model_reasoning_effort = reasoningEffort;

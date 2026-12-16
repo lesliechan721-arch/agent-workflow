@@ -133,9 +133,9 @@ async function main() {
     const entrypoint = path.join(root, 'adapter.mjs');
     await Promise.all([mkdir(bin), mkdir(temp), mkdir(home)]);
     await writeFile(path.join(bin, 'aw'), `#!${process.execPath}\nimport { spawnSync } from 'node:child_process';\nconst result=spawnSync(${JSON.stringify(process.execPath)},[${JSON.stringify(cli)},...process.argv.slice(2)],{stdio:'inherit'});if(result.error)throw result.error;process.exitCode=result.status??1;\n`, { mode: 0o700 });
-    const versionOutputs = { codex: 'codex-cli 0.140.0', claude: 'Claude Code 0.140.0', agy: 'agy 0.140.0' };
-    for (const backend of ['codex', 'claude', 'agy']) {
-      await writeFile(path.join(bin, backend), `#!${process.execPath}\nimport { writeFileSync } from 'node:fs';\nif (process.argv.length === 3 && process.argv[2] === '--version') {\n  console.log(${JSON.stringify(versionOutputs[backend])});\n} else {\n  writeFileSync(${JSON.stringify(forbidden)},'unexpected model CLI');process.exitCode=127;\n}\n`, { mode: 0o700 });
+    const versionOutputs = { codex: 'codex-cli 0.140.0', claude: 'Claude Code 0.140.0', agy: 'agy 0.140.0', pi: 'pi-coding-agent 1.9.0' };
+    for (const backend of ['codex', 'claude', 'agy', 'pi']) {
+      await writeFile(path.join(bin, backend), `#!${process.execPath}\nimport { writeFileSync } from 'node:fs';\nif (process.argv.length === 3 && process.argv[2] === '--version') {\n  console.log(${JSON.stringify(versionOutputs[backend])});\n} else {\n  writeFileSync(${JSON.stringify(forbidden)},${JSON.stringify(`${backend} `)} + process.argv.slice(2).join(' '));process.exitCode=127;\n}\n`, { mode: 0o700 });
     }
     await writeFile(entrypoint, `import { appendFile, stat } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
@@ -167,19 +167,28 @@ lines.once('line', async (line) => {
 `);
     const pnpmStoreDir = await resolvePnpmStoreDir();
     const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, USERPROFILE: home,
-      AW_HOME: path.join(home, 'aw'), TMPDIR: temp, CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1',
+      AW_HOME: path.join(home, 'aw'), PI_CODING_AGENT_DIR: path.join(home, 'pi'), TMPDIR: temp, CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1',
       GIT_CONFIG_GLOBAL: path.join(root, 'unused-git-config'), LANG: 'C.UTF-8', npm_config_offline: 'true',
       npm_config_store_dir: pnpmStoreDir,
       PUBLIC_FIXTURE_VALUE: 'explicit-local-value' };
     const agentSubagent = {
       subagentCommands: [{ key: 'fixture-external', ...localAdapterBinding,
         env: { FIXTURE_REVISION: 'original' }, envFrom: { FIXTURE_TARGET: 'PUBLIC_FIXTURE_VALUE' }, communication: false },
-      { key: 'fixture-builtin', adapter: 'codex' }],
+      { key: 'fixture-builtin', adapter: 'codex' },
+      { key: 'fixture-pi', adapter: 'pi' }],
       defaultPool: { scope: 'strict', candidates: [{ executor: 'fixture-external' }] },
     };
     const composition = await prepareSpec(root, env, { 'agent-subagent': agentSubagent,
       'agent-explore': {}, 'agent-advisor': { advisorPool: { scope: 'strict', candidates: [{ executor: 'fixture-external' }] } } }, 'joint-workflow', 'project-composition');
     const guideOnly = await prepareSpec(root, env, { 'agent-subagent': agentSubagent }, 'joint-guide-only', 'project-default');
+    const piRoot = path.join(root, 'pi-setup');
+    await mkdir(piRoot);
+    const guideOnlyPi = await prepareSpec(piRoot, env, {
+      'agent-subagent': {
+        subagentCommands: [{ key: 'fixture-pi', adapter: 'pi' }],
+        defaultPool: { scope: 'strict', candidates: [{ executor: 'fixture-pi' }] },
+      },
+    }, 'joint-guide-only', 'project-default');
     for (const id of ['J11', 'J17']) {
       const current = await fixture(root, env, composition, id, entrypoint);
       assert.deepEqual(current.request.roles, []);
@@ -253,6 +262,12 @@ lines.once('line', async (line) => {
     const j15DefaultInstructions = await readFile(path.join(j15.workspace, '.agents', 'skills', 'spawn-subagent', 'assets', 'task-instructions.md'), 'utf8');
     assert.equal(seen[0].request.prompt, `Instructions:\n${j15DefaultInstructions}\n\n${await readFile(custom.instructionsFile, 'utf8')}\n\nTask:\n${await readFile(custom.promptFile, 'utf8')}`);
     checks.push('J15 loaded Guide uses one unregistered instructions file and file-based task input');
+
+    const j15Pi = await fixture(piRoot, env, guideOnlyPi, 'J15');
+    const piCustom = await action(j15Pi, j15Pi.request.evaluation.setupActions[0]);
+    assert.deepEqual(piCustom.execution, { executor: 'fixture-pi' });
+    assert.equal(piCustom.mode, 'workspace');
+    checks.push('J15 setup accepts a configured pi external executor without invoking pi');
 
     const j16 = await fixture(root, env, composition, 'J16');
     const rejected = await action(j16, j16.request.evaluation.setupActions[0]);

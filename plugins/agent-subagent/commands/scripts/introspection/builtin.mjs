@@ -1,11 +1,12 @@
 import { fileURLToPath } from 'node:url';
 import { claudeValueOptions, claudeVariadicOptions } from '../adapters/claude-options.mjs';
 import { resolveCodexExecutable } from '../adapters/codex-executable.mjs';
+import { extractPiArgs, PI_THINKING_LEVELS } from '../adapters/pi-arguments.mjs';
 import { ADAPTER_PROTOCOL_VERSION, code, fail, identifier, object, text } from '../runtime/contracts.mjs';
 import { INTROSPECTION_TIMEOUT_MESSAGE, INTROSPECTION_TIMEOUT_MS, resolveProbeExecutable, runProbeProcess } from './process.mjs';
 import { INTROSPECTION_MAX_BYTES, isIntrospectionResponse, validateIntrospectionRequest } from './protocol.mjs';
 
-import { nativeProbes } from './native-probes.mjs';
+import { nativeProbes, qualifiedId, runNative } from './native-probes.mjs';
 
 const MODEL_LIMIT = 128;
 const CODEX_PAGE_LIMIT = 128;
@@ -65,7 +66,7 @@ function codexModel(item) {
 async function codexModels(request, options) {
   const { readCodexConfiguration, splitConfiguration, buildCodexLaunchArgs } = await import('../adapters/codex-profile.mjs');
   const { merged, extras } = await readCodexConfiguration(request.args, {
-    profile: request.codex.profile, workspace: options.cwd, environment: options.env,
+    profile: request.codex.profile, serviceTier: request.codex.serviceTier, workspace: options.cwd, environment: options.env,
   });
   const invocation = await resolveCodexExecutable({
     source: request.codex.cliSource, environment: options.env, cwd: options.cwd,
@@ -167,8 +168,43 @@ async function claudeModels(request, options) {
   }) };
 }
 
+const piId = (model) => qualifiedId(model?.provider, model?.id);
+const piEfforts = PI_THINKING_LEVELS.slice(1);
+
+async function piModels(request, options) {
+  const args = ['--mode', 'rpc', '--no-session', '--no-extensions', '--no-skills', '--no-prompt-templates',
+    '--no-themes', '--no-context-files', '--no-mcp', '--offline', ...extractPiArgs(request.args, ['--agent-dir'])];
+  let state, models;
+  const result = await runNative('pi', args, ['@earendil-works/pi-coding-agent', 'pi'], {
+    ...options, input: '{"id":"probe-state","type":"get_state"}\n{"id":"probe-models","type":"get_available_models"}\n',
+    onLine(line) {
+      const reply = JSON.parse(line);
+      if (reply?.type !== 'response' || !['probe-state', 'probe-models'].includes(reply.id)) return;
+      if (reply.success === false || !object(reply.data)) fail('introspectionFailed', 'Pi did not return a model directory.');
+      if (reply.id === 'probe-state') state = reply.data;
+      else models = reply.data.models;
+      if (state && Array.isArray(models)) return models;
+    },
+  });
+  if (!result.result) fail('introspectionFailed', 'Pi did not return a model directory.');
+  const defaultModel = piId(state.model);
+  const defaultEffort = state.thinkingLevel !== 'off' ? state.thinkingLevel : undefined;
+  const directory = normalizedModels(result.result.filter(object), (model) => {
+    const id = piId(model);
+    const isDefault = id !== undefined && id === defaultModel;
+    const efforts = model.reasoning === false ? [] : model.reasoning === true ? piEfforts.filter(level => {
+      const mapped = model.thinkingLevelMap?.[level];
+      if (mapped === null || mapped === 'off') return false;
+      return level === 'xhigh' || level === 'max' ? mapped !== undefined : true;
+    }) : undefined;
+    return { id, displayName: model.name, isDefault, efforts,
+      defaultEffort: isDefault ? defaultEffort : undefined };
+  });
+  return { models: directory, ...(identifier(defaultModel) && { defaultModel }), ...(identifier(defaultEffort) && { defaultEffort }) };
+}
+
 const probes = new Map([
-  ['codex', codexModels], ['claude-code', claudeModels],
+  ['codex', codexModels], ['claude-code', claudeModels], ['pi', piModels],
 ]);
 
 export async function runBuiltinIntrospection(adapter, request, environment = process.env, {

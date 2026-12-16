@@ -503,3 +503,16 @@ rl.on("close", () => process.exit(0));
   assert.equal(result.generationStarted, false);
   assert.equal(result.code, 'localTreeStopUnconfirmed');
 });
+
+test('private tools require explicit names and render both bindings without MCP', async () => {
+  const communication = { status: 'enabled', transport: 'tool', passiveDelivery: 'in-turn' };
+  const template = pathToFileURL(path.join(scripts, '../assets/communication-instructions.md'));
+  const names = { sendTool: 'private__send_parent', receiveTool: 'private__receive_parent' };
+  const prompt = await renderCommunicationInstructions(communication, undefined, names, template);
+  assert.match(prompt, /private__send_parent/u);
+  assert.match(prompt, /private__receive_parent/u);
+  assert.doesNotMatch(prompt, /MCP|@@|MESSAGE_FILE/iu);
+  for (const bindings of [{}, { ...names, serverName: 'private' }, { ...names, sendTool: 'a b' }, { ...names, receiveTool: '' }]) {
+    await assert.rejects(renderCommunicationInstructions(communication, undefined, bindings, template), { code: 'runtimeResourceInvalid' });
+  }
+});

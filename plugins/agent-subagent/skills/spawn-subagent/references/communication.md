@@ -30,6 +30,6 @@
 {{aw.command}} read --run "<run>" --recover
 ```
 
-- **零费用与严格防串轮**：发起一次性只读短连接（15 秒上限，**零模型生成**），按该轮已绑定的精确轮次标识校验匹配（当前仅支持非 `--ephemeral` 的 Codex 执行，其余后端与 `--ephemeral` 显式报 `recoveryUnsupported`）。无法证明唯一轮次归属时拒绝并返回 `recoveryAmbiguous`，绝不回退读取上一轮回答。
+- **零费用与严格防串轮**：发起一次性只读短连接（15 秒上限，**零模型生成**），按该轮已绑定的精确轮次标识校验匹配（当前支持非 `--ephemeral` 的 Codex 与非 `--no-session` 的 Pi 执行，其余后端及 `--ephemeral` / `--no-session` 显式报 `recoveryUnsupported`）。无法证明唯一轮次归属时拒绝并返回 `recoveryAmbiguous`，绝不回退读取上一轮回答。
 - **幂等与不降级**：本地已有完整 `answer.md` 时直接返回原回答并标 `recovery_status=already_complete`（不连接后端）；成功回拉独立落盘且不覆盖原草稿，返回 `answer=complete source=recovered recovery_status=recovered`，且**不改写原执行的 `local_stopped` 状态与停止门禁**（续跑前仍须确认本地已停）。
 - **失败处理**：`recoveryWorkerAlive`（先等结束或 `stop`）、`recoveryNotFound`、`recoveryAmbiguous`、`recoveryUnsupported`、`recoveryFailed` 均以 `exit=1` 写 stderr 且无常规回执（需要查看已保留的 `draft.md` 路径或内容时另执行普通 `read --run "<run>"`），绝不自动重发任务；确需继续交付时，先确认 `local_stopped=true` 并核对已有产物与副作用，再在授权与预算内显式决定是否另派新子代理。

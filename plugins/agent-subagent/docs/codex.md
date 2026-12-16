@@ -25,6 +25,14 @@ executor full-access 或 args/profile 同时明确 approval_policy=never、sandb
 
 管理限制、strict_auto_review、工具禁用和真实审批失败仍由后端执行。配置字段明确被拒绝时在首次输入前失败，不删字段、不扩大权限、不重发；请求接受或 READY 不证明实际免审批，两项工具须用固定版本分别实测。
 
+## Codex 服务档位（`codexServiceTier`）
+
+`codexServiceTier` 为 Codex 专属可选字段（非 `codex` 适配器配置时在 schema 与运行时报 `executorInvalid`）：
+
+- **默认留空零干预**：省略时，Adapter v8 `start`/`recover`/`introspect` 帧的 `codex` 对象不含 `serviceTier`，且 `thread/start.config` / `thread/resume.config` 不主动写入或删除 `service_tier`（`codexProfile` 或基础配置中的 `service_tier` 按既有规则照常透传）。
+- **预设与自定义值**：提供 `fast`、`ultrafast`、`flex`、`default` 四个预设并开放自定义输入（1–128 字符，无空白及控制字符，非法值报 `executorInvalid`）。显式设置时原样写入 `thread/start.config.service_tier`（续跑沿用冻结值写入 `thread/resume.config.service_tier`），不改写字符串、不自动注入 feature flag，也不维护硬编码的模型白名单。
+- **覆盖与冲突规则**：同时配置了含 `service_tier` 的 `codexProfile` 与非空 `codexServiceTier` 时，由 `codexServiceTier` 覆盖 profile 中的 `service_tier`；同时在 `args` 中经 `-c`/`--config` 指定 `service_tier`（含引号键或子键如 `service_tier=...`、`service_tier.x=...`）时，在启动后端前返回 `adapterArgumentConflict`（`generationStarted: false`）。
+
 ## Codex CLI 来源
 
 | codexCliSource | 查找规则 |
@@ -67,7 +75,7 @@ AW 不自动添加或依赖 `--strict-config`，不另做全量 schema 严格校
 
 ### 线程控制与路由
 
-AW workspace 使用进程 cwd 和 `params.cwd`。最终模型使用 `params.model`，不重复放 config。service_tier 只用 `config.service_tier`，缺失保持缺失。ephemeral 使用顶层参数。approval_policy、approvals_reviewer、sandbox_mode、default_permissions 保留原名进入 config；TOML `[permissions]` 是定义表，不能映射到只接受名称字符串的 RPC 顶层 permissions。
+AW workspace 使用进程 cwd 和 `params.cwd`。最终模型使用 `params.model`，不重复放 config。`service_tier` 只用 `config.service_tier`（由可选 `codexServiceTier` 覆盖 profile 同字段，缺失保持缺失，不重复写顶层 `params.serviceTier`）。ephemeral 使用顶层参数。approval_policy、approvals_reviewer、sandbox_mode、default_permissions 保留原名进入 config；TOML `[permissions]` 是定义表，不能映射到只接受名称字符串的 RPC 顶层 permissions。
 
 profile effort 是线程默认值；任务显式 effort 同时覆盖默认并在每轮 turn/start.effort 传入。instructions 保留 config.instructions，不能提升为 baseInstructions，否则会改变“显式 base instructions → 指令文件 → instructions”的优先级。developer_instructions 保留原名。AW 角色、任务和已就绪通信说明仍在任务载荷中。
 
