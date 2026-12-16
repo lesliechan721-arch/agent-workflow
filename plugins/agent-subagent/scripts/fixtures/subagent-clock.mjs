@@ -1,9 +1,11 @@
 import { mock } from 'node:test';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 
-// Explicit test preload: mock wall time only. Native I/O, process identities,
-// PowerShell timeouts, and the parent's process watchdog use real time.
+// Mock wall time and optional worker process samples. Native I/O, startup
+// identities, stop confirmation and the parent's watchdog remain real.
 const file = process.env.FIXTURE_CLOCK_FILE;
 if (file) {
   const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -25,8 +27,22 @@ if (file) {
     } else if (role === 'worker') {
       setInterval(() => {
         try {
-          const next = JSON.parse(fs.readFileSync(file, 'utf8')).now;
-          if (next !== Date.now()) { mock.timers.setTime(next); acknowledge(); }
+          const { now, failObservation } = JSON.parse(fs.readFileSync(file, 'utf8'));
+          if (now === Date.now()) return;
+          mock.timers.setTime(now);
+          if (failObservation === undefined) return acknowledge();
+          // Acknowledge this step only once the worker has sampled. Restore
+          // the real observer before any subsequent stop or cleanup query.
+          const spawn = childProcess.spawn;
+          const sample = mock.method(childProcess, 'spawn', (command, ...args) => {
+            if (command !== '/bin/ps') return spawn(command, ...args);
+            sample.mock.restore();
+            syncBuiltinESMExports();
+            acknowledge();
+            if (failObservation) throw new Error('Observer unavailable');
+            return spawn(command, ...args);
+          });
+          syncBuiltinESMExports();
         } catch { /* The controller can be replacing its own clock file. */ }
       }, 10).unref();
     }

@@ -112,6 +112,8 @@ Codex、Claude Code 与内建 ACP（含 `agy` 等 9 预设）均使用每次执�
 | `closing` | 已停止接受新输入，正在停止/提交结果并核对本地收尾 |
 | `completed`/`failed`/`cancelled`/`unknown` | 本次终态已固定；`read` 可在保留期内幂等重读，满足条件后可用 `run --resume` 启动下一执行 |
 
+运行期间，内建适配器每 500 ms、worker 每 1000 ms 采样所属进程树。各自连续 3 次观测失败才中止任务，成功一次即清零。独立的 `wait` 按句柄计数，连续 3 次 `runObservationFailed` 或等待窗口到期时仍无法观测，返回该错误并以 `1` 退出。启动身份核验、恢复和停止确认均不适用此重试规则。
+
 `stop` 写入 `stop.json` 并在 30 秒窗口内等待 worker 与本地所属进程树退出；未确认停止时返回 `local_stopped=false`、`code=localStopUnconfirmed`（`exit=1`），重试 `stop` 即可，绝不将超时伪报为 `cancelled`。worker 失联时仅按已登记 PID、启动身份与归属 token 清理剩余所属进程。
 
 **worker 失联且未写入 `final.json`**：`wait`/`read`/`stop` 确认原 worker 不再存活且无 `final.json` 时，先固定一次 `terminalAt`，再由父侧原子写入一次 `final.json`（`state: "unknown"`, `code: "workerLost"`），并如实保留已落盘的 `answer.md`（`answerKind: "complete"`）或 `draft.md`（`answerKind: "draft"`）路径与字节数，绝不用空文本覆盖已有草稿或正文；开启通信时将遗留 `outbox/` 按 `queued`→`notSubmitted`、`writing`→`unknown` 结算入 `gaps/`。

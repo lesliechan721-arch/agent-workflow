@@ -30,6 +30,7 @@ async function fixture(t, { deadlineAt = null, communication = true, args = [], 
   await fs.mkdir(workspace, { mode: 0o700 });
   await fs.mkdir(directory, { mode: 0o700 });
   const child = spawn(process.execPath, [entry], {
+    detached: args.includes('observeBackend'),
     env: {
       ...process.env,
       AW_SUBAGENT_PROCESS_TOKEN: randomBytes(24).toString('hex'),
@@ -87,11 +88,11 @@ async function fixture(t, { deadlineAt = null, communication = true, args = [], 
     timer = setTimeout(() => finish(new Error(`Missing ${type}: ${diagnostic}`)), testTimeoutMs);
     check();
   });
-  const advance = (milliseconds = 0) => new Promise((resolve, reject) => {
+  const advance = (milliseconds = 0, failObservation = false) => new Promise((resolve, reject) => {
     const id = ++sequence;
     const timer = setTimeout(() => { clockWaiters.delete(id); reject(new Error(`Clock did not advance: ${diagnostic}`)); }, testTimeoutMs);
     clockWaiters.set(id, (message) => { clearTimeout(timer); resolve(message); });
-    child.send({ id, milliseconds });
+    child.send({ id, milliseconds, failObservation });
   });
   const finish = async () => {
     const result = await waitFor('result');
@@ -141,6 +142,19 @@ for (const stop of ['requested', 'eof', 'deadline']) test(`adapterMain: ${stop} 
   assert.equal(result.remoteStopConfirmed, false);
   assert.equal(result.code, stop === 'deadline' ? 'adapterDeadlineExceeded' : stop === 'eof' ? 'channelClosed' : 'remoteStopUnconfirmed');
   assert.equal(run.frames.filter((frame) => frame.type === 'closing').length, 1);
+});
+
+// Keep a real backend alive across two failed samples, recovery, and a new
+// streak. The virtual clock also checks the full sampling interval.
+test('adapterMain aborts only after three consecutive failed observations', { skip: process.platform === 'win32', timeout: testTimeoutMs }, async (t) => {
+  const run = await fixture(t, { args: ['observeBackend'] });
+  await run.waitFor('ready');
+  for (const fail of [true, true, false, true, true]) {
+    assert.equal((await run.advance(500, fail)).aborted, false);
+  }
+  assert.equal((await run.advance(499, true)).aborted, false);
+  assert.equal((await run.advance(1, true)).aborted, true);
+  assert.equal((await run.finish()).code, 'processObservationFailed');
 });
 
 test('adapterMain: a 30-day deadline stays open across the timer limit and expires at its fixed time', { timeout: testTimeoutMs }, async (t) => {

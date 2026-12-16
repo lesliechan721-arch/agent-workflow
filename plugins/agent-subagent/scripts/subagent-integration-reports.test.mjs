@@ -170,6 +170,30 @@ test('run mirrors keep short answers inline, including after a separate wait', {
   assert.equal(explicit.report, answer);
 });
 
+// A live adapter must survive isolated observer failures, but three in a row
+// must preserve the worker fault and still confirm the real tree's shutdown.
+test('worker tolerates two failed observations and resets on success', { skip: process.platform === 'win32', timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const clock = await f.clock(['worker']);
+  const run = await f.run({}, { env: clock.environment });
+  await f.initialized(run);
+  const { backendPid } = await run.observed();
+  await clock.advance(1000, { failObservation: false });
+  const backend = await eventually(async () => (await f.evidence(run.run)).meta.processes.find(({ pid }) => pid === backendPid),
+    'worker recording the live backend');
+  for (const failObservation of [true, true, false, true, true]) {
+    await clock.advance(1000, { failObservation });
+    const current = await f.evidence(run.run);
+    assert.equal(current.snapshot.state, 'running');
+    assert.deepEqual(current.meta.processes.find(({ pid }) => pid === backendPid), backend);
+  }
+  await clock.advance(1000, { failObservation: true });
+  const { result } = await f.stopped(run.run);
+  assert.equal(result.state, 'unknown');
+  assert.equal(result.code, 'processObservationFailed');
+  assert.equal(result.localTreeStopped, true);
+});
+
 test('closing timeout preserves the answer when the owned adapter fails to exit', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
   const clock = await f.clock(['worker']);

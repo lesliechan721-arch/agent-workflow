@@ -433,8 +433,8 @@ export async function readCommandRuntimeConfig({from, keys, ...extra}) {
     const acknowledgements = async () => Promise.all((await fs.readdir(directory)).filter((name) => name.startsWith(path.basename(file) + '.') && name.endsWith('.ack'))
       .map(async (name) => JSON.parse(await fs.readFile(path.join(directory, name), 'utf8'))));
     return { origin, environment: { NODE_OPTIONS: `--no-warnings --import=${pathToFileURL(clockPreload).href}`, FIXTURE_CLOCK_FILE: file }, acknowledgements,
-      async advance(milliseconds) {
-        settings.now += milliseconds; await fs.writeFile(file, JSON.stringify(settings));
+      async advance(milliseconds, { failObservation } = {}) {
+        settings.now += milliseconds; await fs.writeFile(file, JSON.stringify({ ...settings, failObservation }));
         if (roles.includes('worker')) await eventually(async () => (await acknowledgements()).some((value) => value.role === 'worker' && value.now === settings.now), 'worker clock acknowledgement');
         phase('simulatedClockAdvance', { simulatedElapsedMs: settings.now - origin });
       } };

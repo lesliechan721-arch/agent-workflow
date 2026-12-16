@@ -9,7 +9,7 @@ import { sanitizeDiagnostics, summarizeDiagnostics } from './runtime/diagnostics
 import { createFrameDecoder, createFrameWriter, createProtocolState } from './runtime/protocol.mjs';
 import { createChildBridge } from './runtime/adapter-channel.mjs';
 import { safeSpawn } from './runtime/platform.mjs';
-import { processTable, observeTree, stopOwnedTree } from './runtime/processes.mjs';
+import { OBSERVATION_FAILURE_LIMIT, observeTree, stopOwnedTree } from './runtime/processes.mjs';
 import { storeContext, readExecution, recordFiles, readRecord, saveGap, removeScratch, delay, RUN_SCHEMA, validateExecutionFinal } from './runtime/store.mjs';
 
 export async function runWorker(directory) {
@@ -448,7 +448,7 @@ export async function runWorker(directory) {
     if (identity) run.meta.processes = [identity];
     await atomicJson(path.join(directory, 'owner.json'), run.meta);
     await writeFrame(request).catch(() => markFault('adapterInputClosed'));
-    let lastObservation = 0;
+    let lastObservation = 0, observationFailures = 0;
     while (!closed) {
       await writes.catch(() => {});
       const now = Date.now();
@@ -472,9 +472,17 @@ export async function runWorker(directory) {
         await polled;
       }
       if (now - lastObservation >= 1000) {
-        run.meta.processes = await observeTree(child.pid, run.meta.processes, run.meta.token);
-        await atomicJson(path.join(directory, 'owner.json'), run.meta);
         lastObservation = now;
+        let processes;
+        try { processes = await observeTree(child.pid, run.meta.processes, run.meta.token); }
+        catch (error) {
+          if (++observationFailures >= OBSERVATION_FAILURE_LIMIT) throw error;
+        }
+        if (processes) {
+          observationFailures = 0;
+          run.meta.processes = processes;
+          await atomicJson(path.join(directory, 'owner.json'), run.meta);
+        }
       }
       if (stoppingAt !== undefined && now - stoppingAt >= 30000) { markFault('localStopTimeout'); break; }
       // A dead adapter with inherited live pipes must not keep the run open forever.

@@ -439,6 +439,52 @@ test('multi-target wait rechecks permissions after a polling delay', async (t) =
   assert.ok(await fs.stat(path.join(runs[1].directory, 'owner.json')));
 });
 
+// A failed process query must neither end a long wait early nor disappear
+// behind a healthy peer when the third failure or the deadline is reached.
+test('wait bounds consecutive observation failures per handle', async (t) => {
+  const { waitRuns } = await import('../commands/scripts/runtime/commands.mjs');
+  for (const { name, failures, rounds, mode = 'any', expires, recover } of [
+    { name: 'both recover twice', failures: [1, 2, 4, 5], rounds: 6, expires: 6, recover: true },
+    { name: 'healthy peer cannot reset failures', failures: [1, 2, 3], rounds: 3 },
+    { name: 'all still stops on persistent failure', failures: [1, 2, 3], rounds: 3, mode: 'all' },
+    { name: 'deadline during peer observation', failures: [1], rounds: 1, expires: 1 },
+  ]) await t.test(name, async (t) => {
+    const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-wait-observe-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const workers = [424241, 424242].map((pid) => ({ pid, ppid: process.pid, pgid: null, started: '10' }));
+    let round = 0;
+    const start = Date.now();
+    t.mock.timers.enable({ apis: ['Date'], now: start });
+    const api = windowsHostFixture(t, async (_command, _args, _options, request) => {
+      if (!request) return { stdout: '"fixture","S-1-5-21-123-456-789-1001"\r\n' };
+      if (request.operation !== 'processTable') return { result: true };
+      const peer = request.input.requiredPids.includes(workers[1].pid);
+      if (!peer) round++;
+      if (peer && round >= (expires ?? 4)) t.mock.timers.setTime(start + 5000);
+      if ((!peer || recover) && failures.includes(round)) return { code: 1 };
+      return { result: [{ pid: process.pid, ppid: process.ppid, pgid: null, started: '1' },
+        ...workers.filter(({ pid }) => request.input.requiredPids.includes(pid))] };
+    });
+    const owner = await api.currentUserIdentity();
+    const runs = [];
+    for (const [index, worker] of workers.entries()) {
+      const run = await ownedExecution(root, owner, String(index).repeat(11), { terminalAt: null, worker });
+      await fs.writeFile(path.join(run.directory, 'snapshot.json'), JSON.stringify({
+        state: 'running', sequence: 2, ready: true, initialization: null, initializationSequence: 0,
+      }));
+      runs.push(run.handle);
+    }
+    const response = await waitRuns({ root, owner }, { operation: 'wait', json: true, runs, mode, timeoutMs: 5000 });
+    const result = JSON.parse(response.text);
+    assert.equal(round, rounds, response.text);
+    assert.deepEqual(result.runs.map(({ run }) => run), runs);
+    assert.equal(response.exitCode, recover ? 0 : 1);
+    assert.equal(result.status, recover ? 'timeout' : 'error');
+    assert.equal(result.runs[0].code, recover ? undefined : 'runObservationFailed');
+    assert.equal(result.runs[1].state, 'running');
+  });
+});
+
 // Test Value Gate: creation must protect each resource before exposing a valid
 // entry, and keep initial JSON publication atomic across the new directory levels.
 test('run creation protects prepared resources before entry publication', async (t) => {

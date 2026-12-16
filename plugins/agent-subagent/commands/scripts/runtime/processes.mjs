@@ -4,6 +4,9 @@ import { currentUserIdentity, launchedProcess, windowsJobMembers } from './platf
 import { windowsNativeOperation } from './windows-native.mjs';
 
 const supported = new Set(['darwin', 'linux', 'win32']);
+// Only periodic observations may retry. Startup and stop proofs need fresh evidence.
+export const OBSERVATION_FAILURE_LIMIT = 3;
+
 // Use the fixed native observer. Host restrictions are an explicit failure;
 // changing a system executable's privilege bits is not a runtime fallback.
 export async function withSystemPs(operation) {

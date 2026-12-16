@@ -9,6 +9,7 @@ import { prepareNativeTestEnvironment } from './native-test-environment.mjs';
 import { runProcessTree } from '../perf/process-tree.mjs';
 import { formatTestWorkers, vitestWorkerInvocation } from '../../packages/cli/scripts/test-workers.mjs';
 
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const TEST_RUNNER_PROCESS_TREE_ENV = 'AW_TEST_RUNNER_PROCESS_TREE';
 const TEST_RUN_ID_ENV = 'AW_TEST_RUN_ID';
 const TEST_METRICS_DIR_ENV = 'AW_TEST_METRICS_DIR';
@@ -46,11 +47,41 @@ function resolveVitestEntry(cwd) {
   return path.join(path.dirname(require.resolve('vitest/package.json')), 'vitest.mjs');
 }
 
+export function isPathInsideRoot(root, candidate, pathApi = path) {
+  const relative = pathApi.relative(root, candidate);
+  return !pathApi.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${pathApi.sep}`);
+}
+
+async function resolveTempPath(directory) {
+  let ancestor = path.resolve(directory);
+  const missing = [];
+  while (true) {
+    try {
+      return path.join(await fs.realpath(ancestor), ...missing);
+    } catch (error) {
+      const parent = path.dirname(ancestor);
+      if (error.code !== 'ENOENT' || parent === ancestor) throw error;
+      missing.unshift(path.basename(ancestor));
+      ancestor = parent;
+    }
+  }
+}
+
 export async function runVitest(args = process.argv.slice(2)) {
+  const tempDir = os.tmpdir();
+  const resolvedTempDir = await resolveTempPath(tempDir);
+  if (isPathInsideRoot(await fs.realpath(repoRoot), resolvedTempDir)) {
+    process.stderr.write(
+      `Vitest temporary directory "${tempDir}" is inside repository "${repoRoot}". `
+      + 'Nested pnpm fixtures can discover pnpm-workspace.yaml in a parent directory. '
+      + 'Unset TMPDIR, TEMP and TMP or set them to a directory outside the repository.\n',
+    );
+    return 2;
+  }
   const workers = vitestWorkerInvocation(args);
   process.stderr.write(formatTestWorkers('vitest', workers));
   const nativeEnvironment = await prepareNativeTestEnvironment();
-  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-test-run-'));
+  const tempRoot = await fs.mkdtemp(path.join(resolvedTempDir, 'aw-test-run-'));
   let processTreeCleaned = false;
   const startedAt = performance.now();
   const correlationRunId = process.env[TEST_RUN_ID_ENV] || undefined;

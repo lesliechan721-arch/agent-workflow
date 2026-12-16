@@ -9,10 +9,61 @@ import { after, test } from 'node:test';
 import { parseTestWorkerCount, resolveTestWorkers } from '../../packages/cli/scripts/test-workers.mjs';
 import { EXPECTED_PERF_SUMMARY_NAMES, runPerfGate } from '../perf/run-perf-gate.mjs';
 import { prepareNativeTestEnvironment } from './native-test-environment.mjs';
+import { isPathInsideRoot } from './run-vitest.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const roots = [];
 after(async () => Promise.all(roots.map((root) => fs.rm(root, { recursive: true, force: true }))));
+
+test('Vitest rejects repository temp paths before attempting any writes', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-temp-check-'));
+  roots.push(root);
+  const alias = path.join(root, 'checkout');
+  await fs.symlink(repoRoot, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  // Deny writes so even a transient mkdtemp before rejection fails this test.
+  const permission = process.allowedNodeEnvironmentFlags.has('--permission') ? '--permission' : '--experimental-permission';
+  const runs = async () => (await fs.readdir(repoRoot)).filter((name) => name.startsWith('aw-test-run-')).sort();
+  const before = await runs();
+  for (const temp of [repoRoot, path.join(repoRoot, 'scripts'), path.join(alias, path.basename(root), 'missing')]) {
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (['TMPDIR', 'TEMP', 'TMP'].includes(key.toUpperCase())) delete env[key];
+    }
+    env.TMPDIR = temp;
+    env.TEMP = temp;
+    env.TMP = temp;
+    const result = spawnSync(process.execPath, [
+      permission, '--allow-fs-read=*', path.join(repoRoot, 'scripts/test/run-vitest.mjs'), '--version',
+    ], {
+      cwd: root,
+      env,
+      encoding: 'utf8',
+      timeout: 20000,
+    });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 2, result.stderr);
+    for (const detail of [temp, repoRoot, 'pnpm-workspace.yaml', 'TMPDIR', 'TEMP', 'TMP']) {
+      assert.ok(result.stderr.includes(detail), result.stderr);
+    }
+  }
+  assert.deepEqual(await runs(), before);
+});
+
+test('temp containment respects POSIX case, Windows volumes and directory boundaries', () => {
+  for (const [api, root, candidate, expected] of [
+    [path.posix, '/repo', '/repo', true],
+    [path.posix, '/repo', '/repo/..tmp', true],
+    [path.posix, '/repo', '/Repo/tmp', false],
+    [path.posix, '/repo', '/repo-tmp', false],
+    [path.win32, 'C:/Repo', 'c:/repo/tmp', true],
+    [path.win32, 'C:/Repo', 'C:/Repo-tmp', false],
+    [path.win32, 'C:/Repo', 'D:/Repo/tmp', false],
+    [path.win32, '//host/share/repo', '//HOST/share/Repo/tmp', true],
+    [path.win32, '//host/share/repo', '//host/other/repo/tmp', false],
+  ]) {
+    assert.equal(isPathInsideRoot(root, candidate, api), expected, candidate);
+  }
+});
 
 test('worker counts accept decimal positive safe integers and reject invalid values', () => {
   for (const [value, expected] of [['1', 1], ['04', 4], ['9007199254740991', Number.MAX_SAFE_INTEGER]]) {
