@@ -39,7 +39,7 @@ import {
   validateManagedCommandRuntimeConfigFiles,
   type CommandRuntimeConfigContext,
 } from './managed-command-snapshots.js';
-import { atomicReplaceSafeFile } from './safe-fs.js';
+import { atomicReplaceSafeFile, createOrdinaryTempDir } from './safe-fs.js';
 import {
   canonicalizePathThroughExistingAncestor,
   ensureRegularDirectoryPath,
@@ -522,7 +522,7 @@ export async function syncManagedCommandPackage(options: {
   const packageRoot = path.join(root, 'packages', id);
   await ensureRegularDirectoryPath(path.dirname(packageRoot), 'Managed command packages');
   const revision = crypto.randomUUID();
-  const staging = await fs.mkdtemp(path.join(path.dirname(packageRoot), `.${id}.`));
+  const staging = await createOrdinaryTempDir(path.dirname(packageRoot), `.${id}.`);
   const stagedRevision = path.join(staging, 'revisions', revision);
   const resourceRoot = path.join(packageRoot, 'revisions', revision);
   let unpublishedRevision: string | undefined;

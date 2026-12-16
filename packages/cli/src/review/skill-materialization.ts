@@ -22,6 +22,7 @@ import { preparePlatformComponents, resolveArtifactRenderConfig, type ResolvedAr
 import { createCatalogRuntimeImportResolver } from '../utils/catalog-runtime-projection.js';
 import { skillAgentBinding, type RawPlatformUnit } from '../utils/component-agent-binding.js';
 import { finalizePlatformSkillProducers } from '../utils/component-command-preparation.js';
+import { createOrdinaryTempDir } from '../utils/safe-fs.js';
 import { getAuthoringPlatformCapabilities } from './platform-profile.js';
 
 export interface ComponentPreparationBinding {
@@ -53,7 +54,7 @@ export async function prepareSkillPluginBundle(options: {
   env: NodeJS.ProcessEnv;
 }): Promise<PreparedSkillPluginBundle> {
   await fs.ensureDir(options.workRoot);
-  const tempRoot = await fs.mkdtemp(path.join(options.workRoot, 'bundle-'));
+  const tempRoot = await createOrdinaryTempDir(options.workRoot, 'bundle-');
   let prepared: Awaited<ReturnType<typeof prepareLocalPluginBundleSource>> | undefined;
   try {
     prepared = await prepareLocalPluginBundleSource(options.plugin, {

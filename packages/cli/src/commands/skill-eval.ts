@@ -25,6 +25,7 @@ import { artifactValueDigest } from '../utils/artifact-plan.js';
 import { calculatePluginBundleFingerprint } from '../utils/bundle-integrity.js';
 import { calculateCatalogSourceIdentity } from '../utils/catalog-source-identity.js';
 import { CLI_RESERVED_IMPORTS } from '../utils/manifest.js';
+import { createOrdinaryTempDir } from '../utils/safe-fs.js';
 import { canonicalizePathThroughExistingAncestor } from '../utils/state-paths.js';
 import { resolveAwHome } from '../utils/paths.js';
 import { writePluginConfigStore } from '../utils/plugin-config.js';
@@ -220,7 +221,7 @@ export async function materializeEval(options: EvalMaterializeOptions, cwd: stri
     }
     await assertNewOutput(out, cwd, workspace.workspaceRoot, host);
     errorCode = 'materializationFailed';
-    stage = await fs.mkdtemp(path.join(path.dirname(out), '.aw-eval-'));
+    stage = await createOrdinaryTempDir(path.dirname(out), '.aw-eval-');
     const workRoot = path.join(stage, 'work');
     const template = path.join(stage, 'template');
     const workspaceDir = path.join(template, 'workspace');

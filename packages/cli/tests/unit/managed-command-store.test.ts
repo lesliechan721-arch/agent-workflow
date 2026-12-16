@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCommandPackageId, normalizeCommandLaunch, normalizeCommandRoutes, type InstalledCommandProducer, type ProducerIdentity } from '@lesliechan721/aw-plugin-core/manifest';
 
 import { createIsolatedTestEnv, type IsolatedTestEnvironment } from '../helpers/test-isolation.js';
@@ -256,6 +256,35 @@ describe('managed command store and run preparation', () => {
     ]) {
       expect(() => buildManagedCommandEnvironment({ launch: { ...definition, ...overrides }, hostEnvironment: {}, host }))
         .toThrowError(expect.objectContaining({ code: 'commandEnvironmentInvalid' }));
+    }
+  });
+
+  // Test Value Gate: Windows eval materialization and deep AW_HOME paths push
+  // commands/packages/.pkg_<64>.XXXXXX past Windows CreateDirectoryW's 248-char
+  // directory limit; mkdtemp must pass a namespaced path and return an ordinary path.
+  it('stages and resolves managed command packages beyond 260 characters without leaking namespaced paths', async () => {
+    const deepAwHome = path.join(isolated.layout.awHomeDir, 'a'.repeat(80), 'b'.repeat(80), 'c'.repeat(80), 'aw-home');
+    expect(deepAwHome.length).toBeGreaterThan(260);
+    const deepEnv = { ...isolated.env, AW_HOME: deepAwHome };
+    const producer = await producerFor();
+    const record = makeRecord(producer, { fallback: { runner: 'node', entry: 'entry.mjs' } });
+    const namespaced = vi.spyOn(path, 'toNamespacedPath');
+    try {
+      const installed = await syncManagedCommandPackage({
+        producer,
+        record,
+        sourceDirectory: source,
+        env: deepEnv,
+        expectedPackage: null,
+      });
+      const canonicalPackagesDir = path.join(await fs.realpath(deepAwHome), 'commands', 'packages');
+      expect(namespaced).toHaveBeenCalledWith(path.join(canonicalPackagesDir, `.${installed.id}.`));
+      expect(installed.resourceRoot.startsWith('\\\\?\\')).toBe(false);
+      expect(path.dirname(path.dirname(installed.resourceRoot))).toBe(path.join(canonicalPackagesDir, installed.id));
+      const resolved = await resolveManagedCommand('official/example', deepEnv, { args: [] });
+      expect(resolved.resourceRoot).toBe(installed.resourceRoot);
+    } finally {
+      namespaced.mockRestore();
     }
   });
 });

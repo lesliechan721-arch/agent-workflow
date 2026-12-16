@@ -3,7 +3,7 @@ import path from 'node:path'
 
 import { computeSkillDigest } from '@lesliechan721/aw-plugin-core/skill-digest'
 import fs from 'fs-extra'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
 import { runCli } from '../../src/index.js'
 const roots: string[] = []
@@ -311,4 +311,37 @@ it.each(['cases', 'otherwise'])('classifies sensitive dependency overrides behin
   expect(exit).toBe(3)
   expect(result.diagnostics[0].code).toBe('sensitiveConfigRejected')
   expect(await fs.readdir(fixture.outputRoot)).toEqual([])
+})
+
+it('materializes executable-aw-home templates under deep output paths without leaking namespaced paths', async () => {
+  const fixture = await commandFixture('platform')
+  const deepOutputRoot = path.join(fixture.outputRoot, 'a'.repeat(60), 'b'.repeat(60), 'c'.repeat(60))
+  expect(deepOutputRoot.length).toBeGreaterThan(220)
+  const namespaced = vi.spyOn(path, 'toNamespacedPath')
+  try {
+    const { exit, result } = await invoke(
+      { ...fixture, outputRoot: deepOutputRoot },
+      ['--runtime-mode', 'executable-aw-home', '--config', fixture.config],
+    )
+    expect(result).toMatchObject({
+      status: 'success',
+      data: {
+        runtimeMode: 'executable-aw-home',
+        executableAwHomeTemplate: {
+          sourceId: 'eval-local',
+          commandSelectors: ['eval-local/eval-owner/generic'],
+          requiresAwOnPath: true,
+        },
+      },
+    })
+    expect(exit).toBe(0)
+    expect(result.data.workspaceTemplateDir.startsWith('\\\\?\\')).toBe(false)
+    expect(result.data.executableAwHomeTemplate.awHomeTemplateDir.startsWith('\\\\?\\')).toBe(false)
+    const calls = namespaced.mock.calls.map(([value]) => String(value))
+    expect(calls.some((value) => value.endsWith(`${path.sep}.aw-eval-`))).toBe(true)
+    expect(calls.some((value) => value.endsWith(`${path.sep}bundle-`))).toBe(true)
+    expect(calls.some((value) => value.includes(`${path.sep}.pkg_`))).toBe(true)
+  } finally {
+    namespaced.mockRestore()
+  }
 })

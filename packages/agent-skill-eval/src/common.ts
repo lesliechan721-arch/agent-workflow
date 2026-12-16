@@ -107,8 +107,11 @@ export async function copyTree(source: string, out: string, workspace = false): 
 export async function publish(out: string, fill: (stage: string) => Promise<void>): Promise<void> {
   await noLinks(out);
   ensure(!(await fs.lstat(out).catch(() => null)), 'existing output');
-  await fs.mkdir(path.dirname(out), { recursive: true });
-  const stage = await fs.mkdtemp(path.join(path.dirname(out), '.stage-'));
+  const parent = path.dirname(out);
+  await fs.mkdir(parent, { recursive: true });
+  // Node's mkdtemp does not add the Windows extended-length prefix itself.
+  const createdStage = await fs.mkdtemp(path.toNamespacedPath(path.join(parent, '.stage-')));
+  const stage = path.join(parent, path.basename(createdStage));
   try {
     await fill(stage);
     await walk(stage, async (name, dir) => {
