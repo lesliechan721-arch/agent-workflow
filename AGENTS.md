@@ -28,6 +28,7 @@
 | --- | --- |
 | 安装、同步、重建、移除、cleanup、共享归属 | `docs/maintainers/architecture/lifecycle.md` |
 | CLI 命令、JSON 输出、退出码或非交互边界 | `docs/reference/cli.md` |
+| 本地 Web 控制台（`aw ui`）、用户术语表或插件多语言文案 | `docs/maintainers/architecture/web-ui.md` |
 | 配置行为、状态证据或判定 | `docs/maintainers/architecture/config-and-status.md` |
 | Catalog 来源、Active、缓存或 Store | `docs/maintainers/architecture/catalog-sources.md` |
 | 外部 Catalog 格式或消费语义 | `docs/reference/catalog.md` |

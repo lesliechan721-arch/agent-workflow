@@ -10,7 +10,7 @@ import {
 } from './build-cache.mjs';
 import { isOsMetadataFileName } from './os-metadata.mjs';
 
-const DEV_CACHE_SCHEMA_VERSION = 2;
+const DEV_CACHE_SCHEMA_VERSION = 3;
 const DEPENDENCY_INPUT_PATHS = [
   'pnpm-lock.yaml',
   'pnpm-workspace.yaml',
@@ -106,6 +106,7 @@ const TARGETS = [
       'packages/cli/authoring',
     ],
     outputRoots: ['packages/cli/dist'],
+    excludeOutputPaths: ['packages/cli/dist/web'],
     requiredOutputs: [
       { path: 'packages/cli/dist/index.js', type: 'text' },
       { path: 'packages/cli/dist/process-runtime/index.js', type: 'text' },
@@ -114,6 +115,27 @@ const TARGETS = [
     tsBuildInfoPath: '.release/cache/dev-build/cli-typescript.tsbuildinfo',
     packageName: '@lesliechan721/aw',
     scriptName: 'build:dev:typescript',
+  },
+  {
+    id: 'web-ui',
+    inputPaths: [
+      ...DEPENDENCY_INPUT_PATHS,
+      'tsconfig.base.json',
+      'packages/web-ui/package.json',
+      'packages/web-ui/tsconfig.json',
+      'packages/web-ui/vite.config.ts',
+      'packages/web-ui/index.html',
+      'packages/web-ui/src',
+      'packages/web-ui/scripts',
+    ],
+    outputRoots: ['packages/web-ui/dist', 'packages/cli/dist/web'],
+    requiredOutputs: [
+      { path: 'packages/web-ui/dist/index.html', type: 'text' },
+      { path: 'packages/cli/dist/web/index.html', type: 'text' },
+    ],
+    packageName: '@lesliechan721/aw-web-ui',
+    scriptName: 'build',
+    copyToCli: true,
   },
   {
     id: 'plugin-bundle',
@@ -246,14 +268,24 @@ async function digestTsBuildInfo(repoRoot, target) {
   }
 }
 
+function createOutputExcluder(target) {
+  const excluded = target.excludeOutputPaths ?? [];
+  if (excluded.length === 0) return () => false;
+  return (relativePath) => {
+    const normalizedPath = normalizeRelativePath(relativePath);
+    return excluded.some((root) => normalizedPath === root || normalizedPath.startsWith(`${root}/`));
+  };
+}
+
 async function validateOutputs(repoRoot, target, computeOutputDigest = computeTreeDigest) {
-  const symlink = await findRegisteredSymlink(repoRoot, target.outputRoots);
+  const exclude = createOutputExcluder(target);
+  const symlink = await findRegisteredSymlink(repoRoot, target.outputRoots, exclude);
   if (symlink) return { valid: false, reason: `unsupported output symlink ${symlink}` };
   const required = await validateRequiredOutputs(repoRoot, target.requiredOutputs);
   if (!required.valid) return required;
   return {
     valid: true,
-    outputDigest: await computeOutputDigest(repoRoot, target.outputRoots),
+    outputDigest: await computeOutputDigest(repoRoot, target.outputRoots, exclude),
   };
 }
 
@@ -327,6 +359,16 @@ async function runDefaultBuilder(repoRoot, target) {
       [path.resolve(npmExecPath), '--filter', target.packageName, 'run', target.scriptName],
       repoRoot,
     );
+    if (target.copyToCli) {
+      await runChild(
+        process.execPath,
+        [
+          path.join(repoRoot, 'packages', 'web-ui', 'scripts', 'copy-to-cli.mjs'),
+          path.join(repoRoot, 'packages', 'cli'),
+        ],
+        repoRoot,
+      );
+    }
     return;
   }
   await runChild(
@@ -413,8 +455,14 @@ export async function buildDevWithCache(repoRoot, options = {}) {
   const results = [];
   const upstream = {};
   for (const target of TARGETS) {
-    const targetUpstream = target.id === 'plugin-core' ? {}
+    const targetUpstream = target.id === 'plugin-core' || target.id === 'web-ui' ? {}
       : target.id === 'cli-typescript' ? { 'process-runtime': upstream['process-runtime'], 'plugin-core': upstream['plugin-core'] }
+      : target.id === 'plugin-bundle' ? {
+        'process-runtime': upstream['process-runtime'],
+        'plugin-core': upstream['plugin-core'],
+        'agent-skill-eval': upstream['agent-skill-eval'],
+        'cli-typescript': upstream['cli-typescript'],
+      }
       : { ...upstream };
     const result = await buildTarget(repoRoot, target, targetUpstream, options);
     results.push(result);

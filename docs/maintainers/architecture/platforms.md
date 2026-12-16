@@ -310,3 +310,17 @@ Linux 容器中，已退出的进程可能仍等 PID 1 回收。若 TERM 和 KIL
 为避免不必要的子进程开销，系统对 PowerShell 的调用施加严格限制：
 - **受保护的低频例外**：仅低频 Windows 宿主 App 发现（如 Codex 注册包 `Get-AppxPackage` 与 App 可执行文件版本元数据读取）允许使用固定的单行 PowerShell 查询。
 - **CI 与测试隔离**：CI 外层的 `pwsh` 运行、独立 ACL 核验、文件占用与跨卷资格验证属于构建与测试基础设施，不属于产品运行时重复启动 PowerShell 的替换范围。
+
+---
+
+## 6. 本机浏览器启动器
+
+`aw ui`（实现位于 `packages/cli/src/ui/browser-open.ts`）在交互式 TTY 且未传 `--no-open` 时，使用各操作系统原生的无 shell 启动器直接唤起默认浏览器，**严禁通过 `cmd /c start` 或任何 shell 字符串拼接传递 URL**，固定使用 `spawn(command, args, { shell: false, windowsHide: true, stdio: 'ignore', timeout: 5000 })`：
+
+| 操作系统 | 启动命令与参数 | 说明 |
+| --- | --- | --- |
+| macOS（`darwin`） | `open <url>` | 直接传递单个参数，避免 shell 解释 `#token=` |
+| Linux / 其他 POSIX | `xdg-open <url>` | 直接传递单个参数 |
+| Windows（`win32`） | `rundll32.exe url.dll,FileProtocolHandler <url>` | 无 shell 直接唤起系统 URL 处理器，避免 `cmd /c start` 的参数/元字符注入风险 |
+
+当启动器进程报错、超时或非零退出时，`aw ui` 不视作致命失败，自动降级在终端打印可手动复制的带 `#token=` 本机地址与会话安全提示。

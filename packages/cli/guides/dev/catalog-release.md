@@ -20,7 +20,9 @@ aw dev catalog build --json
 aw dev catalog validate .aw/catalog --json
 ```
 
-  覆盖已有输出目录需显式传 `--force --yes`。`aw dev catalog validate` 执行完整校验，包含 schema v7、bundle 布局、`agentGuide` 路径与内容安全及全部摘要核验。
+  覆盖已有输出目录需显式传 `--force --yes`。`aw dev catalog validate` 执行完整校验，包含 schema v7、bundle 布局、`agentGuide` 与 `i18n` 词典路径/结构安全（跨插件 `$ref` 译文已在构建期自包含合并且不向 `CatalogManifestV7Entry` 增加未知字段，仅改译文必改 `contentDigest`）及全部摘要核验。
+
+  验证用户侧安装、卸载、同步或来源变更影响时，可对 `aw plugin install/remove/sync` 与 `aw source add/update/remove/sync` 传 `--dry-run --json`（能力 `aw.cli-dry-run.v1`，与 `--yes` 互斥）：零持久写入、零 `AW_HOME` 写锁、零 Active 来源激活，直接返回 `dryRun: true`、影响摘要与 `confirmation`。
 
 ## 本地开发源生命周期与增量刷新
 

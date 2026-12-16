@@ -11,9 +11,11 @@ const EXPECTED_PLATFORMS = [
 ];
 const EXPECTED_CAPABILITIES = [
   'aw.catalog-source.v3',
+  'aw.cli-dry-run.v1',
   'aw.cli-output.v2',
   'aw.managed-commands.v3',
   'aw.plugin-agent-guide.v1',
+  'aw.plugin-config-patch.v1',
   'aw.plugin-config-suggestions.v2',
   'aw.plugin-config.v2',
   'aw.plugin-recovery.v3',
@@ -74,6 +76,8 @@ test('publishes one zero-dependency 8-platform manual Skill with current AW capa
   assert.match(skillMarkdown, /untrustedAuthorContent/u);
   assert.match(skillMarkdown, /confirmation\.effects/u);
   assert.match(skillMarkdown, /--value-stdin/u);
+  assert.match(skillMarkdown, /--dry-run/u);
+  assert.match(skillMarkdown, /plugin config patch/u);
 
   const args = [
     'dev', 'skill', 'validate', windows ? '"%AW_TEST_SKILL_ROOT%"' : skillRoot,

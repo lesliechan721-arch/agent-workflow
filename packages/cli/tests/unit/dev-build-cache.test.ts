@@ -46,6 +46,12 @@ async function createRepo(): Promise<string> {
     'packages/cli/src/index.ts': 'export const cliValue = 1\n',
     'packages/cli/scripts/bundle-plugins.ts': 'export {}\n',
     'packages/cli/authoring/assets/aw-config.mjs': 'export {}\n',
+    'packages/web-ui/package.json': '{}\n',
+    'packages/web-ui/tsconfig.json': '{}\n',
+    'packages/web-ui/vite.config.ts': 'export default {}\n',
+    'packages/web-ui/index.html': '<!doctype html>\n',
+    'packages/web-ui/src/index.ts': 'export const webUiValue = 1\n',
+    'packages/web-ui/scripts/copy-to-cli.mjs': 'export {}\n',
     'plugins/demo/.agents-plugin/plugin.json': '{"name":"demo"}\n',
     'plugins/demo/skills/demo/SKILL.md': '---\nname: demo\n---\n',
   };
@@ -85,6 +91,9 @@ function createBuilders(repoRoot: string, builds: string[], generations: Map<str
         await write('packages/cli/dist/process-runtime/index.js', 'export {}\n');
         await write('packages/cli/dist/index.js', `export const generation = ${generation}\n`);
         await write('packages/cli/dist/scripts/bundle-plugins.js', 'export {}\n');
+      } else if (target.id === 'web-ui') {
+        await write('packages/web-ui/dist/index.html', `<!doctype html><!-- gen ${generation} -->\n`);
+        await write('packages/cli/dist/web/index.html', `<!doctype html><!-- gen ${generation} -->\n`);
       } else {
         await write('packages/cli/plugins-dist/.claude-plugin/marketplace.json', '{"plugins":[]}\n');
         await write('packages/cli/plugins-dist/.agents/plugins/marketplace.json', '{"plugins":[]}\n');
@@ -105,7 +114,7 @@ afterEach(async () => {
 });
 
 describe('development build cache', () => {
-  it('builds five targets once and reuses every warm target', async () => {
+  it('builds six targets once and reuses every warm target', async () => {
     const repoRoot = await createRepo();
     const builds: string[] = [];
     const builders = createBuilders(repoRoot, builds, new Map());
@@ -222,12 +231,53 @@ describe('development build cache', () => {
       { target: 'plugin-core', reused: true },
       { target: 'agent-skill-eval', reused: false },
       { target: 'cli-typescript', reused: true },
+      { target: 'web-ui', reused: true },
       { target: 'plugin-bundle', reused: false },
     ]);
     expect(builds).toEqual([
       'agent-skill-eval:incremental',
       'plugin-bundle:incremental',
     ]);
+  });
+
+  it('rebuilds only web-ui when web-ui inputs change and restores cli dist/web after a clean cli-typescript rebuild', async () => {
+    const repoRoot = await createRepo();
+    const builds: string[] = [];
+    const builders = createBuilders(repoRoot, builds, new Map());
+    await buildDevWithCache(repoRoot, { builders });
+    builds.length = 0;
+
+    await fs.writeFile(
+      path.join(repoRoot, 'packages', 'web-ui', 'src', 'index.ts'),
+      'export const webUiValue = 2\n',
+    );
+    let result = await buildDevWithCache(repoRoot, { builders });
+    expect(result.targets.filter((target) => !target.reused)).toEqual([
+      expect.objectContaining({ target: 'web-ui', cleaned: false }),
+    ]);
+    expect(builds).toEqual(['web-ui:incremental']);
+
+    // Warm run immediately after web-ui rebuild must still reuse cli-typescript
+    // even though packages/cli/dist/web/index.html changed under packages/cli/dist.
+    builds.length = 0;
+    result = await buildDevWithCache(repoRoot, { builders });
+    expect(result.targets.every((target) => target.reused)).toBe(true);
+    expect(builds).toEqual([]);
+
+    // Removing a cli-typescript output forces a clean rebuild of packages/cli/dist,
+    // which wipes packages/cli/dist/web; web-ui must restore it in the same run.
+    await fs.rm(path.join(repoRoot, 'packages', 'cli', 'dist', 'index.js'));
+    result = await buildDevWithCache(repoRoot, { builders });
+    expect(result.targets.find((target) => target.target === 'cli-typescript')).toMatchObject({
+      reused: false,
+      cleaned: true,
+    });
+    expect(result.targets.find((target) => target.target === 'web-ui')).toMatchObject({
+      reused: false,
+      cleaned: true,
+    });
+    await expect(fs.stat(path.join(repoRoot, 'packages', 'cli', 'dist', 'web', 'index.html')))
+      .resolves.toBeDefined();
   });
 
   it('uses an independent plugin bundle key and output identity', async () => {
@@ -315,12 +365,12 @@ describe('development build cache', () => {
 
     const result = await buildDevWithCache(repoRoot, {
       builders,
-      computeOutputDigest: async (root: string, roots: string[]) => {
+      computeOutputDigest: async (root: string, roots: string[], exclude?: (p: string) => boolean) => {
         if (failPluginCoreInspection && roots.includes('packages/plugin-core/dist')) {
           failPluginCoreInspection = false;
           throw new Error('injected output read failure');
         }
-        return computeTreeDigest(root, roots);
+        return computeTreeDigest(root, roots, exclude);
       },
     });
 
@@ -353,11 +403,11 @@ describe('development build cache', () => {
 
     await expect(buildDevWithCache(repoRoot, {
       builders,
-      computeOutputDigest: async (root: string, roots: string[]) => {
+      computeOutputDigest: async (root: string, roots: string[], exclude?: (p: string) => boolean) => {
         if (roots.includes('packages/plugin-core/dist')) {
           throw new Error('persistent output read failure');
         }
-        return computeTreeDigest(root, roots);
+        return computeTreeDigest(root, roots, exclude);
       },
     })).rejects.toThrow('persistent output read failure');
     expect(builds).toEqual(['plugin-core:clean']);

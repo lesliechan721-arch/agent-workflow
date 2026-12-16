@@ -36,17 +36,19 @@
   - **stdout 响应 JSON（`<= 1 MiB`，最多 128 项）**：`{ "schemaVersion": 2, "status": "ok" | "not-applicable" | "no-probe" | "unavailable", "items": [...], "message"?, "diagnostics"?: [{ code, message }] }`：`scalar`/`set` 项为 `{ value, title, description?, recommended?, source? }`，`object` 项为 `{ title, description?, set?, unset?, recommended?, recommendedHints?, children?: { title?, items } }`（`set` 目标补丁传规范化数组）。
   - **进程与跳过边界**：POSIX 探针子进程必须留在 AW 进程组内以便超时回收；公共视图若当前分支无可编辑目标，AW 不调用提供方。
   - 验证建议提供方使用真实公开命令：`aw plugin config suggestions <source/plugin> <field-path> --platform <platform> --json`。
-- **摘要只影响展示**：
+- **摘要只影响展示与公开投影**：
   - `summaries` / `fieldViews` → `aw.plugin-config-summary.v1`；
   - `summaries.<name>.omitMissing: true`（`kind: "join"` 摘要跳过缺失或隐藏属性）→ `aw.plugin-config-summary.v2`；
   - `parts[].format: "count"` 或 `fieldViews.<key>.propertyViews.<prop>.itemSummary` → `aw.plugin-config-summary.v3`；
   - `parts[].format: "list"`（按规范序以 `, ` 拼接 `set` / 标量数组）→ `aw.plugin-config-summary.v4`。
+  - `aw plugin config schema <source/plugin> [--locale <tag>] --json` 公开投影当前 profile 的 `presentation`（`groups`、构建期已展开的 `summaries` 与 `fieldViews`），无需直读插件 bundle；若插件声明了 `i18n`，可同步在 `./.agents-plugin/i18n/<locale>.json` 的 `config` 块中翻译 `groups`、`fields`、`summaries`、`definitions` 与 `platforms`（仅译展示文案，严禁翻译 `suggestions.hint`、`value`、`id`；逻辑 `hint` 与推荐结果不受界面语言影响）。
 
-## 敏感字段与运行时读取边界
+## 敏感字段、批量写入与运行时读取边界
 
-- **敏感字段硬约束**：`sensitive: true` 仅允许声明在**顶层 `string` 字段**，且禁止配置 `default` 或 `choices`。用户仅可通过 `--value-stdin` 从标准输入管道写入，严禁出现在 `--value-json`、`--preset`、Skill 产物、日志或运行配置快照中。
+- **敏感字段硬约束**：`sensitive: true` 仅允许声明在**顶层 `string` 字段**，且禁止配置 `default` 或 `choices`。用户仅可通过 `--value-stdin`（单键 `aw plugin config set` 或批量 `aw plugin config patch`）从标准输入管道写入，严禁出现在 `--value-json`、`--preset`、Skill 产物、日志或运行配置快照中。
+- **原子批量配置改写（`aw.plugin-config-patch.v1`）**：需要一次提交多个字段更新/取消或同时含敏感字段时，使用 `aw plugin config patch <source/plugin> --value-stdin [--platform <target>] [--context user|project] [--apply] [--yes] --json`，从 stdin 传入单个 UTF-8 JSON 对象 `{ "set": { ... }, "unset": [...] }`（`set` 与 `unset` 键集合严格互斥，拒绝未知顶层键）；命令在单次 `AW_HOME` 写锁内原子保存并执行至多一次 `--apply`，若触发删输出或共享影响且未传 `--yes` 则在保存前返回 `blocked`（退出码 `3`）。
 - **运行时读取已应用快照（绝不直读全局 Config Store）**：
-  - 仅保存配置（`set`/`unset`/`reset`）不改变已安装产物，必须 `apply` 后生效。
+  - 仅保存配置（`set`/`patch`/`unset`/`reset`）不改变已安装产物，必须 `apply` 后生效。
   - **动态 Skill** 读取非敏感配置：前提是目标平台支持 `skill.runtime-config`（renderer 须核对 `context.platformCapabilities.features["skill.runtime-config"]?.status === "supported"` 且 `values` 含 `aw.installed-runtime-config.v2`，不能只做对象真值判断；完整定义见 `aw dev plugin capabilities --surface platform-capabilities --json`）。满足前提时，在 Renderer 输出组件上声明 `runtimeConfig.keys`（非空、无重复、属于 `artifacts.configKeys` 非敏感闭包）并显式声明 `aw.installed-runtime-config.v2`；AW 向该 Skill 目录注入 `.aw-runtime-config.json` 与 `scripts/aw-runtime-config.mjs`，脚本相对自身导入并 `await readRuntimeConfig({ from: import.meta.url, keys })`，返回 `{ installedIdentity, effectiveValues, resourceRoot }`（静态 Skill 不支持 `runtimeConfig`）。
   - **托管命令**读取非敏感配置：使用 `command.runtimeConfig`（`common` 或 `platform` 快照，见 `aw dev guide managed-commands --json`）。
 - 修改配置声明后运行 `aw dev plugin requirements plugins/demo --json` 与 `aw dev plugin validate plugins/demo --json`，确认自动派生能力与 schema 完整一致。
