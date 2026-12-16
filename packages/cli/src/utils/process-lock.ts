@@ -189,6 +189,12 @@ interface RecognizedOwnerEntry {
   ownerPath: string;
 }
 
+function assertRegularLockDirectoryStat(lockStat: fs.Stats, lockPath: string): void {
+  if (lockStat.isSymbolicLink() || !lockStat.isDirectory()) {
+    throw new Error(`Process lock path is not a regular directory: ${lockPath}`);
+  }
+}
+
 async function tryRecoverLock(options: {
   lockPath: string;
   graceMs: number;
@@ -206,9 +212,7 @@ async function tryRecoverLock(options: {
     }
   }
   const lockStat = await options.fileSystem.lstat(options.lockPath);
-  if (lockStat.isSymbolicLink() || !lockStat.isDirectory()) {
-    throw new Error(`Process lock path is not a regular directory: ${options.lockPath}`);
-  }
+  assertRegularLockDirectoryStat(lockStat, options.lockPath);
   const entries = await options.fileSystem.readdir(options.lockPath);
   if (entries.length === 0) {
     // Live acquirers only publish non-empty directories via atomic rename, so an empty
@@ -369,6 +373,21 @@ export async function acquireProcessLock(options: {
       if (!isMissing(error)) throw error;
     }
   };
+  const assertLockPathNotNonDirectory = async (): Promise<void> => {
+    let lockStat: fs.Stats;
+    try {
+      lockStat = await fileSystem.lstat(lockPath);
+    } catch (error) {
+      if (isMissing(error)) {
+        throwIfAborted();
+        return;
+      }
+      throwIfAborted();
+      throw error;
+    }
+    throwIfAborted();
+    assertRegularLockDirectoryStat(lockStat, lockPath);
+  };
 
   throwIfAborted();
   await throwIfPersistentlyFaulted();
@@ -462,6 +481,9 @@ export async function acquireProcessLock(options: {
 
     let renameError: unknown = null;
     if (tryPublishFirst) {
+      // Windows MoveFileExW(..., MOVEFILE_REPLACE_EXISTING) lets a directory rename
+      // overwrite an existing regular file; fail closed before staging and before rename.
+      await assertLockPathNotNonDirectory();
       let stageDirCreated = false;
       let published = false;
       try {
@@ -470,6 +492,7 @@ export async function acquireProcessLock(options: {
         await fileSystem.writeFile(stageOwnerPath, ownerContents, { flag: 'wx' });
         await options.testHooks?.afterStagePrepared?.(stageDir);
         throwIfAborted();
+        await assertLockPathNotNonDirectory();
         await throwIfPersistentlyFaulted();
         throwIfAborted();
         try {

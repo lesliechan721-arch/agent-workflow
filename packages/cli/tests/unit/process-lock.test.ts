@@ -89,14 +89,19 @@ describe('process lock lease', () => {
   it('retries when the observed owner releases before recovery lstat', async () => {
     const target = lockPath('release-before-lstat');
     const owner = await acquireProcessLock({ lockPath: target });
+    let renameAttempted = false;
     let intercepted = false;
     const contender = await acquireProcessLock({
       lockPath: target,
       pollMs: 1,
       timeoutMs: 100,
       fileSystem: realFileSystem({
+        async rename(sourcePath, targetPath) {
+          if (targetPath === target) renameAttempted = true;
+          return fs.rename(sourcePath, targetPath);
+        },
         async lstat(targetPath) {
-          if (!intercepted && targetPath === target) {
+          if (renameAttempted && !intercepted && targetPath === target) {
             intercepted = true;
             await owner.release();
             const error = new Error('lock disappeared after contended rename') as NodeJS.ErrnoException;
@@ -108,6 +113,7 @@ describe('process lock lease', () => {
       }),
     });
 
+    expect(renameAttempted).toBe(true);
     expect(intercepted).toBe(true);
     expect(contender.owner.token).not.toBe(owner.owner.token);
     await contender.release();
@@ -376,8 +382,107 @@ describe('process lock lease', () => {
     await fs.writeFile(fileTarget, 'not a lock directory\n');
     await expect(acquireProcessLock({ lockPath: fileTarget, pollMs: 1 }))
       .rejects.toThrow('Process lock path is not a regular directory');
+    await expect(fs.readFile(fileTarget, 'utf8')).resolves.toBe('not a lock directory\n');
     expect((await fs.readdir(path.dirname(fileTarget))).some(
       (entry) => entry.startsWith(`${path.basename(fileTarget)}.stage-`),
+    )).toBe(false);
+
+    const windowsReplaceFileFs = realFileSystem({
+      async rename(sourcePath, targetPath) {
+        const src = await fs.lstat(sourcePath).catch(() => null);
+        const dst = await fs.lstat(targetPath).catch(() => null);
+        if (src?.isDirectory() && dst && (dst.isSymbolicLink() || !dst.isDirectory())) {
+          await fs.unlink(targetPath);
+        }
+        return fs.rename(sourcePath, targetPath);
+      },
+    });
+    await expect(acquireProcessLock({
+      lockPath: fileTarget,
+      pollMs: 1,
+      fileSystem: windowsReplaceFileFs,
+    })).rejects.toThrow('Process lock path is not a regular directory');
+    await expect(fs.readFile(fileTarget, 'utf8')).resolves.toBe('not a lock directory\n');
+    expect((await fs.readdir(path.dirname(fileTarget))).some(
+      (entry) => entry.startsWith(`${path.basename(fileTarget)}.stage-`),
+    )).toBe(false);
+
+    const midStageFileTarget = lockPath('mid-stage-regular-file-lock');
+    await expect(acquireProcessLock({
+      lockPath: midStageFileTarget,
+      pollMs: 1,
+      fileSystem: windowsReplaceFileFs,
+      testHooks: {
+        async afterStagePrepared() {
+          await fs.writeFile(midStageFileTarget, 'appeared during staging\n');
+        },
+      },
+    })).rejects.toThrow('Process lock path is not a regular directory');
+    await expect(fs.readFile(midStageFileTarget, 'utf8')).resolves.toBe('appeared during staging\n');
+    expect((await fs.readdir(path.dirname(midStageFileTarget))).some(
+      (entry) => entry.startsWith(`${path.basename(midStageFileTarget)}.stage-`),
+    )).toBe(false);
+
+    const outsideDir = lockPath('symlink-lock-outside');
+    const symlinkLockTarget = lockPath('symlink-lock-path');
+    await fs.ensureDir(outsideDir);
+    await fs.symlink(outsideDir, symlinkLockTarget, process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(acquireProcessLock({
+      lockPath: symlinkLockTarget,
+      pollMs: 1,
+      fileSystem: windowsReplaceFileFs,
+    })).rejects.toThrow('Process lock path is not a regular directory');
+    expect(await fs.realpath(symlinkLockTarget)).toBe(await fs.realpath(outsideDir));
+    expect(await fs.readdir(outsideDir)).toEqual([]);
+    expect((await fs.readdir(path.dirname(symlinkLockTarget))).some(
+      (entry) => entry.startsWith(`${path.basename(symlinkLockTarget)}.stage-`),
+    )).toBe(false);
+
+    const abortedNonDirTarget = lockPath('aborted-non-dir-lock');
+    await fs.writeFile(abortedNonDirTarget, 'foreign\n');
+    const abortController = new AbortController();
+    const abortReason = new Error('cancelled during pre-check');
+    await expect(acquireProcessLock({
+      lockPath: abortedNonDirTarget,
+      signal: abortController.signal,
+      fileSystem: realFileSystem({
+        async lstat(targetPath) {
+          const stat = await fs.lstat(targetPath);
+          if (targetPath === abortedNonDirTarget) abortController.abort(abortReason);
+          return stat;
+        },
+      }),
+    })).rejects.toBe(abortReason);
+    await expect(fs.readFile(abortedNonDirTarget, 'utf8')).resolves.toBe('foreign\n');
+
+    const faultDuringPrecheckTarget = lockPath('fault-during-precheck');
+    const faultDuringPrecheckMarker = `${faultDuringPrecheckTarget}.fault`;
+    let stagedBeforeFault = false;
+    let renameCalledAfterFault = false;
+    await expect(acquireProcessLock({
+      lockPath: faultDuringPrecheckTarget,
+      persistentFaultPath: faultDuringPrecheckMarker,
+      testHooks: {
+        async afterStagePrepared() {
+          stagedBeforeFault = true;
+        },
+      },
+      fileSystem: realFileSystem({
+        async lstat(targetPath) {
+          if (stagedBeforeFault && targetPath === faultDuringPrecheckTarget) {
+            await fs.writeFile(faultDuringPrecheckMarker, 'fault\n');
+          }
+          return fs.lstat(targetPath);
+        },
+        async rename(sourcePath, targetPath) {
+          renameCalledAfterFault = true;
+          return fs.rename(sourcePath, targetPath);
+        },
+      }),
+    })).rejects.toThrow('Process lock has a persistent fault marker');
+    expect(renameCalledAfterFault).toBe(false);
+    expect((await fs.readdir(path.dirname(faultDuringPrecheckTarget))).some(
+      (entry) => entry.startsWith(`${path.basename(faultDuringPrecheckTarget)}.stage-`),
     )).toBe(false);
 
     const foreignTarget = lockPath('foreign-entry-lock');
@@ -493,6 +598,7 @@ describe('process lock lease', () => {
 
     const cSawOldStat = deferred();
     const cMayReaddir = deferred();
+    let cRenameAttempted = false;
     let cPausedLstat = false;
 
     const bObservedOld = deferred();
@@ -506,9 +612,13 @@ describe('process lock lease', () => {
       malformedOwnerGraceMs: 1,
       processStartIdentityReader: identityReader,
       fileSystem: realFileSystem({
+        async rename(sourcePath, targetPath) {
+          if (targetPath === target) cRenameAttempted = true;
+          return fs.rename(sourcePath, targetPath);
+        },
         async lstat(targetPath) {
           const stat = await fs.lstat(targetPath);
-          if (!cPausedLstat && targetPath === target) {
+          if (cRenameAttempted && !cPausedLstat && targetPath === target) {
             cPausedLstat = true;
             cSawOldStat.resolve();
             await cMayReaddir.promise;

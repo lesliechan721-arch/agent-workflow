@@ -1279,21 +1279,59 @@ test('backlog: a live writer blocks competing commits but not previews or reads'
 
 test('backlog: a file or symlink at the lock path fails immediately and stays intact', async (t) => {
   const { file, cli } = await seededBacklog(t, '## Active\n');
-  const lock = path.join(path.dirname(file), '.backlog.lock');
+  const dir = path.dirname(file);
+  const lock = path.join(dir, '.backlog.lock');
   const outside = await backlogFixture(t);
-  function rejectLock() {
+  const windowsReplaceFile = `
+    import fs from 'node:fs';
+    const { renameSync, lstatSync, unlinkSync } = fs;
+    fs.renameSync = (from, to) => {
+      const src = lstatSync(from, { throwIfNoEntry: false });
+      const dst = lstatSync(to, { throwIfNoEntry: false });
+      if (src?.isDirectory() && dst && (dst.isSymbolicLink() || !dst.isDirectory())) unlinkSync(to);
+      return renameSync(from, to);
+    };`;
+  const midStageForeignFile = `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    const lock = ${JSON.stringify(lock)};
+    const { writeFileSync, renameSync, lstatSync, unlinkSync } = fs;
+    fs.writeFileSync = (...args) => {
+      const result = writeFileSync(...args);
+      if (typeof args[0] === 'string' && path.basename(args[0]).startsWith('owner-')) {
+        writeFileSync(lock, 'foreign');
+      }
+      return result;
+    };
+    fs.renameSync = (from, to) => {
+      const src = lstatSync(from, { throwIfNoEntry: false });
+      const dst = lstatSync(to, { throwIfNoEntry: false });
+      if (src?.isDirectory() && dst && (dst.isSymbolicLink() || !dst.isDirectory())) unlinkSync(to);
+      return renameSync(from, to);
+    };`;
+  function rejectLock(hook = '') {
     const start = performance.now();
-    assert.equal(cli(addArgs, 1).error, 'Expected a regular backlog lock directory');
+    const nodeArgs = hook ? ['--import', 'data:text/javascript,' + encodeURIComponent(hook)] : [];
+    assert.equal(cli(addArgs, 1, nodeArgs).error, 'Expected a regular backlog lock directory');
     assert.ok(performance.now() - start < 3000);
   }
   await writeFile(lock, 'foreign');
   rejectLock();
   assert.equal(await readFile(lock, 'utf8'), 'foreign');
+  rejectLock(windowsReplaceFile);
+  assert.equal(await readFile(lock, 'utf8'), 'foreign');
+  assert.deepEqual((await readdir(dir)).sort(), ['.backlog.lock', 'backlog.md']);
+  await rm(lock);
+  rejectLock(midStageForeignFile);
+  assert.equal(await readFile(lock, 'utf8'), 'foreign');
+  assert.deepEqual((await readdir(dir)).sort(), ['.backlog.lock', 'backlog.md']);
   await rm(lock);
   await symlink(outside.directory, lock, process.platform === 'win32' ? 'junction' : 'dir');
   rejectLock();
+  rejectLock(windowsReplaceFile);
   assert.equal(await realpath(lock), outside.directory);
   assert.deepEqual(await readdir(outside.directory), []);
+  assert.deepEqual((await readdir(dir)).sort(), ['.backlog.lock', 'backlog.md']);
   assert.equal(await readFile(file, 'utf8'), '## Active\n');
 });
 

@@ -396,10 +396,17 @@ function removeEmptyLock(lockDir) {
   }
 }
 
-function tryRecoverLock(lockDir) {
+function inspectLockPath(lockDir) {
   const lockStat = fs.lstatSync(lockDir, { throwIfNoEntry: false });
+  if (lockStat && (lockStat.isSymbolicLink() || !lockStat.isDirectory())) {
+    throw new Error('Expected a regular backlog lock directory');
+  }
+  return lockStat;
+}
+
+function tryRecoverLock(lockDir) {
+  const lockStat = inspectLockPath(lockDir);
   if (!lockStat) return 'missing';
-  if (lockStat.isSymbolicLink() || !lockStat.isDirectory()) throw new Error('Expected a regular backlog lock directory');
 
   let entries;
   try {
@@ -463,10 +470,14 @@ function acquireLock(lockDir) {
   for (;;) {
     let renameError;
     if (tryPublish) {
+      // Windows MoveFileExW(..., MOVEFILE_REPLACE_EXISTING) lets a directory rename
+      // overwrite an existing regular file; fail closed before staging and before rename.
+      inspectLockPath(lockDir);
       let published = false;
       fs.mkdirSync(stageDir, { mode: 0o700 });
       try {
         fs.writeFileSync(stageOwner, payload, { flag: 'wx', mode: 0o600 });
+        inspectLockPath(lockDir);
         try {
           fs.renameSync(stageDir, lockDir);
           published = true;
