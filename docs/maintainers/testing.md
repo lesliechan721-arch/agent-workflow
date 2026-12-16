@@ -182,7 +182,7 @@ Skill 和 prompt 的确定性测试只保留结构、模板、平台元数据、
 
 Pack smoke 通过 release snapshot 复用匹配的前置构建，同一文件内共享三产品 tarball；它不主动污染 `dist` 来强制重建。陈旧产物清理由 build cache unit 通过真实构建启动 helper 和隔离输出验证。外部安装继续在新 prefix 中真实执行 npm install；CI 只缓存下载数据，并保留 npm timing 和缓存命中诊断。
 
-`pnpm build:dev` 只用于本地开发。它按 `process-runtime`、`plugin-core`、`agent-skill-eval`、`cli-typescript` 和 `plugin-bundle` 五个目标分别计算生产输入与输出 identity；test、Vitest config、docs、change metadata、Eval 和 report 不进入 key。每个 TypeScript 目标使用独立 `tsBuildInfoFile`。输入文件删除、输出损坏、cache metadata 或 `tsbuildinfo` 损坏时，只 clean 并重建该目标。`agent-skill-eval` 与 `cli-typescript` 分别绑定上游 `process-runtime` 与 `plugin-core` 输出 identity，`plugin-bundle` 使用独立 key 和输出验证。
+`pnpm build:dev` 只用于本地开发。它按 `process-runtime`、`plugin-core`、`agent-skill-eval`、`cli-typescript`、`web-ui` 和 `plugin-bundle` 六个目标分别计算生产输入与输出 identity；test、Vitest config、docs、change metadata、Eval 和 report 不进入 key。每个 TypeScript 目标使用独立 `tsBuildInfoFile`。输入文件删除、输出损坏、cache metadata 或 `tsbuildinfo` 损坏时，只 clean 并重建该目标。`agent-skill-eval` 与 `cli-typescript` 分别绑定上游 `process-runtime` 与 `plugin-core` 输出 identity，`plugin-bundle` 使用独立 key 和输出验证。
 
 Release unit/integration 覆盖 schema 2 CLI target 更新的五包同步、Catalog exact version mutation、local prepared artifacts、CLI attempted marker、Catalog publication journal、启用轴的 `两个 Windows 平台包 → Core → Eval → CLI → CLI 完成 tag → Catalog` 顺序，以及 Catalog-only 只读 npm 取得工具、不发布 npm 包或创建 CLI tag 的边界。fixture 使用注入的本地 remote 或 registry 命令，不访问真实 official remote 或 npm registry。
 

@@ -62,23 +62,37 @@ export async function runPublicPluginList(options: PublicPluginQueryOptions, inp
     const catalog = options.locale
       ? await scope.resolveManifestOnly()
       : (await resolvePartialCatalogOperationContext({ env, debugLogger: context.debugLogger })).catalog;
-    const valid = catalog.sources.filter((source) => source.resolution);
-    const diagnostics = catalog.sources.filter((source) => source.error).map((source) => publicDiagnostic('sourceActiveUnavailable', { sourceId: source.sourceId }));
+    const sources: string[] = [];
+    const diagnostics = [];
     const warnings = [];
     const items = [];
-    for (const source of valid) {
-      for (const entry of source.resolution!.manifest.entries) {
-        const original = item(source.sourceId, entry);
-        if (!options.locale) { items.push(original); continue; }
-        const plugin = await CatalogPreparationReadScope.readConfigPluginManifest(scope, source.resolution!, entry.name);
-        const { display, i18n, warnings: notices } = await readPluginLocale(plugin, options.locale);
-        warnings.push(...notices);
-        items.push({ ...original, ...display, i18n });
+    for (const { sourceId, resolution } of catalog.sources) {
+      if (!resolution) {
+        diagnostics.push(publicDiagnostic('sourceActiveUnavailable', { sourceId }));
+        continue;
       }
+      // Manifest-only resolution defers plugin validation. Publish each source as a whole.
+      const sourceItems = [];
+      const sourceWarnings = [];
+      try {
+        for (const entry of resolution.manifest.entries) {
+          const original = item(sourceId, entry);
+          if (!options.locale) { sourceItems.push(original); continue; }
+          const plugin = await CatalogPreparationReadScope.readConfigPluginManifest(scope, resolution, entry.name);
+          const { display, i18n, warnings: notices } = await readPluginLocale(plugin, options.locale);
+          sourceWarnings.push(...notices);
+          sourceItems.push({ ...original, ...display, i18n });
+        }
+      } catch {
+        diagnostics.push(publicDiagnostic('sourceActiveUnavailable', { sourceId }));
+        continue;
+      }
+      sources.push(sourceId);
+      items.push(...sourceItems);
+      warnings.push(...sourceWarnings);
     }
-    return commandResult(command, { requested: false, items,
-      coverage: { sources: valid.map((source) => source.sourceId), complete: diagnostics.length === 0 } },
-    { status: diagnostics.length ? valid.length ? 'partial' : 'blocked' : 'success', diagnostics: [...diagnostics, ...warnings] });
+    return commandResult(command, { requested: false, items, coverage: { sources, complete: diagnostics.length === 0 } },
+      { status: diagnostics.length ? sources.length ? 'partial' : 'blocked' : 'success', diagnostics: [...diagnostics, ...warnings] });
   } catch { return queryFailure(command, options.requested ? 'projectRootUnavailable' : 'catalogReadFailed'); }
 }
 

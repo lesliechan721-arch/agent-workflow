@@ -6152,11 +6152,13 @@ async function runWebConsole(ctx) {
     const fullArgs = session ? ['--session', session, ...args] : args;
     const child = spawn('agent-browser', fullArgs, { stdio: ['pipe', 'pipe', 'pipe'], timeout });
     let stdout = '';
-    let stderr = '';
     child.stdout.setEncoding('utf8').on('data', (c) => { stdout += c; });
-    child.stderr.setEncoding('utf8').on('data', (c) => { stderr += c; });
+    child.stderr.resume();
     child.on('error', reject);
-    child.on('close', (code) => resolve({ code, stdout, stderr }));
+    child.on('close', (code) => {
+      if (code !== 0) reject(new AssertionFailure(`U07 agent-browser ${args[0]} exited ${code}`));
+      else resolve(stdout);
+    });
     child.stdin.on('error', () => {});
     if (stdin !== undefined) child.stdin.end(stdin);
     else child.stdin.end();
@@ -6457,39 +6459,37 @@ async function runWebConsole(ctx) {
         browserE2E = { status: 'verified-unreachable', reason: 'agent-browser not found on PATH' };
       } else {
         abSession = `aw-verify-ui-${ctx.runId}`;
-        const openRes = await runAbAsync(abSession, ['open', uiSession.url.href]);
-        if (openRes.code !== 0) {
-          throw new AssertionFailure('U07a agent-browser failed to open aw ui URL', openRes);
-        }
+        await runAbAsync(abSession, ['open', uiSession.url.href]);
         await runAbAsync(abSession, ['wait', '--load', 'networkidle']);
         const evalRes = await runAbAsync(abSession, ['eval', '--stdin'], {
           stdin: `JSON.stringify({
-            hash: location.hash,
+            hash: location.hash ? '[present]' : '',
             hasStoredToken: Boolean(sessionStorage.getItem('aw.ui.sessionToken')),
             lang: document.documentElement.lang,
             title: document.title,
             overflowX: document.documentElement.scrollWidth > window.innerWidth,
           })`,
         });
-        const uiCheck = evalRes.code === 0 ? JSON.parse(JSON.parse(evalRes.stdout.trim())) : null;
-        if (!uiCheck || uiCheck.hash !== '' || uiCheck.overflowX !== false) {
-          throw new AssertionFailure('U07b headless Chromium check failed (hash/overflow)', { evalRes, uiCheck });
-        }
-        const errRes = await runAbAsync(abSession, ['errors', '--json']);
-        const errParsed = errRes.code === 0 ? JSON.parse(errRes.stdout) : null;
-        const pageErrors = Array.isArray(errParsed) ? errParsed : (errParsed?.data?.errors ?? errParsed?.errors ?? []);
-        if (pageErrors.length > 0) {
-          throw new AssertionFailure('U07c headless Chromium reported page errors', pageErrors);
+        const uiCheck = JSON.parse(JSON.parse(evalRes));
+        if (uiCheck?.hash !== '' || uiCheck.hasStoredToken !== true || uiCheck.overflowX !== false) {
+          throw new AssertionFailure('U07b headless Chromium check failed (hash/storage/overflow)', uiCheck);
         }
         await runAbAsync(abSession, ['set', 'viewport', '960', '760']);
         const narrowEval = await runAbAsync(abSession, ['eval', '--stdin'], {
           stdin: 'JSON.stringify({ overflowX: document.documentElement.scrollWidth > window.innerWidth })',
         });
-        const narrowCheck = narrowEval.code === 0 ? JSON.parse(JSON.parse(narrowEval.stdout.trim())) : null;
+        const narrowCheck = JSON.parse(JSON.parse(narrowEval));
         if (!narrowCheck || narrowCheck.overflowX !== false) {
           throw new AssertionFailure('U07d headless Chromium 960x760 viewport reported horizontal overflow', narrowCheck);
         }
-        browserE2E = { status: 'pass', viewports: ['default', '960x760'], pageErrors: 0, uiCheck };
+        const errParsed = JSON.parse(await runAbAsync(abSession, ['errors', '--json']));
+        const pageErrors = Array.isArray(errParsed) ? errParsed : (errParsed?.data?.errors ?? errParsed?.errors);
+        if (!Array.isArray(pageErrors) || pageErrors.length !== 0) {
+          throw new AssertionFailure('U07c expected an empty Chromium page error list', errParsed);
+        }
+        await runAbAsync(abSession, ['close'], { timeout: 10_000 });
+        abSession = null;
+        browserE2E = { status: 'pass', viewports: ['default', '960x760'], pageErrors: pageErrors.length, uiCheck };
         steps.push({ id: 'U07-headless-chromium-e2e', status: 'pass' });
       }
     }

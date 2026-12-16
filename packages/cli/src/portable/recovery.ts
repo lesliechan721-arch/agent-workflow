@@ -49,6 +49,7 @@ export interface PortableRecoveryOptions {
   catalogOperationContext?: CatalogOperationContext;
   catalogContextMode?: 'pinned' | 'current';
   dryRun?: boolean;
+  scriptTimeoutMs?: number;
   cleanup?: PortableCleanupOptions;
 }
 export interface PortableTarget {

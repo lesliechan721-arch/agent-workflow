@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expect, it, vi } from 'vitest';
 
 import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
+import * as paths from '../../src/utils/paths.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { createCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { createTtyRuntimeStreams, runCliEntry, type RunCliEntryOptions } from '../helpers/cli-entry.js';
@@ -108,6 +109,41 @@ it('rechecks exact roots without merging a retired nested project into its paren
     expect((await api(project, 'DELETE')).status).toBe(200);
     expect((await bootstrap()).projects).toEqual([]);
     expect(await fs.readFile(file, 'utf8')).toBe('ui-hidden-file-value');
+  } finally { await stop(); }
+});
+
+it.skipIf(process.platform === 'win32')('serves static assets through a linked package root and rejects links outside web', async () => {
+  const pkg = path.resolve('real-package');
+  const link = path.resolve('linked-package');
+  const web = path.join(pkg, 'dist/web');
+  await fs.mkdir(path.join(web, 'assets'), { recursive: true });
+  await fs.writeFile(path.join(pkg, 'package.json'), JSON.stringify({ name: '@lesliechan721/aw', version: '1.0.0' }));
+  await fs.writeFile(path.join(web, 'index.html'), '<title>linked</title>');
+  await fs.writeFile(path.join(web, 'assets/main.js'), 'void 0');
+  await fs.writeFile(path.join(pkg, 'outside.js'), 'outside');
+  await fs.symlink(path.join(pkg, 'outside.js'), path.join(web, 'assets/outside.js'));
+  await fs.symlink(pkg, link, 'dir');
+  const root = vi.spyOn(paths, 'resolveCliPackageRoot').mockReturnValue(link);
+  try {
+    const { api, stop } = await launch(['--no-open']);
+    try {
+      expect(await api('/')).toMatchObject({ status: 200, text: '<title>linked</title>' });
+      expect(await api('/assets/main.js')).toMatchObject({ status: 200, text: 'void 0' });
+      expect(await api('/assets/outside.js')).toMatchObject({ status: 404 });
+    } finally { await stop(); }
+  } finally { root.mockRestore(); }
+});
+
+it.skipIf(process.platform === 'win32')('keeps early CLI diagnostics when a large patch is still in the stdin pipe', async () => {
+  const { api, stop } = await launch(['--no-open']);
+  try {
+    for (const mode of ['tiny', 'x'.repeat(512 * 1024)]) {
+      const response = await api('/api/plugins/team/demo/config', 'POST', { set: { mode }, scriptTimeoutMs: 1 });
+      expect(response.status).toBe(200);
+      expect(JSON.parse(response.text)).toMatchObject({ exitCode: 2, result: {
+        command: 'plugin.config.patch', status: 'failed', diagnostics: [{ code: 'invalidArguments' }],
+      } });
+    }
   } finally { await stop(); }
 });
 
