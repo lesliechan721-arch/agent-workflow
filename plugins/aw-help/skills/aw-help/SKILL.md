@@ -60,7 +60,7 @@ aw plugin config set <source/plugin> <field> --value-json '<json>' --json
 aw plugin config apply <source/plugin> --json
 ```
 
-按需为配置读取与写入追加 `--platform <target>`（平台专属字段或平台覆盖必填），`plugin list`、`plugin show` 与 `plugin config schema` 可追加 `--locale <tag>` 获取插件多语言展示文案（`config schema` 同步投影 `presentation`）；`set` 支持改用 `--preset <id>`（声明预设）或 `--value-stdin`（敏感字段必填），需批量原子更新/取消多个字段（含敏感字段）时改用 `aw plugin config patch <source/plugin> --value-stdin --json`（stdin 传 `{ "set": {...}, "unset": [...] }`），建议查询按需追加 `--dep key=value`。
+按需为配置读取与写入追加 `--platform <target>`（平台专属字段或平台覆盖必填），`plugin list`、`plugin show` 与 `plugin config schema` 可追加 `--locale <tag>` 获取插件多语言展示文案（`config schema` 同步投影 `presentation`）；`set` 支持改用 `--preset <id>`（声明预设）或 `--value-stdin`（敏感字段必填），建议查询按需追加 `--dep key=value`。
 
 ## 边界与交付
 

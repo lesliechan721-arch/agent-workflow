@@ -393,6 +393,7 @@ export async function materializePortableSkillsToDirectory(options: {
   catalogOperationContext?: CatalogOperationContext;
   catalogContextMode?: 'pinned' | 'current';
   dryRun?: boolean;
+  scriptTimeoutMs?: number;
   preparedResults?: PreparedArtifactRenderResults;
   onScriptExecuted?: () => void;
   localCommandRecords?: import('./materializer.js').LocalCommandRecords;

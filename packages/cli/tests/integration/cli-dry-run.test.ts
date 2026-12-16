@@ -140,6 +140,33 @@ it('shows planned standalone command routes without publishing the package', asy
   expect(await fs.pathExists(path.join(env.AW_HOME!, 'commands', 'packages', result.data.commandResults[0].packageId))).toBe(false);
 });
 
+it('limits the generic skill renderer during preview without activating the candidate', async () => {
+  const { env, cwd, source, run } = await fixture();
+  const plan = { version: 3, components: [{ id: 'demo', kind: 'skill', name: 'demo', content: { files: {
+    'SKILL.md': { text: '---\nname: demo\ndescription: Demo skill\n---\nUse demo.\n' },
+    'README.md': { text: 'Use demo.\n' },
+  } } }], omitted: [], unmet: [] };
+  await fs.outputFile(path.join(source, 'plugins/demo/render.mjs'), `
+    import fs from 'node:fs';
+    const context = JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT, 'utf8'));
+    const plan = ${JSON.stringify(plan)};
+    if (context.allowedOutputKinds.includes('skill')) await new Promise(resolve => setTimeout(resolve, 2500));
+    else plan.components = [];
+    console.log(JSON.stringify(plan));
+  `);
+  await createCatalogSnapshotFixture(source, 'demo', [], 'slow', manifest => {
+    manifest.platforms = ['generic'];
+    manifest.artifacts = { configKeys: [] };
+    manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
+  });
+  await setTargets({ env, cwd, scope: 'user' }, ['generic']);
+  const args = ['plugin', 'install', 'team/demo', '--scope', 'user', '--dry-run', '--script-timeout'];
+  const ready = await run([...args, '10000']);
+  expect(ready, JSON.stringify(ready)).toMatchObject({ exitCode: 0, data: { nodeResults: [{ target: 'generic' }] } });
+  expect(await run([...args, '1000'])).toMatchObject({ exitCode: 3, status: 'blocked', data: { dryRun: true } });
+  expect((await readCatalogGenerationState(env)).sources.team).toBeUndefined();
+});
+
 it('limits the standalone route renderer during preview using the requested script timeout', async () => {
   const { run, source, env } = await fixture();
   const root = path.join(source, 'plugins/demo');

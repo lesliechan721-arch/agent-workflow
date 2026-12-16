@@ -27,20 +27,19 @@ function authenticate(req: IncomingMessage, port: number, expected: Buffer): num
   return actual.length === expected.length && timingSafeEqual(actual, expected) ? 200 : 401;
 }
 
-const webRoot = path.join(resolveCliPackageRoot(), 'dist', 'web');
 const mime = new Map([
   ['.html', 'text/html; charset=utf-8'], ['.js', 'text/javascript; charset=utf-8'],
   ['.css', 'text/css; charset=utf-8'], ['.svg', 'image/svg+xml'], ['.png', 'image/png'],
   ['.ico', 'image/x-icon'], ['.woff2', 'font/woff2'],
 ]);
 
-async function serveStatic(res: ServerResponse, pathname: string): Promise<void> {
+async function serveStatic(res: ServerResponse, pathname: string, realWebRoot: string | null): Promise<void> {
   res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
   const name = pathname === '/' ? 'index.html' : pathname.slice(1);
   const type = mime.get(path.extname(name));
   if (type && /^[\w./-]+$/u.test(name)) {
-    const file = await realpath(path.join(webRoot, name)).catch(() => null);
-    if (file && isPathInside(webRoot, file)) {
+    const file = realWebRoot && await realpath(path.join(realWebRoot, name)).catch(() => null);
+    if (realWebRoot && file && isPathInside(realWebRoot, file)) {
       const bytes = await readFile(file);
       res.writeHead(200, { 'Content-Type': type });
       res.end(bytes);
@@ -58,6 +57,7 @@ async function serveStatic(res: ServerResponse, pathname: string): Promise<void>
 export async function startUiServer(options: {
   cwd: string; port: number; env: NodeJS.ProcessEnv; version: string; runner?: AwCliRunner;
 }) {
+  const realWebRoot = await realpath(path.join(resolveCliPackageRoot(), 'dist', 'web')).catch(() => null);
   const token = randomBytes(32).toString('base64url');
   const expected = Buffer.from('Bearer ' + token);
   let port: number;
@@ -110,7 +110,7 @@ export async function startUiServer(options: {
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url!, 'http://127.0.0.1');
     if (!url.pathname.startsWith('/api/')) {
-      if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(res, url.pathname);
+      if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(res, url.pathname, realWebRoot);
       return json(res, 404, { code: 'notFound' });
     }
     const status = authenticate(req, port, expected);

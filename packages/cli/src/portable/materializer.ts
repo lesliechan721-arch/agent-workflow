@@ -81,6 +81,7 @@ export interface MaterializePortableSkillsOptions {
   env?: NodeJS.ProcessEnv;
   outputRoot?: string;
   signal?: AbortSignal;
+  scriptTimeoutMs?: number;
   inputMode?: 'source' | 'bundle';
   selectedSkills?: readonly string[];
   includeComponentGaps?: boolean;
@@ -119,6 +120,7 @@ export interface MaterializePortableSkillsFromCatalogOptions {
   cliVersion: string;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
+  scriptTimeoutMs?: number;
   configSnapshot?: CatalogSourcesConfigSnapshot;
   catalogOperationContext?: CatalogOperationContext;
   catalogReadScope?: CatalogPreparationReadScope;
@@ -235,6 +237,7 @@ async function materializePluginCandidates(options: {
   cwd: string;
   env: NodeJS.ProcessEnv;
   signal?: AbortSignal;
+  scriptTimeoutMs?: number;
   inputMode: 'source' | 'bundle';
   profileConfig?: PortablePluginProfileConfig;
   selectedSkills?: ReadonlySet<string>;
@@ -519,6 +522,7 @@ export async function materializePortableSkillsFromCatalog(
           env: options.env,
           outputRoot,
           signal: options.signal,
+          scriptTimeoutMs: options.scriptTimeoutMs,
           inputMode: 'bundle',
           includeComponentGaps: options.includeComponentGaps, localCommandRecords: options.localCommandRecords,
           catalogReadScope: options.catalogReadScope,
@@ -627,6 +631,7 @@ export async function materializePortableSkills(
           cwd: options.cwd,
           env,
           signal: options.signal,
+          scriptTimeoutMs: options.scriptTimeoutMs,
           inputMode: 'bundle',
           includeComponentGaps: options.includeComponentGaps,
           catalogReadScope: options.catalogReadScope,

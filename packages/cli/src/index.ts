@@ -289,12 +289,24 @@ async function readUtf8Stdin(stdin: NodeJS.ReadableStream, strict = false): Prom
   return strict ? new TextDecoder('utf-8', { fatal: true }).decode(bytes) : bytes.toString('utf8');
 }
 
+// As in Core's locale reader, compare object member counts after syntax validation.
+// JSON.parse collapses duplicate names, including equivalent Unicode escapes.
+function jsonMemberCount(text: string): number {
+  let count = 0;
+  for (const [token] of text.matchAll(/"(?:[^"\\]|\\.)*"|:/gu)) if (token === ':') count++;
+  return count;
+}
+
 async function readConfigPatch(stdin: NodeJS.ReadableStream): Promise<{
   updates: Record<string, unknown>;
   removeKeys: string[];
 }> {
   let input: unknown;
-  try { input = JSON.parse(await readUtf8Stdin(stdin, true)); }
+  try {
+    const text = await readUtf8Stdin(stdin, true);
+    input = JSON.parse(text);
+    if (jsonMemberCount(text) !== jsonMemberCount(JSON.stringify(input))) throw new Error('Duplicate JSON key.');
+  }
   catch { throw new WriteCommandRequestError('Expected a single UTF-8 JSON patch on stdin.'); }
   const isObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -2259,10 +2271,9 @@ export function buildProgram(
             }
             const updates = await coercePluginConfigUpdates({ schema: fields, updates: requested, cwd: context.cwd })
               .catch((error: unknown): never => {
-                if (patch) throw new WriteCommandRequestError('Invalid configuration patch value.');
                 throw new WriteCommandRequestError(
                   (error instanceof PluginConfigValueValidationError ? error.publicMessage : undefined)
-                    ?? `Invalid value for configuration field "${key}".`,
+                    ?? (patch ? 'Invalid configuration patch value.' : `Invalid value for configuration field "${key}".`),
                 );
               });
             const request = { updates, removeKeys };

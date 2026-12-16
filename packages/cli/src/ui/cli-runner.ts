@@ -59,7 +59,10 @@ export function createAwCliRunner(env: NodeJS.ProcessEnv, force: AbortSignal): A
       let failed = false;
       const failure = () => { failed = true; };
       child.on('error', failure);
-      child.stdin.on('error', failure);
+      child.stdin.on('error', (error: NodeJS.ErrnoException) => {
+        // Argument validation can finish before the CLI reads a large patch.
+        if (error.code !== 'EPIPE' && error.code !== 'ERR_STREAM_DESTROYED') failure();
+      });
       child.stdout.on('error', failure);
       child.stderr.on('error', failure);
       // Always drain both pipes. Even an oversized receipt must not interrupt a write.

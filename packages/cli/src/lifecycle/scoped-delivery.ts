@@ -957,6 +957,7 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
           catalogOperationContext: demand.catalogOperationContext,
           catalogContextMode: options.catalogContextMode,
           dryRun: options.dryRun,
+          scriptTimeoutMs: options.scriptTimeoutMs,
           excludedPluginIds: boundPortableClosure(options, pluginId)?.excludedPluginIds,
           onScriptExecuted: () => { nativeObservationBatch?.invalidateAll(); catalogReadScope.invalidateBundleReads(); }
         }, catalogReadScope, portableGenerations, portableRenderResults);
@@ -994,6 +995,7 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
             catalogOperationContext: demand.catalogOperationContext,
             catalogContextMode: options.catalogContextMode,
             dryRun: options.dryRun,
+            scriptTimeoutMs: options.scriptTimeoutMs,
             excludedPluginIds: boundPortableClosure(options, root.pluginId)?.excludedPluginIds,
           onScriptExecuted: () => { nativeObservationBatch?.invalidateAll(); catalogReadScope.invalidateBundleReads(); }
         }, catalogReadScope, portableGenerations, portableRenderResults);

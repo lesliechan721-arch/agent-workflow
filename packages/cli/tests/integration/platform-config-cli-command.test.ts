@@ -702,6 +702,34 @@ describe('platform configuration CLI', () => {
     } });
   });
 
+  it('rejects duplicate patch members even inside array rows', async () => {
+    const f = await fixture('nested');
+    const patch = (input: string) => f.run(['plugin', 'config', 'patch', 'team/demo', '--value-stdin'], input);
+    for (const input of [
+      '{"set":{"mode":"one"},"set":{"mode":"two"}}',
+      '{"unset":["mode"],"unset":["enabled"]}',
+      '{"set":{"mode":"one","mo\\u0064e":"two"}}',
+      '{"set":{"subagentCommands":[{"key":"one","key":"two"}]}}',
+    ]) {
+      expect((await patch(input)).exitCode).toBe(2);
+      expect(await fs.pathExists(f.file)).toBe(false);
+    }
+  });
+
+  it('reports only declared paths for invalid nested patch values', async () => {
+    const f = await fixture('nested');
+    const patch = (input: string) => f.run(['plugin', 'config', 'patch', 'team/demo', '--value-stdin'], input);
+    const row = { key: 'example', models: [{ id: 'first' }, { id: 'first' }] };
+    const invalid = await patch(JSON.stringify({ set: { subagentCommands: [row] } }));
+    expect(invalid.exitCode).toBe(2);
+    expect(invalid.stdout).toContain('subagentCommands[0].models[1].id');
+    const unknown = await patch('{"set":{"subagentCommands":[{"key":"one","private-user-key":"private-user-value"}]}}');
+    expect(unknown.exitCode).toBe(2);
+    expect(unknown.stdout).toContain('Invalid configuration patch value.');
+    expect(unknown.stdout + unknown.stderr).not.toContain('private-user');
+    expect(await fs.pathExists(f.file)).toBe(false);
+  });
+
   it('rejects invalid stdin patches without leaking values or committing a valid subset', async () => {
     const f = await fixture();
     const args = ['plugin', 'config', 'patch', 'team/demo', '--platform', 'opencode'];
