@@ -442,6 +442,8 @@ export async function preparePluginConfigApply(
     const observed = await readRecoveryStatus({ context, plugins: [...new Set(exactTargets.map((target) => target.pluginId))],
       targets: [...new Set(exactTargets.map((target) => target.agent))], cwd: options.cwd, env: options.env, cliVersion: version,
       signal: options.rebuildRuntime?.signal,
+      catalogOperationContext: options.rebuildRuntime?.catalogOperationContext,
+      catalogContextMode: 'current',
       catalogReadScope: options.rebuildRuntime?.catalogReadScope,
       nativeCliRunner: options.nativeCliRunner ?? options.rebuildRuntime?.nativeCliRunner });
     const key = (target: { pluginId: string; agent: PlatformTarget; scope: Scope }): string =>

@@ -754,6 +754,8 @@ export async function selectConfigMutationApply(options: ApplyPluginConfigOption
   const { readRecoveryStatus } = await import('../lifecycle/world-observer.js');
   const status = await readRecoveryStatus({ ...options, scope, context: scope, plugins: consumers.map((entry) => entry.pluginId ?? entry.manifest.name),
     targets: options.platform ? [options.platform] : options.targets, signal: options.rebuildRuntime?.signal,
+    catalogOperationContext: options.rebuildRuntime?.catalogOperationContext,
+    catalogContextMode: 'current',
     catalogReadScope: options.rebuildRuntime?.catalogReadScope,
     nativeCliRunner: options.nativeCliRunner ?? options.rebuildRuntime?.nativeCliRunner }).catch((error: unknown) => {
     if (recoveryInterruptionCode(error, options.rebuildRuntime?.signal)) throw error;

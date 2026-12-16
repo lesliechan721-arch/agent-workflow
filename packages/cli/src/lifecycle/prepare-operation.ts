@@ -30,7 +30,7 @@ import { LockedPreparedExecution, sealExecutionGraph } from './locked-preparatio
 import { advanceAwHomeMutationEpoch, isActiveAwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
 import { getDefaultNativeCliRunner } from '../utils/native-cli.js';
 import { analyzeCodexSurface } from '../utils/codex-surface-analysis.js';
-import { CatalogPreparationReadScope, selectCatalogOperationContext } from '../utils/catalog-operation-context.js';
+import { CatalogPreparationReadScope, catalogContextRetains, selectCatalogOperationContext } from '../utils/catalog-operation-context.js';
 import { readCatalogGenerationState } from '../utils/catalog-generation-state.js';
 import { readCatalogSourcesConfigSnapshot } from '../utils/catalog-sources.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
@@ -281,15 +281,20 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
       options.signal?.throwIfAborted();
       errors.push(...proposed.errors);
       if (proposed.state && !proposed.errors.length) {
-        requested = proposed.roots;
-        if (proposed.changed) declaration = { scope, value: proposed.state };
         const demand = await readDemand({ ...options, catalogReadScope, preferences: undefined, scope,
+          ...(proposed.catalogOperationContext ? { catalogOperationContext: proposed.catalogOperationContext } : {}),
           intent: proposed.changed ? asObservation(proposed.state) : observedIntent });
-        checkInstallCatalog?.(demand.catalogOperationContext, requested);
-        snapshot = { ...snapshot, [scope]: demand };
-        if (!(options.targets ?? snapshot.preferences?.targets)?.length
-          && requested.some((id) => demand.roots?.find((root) => root.pluginId === id)?.kind !== 'command')) {
-          errors.push(diagnostic('noTargetsEnabled'));
+        if (proposed.catalogOperationContext && !catalogContextRetains(demand.catalogOperationContext, proposed.catalogOperationContext)) {
+          errors.push(diagnostic('operationReviewStale'));
+        } else {
+          requested = proposed.roots;
+          if (proposed.changed) declaration = { scope, value: proposed.state };
+          checkInstallCatalog?.(demand.catalogOperationContext, requested);
+          snapshot = { ...snapshot, [scope]: demand };
+          if (!(options.targets ?? snapshot.preferences?.targets)?.length
+            && requested.some((id) => demand.roots?.find((root) => root.pluginId === id)?.kind !== 'command')) {
+            errors.push(diagnostic('noTargetsEnabled'));
+          }
         }
       } else if (checkInstallCatalog && catalogReadScope
         && proposed.errors.some((error) => ['sourceMissing', 'sourceActiveUnavailable', 'pluginUnavailable', 'sourceIdentityConflict'].includes(error.code))) {
@@ -552,7 +557,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     plannedImpact: { declaration: Boolean(declaration), preferences: false, config: false, outputs: false },
     changes: declaration ? [`保存 ${scope} 插件需求。`] : [], warnings: [], nativeGroups: [],
     portableGroups: [], portableProtectionGroups: [],
-    portableResidues: [], sourceRefreshes: [], sourceRefreshFailures: [], runtime, blockExecution: errors.some((error) => ['commandPluginUserScopeOnly', 'noTargetsEnabled', 'dependencyContractInvalid', 'syncPluginNotDesired', 'pluginIntentRootMissing', 'pluginIntentStateInvalid', 'catalogSnapshotInvalid', 'installTargetSelectionUnsupported', 'invalidExactTargets', 'dependencyStillRequired', 'targetsNotConfigured'].includes(error.code))
+    portableResidues: [], sourceRefreshes: [], sourceRefreshFailures: [], runtime, blockExecution: errors.some((error) => ['commandPluginUserScopeOnly', 'noTargetsEnabled', 'dependencyContractInvalid', 'syncPluginNotDesired', 'pluginIntentRootMissing', 'pluginIntentStateInvalid', 'catalogSnapshotInvalid', 'installTargetSelectionUnsupported', 'invalidExactTargets', 'dependencyStillRequired', 'targetsNotConfigured', 'operationReviewStale'].includes(error.code))
       || !snapshot.preferences || snapshot.user.roots === null || snapshot.project?.roots === null, joint };
   const dispose = context.dispose;
   context.dispose = async () => {

@@ -1,7 +1,7 @@
 import type { PluginMeta, Scope } from '../types.js';
 import { resolveWorkContext, type WorkContext } from '../intent/work-context.js';
 import { createEmptyPreferences, type AgentId, type DeploymentPreferences } from '../intent/deployment-preferences.js';
-import { readDemand, type DemandSnapshot, type ReadDemandOptions } from './demand.js';
+import { ensureDemandCatalogOperationContext, readDemand, type DemandSnapshot, type ReadDemandOptions } from './demand.js';
 import type { RecoveryDiagnostic, RecoveryTarget } from './receipt.js';
 import { isDeliveryCapabilityGap } from '../utils/component-gap.js';
 import type { DeploymentObservation } from '../platforms/contracts.js';
@@ -13,7 +13,7 @@ import {
 } from '../lifecycle/bound-graph.js';
 import { observeIntent } from '../intent/intent-store.js';
 import { readCatalogSourcesConfigSnapshot } from '../utils/catalog-sources.js';
-import { CatalogPreparationReadScope, resolvePartialCatalogOperationContext } from '../utils/catalog-operation-context.js';
+import { CatalogPreparationReadScope } from '../utils/catalog-operation-context.js';
 
 export interface JointDemandSnapshot {
   context: WorkContext;
@@ -143,9 +143,11 @@ export function indexJointDependencies(demand: JointDemandPlan) {
   return { reaches, directProviders, providers };
 }
 
-export async function readJointDemand(options: Omit<ReadDemandOptions, 'scope' | 'preferences'> & {
+export async function readJointDemand(options: Omit<ReadDemandOptions, 'scope' | 'preferences' | 'resolveCatalog'> & {
   scope?: Scope; context?: Scope; preferences?: DeploymentPreferences; expectedProjectRoot?: string;
   resetInvalidPreferences?: boolean;
+  /** Under the write lock bind reviewed source IDs and current roots in one disk read window. */
+  rebindCatalog?: boolean;
 }): Promise<JointDemandSnapshot> {
   const context = await resolveWorkContext(options);
   if (options.expectedProjectRoot && context.projectRoot !== options.expectedProjectRoot) {
@@ -157,18 +159,26 @@ export async function readJointDemand(options: Omit<ReadDemandOptions, 'scope' |
     context.projectRoot ? options.intent ?? observeIntent({ ...options, scope: 'project', cwd: context.projectRoot }) : undefined,
   ]);
   const catalogReadScope = options.catalogReadScope ?? new CatalogPreparationReadScope(options);
+  const roots = [userIntent, projectIntent].flatMap((intent) => intent?.state === 'valid' ? intent.value.roots : []);
   let catalog: ReturnType<NonNullable<ReadDemandOptions['resolveCatalog']>> | undefined;
-  const resolveCatalog = options.resolveCatalog ?? (() => catalog ??= (async () => {
+  const resolveCatalog = () => catalog ??= (async () => {
     const snapshot = await readCatalogSourcesConfigSnapshot(options.env);
     const configured = new Set(snapshot.config.sources.map((source) => source.id));
-    const sourceIds = [...new Set([userIntent, projectIntent].flatMap((intent) => intent?.state === 'valid'
-      ? intent.value.roots.map((root) => root.pluginId.split('/')[0]!) : []))].filter((id) => configured.has(id));
-    const resolved = options.catalogOperationContext ?? await resolvePartialCatalogOperationContext({
-      env: options.env, configSnapshot: snapshot, signal: options.signal, sourceIds,
+    const sourceIds = roots.map((root) => root.pluginId.split('/')[0]!);
+    const reviewed = options.catalogOperationContext;
+    if (options.rebindCatalog && reviewed) sourceIds.push(...reviewed.catalog.sources.map((entry) => entry.sourceId));
+    const resolved = await ensureDemandCatalogOperationContext({
+      base: options.rebindCatalog ? undefined : reviewed,
+      baseMode: options.catalogContextMode,
+      env: options.env, configSnapshot: snapshot, signal: options.signal, sourceIds: sourceIds.filter((id) => configured.has(id)),
     }, catalogReadScope);
-    return { context: resolved, configured };
-  })());
-  const shared = { resolveCatalog, catalogReadScope };
+    // Without roots a rejected base has no replacement to pass to either scope.
+    const context = roots.length || resolved === reviewed || options.rebindCatalog ? resolved : undefined;
+    return { context, configured };
+  })();
+  // As with standalone rebind, control file errors must reach the locked caller.
+  if (options.rebindCatalog && options.catalogOperationContext) await resolveCatalog();
+  const shared = { resolveCatalog: roots.length || options.catalogOperationContext ? resolveCatalog : undefined, catalogReadScope };
   const user = await readDemand({ ...readOptions, ...shared, intent: userIntent, scope: 'user' });
   const project = context.projectRoot ? await readDemand({ ...readOptions, ...shared, intent: projectIntent,
     scope: 'project', cwd: context.projectRoot, preferences: user.preferences }) : undefined;
