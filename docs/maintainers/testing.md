@@ -167,14 +167,14 @@ Skill 和 prompt 的确定性测试只保留结构、模板、平台元数据、
 | Eval 套件/计划 schema、物化消融、驱动回放或评判/重评引擎 | Unit + Integration + Dist contract + Plugin test + Performance（按需） | `packages/agent-skill-eval` unit/dist contract、CLI `dev eval materialize` integration、`pnpm eval:runtime-owner:verify`。涉及 Eval 套件 schema 或公共夹具结构时，用新鲜构建补跑 `pnpm plugin:test:built -- --all --progress summary`（全量内置插件，覆盖 `plugins/aw-development-toolkit/scripts/method-fixtures.test.mjs` 等跨插件消费者）和 `packages/cli/tests/integration/plugin-scaffold.test.ts`，其他改动按受影响插件运行 `pnpm plugin:test <plugin>`。涉及包依赖或模块边界变更时另跑 `pnpm test:perf:gate`。不运行昂贵 model Eval |
 | 第三方作者公开闭环与 tarball dependency closure | Smoke | `pnpm test:smoke:authoring:external`；它不得通过 monorepo cwd、`NODE_PATH` 或 workspace symlink 取得依赖 |
 | Build、bundle、staging、Git publisher 或 tarball | Smoke | 对应 build、plugin-scripts、catalog stage/publish 或 CLI pack smoke |
-| 公开 JSON 或 schema | Unit + Integration | 对应 schema 测试、CLI JSON harness，并同步架构和消费者文档 |
+| 公开 JSON 或 schema | Unit + Integration | 对应 schema 测试、CLI JSON harness，并同步架构和消费者文档；涉及 `packages/plugin-core` 契约类型或 manifest schema 时补跑 `pnpm test:types` |
 | Codex shared native/project activation qualification | 独立 qualification | `pnpm test:qualification:codex-project-native:harness`，并在支持的本机运行 `pnpm qualification:codex-project-native`；Windows 未实跑时必须报告证据缺口 |
 | 无认证 Native 托管资格 | 独立 qualification | build 后运行 `pnpm test:qualification:native-platforms:harness`，有精确 binary 时运行 `pnpm qualification:native-platforms`；`--public-aw` 要求受支持客户端的真实公开生命周期、v2 状态与原生作用域证据，继续使用生产 profile。远端矩阵、边界及报告见 [CI 无认证资格](ci.md#6-无认证-native-客户端资格)。Harness 不能替代真实客户端结果 |
 | 宿主命令权限 | Unit + Integration + 独立资格 | 用公开 AW 入口验证 Review、配置写入、归属和撤回。交互资格在固定客户端的新会话中先观测基线，再核对 `allow`、`ask`、`deny`、启动次数与作用域。保存版本、OS、AW 构建及配置摘要。仅能读取配置或停在登录页时记录实际范围。候选变化后重做受影响的观察。已有证据及其复用边界见[命令权限资格记录](../../scripts/qualification/evidence/README.md#命令权限资格)。 |
 | Codex native 性能与版本合同 | Unit + Integration + 独立 qualification | Codex observation/native CLI 定向 unit、grouped write 与 Git batch integration、`pnpm test:qualification:codex-native-performance:harness`；有精确 binary 时分别运行两个版本的 `pnpm qualification:codex-native-performance`，缺失版本必须报告证据缺口 |
 | User/Project Portable provider 行为 | 独立 qualification + Unit/Integration | 定向恢复测试与 `pnpm test:qualification:project-skills-provider:harness`；支持的本机运行 `pnpm qualification:project-skills-provider`，记录固定版本、OS、scope、Agent、lock、内容和失败证据，其他平台实测待补，不以实测范围建立 OS/架构门禁 |
 
-所有文档或代码改动最后运行 `git diff --check`。
+所有 `packages/*`、`scripts/*` 或 `plugins/*` 代码改动交付前运行 `pnpm check:static`（对齐 `ci.yml` unit 必过门禁）；所有文档或代码改动最后运行 `git diff --check`。
 
 ## Build Reuse
 

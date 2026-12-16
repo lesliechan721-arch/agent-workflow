@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
 import { readNativeTool } from '../../packages/native-runtime/src/reader.mjs';
 
 const DEFAULT_TERMINATION_GRACE_MS = 1_000;
@@ -239,14 +240,54 @@ export function parseWindowsProcessTree(rootPid, rawProcessTable) {
 const MAX_PS_STDERR_CHARS = 512;
 const POSIX_PS_PERMISSION_HINT = 'Process-tree inspection requires permission to query the POSIX process table via ps.';
 
-function appendBoundedStderr(state, chunk) {
-  if (state.truncated) return;
+function createUtf8ChunkDecoder() {
+  const decoder = new StringDecoder('utf8');
+  let flushed = false;
+  return {
+    write(chunk) {
+      if (typeof chunk === 'string') return chunk;
+      return decoder.write(chunk);
+    },
+    end() {
+      if (flushed) return '';
+      flushed = true;
+      return decoder.end();
+    },
+  };
+}
+
+function createStreamCapture(captureOutput, onChunk) {
+  const decoder = createUtf8ChunkDecoder();
+  let output = '';
+  const emit = (text) => {
+    if (!text) return;
+    if (captureOutput) output += text;
+    onChunk?.(text);
+  };
+  return {
+    write(chunk) {
+      emit(decoder.write(chunk));
+    },
+    end() {
+      emit(decoder.end());
+    },
+    get text() {
+      return output;
+    },
+  };
+}
+
+function createBoundedStderrState() {
+  return { text: '', truncated: false, decoder: createUtf8ChunkDecoder() };
+}
+
+function appendBoundedStderrText(state, text) {
+  if (!text || state.truncated) return;
   const remaining = MAX_PS_STDERR_CHARS - state.text.length;
   if (remaining <= 0) {
     state.truncated = true;
     return;
   }
-  const text = String(chunk);
   if (text.length > remaining) {
     state.text += text.slice(0, remaining);
     state.truncated = true;
@@ -255,7 +296,16 @@ function appendBoundedStderr(state, chunk) {
   }
 }
 
+function appendBoundedStderr(state, chunk) {
+  appendBoundedStderrText(state, state.decoder.write(chunk));
+}
+
+function flushBoundedStderr(state) {
+  appendBoundedStderrText(state, state.decoder.end());
+}
+
 function formatPosixPsFailure(label, code, closeSignal, stderrState) {
+  flushBoundedStderr(stderrState);
   const normalized = stderrState.text.replace(/\s+/gu, ' ').trim();
   const excerpt = normalized ? ` (stderr: ${normalized}${stderrState.truncated ? '...' : ''})` : '';
   return `${label} failed with exit code ${code ?? 'null'}${closeSignal ? ` and signal ${closeSignal}` : ''}${excerpt}. ${POSIX_PS_PERMISSION_HINT}`;
@@ -279,8 +329,9 @@ export function snapshotPosixProcessTree(rootPid, signal) {
       env: { ...process.env, LC_ALL: 'C' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    const stdoutDecoder = createUtf8ChunkDecoder();
     let output = '';
-    const stderrState = { text: '', truncated: false };
+    const stderrState = createBoundedStderrState();
     let settled = false;
     const finish = (error) => {
       if (settled) {
@@ -294,6 +345,7 @@ export function snapshotPosixProcessTree(rootPid, signal) {
         ps.unref();
         reject(error);
       } else {
+        output += stdoutDecoder.end();
         resolve(parsePosixProcessTree(rootPid, output));
       }
     };
@@ -306,10 +358,16 @@ export function snapshotPosixProcessTree(rootPid, signal) {
     };
     signal.addEventListener('abort', abort, { once: true });
     ps.stdout.on('data', (chunk) => {
-      output += String(chunk);
+      output += stdoutDecoder.write(chunk);
+    });
+    ps.stdout.once('end', () => {
+      output += stdoutDecoder.end();
     });
     ps.stderr.on('data', (chunk) => {
       appendBoundedStderr(stderrState, chunk);
+    });
+    ps.stderr.once('end', () => {
+      flushBoundedStderr(stderrState);
     });
     ps.once('error', (error) => {
       finish(formatPosixPsSpawnError('ps snapshot', error));
@@ -340,6 +398,7 @@ export function snapshotWindowsProcessTree(rootPid, signal) {
       stdio: ['ignore', 'pipe', 'ignore'],
       windowsHide: true,
     });
+    const stdoutDecoder = createUtf8ChunkDecoder();
     let output = '';
     let settled = false;
     const finish = (error) => {
@@ -353,6 +412,7 @@ export function snapshotWindowsProcessTree(rootPid, signal) {
         powershell.unref();
         reject(error);
       } else {
+        output += stdoutDecoder.end();
         try {
           resolve(parseWindowsProcessTree(rootPid, JSON.parse(output || '[]')));
         } catch (parseError) {
@@ -368,7 +428,10 @@ export function snapshotWindowsProcessTree(rootPid, signal) {
     };
     signal.addEventListener('abort', abort, { once: true });
     powershell.stdout.on('data', (chunk) => {
-      output += String(chunk);
+      output += stdoutDecoder.write(chunk);
+    });
+    powershell.stdout.once('end', () => {
+      output += stdoutDecoder.end();
     });
     powershell.once('error', finish);
     powershell.once('close', (code, closeSignal) => {
@@ -398,8 +461,9 @@ export function snapshotPosixRunProcesses(
       env: { ...process.env, LC_ALL: 'C' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    const stdoutDecoder = createUtf8ChunkDecoder();
     let output = '';
-    const stderrState = { text: '', truncated: false };
+    const stderrState = createBoundedStderrState();
     let settled = false;
     const finish = (error) => {
       if (settled) return;
@@ -412,6 +476,7 @@ export function snapshotPosixRunProcesses(
         reject(error);
         return;
       }
+      output += stdoutDecoder.end();
       const identitiesByPid = new Map();
       const owned = [];
       const runAssignment = `${TEST_RUN_ID_ENV}=${runId}`;
@@ -449,8 +514,10 @@ export function snapshotPosixRunProcesses(
         : new Error('POSIX run audit aborted'));
     };
     signal.addEventListener('abort', abort, { once: true });
-    ps.stdout.on('data', (chunk) => { output += String(chunk); });
+    ps.stdout.on('data', (chunk) => { output += stdoutDecoder.write(chunk); });
+    ps.stdout.once('end', () => { output += stdoutDecoder.end(); });
     ps.stderr.on('data', (chunk) => { appendBoundedStderr(stderrState, chunk); });
+    ps.stderr.once('end', () => { flushBoundedStderr(stderrState); });
     ps.once('error', (error) => {
       finish(formatPosixPsSpawnError('POSIX run audit', error));
     });
@@ -583,15 +650,17 @@ function runPosixProcessTree(options, dependencies) {
       metrics.leakedProcessCount ??= 0;
     }
     const activeControllers = new Set();
-    let stdout = '';
-    let stderr = '';
+    const stdoutCapture = createStreamCapture(options.captureOutput !== false, options.onStdout);
+    const stderrCapture = createStreamCapture(options.captureOutput !== false, options.onStderr);
     let settled = false;
     let cleanupPromise;
     let cleanupSucceeded = false;
     let outcome;
     let forceRequested = Boolean(options.forceSignal?.aborted);
     let resolveForce;
+    let resolveChildClose;
     const force = new Promise((resolveForceSignal) => { resolveForce = resolveForceSignal; });
+    const childClose = new Promise((resolveClose) => { resolveChildClose = resolveClose; });
 
     const finish = (error, result) => {
       if (settled) return;
@@ -702,10 +771,17 @@ function runPosixProcessTree(options, dependencies) {
       ) {
         throw new Error(`${options.label} cleanup could not confirm descendant termination.`);
       }
+      if (outcome?.kind === 'exit') {
+        await Promise.race([childClose, delay(cleanupSettleMs)]);
+      }
       if (metrics) metrics.leakedProcessCount = 0;
       cleanupSucceeded = true;
     };
     const complete = () => {
+      stdoutCapture.end();
+      stderrCapture.end();
+      const stdout = stdoutCapture.text;
+      const stderr = stderrCapture.text;
       const currentOutcome = outcome;
       if (currentOutcome.kind === 'timeout') {
         finish(new ProcessTreeTimeoutError(
@@ -764,18 +840,21 @@ function runPosixProcessTree(options, dependencies) {
     }, options.timeoutMs);
 
     child.stdout.on('data', (chunk) => {
-      const text = String(chunk);
-      if (options.captureOutput !== false) stdout += text;
-      options.onStdout?.(text);
+      stdoutCapture.write(chunk);
+    });
+    child.stdout.once('end', () => {
+      stdoutCapture.end();
     });
     child.stderr.on('data', (chunk) => {
-      const text = String(chunk);
-      if (options.captureOutput !== false) stderr += text;
-      options.onStderr?.(text);
+      stderrCapture.write(chunk);
+    });
+    child.stderr.once('end', () => {
+      stderrCapture.end();
     });
     child.once('error', (error) => {
       if (!outcome) finish(new Error(`${options.label} failed to start: ${error.message}`));
     });
+    child.once('close', resolveChildClose);
     child.once('exit', (code, signal) => {
       if (settled || outcome) return;
       outcome = { kind: 'exit', code, signal };
@@ -832,8 +911,8 @@ function runWindowsJobProcessTree(options, dependencies) {
       reject(new Error(`${options.label} Windows Job helper failed to start: ${error.message}`));
       return;
     }
-    let stdout = '';
-    let stderr = '';
+    const stdoutCapture = createStreamCapture(options.captureOutput !== false, options.onStdout);
+    const stderrCapture = createStreamCapture(options.captureOutput !== false, options.onStderr);
     let settled = false;
     let termination;
 
@@ -887,14 +966,16 @@ function runWindowsJobProcessTree(options, dependencies) {
     }, options.timeoutMs);
 
     child.stdout.on('data', (chunk) => {
-      const text = String(chunk);
-      if (options.captureOutput !== false) stdout += text;
-      options.onStdout?.(text);
+      stdoutCapture.write(chunk);
+    });
+    child.stdout.once('end', () => {
+      stdoutCapture.end();
     });
     child.stderr.on('data', (chunk) => {
-      const text = String(chunk);
-      if (options.captureOutput !== false) stderr += text;
-      options.onStderr?.(text);
+      stderrCapture.write(chunk);
+    });
+    child.stderr.once('end', () => {
+      stderrCapture.end();
     });
     child.once('error', (error) => {
       if (metrics) {
@@ -904,6 +985,10 @@ function runWindowsJobProcessTree(options, dependencies) {
       finish(new Error(`${options.label} Windows Job helper failed: ${error.message}`));
     });
     child.once('close', (code, signal) => {
+      stdoutCapture.end();
+      stderrCapture.end();
+      const stdout = stdoutCapture.text;
+      const stderr = stderrCapture.text;
       if (termination?.kind === 'timeout') {
         if (metrics) metrics.leakedProcessCount = 0;
         finish(new ProcessTreeTimeoutError(options.label, options.timeoutMs, stdout, stderr));
@@ -986,8 +1071,8 @@ export function runProcessTree(options, dependencies = {}) {
     const observedDescendants = new Map();
     const delayTimers = new Set();
     let rootIdentity = null;
-    let stdout = '';
-    let stderr = '';
+    const stdoutCapture = createStreamCapture(options.captureOutput !== false, options.onStdout);
+    const stderrCapture = createStreamCapture(options.captureOutput !== false, options.onStderr);
     let settled = false;
     let timedOut = false;
     let aborted = false;
@@ -1242,6 +1327,11 @@ export function runProcessTree(options, dependencies = {}) {
       if (metrics) {
         metrics.leakedProcessCount = 0;
       }
+      await Promise.race([childClose, delay(cleanupSettleMs)]);
+      stdoutCapture.end();
+      stderrCapture.end();
+      const stdout = stdoutCapture.text;
+      const stderr = stderrCapture.text;
       if (code !== 0 && !options.allowNonZeroExitCode) {
         throw new Error(
           `${options.label} failed with exit code ${code ?? 'null'}${signal ? ` and signal ${signal}` : ''}.\nstdout:\n${stdout}\nstderr:\n${stderr}`,
@@ -1388,7 +1478,14 @@ export function runProcessTree(options, dependencies = {}) {
 
     const cleanupAfterTimeout = async () => {
       await cleanupRunningTree();
-      throw new ProcessTreeTimeoutError(options.label, options.timeoutMs, stdout, stderr);
+      stdoutCapture.end();
+      stderrCapture.end();
+      throw new ProcessTreeTimeoutError(
+        options.label,
+        options.timeoutMs,
+        stdoutCapture.text,
+        stderrCapture.text,
+      );
     };
 
     const timeoutTimer = options.timeoutMs == null ? undefined : setTimeout(() => {
@@ -1396,7 +1493,16 @@ export function runProcessTree(options, dependencies = {}) {
       closing = true;
       stopMonitoring();
       void cleanupAfterTimeout().then(
-        () => finish(new ProcessTreeTimeoutError(options.label, options.timeoutMs, stdout, stderr)),
+        () => {
+          stdoutCapture.end();
+          stderrCapture.end();
+          finish(new ProcessTreeTimeoutError(
+            options.label,
+            options.timeoutMs,
+            stdoutCapture.text,
+            stderrCapture.text,
+          ));
+        },
         finish,
       );
     }, options.timeoutMs);
@@ -1425,18 +1531,16 @@ export function runProcessTree(options, dependencies = {}) {
 
     scheduleMonitor();
     child.stdout.on('data', (chunk) => {
-      const text = String(chunk);
-      if (options.captureOutput !== false) {
-        stdout += text;
-      }
-      options.onStdout?.(text);
+      stdoutCapture.write(chunk);
+    });
+    child.stdout.once('end', () => {
+      stdoutCapture.end();
     });
     child.stderr.on('data', (chunk) => {
-      const text = String(chunk);
-      if (options.captureOutput !== false) {
-        stderr += text;
-      }
-      options.onStderr?.(text);
+      stderrCapture.write(chunk);
+    });
+    child.stderr.once('end', () => {
+      stderrCapture.end();
     });
     child.once('error', (error) => {
       if (!timedOut && !aborted) {
@@ -1454,7 +1558,9 @@ export function runProcessTree(options, dependencies = {}) {
       stopMonitoring();
       void cleanupAfterClose(code, signal).then(async (result) => {
         await childClose;
-        finish(undefined, { ...result, stdout, stderr });
+        stdoutCapture.end();
+        stderrCapture.end();
+        finish(undefined, { ...result, stdout: stdoutCapture.text, stderr: stderrCapture.text });
       }, finish);
     });
   });

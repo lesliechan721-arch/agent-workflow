@@ -1,7 +1,9 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { PassThrough } from 'node:stream';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -1303,5 +1305,119 @@ describe('performance gate process tree cleanup', () => {
         process.env.PATH = originalPath;
       }
     }
+  });
+
+  it('preserves multi-byte UTF-8 stdout and stderr split across chunks without replacement characters', async () => {
+    const sample = '中文测试边界🚀多字节UTF8校验';
+    const largeJson = JSON.stringify(
+      Array.from({ length: 1_500 }, (_, index) => `tests/中文用例-${index}-跨块校验🚀.test.ts`),
+    );
+    const childSource = [
+      "const fs = require('node:fs');",
+      `const stdoutBytes = Buffer.from(${JSON.stringify(sample)}, 'utf8');`,
+      `const stderrBytes = Buffer.from(${JSON.stringify(`错误:${sample}`)}, 'utf8');`,
+      `const largeBytes = Buffer.from(${JSON.stringify(largeJson)}, 'utf8');`,
+      'let index = 0;',
+      'function writeSplit() {',
+      '  if (index < stdoutBytes.length) {',
+      '    fs.writeSync(1, stdoutBytes.subarray(index, index + 2));',
+      '  }',
+      '  if (index < stderrBytes.length) {',
+      '    fs.writeSync(2, stderrBytes.subarray(index, index + 2));',
+      '  }',
+      '  index += 2;',
+      '  if (index < Math.max(stdoutBytes.length, stderrBytes.length)) {',
+      '    setTimeout(writeSplit, 2);',
+      '    return;',
+      '  }',
+      "  fs.writeSync(1, Buffer.from('\\n', 'utf8'));",
+      '  process.stdout.write(largeBytes, () => process.exit(0));',
+      '}',
+      'writeSplit();',
+    ].join('\n');
+
+    const streamedStdout = [];
+    const streamedStderr = [];
+    const result = await runProcessTree({
+      label: 'utf8 chunk boundary fixture',
+      command: process.execPath,
+      args: ['-e', childSource],
+      env: process.env,
+      timeoutMs: 10_000,
+      onStdout: (chunk) => streamedStdout.push(chunk),
+      onStderr: (chunk) => streamedStderr.push(chunk),
+    });
+
+    const expectedStdout = `${sample}\n${largeJson}`;
+    const expectedStderr = `错误:${sample}`;
+    expect(result.stdout).not.toContain('\uFFFD');
+    expect(result.stderr).not.toContain('\uFFFD');
+    expect(result.stdout).toBe(expectedStdout);
+    expect(result.stderr).toBe(expectedStderr);
+    expect(streamedStdout.join('')).toBe(expectedStdout);
+    expect(streamedStderr.join('')).toBe(expectedStderr);
+
+    // Also exercise Windows Job path with 1-byte chunk splitting on every host OS.
+    const winStdoutStream = [];
+    const winStderrStream = [];
+    const winResult = await runProcessTree({
+      label: 'windows job utf8 fixture',
+      command: 'target.exe',
+      args: [],
+      env: { ...process.env, ...nativeToolEnvironment('/fake/windows-job.exe') },
+      timeoutMs: 5_000,
+      onStdout: (chunk) => winStdoutStream.push(chunk),
+      onStderr: (chunk) => winStderrStream.push(chunk),
+    }, {
+      platform: 'win32',
+      spawn: () => {
+        const fakeChild = new EventEmitter();
+        fakeChild.pid = 999_999;
+        fakeChild.exitCode = null;
+        fakeChild.signalCode = null;
+        fakeChild.stdout = new PassThrough();
+        fakeChild.stderr = new PassThrough();
+        fakeChild.kill = () => true;
+        fakeChild.unref = () => {};
+        queueMicrotask(() => {
+          for (const byte of Buffer.from(sample, 'utf8')) {
+            fakeChild.stdout.write(Buffer.from([byte]));
+          }
+          for (const byte of Buffer.from(expectedStderr, 'utf8')) {
+            fakeChild.stderr.write(Buffer.from([byte]));
+          }
+          fakeChild.stdout.end();
+          fakeChild.stderr.end();
+          fakeChild.exitCode = 0;
+          fakeChild.emit('close', 0, null);
+        });
+        return fakeChild;
+      },
+    });
+
+    expect(winResult.stdout).not.toContain('\uFFFD');
+    expect(winResult.stderr).not.toContain('\uFFFD');
+    expect(winResult.stdout).toBe(sample);
+    expect(winResult.stderr).toBe(expectedStderr);
+    expect(winStdoutStream.join('')).toBe(sample);
+    expect(winStderrStream.join('')).toBe(expectedStderr);
+
+    // Also exercise Windows system cleanup fallback path on every host OS.
+    const fallbackResult = await runProcessTree({
+      label: 'windows fallback utf8 fixture',
+      command: process.execPath,
+      args: ['-e', childSource],
+      env: process.env,
+      timeoutMs: 10_000,
+    }, {
+      platform: 'win32',
+      snapshotWindowsProcessTree: async (rootPid) => parseWindowsProcessTree(rootPid, []),
+      taskkillProcessTree: async () => {},
+    });
+
+    expect(fallbackResult.stdout).not.toContain('\uFFFD');
+    expect(fallbackResult.stderr).not.toContain('\uFFFD');
+    expect(fallbackResult.stdout).toBe(expectedStdout);
+    expect(fallbackResult.stderr).toBe(expectedStderr);
   });
 });
