@@ -6,7 +6,7 @@ import type { PluginManifestSourceV4 } from './generated/plugin-manifest-v4.js'
 export type { PluginManifestSourceV4 } from './generated/plugin-manifest-v4.js'
 
 export const PLUGIN_MANIFEST_SCHEMA_VERSION = 4 as const
-export const SOURCE_PLUGIN_MANIFEST_CONTRACT_VERSION = 30
+export const SOURCE_PLUGIN_MANIFEST_CONTRACT_VERSION = 31
 
 // Metadata-only imports must not pay for schema loading or compilation.
 let manifestValidator: ValidateFunction<PluginManifestSourceV4> | undefined
@@ -111,3 +111,6 @@ export * from './plugin-components.js'
 export * from './bundle-platform-layout.js'
 
 export * from './hook-handlers.js';
+
+export { isPluginLocaleTag, pluginLocalePath, projectPluginLocale, readPluginLocaleBundle } from './plugin-i18n.js'
+export type * from './plugin-i18n.js'

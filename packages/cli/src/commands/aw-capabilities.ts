@@ -28,6 +28,7 @@ export const IMPLEMENTED_AW_CAPABILITIES = [
   'aw.plugin-manifest.v4',
   'aw.dev-guide.v1',
   'aw.plugin-agent-guide.v1',
+  'aw.plugin-i18n.v1',
   'aw.plugin-skills.v1',
   'aw.skill-agent-placeholder.v1',
   'aw.plugin-build-config.v1',

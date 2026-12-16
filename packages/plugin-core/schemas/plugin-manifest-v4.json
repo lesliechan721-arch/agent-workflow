@@ -33,6 +33,20 @@
       "type": "string",
       "minLength": 1
     },
+    "i18n": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["defaultLocale", "locales"],
+      "properties": {
+        "defaultLocale": { "$ref": "#/$defs/pluginLocaleTag" },
+        "locales": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/pluginLocaleTag" }
+        }
+      }
+    },
     "agentGuide": {
       "type": "string",
       "pattern": "^\\./docs/.+\\.md$"
@@ -164,6 +178,10 @@
     }
   },
   "$defs": {
+    "pluginLocaleTag": {
+      "type": "string",
+      "pattern": "^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-[A-Z]{2})?$"
+    },
     "configV5": {
       "type": "object",
       "additionalProperties": false,

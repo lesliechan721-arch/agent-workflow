@@ -44,6 +44,7 @@ export const AW_SIGNAL_EXIT_CODES = {
   143: 'SIGTERM',
 } as const;
 
+const localeOption = { description: 'Display plugin text in a short BCP-47 locale such as en or zh-CN.' };
 const pluginSelector = { description: 'Plugin name or source-qualified plugin ID', format: 'plugin or source/plugin' };
 const exactPlugin = { description: 'Source-qualified plugin ID', format: 'source/plugin' };
 const configKey = { description: 'Configuration key declared by the plugin', format: 'key' };
@@ -71,11 +72,13 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     examples: [['aw', 'plugin', 'status']],
   },
   'plugin.list': {
+    options: { '--locale': localeOption },
     description: 'List available plugins or direct requirements',
     rules: ['Use --scope with --requested to select the requirement scope.'],
     examples: [['aw', 'plugin', 'list'], ['aw', 'plugin', 'list', '--requested', '--scope', 'user']],
   },
   'plugin.show': {
+    options: { '--locale': localeOption },
     description: 'Show one plugin and its declared capabilities',
     arguments: { plugin: pluginSelector },
     examples: [['aw', 'plugin', 'show', 'official/agent-subagent']],
@@ -137,6 +140,7 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     examples: [['aw', 'plugin', 'config', 'get', 'official/agent-subagent']],
   },
   'plugin.config.schema': {
+    options: { '--locale': localeOption },
     description: 'Show the configuration schema for a plugin and profile',
     arguments: { plugin: pluginSelector },
     examples: [['aw', 'plugin', 'config', 'schema', 'official/agent-subagent']],

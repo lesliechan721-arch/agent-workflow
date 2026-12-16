@@ -11,6 +11,7 @@ import { observePreferences, normalizeAgents } from '../intent/deployment-prefer
 import { resolveWorkContext } from '../intent/work-context.js';
 import { CatalogPreparationReadScope, resolvePartialCatalogOperationContext } from '../utils/catalog-operation-context.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
+import { readPluginLocale } from '../utils/plugin-locale.js';
 import { readPluginManifest } from '../utils/manifest.js';
 import { resolveSupportedPlatforms } from '../utils/platform-support.js';
 import { readRecoveryStatus, type RecoveryStatus } from '../lifecycle/world-observer.js';
@@ -21,7 +22,7 @@ import { isConfigDiagnostic } from '../utils/plugin-config-diagnostics.js';
 
 export interface PublicPluginQueryOptions {
   cwd: string; env?: NodeJS.ProcessEnv; cliVersion?: string; scope?: string; context?: string;
-  requested?: boolean; target?: string[]; targets?: string[];
+  locale?: string; requested?: boolean; target?: string[]; targets?: string[];
   observeNative?: boolean;
 }
 function invalid(command: PublicResultCommandId, field: string, message: string): CommandResult {
@@ -57,12 +58,27 @@ export async function runPublicPluginList(options: PublicPluginQueryOptions, inp
       return commandResult(command, { requested: true, scope: options.scope, requirements: { state: observation.state, roots }, items: roots?.map((pluginId) => ({ pluginId, sourceId: parsePluginId(pluginId).sourceId!, direct: true })) ?? null },
         { status: roots === null ? 'blocked' : 'success', diagnostics: roots === null ? [publicDiagnostic('pluginIntentStateInvalid')] : [] });
     }
-    const catalog = await resolvePartialCatalogOperationContext({ env, debugLogger: context.debugLogger });
-    const valid = catalog.catalog.sources.filter((source) => source.resolution);
-    const diagnostics = catalog.catalog.sources.filter((source) => source.error).map((source) => publicDiagnostic('sourceActiveUnavailable', { sourceId: source.sourceId }));
-    return commandResult(command, { requested: false, items: valid.flatMap((source) => source.resolution!.manifest.entries.map((entry) => item(source.sourceId, entry))),
+    const scope = new CatalogPreparationReadScope({ env });
+    const catalog = options.locale
+      ? await scope.resolveManifestOnly()
+      : (await resolvePartialCatalogOperationContext({ env, debugLogger: context.debugLogger })).catalog;
+    const valid = catalog.sources.filter((source) => source.resolution);
+    const diagnostics = catalog.sources.filter((source) => source.error).map((source) => publicDiagnostic('sourceActiveUnavailable', { sourceId: source.sourceId }));
+    const warnings = [];
+    const items = [];
+    for (const source of valid) {
+      for (const entry of source.resolution!.manifest.entries) {
+        const original = item(source.sourceId, entry);
+        if (!options.locale) { items.push(original); continue; }
+        const plugin = await CatalogPreparationReadScope.readConfigPluginManifest(scope, source.resolution!, entry.name);
+        const { display, i18n, warnings: notices } = await readPluginLocale(plugin, options.locale);
+        warnings.push(...notices);
+        items.push({ ...original, ...display, i18n });
+      }
+    }
+    return commandResult(command, { requested: false, items,
       coverage: { sources: valid.map((source) => source.sourceId), complete: diagnostics.length === 0 } },
-    { status: diagnostics.length ? valid.length ? 'partial' : 'blocked' : 'success', diagnostics });
+    { status: diagnostics.length ? valid.length ? 'partial' : 'blocked' : 'success', diagnostics: [...diagnostics, ...warnings] });
   } catch { return queryFailure(command, options.requested ? 'projectRootUnavailable' : 'catalogReadFailed'); }
 }
 
@@ -74,14 +90,21 @@ export async function runPublicPluginShow(pluginId: string, options: PublicPlugi
   try { parsed = parsePluginId(pluginId); } catch { return invalid(command, 'plugin', 'Specify a valid source-qualified plugin ID.'); }
   if (!parsed.sourceId) return invalid(command, 'plugin', 'Plugin show requires a source-qualified plugin ID.');
   try {
-    const catalog = await resolvePartialCatalogOperationContext({ env, sourceIds: [parsed.sourceId], debugLogger: context.debugLogger });
-    const source = catalog.catalog.sources[0]?.resolution;
+    const scope = new CatalogPreparationReadScope({ env });
+    const catalog = options.locale
+      ? await scope.resolveManifestOnly({ sourceIds: [parsed.sourceId] })
+      : (await resolvePartialCatalogOperationContext({ env, sourceIds: [parsed.sourceId], debugLogger: context.debugLogger })).catalog;
+    const source = catalog.sources[0]?.resolution;
     if (!source) return queryFailure(command, 'sourceActiveUnavailable');
     const entry = source.manifest.entries.find((entry) => entry.name === parsed.pluginName);
     if (!entry) return queryFailure(command, 'pluginUnavailable');
-    const plugin = await readPluginManifest(path.join(source.rootDir, 'plugins', parsed.pluginName), { mode: 'bundle' });
+    const plugin = options.locale
+      ? await CatalogPreparationReadScope.readConfigPluginManifest(scope, source, parsed.pluginName)
+      : await readPluginManifest(path.join(source.rootDir, 'plugins', parsed.pluginName), { mode: 'bundle' });
+    const localized = options.locale ? await readPluginLocale(plugin, options.locale) : undefined;
     const manifest = plugin.manifest;
-    return commandResult(command, { ...item(parsed.sourceId, entry), targets: [...resolveSupportedPlatforms(manifest)],
+    return commandResult(command, { ...item(parsed.sourceId, entry),
+      ...(localized ? { ...localized.display, i18n: localized.i18n } : {}), targets: [...resolveSupportedPlatforms(manifest)],
       components: {
         skill: { staticDeclared: Boolean(manifest.skills) },
         mcp: { staticDeclared: Boolean(manifest.mcpServers) },
@@ -96,7 +119,8 @@ export async function runPublicPluginShow(pluginId: string, options: PublicPlugi
       invocationPolicy: { declarations: manifest.extensions?.permissions?.length ?? 0 },
       ...(manifest.command ? { command: { mode: manifest.command.mode, runtimeConfigScope: manifest.command.runtimeConfig?.scope ?? null,
         ...(manifest.command.mode === 'static' ? { routes: manifest.command.routes } : { refreshKeys: manifest.command.refreshKeys }) } } : {}),
-      config: { available: Boolean(manifest.config), schemaCommand: ['aw', 'plugin', 'config', 'schema', pluginId] } });
+      config: { available: Boolean(manifest.config), schemaCommand: ['aw', 'plugin', 'config', 'schema', pluginId] } },
+    { diagnostics: localized?.warnings });
   } catch { return queryFailure(command, 'pluginManifestUnavailable'); }
 }
 

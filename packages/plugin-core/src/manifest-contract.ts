@@ -1,3 +1,4 @@
+import { buildPluginLocaleBundles, readPluginLocaleBundle, validatePluginLocaleFiles, type PluginLocaleBundleV1 } from './plugin-i18n.js';
 import { assertStrictSemVer, parseStrictSemVer } from './strict-semver.js';
 export * from './strict-semver.js';
 
@@ -1676,6 +1677,7 @@ export type ReservedImportRegistry = Readonly<Record<string, readonly string[]>>
 export function extractExternalConfigDefinitionSource(
   pluginName: string,
   rawManifest: unknown,
+  root?: string,
 ): ExternalConfigDefinitionSource | undefined {
   if (typeof rawManifest !== 'object' || rawManifest === null || Array.isArray(rawManifest)) {
     return undefined;
@@ -1692,6 +1694,7 @@ export function extractExternalConfigDefinitionSource(
     : undefined;
   return {
     plugin: pluginName,
+    ...(root ? { source: { root, manifest: rawManifest } } : {}),
     rawConfig: record.config as Record<string, unknown>,
     hasSuggestionsScript: configScripts?.suggestions !== undefined,
   };
@@ -1721,7 +1724,7 @@ export async function discoverWorkspaceExternalConfigSources(
         && typeof (raw as Record<string, unknown>).name === 'string'
         ? (raw as Record<string, unknown>).name as string
         : entry.name;
-      const source = extractExternalConfigDefinitionSource(name, raw);
+      const source = extractExternalConfigDefinitionSource(name, raw, siblingRoot);
       if (source) sources[name] = source;
     } catch {
       // Ignore malformed sibling manifests during auto-discovery; referencing one will fail clearly.
@@ -1759,6 +1762,7 @@ export function validatePluginManifest(
     'name',
     'version',
     'description',
+    'i18n',
     'agentGuide',
     'dependencies',
     'requires',
@@ -1787,6 +1791,7 @@ export function validatePluginManifest(
     marketplace: normalizeMarketplaceMeta(input.marketplace, 'marketplace'),
   };
 
+  if (input.i18n !== undefined) manifest.i18n = input.i18n;
   if (input.agentGuide !== undefined) manifest.agentGuide = normalizeAgentGuidePath(input.agentGuide);
 
   const requires = normalizePluginRequirements(input.requires, 'requires', { allowMissing: true });
@@ -2261,6 +2266,14 @@ export async function validateSourcePluginManifest(
   rawManifest: unknown,
   options: Pick<ValidatePluginManifestOptions, 'reservedImports' | 'externalConfigSources'> = {},
 ): Promise<NormalizedPluginManifest> {
+  return (await readSourceManifestData(pluginRoot, rawManifest, options)).manifest;
+}
+
+async function readSourceManifestData(
+  pluginRoot: string,
+  rawManifest: unknown,
+  options: Pick<ValidatePluginManifestOptions, 'reservedImports' | 'externalConfigSources'>,
+): Promise<Pick<PluginMeta, 'manifest' | 'localeBundles'>> {
   await assertPluginInputTree(pluginRoot);
   const manifest = validatePluginManifest(pluginRoot, rawManifest, {
     mode: 'source',
@@ -2276,6 +2289,7 @@ export async function validateSourcePluginManifest(
   if (manifest.artifacts?.runtimeImports?.some((runtimeImport) => runtimeImport.resolved !== undefined)) {
     throw new Error('Invalid plugin manifest: artifact runtime import resolved metadata is build-owned.');
   }
+
   if (manifest.agentGuide !== undefined) await readPluginGuideFile(pluginRoot, manifest.agentGuide);
   await validateDeclaredNativeAssets(pluginRoot, manifest);
   await validateDeclaredAssetPathsExist(pluginRoot, manifest);
@@ -2294,7 +2308,31 @@ export async function validateSourcePluginManifest(
         source: entry.source,
       })),
   ]);
-  return manifest;
+  if (!manifest.i18n) return { manifest };
+  const providers = new Map<string, NormalizedPluginManifest>();
+  const dictionaries = new Map<string, Promise<PluginLocaleBundleV1>>();
+  const localeBundles = await buildPluginLocaleBundles(pluginRoot, manifest, (rawManifest as PluginManifestSource).config,
+    async (name, locale) => {
+      const external = options.externalConfigSources?.[name];
+      if (!external) throw new Error(`Missing i18n config provider "${name}".`);
+      const source = external.source;
+      if (!source) return { config: external.rawConfig };
+      let provider = providers.get(name);
+      if (!provider) {
+        provider = validatePluginManifest(source.root, source.manifest, options);
+        providers.set(name, provider);
+      }
+      const tag = [locale, locale.split('-')[0]].find((candidate) => provider.i18n?.locales.includes(candidate));
+      if (!tag) return { config: external.rawConfig };
+      const key = `${name}/${tag}`;
+      let pending = dictionaries.get(key);
+      if (!pending) {
+        pending = readPluginLocaleBundle(source.root, provider, tag, 'source');
+        dictionaries.set(key, pending);
+      }
+      return { config: external.rawConfig, dictionary: (await pending).config };
+    });
+  return { manifest, localeBundles };
 }
 
 export const PLUGIN_GUIDE_MAX_BYTES = 65536
@@ -2381,16 +2419,18 @@ export async function readPluginManifest(
   const externalConfigSources = mode === 'source'
     ? options.externalConfigSources ?? await discoverWorkspaceExternalConfigSources(pluginRoot)
     : undefined;
-  const manifest = mode === 'source'
-    ? await validateSourcePluginManifest(pluginRoot, rawManifest, {
+  const data = mode === 'source'
+    ? await readSourceManifestData(pluginRoot, rawManifest, {
       reservedImports: options.reservedImports,
       externalConfigSources,
     })
-    : validatePluginManifest(pluginRoot, rawManifest, {
+    : { manifest: validatePluginManifest(pluginRoot, rawManifest, {
       mode: 'bundle',
       reservedImports: options.reservedImports,
-    });
+    }) };
+  const { manifest } = data;
   if (mode === 'bundle') {
+    await validatePluginLocaleFiles(pluginRoot, manifest);
     await validateManagedCommandSources(pluginRoot, manifest);
     await validateConfigSuggestionsScriptFile(pluginRoot, manifest);
     await validateFragmentsRenderScriptFile(pluginRoot, manifest);
@@ -2400,7 +2440,7 @@ export async function readPluginManifest(
   return {
     rootDir: pluginRoot,
     manifestPath,
-    manifest,
+    ...data,
   };
 }
 
@@ -2433,7 +2473,7 @@ export async function discoverPluginsInDirectory(
           && typeof (raw as Record<string, unknown>).name === 'string'
           ? (raw as Record<string, unknown>).name as string
           : path.basename(pluginRoot);
-        const source = extractExternalConfigDefinitionSource(name, raw);
+        const source = extractExternalConfigDefinitionSource(name, raw, pluginRoot);
         if (source) discovered[name] = source;
       } catch {
         // Defer error reporting to readPluginManifest below.

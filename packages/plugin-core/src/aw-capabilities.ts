@@ -10,6 +10,7 @@ export const AW_CAPABILITY_IDS = [
   'aw.plugin-manifest.v4',
   'aw.dev-guide.v1',
   PLUGIN_AGENT_GUIDE_CAPABILITY,
+  'aw.plugin-i18n.v1',
   'aw.plugin-skills.v1',
   'aw.skill-agent-placeholder.v1',
   'aw.plugin-build-config.v1',
@@ -66,12 +67,13 @@ export const AW_CAPABILITY_IDS = [
   'aw.plugin-recovery.v3',
 ] as const
 
-export function getCatalogBuildCapabilities(manifests: readonly Pick<NormalizedPluginManifest, 'agentGuide' | 'command'>[]): AwCapabilityId[] {
+export function getCatalogBuildCapabilities(manifests: readonly Pick<NormalizedPluginManifest, 'agentGuide' | 'command' | 'i18n'>[]): AwCapabilityId[] {
   // Some older installation paths read bundle manifests before checking entry capabilities.
   // Advertise the new manifest field in the Catalog header before those readers open a bundle.
   return normalizeAwCapabilities([
     'aw.catalog-snapshot.v7',
     CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY,
+    ...(manifests.some((manifest) => manifest.i18n !== undefined) ? ['aw.plugin-i18n.v1'] : []),
     ...(manifests.some((manifest) => manifest.agentGuide !== undefined)
       ? [PLUGIN_AGENT_GUIDE_CAPABILITY] : []),
     ...(manifests.some((manifest) => manifest.command?.platforms.includes('generic'))

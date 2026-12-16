@@ -90,6 +90,7 @@ export function deriveAwCapabilitiesFromManifest(
 ): AwCapabilityId[] {
   const capabilities: RegisteredAwCapabilityId[] = []
   if ((manifest as { schemaVersion?: number }).schemaVersion === 4) capabilities.push('aw.plugin-manifest.v4')
+  if (manifest.i18n !== undefined) capabilities.push('aw.plugin-i18n.v1')
   if (manifest.agentGuide !== undefined) capabilities.push(PLUGIN_AGENT_GUIDE_CAPABILITY)
   if (manifest.skills) capabilities.push('aw.plugin-skills.v1')
   if (manifest.nativeTools) capabilities.push('aw.native-tools.v3')

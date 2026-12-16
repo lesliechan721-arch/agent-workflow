@@ -75,6 +75,22 @@ function configField(value: RecordValue): RecordValue {
   });
   return data;
 }
+function configPresentation(value: RecordValue): RecordValue {
+  const result = pick(value, ['groups', 'summaries', 'fieldViews']);
+  mapField(result, 'groups', (group) => pick(group, ['id', 'title', 'description', 'fields', 'advanced']));
+  function entries(value: unknown, project: (entry: RecordValue) => object) {
+    return Object.fromEntries(Object.entries(record(value)).map(([key, entry]) => [key, project(record(entry))]));
+  }
+  if (result.summaries) result.summaries = entries(result.summaries, (summary) => ({
+    ...pick(summary, ['kind', 'missing', 'separator', 'omitMissing']),
+    parts: list(summary.parts).map((part) => pick(part, ['path', 'format'])),
+  }));
+  if (result.fieldViews) result.fieldViews = entries(result.fieldViews, (view) => ({
+    ...pick(view, ['summary', 'itemSummary']),
+    ...(view.propertyViews ? { propertyViews: entries(view.propertyViews, (entry) => pick(entry, ['itemSummary'])) } : {}),
+  }));
+  return result;
+}
 function configDefinition(value: RecordValue): RecordValue {
   const data = pick(value, ['type', 'title', 'description', 'default', 'required', 'sensitive', 'platformOnly', 'clearsOnChange', 'const', 'valueRef', 'suggestions', 'choices', 'validation', 'properties', 'additionalProperties', 'variants', 'items']);
   mapField(data, 'valueRef', (entry) => pick(entry, ['plugin', 'field', 'key', 'label', 'include']));
@@ -270,6 +286,8 @@ function projectData(command: ProjectedCommandId, r: RecordValue, diagnostics: D
       else if (r.context) data.context = pick(record(r.context), ['context', 'projectRoot']);
       if (r.apply) data.apply = applyResult(r.apply as ConfigApplyResult, diagnostics);
       mapField(data, 'schema', (entry) => pick(entry, ['source', 'platform', 'identity', 'pluginVersion', 'manifestDigest']));
+      if (command === 'plugin.config.schema' && r.i18n) data.i18n = pick(record(r.i18n), ['requestedLocale', 'resolvedLocale', 'defaultLocale', 'fallbackUsed']);
+      if (command === 'plugin.config.schema' && r.presentation) data.presentation = configPresentation(record(r.presentation));
       if (command === 'plugin.config.schema' && data.fields) data.fields = Object.fromEntries(Object.entries(record(data.fields)).map(([key, value]) => [key, configDefinition(record(value))]));
       else mapField(data, 'fields', configField);
       for (const field of list(r.fields)) for (const entry of list(field.issues)) {

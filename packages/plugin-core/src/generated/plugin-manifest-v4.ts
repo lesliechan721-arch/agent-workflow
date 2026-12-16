@@ -7,6 +7,11 @@
 export type Semver = string
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "pluginLocaleTag".
+ */
+export type PluginLocaleTag = string
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
  * via the `definition` "pluginPath".
  */
 export type PluginPath = string
@@ -485,6 +490,10 @@ kind?: ("host" | "command")
 name: string
 version: Semver
 description: string
+i18n?: {
+defaultLocale: PluginLocaleTag
+locales: PluginLocaleTag[]
+}
 agentGuide?: string
 platforms?: ("codex" | "claude" | "antigravity" | "opencode" | "pi" | "copilot" | "grok" | "generic")[]
 dependencies?: string[]

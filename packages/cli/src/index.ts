@@ -15,7 +15,7 @@ import { registerBeforeSignalExit, withNativeCliInterruption } from './utils/nat
 
 import { Argument, Command, CommanderError, InvalidArgumentError, Option } from 'commander';
 import {
-  compilePluginConfigDefinition, selectPluginConfigProfile, PLATFORM_TARGETS,
+  compilePluginConfigDefinition, selectPluginConfigProfile, isPluginLocaleTag, PLATFORM_TARGETS,
   CONFIG_SUGGESTIONS_TIMEOUT_MIN_MS, CONFIG_SUGGESTIONS_TIMEOUT_MAX_MS, PLUGIN_AUTHORING_CAPABILITY_SURFACES,
 } from '@lesliechan721/aw-plugin-core/manifest';
 
@@ -98,6 +98,13 @@ function strictValueOption(
   });
 }
 
+function localeOption(): Option {
+  return new Option('--locale <tag>', 'Plugin display language').argParser((value: string, previous?: string) => {
+    if (previous !== undefined || !isPluginLocaleTag(value)) throw new InvalidArgumentError('Expected one short BCP-47 language tag.');
+    return value;
+  });
+}
+
 function collectUniqueOption(value: string, previous: string[] = []): string[] {
   return previous.includes(value) ? previous : [...previous, value];
 }
@@ -119,6 +126,7 @@ interface RawDiagnosticsOptions {
 }
 
 interface RawConfigOptions extends RawDiagnosticsOptions {
+  locale?: string;
   context?: string;
   platform?: string;
   target?: string[];
@@ -372,6 +380,9 @@ async function resolveMultiSourceConfigRead(options: {
   pluginId: string;
   sourceId: string;
   sourceIdentity?: string;
+  presentation?: import('./types.js').PluginConfigPresentation;
+  i18n?: import('./types.js').LocaleResolutionMeta;
+  warnings?: import('./output/public-result.js').Diagnostic[];
   result: Awaited<ReturnType<typeof resolveConfigRead>>;
 }> {
   const { findConfigFieldEntry, resolveConfigRead } = await import('./utils/plugin-config.js');
@@ -414,11 +425,20 @@ async function resolveMultiSourceConfigRead(options: {
         }
         if (field) result.fields = [field];
       }
+      const profile = options.schemaOnly && plugin.manifest.config
+        ? selectPluginConfigProfile(plugin.manifest.config, result.platform) : undefined;
+      const localized = options.schemaOnly && options.rawOptions.locale
+        ? await (await import('./utils/plugin-locale.js')).readPluginLocale(plugin, options.rawOptions.locale, { profile, platform: result.platform })
+        : undefined;
+      if (localized?.profile) result.fieldDefinitions = localized.profile.fields;
       return {
         pluginName: plugin.manifest.name,
         pluginId,
         sourceId: source.sourceId,
         sourceIdentity: source.sourceIdentity,
+        presentation: (localized?.profile ?? profile)?.presentation,
+        i18n: localized?.i18n,
+        warnings: localized?.warnings,
         result,
       };
     },
@@ -2071,6 +2091,7 @@ export function buildProgram(
 
   for (const command of ['schema', 'list', 'get'] as const) {
     const entry = configCommand((command === 'list' ? new Command(command) : config.command(command)).argument('<plugin>'));
+    if (command === 'schema') entry.addOption(localeOption());
     if (command === 'get') entry.argument('[key]');
     entry.action(async (...args: unknown[]) => {
       const { projectReceipt } = await import('./output/receipt-projection.js');
@@ -2088,6 +2109,8 @@ export function buildProgram(
         sourceId: resolved.sourceId, sourceIdentity: resolved.sourceIdentity,
         context: work, platform: configPlatform(rawOptions) ?? 'common',
         ...(resolved.result.schema ? { schema: resolved.result.schema } : {}),
+        ...(resolved.i18n ? { i18n: resolved.i18n, warnings: resolved.warnings } : {}),
+        ...(resolved.presentation ? { presentation: resolved.presentation } : {}),
         fields: command === 'schema' ? resolved.result.fieldDefinitions ?? {} : resolved.result.fields,
         ...(key === undefined ? {} : { key }),
       });
@@ -2590,6 +2613,7 @@ function configurePublicCommands(program: Command, options: ProgramOptions, io: 
     });
   }
   plugin.command('list')
+    .addOption(localeOption())
     .option('--requested', 'List direct requirement roots')
     .addOption(strictValueOption('--scope <scope>', 'Requirement scope', ['user', 'project']))
     .action(async (raw: Record<string, unknown>) => {
@@ -2614,10 +2638,11 @@ function configurePublicCommands(program: Command, options: ProgramOptions, io: 
       exit.exitCode = publicExitCode(result, result.status === 'failed');
     });
   plugin.command('show').argument('<plugin>')
-    .action(async (selector: string, raw: RawDiagnosticsOptions) => {
+    .addOption(localeOption())
+    .action(async (selector: string, raw: RawDiagnosticsOptions & { locale?: string }) => {
       const { runPublicPluginShow } = await import('./commands/public-plugin-query.js');
       const action = context('plugin.show', raw);
-      io.result?.(await runActionWithContext(action, () => runPublicPluginShow(selector, { cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, action)));
+      io.result?.(await runActionWithContext(action, () => runPublicPluginShow(selector, { locale: raw.locale, cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, action)));
     });
   plugin.command('status').argument('[plugins...]')
     .addOption(strictValueOption('--context <context>', 'Observation context', ['user', 'project']))

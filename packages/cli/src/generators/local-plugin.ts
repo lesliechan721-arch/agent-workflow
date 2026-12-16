@@ -20,6 +20,7 @@ import {
   isSkillIncludeMarkdown,
   loadDeclaredSkillIncludes,
   normalizeSkillRuntimeTarget,
+  pluginLocalePath,
   readPluginGuideFile,
   preparePluginNativeTools, PLATFORM_TARGETS, type PlatformTarget, resolveBundlePlatformRoot,
   replaceIncludePlaceholders,
@@ -2176,6 +2177,16 @@ export async function bundleLocalPlugin(
     await copyManagedCommandPackage(plugin, outputRoot);
     await copyProductionPackageRoot(plugin, outputRoot);
     await materializeArtifactRuntimeImports(artifactRuntimeProjection.projections);
+    // Use the compiled source snapshot, including provider translations, even for
+    // build-free bundles. The generic file walker intentionally skips .agents-plugin.
+    if (plugin.manifest.i18n) {
+      const bundles = plugin.localeBundles ?? (await readPluginManifest(plugin.rootDir, { externalConfigSources })).localeBundles;
+      for (const locale of plugin.manifest.i18n.locales) {
+        const dictionary = bundles?.[locale];
+        if (!dictionary) throw new Error(`Missing compiled i18n dictionary for ${plugin.manifest.name}/${locale}.`);
+        await fs.outputFile(path.join(outputRoot, pluginLocalePath(locale)), JSON.stringify(dictionary), { flag: 'wx' });
+      }
+    }
     await writeJsonFile(
       path.join(outputRoot, '.agents-plugin', 'plugin.json'),
       bundleManifest,

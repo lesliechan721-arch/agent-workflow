@@ -175,6 +175,7 @@ export interface PluginConfigSuggestionsPatchOverride {
   description?: string;
 }
 export interface ExternalConfigDefinitionSource {
+  readonly source?: { root: string; manifest: unknown };
   readonly plugin: string;
   readonly rawConfig: Record<string, unknown>;
   readonly hasSuggestionsScript: boolean;
@@ -542,6 +543,7 @@ export type NormalizedPluginManifest = Omit<
 };
 export type BundleSourceManifest = Omit<NormalizedPluginManifest, 'command'> & Pick<PluginManifestSource, 'command'>;
 export interface PluginMeta {
+  localeBundles?: Record<string, import('./plugin-i18n.js').PluginLocaleBundleV1>;
   sourceId?: CatalogSourceId;
   sourceIdentity?: SourceIdentity;
   catalogLogicalIdentity?: string;
