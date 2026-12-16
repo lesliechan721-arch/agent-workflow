@@ -248,6 +248,7 @@ export interface ApplyPluginConfigOptions {
   mutation?: PluginConfigImpactMutation;
   applyTargets?: ReceiptTargetIdentity[];
   applyGenericTargets?: readonly GenericConfigTarget[];
+  candidateTargetsUnverified?: boolean;
   applyCommandPackages?: readonly string[];
   allNativeTargetsLive?: boolean;
   allNativeTargetsLiveToken?: AwHomeMutationToken;
@@ -423,11 +424,14 @@ export async function preparePluginConfigApply(
   let selectors = plugins.map((plugin) => plugin.pluginId ?? plugin.manifest.name);
   const version = options.cliVersion
     ?? (await fs.readJson(path.join(resolveCliPackageRoot(), 'package.json')) as { version: string }).version;
-  let exactTargets: Array<{ pluginId: string; agent: PlatformTarget; scope: Scope }> | undefined = options.applyTargets?.map((target) => ({
-    pluginId: target.pluginId ?? plugins.find((plugin) => plugin.manifest.name === target.pluginName)?.pluginId ?? target.pluginName,
-    agent: target.platform,
-    scope: target.scope,
-  }));
+  let exactTargets: Array<{ pluginId: string; agent: PlatformTarget; scope: Scope }> | undefined =
+    options.applyTargets || options.applyGenericTargets
+      ? (options.applyTargets ?? []).map((target) => ({
+          pluginId: target.pluginId ?? plugins.find((plugin) => plugin.manifest.name === target.pluginName)?.pluginId ?? target.pluginName,
+          agent: target.platform,
+          scope: target.scope,
+        }))
+      : undefined;
   const retainedLegacyTargets: ReceiptTargetIdentity[] = [];
   const retainedLegacyObservations: RecoveryTarget[] = [];
   const verifiedLiveUnderCurrentLock = options.allNativeTargetsLive === true
@@ -439,6 +443,7 @@ export async function preparePluginConfigApply(
       targets: [...new Set(exactTargets.map((target) => target.agent))], cwd: options.cwd, env: options.env, cliVersion: version,
       signal: options.rebuildRuntime?.signal,
       catalogOperationContext: options.rebuildRuntime?.catalogOperationContext,
+      catalogContextMode: 'current',
       catalogReadScope: options.rebuildRuntime?.catalogReadScope,
       nativeCliRunner: options.nativeCliRunner ?? options.rebuildRuntime?.nativeCliRunner });
     const key = (target: { pluginId: string; agent: PlatformTarget; scope: Scope }): string =>
@@ -494,7 +499,7 @@ export async function preparePluginConfigApply(
       existingOnly: true,
       ...(comparePublishedOutputs && !exactTargets && !entries.length && !commands.errors.length
         ? { comparePublishedConfigOutputs: true } : {}),
-      ...(exactTargets ? { exactTargets } : {}),
+      ...(exactTargets ? { exactTargets, ...(options.candidateTargetsUnverified ? { filterExactTargets: true } : {}) } : {}),
       ...(options.platform ? { targets: [options.platform] } : options.targets ? { targets: options.targets } : {}),
     }, {
       ...options.rebuildRuntime,
@@ -724,6 +729,7 @@ type ApplyPluginConfigWriteOptions = {
   env?: NodeJS.ProcessEnv;
   applyTargets?: ReceiptTargetIdentity[];
   applyGenericTargets?: readonly GenericConfigTarget[];
+  candidateTargetsUnverified?: boolean;
   applyCommandPackages?: readonly string[];
   expectedCommandPackageEvidence?: readonly ConfigCommandPackageEvidence[];
   expectedHostPermissionEffects?: Confirmation['effects'];
@@ -1010,6 +1016,7 @@ type ResetPluginConfigWriteOptions = {
   pluginError?: Error | null;
   applyTargets?: ReceiptTargetIdentity[];
   applyGenericTargets?: readonly GenericConfigTarget[];
+  candidateTargetsUnverified?: boolean;
   applyCommandPackages?: readonly string[];
   expectedCommandPackageEvidence?: readonly ConfigCommandPackageEvidence[];
   expectedHostPermissionEffects?: Confirmation['effects'];

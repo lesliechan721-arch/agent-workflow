@@ -31,6 +31,7 @@ import {
 import { parsePluginId } from '../utils/multi-source-catalog.js';
 import {
   CatalogPreparationReadScope,
+  catalogContextRetains,
   catalogOperationBindingsMatch,
   recheckCatalogClosureForCommit,
   selectCatalogOperationContext,
@@ -777,33 +778,42 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
   const originalIntent = intentEvidence(demand.intent);
   const proposed = command === 'install'
     ? await addRequirements({ ...options, catalogReadScope, selectors, dryRun: true, installSelectors: true }) : undefined;
+  let selectorCatalogStale = false;
   if (proposed?.state && proposed.errors.length === 0) {
     const rawBytes = Buffer.from(JSON.stringify(proposed.state));
-    demand = await readDemand({ ...options, catalogReadScope, preferences: undefined, intent: {
-      state: 'valid', value: proposed.state, rawBytes,
-      digest: calculateIntentDigest(proposed.state), rawDigest: originalIntent,
-    } });
+    demand = await readDemand({ ...options, catalogReadScope, preferences: undefined,
+      ...(proposed.catalogOperationContext ? { catalogOperationContext: proposed.catalogOperationContext } : {}),
+      intent: {
+        state: 'valid', value: proposed.state, rawBytes,
+        digest: calculateIntentDigest(proposed.state), rawDigest: originalIntent,
+      } });
+    selectorCatalogStale = Boolean(proposed.catalogOperationContext
+      && !catalogContextRetains(demand.catalogOperationContext, proposed.catalogOperationContext));
   }
   const receipt: RecoveryReceipt = {
     schemaVersion: 1, kind: 'aw-recovery', scope: options.scope, command, ok: false,
     intent: { state: demand.intent.state, ...('digest' in demand.intent ? { digest: demand.intent.digest } : {}),
       roots: demand.roots?.map((root) => root.pluginId) ?? null },
     requestedRoots: [], requestedTargets: [], selection: { agents: [], origin: 'none', preferences: demand.preferences.state },
-    blockers: proposed?.errors ?? [], errors: [], targetResults: [], remainingTargets: [], recoveryActions: [],
+    blockers: [...(proposed?.errors ?? []), ...(selectorCatalogStale ? [diagnostic('operationReviewStale')] : [])],
+    errors: [], targetResults: [], remainingTargets: [], recoveryActions: [],
     declarationChanged: false, preferencesChanged: false, configChanged: false, outputsMayHaveChanged: false,
   };
   const { signal: _signal, ...executionOptions } = options;
+  if (executionOptions.catalogOperationContext || proposed?.catalogOperationContext) {
+    executionOptions.catalogOperationContext = demand.catalogOperationContext;
+  }
   const plan: RecoveryPlan = { command, options: executionOptions, receipt, demand, context, originalIntent,
-    plannedImpact: { declaration: proposed?.changed === true, preferences: false, config: false, outputs: false },
+    plannedImpact: { declaration: proposed?.changed === true && !selectorCatalogStale, preferences: false, config: false, outputs: false },
     preferencesEvidence: preferenceEvidence(demand), changes: [], warnings: [],
     nativeGroups: [], portableGroups: [],
     portableProtectionGroups: [], runtime,
     portableResidues: [], sourceRefreshes,
     sourceRefreshFailures: [...refreshFailures].map(([sourceId, code]) => ({ sourceId, code })),
     blockExecution: false,
-    ...(proposed?.state && proposed.errors.length === 0 ? { declaration: proposed.roots } : {}),
+    ...(proposed?.state && proposed.errors.length === 0 && !selectorCatalogStale ? { declaration: proposed.roots } : {}),
   };
-  if (proposed?.changed) plan.changes.push(`保存 ${options.scope} 插件需求：${proposed.roots.join('、')}。`);
+  if (proposed?.changed && !selectorCatalogStale) plan.changes.push(`保存 ${options.scope} 插件需求：${proposed.roots.join('、')}。`);
   const preciseCleanup = (command === 'cleanup' || command === 'uninstall') && selectors.length > 0
     && options.targets !== undefined;
   try {

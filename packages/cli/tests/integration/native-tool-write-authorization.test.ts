@@ -850,4 +850,121 @@ console.log(JSON.stringify({ version: 3, components, omitted: [], unmet: [] }));
     }
     expect(await fs.pathExists(path.join(homeDir, '.agents/skills/uninst-skill/SKILL.md'))).toBe(false);
   }, 45_000);
+
+  // Test Value Gate: dual-Native + Generic joint install and common config apply of nested
+  // dependency-bearing host command plugins must succeed without cyclic group dependencies.
+  it('installs and applies config for a dependency-bearing command plugin across two Native targets and Generic without cycles', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const { fixtureCwd: cwd } = isolation.layout;
+    const env = isolation.env;
+    const native = await createClaudeNativeTestRuntime(isolation);
+    const sourceRoot = path.join(cwd, 'dual-native-cmd-source');
+    await fs.outputFile(path.join(sourceRoot, 'plugins/base/skills/base-skill/README.md'), '# base\n');
+    await fs.outputFile(path.join(sourceRoot, 'plugins/base/skills/base-skill/SKILL.md'), '---\nname: base-skill\ndescription: base\n---\nBase\n');
+    await fs.outputFile(path.join(sourceRoot, 'plugins/dep/skills/dep-skill/README.md'), '# dep\n');
+    await fs.outputFile(path.join(sourceRoot, 'plugins/dep/skills/dep-skill/SKILL.md'), '---\nname: dep-skill\ndescription: dep\n---\nDep `{{aw.command}}`.\n');
+    await fs.outputFile(path.join(sourceRoot, 'plugins/dep/tools/dep-echo.mjs'), 'console.log("dep");\n');
+    await fs.outputFile(path.join(sourceRoot, 'plugins/app/skills/app-skill/README.md'), '# app\n');
+    await fs.outputFile(path.join(sourceRoot, 'plugins/app/skills/app-skill/SKILL.md'), '---\nname: app-skill\ndescription: app\n---\nRun `{{aw.command}}`.\n');
+    await fs.outputFile(path.join(sourceRoot, 'plugins/app/tools/echo.mjs'), 'console.log("ok");\n');
+    await createDependencyCatalogSnapshotFixture(sourceRoot, [
+      { name: 'base', configureManifest(manifest) {
+        manifest.platforms = ['claude', 'opencode', 'generic'];
+        manifest.skills = './skills';
+      } },
+      { name: 'dep', dependencies: ['base'], configureManifest(manifest) {
+        manifest.platforms = ['claude', 'opencode', 'generic'];
+        manifest.skills = './skills';
+        manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'v1' } } };
+        manifest.command = normalizePluginCommand({
+          sourceDir: './tools', mode: 'static',
+          runtimeConfig: { scope: 'platform', keys: ['mode'] },
+          routes: { subcommands: [{ name: 'echo', runner: 'node', entry: 'dep-echo.mjs' }] },
+        }, manifest);
+      } },
+      { name: 'app', dependencies: ['dep'], configureManifest(manifest) {
+        manifest.platforms = ['claude', 'opencode', 'generic'];
+        manifest.skills = './skills';
+        manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'v1' } } };
+        manifest.command = normalizePluginCommand({
+          sourceDir: './tools', mode: 'static',
+          runtimeConfig: { scope: 'platform', keys: ['mode'] },
+          routes: { subcommands: [{ name: 'echo', runner: 'node', entry: 'echo.mjs' }] },
+        }, manifest);
+      } },
+    ]);
+    const run = async (args: string[]) => {
+      const output = createCapturedCliIo();
+      const exitCode = await runSafeCli([...args, '--json'], {
+        cwd, env, io: output.io, interactive: false, nativeCliRunner: native.nativeCliRunner,
+      });
+      return { exitCode, payload: JSON.parse(output.readStdout()) };
+    };
+    expect(await run(['source', 'add', 'dual', '--path', sourceRoot, '--no-auto-check'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['source', 'sync', 'dual'])).toMatchObject({ exitCode: 0 });
+    await writePreferences({ scope: 'user', cwd, env }, {
+      schemaVersion: 2, kind: 'aw-deployment-preferences', targets: ['claude', 'opencode', 'generic'], exclusions: [],
+    });
+
+    const installed = await run(['plugin', 'install', 'dual/app', '--scope', 'user', '--target', 'claude', '--target', 'opencode', '--target', 'generic', '--yes']);
+    expect(installed, JSON.stringify(installed)).toMatchObject({
+      exitCode: 0,
+      payload: {
+        status: 'success',
+        data: {
+          commandResults: expect.arrayContaining([
+            expect.objectContaining({ selector: 'dual/dep', state: 'completed' }),
+            expect.objectContaining({ selector: 'dual/app', state: 'completed' }),
+          ]),
+          nodeResults: expect.arrayContaining([
+            expect.objectContaining({ pluginId: 'dual/dep', target: 'claude', execution: 'applied' }),
+            expect.objectContaining({ pluginId: 'dual/app', target: 'claude', execution: 'applied' }),
+            expect.objectContaining({ pluginId: 'dual/dep', target: 'opencode', execution: 'applied' }),
+            expect.objectContaining({ pluginId: 'dual/app', target: 'opencode', execution: 'applied' }),
+            expect.objectContaining({ pluginId: 'dual/dep', target: 'generic', execution: 'applied' }),
+            expect.objectContaining({ pluginId: 'dual/app', target: 'generic', execution: 'applied' }),
+          ]),
+        },
+      },
+    });
+    const pkg = (await listManagedCommandPackages(env)).packages.find((entry) => entry.selector === 'dual/app');
+    expect(pkg?.runtimeConfigPlatforms.slice().sort()).toEqual(['claude', 'generic', 'opencode']);
+
+    const applied = await run(['plugin', 'config', 'set', 'dual/app', 'mode', '--value-json', '"v2"', '--apply', '--yes']);
+    expect(applied, JSON.stringify(applied)).toMatchObject({
+      exitCode: 0,
+      payload: {
+        status: 'success',
+        data: {
+          configWrite: 'succeeded',
+          apply: {
+            state: 'succeeded',
+            commandResults: [expect.objectContaining({ selector: 'dual/app', state: 'completed' })],
+          },
+        },
+      },
+    });
+    const depApplied = await run(['plugin', 'config', 'set', 'dual/dep', 'mode', '--value-json', '"v2"', '--apply', '--yes']);
+    expect(depApplied, JSON.stringify(depApplied)).toMatchObject({
+      exitCode: 0,
+      payload: {
+        status: 'success',
+        data: {
+          configWrite: 'succeeded',
+          apply: {
+            state: 'succeeded',
+            commandResults: expect.arrayContaining([
+              expect.objectContaining({ selector: 'dual/dep', state: 'completed' }),
+            ]),
+          },
+        },
+      },
+    });
+    for (const target of ['claude', 'opencode', 'generic'] as const) {
+      const resolved = await resolveManagedCommand(`dual/app/${target}`, env, { args: ['echo'] });
+      expect(await fs.readJson(path.join(resolved.resourceRoot, `.aw/runtime-config/${target}.json`))).toMatchObject({
+        effectiveValues: { mode: 'v2' },
+      });
+    }
+  }, 60_000);
 });

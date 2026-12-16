@@ -634,7 +634,7 @@ export function nativePath(ctx, spec, kind, packageRoot, name) {
 export async function readInstalled(ctx, file, expected) {
   const real = await fs.realpath(file);
   const relative = path.relative(ctx.root, real);
-  assert(relative && !path.isAbsolute(relative) && !relative.startsWith('..'), 'Expected an isolated installation path');
+  assert(relative && !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`), 'Expected an isolated installation path');
   const bytes = await fs.readFile(real);
   const digest = sha256(bytes);
   if (Buffer.isBuffer(expected)) assert.equal(digest, sha256(expected), 'Installed Skill digest mismatch in ' + relative);

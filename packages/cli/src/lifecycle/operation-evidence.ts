@@ -165,11 +165,10 @@ export async function readJointPreparation(options: RecoveryOptions, locked = fa
   // Reuse evidence for every read-only plan, including reinstall and uninstall.
   // This is independent of whether execution can use the parallel install scheduler.
   const catalogReadScope = (!locked || suppliedReads?.belongsToLease(token) ? suppliedReads : undefined) ?? new CatalogPreparationReadScope(options);
-  if (locked && options.catalogOperationContext) {
-    // A caller may have reviewed a subset of sources. Rebind just those IDs under
-    // the lock so a changed or removed source makes the existing Review stale.
-    options = { ...options, catalogOperationContext: await catalogReadScope.rebind(options.catalogOperationContext) };
+  const snapshot = await readJointDemand({ ...options, catalogReadScope, rebindCatalog: locked });
+  if (options.catalogOperationContext) {
+    // Rebind the sources actually reviewed, including any additions and excluding discarded inputs.
+    options = { ...options, catalogOperationContext: snapshot.user.catalogOperationContext };
   }
-  const snapshot = await readJointDemand({ ...options, catalogReadScope });
   return { options, snapshot, catalogReadScope };
 }

@@ -35,7 +35,7 @@ function assertAttemptPath(value, expected, type, label) {
   if (value !== expected) throw new Error(`${label} must be ${expected}.`);
   const attemptRoot = process.cwd();
   const relative = path.relative(attemptRoot, value);
-  if (relative.startsWith('..') || path.isAbsolute(relative)) {
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     throw new Error(`${label} must stay inside the attempt root.`);
   }
   let current = attemptRoot;

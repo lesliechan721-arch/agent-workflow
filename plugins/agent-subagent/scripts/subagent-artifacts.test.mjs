@@ -258,7 +258,7 @@ for (const { id, platform, basis, managedCommands = true, config, selection = fa
     assert.equal(Object.hasOwn(output, executionPath), external);
     assert.equal(Object.hasOwn(output, 'references/communication.md'), external);
     assert.equal(Object.keys(output).some((name) => name.startsWith('docs/')), false);
-    assert.equal(Object.hasOwn(output, 'agents/openai.yaml'), platform !== 'generic');
+    assert.equal(Object.hasOwn(output, 'agents/openai.yaml'), platform === 'codex');
     assert.equal(Object.keys(output).some((name) => name.startsWith('scripts/')), false);
     // Zero-config and configured Skills expose the 4-tier quick table without legacy config keys or `deep`
     assert.ok(skillText.includes('| 档位 | 一句话硬判据 |'), id);

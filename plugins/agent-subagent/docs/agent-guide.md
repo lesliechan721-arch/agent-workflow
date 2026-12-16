@@ -4,7 +4,7 @@
 
 - **全部 8 个本机平台**（7 个 Native：`codex`、`claude`、`antigravity`、`opencode`、`pi`、`copilot`、`grok` + 本机 `generic`）：均交付 `spawn-subagent` 与共享托管命令包 `<source/agent-subagent>`，调用入口按平台绑定为 `aw command run <source/agent-subagent>/<platform> -- <subcommand>`（含 `generic`，7 个子命令：只读组 `inspect`/`list`/`wait`/`read`，有副作用组 `run`/`send`/`stop`；宿主权限自动投影仅适用于支持托管命令权限的 Native 宿主，`generic` 自动跳过）。全 8 平台均支持 `common` 共享、`--platform <target>` 独立覆盖、`modelProfiles` 全局画像与 `native` 静态渠道规则；未配置外部执行器、全局模型画像、自定义池或渠道详情时，渲染器自动折叠为极简原生路径。
 - **Antigravity 原生调度**：顶层交互会话默认优先 `swarm`（用 `swarm models` 查看全量原生模型，完成后 `kill`），仅无头 CLI、嵌套子会话或请求点名内置 `TypeName` 时回退 `invoke_subagent`。
-- **`generic` 与离线导出边界**：本机 `generic` 不产出 `agents/openai.yaml`，同一 `AW_HOME` 下的第三方客户端共用 `generic` 平台快照与运行身份；配置期原生建议对 `generic` 返回 `no-probe`（查询外部执行器须传 `--dep executor=<key>`）。面向无 AW 环境的独立离线导出（`aw dev skill export`，覆盖全部 8 平台）自动识别 `skill.managed-commands` 不可用，忽略 `subagentCommands` 并导出零 `{{aw.command}}` 的纯原生版（保留 `modelProfiles` 与 `native` 静态规则，同时在下游 `candidate-pool` 片段中剥离外部执行器并将受损 `strict` 池降级 `prefer`）。
+- **`generic` 与离线导出边界**：仅 `codex` 产出 `agents/openai.yaml`；本机 `generic` 同一 `AW_HOME` 下的第三方客户端共用 `generic` 平台快照与运行身份，配置期原生建议对 `generic` 返回 `no-probe`（查询外部执行器须传 `--dep executor=<key>`）。面向无 AW 环境的独立离线导出（`aw dev skill export`，覆盖全部 8 平台）自动识别 `skill.managed-commands` 不可用，忽略 `subagentCommands` 并导出零 `{{aw.command}}` 的纯原生版（保留 `modelProfiles` 与 `native` 静态规则，同时在下游 `candidate-pool` 片段中剥离外部执行器并将受损 `strict` 池降级 `prefer`）。
 
 ## 顶层配置与分层模型
 

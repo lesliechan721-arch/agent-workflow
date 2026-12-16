@@ -14,14 +14,7 @@ const SELF_FILES = new Set([
 
 // Self-shrinking ratchet for pre-existing out-of-scope legacy violations.
 // New violations fail immediately; fixed legacy files also fail until removed here.
-export const LEGACY_BASELINE = Object.freeze({
-  'plugins/agent-subagent/skills/spawn-subagent/evals/codex-workflow-adapter.mjs::bare-dotdot-prefix': 1,
-  'plugins/browser-use/skills/browser-use/evals/fixtures/bin/agent-browser.cjs::bare-dotdot-prefix': 1,
-  'scripts/qualification/native-platform-public-state.mjs::bare-dotdot-prefix': 1,
-  'scripts/qualification/native-platform-runtime.mjs::bare-dotdot-prefix': 1,
-  'scripts/perf/compare-worktrees.mjs::git-os-devnull': 1,
-  'scripts/perf/compare-worktrees.test.mjs::git-os-devnull': 1,
-});
+export const LEGACY_BASELINE = Object.freeze({});
 
 const WAIVER_RE = /\/\/\s*cross-os-path-ok:\s*\S+/u;
 const PATH_RELATIVE_ASSIGN_RE = /\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?<!posix\.)path\.relative\(/u;

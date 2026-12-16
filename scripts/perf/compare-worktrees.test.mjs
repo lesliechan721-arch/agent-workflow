@@ -29,7 +29,7 @@ before(async () => {
       PATH: process.env.PATH,
       SystemRoot: process.env.SystemRoot,
       GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_GLOBAL: os.devNull,
+      GIT_CONFIG_GLOBAL: '/dev/null',
     },
     encoding: 'utf8',
   }).trim();

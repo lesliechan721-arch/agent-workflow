@@ -11,7 +11,7 @@ import type { RecoveryDiagnostic, RecoveryReceipt } from '../recovery/receipt.js
 
 export interface IntentCommandOptions { scope: Scope; cwd: string; env?: NodeJS.ProcessEnv; token?: AwHomeMutationToken; signal?: AbortSignal;
   onContention?: (status: 'start' | 'done' | 'fail') => void; }
-export interface IntentAddResult { changed: boolean; roots: string[]; errors: RecoveryDiagnostic[]; state?: PluginIntent }
+export interface IntentAddResult { changed: boolean; roots: string[]; errors: RecoveryDiagnostic[]; state?: PluginIntent; catalogOperationContext?: CatalogOperationContext }
 
 function exactId(selector: string): string {
   const parsed = parsePluginId(selector);
@@ -43,17 +43,16 @@ export function selectsCatalogPluginKind(catalog: CatalogOperationContext, selec
 }
 
 export async function assertProjectCommandScope(options: { cwd: string; env?: NodeJS.ProcessEnv; selectors?: readonly string[];
-  catalogOperationContext?: CatalogOperationContext; catalogReadScope?: CatalogPreparationReadScope }): Promise<void> {
+  catalogOperationContext?: CatalogOperationContext; catalogReadScope?: CatalogPreparationReadScope; signal?: AbortSignal }): Promise<void> {
   const intent = await observeIntent({ ...options, scope: 'project' });
   const ids = [...options.selectors ?? [], ...(intent.state === 'valid' ? intent.value.roots.map(({ pluginId }) => pluginId) : [])];
   if (!ids.length) return;
-  let catalog = options.catalogOperationContext;
-  if (!catalog) {
-    const configSnapshot = await readCatalogSourcesConfigSnapshot(options.env);
-    const sourceIds = ids.some((id) => !id.includes('/')) ? undefined : configSnapshot.config.sources
-      .map(({ id }) => id).filter((sourceId) => ids.some((id) => id.startsWith(`${sourceId}/`)));
-    catalog = await resolvePartialCatalogOperationContext({ env: options.env, sourceIds, configSnapshot }, options.catalogReadScope);
-  }
+  const configSnapshot = await readCatalogSourcesConfigSnapshot(options.env);
+  const sourceIds = ids.some((id) => !id.includes('/')) ? undefined : configSnapshot.config.sources
+    .map(({ id }) => id).filter((sourceId) => ids.some((id) => id.startsWith(`${sourceId}/`)));
+  const catalog = await resolvePartialCatalogOperationContext({
+    env: options.env, sourceIds, configSnapshot, signal: options.signal, base: options.catalogOperationContext,
+  }, options.catalogReadScope);
   if (selectsCatalogPluginKind(catalog, ids, 'command')) throw new Error('commandPluginUserScopeOnly');
 }
 
@@ -84,7 +83,9 @@ export async function addRequirements(options: IntentCommandOptions & {
       if (sourceIds.some((sourceId) => !configured.has(sourceId))) {
         return { changed: false, roots, errors: [diagnostic('sourceMissing')] };
       }
-      const context = options.catalogOperationContext ?? await resolvePartialCatalogOperationContext({ env: options.env, configSnapshot: config, sourceIds }, options.catalogReadScope);
+      const context = await resolvePartialCatalogOperationContext({
+        env: options.env, configSnapshot: config, sourceIds, signal: options.signal, base: options.catalogOperationContext,
+      }, options.catalogReadScope);
       if (short && context.catalog.sources.some((source) => source.error)) {
         return { changed: false, roots, errors: [diagnostic('sourceActiveUnavailable')] };
       }
@@ -118,10 +119,10 @@ export async function addRequirements(options: IntentCommandOptions & {
       }
       const changed = calculateIntentDigest(next) !== calculateIntentDigest(current.state === 'valid'
         ? current.value : createEmptyIntent());
-      if (!changed || options.dryRun) return { changed, roots, errors: [], state: next };
+      if (!changed || options.dryRun) return { changed, roots, errors: [], state: next, catalogOperationContext: context };
       options.signal?.throwIfAborted();
       const saved = await writeIntent({ ...options, token }, next);
-      return { changed: saved.changed, roots, errors: [], state: saved.value };
+      return { changed: saved.changed, roots, errors: [], state: saved.value, catalogOperationContext: context };
     };
     return options.dryRun ? await action(options.token) : await withAwHomeMutationLock({ ...options, action });
   } catch (error) {

@@ -12,7 +12,7 @@ import {
   type CatalogOperationContext,
 } from '../utils/catalog-operation-context.js';
 import { CatalogProviderCompatibilityError } from '../utils/catalog-public-error.js';
-import { readCatalogSourcesConfigSnapshot } from '../utils/catalog-sources.js';
+import { readCatalogSourcesConfigSnapshot, type CatalogSourcesConfigSnapshot } from '../utils/catalog-sources.js';
 import { createEmptyNativeDemandView, type NativeDemandView } from '../utils/native-demand.js';
 import { supportsPlatform } from '../utils/platform-support.js';
 import type { RecoveryDelivery as Delivery, RecoveryDiagnostic as Diagnostic } from './receipt.js';
@@ -47,10 +47,28 @@ export interface ReadDemandOptions {
   intent?: IntentObservation;
   preferences?: PreferencesObservation;
   catalogOperationContext?: CatalogOperationContext;
+  /** Default `pinned` honors an explicit historical/candidate context; `current` reuses only when disk Active still matches. */
+  catalogContextMode?: 'pinned' | 'current';
   signal?: AbortSignal;
   catalogReadScope?: CatalogPreparationReadScope;
   /** Shared only by reads within one operation, never carried into execution. */
-  resolveCatalog?: () => Promise<{ context: CatalogOperationContext; configured: Set<string> }>;
+  resolveCatalog?: () => Promise<{ context: CatalogOperationContext | undefined; configured: Set<string> }>;
+}
+
+/** Resolve demand against one current Catalog control snapshot. */
+export async function ensureDemandCatalogOperationContext(
+  options: {
+    base?: CatalogOperationContext;
+    baseMode?: 'pinned' | 'current';
+    sourceIds: readonly string[];
+    configSnapshot: CatalogSourcesConfigSnapshot;
+    env?: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
+  },
+  readScope?: CatalogPreparationReadScope,
+): Promise<CatalogOperationContext> {
+  options.signal?.throwIfAborted();
+  return resolvePartialCatalogOperationContext({ ...options, sourceIds: [...options.sourceIds] }, readScope);
 }
 
 /** Manifest delivery choice is independent of tool, trust, and configuration health. */
@@ -84,11 +102,10 @@ export async function readDemand(options: ReadDemandOptions): Promise<DemandSnap
         })) : null;
   const result: DemandSnapshot = {
     scope: options.scope, intent, preferences, roots, plugins: [], errors,
-    catalogOperationContext: options.catalogOperationContext,
   };
-  if (!roots?.length) return result;
+  if (!roots?.length && !options.resolveCatalog && !options.catalogOperationContext) return result;
   const catalogReadScope = options.catalogReadScope ?? new CatalogPreparationReadScope(options);
-  let context = options.catalogOperationContext;
+  let context: CatalogOperationContext | undefined;
   let configured: Set<string>;
   try {
     if (options.resolveCatalog) {
@@ -98,19 +115,23 @@ export async function readDemand(options: ReadDemandOptions): Promise<DemandSnap
     } else {
       const snapshot = await readCatalogSourcesConfigSnapshot(options.env);
       configured = new Set(snapshot.config.sources.map((source) => source.id));
-      context ??= await resolvePartialCatalogOperationContext({
+      context = await ensureDemandCatalogOperationContext({
+        base: options.catalogOperationContext,
+        baseMode: options.catalogContextMode,
         env: options.env, configSnapshot: snapshot, signal: options.signal,
-        sourceIds: [...new Set(roots.map((root) => root.sourceId))].filter((id) => configured.has(id)),
+        sourceIds: (roots ?? []).map((root) => root.sourceId).filter((id) => configured.has(id)),
       }, catalogReadScope);
+      if (!roots?.length && context !== options.catalogOperationContext) return result;
     }
   } catch (error) {
     options.signal?.throwIfAborted();
     if (error instanceof Error && error.name === 'AbortError') throw error;
-    for (const root of roots) root.blockers.push('sourceUnavailable');
+    for (const root of roots ?? []) root.blockers.push('sourceUnavailable');
     errors.push({ code: 'catalogReadFailed', message: '无法读取本地 Catalog 配置或状态。' });
     return result;
   }
   result.catalogOperationContext = context;
+  if (!roots?.length || !context) return result;
   const pluginCache = new Map<string, PluginMeta>();
   const unreadable = new Map<string, string>();
   for (const root of roots) {

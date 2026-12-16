@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { resolveCatalogOperationContext } from '../../src/utils/catalog-operation-context.js';
+import { withResolvedConfigPlugin } from '../../src/utils/multi-source-catalog.js';
+import { applyPluginConfigWrite } from '../../src/utils/plugin-config-write.js';
 import { resolvePluginConfigStorePath, writePluginConfigStore } from '../../src/utils/plugin-config.js';
 import { normalizePluginCommand } from '@lesliechan721/aw-plugin-core/manifest';
 import type { NativeCliInvocation } from '../../src/utils/native-cli.js';
@@ -444,4 +446,230 @@ describe('cross-plugin public config apply', () => {
     });
     expect((await fs.readJson(binding)).effectiveValues).toEqual({ selected: 'remote' });
   }, 30_000);
+
+  // Test Value Gate: platform-scoped generic config set --apply with an unapplied common-layer
+  // drift and a user-scope standalone command plugin must not fail with invalidExactTargets.
+  it('applies platform-scoped generic config with unapplied common drift alongside a user-scope standalone command plugin', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const cwd = isolation.layout.fixtureCwd;
+    execFileSync('git', ['init', '-q'], { cwd });
+    const env = isolation.env;
+    const teamSource = path.join(cwd, 'team-generic-source');
+    const probeSource = path.join(cwd, 'probe-command-source');
+    for (const name of ['provider', 'consumer']) {
+      const pluginRoot = path.join(teamSource, 'plugins', name);
+      await fs.outputFile(path.join(pluginRoot, 'render.mjs'), [
+        "import fs from 'node:fs'; const c=JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT,'utf8'));",
+        `const name=${JSON.stringify(name)};`,
+        "const vals=JSON.stringify(c.config?.values??{});",
+        "const files={'SKILL.md':`---\\nname: ${name}\\ndescription: Generic config drift fixture.\\n---\\n# Fixture ${vals}\\n`,'README.md':'# Fixture\\n'};",
+        "console.log(JSON.stringify({version:3,components:c.allowedOutputKinds.includes('skill')?[{id:name,kind:'skill',name,content:{files:Object.fromEntries(Object.entries(files).map(([p,text])=>[p,{text}]))}}]:[],omitted:[],unmet:[]}));",
+      ].join('\n'));
+    }
+    await fs.outputFile(path.join(teamSource, 'plugins/provider/tools/run.mjs'), 'console.log("ok");\n');
+    await createDependencyCatalogSnapshotFixture(teamSource, [
+      { name: 'provider', configureManifest(manifest) {
+        manifest.platforms = ['generic'];
+        manifest.config = { schemaVersion: 5, fields: {
+          profiles: { type: 'array', default: [], items: { type: 'object', properties: { id: { type: 'string', required: true } }, additionalProperties: false } },
+          commands: { type: 'array', default: [], validation: { uniqueBy: 'key' }, items: { type: 'object', properties: { key: { type: 'string', required: true } }, additionalProperties: false } },
+        } };
+        manifest.extensions = undefined;
+        manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
+        manifest.artifacts = { configKeys: ['profiles', 'commands'], scopes: ['user', 'project'] };
+        manifest.command = normalizePluginCommand({
+          sourceDir: './tools', mode: 'static',
+          runtimeConfig: { scope: 'platform', keys: ['profiles', 'commands'] },
+          routes: { subcommands: [{ name: 'run', runner: 'node', entry: 'run.mjs' }] },
+        }, manifest);
+      } },
+      { name: 'consumer', dependencies: ['provider'], configureManifest(manifest) {
+        manifest.platforms = ['generic'];
+        manifest.config = { schemaVersion: 5, fields: {
+          selected: { type: 'string', default: 'native', valueRef: { plugin: 'provider', field: 'commands', key: 'key', include: ['native'] } },
+        } };
+        manifest.extensions = undefined;
+        manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
+        manifest.artifacts = { configKeys: ['selected'], scopes: ['user', 'project'] };
+      } },
+    ]);
+    await fs.outputFile(path.join(probeSource, 'plugins/probe-cmd/tools/serve.mjs'), 'console.log("ok");\n');
+    await createDependencyCatalogSnapshotFixture(probeSource, [
+      { name: 'probe-cmd', configureManifest(manifest) {
+        manifest.kind = 'command';
+        delete (manifest as { platforms?: unknown }).platforms;
+        manifest.skills = undefined;
+        manifest.extensions = undefined;
+        manifest.requires = { aw: { capabilities: ['aw.command-plugin.v1', 'aw.managed-commands.v3', 'aw.plugin-manifest.v4'] } };
+        manifest.command = normalizePluginCommand({
+          sourceDir: './tools', mode: 'static',
+          routes: { subcommands: [{ name: 'serve', runner: 'node', entry: 'serve.mjs' }] },
+        }, manifest);
+      } },
+    ]);
+
+    const run = async (args: string[]) => {
+      const output = createCapturedCliIo();
+      const exitCode = await runSafeCli([...args, '--json'], { cwd, env, io: output.io, interactive: false });
+      return { exitCode, payload: JSON.parse(output.readStdout()), stderr: output.readStderr() };
+    };
+    expect(await run(['source', 'add', 'team', '--path', teamSource, '--primary', '--no-auto-check', '--yes'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['source', 'sync', 'team', '--yes'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['source', 'add', 'probe', '--path', probeSource, '--no-auto-check', '--yes'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['source', 'sync', 'probe', '--yes'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['target', 'set', 'generic', '--context', 'project'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['plugin', 'install', 'team/provider', '--scope', 'project', '--target', 'generic', '--yes'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['plugin', 'install', 'probe/probe-cmd', '--scope', 'user', '--yes'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['plugin', 'config', 'set', 'team/provider', 'commands', '--context', 'project', '--platform', 'generic', '--value-json', '[{"key":"p1"}]', '--apply', '--yes'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['plugin', 'config', 'set', 'team/consumer', 'selected', '--context', 'project', '--platform', 'generic', '--value-json', '"p1"'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['plugin', 'install', 'team/consumer', '--scope', 'project', '--target', 'generic', '--yes'])).toMatchObject({ exitCode: 0 });
+
+    // Unapplied common-layer drift followed by platform-scoped --apply --yes
+    expect(await run(['plugin', 'config', 'set', 'team/provider', 'profiles', '--context', 'project', '--value-json', '[{"id":"m1"}]'])).toMatchObject({ exitCode: 0 });
+    const applied = await run(['plugin', 'config', 'set', 'team/provider', 'commands', '--context', 'project', '--platform', 'generic', '--value-json', '[{"key":"p1"},{"key":"p2"}]', '--apply', '--yes']);
+    expect(applied, JSON.stringify(applied)).toMatchObject({
+      exitCode: 0,
+      payload: {
+        status: 'success',
+        data: {
+          configWrite: 'succeeded',
+          apply: {
+            state: 'succeeded',
+            nodeResults: expect.arrayContaining([
+              expect.objectContaining({ pluginId: 'team/provider', target: 'generic', scope: 'project', execution: 'applied' }),
+            ]),
+            commandResults: [expect.objectContaining({ selector: 'team/provider', state: 'completed' })],
+          },
+        },
+      },
+    });
+    const skillBody = await fs.readFile(path.join(cwd, '.agents/skills/provider/SKILL.md'), 'utf8');
+    expect(skillBody).toContain('"m1"');
+    expect(skillBody).toContain('"p2"');
+
+    // Even when an unrelated user-scope source is genuinely unavailable (making boundGraph.complete=false),
+    // platform-scoped --apply with unapplied common drift must still succeed without invalidExactTargets.
+    expect(await run(['source', 'remove', 'probe', '--yes'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['plugin', 'config', 'set', 'team/provider', 'profiles', '--context', 'project', '--value-json', '[{"id":"m2"}]'])).toMatchObject({ exitCode: 0 });
+    const degradedApplied = await run(['plugin', 'config', 'set', 'team/provider', 'commands', '--context', 'project', '--platform', 'generic', '--value-json', '[{"key":"p1"},{"key":"p2"},{"key":"p3"}]', '--apply', '--yes']);
+    expect(degradedApplied, JSON.stringify(degradedApplied)).toMatchObject({
+      exitCode: 0,
+      payload: {
+        status: 'success',
+        data: {
+          configWrite: 'succeeded',
+          apply: {
+            state: 'succeeded',
+            nodeResults: expect.arrayContaining([
+              expect.objectContaining({ pluginId: 'team/provider', target: 'generic', scope: 'project', execution: 'applied' }),
+            ]),
+            commandResults: [expect.objectContaining({ selector: 'team/provider', state: 'completed' })],
+          },
+        },
+      },
+    });
+    const skillBody2 = await fs.readFile(path.join(cwd, '.agents/skills/provider/SKILL.md'), 'utf8');
+    expect(skillBody2).toContain('"m2"');
+    expect(skillBody2).toContain('"p3"');
+    const degradedNodes = (degradedApplied.payload.data.apply.nodeResults as Array<{ pluginId: string; target: string; scope: string; execution: string }>)
+      .map((node) => `${node.pluginId}@${node.target}/${node.scope}:${node.execution}`);
+    expect(degradedNodes.every((entry) => entry.includes('/project:'))).toBe(true);
+  }, 45_000);
+
+  it('preserves exact scope and explicit target filters under degraded visibility without widening to unaffected user outputs', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const cwd = isolation.layout.fixtureCwd;
+    execFileSync('git', ['init', '-q'], { cwd });
+    const env = isolation.env;
+    const claude = await createClaudeNativeTestRuntime(isolation);
+
+    const dualSource = path.join(cwd, 'degraded-scope-source');
+    const probeSource = path.join(cwd, 'degraded-probe-source');
+    await fs.outputFile(path.join(dualSource, 'plugins/app/render.mjs'), [
+      "import fs from 'node:fs';",
+      "const c = JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT, 'utf8'));",
+      "const files = { 'SKILL.md': { text: `---\\nname: app-skill\\ndescription: fixture\\n---\\nApp ${JSON.stringify(c.config.values)}\\n` }, 'README.md': { text: '# app\\n' } };",
+      "console.log(JSON.stringify({ version: 3, components: c.allowedOutputKinds.includes('skill') ? [{ id: 'app-skill', kind: 'skill', name: 'app-skill', content: { files } }] : [], omitted: [], unmet: [] }));",
+    ].join('\n'));
+    await fs.outputFile(path.join(dualSource, 'plugins/app/skills/static-user/README.md'), '# static-user\n');
+    await fs.outputFile(path.join(dualSource, 'plugins/app/skills/static-user/SKILL.md'), '---\nname: static-user\ndescription: fixture\n---\nStatic user skill\n');
+    await createDependencyCatalogSnapshotFixture(dualSource, [
+      { name: 'app', configureManifest(manifest) {
+        manifest.platforms = ['claude', 'generic'];
+        manifest.skills = './skills';
+        manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'v1' } } };
+        manifest.extensions = undefined;
+        manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
+        manifest.artifacts = { configKeys: ['mode'], scopes: ['project'] };
+      } },
+    ]);
+    await fs.outputFile(path.join(probeSource, 'plugins/probe-cmd/tools/serve.mjs'), 'console.log("ok");\n');
+    await createDependencyCatalogSnapshotFixture(probeSource, [
+      { name: 'probe-cmd', configureManifest(manifest) {
+        manifest.kind = 'command';
+        delete (manifest as { platforms?: unknown }).platforms;
+        manifest.skills = undefined;
+        manifest.extensions = undefined;
+        manifest.requires = { aw: { capabilities: ['aw.command-plugin.v1', 'aw.managed-commands.v3', 'aw.plugin-manifest.v4'] } };
+        manifest.command = normalizePluginCommand({
+          sourceDir: './tools', mode: 'static',
+          routes: { subcommands: [{ name: 'serve', runner: 'node', entry: 'serve.mjs' }] },
+        }, manifest);
+      } },
+    ]);
+
+    let failClaudeObserve = false;
+    const nativeCliRunner = async (invocation: NativeCliInvocation) => {
+      if (failClaudeObserve && isClaudeInvocation(invocation)) {
+        return { exitCode: 1, stdout: '', stderr: 'simulated claude state unreadable' };
+      }
+      return claude.nativeCliRunner(invocation);
+    };
+    const run = async (args: string[]) => {
+      const output = createCapturedCliIo();
+      const exitCode = await runSafeCli([...args, '--json'], { cwd, env, io: output.io, interactive: false, nativeCliRunner });
+      return { exitCode, payload: JSON.parse(output.readStdout()), stderr: output.readStderr() };
+    };
+
+    expect(await run(['source', 'add', 'dual', '--path', dualSource, '--primary', '--no-auto-check', '--yes'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['source', 'sync', 'dual', '--yes'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['source', 'add', 'probe', '--path', probeSource, '--no-auto-check', '--yes'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['source', 'sync', 'probe', '--yes'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['target', 'set', 'claude', 'generic', '--context', 'user'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['target', 'set', 'claude', 'generic', '--context', 'project'])).toMatchObject({ exitCode: 0 });
+    const installUser = await run(['plugin', 'install', 'dual/app', '--scope', 'user', '--target', 'generic', '--target', 'claude', '--yes']);
+    expect(installUser, JSON.stringify(installUser)).toMatchObject({ exitCode: 0 });
+    const installProject = await run(['plugin', 'install', 'dual/app', '--scope', 'project', '--target', 'generic', '--target', 'claude', '--yes']);
+    expect(installProject, JSON.stringify(installProject)).toMatchObject({ exitCode: 0 });
+    expect(await run(['plugin', 'install', 'probe/probe-cmd', '--scope', 'user', '--yes'])).toMatchObject({ exitCode: 0 });
+
+    // Force incomplete visibility: unrelated source removed + claude native state unreadable.
+    expect(await run(['source', 'remove', 'probe', '--yes'])).toMatchObject({ exitCode: 0 });
+    const userStaticSkill = path.join(isolation.layout.homeDir, '.agents/skills/static-user/SKILL.md');
+    const sentinel = '---\nname: static-user\ndescription: fixture\n---\nStatic user skill\nLOCAL USER EDIT\n';
+    await fs.writeFile(userStaticSkill, sentinel, 'utf8');
+    failClaudeObserve = true;
+
+    const projectSet = await run(['plugin', 'config', 'set', 'dual/app', 'mode', '--context', 'project', '--value-json', '"v2"', '--apply', '--yes']);
+    expect(projectSet, JSON.stringify(projectSet)).toMatchObject({ exitCode: 0, payload: { status: 'success' } });
+    const appliedNodes = (projectSet.payload.data.apply.nodeResults as Array<{ pluginId: string; target: string; scope: string; execution: string }>)
+      .map((node) => `${node.pluginId}@${node.target}/${node.scope}:${node.execution}`);
+    expect(appliedNodes).toEqual(['dual/app@generic/project:applied']);
+    expect(await fs.readFile(userStaticSkill, 'utf8')).toBe(sentinel);
+    expect(await fs.readFile(path.join(cwd, '.agents/skills/app-skill/SKILL.md'), 'utf8')).toContain('"v2"');
+
+    // Explicit empty applyTargets (excluding native) under degraded visibility must still refresh generic.
+    const explicitEmptyNative = await withResolvedConfigPlugin({
+      selector: 'dual/app', cliVersion: '1.0.0', env,
+      consume: ({ plugin, catalogReadScope }) => applyPluginConfigWrite({
+        plugin, scope: 'project', context: 'project', cwd, env, nativeCliRunner,
+        rebuildRuntime: { catalogReadScope },
+        apply: true, applyTargets: [], request: { updates: { mode: 'v3' } },
+      }),
+    });
+    expect(explicitEmptyNative.overallState).toBe('succeeded');
+    expect(explicitEmptyNative.apply.state).toBe('succeeded');
+    expect(await fs.readFile(path.join(cwd, '.agents/skills/app-skill/SKILL.md'), 'utf8')).toContain('"v3"');
+    expect(await fs.readFile(userStaticSkill, 'utf8')).toBe(sentinel);
+  }, 45_000);
 });

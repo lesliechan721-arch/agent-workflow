@@ -1,6 +1,7 @@
 import type { RebuildCommandRuntime } from '../commands/rebuild-command.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
 import { activateCatalogSourceGeneration } from '../utils/catalog-generation-service.js';
+import { catalogOperationBinding } from '../utils/catalog-operation-context.js';
 import { withAwHomeMutationLock } from '../utils/aw-home-mutation-lock.js';
 import type { RecoveryReceipt } from '../recovery/receipt.js';
 import { measureRecoveryPerformanceStage } from '../recovery/performance.js';
@@ -197,7 +198,9 @@ export function describeRecoveryPlan(plan: RecoveryPlan): unknown {
     environment: { homes: child.context.targetHomes, projectRoot: child.context.projectRoot, awHome: child.context.awHome },
   });
   return { inputs: plan.joint?.evidence ?? [plan.originalIntent, plan.preferencesEvidence],
-    catalog: plan.command === 'install' ? plan.demand.catalogOperationContext?.generationSetDigest : undefined,
+    catalog: plan.command === 'install'
+      ? catalogOperationBinding(plan.demand.catalogOperationContext) ?? plan.demand.catalogOperationContext?.generationSetDigest
+      : undefined,
     actionGraph: plan.actionGraph?.nodes.map((node) => node.kind === 'unit-mutation'
       ? { ...node, frozenDeploymentPlans: node.frozenDeploymentPlans.map((deployment) => deployment.evidence.fingerprint) } : node),
     providerChecks: plan.joint?.providerChecks,

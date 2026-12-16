@@ -90,7 +90,7 @@ Config Definition v5 的有限对象分支（含二层嵌套对象数组 `varian
 - `subagent-read`（只读组）：`inspect`、`list`、`wait`、`read`
 - `subagent-control`（有副作用组）：`run`、`send`、`stop`
 
-本插件为共享包声明 Windows 下必需的 Job 工具。AW 在命令启动前校验当前 Node 架构的工具，后台 worker、adapter 和扫描器继承准备好的上下文。缓存有效时可离线运行。工具取得失败时，命令在业务副作用前停止，可通过 AW 的离线导入或显式预取恢复。本机 `generic` 目标不产出 `agents/openai.yaml`；面向无 AW 环境的独立离线导出（`aw dev skill export`，覆盖全部 8 平台）由 `skill.managed-commands` 能力信号驱动，自动降级为纯原生 Skill（忽略 `subagentCommands`、零 `{{aw.command}}`、保留 `modelProfiles` 与 `native` 静态规则）。更新、重装或删除命令包前，先结束活跃任务。
+本插件为共享包声明 Windows 下必需的 Job 工具。AW 在命令启动前校验当前 Node 架构的工具，后台 worker、adapter 和扫描器继承准备好的上下文。缓存有效时可离线运行。工具取得失败时，命令在业务副作用前停止，可通过 AW 的离线导入或显式预取恢复。仅 `codex` 产出 `agents/openai.yaml`；面向无 AW 环境的独立离线导出（`aw dev skill export`，覆盖全部 8 平台）由 `skill.managed-commands` 能力信号驱动，自动降级为纯原生 Skill（忽略 `subagentCommands`、零 `{{aw.command}}`、保留 `modelProfiles` 与 `native` 静态规则）。更新、重装或删除命令包前，先结束活跃任务。
 
 ## 资料保留与恢复配置
 
