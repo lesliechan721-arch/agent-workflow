@@ -57,6 +57,13 @@ test('model and effort schemas accept backend tokens but reject padded or contro
   }
 });
 
+test('external Pi preserves configured models when its CLI is unavailable', async () => {
+  const directory = await introspectExecutor({ key: 'local-pi', adapter: 'pi', models: [{ id: 'p/manual' }] },
+    { workspace: process.cwd(), env: { PATH: '' } });
+  assert.equal(directory.environment, 'unavailable');
+  assert.deepEqual(directory.models.map(({ id }) => id), ['p/manual']);
+});
+
 test('a hidden exact effort menu still supersedes a wildcard opt-out online and offline', async () => {
   const executor = { key: 'x', adapter: 'codex', models: [
     { id: '*', efforts: [] }, { id: 'm', efforts: ['[redacted]'] },

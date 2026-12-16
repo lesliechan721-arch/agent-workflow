@@ -792,6 +792,15 @@ test('plugin discovery uses only contract metadata and fills a complete noncolli
   assert.equal((await readFile(calls, 'utf8')).trim().split('\n').length, 4);
 });
 
+test('external Pi suggests the same provider-qualified models as native Pi', async () => {
+  const options = { env: {}, probe: () => frame([{ id: 'provider/id', isDefault: true }]) };
+  const external = await suggest({ ...request, dependencyValues: { executor: 'remote' },
+    providerConfigValues: { subagentCommands: [{ key: 'remote', adapter: 'pi' }] } }, options);
+  const local = await suggest({ ...request, platform: 'pi', profile: 'pi' }, options);
+  assert.deepEqual(external.items.map(({ value }) => value), ['provider/id']);
+  assert.deepEqual(external.items, local.items);
+});
+
 test('new native platforms recommend the available budget strength for each tier', async () => {
   for (const platform of ['opencode', 'pi', 'grok', 'copilot']) {
     const model = { id: 'example', isDefault: true, efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'low' };

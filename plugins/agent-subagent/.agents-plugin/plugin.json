@@ -74,6 +74,7 @@
         "./scripts/subagent-bridge-v8.test.mjs",
         "./scripts/subagent-introspection.test.mjs",
         "./scripts/builtin-introspection.test.mjs",
+        "./scripts/pi-adapter.test.mjs",
         "./scripts/config-suggestions.test.mjs",
         "./scripts/model-policy.test.mjs",
         "./scripts/render-fragments.test.mjs",
@@ -805,6 +806,11 @@
                     "value": "claude-code"
                   },
                   {
+                    "id": "pi",
+                    "title": "pi",
+                    "value": "pi"
+                  },
+                  {
                     "id": "acp",
                     "title": "acp",
                     "value": "acp"
@@ -934,6 +940,41 @@
                       "maxLength": 4096
                     }
                   },
+                  "codexServiceTier": {
+                    "type": "string",
+                    "title": "Codex 服务档位",
+                    "description": "省略时沿用 Codex 配置。显式值覆盖 Profile 中的 service_tier，不能与原始参数中的 service_tier 同时指定。",
+                    "choices": {
+                      "allowCustom": true,
+                      "presets": [
+                        {
+                          "id": "fast",
+                          "title": "fast",
+                          "value": "fast"
+                        },
+                        {
+                          "id": "ultrafast",
+                          "title": "ultrafast",
+                          "value": "ultrafast"
+                        },
+                        {
+                          "id": "flex",
+                          "title": "flex",
+                          "value": "flex"
+                        },
+                        {
+                          "id": "default",
+                          "title": "default",
+                          "value": "default"
+                        }
+                      ]
+                    },
+                    "validation": {
+                      "minLength": 1,
+                      "maxLength": 128,
+                      "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$"
+                    }
+                  },
                   "codexCliSource": {
                     "type": "string",
                     "title": "Codex CLI 来源",
@@ -976,6 +1017,9 @@
                     "$ref": "#/config/definitions/permissionMode"
                   }
                 }
+              },
+              "pi": {
+                "properties": {}
               },
               "acp": {
                 "properties": {

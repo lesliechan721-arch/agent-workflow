@@ -256,10 +256,10 @@ export async function readCodexProfile(name, environment, diagnostics = [], cwd 
 
 /** Resolve profile inputs and fold explicit options into one configuration. */
 export async function readCodexConfiguration(args, {
-  profile, workspace, environment, diagnostics = [], privateMcpServer,
+  profile, serviceTier, workspace, environment, diagnostics = [], privateMcpServer,
   permissionMode = 'default', model, reasoningEffort,
 }) {
-  checkCodexArguments({ args, permissionMode, execution: { model, reasoningEffort } });
+  checkCodexArguments({ args, permissionMode, codex: { serviceTier }, execution: { model, reasoningEffort } });
   let raw = Object.create(null);
   let ephemeral = false;
   const extras = [];
@@ -282,6 +282,7 @@ export async function readCodexConfiguration(args, {
         profile = value;
       } else if (option === '--config' || option === '-c') {
         const parsed = parseConfigArgument(value, { diagnostics });
+        if (serviceTier !== undefined && Object.hasOwn(parsed, 'service_tier')) rejectOption(option);
         if (permissionMode !== 'default' && (Object.hasOwn(parsed, 'approval_policy') || Object.hasOwn(parsed, 'approvals_reviewer') || permissionMode === 'full-access' && Object.hasOwn(parsed, 'sandbox_mode'))) rejectOption(option);
         if (Object.hasOwn(parsed, 'model') && model !== undefined || Object.hasOwn(parsed, 'model_reasoning_effort') && reasoningEffort !== undefined) rejectOption(option);
         addRaw(parsed);

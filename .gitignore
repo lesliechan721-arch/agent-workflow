@@ -9,7 +9,6 @@ packages/cli/plugins-dist
 .release
 .idea
 *.tgz
-.agent-workflows/plugin-config.local/
 .worktrees
 .tmp/
 .aw/
@@ -18,3 +17,4 @@ packages/cli/plugins-dist
 
 .native/
 .codex/
+.claude/

@@ -15,6 +15,10 @@ Put progress, partial findings, intermediate results, and any previews that can 
 Use the registered MCP tool `@@SEND@@`@@MCPSERVER@@ with a `text` argument to send one message to the parent.
 <!-- /aw:mcp -->
 
+<!-- aw:tool -->
+Use the registered tool `@@SEND@@` with a `text` argument to send one message to the parent.
+<!-- /aw:tool -->
+
 <!-- aw:command -->
 Send one message as text or from a UTF-8 file. Replace `MESSAGE_TEXT` or `MESSAGE_FILE` and keep the private command and binding unchanged:
 
@@ -43,6 +47,12 @@ Call the registered MCP tool `@@RECEIVE@@` only after sending a blocking questio
 
 Input or closure returns early; a timeout does not end the task (a configured execution deadline can shorten the wait). When still blocked after a timeout, call receive again; obtain each required answer before returning the final result. On closure, report the available result and unresolved questions without waiting for reopen.
 <!-- /aw:active-receive-mcp -->
+
+<!-- aw:active-receive-tool -->
+Call the registered tool `@@RECEIVE@@` only after sending a blocking question, and call it immediately after sending that question to wait for the reply (optional `timeoutMs`, default `600000`, max `1800000`). Run at most one receive call at a time.
+
+Input or closure returns early; a timeout does not end the task (a configured execution deadline can shorten the wait). When still blocked after a timeout, call receive again; obtain each required answer before returning the final result. On closure, report the available result and unresolved questions without waiting for reopen.
+<!-- /aw:active-receive-tool -->
 
 <!-- aw:active-receive-command -->
 Run the supplied receive command only after sending a blocking question, and run it immediately after sending that question to wait for the reply.

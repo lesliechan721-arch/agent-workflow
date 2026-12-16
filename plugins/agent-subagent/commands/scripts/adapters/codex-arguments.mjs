@@ -11,6 +11,8 @@ export function checkCodexArguments(request, owned = []) {
     variadic: ['--image', '-i'],
     booleans: ['--oss', '--approve-for-me', '--full-auto', '--dangerously-bypass-approvals-and-sandbox', '--dangerously-bypass-hook-trust', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--strict-config'],
     onOption(option, value) {
+      if (request.codex?.serviceTier !== undefined && ['--config', '-c'].includes(option)
+          && /^\s*(?:service_tier|"service_tier"|'service_tier')\s*[.=]/u.test(value)) rejectOption(option);
       const key = String(value ?? '').split('=', 1)[0].trim().replace(/^["']|["']$/g, '');
       if (mode !== 'default' && (['--ask-for-approval', '-a', '--approve-for-me', '--full-auto', '--dangerously-bypass-approvals-and-sandbox'].includes(option) || ['--config', '-c'].includes(option) && ['approval_policy', 'approvals_reviewer'].some((leaf) => key === leaf || key.startsWith(`${leaf}.`)) || mode === 'full-access' && (['--sandbox', '-s'].includes(option) || ['--config', '-c'].includes(option) && (key === 'sandbox_mode' || key.startsWith('sandbox_mode.'))))) rejectOption(option);
       if (request.execution?.model !== undefined && (['--model', '-m'].includes(option) || ['--config', '-c'].includes(option) && key === 'model')) rejectOption(option);

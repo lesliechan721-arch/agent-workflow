@@ -6,6 +6,7 @@
   "scripts/adapters-integration-recovery.test.mjs",
   "scripts/acp-adapter.test.mjs",
   "scripts/builtin-introspection.test.mjs",
+  "scripts/pi-adapter.test.mjs",
   "scripts/codex-executable.test.mjs",
   "scripts/codex-profile.test.mjs",
   "scripts/communication-command.test.mjs",

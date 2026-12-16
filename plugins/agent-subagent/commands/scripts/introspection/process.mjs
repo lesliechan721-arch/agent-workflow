@@ -12,11 +12,20 @@ const probeError = (code, message) => new RuntimeError(code, message);
 const timeoutError = () => probeError('introspectionTimeout', INTROSPECTION_TIMEOUT_MESSAGE);
 const containmentError = () => probeError('introspectionContainmentFailed', 'The probe process tree could not be contained.');
 
+function utf8Tail(text, maxBytes) {
+  const bytes = Buffer.from(text);
+  let start = bytes.length - maxBytes;
+  if (start <= 0) return text;
+  // Drop continuation bytes when the budget starts inside a code point.
+  while ((bytes[start] & 0xc0) === 0x80) start++;
+  return bytes.toString('utf8', start);
+}
+
 // A streaming consumer may send more requests and return a value to stop.
 // One-shot consumers close stdin on launch and receive the bounded stdout.
 export async function runProbeProcess(invocation, {
   cwd, env, signal = AbortSignal.timeout(INTROSPECTION_TIMEOUT_MS),
-  input, onLine, gracefulStop = false, maxOutputBytes = INTROSPECTION_MAX_BYTES, containment,
+  input, onLine, gracefulStop = false, maxOutputBytes = INTROSPECTION_MAX_BYTES, maxStderrBytes = 0, containment,
 } = {}) {
   if (signal.aborted) throw timeoutError();
   const windowsJob = Boolean(containment) && process.platform === 'win32';
@@ -38,12 +47,13 @@ export async function runProbeProcess(invocation, {
     try {
       child = spawn(command, args, {
         cwd, env: invocation.env ?? env, shell: false, windowsHide: true, detached: ownedGroup,
-        stdio: [input === undefined && !onLine ? 'ignore' : 'pipe', 'pipe', 'ignore'],
+        stdio: [input === undefined && !onLine ? 'ignore' : 'pipe', 'pipe', maxStderrBytes > 0 ? 'pipe' : 'ignore'],
       });
     } catch { reject(launchError()); return; }
     const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    const stderrDecoder = maxStderrBytes > 0 ? new TextDecoder('utf-8') : null;
     const chunks = [];
-    let size = 0, pending = '', failure, result, stopping = false, groupSignaled = false;
+    let size = 0, pending = '', stderr = '', failure, result, stopping = false, groupSignaled = false;
     const stopGroup = () => {
       if (!ownedGroup || !child.pid || groupSignaled) return;
       groupSignaled = true;
@@ -58,9 +68,10 @@ export async function runProbeProcess(invocation, {
       stopGroup();
       if (child.pid && (!ownedGroup || failure?.code === 'introspectionContainmentFailed') &&
           child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-      // Descendants can inherit stdout. Release the local pipe and let AW's
+      // Descendants can inherit stdio. Release local pipes and let AW's
       // outer process group or Job clean up the rest of the tree.
       child.stdout?.destroy();
+      child.stderr?.destroy();
     };
     const abort = () => stop(timeoutError());
     const send = (frame) => child.stdin.write(`${JSON.stringify(frame)}\n`);
@@ -80,11 +91,16 @@ export async function runProbeProcess(invocation, {
       signal.removeEventListener('abort', abort);
       child.stdin?.destroy();
       child.stdout?.destroy();
+      child.stderr?.destroy();
       reject(failure);
     });
     if (ownedGroup) child.once('exit', stopGroup);
     child.stdin?.on('error', (error) => {
       if (error.code !== 'EPIPE' && error.code !== 'ERR_STREAM_DESTROYED') stop(probeError('introspectionInputFailed', 'The probe input could not be delivered.'));
+    });
+    child.stderr?.on('error', () => {});
+    child.stderr?.on('data', (chunk) => {
+      stderr = utf8Tail(stderr + stderrDecoder.decode(chunk, { stream: true }), maxStderrBytes);
     });
     child.stdout?.on('error', () => stop(outputError()));
     child.stdout?.on('data', (chunk) => {
@@ -114,7 +130,8 @@ export async function runProbeProcess(invocation, {
           const tail = pending + decoder.decode();
           if (tail) readLine(tail);
         }
-        resolve({ stdout: onLine ? '' : decoder.decode(Buffer.concat(chunks, size)), code, signal: exitSignal, result });
+        if (stderrDecoder) stderr = utf8Tail(stderr + stderrDecoder.decode(), maxStderrBytes);
+        resolve({ stdout: onLine ? '' : decoder.decode(Buffer.concat(chunks, size)), ...(maxStderrBytes > 0 ? { stderr } : {}), code, signal: exitSignal, result });
       } catch (error) { reject(error instanceof RuntimeError ? error : outputError()); }
     });
     signal.addEventListener('abort', abort, { once: true });

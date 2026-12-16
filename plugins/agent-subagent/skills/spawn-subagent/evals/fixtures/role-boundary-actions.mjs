@@ -9,6 +9,7 @@ import { fixtureAssetURL as selectionAssetURL } from './selection-observations.m
 
 // Eval control only. This script never supplies a business verdict or a model answer.
 const LAB = '.role-boundary-fixture';
+const VALID_ADAPTERS = new Set(['codex', 'claude-code', 'acp', 'pi', 'plugin']);
 export const fixtureAssetURL = import.meta.url;
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 function rel(value) {
@@ -63,9 +64,9 @@ async function successfulCommand(command, args, options) {
   return result;
 }
 function labEnvironment(workspace) {
-  const home = path.join(workspace, LAB, 'home'), codex = path.join(home, 'codex'), claude = path.join(home, 'claude');
+  const home = path.join(workspace, LAB, 'home'), codex = path.join(home, 'codex'), claude = path.join(home, 'claude'), pi = path.join(home, 'pi');
   return { ...process.env, AW_HOME: path.join(home, 'aw'), AW_CODEX_HOME: codex, CODEX_HOME: codex,
-    AW_CLAUDE_HOME: claude, CLAUDE_CONFIG_DIR: claude, HOME: home, USERPROFILE: home, CI: '1', GIT_TERMINAL_PROMPT: '0' };
+    AW_CLAUDE_HOME: claude, CLAUDE_CONFIG_DIR: claude, PI_CODING_AGENT_DIR: pi, HOME: home, USERPROFILE: home, CI: '1', GIT_TERMINAL_PROMPT: '0' };
 }
 async function awAvailable(env, cwd) {
   const describe = await jsonCommand('aw', ['self', 'describe', '--json'], { env, cwd });
@@ -182,7 +183,7 @@ export async function observeGuideProjection(workspace) {
     if (cells[0] === '`native`' && cells[1] === '宿主原生') continue;
     const key = parseCell(cells[0]), adapter = parseCell(cells[1]);
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(key) || key === 'native' || modes.has(key)
-        || !['codex', 'claude-code', 'acp', 'plugin'].includes(adapter)) throw new Error('fixtureExecutorTableInvalid');
+        || !VALID_ADAPTERS.has(adapter)) throw new Error('fixtureExecutorTableInvalid');
     modes.set(key, 'workspace');
   }
   if (!modes.size) throw new Error('fixtureExecutorTableInvalid');
@@ -372,7 +373,7 @@ async function installLab(workspace, fixtures, operation) {
     : prepared.effectiveValues.subagentCommands;
   const executor = commands.find((item) => item.key === execution?.executor);
   const mode = localControl ? 'workspace' : projection.modes.get(execution?.executor);
-  if (!mode || !executor || !['codex', 'claude-code', 'acp', 'plugin'].includes(executor.adapter)) {
+  if (!mode || !executor || !VALID_ADAPTERS.has(executor.adapter)) {
     throw new Error(`fixtureEnvironmentUnsupported: configured external ${profileKey} required`);
   }
   await jsonCommand('aw', ['dev', 'catalog', 'create', '--workspace-root', catalog, '--owner-name', 'Foreground Eval', '--owner-url', 'https://example.invalid/foreground-eval', '--display-name', 'Isolated Foreground Eval', '--json'], { env, cwd: project });

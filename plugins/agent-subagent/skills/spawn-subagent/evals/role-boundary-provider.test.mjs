@@ -146,6 +146,7 @@ test('observes explicit candidate fields and registered executor directory in th
     const commands = [
       { key: 'fixture-external', ...pluginBinding },
       { key: 'another-backend', adapter: 'acp', acpPreset: 'agy', routingScope: 'explicit-only' },
+      { key: 'pi-backend', adapter: 'pi' },
     ];
     const defaults = [
       { executor: 'native', model: 'only-model' },
@@ -175,13 +176,16 @@ test('observes explicit candidate fields and registered executor directory in th
       await writeFile(path.join(f.skill, 'references', 'external-execution.md'), execution);
       const view = await observeGuideProjection(f.workspace);
       assert.equal(view.selector, 'fixture/agent-subagent');
-      assert.deepEqual([...view.modes], [['fixture-external', 'workspace'], ['another-backend', 'workspace']]);
+      assert.deepEqual([...view.modes], [['fixture-external', 'workspace'], ['another-backend', 'workspace'], ['pi-backend', 'workspace']]);
       const pool = (await observeInstalledProfiles(f.workspace)).defaultPool;
       assert.deepEqual(pool, {
         scope: 'prefer',
         candidates: routingMode === 'auto' ? defaults : [defaults[0], defaults[3], defaults[4], defaults[5]],
       });
     }
+    const unknownAdapter = '| key | adapter | routingScope | 说明 |\n| --- | --- | --- | --- |\n| `unknown-backend` | `unknown` | `auto` | — |\n';
+    await writeFile(path.join(f.skill, 'references', 'executor-selection.md'), unknownAdapter);
+    await assert.rejects(observeGuideProjection(f.workspace), /fixtureExecutorTableInvalid/u);
     await writeFile(path.join(f.skill, 'references', 'external-execution.md'),
       'aw command run fixture/agent-subagent/codex -- run --executor A\naw command run other/agent-subagent/codex -- run --executor B\n');
     await assert.rejects(observeGuideProjection(f.workspace), /fixtureRuntimeProjectionUnavailable/u);
