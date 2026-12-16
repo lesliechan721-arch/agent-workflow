@@ -69,3 +69,75 @@ test('Vitest list applies all platform profiles with complete, disjoint shards',
     assert.deepEqual([...all].sort(), [...names].sort(), platform);
   }
 });
+
+// Test Value Gate: Vitest 3.2.4 `list` exits 0 with empty stdout when sequencer
+// throws during collection; run-vitest.mjs must fail closed on invalid platform or project.
+test('Vitest list fails non-zero when the duration sequencer rejects an invalid platform or project', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-integration-shards-invalid-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.mkdir(path.join(root, 'node_modules'), { recursive: true });
+  await fs.symlink(await fs.realpath(path.join(repoRoot, 'packages/cli/node_modules/vitest')),
+    path.join(root, 'node_modules/vitest'), process.platform === 'win32' ? 'junction' : 'dir');
+  await fs.writeFile(path.join(root, 'package.json'), '{"type":"module"}');
+  await fs.writeFile(path.join(root, 'vitest.config.mjs'), `import Sequencer from ${JSON.stringify(new URL('../../packages/cli/scripts/integration-sequencer.mjs', import.meta.url).href)};
+  export default {
+    test: {
+      sequence: { sequencer: Sequencer },
+      projects: [
+        { test: { name: 'integration', include: ['tests/integration/**/*.test.ts'] } },
+        { test: { name: 'unit', include: ['tests/unit/**/*.test.ts'] } },
+      ],
+    },
+  };`);
+  await fs.mkdir(path.join(root, 'tests/integration'), { recursive: true });
+  await fs.mkdir(path.join(root, 'tests/unit'), { recursive: true });
+  await fs.writeFile(path.join(root, 'tests/integration/sample.test.ts'), "import { test } from 'vitest'; test('int', () => {});\n");
+  await fs.writeFile(path.join(root, 'tests/unit/sample.test.ts'), "import { test } from 'vitest'; test('unit', () => {});\n");
+
+  const invalidPlatform = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/test/run-vitest.mjs'),
+    'list', '--project', 'integration', '--shard', '1/1', '--json'], {
+    cwd: root,
+    env: { ...process.env, AW_TEST_WORKERS: '1', AW_TEST_SHARD_PLATFORM: 'invalid' },
+    encoding: 'utf8', timeout: 30_000,
+  });
+  assert.equal(invalidPlatform.error, undefined);
+  assert.notEqual(invalidPlatform.status, 0, invalidPlatform.stdout + invalidPlatform.stderr);
+  assert.match(invalidPlatform.stderr, /No integration timing profile for invalid/u);
+
+  const wrongProject = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/test/run-vitest.mjs'),
+    'list', '--project', 'unit', '--shard', '1/1', '--json'], {
+    cwd: root,
+    env: { ...process.env, AW_TEST_WORKERS: '1', AW_TEST_SHARD_PLATFORM: 'linux' },
+    encoding: 'utf8', timeout: 30_000,
+  });
+  assert.equal(wrongProject.error, undefined);
+  assert.notEqual(wrongProject.status, 0, wrongProject.stdout + wrongProject.stderr);
+  assert.match(wrongProject.stderr, /requires --project integration/u);
+
+  for (const args of [
+    ['--config', 'vitest.config.mjs', 'list', '--project', 'integration', '--shard', '1/1', '--json'],
+    ['--no-color', 'list', '--project', 'integration', '--shard', '1/1', '--json'],
+    ['--project=integration', 'list', '--shard', '1/1', '--json'],
+    ['list', '--project', 'integration', '--shard', '1/1', '--json', '--', '--help'],
+  ]) {
+    const res = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/test/run-vitest.mjs'), ...args], {
+      cwd: root,
+      env: { ...process.env, AW_TEST_WORKERS: '1', AW_TEST_SHARD_PLATFORM: 'invalid' },
+      encoding: 'utf8', timeout: 30_000,
+    });
+    assert.equal(res.error, undefined);
+    assert.notEqual(res.status, 0, `${args.join(' ')} unexpectedly exited 0: ${res.stdout}${res.stderr}`);
+  }
+
+  // Vitest 3.2.4 treats --json=true as a file path ("./true"), not stdout JSON.
+  const jsonFileTrue = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/test/run-vitest.mjs'),
+    'list', '--project', 'integration', '--shard', '1/1', '--json=true'], {
+    cwd: root,
+    env: { ...process.env, AW_TEST_WORKERS: '1', AW_TEST_SHARD_PLATFORM: 'linux' },
+    encoding: 'utf8', timeout: 30_000,
+  });
+  assert.equal(jsonFileTrue.error, undefined);
+  assert.equal(jsonFileTrue.status, 0, jsonFileTrue.stdout + jsonFileTrue.stderr);
+  const written = JSON.parse(await fs.readFile(path.join(root, 'true'), 'utf8'));
+  assert.ok(Array.isArray(written) && written.length > 0);
+});

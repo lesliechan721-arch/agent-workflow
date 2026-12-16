@@ -52,7 +52,7 @@ function reviewedPredecessors(graph: ActionGraph) {
       if (prior.kind === 'unit-mutation') {
         if (prior.id !== node?.id) result.add(prior.id);
         prior.dependsOn.forEach((edge) => ancestors.add(edge));
-      } else {
+      } else if (prior.kind !== 'command-package') {
         prior.dependsOn.forEach(visit);
         if (prior.kind === 'script-barrier') prior.revalidateProviders.forEach((provider) => ancestors.add(`provider:${provider}`));
       }
@@ -223,7 +223,9 @@ export async function executeJointInstall(options: {
     ? [[node.packageId ?? node.pluginId, node] as const] : []));
   const reviewedPackages = new Map(entries.map((entry) =>
     [entry, packageNodes.get(entry.packageId) ?? packageNodes.get(entry.pluginId)] as const));
-  const packageOwner = new Map<PackageTarget, InstallGroup>();
+  const packageOwners = new Map<PackageTarget, InstallGroup[]>();
+  const remainingOwners = new Map<PackageTarget, Set<InstallGroup>>();
+  const ownerPackageBlockers = new Map<PackageTarget, string>();
   const providerPositions = new Map<PackageTarget, Position[]>();
   const providerPackages = new Map<PackageTarget, PackageTarget[]>();
   const isGrokGroup = (group: InstallGroup) =>
@@ -255,22 +257,41 @@ export async function executeJointInstall(options: {
     const consumers = groups.filter((group) => !group.check && group.targets.some((target) => consumesPackage(target, entry)));
     const prerequisites = entryProviderGroups(entry);
     const sameScope = (group: InstallGroup) => group.targets.some((target) => consumesPackage(target, entry) && target.scope === entry.scope);
-    // A multi-target consumer batch that also contains a prerequisite provider
-    // for this command package must own it; splitting to another group cycles.
+    // Multi-target consumer batches that also contain a prerequisite provider for
+    // this command package must own it; splitting to another group cycles. When two
+    // or more native batches qualify, each shares single-flight ownership so neither
+    // batch cycles against the other's prerequisites.
     const internalOwners = consumers.filter((group) => prerequisites.has(group));
-    const owner = internalOwners.find((group) => isGrokGroup(group) && sameScope(group))
-      ?? internalOwners.find(isGrokGroup)
-      ?? internalOwners.find(sameScope)
-      ?? internalOwners[0]
-      ?? (consumers.some(isGrokGroup) && consumers.some(touchesGrokObservedSurface)
-        ? addGroup([])
-        : consumers.find(sameScope) ?? consumers[0] ?? addGroup([]));
-    owner.packages.push(entry);
-    packageOwner.set(entry, owner);
+    const owners = internalOwners.length > 1
+      ? internalOwners
+      : [internalOwners.find((group) => isGrokGroup(group) && sameScope(group))
+        ?? internalOwners.find(isGrokGroup)
+        ?? internalOwners.find(sameScope)
+        ?? internalOwners[0]
+        ?? (consumers.some(isGrokGroup) && consumers.some(touchesGrokObservedSurface)
+          ? addGroup([])
+          : consumers.find(sameScope) ?? consumers[0] ?? addGroup([]))];
+    for (const owner of owners) owner.packages.push(entry);
+    packageOwners.set(entry, owners);
+    remainingOwners.set(entry, new Set(owners));
   }
   function requireGroup(group: InstallGroup, provider?: InstallGroup): void {
     if (provider && provider !== group) group.dependencies.add(provider.id);
   }
+  const groupById = new Map(groups.map((group) => [group.id, group]));
+  const dependsOn = (from: InstallGroup, targetId: string): boolean => {
+    const seen = new Set<string>();
+    const queue = [...from.dependencies];
+    while (queue.length) {
+      const id = queue.pop()!;
+      if (id === targetId) return true;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const next = groupById.get(id);
+      if (next) queue.push(...next.dependencies);
+    }
+    return false;
+  };
   for (const group of groups) {
     if (group.check) continue;
     for (const target of group.targets) {
@@ -280,19 +301,42 @@ export async function executeJointInstall(options: {
         if (target.scope === 'project' && provider.scope === 'user') requireGroup(group, consumerGates.get(positionKey(provider)));
       }
       group.providerPositions.set(target, providers);
-      for (const entry of entries) if (consumesPackage(target, entry)) requireGroup(group, packageOwner.get(entry));
+      for (const entry of entries) if (consumesPackage(target, entry)) {
+        const owners = packageOwners.get(entry) ?? [];
+        if (!owners.includes(group)) {
+          for (const owner of owners) requireGroup(group, owner);
+        }
+      }
     }
     // A host's later scope validates the first scope's exact acknowledged effects.
     const first = group.targets[0];
     if (!options.transitionDispatch && first?.scope === 'project' && first.agent !== 'generic') {
       requireGroup(group, groups.find((other) => other.targets.some((target) => target.agent === first.agent && target.scope === 'user')));
     }
+  }
+  for (const group of groups) {
+    if (group.check) continue;
     for (const entry of group.packages) {
+      const owners = packageOwners.get(entry) ?? [];
       const predecessors = reviewedPackages.get(entry)?.dependsOn ?? [];
       const required = predecessors.flatMap((id) => positions.get(id) ?? []);
-      for (const provider of required) requireGroup(group, targetGroup.get(positionKey(provider)));
+      for (const provider of required) {
+        const providerGroup = targetGroup.get(positionKey(provider));
+        if (!providerGroup) continue;
+        if (owners.length > 1 && owners.includes(providerGroup)) continue;
+        // A sibling platform's provider that already waits on an upstream package
+        // owned by this group cannot also precede this group without cycling.
+        if (provider.agent !== group.targets[0]?.agent && dependsOn(providerGroup, group.id)) continue;
+        requireGroup(group, providerGroup);
+      }
       const dependencies = entries.filter((item) => predecessors.includes(reviewedPackages.get(item)?.id ?? ''));
-      for (const item of dependencies) requireGroup(group, packageOwner.get(item));
+      for (const item of dependencies) {
+        const depOwners = packageOwners.get(item) ?? [];
+        if (depOwners.includes(group)) continue;
+        for (const depOwner of depOwners) {
+          requireGroup(group, depOwner);
+        }
+      }
       providerPackages.set(entry, dependencies);
       providerPositions.set(entry, required);
     }
@@ -302,20 +346,6 @@ export async function executeJointInstall(options: {
   // reviewed dependencies already order a sibling ahead of Grok (e.g., replacement).
   const grokGroups = groups.filter(isGrokGroup);
   if (grokGroups.length) {
-    const groupById = new Map(groups.map((group) => [group.id, group]));
-    const dependsOn = (from: InstallGroup, targetId: string): boolean => {
-      const seen = new Set<string>();
-      const queue = [...from.dependencies];
-      while (queue.length) {
-        const id = queue.pop()!;
-        if (id === targetId) return true;
-        if (seen.has(id)) continue;
-        seen.add(id);
-        const next = groupById.get(id);
-        if (next) queue.push(...next.dependencies);
-      }
-      return false;
-    };
     for (const group of groups) {
       if (!touchesGrokObservedSurface(group)) continue;
       for (const grokGroup of grokGroups) {
@@ -354,7 +384,7 @@ export async function executeJointInstall(options: {
         return provider && provider !== state && provider.value !== 'completed';
       });
       const waitingForProducer = entries.some((entry) => consumesPackage(target, entry)
-        && packageOwner.get(entry) !== group && !produced.has(entry));
+        && !packageOwners.get(entry)?.includes(group) && !produced.has(entry));
       if (waitingForProvider || waitingForProducer) waitingForDependencies++;
     }
     try { options.runtime.onInstallProgress({ running, completed, waitingForDependencies,
@@ -383,18 +413,37 @@ export async function executeJointInstall(options: {
     report();
     return records;
   }
-  function applyPackage(entry: PackageTarget): Promise<CommandProducerResult[]> {
+  function settlePackageOwner(entry: PackageTarget, group: InstallGroup, blockerCode?: string): void {
+    const remaining = remainingOwners.get(entry);
+    remaining?.delete(group);
+    if (produced.has(entry)) return;
+    if (blockerCode) ownerPackageBlockers.set(entry, ownerPackageBlockers.get(entry) ?? blockerCode);
+    if (!remaining || remaining.size === 0) {
+      blockPackage(entry, ownerPackageBlockers.get(entry) ?? blockerCode ?? 'commandPackageProviderNotSatisfied');
+    }
+  }
+  function applyPackage(entry: PackageTarget, callerAgent?: AgentId): Promise<CommandProducerResult[]> {
     const completed = produced.get(entry);
     if (completed) return Promise.resolve(completed);
     const previous = pending.get(entry);
     if (previous) return previous;
+    const owners = packageOwners.get(entry) ?? [];
+    const upstreamPackageFailed = providerPackages.get(entry)?.some(packageFailed) === true;
+    const requiredProviders = callerAgent
+      ? (providerPositions.get(entry) ?? []).filter((item) => item.agent === callerAgent)
+      : providerPositions.get(entry) ?? [];
+    if (upstreamPackageFailed || requiredProviders.some((item) => failed.has(positionKey(item)))) {
+      if (owners.length > 1 && !upstreamPackageFailed) {
+        ownerPackageBlockers.set(entry, ownerPackageBlockers.get(entry) ?? 'dependencyApplyFailed');
+        return Promise.resolve(packages!.blocked(entry.pluginId, entry.scope, 'dependencyApplyFailed', entry.packageId));
+      }
+      return Promise.resolve(blockPackage(entry, 'dependencyApplyFailed'));
+    }
     const execute = async () => {
       const node = reviewedPackages.get(entry);
       if (!node || node.scope !== entry.scope || node.action !== (entry.keepRevision ? 'keep-revision' : 'sync')) {
         return blockPackage(entry, 'operationPlanStale');
       }
-      if (providerPositions.get(entry)?.some((item) => failed.has(positionKey(item)))
-        || providerPackages.get(entry)?.some(packageFailed)) return blockPackage(entry, 'dependencyApplyFailed');
       try {
         const records = await packages!.execute(entry.pluginId, entry.scope, token, entry.packageId);
         if (!records.length) return blockPackage(entry, 'commandPackageApplyFailed');
@@ -415,10 +464,10 @@ export async function executeJointInstall(options: {
     pending.set(entry, result);
     return result;
   }
-  async function applyStandalone(entry: PackageTarget): Promise<void> {
+  async function applyStandalone(entry: PackageTarget, callerAgent?: AgentId): Promise<void> {
     const awHome = children[0]?.context.awHome;
     await admission.run(awHome ? [{ kind: 'path', value: path.join(awHome, 'commands') }] : [{ kind: 'exclusive' }],
-      () => applyPackage(entry));
+      () => applyPackage(entry, callerAgent));
   }
   const receipts = new Map<InstallGroup, RecoveryReceipt>();
   const confirmedProvider = (status: RecoveryStatus, check: ProviderCheck, copy: 'owned' | 'absent') =>
@@ -624,7 +673,7 @@ export async function executeJointInstall(options: {
         if (generic) {
           for (const entry of group.packages) {
             const consumers = group.targets.filter((target) => consumesPackage(target, entry));
-            if (consumers.some((target) => !target.blockers.length)) await applyStandalone(entry);
+            if (consumers.some((target) => !target.blockers.length)) await applyStandalone(entry, 'generic');
             if (packageFailed(entry)) for (const target of consumers) {
               target.blockers.push({ code: 'commandPackageProviderNotSatisfied', message: '所需托管命令包未完成。' });
             }
@@ -633,11 +682,17 @@ export async function executeJointInstall(options: {
           produces: (identity) => ownedPackages(identity).length > 0,
           async beforeApply(identity) {
             const results: CommandProducerResult[] = [];
-            for (const entry of ownedPackages(identity)) results.push(...await applyPackage(entry));
+            for (const entry of ownedPackages(identity)) results.push(...await applyPackage(entry, identity.platform));
             return results;
           },
-          blocked: (identity, code) => ownedPackages(identity).flatMap((entry) =>
-            blockPackage(entry, code === 'dependencyInstallFailed' ? 'dependencyApplyFailed' : code)),
+          blocked: (identity, code) => ownedPackages(identity).flatMap((entry) => {
+            const normalized = code === 'dependencyInstallFailed' ? 'dependencyApplyFailed' : code;
+            if ((packageOwners.get(entry)?.length ?? 0) > 1) {
+              ownerPackageBlockers.set(entry, ownerPackageBlockers.get(entry) ?? normalized);
+              return [];
+            }
+            return blockPackage(entry, normalized);
+          }),
         };
         const execute = async () => {
           const checked = await checkSharedPackageEffects(child, receipts.values(), childRuntime, reviewed.nodes);
@@ -658,22 +713,33 @@ export async function executeJointInstall(options: {
           state(target, 'completed');
         }
         // A child may skip its native callback (preflight failure or a healthy wider provider).
-        for (const entry of group.packages) if (!produced.has(entry)) {
-          const owner = receipt.targetResults.find((target) => consumesPackage(target, entry));
-          const blocker = owner?.blockers[0] ?? receipt.blockers[0];
-          if (owner && !blocker && !failed.has(positionKey(owner))) await applyStandalone(entry);
-          else blockPackage(entry, blocker?.code ?? 'commandPackageProviderNotSatisfied');
+        for (const entry of group.packages) {
+          if (!produced.has(entry)) {
+            const owner = receipt.targetResults.find((target) => consumesPackage(target, entry));
+            const blocker = owner?.blockers[0] ?? receipt.blockers[0];
+            if (owner && !blocker && !failed.has(positionKey(owner))) await applyStandalone(entry, owner.agent);
+            settlePackageOwner(entry, group, blocker?.code ?? 'commandPackageProviderNotSatisfied');
+          } else {
+            remainingOwners.get(entry)?.delete(group);
+          }
         }
       } catch (error) {
+        const interruptionCode = recoveryInterruptionCode(error, signal);
         if (error instanceof RecoveryInterruptedError) {
-          const code = recoveryInterruptionCode(error, signal);
-          if (code) for (const target of error.receipt.targetResults) {
-            if (target.execution === 'not-run' && !target.blockers.length) target.blockers.push({ code, message: code });
+          if (interruptionCode) for (const target of error.receipt.targetResults) {
+            if (target.execution === 'not-run' && !target.blockers.length) target.blockers.push({ code: interruptionCode, message: interruptionCode });
           }
           receipts.set(group, error.receipt);
         }
+        for (const entry of group.packages) {
+          settlePackageOwner(entry, group, interruptionCode ?? 'commandPackageProviderNotSatisfied');
+        }
         stop.abort(error);
         throw error;
+      } finally {
+        for (const entry of group.packages) {
+          settlePackageOwner(entry, group);
+        }
       }
     },
   }));
@@ -706,7 +772,7 @@ export async function executeJointInstall(options: {
     }
   }
   const commands = entries.flatMap((entry) => produced.get(entry)
-    ?? blockPackage(entry, recoveryInterruptionCode(interruption, signal) ?? 'commandPackageProviderNotSatisfied'));
+    ?? blockPackage(entry, recoveryInterruptionCode(interruption, signal) ?? ownerPackageBlockers.get(entry) ?? 'commandPackageProviderNotSatisfied'));
   return { receipts: groups.flatMap((group) => receipts.get(group) ?? []), commands,
     blockers: groups.flatMap((group) => blockers.get(group.id) ?? []), interruption };
 }

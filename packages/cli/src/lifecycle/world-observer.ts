@@ -125,6 +125,7 @@ export interface ReadRecoveryStatusOptions {
   projectSkillProbes?: JointPlacement[];
   nativeCliRunner?: NativeCliRunner;
   catalogOperationContext?: CatalogOperationContext;
+  catalogContextMode?: 'pinned' | 'current';
   catalogReadScope?: CatalogPreparationReadScope;
   /** Sources observed within one read-only operation, including residual outputs. */
   catalogSources?: Map<string, CatalogOperationContext['catalog']['sources'][number]>;
@@ -1191,7 +1192,8 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
   try {
     options.signal?.throwIfAborted();
     const demand = options.demandOverride ?? await readDemand({ scope: options.scope, cwd: context.executionCwd, env: context.env,
-      catalogOperationContext: options.catalogOperationContext, signal: options.signal, catalogReadScope: options.catalogReadScope });
+      catalogOperationContext: options.catalogOperationContext, catalogContextMode: options.catalogContextMode,
+      signal: options.signal, catalogReadScope: options.catalogReadScope });
     options.signal?.throwIfAborted();
     options.onDemand?.(demand);
     options.signal?.throwIfAborted();
@@ -1219,7 +1221,7 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
       return [{ sourceId, pluginName }];
     })];
     const observedPlugins = new Map(demand.plugins.map((plugin) => [plugin.pluginId, plugin]));
-    const catalog = demand.catalogOperationContext ?? options.catalogOperationContext;
+    const catalog = demand.catalogOperationContext;
     const catalogSources = options.catalogSources ?? new Map<string, CatalogOperationContext['catalog']['sources'][number]>();
     for (const source of catalog?.catalog.sources ?? []) if (!catalogSources.has(source.sourceId)) catalogSources.set(source.sourceId, source);
     if (sourceCandidates.some((entry) => !observedPlugins.has(`${entry.sourceId}/${entry.pluginName}`))) {
@@ -1589,10 +1591,13 @@ async function readRecoveryStatusWithQueries(options: ReadRecoveryStatusOptions 
   onDemand?: (demand: DemandSnapshot) => string[] | undefined;
   onNativeStatus?: (status: RecoveryStatus, demand: DemandSnapshot) => void | Promise<void>;
 }, preparedDemand?: JointDemandSnapshot): Promise<RecoveryStatus> {
-  options = { ...options, catalogSources: new Map(),
-    catalogReadScope: options.catalogReadScope ?? new CatalogPreparationReadScope(options) };
+  options = { ...options, catalogReadScope: options.catalogReadScope ?? new CatalogPreparationReadScope(options) };
   const snapshot = preparedDemand ?? await measureRecoveryPerformanceStage(options, 'status.demand', () => readJointDemand(options));
-  return readRecoveryStatusInSession({ ...options, nativeObservationExactCwd: snapshot.context.projectRoot ?? options.cwd }, snapshot);
+  // Only demand owns the validated sources. A discarded input must not reappear for residual outputs.
+  const catalogSources = new Map([snapshot.user, snapshot.project].flatMap((demand) =>
+    demand?.catalogOperationContext?.catalog.sources.map((source) => [source.sourceId, source] as const) ?? []));
+  return readRecoveryStatusInSession({ ...options, catalogOperationContext: undefined, catalogContextMode: undefined, catalogSources,
+    nativeObservationExactCwd: snapshot.context.projectRoot ?? options.cwd }, snapshot);
 }
 
 /** An empty demand or inventory does not establish that the selected Catalog is readable. */
@@ -1603,8 +1608,6 @@ async function checkUndeclaredSelection(options: ReadRecoveryStatusOptions, snap
     id === selector || !selector.includes('/') && parsePluginId(id).pluginName === selector));
   if (!selectors.length) return [];
   const sources = options.catalogSources ?? new Map<string, CatalogOperationContext['catalog']['sources'][number]>();
-  for (const source of [options.catalogOperationContext, ...demands.map((demand) => demand.catalogOperationContext)]
-    .flatMap((context) => context?.catalog.sources ?? [])) if (!sources.has(source.sourceId)) sources.set(source.sourceId, source);
   const errors: RecoveryDiagnostic[] = [];
   try {
     const config = await readCatalogSourcesConfigSnapshot(options.env);

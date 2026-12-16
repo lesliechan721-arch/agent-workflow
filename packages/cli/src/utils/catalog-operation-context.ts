@@ -35,7 +35,7 @@ import {
   readCatalogGenerationControlSnapshot,
   type CatalogGenerationControlSnapshot,
 } from './catalog-generation-control-snapshot.js';
-import type { CatalogStoreEntry } from './catalog-generation-store.js';
+import { resolveCatalogStoreLocation, type CatalogStoreEntry } from './catalog-generation-store.js';
 import { validateCatalogSnapshotComplete, validateCatalogSnapshotPluginEntriesComplete } from './catalog-snapshot.js';
 import { readCatalogSourcesConfigSnapshot, type CatalogSourcesConfigSnapshot } from './catalog-sources.js';
 import type { MultiSourceCatalogResolution } from './multi-source-catalog.js';
@@ -293,7 +293,8 @@ export interface ResolveCatalogOperationContextOptions {
   reuseTransport?: boolean;
 }
 
-type PreparationCatalogOptions = Pick<ResolveCatalogOperationContextOptions, 'sourceIds' | 'configSnapshot' | 'debugLogger'>;
+type PreparationCatalogOptions = Pick<ResolveCatalogOperationContextOptions, 'sourceIds' | 'configSnapshot' | 'debugLogger'>
+  & { base?: CatalogOperationContext; baseMode?: 'pinned' | 'current' };
 
 interface ValidatedClosureBinding {
   snapshotRoot: string;
@@ -1045,6 +1046,27 @@ export function catalogOperationBindingsMatch(reviewed: CatalogOperationContext 
   return binding !== undefined && binding === catalogOperationBinding(current);
 }
 
+/** True when `actual` preserves `expected`'s config snapshot, source set, and full Active bindings. */
+export function catalogContextRetains(
+  actual: CatalogOperationContext | undefined,
+  expected: CatalogOperationContext,
+): boolean {
+  if (!actual || actual.generationSet.configDigest !== expected.generationSet.configDigest
+    || actual.generationSet.primarySourceId !== expected.generationSet.primarySourceId) return false;
+  const actualById = new Map(actual.catalog.sources.map((entry) => [entry.sourceId, entry]));
+  for (const entry of expected.catalog.sources) {
+    const current = actualById.get(entry.sourceId);
+    if (!current || Boolean(current.resolution) !== Boolean(entry.resolution)) return false;
+  }
+  const resolvedIds = expected.generationSet.sources.map((entry) => entry.sourceId);
+  if (!resolvedIds.length) return true;
+  if (!resolvedIds.every((id) => actual.generationSet.sources.some((entry) => entry.sourceId === id))) return false;
+  return catalogOperationBindingsMatch(
+    selectCatalogOperationContext(expected, resolvedIds),
+    selectCatalogOperationContext(actual, resolvedIds),
+  );
+}
+
 export function selectCatalogOperationContext(
   context: CatalogOperationContext,
   sourceIds: CatalogSourceId[],
@@ -1159,8 +1181,54 @@ export async function resolveCatalogOperationContext(
   return createContext({ generationSet, control, signal: options.signal });
 }
 
+function isPinnedCatalogContextCompatible(base: CatalogOperationContext, control: CatalogGenerationControlSnapshot): boolean {
+  const { configSnapshot, sourceIdentities } = control;
+  const primary = configSnapshot.config.sources.find((source) => source.primary)?.id;
+  if (primary === undefined || base.generationSet.configDigest !== configSnapshot.digest
+    || base.catalog.configDigest !== configSnapshot.digest
+    || base.generationSet.primarySourceId !== primary || base.catalog.primarySourceId !== primary
+    || !catalogOperationBinding(base)) return false;
+  const generations = new Map(base.generationSet.sources.map((source) => [source.sourceId, source]));
+  return base.catalog.sources.every(({ sourceId, resolution }) => {
+    if (!Object.hasOwn(sourceIdentities, sourceId)) return false;
+    if (!resolution) return true;
+    const generation = generations.get(sourceId);
+    return !!generation && generation.sourceIdentity === sourceIdentities[sourceId];
+  });
+}
+
+function isCurrentCatalogContext(
+  base: CatalogOperationContext,
+  control: CatalogGenerationControlSnapshot,
+  env: NodeJS.ProcessEnv,
+): boolean {
+  if (!isPinnedCatalogContextCompatible(base, control)) return false;
+  const { generationState } = control;
+  const generations = new Map(base.generationSet.sources.map((source) => [source.sourceId, source]));
+  return base.catalog.sources.every(({ sourceId, resolution, error }) => {
+    const active = generationState.sources[sourceId]?.active;
+    if (!resolution) {
+      // Only a still inactive source can reuse a negative lookup. Retry store failures.
+      return !active && error instanceof CatalogGenerationError && error.code === 'catalogGenerationUnavailable';
+    }
+    const generation = generations.get(sourceId)!;
+    if (!active) return false;
+    try {
+      const snapshotPath = resolveCatalogStoreLocation({
+        logicalIdentity: active.logicalIdentity,
+        snapshotDigest: active.snapshotDigest,
+        env,
+      }).snapshotRoot;
+      return createCatalogPreparationStoreKey({ sourceId, ...active, snapshotPath })
+        === createCatalogPreparationStoreKey({ ...generation, requestedRef: resolution.requestedRef });
+    } catch {
+      return false;
+    }
+  });
+}
+
 export async function resolvePartialCatalogOperationContext(
-  options: ResolveCatalogOperationContextOptions = {},
+  options: ResolveCatalogOperationContextOptions & { base?: CatalogOperationContext; baseMode?: 'pinned' | 'current' } = {},
   readScope?: CatalogPreparationReadScope,
 ): Promise<CatalogOperationContext> {
   if (readScope) return readScope.resolve(options);
@@ -1169,7 +1237,14 @@ export async function resolvePartialCatalogOperationContext(
     env,
     configSnapshot: options.configSnapshot,
   });
-  const sourceIds = selectedSourceIds(control.configSnapshot, options.sourceIds);
+  // Check supplied and missing sources against the same control snapshot.
+  options.signal?.throwIfAborted();
+  const base = options.base && (options.baseMode === 'current'
+    ? isCurrentCatalogContext(options.base, control, env)
+    : isPinnedCatalogContextCompatible(options.base, control)) ? options.base : undefined;
+  const known = new Set(base?.catalog.sources.map((entry) => entry.sourceId));
+  const sourceIds = selectedSourceIds(control.configSnapshot, options.sourceIds).filter((id) => !known.has(id));
+  if (base && !sourceIds.length) return base;
   const results = await Promise.all(sourceIds.map(async (sourceId) => {
     try {
       const generationSet = await resolveCatalogGenerationSet({
@@ -1187,15 +1262,15 @@ export async function resolvePartialCatalogOperationContext(
       return { sourceId, error: error as Error };
     }
   }));
-  const sources = results.flatMap((result) => result.context?.generationSet.sources ?? [])
-    .sort((left, right) => left.sourceId.localeCompare(right.sourceId));
+  // selectedSourceIds and Promise.all preserve the canonical source config order.
+  const sources = results.flatMap((result) => result.context?.generationSet.sources ?? []);
   const primarySourceId = control.configSnapshot.config.sources.find((source) => source.primary)!.id;
   const generationSetDigest = calculateCatalogGenerationSetDigest(
     control.configSnapshot.digest,
     primarySourceId,
     sources,
   );
-  return {
+  const additional: CatalogOperationContext = {
     generationSet: {
       generationSetDigest,
       configDigest: control.configSnapshot.digest,
@@ -1209,6 +1284,55 @@ export async function resolvePartialCatalogOperationContext(
         : { sourceId: result.sourceId, error: result.error! }),
       primarySourceId,
       configDigest: control.configSnapshot.digest,
+      compositeDigest: generationSetDigest,
+    },
+  };
+  return base ? mergeCatalogOperationContexts(base, additional, control.configSnapshot) : additional;
+}
+
+/** Merge `additional` sources into `base` under the same config snapshot, keeping `base` entries authoritative. */
+export function mergeCatalogOperationContexts(
+  base: CatalogOperationContext,
+  additional: CatalogOperationContext,
+  configSnapshot: CatalogSourcesConfigSnapshot,
+): CatalogOperationContext {
+  const configDigest = configSnapshot.digest;
+  const primarySourceId = base.generationSet.primarySourceId;
+  const baseIds = new Set(base.catalog.sources.map((entry) => entry.sourceId));
+  const generationSources = [
+    ...base.generationSet.sources,
+    ...additional.generationSet.sources.filter((entry) => !baseIds.has(entry.sourceId)),
+  ].sort((left, right) => left.sourceId < right.sourceId ? -1 : left.sourceId > right.sourceId ? 1 : 0);
+  const catalogById = new Map(base.catalog.sources.map((entry) => [entry.sourceId, entry]));
+  for (const entry of additional.catalog.sources) {
+    if (!baseIds.has(entry.sourceId)) catalogById.set(entry.sourceId, entry);
+  }
+  const orderedIds = configSnapshot.config.sources.map((source) => source.id);
+  const orderedSet = new Set(orderedIds);
+  const catalogSources = [
+    ...orderedIds.flatMap((id) => {
+      const entry = catalogById.get(id);
+      return entry ? [entry] : [];
+    }),
+    ...[...catalogById.values()].filter((entry) => !orderedSet.has(entry.sourceId)),
+  ];
+  const generationSetDigest = calculateCatalogGenerationSetDigest(
+    configDigest,
+    primarySourceId,
+    generationSources,
+  );
+  return {
+    generationSet: {
+      generationSetDigest,
+      configDigest,
+      primarySourceId,
+      sources: generationSources,
+    },
+    generationSetDigest,
+    catalog: {
+      sources: catalogSources,
+      primarySourceId,
+      configDigest,
       compositeDigest: generationSetDigest,
     },
   };

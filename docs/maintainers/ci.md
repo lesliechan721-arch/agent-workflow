@@ -70,7 +70,7 @@ macOS 使用相同分片命令（`<index>/2`），job 名为 `darwin arm64 / Nod
 
 CI 显式设置 `AW_TEST_SHARD_PLATFORM` 为 `win32`、`darwin` 或 `linux`；本地未设置时使用宿主平台。跨平台检查分配时可显式选择对应 profile，这只检查分配，不能代替该平台实际测试。自定义 sequencer 只允许 `--project integration`；不指定分片 config 的本地完整测试入口保持原行为。
 
-更新分片后，对每个平台运行全部 `list --shard --json`，核对各片文件集合互斥、并集等于未分片发现的集合。`pnpm test:workers` 另用真实 Vitest fixture 验证这一边界，包括耗时表中不存在的 `.tsx` 文件。
+更新分片后，对每个平台运行全部 `list --shard --json`，核对各片文件集合互斥、并集等于未分片发现的集合。Vitest 3.2.4 在 `list` 收集阶段抛出未处理错误（如非法平台或项目）时会静默退出 `0` 且输出空 stdout，`scripts/test/run-vitest.mjs` 复用 Vitest `parseCLI` 识别 `list` 调用（含前置选项与 stdout/文件 `--json` 语义），对此 fail-closed 转非零退出并校验标准输出 `--json` 为有效 JSON 数组；调用方仍应核对完整互斥与并集。`pnpm test:workers` 另用真实 Vitest fixture 验证这一边界，包括耗时表中不存在的 `.tsx` 文件以及非法平台/项目的非零拦截。
 
 #### 2.2.2 Windows 插件测试三路分片（Node File Shard）
 

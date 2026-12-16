@@ -1,15 +1,379 @@
+import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import fs from 'fs-extra';
 import path from 'node:path';
-import { deriveJointDemand, deriveSharedReferenceView, projectJointDemand, type JointDemandSnapshot } from '../../src/recovery/joint-demand.js';
-import { aggregateConvergence, readRecoveryStatus, type RecoveryStatus } from '../../src/lifecycle/world-observer.js';
+import { deriveJointDemand, deriveSharedReferenceView, projectJointDemand, readJointDemand, type JointDemandSnapshot } from '../../src/recovery/joint-demand.js';
+import { aggregateConvergence, readRecoveryStatus, readScopedRecoveryStatus, type RecoveryStatus } from '../../src/lifecycle/world-observer.js';
+import { executeRecovery, prepareRecovery } from '../../src/lifecycle/operation.js';
+import { executeScopedRecovery, prepareScopedRecovery } from '../../src/lifecycle/scoped-delivery.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { createEmptyPreferences, parsePreferences, type AgentId } from '../../src/intent/deployment-preferences.js';
-import { demandNativeProjection, resolveDelivery, type DemandSnapshot } from '../../src/recovery/demand.js';
+import { addRoot, observeIntent } from '../../src/intent/intent-store.js';
+import { writePreferences } from '../../src/intent/deployment-preferences.js';
+import { demandNativeProjection, readDemand, resolveDelivery, type DemandSnapshot } from '../../src/recovery/demand.js';
+import { selectConfigMutationApply } from '../../src/utils/plugin-config-impact.js';
+import { disposePluginConfigApply, preparePluginConfigApply } from '../../src/utils/plugin-config-write.js';
+import { withResolvedCatalogPlugin } from '../../src/utils/multi-source-catalog.js';
 import type { DeploymentObservation } from '../../src/platforms/contracts.js';
 import type { PluginMeta, Scope } from '../../src/types.js';
 import { deriveCandidateBindings, freezeBoundProviderGraph, providerKey, type ProviderBindingEvidence } from '../../src/lifecycle/bound-graph.js';
 import { platformPlacementPolicy } from '../../src/lifecycle/platform-policy.js';
+import {
+  CatalogPreparationReadScope,
+  catalogOperationBinding,
+  catalogOperationBindingsMatch,
+  resolveCatalogOperationContext,
+  resolvePartialCatalogOperationContext,
+  selectCatalogOperationContext,
+} from '../../src/utils/catalog-operation-context.js';
+import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
+import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
+import { createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
+import { withSandboxFsProbe } from '../perf/workload-probe.js';
+
+async function setupCatalogPair() {
+  const { env, layout } = getCurrentSourceTestIsolation();
+  const cwd = layout.fixtureCwd;
+  execFileSync('git', ['init', '-q'], { cwd });
+  const sources = ['ch', 'd'].map((id) => ({
+    id, type: 'path' as const, primary: id === 'ch', path: path.join(cwd, id),
+  }));
+  for (const source of sources) {
+    await createDependencyCatalogSnapshotFixture(source.path, [{
+      name: source.id === 'ch' ? 'alpha' : 'beta',
+      configureManifest(manifest) { manifest.platforms = ['generic']; },
+    }]);
+  }
+  const initial = await readCatalogSourcesConfigSnapshot(env);
+  await replaceCatalogSourcesConfig({ config: { schemaVersion: 2, sources }, expectedDigest: initial.digest, env });
+  const sync = (sourceId: string) => syncCatalogSourceGeneration({ sourceId, env, cliVersion: '1.0.0', impactConfirmed: true });
+  await sync('ch');
+  const base = await resolveCatalogOperationContext({ sourceIds: ['ch'], env });
+  return { cwd, env, sources, sync, base };
+}
+
+describe('recovery catalog evidence', () => {
+  it.each(['joint', 'scoped'])('rebinds only reviewed sources for %s execution and still blocks later drift', async (mode) => {
+    const { cwd, env, base, sync, sources } = await setupCatalogPair();
+    await sync('d');
+    const active = await resolveCatalogOperationContext({ env, sourceIds: ['d'] });
+    await writePreferences({ cwd, env, scope: 'user' }, {
+      schemaVersion: 2, kind: 'aw-deployment-preferences', targets: ['generic'], exclusions: [],
+    });
+    for (const scope of ['user', 'project'] as const) {
+      await addRoot({ scope, cwd, env }, 'd/beta', active.catalog.sources[0]!.resolution!.logicalIdentity);
+    }
+    const switchPrimary = async (id: string) => replaceCatalogSourcesConfig({
+      env, expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest,
+      config: { schemaVersion: 2, sources: sources.map((source) => ({ ...source, primary: source.id === id })) },
+    });
+    await switchPrimary('d');
+    const prepare = mode === 'joint' ? prepareRecovery : prepareScopedRecovery;
+    const execute = mode === 'joint' ? executeRecovery : executeScopedRecovery;
+    const review = () => prepare('sync', ['d/beta'], { cwd, env, scope: 'project', context: 'project',
+      cliVersion: '1.0.0', catalogOperationContext: base, yes: true });
+    const plan = await review();
+    expect(plan.blockExecution).toBe(false);
+    expect(await execute(plan, { yes: true })).toMatchObject({ ok: true, blockers: [] });
+
+    const next = await review();
+    expect(next.blockExecution).toBe(false);
+    await switchPrimary('ch');
+    const stale = await execute(next, { yes: true });
+    expect(stale.ok).toBe(false);
+    expect(stale.blockers.map((blocker) => blocker.code)).toContain('operationReviewStale');
+  });
+
+  it('reports an unavailable undeclared selection after source config drift even with a supplied context', async () => {
+    const { env, cwd, base, sources } = await setupCatalogPair();
+    const config = await readCatalogSourcesConfigSnapshot(env);
+    await replaceCatalogSourcesConfig({ expectedDigest: config.digest, env, config: {
+      schemaVersion: 2, sources: [{ ...sources[0]!, path: sources[1]!.path }],
+    } });
+    const status = await readRecoveryStatus({ context: 'project', cwd, env, catalogOperationContext: base,
+      plugins: ['ch/alpha'], targets: ['generic'], cliVersion: '1.0.0' });
+    expect(status.coverage.requestComplete).toBe(false);
+    expect(status.errors).toContainEqual(expect.objectContaining({ code: 'sourceActiveUnavailable', pluginId: 'ch/alpha' }));
+  });
+
+  it('shares the resolved context with an empty scope and drops stale evidence with no roots', async () => {
+    const { env, cwd, base, sync, sources } = await setupCatalogPair();
+    await sync('d');
+    const options = { context: 'project' as const, env, cwd, catalogOperationContext: base };
+    const empty = await readJointDemand(options);
+    expect(catalogOperationBindingsMatch(empty.user.catalogOperationContext, base)).toBe(true);
+    expect(empty.project?.catalogOperationContext).toBe(empty.user.catalogOperationContext);
+    const config = await readCatalogSourcesConfigSnapshot(env);
+    await replaceCatalogSourcesConfig({ expectedDigest: config.digest, env, config: {
+      schemaVersion: 2, sources: sources.map((source) => ({ ...source, primary: !source.primary })),
+    } });
+    const stale = await readJointDemand(options);
+    expect.soft(stale.user.catalogOperationContext).toBeUndefined();
+    expect.soft(stale.project?.catalogOperationContext).toBeUndefined();
+    expect.soft((await readDemand({ ...options, scope: 'user' })).catalogOperationContext).toBeUndefined();
+
+    const current = await resolveCatalogOperationContext({ env });
+    await addRoot({ cwd, env, scope: 'project' }, 'd/beta', current.catalog.sources[1]!.resolution!.logicalIdentity);
+    for (const catalogOperationContext of [base, selectCatalogOperationContext(current, ['ch'])]) {
+      const joint = await readJointDemand({ ...options, catalogOperationContext });
+      expect.soft(joint.user.catalogOperationContext).toBe(joint.project!.catalogOperationContext);
+      expect.soft(joint.user.catalogOperationContext?.catalog.sources.map((entry) => entry.sourceId))
+        .toEqual(catalogOperationContext === base ? ['d'] : ['ch', 'd']);
+    }
+  });
+
+  it('discards the whole base in current mode on activation or Active replacement while keeping pinned views explicit', async () => {
+    const { cwd, env, sources, sync } = await setupCatalogPair();
+    const inactive = await resolvePartialCatalogOperationContext({ env });
+    await sync('d');
+    const active = await resolveCatalogOperationContext({ env });
+    const options = { scope: 'user' as const, cwd, env };
+    await addRoot(options, 'd/beta', active.catalog.sources[1]!.resolution!.logicalIdentity);
+    const recovered = await readDemand({ ...options, catalogOperationContext: inactive, catalogContextMode: 'current' });
+    expect.soft(recovered.roots?.[0]?.sourceState).toBe('ready');
+    expect.soft(recovered.catalogOperationContext?.catalog.sources.map((entry) => entry.sourceId)).toEqual(['d']);
+
+    await createDependencyCatalogSnapshotFixture(sources[1]!.path, [{
+      name: 'beta',
+      configureManifest(manifest) { manifest.platforms = ['generic']; manifest.version = '2.0.0'; },
+    }]);
+    await sync('d');
+    const pinned = await readDemand({ ...options, catalogOperationContext: active });
+    expect.soft(pinned.roots?.[0]?.plugin?.manifest.version).toBe('1.0.0');
+    const refreshed = await readDemand({ ...options, catalogOperationContext: active, catalogContextMode: 'current' });
+    expect(refreshed.roots?.[0]?.plugin?.manifest.version).toBe('2.0.0');
+    expect(refreshed.catalogOperationContext?.catalog.sources.map((entry) => entry.sourceId)).toEqual(['d']);
+  });
+
+  it('preserves source binding order through partial resolution and merge even in Czech', async () => {
+    const { env, cwd, sync, base } = await setupCatalogPair();
+    await sync('d');
+    const full = await resolveCatalogOperationContext({ env });
+    const partial = await resolvePartialCatalogOperationContext({ env });
+    await addRoot({ scope: 'user', cwd, env }, 'd/beta', full.catalog.sources[1]!.resolution!.logicalIdentity);
+    const demand = await readDemand({ scope: 'user', cwd, env, catalogOperationContext: base });
+    for (const context of [partial, demand.catalogOperationContext!]) {
+      expect.soft(context.generationSet.sources.map((source) => source.sourceId)).toEqual(['ch', 'd']);
+      expect.soft(catalogOperationBindingsMatch(context, full)).toBe(true);
+    }
+  });
+
+  // Test Value Gate: install selector resolution must cover all required current
+  // sources even when a supplied context is stale or narrowed, blocking ambiguous
+  // short names without writing while resolving explicit IDs cleanly.
+  it.each(['joint', 'scoped'])('blocks ambiguous short-name %s install after config drift with a stale context', async (mode) => {
+    const { cwd, env, sources, sync } = await setupCatalogPair();
+    await sync('d');
+    const oldFull = await resolveCatalogOperationContext({ env });
+    await writePreferences({ cwd, env, scope: 'user' }, {
+      schemaVersion: 2, kind: 'aw-deployment-preferences', targets: ['generic'], exclusions: [],
+    });
+    await addRoot({ scope: 'user', cwd, env }, 'ch/alpha', oldFull.catalog.sources[0]!.resolution!.logicalIdentity);
+
+    const ePath = path.join(cwd, 'e');
+    await createDependencyCatalogSnapshotFixture(ePath, [{
+      name: 'alpha',
+      configureManifest(manifest) { manifest.platforms = ['generic']; },
+    }]);
+    const currentConfig = await readCatalogSourcesConfigSnapshot(env);
+    await replaceCatalogSourcesConfig({
+      env, expectedDigest: currentConfig.digest,
+      config: { schemaVersion: 2, sources: [...sources, { id: 'e', type: 'path', primary: false, path: ePath }] },
+    });
+    await sync('e');
+
+    const prepare = mode === 'joint' ? prepareRecovery : prepareScopedRecovery;
+    const execute = mode === 'joint' ? executeRecovery : executeScopedRecovery;
+    const plan = await prepare('install', ['alpha'], {
+      cwd, env, scope: 'project', context: 'project', cliVersion: '1.0.0', catalogOperationContext: oldFull, yes: true,
+    });
+    expect(plan.receipt.blockers.map((blocker) => blocker.code)).toContain('pluginSelectorAmbiguous');
+    const receipt = await execute(plan, { yes: true });
+    expect(receipt.ok).toBe(false);
+    expect(receipt.blockers.map((blocker) => blocker.code)).toContain('pluginSelectorAmbiguous');
+    expect((await observeIntent({ scope: 'project', cwd, env })).state).toBe('absent');
+    expect(await fs.pathExists(path.join(cwd, '.agents'))).toBe(false);
+  });
+
+  it('resolves explicit install IDs after primary switch and detects same-snapshot Git commit drift before joint execution', async () => {
+    const { cwd, env, sources, sync } = await setupCatalogPair();
+    const gitSourceDir = path.join(cwd, 'd-git');
+    await createDependencyCatalogSnapshotFixture(gitSourceDir, [{
+      name: 'beta',
+      configureManifest(manifest) { manifest.platforms = ['generic']; },
+    }]);
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: gitSourceDir });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: gitSourceDir });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: gitSourceDir });
+    execFileSync('git', ['add', '-A'], { cwd: gitSourceDir });
+    execFileSync('git', ['commit', '-q', '-m', 'initial'], { cwd: gitSourceDir });
+
+    const gitSources = [
+      sources[0]!,
+      { id: 'd', type: 'git' as const, primary: false, url: gitSourceDir, refPolicy: { type: 'explicit' as const, ref: 'main' } },
+    ];
+    await replaceCatalogSourcesConfig({
+      env, expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest,
+      config: { schemaVersion: 2, sources: gitSources },
+    });
+    await sync('d');
+    const oldFull = await resolveCatalogOperationContext({ env });
+    await writePreferences({ cwd, env, scope: 'user' }, {
+      schemaVersion: 2, kind: 'aw-deployment-preferences', targets: ['generic'], exclusions: [],
+    });
+    await addRoot({ scope: 'user', cwd, env }, 'ch/alpha', oldFull.catalog.sources[0]!.resolution!.logicalIdentity);
+
+    // Switch primary ch -> d; stale oldFull must still resolve explicit d/beta.
+    await replaceCatalogSourcesConfig({
+      env, expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest,
+      config: { schemaVersion: 2, sources: gitSources.map((source) => ({ ...source, primary: source.id === 'd' })) },
+    });
+
+    // Empty Git commit keeps snapshotDigest identical while changing resolvedCommit;
+    // locked joint execution must still reject the stale review without writing.
+    const commitBefore = (await resolveCatalogOperationContext({ env, sourceIds: ['d'] })).generationSet.sources[0]!;
+    const stalePlan = await prepareRecovery('install', ['d/beta'], {
+      cwd, env, scope: 'project', context: 'project', cliVersion: '1.0.0', catalogOperationContext: oldFull, yes: true,
+    });
+    expect(stalePlan.receipt.blockers).toEqual([]);
+    execFileSync('git', ['commit', '--allow-empty', '-q', '-m', 'empty'], { cwd: gitSourceDir });
+    await sync('d');
+    const commitAfter = (await resolveCatalogOperationContext({ env, sourceIds: ['d'] })).generationSet.sources[0]!;
+    expect(commitAfter.snapshotDigest).toBe(commitBefore.snapshotDigest);
+    expect(commitAfter.resolvedCommit).not.toBe(commitBefore.resolvedCommit);
+
+    const staleReceipt = await executeRecovery(stalePlan, { yes: true });
+    expect(staleReceipt.ok).toBe(false);
+    expect(staleReceipt.blockers.map((blocker) => blocker.code)).toContain('operationReviewStale');
+    expect((await observeIntent({ scope: 'project', cwd, env })).state).toBe('absent');
+    expect(await fs.pathExists(path.join(cwd, '.agents'))).toBe(false);
+
+    // Without drift after review, installing explicit d/beta with stale oldFull succeeds cleanly.
+    const freshPlan = await prepareRecovery('install', ['d/beta'], {
+      cwd, env, scope: 'project', context: 'project', cliVersion: '1.0.0', catalogOperationContext: oldFull, yes: true,
+    });
+    expect(freshPlan.receipt.blockers).toEqual([]);
+    const freshReceipt = await executeRecovery(freshPlan, { yes: true });
+    expect(freshReceipt.ok).toBe(true);
+    const projectIntent = await observeIntent({ scope: 'project', cwd, env });
+    expect(projectIntent.state === 'valid' ? projectIntent.value.roots.map((root) => root.pluginId) : []).toEqual(['d/beta']);
+  });
+
+  it('detects short-selector sibling Active drift before scoped execution on an empty project', async () => {
+    const { cwd, env, sources, sync } = await setupCatalogPair();
+    await sync('d');
+    await writePreferences({ cwd, env, scope: 'user' }, {
+      schemaVersion: 2, kind: 'aw-deployment-preferences', targets: ['generic'], exclusions: [],
+    });
+
+    const scopedPlan = await prepareScopedRecovery('install', ['alpha'], {
+      cwd, env, scope: 'project', cliVersion: '1.0.0', yes: true,
+    });
+    expect(scopedPlan.blockExecution).toBe(false);
+    await createDependencyCatalogSnapshotFixture(sources[1]!.path, [
+      { name: 'beta', configureManifest(manifest) { manifest.platforms = ['generic']; } },
+      { name: 'alpha', configureManifest(manifest) { manifest.platforms = ['generic']; } },
+    ]);
+    await sync('d');
+    const stale = await executeScopedRecovery(scopedPlan, { yes: true });
+    expect(stale.ok).toBe(false);
+    expect(stale.blockers.map((blocker) => blocker.code)).toContain('operationReviewStale');
+    expect((await observeIntent({ scope: 'project', cwd, env })).state).toBe('absent');
+    expect(await fs.pathExists(path.join(cwd, '.agents'))).toBe(false);
+  });
+
+  it('blocks scoped install with operationReviewStale when source config drifts between selector resolution and demand read', async () => {
+    const { cwd, env, sources, sync } = await setupCatalogPair();
+    await sync('d');
+    const full = await resolveCatalogOperationContext({ env });
+    await writePreferences({ cwd, env, scope: 'user' }, {
+      schemaVersion: 2, kind: 'aw-deployment-preferences', targets: ['generic'], exclusions: [],
+    });
+    const ePath = path.join(cwd, 'e');
+    await createDependencyCatalogSnapshotFixture(ePath, [{
+      name: 'alpha',
+      configureManifest(manifest) { manifest.platforms = ['generic']; },
+    }]);
+
+    let drifted = false;
+    class DriftAfterSelectorResolveScope extends CatalogPreparationReadScope {
+      override async resolve(input: Parameters<CatalogPreparationReadScope['resolve']>[0], requireAll?: boolean) {
+        const resolved = await super.resolve(input, requireAll);
+        if (!drifted && input.sourceIds?.includes('ch') && input.sourceIds.includes('d')) {
+          drifted = true;
+          const cfg = await readCatalogSourcesConfigSnapshot(env);
+          await replaceCatalogSourcesConfig({
+            env, expectedDigest: cfg.digest,
+            config: { schemaVersion: 2, sources: [...sources, { id: 'e', type: 'path', primary: false, path: ePath }] },
+          });
+          await sync('e');
+        }
+        return resolved;
+      }
+    }
+
+    const plan = await prepareScopedRecovery('install', ['alpha'], {
+      cwd, env, scope: 'project', cliVersion: '1.0.0', catalogOperationContext: full, yes: true,
+    }, {}, { catalogReadScope: new DriftAfterSelectorResolveScope({ env }) });
+    expect(drifted).toBe(true);
+    expect(plan.blockExecution).toBe(true);
+    expect(plan.receipt.blockers.map((blocker) => blocker.code)).toContain('operationReviewStale');
+    const receipt = await executeScopedRecovery(plan, { yes: true });
+    expect(receipt.ok).toBe(false);
+    expect(receipt.blockers.map((blocker) => blocker.code)).toContain('operationReviewStale');
+    expect((await observeIntent({ scope: 'project', cwd, env })).state).toBe('absent');
+    expect(await fs.pathExists(path.join(cwd, '.agents'))).toBe(false);
+  });
+
+  it('forwards catalogContextMode in standalone readScopedRecoveryStatus', async () => {
+    const { cwd, env, sources, sync } = await setupCatalogPair();
+    await sync('d');
+    const active = await resolveCatalogOperationContext({ env });
+    await addRoot({ scope: 'user', cwd, env }, 'd/beta', active.catalog.sources[1]!.resolution!.logicalIdentity);
+    await createDependencyCatalogSnapshotFixture(sources[1]!.path, [{
+      name: 'beta',
+      configureManifest(manifest) { manifest.platforms = ['generic']; manifest.version = '2.0.0'; },
+    }]);
+    await sync('d');
+
+    let pinnedVersion: string | undefined;
+    await readScopedRecoveryStatus({
+      scope: 'user', cwd, env, targets: ['generic'], catalogOperationContext: active, cliVersion: '1.0.0',
+      onDemand(demand) { pinnedVersion = demand.roots?.[0]?.plugin?.manifest.version; return undefined; },
+    });
+    expect(pinnedVersion).toBe('1.0.0');
+
+    let currentVersion: string | undefined;
+    await readScopedRecoveryStatus({
+      scope: 'user', cwd, env, targets: ['generic'], catalogOperationContext: active, catalogContextMode: 'current', cliVersion: '1.0.0',
+      onDemand(demand) { currentVersion = demand.roots?.[0]?.plugin?.manifest.version; return undefined; },
+    });
+    expect(currentVersion).toBe('2.0.0');
+  });
+
+  it('rejects a current-mode catalog context whose store root belongs to another AW_HOME', async () => {
+    const { cwd, env, base } = await setupCatalogPair();
+
+    const otherAwHome = path.join(cwd, 'other-aw-home');
+    await fs.ensureDir(otherAwHome);
+    await fs.copyFile(path.join(env.AW_HOME!, 'catalog-sources.json'), path.join(otherAwHome, 'catalog-sources.json'));
+    await fs.copyFile(path.join(env.AW_HOME!, 'catalog-state.json'), path.join(otherAwHome, 'catalog-state.json'));
+    const envB = { ...env, AW_HOME: otherAwHome };
+    await addRoot({ scope: 'user', cwd, env: envB }, 'ch/alpha', base.catalog.sources[0]!.resolution!.logicalIdentity);
+
+    const demand = await readDemand({
+      scope: 'user', cwd, env: envB, catalogOperationContext: base, catalogContextMode: 'current',
+    });
+    expect(demand.roots?.[0]?.sourceState).toBe('unavailable');
+
+    const status = await readRecoveryStatus({
+      context: 'project', cwd, env: envB, catalogOperationContext: base, catalogContextMode: 'current',
+      plugins: ['ch/alpha'], targets: ['generic'], cliVersion: '1.0.0',
+    });
+    expect(status.coverage.requestComplete).toBe(false);
+    expect(status.errors).toContainEqual(expect.objectContaining({ code: 'sourceActiveUnavailable', pluginId: 'ch/alpha' }));
+  });
+});
 
 function snapshot(user: string[], project: string[], targets: AgentId[] = ['opencode']): JointDemandSnapshot {
   const plugins = [plugin('a', ['d']), plugin('b', ['d']), plugin('d')];
@@ -372,5 +736,203 @@ describe('operation-local shared reference coverage', () => {
     expect(userOnly.scopes).toEqual(['user']);
     expect(userOnly.projectRoot).toBeNull();
     expect(userOnly.observations).toEqual([]);
+  });
+
+  // Test Value Gate: a single-source CatalogOperationContext passed to multi-source
+  // demand readers must reuse the already-verified source without rescanning it while
+  // resolving any missing active sources, preserving partial-unavailable errors and
+  // rejecting stale config digests.
+  it('reuses a supplied single-source catalog context while resolving missing sources in joint and scoped demand', async () => {
+    const { env, layout } = getCurrentSourceTestIsolation();
+    const cwd = layout.fixtureCwd;
+    execFileSync('git', ['init', '-q'], { cwd });
+    const teamRoot = path.join(cwd, 'team-source');
+    const probeRoot = path.join(cwd, 'probe-source');
+    const brokenRoot = path.join(cwd, 'broken-source');
+    await createDependencyCatalogSnapshotFixture(teamRoot, [{
+      name: 'beta',
+      configureManifest(manifest) { manifest.platforms = ['generic']; },
+    }]);
+    await createDependencyCatalogSnapshotFixture(probeRoot, [{
+      name: 'alpha',
+      configureManifest(manifest) { manifest.platforms = ['generic']; },
+    }]);
+    await createDependencyCatalogSnapshotFixture(brokenRoot, [{
+      name: 'gamma',
+      configureManifest(manifest) { manifest.platforms = ['generic']; },
+    }]);
+
+    const initial = await readCatalogSourcesConfigSnapshot(env);
+    await replaceCatalogSourcesConfig({
+      config: {
+        schemaVersion: 2,
+        sources: [
+          { id: 'team', type: 'path', primary: true, path: teamRoot },
+          { id: 'probe', type: 'path', primary: false, path: probeRoot },
+          { id: 'broken', type: 'path', primary: false, path: brokenRoot },
+        ],
+      },
+      expectedDigest: initial.digest,
+      env,
+    });
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
+    await syncCatalogSourceGeneration({ sourceId: 'probe', cliVersion: '1.0.0', env });
+
+    const teamOnly = await resolveCatalogOperationContext({ sourceIds: ['team'], env });
+    const fullBoth = await resolvePartialCatalogOperationContext({ sourceIds: ['team', 'probe'], env });
+    const teamSource = teamOnly.catalog.sources[0]!.resolution!;
+    const probeSource = fullBoth.catalog.sources.find((entry) => entry.sourceId === 'probe')!.resolution!;
+    await addRoot({ scope: 'user', cwd, env }, 'probe/alpha', probeSource.logicalIdentity);
+    await addRoot({ scope: 'project', cwd, env }, 'team/beta', teamSource.logicalIdentity);
+
+    const teamManifestPath = path.join(teamSource.rootDir, 'catalog-manifest.json');
+    const probeManifestPath = path.join(probeSource.rootDir, 'catalog-manifest.json');
+    const jointProbe = await withSandboxFsProbe(layout.rootDir, () => readJointDemand({
+      context: 'project', cwd, env, catalogOperationContext: teamOnly,
+    }), { includePaths: true });
+    const joint = jointProbe.result;
+    expect(joint.user.roots).toEqual([expect.objectContaining({ pluginId: 'probe/alpha', sourceState: 'ready', blockers: [] })]);
+    expect(joint.project?.roots).toEqual([expect.objectContaining({ pluginId: 'team/beta', sourceState: 'ready', blockers: [] })]);
+    const merged = joint.user.catalogOperationContext!;
+    expect(joint.project?.catalogOperationContext).toBe(merged);
+    expect(merged.generationSetDigest).toBe(fullBoth.generationSetDigest);
+    expect(catalogOperationBinding(merged)).toBe(catalogOperationBinding(fullBoth));
+    expect(catalogOperationBindingsMatch(selectCatalogOperationContext(merged, ['team']), teamOnly)).toBe(true);
+    expect(jointProbe.byPath?.get(teamManifestPath)?.readFile ?? 0).toBe(0);
+    expect(jointProbe.byPath?.get(probeManifestPath)?.readFile ?? 0).toBeGreaterThan(0);
+
+    // Single-scope readDemand also fills missing sources without rescanning team.
+    await addRoot({ scope: 'user', cwd, env }, 'team/beta', teamSource.logicalIdentity);
+    const scopedProbe = await withSandboxFsProbe(layout.rootDir, () => readDemand({
+      scope: 'user', cwd, env, catalogOperationContext: teamOnly,
+    }), { includePaths: true });
+    expect(scopedProbe.result.roots).toEqual(expect.arrayContaining([
+      expect.objectContaining({ pluginId: 'probe/alpha', sourceState: 'ready', blockers: [] }),
+      expect.objectContaining({ pluginId: 'team/beta', sourceState: 'ready', blockers: [] }),
+    ]));
+    expect(scopedProbe.byPath?.get(teamManifestPath)?.readFile ?? 0).toBe(0);
+    expect(scopedProbe.byPath?.get(probeManifestPath)?.readFile ?? 0).toBeGreaterThan(0);
+
+    // A configured-but-inactive missing source surfaces sourceActiveUnavailable while keeping team ready.
+    await addRoot({ scope: 'user', cwd, env }, 'broken/gamma', 'catalog:broken');
+    const withBroken = await readJointDemand({ context: 'project', cwd, env, catalogOperationContext: teamOnly });
+    expect(withBroken.user.roots).toEqual(expect.arrayContaining([
+      expect.objectContaining({ pluginId: 'probe/alpha', sourceState: 'ready', blockers: [] }),
+      expect.objectContaining({ pluginId: 'team/beta', sourceState: 'ready', blockers: [] }),
+      expect.objectContaining({ pluginId: 'broken/gamma', sourceState: 'unavailable', blockers: ['sourceActiveUnavailable'] }),
+    ]));
+    expect(catalogOperationBinding(withBroken.user.catalogOperationContext)).toBeDefined();
+
+    // After catalog-sources.json changes, a stale base context is discarded instead of mixed across config digests.
+    const beforeChange = await readCatalogSourcesConfigSnapshot(env);
+    await replaceCatalogSourcesConfig({
+      config: {
+        schemaVersion: 2,
+        sources: [
+          { id: 'team', type: 'path', primary: false, path: teamRoot },
+          { id: 'probe', type: 'path', primary: true, path: probeRoot },
+        ],
+      },
+      expectedDigest: beforeChange.digest,
+      env,
+    });
+    const afterChange = await readCatalogSourcesConfigSnapshot(env);
+    const refreshed = await readJointDemand({ context: 'project', cwd, env, catalogOperationContext: teamOnly });
+    expect(refreshed.user.catalogOperationContext?.generationSet.configDigest).toBe(afterChange.digest);
+    expect(refreshed.user.catalogOperationContext?.generationSet.primarySourceId).toBe('probe');
+    expect(refreshed.project?.roots).toEqual([expect.objectContaining({ pluginId: 'team/beta', sourceState: 'ready', blockers: [] })]);
+  });
+
+  // Test Value Gate: config apply selection must pass its verified single-source context to
+  // multi-source status observation so the target source is not rehashed while other sources stay visible.
+  it('avoids rescanning the verified target source during multi-source config apply selection', async () => {
+    const { env, layout } = getCurrentSourceTestIsolation();
+    const cwd = layout.fixtureCwd;
+    execFileSync('git', ['init', '-q'], { cwd });
+    const teamRoot = path.join(cwd, 'team-cfg-source');
+    const probeRoot = path.join(cwd, 'probe-cfg-source');
+    await fs.outputFile(path.join(teamRoot, 'plugins/cfg/render.mjs'), 'console.log(JSON.stringify({ version: 3, components: [], omitted: [], unmet: [] }));\n');
+    await createDependencyCatalogSnapshotFixture(teamRoot, [{
+      name: 'cfg',
+      configureManifest(manifest) {
+        manifest.platforms = ['opencode'];
+        manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'initial' } } };
+        manifest.artifacts = { configKeys: ['mode'], scopes: ['project'] };
+        manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
+      },
+    }, {
+      name: 'unrelated',
+      configureManifest(manifest) { manifest.platforms = ['opencode']; },
+    }]);
+    await createDependencyCatalogSnapshotFixture(probeRoot, [{
+      name: 'alpha',
+      configureManifest(manifest) { manifest.platforms = ['opencode']; },
+    }]);
+    const initial = await readCatalogSourcesConfigSnapshot(env);
+    await replaceCatalogSourcesConfig({
+      config: {
+        schemaVersion: 2,
+        sources: [
+          { id: 'team', type: 'path', primary: true, path: teamRoot },
+          { id: 'probe', type: 'path', primary: false, path: probeRoot },
+        ],
+      },
+      expectedDigest: initial.digest,
+      env,
+    });
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
+    await syncCatalogSourceGeneration({ sourceId: 'probe', cliVersion: '1.0.0', env });
+    await writePreferences({ scope: 'user', cwd, env }, {
+      schemaVersion: 2, kind: 'aw-deployment-preferences', targets: ['opencode'], exclusions: [],
+    });
+    const teamOnly = await resolveCatalogOperationContext({ sourceIds: ['team'], env });
+    const probeOnly = await resolveCatalogOperationContext({ sourceIds: ['probe'], env });
+    const teamSource = teamOnly.catalog.sources[0]!.resolution!;
+    const probeSource = probeOnly.catalog.sources[0]!.resolution!;
+    await addRoot({ scope: 'user', cwd, env }, 'probe/alpha', probeSource.logicalIdentity);
+    await addRoot({ scope: 'project', cwd, env }, 'team/cfg', teamSource.logicalIdentity);
+
+    const unrelatedPayloadPath = path.join(teamSource.rootDir, 'plugins/unrelated/README.md');
+    const probeManifestPath = path.join(probeSource.rootDir, 'catalog-manifest.json');
+    const probed = await withSandboxFsProbe(layout.rootDir, () => withResolvedCatalogPlugin({
+      selector: 'team/cfg', cliVersion: '1.0.0', env, operationContext: teamOnly,
+      consume: async ({ plugin }) => {
+        const selection = await selectConfigMutationApply({
+          cwd, env, cliVersion: '1.0.0', scope: 'project', context: 'project',
+          plugin, platform: 'opencode',
+          rebuildRuntime: { catalogOperationContext: teamOnly, expectedGenerationSetDigest: teamOnly.generationSetDigest },
+        }, { kind: 'patch', updates: { mode: 'updated' } });
+        return {
+          candidateTargetsUnverified: selection.candidateTargetsUnverified,
+          applyTargets: selection.applyTargets,
+        };
+      },
+    }), { includePaths: true });
+
+    expect(probed.result.candidateTargetsUnverified).toBeUndefined();
+    expect(probed.result.applyTargets).toEqual([expect.objectContaining({ pluginId: 'team/cfg', platform: 'opencode', scope: 'project' })]);
+    expect(probed.byPath?.get(unrelatedPayloadPath)?.readFile ?? 0).toBe(0);
+    expect(probed.byPath?.get(probeManifestPath)?.readFile ?? 0).toBeGreaterThan(0);
+
+    // Without a shared read scope the plan needs its own Transport check. The
+    // preceding exact-target observation must not add another full source scan.
+    const preparation = await withSandboxFsProbe(layout.rootDir, () => withResolvedCatalogPlugin({
+      selector: 'team/cfg', cliVersion: '1.0.0', env, operationContext: teamOnly,
+      consume: async ({ plugin }) => {
+        const prepared = await preparePluginConfigApply({
+          cwd, env, cliVersion: '1.0.0', scope: 'project', context: 'project', plugin, platform: 'opencode',
+          applyTargets: [{ pluginId: 'team/cfg', pluginName: 'cfg', platform: 'opencode', scope: 'project' }],
+          allNativeTargetsLive: false,
+          rebuildRuntime: { catalogOperationContext: teamOnly, expectedGenerationSetDigest: teamOnly.generationSetDigest },
+        });
+        try {
+          expect(prepared.plan.receipt.blockers).toEqual([]);
+          expect(prepared.retainedLegacyTargets).toEqual([]);
+        } finally {
+          await disposePluginConfigApply(prepared.plan);
+        }
+      },
+    }), { includePaths: true });
+    expect(preparation.byPath?.get(unrelatedPayloadPath)?.readFile).toBe(1);
   });
 });

@@ -30,7 +30,7 @@ import { LockedPreparedExecution, sealExecutionGraph } from './locked-preparatio
 import { advanceAwHomeMutationEpoch, isActiveAwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
 import { getDefaultNativeCliRunner } from '../utils/native-cli.js';
 import { analyzeCodexSurface } from '../utils/codex-surface-analysis.js';
-import { CatalogPreparationReadScope, selectCatalogOperationContext } from '../utils/catalog-operation-context.js';
+import { CatalogPreparationReadScope, catalogContextRetains, selectCatalogOperationContext } from '../utils/catalog-operation-context.js';
 import { readCatalogGenerationState } from '../utils/catalog-generation-state.js';
 import { readCatalogSourcesConfigSnapshot } from '../utils/catalog-sources.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
@@ -281,15 +281,20 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
       options.signal?.throwIfAborted();
       errors.push(...proposed.errors);
       if (proposed.state && !proposed.errors.length) {
-        requested = proposed.roots;
-        if (proposed.changed) declaration = { scope, value: proposed.state };
         const demand = await readDemand({ ...options, catalogReadScope, preferences: undefined, scope,
+          ...(proposed.catalogOperationContext ? { catalogOperationContext: proposed.catalogOperationContext } : {}),
           intent: proposed.changed ? asObservation(proposed.state) : observedIntent });
-        checkInstallCatalog?.(demand.catalogOperationContext, requested);
-        snapshot = { ...snapshot, [scope]: demand };
-        if (!(options.targets ?? snapshot.preferences?.targets)?.length
-          && requested.some((id) => demand.roots?.find((root) => root.pluginId === id)?.kind !== 'command')) {
-          errors.push(diagnostic('noTargetsEnabled'));
+        if (proposed.catalogOperationContext && !catalogContextRetains(demand.catalogOperationContext, proposed.catalogOperationContext)) {
+          errors.push(diagnostic('operationReviewStale'));
+        } else {
+          requested = proposed.roots;
+          if (proposed.changed) declaration = { scope, value: proposed.state };
+          checkInstallCatalog?.(demand.catalogOperationContext, requested);
+          snapshot = { ...snapshot, [scope]: demand };
+          if (!(options.targets ?? snapshot.preferences?.targets)?.length
+            && requested.some((id) => demand.roots?.find((root) => root.pluginId === id)?.kind !== 'command')) {
+            errors.push(diagnostic('noTargetsEnabled'));
+          }
         }
       } else if (checkInstallCatalog && catalogReadScope
         && proposed.errors.some((error) => ['sourceMissing', 'sourceActiveUnavailable', 'pluginUnavailable', 'sourceIdentityConflict'].includes(error.code))) {
@@ -370,6 +375,16 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     }) : rootIds;
   }
   const targets = options.targets ? normalizeAgents(options.targets) : snapshot.preferences?.targets ?? [];
+  const selectionDemand = command === 'uninstall' ? previousDemand : demand;
+  const exactTargetInDemand = (exact: NonNullable<RecoveryOptions['exactTargets']>[number]): boolean =>
+    targets.includes(exact.agent) && (selectionDemand.roots.some((root) => root.pluginId === exact.pluginId
+      && requested.includes(root.pluginId) && root.target === exact.agent && (!exact.scope || root.scope === exact.scope))
+    || selectionDemand.placements.some((placement) => placement.pluginId === exact.pluginId && placement.target === exact.agent
+      && (!exact.scope || placement.scope === exact.scope || placement.contributions.some((item) => item.scope === exact.scope))
+      && (requested.includes(placement.pluginId) || placement.contributions.some((item) => requested.includes(item.root)))));
+  if (options.exactTargets && options.filterExactTargets) {
+    options = { ...options, exactTargets: options.exactTargets.filter(exactTargetInDemand) };
+  }
   const unplacedRoots = demand.roots.filter((root) => root.state !== 'required'
     && requested.includes(root.pluginId) && targets.includes(root.target)
     && (!options.exactTargets || options.exactTargets.some((exact) => exact.pluginId === root.pluginId
@@ -398,13 +413,8 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         `${pluginId} 仍被 ${[...new Set(consumers)].join('、')} 依赖。使用 --force 可强制移除所选输出。`));
     }
   }
-  const selectionDemand = command === 'uninstall' ? previousDemand : demand;
-  if (options.exactTargets && (!options.exactTargets.length && !options.existingOnly || options.exactTargets.some((exact) =>
-    !targets.includes(exact.agent) || !selectionDemand.roots.some((root) => root.pluginId === exact.pluginId
-      && requested.includes(root.pluginId) && root.target === exact.agent && (!exact.scope || root.scope === exact.scope))
-    && !selectionDemand.placements.some((placement) => placement.pluginId === exact.pluginId && placement.target === exact.agent
-      && (!exact.scope || placement.scope === exact.scope || placement.contributions.some((item) => item.scope === exact.scope))
-      && (requested.includes(placement.pluginId) || placement.contributions.some((item) => requested.includes(item.root))))))) {
+  if (options.exactTargets && (!options.exactTargets.length && !options.existingOnly
+    || options.exactTargets.some((exact) => !exactTargetInDemand(exact)))) {
     errors.push(diagnostic('invalidExactTargets', '精确重试目标不属于当前请求，请重新检查并选择。'));
   }
   const dependencyGraph = indexJointDependencies(demand);
@@ -547,7 +557,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     plannedImpact: { declaration: Boolean(declaration), preferences: false, config: false, outputs: false },
     changes: declaration ? [`保存 ${scope} 插件需求。`] : [], warnings: [], nativeGroups: [],
     portableGroups: [], portableProtectionGroups: [],
-    portableResidues: [], sourceRefreshes: [], sourceRefreshFailures: [], runtime, blockExecution: errors.some((error) => ['commandPluginUserScopeOnly', 'noTargetsEnabled', 'dependencyContractInvalid', 'syncPluginNotDesired', 'pluginIntentRootMissing', 'pluginIntentStateInvalid', 'catalogSnapshotInvalid', 'installTargetSelectionUnsupported', 'invalidExactTargets', 'dependencyStillRequired', 'targetsNotConfigured'].includes(error.code))
+    portableResidues: [], sourceRefreshes: [], sourceRefreshFailures: [], runtime, blockExecution: errors.some((error) => ['commandPluginUserScopeOnly', 'noTargetsEnabled', 'dependencyContractInvalid', 'syncPluginNotDesired', 'pluginIntentRootMissing', 'pluginIntentStateInvalid', 'catalogSnapshotInvalid', 'installTargetSelectionUnsupported', 'invalidExactTargets', 'dependencyStillRequired', 'targetsNotConfigured', 'operationReviewStale'].includes(error.code))
       || !snapshot.preferences || snapshot.user.roots === null || snapshot.project?.roots === null, joint };
   const dispose = context.dispose;
   context.dispose = async () => {

@@ -313,7 +313,8 @@ export async function acquireClient(platform, root) {
   if (!relative) throw new Error('client-entry-unavailable');
   const entry = await fs.realpath(path.resolve(packageRoot, relative));
   const realPackage = await fs.realpath(packageRoot);
-  if (path.relative(realPackage, entry).startsWith('..') || path.isAbsolute(path.relative(realPackage, entry))) throw new Error('client-entry-outside-package');
+  const entryRelative = path.relative(realPackage, entry);
+  if (entryRelative === '..' || entryRelative.startsWith(`..${path.sep}`) || path.isAbsolute(entryRelative)) throw new Error('client-entry-outside-package');
   const bytes = await fs.readFile(entry);
   const node = /(?:^#!.*\bnode\b)|(?:\.[cm]?js$)/u.test(bytes.subarray(0, 160).toString('utf8')) || /\.[cm]?js$/u.test(entry);
   const lockBytes = await fs.readFile(path.join(prefix, 'package-lock.json'));
