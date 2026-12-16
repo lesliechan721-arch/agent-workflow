@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "plugin": {
+    "displayName": "Git Toolkit",
+    "shortDescription": "Create precise local commits, resolve branch conflicts, and preview before opening remote PRs",
+    "description": "Explicit Git workflows for local commits, conflict resolution and semantic reconciliation across merge, rebase, and cherry-pick, and preview-first remote PR creation."
+  }
+}

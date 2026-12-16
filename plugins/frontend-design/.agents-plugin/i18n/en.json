@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "plugin": {
+    "displayName": "Frontend Design",
+    "shortDescription": "Explore visual directions by page mode, refine typography, layout, and motion, and verify real rendering",
+    "description": "Frontend design and implementation for web and product interfaces, covering page-mode craft, non-generic visual exploration, interactive motion, read-only audits, and real rendering checks."
+  }
+}

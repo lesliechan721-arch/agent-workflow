@@ -36,6 +36,13 @@
       "Skills"
     ]
   },
+  "i18n": {
+    "defaultLocale": "zh-CN",
+    "locales": [
+      "zh-CN",
+      "en"
+    ]
+  },
   "scripts": {
     "artifacts": {
       "render": {
@@ -1224,12 +1231,12 @@
                 {
                   "id": "claude-*",
                   "routingScope": "explicit-only",
-                  "reason": "AGY 平台低配额，避免自动调度"
+                  "reason": "Low quota on Antigravity; avoid auto-routing"
                 },
                 {
                   "id": "gemini-pro-orchestrator*",
                   "routingScope": "disabled",
-                  "reason": "非普通子代理工作模型"
+                  "reason": "Not a general-purpose subagent worker model"
                 }
               ]
             },
@@ -1463,7 +1470,8 @@
         "aw.managed-commands-generic.v1",
         "aw.cli-output.v2",
         "aw.native-tools.v3",
-        "aw.plugin-agent-guide.v1"
+        "aw.plugin-agent-guide.v1",
+        "aw.plugin-i18n.v1"
       ]
     }
   },

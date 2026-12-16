@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "plugin": {
+    "displayName": "Dev Workflow",
+    "shortDescription": "Unified development workflow for research, design, implementation, triage, handoff, and cross-Agent verification and review",
+    "description": "Unified development workflow and engineering verification plugin covering research, design, sharded multi-subagent implementation, debugging, refactoring, performance tuning, conditional TDD, two-axis layered review, real-surface, formal, and benchmark verification, backlog triage, retrospectives, portable handoff, and repo hardening, with optional cross-Agent verify and review pools."
+  },
+  "config": {
+    "groups": {
+      "panels": {
+        "title": "Verification & review pools"
+      }
+    },
+    "fields": {
+      "verifyPool": {
+        "title": "Independent verification pool",
+        "description": "Optional pool for clean-context real-surface verification in dev-verify (target tier: standard; matches by surface strengths and avoids text-only models for UI or visual checks). Leave empty to follow agent-subagent policy and dynamic introspection. Once configured, choose a pool boundary (prefer recommended, or strict) and add at least one candidate.",
+        "properties": {
+          "candidates": {
+            "title": "Candidates",
+            "description": "Matched by applicability conditions and model strengths (use applicability conditions to split UI/visual vs. CLI/API checks), breaking ties by array order. Omit the model for dynamic introspection. In All Agents settings, model and effort can only be pinned for external executors.",
+            "items": {
+              "suggestions": {
+                "title": "Choose a recommended verification preset",
+                "description": "Prioritizes balanced tool-use and multimodal presets for verification, or leave empty for dynamic introspection."
+              }
+            }
+          }
+        }
+      },
+      "reviewPool": {
+        "title": "Review & adversarial pool",
+        "description": "Optional pool shared by standard independent reviews (target tier: strong, preferring 1 seat from a different model family than the author) and adversarial stress reviews (target tier: frontier, picking 2 cross-family seats) in dev-review. Leave empty to follow agent-subagent policy and dynamic introspection. Once configured, choose a pool boundary (prefer recommended, or strict) and add at least one candidate.",
+        "properties": {
+          "candidates": {
+            "title": "Candidates",
+            "description": "Matched by applicability conditions and model strengths (non-matching entries are excluded; leave applicability empty for general cross-family seats), breaking ties by array order. Omit the model for dynamic introspection. In All Agents settings, model and effort can only be pinned for external executors.",
+            "items": {
+              "suggestions": {
+                "title": "Choose a recommended review preset",
+                "description": "Prioritizes strong-reasoning presets for code review and adversarial testing, or leave empty for dynamic introspection."
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

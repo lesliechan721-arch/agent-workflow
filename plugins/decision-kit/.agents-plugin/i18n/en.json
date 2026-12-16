@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "plugin": {
+    "displayName": "Decision Kit",
+    "shortDescription": "Turn real interviews, interactive prototypes, and feedback into bounded product decisions and acceptance criteria",
+    "description": "Turn real interviews, interactive prototypes, and feedback into bounded product decisions and clear acceptance criteria."
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "plugin": {
+    "displayName": "Agent Explore",
+    "shortDescription": "Broad read-only fact-finding and isolated context offloading across Agents and domains",
+    "description": "Broad read-only fact-finding for any task: offload noisy investigations to isolated exploration subagents from the start or mid-task, select models dynamically for speed and cost, and deliver sourced fact briefs with evidence tiers and coverage boundaries."
+  },
+  "config": {
+    "groups": {
+      "explore-facts": {
+        "title": "explore-facts"
+      }
+    },
+    "fields": {
+      "explorePool": {
+        "title": "Exploration candidate pool",
+        "description": "Optional. Leave empty to follow agent-subagent defaults and dynamic introspection (target tier: fast, adapting reasoning effort to search complexity). Once configured, choose a pool boundary (strict recommended, or prefer) and add at least one candidate.",
+        "properties": {
+          "candidates": {
+            "title": "Candidates",
+            "description": "Matched by applicability conditions and model strengths, breaking ties by array order. Omit the model for dynamic introspection. In All Agents settings, model and effort can only be pinned for external executors.",
+            "items": {
+              "suggestions": {
+                "title": "Choose a recommended exploration preset",
+                "description": "Prioritizes low-cost, low-latency model presets for exploration, or leave empty for dynamic introspection."
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

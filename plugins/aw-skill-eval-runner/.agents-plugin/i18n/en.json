@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "plugin": {
+    "displayName": "AW Skill Eval Runner",
+    "shortDescription": "Validate suites, run isolated oracle audits and attribution, and execute cross-Agent Skill Evals and offline re-grading",
+    "description": "Validate AW Skill Eval suites, perform oracle audits and failure attribution in an isolated context, and run authorized cross-Agent evaluations, offline re-grading, and comparison reports."
+  }
+}

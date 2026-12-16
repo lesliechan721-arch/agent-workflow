@@ -37,6 +37,13 @@
       "Skills"
     ]
   },
+  "i18n": {
+    "defaultLocale": "zh-CN",
+    "locales": [
+      "zh-CN",
+      "en"
+    ]
+  },
   "requires": {
     "aw": {
       "capabilities": [
@@ -48,6 +55,7 @@
         "aw.plugin-config-patch.v1",
         "aw.plugin-config-suggestions.v2",
         "aw.plugin-config.v2",
+        "aw.plugin-i18n.v1",
         "aw.plugin-recovery.v3"
       ]
     }

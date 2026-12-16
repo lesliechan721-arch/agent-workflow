@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "plugin": {
+    "displayName": "Agent Content Toolkit",
+    "shortDescription": "Author, refactor, and review high-leverage, low-redundancy Agent-facing content",
+    "description": "Author, refactor, or review Agent-facing content in read-only mode, focusing on concrete mechanisms, concise wording, removal of filler caveats, read pointers, information hierarchy, and hop control."
+  }
+}

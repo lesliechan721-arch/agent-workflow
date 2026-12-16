@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "plugin": {
+    "displayName": "Agent Advisor",
+    "shortDescription": "跨 Agent、全领域的独立第二意见顾问与多模型异构对比",
+    "description": "面向任意工作的独立只读第二意见：在任务中途陷入判断卡点或高代价拍板前自发求助异构顾问，重大分歧时自适应并行对比多个异构模型并由主会话逐条核验裁决。"
+  },
+  "config": {
+    "groups": {
+      "consult-advisor": {
+        "title": "consult-advisor"
+      }
+    },
+    "fields": {
+      "advisorPool": {
+        "title": "顾问候选池",
+        "description": "可选。留空沿用 agent-subagent 基座策略与自省选型（目标档位为 frontier，按决策代价自适应推理强度）；配置后须明确边界（优先池内 / 仅限池内）并填入至少 1 条候选。",
+        "properties": {
+          "candidates": {
+            "title": "候选列表",
+            "description": "优先按适用条件和模型专长匹配，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。在「全部 Agent」设置中仅允许为外部执行器锁定模型与强度。",
+            "items": {
+              "suggestions": {
+                "title": "选择推荐顾问模型组合",
+                "description": "优先推荐高判断力与深度审辩模型组合，或留空交由调度期自省。"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

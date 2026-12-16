@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "plugin": {
+    "displayName": "AW Development Toolkit",
+    "shortDescription": "Static AW materialization guardrails and manual development entry for all Agents",
+    "description": "Static AW development toolkit for all Agents: provides materialization guardrails for non-standard AW Skills (aw-materialize) and a manual development and release entry aligned with aw dev guide (develop-aw)."
+  }
+}

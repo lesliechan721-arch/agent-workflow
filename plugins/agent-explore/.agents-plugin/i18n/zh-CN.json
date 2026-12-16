@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "plugin": {
+    "displayName": "Agent Explore",
+    "shortDescription": "跨 Agent、全领域的大范围只读事实调查与上下文隔离卸载",
+    "description": "面向任意工作的大范围只读事实调查：在首轮与任务中途自发将高噪声查证卸载给隔离探索子代理，按速度与成本动态选型并交付带出处、分证据层级与覆盖边界的事实底稿。"
+  },
+  "config": {
+    "groups": {
+      "explore-facts": {
+        "title": "explore-facts"
+      }
+    },
+    "fields": {
+      "explorePool": {
+        "title": "探索候选池",
+        "description": "可选。留空沿用 agent-subagent 基座策略与自省选型（目标档位为 fast，按检索复杂度自适应推理强度）；配置后须明确边界（推荐仅限池内 / 优先池内）并填入至少 1 条候选。",
+        "properties": {
+          "candidates": {
+            "title": "候选列表",
+            "description": "优先按适用条件和模型专长匹配，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。在「全部 Agent」设置中仅允许为外部执行器锁定模型与强度。",
+            "items": {
+              "suggestions": {
+                "title": "选择推荐探索模型组合",
+                "description": "优先推荐低成本、低延迟的探索模型组合，或留空交由调度期自省。"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
