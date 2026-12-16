@@ -20,7 +20,11 @@ export function diagnostic(severity, code, targetPath, message, action, line) {
 }
 
 export class ToolError extends Error {
-  constructor(code, message) { super(message); this.code = code; }
+  constructor(code, message, action) {
+    super(message);
+    this.code = code;
+    if (action) this.action = action;
+  }
 }
 
 export async function assertPathChain(target, { missingLeaf = false } = {}) {
@@ -175,30 +179,57 @@ export async function readText(state, relative) {
   finally { await handle?.close(); }
 }
 
+function displayArg(value) {
+  return String(value).replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').slice(0, 64);
+}
+
 export function parseArgs(argv, { values = [], flags = [] } = {}) {
   if (argv.length === 1 && argv[0] === '--help') return { help: true };
   const parsed = { format: 'text' };
   const seen = new Set();
   const valued = new Set(['format', ...values]);
+  const allowedOptions = [
+    '--format <text|json>',
+    ...values.map(name => `--${name} <value>`),
+    ...flags.map(name => `--${name}`),
+    '--help',
+  ].join('、');
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg.startsWith('-')) {
       const key = arg.slice(2);
-      if (!arg.startsWith('--') || (!valued.has(key) && !flags.includes(key)) || seen.has(key))
-        throw new ToolError('invalid-arguments', '参数未知或重复。');
+      const shown = displayArg(arg);
+      if (arg.startsWith('--') && seen.has(key)) {
+        throw new ToolError('invalid-arguments', `参数重复：${shown}。`, `移除重复的 ${shown}；可用选项：${allowedOptions}。`);
+      }
+      if (!arg.startsWith('--') || (!valued.has(key) && !flags.includes(key))) {
+        const action = arg === '--json'
+          ? `请改用 --format json（可用选项：${allowedOptions}）。`
+          : `核对参数或运行 --help（可用选项：${allowedOptions}）。`;
+        throw new ToolError('invalid-arguments', `未知参数：${shown}。`, action);
+      }
       seen.add(key);
       if (flags.includes(key)) parsed[key] = true;
       else {
         const value = argv[++index];
-        if (value === undefined || value.startsWith('--')) throw new ToolError('invalid-arguments', '参数缺少值。');
+        if (value === undefined || value.startsWith('--')) {
+          throw new ToolError('invalid-arguments', `参数缺少值：${shown}。`, `为 ${shown} 提供参数值（可用选项：${allowedOptions}）。`);
+        }
         parsed[key] = value;
       }
     } else {
-      if (parsed.target !== undefined) throw new ToolError('invalid-arguments', '只接受一个位置参数。');
+      if (parsed.target !== undefined) {
+        throw new ToolError('invalid-arguments', `只接受一个位置参数，多余参数：${displayArg(arg)}。`, '仅传入一个目标路径，或运行 --help 查看用法。');
+      }
       parsed.target = arg;
     }
   }
-  if (!parsed.target || !['text', 'json'].includes(parsed.format)) throw new ToolError('invalid-arguments', '需要目标路径，format 必须是 text 或 json。');
+  if (!parsed.target) {
+    throw new ToolError('invalid-arguments', '缺少目标路径。', '传入目标目录路径，或运行 --help 查看用法。');
+  }
+  if (!['text', 'json'].includes(parsed.format)) {
+    throw new ToolError('invalid-arguments', `无效的 --format 值：${displayArg(parsed.format)}。`, '使用 --format text 或 --format json。');
+  }
   return parsed;
 }
 

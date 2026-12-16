@@ -143,11 +143,13 @@ test('observes explicit candidate fields and registered executor directory in th
   const f = await fixture({ mode: 'workspace' });
   const sourceRoot = pluginContext?.sourceRoot ?? fileURLToPath(new URL('../../../', import.meta.url));
   try {
-    const commands = [
-      { key: 'fixture-external', ...pluginBinding },
-      { key: 'another-backend', adapter: 'acp', acpPreset: 'agy', routingScope: 'explicit-only' },
-      { key: 'pi-backend', adapter: 'pi' },
-    ];
+    const manifest = JSON.parse(await readFile(path.join(sourceRoot, '.agents-plugin', 'plugin.json'), 'utf8'));
+    const declaredAdapters = Object.keys(manifest.config.fields.subagentCommands.items.variants.cases);
+    const commands = declaredAdapters.map((adapter) => {
+      if (adapter === 'plugin') return { key: 'fixture-external', ...pluginBinding };
+      if (adapter === 'acp') return { key: 'another-backend', adapter: 'acp', acpPreset: 'agy', routingScope: 'explicit-only' };
+      return { key: `${adapter}-backend`, adapter };
+    });
     const defaults = [
       { executor: 'native', model: 'only-model' },
       { executor: 'fixture-external', minEffort: 'medium', maxEffort: 'high', useWhen: 'locks | retries' },
@@ -176,7 +178,7 @@ test('observes explicit candidate fields and registered executor directory in th
       await writeFile(path.join(f.skill, 'references', 'external-execution.md'), execution);
       const view = await observeGuideProjection(f.workspace);
       assert.equal(view.selector, 'fixture/agent-subagent');
-      assert.deepEqual([...view.modes], [['fixture-external', 'workspace'], ['another-backend', 'workspace'], ['pi-backend', 'workspace']]);
+      assert.deepEqual([...view.modes], commands.map(({ key }) => [key, 'workspace']));
       const pool = (await observeInstalledProfiles(f.workspace)).defaultPool;
       assert.deepEqual(pool, {
         scope: 'prefer',

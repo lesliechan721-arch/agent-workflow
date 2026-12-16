@@ -90,7 +90,7 @@ export async function main(argv = process.argv.slice(2)) {
     process.exitCode = report.ok ? 0 : report.diagnostics.some(item => ['invalid-name', 'invalid-description', 'name-directory-mismatch'].includes(item.code)) ? 2 : 1;
   } catch (error) {
     report = { version: 1, command: 'init-skill', ok: false, state: 'not-created', target: null, dryRun: false, files: [], created: [],
-      diagnostics: [diagnostic('error', error.code ?? 'io-error', '.', error.code ? error.message : '工具无法完成创建。', '核对参数和路径。')] };
+      diagnostics: [diagnostic('error', error.code ?? 'io-error', '.', error.code ? error.message : '工具无法完成创建。', error.action ?? '核对参数和路径。')] };
     process.exitCode = 2;
   }
   printReport(report, format);

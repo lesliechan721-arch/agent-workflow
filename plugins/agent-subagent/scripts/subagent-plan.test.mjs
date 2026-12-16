@@ -7,12 +7,23 @@ import { adapterDescriptor, pluginBinding, contractId, revision } from './fixtur
 import { guideRuntimeScripts, readBuiltCommandAsset } from './fixtures/guide-runtime-resources.mjs';
 
 import { prepareRun, prepareResume, prepareRecover, executionConfiguration, validateCommandHost } from '../commands/scripts/runtime/runner.mjs';
-import { validateBackendOptions } from '../commands/scripts/runtime/contracts.mjs';
-import { selectExecution } from '../commands/scripts/runtime/plan.mjs';
+import { BUILTIN_EXECUTION_ADAPTERS, validateBackendOptions } from '../commands/scripts/runtime/contracts.mjs';
+import { ADAPTERS, selectExecution } from '../commands/scripts/runtime/plan.mjs';
 import { executeCommand, parseCommand } from '../commands/scripts/subagent.mjs';
 
 const resourceRoot = path.dirname(guideRuntimeScripts(import.meta.url));
 const defaultInstructions = await readBuiltCommandAsset(import.meta.url, 'task-instructions.md');
+const manifest = JSON.parse(await fs.readFile(new URL('../.agents-plugin/plugin.json', import.meta.url), 'utf8'));
+const subagentCommandItem = manifest.config.fields.subagentCommands.items;
+const adapterCases = subagentCommandItem.variants.cases;
+const declaredAdapters = Object.keys(adapterCases);
+const declaredBuiltinAdapters = declaredAdapters.filter((adapter) => adapter !== 'plugin');
+
+function sampleExecutor(adapter) {
+  if (adapter === 'plugin') return pluginBinding;
+  if (adapter === 'acp') return { adapter: 'acp', acpPreset: 'agy' };
+  return { adapter };
+}
 
 function select(command, request = {}, env = {}) {
   return selectExecution({
@@ -89,11 +100,26 @@ test('resume preparation preserves frozen choices and uses only the new message'
   }), { code: 'resumeExecutionChanged' });
 });
 
+// Test Value Gate: plugin.json is the single schema source of truth for adapter
+// variants; built-in registries and bundled entrypoints must stay in lockstep.
+test('declared plugin.json adapters match built-in runtime registries and bundled entrypoints', async () => {
+  const presetAdapters = subagentCommandItem.properties.adapter.choices.presets.map((entry) => entry.value);
+  assert.deepEqual([...presetAdapters].sort(), [...declaredAdapters].sort());
+  assert.deepEqual([...declaredBuiltinAdapters].sort(), [...BUILTIN_EXECUTION_ADAPTERS].sort());
+  assert.deepEqual(Object.keys(ADAPTERS).sort(), [...BUILTIN_EXECUTION_ADAPTERS].sort());
+  for (const adapter of declaredBuiltinAdapters) {
+    const plan = select(sampleExecutor(adapter));
+    assert.equal(plan.command, process.execPath);
+    assert.equal(plan.entrypoint, path.join(resourceRoot, 'scripts', 'adapters', ADAPTERS[adapter].entrypoint));
+    await fs.access(plan.entrypoint);
+  }
+});
+
 // Test Value Gate: every supported branch has a fixed installed entrypoint or
 // a managed plugin binding; Codex-only options cannot leak to another backend.
 test('plans all adapters with independent communication and resume choices', () => {
-  for (const adapter of ['codex', 'claude-code', 'acp', 'plugin']) {
-    const command = adapter === 'plugin' ? pluginBinding : { adapter, ...(adapter === 'acp' && { acpPreset: 'agy' }) };
+  for (const adapter of declaredAdapters) {
+    const command = sampleExecutor(adapter);
     for (const communication of [undefined, false, true]) {
       for (const resume of [undefined, false, true]) {
         const plan = select({ ...command, ...(communication === undefined ? {} : { communication }), ...(resume === undefined ? {} : { resume }) });
@@ -101,8 +127,8 @@ test('plans all adapters with independent communication and resume choices', () 
         assert.equal(plan.resume, resume ?? true);
         assert.deepEqual(plan.installedIdentity, { pluginName: 'agent-subagent' });
         assert.equal(Object.hasOwn(plan, 'codex'), adapter === 'codex');
-        if (adapter === 'acp') assert.equal(plan.entrypoint,
-          path.join(resourceRoot, 'scripts/adapters/acp-v8.mjs'));
+        if (adapter !== 'plugin') assert.equal(plan.entrypoint,
+          path.join(resourceRoot, 'scripts', 'adapters', ADAPTERS[adapter].entrypoint));
       }
     }
   }
@@ -111,10 +137,7 @@ test('plans all adapters with independent communication and resume choices', () 
 // An explicit start may use either routing scope; invalid values must fail
 // before any launch, including on the managed adapter's narrower field list.
 test('accepts explicit-only executors without changing their execution selection', () => {
-  for (const command of [
-    { adapter: 'codex' }, { adapter: 'claude-code' }, { adapter: 'acp', acpPreset: 'agy' },
-    pluginBinding,
-  ]) {
+  for (const command of declaredAdapters.map(sampleExecutor)) {
     for (const routingScope of ['auto', 'explicit-only']) {
       const plan = select({ ...command, routingScope }, { model: 'manual' });
       assert.deepEqual(plan.execution, { executor: 'selected', model: 'manual' });
@@ -186,11 +209,17 @@ test('Pi selects the built-in adapter and only accepts shared executor fields', 
 });
 
 // Test Value Gate: installed permissions must survive into the execution plan,
-// independent of communication, without adding controls to unrelated adapters.
+// independent of communication, without adding controls to adapters that omit permissionMode.
 test('normalizes permission modes for every adapter', () => {
-  for (const base of [{ adapter: 'codex' }, { adapter: 'claude-code' }, { adapter: 'acp', acpPreset: 'agy' }, pluginBinding]) {
+  for (const adapter of declaredAdapters) {
+    const base = sampleExecutor(adapter);
     assert.equal(select(base).permissionMode, 'default');
+    const supportsPermissionMode = Object.hasOwn(adapterCases[adapter]?.properties ?? {}, 'permissionMode');
     for (const permissionMode of ['default', 'auto', 'full-access']) {
+      if (!supportsPermissionMode) {
+        assert.throws(() => select({ ...base, permissionMode }), { code: 'executorInvalid' });
+        continue;
+      }
       for (const communication of [false, true]) {
         const plan = select({ ...base, permissionMode, communication });
         assert.equal(plan.permissionMode, permissionMode);
@@ -341,7 +370,7 @@ test('run checks resolved static effort capabilities without restricting dynamic
   const models = [{ id: 'model-*', efforts: [] }, { id: 'model-a', efforts: ['low', 'medium'] }];
   const acp = { adapter: 'acp', acpPreset: 'agy' };
   const unsupported = { code: 'reasoningEffortUnsupported' };
-  for (const command of [{ adapter: 'codex' }, { adapter: 'claude-code' }, pluginBinding, acp]) {
+  for (const command of declaredAdapters.map(sampleExecutor)) {
     const merge = { ...command, models, modelsPolicy: 'merge' };
     assert.deepEqual(select(merge, request).execution, { executor: 'selected', ...request });
     assert.throws(() => select(merge, { ...request, model: 'model-b' }), { ...unsupported, message: /no independent|does not support/i });

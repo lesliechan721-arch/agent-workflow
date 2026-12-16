@@ -113,7 +113,7 @@ export async function main(argv = process.argv.slice(2)) {
     process.exitCode = report.ok ? 0 : 1;
   } catch (error) {
     report = baseReport(null);
-    report.diagnostics.push(diagnostic('error', error.code ?? 'io-error', '.', error.code ? error.message : '工具无法完成检查。', '核对参数和根路径。'));
+    report.diagnostics.push(diagnostic('error', error.code ?? 'io-error', '.', error.code ? error.message : '工具无法完成检查。', error.action ?? '核对参数和根路径。'));
     process.exitCode = 2;
   }
   printReport(report, format);

@@ -358,6 +358,30 @@ test('checker help needs no target; parameter/root failures exit 2', async () =>
   }
 });
 
+test('checker and init report offending option names and actionable --format json hint on invalid arguments', async t => {
+  const parent = await fixture(t);
+  const target = path.join(parent, 'sample-skill');
+  const jsonFlag = await run(check, [target, '--json']);
+  assert.equal(jsonFlag.code, 2);
+  assert.equal(jsonFlag.stderr, '');
+  assert.match(jsonFlag.stdout, /--json/);
+  assert.match(jsonFlag.stdout, /--format json/);
+
+  const unknownCheck = await jsonRun(check, target, '--bogus');
+  assert.equal(unknownCheck.code, 2);
+  const checkDiag = unknownCheck.report.diagnostics.find(item => item.code === 'invalid-arguments');
+  assert.ok(checkDiag);
+  assert.match(checkDiag.message, /--bogus/);
+  assert.match(checkDiag.action, /--format <text\|json>/);
+
+  const dupInit = await jsonRun(init, target, '--description', 'Read.', '--description', 'Again.');
+  assert.equal(dupInit.code, 2);
+  const initDiag = dupInit.report.diagnostics.find(item => item.code === 'invalid-arguments');
+  assert.ok(initDiag);
+  assert.match(initDiag.message, /--description/);
+  assert.match(initDiag.action, /--description/);
+});
+
 test('independent build delivers two runnable script copies and one complete notice', async t => {
   const parent = await fixture(t);
   const output = path.join(parent, 'export');
