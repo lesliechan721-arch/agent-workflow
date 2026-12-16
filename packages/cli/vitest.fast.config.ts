@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 
 import { defineConfig } from 'vitest/config';
 
+import { runtimeServer } from './vitest.config.js';
+
 export default defineConfig({
   resolve: {
     alias: [
@@ -26,6 +28,7 @@ export default defineConfig({
     ],
   },
   test: {
+    server: runtimeServer,
     environment: 'node',
     include: [
       'tests/unit/command-options.test.ts',

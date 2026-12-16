@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { embedProcessRuntime } from '../scripts/embed.mjs';
 
@@ -66,4 +66,22 @@ test('rejects a linked ancestor before replacing stale output', async (t) => {
   const root = path.join(alias, 'nested');
   await assert.rejects(embedProcessRuntime(root), /processEmbedSymlinkUnsupported/);
   assert.deepEqual(await fs.readdir(root), []);
+});
+
+// Test Value Gate: Vitest source tests load @lesliechan721/aw-process-runtime directly
+// from packages/process-runtime instead of an embedded dist copy, so both Windows Job
+// helper packages must be resolvable from this package's own dependency context.
+test('resolves workspace Windows Job helper packages from process-runtime source context', async () => {
+  const packagesRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+  for (const arch of ['x64', 'arm64']) {
+    const resolved = fileURLToPath(
+      import.meta.resolve(`@lesliechan721/aw-windows-job-win32-${arch}/aw-windows-job.exe`),
+    );
+    const packageRoot = path.dirname(path.dirname(resolved));
+    assert.equal(
+      await fs.realpath(packageRoot),
+      await fs.realpath(path.join(packagesRoot, `aw-windows-job-win32-${arch}`)),
+    );
+    assert.equal(path.relative(packageRoot, resolved), path.join('dist', 'aw-windows-job.exe'));
+  }
 });

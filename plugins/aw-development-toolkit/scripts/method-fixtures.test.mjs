@@ -24,7 +24,7 @@ const allMethodCases = [...devCases, ...materializeCases];
 function fixture(t, selected) {
   const root = mkdtempSync(path.join(realpathSync(tmpdir()), 'aw-method-fixture-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const [relative, content] of Object.entries(selected.input.workspaceFiles)) {
+  for (const [relative, content] of Object.entries(selected.workspace.files)) {
     const target = path.join(root, relative);
     mkdirSync(path.dirname(target), { recursive: true });
     writeFileSync(target, content);

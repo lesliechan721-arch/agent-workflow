@@ -34,7 +34,7 @@ export async function prepareWindowsJobSourceTestEnvironment(options = {}) {
     await writeFile(expectedExecutable, bytes, { mode: 0o755 });
 
     // Check each consumer's own dependency context before handing off the helper.
-    for (const consumer of ['cli', 'agent-skill-eval']) {
+    for (const consumer of ['cli', 'agent-skill-eval', 'process-runtime']) {
       const requireFrom = createRequire(path.join(repoRoot, 'packages', consumer, 'package.json'));
       const executable = requireFrom.resolve(`@lesliechan721/${packageName}/aw-windows-job.exe`);
       if (await realpath(executable) !== await realpath(expectedExecutable)

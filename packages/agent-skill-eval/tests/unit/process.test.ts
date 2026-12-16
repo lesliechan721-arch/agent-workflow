@@ -4,6 +4,9 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
+import { execute } from '../../src/drivers/process.js';
+import { materialize } from '../../src/materialize/index.js';
+import type { Plan } from '../../src/plan/index.js';
 
 it.skipIf(process.platform === 'win32').each(['SIGINT', 'SIGTERM', 'timeout'] as const)(
   'terminates an ACP process and its descendant on %s and freezes cleanup evidence',
@@ -67,6 +70,172 @@ it.skipIf(process.platform === 'win32').each(['SIGINT', 'SIGTERM', 'timeout'] as
     } finally {
       if (runner.exitCode === null && !runner.signalCode) runner.kill('SIGTERM');
       await exit;
+      await fs.rm(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'materializes aw-plugins when aw spawns a detached clean-env plugin script child',
+  async () => {
+    const cwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'eval-materialize-detached-')));
+    const fakeAw = path.join(cwd, 'fake-aw.mjs');
+    const digest = 'sha256:' + 'a'.repeat(64);
+    await fs.writeFile(
+      fakeAw,
+      [
+        "import { spawn } from 'node:child_process';",
+        "import { once } from 'node:events';",
+        "import fs from 'node:fs/promises';",
+        "import path from 'node:path';",
+        "const out = process.argv[process.argv.indexOf('--out') + 1];",
+        '// Mirror aw plugin-scripts.ts: detached child with a clean isolated env omitting outer markers.',
+        "const child = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 450)'], {",
+        '  detached: true,',
+        '  env: { PATH: process.env.PATH },',
+        "  stdio: 'ignore',",
+        '});',
+        "await once(child, 'exit');",
+        "await fs.mkdir(path.join(out, 'workspace/.agents/skills/demo'), { recursive: true });",
+        "await fs.writeFile(path.join(out, 'workspace/.agents/skills/demo/SKILL.md'), '# Demo\\n');",
+        'process.stdout.write(JSON.stringify({',
+        '  schemaVersion: 2,',
+        "  command: 'dev.eval.materialize',",
+        "  status: 'success',",
+        '  data: {',
+        "    dataSchemaVersion: 'aw.eval-materialize.v1',",
+        "    platform: 'generic',",
+        "    scope: 'project',",
+        "    runtimeMode: 'static',",
+        `    materializationDigest: ${JSON.stringify(digest)},`,
+        "    workspaceTemplateDir: path.join(out, 'workspace'),",
+        `    resolvedPlugins: [{ pluginName: 'demo', version: '1.0.0', sourceDigest: ${JSON.stringify(digest)}, configDigest: ${JSON.stringify(digest)} }],`,
+        `    materializedSkills: [{ skillName: 'demo', pluginName: 'demo', relativePath: '.agents/skills/demo', digest: ${JSON.stringify(digest)} }],`,
+        '    ablatedSkills: [],',
+        '  },',
+        '  diagnostics: [],',
+        '  nextActions: [],',
+        '}));',
+      ].join('\n'),
+    );
+    const previousAwBin = process.env.AW_BIN;
+    process.env.AW_BIN = fakeAw;
+    const plan: Plan = {
+      schemaVersion: 'aw.eval-plan.v1',
+      suite: 'suite.json',
+      trials: 1,
+      concurrency: 1,
+      timeoutMs: 15000,
+      variants: [
+        {
+          id: 'with',
+          subject: {
+            kind: 'aw-plugins',
+            plugins: { demo: {} },
+            workspaceRoot: cwd,
+            scope: 'project',
+            runtimeMode: 'static',
+          },
+        },
+      ],
+      targets: [
+        {
+          id: 'fake',
+          materializationPlatform: 'generic',
+          agent: { driver: 'acp', acpPreset: 'custom', acpCommand: [process.execPath, '-e', ''] },
+        },
+      ],
+      cells: [{ id: 'with::fake', variant: 'with', target: 'fake' }],
+    };
+    try {
+      const stage = path.join(cwd, 'stage');
+      const runDir = path.join(cwd, 'run');
+      await fs.mkdir(stage, { recursive: true });
+      await fs.mkdir(runDir, { recursive: true });
+      const subjects = await materialize(stage, runDir, plan);
+      expect(subjects.get('with::fake')).toMatchObject({
+        materializationDigest: digest,
+        skills: ['.agents/skills/demo'],
+        executable: false,
+      });
+    } finally {
+      if (previousAwBin === undefined) delete process.env.AW_BIN;
+      else process.env.AW_BIN = previousAwBin;
+      await fs.rm(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'keeps strict cooperative process-group enforcement by default and still catches leaked detached descendants when allowed',
+  async () => {
+    const cwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'eval-execute-detached-')));
+    const detachedCleanChildScript = [
+      "const { spawn } = require('node:child_process');",
+      "const child = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 450)'], {",
+      '  detached: true,',
+      '  env: { PATH: process.env.PATH },',
+      "  stdio: 'ignore',",
+      '});',
+      "child.once('exit', (code) => { process.stdout.write('ok'); process.exit(code ?? 0); });",
+    ].join('\n');
+    const leakedPidFile = path.join(cwd, 'leaked.pid');
+    const leakedChildCode = `require('node:fs').writeFileSync(${JSON.stringify(leakedPidFile)}, String(process.pid)); setTimeout(() => process.exit(0), 10000);`;
+    const leakedChildScript = [
+      "const { spawn } = require('node:child_process');",
+      "const fs = require('node:fs');",
+      `const pidFile = ${JSON.stringify(leakedPidFile)};`,
+      `const child = spawn(process.execPath, ['-e', ${JSON.stringify(leakedChildCode)}], {`,
+      '  detached: true,',
+      "  stdio: 'ignore',",
+      '});',
+      'child.unref();',
+      'const poll = setInterval(() => {',
+      '  if (fs.existsSync(pidFile)) { clearInterval(poll); process.exit(0); }',
+      '}, 20);',
+    ].join('\n');
+    let leakedPid = 0;
+    try {
+      // Default execute() keeps verified-observed cooperative process-group enforcement.
+      await expect(
+        execute([process.execPath, '-e', detachedCleanChildScript], { cwd, env: { PATH: process.env.PATH } }, 15000),
+      ).rejects.toMatchObject({
+        name: 'ProviderProcessCleanupError',
+        message: expect.stringMatching(/left its initial process group|lost its process marker/u),
+      });
+
+      // allowDetachedChildren scrubs its observed marker from output.
+      const redacted = await execute(
+        [process.execPath, '-e', 'process.stdout.write(process.env.AW_AGENT_SKILL_EVAL_OBSERVED_MARKER ?? "missing")'],
+        { cwd, env: { PATH: process.env.PATH } },
+        15000,
+        { allowDetachedChildren: true },
+      );
+      expect(redacted.stdout).toBe('[REDACTED]');
+
+      // allowDetachedChildren still rejects and kills a detached descendant that survives parent exit.
+      await expect(
+        execute(
+          [process.execPath, '-e', leakedChildScript],
+          { cwd, env: { PATH: process.env.PATH } },
+          15000,
+          { allowDetachedChildren: true },
+        ),
+      ).rejects.toMatchObject({
+        name: 'ProviderProcessCleanupError',
+        message: expect.stringContaining('descendants must exit before completion'),
+      });
+      leakedPid = Number(await fs.readFile(leakedPidFile, 'utf8'));
+      expect(leakedPid).toBeGreaterThan(0);
+      expect(() => process.kill(leakedPid, 0)).toThrowError(expect.objectContaining({ code: 'ESRCH' }));
+    } finally {
+      if (leakedPid > 0) {
+        try {
+          process.kill(leakedPid, 'SIGKILL');
+        } catch {
+          // Already terminated by process-runtime cleanup.
+        }
+      }
       await fs.rm(cwd, { recursive: true, force: true });
     }
   },

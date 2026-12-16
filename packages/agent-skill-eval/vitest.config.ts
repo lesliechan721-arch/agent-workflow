@@ -2,6 +2,8 @@ import { vitestWorkerOptions } from '../cli/scripts/test-workers.mjs';
 
 import { defineConfig } from 'vitest/config';
 
+import { runtimeServer } from '../cli/vitest.config.js';
+
 const pureTests = ['tests/unit/pure.test.ts'];
 const processTests = [
   'tests/unit/runtime-contract.test.ts',
@@ -10,6 +12,7 @@ const processTests = [
   'tests/unit/run.test.ts',
 ];
 const common = {
+  server: runtimeServer,
   environment: 'node' as const,
   testTimeout: 60_000,
   hookTimeout: 15_000,

@@ -137,7 +137,7 @@ test('requires both Windows qualification reports bound to this candidate', asyn
 })
 
 async function linkConsumers(repoRoot) {
-  for (const directory of ['cli', 'agent-skill-eval']) {
+  for (const directory of ['cli', 'agent-skill-eval', 'process-runtime']) {
     const root = path.join(repoRoot, 'packages', directory)
     await mkdir(path.join(root, 'node_modules/@lesliechan721'), { recursive: true })
     for (const arch of ['x64', 'arm64']) {
@@ -153,7 +153,7 @@ async function linkConsumers(repoRoot) {
 // Test Value Gate: source Windows integration uses each CLI's real dependency
 // context. An environment-only helper must not hide an empty workspace package.
 // Synthetic bytes prove this preparation wiring, not native Windows behavior.
-for (const consumer of ['cli', 'agent-skill-eval']) test(`prepares and checks the current architecture optional dependency for ${consumer}`, async (t) => {
+for (const consumer of ['cli', 'agent-skill-eval', 'process-runtime']) test(`prepares and checks the current architecture optional dependency for ${consumer}`, async (t) => {
   const { packWindowsJobCandidate } = await import('./pack.mjs')
   const { prepareWindowsJobSourceTestEnvironment } = await import('./test-environment.mjs')
   const options = await fixture(t)

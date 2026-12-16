@@ -92,9 +92,9 @@ aw dev plugin capabilities --surface native-tools --json
 
 ## 4. 包解析与恢复
 
-- **依赖解析**：Eval 的 `prepareWindowsJobHelper(options = {})` 和 `resolveWindowsJobHelperPath(options = {})` 从 Eval 包自身的依赖上下文，通过 `import.meta.resolve` 解析适用平台包；CLI 复用该能力。不假定依赖位于顶层 `node_modules`，也不读取 `NODE_PATH`。
+- **依赖解析**：私有包 `@lesliechan721/aw-process-runtime` 提供的 `prepareWindowsJobHelper(options = {})` 和 `resolveWindowsJobHelperPath(options = {})` 在构建期分别嵌入 CLI（`@lesliechan721/aw`）与 Eval（`@lesliechan721/agent-skill-eval`）的 `dist/process-runtime/`，各自从自身包的依赖上下文通过 Node 原生 ESM `import.meta.resolve` 解析适用平台包；CLI 与 Eval 互不依赖。不假定依赖位于顶层 `node_modules`，也不读取 `NODE_PATH`。
 - **可选依赖（optionalDependencies）**：
-  - Eval 精确引用与自身同版本的两个 Windows 平台包：`@lesliechan721/aw-windows-job-win32-x64` 与 `@lesliechan721/aw-windows-job-win32-arm64`。
+  - CLI（`@lesliechan721/aw`）与 Eval（`@lesliechan721/agent-skill-eval`）各自在 `optionalDependencies` 中精确引用与自身同版本的两个 Windows 平台包：`@lesliechan721/aw-windows-job-win32-x64` 与 `@lesliechan721/aw-windows-job-win32-arm64`（monorepo 源码测试期间 `packages/process-runtime` 通过 workspace `optionalDependencies` 提供同等解析上下文）。
   - macOS/Linux 环境不安装 Windows 包。通用 npm 包、Skill 和 Catalog 源码不包含 EXE。正常安装不编译 Go，也不通过 postinstall 下载或复制 EXE。
 - **故障恢复诊断**：
   Windows 的 optional dependency 缺失时，主包安装可能仍成功。只有需要 helper 的操作才报告 `nativePackageUnavailable`，并在启动消费者前停止；恢复方式是重新安装当前 CLI 或 Eval，并确保包含 optional dependencies。不支持的平台或架构报告 `nativePlatformUnsupported`。

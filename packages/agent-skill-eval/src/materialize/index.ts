@@ -128,6 +128,7 @@ async function invokeAw(spec: Plugins, platform: Platform, out: string, runDir: 
       ],
       { cwd: temp.cwd, env: temp.env, signal },
       120000,
+      { allowDetachedChildren: true },
     );
     const data = parseMaterialization(JSON.parse(result.stdout), result.exitCode!, platform, spec);
     ensure(data.workspaceTemplateDir === (await safePath(out, 'workspace')), 'workspace template root');

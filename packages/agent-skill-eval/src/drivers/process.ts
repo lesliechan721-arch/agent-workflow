@@ -8,24 +8,105 @@ import {
   prepareWindowsJobHelper,
   runProviderProcess,
   terminateProcessTree,
+  type ProcessTreeObservation,
 } from '@lesliechan721/aw-process-runtime';
 import { EvalError, ensure } from '../common.js';
 import type { EvalSession, EvalSessionRequest } from '../types.js';
 
 type Context = Pick<EvalSessionRequest, 'cwd' | 'env' | 'signal'>;
 export type Closure = Awaited<ReturnType<EvalSession['close']>>;
+const OBSERVED_PROCESS_MARKER_ENV = 'AW_AGENT_SKILL_EVAL_OBSERVED_MARKER';
 
-export async function execute(command: readonly string[], ctx: Context, timeoutMs = 30000) {
+export interface ExecuteOptions {
+  /**
+   * Observe the process tree without cooperative process-group or periodic
+   * marker enforcement. Use only for trusted CLIs such as `aw` that
+   * intentionally spawn and clean up their own isolated, detached child
+   * process groups.
+   */
+  allowDetachedChildren?: boolean;
+}
+
+export async function execute(
+  command: readonly string[],
+  ctx: Context,
+  timeoutMs = 30000,
+  options: ExecuteOptions = {},
+) {
   const windowsJobHelperPath = process.platform === 'win32' ? await prepareWindowsJobHelper() : undefined;
-  const result = await runProviderProcess(
-    { executable: command[0], args: command.slice(1), ...ctx, timeoutMs, maxBufferBytes: 16 * 1024 * 1024 },
-    {},
-    { containment: 'verified-observed', processTree: { windowsJobHelperPath } },
-  );
-  if (result.exitCode === null || result.terminationReason !== 'complete') {
-    throw new EvalError('commandFailed', result.terminationReason ?? 'Failed to start command');
+  if (!options.allowDetachedChildren) {
+    const result = await runProviderProcess(
+      { executable: command[0], args: command.slice(1), ...ctx, timeoutMs, maxBufferBytes: 16 * 1024 * 1024 },
+      {},
+      { containment: 'verified-observed', processTree: { windowsJobHelperPath } },
+    );
+    if (result.exitCode === null || result.terminationReason !== 'complete') {
+      throw new EvalError('commandFailed', result.terminationReason ?? 'Failed to start command');
+    }
+    return result;
   }
-  return result;
+
+  const marker = randomUUID();
+  const processTree = {
+    windowsJobHelperPath,
+    markerEnvironmentVariable: OBSERVED_PROCESS_MARKER_ENV,
+  };
+  let observation: ProcessTreeObservation | undefined;
+  const scrub = (value: string) => value.replaceAll(marker, '[REDACTED]');
+  try {
+    const result = await runProviderProcess(
+      {
+        executable: command[0],
+        args: command.slice(1),
+        ...ctx,
+        env: { ...ctx.env, [OBSERVED_PROCESS_MARKER_ENV]: marker },
+        timeoutMs,
+        maxBufferBytes: 16 * 1024 * 1024,
+      },
+      {
+        onSpawn({ pid }) {
+          if (process.platform !== 'win32' && !observation) {
+            observation = observeProcessTree(pid, marker, processTree);
+          }
+        },
+        async terminateProcessTree({ pid }, reason) {
+          const activeObservation =
+            observation ?? observeProcessTree(pid, marker, { ...processTree, deferInitialLookup: true });
+          observation = activeObservation;
+          await terminateProcessTree(pid, () => {}, processTree, {
+            observation: activeObservation,
+            requireConfirmedCleanup: true,
+            requireDescendantsExitedBeforeCompletion: reason === 'complete',
+          });
+          return { confirmed: true as const };
+        },
+      },
+      { containment: 'observed', processTree },
+    );
+    if (result.exitCode === null || result.terminationReason !== 'complete') {
+      throw new EvalError('commandFailed', result.terminationReason ?? 'Failed to start command');
+    }
+    return {
+      ...result,
+      stdout: scrub(result.stdout),
+      stderr: scrub(result.stderr),
+    };
+  } catch (error) {
+    if (error instanceof Error) {
+      if (error.message.includes(marker)) error.message = scrub(error.message);
+      if (error.cause instanceof Error && error.cause.message.includes(marker)) {
+        error.cause.message = scrub(error.cause.message);
+      }
+      const result = (error as { result?: { stdout?: string; stderr?: string } }).result;
+      if (result) {
+        if (typeof result.stdout === 'string' && result.stdout.includes(marker)) result.stdout = scrub(result.stdout);
+        if (typeof result.stderr === 'string' && result.stderr.includes(marker)) result.stderr = scrub(result.stderr);
+      }
+    }
+    throw error;
+  } finally {
+    observation?.dispose();
+  }
 }
 
 function jsonLines(stream: Readable) {
