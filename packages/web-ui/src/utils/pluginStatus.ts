@@ -1,0 +1,207 @@
+import type {
+  CommandPluginStatusEntry,
+  PlatformTarget,
+  PluginCatalogItem,
+  PluginStatusData,
+  RootSummaryState,
+  RootTargetStatus,
+} from '../types.ts';
+
+export type PluginScene = 'all' | 'daily' | 'multi' | 'content' | 'tools';
+
+export type PluginVisualState =
+  | 'not-installed'
+  | 'healthy'
+  | 'update-available'
+  | 'attention';
+
+export interface PluginSummaryView {
+  item: PluginCatalogItem;
+  displayName: string;
+  shortDescription: string;
+  kind: 'host' | 'command';
+  scene: Exclude<PluginScene, 'all'>;
+  installedInUser: boolean;
+  installedInProject: boolean;
+  installedInActiveScope: boolean;
+  installedAny: boolean;
+  visualState: PluginVisualState;
+  worstSummary: RootSummaryState | null;
+  targetResults: RootTargetStatus[];
+  retryableTargets: PlatformTarget[];
+  commandEntry: CommandPluginStatusEntry | null;
+}
+
+export function getPluginDisplayName(item: PluginCatalogItem): string {
+  return item.displayName || item.interface?.displayName || item.name;
+}
+
+export function getPluginShortDescription(item: PluginCatalogItem): string {
+  return item.shortDescription || item.interface?.shortDescription || item.description || '';
+}
+
+export function classifyPluginScene(item: PluginCatalogItem): Exclude<PluginScene, 'all'> {
+  if (item.kind === 'command') return 'tools';
+  const hay = `${item.name} ${item.category ?? ''} ${(item.tags ?? []).join(' ')}`.toLowerCase();
+  if (
+    hay.includes('subagent')
+    || hay.includes('orchestrat')
+    || hay.includes('advisor')
+    || hay.includes('explore')
+    || hay.includes('multi')
+  ) {
+    return 'multi';
+  }
+  if (
+    hay.includes('design')
+    || hay.includes('content')
+    || hay.includes('human')
+    || hay.includes('feedback')
+    || hay.includes('browser')
+    || hay.includes('ui')
+  ) {
+    return 'content';
+  }
+  if (
+    hay.includes('eval')
+    || hay.includes('help')
+    || hay.includes('author')
+    || hay.includes('toolkit') && !hay.includes('git')
+  ) {
+    return 'tools';
+  }
+  return 'daily';
+}
+
+const ATTENTION_SUMMARIES = new Set<RootSummaryState>([
+  'blocked',
+  'damaged',
+  'unconfirmed',
+  'action-required',
+]);
+
+const UPDATE_SUMMARIES = new Set<RootSummaryState>([
+  'update-available',
+  'dependency-update-needed',
+]);
+
+const SUMMARY_PRIORITY: readonly RootSummaryState[] = [
+  'blocked',
+  'damaged',
+  'unconfirmed',
+  'action-required',
+  'not-installed',
+  'update-available',
+  'dependency-update-needed',
+  'ready',
+  'excluded',
+  'unsupported',
+];
+
+export function buildPluginSummaries(
+  items: readonly PluginCatalogItem[],
+  status: PluginStatusData | undefined,
+  activeScope: 'user' | 'project',
+): PluginSummaryView[] {
+  const userRoots = new Set<string>(
+    status?.requirements?.declarations?.find((d) => d.scope === 'user')?.roots ?? [],
+  );
+  const projectRoots = new Set<string>(
+    status?.requirements?.declarations?.find((d) => d.scope === 'project')?.roots ?? [],
+  );
+  const inventoryById = new Map(
+    (status?.inventory ?? []).map((entry) => [entry.pluginId, entry]),
+  );
+  const commandById = new Map(
+    (status?.commandPlugins ?? []).map((entry) => [entry.pluginId, entry]),
+  );
+
+  return items.map((item) => {
+    const kind = item.kind ?? 'host';
+    const commandEntry = commandById.get(item.pluginId) ?? null;
+    const inv = inventoryById.get(item.pluginId) ?? null;
+
+    const installedInUser = userRoots.has(item.pluginId)
+      || Boolean(commandEntry && commandEntry.required);
+    const installedInProject = kind === 'command' ? false : projectRoots.has(item.pluginId);
+    const installedAny = installedInUser || installedInProject;
+    const installedInActiveScope = kind === 'command'
+      ? installedInUser
+      : activeScope === 'project'
+        ? installedInProject || installedInUser
+        : installedInUser;
+
+    const targetResults = inv?.targetResults ?? [];
+    let worstSummary: RootSummaryState | null = null;
+    for (const candidate of SUMMARY_PRIORITY) {
+      if (targetResults.some((t) => t.summary === candidate)) {
+        worstSummary = candidate;
+        break;
+      }
+    }
+
+    const retryableTargets: PlatformTarget[] = [];
+    for (const tr of targetResults) {
+      if (
+        tr.target
+        && (tr.summary === 'damaged' || tr.summary === 'not-installed' || tr.summary === 'action-required')
+      ) {
+        if (!retryableTargets.includes(tr.target)) retryableTargets.push(tr.target);
+      }
+    }
+
+    let visualState: PluginVisualState = 'not-installed';
+    if (installedAny) {
+      if (kind === 'command' && commandEntry) {
+        if (commandEntry.state === 'ready' || commandEntry.state === 'satisfied') {
+          visualState = 'healthy';
+        } else if (commandEntry.state === 'outdated' || commandEntry.state === 'update-available') {
+          visualState = 'update-available';
+        } else {
+          visualState = 'attention';
+        }
+      } else if (worstSummary && ATTENTION_SUMMARIES.has(worstSummary)) {
+        visualState = 'attention';
+      } else if (worstSummary === 'not-installed' && targetResults.length > 0) {
+        visualState = 'attention';
+      } else if (worstSummary && UPDATE_SUMMARIES.has(worstSummary)) {
+        visualState = 'update-available';
+      } else {
+        visualState = 'healthy';
+      }
+    }
+
+    return {
+      item,
+      displayName: getPluginDisplayName(item),
+      shortDescription: getPluginShortDescription(item),
+      kind,
+      scene: classifyPluginScene(item),
+      installedInUser,
+      installedInProject,
+      installedInActiveScope,
+      installedAny,
+      visualState,
+      worstSummary,
+      targetResults,
+      retryableTargets,
+      commandEntry,
+    };
+  });
+}
+
+export function extractRetryableTargetsFromReceipt(
+  nodeResults: ReadonlyArray<{ target: PlatformTarget; execution?: string }> | undefined,
+  remainingTargets: ReadonlyArray<{ target: PlatformTarget }> | undefined,
+): PlatformTarget[] {
+  const result = new Set<PlatformTarget>();
+  for (const node of nodeResults ?? []) {
+    if (node.execution === 'failed' || node.execution === 'partial') {
+      result.add(node.target);
+    }
+  }
+  for (const rem of remainingTargets ?? []) {
+    result.add(rem.target);
+  }
+  return [...result];
+}

@@ -1,0 +1,34 @@
+:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+
+  /* Direction 2 palette: Sage Mist + Forest Teal */
+  --sidebar-bg: #F1F4F2;
+  --canvas: #FCFDFC;
+  --surface: #ECEFEA;
+  --surface-hover: #E3E8E4;
+  --surface-active: #E2E9E5;
+  --item-hover: #F3F6F4;
+  --line: #E3E7E4;
+  --control-border: #7C8781;
+  --ink: #141A17;
+  --muted: #525C57;
+  --accent: #0F6A56;
+  --accent-press: #0B5242;
+  --accent-soft: #E9F3F0;
+  --amber: #A16207;
+  --amber-bg: #FEFCE8;
+  --amber-hover: #FDE68A;
+  --amber-ink: #78350F;
+  --danger: #B91C1C;
+  --danger-press: #991B1B;
+  --danger-soft: #FEF2F2;
+
+  /* Strict 3-tier content type scale */
+  --text-title: 1.5rem;      /* 24px */
+  --text-body: 0.90625rem;   /* 14.5px */
+  --text-meta: 0.78125rem;   /* 12.5px */
+}
