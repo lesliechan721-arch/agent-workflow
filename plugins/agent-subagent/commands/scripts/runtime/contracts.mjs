@@ -3,7 +3,7 @@ import { defaultAcpCommand, isAcpCommand, isAcpInspectMode, isAcpPreset } from '
 
 export const ADAPTER_PROTOCOL_VERSION = 8;
 export const SUBAGENT_ADAPTER_CONTRACT = 'aw.subagent-adapter.v8';
-export const BUILTIN_EXECUTION_ADAPTERS = new Set(['codex', 'claude-code', 'acp']);
+export const BUILTIN_EXECUTION_ADAPTERS = new Set(['codex', 'claude-code', 'acp', 'pi']);
 export const isCommandSubcommand = (value) => typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/u.test(value);
 export const isPluginCommandSelector = (value) => typeof value === 'string' && /^[a-z][a-z0-9-]{0,31}\/[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(value);
 export const isPermissionMode = (value) => ['default', 'auto', 'full-access'].includes(value);
@@ -30,6 +30,7 @@ export const fields = (value, allowed) => object(value) && Object.keys(value).ev
 export const validAdapterOptions = (value) => object(value) && [null, Object.prototype].includes(Object.getPrototypeOf(value))
   && Object.keys(value).length <= 32
   && Object.entries(value).every(([key, value]) => isCommandSubcommand(key) && text(value) && [...value].length <= 4096);
+export const isCodexServiceTier = (value) => text(value) && /^[^\s\x00-\x1f\x7f]+$/u.test(value) && [...value].length <= 128;
 export const identifier = (value) => cleanString(value) && value.isWellFormed() && [...value].length <= 256 && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value);
 export const code = (value) => typeof value === 'string' && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(value);
 export const messageId = (value) => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
@@ -72,7 +73,7 @@ export function validateDelivery(value) {
 export function validateCommunication(value) {
   if (requiredFields(value, ['status']) && ['disabled', 'unsupported'].includes(value.status)) return value;
   if (!requiredFields(value, ['status', 'transport', 'passiveDelivery']) || value.status !== 'enabled'
-      || !['mcp', 'command'].includes(value.transport) || !['in-turn', 'turn-boundary', 'none'].includes(value.passiveDelivery)) {
+      || !['mcp', 'tool', 'command'].includes(value.transport) || !['in-turn', 'turn-boundary', 'none'].includes(value.passiveDelivery)) {
     fail('protocolInvalid', 'The communication descriptor is invalid.');
   }
   return value;
@@ -158,8 +159,9 @@ export function validateBackendOptions(request) {
   if (Object.hasOwn(request, 'options') && !validAdapterOptions(request.options)) {
     fail('protocolInvalid', 'The adapter options are invalid.');
   }
-  if (Object.hasOwn(request, 'codex') && (!requiredFields(request.codex, ['cliSource', 'bypassHookTrust'], ['profile'])
+  if (Object.hasOwn(request, 'codex') && (!requiredFields(request.codex, ['cliSource', 'bypassHookTrust'], ['profile', 'serviceTier'])
       || !['auto', 'cli', 'app'].includes(request.codex.cliSource) || typeof request.codex.bypassHookTrust !== 'boolean'
+      || Object.hasOwn(request.codex, 'serviceTier') && !isCodexServiceTier(request.codex.serviceTier)
       || Object.hasOwn(request.codex, 'profile') && !identifier(request.codex.profile))) fail('protocolInvalid', 'The Codex adapter configuration is invalid.');
   if (Object.hasOwn(request, 'acp') && (!requiredFields(request.acp, ['preset', 'command', 'inspectMode'], ['acpMode'])
       || !isAcpPreset(request.acp.preset) || !isAcpCommand(request.acp.command) || !isAcpInspectMode(request.acp.inspectMode)

@@ -1487,6 +1487,7 @@ async function readCodexProfile(name, environment, diagnostics = [], cwd = proce
 }
 async function readCodexConfiguration(args, {
   profile,
+  serviceTier,
   workspace,
   environment,
   diagnostics = [],
@@ -1495,7 +1496,7 @@ async function readCodexConfiguration(args, {
   model,
   reasoningEffort
 }) {
-  checkCodexArguments({ args, permissionMode, execution: { model, reasoningEffort } });
+  checkCodexArguments({ args, permissionMode, codex: { serviceTier }, execution: { model, reasoningEffort } });
   let raw = /* @__PURE__ */ Object.create(null);
   let ephemeral = false;
   const extras = [];
@@ -1521,6 +1522,7 @@ async function readCodexConfiguration(args, {
         profile = value;
       } else if (option === "--config" || option === "-c") {
         const parsed = parseConfigArgument(value, { diagnostics });
+        if (serviceTier !== void 0 && Object.hasOwn(parsed, "service_tier")) rejectOption(option);
         if (permissionMode !== "default" && (Object.hasOwn(parsed, "approval_policy") || Object.hasOwn(parsed, "approvals_reviewer") || permissionMode === "full-access" && Object.hasOwn(parsed, "sandbox_mode"))) rejectOption(option);
         if (Object.hasOwn(parsed, "model") && model !== void 0 || Object.hasOwn(parsed, "model_reasoning_effort") && reasoningEffort !== void 0) rejectOption(option);
         addRaw(parsed);

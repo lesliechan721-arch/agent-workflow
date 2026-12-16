@@ -326,7 +326,7 @@ export async function safeSpawn(command, args = [], options = {}) {
   // scopes use a job whose native handle is held by a long-lived helper.
   const managedJob = process.platform === 'win32' && options.detached !== true && /^[a-f0-9]{48}$/.test(token ?? '');
   if (managedJob) invocation = await windowsJobLaunch(invocation, options);
-  const { packageName, binName, resourceDirectory, ...spawnOptions } = options;
+  const { packageName, packageNames, binName, resourceDirectory, ...spawnOptions } = options;
   const child = spawn(invocation.command, invocation.args, { ...spawnOptions, ...(invocation.env ? { env: invocation.env } : {}), shell: false, detached: options.detached ?? false, windowsHide: options.windowsHide ?? true });
   const record = { token, identity: null };
   child.identityReady = new Promise((resolve, reject) => {
