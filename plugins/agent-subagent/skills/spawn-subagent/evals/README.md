@@ -22,7 +22,7 @@
   npm_config_store_dir=/absolute/path/to/pnpm-store \
     node plugins/agent-subagent/skills/spawn-subagent/evals/role-boundary-public-contract.mjs --cli packages/cli/dist/index.js
   ```
-- **真实模型评测**：基于 `aw.eval-suite.v1` / `aw.eval-plan.v1` 经 `aw-skill-eval run` / `regrade` / `report` 与 `aw-skill-eval-runner` 工作流编排执行（详见 [Review 取证与 Eval 评估合同](../../../../../docs/reference/review-and-eval.md)）。正式用于准入或驱动生产 Skill 修改前，仍须在干净隔离上下文完成独立 Oracle 审核，并披露成本、外部脚本副作用与隔离等级；出现失败、未评分或回归时由独立上下文执行异常归因。
+- **真实模型评测**：基于 `aw.eval-suite.v1` / `aw.eval-plan.v1` 经 `aw-skill-eval` 的 `--dry-run --json` 预演核算与明确授权后执行 `run` / `regrade` / `report`（详见 [Review 取证与 Eval 评估合同](../../../../../docs/reference/review-and-eval.md)）。日常运行不设跑前独立准入门禁；主动复核用例与 Oracle 质量或准备依据评测结果修改生产 Skill 时，由干净隔离上下文独立复核或执行跑后异常归因。
 
 ## 触发评估夹具
 

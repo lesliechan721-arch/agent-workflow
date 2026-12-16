@@ -26,7 +26,7 @@ node scripts/check-evals.mjs
 
 这些自检直接在源码中运行，不挂入 `aw dev plugin test`（该入口测试隔离运行包，而 `evals/**` 不进入运行包）；其中 `scripts/fixture.test.mjs` 已接入根 `pnpm test:workers`（在 POSIX 宿主与 Linux CI 随 `pnpm test:unit` 自动运行）。包结构与平台资源闭包由公开 validate/build/materialization 检查。
 
-以上检查只证明夹具可执行和 `aw.eval-suite.v1` 套件格式有效，不代替干净隔离上下文的独立 Oracle 审核、正式模型 Eval 或真实浏览器验收。
+以上检查只证明夹具可执行和 `aw.eval-suite.v1` 套件格式有效，不代替正式模型 Eval、真实浏览器验收，也不代替按需在干净隔离上下文进行的 Oracle 质量复核。
 
 ## 真实浏览器验收
 
@@ -42,4 +42,4 @@ node scripts/qualify-browser.mjs --out <另一不存在的目录> --headed
 
 ## 后续模型对照
 
-正式运行按 `aw.eval-plan.v1` 与公开 `aw-skill-eval run / regrade / report` 流程执行（涉 AW 插件变体时自动经 `aw dev eval materialize` 准备模板），在干净隔离上下文取得独立 Oracle 审核并披露成本与副作用后执行，不在普通 plugin test 或 build 中调用模型。与官方 `agent-browser` Skill 对照时，应使用同一原生 CLI、环境与前端任务集，比较实际产物正确性、误操作率、调用步数与上下文消耗。
+正式运行按 `aw.eval-plan.v1` 与公开 `aw-skill-eval` 流程执行：先通过 `--dry-run --json` 预演核算调用上限、副作用、隔离等级与告警并取得明确执行授权，再执行 `run / regrade / report`（涉 AW 插件变体时自动经 `aw dev eval materialize` 准备模板），不在普通 plugin test 或 build 中调用模型；日常运行不设跑前独立准入门禁，主动复核 Oracle 或准备据此修改生产 Skill 时再由干净隔离上下文独立复核或归因。与官方 `agent-browser` Skill 对照时，应使用同一原生 CLI、环境与前端任务集，比较实际产物正确性、误操作率、调用步数与上下文消耗。
