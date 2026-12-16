@@ -9,8 +9,9 @@
  *   subagent-v8     Verify built-in ACP/Pi/Codex Adapter v8, standalone command Adapter v8 linkage, and the 7-verb subagent runtime.
  *   web-feedback    Verify shipped official web-feedback generic managed commands, offline pack, MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only batch ingest.
  *   eval-surface    Verify aw dev eval materialize (static, ablation, sensitive/existing-out guards, executable-aw-home) and standalone aw-skill-eval CLI (help, cases validate, doctor, drivers inspect, invalid-args).
+ *   web-console     Verify CLI protocol extensions (--dry-run, config patch --value-stdin, --locale, config schema presentation), aw ui entry/exit boundaries, loopback security/static/shutdown, and optional headless Chromium (agent-browser) E2E gate.
  *   delivery        Run selected repo delivery smoke gates serially with persisted logs.
- *   all             Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> eval-surface -> delivery under one unified evidence directory.
+ *   all             Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> eval-surface -> web-console -> delivery under one unified evidence directory.
  *
  * Exit codes:
  *   0  All executed checks passed
@@ -33,7 +34,7 @@ const EXIT_BLOCKED = 3;
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 
-const ALLOWED_COMMANDS = new Set(['doctor', 'cli-lifecycle', 'command-plugin', 'subagent-v8', 'web-feedback', 'eval-surface', 'delivery', 'all']);
+const ALLOWED_COMMANDS = new Set(['doctor', 'cli-lifecycle', 'command-plugin', 'subagent-v8', 'web-feedback', 'eval-surface', 'web-console', 'delivery', 'all']);
 const EXPECTED_PLATFORMS = Object.freeze([
   'codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic',
 ]);
@@ -69,8 +70,9 @@ Commands:
   subagent-v8      Verify built-in ACP/Pi/Codex Adapter v8, standalone command Adapter v8 linkage, and the 7-verb subagent runtime
   web-feedback     Verify shipped official web-feedback generic managed commands, pack, MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only ingest
   eval-surface     Verify aw dev eval materialize and standalone aw-skill-eval CLI surfaces offline in an isolated sandbox
+  web-console      Verify --dry-run, config patch --value-stdin, --locale/presentation, aw ui loopback server & optional headless Chromium E2E
   delivery         Run selected repo delivery smoke gates serially
-  all              Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> eval-surface -> delivery into one evidence directory
+  all              Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> eval-surface -> web-console -> delivery into one evidence directory
 
 Options:
   --repo-root <dir>         Repository root (default: auto-detected from script/cwd)
@@ -82,9 +84,11 @@ Options:
   --allow-stale-build       Do not block if build-stamp.json differs from working tree
   --native-target <name>    For subagent-v8/all: force native host target (${NATIVE_PLATFORMS.join('|')})
   --require-native-host     For subagent-v8/all: exit 3 (blocked) instead of verified-unreachable if no native host CLI is on PATH
+  --browser                 For web-console/all: also run real headless Chromium E2E via agent-browser (marks verified-unreachable if missing)
+  --require-browser         For web-console/all: require agent-browser + Chromium and exit 3 (blocked) if missing
   --gates <csv>             For delivery/all: comma list from ${Object.keys(DELIVERY_GATES).join(',')}
                             (default: dist,runtime-owner)
-  --keep-sandbox            Keep isolated temp sandbox after cli-lifecycle/command-plugin/subagent-v8/web-feedback/eval-surface for debugging
+  --keep-sandbox            Keep isolated temp sandbox after cli-lifecycle/command-plugin/subagent-v8/web-feedback/eval-surface/web-console for debugging
   -h, --help                Show this help
 
 Exit codes:
@@ -115,6 +119,8 @@ function parseArgs(argv) {
     allowStaleBuild: false,
     nativeTarget: null,
     requireNativeHost: false,
+    browser: false,
+    requireBrowser: false,
     gates: ['dist', 'runtime-owner'],
     keepSandbox: false,
   };
@@ -142,6 +148,8 @@ function parseArgs(argv) {
       }
       opts.nativeTarget = v;
     } else if (arg === '--require-native-host') opts.requireNativeHost = true;
+    else if (arg === '--browser') opts.browser = true;
+    else if (arg === '--require-browser') { opts.browser = true; opts.requireBrowser = true; }
     else if (arg === '--gates') {
       const list = next().split(',').map((s) => s.trim()).filter(Boolean);
       if (list.length === 0) throw new UsageError('--gates requires at least one gate name');
@@ -6050,6 +6058,474 @@ async function runEvalSurface(ctx) {
   }
 }
 
+async function runWebConsole(ctx) {
+  const evidenceSubdir = path.join(ctx.evidenceDir, 'web-console');
+  fs.mkdirSync(evidenceSubdir, { recursive: true });
+  const sandbox = createIsolatedSandbox('aw-verify-ui-', ctx.runId, ctx.repoRoot);
+  const steps = [];
+
+  const execStep = (id, args, { cwd = sandbox.project, input, expectedExit, expectedStatus, expectedCommand } = {}) => {
+    const res = runCmd(process.execPath, [ctx.cliEntry, ...args], { cwd, env: sandbox.env, input });
+    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
+    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
+    let json = null;
+    if (args.includes('--json')) {
+      json = parseStrictJsonEnvelope(id, res);
+    }
+    const record = {
+      id,
+      args,
+      exitCode: res.exitCode,
+      durationMs: res.durationMs,
+      status: json?.status ?? null,
+      command: json?.command ?? null,
+      diagnosticCodes: json?.diagnostics?.map((d) => d.code) ?? [],
+    };
+    steps.push(record);
+    if (expectedExit !== undefined && res.exitCode !== expectedExit) {
+      throw new AssertionFailure(
+        `Step ${id} exited ${res.exitCode}, expected ${expectedExit}`,
+        { record, stdout: res.stdout.slice(0, 1200), stderr: res.stderr.slice(0, 1200) },
+      );
+    }
+    if (expectedStatus !== undefined && json?.status !== expectedStatus) {
+      throw new AssertionFailure(
+        `Step ${id} status="${json?.status}", expected "${expectedStatus}"`,
+        { record, json },
+      );
+    }
+    if (expectedCommand !== undefined && json?.command !== expectedCommand) {
+      throw new AssertionFailure(
+        `Step ${id} command="${json?.command}", expected "${expectedCommand}"`,
+        { record, json },
+      );
+    }
+    return { res, json, record };
+  };
+
+  const spawnUiNoOpen = (cwd, extraArgs = []) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [ctx.cliEntry, 'ui', '--no-open', '--cwd', cwd, ...extraArgs], {
+      cwd,
+      env: sandbox.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let resolved = false;
+    const timer = setTimeout(() => {
+      if (!resolved) {
+        resolved = true;
+        try { child.kill('SIGTERM'); } catch { /* ignore */ }
+        reject(new AssertionFailure('Timed out waiting for aw ui --no-open startup URL', { stdout, stderr }));
+      }
+    }, 15_000);
+    const closed = new Promise((resolveClose) => {
+      child.once('close', (code, signal) => resolveClose({ code, signal }));
+    });
+    child.stdout.setEncoding('utf8').on('data', (chunk) => {
+      stdout += chunk;
+      const firstLine = stdout.split(/\r?\n/u)[0]?.trim();
+      if (!resolved && firstLine && /^http:\/\/127\.0\.0\.1:\d+\/#token=[\w-]+$/u.test(firstLine)) {
+        resolved = true;
+        clearTimeout(timer);
+        resolve({ child, url: new URL(firstLine), closed, getLogs: () => ({ stdout, stderr }) });
+      }
+    });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+    child.once('error', (err) => {
+      if (!resolved) {
+        resolved = true;
+        clearTimeout(timer);
+        reject(err);
+      }
+    });
+    child.once('exit', (code, signal) => {
+      if (!resolved) {
+        resolved = true;
+        clearTimeout(timer);
+        reject(new AssertionFailure(`aw ui --no-open exited prematurely (${code}/${signal})`, { stdout, stderr }));
+      }
+    });
+  });
+
+  const runAbAsync = (session, args, { stdin, timeout = 30_000 } = {}) => new Promise((resolve, reject) => {
+    const fullArgs = session ? ['--session', session, ...args] : args;
+    const child = spawn('agent-browser', fullArgs, { stdio: ['pipe', 'pipe', 'pipe'], timeout });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (c) => { stdout += c; });
+    child.stderr.setEncoding('utf8').on('data', (c) => { stderr += c; });
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+    child.stdin.on('error', () => {});
+    if (stdin !== undefined) child.stdin.end(stdin);
+    else child.stdin.end();
+  });
+
+  let browserE2E = { status: 'skipped', reason: 'pass --browser to run real headless Chromium E2E' };
+  let uiSession = null;
+  let abSession = null;
+
+  try {
+    // Initialize isolated git project outside checkout
+    const gitInit = runCmd('git', ['init', '-q'], { cwd: sandbox.project, env: sandbox.env });
+    if (gitInit.exitCode !== 0) {
+      throw new BlockedError(`git init failed in sandbox project: ${gitInit.stderr}`);
+    }
+
+    // U01: aw ui CLI entry boundaries (aw ui --json -> 2, non-TTY aw ui -> 3, invalid port -> 2)
+    const uiJson = execStep('U01a-ui-json-exit2', ['ui', '--json'], {
+      expectedExit: 2, expectedStatus: 'failed', expectedCommand: 'ui',
+    });
+    if (!uiJson.json.diagnostics.some((d) => d.code === 'invalidArguments')) {
+      throw new AssertionFailure('U01a expected invalidArguments for aw ui --json', uiJson.json);
+    }
+    const uiNonTty = execStep('U01b-ui-nontty-exit3', ['ui'], { expectedExit: 3 });
+    if (!uiNonTty.res.stderr.includes('--no-open')) {
+      throw new AssertionFailure('U01b expected --no-open guidance on non-TTY aw ui', { stderr: uiNonTty.res.stderr });
+    }
+    execStep('U01c-ui-invalid-port-exit2', ['ui', '--no-open', '--port', '0'], { expectedExit: 2 });
+
+    // U01d: Verify built CLI offline dev guides expose i18n, bilingual glossary, config patch, and dry-run
+    const guideBasics = execStep('U01d1-dev-guide-plugin-basics', ['dev', 'guide', 'plugin-basics', '--json'], {
+      expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.guide',
+    });
+    const guideConfig = execStep('U01d2-dev-guide-config', ['dev', 'guide', 'config', '--json'], {
+      expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.guide',
+    });
+    const guideRelease = execStep('U01d3-dev-guide-catalog-release', ['dev', 'guide', 'catalog-release', '--json'], {
+      expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.guide',
+    });
+    if (!String(guideBasics.json.data?.topic?.content).includes('aw.plugin-i18n.v1')
+      || !String(guideBasics.json.data?.topic?.content).includes('Plugin source')
+      || !String(guideConfig.json.data?.topic?.content).includes('aw.plugin-config-patch.v1')
+      || !String(guideRelease.json.data?.topic?.content).includes('aw.cli-dry-run.v1')) {
+      throw new AssertionFailure('U01d shipped dev guides missing i18n/glossary/config-patch/dry-run contracts');
+    }
+
+    // Seed isolated local Catalog with an i18n + presentation + sensitive config plugin
+    const ws = path.join(sandbox.root, 'ui-ws');
+    fs.mkdirSync(ws, { recursive: true });
+    execStep('U02a-catalog-create', [
+      'dev', 'catalog', 'create', '--workspace-root', ws,
+      '--owner-name', 'AW Verify UI', '--display-name', 'AW Verify UI Catalog', '--json',
+    ], { cwd: ws, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.create' });
+
+    const pluginDir = path.join(ws, 'plugins', 'i18n-probe');
+    fs.mkdirSync(path.join(pluginDir, '.agents-plugin', 'i18n'), { recursive: true });
+    fs.mkdirSync(path.join(pluginDir, 'skills', 'probe-skill', 'agents'), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'README.md'), '# I18n Probe\n', 'utf8');
+    fs.writeFileSync(path.join(pluginDir, 'skills', 'probe-skill', 'README.md'), '# Probe Skill\n', 'utf8');
+    fs.writeFileSync(
+      path.join(pluginDir, 'skills', 'probe-skill', 'agents', 'openai.yaml'),
+      'interface:\n  display_name: "Probe Skill"\n  short_description: "Verify web console and CLI protocol"\npolicy:\n  allow_implicit_invocation: true\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(pluginDir, 'skills', 'probe-skill', 'SKILL.md'),
+      '---\nname: probe-skill\ndescription: Verify i18n, config patch, and dry-run\n---\n\nProbe body.\n',
+      'utf8',
+    );
+    writeJson(path.join(pluginDir, '.agents-plugin', 'plugin.json'), {
+      schemaVersion: 4,
+      kind: 'host',
+      name: 'i18n-probe',
+      version: '0.1.0',
+      description: 'Original English plugin description',
+      platforms: ['generic'],
+      skills: './skills',
+      marketplace: {
+        category: 'workflow',
+        strict: true,
+        policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
+      },
+      interface: {
+        displayName: 'I18n Probe',
+        shortDescription: 'Original English short description',
+        capabilities: ['Skills'],
+      },
+      i18n: {
+        defaultLocale: 'en',
+        locales: ['zh-CN'],
+      },
+      config: {
+        schemaVersion: 5,
+        fields: {
+          mode: {
+            title: 'Execution Mode',
+            type: 'string',
+            required: false,
+            default: 'fast',
+            description: 'Mode description in English',
+          },
+          secretToken: {
+            title: 'Secret Token',
+            type: 'string',
+            required: false,
+            sensitive: true,
+            description: 'Sensitive token description in English',
+          },
+        },
+        presentation: {
+          groups: [
+            { id: 'general', title: 'General Settings', fields: ['mode', 'secretToken'] },
+          ],
+        },
+      },
+    });
+    writeJson(path.join(pluginDir, '.agents-plugin', 'i18n', 'zh-CN.json'), {
+      schemaVersion: 1,
+      plugin: {
+        displayName: '多语言探针',
+        shortDescription: '中文简述',
+        description: '中文插件说明',
+      },
+      config: {
+        groups: {
+          general: { title: '基础设置' },
+        },
+        fields: {
+          mode: { title: '执行模式', description: '中文模式说明' },
+          secretToken: { title: '密钥令牌' },
+        },
+      },
+    });
+
+    execStep('U02b-plugin-validate-i18n', [
+      'dev', 'plugin', 'validate', pluginDir, '--workspace-root', ws, '--json',
+    ], { cwd: ws, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.plugin.validate' });
+    const builtCat = execStep('U02c-catalog-build', [
+      'dev', 'catalog', 'build', '--workspace-root', ws, '--json',
+    ], { cwd: ws, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.build' });
+    const catalogOut = builtCat.json.data.outputRoot;
+
+    // U03: --dry-run preflight on source add & plugin install (zero writes) + mutual exclusion with --yes
+    const sourceDryRun = execStep('U03a-source-add-dry-run', [
+      'source', 'add', 'ui-local', '--path', catalogOut, '--primary', '--dry-run', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.add' });
+    if (sourceDryRun.json.data?.dryRun !== true || sourceDryRun.json.data?.changed !== false) {
+      throw new AssertionFailure('U03a source add --dry-run did not report dryRun: true, changed: false', sourceDryRun.json.data);
+    }
+    execStep('U03b-dry-run-yes-conflict', [
+      'source', 'add', 'ui-local', '--path', catalogOut, '--dry-run', '--yes', '--json',
+    ], { expectedExit: 2, expectedStatus: 'failed' });
+
+    // Real source add + remove unactivated default official source + sync + enable generic
+    execStep('U03c-source-add', [
+      'source', 'add', 'ui-local', '--path', catalogOut, '--primary', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.add' });
+    execStep('U03c2-source-remove-official', [
+      'source', 'remove', 'official', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.remove' });
+    execStep('U03d-source-sync', [
+      'source', 'sync', 'ui-local', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.sync' });
+    execStep('U03e-target-set-generic', [
+      'target', 'set', 'generic', '--context', 'user', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'target.set' });
+
+    const installDryRun = execStep('U03f-install-dry-run', [
+      'plugin', 'install', 'ui-local/i18n-probe', '--scope', 'project', '--dry-run', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
+    const dryChanges = installDryRun.json.data?.changes;
+    if (installDryRun.json.data?.dryRun !== true
+      || !dryChanges
+      || Object.values(dryChanges).some((v) => v !== 'none')
+      || fs.existsSync(path.join(sandbox.project, '.agent-workflows', 'plugin-intents.json'))) {
+      throw new AssertionFailure('U03f plugin install --dry-run must report dryRun: true, all changes none, and zero disk writes', installDryRun.json.data);
+    }
+
+    // U04: --locale + config schema presentation projection
+    const listZh = execStep('U04a-plugin-list-locale', [
+      'plugin', 'list', '--locale', 'zh-CN', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.list' });
+    const probeListItem = listZh.json.data?.items?.find((item) => item.pluginId === 'ui-local/i18n-probe');
+    if (!probeListItem
+      || probeListItem.description !== '中文插件说明'
+      || probeListItem.interface?.displayName !== '多语言探针'
+      || probeListItem.i18n?.resolvedLocale !== 'zh-CN'
+      || probeListItem.i18n?.fallbackUsed !== false) {
+      throw new AssertionFailure('U04a plugin list --locale zh-CN did not resolve localized item metadata', probeListItem);
+    }
+    const schemaZh = execStep('U04b-config-schema-locale-presentation', [
+      'plugin', 'config', 'schema', 'ui-local/i18n-probe', '--locale', 'zh-CN', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.schema' });
+    const groups = schemaZh.json.data?.presentation?.groups;
+    if (!Array.isArray(groups) || groups[0]?.title !== '基础设置'
+      || schemaZh.json.data?.fields?.mode?.title !== '执行模式'
+      || schemaZh.json.data?.i18n?.resolvedLocale !== 'zh-CN') {
+      throw new AssertionFailure('U04b config schema --locale zh-CN missing localized presentation/fields', schemaZh.json.data);
+    }
+    execStep('U04c-invalid-locale-exit2', [
+      'plugin', 'list', '--locale', 'BAD', '--json',
+    ], { expectedExit: 2, expectedStatus: 'failed' });
+
+    // U05: plugin config patch --value-stdin (atomic multi-key + sensitive zero plaintext echo)
+    const secretVal = 'aw-verify-patch-secret-0x7711';
+    const patchRes = execStep('U05a-config-patch-stdin', [
+      'plugin', 'config', 'patch', 'ui-local/i18n-probe', '--context', 'user', '--value-stdin', '--json',
+    ], {
+      input: JSON.stringify({ set: { mode: 'thorough', secretToken: secretVal } }),
+      expectedExit: 0,
+      expectedStatus: 'success',
+      expectedCommand: 'plugin.config.patch',
+    });
+    if (patchRes.res.stdout.includes(secretVal) || patchRes.res.stderr.includes(secretVal)) {
+      throw new AssertionFailure('U05a config patch leaked sensitive value to stdout/stderr');
+    }
+    const configGet = execStep('U05b-config-get-redacted', [
+      'plugin', 'config', 'get', 'ui-local/i18n-probe', '--context', 'user', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.get' });
+    if (configGet.res.stdout.includes(secretVal)) {
+      throw new AssertionFailure('U05b config get leaked sensitive plaintext');
+    }
+    execStep('U05c-config-patch-overlap-exit2', [
+      'plugin', 'config', 'patch', 'ui-local/i18n-probe', '--context', 'user', '--value-stdin', '--json',
+    ], {
+      input: JSON.stringify({ set: { mode: 'fast' }, unset: ['mode'] }),
+      expectedExit: 2,
+      expectedStatus: 'failed',
+    });
+
+    // U06: Start real aw ui --no-open loopback server, verify CSP/assets/auth/fs-browse/shutdown
+    fs.writeFileSync(path.join(sandbox.project, 'ordinary-file.txt'), 'must not be listed\n', 'utf8');
+    fs.mkdirSync(path.join(sandbox.project, 'visible-subdir'), { recursive: true });
+    uiSession = await spawnUiNoOpen(sandbox.project);
+    const token = uiSession.url.hash.slice('#token='.length);
+    if (Buffer.from(token, 'base64url').length !== 32) {
+      throw new AssertionFailure('U06a expected 32-byte base64url session token');
+    }
+    const authHeaders = { Authorization: `Bearer ${token}`, Origin: uiSession.url.origin };
+
+    const rootPage = await fetch(uiSession.url.origin + '/');
+    const rootHtml = await rootPage.text();
+    const csp = rootPage.headers.get('content-security-policy') ?? '';
+    if (rootPage.status !== 200
+      || !csp.includes("default-src 'none'")
+      || !csp.includes("script-src 'self'")
+      || rootHtml.includes('have not been built yet')) {
+      throw new AssertionFailure('U06b root / did not serve built web-ui HTML with strict CSP', {
+        status: rootPage.status,
+        csp,
+        htmlSnippet: rootHtml.slice(0, 300),
+      });
+    }
+    steps.push({ id: 'U06b-root-static-csp', status: 'pass', httpStatus: rootPage.status });
+
+    const unauthRes = await fetch(uiSession.url.origin + '/api/bootstrap');
+    const badOriginRes = await fetch(uiSession.url.origin + '/api/bootstrap', {
+      headers: { ...authHeaders, Origin: 'null' },
+    });
+    const bootRes = await fetch(uiSession.url.origin + '/api/bootstrap', { headers: authHeaders });
+    const bootJson = await bootRes.json();
+    if (unauthRes.status !== 401
+      || badOriginRes.status !== 403
+      || bootRes.status !== 200
+      || bootRes.headers.get('cache-control') !== 'no-store'
+      || bootRes.headers.get('x-content-type-options') !== 'nosniff'
+      || !bootJson?.cli?.version) {
+      throw new AssertionFailure('U06c /api/bootstrap auth/header/payload contract failed', {
+        unauth: unauthRes.status,
+        badOrigin: badOriginRes.status,
+        boot: bootRes.status,
+        bootJson,
+      });
+    }
+    steps.push({ id: 'U06c-api-auth-bootstrap', status: 'pass', cliVersion: bootJson.cli.version });
+
+    const fsListRes = await fetch(
+      `${uiSession.url.origin}/api/fs/list?path=${encodeURIComponent(sandbox.project)}`,
+      { headers: authHeaders },
+    );
+    const fsListJson = await fsListRes.json();
+    if (fsListRes.status !== 200
+      || !Array.isArray(fsListJson.directories)
+      || !fsListJson.directories.includes('visible-subdir')
+      || fsListJson.directories.includes('ordinary-file.txt')
+      || fsListJson.isRepository !== true) {
+      throw new AssertionFailure('U06d /api/fs/list leaked regular files or missed repository subdir', fsListJson);
+    }
+    steps.push({ id: 'U06d-fs-list-dirs-only', status: 'pass' });
+
+    // Optional Part B: Real headless Chromium E2E via agent-browser (matching web-feedback precedent)
+    if (ctx.opts.browser) {
+      const abProbe = runCmd('agent-browser', ['--version'], { cwd: sandbox.project, env: process.env, timeoutMs: 10_000 });
+      if (abProbe.exitCode !== 0) {
+        if (ctx.opts.requireBrowser) {
+          throw new BlockedError('agent-browser is not installed or unavailable on PATH (--require-browser set).');
+        }
+        browserE2E = { status: 'verified-unreachable', reason: 'agent-browser not found on PATH' };
+      } else {
+        abSession = `aw-verify-ui-${ctx.runId}`;
+        const openRes = await runAbAsync(abSession, ['open', uiSession.url.href]);
+        if (openRes.code !== 0) {
+          throw new AssertionFailure('U07a agent-browser failed to open aw ui URL', openRes);
+        }
+        await runAbAsync(abSession, ['wait', '--load', 'networkidle']);
+        const evalRes = await runAbAsync(abSession, ['eval', '--stdin'], {
+          stdin: `JSON.stringify({
+            hash: location.hash,
+            hasStoredToken: Boolean(sessionStorage.getItem('aw.ui.sessionToken')),
+            lang: document.documentElement.lang,
+            title: document.title,
+            overflowX: document.documentElement.scrollWidth > window.innerWidth,
+          })`,
+        });
+        const uiCheck = evalRes.code === 0 ? JSON.parse(JSON.parse(evalRes.stdout.trim())) : null;
+        if (!uiCheck || uiCheck.hash !== '' || uiCheck.overflowX !== false) {
+          throw new AssertionFailure('U07b headless Chromium check failed (hash/overflow)', { evalRes, uiCheck });
+        }
+        const errRes = await runAbAsync(abSession, ['errors', '--json']);
+        const errParsed = errRes.code === 0 ? JSON.parse(errRes.stdout) : null;
+        const pageErrors = Array.isArray(errParsed) ? errParsed : (errParsed?.data?.errors ?? errParsed?.errors ?? []);
+        if (pageErrors.length > 0) {
+          throw new AssertionFailure('U07c headless Chromium reported page errors', pageErrors);
+        }
+        await runAbAsync(abSession, ['set', 'viewport', '960', '760']);
+        const narrowEval = await runAbAsync(abSession, ['eval', '--stdin'], {
+          stdin: 'JSON.stringify({ overflowX: document.documentElement.scrollWidth > window.innerWidth })',
+        });
+        const narrowCheck = narrowEval.code === 0 ? JSON.parse(JSON.parse(narrowEval.stdout.trim())) : null;
+        if (!narrowCheck || narrowCheck.overflowX !== false) {
+          throw new AssertionFailure('U07d headless Chromium 960x760 viewport reported horizontal overflow', narrowCheck);
+        }
+        browserE2E = { status: 'pass', viewports: ['default', '960x760'], pageErrors: 0, uiCheck };
+        steps.push({ id: 'U07-headless-chromium-e2e', status: 'pass' });
+      }
+    }
+
+    // U06e: Graceful shutdown via POST /api/session/shutdown -> exit 0
+    const shutRes = await fetch(uiSession.url.origin + '/api/session/shutdown', {
+      method: 'POST',
+      headers: authHeaders,
+    });
+    const shutJson = await shutRes.json();
+    const closed = await uiSession.closed;
+    if (shutRes.status !== 200 || shutJson?.accepted !== true || closed.code !== 0) {
+      throw new AssertionFailure('U06e graceful /api/session/shutdown failed', {
+        status: shutRes.status,
+        shutJson,
+        closed,
+      });
+    }
+    uiSession = null;
+    steps.push({ id: 'U06e-graceful-shutdown', status: 'pass', exitCode: closed.code });
+
+    const report = { status: 'pass', stepCount: steps.length, steps, browserE2E };
+    writeJson(path.join(evidenceSubdir, 'web-console.json'), report);
+    return report;
+  } finally {
+    if (abSession) {
+      await runAbAsync(abSession, ['close'], { timeout: 10_000 }).catch(() => {});
+    }
+    if (uiSession) {
+      try { uiSession.child.kill('SIGTERM'); } catch { /* ignore */ }
+      await uiSession.closed.catch(() => {});
+    }
+    cleanupIsolatedSandbox(sandbox, ctx.runId, ctx.opts.keepSandbox);
+  }
+}
+
 async function runDelivery(ctx) {
   const evidenceSubdir = path.join(ctx.evidenceDir, 'delivery');
   fs.mkdirSync(evidenceSubdir, { recursive: true });
@@ -6202,6 +6678,9 @@ async function main() {
     } else if (opts.command === 'eval-surface') {
       summary.sections.doctor = await runDoctor(ctx);
       summary.sections.evalSurface = await runEvalSurface(ctx);
+    } else if (opts.command === 'web-console') {
+      summary.sections.doctor = await runDoctor(ctx);
+      summary.sections.webConsole = await runWebConsole(ctx);
     } else if (opts.command === 'delivery') {
       summary.sections.doctor = await runDoctor(ctx);
       summary.sections.delivery = await runDelivery(ctx);
@@ -6212,6 +6691,7 @@ async function main() {
       summary.sections.subagentV8 = await runSubagentV8(ctx);
       summary.sections.webFeedback = await runWebFeedback(ctx);
       summary.sections.evalSurface = await runEvalSurface(ctx);
+      summary.sections.webConsole = await runWebConsole(ctx);
       summary.sections.delivery = await runDelivery(ctx);
     }
   } catch (err) {

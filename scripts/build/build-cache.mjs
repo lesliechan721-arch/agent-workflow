@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 
 import { copyFilterExcludingOsMetadata, isOsMetadataFileName } from './os-metadata.mjs';
 
-const STAMP_SCHEMA_VERSION = 10;
+const STAMP_SCHEMA_VERSION = 11;
 const DEFAULT_LOCK_TIMEOUT_MS = 20 * 60 * 1000;
 const DEFAULT_POLL_INTERVAL_MS = 100;
 
@@ -35,6 +35,13 @@ const INPUT_PATHS = [
   'packages/plugin-core/src',
   'packages/plugin-core/schemas',
   'packages/plugin-core/scripts',
+  'packages/web-ui/package.json',
+  'packages/web-ui/tsconfig.json',
+  'packages/web-ui/vite.config.ts',
+  'packages/web-ui/vitest.config.ts',
+  'packages/web-ui/index.html',
+  'packages/web-ui/src',
+  'packages/web-ui/scripts',
   'packages/cli/package.json',
   'packages/cli/tsconfig.json',
   'packages/cli/index.ts',
@@ -51,6 +58,7 @@ const DIST_ROOTS = [
   'packages/process-runtime/dist',
   'packages/agent-skill-eval/dist',
   'packages/plugin-core/dist',
+  'packages/web-ui/dist',
   'packages/cli/dist',
 ];
 
@@ -72,7 +80,9 @@ const REQUIRED_OUTPUTS = [
   { path: 'packages/agent-skill-eval/dist/schemas/digests.json', type: 'text' },
   { path: 'packages/plugin-core/dist/index.js', type: 'text' },
   { path: 'packages/plugin-core/dist/generated/schema-validators.cjs', type: 'text' },
+  { path: 'packages/web-ui/dist/index.html', type: 'text' },
   { path: 'packages/cli/dist/index.js', type: 'text' },
+  { path: 'packages/cli/dist/web/index.html', type: 'text' },
   { path: 'packages/cli/dist/scripts/bundle-plugins.js', type: 'text' },
   { path: 'packages/cli/plugins-dist/.claude-plugin/marketplace.json', type: 'marketplace' },
   { path: 'packages/cli/plugins-dist/.agents/plugins/marketplace.json', type: 'marketplace' },
@@ -372,6 +382,8 @@ export function resolvePnpmInvocation(env = process.env) {
       '@lesliechan721/aw-plugin-core',
       '--filter',
       '@lesliechan721/agent-skill-eval',
+      '--filter',
+      '@lesliechan721/aw-web-ui',
       '--filter',
       '@lesliechan721/aw',
       'build',
@@ -1286,6 +1298,11 @@ async function createSnapshotUnderLock(repoRoot, settings) {
       { recursive: true, verbatimSymlinks: true, filter: copyFilterExcludingOsMetadata },
     );
     await copyPath(
+      path.join(repoRoot, 'packages', 'web-ui', 'dist'),
+      path.join(snapshotRoot, 'packages', 'web-ui', 'dist'),
+      { recursive: true, verbatimSymlinks: true, filter: copyFilterExcludingOsMetadata },
+    );
+    await copyPath(
       path.join(repoRoot, 'packages', 'cli', 'dist'),
       path.join(cliPackageRoot, 'dist'),
       { recursive: true, verbatimSymlinks: true, filter: copyFilterExcludingOsMetadata },
@@ -1343,6 +1360,7 @@ async function createSnapshotUnderLock(repoRoot, settings) {
         'packages/process-runtime',
         'packages/agent-skill-eval',
         'packages/plugin-core',
+        'packages/web-ui',
         'packages/cli',
       ],
       (relativePath) => {

@@ -22,8 +22,8 @@ metadata:
 
 - **构建与启动**：短生命周期 CLI；未构建或源码已改动时执行 `pnpm build`（或在 `scripts/verify-aw.mjs` 传 `--build` / `--ensure-build`；拉取新增 workspace 包提交后先执行 `pnpm install --frozen-lockfile --offline`），直接以 `node <repo>/packages/cli/dist/index.js`（以及 `eval-surface` 的 `node <repo>/packages/agent-skill-eval/dist/bin.js`）启动，不启动常驻后台服务（`web-feedback` 子命令仅在用例内短暂启停绑定 `127.0.0.1` 的临时回环接收器并在 `finally` 兜底停机）。
 - **空数据初始化**：脚本每次在 `realpath(os.tmpdir())` 创建全新仓库外沙箱并写入 `.aw-verify-sandbox.json` 哨兵；`cli-lifecycle`、`command-plugin` 与 `eval-surface` 在沙箱内初始化隔离目录并经真实 `dev catalog create` / `dev plugin create` 从空 `AW_HOME` 起步；`subagent-v8` 与 `web-feedback` 复制仓库正式构建的 `packages/cli/plugins-dist` 并在沙箱内完成隔离部署（零公网、零真实凭据、零付费模型调用、零浏览器依赖）。
-- **就绪判据**：`doctor` 通过 15 项必需产物完整性、`build-stamp.json` 三摘要新鲜度、`self describe --json`（`schemaVersion: 2` 且具备 `aw.cli-output.v2` 与 `aw.plugin-recovery.v3`）及官方 `packages/cli/plugins-dist` schema 7 校验。
-- **隔离边界**：每次 CLI/命令插件/子代理 v8/`web-feedback`/`eval-surface` 运行均使用独立沙箱与从零构造的环境字典（不继承宿主用户目录与平台配置变量），可并行运行；`delivery` 及涉及 `pnpm build` 的门禁共享仓库构建锁与 `dist`，必须串行执行。
+- **就绪判据**：`doctor` 通过 17 项必需产物完整性（含 `packages/web-ui/dist/index.html` 与 `packages/cli/dist/web/index.html`）、`build-stamp.json` 三摘要新鲜度、`self describe --json`（`schemaVersion: 2` 且具备 `aw.cli-output.v2` 与 `aw.plugin-recovery.v3`）及官方 `packages/cli/plugins-dist` schema 7 校验。
+- **隔离边界**：每次 CLI/命令插件/子代理 v8/`web-feedback`/`eval-surface`/`web-console` 运行均使用独立沙箱与从零构造的环境字典（不继承宿主用户目录与平台配置变量），可并行运行；`delivery` 及涉及 `pnpm build` 的门禁共享仓库构建锁与 `dist`，必须串行执行。
 
 ## Doctor
 
@@ -50,8 +50,9 @@ node scripts/verify-aw.mjs doctor --format text
 | 官方 `agent-subagent` 内建 ACP / 内建 Pi（`pi-v8.mjs` 防静默钳位与只读回拉）/ Codex `codexServiceTier` 与脱敏失败诊断、本机 `generic` 外部子代理与 `skill.managed-commands` 离线降级、`modelProfiles`/强度上下限钳位/`--include-legacy`/静态 `efforts` 前检与 `config-suggestions` 画像建议、独立命令 Adapter v8 联动、CLI 参数错误自愈、自省 15s/30s 超时重探与预算门禁、默认通信与 7 动词耐久运行面 | `node scripts/verify-aw.mjs subagent-v8`（按需加 `--native-target <id>` / `--require-native-host`） | `references/feature-map.md#6-官方子代理内建-acp-与-adapter-v8-运行面` | 中；零网络/零凭据；Part A 零宿主覆盖内建 ACP/Pi/Codex 协议、`generic` 7 动词、路由画像/静态前检与离线降级，仅 Part B 需本机存在任一受支持原生宿主 CLI（缺则记 `verified-unreachable`） |
 | 官方 `web-feedback` 跨平台 `generic` 托管命令、离线单页/多候选打包、MV3 扩展导出、回环接收器（含 `--serve` 免配对预览与 `receiver wait` 异步等待）与只读批次落盘 | `node scripts/verify-aw.mjs web-feedback` | `references/feature-map.md#7-官方-web-feedback-generic-托管命令与批注运行面` | 快；零公网/零浏览器，仅本地 `127.0.0.1` 回环；真实 Chromium 烟测见 `references/extended-gates.md` |
 | `aw dev eval materialize`（`static`/`executable-aw-home`/`--ablate-skill`/敏感配置与已存在 `--out` 阻断）与独立 `aw-skill-eval` CLI（`--help` 6 子命令、`cases validate`、`doctor`、`drivers inspect`、`invalidArguments`） | `node scripts/verify-aw.mjs eval-surface` | `references/feature-map.md#8-skill-eval-物化与独立-aw-skill-eval-cli-运行面` | 快；零网络/零模型调用，独立沙箱与空 `PATH` 隔离 |
-| 真实宿主原生资格、Windows Job 资格、真实 Chromium `web-feedback` 烟测与实时外部后端联调 | 按条件核对前提后执行对应资格命令 | `references/extended-gates.md` | 环境门控；需精确宿主 binary、`agent-browser` + Chromium、真实凭据或真 Windows 主机 |
-| 冷启动冒烟 / 改动共享底座或公开契约的全量回扫（Doctor + CLI + 命令插件 + 子代理 v8 + `web-feedback` + `eval-surface` + 交付门禁） | `node scripts/verify-aw.mjs all --format text` | `references/feature-map.md` 全部核心能力 | 中–重；本地构建（串联默认 `delivery` 门禁 `dist,runtime-owner`，可加 `--gates` 调整） |
+| CLI 协议扩展（`--dry-run`、`config patch --value-stdin`、`--locale`、`config schema` `presentation`）、`aw ui` 入口退出码与本地 `127.0.0.1` 回环薄壳及可选真实 Chromium E2E | `node scripts/verify-aw.mjs web-console`（加 `--browser` 触发真实 `agent-browser` 烟测） | `references/feature-map.md#9-本地-web-控制台与-cli-协议扩展运行面` | 快；零公网/零浏览器即可验 CLI 与回环服务；`--browser` 需本机 `agent-browser` 与 Chromium（缺则记 `verified-unreachable`，加 `--require-browser` 退出 `3`） |
+| 真实宿主原生资格、Windows Job 资格、真实 Chromium `web-feedback` / `aw ui` 烟测与实时外部后端联调 | 按条件核对前提后执行对应资格命令 | `references/extended-gates.md` | 环境门控；需精确宿主 binary、`agent-browser` + Chromium、真实凭据或真 Windows 主机 |
+| 冷启动冒烟 / 改动共享底座或公开契约的全量回扫（Doctor + CLI + 命令插件 + 子代理 v8 + `web-feedback` + `eval-surface` + `web-console` + 交付门禁） | `node scripts/verify-aw.mjs all --format text` | `references/feature-map.md` 全部核心能力 | 中–重；本地构建（串联默认 `delivery` 门禁 `dist,runtime-owner`，可加 `--gates` 调整） |
 
 ## Evidence
 
@@ -66,7 +67,7 @@ node scripts/verify-aw.mjs doctor --format text
 ## Helpers
 
 - `scripts/verify-aw.mjs`：主验证执行器（可执行 Node ESM 脚本）。
-  - 常用调用：`node scripts/verify-aw.mjs <doctor|cli-lifecycle|command-plugin|subagent-v8|web-feedback|eval-surface|delivery|all> [--ensure-build|--build] [--format json|text] [--native-target <platform>] [--require-native-host] [--gates <csv>] [--cli-entry <path>] [--evidence-dir <dir>] [--keep-sandbox]`。
+  - 常用调用：`node scripts/verify-aw.mjs <doctor|cli-lifecycle|command-plugin|subagent-v8|web-feedback|eval-surface|web-console|delivery|all> [--ensure-build|--build] [--format json|text] [--native-target <platform>] [--require-native-host] [--browser] [--require-browser] [--gates <csv>] [--cli-entry <path>] [--evidence-dir <dir>] [--keep-sandbox]`。
   - 帮助入口：`node scripts/verify-aw.mjs --help`。
   - 退出码契约：`0` 通过、`1` 断言/产品失败、`2` 参数错误、`3` 环境前提阻塞（缺失/陈旧构建、缺工具、显式 `--native-target`/`--require-native-host` 宿主缺失等）。
 - 编写独立临时 CLI/Catalog 探针脚本时，先读 `<repo>/docs/maintainers/testing.md#fixture-and-assertion-rules` 的独立临时探针避坑速查，优先复用 `<repo>/packages/cli/tests/helpers/catalog-source-fixture.ts` 或 `aw dev catalog create` / `aw dev plugin create`。

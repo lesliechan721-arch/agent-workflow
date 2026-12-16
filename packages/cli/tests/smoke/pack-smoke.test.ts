@@ -536,9 +536,12 @@ describe('pack smoke', () => {
       const metadata = await fs.readJson(path.join(packageRoot, 'package.json'));
       expect(metadata.dependencies?.['@lesliechan721/aw-native-runtime']).toBeUndefined();
       for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'devDependencies']) {
-        for (const dependency of ['aw-native-runtime', 'aw-process-runtime', 'aw', 'agent-skill-eval']) {
+        for (const dependency of ['aw-native-runtime', 'aw-process-runtime', 'aw-web-ui', 'aw', 'agent-skill-eval']) {
           expect(metadata[field]?.[`@lesliechan721/${dependency}`]).toBeUndefined();
         }
+      }
+      if (name === 'cli') {
+        expect(files).toContain('dist/web/index.html');
       }
       if (name !== 'core') {
         expect(metadata.dependencies['@lesliechan721/aw-plugin-core']).toEqual(metadata.version);

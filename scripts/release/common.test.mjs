@@ -3,7 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { captureCommand, redactReleaseDiagnostic, runCommand } from './common.mjs';
+import {
+  assertProductDependencies,
+  captureCommand,
+  CLI_RELEASE_PACKAGES,
+  redactReleaseDiagnostic,
+  runCommand,
+} from './common.mjs';
 
 test('streams sanitized diagnostics and keeps only a UTF-8-safe tail on command failure', async (t) => {
   let forwarded = '';
@@ -169,5 +175,47 @@ test('flushes unterminated stderr synchronously on timeout without late writes a
       assert.equal(error.stderr, 'npm error code E503');
       return true;
     },
+  );
+});
+
+test('allows private @lesliechan721/aw-web-ui only as a workspace build-only devDependency while preserving the 5 public release packages', () => {
+  assert.equal(CLI_RELEASE_PACKAGES.length, 5);
+  assert.equal(CLI_RELEASE_PACKAGES.some((pkg) => pkg.name === '@lesliechan721/aw-web-ui'), false);
+
+  const cliManifest = {
+    name: '@lesliechan721/aw',
+    version: '0.1.0',
+    dependencies: {
+      '@lesliechan721/aw-plugin-core': 'workspace:0.1.0',
+    },
+    optionalDependencies: {
+      '@lesliechan721/aw-windows-job-win32-x64': 'workspace:0.1.0',
+      '@lesliechan721/aw-windows-job-win32-arm64': 'workspace:0.1.0',
+    },
+    devDependencies: {
+      '@lesliechan721/aw-native-runtime': 'workspace:*',
+      '@lesliechan721/aw-process-runtime': 'workspace:*',
+      '@lesliechan721/aw-web-ui': 'workspace:*',
+    },
+  };
+
+  assert.doesNotThrow(() => assertProductDependencies(cliManifest, 'workspace:0.1.0'));
+  assert.throws(
+    () => assertProductDependencies({
+      ...cliManifest,
+      dependencies: { '@lesliechan721/aw-plugin-core': '0.1.0' },
+      optionalDependencies: {
+        '@lesliechan721/aw-windows-job-win32-x64': '0.1.0',
+        '@lesliechan721/aw-windows-job-win32-arm64': '0.1.0',
+      },
+    }, '0.1.0'),
+    /must not depend on @lesliechan721\/aw-native-runtime|must not depend on @lesliechan721\/aw-web-ui/u,
+  );
+  assert.throws(
+    () => assertProductDependencies({
+      ...cliManifest,
+      devDependencies: { '@lesliechan721/aw-unknown-private': 'workspace:*' },
+    }, 'workspace:0.1.0'),
+    /must not depend on @lesliechan721\/aw-unknown-private in devDependencies/u,
   );
 });

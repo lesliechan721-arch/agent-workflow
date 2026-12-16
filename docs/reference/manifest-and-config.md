@@ -78,7 +78,7 @@ aw dev plugin capabilities --surface config --json
 - `fragmentProviders`、`fragments`：跨插件文本片段提供方声明与消费方槽位绑定（要求 `aw.artifact-fragments.v1`），完整字段与运行边界见[运行时](plugin-runtime.md#36-跨插件片段提供方与渲染合同)。
 - `scripts`：声明 `artifacts.render`、`fragments.render`、`config.suggestions`、`helpers`、`node`、`tests` 的 Node 脚本入口。
 - `buildConfig`：保留 `cacheable`、`templates`、`fileRules`、`runtimeExports`、`buildImports`、`skillRuntimeFiles`、`generatedSkillRuntimeFiles`、`skillIncludes`；资源合同见[运行时](plugin-runtime.md#1-资源声明与构建引入)。
-- `interface`：展示元数据；`config`：本文件的 Config Definition v5。
+- `interface`：展示元数据；`i18n`：插件多语言声明（见[插件多语言](#插件多语言i18n)）；`config`：本文件的 Config Definition v5。
 - `command`：按来源和插件发布的共享命令包，支持静态或动态路由和按平台的运行配置快照，见[托管命令](managed-commands.md)。
 - `nativeTools`：带 `definitions` 和 `consumers` 的原生协议要求，见[原生工具](native-tools.md)。
 
@@ -97,6 +97,9 @@ aw dev plugin capabilities --surface config --json
 - `requires.aw.capabilities`：声明插件生产行为所必需的 AW 能力标识集合。仅声明实际依赖的能力，不要用 CLI 版本字符串替代：
   - `aw.plugin-recovery.v3`：插件生产内容依赖当前 `target {list,set,exclude,include}` 或 `plugin {list,show,install,remove,status,sync}` 行为时声明。调用方按[插件恢复业务数据 v3](cli.md#插件恢复业务数据-v3)读取状态与生命周期业务载荷。
   - `aw.cli-output.v2`：脚本读取统一 CLI JSON 外壳时声明。消费者按顶层 `schemaVersion: 2` 读取响应。参见[统一结果结构](cli.md#2-统一结果结构)。
+  - `aw.cli-dry-run.v1`：脚本或 Skill 调用生命周期/来源命令的 `--dry-run` 只读预检时声明。
+  - `aw.plugin-config-patch.v1`：脚本或 Skill 调用 `aw plugin config patch --value-stdin` 执行原子批量配置写入时声明。
+  - `aw.plugin-i18n.v1`：声明顶层 `i18n` 多语言词典时自动派生；在 Catalog 构建期由 `getCatalogBuildCapabilities` 上提至 Catalog Header 能力集合。
   - `aw.plugin-config.v5`：使用 Config Definition v5 时声明。
   - `aw.plugin-config-set.v1`：使用有序规范化的有限标量集合字段（`type: "set"`）时派生要求。
   - `aw.plugin-config-set-suggestions.v1`：在 `type: "set"` 字段/属性上声明 `suggestions`，或复合对象 `suggestions.targets` 包含 `set` 属性时派生要求。
@@ -134,6 +137,34 @@ aw dev plugin capabilities --surface config --json
 - 所有 source 路径必须位于插件源码根目录内，严禁以相对路径或符号链接逃逸到插件根外。
 - 严禁源码文件或依赖路径进入任意深度的 `.git/` 或 `node_modules/` 目录。
 - 源码树内不得包含符号链接或特殊文件节点。
+
+<a id="插件多语言i18n"></a>
+### 2.2.1 插件多语言（`i18n` 与 `PluginLocaleBundleV1`）
+
+`host` 与 `kind: "command"` 插件均可在 Manifest v4 顶层声明可选 `i18n` 字段，为插件展示元数据与 Config Definition v5 展示文本提供多语言词典（不翻译 `skills/**/*.md`、`README.md`、`agentGuide` 或动态提示词模板正文）：
+
+```json
+{
+  "i18n": {
+    "defaultLocale": "zh-CN",
+    "locales": ["zh-CN", "en"]
+  }
+}
+```
+
+- **顶层声明**：
+  - `defaultLocale`：声明源 `plugin.json` 原始展示文本的自然语言标签（用于决定未译/缺译时的原文回退提示语种）。
+  - `locales`：非空、无重复的规范 BCP-47 短标签数组（`/^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-[A-Z]{2})?$/`，例如 `"zh-CN"`、`"en"`）；每个标签固定映射到相对路径 `./.agents-plugin/i18n/<locale>.json`，不在 manifest 中重复声明文件路径。
+- **能力与向前兼容边界**：声明 `i18n` 自动派生 `aw.plugin-i18n.v1`，并由 Catalog 构建器上提至 Catalog Header 能力集合；**不向 `CatalogManifestV7Entry` 增加未知字段**，确保旧版 CLI 通过能力闸门返回清晰的不支持诊断。
+- **伴生词典结构（`PluginLocaleBundleV1`）**：每个 `./.agents-plugin/i18n/<locale>.json` 必须为有效 UTF-8 普通文件（禁 symlink、禁路径越界、单文件 `<= 256 KiB`、禁重复键、拒绝未知字段与空字符串译文），顶层结构如下：
+  - `schemaVersion`: 必须为 `1`。
+  - `plugin?`: `{ displayName?, shortDescription?, description? }`。
+  - `config?`: 继承公共层 `{ groups?, fields?, summaries? }`，并支持 `definitions?`（供本插件与跨插件 `$ref` 展开合并）与 `platforms?`（按目标平台的 `groups`/`fields`/`summaries` 覆盖）。
+  - `ConfigNodeTranslation` 允许 `title`、`description`、`suggestions: { title?, description? }`、`presets: Record<presetId, { title?, description? }>`、`properties`、`variants: { cases?: Record<caseKey, { properties? }>, otherwise?: { properties? } }` 与 `items`。
+  - **严格禁止翻译逻辑字段**：禁止将 `suggestions.hint`、`value`、`id`、配置键名、枚举常量或命令名写入词典；`aw dev plugin validate` 与打包阶段严格拒绝孤儿键（未命中源 manifest 真实字段/定义/平台分支/变体/预设路径的键）和非法逻辑键。
+- **构建期自包含合并与摘要绑定**：构建器在展开跨插件 `$ref`（`definitions` 与 `summaries`）的同一阶段，将同源提供方译文与消费方局部覆写译文合并写入目标插件 bundle 的 `./.agents-plugin/i18n/<locale>.json`（提供方仍保留自身 `definitions` 译文）；因 `contentDigest` 覆盖 bundle 全文件，仅修改译文必导致 `contentDigest` 变化。
+- **运行时回退与术语规范**：`aw plugin list/show/config schema --locale <tag>` 逐项按 `requestedLocale → 语言主标签 → plugin.json 原文` 回退，返回 `i18n: { requestedLocale, resolvedLocale, defaultLocale, fallbackUsed }`；已声明词典缺失或损坏时 fail-open 回退原文并发出非阻塞 `pluginLocaleUnavailable` 警告。译文术语与后果区分词须遵循唯一真值表[用户术语表](../maintainers/architecture/web-ui.md#用户术语表)（仓外发布产物同步见 `aw dev guide plugin-basics --json` 与 `aw dev guide config --json`）。
+- **默认值语言中性原则**：manifest 的 `default` 值应避免写入仅限单一自然语言的说明句子，以免跨语言切换时在界面默认配置中泄露硬编码单语文本。
 
 ### 2.3 五类组件与静态扩展
 
@@ -355,7 +386,7 @@ Config v5 的非敏感标量字段、`type: "set"` 字段及固定对象的标�
 - **仅限顶层 string**：仅允许顶层 `type: "string"` 的字段声明 `sensitive: true`。
 - **严禁默认值与枚举**：敏感字段严禁声明 `default` 或 `choices`。
 - **禁止复合类型声明**：`object`、对象子属性、KV child、`number`、`boolean`、`array` 严禁声明 sensitive。
-- 写入保护：`aw plugin config set` 严禁通过 argv `--value-json` 或 `--preset` 提交敏感值；必须经标准输入使用 `--value-stdin`（读取原始 UTF-8 直至 EOF，不自动 trim，支持从环境变量、文件、剪贴板或密码管理器管道传入）。
+- **写入保护**：`aw plugin config set` 与 `aw plugin config patch` 严禁通过 argv `--value-json` 或 `--preset` 提交敏感值；必须经标准输入使用 `--value-stdin`（单键 `set` 读取原始 UTF-8 直至 EOF 且不自动 trim；批量 `patch` 读取单个 UTF-8 JSON 对象 `{ set?, unset? }`，敏感值永不进入 argv、日志或诊断）。
 
 #### 正则模式与长度校验（RE2-WASM）
 
@@ -405,6 +436,7 @@ Store v6 内部隔离维护两类配置值容器：
 
 ### 4.3 配置变更命令行为
 
-- `aw plugin config set`：基于编译后的字段定义校验输入并原子提交。
+- `aw plugin config set`：基于编译后的字段定义校验输入并原子提交单键变更。
+- `aw plugin config patch <plugin> --value-stdin`（能力 `aw.plugin-config-patch.v1`）：从 stdin 读取单个 UTF-8 JSON 对象 `{ set?: Record<string, unknown>, unset?: string[] }`（非空、`set`/`unset` 键集合严格互斥、拒绝未知顶层键），与 `set`/`unset` 共享同一校验与写入引擎，在单次 `AW_HOME` 写锁内原子提交全部键变更并执行至多一次 `--apply`；若 `--apply` 触发删输出或共享影响且未传 `--yes`，在保存前返回 `blocked`（退出码 `3`）与 `confirmationRequired`。
 - `aw plugin config unset`：仅移除当前 profile 中已存在的键，清理过期字段，不虚构未变化的生效状态。
 - `aw plugin config reset`：显式恢复通道。清除选定的 common 或指定平台层后，若仍有其它非空值层保留则回执标记 `clearedLayer`；若健康普通文件的最后一个值层被清空，或执行整文档重置与损坏文件恢复，文件被删除并返回 `deletedFile`。其它节点按实际类型处置：不存在为 `absent`、符号链接解除为 `unlinkedSymlink`、仅目录节点执行同父隔离并返回 `quarantinedDirectory`。具体底层物理存储恢复语义参见[状态与配置架构说明](../maintainers/architecture/config-and-status.md#41-store-v6-物理持久化-envelope-规范)。
