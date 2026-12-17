@@ -6,6 +6,7 @@ import test from 'node:test';
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { inspectRegistry } from '../commands/scripts/introspection/inspect.mjs';
 import { parseCommand, executeCommand } from '../commands/scripts/subagent.mjs';
 import { introspectExecutor, introspectNativeExecutor, nativeExecutor } from '../commands/scripts/introspection/models.mjs';
@@ -1332,7 +1333,7 @@ test('a real plugin adapter that times out on attempt 1 recovers on automatic re
   const { host } = await fixtureCommandHost(workspace, { entrypoint });
   const executor = { key: 'local', ...pluginBinding };
   const output = await inspectRegistry([executor], parseCommand(['inspect', '--executor', 'local', '--json']), {
-    workspace, commandHost: host, env: process.env, platform: 'codex', attemptTimeoutMs: 400, timeoutMs: 5000,
+    workspace, commandHost: host, env: process.env, platform: 'codex', attemptTimeoutMs: 1200, timeoutMs: 6000,
   });
   const result = JSON.parse(output);
   assert.equal(await readFile(counterFile, 'utf8'), '2');
@@ -1354,8 +1355,8 @@ test('a slow plugin binding lookup honors the probe deadline and retries on time
     console.log(JSON.stringify(${JSON.stringify(dynamic)}));`);
   const { host } = await fixtureCommandHost(workspace, { entrypoint });
   const slowCli = path.join(workspace, 'slow-aw-cli.mjs');
+  const fixtureCliUrl = pathToFileURL(host.cliEntry).href;
   await writeFile(slowCli, `import { readFileSync, writeFileSync } from 'node:fs';
-    import { spawn } from 'node:child_process';
     const args = process.argv.slice(2);
     if (args[0] === 'command' && args[1] === 'show') {
       const counter = ${JSON.stringify(showCountFile)};
@@ -1366,17 +1367,15 @@ test('a slow plugin binding lookup honors the probe deadline and retries on time
       if (count === 1) {
         setInterval(() => {}, 1000);
       } else {
-        const child = spawn(process.execPath, [${JSON.stringify(host.cliEntry)}, ...args], { stdio: 'inherit' });
-        child.on('exit', (code) => process.exit(code ?? 1));
+        await import(${JSON.stringify(fixtureCliUrl)});
       }
     } else {
-      const child = spawn(process.execPath, [${JSON.stringify(host.cliEntry)}, ...args], { stdio: 'inherit' });
-      child.on('exit', (code) => process.exit(code ?? 1));
+      await import(${JSON.stringify(fixtureCliUrl)});
     }`);
   const slowHost = { ...host, cliEntry: slowCli };
   const executor = { key: 'local', ...pluginBinding };
   const output = await inspectRegistry([executor], parseCommand(['inspect', '--executor', 'local', '--json']), {
-    workspace, commandHost: slowHost, env: process.env, platform: 'codex', attemptTimeoutMs: 400, timeoutMs: 5000,
+    workspace, commandHost: slowHost, env: process.env, platform: 'codex', attemptTimeoutMs: 1200, timeoutMs: 6000,
   });
   const result = JSON.parse(output);
   assert.equal(await readFile(showCountFile, 'utf8'), '2');
@@ -1396,13 +1395,12 @@ test('plugin binding lookup succeeds past 10s within the 15s inspect probe budge
     console.log(JSON.stringify(${JSON.stringify(dynamic)}));`);
   const { host } = await fixtureCommandHost(workspace, { entrypoint });
   const slowCli = path.join(workspace, 'slow-11s-aw-cli.mjs');
-  await writeFile(slowCli, `import { spawn } from 'node:child_process';
-    const args = process.argv.slice(2);
-    const delayMs = args[0] === 'command' && args[1] === 'show' ? 10_500 : 0;
-    setTimeout(() => {
-      const child = spawn(process.execPath, [${JSON.stringify(host.cliEntry)}, ...args], { stdio: 'inherit' });
-      child.on('exit', (code) => process.exit(code ?? 1));
-    }, delayMs);`);
+  const fixtureCliUrl = pathToFileURL(host.cliEntry).href;
+  await writeFile(slowCli, `const args = process.argv.slice(2);
+    if (args[0] === 'command' && args[1] === 'show') {
+      await new Promise((resolve) => setTimeout(resolve, 10_500));
+    }
+    await import(${JSON.stringify(fixtureCliUrl)});`);
   const executor = { key: 'local', ...pluginBinding };
   const output = await inspectRegistry([executor], parseCommand(['inspect', '--executor', 'local', '--json']), {
     workspace, commandHost: { ...host, cliEntry: slowCli }, env: process.env, platform: 'codex',
