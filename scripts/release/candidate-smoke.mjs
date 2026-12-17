@@ -139,8 +139,7 @@ export async function installCandidatePackages(bundleRoot, manifest, root, env, 
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? process.arch;
   const shared = [PACKAGE_NAMES[2], ...(platform === 'win32' ? [`@lesliechan721/aw-windows-job-win32-${arch}`] : [])];
-  // Install third parties once per package. Copy the shared packages into each
-  // prefix so neither CLI can resolve its sibling or borrow its optional deps.
+  // Install third parties once. Only the aw prefix receives both products.
   for (const name of [...shared, ...PACKAGE_NAMES.slice(0, 2)]) {
     const entry = packages.get(name);
     const dependencies = Object.fromEntries(Object.entries({ ...entry.metadata.dependencies, ...entry.metadata.optionalDependencies }).filter(([dependency]) => !ALL_PACKAGE_NAMES.includes(dependency)));
@@ -155,11 +154,11 @@ export async function installCandidatePackages(bundleRoot, manifest, root, env, 
   for (const [index, bin] of bins.entries()) {
     const prefix = path.join(root, bin);
     const consumer = PACKAGE_NAMES[index];
-    for (const name of [...shared, consumer]) {
+    for (const name of [...shared, ...PACKAGE_NAMES.slice(index, 2)]) {
       const destination = packagePath(prefix, name);
       await fs.mkdir(path.dirname(destination), { recursive: true });
       const source = packages.get(name).unpackedRoot;
-      if (index === 0 && shared.includes(name)) await fs.cp(source, destination, { recursive: true, verbatimSymlinks: true });
+      if (index === 0 && name !== consumer) await fs.cp(source, destination, { recursive: true, verbatimSymlinks: true });
       else await fs.rename(source, destination);
       assert.equal((await fs.lstat(destination)).isSymbolicLink(), false);
     }
@@ -183,7 +182,7 @@ export async function checkInstalledEntrypoints(root, env) {
   for (const [index, bin] of bins.entries()) {
     const prefix = path.join(root, bin);
     const packageRoot = packagePath(prefix, PACKAGE_NAMES[index]);
-    await assert.rejects(fs.access(packagePath(prefix, PACKAGE_NAMES[1 - index])), { code: 'ENOENT' });
+    if (index === 1) await assert.rejects(fs.access(packagePath(prefix, PACKAGE_NAMES[0])), { code: 'ENOENT' });
     const metadata = JSON.parse(await fs.readFile(path.join(packageRoot, 'package.json'), 'utf8'));
     const args = index === 0 ? ['--version', '--json'] : ['--help'];
     if (typeof metadata.bin?.[bin] !== 'string') throw new Error(`Missing installed bin: ${bin}.`);
@@ -194,9 +193,10 @@ export async function checkInstalledEntrypoints(root, env) {
     if (process.platform !== 'win32') assert.ok(stats.mode & 0o111, `${bin} must be executable`);
     const shim = path.join(prefix, 'node_modules', '.bin', `${bin}${process.platform === 'win32' ? '.cmd' : ''}`);
     await fs.access(shim);
-    const result = process.platform === 'win32'
-      ? await capture('cmd.exe', ['/d', '/s', '/c', `""${shim}" ${args.join(' ')}"`], { cwd: prefix, env, windowsVerbatimArguments: true })
-      : await capture(shim, args, { cwd: prefix, env });
+    const invoke = (args) => process.platform === 'win32'
+      ? capture('cmd.exe', ['/d', '/s', '/c', `""${shim}" ${args.join(' ')}"`], { cwd: prefix, env, windowsVerbatimArguments: true })
+      : capture(shim, args, { cwd: prefix, env });
+    const result = await invoke(args);
     if (bin === 'aw') {
       const version = JSON.parse(result.stdout);
       assert.equal(version.schemaVersion, 2);
@@ -210,6 +210,19 @@ export async function checkInstalledEntrypoints(root, env) {
         assert.ok(commands.some((item) => item === name || item.startsWith(name + ' ')), name);
       }
     }
+    const versionArgs = index === 0 ? ['dev', 'eval', 'version', '--json'] : ['--version', '--json'];
+    assert.deepEqual(JSON.parse((await invoke(versionArgs)).stdout), {
+      name: PACKAGE_NAMES[1], version: metadata.version, capabilities: ['aw.eval-cli.v2'],
+    });
+    const probe = await capture(process.execPath, ['--input-type=module', '--eval', [
+      "import assert from 'node:assert/strict';",
+      "if (process.argv[1] === 'aw-skill-eval') assert.throws(() => import.meta.resolve(process.argv[2]), { code: 'ERR_MODULE_NOT_FOUND' });",
+      "console.log(import.meta.resolve(process.argv[3] + '/bin'));",
+    ].join('\n'), bin, ...PACKAGE_NAMES.slice(0, 2)], { cwd: packageRoot, env });
+    const evalRoot = packagePath(prefix, PACKAGE_NAMES[1]);
+    const engine = JSON.parse(await fs.readFile(path.join(evalRoot, 'package.json'), 'utf8'));
+    assert.equal(engine.version, metadata.version);
+    assert.equal(fileURLToPath(probe.stdout.trim()), path.resolve(evalRoot, engine.bin['aw-skill-eval']));
     const imports = PACKAGE_NAMES.slice(index === 0 ? 2 : 1);
     const resolved = await capture(process.execPath, ['--input-type=module', '--eval', "const resolved = []; for (const name of process.argv.slice(1)) { await import(name); resolved.push(import.meta.resolve(name)); } console.log(JSON.stringify(resolved));", ...imports], { cwd: packageRoot, env });
     for (const [i, url] of JSON.parse(resolved.stdout).entries()) assert.ok(fileURLToPath(url).startsWith(`${packagePath(prefix, imports[i])}${path.sep}`));

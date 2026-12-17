@@ -47,6 +47,9 @@ importers:
 
   packages/cli:
     dependencies:
+      '@lesliechan721/agent-skill-eval':
+        specifier: workspace:0.1.0
+        version: link:../agent-skill-eval
       '@lesliechan721/aw-plugin-core':
         specifier: workspace:0.1.0
         version: link:../plugin-core

@@ -1,5 +1,4 @@
-import { spawn } from 'node:child_process';
-import os from 'node:os';
+import { runPassthrough } from './passthrough.js';
 import path from 'node:path';
 
 import { validateCommandEnvironment, type CommandLaunch } from '@lesliechan721/aw-plugin-core/manifest';
@@ -101,42 +100,9 @@ export async function prepareManagedCommandRun(options: ManagedCommandRunOptions
 
 export async function runManagedCommand(options: ManagedCommandRunOptions): Promise<number> {
   const invocation = await prepareManagedCommandRun(options);
-  return new Promise<number>((resolve, reject) => {
-    const child = spawn(invocation.executable, invocation.args, {
-      cwd: invocation.cwd,
-      env: invocation.env,
-      stdio: 'inherit',
-      shell: false,
-    });
-    const signals: NodeJS.Signals[] = process.platform === 'win32' ? ['SIGINT', 'SIGTERM'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
-    const handlers = new Map<NodeJS.Signals, () => void>();
-    let received: NodeJS.Signals | undefined;
-    const clean = (): void => { for (const [signal, handler] of handlers) process.off(signal, handler); };
-    for (const signal of signals) {
-      const handler = (): void => {
-        received = signal;
-        try { child.kill(signal); } catch { /* Forwarding is best effort. */ }
-      };
-      handlers.set(signal, handler);
-      process.on(signal, handler);
-    }
-    child.once('error', () => {
-      clean();
-      reject(new ManagedCommandError('commandSpawnFailed', 'The operating system could not start the managed command.'));
-    });
-    child.once('exit', (code, signal) => {
-      clean();
-      if (process.platform === 'win32' && received) {
-        resolve(received === 'SIGINT' ? 130 : 143);
-        return;
-      }
-      if (signal && process.platform !== 'win32') {
-        const number = os.constants.signals[signal] ?? 0;
-        try { process.kill(process.pid, signal); } catch { /* The numeric fallback is required when self-signalling is unavailable. */ }
-        resolve(128 + number);
-        return;
-      }
-      resolve(code ?? 1);
-    });
-  });
+  try {
+    return await runPassthrough(invocation);
+  } catch {
+    throw new ManagedCommandError('commandSpawnFailed', 'The operating system could not start the managed command.');
+  }
 }
