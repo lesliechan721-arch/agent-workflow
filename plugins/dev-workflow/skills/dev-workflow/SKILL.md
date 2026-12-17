@@ -29,20 +29,20 @@ metadata:
 
 - `playbooks/research.md` — 评估方向与取舍、暂不设计或编码时的只读方案调研（默认仅对话直答，按需留档）
 - `playbooks/design.md` — 事实摸底、需求对齐与原型校准、架构与测试接缝、轻锚点 `spec.md` 落盘（单独停在设计，或作为实施前置设计阶段）
-- `playbooks/implement.md` — 新增或改变用户行为、多单元切片交付与宽范围机械重构（`expand → migrate batches → contract`）：就绪与恢复闸门、Tier 0/1/2 分级切片、Frontier 动态多代理按需隔离执行及独立验真审查
-- `playbooks/bug-fix.md` — 亲手复现、二分锁定根因、条件 TDD 与同表面复验
-- `playbooks/refactor.md` — 行为等价的局部或中规模结构重构、调用方迁移与代码简化
-- `playbooks/perf.md` — 单次性能瓶颈排查，按 7 条性能口诀优化并实测
-- `playbooks/hillclimb.md` — 有限预算内持续寻优（冻结 harness + `decisions.tsv`）
+- `playbooks/implement.md` — 新增或改变用户行为、多单元切片交付及外部路线 Tier 1/2 升级承接：就绪与恢复闸门、Tier 0/1/2 分级切片、Frontier 动态多代理按需隔离执行及独立验真审查
+- `playbooks/bug-fix.md` — 亲手复现、二分锁定根因、条件 TDD 与同表面复验（跨模块大修可按规模切入 `playbooks/implement.md`）
+- `playbooks/refactor.md` — 先锁行为基线与读者负担，再按规模原地小步简化或（跨模块重构与宽范围 `expand → migrate batches → contract` 机械迁移达 Tier 1/2）携等价与降负门禁切入 `playbooks/implement.md`
+- `playbooks/perf.md` — 单次性能瓶颈排查，按 7 条性能口诀同口径复测（罕见跨模块多切片方案可借道 `playbooks/implement.md`）
+- `playbooks/hillclimb.md` — 有限预算内持续寻优（冻结 harness + `decisions.tsv`，保持独立假设-测量-回滚循环）
 - `playbooks/compose.md` — 无匹配单一路线或显式只要先设计多阶段混合路线时的元工作流设计器（可证伪谓词、相称严谨度、改前基线 harness 与逐假设实验循环）
-- `playbooks/backlog.md` — 核实 `.dev-workflows/backlog.md` 全量 5 类双态卡片或点名的指定卡片 `ID`，阶段 1 严守只读三组汇报并暂停（覆盖默认自主推进条款），阶段 2 单轮混合批准清理、挂靠或就地切入对应路线执行
-- `playbooks/retro.md` — 复盘当前会话/显式日志与仓库历史重复错，阶段 1 严守只读分级提案并暂停（覆盖默认自主推进条款），获批后逐级硬化仓库或落地本仓一手 Skill 改进并验证
+- `playbooks/backlog.md` — 核实 `.dev-workflows/backlog.md` 全量 5 类双态卡片或点名的指定卡片 `ID`，阶段 1 严守只读三组汇报并暂停（覆盖默认自主推进条款），阶段 2 单轮混合批准清理、挂靠或按规模就地切入对应路线执行
+- `playbooks/retro.md` — 复盘当前会话/显式日志与仓库历史重复错，阶段 1 严守只读分级提案并暂停（覆盖默认自主推进条款），获批后逐级硬化仓库或落地本仓一手 Skill 改进并验证（本入口复杂改动路由：阶段 2 获批跨插件/多文件或代码与 Skill 混改达 Tier 1/2 且本会话可承接协调时，携第 3 节硬门禁切入 `playbooks/implement.md` 完成交付、校验与删卡）
 
 ## 子代理委派、意图映射与纪律传递
 
-- **编码、重构、调试或切片实现子代理**：经 `spawn-subagent`（全新干净上下文）采用 `assets/implementation-task-template.md` 委派；4 档模型复杂度选型由 `spawn-subagent` 单真相源负责，调用方按单元性质传入领域专长提示（如 `backend`、`frontend`、`cli`、`testing` 等）与已落盘文件指针。
+{{aw.include:implementer-delegation}}
 - **批量平行扇出、同题竞速与多方案竞争**：批量分片覆盖或同题竞速调用 `orchestrate-swarm`；高代价或存在实质分歧的多方案竞争与独立裁判调用 `orchestrate-arena`。
-- **只读调查、独立验真及专业评审内部委派的独立子代理**：经 `spawn-subagent` 按对应专业 Skill 的路由意图及专用 brief 委派，不附带编码实施模板且不修改产品源码（`dev-verify` 与 `dev-review` 均先由主协调者直接加载读取选席规则后再按需派生独立子代理，不绕过直接整体外包）。
+- **只读调查、独立验真及专业评审内部委派的独立子代理**：经 `spawn-subagent` 按对应专业 Skill 的路由意图及专用 brief 委派，**不附带** `assets/implementer-instructions.md` 且不修改产品源码（`dev-verify` 与 `dev-review` 均先由主协调者直接加载读取选席规则后再按需派生独立子代理，不绕过直接整体外包）。
 
 ## 工作位置与中断恢复
 

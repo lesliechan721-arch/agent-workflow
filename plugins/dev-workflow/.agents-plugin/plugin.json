@@ -99,6 +99,9 @@
         "source": "./shared/implement/playbooks/implement.md",
         "stripLeadingHeading": true
       },
+      "implementer-delegation": {
+        "source": "./shared/implement/implementer-delegation.md"
+      },
       "retro-playbook": {
         "source": "./shared/retro/playbooks/retro.md",
         "stripLeadingHeading": true
@@ -177,8 +180,8 @@
       },
       {
         "skill": "dev-workflow",
-        "target": "assets/implementation-task-template.md",
-        "source": "./shared/implement/assets/implementation-task-template.md"
+        "target": "assets/implementer-instructions.md",
+        "source": "./shared/implement/assets/implementer-instructions.md"
       },
       {
         "skill": "dev-design",
@@ -247,8 +250,8 @@
       },
       {
         "skill": "dev-implement",
-        "target": "assets/implementation-task-template.md",
-        "source": "./shared/implement/assets/implementation-task-template.md"
+        "target": "assets/implementer-instructions.md",
+        "source": "./shared/implement/assets/implementer-instructions.md"
       },
       {
         "skill": "dev-workflow",

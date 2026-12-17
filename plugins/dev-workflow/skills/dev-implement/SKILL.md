@@ -23,6 +23,10 @@ metadata:
 {{aw.include:principles-design}}
 {{aw.include:principles-execution}}
 
+## 实现子代理委派
+
+{{aw.include:implementer-delegation}}
+
 ---
 
 {{aw.include:implement-playbook}}

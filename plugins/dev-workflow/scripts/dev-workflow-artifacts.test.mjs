@@ -232,7 +232,7 @@ test('declares the pure-static 16-Skill dev-workflow manifest with verifyPool, r
     },
   ]);
   assert.deepEqual(Object.keys(sourceManifest.buildConfig.skillIncludes).sort(), [
-    'core-rules', 'design-playbook', 'implement-playbook', 'principles-design', 'principles-execution', 'research-playbook', 'retro-playbook',
+    'core-rules', 'design-playbook', 'implement-playbook', 'implementer-delegation', 'principles-design', 'principles-execution', 'research-playbook', 'retro-playbook',
   ]);
   if (testContext) {
     assert.equal(manifest.buildConfig?.skillIncludes, undefined);
@@ -253,6 +253,7 @@ const allPrincipleFiles = [...designPrincipleFiles, ...executionPrincipleFiles].
 const sharedResearch = await readFile(path.join(sourceRoot, 'shared/research/playbooks/research.md'), 'utf8');
 const sharedDesign = await readFile(path.join(sourceRoot, 'shared/design/playbooks/design.md'), 'utf8');
 const sharedImplement = await readFile(path.join(sourceRoot, 'shared/implement/playbooks/implement.md'), 'utf8');
+const sharedImplementerDelegation = (await readFile(path.join(sourceRoot, 'shared/implement/implementer-delegation.md'), 'utf8')).trimEnd();
 const sharedRetro = await readFile(path.join(sourceRoot, 'shared/retro/playbooks/retro.md'), 'utf8');
 const sharedBacklog = await readFile(path.join(sourceRoot, 'shared/references/feedback-backlog.md'), 'utf8');
 const sharedStaticGuardContract = await readFile(path.join(sourceRoot, 'shared/references/static-guard-contract.md'), 'utf8');
@@ -300,15 +301,17 @@ if (testContext) {
       const workflowCorePos = workflow['SKILL.md'].indexOf(coreRules);
       const workflowPrinciplesPos = workflow['SKILL.md'].indexOf(allPrinciplesSection);
       assert.ok(workflowCorePos >= 0 && workflowPrinciplesPos > workflowCorePos, 'dev-workflow must inline shared core-rules before 16 principles');
+      assert.ok(workflow['SKILL.md'].includes(sharedImplementerDelegation), 'dev-workflow must inline shared implementer-delegation');
       assert.match(workflow['SKILL.md'], /不在开发内越权扩围/u, 'dev-workflow must carry dev-task hardening scope fence in entry rule');
       assert.doesNotMatch(workflow['SKILL.md'], /当前入口(?:自带|无)复盘路线|否则提示用户显式启动 `dev-retro`/u);
 
       const implementBody = sharedImplement.replace(/^#[^\r\n]*\r?\n+/u, '').trimEnd();
       const implementCorePos = implement['SKILL.md'].indexOf(coreRules);
       const implementPrinciplesPos = implement['SKILL.md'].indexOf(allPrinciplesSection);
+      const implementDelegationPos = implement['SKILL.md'].indexOf(sharedImplementerDelegation);
       const implementBodyPos = implement['SKILL.md'].indexOf(implementBody);
       assert.ok(implementCorePos >= 0 && implementPrinciplesPos > implementCorePos, 'dev-implement must inline shared core-rules before 16 principles');
-      assert.ok(implementBodyPos > implementPrinciplesPos, 'dev-implement must inline implement playbook after 16 principles');
+      assert.ok(implementDelegationPos > implementPrinciplesPos && implementBodyPos > implementDelegationPos, 'dev-implement must inline implementer-delegation between 16 principles and implement playbook');
       assert.match(implement['SKILL.md'], /不在实现任务内越权扩围/u, 'dev-implement must carry implementation hardening scope fence in entry rule');
       assert.match(implement['SKILL.md'], /点名特定卡片 `ID`[\s\S]*删卡回显/u, 'dev-implement must retain named-card deletion closeout');
       assert.doesNotMatch(implement['SKILL.md'], /当前入口(?:自带|无)复盘路线/u);
@@ -323,8 +326,13 @@ if (testContext) {
       assert.ok(retroBodyPos > retroPrinciplesPos, 'dev-retro must inline retro playbook after 16 principles');
       assert.doesNotMatch(
         retro['SKILL.md'],
-        /授权内可逆工程实施直接推进|高于任何默认自主推进条款|不在(?:本|实现)任务内(?:越权)?扩围|提示用户(?:经 `dev-workflow` 复盘或|否则)?显式启动 `dev-retro`|由积压分诊路线进入|且与本轮相关|全量 5 类整理提示使用/u,
-        'dev-retro must not inline conflicting autonomous-dev, dangling override, unreachable route, or self-referential rules',
+        /授权内可逆工程实施直接推进|高于任何默认自主推进条款|不在(?:本|实现)任务内(?:越权)?扩围|提示用户(?:经 `dev-workflow` 复盘或|否则)?显式启动 `dev-retro`|由积压分诊路线进入|且与本轮相关|全量 5 类整理提示使用|内置实施切片路线|如独立 `dev-retro`|`plan\.md`|Phase 2–4|Tier 1\/2/u,
+        'dev-retro must not inline conflicting autonomous-dev, dangling override, unreachable route, undefined implement jargon, or self-referential rules',
+      );
+      assert.doesNotMatch(
+        workflow['playbooks/retro.md'],
+        /内置实施切片路线|不含实施切片路线|如独立 `dev-retro`/u,
+        'shared retro playbook must remain entry-agnostic without dual-entry unreachable branches',
       );
       assert.match(retro['SKILL.md'], /按确认更新既有卡片状态/u, 'retro stage 2 must cover existing-card state transitions');
       assert.match(
@@ -356,6 +364,8 @@ if (testContext) {
         'encode-lessons-in-structure must co-locate entry-agnostic write-scope restraint',
       );
       assert.ok(!Object.hasOwn(retro, 'playbooks/retro.md'), 'dev-retro must not ship duplicate playbooks/retro.md');
+      assert.ok(!Object.hasOwn(retro, 'playbooks/implement.md'), 'dev-retro must not project playbooks/implement.md');
+      assert.ok(!Object.hasOwn(retro, 'assets/implementer-instructions.md'), 'dev-retro must not project implementer-instructions.md');
       assert.equal(workflow['playbooks/retro.md'], sharedRetro);
 
       const designBody = sharedDesign.replace(/^#[^\r\n]*\r?\n+/u, '').trimEnd();
@@ -398,12 +408,16 @@ if (testContext) {
         'assets/plan-template.md',
         'assets/task-template.md',
         'assets/resume-template.md',
-        'assets/implementation-task-template.md',
+        'assets/implementer-instructions.md',
       ]) {
         assert.ok(Object.hasOwn(workflow, file), `dev-workflow missing ${file}`);
         assert.ok(Object.hasOwn(implement, file), `dev-implement missing ${file}`);
         assert.equal(workflow[file], implement[file], `dev-workflow and dev-implement diverged on ${file}`);
       }
+      assert.ok(!Object.hasOwn(workflow, 'assets/implementation-task-template.md'), 'dev-workflow must retire legacy implementation-task-template.md');
+      assert.ok(!Object.hasOwn(implement, 'assets/implementation-task-template.md'), 'dev-implement must retire legacy implementation-task-template.md');
+      // Static contract exception: implementer-instructions.md is forwarded verbatim to isolated external/native subagents where relative principles/*.md paths 404, <task>/tmp/ pollutes non-gitignored repos or clean worktrees, and bare dev-tdd skip references lack local skip criteria; behavior test is not suitable because static absence of these cross-sandbox hazards must be checked directly on the shipped file.
+      assert.doesNotMatch(workflow['assets/implementer-instructions.md'], /principles\/[\w-]+\.md|<task>\/tmp\/|`dev-tdd`\s*跳过/u);
 
       assert.ok(!Object.hasOwn(outputs['dev-formal-verify-author'], 'references/formal-check.md'));
       assert.ok(!Object.hasOwn(outputs['dev-verify'], 'references/formal-check.md'));

@@ -952,7 +952,7 @@ test('prepared bundle renders the two static Skills on every supported platform'
     const prototypeRoot = path.join(platformSkillsRoot, 'decision-prototype');
     for (const resource of [
       'assets/prototype-brief.md',
-      'assets/prototype-build-task.md',
+      'assets/worker-instructions.md',
       'assets/prototype-verdict.md',
       'references/ui-prototype.md',
       'references/logic-prototype.md',
@@ -960,6 +960,7 @@ test('prepared bundle renders the two static Skills on every supported platform'
       await access(path.join(prototypeRoot, resource));
     }
     for (const retired of [
+      'assets/prototype-build-task.md',
       'assets/prototype.schema.json',
       'assets/feedback.schema.json',
       'assets/review-shell/index.html',

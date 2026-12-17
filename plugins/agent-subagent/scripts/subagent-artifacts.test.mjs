@@ -274,6 +274,8 @@ for (const { id, platform, basis, managedCommands = true, config, selection = fa
     assert.doesNotMatch(skillText + selectionText, /clamp\(baseline/u, id);
     // Native zero-hop inline boundary rule must not bait reading assets/task-instructions.md
     assert.doesNotMatch(skillText, /assets\/task-instructions\.md/u, id);
+    // Static contract exception: external CLI flag --instructions-file must not leak into native delegation sections across rendered platform/offline variants; behavior test is not suitable because all 8 platforms and offline/native-only variants must be verified deterministically without live host sessions.
+    assert.doesNotMatch(skillText, /--instructions-file/u, id);
     assert.match(output['assets/task-instructions.md'], /权限取本次授权与实际工具权限的交集/u);
     assert.doesNotMatch(selectionText, /\bdeep\b|subagentCommands|nativeModels|routingMode=|budgetProfile=/u, id);
     assert.doesNotMatch(skillText + selectionText, /inspect`?\s*推断/u, id);
@@ -350,6 +352,7 @@ for (const { id, platform, basis, managedCommands = true, config, selection = fa
       assert.doesNotMatch(skillText + output[executionPath] + commText, /(?<!no)-interactive\b|read="/u);
     } else {
       assert.equal(Object.values(output).some((body) => body.includes('{{aw.command}}')), false);
+      assert.equal(Object.values(output).some((body) => body.includes('--instructions-file')), false, id);
       assert.doesNotMatch(skillText.split('---')[1], /(?:description:).*外部执行器/u, id);
       assert.doesNotMatch(skillText + selectionText, /removed-executor|codex-local|agy-local/u);
       assert.doesNotMatch(skillText + selectionText, /自省/u);
