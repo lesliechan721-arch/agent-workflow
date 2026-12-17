@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.140",
+  "catalogVersion": "0.1.0-beta.141",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -8,7 +8,8 @@
         "aw.catalog-shared-platform-bundle.v1",
         "aw.catalog-snapshot.v7",
         "aw.managed-commands-generic.v1",
-        "aw.plugin-agent-guide.v1"
+        "aw.plugin-agent-guide.v1",
+        "aw.plugin-i18n.v1"
       ]
     }
   },
@@ -23,7 +24,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "6e3c9cf8e19203a7f3cdc224c7ae45cc2121aa8c"
+    "sourceHead": "259ae962b81b393b60c9e32cccff81de4718537a"
   },
   "entries": [
     {
@@ -47,113 +48,6 @@
         "readonly",
         "cross-model",
         "panel"
-      ],
-      "strict": true,
-      "policy": {
-        "installation": "AVAILABLE",
-        "authentication": "ON_INSTALL",
-        "products": [
-          "CLAUDE",
-          "CODEX"
-        ]
-      },
-      "kind": "host",
-      "version": "0.3.0-beta.8",
-      "dependencies": [
-        "agent-subagent"
-      ],
-      "requires": {
-        "aw": {
-          "capabilities": [
-            "aw.artifact-fragments.v1",
-            "aw.plugin-build-config.v1",
-            "aw.plugin-config-array.v1",
-            "aw.plugin-config-clears-on-change.v1",
-            "aw.plugin-config-cross-plugin-ref.v1",
-            "aw.plugin-config-cross-plugin-value-ref.v1",
-            "aw.plugin-config-nested-object-suggestions.v1",
-            "aw.plugin-config-nested-object-variants.v1",
-            "aw.plugin-config-platform-only.v2",
-            "aw.plugin-config-platform-only.v3",
-            "aw.plugin-config-ref-override.v1",
-            "aw.plugin-config-suggestions.v2",
-            "aw.plugin-config-summary.v1",
-            "aw.plugin-config-summary.v2",
-            "aw.plugin-config-summary.v3",
-            "aw.plugin-config-value-ref.v1",
-            "aw.plugin-config.v2",
-            "aw.plugin-config.v3",
-            "aw.plugin-config.v4",
-            "aw.plugin-config.v5",
-            "aw.plugin-manifest.v4",
-            "aw.plugin-skills.v1",
-            "aw.portable-skills.v1"
-          ]
-        }
-      },
-      "artifactDigest": "sha256:9e453306e5f6956e82a2a5c138ed189d7a489e6ee6cec1658c0943fd2109691e",
-      "manifestDigest": "sha256:d70ac03de3e056ae8a4739285831d111ec832f0c0b2e351a0bcff1b75ed1e2de",
-      "contentDigest": "sha256:56dc63a01329c98f31c5b55785aa6b3d769d15f4e32fd38d70df2f50d1eab01f"
-    },
-    {
-      "name": "agent-content-toolkit",
-      "source": "./plugins/agent-content-toolkit",
-      "description": "编写、重构或只读评价给 Agent 读取的内容；强化具象机制、反抽象压缩、去免责剪枝、读取指针、信息层级与多跳控制。",
-      "interface": {
-        "displayName": "Agent Content Toolkit",
-        "shortDescription": "编写、重构、评价与按入口审计消融高杠杆、低冗余的 Agent-facing 内容",
-        "capabilities": [
-          "Skills"
-        ]
-      },
-      "category": "workflow",
-      "strict": true,
-      "policy": {
-        "installation": "AVAILABLE",
-        "authentication": "ON_INSTALL",
-        "products": [
-          "CLAUDE",
-          "CODEX"
-        ]
-      },
-      "kind": "host",
-      "version": "0.1.0-beta.25",
-      "dependencies": [],
-      "requires": {
-        "aw": {
-          "capabilities": [
-            "aw.plugin-build-config.v1",
-            "aw.plugin-manifest.v4",
-            "aw.plugin-skills.v1",
-            "aw.portable-skills.v1",
-            "aw.runtime-imports.v1"
-          ]
-        }
-      },
-      "artifactDigest": "sha256:af6fe085da6faea4b9b25404613337aa967bc40ddb45ab72bff42e39eb466a23",
-      "manifestDigest": "sha256:3a1fc36aaa3a59a9ea5b80f24a5fb0df20448665ce2ae2b8676e4ca095a34635",
-      "contentDigest": "sha256:a62c6770285a9d2827ce68905292ce0aa15a0a2e332cc28bc1fee044962653f6"
-    },
-    {
-      "name": "agent-explore",
-      "source": "./plugins/agent-explore",
-      "description": "面向任意工作的大范围只读事实调查：在首轮与任务中途自发将高噪声查证卸载给隔离探索子代理，按速度与成本动态选型并交付带出处、分证据层级与覆盖边界的事实底稿。",
-      "interface": {
-        "displayName": "Agent Explore",
-        "shortDescription": "跨平台、全领域的大范围只读事实调查与上下文隔离卸载",
-        "capabilities": [
-          "Skills",
-          "Instructions"
-        ]
-      },
-      "category": "workflow",
-      "tags": [
-        "explore",
-        "research",
-        "fact-finding",
-        "subagent",
-        "readonly",
-        "context-isolation"
       ],
       "strict": true,
       "policy": {
@@ -192,15 +86,125 @@
             "aw.plugin-config.v3",
             "aw.plugin-config.v4",
             "aw.plugin-config.v5",
+            "aw.plugin-i18n.v1",
             "aw.plugin-manifest.v4",
             "aw.plugin-skills.v1",
             "aw.portable-skills.v1"
           ]
         }
       },
-      "artifactDigest": "sha256:beb74f899f5fea494b0026997546cb4c1604d63beb38c739ce07cec503b6066b",
-      "manifestDigest": "sha256:096cc1b05a49fcf2b76977ce76df94165bde8971aa2c07b2152f7d6b8252f53b",
-      "contentDigest": "sha256:57f7fcc9a69f7ad5ae9c30f86471effba640264b10550c96e3c13806edb253d1"
+      "artifactDigest": "sha256:4f6a3510abb3034e14841e5e3a501cf90d6e8d4be4646bd3b435f6703bb08dd9",
+      "manifestDigest": "sha256:7fd4e92f0159531a72c390bced45719e1cfe0a2e723be63e50fa0f5eb0fe29ed",
+      "contentDigest": "sha256:cf7f2dcd7eca793074a18454eb27e8f685f1ef18f8c8e52a907e25a65a67a9bf"
+    },
+    {
+      "name": "agent-content-toolkit",
+      "source": "./plugins/agent-content-toolkit",
+      "description": "编写、重构或只读评价给 Agent 读取的内容；强化具象机制、反抽象压缩、去免责剪枝、读取指针、信息层级与多跳控制。",
+      "interface": {
+        "displayName": "Agent Content Toolkit",
+        "shortDescription": "编写、重构、评价与按入口审计消融高杠杆、低冗余的 Agent-facing 内容",
+        "capabilities": [
+          "Skills"
+        ]
+      },
+      "category": "workflow",
+      "strict": true,
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL",
+        "products": [
+          "CLAUDE",
+          "CODEX"
+        ]
+      },
+      "kind": "host",
+      "version": "0.1.0-beta.26",
+      "dependencies": [],
+      "requires": {
+        "aw": {
+          "capabilities": [
+            "aw.plugin-build-config.v1",
+            "aw.plugin-i18n.v1",
+            "aw.plugin-manifest.v4",
+            "aw.plugin-skills.v1",
+            "aw.portable-skills.v1",
+            "aw.runtime-imports.v1"
+          ]
+        }
+      },
+      "artifactDigest": "sha256:4a95444397a96a2330d1ca5bc23ceccbc89e4e2109d14500f6957778f031da29",
+      "manifestDigest": "sha256:43776a66fbc15e55c55e274ff6ba36f1311b3618d25ef55730e4a4275e92a04e",
+      "contentDigest": "sha256:249365130d75a308c9ebc09a2864cb232c06f171116d1cccfb2e5115298384da"
+    },
+    {
+      "name": "agent-explore",
+      "source": "./plugins/agent-explore",
+      "description": "面向任意工作的大范围只读事实调查：在首轮与任务中途自发将高噪声查证卸载给隔离探索子代理，按速度与成本动态选型并交付带出处、分证据层级与覆盖边界的事实底稿。",
+      "interface": {
+        "displayName": "Agent Explore",
+        "shortDescription": "跨平台、全领域的大范围只读事实调查与上下文隔离卸载",
+        "capabilities": [
+          "Skills",
+          "Instructions"
+        ]
+      },
+      "category": "workflow",
+      "tags": [
+        "explore",
+        "research",
+        "fact-finding",
+        "subagent",
+        "readonly",
+        "context-isolation"
+      ],
+      "strict": true,
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL",
+        "products": [
+          "CLAUDE",
+          "CODEX"
+        ]
+      },
+      "kind": "host",
+      "version": "0.3.0-beta.10",
+      "dependencies": [
+        "agent-subagent"
+      ],
+      "requires": {
+        "aw": {
+          "capabilities": [
+            "aw.artifact-fragments.v1",
+            "aw.plugin-build-config.v1",
+            "aw.plugin-config-array.v1",
+            "aw.plugin-config-clears-on-change.v1",
+            "aw.plugin-config-cross-plugin-ref.v1",
+            "aw.plugin-config-cross-plugin-value-ref.v1",
+            "aw.plugin-config-nested-object-suggestions.v1",
+            "aw.plugin-config-nested-object-variants.v1",
+            "aw.plugin-config-platform-only.v2",
+            "aw.plugin-config-platform-only.v3",
+            "aw.plugin-config-ref-override.v1",
+            "aw.plugin-config-suggestions.v2",
+            "aw.plugin-config-summary.v1",
+            "aw.plugin-config-summary.v2",
+            "aw.plugin-config-summary.v3",
+            "aw.plugin-config-value-ref.v1",
+            "aw.plugin-config.v2",
+            "aw.plugin-config.v3",
+            "aw.plugin-config.v4",
+            "aw.plugin-config.v5",
+            "aw.plugin-i18n.v1",
+            "aw.plugin-manifest.v4",
+            "aw.plugin-skills.v1",
+            "aw.portable-skills.v1"
+          ]
+        }
+      },
+      "artifactDigest": "sha256:5676f477b83cca431300f217236c6c4072ae00a141e4d6d16cf9b328397983ec",
+      "manifestDigest": "sha256:b501cc3678d57759b0bec402c7c03bb3cbd2e4ae10ea25be199e7eeb8502d2bd",
+      "contentDigest": "sha256:2b4e170e99cab4ca70ec702d9d1266f345720ae05860b03908e4bc87a0fc1927"
     },
     {
       "name": "agent-orchestrate",
@@ -233,7 +237,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.6",
+      "version": "0.1.0-beta.7",
       "dependencies": [
         "agent-subagent"
       ],
@@ -260,15 +264,16 @@
             "aw.plugin-config.v3",
             "aw.plugin-config.v4",
             "aw.plugin-config.v5",
+            "aw.plugin-i18n.v1",
             "aw.plugin-manifest.v4",
             "aw.plugin-skills.v1",
             "aw.portable-skills.v1"
           ]
         }
       },
-      "artifactDigest": "sha256:7e6e55d363235ed377a4c143d4a54833d9740f03b9c1db3017fd6bd3cb5dfb8f",
-      "manifestDigest": "sha256:f5f1b4e8900a45ab9bb39cbafbabb108e15d8e76aa9593255354fa8478578d81",
-      "contentDigest": "sha256:c3cb94f5a889058009e65a308daeeb75f0672e938e3fb888705404396fb875fb"
+      "artifactDigest": "sha256:4ce925a4b2d675f13eae9747532f862ccf37b5df07aa6e19e60ce8905e5921ca",
+      "manifestDigest": "sha256:c5867156cb77a4f8ec8b4f60994b8ac3018c21ed366df3acb2c6285c74234d5a",
+      "contentDigest": "sha256:8bebcd8edb05845d7d56b30e1c0113a35f0c5fff03018245cfc2305a76c01757"
     },
     {
       "name": "agent-skill-toolkit",
@@ -292,7 +297,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.40",
+      "version": "0.1.0-beta.41",
       "dependencies": [
         "agent-content-toolkit"
       ],
@@ -300,6 +305,7 @@
         "aw": {
           "capabilities": [
             "aw.plugin-build-config.v1",
+            "aw.plugin-i18n.v1",
             "aw.plugin-manifest.v4",
             "aw.plugin-skills.v1",
             "aw.portable-skills.v1",
@@ -307,9 +313,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:4fb7f9f5a5cc5ccf7888c508e874164c21e778db4664e136bf3fca3c340b013f",
-      "manifestDigest": "sha256:c1f2aee4da8e32b6387dd18b72eec68842459fd5ca055e57646a1172cef712df",
-      "contentDigest": "sha256:c89113f580d148c9807fd1047a873fc1112772f8a2217ce6f2861875fdc4ba67"
+      "artifactDigest": "sha256:7569a46db1acedbc0df7fb1b78c7c24f1a6f59b47abfc8f1dd8afe21b47269bd",
+      "manifestDigest": "sha256:f62865d5283a829d95a0950cdfb8c12b75f2183ab0d2335b86308b8b4ab95e62",
+      "contentDigest": "sha256:04e5f0e4a5b9881d789d3f32acc6d225a7ff06845dae75248e2b2ad4c13f5968"
     },
     {
       "name": "agent-subagent",
@@ -340,7 +346,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.4.0-beta.21",
+      "version": "0.4.0-beta.22",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -375,14 +381,15 @@
             "aw.plugin-config.v3",
             "aw.plugin-config.v4",
             "aw.plugin-config.v5",
+            "aw.plugin-i18n.v1",
             "aw.plugin-manifest.v4",
             "aw.portable-skills.v1"
           ]
         }
       },
-      "artifactDigest": "sha256:282ee11739b808a45c1b426b6b0997247dc3af2de20c431ce152602d8a18808e",
-      "manifestDigest": "sha256:4fd8b27ea8e178d73c4fe849c19dbbfd6c2e98f43a3f144a8a4cad7f3391bb69",
-      "contentDigest": "sha256:301cdf9301b676644c0e18af16e3a4e6f1bf056a58ed7ca9597d64a015c0d580"
+      "artifactDigest": "sha256:db5d09fb1ae171ea6aa84f3864cdb182a9ec2bd4b9267540d7db0a7a68f81ecb",
+      "manifestDigest": "sha256:f6021590a9c04453b359414e9ede34124b25fa62c87fb464d56cdf51558404bf",
+      "contentDigest": "sha256:d51e97b23d9862339e41d76f3eb98832b734677985269eee30961c8a6531e92a"
     },
     {
       "name": "aw-development-toolkit",
@@ -406,7 +413,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.36",
+      "version": "0.1.0-beta.37",
       "dependencies": [
         "agent-content-toolkit",
         "agent-skill-toolkit"
@@ -420,6 +427,7 @@
             "aw.cli-output.v2",
             "aw.dev-guide.v1",
             "aw.plugin-authoring.v2",
+            "aw.plugin-i18n.v1",
             "aw.plugin-manifest.v4",
             "aw.plugin-skills.v1",
             "aw.portable-skills.v1",
@@ -430,9 +438,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:5277ca3f4a923a5615f3d0a8d52491df97a9ea044756be879dddefa87b7211c4",
-      "manifestDigest": "sha256:7f4c5291bee87f2a1f0fdce4b2ccaf9170712b300129065b0b3aef0d68b3d079",
-      "contentDigest": "sha256:566844152729268f1f35d66120fcd960e257c4f9e69a80d8e9bf4b753f94719c"
+      "artifactDigest": "sha256:8453cfd41d711f721e151963fb54b3a338965932cd2409bf055eae4bcdfd0950",
+      "manifestDigest": "sha256:d92b529a9423ea38001e63ae54c1df3a4b176df1d0e58c714fbd07a25ee5398c",
+      "contentDigest": "sha256:e1dd2123ad42144fe823cfd14126194a9843e205daa6cd63a0e7b081c1d1d8c8"
     },
     {
       "name": "aw-help",
@@ -463,17 +471,20 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.2",
+      "version": "0.1.0-beta.3",
       "dependencies": [],
       "requires": {
         "aw": {
           "capabilities": [
             "aw.catalog-source.v3",
+            "aw.cli-dry-run.v1",
             "aw.cli-output.v2",
             "aw.managed-commands.v3",
             "aw.plugin-agent-guide.v1",
+            "aw.plugin-config-patch.v1",
             "aw.plugin-config-suggestions.v2",
             "aw.plugin-config.v2",
+            "aw.plugin-i18n.v1",
             "aw.plugin-manifest.v4",
             "aw.plugin-recovery.v3",
             "aw.plugin-skills.v1",
@@ -481,9 +492,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:3d3d4d2a3212b6c7ac3cd1b59ee585b1003a2b4110650d32a163af29d84f22ce",
-      "manifestDigest": "sha256:66ef1df5ea5f259e3c804e04dadeb07223a7d9f7a2806d5f7dda8c91330dce20",
-      "contentDigest": "sha256:3339e3133adc1bb93a8e9f2199d5c6ff6597bdfde46e48a704100c637a820021"
+      "artifactDigest": "sha256:49e5676f9049ac15641df45acacef421f0512ed8ebbb9bdd17201be54cd372c1",
+      "manifestDigest": "sha256:52a43a82926e1e59fbbbaf7b6942f1b67b0d685700c9c3ef5bb4b6474b295c00",
+      "contentDigest": "sha256:b8d752357d19d562a2f574615b198f605356f344c8b0e2ee9a5ca42b5bd5b56c"
     },
     {
       "name": "aw-skill-eval-runner",
@@ -507,12 +518,13 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.19",
+      "version": "0.1.0-beta.20",
       "dependencies": [],
       "requires": {
         "aw": {
           "capabilities": [
             "aw.cli-output.v2",
+            "aw.plugin-i18n.v1",
             "aw.plugin-manifest.v4",
             "aw.plugin-skills.v1",
             "aw.portable-skills.v1",
@@ -520,9 +532,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:31e9444b98ada05e4e296c95f8b049312e5b9c2a174de746139c15069fadd01e",
-      "manifestDigest": "sha256:37f60114155e76925ed0130b0cc2322d886f9d1e95de295b2cc705a46a174de8",
-      "contentDigest": "sha256:9ef7fe2ab1256c1f8c7a0f188687a00ed1ccb424b0e13b3fda8cceb7102f316b"
+      "artifactDigest": "sha256:6be958495755b9540a6e1f247c8f1a801aa8a37080044dea327dbb922dc334c7",
+      "manifestDigest": "sha256:ce166b55518472857e8d770da3786270bbcaa7772626e91b1a2b3178b63e3908",
+      "contentDigest": "sha256:fbdfd7c90fff2de6787c2fba974b6821a4f293cce4a66e23e23952edf7f24998"
     },
     {
       "name": "browser-use",
@@ -546,20 +558,21 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.13",
+      "version": "0.1.0-beta.14",
       "dependencies": [],
       "requires": {
         "aw": {
           "capabilities": [
+            "aw.plugin-i18n.v1",
             "aw.plugin-manifest.v4",
             "aw.plugin-skills.v1",
             "aw.portable-skills.v1"
           ]
         }
       },
-      "artifactDigest": "sha256:2b45483e841fdb149c26dddc736fb40bdadfb9d2da243780a20c46ffeb14f9d7",
-      "manifestDigest": "sha256:99625fdedb7aa44c519985d4354b65424655fee1bab3c9565198de718affc52b",
-      "contentDigest": "sha256:d4a65cc845e532cc304d4aee0825e8e0d070fb83ed2ab1afc5d257ecfe1fc064"
+      "artifactDigest": "sha256:3ca8c290dd16b04d8aeafdbe84b1ae2eb43faca1fbd8f2063bbbc83fbb5e1a03",
+      "manifestDigest": "sha256:ab761bac6b8f18c76d2241173f226b3d1fb453bf85239541296f338ae36022c5",
+      "contentDigest": "sha256:7a64a6c96b49c30b3db469fe189d4f20b3577599402e21d1318d1c62c5fdc8c8"
     },
     {
       "name": "decision-kit",
@@ -589,7 +602,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.26",
+      "version": "0.1.0-beta.27",
       "dependencies": [
         "agent-subagent",
         "human-content"
@@ -597,15 +610,16 @@
       "requires": {
         "aw": {
           "capabilities": [
+            "aw.plugin-i18n.v1",
             "aw.plugin-manifest.v4",
             "aw.plugin-skills.v1",
             "aw.portable-skills.v1"
           ]
         }
       },
-      "artifactDigest": "sha256:69fec73ff1b8d28b133676a818c0b485b076c1391254d74646b4a37f9ca8db5b",
-      "manifestDigest": "sha256:00e2e2057004574e706b6b0db84ed57ccb9906c72638cf4d10d79cbd1c92dfca",
-      "contentDigest": "sha256:0f0603dd9407b65a637dd29d0fa84a69718d1028bb7f1d8e18fa1242cf515abe"
+      "artifactDigest": "sha256:614770ad5a28e226adb9ee50e0644f5b968fdf40a3c48f18903927fa70251967",
+      "manifestDigest": "sha256:06ca614a59ac594fc8906dd3583bb28328787a1c11f1f1f86633645d7845d851",
+      "contentDigest": "sha256:82ebd7af83eb8fa2efb3cb9ba004bd7f25a74a20fecde6f724281cc2a6520b2a"
     },
     {
       "name": "dev-workflow",
@@ -640,7 +654,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.4.0-beta.24",
+      "version": "0.4.0-beta.25",
       "dependencies": [
         "agent-content-toolkit",
         "agent-orchestrate",
@@ -674,6 +688,7 @@
             "aw.plugin-config.v3",
             "aw.plugin-config.v4",
             "aw.plugin-config.v5",
+            "aw.plugin-i18n.v1",
             "aw.plugin-manifest.v4",
             "aw.plugin-skills.v1",
             "aw.portable-skills.v1",
@@ -682,9 +697,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:968fbe32cd4d8ee36956e8ab61caf92d105b404620f97cfe1e4b28400b305c5c",
-      "manifestDigest": "sha256:481f284d123706f5287c365a224945c056489fde7492b48d6a2259401849412e",
-      "contentDigest": "sha256:f5267d23e1ad9e09ac9028e00743096a10fb0628631a611adb546928448fb28d"
+      "artifactDigest": "sha256:7e28da24d0d4f9dc6f4bd3b93bc05161c279a5be2ec4388c024ec923c4bca790",
+      "manifestDigest": "sha256:bafbcdec4148dc1b2e82f7431be51560e63ab1531def6e60f02004dfaee38570",
+      "contentDigest": "sha256:e91cf92cb1c16b0fcc9040bdc5a89521829f9347ee2405b1a5ffc039161aa2a8"
     },
     {
       "name": "frontend-design",
@@ -708,20 +723,21 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.16",
+      "version": "0.1.0-beta.17",
       "dependencies": [],
       "requires": {
         "aw": {
           "capabilities": [
+            "aw.plugin-i18n.v1",
             "aw.plugin-manifest.v4",
             "aw.plugin-skills.v1",
             "aw.portable-skills.v1"
           ]
         }
       },
-      "artifactDigest": "sha256:c62360ba77ed4cd7ed9e80fded10bbef6b39d210ffd52d60fe865e2b6e0582cd",
-      "manifestDigest": "sha256:75a5164c6d145d3ea62972f0240159f162252335d9a8594249b53153c2f01447",
-      "contentDigest": "sha256:6a3d26237469b4d5fafb3f9662aa372fa8de45e7b34cc4448efa96dde3c96a99"
+      "artifactDigest": "sha256:25dc6bf000b60b6bad2f8e3e843ee1046982f27de7fe19c9bb8ca0e218737963",
+      "manifestDigest": "sha256:b60b5cb991c74c66c2cba76e9cfba05e193d90f9e299b198796e47cd347597c9",
+      "contentDigest": "sha256:1b4ac9acde82c36086706c2cd6fc65cd03c1a4fac0aaabc39715306a61b52ce3"
     },
     {
       "name": "git-toolkit",
@@ -755,20 +771,21 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.12",
+      "version": "0.1.0-beta.13",
       "dependencies": [],
       "requires": {
         "aw": {
           "capabilities": [
+            "aw.plugin-i18n.v1",
             "aw.plugin-manifest.v4",
             "aw.plugin-skills.v1",
             "aw.portable-skills.v1"
           ]
         }
       },
-      "artifactDigest": "sha256:32b35f4322b96687272da5451f7d5fe6d2f4cd0e4f8e73471477c0affb8c4886",
-      "manifestDigest": "sha256:634b60c77ed65532a8c6573ed6544a4cddd5be77b83c8b43ed9acd35d8d3d7bd",
-      "contentDigest": "sha256:0ebba04a739023499a0517b7c6ada91f645dc1c35510d52be7eb064aff155d96"
+      "artifactDigest": "sha256:759f9659354218083fbad224e27e7126ce434b3a27c35b61e81bc651255c3ed5",
+      "manifestDigest": "sha256:44296cbd5a66a3cc632698b3806010ef3b2068763410794bd15cb65d3d270924",
+      "contentDigest": "sha256:cdbcecb4ef13c5c884625c571b9cb7836b4c1c9d3f6940410cd3856b07c5e8e1"
     },
     {
       "name": "human-content",
@@ -798,20 +815,21 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.11",
+      "version": "0.1.0-beta.12",
       "dependencies": [],
       "requires": {
         "aw": {
           "capabilities": [
+            "aw.plugin-i18n.v1",
             "aw.plugin-manifest.v4",
             "aw.plugin-skills.v1",
             "aw.portable-skills.v1"
           ]
         }
       },
-      "artifactDigest": "sha256:a729fc0e3adb3ac3e8b8f5066aa66c88984be03b99d8b187eae69271cb07e686",
-      "manifestDigest": "sha256:0b413aa2e466db7717ec3c61fdf0f2e6376aa527208780d02582a5aef8b78408",
-      "contentDigest": "sha256:43ccf9b5d2d6afd7cb3c8f1c954a89d2c9f5173835db60abd9dad790f0bdbaea"
+      "artifactDigest": "sha256:6600208c367d4ecdb223e154bba3371c39b64abb02aa0e94954c62a0f120160f",
+      "manifestDigest": "sha256:8b776cf83d7be831e697faf709027845902fb6a6b255691085ec1cbf14d47aca",
+      "contentDigest": "sha256:6bc9338e97c29daf869e7d515050a4454b87276f6034d7ce89bf0d580967aa83"
     },
     {
       "name": "web-feedback",
@@ -840,22 +858,23 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.5",
+      "version": "0.1.0-beta.6",
       "dependencies": [],
       "requires": {
         "aw": {
           "capabilities": [
             "aw.managed-commands-generic.v1",
             "aw.managed-commands.v3",
+            "aw.plugin-i18n.v1",
             "aw.plugin-manifest.v4",
             "aw.plugin-skills.v1",
             "aw.portable-skills.v1"
           ]
         }
       },
-      "artifactDigest": "sha256:c969290a6806c51b9e96d41471336037261f452fddb25446db712fd007d53dff",
-      "manifestDigest": "sha256:fe9261b4e3798bca2684f7db2d69d8af000f1ab03d401efdb048a2ccd5b6b739",
-      "contentDigest": "sha256:d71beb5a054b1dde0de30a7593317d86b8de90839163337b4c6a6b79ba8955af"
+      "artifactDigest": "sha256:5ff12e6b5026a9b8fafa599fc8adefd7a490812eb4c48bc184ce43ab7407fe03",
+      "manifestDigest": "sha256:fb597fa6ffc5b3e1784ae5c5883ad410d83fabb5d7f37bc8defa1280c7a3928b",
+      "contentDigest": "sha256:51513c7effbf1376d38fbe946fb5d2be3779ba40e29665cf7d9e8c13c7b0f8e6"
     }
   ]
 }

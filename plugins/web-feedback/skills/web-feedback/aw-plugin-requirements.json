@@ -3,14 +3,15 @@
   "kind": "aw-plugin-requirements",
   "plugin": {
     "name": "web-feedback",
-    "version": "0.1.0-beta.5"
+    "version": "0.1.0-beta.6"
   },
   "requiredCapabilities": [
     "aw.managed-commands-generic.v1",
     "aw.managed-commands.v3",
+    "aw.plugin-i18n.v1",
     "aw.plugin-manifest.v4",
     "aw.plugin-skills.v1",
     "aw.portable-skills.v1"
   ],
-  "digest": "sha256:f0910ef9e07fba4ba6a258c99ca12aca81a6f3c540106f63ff6d5b90d6247ab4"
+  "digest": "sha256:918e2e80382a526d857b6c9c751a5a63a778ea06af0be4dd2413c583cc3f1957"
 }

@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "kind": "host",
   "name": "browser-use",
-  "version": "0.1.0-beta.13",
+  "version": "0.1.0-beta.14",
   "description": "面向前端开发与日常网页的轻量浏览器技能：预览、多视口截图核查、交互与按需调试，桥接原生 agent-browser CLI。",
   "marketplace": {
     "category": "workflow",
@@ -10,6 +10,23 @@
     "policy": {
       "installation": "AVAILABLE",
       "authentication": "ON_INSTALL"
+    }
+  },
+  "i18n": {
+    "defaultLocale": "zh-CN",
+    "locales": [
+      "zh-CN",
+      "en"
+    ]
+  },
+  "requires": {
+    "aw": {
+      "capabilities": [
+        "aw.plugin-i18n.v1",
+        "aw.plugin-manifest.v4",
+        "aw.plugin-skills.v1",
+        "aw.portable-skills.v1"
+      ]
     }
   },
   "skills": "./skills",
@@ -29,14 +46,5 @@
     "capabilities": [
       "Skills"
     ]
-  },
-  "requires": {
-    "aw": {
-      "capabilities": [
-        "aw.plugin-manifest.v4",
-        "aw.plugin-skills.v1",
-        "aw.portable-skills.v1"
-      ]
-    }
   }
 }

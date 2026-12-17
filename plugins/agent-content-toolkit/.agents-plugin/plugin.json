@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "kind": "host",
   "name": "agent-content-toolkit",
-  "version": "0.1.0-beta.25",
+  "version": "0.1.0-beta.26",
   "description": "编写、重构或只读评价给 Agent 读取的内容；强化具象机制、反抽象压缩、去免责剪枝、读取指针、信息层级与多跳控制。",
   "marketplace": {
     "category": "workflow",
@@ -10,6 +10,25 @@
     "policy": {
       "installation": "AVAILABLE",
       "authentication": "ON_INSTALL"
+    }
+  },
+  "i18n": {
+    "defaultLocale": "zh-CN",
+    "locales": [
+      "zh-CN",
+      "en"
+    ]
+  },
+  "requires": {
+    "aw": {
+      "capabilities": [
+        "aw.plugin-build-config.v1",
+        "aw.plugin-i18n.v1",
+        "aw.plugin-manifest.v4",
+        "aw.plugin-skills.v1",
+        "aw.portable-skills.v1",
+        "aw.runtime-imports.v1"
+      ]
     }
   },
   "skills": "./skills",
@@ -40,16 +59,5 @@
       }
     }
   },
-  "scripts": {},
-  "requires": {
-    "aw": {
-      "capabilities": [
-        "aw.plugin-build-config.v1",
-        "aw.plugin-manifest.v4",
-        "aw.plugin-skills.v1",
-        "aw.portable-skills.v1",
-        "aw.runtime-imports.v1"
-      ]
-    }
-  }
+  "scripts": {}
 }

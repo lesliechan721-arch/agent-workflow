@@ -3,19 +3,22 @@
   "kind": "aw-plugin-requirements",
   "plugin": {
     "name": "aw-help",
-    "version": "0.1.0-beta.2"
+    "version": "0.1.0-beta.3"
   },
   "requiredCapabilities": [
     "aw.catalog-source.v3",
+    "aw.cli-dry-run.v1",
     "aw.cli-output.v2",
     "aw.managed-commands.v3",
     "aw.plugin-agent-guide.v1",
+    "aw.plugin-config-patch.v1",
     "aw.plugin-config-suggestions.v2",
     "aw.plugin-config.v2",
+    "aw.plugin-i18n.v1",
     "aw.plugin-manifest.v4",
     "aw.plugin-recovery.v3",
     "aw.plugin-skills.v1",
     "aw.portable-skills.v1"
   ],
-  "digest": "sha256:a9b7afb1788018097d2e263ae2cde2047e84e8fe840486c86d212d081fef87d4"
+  "digest": "sha256:4a5dd6165b974ccbd4295619f4e353df63b2182bf1448f153ccfcecde8a8ef7f"
 }

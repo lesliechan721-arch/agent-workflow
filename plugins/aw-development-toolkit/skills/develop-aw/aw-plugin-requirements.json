@@ -3,7 +3,7 @@
   "kind": "aw-plugin-requirements",
   "plugin": {
     "name": "aw-development-toolkit",
-    "version": "0.1.0-beta.36"
+    "version": "0.1.0-beta.37"
   },
   "requiredCapabilities": [
     "aw.catalog-authoring.v2",
@@ -12,6 +12,7 @@
     "aw.cli-output.v2",
     "aw.dev-guide.v1",
     "aw.plugin-authoring.v2",
+    "aw.plugin-i18n.v1",
     "aw.plugin-manifest.v4",
     "aw.plugin-skills.v1",
     "aw.portable-skills.v1",
@@ -20,5 +21,5 @@
     "aw.self-check.v2",
     "aw.skill-validation.v2"
   ],
-  "digest": "sha256:1e025f2ea2210357796f007e75f083525970ab5051182e1a1214c70de35e0b50"
+  "digest": "sha256:c30949e042e411e67bad27bacd02547d1ec7771af16f1a0bf0e5297f401ba9a8"
 }

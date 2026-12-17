@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "kind": "host",
   "name": "git-toolkit",
-  "version": "0.1.0-beta.12",
+  "version": "0.1.0-beta.13",
   "description": "提供本地 Git 提交、覆盖 merge/rebase/cherry-pick 的冲突解决与语义协调，以及先预览确认后创建远端 PR 的显式工作流。",
   "marketplace": {
     "category": "workflow",
@@ -20,6 +20,23 @@
     "policy": {
       "installation": "AVAILABLE",
       "authentication": "ON_INSTALL"
+    }
+  },
+  "i18n": {
+    "defaultLocale": "zh-CN",
+    "locales": [
+      "zh-CN",
+      "en"
+    ]
+  },
+  "requires": {
+    "aw": {
+      "capabilities": [
+        "aw.plugin-i18n.v1",
+        "aw.plugin-manifest.v4",
+        "aw.plugin-skills.v1",
+        "aw.portable-skills.v1"
+      ]
     }
   },
   "skills": "./skills",
@@ -40,14 +57,5 @@
       "Skills"
     ]
   },
-  "scripts": {},
-  "requires": {
-    "aw": {
-      "capabilities": [
-        "aw.plugin-manifest.v4",
-        "aw.plugin-skills.v1",
-        "aw.portable-skills.v1"
-      ]
-    }
-  }
+  "scripts": {}
 }

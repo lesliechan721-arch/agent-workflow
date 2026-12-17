@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "kind": "host",
   "name": "decision-kit",
-  "version": "0.1.0-beta.26",
+  "version": "0.1.0-beta.27",
   "description": "通过真实访谈、体验原型及反馈形成有界产品决定和接受范围。",
   "marketplace": {
     "category": "workflow",
@@ -16,6 +16,23 @@
     "policy": {
       "installation": "AVAILABLE",
       "authentication": "ON_INSTALL"
+    }
+  },
+  "i18n": {
+    "defaultLocale": "zh-CN",
+    "locales": [
+      "zh-CN",
+      "en"
+    ]
+  },
+  "requires": {
+    "aw": {
+      "capabilities": [
+        "aw.plugin-i18n.v1",
+        "aw.plugin-manifest.v4",
+        "aw.plugin-skills.v1",
+        "aw.portable-skills.v1"
+      ]
     }
   },
   "dependencies": [
@@ -40,14 +57,5 @@
       "Skills"
     ]
   },
-  "scripts": {},
-  "requires": {
-    "aw": {
-      "capabilities": [
-        "aw.plugin-manifest.v4",
-        "aw.plugin-skills.v1",
-        "aw.portable-skills.v1"
-      ]
-    }
-  }
+  "scripts": {}
 }

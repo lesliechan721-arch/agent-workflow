@@ -3,7 +3,7 @@
   "kind": "aw-plugin-requirements",
   "plugin": {
     "name": "agent-advisor",
-    "version": "0.3.0-beta.8"
+    "version": "0.3.0-beta.9"
   },
   "requiredCapabilities": [
     "aw.artifact-fragments.v1",
@@ -26,9 +26,10 @@
     "aw.plugin-config.v3",
     "aw.plugin-config.v4",
     "aw.plugin-config.v5",
+    "aw.plugin-i18n.v1",
     "aw.plugin-manifest.v4",
     "aw.plugin-skills.v1",
     "aw.portable-skills.v1"
   ],
-  "digest": "sha256:b3b8c56f94a6c86896f9773b22c687b701f98883ffbc1ed9097a13b5616c24d3"
+  "digest": "sha256:d18ab7f4b4111fe738f228fc73b50788d560fa1633d72b30adfca1a935f94c13"
 }

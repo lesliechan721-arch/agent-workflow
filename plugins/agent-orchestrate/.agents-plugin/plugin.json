@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "kind": "host",
   "name": "agent-orchestrate",
-  "version": "0.1.0-beta.6",
+  "version": "0.1.0-beta.7",
   "description": "面向任意工作的通用多代理并发编排：提供平行分片覆盖与同题竞速聚合（orchestrate-swarm）以及多候选竞争与手工嫁接融合（orchestrate-arena），零必填配置，经统一候选池与 agent-subagent 路由协作。",
   "marketplace": {
     "category": "workflow",
@@ -20,6 +20,13 @@
       "installation": "AVAILABLE",
       "authentication": "ON_INSTALL"
     }
+  },
+  "i18n": {
+    "defaultLocale": "zh-CN",
+    "locales": [
+      "zh-CN",
+      "en"
+    ]
   },
   "requires": {
     "aw": {
@@ -44,6 +51,7 @@
         "aw.plugin-config.v3",
         "aw.plugin-config.v4",
         "aw.plugin-config.v5",
+        "aw.plugin-i18n.v1",
         "aw.plugin-manifest.v4",
         "aw.plugin-skills.v1",
         "aw.portable-skills.v1"

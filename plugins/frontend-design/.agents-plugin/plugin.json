@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "kind": "host",
   "name": "frontend-design",
-  "version": "0.1.0-beta.16",
+  "version": "0.1.0-beta.17",
   "description": "面向网页与产品界面的前端设计与实现，涵盖页面模式工艺、反模板方向探索、交互动效、只读诊断与真实渲染核查。",
   "marketplace": {
     "category": "workflow",
@@ -10,6 +10,23 @@
     "policy": {
       "installation": "AVAILABLE",
       "authentication": "ON_INSTALL"
+    }
+  },
+  "i18n": {
+    "defaultLocale": "zh-CN",
+    "locales": [
+      "zh-CN",
+      "en"
+    ]
+  },
+  "requires": {
+    "aw": {
+      "capabilities": [
+        "aw.plugin-i18n.v1",
+        "aw.plugin-manifest.v4",
+        "aw.plugin-skills.v1",
+        "aw.portable-skills.v1"
+      ]
     }
   },
   "skills": "./skills",
@@ -29,14 +46,5 @@
     "capabilities": [
       "Skills"
     ]
-  },
-  "requires": {
-    "aw": {
-      "capabilities": [
-        "aw.plugin-manifest.v4",
-        "aw.plugin-skills.v1",
-        "aw.portable-skills.v1"
-      ]
-    }
   }
 }

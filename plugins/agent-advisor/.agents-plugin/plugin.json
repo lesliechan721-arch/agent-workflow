@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "kind": "host",
   "name": "agent-advisor",
-  "version": "0.3.0-beta.8",
+  "version": "0.3.0-beta.9",
   "description": "面向任意工作的独立只读第二意见：在任务中途陷入判断卡点或高代价拍板前自发求助异构顾问，重大分歧时自适应并行对比多个异构模型并由主会话逐条核验裁决。",
   "marketplace": {
     "category": "workflow",
@@ -20,6 +20,13 @@
       "installation": "AVAILABLE",
       "authentication": "ON_INSTALL"
     }
+  },
+  "i18n": {
+    "defaultLocale": "zh-CN",
+    "locales": [
+      "zh-CN",
+      "en"
+    ]
   },
   "requires": {
     "aw": {
@@ -44,6 +51,7 @@
         "aw.plugin-config.v3",
         "aw.plugin-config.v4",
         "aw.plugin-config.v5",
+        "aw.plugin-i18n.v1",
         "aw.plugin-manifest.v4",
         "aw.plugin-skills.v1",
         "aw.portable-skills.v1"

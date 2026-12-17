@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "kind": "host",
   "name": "aw-development-toolkit",
-  "version": "0.1.0-beta.36",
+  "version": "0.1.0-beta.37",
   "description": "面向全 8 平台的纯静态 AW 开发工具包：提供非标准 AW Skill 物化护航（aw-materialize）与对接同源 aw dev guide 的手动开发发布入口（develop-aw）。",
   "marketplace": {
     "category": "workflow",
@@ -11,6 +11,13 @@
       "installation": "AVAILABLE",
       "authentication": "ON_INSTALL"
     }
+  },
+  "i18n": {
+    "defaultLocale": "zh-CN",
+    "locales": [
+      "zh-CN",
+      "en"
+    ]
   },
   "requires": {
     "aw": {
@@ -21,6 +28,7 @@
         "aw.cli-output.v2",
         "aw.dev-guide.v1",
         "aw.plugin-authoring.v2",
+        "aw.plugin-i18n.v1",
         "aw.plugin-manifest.v4",
         "aw.plugin-skills.v1",
         "aw.portable-skills.v1",

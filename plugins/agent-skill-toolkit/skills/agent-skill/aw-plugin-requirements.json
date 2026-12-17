@@ -3,14 +3,15 @@
   "kind": "aw-plugin-requirements",
   "plugin": {
     "name": "agent-skill-toolkit",
-    "version": "0.1.0-beta.40"
+    "version": "0.1.0-beta.41"
   },
   "requiredCapabilities": [
     "aw.plugin-build-config.v1",
+    "aw.plugin-i18n.v1",
     "aw.plugin-manifest.v4",
     "aw.plugin-skills.v1",
     "aw.portable-skills.v1",
     "aw.runtime-imports.v1"
   ],
-  "digest": "sha256:7eaf5753ccc82cd5f46b86f5d0c99f2cb48433a0e716911767d35f0b7f63b9e3"
+  "digest": "sha256:b79607cbe49c4e561a35d65a40a5068e9ce2e97875e9d2221af1d8fb484e5dda"
 }
