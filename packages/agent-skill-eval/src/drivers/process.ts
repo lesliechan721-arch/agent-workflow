@@ -10,6 +10,7 @@ import {
   terminateProcessTree,
   type ProcessTreeObservation,
 } from '@lesliechan721/aw-process-runtime';
+import { redactor } from '../runner/environment.js';
 import { EvalError, ensure } from '../common.js';
 import type { EvalSession, EvalSessionRequest } from '../types.js';
 
@@ -127,7 +128,8 @@ function jsonLines(stream: Readable) {
 
 // Interactive JSONL needs a live stdin. Use the same process-runtime observation
 // and termination APIs as one-shot commands, including on a normal EOF.
-export async function connect(command: readonly string[], ctx: Context) {
+export async function connect(command: readonly string[], ctx: Context, scrub = redactor()) {
+  const stderrLimit = 16 * 1024;
   const marker = randomUUID();
   const job =
     process.platform === 'win32'
@@ -144,7 +146,8 @@ export async function connect(command: readonly string[], ctx: Context) {
   const pid = child.pid;
   const observation = pid && !job ? observeProcessTree(pid, marker) : undefined;
   let closing: Promise<Closure> | undefined;
-  let message = '';
+  // A rolling tail can split a credential before it can be recognized. Null means overflow.
+  let stderr: Buffer | null = Buffer.alloc(0);
   const closed = new Promise<void>((resolve) => {
     child.once('close', (code, signal) => {
       status.exitCode = code;
@@ -156,8 +159,8 @@ export async function connect(command: readonly string[], ctx: Context) {
   child.stdin.on('error', () => {
     void close();
   });
-  child.stderr.setEncoding('utf8').on('data', (data) => {
-    message = (message + data).slice(-2048);
+  child.stderr.on('data', (chunk: Buffer) => {
+    if (stderr) stderr = stderr.length + chunk.length > stderrLimit ? null : Buffer.concat([stderr, chunk]);
   });
   const lines = jsonLines(child.stdout);
   function close(): Promise<Closure> {
@@ -193,7 +196,10 @@ export async function connect(command: readonly string[], ctx: Context) {
         }),
       ]);
       clearTimeout(timer);
-      if (status.exitCode && message) status.diagnostics.push(message.replaceAll(marker, '[REDACTED]'));
+      const clean = (text: string) => scrub(text.replaceAll(marker, '[REDACTED]'));
+      status.diagnostics = status.diagnostics.map(clean);
+      if (stderr === null) status.diagnostics.push('stderr exceeded 16 KiB and was omitted for credential safety');
+      else if (stderr.length) status.diagnostics.push(clean(stderr.toString('utf8')).slice(-2048));
       return status;
     })());
   }

@@ -6,6 +6,14 @@ export type IsolationLevel = 'strict' | 'project-only' | 'host-shared';
 export type ObservabilityLevel = 'complete' | 'partial' | 'none';
 export type JudgeSafetyLevel = 'zero-tool-enforced' | 'os-readonly-enforced' | 'advisory' | 'none';
 
+export interface EvalJudgeIdentity {
+  readonly driver: EvalDriverId;
+  readonly acpPreset?: AcpPresetId;
+  readonly model?: string;
+  readonly effort?: string;
+  readonly customCommand?: boolean;
+}
+
 export interface EvalSessionRuntimeCapabilities {
   readonly actualIsolation: IsolationLevel;
   readonly actualJudgeSafety: JudgeSafetyLevel;
@@ -18,6 +26,8 @@ export interface EvalSessionRuntimeCapabilities {
 }
 
 export interface EvalSessionRequest {
+  readonly scrub?: (text: string) => string;
+  readonly expectedSkillContent?: (file: string) => string | undefined;
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>; // 必须已清理/覆写含 GROK_HOME、Windows USERPROFILE 在内的全部宿主覆盖变量
   readonly model?: string;

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 const args = process.argv.slice(2);
 const id = path.basename(process.argv[1]);
@@ -20,7 +20,18 @@ const final =
 const command = 'cat /x/demo/SKILL.md /x/second/SKILL.md /x/demo/SKILL.md';
 if (id === 'codex') {
   send({ type: 'thread.started', thread_id: 'tid' });
-  if (prompt === 'compound-echo') {
+  if (prompt === 'compound-tail') {
+    for (const [id, file] of [['real', '.agents/skills/demo/SKILL.md'], ['other', 'sample/SKILL.md']]) {
+      send({
+        type: 'item.completed',
+        item: {
+          id, type: 'command_execution', command: 'cat ' + file + '; cat absent.txt',
+          aggregated_output: readFileSync(file, 'utf8') + 'cat: absent.txt: No such file or directory\n',
+          exit_code: 1,
+        },
+      });
+    }
+  } else if (prompt === 'compound-echo') {
     send({
       type: 'item.completed',
       item: {

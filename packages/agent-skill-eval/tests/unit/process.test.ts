@@ -4,7 +4,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import { execute } from '../../src/drivers/process.js';
+import { redactor } from '../../src/runner/environment.js';
+import { connect, execute } from '../../src/drivers/process.js';
 import { materialize } from '../../src/materialize/index.js';
 import type { Plan } from '../../src/plan/index.js';
 
@@ -254,3 +255,25 @@ it.skipIf(process.platform === 'win32')(
     }
   },
 );
+
+it('scrubs stderr before retaining its tail and discards every byte on overflow', async () => {
+  const secret = 'prefix-confidential-suffix';
+  const capture = async (script: string) => {
+    const channel = await connect(
+      [process.execPath, '-e', script + '; process.exitCode = 7'],
+      { cwd: process.cwd(), env: {}, signal: AbortSignal.timeout(5000) },
+      redactor([secret]),
+    );
+    expect(await channel.read()).toBeNull();
+    const closed = await channel.close();
+    expect(closed).toMatchObject({ cleanupConfirmed: true, exitCode: 7 });
+    return closed.diagnostics;
+  };
+  const overflow = 'stderr exceeded 16 KiB and was omitted for credential safety';
+  const tail = await capture("process.stderr.write('prefix-confidential-'); process.stderr.write('suffix' + 'x'.repeat(2035))");
+  expect.soft(tail[0]).toBe('[REDACTED]' + 'x'.repeat(2035));
+  expect.soft(await capture("process.stderr.write('é'.repeat(8192))")).toEqual(['é'.repeat(2048)]);
+  expect.soft(await capture("process.stderr.write('é'.repeat(8192) + 'x')")).toEqual([overflow]);
+  expect(await capture("process.stderr.write('token=' + 'a'.repeat(16385)); process.stderr.write('canary')"))
+    .toEqual([overflow]);
+});

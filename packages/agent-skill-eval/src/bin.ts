@@ -11,7 +11,7 @@ import { ensure, EvalError, isPathInside, noLinks } from './common.js';
 import { getDriver } from './drivers/index.js';
 import { dryRunPlan, dryRunRegrade } from './runner/dry-run.js';
 import { runPlan } from './runner/index.js';
-import { redactor, scrub } from './runner/environment.js';
+import { environmentRedactor, scrub } from './runner/environment.js';
 import { regrade, type Grade } from './grader/index.js';
 import { buildHtmlReportModel, loadGrade, renderHtmlReport, terminalTable } from './report/html-report.js';
 import type { EvalDriverId } from './types.js';
@@ -127,11 +127,13 @@ async function main() {
       'strict-isolation': flag,
       'allow-unrestricted-judge': flag,
       help: flag,
+      version: flag,
     },
   });
   if (v.help)
     return {
       commands: [
+        'version',
         'cases validate <suite...>',
         'drivers inspect [driver[/preset][:model[@effort]]] [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config]',
         'doctor',
@@ -143,6 +145,11 @@ async function main() {
     };
   ensure(!v['dry-run'] || cmd === 'run' || cmd === 'regrade', '--dry-run command');
   ensure(!v.target || cmd === 'run', '--target command');
+  if (cmd === 'version' || v.version) {
+    ensure(v.version ? cmd === undefined : sub === undefined, 'version arguments');
+    const { name, version } = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
+    return v.json ? { name, version, capabilities: ['aw.eval-cli.v2'] } : version;
+  }
   const configOptions = { config: v.config, noConfig: v['no-config'] };
   if (cmd === 'config' && sub === 'show') {
     ensure(!args.length, 'config show arguments');
@@ -241,11 +248,7 @@ async function main() {
   }
   return v.json ? grade : terminalTable(grade);
 }
-const redact = redactor(
-  Object.entries(process.env).flatMap(([key, value]) =>
-    value && value.length >= 8 && /(?:_API_KEY|_TOKEN|_PASSWORD|_SECRET)$/i.test(key) ? [value] : [],
-  ),
-);
+const redact = environmentRedactor();
 try {
   const result = await main();
   const output = typeof result === 'string' ? redact(result) : scrub(result, redact);

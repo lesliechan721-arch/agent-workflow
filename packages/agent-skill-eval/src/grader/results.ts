@@ -1,5 +1,6 @@
 import type {
   EvalDriverEvent,
+  EvalJudgeIdentity,
   EvalSessionRuntimeCapabilities,
   ObservabilityLevel,
   EvalCaseV1,
@@ -24,6 +25,7 @@ export interface TrialMeta extends Observation {
   driverId: string;
   driverVersion: string | null;
   requestedModel: string | null;
+  requestedEffort?: string | null;
   observedModel: string | null;
   isolation: IsolationLevel;
   stopPolicy: EvalCaseV1['stopPolicy'];
@@ -45,6 +47,7 @@ export interface Outcome {
   usage?: Usage;
 }
 export interface CheckResult extends Outcome {
+  resolvedJudge?: EvalJudgeIdentity;
   id: string;
   kind: EvalCaseV1['checks'][number]['kind'];
   required: boolean;

@@ -1,8 +1,24 @@
-import { resolveAcpPreset } from '../validate.js';
+import { resolveAcpPreset, validModel } from '../validate.js';
 import { ensure, EvalError } from '../common.js';
 import type { EvalDriverEvent, EvalSession, EvalSessionRequest } from '../types.js';
+import { redactor } from '../runner/environment.js';
 import { connect } from './process.js';
 import { pendingSkills, usage } from './events.js';
+
+type ConfigOption = { category?: string; id?: string; currentValue?: unknown };
+
+function confirmedModel(reply: {
+  configOptions?: ConfigOption[];
+  models?: { currentModelId?: unknown };
+  currentModelId?: unknown;
+  modelId?: unknown;
+}, configId?: string): string | null {
+  const option = Array.isArray(reply.configOptions)
+    ? reply.configOptions.find((o) => o?.category === 'model' || (configId && o?.id === configId))
+    : undefined;
+  const value = option?.currentValue ?? reply.models?.currentModelId ?? reply.currentModelId ?? reply.modelId;
+  return validModel(value) ? value : null;
+}
 
 // A session has exactly one outstanding client request. Server requests
 // (permissions in particular) may interleave with its notifications.
@@ -10,12 +26,22 @@ export async function acpSession(
   request: EvalSessionRequest,
   onOpened?: (data: unknown) => void,
 ): Promise<EvalSession> {
+  const scrub = request.scrub ?? redactor();
   const custom = resolveAcpPreset(request) === 'custom';
   ensure(!custom || request.acpCommand?.length, 'custom ACP command');
   const channel = await connect(
     [...(custom ? request.acpCommand! : ['agy', 'acp']), ...(request.extraArgs ?? [])],
     request,
+    request.scrub,
   );
+  async function failed(error: unknown): Promise<EvalError> {
+    const closed = await channel.close();
+    const code = !closed.cleanupConfirmed ? 'processCleanupUnconfirmed'
+      : error instanceof EvalError ? error.code : 'acpRequestFailed';
+    const reason = error instanceof SyntaxError ? 'Malformed ACP response'
+      : error instanceof Error ? error.message : String(error);
+    return new EvalError(code, scrub([reason, ...closed.diagnostics].join(' ')));
+  }
   let serial = 0;
   let turnIndex = 0;
   const send = (message: object) => channel.write(JSON.stringify({ jsonrpc: '2.0', ...message }));
@@ -24,7 +50,7 @@ export async function acpSession(
     send({ id, method, params });
     for (;;) {
       const line = await channel.read();
-      if (line === null) throw new EvalError('acpClosed');
+      if (line === null) throw new EvalError('acpClosed', method + ' closed before reply');
       if (!line.trim()) continue;
       const msg = JSON.parse(line);
       ensure(msg?.jsonrpc === '2.0', 'ACP envelope');
@@ -44,7 +70,11 @@ export async function acpSession(
       } else if (msg.method === 'session/update') {
         yield { update: msg.params.update, session: msg.params.sessionId };
       } else if (msg.id === id) {
-        if (msg.error || !msg.result) throw new EvalError('acpRequestFailed', method);
+        if (msg.error || !msg.result) {
+          const reason = typeof msg.error?.message === 'string' ? msg.error.message : 'missing result';
+          const code = typeof msg.error?.code === 'number' ? ' (' + msg.error.code + ')' : '';
+          throw new EvalError('acpRequestFailed', method + code + ': ' + reason);
+        }
         yield { result: msg.result };
         return;
       }
@@ -60,18 +90,19 @@ export async function acpSession(
     const sessionId = opened.sessionId;
     ensure(typeof sessionId === 'string' && sessionId, 'ACP sessionId');
     onOpened?.(opened);
-    let model = opened.models?.currentModelId ?? null;
+    let model = confirmedModel(opened);
     for (const [category, value] of [
       ['model', request.model],
       ['thought_level', request.effort],
     ]) {
       const option = opened.configOptions?.find((o: { category: string }) => o.category === category);
-      if (category === 'model') model = option?.currentValue ?? model;
       if (!value || option?.currentValue === value || (category === 'model' && model === value)) continue;
-      if (option) await rpc('session/set_config_option', { sessionId, configId: option.id, value });
-      else if (category === 'model') await rpc('session/set_model', { sessionId, modelId: value });
-      else throw new EvalError('unsupportedEffort');
-      if (category === 'model') model = value;
+      if (!option && category !== 'model') throw new EvalError('unsupportedEffort');
+      const reply = option
+        ? await rpc('session/set_config_option', { sessionId, configId: option.id, value })
+        : await rpc('session/set_model', { sessionId, modelId: value });
+      // Acknowledging a setter is not an observation of the active model.
+      if (category === 'model') model = confirmedModel(reply, option?.id);
     }
     const interrupt = async () => {
       try {
@@ -117,6 +148,10 @@ export async function acpSession(
                     : result.stopReason === 'max_turn_requests'
                       ? 'max-turns'
                       : 'failed';
+              if (stopReason === 'failed') {
+                const message = result.error?.message ?? result.errorMessage ?? result.stopReason;
+                yield { type: 'diagnostic', code: 'acpPromptFailed', message: scrub('session/prompt ' + message) };
+              }
               const skillsComplete = complete && !skills.hasPending();
               yield {
                 type: 'turn_end',
@@ -165,10 +200,12 @@ export async function acpSession(
                   isError: u.status === 'failed',
                   output: u.rawOutput ?? u.content,
                 };
-                yield* skills.finish(callId, u.status !== 'completed');
+                yield* skills.finish(callId, u.status !== 'completed', u.rawOutput ?? u.content, request.expectedSkillContent);
               }
             }
           }
+        } catch (error) {
+          throw await failed(error);
         } finally {
           options?.signal?.removeEventListener('abort', abort);
         }
@@ -177,9 +214,6 @@ export async function acpSession(
       close: channel.close,
     };
   } catch (error) {
-    const closed = await channel.close();
-    if (!closed.cleanupConfirmed)
-      throw new EvalError('processCleanupUnconfirmed', closed.diagnostics.join(' '));
-    throw error;
+    throw await failed(error);
   }
 }

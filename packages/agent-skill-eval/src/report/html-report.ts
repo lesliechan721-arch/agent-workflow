@@ -31,6 +31,7 @@ export interface HtmlReportModel {
     target: string;
     driver: string;
     model?: string;
+    effort?: string;
     platform: string;
   }>;
   grades: Grade[];
@@ -53,7 +54,7 @@ export function escapeInlineJson(value: unknown): string {
 export async function loadGrade(root: string, id: string): Promise<Grade> {
   const grade = await json<Grade>(await safePath(root, 'grades/' + segment(id) + '/grade.json'));
   ensure(grade.gradeId === id, 'grade identity');
-  return grade;
+  return { ...grade, resolvedJudges: grade.resolvedJudges ?? [] };
 }
 
 async function inline(root: string, file: string, base: string): Promise<InlineFile> {
@@ -117,6 +118,7 @@ export async function buildHtmlReportModel(runDir: string, options: ReportOption
       label: cell.label ?? (variant.label ?? variant.id) + ' / ' + (target.label ?? target.id),
       driver: target.agent.driver,
       model: target.agent.model,
+      effort: target.agent.effort,
       platform: target.materializationPlatform,
     };
   });
@@ -197,17 +199,22 @@ export function renderHtmlReport(model: HtmlReportModel): string {
 
 export function terminalTable(grade: Grade): string {
   const lines = [
-    'Cell\t通过率\tpass@' +
+    'Cell\t请求模型\t通过率\tpass@' +
       grade.summary.k +
       '\tpass^' +
       grade.summary.k +
       '\t有效题\t短路\t未评分\t错误\t中位耗时\t隔离',
   ];
   const pct = (value: number | null) => (value === null ? '—' : (100 * value).toFixed(1) + '%');
+  const targets = new Map<string, string>();
+  for (const { cellId, meta } of grade.trials)
+    if (meta && !targets.has(cellId))
+      targets.set(cellId, (meta.requestedModel || '默认') + (meta.requestedEffort ? '@' + meta.requestedEffort : ''));
   for (const [id, s] of Object.entries(grade.cells)) {
     lines.push(
       [
         id,
+        targets.get(id) ?? '—',
         pct(s.validPassRate) + ' (' + s.c + '/' + s.n + ')',
         pct(s.passAtK),
         pct(s.passPowerK),
@@ -219,6 +226,17 @@ export function terminalTable(grade: Grade): string {
         s.hostShared ? '⚠ host-shared' : '',
       ].join('\t'),
     );
+  }
+  for (const { source, agent } of grade.resolvedJudges ?? []) {
+    const driver = agent.driver + (agent.acpPreset ? '/' + agent.acpPreset : '');
+    const model = (agent.model || '默认') + (agent.effort ? '@' + agent.effort : '');
+    lines.push('评判器\t' + source + '\t' + driver + ':' + model);
+  }
+  for (const trial of grade.trials) {
+    for (const check of trial.checks) {
+      if (check.kind === 'judge-rubric' && check.status === 'error')
+        lines.push([trial.cellId, trial.caseKey, check.id, check.code, check.diagnostic].filter(Boolean).join('\t'));
+    }
   }
   return lines.join('\n');
 }

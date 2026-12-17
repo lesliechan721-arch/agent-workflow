@@ -99,7 +99,7 @@ export function preview(
         c.checks.some((check) => check.kind !== 'judge-rubric' && check.required !== false);
       const ref = caseKey + '/' + x.id;
       const requiresReadonlyAgent = x.mode === 'readonly-agent';
-      const { agent, source: selectedSource } = selectJudge(x, plan, override);
+      const { agent, source } = selectJudge(x, plan, override);
       if (!agent) {
         judges.push({
           source: 'missing',
@@ -119,8 +119,6 @@ export function preview(
         });
         continue;
       }
-      const source =
-        selectedSource === 'plan' && run && plan.grader?.defaultJudgeSource ? 'config' : selectedSource;
       const caps = judgeCapabilities(agent.driver);
       const admission = judgeAdmission(
         caps.judgeSafety,

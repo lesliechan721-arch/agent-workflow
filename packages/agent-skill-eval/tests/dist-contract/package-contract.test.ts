@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { writeFile, mkdir, mkdtemp, rm, realpath } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { readFile, writeFile, mkdir, mkdtemp, rm, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import * as evaluator from '@lesliechan721/agent-skill-eval';
@@ -113,4 +114,28 @@ it('keeps doctor positionals and implicit config loading separate from drivers i
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+it('exposes the standalone CLI version and capabilities via the public bin entry', async () => {
+  const { name, version } = JSON.parse(await readFile('package.json', 'utf8'));
+  const resolved = spawnSync(
+    process.execPath,
+    ['--input-type=module', '-e', "console.log(import.meta.resolve('@lesliechan721/agent-skill-eval/bin'))"],
+    { encoding: 'utf8' },
+  );
+  expect(resolved.status, resolved.stderr).toBe(0);
+  const entry = fileURLToPath(resolved.stdout.trim());
+  expect(entry).toBe(path.resolve('dist/bin.js'));
+  for (const command of ['version', '--version']) {
+    const text = spawnSync(process.execPath, ['dist/bin.js', command], { encoding: 'utf8' });
+    expect(text.status, text.stdout + text.stderr).toBe(0);
+    expect(text.stdout).toBe(version + '\n');
+    const json = spawnSync(process.execPath, [entry, command, '--json'], { encoding: 'utf8' });
+    expect(json.status, json.stdout + json.stderr).toBe(0);
+    expect(json.stderr).toBe('');
+    expect(JSON.parse(json.stdout)).toEqual({ name, version, capabilities: ['aw.eval-cli.v2'] });
+  }
+  const help = spawnSync(process.execPath, ['dist/bin.js', '--help'], { encoding: 'utf8' });
+  expect(help.status).toBe(0);
+  expect(JSON.parse(help.stdout).commands).toContain('version');
 });

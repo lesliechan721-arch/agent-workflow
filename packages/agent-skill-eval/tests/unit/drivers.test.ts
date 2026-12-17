@@ -643,3 +643,22 @@ it('limits malformed Claude settings to the affected driver', async () => {
     await box.dispose();
   }
 });
+
+it('redacts before clipping a judge failure to 512 characters including the credential warning', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const result = await judge(
+      { id: 'j', kind: 'judge-rubric', criterion: 'read', evidence: ['mechanical-results'] },
+      { driver: 'acp', acpCommand: [process.execPath, path.resolve('tests/fixtures/acp.mjs'), 'long-failure'] },
+      { root: box.root, trial: box.cwd, work: box.cwd, events: [], checks: [], timeoutMs: 5000, allow: true },
+    );
+    expect(result.code).toBe('judgeFailed');
+    expect(result.diagnostic).toContain('credentials');
+    expect(result.diagnostic).toContain('rejected by provider');
+    expect(result.diagnostic).toContain('token=[REDACTED]');
+    expect(result.diagnostic).not.toContain('literal');
+    expect(result.diagnostic).toHaveLength(512);
+  } finally {
+    await box.dispose();
+  }
+});
