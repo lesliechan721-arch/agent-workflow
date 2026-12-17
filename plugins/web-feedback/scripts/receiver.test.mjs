@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { EventEmitter } from 'node:events';
 import { openReceiver, readSession } from '../commands/lib/receiver-core.mjs';
-import { openUrlInBrowser, stopReceiver, waitForBatch } from '../commands/lib/receiver-daemon.mjs';
+import { openUrlInBrowser, receiverStatus, stopReceiver, waitForBatch } from '../commands/lib/receiver-daemon.mjs';
 import { writeAtomic } from '../commands/lib/store.mjs';
 
 const cli = fileURLToPath(new URL('../commands/cli.mjs', import.meta.url));
@@ -1029,6 +1029,87 @@ test('waitForBatch tolerates live graceful shutdown transitions while still reje
     () => waitForBatch(outC, { cursor: 'v1:', timeoutMs: 3000, staleGraceMs: 120 }),
     (error) => error.code === 'receiverStale' && error.exitCode === 1,
   );
+});
+
+test('waitForBatch re-reads receiver status when graceful shutdown completes between receiverStatus and isTransientShutdown', async (t) => {
+  const work = await mkdtemp(join(await realpath(tmpdir()), 'wf-wait-toctou-'));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const now = new Date();
+  const baseSession = (outDir) => ({
+    owner: 'web-feedback',
+    sessionId: 'wf-' + randomUUID(),
+    pid: process.pid,
+    port: 1,
+    endpoint: 'http://127.0.0.1:1',
+    outDir,
+    createdAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+  });
+
+  // Phase 2 TOCTOU: receiverStatus sees stopped + live owner, then daemon releases .wf-receiver-owner
+  // before isTransientShutdown runs.
+  const outPhase2 = join(work, 'phase2-toctou');
+  await mkdir(join(outPhase2, '.wf-receiver-owner'), { recursive: true });
+  await writeFile(join(outPhase2, '.wf-receiver-owner', `${process.pid}-${randomUUID()}`), '');
+  await writeFile(
+    join(outPhase2, 'session.json'),
+    JSON.stringify({ ...baseSession(outPhase2), state: 'stopped', reason: 'user-stop' }) + '\n',
+  );
+  let phase2Reads = 0;
+  let phase2InitialState;
+  const resPhase2 = await waitForBatch(outPhase2, {
+    cursor: 'v1:',
+    timeoutMs: 3000,
+    receiverStatusFn: async (dir) => {
+      phase2Reads += 1;
+      const snap = await receiverStatus(dir);
+      if (phase2Reads === 1) {
+        phase2InitialState = snap.state;
+        await rm(join(dir, '.wf-receiver-owner'), { recursive: true, force: true });
+      }
+      return snap;
+    },
+  });
+  assert.equal(phase2InitialState, 'stale');
+  assert.equal(resPhase2.status, 'stopped');
+  assert.equal(resPhase2.reason, 'user-stop');
+
+  // Phase 1 TOCTOU: receiverStatus sees running + unreachable /health, then daemon writes terminal
+  // session.json (with no owner lock left) before isTransientShutdown runs.
+  const outPhase1 = join(work, 'phase1-toctou');
+  await mkdir(outPhase1, { recursive: true });
+  const running1 = { ...baseSession(outPhase1), state: 'running', token: 'c'.repeat(64) };
+  await writeFile(join(outPhase1, 'session.json'), JSON.stringify(running1) + '\n');
+  let phase1Reads = 0;
+  let phase1InitialState;
+  const resPhase1 = await waitForBatch(outPhase1, {
+    cursor: 'v1:',
+    timeoutMs: 3000,
+    receiverStatusFn: async (dir) => {
+      phase1Reads += 1;
+      const snap = await receiverStatus(dir);
+      if (phase1Reads === 1) {
+        phase1InitialState = snap.state;
+        const { token: _t, ...terminal } = running1;
+        await writeFile(join(dir, 'session.json'), JSON.stringify({ ...terminal, state: 'stopped', reason: 'user-stop' }) + '\n');
+      }
+      return snap;
+    },
+  });
+  assert.equal(phase1InitialState, 'stale');
+  assert.equal(resPhase1.status, 'stopped');
+  assert.equal(resPhase1.reason, 'user-stop');
+
+  // Negative control: genuinely damaged session.json must still fail fast without waiting for staleGraceMs.
+  const outDamaged = join(work, 'damaged');
+  await mkdir(outDamaged, { recursive: true });
+  await writeFile(join(outDamaged, 'session.json'), '{"damaged"');
+  const t0 = Date.now();
+  await assert.rejects(
+    () => waitForBatch(outDamaged, { cursor: 'v1:', timeoutMs: 3000, staleGraceMs: 2500 }),
+    (error) => error.code === 'receiverStale' && error.exitCode === 1,
+  );
+  assert.ok(Date.now() - t0 < 1000, 'genuine damaged session.json should not wait for staleGraceMs');
 });
 
 test('stopReceiver re-reads terminal session.json when daemon exits right after readSession and still rejects unconfirmed deaths', async (t) => {
