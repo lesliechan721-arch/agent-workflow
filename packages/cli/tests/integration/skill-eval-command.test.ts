@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -6,6 +8,8 @@ import fs from 'fs-extra'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { runCli } from '../../src/index.js'
+const awEntry = fileURLToPath(new URL('../../dist/index.js', import.meta.url))
+const evalEntry = fileURLToPath(new URL('../../../agent-skill-eval/dist/bin.js', import.meta.url))
 const roots: string[] = []
 const platforms = ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic']
 
@@ -343,5 +347,54 @@ it('materializes executable-aw-home templates under deep output paths without le
     expect(calls.some((value) => value.includes(`${path.sep}.pkg_`))).toBe(true)
   } finally {
     namespaced.mockRestore()
+  }
+})
+
+// Observe the real child before its argument parser, including bytes that the Eval CLI would reject.
+function forwardProbe(args: string[], probe: string) {
+  const preload = `
+    import fs from 'node:fs';
+    if (fs.realpathSync(process.argv[1]) === fs.realpathSync(process.env.PROBE_BIN)) {
+      ${probe}
+    }
+  `
+  return spawnSync(process.execPath, [awEntry, 'dev', 'eval', ...args], {
+    env: {
+      ...process.env, AW_BIN: 'stale', PROBE_BIN: evalEntry,
+      NODE_OPTIONS: '--import=data:text/javascript,' + encodeURIComponent(preload),
+    },
+    input: Buffer.from([0, 255, 10]), timeout: 8000,
+  })
+}
+
+it.each(['cases', 'config', 'drivers', 'doctor', 'run', 'regrade', 'report', 'version', '--version'])(
+  'forwards Eval %s argv and streams verbatim with the physical AW entry', (command) => {
+    const args = [command, '--help', '--version', '--json', '--', 'a b', '', '$(echo ignored)']
+    const result = forwardProbe(args, `
+      fs.writeSync(1, fs.readFileSync(0));
+      fs.writeSync(2, JSON.stringify([process.env.AW_BIN, ...process.argv.slice(2)]));
+      process.exit(42);
+    `)
+    expect(result.status, result.stderr.toString()).toBe(42)
+    expect(result.stdout).toEqual(Buffer.from([0, 255, 10]))
+    expect(JSON.parse(result.stderr.toString())).toEqual([fs.realpathSync(awEntry), ...args])
+  },
+)
+
+it.skipIf(process.platform === 'win32')('forwards Eval interruption and re-raises the child signal', () => {
+  const result = forwardProbe(['run'], `
+    process.on('SIGTERM', () => process.kill(process.pid, 'SIGHUP'));
+    process.kill(process.ppid, 'SIGTERM');
+    await new Promise(() => setTimeout(() => process.exit(55), 4000));
+  `)
+  expect(result.signal, result.stderr.toString()).toBe('SIGHUP')
+})
+
+it('forwards Eval help and argument errors with the standalone wire format', () => {
+  for (const args of [['cases', 'validate', '--help', '--json'], ['run', '--unknown', '--json'], ['--version', '--json']]) {
+    const direct = spawnSync(process.execPath, [evalEntry, ...args], { encoding: 'utf8', timeout: 8000 })
+    const forwarded = spawnSync(process.execPath, [awEntry, 'dev', 'eval', ...args], { encoding: 'utf8', timeout: 8000 })
+    expect(direct.status).toBe(args.includes('--unknown') ? 2 : 0)
+    expect(forwarded).toMatchObject({ status: direct.status, stdout: direct.stdout, stderr: direct.stderr })
   }
 })

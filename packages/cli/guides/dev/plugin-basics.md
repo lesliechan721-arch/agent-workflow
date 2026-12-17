@@ -2,7 +2,9 @@
 
 创建、修改、验证或删除 AW 插件源时使用。精确字段、类型与合法枚举由本机 CLI 实时提供，按需单查 `aw dev plugin capabilities --surface manifest --json` / `--surface scripts --json`。
 
-查询任意子命令精确选项、冲突规则与退出码（`0` 成功、`1` 失败、`2` 参数错误、`3` 阻塞、`4` 部分成功），统一使用 `<command> --help --json`（如 `aw dev plugin create --help --json`）。
+查询 AW 自管命令的精确选项、冲突规则与退出码（`0` 成功、`1` 失败、`2` 参数错误、`3` 阻塞、`4` 部分成功），统一使用 `<command> --help --json`（如 `aw dev plugin create --help --json`）。
+
+用 `aw dev eval --help --json` 查看评测入口。`materialize` 由 AW 自管（`aw.skill-eval.v4`）。标有 `passthroughExitCode: true` 的子命令和 `aw dev eval --version` 使用同版 Eval 引擎（`aw.skill-eval.v5`），参数、帮助、输出和退出码遵循引擎协议。插件同时调用两类命令时，在 `requires.aw.capabilities` 中声明这两项能力和 `aw.cli-output.v2`。
 
 ## 目录规范与创建
 

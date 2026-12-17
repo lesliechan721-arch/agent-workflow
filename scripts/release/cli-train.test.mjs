@@ -91,7 +91,7 @@ async function createCliTrainFixture(t, { onPut, loglevel = 'notice', authToken 
     name: entry.name, version,
     ...(index < 2 ? { os: ['win32'], cpu: [['x64', 'arm64'][index]] } : {}),
     ...(index >= 3 ? { optionalDependencies: Object.fromEntries(CLI_RELEASE_PACKAGES.slice(0, 2).map((item) => [item.name, version])) } : {}),
-    ...(index >= 3 ? { dependencies: { '@lesliechan721/aw-plugin-core': version } } : {}),
+    ...(index >= 3 ? { dependencies: { '@lesliechan721/aw-plugin-core': version, ...(index === 4 ? { '@lesliechan721/agent-skill-eval': version } : {}) } } : {}),
   }));
   const packageRoots = await Promise.all(metadata.map(async (manifest, index) => {
     const packageRoot = path.join(root, `source-${index}`);

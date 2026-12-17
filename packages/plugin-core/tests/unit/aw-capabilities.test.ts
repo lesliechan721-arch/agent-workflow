@@ -327,6 +327,15 @@ describe('AW capability contracts', () => {
     ['catalog publish plan', 'aw.catalog-publication.v2'],
     ['catalog publish apply', 'aw.catalog-publication.v2'],
     ['catalog publish ci', 'aw.catalog-publication.v3'],
+    ['eval cases', 'aw.skill-eval.v5'],
+    ['eval config', 'aw.skill-eval.v5'],
+    ['eval drivers', 'aw.skill-eval.v5'],
+    ['eval doctor', 'aw.skill-eval.v5'],
+    ['eval run', 'aw.skill-eval.v5'],
+    ['eval regrade', 'aw.skill-eval.v5'],
+    ['eval report', 'aw.skill-eval.v5'],
+    ['eval version', 'aw.skill-eval.v5'],
+    ['eval --version', 'aw.skill-eval.v5'],
     ['catalog init-ci', 'aw.catalog-publication.v3'],
   ])('detects the exact capability for aw dev %s', async (route, capability) => {
     const pluginRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-requirements-catalog-ci-'))
@@ -335,7 +344,7 @@ describe('AW capability contracts', () => {
       '```bash', `aw dev ${route} --json`, '```',
     ].join('\n'))
     const result = await scanPluginAwCliRequirements({ pluginRoot, manifest: manifest({ skills: './skills' }) })
-    expect(result.detected).toEqual([capability, 'aw.cli-output.v2'])
+    expect(result.detected).toEqual([capability, 'aw.cli-output.v2'].sort())
     expect(result.observations.map((entry) => entry.code)).toEqual(['aw-command-detected', 'aw-command-detected'])
   })
 
