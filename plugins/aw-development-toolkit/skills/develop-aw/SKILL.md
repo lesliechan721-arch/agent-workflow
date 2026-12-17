@@ -19,10 +19,10 @@ metadata:
 
 - **权威源回写**：所有修改必须落在权威源码或共享提供方（如 `plugins/<name>/.agents-plugin/plugin.json`、源 Skill、共享脚本或 renderer）；生成快照、staged bundle 与物化 `final` 均由 AW CLI 维护，严禁手工编辑生成物，普通修改不隐式初始化新 Workspace。
 - **能力分工边界**：
-  - 编写、重构或只读评审 Skill 结构与方法 → 采用 `agent-skill`；
+  - 编写、重构或只读评审 Skill 结构、方法与 Eval 用例/Oracle 质量 → 采用 `agent-skill`；
   - 编写、重构或评价 Agent-facing 正文（`AGENTS.md`、Prompt、角色与参考文档） → 采用 `agent-content`；
   - 读取、评审或修改含待展开/注入/动态生成源的 AW host 插件 Skill 并核对目标平台最终运行包 → 采用同插件的 `aw-materialize`；
-  - 校验 Eval 用例、独立隔离上下文 Oracle 审核或运行模型评测 → 提示用户显式启动手动入口 `aw-skill-eval`（不自动代跑，严禁参与被测 Skill 或用例设计的上下文代签通过 Audit）。
+  - 校验 `aw.eval-suite.v1` 套件、跑前预演估算、运行模型评测或对冻结产物做跑后归因 → 采用 `aw-skill-eval`（若已安装可用；任何模型运行须先经跑前预演估算并获用户当次明确授权，不得静默代跑）。
 
 ## 动态获取同源指南与能力事实
 

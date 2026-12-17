@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.138",
+  "catalogVersion": "0.1.0-beta.139",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -23,7 +23,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "952a818adaed605d9215678d6ef77edc8f556d0f"
+    "sourceHead": "faa06968458038840bd88fee68dea217a5569a3b"
   },
   "entries": [
     {
@@ -292,7 +292,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.39",
+      "version": "0.1.0-beta.40",
       "dependencies": [
         "agent-content-toolkit"
       ],
@@ -307,9 +307,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:83fe61006e70958b3c5f13b0f510f03687223cfa79c3ade906538fc0155807d7",
-      "manifestDigest": "sha256:f8471a2bfe56498796a3948bf164764ba7be333c7fb4f36a4734b81350d43228",
-      "contentDigest": "sha256:8676930a1cc8d9eabfeaeee865ebe43fc07b8931d2ac1757b3e94c026dbe8a40"
+      "artifactDigest": "sha256:4fb7f9f5a5cc5ccf7888c508e874164c21e778db4664e136bf3fca3c340b013f",
+      "manifestDigest": "sha256:c1f2aee4da8e32b6387dd18b72eec68842459fd5ca055e57646a1172cef712df",
+      "contentDigest": "sha256:c89113f580d148c9807fd1047a873fc1112772f8a2217ce6f2861875fdc4ba67"
     },
     {
       "name": "agent-subagent",
@@ -406,7 +406,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.35",
+      "version": "0.1.0-beta.36",
       "dependencies": [
         "agent-content-toolkit",
         "agent-skill-toolkit"
@@ -430,9 +430,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:9b52da313f936b886f2101986513a4f9a4abdace228eaf4890238f7cd548554f",
-      "manifestDigest": "sha256:b6288282e3b89bd8395b590d6710e927687d59df2c4ebee31f28e380cd729dc6",
-      "contentDigest": "sha256:bb878b37d7cddb45cee26629bc7600c5e09090d490aaf5eb0fa1994bbedd7bdb"
+      "artifactDigest": "sha256:5277ca3f4a923a5615f3d0a8d52491df97a9ea044756be879dddefa87b7211c4",
+      "manifestDigest": "sha256:7f4c5291bee87f2a1f0fdce4b2ccaf9170712b300129065b0b3aef0d68b3d079",
+      "contentDigest": "sha256:566844152729268f1f35d66120fcd960e257c4f9e69a80d8e9bf4b753f94719c"
     },
     {
       "name": "aw-help",
@@ -488,10 +488,10 @@
     {
       "name": "aw-skill-eval-runner",
       "source": "./plugins/aw-skill-eval-runner",
-      "description": "校验 AW Skill Eval 套件、在独立隔离上下文完成 Oracle 审核与异常归因，并经授权执行跨宿主评测、离线重评与对比报告。",
+      "description": "校验 aw.eval-suite.v1 套件、排查驱动与用户预设，经 --dry-run 预演与授权执行跨宿主 Skill 评测、消融对照、离线重评与对比报告，并对冻结异常归因。",
       "interface": {
         "displayName": "AW Skill Eval Runner",
-        "shortDescription": "校验套件、独立审核与归因、执行跨宿主 Skill Eval 及离线重评",
+        "shortDescription": "校验套件、预演与授权执行跨宿主 Skill Eval、离线重评及异常归因",
         "capabilities": [
           "Skills"
         ]
@@ -507,7 +507,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.18",
+      "version": "0.1.0-beta.19",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -520,9 +520,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:701c1606542bd7b9861e90323c3c6bb854884778e37e6dbbebcd2603ff86c930",
-      "manifestDigest": "sha256:a137a57d03da35daec179252d893b731eb774987c275b3ddf45966541f5a0790",
-      "contentDigest": "sha256:6db13f5382e2a786c2e8fff0272b0fed181065481bf0cc0d7e2f04938b12a5d7"
+      "artifactDigest": "sha256:31e9444b98ada05e4e296c95f8b049312e5b9c2a174de746139c15069fadd01e",
+      "manifestDigest": "sha256:37f60114155e76925ed0130b0cc2322d886f9d1e95de295b2cc705a46a174de8",
+      "contentDigest": "sha256:9ef7fe2ab1256c1f8c7a0f188687a00ed1ccb424b0e13b3fda8cceb7102f316b"
     },
     {
       "name": "browser-use",

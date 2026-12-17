@@ -1,10 +1,10 @@
 {
   "name": "aw-skill-eval-runner",
-  "version": "0.1.0-beta.18",
-  "description": "校验 AW Skill Eval 套件、在独立隔离上下文完成 Oracle 审核与异常归因，并经授权执行跨宿主评测、离线重评与对比报告。",
+  "version": "0.1.0-beta.19",
+  "description": "校验 aw.eval-suite.v1 套件、排查驱动与用户预设，经 --dry-run 预演与授权执行跨宿主 Skill 评测、消融对照、离线重评与对比报告，并对冻结异常归因。",
   "interface": {
     "displayName": "AW Skill Eval Runner",
-    "shortDescription": "校验套件、独立审核与归因、执行跨宿主 Skill Eval 及离线重评",
+    "shortDescription": "校验套件、预演与授权执行跨宿主 Skill Eval、离线重评及异常归因",
     "capabilities": [
       "Skills"
     ]
