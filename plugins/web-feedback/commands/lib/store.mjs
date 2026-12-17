@@ -7,6 +7,7 @@ import { FeedbackError, normalizeBatch, renderMarkdown } from './schema.mjs';
 const pendingWrites = new Map();
 const BATCH_FILE = /^batch-(\d{3,})\.json$/;
 const BATCH_ARTIFACT = /^\.?batch-(\d{3,})\.(?:json|md|reserve|json\.pending|md\.pending)$/;
+const INDEX_TEMP_SUFFIX = /^\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/;
 
 export async function removeFile(path) {
   try {
@@ -277,7 +278,22 @@ async function readStoredBatchIdentity(path) {
   return { invalid: true };
 }
 
-async function finishBatch(out, index, idempotencyKey, payloadHash, deduplicated) {
+async function cleanupIndexTemps(indexesDir, idempotencyKey, removeFn = removeFile) {
+  const prefix = idempotencyKey + '.json';
+  let entries;
+  try {
+    entries = await readdir(indexesDir);
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    if (!name.startsWith(prefix)) continue;
+    if (!INDEX_TEMP_SUFFIX.test(name.slice(prefix.length))) continue;
+    await removeFn(join(indexesDir, name)).catch(() => {});
+  }
+}
+
+async function finishBatch(out, index, idempotencyKey, payloadHash, deduplicated, removeFn = removeFile) {
   const { batchId, annotationCount, attachmentCount } = index;
   if (index.payloadHash !== payloadHash) {
     throw new FeedbackError('idempotencyConflict', '同一个 idempotencyKey 已用于不同的反馈。', {
@@ -304,7 +320,7 @@ async function finishBatch(out, index, idempotencyKey, payloadHash, deduplicated
       await stat(path);
     }
   }
-  await removeFile(join(out, 'batches', '.' + batchId + '.reserve'));
+  await removeFn(join(out, 'batches', '.' + batchId + '.reserve')).catch(() => {});
   return { batchId, deduplicated, ...paths, annotationCount, attachmentCount };
 }
 
@@ -315,14 +331,18 @@ async function ensureStoreDirectory(path) {
   }
 }
 
-async function saveBatch(out, { batch, payloadHash, attachmentCount }) {
+async function saveBatch(out, { batch, payloadHash, attachmentCount }, { removeFn = removeFile, linkFn = link } = {}) {
   const batches = join(out, 'batches');
   const indexes = join(out, '.wf-batch-keys');
   await ensureStoreDirectory(batches);
   await ensureStoreDirectory(indexes);
   const indexPath = join(indexes, batch.idempotencyKey + '.json');
   const existing = await readIndex(indexPath);
-  if (existing) return finishBatch(out, existing, batch.idempotencyKey, payloadHash, true);
+  if (existing) {
+    const result = await finishBatch(out, existing, batch.idempotencyKey, payloadHash, true, removeFn);
+    await cleanupIndexTemps(indexes, batch.idempotencyKey, removeFn);
+    return result;
+  }
 
   const { batchId, reservation } = await reserveBatchId(batches);
   const { jsonPath, markdownPath } = batchPaths(out, batchId);
@@ -354,29 +374,32 @@ async function saveBatch(out, { batch, payloadHash, attachmentCount }) {
     await writeFile(indexTemporary, JSON.stringify(index), { flag: 'wx', mode: 0o600 });
     try {
       // Publish an already complete index with no replacement across receiver and CLI processes.
-      await link(indexTemporary, indexPath);
+      await linkFn(indexTemporary, indexPath);
       ownsIndex = true;
     } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      return await finishBatch(out, await readIndex(indexPath), batch.idempotencyKey, payloadHash, true);
+      const winner = error.code === 'EEXIST' || error.code === 'ENOENT' ? await readIndex(indexPath) : null;
+      if (!winner) throw error;
+      const result = await finishBatch(out, winner, batch.idempotencyKey, payloadHash, true, removeFn);
+      await cleanupIndexTemps(indexes, batch.idempotencyKey, removeFn);
+      return result;
     }
-    return await finishBatch(out, index, batch.idempotencyKey, payloadHash, false);
+    return await finishBatch(out, index, batch.idempotencyKey, payloadHash, false, removeFn);
   } finally {
-    await removeFile(indexTemporary);
+    await removeFn(indexTemporary).catch(() => {});
     if (!ownsIndex) {
-      for (const path of pendingFiles.reverse()) await removeFile(path);
+      for (const path of pendingFiles.reverse()) await removeFn(path).catch(() => {});
     }
   }
 }
 
 /** Both stdin/file ingestion and the receiver commit through this entry point. */
-export async function writeBatch(output, raw) {
+export async function writeBatch(output, raw, options) {
   const normalized = normalizeBatch(raw);
   const out = resolve(output);
   await mkdir(out, { recursive: true });
   const key = await realpath(out);
   const previous = pendingWrites.get(key);
-  const current = (previous ?? Promise.resolve()).catch(() => {}).then(() => saveBatch(key, normalized));
+  const current = (previous ?? Promise.resolve()).catch(() => {}).then(() => saveBatch(key, normalized, options));
   pendingWrites.set(key, current);
   try {
     return await current;
