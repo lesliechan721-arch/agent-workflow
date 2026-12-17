@@ -404,6 +404,7 @@ export async function acquireOutput(out, {
 }
 
 const MAX_WAIT_MS = 1_800_000;
+const defaultNowEpochMs = () => performance.timeOrigin + performance.now();
 
 export function openUrlInBrowser(url, { platform = process.platform, spawner = spawn, graceMs = 1500 } = {}) {
   const [command, args] = platform === 'darwin'
@@ -562,13 +563,16 @@ export async function waitForBatch(output, {
   timeoutMs = 600_000,
   staleGraceMs = 2500,
   receiverStatusFn = receiverStatus,
+  nowEpochMsFn = defaultNowEpochMs,
+  lstatFn = lstat,
+  scanBatchFilesFn = scanBatchFiles,
 } = {}) {
   const seenIntervals = cursor === undefined ? null : parseBatchCursor(cursor);
   if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > MAX_WAIT_MS) {
     throw new FeedbackError('invalidArguments', `--timeout-ms 必须在 0 到 ${MAX_WAIT_MS} 之间。`);
   }
   assertNonNegativeFiniteNumber(staleGraceMs, 'staleGraceMs');
-  const nowEpochMs = () => performance.timeOrigin + performance.now();
+  const nowEpochMs = () => nowEpochMsFn();
   const waitStartEpochMs = nowEpochMs();
   const waitDeadlineEpochMs = waitStartEpochMs + timeoutMs;
   const waitDeadline = Math.ceil(waitDeadlineEpochMs);
@@ -586,7 +590,7 @@ export async function waitForBatch(output, {
     : { enforceDeadline: true };
 
   async function readUnseenBatches({ enforceDeadline = false, forceCutoff = false, onlySequences = null } = {}) {
-    const files = await scanBatchFiles(outDir);
+    const files = await scanBatchFilesFn(outDir);
     let eligibleFiles = files;
     if (onlySequences !== null) {
       eligibleFiles = files.filter((entry) => (
@@ -600,7 +604,8 @@ export async function waitForBatch(output, {
           continue;
         }
         try {
-          const info = await lstat(join(outDir, 'batches', `${entry.batchId}.json`));
+          // Real FS timestamps are coarse on Linux (CLOCK_REALTIME_COARSE) and Windows NTFS; sub-ms cutoff is verified via lstatFn/nowEpochMsFn seams.
+          const info = await lstatFn(join(outDir, 'batches', `${entry.batchId}.json`));
           if (Math.max(info.mtimeMs, info.ctimeMs) <= waitDeadlineEpochMs) {
             kept.push(entry);
           }
