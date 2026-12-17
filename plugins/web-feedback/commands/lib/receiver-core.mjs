@@ -97,7 +97,7 @@ export async function readSession(outDir) {
   }
   const hasRecordedOutDir = typeof session?.outDir === 'string' && session.outDir !== '' && isAbsolute(session.outDir);
   const validIdentity = typeof session?.sessionId === 'string' && SESSION_ID.test(session.sessionId)
-    && Number.isSafeInteger(session.pid) && session.pid > 0
+    && Number.isSafeInteger(session.pid) && session.pid > 0 && session.pid <= 0x7fffffff
     && Number.isInteger(session.port) && isReceiverEndpoint(session.endpoint)
     && session.endpoint === 'http://127.0.0.1:' + session.port
     && hasRecordedOutDir

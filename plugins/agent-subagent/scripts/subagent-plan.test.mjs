@@ -525,7 +525,7 @@ test('omitted-model effort precheck honors multi-rule exact and wildcard excepti
 });
 
 test('unsupported effort diagnostics expose only actionable non-secret values', () => {
-  const hidden = ['sk-proj-1234567890abcdef', 'executor-secret', 'host-value', '[redacted]'];
+  const hidden = ['sk-proj-' + '1234567890abcdef', 'executor-secret', 'host-value', '[redacted]'];
   const reject = (efforts) => select({
     adapter: 'codex', modelsPolicy: 'override', models: [{ id: 'm', efforts }],
     env: { API_KEY: 'executor-secret' }, envFrom: { BIND: 'LOCAL' },

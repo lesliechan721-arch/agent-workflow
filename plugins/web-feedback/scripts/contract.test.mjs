@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { chmod, cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { chmod, cp, link, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 import { exportExtension } from '../commands/lib/extension-export.mjs';
 import { packHtml } from '../commands/lib/pack.mjs';
+import { removeFile, writeBatch } from '../commands/lib/store.mjs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -1052,4 +1053,126 @@ test('redactPagePath strips served launchToken prefix, renderMarkdown unifies æ–
   assert.match(skillText, /--serve/);
   assert.match(skillText, /receiver wait/);
   assert.match(skillText, /--cursor/);
+});
+
+test('writeBatch preserves committed batch receipt when post-commit temp cleanup fails and sweeps orphaned index temps on retry', async (t) => {
+  const out = await temp(t);
+  const raw = payload();
+  const indexesDir = join(out, '.wf-batch-keys');
+  const foreignTemp = join(indexesDir, 'foreign-keep.tmp');
+
+  // First commit: fail only the post-commit unlink of indexTemporary (.wf-batch-keys/<key>.json.<uuid>.tmp)
+  // and .reserve; the already-committed receipt must still be returned.
+  let blockedTempUnlinks = 0;
+  const first = await writeBatch(out, raw, {
+    removeFn: async (target) => {
+      if (target.endsWith('.tmp') || target.endsWith('.reserve')) {
+        blockedTempUnlinks += 1;
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES', syscall: 'unlink' });
+      }
+      return removeFile(target);
+    },
+  });
+  assert.equal(first.batchId, 'batch-001');
+  assert.equal(first.deduplicated, false);
+  assert.ok(blockedTempUnlinks >= 1);
+  assert.ok((await readdir(indexesDir)).some((name) => name.endsWith('.tmp')));
+
+  // Place a foreign .tmp file inside .wf-batch-keys to ensure retry sweep only removes this key's strict UUID temps.
+  await writeFile(foreignTemp, 'keep-foreign');
+
+  // Idempotent retry after permissions recover: deduplicates to batch-001 and sweeps orphaned temp + reserve files
+  // while preserving unrelated foreign files.
+  const retry = await writeBatch(out, raw);
+  assert.equal(retry.batchId, 'batch-001');
+  assert.equal(retry.deduplicated, true);
+  const remainingIndexes = await readdir(indexesDir);
+  assert.equal(remainingIndexes.some((name) => name.startsWith(raw.idempotencyKey + '.json.') && name.endsWith('.tmp')), false);
+  assert.equal(await readFile(foreignTemp, 'utf8'), 'keep-foreign');
+  assert.equal((await readdir(join(out, 'batches'))).some((name) => name.endsWith('.reserve')), false);
+});
+
+test('writeBatch recovers when concurrent cleanupIndexTemps deletes active writer temp before link (dedup + conflict) (T9)', async (t) => {
+  const out = await temp(t);
+  const indexesDir = join(out, '.wf-batch-keys');
+  await mkdir(indexesDir, { recursive: true });
+
+  // 1. Same-payload active writer whose index temp is unlinked by a competing process's retry sweep
+  //    recovers via link -> ENOENT -> readIndex and deduplicates to the committed batch.
+  const rawSame = { ...payload(), idempotencyKey: randomUUID() };
+  const nonUuidSameKey = join(indexesDir, `${rawSame.idempotencyKey}.json.not-a-uuid.tmp`);
+  const otherKeyUuid = join(indexesDir, `${randomUUID()}.json.${randomUUID()}.tmp`);
+  await writeFile(nonUuidSameKey, 'keep-non-uuid');
+  await writeFile(otherKeyUuid, 'keep-other-key');
+
+  let sameLinkIntercepted = false;
+  let sameSawEnoent = false;
+  const deduped = await writeBatch(out, rawSame, {
+    linkFn: async (src, dst) => {
+      sameLinkIntercepted = true;
+      await stat(src);
+      // Competing OS process commits the same key (gets batch-002 because outer writer reserved batch-001),
+      // then a retry runs cleanupIndexTemps and deletes src.
+      const commit = await runCli(['ingest', '--out', out, '--stdin'], JSON.stringify(rawSame));
+      assert.equal(commit.exit, 0, JSON.stringify(commit));
+      assert.equal(commit.receipt.batchId, 'batch-002');
+      assert.equal(commit.receipt.deduplicated, false);
+      const sweep = await runCli(['ingest', '--out', out, '--stdin'], JSON.stringify(rawSame));
+      assert.equal(sweep.exit, 0, JSON.stringify(sweep));
+      assert.equal(sweep.receipt.deduplicated, true);
+      await assert.rejects(() => stat(src), { code: 'ENOENT' });
+      try {
+        return await link(src, dst);
+      } catch (error) {
+        if (error.code === 'ENOENT') sameSawEnoent = true;
+        throw error;
+      }
+    },
+  });
+  assert.equal(sameLinkIntercepted, true);
+  assert.equal(sameSawEnoent, true);
+  assert.equal(deduped.batchId, 'batch-002');
+  assert.equal(deduped.deduplicated, true);
+  assert.deepEqual((await readdir(join(out, 'batches'))).sort(), ['batch-002.json', 'batch-002.md']);
+  const indexesAfterSame = await readdir(indexesDir);
+  assert.equal(indexesAfterSame.some((n) => n.startsWith(rawSame.idempotencyKey + '.json.') && n !== `${rawSame.idempotencyKey}.json.not-a-uuid.tmp`), false);
+  assert.equal(await readFile(nonUuidSameKey, 'utf8'), 'keep-non-uuid');
+  assert.equal(await readFile(otherKeyUuid, 'utf8'), 'keep-other-key');
+
+  // 2. Conflicting-payload active writer whose index temp is unlinked before link
+  //    recovers via link -> ENOENT -> readIndex and rejects with 409 idempotencyConflict while cleaning its pending files.
+  const sharedConflictKey = randomUUID();
+  const rawWinner = { ...payload(), idempotencyKey: sharedConflictKey, title: 'winner-payload' };
+  const rawConflict = { ...payload(), idempotencyKey: sharedConflictKey, title: 'conflicting-payload' };
+  let conflictLinkIntercepted = false;
+  let conflictSawEnoent = false;
+  await assert.rejects(
+    () => writeBatch(out, rawConflict, {
+      linkFn: async (src, dst) => {
+        conflictLinkIntercepted = true;
+        await stat(src);
+        const commit = await runCli(['ingest', '--out', out, '--stdin'], JSON.stringify(rawWinner));
+        assert.equal(commit.exit, 0, JSON.stringify(commit));
+        assert.equal(commit.receipt.batchId, 'batch-004');
+        const sweep = await runCli(['ingest', '--out', out, '--stdin'], JSON.stringify(rawWinner));
+        assert.equal(sweep.exit, 0, JSON.stringify(sweep));
+        assert.equal(sweep.receipt.deduplicated, true);
+        await assert.rejects(() => stat(src), { code: 'ENOENT' });
+        try {
+          return await link(src, dst);
+        } catch (error) {
+          if (error.code === 'ENOENT') conflictSawEnoent = true;
+          throw error;
+        }
+      },
+    }),
+    (error) => error.code === 'idempotencyConflict' && error.status === 409 && error.exitCode === 1,
+  );
+  assert.equal(conflictLinkIntercepted, true);
+  assert.equal(conflictSawEnoent, true);
+  assert.deepEqual((await readdir(join(out, 'batches'))).sort(), ['batch-002.json', 'batch-002.md', 'batch-004.json', 'batch-004.md']);
+  const indexesAfterConflict = await readdir(indexesDir);
+  assert.equal(indexesAfterConflict.some((n) => n.startsWith(sharedConflictKey + '.json.') && n.endsWith('.tmp')), false);
+  assert.equal(await readFile(nonUuidSameKey, 'utf8'), 'keep-non-uuid');
+  assert.equal(await readFile(otherKeyUuid, 'utf8'), 'keep-other-key');
 });
