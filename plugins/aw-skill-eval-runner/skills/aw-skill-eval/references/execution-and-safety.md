@@ -4,7 +4,7 @@
 
 ## 1. 用户预设、驱动体检与模型发现
 
-- **用户级预设（`aw.eval-config.v1`）**：路径查找优先级为 `--no-config` > `--config <file>` > `$AW_SKILL_EVAL_CONFIG` > OS 用户配置目录（POSIX 为 `$XDG_CONFIG_HOME/aw-skill-eval/config.json` 或 `$HOME/.config/aw-skill-eval/config.json`；Windows 为 `%XDG_CONFIG_HOME%` 或 `%APPDATA%` 下同路径）。**所有配置路径（含 `--config <file>`、`$AW_SKILL_EVAL_CONFIG` 与默认环境变量根）均须为不含 `..` 的绝对路径且拒绝符号链接，绝不回落当前目录**。`run`/`regrade` 等命令严格只读；仅用户明确要求保存/修改/删除预设时，经 `config set-*` / `unset` 原子写盘（遇损坏或敏感配置严格 fail-closed 拒写）。缺目标或评判时先运行 `aw dev eval config show --json` 查看已有预设。
+- **用户级预设（`aw.eval-config.v1`）**：路径查找优先级为 `--no-config` > `--config <file>` > `$AW_SKILL_EVAL_CONFIG` > OS 用户配置目录（POSIX 为 `$XDG_CONFIG_HOME/aw-skill-eval/config.json` 或 `$HOME/.config/aw-skill-eval/config.json`；Windows 为 `%XDG_CONFIG_HOME%` 或 `%APPDATA%` 下同路径）。**所有配置路径（含 `--config <file>`、`$AW_SKILL_EVAL_CONFIG` 与默认环境变量根）均须为不含 `..` 的绝对路径且拒绝符号链接，绝不回落当前目录**。`run`/`regrade` 等命令严格只读；缺目标或评判时先运行 `aw dev eval config show --json` 查看已有预设。
 - **驱动快查**：`aw dev eval drivers inspect --json` 默认快查不启动模型探测子进程，返回 `available`、`acpPreset`、`credentialState`（`present` / `missing` / `unknown`，仅非侵入检查本地凭据文件或白名单环境变量存在性，不读正文；`acp/custom` 恒为 `unknown`）、`level`、`detectedUserSkills`、`judgeSafety` 与 `readonlyFsEnforced`。筛选单驱动时可直接传裸 `driver` 或 `driver/preset`（如 `codex` 或 `acp/custom`，无需编造 `:model`）；检查自定义 ACP 须**同时指定单目标 `acp/custom` 与 `--acp-command <arg>`**（以 `-` 开头的参数写作 `--acp-command=--flag`；省略目标仅传 `--acp-command` 会报 `invalidArguments`，缺命令则诚实返回不可用）。
 - **只读模型发现（`--models`）**：仅在缺模型或需确认可用模型 ID 时显式加 `--models`（`aw dev eval drivers inspect --models --json` 或 `aw dev eval doctor --models --json`），带 15s 超时保护且零模型生成费。仅内建 4 驱动（`codex` / `pi` / `claude` / `acp(agy)`）复用受控临时认证并立即销毁；**严禁向 `acp/custom` 复制或透传任何其他驱动凭据**。探测失败或未登录时返回 `modelsSource: "unavailable"` 与脱敏诊断，绝不凭记忆编造模型。
 
@@ -14,10 +14,7 @@
 - **双模式免确认上限**：
   - `mode === "run"`：`autoAuthorizeLimit = 10`（`maxEngineInvocations <= 10`），须零外部副作用、无多轮、无阻断或共享认证风险、无非受限评判；
   - `mode === "regrade"`：满足全部安全前提（零外部副作用、无阻塞警告、非空矩阵、全部评判器满足强制安全且**非 `host-shared`**、未启用 `--allow-unrestricted-judge` / `--allow-partial`）时，安全无副作用纯离线重评免确认上限为 **`autoAuthorizeLimit = 20`**（`maxJudgeCalls <= 20`）。
-- **计数、短路与阻断补充语义**：
-  - `regrade` 时 `subjectTrials` 恒为 `0`，不重跑被测模型，`maxJudgeCalls` 与 `commandChecks` 自动排除未完成的冻结 Trial、`caseExecutionModified` 与 `missingFrozenTrial`；仅当 `hasShortCircuitableRubrics === true` 时提示必选机械检查未通过项会自动跳过，不虚报精确跳过数；
-  - `warnings[].severity === "blocking"`、`targets[].isolation.blocked`、`judges[].blocked` 或 `emptyMatrix` 属于硬阻断，须先修正计划或显式变更放行参数，不可直接请求原样开跑；
-  - **组合调用红线不放宽**：无论 `run` 还是 `regrade`，只要属于上游工作流/其他 Skill 组合触发或非用户当轮直接明示开跑，均不得跳过展示决策卡与明确授权。
+- **重评计数与短路语义**：`regrade` 时 `subjectTrials` 恒为 `0`，不重跑被测模型，`maxJudgeCalls` 与 `commandChecks` 自动排除未完成的冻结 Trial、`caseExecutionModified` 与 `missingFrozenTrial`；仅当 `hasShortCircuitableRubrics === true` 时提示必选机械检查未通过项会自动跳过，不虚报精确跳过数。硬阻断与组合调用授权闸门遵循 `SKILL.md` §3（不因 `regrade` 20 次上限放宽）。
 
 ## 3. 隔离分级与宿主机冲突
 

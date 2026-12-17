@@ -73,7 +73,7 @@ Review 准备与 Eval 物化共用底层隔离物化能力（`packages/cli/src/r
    - 通过 `computeCanonicalDirectoryDigest` 计算 `materializationDigest` 后原子重命名至 `--out`，返回 `CommandResult<EvalMaterializeDataV1>`。
 4. **`aw dev eval` 单向薄转发与沙箱 `AW_BIN` 闭环（`commands/eval-forward.ts` + `utils/passthrough.ts`）**：
    - `packages/cli/src/index.ts` 在 Commander 解析之前拦截 `dev eval <cases|config|drivers|doctor|run|regrade|report|version>` 与 `dev eval --version`，动态加载 `commands/eval-forward.ts`，避免 AW 全局 `--version`、`--json` 或帮助层截胡；`dev eval --help [--json]` 继续由 AW CLI 返回 Schema v2 组帮助并标记 8 条透传项 `passthroughExitCode: true`。
-   - `eval-forward.ts` 通过 `import.meta.resolve('@lesliechan721/agent-skill-eval/bin')` 定位同版入口，始终以 `realpathSync(process.argv[1])` 写入 `env.AW_BIN`（Windows 先清除大小写变体），并交由 `runPassthrough` 以当前 `process.execPath`（`shell: false`）继承 stdio、透传退出码与 POSIX 原信号；
+   - `eval-forward.ts` 通过 `import.meta.resolve('@lesliechan721/agent-skill-eval/bin')` 定位同版入口，从 CLI 包自身物理根定位 `dist/index.js`（`realpathSync(path.join(resolveCliPackageRoot(), 'dist', 'index.js'))`）写入 `env.AW_BIN`（Windows 先清除大小写变体；确保 CLI 与编程式 `runCli()` 调用均精确绑定当前 `aw`），并交由 `runPassthrough` 以当前 `process.execPath`（`shell: false`）继承 stdio、透传退出码与 POSIX 原信号；
    - Eval 引擎侧 `runner/files.ts#instantiate` 将 `if (process.env.AW_BIN) writeBinShim(binDir, 'aw', process.env.AW_BIN)` 置于通用 Trial 沙箱准备路径（在 `prepend(box, root, c)` 之前，不限于 `subject.executable`），确保含纯静态插件在内的全部 Trial 均命中同一 `aw` 版本，同时保持用例 `workspace.pathPrepend` 替身的最高优先级。
 
 ### 2.3 快照复用与锁内执行隔离机制
