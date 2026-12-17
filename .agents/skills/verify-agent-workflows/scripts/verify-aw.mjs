@@ -6482,7 +6482,7 @@ async function runWebConsole(ctx) {
         if (!narrowCheck || narrowCheck.overflowX !== false) {
           throw new AssertionFailure('U07d headless Chromium 960x760 viewport reported horizontal overflow', narrowCheck);
         }
-        // U07e: Live bilingual round-trip toggle (EN <-> zh-CN) with zero overflow & zero page errors
+        // U07e: Live bilingual round-trip toggle (EN <-> zh-CN) with zero overflow, plugin-card locale parity & zero page errors
         const initialLang = uiCheck.lang === 'zh-CN' ? 'zh-CN' : 'en';
         const flippedLang = initialLang === 'zh-CN' ? 'en' : 'zh-CN';
         const clickToggleScript = `(() => {
@@ -6491,34 +6491,45 @@ async function runWebConsole(ctx) {
           btn.click();
           return JSON.stringify({ found: true });
         })()`;
+        const inspectLocaleCardsScript = `JSON.stringify((() => {
+          const lang = document.documentElement.lang;
+          const overflowX = document.documentElement.scrollWidth > window.innerWidth;
+          const cards = Array.from(document.querySelectorAll('main ul li')).map((li) => (li.textContent || '').trim()).filter(Boolean);
+          const cjkCards = cards.filter((text) => /[\\u4e00-\\u9fff]/.test(text));
+          return { lang, overflowX, cardCount: cards.length, cjkCardCount: cjkCards.length, cards };
+        })())`;
+        const assertLocaleCardParity = (phaseLabel, expectedLang, snap) => {
+          if (!snap || snap.lang !== expectedLang || snap.overflowX !== false || snap.cardCount < 1) {
+            throw new AssertionFailure(`U07e ${phaseLabel} failed lang/overflow/cardCount check`, {
+              expectedLang,
+              snap,
+            });
+          }
+          if (expectedLang === 'en' && (snap.cjkCardCount !== 0 || !snap.cards.some((c) => c.includes('I18n Probe')))) {
+            throw new AssertionFailure(`U07e ${phaseLabel} leaked CJK or missed English plugin card in en mode`, snap);
+          }
+          if (expectedLang === 'zh-CN' && !snap.cards.some((c) => c.includes('多语言探针'))) {
+            throw new AssertionFailure(`U07e ${phaseLabel} missed localized Chinese plugin card in zh-CN mode`, snap);
+          }
+        };
         const toggleClick1 = JSON.parse(JSON.parse(await runAbAsync(abSession, ['eval', '--stdin'], { stdin: clickToggleScript })));
         if (!toggleClick1?.found) {
           throw new AssertionFailure('U07e bilingual toggle button ("中 · EN") not found in Chromium DOM', toggleClick1);
         }
         await runAbAsync(abSession, ['wait', '--load', 'networkidle']);
         const langCheck1 = JSON.parse(JSON.parse(await runAbAsync(abSession, ['eval', '--stdin'], {
-          stdin: 'JSON.stringify({ lang: document.documentElement.lang, overflowX: document.documentElement.scrollWidth > window.innerWidth })',
+          stdin: inspectLocaleCardsScript,
         })));
-        if (!langCheck1 || langCheck1.lang !== flippedLang || langCheck1.overflowX !== false) {
-          throw new AssertionFailure('U07e first bilingual toggle did not update lang cleanly or caused horizontal overflow', {
-            expectedLang: flippedLang,
-            langCheck1,
-          });
-        }
+        assertLocaleCardParity('first bilingual toggle', flippedLang, langCheck1);
         const toggleClick2 = JSON.parse(JSON.parse(await runAbAsync(abSession, ['eval', '--stdin'], { stdin: clickToggleScript })));
         if (!toggleClick2?.found) {
           throw new AssertionFailure('U07e bilingual toggle button missing after first switch', toggleClick2);
         }
         await runAbAsync(abSession, ['wait', '--load', 'networkidle']);
         const langCheck2 = JSON.parse(JSON.parse(await runAbAsync(abSession, ['eval', '--stdin'], {
-          stdin: 'JSON.stringify({ lang: document.documentElement.lang, overflowX: document.documentElement.scrollWidth > window.innerWidth })',
+          stdin: inspectLocaleCardsScript,
         })));
-        if (!langCheck2 || langCheck2.lang !== initialLang || langCheck2.overflowX !== false) {
-          throw new AssertionFailure('U07e round-trip bilingual toggle did not restore lang cleanly or caused horizontal overflow', {
-            expectedLang: initialLang,
-            langCheck2,
-          });
-        }
+        assertLocaleCardParity('round-trip bilingual toggle', initialLang, langCheck2);
         const errParsed = JSON.parse(await runAbAsync(abSession, ['errors', '--json']));
         const pageErrors = Array.isArray(errParsed) ? errParsed : (errParsed?.data?.errors ?? errParsed?.errors);
         if (!Array.isArray(pageErrors) || pageErrors.length !== 0) {
@@ -6529,7 +6540,12 @@ async function runWebConsole(ctx) {
         browserE2E = {
           status: 'pass',
           viewports: ['default', '960x760'],
-          localeToggle: { initial: initialLang, toggled: langCheck1.lang, restored: langCheck2.lang },
+          localeToggle: {
+            initial: initialLang,
+            toggled: langCheck1.lang,
+            restored: langCheck2.lang,
+            enCjkCards: langCheck1.lang === 'en' ? langCheck1.cjkCardCount : langCheck2.cjkCardCount,
+          },
           pageErrors: pageErrors.length,
           uiCheck,
         };

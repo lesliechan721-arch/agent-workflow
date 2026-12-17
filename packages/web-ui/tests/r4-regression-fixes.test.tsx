@@ -711,4 +711,309 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
     expect((screen.getByPlaceholderText('Value') as HTMLInputElement).value).toBe('second');
     expect(screen.queryByText(/Key cannot be empty/i)).toBeNull();
   });
+
+  /* =========================================================================
+     B4-nested Path 7: Fixed object with primary array migrates multiple drafts across reorder & delete
+     ========================================================================= */
+  it('B4-nested path 7: migrates multiple incomplete KV drafts across reorder and delete inside a fixed object primary array', async () => {
+    const patchPluginConfig = vi.fn(async () => ({
+      exitCode: 0,
+      result: {
+        schemaVersion: 2,
+        command: 'plugin.config.patch',
+        status: 'success' as const,
+        data: { configWrite: 'succeeded', apply: { state: 'skipped', reason: 'notRequested' } },
+        diagnostics: [],
+        nextActions: [],
+      },
+    }));
+
+    const poolSchema: ConfigSchemaField = {
+      type: 'object',
+      title: 'Execution Pool',
+      properties: {
+        name: { type: 'string', title: 'Pool Name' },
+        meta: {
+          type: 'object',
+          title: 'Pool Metadata',
+          additionalProperties: { type: 'string' },
+        },
+        entries: {
+          type: 'array',
+          title: 'Entries',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', title: 'Entry ID', required: true },
+              env: {
+                type: 'object',
+                title: 'Env',
+                additionalProperties: { type: 'string' },
+              },
+            },
+          },
+        },
+      },
+    };
+
+    const initialPool = {
+      name: 'default-pool',
+      meta: { owner: 'ops' },
+      entries: [
+        { id: 'e1', env: { K1: 'v1' } },
+        { id: 'e2', env: { K2: 'v2' } },
+        { id: 'e3', env: { K3: 'v3' } },
+      ],
+    };
+
+    const apiClient = {
+      getPluginConfig: vi.fn(async () => ({
+        schema: {
+          exitCode: 0,
+          result: {
+            schemaVersion: 2,
+            command: 'plugin.config.schema',
+            status: 'success' as const,
+            data: {
+              pluginId: 'official/demo',
+              schemaVersion: 5,
+              fields: { pool: poolSchema },
+              presentation: {
+                groups: [{ id: 'pool', title: 'Pool', fields: ['pool'] }],
+              },
+            },
+            diagnostics: [],
+            nextActions: [],
+          },
+        },
+        get: {
+          exitCode: 0,
+          result: {
+            schemaVersion: 2,
+            command: 'plugin.config.get',
+            status: 'success' as const,
+            data: {
+              pluginId: 'official/demo',
+              platform: 'common',
+              fields: [
+                {
+                  key: 'pool',
+                  writable: true,
+                  canSet: true,
+                  canUnset: true,
+                  valueState: 'configured',
+                  sourceLayer: 'common',
+                  storedSourceLayer: 'common',
+                  effectiveValue: initialPool,
+                  storedValue: initialPool,
+                },
+              ],
+            },
+            diagnostics: [],
+            nextActions: [],
+          },
+        },
+      })),
+      patchPluginConfig,
+    } as unknown as ApiClient;
+
+    render(
+      <ConfigWorkspace
+        pluginId="official/demo"
+        sourceId="official"
+        pluginName="demo"
+        pluginDisplayName="Demo"
+        pluginKind="host"
+        activeContext="user"
+        locale="en"
+        apiClient={apiClient}
+        targets={TARGETS}
+        onBack={vi.fn()}
+        onSaved={vi.fn()}
+        onRefreshPlugins={vi.fn(async () => {})}
+      />,
+    );
+
+    // Clear KV key in both e1 (idx 0) and e2 (idx 1)
+    await expandItemByName('e1');
+    fireEvent.change(screen.getByLabelText(/Env Key/i), { target: { value: '' } });
+    await expandItemByName('e2');
+    fireEvent.change(screen.getByLabelText(/Env Key/i), { target: { value: '' } });
+
+    // Move e1 down -> order becomes [e2, e1, e3] (e2 stays expanded at idx 0), then remove e2 -> order becomes [e1, e3]
+    fireEvent.click(screen.getByRole('button', { name: 'Move down e1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+
+    // e3 must stay untouched with K3=v3
+    await expandItemByName('e3');
+    expect((screen.getByLabelText(/Env Key/i) as HTMLInputElement).value).toBe('K3');
+    expect((screen.getByLabelText(/Env K3/i) as HTMLInputElement).value).toBe('v3');
+
+    // e1 (now idx 0) retains its blank draft ('': 'v1'); fix it to K1_FIXED and save
+    await expandItemByName('e1');
+    expect((screen.getByLabelText(/Env Key/i) as HTMLInputElement).value).toBe('');
+    fireEvent.change(screen.getByLabelText(/Env Key/i), { target: { value: 'K1_FIXED' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+    await waitFor(() => expect(patchPluginConfig).toHaveBeenCalledTimes(1));
+    expect(patchPluginConfig).toHaveBeenCalledWith(
+      'official',
+      'demo',
+      expect.objectContaining({
+        context: 'user',
+        apply: false,
+        set: {
+          pool: {
+            name: 'default-pool',
+            meta: { owner: 'ops' },
+            entries: [
+              { id: 'e1', env: { K1_FIXED: 'v1' } },
+              { id: 'e3', env: { K3: 'v3' } },
+            ],
+          },
+        },
+      }),
+    );
+  });
+
+  /* =========================================================================
+     B4-nested Path 8: Clearing a fixed object with both direct & child-array KV errors submits unset
+     ========================================================================= */
+  it('B4-nested path 8: clears direct and child-array KV errors when clearing a fixed object and submits unset', async () => {
+    const patchPluginConfig = vi.fn(async () => ({
+      exitCode: 0,
+      result: {
+        schemaVersion: 2,
+        command: 'plugin.config.patch',
+        status: 'success' as const,
+        data: { configWrite: 'succeeded', apply: { state: 'skipped', reason: 'notRequested' } },
+        diagnostics: [],
+        nextActions: [],
+      },
+    }));
+
+    const poolSchema: ConfigSchemaField = {
+      type: 'object',
+      title: 'Execution Pool',
+      properties: {
+        meta: {
+          type: 'object',
+          title: 'Pool Metadata',
+          additionalProperties: { type: 'string' },
+        },
+        entries: {
+          type: 'array',
+          title: 'Entries',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', title: 'Entry ID', required: true },
+              env: {
+                type: 'object',
+                title: 'Env',
+                additionalProperties: { type: 'string' },
+              },
+            },
+          },
+        },
+      },
+    };
+
+    const initialPool = {
+      meta: { owner: 'ops' },
+      entries: [{ id: 'e1', env: { K1: 'v1' } }],
+    };
+
+    const apiClient = {
+      getPluginConfig: vi.fn(async () => ({
+        schema: {
+          exitCode: 0,
+          result: {
+            schemaVersion: 2,
+            command: 'plugin.config.schema',
+            status: 'success' as const,
+            data: {
+              pluginId: 'official/demo',
+              schemaVersion: 5,
+              fields: { pool: poolSchema },
+              presentation: {
+                groups: [{ id: 'pool', title: 'Pool', fields: ['pool'] }],
+              },
+            },
+            diagnostics: [],
+            nextActions: [],
+          },
+        },
+        get: {
+          exitCode: 0,
+          result: {
+            schemaVersion: 2,
+            command: 'plugin.config.get',
+            status: 'success' as const,
+            data: {
+              pluginId: 'official/demo',
+              platform: 'common',
+              fields: [
+                {
+                  key: 'pool',
+                  writable: true,
+                  canSet: true,
+                  canUnset: true,
+                  valueState: 'configured',
+                  sourceLayer: 'common',
+                  storedSourceLayer: 'common',
+                  effectiveValue: initialPool,
+                  storedValue: initialPool,
+                },
+              ],
+            },
+            diagnostics: [],
+            nextActions: [],
+          },
+        },
+      })),
+      patchPluginConfig,
+    } as unknown as ApiClient;
+
+    render(
+      <ConfigWorkspace
+        pluginId="official/demo"
+        sourceId="official"
+        pluginName="demo"
+        pluginDisplayName="Demo"
+        pluginKind="host"
+        activeContext="user"
+        locale="en"
+        apiClient={apiClient}
+        targets={TARGETS}
+        onBack={vi.fn()}
+        onSaved={vi.fn()}
+        onRefreshPlugins={vi.fn(async () => {})}
+      />,
+    );
+
+    // Introduce blank-key error in direct KV (`pool.meta`) AND child array KV (`pool.entries.0.env`)
+    fireEvent.change(await screen.findByLabelText(/Pool Metadata Key/i), { target: { value: '' } });
+    await expandItemByName('e1');
+    fireEvent.change(screen.getByLabelText(/Env Key/i), { target: { value: '' } });
+
+    // Confirm save is blocked while both errors exist
+    fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+    expect(patchPluginConfig).not.toHaveBeenCalled();
+
+    // Clear the fixed object -> all descendant KV errors are pruned and Save submits unset: ['pool']
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save only' }));
+
+    await waitFor(() => expect(patchPluginConfig).toHaveBeenCalledTimes(1));
+    expect(patchPluginConfig).toHaveBeenCalledWith(
+      'official',
+      'demo',
+      expect.objectContaining({
+        context: 'user',
+        apply: false,
+        unset: ['pool'],
+      }),
+    );
+  });
 });
