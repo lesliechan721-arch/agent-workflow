@@ -49,15 +49,17 @@ import type {
   SuggestionsModalTarget,
 } from './configTypes.ts';
 import {
+  KvDraftContext,
   KvObjectControl,
-  KvValidationContext,
   ObjectPropertiesEditor,
   ProvenanceInline,
   ScalarArrayControl,
   ScalarFieldControl,
   SensitiveFieldRow,
   SetFieldControl,
+  type KvDraftStore,
   type KvFieldErrorKind,
+  type KvRowItem,
 } from './FieldRenderers.tsx';
 import { SuggestionsModal } from './SuggestionsModal.tsx';
 import styles from './ConfigWorkspace.module.css';
@@ -173,6 +175,7 @@ export function ConfigWorkspace({
   const [confirmSensitiveInputs, setConfirmSensitiveInputs] = useState<Record<string, string>>({});
   const [suggestionsTarget, setSuggestionsTarget] = useState<SuggestionsModalTarget | null>(null);
   const [draftResetGen, setDraftResetGen] = useState(0);
+  const [kvDraftRows, setKvDraftRows] = useState<Record<string, KvRowItem[]>>({});
   const [kvFieldErrors, setKvFieldErrors] = useState<Record<string, KvFieldErrorKind>>({});
 
   const loadSeqRef = useRef(0);
@@ -233,6 +236,19 @@ export function ConfigWorkspace({
     setConfirmSensitiveInputs({});
   }, []);
 
+  const handleKvDraftRowsChange = useCallback((fieldPath: string, rows: KvRowItem[] | null) => {
+    setKvDraftRows((prev) => {
+      if (rows === null) {
+        if (!Object.hasOwn(prev, fieldPath)) return prev;
+        const next = { ...prev };
+        delete next[fieldPath];
+        return next;
+      }
+      if (prev[fieldPath] === rows) return prev;
+      return { ...prev, [fieldPath]: rows };
+    });
+  }, []);
+
   const handleKvErrorChange = useCallback((fieldPath: string, error: KvFieldErrorKind | null) => {
     setKvFieldErrors((prev) => {
       if (error === null) {
@@ -246,6 +262,33 @@ export function ConfigWorkspace({
     });
   }, []);
 
+  const clearKvDraftForPrefix = useCallback((prefix: string) => {
+    const matches = (path: string) => path === prefix || path.startsWith(`${prefix}.`);
+    setKvDraftRows((prev) => {
+      const keys = Object.keys(prev).filter(matches);
+      if (keys.length === 0) return prev;
+      const next = { ...prev };
+      for (const k of keys) delete next[k];
+      return next;
+    });
+    setKvFieldErrors((prev) => {
+      const keys = Object.keys(prev).filter(matches);
+      if (keys.length === 0) return prev;
+      const next = { ...prev };
+      for (const k of keys) delete next[k];
+      return next;
+    });
+  }, []);
+
+  const kvDraftStore = useMemo<KvDraftStore>(
+    () => ({
+      getDraftRows: (fieldPath: string) => kvDraftRows[fieldPath],
+      setDraftRows: handleKvDraftRowsChange,
+      setFieldError: handleKvErrorChange,
+    }),
+    [kvDraftRows, handleKvDraftRowsChange, handleKvErrorChange],
+  );
+
   const clearDraftState = useCallback((nextBaseline: Record<string, unknown>) => {
     setBaselineValues(nextBaseline);
     setDraftValues(cloneValue(nextBaseline));
@@ -253,6 +296,7 @@ export function ConfigWorkspace({
     setTouchedKeys(new Set());
     // Immediately wipe any sensitive input buffers from React memory
     setSensitiveDrafts({});
+    setKvDraftRows({});
     setKvFieldErrors({});
     setValidationVisible(false);
   }, []);
@@ -558,7 +602,14 @@ export function ConfigWorkspace({
   const effectiveChangeCount = Math.max(patchInfo.changeCount, kvErrorCount);
   const isDirty = effectiveChangeCount > 0;
   isDirtyRef.current = isDirty;
-  const dirtyKeySet = useMemo(() => new Set(patchInfo.dirtyKeys), [patchInfo.dirtyKeys]);
+  const dirtyKeySet = useMemo(() => {
+    const set = new Set(patchInfo.dirtyKeys);
+    for (const path of Object.keys(kvFieldErrors)) {
+      const rootKey = path.split('.')[0];
+      if (rootKey) set.add(rootKey);
+    }
+    return set;
+  }, [patchInfo.dirtyKeys, kvFieldErrors]);
   dirtyKeysRef.current = dirtyKeySet;
 
   useEffect(() => {
@@ -592,6 +643,8 @@ export function ConfigWorkspace({
     for (const [path, kind] of Object.entries(kvFieldErrors)) {
       if (kind === 'duplicateKey') {
         merged[path] = cm.errDuplicateKvKey;
+      } else if (kind === 'blankKey') {
+        merged[path] = cm.errBlankKvKey;
       }
     }
     return { byPath: merged };
@@ -627,6 +680,7 @@ export function ConfigWorkspace({
 
   function restoreField(key: string): void {
     if (busyAction !== null) return;
+    clearKvDraftForPrefix(key);
     const field = fields[key];
     const entry = entriesByKey[key];
     const storedHere = isStoredInCurrentLayer(entry, selectedLayer);
@@ -1570,7 +1624,7 @@ export function ConfigWorkspace({
 
           {/* Active Section Panel */}
           {activeSection ? (
-            <KvValidationContext.Provider value={handleKvErrorChange}>
+            <KvDraftContext.Provider value={kvDraftStore}>
               <fieldset
                 key={`${resetSignal}:${draftResetGen}`}
                 disabled={busyAction !== null}
@@ -1607,7 +1661,7 @@ export function ConfigWorkspace({
                   )}
                 </div>
               </fieldset>
-            </KvValidationContext.Provider>
+            </KvDraftContext.Provider>
           ) : null}
         </>
       )}

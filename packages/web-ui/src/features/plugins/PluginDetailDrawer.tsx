@@ -144,9 +144,19 @@ export function PluginDetailDrawer({
             ? m.scopeUser
             : m.stateNotInstalled;
 
-  const targetRows = detail?.status.result.data.inventory
-    ?.find((entry) => entry.pluginId === summary.item.pluginId)
-    ?.targetResults ?? summary.targetResults;
+  const detailInventoryEntry = detail?.status.result.data.inventory
+    ?.find((entry) => entry.pluginId === summary.item.pluginId);
+  const targetRows = detailInventoryEntry?.targetResults ?? summary.targetResults;
+  const blockerCodes = detailInventoryEntry?.blockerCodes?.length
+    ? detailInventoryEntry.blockerCodes
+    : summary.blockerCodes;
+  const hasRootBlocker =
+    !isCommand
+    && summary.installedAny
+    && (blockerCodes.length > 0 || summary.worstSummary === 'blocked');
+  const blockedByNoTargets = blockerCodes.some(
+    (code) => code === 'localTargetsRequired' || code === 'targetsNotConfigured' || code === 'noTargetsEnabled',
+  );
 
   return (
     <>
@@ -282,10 +292,20 @@ export function PluginDetailDrawer({
           {!isCommand ? (
             <>
               <h3 className={styles.sectionTitle}>{m.targetStatusLabel}</h3>
-              {loading && targetRows.length === 0 ? (
+              {loading && targetRows.length === 0 && !hasRootBlocker ? (
                 <p className="field-hint">{m.loadingConsole}</p>
               ) : targetRows.length === 0 ? (
-                <p className="field-hint">{m.noTargetStatus}</p>
+                hasRootBlocker ? (
+                  <div className="notice-line notice-line-warn" role="status">
+                    <span className="notice-line-text">
+                      {blockedByNoTargets ? m.targetStatusBlockedNoTargets : m.targetStatusBlockedGeneric}
+                    </span>
+                  </div>
+                ) : summary.installedAny ? (
+                  <p className="field-hint">{m.targetStatusPendingDetails}</p>
+                ) : (
+                  <p className="field-hint">{m.noTargetStatus}</p>
+                )
               ) : (
                 <div className={styles.rows}>
                   {targetRows.map((row) => {

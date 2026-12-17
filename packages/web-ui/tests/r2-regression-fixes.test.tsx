@@ -182,15 +182,7 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
           sourceId: 'example',
           sourceState: 'ready',
           blockerCodes: ['localTargetsRequired'],
-          targetResults: [
-            {
-              pluginId: 'example/host-one',
-              requirementScope: 'user',
-              target: null,
-              summary: 'blocked',
-              blockerCodes: ['localTargetsRequired'],
-            },
-          ],
+          targetResults: [],
         },
       ],
       commandPlugins: [
@@ -216,6 +208,8 @@ describe('Round 2 frontend blocking fixes (A1-A5, B1-B4)', () => {
     const summaries = buildPluginSummaries(items, zeroTargetStatus, 'user', zeroTargetMeta);
     const byId = new Map(summaries.map((s) => [s.item.pluginId, s]));
 
+    expect(byId.get('example/host-one')?.worstSummary).toBe('blocked');
+    expect(byId.get('example/host-one')?.visualState).toBe('attention');
     expect(byId.get('example/cmd-uninstalled')?.visualState).toBe('not-installed');
     expect(byId.get('example/cmd-installed')?.visualState).toBe('healthy');
     expect(byId.get('example/cmd-outdated')?.visualState).toBe('update-available');

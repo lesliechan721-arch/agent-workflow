@@ -25,41 +25,79 @@ export function ModalDialog({
 }: ModalDialogProps): ReactElement | null {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const dismissibleRef = useRef(dismissible);
+  dismissibleRef.current = dismissible;
   const titleId = useId();
 
   useEffect(() => {
+    if (!open) return;
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef.current;
-    if (!dialog) return;
-
-    if (open) {
-      previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      if (!dialog.open) {
-        if (typeof dialog.showModal === 'function') {
-          dialog.showModal();
+    return () => {
+      if (dialog?.open) {
+        if (typeof dialog.close === 'function') {
+          dialog.close();
         } else {
-          dialog.setAttribute('open', '');
+          dialog.removeAttribute('open');
         }
       }
-    } else if (dialog.open) {
-      if (typeof dialog.close === 'function') {
-        dialog.close();
-      } else {
-        dialog.removeAttribute('open');
-      }
       previousFocusRef.current?.focus();
-    }
+      previousFocusRef.current = null;
+    };
   }, [open]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
+
+    dialog.setAttribute('closedby', dismissible ? 'closerequest' : 'none');
+
+    if (open && !dialog.open) {
+      if (typeof dialog.showModal === 'function') {
+        dialog.showModal();
+      } else {
+        dialog.setAttribute('open', '');
+      }
+    }
+  }, [open, dismissible]);
+
+  useEffect(() => {
+    if (!open) return;
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+
+    let disposed = false;
+
     const handleCancel = (event: Event) => {
       event.preventDefault();
-      if (dismissible) onClose();
+      if (dismissibleRef.current) onClose();
     };
+
+    const handleClose = () => {
+      if (disposed || !openRef.current) return;
+      if (!dismissibleRef.current) {
+        if (dialog.isConnected && !dialog.open) {
+          if (typeof dialog.showModal === 'function') {
+            dialog.showModal();
+          } else {
+            dialog.setAttribute('open', '');
+          }
+        }
+        return;
+      }
+      onClose();
+    };
+
     dialog.addEventListener('cancel', handleCancel);
-    return () => dialog.removeEventListener('cancel', handleCancel);
-  }, [dismissible, onClose]);
+    dialog.addEventListener('close', handleClose);
+    return () => {
+      disposed = true;
+      dialog.removeEventListener('cancel', handleCancel);
+      dialog.removeEventListener('close', handleClose);
+    };
+  }, [open, onClose]);
 
   if (!open) return null;
 

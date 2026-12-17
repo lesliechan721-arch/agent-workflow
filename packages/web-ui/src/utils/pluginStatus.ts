@@ -102,6 +102,7 @@ export interface PluginSummaryView {
   installedAny: boolean;
   visualState: PluginVisualState;
   worstSummary: RootSummaryState | null;
+  blockerCodes: string[];
   targetResults: RootTargetStatus[];
   retryableTargets: PlatformTarget[];
   commandEntry: CommandPluginStatusEntry | null;
@@ -211,6 +212,7 @@ export function buildPluginSummaries(
         installedAny: false,
         visualState: 'unknown' as const,
         worstSummary: null,
+        blockerCodes: inv?.blockerCodes ? [...inv.blockerCodes] : [],
         targetResults: inv?.targetResults ?? [],
         retryableTargets: [],
         commandEntry,
@@ -228,12 +230,31 @@ export function buildPluginSummaries(
         : installedInUser;
 
     const targetResults = inv?.targetResults ?? [];
+    const rootBlockerSet = new Set<string>(inv?.blockerCodes ?? []);
+    if (kind === 'host' && installedAny) {
+      for (const diag of statusMeta?.diagnostics ?? []) {
+        if (
+          diag.subject?.pluginId === item.pluginId
+          && ZERO_TARGET_BLOCKER_CODES.has(diag.code)
+        ) {
+          rootBlockerSet.add(diag.code);
+        }
+      }
+      if (targetResults.length === 0 && isZeroTargetBlockedOnly(status, statusMeta) && rootBlockerSet.size === 0) {
+        rootBlockerSet.add('localTargetsRequired');
+      }
+    }
+    const blockerCodes = [...rootBlockerSet];
+
     let worstSummary: RootSummaryState | null = null;
     for (const candidate of SUMMARY_PRIORITY) {
       if (targetResults.some((t) => t.summary === candidate)) {
         worstSummary = candidate;
         break;
       }
+    }
+    if (kind === 'host' && installedAny && blockerCodes.length > 0) {
+      worstSummary = worstSummary ?? 'blocked';
     }
 
     const retryableTargets: PlatformTarget[] = [];
@@ -248,25 +269,18 @@ export function buildPluginSummaries(
 
     let visualState: PluginVisualState = 'not-installed';
     if (kind === 'command' && commandEntry) {
-      if (
-        commandEntry.state === 'installed'
-        || commandEntry.state === 'ready'
-        || commandEntry.state === 'satisfied'
-      ) {
+      if (commandEntry.state === 'installed') {
         visualState = 'healthy';
-      } else if (
-        commandEntry.state === 'outdated'
-        || commandEntry.state === 'update-available'
-      ) {
+      } else if (commandEntry.state === 'outdated') {
         visualState = 'update-available';
       } else if (commandEntry.state === 'uninstalled') {
         visualState = 'not-installed';
       } else {
-        // 'configDrifted' | 'damaged' | 'retired' or any other anomalous state
+        // 'configDrifted' | 'damaged' | 'retired' or any unknown runtime state
         visualState = 'attention';
       }
     } else if (installedAny) {
-      if (worstSummary && ATTENTION_SUMMARIES.has(worstSummary)) {
+      if (blockerCodes.length > 0 || (worstSummary && ATTENTION_SUMMARIES.has(worstSummary))) {
         visualState = 'attention';
       } else if (worstSummary === 'not-installed' && targetResults.length > 0) {
         visualState = 'attention';
@@ -289,6 +303,7 @@ export function buildPluginSummaries(
       installedAny,
       visualState,
       worstSummary,
+      blockerCodes,
       targetResults,
       retryableTargets,
       commandEntry,

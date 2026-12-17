@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactElement } from 'react';
+import { useEffect, useMemo, useState, type ReactElement } from 'react';
 
 import { ApiClientError, type ApiClient } from '../../api/apiClient.ts';
 import { Icon } from '../../components/Icons.tsx';
@@ -22,6 +22,7 @@ interface OnboardingFlowProps {
   recommendedPlugins: readonly PluginCatalogItem[];
   apiClient: ApiClient;
   onToggleLocale: () => void;
+  onBusyChange?: (busy: boolean) => void;
   onCompleted: () => Promise<void>;
 }
 
@@ -34,6 +35,7 @@ export function OnboardingFlow({
   recommendedPlugins,
   apiClient,
   onToggleLocale,
+  onBusyChange,
   onCompleted,
 }: OnboardingFlowProps): ReactElement {
   const m = getMessages(locale);
@@ -50,6 +52,16 @@ export function OnboardingFlow({
   } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    onBusyChange?.(saving);
+  }, [saving, onBusyChange]);
+
+  useEffect(() => {
+    return () => {
+      onBusyChange?.(false);
+    };
+  }, [onBusyChange]);
 
   if (!initialized && !targetsLoading && targets.length > 0) {
     setInitialized(true);

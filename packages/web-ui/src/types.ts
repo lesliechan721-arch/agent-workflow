@@ -196,9 +196,11 @@ export interface StatusInventoryEntry {
   pluginId: string;
   sourceId: string;
   sourceState: string;
-  blockerCodes: string[];
+  blockerCodes?: string[];
   targetResults: RootTargetStatus[];
 }
+
+export type PluginInventoryEntry = StatusInventoryEntry;
 
 export type CommandPluginObservationState =
   | 'installed'
@@ -211,7 +213,7 @@ export type CommandPluginObservationState =
 export interface CommandPluginStatusEntry {
   pluginId: string;
   kind: 'command';
-  state: CommandPluginObservationState | string;
+  state: CommandPluginObservationState;
   scope: 'user';
   required: boolean;
   expectedVersion?: string;

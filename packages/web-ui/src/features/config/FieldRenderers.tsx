@@ -199,17 +199,23 @@ export function SensitiveFieldRow({
 /* ============================================================================
    KV Object Control (`additionalProperties`, e.g., env / envFrom / options)
    ============================================================================ */
-export type KvFieldErrorKind = 'duplicateKey';
+export type KvFieldErrorKind = 'duplicateKey' | 'blankKey';
 
-export const KvValidationContext = createContext<
-  ((fieldPath: string, error: KvFieldErrorKind | null) => void) | null
->(null);
-
-interface KvRowItem {
+export interface KvRowItem {
   id: number;
   k: string;
   v: string | number | boolean;
 }
+
+export interface KvDraftStore {
+  getDraftRows: (fieldPath: string) => KvRowItem[] | undefined;
+  setDraftRows: (fieldPath: string, rows: KvRowItem[] | null) => void;
+  setFieldError: (fieldPath: string, error: KvFieldErrorKind | null) => void;
+}
+
+export const KvDraftContext = createContext<KvDraftStore | null>(null);
+
+let nextGlobalKvRowId = 1;
 
 function normalizeKvValue(
   raw: unknown,
@@ -223,6 +229,46 @@ function normalizeKvValue(
     return Number.isFinite(num) ? num : String(raw);
   }
   return raw === undefined || raw === null ? '' : String(raw);
+}
+
+function rowsFromRecord(
+  value: Record<string, unknown> | undefined,
+  valType: 'string' | 'number' | 'boolean',
+): KvRowItem[] {
+  return Object.entries(value ?? {}).map(([k, v]) => ({
+    id: nextGlobalKvRowId++,
+    k,
+    v: normalizeKvValue(v, valType),
+  }));
+}
+
+function analyzeKvRows(rows: readonly KvRowItem[]): {
+  duplicateKeys: Set<string>;
+  hasDuplicateKeys: boolean;
+  hasBlankKey: boolean;
+  errorKind: KvFieldErrorKind | null;
+} {
+  const keyCounts = new Map<string, number>();
+  let hasBlankKey = false;
+  for (const r of rows) {
+    const trimmed = r.k.trim();
+    if (!trimmed) {
+      hasBlankKey = true;
+    } else {
+      keyCounts.set(trimmed, (keyCounts.get(trimmed) ?? 0) + 1);
+    }
+  }
+  const duplicateKeys = new Set<string>();
+  for (const [k, count] of keyCounts.entries()) {
+    if (count > 1) duplicateKeys.add(k);
+  }
+  const hasDuplicateKeys = duplicateKeys.size > 0;
+  const errorKind: KvFieldErrorKind | null = hasDuplicateKeys
+    ? 'duplicateKey'
+    : hasBlankKey
+      ? 'blankKey'
+      : null;
+  return { duplicateKeys, hasDuplicateKeys, hasBlankKey, errorKind };
 }
 
 export function KvObjectControl({
@@ -247,81 +293,78 @@ export function KvObjectControl({
   onChange: (next: Record<string, unknown>) => void;
 }): ReactElement {
   const m = getConfigMessages(locale);
-  const reportKvError = useContext(KvValidationContext);
+  const kvDraftStore = useContext(KvDraftContext);
   const valType: 'string' | 'number' | 'boolean' =
     valueSchema?.type === 'boolean'
       ? 'boolean'
       : valueSchema?.type === 'number'
         ? 'number'
         : 'string';
-  const nextIdRef = useRef(1);
+
+  const storedDraftRows = fieldPath && kvDraftStore ? kvDraftStore.getDraftRows(fieldPath) : undefined;
   const lastEmittedRef = useRef<Record<string, unknown> | undefined>(value);
-  const [rows, setRows] = useState<KvRowItem[]>(() =>
-    Object.entries(value ?? {}).map(([k, v]) => ({
-      id: nextIdRef.current++,
-      k,
-      v: normalizeKvValue(v, valType),
-    })),
+  const prevStoredDraftRef = useRef<KvRowItem[] | undefined>(storedDraftRows);
+  const clearingDraftLocallyRef = useRef(false);
+  const [localRows, setLocalRows] = useState<KvRowItem[]>(() =>
+    storedDraftRows ?? rowsFromRecord(value, valType),
   );
 
-  const keyCounts = new Map<string, number>();
-  for (const r of rows) {
-    const trimmed = r.k.trim();
-    if (trimmed) keyCounts.set(trimmed, (keyCounts.get(trimmed) ?? 0) + 1);
+  // If parent externally cleared the draft (e.g. Restore field / Discard / Reset), sync back to canonical value
+  if (prevStoredDraftRef.current !== undefined && storedDraftRows === undefined) {
+    if (clearingDraftLocallyRef.current) {
+      clearingDraftLocallyRef.current = false;
+    } else {
+      lastEmittedRef.current = value;
+      setLocalRows(rowsFromRecord(value, valType));
+    }
   }
-  const duplicateKeys = new Set<string>();
-  for (const [k, count] of keyCounts.entries()) {
-    if (count > 1) duplicateKeys.add(k);
-  }
-  const hasDuplicateKeys = duplicateKeys.size > 0;
+  prevStoredDraftRef.current = storedDraftRows;
 
-  // Sync external reset/discard when value changes from outside (never clobbering active duplicate edits)
+  const rows = storedDraftRows ?? localRows;
+  const { duplicateKeys, hasDuplicateKeys, hasBlankKey, errorKind } = analyzeKvRows(rows);
+
+  // Sync external reset/discard when canonical value changes from outside (never clobbering active incomplete/duplicate edits)
   if (
-    !hasDuplicateKeys
+    !storedDraftRows
+    && !errorKind
     && value !== lastEmittedRef.current
     && !deepEqual(value ?? {}, lastEmittedRef.current ?? {})
   ) {
     lastEmittedRef.current = value;
-    setRows(
-      Object.entries(value ?? {}).map(([k, v]) => ({
-        id: nextIdRef.current++,
-        k,
-        v: normalizeKvValue(v, valType),
-      })),
-    );
+    setLocalRows(rowsFromRecord(value, valType));
   }
 
+  // Keep parent error state synchronized while mounted; intentionally NEVER clear on unmount
+  // so switching config sections preserves incomplete/duplicate rows and blocks saving.
   useEffect(() => {
-    if (!fieldPath || !reportKvError) return;
-    reportKvError(fieldPath, hasDuplicateKeys ? 'duplicateKey' : null);
-  }, [fieldPath, hasDuplicateKeys, reportKvError]);
-
-  useEffect(() => {
-    return () => {
-      if (fieldPath && reportKvError) reportKvError(fieldPath, null);
-    };
-  }, [fieldPath, reportKvError]);
+    if (!fieldPath || !kvDraftStore) return;
+    kvDraftStore.setFieldError(fieldPath, errorKind);
+  }, [fieldPath, errorKind, kvDraftStore]);
 
   function emit(nextRows: KvRowItem[]): void {
-    setRows(nextRows);
-    const seen = new Set<string>();
-    let hasDup = false;
-    for (const r of nextRows) {
-      const trimmed = r.k.trim();
-      if (!trimmed) continue;
-      if (seen.has(trimmed)) {
-        hasDup = true;
-        break;
+    const analysis = analyzeKvRows(nextRows);
+    setLocalRows(nextRows);
+
+    if (analysis.errorKind) {
+      // Preserve incomplete/conflicting rows in workspace draft store; NEVER emit a truncated object to onChange.
+      if (fieldPath && kvDraftStore) {
+        kvDraftStore.setDraftRows(fieldPath, nextRows);
+        kvDraftStore.setFieldError(fieldPath, analysis.errorKind);
       }
-      seen.add(trimmed);
-    }
-    if (hasDup) {
-      // Preserve both rows losslessly in UI; KvValidationContext blocks saving until resolved.
       return;
     }
+
+    if (fieldPath && kvDraftStore) {
+      if (storedDraftRows !== undefined) {
+        clearingDraftLocallyRef.current = true;
+      }
+      kvDraftStore.setDraftRows(fieldPath, null);
+      kvDraftStore.setFieldError(fieldPath, null);
+    }
+
     const out: Record<string, unknown> = {};
     for (const r of nextRows) {
-      if (r.k.trim()) out[r.k] = r.v;
+      out[r.k] = r.v;
     }
     lastEmittedRef.current = out;
     onChange(out);
@@ -337,7 +380,7 @@ export function KvObjectControl({
         <button
           type="button"
           className={styles.textAction}
-          onClick={() => emit([...rows, { id: nextIdRef.current++, k: '', v: defaultNewValue }])}
+          onClick={() => emit([...rows, { id: nextGlobalKvRowId++, k: '', v: defaultNewValue }])}
         >
           <Icon name="plus" size="xs" />
           <span>{m.addPair}</span>
@@ -348,20 +391,23 @@ export function KvObjectControl({
         <div className={styles.kvRows}>
           {rows.map((row) => {
             const trimmedKey = row.k.trim();
+            const isBlankKey = trimmedKey.length === 0;
             const isDupKey = Boolean(trimmedKey && duplicateKeys.has(trimmedKey));
             const rowPathError =
               fieldPath && trimmedKey ? validationErrors?.[`${fieldPath}.${trimmedKey}`] : undefined;
-            const isEmptyNumber = valType === 'number' && trimmedKey.length > 0 && row.v === '';
-            const rowError = isDupKey
-              ? m.errDuplicateKvKey
-              : (rowPathError ?? (isEmptyNumber ? m.errInvalidNumber : undefined));
+            const isEmptyNumber = valType === 'number' && row.v === '';
+            const rowError = isBlankKey
+              ? m.errBlankKvKey
+              : isDupKey
+                ? m.errDuplicateKvKey
+                : (rowPathError ?? (isEmptyNumber ? m.errInvalidNumber : undefined));
 
             return (
               <div key={row.id} className={styles.kvRowGroup}>
                 <div className={styles.kvRow}>
                   <input
                     type="text"
-                    className={isDupKey ? 'input mono has-error' : 'input mono'}
+                    className={isBlankKey || isDupKey ? 'input mono has-error' : 'input mono'}
                     aria-label={`${label} ${m.kvKeyPlaceholder}`}
                     placeholder={m.kvKeyPlaceholder}
                     value={row.k}
@@ -436,7 +482,7 @@ export function KvObjectControl({
           })}
         </div>
       ) : null}
-      {error && !hasDuplicateKeys ? <p className={styles.fieldError}>{error}</p> : null}
+      {error && !hasDuplicateKeys && !hasBlankKey ? <p className={styles.fieldError}>{error}</p> : null}
     </div>
   );
 }

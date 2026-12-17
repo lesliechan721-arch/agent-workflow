@@ -129,6 +129,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   const [addProjectOpen, setAddProjectOpen] = useState(false);
   const [pendingOp, setPendingOp] = useState<PendingOperationSpec | null>(null);
   const [opExecuting, setOpExecuting] = useState(false);
+  const [onboardingBusy, setOnboardingBusy] = useState(false);
   const [quitOpen, setQuitOpen] = useState(false);
   const [sessionState, setSessionState] = useState<'active' | 'stopping' | 'stopped'>('active');
   const [toast, setToast] = useState<string | null>(null);
@@ -143,6 +144,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   const localeMutationSeqRef = useRef(0);
   const pendingLocalePersistRef = useRef<UiLocale | null>(null);
   const persistLocaleInFlightRef = useRef(false);
+  const persistLocalePromiseRef = useRef<Promise<void> | null>(null);
   const retryLocaleAfterInFlightRef = useRef(false);
   const mountedRef = useRef(true);
   const pluginsLoadSeqRef = useRef(0);
@@ -198,7 +200,12 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
       if (signal?.aborted) return;
       latestActiveContextRef.current = data.activeContext;
       setBootstrap(data);
-      if (localeMutationSeqRef.current === localeSeqBefore) {
+      if (
+        localeMutationSeqRef.current === 0
+        && localeMutationSeqRef.current === localeSeqBefore
+        && pendingLocalePersistRef.current === null
+        && !persistLocaleInFlightRef.current
+      ) {
         const nextLocale = data.uiState.locale ?? detectBrowserLocale();
         latestLocaleRef.current = nextLocale;
         setLocale(nextLocale);
@@ -396,43 +403,68 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     if (!mountedRef.current || !tokenRef.current || !bootstrapRef.current) return;
     if (persistLocaleInFlightRef.current) {
       retryLocaleAfterInFlightRef.current = true;
+      await persistLocalePromiseRef.current;
       return;
     }
-    const targetLocale = pendingLocalePersistRef.current;
-    if (!targetLocale) return;
+    if (!pendingLocalePersistRef.current) return;
 
-    pendingLocalePersistRef.current = null;
-    persistLocaleInFlightRef.current = true;
-    let deferredByWrite = false;
-    try {
-      const snapshot = await apiClient.patchUiState({ locale: targetLocale });
-      if (mountedRef.current) applySnapshot(snapshot);
-    } catch (err) {
-      if (err instanceof ApiClientError && err.code === 'writeInProgress') {
-        deferredByWrite = true;
-        if (pendingLocalePersistRef.current === null) {
-          pendingLocalePersistRef.current = targetLocale;
+    const run = (async () => {
+      persistLocaleInFlightRef.current = true;
+      try {
+        while (mountedRef.current && tokenRef.current && bootstrapRef.current) {
+          const targetLocale = pendingLocalePersistRef.current;
+          if (!targetLocale) break;
+
+          pendingLocalePersistRef.current = null;
+          retryLocaleAfterInFlightRef.current = false;
+          let deferredByWrite = false;
+          let persistedOk = false;
+          try {
+            const snapshot = await apiClient.patchUiState({ locale: targetLocale });
+            persistedOk = true;
+            if (mountedRef.current) applySnapshot(snapshot);
+          } catch (err) {
+            if (err instanceof ApiClientError && err.code === 'writeInProgress') {
+              deferredByWrite = true;
+              if (pendingLocalePersistRef.current === null) {
+                pendingLocalePersistRef.current = targetLocale;
+              }
+            }
+            // Locale remains switched in memory even if weak state failed to persist
+          }
+
+          if (persistedOk && pendingLocalePersistRef.current === targetLocale) {
+            pendingLocalePersistRef.current = null;
+          }
+
+          const shouldContinue =
+            mountedRef.current
+            && pendingLocalePersistRef.current !== null
+            && (retryLocaleAfterInFlightRef.current || (!deferredByWrite && pendingLocalePersistRef.current !== targetLocale));
+          retryLocaleAfterInFlightRef.current = false;
+          if (!shouldContinue) break;
         }
+      } finally {
+        persistLocaleInFlightRef.current = false;
+        retryLocaleAfterInFlightRef.current = false;
+        persistLocalePromiseRef.current = null;
       }
-      // Locale remains switched in memory even if weak state failed to persist
-    } finally {
-      persistLocaleInFlightRef.current = false;
-      const shouldRetryNow =
-        mountedRef.current
-        && pendingLocalePersistRef.current !== null
-        && (retryLocaleAfterInFlightRef.current || (!deferredByWrite && pendingLocalePersistRef.current !== targetLocale));
-      retryLocaleAfterInFlightRef.current = false;
-      if (shouldRetryNow) {
-        void flushPendingLocalePersist();
-      }
-    }
+    })();
+
+    persistLocalePromiseRef.current = run;
+    await run;
   }, [apiClient, applySnapshot]);
 
   useEffect(() => {
-    if (!configBusy && !opExecuting && pendingLocalePersistRef.current) {
+    if (
+      !configBusy
+      && !opExecuting
+      && !onboardingBusy
+      && (pendingLocalePersistRef.current !== null || persistLocaleInFlightRef.current)
+    ) {
       void flushPendingLocalePersist();
     }
-  }, [configBusy, opExecuting, flushPendingLocalePersist]);
+  }, [configBusy, opExecuting, onboardingBusy, flushPendingLocalePersist]);
 
   async function handleToggleLocale(): Promise<void> {
     const next: UiLocale = locale === 'zh-CN' ? 'en' : 'zh-CN';
@@ -716,7 +748,9 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         recommendedPlugins={effectivePluginItems}
         apiClient={apiClient}
         onToggleLocale={() => void handleToggleLocale()}
+        onBusyChange={setOnboardingBusy}
         onCompleted={async () => {
+          await flushPendingLocalePersist();
           await loadBootstrap();
           await loadTargets();
           await loadPlugins();
