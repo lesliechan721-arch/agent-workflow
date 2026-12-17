@@ -284,7 +284,12 @@ async function isTransientShutdown(outDir) {
   return false;
 }
 
-export async function waitForBatch(output, { cursor, timeoutMs = 600_000, staleGraceMs = 2500 } = {}) {
+export async function waitForBatch(output, {
+  cursor,
+  timeoutMs = 600_000,
+  staleGraceMs = 2500,
+  receiverStatusFn = receiverStatus,
+} = {}) {
   const seenIntervals = cursor === undefined ? null : parseBatchCursor(cursor);
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > MAX_WAIT_MS) {
     throw new FeedbackError('invalidArguments', `--timeout-ms 必须在 0 到 ${MAX_WAIT_MS} 之间。`);
@@ -335,7 +340,7 @@ export async function waitForBatch(output, { cursor, timeoutMs = 600_000, staleG
       }
     }
     if (checkStatus) {
-      const st = await receiverStatus(outDir);
+      const st = await receiverStatusFn(outDir);
       if (st.code === 'sessionConflict') {
         throw new FeedbackError('sessionConflict', st.detail || 'session.json 存在归属冲突。', {
           status: 409, exitCode: 1,
@@ -354,20 +359,24 @@ export async function waitForBatch(output, { cursor, timeoutMs = 600_000, staleG
       }
       if (st.state === 'stale') {
         let resolved = st;
-        if (staleGraceMs > 0 && await isTransientShutdown(outDir)) {
+        if (staleGraceMs > 0) {
           const graceDeadline = Date.now() + staleGraceMs;
-          while (Date.now() < graceDeadline) {
+          while (resolved.state === 'stale') {
+            if (!(await isTransientShutdown(outDir))) {
+              const lateFiles = await scanBatchFiles(outDir);
+              if (lateFiles.some(({ sequence }) => !cursorHas(baselineIntervals, sequence))) {
+                return inspect(checkStatus);
+              }
+              resolved = await receiverStatusFn(outDir);
+              break;
+            }
+            if (Date.now() >= graceDeadline) break;
             await delay(25);
             const lateFiles = await scanBatchFiles(outDir);
             if (lateFiles.some(({ sequence }) => !cursorHas(baselineIntervals, sequence))) {
               return inspect(checkStatus);
             }
-            resolved = await receiverStatus(outDir);
-            if (resolved.state !== 'stale') break;
-            if (!(await isTransientShutdown(outDir))) {
-              resolved = await receiverStatus(outDir);
-              break;
-            }
+            resolved = await receiverStatusFn(outDir);
           }
         }
         if (resolved.code === 'sessionConflict') {

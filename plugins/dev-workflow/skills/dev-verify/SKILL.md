@@ -1,7 +1,7 @@
 ---
 name: dev-verify
 description: 在真实运行表面（CLI、API、UI、存储、异步或既有检查入口）核验项目改动是否兑现承诺，覆盖主路径、边界负向与失败恢复实测、拦截代理指标伪通过并识别需求/Spec 疑点。审查代码质量、架构或影响面用 dev-review；核验性能数字用 dev-benchmark；创建或维护长期项目运行/形式化验证资产分别用手动 dev-verify-author / dev-formal-verify-author。
-compatibility: AW 支持的宿主或通用 Agent 宿主；需要在真实 CLI、API、UI、存储或异步表面执行验证命令或观察运行实例，独立验真委派依赖可用的 spawn-subagent。
+compatibility: AW 支持的宿主或通用 Agent 宿主；需要在真实 CLI、API、UI、存储或异步表面执行验证命令或观察运行实例，独立验真委派依赖可用的 spawn-subagent，可选账本 CLI 依赖 Node.js 22+。
 metadata:
   short-description: 在真实运行表面执行四象限行为实测、拦截代理指标伪通过并上报 Spec 疑点
 ---

@@ -89,14 +89,19 @@ describe('process lock lease', () => {
   it('retries when the observed owner releases before recovery lstat', async () => {
     const target = lockPath('release-before-lstat');
     const owner = await acquireProcessLock({ lockPath: target });
+    let renameAttempted = false;
     let intercepted = false;
     const contender = await acquireProcessLock({
       lockPath: target,
       pollMs: 1,
       timeoutMs: 100,
       fileSystem: realFileSystem({
+        async rename(sourcePath, targetPath) {
+          if (targetPath === target) renameAttempted = true;
+          return fs.rename(sourcePath, targetPath);
+        },
         async lstat(targetPath) {
-          if (!intercepted && targetPath === target) {
+          if (renameAttempted && !intercepted && targetPath === target) {
             intercepted = true;
             await owner.release();
             const error = new Error('lock disappeared after contended rename') as NodeJS.ErrnoException;
@@ -108,6 +113,7 @@ describe('process lock lease', () => {
       }),
     });
 
+    expect(renameAttempted).toBe(true);
     expect(intercepted).toBe(true);
     expect(contender.owner.token).not.toBe(owner.owner.token);
     await contender.release();
@@ -376,8 +382,107 @@ describe('process lock lease', () => {
     await fs.writeFile(fileTarget, 'not a lock directory\n');
     await expect(acquireProcessLock({ lockPath: fileTarget, pollMs: 1 }))
       .rejects.toThrow('Process lock path is not a regular directory');
+    await expect(fs.readFile(fileTarget, 'utf8')).resolves.toBe('not a lock directory\n');
     expect((await fs.readdir(path.dirname(fileTarget))).some(
       (entry) => entry.startsWith(`${path.basename(fileTarget)}.stage-`),
+    )).toBe(false);
+
+    const windowsReplaceFileFs = realFileSystem({
+      async rename(sourcePath, targetPath) {
+        const src = await fs.lstat(sourcePath).catch(() => null);
+        const dst = await fs.lstat(targetPath).catch(() => null);
+        if (src?.isDirectory() && dst && (dst.isSymbolicLink() || !dst.isDirectory())) {
+          await fs.unlink(targetPath);
+        }
+        return fs.rename(sourcePath, targetPath);
+      },
+    });
+    await expect(acquireProcessLock({
+      lockPath: fileTarget,
+      pollMs: 1,
+      fileSystem: windowsReplaceFileFs,
+    })).rejects.toThrow('Process lock path is not a regular directory');
+    await expect(fs.readFile(fileTarget, 'utf8')).resolves.toBe('not a lock directory\n');
+    expect((await fs.readdir(path.dirname(fileTarget))).some(
+      (entry) => entry.startsWith(`${path.basename(fileTarget)}.stage-`),
+    )).toBe(false);
+
+    const midStageFileTarget = lockPath('mid-stage-regular-file-lock');
+    await expect(acquireProcessLock({
+      lockPath: midStageFileTarget,
+      pollMs: 1,
+      fileSystem: windowsReplaceFileFs,
+      testHooks: {
+        async afterStagePrepared() {
+          await fs.writeFile(midStageFileTarget, 'appeared during staging\n');
+        },
+      },
+    })).rejects.toThrow('Process lock path is not a regular directory');
+    await expect(fs.readFile(midStageFileTarget, 'utf8')).resolves.toBe('appeared during staging\n');
+    expect((await fs.readdir(path.dirname(midStageFileTarget))).some(
+      (entry) => entry.startsWith(`${path.basename(midStageFileTarget)}.stage-`),
+    )).toBe(false);
+
+    const outsideDir = lockPath('symlink-lock-outside');
+    const symlinkLockTarget = lockPath('symlink-lock-path');
+    await fs.ensureDir(outsideDir);
+    await fs.symlink(outsideDir, symlinkLockTarget, process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(acquireProcessLock({
+      lockPath: symlinkLockTarget,
+      pollMs: 1,
+      fileSystem: windowsReplaceFileFs,
+    })).rejects.toThrow('Process lock path is not a regular directory');
+    expect(await fs.realpath(symlinkLockTarget)).toBe(await fs.realpath(outsideDir));
+    expect(await fs.readdir(outsideDir)).toEqual([]);
+    expect((await fs.readdir(path.dirname(symlinkLockTarget))).some(
+      (entry) => entry.startsWith(`${path.basename(symlinkLockTarget)}.stage-`),
+    )).toBe(false);
+
+    const abortedNonDirTarget = lockPath('aborted-non-dir-lock');
+    await fs.writeFile(abortedNonDirTarget, 'foreign\n');
+    const abortController = new AbortController();
+    const abortReason = new Error('cancelled during pre-check');
+    await expect(acquireProcessLock({
+      lockPath: abortedNonDirTarget,
+      signal: abortController.signal,
+      fileSystem: realFileSystem({
+        async lstat(targetPath) {
+          const stat = await fs.lstat(targetPath);
+          if (targetPath === abortedNonDirTarget) abortController.abort(abortReason);
+          return stat;
+        },
+      }),
+    })).rejects.toBe(abortReason);
+    await expect(fs.readFile(abortedNonDirTarget, 'utf8')).resolves.toBe('foreign\n');
+
+    const faultDuringPrecheckTarget = lockPath('fault-during-precheck');
+    const faultDuringPrecheckMarker = `${faultDuringPrecheckTarget}.fault`;
+    let stagedBeforeFault = false;
+    let renameCalledAfterFault = false;
+    await expect(acquireProcessLock({
+      lockPath: faultDuringPrecheckTarget,
+      persistentFaultPath: faultDuringPrecheckMarker,
+      testHooks: {
+        async afterStagePrepared() {
+          stagedBeforeFault = true;
+        },
+      },
+      fileSystem: realFileSystem({
+        async lstat(targetPath) {
+          if (stagedBeforeFault && targetPath === faultDuringPrecheckTarget) {
+            await fs.writeFile(faultDuringPrecheckMarker, 'fault\n');
+          }
+          return fs.lstat(targetPath);
+        },
+        async rename(sourcePath, targetPath) {
+          renameCalledAfterFault = true;
+          return fs.rename(sourcePath, targetPath);
+        },
+      }),
+    })).rejects.toThrow('Process lock has a persistent fault marker');
+    expect(renameCalledAfterFault).toBe(false);
+    expect((await fs.readdir(path.dirname(faultDuringPrecheckTarget))).some(
+      (entry) => entry.startsWith(`${path.basename(faultDuringPrecheckTarget)}.stage-`),
     )).toBe(false);
 
     const foreignTarget = lockPath('foreign-entry-lock');
@@ -477,6 +582,314 @@ describe('process lock lease', () => {
     }
   });
 
+  it('recovers through Windows transient EPERM/EBUSY lock contention while persistent, POSIX, or fault-marker errors fail fast', async () => {
+    const withPlatform = async <T>(platform: NodeJS.Platform, action: () => Promise<T>): Promise<T> => {
+      const original = Object.getOwnPropertyDescriptor(process, 'platform');
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+      try {
+        return await action();
+      } finally {
+        if (original) Object.defineProperty(process, 'platform', original);
+      }
+    };
+    const errnoError = (code: string, message: string): NodeJS.ErrnoException => {
+      const error = new Error(message) as NodeJS.ErrnoException;
+      error.code = code;
+      return error;
+    };
+
+    const target = lockPath('windows-transient-recovery');
+    const deadToken = '00000000-0000-0000-0000-000000000001';
+    const staleOwnerPath = ownerPathFor(target, deadToken);
+    await fs.outputJson(staleOwnerPath, {
+      schemaVersion: 1,
+      token: deadToken,
+      pid: process.pid,
+      processStartIdentity: 'win32:638000000000000001',
+      acquiredAt: new Date(Date.now() - 2_000).toISOString(),
+    });
+
+    const fired = {
+      prePublishLstat: false,
+      preRenameLstat: false,
+      readdir: false,
+      ownerLstat: false,
+      readFile: false,
+      unlink: false,
+      rmdir: false,
+    };
+    let stagePrepared = false;
+    const lease = await withPlatform('win32', () => acquireProcessLock({
+      lockPath: target,
+      pollMs: 1,
+      timeoutMs: 2_000,
+      processStartIdentityReader: async () => 'win32:638000000000000002',
+      testHooks: {
+        async afterStagePrepared() {
+          stagePrepared = true;
+        },
+      },
+      fileSystem: realFileSystem({
+        async lstat(targetPath) {
+          if (!fired.prePublishLstat && targetPath === target) {
+            fired.prePublishLstat = true;
+            throw errnoError('EPERM', 'simulated windows delete-pending lock lstat');
+          }
+          if (stagePrepared && !fired.preRenameLstat && targetPath === target) {
+            fired.preRenameLstat = true;
+            throw errnoError('EPERM', 'simulated windows delete-pending pre-rename lstat');
+          }
+          if (!fired.ownerLstat && targetPath === staleOwnerPath) {
+            fired.ownerLstat = true;
+            throw errnoError('EPERM', 'simulated windows delete-pending owner lstat');
+          }
+          return fs.lstat(targetPath);
+        },
+        async readdir(targetPath) {
+          if (!fired.readdir && targetPath === target) {
+            fired.readdir = true;
+            throw errnoError('EACCES', 'simulated windows transient readdir');
+          }
+          return fs.readdir(targetPath);
+        },
+        async readFile(targetPath, encoding) {
+          if (!fired.readFile && targetPath === staleOwnerPath) {
+            fired.readFile = true;
+            throw errnoError('EPERM', 'simulated windows delete-pending read');
+          }
+          return fs.readFile(targetPath, encoding);
+        },
+        async unlink(targetPath) {
+          if (!fired.unlink && targetPath === staleOwnerPath) {
+            fired.unlink = true;
+            throw errnoError('EPERM', 'simulated windows delete-pending unlink');
+          }
+          return fs.unlink(targetPath);
+        },
+        async rmdir(targetPath) {
+          if (!fired.rmdir && targetPath === target) {
+            fired.rmdir = true;
+            throw errnoError('EBUSY', 'simulated windows transient rmdir');
+          }
+          return fs.rmdir(targetPath);
+        },
+      }),
+    }));
+    expect(fired).toEqual({
+      prePublishLstat: true,
+      preRenameLstat: true,
+      readdir: true,
+      ownerLstat: true,
+      readFile: true,
+      unlink: true,
+      rmdir: true,
+    });
+    expect((await fs.readdir(path.dirname(target))).some(
+      (entry) => entry.startsWith(`${path.basename(target)}.stage-`),
+    )).toBe(false);
+    await lease.release();
+    await expect(fs.pathExists(target)).resolves.toBe(false);
+
+    const persistentTarget = lockPath('windows-persistent-eperm');
+    const persistentOwnerPath = ownerPathFor(persistentTarget, deadToken);
+    await fs.outputJson(persistentOwnerPath, {
+      schemaVersion: 1,
+      token: deadToken,
+      pid: process.pid,
+      processStartIdentity: 'win32:638000000000000001',
+      acquiredAt: new Date(Date.now() - 2_000).toISOString(),
+    });
+    let persistentUnlinks = 0;
+    const persistentStartedAt = Date.now();
+    await expect(withPlatform('win32', () => acquireProcessLock({
+      lockPath: persistentTarget,
+      pollMs: 1,
+      timeoutMs: 5_000,
+      processStartIdentityReader: async () => 'win32:638000000000000002',
+      fileSystem: realFileSystem({
+        async unlink(targetPath) {
+          if (targetPath === persistentOwnerPath) {
+            persistentUnlinks += 1;
+            throw errnoError('EPERM', 'simulated persistent windows ACL EPERM');
+          }
+          return fs.unlink(targetPath);
+        },
+      }),
+    }))).rejects.toThrow('simulated persistent windows ACL EPERM');
+    expect(persistentUnlinks).toBeGreaterThan(1);
+    expect(Date.now() - persistentStartedAt).toBeLessThan(1_500);
+
+    let faultMarkerErrors = 0;
+    let faultMarkerChecksAfterRename = 0;
+    let faultRenameAttempted = false;
+    const faultMarkerPath = `${persistentTarget}.fault`;
+    await expect(withPlatform('win32', () => acquireProcessLock({
+      lockPath: persistentTarget,
+      persistentFaultPath: faultMarkerPath,
+      pollMs: 1,
+      timeoutMs: 5_000,
+      processStartIdentityReader: async () => 'win32:638000000000000002',
+      fileSystem: realFileSystem({
+        async rename(sourcePath, targetPath) {
+          if (targetPath === persistentTarget) faultRenameAttempted = true;
+          return fs.rename(sourcePath, targetPath);
+        },
+        async lstat(targetPath) {
+          if (targetPath === faultMarkerPath) {
+            if (faultRenameAttempted) {
+              faultMarkerChecksAfterRename += 1;
+              if (faultMarkerChecksAfterRename === 2) {
+                faultMarkerErrors += 1;
+                throw errnoError('EPERM', 'simulated recovery fault marker EPERM');
+              }
+            }
+            throw errnoError('ENOENT', 'missing fault marker');
+          }
+          return fs.lstat(targetPath);
+        },
+      }),
+    }))).rejects.toThrow('simulated recovery fault marker EPERM');
+    expect(faultRenameAttempted).toBe(true);
+    expect(faultMarkerErrors).toBe(1);
+
+    if (process.platform !== 'win32') {
+      let posixUnlinks = 0;
+      await expect(acquireProcessLock({
+        lockPath: persistentTarget,
+        pollMs: 1,
+        timeoutMs: 5_000,
+        processStartIdentityReader: async () => 'win32:638000000000000002',
+        fileSystem: realFileSystem({
+          async unlink(targetPath) {
+            if (targetPath === persistentOwnerPath) {
+              posixUnlinks += 1;
+              throw errnoError('EPERM', 'simulated POSIX EPERM');
+            }
+            return fs.unlink(targetPath);
+          },
+        }),
+      })).rejects.toThrow('simulated POSIX EPERM');
+      expect(posixUnlinks).toBe(1);
+    }
+
+    // #1: blocked stageDir cleanup rotates to a fresh stageDir instead of failing with EEXIST.
+    const stageTarget = lockPath('windows-stage-rotate');
+    await fs.mkdir(stageTarget);
+    let blockedStageDir = '';
+    let blockedStageRmdirs = 0;
+    const rotatedLease = await withPlatform('win32', () => acquireProcessLock({
+      lockPath: stageTarget,
+      pollMs: 1,
+      timeoutMs: 2_000,
+      fileSystem: realFileSystem({
+        async rename(sourcePath, targetPath) {
+          if (!blockedStageDir && targetPath === stageTarget) {
+            blockedStageDir = sourcePath;
+            throw errnoError('EEXIST', 'simulated busy empty dir');
+          }
+          return fs.rename(sourcePath, targetPath);
+        },
+        async rmdir(targetPath) {
+          if (targetPath === blockedStageDir && blockedStageRmdirs < 4) {
+            blockedStageRmdirs += 1;
+            throw errnoError('ENOTEMPTY', 'simulated delete-pending stage owner');
+          }
+          return fs.rmdir(targetPath);
+        },
+      }),
+    }));
+    expect(blockedStageDir).not.toBe('');
+    expect(blockedStageRmdirs).toBe(4);
+    expect((await fs.readdir(path.dirname(stageTarget))).some(
+      (entry) => entry.startsWith(`${path.basename(stageTarget)}.stage-`),
+    )).toBe(false);
+    await rotatedLease.release();
+
+    // #3: Windows persistent rename EPERM while lockPath is missing fails fast instead of waiting timeoutMs.
+    const missingRenameTarget = lockPath('windows-persistent-rename-eperm');
+    let renameEpermCount = 0;
+    const renameStartedAt = Date.now();
+    await expect(withPlatform('win32', () => acquireProcessLock({
+      lockPath: missingRenameTarget,
+      pollMs: 1,
+      timeoutMs: 5_000,
+      fileSystem: realFileSystem({
+        async rename(_sourcePath, targetPath) {
+          if (targetPath === missingRenameTarget) {
+            renameEpermCount += 1;
+            throw errnoError('EPERM', 'simulated persistent windows rename EPERM');
+          }
+        },
+      }),
+    }))).rejects.toThrow('simulated persistent windows rename EPERM');
+    expect(renameEpermCount).toBeGreaterThan(1);
+    expect(Date.now() - renameStartedAt).toBeLessThan(1_500);
+    expect((await fs.readdir(path.dirname(missingRenameTarget))).some(
+      (entry) => entry.startsWith(`${path.basename(missingRenameTarget)}.stage-`),
+    )).toBe(false);
+
+    // B2 / #4: AbortSignal with EBUSY/EPERM reason or firing during rename/recovery aborts immediately without touching disk.
+    const abortTarget = lockPath('abort-with-errno-reason');
+    const abortOwnerPath = ownerPathFor(abortTarget, deadToken);
+    await fs.outputJson(abortOwnerPath, {
+      schemaVersion: 1,
+      token: deadToken,
+      pid: process.pid,
+      processStartIdentity: 'win32:638000000000000001',
+      acquiredAt: new Date(Date.now() - 2_000).toISOString(),
+    });
+    const errnoReason = errnoError('EBUSY', 'caller abort with EBUSY code');
+    const errnoAbort = new AbortController();
+    let unlinkedAfterErrnoAbort = false;
+    await expect(withPlatform('win32', () => acquireProcessLock({
+      lockPath: abortTarget,
+      signal: errnoAbort.signal,
+      pollMs: 1,
+      timeoutMs: 2_000,
+      processStartIdentityReader: async () => 'win32:638000000000000002',
+      fileSystem: realFileSystem({
+        async lstat(targetPath) {
+          if (targetPath === abortTarget && !errnoAbort.signal.aborted) {
+            errnoAbort.abort(errnoReason);
+          }
+          return fs.lstat(targetPath);
+        },
+        async unlink(targetPath) {
+          unlinkedAfterErrnoAbort = true;
+          return fs.unlink(targetPath);
+        },
+      }),
+    }))).rejects.toBe(errnoReason);
+    expect(unlinkedAfterErrnoAbort).toBe(false);
+    await expect(fs.pathExists(abortOwnerPath)).resolves.toBe(true);
+
+    const renameAbortReason = new Error('abort during rename');
+    const renameAbort = new AbortController();
+    let unlinkedAfterRenameAbort = false;
+    await expect(withPlatform('win32', () => acquireProcessLock({
+      lockPath: abortTarget,
+      signal: renameAbort.signal,
+      pollMs: 1,
+      timeoutMs: 2_000,
+      processStartIdentityReader: async () => 'win32:638000000000000002',
+      fileSystem: realFileSystem({
+        async rename(sourcePath, targetPath) {
+          if (targetPath === abortTarget) {
+            renameAbort.abort(renameAbortReason);
+            throw errnoError('EEXIST', 'lock busy');
+          }
+          return fs.rename(sourcePath, targetPath);
+        },
+        async unlink(targetPath) {
+          if (targetPath === abortOwnerPath) unlinkedAfterRenameAbort = true;
+          return fs.unlink(targetPath);
+        },
+      }),
+    }))).rejects.toBe(renameAbortReason);
+    expect(unlinkedAfterRenameAbort).toBe(false);
+    await expect(fs.pathExists(abortOwnerPath)).resolves.toBe(true);
+  });
+
   it('prevents two concurrent contenders from holding simultaneous leases during stale recovery', async () => {
     const target = lockPath('repro-mutex-breach');
     const deadToken = '00000000-0000-0000-0000-000000000000';
@@ -493,6 +906,7 @@ describe('process lock lease', () => {
 
     const cSawOldStat = deferred();
     const cMayReaddir = deferred();
+    let cRenameAttempted = false;
     let cPausedLstat = false;
 
     const bObservedOld = deferred();
@@ -506,9 +920,13 @@ describe('process lock lease', () => {
       malformedOwnerGraceMs: 1,
       processStartIdentityReader: identityReader,
       fileSystem: realFileSystem({
+        async rename(sourcePath, targetPath) {
+          if (targetPath === target) cRenameAttempted = true;
+          return fs.rename(sourcePath, targetPath);
+        },
         async lstat(targetPath) {
           const stat = await fs.lstat(targetPath);
-          if (!cPausedLstat && targetPath === target) {
+          if (cRenameAttempted && !cPausedLstat && targetPath === target) {
             cPausedLstat = true;
             cSawOldStat.resolve();
             await cMayReaddir.promise;

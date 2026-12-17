@@ -1,0 +1,6 @@
+interface:
+  display_name: "dev-guard-author"
+  short_description: "建设与维护项目原生静态门禁、自缩减棘轮与 CI 接线。"
+  default_prompt: "$dev-guard-author 为当前仓库建设或维护原生静态门禁、自缩减棘轮、特例治理与 CI 接线。"
+policy:
+  allow_implicit_invocation: false

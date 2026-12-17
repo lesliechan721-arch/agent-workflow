@@ -4812,8 +4812,8 @@ async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
     const workflowId = 'staged/dev-workflow';
     const toolkitId = 'staged/agent-skill-toolkit';
     const contentId = 'staged/agent-content-toolkit';
-    const workflowSkills = ['dev-workflow', 'dev-retro', 'dev-review', 'dev-verify-author', 'dev-formal-verify-author'];
-    const retainedSkills = ['agent-skill', 'reflect-agent-skill', 'agent-content'];
+    const workflowSkills = ['dev-workflow', 'dev-retro', 'dev-review', 'dev-verify-author', 'dev-formal-verify-author', 'dev-guard-author'];
+    const retainedSkills = ['agent-skill', 'reflect-agent-skill', 'agent-content', 'audit-agent-content'];
     const baselineTree = snapshotSkillTree();
 
     runCli('X04a-source-add', depSandbox, [
@@ -4934,7 +4934,7 @@ async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
       }
     }
     const remainingTopDirs = fs.readdirSync(skillsDir).sort();
-    const expectedRemainingDirs = ['agent-content', 'agent-skill', 'foreign-keep', 'reflect-agent-skill'];
+    const expectedRemainingDirs = ['agent-content', 'agent-skill', 'audit-agent-content', 'foreign-keep', 'reflect-agent-skill'];
     if (JSON.stringify(remainingTopDirs) !== JSON.stringify(expectedRemainingDirs)) {
       throw new AssertionFailure('X04k unexpected skill directories remained after removing dev-workflow with independent toolkit root', {
         expectedRemainingDirs,
