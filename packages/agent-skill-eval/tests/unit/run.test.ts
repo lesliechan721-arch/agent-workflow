@@ -40,10 +40,14 @@ it('rejects nested sensitive plugin config before opening even a missing suite o
       ],
     }),
   );
-  const result = spawnSync(process.execPath, [bin, 'run', '--plan', 'plan.json', '--out', 'run', '--json'], {
-    cwd,
-    encoding: 'utf8',
-  });
+  const result = spawnSync(
+    process.execPath,
+    [bin, 'run', '--plan', 'plan.json', '--out', 'run', '--no-config', '--json'],
+    {
+      cwd,
+      encoding: 'utf8',
+    },
+  );
   expect(result.status).toBe(3);
   expect(JSON.parse(result.stdout).code).toBe('sensitiveConfigRejected');
   expect(result.stdout + result.stderr).not.toContain('never-log-me');
@@ -57,6 +61,9 @@ function invoke(cwd: string, ...args: string[]) {
   const env = {
     ...process.env,
     AW_BIN: aw,
+    AW_SKILL_EVAL_CONFIG: '',
+    XDG_CONFIG_HOME: cwd,
+    APPDATA: cwd,
     HOME: cwd,
     USERPROFILE: cwd,
     CLAUDE_CONFIG_DIR: path.join(cwd, '.claude'),
@@ -192,6 +199,7 @@ it('freezes real executable AW projections and replays commands after removing t
   expect(denied).not.toContain('session/prompt');
   expect(denied).not.toContain('untrusted_candidate');
   const row = first.data.trials[0];
+  expect(row.meta.isolation).toBe('host-shared');
   expect(row.checks).toContainEqual(expect.objectContaining({ id: 'tail', code: 'observabilityGap' }));
   expect(row.checks).toContainEqual(
     expect.objectContaining({ id: 'judge', status: 'error', code: 'judgeSafetyInsufficient' }),
@@ -208,7 +216,12 @@ it('freezes real executable AW projections and replays commands after removing t
   expect(again.exit, again.output).toBe(0);
   expect(again.data.summary).toMatchObject({ passed: 2, usage: { grader: { inputTokens: 24 } } });
   expect(again.data.trials[0].checks).toContainEqual(
-    expect.objectContaining({ id: 'judge', status: 'pass', unrestricted: true }),
+    expect.objectContaining({
+      id: 'judge',
+      status: 'pass',
+      unrestricted: true,
+      diagnostic: expect.stringMatching(/credentials/i),
+    }),
   );
   expect(await fs.readFile(path.join(cwd, 'trace'), 'utf8')).toBe(trace);
   expect(await fs.readFile(path.join(trial, 'trajectory.jsonl'), 'utf8')).toBe(events);
@@ -460,11 +473,15 @@ it('runs only selected setup scripts with a bare skill directory and no AW', asy
       { id: 'skip', prompt: 'skip', workspace: { setupCommands: ['exit 17'] }, checks: [check] },
     ],
   });
-  const result = spawnSync(process.execPath, [bin, 'run', '--plan', 'plan.json', '--out', 'run', '--json'], {
-    cwd,
-    encoding: 'utf8',
-    env: { ...process.env, HOME: cwd, AW_BIN: path.join(cwd, 'missing') },
-  });
+  const result = spawnSync(
+    process.execPath,
+    [bin, 'run', '--plan', 'plan.json', '--out', 'run', '--no-config', '--json'],
+    {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, HOME: cwd, AW_BIN: path.join(cwd, 'missing') },
+    },
+  );
   expect(result.status, result.stdout + result.stderr).toBe(0);
   expect(JSON.parse(result.stdout).summary).toMatchObject({ passed: 1, totalCases: 1 });
   expect(
@@ -569,10 +586,12 @@ it('marks a trial as errored on unconfirmed live check cleanup even for optional
     ]);
     expect(grade.trials[0]).toMatchObject({
       status: 'error',
+      code: 'processCleanupUnconfirmed',
       meta: {
         status: 'error',
         cleanupConfirmed: false,
-        diagnostics: ['processCleanupUnconfirmed'],
+        isolation: 'host-shared',
+        diagnostics: ['processCleanupUnconfirmed', expect.stringContaining('host-shared')],
       },
     });
   } finally {
@@ -801,3 +820,387 @@ it('preserves validated caseKey identities matching credential words and marks u
   const again = await regrade(root, { gradeId: 'v2' });
   expect(again.trials[0]!.status).toBe('unscored');
 });
+
+it('reads config only from absolute paths and rejects sensitive content without echo', async () => {
+  const cwd = await temp();
+  const file = path.join(cwd, 'prefs.json');
+  const config = { schemaVersion: 'aw.eval-config.v1', judges: { ok: { driver: 'pi', model: 'demo' } } };
+  await write(cwd, 'prefs.json', config);
+  const show = (...args: string[]) => invoke(cwd, 'config', 'show', ...args);
+  expect(show('--config', file).data).toEqual({ source: 'flag', configPath: file, exists: true, config });
+  expect(show('--config', 'prefs.json').exit).toBe(2);
+  expect(show('--config', file + '.absent').exit).toBe(2);
+  expect(show('--no-config', '--config', file).data).toMatchObject({ source: 'disabled', exists: false });
+  for (const unsafe of [{ apiKey: 'canary' }, { label: 'https://u:canary@host' }]) {
+    await write(cwd, 'prefs.json', { ...config, ...unsafe });
+    const rejected = show('--config', file);
+    expect(rejected).toMatchObject({ exit: 3, data: { code: 'sensitiveConfigRejected' } });
+    expect(rejected.output).not.toContain('canary');
+  }
+  await write(cwd, 'prefs.json', { ...config, trials: 5 });
+  expect(show('--config', file)).toMatchObject({ exit: 3, data: { code: 'invalidConfig' } });
+});
+
+it.each([undefined, 'custom'])(
+  'blocks ACP commands before launch under strict isolation (%s)',
+  async (acpPreset) => {
+    const cwd = await fixture();
+    const input = fixturePlan(cwd);
+    await write(cwd, 'plan.json', {
+      ...input,
+      variants: [{ id: 'clean', subject: { kind: 'none' } }],
+      targets: [{ ...plan.targets[0], agent: { ...input.targets[0].agent, acpPreset } }],
+    });
+    const result = invoke(cwd, 'run', '--plan', 'plan.json', '--strict-isolation', '--out', 'run');
+    expect(result.data.code).toBe('hostIsolationConflict');
+    expect(await fs.readdir(cwd)).toEqual(['external', 'plan.json']);
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'freezes configured targets and judges and regrades without local config',
+  async () => {
+    const cwd = await temp();
+    const prefs = path.join(cwd, 'prefs.json');
+    const pi = path.join(cwd, 'pi');
+    await fs.copyFile('tests/fixtures/native.mjs', pi);
+    await fs.chmod(pi, 0o755);
+    await write(cwd, 'prefs.json', {
+      schemaVersion: 'aw.eval-config.v1',
+      targets: { main: { agent: { driver: 'pi', model: 'subject' }, materializationPlatform: 'generic' } },
+      judges: {
+        base: { driver: 'pi', model: 'frozen', label: 'label' },
+        first: { driver: 'pi', model: 'override' },
+      },
+      defaultJudge: 'base',
+    });
+    await write(cwd, 'suite.json', {
+      ...suiteDoc,
+      cases: [
+        {
+          id: 'one',
+          prompt: 'go',
+          checks: [suiteDoc.cases[0].checks.at(-1), { id: 'ok', kind: 'tool-trace', mustCall: ['read'] }],
+        },
+      ],
+    });
+    await write(cwd, 'plan.json', { ...plan, variants: [{ id: 'none', subject: { kind: 'none' } }] });
+    const run = (...args: string[]) => {
+      const r = spawnSync(process.execPath, [bin, ...args, '--json'], {
+        cwd,
+        encoding: 'utf8',
+        timeout: 20000,
+        env: {
+          HOME: cwd,
+          USERPROFILE: cwd,
+          PATH: cwd + path.delimiter + process.env.PATH,
+          AW_SKILL_EVAL_CONFIG: prefs,
+        },
+      });
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      return JSON.parse(r.stdout);
+    };
+    const first = run(
+      'run',
+      '--plan',
+      'plan.json',
+      '--out',
+      'run',
+      '--target',
+      'main',
+      '--suite',
+      'suite.json',
+      '--judge',
+      'first',
+    );
+    expect(first.trials[0].meta.status, JSON.stringify(first.trials[0].meta.diagnostics)).toBe('completed');
+    expect(first.trials[0].checks).toContainEqual(expect.objectContaining({ id: 'judge', status: 'pass' }));
+    const snapshot = JSON.parse(await fs.readFile(path.join(cwd, 'run/plan.snapshot.json'), 'utf8'));
+    expect(snapshot.targets).toEqual([
+      { id: 'main', materializationPlatform: 'generic', agent: { driver: 'pi', model: 'subject' } },
+    ]);
+    expect(snapshot.grader.defaultJudge).toEqual({ driver: 'pi', model: 'frozen' });
+    expect(snapshot.grader.judgeOverride.model).toBe('override');
+    const modelArgs = async () => JSON.parse(await fs.readFile(pi + '.request', 'utf8')).args;
+    expect(await modelArgs()).toContain('override');
+    await write(cwd, 'prefs.json', { token: 'should-never-be-read' });
+    run('regrade', 'run', '--grade-id', 'again');
+    expect(await modelArgs()).toContain('frozen');
+    run('regrade', 'run', '--judge', 'pi:explicit@low');
+    expect(await modelArgs()).toEqual(expect.arrayContaining(['explicit', '--thinking', 'low']));
+  },
+);
+
+it('previews effective calls and side effects without creating output or executing commands', async () => {
+  const cwd = await fixture();
+  const c = suiteDoc.cases[0];
+  await write(cwd, 'external/s.json', {
+    ...suiteDoc,
+    cases: [
+      {
+        ...c,
+        workspace: { ...c.workspace, setupCommands: [`echo sk-canary12345 > "${path.join(cwd, 'marker')}"`] },
+      },
+    ],
+  });
+  const before = await fs.readdir(cwd);
+  const result = invoke(cwd, 'run', '--plan', 'plan.json', '--dry-run', '--allow-unrestricted-judge');
+  expect(result.exit, result.output).toBe(0);
+  expect(result.data).toMatchObject({
+    mode: 'run',
+    selectedCaseCount: 1,
+    applicableCellCount: 1,
+    estimatedCalls: {
+      subjectTrials: 2,
+      maxSubjectTurns: 4,
+      maxJudgeCalls: 2,
+      maxEngineInvocations: 6,
+      hasShortCircuitableRubrics: true,
+    },
+    sideEffects: {
+      hasAnyExternalSideEffects: true,
+      awMaterializeVariants: ['with'],
+      acpCommands: [{ role: 'target' }, { role: 'judge' }],
+      pathPrepend: [{ dirs: ['bin'] }],
+    },
+    canAutoAuthorizeForExplicitUserRequest: false,
+  });
+  expect(result.data.warnings.map((w: { code: string }) => w.code)).toEqual(
+    expect.arrayContaining([
+      'multiTurnCostUnboundedByTurnCount',
+      'unrestrictedJudgeCredentialRisk',
+      'hostSharedIsolation',
+    ]),
+  );
+  expect(result.output).not.toContain('canary12345');
+  expect(result.data.sideEffects.setupCommands[0].commands[0]).toContain('[REDACTED]');
+  expect(await fs.readdir(cwd)).toEqual(before);
+  const bad = invoke(cwd, 'run', '--plan', 'sk-canary12345', '--dry-run');
+  expect(bad.exit).not.toBe(0);
+  expect(bad.output).not.toContain('canary12345');
+});
+
+it('previews only aligned frozen trials and replayable commands during regrade', async () => {
+  const cwd = await fixture();
+  const c = { id: 'same', prompt: 'go', checks: [{ id: 'ok', kind: 'file-diff-scope', unchanged: true }] };
+  await localRun(cwd, [c, { ...c, id: 'changed' }]);
+  const checks = suiteDoc.cases[0].checks.slice(-3);
+  await write(cwd, 'updated.json', {
+    ...suiteDoc,
+    cases: [
+      { ...c, checks },
+      { ...c, id: 'changed', prompt: 'other', checks },
+      { ...c, id: 'new', checks },
+    ],
+  });
+  const preview = (...args: string[]) =>
+    invoke(cwd, 'regrade', 'run', '--suite', 'updated.json', '--dry-run', ...args);
+  const result = preview();
+  expect(result.exit, result.output).toBe(0);
+  expect(result.data).toMatchObject({
+    mode: 'regrade',
+    estimatedCalls: { subjectTrials: 0, maxEngineInvocations: 1, maxJudgeCalls: 1 },
+    sideEffects: {
+      commandChecks: [{ caseKey: 'demo::same', checkId: 'frozen', runOnFrozenSnapshot: true }],
+      acpCommands: [{ role: 'judge' }],
+    },
+    warnings: expect.arrayContaining([
+      expect.objectContaining({ code: 'caseExecutionModified', severity: 'blocking' }),
+      expect.objectContaining({ code: 'missingFrozenTrial', severity: 'warn' }),
+    ]),
+  });
+  expect(preview('--allow-partial').data.warnings).toContainEqual(
+    expect.objectContaining({ code: 'caseExecutionModified', severity: 'warn' }),
+  );
+  expect(await fs.readdir(path.join(cwd, 'run/grades'))).toEqual(['v1']);
+  await expect(fs.access(path.join(cwd, 'judge'))).rejects.toThrow();
+});
+
+it('scrubs command arguments, URL credentials and short tokens in successful CLI reports', async () => {
+  const cwd = await temp();
+  const command = ['tool', '--token', 'plain-canary', 'ssh://user:other-canary@host', 'sk-short'];
+  await write(cwd, 'suite.json', {
+    ...suiteDoc,
+    cases: [
+      {
+        id: 'one',
+        prompt: 'go',
+        workspace: { files: { ghp_keyCanary: 'fixture' } },
+        checks: [{ id: 'check', kind: 'command', command }],
+      },
+    ],
+  });
+  const result = invoke(cwd, 'cases', 'validate', 'suite.json');
+  expect(result.exit).toBe(0);
+  expect(result.output).not.toMatch(/plain-canary|other-canary|sk-short|keyCanary/);
+  expect(result.data.cases[0].checks[0].command).toEqual([
+    'tool',
+    '--token',
+    '[REDACTED]',
+    'ssh://[REDACTED]@host',
+    '[REDACTED]',
+  ]);
+});
+
+it.skipIf(process.platform === 'win32').each([undefined, 'custom'])(
+  'rejects a shared judge before probing the subject (%s)',
+  async (acpPreset) => {
+    const cwd = await fixture();
+    const input = fixturePlan(cwd);
+    const judge = { ...input.grader.defaultJudge, acpPreset };
+    const target = { id: 't', materializationPlatform: 'generic', agent: { driver: 'pi' } };
+    await write(cwd, 'plan.json', {
+      ...plan,
+      variants: [{ id: 'plain', subject: { kind: 'none' } }],
+      targets: [{ ...target, isolation: acpPreset ? 'strict' : 'default' }],
+      grader: { defaultJudge: judge },
+    });
+    await write(cwd, 'cases.json', {
+      ...suiteDoc,
+      cases: [{ id: 'c', prompt: 'go', checks: [{ ...suiteDoc.cases[0].checks.at(-1), required: true }] }],
+    });
+    await fs.writeFile(path.join(cwd, 'pi'), '#!/bin/sh\n: > "' + path.join(cwd, 'started') + '"\nexit 7\n', {
+      mode: 0o755,
+    });
+    const args = ['run', '--plan', 'plan.json', '--allow-unrestricted-judge'];
+    if (!acpPreset) args.push('--strict-isolation');
+    vi.stubEnv('PATH', cwd + path.delimiter + process.env.PATH);
+    try {
+      const preview = invoke(cwd, ...args, '--dry-run');
+      expect(preview.exit, preview.output).toBe(0);
+      expect.soft(preview.data.judges).toMatchObject([{ blocked: true, ref: 'demo::c/judge' }]);
+      expect.soft(preview.data.warnings).toContainEqual(
+        expect.objectContaining({
+          scope: 'judge',
+          code: 'hostSharedIsolation',
+          severity: 'blocking',
+        }),
+      );
+      const result = invoke(cwd, ...args, '--out', 'run');
+      expect.soft(result).toMatchObject({ exit: 1, data: { code: 'hostIsolationConflict' } });
+      expect(await fs.readdir(cwd)).toEqual(['cases.json', 'external', 'pi', 'plan.json']);
+      expect(invoke(cwd, ...args, '--judge', 'pi:m', '--dry-run').data.judges).toMatchObject([
+        { blocked: false },
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+it('ignores target skills from suites excluded by the case filter', async () => {
+  const cwd = await fixture();
+  await fs.mkdir(path.join(cwd, '.agents/skills/unused'), { recursive: true });
+  await fs.writeFile(path.join(cwd, '.agents/skills/unused/SKILL.md'), 'unused');
+  const cases = [
+    { id: 'one', prompt: 'go', checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }] },
+  ];
+  await write(cwd, 'cases.json', { ...suiteDoc, cases });
+  await write(cwd, 'other.json', { ...suiteDoc, suite: { id: 'other', targetSkill: 'unused' }, cases });
+  await write(cwd, 'plan.json', {
+    ...fixturePlan(cwd, 'local'),
+    suite: ['cases.json', 'other.json'],
+    trials: 1,
+    variants: [{ id: 'v', subject: { kind: 'none' } }],
+    filter: { caseKeys: ['demo::one'] },
+  });
+  const args = ['run', '--plan', 'plan.json'];
+  expect(invoke(cwd, ...args, '--dry-run').data.targets[0].isolation).toMatchObject({
+    conflictingSkills: [],
+    blocked: false,
+  });
+  expect(invoke(cwd, ...args, '--out', 'run').exit).toBe(0);
+});
+
+it('omits failed trials from regrade judge and command budgets', async () => {
+  const cwd = await fixture();
+  await write(cwd, 'cases.json', {
+    ...suiteDoc,
+    cases: [{ id: 'one', prompt: 'go', checks: suiteDoc.cases[0].checks.slice(-2) }],
+  });
+  await write(cwd, 'plan.json', {
+    ...plan,
+    targets: [
+      {
+        ...plan.targets[0],
+        agent: { driver: 'acp', acpCommand: [process.execPath, '-e', 'process.exit(7)'] },
+      },
+    ],
+    variants: [{ id: 'v', subject: { kind: 'none' } }],
+  });
+  const grade = invoke(cwd, 'run', '--plan', 'plan.json', '--out', 'run');
+  expect(grade.data.trials[0].meta.status).toBe('error');
+  const preview = invoke(cwd, 'regrade', 'run', '--dry-run').data;
+  expect(preview).toMatchObject({
+    estimatedCalls: { maxJudgeCalls: 0 },
+    sideEffects: { commandChecks: [] },
+    judges: [],
+  });
+  expect(preview.blockingReasons).not.toContain('missingJudgeForRubric');
+});
+
+it.skipIf(process.platform === 'win32')(
+  'shims the running aw-skill-eval binary ahead of host PATH while preserving case pathPrepend precedence',
+  async () => {
+    const cwd = await fixture();
+    const staleDir = path.join(cwd, 'stale-host-bin');
+    await fs.mkdir(staleDir, { recursive: true });
+    await fs.writeFile(
+      path.join(staleDir, 'aw-skill-eval'),
+      '#!/bin/sh\necho "STALE_HOST_CLI"\nexit 99\n',
+      { mode: 0o755 },
+    );
+    const denyDir = path.join(cwd, 'external/deny-bin');
+    await fs.mkdir(denyDir, { recursive: true });
+    await fs.writeFile(
+      path.join(denyDir, 'aw-skill-eval'),
+      '#!/bin/sh\necho "CASE_OVERRIDE_DENY"\nexit 2\n',
+      { mode: 0o755 },
+    );
+    await write(cwd, 'external/s.json', {
+      ...suiteDoc,
+      cases: [
+        {
+          id: 'default-eval-shim',
+          prompt: 'go',
+          checks: [
+            {
+              id: 'runs-current-eval-bin',
+              kind: 'command',
+              command: ['aw-skill-eval', '--help'],
+              expectedExitCode: 0,
+              stdoutContains: ['config show', 'cases validate'],
+            },
+          ],
+        },
+        {
+          id: 'case-path-prepend-wins',
+          prompt: 'go',
+          workspace: { pathPrepend: ['deny-bin'] },
+          checks: [
+            {
+              id: 'uses-case-override',
+              kind: 'command',
+              command: ['aw-skill-eval', '--help'],
+              expectedExitCode: 2,
+              stdoutContains: ['CASE_OVERRIDE_DENY'],
+            },
+          ],
+        },
+      ],
+    });
+    await write(cwd, 'plan.json', {
+      ...fixturePlan(cwd, 'local'),
+      trials: 1,
+      variants: [{ id: 'plain', subject: { kind: 'none' } }],
+    });
+    vi.stubEnv('PATH', staleDir + path.delimiter + process.env.PATH);
+    try {
+      const result = invoke(cwd, 'run', '--plan', 'plan.json', '--out', 'run');
+      expect(result.exit, result.output).toBe(0);
+      expect(result.data.summary).toMatchObject({ passed: 2, failed: 0, errorCount: 0 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);

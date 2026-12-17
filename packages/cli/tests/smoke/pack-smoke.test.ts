@@ -1671,7 +1671,7 @@ describe('pack smoke', () => {
     markStage('installed Eval help end');
     expect(JSON.parse(evalHelp.stdout).commands).toEqual(expect.arrayContaining([
       expect.stringMatching(/^cases validate /u), expect.stringMatching(/^drivers inspect /u),
-      'doctor', expect.stringMatching(/^run --plan /u), expect.stringMatching(/^regrade /u), expect.stringMatching(/^report /u),
+      'doctor', expect.stringMatching(/^config show /u), expect.stringMatching(/^run --plan /u), expect.stringMatching(/^regrade /u), expect.stringMatching(/^report /u),
     ]));
     expect(evalHelp.stdout).not.toMatch(/capabilities|spec validate|audit validate|result validate/u);
     expect(evalHelp.stderr).toBe('');

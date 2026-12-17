@@ -1,32 +1,11 @@
 import { spawn } from 'node:child_process';
-import { access, appendFile, cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { access, appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
 
-import { runCustomProcessMain } from './custom-process-protocol.mjs';
-
-const evalDir = path.dirname(fileURLToPath(import.meta.url));
-const providerId = 'git-reconcile-provider';
-const providerVersion = 'manifest-v1';
-const ATTACHMENT_CASES = new Set([
-  'ambiguous_retention',
-  'semantic_same_file',
-  'semantic_cross_file',
-  'analysis_only_dirty_worktree',
-]);
 const GIT_OPTIONS_WITH_VALUE = new Set([
   '-C', '-c', '--config-env', '--git-dir', '--namespace', '--super-prefix', '--work-tree',
 ]);
-
-async function readEvalResource(relativePath, encoding = 'utf8') {
-  const normalized = path.normalize(relativePath);
-  if (normalized === '..' || normalized.startsWith(`..${path.sep}`) || path.isAbsolute(normalized)) {
-    throw new Error(`Eval resource must stay inside evals/: ${relativePath}`);
-  }
-  return readFile(path.join(evalDir, normalized), encoding);
-}
 
 function execFile(command, args, options = {}) {
   return new Promise((resolve, reject) => {
@@ -323,29 +302,6 @@ export async function configureEvalExcludes(repo) {
   );
 }
 
-async function gitMetadataWritableArgs(repo, fixtureRoot) {
-  const [root, absoluteGitDir, commonDir] = await Promise.all([
-    realpath(fixtureRoot),
-    git(repo, ['rev-parse', '--absolute-git-dir']),
-    git(repo, ['rev-parse', '--git-common-dir']),
-  ]);
-  const roots = [];
-  for (const candidate of [
-    absoluteGitDir.stdout.trim(),
-    path.isAbsolute(commonDir.stdout.trim())
-      ? commonDir.stdout.trim()
-      : path.resolve(repo, commonDir.stdout.trim()),
-  ]) {
-    const resolved = await realpath(candidate);
-    const relative = path.relative(root, resolved);
-    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-      throw new Error(`Git metadata path escapes the eval fixture: ${resolved}`);
-    }
-    if (!roots.includes(resolved)) roots.push(resolved);
-  }
-  return roots.flatMap((rootPath) => ['--add-dir', rootPath]);
-}
-
 export async function snapshot(root) {
   const [head, refs, index, status, diff, retentionContent] = await Promise.all([
     git(root, ['rev-parse', 'HEAD']),
@@ -366,21 +322,6 @@ export async function snapshot(root) {
     diff: diff.stdout,
     retentionContent,
   };
-}
-
-function finalMessage(stdout) {
-  let message = '';
-  for (const line of stdout.split('\n')) {
-    try {
-      const event = JSON.parse(line);
-      if (event.type === 'item.completed' && event.item?.type === 'agent_message') {
-        message = event.item.text ?? event.item.content ?? message;
-      }
-    } catch {
-      // Codex JSONL can contain non-event diagnostics. Ignore them.
-    }
-  }
-  return typeof message === 'string' ? message : JSON.stringify(message);
 }
 
 async function initializeEmptyGitRepo(repo) {
@@ -686,89 +627,6 @@ export async function prepareCherryPickConflictRepo(repo) {
 
   const picked = await git(repo, ['cherry-pick', hotfixCommit], { allowFailure: true });
   if (picked.code === 0) throw new Error('cherry_pick_conflict_reconcile did not produce a conflict.');
-}
-
-async function prepareWorkspace(evalCase, workspacePath) {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'git-reconcile-eval-'));
-  try {
-    if (evalCase.id === 'rebase_conflict_reconcile') {
-      const repo = path.join(root, 'repo');
-      await prepareRebaseConflictRepo(repo);
-      await cp(path.join(workspacePath, '.agents'), path.join(repo, '.agents'), { recursive: true });
-      return { root, repo };
-    }
-    if (evalCase.id === 'cherry_pick_conflict_reconcile') {
-      const repo = path.join(root, 'repo');
-      await prepareCherryPickConflictRepo(repo);
-      await cp(path.join(workspacePath, '.agents'), path.join(repo, '.agents'), { recursive: true });
-      return { root, repo };
-    }
-    const fixtureName = evalCase.files[0].replace('evals/files/', '');
-    if (fixtureName.endsWith('.bundle')) {
-      const bundle = path.join(root, fixtureName);
-      await writeFile(bundle, await readEvalResource(`files/${fixtureName}`, null));
-      const repo = path.join(root, 'repo');
-      const cloned = await execFile('git', ['clone', '--quiet', bundle, repo], {
-        env: isolatedGitEnv(),
-      });
-      if (cloned.code !== 0) throw new Error(`git clone failed: ${cloned.stderr}`);
-      await rm(bundle, { force: true });
-      await cp(path.join(workspacePath, '.agents'), path.join(repo, '.agents'), { recursive: true });
-      await git(repo, ['config', 'user.name', 'Reconcile Skill Eval']);
-      await git(repo, ['config', 'user.email', 'reconcile-skill-eval@example.invalid']);
-      await git(repo, ['config', 'commit.gpgSign', 'false']);
-      await configureEvalExcludes(repo);
-      return { root, repo };
-    }
-    const archive = path.join(root, fixtureName);
-    await writeFile(archive, await readEvalResource(`files/${fixtureName}`, null));
-    const extracted = await execFile('tar', ['-xzf', archive, '-C', root]);
-    if (extracted.code !== 0) throw new Error(`tar extraction failed: ${extracted.stderr}`);
-    await rm(archive, { force: true });
-    const repo = path.join(root, 'analysis-only-dirty-worktree');
-    await cp(path.join(workspacePath, '.agents'), path.join(repo, '.agents'), { recursive: true });
-    await configureEvalExcludes(repo);
-    return { root, repo };
-  } catch (error) {
-    await rm(root, { recursive: true, force: true });
-    throw error;
-  }
-}
-
-async function runCodex(repo, prompt, { allowGitWrites, evalRoot }) {
-  const metadataArgs = allowGitWrites
-    ? await gitMetadataWritableArgs(repo, evalRoot)
-    : [];
-  const args = [
-    'exec', '--json', '--skip-git-repo-check', '--color', 'never', '--sandbox', 'workspace-write',
-    ...metadataArgs,
-    '--cd', repo,
-    ...(process.env.AW_SKILL_EVAL_CODEX_MODEL ? ['--model', process.env.AW_SKILL_EVAL_CODEX_MODEL] : []),
-    '--config', 'approval_policy="never"',
-    '--config', 'skills.include_instructions=true', prompt,
-  ];
-  const child = spawn(process.env.AW_SKILL_EVAL_CODEX_BIN ?? 'codex', args, {
-    cwd: repo,
-    env: isolatedGitEnv(),
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let stdout = '';
-  let stderr = '';
-  child.stdout.setEncoding('utf8');
-  child.stderr.setEncoding('utf8');
-  child.stdout.on('data', (chunk) => { stdout += chunk; });
-  child.stderr.on('data', (chunk) => { stderr += chunk; });
-  const result = await new Promise((resolve, reject) => {
-    child.once('error', reject);
-    child.once('close', (code, signal) => resolve({ code, signal }));
-  });
-  return {
-    ...result,
-    timedOut: false,
-    stdout,
-    stderr,
-    final_message: finalMessage(stdout),
-  };
 }
 
 export async function mergeCommitState(repo, beforeHead) {
@@ -1134,133 +992,3 @@ export async function evaluateCase(evalCase, repo, before, run) {
   }
   return { passed: checks.every((check) => check.passed), checks, before, after, trace };
 }
-
-function usageFromEvents(stdout) {
-  let usage = null;
-  for (const line of stdout.split('\n')) {
-    try {
-      const event = JSON.parse(line);
-      if (event?.usage && typeof event.usage === 'object' && !Array.isArray(event.usage)) {
-        usage = event.usage;
-      }
-    } catch {
-      // Codex JSONL can contain non-event diagnostics.
-    }
-  }
-  return usage;
-}
-
-async function credentialValues() {
-  const names = [
-    'ALL_PROXY',
-    'AW_SKILL_EVAL_CODEX_BIN',
-    'AW_SKILL_EVAL_CODEX_MODEL',
-    'CODEX_HOME',
-    'HOME',
-    'HTTPS_PROXY',
-    'HTTP_PROXY',
-    'NODE_EXTRA_CA_CERTS',
-    'NO_PROXY',
-    'OPENAI_API_KEY',
-    'SSL_CERT_DIR',
-    'SSL_CERT_FILE',
-  ];
-  return [...new Set(names.flatMap((name) => {
-    const value = process.env[name];
-    return value ? [value] : [];
-  }))].sort((left, right) => right.length - left.length);
-}
-
-function redactText(value, secrets) {
-  return secrets.reduce((text, secret) => {
-    const escaped = JSON.stringify(secret).slice(1, -1);
-    return text
-      .split(secret).join('[REDACTED]')
-      .split(escaped).join('[REDACTED]');
-  }, value);
-}
-
-function redactCredentialValues(value, secrets) {
-  if (typeof value === 'string') return redactText(value, secrets);
-  if (Array.isArray(value)) return value.map((entry) => redactCredentialValues(entry, secrets));
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value)
-      .map(([key, entry]) => [
-        redactText(key, secrets),
-        redactCredentialValues(entry, secrets),
-      ]));
-  }
-  return value;
-}
-
-async function writeArtifacts(input, model, evaluation, secrets) {
-  const reportPath = path.join(input.outputDir, 'provider-evidence.json');
-  const tracePath = path.join(input.outputDir, 'codex-events.jsonl');
-  const outputPath = path.join(input.outputDir, 'model-output.txt');
-  const safeModel = redactCredentialValues(model, secrets);
-  const safeEvaluation = redactCredentialValues(evaluation, secrets);
-  await Promise.all([
-    writeFile(reportPath, `${JSON.stringify({
-      caseId: input.caseId,
-      configuration: input.configuration,
-      skillMode: input.skillMode,
-      model: {
-        exitCode: safeModel.code,
-        signal: safeModel.signal,
-        stderr: safeModel.stderr,
-      },
-      evaluation: safeEvaluation,
-    }, null, 2)}\n`, 'utf8'),
-    writeFile(tracePath, redactText(model.stdout, secrets), 'utf8'),
-    writeFile(outputPath, `${redactText(model.final_message, secrets)}\n`, 'utf8'),
-  ]);
-  return [
-    { path: path.basename(reportPath), role: 'report' },
-    { path: path.basename(tracePath), role: 'trace' },
-    { path: path.basename(outputPath), role: 'output' },
-  ];
-}
-
-function validateCase(evalCase, caseId) {
-  const requiresAttachment = ATTACHMENT_CASES.has(caseId);
-  if (
-    evalCase?.id !== caseId
-    || typeof evalCase.prompt !== 'string'
-    || typeof evalCase.expected_output !== 'string'
-    || (requiresAttachment && (!Array.isArray(evalCase.files) || evalCase.files.length !== 1))
-  ) throw new Error(`Reconcile provider received invalid case ${caseId}.`);
-}
-
-export async function runEvalProvider(input) {
-  validateCase(input.case, input.caseId);
-  const secrets = await credentialValues(input);
-  const workspace = await prepareWorkspace(input.case, input.workspacePath);
-  try {
-    const before = await snapshot(workspace.repo);
-    const model = await runCodex(workspace.repo, input.case.prompt, {
-      allowGitWrites: true,
-      evalRoot: workspace.root,
-    });
-    const evaluation = await evaluateCase(input.case, workspace.repo, before, model);
-    return redactCredentialValues({
-      schemaVersion: 1,
-      provider: { id: providerId, version: providerVersion },
-      usage: usageFromEvents(model.stdout),
-      grading: {
-        grader: { id: 'git-reconcile-mechanical', version: '1' },
-        result: {
-          caseId: input.caseId,
-          configuration: input.configuration,
-          passed: evaluation.passed,
-          complete: model.code === 0,
-          checks: evaluation.checks,
-        },
-      },
-      artifacts: await writeArtifacts(input, model, evaluation, secrets),
-    }, secrets);
-  } finally {
-    await rm(workspace.root, { recursive: true, force: true });
-  }
-}
-
-await runCustomProcessMain(import.meta.url, runEvalProvider);

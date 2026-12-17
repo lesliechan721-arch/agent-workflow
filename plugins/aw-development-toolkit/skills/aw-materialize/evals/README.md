@@ -1,6 +1,6 @@
 # aw-materialize Eval
 
-本目录使用 `aw.eval-suite.v1` 格式，被测对象为模型可自动调用的 `aw-materialize`。当前共 34 个 case，模型状态为 **NOT_RUN**；正式运行前须经 `aw-skill-eval cases validate`、干净隔离上下文独立 Oracle 审核与执行授权。
+本目录使用 `aw.eval-suite.v1` 格式，被测对象为模型可自动调用的 `aw-materialize`。当前共 34 个 case，模型状态为 **NOT_RUN**；运行前须经 `aw-skill-eval cases validate` 与 `--dry-run` 预演估算并获明确执行授权（准备据此修改生产 Skill 且需排除作者偏误时，另由干净隔离上下文独立复核）。
 
 | Suite | 用例 | 数量 |
 | --- | --- | ---: |

@@ -1,28 +1,92 @@
 import path from 'node:path';
-import { ensure, publish, save, segment } from '../common.js';
-import { getDriver } from '../drivers/index.js';
-import { regrade, type Grade, type GradeOptions } from '../grader/index.js';
+import { ensure, EvalError, publish, save, segment } from '../common.js';
+import { authIsolation } from '../drivers/auth.js';
+import { getDriver, driverVersion } from '../drivers/index.js';
+import { regrade, selectJudge, type Grade, type GradeOptions } from '../grader/index.js';
 import { materialize } from '../materialize/index.js';
-import { loadPlan, selectedCases } from '../plan/index.js';
-import { loadSuites } from '../suite/index.js';
+import { loadPlan, selectedCases, type Plan, type PlanOptions } from '../plan/index.js';
+import { loadSuites, type ResolvedCase, type ResolvedSuite } from '../suite/index.js';
 import { freezeCases } from './files.js';
-import { sandbox } from './environment.js';
 import { checkIsolation, runTrial, type TrialRef } from './trial.js';
-import type { IsolationLevel } from '../types.js';
+import type { IsolationLevel, JudgeRubricCheck } from '../types.js';
 
-export async function runPlan(
-  file: string,
-  out: string,
-  options: Omit<GradeOptions, 'suite'> & { strictIsolation?: boolean } = {},
-): Promise<Grade> {
-  const root = path.resolve(out);
-  const plan = await loadPlan(file);
+async function inspectTargets(
+  plan: Plan,
+  suites: ResolvedSuite[],
+  cases: ResolvedCase[],
+  cells: Plan['cells'],
+) {
+  const targets = [];
+  const strictCases = new Set<ResolvedCase>();
+  for (const target of plan.targets) {
+    const variants = new Set(cells.filter((cell) => cell.target === target.id).map((cell) => cell.variant));
+    if (!variants.size) continue;
+    const selected = new Set(
+      cases.filter((c) => !c.applicableVariants || c.applicableVariants.some((v) => variants.has(v))),
+    );
+    const skills = suites.flatMap((s) =>
+      s.suite.targetSkill && s.cases.some((c) => selected.has(c)) ? [s.suite.targetSkill] : [],
+    );
+    for (const c of selected)
+      for (const check of c.checks)
+        if (check.kind === 'trigger-loaded') {
+          if (check.skill) skills.push(check.skill);
+          skills.push(...(check.expectedLoadedSkills ?? []));
+        }
+    for (const { id, subject } of plan.variants) {
+      if (!variants.has(id)) continue;
+      if (subject.kind !== 'none' && subject.targetSkill) skills.push(subject.targetSkill);
+      if (subject.kind === 'aw-plugins') skills.push(...(subject.ablateSkills ?? []));
+      if (subject.kind === 'skill-dirs') skills.push(...subject.dirs.map((d) => path.basename(d)));
+    }
+    const isolation = await getDriver(target.agent.driver).inspectHostIsolation({
+      env: process.env,
+      targetSkills: skills,
+      ...target.agent,
+    });
+    const strictRequested = target.isolation === 'strict';
+    if (strictRequested) for (const c of selected) strictCases.add(c);
+    const blocked =
+      isolation.level === 'host-shared' && (strictRequested || isolation.conflictingSkills.length > 0);
+    const { level, detectedUserSkills, conflictingSkills } = isolation;
+    targets.push({
+      id: target.id,
+      agent: target.agent,
+      materializationPlatform: target.materializationPlatform,
+      isolation: { level, detectedUserSkills, conflictingSkills, strictRequested, blocked },
+    });
+  }
+  return { targets, strictCases };
+}
+
+export type RunOptions = Omit<GradeOptions, 'suite'> & PlanOptions & { strictIsolation?: boolean };
+
+export async function prepareRun(file: string, options: RunOptions) {
+  const plan = await loadPlan(file, { ...options, judgeOverride: options.judgeOverride ?? options.judge });
   if (options.gradeId) segment(options.gradeId);
+  if (options.strictIsolation) for (const target of plan.targets) target.isolation = 'strict';
   const suites = await loadSuites(plan.suite, plan.timeoutMs);
   const cases = selectedCases(suites, plan.filter);
   const cells = plan.cells.filter((cell) =>
     cases.some((c) => !c.applicableVariants || c.applicableVariants.includes(cell.variant)),
   );
+  const { targets, strictCases } = await inspectTargets(plan, suites, cases, cells);
+  const blockedJudges = new Set<JudgeRubricCheck>();
+  for (const c of strictCases) {
+    for (const check of c.checks) {
+      if (check.kind !== 'judge-rubric') continue;
+      const { agent } = selectJudge(check, plan, plan.grader?.judgeOverride);
+      if (!agent) continue;
+      const isolation = await authIsolation(agent.driver, process.env, agent);
+      if (isolation.level === 'host-shared') blockedJudges.add(check);
+    }
+  }
+  return { plan, suites, cases, cells, targets, blockedJudges };
+}
+
+export async function runPlan(file: string, out: string, options: RunOptions = {}): Promise<Grade> {
+  const root = path.resolve(out);
+  const { plan, suites, cases, cells, targets, blockedJudges } = await prepareRun(file, options);
   ensure(cells.length, 'empty matrix');
   const selected = new Set(
     cases.filter((c) =>
@@ -31,38 +95,18 @@ export async function runPlan(
   );
   const jobs: TrialRef[] = [];
   const inspected = new Map<string, { level: IsolationLevel; version: string | null }>();
-  for (const target of plan.targets) {
-    if (!cells.some((cell) => cell.target === target.id)) continue;
-    if (options.strictIsolation) target.isolation = 'strict';
-    const driver = getDriver(target.agent.driver);
-    const skills = suites.flatMap((s) => (s.suite.targetSkill ? [s.suite.targetSkill] : []));
-    for (const c of cases)
-      for (const check of c.checks)
-        if (check.kind === 'trigger-loaded') {
-          if (check.skill) skills.push(check.skill);
-          skills.push(...(check.expectedLoadedSkills ?? []));
-        }
-    for (const { id, subject } of plan.variants) {
-      if (!cells.some((cell) => cell.variant === id && cell.target === target.id)) continue;
-      if (subject.kind !== 'none' && subject.targetSkill) skills.push(subject.targetSkill);
-      if (subject.kind === 'aw-plugins') skills.push(...(subject.ablateSkills ?? []));
-      if (subject.kind === 'skill-dirs') skills.push(...subject.dirs.map((d) => path.basename(d)));
-    }
-    const isolation = await driver.inspectHostIsolation({
-      env: process.env,
-      targetSkills: skills,
-      acpPreset: target.agent.acpPreset,
-    });
-    checkIsolation(isolation.level, target.isolation === 'strict', isolation.conflictingSkills);
-    const temp = await sandbox(root);
-    try {
-      const info = target.agent.acpCommand
-        ? null
-        : await driver.inspect({ cwd: temp.cwd, env: temp.env, acpPreset: target.agent.acpPreset });
-      inspected.set(target.id, { level: isolation.level, version: info?.version ?? null });
-    } finally {
-      await temp.dispose();
-    }
+  for (const target of targets) {
+    const { level, strictRequested, conflictingSkills } = target.isolation;
+    checkIsolation(level, strictRequested, conflictingSkills);
+  }
+  if (blockedJudges.size)
+    throw new EvalError(
+      'hostIsolationConflict',
+      'Strict isolation requires a judge with independent authentication.',
+    );
+  for (const target of targets) {
+    const version = await driverVersion(target.agent, root, process.env);
+    inspected.set(target.id, { level: target.isolation.level, version });
   }
   await publish(root, async (stage) => {
     const subjects = await materialize(stage, root, { ...plan, cells }, options.signal);
@@ -73,6 +117,7 @@ export async function runPlan(
       const actual = await getDriver(target.agent.driver).inspectHostIsolation({
         env: process.env,
         targetSkills: names,
+        ...target.agent,
       });
       checkIsolation(actual.level, target.isolation === 'strict', actual.conflictingSkills);
     }
@@ -116,5 +161,5 @@ export async function runPlan(
   );
   for (const r of results) if (r.status === 'rejected') throw r.reason;
   options.signal?.throwIfAborted();
-  return regrade(root, { ...options, gradeId: options.gradeId ?? 'v1' });
+  return regrade(root, { ...options, judge: plan.grader?.judgeOverride, gradeId: options.gradeId ?? 'v1' });
 }

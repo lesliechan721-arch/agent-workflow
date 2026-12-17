@@ -16,7 +16,7 @@ function runtimeSkill(platform, name) {
   return path.join(runtimeSkillsRoot(platform), name);
 }
 
-test('publishes one zero-dependency manual Skill for aw.skill-eval.v4 with valid metadata and clean bundle closure', () => {
+test('publishes one zero-dependency auto-invocable Skill for aw.skill-eval.v4 with valid metadata and clean bundle closure', () => {
   const manifest = JSON.parse(readFileSync(path.join(root, '.agents-plugin', 'plugin.json'), 'utf8'));
   assert.equal(manifest.name, 'aw-skill-eval-runner');
   assert.deepEqual(manifest.dependencies ?? [], []);
@@ -28,18 +28,20 @@ test('publishes one zero-dependency manual Skill for aw.skill-eval.v4 with valid
     'README.md',
     'SKILL.md',
     'agents/openai.yaml',
-    'references/audit-and-triage.md',
     'references/execution-and-safety.md',
     'references/suite-and-plan.md',
+    'references/triage.md',
   ];
 
   for (const platform of ['codex', 'claude']) {
     assert.deepEqual(readdirSync(runtimeSkillsRoot(platform)).sort(), ['aw-skill-eval']);
     const skillRoot = runtimeSkill(platform, 'aw-skill-eval');
-    const frontmatter = readFileSync(path.join(skillRoot, 'SKILL.md'), 'utf8')
+    const skillContent = readFileSync(path.join(skillRoot, 'SKILL.md'), 'utf8');
+    const frontmatter = skillContent
       .split(/^---\s*$/mu)[1].split(/\r?\n/u).map((line) => line.trim());
-    assert.equal(frontmatter.includes('user-invocable: true'), true, `${platform}/aw-skill-eval`);
-    assert.equal(frontmatter.includes('disable-model-invocation: true'), true, `${platform}/aw-skill-eval`);
+    assert.equal(frontmatter.includes('user-invocable: true'), false, `${platform}/aw-skill-eval`);
+    assert.equal(frontmatter.includes('disable-model-invocation: true'), false, `${platform}/aw-skill-eval`);
+    assert.match(skillContent, /@lesliechan721\/agent-skill-eval\s+>=\s*0\.1\.0/u, `${platform}/aw-skill-eval compatibility`);
 
     // Must not bundle executable validator/runner scripts or abolished v1/v3 audit templates
     assert.equal(existsSync(path.join(skillRoot, 'scripts')), false, `${platform}/aw-skill-eval/scripts`);
@@ -49,9 +51,19 @@ test('publishes one zero-dependency manual Skill for aw.skill-eval.v4 with valid
       false,
       `${platform}/aw-skill-eval/references/aw-eval-profile.md`,
     );
+    assert.equal(
+      existsSync(path.join(skillRoot, 'references', 'audit-and-triage.md')),
+      false,
+      `${platform}/aw-skill-eval/references/audit-and-triage.md`,
+    );
 
     for (const relative of expectedFiles) {
-      assert.equal(statSync(path.join(skillRoot, relative)).isFile(), true, `${platform}/aw-skill-eval/${relative}`);
+      const targetPath = path.join(skillRoot, relative);
+      assert.equal(statSync(targetPath).isFile(), true, `${platform}/aw-skill-eval/${relative}`);
+      if (relative.endsWith('.md')) {
+        const text = readFileSync(targetPath, 'utf8');
+        assert.equal(text.includes('acp-deny-all-verified'), false, `${platform}/aw-skill-eval/${relative}`);
+      }
     }
   }
 
@@ -60,11 +72,11 @@ test('publishes one zero-dependency manual Skill for aw.skill-eval.v4 with valid
     .split(/\r?\n/u)
     .map((line) => line.trim())
     .filter((line) => line.startsWith('allow_implicit_invocation:'));
-  assert.deepEqual(policyLines, ['allow_implicit_invocation: false']);
+  assert.deepEqual(policyLines, ['allow_implicit_invocation: true']);
 
   const args = [
     'dev', 'skill', 'validate', windows ? '"%AW_TEST_SKILL_ROOT%"' : skillRoot,
-    '--frontmatter-profile', 'claude-current',
+    '--frontmatter-profile', 'portable-agent-skills',
     '--codex-metadata', 'required',
     '--json',
   ];

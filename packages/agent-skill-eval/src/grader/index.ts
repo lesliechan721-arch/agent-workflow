@@ -2,7 +2,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { digest, ensure, EvalError, json, noLinks, publish, safePath, save, segment } from '../common.js';
 import { selectedCases, type Plan } from '../plan/index.js';
-import type { EvalAgentRef } from '../types.js';
+import type { EvalAgentRef, JudgeRubricCheck } from '../types.js';
 import { loadSuites, type ResolvedCase, type ResolvedSuite } from '../suite/index.js';
 import type { TrialRef } from '../runner/trial.js';
 import { freezeExpected, restore } from '../runner/files.js';
@@ -36,14 +36,14 @@ export interface Grade {
   cases: { caseKey: string; title: string; prompt: string; split?: string; tags?: string[] }[];
 }
 
-async function gradeTrial(
-  root: string,
-  expected: string,
-  c: ResolvedCase,
-  ref: TrialRef,
-  plan: Plan,
-  opts: GradeOptions,
-): Promise<GradedTrial> {
+export function selectJudge(check: JudgeRubricCheck, plan: Plan, override?: EvalAgentRef) {
+  if (override) return { source: 'cli', agent: override } as const;
+  if (check.judge) return { source: 'check', agent: check.judge } as const;
+  if (plan.grader?.defaultJudge) return { source: 'plan', agent: plan.grader.defaultJudge } as const;
+  return { source: 'missing', agent: undefined } as const;
+}
+
+export async function readTrialMeta(root: string, c: ResolvedCase, ref: TrialRef) {
   const { caseKey, cellId, attempt, trialPath } = ref;
   const trial = await safePath(root, trialPath);
   const meta = await json<TrialMeta>(await safePath(trial, 'trial-meta.json'));
@@ -55,6 +55,19 @@ async function gradeTrial(
       meta.subjectMaterializationDigest === ref.subject.materializationDigest,
     'trial identity',
   );
+  return { trial, meta };
+}
+
+async function gradeTrial(
+  root: string,
+  expected: string,
+  c: ResolvedCase,
+  ref: TrialRef,
+  plan: Plan,
+  opts: GradeOptions,
+): Promise<GradedTrial> {
+  const { caseKey, cellId, attempt, trialPath } = ref;
+  const { trial, meta } = await readTrialMeta(root, c, ref);
   const checks: CheckResult[] = [];
   const base = { caseKey, cellId, attempt, trialPath, meta, checks, gradingDigest: c.gradingDigest };
   if (meta.status !== 'completed')
@@ -90,7 +103,8 @@ async function gradeTrial(
               code: 'liveCheckModifiedCannotReplay',
             };
           }
-        } else if (x.kind === 'trigger-loaded' || x.kind === 'tool-trace') result = eventCheck(x, events, meta);
+        } else if (x.kind === 'trigger-loaded' || x.kind === 'tool-trace')
+          result = eventCheck(x, events, meta);
         else result = await fileCheck(x, box.cwd, path.join(expected, 'expected-files', c.caseDir), changes);
       } catch {
         result = { status: 'error', code: 'mechanicalCheckFailed' };
@@ -104,7 +118,7 @@ async function gradeTrial(
       if (x.kind === 'judge-rubric') {
         const outcome: Outcome = skip
           ? { status: 'skipped-short-circuit' }
-          : await judge(x, opts.judge ?? x.judge ?? plan.grader?.defaultJudge, {
+          : await judge(x, selectJudge(x, plan, opts.judge).agent, {
               root,
               trial,
               work: box.cwd,
@@ -122,7 +136,7 @@ async function gradeTrial(
   }
 }
 
-export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<Grade> {
+export async function alignRegrade(runDir: string, opts: GradeOptions) {
   const root = path.resolve(runDir);
   await noLinks(root);
   const gradeId = segment(opts.gradeId ?? 'grade-' + Date.now());
@@ -141,7 +155,23 @@ export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<
       .filter((c) => old.has(c.caseKey) && old.get(c.caseKey)!.caseExecutionDigest !== c.caseExecutionDigest)
       .map((c) => c.caseKey),
   );
-  if (modified.size && !opts.allowPartial) throw new EvalError('caseExecutionModified', [...modified].join(', '));
+  const aligned = cases.map((c) => {
+    const applicable = plan.cells.filter(
+      (cell) => !c.applicableVariants || c.applicableVariants.includes(cell.variant),
+    );
+    const refs = index.filter(
+      (ref) => ref.caseKey === c.caseKey && applicable.some((cell) => cell.id === ref.cellId),
+    );
+    const missing = !old.has(c.caseKey) && !refs.length;
+    return { c, applicable, refs, missing };
+  });
+  return { root, gradeId, plan, suites, cases, modified, aligned };
+}
+
+export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<Grade> {
+  const { root, gradeId, plan, suites, cases, modified, aligned } = await alignRegrade(runDir, opts);
+  if (modified.size && !opts.allowPartial)
+    throw new EvalError('caseExecutionModified', [...modified].join(', '));
   const rows: GradedTrial[] = [];
   let grade: Grade;
   await publish(path.join(root, 'grades', gradeId), async (stage) => {
@@ -150,12 +180,8 @@ export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<
       for (const [i, s] of suites.entries())
         for (const c of s.cases) await freezeExpected(stage, path.dirname(opts.suite[i]), c);
     }
-    for (const c of cases) {
-      const refs = index.filter((ref) => ref.caseKey === c.caseKey);
-      const applicable = plan.cells.filter(
-        (cell) => !c.applicableVariants || c.applicableVariants.includes(cell.variant),
-      );
-      if (!refs.length && !old.has(c.caseKey)) {
+    for (const { c, refs, applicable, missing } of aligned) {
+      if (missing) {
         for (const cell of applicable)
           rows.push({
             caseKey: c.caseKey,
@@ -168,7 +194,6 @@ export async function regrade(runDir: string, opts: GradeOptions = {}): Promise<
           });
       }
       for (const ref of refs) {
-        if (!applicable.some((cell) => cell.id === ref.cellId)) continue;
         if (modified.has(c.caseKey)) {
           rows.push({
             caseKey: c.caseKey,

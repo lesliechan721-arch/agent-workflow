@@ -1,3 +1,4 @@
+import { resolveAcpPreset } from '../validate.js';
 import { ensure, EvalError } from '../common.js';
 import type { EvalDriverEvent, EvalSession, EvalSessionRequest } from '../types.js';
 import { connect } from './process.js';
@@ -5,9 +6,14 @@ import { pendingSkills, usage } from './events.js';
 
 // A session has exactly one outstanding client request. Server requests
 // (permissions in particular) may interleave with its notifications.
-export async function acpSession(request: EvalSessionRequest): Promise<EvalSession> {
+export async function acpSession(
+  request: EvalSessionRequest,
+  onOpened?: (data: unknown) => void,
+): Promise<EvalSession> {
+  const custom = resolveAcpPreset(request) === 'custom';
+  ensure(!custom || request.acpCommand?.length, 'custom ACP command');
   const channel = await connect(
-    [...(request.acpCommand ?? ['agy', 'acp']), ...(request.extraArgs ?? [])],
+    [...(custom ? request.acpCommand! : ['agy', 'acp']), ...(request.extraArgs ?? [])],
     request,
   );
   let serial = 0;
@@ -53,6 +59,7 @@ export async function acpSession(request: EvalSessionRequest): Promise<EvalSessi
     const opened = await rpc('session/new', { cwd: request.cwd, mcpServers: [] });
     const sessionId = opened.sessionId;
     ensure(typeof sessionId === 'string' && sessionId, 'ACP sessionId');
+    onOpened?.(opened);
     let model = opened.models?.currentModelId ?? null;
     for (const [category, value] of [
       ['model', request.model],
@@ -76,7 +83,7 @@ export async function acpSession(request: EvalSessionRequest): Promise<EvalSessi
     return {
       sessionId,
       runtimeCapabilities: {
-        actualIsolation: 'strict',
+        actualIsolation: custom ? 'host-shared' : 'strict',
         actualJudgeSafety: 'advisory',
         readonlyFsEnforced: 'none',
         toolTrace: 'complete',
@@ -171,7 +178,8 @@ export async function acpSession(request: EvalSessionRequest): Promise<EvalSessi
     };
   } catch (error) {
     const closed = await channel.close();
-    if (!closed.cleanupConfirmed) throw new EvalError('processCleanupUnconfirmed', closed.diagnostics.join(' '));
+    if (!closed.cleanupConfirmed)
+      throw new EvalError('processCleanupUnconfirmed', closed.diagnostics.join(' '));
     throw error;
   }
 }

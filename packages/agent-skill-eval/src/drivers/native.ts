@@ -4,6 +4,7 @@ import path from 'node:path';
 import { ensure, EvalError, save, json } from '../common.js';
 import type { EvalDriverEvent, EvalSession, EvalSessionRequest } from '../types.js';
 import { sumUsage } from '../metrics/index.js';
+import { validateModelOptions } from '../validate.js';
 import { connect, type Channel, type Closure } from './process.js';
 import { pendingSkills, usage } from './events.js';
 
@@ -16,6 +17,7 @@ export function judgeSchema() {
 
 type Native = 'codex' | 'claude' | 'pi';
 export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<EvalSession> {
+  validateModelOptions(r);
   const judge = r.toolPolicy === 'zero-tool';
   const root = r.isolation?.ephemeralAuthDir;
   ensure(root && r.isolation && r.env.HOME === r.isolation.trialHomeDir, 'isolated home');
@@ -130,7 +132,6 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
   // Start the fixed judge command with a private schema before the caller can
   // provide evidence. Nothing is written to stdin until admission succeeds.
   if (judge) {
-    ensure(!r.model?.startsWith('-') && !r.effort?.startsWith('-'), 'judge model options');
     initialized = await connect([id, ...(await args(await judgeSchema()))], r);
   }
   return {

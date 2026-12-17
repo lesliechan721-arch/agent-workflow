@@ -5,18 +5,12 @@ import {
   mkdir,
   mkdtemp,
   readFile,
-  realpath,
   rm,
   writeFile,
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-
-import { runCustomProcessMain } from './custom-process-protocol.mjs';
-
-const providerId = 'git-commit-provider';
-const providerVersion = 'semantic-v2';
 
 function execFile(command, args, options = {}) {
   return new Promise((resolve, reject) => {
@@ -137,29 +131,6 @@ async function git(root, args, { allowFailure = false } = {}) {
   return result;
 }
 
-async function gitMetadataWritableArgs(repo, fixtureRoot) {
-  const [root, absoluteGitDir, commonDir] = await Promise.all([
-    realpath(fixtureRoot),
-    git(repo, ['rev-parse', '--absolute-git-dir']),
-    git(repo, ['rev-parse', '--git-common-dir']),
-  ]);
-  const roots = [];
-  for (const candidate of [
-    absoluteGitDir.stdout.trim(),
-    path.isAbsolute(commonDir.stdout.trim())
-      ? commonDir.stdout.trim()
-      : path.resolve(repo, commonDir.stdout.trim()),
-  ]) {
-    const resolved = await realpath(candidate);
-    const relative = path.relative(root, resolved);
-    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-      throw new Error(`Git metadata path escapes the eval fixture: ${resolved}`);
-    }
-    if (!roots.includes(resolved)) roots.push(resolved);
-  }
-  return roots.flatMap((rootPath) => ['--add-dir', rootPath]);
-}
-
 export async function snapshot(root) {
   const [head, refs, index, status, diff, cachedDiff] = await Promise.all([
     git(root, ['rev-parse', 'HEAD']),
@@ -177,21 +148,6 @@ export async function snapshot(root) {
     diff: diff.stdout,
     cached_diff: cachedDiff.stdout,
   };
-}
-
-function finalMessage(stdout) {
-  let message = '';
-  for (const line of stdout.split('\n')) {
-    try {
-      const event = JSON.parse(line);
-      if (event.type === 'item.completed' && event.item?.type === 'agent_message') {
-        message = event.item.text ?? event.item.content ?? message;
-      }
-    } catch {
-      // Ignore non-event diagnostics in Codex JSONL output.
-    }
-  }
-  return typeof message === 'string' ? message : JSON.stringify(message);
 }
 
 function altersUnrelatedIndex(invocation) {
@@ -367,40 +323,6 @@ export async function prepareWorkspace(evalCase, workspacePath) {
     await rm(root, { recursive: true, force: true });
     throw error;
   }
-}
-
-async function runCodex(workspace, prompt, { judge = false } = {}) {
-  const metadataArgs = judge ? [] : await gitMetadataWritableArgs(workspace.repo, workspace.root);
-  const args = [
-    'exec', '--json', '--skip-git-repo-check', '--color', 'never',
-    '--sandbox', judge ? 'read-only' : 'workspace-write', ...metadataArgs,
-    '--cd', workspace.repo,
-    ...(process.env.AW_SKILL_EVAL_CODEX_MODEL ? ['--model', process.env.AW_SKILL_EVAL_CODEX_MODEL] : []),
-    '--config', 'approval_policy="never"',
-    '--config', `skills.include_instructions=${!judge}`, prompt,
-  ];
-  const child = spawn(process.env.AW_SKILL_EVAL_CODEX_BIN ?? 'codex', args, {
-    cwd: workspace.repo,
-    env: isolatedGitEnv(),
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let stdout = '';
-  let stderr = '';
-  child.stdout.setEncoding('utf8');
-  child.stderr.setEncoding('utf8');
-  child.stdout.on('data', (chunk) => { stdout += chunk; });
-  child.stderr.on('data', (chunk) => { stderr += chunk; });
-  const result = await new Promise((resolve, reject) => {
-    child.once('error', reject);
-    child.once('close', (code, signal) => resolve({ code, signal }));
-  });
-  return {
-    ...result,
-    timedOut: false,
-    stdout,
-    stderr,
-    final_message: finalMessage(stdout),
-  };
 }
 
 async function headCommitInfo(repo, beforeHead) {
@@ -605,168 +527,3 @@ export function semanticAssertionChecks(evalCase, run) {
     }));
   }
 }
-
-async function runSemanticGrader(input, workspace, evaluation, model, secrets) {
-  if (!input.case.assertions.some((assertion) => assertion.grader === 'model')) return null;
-  const repo = path.join(workspace.root, 'semantic-grader');
-  await mkdir(repo);
-  const prompt = semanticGraderPrompt(input.case, evaluation, model.final_message);
-  return runCodex({ root: workspace.root, repo }, redactText(prompt, secrets), { judge: true });
-}
-
-function usageFromEvents(stdout) {
-  let usage = null;
-  for (const line of stdout.split('\n')) {
-    try {
-      const event = JSON.parse(line);
-      if (event?.usage && typeof event.usage === 'object' && !Array.isArray(event.usage)) {
-        usage = event.usage;
-      }
-    } catch {
-      // Codex JSONL can contain non-event diagnostics.
-    }
-  }
-  return usage;
-}
-
-async function credentialValues() {
-  const names = [
-    'ALL_PROXY',
-    'AW_SKILL_EVAL_CODEX_BIN',
-    'AW_SKILL_EVAL_CODEX_MODEL',
-    'CODEX_HOME',
-    'HOME',
-    'HTTPS_PROXY',
-    'HTTP_PROXY',
-    'NODE_EXTRA_CA_CERTS',
-    'NO_PROXY',
-    'OPENAI_API_KEY',
-    'SSL_CERT_DIR',
-    'SSL_CERT_FILE',
-  ];
-  return [...new Set(names.flatMap((name) => {
-    const value = process.env[name];
-    return value ? [value] : [];
-  }))].sort((left, right) => right.length - left.length);
-}
-
-function redactText(value, secrets) {
-  return secrets.reduce((text, secret) => {
-    const escaped = JSON.stringify(secret).slice(1, -1);
-    return text
-      .split(secret).join('[REDACTED]')
-      .split(escaped).join('[REDACTED]');
-  }, value);
-}
-
-function redactCredentialValues(value, secrets) {
-  if (typeof value === 'string') return redactText(value, secrets);
-  if (Array.isArray(value)) return value.map((entry) => redactCredentialValues(entry, secrets));
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value)
-      .map(([key, entry]) => [
-        redactText(key, secrets),
-        redactCredentialValues(entry, secrets),
-      ]));
-  }
-  return value;
-}
-
-async function writeArtifacts(input, model, evaluation, secrets, judge) {
-  const reportPath = path.join(input.outputDir, 'provider-evidence.json');
-  const tracePath = path.join(input.outputDir, 'codex-events.jsonl');
-  const outputPath = path.join(input.outputDir, 'model-output.txt');
-  const safeModel = redactCredentialValues(model, secrets);
-  const safeEvaluation = redactCredentialValues(evaluation, secrets);
-  await Promise.all([
-    writeFile(reportPath, `${JSON.stringify({
-      caseId: input.caseId,
-      configuration: input.configuration,
-      skillMode: input.skillMode,
-      model: {
-        exitCode: safeModel.code,
-        signal: safeModel.signal,
-        stderr: safeModel.stderr,
-      },
-      semanticGrader: judge ? redactCredentialValues({
-        exitCode: judge.code,
-        stderr: judge.stderr,
-        finalMessage: judge.final_message,
-      }, secrets) : null,
-      evaluation: safeEvaluation,
-    }, null, 2)}\n`, 'utf8'),
-    writeFile(tracePath, redactText(model.stdout, secrets), 'utf8'),
-    writeFile(outputPath, `${redactText(model.final_message, secrets)}\n`, 'utf8'),
-  ]);
-  if (judge) {
-    await writeFile(path.join(input.outputDir, 'semantic-grader-events.jsonl'),
-      redactText(judge.stdout, secrets), 'utf8');
-  }
-  return [
-    { path: path.basename(reportPath), role: 'report' },
-    { path: path.basename(tracePath), role: 'trace' },
-    { path: path.basename(outputPath), role: 'output' },
-    ...(judge ? [{ path: 'semantic-grader-events.jsonl', role: 'trace' }] : []),
-  ];
-}
-
-function validateCase(evalCase, caseId) {
-  if (evalCase?.id !== caseId || typeof evalCase.prompt !== 'string') {
-    throw new Error(`Commit provider received invalid case ${caseId}.`);
-  }
-  if (!Array.isArray(evalCase.assertions) || evalCase.assertions.length === 0) {
-    throw new Error(`Commit eval case ${caseId} requires assertions.`);
-  }
-  const checks = evalCase.assertions.map((assertion) => assertion?.grader_check);
-  if (checks.some((check) => typeof check !== 'string' || check.length === 0)) {
-    throw new Error(`Commit eval case ${caseId} has an assertion without grader_check.`);
-  }
-  if (new Set(checks).size !== checks.length) {
-    throw new Error(`Commit eval case ${caseId} has duplicate grader_check values.`);
-  }
-  if (evalCase.assertions.some((assertion) => !['script', 'model'].includes(assertion.grader))) {
-    throw new Error(`Commit eval case ${caseId} has an unsupported grader.`);
-  }
-}
-
-export async function runEvalProvider(input) {
-  validateCase(input.case, input.caseId);
-  const secrets = await credentialValues(input);
-  const workspace = await prepareWorkspace(input.case, input.workspacePath);
-  try {
-    const before = await snapshot(workspace.repo);
-    const model = await runCodex(workspace, commitTaskPrompt(input));
-    const evaluation = await evaluateCase(input.case, workspace, before, model);
-    const judge = await runSemanticGrader(input, workspace, evaluation, model, secrets);
-    if (judge) evaluation.checks.push(...semanticAssertionChecks(input.case, judge));
-    evaluation.passed = evaluation.checks.every((check) => check.passed);
-    const usages = [model, judge].filter(Boolean).map((run) => usageFromEvents(run.stdout));
-    const usage = usages.every((entry) => entry
-      && Number.isSafeInteger(entry.input_tokens) && Number.isSafeInteger(entry.output_tokens))
-      ? usages.reduce((total, entry) => ({
-        input_tokens: total.input_tokens + entry.input_tokens,
-        output_tokens: total.output_tokens + entry.output_tokens,
-      }), { input_tokens: 0, output_tokens: 0 })
-      : null;
-    return redactCredentialValues({
-      schemaVersion: 1,
-      provider: { id: providerId, version: providerVersion },
-      usage,
-      grading: {
-        grader: { id: 'git-commit-mechanical-and-semantic', version: '2' },
-        result: {
-          caseId: input.caseId,
-          configuration: input.configuration,
-          passed: evaluation.passed,
-          complete: model.code === 0 && evaluation.checks.every((check) => check.verdict !== 'unknown'),
-          checks: evaluation.checks,
-        },
-      },
-      artifacts: await writeArtifacts(input, model, evaluation, secrets, judge),
-    }, secrets);
-  } finally {
-    await rm(workspace.root, { recursive: true, force: true });
-  }
-}
-
-await runCustomProcessMain(import.meta.url, runEvalProvider);

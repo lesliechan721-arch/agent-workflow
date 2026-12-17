@@ -1,0 +1,64 @@
+#!/usr/bin/env node
+import { createInterface } from 'node:readline';
+import { existsSync, appendFileSync } from 'node:fs';
+import path from 'node:path';
+
+const id = path.basename(process.argv[1]);
+if (process.argv[2] === '--version') {
+  console.log(id + ' 1.2.3');
+  process.exit(0);
+}
+const env = process.env;
+const trace = (method) => appendFileSync(process.argv[1] + '.log', JSON.stringify([env.HOME, method]) + '\n');
+const send = (data) => console.log(JSON.stringify(data));
+const agy = existsSync(path.join(env.HOME, '.gemini/antigravity-cli/antigravity-oauth-token'));
+if (
+  id === 'custom' &&
+  (agy || env.OPENAI_API_KEY || env.ANTHROPIC_API_KEY || !process.argv.includes('--stdio'))
+)
+  process.exit(2);
+if (id === 'agy' && !agy) process.exit(3);
+if (id === 'pi') {
+  trace(process.argv[2]);
+  if (!existsSync(path.join(env.PI_CODING_AGENT_DIR, 'auth.json')) || process.argv[2] !== '--list-models')
+    process.exit(4);
+  console.log('provider  model   context  max-out\nlocal     tiny    128k     16k');
+  process.exit(0);
+}
+if (id === 'codex' && (process.argv[2] !== 'app-server' || !env.OPENAI_API_KEY || env.ANTHROPIC_API_KEY))
+  process.exit(5);
+if (id === 'claude' && (!env.ANTHROPIC_API_KEY || env.OPENAI_API_KEY || !process.argv.includes('--print')))
+  process.exit(6);
+for await (const line of createInterface({ input: process.stdin })) {
+  const msg = JSON.parse(line);
+  trace(msg.method ?? msg.request?.subtype);
+  if (id === 'claude' && msg.type === 'control_request' && msg.request.subtype === 'initialize') {
+    send({
+      type: 'control_response',
+      response: { subtype: 'success', request_id: msg.request_id, response: { models: [{ value: 'opus' }] } },
+    });
+    continue;
+  }
+  if (msg.method === 'initialized') continue;
+  const result =
+    msg.method === 'initialize'
+      ? { protocolVersion: 1 }
+      : msg.method === 'model/list'
+        ? {
+            data: [
+              { id: 'small', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] },
+              { id: env.OPENAI_API_KEY },
+              { id: ' -flag-model' },
+              { id: 'white space' },
+              { id: 'unusable@-flag' },
+              { id: 'control\x01' },
+            ],
+          }
+        : msg.method === 'session/new'
+          ? {
+              sessionId: 'fake',
+              configOptions: [{ category: 'model', currentValue: 'v', options: [{ value: 'v' }] }],
+            }
+          : null;
+  send({ jsonrpc: '2.0', id: msg.id, result });
+}
