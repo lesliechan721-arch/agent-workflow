@@ -1,0 +1,265 @@
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+let root: string;
+let config: string;
+beforeEach(async () => {
+  root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'eval-presets-')));
+  config = path.join(root, 'settings', 'config.json');
+});
+afterEach(async () => fs.rm(root, { recursive: true, force: true }));
+
+function cli(args: string[], exit = 0, json = true) {
+  const result = spawnSync(
+    process.execPath,
+    [path.resolve('dist/bin.js'), ...args, ...(json ? ['--json'] : [])],
+    {
+      encoding: 'utf8',
+      cwd: root,
+      env: {
+        CLAUDE_CONFIG_DIR: path.join(root, '.claude'),
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+      },
+    },
+  );
+  expect(result.status, result.stdout + result.stderr).toBe(exit);
+  return json ? JSON.parse(result.stdout) : result.stdout.trimEnd();
+}
+
+const edit = (args: string[], exit = 0, json = true) =>
+  cli(['config', ...args, '--config', config], exit, json);
+const target = (id: string, tier: string) => [
+  'set-target',
+  id,
+  '--platform',
+  'codex',
+  '--agent',
+  'codex:m@high',
+  '--tier',
+  tier,
+  '--default',
+];
+
+it('round trips presets, preserves coexisting defaults and protects the named judge', async () => {
+  expect(edit([...target('one', 'strong'), '--tier', 'fast', '--label', 'One']).warnings).toEqual([]);
+  expect(edit(target('two', 'standard')).warnings).toEqual([]);
+  const warning = edit(target('three', 'fast')).warnings.join(' ');
+  expect(warning).toContain('one');
+  expect(warning).toContain('three');
+  expect(warning).not.toContain('two');
+  expect(edit(target('three', 'fast'), 0, false)).toMatch(/one.*three/);
+  edit(['set-judge', 'old judge', '--agent', 'pi:m', '--label', 'Old', '--default']);
+  const saved = edit(['show']).config;
+  expect(saved).toMatchObject({
+    targets: {
+      one: {
+        label: 'One',
+        agent: { driver: 'codex', model: 'm', effort: 'high' },
+        tiers: ['strong', 'fast'],
+        default: true,
+      },
+      two: { default: true },
+      three: { default: true },
+    },
+    defaultJudge: 'old judge',
+    judges: { 'old judge': { driver: 'pi', model: 'm', label: 'Old' } },
+  });
+  if (process.platform !== 'win32') expect((await fs.stat(config)).mode & 0o777).toBe(0o600);
+  expect(edit(['unset', 'judge', 'old judge'], 3).code).toBe('invalidConfig');
+  expect(edit(['show']).config).toEqual(saved);
+  edit(['set-default-judge', 'claude:other']);
+  expect(edit(['show']).config.defaultJudge).toEqual({ driver: 'claude', model: 'other' });
+  edit(['set-default-judge', 'old judge']);
+  expect(edit(['show']).config.defaultJudge).toBe('old judge');
+  for (const key of [['default-judge'], ['judge', 'old judge'], ['target', 'one']]) {
+    edit(['unset', ...key]);
+    expect(edit(['unset', ...key], 2).code).toBe('unknownPreset');
+  }
+  edit([...target('two', 'standard').slice(0, -1), '--no-default']);
+  expect(edit(['show']).config.targets.two.default).toBe(false);
+  expect(await fs.readdir(path.dirname(config))).toEqual(['config.json']);
+});
+
+it('rejects invalid edits and unsafe existing files without changing any bytes', async () => {
+  const args = target('one', 'strong');
+  expect(cli(['config', ...args], 2).code).toBe('invalidArguments');
+  for (const flags of [['--no-config'], ['--no-default']])
+    expect(edit([...args, ...flags], 2).code).toBe('invalidArguments');
+  for (const unsafe of [[...args, '--label', 'password=canary'], target('api_key', 'fast')]) {
+    const failure = edit(unsafe, 3);
+    expect(failure.code).toBe('sensitiveConfigRejected');
+    expect(failure.message).not.toMatch(/canary|api_key/);
+  }
+  expect(await fs.readdir(root)).toEqual([]);
+  await fs.mkdir(path.dirname(config));
+  for (const [data, code] of [
+    ['{', 'invalidConfig'],
+    ['{"schemaVersion":"future"}', 'invalidConfig'],
+    ['{"schemaVersion":"aw.eval-config.v1","token":"canary"}', 'sensitiveConfigRejected'],
+  ]) {
+    await fs.writeFile(config, data);
+    expect(edit(args, 3).code).toBe(code);
+    expect(await fs.readFile(config, 'utf8')).toBe(data);
+  }
+  const original = path.join(root, 'original.json');
+  await fs.rename(config, original);
+  await fs.writeFile(original, '{"schemaVersion":"aw.eval-config.v1"}');
+  await fs.symlink(original, config, 'file');
+  expect(edit(args, 3).code).toBe('invalidConfig');
+  expect((await fs.lstat(config)).isSymbolicLink()).toBe(true);
+  expect(await fs.readFile(original, 'utf8')).toBe('{"schemaVersion":"aw.eval-config.v1"}');
+  config = path.join(root, 'link', 'new.json');
+  await fs.symlink(root, path.dirname(config), 'junction');
+  expect(edit(args, 3).code).toBe('invalidConfig');
+  await expect(fs.stat(config)).rejects.toMatchObject({ code: 'ENOENT' });
+  config = root;
+  expect(edit(args, 3).code).toBe('invalidConfig');
+});
+
+it('checks real judge isolation before authorizing up to twenty offline calls', async () => {
+  const { parsePlan, loadSuites } = await import('@lesliechan721/agent-skill-eval');
+  const suite = path.join(root, 's.json');
+  const write = (file: string, data: unknown) => fs.writeFile(path.join(root, file), JSON.stringify(data));
+  const plan = parsePlan({
+    schemaVersion: 'aw.eval-plan.v1',
+    suite,
+    trials: 1,
+    variants: [{ id: 'base', subject: { kind: 'none' } }],
+    targets: [{ id: 't', materializationPlatform: 'generic', agent: { driver: 'pi' } }],
+    grader: { defaultJudge: { driver: 'codex', model: 'm' } },
+  });
+  await write('plan.snapshot.json', plan);
+  const update = async (n: number, shortCircuit: boolean) => {
+    const checks = Array.from({ length: n }, (_, i) => ({
+      id: 'j' + i,
+      kind: 'judge-rubric',
+      criterion: 'ok',
+      evidence: ['final-output'],
+    }));
+    await write('s.json', {
+      schemaVersion: 'aw.eval-suite.v1',
+      suite: { id: 's', defaults: { shortCircuitOnRequiredMechanicalFailure: shortCircuit } },
+      cases: [
+        { id: 'c', prompt: 'go', checks: [{ id: 'clean', kind: 'tool-trace', maxCalls: 0 }, ...checks] },
+      ],
+    });
+  };
+  await update(20, true);
+  const suites = await loadSuites([suite]);
+  await write('suites.snapshot.json', suites);
+  const { caseKey, caseExecutionDigest } = suites[0].cases[0];
+  const ref = {
+    caseKey,
+    cellId: plan.cells[0].id,
+    attempt: 1,
+    trialPath: 'trial',
+    subject: { materializationDigest: 'd' },
+  };
+  await write('trials.json', [ref]);
+  await fs.mkdir(path.join(root, 'trial'));
+  await write('trial/trial-meta.json', {
+    ...ref,
+    caseExecutionDigest,
+    subjectMaterializationDigest: 'd',
+    status: 'completed',
+  });
+  const argv = ['regrade', root, '--dry-run'];
+  const safe = cli(argv);
+  expect(safe).toMatchObject({
+    autoAuthorizeLimit: 20,
+    completedFrozenTrials: 1,
+    runDir: root,
+    estimatedCalls: { maxJudgeCalls: 20, hasShortCircuitableRubrics: true },
+    canAutoAuthorizeForExplicitUserRequest: true,
+    blockingReasons: [],
+  });
+  expect(safe.humanSummary).toBe(cli(argv, 0, false));
+  expect(safe.humanSummary).toMatch(/不重跑被测模型/);
+  expect(safe.humanSummary).toMatch(/最多重新评分 20 次/);
+  expect(safe.humanSummary).toContain('自动跳过');
+  expect(safe.humanSummary).not.toMatch(/跳过\s*\d+|aw\.eval|\[\]|maxJudgeCalls/);
+  await update(21, false);
+  const over = cli([...argv, '--suite', suite]);
+  expect(over).toMatchObject({
+    estimatedCalls: { maxJudgeCalls: 21, hasShortCircuitableRubrics: false },
+    canAutoAuthorizeForExplicitUserRequest: false,
+    blockingReasons: ['invocationLimitExceeded'],
+  });
+  expect(over.humanSummary).not.toContain('自动跳过');
+  expect(over.humanSummary).toMatch(/最多重新评分 21 次/);
+  for (const option of ['--allow-partial', '--allow-unrestricted-judge'])
+    expect(cli([...argv, option]).canAutoAuthorizeForExplicitUserRequest).toBe(false);
+  await fs.mkdir(path.join(root, '.claude'));
+  await write('.claude/settings.json', { apiKeyHelper: 'echo disabled' });
+  const shared = [...argv, '--judge', 'claude:m'];
+  const unsafe = cli(shared);
+  expect(unsafe.canAutoAuthorizeForExplicitUserRequest).toBe(false);
+  expect(unsafe.blockingReasons).toContain('hostSharedIsolation');
+  expect(unsafe.warnings).toContainEqual(
+    expect.objectContaining({ code: 'hostSharedIsolation', scope: 'judge', severity: 'warn' }),
+  );
+  expect(unsafe.judges[0].blocked).toBe(false);
+  expect(unsafe.humanSummary).toMatch(/共享/);
+  expect(unsafe.humanSummary).not.toContain('hostSharedIsolation');
+  expect(cli([...shared, '--strict-isolation']).humanSummary).toContain('阻断');
+  expect(cli([...shared, '--strict-isolation']).judges[0].blocked).toBe(true);
+  await write('plan.snapshot.json', { ...plan, targets: [{ ...plan.targets[0], isolation: 'strict' }] });
+  expect(cli(shared).warnings[0]).toMatchObject({ code: 'hostSharedIsolation', severity: 'blocking' });
+  await expect(fs.stat(path.join(root, 'grades'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('prints exactly the run decision card and discloses the effective tier, costs and risks', async () => {
+  edit(target('quick', 'fast'));
+  const suite = {
+    schemaVersion: 'aw.eval-suite.v1',
+    suite: { id: 's', title: 'Demo', targetSkill: 'demo', targetTier: 'strong' },
+    cases: [{ id: 'c', prompt: 'go', checks: [{ id: 'clean', kind: 'tool-trace', maxCalls: 0 }] }],
+  };
+  await fs.writeFile(path.join(root, 'suite.json'), JSON.stringify(suite));
+  const plan = {
+    schemaVersion: 'aw.eval-plan.v1',
+    suite: 'suite.json',
+    variants: [{ id: 'v', label: 'Base', subject: { kind: 'none' } }],
+  };
+  const write = (trials: number) =>
+    fs.writeFile(path.join(root, 'plan.json'), JSON.stringify({ ...plan, trials }));
+  await write(10);
+  const argv = ['run', '--plan', 'plan.json', '--tier', 'fast', '--config', config, '--dry-run'];
+  const report = cli(argv);
+  expect(report).toMatchObject({
+    targetResolutionSource: 'cli-tier',
+    resolvedTargetTier: 'fast',
+    autoAuthorizeLimit: 10,
+    canAutoAuthorizeForExplicitUserRequest: true,
+    warnings: [{ code: 'targetTierMismatch' }],
+    suites: [{ ...suite.suite, path: path.join(root, 'suite.json') }],
+    variants: [{ id: 'v', label: 'Base' }],
+  });
+  expect(report).not.toHaveProperty('outputDir');
+  expect(report).not.toHaveProperty('completedFrozenTrials');
+  expect(report.humanSummary).toBe(cli(argv, 0, false));
+  expect(report.humanSummary.split('\n').length).toBeGreaterThanOrEqual(3);
+  expect(report.humanSummary.split('\n').length).toBeLessThanOrEqual(4);
+  expect(report.humanSummary).not.toMatch(
+    /aw\.eval|\[\]|targetTier|blockingReasons|estimatedCalls|sideEffects|输出到/,
+  );
+  expect(report.humanSummary).toMatch(/fast.*quick/);
+  expect(report.humanSummary).toContain('strong');
+  expect(report.humanSummary).toContain('10 次被测');
+  await write(11);
+  const out = path.join(root, 'results');
+  const over = cli([...argv, '--out', out]);
+  expect(over).toMatchObject({ outputDir: out, blockingReasons: ['invocationLimitExceeded'] });
+  expect(over.humanSummary).toContain(out);
+  expect(over.humanSummary).toContain('需要确认');
+  await expect(fs.stat(out)).rejects.toMatchObject({ code: 'ENOENT' });
+  for (const flags of [
+    ['--target', 'quick'],
+    ['--tier', 'strong'],
+  ])
+    expect(cli([...argv, ...flags], 2).code).toBe('invalidArguments');
+});

@@ -300,12 +300,17 @@ export interface EvalCaseV1 {
   auditNotes?: { rationale?: string; minimalCounterexample?: string; errorCost?: 'high' | 'medium' | 'low' };
 }
 
+export const EVAL_TIERS = ['fast', 'standard', 'strong', 'frontier'] as const;
+export type EvalTier = (typeof EVAL_TIERS)[number];
+export type TargetResolutionSource = 'cli-target' | 'cli-tier' | 'plan-targets' | 'plan-tier' | 'suite-tier';
+
 export interface EvalSuiteV1 {
   schemaVersion: 'aw.eval-suite.v1';
   suite: {
     id: string;
     title?: string;
     targetSkill?: string;
+    targetTier?: EvalTier;
     defaults?: { timeoutMs?: number; maxTurns?: number; shortCircuitOnRequiredMechanicalFailure?: boolean };
   };
   cases: EvalCaseV1[];
@@ -337,7 +342,8 @@ export interface EvalRunPlanV1 {
   suite: string | string[];
   filter?: { caseKeys?: string[]; splits?: string[]; tags?: string[] };
   variants: Array<{ id: string; label?: string; subject: SubjectVariantSpec }>;
-  targets: Array<EvalTarget | { ref: string; id?: string; label?: string; isolation?: 'default' | 'strict' }>;
+  targetTier?: EvalTier;
+  targets?: Array<EvalTarget | { ref: string; id?: string; label?: string; isolation?: 'default' | 'strict' }>;
   cells?: Array<{ id: string; label?: string; variant: string; target: string }>;
   trials: number;
   concurrency?: number;
@@ -362,6 +368,7 @@ export interface EvalUserConfigV1 {
         readonly label?: string;
         readonly materializationPlatform: PlatformTarget;
         readonly agent: EvalConfiguredAgentRef;
+        readonly tiers?: readonly EvalTier[];
         readonly default?: boolean;
       }
     >
@@ -369,6 +376,7 @@ export interface EvalUserConfigV1 {
 }
 export interface EvalWarning {
   readonly code:
+    | 'targetTierMismatch'
     | 'stopPolicyMayCauseUnscored'
     | 'applicableVariantsEmptyMatch'
     | 'missingJudgeForRubric'
@@ -387,6 +395,21 @@ export interface EvalWarning {
 export interface EvalDryRunReportV1 {
   readonly schemaVersion: 'aw.eval-dry-run.v1';
   readonly mode: 'run' | 'regrade';
+  readonly humanSummary: string;
+  readonly suites: ReadonlyArray<{
+    readonly id: string;
+    readonly title?: string;
+    readonly targetSkill?: string;
+    readonly targetTier?: EvalTier;
+    readonly path: string;
+  }>;
+  readonly variants: ReadonlyArray<{ readonly id: string; readonly label?: string }>;
+  readonly outputDir?: string;
+  readonly autoAuthorizeLimit: number;
+  readonly completedFrozenTrials?: number;
+  readonly runDir?: string;
+  readonly targetResolutionSource?: TargetResolutionSource;
+  readonly resolvedTargetTier?: EvalTier;
   readonly resolvedSuites: readonly string[];
   readonly selectedCaseCount: number;
   readonly applicableCellCount: number;

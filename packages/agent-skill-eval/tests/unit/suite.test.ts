@@ -1,8 +1,8 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import os from 'node:os';
-import { expect, it } from 'vitest';
-import { loadSuites, dryRunPlan, dryRunRegrade, parsePlan } from '../../src/index.js';
+import { expect, it, vi } from 'vitest';
+import { editUserConfig, parseUserConfig, loadSuites, dryRunPlan, dryRunRegrade, parsePlan } from '../../src/index.js';
 
 it('binds external bytes to the correct domain and rejects linked fixture inputs', async () => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'suite-')));
@@ -165,6 +165,114 @@ it('distinguishes missing configs from existing links and non-files', async () =
     await fs.symlink(path.join(root, 'absent'), dangling, 'junction');
     await expect(loadUserConfig({ config: dangling })).rejects.toMatchObject(invalid);
   } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('resolves only filtered suite tiers and warns only about effective selections', async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'tiers-')));
+  try {
+    const file = path.join(root, 'plan.json');
+    const suites = ['fast', 'strong'].map((id) => path.join(root, id + '.json'));
+    const writeSuite = (i: number, targetTier?: string) =>
+      fs.writeFile(
+        suites[i],
+        JSON.stringify({
+          schemaVersion: 'aw.eval-suite.v1',
+          suite: { id: 's' + i, targetTier },
+          cases: [{ id: 'one', prompt: 'go', checks: [{ id: 'clean', kind: 'tool-trace', maxCalls: 0 }] }],
+        }),
+      );
+    const base = {
+      schemaVersion: 'aw.eval-plan.v1',
+      suite: 'missing',
+      trials: 1,
+      variants: [{ id: 'v', subject: { kind: 'none' } }],
+    };
+    const target = { materializationPlatform: 'generic', agent: { driver: 'pi', model: 'test' } };
+    const userConfig = parseUserConfig({
+      schemaVersion: 'aw.eval-config.v1',
+      targets: {
+        quick: { ...target, tiers: ['fast'] },
+        slow: { ...target, tiers: ['strong'] },
+        plain: target,
+      },
+    });
+    const preview = (options = {}) => dryRunPlan(file, { userConfig, suiteOverride: suites, ...options });
+    await writeSuite(0);
+    const [old] = await loadSuites([suites[0]]);
+    await writeSuite(0, 'fast');
+    await writeSuite(1, 'strong');
+    expect((await loadSuites(suites))[0].cases).toEqual(old.cases);
+    await fs.writeFile(file, JSON.stringify(base));
+    await expect(preview()).rejects.toMatchObject({ code: 'tierConflict', exit: 2 });
+    const filtered = { ...base, filter: { caseKeys: ['s0::one'] } };
+    await fs.writeFile(file, JSON.stringify(filtered));
+    await expect(preview()).resolves.toMatchObject({
+      targetResolutionSource: 'suite-tier',
+      resolvedTargetTier: 'fast',
+      targets: [{ id: 'quick' }],
+      warnings: [],
+    });
+    await fs.writeFile(file, JSON.stringify({ ...filtered, targetTier: 'strong' }));
+    await expect(preview({ targetOverrides: ['quick'] })).resolves.toMatchObject({
+      targetResolutionSource: 'cli-target',
+      warnings: [],
+    });
+    await expect(preview({ tier: 'fast' })).resolves.toMatchObject({
+      targetResolutionSource: 'cli-tier',
+      warnings: [],
+    });
+    const mismatch = {
+      warnings: [{ code: 'targetTierMismatch', severity: 'warn', ref: 's0' }],
+      canAutoAuthorizeForExplicitUserRequest: true,
+      blockingReasons: [],
+    };
+    await expect(preview()).resolves.toMatchObject(mismatch);
+    await fs.writeFile(file, JSON.stringify({ ...filtered, targets: [{ ref: 'slow', id: 'quick' }] }));
+    await expect(preview()).resolves.toMatchObject({ ...mismatch, targetResolutionSource: 'plan-targets' });
+    await expect(preview({ targetOverrides: ['plain'] })).resolves.toMatchObject({ warnings: [] });
+    await expect(preview({ tier: 'fast' })).resolves.toMatchObject({
+      targets: [{ id: 'quick' }],
+      warnings: [],
+    });
+    await fs.writeFile(
+      file,
+      JSON.stringify({
+        ...filtered,
+        targets: [{ ref: 'quick' }, { ref: 'slow' }],
+        cells: [{ id: 'selected', variant: 'v', target: 'quick' }],
+      }),
+    );
+    await expect(preview()).resolves.toMatchObject({ targets: [{ id: 'quick' }], warnings: [] });
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('preserves the old config on failed publication and never deletes a colliding file', async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'atomic-')));
+  const config = path.join(root, 'prefs.json');
+  const before = '{"schemaVersion":"aw.eval-config.v1"}';
+  const edit = () => editUserConfig({ kind: 'set-default-judge', spec: 'pi:m' }, { config });
+  try {
+    await fs.writeFile(config, before);
+    vi.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('disk failure'));
+    await expect(edit()).rejects.toMatchObject({ code: 'invalidConfig', exit: 3 });
+    expect(await fs.readdir(root)).toEqual(['prefs.json']);
+    expect(await fs.readFile(config, 'utf8')).toBe(before);
+    const open = fs.open;
+    vi.spyOn(fs, 'open').mockImplementationOnce(async (file, flags, mode) => {
+      await fs.writeFile(file, 'foreign', { flag: 'wx' });
+      return open(file, flags, mode);
+    });
+    await expect(edit()).rejects.toMatchObject({ code: 'invalidConfig', exit: 3 });
+    const others = (await fs.readdir(root)).filter((name) => name !== 'prefs.json');
+    expect(others).toHaveLength(1);
+    expect(await fs.readFile(path.join(root, others[0]), 'utf8')).toBe('foreign');
+    expect(await fs.readFile(config, 'utf8')).toBe(before);
+  } finally {
+    vi.restoreAllMocks();
     await fs.rm(root, { recursive: true, force: true });
   }
 });

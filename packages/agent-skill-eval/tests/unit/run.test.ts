@@ -869,7 +869,7 @@ it.skipIf(process.platform === 'win32')(
     await fs.chmod(pi, 0o755);
     await write(cwd, 'prefs.json', {
       schemaVersion: 'aw.eval-config.v1',
-      targets: { main: { agent: { driver: 'pi', model: 'subject' }, materializationPlatform: 'generic' } },
+      targets: { main: { tiers: ['fast'], agent: { driver: 'pi', model: 'subject' }, materializationPlatform: 'generic' } },
       judges: {
         base: { driver: 'pi', model: 'frozen', label: 'label' },
         first: { driver: 'pi', model: 'override' },
@@ -921,6 +921,11 @@ it.skipIf(process.platform === 'win32')(
     expect(snapshot.targets).toEqual([
       { id: 'main', materializationPlatform: 'generic', agent: { driver: 'pi', model: 'subject' } },
     ]);
+    expect(snapshot.targetResolutionSource).toBe('cli-target');
+    run('run', '--plan', 'plan.json', '--suite', 'suite.json', '--tier', 'fast', '--out', 'tier-run', '--judge', 'first');
+    const tierPlan = JSON.parse(await fs.readFile(path.join(cwd, 'tier-run/plan.snapshot.json'), 'utf8'));
+    expect(tierPlan).toMatchObject({ targetResolutionSource: 'cli-tier', resolvedTargetTier: 'fast' });
+    expect(tierPlan.targets).toEqual(snapshot.targets);
     expect(snapshot.grader.defaultJudge).toEqual({ driver: 'pi', model: 'frozen' });
     expect(snapshot.grader.judgeOverride.model).toBe('override');
     const modelArgs = async () => JSON.parse(await fs.readFile(pi + '.request', 'utf8')).args;
@@ -991,6 +996,9 @@ it('previews effective calls and side effects without creating output or executi
     ]),
   );
   expect(result.output).not.toContain('canary12345');
+  expect(result.data.humanSummary).toContain('echo [REDACTED]');
+  expect(result.data.humanSummary).toContain('凭据');
+  expect(result.data.humanSummary).toContain('插件');
   expect(result.data.sideEffects.setupCommands[0].commands[0]).toContain('[REDACTED]');
   expect(await fs.readdir(cwd)).toEqual(before);
   const bad = invoke(cwd, 'run', '--plan', 'sk-canary12345', '--dry-run');
@@ -1017,6 +1025,7 @@ it('previews only aligned frozen trials and replayable commands during regrade',
   expect(result.exit, result.output).toBe(0);
   expect(result.data).toMatchObject({
     mode: 'regrade',
+    completedFrozenTrials: 1,
     estimatedCalls: { subjectTrials: 0, maxEngineInvocations: 1, maxJudgeCalls: 1 },
     sideEffects: {
       commandChecks: [{ caseKey: 'demo::same', checkId: 'frozen', runOnFrozenSnapshot: true }],

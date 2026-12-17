@@ -2,21 +2,26 @@ import path from 'node:path';
 import { hasSensitivePluginOverrides } from '@lesliechan721/aw-plugin-core/sensitive-config';
 import { PLATFORM_TARGETS, findNearestCatalogWorkspaceRoot } from '@lesliechan721/aw-plugin-core';
 import { ensure, EvalError, json, noLinks, segment } from '../common.js';
-import { agent, bool, dict, integer, list, one, shape, string, unique } from '../validate.js';
-import type { ResolvedSuite } from '../suite/index.js';
+import { agent, bool, dict, integer, list, one, parseTier, shape, string, unique } from '../validate.js';
+import { loadSuites, type ResolvedSuite } from '../suite/index.js';
 import { resolveTargetPreset, resolveJudgeSpecOrPreset } from '../config/index.js';
 import type {
   EvalRunPlanV1,
+  EvalTier,
+  TargetResolutionSource,
   SubjectVariantSpec,
   EvalAgentRef,
   EvalTarget,
   EvalUserConfigV1,
+  EvalWarning,
 } from '../types.js';
 
-export type Plan = Omit<EvalRunPlanV1, 'targets' | 'suite' | 'grader' | 'cells'> & {
+export type Plan = Omit<EvalRunPlanV1, 'targetTier' | 'targets' | 'suite' | 'grader' | 'cells'> & {
   cells: NonNullable<EvalRunPlanV1['cells']>;
   suite: string[];
   targets: EvalTarget[];
+  targetResolutionSource: TargetResolutionSource;
+  resolvedTargetTier?: EvalTier;
   grader?: {
     defaultJudge?: EvalAgentRef;
     allowUnrestrictedJudge?: boolean;
@@ -27,7 +32,8 @@ export type Plan = Omit<EvalRunPlanV1, 'targets' | 'suite' | 'grader' | 'cells'>
 
 export interface PlanOptions {
   suiteOverride?: string[];
-  targetOverrides?: string[];
+  targetOverrides?: readonly string[];
+  tier?: EvalTier;
   judgeOverride?: string | EvalAgentRef;
   userConfig?: EvalUserConfigV1;
 }
@@ -96,66 +102,114 @@ function subject(value: unknown): void {
   }
 }
 
-export function parsePlan(input: unknown, options: PlanOptions = {}): Plan {
+const targetShape = shape({
+  ...optionalLabel,
+  agent,
+  materializationPlatform: one(...PLATFORM_TARGETS),
+  'isolation?': one('default', 'strict'),
+});
+
+function readPlan(input: unknown, { suiteOverride, targetOverrides, tier }: PlanOptions): EvalRunPlanV1 {
   const raw = structuredClone(input) as EvalRunPlanV1;
   ensure(raw && typeof raw === 'object' && !Array.isArray(raw), 'plan');
-  const { suiteOverride, targetOverrides, userConfig, judgeOverride } = options;
+  ensure(!(targetOverrides && tier !== undefined), '--target with --tier');
+  ensure(raw.targets === undefined || raw.targetTier === undefined, 'targets with targetTier');
+  if (raw.cells !== undefined)
+    ensure(
+      raw.targets !== undefined && !targetOverrides && tier === undefined,
+      'explicit cells require fixed targets',
+    );
   if (targetOverrides) {
-    ensure(raw.cells === undefined, '--target with explicit cells');
-    unique(targetOverrides);
-    raw.targets = targetOverrides.map((ref) => ({ ref }));
+    list(string, 1)(targetOverrides);
+    unique([...targetOverrides]);
   }
-  ensure(Array.isArray(raw.targets), 'targets');
-  const targets = raw.targets.map((t) => {
-    if (!t || typeof t !== 'object' || !('ref' in t)) return t;
-    shape({ ref: string, 'id?': identifier, 'label?': string, 'isolation?': one('default', 'strict') })(t);
-    const { ref, ...overrides } = t;
-    return { ...resolveTargetPreset(ref, userConfig), ...overrides };
-  });
-  if (raw.grader !== undefined)
-    shape({
-      'defaultJudge?': (v) => (typeof v === 'string' ? string(v) : agent(v)),
-      'allowUnrestrictedJudge?': bool,
-    })(raw.grader);
-  const defaultJudge = raw.grader?.defaultJudge ?? userConfig?.defaultJudge;
-  const expand = (spec: string | EvalAgentRef) =>
-    typeof spec === 'string' ? resolveJudgeSpecOrPreset(spec, userConfig) : structuredClone(spec);
-  const p = {
-    ...raw,
-    targets,
-    suite: suiteOverride ?? raw.suite,
-    ...(raw.grader || defaultJudge !== undefined || judgeOverride !== undefined
-      ? {
-          grader: {
-            ...raw.grader,
-            ...(defaultJudge !== undefined ? { defaultJudge: expand(defaultJudge) } : {}),
-            ...(judgeOverride !== undefined ? { judgeOverride: expand(judgeOverride) } : {}),
-          },
-        }
-      : {}),
-  } as Omit<Plan, 'suite' | 'cells'> & Pick<EvalRunPlanV1, 'suite' | 'cells'>;
+  if (tier !== undefined) parseTier(tier);
+  if (suiteOverride) raw.suite = suiteOverride;
   shape({
     schemaVersion: one('aw.eval-plan.v1'),
     suite: (x) => (typeof x === 'string' ? string(x) : strings(x)),
     'filter?': shape({ 'caseKeys?': strings, 'tags?': strings, 'splits?': strings }),
     variants: list(shape({ ...optionalLabel, subject }), 1),
-    targets: list(
-      shape({
-        ...optionalLabel,
-        agent,
-        materializationPlatform: one(...PLATFORM_TARGETS),
-        'isolation?': one('default', 'strict'),
-      }),
-      1,
-    ),
+    'targets?': list((t) => {
+      if (t && typeof t === 'object' && 'ref' in t)
+        shape({ ref: string, 'id?': identifier, 'label?': string, 'isolation?': one('default', 'strict') })(
+          t,
+        );
+      else targetShape(t);
+    }, 1),
+    'targetTier?': parseTier,
     'cells?': list(shape({ ...optionalLabel, variant: identifier, target: identifier }), 1),
     trials: integer(),
     'concurrency?': integer(),
     'timeoutMs?': integer(),
-    'grader?': shape({ 'defaultJudge?': agent, 'judgeOverride?': agent, 'allowUnrestrictedJudge?': bool }),
-  })(p);
-  if (p.grader && raw.grader?.defaultJudge === undefined && userConfig?.defaultJudge !== undefined)
+    'grader?': shape({
+      'defaultJudge?': (v) => (typeof v === 'string' ? string(v) : agent(v)),
+      'allowUnrestrictedJudge?': bool,
+    }),
+  })(raw);
+  return raw;
+}
+
+type Selection =
+  | { source: 'cli-target' | 'plan-targets'; entries: NonNullable<EvalRunPlanV1['targets']> }
+  | { source: 'cli-tier' | 'plan-tier' | 'suite-tier'; tier: EvalTier };
+
+function selectTargets(raw: EvalRunPlanV1, options: PlanOptions, active: ResolvedSuite[]): Selection {
+  if (options.targetOverrides)
+    return { source: 'cli-target', entries: options.targetOverrides.map((ref) => ({ ref })) };
+  if (options.tier) return { source: 'cli-tier', tier: options.tier };
+  if (raw.targets) return { source: 'plan-targets', entries: raw.targets };
+  if (raw.targetTier) return { source: 'plan-tier', tier: raw.targetTier };
+  const tiers = new Set(active.flatMap(({ suite }) => suite.targetTier ?? []));
+  if (!tiers.size) throw new EvalError('missingTargets', 'Specify targets or a target tier.', 2);
+  if (tiers.size > 1) throw new EvalError('tierConflict', 'Choose one tier for these suites.', 2);
+  return { source: 'suite-tier', tier: [...tiers][0] };
+}
+
+function tierEntries(tier: EvalTier, config?: EvalUserConfigV1) {
+  const matches = Object.entries(config?.targets ?? {}).filter(([, t]) => t.tiers?.includes(tier));
+  if (!matches.length) throw new EvalError('unknownTierTarget', 'No target configured for ' + tier + '.', 2);
+  const defaults = matches.filter(([, t]) => t.default);
+  return (defaults.length ? defaults : matches).map(([ref]) => ({ ref }));
+}
+
+function expandPlan(raw: EvalRunPlanV1, { userConfig, judgeOverride }: PlanOptions, selection: Selection) {
+  const entries = 'tier' in selection ? tierEntries(selection.tier, userConfig) : selection.entries;
+  const targets = entries.map((t) => {
+    if (!('ref' in t)) return t;
+    const { ref, ...overrides } = t;
+    return { ...resolveTargetPreset(ref, userConfig), ...overrides };
+  });
+  list(targetShape, 1)(targets);
+  ensure(targets.length && targets.every((t) => !('ref' in t)), 'unresolved targets');
+  const defaultJudge = raw.grader?.defaultJudge ?? userConfig?.defaultJudge;
+  const expand = (spec: string | EvalAgentRef) =>
+    typeof spec === 'string' ? resolveJudgeSpecOrPreset(spec, userConfig) : structuredClone(spec);
+  const { targetTier, grader, ...base } = raw;
+  const p = {
+    ...base,
+    targets,
+    suite: [raw.suite].flat(),
+    targetResolutionSource: selection.source,
+    ...('tier' in selection ? { resolvedTargetTier: selection.tier } : {}),
+    ...(grader || defaultJudge !== undefined || judgeOverride !== undefined
+      ? {
+          grader: {
+            ...grader,
+            ...(defaultJudge !== undefined ? { defaultJudge: expand(defaultJudge) } : {}),
+            ...(judgeOverride !== undefined ? { judgeOverride: expand(judgeOverride) } : {}),
+          },
+        }
+      : {}),
+  } as Omit<Plan, 'cells'> & Pick<EvalRunPlanV1, 'cells'>;
+  if (p.grader?.defaultJudge) agent(p.grader.defaultJudge);
+  if (p.grader?.judgeOverride) agent(p.grader.judgeOverride);
+  if (p.grader && grader?.defaultJudge === undefined && userConfig?.defaultJudge !== undefined)
     p.grader.defaultJudgeSource = 'config';
+  return p;
+}
+
+function withCells(p: ReturnType<typeof expandPlan>): Plan {
   const cells =
     p.cells ??
     p.variants.flatMap((v) =>
@@ -167,14 +221,29 @@ export function parsePlan(input: unknown, options: PlanOptions = {}): Plan {
       p.variants.some((v) => v.id === c.variant) && p.targets.some((t) => t.id === c.target),
       'cell references',
     );
-  return { concurrency: 1, timeoutMs: 300000, ...p, cells, suite: [p.suite].flat() };
+  return { concurrency: 1, timeoutMs: 300000, ...p, cells };
+}
+
+export function parsePlan(input: unknown, options: PlanOptions = {}): Plan {
+  const raw = readPlan(input, options);
+  return withCells(expandPlan(raw, options, selectTargets(raw, options, [])));
 }
 
 export async function loadPlan(file: string, options: PlanOptions = {}): Promise<Plan> {
+  return (await preparePlan(file, options)).plan;
+}
+
+export async function preparePlan(file: string, options: PlanOptions) {
   await noLinks(file);
-  const plan = parsePlan(await json(file), options);
+  const raw = readPlan(await json(file), options);
   const resolve = (name: string) => path.resolve(path.dirname(file), name);
-  plan.suite = plan.suite.map((s) => (options.suiteOverride ? path.resolve(s) : resolve(s)));
+  raw.suite = [raw.suite].flat().map((s) => (options.suiteOverride ? path.resolve(s) : resolve(s)));
+  const suites = await loadSuites(raw.suite, raw.timeoutMs ?? 300000);
+  const cases = selectedCases(suites, raw.filter);
+  const selected = new Set(cases);
+  const active = suites.filter((s) => s.cases.some((c) => selected.has(c)));
+  const selection = selectTargets(raw, options, active);
+  const plan = expandPlan(raw, options, selection);
   for (const { subject } of plan.variants) {
     if (subject.kind === 'skill-dirs') subject.dirs = subject.dirs.map(resolve);
     if (subject.kind !== 'aw-plugins') continue;
@@ -188,5 +257,39 @@ export async function loadPlan(file: string, options: PlanOptions = {}): Promise
       }
     }
   }
-  return plan;
+  const resolved = withCells(plan);
+  const warnings: EvalWarning[] = [];
+  for (const {
+    suite: { id, targetTier },
+    cases: suiteCases,
+  } of active) {
+    if (!targetTier) continue;
+    const used = new Set(
+      resolved.cells
+        .filter((cell) =>
+          suiteCases.some(
+            (c) => selected.has(c) && (!c.applicableVariants || c.applicableVariants.includes(cell.variant)),
+          ),
+        )
+        .map((cell) => cell.target),
+    );
+    if (!used.size) continue;
+    const mismatch =
+      'tier' in selection
+        ? selection.tier !== targetTier
+        : selection.entries.some((entry) => {
+            if (!('ref' in entry) || !used.has(entry.id ?? entry.ref)) return false;
+            const tiers = options.userConfig?.targets?.[entry.ref].tiers;
+            return tiers && !tiers.includes(targetTier);
+          });
+    if (mismatch)
+      warnings.push({
+        code: 'targetTierMismatch',
+        severity: 'warn',
+        scope: 'suite',
+        ref: id,
+        message: 'Selected targets differ from the recommended tier ' + targetTier + '.',
+      });
+  }
+  return { plan: resolved, suites, cases, warnings };
 }

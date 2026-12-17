@@ -2,6 +2,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { digest, ensure, EvalError, json, noLinks, publish, safePath, save, segment } from '../common.js';
 import { selectedCases, type Plan } from '../plan/index.js';
+import { authIsolation } from '../drivers/auth.js';
 import { resolveAcpPreset } from '../validate.js';
 import type { EvalAgentRef, EvalJudgeIdentity, JudgeRubricCheck } from '../types.js';
 import { loadSuites, type ResolvedCase, type ResolvedSuite } from '../suite/index.js';
@@ -25,6 +26,7 @@ export interface GradeOptions {
   gradeId?: string;
   judge?: EvalAgentRef;
   allowPartial?: boolean;
+  strictIsolation?: boolean;
   allowUnrestrictedJudge?: boolean;
   signal?: AbortSignal;
 }
@@ -50,6 +52,29 @@ export function selectJudge(check: JudgeRubricCheck, plan: Plan, override?: Eval
   if (plan.grader?.defaultJudge)
     return { source: plan.grader.defaultJudgeSource ?? 'plan', agent: plan.grader.defaultJudge } as const;
   return { source: 'missing', agent: undefined } as const;
+}
+
+export function strictJudging(plan: Plan, cells: Plan['cells'], options: GradeOptions): boolean {
+  return (
+    !!options.strictIsolation ||
+    cells.some((cell) => plan.targets.some((t) => t.id === cell.target && t.isolation === 'strict'))
+  );
+}
+
+export async function sharedJudge(agent: EvalAgentRef): Promise<boolean> {
+  return (await authIsolation(agent.driver, process.env, agent)).level === 'host-shared';
+}
+
+export async function assertIndependentJudges(c: ResolvedCase, plan: Plan, override?: EvalAgentRef) {
+  for (const check of c.checks) {
+    if (check.kind !== 'judge-rubric') continue;
+    const { agent } = selectJudge(check, plan, override);
+    if (agent && (await sharedJudge(agent)))
+      throw new EvalError(
+        'hostIsolationConflict',
+        'Strict isolation requires a judge with independent authentication.',
+      );
+  }
 }
 
 function judgeIdentity(agent: EvalAgentRef, redact: (text: string) => string): EvalJudgeIdentity {
@@ -92,6 +117,8 @@ async function gradeTrial(
   const base = { caseKey, cellId, attempt, trialPath, meta, checks, gradingDigest: c.gradingDigest };
   if (meta.status !== 'completed')
     return { ...base, status: 'error', code: meta.diagnostics[0] ?? 'executionFailed' };
+  if (strictJudging(plan, plan.cells.filter((cell) => cell.id === cellId), opts))
+    await assertIndependentJudges(c, plan, opts.judge);
   const live = await json<CheckResult[]>(await safePath(trial, 'live-checks.json'));
   const events: Event[] = (await fs.readFile(await safePath(trial, 'trajectory.jsonl'), 'utf8'))
     .split('\n')
