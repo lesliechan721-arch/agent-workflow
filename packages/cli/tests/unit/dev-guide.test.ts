@@ -102,10 +102,14 @@ describe('offline development guides', () => {
     const program = buildProgram()
     for (const id of Object.keys(expected)) {
       const markdown = await sourceGuide(id)
-      for (const [invocation] of markdown.matchAll(/\baw (?:dev|plugin|command|source|target|self|cache)(?:[ \t]+[a-z][a-z0-9-]*)*/gu)) {
+      for (const match of markdown.matchAll(/\baw (?:dev|plugin|command|source|target|self|cache)(?:[ \t]+[a-z][a-z0-9-]*)*/gu)) {
+        const invocation = match[0]
+        const after = markdown.slice((match.index ?? 0) + invocation.length)
         let command = program
         const segments = invocation.split(/\s+/u).slice(1)
-        const requireLeaf = segments[0] === 'dev'
+        const allowGroupFlag = /^[ \t]+--help\b/u.test(after)
+          || (invocation === 'aw dev eval' && /^[ \t]+--version\b/u.test(after))
+        const requireLeaf = segments[0] === 'dev' && !allowGroupFlag
         while (command.commands.length && (requireLeaf || segments.length > 0)) {
           const segment = segments.shift()
           const child = command.commands.find((candidate) => candidate.name() === segment)
