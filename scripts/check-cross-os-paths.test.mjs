@@ -355,6 +355,74 @@ test('flags os.devNull passed to Git config or hooks paths and ignores comments'
   );
 });
 
+test('Git paths reject Windows null literals and local aliases at each use', (t) => {
+  const root = makeFixture(t, {
+    'scripts/git.ts': [
+      "const env = { GIT_CONFIG_GLOBAL: 'NUL', GIT_CONFIG_SYSTEM: `nul` };",
+      'process.env.GIT_CONFIG_SYSTEM = "NuL";',
+      String.raw`env['GIT_CONFIG_GLOBAL'] = '\\\\.\\nul';`,
+      "const hooks = { 'core.hooksPath': '//./NUL' };",
+      "git(['-c', 'core.hooksPath=nul']);",
+      "const nullDevice = process.platform === 'win32' ? 'NUL' : '/dev/null';",
+      'const isolated = { GIT_CONFIG_GLOBAL: nullDevice,',
+      "  GIT_CONFIG_KEY_0: 'core.hooksPath',",
+      '  GIT_CONFIG_VALUE_0: nullDevice };',
+      'git(["-c", `core.hooksPath=${nullDevice}`]);',
+      'const device = os.devNull;',
+      'env.GIT_CONFIG_SYSTEM = device;',
+      "git(['config', 'core.hooksPath', device]);",
+    ].join('\n'),
+  });
+  const { violations } = checkCrossOsPaths({ root, baseline: null });
+  assert.deepEqual(violations.map(hit => hit.line), [1, 1, 2, 3, 4, 5, 7, 9, 10, 12, 13]);
+  for (const hit of violations) {
+    assert.equal(hit.rule, 'git-os-devnull');
+    assert.ok(hit.message.includes("Use '/dev/null' instead."));
+  }
+});
+
+test('Git config pairs require adjacent matching hooks keys and respect value-line waivers', (t) => {
+  const root = makeFixture(t, {
+    'scripts/git.test.mjs': [
+      'const env = {',
+      "  GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: 'nul',",
+      '  "GIT_CONFIG_KEY_12": "core.hooksPath",',
+      '  "GIT_CONFIG_VALUE_12": os.devNull,',
+      "  GIT_CONFIG_KEY_2: 'core.hooksPath', GIT_CONFIG_VALUE_3: 'NUL',",
+      "  GIT_CONFIG_KEY_4: 'user.name', GIT_CONFIG_VALUE_4: 'NUL',",
+      "  GIT_CONFIG_KEY_5: 'core.hooksPath',",
+      '  // cross-os-path-ok: negative case (remove-when: fixture retired)',
+      "  GIT_CONFIG_VALUE_5: 'NUL',",
+      "  GIT_CONFIG_SYSTEM: 'NUL', // cross-os-path-ok: negative case (remove-when: fixture retired)",
+      '};',
+      "env.GIT_CONFIG_KEY_1 = 'core.hooksPath';",
+      'env.GIT_CONFIG_VALUE_1 = devNull;',
+    ].join('\n'),
+  });
+  const { violations } = checkCrossOsPaths({ root, baseline: null });
+  assert.deepEqual(violations.map(hit => hit.line), [2, 4, 13]);
+});
+
+test('Git null-device ratchet counts uses independently and shrinks after portable fixes', (t) => {
+  const file = 'scripts/git.mjs';
+  const key = file + '::git-os-devnull';
+  const baseline = { [key]: 1 };
+  const scan = value => checkCrossOsPaths({ baseline, root: makeFixture(t, {
+    [file]: [
+      "function unrelated() { const nullDevice = 'NUL'; }",
+      `const nullDevice = '${value}';`,
+      "const env = { GIT_CONFIG_GLOBAL: nullDevice, other: 'NUL',",
+      "  GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: nullDevice };",
+      "env.GIT_CONFIG_SYSTEM = '/dev/null'; log(os.devNull);",
+      "git(['-c', 'core.hooksPath=/dev/null']);",
+    ].join('\n'),
+  }) });
+  assert.deepEqual(scan('NUL').violations.map(hit => hit.line), [4]);
+  const fixed = scan('/dev/null');
+  assert.deepEqual(fixed.violations, []);
+  assert.deepEqual(fixed.staleBaseline.map(hit => [hit.key, hit.actual]), [[key, 0]]);
+});
+
 test('ratchet baseline flags both excess violations and stale fixed entries, and CLI exits non-zero on failure', (t) => {
   const root = makeFixture(t, {
     'scripts/legacy.mjs': 'const env = { GIT_CONFIG_GLOBAL: os.devNull };\n',

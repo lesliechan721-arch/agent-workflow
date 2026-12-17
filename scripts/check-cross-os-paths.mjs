@@ -16,7 +16,12 @@ const SELF_FILES = new Set([
 
 // Self-shrinking ratchet for pre-existing out-of-scope legacy violations.
 // New violations fail immediately; fixed legacy files also fail until removed here.
-export const LEGACY_BASELINE = Object.freeze({});
+export const LEGACY_BASELINE = Object.freeze({
+  'plugins/git-toolkit/scripts/eval-git-permissions.mjs::git-os-devnull': 1,
+  'plugins/git-toolkit/scripts/evals.test.mjs::git-os-devnull': 2,
+  'plugins/git-toolkit/skills/git-commit/evals/run-commit-evals.mjs::git-os-devnull': 1,
+  'plugins/git-toolkit/skills/git-reconcile/evals/run-reconcile-evals.mjs::git-os-devnull': 2,
+});
 
 const USAGE = 'Usage: node scripts/check-cross-os-paths.mjs [--root DIR] [--no-baseline] [--today YYYY-MM-DD] [--help]';
 const WAIVER_GUIDE = [
@@ -26,7 +31,8 @@ const WAIVER_GUIDE = [
 const PATH_RELATIVE_ASSIGN_RE = /\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?<!posix\.)path\.relative\(/u;
 const INLINE_PATH_RELATIVE_RE = /(?<!posix\.)path\.relative\([^)]*\)\s*\.\s*startsWith\((['"`])\.\./u;
 const BARE_DOTDOT_STARTS_WITH_RE = /\.startsWith\(\s*['"]\.\.['"]\s*\)/u;
-const GIT_DEVNULL_RE = /(?:GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|core\.hooksPath)[^\n]*\b(?:os\.)?devNull\b/u;
+const GIT_PATH_RE = /^(?:GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|core\.hooksPath)$/iu;
+const WINDOWS_NULL_RE = /^(?:[\\/]{2}\.[\\/])?nul$/iu;
 const SYMLINK_CALL_RE = /\bsymlink(?:Sync)?\s*\(/u;
 const RAW_DOTDOT_PATH_EXPR_RE = /(?:\[[^\]]*['"]\.\.['"][^\]]*\]\.join\(|`[^`]*\$\{[^}]+\}[^`]*(?:[\\/]|\$\{path\.sep\})\.\.(?:[\\/]|\$\{path\.sep\}|`)[^`]*`|\+\s*['"](?:[\\/]|\\\\)\.\.(?:[\\/]|\\\\|['"]))/u;
 const PLATFORM_GUARD_RE = /\bprocess\.platform\b|\bisWindows\b/u;
@@ -53,6 +59,103 @@ function walkCodeFiles(rootDir, currentDir, results) {
     if (SELF_FILES.has(relative)) continue;
     results.push({ absolute, relative });
   }
+}
+
+// Rule 3 counts each Git path use independently, including multiple uses on one line.
+function gitNullLines(tree) {
+  const lines = new Map();
+  if (!/GIT_CONFIG_|core\.hooksPath/iu.test(tree.text)) return lines;
+  let devices = new Set(['devNull']);
+
+  function isDevice(value) {
+    if (!value) return false;
+    if (ts.isStringLiteralLike(value)) return WINDOWS_NULL_RE.test(value.text);
+    if (ts.isIdentifier(value)) return devices.has(value.text);
+    if (ts.isPropertyAccessExpression(value)) return value.name.text === 'devNull';
+    if (ts.isConditionalExpression(value)) return isDevice(value.whenTrue) || isDevice(value.whenFalse);
+    if (ts.isParenthesizedExpression(value) || ts.isAsExpression(value)) return isDevice(value.expression);
+    return false;
+  }
+
+  function report(node) {
+    const line = tree.getLineAndCharacterOfPosition(node.getStart(tree)).line;
+    lines.set(line, (lines.get(line) ?? 0) + 1);
+  }
+
+  function entry(node) {
+    if (!node) return [];
+    if (ts.isExpressionStatement(node)) node = node.expression;
+    if (ts.isVariableDeclaration(node)) return [node.name.text, node.initializer];
+    if (ts.isPropertyAssignment(node)) {
+      const name = node.name;
+      return [ts.isComputedPropertyName(name) ? name.expression.text : name.text, node.initializer];
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      const { left, right } = node;
+      if (ts.isPropertyAccessExpression(left)) return [left.name.text, right, left.expression.getText(tree)];
+      if (ts.isElementAccessExpression(left)) return [left.argumentExpression.text, right, left.expression.getText(tree)];
+      if (ts.isIdentifier(left)) return [left.text, right];
+    }
+    return [];
+  }
+
+  function isHooksValue(key, receiver, previous) {
+    const index = /^GIT_CONFIG_VALUE_(\d+)$/iu.exec(key)?.[1];
+    if (!index) return false;
+    const [priorKey, priorValue, priorReceiver] = entry(previous);
+    return priorReceiver === receiver && priorKey?.toUpperCase() === 'GIT_CONFIG_KEY_' + index
+      && priorValue && ts.isStringLiteralLike(priorValue) && /^core\.hooksPath$/iu.test(priorValue.text);
+  }
+
+  function bind(name, value) {
+    if (isDevice(value)) devices.add(name);
+    else devices.delete(name);
+  }
+
+  function visit(node, previous) {
+    const outer = devices;
+    if (ts.isBlock(node) || ts.isFunctionLike(node)) devices = new Set(outer);
+    if ((ts.isVariableDeclaration(node) || ts.isParameter(node)) && ts.isIdentifier(node.name)) {
+      bind(node.name.text, node.initializer);
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(node.left)) {
+      bind(node.left.text, node.right);
+    }
+    if (ts.isPropertyAssignment(node) || ts.isBinaryExpression(node) || ts.isVariableDeclaration(node)) {
+      const [key, value, receiver] = entry(node);
+      if ((GIT_PATH_RE.test(key) || isHooksValue(key, receiver, previous)) && isDevice(value)) report(node);
+    }
+    // Git arguments can be separate strings, a single -c key=value, or a template.
+    if (ts.isArrayLiteralExpression(node) || ts.isCallExpression(node)) {
+      const args = node.elements ?? node.arguments;
+      args.forEach((arg, i) => {
+        if (ts.isStringLiteralLike(arg) && GIT_PATH_RE.test(arg.text) && isDevice(args[i + 1])) report(arg);
+      });
+    }
+    if (ts.isStringLiteralLike(node)) {
+      const separator = node.text.indexOf('=');
+      const key = node.text.slice(0, separator);
+      const value = node.text.slice(separator + 1);
+      if (separator > 0 && GIT_PATH_RE.test(key) && WINDOWS_NULL_RE.test(value)) report(node);
+    } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken
+      && ts.isStringLiteralLike(node.left) && node.left.text.endsWith('=')
+      && GIT_PATH_RE.test(node.left.text.slice(0, -1)) && isDevice(node.right)) {
+      report(node);
+    } else if (ts.isTemplateExpression(node) && node.head.text.endsWith('=')
+      && GIT_PATH_RE.test(node.head.text.slice(0, -1)) && isDevice(node.templateSpans[0].expression)) {
+      report(node);
+    }
+
+    // Keep adjacent env assignments paired across their statement wrappers.
+    let prior = ts.isExpressionStatement(node) ? previous : undefined;
+    ts.forEachChild(node, child => {
+      visit(child, prior);
+      prior = child;
+    });
+    devices = outer;
+  }
+  visit(tree);
+  return lines;
 }
 
 function scanSource(source, fileRelative) {
@@ -92,7 +195,7 @@ function scanSource(source, fileRelative) {
     cursor = scanner.getTextPos();
   }
   // Split only after scanning: U+2028 and U+2029 are legal inside quoted strings.
-  return { codeLines: (output + source.slice(cursor)).split(/\r\n?|[\n\u2028\u2029]/u), waivers };
+  return { gitLines: gitNullLines(tree), codeLines: (output + source.slice(cursor)).split(/\r\n?|[\n\u2028\u2029]/u), waivers };
 }
 
 function isCalendarDate(value) {
@@ -169,7 +272,7 @@ function tempDirSuggestion(fileRelative, tempScope) {
 }
 
 function inspectFile(fileRelative, source, today) {
-  const { codeLines, waivers } = scanSource(source, fileRelative);
+  const { gitLines, codeLines, waivers } = scanSource(source, fileRelative);
   const findings = [];
   const tempScope = tempDirScope(fileRelative);
   const waived = new Set();
@@ -202,13 +305,12 @@ function inspectFile(fileRelative, source, today) {
       }
     }
 
-    // Rule 3: Git for Windows maps '/dev/null' itself; Node's os.devNull (\\.\nul) fails as a Git path.
-    if (GIT_DEVNULL_RE.test(line)) {
+    for (let count = gitLines.get(index) ?? 0; count > 0; count -= 1) {
       findings.push({
         file: fileRelative,
         line: lineNumber,
         rule: 'git-os-devnull',
-        message: "Do not pass os.devNull to Git config/hooks paths (breaks on Git for Windows). Use '/dev/null' instead.",
+        message: "Do not pass os.devNull or 'NUL' to Git config/hooks paths. Git for Windows maps '/dev/null' itself. Use '/dev/null' instead.",
       });
     }
 

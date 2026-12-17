@@ -6,7 +6,10 @@ import { runtimeServer } from './vitest.config.js';
 
 export default defineConfig({
   test: {
-    server: runtimeServer,
+    server: {
+      // Let Node load compiled snapshots whose source maps reference files outside dist.
+      deps: { external: [...runtimeServer.deps.external, /[/\\]\.release[/\\]build-snapshots[/\\]/u] },
+    },
     environment: 'node',
     include: ['tests/smoke/**/*.ts'],
     setupFiles: ['tests/setup/test-isolation.ts', 'tests/setup/test-isolation-smoke.ts'],
