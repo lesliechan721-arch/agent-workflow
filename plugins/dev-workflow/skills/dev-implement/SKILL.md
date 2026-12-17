@@ -3,7 +3,7 @@ name: dev-implement
 description: 显式启动的开发实现入口：从已确认 spec.md 或清晰需求出发，经规模分级、切片规划与按需隔离的多代理执行完成交付与独立验真审查；支持“只拆切片停在开工前”与中断零返工续跑。
 user-invocable: true
 disable-model-invocation: true
-compatibility: AW 支持的宿主；多代理委派依赖可用的 spawn-subagent，产品对齐与编排按需协作 decision-kit 与 agent-orchestrate，决策台账脚本需要 Node.js 22+；单 Skill Portable 导出或缺少伙伴技能/子代理时，按正文内联工程判据与本地真实验证回退并披露覆盖受限。
+compatibility: AW 支持的宿主；多代理委派依赖可用的 spawn-subagent，产品对齐与编排按需协作 decision-kit 与 agent-orchestrate，决策台账与账本脚本需要 Node.js 22+；单 Skill Portable 导出或缺少伙伴技能/子代理时，按正文内联工程判据与本地真实验证回退并披露覆盖受限。
 metadata:
   short-description: 按规模分级与切片 DAG 组织多代理实施、按需隔离合并及独立验真收口
 ---
@@ -43,7 +43,7 @@ metadata:
 | 命令或循环会重试、中断、重启 | **Idempotency**：按“当前真实状态 vs 目标”算下一步，写临时文件后原子重命名；检验任意步崩溃与重复跑 | `principles/idempotency.md` |
 | 公开 API、CLI、UI 或交互改动 | **Experience First**：先走一遍错误态、空态与部分完成态，不把内部细节甩给调用方，每条报错给出可恢复动作 | `principles/experience-first.md` |
 | 多步批量编辑、迁移或提交排序 | **Sequence Verifiable Units**：每小单元闭环验绿再推下一步；先失败测试再修复、先减法再重塑、先基线再优化 | `principles/sequence-verifiable-units.md` |
-| 非平凡编辑、迁移、分析或比对 | **Build the Lever**：确定性脚本胜过扇出子代理；手工做完第 1 份后写最小可复跑脚本检验（长期检查入 diff；一次性迁移脚本落 `<task>/tmp/` 或仓外临时目录；只读路线仅落仓外临时目录） | `principles/build-the-lever.md` |
+| 非平凡编辑、迁移、分析或比对 | **Build the Lever**：确定性脚本（代码同形批改优先 AST codemod）胜过正则替换与扇出子代理；手工做完第 1 份后写最小可复跑脚本检验（长期检查入 diff；一次性脚本落 `<task>/tmp/` 或仓外临时目录；只读路线仅落仓外临时目录） | `principles/build-the-lever.md` |
 | 连续两次同前提修复失败同一检查 | **Attack the Premise（硬停）**：立刻停手不再打同类补丁，一句话写下共同前提并跑直接证伪实验 | `principles/attack-the-premise.md` |
 | 同一指令或纠正第 2 次出现 | **Encode Lessons in Structure**：优先把规则编码为结构与机械检查而非叠文字（架构消除 → 类型/Lint/CI 强拦 → 行为测试 → 文档）；新防线须先用坏样本跑红再删被替代文字 | `principles/encode-lessons-in-structure.md` |
 | 大输出、大文件、批量读或阶段切换 | **Guard the Context Window**：大负载外移子代理/文件，主线程传指针；阶段边界先分流是否留在当前会话（切环境提示启动 `dev-handoff` / 独立子任务派子代理），留本会话按 `继续 > 建议用户清空（先留指针）> 建议用户压缩` | `principles/guard-the-context-window.md` |
@@ -77,7 +77,7 @@ metadata:
 
 3. **切片策略与一票一文件**：
    - **默认垂直切片（Tracer-Bullet First）**：每张切片交付一条可独立验真的端到端垂直行为（无法独立跑通真实运行验收的单元，与其承载验收的集成边界合入同一切片，不把“实现”与“真实验收”拆成两张水平片）；**第 1 片优先攻最高风险、最可能推翻设计假设的探路或脚手架切片**。底层共享变更推广前，先用至少 1 个真实消费者贯通正常与失败路径。
-   - **宽范围机械重构例外（Expand → Migrate Batches → Contract）**：统一接口或约定需跨大量消费者切换时，显式按三阶段切片——先扩出新路径（Expand）、再分批迁移消费者（Migrate Batches，确定性批改优先 `Build the Lever` 写脚本）、最后单波删净旧路径（Contract）。
+   - **宽范围机械重构例外（Expand → Migrate Batches → Contract）**：统一接口或约定需跨大量消费者切换时，显式按三阶段切片——先扩出新路径（Expand）、再分批迁移消费者（Migrate Batches，确定性批改按 `Build the Lever` 优先写脚本/AST codemod）、最后单波删净旧路径（Contract）。
    - **一票一文件（Tier 2）**：`plan.md` 单源维护 `Stage`、`Budget`、`Blocked by` 与 `Status`；每张 `tasks/<NN>-<slug>.md` 只写不可变任务合同（行为、`spec.md` 指针、写范围、验收命令，**禁贴易过时源码**）与核验后 `Execution Record`。
 
 4. **默认落盘直接开工（非阻塞通报）**：
@@ -125,7 +125,7 @@ node scripts/decision-log.mjs append <logfile> --phase implement --decision "<�
    - **`需求/Spec 疑点` 分层处置**：属 `工程默认(可改)` 或技术基线失实的，主控回流架构/修订 `spec.md` §5 并推进；属 `用户已确认` 产品规则、体验或边界冲突的，**立即暂停**并将运行/代码证据交用户裁决。
    - **阻塞修复与分级重验**：仅 `dev-review` 判为 `阻塞` 的项交全新干净上下文的 fresh implementer 修复（传冲突证据与目标不变量，不逐字口述新增正文以免架空干净上下文；`非阻塞建议` 与 `基线旧债` 不拦交付、不开新审查轮，可顺手处理，有实证的延后旧债或核心漏测可在末尾经确认记入 `.dev-workflows/backlog.md` 卡片）。局部小修/单点守卫只重跑**失效验证项 + 相关回归门禁**；命中 `dev-review` 完整复审门槛时，同步重跑完整独立 `dev-verify` + `dev-review`。
    - **收敛硬停**：完整审查达 2 轮上限仍检出阻塞项（按 `dev-review`「审查上限」硬停，不得自行修补收口），或同前提修复连败 2 次触发 `Attack the Premise` 证伪后仍未收拢时，立即进入安全暂停交用户裁决。
-4. **收口、台账抽查与清理**：Tier 2 收口抽查 `decisions.tsv` 确认关键 evidence 路径可达；确认 `git worktree list` 无残留临时 worktree/分支，存在 `plan.md` 则置 `Stage: delivered`；若 `dev-verify` 提出沉淀、既有 `verify-*` 补录或 `Stale` 同步建议，末尾一句话提示落地脚本或启动 `dev-verify-author`；延后线索记卡、复盘衔接及点名卡片消费后删卡（若当前入口支持）按入口铁律与账本/分诊路线处理。保留 `.dev-workflows/<task>/` 过程目录供追溯（不自动 `git add`/提交，绝不自动 `git push` 或建 PR）。
+4. **收口、台账抽查与清理**：Tier 2 收口抽查 `decisions.tsv` 确认关键 evidence 路径可达；确认 `git worktree list` 无残留临时 worktree/分支，存在 `plan.md` 则置 `Stage: delivered`；若 `dev-verify` 提出沉淀、既有 `verify-*` 补录或 `Stale` 同步建议，末尾一句话提示落地脚本或启动 `dev-verify-author`；其余延后线索（含超当前写范围的仓库级静态防线/棘轮或基线缩减机会，记 `retro` 卡而不混入业务 Diff）、复盘衔接及点名卡片消费后删卡（若当前入口支持）按入口铁律与账本/分诊路线处理。保留 `.dev-workflows/<task>/` 过程目录供追溯（不自动 `git add`/提交，绝不自动 `git push` 或建 PR）。
 
 ## 安全暂停出口
 

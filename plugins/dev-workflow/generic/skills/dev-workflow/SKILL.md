@@ -3,7 +3,7 @@ name: dev-workflow
 description: 启动完整开发工作流：内置跨阶段工程判据与自主边界，按目标进入十条正交专业路线（调研、设计、实现、故障修复、重构简化、性能、持续寻优、自定义元路线、积压账本分诊、会话环境复盘）并完成跨能力协作与真实验证闭环。
 user-invocable: true
 disable-model-invocation: true
-compatibility: AW 支持的宿主；子代理委派依赖可用的 spawn-subagent，平行扇出与多方案竞争按需协作 agent-orchestrate，Agent-Facing 设计/审查与本仓一手 Skill 改进依赖 agent-content-toolkit 与 agent-skill-toolkit，决策台账脚本需要 Node.js 22+，产品对齐、原型批注与复杂材料呈现按需协作 decision-kit、web-feedback 与 human-content。
+compatibility: AW 支持的宿主；子代理委派依赖可用的 spawn-subagent，平行扇出与多方案竞争按需协作 agent-orchestrate，Agent-Facing 设计/审查与本仓一手 Skill 改进依赖 agent-content-toolkit 与 agent-skill-toolkit，决策台账与账本脚本需要 Node.js 22+，产品对齐、原型批注与复杂材料呈现按需协作 decision-kit、web-feedback 与 human-content。
 metadata:
   short-description: 按用户目标选入开发、积压分诊或复盘路线，内置工程判据并完成验证闭环
 ---
@@ -41,7 +41,7 @@ metadata:
 | 命令或循环会重试、中断、重启 | **Idempotency**：按“当前真实状态 vs 目标”算下一步，写临时文件后原子重命名；检验任意步崩溃与重复跑 | `principles/idempotency.md` |
 | 公开 API、CLI、UI 或交互改动 | **Experience First**：先走一遍错误态、空态与部分完成态，不把内部细节甩给调用方，每条报错给出可恢复动作 | `principles/experience-first.md` |
 | 多步批量编辑、迁移或提交排序 | **Sequence Verifiable Units**：每小单元闭环验绿再推下一步；先失败测试再修复、先减法再重塑、先基线再优化 | `principles/sequence-verifiable-units.md` |
-| 非平凡编辑、迁移、分析或比对 | **Build the Lever**：确定性脚本胜过扇出子代理；手工做完第 1 份后写最小可复跑脚本检验（长期检查入 diff；一次性迁移脚本落 `<task>/tmp/` 或仓外临时目录；只读路线仅落仓外临时目录） | `principles/build-the-lever.md` |
+| 非平凡编辑、迁移、分析或比对 | **Build the Lever**：确定性脚本（代码同形批改优先 AST codemod）胜过正则替换与扇出子代理；手工做完第 1 份后写最小可复跑脚本检验（长期检查入 diff；一次性脚本落 `<task>/tmp/` 或仓外临时目录；只读路线仅落仓外临时目录） | `principles/build-the-lever.md` |
 | 连续两次同前提修复失败同一检查 | **Attack the Premise（硬停）**：立刻停手不再打同类补丁，一句话写下共同前提并跑直接证伪实验 | `principles/attack-the-premise.md` |
 | 同一指令或纠正第 2 次出现 | **Encode Lessons in Structure**：优先把规则编码为结构与机械检查而非叠文字（架构消除 → 类型/Lint/CI 强拦 → 行为测试 → 文档）；新防线须先用坏样本跑红再删被替代文字 | `principles/encode-lessons-in-structure.md` |
 | 大输出、大文件、批量读或阶段切换 | **Guard the Context Window**：大负载外移子代理/文件，主线程传指针；阶段边界先分流是否留在当前会话（切环境提示启动 `dev-handoff` / 独立子任务派子代理），留本会话按 `继续 > 建议用户清空（先留指针）> 建议用户压缩` | `principles/guard-the-context-window.md` |

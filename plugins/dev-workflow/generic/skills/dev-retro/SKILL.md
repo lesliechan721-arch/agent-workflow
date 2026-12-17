@@ -3,7 +3,7 @@ name: dev-retro
 description: 复盘会话环境摩擦或仓库历史重复错的快捷入口：内置完整跨阶段工程判据，先输出只读分级提案，经逐项批准后逐级硬化仓库或落地本仓一手 Skill 改进并验证。
 user-invocable: true
 disable-model-invocation: true
-compatibility: AW 支持的宿主；默认读取当前会话上下文，按需检索项目 Git 历史，仅在用户逐项批准后修改仓库文件、本仓一手 Skill 权威源码和/或更新本地 .dev-workflows/backlog.md 并运行本地检查；本仓一手 Skill 改动依赖 agent-content-toolkit 与 agent-skill-toolkit。
+compatibility: AW 支持的宿主；默认读取当前会话上下文，按需检索项目 Git 历史，仅在用户逐项批准后修改仓库文件、本仓一手 Skill 权威源码和/或更新本地 .dev-workflows/backlog.md 并运行本地检查；本仓一手 Skill 改动依赖 agent-content-toolkit 与 agent-skill-toolkit，可选账本 CLI 依赖 Node.js 22+。
 metadata:
   short-description: 复盘会话摩擦与重复错，先只读提案、批准后硬化仓库或本仓一手 Skill
 ---
@@ -38,7 +38,7 @@ metadata:
 | 命令或循环会重试、中断、重启 | **Idempotency**：按“当前真实状态 vs 目标”算下一步，写临时文件后原子重命名；检验任意步崩溃与重复跑 | `principles/idempotency.md` |
 | 公开 API、CLI、UI 或交互改动 | **Experience First**：先走一遍错误态、空态与部分完成态，不把内部细节甩给调用方，每条报错给出可恢复动作 | `principles/experience-first.md` |
 | 多步批量编辑、迁移或提交排序 | **Sequence Verifiable Units**：每小单元闭环验绿再推下一步；先失败测试再修复、先减法再重塑、先基线再优化 | `principles/sequence-verifiable-units.md` |
-| 非平凡编辑、迁移、分析或比对 | **Build the Lever**：确定性脚本胜过扇出子代理；手工做完第 1 份后写最小可复跑脚本检验（长期检查入 diff；一次性迁移脚本落 `<task>/tmp/` 或仓外临时目录；只读路线仅落仓外临时目录） | `principles/build-the-lever.md` |
+| 非平凡编辑、迁移、分析或比对 | **Build the Lever**：确定性脚本（代码同形批改优先 AST codemod）胜过正则替换与扇出子代理；手工做完第 1 份后写最小可复跑脚本检验（长期检查入 diff；一次性脚本落 `<task>/tmp/` 或仓外临时目录；只读路线仅落仓外临时目录） | `principles/build-the-lever.md` |
 | 连续两次同前提修复失败同一检查 | **Attack the Premise（硬停）**：立刻停手不再打同类补丁，一句话写下共同前提并跑直接证伪实验 | `principles/attack-the-premise.md` |
 | 同一指令或纠正第 2 次出现 | **Encode Lessons in Structure**：优先把规则编码为结构与机械检查而非叠文字（架构消除 → 类型/Lint/CI 强拦 → 行为测试 → 文档）；新防线须先用坏样本跑红再删被替代文字 | `principles/encode-lessons-in-structure.md` |
 | 大输出、大文件、批量读或阶段切换 | **Guard the Context Window**：大负载外移子代理/文件，主线程传指针；阶段边界先分流是否留在当前会话（切环境提示启动 `dev-handoff` / 独立子任务派子代理），留本会话按 `继续 > 建议用户清空（先留指针）> 建议用户压缩` | `principles/guard-the-context-window.md` |
@@ -64,7 +64,7 @@ metadata:
 1. **Navigation（导航与发现）**：搜错目录、漏读权威定义或反复绕路 → 补最小读取指针、索引或命名澄清。
 2. **Automated checks（自动化检查）**：**先查已有但未接线、被跳过或已失效的检查**；**全仓缺乏任何自动化 guardrail 本身就是高优先级 finding**。
 3. **Coding standards vs Deterministic checks（规范与确定性检查二分）**：机械违规（语法、禁用 API、import 形状、路径、schema/字段校验）下沉为确定性 lint / typecheck / 脚本 / CI；需结合语境权衡的判断型规范放审查期按需文档（如 `CODING_STANDARDS.md`），不挤占实现上下文。
-4. **Root agent instructions 审计与瘦身**：逐条核查常驻根指令（如 `AGENTS.md`）——已有架构/类型/Lint/CI 机械强制的**提议删文字**，可机械强制但未强制的按第 3 项升级，仅属审查判断的外移审查文档（实施前必守的安全/恢复底线与最短读取入口保留）；优先做减法，不另建冗余对照表。
+4. **Root agent instructions 审计与瘦身**：轻量识别常驻根指令（如 `AGENTS.md`）中已被机械检查覆盖或复述代码的明显冗余条目；日常单文件写作与精简按 `agent-content` 处理，仓库 Agent 指令系统盘点、先机械化跑红再删文或盲测消融裁枝在提案中提示用户显式启动手动入口 `audit-agent-content`（不宣称自动拉起，不在本路线维护平行盘点流程）。
 5. **Tool economy（工具与输出经济性）**：重复冗长命令、噪声淹没信号的构建/测试输出、低效多步检索 → 补定向脚本入口或输出过滤约定。
 6. **No-ops（无用功与死流程）**：不改变决策的仪式、冗余模板、失效脚本或过时说明 → 提议删减或合并。
 7. **Information access（信息可达性）**：缺少最小复现样例、关键环境变量说明、本地诊断命令或断链文档 → 补最小可执行入口。
@@ -74,7 +74,7 @@ metadata:
 - **默认心智模型（局部视野 Agent）**：假设后续贡献者是**只看得见自己打开那几个文件的 Agent**——它会照抄最近代码、走能编译通过的最短路。硬化目标是让“单看一个文件觉得对的改法，对整座仓库都确实是对的”。
 - **统一硬化优先级（选能生效的最高层级）**：① **架构消除**（单一真相源、隐藏内部实现使错误 import 直接报错、删掉会被照抄的旧路径与死代码）→ ② **类型 / Lint / CI 强拦**（报错直接写出应改用的替代物）→ ③ **行为回归测试** → ④ **审查期判断规范与导航**（仅限无法机械编码的判断型约束），并叠加：
   - **2 次系统性门槛**：首次轻量机械违规获批后可直接补 lint / check / 脚本；**至少出现 2 次的同类错误**才启动系统性架构消除或跨模块类型改造。
-  - **增量拦截与特例锚定**：历史存量违规采用增量拦截（ratchet），只拦新增不连坐存量；同步修或删“行为坏了仍通过”或“仅改内部实现就挂”的坏测试。新机械防线的**任何特例必须写在违规行旁，附原因、过期时间/移除条件与人工批准**。
+  - **原生静态防线、棘轮与特例合同**：新增或改造类型/Lint/静态脚本/CI 门禁时，自缩减基线、双形态行内特例（临时 `until:` 与测试/夹具 `remove-when:`）、自解释报错、单一聚合入口与坏样本红灯验真统一遵循 `references/static-guard-contract.md`；若目标仓需要体系化历史仓建基或常态静态门禁巡检，在提案中建议用户显式启动手动入口 `dev-guard-author`（不宣称自动拉起）。
 - **本仓一手 Skill 源码 vs 只读缓存护栏**：
   - **严禁原地修改已安装插件缓存与构建生成物**：宿主插件缓存、托管运行包、`AW_HOME` 运行时目录及 `dist/`、`plugins-dist/` 等构建产物一律禁改。
   - **本仓一手权威 Skill 源码**（如 `plugins/` 或 `.agents/skills/`）：
@@ -100,7 +100,7 @@ metadata:
 ### 阶段 2：按批准落地、验红绿与账本更新
 
 - **严守批准与提交边界**：仅按明确批准与阶段 1 路由修改仓库文件、本仓一手 Skill 权威源码（不具备子代理条件时原地落地并如实披露）和/或更新 `.dev-workflows/backlog.md`（允许零源码改动），不夹带未批准修改，**绝不自动 `git commit`、`git push` 或创建 PR**。用户选**带走交接**时保持零源码改动、阶段 1 未附摘要则按需补 1 段，且关联账本卡片在落地验证前保持 `open`（不得提前删卡）。
-- **机械防线坏样本验证**：每条落地的机械防线（类型/Lint/CI/测试），**必须用真实历史坏样本或最小复现违规亲眼跑出红灯拦截**，再恢复现场验证 clean 基线通过并汇报真实命令与退出码。坏样本优先写入独立临时文件或测试夹具并在验完后删除；若须临时改动既有文件，仅精确撤回自己注入的坏样本行，**严禁使用 `git checkout`/`git reset` 覆盖用户既有未提交改动**。
+- **机械防线坏样本验证**：每条落地的机械防线（类型/Lint/CI/测试）均按 `references/static-guard-contract.md` 第 2 节完成坏样本红灯验真、脏工作区保护与还原绿灯复跑，并汇报真实命令与退出码。
 - **本仓一手 Skill 验证**：按第 3 节本仓一手 Skill 护栏完成构建（待生成/共享模板源码）、可用静态包与插件测试校验及必要独立 `dev-review`，收口汇报真实命令、退出码与未校验范围。
 - **账本更新**：按 `references/feedback-backlog.md` 写入/累加确认暂缓的 `retro` 与 `skill` 卡片、按确认更新既有卡片状态（`open` / `deferred` 及 `重看条件`），并对已落地验证或获批关闭/失效的卡片直接删卡并回显；每次写入、累加、改态或删卡后均附该协议规定的固定尾行及当前活跃计数。
 - **汇总**：已落地改动与文件及执行方式（原地 / 干净上下文子代理 / 零源码带走交接）、红/绿与校验实测输出（含独立审查状态）、账本变更与删卡回显、未批准保留条目及 `Skill Backlog`（如有）。

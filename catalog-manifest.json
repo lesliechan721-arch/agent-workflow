@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.136",
+  "catalogVersion": "0.1.0-beta.137",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -23,7 +23,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "f5de878a6ad392eaa44539616b342d21718a2c55"
+    "sourceHead": "4799c78382b1197ac06e8e0ed56ee888f7d413d9"
   },
   "entries": [
     {
@@ -101,7 +101,7 @@
       "description": "编写、重构或只读评价给 Agent 读取的内容；强化具象机制、反抽象压缩、去免责剪枝、读取指针、信息层级与多跳控制。",
       "interface": {
         "displayName": "Agent Content Toolkit",
-        "shortDescription": "编写、重构和评价高杠杆、低冗余的 Agent-facing 内容",
+        "shortDescription": "编写、重构、评价与按入口审计消融高杠杆、低冗余的 Agent-facing 内容",
         "capabilities": [
           "Skills"
         ]
@@ -117,20 +117,22 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.24",
+      "version": "0.1.0-beta.25",
       "dependencies": [],
       "requires": {
         "aw": {
           "capabilities": [
+            "aw.plugin-build-config.v1",
             "aw.plugin-manifest.v4",
             "aw.plugin-skills.v1",
-            "aw.portable-skills.v1"
+            "aw.portable-skills.v1",
+            "aw.runtime-imports.v1"
           ]
         }
       },
-      "artifactDigest": "sha256:cdc95903f9a2a4db543e31589ef958ab4ea3ed087c94ef231728212380c5e64c",
-      "manifestDigest": "sha256:9bc1f9ec4c3778e68b498f79efda927deb518205ed91278fb8ed1364c0a22454",
-      "contentDigest": "sha256:ccb3db605e0779b59698d01e9aff282514f58f2d6341ba736a161e0cfa178c39"
+      "artifactDigest": "sha256:af6fe085da6faea4b9b25404613337aa967bc40ddb45ab72bff42e39eb466a23",
+      "manifestDigest": "sha256:3a1fc36aaa3a59a9ea5b80f24a5fb0df20448665ce2ae2b8676e4ca095a34635",
+      "contentDigest": "sha256:a62c6770285a9d2827ce68905292ce0aa15a0a2e332cc28bc1fee044962653f6"
     },
     {
       "name": "agent-explore",
@@ -290,7 +292,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.38",
+      "version": "0.1.0-beta.39",
       "dependencies": [
         "agent-content-toolkit"
       ],
@@ -305,9 +307,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:502a6e45fb75ccea30eda8f69b2621aaa5dcf4414ad17568ae5baffee993bb5a",
-      "manifestDigest": "sha256:9c7d7ec282452ae73033641e43de9707c62a4e3b1d7200071534144ebbc71d5b",
-      "contentDigest": "sha256:a0abd25050f0b5b00c8a61c33a2fa0948530c532717f8b511f59a613830ae9cc"
+      "artifactDigest": "sha256:83fe61006e70958b3c5f13b0f510f03687223cfa79c3ade906538fc0155807d7",
+      "manifestDigest": "sha256:f8471a2bfe56498796a3948bf164764ba7be333c7fb4f36a4734b81350d43228",
+      "contentDigest": "sha256:8676930a1cc8d9eabfeaeee865ebe43fc07b8931d2ac1757b3e94c026dbe8a40"
     },
     {
       "name": "agent-subagent",
@@ -638,7 +640,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.4.0-beta.22",
+      "version": "0.4.0-beta.23",
       "dependencies": [
         "agent-content-toolkit",
         "agent-orchestrate",
@@ -680,9 +682,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:53d7ee77ec4279c4cde5316c7da1a6c8cc59e29c163c400f03c8803210e12221",
-      "manifestDigest": "sha256:936d8f9673b42d6f565da15c11ec80cc5cb850c38a825eb7c5e5aa6240c2078c",
-      "contentDigest": "sha256:67ae6383a27b76c6cc2a222dc408a1665e78e3b4883fec3a3507286226e87677"
+      "artifactDigest": "sha256:aff4c8ce850f379dfe7ce0d43357b9fcafa277e2e2d13af88cfbd46418cf70a3",
+      "manifestDigest": "sha256:7beef5037976652a3b47073d5370cf1eebfa16dc801ac1f82c4070461374e907",
+      "contentDigest": "sha256:6d4e993bc77a8ebc47f0ccdeb36289bde18d1fbbfad28bf0fa45698ae806b580"
     },
     {
       "name": "frontend-design",
@@ -838,7 +840,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.3",
+      "version": "0.1.0-beta.4",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -851,9 +853,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:bbe0de0081cd6f1eec8dcedce0bd3e545d8a84be27c0d5b2cc8498c0e6328437",
-      "manifestDigest": "sha256:b37d6e8ef4b39d9615a8152e46b23f4a22ba2ca9bf081a1873a03e223f905f57",
-      "contentDigest": "sha256:1dd15c552ac5fa524d79b15115d3ae426516054564d28e435356153cd8f42830"
+      "artifactDigest": "sha256:5e007de3e06b2f4ecb96cb7b632d4cae76baa43f880bbed8a1f1fb13a0c7bd9e",
+      "manifestDigest": "sha256:6e8ed2292feaccff85ce78359d48beb4141a26ec1684c000f73880779d82f488",
+      "contentDigest": "sha256:7cae7ae9d00ad93a16f04a6ecfebfc63a84319899994846df88a9135b0e2f9d3"
     }
   ]
 }

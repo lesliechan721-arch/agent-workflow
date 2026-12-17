@@ -1,4 +1,6 @@
 [
+  "generic/skills/agent-skill/scripts/check-skill.mjs",
+  "generic/skills/agent-skill/scripts/init-skill.mjs",
   "skills/agent-skill/scripts/check-skill.mjs",
   "skills/agent-skill/scripts/init-skill.mjs",
   "tooling/node_modules/marked/bin/marked.js",
