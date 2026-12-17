@@ -15,7 +15,7 @@ import { promisify } from 'node:util';
 import { EventEmitter } from 'node:events';
 import { openReceiver, readSession } from '../commands/lib/receiver-core.mjs';
 import { acquireOutput, openUrlInBrowser, readOutputOwner, receiverStatus, removeOwnerFile, startReceiver, stopReceiver, waitForBatch } from '../commands/lib/receiver-daemon.mjs';
-import { writeAtomic } from '../commands/lib/store.mjs';
+import { scanBatchFiles, writeAtomic } from '../commands/lib/store.mjs';
 
 const cli = fileURLToPath(new URL('../commands/cli.mjs', import.meta.url));
 const exec = promisify(execFile);
@@ -3136,64 +3136,100 @@ test('r3 closing edges: frozen abort reason after headers (B3), init-to-expired 
     }
 
     // 5 (A2.1 same-integer-ms deadline cutoff): positive timeout must NOT consume a batch published strictly after
-    // waitDeadlineEpochMs even when scanBatchFiles completes inside the exact same integer millisecond as waitDeadline.
+    // waitDeadlineEpochMs even when scanBatchFiles completes inside the exact same integer millisecond as waitDeadline,
+    // and must deliver a batch committed on the exact sub-ms deadline boundary.
     const outA21 = join(work, 'a21-same-ms-deadline');
     await mkdir(join(outA21, 'batches'), { recursive: true });
     const relA21 = await acquireOutput(outA21);
     const recA21 = await openReceiver({ outDir: outA21, idleMs: 60_000 });
     try {
-      let testedSameMsDeadline = false;
-      for (let attempt = 0; attempt < 12 && !testedSameMsDeadline; attempt += 1) {
-        const targetJson = join(outA21, 'batches', 'batch-001.json');
-        await rm(targetJson, { force: true });
-        const tmpPath = join(outA21, 'batches', `.prestage-a21-${attempt}.tmp`);
-        await writeFile(tmpPath, JSON.stringify({ batchId: 'batch-001', annotations: [] }));
-        const prev = Date.now();
-        while (Date.now() === prev) { /* align to start of integer ms */ }
-        const startInt = Date.now();
-        const startEpoch = performance.timeOrigin + performance.now();
-        const budgetMs = 15;
-        let commitMs = 0;
-        let published = false;
-        let scanEvalInt = -1;
-        const scanIds = new Set();
-        const a21Hook = createHook({
-          init(asyncId, type) {
-            if (type === 'FSREQPROMISE' && scanEvalInt === -1 && (new Error().stack ?? '').includes('scanBatchFiles')) {
-              scanIds.add(asyncId);
-            }
-          },
-          before(asyncId) {
-            if (scanIds.has(asyncId) && scanEvalInt === -1) {
-              scanEvalInt = Date.now();
-            }
-          },
-          destroy(asyncId) {
-            scanIds.delete(asyncId);
-          },
+      const targetJson = join(outA21, 'batches', 'batch-001.json');
+      const budgetMs = 15;
+
+      // 5a-1: deterministic same-integer-ms post-deadline cutoff (kills >= waitDeadline, <= waitDeadline, and mtimeMs-only mutants
+      // without depending on OS coarse fs timestamps or sub-ms real disk I/O jitter).
+      await rm(targetJson, { force: true });
+      const tmpPost = join(outA21, 'batches', '.prestage-a21-post.tmp');
+      await writeFile(tmpPost, JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+      const basePost = Date.now();
+      let postEpoch = basePost + 0.05; // waitDeadlineEpochMs = basePost + 15.05, waitDeadline = basePost + 16
+      let postPublished = false;
+      const resA21Post = await waitForBatch(outA21, {
+        cursor: 'v1:',
+        timeoutMs: budgetMs,
+        nowEpochMsFn: () => postEpoch,
+        scanBatchFilesFn: async (dir) => {
+          if (!postPublished) {
+            postPublished = true;
+            renameSync(tmpPost, targetJson);
+            // Inside same integer ms (basePost + 15 < waitDeadline), strictly past waitDeadlineEpochMs (15.05).
+            postEpoch = basePost + budgetMs + 0.35;
+          }
+          return scanBatchFiles(dir);
+        },
+        lstatFn: async (targetPath) => {
+          await lstat(targetPath);
+          // Pre-staged file keeps old mtimeMs, while rename updates ctimeMs strictly past waitDeadlineEpochMs inside same integer ms.
+          return { mtimeMs: basePost - 10, ctimeMs: basePost + budgetMs + 0.20 };
+        },
+      });
+      assert.equal(postPublished, true);
+      assert.deepEqual(resA21Post, { status: 'timeout', state: 'running', batchCount: 0, cursor: 'v1:' });
+      const resA21PostFollow = await waitForBatch(outA21, { cursor: 'v1:', timeoutMs: 0 });
+      assert.equal(resA21PostFollow.status, 'batch');
+      assert.equal(resA21PostFollow.cursor, 'v1:1');
+
+      // 5a-2: exact sub-ms deadline boundary (ctimeMs === waitDeadlineEpochMs) inside same integer ms must be delivered.
+      await rm(targetJson, { force: true });
+      const tmpExact = join(outA21, 'batches', '.prestage-a21-exact.tmp');
+      await writeFile(tmpExact, JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+      const baseExact = Date.now();
+      let exactEpoch = baseExact + 0.05;
+      let exactPublished = false;
+      const resA21Exact = await waitForBatch(outA21, {
+        cursor: 'v1:',
+        timeoutMs: budgetMs,
+        nowEpochMsFn: () => exactEpoch,
+        scanBatchFilesFn: async (dir) => {
+          if (!exactPublished) {
+            exactPublished = true;
+            renameSync(tmpExact, targetJson);
+            exactEpoch = baseExact + budgetMs + 0.35;
+          }
+          return scanBatchFiles(dir);
+        },
+        lstatFn: async (targetPath) => {
+          await lstat(targetPath);
+          return { mtimeMs: baseExact - 10, ctimeMs: baseExact + budgetMs + 0.05 };
+        },
+      });
+      assert.equal(exactPublished, true);
+      assert.equal(resA21Exact.status, 'batch');
+      assert.equal(resA21Exact.cursor, 'v1:1');
+      assert.equal(resA21Exact.batches[0].batchId, 'batch-001');
+
+      // 5b: real OS disk renameSync post-deadline cutoff with margin past Linux/Windows coarse fs timestamp ticks (no seams).
+      await rm(targetJson, { force: true });
+      const tmpReal = join(outA21, 'batches', '.prestage-a21-real.tmp');
+      await writeFile(tmpReal, JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+      let realPublished = false;
+      let realSpin;
+      try {
+        realSpin = setImmediate(() => {
+          const end = Date.now() + 60;
+          while (Date.now() < end) { /* cross 15ms budget + coarse OS fs timestamp granularity */ }
+          renameSync(tmpReal, targetJson);
+          realPublished = true;
         });
-        const spin = setImmediate(() => {
-          // Wait until strictly past startEpoch + budgetMs while staying inside the same integer millisecond startInt + budgetMs.
-          const targetEpoch = startEpoch + budgetMs + 0.15;
-          while (performance.timeOrigin + performance.now() < targetEpoch) { /* spin */ }
-          renameSync(tmpPath, targetJson);
-          published = true;
-          commitMs = performance.timeOrigin + performance.now();
-        });
-        a21Hook.enable();
-        let res;
-        try {
-          res = await waitForBatch(outA21, { cursor: 'v1:', timeoutMs: budgetMs });
-        } finally {
-          a21Hook.disable();
-          clearImmediate(spin);
-        }
-        if (published && Math.floor(commitMs) === startInt + budgetMs && scanEvalInt === startInt + budgetMs) {
-          testedSameMsDeadline = true;
-          assert.deepEqual(res, { status: 'timeout', state: 'running', batchCount: 0, cursor: 'v1:' });
-        }
+        const resA21Real = await waitForBatch(outA21, { cursor: 'v1:', timeoutMs: budgetMs });
+        assert.equal(realPublished, true);
+        assert.deepEqual(resA21Real, { status: 'timeout', state: 'running', batchCount: 0, cursor: 'v1:' });
+      } finally {
+        clearImmediate(realSpin);
       }
-      assert.equal(testedSameMsDeadline, true, 'expected scanBatchFiles to evaluate post-deadline publish inside same integer ms');
+      const resA21RealFollow = await waitForBatch(outA21, { cursor: 'v1:', timeoutMs: 0 });
+      assert.equal(resA21RealFollow.status, 'batch');
+      assert.equal(resA21RealFollow.cursor, 'v1:1');
     } finally {
       recA21.stop();
       await recA21.closed;
@@ -3376,31 +3412,43 @@ test('r3 closing edges: frozen abort reason after headers (B3), init-to-expired 
         );
       }
 
-      // 9b: batch committed strictly after integer deadline floor(startEpoch)+20 but before exact startEpoch+20 must be delivered.
-      let testedSubMsDelivery = false;
-      for (let attempt = 0; attempt < 10 && !testedSubMsDelivery; attempt += 1) {
-        const targetJson = join(outA1Sub, 'batches', 'batch-001.json');
-        await rm(targetJson, { force: true });
-        const tmpPath = join(outA1Sub, 'batches', `.prestage-a1sub-${attempt}.tmp`);
-        await writeFile(tmpPath, JSON.stringify({ batchId: 'batch-001', annotations: [] }));
-        while ((performance.timeOrigin + performance.now()) % 1 < 0.75) { /* align near end of integer ms */ }
-        const startEpoch = performance.timeOrigin + performance.now();
-        const intDeadline = Math.floor(startEpoch) + 20;
-        let commitEpoch = 0;
-        const pubTimer = setTimeout(() => {
-          while (performance.timeOrigin + performance.now() < intDeadline + 0.15) { /* wait just past integer deadline */ }
-          renameSync(tmpPath, targetJson);
-          commitEpoch = performance.timeOrigin + performance.now();
-        }, 18);
-        const res = await waitForBatch(outA1Sub, { cursor: 'v1:', timeoutMs: 20 });
-        clearTimeout(pubTimer);
-        if (commitEpoch > intDeadline && commitEpoch <= startEpoch + 20 - 0.1) {
-          testedSubMsDelivery = true;
-          assert.equal(res.status, 'batch', 'in-budget sub-ms publication before exact deadline must be delivered');
-          assert.equal(res.cursor, 'v1:1');
-        }
-      }
-      assert.equal(testedSubMsDelivery, true, 'expected to hit sub-ms in-budget publication window');
+      // 9b: batch committed strictly after integer deadline floor(startEpoch)+20 but before exact startEpoch+20 must be delivered
+      // via armDeadline()'s final forceCutoff scan (not truncated to integer ms).
+      const target9b = join(outA1Sub, 'batches', 'batch-001.json');
+      await rm(target9b, { force: true });
+      const tmp9b = join(outA1Sub, 'batches', '.prestage-a1sub.tmp');
+      await writeFile(tmp9b, JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+      const base9b = Date.now();
+      let epoch9b = base9b + 0.80; // intDeadline = base9b + 20, exact waitDeadlineEpochMs = base9b + 20.80
+      let scans9b = 0;
+      let published9b = false;
+      let finalScanLstat9b = false;
+      const res9b = await waitForBatch(outA1Sub, {
+        cursor: 'v1:',
+        timeoutMs: 20,
+        nowEpochMsFn: () => epoch9b,
+        scanBatchFilesFn: async (dir) => {
+          scans9b += 1;
+          const entries = await scanBatchFiles(dir);
+          // Scan #1 is initial readUnseenBatches; Scan #2 is checkBatches() inside the wait Promise.
+          // Return both empty, then publish and cross exact deadline so only armDeadline()'s forceCutoff scan can deliver it.
+          if (scans9b === 2 && !published9b) {
+            published9b = true;
+            renameSync(tmp9b, target9b);
+            epoch9b = base9b + 20.90;
+          }
+          return entries;
+        },
+        lstatFn: async (targetPath) => {
+          finalScanLstat9b = true;
+          await lstat(targetPath);
+          return { mtimeMs: base9b - 10, ctimeMs: base9b + 20.30 };
+        },
+      });
+      assert.equal(published9b, true);
+      assert.equal(finalScanLstat9b, true);
+      assert.equal(res9b.status, 'batch', 'in-budget sub-ms publication before exact deadline must be delivered');
+      assert.equal(res9b.cursor, 'v1:1');
 
       // 9c: stalled/transient-stale status check finishing right at deadline must NOT independently resolve timeout
       // and cancel armDeadline()'s mandatory final batch scan.
@@ -3408,7 +3456,7 @@ test('r3 closing edges: frozen abort reason after headers (B3), init-to-expired 
       const tmp9c = join(outA1Sub, 'batches', '.prestage-9c.tmp');
       await writeFile(tmp9c, JSON.stringify({ batchId: 'batch-001', annotations: [] }));
       const start9c = performance.timeOrigin + performance.now();
-      const budget9c = 45;
+      const budget9c = 100;
       let status9cCalls = 0;
       let paused9cTimer = false;
       let commit9cEpoch = 0;
@@ -3416,8 +3464,8 @@ test('r3 closing edges: frozen abort reason after headers (B3), init-to-expired 
         init(asyncId, type) {
           if (type === 'Timeout' && !paused9cTimer && (new Error().stack ?? '').includes('armDeadline')) {
             paused9cTimer = true;
-            // Delay deadlineTimer registration by 12ms so checkStatus() reaches truncated-grace return before deadlineTimer fires.
-            const end = performance.timeOrigin + performance.now() + 12;
+            // Delay deadlineTimer registration by 25ms so checkStatus() reaches truncated-grace return before deadlineTimer fires.
+            const end = performance.timeOrigin + performance.now() + 25;
             while (performance.timeOrigin + performance.now() < end) { /* expose competing timeout completion */ }
           }
         },
@@ -3431,11 +3479,12 @@ test('r3 closing edges: frozen abort reason after headers (B3), init-to-expired 
           receiverStatusFn: async (dir, opts) => {
             status9cCalls += 1;
             if (status9cCalls === 1) {
-              // After the 12ms hook pause (~t=13ms), wait until ~t=35ms (strictly inside 45ms budget), commit, then cross deadline before armDeadline fires (~t=57ms).
-              await delay(20);
+              // After the 25ms hook pause (~t=26ms), wait ~15ms (comfortably inside 100ms budget even on Windows 15.6ms ticks),
+              // commit, then cross deadline before armDeadline fires (~t=125ms).
+              await delay(15);
               renameSync(tmp9c, join(outA1Sub, 'batches', 'batch-001.json'));
               commit9cEpoch = performance.timeOrigin + performance.now();
-              const target = start9c + budget9c + 1;
+              const target = start9c + budget9c + 5;
               while (performance.timeOrigin + performance.now() < target) { /* cross deadline before armDeadline fires */ }
               return { state: 'stale', detail: '无法确认本地接收器仍在运行。', batchCount: 0, cursor: 'v1:' };
             }
