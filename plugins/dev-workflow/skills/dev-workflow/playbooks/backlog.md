@@ -13,7 +13,7 @@
 3. **判定推荐路由（允许改派初始 `kind`，默认不静默改写卡头）**：
    - 仓内代码/文档/测试修复、实施或设计吸收 → `playbooks/implement.md`、`playbooks/bug-fix.md`、`playbooks/refactor.md`、`playbooks/perf.md` 或 `playbooks/design.md`（含并入既有 `<task>/spec.md`）；
    - 会话摩擦、仓库常规环境防呆与**本仓可定位一手 Skill 权威源码**（如 `plugins/` 或 `.agents/skills/`）→ `playbooks/retro.md`（**严禁原地修改已安装插件缓存与构建生成物**）；
-   - 专用手动入口（涉及原生静态防线、自缩减棘轮、行内特例或 CI 门禁建基/维护的 `retro` 卡片 → `dev-guard-author`；全仓 Agent 指令文档盘点、机械下沉替换与盲测消融裁枝 → `audit-agent-content`；运行验证资产 → `dev-verify-author`；形式化验证资产 → `dev-formal-verify-author`；外部/跨仓 Skill → `reflect-agent-skill`）→ 标注 **`需手动切入 <entry>`**，附目标 `ID` 与精简上下文，**绝不宣称自动静默拉起手动 Skill**；
+   - 专用手动入口（涉及原生静态防线、自缩减棘轮、行内特例或 CI 门禁建基/维护的 `retro` 卡片 → `dev-guard-author`；仓库 Agent 指令盘点、机械下沉替换与盲测消融裁枝 → `audit-agent-content`；运行验证资产 → `dev-verify-author`；形式化验证资产 → `dev-formal-verify-author`；外部/跨仓 Skill → `reflect-agent-skill`）→ 标注 **`需手动切入 <entry>`**，附目标 `ID` 与精简上下文，**绝不宣称自动静默拉起手动 Skill**；
    - 仅有已安装只读缓存的外部 Skill → 声明禁止原地改缓存，提示提供权威源码路径、确认复制到本地覆盖目录或手动切入 `reflect-agent-skill`。
 4. **三组只读呈现并暂停**：写明核查目标分支与 `HEAD` SHA，按三组汇报（空组写 `无`）并标明 `实测输出 / 推断 / 未验证`：
    - **A. 已过期 / 已修复建议关闭**：`ID`、现行代码/提交反证与拟删卡摘要；

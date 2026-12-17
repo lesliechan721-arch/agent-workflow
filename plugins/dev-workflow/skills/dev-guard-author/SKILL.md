@@ -15,7 +15,7 @@ metadata:
 - **模式分流**：
   - 目标仓尚无约定静态门禁/棘轮基线，或用户要求历史仓冷启动建基 → 按下方**建基模式（四阶段）**推进（机械合同以 `references/static-guard-contract.md` 为唯一权威源）；
   - 目标仓已有静态门禁/棘轮且用户要求阶段巡检、清理过期特例或维护 → 读取并执行 `references/maintain-guards.md`（并对照 `references/static-guard-contract.md`；阶段 1 严守零工作区写入并暂停）。
-- **边界分流**：端到端运行验证 Skill 与功能地图提示用户显式启动 `dev-verify-author`；并发交错、锁租约或状态机形式化验证 Skill 提示显式启动 `dev-formal-verify-author`；会话摩擦复盘或本仓一手 Skill 改进提示显式启动 `dev-retro`；全仓 Agent 指令文档盘点与消融裁枝提示显式启动 `audit-agent-content`。**绝不宣称自动静默拉起任何手动入口。**
+- **边界分流**：端到端运行验证 Skill 与功能地图提示用户显式启动 `dev-verify-author`；并发交错、锁租约或状态机形式化验证 Skill 提示显式启动 `dev-formal-verify-author`；会话摩擦复盘或本仓一手 Skill 改进提示显式启动 `dev-retro`；仓库 Agent 指令盘点与消融裁枝提示显式启动 `audit-agent-content`。**绝不宣称自动静默拉起任何手动入口。**
 - **共用底线（建基与维护全程遵守）**：
   - 目标仓只落**原生可执行脚本、工具配置、基线与 CI 接线**——不在插件内打包语言级 linter，不默认生成项目 `guard-*` Skill，不维护脱离可执行命令的健康评分文档；
   - **严禁原地修改已安装插件缓存、托管运行包及 `dist/`/`plugins-dist/` 构建产物**；全程绝不自动 `git add`、`git commit`、`git push` 或建 PR；
@@ -34,7 +34,7 @@ metadata:
 
 若用户仅询问历史仓门禁评估或尚未授权写入，先只读给出拟落防线清单待确认后再写盘。授权落地时，优先启用生态原生检查（严格类型检查、内置 Lint、边界规则），仅对原生工具覆盖不到的仓库级不变量编写零额外负担的自定义静态检查脚本：
 
-1. **严格遵循单源合同**：读取并逐项满足 `references/static-guard-contract.md` 的 4 项机械合同（自缩减基线、双形态行内特例、自解释报错输出、单一聚合入口与 CI 接线）。
+1. **遵循单源合同**：读取 `references/static-guard-contract.md` 并满足适用机械合同（原生工具按其自身机制接入自解释报错、单一聚合入口与 CI；自定义棘轮脚本满足存量自缩减基线与双形态行内特例合同）。
 2. **按技术栈选用 1 跳参考**：目标仓属 TypeScript/JavaScript、Python、Go 或 Rust 时，读取 `references/stack-patterns.md` 选用对应原生工具链与实现陷阱要点；其他语言栈按同一合同选用该生态原生工具与脚本实现。
 3. **止血不扩围**：建基首轮仅落静态检查脚本、工具配置、存量冻结基线、聚合入口与 CI 接线，不顺手修改业务源码、不推动全仓存量清零。
 

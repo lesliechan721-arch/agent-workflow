@@ -19,7 +19,7 @@
 1. **Navigation（导航与发现）**：搜错目录、漏读权威定义或反复绕路 → 补最小读取指针、索引或命名澄清。
 2. **Automated checks（自动化检查）**：**先查已有但未接线、被跳过或已失效的检查**；**全仓缺乏任何自动化 guardrail 本身就是高优先级 finding**。
 3. **Coding standards vs Deterministic checks（规范与确定性检查二分）**：机械违规（语法、禁用 API、import 形状、路径、schema/字段校验）下沉为确定性 lint / typecheck / 脚本 / CI；需结合语境权衡的判断型规范放审查期按需文档（如 `CODING_STANDARDS.md`），不挤占实现上下文。
-4. **Root agent instructions 审计与瘦身**：轻量识别常驻根指令（如 `AGENTS.md`）中已被机械检查覆盖或复述代码的明显冗余条目；日常单文件写作与精简按 `agent-content` 处理，全仓系统盘点、先机械化跑红再删文或盲测消融裁枝在提案中提示用户显式启动手动入口 `audit-agent-content`（不宣称自动拉起，不在本路线维护平行盘点流程）。
+4. **Root agent instructions 审计与瘦身**：轻量识别常驻根指令（如 `AGENTS.md`）中已被机械检查覆盖或复述代码的明显冗余条目；日常单文件写作与精简按 `agent-content` 处理，仓库 Agent 指令系统盘点、先机械化跑红再删文或盲测消融裁枝在提案中提示用户显式启动手动入口 `audit-agent-content`（不宣称自动拉起，不在本路线维护平行盘点流程）。
 5. **Tool economy（工具与输出经济性）**：重复冗长命令、噪声淹没信号的构建/测试输出、低效多步检索 → 补定向脚本入口或输出过滤约定。
 6. **No-ops（无用功与死流程）**：不改变决策的仪式、冗余模板、失效脚本或过时说明 → 提议删减或合并。
 7. **Information access（信息可达性）**：缺少最小复现样例、关键环境变量说明、本地诊断命令或断链文档 → 补最小可执行入口。

@@ -1609,6 +1609,28 @@ test('backlog: drift uses literal repository refs, never the target or conversat
   assert.deepEqual(after.drift, []);
 });
 
+test('backlog: drift bounds long commit histories and invalid enum or unknown flags report actionable guidance', async (t) => {
+  const { options, cli } = await backlogFixture(t);
+  const { revision } = gitFixture(options);
+  revision('initial', 'AGENTS.md');
+  const { card } = cli([...addArgs, '--ref', 'AGENTS.md']);
+  let latest;
+  for (let i = 1; i <= 22; i += 1) {
+    latest = revision(`change-${i}`, 'AGENTS.md');
+  }
+  const [listed] = cli(['list', '--id', card.id, '--drift']).cards;
+  assert.equal(listed.drift.length, 21);
+  assert.equal(listed.drift[0], `${latest} change-22`);
+  assert.match(listed.drift.at(-1), /truncated to latest 20 commits/u);
+
+  assert.match(cli(['add', '--kind', 'bogus', '--target', 't', '--source', 's', '--summary', 'm', '--predicate', 'p'], 2).error, /retro\|skill\|verify\|formal\|debt/u);
+  assert.match(cli(['remove', '--id', card.id, '--reason', 'bogus'], 2).error, /landed\|expired\|issue\|closed/u);
+  assert.match(cli(['list', '--state', 'bogus'], 2).error, /open\|deferred\|all/u);
+  assert.match(cli(['add', '--state', 'bogus', '--kind', 'debt', '--target', 't', '--source', 's', '--summary', 'm', '--predicate', 'p'], 2).error, /open\|deferred/u);
+  assert.match(cli(['list', '--unknown-flag=secret-value'], 2).error, /--unknown-flag/u);
+  assert.doesNotMatch(cli(['list', '--unknown-flag=secret-value'], 2).error, /secret-value/u);
+});
+
 test('backlog: set-state narrows summary and predicate in place without bumping samples and ./Makefile refs track drift', async (t) => {
   const { options, cli, file } = await backlogFixture(t);
   const { revision } = gitFixture(options);

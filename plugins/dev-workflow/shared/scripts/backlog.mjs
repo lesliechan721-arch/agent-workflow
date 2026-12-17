@@ -131,7 +131,9 @@ function parseFlags(command, args) {
     const [option] = arg.split('=', 1);
     const name = option.slice(2);
     if (!option.startsWith('--') || !names.has(name)) {
-      error ??= 'Invalid option. See --help.';
+      error ??= option.startsWith('--')
+        ? `Unknown option ${option}. See --help.`
+        : 'Invalid argument. See --help.';
       continue;
     }
     if (name in flags && name !== 'ref') error ??= 'Duplicate ' + option;
@@ -183,16 +185,20 @@ function validateFlags(command, flags) {
   if (flags.source?.includes('`')) invalid('Invalid --source');
   if (flags.ref && !flags.ref.every(validRef)) invalid('Invalid --ref (use a repository path like dir/file or ./Makefile without #anchors, or conversation:<id>)');
   if (flags['expected-sha256'] && !/^[a-f0-9]{64}$/iu.test(flags['expected-sha256'])) invalid('Invalid --expected-sha256');
-  if (flags.reason && !['landed', 'expired', 'issue', 'closed'].includes(flags.reason)) invalid('Invalid --reason');
+  if (flags.reason && !['landed', 'expired', 'issue', 'closed'].includes(flags.reason)) {
+    invalid('Invalid --reason (expected landed|expired|issue|closed)');
+  }
   if (command === 'add' || command === 'set-state') {
     flags.state ??= 'open';
     if (flags.state === 'deferred' && !flags.recheck) invalid('deferred requires --recheck <condition>');
     if (flags.state === 'open' && flags.recheck) invalid('open forbids --recheck');
   }
-  if (flags.kind && !kinds.includes(flags.kind)) invalid('Invalid --kind');
-  if (flags.id && !idPattern.test(flags.id)) invalid('Invalid --id');
+  if (flags.kind && !kinds.includes(flags.kind)) invalid(`Invalid --kind (expected ${kinds.join('|')})`);
+  if (flags.id && !idPattern.test(flags.id)) invalid('Invalid --id (expected B-YYYYMMDD-<n>)');
   if (flags.state && !['open', 'deferred'].includes(flags.state)
-    && !(command === 'list' && flags.state === 'all')) invalid('Invalid --state');
+    && !(command === 'list' && flags.state === 'all')) {
+    invalid(`Invalid --state (expected ${command === 'list' ? 'open|deferred|all' : 'open|deferred'})`);
+  }
 }
 
 function snapshot(file) {
@@ -595,19 +601,29 @@ function write(command, flags, info, raw, entries) {
   return { ...result, cardText, dryRun, sha256, warnings, counts, footer, text: dryRun ? cardText : cardText + '\n' + footer };
 }
 
+const maxDriftEntries = 20;
+
 function drift(card, cwd) {
   if (!cwd || card.baseSha === 'no-git') return 'no-git';
   const paths = card.refs
     .filter(ref => !ref.startsWith('conversation:'))
     .map(ref => (ref.startsWith('./') ? ref.slice(2) : ref));
   if (!paths.length) return 'no-paths';
-  const log = git(cwd, ['--literal-pathspecs', 'log', `${card.baseSha}..HEAD`, '--oneline', '--', ...paths], [128]);
+  const log = git(
+    cwd,
+    ['--literal-pathspecs', 'log', `--max-count=${maxDriftEntries + 1}`, `${card.baseSha}..HEAD`, '--oneline', '--', ...paths],
+    [128],
+  );
   if (log === null) {
     // Other fatal log errors must not be mistaken for a missing commit.
     if (!git(cwd, ['rev-parse', '--verify', '--quiet', `${card.baseSha}^{commit}`], [1, 128])) return 'unresolved-base';
     throw new Error('Git log failed');
   }
-  return log ? log.split(/\r?\n/u) : [];
+  if (!log) return [];
+  const lines = log.split(/\r?\n/u);
+  return lines.length > maxDriftEntries
+    ? [...lines.slice(0, maxDriftEntries), `... (truncated to latest ${maxDriftEntries} commits)`]
+    : lines;
 }
 
 function execute(command, flags) {
@@ -622,7 +638,7 @@ function execute(command, flags) {
       && (!flags.state || flags.state === 'all' || flags.state === card.state));
     if (flags.drift) {
       const cwd = flags.repo ?? '.';
-      const root = info.headShortSha !== 'no-git' && (git(cwd, ['rev-parse', '--show-toplevel'], [128]) ?? cwd);
+      const root = info.headShortSha !== 'no-git' && (git(cwd, ['rev-parse', '--show-toplevel'], [128]) || cwd);
       for (const card of cards) card.drift = drift(card, root);
     }
     return { cards, warnings: errors, text: cards.map(card => JSON.stringify(card)).join('\n') };

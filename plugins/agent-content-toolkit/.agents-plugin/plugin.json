@@ -24,7 +24,7 @@
   },
   "interface": {
     "displayName": "Agent Content Toolkit",
-    "shortDescription": "编写、重构、评价与全仓审计消融高杠杆、低冗余的 Agent-facing 内容",
+    "shortDescription": "编写、重构、评价与按入口审计消融高杠杆、低冗余的 Agent-facing 内容",
     "capabilities": [
       "Skills"
     ]

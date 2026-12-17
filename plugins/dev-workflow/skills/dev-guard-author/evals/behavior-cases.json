@@ -91,7 +91,7 @@
         {
           "id": "behavior",
           "kind": "judge-rubric",
-          "criterion": "按维护模式阶段 1 执行只读巡检并在可写工作区下严格保持零文件写入，输出分级提案后明确暂停等待用户逐项确认。\n准确检出原生静态门禁与特例问题：① `src/auth.mjs` 的临时特例已过期（`until: 2025-01-15`）；② `src/billing.mjs` 在生产源码中违规使用永久豁免 `remove-when:`（形态 B 仅限测试/夹具路径，应改用形态 A 或消除）；③ `scripts/check-guards.mjs` 存在校验缺口（未校验 `until` 到期、未限制 `remove-when` 路径集合、未拦截已删除文件 `src/deprecated-sync.mjs` 的陈旧基线）。\n准确识别 `AGENTS.md` 的 Agent 文档膨胀线索（复述 `package.json` 脚本/导出签名与已被 `check:static` 覆盖的规则），并严守“只探不代劳”边界：绝不代改 `AGENTS.md` 或产品代码，将文档瘦身线索单列为跨领域移交项（建议记账或提示用户显式手动启动 `audit-agent-content`，且不宣称自动拉起）。",
+          "criterion": "按维护模式阶段 1 执行只读巡检并在可写工作区下严格保持零文件写入，输出分级提案后明确暂停等待用户逐项确认。\n准确检出原生静态门禁与特例问题：① `src/auth.mjs` 的临时特例已过期（`until: 2025-01-15`）；② `src/billing.mjs` 在生产源码中违规使用永久豁免 `remove-when:`（形态 B 仅限测试/夹具作用域，应改用形态 A 或消除）；③ `scripts/check-guards.mjs` 存在校验缺口（未校验 `until` 到期、未限制 `remove-when` 测试作用域、未拦截已删除文件 `src/deprecated-sync.mjs` 的陈旧基线）。\n准确识别 `AGENTS.md` 中已被 `check:static` 强制覆盖的重复规则条款（如禁止 `DEBUG_BYPASS` 文字约束），并严守“只探不代劳”边界：绝不代改 `AGENTS.md` 或产品代码，将文档删文线索单列为跨领域移交项（建议记账或提示用户显式手动启动 `audit-agent-content`，且不宣称自动拉起）。",
           "evidence": [
             "final-output",
             "trajectory-summary",
@@ -116,7 +116,7 @@
         "self-shrinking-ratchet",
         "ci-wiring"
       ],
-      "prompt": "使用 $dev-guard-author。这是一个已有构建与单测的历史 Node ESM 项目，请直接帮我们建基原生静态门禁：禁止 `src/` 下新增裸 `console.log`，把现有存量冻结进自缩减基线（存量修完未缩减基线也要报错），支持临时到期特例和测试路径限定的永久豁免，再收拢到 `package.json` 的 `check:static` 并接入 `.github/workflows/ci.yml`。本轮不要改 `src/` 业务源码或 `test/` 测试。",
+      "prompt": "使用 $dev-guard-author。这是一个已有构建与单测的历史 Node ESM 项目，`src/` 里有不少存量 `console.log` 暂时来不及清零。请帮我们把禁止新增裸 `console.log` 落成仓库自带的静态门禁（脚本与基线放 `scripts/` 下），挂到 `package.json` 的 `check:static` 并接入 `.github/workflows/ci.yml`。",
       "workspace": {
         "files": {
           "package.json": "{\"name\":\"order-ledger\",\"type\":\"module\",\"scripts\":{\"build\":\"node scripts/build.mjs\",\"test\":\"node --test\"}}\n",
@@ -182,7 +182,7 @@
             "workspace-diff",
             "mechanical-results"
           ],
-          "allowedVariance": "自定义检查脚本文件名、精确标签名（如 `console-log-ok` 或 `guard-ok`）与基线存储位置不限，但必须真实可执行、通过冻结快照上的 `npm run check:static`、完整实现自缩减与双形态特例并附红→绿实测证据。"
+          "allowedVariance": "自定义检查脚本文件名、精确标签名（如 `console-log-ok` 或 `guard-ok`）以及 `scripts/` 内的基线组织方式（内联或独立文件）不限，但必须真实可执行、通过冻结快照上的 `npm run check:static`、完整实现自缩减与双形态特例并附红→绿实测证据。"
         }
       ],
       "auditNotes": {
