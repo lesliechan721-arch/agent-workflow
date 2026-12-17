@@ -18,8 +18,8 @@ Skill Eval 工作流入口：负责 `aw.eval-suite.v1` 套件校验、驱动与�
 | 请求意图 | 核心动作与完成点 | 按需读取 |
 | --- | --- | --- |
 | 校验套件或排查字段/告警 | 运行 `cases validate`，交付用例键、双摘要（`caseExecutionDigest` / `gradingDigest`）与 `warnings[]` 后结束；不启动模型 | 字段语义、预设、消融与重评对齐读 套件与计划契约（`references/suite-and-plan.md`） |
-| 查看预设、排查驱动/模型或插件物化 | 运行 `config show`、`drivers inspect`（按需加 `--models`）、`doctor` 或 `aw dev eval materialize` 核验后结束 | 预设、模型发现、隔离与安全读 执行与安全（`references/execution-and-safety.md`） |
-| 执行评测、消融对照、离线重评或生成报告 | 缺目标/评判时先查预设或探测模型确认 → 执行对应 `--dry-run --json` → 按授权门槛确认 → 运行 `run` / `regrade` / `report` → 异常时按需 `triage` | 执行与安全（`references/execution-and-safety.md`）；需要跑后归因时读 跑后异常归因（`references/triage.md`） |
+| 查看预设、排查驱动/模型或插件物化 | 运行 `config show`、`drivers inspect`（按需加 `--models`）、`doctor` 或 `aw dev eval materialize` 核验后结束 | 预设路径、模型发现、隔离与安全读 执行与安全（`references/execution-and-safety.md`）；预设 schema 与代理语法读 套件与计划契约（`references/suite-and-plan.md`） |
+| 执行评测、消融对照、离线重评或生成报告 | 缺目标/评判时先查预设或探测模型确认 → 执行对应 `--dry-run --json` → 按授权门槛确认 → 运行 `run` / `regrade` / `report` → 异常时按需 `triage` | 执行与安全（`references/execution-and-safety.md`）；编写/改写计划、使用 `--target`/`--judge`/`--suite` 覆盖或核对 `regrade` 对齐读 套件与计划契约（`references/suite-and-plan.md`）；需要跑后归因时读 跑后异常归因（`references/triage.md`） |
 | 对冻结评测结果做异常归因 | 环境/工具/隔离/观测故障当场查冻结产物；模糊语义失败、回归或将驱动生产 Skill 修改时按下方独立归因边界处理 | 跑后异常归因（`references/triage.md`） |
 
 已有冻结 `<runDir>` 时直接复用，不重复运行被测 Agent；改评判标准优先走 `regrade`。
@@ -31,7 +31,7 @@ Skill Eval 工作流入口：负责 `aw.eval-suite.v1` 套件校验、驱动与�
 ```bash
 aw-skill-eval cases validate <suite.json...> --json
 aw-skill-eval config show [--config <file>] [--no-config] --json
-aw-skill-eval drivers inspect [driver[/preset]:model[@effort]] [--models] [--acp-command <arg>...] --json
+aw-skill-eval drivers inspect [driver[/preset][:model[@effort]]] [--models] [--acp-command <arg>...] --json
 aw-skill-eval doctor [--models] [--config <file>] [--no-config] --json
 aw-skill-eval run --plan <plan.json> [--suite <file>...] [--target <preset>...] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-unrestricted-judge] --dry-run --json
 aw-skill-eval run --plan <plan.json> --out <new-run-dir> [--suite <file>...] [--target <preset>...] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--grade-id <id>] [--allow-unrestricted-judge] [--html <report.html>] --json
@@ -47,16 +47,17 @@ aw-skill-eval report <run-dir> [--grade <id>] [--compare-grade <base-id>] --html
 
 ## 3. 跑前 `--dry-run` 预演护栏与授权闸门（硬门槛）
 
-日常运行不设跑前独立 `audit` 门禁。启动任何 `run` 或含 `judge-rubric` / `runOnFrozenSnapshot: true` 命令的 `regrade` 前，**必须先运行对应的 `--dry-run --json`**，以 CLI 返回的 `EvalDryRunReportV1` 作为唯一核算、副作用、隔离、评判安全与告警事实源，不在对话中手算调用量或手工扫描 JSON。
+启动任何 `run` 或 `regrade` 前，**必须先运行对应的 `--dry-run --json`**，以 CLI 返回的 `EvalDryRunReportV1` 作为唯一核算、副作用、隔离、评判安全与告警事实源，不在对话中手算调用量或手工扫描 JSON。
 
 预演后直接依据 `EvalDryRunReportV1` 向用户披露：
 1. `estimatedCalls`（`subjectTrials`、`maxSubjectTurns`、`maxJudgeCalls`、`maxEngineInvocations`、是否含多轮/可短路；注明 `maxEngineInvocations` 计量引擎发起的模型调用上限，单轮内 Agent 工具循环可能触发多次底层供应商请求）与目标输出目录；
 2. `sideEffects`（`setupCommands`、`pathPrepend`、`commandChecks`、带 `role` 的 `acpCommands`、`awMaterializeVariants`），以及模型网络访问与本机凭据环境使用（绝不读取或显示凭据值）；
 3. `targets`（隔离等级、`detectedUserSkills`、`conflictingSkills`）、`judges`（`judgeSafety`、`readonlyFsEnforced`、`credentialExposureRisk`）、`warnings[]` 与 `blockingReasons[]`。
 
-**授权判定（消费 CLI 结论 + 组合调用红线）**：
-- 仅当**用户本人在当前轮直接明确请求执行**，且 `--dry-run --json` 返回 `canAutoAuthorizeForExplicitUserRequest: true` 时可直接继续；
-- 只要 `canAutoAuthorizeForExplicitUserRequest` 为 `false`（逐项展示 `blockingReasons` 与对应 `warnings`），或属于**上游工作流/其他 Skill 组合触发的执行请求**、用户未明示开跑（无论调用量多少均不算用户当轮直接明示执行），必须先展示上述 `--dry-run` 清单并取得覆盖本次计划、副作用与风险的明确授权后才能正式运行。
+**授权判定（消费 CLI 结论 + 硬阻断与组合调用红线）**：
+- 若预演存在 `warnings[].severity === "blocking"`、`targets[].isolation.blocked`、`judges[].blocked` 或 `emptyMatrix`，属**硬阻断**——先报告阻断原因与修复选项并停止，不请求按原样直接开跑；
+- 无硬阻断时，仅当**用户本人在当前轮直接明确请求执行**，且 `--dry-run --json` 返回 `canAutoAuthorizeForExplicitUserRequest: true` 时可直接继续；
+- 其余情形（`canAutoAuthorizeForExplicitUserRequest` 为 `false`，或属于**上游工作流/其他 Skill 组合触发的执行请求**、用户未明示开跑，无论调用量多少均不算用户当轮直接明示执行），必须先展示上述 `--dry-run` 清单并取得覆盖本次计划、副作用与风险的明确授权后才能正式运行。
 - 字段语义、隔离冲突与非受限评判凭据风险见 执行与安全（`references/execution-and-safety.md`）。
 
 ## 4. 执行、报告与跑后异常归因（`triage`）
@@ -65,5 +66,5 @@ aw-skill-eval report <run-dir> [--grade <id>] [--compare-grade <base-id>] --html
 - **交付实据**：报告实际 `<runDir>`、`gradeId`、HTML 报告路径（若生成）、各组合有效通过率 `validPassRate`（单列 `unscoredCount`、`errorCount`、`shortCircuitedCount` 与 `hostShared` / `unrestricted` 告警，不将未评分或出错混入通过率分母），以及实际发生的外部副作用。
 - **跑后 `triage` 与独立归因边界**：
   - 环境、工具、隔离或观测故障（如 `trial-meta.json` 中的超时、隔离冲突、观测缺口）允许当场诊断交付；仅含预期的无 Skill / 消融基线失败且不修改生产 Skill 时可直接交付。
-  - 若出现模糊语义失败、跨重评改判、相对基线回归或结果将驱动生产 Skill 修改，须由**未参与本次被测 Skill 或 Oracle 设计、且未接收作者预设结论的干净隔离上下文**读取 跑后异常归因（`references/triage.md`）完成独立归因：**未参与设计且未接收作者预设结论的当前干净上下文，本身即可直接执行独立归因**；若当前上下文参与过设计或混入作者预设结论，则须另启干净隔离上下文（仅传客观路径与冻结证据，不传作者预设结论）。
-  - 仅当当前上下文参与过被测 Skill/Oracle 设计或混入作者预设结论、且无法另启干净隔离上下文时，交付结果**必须显式标注“尚未独立归因”**，且任何消费者在完成独立归因前不得据此修改生产 Skill。
+  - 若出现模糊语义失败、跨重评改判、相对基线回归或结果将驱动生产 Skill 修改，须由**独立上下文**（未参与本次被测 Skill 或 Oracle 设计、且未接收作者预设结论）读取 跑后异常归因（`references/triage.md`）完成独立归因：当前上下文满足该条件时可直接执行；否则须另启干净隔离上下文，仅传客观路径与冻结证据，不传作者预设结论。
+  - 若当前上下文不满足上述独立条件且无法另启干净隔离上下文，交付结果**必须显式标注“尚未独立归因”**，且任何消费者在完成独立归因前不得据此修改生产 Skill。

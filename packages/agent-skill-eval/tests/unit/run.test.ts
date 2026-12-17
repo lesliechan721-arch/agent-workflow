@@ -1138,3 +1138,69 @@ it('omits failed trials from regrade judge and command budgets', async () => {
   });
   expect(preview.blockingReasons).not.toContain('missingJudgeForRubric');
 });
+
+it.skipIf(process.platform === 'win32')(
+  'shims the running aw-skill-eval binary ahead of host PATH while preserving case pathPrepend precedence',
+  async () => {
+    const cwd = await fixture();
+    const staleDir = path.join(cwd, 'stale-host-bin');
+    await fs.mkdir(staleDir, { recursive: true });
+    await fs.writeFile(
+      path.join(staleDir, 'aw-skill-eval'),
+      '#!/bin/sh\necho "STALE_HOST_CLI"\nexit 99\n',
+      { mode: 0o755 },
+    );
+    const denyDir = path.join(cwd, 'external/deny-bin');
+    await fs.mkdir(denyDir, { recursive: true });
+    await fs.writeFile(
+      path.join(denyDir, 'aw-skill-eval'),
+      '#!/bin/sh\necho "CASE_OVERRIDE_DENY"\nexit 2\n',
+      { mode: 0o755 },
+    );
+    await write(cwd, 'external/s.json', {
+      ...suiteDoc,
+      cases: [
+        {
+          id: 'default-eval-shim',
+          prompt: 'go',
+          checks: [
+            {
+              id: 'runs-current-eval-bin',
+              kind: 'command',
+              command: ['aw-skill-eval', '--help'],
+              expectedExitCode: 0,
+              stdoutContains: ['config show', 'cases validate'],
+            },
+          ],
+        },
+        {
+          id: 'case-path-prepend-wins',
+          prompt: 'go',
+          workspace: { pathPrepend: ['deny-bin'] },
+          checks: [
+            {
+              id: 'uses-case-override',
+              kind: 'command',
+              command: ['aw-skill-eval', '--help'],
+              expectedExitCode: 2,
+              stdoutContains: ['CASE_OVERRIDE_DENY'],
+            },
+          ],
+        },
+      ],
+    });
+    await write(cwd, 'plan.json', {
+      ...fixturePlan(cwd, 'local'),
+      trials: 1,
+      variants: [{ id: 'plain', subject: { kind: 'none' } }],
+    });
+    vi.stubEnv('PATH', staleDir + path.delimiter + process.env.PATH);
+    try {
+      const result = invoke(cwd, 'run', '--plan', 'plan.json', '--out', 'run');
+      expect(result.exit, result.output).toBe(0);
+      expect(result.data.summary).toMatchObject({ passed: 2, failed: 0, errorCount: 0 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);

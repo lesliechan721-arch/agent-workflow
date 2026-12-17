@@ -323,9 +323,9 @@ flowchart LR
 ```bash
 aw-skill-eval cases validate <suite.json...> [--suite <file>...] [--json]
 aw-skill-eval config show [--config <file> | --no-config] [--json]
-aw-skill-eval drivers inspect [driver[/preset]:model[@effort]] [--agent <spec>] [--acp-command <arg>...] [--models] [--config <file> | --no-config] [--json]
+aw-skill-eval drivers inspect [driver[/preset][:model[@effort]]] [--agent <spec>] [--acp-command <arg>...] [--models] [--config <file> | --no-config] [--json]
 aw-skill-eval doctor [--agent <spec>] [--acp-command <arg>...] [--models] [--config <file> | --no-config] [--json]
-aw-skill-eval run --plan <plan.json> [--suite <file>...] [--target <name>...] [--judge <agent-or-preset>] [--config <file> | --no-config] [--strict-isolation] [--grade-id <id>] [--allow-unrestricted-judge] [--html <file>] [--compare-grade <id>] (--out <new-run-dir> | --dry-run) [--json]
+aw-skill-eval run --plan <plan.json> [--suite <file>...] [--target <name>...] [--judge <agent-or-preset>] [--config <file> | --no-config] [--strict-isolation] [--grade-id <id>] [--allow-unrestricted-judge] [--html <file>] (--out <new-run-dir> | --dry-run) [--json]
 aw-skill-eval regrade <run-dir> [--suite <updated.json>...] [--grade-id <id>] [--judge <agent-or-preset>] [--config <file> | --no-config] [--allow-partial] [--allow-unrestricted-judge] [--html <file>] [--compare-grade <id>] [--dry-run] [--json]
 aw-skill-eval report <run-dir> [--grade <id>] [--compare-grade <id>] [--html <file>] [--json]
 ```

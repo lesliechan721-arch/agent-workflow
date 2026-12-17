@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { computeCanonicalDirectoryDigest } from '@lesliechan721/aw-plugin-core/skill-digest';
 import { copyTree, ensure, json, safePath, save, sha, walk } from '../common.js';
 import { execute } from '../drivers/process.js';
@@ -24,7 +25,36 @@ async function prepend(box: Sandbox, root: string, c: ResolvedCase) {
     await copyTree(await safePath(root, `case-path-fixtures/${c.caseDir}/${i}`), dir);
     dirs.push(dir);
   }
-  box.env.PATH = [...dirs, box.env.PATH].join(path.delimiter);
+  box.env.PATH = [...dirs, ...(box.env.PATH ? [box.env.PATH] : [])].join(path.delimiter);
+}
+
+async function writeBinShim(dir: string, name: string, target: string) {
+  await fs.mkdir(dir, { recursive: true });
+  const file = path.resolve(target);
+  const isJs = /\.[mc]?js$/i.test(file);
+  if (process.platform === 'win32') {
+    const body = isJs
+      ? '@echo off\r\n"' + process.execPath + '" "' + file + '" %*\r\n'
+      : '@echo off\r\n"' + file + '" %*\r\n';
+    await fs.writeFile(path.join(dir, name + '.cmd'), body);
+  } else {
+    const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
+    const prefix = isJs ? quote(process.execPath) + ' ' : '';
+    await fs.writeFile(path.join(dir, name), '#!/bin/sh\nexec ' + prefix + quote(file) + ' "$@"\n', {
+      mode: 0o755,
+    });
+  }
+}
+
+async function resolveEvalBin(): Promise<string | undefined> {
+  if (process.env.AW_SKILL_EVAL_BIN) return path.resolve(process.env.AW_SKILL_EVAL_BIN);
+  const sibling = fileURLToPath(new URL('../bin.js', import.meta.url));
+  try {
+    if ((await fs.stat(sibling)).isFile()) return sibling;
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 export async function freezeCases(
@@ -83,26 +113,22 @@ export async function instantiate(root: string, box: Sandbox, c: ResolvedCase, s
   if (subject.claude && subject.skills.length) {
     await copyTree(path.join(box.cwd, '.agents/skills'), path.join(box.cwd, '.claude/skills'));
   }
+  const binDir = path.join(box.root, 'bin');
+  let hasShim = false;
+  const evalBin = await resolveEvalBin();
+  if (evalBin) {
+    await writeBinShim(binDir, 'aw-skill-eval', evalBin);
+    hasShim = true;
+  }
   if (subject.executable) {
     await copyTree(path.join(source, 'aw-home'), box.aw);
     if (process.env.AW_BIN) {
-      const dir = path.join(box.root, 'bin');
-      await fs.mkdir(dir);
-      const file = path.resolve(process.env.AW_BIN);
-      if (process.platform === 'win32') {
-        await fs.writeFile(
-          path.join(dir, 'aw.cmd'),
-          '@echo off\r\n"' + process.execPath + '" "' + file + '" %*\r\n',
-        );
-      } else {
-        const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
-        const prefix = /\.[mc]?js$/.test(file) ? quote(process.execPath) + ' ' : '';
-        await fs.writeFile(path.join(dir, 'aw'), '#!/bin/sh\nexec ' + prefix + quote(file) + ' "$@"\n', {
-          mode: 0o755,
-        });
-      }
-      box.env.PATH = dir + path.delimiter + box.env.PATH;
+      await writeBinShim(binDir, 'aw', process.env.AW_BIN);
+      hasShim = true;
     }
+  }
+  if (hasShim) {
+    box.env.PATH = box.env.PATH ? binDir + path.delimiter + box.env.PATH : binDir;
   }
   await prepend(box, root, c);
 }

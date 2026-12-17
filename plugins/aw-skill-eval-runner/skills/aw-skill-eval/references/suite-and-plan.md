@@ -23,16 +23,20 @@
 
 ## 3. 实验计划（`aw.eval-plan.v1`）、命令行覆盖与冻结
 
-`aw.eval-plan.v1` 严格分离 **物化平台** 与 **执行驱动**，并支持计划模板复用：
+`aw.eval-plan.v1` 严格分离 **物化平台** 与 **执行驱动**，并支持计划模板复用（未知字段会直接拒收）：
 
-- `variants[]`：声明被测主体 `subject` 三选一：`none`（无 Skill 基线）、`skill-dirs`（直接加载裸 Skill 目录）、`aw-plugins`（经 `aw dev eval materialize` 物化多插件，支持 `scope`、`ablateSkills` 与 `runtimeMode`: `static` / `executable-aw-home` / `offline-export`）。
-- `targets[]`：支持完整内联对象（`materializationPlatform` + `agent` + 可选 `isolation: "default" | "strict"`）或预设引用 `{ ref: "<targetPresetName>", id?, label?, isolation? }`。
+- **闭合顶层字段**：必填 `schemaVersion: "aw.eval-plan.v1"`、`suite`（单文件路径或路径数组，相对计划文件解析）、正整数 `trials`、非空 `variants[]`（每项 `{ id, label?, subject }`）与非空 `targets[]`；可选 `filter`（`{ caseKeys?, splits?, tags? }`）、`cells[]`（`{ id, label?, variant, target }`，省略时取笛卡尔积）、`concurrency`（默认 `1`）、`timeoutMs`（默认 `300000`）与 `grader`（`{ defaultJudge?, allowUnrestrictedJudge? }`）。
+- `variants[].subject`（判别键 `kind` 三选一）：
+  - `{ kind: "none" }`（无 Skill 基线）；
+  - `{ kind: "skill-dirs", dirs: string[], targetSkill? }`（直接加载裸 Skill 目录）；
+  - `{ kind: "aw-plugins", plugins: { "<plugin>": { /* 非敏感覆盖或 {} */ } }, scope?, targetSkill?, ablateSkills?, runtimeMode?, workspaceRoot? }`（`plugins` 须为按插件名映射的对象而非数组；经 `aw dev eval materialize` 物化，`runtimeMode` 支持 `static` / `executable-aw-home` / `offline-export`）。
+- `targets[]`：支持完整内联对象 `{ id, label?, materializationPlatform, agent, isolation? }`（`isolation` 为 `"default" | "strict"`）或预设引用 `{ ref: "<targetPresetName>", id?, label?, isolation? }`。
 - `grader.defaultJudge`：支持内联 `EvalAgentRef`、具名评判预设名或 `driver[/preset]:model[@effort]`；缺省时在 `run` 准备期回落至 `config.defaultJudge`。
 - **CLI 覆盖规则（`aw-skill-eval run`）**：
   - `--suite <file>`（可重复）：覆盖 `plan.suite`，相对路径按调用者 `cwd` 解析；
   - `--target <name>`（可重复，**严格仅接受用户预设名**）：查 `config.targets[name]` 并带出平台与代理（未命中报 `unknownPreset`；若计划已显式声明 `cells[]` 同时传入 `--target` 则以 `invalidArguments` 拒绝，避免静默丢弃手写映射）；
   - `--judge <spec-or-preset>`：含 `:` 走代理语法解析，不含 `:` 按具名键查 `config.judges[name]`（未命中报 `unknownPreset`）。
-- **准备期展开与冻结**：`run` 先完成全部 `--target` / `ref` / `--judge` / `config.defaultJudge` 展开与 `acpPreset` 归一化，再执行敏感插件配置校验与 `cells` 计算，最终将展开终值写入 `<runDir>/plan.snapshot.json`。`--dry-run --json` 报告全部闭合告警码（`stopPolicyMayCauseUnscored`、`applicableVariantsEmptyMatch`、`missingJudgeForRubric`、`hostSharedIsolation`、`unrestrictedJudgeCredentialRisk`、`readonlyAgentEnforcementRequired`、`caseExecutionModified`、`missingFrozenTrial`、`multiTurnCostUnboundedByTurnCount`）。
+- **准备期展开与冻结**：`run` 先完成全部 `--target` / `ref` / `--judge` / `config.defaultJudge` 展开与 `acpPreset` 归一化，再执行敏感插件配置校验与 `cells` 计算，最终将展开终值写入 `<runDir>/plan.snapshot.json`。`--dry-run --json` 返回全部机器告警 `warnings[]`（含 `severity: "warn" | "blocking"`）与 `blockingReasons[]`，隔离与评判风险处置见 `references/execution-and-safety.md`。
 
 ## 4. 离线重评（`regrade`）对齐与零隐式读取
 

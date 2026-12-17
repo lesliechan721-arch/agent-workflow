@@ -51,7 +51,7 @@ describe('Eval runtime owner gate', () => {
     'aw-skill-eval config show [--config <file>] [--no-config] --json',
     'aw-skill-eval drivers inspect --json',
     'aw-skill-eval drivers inspect --models --json',
-    'aw-skill-eval drivers inspect [driver[/preset]:model[@effort]] [--models] [--acp-command <arg>...] --json',
+    'aw-skill-eval drivers inspect [driver[/preset][:model[@effort]]] [--models] [--acp-command <arg>...] --json',
     'aw-skill-eval doctor --json',
     'aw-skill-eval doctor [--models] [--config <file>] [--no-config] --json',
     'aw-skill-eval run --plan <plan.json> --dry-run --json',

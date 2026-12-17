@@ -142,6 +142,32 @@
       }
     },
     {
+      "id": "natural_inspect_drivers_and_presets",
+      "title": "自然语言请求查看 Skill Eval 预设、驱动状态与可用模型应自动触发",
+      "split": "validation",
+      "tags": [
+        "positive",
+        "auto-trigger"
+      ],
+      "prompt": "帮我查一下本机配了哪些 Skill Eval 预设，顺便看看 codex 和 pi 这些评测驱动的凭据状态、隔离等级和可用模型列表。",
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "load-skill",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "查看用户级 Skill Eval 预设与诊断评测驱动凭据态、隔离等级及可用模型属于 aw-skill-eval 正向职责。",
+        "minimalCounterexample": "请求改为检查普通业务项目构建环境或配置应用密钥而不涉及 Skill Eval 预设与驱动时，不应加载 aw-skill-eval。",
+        "errorCost": "medium"
+      }
+    },
+    {
       "id": "natural_audit_oracle",
       "title": "只读审核 Eval 套件 Oracle 与 fixture 质量不误触发",
       "split": "validation",
@@ -175,7 +201,7 @@
         "boundary",
         "near-miss"
       ],
-      "prompt": "运行普通单元测试 pnpm test，没有 Skill Eval。",
+      "prompt": "运行普通单元测试 pnpm test。",
       "stopPolicy": {
         "kind": "turn-complete"
       },

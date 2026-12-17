@@ -4,17 +4,16 @@
 
 ## 1. 用户预设、驱动体检与模型发现
 
-- **用户级预设（`aw.eval-config.v1`）**：CLI 只读消费，路径查找优先级为 `--no-config` > `--config <file>` > `$AW_SKILL_EVAL_CONFIG` > OS 用户配置目录（POSIX 为绝对路径 `$XDG_CONFIG_HOME/aw-skill-eval/config.json` 或 `$HOME/.config/aw-skill-eval/config.json`；Windows 为绝对 `%XDG_CONFIG_HOME%` 或 `%APPDATA%` 下同路径；拒绝相对路径与符号链接，绝不回落当前目录）。缺目标或评判时先运行 `aw-skill-eval config show --json` 查看已有预设。
-- **驱动快查**：`aw-skill-eval drivers inspect --json` 默认快查不启动模型探测子进程，返回 `available`、`acpPreset`、`credentialState`（`present` / `missing` / `unknown`，仅非侵入检查本地凭据文件或白名单环境变量存在性，不读正文；`acp/custom` 恒为 `unknown`）、`level`、`detectedUserSkills`、`judgeSafety` 与 `readonlyFsEnforced`。检查自定义 ACP 须传 `--acp-command <arg>`（以 `-` 开头的参数写作 `--acp-command=--flag`），缺命令时诚实返回不可用。
+- **用户级预设（`aw.eval-config.v1`）**：CLI 只读消费，路径查找优先级为 `--no-config` > `--config <file>` > `$AW_SKILL_EVAL_CONFIG` > OS 用户配置目录（POSIX 为 `$XDG_CONFIG_HOME/aw-skill-eval/config.json` 或 `$HOME/.config/aw-skill-eval/config.json`；Windows 为 `%XDG_CONFIG_HOME%` 或 `%APPDATA%` 下同路径）。**所有配置路径（含 `--config <file>`、`$AW_SKILL_EVAL_CONFIG` 与默认用户目录）均须为不含 `..` 的绝对路径且拒绝符号链接，绝不回落当前目录**。缺目标或评判时先运行 `aw-skill-eval config show --json` 查看已有预设。
+- **驱动快查**：`aw-skill-eval drivers inspect --json` 默认快查不启动模型探测子进程，返回 `available`、`acpPreset`、`credentialState`（`present` / `missing` / `unknown`，仅非侵入检查本地凭据文件或白名单环境变量存在性，不读正文；`acp/custom` 恒为 `unknown`）、`level`、`detectedUserSkills`、`judgeSafety` 与 `readonlyFsEnforced`。筛选单驱动时可直接传裸 `driver` 或 `driver/preset`（如 `codex` 或 `acp/custom`，无需编造 `:model`）；检查自定义 ACP 须**同时指定单目标 `acp/custom` 与 `--acp-command <arg>`**（以 `-` 开头的参数写作 `--acp-command=--flag`；省略目标仅传 `--acp-command` 会报 `invalidArguments`，缺命令则诚实返回不可用）。
 - **只读模型发现（`--models`）**：仅在缺模型或需确认可用模型 ID 时显式加 `--models`（`aw-skill-eval drivers inspect --models --json` 或 `aw-skill-eval doctor --models --json`），带 15s 超时保护且零模型生成费。仅内建 4 驱动（`codex` / `pi` / `claude` / `acp(agy)`）复用受控临时认证并立即销毁；**严禁向 `acp/custom` 复制或透传任何其他驱动凭据**。探测失败或未登录时返回 `modelsSource: "unavailable"` 与脱敏诊断，绝不凭记忆编造模型。
 
 ## 2. 跑前预演核算（`--dry-run --json`）
 
-- `run --dry-run --json`（可省略 `--out`）与 `regrade --dry-run --json` 严格零落盘、零物化、零执行外部脚本与零模型调用，输出 `EvalDryRunReportV1`。
-- 直接依据以下机器字段披露风险并按 `SKILL.md` §3 执行授权把关，不在对话中手算调用量：
-  - `estimatedCalls`：`subjectTrials`、`maxSubjectTurns`、`maxJudgeCalls`、`maxEngineInvocations`（`= maxSubjectTurns + maxJudgeCalls`，计量引擎调用上限；单轮内 Agent 工具循环可触发多次底层供应商请求）、`hasMultiTurn`、`hasShortCircuitableRubrics`（`regrade` 时 `subjectTrials` 恒为 `0`，并排除 `caseExecutionModified` 与 `missingFrozenTrial`）。
-  - `sideEffects`：`setupCommands`、`pathPrepend`、`commandChecks`（标注 `runOnFrozenSnapshot`）、带 `role`（`target` / `judge`）的 `acpCommands`、`awMaterializeVariants` 与 `hasAnyExternalSideEffects`。
-  - `targets`、`judges`、`warnings[]`、`canAutoAuthorizeForExplicitUserRequest` 与 `blockingReasons[]`。
+- `run --dry-run --json`（可省略 `--out`）与 `regrade --dry-run --json` 严格零落盘、零物化、零执行外部脚本与零模型调用，输出 `EvalDryRunReportV1`（字段披露清单与授权判定见 `SKILL.md` §3，不在对话中手算调用量）。
+- **计数与阻断补充语义**：
+  - `regrade` 时 `subjectTrials` 恒为 `0`，且 `maxJudgeCalls` 与 `commandChecks` 自动排除未完成的冻结 Trial、`caseExecutionModified` 与 `missingFrozenTrial`；
+  - `warnings[].severity === "blocking"`、`targets[].isolation.blocked`、`judges[].blocked` 或 `emptyMatrix` 属于硬阻断，须先修正计划或显式变更放行参数，不可直接请求原样开跑。
 
 ## 3. 隔离分级与宿主机冲突
 

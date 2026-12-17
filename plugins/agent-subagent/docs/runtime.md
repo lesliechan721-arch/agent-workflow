@@ -178,4 +178,4 @@ Agent Subagent 的 Adapter 原生集成测试分为四个文件（`inputs`、`pr
 
 #### 4. 真实证据与平台资格边界
 
-[最低合同验收](protocol.md#8-最低合同验收) 与真实后端行为须分别取得实测证据。fake 不能关闭 Codex `thread/read` 实测回拉、Claude 会话输入、真实后端停止、模型效果或原生 OS 的证据缺口。Windows 须在真实 Windows runner 验证，macOS/Linux 证据不外推。文案和结构自检不证明模型理解或任务效果；真实模型与 Eval 遵守 [维护者指南](https://github.com/lesliechan721-arch/agent-workflow/blob/main/docs/maintainers/README.md) 的独立审核和授权要求。
+[最低合同验收](protocol.md#8-最低合同验收) 与真实后端行为须分别取得实测证据。fake 不能关闭 Codex `thread/read` 实测回拉、Claude 会话输入、真实后端停止、模型效果或原生 OS 的证据缺口。Windows 须在真实 Windows runner 验证，macOS/Linux 证据不外推。文案和结构自检不证明模型理解或任务效果；真实模型与 Eval 遵守 [维护者指南](https://github.com/lesliechan721-arch/agent-workflow/blob/main/docs/maintainers/README.md) 的预演授权与按需独立复核/归因要求。

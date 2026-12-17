@@ -133,7 +133,7 @@ async function main() {
     return {
       commands: [
         'cases validate <suite...>',
-        'drivers inspect [driver[/preset]:model[@effort]] [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config]',
+        'drivers inspect [driver[/preset][:model[@effort]]] [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config]',
         'doctor',
         'config show [--config FILE | --no-config]',
         'run --plan FILE [--suite FILE...] [--target NAME...] [--judge SPEC] [--config FILE | --no-config] [--strict-isolation] (--out DIR | --dry-run)',
