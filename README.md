@@ -86,7 +86,7 @@ aw ui
 | [`agent-content-toolkit`](plugins/agent-content-toolkit/) | 编写、整理与只读评审 AGENTS.md、Prompt 与 Role 说明 | 八平台，按组件能力判定 |
 | [`agent-skill-toolkit`](plugins/agent-skill-toolkit/) | 创建、重构与只读评审 Agent Skill，以及基于真实会话复盘迭代既有 Skill | 八平台，按组件能力判定 |
 | [`aw-development-toolkit`](plugins/aw-development-toolkit/) | 全 8 平台纯静态 AW 物化护航（`aw-materialize`）与对接同源 `aw dev guide` 的手动开发/CI 发布入口（`develop-aw`） | 八平台，纯静态交付 |
-| [`aw-skill-eval-runner`](plugins/aw-skill-eval-runner/) | 零依赖手动 Eval 入口（`aw-skill-eval`）：用例校验、独立隔离上下文 Oracle 审核/归因与受控评测执行 | 八平台，按组件能力判定 |
+| [`aw-skill-eval-runner`](plugins/aw-skill-eval-runner/) | 零依赖纯静态 Eval 入口（`aw-skill-eval`，支持自动触发）：套件校验、预设/模型发现、`--dry-run` 预演授权执行与冻结产物跑后归因 | 八平台，按组件能力判定 |
 
 ---
 
@@ -113,7 +113,7 @@ Codex 使用 `$dev-workflow`，Claude Code 使用 `/dev-workflow:dev-workflow`�
 `consult-advisor` 在重要判断卡点组织去锚定的只读咨询，主代理核验依据后决定是否采纳。
 
 ### 编写、评测与开发 AW 插件
-`agent-content` 整理面向 Agent 的正文；`agent-skill` 负责 Skill 创作、重构与只读评审；`aw-skill-eval` 手动编排用例校验、独立审核与评测执行；`aw-development-toolkit` 提供非标准 AW Skill 物化护航与同源 `aw dev guide` 手动开发/发布入口；终端用户安装与配置帮助可使用手动入口 `aw-help`（配合只读 `aw plugin guide`）。
+`agent-content` 整理面向 Agent 的正文；`agent-skill` 负责 Skill 创作、重构、只读评审与 Eval 用例/Oracle 质量复核；`aw-skill-eval`（按需自动触发）编排套件校验、预设/模型发现、`--dry-run` 预演授权执行、离线重评与冻结产物跑后归因；`aw-development-toolkit` 提供非标准 AW Skill 物化护航与同源 `aw dev guide` 手动开发/发布入口；终端用户安装与配置帮助可使用手动入口 `aw-help`（配合只读 `aw plugin guide`）。
 
 ---
 

@@ -65,6 +65,15 @@
             "capabilities": []
           }
         }
+      },
+      {
+        "name": "feedback-backlog-cli",
+        "source": "./shared/scripts/backlog.mjs",
+        "requires": {
+          "aw": {
+            "capabilities": []
+          }
+        }
       }
     ],
     "fileRules": {
@@ -254,9 +263,24 @@
         "source": "./shared/references/feedback-backlog.md"
       },
       {
+        "skill": "dev-workflow",
+        "target": "scripts/backlog.mjs",
+        "source": "./shared/scripts/backlog.mjs"
+      },
+      {
+        "skill": "dev-workflow",
+        "target": "references/static-guard-contract.md",
+        "source": "./shared/references/static-guard-contract.md"
+      },
+      {
         "skill": "dev-implement",
         "target": "references/feedback-backlog.md",
         "source": "./shared/references/feedback-backlog.md"
+      },
+      {
+        "skill": "dev-implement",
+        "target": "scripts/backlog.mjs",
+        "source": "./shared/scripts/backlog.mjs"
       },
       {
         "skill": "dev-retro",
@@ -274,9 +298,39 @@
         "source": "./shared/references/feedback-backlog.md"
       },
       {
+        "skill": "dev-retro",
+        "target": "scripts/backlog.mjs",
+        "source": "./shared/scripts/backlog.mjs"
+      },
+      {
+        "skill": "dev-retro",
+        "target": "references/static-guard-contract.md",
+        "source": "./shared/references/static-guard-contract.md"
+      },
+      {
+        "skill": "dev-guard-author",
+        "target": "references/feedback-backlog.md",
+        "source": "./shared/references/feedback-backlog.md"
+      },
+      {
+        "skill": "dev-guard-author",
+        "target": "scripts/backlog.mjs",
+        "source": "./shared/scripts/backlog.mjs"
+      },
+      {
+        "skill": "dev-guard-author",
+        "target": "references/static-guard-contract.md",
+        "source": "./shared/references/static-guard-contract.md"
+      },
+      {
         "skill": "dev-verify-author",
         "target": "references/feedback-backlog.md",
         "source": "./shared/references/feedback-backlog.md"
+      },
+      {
+        "skill": "dev-verify-author",
+        "target": "scripts/backlog.mjs",
+        "source": "./shared/scripts/backlog.mjs"
       },
       {
         "skill": "dev-formal-verify-author",
@@ -284,14 +338,39 @@
         "source": "./shared/references/feedback-backlog.md"
       },
       {
+        "skill": "dev-formal-verify-author",
+        "target": "scripts/backlog.mjs",
+        "source": "./shared/scripts/backlog.mjs"
+      },
+      {
         "skill": "dev-verify",
         "target": "references/feedback-backlog.md",
         "source": "./shared/references/feedback-backlog.md"
       },
       {
+        "skill": "dev-verify",
+        "target": "scripts/backlog.mjs",
+        "source": "./shared/scripts/backlog.mjs"
+      },
+      {
         "skill": "dev-review",
         "target": "references/feedback-backlog.md",
         "source": "./shared/references/feedback-backlog.md"
+      },
+      {
+        "skill": "dev-review",
+        "target": "scripts/backlog.mjs",
+        "source": "./shared/scripts/backlog.mjs"
+      },
+      {
+        "skill": "dev-architect",
+        "target": "references/runtime-invariants.md",
+        "source": "./shared/references/runtime-invariants.md"
+      },
+      {
+        "skill": "dev-debug",
+        "target": "references/runtime-invariants.md",
+        "source": "./shared/references/runtime-invariants.md"
       }
     ]
   },
@@ -329,8 +408,8 @@
       },
       "reviewPool": {
         "type": "object",
-        "title": "Review 审查与对抗候选池",
-        "description": "可选。共用于 dev-review 常规独立视角审查（目标档位为 strong，默认择优 1 席与作者异构，支持按需多席拆分）与对抗实测破防（目标档位为 frontier，择优 2 席跨家族异构）；留空沿用 agent-subagent 策略与自省选席；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
+        "title": "Review 审查与边界实测候选池",
+        "description": "可选。共用于 dev-review 常规独立视角审查（目标档位为 strong，默认择优 1 席与作者异构，支持按需多席拆分）与独立边界实测（目标档位为 frontier，择优 2 席跨家族异构）；留空沿用 agent-subagent 策略与自省选席；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
         "properties": {
           "scope": {
             "$ref": "agent-subagent#/config/definitions/poolScope"
@@ -344,8 +423,8 @@
               "$ref": "agent-subagent#/config/definitions/candidateEntry",
               "suggestions": {
                 "hint": "strong",
-                "title": "选择推荐审查与对抗组合",
-                "description": "优先推荐强推理审查与对抗破防组合，或留空交由调度期自省。"
+                "title": "选择推荐审查与边界实测组合",
+                "description": "优先推荐强推理审查与边界契约实测组合，或留空交由调度期自省。"
               }
             },
             "validation": {
@@ -438,9 +517,9 @@
       "params": {
         "poolKey": "reviewPool",
         "listPrefix": "2. ",
-        "lead": "并行启动 **2 席**彼此隔离、不互看结论且未参与被审版本编写的对抗者",
+        "lead": "并行启动 **2 席**彼此隔离、不互看结论且未参与被审版本编写的独立边界验证者",
         "targetTier": "frontier",
-        "effortGuidance": "常规对抗压测保持基线；单边界低耦合探针偏轻，高危并发、状态机或安全边界深层破防偏重",
+        "effortGuidance": "常规边界与契约实测保持基线；单边界低耦合探针偏轻，高危并发、状态机或安全边界深度复现验证偏重",
         "indent": 3,
         "noneEnding": "。"
       }

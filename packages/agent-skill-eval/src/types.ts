@@ -1,10 +1,10 @@
 import type { PlatformTarget } from '@lesliechan721/aw-plugin-core';
 
+export type AcpPresetId = 'agy' | 'custom';
 export type EvalDriverId = 'codex' | 'pi' | 'claude' | 'acp';
 export type IsolationLevel = 'strict' | 'project-only' | 'host-shared';
 export type ObservabilityLevel = 'complete' | 'partial' | 'none';
-export type JudgeSafetyLevel =
-  'zero-tool-enforced' | 'os-readonly-enforced' | 'acp-deny-all-verified' | 'advisory' | 'none';
+export type JudgeSafetyLevel = 'zero-tool-enforced' | 'os-readonly-enforced' | 'advisory' | 'none';
 
 export interface EvalSessionRuntimeCapabilities {
   readonly actualIsolation: IsolationLevel;
@@ -22,7 +22,7 @@ export interface EvalSessionRequest {
   readonly env: Readonly<Record<string, string | undefined>>; // 必须已清理/覆写含 GROK_HOME、Windows USERPROFILE 在内的全部宿主覆盖变量
   readonly model?: string;
   readonly effort?: string;
-  readonly acpPreset?: 'agy' | 'opencode' | 'copilot' | 'grok' | 'gemini' | 'kimi' | 'qwen' | 'kiro' | 'custom';
+  readonly acpPreset?: AcpPresetId;
   readonly acpCommand?: readonly string[];
   readonly permissionMode: 'default' | 'auto';
   readonly sandbox?: 'read-only' | 'workspace-write';
@@ -43,7 +43,14 @@ export type EvalDriverEvent =
   | { type: 'text_delta'; text: string; turnIndex: number }
   | { type: 'thinking_delta'; text: string; turnIndex: number }
   | { type: 'tool_call'; callId: string; name: string; input: unknown; turnIndex: number }
-  | { type: 'tool_result'; callId: string; name: string; output?: unknown; isError?: boolean; turnIndex: number }
+  | {
+      type: 'tool_result';
+      callId: string;
+      name: string;
+      output?: unknown;
+      isError?: boolean;
+      turnIndex: number;
+    }
   | {
       type: 'skill_load';
       skillName: string;
@@ -95,10 +102,13 @@ export interface EvalDriver {
     acpPreset?: EvalSessionRequest['acpPreset'];
     acpCommand?: readonly string[];
     timeoutMs?: number;
+    models?: boolean;
+    signal?: AbortSignal;
   }): Promise<EvalDriverInspection>;
   inspectHostIsolation(options: {
     env: NodeJS.ProcessEnv;
     targetSkills: readonly string[];
+    acpCommand?: readonly string[];
     acpPreset?: EvalSessionRequest['acpPreset'];
   }): Promise<{
     level: IsolationLevel;
@@ -153,10 +163,25 @@ export type EvalMaterializeDataV1 =
       readonly executableAwHomeTemplate: ExecutableAwHomeTemplate;
     });
 
+export interface EvalDriverModelInfo {
+  readonly id: string;
+  readonly efforts?: readonly string[];
+  readonly defaultEffort?: string;
+  readonly isDefault?: boolean;
+  readonly source: 'dynamic' | 'builtin';
+}
+
 export interface EvalDriverInspection {
-  driver: EvalDriverId;
-  available: boolean;
-  version: string | null;
+  readonly driver: EvalDriverId;
+  readonly acpPreset?: AcpPresetId;
+  readonly available: boolean;
+  readonly version: string | null;
+  readonly credentialState: 'present' | 'missing' | 'unknown';
+  readonly judgeSafety: Exclude<JudgeSafetyLevel, 'none'>;
+  readonly readonlyFsEnforced: 'enforced' | 'none';
+  readonly modelsSource?: 'dynamic' | 'builtin' | 'unavailable';
+  readonly models?: readonly EvalDriverModelInfo[];
+  readonly modelsDiagnostic?: string;
 }
 
 export interface EvalAgentRef {
@@ -168,7 +193,8 @@ export interface EvalAgentRef {
   extraArgs?: string[];
 }
 
-export type EvalStopPolicy = { kind: 'turn-complete' } | { kind: 'after-first-skill-load'; maxSeconds?: number };
+export type EvalStopPolicy =
+  { kind: 'turn-complete' } | { kind: 'after-first-skill-load'; maxSeconds?: number };
 
 export type DeterministicCheck =
   | {
@@ -288,21 +314,121 @@ export type SubjectVariantSpec =
       workspaceRoot?: string;
     };
 
+export type EvalTarget = {
+  id: string;
+  label?: string;
+  materializationPlatform: PlatformTarget;
+  agent: EvalAgentRef;
+  isolation?: 'default' | 'strict';
+};
+
 export interface EvalRunPlanV1 {
   schemaVersion: 'aw.eval-plan.v1';
   suite: string | string[];
   filter?: { caseKeys?: string[]; splits?: string[]; tags?: string[] };
   variants: Array<{ id: string; label?: string; subject: SubjectVariantSpec }>;
-  targets: Array<{
-    id: string;
-    label?: string;
-    materializationPlatform: PlatformTarget;
-    agent: EvalAgentRef;
-    isolation?: 'default' | 'strict';
-  }>;
+  targets: Array<EvalTarget | { ref: string; id?: string; label?: string; isolation?: 'default' | 'strict' }>;
   cells?: Array<{ id: string; label?: string; variant: string; target: string }>;
   trials: number;
   concurrency?: number;
   timeoutMs?: number;
-  grader?: { defaultJudge?: EvalAgentRef; allowUnrestrictedJudge?: boolean };
+  grader?: { defaultJudge?: EvalAgentRef | string; allowUnrestrictedJudge?: boolean };
+}
+export interface EvalConfiguredAgentRef {
+  readonly driver: EvalDriverId;
+  readonly acpPreset?: 'agy'; // 严禁 'custom' / acpCommand / extraArgs
+  readonly model: string; // 非空，不以 '-' 开头，值禁敏感凭据特征
+  readonly effort?: string; // /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/
+}
+
+export interface EvalUserConfigV1 {
+  readonly schemaVersion: 'aw.eval-config.v1';
+  readonly defaultJudge?: string | EvalConfiguredAgentRef;
+  readonly judges?: Readonly<Record<string, EvalConfiguredAgentRef & { readonly label?: string }>>;
+  readonly targets?: Readonly<
+    Record<
+      string,
+      {
+        readonly label?: string;
+        readonly materializationPlatform: PlatformTarget;
+        readonly agent: EvalConfiguredAgentRef;
+        readonly default?: boolean;
+      }
+    >
+  >;
+}
+export interface EvalWarning {
+  readonly code:
+    | 'stopPolicyMayCauseUnscored'
+    | 'applicableVariantsEmptyMatch'
+    | 'missingJudgeForRubric'
+    | 'hostSharedIsolation'
+    | 'unrestrictedJudgeCredentialRisk'
+    | 'readonlyAgentEnforcementRequired'
+    | 'caseExecutionModified'
+    | 'missingFrozenTrial'
+    | 'multiTurnCostUnboundedByTurnCount';
+  readonly severity: 'warn' | 'blocking';
+  readonly scope: 'suite' | 'plan' | 'target' | 'judge';
+  readonly ref?: string;
+  readonly message: string;
+}
+
+export interface EvalDryRunReportV1 {
+  readonly schemaVersion: 'aw.eval-dry-run.v1';
+  readonly mode: 'run' | 'regrade';
+  readonly resolvedSuites: readonly string[];
+  readonly selectedCaseCount: number;
+  readonly applicableCellCount: number;
+  readonly trials: number;
+  readonly estimatedCalls: {
+    readonly subjectTrials: number;
+    readonly maxSubjectTurns: number;
+    readonly maxJudgeCalls: number;
+    readonly maxEngineInvocations: number; // maxSubjectTurns + maxJudgeCalls（不含单轮内工具循环底层请求）
+    readonly hasMultiTurn: boolean;
+    readonly hasShortCircuitableRubrics: boolean;
+  };
+  readonly sideEffects: {
+    readonly setupCommands: ReadonlyArray<{ caseKey: string; commands: readonly string[] }>;
+    readonly pathPrepend: ReadonlyArray<{ caseKey: string; dirs: readonly string[] }>;
+    readonly commandChecks: ReadonlyArray<{
+      caseKey: string;
+      checkId: string;
+      command: readonly string[];
+      runOnFrozenSnapshot: boolean;
+    }>;
+    readonly acpCommands: ReadonlyArray<{
+      role: 'target' | 'judge';
+      ref: string;
+      command: readonly string[];
+    }>;
+    readonly awMaterializeVariants: readonly string[];
+    readonly hasAnyExternalSideEffects: boolean;
+  };
+  readonly targets: ReadonlyArray<{
+    readonly id: string;
+    readonly materializationPlatform: PlatformTarget;
+    readonly agent: EvalAgentRef;
+    readonly isolation: {
+      readonly level: IsolationLevel;
+      readonly strictRequested: boolean;
+      readonly detectedUserSkills: readonly string[];
+      readonly conflictingSkills: readonly string[];
+      readonly blocked: boolean;
+    };
+  }>;
+  readonly judges: ReadonlyArray<{
+    readonly source: 'cli' | 'check' | 'plan' | 'config' | 'missing';
+    readonly ref?: string;
+    readonly agent?: EvalAgentRef;
+    readonly judgeSafety: JudgeSafetyLevel | 'missing';
+    readonly readonlyFsEnforced: 'enforced' | 'none';
+    readonly requiresReadonlyAgent: boolean;
+    readonly blocked: boolean;
+    readonly credentialExposureRisk: boolean;
+  }>;
+  readonly warnings: readonly EvalWarning[];
+  readonly canAutoAuthorizeForExplicitUserRequest: boolean;
+  readonly blockingReasons: readonly string[];
 }

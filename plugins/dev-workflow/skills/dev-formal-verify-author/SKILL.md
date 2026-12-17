@@ -3,7 +3,7 @@ name: dev-formal-verify-author
 description: 显式启动的高危形式化验证作者入口：为并发交错、锁租约、乱序状态机、重试幂等或关键解析器创建或维护形式化验证 Skill（模型检查、代码级验证器、属性测试与同步基准）。
 user-invocable: true
 disable-model-invocation: true
-compatibility: AW 支持的宿主；需要本地运行所选形式化检查器（如 TLA+/TLC、代码级验证器或属性测试工具）并按工具形态验证负例可检出性。
+compatibility: AW 支持的宿主；需要本地运行所选形式化检查器（如 TLA+/TLC、代码级验证器或属性测试工具）并按工具形态验证负例可检出性，可选账本 CLI 依赖 Node.js 22+。
 metadata:
   short-description: 为高危并发、锁或状态机代码创建或维护形式化验证 Skill 与同步基准
 ---

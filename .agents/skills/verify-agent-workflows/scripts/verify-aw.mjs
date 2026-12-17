@@ -46,7 +46,7 @@ const PREFERRED_SUBAGENT_NATIVE_TARGETS = Object.freeze([
 ]);
 const ALLOWED_FORMATS = new Set(['json', 'text']);
 const DELIVERY_GATES = Object.freeze({
-  'static': { cmd: 'pnpm', args: ['run', 'check:static'], description: 'Unified build-free repo static gate (check:plugin-esm + check:plugin-skill-deps + check:cross-os-paths + check:orphan-src + check:repo-skills)' },
+  'static': { cmd: 'pnpm', args: ['run', 'check:static'], description: 'Unified build-free repo static gate (check:plugin-esm + check:plugin-skill-deps + check:cross-os-paths + check:orphan-src + check:repo-skills + check:secret-literals)' },
   'dist': { cmd: 'pnpm', args: ['run', 'test:dist'], description: 'Formal build + Eval/Core/CLI dist contracts, build smoke & browser-use eval contract' },
   'runtime-owner': { cmd: 'pnpm', args: ['run', 'eval:runtime-owner:verify'], description: 'aw-skill-eval-runner Skill closure, minimum agent-skill-eval version & aw/aw-skill-eval public command-surface contract check' },
   'role-boundary': { cmd: 'pnpm', args: ['run', 'eval:role-boundary:verify'], description: 'spawn-subagent role-boundary public contract & closure check' },
@@ -560,22 +560,6 @@ async function runCliLifecycle(ctx) {
       throw new AssertionFailure(`${id}: expected plugin payload schemaVersion 3`, record);
     }
     return { res, json };
-  };
-
-  const execAdapterV8 = async (id, entry, frame, { cwd = sandbox.project, env = sandbox.env, timeoutMs = 30_000, expectedExit = 0 } = {}) => {
-    const res = await runAdapterV8Session(entry, frame, { cwd, env, timeoutMs });
-    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
-    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
-    const record = { id, args: [], entry, exitCode: res.exitCode, durationMs: res.durationMs, status: null, command: null, diagnosticCodes: [] };
-    steps.push(record);
-    if (expectedExit !== undefined && res.exitCode !== expectedExit) {
-      throw new AssertionFailure(`${id}: expected exit code ${expectedExit}, got ${res.exitCode}`, {
-        record,
-        stderr: res.stderr.slice(0, 600),
-        stdout: res.stdout.slice(0, 600),
-      });
-    }
-    return { res, frames: parseJsonlFrames(id, res.stdout) };
   };
 
   let cleanupResult = null;
@@ -1355,22 +1339,6 @@ async function runCommandPlugin(ctx) {
       throw new AssertionFailure(`${id}: expected JSON command "${expectedCommand}", got "${json?.command}"`, record);
     }
     return { res, json };
-  };
-
-  const execAdapterV8 = async (id, entry, frame, { cwd = sandbox.project, env = sandbox.env, timeoutMs = 30_000, expectedExit = 0 } = {}) => {
-    const res = await runAdapterV8Session(entry, frame, { cwd, env, timeoutMs });
-    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
-    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
-    const record = { id, args: [], entry, exitCode: res.exitCode, durationMs: res.durationMs, status: null, command: null, diagnosticCodes: [] };
-    steps.push(record);
-    if (expectedExit !== undefined && res.exitCode !== expectedExit) {
-      throw new AssertionFailure(`${id}: expected exit code ${expectedExit}, got ${res.exitCode}`, {
-        record,
-        stderr: res.stderr.slice(0, 600),
-        stdout: res.stdout.slice(0, 600),
-      });
-    }
-    return { res, frames: parseJsonlFrames(id, res.stdout) };
   };
 
   let cleanupResult = null;
@@ -4404,13 +4372,15 @@ async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
   fs.mkdirSync(gateDir, { recursive: true });
   const stagedCatalogSrc = path.join(ctx.repoRoot, 'packages/cli/plugins-dist');
   const providerSourceRel = 'plugins/dev-workflow/shared/references/feedback-backlog.md';
+  const providerBacklogCliRel = 'plugins/dev-workflow/shared/scripts/backlog.mjs';
   const consumerManifestRel = 'plugins/agent-skill-toolkit/.agents-plugin/plugin.json';
   const projectedRel = 'packages/cli/plugins-dist/plugins/agent-skill-toolkit/skills/reflect-agent-skill/references/feedback-backlog.md';
   const providerSourceAbs = path.join(ctx.repoRoot, providerSourceRel);
+  const providerBacklogCliAbs = path.join(ctx.repoRoot, providerBacklogCliRel);
   const stampRel = '.release/cache/build-stamp.json';
   const stampAbs = path.join(ctx.repoRoot, stampRel);
-  if (!fs.existsSync(path.join(stagedCatalogSrc, 'catalog-manifest.json')) || !fs.existsSync(stampAbs) || !fs.existsSync(providerSourceAbs)) {
-    throw new BlockedError('cross-plugin-runtime requires a fresh formal build (plugins-dist, build-stamp.json) and official dev-workflow provider source.');
+  if (!fs.existsSync(path.join(stagedCatalogSrc, 'catalog-manifest.json')) || !fs.existsSync(stampAbs) || !fs.existsSync(providerSourceAbs) || !fs.existsSync(providerBacklogCliAbs)) {
+    throw new BlockedError('cross-plugin-runtime requires a fresh formal build (plugins-dist, build-stamp.json) and official dev-workflow provider sources.');
   }
 
   const steps = [];
@@ -4512,26 +4482,73 @@ async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
         deployedDigest,
       });
     }
+    const deployedBacklogCli = path.join(coldSandbox.project, '.agents/skills/reflect-agent-skill/scripts/backlog.mjs');
+    const deployedBacklogStat = fs.lstatSync(deployedBacklogCli);
+    const expectedBacklogCliDigest = sha256File(providerBacklogCliAbs);
+    const deployedBacklogDigest = sha256File(deployedBacklogCli);
+    if (!deployedBacklogStat.isFile() || deployedBacklogStat.isSymbolicLink() || deployedBacklogDigest !== expectedBacklogCliDigest) {
+      throw new AssertionFailure('X01e deployed cross-plugin imported backlog.mjs must be a regular file matching provider bytes', {
+        isFile: deployedBacklogStat.isFile(),
+        isSymlink: deployedBacklogStat.isSymbolicLink(),
+        expectedBacklogCliDigest,
+        deployedBacklogDigest,
+      });
+    }
+    const coldBacklogFile = path.join(coldSandbox.project, '.dev-workflows', 'backlog.md');
+    const backlogLocate = runCmd(process.execPath, [
+      deployedBacklogCli, 'locate', '--repo', coldSandbox.project, '--json',
+    ], { cwd: coldSandbox.project, env: coldSandbox.env });
+    fs.writeFileSync(path.join(gateDir, 'X01e2-backlog-cli-locate.stdout.log'), backlogLocate.stdout, 'utf8');
+    fs.writeFileSync(path.join(gateDir, 'X01e2-backlog-cli-locate.stderr.log'), backlogLocate.stderr, 'utf8');
+    steps.push({ id: 'X01e2-backlog-cli-locate', args: ['locate', '--repo', coldSandbox.project, '--json'], exitCode: backlogLocate.exitCode, durationMs: backlogLocate.durationMs, status: backlogLocate.exitCode === 0 ? 'success' : 'failed', command: 'backlog.locate' });
+    const backlogLocateJson = backlogLocate.exitCode === 0 ? JSON.parse(backlogLocate.stdout) : null;
+    if (backlogLocate.exitCode !== 0 || backlogLocateJson?.ok !== true || backlogLocateJson?.exists !== false || backlogLocateJson?.isGit !== true || fs.existsSync(coldBacklogFile)) {
+      throw new AssertionFailure('X01e2 deployed backlog.mjs locate failed or unexpectedly created backlog file', {
+        exitCode: backlogLocate.exitCode,
+        stdout: backlogLocate.stdout.slice(0, 600),
+        stderr: backlogLocate.stderr.slice(0, 600),
+        existsOnDisk: fs.existsSync(coldBacklogFile),
+      });
+    }
+    const backlogDryRun = runCmd(process.execPath, [
+      deployedBacklogCli, 'add', '--repo', coldSandbox.project,
+      '--kind', 'verify', '--target', 'verify-probe', '--source', 'verify-aw',
+      '--summary', 'Cross-plugin imported backlog CLI dry-run probe.',
+      '--predicate', 'Verify --dry-run creates no file on disk.',
+      '--dry-run', '--json',
+    ], { cwd: coldSandbox.project, env: coldSandbox.env });
+    fs.writeFileSync(path.join(gateDir, 'X01e3-backlog-cli-add-dry-run.stdout.log'), backlogDryRun.stdout, 'utf8');
+    fs.writeFileSync(path.join(gateDir, 'X01e3-backlog-cli-add-dry-run.stderr.log'), backlogDryRun.stderr, 'utf8');
+    steps.push({ id: 'X01e3-backlog-cli-add-dry-run', args: ['add', '--dry-run', '--json'], exitCode: backlogDryRun.exitCode, durationMs: backlogDryRun.durationMs, status: backlogDryRun.exitCode === 0 ? 'success' : 'failed', command: 'backlog.add' });
+    const backlogDryRunJson = backlogDryRun.exitCode === 0 ? JSON.parse(backlogDryRun.stdout) : null;
+    if (backlogDryRun.exitCode !== 0 || backlogDryRunJson?.ok !== true || backlogDryRunJson?.dryRun !== true || backlogDryRunJson?.counts?.open !== 1 || fs.existsSync(coldBacklogFile)) {
+      throw new AssertionFailure('X01e3 deployed backlog.mjs add --dry-run failed or wrote file to disk', {
+        exitCode: backlogDryRun.exitCode,
+        stdout: backlogDryRun.stdout.slice(0, 600),
+        stderr: backlogDryRun.stderr.slice(0, 600),
+        existsOnDisk: fs.existsSync(coldBacklogFile),
+      });
+    }
 
     runCli('X01f-remove-no-yes-blocked', coldSandbox, [
       'plugin', 'remove', 'staged/agent-skill-toolkit', '--scope', 'project', '--only', 'outputs', '--target', 'generic', '--json',
     ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'plugin.remove' });
-    if (!fs.existsSync(deployedProtocol)) {
+    if (!fs.existsSync(deployedProtocol) || !fs.existsSync(deployedBacklogCli)) {
       throw new AssertionFailure('X01f unconfirmed remove deleted imported runtime file');
     }
     runCli('X01g-remove-confirmed', coldSandbox, [
       'plugin', 'remove', 'staged/agent-skill-toolkit', '--scope', 'project', '--only', 'outputs', '--target', 'generic', '--yes', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.remove' });
-    if (fs.existsSync(deployedProtocol)) {
+    if (fs.existsSync(deployedProtocol) || fs.existsSync(deployedBacklogCli)) {
       throw new AssertionFailure('X01g confirmed remove left imported runtime file behind');
     }
     runCli('X01h-reinstall-restores', coldSandbox, [
       'plugin', 'install', 'staged/agent-skill-toolkit', '--scope', 'project', '--target', 'generic', '--yes', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
-    if (sha256File(deployedProtocol) !== expectedProviderDigest) {
-      throw new AssertionFailure('X01h reinstall did not restore exact provider protocol bytes');
+    if (sha256File(deployedProtocol) !== expectedProviderDigest || sha256File(deployedBacklogCli) !== expectedBacklogCliDigest) {
+      throw new AssertionFailure('X01h reinstall did not restore exact provider protocol/backlog CLI bytes');
     }
-    log(`X01 detached consumer cold install/remove/reinstall PASS (${expectedProviderDigest})`);
+    log(`X01 detached consumer cold install/remove/reinstall + backlog.mjs locate/dry-run PASS (${expectedProviderDigest}, ${expectedBacklogCliDigest})`);
 
     // -------------------------------------------------------------------------
     // X02: Provider source byte change invalidates build cache (cacheable: true consumer untouched)
@@ -4820,8 +4837,26 @@ async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
     const workflowId = 'staged/dev-workflow';
     const toolkitId = 'staged/agent-skill-toolkit';
     const contentId = 'staged/agent-content-toolkit';
-    const workflowSkills = ['dev-workflow', 'dev-retro', 'dev-review', 'dev-verify-author', 'dev-formal-verify-author'];
-    const retainedSkills = ['agent-skill', 'reflect-agent-skill', 'agent-content'];
+    const readOfficialPluginSkills = (pluginName) => {
+      const sourceSkillsDir = path.join(ctx.repoRoot, 'plugins', pluginName, 'skills');
+      const skills = fs.readdirSync(sourceSkillsDir, { withFileTypes: true })
+        .filter((entry) => {
+          if (!entry.isDirectory()) return false;
+          const skillMd = path.join(sourceSkillsDir, entry.name, 'SKILL.md');
+          return fs.lstatSync(skillMd, { throwIfNoEntry: false })?.isFile() ?? false;
+        })
+        .map((entry) => entry.name)
+        .sort();
+      if (skills.length === 0) {
+        throw new AssertionFailure(`Expected non-empty skills for plugin "${pluginName}" at ${sourceSkillsDir}`);
+      }
+      return skills;
+    };
+    const workflowSkills = readOfficialPluginSkills('dev-workflow');
+    const retainedSkills = [
+      ...readOfficialPluginSkills('agent-skill-toolkit'),
+      ...readOfficialPluginSkills('agent-content-toolkit'),
+    ];
     const baselineTree = snapshotSkillTree();
 
     runCli('X04a-source-add', depSandbox, [
@@ -4879,6 +4914,10 @@ async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
     const depProtocol = path.join(skillsDir, 'reflect-agent-skill/references/feedback-backlog.md');
     if (!fs.existsSync(depProtocol) || fs.lstatSync(depProtocol).isSymbolicLink() || sha256File(depProtocol) !== expectedProviderDigest) {
       throw new AssertionFailure('X04e imported feedback-backlog.md via dev-workflow closure must be regular file matching provider bytes');
+    }
+    const depBacklogCli = path.join(skillsDir, 'reflect-agent-skill/scripts/backlog.mjs');
+    if (!fs.existsSync(depBacklogCli) || fs.lstatSync(depBacklogCli).isSymbolicLink() || sha256File(depBacklogCli) !== expectedBacklogCliDigest) {
+      throw new AssertionFailure('X04e imported backlog.mjs via dev-workflow closure must be regular file matching provider bytes');
     }
 
     const wfStatus = runCli('X04f-status-dev-workflow-closure', depSandbox, [
@@ -4942,7 +4981,7 @@ async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
       }
     }
     const remainingTopDirs = fs.readdirSync(skillsDir).sort();
-    const expectedRemainingDirs = ['agent-content', 'agent-skill', 'foreign-keep', 'reflect-agent-skill'];
+    const expectedRemainingDirs = [...retainedSkills, 'foreign-keep'].sort();
     if (JSON.stringify(remainingTopDirs) !== JSON.stringify(expectedRemainingDirs)) {
       throw new AssertionFailure('X04k unexpected skill directories remained after removing dev-workflow with independent toolkit root', {
         expectedRemainingDirs,
@@ -4958,8 +4997,8 @@ async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
         });
       }
     }
-    if (sha256File(depProtocol) !== expectedProviderDigest) {
-      throw new AssertionFailure('X04k reflect-agent-skill imported protocol drifted after removing dev-workflow');
+    if (sha256File(depProtocol) !== expectedProviderDigest || sha256File(depBacklogCli) !== expectedBacklogCliDigest) {
+      throw new AssertionFailure('X04k reflect-agent-skill imported protocol or backlog CLI drifted after removing dev-workflow');
     }
 
     const retainedStatus = runCli('X04l-status-toolkit-root-alone', depSandbox, [
@@ -4987,7 +5026,12 @@ async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
     const report = {
       status: 'pass',
       stepCount: steps.length,
-      detachedInstall: { expectedProviderDigest, consumerInstalledWithoutProvider: true },
+      detachedInstall: {
+        expectedProviderDigest,
+        expectedBacklogCliDigest,
+        backlogCliDryRunVerified: true,
+        consumerInstalledWithoutProvider: true,
+      },
       cacheInvalidation: cacheChecks,
       missingExportAndRecovery: { zeroOutputOnMissingExport: true, repairedV1Matched: true, updatedV2Matched: true },
       dependencyClosureLifecycle: {
@@ -5058,22 +5102,6 @@ async function runWebFeedback(ctx) {
       throw new AssertionFailure(`${id}: expected JSON command "${expectedCommand}", got "${json?.command}"`, record);
     }
     return { res, json };
-  };
-
-  const execAdapterV8 = async (id, entry, frame, { cwd = sandbox.project, env = sandbox.env, timeoutMs = 30_000, expectedExit = 0 } = {}) => {
-    const res = await runAdapterV8Session(entry, frame, { cwd, env, timeoutMs });
-    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
-    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
-    const record = { id, args: [], entry, exitCode: res.exitCode, durationMs: res.durationMs, status: null, command: null, diagnosticCodes: [] };
-    steps.push(record);
-    if (expectedExit !== undefined && res.exitCode !== expectedExit) {
-      throw new AssertionFailure(`${id}: expected exit code ${expectedExit}, got ${res.exitCode}`, {
-        record,
-        stderr: res.stderr.slice(0, 600),
-        stdout: res.stdout.slice(0, 600),
-      });
-    }
-    return { res, frames: parseJsonlFrames(id, res.stdout) };
   };
 
   let cleanupResult = null;
@@ -5786,22 +5814,6 @@ async function runEvalSurface(ctx) {
     return { res, json };
   };
 
-  const execAdapterV8 = async (id, entry, frame, { cwd = sandbox.project, env = sandbox.env, timeoutMs = 30_000, expectedExit = 0 } = {}) => {
-    const res = await runAdapterV8Session(entry, frame, { cwd, env, timeoutMs });
-    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
-    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
-    const record = { id, args: [], entry, exitCode: res.exitCode, durationMs: res.durationMs, status: null, command: null, diagnosticCodes: [] };
-    steps.push(record);
-    if (expectedExit !== undefined && res.exitCode !== expectedExit) {
-      throw new AssertionFailure(`${id}: expected exit code ${expectedExit}, got ${res.exitCode}`, {
-        record,
-        stderr: res.stderr.slice(0, 600),
-        stdout: res.stdout.slice(0, 600),
-      });
-    }
-    return { res, frames: parseJsonlFrames(id, res.stdout) };
-  };
-
   let cleanupResult = null;
   try {
     // E01: aw dev eval materialize --help --json public contract.
@@ -5967,12 +5979,12 @@ async function runEvalSurface(ctx) {
       throw new AssertionFailure('E06 existing --out did not fail cleanly or damaged existing template', existingRes.json);
     }
 
-    // E07: Standalone aw-skill-eval --help lists all 6 public commands.
+    // E07: Standalone aw-skill-eval --help lists all 7 public commands.
     const evalHelp = execNode('E07-eval-bin-help', evalBinEntry, ['--help'], { expectedExit: 0 });
     const evalHelpJson = JSON.parse(evalHelp.res.stdout);
-    const expectedCmdPrefixes = ['cases validate', 'drivers inspect', 'doctor', 'run ', 'regrade ', 'report '];
+    const expectedCmdPrefixes = ['cases validate', 'drivers inspect', 'doctor', 'config show', 'run ', 'regrade ', 'report '];
     if (!Array.isArray(evalHelpJson.commands)
-      || evalHelpJson.commands.length !== 6
+      || evalHelpJson.commands.length !== expectedCmdPrefixes.length
       || expectedCmdPrefixes.some((prefix) => !evalHelpJson.commands.some((cmd) => cmd.startsWith(prefix)))) {
       throw new AssertionFailure('E07 aw-skill-eval --help command list mismatch', evalHelpJson);
     }
@@ -5988,7 +6000,7 @@ async function runEvalSurface(ctx) {
       'cases', 'validate', validSuitePath, '--json',
     ], { expectedExit: 0 });
     const validSuiteJson = JSON.parse(validSuite.res.stdout);
-    if (!Array.isArray(validSuiteJson.cases) || validSuiteJson.cases[0]?.caseKey !== 'verify-suite::case-1') {
+    if (!Array.isArray(validSuiteJson.cases) || validSuiteJson.warnings?.length !== 0 || validSuiteJson.cases[0]?.caseKey !== 'verify-suite::case-1') {
       throw new AssertionFailure('E08a aw-skill-eval cases validate minimal suite failed', validSuiteJson);
     }
     const repoSuitePath = path.join(ctx.repoRoot, 'plugins/browser-use/skills/browser-use/evals/trigger-cases.json');
@@ -6000,6 +6012,19 @@ async function runEvalSurface(ctx) {
       if (!Array.isArray(repoSuiteJson.cases) || repoSuiteJson.cases.length === 0) {
         throw new AssertionFailure('E08b aw-skill-eval cases validate repo suite returned zero cases', repoSuiteJson);
       }
+    }
+
+    const tailSuite = path.join(sandbox.root, 'tail-suite.json');
+    writeJson(tailSuite, {
+      schemaVersion: 'aw.eval-suite.v1', suite: { id: 'tail' },
+      cases: [{ id: 'early', prompt: 'Check absence', stopPolicy: { kind: 'after-first-skill-load' },
+        checks: [{ id: 'absence', kind: 'tool-trace', forbidCall: ['write'] }] }],
+    });
+    const tail = JSON.parse(execNode('E08c-eval-cases-warnings', evalBinEntry, [
+      'cases', 'validate', tailSuite, '--json',
+    ], { expectedExit: 0 }).res.stdout);
+    if (tail.warnings?.[0]?.code !== 'stopPolicyMayCauseUnscored' || tail.warnings[0].ref !== 'tail::early') {
+      throw new AssertionFailure('E08c missing early-stop warning', tail);
     }
 
     // E09: aw-skill-eval cases validate rejects malformed suite with structured JSON error.
@@ -6023,7 +6048,9 @@ async function runEvalSurface(ctx) {
     const evalDoctorJson = JSON.parse(evalDoctor.res.stdout);
     const doctorDrivers = (evalDoctorJson.drivers ?? []).map((d) => d.driver);
     if (doctorDrivers.join(',') !== 'codex,pi,claude,acp'
-      || !evalDoctorJson.drivers.every((d) => d.available === false)) {
+      || evalDoctorJson.config?.exists !== false
+      || !evalDoctorJson.drivers.every((d) => d.available === false && d.credentialState === 'missing'
+        && d.judgeSafety && d.readonlyFsEnforced)) {
       throw new AssertionFailure('E10a aw-skill-eval doctor isolated drivers mismatch', evalDoctorJson);
     }
     const evalInspect = execNode('E10b-eval-bin-drivers-inspect', evalBinEntry, [
@@ -6043,6 +6070,39 @@ async function runEvalSurface(ctx) {
     const evalBadJson = JSON.parse(evalBadCmd.res.stdout);
     if (evalBadJson.code !== 'invalidArguments') {
       throw new AssertionFailure('E11 unknown aw-skill-eval subcommand did not return invalidArguments', evalBadJson);
+    }
+
+    const prefs = path.join(sandbox.root, 'eval-config.json');
+    writeJson(prefs, {
+      schemaVersion: 'aw.eval-config.v1',
+      targets: { offline: { materializationPlatform: 'generic', agent: { driver: 'pi', model: 'fixture' } } },
+    });
+    const shown = JSON.parse(execNode('E12-eval-config-show', evalBinEntry, [
+      'config', 'show', '--config', prefs, '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 }).res.stdout);
+    if (shown.source !== 'flag' || !shown.exists || shown.config?.targets?.offline?.agent?.model !== 'fixture') {
+      throw new AssertionFailure('E12 config show did not resolve the selected file', shown);
+    }
+    const plan = path.join(sandbox.root, 'eval-plan.json');
+    const out = path.join(evalOutputs, 'preview');
+    writeJson(plan, {
+      schemaVersion: 'aw.eval-plan.v1', suite: validSuitePath, trials: 2,
+      variants: [{ id: 'plain', subject: { kind: 'none' } }], targets: [{ ref: 'offline' }],
+    });
+    const preview = JSON.parse(execNode('E13-eval-dry-run', evalBinEntry, [
+      'run', '--plan', plan, '--config', prefs, '--out', out, '--dry-run', '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 }).res.stdout);
+    if (preview.schemaVersion !== 'aw.eval-dry-run.v1' || preview.estimatedCalls?.maxEngineInvocations !== 2
+      || preview.canAutoAuthorizeForExplicitUserRequest !== true || preview.targets?.[0]?.agent?.model !== 'fixture'
+      || fs.existsSync(out)) {
+      throw new AssertionFailure('E13 incorrect preview or unexpected output directory', preview);
+    }
+    const custom = JSON.parse(execNode('E14-eval-custom-isolation', evalBinEntry, [
+      'drivers', 'inspect', 'acp/custom', '--no-config', '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 }).res.stdout).drivers?.[0];
+    if (custom?.acpPreset !== 'custom' || custom.level !== 'host-shared' || custom.available !== false
+      || custom.credentialState !== 'unknown' || custom.judgeSafety !== 'advisory') {
+      throw new AssertionFailure('E14 custom ACP without a command must be unavailable and host-shared', custom);
     }
 
     const report = {

@@ -1,4 +1,5 @@
 export * from './types.js';
+export { resolveAcpPreset } from './validate.js';
 export * from './suite/index.js';
 export { runProviderProcess, prepareWindowsJobHelper } from '@lesliechan721/aw-process-runtime';
 export * from './plan/index.js';
@@ -8,6 +9,8 @@ export * from './metrics/index.js';
 export { parseMaterialization } from './materialize/index.js';
 export { getDriver } from './drivers/index.js';
 export { eventCheck } from './grader/mechanical.js';
-export * from './grader/index.js';
-export { runPlan } from './runner/index.js';
+export { regrade, type Grade, type GradeOptions } from './grader/index.js';
+export { runPlan, type RunOptions } from './runner/index.js';
 export * from './report/html-report.js';
+export * from './config/index.js';
+export { dryRunPlan, dryRunRegrade } from './runner/dry-run.js';

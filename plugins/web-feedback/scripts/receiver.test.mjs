@@ -1,17 +1,20 @@
 import assert from 'node:assert/strict';
+import { createHook } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import { request } from 'node:http';
-import { execFile } from 'node:child_process';
+import { createServer, request } from 'node:http';
+import { execFile, fork } from 'node:child_process';
+import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { EventEmitter } from 'node:events';
 import { openReceiver, readSession } from '../commands/lib/receiver-core.mjs';
-import { openUrlInBrowser, stopReceiver, waitForBatch } from '../commands/lib/receiver-daemon.mjs';
+import { acquireOutput, openUrlInBrowser, readOutputOwner, receiverStatus, removeOwnerFile, startReceiver, stopReceiver, waitForBatch } from '../commands/lib/receiver-daemon.mjs';
 import { writeAtomic } from '../commands/lib/store.mjs';
 
 const cli = fileURLToPath(new URL('../commands/cli.mjs', import.meta.url));
@@ -27,6 +30,16 @@ async function runReceiver(out, action, ...args) {
     if (!error.stdout) throw error;
     return { exit: error.code, receipt: JSON.parse(error.stdout) };
   }
+}
+
+function waitWithTimeout(promise, ms, label) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`timed out waiting for ${label} after ${ms}ms`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
 }
 
 async function waitForExit(pid) {
@@ -975,9 +988,17 @@ test('detached CLI validates --serve/--open, hides launchToken in status, and re
 test('waitForBatch tolerates live graceful shutdown transitions while still rejecting genuine stale sessions', async (t) => {
   const work = await mkdtemp(join(await realpath(tmpdir()), 'wf-wait-shutdown-'));
   const timers = [];
-  t.after(() => {
+  const pendingOps = [];
+  const pendingErrors = [];
+  const trackOp = (promise) => {
+    pendingOps.push(promise.catch((error) => {
+      pendingErrors.push(error);
+    }));
+  };
+  t.after(async () => {
     for (const timer of timers) clearTimeout(timer);
-    return rm(work, { recursive: true, force: true });
+    await Promise.all(pendingOps);
+    await rm(work, { recursive: true, force: true });
   });
   const now = new Date();
   const baseSession = (outDir) => ({
@@ -999,7 +1020,7 @@ test('waitForBatch tolerates live graceful shutdown transitions while still reje
   const waitA = waitForBatch(outA, { cursor: 'v1:', timeoutMs: 3000 });
   timers.push(setTimeout(() => {
     const { token: _t, ...terminalA } = runningA;
-    void writeFile(join(outA, 'session.json'), JSON.stringify({ ...terminalA, state: 'stopped', reason: 'user-stop' }) + '\n');
+    trackOp(writeAtomic(join(outA, 'session.json'), JSON.stringify({ ...terminalA, state: 'stopped', reason: 'user-stop' }) + '\n'));
   }, 80));
   const resA = await waitA;
   assert.equal(resA.status, 'stopped');
@@ -1014,11 +1035,13 @@ test('waitForBatch tolerates live graceful shutdown transitions while still reje
   await writeFile(join(outB, 'session.json'), JSON.stringify(terminalB) + '\n');
   const waitB = waitForBatch(outB, { cursor: 'v1:', timeoutMs: 3000 });
   timers.push(setTimeout(() => {
-    void rm(join(outB, '.wf-receiver-owner'), { recursive: true, force: true });
+    trackOp(rm(join(outB, '.wf-receiver-owner'), { recursive: true, force: true }));
   }, 80));
   const resB = await waitB;
   assert.equal(resB.status, 'stopped');
   assert.equal(resB.reason, 'user-stop');
+  await Promise.all(pendingOps);
+  assert.deepEqual(pendingErrors, []);
 
   // Negative control: persistent stale live-owner (never releases) must still reject with receiverStale
   const outC = join(work, 'stuck');
@@ -1029,6 +1052,87 @@ test('waitForBatch tolerates live graceful shutdown transitions while still reje
     () => waitForBatch(outC, { cursor: 'v1:', timeoutMs: 3000, staleGraceMs: 120 }),
     (error) => error.code === 'receiverStale' && error.exitCode === 1,
   );
+});
+
+test('waitForBatch re-reads receiver status when graceful shutdown completes between receiverStatus and isTransientShutdown', async (t) => {
+  const work = await mkdtemp(join(await realpath(tmpdir()), 'wf-wait-toctou-'));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const now = new Date();
+  const baseSession = (outDir) => ({
+    owner: 'web-feedback',
+    sessionId: 'wf-' + randomUUID(),
+    pid: process.pid,
+    port: 1,
+    endpoint: 'http://127.0.0.1:1',
+    outDir,
+    createdAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+  });
+
+  // Phase 2 TOCTOU: receiverStatus sees stopped + live owner, then daemon releases .wf-receiver-owner
+  // before isTransientShutdown runs.
+  const outPhase2 = join(work, 'phase2-toctou');
+  await mkdir(join(outPhase2, '.wf-receiver-owner'), { recursive: true });
+  await writeFile(join(outPhase2, '.wf-receiver-owner', `${process.pid}-${randomUUID()}`), '');
+  await writeFile(
+    join(outPhase2, 'session.json'),
+    JSON.stringify({ ...baseSession(outPhase2), state: 'stopped', reason: 'user-stop' }) + '\n',
+  );
+  let phase2Reads = 0;
+  let phase2InitialState;
+  const resPhase2 = await waitForBatch(outPhase2, {
+    cursor: 'v1:',
+    timeoutMs: 3000,
+    receiverStatusFn: async (dir, opts) => {
+      phase2Reads += 1;
+      const snap = await receiverStatus(dir, opts);
+      if (phase2Reads === 1) {
+        phase2InitialState = snap.state;
+        await rm(join(dir, '.wf-receiver-owner'), { recursive: true, force: true });
+      }
+      return snap;
+    },
+  });
+  assert.equal(phase2InitialState, 'stale');
+  assert.equal(resPhase2.status, 'stopped');
+  assert.equal(resPhase2.reason, 'user-stop');
+
+  // Phase 1 TOCTOU: receiverStatus sees running + unreachable /health, then daemon writes terminal
+  // session.json (with no owner lock left) before isTransientShutdown runs.
+  const outPhase1 = join(work, 'phase1-toctou');
+  await mkdir(outPhase1, { recursive: true });
+  const running1 = { ...baseSession(outPhase1), state: 'running', token: 'c'.repeat(64) };
+  await writeFile(join(outPhase1, 'session.json'), JSON.stringify(running1) + '\n');
+  let phase1Reads = 0;
+  let phase1InitialState;
+  const resPhase1 = await waitForBatch(outPhase1, {
+    cursor: 'v1:',
+    timeoutMs: 3000,
+    receiverStatusFn: async (dir, opts) => {
+      phase1Reads += 1;
+      const snap = await receiverStatus(dir, opts);
+      if (phase1Reads === 1) {
+        phase1InitialState = snap.state;
+        const { token: _t, ...terminal } = running1;
+        await writeFile(join(dir, 'session.json'), JSON.stringify({ ...terminal, state: 'stopped', reason: 'user-stop' }) + '\n');
+      }
+      return snap;
+    },
+  });
+  assert.equal(phase1InitialState, 'stale');
+  assert.equal(resPhase1.status, 'stopped');
+  assert.equal(resPhase1.reason, 'user-stop');
+
+  // Negative control: genuinely damaged session.json must still fail fast without waiting for staleGraceMs.
+  const outDamaged = join(work, 'damaged');
+  await mkdir(outDamaged, { recursive: true });
+  await writeFile(join(outDamaged, 'session.json'), '{"damaged"');
+  const t0 = Date.now();
+  await assert.rejects(
+    () => waitForBatch(outDamaged, { cursor: 'v1:', timeoutMs: 3000, staleGraceMs: 2500 }),
+    (error) => error.code === 'receiverStale' && error.exitCode === 1,
+  );
+  assert.ok(Date.now() - t0 < 1000, 'genuine damaged session.json should not wait for staleGraceMs');
 });
 
 test('stopReceiver re-reads terminal session.json when daemon exits right after readSession and still rejects unconfirmed deaths', async (t) => {
@@ -1108,4 +1212,2250 @@ test('writeAtomic retries transient Windows rename locks and fails fast on non-W
   );
   assert.equal(posixAttempts, 1);
   assert.equal(await readFile(target, 'utf8'), '{"ok":true}\n');
+});
+
+test('readOutputOwner retries transient Windows scandir/lstat errors, fails closed on persistent EPERM, and fails fast on POSIX', async (t) => {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'wf-owner-win-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const lock = join(dir, '.wf-receiver-owner');
+  await mkdir(lock);
+
+  // Simulated Windows DELETE_PENDING during concurrent rmdir/rm: lstat passes, scandir hits EPERM,
+  // then subsequent retry observes ENOENT and cleanly resolves null.
+  let winAttempts = 0;
+  const releasedOwner = await readOutputOwner(lock, {
+    platform: 'win32',
+    retryDelayMs: 5,
+    lstatFn: async (target) => {
+      winAttempts += 1;
+      if (winAttempts >= 3) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      return lstat(target);
+    },
+    readdirFn: async () => {
+      throw Object.assign(new Error('operation not permitted, scandir'), {
+        code: 'EPERM',
+        errno: -4048,
+        syscall: 'scandir',
+      });
+    },
+  });
+  assert.equal(releasedOwner, null);
+  assert.equal(winAttempts, 3);
+
+  // Genuine persistent Windows ACL EPERM must fail closed after bounded retries (never swallowed as null).
+  let persistentAttempts = 0;
+  await assert.rejects(
+    () => readOutputOwner(lock, {
+      platform: 'win32',
+      retryDelayMs: 1,
+      lstatFn: (target) => lstat(target),
+      readdirFn: async () => {
+        persistentAttempts += 1;
+        throw Object.assign(new Error('persistent acl denied'), { code: 'EPERM' });
+      },
+    }),
+    { code: 'EPERM' },
+  );
+  assert.equal(persistentAttempts, 6);
+
+  // Non-Windows EPERM must fail fast without retries.
+  let posixAttempts = 0;
+  await assert.rejects(
+    () => readOutputOwner(lock, {
+      platform: 'linux',
+      retryDelayMs: 1,
+      lstatFn: (target) => lstat(target),
+      readdirFn: async () => {
+        posixAttempts += 1;
+        throw Object.assign(new Error('denied'), { code: 'EPERM' });
+      },
+    }),
+    { code: 'EPERM' },
+  );
+  assert.equal(posixAttempts, 1);
+
+  // Non-directory lock path fails immediately without retrying even on win32.
+  const fileLock = join(dir, 'not-a-dir');
+  await writeFile(fileLock, 'foreign');
+  let nonDirAttempts = 0;
+  await assert.rejects(
+    () => readOutputOwner(fileLock, {
+      platform: 'win32',
+      retryDelayMs: 1,
+      lstatFn: async (target) => {
+        nonDirAttempts += 1;
+        return lstat(target);
+      },
+    }),
+    /接收器所有权路径已被占用/,
+  );
+  assert.equal(nonDirAttempts, 1);
+
+  // Transient Windows lstat EBUSY recovers to read a valid live owner.
+  const liveOwnerName = `${process.pid}-${randomUUID()}`;
+  await writeFile(join(lock, liveOwnerName), '');
+  let lstatTransient = 0;
+  const recoveredLive = await readOutputOwner(lock, {
+    platform: 'win32',
+    retryDelayMs: 1,
+    lstatFn: async (target) => {
+      lstatTransient += 1;
+      if (lstatTransient === 1) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return lstat(target);
+    },
+  });
+  assert.deepEqual(recoveredLive, { name: liveOwnerName, pid: process.pid });
+  assert.ok(lstatTransient >= 2);
+
+  // TOCTOU between lstat and readdir: broken symlink or symlink-to-external-dir must be rejected,
+  // never returning null or following into an external directory.
+  const brokenLinkLock = join(dir, 'broken-link-lock');
+  await mkdir(brokenLinkLock);
+  await assert.rejects(
+    () => readOutputOwner(brokenLinkLock, {
+      lstatFn: (target) => lstat(target),
+      readdirFn: async (target) => {
+        await rm(target, { recursive: true, force: true });
+        await symlink(join(dir, 'does-not-exist'), target);
+        return readdir(target);
+      },
+    }),
+    /接收器所有权路径已被占用/,
+  );
+
+  const extVictim = join(dir, 'external-victim');
+  await mkdir(extVictim);
+  await writeFile(join(extVictim, `999999-${randomUUID()}`), 'keep');
+  const dirLinkLock = join(dir, 'dir-link-lock');
+  await mkdir(dirLinkLock);
+  await assert.rejects(
+    () => readOutputOwner(dirLinkLock, {
+      lstatFn: (target) => lstat(target),
+      readdirFn: async (target) => {
+        await rm(target, { recursive: true, force: true });
+        await symlink(extVictim, target);
+        return readdir(target);
+      },
+    }),
+    /接收器所有权路径已被占用/,
+  );
+
+  // TOCTOU swap to a symlink pointing to an EMPTY external directory must also be rejected (T5).
+  const emptyVictim = join(dir, 'empty-external-victim');
+  await mkdir(emptyVictim);
+  const emptyDirLinkLock = join(dir, 'empty-dir-link-lock');
+  await mkdir(emptyDirLinkLock);
+  await assert.rejects(
+    () => readOutputOwner(emptyDirLinkLock, {
+      lstatFn: (target) => lstat(target),
+      readdirFn: async (target) => {
+        await rm(target, { recursive: true, force: true });
+        await symlink(emptyVictim, target);
+        return readdir(target);
+      },
+    }),
+    /接收器所有权路径已被占用/,
+  );
+  assert.equal((await lstat(emptyDirLinkLock)).isSymbolicLink(), true);
+});
+
+test('removeOwnerFile retries transient Windows unlink errors and fails fast on POSIX or persistent EPERM', async (t) => {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'wf-unlink-win-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const target = join(dir, 'owner-file');
+  await writeFile(target, '');
+
+  // Concurrent Windows DELETE_PENDING / EBUSY during stale lock cleanup settles to ENOENT cleanly.
+  let winAttempts = 0;
+  await removeOwnerFile(target, {
+    platform: 'win32',
+    retryDelayMs: 5,
+    unlinker: async (path) => {
+      winAttempts += 1;
+      if (winAttempts === 1) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      if (winAttempts === 2) throw Object.assign(new Error('delete pending'), { code: 'EPERM' });
+      await rm(path, { force: true });
+      throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+    },
+  });
+  assert.equal(winAttempts, 3);
+  await assert.rejects(() => lstat(target), { code: 'ENOENT' });
+
+  // Persistent Windows EPERM still fails closed after bounded retries.
+  let persistentAttempts = 0;
+  await assert.rejects(
+    () => removeOwnerFile(target, {
+      platform: 'win32',
+      retryDelayMs: 1,
+      unlinker: async () => {
+        persistentAttempts += 1;
+        throw Object.assign(new Error('acl denied'), { code: 'EPERM' });
+      },
+    }),
+    { code: 'EPERM' },
+  );
+  assert.equal(persistentAttempts, 6);
+
+  // Non-Windows EPERM fails fast without retries.
+  let posixAttempts = 0;
+  await assert.rejects(
+    () => removeOwnerFile(target, {
+      platform: 'linux',
+      retryDelayMs: 1,
+      unlinker: async () => {
+        posixAttempts += 1;
+        throw Object.assign(new Error('denied'), { code: 'EPERM' });
+      },
+    }),
+    { code: 'EPERM' },
+  );
+  assert.equal(posixAttempts, 1);
+});
+
+test('acquireOutput retries transient Windows rename/cleanup contention, bounds persistent missing-lock EPERM, and refuses non-directory targets before rename', async (t) => {
+  const work = await mkdtemp(join(await realpath(tmpdir()), 'wf-acquire-win-'));
+  t.after(() => rm(work, { recursive: true, force: true }));
+
+  // 1. Transient Windows EBUSY / EACCES during rename contention settles and acquires cleanly.
+  const outTransient = join(work, 'transient');
+  await mkdir(outTransient);
+  let transientAttempts = 0;
+  const release = await acquireOutput(outTransient, {
+    platform: 'win32',
+    retryDelayMs: 5,
+    renameFn: async (src, dst) => {
+      transientAttempts += 1;
+      if (transientAttempts === 1) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      if (transientAttempts === 2) throw Object.assign(new Error('access'), { code: 'EACCES' });
+      return rename(src, dst);
+    },
+  });
+  assert.equal(transientAttempts, 3);
+  assert.ok(await readOutputOwner(join(outTransient, '.wf-receiver-owner')));
+  await release();
+  assert.equal(await readOutputOwner(join(outTransient, '.wf-receiver-owner')), null);
+
+  // 2. Persistent Windows EPERM on rename while lock is missing must fail closed within bounded retries
+  //    (never spinning indefinitely) and retry transient stage cleanup in finally.
+  const outPersistent = join(work, 'persistent-win');
+  await mkdir(outPersistent);
+  let persistentRenames = 0;
+  let stageCleanups = 0;
+  await assert.rejects(
+    () => acquireOutput(outPersistent, {
+      platform: 'win32',
+      retryDelayMs: 1,
+      timeoutMs: 1000,
+      renameFn: async () => {
+        persistentRenames += 1;
+        throw Object.assign(new Error('persistent win eperm'), { code: 'EPERM' });
+      },
+      rmFn: async (target, opts) => {
+        stageCleanups += 1;
+        if (stageCleanups === 1) throw Object.assign(new Error('stage busy'), { code: 'EBUSY' });
+        return rm(target, opts);
+      },
+    }),
+    { code: 'EPERM' },
+  );
+  assert.equal(persistentRenames, 6);
+  assert.equal(stageCleanups, 2);
+  assert.deepEqual(await readdir(outPersistent), []);
+
+  // 3. Non-Windows EPERM on rename fails fast on attempt 1 without spinning.
+  const outPosix = join(work, 'posix-eperm');
+  await mkdir(outPosix);
+  let posixRenames = 0;
+  await assert.rejects(
+    () => acquireOutput(outPosix, {
+      platform: 'linux',
+      retryDelayMs: 1,
+      timeoutMs: 500,
+      renameFn: async () => {
+        posixRenames += 1;
+        throw Object.assign(new Error('posix eperm'), { code: 'EPERM' });
+      },
+    }),
+    { code: 'EPERM' },
+  );
+  assert.equal(posixRenames, 1);
+  assert.deepEqual(await readdir(outPosix), []);
+
+  // 4. Existing foreign non-directory at .wf-receiver-owner must be rejected before calling rename
+  //    (preventing Windows MoveFileExW from overwriting a regular file), and persistent finally cleanup
+  //    errors must never mask the primary error.
+  const outForeign = join(work, 'foreign-file');
+  await mkdir(outForeign);
+  const foreignLock = join(outForeign, '.wf-receiver-owner');
+  await writeFile(foreignLock, 'keep-me');
+  let foreignRenames = 0;
+  let failedStageCleanups = 0;
+  await assert.rejects(
+    () => acquireOutput(outForeign, {
+      platform: 'win32',
+      retryDelayMs: 1,
+      renameFn: async (src, dst) => {
+        foreignRenames += 1;
+        return rename(src, dst);
+      },
+      rmFn: async () => {
+        failedStageCleanups += 1;
+        throw Object.assign(new Error('stage locked'), { code: 'EBUSY' });
+      },
+    }),
+    /接收器所有权路径已被占用/,
+  );
+  assert.equal(foreignRenames, 0);
+  assert.equal(failedStageCleanups, 6);
+  assert.equal(await readFile(foreignLock, 'utf8'), 'keep-me');
+
+  // 5. Invalid timeoutMs / retryDelayMs are rejected before mkdtemp (zero leaked stage directories).
+  const outInvalid = join(work, 'invalid-opts');
+  await mkdir(outInvalid);
+  for (const badTimeout of [Number.NaN, '10', 10n, -1, Infinity]) {
+    await assert.rejects(
+      () => acquireOutput(outInvalid, { timeoutMs: badTimeout }),
+      (error) => error.code === 'invalidArguments',
+    );
+  }
+  assert.deepEqual(await readdir(outInvalid), []);
+
+  // 6. Stale dead-PID lock cleaned at deadline=0 still gets its post-cleanup rename attempt and succeeds.
+  const outStale = join(work, 'stale-deadline');
+  await mkdir(join(outStale, '.wf-receiver-owner'), { recursive: true });
+  await writeFile(join(outStale, '.wf-receiver-owner', `99999999-${randomUUID()}`), '');
+  const releaseStale = await acquireOutput(outStale, { timeoutMs: 0, retryDelayMs: 1 });
+  assert.ok(await readOutputOwner(join(outStale, '.wf-receiver-owner')));
+  await releaseStale();
+  assert.equal(await readOutputOwner(join(outStale, '.wf-receiver-owner')), null);
+
+  // 6b. Empty stale lock directory cleaned on win32 at timeoutMs=0 also gets one post-cleanup rename retry (T8),
+  //     while a genuinely missing lock hitting EPERM at timeoutMs=0 still fails fast without retrying.
+  const outEmptyWin = join(work, 'empty-stale-win-zero');
+  await mkdir(join(outEmptyWin, '.wf-receiver-owner'), { recursive: true });
+  let emptyWinRenames = 0;
+  const releaseEmptyWin = await acquireOutput(outEmptyWin, {
+    platform: 'win32',
+    timeoutMs: 0,
+    retryDelayMs: 1,
+    renameFn: async (src, dst) => {
+      emptyWinRenames += 1;
+      try {
+        const entries = await readdir(dst);
+        if (entries.length === 0) throw Object.assign(new Error('operation not permitted, rename'), { code: 'EPERM' });
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+      return rename(src, dst);
+    },
+  });
+  assert.equal(emptyWinRenames, 2);
+  assert.ok(await readOutputOwner(join(outEmptyWin, '.wf-receiver-owner')));
+  await releaseEmptyWin();
+  assert.equal(await readOutputOwner(join(outEmptyWin, '.wf-receiver-owner')), null);
+
+  const outMissingWinZero = join(work, 'missing-win-zero');
+  await mkdir(outMissingWinZero);
+  let missingWinZeroRenames = 0;
+  await assert.rejects(
+    () => acquireOutput(outMissingWinZero, {
+      platform: 'win32',
+      timeoutMs: 0,
+      retryDelayMs: 1,
+      renameFn: async () => {
+        missingWinZeroRenames += 1;
+        throw Object.assign(new Error('missing lock eperm'), { code: 'EPERM' });
+      },
+    }),
+    { code: 'EPERM' },
+  );
+  assert.equal(missingWinZeroRenames, 1);
+
+  // 6c. acquireOutput rejects TOCTOU swap to symlink-to-empty-dir instead of rmdir-ing the symlink (T5).
+  const emptyExternal = join(work, 'acquire-empty-external');
+  await mkdir(emptyExternal);
+  const outAcqSymlink = join(work, 'acquire-empty-symlink');
+  await mkdir(join(outAcqSymlink, '.wf-receiver-owner'), { recursive: true });
+  await writeFile(join(outAcqSymlink, '.wf-receiver-owner', `${process.pid}-${randomUUID()}`), '');
+  let swappedToEmptySymlink = false;
+  await assert.rejects(
+    () => acquireOutput(outAcqSymlink, {
+      timeoutMs: 200,
+      readdirFn: async (target) => {
+        if (!swappedToEmptySymlink) {
+          swappedToEmptySymlink = true;
+          await rm(target, { recursive: true, force: true });
+          await symlink(emptyExternal, target);
+        }
+        return readdir(target);
+      },
+    }),
+    /接收器所有权路径已被占用/,
+  );
+  assert.equal((await lstat(join(outAcqSymlink, '.wf-receiver-owner'))).isSymbolicLink(), true);
+
+  // 7. Live-owner contention never starts a fresh rename after deadline expires.
+  const outDeadline = join(work, 'live-deadline');
+  await mkdir(outDeadline);
+  const holderRelease = await acquireOutput(outDeadline);
+  let timedRenames = 0;
+  const startedAt = Date.now();
+  await assert.rejects(
+    () => acquireOutput(outDeadline, {
+      timeoutMs: 15,
+      retryDelayMs: 1,
+      renameFn: async (src, dst) => {
+        timedRenames += 1;
+        if (timedRenames === 1) {
+          setTimeout(() => { void holderRelease(); }, 25);
+        }
+        return rename(src, dst);
+      },
+    }),
+    (error) => error.code === 'receiverAlreadyRunning',
+  );
+  assert.equal(timedRenames, 1);
+  assert.ok(Date.now() - startedAt < 100);
+  await delay(35);
+
+  // 8. Retrying unlink during release preserves a newer generation lock published in the meantime.
+  const outGen = join(work, 'gen-preserve');
+  await mkdir(outGen);
+  let releaseUnlinkCalls = 0;
+  let newGenRelease = null;
+  const oldRelease = await acquireOutput(outGen, {
+    platform: 'win32',
+    retryDelayMs: 5,
+    unlinker: async (path) => {
+      releaseUnlinkCalls += 1;
+      if (releaseUnlinkCalls === 1) {
+        await rm(join(outGen, '.wf-receiver-owner'), { recursive: true, force: true });
+        newGenRelease = await acquireOutput(outGen);
+        throw Object.assign(new Error('transient busy'), { code: 'EBUSY' });
+      }
+      return rm(path);
+    },
+  });
+  await oldRelease();
+  assert.equal(releaseUnlinkCalls, 2);
+  const surviving = await readOutputOwner(join(outGen, '.wf-receiver-owner'));
+  assert.ok(surviving && surviving.pid === process.pid);
+  await newGenRelease();
+  assert.equal(await readOutputOwner(join(outGen, '.wf-receiver-owner')), null);
+});
+
+test('lock protocol rejects malformed/out-of-range owner filenames, cleans contender stage on abort/disconnect/SIGTERM, and confirms concurrent stop with conflict checks', async (t) => {
+  const work = await mkdtemp(join(await realpath(tmpdir()), 'wf-lock-hardening-'));
+  t.after(() => rm(work, { recursive: true, force: true }));
+
+  // 1. Malformed non-UUID marker (36 hyphens) and out-of-range 32-bit PIDs (T6) must be rejected as unknown files and preserved.
+  const outMalformed = join(work, 'malformed');
+  const malformedLock = join(outMalformed, '.wf-receiver-owner');
+  await mkdir(malformedLock, { recursive: true });
+  const bogusMarker = join(malformedLock, `99999999-${'-'.repeat(36)}`);
+  await writeFile(bogusMarker, 'keep this file');
+  await assert.rejects(() => readOutputOwner(malformedLock), /接收器所有权目录包含未知文件/);
+  await assert.rejects(() => acquireOutput(outMalformed, { timeoutMs: 200 }), /接收器所有权目录包含未知文件/);
+  assert.equal(await readFile(bogusMarker, 'utf8'), 'keep this file');
+
+  for (const badPid of ['2147483648', '9999999999', '9007199254740993']) {
+    const outHugePid = join(work, `huge-pid-${badPid}`);
+    const hugeLock = join(outHugePid, '.wf-receiver-owner');
+    await mkdir(hugeLock, { recursive: true });
+    const badFile = join(hugeLock, `${badPid}-${randomUUID()}`);
+    await writeFile(badFile, 'keep-huge-pid');
+    await assert.rejects(() => readOutputOwner(hugeLock), /接收器所有权目录包含未知文件/);
+    await assert.rejects(() => receiverStatus(outHugePid), /接收器所有权目录包含未知文件/);
+    await assert.rejects(() => acquireOutput(outHugePid, { timeoutMs: 100 }), /接收器所有权目录包含未知文件/);
+    await assert.rejects(() => stopReceiver(outHugePid, { stopGraceMs: 100 }), /接收器所有权目录包含未知文件/);
+    assert.equal(await readFile(badFile, 'utf8'), 'keep-huge-pid');
+  }
+  await assert.rejects(
+    () => readOutputOwner(malformedLock, {
+      readdirFn: async () => [`${'9'.repeat(310)}-${randomUUID()}`],
+    }),
+    /接收器所有权目录包含未知文件/,
+  );
+
+  // 2. Contender cleanup across platforms (T2):
+  //    (a) AbortSignal directly on acquireOutput (all platforms),
+  //    (b) real forked daemon IPC disconnect() (all platforms),
+  //    (c) real forked daemon SIGTERM with exit code 143 (POSIX only).
+  const outContend = join(work, 'contend-cleanup');
+  await mkdir(outContend, { recursive: true });
+  const holderRelease = await acquireOutput(outContend);
+  try {
+    // (a) AbortSignal directly on acquireOutput
+    const ac = new AbortController();
+    const abortErr = Object.assign(new Error('aborted by signal'), { code: 'interrupted', exitCode: 143 });
+    setTimeout(() => ac.abort(abortErr), 40);
+    await assert.rejects(
+      () => acquireOutput(outContend, { timeoutMs: 3000, signal: ac.signal }),
+      (error) => error === abortErr,
+    );
+    const afterAbort = await readdir(outContend);
+    assert.equal(afterAbort.some((name) => name.startsWith('.wf-receiver-start-')), false, `leaked stage after abort: ${afterAbort}`);
+    assert.ok(await readOutputOwner(join(outContend, '.wf-receiver-owner')));
+
+    // (b) Real forked daemon contender receiving IPC disconnect() (cross-platform including Windows)
+    const daemonScript = fileURLToPath(new URL('../commands/lib/receiver-daemon.mjs', import.meta.url));
+    const waitForStage = async () => {
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline) {
+        const names = await readdir(outContend);
+        if (names.some((name) => name.startsWith('.wf-receiver-start-'))) return true;
+        await delay(15);
+      }
+      return false;
+    };
+
+    const disconnectChild = fork(daemonScript, [outContend, '60000'], {
+      detached: false,
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      execArgv: [],
+    });
+    assert.equal(await waitForStage(), true, 'expected contender daemon to create a stage directory before disconnect');
+    const disconnectExited = new Promise((resolve) => disconnectChild.once('exit', (code, signal) => resolve({ code, signal })));
+    disconnectChild.disconnect();
+    await disconnectExited;
+    const afterDisconnect = await readdir(outContend);
+    assert.equal(afterDisconnect.some((name) => name.startsWith('.wf-receiver-start-')), false, `leaked stage after disconnect: ${afterDisconnect}`);
+    assert.ok(await readOutputOwner(join(outContend, '.wf-receiver-owner')));
+
+    // (c) Real forked daemon contender receiving SIGTERM (POSIX only; Windows TerminateProcess is uncatchable)
+    if (process.platform !== 'win32') {
+      const sigtermChild = fork(daemonScript, [outContend, '60000'], {
+        detached: false,
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+        execArgv: [],
+      });
+      assert.equal(await waitForStage(), true, 'expected contender daemon to create a stage directory before SIGTERM');
+      const sigtermExited = new Promise((resolve) => sigtermChild.once('exit', (code, signal) => resolve({ code, signal })));
+      sigtermChild.kill('SIGTERM');
+      const result = await sigtermExited;
+      assert.equal(result.code, 143);
+      assert.equal(result.signal, null);
+      const afterSignal = await readdir(outContend);
+      assert.equal(afterSignal.some((name) => name.startsWith('.wf-receiver-start-')), false, `leaked stage after SIGTERM: ${afterSignal}`);
+      assert.ok(await readOutputOwner(join(outContend, '.wf-receiver-owner')));
+    }
+  } finally {
+    await holderRelease();
+  }
+
+  // 3. Concurrent stopReceiver tolerates terminal session.json while matching owner is releasing,
+  //    but rejects persistent live owner and fails fast when live owner PID differs from session.pid.
+  const now = new Date();
+  const makeTerminal = (outDir, pid = process.pid) => ({
+    owner: 'web-feedback',
+    state: 'stopped',
+    reason: 'user-stop',
+    sessionId: 'wf-' + randomUUID(),
+    pid,
+    port: 1,
+    endpoint: 'http://127.0.0.1:1',
+    outDir,
+    createdAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+  });
+
+  const outReleasing = join(work, 'stop-releasing');
+  await mkdir(join(outReleasing, '.wf-receiver-owner'), { recursive: true });
+  await writeFile(join(outReleasing, '.wf-receiver-owner', `${process.pid}-${randomUUID()}`), '');
+  await writeFile(join(outReleasing, 'session.json'), JSON.stringify(makeTerminal(outReleasing)) + '\n');
+  let releaseOp = Promise.resolve();
+  const releaseErrors = [];
+  const releaseTimer = setTimeout(() => {
+    releaseOp = rm(join(outReleasing, '.wf-receiver-owner'), { recursive: true, force: true }).catch((error) => {
+      releaseErrors.push(error);
+    });
+  }, 60);
+  t.after(async () => {
+    clearTimeout(releaseTimer);
+    await releaseOp;
+  });
+  const confirmed = await stopReceiver(outReleasing, { stopGraceMs: 1000 });
+  await releaseOp;
+  assert.deepEqual(releaseErrors, []);
+  assert.deepEqual(confirmed, { state: 'stopped', reason: 'user-stop', batchCount: 0 });
+
+  const outStuck = join(work, 'stop-stuck');
+  await mkdir(join(outStuck, '.wf-receiver-owner'), { recursive: true });
+  await writeFile(join(outStuck, '.wf-receiver-owner', `${process.pid}-${randomUUID()}`), '');
+  await writeFile(join(outStuck, 'session.json'), JSON.stringify(makeTerminal(outStuck)) + '\n');
+  await assert.rejects(
+    () => stopReceiver(outStuck, { stopGraceMs: 100 }),
+    (error) => error.code === 'stopUnconfirmed' && error.exitCode === 1,
+  );
+
+  const outForeignPid = join(work, 'stop-foreign-pid');
+  await mkdir(join(outForeignPid, '.wf-receiver-owner'), { recursive: true });
+  await writeFile(join(outForeignPid, '.wf-receiver-owner', `${process.pid}-${randomUUID()}`), '');
+  await writeFile(join(outForeignPid, 'session.json'), JSON.stringify(makeTerminal(outForeignPid, process.pid + 1)) + '\n');
+  const t0 = Date.now();
+  await assert.rejects(
+    () => stopReceiver(outForeignPid, { stopGraceMs: 2500 }),
+    (error) => error.code === 'stopUnconfirmed' && error.exitCode === 1,
+  );
+  assert.ok(Date.now() - t0 < 500, 'mismatched live owner PID must fail fast without waiting for stopGraceMs');
+
+  // 4. stopReceiver propagates 409 sessionConflict when session.json becomes foreign during stopped or running polling (T7).
+  const outStoppedConflict = join(work, 'stop-stopped-conflict');
+  await mkdir(join(outStoppedConflict, '.wf-receiver-owner'), { recursive: true });
+  await writeFile(join(outStoppedConflict, '.wf-receiver-owner', `${process.pid}-${randomUUID()}`), '');
+  await writeFile(join(outStoppedConflict, 'session.json'), JSON.stringify(makeTerminal(outStoppedConflict)) + '\n');
+  let stoppedConflictReads = 0;
+  await assert.rejects(
+    () => stopReceiver(outStoppedConflict, {
+      stopGraceMs: 500,
+      readSessionFn: async (dir) => {
+        stoppedConflictReads += 1;
+        if (stoppedConflictReads === 2) {
+          await writeFile(join(dir, 'session.json'), JSON.stringify({ foreign: true }) + '\n');
+        }
+        return readSession(dir);
+      },
+    }),
+    (error) => error.code === 'sessionConflict' && error.status === 409 && error.exitCode === 1,
+  );
+
+  const outRunningConflict = join(work, 'stop-running-conflict');
+  await mkdir(outRunningConflict, { recursive: true });
+  const runningSession = { ...makeTerminal(outRunningConflict), state: 'running', token: 'd'.repeat(64) };
+  delete runningSession.reason;
+  await writeFile(join(outRunningConflict, 'session.json'), JSON.stringify(runningSession) + '\n');
+  let runningConflictReads = 0;
+  await assert.rejects(
+    () => stopReceiver(outRunningConflict, {
+      callReceiverFn: async () => ({ status: 200, data: { ok: true, stopping: true } }),
+      processExistsFn: () => true,
+      readSessionFn: async (dir) => {
+        runningConflictReads += 1;
+        if (runningConflictReads === 2) {
+          await writeFile(join(dir, 'session.json'), JSON.stringify({ foreign: true }) + '\n');
+        }
+        return readSession(dir);
+      },
+    }),
+    (error) => error.code === 'sessionConflict' && error.status === 409 && error.exitCode === 1,
+  );
+});
+
+test('waitForBatch delivers late final batches before stopped and clamps staleGraceMs to timeoutMs budget', async (t) => {
+  const work = await mkdtemp(join(await realpath(tmpdir()), 'wf-wait-final-budget-'));
+  t.after(() => rm(work, { recursive: true, force: true }));
+
+  // 1. Final batch committed right before shutdown must be delivered instead of returning stopped with old cursor.
+  const outLate = join(work, 'late-final-batch');
+  await mkdir(outLate, { recursive: true });
+  const receiver = await openReceiver({ outDir: outLate, idleMs: 60_000 });
+  let injected = false;
+  const firstWait = await waitForBatch(outLate, {
+    cursor: 'v1:',
+    timeoutMs: 3000,
+    receiverStatusFn: async (dir, opts) => {
+      if (!injected) {
+        injected = true;
+        const post = await http(receiver.session, '/batches', { method: 'POST', payload: rawBatch() });
+        assert.equal(post.status, 201);
+        receiver.stop('user-stop');
+        await receiver.closed;
+      }
+      return receiverStatus(dir, opts);
+    },
+  });
+  assert.equal(firstWait.status, 'batch');
+  assert.equal(firstWait.batchCount, 1);
+  assert.equal(firstWait.cursor, 'v1:1');
+  assert.equal(firstWait.batches.length, 1);
+  assert.equal(firstWait.batches[0].batchId, 'batch-001');
+
+  const secondWait = await waitForBatch(outLate, { cursor: firstWait.cursor, timeoutMs: 3000 });
+  assert.equal(secondWait.status, 'stopped');
+  assert.equal(secondWait.reason, 'user-stop');
+  assert.equal(secondWait.batchCount, 1);
+  assert.equal(secondWait.cursor, 'v1:1');
+
+  // 2. timeoutMs=0 performs an immediate check without waiting staleGraceMs or picking up future batches;
+  //    when grace is truncated by timeoutMs during a matching transient shutdown, returns timeout (T4).
+  const outZero = join(work, 'zero-timeout');
+  await mkdir(join(outZero, '.wf-receiver-owner'), { recursive: true });
+  await writeFile(join(outZero, '.wf-receiver-owner', `${process.pid}-${randomUUID()}`), '');
+  const now = new Date();
+  await writeFile(join(outZero, 'session.json'), JSON.stringify({
+    owner: 'web-feedback',
+    state: 'stopped',
+    reason: 'user-stop',
+    sessionId: 'wf-' + randomUUID(),
+    pid: process.pid,
+    port: 1,
+    endpoint: 'http://127.0.0.1:1',
+    outDir: outZero,
+    createdAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+  }) + '\n');
+  let futureWriteOp = Promise.resolve();
+  const futureTimer = setTimeout(() => {
+    futureWriteOp = mkdir(join(outZero, 'batches'), { recursive: true }).then(() =>
+      writeFile(join(outZero, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] })));
+  }, 150);
+  t.after(async () => {
+    clearTimeout(futureTimer);
+    await futureWriteOp;
+  });
+  const zeroStart = Date.now();
+  const zeroRes = await waitForBatch(outZero, { cursor: 'v1:', timeoutMs: 0 });
+  assert.deepEqual(zeroRes, { status: 'timeout', state: 'running', batchCount: 0, cursor: 'v1:' });
+  assert.ok(Date.now() - zeroStart < 120, 'timeoutMs=0 must not wait for staleGraceMs or future batches');
+  clearTimeout(futureTimer);
+
+  // 3. Short timeoutMs clamps default staleGraceMs (2500ms) and returns timeout when transient shutdown is truncated by budget (T4).
+  const shortStart = Date.now();
+  const shortRes = await waitForBatch(outZero, { cursor: 'v1:', timeoutMs: 120 });
+  assert.deepEqual(shortRes, { status: 'timeout', state: 'running', batchCount: 0, cursor: 'v1:' });
+  assert.ok(Date.now() - shortStart < 500, 'default staleGraceMs must be clamped to remaining timeoutMs budget');
+
+  // 4. Mismatched live owner PID is NOT a transient shutdown -> fails fast with receiverStale even with short timeoutMs (T4).
+  const outMismatch = join(work, 'mismatch-owner-pid');
+  await mkdir(join(outMismatch, '.wf-receiver-owner'), { recursive: true });
+  await writeFile(join(outMismatch, '.wf-receiver-owner', `${process.pid}-${randomUUID()}`), '');
+  await writeFile(join(outMismatch, 'session.json'), JSON.stringify({
+    owner: 'web-feedback',
+    state: 'stopped',
+    reason: 'user-stop',
+    sessionId: 'wf-' + randomUUID(),
+    pid: process.pid + 1,
+    port: 1,
+    endpoint: 'http://127.0.0.1:1',
+    outDir: outMismatch,
+    createdAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+  }) + '\n');
+  const mismatchStart = Date.now();
+  await assert.rejects(
+    () => waitForBatch(outMismatch, { cursor: 'v1:', timeoutMs: 500 }),
+    (error) => error.code === 'receiverStale' && error.exitCode === 1,
+  );
+  assert.ok(Date.now() - mismatchStart < 300, 'mismatched live owner PID must reject immediately as receiverStale');
+});
+
+test('runDaemon stops receiver, scrubs session.json token, and releases owner lock when post-open startup fails (T1)', async (t) => {
+  const work = await mkdtemp(join(await realpath(tmpdir()), 'wf-daemon-startup-fail-'));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const out = join(work, 'batches-is-file');
+  await mkdir(out, { recursive: true });
+  // Regular file at <out>/batches triggers ENOTDIR in scanBatchFiles right after openReceiver succeeds.
+  await writeFile(join(out, 'batches'), 'not-a-directory');
+
+  const firstFail = await runReceiver(out, 'start', '--ttl-minutes', '0.05');
+  assert.equal(firstFail.exit, 1, JSON.stringify(firstFail));
+  assert.equal(firstFail.receipt.code, 'receiverStartFailed');
+
+  // Owner lock must be released and session.json must be terminal stopped without token/launchToken.
+  assert.equal(await readOutputOwner(join(out, '.wf-receiver-owner')), null);
+  const rawSession = JSON.parse(await readFile(join(out, 'session.json'), 'utf8'));
+  assert.equal(rawSession.state, 'stopped');
+  assert.equal(Object.hasOwn(rawSession, 'token'), false);
+  assert.equal(Object.hasOwn(rawSession, 'launchToken'), false);
+  await waitForExit(rawSession.pid);
+
+  // Removing the conflict file proves no orphan receiver is running and a fresh start succeeds cleanly.
+  await rm(join(out, 'batches'), { force: true });
+  const afterStatus = await receiverStatus(out);
+  assert.equal(afterStatus.state, 'stopped');
+  const started = await startReceiver(out, { idleMs: 60_000 });
+  try {
+    assert.ok(started.sessionId);
+  } finally {
+    await stopReceiver(out);
+  }
+});
+
+test('acquireOutput and runDaemon abort in-flight health probes immediately and prioritize abort over receiverAlreadyRunning (T3)', async () => {
+  const work = await mkdtemp(join(await realpath(tmpdir()), 'wf-probe-abort-'));
+  const out = join(work, 'stalled-owner');
+  await mkdir(out, { recursive: true });
+  const release = await acquireOutput(out);
+  const sockets = new Set();
+  let onBlackholeReq = null;
+  const blackhole = createServer(() => {
+    const notify = onBlackholeReq;
+    onBlackholeReq = null;
+    notify?.();
+  });
+  blackhole.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+  });
+  await new Promise((resolve) => blackhole.listen(0, '127.0.0.1', resolve));
+  const slowSockets = new Set();
+  const slowSid = 'wf-' + randomUUID();
+  let onSlowReq = null;
+  const slowHealthy = createServer((req, res) => {
+    const notify = onSlowReq;
+    onSlowReq = null;
+    notify?.();
+    const timer = setTimeout(() => {
+      if (res.destroyed) return;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, sessionId: slowSid }));
+    }, 300);
+    res.on('close', () => clearTimeout(timer));
+  });
+  slowHealthy.on('connection', (socket) => {
+    slowSockets.add(socket);
+    socket.once('close', () => slowSockets.delete(socket));
+  });
+  await new Promise((resolve) => slowHealthy.listen(0, '127.0.0.1', resolve));
+  try {
+    const now = new Date();
+    const writeSessionFor = async (port, sessionId) => {
+      await writeFile(join(out, 'session.json'), JSON.stringify({
+        owner: 'web-feedback',
+        state: 'running',
+        sessionId,
+        pid: process.pid,
+        port,
+        endpoint: `http://127.0.0.1:${port}`,
+        outDir: out,
+        createdAt: now.toISOString(),
+        expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+        token: 'a'.repeat(64),
+      }) + '\n');
+    };
+
+    // 1. acquireOutput aborts immediately during stalled 600ms probe (all platforms).
+    await writeSessionFor(blackhole.address().port, 'wf-' + randomUUID());
+    const ac1 = new AbortController();
+    const abortErr1 = Object.assign(new Error('interrupted during stalled probe'), { code: 'interrupted', exitCode: 143 });
+    const req1Arrived = waitWithTimeout(new Promise((resolve) => { onBlackholeReq = resolve; }), 3000, 'blackhole req 1');
+    const acq1P = acquireOutput(out, { timeoutMs: 1000, signal: ac1.signal });
+    await req1Arrived;
+    const t1 = Date.now();
+    ac1.abort(abortErr1);
+    await assert.rejects(() => acq1P, (error) => error === abortErr1);
+    assert.ok(Date.now() - t1 < 250, 'abort during stalled probe must not wait for 600ms HTTP timeout');
+    assert.equal((await readdir(out)).some((n) => n.startsWith('.wf-receiver-start-')), false);
+
+    // 2. acquireOutput aborts during slow-200 /health probe and prioritizes abort over receiverAlreadyRunning (all platforms).
+    await writeSessionFor(slowHealthy.address().port, slowSid);
+    const ac2 = new AbortController();
+    const abortErr2 = Object.assign(new Error('interrupted during slow healthy probe'), { code: 'interrupted', exitCode: 143 });
+    const req2Arrived = waitWithTimeout(new Promise((resolve) => { onSlowReq = resolve; }), 3000, 'slowHealthy req 2');
+    const acq2P = acquireOutput(out, { timeoutMs: 1000, signal: ac2.signal });
+    await req2Arrived;
+    const t2 = Date.now();
+    ac2.abort(abortErr2);
+    await assert.rejects(() => acq2P, (error) => error === abortErr2);
+    assert.ok(Date.now() - t2 < 200, 'abort during slow 200 probe must destroy request immediately');
+    assert.equal((await readdir(out)).some((n) => n.startsWith('.wf-receiver-start-')), false);
+
+    // 3. Forked runDaemon contender receiving IPC disconnect() during stalled probe exits promptly and cleans stage (all platforms).
+    const daemonScript = fileURLToPath(new URL('../commands/lib/receiver-daemon.mjs', import.meta.url));
+    await writeSessionFor(blackhole.address().port, 'wf-' + randomUUID());
+    const req3Arrived = waitWithTimeout(new Promise((resolve) => { onBlackholeReq = resolve; }), 3000, 'blackhole req 3');
+    const discChild = fork(daemonScript, [out, '60000'], {
+      detached: false,
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      execArgv: [],
+    });
+    const discExitP = new Promise((resolve) => discChild.once('exit', (code, signal) => resolve({ code, signal })));
+    await req3Arrived;
+    const discAt = Date.now();
+    discChild.disconnect();
+    await discExitP;
+    assert.ok(Date.now() - discAt < 250, 'daemon disconnect during stalled probe must not block for 600ms');
+    assert.equal((await readdir(out)).some((n) => n.startsWith('.wf-receiver-start-')), false);
+
+    // 4. Forked runDaemon contender receiving SIGTERM during slow 200 /health exits 143 with interrupted (POSIX).
+    if (process.platform !== 'win32') {
+      await writeSessionFor(slowHealthy.address().port, slowSid);
+      const req4Arrived = waitWithTimeout(new Promise((resolve) => { onSlowReq = resolve; }), 3000, 'slowHealthy req 4');
+      const sigChild = fork(daemonScript, [out, '60000'], {
+        detached: false,
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+        execArgv: [],
+      });
+      const msgs = [];
+      sigChild.on('message', (m) => msgs.push(m));
+      const sigExitP = new Promise((resolve) => sigChild.once('exit', (code, signal) => resolve({ code, signal })));
+      await req4Arrived;
+      const sigAt = Date.now();
+      sigChild.kill('SIGTERM');
+      const sigExit = await sigExitP;
+      assert.ok(Date.now() - sigAt < 200, 'SIGTERM during slow 200 probe must abort immediately');
+      assert.equal(sigExit.code, 143);
+      assert.equal(sigExit.signal, null);
+      assert.equal(msgs[0]?.code, 'interrupted');
+      assert.equal((await readdir(out)).some((n) => n.startsWith('.wf-receiver-start-')), false);
+    }
+  } finally {
+    for (const s of sockets) s.destroy();
+    for (const s of slowSockets) s.destroy();
+    blackhole.close();
+    slowHealthy.close();
+    await release();
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
+test('waitForBatch enforces waitDeadline across probe and deadlineTimer, prevents future batch leaks, and handles graceful stop at timeout (T4)', async () => {
+  const work = await mkdtemp(join(await realpath(tmpdir()), 'wf-wait-budget-t4-'));
+  try {
+    // 1. deadlineTimer deducts first inspect(true) duration so total wait never doubles timeoutMs or consumes future batches.
+    const outDrift = join(work, 'drift');
+    await mkdir(outDrift, { recursive: true });
+    const driftReceiver = await openReceiver({ outDir: outDrift, idleMs: 60_000 });
+    let driftLateWrite = Promise.resolve();
+    const driftLateTimer = setTimeout(() => {
+      driftLateWrite = mkdir(join(outDrift, 'batches'), { recursive: true }).then(() =>
+        writeFile(join(outDrift, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] })));
+    }, 260);
+    try {
+      let driftCalls = 0;
+      const driftStart = Date.now();
+      const driftRes = await waitForBatch(outDrift, {
+        cursor: 'v1:',
+        timeoutMs: 200,
+        receiverStatusFn: async (dir, opts) => {
+          driftCalls += 1;
+          if (driftCalls === 1) await delay(150);
+          return receiverStatus(dir, opts);
+        },
+      });
+      const driftElapsed = Date.now() - driftStart;
+      assert.deepEqual(driftRes, { status: 'timeout', state: 'running', batchCount: 0, cursor: 'v1:' });
+      assert.ok(driftElapsed < 280, `expected deadlineTimer to deduct first inspect time, took ${driftElapsed}ms`);
+    } finally {
+      clearTimeout(driftLateTimer);
+      await driftLateWrite;
+      driftReceiver.stop();
+      await driftReceiver.closed;
+    }
+
+    // 2. timeoutMs > 0 clamps probe timeout to remaining budget and never rescans future batches on stale timeout.
+    const outClamp = join(work, 'probe-clamp');
+    await mkdir(outClamp, { recursive: true });
+    const clampSockets = new Set();
+    const stalledServer = createServer(() => {});
+    stalledServer.on('connection', (s) => { clampSockets.add(s); s.once('close', () => clampSockets.delete(s)); });
+    await new Promise((resolve) => stalledServer.listen(0, '127.0.0.1', resolve));
+    let clampLateWrite = Promise.resolve();
+    const clampLateTimer = setTimeout(() => {
+      clampLateWrite = mkdir(join(outClamp, 'batches'), { recursive: true }).then(() =>
+        writeFile(join(outClamp, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] })));
+    }, 220);
+    let zeroLateWrite = Promise.resolve();
+    let zeroLateTimer;
+    try {
+      const now = new Date();
+      await writeFile(join(outClamp, 'session.json'), JSON.stringify({
+        owner: 'web-feedback',
+        state: 'running',
+        sessionId: 'wf-' + randomUUID(),
+        pid: process.pid,
+        port: stalledServer.address().port,
+        endpoint: `http://127.0.0.1:${stalledServer.address().port}`,
+        outDir: outClamp,
+        createdAt: now.toISOString(),
+        expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+        token: 'e'.repeat(64),
+      }) + '\n');
+      const clampStart = Date.now();
+      const clampRes = await waitForBatch(outClamp, { cursor: 'v1:', timeoutMs: 120 });
+      const clampElapsed = Date.now() - clampStart;
+      assert.deepEqual(clampRes, { status: 'timeout', state: 'running', batchCount: 0, cursor: 'v1:' });
+      assert.ok(clampElapsed < 250, `expected probe to be clamped to timeoutMs=120, took ${clampElapsed}ms`);
+      clearTimeout(clampLateTimer);
+
+      // 3. timeoutMs=0 does not consume a future batch written while /health probe times out on a live receiver.
+      const outZeroFuture = join(work, 'zero-future-batch');
+      await mkdir(outZeroFuture, { recursive: true });
+      await writeFile(join(outZeroFuture, 'session.json'), JSON.stringify({
+        owner: 'web-feedback',
+        state: 'running',
+        sessionId: 'wf-' + randomUUID(),
+        pid: process.pid,
+        port: stalledServer.address().port,
+        endpoint: `http://127.0.0.1:${stalledServer.address().port}`,
+        outDir: outZeroFuture,
+        createdAt: now.toISOString(),
+        expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+        token: 'f'.repeat(64),
+      }) + '\n');
+      zeroLateTimer = setTimeout(() => {
+        zeroLateWrite = mkdir(join(outZeroFuture, 'batches'), { recursive: true }).then(() =>
+          writeFile(join(outZeroFuture, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] })));
+      }, 150);
+      const zeroFutureRes = await waitForBatch(outZeroFuture, { cursor: 'v1:', timeoutMs: 0 });
+      assert.deepEqual(zeroFutureRes, { status: 'timeout', state: 'running', batchCount: 0, cursor: 'v1:' });
+    } finally {
+      clearTimeout(clampLateTimer);
+      clearTimeout(zeroLateTimer);
+      await clampLateWrite;
+      await zeroLateWrite;
+      for (const s of clampSockets) s.destroy();
+      stalledServer.close();
+    }
+
+    // 4. End-to-end: normal graceful stop overlapping waitForBatch timeoutMs returns timeout (not receiverStale),
+    //    in-flight POST /batches still commits 201, and follow-up waitForBatch delivers batch-001 then stopped.
+    const outE2e = join(work, 'graceful-stop-overlap');
+    await mkdir(outE2e, { recursive: true });
+    const started = await startReceiver(outE2e, { idleMs: 60_000 });
+    const token = started.pairCode.split('#')[1];
+    const bodyStr = JSON.stringify(rawBatch());
+    const half = Math.floor(bodyStr.length / 2);
+    const req = request(started.endpoint + '/batches', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + token,
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(bodyStr),
+      },
+      agent: false,
+    });
+    const postPromise = new Promise((resolve, reject) => {
+      req.on('response', (res) => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => { text += chunk; });
+        res.on('end', () => resolve({ status: res.statusCode, data: JSON.parse(text) }));
+      });
+      req.on('error', reject);
+    });
+    req.write(bodyStr.slice(0, half));
+
+    const waitP = waitForBatch(outE2e, { cursor: 'v1:', timeoutMs: 120 });
+    let stopP;
+    const stopTimer = setTimeout(() => { stopP = stopReceiver(outE2e); }, 70);
+    const endReqTimer = setTimeout(() => { req.end(bodyStr.slice(half)); }, 170);
+    try {
+      const firstOutcome = await waitP;
+      assert.deepEqual(firstOutcome, { status: 'timeout', state: 'running', batchCount: 0, cursor: 'v1:' });
+      const postRes = await postPromise;
+      assert.equal(postRes.status, 201);
+      assert.equal(postRes.data.batchId, 'batch-001');
+      const stopRes = await stopP;
+      assert.deepEqual(stopRes, { state: 'stopped', reason: 'user-stop', batchCount: 1 });
+
+      const delivered = await waitForBatch(outE2e, { cursor: 'v1:', timeoutMs: 2000 });
+      assert.equal(delivered.status, 'batch');
+      assert.equal(delivered.batches[0].batchId, 'batch-001');
+      const finalStop = await waitForBatch(outE2e, { cursor: delivered.cursor, timeoutMs: 2000 });
+      assert.equal(finalStop.status, 'stopped');
+      assert.equal(finalStop.reason, 'user-stop');
+    } finally {
+      clearTimeout(stopTimer);
+      clearTimeout(endReqTimer);
+      req.destroy();
+      await postPromise.catch(() => {});
+      await stopP?.catch(() => {});
+      await stopReceiver(outE2e).catch(() => {});
+    }
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
+test('readSession rejects out-of-range PID (B1), identity mismatch fails fast as receiverStale (A3), and waitForBatch observes in-budget batches during stalled probe without leaking post-deadline batches (A1/A2)', async () => {
+  const work = await mkdtemp(join(await realpath(tmpdir()), 'wf-r2-t4-fixes-'));
+  try {
+    // B1: session.json with PID > 0x7fffffff must be treated as damaged/stale (never throwing ERR_INVALID_ARG_TYPE).
+    const outB1 = join(work, 'b1-pid-range');
+    await mkdir(outB1, { recursive: true });
+    const relB1 = await acquireOutput(outB1);
+    const recB1 = await openReceiver({ outDir: outB1, idleMs: 60_000 });
+    try {
+      const s1 = JSON.parse(await readFile(join(outB1, 'session.json'), 'utf8'));
+      s1.pid = 2147483648;
+      await writeFile(join(outB1, 'session.json'), JSON.stringify(s1) + '\n');
+      const parsed = await readSession(outB1);
+      assert.equal(parsed.state, 'stale');
+      await assert.rejects(
+        () => waitForBatch(outB1, { cursor: 'v1:', timeoutMs: 120 }),
+        (error) => error.code === 'receiverStale' && error.exitCode === 1,
+      );
+    } finally {
+      recB1.stop();
+      await recB1.closed;
+      await relB1();
+    }
+
+    // A3: live receiver returning a different sessionId (or 401 unauthorized) on /health must fail immediately as receiverStale (not timeout),
+    // and receiverStatus must keep its exact public JSON contract shape.
+    const outA3 = join(work, 'a3-session-mismatch');
+    await mkdir(outA3, { recursive: true });
+    const relA3 = await acquireOutput(outA3);
+    const recA3 = await openReceiver({ outDir: outA3, idleMs: 60_000 });
+    try {
+      const origA3 = JSON.parse(await readFile(join(outA3, 'session.json'), 'utf8'));
+      const s3 = { ...origA3, sessionId: 'wf-' + randomUUID() };
+      await writeFile(join(outA3, 'session.json'), JSON.stringify(s3) + '\n');
+      const stA3 = await receiverStatus(outA3);
+      assert.deepEqual(Object.keys(stA3).sort(), ['batchCount', 'cursor', 'detail', 'state']);
+      assert.equal(stA3.state, 'stale');
+      await assert.rejects(
+        () => waitForBatch(outA3, { cursor: 'v1:', timeoutMs: 0 }),
+        (error) => error.code === 'receiverStale' && error.exitCode === 1,
+      );
+      await assert.rejects(
+        () => waitForBatch(outA3, { cursor: 'v1:', timeoutMs: 120 }),
+        (error) => error.code === 'receiverStale' && error.exitCode === 1,
+      );
+      // Also verify live 401 unauthorized (wrong token on live receiver) fails fast as receiverStale.
+      const s3WrongToken = { ...origA3, token: (origA3.token[0] === '0' ? '1' : '0') + origA3.token.slice(1) };
+      await writeFile(join(outA3, 'session.json'), JSON.stringify(s3WrongToken) + '\n');
+      await assert.rejects(
+        () => waitForBatch(outA3, { cursor: 'v1:', timeoutMs: 120 }),
+        (error) => error.code === 'receiverStale' && error.exitCode === 1,
+      );
+    } finally {
+      recA3.stop();
+      await recA3.closed;
+      await relA3();
+    }
+
+    // A1: batch committed inside waitDeadline while first /health probe is stalled must still wake waitForBatch.
+    const outA1 = join(work, 'a1-stalled-probe-batch');
+    await mkdir(outA1, { recursive: true });
+    const stalledSockets = new Set();
+    let onProbeArrived = null;
+    const stalledServer = createServer(() => { onProbeArrived?.(); });
+    stalledServer.on('connection', (s) => { stalledSockets.add(s); s.once('close', () => stalledSockets.delete(s)); });
+    await new Promise((resolve) => stalledServer.listen(0, '127.0.0.1', resolve));
+    try {
+      const now = new Date();
+      await writeFile(join(outA1, 'session.json'), JSON.stringify({
+        owner: 'web-feedback',
+        state: 'running',
+        sessionId: 'wf-' + randomUUID(),
+        pid: process.pid,
+        port: stalledServer.address().port,
+        endpoint: `http://127.0.0.1:${stalledServer.address().port}`,
+        outDir: outA1,
+        createdAt: now.toISOString(),
+        expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+        token: 'd'.repeat(64),
+      }) + '\n');
+      const probeArrived = waitWithTimeout(new Promise((resolve) => { onProbeArrived = resolve; }), 3000, 'A1 stalled probe');
+      const waitA1 = waitForBatch(outA1, { cursor: 'v1:', timeoutMs: 400 });
+      await probeArrived;
+      const committed = await mkdir(join(outA1, 'batches'), { recursive: true }).then(() =>
+        writeFile(join(outA1, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] })));
+      void committed;
+      const resA1 = await waitA1;
+      assert.equal(resA1.status, 'batch');
+      assert.equal(resA1.cursor, 'v1:1');
+      assert.equal(resA1.batches[0].batchId, 'batch-001');
+    } finally {
+      for (const s of stalledSockets) s.destroy();
+      stalledServer.close();
+    }
+
+    // A2: delayed grace-loop wakeup past waitDeadline must NOT consume a post-deadline batch.
+    const outA2 = join(work, 'a2-post-deadline-grace');
+    await mkdir(join(outA2, '.wf-receiver-owner'), { recursive: true });
+    await writeFile(join(outA2, '.wf-receiver-owner', `${process.pid}-${randomUUID()}`), '');
+    const now2 = new Date();
+    await writeFile(join(outA2, 'session.json'), JSON.stringify({
+      owner: 'web-feedback',
+      state: 'stopped',
+      reason: 'user-stop',
+      sessionId: 'wf-' + randomUUID(),
+      pid: process.pid,
+      port: 1,
+      endpoint: 'http://127.0.0.1:1',
+      outDir: outA2,
+      createdAt: now2.toISOString(),
+      expiresAt: new Date(now2.getTime() + 60_000).toISOString(),
+    }) + '\n');
+    let a2Calls = 0;
+    let a2SpinTimer;
+    try {
+      const resA2 = await waitForBatch(outA2, {
+        cursor: 'v1:',
+        timeoutMs: 80,
+        receiverStatusFn: async (dir, opts) => {
+          a2Calls += 1;
+          if (a2Calls === 1) {
+            // Simulate scheduler pause pushing past the 80ms budget, then commit a strictly post-deadline batch
+            // right before delay(25) wakes up inside the stale grace loop.
+            a2SpinTimer = setTimeout(() => {
+              const deadlineEnd = Date.now() + 120;
+              while (Date.now() < deadlineEnd) { /* busy spin past waitDeadline */ }
+              mkdirSync(join(outA2, 'batches'), { recursive: true });
+              writeFileSync(join(outA2, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+            }, 10);
+          }
+          return receiverStatus(dir, opts);
+        },
+      });
+      assert.deepEqual(resA2, { status: 'timeout', state: 'running', batchCount: 0, cursor: 'v1:' });
+    } finally {
+      clearTimeout(a2SpinTimer);
+    }
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
+test('waitForBatch closes T4 deadline edges (last-window commit, init pause, oversized/header-only 401, HTTP 409 conflict, full grace exhaustion)', async () => {
+  const work = await mkdtemp(join(await realpath(tmpdir()), 'wf-r2-t4-edges-'));
+  const makeSession = (outDir, port) => {
+    const now = new Date();
+    return JSON.stringify({
+      owner: 'web-feedback',
+      state: 'running',
+      sessionId: 'wf-' + randomUUID(),
+      pid: process.pid,
+      port,
+      endpoint: `http://127.0.0.1:${port}`,
+      outDir,
+      createdAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+      token: 'd'.repeat(64),
+    }) + '\n';
+  };
+  try {
+    // 1 (A1 last-window / deadlineTimer catch-up): batch committed strictly inside waitDeadline after checkBatches's scan
+    // returns empty must still be delivered by deadlineTimer's cutoff catch-up scan (zero flake, kills remove-catchup mutant).
+    const outWin = join(work, 'a1-last-window');
+    await mkdir(join(outWin, 'batches'), { recursive: true });
+    const relWin = await acquireOutput(outWin);
+    const recWin = await openReceiver({ outDir: outWin, idleMs: 60_000 });
+    const winTmp = join(outWin, 'batches', '.prestage-win.tmp');
+    await writeFile(winTmp, JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+    const winScanIds = new Set();
+    let winScansSeen = 0;
+    let winPaused = false;
+    const winHook = createHook({
+      init(asyncId, type) {
+        if (type === 'FSREQPROMISE' && !winPaused && (new Error().stack ?? '').includes('scanBatchFiles')) {
+          winScanIds.add(asyncId);
+        }
+      },
+      before(asyncId) {
+        if (!winScanIds.has(asyncId) || winPaused) return;
+        winScansSeen += 1;
+        // Scan #1 is initial readUnseenBatches; Scan #2 is checkBatches() inside the wait Promise.
+        if (winScansSeen === 2) {
+          winPaused = true;
+          // Publish strictly within waitDeadline (t ~ 5ms <= 160ms), then spin past waitDeadline so only deadlineTimer catch-up can deliver it.
+          renameSync(winTmp, join(outWin, 'batches', 'batch-001.json'));
+          const end = Date.now() + 190;
+          while (Date.now() < end) { /* cross waitDeadline while checkBatches's readdir result is still [] */ }
+        }
+      },
+      destroy(asyncId) {
+        winScanIds.delete(asyncId);
+      },
+    });
+    try {
+      winHook.enable();
+      const resWin = await waitForBatch(outWin, { cursor: 'v1:', timeoutMs: 160 });
+      winHook.disable();
+      assert.equal(winPaused, true, 'expected hook to intercept checkBatches scanBatchFiles');
+      assert.equal(resWin.status, 'batch');
+      assert.equal(resWin.cursor, 'v1:1');
+      assert.equal(resWin.batches[0].batchId, 'batch-001');
+    } finally {
+      winHook.disable();
+      recWin.stop();
+      await recWin.closed;
+      await relWin();
+    }
+
+    // 1b (A1 large in-flight read): large valid batch (~12 MiB) discovered before waitDeadline must not be discarded
+    // when readBatchEntries finishes strictly after deadlineTimer fires.
+    const outLarge = join(work, 'a1-large-inflight');
+    await mkdir(join(outLarge, 'batches'), { recursive: true });
+    const relLarge = await acquireOutput(outLarge);
+    const recLarge = await openReceiver({ outDir: outLarge, idleMs: 60_000 });
+    const largePayload = JSON.stringify({
+      batchId: 'batch-001',
+      summaryNote: 'x'.repeat(12 * 1024 * 1024),
+      annotations: [],
+    });
+    const largeTmp = join(outLarge, 'batches', '.prestage-large.tmp');
+    await writeFile(largeTmp, largePayload);
+    const largeReadIds = new Set();
+    let largeReadOpens = 0;
+    let largeCrossedDeadline = false;
+    let largeWaitStart = 0;
+    const largeHook = createHook({
+      init(asyncId, type) {
+        if (type !== 'FSREQPROMISE') return;
+        const stack = new Error().stack ?? '';
+        if (!stack.includes('readBatchEntries')) return;
+        if (stack.includes('at open (')) largeReadOpens += 1;
+        if (!largeCrossedDeadline) largeReadIds.add(asyncId);
+      },
+      before(asyncId) {
+        if (!largeReadIds.has(asyncId) || largeCrossedDeadline) return;
+        largeCrossedDeadline = true;
+        // Force the in-flight 12 MiB read to finish strictly past waitDeadline (200ms) while activeBatchPromise is in flight.
+        const target = largeWaitStart + 230;
+        while (Date.now() < target) { /* cross deadlineTimer during activeBatchPromise */ }
+      },
+      destroy(asyncId) {
+        largeReadIds.delete(asyncId);
+      },
+    });
+    let largeTimer;
+    try {
+      largeWaitStart = Date.now();
+      largeHook.enable();
+      const waitLarge = waitForBatch(outLarge, { cursor: 'v1:', timeoutMs: 200 });
+      largeTimer = setTimeout(() => {
+        try { renameSync(largeTmp, join(outLarge, 'batches', 'batch-001.json')); } catch { /* ignore */ }
+      }, 40);
+      const resLarge = await waitLarge;
+      largeHook.disable();
+      assert.equal(largeCrossedDeadline, true, 'expected readBatchEntries to cross waitDeadline while in flight');
+      assert.equal(largeReadOpens, 1, 'in-flight 12 MiB read must settle via activeBatchPromise without redundant re-read');
+      assert.ok(Date.now() - largeWaitStart >= 200, 'in-flight read must finish across waitDeadline');
+      assert.equal(resLarge.status, 'batch');
+      assert.equal(resLarge.cursor, 'v1:1');
+      assert.equal(resLarge.batches[0].batchId, 'batch-001');
+    } finally {
+      largeHook.disable();
+      clearTimeout(largeTimer);
+      recLarge.stop();
+      await recLarge.closed;
+      await relLarge();
+    }
+
+    // 2 (A2 init-pause): scheduler pause exhausting waitDeadline during initial read must NOT consume a post-deadline batch.
+    const outInit = join(work, 'a2-init-pause');
+    await mkdir(outInit, { recursive: true });
+    const relInit = await acquireOutput(outInit);
+    const recInit = await openReceiver({ outDir: outInit, idleMs: 60_000 });
+    let initSpinTimer;
+    try {
+      initSpinTimer = setImmediate(() => {
+        const end = Date.now() + 100;
+        while (Date.now() < end) { /* simulate scheduler pause during initial readSession/scanBatchFiles */ }
+        mkdirSync(join(outInit, 'batches'), { recursive: true });
+        writeFileSync(join(outInit, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+      });
+      const resInit = await waitForBatch(outInit, { cursor: 'v1:', timeoutMs: 55 });
+      assert.deepEqual(resInit, { status: 'timeout', state: 'running', batchCount: 0, cursor: 'v1:' });
+      const followUp = await waitForBatch(outInit, { cursor: 'v1:', timeoutMs: 0 });
+      assert.equal(followUp.status, 'batch');
+      assert.equal(followUp.cursor, 'v1:1');
+    } finally {
+      clearImmediate(initSpinTimer);
+      recInit.stop();
+      await recInit.closed;
+      await relInit();
+    }
+
+    // 3 (A3 oversized & header-only 401): oversized 401/200/404 and header-only hanging 401 must fail fast as receiverStale.
+    const outA3 = join(work, 'a3-http-edges');
+    await mkdir(outA3, { recursive: true });
+    let mode = 'oversized-401';
+    const a3Sockets = new Set();
+    const a3Server = createServer((req, res) => {
+      if (mode === 'oversized-401') {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.write('{"ok":false,"code":"unauthorized","pad":"' + 'x'.repeat(6000));
+        res.end('y'.repeat(6000) + '"}');
+      } else if (mode === 'oversized-200-html') {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end('<html>' + 'a'.repeat(30_000) + '</html>');
+      } else if (mode === 'oversized-404-html') {
+        res.writeHead(404, { 'Content-Type': 'text/html' });
+        res.end('<html>' + 'b'.repeat(30_000) + '</html>');
+      } else if (mode === 'header-only-401') {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.flushHeaders();
+        // Intentionally hang body to verify header-only 401 fails fast before deadlineTimer.
+      }
+    });
+    a3Server.on('connection', (s) => { a3Sockets.add(s); s.once('close', () => a3Sockets.delete(s)); });
+    await new Promise((resolve) => a3Server.listen(0, '127.0.0.1', resolve));
+    const relA3 = await acquireOutput(outA3);
+    try {
+      await writeFile(join(outA3, 'session.json'), makeSession(outA3, a3Server.address().port));
+      for (const nextMode of ['oversized-401', 'oversized-200-html', 'oversized-404-html']) {
+        mode = nextMode;
+        await assert.rejects(
+          () => waitForBatch(outA3, { cursor: 'v1:', timeoutMs: 0 }),
+          (error) => error.code === 'receiverStale' && error.exitCode === 1,
+          `${nextMode} timeoutMs=0 must fail as receiverStale`,
+        );
+        await assert.rejects(
+          () => waitForBatch(outA3, { cursor: 'v1:', timeoutMs: 145 }),
+          (error) => error.code === 'receiverStale' && error.exitCode === 1,
+          `${nextMode} timeoutMs=145 must fail as receiverStale`,
+        );
+      }
+      mode = 'header-only-401';
+      const tHeader = Date.now();
+      await assert.rejects(
+        () => waitForBatch(outA3, { cursor: 'v1:', timeoutMs: 160 }),
+        (error) => error.code === 'receiverStale' && error.exitCode === 1,
+        'header-only 401 must fail fast as receiverStale',
+      );
+      assert.ok(Date.now() - tHeader < 120, 'header-only 401 must not wait until 160ms deadline');
+    } finally {
+      for (const s of a3Sockets) s.destroy();
+      a3Server.close();
+      await relA3();
+    }
+
+    // 4 (A4 HTTP 409 sessionConflict): /health returning 409 sessionConflict preserves conflict code in receiverStatus & waitForBatch.
+    const outA4 = join(work, 'a4-http-409');
+    await mkdir(outA4, { recursive: true });
+    let a4Mode = 'always-409';
+    let a4Seq = 0;
+    const a4Sockets = new Set();
+    const a4Server = createServer((req, res) => {
+      a4Seq += 1;
+      if (a4Mode === '410-then-409' && a4Seq === 1) {
+        res.writeHead(410, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, code: 'expired', message: 'stopping' }));
+        return;
+      }
+      res.writeHead(409, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, code: 'sessionConflict', message: 'session.json 归属冲突（来自 /health）。' }));
+    });
+    a4Server.on('connection', (s) => { a4Sockets.add(s); s.once('close', () => a4Sockets.delete(s)); });
+    await new Promise((resolve) => a4Server.listen(0, '127.0.0.1', resolve));
+    const relA4 = await acquireOutput(outA4);
+    try {
+      await writeFile(join(outA4, 'session.json'), makeSession(outA4, a4Server.address().port));
+      const st409 = await receiverStatus(outA4);
+      assert.equal(st409.state, 'stale');
+      assert.equal(st409.code, 'sessionConflict');
+      await assert.rejects(
+        () => waitForBatch(outA4, { cursor: 'v1:', timeoutMs: 0 }),
+        (error) => error.code === 'sessionConflict' && error.status === 409 && error.exitCode === 1,
+      );
+      await assert.rejects(
+        () => waitForBatch(outA4, { cursor: 'v1:', timeoutMs: 135 }),
+        (error) => error.code === 'sessionConflict' && error.status === 409 && error.exitCode === 1,
+      );
+      // Also verify 409 encountered on a follow-up probe inside the grace loop breaks out immediately as 409.
+      a4Mode = '410-then-409';
+      a4Seq = 0;
+      await assert.rejects(
+        () => waitForBatch(outA4, { cursor: 'v1:', timeoutMs: 300, staleGraceMs: 200 }),
+        (error) => error.code === 'sessionConflict' && error.status === 409 && error.exitCode === 1,
+      );
+    } finally {
+      for (const s of a4Sockets) s.destroy();
+      a4Server.close();
+      await relA4();
+    }
+
+    // 5 (B2 full staleGraceMs exhaustion): full stale grace must reject as receiverStale (never downgrade to timeout).
+    const outB2a = join(work, 'b2-grace-probe-hang');
+    await mkdir(outB2a, { recursive: true });
+    let b2Reqs = 0;
+    const b2Sockets = new Set();
+    const b2Server = createServer((req, res) => {
+      b2Reqs += 1;
+      if (b2Reqs === 1) {
+        res.writeHead(410, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, code: 'expired' }));
+      } else if (b2Reqs === 2) {
+        const t = setTimeout(() => {
+          if (res.destroyed) return;
+          res.writeHead(410, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, code: 'expired' }));
+        }, 80);
+        res.on('close', () => clearTimeout(t));
+      }
+      // Subsequent probes hang so probe timeout must be clamped to graceDeadline (< waitDeadline).
+    });
+    b2Server.on('connection', (s) => { b2Sockets.add(s); s.once('close', () => b2Sockets.delete(s)); });
+    await new Promise((resolve) => b2Server.listen(0, '127.0.0.1', resolve));
+    const relB2a = await acquireOutput(outB2a);
+    try {
+      await writeFile(join(outB2a, 'session.json'), makeSession(outB2a, b2Server.address().port));
+      await assert.rejects(
+        () => waitForBatch(outB2a, { cursor: 'v1:', timeoutMs: 260, staleGraceMs: 180 }),
+        (error) => error.code === 'receiverStale' && error.exitCode === 1,
+        'full staleGraceMs exhausted while probe hangs must reject as receiverStale',
+      );
+      b2Reqs = 0;
+      const tB2Clamp = Date.now();
+      await assert.rejects(
+        () => waitForBatch(outB2a, { cursor: 'v1:', timeoutMs: 900, staleGraceMs: 180 }),
+        (error) => error.code === 'receiverStale' && error.exitCode === 1,
+        'hanging probe inside grace loop must clamp to graceDeadline',
+      );
+      assert.ok(Date.now() - tB2Clamp < 400, 'hanging probe inside grace loop must not wait 600ms past graceDeadline');
+    } finally {
+      for (const s of b2Sockets) s.destroy();
+      b2Server.close();
+      await relB2a();
+    }
+
+    // 5b (B2 scheduler pause): pause pushing past both graceDeadline (80ms) and waitDeadline (140ms) still rejects receiverStale.
+    const outB2b = join(work, 'b2-grace-pause');
+    await mkdir(join(outB2b, '.wf-receiver-owner'), { recursive: true });
+    await writeFile(join(outB2b, '.wf-receiver-owner', `${process.pid}-${randomUUID()}`), '');
+    const nowB2 = new Date();
+    await writeFile(join(outB2b, 'session.json'), JSON.stringify({
+      owner: 'web-feedback',
+      state: 'stopped',
+      reason: 'user-stop',
+      sessionId: 'wf-' + randomUUID(),
+      pid: process.pid,
+      port: 1,
+      endpoint: 'http://127.0.0.1:1',
+      outDir: outB2b,
+      createdAt: nowB2.toISOString(),
+      expiresAt: new Date(nowB2.getTime() + 60_000).toISOString(),
+    }) + '\n');
+    let b2Calls = 0;
+    let b2SpinTimer;
+    try {
+      await assert.rejects(
+        () => waitForBatch(outB2b, {
+          cursor: 'v1:',
+          timeoutMs: 140,
+          staleGraceMs: 80,
+          receiverStatusFn: async (dir, opts) => {
+            b2Calls += 1;
+            if (b2Calls === 1) {
+              b2SpinTimer = setTimeout(() => {
+                const end = Date.now() + 160;
+                while (Date.now() < end) { /* busy spin past both 80ms grace and 140ms waitDeadline */ }
+              }, 15);
+            }
+            return receiverStatus(dir, opts);
+          },
+        }),
+        (error) => error.code === 'receiverStale' && error.exitCode === 1,
+        'full staleGraceMs (< timeoutMs) exhausted during scheduler pause must reject as receiverStale',
+      );
+    } finally {
+      clearTimeout(b2SpinTimer);
+    }
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
+test('r3 closing edges: frozen abort reason after headers (B3), init-to-expired catch-up (A1), omitted-cursor baseline & zero-budget cutoff (A2), and post-fs-read grace deadline clamping (B2)', async () => {
+  const work = await mkdtemp(join(await realpath(tmpdir()), 'wf-r3-edges-'));
+  const makeSession = (outDir, port, sessionId = 'wf-' + randomUUID()) => {
+    const now = new Date();
+    return JSON.stringify({
+      owner: 'web-feedback',
+      state: 'running',
+      sessionId,
+      pid: process.pid,
+      port,
+      endpoint: `http://127.0.0.1:${port}`,
+      outDir,
+      createdAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+      token: 'd'.repeat(64),
+    }) + '\n';
+  };
+  try {
+    // 1 (B3): frozen/writable AbortSignal.reason after HTTP 200 headers arrive must never throw TypeError, mutate reason, or leak stage dirs.
+    const outB3 = join(work, 'b3-frozen-abort');
+    await mkdir(outB3, { recursive: true });
+    const relB3 = await acquireOutput(outB3);
+    const b3Sockets = new Set();
+    let onPartialSent = null;
+    const b3Server = createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.write('{"ok":true', () => {
+        const notify = onPartialSent;
+        onPartialSent = null;
+        notify?.();
+      });
+    });
+    b3Server.on('connection', (s) => { b3Sockets.add(s); s.once('close', () => b3Sockets.delete(s)); });
+    await new Promise((resolve) => b3Server.listen(0, '127.0.0.1', resolve));
+    try {
+      await writeFile(join(outB3, 'session.json'), makeSession(outB3, b3Server.address().port));
+      // 1a: acquireOutput with frozen abort error
+      const ac1 = new AbortController();
+      const frozenErr1 = Object.freeze(new Error('frozen acquireOutput abort'));
+      const sent1 = waitWithTimeout(new Promise((resolve) => { onPartialSent = resolve; }), 3000, 'B3 partial 1');
+      const acqP = acquireOutput(outB3, { timeoutMs: 1000, signal: ac1.signal });
+      await sent1;
+      await delay(15);
+      ac1.abort(frozenErr1);
+      await assert.rejects(() => acqP, (error) => error === frozenErr1);
+      assert.equal(Object.hasOwn(frozenErr1, 'httpStatus'), false);
+      assert.equal((await readdir(outB3)).some((n) => n.startsWith('.wf-receiver-start-')), false);
+
+      // 1b: receiverStatus with frozen abort error
+      const ac2 = new AbortController();
+      const frozenErr2 = Object.freeze(new Error('frozen receiverStatus abort'));
+      const sent2 = waitWithTimeout(new Promise((resolve) => { onPartialSent = resolve; }), 3000, 'B3 partial 2');
+      const statusP = receiverStatus(outB3, { probeTimeoutMs: 1000, signal: ac2.signal });
+      await sent2;
+      await delay(15);
+      ac2.abort(frozenErr2);
+      await assert.rejects(() => statusP, (error) => error === frozenErr2);
+      assert.equal(Object.hasOwn(frozenErr2, 'httpStatus'), false);
+
+      // 1c: writable abort error must not be mutated with httpStatus
+      const ac3 = new AbortController();
+      const writableErr = new Error('writable abort');
+      const sent3 = waitWithTimeout(new Promise((resolve) => { onPartialSent = resolve; }), 3000, 'B3 partial 3');
+      const statusP3 = receiverStatus(outB3, { probeTimeoutMs: 1000, signal: ac3.signal });
+      await sent3;
+      await delay(15);
+      ac3.abort(writableErr);
+      await assert.rejects(() => statusP3, (error) => error === writableErr);
+      assert.equal(Object.hasOwn(writableErr, 'httpStatus'), false);
+    } finally {
+      for (const s of b3Sockets) s.destroy();
+      b3Server.close();
+      await relB3();
+    }
+
+    // 2 (A1 init-to-expired): empty initial scan followed by pause past waitDeadline must still deliver a batch committed <= waitDeadline.
+    const outA1Init = join(work, 'a1-init-expired-catchup');
+    await mkdir(join(outA1Init, 'batches'), { recursive: true });
+    const relA1Init = await acquireOutput(outA1Init);
+    const recA1Init = await openReceiver({ outDir: outA1Init, idleMs: 60_000 });
+    const scanReqIds = new Set();
+    let pausedOnce = false;
+    const hook = createHook({
+      init(asyncId, type) {
+        if (type === 'FSREQPROMISE' && !pausedOnce && (new Error().stack ?? '').includes('scanBatchFiles')) {
+          scanReqIds.add(asyncId);
+        }
+      },
+      before(asyncId) {
+        if (!scanReqIds.has(asyncId) || pausedOnce) return;
+        pausedOnce = true;
+        // Initial readdir already completed empty on libuv; commit batch strictly inside timeoutMs=140,
+        // then spin past waitDeadline before waitForBatch enters Date.now() >= waitDeadline.
+        writeFileSync(join(outA1Init, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+        const end = Date.now() + 180;
+        while (Date.now() < end) { /* pause across waitDeadline after empty initial readdir already returned [] */ }
+      },
+      destroy(asyncId) {
+        scanReqIds.delete(asyncId);
+      },
+    });
+    try {
+      hook.enable();
+      const resA1Init = await waitForBatch(outA1Init, { cursor: 'v1:', timeoutMs: 140 });
+      hook.disable();
+      assert.equal(pausedOnce, true, 'expected hook to intercept initial scanBatchFiles completion');
+      assert.equal(resA1Init.status, 'batch');
+      assert.equal(resA1Init.cursor, 'v1:1');
+      assert.equal(resA1Init.batches[0].batchId, 'batch-001');
+    } finally {
+      hook.disable();
+      recA1Init.stop();
+      await recA1Init.closed;
+      await relA1Init();
+    }
+
+    // 3 (A2 omitted cursor & zero-budget init pause): implicit baseline must not absorb post-waitStart batches.
+    const outA2Omit = join(work, 'a2-omitted-cursor-late');
+    await mkdir(outA2Omit, { recursive: true });
+    const relA2Omit = await acquireOutput(outA2Omit);
+    const recA2Omit = await openReceiver({ outDir: outA2Omit, idleMs: 60_000 });
+    let omitSpin1;
+    try {
+      omitSpin1 = setImmediate(() => {
+        const end = Date.now() + 100;
+        while (Date.now() < end) { /* pause past 55ms deadline during readSession */ }
+        mkdirSync(join(outA2Omit, 'batches'), { recursive: true });
+        writeFileSync(join(outA2Omit, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+      });
+      const resLateOmit = await waitForBatch(outA2Omit, { timeoutMs: 55 });
+      assert.deepEqual(resLateOmit, { status: 'timeout', state: 'running', batchCount: 0, cursor: 'v1:' });
+      const followOmit = await waitForBatch(outA2Omit, { cursor: resLateOmit.cursor, timeoutMs: 0 });
+      assert.equal(followOmit.status, 'batch');
+      assert.equal(followOmit.cursor, 'v1:1');
+    } finally {
+      clearImmediate(omitSpin1);
+      recA2Omit.stop();
+      await recA2Omit.closed;
+      await relA2Omit();
+    }
+
+    // 3b (A2 omitted cursor in-budget arrival during init pause): batch committed in (waitStart, waitDeadline] must be delivered, not absorbed.
+    const outA2In = join(work, 'a2-omitted-cursor-inbudget');
+    await mkdir(outA2In, { recursive: true });
+    const relA2In = await acquireOutput(outA2In);
+    const recA2In = await openReceiver({ outDir: outA2In, idleMs: 60_000 });
+    let omitSpin2;
+    try {
+      omitSpin2 = setImmediate(() => {
+        const tCommit = Date.now() + 25;
+        while (Date.now() < tCommit) { /* ensure commit timestamp > waitStart */ }
+        mkdirSync(join(outA2In, 'batches'), { recursive: true });
+        writeFileSync(join(outA2In, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+      });
+      const resInOmit = await waitForBatch(outA2In, { timeoutMs: 250 });
+      assert.equal(resInOmit.status, 'batch');
+      assert.equal(resInOmit.cursor, 'v1:1');
+      assert.equal(resInOmit.batches[0].batchId, 'batch-001');
+    } finally {
+      clearImmediate(omitSpin2);
+      recA2In.stop();
+      await recA2In.closed;
+      await relA2In();
+    }
+
+    // 3c (A2 zero-budget init pause): timeoutMs=0 with explicit cursor must not consume batch committed after waitStart.
+    const outA2Zero = join(work, 'a2-zero-init-pause');
+    await mkdir(outA2Zero, { recursive: true });
+    const relA2Zero = await acquireOutput(outA2Zero);
+    const recA2Zero = await openReceiver({ outDir: outA2Zero, idleMs: 60_000 });
+    let zeroSpin;
+    try {
+      zeroSpin = setImmediate(() => {
+        const end = Date.now() + 40;
+        while (Date.now() < end) { /* commit strictly after waitStart for timeoutMs=0 */ }
+        mkdirSync(join(outA2Zero, 'batches'), { recursive: true });
+        writeFileSync(join(outA2Zero, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+      });
+      const resZeroInit = await waitForBatch(outA2Zero, { cursor: 'v1:', timeoutMs: 0 });
+      assert.deepEqual(resZeroInit, { status: 'timeout', state: 'running', batchCount: 0, cursor: 'v1:' });
+      const resZeroFollow = await waitForBatch(outA2Zero, { cursor: 'v1:', timeoutMs: 0 });
+      assert.equal(resZeroFollow.status, 'batch');
+      assert.equal(resZeroFollow.cursor, 'v1:1');
+    } finally {
+      clearImmediate(zeroSpin);
+      recA2Zero.stop();
+      await recA2Zero.closed;
+      await relA2Zero();
+    }
+
+    // 3d (A2 same-millisecond publish): batch published right after waitForBatch returns its Promise (same integer ms)
+    // must NOT be absorbed by omitted cursor and must NOT be consumed by timeoutMs=0.
+    const outSameOmit = join(work, 'a2-same-ms-omit');
+    await mkdir(join(outSameOmit, 'batches'), { recursive: true });
+    const relSameOmit = await acquireOutput(outSameOmit);
+    const recSameOmit = await openReceiver({ outDir: outSameOmit, idleMs: 60_000 });
+    const sameOmitTmp = join(outSameOmit, 'batches', '.prestage-same-omit.tmp');
+    await writeFile(sameOmitTmp, JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+    try {
+      const prevMs = Date.now();
+      while (Date.now() === prevMs) { /* align to start of a fresh integer millisecond */ }
+      const waitSameOmit = waitForBatch(outSameOmit, { timeoutMs: 80 });
+      renameSync(sameOmitTmp, join(outSameOmit, 'batches', 'batch-001.json'));
+      const resSameOmit = await waitSameOmit;
+      assert.equal(resSameOmit.status, 'batch', 'same-ms post-call publish must be delivered, not absorbed by omitted cursor');
+      assert.equal(resSameOmit.cursor, 'v1:1');
+    } finally {
+      recSameOmit.stop();
+      await recSameOmit.closed;
+      await relSameOmit();
+    }
+
+    const outSameZero = join(work, 'a2-same-ms-zero');
+    await mkdir(join(outSameZero, 'batches'), { recursive: true });
+    const relSameZero = await acquireOutput(outSameZero);
+    const recSameZero = await openReceiver({ outDir: outSameZero, idleMs: 60_000 });
+    const sameZeroTmp = join(outSameZero, 'batches', '.prestage-same-zero.tmp');
+    await writeFile(sameZeroTmp, JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+    try {
+      const prevMs2 = Date.now();
+      while (Date.now() === prevMs2) { /* align to start of a fresh integer millisecond */ }
+      const waitSameZero = waitForBatch(outSameZero, { cursor: 'v1:', timeoutMs: 0 });
+      renameSync(sameZeroTmp, join(outSameZero, 'batches', 'batch-001.json'));
+      const resSameZero = await waitSameZero;
+      assert.deepEqual(resSameZero, { status: 'timeout', state: 'running', batchCount: 0, cursor: 'v1:' });
+      const resSameZeroFollow = await waitForBatch(outSameZero, { cursor: 'v1:', timeoutMs: 0 });
+      assert.equal(resSameZeroFollow.status, 'batch');
+      assert.equal(resSameZeroFollow.cursor, 'v1:1');
+    } finally {
+      recSameZero.stop();
+      await recSameZero.closed;
+      await relSameZero();
+    }
+
+    // 4 (B2 post-fs-read & post-request-created grace deadline): absolute deadline must hold across local fs reads AND HTTP request creation.
+    const outB2 = join(work, 'b2-post-fs-grace');
+    await mkdir(outB2, { recursive: true });
+    const b2Sid = 'wf-' + randomUUID();
+    let b2HttpReqs = 0;
+    let b2Healthy = false;
+    const b2Sockets = new Set();
+    const b2Server = createServer((req, res) => {
+      b2HttpReqs += 1;
+      if (!b2Healthy) {
+        res.writeHead(410, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, code: 'expired' }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, sessionId: b2Sid, expiresAt: new Date(Date.now() + 60_000).toISOString() }));
+    });
+    b2Server.on('connection', (s) => { b2Sockets.add(s); s.once('close', () => b2Sockets.delete(s)); });
+    await new Promise((resolve) => b2Server.listen(0, '127.0.0.1', resolve));
+    const relB2 = await acquireOutput(outB2);
+    try {
+      await writeFile(join(outB2, 'session.json'), makeSession(outB2, b2Server.address().port, b2Sid));
+      // 4a: direct receiverStatus with already-expired probeDeadlineMs must NOT send HTTP request even when server is healthy.
+      b2Healthy = true;
+      const stExpired = await receiverStatus(outB2, { probeTimeoutMs: 600, probeDeadlineMs: Date.now() - 1 });
+      assert.equal(stExpired.state, 'stale');
+      assert.equal(b2HttpReqs, 0);
+
+      // 4b: pause INSIDE receiverStatus right after its internal scanBatchFiles completes (before probeHealth) must NOT send post-grace HTTP probe.
+      b2Healthy = false;
+      b2HttpReqs = 0;
+      const b2FsIds = new Set();
+      let b2StatusScans = 0;
+      let b2FsPaused = false;
+      const b2FsHook = createHook({
+        init(asyncId, type) {
+          const stack = type === 'FSREQPROMISE' && !b2FsPaused ? (new Error().stack ?? '') : '';
+          if (stack.includes('scanBatchFiles') && stack.includes('receiverStatus')) {
+            b2FsIds.add(asyncId);
+          }
+        },
+        before(asyncId) {
+          if (!b2FsIds.has(asyncId) || b2FsPaused) return;
+          b2StatusScans += 1;
+          if (b2StatusScans === 2) {
+            b2FsPaused = true;
+            const end = Date.now() + 140;
+            while (Date.now() < end) { /* pause inside receiverStatus after scanBatchFiles across 100ms graceDeadline */ }
+            b2Healthy = true;
+          }
+        },
+        destroy(asyncId) {
+          b2FsIds.delete(asyncId);
+        },
+      });
+      try {
+        b2FsHook.enable();
+        await assert.rejects(
+          () => waitForBatch(outB2, { cursor: 'v1:', timeoutMs: 600, staleGraceMs: 100 }),
+          (error) => error.code === 'receiverStale' && error.exitCode === 1,
+          'pause inside receiverStatus after scanBatchFiles crossing graceDeadline must reject as receiverStale',
+        );
+      } finally {
+        b2FsHook.disable();
+      }
+      assert.equal(b2FsPaused, true, 'expected hook to intercept receiverStatus scanBatchFiles');
+      assert.equal(b2HttpReqs, 1, 'no post-grace HTTP probe should be issued once probeDeadlineMs elapses during receiverStatus fs reads');
+
+      // 4c: pause during HTTP ClientRequest construction (portable TCPWRAP inside callReceiver, works on Node >=22.0 incl. 22.11)
+      // crossing graceDeadline must NOT send bytes or accept post-grace 200.
+      b2Healthy = false;
+      b2HttpReqs = 0;
+      let b2CreatedCount = 0;
+      let b2ReqPaused = false;
+      const b2TcpHook = createHook({
+        init(asyncId, type) {
+          if (type !== 'TCPWRAP') return;
+          const stack = new Error().stack ?? '';
+          if (!stack.includes('ClientRequest') || !stack.includes('receiver-daemon.mjs')) return;
+          b2CreatedCount += 1;
+          if (b2CreatedCount === 2 && !b2ReqPaused) {
+            b2ReqPaused = true;
+            const end = Date.now() + 140;
+            while (Date.now() < end) { /* pause during http.request() construction across 100ms graceDeadline */ }
+            b2Healthy = true;
+          }
+        },
+      });
+      b2TcpHook.enable();
+      try {
+        await assert.rejects(
+          () => waitForBatch(outB2, { cursor: 'v1:', timeoutMs: 600, staleGraceMs: 100 }),
+          (error) => error.code === 'receiverStale' && error.exitCode === 1,
+          'pause during http.request() construction crossing graceDeadline must reject as receiverStale',
+        );
+      } finally {
+        b2TcpHook.disable();
+      }
+      assert.equal(b2ReqPaused, true, 'expected TCPWRAP hook to intercept 2nd HTTP request creation inside callReceiver');
+      assert.equal(b2HttpReqs, 1, 'request aborted before req.end() after graceDeadline must not reach server');
+
+      // 4d: healthy 200 response sent & received inside grace, with JS receipt processing delayed past graceDeadline, must NOT be adopted.
+      b2Healthy = false;
+      b2HttpReqs = 0;
+      let b2LatePaused = false;
+      const b2LateSockets = new Set();
+      const b2LateServer = createServer((req, res) => {
+        b2HttpReqs += 1;
+        if (b2HttpReqs === 1) {
+          res.writeHead(410, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, code: 'expired' }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, sessionId: b2Sid, expiresAt: new Date(Date.now() + 60_000).toISOString() }));
+      });
+      b2LateServer.on('connection', (s) => { b2LateSockets.add(s); s.once('close', () => b2LateSockets.delete(s)); });
+      await new Promise((resolve) => b2LateServer.listen(0, '127.0.0.1', resolve));
+      let b2LateClientCount = 0;
+      let secondClientTcpId = null;
+      const b2LateHook = createHook({
+        init(asyncId, type) {
+          if (type !== 'TCPWRAP') return;
+          const stack = new Error().stack ?? '';
+          if (!stack.includes('ClientRequest') || !stack.includes('receiver-daemon.mjs')) return;
+          b2LateClientCount += 1;
+          if (b2LateClientCount === 2) secondClientTcpId = asyncId;
+        },
+        before(asyncId) {
+          if (asyncId === secondClientTcpId && b2HttpReqs === 2 && !b2LatePaused) {
+            b2LatePaused = true;
+            // Pause inside the IO callback that delivers the 200 ok bytes so callReceiver resolves receipt
+            // during this IO tick (clearing timeout) and probeHealth/evaluateStatus process it strictly past graceDeadline.
+            const end = Date.now() + 130;
+            while (Date.now() < end) { /* delay receipt adoption past 100ms graceDeadline */ }
+          }
+        },
+      });
+      try {
+        await writeFile(join(outB2, 'session.json'), makeSession(outB2, b2LateServer.address().port, b2Sid));
+        b2LateHook.enable();
+        await assert.rejects(
+          () => waitForBatch(outB2, { cursor: 'v1:', timeoutMs: 600, staleGraceMs: 100 }),
+          (error) => error.code === 'receiverStale' && error.exitCode === 1,
+          'healthy 200 response processed after graceDeadline must reject as receiverStale',
+        );
+        b2LateHook.disable();
+        assert.equal(b2LatePaused, true);
+        assert.equal(b2HttpReqs, 2);
+      } finally {
+        b2LateHook.disable();
+        for (const s of b2LateSockets) s.destroy();
+        b2LateServer.close();
+      }
+    } finally {
+      for (const s of b2Sockets) s.destroy();
+      b2Server.close();
+      await relB2();
+    }
+
+    // 5 (A2.1 same-integer-ms deadline cutoff): positive timeout must NOT consume a batch published strictly after
+    // waitDeadlineEpochMs even when scanBatchFiles completes inside the exact same integer millisecond as waitDeadline.
+    const outA21 = join(work, 'a21-same-ms-deadline');
+    await mkdir(join(outA21, 'batches'), { recursive: true });
+    const relA21 = await acquireOutput(outA21);
+    const recA21 = await openReceiver({ outDir: outA21, idleMs: 60_000 });
+    try {
+      let testedSameMsDeadline = false;
+      for (let attempt = 0; attempt < 12 && !testedSameMsDeadline; attempt += 1) {
+        const targetJson = join(outA21, 'batches', 'batch-001.json');
+        await rm(targetJson, { force: true });
+        const tmpPath = join(outA21, 'batches', `.prestage-a21-${attempt}.tmp`);
+        await writeFile(tmpPath, JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+        const prev = Date.now();
+        while (Date.now() === prev) { /* align to start of integer ms */ }
+        const startInt = Date.now();
+        const startEpoch = performance.timeOrigin + performance.now();
+        const budgetMs = 15;
+        let commitMs = 0;
+        let published = false;
+        let scanEvalInt = -1;
+        const scanIds = new Set();
+        const a21Hook = createHook({
+          init(asyncId, type) {
+            if (type === 'FSREQPROMISE' && scanEvalInt === -1 && (new Error().stack ?? '').includes('scanBatchFiles')) {
+              scanIds.add(asyncId);
+            }
+          },
+          before(asyncId) {
+            if (scanIds.has(asyncId) && scanEvalInt === -1) {
+              scanEvalInt = Date.now();
+            }
+          },
+          destroy(asyncId) {
+            scanIds.delete(asyncId);
+          },
+        });
+        const spin = setImmediate(() => {
+          // Wait until strictly past startEpoch + budgetMs while staying inside the same integer millisecond startInt + budgetMs.
+          const targetEpoch = startEpoch + budgetMs + 0.15;
+          while (performance.timeOrigin + performance.now() < targetEpoch) { /* spin */ }
+          renameSync(tmpPath, targetJson);
+          published = true;
+          commitMs = performance.timeOrigin + performance.now();
+        });
+        a21Hook.enable();
+        let res;
+        try {
+          res = await waitForBatch(outA21, { cursor: 'v1:', timeoutMs: budgetMs });
+        } finally {
+          a21Hook.disable();
+          clearImmediate(spin);
+        }
+        if (published && Math.floor(commitMs) === startInt + budgetMs && scanEvalInt === startInt + budgetMs) {
+          testedSameMsDeadline = true;
+          assert.deepEqual(res, { status: 'timeout', state: 'running', batchCount: 0, cursor: 'v1:' });
+        }
+      }
+      assert.equal(testedSameMsDeadline, true, 'expected scanBatchFiles to evaluate post-deadline publish inside same integer ms');
+    } finally {
+      recA21.stop();
+      await recA21.closed;
+      await relA21();
+    }
+
+    // 6 (A2.2 transient entry-snapshot failure): transient ENOTDIR on batches/ at entry must propagate after session validation
+    // rather than reconstructing an implicit baseline from a later scan that absorbs new feedback; sessionConflict still wins first.
+    const outA22 = join(work, 'a22-transient-entry-err');
+    await mkdir(outA22, { recursive: true });
+    const relA22 = await acquireOutput(outA22);
+    const recA22 = await openReceiver({ outDir: outA22, idleMs: 60_000 });
+    try {
+      await writeFile(join(outA22, 'batches'), 'transient-not-a-dir');
+      let restored = false;
+      const restoreHook = createHook({
+        init(asyncId, type) {
+          if (type === 'FSREQPROMISE' && !restored && (new Error().stack ?? '').includes('readSession')) {
+            restored = true;
+            unlinkSync(join(outA22, 'batches'));
+            mkdirSync(join(outA22, 'batches'), { recursive: true });
+            writeFileSync(join(outA22, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+          }
+        },
+      });
+      restoreHook.enable();
+      try {
+        await assert.rejects(
+          () => waitForBatch(outA22, { timeoutMs: 60 }),
+          (error) => error.code === 'ENOTDIR',
+          'transient ENOTDIR during entry snapshot must propagate rather than silently absorbing post-call batches',
+        );
+      } finally {
+        restoreHook.disable();
+      }
+      assert.equal(restored, true);
+
+      // Verify sessionConflict still takes priority over entry-snapshot ENOTDIR.
+      const outA22Conflict = join(work, 'a22-conflict-priority');
+      await mkdir(outA22Conflict, { recursive: true });
+      await writeFile(join(outA22Conflict, 'session.json'), JSON.stringify({ foreign: true }));
+      await writeFile(join(outA22Conflict, 'batches'), 'not-a-dir');
+      await assert.rejects(
+        () => waitForBatch(outA22Conflict, { timeoutMs: 60 }),
+        (error) => error.code === 'sessionConflict' && error.status === 409,
+      );
+    } finally {
+      recA22.stop();
+      await recA22.closed;
+      await relA22();
+    }
+
+    // 7 (A2.3 zero-budget terminal rescan isolation): timeoutMs=0 on never-started or already-stopped dir must not consume post-call batches.
+    const outA23Never = join(work, 'a23-never-started');
+    await mkdir(outA23Never, { recursive: true });
+    let spinNever;
+    try {
+      spinNever = setImmediate(() => {
+        const end = Date.now() + 25;
+        while (Date.now() < end) { /* publish after waitForBatch(timeoutMs=0) entered */ }
+        mkdirSync(join(outA23Never, 'batches'), { recursive: true });
+        writeFileSync(join(outA23Never, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+      });
+      const resNever = await waitForBatch(outA23Never, { cursor: 'v1:', timeoutMs: 0 });
+      assert.deepEqual(resNever, { status: 'stopped', reason: 'not-running', batchCount: 0, cursor: 'v1:' });
+      const resNeverFollow = await waitForBatch(outA23Never, { cursor: 'v1:', timeoutMs: 0 });
+      assert.equal(resNeverFollow.status, 'batch');
+      assert.equal(resNeverFollow.cursor, 'v1:1');
+    } finally {
+      clearImmediate(spinNever);
+    }
+
+    const outA23Stopped = join(work, 'a23-already-stopped');
+    await mkdir(outA23Stopped, { recursive: true });
+    const nowA23 = new Date();
+    await writeFile(join(outA23Stopped, 'session.json'), JSON.stringify({
+      owner: 'web-feedback',
+      state: 'stopped',
+      reason: 'user-stop',
+      sessionId: 'wf-' + randomUUID(),
+      pid: process.pid,
+      port: 1,
+      endpoint: 'http://127.0.0.1:1',
+      outDir: outA23Stopped,
+      createdAt: nowA23.toISOString(),
+      expiresAt: new Date(nowA23.getTime() + 60_000).toISOString(),
+    }) + '\n');
+    let spinStopped;
+    try {
+      spinStopped = setImmediate(() => {
+        const end = Date.now() + 25;
+        while (Date.now() < end) { /* publish after waitForBatch(timeoutMs=0) entered */ }
+        mkdirSync(join(outA23Stopped, 'batches'), { recursive: true });
+        writeFileSync(join(outA23Stopped, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+      });
+      const resStopped = await waitForBatch(outA23Stopped, { cursor: 'v1:', timeoutMs: 0 });
+      assert.deepEqual(resStopped, { status: 'stopped', reason: 'user-stop', batchCount: 0, cursor: 'v1:' });
+      const resStoppedFollow = await waitForBatch(outA23Stopped, { cursor: 'v1:', timeoutMs: 0 });
+      assert.equal(resStoppedFollow.status, 'batch');
+      assert.equal(resStoppedFollow.cursor, 'v1:1');
+    } finally {
+      clearImmediate(spinStopped);
+    }
+
+    // 8 (A2.1 positive-budget terminal rescans): already-stopped or never-started dirs with timeoutMs > 0 must NOT
+    // re-admit post-deadline publications during terminal rescan (both explicit and omitted cursor).
+    for (const variant of [
+      { name: 'never-explicit', writeSession: false, cursor: 'v1:', expectedReason: 'not-running' },
+      { name: 'never-omitted', writeSession: false, cursor: undefined, expectedReason: 'not-running' },
+      { name: 'stopped-explicit', writeSession: true, cursor: 'v1:', expectedReason: 'user-stop' },
+      { name: 'stopped-omitted', writeSession: true, cursor: undefined, expectedReason: 'user-stop' },
+    ]) {
+      const outTerm = join(work, `a21-pos-terminal-${variant.name}`);
+      await mkdir(outTerm, { recursive: true });
+      if (variant.writeSession) {
+        const nowT = new Date();
+        await writeFile(join(outTerm, 'session.json'), JSON.stringify({
+          owner: 'web-feedback',
+          state: 'stopped',
+          reason: 'user-stop',
+          sessionId: 'wf-' + randomUUID(),
+          pid: process.pid,
+          port: 1,
+          endpoint: 'http://127.0.0.1:1',
+          outDir: outTerm,
+          createdAt: nowT.toISOString(),
+          expiresAt: new Date(nowT.getTime() + 60_000).toISOString(),
+        }) + '\n');
+      }
+      const resTerm = await waitForBatch(outTerm, {
+        ...(variant.cursor === undefined ? {} : { cursor: variant.cursor }),
+        timeoutMs: 12,
+        receiverStatusFn: async (dir, opts) => {
+          const st = await receiverStatus(dir, opts);
+          const end = Date.now() + 45;
+          while (Date.now() < end) { /* push past 12ms budget before terminal rescan */ }
+          mkdirSync(join(outTerm, 'batches'), { recursive: true });
+          writeFileSync(join(outTerm, 'batches', 'batch-001.json'), JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+          return st;
+        },
+      });
+      assert.deepEqual(resTerm, { status: 'stopped', reason: variant.expectedReason, batchCount: 0, cursor: 'v1:' }, variant.name);
+      const followTerm = await waitForBatch(outTerm, { cursor: resTerm.cursor, timeoutMs: 0 });
+      assert.equal(followTerm.status, 'batch', variant.name);
+      assert.equal(followTerm.cursor, 'v1:1', variant.name);
+    }
+
+    // 9 (A1 sub-ms final scan timing): final scan must never fire before the precise sub-millisecond deadline.
+    const outA1Sub = join(work, 'a1-subms-deadline');
+    await mkdir(join(outA1Sub, 'batches'), { recursive: true });
+    const relA1Sub = await acquireOutput(outA1Sub);
+    const recA1Sub = await openReceiver({ outDir: outA1Sub, idleMs: 60_000 });
+    try {
+      // 9a: final readUnseenBatches scan on timeout must never start before precise startEpoch + timeoutMs
+      // even when invoked near the end of an integer millisecond (>=0.75ms fraction).
+      for (let i = 0; i < 8; i += 1) {
+        let lastFinalScanEpoch = 0;
+        const scanTimeHook = createHook({
+          init(asyncId, type) {
+            if (type !== 'FSREQPROMISE') return;
+            const stack = new Error().stack ?? '';
+            if (stack.includes('readUnseenBatches')) {
+              lastFinalScanEpoch = performance.timeOrigin + performance.now();
+            }
+          },
+        });
+        while ((performance.timeOrigin + performance.now()) % 1 < 0.75) { /* align near end of integer ms */ }
+        const startEpoch = performance.timeOrigin + performance.now();
+        scanTimeHook.enable();
+        let res;
+        try {
+          res = await waitForBatch(outA1Sub, { cursor: 'v1:', timeoutMs: 20 });
+        } finally {
+          scanTimeHook.disable();
+        }
+        assert.deepEqual(res, { status: 'timeout', state: 'running', batchCount: 0, cursor: 'v1:' });
+        assert.ok(
+          lastFinalScanEpoch >= startEpoch + 20,
+          `final scan started early by ${(startEpoch + 20 - lastFinalScanEpoch).toFixed(3)}ms before precise deadline`,
+        );
+      }
+
+      // 9b: batch committed strictly after integer deadline floor(startEpoch)+20 but before exact startEpoch+20 must be delivered.
+      let testedSubMsDelivery = false;
+      for (let attempt = 0; attempt < 10 && !testedSubMsDelivery; attempt += 1) {
+        const targetJson = join(outA1Sub, 'batches', 'batch-001.json');
+        await rm(targetJson, { force: true });
+        const tmpPath = join(outA1Sub, 'batches', `.prestage-a1sub-${attempt}.tmp`);
+        await writeFile(tmpPath, JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+        while ((performance.timeOrigin + performance.now()) % 1 < 0.75) { /* align near end of integer ms */ }
+        const startEpoch = performance.timeOrigin + performance.now();
+        const intDeadline = Math.floor(startEpoch) + 20;
+        let commitEpoch = 0;
+        const pubTimer = setTimeout(() => {
+          while (performance.timeOrigin + performance.now() < intDeadline + 0.15) { /* wait just past integer deadline */ }
+          renameSync(tmpPath, targetJson);
+          commitEpoch = performance.timeOrigin + performance.now();
+        }, 18);
+        const res = await waitForBatch(outA1Sub, { cursor: 'v1:', timeoutMs: 20 });
+        clearTimeout(pubTimer);
+        if (commitEpoch > intDeadline && commitEpoch <= startEpoch + 20 - 0.1) {
+          testedSubMsDelivery = true;
+          assert.equal(res.status, 'batch', 'in-budget sub-ms publication before exact deadline must be delivered');
+          assert.equal(res.cursor, 'v1:1');
+        }
+      }
+      assert.equal(testedSubMsDelivery, true, 'expected to hit sub-ms in-budget publication window');
+
+      // 9c: stalled/transient-stale status check finishing right at deadline must NOT independently resolve timeout
+      // and cancel armDeadline()'s mandatory final batch scan.
+      await rm(join(outA1Sub, 'batches', 'batch-001.json'), { force: true });
+      const tmp9c = join(outA1Sub, 'batches', '.prestage-9c.tmp');
+      await writeFile(tmp9c, JSON.stringify({ batchId: 'batch-001', annotations: [] }));
+      const start9c = performance.timeOrigin + performance.now();
+      const budget9c = 45;
+      let status9cCalls = 0;
+      let paused9cTimer = false;
+      let commit9cEpoch = 0;
+      const hook9c = createHook({
+        init(asyncId, type) {
+          if (type === 'Timeout' && !paused9cTimer && (new Error().stack ?? '').includes('armDeadline')) {
+            paused9cTimer = true;
+            // Delay deadlineTimer registration by 12ms so checkStatus() reaches truncated-grace return before deadlineTimer fires.
+            const end = performance.timeOrigin + performance.now() + 12;
+            while (performance.timeOrigin + performance.now() < end) { /* expose competing timeout completion */ }
+          }
+        },
+      });
+      hook9c.enable();
+      let res9c;
+      try {
+        res9c = await waitForBatch(outA1Sub, {
+          cursor: 'v1:',
+          timeoutMs: budget9c,
+          receiverStatusFn: async (dir, opts) => {
+            status9cCalls += 1;
+            if (status9cCalls === 1) {
+              // After the 12ms hook pause (~t=13ms), wait until ~t=35ms (strictly inside 45ms budget), commit, then cross deadline before armDeadline fires (~t=57ms).
+              await delay(20);
+              renameSync(tmp9c, join(outA1Sub, 'batches', 'batch-001.json'));
+              commit9cEpoch = performance.timeOrigin + performance.now();
+              const target = start9c + budget9c + 1;
+              while (performance.timeOrigin + performance.now() < target) { /* cross deadline before armDeadline fires */ }
+              return { state: 'stale', detail: '无法确认本地接收器仍在运行。', batchCount: 0, cursor: 'v1:' };
+            }
+            return receiverStatus(dir, opts);
+          },
+        });
+      } finally {
+        hook9c.disable();
+      }
+      assert.equal(paused9cTimer, true);
+      assert.ok(commit9cEpoch <= start9c + budget9c, 'test precondition: batch must be committed within budget9c');
+      assert.equal(res9c.status, 'batch', 'checkStatus must not bypass armDeadline final batch scan on truncated transient grace');
+      assert.equal(res9c.cursor, 'v1:1');
+      assert.equal(res9c.batches[0].batchId, 'batch-001');
+    } finally {
+      recA1Sub.stop();
+      await recA1Sub.closed;
+      await relA1Sub();
+    }
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
 });

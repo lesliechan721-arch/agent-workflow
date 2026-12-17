@@ -7,19 +7,30 @@
       releaseMutationLease)
 
   Protocol summary:
-    1. Acquire: prepare private sibling stageDir containing owner-<token>.json,
-       then atomically publish via rename(stageDir, lockPath).
-       - Missing lockPath: succeeds atomically on all OSes.
+    1. Acquire: fail-closed non-directory lstat pre-check (assertLockPathNotNonDirectory),
+       prepare private sibling stageDir (<lockPath>.stage-<token>[-<attempt>]) containing
+       owner-<token>.json, re-run assertLockPathNotNonDirectory, then atomically publish
+       via rename(stageDir, lockPath).
+       - Missing lockPath: succeeds atomically on all OSes (or enters recovery on Windows
+         transient EPERM/EACCES/EBUSY pre-check or rename contention).
        - Non-empty lockPath: fails atomically (ENOTEMPTY/EEXIST/EPERM) on POSIX & Windows.
        - Empty lockPath: non-deterministically succeeds (POSIX empty-dir replace)
          or fails (Windows MoveFileExW onto existing dir -> enters tryRecoverLock).
+       - Blocked stageDir cleanup rotates to a fresh sibling stageDir and flushes pending
+         stage directories in finally (strictly disjoint from lockPath).
     2. Release: lstat + read & verify lockPath/owner-<token>.json ->
        unlink(lockPath/owner-<token>.json) -> rmdir(lockPath) ignoring ENOENT/ENOTEMPTY.
-    3. Recovery: lstat + readdir(lockPath) ->
+    3. Recovery (4-state LockRecoveryOutcome: recovered | busy | missing | transient):
+       lstat + readdir(lockPath) ->
+         - missing lockPath -> missing
          - empty dir -> rmdir(lockPath) ignoring ENOENT/ENOTEMPTY
          - owner-<tok>.json -> lstat + readOwnerFile + ownerIsRecoverable ->
            unlink(lockPath/owner-<tok>.json) ignoring ENOENT ->
-           rmdir(lockPath) ignoring ENOENT/ENOTEMPTY.
+           rmdir(lockPath) ignoring ENOENT/ENOTEMPTY
+         - transient contention (EBUSY or win32 EPERM/EACCES) at any recovery syscall ->
+           aborts recovery without mutating lockPath, returning transient so the acquirer
+           either re-enters tryRecoverLock (tryPublishFirst = false) or exits once
+           MAX_TRANSIENT_RECOVERY_RETRIES (8) is exceeded.
 *)
 
 EXTENDS Integers, FiniteSets, Sequences, TLC
@@ -94,11 +105,14 @@ Init ==
   /\ spuriousReleaseError = FALSE
 
 (*
-  AcquireRename (process-lock.ts:acquireProcessLock -> fileSystem.rename(stageDir, lockPath)):
-  - Missing lockPath: succeeds atomically.
+  AcquireRename (process-lock.ts:acquireProcessLock -> assertLockPathNotNonDirectory +
+  fileSystem.rename(stageDir, lockPath)):
+  - Missing lockPath: succeeds atomically (or enters tryRecoverLock via
+    AcquireTransientToRecovery on transient pre-check / Windows rename contention).
   - Empty lockPath: POSIX succeeds (AcquireRenameSuccess), Windows fails (AcquireRenameContended).
     Both transitions are enabled so a single TLC run verifies both OS semantics.
-  - Non-empty lockPath: always fails (AcquireRenameContended).
+  - Non-empty lockPath: fails atomically (or hits transient pre-check contention) and enters
+    tryRecoverLock (AcquireRenameContended).
 *)
 AcquireRenameSuccess(p) ==
   /\ alive[p]
@@ -120,6 +134,19 @@ AcquireRenameContended(p) ==
   /\ alive[p]
   /\ pc[p] = "idle"
   /\ dirExists
+  /\ pc' = [pc EXCEPT ![p] = "rec_readdir"]
+  /\ UNCHANGED <<dirExists, dirFiles, dirId, alive, incarn, myOwner, recTargetTok,
+                 nextToken, crashesLeft, illegalCrossGenDirDel, spuriousReleaseError>>
+
+(*
+  Transient pre-staging/pre-rename lstat(lockPath) or Windows rename() contention
+  (EBUSY or win32 EPERM/EACCES) when lockPath is absent/delete-pending, or a poller
+  with tryPublishFirst = false re-entering tryRecoverLock after lockPath vanished.
+*)
+AcquireTransientToRecovery(p) ==
+  /\ alive[p]
+  /\ pc[p] = "idle"
+  /\ ~dirExists
   /\ pc' = [pc EXCEPT ![p] = "rec_readdir"]
   /\ UNCHANGED <<dirExists, dirFiles, dirId, alive, incarn, myOwner, recTargetTok,
                  nextToken, crashesLeft, illegalCrossGenDirDel, spuriousReleaseError>>
@@ -245,6 +272,29 @@ RecRmdir(p) ==
   /\ recTargetTok' = [recTargetTok EXCEPT ![p] = NoKey]
   /\ UNCHANGED <<dirFiles, alive, incarn, myOwner, nextToken, crashesLeft, spuriousReleaseError>>
 
+(*
+  Recovery transient contention (process-lock.ts:tryRecoverLock -> { kind: 'transient' }):
+  EBUSY or win32 EPERM/EACCES during lstat/readdir/readOwnerFile/unlink/rmdir aborts the
+  current recovery attempt without mutating lockPath. The acquirer either sets
+  tryPublishFirst = false and re-enters tryRecoverLock (RecTransientRetry), or exits
+  acquireProcessLock on MAX_TRANSIENT_RECOVERY_RETRIES / timeout / abort (RecTransientExit).
+*)
+RecTransientRetry(p) ==
+  /\ alive[p]
+  /\ pc[p] \in {"rec_read_owner", "rec_unlink_owner", "rec_rmdir"}
+  /\ pc' = [pc EXCEPT ![p] = "rec_readdir"]
+  /\ recTargetTok' = [recTargetTok EXCEPT ![p] = NoKey]
+  /\ UNCHANGED <<dirExists, dirFiles, dirId, alive, incarn, myOwner, nextToken,
+                 crashesLeft, illegalCrossGenDirDel, spuriousReleaseError>>
+
+RecTransientExit(p) ==
+  /\ alive[p]
+  /\ pc[p] \in {"rec_readdir", "rec_read_owner", "rec_unlink_owner", "rec_rmdir"}
+  /\ pc' = [pc EXCEPT ![p] = "idle"]
+  /\ recTargetTok' = [recTargetTok EXCEPT ![p] = NoKey]
+  /\ UNCHANGED <<dirExists, dirFiles, dirId, alive, incarn, myOwner, nextToken,
+                 crashesLeft, illegalCrossGenDirDel, spuriousReleaseError>>
+
 Crash(p) ==
   /\ alive[p]
   /\ pc[p] # "idle"
@@ -269,6 +319,7 @@ Next ==
   \E p \in Procs :
     \/ AcquireRenameSuccess(p)
     \/ AcquireRenameContended(p)
+    \/ AcquireTransientToRecovery(p)
     \/ ReleaseVerifyOwner(p)
     \/ ReleaseUnlinkOwner(p)
     \/ ReleaseRmdir(p)
@@ -276,6 +327,8 @@ Next ==
     \/ RecReadOwner(p)
     \/ RecUnlinkOwner(p)
     \/ RecRmdir(p)
+    \/ RecTransientRetry(p)
+    \/ RecTransientExit(p)
     \/ Crash(p)
     \/ RespawnPidReuse(p)
 

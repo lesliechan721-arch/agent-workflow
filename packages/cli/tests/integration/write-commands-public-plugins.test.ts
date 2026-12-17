@@ -58,6 +58,23 @@ async function guidePackagePointer(env: NodeJS.ProcessEnv): Promise<string> {
   return path.resolve(resourceRoot!, '..', '..', 'current.json');
 }
 
+async function readOfficialPluginSkills(pluginName: string): Promise<string[]> {
+  const skillsDir = path.join(fileURLToPath(new URL('../../../../plugins', import.meta.url)), pluginName, 'skills');
+  const entries = await fs.readdir(skillsDir, { withFileTypes: true });
+  const skills: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const skillMd = path.join(skillsDir, entry.name, 'SKILL.md');
+    const stat = await fs.lstat(skillMd).catch(() => null);
+    if (stat?.isFile()) {
+      skills.push(entry.name);
+    }
+  }
+  skills.sort();
+  expect(skills.length, `Expected non-empty skills for ${pluginName} at ${skillsDir}`).toBeGreaterThan(0);
+  return skills;
+}
+
 describe('five namespaced write commands', () => {
   beforeEach(async () => {
     installNativeTestDiscovery({ platforms: ['codex', 'claude', 'pi'] });
@@ -118,11 +135,11 @@ describe('five namespaced write commands', () => {
     expect(install.nodeResults).toEqual(expect.arrayContaining([content, skills, toolkit, guide].map((pluginId) =>
       expect.objectContaining({ pluginId, target: 'codex', scope: 'project', execution: 'applied' }))));
     expect(install.nodeResults).toHaveLength(4);
-    const toolkitSkills = Object.entries({
-      'agent-content-toolkit': ['agent-content'],
-      'agent-skill-toolkit': ['agent-skill', 'reflect-agent-skill'],
-      'aw-development-toolkit': ['aw-materialize', 'develop-aw'],
-    });
+    const toolkitSkills = await Promise.all(
+      (['agent-content-toolkit', 'agent-skill-toolkit', 'aw-development-toolkit'] as const).map(
+        async (name) => [name, await readOfficialPluginSkills(name)] as const,
+      ),
+    );
     const toolkitFiles = new Map<string, Buffer>();
     for (const [name, expected] of toolkitSkills) {
       const packageRoot = nativePackage(runtime, name).root;

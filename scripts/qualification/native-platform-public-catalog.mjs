@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { repoRoot, sha256 } from './native-platform-runtime.mjs';
@@ -12,20 +13,26 @@ const manifestFile = '.agents-plugin/plugin.json';
 // Candidate plugins own no native roles (all deliver Skills and/or main-session instructions only).
 const candidateRoleSkills = { 'agent-subagent': {},
   'agent-explore': {}, 'agent-advisor': {} };
+function readOfficialPluginSkills(pluginName) {
+  const skillsDir = path.join(repoRoot, 'plugins', pluginName, 'skills');
+  const skills = fsSync.readdirSync(skillsDir, { withFileTypes: true })
+    .filter((entry) => {
+      if (!entry.isDirectory()) return false;
+      const skillMd = path.join(skillsDir, entry.name, 'SKILL.md');
+      return fsSync.lstatSync(skillMd, { throwIfNoEntry: false })?.isFile() ?? false;
+    })
+    .map((entry) => entry.name)
+    .sort();
+  assert(skills.length > 0, `Expected non-empty skills for plugin ${pluginName} at ${skillsDir}`);
+  return skills;
+}
+
 export const shippedDynamicPlugins = {
-  'agent-subagent': { skills: ['spawn-subagent'], instructions: [], roles: [] },
-  'agent-explore': { skills: ['explore-facts'], instructions: ['explore-facts-trigger'], roles: [] },
-  'agent-advisor': { skills: ['consult-advisor'], instructions: ['consult-advisor-trigger'], roles: [] },
-  'agent-orchestrate': { skills: ['orchestrate-arena', 'orchestrate-swarm'], instructions: [], roles: [] },
-  'dev-workflow': {
-    skills: [
-      'dev-architect', 'dev-benchmark', 'dev-debug', 'dev-design', 'dev-formal-verify-author',
-      'dev-handoff', 'dev-implement', 'dev-investigate', 'dev-research', 'dev-retro', 'dev-review',
-      'dev-tdd', 'dev-verify', 'dev-verify-author', 'dev-workflow',
-    ],
-    instructions: [],
-    roles: [],
-  },
+  'agent-subagent': { skills: readOfficialPluginSkills('agent-subagent'), instructions: [], roles: [] },
+  'agent-explore': { skills: readOfficialPluginSkills('agent-explore'), instructions: ['explore-facts-trigger'], roles: [] },
+  'agent-advisor': { skills: readOfficialPluginSkills('agent-advisor'), instructions: ['consult-advisor-trigger'], roles: [] },
+  'agent-orchestrate': { skills: readOfficialPluginSkills('agent-orchestrate'), instructions: [], roles: [] },
+  'dev-workflow': { skills: readOfficialPluginSkills('dev-workflow'), instructions: [], roles: [] },
 };
 // Immutable historical beta.76 source, bound to the digest below; not a current plugin set.
 const frozenRoleSkills = { 'agent-subagent': { subagent: 'skills/spawn-subagent/assets/task-instructions.md' },
@@ -75,7 +82,10 @@ export async function qualifyProjectDependencies(ctx, report) {
   const user = { ...ctx, scope: 'user' };
   const personal = await install(skills, 'user');
   const providers = [];
-  for (const [id, expected] of [[content, ['agent-content']], [skills, ['agent-skill', 'reflect-agent-skill']]]) {
+  for (const [id, expected] of [
+    [content, readOfficialPluginSkills('agent-content-toolkit')],
+    [skills, readOfficialPluginSkills('agent-skill-toolkit')],
+  ]) {
     const target = targetOf(personal, user, id);
     const directory = ctx.platform === 'antigravity' ? path.join(ctx.env.HOME, '.gemini/config/plugins', id.split('/')[1]) : nativePackage(target);
     const files = await Promise.all(expected.map(name => readInstalled(ctx, nativePath(user, { id }, 'skill', directory, name), name)));
@@ -94,7 +104,7 @@ export async function qualifyProjectDependencies(ctx, report) {
     assert.equal(row.providerScope, 'user', id + ': redundant Project dependency');
     return row;
   });
-  const expectedNames = ['aw-materialize', 'develop-aw'];
+  const expectedNames = readOfficialPluginSkills('aw-development-toolkit');
   if (ctx.platform === 'antigravity') assert.equal(nativePackage(rootTarget), path.join(ctx.project, '.agents/plugins/aw-development-toolkit'));
   const rootFiles = [];
   for (const name of expectedNames) rootFiles.push(await readInstalled(ctx,

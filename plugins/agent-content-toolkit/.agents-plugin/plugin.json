@@ -24,7 +24,7 @@
   },
   "interface": {
     "displayName": "Agent Content Toolkit",
-    "shortDescription": "编写、重构和评价高杠杆、低冗余的 Agent-facing 内容",
+    "shortDescription": "编写、重构、评价与按入口审计消融高杠杆、低冗余的 Agent-facing 内容",
     "capabilities": [
       "Skills"
     ]
@@ -42,6 +42,34 @@
         "aw.plugin-i18n.v1"
       ]
     }
+  },
+  "buildConfig": {
+    "runtimeExports": [
+      {
+        "name": "ablation-protocol",
+        "source": "./shared/references/ablation-protocol.md",
+        "requires": {
+          "aw": {
+            "capabilities": []
+          }
+        }
+      }
+    ],
+    "fileRules": {
+      "generic": {
+        "include": [],
+        "exclude": [
+          "skills/*/agents/**"
+        ]
+      }
+    },
+    "skillRuntimeFiles": [
+      {
+        "skill": "audit-agent-content",
+        "target": "references/ablation-protocol.md",
+        "source": "./shared/references/ablation-protocol.md"
+      }
+    ]
   },
   "scripts": {
     "tests": {

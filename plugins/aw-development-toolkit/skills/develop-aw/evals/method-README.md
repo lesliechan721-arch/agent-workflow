@@ -13,4 +13,4 @@
 
 所有 `workspace_valid` 用例由 `scripts/method-fixtures.test.mjs` materialize 后通过公开 `aw dev catalog status --json` 与逐插件 `aw dev plugin validate --json` 检查；snapshot 的预期为 absent。测试还实际执行隔离 remove，验证空 Catalog。fixture 中的 Git 操作只在测试临时目录执行，不访问远端。
 
-每个可写 case 通过 `file-diff-scope`（`allowedPaths`）与产物检查明确写边界；只读 case 通过 `unchanged: true` 约束零写入。模型执行、独立 Oracle 审核与真实 Native qualification 均为 NOT_RUN。确定性 fixture 检查只证明输入可达和已检查的机械行为。
+每个可写 case 通过 `file-diff-scope`（`allowedPaths`）与产物检查明确写边界；只读 case 通过 `unchanged: true` 约束零写入。模型执行与真实 Native qualification 均为 NOT_RUN（当前用例尚未做独立 Oracle 复核）。确定性 fixture 检查只证明输入可达和已检查的机械行为。

@@ -375,11 +375,12 @@ test('config suggestions do not retry an immediate backendTimeout even with ampl
 
 // Test Value Gate: an executable can pass path validation and still fail to
 // spawn. The suggestion script must return its JSON receipt with a usable fallback.
-test('the suggestions entrypoint returns JSON after spawn fails without close', { timeout: 5000 }, async (t) => {
+test('the suggestions entrypoint returns JSON after spawn fails without close', { timeout: 15_000 }, async (t) => {
   const cwd = await mkdtemp(path.join(await realpath(tmpdir()), 'aw-suggestion-spawn-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
-  const command = path.join(cwd, 'broken.exe');
-  await writeFile(command, '#!/aw-missing-interpreter\n', { mode: 0o755 });
+  // Target a missing path in cwd instead of writing a temporary .exe so Windows
+  // Defender does not scan a fresh executable while still exercising a no-PID spawn error.
+  const command = path.join(cwd, 'missing-probe');
   const { host } = await fixtureCommandHost(cwd);
   const bootstrap = path.join(cwd, 'omit-close.mjs');
   // Exercise the real launch error at the boundary without relying on Node
@@ -400,7 +401,7 @@ test('the suggestions entrypoint returns JSON after spawn fails without close', 
   `);
   const args = ['--import', pathToFileURL(bootstrap).href, fileURLToPath(new URL('./config-suggestions.mjs', import.meta.url))];
   const stdout = await new Promise((resolve, reject) => {
-    const child = execFile(process.execPath, args, { cwd, timeout: 4000 }, (error, output) => {
+    const child = execFile(process.execPath, args, { cwd, timeout: 10_000 }, (error, output) => {
       if (error) reject(error);
       else resolve(output);
     });

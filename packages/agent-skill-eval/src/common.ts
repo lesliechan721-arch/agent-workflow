@@ -19,6 +19,10 @@ export function ensure(condition: unknown, context: string): asserts condition {
   if (!condition) throw new EvalError('invalidArguments', 'Invalid ' + context, 2);
 }
 
+export function envValue(env: NodeJS.ProcessEnv, name: string, windows = process.platform === 'win32') {
+  return windows ? Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1] : env[name];
+}
+
 export const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 export const digest = (value: unknown) => 'sha256:' + sha(canonicalJson(value));
 export const json = async <T = unknown>(file: string): Promise<T> => JSON.parse(await fs.readFile(file, 'utf8'));

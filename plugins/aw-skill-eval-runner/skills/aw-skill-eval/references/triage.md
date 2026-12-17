@@ -1,0 +1,28 @@
+# 跑后异常归因（`triage`）
+
+对已有冻结 `<runDir>` 的运行或离线重评异常做分层排错与归因时读取。被测 Skill、套件与冻结 `<runDir>` 全程保持只读。
+
+## 1. 独立归因边界与回退标注
+
+- **可当场诊断**：环境、工具、隔离或观测故障（如 `trial-meta.json` 中的超时、进程清理未确认、`hostIsolationConflict`、`observabilityGap`、`truncatedByStopPolicy`）允许在当前上下文直接查证并交付；仅含预期的无 Skill / 消融基线失败且不修改生产 Skill 时可直接交付。
+- **须干净隔离上下文独立归因**：出现模糊语义失败、跨重评版本改判、相对基线回归，或结论将用于驱动生产 Skill 修改时，必须由**未参与本次被测 Skill 或 Oracle 实质设计、且未接收作者预设结论**的干净隔离上下文执行归因：
+  - **当前干净上下文可直接独立归因**：未参与本次被测 Skill 或 Oracle 设计、且未接收作者预设结论的当前干净上下文（例如全新会话直接分析他人提供的冻结 `<runDir>`），本身即满足独立性要求，可直接完成独立归因。
+  - **作者或受污染上下文须另启干净隔离上下文**：若当前上下文参与过设计或混入作者预设结论，须另启干净隔离上下文，且仅移交客观路径与冻结证据（套件、计划、fixture、`<runDir>` 与报告路径），不传作者预设结论；仅切换会话 ID 或携带设计讨论历史的 fork 本身不构成独立性。
+- **回退红线**：仅当当前上下文参与过被测 Skill/Oracle 设计或混入作者预设结论、且无法另启干净隔离上下文时，只能做受限排错，且交付结论**必须显式标注“尚未独立归因”**；任何消费者在完成干净隔离上下文的独立归因前，严禁据此修改生产 Skill。
+
+## 2. 冻结产物分层排错顺序
+
+同时检查 `<runDir>/grades/<gradeId>/summary.json`、`grade.json`（及生成的 HTML 对比报告）与具体异常 Trial 的冻结产物（`trial-meta.json`、`trajectory.jsonl`、`final-output.md`、`workspace-diff.patch`），按严格顺序逐层排错：
+
+**用例前提 → Oracle / 判据 → 评判器与观测缺口 → 运行环境与隔离 → 模型方差 → Skill 方法**
+
+逐项核对关键证据，不拿总通过率或自述结论代替冻结轨迹与 Diff：
+
+- **分母与排除项**：先区分 `failed`、`unscored`（`observabilityGap` / `truncatedByStopPolicy` / `missingFrozenTrial` / `caseExecutionModified`）与 `error`（超时、`processCleanupUnconfirmed`、`judgeSafetyInsufficient`、`judgeInvalidStructuredOutput`、`judgeMissing`）。`unscored` 与 `error` 属于观测或运行故障，先修环境、配置或判据，不误判为 Skill 能力退化。
+- **宿主机隔离干扰**：检查 `trial-meta.json` 的 `isolation` 与 `diagnostics`；处于 `host-shared`（含隐式或显式 `acp/custom`）时核查轨迹是否误读本机残留用户 Skill，将宿主干扰与 Skill 自身缺陷明确分开。
+- **机械短路与重评改判**：区分必选机械检查失败触发短路省评（`skipped-short-circuit`）与评判模型打分未过；跨版本重评（如 `v1 → v2`）发生改判时，核对是判据收紧暴露真实缺陷还是新判据过拟合；若评判项标记 `unrestricted: true`，注明非受限评判风险。
+- **基线公平与小样本**：确认对比变体共享一致的领域资料、模型与判据（单 Skill 消融核查 `ablatedSkills` 已清除）；小样本（如 `1/3`、`pass@k` 为 `null`）只报计数与不确定性，不为单个极端合成例给生产 Skill 叠补丁；若某用例通过但耗时/Token 明显离群，查轨迹定位多余循环。
+
+## 3. 交付结论
+
+交付区分以下四项的简洁结论：① 成立的预期与直接证据路径；② 具体缺陷清单（`caseKey` / `cellId` / `attempt`、归因层级、冻结证据位置与最小修正建议）；③ 独立性状态（已完成独立归因，或显式标注 **尚未独立归因**）；④ 剩余未知与受限范围（明确区分离线 `regrade` 与实跑结果）。

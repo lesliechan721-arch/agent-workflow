@@ -327,6 +327,9 @@ for (const { scenario, before, secret, escaped, envOverride } of [
   });
 }
 
+const awsKeyId = 'AKIA' + 'IOSFODNN7EXAMPLE';
+const awsDsn = `https://${awsKeyId}:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY@s3.internal`;
+
 // Test Value Gate: short unclipped failure messages must not let built-in
 // patterns, secret-named env substrings, control-char folding, or overlapping
 // host env values partially rewrite an ordinary-named envFrom secret before
@@ -334,9 +337,9 @@ for (const { scenario, before, secret, escaped, envOverride } of [
 for (const { scenario, message, secret, leaks, envOverride } of [
   {
     scenario: 'embedded AWS key ID in DSN',
-    secret: 'https://AKIAIOSFODNN7EXAMPLE:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY@s3.internal',
-    message: 'Failed to fetch https://AKIAIOSFODNN7EXAMPLE:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY@s3.internal',
-    leaks: ['wJalrXUtnFEMI', 'EXAMPLEKEY', 'AKIAIOSFODNN7EXAMPLE'],
+    secret: awsDsn,
+    message: `Failed to fetch ${awsDsn}`,
+    leaks: ['wJalrXUtnFEMI', 'EXAMPLEKEY', awsKeyId],
   },
   {
     scenario: 'secret-named env substring',

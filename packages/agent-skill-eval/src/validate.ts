@@ -1,3 +1,4 @@
+import type { AcpPresetId, EvalAgentRef, EvalSessionRequest } from './types.js';
 import { ensure } from './common.js';
 
 type Rule = (input: unknown) => unknown;
@@ -43,6 +44,40 @@ export function unique(values: string[]): void {
   ensure(new Set(values).size === values.length, 'duplicate identifiers');
 }
 
+export function resolveAcpPreset(ref: Pick<EvalSessionRequest, 'acpCommand' | 'acpPreset'>): AcpPresetId {
+  return ref.acpCommand?.length || ref.acpPreset === 'custom' ? 'custom' : 'agy';
+}
+
+export const validEffort = (v: unknown): v is string =>
+  typeof v === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(v);
+
+export const validModel = (v: unknown): v is string =>
+  typeof v === 'string' && v.length > 0 && !v.startsWith('-') && !/[\s\p{Cc}]/u.test(v);
+
+export function validateModelOptions({ model, effort }: Pick<EvalAgentRef, 'model' | 'effort'>): void {
+  if (model !== undefined) ensure(validModel(model), 'model');
+  if (effort !== undefined) ensure(validEffort(effort), 'effort');
+}
+
+export function parseModelSpec(value: string) {
+  const at = value.lastIndexOf('@');
+  const model = at < 0 ? value : value.slice(0, at);
+  if (!validModel(model)) return;
+  if (at < 0) return { model };
+  const effort = value.slice(at + 1);
+  if (validEffort(effort)) return { model, effort };
+}
+
+export function parseAgent(value: string): EvalAgentRef {
+  const parts = /^(codex|pi|claude|acp)(?:\/(agy|custom))?:([^\s]+)$/.exec(value);
+  ensure(parts && (!parts[2] || parts[1] === 'acp'), 'driver[/preset]:model[@effort]');
+  const spec = parseModelSpec(parts[3]);
+  ensure(spec, 'model or effort');
+  const ref: EvalAgentRef = { driver: parts[1] as EvalAgentRef['driver'], ...spec };
+  if (ref.driver === 'acp') ref.acpPreset = resolveAcpPreset({ acpPreset: parts[2] as AcpPresetId });
+  return ref;
+}
+
 export const agent: Rule = (x) => {
   shape({
     driver: one('codex', 'pi', 'claude', 'acp'),
@@ -52,11 +87,10 @@ export const agent: Rule = (x) => {
     'effort?': string,
     'extraArgs?': list(string),
   })(x);
-  const ref = x as import('./types.js').EvalAgentRef;
-  ensure(
-    ref.driver === 'acp'
-      ? (ref.acpPreset === 'custom' || (!ref.acpPreset && !!ref.acpCommand)) === !!ref.acpCommand
-      : !ref.acpPreset && !ref.acpCommand,
-    'ACP preset',
-  );
+  const ref = x as EvalAgentRef;
+  validateModelOptions(ref);
+  if (ref.driver === 'acp') {
+    ref.acpPreset = resolveAcpPreset(ref);
+    ensure(ref.acpPreset !== 'custom' || ref.acpCommand?.length, 'custom ACP command');
+  } else ensure(!ref.acpPreset && !ref.acpCommand, 'ACP preset');
 };
