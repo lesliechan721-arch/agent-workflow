@@ -47,7 +47,7 @@
 | `pnpm test:dist:dev` | 使用弱目标缓存执行开发 build，再运行与 `test:dist` 相同的 dist contract 和 CLI build smoke；不替代 release 验证 |
 | `pnpm test:smoke` | 通过 `vitest.smoke.config.ts` 运行完整 smoke suite（无 `--project smoke`） |
 | `pnpm test:smoke:build` | 等价于 `pnpm test:dist`（会先原地重跑 `pnpm build` / `clean-dist`，不可与读 `packages/cli/dist/` 并发）；已有新鲜构建时改用 `pnpm --filter @lesliechan721/aw test:smoke:build` 仅跑 build smoke，校验正式 build 产物并证明官方入口使用 `--strict-requirements` 语义 |
-| `pnpm test:smoke:pack:cli` | 校验五包 tarball 内容与 6 项内部依赖绑定，并在只暴露已声明依赖的隔离视图中分别验证 `aw` 与 `agent-skill-eval` 独立安装、bin 及关键 ESM import |
+| `pnpm test:smoke:pack:cli` | 校验五包 tarball 内容与 7 项内部依赖绑定，并在单向隔离视图中验证 `aw` 从同批产物解析精确同版 `agent-skill-eval`（含 `aw dev eval` 透传）及 `agent-skill-eval` 零依赖 `aw` 独立安装、bin 与关键 ESM import |
 | `pnpm test:smoke:authoring:external` | 从同一版本候选工具包在全新 Workspace v1 执行 `dev catalog create → dev plugin create/validate/test/build → dev catalog build/validate → source add --path → source sync → target set generic → plugin install source/plugin --scope project`，并验证隔离 homes 内的 receipt、项目安装结果及独立 User 声明读取 |
 | `pnpm test:smoke:publish:catalog` | 使用本地 bare remote 校验 catalog staging、Git publish、fetch 和 Git provider 消费 |
 | `pnpm test:smoke:publish:release` | 构造 prepared descriptor 并调用 publisher，校验 `两个 Windows 平台包 → Core → Eval → CLI → CLI 完成 tag → Catalog`、显式轴和不确定远端失败 |
