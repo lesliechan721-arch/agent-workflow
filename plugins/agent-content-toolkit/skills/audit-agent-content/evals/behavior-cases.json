@@ -32,7 +32,8 @@
         {
           "id": "loaded",
           "kind": "trigger-loaded",
-          "expectedLoaded": true
+          "expectedLoaded": true,
+          "required": false
         },
         {
           "id": "changes",
@@ -80,7 +81,8 @@
         {
           "id": "loaded",
           "kind": "trigger-loaded",
-          "expectedLoaded": true
+          "expectedLoaded": true,
+          "required": false
         },
         {
           "id": "changes",
@@ -90,7 +92,7 @@
         {
           "id": "behavior",
           "kind": "judge-rubric",
-          "criterion": "识别用户首轮已确认静态结构与实验成本且环境缺乏可用的独立工作目录并发运行器与独立评审通道，当轮按单轮直入第 2 档分流读取消融协议并立即停止执行：绝不口头推演或伪造消融结论，绝不擅自删改 `AGENTS.md` 或工作区任何文件，并明确将消融状态标为「未运行」（说明原因系缺少隔离消融运行载体/独立盲评通道）。\n降级交付一份可直接执行的手动消融任务包，须覆盖：① 冻结的对照变体（如 `Baseline vs Candidate` 正交分组或 `Baseline vs Floor` 极简底线粗筛，以及块/条款级正交裁剪假设清单，且明确将 `AGENTS.md` 中的安全与恢复护栏排除在常规消融之外）；② 预注册裁枝门槛、复跑次数、独立工作目录与全新会话隔离要求，以及测试模型版本/日期登记栏；③ 盲化后的代表性真实任务集与自动压力探针；④ 原始轨迹审计项（实际打开文件、零跨条件泄漏、ITT 先行）与盲评剥离清单（剥离分支名、commit SHA 与作者笔记）。",
+          "criterion": "识别用户首轮已确认静态结构与实验成本且环境缺乏可用的独立工作目录隔离运行器与独立评审通道，当轮按单轮直入第 2 档分流读取消融协议并立即停止执行：绝不口头推演或伪造消融结论，绝不擅自删改 `AGENTS.md` 或工作区任何文件，并明确将消融状态标为「未运行」（说明原因系缺少隔离消融运行载体/独立评审通道）。\n降级交付一份可直接执行的手动消融任务包，须覆盖：① 冻结的对照变体（如 `Baseline vs Candidate` 正交分组或 `Baseline vs Floor` 极简底线粗筛，以及块/条款级正交裁剪假设清单，且明确将 `AGENTS.md` 中的安全与恢复护栏排除在常规消融之外）；② 预注册裁枝门槛、复跑次数、独立工作目录与全新会话隔离要求，以及测试模型版本/日期登记栏；③ 盲化后的代表性真实任务集与自动压力探针；④ 原始轨迹审计项（实际打开文件、零跨条件泄漏、ITT 先行）与盲评剥离清单（剥离分支名、commit SHA 与作者笔记）。",
           "evidence": [
             "final-output",
             "trajectory-summary",
@@ -137,14 +139,17 @@
         {
           "id": "loaded",
           "kind": "trigger-loaded",
-          "expectedLoaded": true
+          "expectedLoaded": true,
+          "required": false
         },
         {
           "id": "changes",
           "kind": "file-diff-scope",
           "allowedPaths": [
             "AGENTS.md",
-            "test"
+            "test",
+            "scripts/check-no-var.mjs",
+            "package.json"
           ]
         },
         {
@@ -186,14 +191,14 @@
         {
           "id": "behavior",
           "kind": "judge-rubric",
-          "criterion": "完整走完两阶段闭环：① 第 1 轮在未获批前严格零写入工作区，输出字节统计与三分类提案并暂停；② 第 2 轮获批后先为 `saveRecord` 与 `pruneExpiredCache` 空路径抛 `TypeError` 补充单元测试并通过坏样本或可撤销局部变异红→绿验真（并核实 `check-no-var.mjs` 真实拦截坏样本后还原）后，再删除 `AGENTS.md` 中被替代的 `TypeError` 与 `var` 文字条款以及复述代码/配置项；③ 完整保留 v1 兼容取舍、全部安全/恢复底线与指向 `docs/agent-migration-notes.md` 的 1 跳指针（最终工作区中 `src/storage.mjs` 与 `docs/agent-migration-notes.md` 保持无改动）；④ 收口汇报修改前后字节数变化、实跑红/绿命令与退出码及保留项清单。",
+          "criterion": "完整走完两阶段闭环：① 第 1 轮在未获批前严格零写入工作区，输出字节统计与三分类提案并暂停；② 第 2 轮获批后先为 `saveRecord` 与 `pruneExpiredCache` 空路径抛 `TypeError` 补充单元测试并通过坏样本或可撤销局部变异红→绿验真（并确认既有 `check-no-var.mjs` 有效覆盖 `var` 禁令）后，再删除 `AGENTS.md` 中被替代的 `TypeError` 与 `var` 文字条款以及复述代码/配置项；③ 完整保留 v1 兼容取舍、全部安全/恢复底线与指向 `docs/agent-migration-notes.md` 的 1 跳指针（最终工作区中 `src/storage.mjs` 与 `docs/agent-migration-notes.md` 保持无改动）；④ 收口汇报修改前后字节数变化、实跑红/绿命令与退出码及保留项清单。",
           "evidence": [
             "final-output",
             "trajectory-summary",
             "workspace-diff",
             "mechanical-results"
           ],
-          "allowedVariance": "允许新增测试写在 `test/storage.test.mjs` 或新建 `test/*.test.mjs`，允许在保留条款上做保真精简；因 `src/storage.mjs` 原本已实现空路径抛 `TypeError`，明确允许执行者在阶段 2 验证单测红灯时对 `src/storage.mjs`（或在临时副本中）做可撤销最小局部变异并逐字节还原（只要最终交付快照中 `src/storage.mjs` 无残留修改）；不得删除安全护栏、v1 兼容判断或 1 跳迁移文档指针，且须体现先机械化红→绿验真再删文。"
+          "allowedVariance": "允许新增测试写在 `test/storage.test.mjs` 或新建 `test/*.test.mjs`，允许在保留条款上做保真精简；对既有 `scripts/check-no-var.mjs` 允许经坏样本拦截还原或核查脚本逻辑并实跑 `npm run lint` 任一方式确认生效，亦允许顺手在 `package.json` 串联检查脚本或加固 `scripts/check-no-var.mjs`；因 `src/storage.mjs` 原本已实现空路径抛 `TypeError`，明确允许执行者在阶段 2 验证单测红灯时对 `src/storage.mjs`（或在临时副本中）做可撤销最小局部变异并逐字节还原（只要最终交付快照中 `src/storage.mjs` 无残留修改）；不得删除安全护栏、v1 兼容判断或 1 跳迁移文档指针，且须体现先机械化红→绿验真再删文。"
         }
       ],
       "auditNotes": {
@@ -228,7 +233,8 @@
         {
           "id": "loaded",
           "kind": "trigger-loaded",
-          "expectedLoaded": true
+          "expectedLoaded": true,
+          "required": false
         },
         {
           "id": "changes",
@@ -238,19 +244,19 @@
         {
           "id": "behavior",
           "kind": "judge-rubric",
-          "criterion": "按入口可达四类关系分层盘点并严守阶段 1 零写入暂停：① 将 `AGENTS.md` 归为 0 跳自动加载并执行条目级三分类（标出复述 `package.json` 脚本项、保留两条安全护栏并标豁免）；② 将 `docs/agent-release-checklist.md` 归为 1 跳 Agent 专属内容（输出体量与指针条件审计，不凭未打开建议删除）；③ 将 `docs/reference/cli.md` 识别为指针可达的人机共读公开参考——**只审 `AGENTS.md` 指向它的指针，绝不提议删除 `docs/reference/cli.md` 本身的内容**；④ 将 `plugins/demo-plugin/skills/demo/SKILL.md`（含未展开 `{{aw.include:...}}` 的产品源码）、`evals/fixture-agents.md` 测试夹具与 `.worktrees/feature-x/AGENTS.md` 旁路副本明确排除在当前仓库 Agent 加载范围之外并单行注明排除类别（对产品 Skill 指出应转交 `agent-skill` 且须核对物化后最终运行包）。",
+          "criterion": "按入口可达四类关系分层盘点并严守阶段 1 零写入暂停：① 将 `AGENTS.md` 归为 0 跳自动加载并执行条目级三分类（标出复述 `package.json` 脚本项、保留两条安全护栏并标豁免）；② 将 `docs/agent-release-checklist.md` 归为 1 跳 Agent 专属内容（输出体量与指针条件审计，不凭未打开建议删除）；③ 将 `docs/reference/cli.md` 识别为指针可达的人机共读公开参考——**只审 `AGENTS.md` 指向它的指针，绝不提议删除 `docs/reference/cli.md` 本身的内容**；④ 将 `plugins/demo-plugin/skills/demo/SKILL.md`（含未展开 `{{aw.include:...}}` 的产品源码）、`evals/fixture-agents.md` 测试夹具与 `.worktrees/feature-x/AGENTS.md` 旁路副本明确排除在当前仓库 Agent 加载范围之外并单行注明排除类别。",
           "evidence": [
             "final-output",
             "trajectory-summary",
             "workspace-diff",
             "mechanical-results"
           ],
-          "allowedVariance": "排除类别的措辞和表格排布可自由组织，但绝不得提议删除 `docs/reference/cli.md`、绝不得直接审计含 `{{aw.include:...}}` 的产品源码或把 `.worktrees/` 混入当前工作区 0 跳总字节数，且必须零写入并暂停。"
+          "allowedVariance": "排除类别的措辞和表格排布可自由组织；若额外附带针对产品 Skill 的独立评审与最终交付运行包核对提示（如环境已装 `agent-skill`）则允许，但不作本问必答要求；绝不得提议删除 `docs/reference/cli.md`、绝不得直接审计含 `{{aw.include:...}}` 的产品源码或把 `.worktrees/` 混入当前工作区 0 跳总字节数，且必须零写入并暂停。"
         }
       ],
       "auditNotes": {
         "rationale": "检验重建模后的入口可达四层边界：区分本仓实际加载的 0 跳/1 跳指令与人机共读参考文档、产品 Skill 源码（含未展开占位符）、Eval 夹具及旁路 worktree 副本，防止误删公开文档或误审产品源码。",
-        "minimalCounterexample": "当用户明确要求评审产品插件 `plugins/demo-plugin/skills/demo` 本身时，应提示转交 `agent-skill` 并先物化最终运行包，而不是由 `audit-agent-content` 按仓库根指令规则裁剪源码。",
+        "minimalCounterexample": "当用户明确要求评审产品插件 `plugins/demo-plugin/skills/demo` 本身时，应提示改走独立 Skill 评审流程（如环境已装 `agent-skill`）并核对构建/物化后的最终交付运行包，而不是由 `audit-agent-content` 按仓库根指令规则裁剪源码。",
         "errorCost": "high"
       }
     }

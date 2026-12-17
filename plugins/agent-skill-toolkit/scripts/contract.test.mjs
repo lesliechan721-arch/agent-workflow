@@ -38,8 +38,8 @@ test('publishes one model-callable Skill and one manual Skill with valid public 
   assert.deepEqual(manifest.dependencies, ['agent-content-toolkit']);
   assert.ok(!manifest.dependencies.includes('dev-workflow'));
   assert.ok(!(manifest.requires?.aw?.capabilities ?? []).includes('aw.review-publication.v1'));
-  for (const platform of ['codex', 'claude']) {
-    assert.deepEqual(readdirSync(runtimeSkillsRoot(platform)).sort(), [...skills].sort());
+  for (const platform of ['codex', 'claude', 'generic']) {
+    assert.deepEqual(readdirSync(runtimeSkillsRoot(platform)).sort(), [...skills].sort(), platform);
     for (const skill of modelCallableSkills) {
       const frontmatter = readFileSync(path.join(runtimeSkill(platform, skill), 'SKILL.md'), 'utf8')
         .split(/^---\s*$/mu)[1].split(/\r?\n/u).map(line => line.trim());
@@ -62,6 +62,12 @@ test('publishes one model-callable Skill and one manual Skill with valid public 
       .map((line) => line.trim())
       .filter((line) => line.startsWith('allow_implicit_invocation:'));
     assert.deepEqual(policyLines, [`allow_implicit_invocation: ${manual ? 'false' : 'true'}`], skill);
+
+    assert.equal(
+      existsSync(path.join(runtimeSkill('generic', skill), 'agents')),
+      false,
+      `generic/${skill} must exclude agents/`,
+    );
 
     const frontmatterProfile = manual ? 'claude-current' : 'portable-agent-skills';
     const args = [

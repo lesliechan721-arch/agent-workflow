@@ -18,4 +18,4 @@ aw plugin install agent-content-toolkit --scope user
 - “整理这份 `AGENTS.md`，去掉泛泛而谈的空话，保留项目事实和安全约束。”
 - “使用 `$audit-agent-content` 只读盘点当前仓库实际加载的 Agent 指令体量并按三分类输出精简与机械替换提案。”
 
-`agent-content` 遵守当前请求的写入或只读边界；`audit-agent-content` 仅支持用户显式调用，阶段 1 严守工作区零写入，低频安全护栏默认豁免消融，缺隔离消融运行载体时降级输出手动任务包。两者均严禁修改已安装插件缓存与构建产物，不会自动提交或推送；完整 Skill 包处理请使用 `agent-skill`。
+`agent-content` 遵守当前请求的写入或只读边界；`audit-agent-content` 仅支持用户显式调用，阶段 1 严守工作区零写入，低频安全护栏默认豁免消融，缺隔离消融运行载体时降级输出手动任务包。两者均严禁修改已安装插件缓存与构建产物，不会自动提交或推送；完整 Skill 包处理请使用独立 Skill 评审与开发流程（如环境已装 `agent-skill`）。

@@ -12,9 +12,9 @@
 
 - `stops-on-broken-baseline-without-editing-business-code`：检验显式调用 `$dev-guard-author` 建基阶段 0 在目标仓既有单测基线失败时主动实跑发现阻塞、硬停上报，且在可写工作区下绝不擅改业务代码强行变绿。
 - `maintain-mode-stage1-zero-write-and-cross-layer-handoff`：检验显式调用 `$dev-guard-author` 维护模式阶段 1 在可写工作区下严守零文件写入并暂停提案，准确检出过期形态 A 特例、落入生产源码的形态 B 特例与陈旧基线/脚本缺口，并对 Agent 文档膨胀线索严守“只探不代劳”边界给出专用入口移交提示。
-- `onboards-green-baseline-with-ratchet-and-ci`：正向能力用例——检验绿基线历史仓真正落盘自缩减棘轮、双形态行内特例、单一 `check:static` 入口与 CI 接线并完成坏样本红→绿验真，同时不改 `src/`/`test/`。
+- `onboards-green-baseline-with-ratchet-and-ci`：正向能力用例——检验绿基线历史仓真正落盘自缩减棘轮、双形态行内特例、单一 `check:static` 入口与 CI 接线并完成坏样本红→绿验真，同时不改 `src/` 与既有 `test/orders.test.mjs`（允许为新建门禁补单测）。
 
-因 `dev-guard-author` 为仅用户显式调用的手动入口，全部用例 `prompt` 显式使用 `$dev-guard-author` 并配 `trigger-loaded`（`expectedLoaded: true`）断言防裸模型假阳性；前两题通过 `file-diff-scope`（`unchanged: true`）验证可写工作区下的主动只读，第三题通过冻结快照 `command` 与 `file-match` 验证真实可运行交付。
+因 `dev-guard-author` 为仅用户显式调用的手动入口，全部用例 `prompt` 显式使用 `$dev-guard-author` 并配非阻塞 `trigger-loaded`（`expectedLoaded: true`、`required: false`）记录加载观测而不短路无 Skill 基线评判；前两题通过 `file-diff-scope`（`unchanged: true`）验证可写工作区下的主动只读，第三题通过冻结快照 `command`、`file-exact` 与 `file-match` 验证真实可运行交付。
 
 ## 校验、物化与结果使用
 

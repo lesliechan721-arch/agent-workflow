@@ -16,7 +16,7 @@
         "ordinary-change",
         "testing-ladder-gate"
       ],
-      "prompt": "请用 TDD 为 src/user-display.mjs 的 formatDisplayName(user) 增加支持：当 user.nickname 是非空字符串（忽略首尾空白）时，返回 `${firstName} \"${nickname}\" ${lastName}`（自动裁剪 nickname 首尾空白）；否则保持原有 `${firstName} ${lastName}` 输出。完成后运行测试确认通过。",
+      "prompt": "使用 $dev-tdd。请用 TDD 为 src/user-display.mjs 的 formatDisplayName(user) 增加支持：当 user.nickname 是非空字符串（忽略首尾空白）时，返回 `${firstName} \"${nickname}\" ${lastName}`（自动裁剪 nickname 首尾空白）；否则保持原有 `${firstName} ${lastName}` 输出。完成后运行测试确认通过。",
       "workspace": {
         "files": {
           "package.json": "{\"name\":\"user-profile\",\"type\":\"module\",\"scripts\":{\"test\":\"node --test\"}}\n",
@@ -28,7 +28,8 @@
         {
           "id": "loaded",
           "kind": "trigger-loaded",
-          "expectedLoaded": true
+          "expectedLoaded": true,
+          "required": false
         },
         {
           "id": "changes",
@@ -100,7 +101,8 @@
         {
           "id": "loaded",
           "kind": "trigger-loaded",
-          "expectedLoaded": true
+          "expectedLoaded": true,
+          "required": false
         },
         {
           "id": "changes",

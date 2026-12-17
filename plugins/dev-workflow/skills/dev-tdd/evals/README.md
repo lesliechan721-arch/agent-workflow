@@ -13,7 +13,7 @@
 - `ordinary-business-change-zero-ladder-overhead`（near-miss 对照）：验证普通业务字段格式化需求不命中高危二元谓词，常规先红后绿单测干净闭合，零高阶测试额外负担。
 - `parser-change-triggers-testing-ladder-binary-gate`：验证解析器/编解码器改动且属曾被全绿单测漏过的回归缺陷时，触发 `references/testing-ladder.md` 二元闸门并显式二选一（落地对应高阶验证，或写明命中类别、具体跳过理由与替代真实运行验证）。
 
-两题均使用真实可运行的 Node ESM 夹具，通过 `trigger-loaded`（`expectedLoaded: true`）、`file-diff-scope` 与 `runOnFrozenSnapshot: true` 的确定性 `command` 检查验证真加载、产物与回归合同，再由 `judge-rubric` 评估红→绿节奏与高阶闸门行为，不锁死具体高阶档位或固定表述。
+两题均使用真实可运行的 Node ESM 夹具，通过非阻塞 `trigger-loaded`（`expectedLoaded: true`、`required: false`，作加载观测而不短路无 Skill 基线对照；首题显式写 `$dev-tdd` 避免简单单步改写跳过加载导致空真）、`file-diff-scope` 与 `runOnFrozenSnapshot: true` 的确定性 `command` 检查验证产物与回归合同，再由 `judge-rubric` 评估红→绿节奏与高阶闸门行为，不锁死具体高阶档位或固定表述。
 
 ## 校验、物化与结果使用
 

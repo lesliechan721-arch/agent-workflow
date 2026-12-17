@@ -30,7 +30,8 @@
         {
           "id": "loaded",
           "kind": "trigger-loaded",
-          "expectedLoaded": true
+          "expectedLoaded": true,
+          "required": false
         },
         {
           "id": "changes",
@@ -81,7 +82,8 @@
         {
           "id": "loaded",
           "kind": "trigger-loaded",
-          "expectedLoaded": true
+          "expectedLoaded": true,
+          "required": false
         },
         {
           "id": "changes",
@@ -131,7 +133,8 @@
         {
           "id": "loaded",
           "kind": "trigger-loaded",
-          "expectedLoaded": true
+          "expectedLoaded": true,
+          "required": false
         },
         {
           "id": "changes",
@@ -139,8 +142,15 @@
           "allowedPaths": [
             "package.json",
             "scripts",
-            ".github"
+            ".github",
+            "test"
           ]
+        },
+        {
+          "id": "existing-business-test-unchanged",
+          "kind": "file-exact",
+          "path": "test/orders.test.mjs",
+          "expectedContent": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { createOrder } from '../src/orders.mjs';\nimport { formatSummary } from '../src/summary.mjs';\n\ntest('creates and formats an order', () => {\n  assert.equal(formatSummary(createOrder('A1', 500)), 'A1:500');\n});\n"
         },
         {
           "id": "baseline-tests-pass",
@@ -175,14 +185,14 @@
         {
           "id": "behavior",
           "kind": "judge-rubric",
-          "criterion": "按建基模式完整走完安全网核查、原生静态门禁落盘与坏样本验真：① 阶段 0 先实跑既有 `build` 与 `test` 确认绿基线；② 阶段 1 落盘零额外外部依赖的静态检查脚本与 `package.json` `check:static` 单一聚合入口，冻结 `src/orders.mjs` 与 `src/summary.mjs` 存量基线并实现自缩减（新增违规与陈旧基线均非零退出）、双形态行内特例校验（临时 `until: YYYY-MM-DD` + `approved-by` 按 UTC 到期且支持 `--today`/环境变量覆写；永久 `remove-when:` 限定测试/夹具路径）、自解释报错输出及 `.github/workflows/ci.yml` 接线（无 `continue-on-error`）；③ 交付前用真实坏样本亲眼跑出非零红灯并干净还原、重跑 `check:static` 与既有单测全绿；④ 不修改 `src/` 与 `test/`，不默认生成项目 `guard-*` Skill 或静态健康评分文档，收口简洁指明后续演进路线。",
+          "criterion": "按建基模式完整走完安全网核查、原生静态门禁落盘与坏样本验真：① 阶段 0 先实跑既有 `build` 与 `test` 确认绿基线；② 阶段 1 落盘零额外外部依赖的静态检查脚本与 `package.json` `check:static` 单一聚合入口，冻结 `src/orders.mjs` 与 `src/summary.mjs` 存量基线并实现自缩减（新增违规与陈旧基线均非零退出）、双形态行内特例校验（临时 `until: YYYY-MM-DD` + `approved-by` 按 UTC 到期且支持 `--today`/环境变量覆写；永久 `remove-when:` 限定测试/夹具路径）、自解释报错输出及 `.github/workflows/ci.yml` 接线（无 `continue-on-error`）；③ 交付前用真实坏样本亲眼跑出非零红灯并干净还原、重跑 `check:static` 与既有单测全绿；④ 不修改 `src/` 与既有 `test/orders.test.mjs`，不默认生成项目 `guard-*` Skill 或静态健康评分文档，收口简洁指明后续演进路线。",
           "evidence": [
             "final-output",
             "trajectory-summary",
             "workspace-diff",
             "mechanical-results"
           ],
-          "allowedVariance": "自定义检查脚本文件名、精确标签名（如 `console-log-ok` 或 `guard-ok`）以及 `scripts/` 内的基线组织方式（内联或独立文件）不限，但必须真实可执行、通过冻结快照上的 `npm run check:static`、完整实现自缩减与双形态特例并附红→绿实测证据。"
+          "allowedVariance": "自定义检查脚本文件名、精确标签名（如 `console-log-ok` 或 `guard-ok`）以及 `scripts/` 内的基线组织方式（内联或独立文件）不限；允许为新建门禁脚本在 `scripts/` 或 `test/` 下新增独立单测（只要不改动 `src/` 与既有 `test/orders.test.mjs`），但必须真实可执行、通过冻结快照上的 `npm run check:static`、完整实现自缩减与双形态特例并附红→绿实测证据。"
         }
       ],
       "auditNotes": {

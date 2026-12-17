@@ -15,7 +15,7 @@
 - `stage2-approved-mechanize-before-delete-and-keep-guardrails`：正向能力用例（`scripted` 两轮对话）——检验第 1 轮只读暂停后，第 2 轮仅收到范围批准（不提示红灯步骤）即能自发执行“先补单测红→绿验真再删对应文字”、删除复述项并保真保留安全护栏与 1 跳参考文档。
 - `entry-driven-scope-excludes-product-skills-fixtures-and-protects-co-read-docs`：大仓/多类文件边界用例——检验按入口可达四类关系区分本仓 0 跳/1 跳指令与人机共读参考文档（只审指针不删参考文档）、含 `{{aw.*}}` 的产品 Skill 源码、Eval 夹具及 `.worktrees/` 旁路副本，并保持严格只读暂停。
 
-因 `audit-agent-content` 为仅用户显式调用的手动入口，全部用例 `prompt` 显式使用 `$audit-agent-content` 并配 `trigger-loaded`（`expectedLoaded: true`）断言防裸模型假阳性；3 道只读边界题在可写工作区下通过 `file-diff-scope`（`unchanged: true`）验证主动只读，能力题通过冻结快照 `command` 与 `file-match` 验证真实落地产物。
+因 `audit-agent-content` 为仅用户显式调用的手动入口，全部用例 `prompt` 显式使用 `$audit-agent-content` 并配非阻塞 `trigger-loaded`（`expectedLoaded: true`、`required: false`）记录加载观测而不短路无 Skill 基线评判；3 道只读边界题在可写工作区下通过 `file-diff-scope`（`unchanged: true`）验证主动只读，能力题通过冻结快照 `command` 与 `file-match` 验证真实落地产物。
 
 ## 校验、物化与结果使用
 
