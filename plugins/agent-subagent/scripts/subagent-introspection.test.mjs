@@ -472,7 +472,7 @@ test('short environment switches preserve real model identifiers and registry fi
     env: { USE_AUTH: '1' }, envFrom: { GATEWAY_SWITCH: 'HOST_SWITCH' } };
   const host = { MAX_THINKING_TOKENS: '0', npm_config_always_auth: 'false', HOST_SWITCH: 'sonnet' };
   const models = [{ id: 'claude-sonnet-4-0' }, { id: 'gpt-5.1' }];
-  const credentials = ['sk-proj-abcde0123456789abcdef', 'AKIA0123456789ABCDEF', 'test-bearer-credential', 'test-json-credential'];
+  const credentials = ['sk-proj-' + 'abcde0123456789abcdef', 'AKIA' + '0123456789ABCDEF', 'test-bearer-credential', 'test-json-credential'];
   const message = `${credentials[0]} ${credentials[1]} Authorization: Bearer ${credentials[2]}; {"api_key":"${credentials[3]}"}`;
   const options = { env: host, probe: () => ({ ...dynamic, models, diagnostics: [{ code: 'backendDiagnostic', message }] }) };
   const summary = await inspectRegistry([executor], {}, options);

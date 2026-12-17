@@ -45,7 +45,7 @@ const PREFERRED_SUBAGENT_NATIVE_TARGETS = Object.freeze([
 ]);
 const ALLOWED_FORMATS = new Set(['json', 'text']);
 const DELIVERY_GATES = Object.freeze({
-  'static': { cmd: 'pnpm', args: ['run', 'check:static'], description: 'Unified build-free repo static gate (check:plugin-esm + check:plugin-skill-deps + check:cross-os-paths + check:orphan-src + check:repo-skills)' },
+  'static': { cmd: 'pnpm', args: ['run', 'check:static'], description: 'Unified build-free repo static gate (check:plugin-esm + check:plugin-skill-deps + check:cross-os-paths + check:orphan-src + check:repo-skills + check:secret-literals)' },
   'dist': { cmd: 'pnpm', args: ['run', 'test:dist'], description: 'Formal build + Eval/Core/CLI dist contracts, build smoke & browser-use eval contract' },
   'runtime-owner': { cmd: 'pnpm', args: ['run', 'eval:runtime-owner:verify'], description: 'aw-skill-eval-runner Skill closure, minimum agent-skill-eval version & aw/aw-skill-eval public command-surface contract check' },
   'role-boundary': { cmd: 'pnpm', args: ['run', 'eval:role-boundary:verify'], description: 'spawn-subagent role-boundary public contract & closure check' },
@@ -4812,8 +4812,26 @@ async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
     const workflowId = 'staged/dev-workflow';
     const toolkitId = 'staged/agent-skill-toolkit';
     const contentId = 'staged/agent-content-toolkit';
-    const workflowSkills = ['dev-workflow', 'dev-retro', 'dev-review', 'dev-verify-author', 'dev-formal-verify-author', 'dev-guard-author'];
-    const retainedSkills = ['agent-skill', 'reflect-agent-skill', 'agent-content', 'audit-agent-content'];
+    const readOfficialPluginSkills = (pluginName) => {
+      const sourceSkillsDir = path.join(ctx.repoRoot, 'plugins', pluginName, 'skills');
+      const skills = fs.readdirSync(sourceSkillsDir, { withFileTypes: true })
+        .filter((entry) => {
+          if (!entry.isDirectory()) return false;
+          const skillMd = path.join(sourceSkillsDir, entry.name, 'SKILL.md');
+          return fs.lstatSync(skillMd, { throwIfNoEntry: false })?.isFile() ?? false;
+        })
+        .map((entry) => entry.name)
+        .sort();
+      if (skills.length === 0) {
+        throw new AssertionFailure(`Expected non-empty skills for plugin "${pluginName}" at ${sourceSkillsDir}`);
+      }
+      return skills;
+    };
+    const workflowSkills = readOfficialPluginSkills('dev-workflow');
+    const retainedSkills = [
+      ...readOfficialPluginSkills('agent-skill-toolkit'),
+      ...readOfficialPluginSkills('agent-content-toolkit'),
+    ];
     const baselineTree = snapshotSkillTree();
 
     runCli('X04a-source-add', depSandbox, [
@@ -4934,7 +4952,7 @@ async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
       }
     }
     const remainingTopDirs = fs.readdirSync(skillsDir).sort();
-    const expectedRemainingDirs = ['agent-content', 'agent-skill', 'audit-agent-content', 'foreign-keep', 'reflect-agent-skill'];
+    const expectedRemainingDirs = [...retainedSkills, 'foreign-keep'].sort();
     if (JSON.stringify(remainingTopDirs) !== JSON.stringify(expectedRemainingDirs)) {
       throw new AssertionFailure('X04k unexpected skill directories remained after removing dev-workflow with independent toolkit root', {
         expectedRemainingDirs,

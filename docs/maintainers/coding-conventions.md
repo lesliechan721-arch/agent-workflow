@@ -32,3 +32,9 @@
   4. **macOS `/var` 别名**：临时 HOME、目录根与归属比较前先 `realpath`，避免 `/var` 与 `/private/var` 别名错配。
   5. **Git 空设备与换行**：Git for Windows 自行映射 `'/dev/null'`，因此 `GIT_CONFIG_GLOBAL`、`GIT_CONFIG_SYSTEM` 和 `core.hooksPath` 需要空设备时只用 `'/dev/null'`。禁止直接或通过局部变量传入 `os.devNull`、`'NUL'`（不分大小写）或 `\\.\nul` 等设备路径。通过 `GIT_CONFIG_KEY_<n>` 和 `GIT_CONFIG_VALUE_<n>` 设置 `core.hooksPath` 时同样适用。跨平台检出字节依赖 `.gitattributes` 的 LF 约定。
 - **单 OS 开发时的纯路径双平台测试**：纯路径解析/校验 helper 优先支持可选 `pathApi = path` 注入，在单测中同时覆盖 `path.posix` 与 `path.win32` 输入，把路径格式错误留在本地单测阶段拦截。
+
+## File Lock Protocol
+
+- 涉及阻塞等待与自动 stale 回收的跨进程文件锁须遵循 `packages/cli/src/utils/process-lock.ts` 的预建暂存目录原子 `rename` 发布、非目录 `lstat` 预检与按代次 `owner-<token>.json` 精准释放/回收协议，禁止自造 `O_EXCL` 单文件锁或固定名 `.reap` 回收路径（不适用于 `scripts/build/build-cache.mjs` 与 `plugins/agent-subagent/commands/scripts/runtime/store.mjs` 等无自动 stale 回收的简单排他目录锁）。
+- 唯一允许的零依赖独立分发副本为 `plugins/dev-workflow/shared/scripts/backlog.mjs`（因其须随插件单独运行于外部项目而不能运行时导入 CLI 源码；该副本省略了 `processStartIdentity` 进程启动身份校验，依赖 `owner-<uuid>.json` 与超时宽限期保护）。
+- 改动任一侧的锁发布、释放或 stale 回收不变量时，须双向核对另一侧实现；涉及 `process-lock.ts` / `aw-home-mutation-lock.ts`（或影响共享协议不变量）时按 `.agents/skills/verify-formal-process-lock/SKILL.md` 复跑 TLC 形式化检查（涉及模型或 `Sync Commit` 同步维护时提示显式启动 `dev-formal-verify-author`）。
