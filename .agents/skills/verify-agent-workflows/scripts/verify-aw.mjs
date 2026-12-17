@@ -554,22 +554,6 @@ async function runCliLifecycle(ctx) {
     return { res, json };
   };
 
-  const execAdapterV8 = async (id, entry, frame, { cwd = sandbox.project, env = sandbox.env, timeoutMs = 30_000, expectedExit = 0 } = {}) => {
-    const res = await runAdapterV8Session(entry, frame, { cwd, env, timeoutMs });
-    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
-    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
-    const record = { id, args: [], entry, exitCode: res.exitCode, durationMs: res.durationMs, status: null, command: null, diagnosticCodes: [] };
-    steps.push(record);
-    if (expectedExit !== undefined && res.exitCode !== expectedExit) {
-      throw new AssertionFailure(`${id}: expected exit code ${expectedExit}, got ${res.exitCode}`, {
-        record,
-        stderr: res.stderr.slice(0, 600),
-        stdout: res.stdout.slice(0, 600),
-      });
-    }
-    return { res, frames: parseJsonlFrames(id, res.stdout) };
-  };
-
   let cleanupResult = null;
   try {
     // Initialize isolated git project outside checkout
@@ -1347,22 +1331,6 @@ async function runCommandPlugin(ctx) {
       throw new AssertionFailure(`${id}: expected JSON command "${expectedCommand}", got "${json?.command}"`, record);
     }
     return { res, json };
-  };
-
-  const execAdapterV8 = async (id, entry, frame, { cwd = sandbox.project, env = sandbox.env, timeoutMs = 30_000, expectedExit = 0 } = {}) => {
-    const res = await runAdapterV8Session(entry, frame, { cwd, env, timeoutMs });
-    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
-    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
-    const record = { id, args: [], entry, exitCode: res.exitCode, durationMs: res.durationMs, status: null, command: null, diagnosticCodes: [] };
-    steps.push(record);
-    if (expectedExit !== undefined && res.exitCode !== expectedExit) {
-      throw new AssertionFailure(`${id}: expected exit code ${expectedExit}, got ${res.exitCode}`, {
-        record,
-        stderr: res.stderr.slice(0, 600),
-        stdout: res.stdout.slice(0, 600),
-      });
-    }
-    return { res, frames: parseJsonlFrames(id, res.stdout) };
   };
 
   let cleanupResult = null;
@@ -4396,13 +4364,15 @@ async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
   fs.mkdirSync(gateDir, { recursive: true });
   const stagedCatalogSrc = path.join(ctx.repoRoot, 'packages/cli/plugins-dist');
   const providerSourceRel = 'plugins/dev-workflow/shared/references/feedback-backlog.md';
+  const providerBacklogCliRel = 'plugins/dev-workflow/shared/scripts/backlog.mjs';
   const consumerManifestRel = 'plugins/agent-skill-toolkit/.agents-plugin/plugin.json';
   const projectedRel = 'packages/cli/plugins-dist/plugins/agent-skill-toolkit/skills/reflect-agent-skill/references/feedback-backlog.md';
   const providerSourceAbs = path.join(ctx.repoRoot, providerSourceRel);
+  const providerBacklogCliAbs = path.join(ctx.repoRoot, providerBacklogCliRel);
   const stampRel = '.release/cache/build-stamp.json';
   const stampAbs = path.join(ctx.repoRoot, stampRel);
-  if (!fs.existsSync(path.join(stagedCatalogSrc, 'catalog-manifest.json')) || !fs.existsSync(stampAbs) || !fs.existsSync(providerSourceAbs)) {
-    throw new BlockedError('cross-plugin-runtime requires a fresh formal build (plugins-dist, build-stamp.json) and official dev-workflow provider source.');
+  if (!fs.existsSync(path.join(stagedCatalogSrc, 'catalog-manifest.json')) || !fs.existsSync(stampAbs) || !fs.existsSync(providerSourceAbs) || !fs.existsSync(providerBacklogCliAbs)) {
+    throw new BlockedError('cross-plugin-runtime requires a fresh formal build (plugins-dist, build-stamp.json) and official dev-workflow provider sources.');
   }
 
   const steps = [];
@@ -4504,26 +4474,73 @@ async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
         deployedDigest,
       });
     }
+    const deployedBacklogCli = path.join(coldSandbox.project, '.agents/skills/reflect-agent-skill/scripts/backlog.mjs');
+    const deployedBacklogStat = fs.lstatSync(deployedBacklogCli);
+    const expectedBacklogCliDigest = sha256File(providerBacklogCliAbs);
+    const deployedBacklogDigest = sha256File(deployedBacklogCli);
+    if (!deployedBacklogStat.isFile() || deployedBacklogStat.isSymbolicLink() || deployedBacklogDigest !== expectedBacklogCliDigest) {
+      throw new AssertionFailure('X01e deployed cross-plugin imported backlog.mjs must be a regular file matching provider bytes', {
+        isFile: deployedBacklogStat.isFile(),
+        isSymlink: deployedBacklogStat.isSymbolicLink(),
+        expectedBacklogCliDigest,
+        deployedBacklogDigest,
+      });
+    }
+    const coldBacklogFile = path.join(coldSandbox.project, '.dev-workflows', 'backlog.md');
+    const backlogLocate = runCmd(process.execPath, [
+      deployedBacklogCli, 'locate', '--repo', coldSandbox.project, '--json',
+    ], { cwd: coldSandbox.project, env: coldSandbox.env });
+    fs.writeFileSync(path.join(gateDir, 'X01e2-backlog-cli-locate.stdout.log'), backlogLocate.stdout, 'utf8');
+    fs.writeFileSync(path.join(gateDir, 'X01e2-backlog-cli-locate.stderr.log'), backlogLocate.stderr, 'utf8');
+    steps.push({ id: 'X01e2-backlog-cli-locate', args: ['locate', '--repo', coldSandbox.project, '--json'], exitCode: backlogLocate.exitCode, durationMs: backlogLocate.durationMs, status: backlogLocate.exitCode === 0 ? 'success' : 'failed', command: 'backlog.locate' });
+    const backlogLocateJson = backlogLocate.exitCode === 0 ? JSON.parse(backlogLocate.stdout) : null;
+    if (backlogLocate.exitCode !== 0 || backlogLocateJson?.ok !== true || backlogLocateJson?.exists !== false || backlogLocateJson?.isGit !== true || fs.existsSync(coldBacklogFile)) {
+      throw new AssertionFailure('X01e2 deployed backlog.mjs locate failed or unexpectedly created backlog file', {
+        exitCode: backlogLocate.exitCode,
+        stdout: backlogLocate.stdout.slice(0, 600),
+        stderr: backlogLocate.stderr.slice(0, 600),
+        existsOnDisk: fs.existsSync(coldBacklogFile),
+      });
+    }
+    const backlogDryRun = runCmd(process.execPath, [
+      deployedBacklogCli, 'add', '--repo', coldSandbox.project,
+      '--kind', 'verify', '--target', 'verify-probe', '--source', 'verify-aw',
+      '--summary', 'Cross-plugin imported backlog CLI dry-run probe.',
+      '--predicate', 'Verify --dry-run creates no file on disk.',
+      '--dry-run', '--json',
+    ], { cwd: coldSandbox.project, env: coldSandbox.env });
+    fs.writeFileSync(path.join(gateDir, 'X01e3-backlog-cli-add-dry-run.stdout.log'), backlogDryRun.stdout, 'utf8');
+    fs.writeFileSync(path.join(gateDir, 'X01e3-backlog-cli-add-dry-run.stderr.log'), backlogDryRun.stderr, 'utf8');
+    steps.push({ id: 'X01e3-backlog-cli-add-dry-run', args: ['add', '--dry-run', '--json'], exitCode: backlogDryRun.exitCode, durationMs: backlogDryRun.durationMs, status: backlogDryRun.exitCode === 0 ? 'success' : 'failed', command: 'backlog.add' });
+    const backlogDryRunJson = backlogDryRun.exitCode === 0 ? JSON.parse(backlogDryRun.stdout) : null;
+    if (backlogDryRun.exitCode !== 0 || backlogDryRunJson?.ok !== true || backlogDryRunJson?.dryRun !== true || backlogDryRunJson?.counts?.open !== 1 || fs.existsSync(coldBacklogFile)) {
+      throw new AssertionFailure('X01e3 deployed backlog.mjs add --dry-run failed or wrote file to disk', {
+        exitCode: backlogDryRun.exitCode,
+        stdout: backlogDryRun.stdout.slice(0, 600),
+        stderr: backlogDryRun.stderr.slice(0, 600),
+        existsOnDisk: fs.existsSync(coldBacklogFile),
+      });
+    }
 
     runCli('X01f-remove-no-yes-blocked', coldSandbox, [
       'plugin', 'remove', 'staged/agent-skill-toolkit', '--scope', 'project', '--only', 'outputs', '--target', 'generic', '--json',
     ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'plugin.remove' });
-    if (!fs.existsSync(deployedProtocol)) {
+    if (!fs.existsSync(deployedProtocol) || !fs.existsSync(deployedBacklogCli)) {
       throw new AssertionFailure('X01f unconfirmed remove deleted imported runtime file');
     }
     runCli('X01g-remove-confirmed', coldSandbox, [
       'plugin', 'remove', 'staged/agent-skill-toolkit', '--scope', 'project', '--only', 'outputs', '--target', 'generic', '--yes', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.remove' });
-    if (fs.existsSync(deployedProtocol)) {
+    if (fs.existsSync(deployedProtocol) || fs.existsSync(deployedBacklogCli)) {
       throw new AssertionFailure('X01g confirmed remove left imported runtime file behind');
     }
     runCli('X01h-reinstall-restores', coldSandbox, [
       'plugin', 'install', 'staged/agent-skill-toolkit', '--scope', 'project', '--target', 'generic', '--yes', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
-    if (sha256File(deployedProtocol) !== expectedProviderDigest) {
-      throw new AssertionFailure('X01h reinstall did not restore exact provider protocol bytes');
+    if (sha256File(deployedProtocol) !== expectedProviderDigest || sha256File(deployedBacklogCli) !== expectedBacklogCliDigest) {
+      throw new AssertionFailure('X01h reinstall did not restore exact provider protocol/backlog CLI bytes');
     }
-    log(`X01 detached consumer cold install/remove/reinstall PASS (${expectedProviderDigest})`);
+    log(`X01 detached consumer cold install/remove/reinstall + backlog.mjs locate/dry-run PASS (${expectedProviderDigest}, ${expectedBacklogCliDigest})`);
 
     // -------------------------------------------------------------------------
     // X02: Provider source byte change invalidates build cache (cacheable: true consumer untouched)
@@ -4890,6 +4907,10 @@ async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
     if (!fs.existsSync(depProtocol) || fs.lstatSync(depProtocol).isSymbolicLink() || sha256File(depProtocol) !== expectedProviderDigest) {
       throw new AssertionFailure('X04e imported feedback-backlog.md via dev-workflow closure must be regular file matching provider bytes');
     }
+    const depBacklogCli = path.join(skillsDir, 'reflect-agent-skill/scripts/backlog.mjs');
+    if (!fs.existsSync(depBacklogCli) || fs.lstatSync(depBacklogCli).isSymbolicLink() || sha256File(depBacklogCli) !== expectedBacklogCliDigest) {
+      throw new AssertionFailure('X04e imported backlog.mjs via dev-workflow closure must be regular file matching provider bytes');
+    }
 
     const wfStatus = runCli('X04f-status-dev-workflow-closure', depSandbox, [
       'plugin', 'status', '--context', 'project', '--json',
@@ -4968,8 +4989,8 @@ async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
         });
       }
     }
-    if (sha256File(depProtocol) !== expectedProviderDigest) {
-      throw new AssertionFailure('X04k reflect-agent-skill imported protocol drifted after removing dev-workflow');
+    if (sha256File(depProtocol) !== expectedProviderDigest || sha256File(depBacklogCli) !== expectedBacklogCliDigest) {
+      throw new AssertionFailure('X04k reflect-agent-skill imported protocol or backlog CLI drifted after removing dev-workflow');
     }
 
     const retainedStatus = runCli('X04l-status-toolkit-root-alone', depSandbox, [
@@ -4997,7 +5018,12 @@ async function runCrossPluginRuntimeGate(ctx, evidenceSubdir) {
     const report = {
       status: 'pass',
       stepCount: steps.length,
-      detachedInstall: { expectedProviderDigest, consumerInstalledWithoutProvider: true },
+      detachedInstall: {
+        expectedProviderDigest,
+        expectedBacklogCliDigest,
+        backlogCliDryRunVerified: true,
+        consumerInstalledWithoutProvider: true,
+      },
       cacheInvalidation: cacheChecks,
       missingExportAndRecovery: { zeroOutputOnMissingExport: true, repairedV1Matched: true, updatedV2Matched: true },
       dependencyClosureLifecycle: {
@@ -5068,22 +5094,6 @@ async function runWebFeedback(ctx) {
       throw new AssertionFailure(`${id}: expected JSON command "${expectedCommand}", got "${json?.command}"`, record);
     }
     return { res, json };
-  };
-
-  const execAdapterV8 = async (id, entry, frame, { cwd = sandbox.project, env = sandbox.env, timeoutMs = 30_000, expectedExit = 0 } = {}) => {
-    const res = await runAdapterV8Session(entry, frame, { cwd, env, timeoutMs });
-    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
-    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
-    const record = { id, args: [], entry, exitCode: res.exitCode, durationMs: res.durationMs, status: null, command: null, diagnosticCodes: [] };
-    steps.push(record);
-    if (expectedExit !== undefined && res.exitCode !== expectedExit) {
-      throw new AssertionFailure(`${id}: expected exit code ${expectedExit}, got ${res.exitCode}`, {
-        record,
-        stderr: res.stderr.slice(0, 600),
-        stdout: res.stdout.slice(0, 600),
-      });
-    }
-    return { res, frames: parseJsonlFrames(id, res.stdout) };
   };
 
   let cleanupResult = null;
@@ -5794,22 +5804,6 @@ async function runEvalSurface(ctx) {
       throw new AssertionFailure(`${id}: expected JSON command "${expectedCommand}", got "${json?.command}"`, record);
     }
     return { res, json };
-  };
-
-  const execAdapterV8 = async (id, entry, frame, { cwd = sandbox.project, env = sandbox.env, timeoutMs = 30_000, expectedExit = 0 } = {}) => {
-    const res = await runAdapterV8Session(entry, frame, { cwd, env, timeoutMs });
-    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
-    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
-    const record = { id, args: [], entry, exitCode: res.exitCode, durationMs: res.durationMs, status: null, command: null, diagnosticCodes: [] };
-    steps.push(record);
-    if (expectedExit !== undefined && res.exitCode !== expectedExit) {
-      throw new AssertionFailure(`${id}: expected exit code ${expectedExit}, got ${res.exitCode}`, {
-        record,
-        stderr: res.stderr.slice(0, 600),
-        stdout: res.stdout.slice(0, 600),
-      });
-    }
-    return { res, frames: parseJsonlFrames(id, res.stdout) };
   };
 
   let cleanupResult = null;
