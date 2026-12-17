@@ -46,6 +46,7 @@ async function createRepo(): Promise<string> {
     'packages/cli/src/index.ts': 'export const cliValue = 1\n',
     'packages/cli/scripts/bundle-plugins.ts': 'export {}\n',
     'packages/cli/authoring/assets/aw-config.mjs': 'export {}\n',
+    'packages/cli/src/ui/ui-contract.ts': 'export type Locale = "en"\n',
     'packages/web-ui/package.json': '{}\n',
     'packages/web-ui/tsconfig.json': '{}\n',
     'packages/web-ui/vite.config.ts': 'export default {}\n',
@@ -238,6 +239,21 @@ describe('development build cache', () => {
       'agent-skill-eval:incremental',
       'plugin-bundle:incremental',
     ]);
+  });
+
+  it('rechecks web-ui when only the shared CLI contract changes', async () => {
+    const repoRoot = await createRepo();
+    const builds: string[] = [];
+    const builders = createBuilders(repoRoot, builds, new Map());
+    await buildDevWithCache(repoRoot, { builders });
+    builds.length = 0;
+
+    await fs.writeFile(
+      path.join(repoRoot, 'packages', 'cli', 'src', 'ui', 'ui-contract.ts'),
+      'export type Locale = "en" | "zh-CN"\n',
+    );
+    await buildDevWithCache(repoRoot, { builders });
+    expect(builds).toContain('web-ui:incremental');
   });
 
   it('rebuilds only web-ui when web-ui inputs change and restores cli dist/web after a clean cli-typescript rebuild', async () => {

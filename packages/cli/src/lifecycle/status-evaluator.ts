@@ -1,3 +1,4 @@
+import type { RootSatisfactionState, RootSummaryState, RootTargetStatus as WireRootTargetStatus } from '../ui/ui-contract.js';
 import type { CommandPluginObservation } from './command-plugins.js';
 import type { AgentId } from '../intent/deployment-preferences.js';
 import { projectComponentDelivery, isDeliveryNoticeCode } from '../output/component-delivery.js';
@@ -62,8 +63,7 @@ export interface ProviderAssessment {
   readonly alignment: TargetAlignment;
 }
 
-export type RootSummaryState = 'ready' | 'update-available' | 'dependency-update-needed'
-  | 'not-installed' | 'action-required' | 'damaged' | 'blocked' | 'unconfirmed' | 'excluded' | 'unsupported';
+export type { RootSummaryState } from '../ui/ui-contract.js';
 
 export type DependencyStatusEntry =
   | { readonly kind: 'bound'; readonly pluginId: string; readonly providerScope: Scope; readonly viaPath: readonly string[];
@@ -71,17 +71,12 @@ export type DependencyStatusEntry =
   | { readonly kind: 'unbound'; readonly pluginId: string; readonly viaPath: readonly string[];
     readonly reasonCode: Extract<EdgeBinding, { kind: 'unbound' }>['reasonCode']; readonly diagnostic: Diagnostic };
 
-export interface RootTargetStatus {
-  readonly pluginId: string;
-  readonly requirementScope: Scope;
-  readonly target: AgentId | null;
+export interface RootTargetStatus extends WireRootTargetStatus {
   readonly requirementState: BoundRootBinding['state'];
   readonly own: ProviderAssessment | null;
   readonly dependencies: readonly DependencyStatusEntry[];
   readonly surplusCopies?: readonly ProviderAssessment[];
-  readonly summary: RootSummaryState;
-  readonly satisfaction: 'satisfied' | 'pending' | 'not-applicable' | 'unknown';
-  readonly blockerCodes: readonly string[];
+  readonly satisfaction: RootSatisfactionState;
   readonly contributions?: Readonly<NonNullable<RecoveryTarget['contributions']>>;
 }
 

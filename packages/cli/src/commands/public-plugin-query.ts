@@ -1,3 +1,6 @@
+import type {
+  CommandPluginStatusEntry, PluginCatalogItem, PluginListData, PluginShowData, PluginStatusData, StatusInventoryEntry,
+} from '../ui/ui-contract.js';
 import path from 'node:path';
 import type { Scope, CatalogManifestV7Entry } from '../types.js';
 import { withCliPhase } from '../output/model.js';
@@ -15,7 +18,7 @@ import { readPluginLocale } from '../utils/plugin-locale.js';
 import { readPluginManifest } from '../utils/manifest.js';
 import { resolveSupportedPlatforms } from '../utils/platform-support.js';
 import { readRecoveryStatus, type RecoveryStatus } from '../lifecycle/world-observer.js';
-import { countStatusRoots, countStatusTargets, evaluateObservedStatus, matchesStatusPlugin, projectProviderAssessment, type RootTargetStatus } from '../lifecycle/status-evaluator.js';
+import { countStatusRoots, countStatusTargets, evaluateObservedStatus, matchesStatusPlugin, projectProviderAssessment } from '../lifecycle/status-evaluator.js';
 import { deriveStatusRecoveryFrontier, projectPublicNextAction } from '../lifecycle/recovery-advisor.js';
 import { isConfigDiagnostic } from '../utils/plugin-config-diagnostics.js';
 
@@ -37,7 +40,7 @@ function failureCode(error: unknown, fallback: string): string {
   const prefix = error instanceof Error ? error.message.split(':')[0] : '';
   return prefix && /^[A-Za-z][A-Za-z0-9-]*$/u.test(prefix) ? prefix : fallback;
 }
-function item(sourceId: string, entry: CatalogManifestV7Entry) {
+function item(sourceId: string, entry: CatalogManifestV7Entry): PluginCatalogItem {
   return { pluginId: `${sourceId}/${entry.name}`, sourceId, name: entry.name, kind: entry.kind, version: entry.version,
     description: entry.description, category: entry.category, ...(entry.interface ? { interface: entry.interface } : {}),
     tags: entry.tags ?? [], dependencies: entry.dependencies.map((name) => `${sourceId}/${name}`), requires: entry.requires };
@@ -65,7 +68,7 @@ export async function runPublicPluginList(options: PublicPluginQueryOptions, inp
     const sources: string[] = [];
     const diagnostics = [];
     const warnings = [];
-    const items = [];
+    const items: PluginCatalogItem[] = [];
     for (const { sourceId, resolution } of catalog.sources) {
       if (!resolution) {
         diagnostics.push(publicDiagnostic('sourceActiveUnavailable', { sourceId }));
@@ -91,7 +94,7 @@ export async function runPublicPluginList(options: PublicPluginQueryOptions, inp
       items.push(...sourceItems);
       warnings.push(...sourceWarnings);
     }
-    return commandResult(command, { requested: false, items, coverage: { sources, complete: diagnostics.length === 0 } },
+    return commandResult(command, { requested: false, items, coverage: { sources, complete: diagnostics.length === 0 } } satisfies PluginListData,
       { status: diagnostics.length ? sources.length ? 'partial' : 'blocked' : 'success', diagnostics: [...diagnostics, ...warnings] });
   } catch { return queryFailure(command, options.requested ? 'projectRootUnavailable' : 'catalogReadFailed'); }
 }
@@ -133,17 +136,9 @@ export async function runPublicPluginShow(pluginId: string, options: PublicPlugi
       invocationPolicy: { declarations: manifest.extensions?.permissions?.length ?? 0 },
       ...(manifest.command ? { command: { mode: manifest.command.mode, runtimeConfigScope: manifest.command.runtimeConfig?.scope ?? null,
         ...(manifest.command.mode === 'static' ? { routes: manifest.command.routes } : { refreshKeys: manifest.command.refreshKeys }) } } : {}),
-      config: { available: Boolean(manifest.config), schemaCommand: ['aw', 'plugin', 'config', 'schema', pluginId] } },
+      config: { available: Boolean(manifest.config), schemaCommand: ['aw', 'plugin', 'config', 'schema', pluginId] } } satisfies PluginShowData & Record<string, unknown>,
     { diagnostics: localized?.warnings });
   } catch { return queryFailure(command, 'pluginManifestUnavailable'); }
-}
-
-interface StatusInventoryEntry {
-  pluginId: string;
-  sourceId: string;
-  sourceState: string;
-  blockerCodes: string[];
-  targetResults: RootTargetStatus[];
 }
 
 function statusInventory(status: RecoveryStatus, report: ReturnType<typeof evaluateObservedStatus>): StatusInventoryEntry[] {
@@ -221,7 +216,7 @@ export async function runPublicPluginStatus(plugins: string[], options: PublicPl
       const diagnostics = [publicDiagnostic(failureCode(error, 'statusUnavailable'))];
       return commandResult(command, { schemaVersion: 3, context: work.context, requirements: { state, declarations }, targetPolicy, selection,
         inventory: null, extraObserved: [], coverage: { ...scopeCoverage, native: false, portable: false, requestComplete: false },
-        targetCounts: countStatusTargets([]), rootCounts: countStatusRoots([]), allSatisfied: null, inSync: null },
+        targetCounts: countStatusTargets([]), rootCounts: countStatusRoots([]), allSatisfied: null, inSync: null } satisfies PluginStatusData & Record<string, unknown>,
       { status: 'blocked', diagnostics, nextActions: projectPublicNextAction(deriveStatusRecoveryFrontier({ rootResults: [], diagnostics })) });
     }
 
@@ -231,7 +226,7 @@ export async function runPublicPluginStatus(plugins: string[], options: PublicPl
     const report = evaluateObservedStatus(status, { plugins, targets: filters });
     const inventory = declarations.some(({ roots }) => roots === null) || status.inventory === null || !status.boundGraph
       ? null : statusInventory(status, report);
-    const commandPlugins = (status.commandPlugins ?? []).filter(({ pluginId }) => matchesStatusPlugin(pluginId, plugins))
+    const commandPlugins: CommandPluginStatusEntry[] = (status.commandPlugins ?? []).filter(({ pluginId }) => matchesStatusPlugin(pluginId, plugins))
       .map(({ pluginId, state, required, package: view, expectedVersion }) => ({
         pluginId, kind: 'command' as const, state, scope: 'user' as const, required, expectedVersion,
         ...(view ? { packageId: view.packageId, revision: view.revision, installedVersion: view.pluginVersion,
@@ -280,7 +275,7 @@ export async function runPublicPluginStatus(plugins: string[], options: PublicPl
       coverage: { ...scopeCoverage, native: status.coverage.native, portable: status.coverage.portable, requestComplete },
       targetCounts: inventory === null ? countStatusTargets([]) : report.targetCounts,
       rootCounts: inventory === null ? countStatusRoots([]) : report.rootCounts,
-      allSatisfied: inventory === null ? null : report.allSatisfied, inSync: inventory === null ? null : report.inSync }, {
+      allSatisfied: inventory === null ? null : report.allSatisfied, inSync: inventory === null ? null : report.inSync } satisfies PluginStatusData & Record<string, unknown>, {
       status: configurationBlocked ? 'blocked' : incomplete || blocked ? usable ? 'partial' : 'blocked' : 'success',
       diagnostics: [...new Map(diagnostics.map((entry) => [JSON.stringify(entry), entry])).values()],
       nextActions: projectPublicNextAction(deriveStatusRecoveryFrontier({ rootResults: report.rootResults, selectedTargets: report.selectedTargets, graph: status.boundGraph,

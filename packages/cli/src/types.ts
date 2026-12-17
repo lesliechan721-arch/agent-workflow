@@ -1,3 +1,4 @@
+import type { CatalogSourceRefPolicy } from './ui/ui-contract.js';
 export type * from '@lesliechan721/aw-plugin-core/manifest';
 import type {
   ArtifactState,
@@ -95,9 +96,7 @@ export type ConfigApplyTargetState = TargetWriteState | 'skipped';
 export type ReceiptOverallState = 'succeeded' | 'failed';
 export type RebuildReceiptOverallState = ReceiptOverallState | 'partial';
 
-export type CatalogGitRefPolicy =
-  | { type: 'explicit'; ref: string }
-  | { type: 'cliChannel' };
+export type CatalogGitRefPolicy = CatalogSourceRefPolicy;
 
 interface CatalogSourceBase {
   id: CatalogSourceId;

@@ -107,8 +107,6 @@ function executionLabel(
       return m.statePartial;
     case 'failed':
       return m.outcomeFailed;
-    case 'skipped':
-      return m.stateExcluded;
     default:
       return m.stateUnconfirmed;
   }

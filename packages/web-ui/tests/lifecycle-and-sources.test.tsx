@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from './test-utils.tsx';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ApiClient } from '../src/api/apiClient.ts';
@@ -48,6 +48,7 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
     }));
 
     const apiClient = { previewLifecycle, executeLifecycle } as unknown as ApiClient;
+    const onClose = vi.fn();
     const onRetryTargets = vi.fn();
     const onCompleted = vi.fn(async () => {});
 
@@ -63,13 +64,14 @@ describe('preview-confirm-execute 4-state outcomes and source check concurrency'
         operation={op}
         locale="en"
         apiClient={apiClient}
-        onClose={() => {}}
+        onClose={onClose}
         onCompleted={onCompleted}
         onRetryTargets={onRetryTargets}
       />,
     );
 
     expect(await screen.findByText('Updates shared output.')).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & run' }));
 
     await waitFor(() => {

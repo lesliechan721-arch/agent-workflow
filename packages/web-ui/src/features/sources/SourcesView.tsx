@@ -6,12 +6,14 @@ import { ModalDialog } from '../../components/ModalDialog.tsx';
 import { getMessages } from '../../i18n/messages.ts';
 import type {
   ActiveWorkContextRef,
+  CatalogSourceType,
   SourceMutationRequest,
   SourceRemoteEntry,
   SourceStatusEntry,
   UiLocale,
 } from '../../types.ts';
 import { createConcurrencyPool, type ConcurrencyPool } from '../../utils/concurrency.ts';
+import { sourceEditPolicy, sourceRefPatch } from '../../utils/sourcePolicy.ts';
 import styles from './SourcesView.module.css';
 
 interface SourcesViewProps {
@@ -111,7 +113,7 @@ export function SourcesView({
 
   // Add / Edit source form state
   const [sourceId, setSourceId] = useState('');
-  const [sourceType, setSourceType] = useState<'git' | 'path'>('git');
+  const [sourceType, setSourceType] = useState<CatalogSourceType>('git');
   const [gitUrl, setGitUrl] = useState('');
   const [gitRef, setGitRef] = useState('');
   const [localPath, setLocalPath] = useState('');
@@ -251,23 +253,15 @@ export function SourcesView({
   }
 
   function openEditModal(src: SourceStatusEntry): void {
-    const isPath =
-      src.configuration?.type === 'path'
-      || src.configuration?.type === 'local'
-      || Boolean(src.configuration?.path && !src.configuration?.url);
-    const refPolicy = src.configuration?.refPolicy;
-    const initialRef =
-      refPolicy?.type === 'explicit'
-        ? (refPolicy.ref ?? '')
-        : '';
+    const policy = sourceEditPolicy(src);
     const isPrimary = src.sourceId === primarySourceId || Boolean(src.configuration?.primary);
 
     setFormMode('edit');
     setEditingSource(src);
     setSourceId(src.sourceId);
-    setSourceType(isPath ? 'path' : 'git');
+    setSourceType(policy.type);
     setGitUrl(src.configuration?.url ?? '');
-    setGitRef(initialRef);
+    setGitRef(policy.ref);
     setLocalPath(src.configuration?.path ?? '');
     setSubdir(src.configuration?.subdir ?? '');
     setAutoCheck(src.configuration?.autoCheck ?? true);
@@ -282,29 +276,19 @@ export function SourcesView({
 
     let req: SourceMutationRequest;
     if (formMode === 'edit' && editingSource) {
-      const isEditingPath =
-        editingSource.configuration?.type === 'path'
-        || editingSource.configuration?.type === 'local'
-        || Boolean(editingSource.configuration?.path && !editingSource.configuration?.url);
+      const policy = sourceEditPolicy(editingSource);
       const prevSubdir = editingSource.configuration?.subdir;
       const cleanSubdir = subdir.trim();
-      const prevRefPolicy = editingSource.configuration?.refPolicy;
-      const prevExplicitRef = prevRefPolicy?.type === 'explicit' ? (prevRefPolicy.ref ?? '') : '';
-      const nextRef = gitRef.trim();
-      const refPatch: { ref?: string; defaultRef?: boolean } =
-        nextRef !== prevExplicitRef
-          ? (nextRef ? { ref: nextRef } : { defaultRef: true })
-          : {};
       const wasPrimary =
         editingSource.sourceId === primarySourceId || Boolean(editingSource.configuration?.primary);
 
       req = {
         action: 'update',
         id: cleanId,
-        ...(!isEditingPath
+        ...(policy.type === 'git'
           ? {
               git: gitUrl.trim(),
-              ...refPatch,
+              ...sourceRefPatch(policy.ref, gitRef),
               ...(cleanSubdir
                 ? { subdir: cleanSubdir }
                 : prevSubdir

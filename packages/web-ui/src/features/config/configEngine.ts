@@ -1088,8 +1088,6 @@ export function buildReceiptBanner(
     } else if (node.execution === 'not-run') {
       status = 'unconfirmed';
       retryable = true;
-    } else if (node.execution === 'skipped') {
-      status = 'skipped';
     }
     agentMap.set(node.target, {
       target: node.target,

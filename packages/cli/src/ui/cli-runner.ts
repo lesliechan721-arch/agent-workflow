@@ -1,3 +1,4 @@
+import type { CliReceipt } from './ui-contract.js';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 
@@ -16,7 +17,7 @@ interface CliInput {
 
 export interface AwCliRunner {
   runJson<TData extends object = Record<string, unknown>>(input: CliInput):
-    Promise<{ exitCode: number; result: CommandResult<TData> }>;
+    Promise<CliReceipt<TData>>;
 }
 
 const outputLimit = 32 * 1024 * 1024;

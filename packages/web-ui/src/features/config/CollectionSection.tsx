@@ -1,4 +1,4 @@
-import { useContext, useState, type ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 
 import { Icon } from '../../components/Icons.tsx';
 import { TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
@@ -22,11 +22,11 @@ import type {
   SuggestionsModalTarget,
 } from './configTypes.ts';
 import {
-  KvDraftContext,
   ObjectPropertiesEditor,
   ProvenanceInline,
+  useKvDraftStore,
 } from './FieldRenderers.tsx';
-import { NestedArrayDialog } from './NestedArrayDialog.tsx';
+import { kvRoot, kvRow } from './rowIdentity.ts';
 import styles from './ConfigWorkspace.module.css';
 
 interface CollectionSectionProps {
@@ -49,12 +49,6 @@ interface CollectionSectionProps {
   onOpenSuggestions: (spec: SuggestionsModalTarget) => void;
 }
 
-interface NestedDialogState {
-  itemIndex: number;
-  propKey: string;
-  propSchema: ConfigSchemaField;
-}
-
 export function CollectionSection({
   fieldKey,
   field,
@@ -75,10 +69,10 @@ export function CollectionSection({
   onOpenSuggestions,
 }: CollectionSectionProps): ReactElement {
   const m = getConfigMessages(locale);
-  const kvDraftStore = useContext(KvDraftContext);
+  const kvDraftStore = useKvDraftStore();
   // Strict single-item expand discipline: at most 1 expanded item at a time.
-  const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
-  const [nestedDialog, setNestedDialog] = useState<NestedDialogState | null>(null);
+  const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
+  const { getRowId, preserveRowId } = kvDraftStore.rowIdentity;
 
   const fieldTitle = field.title ?? fieldKey;
 
@@ -124,37 +118,19 @@ export function CollectionSection({
     const fieldErr = validationErrors[fieldKey];
 
     const handleAdd = () => {
-      const next = [...items, createEmptyObjectFromSchema(itemSchema)];
-      onChange(next);
-      setExpandedIndex(next.length - 1);
+      const item = createEmptyObjectFromSchema(itemSchema);
+      onChange([...items, item]);
+      setExpandedRowId(getRowId(item));
     };
 
     const handleMove = (index: number, delta: -1 | 1) => {
-      const targetIndex = index + delta;
-      if (targetIndex < 0 || targetIndex >= items.length) return;
-      kvDraftStore?.swapArrayPaths(fieldKey, index, targetIndex);
-      const next = reorderList(items, index, delta);
-      onChange(next);
-      if (expandedIndex === index) setExpandedIndex(targetIndex);
-      else if (expandedIndex === targetIndex) setExpandedIndex(index);
+      onChange(reorderList(items, index, delta));
     };
 
     const handleDelete = (index: number) => {
-      kvDraftStore?.removeArrayIndex(fieldKey, index);
-      const next = items.filter((_, i) => i !== index);
-      onChange(next);
-      if (expandedIndex === index) setExpandedIndex(null);
-      else if (expandedIndex !== null && expandedIndex > index) setExpandedIndex(expandedIndex - 1);
+      onChange(items.filter((_, i) => i !== index));
+      setExpandedRowId(null);
     };
-
-    const activeNestedItem =
-      nestedDialog && items[nestedDialog.itemIndex]
-        ? items[nestedDialog.itemIndex]!
-        : null;
-    const activeNestedArray =
-      nestedDialog && activeNestedItem && Array.isArray(activeNestedItem[nestedDialog.propKey])
-        ? (activeNestedItem[nestedDialog.propKey] as ConfigObject[])
-        : [];
 
     return (
       <section aria-label={fieldTitle} className={styles.sectionBlock}>
@@ -187,7 +163,8 @@ export function CollectionSection({
         ) : (
           <div className={styles.itemList}>
             {items.map((item, idx) => {
-              const isExpanded = expandedIndex === idx;
+              const rowId = getRowId(item);
+              const isExpanded = expandedRowId === rowId;
               const itemPath = `${fieldKey}.${idx}`;
               const { primary, secondary } = formatObjectSummary(
                 item,
@@ -202,7 +179,7 @@ export function CollectionSection({
 
               return (
                 <div
-                  key={idx}
+                  key={rowId}
                   className={isExpanded ? `${styles.itemRow} ${styles.itemRowExpanded}` : styles.itemRow}
                 >
                   <div className={styles.itemHead}>
@@ -210,7 +187,7 @@ export function CollectionSection({
                       type="button"
                       className={styles.itemSummaryBtn}
                       aria-expanded={isExpanded}
-                      onClick={() => setExpandedIndex(isExpanded ? null : idx)}
+                      onClick={() => setExpandedRowId(isExpanded ? null : rowId)}
                     >
                       <span className={styles.itemSummaryMain}>
                         <span className={styles.itemPrimary}>{primary}</span>
@@ -259,6 +236,7 @@ export function CollectionSection({
                     <div className={styles.itemEditor}>
                       <ObjectPropertiesEditor
                         objectPath={itemPath}
+                        kvScopePath={kvRow(kvRoot(fieldKey), rowId)}
                         objectSchema={itemSchema}
                         value={item}
                         isCommonLayer={isCommonLayer}
@@ -269,12 +247,10 @@ export function CollectionSection({
                         availablePlatforms={availablePlatforms}
                         onSwitchPlatform={onSwitchPlatform}
                         onChange={(nextObj) => {
-                          onChange(items.map((entryItem, i) => (i === idx ? nextObj : entryItem)));
+                          const next = preserveRowId(item, nextObj);
+                          onChange(items.map((entryItem, i) => (i === idx ? next : entryItem)));
                         }}
                         onOpenSuggestions={onOpenSuggestions}
-                        onOpenNestedArray={(propKey, propSchema) =>
-                          setNestedDialog({ itemIndex: idx, propKey, propSchema })
-                        }
                       />
                       <div className={styles.editorFoot}>
                         <button
@@ -288,7 +264,7 @@ export function CollectionSection({
                         <button
                           type="button"
                           className="btn btn-quiet"
-                          onClick={() => setExpandedIndex(null)}
+                          onClick={() => setExpandedRowId(null)}
                         >
                           {m.collapseItem}
                         </button>
@@ -300,39 +276,6 @@ export function CollectionSection({
             })}
           </div>
         )}
-
-        {nestedDialog && activeNestedItem ? (
-          <NestedArrayDialog
-            open
-            title={nestedDialog.propSchema.title ?? nestedDialog.propKey}
-            subtitle={
-              typeof activeNestedItem.key === 'string' && activeNestedItem.key
-                ? activeNestedItem.key
-                : undefined
-            }
-            arrayPath={`${fieldKey}.${nestedDialog.itemIndex}.${nestedDialog.propKey}`}
-            arraySchema={nestedDialog.propSchema}
-            items={activeNestedArray}
-            isCommonLayer={isCommonLayer}
-            locale={locale}
-            validationErrors={validationErrors}
-            localValues={localValues}
-            externalPluginValues={externalPluginValues}
-            availablePlatforms={availablePlatforms}
-            onSwitchPlatform={onSwitchPlatform}
-            onChange={(nextNested) => {
-              onChange(
-                items.map((entryItem, i) =>
-                  i === nestedDialog.itemIndex
-                    ? { ...entryItem, [nestedDialog.propKey]: nextNested }
-                    : entryItem,
-                ),
-              );
-            }}
-            onOpenSuggestions={onOpenSuggestions}
-            onClose={() => setNestedDialog(null)}
-          />
-        ) : null}
       </section>
     );
   }
@@ -370,8 +313,9 @@ export function CollectionSection({
                 if (primaryArrayProp) {
                   const arrSchema = field.properties?.[primaryArrayProp];
                   if (arrSchema?.items?.type === 'object' && (arrSchema.validation?.minItems ?? 0) >= 1) {
-                    created[primaryArrayProp] = [createEmptyObjectFromSchema(arrSchema.items)];
-                    setExpandedIndex(0);
+                    const item = createEmptyObjectFromSchema(arrSchema.items);
+                    created[primaryArrayProp] = [item];
+                    setExpandedRowId(getRowId(item));
                   } else if (!Array.isArray(created[primaryArrayProp])) {
                     created[primaryArrayProp] = [];
                   }
@@ -409,23 +353,12 @@ export function CollectionSection({
   };
 
   const handleMovePrimary = (index: number, delta: -1 | 1) => {
-    const targetIndex = index + delta;
-    if (!primaryArrayPath || targetIndex < 0 || targetIndex >= primaryItems.length) return;
-    kvDraftStore?.swapArrayPaths(primaryArrayPath, index, targetIndex);
     updatePrimaryItems(reorderList(primaryItems, index, delta));
-    if (expandedIndex === index) setExpandedIndex(targetIndex);
-    else if (expandedIndex === targetIndex) setExpandedIndex(index);
   };
 
   const handleDeletePrimary = (index: number) => {
-    if (primaryArrayPath) {
-      kvDraftStore?.removeArrayIndex(primaryArrayPath, index);
-    }
     updatePrimaryItems(primaryItems.filter((_, i) => i !== index));
-    if (expandedIndex === index) setExpandedIndex(null);
-    else if (expandedIndex !== null && expandedIndex > index) {
-      setExpandedIndex(expandedIndex - 1);
-    }
+    setExpandedRowId(null);
   };
 
   return (
@@ -447,8 +380,8 @@ export function CollectionSection({
             type="button"
             className={styles.textActionMuted}
             onClick={() => {
-              kvDraftStore?.clearPrefix(fieldKey);
-              setExpandedIndex(null);
+              kvDraftStore.clearPrefix(kvRoot(fieldKey));
+              setExpandedRowId(null);
               onChange(undefined);
             }}
           >
@@ -463,6 +396,7 @@ export function CollectionSection({
         <div className={styles.itemEditor}>
           <ObjectPropertiesEditor
             objectPath={fieldKey}
+            kvScopePath={kvRoot(fieldKey)}
             objectSchema={field}
             value={objValue}
             isCommonLayer={isCommonLayer}
@@ -495,12 +429,9 @@ export function CollectionSection({
               className="btn btn-soft"
               disabled={!canAddChild}
               onClick={() => {
-                const next = [
-                  ...primaryItems,
-                  createEmptyObjectFromSchema(primaryArraySchema.items!),
-                ];
-                updatePrimaryItems(next);
-                setExpandedIndex(next.length - 1);
+                const item = createEmptyObjectFromSchema(primaryArraySchema.items!);
+                updatePrimaryItems([...primaryItems, item]);
+                setExpandedRowId(getRowId(item));
               }}
             >
               <Icon name="plus" size="xs" />
@@ -518,7 +449,8 @@ export function CollectionSection({
           ) : (
             <div className={styles.itemList}>
               {primaryItems.map((item, idx) => {
-                const isExpanded = expandedIndex === idx;
+                const rowId = getRowId(item);
+                const isExpanded = expandedRowId === rowId;
                 const itemPath = `${primaryArrayPath}.${idx}`;
                 const { primary, secondary } = formatObjectSummary(
                   item,
@@ -533,7 +465,7 @@ export function CollectionSection({
 
                 return (
                   <div
-                    key={idx}
+                    key={rowId}
                     className={
                       isExpanded ? `${styles.itemRow} ${styles.itemRowExpanded}` : styles.itemRow
                     }
@@ -543,7 +475,7 @@ export function CollectionSection({
                         type="button"
                         className={styles.itemSummaryBtn}
                         aria-expanded={isExpanded}
-                        onClick={() => setExpandedIndex(isExpanded ? null : idx)}
+                        onClick={() => setExpandedRowId(isExpanded ? null : rowId)}
                       >
                         <span className={styles.itemSummaryMain}>
                           <span className={styles.itemPrimary}>{primary}</span>
@@ -592,6 +524,7 @@ export function CollectionSection({
                       <div className={styles.itemEditor}>
                         <ObjectPropertiesEditor
                           objectPath={itemPath}
+                          kvScopePath={kvRow(kvRoot(primaryArrayPath), rowId)}
                           objectSchema={primaryArraySchema.items!}
                           value={item}
                           isCommonLayer={isCommonLayer}
@@ -602,9 +535,8 @@ export function CollectionSection({
                           availablePlatforms={availablePlatforms}
                           onSwitchPlatform={onSwitchPlatform}
                           onChange={(nextObj) => {
-                            updatePrimaryItems(
-                              primaryItems.map((entryItem, i) => (i === idx ? nextObj : entryItem)),
-                            );
+                            const next = preserveRowId(item, nextObj);
+                            updatePrimaryItems(primaryItems.map((entryItem, i) => (i === idx ? next : entryItem)));
                           }}
                           onOpenSuggestions={onOpenSuggestions}
                         />
@@ -620,7 +552,7 @@ export function CollectionSection({
                           <button
                             type="button"
                             className="btn btn-quiet"
-                            onClick={() => setExpandedIndex(null)}
+                            onClick={() => setExpandedRowId(null)}
                           >
                             {m.collapseItem}
                           </button>
@@ -637,6 +569,7 @@ export function CollectionSection({
         <div className={styles.itemEditor}>
           <ObjectPropertiesEditor
             objectPath={fieldKey}
+            kvScopePath={kvRoot(fieldKey)}
             objectSchema={field}
             value={objValue}
             isCommonLayer={isCommonLayer}

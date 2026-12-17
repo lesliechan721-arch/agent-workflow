@@ -27,11 +27,8 @@ import { detectBrowserLocale, getMessages } from './i18n/messages.ts';
 import type {
   ActiveWorkContextRef,
   BootstrapResponse,
-  CommandStatus,
-  Diagnostic,
   PlatformTarget,
   PluginCatalogItem,
-  PluginStatusData,
   ProjectHistoryEntry,
   SourceMutationRequest,
   SourceStatusEntry,
@@ -39,13 +36,25 @@ import type {
   UiLocale,
   UiStateSnapshot,
 } from './types.ts';
+import { LatestAsyncTask } from './utils/latestAsyncTask.ts';
+import { LocalePersistController } from './utils/localePersistController.ts';
 import {
   buildPluginSummaries,
   isPluginStatusUnreadable,
   type PluginStatusMeta,
+  type PluginStatusPayload,
   type PluginSummaryView,
 } from './utils/pluginStatus.ts';
 import styles from './App.module.css';
+
+function createAppControllers(canPersist: () => boolean) {
+  return {
+    locale: new LocalePersistController(canPersist),
+    plugins: new LatestAsyncTask(),
+    targets: new LatestAsyncTask(),
+    sources: new LatestAsyncTask(),
+  };
+}
 
 interface ConfigTargetState {
   pluginId: string;
@@ -108,7 +117,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   const [targetsLoading, setTargetsLoading] = useState(false);
 
   const [pluginItems, setPluginItems] = useState<PluginCatalogItem[]>([]);
-  const [pluginStatus, setPluginStatus] = useState<PluginStatusData | undefined>(undefined);
+  const [pluginStatus, setPluginStatus] = useState<PluginStatusPayload | undefined>(undefined);
   const [pluginStatusMeta, setPluginStatusMeta] = useState<PluginStatusMeta | undefined>(undefined);
   const [loadedPluginsContextKey, setLoadedPluginsContextKey] = useState<string | null>(null);
   const [pluginsLoadError, setPluginsLoadError] = useState<string | null>(null);
@@ -128,8 +137,6 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   const [pendingAppNav, setPendingAppNav] = useState<PendingAppNav | null>(null);
   const [addProjectOpen, setAddProjectOpen] = useState(false);
   const [pendingOp, setPendingOp] = useState<PendingOperationSpec | null>(null);
-  const [opExecuting, setOpExecuting] = useState(false);
-  const [onboardingBusy, setOnboardingBusy] = useState(false);
   const [quitOpen, setQuitOpen] = useState(false);
   const [sessionState, setSessionState] = useState<'active' | 'stopping' | 'stopped'>('active');
   const [toast, setToast] = useState<string | null>(null);
@@ -141,18 +148,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   bootstrapRef.current = bootstrap;
   const latestLocaleRef = useRef<UiLocale>(locale);
   latestLocaleRef.current = locale;
-  const localeMutationSeqRef = useRef(0);
-  const pendingLocalePersistRef = useRef<UiLocale | null>(null);
-  const persistLocaleInFlightRef = useRef(false);
-  const persistLocalePromiseRef = useRef<Promise<void> | null>(null);
-  const retryLocaleAfterInFlightRef = useRef(false);
-  const mountedRef = useRef(true);
-  const pluginsLoadSeqRef = useRef(0);
-  const pluginsAbortRef = useRef<AbortController | null>(null);
-  const targetsLoadSeqRef = useRef(0);
-  const targetsAbortRef = useRef<AbortController | null>(null);
-  const sourcesLoadSeqRef = useRef(0);
-  const sourcesAbortRef = useRef<AbortController | null>(null);
+  const controllers = useRef<ReturnType<typeof createAppControllers> | null>(null);
 
   const rawActiveContext: ActiveWorkContextRef = bootstrap?.activeContext ?? 'user';
   const activeContextProjectRoot = rawActiveContext === 'user' ? null : rawActiveContext.projectRoot;
@@ -180,32 +176,28 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   }, []);
 
   useEffect(() => {
-    mountedRef.current = true;
+    // Each effect lifetime owns its controllers, including StrictMode replay.
+    const current = createAppControllers(() => Boolean(tokenRef.current && bootstrapRef.current));
+    controllers.current = current;
     return () => {
-      mountedRef.current = false;
+      controllers.current = null;
+      for (const controller of Object.values(current)) controller.dispose();
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-      pluginsAbortRef.current?.abort();
-      targetsAbortRef.current?.abort();
-      sourcesAbortRef.current?.abort();
     };
   }, []);
 
   // Load bootstrap when token is present
   const loadBootstrap = useCallback(async (signal?: AbortSignal) => {
-    const localeSeqBefore = localeMutationSeqRef.current;
+    const current = controllers.current;
+    if (!current) return;
     setBootLoading(true);
     setBootError(null);
     try {
       const data = await apiClient.getBootstrap(signal);
-      if (signal?.aborted) return;
+      if (signal?.aborted || controllers.current !== current) return;
       latestActiveContextRef.current = data.activeContext;
       setBootstrap(data);
-      if (
-        localeMutationSeqRef.current === 0
-        && localeMutationSeqRef.current === localeSeqBefore
-        && pendingLocalePersistRef.current === null
-        && !persistLocaleInFlightRef.current
-      ) {
+      if (current.locale.getMutationSeq() === 0) {
         const nextLocale = data.uiState.locale ?? detectBrowserLocale();
         latestLocaleRef.current = nextLocale;
         setLocale(nextLocale);
@@ -214,15 +206,15 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         setWarningCode(data.warning);
       }
     } catch (err) {
-      if (signal?.aborted) return;
+      if (signal?.aborted || controllers.current !== current) return;
       if (err instanceof ApiClientError && err.status === 401) {
         return;
       }
       setBootError(err instanceof ApiClientError ? err.code : 'requestFailed');
     } finally {
-      if (!signal?.aborted) setBootLoading(false);
+      if (!signal?.aborted && controllers.current === current) setBootLoading(false);
     }
-  }, [apiClient, showToast]);
+  }, [apiClient]);
 
   useEffect(() => {
     if (!token || sessionState === 'stopped') return;
@@ -231,117 +223,65 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     return () => controller.abort();
   }, [token, sessionState, loadBootstrap]);
 
-  // Async load targets (guarded against out-of-order late responses)
   const loadTargets = useCallback(async (signal?: AbortSignal) => {
-    const seq = ++targetsLoadSeqRef.current;
-    targetsAbortRef.current?.abort();
-    const controller = new AbortController();
-    targetsAbortRef.current = controller;
-    const onExternalAbort = () => controller.abort();
-    if (signal) {
-      if (signal.aborted) controller.abort();
-      else signal.addEventListener('abort', onExternalAbort, { once: true });
-    }
-    setTargetsLoading(true);
-    try {
-      const receipt = await apiClient.getTargets({ context: 'user' }, controller.signal);
-      if (controller.signal.aborted || seq !== targetsLoadSeqRef.current) return;
-      setTargets(receipt.result.data.availability ?? []);
-      setTargetsLoaded(true);
-    } catch {
-      if (!controller.signal.aborted && seq === targetsLoadSeqRef.current) setTargetsLoaded(true);
-    } finally {
-      signal?.removeEventListener('abort', onExternalAbort);
-      if (seq === targetsLoadSeqRef.current) {
-        if (targetsAbortRef.current === controller) targetsAbortRef.current = null;
-        if (!controller.signal.aborted) setTargetsLoading(false);
-      }
-    }
+    await controllers.current?.targets.run((requestSignal) => {
+      setTargetsLoading(true);
+      return apiClient.getTargets({ context: 'user' }, requestSignal);
+    }, {
+      signal,
+      onSuccess: (receipt) => setTargets(receipt.result.data.availability ?? []),
+      onSettled: () => {
+        setTargetsLoaded(true);
+        setTargetsLoading(false);
+      },
+    });
   }, [apiClient]);
 
-  // Async load plugins for active context + locale (guarded by seq + AbortController + latest context/locale)
   const loadPlugins = useCallback(async (signal?: AbortSignal) => {
-    const seq = ++pluginsLoadSeqRef.current;
-    pluginsAbortRef.current?.abort();
-    const controller = new AbortController();
-    pluginsAbortRef.current = controller;
-    const onExternalAbort = () => controller.abort();
-    if (signal) {
-      if (signal.aborted) controller.abort();
-      else signal.addEventListener('abort', onExternalAbort, { once: true });
-    }
     const requestContext = latestActiveContextRef.current;
     const requestContextKey = requestContext === 'user' ? 'user' : `project:${requestContext.projectRoot}`;
     const requestLocale = latestLocaleRef.current;
-    setPluginsLoading(true);
-    setPluginsLoadError(null);
-    try {
-      const res = await apiClient.getPlugins(contextRefToQuery(requestContext), requestLocale, controller.signal);
-      const currentContext = latestActiveContextRef.current;
-      const currentContextKey = currentContext === 'user' ? 'user' : `project:${currentContext.projectRoot}`;
-      if (
-        controller.signal.aborted
-        || seq !== pluginsLoadSeqRef.current
-        || requestLocale !== latestLocaleRef.current
-        || requestContextKey !== currentContextKey
-      ) {
-        return;
-      }
-      setPluginItems(res.list.result.data.items ?? []);
-      setPluginStatus(res.status.result.data);
-      setPluginStatusMeta({
-        status: res.status.result.status as CommandStatus,
-        diagnostics: (res.status.result.diagnostics ?? []) as Diagnostic[],
-      });
-      setLoadedPluginsContextKey(requestContextKey);
+    const stillSelected = () => {
+      const current = latestActiveContextRef.current;
+      const key = current === 'user' ? 'user' : `project:${current.projectRoot}`;
+      return requestLocale === latestLocaleRef.current && requestContextKey === key;
+    };
+    await controllers.current?.plugins.run((requestSignal) => {
+      setPluginsLoading(true);
       setPluginsLoadError(null);
-    } catch (err) {
-      const currentContext = latestActiveContextRef.current;
-      const currentContextKey = currentContext === 'user' ? 'user' : `project:${currentContext.projectRoot}`;
-      if (
-        controller.signal.aborted
-        || seq !== pluginsLoadSeqRef.current
-        || requestLocale !== latestLocaleRef.current
-        || requestContextKey !== currentContextKey
-      ) {
-        return;
-      }
-      setPluginsLoadError(err instanceof ApiClientError ? err.code : 'requestFailed');
-    } finally {
-      signal?.removeEventListener('abort', onExternalAbort);
-      if (seq === pluginsLoadSeqRef.current) {
-        if (pluginsAbortRef.current === controller) pluginsAbortRef.current = null;
-        if (!controller.signal.aborted) setPluginsLoading(false);
-      }
-    }
+      return apiClient.getPlugins(contextRefToQuery(requestContext), requestLocale, requestSignal);
+    }, {
+      signal,
+      onSuccess: (res) => {
+        if (!stillSelected()) return;
+        setPluginItems(res.list.result.data.items ?? []);
+        setPluginStatus(res.status.result.data);
+        setPluginStatusMeta({
+          status: res.status.result.status,
+          diagnostics: res.status.result.diagnostics ?? [],
+        });
+        setLoadedPluginsContextKey(requestContextKey);
+        setPluginsLoadError(null);
+      },
+      onError: (err) => {
+        if (stillSelected()) setPluginsLoadError(err instanceof ApiClientError ? err.code : 'requestFailed');
+      },
+      onSettled: () => setPluginsLoading(false),
+    });
   }, [apiClient]);
 
-  // Async load sources (guarded against out-of-order late responses)
   const loadSources = useCallback(async (signal?: AbortSignal) => {
-    const seq = ++sourcesLoadSeqRef.current;
-    sourcesAbortRef.current?.abort();
-    const controller = new AbortController();
-    sourcesAbortRef.current = controller;
-    const onExternalAbort = () => controller.abort();
-    if (signal) {
-      if (signal.aborted) controller.abort();
-      else signal.addEventListener('abort', onExternalAbort, { once: true });
-    }
-    setSourcesLoading(true);
-    try {
-      const res = await apiClient.getSources(controller.signal);
-      if (controller.signal.aborted || seq !== sourcesLoadSeqRef.current) return;
-      setSources(res.result.data.sources ?? []);
-      setPrimarySourceId(res.result.data.primarySourceId);
-    } catch {
-      // Ignore transient errors
-    } finally {
-      signal?.removeEventListener('abort', onExternalAbort);
-      if (seq === sourcesLoadSeqRef.current) {
-        if (sourcesAbortRef.current === controller) sourcesAbortRef.current = null;
-        if (!controller.signal.aborted) setSourcesLoading(false);
-      }
-    }
+    await controllers.current?.sources.run((requestSignal) => {
+      setSourcesLoading(true);
+      return apiClient.getSources(requestSignal);
+    }, {
+      signal,
+      onSuccess: (res) => {
+        setSources(res.result.data.sources ?? []);
+        setPrimarySourceId(res.result.data.primarySourceId);
+      },
+      onSettled: () => setSourcesLoading(false),
+    });
   }, [apiClient]);
 
   useEffect(() => {
@@ -399,82 +339,27 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     }
   }, []);
 
-  const flushPendingLocalePersist = useCallback(async () => {
-    if (!mountedRef.current || !tokenRef.current || !bootstrapRef.current) return;
-    if (persistLocaleInFlightRef.current) {
-      retryLocaleAfterInFlightRef.current = true;
-      await persistLocalePromiseRef.current;
-      return;
-    }
-    if (!pendingLocalePersistRef.current) return;
-
-    const run = (async () => {
-      persistLocaleInFlightRef.current = true;
-      try {
-        while (mountedRef.current && tokenRef.current && bootstrapRef.current) {
-          const targetLocale = pendingLocalePersistRef.current;
-          if (!targetLocale) break;
-
-          pendingLocalePersistRef.current = null;
-          retryLocaleAfterInFlightRef.current = false;
-          let deferredByWrite = false;
-          let persistedOk = false;
-          try {
-            const snapshot = await apiClient.patchUiState({ locale: targetLocale });
-            persistedOk = true;
-            if (mountedRef.current) applySnapshot(snapshot);
-          } catch (err) {
-            if (err instanceof ApiClientError && err.code === 'writeInProgress') {
-              deferredByWrite = true;
-              if (pendingLocalePersistRef.current === null) {
-                pendingLocalePersistRef.current = targetLocale;
-              }
-            }
-            // Locale remains switched in memory even if weak state failed to persist
-          }
-
-          if (persistedOk && pendingLocalePersistRef.current === targetLocale) {
-            pendingLocalePersistRef.current = null;
-          }
-
-          const shouldContinue =
-            mountedRef.current
-            && pendingLocalePersistRef.current !== null
-            && (retryLocaleAfterInFlightRef.current || (!deferredByWrite && pendingLocalePersistRef.current !== targetLocale));
-          retryLocaleAfterInFlightRef.current = false;
-          if (!shouldContinue) break;
-        }
-      } finally {
-        persistLocaleInFlightRef.current = false;
-        retryLocaleAfterInFlightRef.current = false;
-        persistLocalePromiseRef.current = null;
-      }
-    })();
-
-    persistLocalePromiseRef.current = run;
-    await run;
-  }, [apiClient, applySnapshot]);
-
-  useEffect(() => {
-    if (
-      !configBusy
-      && !opExecuting
-      && !onboardingBusy
-      && (pendingLocalePersistRef.current !== null || persistLocaleInFlightRef.current)
-    ) {
-      void flushPendingLocalePersist();
-    }
-  }, [configBusy, opExecuting, onboardingBusy, flushPendingLocalePersist]);
+  const handleConfigBusy = useCallback((busy: boolean) => {
+    setConfigBusy(busy);
+    void controllers.current?.locale.setWriteBusy('config', busy);
+  }, []);
+  const handleOperationBusy = useCallback((busy: boolean) => {
+    void controllers.current?.locale.setWriteBusy('operation', busy);
+  }, []);
+  const handleOnboardingBusy = useCallback((busy: boolean) => (
+    controllers.current?.locale.setWriteBusy('onboarding', busy)
+  ), []);
+  const handleAgentsBusy = useCallback((busy: boolean) => {
+    void controllers.current?.locale.setWriteBusy('agents', busy);
+  }, []);
 
   async function handleToggleLocale(): Promise<void> {
     const next: UiLocale = locale === 'zh-CN' ? 'en' : 'zh-CN';
-    localeMutationSeqRef.current += 1;
+    const controller = controllers.current?.locale;
+    controller?.markLocalChange(next);
     latestLocaleRef.current = next;
     setLocale(next);
-    if (tokenRef.current && bootstrapRef.current) {
-      pendingLocalePersistRef.current = next;
-      await flushPendingLocalePersist();
-    }
+    await controller?.flush((target) => apiClient.patchUiState({ locale: target }), applySnapshot);
   }
 
   async function performSelectUserContext(): Promise<void> {
@@ -748,9 +633,9 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         recommendedPlugins={effectivePluginItems}
         apiClient={apiClient}
         onToggleLocale={() => void handleToggleLocale()}
-        onBusyChange={setOnboardingBusy}
+        onBusyChange={handleOnboardingBusy}
         onCompleted={async () => {
-          await flushPendingLocalePersist();
+          await handleOnboardingBusy(false);
           await loadBootstrap();
           await loadTargets();
           await loadPlugins();
@@ -873,7 +758,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
                 await loadPlugins();
               }}
               onDirtyChange={setConfigDirty}
-              onBusyChange={setConfigBusy}
+              onBusyChange={handleConfigBusy}
               resetSignal={configResetKey}
             />
           ) : activeNav === 'explore' || activeNav === 'installed' ? (
@@ -902,10 +787,10 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
               targets={targets}
               loading={targetsLoading}
               apiClient={apiClient}
+              onBusyChange={handleAgentsBusy}
               onTargetsUpdated={async () => {
                 await loadTargets();
                 await loadPlugins();
-                void flushPendingLocalePersist();
               }}
               onRequestSync={handleSyncAll}
             />
@@ -964,16 +849,12 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         operation={pendingOp}
         locale={locale}
         apiClient={apiClient}
-        onClose={() => {
-          setPendingOp(null);
-          void flushPendingLocalePersist();
-        }}
+        onClose={() => setPendingOp(null)}
         onCompleted={async () => {
           await Promise.all([loadPlugins(), loadSources(), loadTargets()]);
-          void flushPendingLocalePersist();
         }}
         onRetryTargets={(next) => setPendingOp(next)}
-        onExecutingChange={setOpExecuting}
+        onExecutingChange={handleOperationBusy}
       />
 
       <ModalDialog

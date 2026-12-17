@@ -303,7 +303,7 @@ export interface PerAgentApplyEntry {
   target: PlatformTarget;
   status: 'applied' | 'unconfirmed' | 'failed' | 'partial' | 'blocked' | 'skipped';
   retryable: boolean;
-  blockerCodes: string[];
+  blockerCodes: readonly string[];
 }
 
 export interface ConfigReceiptBanner {

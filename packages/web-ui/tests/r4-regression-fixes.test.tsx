@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { StrictMode } from 'react';
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from './test-utils.tsx';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ApiClient } from '../src/api/apiClient.ts';
 import { ConfigWorkspace } from '../src/features/config/ConfigWorkspace.tsx';
 import { KvObjectControl } from '../src/features/config/FieldRenderers.tsx';
+import { createRowIdentityRegistry } from '../src/features/config/rowIdentity.ts';
 import type { ConfigPresentation, ConfigSchemaField } from '../src/features/config/configTypes.ts';
 import { OperationModal, type PendingOperationSpec } from '../src/features/lifecycle/OperationModal.tsx';
 import type { CliReceipt, LifecycleData, TargetAvailabilityEntry } from '../src/types.ts';
@@ -146,22 +146,9 @@ async function expandItemByName(name: string): Promise<void> {
 }
 
 describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
-  const origShowModal = HTMLDialogElement.prototype.showModal;
-  const origClose = HTMLDialogElement.prototype.close;
-
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
-    if (origShowModal) {
-      HTMLDialogElement.prototype.showModal = origShowModal;
-    } else {
-      delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).showModal;
-    }
-    if (origClose) {
-      HTMLDialogElement.prototype.close = origClose;
-    } else {
-      delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).close;
-    }
   });
 
   /* =========================================================================
@@ -169,23 +156,6 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
      must NOT call onClose when dialog.open === true
      ========================================================================= */
   it('B2-strictmode: ignores late async native close event when dialog.open is true under React StrictMode', async () => {
-    // Emulate real Chromium HTMLDialogElement showModal() / close() semantics:
-    // close() clears `open` synchronously and queues an async native `close` event on the task queue.
-    const pendingCloseTimers: Array<ReturnType<typeof setTimeout>> = [];
-    HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
-      this.setAttribute('open', '');
-    };
-    HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) {
-      if (!this.hasAttribute('open')) return;
-      this.removeAttribute('open');
-      const dialogEl = this;
-      pendingCloseTimers.push(
-        setTimeout(() => {
-          dialogEl.dispatchEvent(new Event('close'));
-        }, 0),
-      );
-    };
-
     const previewLifecycle = vi.fn(async () => ({
       exitCode: 0,
       result: {
@@ -218,24 +188,25 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
     };
 
     render(
-      <StrictMode>
-        <OperationModal
-          operation={op}
-          locale="en"
-          apiClient={{ previewLifecycle, executeLifecycle } as unknown as ApiClient}
-          onClose={onClose}
-          onCompleted={vi.fn(async () => {})}
-          onRetryTargets={vi.fn()}
-        />
-      </StrictMode>,
+      <OperationModal
+        operation={op}
+        locale="en"
+        apiClient={{ previewLifecycle, executeLifecycle } as unknown as ApiClient}
+        onClose={onClose}
+        onCompleted={vi.fn(async () => {})}
+        onRetryTargets={vi.fn()}
+      />,
     );
 
-    const dialog = (await screen.findByRole('dialog')) as HTMLDialogElement;
+    const dialog = screen.getByRole('dialog') as HTMLDialogElement;
+    const lateClose = vi.fn(() => dialog.open);
+    dialog.addEventListener('close', lateClose, { once: true });
     expect(dialog.open).toBe(true);
-    expect(await screen.findByRole('button', { name: 'Confirm & run' })).toBeTruthy();
 
-    // Wait for the async native `close` event queued by StrictMode's cleanup dialog.close() to fire
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    // StrictMode's cleanup must deliver its close after the dialog reopens.
+    await waitFor(() => expect(lateClose).toHaveReturnedWith(true));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(await screen.findByRole('button', { name: 'Confirm & run' })).toBeTruthy();
 
     // Dialog MUST remain open and onClose MUST NOT have been called
     expect(dialog.open).toBe(true);
@@ -248,11 +219,10 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
     expect(dialog.open).toBe(true);
 
     // Real dismiss (dialog.open === false while dismissible === true) MUST still invoke onClose
-    dialog.removeAttribute('open');
-    fireEvent(dialog, new Event('close'));
-    expect(onClose).toHaveBeenCalledTimes(1);
-
-    for (const t of pendingCloseTimers) clearTimeout(t);
+    dialog.close();
+    expect(dialog.open).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 
   /* =========================================================================
@@ -522,10 +492,21 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
     );
   });
 
-  /* =========================================================================
-     B4-nested Path 5: Level-2 NestedArrayDialog reorder & delete migrates/clears KV drafts
-     ========================================================================= */
-  it('B4-nested path 5: migrates and clears KV drafts inside level-2 NestedArrayDialog on reorder and delete', async () => {
+  it('preserves identity across immutable copies without attaching metadata to configuration objects', () => {
+    const registry = createRowIdentityRegistry();
+    const before = Object.freeze({ key: 'a' });
+    const after = Object.freeze({ key: 'b' });
+    expect(registry.preserveRowId(before, after)).toBe(after);
+    expect(registry.getRowId(after)).toBe(registry.getRowId(before));
+    expect(registry.getRowId(structuredClone(after))).not.toBe(registry.getRowId(after));
+    expect(Reflect.ownKeys(before)).toEqual(['key']);
+    expect(Reflect.ownKeys(after)).toEqual(['key']);
+  });
+
+  function renderProviders(providers: Array<{
+    key: string;
+    routes: Array<{ id: string; headers: Record<string, string> }>;
+  }>) {
     const patchPluginConfig = vi.fn(async () => ({
       exitCode: 0,
       result: {
@@ -592,15 +573,7 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
                 {
                   key: 'providers',
                   valueState: 'configured',
-                  effectiveValue: [
-                    {
-                      key: 'p1',
-                      routes: [
-                        { id: 'r1', headers: { H1: 'one' } },
-                        { id: 'r2', headers: { H2: 'two' } },
-                      ],
-                    },
-                  ],
+                  effectiveValue: providers,
                   sourceLayer: 'common',
                   storedSourceLayer: 'common',
                   canUnset: true,
@@ -631,6 +604,21 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
         onRefreshPlugins={vi.fn(async () => {})}
       />,
     );
+
+    return patchPluginConfig;
+  }
+
+  /* =========================================================================
+     B4-nested Path 5: Level-2 NestedArrayDialog reorder & delete migrates/clears KV drafts
+     ========================================================================= */
+  it('B4-nested path 5: migrates and clears KV drafts inside level-2 NestedArrayDialog on reorder and delete', async () => {
+    const patchPluginConfig = renderProviders([{
+      key: 'p1',
+      routes: [
+        { id: 'r1', headers: { H1: 'one' } },
+        { id: 'r2', headers: { H2: 'two' } },
+      ],
+    }]);
 
     await expandItemByName('p1');
     fireEvent.click(screen.getByRole('button', { name: 'Manage rules' }));
@@ -672,21 +660,86 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
     );
   });
 
+  it('keeps nested drafts with edited rows through head insertion, consecutive deletions and outer moves', async () => {
+    const patchPluginConfig = renderProviders([
+      {
+        key: 'p1',
+        routes: [
+          { id: 'first', headers: { A: 'one' } },
+          { id: 'second', headers: { B: 'two' } },
+          { id: 'third', headers: { C: 'three' } },
+        ],
+      },
+      { key: 'p2', routes: [] },
+      { key: 'p3', routes: [] },
+    ]);
+    await expandItemByName('p1');
+    const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+    const change = (input: HTMLElement, value: string) => fireEvent.change(input, { target: { value } });
+    const keys = () => screen.getAllByLabelText<HTMLInputElement>('Headers Key');
+    click('Manage rules');
+    const [first, second] = keys();
+    change(first, '');
+    change(second, '');
+    change(screen.getByDisplayValue('second'), 'edited');
+
+    // The UI appends new entries. Move the new entry to the head before deleting its neighbors.
+    click('Add entry');
+    change(screen.getAllByLabelText(/^id/i)[3]!, 'head');
+    click('Move up head');
+    click('Move up head');
+    click('Move up head');
+    expect(keys()[1]).toBe(second);
+    click('Remove first');
+    click('Remove third');
+    expect(keys()).toHaveLength(1);
+    expect(keys()[0]).toBe(second);
+    expect(second.value).toBe('');
+    expect(screen.getByDisplayValue('two')).toBeTruthy();
+    click('Done');
+
+    change(screen.getByDisplayValue('p1'), 'renamed');
+    click('Move down renamed');
+    click('Move up p3');
+    expect(screen.getByRole('button', { name: /^renamed/, expanded: true })).toBeTruthy();
+    await expandItemByName('p2');
+    await expandItemByName('renamed');
+    click('Save only');
+    expect(patchPluginConfig).not.toHaveBeenCalled();
+    expect(screen.getByText('Fix the highlighted validation errors before saving.')).toBeTruthy();
+
+    click('Manage rules');
+    expect(keys()[0]!.value).toBe('');
+    expect(screen.getByDisplayValue('two')).toBeTruthy();
+    change(keys()[0]!, 'FIXED');
+    click('Done');
+    click('Save only');
+    await waitFor(() => expect(patchPluginConfig).toHaveBeenCalledExactlyOnceWith('official', 'demo', {
+      context: 'user',
+      apply: false,
+      set: {
+        providers: [
+          { key: 'p2', routes: [] },
+          { key: 'p3', routes: [] },
+          { key: 'renamed', routes: [{ id: 'head' }, { id: 'edited', headers: { FIXED: 'two' } }] },
+        ],
+      },
+    }));
+  });
+
   /* =========================================================================
      B4-nested Path 6: Reused KvObjectControl reinitializes cleanly when fieldPath changes
      ========================================================================= */
   it('B4-nested path 6: reinitializes KvObjectControl when external fieldPath switches without leaking prior draft', () => {
     const onChange = vi.fn();
     const { rerender } = render(
-      <StrictMode>
-        <KvObjectControl
-          fieldPath="subagentCommands.0.env"
-          label="env"
-          value={{ A: 'first' }}
-          locale="en"
-          onChange={onChange}
-        />
-      </StrictMode>,
+      <KvObjectControl
+        fieldPath="subagentCommands.0.env"
+        label="env"
+        value={{ A: 'first' }}
+        locale="en"
+        onChange={onChange}
+      />,
     );
 
     const keyInput = screen.getByPlaceholderText('Key') as HTMLInputElement;
@@ -696,15 +749,13 @@ describe('Round 4 frontend regression fixes (B2-strictmode, B4-nested)', () => {
 
     // Switch fieldPath to beta's path without unmounting -> must display beta's canonical value, never alpha's blank draft
     rerender(
-      <StrictMode>
-        <KvObjectControl
-          fieldPath="subagentCommands.1.env"
-          label="env"
-          value={{ B: 'second' }}
-          locale="en"
-          onChange={onChange}
-        />
-      </StrictMode>,
+      <KvObjectControl
+        fieldPath="subagentCommands.1.env"
+        label="env"
+        value={{ B: 'second' }}
+        locale="en"
+        onChange={onChange}
+      />,
     );
 
     expect((screen.getByPlaceholderText('Key') as HTMLInputElement).value).toBe('B');

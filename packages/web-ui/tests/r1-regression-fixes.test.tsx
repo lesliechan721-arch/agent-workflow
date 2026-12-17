@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from './test-utils.tsx';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ApiClientError, type ApiClient } from '../src/api/apiClient.ts';
@@ -208,14 +208,8 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     const aPreview1 = deferred<CliReceipt<LifecycleData>>();
     const aPreview2 = deferred<CliReceipt<LifecycleData>>();
     const bPreview1 = deferred<CliReceipt<LifecycleData>>();
-    const signals: Array<AbortSignal | undefined> = [];
-
-    const previewLifecycle = vi.fn((_req: unknown, signal?: AbortSignal) => {
-      signals.push(signal);
-      if (signals.length === 1) return aPreview1.promise;
-      if (signals.length === 2) return aPreview2.promise;
-      return bPreview1.promise;
-    });
+    // Both initial mounts request A. Only the live request may display its receipt.
+    const previewLifecycle = vi.fn((_req: unknown, _signal?: AbortSignal) => aPreview1.promise);
     const aExec = deferred<CliReceipt<LifecycleData>>();
     const bPreview2 = deferred<CliReceipt<LifecycleData>>();
     const executeLifecycle = vi.fn(() => aExec.promise);
@@ -245,6 +239,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
       />,
     );
 
+    expect(previewLifecycle.mock.calls.map(([, signal]) => signal?.aborted)).toEqual([true, false]);
     // First preview of A returns blocked
     aPreview1.resolve({
       exitCode: 3,
@@ -260,9 +255,11 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
     await screen.findByText('A blocked');
 
     // User clicks manual "Preview again" on A -> starts aPreview2
+    previewLifecycle.mockReturnValueOnce(aPreview2.promise);
     fireEvent.click(screen.getByRole('button', { name: 'Preview again' }));
-    expect(previewLifecycle).toHaveBeenCalledTimes(2);
-    expect(signals[1]).toBeDefined();
+    expect(previewLifecycle).toHaveBeenCalledTimes(3);
+    const retrySignal = previewLifecycle.mock.lastCall?.[1];
+    expect(retrySignal?.aborted).toBe(false);
 
     // Close modal & switch to Op B while aPreview2 is still in flight
     rerender(
@@ -275,8 +272,9 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
         onRetryTargets={vi.fn()}
       />,
     );
-    expect(signals[1]?.aborted).toBe(true);
+    expect(retrySignal?.aborted).toBe(true);
 
+    previewLifecycle.mockReturnValueOnce(bPreview1.promise);
     rerender(
       <OperationModal
         operation={opB}

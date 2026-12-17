@@ -1,8 +1,8 @@
-import { useContext, type ReactElement } from 'react';
+import type { ReactElement } from 'react';
 
 import { Icon } from '../../components/Icons.tsx';
 import { ModalDialog } from '../../components/ModalDialog.tsx';
-import type { PlatformTarget, UiLocale } from '../../types.ts';
+import type { UiLocale } from '../../types.ts';
 import {
   createEmptyObjectFromSchema,
   isRecord,
@@ -10,12 +10,8 @@ import {
 } from './configEngine.ts';
 import { ConfigIcon } from './ConfigIcons.tsx';
 import { getConfigMessages } from './configMessages.ts';
-import type {
-  ConfigObject,
-  ConfigSchemaField,
-  SuggestionsModalTarget,
-} from './configTypes.ts';
-import { KvDraftContext, ObjectPropertiesEditor } from './FieldRenderers.tsx';
+import type { ConfigObject, ConfigSchemaField } from './configTypes.ts';
+import { kvRow, type KvScopePath, type RowIdentityRegistry } from './rowIdentity.ts';
 import styles from './ConfigWorkspace.module.css';
 
 interface NestedArrayDialogProps {
@@ -25,15 +21,17 @@ interface NestedArrayDialogProps {
   arrayPath: string;
   arraySchema: ConfigSchemaField;
   items: ConfigObject[];
-  isCommonLayer: boolean;
+  kvScopePath: KvScopePath;
+  rowIdentity: RowIdentityRegistry;
   locale: UiLocale;
-  validationErrors: Record<string, string>;
-  localValues: Record<string, unknown>;
-  externalPluginValues: Record<string, Record<string, unknown>>;
-  availablePlatforms: readonly PlatformTarget[];
-  onSwitchPlatform: (target: PlatformTarget) => void;
+  arrayError?: string;
   onChange: (nextItems: ConfigObject[]) => void;
-  onOpenSuggestions: (spec: SuggestionsModalTarget) => void;
+  renderItem: (props: {
+    objectPath: string;
+    kvScopePath: KvScopePath;
+    value: ConfigObject;
+    onChange: (next: ConfigObject) => void;
+  }) => ReactElement;
   onClose: () => void;
 }
 
@@ -44,25 +42,20 @@ export function NestedArrayDialog({
   arrayPath,
   arraySchema,
   items,
-  isCommonLayer,
+  kvScopePath,
+  rowIdentity,
   locale,
-  validationErrors,
-  localValues,
-  externalPluginValues,
-  availablePlatforms,
-  onSwitchPlatform,
+  arrayError,
   onChange,
-  onOpenSuggestions,
+  renderItem,
   onClose,
 }: NestedArrayDialogProps): ReactElement | null {
   const m = getConfigMessages(locale);
-  const kvDraftStore = useContext(KvDraftContext);
   const itemSchema = arraySchema.items;
   if (!open || !itemSchema) return null;
 
   const maxItems = arraySchema.validation?.maxItems;
   const canAdd = maxItems === undefined || items.length < maxItems;
-  const arrayError = validationErrors[arrayPath];
 
   function handleAdd(): void {
     if (!itemSchema) return;
@@ -70,20 +63,13 @@ export function NestedArrayDialog({
     onChange([...items, nextItem]);
   }
 
-  function handleUpdate(index: number, nextObj: ConfigObject): void {
-    const next = items.map((entry, idx) => (idx === index ? nextObj : entry));
-    onChange(next);
-  }
-
   function handleRemove(index: number): void {
-    kvDraftStore?.removeArrayIndex(arrayPath, index);
     onChange(items.filter((_, idx) => idx !== index));
   }
 
   function handleMove(index: number, delta: -1 | 1): void {
     const targetIndex = index + delta;
     if (targetIndex < 0 || targetIndex >= items.length) return;
-    kvDraftStore?.swapArrayPaths(arrayPath, index, targetIndex);
     onChange(reorderList(items, index, delta));
   }
 
@@ -123,10 +109,10 @@ export function NestedArrayDialog({
         <div className={styles.ruleList}>
           {items.map((item, idx) => {
             const obj = isRecord(item) ? item : {};
-            const entryPath = `${arrayPath}.${idx}`;
+            const rowId = rowIdentity.getRowId(obj);
             const labelId = typeof obj.id === 'string' && obj.id ? obj.id : `#${idx + 1}`;
             return (
-              <div key={idx} className={styles.ruleEntry}>
+              <div key={rowId} className={styles.ruleEntry}>
                 <div className={styles.ruleEntryHead}>
                   <span className={styles.ruleEntryTitle}>{labelId}</span>
                   <div className={styles.itemControls}>
@@ -160,20 +146,15 @@ export function NestedArrayDialog({
                   </div>
                 </div>
 
-                <ObjectPropertiesEditor
-                  objectPath={entryPath}
-                  objectSchema={itemSchema}
-                  value={obj}
-                  isCommonLayer={isCommonLayer}
-                  locale={locale}
-                  validationErrors={validationErrors}
-                  localValues={localValues}
-                  externalPluginValues={externalPluginValues}
-                  availablePlatforms={availablePlatforms}
-                  onSwitchPlatform={onSwitchPlatform}
-                  onChange={(nextObj) => handleUpdate(idx, nextObj)}
-                  onOpenSuggestions={onOpenSuggestions}
-                />
+                {renderItem({
+                  objectPath: `${arrayPath}.${idx}`,
+                  kvScopePath: kvRow(kvScopePath, rowId),
+                  value: obj,
+                  onChange: (nextObj) => {
+                    const next = rowIdentity.preserveRowId(obj, nextObj);
+                    onChange(items.map((entry, i) => (i === idx ? next : entry)));
+                  },
+                })}
               </div>
             );
           })}

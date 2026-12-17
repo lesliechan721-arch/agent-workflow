@@ -2,6 +2,7 @@
 
 import { createPublicCommandInterruption } from './commands/public-interruption.js';
 import { CLI_OUTPUT_SCHEMA_VERSION, commandResult, isCommandResult, publicExitCode, renderPublicResult, safePublicMessage, type CommandResult, type Confirmation } from './output/public-result.js';
+import type { SourceStatusData } from './ui/ui-contract.js';
 import type { ConfigLayerError } from './utils/config-platforms.js';
 import { isPublicResultCommandId, type PublicResultCommandId } from './output/public-command-ids.js';
 import { createCliProgressController, resolveCliProgressMode } from './output/cli-progress.js';
@@ -2648,7 +2649,7 @@ function configurePublicCommands(program: Command, options: ProgramOptions, io: 
         }) : catalogSourceStatusCommand({ sourceId: id, env, debugLogger: action.debugLogger }).then((status) => ({ ...status, remote: undefined })),
         listCatalogSources({ env }),
       ]);
-      const result = { ...observed, primarySourceId: configured.primarySourceId, sources: observed.sources.map((source) => ({ ...source, configuration: configured.sources.find((entry) => entry.id === source.sourceId) ?? null })) };
+      const result = { ...observed, primarySourceId: configured.primarySourceId, sources: observed.sources.map((source) => ({ ...source, configuration: configured.sources.find((entry) => entry.id === source.sourceId) ?? null })) } satisfies SourceStatusData;
       const remote = observed.remote;
       if (!remote) { io.result?.(result); return; }
       io.result?.(projectReceipt('source.status', { ...result, complete: remote.every((entry) => entry.checked) }));

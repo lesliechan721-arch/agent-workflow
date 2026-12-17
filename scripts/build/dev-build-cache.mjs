@@ -121,6 +121,7 @@ const TARGETS = [
     inputPaths: [
       ...DEPENDENCY_INPUT_PATHS,
       'tsconfig.base.json',
+      'packages/cli/src/ui/ui-contract.ts',
       'packages/web-ui/package.json',
       'packages/web-ui/tsconfig.json',
       'packages/web-ui/vite.config.ts',

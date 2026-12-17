@@ -23,6 +23,8 @@ import type {
   SensitiveDraftState,
   SuggestionsModalTarget,
 } from './configTypes.ts';
+import { NestedArrayDialog } from './NestedArrayDialog.tsx';
+import { kvProperty, type KvScopePath, type RowIdentityRegistry } from './rowIdentity.ts';
 import styles from './ConfigWorkspace.module.css';
 
 /* ============================================================================
@@ -208,15 +210,20 @@ export interface KvRowItem {
 }
 
 export interface KvDraftStore {
-  getDraftRows: (fieldPath: string) => KvRowItem[] | undefined;
-  setDraftRows: (fieldPath: string, rows: KvRowItem[] | null) => void;
-  setFieldError: (fieldPath: string, error: KvFieldErrorKind | null) => void;
-  swapArrayPaths: (arrayPath: string, indexA: number, indexB: number) => void;
-  removeArrayIndex: (arrayPath: string, index: number) => void;
-  clearPrefix: (prefix: string) => void;
+  rowIdentity: RowIdentityRegistry;
+  getDraftRows: (kvScopePath: KvScopePath) => KvRowItem[] | undefined;
+  setDraftRows: (kvScopePath: KvScopePath, rows: KvRowItem[] | null) => void;
+  setFieldError: (kvScopePath: KvScopePath, error: KvFieldErrorKind | null) => void;
+  clearPrefix: (prefix: KvScopePath) => void;
 }
 
 export const KvDraftContext = createContext<KvDraftStore | null>(null);
+
+export function useKvDraftStore(): KvDraftStore {
+  const store = useContext(KvDraftContext);
+  if (!store) throw new Error('Missing workspace draft store');
+  return store;
+}
 
 let nextGlobalKvRowId = 1;
 
@@ -276,6 +283,7 @@ function analyzeKvRows(rows: readonly KvRowItem[]): {
 
 export function KvObjectControl({
   fieldPath,
+  kvScopePath,
   label,
   description,
   valueSchema,
@@ -286,6 +294,7 @@ export function KvObjectControl({
   onChange,
 }: {
   fieldPath?: string;
+  kvScopePath?: KvScopePath;
   label: string;
   description?: string;
   valueSchema?: ConfigSchemaField;
@@ -304,8 +313,9 @@ export function KvObjectControl({
         ? 'number'
         : 'string';
 
-  const storedDraftRows = fieldPath && kvDraftStore ? kvDraftStore.getDraftRows(fieldPath) : undefined;
-  const [prevFieldPath, setPrevFieldPath] = useState<string | undefined>(fieldPath);
+  const identity = kvScopePath ?? fieldPath;
+  const storedDraftRows = kvScopePath && kvDraftStore ? kvDraftStore.getDraftRows(kvScopePath) : undefined;
+  const [prevIdentity, setPrevIdentity] = useState(identity);
   const [prevStoredDraft, setPrevStoredDraft] = useState<KvRowItem[] | undefined>(storedDraftRows);
   const lastEmittedRef = useRef<Record<string, unknown> | undefined>(value);
   const clearedDraftRef = useRef<KvRowItem[] | null>(null);
@@ -313,16 +323,14 @@ export function KvObjectControl({
     storedDraftRows ?? rowsFromRecord(value, valType),
   );
 
-  // If external fieldPath changes on a reused instance, reinitialize cleanly from the new path's draft/value.
-  if (prevFieldPath !== fieldPath) {
-    setPrevFieldPath(fieldPath);
+  if (prevIdentity !== identity) {
+    setPrevIdentity(identity);
     setPrevStoredDraft(storedDraftRows);
     lastEmittedRef.current = value;
     setLocalRows(storedDraftRows ?? rowsFromRecord(value, valType));
   } else if (prevStoredDraft !== storedDraftRows) {
     setPrevStoredDraft(storedDraftRows);
-    // If parent externally cleared or migrated the draft (e.g. Restore field / Discard / Reset / Reorder / Delete),
-    // sync back to canonical value for this path.
+    // Restore/discard can clear an incomplete draft without changing its canonical value.
     if (
       prevStoredDraft !== undefined
       && storedDraftRows === undefined
@@ -350,9 +358,9 @@ export function KvObjectControl({
   // Keep parent error state synchronized while mounted; intentionally NEVER clear on unmount
   // so switching config sections preserves incomplete/duplicate rows and blocks saving.
   useEffect(() => {
-    if (!fieldPath || !kvDraftStore) return;
-    kvDraftStore.setFieldError(fieldPath, errorKind);
-  }, [fieldPath, errorKind, kvDraftStore]);
+    if (!kvScopePath || !kvDraftStore) return;
+    kvDraftStore.setFieldError(kvScopePath, errorKind);
+  }, [kvScopePath, errorKind, kvDraftStore]);
 
   function emit(nextRows: KvRowItem[]): void {
     const analysis = analyzeKvRows(nextRows);
@@ -360,17 +368,17 @@ export function KvObjectControl({
 
     if (analysis.errorKind) {
       // Preserve incomplete/conflicting rows in workspace draft store; NEVER emit a truncated object to onChange.
-      if (fieldPath && kvDraftStore) {
-        kvDraftStore.setDraftRows(fieldPath, nextRows);
-        kvDraftStore.setFieldError(fieldPath, analysis.errorKind);
+      if (kvScopePath && kvDraftStore) {
+        kvDraftStore.setDraftRows(kvScopePath, nextRows);
+        kvDraftStore.setFieldError(kvScopePath, analysis.errorKind);
       }
       return;
     }
 
-    if (fieldPath && kvDraftStore) {
+    if (kvScopePath && kvDraftStore) {
       clearedDraftRef.current = storedDraftRows ?? null;
-      kvDraftStore.setDraftRows(fieldPath, null);
-      kvDraftStore.setFieldError(fieldPath, null);
+      kvDraftStore.setDraftRows(kvScopePath, null);
+      kvDraftStore.setFieldError(kvScopePath, null);
     }
 
     const out: Record<string, unknown> = {};
@@ -1117,6 +1125,7 @@ export function ScalarFieldControl({
    ============================================================================ */
 export function ObjectPropertiesEditor({
   objectPath,
+  kvScopePath,
   objectSchema,
   value,
   isCommonLayer,
@@ -1129,9 +1138,9 @@ export function ObjectPropertiesEditor({
   onSwitchPlatform,
   onChange,
   onOpenSuggestions,
-  onOpenNestedArray,
 }: {
   objectPath: string;
+  kvScopePath: KvScopePath;
   objectSchema: ConfigSchemaField;
   value: ConfigObject;
   isCommonLayer: boolean;
@@ -1144,14 +1153,13 @@ export function ObjectPropertiesEditor({
   onSwitchPlatform: (target: PlatformTarget) => void;
   onChange: (nextObj: ConfigObject) => void;
   onOpenSuggestions: (spec: SuggestionsModalTarget) => void;
-  onOpenNestedArray?: (propKey: string, propSchema: ConfigSchemaField) => void;
 }): ReactElement {
   const m = getConfigMessages(locale);
-  const kvDraftStore = useContext(KvDraftContext);
+  const kvDraftStore = useKvDraftStore();
+  const [nestedKey, setNestedKey] = useState<string | null>(null);
   const [clearedNotice, setClearedNotice] = useState<string[] | null>(null);
 
-  const resolvedObject = resolveObjectProperties(objectSchema, value);
-  const { properties } = resolvedObject;
+  const { properties } = resolveObjectProperties(objectSchema, value);
   const { primaryKeys, nestedObjectArrayKeys, disclosureKeys, platformOnlyKeys } =
     partitionObjectProperties(objectSchema, value);
 
@@ -1167,20 +1175,10 @@ export function ObjectPropertiesEditor({
       propKey,
       nextPropVal,
     );
-    if (kvDraftStore && !deepEqual(value[propKey], nextPropVal)) {
-      const propSchema = properties[propKey];
-      if (propSchema?.clearsOnChange) {
-        for (const targetKey of propSchema.clearsOnChange) {
-          kvDraftStore.clearPrefix(`${objectPath}.${targetKey}`);
-        }
-      }
-      if (objectSchema.variants && objectSchema.variants.discriminator === propKey) {
-        const afterResolved = resolveObjectProperties(objectSchema, nextObject);
-        for (const oldKey of resolvedObject.variantPropertyKeys) {
-          if (!Object.hasOwn(afterResolved.properties, oldKey)) {
-            kvDraftStore.clearPrefix(`${objectPath}.${oldKey}`);
-          }
-        }
+    const clears = properties[propKey]?.clearsOnChange;
+    if (clears && !deepEqual(value[propKey], nextPropVal)) {
+      for (const targetKey of clears) {
+        kvDraftStore.clearPrefix(kvProperty(kvScopePath, targetKey));
       }
     }
     if (clearedKeys.length > 0) {
@@ -1200,7 +1198,7 @@ export function ObjectPropertiesEditor({
     if (patch.unset) {
       for (const k of patch.unset) {
         delete next[k];
-        kvDraftStore?.clearPrefix(`${objectPath}.${k}`);
+        kvDraftStore.clearPrefix(kvProperty(kvScopePath, k));
       }
     }
     if (patch.set) {
@@ -1208,15 +1206,7 @@ export function ObjectPropertiesEditor({
         next[k] = v;
         const propSchema = properties[k];
         if (propSchema?.type === 'object' && propSchema.additionalProperties && !propSchema.properties) {
-          kvDraftStore?.clearPrefix(`${objectPath}.${k}`);
-        }
-      }
-    }
-    if (kvDraftStore && objectSchema.variants) {
-      const afterResolved = resolveObjectProperties(objectSchema, next);
-      for (const oldKey of resolvedObject.variantPropertyKeys) {
-        if (!Object.hasOwn(afterResolved.properties, oldKey)) {
-          kvDraftStore.clearPrefix(`${objectPath}.${oldKey}`);
+          kvDraftStore.clearPrefix(kvProperty(kvScopePath, k));
         }
       }
     }
@@ -1258,6 +1248,7 @@ export function ObjectPropertiesEditor({
             {propSchema.description ? <p className="field-hint">{propSchema.description}</p> : null}
             <ObjectPropertiesEditor
               objectPath={propPath}
+              kvScopePath={kvProperty(kvScopePath, propKey)}
               objectSchema={propSchema}
               value={isRecord(propValue) ? propValue : {}}
               isCommonLayer={isCommonLayer}
@@ -1279,7 +1270,7 @@ export function ObjectPropertiesEditor({
       return (
         <div key={propKey} className={styles.gridFull}>
           <KvObjectControl
-            key={propPath}
+            kvScopePath={kvProperty(kvScopePath, propKey)}
             fieldPath={propPath}
             label={propLabel}
             description={propSchema.description}
@@ -1409,8 +1400,9 @@ export function ObjectPropertiesEditor({
         const propSchema = properties[propKey]!;
         const list = Array.isArray(value[propKey]) ? value[propKey] : [];
         const nestedTitle = propSchema.title ?? propKey;
+        const arrayPath = `${objectPath}.${propKey}`;
         const hasNestedError = Object.keys(validationErrors).some((p) =>
-          p.startsWith(`${objectPath}.${propKey}`),
+          p === arrayPath || p.startsWith(`${arrayPath}.`),
         );
         return (
           <div key={propKey} className={styles.editorActionRow}>
@@ -1425,10 +1417,40 @@ export function ObjectPropertiesEditor({
             <button
               type="button"
               className="btn btn-soft"
-              onClick={() => onOpenNestedArray?.(propKey, propSchema)}
+              onClick={() => setNestedKey(propKey)}
             >
               {m.manageNestedBtn}
             </button>
+            {nestedKey === propKey ? (
+              <NestedArrayDialog
+                open
+                title={nestedTitle}
+                subtitle={typeof value.key === 'string' && value.key ? value.key : undefined}
+                arrayPath={arrayPath}
+                kvScopePath={kvProperty(kvScopePath, propKey)}
+                rowIdentity={kvDraftStore.rowIdentity}
+                arraySchema={propSchema}
+                arrayError={validationErrors[arrayPath]}
+                items={list}
+                locale={locale}
+                onChange={(next) => onChange({ ...value, [propKey]: next })}
+                onClose={() => setNestedKey(null)}
+                renderItem={(itemProps) => (
+                  <ObjectPropertiesEditor
+                    {...itemProps}
+                    objectSchema={propSchema.items!}
+                    isCommonLayer={isCommonLayer}
+                    locale={locale}
+                    validationErrors={validationErrors}
+                    localValues={localValues}
+                    externalPluginValues={externalPluginValues}
+                    availablePlatforms={availablePlatforms}
+                    onSwitchPlatform={onSwitchPlatform}
+                    onOpenSuggestions={onOpenSuggestions}
+                  />
+                )}
+              />
+            ) : null}
           </div>
         );
       })}

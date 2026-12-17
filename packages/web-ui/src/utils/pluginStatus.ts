@@ -1,7 +1,9 @@
 import type {
   CommandPluginStatusEntry,
+  CommandResult,
   CommandStatus,
   Diagnostic,
+  LifecycleNodeResult,
   PlatformTarget,
   PluginCatalogItem,
   PluginStatusData,
@@ -17,6 +19,8 @@ export type PluginVisualState =
   | 'update-available'
   | 'attention'
   | 'unknown';
+
+export type PluginStatusPayload = CommandResult<PluginStatusData>['data'];
 
 export interface PluginStatusMeta {
   status?: CommandStatus;
@@ -37,7 +41,7 @@ const ZERO_TARGET_BLOCKER_CODES = new Set([
   'noTargetsEnabled',
 ]);
 
-function hasReadableRequirements(status: PluginStatusData | undefined): boolean {
+function hasReadableRequirements(status: PluginStatusPayload | undefined): boolean {
   if (!status) return false;
   if (
     status.requirements?.state
@@ -59,7 +63,7 @@ function hasReadableRequirements(status: PluginStatusData | undefined): boolean 
 }
 
 function isZeroTargetBlockedOnly(
-  status: PluginStatusData | undefined,
+  status: PluginStatusPayload | undefined,
   meta?: PluginStatusMeta,
 ): boolean {
   if (meta?.status !== 'blocked') return false;
@@ -72,7 +76,7 @@ function isZeroTargetBlockedOnly(
 }
 
 export function isPluginStatusUnreadable(
-  status: PluginStatusData | undefined,
+  status: PluginStatusPayload | undefined,
   meta?: PluginStatusMeta,
 ): boolean {
   if (meta?.status === 'failed') return true;
@@ -176,7 +180,7 @@ const SUMMARY_PRIORITY: readonly RootSummaryState[] = [
 
 export function buildPluginSummaries(
   items: readonly PluginCatalogItem[],
-  status: PluginStatusData | undefined,
+  status: PluginStatusPayload | undefined,
   activeScope: 'user' | 'project',
   statusMeta?: PluginStatusMeta,
 ): PluginSummaryView[] {
@@ -312,7 +316,7 @@ export function buildPluginSummaries(
 }
 
 export function extractRetryableTargetsFromReceipt(
-  nodeResults: ReadonlyArray<{ target: PlatformTarget; execution?: string }> | undefined,
+  nodeResults: ReadonlyArray<Pick<LifecycleNodeResult, 'target' | 'execution'>> | undefined,
   remainingTargets: ReadonlyArray<{ target: PlatformTarget }> | undefined,
 ): PlatformTarget[] {
   const result = new Set<PlatformTarget>();

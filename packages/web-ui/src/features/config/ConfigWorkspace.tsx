@@ -63,6 +63,14 @@ import {
   type KvFieldErrorKind,
   type KvRowItem,
 } from './FieldRenderers.tsx';
+import {
+  createRowIdentityRegistry,
+  kvProperty,
+  kvRoot,
+  kvRow,
+  type KvScopePath,
+  type RowIdentityRegistry,
+} from './rowIdentity.ts';
 import { SuggestionsModal } from './SuggestionsModal.tsx';
 import styles from './ConfigWorkspace.module.css';
 
@@ -130,70 +138,6 @@ const CORRUPT_STORE_CODES = new Set([
 
 const EMPTY_FIELDS: Record<string, ConfigSchemaField> = {};
 
-function parseArrayElementPath(
-  path: string,
-  arrayPath: string,
-): { index: number; rest: string } | null {
-  const prefix = `${arrayPath}.`;
-  if (!path.startsWith(prefix)) return null;
-  const remainder = path.slice(prefix.length);
-  const dotIdx = remainder.indexOf('.');
-  const indexStr = dotIdx === -1 ? remainder : remainder.slice(0, dotIdx);
-  if (!/^(?:0|[1-9]\d*)$/u.test(indexStr)) return null;
-  return {
-    index: Number(indexStr),
-    rest: dotIdx === -1 ? '' : remainder.slice(dotIdx),
-  };
-}
-
-function swapRecordArrayPaths<T>(
-  prev: Record<string, T>,
-  arrayPath: string,
-  indexA: number,
-  indexB: number,
-): Record<string, T> {
-  if (indexA === indexB || indexA < 0 || indexB < 0) return prev;
-  let changed = false;
-  const next: Record<string, T> = {};
-  for (const [path, val] of Object.entries(prev)) {
-    const parsed = parseArrayElementPath(path, arrayPath);
-    if (parsed && parsed.index === indexA) {
-      next[`${arrayPath}.${indexB}${parsed.rest}`] = val;
-      changed = true;
-    } else if (parsed && parsed.index === indexB) {
-      next[`${arrayPath}.${indexA}${parsed.rest}`] = val;
-      changed = true;
-    } else {
-      next[path] = val;
-    }
-  }
-  return changed ? next : prev;
-}
-
-function removeRecordArrayIndex<T>(
-  prev: Record<string, T>,
-  arrayPath: string,
-  index: number,
-): Record<string, T> {
-  if (index < 0) return prev;
-  let changed = false;
-  const next: Record<string, T> = {};
-  for (const [path, val] of Object.entries(prev)) {
-    const parsed = parseArrayElementPath(path, arrayPath);
-    if (!parsed) {
-      next[path] = val;
-    } else if (parsed.index === index) {
-      changed = true;
-    } else if (parsed.index > index) {
-      next[`${arrayPath}.${parsed.index - 1}${parsed.rest}`] = val;
-      changed = true;
-    } else {
-      next[path] = val;
-    }
-  }
-  return changed ? next : prev;
-}
-
 function clearRecordPrefix<T>(
   prev: Record<string, T>,
   prefix: string,
@@ -212,7 +156,7 @@ function clearRecordPrefix<T>(
 
 function pruneRecordToActivePaths<T>(
   prev: Record<string, T>,
-  activePaths: ReadonlySet<string>,
+  activePaths: ReadonlyMap<string, string>,
 ): Record<string, T> {
   let changed = false;
   const next: Record<string, T> = {};
@@ -226,63 +170,47 @@ function pruneRecordToActivePaths<T>(
   return changed ? next : prev;
 }
 
-function collectActiveKvPathsForField(
-  field: ConfigSchemaField,
-  value: unknown,
-  path: string,
-  isCommonLayer: boolean,
-  isTopLevel: boolean,
-  out: Set<string>,
-): void {
-  if (isCommonLayer && field.platformOnly) return;
-
-  if (field.type === 'object') {
-    if (field.properties) {
-      if (isTopLevel && !isRecord(value) && !field.required) return;
-      const rec = isRecord(value) ? value : {};
-      const { properties } = resolveObjectProperties(field, rec);
-      for (const [propKey, propSchema] of Object.entries(properties)) {
-        collectActiveKvPathsForField(
-          propSchema,
-          rec[propKey],
-          `${path}.${propKey}`,
-          isCommonLayer,
-          false,
-          out,
-        );
-      }
-      return;
-    }
-    if (field.additionalProperties) {
-      out.add(path);
-      return;
-    }
-  }
-
-  if (field.type === 'array' && field.items && Array.isArray(value)) {
-    value.forEach((item, idx) => {
-      collectActiveKvPathsForField(
-        field.items!,
-        item,
-        `${path}.${idx}`,
-        isCommonLayer,
-        false,
-        out,
-      );
-    });
-  }
-}
-
+// Project active draft scopes onto the current schema paths for validation.
 function collectActiveKvPaths(
   fields: Record<string, ConfigSchemaField>,
   draftValues: Record<string, unknown>,
   isCommonLayer: boolean,
-): Set<string> {
-  const out = new Set<string>();
-  for (const [key, field] of Object.entries(fields)) {
-    collectActiveKvPathsForField(field, draftValues[key], key, isCommonLayer, true, out);
+  rowIdentity: RowIdentityRegistry,
+): Map<string, string> {
+  const active = new Map<string, string>();
+
+  function visit(
+    field: ConfigSchemaField,
+    value: unknown,
+    objectPath: string,
+    kvScopePath: KvScopePath,
+    isTopLevel = false,
+  ): void {
+    if (isCommonLayer && field.platformOnly) return;
+    if (field.type === 'object') {
+      if (field.properties) {
+        if (isTopLevel && !isRecord(value) && !field.required) return;
+        const obj = isRecord(value) ? value : {};
+        const { properties } = resolveObjectProperties(field, obj);
+        for (const [key, prop] of Object.entries(properties)) {
+          visit(prop, obj[key], `${objectPath}.${key}`, kvProperty(kvScopePath, key));
+        }
+      } else if (field.additionalProperties) {
+        active.set(kvScopePath, objectPath);
+      }
+    } else if (field.type === 'array' && field.items?.type === 'object' && Array.isArray(value)) {
+      const itemSchema = field.items;
+      value.forEach((item, index) => {
+        if (!isRecord(item)) return;
+        visit(itemSchema, item, `${objectPath}.${index}`, kvRow(kvScopePath, rowIdentity.getRowId(item)));
+      });
+    }
   }
-  return out;
+
+  for (const [key, field] of Object.entries(fields)) {
+    visit(field, draftValues[key], key, kvRoot(key), true);
+  }
+  return active;
 }
 
 export function ConfigWorkspace({
@@ -334,6 +262,7 @@ export function ConfigWorkspace({
   const [confirmSensitiveInputs, setConfirmSensitiveInputs] = useState<Record<string, string>>({});
   const [suggestionsTarget, setSuggestionsTarget] = useState<SuggestionsModalTarget | null>(null);
   const [draftResetGen, setDraftResetGen] = useState(0);
+  const [rowIdentity] = useState(createRowIdentityRegistry);
   const [kvDraftRows, setKvDraftRows] = useState<Record<string, KvRowItem[]>>({});
   const [kvFieldErrors, setKvFieldErrors] = useState<Record<string, KvFieldErrorKind>>({});
 
@@ -395,62 +324,50 @@ export function ConfigWorkspace({
     setConfirmSensitiveInputs({});
   }, []);
 
-  const handleKvDraftRowsChange = useCallback((fieldPath: string, rows: KvRowItem[] | null) => {
+  const handleKvDraftRowsChange = useCallback((kvScopePath: KvScopePath, rows: KvRowItem[] | null) => {
     setKvDraftRows((prev) => {
       if (rows === null) {
-        if (!Object.hasOwn(prev, fieldPath)) return prev;
+        if (!Object.hasOwn(prev, kvScopePath)) return prev;
         const next = { ...prev };
-        delete next[fieldPath];
+        delete next[kvScopePath];
         return next;
       }
-      if (prev[fieldPath] === rows) return prev;
-      return { ...prev, [fieldPath]: rows };
+      if (prev[kvScopePath] === rows) return prev;
+      return { ...prev, [kvScopePath]: rows };
     });
   }, []);
 
-  const handleKvErrorChange = useCallback((fieldPath: string, error: KvFieldErrorKind | null) => {
+  const handleKvErrorChange = useCallback((kvScopePath: KvScopePath, error: KvFieldErrorKind | null) => {
     setKvFieldErrors((prev) => {
       if (error === null) {
-        if (!Object.hasOwn(prev, fieldPath)) return prev;
+        if (!Object.hasOwn(prev, kvScopePath)) return prev;
         const next = { ...prev };
-        delete next[fieldPath];
+        delete next[kvScopePath];
         return next;
       }
-      if (prev[fieldPath] === error) return prev;
-      return { ...prev, [fieldPath]: error };
+      if (prev[kvScopePath] === error) return prev;
+      return { ...prev, [kvScopePath]: error };
     });
   }, []);
 
-  const clearKvDraftForPrefix = useCallback((prefix: string) => {
+  const clearKvDraftForPrefix = useCallback((prefix: KvScopePath) => {
     setKvDraftRows((prev) => clearRecordPrefix(prev, prefix));
     setKvFieldErrors((prev) => clearRecordPrefix(prev, prefix));
   }, []);
 
-  const swapKvArrayPaths = useCallback((arrayPath: string, indexA: number, indexB: number) => {
-    setKvDraftRows((prev) => swapRecordArrayPaths(prev, arrayPath, indexA, indexB));
-    setKvFieldErrors((prev) => swapRecordArrayPaths(prev, arrayPath, indexA, indexB));
-  }, []);
-
-  const removeKvArrayIndex = useCallback((arrayPath: string, index: number) => {
-    setKvDraftRows((prev) => removeRecordArrayIndex(prev, arrayPath, index));
-    setKvFieldErrors((prev) => removeRecordArrayIndex(prev, arrayPath, index));
-  }, []);
-
   const kvDraftStore = useMemo<KvDraftStore>(
     () => ({
-      getDraftRows: (fieldPath: string) => kvDraftRows[fieldPath],
+      rowIdentity,
+      getDraftRows: (kvScopePath: KvScopePath) => kvDraftRows[kvScopePath],
       setDraftRows: handleKvDraftRowsChange,
       setFieldError: handleKvErrorChange,
-      swapArrayPaths: swapKvArrayPaths,
-      removeArrayIndex: removeKvArrayIndex,
       clearPrefix: clearKvDraftForPrefix,
     }),
     [
+      rowIdentity,
       kvDraftRows,
       handleKvDraftRowsChange,
       handleKvErrorChange,
-      swapKvArrayPaths,
-      removeKvArrayIndex,
       clearKvDraftForPrefix,
     ],
   );
@@ -741,20 +658,14 @@ export function ConfigWorkspace({
   const presentation = schemaData?.presentation;
 
   const activeKvPaths = useMemo(
-    () => (schemaData ? collectActiveKvPaths(fields, draftValues, isCommonLayer) : null),
-    [schemaData, fields, draftValues, isCommonLayer],
+    () => (schemaData ? collectActiveKvPaths(fields, draftValues, isCommonLayer, rowIdentity) : null),
+    [schemaData, fields, draftValues, isCommonLayer, rowIdentity],
   );
 
-  const activeKvFieldErrors = useMemo(() => {
-    if (!activeKvPaths) return kvFieldErrors;
-    const filtered: Record<string, KvFieldErrorKind> = {};
-    for (const [path, kind] of Object.entries(kvFieldErrors)) {
-      if (activeKvPaths.has(path)) {
-        filtered[path] = kind;
-      }
-    }
-    return filtered;
-  }, [kvFieldErrors, activeKvPaths]);
+  const activeKvFieldErrors = useMemo(
+    () => activeKvPaths ? pruneRecordToActivePaths(kvFieldErrors, activeKvPaths) : kvFieldErrors,
+    [kvFieldErrors, activeKvPaths],
+  );
 
   useEffect(() => {
     if (!activeKvPaths) return;
@@ -828,7 +739,9 @@ export function ConfigWorkspace({
     );
     if (Object.keys(activeKvFieldErrors).length === 0) return base;
     const merged: Record<string, string> = { ...base.byPath };
-    for (const [path, kind] of Object.entries(activeKvFieldErrors)) {
+    for (const [scope, kind] of Object.entries(activeKvFieldErrors)) {
+      const path = activeKvPaths?.get(scope);
+      if (!path) continue;
       if (kind === 'duplicateKey') {
         merged[path] = cm.errDuplicateKvKey;
       } else if (kind === 'blankKey') {
@@ -836,7 +749,7 @@ export function ConfigWorkspace({
       }
     }
     return { byPath: merged };
-  }, [fields, draftValues, touchedOrStoredKeys, sensitiveDrafts, isCommonLayer, cm, activeKvFieldErrors]);
+  }, [fields, draftValues, touchedOrStoredKeys, sensitiveDrafts, isCommonLayer, cm, activeKvFieldErrors, activeKvPaths]);
 
   const visibleValidationErrors = validationVisible ? validation.byPath : {};
   const hasStoredInLayer = useMemo(
@@ -868,7 +781,7 @@ export function ConfigWorkspace({
 
   function restoreField(key: string): void {
     if (busyAction !== null) return;
-    clearKvDraftForPrefix(key);
+    clearKvDraftForPrefix(kvRoot(key));
     const field = fields[key];
     const entry = entriesByKey[key];
     const storedHere = isStoredInCurrentLayer(entry, selectedLayer);
@@ -1377,6 +1290,7 @@ export function ConfigWorkspace({
           {objVal || field.required ? (
             <ObjectPropertiesEditor
               objectPath={key}
+              kvScopePath={kvRoot(key)}
               objectSchema={field}
               value={objVal ?? {}}
               isCommonLayer={isCommonLayer}
@@ -1421,6 +1335,7 @@ export function ConfigWorkspace({
           </div>
           <KvObjectControl
             key={key}
+            kvScopePath={kvRoot(key)}
             fieldPath={key}
             label={field.title ?? key}
             description={field.description}

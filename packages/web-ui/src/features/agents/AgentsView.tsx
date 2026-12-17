@@ -11,6 +11,7 @@ interface AgentsViewProps {
   targets: readonly TargetAvailabilityEntry[];
   loading: boolean;
   apiClient: ApiClient;
+  onBusyChange?: (busy: boolean) => void;
   onTargetsUpdated: () => Promise<void>;
   onRequestSync: () => void;
 }
@@ -22,6 +23,7 @@ export function AgentsView({
   targets,
   loading,
   apiClient,
+  onBusyChange,
   onTargetsUpdated,
   onRequestSync,
 }: AgentsViewProps): ReactElement {
@@ -86,6 +88,7 @@ export function AgentsView({
   }
 
   async function handleSave(): Promise<void> {
+    onBusyChange?.(true);
     setSaving(true);
     setError(null);
     try {
@@ -115,6 +118,7 @@ export function AgentsView({
             : m.errRequestFailed,
       );
     } finally {
+      onBusyChange?.(false);
       setSaving(false);
     }
   }

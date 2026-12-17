@@ -5,8 +5,7 @@ import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import { resolveRequiredCanonicalRepoRoot } from '../utils/state-paths.js';
 import { ApiError, check } from './request.js';
-
-export type ProjectAvailability = 'ready' | 'missing' | 'notRepository';
+import type { FsListResponse, ProjectAvailability } from './ui-contract.js';
 
 export async function directory(input: unknown, cwd: string): Promise<string> {
   check(typeof input === 'string' && input && !input.includes('\0'));
@@ -30,7 +29,7 @@ export async function availability(root: string): Promise<ProjectAvailability> {
   return actual === root ? 'ready' : 'notRepository';
 }
 
-export async function listDirectories(input: unknown, cwd: string) {
+export async function listDirectories(input: unknown, cwd: string): Promise<FsListResponse> {
   const dir = await directory(input, cwd);
   const entries = await readDirectoryEntries(dir).catch(() => { throw new ApiError('directoryUnavailable'); });
   return {

@@ -1,14 +1,23 @@
-import { isPlatformTarget } from '@lesliechan721/aw-plugin-core';
+import { isPlatformTarget, type PlatformTarget as CorePlatformTarget } from '@lesliechan721/aw-plugin-core';
 
 import { CATALOG_SOURCE_ID_PATTERN } from '../utils/catalog-source-id.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
 import type { AwCliRunner } from './cli-runner.js';
 import { availability } from './fs-browse.js';
 import { ApiError, check, only, record, type Fields } from './request.js';
+import type {
+  ContextQuery, LifecycleData, LifecycleRequest, PlatformTarget, PluginDetailResponse, PluginListData,
+  PluginShowData, PluginsOverviewResponse, PluginStatusData, SourceMutationData, SourceMutationRequest,
+  SourceStatusData, TargetListData,
+} from './ui-contract.js';
+
+type AssertExact<A, B> = [A, B] extends [B, A] ? true : false;
+type Assert<T extends true> = T;
+export type PlatformTargetCheck = Assert<AssertExact<PlatformTarget, CorePlatformTarget>>;
 
 const pluginPath = /^\/api\/plugins\/([^/]+)\/([^/]+)(?:\/config(?:\/(suggestions|apply|reset))?)?$/u;
 const sourceCheck = /^\/api\/sources\/([^/]+)\/check$/u;
-const contextKeys = ['context', 'projectRoot'];
+const contextKeys = ['context', 'projectRoot'] satisfies (keyof ContextQuery)[];
 
 export function mutatingRoute(method: string, pathname: string): boolean {
   if (method === 'GET') return false;
@@ -33,7 +42,7 @@ function pluginId(value: unknown): string {
   return id;
 }
 
-function targets(value: unknown): string[] {
+function targets(value: unknown): PlatformTarget[] {
   check(Array.isArray(value) && value.every(isPlatformTarget));
   return value;
 }
@@ -60,10 +69,10 @@ function confirmation(body: Fields, preview: boolean): string[] {
 function sourceArgs(body: Fields, preview: boolean): string[] {
   const { action, id, autoCheck, subdir } = body;
   check(action === 'add' || action === 'update' || action === 'remove' || action === 'sync');
-  const keys = ['action', 'id', 'yes', 'scriptTimeoutMs', ...contextKeys];
+  const keys = ['action', 'id', 'yes', 'scriptTimeoutMs', ...contextKeys] satisfies (keyof SourceMutationRequest)[];
   const argv = ['source', action, sourceId(id)];
   if (action === 'add' || action === 'update') {
-    only(body, [...keys, 'path', 'git', 'ref', 'subdir', 'defaultRef', 'primary', 'autoCheck']);
+    only(body, [...keys, 'path', 'git', 'ref', 'subdir', 'defaultRef', 'primary', 'autoCheck'] satisfies (keyof SourceMutationRequest)[]);
     for (const key of ['path', 'git', 'ref', 'subdir']) {
       if (key === 'subdir' && subdir === false && action === 'update') argv.push('--no-subdir');
       else if (body[key] !== undefined) argv.push('--' + key, argument(body[key]));
@@ -82,14 +91,14 @@ function lifecycleArgs(body: Fields, context: string[], preview: boolean): strin
   const { action, scope, plugins = [], only: mode } = body;
   check(action === 'install' || action === 'remove' || action === 'sync');
   check(Array.isArray(plugins) && (action === 'sync' || plugins.length));
-  const keys = ['action', 'plugins', 'targets', 'yes', 'scriptTimeoutMs', ...contextKeys];
+  const keys = ['action', 'plugins', 'targets', 'yes', 'scriptTimeoutMs', ...contextKeys] satisfies (keyof LifecycleRequest)[];
   const argv = ['plugin', action, ...plugins.map(pluginId), ...context];
   if (action === 'sync') {
-    only(body, [...keys, 'refresh', 'rebuild']);
+    only(body, [...keys, 'refresh', 'rebuild'] satisfies (keyof LifecycleRequest)[]);
     argv.push(...flags(body, 'refresh', 'rebuild'));
   } else {
-    const extra = action === 'remove' ? ['deleteConfig', 'keepDependencies'] : [];
-    only(body, [...keys, 'scope', 'only', ...extra]);
+    const extra: (keyof LifecycleRequest)[] = action === 'remove' ? ['deleteConfig', 'keepDependencies'] : [];
+    only(body, [...keys, 'scope', 'only', ...extra] satisfies (keyof LifecycleRequest)[]);
     check(scope === 'user' || scope === 'project');
     argv.push('--scope', scope, ...flags(body, ...extra));
     if (mode !== undefined) {
@@ -125,39 +134,39 @@ export async function cliRoute(runner: AwCliRunner, method: string, url: URL, bo
     cwd = root;
   }
   const ctx = ['--context', context];
-  const run = (argv: string[], stdinText?: string) => {
+  const run = <T extends object = Record<string, unknown>>(argv: string[], stdinText?: string) => {
     if (signal.aborted) throw new ApiError('sessionShuttingDown', 503);
-    return runner.runJson({ argv, cwd, mutating, signal, stdinText });
+    return runner.runJson<T>({ argv, cwd, mutating, signal, stdinText });
   };
   if (pathname === '/api/targets') {
-    if (read) return run(['target', 'list', ...ctx]);
+    if (read) return run<TargetListData>(['target', 'list', ...ctx]);
     only(body, [...contextKeys, 'targets', 'force', 'apply', 'yes']);
     const selected = targets(body.targets);
-    return run(['target', 'set', ...(selected.length ? selected : ['--none']), ...ctx, ...flags(body, 'force', 'apply', 'yes')]);
+    return run<TargetListData & LifecycleData>(['target', 'set', ...(selected.length ? selected : ['--none']), ...ctx, ...flags(body, 'force', 'apply', 'yes')]);
   }
-  if (read && pathname === '/api/sources') return run(['source', 'status']);
+  if (read && pathname === '/api/sources') return run<SourceStatusData>(['source', 'status']);
   if (!read) {
     const match = sourceCheck.exec(pathname);
-    if (match) return run(['source', 'status', sourceId(match[1]), '--remote']);
+    if (match) return run<SourceStatusData>(['source', 'status', sourceId(match[1]), '--remote']);
     if (pathname === '/api/sources/preview' || pathname === '/api/sources/execute') {
-      return run(sourceArgs(body, !mutating));
+      return run<SourceMutationData>(sourceArgs(body, !mutating));
     }
     if (pathname === '/api/lifecycle/preview' || pathname === '/api/lifecycle/execute') {
-      return run(lifecycleArgs(body, ctx, !mutating));
+      return run<LifecycleData>(lifecycleArgs(body, ctx, !mutating));
     }
   }
 
   const locale = input.locale === undefined ? [] : ['--locale', argument(input.locale)];
   if (read && pathname === '/api/plugins') {
-    const [list, status] = await Promise.all([run(['plugin', 'list', ...locale]), run(['plugin', 'status', ...ctx])]);
-    return { list, status };
+    const [list, status] = await Promise.all([run<PluginListData>(['plugin', 'list', ...locale]), run<PluginStatusData>(['plugin', 'status', ...ctx])]);
+    return { list, status } satisfies PluginsOverviewResponse;
   }
   const match = pluginPath.exec(pathname);
   if (!match) throw new ApiError('notFound', 404);
   const id = pluginId(match[1] + '/' + match[2]);
   if (pathname === '/api/plugins/' + id) {
     if (!read) throw new ApiError('notFound', 404);
-    const [show, status] = await Promise.all([run(['plugin', 'show', id, ...locale]), run(['plugin', 'status', id, ...ctx])]);
+    const [show, status] = await Promise.all([run<PluginShowData>(['plugin', 'show', id, ...locale]), run<PluginStatusData>(['plugin', 'status', id, ...ctx])]);
     const { targets: supported, kind } = show.result.data;
     const remove = 'aw plugin remove ' + id + ' --scope ' + (kind === 'command' ? 'user' : context) + ' --only outputs';
     const commands = ['aw cache prune', 'aw source sync ' + match[1], 'aw plugin status --context ' + context + ' --json'];
@@ -165,7 +174,7 @@ export async function cliRoute(runner: AwCliRunner, method: string, url: URL, bo
     else if (Array.isArray(supported)) {
       for (const target of supported.filter(isPlatformTarget)) commands.push(remove + ' --target ' + target + ' --force');
     }
-    return { show, status, commands };
+    return { show, status, commands } satisfies PluginDetailResponse;
   }
   const { platform } = input;
   check(platform === undefined || isPlatformTarget(platform));

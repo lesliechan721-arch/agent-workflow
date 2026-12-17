@@ -1,3 +1,4 @@
+import type { BootstrapResponse } from './ui-contract.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -126,7 +127,7 @@ export async function startUiServer(options: {
     guard(mutating);
     if (method === 'GET' && url.pathname === '/api/bootstrap') {
       const cli = { version: options.version, capabilities: IMPLEMENTED_AW_CAPABILITIES };
-      return json(res, 200, { cwd: options.cwd, ...await state.snapshot(), cli });
+      return json(res, 200, { cwd: options.cwd, ...await state.snapshot(), cli } satisfies BootstrapResponse);
     }
     if (req.method === 'GET' && url.pathname === '/api/fs/list') {
       return json(res, 200, await listDirectories(url.searchParams.get('path') ?? options.cwd, options.cwd));

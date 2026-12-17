@@ -1,3 +1,4 @@
+import type { CommandPluginObservationState } from '../ui/ui-contract.js';
 import path from 'node:path';
 import { selectsCatalogPluginKind } from '../commands/intent-command.js';
 import { resolvePartialCatalogOperationContext } from '../utils/catalog-operation-context.js';
@@ -23,7 +24,7 @@ import type { RecoveryOptions } from './operation-types.js';
 
 export interface CommandPluginObservation {
   pluginId: string;
-  state: 'installed' | 'outdated' | 'configDrifted' | 'damaged' | 'uninstalled' | 'retired';
+  state: CommandPluginObservationState;
   required: boolean;
   expectedVersion?: string;
   package?: ManagedCommandPackageView;

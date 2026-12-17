@@ -5,23 +5,7 @@ import { assertSafeFileMutationPath, atomicReplaceSafeFile } from '../utils/safe
 import { resolveAwHome } from '../utils/state-paths.js';
 import { availability, resolveProject } from './fs-browse.js';
 import { ApiError, check, only, record, type Fields } from './request.js';
-
-export type UiLocale = 'zh-CN' | 'en';
-export type ActiveWorkContextRef = 'user' | { kind: 'project'; projectRoot: string };
-export interface ProjectHistoryEntry {
-  projectRoot: string;
-  label: string;
-  pinned: boolean;
-  lastOpenedAt: string;
-  addedVia: 'cli-cwd' | 'browse' | 'manual';
-}
-export interface UiStateV1 {
-  schemaVersion: 1;
-  locale: UiLocale | null;
-  onboardingDismissed: boolean;
-  recentProjects: ProjectHistoryEntry[];
-  lastActiveContext: ActiveWorkContextRef;
-}
+import type { StoredProjectHistoryEntry, UiStateSnapshot, UiStateV1 } from './ui-contract.js';
 
 const limit = 30;
 
@@ -48,7 +32,7 @@ function valid(value: unknown): value is UiStateV1 {
   return ref.kind === 'project' && typeof ref.projectRoot === 'string' && roots.has(ref.projectRoot);
 }
 
-function projectLabel(root: string, projects: ProjectHistoryEntry[]): string {
+function projectLabel(root: string, projects: StoredProjectHistoryEntry[]): string {
   const parts = root.split(path.sep);
   for (let depth = 1; depth < parts.length; depth++) {
     const label = parts.slice(-depth).join(path.sep);
@@ -57,7 +41,7 @@ function projectLabel(root: string, projects: ProjectHistoryEntry[]): string {
   return root;
 }
 
-function activate(state: UiStateV1, root: string, addedVia: ProjectHistoryEntry['addedVia']): void {
+function activate(state: UiStateV1, root: string, addedVia: StoredProjectHistoryEntry['addedVia']): void {
   const projects = state.recentProjects;
   const existing = projects.find(p => p.projectRoot === root);
   if (existing) projects.splice(projects.indexOf(existing), 1);
@@ -101,7 +85,7 @@ export async function openUiState(cwd: string, env: NodeJS.ProcessEnv) {
     if (error instanceof ApiError && error.code === 'allProjectsPinned') warning = error.code;
   }
 
-  async function snapshot() {
+  async function snapshot(): Promise<UiStateSnapshot> {
     const uiState = current;
     const projects = await Promise.all(uiState.recentProjects.map(async entry => ({
       ...entry, label: projectLabel(entry.projectRoot, uiState.recentProjects), availability: await availability(entry.projectRoot),

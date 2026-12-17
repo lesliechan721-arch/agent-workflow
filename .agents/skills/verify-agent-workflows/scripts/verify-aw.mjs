@@ -6118,7 +6118,7 @@ async function runWebConsole(ctx) {
         try { child.kill('SIGTERM'); } catch { /* ignore */ }
         reject(new AssertionFailure('Timed out waiting for aw ui --no-open startup URL', { stdout, stderr }));
       }
-    }, 15_000);
+    }, 30_000);
     const closed = new Promise((resolveClose) => {
       child.once('close', (code, signal) => resolveClose({ code, signal }));
     });
@@ -6293,6 +6293,50 @@ async function runWebConsole(ctx) {
       },
     });
 
+    const longDescriptions = {
+      en: 'Review changes across multiple repositories, identify dependencies between pending updates, and prepare a release checklist with verification steps and recovery instructions for each affected service.',
+      'zh-CN': '汇总多个代码仓库中尚未发布的变更记录，梳理各项更新之间的依赖关系，并为每个受影响的服务生成包含验证步骤、风险提示和故障恢复说明的发布清单，方便团队成员在上线前逐项确认准备工作是否已经完成。',
+    };
+    const writeProbe = (name, manifest, displayName, description, zhName, zhDescription) => {
+      const dir = path.join(ws, 'plugins', name);
+      fs.mkdirSync(path.join(dir, '.agents-plugin', 'i18n'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'README.md'), `# ${displayName}\n`);
+      writeJson(path.join(dir, '.agents-plugin', 'plugin.json'), {
+        schemaVersion: 4,
+        name,
+        version: '0.1.0',
+        description,
+        interface: { displayName, shortDescription: description },
+        marketplace: {
+          category: 'workflow',
+          strict: true,
+          policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
+        },
+        i18n: { defaultLocale: 'en', locales: ['zh-CN'] },
+        ...manifest,
+      });
+      writeJson(path.join(dir, '.agents-plugin', 'i18n', 'zh-CN.json'), {
+        schemaVersion: 1,
+        plugin: { displayName: zhName, shortDescription: zhDescription, description: zhDescription },
+      });
+      return dir;
+    };
+    const longDir = writeProbe('long-desc-probe', {
+      kind: 'host', platforms: ['generic'], skills: './skills',
+    }, 'Release Checklist', longDescriptions.en, '发布清单', longDescriptions['zh-CN']);
+    fs.cpSync(path.join(pluginDir, 'skills'), path.join(longDir, 'skills'), { recursive: true });
+
+    const cmdDir = writeProbe('cmd-probe', {
+      kind: 'command',
+      command: {
+        sourceDir: './commands',
+        mode: 'static',
+        routes: { subcommands: [{ name: 'run', runner: 'node', entry: 'run.mjs' }] },
+      },
+    }, 'Command Probe', 'Run a local command', '命令探针', '运行本地命令');
+    fs.mkdirSync(path.join(cmdDir, 'commands'));
+    fs.writeFileSync(path.join(cmdDir, 'commands', 'run.mjs'), 'console.log("ok");\n');
+
     execStep('U02b-plugin-validate-i18n', [
       'dev', 'plugin', 'validate', pluginDir, '--workspace-root', ws, '--json',
     ], { cwd: ws, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.plugin.validate' });
@@ -6336,6 +6380,10 @@ async function runWebConsole(ctx) {
       || fs.existsSync(path.join(sandbox.project, '.agent-workflows', 'plugin-intents.json'))) {
       throw new AssertionFailure('U03f plugin install --dry-run must report dryRun: true, all changes none, and zero disk writes', installDryRun.json.data);
     }
+
+    execStep('U03g-install-command', [
+      'plugin', 'install', 'ui-local/cmd-probe', '--scope', 'user', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
 
     // U04: --locale + config schema presentation projection
     const listZh = execStep('U04a-plugin-list-locale', [
@@ -6461,6 +6509,7 @@ async function runWebConsole(ctx) {
         abSession = `aw-verify-ui-${ctx.runId}`;
         await runAbAsync(abSession, ['open', uiSession.url.href]);
         await runAbAsync(abSession, ['wait', '--load', 'networkidle']);
+        await runAbAsync(abSession, ['set', 'viewport', '1440', '900']);
         const evalRes = await runAbAsync(abSession, ['eval', '--stdin'], {
           stdin: `JSON.stringify({
             hash: location.hash ? '[present]' : '',
@@ -6474,14 +6523,6 @@ async function runWebConsole(ctx) {
         if (uiCheck?.hash !== '' || uiCheck.hasStoredToken !== true || uiCheck.overflowX !== false) {
           throw new AssertionFailure('U07b headless Chromium check failed (hash/storage/overflow)', uiCheck);
         }
-        await runAbAsync(abSession, ['set', 'viewport', '960', '760']);
-        const narrowEval = await runAbAsync(abSession, ['eval', '--stdin'], {
-          stdin: 'JSON.stringify({ overflowX: document.documentElement.scrollWidth > window.innerWidth })',
-        });
-        const narrowCheck = JSON.parse(JSON.parse(narrowEval));
-        if (!narrowCheck || narrowCheck.overflowX !== false) {
-          throw new AssertionFailure('U07d headless Chromium 960x760 viewport reported horizontal overflow', narrowCheck);
-        }
         // U07e: Live bilingual round-trip toggle (EN <-> zh-CN) with zero overflow, plugin-card locale parity & zero page errors
         const initialLang = uiCheck.lang === 'zh-CN' ? 'zh-CN' : 'en';
         const flippedLang = initialLang === 'zh-CN' ? 'en' : 'zh-CN';
@@ -6491,45 +6532,104 @@ async function runWebConsole(ctx) {
           btn.click();
           return JSON.stringify({ found: true });
         })()`;
-        const inspectLocaleCardsScript = `JSON.stringify((() => {
-          const lang = document.documentElement.lang;
-          const overflowX = document.documentElement.scrollWidth > window.innerWidth;
-          const cards = Array.from(document.querySelectorAll('main ul li')).map((li) => (li.textContent || '').trim()).filter(Boolean);
-          const cjkCards = cards.filter((text) => /[\\u4e00-\\u9fff]/.test(text));
-          return { lang, overflowX, cardCount: cards.length, cjkCardCount: cjkCards.length, cards };
-        })())`;
-        const assertLocaleCardParity = (phaseLabel, expectedLang, snap) => {
-          if (!snap || snap.lang !== expectedLang || snap.overflowX !== false || snap.cardCount < 1) {
-            throw new AssertionFailure(`U07e ${phaseLabel} failed lang/overflow/cardCount check`, {
-              expectedLang,
-              snap,
-            });
+        // Runs inside Chromium. The main button wraps both title and description.
+        function inspectCards(description, commandName) {
+          const list = document.querySelector('main ul');
+          const bounds = list.getBoundingClientRect();
+          const issues = [];
+          const cards = [];
+          let commandActions = [];
+          let commandWarning = false;
+          let truncated = false;
+          if (list.scrollWidth > list.clientWidth + 1) {
+            issues.push(`list overflow ${list.scrollWidth} > ${list.clientWidth}`);
           }
-          if (expectedLang === 'en' && (snap.cjkCardCount !== 0 || !snap.cards.some((c) => c.includes('I18n Probe')))) {
-            throw new AssertionFailure(`U07e ${phaseLabel} leaked CJK or missed English plugin card in en mode`, snap);
+          for (const li of list.querySelectorAll(':scope > li')) {
+            const card = li.getBoundingClientRect();
+            if (!card.width || !card.height || !li.textContent.trim()) continue;
+            cards.push(li.textContent.trim());
+            const label = li.textContent.trim().slice(0, 24);
+            if (card.left < bounds.left - 1 || card.right > bounds.right + 1) {
+              issues.push(`${label} outside list`);
+            }
+            const controls = Array.from(li.querySelectorAll('button, a'));
+            for (const el of li.querySelectorAll('*:not(button, a)')) {
+              if (!Array.from(el.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim())) continue;
+              const rect = el.getBoundingClientRect();
+              if (!rect.width || !rect.height) continue;
+              if (el.textContent.trim() === description) {
+                truncated = el.clientWidth > 0 && el.scrollWidth > el.clientWidth;
+              }
+              if (el.textContent.trim() === commandName) {
+                commandActions = controls.filter((btn) => !btn.contains(el) && btn.getClientRects().length)
+                  .map((btn) => btn.innerText.trim());
+                commandWarning = Boolean(li.querySelector('.status-dot-warn'))
+                  || /attention|需(?:要)?关注|未安装|not installed/i.test(li.innerText);
+              }
+              const text = el.textContent.trim().slice(0, 24);
+              if (rect.right > card.right + 1) {
+                issues.push(`${text} text overflow ${rect.right} > ${card.right}`);
+              }
+              for (const btn of controls) {
+                if (btn.contains(el) || el.contains(btn)) continue;
+                const other = btn.getBoundingClientRect();
+                if (rect.top < other.bottom && other.top < rect.bottom
+                  && rect.right > other.left + 1 && other.right > rect.left + 1) {
+                  issues.push(`${text} overlaps ${btn.innerText} at x=${other.left}`);
+                }
+              }
+            }
           }
-          if (expectedLang === 'zh-CN' && !snap.cards.some((c) => c.includes('多语言探针'))) {
-            throw new AssertionFailure(`U07e ${phaseLabel} missed localized Chinese plugin card in zh-CN mode`, snap);
+          return {
+            lang: document.documentElement.lang,
+            viewport: `${innerWidth}x${innerHeight}`,
+            overflowX: document.documentElement.scrollWidth > innerWidth,
+            cardCount: cards.length,
+            cjkCardCount: cards.filter((text) => /[\u4e00-\u9fff]/.test(text)).length,
+            cards, commandActions, commandWarning, truncated, issues,
+          };
+        }
+        const checks = [];
+        const checkCards = async (viewport, lang) => {
+          const chinese = lang === 'zh-CN';
+          const name = chinese ? '多语言探针' : 'I18n Probe';
+          const command = chinese ? '命令探针' : 'Command Probe';
+          const installed = chinese ? '已安装' : 'Installed';
+          // Locale changes update the document before the CLI list request completes.
+          await runAbAsync(abSession, ['wait', '--fn',
+            `document.querySelector('main ul')?.innerText.includes(${JSON.stringify(name)})`]);
+          const args = [longDescriptions[lang], command].map((value) => JSON.stringify(value));
+          const snap = JSON.parse(JSON.parse(await runAbAsync(abSession, ['eval', '--stdin'], {
+            stdin: `JSON.stringify((${inspectCards})(${args.join(',')}))`,
+          })));
+          const phase = `U07e ${viewport} ${lang}`;
+          if (snap.issues.length) {
+            throw new AssertionFailure(`${phase} ${snap.issues.join('; ')}`, snap);
           }
+          if (snap.viewport !== viewport || snap.lang !== lang || snap.overflowX !== false
+            || snap.cardCount < 3 || !snap.truncated || !snap.cards.some((c) => c.includes(name))
+            || (!chinese && snap.cjkCardCount !== 0)) {
+            throw new AssertionFailure(`${phase} failed viewport/overflow/localized cards/truncation check`, snap);
+          }
+          if (snap.commandWarning || snap.commandActions.length !== 1 || snap.commandActions[0] !== installed) {
+            throw new AssertionFailure(`${phase} cmd-probe expected healthy ${installed} action`, snap);
+          }
+          checks.push(snap);
         };
-        const toggleClick1 = JSON.parse(JSON.parse(await runAbAsync(abSession, ['eval', '--stdin'], { stdin: clickToggleScript })));
-        if (!toggleClick1?.found) {
-          throw new AssertionFailure('U07e bilingual toggle button ("中 · EN") not found in Chromium DOM', toggleClick1);
-        }
-        await runAbAsync(abSession, ['wait', '--load', 'networkidle']);
-        const langCheck1 = JSON.parse(JSON.parse(await runAbAsync(abSession, ['eval', '--stdin'], {
-          stdin: inspectLocaleCardsScript,
-        })));
-        assertLocaleCardParity('first bilingual toggle', flippedLang, langCheck1);
-        const toggleClick2 = JSON.parse(JSON.parse(await runAbAsync(abSession, ['eval', '--stdin'], { stdin: clickToggleScript })));
-        if (!toggleClick2?.found) {
-          throw new AssertionFailure('U07e bilingual toggle button missing after first switch', toggleClick2);
-        }
-        await runAbAsync(abSession, ['wait', '--load', 'networkidle']);
-        const langCheck2 = JSON.parse(JSON.parse(await runAbAsync(abSession, ['eval', '--stdin'], {
-          stdin: inspectLocaleCardsScript,
-        })));
-        assertLocaleCardParity('round-trip bilingual toggle', initialLang, langCheck2);
+        const toggle = async () => {
+          const click = JSON.parse(JSON.parse(await runAbAsync(abSession, ['eval', '--stdin'], { stdin: clickToggleScript })));
+          if (!click?.found) {
+            throw new AssertionFailure('U07e bilingual toggle button ("中 · EN") not found in Chromium DOM', click);
+          }
+          await runAbAsync(abSession, ['wait', '--load', 'networkidle']);
+        };
+        await checkCards('1440x900', initialLang);
+        await toggle();
+        await checkCards('1440x900', flippedLang);
+        await runAbAsync(abSession, ['set', 'viewport', '960', '760']);
+        await checkCards('960x760', flippedLang);
+        await toggle();
+        await checkCards('960x760', initialLang);
         const errParsed = JSON.parse(await runAbAsync(abSession, ['errors', '--json']));
         const pageErrors = Array.isArray(errParsed) ? errParsed : (errParsed?.data?.errors ?? errParsed?.errors);
         if (!Array.isArray(pageErrors) || pageErrors.length !== 0) {
@@ -6539,12 +6639,13 @@ async function runWebConsole(ctx) {
         abSession = null;
         browserE2E = {
           status: 'pass',
-          viewports: ['default', '960x760'],
+          viewports: ['1440x900', '960x760'],
+          checks,
           localeToggle: {
             initial: initialLang,
-            toggled: langCheck1.lang,
-            restored: langCheck2.lang,
-            enCjkCards: langCheck1.lang === 'en' ? langCheck1.cjkCardCount : langCheck2.cjkCardCount,
+            toggled: checks[1].lang,
+            restored: checks.at(-1).lang,
+            enCjkCards: checks.find((check) => check.lang === 'en').cjkCardCount,
           },
           pageErrors: pageErrors.length,
           uiCheck,

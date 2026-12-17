@@ -1,3 +1,4 @@
+import type { LifecycleData as WireLifecycleData, LifecycleNodeResult as WireLifecycleNodeResult } from '../ui/ui-contract.js';
 import type { Scope } from '../types.js';
 import { providerKey, type ProviderKey } from '../lifecycle/bound-graph.js';
 import type { CrossScopeActionLevel } from '../lifecycle/action-planner.js';
@@ -35,11 +36,8 @@ export interface PublicDeploymentResult extends Omit<DeploymentReceipt, 'after'>
   products: ProductInstallation[];
   after: PublicDeploymentObservationFacts;
 }
-export interface LifecycleNodeResult {
+export interface LifecycleNodeResult extends WireLifecycleNodeResult {
   providerKey: ProviderKey;
-  pluginId: string;
-  target: RecoveryTarget['agent'];
-  scope: Scope;
   delivery: RecoveryTarget['delivery'];
   execution: RecoveryTarget['execution'];
   crossScopeLevel?: CrossScopeActionLevel;
@@ -55,19 +53,17 @@ export interface LifecycleNodeResult {
   partialDelivery?: true;
 }
 
-export interface LifecycleData {
+export interface LifecycleData extends WireLifecycleData {
   schemaVersion: 3;
   request: { plugins: string[]; scope: Scope | null; context: Scope; targets: string[];
     targetOrigin: 'argument' | 'preference' | 'none'; mode: 'apply' | 'requirements-only' | 'outputs-only' };
   confirmation: Confirmation | null;
-  changes: Record<'requirements' | 'preferences' | 'config' | 'sources' | 'outputs', 'none' | 'changed' | 'unknown'>;
+  changes: NonNullable<WireLifecycleData['changes']>;
   requirements: RecoveryReceipt['intent'];
   nodeResults: LifecycleNodeResult[];
   rootResults: RootTargetStatus[];
-  remainingTargets: Array<{ pluginId: string; target: string; scope: Scope }>;
+  remainingTargets: NonNullable<WireLifecycleData['remainingTargets']>;
   coverage: { scopes: Scope[]; currentProject: boolean; otherProjects: 'unobserved' };
-  allSatisfied?: boolean | null;
-  inSync?: boolean | null;
   commandResults?: PublicCommandProducerResult[];
   nativeToolChanges?: NativeToolChange[];
 }
