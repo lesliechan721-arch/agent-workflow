@@ -2,11 +2,11 @@
 
 > 主协调者独占写，保持 ≤60 行；是 `Stage`、`Budget`、切片 DAG 与状态的唯一真相源（具体 4 档模型选型在派发时由 `spawn-subagent` 裁定），详细任务合同留在 `spec.md` 与 `tasks/<NN>-<slug>.md`。
 
-- **Spec**: `<task>/spec.md (<version>) | 无独立 spec（一句话写清原始目标）`
+- **Spec / Anchor**: `<task>/spec.md (<version>) | 来源路线锚点（已证根因与复现 / 行为等价基线 / 获批提案 / 冻结性能基线）| 无独立 spec（一句话写清原始目标）`
 - **Baseline**: `<branch> @ <commit-sha>`
 - **Stage**: `<awaiting_approval | executing | verifying | delivered>`
 - **Budget**: `<总上限与已用量（换会话或换子代理不重置）>`
-- **Done Predicate**: `<可证伪的整体真实运行完成谓词>`
+- **Done Predicate**: `<可证伪的整体真实运行完成谓词；由外部路线切入时必含来源路线附加门禁>`
 - **Tier**: `<Tier 1 | Tier 2>`
 - **Decision Log**: `<task>/decisions.tsv（Tier 2 必建；Tier 1 按需可选，未启用写 none）>`
 
