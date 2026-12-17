@@ -40,6 +40,7 @@ interface OperationModalProps {
   onClose: () => void;
   onCompleted: () => Promise<void>;
   onRetryTargets: (next: PendingOperationSpec) => void;
+  onExecutingChange?: (executing: boolean) => void;
 }
 
 type ModalPhase = 'previewing' | 'confirm' | 'executing' | 'result' | 'error';
@@ -126,6 +127,7 @@ export function OperationModal({
   onClose,
   onCompleted,
   onRetryTargets,
+  onExecutingChange,
 }: OperationModalProps): ReactElement | null {
   const m = getMessages(locale);
   const [phase, setPhase] = useState<ModalPhase>('previewing');
@@ -192,9 +194,20 @@ export function OperationModal({
     };
   }, [operation, runPreview, abortActiveRequest]);
 
+  useEffect(() => {
+    onExecutingChange?.(Boolean(operation) && phase === 'executing');
+  }, [operation, phase, onExecutingChange]);
+
+  useEffect(() => {
+    return () => {
+      onExecutingChange?.(false);
+    };
+  }, [onExecutingChange]);
+
   if (!operation) return null;
 
   function handleClose(): void {
+    if (phase === 'executing') return;
     abortActiveRequest();
     onClose();
   }
@@ -273,9 +286,16 @@ export function OperationModal({
   }
 
   function renderFooter(): ReactElement {
-    if (phase === 'previewing' || phase === 'executing') {
+    if (phase === 'previewing') {
       return (
         <button type="button" className="btn btn-quiet" onClick={handleClose}>
+          {m.cancel}
+        </button>
+      );
+    }
+    if (phase === 'executing') {
+      return (
+        <button type="button" className="btn btn-quiet" disabled>
           {m.cancel}
         </button>
       );
@@ -339,6 +359,7 @@ export function OperationModal({
     <ModalDialog
       open={Boolean(operation)}
       wide
+      dismissible={phase !== 'executing'}
       title={operation.title}
       closeLabel={m.close}
       onClose={handleClose}

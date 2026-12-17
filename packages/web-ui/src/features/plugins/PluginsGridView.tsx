@@ -16,6 +16,7 @@ interface PluginsGridViewProps {
   contextLabel: string;
   summaries: readonly PluginSummaryView[];
   loading: boolean;
+  loadError?: string | null;
   hasNoTargets: boolean;
   statusUnreadable?: boolean;
   statusDiagnostics?: readonly Diagnostic[];
@@ -37,6 +38,7 @@ export function PluginsGridView({
   contextLabel,
   summaries,
   loading,
+  loadError = null,
   hasNoTargets,
   statusUnreadable = false,
   statusDiagnostics = [],
@@ -91,7 +93,7 @@ export function PluginsGridView({
         </button>
       );
     }
-    if (!entry.installedInActiveScope) {
+    if (!entry.installedInActiveScope || entry.visualState === 'not-installed') {
       return (
         <button
           type="button"
@@ -151,6 +153,22 @@ export function PluginsGridView({
           </button>
         ) : null}
       </header>
+
+      {loadError && baseItems.length > 0 ? (
+        <div className="notice-line notice-line-warn" role="alert">
+          <span className="notice-line-main">
+            <span className="status-dot status-dot-warn" aria-hidden="true" />
+            <span className="notice-line-text">
+              {loadError === 'writeInProgress' ? m.errWriteInProgress : m.errRequestFailed}
+            </span>
+          </span>
+          {onRefreshStatus ? (
+            <button type="button" className="notice-action" onClick={onRefreshStatus}>
+              {m.refresh}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       {statusUnreadable ? (
         <div className="notice-line notice-line-warn" role="alert">
@@ -235,6 +253,18 @@ export function PluginsGridView({
       {loading && baseItems.length === 0 ? (
         <div className="empty-state">
           <p className="empty-desc">{m.loadingConsole}</p>
+        </div>
+      ) : loadError && baseItems.length === 0 ? (
+        <div className="empty-state" role="alert">
+          <p className="empty-title">{m.emptyStatusUnknownTitle}</p>
+          <p className="empty-desc">
+            {loadError === 'writeInProgress' ? m.errWriteInProgress : m.errRequestFailed}
+          </p>
+          {onRefreshStatus ? (
+            <button type="button" className="btn btn-soft" onClick={onRefreshStatus}>
+              {m.refresh}
+            </button>
+          ) : null}
         </div>
       ) : baseItems.length === 0 && mode === 'installed' ? (
         statusUnreadable ? (

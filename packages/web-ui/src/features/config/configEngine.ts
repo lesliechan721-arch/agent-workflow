@@ -793,6 +793,13 @@ export function validateSchemaValue(
           const keyErr = validateStringRules(k, field.validation.key, messages);
           if (keyErr) errors[`${path}.${k}`] = messages.errInvalidKey;
         }
+        if (
+          field.additionalProperties.type === 'number'
+          && (v === '' || v === null || v === undefined)
+        ) {
+          errors[`${path}.${k}`] = messages.errInvalidNumber;
+          continue;
+        }
         validateSchemaValue(field.additionalProperties, v, `${path}.${k}`, isCommonLayer, messages, errors);
       }
     }
@@ -849,7 +856,10 @@ export function sanitizeValueForPatch(
   }
 
   if (field.type === 'number') {
-    if (value === '' && !field.required) return undefined;
+    if (value === '') {
+      if (preserveEmptyString) return '';
+      if (!field.required) return undefined;
+    }
     return typeof value === 'number' ? value : Number(value);
   }
 

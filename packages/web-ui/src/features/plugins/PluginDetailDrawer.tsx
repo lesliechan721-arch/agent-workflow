@@ -204,7 +204,7 @@ export function PluginDetailDrawer({
 
           <div className={styles.actionRow}>
             {!isStatusUnknown && isCommand ? (
-              !summary.installedInUser ? (
+              !summary.installedInUser || summary.visualState === 'not-installed' ? (
                 <button
                   type="button"
                   className="btn btn-primary"

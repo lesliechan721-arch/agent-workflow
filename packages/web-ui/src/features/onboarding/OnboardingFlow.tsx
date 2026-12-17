@@ -44,6 +44,7 @@ export function OnboardingFlow({
   const [pendingForceTarget, setPendingForceTarget] = useState<TargetAvailabilityEntry | null>(null);
   const [pendingInstallConfirm, setPendingInstallConfirm] = useState<{
     plugins: string[];
+    requiresYes: boolean;
     effects: ConfirmationEffect[];
     diagnostics: Diagnostic[];
   } | null>(null);
@@ -171,31 +172,13 @@ export function OnboardingFlow({
           setError(formatReceiptError(preview.result.diagnostics, m.confirmBlockedTitle));
           return;
         }
-        if (preview.result.data.confirmation?.required === true) {
-          setPendingInstallConfirm({
-            plugins: pluginsToInstall,
-            effects: preview.result.data.confirmation.effects ?? [],
-            diagnostics: preview.result.diagnostics ?? [],
-          });
-          return;
-        }
-        // No confirmation required -> execute without yes: true
-        const exec = await apiClient.executeLifecycle({
-          action: 'install',
+        setPendingInstallConfirm({
           plugins: pluginsToInstall,
-          scope: 'user',
-          context: 'user',
+          requiresYes: preview.result.data.confirmation?.required === true,
+          effects: preview.result.data.confirmation?.effects ?? [],
+          diagnostics: preview.result.diagnostics ?? [],
         });
-        if (exec.result.status !== 'success') {
-          const fallback =
-            exec.result.status === 'partial'
-              ? m.outcomePartial
-              : exec.result.status === 'blocked'
-                ? m.outcomeBlocked
-                : m.outcomeFailed;
-          setError(formatReceiptError(exec.result.diagnostics, fallback));
-          return;
-        }
+        return;
       }
       await apiClient.patchUiState({ onboardingDismissed: true });
       await onCompleted();
@@ -466,7 +449,7 @@ export function OnboardingFlow({
                 const pending = pendingInstallConfirm;
                 setPendingInstallConfirm(null);
                 if (!pending) return;
-                void executeOnboardingInstall(pending.plugins, true);
+                void executeOnboardingInstall(pending.plugins, pending.requiresYes);
               }}
             >
               {m.confirmProceed}
@@ -475,6 +458,20 @@ export function OnboardingFlow({
         }
       >
         <p className="modal-copy">{m.onboardConfirmDesc}</p>
+        {pendingInstallConfirm?.plugins.length ? (
+          <ul className={styles.list}>
+            {pendingInstallConfirm.plugins.map((pluginId) => {
+              const matched = recommendedPlugins.find((p) => p.pluginId === pluginId);
+              return (
+                <li key={pluginId} className={styles.row}>
+                  <span className={styles.rowTitle}>
+                    {matched ? `${getPluginDisplayName(matched)} (${pluginId})` : pluginId}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
         {pendingInstallConfirm?.effects.length ? (
           <ul className={styles.list}>
             {pendingInstallConfirm.effects.map((eff, idx) => (
@@ -483,7 +480,9 @@ export function OnboardingFlow({
               </li>
             ))}
           </ul>
-        ) : null}
+        ) : (
+          <p className="field-hint">{m.confirmNoDestructiveEffects}</p>
+        )}
         {pendingInstallConfirm?.diagnostics.length ? (
           <ul className={styles.list}>
             {pendingInstallConfirm.diagnostics.map((diag, idx) => (

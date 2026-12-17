@@ -110,6 +110,8 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   const [pluginItems, setPluginItems] = useState<PluginCatalogItem[]>([]);
   const [pluginStatus, setPluginStatus] = useState<PluginStatusData | undefined>(undefined);
   const [pluginStatusMeta, setPluginStatusMeta] = useState<PluginStatusMeta | undefined>(undefined);
+  const [loadedPluginsContextKey, setLoadedPluginsContextKey] = useState<string | null>(null);
+  const [pluginsLoadError, setPluginsLoadError] = useState<string | null>(null);
   const [pluginsLoading, setPluginsLoading] = useState(false);
 
   const [sources, setSources] = useState<SourceStatusEntry[]>([]);
@@ -122,9 +124,11 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   const [configTarget, setConfigTarget] = useState<ConfigTargetState | null>(null);
   const [configDirty, setConfigDirty] = useState(false);
   const [configBusy, setConfigBusy] = useState(false);
+  const [configResetKey, setConfigResetKey] = useState(0);
   const [pendingAppNav, setPendingAppNav] = useState<PendingAppNav | null>(null);
   const [addProjectOpen, setAddProjectOpen] = useState(false);
   const [pendingOp, setPendingOp] = useState<PendingOperationSpec | null>(null);
+  const [opExecuting, setOpExecuting] = useState(false);
   const [quitOpen, setQuitOpen] = useState(false);
   const [sessionState, setSessionState] = useState<'active' | 'stopping' | 'stopped'>('active');
   const [toast, setToast] = useState<string | null>(null);
@@ -132,9 +136,15 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
 
   const shellRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const bootstrapRef = useRef<BootstrapResponse | null>(bootstrap);
+  bootstrapRef.current = bootstrap;
   const latestLocaleRef = useRef<UiLocale>(locale);
   latestLocaleRef.current = locale;
   const localeMutationSeqRef = useRef(0);
+  const pendingLocalePersistRef = useRef<UiLocale | null>(null);
+  const persistLocaleInFlightRef = useRef(false);
+  const retryLocaleAfterInFlightRef = useRef(false);
+  const mountedRef = useRef(true);
   const pluginsLoadSeqRef = useRef(0);
   const pluginsAbortRef = useRef<AbortController | null>(null);
   const targetsLoadSeqRef = useRef(0);
@@ -168,7 +178,9 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
       pluginsAbortRef.current?.abort();
       targetsAbortRef.current?.abort();
@@ -255,6 +267,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     const requestContextKey = requestContext === 'user' ? 'user' : `project:${requestContext.projectRoot}`;
     const requestLocale = latestLocaleRef.current;
     setPluginsLoading(true);
+    setPluginsLoadError(null);
     try {
       const res = await apiClient.getPlugins(contextRefToQuery(requestContext), requestLocale, controller.signal);
       const currentContext = latestActiveContextRef.current;
@@ -273,8 +286,20 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         status: res.status.result.status as CommandStatus,
         diagnostics: (res.status.result.diagnostics ?? []) as Diagnostic[],
       });
-    } catch {
-      // Keep previous list on transient error
+      setLoadedPluginsContextKey(requestContextKey);
+      setPluginsLoadError(null);
+    } catch (err) {
+      const currentContext = latestActiveContextRef.current;
+      const currentContextKey = currentContext === 'user' ? 'user' : `project:${currentContext.projectRoot}`;
+      if (
+        controller.signal.aborted
+        || seq !== pluginsLoadSeqRef.current
+        || requestLocale !== latestLocaleRef.current
+        || requestContextKey !== currentContextKey
+      ) {
+        return;
+      }
+      setPluginsLoadError(err instanceof ApiClientError ? err.code : 'requestFailed');
     } finally {
       signal?.removeEventListener('abort', onExternalAbort);
       if (seq === pluginsLoadSeqRef.current) {
@@ -328,15 +353,20 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   }, [bootstrap !== null, activeContextProjectRoot, locale, sessionState, loadPlugins]);
 
   const activeScope: 'user' | 'project' = activeContext === 'user' ? 'user' : 'project';
+  const activeContextKey = activeContext === 'user' ? 'user' : `project:${activeContext.projectRoot}`;
+  const pluginsContextStale = loadedPluginsContextKey !== activeContextKey;
+  const effectivePluginItems = pluginsContextStale ? [] : pluginItems;
+  const effectivePluginStatus = pluginsContextStale ? undefined : pluginStatus;
+  const effectivePluginStatusMeta = pluginsContextStale ? undefined : pluginStatusMeta;
 
   const pluginStatusUnreadable = useMemo(
-    () => isPluginStatusUnreadable(pluginStatus, pluginStatusMeta),
-    [pluginStatus, pluginStatusMeta],
+    () => isPluginStatusUnreadable(effectivePluginStatus, effectivePluginStatusMeta),
+    [effectivePluginStatus, effectivePluginStatusMeta],
   );
 
   const pluginSummaries = useMemo(
-    () => buildPluginSummaries(pluginItems, pluginStatus, activeScope, pluginStatusMeta),
-    [pluginItems, pluginStatus, activeScope, pluginStatusMeta],
+    () => buildPluginSummaries(effectivePluginItems, effectivePluginStatus, activeScope, effectivePluginStatusMeta),
+    [effectivePluginItems, effectivePluginStatus, activeScope, effectivePluginStatusMeta],
   );
 
   const drawerSummary = useMemo(
@@ -351,7 +381,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     el.inert = Boolean(drawerSummary);
   }, [drawerSummary]);
 
-  function applySnapshot(snapshot: UiStateSnapshot): void {
+  const applySnapshot = useCallback((snapshot: UiStateSnapshot): void => {
     latestActiveContextRef.current = snapshot.activeContext;
     setBootstrap((prev) => (prev ? { ...prev, ...snapshot } : prev));
     if (snapshot.warning === 'uiStateNotSaved') {
@@ -360,20 +390,58 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     if (snapshot.warning === 'allProjectsPinned') {
       setWarningCode('allProjectsPinned');
     }
-  }
+  }, []);
+
+  const flushPendingLocalePersist = useCallback(async () => {
+    if (!mountedRef.current || !tokenRef.current || !bootstrapRef.current) return;
+    if (persistLocaleInFlightRef.current) {
+      retryLocaleAfterInFlightRef.current = true;
+      return;
+    }
+    const targetLocale = pendingLocalePersistRef.current;
+    if (!targetLocale) return;
+
+    pendingLocalePersistRef.current = null;
+    persistLocaleInFlightRef.current = true;
+    let deferredByWrite = false;
+    try {
+      const snapshot = await apiClient.patchUiState({ locale: targetLocale });
+      if (mountedRef.current) applySnapshot(snapshot);
+    } catch (err) {
+      if (err instanceof ApiClientError && err.code === 'writeInProgress') {
+        deferredByWrite = true;
+        if (pendingLocalePersistRef.current === null) {
+          pendingLocalePersistRef.current = targetLocale;
+        }
+      }
+      // Locale remains switched in memory even if weak state failed to persist
+    } finally {
+      persistLocaleInFlightRef.current = false;
+      const shouldRetryNow =
+        mountedRef.current
+        && pendingLocalePersistRef.current !== null
+        && (retryLocaleAfterInFlightRef.current || (!deferredByWrite && pendingLocalePersistRef.current !== targetLocale));
+      retryLocaleAfterInFlightRef.current = false;
+      if (shouldRetryNow) {
+        void flushPendingLocalePersist();
+      }
+    }
+  }, [apiClient, applySnapshot]);
+
+  useEffect(() => {
+    if (!configBusy && !opExecuting && pendingLocalePersistRef.current) {
+      void flushPendingLocalePersist();
+    }
+  }, [configBusy, opExecuting, flushPendingLocalePersist]);
 
   async function handleToggleLocale(): Promise<void> {
     const next: UiLocale = locale === 'zh-CN' ? 'en' : 'zh-CN';
     localeMutationSeqRef.current += 1;
     latestLocaleRef.current = next;
     setLocale(next);
-    if (token && bootstrap) {
-      try {
-        const snapshot = await apiClient.patchUiState({ locale: next });
-        applySnapshot(snapshot);
-      } catch {
-        // Locale remains switched in memory even if weak state failed to persist
-      }
+    if (tokenRef.current && bootstrapRef.current) {
+      pendingLocalePersistRef.current = next;
+      await flushPendingLocalePersist();
     }
   }
 
@@ -645,7 +713,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         locale={locale}
         targets={targets}
         targetsLoading={targetsLoading}
-        recommendedPlugins={pluginItems}
+        recommendedPlugins={effectivePluginItems}
         apiClient={apiClient}
         onToggleLocale={() => void handleToggleLocale()}
         onCompleted={async () => {
@@ -665,6 +733,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   const installedSummaries = pluginSummaries.filter((s) => s.installedInActiveScope);
   const hasInstalledUpdates = installedSummaries.some((s) => s.visualState === 'update-available');
   const hasInstalledAttention = pluginStatusUnreadable
+    || Boolean(pluginsLoadError)
     || installedSummaries.some((s) => s.visualState === 'attention');
 
   const liveConfigDisplayName = configTarget
@@ -765,12 +834,13 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
                 setConfigTarget(null);
                 setConfigDirty(false);
               }}
-              onSaved={() => showToast(m.outcomeSuccess)}
+              onSaved={() => showToast(getMessages(latestLocaleRef.current).outcomeSuccess)}
               onRefreshPlugins={async () => {
                 await loadPlugins();
               }}
               onDirtyChange={setConfigDirty}
               onBusyChange={setConfigBusy}
+              resetSignal={configResetKey}
             />
           ) : activeNav === 'explore' || activeNav === 'installed' ? (
             <PluginsGridView
@@ -778,10 +848,11 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
               locale={locale}
               contextLabel={contextLabel}
               summaries={pluginSummaries}
-              loading={pluginsLoading}
+              loading={pluginsLoading || (pluginsContextStale && !pluginsLoadError)}
+              loadError={pluginsLoadError}
               hasNoTargets={targetsLoaded && !hasSavedTargets}
               statusUnreadable={pluginStatusUnreadable}
-              statusDiagnostics={pluginStatusMeta?.diagnostics ?? []}
+              statusDiagnostics={effectivePluginStatusMeta?.diagnostics ?? []}
               onRefreshStatus={() => void loadPlugins()}
               onOpenDetail={(summary) => setDrawerPluginId(summary.item.pluginId)}
               onInstall={(summary) => handleInstallPlugin(summary)}
@@ -800,6 +871,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
               onTargetsUpdated={async () => {
                 await loadTargets();
                 await loadPlugins();
+                void flushPendingLocalePersist();
               }}
               onRequestSync={handleSyncAll}
             />
@@ -858,11 +930,16 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         operation={pendingOp}
         locale={locale}
         apiClient={apiClient}
-        onClose={() => setPendingOp(null)}
+        onClose={() => {
+          setPendingOp(null);
+          void flushPendingLocalePersist();
+        }}
         onCompleted={async () => {
           await Promise.all([loadPlugins(), loadSources(), loadTargets()]);
+          void flushPendingLocalePersist();
         }}
         onRetryTargets={(next) => setPendingOp(next)}
+        onExecutingChange={setOpExecuting}
       />
 
       <ModalDialog
@@ -887,6 +964,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
                 setPendingAppNav(null);
                 if (!nav) return;
                 setConfigDirty(false);
+                setConfigResetKey((k) => k + 1);
                 executeAppNav(nav);
               }}
             >

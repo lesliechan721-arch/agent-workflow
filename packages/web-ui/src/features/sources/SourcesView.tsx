@@ -29,6 +29,20 @@ interface RemoteCheckState {
   checking: boolean;
   entry?: SourceRemoteEntry;
   failed?: boolean;
+  checkedActiveIdentity?: string;
+}
+
+export function getSourceActiveIdentity(src: SourceStatusEntry | undefined): string {
+  if (!src) return '';
+  return JSON.stringify({
+    snapshotDigest: src.active?.snapshotDigest ?? null,
+    manifestDigest: src.active?.manifestDigest ?? null,
+    resolvedCommit: src.active?.resolvedCommit ?? null,
+    requestedRef: src.active?.requestedRef ?? null,
+    activatedAt: src.active?.activatedAt ?? null,
+    catalogVersion: src.catalogVersion ?? null,
+    configMatchesActive: src.configMatchesActive ?? null,
+  });
 }
 
 export function hasSourceUpdate(
@@ -38,27 +52,27 @@ export function hasSourceUpdate(
   if (src.configMatchesActive === false) return true;
   if (!remoteEntry || remoteEntry.checked === false) return false;
   const candidate = remoteEntry.candidate;
-  if (
-    candidate?.snapshotDigest
-    && src.active?.snapshotDigest
-    && candidate.snapshotDigest !== src.active.snapshotDigest
-  ) {
+  if (candidate && !src.active) {
     return true;
   }
-  if (
-    candidate?.manifestDigest
-    && src.active?.manifestDigest
-    && candidate.manifestDigest !== src.active.manifestDigest
-  ) {
-    return true;
+
+  let comparedIdentity = false;
+  if (candidate?.snapshotDigest && src.active?.snapshotDigest) {
+    comparedIdentity = true;
+    if (candidate.snapshotDigest !== src.active.snapshotDigest) return true;
   }
-  if (
-    candidate?.resolvedCommit
-    && src.active?.resolvedCommit
-    && candidate.resolvedCommit !== src.active.resolvedCommit
-  ) {
-    return true;
+  if (candidate?.manifestDigest && src.active?.manifestDigest) {
+    comparedIdentity = true;
+    if (candidate.manifestDigest !== src.active.manifestDigest) return true;
   }
+  if (candidate?.resolvedCommit && src.active?.resolvedCommit) {
+    comparedIdentity = true;
+    if (candidate.resolvedCommit !== src.active.resolvedCommit) return true;
+  }
+  if (comparedIdentity) {
+    return false;
+  }
+
   const changes = remoteEntry.impact?.changes;
   if (
     changes
@@ -73,9 +87,6 @@ export function hasSourceUpdate(
     && src.catalogVersion
     && candidate.catalogVersion !== src.catalogVersion
   ) {
-    return true;
-  }
-  if (candidate && !src.active) {
     return true;
   }
   return false;
@@ -109,6 +120,8 @@ export function SourcesView({
   const [setPrimary, setSetPrimary] = useState(false);
 
   const mountedRef = useRef(true);
+  const sourcesRef = useRef(sources);
+  sourcesRef.current = sources;
   const poolRef = useRef<ConcurrencyPool | null>(null);
   if (poolRef.current === null) {
     poolRef.current = createConcurrencyPool(2, () => {
@@ -124,15 +137,46 @@ export function SourcesView({
     };
   }, []);
 
+  // Invalidate stale cached check results whenever a source's active identity changes (e.g. after sync)
+  useEffect(() => {
+    setChecks((prev) => {
+      let changed = false;
+      const next: Record<string, RemoteCheckState> = {};
+      const byId = new Map(sources.map((s) => [s.sourceId, s]));
+      for (const [id, state] of Object.entries(prev)) {
+        const src = byId.get(id);
+        if (!src) {
+          changed = true;
+          continue;
+        }
+        if (
+          !state.checking
+          && state.checkedActiveIdentity !== undefined
+          && state.checkedActiveIdentity !== getSourceActiveIdentity(src)
+        ) {
+          changed = true;
+          continue;
+        }
+        next[id] = state;
+      }
+      return changed ? next : prev;
+    });
+  }, [sources]);
+
   const enqueueSourceCheck = useCallback((id: string) => {
     const pool = poolRef.current;
     if (!pool) return;
+    const srcAtStart = sourcesRef.current.find((s) => s.sourceId === id);
     const accepted = pool.enqueue(id, async (signal) => {
       try {
         const receipt = await apiClient.checkSource(id, signal);
         if (!mountedRef.current || signal.aborted) return;
         const remoteEntry = receipt.result.data.remote?.find((r) => r.sourceId === id)
           ?? receipt.result.data.remote?.[0];
+        const checkedSource =
+          receipt.result.data.sources?.find((s) => s.sourceId === id)
+          ?? sourcesRef.current.find((s) => s.sourceId === id)
+          ?? srcAtStart;
         const ok = receipt.result.status === 'success' || receipt.result.status === 'partial';
         setChecks((prev) => ({
           ...prev,
@@ -140,6 +184,7 @@ export function SourcesView({
             checking: false,
             entry: remoteEntry,
             failed: !ok || remoteEntry?.checked === false,
+            checkedActiveIdentity: getSourceActiveIdentity(checkedSource),
           },
         }));
       } catch {
@@ -148,7 +193,14 @@ export function SourcesView({
           setChecks((prev) => ({ ...prev, [id]: { ...prev[id], checking: false } }));
           return;
         }
-        setChecks((prev) => ({ ...prev, [id]: { checking: false, failed: true } }));
+        setChecks((prev) => ({
+          ...prev,
+          [id]: {
+            checking: false,
+            failed: true,
+            checkedActiveIdentity: getSourceActiveIdentity(sourcesRef.current.find((s) => s.sourceId === id) ?? srcAtStart),
+          },
+        }));
       }
     });
     if (accepted) {
@@ -205,9 +257,9 @@ export function SourcesView({
       || Boolean(src.configuration?.path && !src.configuration?.url);
     const refPolicy = src.configuration?.refPolicy;
     const initialRef =
-      refPolicy?.type === 'default'
-        ? ''
-        : (refPolicy?.ref ?? src.active?.requestedRef ?? '');
+      refPolicy?.type === 'explicit'
+        ? (refPolicy.ref ?? '')
+        : '';
     const isPrimary = src.sourceId === primarySourceId || Boolean(src.configuration?.primary);
 
     setFormMode('edit');
@@ -230,18 +282,29 @@ export function SourcesView({
 
     let req: SourceMutationRequest;
     if (formMode === 'edit' && editingSource) {
+      const isEditingPath =
+        editingSource.configuration?.type === 'path'
+        || editingSource.configuration?.type === 'local'
+        || Boolean(editingSource.configuration?.path && !editingSource.configuration?.url);
       const prevSubdir = editingSource.configuration?.subdir;
       const cleanSubdir = subdir.trim();
+      const prevRefPolicy = editingSource.configuration?.refPolicy;
+      const prevExplicitRef = prevRefPolicy?.type === 'explicit' ? (prevRefPolicy.ref ?? '') : '';
+      const nextRef = gitRef.trim();
+      const refPatch: { ref?: string; defaultRef?: boolean } =
+        nextRef !== prevExplicitRef
+          ? (nextRef ? { ref: nextRef } : { defaultRef: true })
+          : {};
       const wasPrimary =
         editingSource.sourceId === primarySourceId || Boolean(editingSource.configuration?.primary);
 
       req = {
         action: 'update',
         id: cleanId,
-        ...(sourceType === 'git'
+        ...(!isEditingPath
           ? {
               git: gitUrl.trim(),
-              ...(gitRef.trim() ? { ref: gitRef.trim() } : { defaultRef: true }),
+              ...refPatch,
               ...(cleanSubdir
                 ? { subdir: cleanSubdir }
                 : prevSubdir
@@ -332,7 +395,14 @@ export function SourcesView({
       ) : (
         <ul className={styles.list}>
           {sources.map((src) => {
-            const check = checks[src.sourceId];
+            const rawCheck = checks[src.sourceId];
+            const checkStale = Boolean(
+              rawCheck
+              && !rawCheck.checking
+              && rawCheck.checkedActiveIdentity !== undefined
+              && rawCheck.checkedActiveIdentity !== getSourceActiveIdentity(src),
+            );
+            const check = checkStale ? undefined : rawCheck;
             const isPrimary = src.sourceId === primarySourceId || Boolean(src.configuration?.primary);
             const location = src.configuration?.url ?? src.configuration?.path ?? '';
             const hasUpdate = hasSourceUpdate(src, check?.entry);
@@ -473,24 +543,30 @@ export function SourcesView({
 
           <div className="field">
             <span className="field-label">{m.sourceTypeLabel}</span>
-            <div className="segmented" role="group" aria-label={m.sourceTypeLabel}>
-              <button
-                type="button"
-                className="seg-btn"
-                aria-pressed={sourceType === 'git'}
-                onClick={() => setSourceType('git')}
-              >
-                {m.sourceTypeGit}
-              </button>
-              <button
-                type="button"
-                className="seg-btn"
-                aria-pressed={sourceType === 'path'}
-                onClick={() => setSourceType('path')}
-              >
-                {m.sourceTypePath}
-              </button>
-            </div>
+            {formMode === 'edit' ? (
+              <p className={styles.readonlyType}>
+                {sourceType === 'git' ? m.sourceTypeGit : m.sourceTypePath}
+              </p>
+            ) : (
+              <div className="segmented" role="group" aria-label={m.sourceTypeLabel}>
+                <button
+                  type="button"
+                  className="seg-btn"
+                  aria-pressed={sourceType === 'git'}
+                  onClick={() => setSourceType('git')}
+                >
+                  {m.sourceTypeGit}
+                </button>
+                <button
+                  type="button"
+                  className="seg-btn"
+                  aria-pressed={sourceType === 'path'}
+                  onClick={() => setSourceType('path')}
+                >
+                  {m.sourceTypePath}
+                </button>
+              </div>
+            )}
           </div>
 
           {sourceType === 'git' ? (

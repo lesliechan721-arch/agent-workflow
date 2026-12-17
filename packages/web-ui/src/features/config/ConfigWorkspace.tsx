@@ -50,12 +50,14 @@ import type {
 } from './configTypes.ts';
 import {
   KvObjectControl,
+  KvValidationContext,
   ObjectPropertiesEditor,
   ProvenanceInline,
   ScalarArrayControl,
   ScalarFieldControl,
   SensitiveFieldRow,
   SetFieldControl,
+  type KvFieldErrorKind,
 } from './FieldRenderers.tsx';
 import { SuggestionsModal } from './SuggestionsModal.tsx';
 import styles from './ConfigWorkspace.module.css';
@@ -75,6 +77,7 @@ export interface ConfigWorkspaceProps {
   onRefreshPlugins: () => Promise<void>;
   onDirtyChange?: (dirty: boolean) => void;
   onBusyChange?: (busy: boolean) => void;
+  resetSignal?: number;
 }
 
 type PendingNavigation =
@@ -136,9 +139,12 @@ export function ConfigWorkspace({
   onRefreshPlugins,
   onDirtyChange,
   onBusyChange,
+  resetSignal = 0,
 }: ConfigWorkspaceProps): ReactElement {
   const globalM = getMessages(locale);
   const cm = getConfigMessages(locale);
+  const latestLocaleRef = useRef<UiLocale>(locale);
+  latestLocaleRef.current = locale;
 
   const [selectedLayer, setSelectedLayer] = useState<ConfigLayerSelection>('all');
   const [activeSectionId, setActiveSectionId] = useState<string>('');
@@ -166,12 +172,17 @@ export function ConfigWorkspace({
   } | null>(null);
   const [confirmSensitiveInputs, setConfirmSensitiveInputs] = useState<Record<string, string>>({});
   const [suggestionsTarget, setSuggestionsTarget] = useState<SuggestionsModalTarget | null>(null);
+  const [draftResetGen, setDraftResetGen] = useState(0);
+  const [kvFieldErrors, setKvFieldErrors] = useState<Record<string, KvFieldErrorKind>>({});
 
   const loadSeqRef = useRef(0);
   const mutationSeqRef = useRef(0);
   const mutationAbortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   const prevLayerIdentityRef = useRef<string>('');
+  const prevResetSignalRef = useRef(resetSignal);
+  const baselineValuesRef = useRef(baselineValues);
+  baselineValuesRef.current = baselineValues;
   const isDirtyRef = useRef(false);
   const dirtyKeysRef = useRef<Set<string>>(new Set());
   const unsetKeysRef = useRef<Set<string>>(new Set());
@@ -222,6 +233,19 @@ export function ConfigWorkspace({
     setConfirmSensitiveInputs({});
   }, []);
 
+  const handleKvErrorChange = useCallback((fieldPath: string, error: KvFieldErrorKind | null) => {
+    setKvFieldErrors((prev) => {
+      if (error === null) {
+        if (!Object.hasOwn(prev, fieldPath)) return prev;
+        const next = { ...prev };
+        delete next[fieldPath];
+        return next;
+      }
+      if (prev[fieldPath] === error) return prev;
+      return { ...prev, [fieldPath]: error };
+    });
+  }, []);
+
   const clearDraftState = useCallback((nextBaseline: Record<string, unknown>) => {
     setBaselineValues(nextBaseline);
     setDraftValues(cloneValue(nextBaseline));
@@ -229,17 +253,38 @@ export function ConfigWorkspace({
     setTouchedKeys(new Set());
     // Immediately wipe any sensitive input buffers from React memory
     setSensitiveDrafts({});
+    setKvFieldErrors({});
     setValidationVisible(false);
   }, []);
 
+  useEffect(() => {
+    if (resetSignal === prevResetSignalRef.current) return;
+    prevResetSignalRef.current = resetSignal;
+    clearDraftState(baselineValuesRef.current);
+    setReceiptBanner(null);
+    setPendingNav(null);
+    setPendingConfirm(null);
+    setConfirmSensitiveInputs({});
+    setResetConfirmOpen(false);
+    setSuggestionsTarget(null);
+    setDraftResetGen((g) => g + 1);
+  }, [resetSignal, clearDraftState]);
+
   const loadConfig = useCallback(
     async (options: { preserveDraft?: boolean; signal?: AbortSignal } = {}) => {
+      const requestLocale = latestLocaleRef.current;
       if (typeof apiClient?.getPluginConfig !== 'function') {
         setLoading(false);
         setSchemaData(null);
         setLoadFailure({
           kind: 'schema-unavailable',
-          diagnostics: [{ code: 'configSchemaUnavailable', severity: 'error', message: cm.errorSchemaDesc }],
+          diagnostics: [
+            {
+              code: 'configSchemaUnavailable',
+              severity: 'error',
+              message: getConfigMessages(requestLocale).errorSchemaDesc,
+            },
+          ],
           code: 'configSchemaUnavailable',
         });
         return;
@@ -256,7 +301,7 @@ export function ConfigWorkspace({
           sourceId,
           pluginName,
           contextQuery,
-          locale,
+          requestLocale,
           selectedPlatform,
           options.signal,
         );
@@ -265,6 +310,7 @@ export function ConfigWorkspace({
           || options.signal?.aborted
           || mySeq !== loadSeqRef.current
           || activeIdentityRef.current !== requestIdentity
+          || requestLocale !== latestLocaleRef.current
         ) {
           return;
         }
@@ -385,7 +431,7 @@ export function ConfigWorkspace({
                   sourceId,
                   refPlugin,
                   contextQuery,
-                  locale,
+                  requestLocale,
                   selectedPlatform,
                   options.signal,
                 );
@@ -394,6 +440,7 @@ export function ConfigWorkspace({
                   || options.signal?.aborted
                   || mySeq !== loadSeqRef.current
                   || activeIdentityRef.current !== requestIdentity
+                  || requestLocale !== latestLocaleRef.current
                 ) {
                   return;
                 }
@@ -417,13 +464,20 @@ export function ConfigWorkspace({
           || options.signal?.aborted
           || mySeq !== loadSeqRef.current
           || activeIdentityRef.current !== requestIdentity
+          || requestLocale !== latestLocaleRef.current
         ) {
           return;
         }
         const code = err instanceof ApiClientError ? err.code : 'configSchemaUnavailable';
         setLoadFailure({
           kind: CORRUPT_STORE_CODES.has(code) ? 'store-corrupted' : 'schema-unavailable',
-          diagnostics: [{ code, severity: 'error', message: cm.errorSchemaDesc }],
+          diagnostics: [
+            {
+              code,
+              severity: 'error',
+              message: getConfigMessages(latestLocaleRef.current).errorSchemaDesc,
+            },
+          ],
           code,
         });
       } finally {
@@ -432,6 +486,7 @@ export function ConfigWorkspace({
           && !options.signal?.aborted
           && mySeq === loadSeqRef.current
           && activeIdentityRef.current === requestIdentity
+          && requestLocale === latestLocaleRef.current
         ) {
           setLoading(false);
         }
@@ -440,11 +495,9 @@ export function ConfigWorkspace({
     [
       apiClient,
       clearDraftState,
-      cm.errorSchemaDesc,
       contextQuery,
       isCommonLayer,
       layerIdentity,
-      locale,
       pluginName,
       selectedPlatform,
       sourceId,
@@ -501,7 +554,9 @@ export function ConfigWorkspace({
     [fields, entriesByKey, baselineValues, draftValues, unsetKeys, sensitiveDrafts, selectedLayer],
   );
 
-  const isDirty = patchInfo.changeCount > 0;
+  const kvErrorCount = Object.keys(kvFieldErrors).length;
+  const effectiveChangeCount = Math.max(patchInfo.changeCount, kvErrorCount);
+  const isDirty = effectiveChangeCount > 0;
   isDirtyRef.current = isDirty;
   const dirtyKeySet = useMemo(() => new Set(patchInfo.dirtyKeys), [patchInfo.dirtyKeys]);
   dirtyKeysRef.current = dirtyKeySet;
@@ -523,18 +578,24 @@ export function ConfigWorkspace({
     return set;
   }, [touchedKeys, entriesByKey, selectedLayer, patchInfo.dirtyKeys]);
 
-  const validation = useMemo(
-    () =>
-      validateDraftFields(
-        fields,
-        draftValues,
-        touchedOrStoredKeys,
-        sensitiveDrafts,
-        isCommonLayer,
-        cm,
-      ),
-    [fields, draftValues, touchedOrStoredKeys, sensitiveDrafts, isCommonLayer, cm],
-  );
+  const validation = useMemo(() => {
+    const base = validateDraftFields(
+      fields,
+      draftValues,
+      touchedOrStoredKeys,
+      sensitiveDrafts,
+      isCommonLayer,
+      cm,
+    );
+    if (Object.keys(kvFieldErrors).length === 0) return base;
+    const merged: Record<string, string> = { ...base.byPath };
+    for (const [path, kind] of Object.entries(kvFieldErrors)) {
+      if (kind === 'duplicateKey') {
+        merged[path] = cm.errDuplicateKvKey;
+      }
+    }
+    return { byPath: merged };
+  }, [fields, draftValues, touchedOrStoredKeys, sensitiveDrafts, isCommonLayer, cm, kvFieldErrors]);
 
   const visibleValidationErrors = validationVisible ? validation.byPath : {};
   const hasStoredInLayer = useMemo(
@@ -603,6 +664,7 @@ export function ConfigWorkspace({
     if (busyAction !== null) return;
     clearDraftState(baselineValues);
     setReceiptBanner(null);
+    setDraftResetGen((g) => g + 1);
   }
 
   function requestLayerSwitch(nextLayer: ConfigLayerSelection): void {
@@ -636,6 +698,7 @@ export function ConfigWorkspace({
       onBack();
     } else {
       clearDraftState(baselineValues);
+      setDraftResetGen((g) => g + 1);
       setSelectedLayer(nav.targetLayer);
     }
   }
@@ -728,6 +791,7 @@ export function ConfigWorkspace({
         return;
       }
       const code = err instanceof ApiClientError ? err.code : 'requestFailed';
+      const latestM = getMessages(latestLocaleRef.current);
       setReceiptBanner({
         kind: 'error',
         savedOk: false,
@@ -737,7 +801,7 @@ export function ConfigWorkspace({
           {
             code,
             severity: 'error',
-            message: code === 'writeInProgress' ? globalM.errWriteInProgress : globalM.errRequestFailed,
+            message: code === 'writeInProgress' ? latestM.errWriteInProgress : latestM.errRequestFailed,
           },
         ],
       });
@@ -864,6 +928,7 @@ export function ConfigWorkspace({
         return;
       }
       const code = err instanceof ApiClientError ? err.code : 'requestFailed';
+      const latestM = getMessages(latestLocaleRef.current);
       setReceiptBanner({
         kind: 'error',
         savedOk: false,
@@ -873,7 +938,7 @@ export function ConfigWorkspace({
           {
             code,
             severity: 'error',
-            message: code === 'writeInProgress' ? globalM.errWriteInProgress : globalM.errRequestFailed,
+            message: code === 'writeInProgress' ? latestM.errWriteInProgress : latestM.errRequestFailed,
           },
         ],
       });
@@ -950,6 +1015,7 @@ export function ConfigWorkspace({
         return;
       }
       const code = err instanceof ApiClientError ? err.code : 'requestFailed';
+      const latestM = getMessages(latestLocaleRef.current);
       setReceiptBanner({
         kind: 'error',
         savedOk: false,
@@ -959,7 +1025,7 @@ export function ConfigWorkspace({
           {
             code,
             severity: 'error',
-            message: code === 'writeInProgress' ? globalM.errWriteInProgress : globalM.errRequestFailed,
+            message: code === 'writeInProgress' ? latestM.errWriteInProgress : latestM.errRequestFailed,
           },
         ],
       });
@@ -1112,11 +1178,13 @@ export function ConfigWorkspace({
             />
           </div>
           <KvObjectControl
+            fieldPath={key}
             label={field.title ?? key}
             description={field.description}
             valueSchema={typeof field.additionalProperties === 'object' ? field.additionalProperties : undefined}
             value={isRecord(draftValues[key]) ? (draftValues[key] as Record<string, unknown>) : undefined}
             error={visibleValidationErrors[key]}
+            validationErrors={visibleValidationErrors}
             locale={locale}
             onChange={(next) => updateFieldDraft(key, Object.keys(next).length > 0 ? next : undefined)}
           />
@@ -1502,38 +1570,44 @@ export function ConfigWorkspace({
 
           {/* Active Section Panel */}
           {activeSection ? (
-            <fieldset disabled={busyAction !== null} className={styles.formFieldset}>
-              <div role={showTabs ? 'tabpanel' : undefined} className={styles.sectionPanel}>
-                {activeSection.kind === 'collection' && activeSection.primaryFieldKey ? (
-                  <CollectionSection
-                    fieldKey={activeSection.primaryFieldKey}
-                    field={fields[activeSection.primaryFieldKey]!}
-                    entry={entriesByKey[activeSection.primaryFieldKey]}
-                    value={draftValues[activeSection.primaryFieldKey]}
-                    isDirty={dirtyKeySet.has(activeSection.primaryFieldKey)}
-                    canRestore={
-                      isStoredInCurrentLayer(entriesByKey[activeSection.primaryFieldKey], selectedLayer)
-                      || dirtyKeySet.has(activeSection.primaryFieldKey)
-                    }
-                    isCommonLayer={isCommonLayer}
-                    presentation={presentation}
-                    locale={locale}
-                    validationErrors={visibleValidationErrors}
-                    localValues={draftValues}
-                    externalPluginValues={externalPluginValues}
-                    availablePlatforms={availablePlatforms}
-                    onSwitchPlatform={(target) => requestLayerSwitch(target)}
-                    onChange={(nextVal) => updateFieldDraft(activeSection.primaryFieldKey!, nextVal)}
-                    onRestore={() => restoreField(activeSection.primaryFieldKey!)}
-                    onOpenSuggestions={(spec) => setSuggestionsTarget(spec)}
-                  />
-                ) : (
-                  <div className={styles.settingList}>
-                    {activeSection.fieldKeys.map((key) => renderTopLevelFieldRow(key))}
-                  </div>
-                )}
-              </div>
-            </fieldset>
+            <KvValidationContext.Provider value={handleKvErrorChange}>
+              <fieldset
+                key={`${resetSignal}:${draftResetGen}`}
+                disabled={busyAction !== null}
+                className={styles.formFieldset}
+              >
+                <div role={showTabs ? 'tabpanel' : undefined} className={styles.sectionPanel}>
+                  {activeSection.kind === 'collection' && activeSection.primaryFieldKey ? (
+                    <CollectionSection
+                      fieldKey={activeSection.primaryFieldKey}
+                      field={fields[activeSection.primaryFieldKey]!}
+                      entry={entriesByKey[activeSection.primaryFieldKey]}
+                      value={draftValues[activeSection.primaryFieldKey]}
+                      isDirty={dirtyKeySet.has(activeSection.primaryFieldKey)}
+                      canRestore={
+                        isStoredInCurrentLayer(entriesByKey[activeSection.primaryFieldKey], selectedLayer)
+                        || dirtyKeySet.has(activeSection.primaryFieldKey)
+                      }
+                      isCommonLayer={isCommonLayer}
+                      presentation={presentation}
+                      locale={locale}
+                      validationErrors={visibleValidationErrors}
+                      localValues={draftValues}
+                      externalPluginValues={externalPluginValues}
+                      availablePlatforms={availablePlatforms}
+                      onSwitchPlatform={(target) => requestLayerSwitch(target)}
+                      onChange={(nextVal) => updateFieldDraft(activeSection.primaryFieldKey!, nextVal)}
+                      onRestore={() => restoreField(activeSection.primaryFieldKey!)}
+                      onOpenSuggestions={(spec) => setSuggestionsTarget(spec)}
+                    />
+                  ) : (
+                    <div className={styles.settingList}>
+                      {activeSection.fieldKeys.map((key) => renderTopLevelFieldRow(key))}
+                    </div>
+                  )}
+                </div>
+              </fieldset>
+            </KvValidationContext.Provider>
           ) : null}
         </>
       )}
@@ -1548,9 +1622,9 @@ export function ConfigWorkspace({
           <span className={styles.dirtyText}>
             <span className={`${styles.dot} ${styles.dotAccent}`} aria-hidden="true" />
             <span>
-              {patchInfo.changeCount === 1
+              {effectiveChangeCount === 1
                 ? cm.dirtyCountSingle
-                : `${patchInfo.changeCount} ${cm.dirtyCountMany}`}
+                : `${effectiveChangeCount} ${cm.dirtyCountMany}`}
             </span>
           </span>
           <div className={styles.dirtyActions}>

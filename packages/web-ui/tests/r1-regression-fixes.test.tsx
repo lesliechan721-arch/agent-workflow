@@ -1078,7 +1078,7 @@ describe('Round 1 regression fixes (R1-F1 through R1-F8)', () => {
         catalogVersion: '1.0.0',
         active: { snapshotDigest: 'sha256:same' },
         configMatchesActive: true,
-        configuration: { id: 's3', type: 'git', url: 'https://example.com/s3.git', refPolicy: { type: 'default' }, autoCheck: true },
+        configuration: { id: 's3', type: 'git', url: 'https://example.com/s3.git', refPolicy: { type: 'cliChannel' }, autoCheck: true },
       },
     ];
 

@@ -115,3 +115,10 @@
   flex-direction: column;
   gap: 14px;
 }
+
+.readonlyType {
+  margin: 0;
+  font-size: var(--text-body);
+  color: var(--ink);
+  font-weight: 500;
+}

@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type ReactElement } from 'react';
+import { createContext, useContext, useEffect, useId, useRef, useState, type ReactElement } from 'react';
 
 import { Icon } from '../../components/Icons.tsx';
 import { TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
@@ -199,6 +199,12 @@ export function SensitiveFieldRow({
 /* ============================================================================
    KV Object Control (`additionalProperties`, e.g., env / envFrom / options)
    ============================================================================ */
+export type KvFieldErrorKind = 'duplicateKey';
+
+export const KvValidationContext = createContext<
+  ((fieldPath: string, error: KvFieldErrorKind | null) => void) | null
+>(null);
+
 interface KvRowItem {
   id: number;
   k: string;
@@ -220,23 +226,28 @@ function normalizeKvValue(
 }
 
 export function KvObjectControl({
+  fieldPath,
   label,
   description,
   valueSchema,
   value,
   error,
+  validationErrors,
   locale,
   onChange,
 }: {
+  fieldPath?: string;
   label: string;
   description?: string;
   valueSchema?: ConfigSchemaField;
   value: Record<string, unknown> | undefined;
   error?: string;
+  validationErrors?: Record<string, string>;
   locale: UiLocale;
   onChange: (next: Record<string, unknown>) => void;
 }): ReactElement {
   const m = getConfigMessages(locale);
+  const reportKvError = useContext(KvValidationContext);
   const valType: 'string' | 'number' | 'boolean' =
     valueSchema?.type === 'boolean'
       ? 'boolean'
@@ -244,6 +255,7 @@ export function KvObjectControl({
         ? 'number'
         : 'string';
   const nextIdRef = useRef(1);
+  const lastEmittedRef = useRef<Record<string, unknown> | undefined>(value);
   const [rows, setRows] = useState<KvRowItem[]>(() =>
     Object.entries(value ?? {}).map(([k, v]) => ({
       id: nextIdRef.current++,
@@ -252,16 +264,24 @@ export function KvObjectControl({
     })),
   );
 
-  // Sync external reset/discard when value keys/values diverge completely from current rows
-  const serializedCurrent = JSON.stringify(
-    Object.fromEntries(rows.filter((r) => r.k.length > 0).map((r) => [r.k, r.v])),
-  );
-  const serializedProp = JSON.stringify(
-    Object.fromEntries(
-      Object.entries(value ?? {}).map(([k, v]) => [k, normalizeKvValue(v, valType)]),
-    ),
-  );
-  if (serializedCurrent !== serializedProp && rows.every((r) => r.k.length > 0)) {
+  const keyCounts = new Map<string, number>();
+  for (const r of rows) {
+    const trimmed = r.k.trim();
+    if (trimmed) keyCounts.set(trimmed, (keyCounts.get(trimmed) ?? 0) + 1);
+  }
+  const duplicateKeys = new Set<string>();
+  for (const [k, count] of keyCounts.entries()) {
+    if (count > 1) duplicateKeys.add(k);
+  }
+  const hasDuplicateKeys = duplicateKeys.size > 0;
+
+  // Sync external reset/discard when value changes from outside (never clobbering active duplicate edits)
+  if (
+    !hasDuplicateKeys
+    && value !== lastEmittedRef.current
+    && !deepEqual(value ?? {}, lastEmittedRef.current ?? {})
+  ) {
+    lastEmittedRef.current = value;
     setRows(
       Object.entries(value ?? {}).map(([k, v]) => ({
         id: nextIdRef.current++,
@@ -271,12 +291,39 @@ export function KvObjectControl({
     );
   }
 
+  useEffect(() => {
+    if (!fieldPath || !reportKvError) return;
+    reportKvError(fieldPath, hasDuplicateKeys ? 'duplicateKey' : null);
+  }, [fieldPath, hasDuplicateKeys, reportKvError]);
+
+  useEffect(() => {
+    return () => {
+      if (fieldPath && reportKvError) reportKvError(fieldPath, null);
+    };
+  }, [fieldPath, reportKvError]);
+
   function emit(nextRows: KvRowItem[]): void {
     setRows(nextRows);
+    const seen = new Set<string>();
+    let hasDup = false;
+    for (const r of nextRows) {
+      const trimmed = r.k.trim();
+      if (!trimmed) continue;
+      if (seen.has(trimmed)) {
+        hasDup = true;
+        break;
+      }
+      seen.add(trimmed);
+    }
+    if (hasDup) {
+      // Preserve both rows losslessly in UI; KvValidationContext blocks saving until resolved.
+      return;
+    }
     const out: Record<string, unknown> = {};
     for (const r of nextRows) {
       if (r.k.trim()) out[r.k] = r.v;
     }
+    lastEmittedRef.current = out;
     onChange(out);
   }
 
@@ -299,79 +346,97 @@ export function KvObjectControl({
       {description ? <p className="field-hint">{description}</p> : null}
       {rows.length > 0 ? (
         <div className={styles.kvRows}>
-          {rows.map((row) => (
-            <div key={row.id} className={styles.kvRow}>
-              <input
-                type="text"
-                className="input mono"
-                aria-label={`${label} ${m.kvKeyPlaceholder}`}
-                placeholder={m.kvKeyPlaceholder}
-                value={row.k}
-                onChange={(e) =>
-                  emit(rows.map((r) => (r.id === row.id ? { ...r, k: e.target.value } : r)))
-                }
-              />
-              {valType === 'boolean' ? (
-                <div className={styles.boolArrayCell}>
+          {rows.map((row) => {
+            const trimmedKey = row.k.trim();
+            const isDupKey = Boolean(trimmedKey && duplicateKeys.has(trimmedKey));
+            const rowPathError =
+              fieldPath && trimmedKey ? validationErrors?.[`${fieldPath}.${trimmedKey}`] : undefined;
+            const isEmptyNumber = valType === 'number' && trimmedKey.length > 0 && row.v === '';
+            const rowError = isDupKey
+              ? m.errDuplicateKvKey
+              : (rowPathError ?? (isEmptyNumber ? m.errInvalidNumber : undefined));
+
+            return (
+              <div key={row.id} className={styles.kvRowGroup}>
+                <div className={styles.kvRow}>
+                  <input
+                    type="text"
+                    className={isDupKey ? 'input mono has-error' : 'input mono'}
+                    aria-label={`${label} ${m.kvKeyPlaceholder}`}
+                    placeholder={m.kvKeyPlaceholder}
+                    value={row.k}
+                    onChange={(e) =>
+                      emit(rows.map((r) => (r.id === row.id ? { ...r, k: e.target.value } : r)))
+                    }
+                  />
+                  {valType === 'boolean' ? (
+                    <div className={styles.boolArrayCell}>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={Boolean(row.v)}
+                        aria-label={`${label} ${row.k || m.kvValuePlaceholder}`}
+                        className="switch-btn"
+                        onClick={() =>
+                          emit(rows.map((r) => (r.id === row.id ? { ...r, v: !Boolean(r.v) } : r)))
+                        }
+                      >
+                        <span className="switch-track">
+                          <span className="switch-thumb" />
+                        </span>
+                      </button>
+                      <span className={styles.originMuted}>
+                        {Boolean(row.v) ? m.boolTrue : m.boolFalse}
+                      </span>
+                    </div>
+                  ) : valType === 'number' ? (
+                    <input
+                      type="number"
+                      className={
+                        isEmptyNumber || Boolean(rowPathError)
+                          ? 'input mono tabular has-error'
+                          : 'input mono tabular'
+                      }
+                      step={valueSchema?.validation?.integer ? 1 : 'any'}
+                      min={valueSchema?.validation?.minimum}
+                      max={valueSchema?.validation?.maximum}
+                      aria-label={`${label} ${row.k || m.kvValuePlaceholder}`}
+                      placeholder={m.kvValuePlaceholder}
+                      value={row.v === '' ? '' : String(row.v)}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        const parsed = raw === '' ? '' : Number.isFinite(Number(raw)) ? Number(raw) : raw;
+                        emit(rows.map((r) => (r.id === row.id ? { ...r, v: parsed } : r)));
+                      }}
+                    />
+                  ) : (
+                    <input
+                      type="text"
+                      className={rowPathError ? 'input mono has-error' : 'input mono'}
+                      aria-label={`${label} ${row.k || m.kvValuePlaceholder}`}
+                      placeholder={m.kvValuePlaceholder}
+                      value={String(row.v)}
+                      onChange={(e) =>
+                        emit(rows.map((r) => (r.id === row.id ? { ...r, v: e.target.value } : r)))
+                      }
+                    />
+                  )}
                   <button
                     type="button"
-                    role="switch"
-                    aria-checked={Boolean(row.v)}
-                    aria-label={`${label} ${row.k || m.kvValuePlaceholder}`}
-                    className="switch-btn"
-                    onClick={() =>
-                      emit(rows.map((r) => (r.id === row.id ? { ...r, v: !Boolean(r.v) } : r)))
-                    }
+                    className={styles.smallIconBtn}
+                    aria-label={`${m.deleteItem} ${row.k || label}`}
+                    onClick={() => emit(rows.filter((r) => r.id !== row.id))}
                   >
-                    <span className="switch-track">
-                      <span className="switch-thumb" />
-                    </span>
+                    <Icon name="trash" size="xs" />
                   </button>
-                  <span className={styles.originMuted}>
-                    {Boolean(row.v) ? m.boolTrue : m.boolFalse}
-                  </span>
                 </div>
-              ) : valType === 'number' ? (
-                <input
-                  type="number"
-                  className="input mono tabular"
-                  step={valueSchema?.validation?.integer ? 1 : 'any'}
-                  min={valueSchema?.validation?.minimum}
-                  max={valueSchema?.validation?.maximum}
-                  aria-label={`${label} ${row.k || m.kvValuePlaceholder}`}
-                  placeholder={m.kvValuePlaceholder}
-                  value={row.v === '' ? '' : String(row.v)}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    const parsed = raw === '' ? '' : Number.isFinite(Number(raw)) ? Number(raw) : raw;
-                    emit(rows.map((r) => (r.id === row.id ? { ...r, v: parsed } : r)));
-                  }}
-                />
-              ) : (
-                <input
-                  type="text"
-                  className="input mono"
-                  aria-label={`${label} ${row.k || m.kvValuePlaceholder}`}
-                  placeholder={m.kvValuePlaceholder}
-                  value={String(row.v)}
-                  onChange={(e) =>
-                    emit(rows.map((r) => (r.id === row.id ? { ...r, v: e.target.value } : r)))
-                  }
-                />
-              )}
-              <button
-                type="button"
-                className={styles.smallIconBtn}
-                aria-label={`${m.deleteItem} ${row.k || label}`}
-                onClick={() => emit(rows.filter((r) => r.id !== row.id))}
-              >
-                <Icon name="trash" size="xs" />
-              </button>
-            </div>
-          ))}
+                {rowError ? <p className={styles.fieldError}>{rowError}</p> : null}
+              </div>
+            );
+          })}
         </div>
       ) : null}
-      {error ? <p className={styles.fieldError}>{error}</p> : null}
+      {error && !hasDuplicateKeys ? <p className={styles.fieldError}>{error}</p> : null}
     </div>
   );
 }
@@ -1124,11 +1189,13 @@ export function ObjectPropertiesEditor({
       return (
         <div key={propKey} className={styles.gridFull}>
           <KvObjectControl
+            fieldPath={propPath}
             label={propLabel}
             description={propSchema.description}
             valueSchema={typeof propSchema.additionalProperties === 'object' ? propSchema.additionalProperties : undefined}
             value={isRecord(propValue) ? propValue : undefined}
             error={propError}
+            validationErrors={validationErrors}
             locale={locale}
             onChange={(next) => handlePropChange(propKey, Object.keys(next).length > 0 ? next : undefined)}
           />

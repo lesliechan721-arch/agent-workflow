@@ -6482,6 +6482,43 @@ async function runWebConsole(ctx) {
         if (!narrowCheck || narrowCheck.overflowX !== false) {
           throw new AssertionFailure('U07d headless Chromium 960x760 viewport reported horizontal overflow', narrowCheck);
         }
+        // U07e: Live bilingual round-trip toggle (EN <-> zh-CN) with zero overflow & zero page errors
+        const initialLang = uiCheck.lang === 'zh-CN' ? 'zh-CN' : 'en';
+        const flippedLang = initialLang === 'zh-CN' ? 'en' : 'zh-CN';
+        const clickToggleScript = `(() => {
+          const btn = Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').trim() === '中 · EN');
+          if (!btn) return JSON.stringify({ found: false });
+          btn.click();
+          return JSON.stringify({ found: true });
+        })()`;
+        const toggleClick1 = JSON.parse(JSON.parse(await runAbAsync(abSession, ['eval', '--stdin'], { stdin: clickToggleScript })));
+        if (!toggleClick1?.found) {
+          throw new AssertionFailure('U07e bilingual toggle button ("中 · EN") not found in Chromium DOM', toggleClick1);
+        }
+        await runAbAsync(abSession, ['wait', '--load', 'networkidle']);
+        const langCheck1 = JSON.parse(JSON.parse(await runAbAsync(abSession, ['eval', '--stdin'], {
+          stdin: 'JSON.stringify({ lang: document.documentElement.lang, overflowX: document.documentElement.scrollWidth > window.innerWidth })',
+        })));
+        if (!langCheck1 || langCheck1.lang !== flippedLang || langCheck1.overflowX !== false) {
+          throw new AssertionFailure('U07e first bilingual toggle did not update lang cleanly or caused horizontal overflow', {
+            expectedLang: flippedLang,
+            langCheck1,
+          });
+        }
+        const toggleClick2 = JSON.parse(JSON.parse(await runAbAsync(abSession, ['eval', '--stdin'], { stdin: clickToggleScript })));
+        if (!toggleClick2?.found) {
+          throw new AssertionFailure('U07e bilingual toggle button missing after first switch', toggleClick2);
+        }
+        await runAbAsync(abSession, ['wait', '--load', 'networkidle']);
+        const langCheck2 = JSON.parse(JSON.parse(await runAbAsync(abSession, ['eval', '--stdin'], {
+          stdin: 'JSON.stringify({ lang: document.documentElement.lang, overflowX: document.documentElement.scrollWidth > window.innerWidth })',
+        })));
+        if (!langCheck2 || langCheck2.lang !== initialLang || langCheck2.overflowX !== false) {
+          throw new AssertionFailure('U07e round-trip bilingual toggle did not restore lang cleanly or caused horizontal overflow', {
+            expectedLang: initialLang,
+            langCheck2,
+          });
+        }
         const errParsed = JSON.parse(await runAbAsync(abSession, ['errors', '--json']));
         const pageErrors = Array.isArray(errParsed) ? errParsed : (errParsed?.data?.errors ?? errParsed?.errors);
         if (!Array.isArray(pageErrors) || pageErrors.length !== 0) {
@@ -6489,7 +6526,13 @@ async function runWebConsole(ctx) {
         }
         await runAbAsync(abSession, ['close'], { timeout: 10_000 });
         abSession = null;
-        browserE2E = { status: 'pass', viewports: ['default', '960x760'], pageErrors: pageErrors.length, uiCheck };
+        browserE2E = {
+          status: 'pass',
+          viewports: ['default', '960x760'],
+          localeToggle: { initial: initialLang, toggled: langCheck1.lang, restored: langCheck2.lang },
+          pageErrors: pageErrors.length,
+          uiCheck,
+        };
         steps.push({ id: 'U07-headless-chromium-e2e', status: 'pass' });
       }
     }

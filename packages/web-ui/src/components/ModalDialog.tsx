@@ -7,6 +7,7 @@ interface ModalDialogProps {
   title: string;
   closeLabel: string;
   wide?: boolean;
+  dismissible?: boolean;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
@@ -17,6 +18,7 @@ export function ModalDialog({
   title,
   closeLabel,
   wide = false,
+  dismissible = true,
   onClose,
   children,
   footer,
@@ -53,11 +55,11 @@ export function ModalDialog({
     if (!dialog) return;
     const handleCancel = (event: Event) => {
       event.preventDefault();
-      onClose();
+      if (dismissible) onClose();
     };
     dialog.addEventListener('cancel', handleCancel);
     return () => dialog.removeEventListener('cancel', handleCancel);
-  }, [onClose]);
+  }, [dismissible, onClose]);
 
   if (!open) return null;
 
@@ -67,13 +69,21 @@ export function ModalDialog({
       className={wide ? 'aw-modal aw-modal-wide' : 'aw-modal'}
       aria-labelledby={titleId}
       onClick={(event) => {
-        if (event.target === dialogRef.current) onClose();
+        if (dismissible && event.target === dialogRef.current) onClose();
       }}
     >
       <div className="modal-body">
         <div className="modal-head">
           <h2 id={titleId} className="modal-title">{title}</h2>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label={closeLabel}>
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={!dismissible}
+            onClick={() => {
+              if (dismissible) onClose();
+            }}
+            aria-label={closeLabel}
+          >
             <Icon name="close" size="sm" />
           </button>
         </div>

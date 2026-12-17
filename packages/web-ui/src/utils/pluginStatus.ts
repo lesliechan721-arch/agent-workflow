@@ -23,29 +23,28 @@ export interface PluginStatusMeta {
   diagnostics?: readonly Diagnostic[];
 }
 
-export function isPluginStatusUnreadable(
-  status: PluginStatusData | undefined,
-  meta?: PluginStatusMeta,
-): boolean {
-  if (meta?.status === 'blocked' || meta?.status === 'failed') return true;
-  if (
-    meta?.diagnostics?.some(
-      (d) =>
-        d.code === 'pluginIntentStateInvalid'
-        || d.code === 'statusUnavailable'
-        || d.code === 'preferencesStateInvalid',
-    )
-  ) {
-    return true;
-  }
+const UNREADABLE_DIAGNOSTIC_CODES = new Set([
+  'pluginIntentStateInvalid',
+  'statusUnavailable',
+  'preferencesStateInvalid',
+  'deploymentPreferencesInvalid',
+  'deploymentPreferencesUnavailable',
+]);
+
+const ZERO_TARGET_BLOCKER_CODES = new Set([
+  'targetsNotConfigured',
+  'localTargetsRequired',
+  'noTargetsEnabled',
+]);
+
+function hasReadableRequirements(status: PluginStatusData | undefined): boolean {
   if (!status) return false;
-  if (status.inventory === null) return true;
   if (
     status.requirements?.state
     && status.requirements.state !== 'valid'
     && status.requirements.state !== 'absent'
   ) {
-    return true;
+    return false;
   }
   if (
     status.requirements?.declarations?.some(
@@ -54,7 +53,39 @@ export function isPluginStatusUnreadable(
         || (decl.state !== 'valid' && decl.state !== 'absent'),
     )
   ) {
+    return false;
+  }
+  return true;
+}
+
+function isZeroTargetBlockedOnly(
+  status: PluginStatusData | undefined,
+  meta?: PluginStatusMeta,
+): boolean {
+  if (meta?.status !== 'blocked') return false;
+  if (!status || status.inventory === null || !hasReadableRequirements(status)) return false;
+  const diagnostics = meta.diagnostics ?? [];
+  if (diagnostics.some((d) => UNREADABLE_DIAGNOSTIC_CODES.has(d.code))) return false;
+  const errorDiagnostics = diagnostics.filter((d) => d.severity === 'error');
+  if (errorDiagnostics.length === 0) return false;
+  return errorDiagnostics.every((d) => ZERO_TARGET_BLOCKER_CODES.has(d.code));
+}
+
+export function isPluginStatusUnreadable(
+  status: PluginStatusData | undefined,
+  meta?: PluginStatusMeta,
+): boolean {
+  if (meta?.status === 'failed') return true;
+  if (meta?.diagnostics?.some((d) => UNREADABLE_DIAGNOSTIC_CODES.has(d.code))) {
     return true;
+  }
+  if (!status) {
+    return meta?.status === 'blocked';
+  }
+  if (status.inventory === null) return true;
+  if (!hasReadableRequirements(status)) return true;
+  if (meta?.status === 'blocked') {
+    return !isZeroTargetBlockedOnly(status, meta);
   }
   return false;
 }
@@ -216,16 +247,26 @@ export function buildPluginSummaries(
     }
 
     let visualState: PluginVisualState = 'not-installed';
-    if (installedAny) {
-      if (kind === 'command' && commandEntry) {
-        if (commandEntry.state === 'ready' || commandEntry.state === 'satisfied') {
-          visualState = 'healthy';
-        } else if (commandEntry.state === 'outdated' || commandEntry.state === 'update-available') {
-          visualState = 'update-available';
-        } else {
-          visualState = 'attention';
-        }
-      } else if (worstSummary && ATTENTION_SUMMARIES.has(worstSummary)) {
+    if (kind === 'command' && commandEntry) {
+      if (
+        commandEntry.state === 'installed'
+        || commandEntry.state === 'ready'
+        || commandEntry.state === 'satisfied'
+      ) {
+        visualState = 'healthy';
+      } else if (
+        commandEntry.state === 'outdated'
+        || commandEntry.state === 'update-available'
+      ) {
+        visualState = 'update-available';
+      } else if (commandEntry.state === 'uninstalled') {
+        visualState = 'not-installed';
+      } else {
+        // 'configDrifted' | 'damaged' | 'retired' or any other anomalous state
+        visualState = 'attention';
+      }
+    } else if (installedAny) {
+      if (worstSummary && ATTENTION_SUMMARIES.has(worstSummary)) {
         visualState = 'attention';
       } else if (worstSummary === 'not-installed' && targetResults.length > 0) {
         visualState = 'attention';

@@ -200,10 +200,18 @@ export interface StatusInventoryEntry {
   targetResults: RootTargetStatus[];
 }
 
+export type CommandPluginObservationState =
+  | 'installed'
+  | 'outdated'
+  | 'configDrifted'
+  | 'damaged'
+  | 'uninstalled'
+  | 'retired';
+
 export interface CommandPluginStatusEntry {
   pluginId: string;
   kind: 'command';
-  state: string;
+  state: CommandPluginObservationState | string;
   scope: 'user';
   required: boolean;
   expectedVersion?: string;
@@ -305,7 +313,7 @@ export interface SourceStatusEntry {
     type: 'git' | 'path' | 'local';
     url?: string;
     path?: string;
-    refPolicy?: { type?: string; ref?: string };
+    refPolicy?: { type: 'cliChannel' } | { type: 'explicit'; ref: string };
     subdir?: string;
     primary?: boolean;
     autoCheck?: boolean;
