@@ -269,6 +269,8 @@ it('scrubs stderr before retaining its tail and discards every byte on overflow'
     expect(closed).toMatchObject({ cleanupConfirmed: true, exitCode: 7 });
     return closed.diagnostics;
   };
+  expect(await capture("process.stderr.write('x'.repeat(14333) + '😀' + 'a'.repeat(2047))"))
+    .toEqual(['a'.repeat(2047)]);
   const overflow = 'stderr exceeded 16 KiB and was omitted for credential safety';
   const tail = await capture("process.stderr.write('prefix-confidential-'); process.stderr.write('suffix' + 'x'.repeat(2035))");
   expect.soft(tail[0]).toBe('[REDACTED]' + 'x'.repeat(2035));

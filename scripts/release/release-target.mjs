@@ -1,13 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { parse } from 'yaml';
+import { isScalar, parseDocument } from 'yaml';
 
 import {
   calculateCanonicalDigest,
   normalizeStableTargetVersion,
 } from './release-model.mjs';
-import { CLI_TOPOLOGIES, CLI_RELEASE_PACKAGES, assertProductDependencies, productDependencies, stampProductDependencies, repoRoot as defaultRepoRoot, runReleaseGit } from './common.mjs';
+import { CLI_TOPOLOGIES, CLI_RELEASE_PACKAGES, assertProductDependencies, pointsToInternalPackage, productDependencies, stampProductDependencies, repoRoot as defaultRepoRoot, runReleaseGit } from './common.mjs';
 
 const BUMPS = new Set(['major', 'minor', 'patch']);
 const PLUGIN_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -98,33 +98,61 @@ function edgeCount(topology) {
   return Object.values(CLI_TOPOLOGIES[topology]).flatMap((fields) => Object.values(fields).flat()).length;
 }
 
-function versionedLockfile(contents, currentVersion, nextVersion, topology) {
-  normalizeStableTargetVersion(currentVersion);
-  normalizeStableTargetVersion(nextVersion);
-  const { importers } = parse(contents);
-  const specifier = new RegExp(`^([ \\t]*specifier: workspace:)${currentVersion.replaceAll('.', '\\.')}(?=\\r?$)`, 'gm');
-  const count = edgeCount(topology);
-  if ([...contents.matchAll(specifier)].length !== count) {
-    throw new Error(`pnpm-lock.yaml must contain ${count} exact specifier: workspace:${currentVersion} entries.`);
-  }
+// Select scalars by importer and dependency name. Replacing only their
+// source ranges preserves comments, quoting, line endings and unrelated pins.
+function lockfileEdges(contents, version, topology) {
+  const document = parseDocument(contents);
+  if (document.errors.length) throw document.errors[0];
+  const { importers } = document.toJS();
+  const ranges = [];
   for (const { name, relativePath } of CLI_RELEASE_PACKAGES) {
-    const importer = importers?.[path.posix.dirname(relativePath)];
+    const key = path.posix.dirname(relativePath);
+    const importer = assertObject(importers?.[key], `pnpm-lock.yaml importer ${key}`);
+    const expected = productDependencies(name, topology);
     const manifest = { name };
     for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'devDependencies']) {
-      manifest[field] = Object.fromEntries(Object.entries(importer?.[field] ?? {}).map(([key, entry]) => [key, entry.specifier]));
+      manifest[field] = Object.fromEntries(Object.entries(importer[field] ?? {}).map(([dep, entry]) => {
+        if (!expected[field]?.includes(dep) && pointsToInternalPackage(entry.version)) {
+          throw new Error(`Invalid pnpm-lock.yaml internal alias ${name} -> ${dep}.`);
+        }
+        return [dep, entry.specifier];
+      }));
     }
-    assertProductDependencies(manifest, `workspace:${currentVersion}`, topology);
-    for (const [field, names] of Object.entries(productDependencies(name, topology))) {
+    for (const [field, names] of Object.entries(expected)) {
       for (const dependency of names) {
+        const node = document.getIn(['importers', key, field, dependency, 'specifier'], true);
+        if (!isScalar(node) || node.value !== `workspace:${version}` || !node.range || node.anchor) {
+          throw new Error(`pnpm-lock.yaml must contain ${edgeCount(topology)} exact specifier: workspace:${version} entries. Invalid ${name} -> ${dependency}.`);
+        }
         const target = CLI_RELEASE_PACKAGES.find((entry) => entry.name === dependency);
         const directory = path.posix.basename(path.posix.dirname(target.relativePath));
         if (importer[field][dependency].version !== `link:../${directory}`) {
           throw new Error(`Invalid pnpm-lock.yaml link for ${name} -> ${dependency}.`);
         }
+        const [start, end] = node.range;
+        const raw = contents.slice(start, end);
+        if (![node.value, `'${node.value}'`, `"${node.value}"`].includes(raw)) {
+          throw new Error(`Unsupported pnpm-lock.yaml scalar for ${name} -> ${dependency}.`);
+        }
+        ranges.push(start + raw.indexOf(version));
       }
     }
+    assertProductDependencies(manifest, `workspace:${version}`, topology);
   }
-  return contents.replace(specifier, (_match, prefix) => `${prefix}${nextVersion}`);
+  return ranges;
+}
+
+function versionedLockfile(contents, currentVersion, nextVersion, topology) {
+  normalizeStableTargetVersion(currentVersion);
+  normalizeStableTargetVersion(nextVersion);
+  const ranges = lockfileEdges(contents, currentVersion, topology);
+  if (currentVersion === nextVersion) return contents;
+  let updated = contents;
+  for (const offset of ranges.sort((a, b) => b - a)) {
+    updated = updated.slice(0, offset) + nextVersion + updated.slice(offset + currentVersion.length);
+  }
+  lockfileEdges(updated, nextVersion, topology);
+  return updated;
 }
 
 export function synchronizeCliLockfile(contents, currentVersion, nextVersion) {

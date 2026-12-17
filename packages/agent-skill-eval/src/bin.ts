@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { type ConfigEdit, editUserConfig, loadUserConfig, resolveJudgeSpecOrPreset } from './config/index.js';
+import { type ConfigEdit, editUserConfig, loadUserConfig, resolveConfigPath, resolveJudgeSpecOrPreset } from './config/index.js';
 import { collectSuiteWarnings, loadSuites } from './suite/index.js';
 import { parseAgent, parseTier } from './validate.js';
 import { ensure, EvalError, isPathInside, noLinks } from './common.js';
@@ -68,12 +68,17 @@ const RESERVED_RUN_ENTRIES = new Set([
   'comparisons',
 ]);
 
-async function assertSafeHtmlOutput(root: string, html: string): Promise<void> {
+async function assertSafeHtmlOutput(root: string, html: string, configPath: string | null): Promise<void> {
+  await noLinks(html);
   const runRoot = await canonicalizeExistingAncestor(root);
   const target = await canonicalizeExistingAncestor(html);
   const fold = process.platform === 'darwin' || process.platform === 'win32';
   const base = fold ? runRoot.toLowerCase() : runRoot;
   const file = fold ? target.toLowerCase() : target;
+  if (configPath) {
+    const config = await canonicalizeExistingAncestor(configPath);
+    ensure(file !== (fold ? config.toLowerCase() : config), 'HTML output overlaps Eval config');
+  }
   if (isPathInside(base, file, { allowEqual: true })) {
     const relative = path.relative(base, file);
     const first = relative.split(path.sep)[0]?.toLowerCase() ?? '';
@@ -251,6 +256,12 @@ async function main() {
     strictIsolation: v['strict-isolation'],
     allowUnrestrictedJudge: v['allow-unrestricted-judge'],
   };
+  const html = v.html && !v['dry-run'] ? path.resolve(v.html) : undefined;
+  // Fail before invoking models or workspace commands, then recheck the
+  // filesystem immediately before publishing into the completed run.
+  const configPath = html ? resolveConfigPath(configOptions).configPath : null;
+  const outputRoot = cmd === 'run' ? v.out : sub;
+  if (html && outputRoot && cmd !== 'report') await assertSafeHtmlOutput(outputRoot, html, configPath);
   let grade: Grade;
   let root: string;
   if (cmd === 'run') {
@@ -291,10 +302,8 @@ async function main() {
       grade = await regrade(root, gradeOptions);
     } else grade = v.grade === undefined ? await defaultGrade(root) : await loadGrade(root, v.grade);
   } else throw new EvalError('invalidArguments', 'Use --help to list commands.', 2);
-  if (v.html) {
-    const html = path.resolve(v.html);
-    await noLinks(html);
-    await assertSafeHtmlOutput(root, html);
+  if (html) {
+    await assertSafeHtmlOutput(root, html, configPath);
     const existing = await fs.lstat(html).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error;
     });

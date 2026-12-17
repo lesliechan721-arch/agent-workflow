@@ -5,6 +5,7 @@ import { lstat, readFile, readdir, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { scanJavaScriptImportSpecifiers } from '../packages/cli/authoring/scripts/lib/javascript-import-scanner.mjs'
 import { compareStrictSemVer, parseStrictSemVer } from '../packages/cli/authoring/scripts/lib/semver.mjs'
 
 const scriptPath = fileURLToPath(import.meta.url)
@@ -140,18 +141,13 @@ export async function assertCliEvalImportBoundary(cliSrcRoot) {
   })
   const files = await collectSourceFiles(canonicalRoot)
   let foundForwarder = false
-  const evalPackagePattern = /@lesliechan721\/agent-skill-eval(?:\/[^\s'"`)]*)?/gu
-  const relativeEvalPattern = /['"`](?:\.\.?\/)+[^'"`\n]*agent-skill-eval[^'"`\n]*['"`]/u
-  const forbiddenImportPattern = /\b(?:import|export)\b[^;\n]*\bfrom\s*['"][^'"]*agent-skill-eval[^'"]*['"]|\bimport\s*['"][^'"]*agent-skill-eval[^'"]*['"]|\bimport\s*\(\s*['"`][^'"`]*agent-skill-eval[^'"`]*['"`]\s*\)|\brequire\s*\(\s*['"`][^'"`]*agent-skill-eval[^'"`]*['"`]\s*\)/u
-  const allowedResolvePattern = /import\.meta\.resolve\(\s*(['"])@lesliechan721\/agent-skill-eval\/bin\1\s*\)/gu
-
+  const loaders = new Set(['dynamic-import', 'require', 'require-resolve', 'create-require'])
   for (const relative of files) {
     const content = await readFile(path.join(canonicalRoot, relative), 'utf8')
-    const packageMatches = [...content.matchAll(evalPackagePattern)].map((match) => match[0])
-    const hasRelativeEval = relativeEvalPattern.test(content)
-
+    const imports = scanJavaScriptImportSpecifiers(content, { includeExpressions: true })
+    const evalImports = imports.filter(({ specifier }) => specifier.includes('agent-skill-eval'))
     if (relative !== ALLOWED_CLI_EVAL_FORWARDER) {
-      if (packageMatches.length > 0 || hasRelativeEval) {
+      if (evalImports.length) {
         fail(
           `CLI source ${relative} must not import or reference ${EVAL_PACKAGE_NAME}; only ${ALLOWED_CLI_EVAL_FORWARDER} may resolve ${ALLOWED_CLI_EVAL_SPECIFIER}.`,
         )
@@ -160,24 +156,12 @@ export async function assertCliEvalImportBoundary(cliSrcRoot) {
     }
 
     foundForwarder = true
-    if (hasRelativeEval || forbiddenImportPattern.test(content)) {
-      fail(
-        `CLI source ${relative} must not import ${EVAL_PACKAGE_NAME} library APIs; only import.meta.resolve('${ALLOWED_CLI_EVAL_SPECIFIER}') is allowed.`,
-      )
+    if (imports.some(({ kind }) => loaders.has(kind))) {
+      fail(`CLI source ${relative} must not load modules dynamically in-process.`)
     }
-    const resolveMatches = [...content.matchAll(allowedResolvePattern)]
-    if (resolveMatches.length === 0) {
-      fail(
-        `CLI source ${relative} must resolve ${ALLOWED_CLI_EVAL_SPECIFIER} via import.meta.resolve.`,
-      )
-    }
-    if (
-      packageMatches.length !== resolveMatches.length
-      || packageMatches.some((specifier) => specifier !== ALLOWED_CLI_EVAL_SPECIFIER)
-    ) {
-      fail(
-        `CLI source ${relative} may only reference ${ALLOWED_CLI_EVAL_SPECIFIER} inside import.meta.resolve.`,
-      )
+    if (!evalImports.length || evalImports.some(({ kind, literal, specifier }) =>
+      kind !== 'import-meta-resolve' || !literal || specifier !== ALLOWED_CLI_EVAL_SPECIFIER)) {
+      fail(`CLI source ${relative} may only reference ${ALLOWED_CLI_EVAL_SPECIFIER} inside import.meta.resolve.`)
     }
   }
 

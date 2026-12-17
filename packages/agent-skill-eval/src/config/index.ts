@@ -83,7 +83,7 @@ const configured = (label: boolean) => (input: unknown) => {
     driver: one('codex', 'pi', 'claude', 'acp'),
     model: string,
     'effort?': string,
-    'acpPreset?': one('agy'),
+    'acpPreset?': (v) => ensure(v === 'agy', 'ACP preset (only agy can be saved)'),
     ...(label ? { 'label?': string } : {}),
   })(input);
   const ref = input as EvalConfiguredAgentRef;
@@ -97,35 +97,42 @@ function invalidConfig(): never {
 
 export function parseUserConfig(input: unknown): EvalUserConfigV1 {
   try {
-    checkSensitive(input);
-    shape({
-      schemaVersion: one('aw.eval-config.v1'),
-      'defaultJudge?': (v) => (typeof v === 'string' ? string(v) : configured(false)(v)),
-      'judges?': dict(configured(true)),
-      'targets?': dict(
-        shape({
-          'label?': string,
-          'default?': bool,
-          'tiers?': (v) => {
-            list(parseTier, 1)(v);
-            unique(v as string[]);
-          },
-          materializationPlatform: one(...PLATFORM_TARGETS),
-          agent: configured(false),
-        }),
-      ),
-    })(input);
-    const config = input as EvalUserConfigV1;
-    for (const key of Object.keys(config.targets ?? {})) segment(key);
-    for (const key of Object.keys(config.judges ?? {}))
-      ensure(key.trim() && !key.includes(':'), 'judge name');
-    if (typeof config.defaultJudge === 'string')
-      ensure(Object.hasOwn(config.judges ?? {}, config.defaultJudge), 'defaultJudge');
-    return config;
+    return validateConfig(input);
   } catch (e) {
     if (e instanceof EvalError && e.code === 'sensitiveConfigRejected') throw e;
     return invalidConfig();
   }
+}
+
+// Only errors from persisted input indicate a broken file. Validate edits
+// with the same schema while preserving their argument diagnostics.
+function validateConfig(input: unknown): EvalUserConfigV1 {
+  checkSensitive(input);
+  shape({
+    schemaVersion: one('aw.eval-config.v1'),
+    'defaultJudge?': (v) => (typeof v === 'string' ? string(v) : configured(false)(v)),
+    'judges?': dict(configured(true)),
+    'targets?': dict(
+      shape({
+        'label?': string,
+        'default?': bool,
+        'tiers?': (v) => {
+          list(parseTier, 1)(v);
+          ensure(new Set(v as string[]).size === (v as string[]).length, 'duplicate --tier');
+        },
+        materializationPlatform: (v) => ensure(PLATFORM_TARGETS.some((target) => target === v), '--platform'),
+        agent: configured(false),
+      }),
+    ),
+  })(input);
+  const config = input as EvalUserConfigV1;
+  const names = Object.keys(config.targets ?? {}).map(segment);
+  unique(names.map((name) => name.toLowerCase()));
+  for (const key of Object.keys(config.judges ?? {}))
+    ensure(key.trim() && !key.includes(':'), 'judge name');
+  if (typeof config.defaultJudge === 'string')
+    ensure(Object.hasOwn(config.judges ?? {}, config.defaultJudge), 'defaultJudge');
+  return config;
 }
 
 export function loadUserConfig(options: ConfigOptions = {}): Promise<UserConfigResult> {
@@ -155,7 +162,8 @@ async function readConfig(options: ConfigOptions, mode: 'read' | 'edit'): Promis
   let input: unknown;
   try {
     await noLinks(location.configPath);
-    input = JSON.parse(await fs.readFile(location.configPath, 'utf8'));
+    const bytes = await fs.readFile(location.configPath);
+    input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   } catch {
     return invalidConfig();
   }
@@ -195,6 +203,11 @@ export type ConfigEdit =
   | { kind: 'unset'; group: 'default-judge' };
 
 function editedConfig(config: EvalUserConfigV1, edit: ConfigEdit): EvalUserConfigV1 {
+  if (edit.kind === 'set-default-judge') checkSensitive(edit.spec);
+  if (edit.kind === 'set-target' || edit.kind === 'set-judge') {
+    checkSensitive({ [edit.name]: edit });
+    if (edit.label !== undefined) ensure(edit.label.trim() && !edit.label.includes('\0'), '--label');
+  }
   switch (edit.kind) {
     case 'set-target': {
       const target = {
@@ -204,11 +217,11 @@ function editedConfig(config: EvalUserConfigV1, edit: ConfigEdit): EvalUserConfi
         ...(edit.tiers ? { tiers: edit.tiers } : {}),
         ...(edit.default !== undefined ? { default: edit.default } : {}),
       };
-      return parseUserConfig({ ...config, targets: { ...config.targets, [edit.name]: target } });
+      return validateConfig({ ...config, targets: { ...config.targets, [edit.name]: target } });
     }
     case 'set-judge': {
       const judge = { ...parseAgent(edit.agent), ...(edit.label !== undefined ? { label: edit.label } : {}) };
-      return parseUserConfig({
+      return validateConfig({
         ...config,
         judges: { ...config.judges, [edit.name]: judge },
         ...(edit.default ? { defaultJudge: edit.name } : {}),
@@ -217,13 +230,13 @@ function editedConfig(config: EvalUserConfigV1, edit: ConfigEdit): EvalUserConfi
     case 'set-default-judge': {
       const defaultJudge = edit.spec.includes(':') ? parseAgent(edit.spec) : edit.spec;
       if (typeof defaultJudge === 'string') lookup(config.judges, defaultJudge);
-      return parseUserConfig({ ...config, defaultJudge });
+      return validateConfig({ ...config, defaultJudge });
     }
     case 'unset': {
       if (edit.group === 'default-judge') {
         const { defaultJudge, ...rest } = config;
         if (defaultJudge === undefined) throw new EvalError('unknownPreset', 'No default judge.', 2);
-        return parseUserConfig(rest);
+        return validateConfig(rest);
       }
       const group = edit.group === 'target' ? 'targets' : 'judges';
       const presets: Record<string, unknown> = { ...config[group] };
@@ -235,7 +248,7 @@ function editedConfig(config: EvalUserConfigV1, edit: ConfigEdit): EvalUserConfi
           3,
         );
       delete presets[edit.name];
-      return parseUserConfig({ ...config, [group]: presets });
+      return validateConfig({ ...config, [group]: presets });
     }
   }
 }

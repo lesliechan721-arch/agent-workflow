@@ -57,6 +57,7 @@ async function fixture(t) {
   await fs.writeFile(path.join(repoRoot, '.gitignore'), '.release/\n');
   await fs.writeFile(path.join(repoRoot, 'pnpm-lock.yaml'), [
     "lockfileVersion: '9.0'", 'importers:',
+    ...['plugin-core', 'aw-windows-job-win32-x64', 'aw-windows-job-win32-arm64'].map((dir) => `  packages/${dir}: {}`),
     ...['agent-skill-eval', 'cli'].flatMap((directory) => [
       `  packages/${directory}:`, '    dependencies:',
       ...(directory === 'cli' ? [

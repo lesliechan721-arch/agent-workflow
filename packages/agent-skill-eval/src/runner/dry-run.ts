@@ -171,14 +171,11 @@ export async function preview(
         });
     }
   }
+  const activeVariants = plan.variants.filter((v) =>
+    plan.cells.some((cell) => cellIds.has(cell.id) && cell.variant === v.id),
+  );
   const awMaterializeVariants = run
-    ? plan.variants
-        .filter(
-          (v) =>
-            v.subject.kind === 'aw-plugins' &&
-            plan.cells.some((cell) => cellIds.has(cell.id) && cell.variant === v.id),
-        )
-        .map((v) => v.id)
+    ? activeVariants.filter((v) => v.subject.kind === 'aw-plugins').map((v) => v.id)
     : [];
   const hasAnyExternalSideEffects = [
     setupCommands,
@@ -216,7 +213,7 @@ export async function preview(
         ? { outputDir: path.resolve(directory) }
         : {}
       : { runDir: directory, completedFrozenTrials: work.reduce((sum, item) => sum + item.count, 0) }),
-    variants: plan.variants.map(({ id, label }) => ({ id, label })),
+    variants: (cellIds.size ? activeVariants : plan.variants).map(({ id, label }) => ({ id, label })),
     suites: suites.flatMap(({ suite: { id, title, targetSkill, targetTier }, cases }, i) =>
       cases.some((c) => selected.has(id + '::' + c.id))
         ? [{ id, title, targetSkill, targetTier, path: resolvedSuites[i] }]

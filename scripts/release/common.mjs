@@ -70,8 +70,24 @@ const BUILD_ONLY_WORKSPACE_DEV_DEPENDENCIES = [
   '@lesliechan721/aw-web-ui',
 ];
 
+export function pointsToInternalPackage(value) {
+  if (typeof value !== 'string') return false;
+  if (/^(?:npm|workspace):@lesliechan721\//u.test(value)) return true;
+  if (!/^(?:link|file|workspace):/u.test(value)) return false;
+  const target = path.posix.normalize(value.slice(value.indexOf(':') + 1).replaceAll('\\', '/')).replace(/\/$/u, '');
+  return CLI_RELEASE_PACKAGES.some(({ relativePath }) =>
+    target === '../' + path.posix.basename(path.posix.dirname(relativePath)));
+}
+
 export function assertProductDependencies(manifest, version, topology = 'phase2b') {
   const expected = productDependencies(manifest.name, topology);
+  for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'devDependencies']) {
+    for (const [name, value] of Object.entries(manifest[field] ?? {})) {
+      if (pointsToInternalPackage(value)) {
+        throw new Error(`${manifest.name} must not use internal alias ${name} in ${field}.`);
+      }
+    }
+  }
   for (const name of Object.keys(manifest.devDependencies ?? {})) {
     // Historical pnpm packs retained the build-only native runtime in devDependencies.
     if (topology === 'legacy' && name === '@lesliechan721/aw-native-runtime') continue;

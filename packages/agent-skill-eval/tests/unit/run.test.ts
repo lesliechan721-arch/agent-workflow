@@ -1439,3 +1439,96 @@ it.skipIf(process.platform === 'win32')('attributes native tail failures to the 
     vi.unstubAllEnvs();
   }
 });
+
+it('uses the model confirmed when only the reasoning effort is changed', async () => {
+  const cwd = await fixture();
+  const targets = ['confirm-config_option', 'config_option'].map((mode) => {
+    const target = fixturePlan(cwd, mode).targets[0];
+    return { ...target, id: mode, agent: { ...target.agent, model: 'fake', effort: 'high' } };
+  });
+  const grade = await localRun(cwd, [{
+    id: 'model', prompt: 'go', checks: [{ kind: 'file-diff-scope', id: 'clean', unchanged: true }],
+  }], { targets });
+  const metas = await Promise.all(grade.trials.map(async (trial) =>
+    JSON.parse(await fs.readFile(path.join(cwd, 'run', trial.trialPath!, 'trial-meta.json'), 'utf8'))));
+  expect(metas.map((m) => m.observedModel)).toEqual(['reported', 'fake']);
+});
+
+it('keeps command boundaries and only active variants on the authorization card', async () => {
+  const cwd = await fixture();
+  await write(cwd, 'plan.json', {
+    ...fixturePlan(cwd, 'local'), trials: 1,
+    variants: ['active', 'idle'].map((id) => ({ id, subject: { kind: 'none' } })),
+  });
+  const preview = async (command: string) => {
+    await write(cwd, 'external/s.json', { ...suiteDoc, cases: [{
+      id: 'setup', prompt: 'go', applicableVariants: ['active'], workspace: { setupCommands: [command] },
+      checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }],
+    }] });
+    return invoke(cwd, 'run', '--plan', 'plan.json', '--dry-run').data;
+  };
+  const first = await preview('echo init touch marker');
+  const second = await preview('echo init\ntouch marker');
+  expect(second.humanSummary).not.toBe(first.humanSummary);
+  expect(second.humanSummary).toContain('echo init\\ntouch marker');
+  expect(second.variants).toEqual([{ id: 'active' }]);
+  expect(second.humanSummary).not.toContain('idle');
+});
+
+it('rejects HTML overwriting the explicit or default preset before starting a run', async () => {
+  const cwd = await fixture();
+  const config = path.join(cwd, 'aw-skill-eval', 'config.json');
+  await fs.mkdir(path.dirname(config));
+  const saved = '{"schemaVersion":"aw.eval-config.v1"}';
+  await fs.writeFile(config, saved);
+  await write(cwd, 'plan.json', { ...fixturePlan(cwd, 'local'), trials: 1,
+    variants: [{ id: 'plain', subject: { kind: 'none' } }] });
+  await write(cwd, 'external/s.json', { ...suiteDoc, cases: [{
+    id: 'one', prompt: 'go', checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }],
+  }] });
+  const env = spawnSync(process.execPath, [bin, 'run', '--plan', 'plan.json', '--out', 'run',
+    '--html', config, '--json'], {
+    cwd, encoding: 'utf8', env: { ...process.env, HOME: cwd, XDG_CONFIG_HOME: cwd, AW_SKILL_EVAL_CONFIG: config },
+  });
+  expect(env.status).toBe(2);
+  expect(JSON.parse(env.stdout).code).toBe('invalidArguments');
+  expect(await fs.readFile(config, 'utf8')).toBe(saved);
+  for (const flags of [['--config', config], []]) {
+    const result = invoke(cwd, 'run', '--plan', 'plan.json', '--out', 'run', '--html', './aw-skill-eval/config.json', ...flags);
+    expect(result).toMatchObject({ exit: 2, data: { code: 'invalidArguments' } });
+    expect(await fs.readFile(config, 'utf8')).toBe(saved);
+    await expect(fs.stat(path.join(cwd, 'run'))).rejects.toMatchObject({ code: 'ENOENT' });
+  }
+});
+
+it.skipIf(process.platform === 'win32')('bounds native judge diagnostics for early exits and split emoji', async () => {
+  const cwd = await fixture();
+  await fs.writeFile(path.join(cwd, 'codex'), `#!/bin/sh
+echo "Auth expired token=stderr-canary ${'Z'.repeat(650)}" >&2
+exit 1
+`, { mode: 0o755 });
+  await fs.writeFile(path.join(cwd, 'pi'), `#!/usr/bin/env node
+process.stdin.resume();
+process.stdin.on('end', () => console.log(JSON.stringify({ type: 'error', error: 'x'.repeat(511) + '😀' })));
+`, { mode: 0o755 });
+  vi.stubEnv('PATH', cwd + path.delimiter + process.env.PATH);
+  for (const key of ['HOME', 'USERPROFILE', 'CODEX_HOME', 'PI_CODING_AGENT_DIR']) vi.stubEnv(key, cwd);
+  try {
+    const files = Object.fromEntries(Array.from({ length: 40 }, (_, i) => ['f' + i, 'data']));
+    const grade = await localRun(cwd, [{
+      id: 'bad', prompt: 'go', workspace: { files },
+      checks: [
+        { ...rubric, id: 'auth', mode: 'readonly-agent', judge: { driver: 'codex' } },
+        { ...rubric, id: 'emoji', judge: { driver: 'pi' } },
+      ],
+    }]);
+    const [auth, emoji] = grade.trials[0].checks;
+    expect(auth).toMatchObject({ status: 'error', code: 'judgeFailed' });
+    expect(auth.diagnostic).toContain('Auth expired token=[REDACTED]');
+    expect(auth.diagnostic).not.toMatch(/Invalid closed session|stderr-canary/);
+    expect(auth.diagnostic!.length).toBeLessThanOrEqual(512);
+    expect(emoji).toMatchObject({ code: 'judgeFailed', diagnostic: 'x'.repeat(511) });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

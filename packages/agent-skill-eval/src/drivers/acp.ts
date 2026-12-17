@@ -102,7 +102,8 @@ export async function acpSession(
         ? await rpc('session/set_config_option', { sessionId, configId: option.id, value })
         : await rpc('session/set_model', { sessionId, modelId: value });
       // Acknowledging a setter is not an observation of the active model.
-      if (category === 'model') model = confirmedModel(reply, option?.id);
+      const next = confirmedModel(reply, category === 'model' ? option?.id : undefined);
+      if (category === 'model' || next !== null) model = next;
     }
     const interrupt = async () => {
       try {

@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { expect, it } from 'vitest';
+import { pendingSkills } from '../../src/drivers/events.js';
 import { getDriver } from '../../src/index.js';
 import { sandbox } from '../../src/runner/environment.js';
 
@@ -661,4 +662,35 @@ it('redacts before clipping a judge failure to 512 characters including the cred
   } finally {
     await box.dispose();
   }
+});
+
+it('attributes shell evidence to the executed path and excludes errors inside the matched text', () => {
+  const disk = '---\nname: demo\ndescription: demo\n---\nHandle ENOENT and permission denied.\n' + 'x'.repeat(220) + '\nTAIL\n';
+  const prefix = disk.slice(0, -5);
+  const file = 'demo/SKILL.md';
+  const read = 'cat ' + file;
+  const loads = (command: string, output: string, failed = true) => {
+    const skills = pendingSkills(1);
+    skills.observe('id', 'bash', { command });
+    return skills.finish('id', failed, output, (name) => name === file ? disk : undefined);
+  };
+  for (const command of [
+    'head -n 6 ' + file + '; false', read + ' | head -n 6; false', read + ' | sed -n 1,6p; false',
+    "cat demo/SKILL.md | awk 'NR<7'; false", read + ' | tail -n +1 | head -6; false',
+  ]) expect.soft(loads(command, prefix), command).toHaveLength(1);
+  for (const command of [
+    'env LANG=C ' + read + '; false', '(' + read + '); false', "zsh -lc '" + read + "'; false",
+    'bash -c "cat \\"demo/SKILL.md\\""; false',
+  ]) {
+    expect.soft(loads(command, disk), command).toHaveLength(1);
+    expect.soft(loads(command, disk, false), command).toHaveLength(1);
+  }
+  expect.soft(loads(read + '; ' + read + '; false', disk + disk)).toHaveLength(1);
+  expect.soft(loads(read + '; cat other/SKILL.md', disk + 'cat: other/SKILL.md: No such file')).toHaveLength(1);
+  expect.soft(loads(read + '; cat otherdemo/SKILL.md', disk + 'cat: otherdemo/SKILL.md: EACCES')).toHaveLength(1);
+  expect.soft(loads('head ' + file + '; false', prefix + 'cat: ' + file + ': EACCES')).toEqual([]);
+  for (const command of [
+    'cat copy; false && { true; ' + read + '; }', 'cat copy; true || (true; ' + read + ')',
+    'cat copy; cat /dev/null # demo/SKILL.md\nfalse', "cat copy; false && bash -c 'true; " + read + "'",
+  ]) expect.soft(loads(command, disk), command).toEqual([]);
 });

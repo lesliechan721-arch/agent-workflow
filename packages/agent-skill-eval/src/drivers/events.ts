@@ -8,17 +8,25 @@ type Load = Extract<EvalDriverEvent, { type: 'skill_load' }>;
 type ReadSegment = { text: string; match?: 'whole' | 'prefix' };
 type Candidate = { load: Load; match?: ReadSegment['match'] };
 
-function splitShellSegments(body: string, cmd: boolean) {
-  const segments: { raw: string; preceding: string }[] = [];
-  let preceding = '';
+type ShellPart = { text: string; gated: boolean; piped: boolean };
+
+function splitShellSegments(body: string, cmd = false): ShellPart[] {
+  const segments: ShellPart[] = [];
+  const groups: boolean[] = [];
+  let gated = false;
+  let piped = false;
   let current = '';
   let quote: "'" | '"' | null = null;
   let escape = false;
   const flush = (next = '') => {
     if (current.trim()) {
-      segments.push({ raw: current, preceding });
-      preceding = next;
-    }
+      let text = current.trim();
+      const prefix = /^(?:command|env|[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S*))\s+/;
+      while (prefix.test(text)) text = text.replace(prefix, '');
+      segments.push({ text, gated, piped });
+    } else if (next === '\n' || next === '\r') return;
+    piped = next === '|';
+    if (!piped) gated = !!groups.at(-1) || next === '&&' || next === '||';
     current = '';
   };
   for (let i = 0; i < body.length; i++) {
@@ -48,6 +56,19 @@ function splitShellSegments(body: string, cmd: boolean) {
       current += ch;
       continue;
     }
+    if (!cmd && ch === '#' && (!current || /\s$/.test(current))) {
+      while (i + 1 < body.length && body[i + 1] !== '\n') i++;
+      continue;
+    }
+    if ((ch === '(' || (ch === '{' && /\s/.test(body[i + 1] ?? ''))) && !current.trim()) {
+      groups.push(gated);
+      continue;
+    }
+    if (groups.length && (ch === ')' || (ch === '}' && !current.trim()))) {
+      flush();
+      gated = groups.pop()!;
+      continue;
+    }
     if ((ch === '&' || ch === '|') && body[i + 1] === ch) {
       i++;
       flush(ch + ch);
@@ -63,38 +84,38 @@ function splitShellSegments(body: string, cmd: boolean) {
   return segments;
 }
 
+// Split the outer command first so a quoted shell program cannot swallow
+// following commands. An outer condition applies to every inner segment.
+function shellParts(command: string, cmd = false): ShellPart[] {
+  return splitShellSegments(command, cmd).flatMap((part) => {
+    const wrapped =
+      /^(?:(?:\S*\/)?(?:ba|z|da|a)?sh\s+-[a-zA-Z]*c|cmd(?:\.exe)?\s+(?:\/[a-zA-Z]+\s+)*\/c|powershell(?:\.exe)?\s+(?:-\S+\s+)*-Command)\s+([\s\S]+)$/i.exec(part.text);
+    if (!wrapped) return [part];
+    let inner = wrapped[1];
+    if (inner.startsWith("'") && inner.endsWith("'")) inner = inner.slice(1, -1);
+    else if (inner.startsWith('"') && inner.endsWith('"'))
+      inner = inner.slice(1, -1).replace(/\\(["\\])/g, '$1');
+    return shellParts(inner, /^cmd(?:\.exe)?\s/i.test(part.text)).map((child, i) => ({
+      ...child, gated: part.gated || child.gated, piped: child.piped || (i === 0 && part.piped),
+    }));
+  });
+}
+
 function readCommandSegments(command: string): ReadSegment[] {
-  let body = command.trim();
-  const wrapped =
-    /^(?:(?:\S*\/)?(?:ba|z|da|a)?sh\s+-[a-zA-Z]*c|cmd(?:\.exe)?\s+(?:\/[a-zA-Z]+\s+)*\/c|powershell(?:\.exe)?\s+(?:-\S+\s+)*-Command)\s+([\s\S]+)$/i.exec(
-      body,
-    );
-  if (wrapped) {
-    let inner = wrapped[1]!.trim();
-    if (inner.length >= 2 && ((inner.startsWith("'") && inner.endsWith("'")) || (inner.startsWith('"') && inner.endsWith('"')))) {
-      inner = inner.slice(1, -1);
-    }
-    body = inner;
-  }
-  const parts = splitShellSegments(body, /^cmd(?:\.exe)?\s/i.test(command.trim()));
-  const totalSegmentCount = parts.length;
+  const parts = shellParts(command);
   const segments: ReadSegment[] = [];
   let terminated = false;
-  let gated = false;
-  for (const { raw, preceding } of parts) {
-    if (preceding !== '|') gated = preceding === '&&' || preceding === '||';
-    const cleaned = raw
-      .trim()
-      .replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)+/, '')
-      .replace(/^(?:command|env)\s+/, '');
-    if (/^(?:exit|return|exec)\b/i.test(cleaned)) terminated = true;
-    const read = /^(?:[^\s"']*[\\/])?(cat|sed|head|tail|less|more|nl|awk|Get-Content|type)(?=\s|$)/i.exec(cleaned);
+  let pipelineStart = 0;
+  for (const { text, gated, piped } of parts) {
+    if (!piped) pipelineStart = segments.length;
+    if (/^(?:exit|return|exec)\b/i.test(text)) terminated = true;
+    const read = /^(?:[^\s"']*[\\/])?(cat|sed|head|tail|less|more|nl|awk|Get-Content|type)(?=\s|$)/i.exec(text);
     if (!read) continue;
-    const partial = /^(?:head|sed|awk)$/i.test(read[1]) || /^Get-Content\s.*-(?:Head|TotalCount)\b/i.test(cleaned);
-    segments.push({
-      text: cleaned,
-      match: totalSegmentCount < 2 || gated || terminated ? undefined : partial ? 'prefix' : 'whole',
-    });
+    const partial = /^(?:head|sed|awk|tail)$/i.test(read[1]) || /^Get-Content\s.*-(?:Head|TotalCount)\b/i.test(text);
+    if (partial && piped) {
+      for (const upstream of segments.slice(pipelineStart)) if (upstream.match) upstream.match = 'prefix';
+    }
+    segments.push({ text, match: parts.length < 2 || gated || terminated ? undefined : partial ? 'prefix' : 'whole' });
   }
   return segments;
 }
@@ -126,7 +147,7 @@ function outputText(value: unknown): string {
   return o.stderr ? text + '\n' + outputText(o.stderr) : text;
 }
 
-function matchesRead(output: string, disk: string | undefined, mode: ReadSegment['match']): boolean {
+function matchesRead(output: string, path: string, disk: string | undefined, mode: ReadSegment['match']): boolean {
   if (!disk?.trim()) return false;
   const text = disk.replaceAll('\r\n', '\n');
   let required = text;
@@ -136,12 +157,30 @@ function matchesRead(output: string, disk: string | undefined, mode: ReadSegment
     const prefix = /^.{1,200}/su.exec(text)![0];
     required = text.slice(0, Math.max(header[0].length, prefix.length));
   }
-  if (!output.includes(required)) return false;
-  // An unrelated trailing read can itself be the reason the whole command failed.
+  let start = output.indexOf(required);
+  if (start < 0) return false;
+  // Strip every actual read, including partial lines beyond the minimum
+  // prefix. Error examples in the skill itself are not shell diagnostics.
+  const residual: string[] = [];
+  let cursor = 0;
+  while (start >= 0) {
+    residual.push(output.slice(cursor, start));
+    let matched = required.length;
+    while (matched < text.length && output[start + matched] === text[matched]) matched++;
+    cursor = start + matched;
+    start = output.indexOf(required, cursor);
+  }
+  residual.push(output.slice(cursor));
   const failure = /no such file|permission denied|access (?:is )?denied|cannot find (?:path|the file)|ENOENT|EACCES/i;
-  return !output.replace(text, '').split('\n').some((line) => {
+  const normalize = (s: string) => s.replaceAll('\\', '/').toLowerCase();
+  const target = normalize(path).replace(/^\.\//, '');
+  return !residual.join('\n').split('\n').some((line) => {
     if (!failure.test(line)) return false;
-    return /SKILL\.md/i.test(line) || !/^\s*\S+:\s+.+:\s+/.test(line);
+    if (/SKILL\.md/i.test(line)) {
+      const paths = normalize(line).match(/[^\s'"‘’]+skill\.md\b/gu) ?? [];
+      return !paths.length || paths.some((file) => file === target || file.endsWith('/' + target));
+    }
+    return !/^\s*\S+:\s+.+:\s+/.test(line);
   });
 }
 
@@ -165,7 +204,7 @@ export function pendingSkills(turnIndex: number) {
       const text = failed ? outputText(output).replaceAll('\r\n', '\n') : '';
       const loads = new Map<string, Load>();
       for (const { load, match } of skills) {
-        if (failed && !(match && load.path && matchesRead(text, expected?.(load.path), match))) continue;
+        if (failed && !(match && load.path && matchesRead(text, load.path, expected?.(load.path), match))) continue;
         loads.set(load.skillName, load);
       }
       return [...loads.values()];

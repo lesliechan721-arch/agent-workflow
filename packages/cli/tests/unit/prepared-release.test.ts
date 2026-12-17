@@ -243,6 +243,7 @@ describe('local prepared release', () => {
     await fs.writeFile(path.join(root, 'pnpm-lock.yaml'), [
       'lockfileVersion: 9.0',
       'importers:',
+      ...['plugin-core', 'aw-windows-job-win32-x64', 'aw-windows-job-win32-arm64'].map((dir) => `  packages/${dir}: {}`),
       ...['cli', 'agent-skill-eval'].flatMap((directory) => [
         `  packages/${directory}:`, '    dependencies:',
         ...(directory === 'cli' ? [

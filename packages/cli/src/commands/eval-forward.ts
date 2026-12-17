@@ -1,6 +1,8 @@
 import { realpathSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { resolveCliPackageRoot } from '../utils/paths.js';
 import { runPassthrough } from '../utils/passthrough.js';
 
 export async function forwardEval(args: string[], options: {
@@ -13,7 +15,7 @@ export async function forwardEval(args: string[], options: {
     if (process.platform === 'win32') {
       for (const name of Object.keys(env)) if (name.toUpperCase() === 'AW_BIN') delete env[name];
     }
-    env.AW_BIN = realpathSync(process.argv[1]!);
+    env.AW_BIN = realpathSync(path.join(resolveCliPackageRoot(), 'dist', 'index.js'));
     return await runPassthrough({
       executable: process.execPath, args: [bin, ...args], cwd: options.cwd ?? process.cwd(), env,
     });

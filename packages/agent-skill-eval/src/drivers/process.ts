@@ -11,7 +11,7 @@ import {
   type ProcessTreeObservation,
 } from '@lesliechan721/aw-process-runtime';
 import { redactor } from '../runner/environment.js';
-import { EvalError, ensure } from '../common.js';
+import { clipDiagnostic, EvalError } from '../common.js';
 import type { EvalSession, EvalSessionRequest } from '../types.js';
 
 type Context = Pick<EvalSessionRequest, 'cwd' | 'env' | 'signal'>;
@@ -199,7 +199,7 @@ export async function connect(command: readonly string[], ctx: Context, scrub = 
       const clean = (text: string) => scrub(text.replaceAll(marker, '[REDACTED]'));
       status.diagnostics = status.diagnostics.map(clean);
       if (stderr === null) status.diagnostics.push('stderr exceeded 16 KiB and was omitted for credential safety');
-      else if (stderr.length) status.diagnostics.push(clean(stderr.toString('utf8')).slice(-2048));
+      else if (stderr.length) status.diagnostics.push(clipDiagnostic(clean(stderr.toString('utf8')), 2048, true));
       return status;
     })());
   }
@@ -219,7 +219,7 @@ export async function connect(command: readonly string[], ctx: Context, scrub = 
   }
   return {
     write(text: string, end = false) {
-      ensure(!closing, 'closed session');
+      if (closing) throw new EvalError('driverClosed', 'Driver exited before accepting input.');
       if (end) child.stdin.end(text);
       else child.stdin.write(text + '\n');
     },

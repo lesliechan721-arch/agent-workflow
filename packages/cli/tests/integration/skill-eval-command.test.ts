@@ -398,3 +398,31 @@ it('forwards Eval help and argument errors with the standalone wire format', () 
     expect(forwarded).toMatchObject({ status: direct.status, stdout: direct.stdout, stderr: direct.stderr })
   }
 })
+
+it.each([
+  '--json dev eval version', '-j dev eval run --help', 'dev --json eval doctor',
+  '--no-color dev eval --version', 'dev eval --json run', 'dev eval -- version',
+])('rejects ambiguous Eval forwarding before AW help or version can intercept %s', async (line) => {
+  const output = capture()
+  expect(await runCli(line.split(' '), { io: output.io })).toBe(2)
+  expect(output.stdout() + output.stderr()).toContain('invalidArguments')
+})
+
+it.each(['--json --version', '-V --json', '--json -V'])('returns Eval metadata for %s', (line) => {
+  const result = spawnSync(process.execPath, [awEntry, 'dev', 'eval', ...line.split(' ')], { encoding: 'utf8' })
+  expect(result.status, result.stderr).toBe(0)
+  expect(JSON.parse(result.stdout).name).toBe('@lesliechan721/agent-skill-eval')
+})
+
+it('binds AW_BIN to the CLI when runCli is called without an executable argv', () => {
+  const entry = new URL('../../dist/src/index.js', import.meta.url).href
+  const preload = 'console.log(process.env.AW_BIN); process.exit(0)'
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { runCli } from ${JSON.stringify(entry)}
+    process.exitCode = await runCli(['dev', 'eval', 'version'], {
+      env: { ...process.env, NODE_OPTIONS: '--import=data:text/javascript,${encodeURIComponent(preload)}' },
+    })
+  `], { encoding: 'utf8', timeout: 8000 })
+  expect(result.status, result.stderr).toBe(0)
+  expect(result.stdout.trim()).toBe(fs.realpathSync(awEntry))
+})

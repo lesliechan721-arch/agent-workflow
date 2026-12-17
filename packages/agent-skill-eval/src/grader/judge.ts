@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import { judgeSchema } from '../drivers/native.js';
-import { copyTree, EvalError, safePath } from '../common.js';
+import { clipDiagnostic, copyTree, EvalError, safePath } from '../common.js';
 import { prepareAuth } from '../drivers/auth.js';
 import { getDriver } from '../drivers/index.js';
 import { sumUsage } from '../metrics/index.js';
@@ -147,12 +147,12 @@ export async function judge(
     } catch {
       throw new EvalError(
         'judgeInvalidStructuredOutput',
-        redact(structured === undefined ? raw : JSON.stringify(structured)).slice(0, 1024),
+        clipDiagnostic(redact(structured === undefined ? raw : JSON.stringify(structured)), 1024),
       );
     }
   } catch (error) {
     result.code =
-      error instanceof EvalError && !['acpClosed', 'acpRequestFailed'].includes(error.code)
+      error instanceof EvalError && !['driverClosed', 'acpClosed', 'acpRequestFailed'].includes(error.code)
         ? error.code
         : 'judgeFailed';
     diagnostics.push(error instanceof Error ? error.message : String(error));
@@ -176,7 +176,7 @@ export async function judge(
   if (result.status === 'error') {
     const detail = redact(diagnostics.join('\n')).replace(/\s+/g, ' ').trim();
     if (result.code === 'judgeFailed') {
-      const failure = new EvalError('judgeFailed', detail.slice(0, 512) || 'Judge session failed without a response.');
+      const failure = new EvalError('judgeFailed', clipDiagnostic(detail, 512) || 'Judge session failed without a response.');
       result.diagnostic = failure.message;
     } else result.diagnostic = detail;
   } else if (result.unrestricted) result.diagnostic = credentialRisk;

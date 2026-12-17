@@ -174,13 +174,13 @@ it('resolves only filtered suite tiers and warns only about effective selections
   try {
     const file = path.join(root, 'plan.json');
     const suites = ['fast', 'strong'].map((id) => path.join(root, id + '.json'));
-    const writeSuite = (i: number, targetTier?: string) =>
+    const writeSuite = (i: number, targetTier?: string, applicableVariants?: string[]) =>
       fs.writeFile(
         suites[i],
         JSON.stringify({
           schemaVersion: 'aw.eval-suite.v1',
           suite: { id: 's' + i, targetTier },
-          cases: [{ id: 'one', prompt: 'go', checks: [{ id: 'clean', kind: 'tool-trace', maxCalls: 0 }] }],
+          cases: [{ id: 'one', prompt: 'go', applicableVariants, checks: [{ id: 'clean', kind: 'tool-trace', maxCalls: 0 }] }],
         }),
       );
     const base = {
@@ -206,6 +206,12 @@ it('resolves only filtered suite tiers and warns only about effective selections
     expect((await loadSuites(suites))[0].cases).toEqual(old.cases);
     await fs.writeFile(file, JSON.stringify(base));
     await expect(preview()).rejects.toMatchObject({ code: 'tierConflict', exit: 2 });
+    await writeSuite(1, 'strong', ['absent']);
+    await expect(preview()).resolves.toMatchObject({
+      resolvedTargetTier: 'fast', applicableCellCount: 1,
+      warnings: [{ code: 'applicableVariantsEmptyMatch', ref: 's1::one' }],
+    });
+    await writeSuite(1, 'strong');
     const filtered = { ...base, filter: { caseKeys: ['s0::one'] } };
     await fs.writeFile(file, JSON.stringify(filtered));
     await expect(preview()).resolves.toMatchObject({

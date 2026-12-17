@@ -263,3 +263,42 @@ it('prints exactly the run decision card and discloses the effective tier, costs
   ])
     expect(cli([...argv, ...flags], 2).code).toBe('invalidArguments');
 });
+
+it('distinguishes bad edit arguments from corruption and gives secrets priority', async () => {
+  edit(target('ok', 'fast'));
+  const saved = await fs.readFile(config);
+  for (const args of [
+    ['set-target', 't', '--agent', 'pi:m', '--platform', 'unknown'],
+    target('t', 'unknown'),
+    [...target('t', 'fast'), '--tier', 'fast'],
+    target('bad/name', 'fast'),
+    [...target('t', 'fast'), '--label', ''],
+    ['set-judge', 'bad:name', '--agent', 'pi:m'],
+    ['set-default-judge', 'acp/custom:m'],
+  ]) {
+    expect(edit(args, 2)).toMatchObject({ code: 'invalidArguments', message: expect.stringMatching(/Invalid .+/) });
+  }
+  expect(edit([...target('bad/name', 'fast'), '--label', 'password=canary'], 3).code)
+    .toBe('sensitiveConfigRejected');
+  expect(await fs.readFile(config)).toEqual(saved);
+});
+
+it('rejects case collisions both on edit and when loading an existing preset file', async () => {
+  edit(target('fast', 'fast'));
+  edit(target('fast', 'standard'));
+  const saved = edit(['show']).config;
+  expect(saved.targets.fast.tiers).toEqual(['standard']);
+  expect(edit(target('Fast', 'fast'), 2).code).toBe('invalidArguments');
+  expect(edit(['show']).config).toEqual(saved);
+  saved.targets.Fast = saved.targets.fast;
+  await fs.writeFile(config, JSON.stringify(saved));
+  expect(edit(['show'], 3).code).toBe('invalidConfig');
+});
+
+it('preserves malformed UTF-8 even when replacement would produce a valid label', async () => {
+  await fs.mkdir(path.dirname(config));
+  const bytes = Buffer.from('{"schemaVersion":"aw.eval-config.v1","judges":{"old":{"driver":"pi","model":"m","label":"\xff"}}}', 'latin1');
+  await fs.writeFile(config, bytes);
+  expect(edit(target('new', 'fast'), 3).code).toBe('invalidConfig');
+  expect(await fs.readFile(config)).toEqual(bytes);
+});

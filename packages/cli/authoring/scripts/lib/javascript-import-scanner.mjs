@@ -138,23 +138,26 @@ function tokenizeJavaScriptImports(source) {
       }
       if (current === '`') {
         index += 1;
+        let fragment = '';
         while (index < source.length) {
           if (source[index] === '\\') {
-            index = Math.min(index + 2, source.length);
+            const decoded = decodeJavaScriptEscape(source, index + 1);
+            fragment += decoded.value;
+            index = decoded.next;
           } else if (source[index] === '`') {
             index += 1;
             break;
           } else if (source[index] === '$' && source[index + 1] === '{') {
             index += 2;
-            const outerPrevious = previousToken;
+            push({ kind: 'template', value: fragment });
+            fragment = '';
             previousToken = undefined;
             scanCode(true);
-            previousToken = outerPrevious;
           } else {
-            index += 1;
+            fragment += source[index++];
           }
         }
-        push({ kind: 'literal', value: 'template' });
+        push({ kind: 'template', value: fragment });
         continue;
       }
       if (current === '/' && canStartRegexLiteral()) {
@@ -199,14 +202,37 @@ function tokenizeJavaScriptImports(source) {
   return tokens;
 }
 
-export function scanJavaScriptImportSpecifiers(source) {
+export function scanJavaScriptImportSpecifiers(source, { includeExpressions = false } = {}) {
   const references = [];
   const tokens = tokenizeJavaScriptImports(source);
+  // Ownership gates need the call itself even when its argument is computed.
+  // Keep literal fragments in source order, including template interpolations.
+  const literalBindings = new Map();
+  const recordCall = (kind, open) => {
+    const first = tokens[open + 1];
+    if (!includeExpressions) {
+      if (first?.kind === 'string') references.push({ specifier: first.value, kind });
+      return;
+    }
+    let depth = 0;
+    let specifier = '';
+    for (let i = open + 1; i < tokens.length; i++) {
+      const { kind: type, value } = tokens[i];
+      if (type === 'string' || type === 'template') specifier += value;
+      if (type === 'identifier') specifier += literalBindings.get(value) ?? '';
+      if (type !== 'punctuation') continue;
+      if (!depth && (value === ')' || value === ',')) break;
+      if ('([{'.includes(value)) depth++;
+      if (')]}'.includes(value)) depth--;
+    }
+    const literal = first?.kind === 'string' && tokens[open + 2]?.value === ')';
+    references.push({ kind, specifier, literal });
+  };
   let pendingStatic;
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
     const previous = tokens[index - 1];
-    if (token.value === ';') pendingStatic = undefined;
+    if (token.kind === 'punctuation' && token.value === ';') pendingStatic = undefined;
     if (pendingStatic && token.kind === 'identifier' && token.value === 'from') {
       const specifier = tokens[index + 1];
       if (specifier?.kind === 'string') {
@@ -215,34 +241,34 @@ export function scanJavaScriptImportSpecifiers(source) {
       pendingStatic = undefined;
       continue;
     }
-    if (token.kind !== 'identifier' || previous?.value === '.') continue;
+    if (token.kind !== 'identifier') continue;
+    if (includeExpressions && token.value === 'const' && tokens[index + 1]?.kind === 'identifier'
+      && tokens[index + 2]?.value === '=' && tokens[index + 3]?.kind === 'string') {
+      literalBindings.set(tokens[index + 1].value, tokens[index + 3].value);
+    }
+    if (includeExpressions && token.value === 'createRequire') {
+      references.push({ kind: 'create-require', specifier: '' });
+    }
+    if (previous?.value === '.' && !(includeExpressions && token.value === 'require')) continue;
     if (token.value === 'require' && tokens[index + 1]?.value === '(') {
-      const specifier = tokens[index + 2];
-      if (specifier?.kind === 'string') {
-        references.push({ specifier: specifier.value, kind: 'require' });
-      }
+      recordCall('require', index + 1);
       continue;
     }
-    if (
-      token.value === 'require'
-      && tokens[index + 1]?.value === '.'
-      && tokens[index + 2]?.kind === 'identifier'
-      && tokens[index + 2]?.value === 'resolve'
-      && tokens[index + 3]?.value === '('
-    ) {
-      const specifier = tokens[index + 4];
-      if (specifier?.kind === 'string') {
-        references.push({ specifier: specifier.value, kind: 'require-resolve' });
-      }
+    if (token.value === 'require' && tokens[index + 1]?.value === '.'
+      && tokens[index + 2]?.value === 'resolve' && tokens[index + 3]?.value === '(') {
+      recordCall('require-resolve', index + 3);
+      continue;
+    }
+    if (includeExpressions && token.value === 'import' && tokens[index + 1]?.value === '.'
+      && tokens[index + 2]?.value === 'meta' && tokens[index + 3]?.value === '.'
+      && tokens[index + 4]?.value === 'resolve' && tokens[index + 5]?.value === '(') {
+      recordCall('import-meta-resolve', index + 5);
       continue;
     }
     if (token.value !== 'import' && token.value !== 'export') continue;
     pendingStatic = undefined;
     if (token.value === 'import' && tokens[index + 1]?.value === '(') {
-      const specifier = tokens[index + 2];
-      if (specifier?.kind === 'string') {
-        references.push({ specifier: specifier.value, kind: 'dynamic-import' });
-      }
+      recordCall('dynamic-import', index + 1);
       continue;
     }
     if (token.value === 'import' && tokens[index + 1]?.kind === 'string') {

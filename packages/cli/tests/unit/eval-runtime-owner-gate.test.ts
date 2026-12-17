@@ -268,3 +268,35 @@ describe('Eval runtime owner gate', () => {
     await expect(assertCliEvalImportBoundary(cliSrc)).rejects.toThrow(pattern)
   })
 })
+
+const resolveBin = 'import.meta.resolve("@lesliechan721/agent-skill-eval/bin")'
+
+it.each([
+  `import(${resolveBin})`,
+  `const bin = ${resolveBin}; require(bin)`,
+  `import { createRequire as load } from "node:module"; load(import.meta.url)(${resolveBin})`,
+])('rejects in-process loading in the Eval forwarder: %s', async (source) => {
+  const root = await writeCliSrcFixture({ 'commands/eval-forward.ts': source })
+  await expect(assertCliEvalImportBoundary(root)).rejects.toThrow(/eval-forward/)
+})
+
+it.each([
+  "import('@lesliechan721/' + 'agent-skill-eval')",
+  "const pkg = '@lesliechan721/agent-skill-eval'; import(pkg)",
+  "const pkg = 'agent-skill-eval'; import(`@lesliechan721/${pkg}`)",
+  "require.resolve('../agent-' + 'skill-eval/dist/bin.js')",
+  'import(`@${owner}/agent-skill-eval/${file}`)',
+  'import.meta.resolve(`@lesliechan721/${"agent-skill-eval"}`)',
+  'export { foo } from "@lesliechan721/agent-skill-\\x65val"',
+])('checks Eval imports in expressions: %s', async (source) => {
+  const root = await writeCliSrcFixture({ 'commands/eval-forward.ts': resolveBin, 'other.ts': source })
+  await expect(assertCliEvalImportBoundary(root)).rejects.toThrow(/other.ts/)
+})
+
+it('ignores notes, comments and literal examples outside import expressions', async () => {
+  const root = await writeCliSrcFixture({
+    'commands/eval-forward.ts': resolveBin + '; // import(bin)',
+    'other.ts': "const docs = './agent-skill-eval-notes.md'; /* require('@lesliechan721/agent-skill-eval') */",
+  })
+  await expect(assertCliEvalImportBoundary(root)).resolves.toMatchObject({ verified: true })
+})

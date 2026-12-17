@@ -16,10 +16,12 @@ function impact(report: Preview): string[] {
     notes.add('将在本地构建插件副本（' + awMaterializeVariants.join('、') + '），请核对插件来源');
   if (pathPrepend.length)
     notes.add('将优先从以下目录查找命令，请核对内容：' + pathPrepend.flatMap((x) => x.dirs).join('、'));
+  const display = (text: string) => JSON.stringify(text).replace(/[\u007f-\u009f\u2028\u2029]/gu,
+    (ch) => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
   const commands = [
-    ...setupCommands.flatMap((x) => x.commands),
-    ...commandChecks.map((x) => x.command.join(' ')),
-    ...acpCommands.map((x) => x.command.join(' ')),
+    ...setupCommands.flatMap((x) => x.commands.map(display)),
+    ...commandChecks.map((x) => x.command.map(display).join(' ')),
+    ...acpCommands.map((x) => x.command.map(display).join(' ')),
   ];
   if (commands.length) notes.add('请确认本地命令：' + [...new Set(commands)].join('、'));
   const conflicts = report.targets.flatMap((t) => t.isolation.conflictingSkills);

@@ -241,7 +241,10 @@ export async function preparePlan(file: string, options: PlanOptions) {
   const suites = await loadSuites(raw.suite, raw.timeoutMs ?? 300000);
   const cases = selectedCases(suites, raw.filter);
   const selected = new Set(cases);
-  const active = suites.filter((s) => s.cases.some((c) => selected.has(c)));
+  const variants = new Set(raw.variants.map((v) => v.id));
+  const active = suites.filter((s) =>
+    s.cases.some((c) => selected.has(c) && (!c.applicableVariants || c.applicableVariants.some((v) => variants.has(v)))),
+  );
   const selection = selectTargets(raw, options, active);
   const plan = expandPlan(raw, options, selection);
   for (const { subject } of plan.variants) {
