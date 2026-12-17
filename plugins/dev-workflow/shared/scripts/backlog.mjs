@@ -385,6 +385,30 @@ function requireHash(actual, snapshotHash, expected) {
   }
 }
 
+const RELEASE_RETRY_DELAYS_MS = [10, 25, 50, 100, 200];
+const MAX_TRANSIENT_RECOVERY_RETRIES = 8;
+const sleepBuffer = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepMs(ms) {
+  Atomics.wait(sleepBuffer, 0, 0, ms);
+}
+
+function isTransientLockError(error) {
+  return error?.code === 'EBUSY' || (process.platform === 'win32' && ['EPERM', 'EACCES'].includes(error?.code));
+}
+
+function retryTransientFs(operation) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return operation();
+    } catch (error) {
+      const delay = RELEASE_RETRY_DELAYS_MS[attempt];
+      if (!isTransientLockError(error) || delay === undefined) throw error;
+      sleepMs(delay);
+    }
+  }
+}
+
 function unlinkOwner(ownerPath) {
   try {
     fs.unlinkSync(ownerPath);
@@ -462,51 +486,143 @@ function tryRecoverLock(lockDir) {
   return removeEmptyLock(lockDir);
 }
 
+function removeEmptyLockDirBestEffort(lockDir, ownerName) {
+  for (let attempt = 0; ; attempt++) {
+    let state;
+    try {
+      state = removeEmptyLock(lockDir);
+    } catch (error) {
+      const delay = RELEASE_RETRY_DELAYS_MS[attempt];
+      if (!isTransientLockError(error) || delay === undefined) return false;
+      sleepMs(delay);
+      continue;
+    }
+    if (state !== 'busy') return true;
+    if (process.platform !== 'win32') return false;
+    // A contender's open handle on our unlinked owner can briefly keep it delete-pending
+    // on Windows and make rmdir report ENOTEMPTY until that handle closes.
+    let entries;
+    try {
+      entries = fs.readdirSync(lockDir);
+    } catch (error) {
+      if (error.code === 'ENOENT') return true;
+      const delay = RELEASE_RETRY_DELAYS_MS[attempt];
+      if (!isTransientLockError(error) || delay === undefined) return false;
+      sleepMs(delay);
+      continue;
+    }
+    if (entries.some(name => name !== ownerName)) return false;
+    const delay = RELEASE_RETRY_DELAYS_MS[attempt];
+    if (delay === undefined) return false;
+    sleepMs(delay);
+  }
+}
+
 function releaseLock(lockDir, token) {
-  unlinkOwner(path.join(lockDir, `owner-${token}.json`));
-  removeEmptyLock(lockDir);
+  const ownerName = `owner-${token}.json`;
+  retryTransientFs(() => unlinkOwner(path.join(lockDir, ownerName)));
+  // Ownership is already released once owner-<token>.json is unlinked; directory
+  // cleanup is best-effort so transient/new-generation errors cannot mask results.
+  removeEmptyLockDirBestEffort(lockDir, ownerName);
+}
+
+function cleanupStageDir(stageDir, ownerName) {
+  try {
+    retryTransientFs(() => unlinkOwner(path.join(stageDir, ownerName)));
+  } catch {
+    return false;
+  }
+  return removeEmptyLockDirBestEffort(stageDir, ownerName);
 }
 
 function acquireLock(lockDir) {
   const deadline = performance.now() + 3000;
-  const wait = new Int32Array(new SharedArrayBuffer(4));
   const token = randomUUID();
   const ownerName = `owner-${token}.json`;
-  const stageDir = `${lockDir}.stage-${token}`;
-  const stageOwner = path.join(stageDir, ownerName);
   const payload = JSON.stringify({ token, pid: process.pid, timestamp: Date.now() });
+  const pendingStageDirs = [];
+  const flushPendingStageDirs = () => {
+    for (let i = pendingStageDirs.length - 1; i >= 0; i--) {
+      if (cleanupStageDir(pendingStageDirs[i], ownerName)) pendingStageDirs.splice(i, 1);
+    }
+  };
+  let stageAttempt = 0;
   let tryPublish = true;
-  for (;;) {
-    let renameError;
-    if (tryPublish) {
-      // Windows MoveFileExW(..., MOVEFILE_REPLACE_EXISTING) lets a directory rename
-      // overwrite an existing regular file; fail closed before staging and before rename.
-      inspectLockPath(lockDir);
-      let published = false;
-      fs.mkdirSync(stageDir, { mode: 0o700 });
-      try {
-        fs.writeFileSync(stageOwner, payload, { flag: 'wx', mode: 0o600 });
-        inspectLockPath(lockDir);
+  let recoveryErrors = 0;
+  try {
+    for (;;) {
+      let renameError;
+      if (tryPublish) {
+        // Windows MoveFileExW(..., MOVEFILE_REPLACE_EXISTING) lets a directory rename
+        // overwrite an existing regular file; fail closed before staging and before rename.
+        let canStage = true;
         try {
-          fs.renameSync(stageDir, lockDir);
-          published = true;
-          return token;
+          inspectLockPath(lockDir);
         } catch (error) {
-          if (!['ENOTEMPTY', 'EEXIST', 'ENOTDIR', 'EBUSY', 'EPERM', 'EACCES'].includes(error.code)) throw error;
+          if (!isTransientLockError(error)) throw error;
+          canStage = false;
           renameError = error;
         }
-      } finally {
-        if (!published) releaseLock(stageDir, token);
+        if (canStage) {
+          const attemptIndex = stageAttempt++;
+          const stageDir = attemptIndex === 0
+            ? `${lockDir}.stage-${token}`
+            : `${lockDir}.stage-${token}-${attemptIndex}`;
+          const stageOwner = path.join(stageDir, ownerName);
+          let published = false;
+          fs.mkdirSync(stageDir, { mode: 0o700 });
+          try {
+            fs.writeFileSync(stageOwner, payload, { flag: 'wx', mode: 0o600 });
+            let canRename = true;
+            try {
+              inspectLockPath(lockDir);
+            } catch (error) {
+              if (!isTransientLockError(error)) throw error;
+              canRename = false;
+              renameError = error;
+            }
+            if (canRename) {
+              try {
+                fs.renameSync(stageDir, lockDir);
+                published = true;
+                return token;
+              } catch (error) {
+                if (!['ENOTEMPTY', 'EEXIST', 'ENOTDIR', 'EBUSY', 'EPERM', 'EACCES'].includes(error.code)) throw error;
+                renameError = error;
+              }
+            }
+          } finally {
+            if (!published && !cleanupStageDir(stageDir, ownerName)) {
+              pendingStageDirs.push(stageDir);
+            }
+          }
+        }
       }
-    }
 
-    const state = tryRecoverLock(lockDir);
-    if (state === 'missing' && process.platform !== 'win32' && ['EPERM', 'EACCES'].includes(renameError?.code)) {
-      throw renameError;
+      let state;
+      let transientError = false;
+      try {
+        state = tryRecoverLock(lockDir);
+      } catch (error) {
+        if (!isTransientLockError(error) || ++recoveryErrors > MAX_TRANSIENT_RECOVERY_RETRIES) throw error;
+        state = 'busy';
+        transientError = true;
+      }
+      if (!transientError) {
+        if (state === 'missing' && ['EPERM', 'EACCES'].includes(renameError?.code)) {
+          if (process.platform !== 'win32' || ++recoveryErrors > MAX_TRANSIENT_RECOVERY_RETRIES) {
+            throw renameError;
+          }
+        } else {
+          recoveryErrors = 0;
+        }
+      }
+      if (performance.now() >= deadline) throw new Error('Backlog busy. Another writer holds the lock. Retry shortly.');
+      if (state === 'busy' || tryPublish) sleepMs(10 + Math.random() * 30);
+      tryPublish = state !== 'busy';
     }
-    if (performance.now() >= deadline) throw new Error('Backlog busy. Another writer holds the lock. Retry shortly.');
-    if (state === 'busy' || tryPublish) Atomics.wait(wait, 0, 0, 10 + Math.random() * 30);
-    tryPublish = state !== 'busy';
+  } finally {
+    flushPendingStageDirs();
   }
 }
 
@@ -524,10 +640,16 @@ function persist(file, content, snapshotHash, expected) {
       } finally {
         fs.closeSync(fd);
       }
-      requireHash(snapshot(file).sha256, snapshotHash, expected);
-      fs.renameSync(temp, file);
+      retryTransientFs(() => {
+        requireHash(snapshot(file).sha256, snapshotHash, expected);
+        fs.renameSync(temp, file);
+      });
     } finally {
-      fs.rmSync(temp, { force: true });
+      try {
+        retryTransientFs(() => unlinkOwner(temp));
+      } catch {
+        // Best-effort temp cleanup must not mask a committed write or SHA-256 conflict.
+      }
     }
   } finally {
     releaseLock(lockDir, token);

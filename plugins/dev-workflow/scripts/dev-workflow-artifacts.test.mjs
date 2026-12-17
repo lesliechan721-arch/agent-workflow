@@ -1379,6 +1379,289 @@ test('backlog: dead or damaged stale locks recover and every acknowledged concur
   assert.deepEqual(await readdir(dir), ['backlog.md']);
 });
 
+test('backlog: Windows transient EPERM/EBUSY lock contention recovers while persistent or POSIX EPERM fails fast', async (t) => {
+  const { file, cli } = await seededBacklog(t, '## Active\n');
+  const dir = path.dirname(file);
+  const lock = path.join(dir, '.backlog.lock');
+
+  const firstStale = await agedLock(lock);
+  const windowsTransientRecovery = `
+    import fs from 'node:fs';
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    const lock = ${JSON.stringify(lock)};
+    const stale = ${JSON.stringify(firstStale.ownerPath)};
+    const eperm = (syscall, target) => Object.assign(
+      new Error(\`EPERM: operation not permitted, \${syscall} '\${target}'\`),
+      { code: 'EPERM', syscall, path: target },
+    );
+    const eacces = (syscall, target) => Object.assign(
+      new Error(\`EACCES: permission denied, \${syscall} '\${target}'\`),
+      { code: 'EACCES', syscall, path: target },
+    );
+    const ebusy = (syscall, target) => Object.assign(
+      new Error(\`EBUSY: resource busy or locked, \${syscall} '\${target}'\`),
+      { code: 'EBUSY', syscall, path: target },
+    );
+    const fired = { lockLstat: false, readdir: false, read: false, unlink: false, rmdir: false };
+    const { lstatSync, readdirSync, readFileSync, unlinkSync, rmdirSync } = fs;
+    fs.lstatSync = (target, ...rest) => {
+      if (!fired.lockLstat && target === lock) {
+        fired.lockLstat = true;
+        throw eperm('lstat', target);
+      }
+      return lstatSync(target, ...rest);
+    };
+    fs.readdirSync = (target, ...rest) => {
+      if (!fired.readdir && target === lock) {
+        fired.readdir = true;
+        throw eacces('scandir', target);
+      }
+      return readdirSync(target, ...rest);
+    };
+    fs.readFileSync = (target, ...rest) => {
+      if (!fired.read && target === stale) {
+        fired.read = true;
+        throw eperm('open', target);
+      }
+      return readFileSync(target, ...rest);
+    };
+    fs.unlinkSync = (target) => {
+      if (!fired.unlink && target === stale) {
+        fired.unlink = true;
+        throw eperm('unlink', target);
+      }
+      return unlinkSync(target);
+    };
+    fs.rmdirSync = (target) => {
+      if (!fired.rmdir && target === lock) {
+        fired.rmdir = true;
+        throw ebusy('rmdir', target);
+      }
+      return rmdirSync(target);
+    };
+    process.on('exit', () => {
+      if (Object.values(fired).some(seen => !seen)) {
+        process.stderr.write('Missing recovery fault injection: ' + JSON.stringify(fired));
+        process.exitCode = 9;
+      }
+    });`;
+  const addWithSummary = (summary) => [...addArgs.slice(0, -3), summary, '--predicate', 'check'];
+  const recovered = cli(addWithSummary('recovered transient'), 0, ['--import', 'data:text/javascript,' + encodeURIComponent(windowsTransientRecovery)]);
+  assert.equal(recovered.card.summary, 'recovered transient');
+  assert.deepEqual(cli(['list']).cards.map(card => card.summary), ['recovered transient']);
+  assert.deepEqual(await readdir(dir), ['backlog.md']);
+
+  const windowsTransientReleaseAndRename = `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    const lock = ${JSON.stringify(lock)};
+    const ledger = ${JSON.stringify(file)};
+    const eperm = (syscall, target) => Object.assign(
+      new Error(\`EPERM: operation not permitted, \${syscall} '\${target}'\`),
+      { code: 'EPERM', syscall, path: target },
+    );
+    const fired = { rename: false, releaseUnlink: false, releaseRmdirEperm: false, releaseRmdirPending: false, pendingRead: false };
+    let releasedOwnerName = '';
+    const { renameSync, unlinkSync, rmdirSync, readdirSync } = fs;
+    fs.renameSync = (from, to) => {
+      if (!fired.rename && to === ledger) {
+        fired.rename = true;
+        throw eperm('rename', to);
+      }
+      return renameSync(from, to);
+    };
+    fs.unlinkSync = (target) => {
+      if (path.dirname(target) === lock) {
+        releasedOwnerName = path.basename(target);
+        if (!fired.releaseUnlink) {
+          fired.releaseUnlink = true;
+          throw eperm('unlink', target);
+        }
+      }
+      return unlinkSync(target);
+    };
+    fs.rmdirSync = (target) => {
+      if (target === lock) {
+        if (!fired.releaseRmdirEperm) {
+          fired.releaseRmdirEperm = true;
+          throw eperm('rmdir', target);
+        }
+        if (!fired.releaseRmdirPending) {
+          fired.releaseRmdirPending = true;
+          throw Object.assign(new Error('ENOTEMPTY: directory not empty, rmdir'), { code: 'ENOTEMPTY', syscall: 'rmdir', path: target });
+        }
+      }
+      return rmdirSync(target);
+    };
+    fs.readdirSync = (target, ...rest) => {
+      const entries = readdirSync(target, ...rest);
+      if (target === lock && fired.releaseRmdirPending && !fired.pendingRead) {
+        fired.pendingRead = true;
+        return [releasedOwnerName];
+      }
+      return entries;
+    };
+    process.on('exit', () => {
+      if (Object.values(fired).some(seen => !seen)) {
+        process.stderr.write('Missing release fault injection: ' + JSON.stringify(fired));
+        process.exitCode = 9;
+      }
+    });`;
+  const committed = cli(addWithSummary('released transient'), 0, ['--import', 'data:text/javascript,' + encodeURIComponent(windowsTransientReleaseAndRename)]);
+  assert.equal(committed.card.summary, 'released transient');
+  assert.deepEqual(cli(['list']).cards.map(card => card.summary), ['recovered transient', 'released transient']);
+  assert.deepEqual(await readdir(dir), ['backlog.md']);
+
+  // A1: an external edit during renameSync retry backoff must abort with SHA-256 conflict.
+  const externalEditDuringRenameRetry = `
+    import fs from 'node:fs';
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    const ledger = ${JSON.stringify(file)};
+    let injected = false;
+    const { renameSync, appendFileSync } = fs;
+    fs.renameSync = (from, to) => {
+      if (!injected && to === ledger) {
+        injected = true;
+        appendFileSync(ledger, '\\n<!-- external edit during backoff -->\\n');
+        throw Object.assign(new Error('EPERM: rename busy'), { code: 'EPERM', syscall: 'rename', path: to });
+      }
+      return renameSync(from, to);
+    };`;
+  const retryConflict = cli(addWithSummary('must not overwrite'), 1, ['--import', 'data:text/javascript,' + encodeURIComponent(externalEditDuringRenameRetry)]);
+  assert.match(retryConflict.error, /SHA-256/iu);
+  assert.ok((await readFile(file, 'utf8')).includes('<!-- external edit during backoff -->'));
+  assert.deepEqual(await readdir(dir), ['backlog.md']);
+
+  // B1 / #2 / #5: post-unlink rmdir/readdir and temp cleanup failures never mask a commit or SHA-256 conflict.
+  const postUnlinkAndTempCleanupFailure = `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    const lock = ${JSON.stringify(lock)};
+    const { rmdirSync, readdirSync, unlinkSync } = fs;
+    fs.rmdirSync = (target) => {
+      if (target === lock) {
+        throw Object.assign(new Error('ENOTEMPTY: next generation'), { code: 'ENOTEMPTY', syscall: 'rmdir', path: target });
+      }
+      return rmdirSync(target);
+    };
+    fs.readdirSync = (target, ...rest) => {
+      if (target === lock) {
+        throw Object.assign(new Error('EACCES: new generation lock'), { code: 'EACCES', syscall: 'scandir', path: target });
+      }
+      return readdirSync(target, ...rest);
+    };
+    fs.unlinkSync = (target) => {
+      if (path.basename(target).startsWith('.backlog-')) {
+        throw Object.assign(new Error('EACCES: temp cleanup blocked'), { code: 'EACCES', syscall: 'unlink', path: target });
+      }
+      return unlinkSync(target);
+    };`;
+  const commitDespiteCleanupError = cli(addWithSummary('commit survives cleanup error'), 0, ['--import', 'data:text/javascript,' + encodeURIComponent(postUnlinkAndTempCleanupFailure)]);
+  assert.equal(commitDespiteCleanupError.card.summary, 'commit survives cleanup error');
+  assert.ok(cli(['list']).cards.some(card => card.summary === 'commit survives cleanup error'));
+  await rm(lock, { recursive: true, force: true });
+
+  const conflictDespiteCleanupError = cli(
+    [...addWithSummary('conflict survives cleanup error'), '--expected-sha256', '0'.repeat(64)],
+    1,
+    ['--import', 'data:text/javascript,' + encodeURIComponent(postUnlinkAndTempCleanupFailure)],
+  );
+  assert.match(conflictDespiteCleanupError.error, /SHA-256/iu);
+  for (const name of await readdir(dir)) {
+    if (name !== 'backlog.md') await rm(path.join(dir, name), { recursive: true, force: true });
+  }
+
+  // #1: blocked stageDir cleanup rotates to a fresh stageDir instead of failing with EEXIST.
+  await mkdir(lock);
+  const blockedStageCleanup = `
+    import fs from 'node:fs';
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    const lock = ${JSON.stringify(lock)};
+    let blockedStage = '';
+    let blockCount = 0;
+    const { renameSync, rmdirSync } = fs;
+    fs.renameSync = (from, to) => {
+      if (!blockedStage && to === lock) {
+        blockedStage = from;
+        throw Object.assign(new Error('EEXIST: lock busy'), { code: 'EEXIST', syscall: 'rename', path: to });
+      }
+      return renameSync(from, to);
+    };
+    fs.rmdirSync = (target) => {
+      if (target === blockedStage && blockCount < 6) {
+        blockCount += 1;
+        throw Object.assign(new Error('ENOTEMPTY: delete-pending stage'), { code: 'ENOTEMPTY', syscall: 'rmdir', path: target });
+      }
+      return rmdirSync(target);
+    };`;
+  const stageRotated = cli(addWithSummary('stage rotated'), 0, ['--import', 'data:text/javascript,' + encodeURIComponent(blockedStageCleanup)]);
+  assert.equal(stageRotated.card.summary, 'stage rotated');
+  assert.deepEqual(await readdir(dir), ['backlog.md']);
+
+  // #3: Windows persistent rename EPERM while lockPath is missing fails fast instead of waiting 3s.
+  const persistentRenameEperm = `
+    import fs from 'node:fs';
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    const lock = ${JSON.stringify(lock)};
+    const { renameSync } = fs;
+    fs.renameSync = (from, to) => {
+      if (to === lock) {
+        throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: 'EPERM', syscall: 'rename', path: to });
+      }
+      return renameSync(from, to);
+    };`;
+  const renameStart = performance.now();
+  const renameFailure = cli(addArgs, 1, ['--import', 'data:text/javascript,' + encodeURIComponent(persistentRenameEperm)]);
+  assert.match(renameFailure.error, /EPERM/u);
+  assert.ok(performance.now() - renameStart < 2500);
+  assert.deepEqual(await readdir(dir), ['backlog.md']);
+
+  const persistentStale = await agedLock(lock);
+  const windowsPersistentEperm = `
+    import fs from 'node:fs';
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    const stale = ${JSON.stringify(persistentStale.ownerPath)};
+    const { unlinkSync } = fs;
+    fs.unlinkSync = (target) => {
+      if (target === stale) {
+        throw Object.assign(
+          new Error(\`EPERM: operation not permitted, unlink '\${target}'\`),
+          { code: 'EPERM', syscall: 'unlink', path: target },
+        );
+      }
+      return unlinkSync(target);
+    };`;
+  const persistentStart = performance.now();
+  const persistentFailure = cli(addArgs, 1, ['--import', 'data:text/javascript,' + encodeURIComponent(windowsPersistentEperm)]);
+  assert.match(persistentFailure.error, /EPERM/u);
+  assert.ok(performance.now() - persistentStart < 2500);
+
+  if (process.platform !== 'win32') {
+    const posixEperm = `
+      import fs from 'node:fs';
+      const stale = ${JSON.stringify(persistentStale.ownerPath)};
+      let calls = 0;
+      const { unlinkSync } = fs;
+      fs.unlinkSync = (target) => {
+        if (target === stale) {
+          calls += 1;
+          throw Object.assign(
+            new Error(\`EPERM: operation not permitted, unlink '\${target}' (calls=\${calls})\`),
+            { code: 'EPERM', syscall: 'unlink', path: target },
+          );
+        }
+        return unlinkSync(target);
+      };`;
+    const posixStart = performance.now();
+    const posixFailure = cli(addArgs, 1, ['--import', 'data:text/javascript,' + encodeURIComponent(posixEperm)]);
+    assert.match(posixFailure.error, /calls=1\)/u);
+    assert.ok(performance.now() - posixStart < 1000);
+  }
+  await rm(lock, { recursive: true, force: true });
+});
+
 test('backlog: delayed recovery cannot remove a new live owner or overwrite its acknowledged card', async (t) => {
   const { file, cli, options } = await seededBacklog(t, '## Active\n');
   const lock = path.join(path.dirname(file), '.backlog.lock');
