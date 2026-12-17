@@ -18,7 +18,7 @@ aw dev eval materialize --plugins decision-kit --platform codex --scope project 
   --out /tmp/aw-eval-subjects/decision-prototype --json
 ```
 
-仅校验或物化不启动模型。实际模型评测按 [Review 取证与 Eval 评估合同](../../../../../docs/reference/review-and-eval.md) 编写 `aw.eval-plan.v1` 并经 `aw-skill-eval run` / `regrade` / `report` 执行，正式准入前由干净隔离上下文完成独立 Oracle 审核并获得成本与副作用授权。
+仅校验或物化不启动模型。实际模型评测按 [Review 取证与 Eval 评估合同](../../../../../docs/reference/review-and-eval.md) 编写 `aw.eval-plan.v1`，先经 `aw-skill-eval run/regrade --dry-run --json` 预演核算调用上限、副作用、隔离等级与告警并取得明确执行授权，再执行 `run` / `regrade` / `report`；日常运行不设跑前独立准入门禁，主动复核用例与 Oracle 质量或准备依据结果修改生产 Skill 时由干净隔离上下文独立复核或归因。
 
 - `trigger-cases.json`（14 例）、`decision-kit-prototype-routing-cases.json`（6 例）与 `independent-delivery-trigger-cases.json`（2 例）区分需要体验未定候选的产品决定、单纯内部工程实验和理解已有材料。
 - `decision-prototype-release-evals.json`（2 例）、`prototype-method-cases.json`（8 例）与 `independent-delivery-behavior-cases.json`（2 例）检查具象原型优先、UI 结构级差异变体、Logic 纯逻辑模块单文件演示、版本绑定与独立交付。

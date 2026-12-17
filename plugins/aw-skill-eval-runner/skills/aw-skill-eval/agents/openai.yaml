@@ -1,7 +1,7 @@
 interface:
   display_name: "AW Skill Eval"
-  short_description: "校验套件、独立审核与归因、执行跨宿主 Skill Eval 及离线重评"
-  default_prompt: "使用 $aw-skill-eval 处理当前 Skill Eval 套件校验、独立 Oracle 审核、评测执行、离线重评、对比报告或异常归因请求。"
+  short_description: "校验套件、预演与授权执行跨宿主 Skill Eval、离线重评及异常归因"
+  default_prompt: "使用 $aw-skill-eval 处理当前 Skill Eval 套件校验、驱动与预设排查、预演估算、评测执行、离线重评、对比报告或跑后异常归因请求。"
 
 policy:
-  allow_implicit_invocation: false
+  allow_implicit_invocation: true

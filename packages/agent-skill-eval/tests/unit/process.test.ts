@@ -18,7 +18,9 @@ it.skipIf(process.platform === 'win32').each(['SIGINT', 'SIGTERM', 'timeout'] as
       JSON.stringify({
         schemaVersion: 'aw.eval-suite.v1',
         suite: { id: 'suite' },
-        cases: [{ id: 'case', prompt: 'go', checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }] }],
+        cases: [
+          { id: 'case', prompt: 'go', checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }] },
+        ],
       }),
     );
     await fs.writeFile(
@@ -44,8 +46,8 @@ it.skipIf(process.platform === 'win32').each(['SIGINT', 'SIGTERM', 'timeout'] as
     );
     const runner = spawn(
       process.execPath,
-      [path.resolve('dist/bin.js'), 'run', '--plan', 'plan.json', '--out', 'run', '--json'],
-      { cwd },
+      [path.resolve('dist/bin.js'), 'run', '--plan', 'plan.json', '--out', 'run', '--no-config', '--json'],
+      { cwd, env: { ...process.env, HOME: cwd, USERPROFILE: cwd } },
     );
     const exit = once(runner, 'close');
     let output = '';
@@ -57,13 +59,17 @@ it.skipIf(process.platform === 'win32').each(['SIGINT', 'SIGTERM', 'timeout'] as
     });
     try {
       await expect
-        .poll(async () => Number(await fs.readFile(trace + '.pid', 'utf8').catch(() => '')), { timeout: 8000 })
+        .poll(async () => Number(await fs.readFile(trace + '.pid', 'utf8').catch(() => '')), {
+          timeout: 8000,
+        })
         .toBeGreaterThan(0);
       const pid = Number(await fs.readFile(trace + '.pid', 'utf8'));
       if (reason !== 'timeout') runner.kill(reason);
       expect((await exit)[0], output).toBe(reason === 'SIGINT' ? 130 : reason === 'SIGTERM' ? 143 : 0);
       const [ref] = JSON.parse(await fs.readFile(path.join(cwd, 'run/trials.json'), 'utf8'));
-      const meta = JSON.parse(await fs.readFile(path.join(cwd, 'run', ref.trialPath, 'trial-meta.json'), 'utf8'));
+      const meta = JSON.parse(
+        await fs.readFile(path.join(cwd, 'run', ref.trialPath, 'trial-meta.json'), 'utf8'),
+      );
       expect(meta).toMatchObject({ status: 'error', cleanupConfirmed: true });
       expect(meta.diagnostics).toContain(reason === 'timeout' ? 'timeout' : 'interrupted');
       expect(() => process.kill(pid, 0)).toThrowError(expect.objectContaining({ code: 'ESRCH' }));
@@ -198,7 +204,11 @@ it.skipIf(process.platform === 'win32')(
     try {
       // Default execute() keeps verified-observed cooperative process-group enforcement.
       await expect(
-        execute([process.execPath, '-e', detachedCleanChildScript], { cwd, env: { PATH: process.env.PATH } }, 15000),
+        execute(
+          [process.execPath, '-e', detachedCleanChildScript],
+          { cwd, env: { PATH: process.env.PATH } },
+          15000,
+        ),
       ).rejects.toMatchObject({
         name: 'ProviderProcessCleanupError',
         message: expect.stringMatching(/left its initial process group|lost its process marker/u),
@@ -206,7 +216,11 @@ it.skipIf(process.platform === 'win32')(
 
       // allowDetachedChildren scrubs its observed marker from output.
       const redacted = await execute(
-        [process.execPath, '-e', 'process.stdout.write(process.env.AW_AGENT_SKILL_EVAL_OBSERVED_MARKER ?? "missing")'],
+        [
+          process.execPath,
+          '-e',
+          'process.stdout.write(process.env.AW_AGENT_SKILL_EVAL_OBSERVED_MARKER ?? "missing")',
+        ],
         { cwd, env: { PATH: process.env.PATH } },
         15000,
         { allowDetachedChildren: true },

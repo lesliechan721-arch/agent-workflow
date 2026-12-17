@@ -11,9 +11,9 @@
 ## 不适合使用
 
 - 仅需读取、评审或修改单个含待展开/注入/动态源的 AW host 插件 Skill 并物化其最终产物（由自动触发的 `aw-materialize` 护航即可）。
-- 编写或评审不涉及 AW 包装的普通纯静态标准 Skill（直接使用 `agent-skill` 与 `agent-content`）。
+- 编写或只读评审普通纯静态标准 Skill 及 Eval 用例/Oracle 质量（直接使用 `agent-skill` 与 `agent-content`）。
 - 终端用户查询插件手册、安装或配置排错（改用手动入口 `aw-help`）。
-- 执行 Eval 独立审核与模型评测运行（改用手动入口 `aw-skill-eval`）。
+- 校验 `aw.eval-suite.v1` 套件、跑前预演估算、运行模型评测或对冻结产物做跑后归因（改用 `aw-skill-eval`，运行前须经预演与明确授权）。
 
 ## 调用方式与边界
 

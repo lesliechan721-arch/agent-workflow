@@ -5,10 +5,10 @@ import { copyTree, ensure, EvalError, relative, safePath, save, segment } from '
 import { bool, list, one, shape, string } from '../validate.js';
 import { execute } from '../drivers/process.js';
 import { sandbox } from '../runner/environment.js';
-import type { EvalMaterializeDataV1, EvalRunPlanV1, SubjectVariantSpec } from '../types.js';
+import type { EvalMaterializeDataV1, EvalTarget, SubjectVariantSpec } from '../types.js';
 import type { Plan } from '../plan/index.js';
 
-type Platform = EvalRunPlanV1['targets'][number]['materializationPlatform'];
+type Platform = EvalTarget['materializationPlatform'];
 type Plugins = Extract<SubjectVariantSpec, { kind: 'aw-plugins' }>;
 const hash = (x: unknown) =>
   ensure(typeof x === 'string' && /^sha256:[0-9a-f]{64}$/.test(x), 'materialization digest');

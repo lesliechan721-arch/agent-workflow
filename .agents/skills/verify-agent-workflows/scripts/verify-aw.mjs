@@ -5977,12 +5977,12 @@ async function runEvalSurface(ctx) {
       throw new AssertionFailure('E06 existing --out did not fail cleanly or damaged existing template', existingRes.json);
     }
 
-    // E07: Standalone aw-skill-eval --help lists all 6 public commands.
+    // E07: Standalone aw-skill-eval --help lists all 7 public commands.
     const evalHelp = execNode('E07-eval-bin-help', evalBinEntry, ['--help'], { expectedExit: 0 });
     const evalHelpJson = JSON.parse(evalHelp.res.stdout);
-    const expectedCmdPrefixes = ['cases validate', 'drivers inspect', 'doctor', 'run ', 'regrade ', 'report '];
+    const expectedCmdPrefixes = ['cases validate', 'drivers inspect', 'doctor', 'config show', 'run ', 'regrade ', 'report '];
     if (!Array.isArray(evalHelpJson.commands)
-      || evalHelpJson.commands.length !== 6
+      || evalHelpJson.commands.length !== expectedCmdPrefixes.length
       || expectedCmdPrefixes.some((prefix) => !evalHelpJson.commands.some((cmd) => cmd.startsWith(prefix)))) {
       throw new AssertionFailure('E07 aw-skill-eval --help command list mismatch', evalHelpJson);
     }
@@ -5998,7 +5998,7 @@ async function runEvalSurface(ctx) {
       'cases', 'validate', validSuitePath, '--json',
     ], { expectedExit: 0 });
     const validSuiteJson = JSON.parse(validSuite.res.stdout);
-    if (!Array.isArray(validSuiteJson.cases) || validSuiteJson.cases[0]?.caseKey !== 'verify-suite::case-1') {
+    if (!Array.isArray(validSuiteJson.cases) || validSuiteJson.warnings?.length !== 0 || validSuiteJson.cases[0]?.caseKey !== 'verify-suite::case-1') {
       throw new AssertionFailure('E08a aw-skill-eval cases validate minimal suite failed', validSuiteJson);
     }
     const repoSuitePath = path.join(ctx.repoRoot, 'plugins/browser-use/skills/browser-use/evals/trigger-cases.json');
@@ -6010,6 +6010,19 @@ async function runEvalSurface(ctx) {
       if (!Array.isArray(repoSuiteJson.cases) || repoSuiteJson.cases.length === 0) {
         throw new AssertionFailure('E08b aw-skill-eval cases validate repo suite returned zero cases', repoSuiteJson);
       }
+    }
+
+    const tailSuite = path.join(sandbox.root, 'tail-suite.json');
+    writeJson(tailSuite, {
+      schemaVersion: 'aw.eval-suite.v1', suite: { id: 'tail' },
+      cases: [{ id: 'early', prompt: 'Check absence', stopPolicy: { kind: 'after-first-skill-load' },
+        checks: [{ id: 'absence', kind: 'tool-trace', forbidCall: ['write'] }] }],
+    });
+    const tail = JSON.parse(execNode('E08c-eval-cases-warnings', evalBinEntry, [
+      'cases', 'validate', tailSuite, '--json',
+    ], { expectedExit: 0 }).res.stdout);
+    if (tail.warnings?.[0]?.code !== 'stopPolicyMayCauseUnscored' || tail.warnings[0].ref !== 'tail::early') {
+      throw new AssertionFailure('E08c missing early-stop warning', tail);
     }
 
     // E09: aw-skill-eval cases validate rejects malformed suite with structured JSON error.
@@ -6033,7 +6046,9 @@ async function runEvalSurface(ctx) {
     const evalDoctorJson = JSON.parse(evalDoctor.res.stdout);
     const doctorDrivers = (evalDoctorJson.drivers ?? []).map((d) => d.driver);
     if (doctorDrivers.join(',') !== 'codex,pi,claude,acp'
-      || !evalDoctorJson.drivers.every((d) => d.available === false)) {
+      || evalDoctorJson.config?.exists !== false
+      || !evalDoctorJson.drivers.every((d) => d.available === false && d.credentialState === 'missing'
+        && d.judgeSafety && d.readonlyFsEnforced)) {
       throw new AssertionFailure('E10a aw-skill-eval doctor isolated drivers mismatch', evalDoctorJson);
     }
     const evalInspect = execNode('E10b-eval-bin-drivers-inspect', evalBinEntry, [
@@ -6053,6 +6068,39 @@ async function runEvalSurface(ctx) {
     const evalBadJson = JSON.parse(evalBadCmd.res.stdout);
     if (evalBadJson.code !== 'invalidArguments') {
       throw new AssertionFailure('E11 unknown aw-skill-eval subcommand did not return invalidArguments', evalBadJson);
+    }
+
+    const prefs = path.join(sandbox.root, 'eval-config.json');
+    writeJson(prefs, {
+      schemaVersion: 'aw.eval-config.v1',
+      targets: { offline: { materializationPlatform: 'generic', agent: { driver: 'pi', model: 'fixture' } } },
+    });
+    const shown = JSON.parse(execNode('E12-eval-config-show', evalBinEntry, [
+      'config', 'show', '--config', prefs, '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 }).res.stdout);
+    if (shown.source !== 'flag' || !shown.exists || shown.config?.targets?.offline?.agent?.model !== 'fixture') {
+      throw new AssertionFailure('E12 config show did not resolve the selected file', shown);
+    }
+    const plan = path.join(sandbox.root, 'eval-plan.json');
+    const out = path.join(evalOutputs, 'preview');
+    writeJson(plan, {
+      schemaVersion: 'aw.eval-plan.v1', suite: validSuitePath, trials: 2,
+      variants: [{ id: 'plain', subject: { kind: 'none' } }], targets: [{ ref: 'offline' }],
+    });
+    const preview = JSON.parse(execNode('E13-eval-dry-run', evalBinEntry, [
+      'run', '--plan', plan, '--config', prefs, '--out', out, '--dry-run', '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 }).res.stdout);
+    if (preview.schemaVersion !== 'aw.eval-dry-run.v1' || preview.estimatedCalls?.maxEngineInvocations !== 2
+      || preview.canAutoAuthorizeForExplicitUserRequest !== true || preview.targets?.[0]?.agent?.model !== 'fixture'
+      || fs.existsSync(out)) {
+      throw new AssertionFailure('E13 incorrect preview or unexpected output directory', preview);
+    }
+    const custom = JSON.parse(execNode('E14-eval-custom-isolation', evalBinEntry, [
+      'drivers', 'inspect', 'acp/custom', '--no-config', '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 }).res.stdout).drivers?.[0];
+    if (custom?.acpPreset !== 'custom' || custom.level !== 'host-shared' || custom.available !== false
+      || custom.credentialState !== 'unknown' || custom.judgeSafety !== 'advisory') {
+      throw new AssertionFailure('E14 custom ACP without a command must be unavailable and host-shared', custom);
     }
 
     const report = {

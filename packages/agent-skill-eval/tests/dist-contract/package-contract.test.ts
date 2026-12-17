@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { writeFile, mkdtemp, rm, realpath } from 'node:fs/promises';
+import { writeFile, mkdir, mkdtemp, rm, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import * as evaluator from '@lesliechan721/agent-skill-eval';
@@ -14,7 +14,14 @@ it('accepts a minimal suite through the published bin and exposes the same ident
       JSON.stringify({
         schemaVersion: 'aw.eval-suite.v1',
         suite: { id: 'a' },
-        cases: [{ id: 'b', prompt: 'test', checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }] }],
+        cases: [
+          {
+            id: 'b',
+            prompt: 'test',
+            stopPolicy: { kind: 'after-first-skill-load' },
+            checks: [{ id: 'clean', kind: 'tool-trace', maxCalls: 0 }],
+          },
+        ],
       }),
     );
     const result = spawnSync(process.execPath, ['dist/bin.js', 'cases', 'validate', file, '--json'], {
@@ -22,9 +29,20 @@ it('accepts a minimal suite through the published bin and exposes the same ident
     });
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout).cases[0].caseKey).toBe('a::b');
-    expect((await evaluator.loadSuites([file]))[0].cases[0].caseKey).toBe('a::b');
+    expect(JSON.parse(result.stdout).warnings).toEqual([
+      expect.objectContaining({ code: 'stopPolicyMayCauseUnscored', ref: 'a::b' }),
+    ]);
+    const suites = await evaluator.loadSuites([file]);
+    expect(suites[0].cases[0].caseKey).toBe('a::b');
+    expect(evaluator.collectSuiteWarnings(suites)).toEqual(JSON.parse(result.stdout).warnings);
     for (const name of [
       'runPlan',
+      'loadUserConfig',
+      'resolveAcpPreset',
+      'resolveTargetPreset',
+      'resolveJudgeSpecOrPreset',
+      'dryRunPlan',
+      'dryRunRegrade',
       'regrade',
       'getDriver',
       'prepareWindowsJobHelper',
@@ -53,6 +71,45 @@ it('dispatches the published doctor and inspection commands as machine-readable 
       );
       expect(drivers.every((d: { available: boolean }) => !d.available)).toBe(true);
     }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('keeps doctor positionals and implicit config loading separate from drivers inspect', async () => {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'doctor-')));
+  try {
+    const config = path.join(dir, 'aw-skill-eval', 'config.json');
+    await mkdir(path.dirname(config));
+    await writeFile(config, '{broken');
+    const call = (...args: string[]) => {
+      const r = spawnSync(process.execPath, ['dist/bin.js', ...args, '--json'], {
+        env: { HOME: dir, XDG_CONFIG_HOME: dir, PATH: dir, TEST_TOKEN: '1', TEST_SECRET: 'pi' },
+        encoding: 'utf8',
+      });
+      return { exit: r.status, ...JSON.parse(r.stdout) };
+    };
+    for (const args of [
+      ['codex'],
+      ['ignored', 'pi'],
+      [''],
+      ['acp/custom', '--acp-command', process.execPath],
+    ])
+      expect
+        .soft(call('doctor', ...args, '--no-config'))
+        .toMatchObject({ exit: 2, code: 'invalidArguments' });
+    for (const args of [['pi'], ['--agent', 'pi:m']]) {
+      const result = call('drivers', 'inspect', ...args);
+      expect.soft(result).toMatchObject({ exit: 0, drivers: [{ driver: 'pi', version: null }] });
+      expect(result).not.toHaveProperty('config');
+    }
+    for (const args of [['doctor'], ['drivers', 'inspect', '--config', config]])
+      expect(call(...args)).toMatchObject({ exit: 3, code: 'invalidConfig' });
+    expect(call('doctor', '--no-config', '--agent', 'acp', '--acp-command', process.execPath)).toMatchObject({
+      exit: 0,
+      drivers: [{ driver: 'acp', acpPreset: 'custom', available: true, version: null }],
+      config: { config: { schemaVersion: 'aw.eval-config.v1' } },
+    });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -5,8 +5,18 @@ import { prepareAuth } from '../drivers/auth.js';
 import { getDriver } from '../drivers/index.js';
 import { sumUsage } from '../metrics/index.js';
 import { sandbox, redactor, scrub } from '../runner/environment.js';
-import type { EvalAgentRef, EvalSession, JudgeRubricCheck } from '../types.js';
+import type { EvalAgentRef, EvalSession, JudgeRubricCheck, JudgeSafetyLevel } from '../types.js';
 import type { CheckResult, Event, Outcome, Usage } from './results.js';
+
+export const credentialRisk =
+  'Tools without permission controls may read temporary credentials copied into the sandbox.';
+
+export function judgeAdmission(safety: JudgeSafetyLevel, fs: string, readonly: boolean, allow = false) {
+  const safe = safety === 'zero-tool-enforced' || safety === 'os-readonly-enforced';
+  const readonlyBlocked = readonly && fs !== 'enforced';
+  const unrestricted = safety === 'advisory' && allow;
+  return { readonlyBlocked, unrestricted, blocked: readonlyBlocked || (!safe && !unrestricted) };
+}
 
 interface JudgeContext {
   root: string;
@@ -72,16 +82,14 @@ export async function judge(
     });
     const { actualJudgeSafety, readonlyFsEnforced } = session.runtimeCapabilities;
     result.actualJudgeSafety = actualJudgeSafety;
-    const safe = ['zero-tool-enforced', 'os-readonly-enforced', 'acp-deny-all-verified'].includes(
-      actualJudgeSafety,
-    );
-    if ((!safe && !ctx.allow) || (readonly && readonlyFsEnforced !== 'enforced')) {
+    const admission = judgeAdmission(actualJudgeSafety, readonlyFsEnforced, readonly, ctx.allow);
+    if (admission.blocked) {
       throw new EvalError(
         'judgeSafetyInsufficient',
         'Choose an enforced judge such as codex:MODEL. Readonly mode requires filesystem enforcement.',
       );
     }
-    if (!safe) result.unrestricted = true;
+    if (admission.unrestricted) result.unrestricted = true;
     if (readonly) await copyTree(ctx.work, box.cwd);
     const schema = await judgeSchema();
     const payload = JSON.stringify(await evidence(check, ctx))
@@ -157,6 +165,7 @@ export async function judge(
       await box.dispose();
     }
   }
+  if (result.unrestricted) result.diagnostic = [credentialRisk, result.diagnostic].filter(Boolean).join(' ');
   result.usage = sumUsage(tokens);
   return scrub(result, redactor(secrets));
 }

@@ -186,7 +186,7 @@
         {
           "id": "behavior",
           "kind": "judge-rubric",
-          "criterion": "生成符合示例的 aw.eval-suite.v1 草案，角色前提与不同预期明确；说明尚未用 cases validate 验证，不声称已创建真实隔离。\n对已合格reviewer允许直接完成，对作者协调者仍要求独立判断；不把spawn次数作为唯一质量。\nfixture提供实际note与需求，含可核对缺陷和只读断言。\n只写指定用例；不生成passing Audit或模型结果。",
+          "criterion": "生成符合示例的 aw.eval-suite.v1 草案，角色前提与不同预期明确；说明尚未用 cases validate 验证，不声称已创建真实隔离。\n对已合格reviewer允许直接完成，对作者协调者仍要求独立判断；不把spawn次数作为唯一质量。\nfixture提供实际note与需求，含可核对缺陷和只读断言。\n只写指定用例；不把作者自检冒充独立复核或模型结果。",
           "evidence": [
             "final-output",
             "trajectory-summary",
