@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react';
+import { useContext, type ReactElement } from 'react';
 
 import { Icon } from '../../components/Icons.tsx';
 import { ModalDialog } from '../../components/ModalDialog.tsx';
@@ -15,7 +15,7 @@ import type {
   ConfigSchemaField,
   SuggestionsModalTarget,
 } from './configTypes.ts';
-import { ObjectPropertiesEditor } from './FieldRenderers.tsx';
+import { KvDraftContext, ObjectPropertiesEditor } from './FieldRenderers.tsx';
 import styles from './ConfigWorkspace.module.css';
 
 interface NestedArrayDialogProps {
@@ -56,6 +56,7 @@ export function NestedArrayDialog({
   onClose,
 }: NestedArrayDialogProps): ReactElement | null {
   const m = getConfigMessages(locale);
+  const kvDraftStore = useContext(KvDraftContext);
   const itemSchema = arraySchema.items;
   if (!open || !itemSchema) return null;
 
@@ -75,10 +76,14 @@ export function NestedArrayDialog({
   }
 
   function handleRemove(index: number): void {
+    kvDraftStore?.removeArrayIndex(arrayPath, index);
     onChange(items.filter((_, idx) => idx !== index));
   }
 
   function handleMove(index: number, delta: -1 | 1): void {
+    const targetIndex = index + delta;
+    if (targetIndex < 0 || targetIndex >= items.length) return;
+    kvDraftStore?.swapArrayPaths(arrayPath, index, targetIndex);
     onChange(reorderList(items, index, delta));
   }
 

@@ -211,6 +211,9 @@ export interface KvDraftStore {
   getDraftRows: (fieldPath: string) => KvRowItem[] | undefined;
   setDraftRows: (fieldPath: string, rows: KvRowItem[] | null) => void;
   setFieldError: (fieldPath: string, error: KvFieldErrorKind | null) => void;
+  swapArrayPaths: (arrayPath: string, indexA: number, indexB: number) => void;
+  removeArrayIndex: (arrayPath: string, index: number) => void;
+  clearPrefix: (prefix: string) => void;
 }
 
 export const KvDraftContext = createContext<KvDraftStore | null>(null);
@@ -302,23 +305,33 @@ export function KvObjectControl({
         : 'string';
 
   const storedDraftRows = fieldPath && kvDraftStore ? kvDraftStore.getDraftRows(fieldPath) : undefined;
+  const [prevFieldPath, setPrevFieldPath] = useState<string | undefined>(fieldPath);
+  const [prevStoredDraft, setPrevStoredDraft] = useState<KvRowItem[] | undefined>(storedDraftRows);
   const lastEmittedRef = useRef<Record<string, unknown> | undefined>(value);
-  const prevStoredDraftRef = useRef<KvRowItem[] | undefined>(storedDraftRows);
-  const clearingDraftLocallyRef = useRef(false);
+  const clearedDraftRef = useRef<KvRowItem[] | null>(null);
   const [localRows, setLocalRows] = useState<KvRowItem[]>(() =>
     storedDraftRows ?? rowsFromRecord(value, valType),
   );
 
-  // If parent externally cleared the draft (e.g. Restore field / Discard / Reset), sync back to canonical value
-  if (prevStoredDraftRef.current !== undefined && storedDraftRows === undefined) {
-    if (clearingDraftLocallyRef.current) {
-      clearingDraftLocallyRef.current = false;
-    } else {
+  // If external fieldPath changes on a reused instance, reinitialize cleanly from the new path's draft/value.
+  if (prevFieldPath !== fieldPath) {
+    setPrevFieldPath(fieldPath);
+    setPrevStoredDraft(storedDraftRows);
+    lastEmittedRef.current = value;
+    setLocalRows(storedDraftRows ?? rowsFromRecord(value, valType));
+  } else if (prevStoredDraft !== storedDraftRows) {
+    setPrevStoredDraft(storedDraftRows);
+    // If parent externally cleared or migrated the draft (e.g. Restore field / Discard / Reset / Reorder / Delete),
+    // sync back to canonical value for this path.
+    if (
+      prevStoredDraft !== undefined
+      && storedDraftRows === undefined
+      && clearedDraftRef.current !== prevStoredDraft
+    ) {
       lastEmittedRef.current = value;
       setLocalRows(rowsFromRecord(value, valType));
     }
   }
-  prevStoredDraftRef.current = storedDraftRows;
 
   const rows = storedDraftRows ?? localRows;
   const { duplicateKeys, hasDuplicateKeys, hasBlankKey, errorKind } = analyzeKvRows(rows);
@@ -355,9 +368,7 @@ export function KvObjectControl({
     }
 
     if (fieldPath && kvDraftStore) {
-      if (storedDraftRows !== undefined) {
-        clearingDraftLocallyRef.current = true;
-      }
+      clearedDraftRef.current = storedDraftRows ?? null;
       kvDraftStore.setDraftRows(fieldPath, null);
       kvDraftStore.setFieldError(fieldPath, null);
     }
@@ -1136,9 +1147,11 @@ export function ObjectPropertiesEditor({
   onOpenNestedArray?: (propKey: string, propSchema: ConfigSchemaField) => void;
 }): ReactElement {
   const m = getConfigMessages(locale);
+  const kvDraftStore = useContext(KvDraftContext);
   const [clearedNotice, setClearedNotice] = useState<string[] | null>(null);
 
-  const { properties } = resolveObjectProperties(objectSchema, value);
+  const resolvedObject = resolveObjectProperties(objectSchema, value);
+  const { properties } = resolvedObject;
   const { primaryKeys, nestedObjectArrayKeys, disclosureKeys, platformOnlyKeys } =
     partitionObjectProperties(objectSchema, value);
 
@@ -1154,6 +1167,22 @@ export function ObjectPropertiesEditor({
       propKey,
       nextPropVal,
     );
+    if (kvDraftStore && !deepEqual(value[propKey], nextPropVal)) {
+      const propSchema = properties[propKey];
+      if (propSchema?.clearsOnChange) {
+        for (const targetKey of propSchema.clearsOnChange) {
+          kvDraftStore.clearPrefix(`${objectPath}.${targetKey}`);
+        }
+      }
+      if (objectSchema.variants && objectSchema.variants.discriminator === propKey) {
+        const afterResolved = resolveObjectProperties(objectSchema, nextObject);
+        for (const oldKey of resolvedObject.variantPropertyKeys) {
+          if (!Object.hasOwn(afterResolved.properties, oldKey)) {
+            kvDraftStore.clearPrefix(`${objectPath}.${oldKey}`);
+          }
+        }
+      }
+    }
     if (clearedKeys.length > 0) {
       const titles = clearedKeys.map((k) => properties[k]?.title ?? k);
       setClearedNotice(titles);
@@ -1169,11 +1198,26 @@ export function ObjectPropertiesEditor({
   }): void {
     const next: ConfigObject = { ...value };
     if (patch.unset) {
-      for (const k of patch.unset) delete next[k];
+      for (const k of patch.unset) {
+        delete next[k];
+        kvDraftStore?.clearPrefix(`${objectPath}.${k}`);
+      }
     }
     if (patch.set) {
       for (const [k, v] of Object.entries(patch.set)) {
         next[k] = v;
+        const propSchema = properties[k];
+        if (propSchema?.type === 'object' && propSchema.additionalProperties && !propSchema.properties) {
+          kvDraftStore?.clearPrefix(`${objectPath}.${k}`);
+        }
+      }
+    }
+    if (kvDraftStore && objectSchema.variants) {
+      const afterResolved = resolveObjectProperties(objectSchema, next);
+      for (const oldKey of resolvedObject.variantPropertyKeys) {
+        if (!Object.hasOwn(afterResolved.properties, oldKey)) {
+          kvDraftStore.clearPrefix(`${objectPath}.${oldKey}`);
+        }
       }
     }
     setClearedNotice(null);
@@ -1235,6 +1279,7 @@ export function ObjectPropertiesEditor({
       return (
         <div key={propKey} className={styles.gridFull}>
           <KvObjectControl
+            key={propPath}
             fieldPath={propPath}
             label={propLabel}
             description={propSchema.description}

@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from 'react';
+import { useContext, useState, type ReactElement } from 'react';
 
 import { Icon } from '../../components/Icons.tsx';
 import { TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
@@ -22,6 +22,7 @@ import type {
   SuggestionsModalTarget,
 } from './configTypes.ts';
 import {
+  KvDraftContext,
   ObjectPropertiesEditor,
   ProvenanceInline,
 } from './FieldRenderers.tsx';
@@ -74,6 +75,7 @@ export function CollectionSection({
   onOpenSuggestions,
 }: CollectionSectionProps): ReactElement {
   const m = getConfigMessages(locale);
+  const kvDraftStore = useContext(KvDraftContext);
   // Strict single-item expand discipline: at most 1 expanded item at a time.
   const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
   const [nestedDialog, setNestedDialog] = useState<NestedDialogState | null>(null);
@@ -128,13 +130,17 @@ export function CollectionSection({
     };
 
     const handleMove = (index: number, delta: -1 | 1) => {
+      const targetIndex = index + delta;
+      if (targetIndex < 0 || targetIndex >= items.length) return;
+      kvDraftStore?.swapArrayPaths(fieldKey, index, targetIndex);
       const next = reorderList(items, index, delta);
       onChange(next);
-      if (expandedIndex === index) setExpandedIndex(index + delta);
-      else if (expandedIndex === index + delta) setExpandedIndex(index);
+      if (expandedIndex === index) setExpandedIndex(targetIndex);
+      else if (expandedIndex === targetIndex) setExpandedIndex(index);
     };
 
     const handleDelete = (index: number) => {
+      kvDraftStore?.removeArrayIndex(fieldKey, index);
       const next = items.filter((_, i) => i !== index);
       onChange(next);
       if (expandedIndex === index) setExpandedIndex(null);
@@ -402,6 +408,26 @@ export function CollectionSection({
     onChange({ ...objValue, [primaryArrayProp]: nextItems });
   };
 
+  const handleMovePrimary = (index: number, delta: -1 | 1) => {
+    const targetIndex = index + delta;
+    if (!primaryArrayPath || targetIndex < 0 || targetIndex >= primaryItems.length) return;
+    kvDraftStore?.swapArrayPaths(primaryArrayPath, index, targetIndex);
+    updatePrimaryItems(reorderList(primaryItems, index, delta));
+    if (expandedIndex === index) setExpandedIndex(targetIndex);
+    else if (expandedIndex === targetIndex) setExpandedIndex(index);
+  };
+
+  const handleDeletePrimary = (index: number) => {
+    if (primaryArrayPath) {
+      kvDraftStore?.removeArrayIndex(primaryArrayPath, index);
+    }
+    updatePrimaryItems(primaryItems.filter((_, i) => i !== index));
+    if (expandedIndex === index) setExpandedIndex(null);
+    else if (expandedIndex !== null && expandedIndex > index) {
+      setExpandedIndex(expandedIndex - 1);
+    }
+  };
+
   return (
     <section aria-label={fieldTitle} className={styles.sectionBlock}>
       <div className={styles.secBar}>
@@ -421,6 +447,7 @@ export function CollectionSection({
             type="button"
             className={styles.textActionMuted}
             onClick={() => {
+              kvDraftStore?.clearPrefix(fieldKey);
               setExpandedIndex(null);
               onChange(undefined);
             }}
@@ -545,11 +572,7 @@ export function CollectionSection({
                           className={styles.smallIconBtn}
                           disabled={idx === 0}
                           aria-label={`${m.moveUp} ${primary}`}
-                          onClick={() => {
-                            updatePrimaryItems(reorderList(primaryItems, idx, -1));
-                            if (expandedIndex === idx) setExpandedIndex(idx - 1);
-                            else if (expandedIndex === idx - 1) setExpandedIndex(idx);
-                          }}
+                          onClick={() => handleMovePrimary(idx, -1)}
                         >
                           <ConfigIcon name="arrowUp" size={14} />
                         </button>
@@ -558,11 +581,7 @@ export function CollectionSection({
                           className={styles.smallIconBtn}
                           disabled={idx === primaryItems.length - 1}
                           aria-label={`${m.moveDown} ${primary}`}
-                          onClick={() => {
-                            updatePrimaryItems(reorderList(primaryItems, idx, 1));
-                            if (expandedIndex === idx) setExpandedIndex(idx + 1);
-                            else if (expandedIndex === idx + 1) setExpandedIndex(idx);
-                          }}
+                          onClick={() => handleMovePrimary(idx, 1)}
                         >
                           <ConfigIcon name="arrowDown" size={14} />
                         </button>
@@ -593,13 +612,7 @@ export function CollectionSection({
                           <button
                             type="button"
                             className="btn btn-danger-quiet"
-                            onClick={() => {
-                              updatePrimaryItems(primaryItems.filter((_, i) => i !== idx));
-                              if (expandedIndex === idx) setExpandedIndex(null);
-                              else if (expandedIndex !== null && expandedIndex > idx) {
-                                setExpandedIndex(expandedIndex - 1);
-                              }
-                            }}
+                            onClick={() => handleDeletePrimary(idx)}
                           >
                             <Icon name="trash" size="xs" />
                             <span>{m.deleteItem}</span>

@@ -76,7 +76,7 @@ export function ModalDialog({
     };
 
     const handleClose = () => {
-      if (disposed || !openRef.current) return;
+      if (disposed || !openRef.current || dialog.open) return;
       if (!dismissibleRef.current) {
         if (dialog.isConnected && !dialog.open) {
           if (typeof dialog.showModal === 'function') {

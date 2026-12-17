@@ -34,6 +34,7 @@ import {
   isRecord,
   isStoredInCurrentLayer,
   needsConfirmation,
+  resolveObjectProperties,
   validateDraftFields,
 } from './configEngine.ts';
 import { ConfigIcon } from './ConfigIcons.tsx';
@@ -45,6 +46,7 @@ import type {
   ConfigMutationData,
   ConfigReceiptBanner,
   ConfigSchemaData,
+  ConfigSchemaField,
   SensitiveDraftState,
   SuggestionsModalTarget,
 } from './configTypes.ts';
@@ -125,6 +127,163 @@ const CORRUPT_STORE_CODES = new Set([
   'configUnavailable',
   'configCommonLayerUnavailable',
 ]);
+
+const EMPTY_FIELDS: Record<string, ConfigSchemaField> = {};
+
+function parseArrayElementPath(
+  path: string,
+  arrayPath: string,
+): { index: number; rest: string } | null {
+  const prefix = `${arrayPath}.`;
+  if (!path.startsWith(prefix)) return null;
+  const remainder = path.slice(prefix.length);
+  const dotIdx = remainder.indexOf('.');
+  const indexStr = dotIdx === -1 ? remainder : remainder.slice(0, dotIdx);
+  if (!/^(?:0|[1-9]\d*)$/u.test(indexStr)) return null;
+  return {
+    index: Number(indexStr),
+    rest: dotIdx === -1 ? '' : remainder.slice(dotIdx),
+  };
+}
+
+function swapRecordArrayPaths<T>(
+  prev: Record<string, T>,
+  arrayPath: string,
+  indexA: number,
+  indexB: number,
+): Record<string, T> {
+  if (indexA === indexB || indexA < 0 || indexB < 0) return prev;
+  let changed = false;
+  const next: Record<string, T> = {};
+  for (const [path, val] of Object.entries(prev)) {
+    const parsed = parseArrayElementPath(path, arrayPath);
+    if (parsed && parsed.index === indexA) {
+      next[`${arrayPath}.${indexB}${parsed.rest}`] = val;
+      changed = true;
+    } else if (parsed && parsed.index === indexB) {
+      next[`${arrayPath}.${indexA}${parsed.rest}`] = val;
+      changed = true;
+    } else {
+      next[path] = val;
+    }
+  }
+  return changed ? next : prev;
+}
+
+function removeRecordArrayIndex<T>(
+  prev: Record<string, T>,
+  arrayPath: string,
+  index: number,
+): Record<string, T> {
+  if (index < 0) return prev;
+  let changed = false;
+  const next: Record<string, T> = {};
+  for (const [path, val] of Object.entries(prev)) {
+    const parsed = parseArrayElementPath(path, arrayPath);
+    if (!parsed) {
+      next[path] = val;
+    } else if (parsed.index === index) {
+      changed = true;
+    } else if (parsed.index > index) {
+      next[`${arrayPath}.${parsed.index - 1}${parsed.rest}`] = val;
+      changed = true;
+    } else {
+      next[path] = val;
+    }
+  }
+  return changed ? next : prev;
+}
+
+function clearRecordPrefix<T>(
+  prev: Record<string, T>,
+  prefix: string,
+): Record<string, T> {
+  let changed = false;
+  const next: Record<string, T> = {};
+  for (const [path, val] of Object.entries(prev)) {
+    if (path === prefix || path.startsWith(`${prefix}.`)) {
+      changed = true;
+    } else {
+      next[path] = val;
+    }
+  }
+  return changed ? next : prev;
+}
+
+function pruneRecordToActivePaths<T>(
+  prev: Record<string, T>,
+  activePaths: ReadonlySet<string>,
+): Record<string, T> {
+  let changed = false;
+  const next: Record<string, T> = {};
+  for (const [path, val] of Object.entries(prev)) {
+    if (activePaths.has(path)) {
+      next[path] = val;
+    } else {
+      changed = true;
+    }
+  }
+  return changed ? next : prev;
+}
+
+function collectActiveKvPathsForField(
+  field: ConfigSchemaField,
+  value: unknown,
+  path: string,
+  isCommonLayer: boolean,
+  isTopLevel: boolean,
+  out: Set<string>,
+): void {
+  if (isCommonLayer && field.platformOnly) return;
+
+  if (field.type === 'object') {
+    if (field.properties) {
+      if (isTopLevel && !isRecord(value) && !field.required) return;
+      const rec = isRecord(value) ? value : {};
+      const { properties } = resolveObjectProperties(field, rec);
+      for (const [propKey, propSchema] of Object.entries(properties)) {
+        collectActiveKvPathsForField(
+          propSchema,
+          rec[propKey],
+          `${path}.${propKey}`,
+          isCommonLayer,
+          false,
+          out,
+        );
+      }
+      return;
+    }
+    if (field.additionalProperties) {
+      out.add(path);
+      return;
+    }
+  }
+
+  if (field.type === 'array' && field.items && Array.isArray(value)) {
+    value.forEach((item, idx) => {
+      collectActiveKvPathsForField(
+        field.items!,
+        item,
+        `${path}.${idx}`,
+        isCommonLayer,
+        false,
+        out,
+      );
+    });
+  }
+}
+
+function collectActiveKvPaths(
+  fields: Record<string, ConfigSchemaField>,
+  draftValues: Record<string, unknown>,
+  isCommonLayer: boolean,
+): Set<string> {
+  const out = new Set<string>();
+  for (const [key, field] of Object.entries(fields)) {
+    collectActiveKvPathsForField(field, draftValues[key], key, isCommonLayer, true, out);
+  }
+  return out;
+}
 
 export function ConfigWorkspace({
   pluginId,
@@ -263,21 +422,18 @@ export function ConfigWorkspace({
   }, []);
 
   const clearKvDraftForPrefix = useCallback((prefix: string) => {
-    const matches = (path: string) => path === prefix || path.startsWith(`${prefix}.`);
-    setKvDraftRows((prev) => {
-      const keys = Object.keys(prev).filter(matches);
-      if (keys.length === 0) return prev;
-      const next = { ...prev };
-      for (const k of keys) delete next[k];
-      return next;
-    });
-    setKvFieldErrors((prev) => {
-      const keys = Object.keys(prev).filter(matches);
-      if (keys.length === 0) return prev;
-      const next = { ...prev };
-      for (const k of keys) delete next[k];
-      return next;
-    });
+    setKvDraftRows((prev) => clearRecordPrefix(prev, prefix));
+    setKvFieldErrors((prev) => clearRecordPrefix(prev, prefix));
+  }, []);
+
+  const swapKvArrayPaths = useCallback((arrayPath: string, indexA: number, indexB: number) => {
+    setKvDraftRows((prev) => swapRecordArrayPaths(prev, arrayPath, indexA, indexB));
+    setKvFieldErrors((prev) => swapRecordArrayPaths(prev, arrayPath, indexA, indexB));
+  }, []);
+
+  const removeKvArrayIndex = useCallback((arrayPath: string, index: number) => {
+    setKvDraftRows((prev) => removeRecordArrayIndex(prev, arrayPath, index));
+    setKvFieldErrors((prev) => removeRecordArrayIndex(prev, arrayPath, index));
   }, []);
 
   const kvDraftStore = useMemo<KvDraftStore>(
@@ -285,8 +441,18 @@ export function ConfigWorkspace({
       getDraftRows: (fieldPath: string) => kvDraftRows[fieldPath],
       setDraftRows: handleKvDraftRowsChange,
       setFieldError: handleKvErrorChange,
+      swapArrayPaths: swapKvArrayPaths,
+      removeArrayIndex: removeKvArrayIndex,
+      clearPrefix: clearKvDraftForPrefix,
     }),
-    [kvDraftRows, handleKvDraftRowsChange, handleKvErrorChange],
+    [
+      kvDraftRows,
+      handleKvDraftRowsChange,
+      handleKvErrorChange,
+      swapKvArrayPaths,
+      removeKvArrayIndex,
+      clearKvDraftForPrefix,
+    ],
   );
 
   const clearDraftState = useCallback((nextBaseline: Record<string, unknown>) => {
@@ -571,8 +737,30 @@ export function ConfigWorkspace({
     return () => controller.abort();
   }, [layerIdentity, locale, loadConfig]);
 
-  const fields = schemaData?.fields ?? {};
+  const fields = schemaData?.fields ?? EMPTY_FIELDS;
   const presentation = schemaData?.presentation;
+
+  const activeKvPaths = useMemo(
+    () => (schemaData ? collectActiveKvPaths(fields, draftValues, isCommonLayer) : null),
+    [schemaData, fields, draftValues, isCommonLayer],
+  );
+
+  const activeKvFieldErrors = useMemo(() => {
+    if (!activeKvPaths) return kvFieldErrors;
+    const filtered: Record<string, KvFieldErrorKind> = {};
+    for (const [path, kind] of Object.entries(kvFieldErrors)) {
+      if (activeKvPaths.has(path)) {
+        filtered[path] = kind;
+      }
+    }
+    return filtered;
+  }, [kvFieldErrors, activeKvPaths]);
+
+  useEffect(() => {
+    if (!activeKvPaths) return;
+    setKvDraftRows((prev) => pruneRecordToActivePaths(prev, activeKvPaths));
+    setKvFieldErrors((prev) => pruneRecordToActivePaths(prev, activeKvPaths));
+  }, [activeKvPaths]);
 
   const { sections, showTabs } = useMemo(
     () => deriveConfigSections(fields, presentation, cm.sectionGeneral),
@@ -598,18 +786,18 @@ export function ConfigWorkspace({
     [fields, entriesByKey, baselineValues, draftValues, unsetKeys, sensitiveDrafts, selectedLayer],
   );
 
-  const kvErrorCount = Object.keys(kvFieldErrors).length;
+  const kvErrorCount = Object.keys(activeKvFieldErrors).length;
   const effectiveChangeCount = Math.max(patchInfo.changeCount, kvErrorCount);
   const isDirty = effectiveChangeCount > 0;
   isDirtyRef.current = isDirty;
   const dirtyKeySet = useMemo(() => {
     const set = new Set(patchInfo.dirtyKeys);
-    for (const path of Object.keys(kvFieldErrors)) {
+    for (const path of Object.keys(activeKvFieldErrors)) {
       const rootKey = path.split('.')[0];
       if (rootKey) set.add(rootKey);
     }
     return set;
-  }, [patchInfo.dirtyKeys, kvFieldErrors]);
+  }, [patchInfo.dirtyKeys, activeKvFieldErrors]);
   dirtyKeysRef.current = dirtyKeySet;
 
   useEffect(() => {
@@ -638,9 +826,9 @@ export function ConfigWorkspace({
       isCommonLayer,
       cm,
     );
-    if (Object.keys(kvFieldErrors).length === 0) return base;
+    if (Object.keys(activeKvFieldErrors).length === 0) return base;
     const merged: Record<string, string> = { ...base.byPath };
-    for (const [path, kind] of Object.entries(kvFieldErrors)) {
+    for (const [path, kind] of Object.entries(activeKvFieldErrors)) {
       if (kind === 'duplicateKey') {
         merged[path] = cm.errDuplicateKvKey;
       } else if (kind === 'blankKey') {
@@ -648,7 +836,7 @@ export function ConfigWorkspace({
       }
     }
     return { byPath: merged };
-  }, [fields, draftValues, touchedOrStoredKeys, sensitiveDrafts, isCommonLayer, cm, kvFieldErrors]);
+  }, [fields, draftValues, touchedOrStoredKeys, sensitiveDrafts, isCommonLayer, cm, activeKvFieldErrors]);
 
   const visibleValidationErrors = validationVisible ? validation.byPath : {};
   const hasStoredInLayer = useMemo(
@@ -1232,6 +1420,7 @@ export function ConfigWorkspace({
             />
           </div>
           <KvObjectControl
+            key={key}
             fieldPath={key}
             label={field.title ?? key}
             description={field.description}
