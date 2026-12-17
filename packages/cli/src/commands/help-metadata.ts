@@ -44,6 +44,11 @@ export const AW_SIGNAL_EXIT_CODES = {
   143: 'SIGTERM',
 } as const;
 
+const previewOptions = {
+  '--dry-run': { conflicts: ['--yes'] },
+  '--yes': { conflicts: ['--dry-run'] },
+};
+const localeOption = { description: 'Display plugin text in a short BCP-47 locale such as en or zh-CN.' };
 const pluginSelector = { description: 'Plugin name or source-qualified plugin ID', format: 'plugin or source/plugin' };
 const exactPlugin = { description: 'Source-qualified plugin ID', format: 'source/plugin' };
 const configKey = { description: 'Configuration key declared by the plugin', format: 'key' };
@@ -58,6 +63,11 @@ const authoringWorkflow = [
 ];
 
 export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>> = {
+  ui: {
+    description: 'Open the local AW web console on 127.0.0.1',
+    rules: ['Use --no-open outside an interactive terminal or in CI. The session URL is private. JSON output is unavailable.'],
+    examples: [['aw', 'ui'], ['aw', 'ui', '--no-open']],
+  },
   aw: {
     description: 'Manage and author agent workflows, plugins, and tools from Catalogs.',
     rules: [
@@ -71,11 +81,13 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     examples: [['aw', 'plugin', 'status']],
   },
   'plugin.list': {
+    options: { '--locale': localeOption },
     description: 'List available plugins or direct requirements',
     rules: ['Use --scope with --requested to select the requirement scope.'],
     examples: [['aw', 'plugin', 'list'], ['aw', 'plugin', 'list', '--requested', '--scope', 'user']],
   },
   'plugin.show': {
+    options: { '--locale': localeOption },
     description: 'Show one plugin and its declared capabilities',
     arguments: { plugin: pluginSelector },
     examples: [['aw', 'plugin', 'show', 'official/agent-subagent']],
@@ -95,7 +107,7 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
   'plugin.install': {
     description: 'Declare plugin requirements and deploy their supported outputs',
     arguments: { plugins: pluginSelector },
-    options: { '--target': { repeatable: true } },
+    options: { ...previewOptions, '--target': { repeatable: true } },
     rules: [
       '--scope project requires project context. Standalone command plugins require --scope user.',
       '--only requirements cannot use --target or --script-timeout.',
@@ -109,7 +121,7 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
   'plugin.sync': {
     description: 'Reconcile declared plugins and their owned outputs',
     arguments: { plugins: { ...pluginSelector, description: 'Plugin selectors. Omit them to sync declared roots in the context.' } },
-    options: { '--target': { repeatable: true } },
+    options: { ...previewOptions, '--target': { repeatable: true } },
     rules: ['--target limits this run to the selected platforms.'],
     effects: ['--refresh can activate new source snapshots. Reviewed changes may require --yes.'],
     examples: [['aw', 'plugin', 'sync', '--context', 'project', '--target', 'codex']],
@@ -118,6 +130,7 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     description: 'Remove requirements and owned output, including orphan dependencies',
     arguments: { plugins: pluginSelector },
     options: {
+      ...previewOptions,
       '--target': { repeatable: true },
       '--only': { conflicts: ['--delete-config', '--keep-dependencies'] },
       '--delete-config': { conflicts: ['--only'] },
@@ -137,6 +150,7 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     examples: [['aw', 'plugin', 'config', 'get', 'official/agent-subagent']],
   },
   'plugin.config.schema': {
+    options: { '--locale': localeOption },
     description: 'Show the configuration schema for a plugin and profile',
     arguments: { plugin: pluginSelector },
     examples: [['aw', 'plugin', 'config', 'schema', 'official/agent-subagent']],
@@ -157,6 +171,14 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     rules: ['Pass exactly one of --value-json, --value-stdin, or --preset.', 'Sensitive fields require --value-stdin.'],
     effects: ['Saves the value for the selected profile.', configApply],
     examples: [['aw', 'plugin', 'config', 'set', 'official/agent-subagent', 'routingMode', '--value-json', '"native-only"']],
+  },
+  'plugin.config.patch': {
+    description: 'Save multiple configuration changes atomically in one profile',
+    arguments: { plugin: pluginSelector },
+    options: { '--value-stdin': { required: true } },
+    rules: ['Read one UTF-8 JSON object with optional set (object) and unset (array of keys). Change at least one key and use each key only once.'],
+    effects: ['Saves the whole patch after validation and any required confirmation.', configApply],
+    examples: [['aw', 'plugin', 'config', 'patch', 'official/agent-subagent', '--value-stdin']],
   },
   'plugin.config.unset': {
     description: 'Clear one saved plugin configuration value',
@@ -201,6 +223,7 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
   'source.sync': {
     description: 'Fetch, verify, and activate a source snapshot',
     arguments: { id: sourceId },
+    options: previewOptions,
     effects: ['Updates the Active Catalog snapshot. Affected references or damaged Active replacement may require --yes.'],
     examples: [['aw', 'source', 'sync', 'official']],
   },
@@ -209,6 +232,7 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     usage: 'aw source add <id> (--path <path> | --git <url> (--ref <ref> | --default-ref)) [options]',
     arguments: { id: { description: 'Unique ID for the new Catalog source', format: 'id' } },
     options: {
+      ...previewOptions,
       '--git': { conflicts: ['--path'] }, '--path': { conflicts: ['--git', '--ref', '--default-ref', '--subdir'] },
       '--ref': { conflicts: ['--path', '--default-ref'] }, '--default-ref': { conflicts: ['--path', '--ref'] },
       '--subdir': { conflicts: ['--path'] },
@@ -221,6 +245,7 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     description: 'Modify a Catalog source URL, ref, path, or primary setting',
     arguments: { id: sourceId },
     options: {
+      ...previewOptions,
       '--git': { conflicts: ['--path'] }, '--path': { conflicts: ['--git', '--ref', '--default-ref', '--subdir', '--no-subdir'] },
       '--ref': { conflicts: ['--default-ref', '--path'] }, '--default-ref': { conflicts: ['--ref', '--path'] },
       '--subdir': { conflicts: ['--path', '--no-subdir'] }, '--no-subdir': { conflicts: ['--path', '--subdir'] },
@@ -233,6 +258,7 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
   'source.remove': {
     description: 'Remove a configured Catalog source',
     arguments: { id: sourceId },
+    options: previewOptions,
     effects: ['Removes the source configuration. Affected or unknown references may require --yes.'],
     examples: [['aw', 'source', 'remove', 'team']],
   },

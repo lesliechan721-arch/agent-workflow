@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "plugin": {
+    "displayName": "AW Skill Eval Runner",
+    "shortDescription": "校验套件、预演与授权执行跨 Agent Skill Eval、离线重评及异常归因",
+    "description": "校验 aw.eval-suite.v1 套件、排查驱动与用户预设，经 --dry-run 预演与授权执行跨 Agent Skill 评测、消融对照、离线重评与对比报告，并对冻结异常归因。"
+  }
+}

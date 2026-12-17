@@ -11,7 +11,7 @@ import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '.
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { resolveCatalogGenerationStatePath } from '../../src/utils/catalog-generation-state.js';
 import { validateCatalogSnapshotComplete } from '../../src/utils/catalog-snapshot.js';
-import { resolvePluginConfigStorePath } from '../../src/utils/plugin-config.js';
+import { resolvePluginConfigStorePath, setAtomicConfigBeforeRenameHookForTests } from '../../src/utils/plugin-config.js';
 import type { NativeCliRunner } from '../../src/utils/native-cli.js';
 import { SKILL_OWNER_MARKER } from '../../src/utils/ownership.js';
 import { createCatalogSnapshotFixture, createDependencyCatalogSnapshotFixture, git } from '../helpers/catalog-source-fixture.js';
@@ -659,6 +659,98 @@ describe('platform configuration CLI', () => {
     });
     expect(result.value.data).toEqual({});
     expect(await fs.readFile(f.file)).toEqual(before);
+  });
+
+  it('reviews a whole stdin patch before saving and publishes its combined route change once', async () => {
+    const f = await fixture('command');
+    const selector = 'team/demo';
+    expect(await f.run(['command', 'package', 'sync', selector, '--yes'])).toMatchObject({ exitCode: 0 });
+    expect(await f.run(['plugin', 'config', 'set', selector, 'mode', '--preset', 'fast'])).toMatchObject({ exitCode: 0 });
+    const before = await fs.readFile(f.file);
+    const args = ['plugin', 'config', 'patch', selector, '--context', 'user', '--apply', '--value-stdin'];
+    const token = 'private-token-密钥';
+    const set = { token, region: 'remote', regions: [{ name: 'remote' }] };
+    const patch = JSON.stringify({ set, unset: ['mode'] });
+    const review = await f.run(args, patch);
+    expect(review).toMatchObject({ exitCode: 3, value: {
+      command: 'plugin.config.patch', status: 'blocked',
+      diagnostics: [expect.objectContaining({ code: 'confirmationRequired' })],
+      data: { confirmation: { required: true, provided: false }, configWrite: 'notStarted' },
+      nextActions: [{ argv: ['aw', ...args, '--json'], reason: expect.stringContaining('again through stdin'), requiresConfirmation: true }],
+    } });
+    expect(review.stdout + review.stderr).not.toContain(token);
+    expect(await fs.readFile(f.file)).toEqual(before);
+    const commits: unknown[] = [];
+    setAtomicConfigBeforeRenameHookForTests(async (target, temporary) => {
+      if (target === f.file) commits.push({ prior: await fs.readFile(target), next: (await fs.readJson(temporary)).common });
+    });
+    const log = path.join(f.cwd, 'patch-debug.log');
+    const result = await f.run([...args, '--yes', '--debug', '--log-file', log], patch)
+      .finally(() => setAtomicConfigBeforeRenameHookForTests(undefined));
+    expect(commits).toEqual([{ prior: before, next: set }]);
+    expect(result).toMatchObject({ exitCode: 0, value: { command: 'plugin.config.patch', status: 'success', data: {
+      configWrite: 'succeeded', updatedKeys: expect.arrayContaining(Object.keys(set)), removedKeys: ['mode'],
+      apply: { state: 'succeeded', commandResults: [expect.objectContaining({ state: 'completed' })] },
+    } } });
+    expect(result.stdout + result.stderr).not.toContain(token);
+    const diagnostics = await fs.readFile(log, 'utf8');
+    expect(diagnostics.length).toBeGreaterThan(0);
+    expect(diagnostics).not.toContain(token);
+    expect((await fs.readJson(f.file)).common).toEqual(set);
+    expect(await fs.readJson(f.rendererMarker)).toMatchObject({ values: {
+      mode: 'common-default', region: 'remote', regions: set.regions,
+    } });
+  });
+
+  it('rejects duplicate patch members even inside array rows', async () => {
+    const f = await fixture('nested');
+    const patch = (input: string) => f.run(['plugin', 'config', 'patch', 'team/demo', '--value-stdin'], input);
+    for (const input of [
+      '{"set":{"mode":"one"},"set":{"mode":"two"}}',
+      '{"unset":["mode"],"unset":["enabled"]}',
+      '{"set":{"mode":"one","mo\\u0064e":"two"}}',
+      '{"set":{"subagentCommands":[{"key":"one","key":"two"}]}}',
+    ]) {
+      expect((await patch(input)).exitCode).toBe(2);
+      expect(await fs.pathExists(f.file)).toBe(false);
+    }
+  });
+
+  it('reports only declared paths for invalid nested patch values', async () => {
+    const f = await fixture('nested');
+    const patch = (input: string) => f.run(['plugin', 'config', 'patch', 'team/demo', '--value-stdin'], input);
+    const row = { key: 'example', models: [{ id: 'first' }, { id: 'first' }] };
+    const invalid = await patch(JSON.stringify({ set: { subagentCommands: [row] } }));
+    expect(invalid.exitCode).toBe(2);
+    expect(invalid.stdout).toContain('subagentCommands[0].models[1].id');
+    const unknown = await patch('{"set":{"subagentCommands":[{"key":"one","private-user-key":"private-user-value"}]}}');
+    expect(unknown.exitCode).toBe(2);
+    expect(unknown.stdout).toContain('Invalid configuration patch value.');
+    expect(unknown.stdout + unknown.stderr).not.toContain('private-user');
+    expect(await fs.pathExists(f.file)).toBe(false);
+  });
+
+  it('rejects invalid stdin patches without leaking values or committing a valid subset', async () => {
+    const f = await fixture();
+    const args = ['plugin', 'config', 'patch', 'team/demo', '--platform', 'opencode'];
+    const secret = 'private-test-value';
+    expect(await f.run(args, '{}')).toMatchObject({ exitCode: 2, value: { command: 'plugin.config.patch' } });
+    const run = (input: string | Buffer[]) => f.run([...args, '--value-stdin'], input);
+    expect(await run('{"set":{"mode":"saved"}}')).toMatchObject({ exitCode: 0 });
+    const before = await fs.readFile(f.file);
+    for (const input of [
+      '', '{}', 'null', '[]', '{"set":{},"unset":[]}', '{"set":null}', '{"unset":"mode"}',
+      '{"unset":[0]}', '{"unset":["mode","mode"]}', '{"set":{"mode":"a"},"unset":["mode"]}',
+      '{"set":{"mode":"a"},"extra":0}', '{"set":{"mode":"a","constructor":true}}',
+      '{"set":{"mode":"a"},"unset":["missing"]}', '{"set":{"mode":"a","enabled":{}}}',
+      '{"set":{"token":["private-test-value"]}}', '{"set":{"token":"private-test-value"}',
+      [Buffer.from('{"set":{"token":"'), Buffer.from([0xff]), Buffer.from('"}}')],
+    ]) {
+      const result = await run(input);
+      expect(result).toMatchObject({ exitCode: 2, value: { command: 'plugin.config.patch', status: 'failed', data: {} } });
+      expect(result.stdout + result.stderr).not.toContain(secret);
+      expect(await fs.readFile(f.file)).toEqual(before);
+    }
   });
 
   it('keeps exact sensitive stdin bytes and rejects sensitive argv from a project context', async () => {

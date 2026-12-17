@@ -1,0 +1,92 @@
+import path from 'node:path';
+import fs from 'fs-extra';
+import { describe, expect, it } from 'vitest';
+
+import { runCli } from '../../src/index.js';
+import type { CommandResult, PluginListData, PluginStatusData, SourceStatusData } from '../../src/ui/ui-contract.js';
+import { buildPluginSummaries, isPluginStatusUnreadable } from '../../../web-ui/src/utils/pluginStatus.js';
+import { sourceEditPolicy, sourceRefPatch } from '../../../web-ui/src/utils/sourcePolicy.js';
+import { createDependencyCatalogSnapshotFixture, git } from '../helpers/catalog-source-fixture.js';
+import { runCliEntry } from '../helpers/cli-entry.js';
+import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
+
+async function json<T extends object>(args: string[], expectedExit = 0) {
+  const { env, layout } = getCurrentSourceTestIsolation();
+  const result = await runCliEntry([...args, '--json'], { runCli, cwd: layout.fixtureCwd, env });
+  expect(result.exitCode, result.stdout + result.stderr).toBe(expectedExit);
+  return result.parseJsonStdout<CommandResult<T>>();
+}
+
+async function activateCatalog() {
+  const root = path.join(getCurrentSourceTestIsolation().layout.fixtureCwd, 'catalog');
+  await fs.outputFile(path.join(root, 'plugins', 'executor', 'commands', 'run.mjs'), 'console.log("ok");\n');
+  await createDependencyCatalogSnapshotFixture(root, [
+    { name: 'demo' },
+    { name: 'executor', configureManifest(manifest) {
+      manifest.kind = 'command';
+      delete manifest.extensions;
+      manifest.command = { sourceDir: './commands', mode: 'static', routes: {
+        subcommands: [{ name: 'run', runner: 'node', entry: 'run.mjs', contracts: [{ id: 'aw.fixture.v1' }] }],
+      } };
+    } },
+  ]);
+  await json(['source', 'add', 'team', '--path', root, '--primary', '--yes']);
+  await json(['source', 'remove', 'official', '--yes']);
+  await json(['source', 'sync', 'team', '--yes']);
+  const list = await json<PluginListData>(['plugin', 'list']);
+  expect(list.data.items).toHaveLength(2);
+  return list.data.items!;
+}
+
+describe('CLI JSON consumed by the Web UI', () => {
+  it('shows a readable blocked host requirement when no targets are enabled', async () => {
+    const items = await activateCatalog();
+    await json(['plugin', 'install', 'team/demo', '--scope', 'user', '--only', 'requirements', '--yes']);
+    const result = await json<PluginStatusData>(['plugin', 'status', '--context', 'user'], 3);
+    expect(result.status).toBe('blocked');
+    expect(result.data.targetPolicy?.targets).toEqual([]);
+    expect(result.data.inventory).toMatchObject([{
+      pluginId: 'team/demo', blockerCodes: expect.arrayContaining(['localTargetsRequired']), targetResults: [],
+    }]);
+    expect(isPluginStatusUnreadable(result.data, result)).toBe(false);
+    const summaries = buildPluginSummaries(items, result.data, 'user', result);
+    expect(summaries.find(({ item }) => item.pluginId === 'team/demo')).toMatchObject({
+      visualState: 'attention', worstSummary: 'blocked',
+    });
+  });
+
+  it('shows a standalone command installed without host targets as healthy', async () => {
+    const items = await activateCatalog();
+    await json(['plugin', 'install', 'team/executor', '--scope', 'user', '--yes']);
+    const result = await json<PluginStatusData>(['plugin', 'status', '--context', 'user']);
+    expect(result.data.targetPolicy?.targets).toEqual([]);
+    expect(result.data.commandPlugins).toMatchObject([{ pluginId: 'team/executor', state: 'installed' }]);
+    const summaries = buildPluginSummaries(items, result.data, 'user', result);
+    expect(summaries.find(({ item }) => item.pluginId === 'team/executor')).toMatchObject({
+      visualState: 'healthy', commandEntry: { state: 'installed' },
+    });
+  });
+
+  it('preserves CLI channel and explicit Git refs when editing unrelated fields', async () => {
+    const { layout, env } = getCurrentSourceTestIsolation();
+    for (const id of ['channel', 'pinned']) {
+      const remote = path.join(layout.fixtureCwd, id + '.git');
+      await git(layout.fixtureCwd, ['init', '--bare', '--quiet', remote], env);
+      const refArgs = id === 'channel' ? ['--default-ref'] : ['--ref', 'release'];
+      await json(['source', 'add', id, '--git', remote, ...refArgs]);
+    }
+    const result = await json<SourceStatusData>(['source', 'status']);
+    const channel = result.data.sources!.find((source) => source.sourceId === 'channel')!;
+    const pinned = result.data.sources!.find((source) => source.sourceId === 'pinned')!;
+    expect(channel.configuration?.refPolicy).toEqual({ type: 'cliChannel' });
+    expect(pinned.configuration?.refPolicy).toEqual({ type: 'explicit', ref: 'release' });
+    const defaultEdit = sourceEditPolicy(channel);
+    const pinnedEdit = sourceEditPolicy(pinned);
+    expect(defaultEdit).toEqual({ type: 'git', ref: '' });
+    expect(pinnedEdit).toEqual({ type: 'git', ref: 'release' });
+    expect(sourceRefPatch(defaultEdit.ref, '')).toEqual({});
+    expect(sourceRefPatch(pinnedEdit.ref, 'release')).toEqual({});
+    expect(sourceRefPatch(pinnedEdit.ref, '')).toEqual({ defaultRef: true });
+    expect(sourceRefPatch(defaultEdit.ref, 'release')).toEqual({ ref: 'release' });
+  });
+});

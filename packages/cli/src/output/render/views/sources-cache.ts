@@ -12,7 +12,7 @@ type RemoteEntry = {
   checked: boolean;
   candidate?: CatalogGenerationSyncEvidence;
 };
-type SourceMutationData = Partial<CatalogSourceMutationReceipt & CatalogGenerationSyncResult>;
+type SourceMutationData = { dryRun?: boolean } & Partial<CatalogSourceMutationReceipt & CatalogGenerationSyncResult>;
 type CacheData = Partial<CatalogStoreStatusResult & Omit<CatalogStorePruneResult, 'command'>> & { preview?: boolean };
 
 function add(pairs: KeyValue[], label: string, value: CellValue | undefined): void {
@@ -152,7 +152,8 @@ function sourceMutationDocument(data: SourceMutationData, options: RenderOptions
   const sections: DocumentSection[] = [];
   add(summary, 'Source', data.sourceId);
   add(summary, 'Primary', data.primarySourceId);
-  if (data.mode) add(summary, 'Mode', data.mode === 'check' ? 'Check (no activation)' : 'Sync');
+  if (data.dryRun) add(summary, 'Mode', 'Dry run (no changes)');
+  else if (data.mode) add(summary, 'Mode', data.mode === 'check' ? 'Check (no activation)' : 'Sync');
   if (data.outcome) add(summary, 'Outcome', data.outcome);
   if (data.changed !== undefined) add(summary, 'Config changed', data.changed ? 'yes' : 'no');
   if (data.activeChanged !== undefined) add(summary, 'Active changed', data.activeChanged ? 'yes' : 'no');

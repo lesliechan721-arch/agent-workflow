@@ -2,6 +2,7 @@
 
 import { createPublicCommandInterruption } from './commands/public-interruption.js';
 import { CLI_OUTPUT_SCHEMA_VERSION, commandResult, isCommandResult, publicExitCode, renderPublicResult, safePublicMessage, type CommandResult, type Confirmation } from './output/public-result.js';
+import type { SourceStatusData } from './ui/ui-contract.js';
 import type { ConfigLayerError } from './utils/config-platforms.js';
 import { isPublicResultCommandId, type PublicResultCommandId } from './output/public-command-ids.js';
 import { createCliProgressController, resolveCliProgressMode } from './output/cli-progress.js';
@@ -15,7 +16,7 @@ import { registerBeforeSignalExit, withNativeCliInterruption } from './utils/nat
 
 import { Argument, Command, CommanderError, InvalidArgumentError, Option } from 'commander';
 import {
-  compilePluginConfigDefinition, selectPluginConfigProfile, PLATFORM_TARGETS,
+  compilePluginConfigDefinition, selectPluginConfigProfile, isPluginLocaleTag, PLATFORM_TARGETS,
   CONFIG_SUGGESTIONS_TIMEOUT_MIN_MS, CONFIG_SUGGESTIONS_TIMEOUT_MAX_MS, PLUGIN_AUTHORING_CAPABILITY_SURFACES,
 } from '@lesliechan721/aw-plugin-core/manifest';
 
@@ -40,7 +41,6 @@ import { resolveCliPackageRoot } from './utils/paths.js';
 import type { ConfigApplyInterruptedError } from './utils/plugin-config-write.js';
 import { assertStrictSemVer } from '@lesliechan721/aw-plugin-core/semver';
 import type { ResolvedConfigPlugin } from './utils/multi-source-catalog.js';
-import { catalogGenerationErrorCode, isCatalogMetadataInvalidError } from './utils/catalog-generation-error.js';
 import type { CatalogOperationContext, CatalogPreparationReadScope } from './utils/catalog-operation-context.js';
 import type { AwHomeMutationToken } from './utils/aw-home-mutation-lock.js';
 import type { ConfigMutationCommand, PlatformTarget, Scope } from './types.js';
@@ -65,7 +65,7 @@ export type {
   CatalogStoreStatusResult,
 } from './commands/catalog-store.js';
 export type CliRuntimeOptions = CliExecutionContextInput;
-type ProgramOptions = CliRuntimeOptions & { explicitJson?: boolean };
+type ProgramOptions = CliRuntimeOptions & { explicitJson?: boolean; uiContext?: CliExecutionContext };
 const receiptSinks = new WeakMap<(text: string) => void, (value: unknown) => void>();
 const PLUGIN_SCRIPT_TIMEOUT_HELP = 'Override the plugin script timeout in milliseconds for renderers and fragment providers';
 
@@ -98,6 +98,13 @@ function strictValueOption(
   });
 }
 
+function localeOption(): Option {
+  return new Option('--locale <tag>', 'Plugin display language').argParser((value: string, previous?: string) => {
+    if (previous !== undefined || !isPluginLocaleTag(value)) throw new InvalidArgumentError('Expected one short BCP-47 language tag.');
+    return value;
+  });
+}
+
 function collectUniqueOption(value: string, previous: string[] = []): string[] {
   return previous.includes(value) ? previous : [...previous, value];
 }
@@ -118,7 +125,15 @@ interface RawDiagnosticsOptions {
   logFile?: string;
 }
 
+interface RawSourceMutationOptions extends RawDiagnosticsOptions {
+  yes?: boolean;
+  json?: boolean;
+  dryRun?: boolean;
+  scriptTimeout?: string;
+}
+
 interface RawConfigOptions extends RawDiagnosticsOptions {
+  locale?: string;
   context?: string;
   platform?: string;
   target?: string[];
@@ -171,6 +186,7 @@ async function configMutationFailure(
     sensitiveRoots: [cwd],
   }).message;
   if (message.includes('Usage:')) return { code: 'invalidArguments', message, configWrite };
+  const { catalogGenerationErrorCode } = await import('./utils/catalog-generation-error.js');
   const generationCode = catalogGenerationErrorCode(error);
   if (generationCode === 'catalogGenerationUnavailable'
     || generationCode === 'catalogGenerationSourceMissing') {
@@ -265,12 +281,48 @@ function toCliDiagnosticsOptions(
   };
 }
 
-async function readUtf8Stdin(stdin: NodeJS.ReadableStream): Promise<string> {
+async function readUtf8Stdin(stdin: NodeJS.ReadableStream, strict = false): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const chunk of stdin as AsyncIterable<string | Buffer | Uint8Array>) {
     chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : Buffer.from(chunk));
   }
-  return Buffer.concat(chunks).toString('utf8');
+  const bytes = Buffer.concat(chunks);
+  return strict ? new TextDecoder('utf-8', { fatal: true }).decode(bytes) : bytes.toString('utf8');
+}
+
+// As in Core's locale reader, compare object member counts after syntax validation.
+// JSON.parse collapses duplicate names, including equivalent Unicode escapes.
+function jsonMemberCount(text: string): number {
+  let count = 0;
+  for (const [token] of text.matchAll(/"(?:[^"\\]|\\.)*"|:/gu)) if (token === ':') count++;
+  return count;
+}
+
+async function readConfigPatch(stdin: NodeJS.ReadableStream): Promise<{
+  updates: Record<string, unknown>;
+  removeKeys: string[];
+}> {
+  let input: unknown;
+  try {
+    const text = await readUtf8Stdin(stdin, true);
+    input = JSON.parse(text);
+    if (jsonMemberCount(text) !== jsonMemberCount(JSON.stringify(input))) throw new Error('Duplicate JSON key.');
+  }
+  catch { throw new WriteCommandRequestError('Expected a single UTF-8 JSON patch on stdin.'); }
+  const isObject = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (!isObject(input) || Object.keys(input).some(key => key !== 'set' && key !== 'unset')) {
+    throw new WriteCommandRequestError('A configuration patch accepts only set and unset.');
+  }
+  const { set: updates = {}, unset: removeKeys = [] } = input;
+  if (!isObject(updates) || !Array.isArray(removeKeys) || removeKeys.some(key => typeof key !== 'string')) {
+    throw new WriteCommandRequestError('Expected an object for set and a list of field names for unset.');
+  }
+  const keys = [...Object.keys(updates), ...removeKeys];
+  if (!keys.length || keys.some(key => !key.trim()) || new Set(keys).size !== keys.length) {
+    throw new WriteCommandRequestError('Specify at least one configuration field and use each field only once.');
+  }
+  return { updates, removeKeys };
 }
 
 async function resolveStoredConfigResetIdentity(options: {
@@ -372,6 +424,9 @@ async function resolveMultiSourceConfigRead(options: {
   pluginId: string;
   sourceId: string;
   sourceIdentity?: string;
+  presentation?: import('./types.js').PluginConfigPresentation;
+  i18n?: import('./types.js').LocaleResolutionMeta;
+  warnings?: import('./output/public-result.js').Diagnostic[];
   result: Awaited<ReturnType<typeof resolveConfigRead>>;
 }> {
   const { findConfigFieldEntry, resolveConfigRead } = await import('./utils/plugin-config.js');
@@ -414,11 +469,20 @@ async function resolveMultiSourceConfigRead(options: {
         }
         if (field) result.fields = [field];
       }
+      const profile = options.schemaOnly && plugin.manifest.config
+        ? selectPluginConfigProfile(plugin.manifest.config, result.platform) : undefined;
+      const localized = options.schemaOnly && options.rawOptions.locale
+        ? await (await import('./utils/plugin-locale.js')).readPluginLocale(plugin, options.rawOptions.locale, { profile, platform: result.platform })
+        : undefined;
+      if (localized?.profile) result.fieldDefinitions = localized.profile.fields;
       return {
         pluginName: plugin.manifest.name,
         pluginId,
         sourceId: source.sourceId,
         sourceIdentity: source.sourceIdentity,
+        presentation: (localized?.profile ?? profile)?.presentation,
+        i18n: localized?.i18n,
+        warnings: localized?.warnings,
         result,
       };
     },
@@ -577,6 +641,16 @@ export function buildProgram(
   const dev = program.command('dev');
   const devPlugin = dev.command('plugin');
   const plugin = program.command('plugin');
+
+  program.command('ui')
+    .option('--port <port>', 'Listen on a port from 1024 to 65535 (default: random)')
+    .option('--cwd <dir>', 'Start in this directory')
+    .option('--no-open', 'Print the session URL without opening a browser')
+    .action(async (raw) => {
+      if (options.explicitJson) throw new WriteCommandRequestError('aw ui does not support --json.');
+      const { runUi } = await import('./commands/ui.js');
+      commandExitState.exitCode = await runUi(raw, options.uiContext ?? createCliExecutionContext(options), cliVersion);
+    });
 
   registerManagedCommandCli(
     program,
@@ -1376,6 +1450,14 @@ export function buildProgram(
     });
 
   const catalogSource = program.command('source');
+  const sourceMutation = (name: string) => catalogSource.command(name)
+    .argument('<id>')
+    .addOption(new Option('--dry-run', 'Preview the impact without saving or activating a source').conflicts('yes'))
+    .option('--script-timeout <ms>', PLUGIN_SCRIPT_TIMEOUT_HELP)
+    .hook('preAction', (_parent, command) => {
+      // Source preflights inspect metadata only. Git transport has its own timeout.
+      normalizeWriteRequest(() => resolveScriptTimeoutMs(command.opts()));
+    });
 
   const writeCatalogSourceFailure = async (
     command: CatalogSourceMutationReceipt['command'],
@@ -1383,7 +1465,9 @@ export function buildProgram(
     json: boolean,
     error: unknown,
     sensitiveRoots: readonly string[] = [],
+    dryRun = false,
   ): Promise<void> => {
+    if (error instanceof WriteCommandRequestError) throw error;
     // Source diagnostics are needed only on failure, outside the help and version paths.
     const { sanitizeCatalogSourceError } = await import('./utils/catalog-public-error.js');
     const failure = sanitizeCatalogSourceError(error, env, sensitiveRoots) as Error & {
@@ -1398,6 +1482,7 @@ export function buildProgram(
     if (json) {
       writeJsonReceipt(io.stdout, {
         receiptSchemaVersion: 6,
+        ...(dryRun ? { dryRun, confirmation: null } : {}),
         command,
         ok: false,
         changed: false,
@@ -1417,7 +1502,9 @@ export function buildProgram(
     sourceId: string | undefined,
     json: boolean,
     error: unknown,
+    dryRun = false,
   ): Promise<void> => {
+    const { catalogGenerationErrorCode } = await import('./utils/catalog-generation-error.js');
     const { sanitizeCatalogSourceError } = await import('./utils/catalog-public-error.js');
     const failure = sanitizeCatalogSourceError(error, env) as Error & {
       impact?: import('./types.js').CatalogSourceImpact;
@@ -1425,6 +1512,7 @@ export function buildProgram(
     const message = redactString(failure.message);
     if (json) {
       writeJsonReceipt(io.stdout, {
+        ...(dryRun ? { dryRun, activeChanged: false, confirmation: null } : {}),
         ...(command === 'catalog:source:sync'
           ? { catalogGenerationSchemaVersion: 1 }
           : { catalogGenerationStatusSchemaVersion: 2 }),
@@ -1458,7 +1546,7 @@ export function buildProgram(
     const { buildConfigMutationReceipt } = await import('./utils/plugin-config-write.js');
     const failure = await configMutationFailure(error, env, cwd);
     if (error instanceof ConfigLayerError) {
-      const result = projectReceipt(`plugin.${command.replace(':', '.')}`, buildConfigMutationReceipt(command, {
+      const result = projectReceipt(command === 'config:edit' ? 'plugin.config.patch' : `plugin.${command.replace(':', '.')}`, buildConfigMutationReceipt(command, {
         ok: false, overallState: 'failed', configWrite: failure.configWrite,
         ...(plugin ? { pluginId: plugin } : {}),
         errors: [{ code: error.code, message: error.message }],
@@ -1548,29 +1636,21 @@ export function buildProgram(
     });
   };
 
-  catalogSource
-    .command('sync')
-    .argument('<id>')
+  sourceMutation('sync')
     .option('--replace-damaged', 'replace a damaged Active entry with the current candidate', false)
     .option('-y, --yes', 'confirm affected, unknown, or damaged Active replacement impact', false)
-    .action(async (id: string, rawOptions: RawDiagnosticsOptions & {
-      check?: boolean;
+    .action(async (id: string, rawOptions: RawSourceMutationOptions & {
       replaceDamaged?: boolean;
-      yes?: boolean;
-      json?: boolean;
     }) => {
-      const { syncCatalogSourceCommand } = await import('./commands/catalog-generation.js');
+      const { syncCatalogSourceCommand, previewCatalogSourceSync } = await import('./commands/catalog-generation.js');
+      const sync = rawOptions.dryRun ? previewCatalogSourceSync : syncCatalogSourceCommand;
       try {
-        if (rawOptions.check && rawOptions.replaceDamaged) {
-          throw new Error('catalog source sync --check cannot use --replace-damaged.');
-        }
         const context = createActionContext('source.sync', rawOptions);
-        const result = await runActionWithContext(context, () => withCliPhase(context.reporter, rawOptions.check ? 'check-remote-source' : 'sync-source', () => syncCatalogSourceCommand({
+        const result = await runActionWithContext(context, () => withCliPhase(context.reporter, rawOptions.dryRun ? 'check-remote-source' : 'sync-source', () => sync({
           signal: context.signal,
           sourceId: id,
           cliVersion: resolveCliVersion(),
           cwd,
-          check: rawOptions.check === true,
           impactConfirmed: rawOptions.yes === true,
           replaceDamaged: rawOptions.replaceDamaged === true,
           env,
@@ -1578,6 +1658,7 @@ export function buildProgram(
         }), { subject: id }));
         writeJsonReceipt(io.stdout, {
           ...result,
+          ...(rawOptions.dryRun ? { dryRun: true, replaceDamaged: rawOptions.replaceDamaged } : {}),
           command: 'catalog:source:sync',
           ok: true,
         });
@@ -1587,6 +1668,7 @@ export function buildProgram(
           id,
           rawOptions.json === true,
           error,
+          rawOptions.dryRun,
         );
       }
     });
@@ -1609,9 +1691,7 @@ export function buildProgram(
       }
     });
 
-  catalogSource
-    .command('add')
-    .argument('<id>')
+  sourceMutation('add')
     .addOption(new Option('--git <url>', 'add a Git catalog source'))
     .addOption(new Option('--path <path>', 'add a local path catalog source'))
     .addOption(new Option('--ref <ref>', 'use an explicit Git ref'))
@@ -1620,7 +1700,7 @@ export function buildProgram(
     .option('--no-auto-check', 'disable automatic update checks for this source')
     .option('--primary', 'make this source primary', false)
     .option('-y, --yes', 'confirm affected or unknown primary source references', false)
-    .action(async (id: string, rawOptions: RawDiagnosticsOptions & {
+    .action(async (id: string, rawOptions: RawSourceMutationOptions & {
       git?: string;
       path?: string;
       ref?: string;
@@ -1628,14 +1708,12 @@ export function buildProgram(
       subdir?: string;
       autoCheck?: boolean;
       primary?: boolean;
-      yes?: boolean;
-      json?: boolean;
     }) => {
       const {
         addCatalogSourceCommand,
         preflightCatalogSourceMutation,
         explicitRefPolicy,
-        sourceMutationConfirmation,
+        sourceMutationConfirmation, sourceMutationPreview,
       } = await import('./commands/catalog-source.js');
       try {
         if ((rawOptions.git === undefined) === (rawOptions.path === undefined)) {
@@ -1666,11 +1744,12 @@ export function buildProgram(
               path: rawOptions.path!,
               ...(rawOptions.autoCheck === false ? { autoCheck: false } : {}),
             };
-        const preview = source.primary
+        const preview = source.primary || rawOptions.dryRun
           ? await preflightCatalogSourceMutation({
               request: { action: 'add', source }, cwd, env,
             })
           : undefined;
+        if (rawOptions.dryRun && preview) return writeJsonReceipt(io.stdout, sourceMutationPreview(preview));
         const context = createActionContext('source.add', rawOptions);
         const receipt = await addCatalogSourceCommand({
           runtime: { onContention: (status) => reportCliPhase(context.reporter, 'wait-lock', status) },
@@ -1695,13 +1774,12 @@ export function buildProgram(
           rawOptions.json === true,
           error,
           rawOptions.path === undefined ? [] : [rawOptions.path, path.resolve(cwd, rawOptions.path)],
+          rawOptions.dryRun,
         );
       }
     });
 
-  catalogSource
-    .command('update')
-    .argument('<id>')
+  sourceMutation('update')
     .addOption(new Option('--git <url>', 'update a Git catalog URL'))
     .addOption(new Option('--path <path>', 'update a local catalog path'))
     .addOption(new Option('--ref <ref>', 'use an explicit Git ref'))
@@ -1711,7 +1789,7 @@ export function buildProgram(
     .addOption(new Option('--auto-check', 'enable automatic update checks for this source'))
     .addOption(new Option('--no-auto-check', 'disable automatic update checks for this source'))
     .option('-y, --yes', 'confirm a source identity change', false)
-    .action(async (id: string, rawOptions: RawDiagnosticsOptions & {
+    .action(async (id: string, rawOptions: RawSourceMutationOptions & {
       git?: string;
       path?: string;
       ref?: string;
@@ -1719,14 +1797,12 @@ export function buildProgram(
       subdir?: string | false;
       autoCheck?: boolean;
       primary?: boolean;
-      yes?: boolean;
-      json?: boolean;
     }) => {
       const {
         preflightCatalogSourceMutation,
         explicitRefPolicy,
         updateCatalogSourceCommand,
-        sourceMutationConfirmation,
+        sourceMutationConfirmation, sourceMutationPreview,
       } = await import('./commands/catalog-source.js');
       try {
         if (rawOptions.git !== undefined && rawOptions.path !== undefined) {
@@ -1771,6 +1847,7 @@ export function buildProgram(
         const preview = await preflightCatalogSourceMutation({
           request: { action: 'update', sourceId: id, update, ...(rawOptions.primary ? { primary: true as const } : {}) }, cwd, env,
         });
+        if (rawOptions.dryRun) return writeJsonReceipt(io.stdout, sourceMutationPreview(preview));
         const context = createActionContext('source.update', rawOptions);
         const receipt = await updateCatalogSourceCommand({
           runtime: { onContention: (status) => reportCliPhase(context.reporter, 'wait-lock', status) },
@@ -1797,18 +1874,18 @@ export function buildProgram(
           rawOptions.json === true,
           error,
           rawOptions.path === undefined ? [] : [rawOptions.path, path.resolve(cwd, rawOptions.path)],
+          rawOptions.dryRun,
         );
       }
     });
 
-  catalogSource
-    .command('remove')
-    .argument('<id>')
+  sourceMutation('remove')
     .option('-y, --yes', 'confirm affected or unknown source references', false)
-    .action(async (id: string, rawOptions: RawDiagnosticsOptions & { yes?: boolean; json?: boolean }) => {
-      const { preflightCatalogSourceMutation, removeCatalogSourceCommand, sourceMutationConfirmation } = await import('./commands/catalog-source.js');
+    .action(async (id: string, rawOptions: RawSourceMutationOptions) => {
+      const { preflightCatalogSourceMutation, removeCatalogSourceCommand, sourceMutationConfirmation, sourceMutationPreview } = await import('./commands/catalog-source.js');
       try {
         const preview = await preflightCatalogSourceMutation({ request: { action: 'remove', sourceId: id }, cwd, env });
+        if (rawOptions.dryRun) return writeJsonReceipt(io.stdout, sourceMutationPreview(preview));
         const context = createActionContext('source.remove', rawOptions);
         const receipt = await removeCatalogSourceCommand({
           runtime: { onContention: (status) => reportCliPhase(context.reporter, 'wait-lock', status) },
@@ -1820,7 +1897,7 @@ export function buildProgram(
         });
         writeJsonReceipt(io.stdout, { ...receipt, impact: preview.references, confirmation: sourceMutationConfirmation(id, rawOptions.yes, preview) });
       } catch (error) {
-        await writeCatalogSourceFailure('catalog:source:remove', id, rawOptions.json === true, error);
+        await writeCatalogSourceFailure('catalog:source:remove', id, rawOptions.json === true, error, [], rawOptions.dryRun);
       }
     });
 
@@ -2054,6 +2131,7 @@ export function buildProgram(
         }
         const argumentError = error instanceof ConfigSuggestionArgumentError || error instanceof WriteCommandRequestError
           || error instanceof CatalogPluginNotFoundError;
+        const { isCatalogMetadataInvalidError } = await import('./utils/catalog-generation-error.js');
         const catalogDamaged = isCatalogMetadataInvalidError(error);
         const result = commandResult(command, {}, { status: 'failed', diagnostics: [{
           code: argumentError ? 'invalidArguments' : 'configSuggestionsUnavailable', severity: 'error',
@@ -2071,6 +2149,7 @@ export function buildProgram(
 
   for (const command of ['schema', 'list', 'get'] as const) {
     const entry = configCommand((command === 'list' ? new Command(command) : config.command(command)).argument('<plugin>'));
+    if (command === 'schema') entry.addOption(localeOption());
     if (command === 'get') entry.argument('[key]');
     entry.action(async (...args: unknown[]) => {
       const { projectReceipt } = await import('./output/receipt-projection.js');
@@ -2088,6 +2167,8 @@ export function buildProgram(
         sourceId: resolved.sourceId, sourceIdentity: resolved.sourceIdentity,
         context: work, platform: configPlatform(rawOptions) ?? 'common',
         ...(resolved.result.schema ? { schema: resolved.result.schema } : {}),
+        ...(resolved.i18n ? { i18n: resolved.i18n, warnings: resolved.warnings } : {}),
+        ...(resolved.presentation ? { presentation: resolved.presentation } : {}),
         fields: command === 'schema' ? resolved.result.fieldDefinitions ?? {} : resolved.result.fields,
         ...(key === undefined ? {} : { key }),
       });
@@ -2103,13 +2184,18 @@ export function buildProgram(
     });
   }
 
-  for (const command of ['set', 'unset'] as const) {
-    const entry = configMutation(config.command(command).argument('<plugin>').argument('<field>'));
+  for (const command of ['set', 'unset', 'patch'] as const) {
+    const entry = configMutation(config.command(command).argument('<plugin>'));
+    if (command === 'patch') entry.requiredOption('--value-stdin', 'read a JSON patch from stdin');
+    else entry.argument('<field>');
     if (command === 'set') entry
       .option('--value-json <json>', 'set an exact JSON value')
       .option('--value-stdin', 'read the exact string value until stdin EOF', false)
       .option('--preset <id>', 'use a declared preset');
-    entry.action(async (selector: string, key: string, rawOptions: RawConfigOptions) => {
+    entry.action(async (selector: string, ...args: unknown[]) => {
+      const key = command === 'patch' ? undefined : args[0] as string;
+      const rawOptions = args[command === 'patch' ? 0 : 1] as RawConfigOptions;
+      const receiptCommand = command === 'patch' ? 'config:edit' : `config:${command}` as const;
       const { preparePublicConfigConfirmation } = await import('./commands/public-config-confirmation.js');
       const { projectReceipt } = await import('./output/receipt-projection.js');
       const { observePreferences } = await import('./intent/deployment-preferences.js');
@@ -2132,38 +2218,41 @@ export function buildProgram(
         const work = await configContext(context, rawOptions);
         const platform = configPlatform(rawOptions);
         const scriptTimeoutMs = normalizeWriteRequest(() => resolveScriptTimeoutMs(rawOptions));
-        const explicitValueCount = [rawOptions.valueJson !== undefined, rawOptions.valueStdin === true,
-          rawOptions.preset !== undefined].filter(Boolean).length;
-        if (command === 'set' && explicitValueCount !== 1) {
-          throw new WriteCommandRequestError('Use exactly one of --value-json, --value-stdin, or --preset.');
-        }
+        const patch = command === 'patch' ? await readConfigPatch(context.stdin) : undefined;
+        const removeKeys = patch?.removeKeys ?? (command === 'unset' ? [key!] : []);
+        const setKeys = patch ? Object.keys(patch.updates) : command === 'set' ? [key!] : [];
+        const cleanupOnly = !setKeys.length;
         const receipt = await runActionWithContext(context, () => withResolvedConfigMutationPlugin(
           context, selector, async ({ pluginId, source, plugin, catalogReadScope }, awHomeMutationToken, catalogOperationContext) => {
             resolvedPluginId = pluginId;
             assertPluginConfigPlatform(plugin.manifest, platform);
             const preferences = await observePreferences({ scope: 'user', cwd: context.cwd, env: context.env });
-            if (command !== 'unset' || rawOptions.apply) {
+            if (!cleanupOnly || rawOptions.apply) {
               try { assertConfigLayerWritable(pluginId, plugin.manifest, preferences, platform); }
               catch (error) {
-                if (command !== 'unset' || !(error instanceof ConfigLayerError)) throw error;
+                if (!cleanupOnly || !(error instanceof ConfigLayerError)) throw error;
                 cleanupApplyError = error;
               }
             }
-            if (!plugin.manifest.config && command !== 'unset') throw Object.assign(new Error(
+            if (!plugin.manifest.config && !cleanupOnly) throw Object.assign(new Error(
               `configSchemaUnavailable: Plugin "${plugin.manifest.name}" does not declare an AW config schema.`),
             { code: 'configSchemaUnavailable' });
             const fields = plugin.manifest.config ? selectPluginConfigProfile(plugin.manifest.config, platform).fields : {};
-            const field = fields[key];
             const store = await readPluginConfigStore({ sourceId: source.sourceId,
               sourceIdentity: source.sourceIdentity, logicalIdentity: source.logicalIdentity,
               pluginName: plugin.manifest.name, scope: 'user', platform, cwd: context.cwd, env: context.env,
               schema: fields });
-            if (command === 'unset') {
-              if (!Object.hasOwn(store.values, key)) throw new WriteCommandRequestError(`Unknown config key "${key}" in the selected layer.`);
-            } else if (!field) throw new WriteCommandRequestError(`Unknown config key "${key}".`);
-            let inputValue: unknown;
-            if (command !== 'unset') {
-              const sensitive = field!.sensitive === true;
+            if (removeKeys.some(name => !Object.hasOwn(store.values, name))) {
+              throw new WriteCommandRequestError(key ? `Unknown config key "${key}" in the selected layer.` : 'Unknown saved configuration field in unset.');
+            }
+            if (setKeys.some(name => !Object.hasOwn(fields, name))) {
+              throw new WriteCommandRequestError(key ? `Unknown config key "${key}".` : 'Unknown configuration field in set.');
+            }
+            const requested = patch?.updates ?? {};
+            if (command === 'set') {
+              const field = fields[key!]!;
+              let inputValue: unknown;
+              const sensitive = field.sensitive === true;
               if (sensitive && (rawOptions.valueJson !== undefined || rawOptions.preset !== undefined)) {
                 throw Object.assign(new WriteCommandRequestError('Sensitive config requires --value-stdin.'), { code: 'sensitiveConfigInputUnsupported' });
               }
@@ -2172,26 +2261,26 @@ export function buildProgram(
                 try { inputValue = JSON.parse(rawOptions.valueJson) as unknown; }
                 catch { throw new WriteCommandRequestError('--value-json must contain valid JSON.'); }
               } else {
-                if (field!.type === 'set') {
+                if (field.type === 'set') {
                   throw new WriteCommandRequestError('Set fields do not support --preset; use --value-json with a JSON array.');
                 }
-                const preset = field!.choices?.presets.find((candidate) => candidate.id === rawOptions.preset);
+                const preset = field.choices?.presets.find((candidate) => candidate.id === rawOptions.preset);
                 if (!preset) throw new WriteCommandRequestError(`Unknown preset "${rawOptions.preset}".`);
                 inputValue = structuredClone(preset.value);
               }
+              requested[key!] = inputValue;
             }
-            if (command !== 'unset') {
-              try { inputValue = (await coercePluginConfigUpdates({ schema: fields, updates: { [key]: inputValue }, cwd: context.cwd }))[key]; }
-              catch (error) {
+            const updates = await coercePluginConfigUpdates({ schema: fields, updates: requested, cwd: context.cwd })
+              .catch((error: unknown): never => {
                 throw new WriteCommandRequestError(
                   (error instanceof PluginConfigValueValidationError ? error.publicMessage : undefined)
-                    ?? `Invalid value for configuration field "${key}".`,
+                    ?? (patch ? 'Invalid configuration patch value.' : `Invalid value for configuration field "${key}".`),
                 );
-              }
-            }
+              });
+            const request = { updates, removeKeys };
             const mapCandidateError = (error: unknown): never => {
               if ((error as { code?: string })?.code === 'configReferenceInvalid') {
-                throw new WriteCommandRequestError(`Invalid value or reference for configuration field "${key}".`);
+                throw new WriteCommandRequestError(patch ? 'Invalid configuration patch value or reference.' : `Invalid value or reference for configuration field "${key}".`);
               }
               throw error;
             };
@@ -2200,11 +2289,10 @@ export function buildProgram(
                 logicalIdentity: source.logicalIdentity, pluginName: plugin.manifest.name, manifest: plugin.manifest,
                 scope: work.context, platform, cwd: context.cwd, env: context.env,
                 catalogSource: source, operationContext: catalogOperationContext, catalogReadScope,
-                updates: command === 'unset' ? {} : { [key]: inputValue as import('./utils/plugin-config.js').PluginConfigValue },
-                removeKeys: command === 'unset' ? [key] : [],
+                ...request,
               }).catch(mapCandidateError);
             }
-            const mutation = command === 'unset' ? { kind: 'patch' as const, removeKeys: [key] } : { kind: 'patch' as const, updates: { [key]: inputValue } };
+            const mutation = { kind: 'patch' as const, ...request };
             const apply = rawOptions.apply === true && !cleanupApplyError;
             const rebuildRuntime = { ...context, awHomeMutationToken, catalogSource: source, catalogReadScope, scriptTimeoutMs,
               ...(catalogOperationContext ? { catalogOperationContext, expectedGenerationSetDigest: catalogOperationContext.generationSetDigest } : {}) };
@@ -2217,13 +2305,13 @@ export function buildProgram(
               scope: work.context, context: work.context, platform, cliVersion: resolveCliVersion(),
               cwd: context.cwd, env: context.env, nativeCliRunner: context.nativeCliRunner,
               rebuildRuntime,
-              awHomeMutationToken, request: command === 'unset' ? { removeKeys: [key] } : { updates: { [key]: inputValue } },
+              awHomeMutationToken, request,
               reviewedSelection: reviewed?.selection, reviewedSelectionToken: awHomeMutationToken,
               reviewedConfirmation: reviewed?.confirmation, lockedCommands: reviewed?.lockedCommands,
               expectedCommandPackageEvidence: reviewed?.commandPackageEvidence,
               expectedHostPermissionEffects: reviewed?.hostPermissionEffects,
               apply, sharedNativeApplyConfirmed: rawOptions.yes === true }).catch(mapCandidateError);
-            return buildConfigMutationReceipt(`config:${command}`, {
+            return buildConfigMutationReceipt(receiptCommand, {
               ...writeReceipt, confirmation, ok: writeReceipt.overallState === 'succeeded' && !cleanupApplyError, plugin: plugin.manifest.name,
               ...(cleanupApplyError ? {
                 overallState: 'partial' as const,
@@ -2232,9 +2320,11 @@ export function buildProgram(
               pluginName: plugin.manifest.name, pluginId, sourceId: source.sourceId, sourceIdentity: source.sourceIdentity,
               context: work, platform: platform ?? 'common',
               ...(command === 'unset' ? { removedKey: key, existed: true } : {}),
-              affectedFields: [{ key, title: field?.title ?? key, kind: 'manifest' as const, reserved: false,
-                action: command === 'unset' ? 'unset' as const : 'set' as const, scope: 'user' as const,
-                ...(writeReceipt.staleRemovedKeys?.includes(key) ? { stale: true as const } : {}) }],
+              affectedFields: [...setKeys, ...removeKeys].map(name => ({
+                key: name, title: fields[name]?.title ?? name, kind: 'manifest' as const, reserved: false,
+                action: Object.hasOwn(updates, name) ? 'set' as const : 'unset' as const, scope: 'user' as const,
+                ...(writeReceipt.staleRemovedKeys?.includes(name) ? { stale: true as const } : {}),
+              })),
             });
           }, { validationMode: rawOptions.apply ? 'transport' : 'manifest-only' }));
         if (!receipt) return;
@@ -2246,7 +2336,7 @@ export function buildProgram(
         }
         commandExitState.exitCode = receipt.overallState === 'succeeded' ? 0 : 1;
       } catch (error) {
-        await writeConfigMutationFailure(`config:${command}`, resolvedPluginId ?? selector, error);
+        await writeConfigMutationFailure(receiptCommand, resolvedPluginId ?? selector, error);
       }
     });
   }
@@ -2559,7 +2649,7 @@ function configurePublicCommands(program: Command, options: ProgramOptions, io: 
         }) : catalogSourceStatusCommand({ sourceId: id, env, debugLogger: action.debugLogger }).then((status) => ({ ...status, remote: undefined })),
         listCatalogSources({ env }),
       ]);
-      const result = { ...observed, primarySourceId: configured.primarySourceId, sources: observed.sources.map((source) => ({ ...source, configuration: configured.sources.find((entry) => entry.id === source.sourceId) ?? null })) };
+      const result = { ...observed, primarySourceId: configured.primarySourceId, sources: observed.sources.map((source) => ({ ...source, configuration: configured.sources.find((entry) => entry.id === source.sourceId) ?? null })) } satisfies SourceStatusData;
       const remote = observed.remote;
       if (!remote) { io.result?.(result); return; }
       io.result?.(projectReceipt('source.status', { ...result, complete: remote.every((entry) => entry.checked) }));
@@ -2580,7 +2670,8 @@ function configurePublicCommands(program: Command, options: ProgramOptions, io: 
       .option('--delete-config', 'Delete all local plugin configuration')
       .option('--keep-dependencies', 'Keep orphan dependency output during normal removal')
       .option('--force', 'Bypass the dependency guard; with --only outputs, recover provably owned damaged output');
-    if (name !== 'remove') cmd.option('--script-timeout <ms>', PLUGIN_SCRIPT_TIMEOUT_HELP);
+    cmd.addOption(new Option('--dry-run', 'Plan the operation without saving requirements, activating sources or deploying outputs').conflicts('yes'))
+      .option('--script-timeout <ms>', PLUGIN_SCRIPT_TIMEOUT_HELP);
     if (name === 'sync') cmd.option('--rebuild', 'Rebuild selected owned output').option('--refresh', 'Refresh required Catalog sources');
     cmd.action(async (plugins: string[], raw: Record<string, unknown>) => {
       const { runPublicLifecycle } = await import('./commands/public-lifecycle.js');
@@ -2590,6 +2681,7 @@ function configurePublicCommands(program: Command, options: ProgramOptions, io: 
     });
   }
   plugin.command('list')
+    .addOption(localeOption())
     .option('--requested', 'List direct requirement roots')
     .addOption(strictValueOption('--scope <scope>', 'Requirement scope', ['user', 'project']))
     .action(async (raw: Record<string, unknown>) => {
@@ -2614,10 +2706,11 @@ function configurePublicCommands(program: Command, options: ProgramOptions, io: 
       exit.exitCode = publicExitCode(result, result.status === 'failed');
     });
   plugin.command('show').argument('<plugin>')
-    .action(async (selector: string, raw: RawDiagnosticsOptions) => {
+    .addOption(localeOption())
+    .action(async (selector: string, raw: RawDiagnosticsOptions & { locale?: string }) => {
       const { runPublicPluginShow } = await import('./commands/public-plugin-query.js');
       const action = context('plugin.show', raw);
-      io.result?.(await runActionWithContext(action, () => runPublicPluginShow(selector, { cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, action)));
+      io.result?.(await runActionWithContext(action, () => runPublicPluginShow(selector, { locale: raw.locale, cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, action)));
     });
   plugin.command('status').argument('[plugins...]')
     .addOption(strictValueOption('--context <context>', 'Observation context', ['user', 'project']))
@@ -2860,6 +2953,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
   const presentation = scanPresentation(program, awArgs);
   const json = presentation.json;
   commandOptions.explicitJson = json;
+  commandOptions.uiContext = context;
   const verbose = presentation.verbose || options.diagnostics?.verbose === true;
   const capabilities = resolveTerminalCapabilities({ options, env: options.env ?? process.env, noColor: presentation.noColor, json });
   const resolvedCommand = resolveRegisteredCommand(program, awArgs);
@@ -2997,6 +3091,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     });
     await program.parseAsync(['node', 'aw', ...argv]);
     const exitCode = (program as Command & { __awCommandExitState: { exitCode: number } }).__awCommandExitState.exitCode;
+    if (id === 'ui') return exitCode;
     if (receipt === undefined) {
       if (selected?.commands.length) return emitHelp(selected);
       throw new Error('The command did not return a result.');
@@ -3047,7 +3142,8 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
       : error as { code?: string; message?: string };
     const invalidOption = id !== 'dev.eval.materialize' && id !== 'plugin.config.suggestions'
       && (error instanceof InvalidArgumentError || error instanceof CommanderError && error.code === 'commander.invalidArgument');
-    const code = argumentError ? invalidOption ? 'invalidOptionValue' : 'invalidArguments' : raw.code ?? catalogGenerationErrorCode(error);
+    const code = argumentError ? invalidOption ? 'invalidOptionValue' : 'invalidArguments'
+      : raw.code ?? (await import('./utils/catalog-generation-error.js')).catalogGenerationErrorCode(error);
     const blocked = code === 'confirmationRequired' || /unavailable|missing|stale|conflict|unsupported|identityMismatch/iu.test(code);
     let message = raw.message ?? 'The operation failed.';
     if (error instanceof CommanderError) {

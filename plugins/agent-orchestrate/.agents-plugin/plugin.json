@@ -38,6 +38,13 @@
       "Skills"
     ]
   },
+  "i18n": {
+    "defaultLocale": "zh-CN",
+    "locales": [
+      "zh-CN",
+      "en"
+    ]
+  },
   "buildConfig": {
     "fileRules": {
       "generic": {
@@ -253,7 +260,8 @@
         "aw.plugin-config-clears-on-change.v1",
         "aw.plugin-config-ref-override.v1",
         "aw.plugin-config-cross-plugin-ref.v1",
-        "aw.artifact-fragments.v1"
+        "aw.artifact-fragments.v1",
+        "aw.plugin-i18n.v1"
       ]
     }
   },

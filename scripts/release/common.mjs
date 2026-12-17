@@ -54,12 +54,20 @@ export function productDependencies(name, historical = false) {
     : {};
 }
 
+const BUILD_ONLY_WORKSPACE_DEV_DEPENDENCIES = [
+  '@lesliechan721/aw-native-runtime',
+  '@lesliechan721/aw-process-runtime',
+  '@lesliechan721/aw-web-ui',
+];
+
 export function assertProductDependencies(manifest, version, historical = false) {
   const expected = productDependencies(manifest.name, historical);
   if (!historical) {
-    const buildOnly = ['@lesliechan721/aw-native-runtime', '@lesliechan721/aw-process-runtime'];
     for (const name of Object.keys(manifest.devDependencies ?? {})) {
-      if (name.startsWith('@lesliechan721/') && !(version.startsWith('workspace:') && buildOnly.includes(name))) {
+      if (
+        name.startsWith('@lesliechan721/')
+        && !(version.startsWith('workspace:') && BUILD_ONLY_WORKSPACE_DEV_DEPENDENCIES.includes(name))
+      ) {
         throw new Error(`${manifest.name} must not depend on ${name} in devDependencies.`);
       }
     }
@@ -1233,8 +1241,9 @@ async function preparePackManifest(root) {
   const manifest = await readPackageJson(file);
   const version = manifest.dependencies?.[CORE_PACKAGE_NAME]?.startsWith('workspace:')
     ? `workspace:${manifest.version}` : manifest.version;
-  delete manifest.devDependencies?.['@lesliechan721/aw-native-runtime'];
-  delete manifest.devDependencies?.['@lesliechan721/aw-process-runtime'];
+  for (const name of BUILD_ONLY_WORKSPACE_DEV_DEPENDENCIES) {
+    delete manifest.devDependencies?.[name];
+  }
   assertProductDependencies(manifest, version);
   stampProductDependencies(manifest, manifest.version);
   await writePackageJson(file, manifest);

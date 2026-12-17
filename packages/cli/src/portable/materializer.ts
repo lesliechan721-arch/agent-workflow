@@ -37,7 +37,9 @@ import {
 } from '../utils/manifest.js';
 import { parsePluginId, withResolvedCatalogPlugin } from '../utils/multi-source-catalog.js';
 import { CatalogGenerationError } from '../utils/catalog-generation-error.js';
+import { readCatalogGenerationControlSnapshot } from '../utils/catalog-generation-control-snapshot.js';
 import { resolveCatalogManifestSourcesForCommit } from '../utils/catalog-generation-resolver.js';
+import { calculateCatalogSourceConfigFingerprint } from '../utils/catalog-source-identity.js';
 import type { CatalogSourcesConfigSnapshot } from '../utils/catalog-sources.js';
 import { CatalogPreparationReadScope, type CatalogOperationContext } from '../utils/catalog-operation-context.js';
 import type { PreparedArtifactRenderResults } from '../utils/artifact-renderer.js';
@@ -79,6 +81,7 @@ export interface MaterializePortableSkillsOptions {
   env?: NodeJS.ProcessEnv;
   outputRoot?: string;
   signal?: AbortSignal;
+  scriptTimeoutMs?: number;
   inputMode?: 'source' | 'bundle';
   selectedSkills?: readonly string[];
   includeComponentGaps?: boolean;
@@ -117,6 +120,7 @@ export interface MaterializePortableSkillsFromCatalogOptions {
   cliVersion: string;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
+  scriptTimeoutMs?: number;
   configSnapshot?: CatalogSourcesConfigSnapshot;
   catalogOperationContext?: CatalogOperationContext;
   catalogReadScope?: CatalogPreparationReadScope;
@@ -233,6 +237,7 @@ async function materializePluginCandidates(options: {
   cwd: string;
   env: NodeJS.ProcessEnv;
   signal?: AbortSignal;
+  scriptTimeoutMs?: number;
   inputMode: 'source' | 'bundle';
   profileConfig?: PortablePluginProfileConfig;
   selectedSkills?: ReadonlySet<string>;
@@ -369,30 +374,49 @@ async function resolvePortableCatalogProfileInput(
  * when the current selection no longer matches the prepared generation.
  */
 export async function recheckPortableCatalogBindingInput(
-  options: PortableBindingOptions & { selector: string; signal?: AbortSignal; preparedSource?: CatalogGenerationSetSource },
+  options: PortableBindingOptions & {
+    selector: string;
+    signal?: AbortSignal;
+    preparedSource?: CatalogGenerationSetSource;
+    catalogContextMode?: 'pinned' | 'current';
+    dryRun?: boolean;
+  },
 ): Promise<PortableCatalogBindingInput | undefined> {
   options.signal?.throwIfAborted();
   const selector = parsePluginId(options.selector);
   const prepared = options.preparedSource;
   if (!prepared) return undefined;
-  const sources = await resolveCatalogManifestSourcesForCommit({
-    ...(selector.sourceId ? { sourceIds: [selector.sourceId] } : {}),
-    env: options.env,
-    preparedSource: prepared,
-  });
-  options.signal?.throwIfAborted();
-  if (!sources) return undefined;
-  const matches = sources.filter((source) => source.manifest.entries.some((entry) => entry.name === selector.pluginName));
-  const generation = matches[0];
-  // A valid new selection or generation means the prepared review is stale,
-  // even when the old subject is now absent or the selector became ambiguous.
-  if (matches.length !== 1 || !generation
-    || generation.sourceId !== prepared.sourceId
-    || generation.sourceIdentity !== prepared.sourceIdentity
-    || generation.sourceConfigFingerprint !== prepared.sourceConfigFingerprint
-    || generation.logicalIdentity !== prepared.logicalIdentity
-    || generation.manifestDigest !== prepared.manifestDigest
-    || generation.snapshotDigest !== prepared.snapshotDigest) return undefined;
+  let generation: CatalogGenerationSetSource | undefined;
+  if (options.dryRun && options.catalogContextMode === 'pinned') {
+    const controlSnapshot = await readCatalogGenerationControlSnapshot({ env: options.env });
+    options.signal?.throwIfAborted();
+    const configured = controlSnapshot.configSnapshot.config.sources.find((source) => source.id === prepared.sourceId);
+    if (!configured
+      || controlSnapshot.sourceIdentities[configured.id] !== prepared.sourceIdentity
+      || calculateCatalogSourceConfigFingerprint(configured) !== prepared.sourceConfigFingerprint) {
+      return undefined;
+    }
+    generation = prepared;
+  } else {
+    const sources = await resolveCatalogManifestSourcesForCommit({
+      ...(selector.sourceId ? { sourceIds: [selector.sourceId] } : {}),
+      env: options.env,
+      preparedSource: prepared,
+    });
+    options.signal?.throwIfAborted();
+    if (!sources) return undefined;
+    const matches = sources.filter((source) => source.manifest.entries.some((entry) => entry.name === selector.pluginName));
+    generation = matches[0];
+    // A valid new selection or generation means the prepared review is stale,
+    // even when the old subject is now absent or the selector became ambiguous.
+    if (matches.length !== 1 || !generation
+      || generation.sourceId !== prepared.sourceId
+      || generation.sourceIdentity !== prepared.sourceIdentity
+      || generation.sourceConfigFingerprint !== prepared.sourceConfigFingerprint
+      || generation.logicalIdentity !== prepared.logicalIdentity
+      || generation.manifestDigest !== prepared.manifestDigest
+      || generation.snapshotDigest !== prepared.snapshotDigest) return undefined;
+  }
   const source = { ...generation, rootDir: generation.snapshotPath };
   const entries = resolvePortableCatalogClosureEntries(source, selector.pluginName);
   const plugins = await validateCatalogPluginClosureComplete(
@@ -498,6 +522,7 @@ export async function materializePortableSkillsFromCatalog(
           env: options.env,
           outputRoot,
           signal: options.signal,
+          scriptTimeoutMs: options.scriptTimeoutMs,
           inputMode: 'bundle',
           includeComponentGaps: options.includeComponentGaps, localCommandRecords: options.localCommandRecords,
           catalogReadScope: options.catalogReadScope,
@@ -606,6 +631,7 @@ export async function materializePortableSkills(
           cwd: options.cwd,
           env,
           signal: options.signal,
+          scriptTimeoutMs: options.scriptTimeoutMs,
           inputMode: 'bundle',
           includeComponentGaps: options.includeComponentGaps,
           catalogReadScope: options.catalogReadScope,

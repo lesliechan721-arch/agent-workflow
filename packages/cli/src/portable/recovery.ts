@@ -47,6 +47,9 @@ export interface PortableRecoveryOptions {
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   catalogOperationContext?: CatalogOperationContext;
+  catalogContextMode?: 'pinned' | 'current';
+  dryRun?: boolean;
+  scriptTimeoutMs?: number;
   cleanup?: PortableCleanupOptions;
 }
 export interface PortableTarget {
@@ -328,7 +331,8 @@ async function collectPreparation(rawOptions: PortableRecoveryOptions, allowMate
         let publication = generations?.get(generation);
         if (!publication) {
           publication = materializePortableSkillsToDirectory({ ...options, platform: agent, cwd: layout.cwd,
-            out: generation, allowEmpty: true, allowUnmet: true, preparedResults, localCommandRecords }, catalogReadScope).then(() => {});
+            out: generation, allowEmpty: true, allowUnmet: true, preparedResults, localCommandRecords,
+            catalogContextMode: options.catalogContextMode, dryRun: options.dryRun }, catalogReadScope).then(() => {});
           generations?.set(generation, publication);
         }
         await publication;

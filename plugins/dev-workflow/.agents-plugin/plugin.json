@@ -41,6 +41,13 @@
       "Skills"
     ]
   },
+  "i18n": {
+    "defaultLocale": "zh-CN",
+    "locales": [
+      "zh-CN",
+      "en"
+    ]
+  },
   "scripts": {
     "tests": {
       "node": [
@@ -539,7 +546,8 @@
         "aw.artifact-fragments.v1",
         "aw.plugin-build-config.v1",
         "aw.skill-static-assembly.v1",
-        "aw.plugin-agent-guide.v1"
+        "aw.plugin-agent-guide.v1",
+        "aw.plugin-i18n.v1"
       ]
     }
   },

@@ -17,7 +17,7 @@ metadata:
 
 先从用户路径、当前仓库与已有回执确认目标（Catalog Workspace、Plugin 源、Skill 源或运行包）、允许修改范围与只读/执行限制：
 
-- **权威源回写**：所有修改必须落在权威源码或共享提供方（如 `plugins/<name>/.agents-plugin/plugin.json`、源 Skill、共享脚本或 renderer）；生成快照、staged bundle 与物化 `final` 均由 AW CLI 维护，严禁手工编辑生成物，普通修改不隐式初始化新 Workspace。
+- **权威源回写**：所有修改必须落在权威源码或共享提供方（如 `plugins/<name>/.agents-plugin/plugin.json`、`.agents-plugin/i18n/<locale>.json`、源 Skill、共享脚本或 renderer）；生成快照、staged bundle 与物化 `final` 均由 AW CLI 维护，严禁手工编辑生成物，普通修改不隐式初始化新 Workspace。
 - **能力分工边界**：
   - 编写、重构或只读评审 Skill 结构、方法与 Eval 用例/Oracle 质量 → 采用 `agent-skill`；
   - 编写、重构或评价 Agent-facing 正文（`AGENTS.md`、Prompt、角色与参考文档） → 采用 `agent-content`；

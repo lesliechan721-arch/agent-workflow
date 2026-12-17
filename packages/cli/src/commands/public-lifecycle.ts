@@ -1,10 +1,13 @@
+import { getCommandPackageId, getManagedCommandInvocationSelectors } from '@lesliechan721/aw-plugin-core/manifest';
+
+import { operationPlanNativeToolChanges, type OperationAction } from './operation-plan.js';
 import { listCommandPluginPackages } from '../lifecycle/command-plugins.js';
 import type { Scope } from '../types.js';
 import type { CommandExecutionContextInput } from './runtime.js';
 import { reportCliPhase, withCliPhase, type CommandReporter } from '../output/model.js';
 import type { PublicResultCommandId } from '../output/public-command-ids.js';
 import { createCommandExecutionContext } from './runtime.js';
-import { commandResult, type CommandResult } from '../output/public-result.js';
+import { commandResult, type CommandResult, type PublicCommandProducerResult } from '../output/public-result.js';
 import { buildConfirmationRetryAction } from '../output/confirmation-retry.js';
 import { createLifecycleData, emptyLifecycleChanges, type LifecycleData, publicDiagnostic, receiptResult, mergeProducerResults, projectLifecycleNode } from './public-lifecycle-result.js';
 import { projectRootTarget } from '../lifecycle/status-evaluator.js';
@@ -40,7 +43,7 @@ export interface PublicLifecycleOptions {
   scope?: string; context?: string; target?: string[]; targets?: string[];
   only?: string; yes?: boolean; force?: boolean; keepDependencies?: boolean; deleteConfig?: boolean;
   refresh?: boolean; rebuild?: boolean; all?: boolean; scriptTimeout?: number | string; scriptTimeoutMs?: number;
-  explicitJson?: boolean;
+  explicitJson?: boolean; dryRun?: boolean;
 }
 
 export function lifecycleArgumentError(command: PublicResultCommandId, code: string, message: string, field?: string): CommandResult<LifecycleData> {
@@ -113,10 +116,51 @@ async function withPreparedSources<T>(options: RecoveryOptions, plugins: string[
   return visit(0, catalog, []);
 }
 
+type PlannedPackage = Omit<PublicCommandProducerResult, 'state'> & { state: 'planned' };
+type LifecycleResponse = Omit<Partial<LifecycleData>, 'commandResults'> & {
+  dryRun?: true;
+  commandResults?: PublicCommandProducerResult[] | PlannedPackage[];
+};
+
+// Execution fills commandResults only after publication. Project the frozen actions
+// instead, once per shared package, without exposing package records or paths.
+function previewPackages(plans: readonly (RecoveryPlan | RetirePlan)[]) {
+  const actions: OperationAction[] = plans.flatMap(plan => 'command' in plan ? [
+    ...plan.standaloneCommands?.entries.map(entry => entry.action) ?? [],
+    ...plan.genericCommandPublications ?? [], ...plan.portableCommandWithdrawals ?? [],
+    ...(plan.joint?.children ?? [plan]).flatMap(child => child.nativeGroups.flatMap(group => group.preview.operationPlan?.actions ?? [])),
+  ] : [...plan.operationPlan?.actions ?? [], ...(plan.commandWithdrawal ? [plan.commandWithdrawal] : [])]);
+  const packages = new Map<string, PlannedPackage>();
+  for (const action of actions) {
+    if (action.kind === 'syncManagedCommandPackage') {
+      const { producer, record, pluginId: selector } = action;
+      const packageId = getCommandPackageId(producer);
+      const subcommands = record.routes.subcommands.map(({ name }) => name);
+      const hasFallback = Boolean(record.routes.fallback);
+      packages.set(packageId, { producer, packageId, selector, subcommands, hasFallback,
+        invocationSelectors: getManagedCommandInvocationSelectors(selector, record.runtimeConfigScope === 'platform', record.runtimeConfigPlatforms),
+        action: action.keepRevision ? 'unchanged' : action.expectedPackage ? 'updated' : 'created',
+        availability: subcommands.length || hasFallback ? 'ready' : 'empty', state: 'planned', blockerCodes: [] });
+    } else if (action.kind === 'removeManagedCommandPackage') {
+      const { producer, packageId, selector } = action;
+      packages.set(packageId, { producer, packageId, selector, subcommands: [], hasFallback: false,
+        action: 'removed', availability: 'removed', state: 'planned', blockerCodes: [] });
+    } else if (action.kind === 'retainManagedCommandPackage' && !packages.has(action.packageId)) {
+      const { producer, packageId, selector, subcommands, hasFallback, invocationSelectors, availability } = action;
+      packages.set(packageId, { producer, packageId, selector, subcommands, hasFallback, invocationSelectors, availability,
+        action: 'unchanged', state: 'planned', blockerCodes: action.errors.map(error => error.code) });
+    }
+  }
+  const nativeToolChanges = operationPlanNativeToolChanges({ actions,
+    nativeToolChanges: plans.flatMap(plan => plan.receipt.nativeToolChanges ?? []) });
+  return { commandResults: [...packages.values()], nativeToolChanges };
+}
+
 export async function runPublicLifecycle(command: 'install' | 'remove' | 'sync', plugins: string[], options: PublicLifecycleOptions,
-  input: CommandExecutionContextInput = {}): Promise<CommandResult<Partial<LifecycleData>>> {
+  input: CommandExecutionContextInput = {}): Promise<CommandResult<LifecycleResponse>> {
   const id = `plugin.${command}` as const;
   const invalid = (message: string, field?: string) => lifecycleArgumentError(id, 'invalidOptionValue', message, field);
+  if (options.dryRun && options.yes) return invalid('--dry-run cannot be combined with --yes.');
   if (options.scope !== undefined && !['user', 'project'].includes(options.scope)) return invalid('Invalid scope. Expected user or project.', 'scope');
   if (options.context !== undefined && !['user', 'project'].includes(options.context)) return invalid('Invalid context. Expected user or project.', 'context');
   if (command !== 'sync' && !options.scope) return lifecycleArgumentError(id, 'missingRequiredOption', 'Specify --scope user or --scope project.', 'scope');
@@ -139,7 +183,10 @@ export async function runPublicLifecycle(command: 'install' | 'remove' | 'sync',
   try { if (options.scriptTimeoutMs !== undefined || options.scriptTimeout !== undefined) timeout = parseScriptTimeoutMs(options.scriptTimeoutMs ?? options.scriptTimeout); }
   catch { return invalid('Script timeout must be between 1000 and 1800000 milliseconds.', 'scriptTimeout'); }
   const context = createCommandExecutionContext({ ...input, env: options.env ?? input.env, interactive: false });
-  const env = context.env;
+  const env = options.dryRun ? { ...context.env } : context.env;
+  const earlyBlocked = (code: string) => commandResult<LifecycleResponse>(id,
+    options.dryRun ? { schemaVersion: 3, dryRun: true, changes: emptyLifecycleChanges(), confirmation: null } : {},
+    { status: 'blocked', diagnostics: [publicDiagnostic(code)] });
   if (options.scope === 'project') {
     try {
       const catalog = await new CatalogPreparationReadScope({ env }).resolve({});
@@ -152,15 +199,23 @@ export async function runPublicLifecycle(command: 'install' | 'remove' | 'sync',
           async (candidate) => selectsCatalogPluginKind(candidate, plugins, 'command'));
       }
       if (commandPlugin) {
-        return commandResult(id, {}, { status: 'blocked', diagnostics: [publicDiagnostic('commandPluginUserScopeOnly')] });
+        return earlyBlocked('commandPluginUserScopeOnly');
       }
     } catch { /* Report concrete source and workspace failures through normal preparation. */ }
   }
   let work: Awaited<ReturnType<typeof resolveWorkContext>>;
   try { work = await resolveWorkContext({ cwd: options.cwd, scope: options.scope as Scope | undefined, context: options.context as Scope | undefined }); }
-  catch (error) { return commandResult<LifecycleData>(id, {}, { status: 'blocked', diagnostics: [publicDiagnostic(codeOf(error))] }); }
+  catch (error) { return earlyBlocked(codeOf(error)); }
   const execute = (token?: AwHomeMutationToken) =>
     executePublicLifecycle(command, plugins, options, context, { work, selected, timeout, token });
+  if (options.dryRun) {
+    try {
+      const packages: ReturnType<typeof previewPackages> = { commandResults: [], nativeToolChanges: [] };
+      const result = await executePublicLifecycle(command, plugins, options, { ...context, env }, { work, selected, timeout, packages });
+      if (result.status === 'failed') return result;
+      return { ...result, data: { ...result.data, ...packages, dryRun: true, changes: emptyLifecycleChanges() } };
+    } catch (error) { return earlyBlocked(codeOf(error)); }
+  }
   // Source activation and its successor plan share one lease. Explicit
   // confirmation also lets the CLI prepare and execute under that lease.
   if (options.yes !== true && command !== 'install' && !options.refresh) return execute();
@@ -184,7 +239,7 @@ export async function runPublicLifecycle(command: 'install' | 'remove' | 'sync',
 async function executePublicLifecycle(
   command: 'install' | 'remove' | 'sync', plugins: string[], options: PublicLifecycleOptions,
   context: ReturnType<typeof createCommandExecutionContext>,
-  prepared: { work: Awaited<ReturnType<typeof resolveWorkContext>>; selected?: string[]; timeout?: number; token?: AwHomeMutationToken },
+  prepared: { work: Awaited<ReturnType<typeof resolveWorkContext>>; selected?: string[]; timeout?: number; token?: AwHomeMutationToken; packages?: ReturnType<typeof previewPackages> },
 ): Promise<CommandResult<LifecycleData>> {
   const id = `plugin.${command}` as const;
   const { work, selected, timeout, token } = prepared;
@@ -194,7 +249,7 @@ async function executePublicLifecycle(
   const onContention = (status: 'start' | 'done' | 'fail') => reportCliPhase(context.reporter, 'wait-lock', status);
   const location = { cwd: work.projectRoot ?? options.cwd, scope: scope ?? work.context, env, signal: context.signal, onContention, token };
   const preferences = await observePreferences(location);
-  if (!options.only && preferences.state !== 'valid' && preferences.state !== 'absent') return commandResult<LifecycleData>(id, {}, { status: 'blocked', diagnostics: [publicDiagnostic('deploymentPreferencesInvalid')] });
+  if (!options.only && preferences.state !== 'valid' && preferences.state !== 'absent' && !options.dryRun) return commandResult<LifecycleData>(id, {}, { status: 'blocked', diagnostics: [publicDiagnostic('deploymentPreferencesInvalid')] });
   const targets = options.only === 'requirements' ? [] : options.only === 'outputs' ? selected ?? [] : (preferences.state === 'valid' ? preferences.value.targets.filter((target) => !selected || selected.includes(target)) : []);
   const observation = await observeIntent(location);
   const data = createLifecycleData({ plugins: [...plugins], scope: scope ?? null, context: work.context, targets,
@@ -211,6 +266,7 @@ async function executePublicLifecycle(
   const confirm = (plan: LifecycleConfirmation = {}): boolean => {
     const review = deriveConfirmation({ kind: 'lifecycle', ...plan, provided: options.yes });
     data.confirmation = review;
+    if (prepared.packages && plan.plans) Object.assign(prepared.packages, previewPackages(plan.plans));
     return !review.required || review.provided;
   };
   const addConfirmationRetry = (result: CommandResult<LifecycleData>, canRetry: boolean, previews: readonly RecoveryReceipt[]): void => {
@@ -263,7 +319,7 @@ async function executePublicLifecycle(
       })).catch(() => undefined);
     } catch { /* progress observers cannot fail the command */ }
   };
-  const runtime: RebuildCommandRuntime & { reporter: CommandReporter } = { ...context, directCli: true, invocationCwd: options.cwd,
+  const runtime: RebuildCommandRuntime & { reporter: CommandReporter } = { ...context, scriptTimeoutMs: timeout, directCli: true, invocationCwd: options.cwd,
     awHomeMutationToken: token, prepareLockedExecution: token !== undefined && options.yes === true && command !== 'remove' && !options.only,
     onInstallTargetState: (identity, state) => {
       if (!identity.pluginId) return;
@@ -300,15 +356,29 @@ async function executePublicLifecycle(
   };
   const preparePlan = (...args: Parameters<typeof prepareRecovery>) => withCliPhase(context.reporter, 'prepare-recovery',
     () => prepareRecovery(...args), { failed: (plan) => plan.blockExecution === true });
-  const recovery: RecoveryOptions = { ...location, scope, context: work.context, signal: context.signal, cliVersion: options.cliVersion, targets: selected ? targets : undefined, yes: options.yes, force: options.force, keepDependencies: options.keepDependencies, scriptTimeoutMs: timeout, interactive: false };
+  const recovery: RecoveryOptions = { ...location, scope, context: work.context, signal: context.signal, cliVersion: options.cliVersion, targets: selected ? targets : undefined, yes: options.yes, force: options.force, keepDependencies: options.keepDependencies, scriptTimeoutMs: timeout, interactive: false, ...(options.dryRun ? { dryRun: true } : {}) };
   try {
     if (command === 'remove' && options.only === 'requirements') {
       if (plugins.some((plugin) => !parsePluginId(plugin).sourceId)) return lifecycleArgumentError(id, 'invalidArguments', 'Requirements-only removal requires source-qualified plugin IDs.');
       confirm();
+      if (options.dryRun) return observation.state === 'valid' || observation.state === 'absent'
+        ? commandResult(id, data) : blocked('pluginIntentStateInvalid');
       return receiptResult(id, data, await intentRemove({ ...location, selectors: plugins }));
     }
     if (options.only !== 'outputs' && options.only !== 'requirements' && preferences.state !== 'valid' && preferences.state !== 'absent') return blocked('deploymentPreferencesInvalid');
+    const previewResult = (result: CommandResult<LifecycleData>, invalid: boolean): CommandResult<LifecycleData> => {
+      // A prepared receipt has not executed its pending targets. Only actual blockers prevent a preview.
+      result.status = invalid || result.diagnostics.some(entry => entry.severity === 'error') ? 'blocked' : 'success';
+      return result;
+    };
     const applyPlan = async (plan: RecoveryPlan, sourceActivation?: SourceActivationNode): Promise<CommandResult<LifecycleData>> => {
+      if (options.dryRun) {
+        try {
+          confirm({ plans: [plan], sourceActivation });
+          return previewResult(receiptResult(id, data, plan.receipt), plan.blockExecution);
+        }
+        finally { await plan.context.dispose(); }
+      }
       if (!confirm({ plans: [plan], sourceActivation })) {
         const result = confirmationRequired(plan.receipt,
           !plan.blockExecution && !plan.receipt.targetResults.some(({ blockers }) => blockers.length));
@@ -373,14 +443,13 @@ async function executePublicLifecycle(
         result.nextActions = [...new Map([...previousActions, ...result.nextActions].map((entry) => [JSON.stringify(entry), entry])).values()];
       };
       try {
-        plans.push(
-          await preparePlan('uninstall', commandIds, { ...recovery, targets, commandOutputsOnly: true }, runtime),
-          await preparePlan('cleanup', hostIds, { ...recovery, targets }, runtime),
-        );
+        plans.push(await preparePlan('uninstall', commandIds, { ...recovery, targets, commandOutputsOnly: true }, runtime));
+        plans.push(await preparePlan('cleanup', hostIds, { ...recovery, targets }, runtime));
         const invalidPlan = plans.find((plan) => plan.blockExecution || plan.receipt.targetResults.some((target) => target.blockers.length > 0));
         const authorized = confirm({ plans });
-        if (invalidPlan || !authorized) {
+        if (options.dryRun || invalidPlan || !authorized) {
           for (const plan of plans) appendOutputsReceipt(plan.receipt);
+          if (options.dryRun) return previewResult(result, Boolean(invalidPlan));
           result.status = 'blocked';
           if (!invalidPlan) addConfirmationRetry(result, true, plans.map(({ receipt }) => receipt));
           return result;
@@ -462,14 +531,15 @@ async function executePublicLifecycle(
       try {
         if (active.length) plans.push(await preparePlan('uninstall', active, { ...recovery, retiringCatalogRoots: retired },
           { ...runtime, catalogReadScope, prepareLockedExecution: singleActiveRemove }));
-        for (const selector of retired) plans.push(await withCliPhase(context.reporter, 'prepare-recovery', () => prepareRetire({ ...location, selector, signal: context.signal, cliVersion: options.cliVersion, yes: options.yes, deleteConfig: options.deleteConfig, force: options.force, preservePreferences: true }, runtime,
+        for (const selector of retired) plans.push(await withCliPhase(context.reporter, 'prepare-recovery', () => prepareRetire({ ...location, selector, signal: context.signal, cliVersion: options.cliVersion, yes: options.yes, ...(options.dryRun ? { dryRun: true } : {}), deleteConfig: options.deleteConfig, force: options.force, preservePreferences: true }, runtime,
           { catalogReadScope, catalogOperationContext: catalog }), { failed: (plan) => plan.receipt.blockers.length > 0 }));
         const invalidPlan = plans.find((plan) => 'blockExecution' in plan
           ? plan.blockExecution || plan.receipt.targetResults.some((target) => target.blockers.length > 0)
           : plan.receipt.blockers.length > 0);
         const authorized = confirm({ plans, deleteConfigPluginIds: options.deleteConfig ? exact : undefined });
-        if (invalidPlan || !authorized) {
+        if (options.dryRun || invalidPlan || !authorized) {
           for (const plan of plans) appendReceipt(plan.receipt);
+          if (options.dryRun) return previewResult(result, Boolean(invalidPlan));
           result.status = 'blocked';
           if (!invalidPlan) addConfirmationRetry(result, true, plans.map(({ receipt }) => receipt));
           return result;
@@ -537,7 +607,7 @@ async function executePublicLifecycle(
       let reviewedRoots: ReturnType<typeof deriveJointDemand>['roots'] | undefined;
       const withSourceFailures = async (result: CommandResult<LifecycleData>): Promise<CommandResult<LifecycleData>> => {
         if (!failures.length) return result;
-        const validResults = result.status !== 'blocked' && data.nodeResults.some((target) => !failures.some((failure) => failure.sourceId === parsePluginId(target.pluginId).sourceId)
+        const validResults = !options.dryRun && result.status !== 'blocked' && data.nodeResults.some((target) => !failures.some((failure) => failure.sourceId === parsePluginId(target.pluginId).sourceId)
           && ['applied', 'no-op'].includes(target.execution));
         const roots = reviewedRoots ?? deriveJointDemand(await readJointDemand(recovery)).roots;
         const sourceDiagnostics = failures.map(({ code, sourceId }) => publicDiagnostic({ code, message: 'The Catalog source could not be refreshed.',
@@ -581,10 +651,14 @@ async function executePublicLifecycle(
         confirm();
         return withSourceFailures(commandResult(id, data));
       }
-      if (sourceStageOnly) {
+      if (sourceStageOnly && !options.dryRun) {
         if (!confirm({ sourceActivation })) return withSourceFailures(confirmationRequired(undefined, failures.length === 0));
       } else if (options.only === 'requirements') {
         const proposed = await addRequirements({ ...location, selectors: plugins, installSelectors: true, dryRun: true, catalogOperationContext: catalog, ...candidatePreviewMode, catalogReadScope });
+        if (options.dryRun) {
+          confirm({ sourceActivation });
+          return receiptResult(id, data, await intentReceipt('install', location, { ...proposed, changed: false }));
+        }
         if (proposed.errors.length) return receiptResult(id, data, await intentReceipt('install', location, { ...proposed, changed: false }));
         if (!confirm({ sourceActivation })) return withSourceFailures(confirmationRequired(undefined, failures.length === 0));
       } else {
@@ -593,14 +667,14 @@ async function executePublicLifecycle(
           // then use a new locked preparation after its confirmed activation.
           prepareLockedExecution: runtime.prepareLockedExecution && candidates.length === 0 });
         reviewedRoots = preview.joint?.demand.roots;
-        if (preview.blockExecution) {
-          const result = receiptResult(id, data, preview.receipt);
-          if (isInstallConfigBlocked(preview.receipt)) for (const candidate of candidates) {
+        if (preview.blockExecution || options.dryRun) {
+          const result = options.dryRun ? await applyPlan(preview, sourceActivation) : receiptResult(id, data, preview.receipt);
+          if (preview.blockExecution && isInstallConfigBlocked(preview.receipt)) for (const candidate of candidates) {
             if (candidate.previousActive) continue;
             result.nextActions.unshift({ kind: 'command', argv: ['aw', 'source', 'sync', candidate.sourceId],
               reason: 'Activate the source explicitly before configuring the plugin.', requiresConfirmation: true });
           }
-          await preview.context.dispose();
+          if (!options.dryRun) await preview.context.dispose();
           return withSourceFailures(result);
         }
         if (!confirm({ plans: [preview], sourceActivation })) {

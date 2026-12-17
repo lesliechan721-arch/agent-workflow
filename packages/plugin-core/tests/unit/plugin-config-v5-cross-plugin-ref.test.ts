@@ -509,19 +509,34 @@ describe('Config v5 cross-plugin $ref, summary $ref, and suggestions partial pat
     tempDirs.push(workspaceRoot)
     await initializeCatalogWorkspace({ workspaceRoot })
 
+    const i18n = { defaultLocale: 'zh-CN', locales: ['en'] }
     const providerRoot = path.join(workspaceRoot, 'plugins', 'zeta-provider')
+    const dictionary = '.agents-plugin/i18n/en.json'
+    const suggestions = { title: 'Choose', description: 'Choose a model' }
+    await fs.outputJson(path.join(providerRoot, dictionary), { schemaVersion: 1, config: {
+      definitions: {
+        candidateEntry: { suggestions, variants: {
+          cases: { native: { properties: { model: { title: 'Native model' } } } },
+          otherwise: { properties: { model: { title: 'Other model' } } },
+        } },
+        agentExecutor: { title: 'Executor' },
+        poolScope: { presets: { strict: { title: 'Strict' } } },
+      },
+      summaries: { poolSummary: { missing: 'Missing', separator: ' / ' } },
+    } })
     await fs.outputFile(path.join(providerRoot, 'scripts', 'suggest.mjs'), 'export default {}\n')
     await fs.outputJson(path.join(providerRoot, '.agents-plugin', 'plugin.json'), baseManifest('zeta-provider', {
       scripts: { config: { suggestions: { runner: 'node', path: './scripts/suggest.mjs' } } },
-      config: providerRawConfig(),
+      i18n, config: providerRawConfig(),
     }))
 
     // Consumer sorts alphabetically BEFORE provider ("alpha-consumer" < "zeta-provider")
     const consumerRoot = path.join(workspaceRoot, 'plugins', 'alpha-consumer')
     const rawConsumer = baseManifest('alpha-consumer', {
-      dependencies: ['zeta-provider'],
+      i18n, dependencies: ['zeta-provider'],
       config: {
         schemaVersion: 5,
+        platforms: { codex: { fields: { extra: { type: 'string', title: '平台' } } } },
         fields: {
           pool: {
             type: 'object',
@@ -550,6 +565,11 @@ describe('Config v5 cross-plugin $ref, summary $ref, and suggestions partial pat
       },
     })
     await fs.outputJson(path.join(consumerRoot, '.agents-plugin', 'plugin.json'), rawConsumer)
+    await fs.outputJson(path.join(consumerRoot, dictionary), { schemaVersion: 1, config: {
+      fields: { pool: { properties: { candidates: { items: { suggestions: { title: 'Pick' } } } } } },
+      platforms: { codex: { fields: { extra: { title: 'Platform' } } } },
+      summaries: { poolSummary: { separator: ' + ' } },
+    } })
 
     // Whole workspace read succeeds despite alphabetical consumer < provider
     const workspace = await readCatalogWorkspace(workspaceRoot)
@@ -557,6 +577,21 @@ describe('Config v5 cross-plugin $ref, summary $ref, and suggestions partial pat
 
     // Single-plugin source read & requirements auto-discover sibling provider
     const single = await readPluginManifest(consumerRoot, { mode: 'source' })
+    expect(single.localeBundles?.en?.config).toMatchObject({
+      fields: { pool: { properties: {
+        scope: { presets: { strict: { title: 'Strict' } } },
+        candidates: { items: {
+          suggestions: { title: 'Pick', description: 'Choose a model' },
+          properties: { executor: { title: 'Executor' } },
+          variants: {
+            cases: { native: { properties: { model: { title: 'Native model' } } } },
+            otherwise: { properties: { model: { title: 'Other model' } } },
+          },
+        } },
+      } } },
+      platforms: { codex: { fields: { extra: { title: 'Platform' } } } },
+      summaries: { poolSummary: { missing: 'Missing', separator: ' + ' } },
+    })
     expect(single.manifest.config?.presentation?.summaries?.poolSummary?.kind).toBe('join')
     const req = await resolvePluginRequirements({
       pluginRoot: consumerRoot,
@@ -566,5 +601,17 @@ describe('Config v5 cross-plugin $ref, summary $ref, and suggestions partial pat
     expect(req.derived).toContain('aw.plugin-config-cross-plugin-ref.v1')
     expect(req.derived).toContain('aw.plugin-config-set.v1')
     expect(req.unsupportedByCurrentAw).toEqual([])
+
+    for (const items of [
+      { suggestions: { hint: 'fast' } },
+      { variants: { cases: { native: { title: 'Native' } } } },
+      { variants: { otherwise: { description: 'Other' } } },
+      { variants: { cases: { missingCase: { properties: {} } } } },
+    ]) {
+      await fs.outputJson(path.join(consumerRoot, dictionary), { schemaVersion: 1, config: {
+        fields: { pool: { properties: { candidates: { items } } } },
+      } })
+      await expect(readPluginManifest(consumerRoot)).rejects.toThrow(/i18n.*items/u)
+    }
   })
 })

@@ -39,6 +39,31 @@ aw dev skill create --plugin demo --skill-name review --skill-description "说�
 - **能力与快照绑定**：声明 `agentGuide` 自动派生 `aw.plugin-agent-guide.v1`（旧版 CLI 安装前直接阻断）；修改手册字节会使 Catalog 快照变为 `stale`，重建后即刻生效。
 - **写作分工**：根 `README.md` 面向人读（安装价值、典型用法与用户可见边界）；`agentGuide` 面向 Agent（字段联动、配置陷阱、跨插件拓扑与排错，不重复完整 JSON schema）。
 
+## 插件多语言词典（`i18n`）与用户术语表
+
+`host` 与 `kind: "command"` 插件均可在 Manifest v4 顶层声明可选 `i18n` 字段，为插件元数据与 Config v5 展示文本提供多语言词典（自动派生 `aw.plugin-i18n.v1` 并由 Catalog 构建期上提至 Header 能力集；不翻译 `skills/**/*.md`、`README.md`、`agentGuide` 或模板正文）：
+
+```json
+{
+  "i18n": {
+    "defaultLocale": "zh-CN",
+    "locales": ["zh-CN", "en"]
+  }
+}
+```
+
+- **路径与结构边界**：每个 `locales` 条目为规范 BCP-47 短标签（如 `zh-CN`、`en`），固定映射到 `./.agents-plugin/i18n/<locale>.json`（普通 UTF-8 文件、禁 symlink、单文件 `<= 256 KiB`、`schemaVersion: 1`、拒绝未知字段与空字符串译文）。
+- **只译展示文本、严禁译逻辑字段**：支持 `plugin.{displayName,shortDescription,description}` 与 `config.{groups,fields,summaries,definitions,platforms}`；严禁翻译 `suggestions.hint`、`value`、`id` 或配置键名，且 `aw dev plugin validate` 会拒绝未命中源 manifest 真实路径的孤儿键。
+- **跨插件自包含合并与摘要绑定**：构建期在展开跨插件 `$ref` 时同步合并提供方与消费方译文写入 bundle 的 `./.agents-plugin/i18n/<locale>.json`；仅改译文会改变 `contentDigest`。manifest 的 `default` 值应避免硬编码单语自然语言说明。
+- **消费者双语查询**：可通过 `aw plugin list/show/config schema --locale <tag> --json` 核验逐项回退（`requestedLocale → 主标签 → manifest 原文`）与 `i18n` 解析元数据。
+- **唯一用户术语规范**（撰写插件展示文案与双语译文时统一使用）：
+  - `catalog`/`source` ↔ **插件源** / **Plugin source**（禁用「插件目录」）
+  - 宿主 `marketplace` ↔ **插件市场** / **Marketplace**；本地 `directory` ↔ **文件夹** / **Folder**
+  - 宿主平台（`target`/`platform`）↔ **Agent** / **Agent**；`subagent`/执行器 ↔ **子代理 / 执行器** / **Subagent / Executor**
+  - `project` 范围 ↔ **项目** / **Project**；`user` 范围 ↔ **所有项目** / **All projects**
+  - `generic` 目标 ↔ **通用输出（Skills 与共享命令）** / **Generic output (Skills & shared commands)**
+  - 后果区分词：区分「仅保存 / 保存并生效（已保存，尚未生效）」、「插件源已更新 ≠ 已安装插件已升级」、「仅从当前项目移除 / 清理已交付输出」与「已生效 / 部分交付 / 受阻 / 失败 / 未确认」；用户可见译文中禁止直出 `Config v5`、`common`、`platformOnly`、`subagentCommands`、`scope`、`Active` 等内部源码词。
+
 ## 能力要求（`requires.aw.capabilities`）
 
 `aw dev plugin requirements <plugin-dir> --json` 输出四组集合：`declared`（显式声明）、`derived`（结构自动派生）、`effective`（合并生效集）与 `detected`（静态扫描 Skill shell 代码块与 Hook 命令的提示）。

@@ -5,7 +5,7 @@ export const PROJECTED_COMMAND_IDS = [
   'source.status', 'source.add', 'source.update', 'source.remove', 'source.sync',
   'cache.status', 'cache.prune',
   'target.list', 'target.set', 'target.exclude', 'target.include',
-  'plugin.config.schema', 'plugin.config.get', 'plugin.config.set',
+  'plugin.config.schema', 'plugin.config.get', 'plugin.config.set', 'plugin.config.patch',
   'plugin.config.unset', 'plugin.config.reset', 'plugin.config.apply',
   'command.list', 'command.show',
   'command.package.sync', 'command.package.remove',
@@ -28,7 +28,7 @@ export const DIRECT_RESULT_COMMAND_IDS = [
 ] as const;
 
 export const PUBLIC_RESULT_COMMAND_IDS = [...PROJECTED_COMMAND_IDS, ...DIRECT_RESULT_COMMAND_IDS] as const;
-export const NON_RESULT_BYPASS_COMMAND_IDS = ['command.run'] as const;
+export const NON_RESULT_BYPASS_COMMAND_IDS = ['command.run', 'ui'] as const;
 
 export type ProjectedCommandId = (typeof PROJECTED_COMMAND_IDS)[number];
 export type PublicResultCommandId = (typeof PUBLIC_RESULT_COMMAND_IDS)[number];

@@ -4,9 +4,17 @@
 
 ## 1. 入口、请求与确认
 
-日常管理按对象分组：`plugin`、`source`、`target`、`cache`、`command`、`self`。作者操作统一在 `dev plugin/catalog/skill/source/review/eval` 下。裸 `aw` 无论是否处于交互终端均输出命令帮助并退出 0；`aw --json` 输出 Schema v2 JSON 帮助载荷并退出 0；`--help` 与 `--version` 优先返回明确请求的结果。
+日常管理按对象分组：`plugin`、`source`、`target`、`cache`、`command`、`self` 与本地控制台入口 `ui`。作者操作统一在 `dev plugin/catalog/skill/source/review/eval` 下。裸 `aw` 无论是否处于交互终端均输出命令帮助并退出 0；`aw --json` 输出 Schema v2 JSON 帮助载荷并退出 0；`--help` 与 `--version` 优先返回明确请求的结果。
 
-普通 CLI 不选择、输入、询问密码或弹出确认。参数不完整时返回错误；stdin 仅用于显式 `--value-stdin` 或子程序透传。敏感配置只通过 `--value-stdin` 输入，读取 UTF-8 到 EOF，不 trim。原始配置、路径和插件内容不翻译。
+`aw ui [--port <1024..65535>] [--cwd <dir>] [--no-open]` 启动仅监听 `127.0.0.1` 的本机 Web 控制台（与 `command run` 同属非单次 `CommandResult v2` 透传/长会话入口）。在交互式 TTY 且非 CI 环境下自动通过按 OS 无 shell 启动器打开系统浏览器（打开成功时不回显临时 token，失败时自动降级打印带 `#token=` 的本机访问地址）；`--no-open` 直接打印带 `#token=` 的临时地址供无头或 SSH 场景手动打开。非 TTY 或 CI 环境下未传 `--no-open` 返回退出码 `3`；传入 `--json`、非法 `--port` 或无效 `--cwd` 返回退出码 `2`；端口被占用返回退出码 `1`。控制台安全边界、会话凭据与 3 步优雅停服见[本地 Web 控制台架构](../maintainers/architecture/web-ui.md)。
+
+普通 CLI 不选择、输入、询问密码或弹出确认。参数不完整时返回错误；stdin 仅用于显式 `--value-stdin` 或子程序透传。敏感配置只通过 `--value-stdin` 输入（单键 `config set` 读取 UTF-8 到 EOF 不 trim；批量 `config patch` 读取 UTF-8 JSON 补丁对象）。原始配置、路径和插件内容不翻译。
+
+**只读预检（`--dry-run`，能力 `aw.cli-dry-run.v1`）**：`plugin install`、`plugin remove`、`plugin sync` 与 `source add`、`source update`、`source remove`、`source sync` 支持 `--dry-run`（与 `--yes` 互斥，同时传入返回退出码 `2`；支持透传 `--script-timeout`）。`--dry-run` 零持久业务写入、零 `AW_HOME` 写锁获取、零 Active 来源激活（允许在 `$AW_HOME/tmp` 准备临时候选并在结束前清理），返回 `dryRun: true`、全为 `none` 的 `changes`、完整 `confirmation` 与规划后的 `nodeResults`/`commandResults`/`nativeToolChanges`（或来源 `impact`）。预检可继续时退出 `0`，存在阻断条件时返回 `status: "blocked"`（退出码 `3`）。
+
+**原子批量配置改写（`aw plugin config patch <plugin> --value-stdin`，能力 `aw.plugin-config-patch.v1`）**：从 stdin 读取单个 UTF-8 JSON 对象 `{ set?: Record<string, unknown>, unset?: string[] }`（至少含 1 个键，`set` 与 `unset` 键集合严格互斥，拒绝未知顶层键返回退出码 `2`），可选 `--platform <target>`、`--context user|project`、`--apply`、`--yes`、`--script-timeout <ms>`、`--json`。在单次 `AW_HOME` 写锁内原子提交全部键变更并执行至多一次 `--apply`；`sensitive: true` 字段可经该 stdin 补丁写入且永不回显至日志或诊断。若 `--apply` 触发待确认影响且未传 `--yes`，在保存前返回 `blocked`（退出码 `3`），重试命令保留 `--value-stdin` 并提示重新通过 stdin 提供输入。
+
+**配置展示元数据投影与多语言查询（`--locale <tag>`）**：`aw plugin config schema <plugin> --json` 公开投影当前 profile 的 `presentation`（`groups`、构建期已展开的 `summaries` 与 `fieldViews`）。`plugin list`、`plugin show <plugin>` 与 `plugin config schema <plugin>` 支持可选 `--locale <tag>`（合法 BCP-47 短标签，非法返回退出码 `2`）：省略时保持默认行为；传入时从已校验本地 Active 插件 bundle 的 `./.agents-plugin/i18n/<locale>.json` 按 `requestedLocale → 语言主标签 → manifest 原文` 逐项回退投影展示文本并附 `i18n: { requestedLocale, resolvedLocale, defaultLocale, fallbackUsed }`；词典缺失或损坏时 fail-open 回退原文并发出非阻塞 `pluginLocaleUnavailable` 警告。
 
 `plugin install/remove` 要求非空插件列表及 `--scope user|project`。没有 `--all` 或 `--offline`。`--context` 控制读取 User 或 User/当前 Project 联合需求，不能将 `--scope project` 与 `--context user` 组合。`--target` 只过滤本次执行，不修改本机偏好。未指定 context 时保留项目发现规则，结果报告实际 coverage。
 
@@ -151,8 +159,8 @@ macOS 和 Linux 上，默认处理 `SIGINT` 或 `SIGTERM` 时，CLI 先清理当
 | --- | --- |
 | plugin install/remove/sync | 请求根、需求提交事实、实际变化、执行节点及根状态、未完成目标与 coverage |
 | plugin status | 需求、目标策略、inventory、额外残留、coverage、两套互斥计数及满足情况 |
-| plugin list/show | 来源限定身份、可用版本、插件公开元数据；requested 模式明确只列直接需求 |
-| plugin config | 读取层、字段定义、有效值来源、脱敏后的值状态；写入结果与输出 apply 结果分开 |
+| plugin list/show | 来源限定身份、可用版本、插件公开元数据（传 `--locale` 时附 `i18n` 解析元数据）；requested 模式明确只列直接需求 |
+| plugin config | 读取层、字段定义与 `presentation`（`groups`/`summaries`/`fieldViews`，传 `--locale` 时附 `i18n` 元数据）、有效值来源、脱敏后的值状态；写入结果（`set`/`patch`/`unset`/`reset`）与输出 apply 结果分开 |
 | source/cache | 配置与 Active 的区别、版本/健康/影响、检查是否完整、逐项保留/删除结果；缓存大小未知不写成 0 |
 | dev | source/final/profile 身份、验证结果、必要产物与 source-binding 路径；`dev eval materialize` 返回 `EvalMaterializeDataV1`（见 [Eval 物化合同](review-and-eval.md#5-aw-eval-物化合同aw-dev-eval-materialize)）；发布计划和发布事实分开 |
 | command 管理 | 命令与 package 身份、可用性、实际变化、诊断；不把 run 子程序输出包入 data |
@@ -166,11 +174,11 @@ aw plugin config suggestions official/agent-subagent defaultPool.candidates --pl
 
 字段路径按点分段，支持两层固定对象数组，数组路径可省略数字索引。直接查询对象数组（如 `defaultPool.candidates`）时，为新元素提供组合建议。指定行号（如 `defaultPool.candidates.0`）可使用已有行的依赖；指定该行的属性（如 `defaultPool.candidates.0.model`）返回单值候选。省略任一数组索引时，建议只使用 `--dep` 提供的依赖值。`--platform` 缺省为 common，`--context` 默认为 user。`--dep key=value` 可重复，按第一个等号分割并按声明类型解析。路径定位到已有配置对象时，未覆盖的依赖取该对象中的有效值。`--timeout-ms` 接受由 `0` 到 `9` 组成的十进制整数，取值范围为 1000 至 30000 毫秒。结果的 `data` 含 `kind`、`pluginId`、`fieldPath`、`profile`、`provider`、`providerPluginId`、`status` 与 `items`。直接查询固定对象或对象数组项返回复合候选，查询标量属性返回单值候选。当前配置层仍声明复合建议、但选中变体分支没有可编辑目标时（如 common 层查询原生模型组合），直接返回 `not-applicable`，不启动脚本；若整项建议声明已从该配置层移除，则按无动态建议的路径处理。`ok`、`not-applicable` 和 `no-probe` 退出 0，后两种带警告；`unavailable` 退出 1。无效参数或字段路径退出 2。
 
-`set`、`suggestions` 及显式选择平台的 `apply` 使用插件支持、本机已启用且未被该插件排除的目标。不可配置平台返回 `configPlatformNotEnabled`，缺少公共字段时写入或请求公共建议返回 `configCommonLayerUnavailable`，均为 `blocked`、退出 3。可用 `get`、`schema` 查看历史层，用 `unset` 清除指定旧键，或用 `reset --platform <target>` 清除停用平台保存的整层值。重新启用目标会重新检查保留的配置。安装或同步全部候选目标因缺少或无效配置受阻且没有业务变更时退出 3；有完成部分或业务变更（例如 `sync --refresh` 已启用新的 Active）时退出 4。
+`set`、`patch`、`suggestions` 及显式选择平台的 `apply` 使用插件支持、本机已启用且未被该插件排除的目标。不可配置平台返回 `configPlatformNotEnabled`，缺少公共字段时写入或请求公共建议返回 `configCommonLayerUnavailable`，均为 `blocked`、退出 3。可用 `get`、`schema` 查看历史层，用 `unset` 清除指定旧键，或用 `reset --platform <target>` 清除停用平台保存的整层值。重新启用目标会重新检查保留的配置。安装或同步全部候选目标因缺少或无效配置受阻且没有业务变更时退出 3；有完成部分或业务变更（例如 `sync --refresh` 已启用新的 Active）时退出 4。
 
 `plugin.status` 的物理事实位于 `inventory[].targetResults[].own.deployments[]`，依赖的同类证据位于绑定条目的 `assessment.deployments[]`。生命周期的 `nodeResults` 保留实际执行及各部署回执，`postAssessment` 表达写后状态。产品面的登记、启用、加载、归属和组件是独立证据。部署的 `platformObservation` 以 `bindingId`、`products` 和 `after` 保存宿主观察，其中 `after` 保留专有字段，例如 Codex 的独立 `scopeActivation` 和 Grok 的 `grokScopeAuthorization`。各路由字段的含义见[平台状态证据](../maintainers/architecture/config-and-status.md#22-平台产品面与组件事实)。
 
-七个原生目标的 User 和 Project 安装会交付当前入口可保真表达的组件，并报告其余能力缺口。`generic` 只交付作者提供的通用 Skill 和资源。适用组件全部交付后，仅有能力提示的目标仍正常完成。所有请求项都因能力缺口跳过时，目标仍可为 `summary: "ready"`，并在对齐状态中标记 `capabilityOnlyEmpty`。需求仍保留，安装或同步可以返回 `success`、退出码 0。真实依赖缺失、无效声明、写入失败或冲突继续按实际结果报告。
+七个原生目标的 User 和 Project 安装会交付当前入口可保真表达的组件，并报告其余能力缺口。`generic` 在宿主组件维度交付作者提供的通用 Skill 和资源，并在插件有效 `command.platforms` 含 `generic`（`aw.managed-commands-generic.v1`）时绑定本机共享托管命令包（支持 `common` 与 `platform` 级运行配置快照，跳过宿主审批权限投影）。适用组件全部交付后，仅有能力提示的目标仍正常完成。所有请求项都因能力缺口跳过时，目标仍可为 `summary: "ready"`，并在对齐状态中标记 `capabilityOnlyEmpty`。需求仍保留，安装或同步可以返回 `success`、退出码 0。真实依赖缺失、无效声明、写入失败或冲突继续按实际结果报告。
 
 plugin.show 的 components 只报告五类静态声明事实；权限在 invocationPolicy.declarations 计数。dynamicComponents 保留 declared、state（unprepared/not-declared）、configKeys 与 scopes：未准备时 kinds/names/count 为 null；没有动态 renderer 时为 []/[]/0。普通查询不运行脚本，不把 null 当空集合。
 
@@ -205,7 +213,7 @@ plugin.show 的 components 只报告五类静态声明事实；权限在 invocat
 | --- | --- |
 | `plugin status` | `context`、`requirements`（`state/declarations`）、`targetPolicy`（`state/targets/exclusions`）、`selection`（`plugins/targets/targetOrigin`）、`inventory`（各插件的 `pluginId/sourceId/sourceState/blockerCodes/targetResults`）、`extraObserved`、`coverage`、`targetCounts`、`rootCounts`、`allSatisfied`、`inSync` |
 | `plugin install/sync/remove` | `request`（`plugins/scope/context/targets/targetOrigin/mode`）、`requirements`、`confirmation`、`changes`、`nodeResults`、`rootResults`、`remainingTargets`、`coverage`。按适用事实提供 `allSatisfied`、`inSync`、`commandResults` 和 `nativeToolChanges`。 |
-| `plugin config set/unset/reset --apply`、`plugin config apply` | `configWrite`、`confirmation`，以及应用已准备时的 `apply`。刷新结果含 `state`、`nodeResults`、`rootResults`，以及适用的 `reason`、`error`、`errors` 和 `commandResults`。跳过刷新时节点与根数组为空；仅刷新命令包快照时，平台节点为空，命令包结果反映实际刷新。 |
+| `plugin config set/patch/unset/reset --apply`、`plugin config apply` | `configWrite`、`confirmation`，以及应用已准备时的 `apply`。刷新结果含 `state`、`nodeResults`、`rootResults`，以及适用的 `reason`、`error`、`errors` 和 `commandResults`。跳过刷新时节点与根数组为空；仅刷新命令包快照时，平台节点为空，命令包结果反映实际刷新。 |
 
 `changes` 的 `requirements`、`preferences`、`config`、`sources`、`outputs` 分别使用 `none`、`changed` 或 `unknown`。`nodeResults` 含 `providerKey`、`pluginId`、`target`、`scope`、`delivery`、`execution`、`postAssessment`（无证据时为 `null`）、`requiredBy` 和 `blockerCodes`，以及适用的 `relation`、`crossScopeLevel`、`deploymentPlans`、`deploymentReceipts`、`deploymentObservations`、`deploymentExclusions`、`componentGaps`。`execution` 可为 `not-run`、`no-op`、`applied`、`partial` 或 `failed`。安装和同步回执的 `rootResults[]` 按 `pluginId/requirementScope/target` 定位本次请求的声明根。显式指定 `install --scope` 时，根结果限于该声明范围。跨范围写入仍在 `nodeResults` 和确认项中披露。
 

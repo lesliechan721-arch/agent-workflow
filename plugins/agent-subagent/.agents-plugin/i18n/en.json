@@ -1,0 +1,553 @@
+{
+  "schemaVersion": 1,
+  "plugin": {
+    "displayName": "Agent Subagent",
+    "shortDescription": "General-purpose subagent delegation, on-demand introspection, and unified candidate pool routing",
+    "description": "Coordinates authorized subagent delegation, on-demand introspection for native and external executors, unified candidate pool routing, and cross-Agent scheduling."
+  },
+  "config": {
+    "groups": {
+      "routing-policy": {
+        "title": "Routing policy & pools"
+      },
+      "executors": {
+        "title": "Executors & model catalog"
+      }
+    },
+    "summaries": {
+      "poolSummary": {
+        "missing": "Not configured",
+        "separator": " · "
+      },
+      "candidateSummary": {
+        "missing": "—",
+        "separator": " / "
+      },
+      "nativeSummary": {
+        "missing": "Agent default",
+        "separator": " · "
+      },
+      "modelProfileSummary": {
+        "missing": "—",
+        "separator": " / "
+      },
+      "modelChannelRuleSummary": {
+        "missing": "—",
+        "separator": " / "
+      },
+      "executorSummary": {
+        "missing": "Not set",
+        "separator": " / "
+      }
+    },
+    "definitions": {
+      "agentExecutor": {
+        "title": "Executor",
+        "description": "Use native or an executor key from External executors; defaults to native when omitted."
+      },
+      "agentModel": {
+        "title": "Model",
+        "description": "Leave empty for dynamic on-demand introspection (or Agent/backend default). On Antigravity, native candidates also accept family wildcards (for example, gemini-4-carbon-*)."
+      },
+      "agentTiers": {
+        "title": "Capability tiers",
+        "description": "Task tiers suited for this model. The default pool matches by tier; role pools may pick across tiers. Leave empty to allow any tier.",
+        "items": {
+          "presets": {
+            "fast": {
+              "title": "fast (lightweight & quick)"
+            },
+            "standard": {
+              "title": "standard (everyday workhorse)"
+            },
+            "strong": {
+              "title": "strong (hard engineering & review)"
+            },
+            "frontier": {
+              "title": "frontier (high-stakes judgment)"
+            }
+          }
+        }
+      },
+      "agentEffort": {
+        "presets": {
+          "minimal": {
+            "title": "minimal"
+          },
+          "low": {
+            "title": "low"
+          },
+          "medium": {
+            "title": "medium"
+          },
+          "high": {
+            "title": "high"
+          },
+          "xhigh": {
+            "title": "xhigh"
+          },
+          "max": {
+            "title": "max"
+          },
+          "ultra": {
+            "title": "ultra"
+          }
+        }
+      },
+      "modelProfileEffort": {
+        "presets": {
+          "minimal": {
+            "title": "minimal"
+          },
+          "low": {
+            "title": "low"
+          },
+          "medium": {
+            "title": "medium"
+          },
+          "high": {
+            "title": "high"
+          },
+          "xhigh": {
+            "title": "xhigh"
+          },
+          "max": {
+            "title": "max"
+          },
+          "ultra": {
+            "title": "ultra"
+          }
+        }
+      },
+      "candidateEntry": {
+        "suggestions": {
+          "title": "Choose a recommended model preset",
+          "description": "Pick a model from the executor catalog to use tier baselines or pin reasoning effort. Leave empty for dynamic introspection."
+        },
+        "properties": {
+          "useWhen": {
+            "title": "Use when",
+            "description": "Only use to distinguish executors, scenarios, or fallback paths. Unmatched entries are skipped. Leave empty for general candidates, and put model strengths in Model profiles."
+          }
+        },
+        "variants": {
+          "cases": {
+            "native": {
+              "properties": {
+                "minEffort": {
+                  "title": "Minimum reasoning effort",
+                  "description": "Leave empty to inherit the lower bound from Model profiles. Set minimum and maximum to the same value to pin effort."
+                },
+                "maxEffort": {
+                  "title": "Maximum reasoning effort",
+                  "description": "Leave empty to inherit the upper bound from Model profiles. Set minimum and maximum to the same value to pin effort."
+                }
+              }
+            }
+          },
+          "otherwise": {
+            "properties": {
+              "minEffort": {
+                "title": "Minimum reasoning effort",
+                "description": "Leave empty to inherit the lower bound from Model profiles. Set minimum and maximum to the same value to pin effort."
+              },
+              "maxEffort": {
+                "title": "Maximum reasoning effort",
+                "description": "Leave empty to inherit the upper bound from Model profiles. Set minimum and maximum to the same value to pin effort."
+              }
+            }
+          }
+        }
+      },
+      "poolScope": {
+        "title": "Pool boundary",
+        "description": "Controls whether models or executors outside this pool may be selected.",
+        "presets": {
+          "prefer": {
+            "title": "Prefer pool (allow fallback)",
+            "description": "Match candidates in this pool first; fall back to lower routing layers and introspection only for unmatched seats, offline candidates, or cross-family diversity gaps."
+          },
+          "strict": {
+            "title": "Pool only (strict)",
+            "description": "Select strictly from this pool with no spillover; report a gap if all candidates are unavailable or excluded (add native explicitly if you want host fallback)."
+          }
+        }
+      },
+      "poolScopeStrict": {
+        "title": "Pool boundary",
+        "description": "Controls whether models or executors outside this pool may be selected.",
+        "presets": {
+          "strict": {
+            "title": "Pool only (strict)",
+            "description": "Select strictly from this pool with no spillover; report a gap if all candidates are unavailable or excluded (add native explicitly if you want host fallback)."
+          },
+          "prefer": {
+            "title": "Prefer pool (allow fallback)",
+            "description": "Match candidates in this pool first; fall back to lower routing layers and introspection only for unmatched seats, offline candidates, or family-diversity gaps."
+          }
+        }
+      },
+      "modelsPolicy": {
+        "title": "Model catalog policy",
+        "description": "Defaults to merge (combine dynamic introspection with static rules). Set to override to skip live probing and allow only exact static entries (wildcard disabled rules still apply at runtime).",
+        "presets": {
+          "merge": {
+            "title": "Merge & supplement (default)"
+          },
+          "override": {
+            "title": "Static allowlist override"
+          }
+        }
+      },
+      "permissionMode": {
+        "title": "Permission mode",
+        "description": "Defaults to preserving All projects and Project permissions. Auto uses backend auto-approval; Full access uses official bypass (Codex also disables its own sandbox). Independent of parent-child communication and hook trust.",
+        "presets": {
+          "default": {
+            "title": "Default"
+          },
+          "auto": {
+            "title": "Auto"
+          },
+          "full-access": {
+            "title": "Full access"
+          }
+        }
+      },
+      "modelProfile": {
+        "properties": {
+          "id": {
+            "title": "Model ID or wildcard",
+            "description": "Exact model ID (for example, gpt-6.2-sol) or case-insensitive * wildcard (for example, claude-* or gemini-4-carbon-*)."
+          },
+          "minEffort": {
+            "title": "Minimum reasoning effort",
+            "description": "Leave empty for no lower bound. Set minimum and maximum to the same value to pin effort."
+          },
+          "maxEffort": {
+            "title": "Maximum reasoning effort",
+            "description": "Leave empty for no upper bound. Set minimum and maximum to the same value to pin effort."
+          },
+          "strengths": {
+            "title": "Best-fit tasks or domains"
+          },
+          "avoid": {
+            "title": "Tasks or domains to avoid"
+          }
+        }
+      },
+      "modelChannelRule": {
+        "properties": {
+          "id": {
+            "title": "Model ID or wildcard",
+            "description": "Exact model ID (for example, gpt-6.2-sol) or case-insensitive * wildcard (for example, claude-* or gemini-4-carbon-*)."
+          },
+          "routingScope": {
+            "title": "Model routing mode",
+            "description": "Defaults to automatic selection when no broader block applies; explicit-only allows direct requests or exact pool pins; disabled blocks the model completely.",
+            "presets": {
+              "auto": {
+                "title": "Allow automatic selection (default)"
+              },
+              "explicit-only": {
+                "title": "Explicit only"
+              },
+              "disabled": {
+                "title": "Disabled"
+              }
+            }
+          },
+          "reason": {
+            "title": "Channel rule note"
+          },
+          "efforts": {
+            "title": "Supported reasoning efforts",
+            "description": "Efforts available offline or under static allowlist mode. Merge mode prefers non-empty live probe menus. An explicit empty list [] always indicates no separate effort control.",
+            "items": {
+              "presets": {
+                "minimal": {
+                  "title": "minimal"
+                },
+                "low": {
+                  "title": "low"
+                },
+                "medium": {
+                  "title": "medium"
+                },
+                "high": {
+                  "title": "high"
+                },
+                "xhigh": {
+                  "title": "xhigh"
+                },
+                "max": {
+                  "title": "max"
+                },
+                "ultra": {
+                  "title": "ultra"
+                }
+              }
+            }
+          },
+          "defaultEffort": {
+            "title": "Default reasoning effort",
+            "description": "Optional; must be included in the effective supported efforts."
+          },
+          "default": {
+            "title": "Default model",
+            "description": "Applies only to exact non-wildcard model IDs; setting this on a wildcard pattern is ignored with a warning."
+          }
+        }
+      }
+    },
+    "fields": {
+      "routingMode": {
+        "title": "External executor policy",
+        "description": "Controls whether external executors may be selected automatically when none is named in the turn. Setting Agent native only acts as a global no-offload guardrail that overrides external entries in all plugin pools.",
+        "presets": {
+          "auto": {
+            "title": "Allow external automatically (default)",
+            "description": "Prefer Agent native for routine single-seat tasks to avoid cold starts; enable allowed external executors for cross-model diversity, domain strengths, or configured external pools."
+          },
+          "native-only": {
+            "title": "Agent native only (global no-offload)",
+            "description": "Block external executors across all plugin pools and use Agent native only; allow an external executor only when offload is permitted and the user explicitly names it."
+          }
+        }
+      },
+      "budgetProfile": {
+        "title": "Cost & reasoning guardrail",
+        "description": "Sets default reasoning effort levels across the four tiers (fast, standard, strong, frontier) to prevent routine tasks from overusing top effort or expensive models.",
+        "presets": {
+          "economy": {
+            "title": "Economy",
+            "description": "fast → low, standard → low, strong → medium, frontier → high (never auto-enables ultra)."
+          },
+          "balanced": {
+            "title": "Balanced (default)",
+            "description": "fast → low, standard → medium, strong → high, frontier → high/top (never auto-enables ultra)."
+          },
+          "quality": {
+            "title": "Quality first",
+            "description": "fast → low (stays snappy), standard → medium/high, strong → high/near-top, frontier → top (allows ultra)."
+          }
+        }
+      },
+      "modelProfiles": {
+        "title": "Model profiles",
+        "description": "Share model capability tiers, effort bounds, and strengths across executors. Supports exact IDs and * wildcards, preferring more specific rules per field. Per-Agent settings replace the shared list."
+      },
+      "defaultPool": {
+        "title": "Default candidate pool",
+        "description": "Leave empty to include native and all external executors set to automatic selection. Once configured, choose a pool boundary (prefer or strict) and add at least one candidate.",
+        "properties": {
+          "candidates": {
+            "title": "Candidates",
+            "description": "Matched by applicability conditions and model profile tiers, breaking ties by array order. Omit the model for dynamic introspection. In All Agents settings, model and effort can only be pinned for external executors."
+          }
+        }
+      },
+      "native": {
+        "title": "Agent native model catalog & rules",
+        "description": "Optional (Agent-specific). Controls automatic, explicit-only, and disabled rules, supported reasoning efforts, and static allowlist policy for this Agent's native models without affecting shared settings.",
+        "properties": {
+          "models": {
+            "title": "Native model channel rules",
+            "description": "Supports exact model IDs or case-insensitive * wildcards (more specific rules win). Control whether each model is available automatically, explicit-only, or disabled."
+          }
+        }
+      },
+      "subagentCommands": {
+        "title": "External executors",
+        "description": "Register built-in or installed plugin executors. Keys are case-sensitive, and native is reserved. Supports shared settings across all Agents with per-Agent overrides.",
+        "items": {
+          "suggestions": {
+            "title": "Choose an installed executor",
+            "description": "Select from installed plugins implementing the Adapter v8 contract to fill plugin, subcommand, key, and description together."
+          },
+          "properties": {
+            "adapter": {
+              "presets": {
+                "codex": {
+                  "title": "codex"
+                },
+                "claude-code": {
+                  "title": "claude-code"
+                },
+                "pi": {
+                  "title": "pi"
+                },
+                "acp": {
+                  "title": "acp"
+                },
+                "plugin": {
+                  "title": "Installed plugin"
+                }
+              }
+            },
+            "routingScope": {
+              "title": "Automatic routing mode",
+              "description": "Defaults to automatic selection (included in auto-discovery and inspect --all). Set to explicit-only to activate only via pool entries or explicit user requests, preventing unintended use of costly or specialized executors.",
+              "presets": {
+                "auto": {
+                  "title": "Allow automatic selection (default)"
+                },
+                "explicit-only": {
+                  "title": "Explicit only"
+                }
+              }
+            },
+            "description": {
+              "title": "Executor description",
+              "description": "Notes on strengths, cost, or fit shown to the main Agent in selection tables and inspect output."
+            },
+            "models": {
+              "title": "Static model channel rules",
+              "description": "Optional. Supports exact model IDs or case-insensitive * wildcards (more specific rules win). In merge mode, rules combine with dynamic introspection and serve as offline fallback; in override mode, only exact entries are allowed (wildcard disabled rules still block at runtime)."
+            },
+            "communication": {
+              "title": "Parent-child communication",
+              "description": "Enabled by default for run and run --resume (disable per run with --no-interactive). Set to false to disable the communication bridge silently for this executor."
+            },
+            "resume": {
+              "title": "Resume execution",
+              "description": "Enabled by default. Allows run --resume on completed, locally stopped tasks to continue the original session and preserve history. Independent of parent-child communication; still requires adapter support."
+            }
+          },
+          "variants": {
+            "cases": {
+              "codex": {
+                "properties": {
+                  "codexProfile": {
+                    "title": "Codex profile",
+                    "description": "Loads the matching .config.toml from the effective CODEX_HOME and passes its settings through; explicit AW model and effort values still take precedence."
+                  },
+                  "codexServiceTier": {
+                    "title": "Codex service tier",
+                    "description": "Uses the Codex configuration when omitted. An explicit value overrides the profile's service_tier and cannot be combined with service_tier in raw args.",
+                    "presets": {
+                      "fast": {
+                        "title": "fast"
+                      },
+                      "ultrafast": {
+                        "title": "ultrafast"
+                      },
+                      "flex": {
+                        "title": "flex"
+                      },
+                      "default": {
+                        "title": "default"
+                      }
+                    }
+                  },
+                  "codexCliSource": {
+                    "title": "Codex CLI source",
+                    "description": "Defaults to auto: checks PATH first, then falls back to the embedded App CLI. Set cli to search PATH only, or app to use the embedded App CLI only.",
+                    "presets": {
+                      "auto": {
+                        "title": "auto"
+                      },
+                      "cli": {
+                        "title": "cli"
+                      },
+                      "app": {
+                        "title": "app"
+                      }
+                    }
+                  },
+                  "codexBypassHookTrust": {
+                    "title": "Bypass Codex hook trust check",
+                    "description": "Disabled by default. When enabled, runs enabled untrusted or modified hooks for this thread; does not grant tool approval or sandbox bypass."
+                  }
+                }
+              },
+              "acp": {
+                "properties": {
+                  "acpPreset": {
+                    "title": "ACP preset",
+                    "presets": {
+                      "agy": {
+                        "title": "agy"
+                      },
+                      "opencode": {
+                        "title": "opencode"
+                      },
+                      "copilot": {
+                        "title": "copilot"
+                      },
+                      "grok": {
+                        "title": "grok"
+                      },
+                      "gemini": {
+                        "title": "gemini"
+                      },
+                      "kimi": {
+                        "title": "kimi"
+                      },
+                      "qwen": {
+                        "title": "qwen"
+                      },
+                      "kiro": {
+                        "title": "kiro"
+                      },
+                      "custom": {
+                        "title": "custom"
+                      }
+                    }
+                  },
+                  "acpCommand": {
+                    "title": "ACP executable command",
+                    "description": "Executable name or absolute path. Required for the custom preset; optional override for built-in presets."
+                  },
+                  "acpInspectMode": {
+                    "title": "ACP model introspection",
+                    "description": "probe uses the ACP capability probe (default). static only checks the executable and relies on configured models.",
+                    "presets": {
+                      "probe": {
+                        "title": "probe"
+                      },
+                      "static": {
+                        "title": "static"
+                      }
+                    }
+                  },
+                  "acpMode": {
+                    "title": "ACP session mode",
+                    "description": "Available only when permission mode is set to Default."
+                  }
+                }
+              },
+              "plugin": {
+                "properties": {
+                  "plugin": {
+                    "title": "Executor plugin"
+                  },
+                  "subcommand": {
+                    "title": "Executor subcommand"
+                  },
+                  "options": {
+                    "title": "Executor options",
+                    "description": "Enter non-sensitive values only. Use environment variable mapping (envFrom) for keys, tokens, and other credentials."
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "subagentRetentionHours": {
+        "title": "Run record retention (hours)",
+        "description": "Measured from run completion; defaults to 72 hours. Set to 0 to keep records indefinitely without expiration scans. Takes effect on the next command after saving and applying."
+      }
+    },
+    "platforms": {
+      "antigravity": {
+        "fields": {
+          "native": {
+            "description": "Optional (Agent-specific). Controls automatic, explicit-only, and disabled rules, supported reasoning efforts, and static allowlist policy for this Agent's native models. On Antigravity, claude-* defaults to explicit-only and gemini-pro-orchestrator* defaults to disabled (saving an empty list keeps it empty)."
+          }
+        }
+      }
+    }
+  }
+}

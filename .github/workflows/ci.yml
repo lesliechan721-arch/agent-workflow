@@ -42,6 +42,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Verify built web-ui assets in CLI dist
+        if: matrix.suite == 'unit'
+        run: node -e "import('node:fs').then(({ statSync }) => { for (const p of ['packages/web-ui/dist/index.html', 'packages/cli/dist/web/index.html']) { if (!statSync(p).isFile()) throw new Error('Missing ' + p); } })"
       - name: Verify shipped Catalog User capability matrix
         if: matrix.suite == 'integration' && matrix.node == '24'
         run: node scripts/qualification/shipped-catalog-user.mjs

@@ -1,6 +1,6 @@
+import type { CatalogSourceRefPolicy, SourceMutationData } from '../ui/ui-contract.js';
 import type { Confirmation } from '../output/public-result.js';
 import type {
-  CatalogGitRefPolicy,
   CatalogSource,
   CatalogSourcePrimaryChange,
   CatalogSourcesConfig,
@@ -32,12 +32,10 @@ import {
 } from '../utils/aw-home-mutation-lock.js';
 import { removeCatalogSourceGenerationState } from '../utils/catalog-generation-state.js';
 
-export interface CatalogSourceMutationReceipt {
+export interface CatalogSourceMutationReceipt extends Required<Pick<SourceMutationData, 'changed' | 'sourceId'>> {
   receiptSchemaVersion: 6;
   command: 'catalog:source:add' | 'catalog:source:update' | 'catalog:source:set-primary' | 'catalog:source:remove';
   ok: boolean;
-  changed: boolean;
-  sourceId: string;
   primarySourceId?: string;
   configDigest?: string;
   primaryChange: CatalogSourcePrimaryChange | null;
@@ -247,6 +245,15 @@ function preflightInventory(impact: CatalogSourceImpact): CatalogSourcePreflight
     inventoryComplete: impact.inventoryComplete,
     references: impact.affectedReferences,
     errors: impact.errors,
+  };
+}
+
+export function sourceMutationPreview(preview: CatalogSourceMutationPreflight) {
+  const { sourceId, references: impact } = preview;
+  return {
+    sourceId, dryRun: true, ok: true, changed: false,
+    primaryChange: impact.primaryChange, references: impact.references, impact,
+    confirmation: sourceMutationConfirmation(sourceId, false, preview),
   };
 }
 
@@ -711,6 +718,6 @@ export async function removeCatalogSourceCommand(options: {
   });
 }
 
-export function explicitRefPolicy(ref: string | undefined, defaultRef: boolean): CatalogGitRefPolicy {
+export function explicitRefPolicy(ref: string | undefined, defaultRef: boolean): CatalogSourceRefPolicy {
   return defaultRef ? { type: 'cliChannel' } : { type: 'explicit', ref: ref! };
 }

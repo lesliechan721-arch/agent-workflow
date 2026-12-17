@@ -17,7 +17,7 @@ README 说明用户能获得什么、何时使用以及会产生什么影响。�
 ## 通用原则
 
 - 先说明用户问题和产品价值，不以仓库文件结构、manifest 字段或内部组件开头。
-- 使用简体中文说明；名称、命令、Skill 标识、配置键和代码保持原始英文。
+- 使用简体中文说明；名称、命令、Skill 标识、配置键和代码保持原始英文。面向用户的中英文概念与后果区分词（如「插件源」/ `Plugin source`、「插件市场」/ `Marketplace`、「Agent」、「所有项目」/ `All projects`、保存与生效区分）遵循唯一真值表[用户术语表](../maintainers/architecture/web-ui.md#用户术语表)。
 - 内容应同时适合 Git 仓库浏览和安装后的 runtime 文件树。
 - 用户完成安装和使用所需的信息必须直接写在 README 中，不能依赖安装制品中可能不存在的作者材料。
 - 可以在末尾链接同一源码目录的 `SKILL.md`、`evals/` 或维护者入口，方便 Git 仓库读者继续查看；这些链接不能替代用户说明。仓库外材料只使用稳定公开链接。
@@ -123,4 +123,5 @@ Skill README 应帮助用户回答：什么时候使用、它会怎样工作、�
 - [开发你的第一个插件](first-plugin.md)
 - [Catalog 作者指南](catalog.md)
 - [Plugin Manifest 与配置声明合同](../reference/manifest-and-config.md)
+- [本地 Web 控制台架构与用户术语表](../maintainers/architecture/web-ui.md#用户术语表)
 - [AW 文档导航索引](../README.md)

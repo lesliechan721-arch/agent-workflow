@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "plugin": {
+    "displayName": "Agent Content Toolkit",
+    "shortDescription": "编写、重构、评价与按入口审计消融高杠杆、低冗余的 Agent-facing 内容",
+    "description": "编写、重构或只读评价给 Agent 读取的内容；强化具象机制、反抽象压缩、去免责剪枝、读取指针、信息层级与多跳控制。"
+  }
+}

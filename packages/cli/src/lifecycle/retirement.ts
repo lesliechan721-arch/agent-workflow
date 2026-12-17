@@ -40,6 +40,7 @@ export interface RetireOptions {
   /** Public remove retains the local target policy. */
   preservePreferences?: boolean;
   yes?: boolean;
+  dryRun?: boolean;
   interactive?: boolean;
   prompt?: CliPrompt;
   cliVersion?: string;
@@ -145,7 +146,12 @@ export async function prepareRetire(options: RetireOptions, runtime: RebuildComm
   const ownsPreparedResults = runtime.preparedArtifactRenderResults === undefined;
   const preparedResults = runtime.preparedArtifactRenderResults ?? new Map();
   runtime = { ...runtime, preparedArtifactRenderResults: preparedResults };
-  const context = await createScopeContext({ scope: options.scope, cwd: options.cwd, env: options.env });
+  const context = await createScopeContext({
+    scope: options.scope,
+    cwd: options.cwd,
+    env: options.env,
+    ...(options.dryRun ? { readOnly: true, ephemeralGeneration: true } : {}),
+  });
   if (ownsPreparedResults) {
     const dispose = context.dispose;
     context.dispose = async () => {

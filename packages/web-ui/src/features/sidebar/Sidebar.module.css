@@ -1,0 +1,243 @@
+.sidebar {
+  width: 228px;
+  flex: 0 0 228px;
+  background: var(--sidebar-bg);
+  border-right: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  padding: 20px 12px 14px;
+  overflow-y: auto;
+}
+
+@media (max-width: 1080px) {
+  .sidebar {
+    width: 204px;
+    flex-basis: 204px;
+  }
+}
+
+.brandWrap {
+  padding: 2px 10px 22px;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+  line-height: 1;
+}
+
+.brandMark {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.navList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.navItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: var(--text-body);
+  color: var(--muted);
+  text-align: left;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.navItemLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.navItem[aria-current="page"] {
+  background: var(--canvas);
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.navItem[aria-current="page"] svg {
+  color: var(--accent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .navItem:hover:not([aria-current="page"]) {
+    background: var(--surface-hover);
+    color: var(--ink);
+  }
+}
+
+.sideLabel {
+  margin: 26px 0 6px;
+  padding: 0 10px;
+  font-size: var(--text-meta);
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.projectList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.spaceRow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 34px;
+  padding: 0 6px 0 10px;
+  border-radius: 8px;
+  font-size: var(--text-meta);
+  color: var(--muted);
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.spaceRowActive {
+  background: var(--surface-active);
+  color: var(--ink);
+  font-weight: 500;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .spaceRow:hover:not(.spaceRowActive) {
+    background: var(--surface-hover);
+    color: var(--ink);
+  }
+}
+
+.spaceBtn {
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+}
+
+.spaceName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.spaceRowUnavailable .spaceName {
+  opacity: 0.65;
+}
+
+.spaceAux {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.spaceIconBtn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.spaceIconBtnPinned {
+  color: var(--accent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .spaceIconBtn:hover {
+    background: var(--canvas);
+    color: var(--ink);
+  }
+  .spaceIconBtnDanger:hover {
+    background: var(--canvas);
+    color: var(--danger);
+  }
+}
+
+.addSpace {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 10px;
+  margin-top: 2px;
+  border-radius: 8px;
+  font-size: var(--text-meta);
+  color: var(--muted);
+  text-align: left;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .addSpace:hover {
+    background: var(--surface-hover);
+    color: var(--ink);
+  }
+}
+
+.sideFooter {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sideUtil {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 2px 2px 0;
+}
+
+.utilBtn {
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: var(--text-meta);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .utilBtn:hover {
+    background: var(--surface-hover);
+    color: var(--ink);
+  }
+}

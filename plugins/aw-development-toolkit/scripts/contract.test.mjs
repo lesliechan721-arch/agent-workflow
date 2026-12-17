@@ -130,3 +130,19 @@ test('publishes pure-static 8-platform aw-materialize (model) and develop-aw (ma
   assert.match(developSkill, /aw dev guide catalog-release --json/u);
   assert.match(developSkill, /planDigest/u);
 });
+
+test('compatible aw CLI exposes required dev guide topics for plugin authoring', () => {
+  const args = ['dev', 'guide', '--list', '--json'];
+  const result = windows
+    ? spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/v:off', '/s', '/c', `aw ${args.join(' ')}`], {
+      encoding: 'utf8', windowsVerbatimArguments: true,
+    })
+    : spawnSync('aw', args, { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.status, 'success');
+  const ids = (parsed.data?.items ?? []).map((item) => item.id);
+  for (const topic of ['plugin-basics', 'config', 'catalog-release']) {
+    assert.ok(ids.includes(topic), `missing aw dev guide topic ${topic}`);
+  }
+});

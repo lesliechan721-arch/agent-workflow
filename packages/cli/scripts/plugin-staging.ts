@@ -125,17 +125,18 @@ export async function stageCatalogArtifacts(
   options: CatalogStageOptions,
 ): Promise<CatalogStageResult> {
   const repoRoot = options.repoRoot ?? path.resolve(resolveCliPackageRoot(), '..', '..');
-  const [sourceMetadata, sourcePlugins] = await Promise.all([
+  const [sourceMetadata, plugins] = await Promise.all([
     readMarketplaceSourceMeta(repoRoot),
+    // bundleLocalPlugin has already materialized merged i18n files. Verify those
+    // exact bytes in bundle mode before calculating the Catalog digests.
     resolvePluginsFromCatalog(options.outputRoot),
   ]);
-  validatePluginMetaDependencyGraph(sourcePlugins);
+  validatePluginMetaDependencyGraph(plugins);
   const catalogVersion = sourceMetadata.catalog.version;
   const channel = detectCatalogChannel(catalogVersion);
-  for (const plugin of sourcePlugins) {
+  for (const plugin of plugins) {
     assertStablePluginVersion(plugin.manifest.version, `${plugin.manifest.name} source version`);
   }
-  const plugins = sourcePlugins;
   await Promise.all(plugins.map((plugin) => writeCatalogExecutableFiles(plugin.rootDir)));
   const entries = await Promise.all(plugins.map((plugin) =>
     createCatalogManifestV7Entry(

@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "plugin": {
+    "displayName": "AW Development Toolkit",
+    "shortDescription": "面向全部 Agent 的纯静态 AW 物化护航与同源手动开发入口",
+    "description": "面向全部 Agent 的纯静态 AW 开发工具包：提供非标准 AW Skill 物化护航（aw-materialize）与对接同源 aw dev guide 的手动开发发布入口（develop-aw）。"
+  }
+}

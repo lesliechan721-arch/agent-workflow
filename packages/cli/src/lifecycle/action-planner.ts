@@ -1,3 +1,4 @@
+import type { CrossScopeActionLevel } from '../ui/ui-contract.js';
 import { getCommandPackageId, hasDeclaredFragments } from '@lesliechan721/aw-plugin-core/manifest';
 import type { OperationPlan } from '../commands/operation-plan.js';
 import type { AgentId } from '../intent/deployment-preferences.js';
@@ -110,8 +111,7 @@ export function freezeNativeTargets(
     resolvedPluginIds: [...new Set(targets.map((entry) => entry.pluginId))].sort(), dependencyEdges: edges, targets };
 }
 
-export type CrossScopeActionLevel = 'upgrade-outdated' | 'reenable-disabled' | 'repair-damaged'
-  | 'install-declared-user' | 'update-shared-package';
+export type { CrossScopeActionLevel } from '../ui/ui-contract.js';
 type UnitAction = 'keep' | 'no-write-settle' | 'install' | 'upgrade' | 'reenable' | 'repair'
   | 'reinstall' | 'activate' | 'remove' | 'retire' | 'cleanup-surplus' | 'withdraw-portable-skills';
 type Position = Pick<RecoveryTarget, 'pluginId' | 'agent' | 'scope'>;

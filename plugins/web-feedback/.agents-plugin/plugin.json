@@ -28,10 +28,18 @@
     "shortDescription": "收集网页批注和多候选原型反馈",
     "capabilities": ["Skills"]
   },
+  "i18n": {
+    "defaultLocale": "zh-CN",
+    "locales": ["zh-CN", "en"]
+  },
   "skills": "./skills",
   "requires": {
     "aw": {
-      "capabilities": ["aw.managed-commands.v3", "aw.managed-commands-generic.v1"]
+      "capabilities": [
+        "aw.managed-commands.v3",
+        "aw.managed-commands-generic.v1",
+        "aw.plugin-i18n.v1"
+      ]
     }
   },
   "command": {

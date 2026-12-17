@@ -29,6 +29,20 @@
       "Skills"
     ]
   },
+  "i18n": {
+    "defaultLocale": "zh-CN",
+    "locales": [
+      "zh-CN",
+      "en"
+    ]
+  },
+  "requires": {
+    "aw": {
+      "capabilities": [
+        "aw.plugin-i18n.v1"
+      ]
+    }
+  },
   "buildConfig": {
     "runtimeExports": [
       {

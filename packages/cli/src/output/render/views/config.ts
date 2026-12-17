@@ -219,7 +219,7 @@ export const configView: ViewProjector = (result, options) => {
     case 'plugin.config.schema': return schemaView(result.data, options);
     case 'plugin.config.get': return getView(result.data, options);
     case 'plugin.config.suggestions': return suggestionsView(result, result.data, options);
-    case 'plugin.config.set': case 'plugin.config.unset': case 'plugin.config.reset': case 'plugin.config.apply':
+    case 'plugin.config.set': case 'plugin.config.patch': case 'plugin.config.unset': case 'plugin.config.reset': case 'plugin.config.apply':
       return mutationView(result, result.data, options);
     default: return { sections: [] };
   }

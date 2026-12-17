@@ -569,6 +569,7 @@ describe('build smoke', () => {
       'aw.catalog-snapshot.v7',
       'aw.managed-commands-generic.v1',
       'aw.plugin-agent-guide.v1',
+      'aw.plugin-i18n.v1',
     ]);
     for (const pluginName of ['agent-subagent', 'dev-workflow'] as const) {
       const pluginRoot = path.join(outputRoot, 'plugins', pluginName);

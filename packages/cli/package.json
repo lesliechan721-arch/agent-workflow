@@ -22,7 +22,7 @@
     "dist/"
   ],
   "scripts": {
-    "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.json && node scripts/copy-dev-guides.mjs && node ../native-runtime/scripts/embed.mjs . && node ../process-runtime/scripts/embed.mjs . && node dist/scripts/bundle-plugins.js",
+    "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.json && node scripts/copy-dev-guides.mjs && node ../native-runtime/scripts/embed.mjs . && node ../process-runtime/scripts/embed.mjs . && node dist/scripts/bundle-plugins.js && node ../web-ui/scripts/copy-to-cli.mjs .",
     "build:dev:typescript": "tsc -p tsconfig.dev.json && node scripts/copy-dev-guides.mjs && node ../native-runtime/scripts/embed.mjs . && node ../process-runtime/scripts/embed.mjs .",
     "test": "pnpm run test:unit && pnpm run test:integration",
     "test:unit": "node ../../scripts/test/run-vitest.mjs run --project pure tests/unit && node ../../scripts/test/run-vitest.mjs run --project filesystem-isolated tests/unit && node ../../scripts/test/run-vitest.mjs run --project process-lifecycle --pool=forks --maxWorkers=1 --no-file-parallelism tests/unit",
@@ -63,7 +63,8 @@
     "typescript": "^5.9.3",
     "vitest": "^3.2.4",
     "@lesliechan721/aw-native-runtime": "workspace:*",
-    "@lesliechan721/aw-process-runtime": "workspace:*"
+    "@lesliechan721/aw-process-runtime": "workspace:*",
+    "@lesliechan721/aw-web-ui": "workspace:*"
   },
   "optionalDependencies": {
     "@lesliechan721/aw-windows-job-win32-x64": "workspace:0.1.0",

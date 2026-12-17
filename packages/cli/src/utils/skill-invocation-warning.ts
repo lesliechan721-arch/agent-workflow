@@ -2,11 +2,11 @@ import {
   getUnmetFeatureRequirements, isSkillInvocationFeature,
   type FeatureRequirement, type PlatformCapabilitiesV3, type PlatformId, type Scope,
 } from '@lesliechan721/aw-plugin-core/manifest';
-import type { Diagnostic } from '../output/public-result.js';
+import type { Diagnostic, SkillInvocationControl } from '../ui/ui-contract.js';
 
 export const SKILL_INVOCATION_NOTICE = 'skillInvocationPolicyNotGuaranteed';
-export type SkillInvocationNoticeReason = 'noBoundExecutor' | 'invocationControlUnsupported' | 'invocationControlDegraded';
-export type SkillInvocationControl = FeatureRequirement & { reasonCode: SkillInvocationNoticeReason; product?: 'cli' | 'app' };
+export type { SkillInvocationControl } from '../ui/ui-contract.js';
+export type SkillInvocationNoticeReason = SkillInvocationControl['reasonCode'];
 export interface AntigravitySkillInvocationReader {
   product: 'cli' | 'app';
   observed?: readonly FeatureRequirement[];

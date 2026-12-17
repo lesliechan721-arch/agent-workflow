@@ -40,6 +40,18 @@ describe('build cache input and environment identity', () => {
     }
   });
 
+  it('changes the full build fingerprint when web-ui source or scripts change', async () => {
+    const repoRoot = await createRepo();
+    for (const file of ['src/App.tsx', 'scripts/copy-to-cli.mjs']) {
+      const filename = path.join(repoRoot, 'packages/web-ui', file);
+      await fs.mkdir(path.dirname(filename), { recursive: true });
+      await fs.writeFile(filename, 'export const webUi = 1;\n');
+      const before = await computeBuildInputDigest(repoRoot);
+      await fs.writeFile(filename, 'export const webUi = 2;\n');
+      expect(await computeBuildInputDigest(repoRoot)).not.toBe(before);
+    }
+  });
+
   it('changes the full build fingerprint when only a shipped guide changes', async () => {
     const repoRoot = await createRepo();
     const directory = path.join(repoRoot, 'packages/cli/guides/dev');
@@ -212,6 +224,8 @@ describe('build cache input and environment identity', () => {
         '--filter',
         '@lesliechan721/agent-skill-eval',
         '--filter',
+        '@lesliechan721/aw-web-ui',
+        '--filter',
         '@lesliechan721/aw',
         'build',
       ],
@@ -228,7 +242,7 @@ describe('build cache input and environment identity', () => {
     ));
 
     expect(stamp).toMatchObject({
-      schemaVersion: 10,
+      schemaVersion: 11,
       nodeVersion: process.version,
       nodeExecPath: path.resolve(process.execPath),
       nodeExecRealPath: await fs.realpath(process.execPath),

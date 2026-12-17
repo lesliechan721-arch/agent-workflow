@@ -49,11 +49,12 @@ aw target set codex claude
 aw plugin install official/decision-kit --scope user
 aw plugin install official/dev-workflow --scope user
 
-# 4. 检查当前现场安装状态
+# 4. 检查当前现场安装状态（或运行 aw ui 打开本地双语 Web 控制台）
 aw plugin status --context user
+aw ui
 ```
 
-`aw` CLI 严格非交互、不补问参数，裸 `aw` 输出命令帮助，默认输出英文纯文本；Agent 使用 `--json` 取得统一结果。首次安装会按需获取尚无 Active 的来源，已有 Active 不自动升级。
+`aw` CLI 严格非交互、不补问参数，裸 `aw` 输出命令帮助，默认输出英文纯文本；Agent 使用 `--json` 取得统一结果。需要图形化管理多项目、插件与可视化配置时，可运行 `aw ui` 启动仅限本机回环访问的本地 Web 控制台（无头环境加 `--no-open`）。首次安装会按需获取尚无 Active 的来源，已有 Active 不自动升级。
 
 命令和 JSON 合同见 [CLI 参考](docs/reference/cli.md)。完整用户入门教程见 [用户快速入门指南](docs/guide/getting-started.md)；遇到异常见 [用户排障指南](docs/guide/troubleshooting.md)。
 

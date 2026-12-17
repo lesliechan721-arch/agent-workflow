@@ -14,6 +14,7 @@
 | 官方 `agent-subagent` 内建 ACP / 内建 Pi / Codex `codexServiceTier` 与脱敏诊断、`generic` 平台级外部子代理与离线导出降级、`modelProfiles`/强度上下限钳位/`--include-legacy`/静态 `efforts` 前检、独立命令 Adapter v8 联动、CLI 参数错误自愈、自省超时重探与 `config-suggestions` 契约/预算门禁、默认通信与 7 动词耐久运行面 | `node scripts/verify-aw.mjs subagent-v8` | [6. 官方子代理内建 ACP 与 Adapter v8 运行面](#6-官方子代理内建-acp-与-adapter-v8-运行面) | 仓库外隔离沙箱、零网络/零凭据；Part A 零宿主覆盖内建 ACP/Pi/Codex 协议、`generic` 7 动词、路由画像/前检与离线降级，Part B 需本机 PATH 存在任一受支持原生宿主 CLI（缺则标 `verified-unreachable`） | 已实跑通过（`b6cb69220`，macOS arm64，Node v24.14.1，`subagent-v8` 122 步全过：`partA=pass`（56 步含 `V04b`/`V05d`–`V05j` 内建 Pi 与 Codex `codexServiceTier`/脱敏失败诊断、`V06`–`V09d3` `generic` 外部子代理与离线导出降级，及 `V09e1a`–`V09e11` 全局 `modelProfiles`/钳位/`--include-legacy`/静态 `efforts` 前检与 `executor-model-profile`/`executor-effort` 配置建议）、`partB=pass:codex`（66 步含 `V25a`–`V25d` 跨平台 `send` `platformMismatch`）） |
 | 官方 `web-feedback` 跨平台 `generic` 托管命令、离线打包、MV3 扩展导出、回环接收器（`--serve` 免配对预览与 `receiver wait` 异步等待）与只读批次落盘 | `node scripts/verify-aw.mjs web-feedback` | [7. 官方 web-feedback generic 托管命令与批注运行面](#7-官方-web-feedback-generic-托管命令与批注运行面) | 仓库外隔离沙箱、零公网/零浏览器（仅本地 `127.0.0.1` 回环）；可选真实 Chromium 烟测见 `references/extended-gates.md` | 已实跑通过（`b6cb69220`，macOS arm64：`web-feedback` `W01a`–`W09d` 45 步全过，含 `W07d1`–`W07i1` `--serve` 本地免配对预览与 `receiver wait` 异步唤醒；同步实跑 `browser-smoke.mjs` 真实 Headless Chromium 14 场景与零泄漏检查全过） |
 | Skill Eval 物化（`aw dev eval materialize`）与独立 `aw-skill-eval` CLI 运行面 | `node scripts/verify-aw.mjs eval-surface` | [8. Skill Eval 物化与独立 aw-skill-eval CLI 运行面](#8-skill-eval-物化与独立-aw-skill-eval-cli-运行面) | 仓库外隔离沙箱、零网络/零付费模型调用、空 `PATH` 隔离 | 已实跑通过（`b6cb69220`，macOS arm64，Node v24.14.1，`E01`–`E14` 共 19 步全过，含物化与消融、`stopPolicyMayCauseUnscored` 静态告警、预设读取、零落盘预演与 `acp/custom` 隔离） |
+| 本地 Web 控制台（`aw ui`）与 CLI 协议扩展（`--dry-run`/`config patch`/`--locale`/`presentation`） | `node scripts/verify-aw.mjs web-console`（加 `--browser` 启用真实 Chromium） | [9. 本地 Web 控制台与 CLI 协议扩展运行面](#9-本地-web-控制台与-cli-协议扩展运行面) | 仓库外隔离沙箱、零公网；`--browser` 需 `agent-browser` 与 Chromium | 已实跑通过（macOS arm64，Node v24.14.1：`web-console --browser` 28 步全过，含 `aw ui` 退出码、`--dry-run`、`config patch --value-stdin`、`--locale`/`presentation`、`127.0.0.1` 回环 CSP/鉴权/目录浏览/优雅停服及真实无头 Chromium `agent-browser` 双视口 0 报错 0 溢出） |
 | 真实宿主原生资格、Windows Job 资格、真实 Chromium 烟测与实时外部后端联调 | 见 `references/extended-gates.md` | `references/extended-gates.md` | 精确外部客户端 binary、`agent-browser` + Chromium、真实凭据或真实 Windows x64/arm64 主机 | 部分已实跑 / `verified-unreachable`（`b6cb69220` 本轮已实跑通过 `web-feedback` `browser-smoke.mjs` 真实 Chromium 14 场景；Windows Job、精确版本原生客户端资格与在线付费 LLM 联调仍为 `verified-unreachable`） |
 
 ---
@@ -25,7 +26,7 @@
 
 ### Sub-features
 
-- 校验 15 项必需构建产物完整存在且与工作区输入/输出摘要一致（覆盖 `process-runtime`、`plugin-core`、`agent-skill-eval`、`cli` 及官方 Catalog staging 产物）。
+- 校验 17 项必需构建产物完整存在且与工作区输入/输出摘要一致（覆盖 `process-runtime`、`plugin-core`、`agent-skill-eval`、`web-ui`、`cli`（含 `dist/web/index.html`）及官方 Catalog staging 产物）。
 - 校验 `self describe --json` 严格 schema 2 外壳与核心能力声明（`aw.cli-output.v2`、`aw.plugin-recovery.v3`）。
 - 校验官方 `<repo>/packages/cli/plugins-dist` 满足 Catalog schema 7 校验。
 - 只读披露 `PATH` 中全局 `aw` 与本地构建 CLI 的差异（绝不执行全局 `aw` 作为被测对象）。
@@ -285,3 +286,23 @@
 
 - `aw dev eval materialize --out` 必须是不存在的新目录且不能位于 `workspaceRoot`、`cwd`、`AW_HOME` 或任何平台配置目录之内，否则启动前以 `invalidArguments` 拒绝。
 - 本子命令覆盖离线模板物化、套件校验与驱动自检契约，**不驱动真实在线模型执行 `aw-skill-eval run` / `regrade` 评测轮次**；包级发布闭包与 `aw-skill-eval-runner` 契约见 `delivery --gates dist,runtime-owner,pack`。
+
+---
+
+## 9. 本地 Web 控制台与 CLI 协议扩展运行面
+
+- **契约来源**：`<repo>/docs/maintainers/architecture/web-ui.md`、`<repo>/docs/reference/cli.md`、`<repo>/docs/reference/manifest-and-config.md#插件多语言i18n`
+- **维护触发**：`aw ui` 参数与非交互退出码、回环安全与 CSP、`GET /api/fs/list` 只读目录过滤、3 步优雅停服、`--dry-run` 预检、`plugin config patch --value-stdin`、`--locale` 查询、`config schema` `presentation` 投影或 `packages/web-ui/` 前端打包/布局契约变更。
+
+### Sub-features
+
+- `aw ui` 入口退出边界：`aw ui --json` 退出 `2`（`invalidArguments`），非 TTY 环境未传 `--no-open` 退出 `3`（提示 `--no-open`），非法 `--port 0` 退出 `2`；保留 `cli-lifecycle` 的 `S20a`/`S20b` 裸 `aw` / `aw --json` 帮助退出 `0` 合同不变。
+- CLI 通用协议扩展：`source add --dry-run` 与 `plugin install --dry-run` 零持久写入且 `--dry-run --yes` 互斥退 `2`；`plugin list/show/config schema --locale` 投影多语言文本与 `presentation.groups`，非法 `--locale BAD` 退 `2`；`plugin config patch --value-stdin` 原子多键写入含敏感字段且 stdout/stderr 零原文回显，重叠 `set`/`unset` 退 `2`。
+- 本地 `127.0.0.1` 回环薄壳：验证 32 字节 `base64url` token、`/` 返回已构建 `dist/web/` HTML 与严格 CSP（`default-src 'none'; script-src 'self'`）、`/api/bootstrap` 鉴权（无 token `401`、错误 `Origin` `403`、合法 `200` + `no-store`/`nosniff`）、`/api/fs/list` 仅列子目录且不泄露普通文件，以及 `POST /api/session/shutdown` 优雅退出 `0`。
+- 可选真实 Headless Chromium（`--browser` / `--require-browser`）：经 `agent-browser` 打开真实 `aw ui --no-open` URL，验证 `#token=` 抽取与地址栏清除、`1440×900` 与 `960×760` 双语往返切换、三张插件卡片与独立命令插件已安装状态、长简介截断、页面与列表无横向溢出、卡片文本不越界或遮挡操作按钮及零页面报错；缺 `agent-browser` 时默认标 `verified-unreachable`（传 `--require-browser` 退出 `3`）。
+
+### Driving it with `verify-aw.mjs web-console`
+
+- **驱动步骤**：`node scripts/verify-aw.mjs web-console --format text`（需同时执行真实无头浏览器烟测时加 `--browser`）。
+- **可观察通过终态**：`U01a`–`U06e` 全过（传 `--browser` 时额外覆盖 `U07`），`aw ui` 进程正常退出 `0` 无残留，清理后 `evidencePersistedAfterCleanup: true`。
+- **证据采集**：`<evidence-dir>/web-console/U01a-*.log` 至 `U06e`、`web-console.json` 与 `summary.json`。

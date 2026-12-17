@@ -33,7 +33,7 @@ describe('build cache output binding', () => {
   // package builder runs, without removing package source or unrelated state.
   it('cleans stale dist files before invoking the package builder', async () => {
     const repoRoot = await createRepo();
-    for (const name of ['cli', 'agent-skill-eval', 'plugin-core', 'process-runtime']) {
+    for (const name of ['cli', 'agent-skill-eval', 'plugin-core', 'process-runtime', 'web-ui']) {
       await fs.mkdir(path.join(repoRoot, 'packages', name, 'dist'), { recursive: true });
       await fs.writeFile(path.join(repoRoot, 'packages', name, 'dist', 'stale.js'), 'stale\n');
     }
@@ -44,7 +44,7 @@ describe('build cache output binding', () => {
       args: ['--input-type=module', '--eval', `
         import assert from 'node:assert/strict';
         import fs from 'node:fs';
-        for (const name of ['cli', 'agent-skill-eval', 'plugin-core', 'process-runtime']) {
+        for (const name of ['cli', 'agent-skill-eval', 'plugin-core', 'process-runtime', 'web-ui']) {
           assert.equal(fs.existsSync('packages/' + name + '/dist'), false);
         }
         fs.mkdirSync('packages/cli/dist', { recursive: true });

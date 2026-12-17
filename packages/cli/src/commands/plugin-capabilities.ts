@@ -22,6 +22,10 @@ const adapterFacts: Readonly<Partial<Record<
   Readonly<Record<string, AdapterCapabilityFacts>>
 >>> = {
   manifest: {
+    i18n: {
+      requires: 'aw.plugin-i18n.v1 and a schemaVersion 1 dictionary per declared locale.',
+      conflicts: 'Unknown or orphan keys and translations of logical values, IDs or suggestion hints.',
+    },
     dependencies: {
       requires: 'Each same-source dependency covers every supported consumer platform, including transitive edges.',
       conflicts: 'The plugin itself, missing providers, and dependency cycles.',

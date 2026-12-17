@@ -1,0 +1,553 @@
+{
+  "schemaVersion": 1,
+  "plugin": {
+    "displayName": "Agent Subagent",
+    "shortDescription": "通用子代理委派、按需定向自省与统一候选池路由",
+    "description": "组织已授权的通用子代理委派、原生与外部执行器按需定向自省、统一候选池路由与跨 Agent 调度。"
+  },
+  "config": {
+    "groups": {
+      "routing-policy": {
+        "title": "路由策略与候选"
+      },
+      "executors": {
+        "title": "执行器与模型目录"
+      }
+    },
+    "summaries": {
+      "poolSummary": {
+        "missing": "未配置",
+        "separator": " · "
+      },
+      "candidateSummary": {
+        "missing": "—",
+        "separator": " / "
+      },
+      "nativeSummary": {
+        "missing": "Agent 默认",
+        "separator": " · "
+      },
+      "modelProfileSummary": {
+        "missing": "—",
+        "separator": " / "
+      },
+      "modelChannelRuleSummary": {
+        "missing": "—",
+        "separator": " / "
+      },
+      "executorSummary": {
+        "missing": "未设置",
+        "separator": " / "
+      }
+    },
+    "definitions": {
+      "agentExecutor": {
+        "title": "执行器",
+        "description": "填 native 或「外部执行器」中的实例标识；省略时按 native 解释。"
+      },
+      "agentModel": {
+        "title": "模型",
+        "description": "留空交由调度期按需自省动态选型（或沿用 Agent/后端默认）；Antigravity 原生候选也可填家族通配模式（如 gemini-4-carbon-*）。"
+      },
+      "agentTiers": {
+        "title": "能力档位",
+        "description": "模型适合的任务档位。默认池按此匹配，角色池中可跨档选用。留空不限档位。",
+        "items": {
+          "presets": {
+            "fast": {
+              "title": "fast（轻量快查）"
+            },
+            "standard": {
+              "title": "standard（日常主力）"
+            },
+            "strong": {
+              "title": "strong（高难工程/把关）"
+            },
+            "frontier": {
+              "title": "frontier（终极裁决/破局）"
+            }
+          }
+        }
+      },
+      "agentEffort": {
+        "presets": {
+          "minimal": {
+            "title": "minimal"
+          },
+          "low": {
+            "title": "low"
+          },
+          "medium": {
+            "title": "medium"
+          },
+          "high": {
+            "title": "high"
+          },
+          "xhigh": {
+            "title": "xhigh"
+          },
+          "max": {
+            "title": "max"
+          },
+          "ultra": {
+            "title": "ultra"
+          }
+        }
+      },
+      "modelProfileEffort": {
+        "presets": {
+          "minimal": {
+            "title": "minimal"
+          },
+          "low": {
+            "title": "low"
+          },
+          "medium": {
+            "title": "medium"
+          },
+          "high": {
+            "title": "high"
+          },
+          "xhigh": {
+            "title": "xhigh"
+          },
+          "max": {
+            "title": "max"
+          },
+          "ultra": {
+            "title": "ultra"
+          }
+        }
+      },
+      "candidateEntry": {
+        "suggestions": {
+          "title": "选择推荐模型组合",
+          "description": "按执行器目录选择模型，沿用档位基线或锁定推理强度。留空交由调度期自省。"
+        },
+        "properties": {
+          "useWhen": {
+            "title": "适用条件",
+            "description": "仅用于区分执行器、场景或故障兜底。条件不匹配时排除此项。多席补位或通用候选请留空。模型专长请填入模型画像。"
+          }
+        },
+        "variants": {
+          "cases": {
+            "native": {
+              "properties": {
+                "minEffort": {
+                  "title": "推理强度下限",
+                  "description": "留空继承模型画像的同侧限制。上下限相同即锁定强度。"
+                },
+                "maxEffort": {
+                  "title": "推理强度上限",
+                  "description": "留空继承模型画像的同侧限制。上下限相同即锁定强度。"
+                }
+              }
+            }
+          },
+          "otherwise": {
+            "properties": {
+              "minEffort": {
+                "title": "推理强度下限",
+                "description": "留空继承模型画像的同侧限制。上下限相同即锁定强度。"
+              },
+              "maxEffort": {
+                "title": "推理强度上限",
+                "description": "留空继承模型画像的同侧限制。上下限相同即锁定强度。"
+              }
+            }
+          }
+        }
+      },
+      "poolScope": {
+        "title": "候选池边界",
+        "description": "决定是否允许选择本池以外的模型或执行器。",
+        "presets": {
+          "prefer": {
+            "title": "优先池内（允许池外补位）",
+            "description": "优先按池内适用条件匹配；无适用项、候选离线或需补足异构模型家族时，仅对缺口落入下一层路由与自省。"
+          },
+          "strict": {
+            "title": "仅限池内（完全封闭）",
+            "description": "仅从本池候选中选席，绝不向池外溢出；全池不可用或全排除时停报缺口（需兜底 Agent 原生请显式在池内添加 native）。"
+          }
+        }
+      },
+      "poolScopeStrict": {
+        "title": "候选池边界",
+        "description": "决定是否允许选择本池以外的模型或执行器。",
+        "presets": {
+          "strict": {
+            "title": "仅限池内（完全封闭）",
+            "description": "仅从本池候选中选席，绝不向池外溢出；全池不可用或全排除时停报缺口（需兜底 Agent 原生请显式在池内添加 native）。"
+          },
+          "prefer": {
+            "title": "优先池内（允许池外补位）",
+            "description": "优先按池内适用条件匹配；无适用项、候选离线或需避开既有家族时，仅对缺口落入下一层路由与自省。"
+          }
+        }
+      },
+      "modelsPolicy": {
+        "title": "模型目录策略",
+        "description": "省略时为合并补充（动态自省与静态规则合并叠加）；设为静态白名单覆盖时跳过动态探针、仅以精确静态条目作为白名单（通配禁止规则在运行时仍强制生效）。",
+        "presets": {
+          "merge": {
+            "title": "合并补充（默认）"
+          },
+          "override": {
+            "title": "静态白名单覆盖"
+          }
+        }
+      },
+      "permissionMode": {
+        "title": "权限模式",
+        "description": "省略时为默认，保留所有项目和当前项目权限。自动使用后端自动审批；完整权限使用官方 bypass，Codex 同时取消自身沙箱。与父子通讯及 Hook 信任独立。",
+        "presets": {
+          "default": {
+            "title": "默认"
+          },
+          "auto": {
+            "title": "自动"
+          },
+          "full-access": {
+            "title": "完整权限"
+          }
+        }
+      },
+      "modelProfile": {
+        "properties": {
+          "id": {
+            "title": "模型 ID 或通配模式",
+            "description": "具体模型 ID（如 gpt-6.2-sol）或大小写不敏感 * 通配模式（如 claude-*、gemini-4-carbon-*）。"
+          },
+          "minEffort": {
+            "title": "推理强度下限",
+            "description": "留空不限制这一侧。上下限相同即锁定强度。"
+          },
+          "maxEffort": {
+            "title": "推理强度上限",
+            "description": "留空不限制这一侧。上下限相同即锁定强度。"
+          },
+          "strengths": {
+            "title": "擅长的场景或领域"
+          },
+          "avoid": {
+            "title": "应避开的场景或领域"
+          }
+        }
+      },
+      "modelChannelRule": {
+        "properties": {
+          "id": {
+            "title": "模型 ID 或通配模式",
+            "description": "具体模型 ID（如 gpt-6.2-sol）或大小写不敏感 * 通配模式（如 claude-*、gemini-4-carbon-*）。"
+          },
+          "routingScope": {
+            "title": "模型调度范围",
+            "description": "省略时在无更宽红线规则时为允许自动选用；仅显式指定在当轮点名或池内显式锁具体 ID 时放行；禁止调用彻底拦截。",
+            "presets": {
+              "auto": {
+                "title": "允许自动选用（默认）"
+              },
+              "explicit-only": {
+                "title": "仅显式指定"
+              },
+              "disabled": {
+                "title": "禁止调用"
+              }
+            }
+          },
+          "reason": {
+            "title": "渠道策略说明"
+          },
+          "efforts": {
+            "title": "支持的推理强度",
+            "description": "离线或静态白名单下支持的强度。合并补充模式优先采用在线探针的非空菜单。显式留空列表 [] 始终表示不支持独立推理强度。",
+            "items": {
+              "presets": {
+                "minimal": {
+                  "title": "minimal"
+                },
+                "low": {
+                  "title": "low"
+                },
+                "medium": {
+                  "title": "medium"
+                },
+                "high": {
+                  "title": "high"
+                },
+                "xhigh": {
+                  "title": "xhigh"
+                },
+                "max": {
+                  "title": "max"
+                },
+                "ultra": {
+                  "title": "ultra"
+                }
+              }
+            }
+          },
+          "defaultEffort": {
+            "title": "默认推理强度",
+            "description": "可选；须包含在有效推理强度集合中。"
+          },
+          "default": {
+            "title": "默认模型",
+            "description": "仅对具体非通配模型 ID 生效；通配模式声明默认模型时会被忽略并告警。"
+          }
+        }
+      }
+    },
+    "fields": {
+      "routingMode": {
+        "title": "外部执行器策略",
+        "description": "控制未在当轮口头指定执行器时是否允许自动使用外部执行器；设为仅 Agent 原生即作为全局默认禁外发护栏，压倒所有插件候选池中的外部成员。",
+        "presets": {
+          "auto": {
+            "title": "允许自动使用外部（默认）",
+            "description": "常规单席任务优先使用 Agent 原生以省冷启动；遇异构、领域专长或已配置外部候选池时启用允许的外部执行器。"
+          },
+          "native-only": {
+            "title": "仅 Agent 原生（全局默认禁外发）",
+            "description": "拦截所有插件候选池中的外部执行器，仅使用 Agent 原生 native；仅当任务允许外发且用户当轮口头点名外部执行器时放行。"
+          }
+        }
+      },
+      "budgetProfile": {
+        "title": "费用与推理护栏",
+        "description": "指导调度期按 4 档（fast/standard/strong/frontier）确定默认推理强度梯次，防止常规任务无节制使用最高强度或最昂贵模型。",
+        "presets": {
+          "economy": {
+            "title": "省费优先",
+            "description": "fast→低、standard→低、strong→中、frontier→高（不自动开 ultra）。"
+          },
+          "balanced": {
+            "title": "均衡（默认）",
+            "description": "fast→低、standard→中、strong→高、frontier→高/顶（不自动开 ultra）。"
+          },
+          "quality": {
+            "title": "质量优先",
+            "description": "fast→低（保持轻快）、standard→中/高、strong→高/次顶、frontier→顶（允许 ultra）。"
+          }
+        }
+      },
+      "modelProfiles": {
+        "title": "模型画像",
+        "description": "跨执行器共享模型的能力档位、推理强度上下限和专长。支持精确 ID 和 * 通配，按字段优先采用更具体的规则。单个 Agent 的配置会整体覆盖共享列表。"
+      },
+      "defaultPool": {
+        "title": "默认候选池",
+        "description": "留空自动纳入 native 与所有允许自动选用的外部执行器。配置后须选择边界（优先池内 / 仅限池内）并填入至少 1 条候选。",
+        "properties": {
+          "candidates": {
+            "title": "候选列表",
+            "description": "按适用条件和模型画像的档位匹配，同级按数组顺序选择。省略模型时按需自省。在「全部 Agent」设置中仅允许为外部执行器锁定模型与强度。"
+          }
+        }
+      },
+      "native": {
+        "title": "Agent 原生模型目录与规则",
+        "description": "可选（仅当前 Agent 适用）。控制当前 Agent 原生模型的自动选用、仅显式指定或禁用范围、支持强度清单与静态白名单策略，不影响全部 Agent 的共享设置。",
+        "properties": {
+          "models": {
+            "title": "原生模型渠道规则",
+            "description": "支持具体模型 ID 或 * 通配模式（大小写不敏感，按具体度覆盖）；可按模型控制允许自动选用、仅显式指定或禁止调用。"
+          }
+        }
+      },
+      "subagentCommands": {
+        "title": "外部执行器",
+        "description": "注册内建或已安装的插件执行器。标识区分大小写，native 为保留值。支持全部 Agent 共享设置与单个 Agent 覆盖。",
+        "items": {
+          "suggestions": {
+            "title": "选择已安装的执行器",
+            "description": "从声明 Adapter v8 契约的已安装插件中选择，同时填写插件、子命令、实例标识和说明。"
+          },
+          "properties": {
+            "adapter": {
+              "presets": {
+                "codex": {
+                  "title": "codex"
+                },
+                "claude-code": {
+                  "title": "claude-code"
+                },
+                "pi": {
+                  "title": "pi"
+                },
+                "acp": {
+                  "title": "acp"
+                },
+                "plugin": {
+                  "title": "已安装插件"
+                }
+              }
+            },
+            "routingScope": {
+              "title": "自动路由范围",
+              "description": "省略时为允许自动选用（纳入自动发现与 inspect --all）；设为仅显式指定时仅在入选候选池条目或用户当轮点名时启用，防昂贵或特殊执行器误用。",
+              "presets": {
+                "auto": {
+                  "title": "允许自动选用（默认）"
+                },
+                "explicit-only": {
+                  "title": "仅显式指定"
+                }
+              }
+            },
+            "description": {
+              "title": "执行器说明",
+              "description": "给主 Agent 参考的专长、成本或适用场景提示，会渲染在选型表与 inspect 输出中。"
+            },
+            "models": {
+              "title": "静态模型渠道规则",
+              "description": "可选。支持具体模型 ID 或 * 通配模式（大小写不敏感，按具体度覆盖）；合并补充模式下与动态自省叠加并作为离线兜底，静态白名单覆盖模式下仅精确条目生效（通配禁止规则仍在运行时拦截）。"
+            },
+            "communication": {
+              "title": "父子通讯",
+              "description": "省略时允许并默认在 run 与 run --resume 中开启双向通信（单次可传 --no-interactive 关闭）；设为关闭时该执行器静默关闭通信桥。"
+            },
+            "resume": {
+              "title": "恢复执行",
+              "description": "省略时允许；允许对已结束且确认本地停止的任务使用 run --resume 续跑原会话并保留历次执行。与父子通讯独立，开启仍须通过适配器能力检查。"
+            }
+          },
+          "variants": {
+            "cases": {
+              "codex": {
+                "properties": {
+                  "codexProfile": {
+                    "title": "Codex 配置 Profile",
+                    "description": "从本次有效 CODEX_HOME 读取同名 .config.toml，完整传递配置；AW 显式指定的模型与推理强度仍优先。"
+                  },
+                  "codexServiceTier": {
+                    "title": "Codex 服务档位",
+                    "description": "省略时沿用 Codex 配置。显式值覆盖 Profile 中的 service_tier，不能与原始参数中的 service_tier 同时指定。",
+                    "presets": {
+                      "fast": {
+                        "title": "fast"
+                      },
+                      "ultrafast": {
+                        "title": "ultrafast"
+                      },
+                      "flex": {
+                        "title": "flex"
+                      },
+                      "default": {
+                        "title": "default"
+                      }
+                    }
+                  },
+                  "codexCliSource": {
+                    "title": "Codex CLI 来源",
+                    "description": "省略时使用 auto：先查 PATH，仅没有可执行入口时查 App 内嵌 CLI。cli 只查 PATH；app 只查 App。",
+                    "presets": {
+                      "auto": {
+                        "title": "auto"
+                      },
+                      "cli": {
+                        "title": "cli"
+                      },
+                      "app": {
+                        "title": "app"
+                      }
+                    }
+                  },
+                  "codexBypassHookTrust": {
+                    "title": "跳过 Codex Hook 信任检查",
+                    "description": "省略时关闭。开启后会执行本次线程已启用但未受信任或内容已修改的普通 hook；不授予工具审批或沙箱绕过权限。"
+                  }
+                }
+              },
+              "acp": {
+                "properties": {
+                  "acpPreset": {
+                    "title": "ACP 预设",
+                    "presets": {
+                      "agy": {
+                        "title": "agy"
+                      },
+                      "opencode": {
+                        "title": "opencode"
+                      },
+                      "copilot": {
+                        "title": "copilot"
+                      },
+                      "grok": {
+                        "title": "grok"
+                      },
+                      "gemini": {
+                        "title": "gemini"
+                      },
+                      "kimi": {
+                        "title": "kimi"
+                      },
+                      "qwen": {
+                        "title": "qwen"
+                      },
+                      "kiro": {
+                        "title": "kiro"
+                      },
+                      "custom": {
+                        "title": "custom"
+                      }
+                    }
+                  },
+                  "acpCommand": {
+                    "title": "ACP 可执行命令",
+                    "description": "填写可执行文件名或绝对路径。custom 预设必填，其他预设可用它覆盖默认命令。"
+                  },
+                  "acpInspectMode": {
+                    "title": "ACP 模型自省",
+                    "description": "probe 使用 ACP 能力探针（默认）。static 仅检查可执行文件并使用配置中的模型。",
+                    "presets": {
+                      "probe": {
+                        "title": "probe"
+                      },
+                      "static": {
+                        "title": "static"
+                      }
+                    }
+                  },
+                  "acpMode": {
+                    "title": "ACP 会话模式",
+                    "description": "仅在权限模式为默认时可设置。"
+                  }
+                }
+              },
+              "plugin": {
+                "properties": {
+                  "plugin": {
+                    "title": "执行器插件"
+                  },
+                  "subcommand": {
+                    "title": "执行器子命令"
+                  },
+                  "options": {
+                    "title": "执行器选项",
+                    "description": "仅填写非敏感值。密钥、令牌及其他凭据请使用环境变量映射（envFrom）引用本机环境变量。"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "subagentRetentionHours": {
+        "title": "执行记录保留小时数",
+        "description": "从执行结束起算，默认保留 72 小时；0 表示永不过期且不执行过期扫描。保存并生效后从下次命令起生效。"
+      }
+    },
+    "platforms": {
+      "antigravity": {
+        "fields": {
+          "native": {
+            "description": "可选（仅当前 Agent 适用）。控制当前 Agent 原生模型的自动选用、仅显式指定或禁用范围、支持强度清单与白名单策略；Antigravity 默认将 claude-* 设为仅显式指定、将 gemini-pro-orchestrator* 设为禁止调用（显式保存空数组时不会回退默认值）。"
+          }
+        }
+      }
+    }
+  }
+}

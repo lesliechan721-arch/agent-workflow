@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "plugin": {
+    "displayName": "Agent Orchestrate",
+    "shortDescription": "跨 Agent、全领域的通用多子代理并发编排：平行扇出聚合与多候选竞争融合",
+    "description": "面向任意工作的通用多子代理并发编排：提供平行分片覆盖与同题竞速聚合（orchestrate-swarm）以及多候选竞争与手工嫁接融合（orchestrate-arena），零必填配置，经统一候选池与 agent-subagent 路由协作。"
+  },
+  "config": {
+    "groups": {
+      "orchestrate-swarm": {
+        "title": "orchestrate-swarm"
+      },
+      "orchestrate-arena": {
+        "title": "orchestrate-arena"
+      }
+    },
+    "fields": {
+      "swarmPool": {
+        "title": "Swarm 并行工作池",
+        "description": "可选。orchestrate-swarm 并行工作子代理候选池；留空沿用 agent-subagent 基座策略与自省选型（目标档位为 standard，按切片复杂度与竞速要求自适应推理强度）；配置后须明确边界（推荐优先池内 / 仅限池内）并填入至少 1 条候选。",
+        "properties": {
+          "candidates": {
+            "title": "候选列表",
+            "description": "优先按适用条件和模型专长匹配，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。在「全部 Agent」设置中仅允许为外部执行器锁定模型与强度。",
+            "items": {
+              "suggestions": {
+                "title": "选择推荐并行工作组合",
+                "description": "优先推荐吞吐与质量均衡的主力并行组合，或留空交由调度期自省。"
+              }
+            }
+          }
+        }
+      },
+      "arenaPool": {
+        "title": "Arena 竞争候选池",
+        "description": "可选。orchestrate-arena Phase B 的候选成员池；留空按 agent-subagent 允许范围经自省组建 2–3 席优先异构候选（目标档位为 strong）；配置后须明确边界（推荐优先池内 / 仅限池内）并填入至少 1 条候选。",
+        "properties": {
+          "candidates": {
+            "title": "候选列表",
+            "description": "优先按适用条件和模型专长匹配并尽量组合不同模型家族，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。在「全部 Agent」设置中仅允许为外部执行器锁定模型与强度。",
+            "items": {
+              "suggestions": {
+                "title": "选择推荐竞争候选组合",
+                "description": "优先推荐强推理、架构设计与复杂方案主力组合，或留空交由调度期自省。"
+              }
+            }
+          }
+        }
+      },
+      "arenaJudgePool": {
+        "title": "Arena 独立裁判候选池",
+        "description": "可选。orchestrate-arena Phase C 独立只读裁判候选池；留空经自省选 1 席深度推理裁判（目标档位为 frontier）并优先避开 Phase B 参赛家族；配置后须明确边界（推荐仅限池内 / 优先池内）并填入至少 1 条候选。",
+        "properties": {
+          "candidates": {
+            "title": "候选列表",
+            "description": "优先按适用条件和模型专长匹配并避开 Phase B 参赛家族，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。在「全部 Agent」设置中仅允许为外部执行器锁定模型与强度。",
+            "items": {
+              "suggestions": {
+                "title": "选择推荐独立裁判组合",
+                "description": "优先推荐最高深度推理与审辩能力组合，或留空交由调度期自省。"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

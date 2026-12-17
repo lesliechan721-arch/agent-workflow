@@ -1,3 +1,4 @@
+import type { TargetAvailabilityEntry, TargetAvailabilityState } from '../ui/ui-contract.js';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import path from 'node:path';
@@ -17,7 +18,7 @@ import { assertTestReadablePath } from '../utils/test-path-fence.js';
 import type { Diagnostic } from '../output/public-result.js';
 
 export type { Diagnostic } from '../output/public-result.js';
-export type Availability = 'available' | 'missing' | 'unsupported' | 'unknown' | 'notApplicable';
+export type Availability = TargetAvailabilityState;
 export type HostEntry =
   | { kind: 'cli'; executable: string; configRoot: string }
   | { kind: 'directory'; configRoot: string }
@@ -96,12 +97,8 @@ function rethrowDiscoveryFatalError(error: unknown): void {
   rethrowFatalError(error);
   if (error instanceof Error && error.name === 'TestPathFenceError') throw error;
 }
-export interface TargetAvailabilityView extends DiscoveryResult {
-  id: PlatformTarget;
-  displayName: string;
-  selected: boolean;
-  recovery: string[];
-}
+export type TargetAvailabilityView = DiscoveryResult
+  & Required<Pick<TargetAvailabilityEntry, 'id' | 'displayName' | 'selected' | 'recovery'>>;
 export const TARGET_DISPLAY_NAMES = {
   codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity',
   opencode: 'OpenCode', pi: 'Pi', copilot: 'GitHub Copilot CLI',

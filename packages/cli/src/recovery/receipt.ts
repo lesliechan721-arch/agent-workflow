@@ -1,3 +1,4 @@
+import type { LifecycleExecutionState } from '../ui/ui-contract.js';
 import type { NativeToolChange } from '../utils/native-tool-review.js';
 import type { CommandProducerResult, PlatformName, Scope } from '../types.js';
 import type { AgentId } from '../intent/deployment-preferences.js';
@@ -43,7 +44,7 @@ export interface RecoveryTarget {
   agent: AgentId;
   scope: Scope;
   delivery: RecoveryDelivery | null;
-  execution: 'not-run' | 'no-op' | 'applied' | 'partial' | 'failed';
+  execution: LifecycleExecutionState;
   observation: 'verified' | 'missing' | 'unknown';
   content?: 'absent' | 'satisfied' | 'drifted' | 'conflict' | 'unknown';
   blockers: RecoveryDiagnostic[];

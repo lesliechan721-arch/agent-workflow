@@ -1,0 +1,73 @@
+.shell {
+  display: flex;
+  min-height: 100vh;
+  background: var(--canvas);
+}
+
+.canvas {
+  flex: 1;
+  min-width: 0;
+  background: var(--canvas);
+}
+
+.topNotice {
+  max-width: 960px;
+  margin: 16px auto 0;
+  padding: 0 48px;
+}
+
+@media (max-width: 1080px) {
+  .topNotice {
+    padding: 0 28px;
+  }
+}
+
+.centerScreen {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 24px;
+  background: var(--canvas);
+}
+
+.centerCard {
+  max-width: 440px;
+  width: 100%;
+  text-align: center;
+}
+
+.centerTitle {
+  margin: 0 0 10px;
+  font-size: var(--text-title);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.centerDesc {
+  margin: 0 0 20px;
+  font-size: var(--text-body);
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.unavailableWrap {
+  max-width: 540px;
+  margin: 80px auto;
+  padding: 0 24px;
+}
+
+.unavailablePath {
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  color: var(--muted);
+  margin: 6px 0 14px;
+  word-break: break-all;
+}
+
+.unavailableActions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 20px;
+}

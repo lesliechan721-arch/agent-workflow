@@ -1,3 +1,6 @@
+import type {
+  CommandPluginStatusEntry, PluginCatalogItem, PluginListData, PluginShowData, PluginStatusData, StatusInventoryEntry,
+} from '../ui/ui-contract.js';
 import path from 'node:path';
 import type { Scope, CatalogManifestV7Entry } from '../types.js';
 import { withCliPhase } from '../output/model.js';
@@ -11,17 +14,18 @@ import { observePreferences, normalizeAgents } from '../intent/deployment-prefer
 import { resolveWorkContext } from '../intent/work-context.js';
 import { CatalogPreparationReadScope, resolvePartialCatalogOperationContext } from '../utils/catalog-operation-context.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
+import { readPluginLocale } from '../utils/plugin-locale.js';
 import { readPluginManifest } from '../utils/manifest.js';
 import { resolveSupportedPlatforms } from '../utils/platform-support.js';
 import { readRecoveryStatus, type RecoveryStatus } from '../lifecycle/world-observer.js';
-import { countStatusRoots, countStatusTargets, evaluateObservedStatus, matchesStatusPlugin, projectProviderAssessment, type RootTargetStatus } from '../lifecycle/status-evaluator.js';
+import { countStatusRoots, countStatusTargets, evaluateObservedStatus, matchesStatusPlugin, projectProviderAssessment } from '../lifecycle/status-evaluator.js';
 import { deriveStatusRecoveryFrontier, projectPublicNextAction } from '../lifecycle/recovery-advisor.js';
 import { isConfigDiagnostic } from '../utils/plugin-config-diagnostics.js';
 
 
 export interface PublicPluginQueryOptions {
   cwd: string; env?: NodeJS.ProcessEnv; cliVersion?: string; scope?: string; context?: string;
-  requested?: boolean; target?: string[]; targets?: string[];
+  locale?: string; requested?: boolean; target?: string[]; targets?: string[];
   observeNative?: boolean;
 }
 function invalid(command: PublicResultCommandId, field: string, message: string): CommandResult {
@@ -36,7 +40,7 @@ function failureCode(error: unknown, fallback: string): string {
   const prefix = error instanceof Error ? error.message.split(':')[0] : '';
   return prefix && /^[A-Za-z][A-Za-z0-9-]*$/u.test(prefix) ? prefix : fallback;
 }
-function item(sourceId: string, entry: CatalogManifestV7Entry) {
+function item(sourceId: string, entry: CatalogManifestV7Entry): PluginCatalogItem {
   return { pluginId: `${sourceId}/${entry.name}`, sourceId, name: entry.name, kind: entry.kind, version: entry.version,
     description: entry.description, category: entry.category, ...(entry.interface ? { interface: entry.interface } : {}),
     tags: entry.tags ?? [], dependencies: entry.dependencies.map((name) => `${sourceId}/${name}`), requires: entry.requires };
@@ -57,12 +61,41 @@ export async function runPublicPluginList(options: PublicPluginQueryOptions, inp
       return commandResult(command, { requested: true, scope: options.scope, requirements: { state: observation.state, roots }, items: roots?.map((pluginId) => ({ pluginId, sourceId: parsePluginId(pluginId).sourceId!, direct: true })) ?? null },
         { status: roots === null ? 'blocked' : 'success', diagnostics: roots === null ? [publicDiagnostic('pluginIntentStateInvalid')] : [] });
     }
-    const catalog = await resolvePartialCatalogOperationContext({ env, debugLogger: context.debugLogger });
-    const valid = catalog.catalog.sources.filter((source) => source.resolution);
-    const diagnostics = catalog.catalog.sources.filter((source) => source.error).map((source) => publicDiagnostic('sourceActiveUnavailable', { sourceId: source.sourceId }));
-    return commandResult(command, { requested: false, items: valid.flatMap((source) => source.resolution!.manifest.entries.map((entry) => item(source.sourceId, entry))),
-      coverage: { sources: valid.map((source) => source.sourceId), complete: diagnostics.length === 0 } },
-    { status: diagnostics.length ? valid.length ? 'partial' : 'blocked' : 'success', diagnostics });
+    const scope = new CatalogPreparationReadScope({ env });
+    const catalog = options.locale
+      ? await scope.resolveManifestOnly()
+      : (await resolvePartialCatalogOperationContext({ env, debugLogger: context.debugLogger })).catalog;
+    const sources: string[] = [];
+    const diagnostics = [];
+    const warnings = [];
+    const items: PluginCatalogItem[] = [];
+    for (const { sourceId, resolution } of catalog.sources) {
+      if (!resolution) {
+        diagnostics.push(publicDiagnostic('sourceActiveUnavailable', { sourceId }));
+        continue;
+      }
+      // Manifest-only resolution defers plugin validation. Publish each source as a whole.
+      const sourceItems = [];
+      const sourceWarnings = [];
+      try {
+        for (const entry of resolution.manifest.entries) {
+          const original = item(sourceId, entry);
+          if (!options.locale) { sourceItems.push(original); continue; }
+          const plugin = await CatalogPreparationReadScope.readConfigPluginManifest(scope, resolution, entry.name);
+          const { display, i18n, warnings: notices } = await readPluginLocale(plugin, options.locale);
+          sourceWarnings.push(...notices);
+          sourceItems.push({ ...original, ...display, i18n });
+        }
+      } catch {
+        diagnostics.push(publicDiagnostic('sourceActiveUnavailable', { sourceId }));
+        continue;
+      }
+      sources.push(sourceId);
+      items.push(...sourceItems);
+      warnings.push(...sourceWarnings);
+    }
+    return commandResult(command, { requested: false, items, coverage: { sources, complete: diagnostics.length === 0 } } satisfies PluginListData,
+      { status: diagnostics.length ? sources.length ? 'partial' : 'blocked' : 'success', diagnostics: [...diagnostics, ...warnings] });
   } catch { return queryFailure(command, options.requested ? 'projectRootUnavailable' : 'catalogReadFailed'); }
 }
 
@@ -74,14 +107,21 @@ export async function runPublicPluginShow(pluginId: string, options: PublicPlugi
   try { parsed = parsePluginId(pluginId); } catch { return invalid(command, 'plugin', 'Specify a valid source-qualified plugin ID.'); }
   if (!parsed.sourceId) return invalid(command, 'plugin', 'Plugin show requires a source-qualified plugin ID.');
   try {
-    const catalog = await resolvePartialCatalogOperationContext({ env, sourceIds: [parsed.sourceId], debugLogger: context.debugLogger });
-    const source = catalog.catalog.sources[0]?.resolution;
+    const scope = new CatalogPreparationReadScope({ env });
+    const catalog = options.locale
+      ? await scope.resolveManifestOnly({ sourceIds: [parsed.sourceId] })
+      : (await resolvePartialCatalogOperationContext({ env, sourceIds: [parsed.sourceId], debugLogger: context.debugLogger })).catalog;
+    const source = catalog.sources[0]?.resolution;
     if (!source) return queryFailure(command, 'sourceActiveUnavailable');
     const entry = source.manifest.entries.find((entry) => entry.name === parsed.pluginName);
     if (!entry) return queryFailure(command, 'pluginUnavailable');
-    const plugin = await readPluginManifest(path.join(source.rootDir, 'plugins', parsed.pluginName), { mode: 'bundle' });
+    const plugin = options.locale
+      ? await CatalogPreparationReadScope.readConfigPluginManifest(scope, source, parsed.pluginName)
+      : await readPluginManifest(path.join(source.rootDir, 'plugins', parsed.pluginName), { mode: 'bundle' });
+    const localized = options.locale ? await readPluginLocale(plugin, options.locale) : undefined;
     const manifest = plugin.manifest;
-    return commandResult(command, { ...item(parsed.sourceId, entry), targets: [...resolveSupportedPlatforms(manifest)],
+    return commandResult(command, { ...item(parsed.sourceId, entry),
+      ...(localized ? { ...localized.display, i18n: localized.i18n } : {}), targets: [...resolveSupportedPlatforms(manifest)],
       components: {
         skill: { staticDeclared: Boolean(manifest.skills) },
         mcp: { staticDeclared: Boolean(manifest.mcpServers) },
@@ -96,16 +136,9 @@ export async function runPublicPluginShow(pluginId: string, options: PublicPlugi
       invocationPolicy: { declarations: manifest.extensions?.permissions?.length ?? 0 },
       ...(manifest.command ? { command: { mode: manifest.command.mode, runtimeConfigScope: manifest.command.runtimeConfig?.scope ?? null,
         ...(manifest.command.mode === 'static' ? { routes: manifest.command.routes } : { refreshKeys: manifest.command.refreshKeys }) } } : {}),
-      config: { available: Boolean(manifest.config), schemaCommand: ['aw', 'plugin', 'config', 'schema', pluginId] } });
+      config: { available: Boolean(manifest.config), schemaCommand: ['aw', 'plugin', 'config', 'schema', pluginId] } } satisfies PluginShowData & Record<string, unknown>,
+    { diagnostics: localized?.warnings });
   } catch { return queryFailure(command, 'pluginManifestUnavailable'); }
-}
-
-interface StatusInventoryEntry {
-  pluginId: string;
-  sourceId: string;
-  sourceState: string;
-  blockerCodes: string[];
-  targetResults: RootTargetStatus[];
 }
 
 function statusInventory(status: RecoveryStatus, report: ReturnType<typeof evaluateObservedStatus>): StatusInventoryEntry[] {
@@ -183,7 +216,7 @@ export async function runPublicPluginStatus(plugins: string[], options: PublicPl
       const diagnostics = [publicDiagnostic(failureCode(error, 'statusUnavailable'))];
       return commandResult(command, { schemaVersion: 3, context: work.context, requirements: { state, declarations }, targetPolicy, selection,
         inventory: null, extraObserved: [], coverage: { ...scopeCoverage, native: false, portable: false, requestComplete: false },
-        targetCounts: countStatusTargets([]), rootCounts: countStatusRoots([]), allSatisfied: null, inSync: null },
+        targetCounts: countStatusTargets([]), rootCounts: countStatusRoots([]), allSatisfied: null, inSync: null } satisfies PluginStatusData & Record<string, unknown>,
       { status: 'blocked', diagnostics, nextActions: projectPublicNextAction(deriveStatusRecoveryFrontier({ rootResults: [], diagnostics })) });
     }
 
@@ -193,7 +226,7 @@ export async function runPublicPluginStatus(plugins: string[], options: PublicPl
     const report = evaluateObservedStatus(status, { plugins, targets: filters });
     const inventory = declarations.some(({ roots }) => roots === null) || status.inventory === null || !status.boundGraph
       ? null : statusInventory(status, report);
-    const commandPlugins = (status.commandPlugins ?? []).filter(({ pluginId }) => matchesStatusPlugin(pluginId, plugins))
+    const commandPlugins: CommandPluginStatusEntry[] = (status.commandPlugins ?? []).filter(({ pluginId }) => matchesStatusPlugin(pluginId, plugins))
       .map(({ pluginId, state, required, package: view, expectedVersion }) => ({
         pluginId, kind: 'command' as const, state, scope: 'user' as const, required, expectedVersion,
         ...(view ? { packageId: view.packageId, revision: view.revision, installedVersion: view.pluginVersion,
@@ -242,7 +275,7 @@ export async function runPublicPluginStatus(plugins: string[], options: PublicPl
       coverage: { ...scopeCoverage, native: status.coverage.native, portable: status.coverage.portable, requestComplete },
       targetCounts: inventory === null ? countStatusTargets([]) : report.targetCounts,
       rootCounts: inventory === null ? countStatusRoots([]) : report.rootCounts,
-      allSatisfied: inventory === null ? null : report.allSatisfied, inSync: inventory === null ? null : report.inSync }, {
+      allSatisfied: inventory === null ? null : report.allSatisfied, inSync: inventory === null ? null : report.inSync } satisfies PluginStatusData & Record<string, unknown>, {
       status: configurationBlocked ? 'blocked' : incomplete || blocked ? usable ? 'partial' : 'blocked' : 'success',
       diagnostics: [...new Map(diagnostics.map((entry) => [JSON.stringify(entry), entry])).values()],
       nextActions: projectPublicNextAction(deriveStatusRecoveryFrontier({ rootResults: report.rootResults, selectedTargets: report.selectedTargets, graph: status.boundGraph,

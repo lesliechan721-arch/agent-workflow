@@ -1,33 +1,14 @@
+import type { CommandResult, NextAction } from '../ui/ui-contract.js';
 import type { CommandProducerResult } from '../types.js';
-import type { SkillInvocationControl } from '../utils/skill-invocation-warning.js';
-import type { PermissionAction } from './component-delivery.js';
 import { redactString } from './redact.js';
 import type { PublicResultCommandId } from './public-command-ids.js';
-import type { CrossScopeActionLevel } from '../lifecycle/action-planner.js';
 import type { CommandManagementResult } from '../commands/managed-commands.js';
 
+export type { CommandResult, CommandStatus, Confirmation, ConfirmationEffect, Diagnostic, NextAction, PermissionRuleChange } from '../ui/ui-contract.js';
 export { renderPublicResult } from './render/views/index.js';
 export type { RenderOptions } from './render/style.js';
 export const CLI_OUTPUT_SCHEMA_VERSION = 2;
 
-export interface PermissionRuleChange {
-  change: 'add' | 'remove';
-  effect: Exclude<PermissionAction, 'sandbox'>;
-  resource: string;
-}
-
-export interface Diagnostic {
-  code: string;
-  severity: 'info' | 'warning' | 'error';
-  message: string;
-  subject?: { pluginId?: string; sourceId?: string; target?: string; scope?: 'user' | 'project'; field?: string };
-  detail?: { reasonCode: string; path?: string; configKey?: string; fieldKeys?: string[]; skillInvocationControls?: SkillInvocationControl[];
-    skippedPermissionActions?: PermissionAction[]; permissionResource?: string; permissionAction?: Exclude<PermissionAction, 'sandbox'>;
-    permissionChanges?: PermissionRuleChange[] };
-}
-export type NextAction =
-  | { kind: 'command'; argv: string[]; reason: string; requiresConfirmation: boolean }
-  | { kind: 'manual'; message: string };
 export type PublicCommandProducerResult = Omit<CommandProducerResult, 'errors' | 'recoveryActions'> & { blockerCodes: string[] };
 
 export function commandPackageRecoveryActions(results: readonly CommandProducerResult[] = []): NextAction[] {
@@ -53,29 +34,6 @@ export async function projectManagedCommandRecovery(receipt: CommandManagementRe
   return { ...result, nextActions };
 }
 
-export interface ConfirmationEffect {
-  readonly code: string;
-  readonly message: string;
-  readonly subject?: Diagnostic['subject'];
-  readonly impact: 'selected-scope' | 'user-wide' | 'shared' | 'unknown';
-  readonly actionLevel?: CrossScopeActionLevel;
-  readonly versionChange?: { readonly from?: string; readonly to?: string };
-  readonly affectedLocalConsumers?: readonly string[];
-}
-export interface Confirmation {
-  readonly required: boolean;
-  readonly provided: boolean;
-  readonly effects: ConfirmationEffect[];
-}
-
-export interface CommandResult<T extends object = Record<string, unknown>> {
-  schemaVersion: typeof CLI_OUTPUT_SCHEMA_VERSION;
-  command: string | null;
-  status: 'success' | 'partial' | 'blocked' | 'failed';
-  data: T | Record<string, never>;
-  diagnostics: Diagnostic[];
-  nextActions: NextAction[];
-}
 export function commandResult<T extends object>(command: PublicResultCommandId | null, data: T | Record<string, never>, options: Partial<Pick<CommandResult<T>, 'status' | 'diagnostics' | 'nextActions'>> = {}): CommandResult<T> {
   return { schemaVersion: CLI_OUTPUT_SCHEMA_VERSION, command, status: options.status ?? 'success', data, diagnostics: options.diagnostics ?? [], nextActions: options.nextActions ?? [] };
 }

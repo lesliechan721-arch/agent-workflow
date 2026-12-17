@@ -406,7 +406,7 @@ export async function readCatalogWorkspace(
       ? rawManifest as Record<string, unknown>
       : undefined;
     const rawName = typeof rawRecord?.name === 'string' ? rawRecord.name : entry.name;
-    const configSource = extractExternalConfigDefinitionSource(rawName, rawManifest);
+    const configSource = extractExternalConfigDefinitionSource(rawName, rawManifest, pluginRoot);
     if (configSource) externalConfigSources[rawName] = configSource;
     const rawDependencies = Array.isArray(rawRecord?.dependencies)
       ? rawRecord.dependencies.filter((dep): dep is string => typeof dep === 'string')

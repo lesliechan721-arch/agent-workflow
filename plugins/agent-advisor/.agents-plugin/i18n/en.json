@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "plugin": {
+    "displayName": "Agent Advisor",
+    "shortDescription": "Independent second-opinion advisor and cross-model comparison across Agents and domains",
+    "description": "Independent read-only second opinions for any task: consult a cross-model advisor before high-stakes decisions or when stuck, compare multiple diverse models in parallel on major disagreements, and verify every point in the main session."
+  },
+  "config": {
+    "groups": {
+      "consult-advisor": {
+        "title": "consult-advisor"
+      }
+    },
+    "fields": {
+      "advisorPool": {
+        "title": "Advisor candidate pool",
+        "description": "Optional. Leave empty to follow agent-subagent defaults and dynamic introspection (target tier: frontier, adapting reasoning effort to decision stakes). Once configured, choose a pool boundary (prefer or strict) and add at least one candidate.",
+        "properties": {
+          "candidates": {
+            "title": "Candidates",
+            "description": "Matched by applicability conditions and model strengths, breaking ties by array order. Omit the model for dynamic introspection. In All Agents settings, model and effort can only be pinned for external executors.",
+            "items": {
+              "suggestions": {
+                "title": "Choose a recommended advisor preset",
+                "description": "Prioritizes high-judgment, deep-reasoning model presets, or leave empty for dynamic introspection."
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
