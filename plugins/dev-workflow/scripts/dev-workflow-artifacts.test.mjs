@@ -116,6 +116,8 @@ function assertSkillClosure(skillName, files) {
     );
     assert.doesNotMatch(body, /\b(?:Antigravity|Codex|Claude)\b|inspect --executor native/u, `${skillName}/${name}`);
     if (name !== 'README.md') {
+      // Static contract exception: shipped Skill instructions and subagent briefs are forwarded verbatim to external executors where attack phrasing ("尝试打穿"/"实测破防") triggered cyberPolicy false-positive refusals; behavior test is not suitable because third-party provider content filters cannot be deterministically reproduced offline.
+      assert.doesNotMatch(body, /尝试打穿|实测破防/u, `${skillName}/${name}`);
       assert.doesNotMatch(
         body,
         /routing(?:Mode|Rules|Scope)|default(?:Pool|Candidates)|(?:arena(?:Judge)?|review|verify)Pool|explicit-only|基座仅宿主原生护栏|仅显式执行器|未配置专属|遵守其统一裁决优先级|任务明确禁止外发材料时|由模型 ID 编码|宿主默认|后端默认|按基座策略自省择优|经自省|无固定(?:多候选|独立裁判|对抗)座次|`(?:simple|general|complex|advanced|deep)`|长上下文/u,

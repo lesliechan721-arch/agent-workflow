@@ -18,7 +18,7 @@
 | 易混对 | 选型分界 |
 | --- | --- |
 | `dev-investigate` vs `dev-debug` | 只读查机制、历史设计或 profile/trace 用 `dev-investigate`；需要复现故障并二分定位根因改用 `dev-debug` |
-| `dev-review` vs `dev-verify` | 只读双轴代码/规格审查（高危自动升级 2 席对抗实测）用 `dev-review`；在真实 CLI/API/UI/存储表面核验功能行为用 `dev-verify` |
+| `dev-review` vs `dev-verify` | 只读双轴代码/规格审查（高危自动升级 2 席独立边界实测）用 `dev-review`；在真实 CLI/API/UI/存储表面核验功能行为用 `dev-verify` |
 | `dev-verify` vs `dev-verify-author` | 消费既有 `verify-*` 核验当前改动用 `dev-verify`（不自动改写资产）；新建或系统维护项目 `verify-*` 须显式调用 `dev-verify-author` |
 | `dev-guard-author` vs `dev-retro` / `dev-verify-author` | 历史仓建基或常态维护原生静态门禁、自缩减棘轮、特例治理与 CI 接线（跨领域漂移只探不代劳）须显式调用 `dev-guard-author`；复盘会话环境摩擦或改进本仓一手 Skill 用 `dev-retro`；建/维端到端运行验证 Skill 与功能地图用 `dev-verify-author` |
 | `dev-benchmark` vs `dev-verify` / `dev-tdd` | 延迟/吞吐/提速声明核验用 `dev-benchmark`；功能正确性验收用 `dev-verify`；新增/评估自动化回归测试用 `dev-tdd` |
@@ -32,7 +32,7 @@
 | 字段 | 消费入口与用途 | 目标档位与选席策略 | 配置陷阱 |
 | --- | --- | --- | --- |
 | `verifyPool` | `dev-verify` 独立干净上下文实测验真（**1 席**） | 目标档位 `standard`；UI/视觉与 CLI/API 可用 `modelProfiles.strengths`/`avoid` 或 `useWhen` 分流，视觉核对避开纯文本模型 | 留空沿用 `agent-subagent` 路由与自省；推荐 `scope: "prefer"` |
-| `reviewPool` | `dev-review` 常规独立视角审查（默认 **1 席**，按需多席拆分，与作者异构）与对抗实测破防（**2 席**，跨家族异构） | 常规目标档位 `strong`；对抗目标档位 `frontier` | 多席异构补位条目请留空 `useWhen`，避免在对抗实测时因互斥 `useWhen` 全部排除导致 `strict` 池无可用条目 |
+| `reviewPool` | `dev-review` 常规独立视角审查（默认 **1 席**，按需多席拆分，与作者异构）与独立边界实测（**2 席**，跨家族异构） | 常规目标档位 `strong`；边界实测目标档位 `frontier` | 多席异构补位条目请留空 `useWhen`，避免在边界实测时因互斥 `useWhen` 全部排除导致 `strict` 池无可用条目 |
 
 - **配置顺序与动态建议**：
   1. 若要在候选池使用外部执行器，必须先在 `agent-subagent` 的 `subagentCommands` 中保存该 `key`（跨插件 `valueRef` 只读上游已保存配置，不读草稿），并执行 `agent-subagent` 的 `apply` 使其运行态命令包生效。
@@ -55,5 +55,5 @@
 | 配置 `verifyPool` / `reviewPool` 时外部执行器 `key` 校验不通过 | 跨插件 `valueRef` 找不到上游已保存 `key` | 先查 `aw plugin config get <source/agent-subagent> subagentCommands --json`，确认已保存对应 `key`（且非未保存草稿） |
 | 改完 `verifyPool` / `reviewPool` 但审查或验证仍沿用旧路由 | 保存后未 `apply`，或 `agent-subagent` 未同步 | 执行 `aw plugin config apply <source/dev-workflow>`；若片段渲染报错，先同步 `agent-subagent` |
 | 候选池配了外部执行器却始终只走宿主原生 | 基座开启全局禁外发，或修改候选池后尚未 `apply` | 检查 `aw plugin config get <source/agent-subagent> routingMode --json` 是否为 `"native-only"`，并确认已执行 `aw plugin config apply <source/dev-workflow>` |
-| `dev-review` 升级对抗实测时无可用候选 | `reviewPool.scope: "strict"` 且全部条目填了互斥 `useWhen`（或对应执行器不可用） | 放宽为 `"prefer"`，或补充留空 `useWhen` 的异构候选 |
+| `dev-review` 升级独立边界实测时无可用候选 | `reviewPool.scope: "strict"` 且全部条目填了互斥 `useWhen`（或对应执行器不可用） | 放宽为 `"prefer"`，或补充留空 `useWhen` 的异构候选 |
 | 日常对话未自动触发 `dev-workflow` / `dev-design` / `dev-implement` / `dev-retro` / `dev-guard-author`，或找不到 `dev-backlog` | 主流程、复盘与资产维护入口按设计关闭了模型隐式调用，且本插件不设独立 `dev-backlog` | 提示用户显式调用（如 `$dev-workflow`、`$dev-workflow 整理 backlog`、`$dev-retro`、`$dev-guard-author` 或 `/dev-workflow:dev-design`） |
