@@ -449,3 +449,232 @@ export interface SourceMutationRequest extends ContextQuery {
   yes?: boolean;
   scriptTimeoutMs?: number;
 }
+
+export type ConfigProfileLayer = 'common' | PlatformTarget;
+
+export interface ConfigProfileLayerPatchDto {
+  set?: Record<string, unknown>;
+  unset?: string[];
+}
+
+export interface ConfigProfilePluginEntryDto {
+  binding: { kind: 'source'; sourceIdentity: string };
+  common?: ConfigProfileLayerPatchDto;
+  platforms?: Partial<Record<PlatformTarget, ConfigProfileLayerPatchDto>>;
+}
+
+export interface ConfigProfileDocumentDto {
+  schemaVersion: 1;
+  id: string;
+  name: string;
+  description?: string;
+  plugins: Record<string, ConfigProfilePluginEntryDto>;
+}
+
+export interface ConfigProfileCaptureSpecDto {
+  id: string;
+  name: string;
+  description?: string;
+  overwrite?: boolean;
+  selections: Array<{
+    pluginId: string;
+    layers: Array<{
+      layer: ConfigProfileLayer;
+      includeFields?: string[];
+      excludeFields?: string[];
+    }>;
+  }>;
+}
+
+export interface ConfigProfileIssueDto {
+  type: 'missing-required' | 'invalid-config';
+  code?: string;
+  key: string;
+  source?: 'default' | 'common' | 'platform' | 'missing';
+  message: string;
+}
+
+export interface ConfigProfileUnsetEffectiveProjectionDto {
+  validity: 'valid' | 'invalid' | 'missing';
+  sourceLayer: 'common' | 'default' | 'missing';
+  value?: unknown;
+  issues?: ConfigProfileIssueDto[];
+}
+
+export interface ConfigProfileFieldDiffDto {
+  pluginId: string;
+  layer: ConfigProfileLayer;
+  fieldKey: string;
+  kind: 'add' | 'change' | 'unset' | 'unchanged';
+  currentValue?: unknown;
+  targetValue?: unknown;
+  effectiveAfterUnset?: ConfigProfileUnsetEffectiveProjectionDto;
+}
+
+export type ConfigProfileStatus = 'matched' | 'drifted' | 'invalid';
+
+export interface ConfigProfileSummaryDto {
+  id: string;
+  name: string;
+  description?: string;
+  status: ConfigProfileStatus;
+  diffCount: number;
+  code?: string;
+  message?: string;
+}
+
+export interface ConfigProfileListData {
+  profiles?: ConfigProfileSummaryDto[];
+}
+
+export interface ConfigProfileShowData extends ConfigProfileSummaryDto {
+  document?: ConfigProfileDocumentDto;
+  diffs?: ConfigProfileFieldDiffDto[];
+}
+
+export interface ConfigProfileSaveData {
+  document?: ConfigProfileDocumentDto;
+  excludedSensitiveFields?: Array<{ pluginId: string; layer: ConfigProfileLayer; fieldKey: string }>;
+  confirmation?: Confirmation | null;
+}
+
+export interface ConfigProfileEditData {
+  document?: ConfigProfileDocumentDto;
+  created?: boolean;
+  dryRun?: boolean;
+  confirmation?: Confirmation | null;
+}
+
+export interface ConfigProfileDeleteData {
+  id?: string;
+  deleted?: boolean;
+  confirmation?: Confirmation | null;
+}
+
+export interface ConfigProfilePreviewTargetDto {
+  pluginId: string;
+  target: PlatformTarget;
+  scope: 'user' | 'project';
+  action: 'refresh' | 'upgrade' | 'no-op' | 'blocked';
+  blockerCodes: string[];
+}
+
+export interface ConfigProfilePreviewCommandPackageDto {
+  packageId: string;
+  selector: string;
+  pluginId: string;
+  hasPluginIntent: boolean;
+  platforms: PlatformTarget[];
+  includeCommon: boolean;
+  action: 'update' | 'upgrade' | 'no-op' | 'blocked';
+  blockerCodes: string[];
+}
+
+export interface ConfigProfileUpgradeBlockerDto {
+  kind: 'plugin' | 'commandPackage';
+  id: string;
+  code: 'nativeToolSyncRequired' | 'configApplyVersionMismatch' | 'sourceContentMismatch';
+  installedVersion?: string;
+  activeVersion?: string;
+}
+
+export interface ConfigProfileApplyData {
+  operationId?: string;
+  profileId?: string;
+  mode?: 'apply' | 'save-only' | 'apply-only';
+  configWrite?: 'notStarted' | 'succeeded' | 'partial' | 'failed';
+  configWriteDetails?: {
+    writtenPlugins: string[];
+    unchangedPlugins: string[];
+    unattemptedPlugins: string[];
+    failedPlugins: Array<{ pluginId: string; code: string; message: string }>;
+  };
+  previewTargets?: ConfigProfilePreviewTargetDto[];
+  previewCommandPackages?: ConfigProfilePreviewCommandPackageDto[];
+  apply?: {
+    schemaVersion: 3;
+    state: 'succeeded' | 'partial' | 'skipped' | 'unavailable';
+    nodeResults: LifecycleNodeResult[];
+    rootResults: RootTargetStatus[];
+    commandResults?: Array<{
+      packageId: string;
+      selector: string;
+      action: string;
+      state: string;
+      blockerCodes?: string[];
+    }>;
+    skipReason?: string;
+  };
+  upgradeBlockers?: ConfigProfileUpgradeBlockerDto[];
+  confirmation?: Confirmation | null;
+}
+
+export type ConfigProfileApplyProgressEventDto =
+  | {
+    event: 'progress';
+    protocol: 'aw.progress.v1';
+    operationId: string;
+    stage: 'preflight' | 'writing';
+    state: 'running' | 'completed' | 'failed';
+  }
+  | {
+    event: 'progress';
+    protocol: 'aw.progress.v1';
+    operationId: string;
+    stage: 'target';
+    target: PlatformTarget;
+    state: 'pending' | 'running' | 'completed' | 'failed' | 'blocked';
+    message?: string;
+  };
+
+export type ConfigProfileApplyStreamFrame =
+  | ConfigProfileApplyProgressEventDto
+  | { event: 'result'; receipt: CliReceipt<ConfigProfileApplyData> }
+  | { event: 'error'; code: string; status: number; message?: string };
+
+export interface CommandPackageSyncData {
+  packages?: unknown[];
+  orphanedPackages?: unknown[];
+  changes?: Array<{ kind: string; id: string; action: string }>;
+  nativeToolChanges?: unknown[];
+  packageReview?: unknown;
+  recoveryActions?: string[];
+  confirmation?: Confirmation | null;
+}
+
+export interface ConfigProfileSaveRequest extends ContextQuery {
+  spec?: ConfigProfileCaptureSpecDto;
+  id?: string;
+  name?: string;
+  description?: string;
+  overwrite?: boolean;
+  reuseExistingScope?: boolean;
+}
+
+export interface ConfigProfileEditRequest extends ContextQuery {
+  document: ConfigProfileDocumentDto;
+  create?: boolean;
+}
+
+export interface ConfigProfileViewRequest extends ContextQuery {
+  pluginId: string;
+  platform?: PlatformTarget;
+  draft?: ConfigProfileDocumentDto;
+}
+
+export interface ConfigProfileSuggestionsRequest extends ContextQuery {
+  pluginId: string;
+  fieldPath: string;
+  platform?: PlatformTarget;
+  deps?: Record<string, unknown>;
+  timeoutMs?: number;
+  draft?: ConfigProfileDocumentDto;
+}
+
+export interface ConfigProfileApplyRequest extends ContextQuery {
+  noApply?: boolean;
+  sync?: boolean;
+  applyOnly?: boolean;
+  yes?: boolean;
+  scriptTimeoutMs?: number;
+}
