@@ -1,4 +1,4 @@
-import { TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
+import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
 import type {
   ConfigProfileDocumentDto,
   ConfigProfileFieldDiffDto,
@@ -6,14 +6,53 @@ import type {
   ConfigProfileLayerPatchDto,
   ConfigProfilePluginEntryDto,
   ConfigProfileUnsetEffectiveProjectionDto,
+  ConfirmationEffect,
+  Diagnostic,
+  DiagnosticSubject,
   PlatformTarget,
   SourceStatusEntry,
   UiLocale,
 } from '../../types.ts';
 import { cloneValue, deepEqual } from '../config/configEngine.ts';
-import { getProfileMessages } from './profileMessages.ts';
+import { formatProfileMessage, getProfileMessages } from './profileMessages.ts';
 
 export type OfflineFieldMode = 'set' | 'unset' | 'excluded';
+
+export interface RedactedFieldCoordinate {
+  pluginId: string;
+  layer: ConfigProfileLayer;
+  fieldKey: string;
+}
+
+export function makeRedactedFieldKey(
+  pluginId: string,
+  layer: ConfigProfileLayer,
+  fieldKey: string,
+): string {
+  return `${pluginId}\0${layer}\0${fieldKey}`;
+}
+
+export function makeScopedKvKey(
+  pluginId: string,
+  layer: ConfigProfileLayer,
+  kvScopePath: string,
+): string {
+  return `${pluginId}\0${layer}\0${kvScopePath}`;
+}
+
+export function parseScopedKvKey(
+  scopedKey: string,
+): { pluginId: string; layer: ConfigProfileLayer; kvScopePath: string } | null {
+  const first = scopedKey.indexOf('\0');
+  if (first === -1) return null;
+  const second = scopedKey.indexOf('\0', first + 1);
+  if (second === -1) return null;
+  return {
+    pluginId: scopedKey.slice(0, first),
+    layer: scopedKey.slice(first + 1, second) as ConfigProfileLayer,
+    kvScopePath: scopedKey.slice(second + 1),
+  };
+}
 
 const PROFILE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const WIN_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
@@ -219,29 +258,26 @@ export function updateDraftField(
   value: unknown,
   sourceIdentity: string,
 ): ConfigProfileDocumentDto {
-  const next = cloneValue(doc);
-  let entry: ConfigProfilePluginEntryDto | undefined = next.plugins[pluginId];
-  if (!entry) {
-    if (mode === 'excluded') return next;
-    entry = { binding: { kind: 'source', sourceIdentity } };
-    next.plugins[pluginId] = entry;
-  }
+  const prevEntry = doc.plugins[pluginId];
+  if (!prevEntry && mode === 'excluded') return doc;
 
-  let patch: ConfigProfileLayerPatchDto | undefined;
-  if (layer === 'common') {
-    patch = entry.common ?? {};
-    entry.common = patch;
-  } else {
-    entry.platforms = entry.platforms ?? {};
-    patch = entry.platforms[layer] ?? {};
-    entry.platforms[layer] = patch;
-  }
+  const entry: ConfigProfilePluginEntryDto = prevEntry
+    ? {
+        binding: prevEntry.binding,
+        ...(prevEntry.common ? { common: prevEntry.common } : {}),
+        ...(prevEntry.platforms ? { platforms: { ...prevEntry.platforms } } : {}),
+      }
+    : { binding: { kind: 'source', sourceIdentity } };
 
-  const nextSet: Record<string, unknown> = { ...(patch.set ?? {}) };
-  let nextUnset: string[] = [...(patch.unset ?? [])];
+  const prevPatch: ConfigProfileLayerPatchDto | undefined =
+    layer === 'common' ? entry.common : entry.platforms?.[layer];
+
+  const nextSet: Record<string, unknown> = { ...(prevPatch?.set ?? {}) };
+  let nextUnset: string[] = [...(prevPatch?.unset ?? [])];
 
   if (mode === 'set') {
-    nextSet[fieldKey] = cloneValue(value);
+    // Structural sharing: preserve object references (e.g. object-array row WeakMap identities)
+    nextSet[fieldKey] = value;
     nextUnset = nextUnset.filter((k) => k !== fieldKey);
   } else if (mode === 'unset') {
     delete nextSet[fieldKey];
@@ -255,6 +291,8 @@ export function updateDraftField(
   if (Object.keys(nextSet).length > 0) cleanedPatch.set = nextSet;
   if (nextUnset.length > 0) cleanedPatch.unset = nextUnset;
 
+  const nextPlugins: Record<string, ConfigProfilePluginEntryDto> = { ...doc.plugins };
+
   if (!cleanedPatch.set && !cleanedPatch.unset) {
     if (layer === 'common') {
       delete entry.common;
@@ -263,15 +301,24 @@ export function updateDraftField(
       if (Object.keys(entry.platforms).length === 0) delete entry.platforms;
     }
     if (!entry.common && (!entry.platforms || Object.keys(entry.platforms).length === 0)) {
-      delete next.plugins[pluginId];
+      delete nextPlugins[pluginId];
+    } else {
+      nextPlugins[pluginId] = entry;
     }
-  } else if (layer === 'common') {
-    entry.common = cleanedPatch;
   } else {
-    entry.platforms![layer] = cleanedPatch;
+    if (layer === 'common') {
+      entry.common = cleanedPatch;
+    } else {
+      entry.platforms = entry.platforms ?? {};
+      entry.platforms[layer] = cleanedPatch;
+    }
+    nextPlugins[pluginId] = entry;
   }
 
-  return next;
+  return {
+    ...doc,
+    plugins: nextPlugins,
+  };
 }
 
 export function removeLayerFromDraft(
@@ -279,19 +326,33 @@ export function removeLayerFromDraft(
   pluginId: string,
   layer: ConfigProfileLayer,
 ): ConfigProfileDocumentDto {
-  const next = cloneValue(doc);
-  const entry = next.plugins[pluginId];
-  if (!entry) return next;
+  const prevEntry = doc.plugins[pluginId];
+  if (!prevEntry) return doc;
+
+  const entry: ConfigProfilePluginEntryDto = {
+    binding: prevEntry.binding,
+    ...(prevEntry.common ? { common: prevEntry.common } : {}),
+    ...(prevEntry.platforms ? { platforms: { ...prevEntry.platforms } } : {}),
+  };
+
   if (layer === 'common') {
     delete entry.common;
   } else if (entry.platforms) {
     delete entry.platforms[layer];
     if (Object.keys(entry.platforms).length === 0) delete entry.platforms;
   }
+
+  const nextPlugins: Record<string, ConfigProfilePluginEntryDto> = { ...doc.plugins };
   if (!entry.common && (!entry.platforms || Object.keys(entry.platforms).length === 0)) {
-    delete next.plugins[pluginId];
+    delete nextPlugins[pluginId];
+  } else {
+    nextPlugins[pluginId] = entry;
   }
-  return next;
+
+  return {
+    ...doc,
+    plugins: nextPlugins,
+  };
 }
 
 export function normalizeProfileDocument(doc: ConfigProfileDocumentDto): ConfigProfileDocumentDto {
@@ -372,4 +433,136 @@ export function countDraftChanges(
     }
   }
   return changes;
+}
+
+function formatSubjectPrefix(
+  subject: DiagnosticSubject | undefined,
+  locale: UiLocale,
+  pluginDisplayNames?: ReadonlyMap<string, string>,
+): string {
+  if (!subject) return '';
+  const parts: string[] = [];
+  if (subject.pluginId) {
+    parts.push(pluginDisplayNames?.get(subject.pluginId) ?? subject.pluginId);
+  } else if (subject.sourceId) {
+    parts.push(subject.sourceId);
+  }
+  if (subject.target) {
+    parts.push(formatLayerLabel(subject.target as ConfigProfileLayer, locale));
+  }
+  if (subject.field) {
+    parts.push(subject.field);
+  }
+  return parts.join(' · ');
+}
+
+export function formatProfileCodeMessage(
+  code: string | undefined,
+  locale: UiLocale,
+): string {
+  const pm = getProfileMessages(locale);
+  const gm = getMessages(locale);
+  switch (code) {
+    case 'profileSensitiveFieldDenied':
+      return pm.diagProfileSensitiveFieldDenied;
+    case 'profileSourceMissing':
+      return pm.diagProfileSourceMissing;
+    case 'profileSourceIdentityMismatch':
+      return pm.diagProfileSourceIdentityMismatch;
+    case 'profileSchemaInvalid':
+      return pm.diagProfileSchemaInvalid;
+    case 'profileVersionUnsupported':
+      return pm.diagProfileVersionUnsupported;
+    case 'profileInvalid':
+      return pm.diagProfileInvalid;
+    case 'profileNotFound':
+      return pm.diagProfileNotFound;
+    case 'profileDrifted':
+      return pm.diagProfileDrifted;
+    case 'configReferenceInUse':
+      return pm.diagConfigReferenceInUse;
+    case 'valueRefMissing':
+      return pm.diagValueRefMissing;
+    case 'configApplyVersionMismatch':
+      return pm.diagConfigApplyVersionMismatch;
+    case 'sourceContentMismatch':
+      return pm.diagSourceContentMismatch;
+    case 'nativeToolSyncRequired':
+      return pm.diagNativeToolSyncRequired;
+    case 'targetsNotConfigured':
+      return pm.diagTargetsNotConfigured;
+    case 'platformMutationFailed':
+    case 'targetWriteFailed':
+      return pm.diagPlatformMutationFailed;
+    case 'configWriteFailed':
+      return pm.diagConfigWriteFailed;
+    case 'commandRuntimeConfigInvalid':
+      return pm.diagCommandRuntimeConfigInvalid;
+    case 'syncPluginNotDesired':
+      return pm.diagSyncPluginNotDesired;
+    case 'confirmationRequired':
+      return pm.diagConfirmationRequired;
+    case 'writeInProgress':
+      return gm.errWriteInProgress;
+    default:
+      return pm.diagFallback;
+  }
+}
+
+export function formatProfileDiagnosticMessage(
+  diagnostic: Diagnostic,
+  locale: UiLocale,
+  pluginDisplayNames?: ReadonlyMap<string, string>,
+): string {
+  const base = formatProfileCodeMessage(diagnostic.code, locale);
+  const prefix = formatSubjectPrefix(diagnostic.subject, locale, pluginDisplayNames);
+  if (!prefix) return base;
+  return locale === 'zh-CN' ? `${prefix}：${base}` : `${prefix}: ${base}`;
+}
+
+export function formatConfirmationEffectMessage(
+  effect: ConfirmationEffect,
+  locale: UiLocale,
+  pluginDisplayNames?: ReadonlyMap<string, string>,
+): string {
+  const pm = getProfileMessages(locale);
+  const targetLabel =
+    formatSubjectPrefix(effect.subject, locale, pluginDisplayNames)
+    || (effect.subject?.target ? formatLayerLabel(effect.subject.target as ConfigProfileLayer, locale) : '');
+  const versionSuffix =
+    effect.versionChange?.from && effect.versionChange?.to
+      ? ` (${effect.versionChange.from} → ${effect.versionChange.to})`
+      : '';
+  const targetText = `${targetLabel}${versionSuffix}`.trim();
+
+  let template: string;
+  switch (effect.code) {
+    case 'upgradePlugin':
+      template = pm.effectUpgradePlugin;
+      break;
+    case 'upgradeCommandPackage':
+      template = pm.effectUpgradeCommandPackage;
+      break;
+    case 'replaceSharedOutput':
+      template = pm.effectReplaceSharedOutput;
+      break;
+    case 'reviewCommandPackage':
+      template = pm.effectReviewCommandPackage;
+      break;
+    case 'updateCommandRuntimeConfig':
+    case 'commandRuntimeConfig':
+      template = pm.effectUpdateCommandRuntimeConfig;
+      break;
+    case 'writeConfig':
+    case 'writePluginConfig':
+      template = pm.effectWriteConfig;
+      break;
+    case 'refreshTarget':
+      template = pm.effectRefreshTarget;
+      break;
+    default:
+      template = pm.effectGeneric;
+      break;
+  }
+  return formatProfileMessage(template, { target: targetText }).trim();
 }

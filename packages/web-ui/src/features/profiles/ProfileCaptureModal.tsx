@@ -21,6 +21,7 @@ import type { ConfigFieldEntry, ConfigGetData, ConfigSchemaData } from '../confi
 import {
   formatDiffValue,
   formatLayerLabel,
+  formatProfileDiagnosticMessage,
   isValidProfileId,
   makeLayerKey,
   suggestProfileIdFromName,
@@ -212,6 +213,12 @@ export function ProfileCaptureModal({
             let hasStored = false;
             for (const [key, field] of Object.entries(sData.fields)) {
               if (layer === 'common' && field.platformOnly) continue;
+              const entry = entryByKey.get(key);
+              const storedHere =
+                layer === 'common'
+                  ? entry?.storedSourceLayer === 'common'
+                  : entry?.storedSourceLayer === 'platform';
+              if (storedHere) hasStored = true;
               if (field.sensitive) {
                 sensitiveFields.push({
                   key,
@@ -220,12 +227,6 @@ export function ProfileCaptureModal({
                 });
                 continue;
               }
-              const entry = entryByKey.get(key);
-              const storedHere =
-                layer === 'common'
-                  ? entry?.storedSourceLayer === 'common'
-                  : entry?.storedSourceLayer === 'platform';
-              if (storedHere) hasStored = true;
               nonSensitiveFields.push({
                 key,
                 title: field.title ?? key,
@@ -394,8 +395,9 @@ export function ProfileCaptureModal({
         spec,
       });
       if (!mountedRef.current) return;
-      if (res.result.status === 'failed' || res.result.status === 'blocked') {
-        setError(res.result.diagnostics?.[0]?.message ?? gm.errRequestFailed);
+      if (res.result.status !== 'success') {
+        const firstDiag = res.result.diagnostics?.[0];
+        setError(firstDiag ? formatProfileDiagnosticMessage(firstDiag, locale) : gm.errRequestFailed);
         return;
       }
       await onSaved(trimmedId);

@@ -7545,6 +7545,8 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
         if (!clickSwitchBaseline.found) throw new AssertionFailure('U07f6 Switch button for Baseline not found/enabled', clickSwitchBaseline);
         await waitFn(`Boolean(document.querySelector('dialog[open]')) && Array.from(document.querySelectorAll('dialog[open] button')).some((b) => /升级并同步后再切换|Upgrade & sync, then continue/u.test((b.innerText || '').trim()) && !b.disabled)`, 30_000);
         await clickButton(['升级并同步后再切换', 'Upgrade & sync, then continue'], { rootSelector: 'dialog[open]' });
+        await waitFn(`Array.from(document.querySelectorAll('dialog[open] button')).some((b) => /确认升级并继续|Confirm upgrade & continue/u.test((b.innerText || '').trim()) && !b.disabled)`, 30_000);
+        await clickButton(['确认升级并继续', 'Confirm upgrade & continue'], { rootSelector: 'dialog[open]' });
         await waitFn(`/已完成升级同步，预检已通过|Upgrades completed and preview passed/u.test(document.querySelector('dialog[open]')?.innerText || '')`, 45_000);
         await clickButton(['确认切换并生效', 'Confirm switch & apply'], { rootSelector: 'dialog[open]' });
         await waitFn(`/已切换并全部生效|Switched and applied/u.test(document.querySelector('dialog[open]')?.innerText || '')`, 45_000);

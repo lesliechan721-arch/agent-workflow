@@ -16,16 +16,22 @@ import type {
   ConfigProfilePreviewTargetDto,
   ConfigProfileSummaryDto,
   ConfigProfileUpgradeBlockerDto,
+  ConfirmationEffect,
   Diagnostic,
   PlatformTarget,
   UiLocale,
 } from '../../types.ts';
-import { splitPluginId } from './profileHelpers.ts';
-import { getProfileMessages } from './profileMessages.ts';
+import {
+  formatConfirmationEffectMessage,
+  formatProfileCodeMessage,
+  formatProfileDiagnosticMessage,
+  splitPluginId,
+} from './profileHelpers.ts';
+import { formatProfileMessage, getProfileMessages } from './profileMessages.ts';
 import styles from './ProfilesView.module.css';
 
 export interface ProfileSwitchCompletionNotice {
-  kind: 'saved-only' | 'partial';
+  kind: 'saved-only' | 'partial' | 'disconnected';
   profileId: string;
   profileName: string;
 }
@@ -37,10 +43,25 @@ interface AgentLiveState {
   message?: string;
 }
 
+interface StandaloneCommandTarget {
+  sourceId: string;
+  packageName: string;
+  selector: string;
+}
+
+interface UpgradePreviewPlan {
+  pluginIds: string[];
+  standaloneCommands: StandaloneCommandTarget[];
+  effects: ConfirmationEffect[];
+}
+
 type SwitchModalPhase =
   | 'previewing'
   | 'preview-error'
+  | 'preview-blocked'
   | 'blocked'
+  | 'upgrade-previewing'
+  | 'upgrade-confirm'
   | 'upgrading'
   | 'ready'
   | 'applying'
@@ -48,6 +69,7 @@ type SwitchModalPhase =
   | 'done-success'
   | 'done-saved-only'
   | 'done-partial-apply'
+  | 'done-write-failed'
   | 'done-half-write'
   | 'done-disconnected'
   | 'done-error';
@@ -61,7 +83,8 @@ export interface ProfileSwitchModalProps {
   pluginDisplayNames: ReadonlyMap<string, string>;
   onClose: () => void;
   onBusyChange?: (busy: boolean) => void;
-  onCompleted: (notice: ProfileSwitchCompletionNotice | null) => Promise<void>;
+  onDisconnected?: (profile: ConfigProfileSummaryDto) => void;
+  onCompleted: (notice: ProfileSwitchCompletionNotice | null, completedProfileId?: string) => Promise<void>;
 }
 
 function deriveAgentRowsFromPreview(
@@ -115,7 +138,10 @@ function mergeFinalNodeResults(
     }
     if (node.execution === 'failed') {
       existing.state = 'failed';
-    } else if (node.execution === 'partial' || (node.blockerCodes && node.blockerCodes.length > 0)) {
+    } else if (
+      node.execution === 'partial'
+      || (node.blockerCodes && node.blockerCodes.length > 0)
+    ) {
       if (existing.state !== 'failed') existing.state = 'blocked';
     } else if (node.execution === 'applied' || node.execution === 'no-op') {
       if (existing.state !== 'failed' && existing.state !== 'blocked') {
@@ -127,6 +153,143 @@ function mergeFinalNodeResults(
   return Array.from(byTarget.values());
 }
 
+function resolveUpgradeTargets(
+  blockers: readonly ConfigProfileUpgradeBlockerDto[],
+  cmdPackages: readonly ConfigProfilePreviewCommandPackageDto[],
+): { pluginIds: string[]; standaloneCommands: StandaloneCommandTarget[] } {
+  const pluginIdsToSync = new Set<string>();
+  const standaloneMap = new Map<string, StandaloneCommandTarget>();
+
+  for (const blocker of blockers) {
+    if (blocker.kind === 'plugin') {
+      const targets =
+        blocker.syncRootPluginIds && blocker.syncRootPluginIds.length > 0
+          ? blocker.syncRootPluginIds
+          : [blocker.id];
+      for (const pid of targets) {
+        pluginIdsToSync.add(pid);
+      }
+    } else {
+      const matchedPkg = cmdPackages.find(
+        (pkg) => pkg.packageId === blocker.id || pkg.selector === blocker.id,
+      );
+      if (matchedPkg && matchedPkg.hasPluginIntent && matchedPkg.pluginId) {
+        const targets =
+          blocker.syncRootPluginIds && blocker.syncRootPluginIds.length > 0
+            ? blocker.syncRootPluginIds
+            : [matchedPkg.pluginId];
+        for (const pid of targets) {
+          pluginIdsToSync.add(pid);
+        }
+      } else {
+        const selector = matchedPkg?.selector ?? blocker.id;
+        const { sourceId, pluginName } = splitPluginId(selector);
+        if (sourceId && pluginName) {
+          const key = `${sourceId}/${pluginName}`;
+          if (!standaloneMap.has(key)) {
+            standaloneMap.set(key, { sourceId, packageName: pluginName, selector: key });
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    pluginIds: Array.from(pluginIdsToSync),
+    standaloneCommands: Array.from(standaloneMap.values()),
+  };
+}
+
+interface JoinedCommandPackageRow {
+  packageId: string;
+  selector: string;
+  hasPluginIntent?: boolean;
+  displayState:
+    | 'pending'
+    | 'running'
+    | 'completed'
+    | 'no-op'
+    | 'partial'
+    | 'failed'
+    | 'blocked'
+    | 'saved-only';
+}
+
+function joinCommandPackageRows(
+  previewPackages: readonly ConfigProfilePreviewCommandPackageDto[],
+  finalData: ConfigProfileApplyData | null,
+  phase: SwitchModalPhase,
+): JoinedCommandPackageRow[] {
+  const resultByPackageId = new Map<
+    string,
+    NonNullable<NonNullable<ConfigProfileApplyData['apply']>['commandResults']>[number]
+  >();
+  for (const cr of finalData?.apply?.commandResults ?? []) {
+    resultByPackageId.set(cr.packageId, cr);
+  }
+
+  const mapTerminalState = (state: string): JoinedCommandPackageRow['displayState'] => {
+    switch (state) {
+      case 'completed':
+      case 'updated':
+      case 'applied':
+      case 'synced':
+        return 'completed';
+      case 'unchanged':
+      case 'no-op':
+      case 'skipped':
+        return 'no-op';
+      case 'partial':
+        return 'partial';
+      case 'blocked':
+        return 'blocked';
+      case 'failed':
+        return 'failed';
+      default:
+        return 'pending';
+    }
+  };
+
+  const rows: JoinedCommandPackageRow[] = [];
+  const seen = new Set<string>();
+
+  for (const pkg of previewPackages) {
+    seen.add(pkg.packageId);
+    const term = resultByPackageId.get(pkg.packageId);
+    let displayState: JoinedCommandPackageRow['displayState'];
+    if (term) {
+      displayState = mapTerminalState(term.state);
+    } else if (phase === 'done-saved-only') {
+      displayState = 'saved-only';
+    } else if (phase === 'applying' || phase === 'retrying') {
+      displayState = pkg.action === 'no-op' ? 'no-op' : 'running';
+    } else if (pkg.action === 'no-op') {
+      displayState = 'no-op';
+    } else if (pkg.action === 'blocked') {
+      displayState = 'blocked';
+    } else {
+      displayState = 'pending';
+    }
+    rows.push({
+      packageId: pkg.packageId,
+      selector: pkg.selector,
+      hasPluginIntent: pkg.hasPluginIntent,
+      displayState,
+    });
+  }
+
+  for (const cr of finalData?.apply?.commandResults ?? []) {
+    if (seen.has(cr.packageId)) continue;
+    rows.push({
+      packageId: cr.packageId,
+      selector: cr.selector,
+      displayState: mapTerminalState(cr.state),
+    });
+  }
+
+  return rows;
+}
+
 export function ProfileSwitchModal({
   profile,
   initialMode = 'preview',
@@ -136,6 +299,7 @@ export function ProfileSwitchModal({
   pluginDisplayNames,
   onClose,
   onBusyChange,
+  onDisconnected,
   onCompleted,
 }: ProfileSwitchModalProps): ReactElement | null {
   const pm = getProfileMessages(locale);
@@ -143,18 +307,25 @@ export function ProfileSwitchModal({
   const contextQuery = useMemo(() => contextRefToQuery(activeContext), [activeContext]);
 
   const [phase, setPhase] = useState<SwitchModalPhase>('previewing');
+  const [lastApplyMode, setLastApplyMode] = useState<'apply' | 'save-only' | 'apply-only'>('apply');
   const [stageNote, setStageNote] = useState<string>('');
   const [upgradedNote, setUpgradedNote] = useState(false);
   const [previewData, setPreviewData] = useState<ConfigProfileApplyData | null>(null);
   const [finalData, setFinalData] = useState<ConfigProfileApplyData | null>(null);
+  const [upgradePlan, setUpgradePlan] = useState<UpgradePreviewPlan | null>(null);
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [rawErrorDetails, setRawErrorDetails] = useState<string[]>([]);
   const [agentRows, setAgentRows] = useState<AgentLiveState[]>([]);
 
   const seqRef = useRef(0);
   const mountedRef = useRef(true);
 
-  const isBusy = phase === 'upgrading' || phase === 'applying' || phase === 'retrying';
+  const isBusy =
+    phase === 'upgrade-previewing'
+    || phase === 'upgrading'
+    || phase === 'applying'
+    || phase === 'retrying';
 
   useEffect(() => {
     mountedRef.current = true;
@@ -174,25 +345,42 @@ export function ProfileSwitchModal({
       const mySeq = ++seqRef.current;
       setPhase('previewing');
       setErrorMsg(null);
+      setRawErrorDetails([]);
       setDiagnostics([]);
       setFinalData(null);
+      setUpgradePlan(null);
       try {
         const receipt = await apiClient.previewApplyProfile(profileId, {
           ...contextQuery,
         });
         if (!mountedRef.current || mySeq !== seqRef.current) return;
         const data = (receipt.result.data ?? {}) as ConfigProfileApplyData;
+        const diags = receipt.result.diagnostics ?? [];
         setPreviewData(data);
-        setDiagnostics(receipt.result.diagnostics ?? []);
+        setDiagnostics(diags);
         setAgentRows(deriveAgentRowsFromPreview(data.previewTargets ?? []));
 
         const blockers = data.upgradeBlockers ?? [];
-        if (blockers.length > 0 || receipt.result.status === 'blocked') {
+        if (blockers.length > 0) {
           setPhase('blocked');
           setUpgradedNote(false);
-        } else if (receipt.result.status === 'failed') {
+        } else if (receipt.result.status === 'blocked') {
+          setPhase('preview-blocked');
+          setUpgradedNote(false);
+          const firstDiag = diags[0];
+          setErrorMsg(
+            firstDiag
+              ? formatProfileDiagnosticMessage(firstDiag, locale, pluginDisplayNames)
+              : pm.switchBlockedGenericDesc,
+          );
+        } else if (receipt.result.status !== 'success') {
           setPhase('preview-error');
-          setErrorMsg(receipt.result.diagnostics?.[0]?.message ?? pm.switchPreviewError);
+          const firstDiag = diags[0];
+          setErrorMsg(
+            firstDiag
+              ? formatProfileDiagnosticMessage(firstDiag, locale, pluginDisplayNames)
+              : pm.switchPreviewError,
+          );
         } else {
           setUpgradedNote(Boolean(opts.afterUpgrade));
           setPhase('ready');
@@ -204,7 +392,15 @@ export function ProfileSwitchModal({
         setPhase('preview-error');
       }
     },
-    [apiClient, contextQuery, gm.errWriteInProgress, pm.switchPreviewError],
+    [
+      apiClient,
+      contextQuery,
+      gm.errWriteInProgress,
+      locale,
+      pluginDisplayNames,
+      pm.switchBlockedGenericDesc,
+      pm.switchPreviewError,
+    ],
   );
 
   const runStreamApply = useCallback(
@@ -213,7 +409,9 @@ export function ProfileSwitchModal({
       mode: 'apply' | 'save-only' | 'apply-only',
     ) => {
       const mySeq = ++seqRef.current;
+      setLastApplyMode(mode);
       setErrorMsg(null);
+      setRawErrorDetails([]);
       setDiagnostics([]);
       setFinalData(null);
       setPhase(mode === 'apply-only' ? 'retrying' : 'applying');
@@ -234,13 +432,20 @@ export function ProfileSwitchModal({
         );
       }
 
+      let writeOrApplyStarted = false;
+
       const handleProgress = (ev: ConfigProfileApplyProgressEventDto): void => {
         if (!mountedRef.current || mySeq !== seqRef.current) return;
         if (ev.stage === 'preflight') {
           setStageNote(pm.switchStagePreflight);
+          if (ev.state === 'completed') {
+            writeOrApplyStarted = true;
+          }
         } else if (ev.stage === 'writing') {
+          writeOrApplyStarted = true;
           setStageNote(pm.switchStageWriting);
         } else if (ev.stage === 'target') {
+          writeOrApplyStarted = true;
           setStageNote(mode === 'apply-only' ? pm.switchStageRetrying : pm.switchStageApplying);
           setAgentRows((prev) => {
             const exists = prev.some((r) => r.target === ev.target);
@@ -278,14 +483,22 @@ export function ProfileSwitchModal({
         if (!mountedRef.current || mySeq !== seqRef.current) return;
 
         if (outcome.kind === 'streamDisconnected') {
+          if (outcome.message) setRawErrorDetails([outcome.message]);
           setPhase('done-disconnected');
+          onDisconnected?.(profileObj);
           return;
         }
         if (outcome.kind === 'error') {
+          if (outcome.message) setRawErrorDetails([`${outcome.code}: ${outcome.message}`]);
+          if (writeOrApplyStarted) {
+            setPhase('done-disconnected');
+            onDisconnected?.(profileObj);
+            return;
+          }
           setErrorMsg(
             outcome.code === 'writeInProgress'
               ? gm.errWriteInProgress
-              : (outcome.message ?? gm.errRequestFailed),
+              : formatProfileCodeMessage(outcome.code, locale),
           );
           setPhase('done-error');
           return;
@@ -293,52 +506,84 @@ export function ProfileSwitchModal({
 
         const { result } = outcome.receipt;
         const data = (result.data ?? {}) as ConfigProfileApplyData;
+        const diags = result.diagnostics ?? [];
         setFinalData(data);
-        setDiagnostics(result.diagnostics ?? []);
+        setDiagnostics(diags);
         setAgentRows((prev) => mergeFinalNodeResults(prev, data));
 
-        // Strictly distinguish half-write interrupted vs saved-partial vs saved-only vs success
-        if (data.configWrite === 'partial' || data.configWrite === 'failed') {
+        // 1. Write-failed (0 plugins written) vs half-write interrupted (some written, some failed)
+        if (data.configWrite === 'failed') {
+          setPhase('done-write-failed');
+          return;
+        }
+        if (data.configWrite === 'partial') {
           setPhase('done-half-write');
-          await onCompleted(null);
+          await onCompleted(null, profileObj.id);
           return;
         }
 
+        // 2. Save-only completed
         if (mode === 'save-only' && data.configWrite === 'succeeded') {
           setPhase('done-saved-only');
-          await onCompleted({
-            kind: 'saved-only',
-            profileId: profileObj.id,
-            profileName: profileObj.name,
-          });
+          await onCompleted(
+            {
+              kind: 'saved-only',
+              profileId: profileObj.id,
+              profileName: profileObj.name,
+            },
+            profileObj.id,
+          );
           return;
         }
 
+        // 3. Partial apply (both initial apply with configWrite === 'succeeded' AND apply-only retry with configWrite === 'notStarted')
         const applyState = data.apply?.state;
         const hasNodeFail = (data.apply?.nodeResults ?? []).some(
-          (n) => n.execution === 'failed' || n.execution === 'partial',
+          (n) =>
+            n.execution === 'failed'
+            || n.execution === 'partial'
+            || Boolean(n.blockerCodes && n.blockerCodes.length > 0),
         );
-        if (
-          data.configWrite === 'succeeded'
-          && (result.status === 'partial' || applyState === 'partial' || applyState === 'unavailable' || hasNodeFail)
-        ) {
+        const hasCmdFail = (data.apply?.commandResults ?? []).some(
+          (c) => c.state === 'failed' || c.state === 'blocked' || c.state === 'partial',
+        );
+        const isPartialApply =
+          (data.configWrite === 'succeeded' || (mode === 'apply-only' && data.configWrite === 'notStarted'))
+          && (
+            result.status === 'partial'
+            || applyState === 'partial'
+            || applyState === 'unavailable'
+            || hasNodeFail
+            || hasCmdFail
+          );
+        if (isPartialApply) {
           setPhase('done-partial-apply');
-          await onCompleted({
-            kind: 'partial',
-            profileId: profileObj.id,
-            profileName: profileObj.name,
-          });
+          await onCompleted(
+            {
+              kind: 'partial',
+              profileId: profileObj.id,
+              profileName: profileObj.name,
+            },
+            profileObj.id,
+          );
           return;
         }
 
-        if (result.status === 'failed' || result.status === 'blocked') {
-          setErrorMsg(result.diagnostics?.[0]?.message ?? gm.errRequestFailed);
+        // 4. Any remaining non-success status
+        if (result.status !== 'success') {
+          const firstDiag = diags[0];
+          setErrorMsg(
+            firstDiag
+              ? formatProfileDiagnosticMessage(firstDiag, locale, pluginDisplayNames)
+              : gm.errRequestFailed,
+          );
           setPhase('done-error');
           return;
         }
 
+        // 5. Verified full success
         setPhase('done-success');
-        await onCompleted(null);
+        await onCompleted(null, profileObj.id);
       } catch (err) {
         if (!mountedRef.current || mySeq !== seqRef.current) return;
         const code = err instanceof ApiClientError ? err.code : 'requestFailed';
@@ -351,7 +596,10 @@ export function ProfileSwitchModal({
       contextQuery,
       gm.errRequestFailed,
       gm.errWriteInProgress,
+      locale,
       onCompleted,
+      onDisconnected,
+      pluginDisplayNames,
       pm.switchStageApplying,
       pm.switchStagePreflight,
       pm.switchStageRetrying,
@@ -371,58 +619,126 @@ export function ProfileSwitchModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profileId, initialMode]);
 
-  async function handleUpgradeAndRePreview(): Promise<void> {
+  async function handlePreviewUpgrade(): Promise<void> {
     if (!profile || !previewData) return;
     const mySeq = ++seqRef.current;
-    setPhase('upgrading');
+    setPhase('upgrade-previewing');
     setErrorMsg(null);
+    setRawErrorDetails([]);
 
     const blockers = previewData.upgradeBlockers ?? [];
     const cmdPackages = previewData.previewCommandPackages ?? [];
-
-    const pluginIdsToSync = new Set<string>();
-    const standaloneCommands: Array<{ sourceId: string; packageName: string }> = [];
-
-    for (const blocker of blockers) {
-      if (blocker.kind === 'plugin') {
-        pluginIdsToSync.add(blocker.id);
-      } else {
-        const matchedPkg = cmdPackages.find(
-          (pkg) => pkg.packageId === blocker.id || pkg.selector === blocker.id,
-        );
-        if (matchedPkg && matchedPkg.hasPluginIntent && matchedPkg.pluginId) {
-          pluginIdsToSync.add(matchedPkg.pluginId);
-        } else {
-          const selector = matchedPkg?.selector ?? blocker.id;
-          const { sourceId, pluginName } = splitPluginId(selector);
-          if (sourceId && pluginName) {
-            standaloneCommands.push({ sourceId, packageName: pluginName });
-          }
-        }
-      }
-    }
+    const { pluginIds, standaloneCommands } = resolveUpgradeTargets(blockers, cmdPackages);
 
     try {
-      if (pluginIdsToSync.size > 0) {
-        const syncRes = await apiClient.executeLifecycle({
+      const collectedEffects: ConfirmationEffect[] = [];
+
+      if (pluginIds.length > 0) {
+        const previewRes = await apiClient.previewLifecycle({
           action: 'sync',
-          plugins: Array.from(pluginIdsToSync),
-          refresh: true,
-          yes: true,
+          plugins: pluginIds,
           ...contextQuery,
         });
-        if (syncRes.result.status === 'failed' || syncRes.result.status === 'blocked') {
-          throw new Error(syncRes.result.diagnostics?.[0]?.message ?? pm.switchUpgradeError);
+        if (!mountedRef.current || mySeq !== seqRef.current) return;
+        if (previewRes.result.status !== 'success') {
+          const diags = previewRes.result.diagnostics ?? [];
+          setDiagnostics(diags);
+          setErrorMsg(
+            diags[0]
+              ? formatProfileDiagnosticMessage(diags[0], locale, pluginDisplayNames)
+              : pm.switchUpgradeError,
+          );
+          setPhase('blocked');
+          return;
         }
+        collectedEffects.push(...(previewRes.result.data?.confirmation?.effects ?? []));
       }
 
       for (const cmd of standaloneCommands) {
+        const cmdPreviewRes = await apiClient.previewCommandPackageSync(
+          cmd.sourceId,
+          cmd.packageName,
+          contextQuery,
+        );
+        if (!mountedRef.current || mySeq !== seqRef.current) return;
+        if (cmdPreviewRes.result.status !== 'success') {
+          const diags = cmdPreviewRes.result.diagnostics ?? [];
+          setDiagnostics(diags);
+          setErrorMsg(
+            diags[0]
+              ? formatProfileDiagnosticMessage(diags[0], locale, pluginDisplayNames)
+              : pm.switchUpgradeError,
+          );
+          setPhase('blocked');
+          return;
+        }
+        collectedEffects.push(...(cmdPreviewRes.result.data?.confirmation?.effects ?? []));
+      }
+
+      if (!mountedRef.current || mySeq !== seqRef.current) return;
+      setUpgradePlan({
+        pluginIds,
+        standaloneCommands,
+        effects: collectedEffects,
+      });
+      setPhase('upgrade-confirm');
+    } catch (err) {
+      if (!mountedRef.current || mySeq !== seqRef.current) return;
+      const code = err instanceof ApiClientError ? err.code : 'requestFailed';
+      setErrorMsg(code === 'writeInProgress' ? gm.errWriteInProgress : pm.switchUpgradeError);
+      setPhase('blocked');
+    }
+  }
+
+  async function handleConfirmUpgrade(): Promise<void> {
+    if (!profile || !upgradePlan) return;
+    const mySeq = ++seqRef.current;
+    setPhase('upgrading');
+    setErrorMsg(null);
+    setRawErrorDetails([]);
+
+    try {
+      if (upgradePlan.pluginIds.length > 0) {
+        const syncRes = await apiClient.executeLifecycle({
+          action: 'sync',
+          plugins: upgradePlan.pluginIds,
+          yes: true,
+          ...contextQuery,
+        });
+        if (!mountedRef.current || mySeq !== seqRef.current) return;
+        if (syncRes.result.status !== 'success') {
+          const diags = syncRes.result.diagnostics ?? [];
+          setDiagnostics(diags);
+          setErrorMsg(
+            syncRes.result.status === 'partial'
+              ? pm.switchUpgradePartialError
+              : diags[0]
+                ? formatProfileDiagnosticMessage(diags[0], locale, pluginDisplayNames)
+                : pm.switchUpgradeError,
+          );
+          setPhase('blocked');
+          return;
+        }
+      }
+
+      for (const cmd of upgradePlan.standaloneCommands) {
         const cmdRes = await apiClient.syncCommandPackage(cmd.sourceId, cmd.packageName, {
           ...contextQuery,
           yes: true,
         });
-        if (cmdRes.result.status === 'failed' || cmdRes.result.status === 'blocked') {
-          throw new Error(cmdRes.result.diagnostics?.[0]?.message ?? pm.switchUpgradeError);
+        if (!mountedRef.current || mySeq !== seqRef.current) return;
+        if (cmdRes.result.status !== 'success') {
+          const diags = cmdRes.result.diagnostics ?? [];
+          setDiagnostics(diags);
+          setErrorMsg(
+            cmdRes.result.status === 'partial'
+              ? pm.switchUpgradePartialError
+              : diags[0]
+                ? formatProfileDiagnosticMessage(diags[0], locale, pluginDisplayNames)
+                : pm.switchUpgradeError,
+          );
+          setPhase('blocked');
+          return;
         }
       }
 
@@ -430,13 +746,8 @@ export function ProfileSwitchModal({
       await runPreview(profile.id, { afterUpgrade: true });
     } catch (err) {
       if (!mountedRef.current || mySeq !== seqRef.current) return;
-      const msg =
-        err instanceof ApiClientError && err.code === 'writeInProgress'
-          ? gm.errWriteInProgress
-          : err instanceof Error && err.message
-            ? err.message
-            : pm.switchUpgradeError;
-      setErrorMsg(msg);
+      const code = err instanceof ApiClientError ? err.code : 'requestFailed';
+      setErrorMsg(code === 'writeInProgress' ? gm.errWriteInProgress : pm.switchUpgradeError);
       setPhase('blocked');
     }
   }
@@ -446,11 +757,16 @@ export function ProfileSwitchModal({
   const blockers: ConfigProfileUpgradeBlockerDto[] = previewData?.upgradeBlockers ?? [];
   const previewCommandPackages: ConfigProfilePreviewCommandPackageDto[] =
     previewData?.previewCommandPackages ?? [];
+  const joinedCommandRows = joinCommandPackageRows(previewCommandPackages, finalData, phase);
   const hasNativeBlocker = blockers.some((b) => b.code === 'nativeToolSyncRequired');
 
-  const affectedPluginCount = new Set(
-    (previewData?.previewTargets ?? []).map((t) => t.pluginId),
-  ).size;
+  const hasConfigWriteDetails = Boolean(previewData?.configWriteDetails);
+  const pendingConfigPlugins = hasConfigWriteDetails
+    ? (previewData!.configWriteDetails!.unattemptedPlugins ?? [])
+    : Array.from(new Set((previewData?.previewTargets ?? []).map((t) => t.pluginId)));
+  const pendingConfigCount = pendingConfigPlugins.length;
+  const hasActiveTargets = (previewData?.previewTargets ?? []).some((t) => t.action !== 'no-op');
+  const hasActiveCmds = previewCommandPackages.some((p) => p.action !== 'no-op');
 
   function renderBlockerCodeLabel(code: ConfigProfileUpgradeBlockerDto['code']): string {
     switch (code) {
@@ -464,34 +780,43 @@ export function ProfileSwitchModal({
     }
   }
 
-  function renderAgentStateBadge(row: AgentLiveState): ReactElement {
-    switch (row.state) {
+  function renderStatusBadge(
+    state: JoinedCommandPackageRow['displayState'],
+  ): ReactElement {
+    switch (state) {
       case 'running':
         return (
           <span className={`${styles.agentState} ${styles.agentStateRunning}`}>
             <Icon name="spinner" size="xs" className={styles.spin} />
-            <span>{row.message ?? pm.agentStatusRunning}</span>
+            <span>{pm.agentStatusRunning}</span>
           </span>
         );
       case 'completed':
         return (
           <span className={`${styles.agentState} ${styles.agentStateOk}`}>
             <Icon name="check" size="xs" />
-            <span>{row.message ?? pm.agentStatusCompleted}</span>
+            <span>{pm.agentStatusCompleted}</span>
+          </span>
+        );
+      case 'partial':
+        return (
+          <span className={`${styles.agentState} ${styles.agentStateSaved}`}>
+            <span className="status-dot status-dot-warn" aria-hidden="true" />
+            <span>{pm.agentStatusPartial}</span>
           </span>
         );
       case 'failed':
         return (
           <span className={`${styles.agentState} ${styles.agentStateFail}`}>
             <Icon name="warning" size="xs" />
-            <span>{row.message ?? pm.agentStatusFailed}</span>
+            <span>{pm.agentStatusFailed}</span>
           </span>
         );
       case 'blocked':
         return (
           <span className={`${styles.agentState} ${styles.agentStateFail}`}>
             <Icon name="warning" size="xs" />
-            <span>{row.message ?? pm.agentStatusBlocked}</span>
+            <span>{pm.agentStatusBlocked}</span>
           </span>
         );
       case 'saved-only':
@@ -512,10 +837,30 @@ export function ProfileSwitchModal({
         return (
           <span className={`${styles.agentState} ${styles.agentStateIdle}`}>
             <span className="status-dot" aria-hidden="true" />
-            <span>{row.message ?? pm.agentStatusPending}</span>
+            <span>{pm.agentStatusPending}</span>
           </span>
         );
     }
+  }
+
+  const writeDetails = finalData?.configWriteDetails;
+  const retryPreservesSaveOnly = lastApplyMode === 'save-only';
+
+  const rawTechLines: string[] = [];
+  for (const d of diagnostics) {
+    if (d.message) rawTechLines.push(`${d.code}: ${d.message}`);
+  }
+  for (const eff of previewData?.confirmation?.effects ?? []) {
+    if (eff.message) rawTechLines.push(`${eff.code}: ${eff.message}`);
+  }
+  for (const eff of upgradePlan?.effects ?? []) {
+    if (eff.message) rawTechLines.push(`${eff.code}: ${eff.message}`);
+  }
+  for (const fp of writeDetails?.failedPlugins ?? []) {
+    rawTechLines.push(`${fp.pluginId} (${fp.code}: ${fp.message})`);
+  }
+  for (const line of rawErrorDetails) {
+    rawTechLines.push(line);
   }
 
   const footer = (() => {
@@ -526,7 +871,7 @@ export function ProfileSwitchModal({
         </button>
       );
     }
-    if (phase === 'preview-error') {
+    if (phase === 'preview-error' || phase === 'preview-blocked') {
       return (
         <>
           <button type="button" className="btn btn-quiet" onClick={onClose}>
@@ -542,29 +887,56 @@ export function ProfileSwitchModal({
         </>
       );
     }
-    if (phase === 'blocked' || phase === 'upgrading') {
+    if (phase === 'blocked' || phase === 'upgrade-previewing') {
       return (
         <>
           <button type="button" className="btn btn-quiet" disabled={isBusy} onClick={onClose}>
             {pm.cancel}
           </button>
-          {blockers.length > 0 ? (
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={isBusy}
-              onClick={() => void handleUpgradeAndRePreview()}
-            >
-              {phase === 'upgrading' ? (
-                <>
-                  <Icon name="spinner" size="xs" className={styles.spin} />
-                  <span>{pm.switchUpgradingTitle}</span>
-                </>
-              ) : (
-                pm.switchBtnUpgradeAndSync
-              )}
-            </button>
-          ) : null}
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={isBusy}
+            onClick={() => void handlePreviewUpgrade()}
+          >
+            {phase === 'upgrade-previewing' ? (
+              <>
+                <Icon name="spinner" size="xs" className={styles.spin} />
+                <span>{pm.switchUpgradePreviewLoading}</span>
+              </>
+            ) : (
+              pm.switchBtnUpgradeAndSync
+            )}
+          </button>
+        </>
+      );
+    }
+    if (phase === 'upgrade-confirm' || phase === 'upgrading') {
+      return (
+        <>
+          <button
+            type="button"
+            className="btn btn-quiet"
+            disabled={isBusy}
+            onClick={() => setPhase('blocked')}
+          >
+            {pm.switchBtnBackToBlocked}
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={isBusy}
+            onClick={() => void handleConfirmUpgrade()}
+          >
+            {phase === 'upgrading' ? (
+              <>
+                <Icon name="spinner" size="xs" className={styles.spin} />
+                <span>{pm.switchUpgradingTitle}</span>
+              </>
+            ) : (
+              pm.switchBtnConfirmUpgrade
+            )}
+          </button>
         </>
       );
     }
@@ -631,7 +1003,7 @@ export function ProfileSwitchModal({
         </>
       );
     }
-    if (phase === 'done-half-write') {
+    if (phase === 'done-write-failed' || phase === 'done-half-write') {
       return (
         <>
           <button type="button" className="btn btn-quiet" onClick={onClose}>
@@ -640,9 +1012,9 @@ export function ProfileSwitchModal({
           <button
             type="button"
             className="btn btn-primary"
-            onClick={() => void runStreamApply(profile, 'apply')}
+            onClick={() => void runStreamApply(profile, retryPreservesSaveOnly ? 'save-only' : 'apply')}
           >
-            {pm.btnReapply}
+            {retryPreservesSaveOnly ? pm.btnRetrySaveOnly : pm.btnReapply}
           </button>
         </>
       );
@@ -655,9 +1027,23 @@ export function ProfileSwitchModal({
           </button>
           <button
             type="button"
+            className="btn btn-amber-soft"
+            onClick={() => void runStreamApply(profile, 'apply-only')}
+          >
+            {pm.btnRetryApply}
+          </button>
+          <button
+            type="button"
             className="btn btn-primary"
             onClick={() => {
-              void onCompleted(null).then(() => onClose());
+              void onCompleted(
+                {
+                  kind: 'disconnected',
+                  profileId: profile.id,
+                  profileName: profile.name,
+                },
+                profile.id,
+              ).then(() => onClose());
             }}
           >
             {pm.btnRefreshCheck}
@@ -688,7 +1074,18 @@ export function ProfileSwitchModal({
     );
   })();
 
-  const writeDetails = finalData?.configWriteDetails;
+  const readySummaryText = (() => {
+    if (pendingConfigCount > 0) {
+      if (agentRows.length > 0 || joinedCommandRows.length > 0) {
+        return `${pm.switchReadySummaryPrefix}${pendingConfigCount}${pm.switchReadySummaryMid}`;
+      }
+      return formatProfileMessage(pm.switchReadyConfigOnlySummary, { n: pendingConfigCount });
+    }
+    if (hasActiveTargets || hasActiveCmds) {
+      return pm.switchReadyRefreshOnlySummary;
+    }
+    return pm.switchReadyNoopSummary;
+  })();
 
   return (
     <ModalDialog
@@ -702,22 +1099,88 @@ export function ProfileSwitchModal({
     >
       {phase === 'previewing' ? (
         <p className="modal-copy">{pm.switchPreviewLoading}</p>
-      ) : phase === 'preview-error' ? (
-        <div className={`${styles.receiptBar} ${styles.receiptDanger}`} role="alert">
-          <div className={styles.receiptBody}>
-            <div className={styles.receiptTitle}>
-              <Icon name="warning" size="xs" />
-              <span>{pm.switchPreviewError}</span>
+      ) : phase === 'preview-error' || phase === 'preview-blocked' ? (
+        <>
+          <div className={`${styles.receiptBar} ${styles.receiptDanger}`} role="alert">
+            <div className={styles.receiptBody}>
+              <div className={styles.receiptTitle}>
+                <Icon name="warning" size="xs" />
+                <span>
+                  {phase === 'preview-blocked'
+                    ? pm.switchBlockedGenericTitle
+                    : pm.switchPreviewError}
+                </span>
+              </div>
+              {errorMsg ? <p className={styles.receiptCopy}>{errorMsg}</p> : null}
             </div>
-            {errorMsg ? <p className={styles.receiptCopy}>{errorMsg}</p> : null}
           </div>
-        </div>
-      ) : phase === 'blocked' || phase === 'upgrading' ? (
+          {diagnostics.length > 1 ? (
+            <ul className={styles.diagList}>
+              {diagnostics.slice(1).map((d, idx) => (
+                <li key={`${d.code}-${idx}`} className={styles.diagItem}>
+                  <span>{formatProfileDiagnosticMessage(d, locale, pluginDisplayNames)}</span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </>
+      ) : phase === 'blocked' || phase === 'upgrade-previewing' ? (
         <>
           <div
-            className={`${styles.receiptBar} ${phase === 'upgrading' ? '' : styles.receiptDanger}`}
+            className={`${styles.receiptBar} ${phase === 'upgrade-previewing' ? '' : styles.receiptDanger}`}
             role="status"
           >
+            <div className={styles.receiptBody}>
+              <div className={styles.receiptTitle}>
+                {phase === 'upgrade-previewing' ? (
+                  <Icon name="spinner" size="xs" className={styles.spin} />
+                ) : (
+                  <Icon name="warning" size="xs" />
+                )}
+                <span>
+                  {phase === 'upgrade-previewing'
+                    ? pm.switchUpgradePreviewLoading
+                    : hasNativeBlocker
+                      ? pm.switchBlockedNativeTitle
+                      : pm.switchBlockedVersionTitle}
+                </span>
+              </div>
+              <p className={styles.receiptCopy}>{pm.switchBlockedDesc}</p>
+              {errorMsg ? <p className="inline-error">{errorMsg}</p> : null}
+            </div>
+          </div>
+
+          <div className={styles.modalSectionHead}>
+            <span className={styles.modalSectionTitle}>{pm.switchBlockedSectionTitle}</span>
+            <span className={styles.modalSectionMeta}>{pm.switchBlockedSectionMeta}</span>
+          </div>
+          <div className={styles.modalStatusList}>
+            {blockers.map((blocker) => (
+              <div key={`${blocker.kind}:${blocker.id}`} className={styles.modalStatusRow}>
+                <div className={styles.modalStatusLeft}>
+                  <span className={styles.modalStatusName}>
+                    {pluginDisplayNames.get(blocker.id) ?? blocker.id}
+                  </span>
+                  <span className={styles.modalStatusNote}>
+                    {blocker.kind === 'commandPackage'
+                      ? pm.switchBlockerCommandTag
+                      : pm.switchBlockerPluginTag}
+                  </span>
+                </div>
+                <div className={styles.modalStatusRight}>
+                  <span className={`${styles.agentState} ${styles.agentStateFail} tabular`}>
+                    {blocker.installedVersion && blocker.activeVersion
+                      ? `${blocker.installedVersion} → ${blocker.activeVersion}`
+                      : renderBlockerCodeLabel(blocker.code)}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      ) : phase === 'upgrade-confirm' || phase === 'upgrading' ? (
+        <>
+          <div className={styles.receiptBar} role="status">
             <div className={styles.receiptBody}>
               <div className={styles.receiptTitle}>
                 {phase === 'upgrading' ? (
@@ -726,49 +1189,33 @@ export function ProfileSwitchModal({
                   <Icon name="warning" size="xs" />
                 )}
                 <span>
-                  {phase === 'upgrading'
-                    ? pm.switchUpgradingTitle
-                    : hasNativeBlocker
-                      ? pm.switchBlockedNativeTitle
-                      : pm.switchBlockedVersionTitle}
+                  {phase === 'upgrading' ? pm.switchUpgradingTitle : pm.switchUpgradeConfirmTitle}
                 </span>
               </div>
               <p className={styles.receiptCopy}>
-                {phase === 'upgrading' ? pm.switchUpgradingDesc : pm.switchBlockedDesc}
+                {phase === 'upgrading' ? pm.switchUpgradingDesc : pm.switchUpgradeConfirmDesc}
               </p>
-              {errorMsg ? <p className="inline-error">{errorMsg}</p> : null}
             </div>
           </div>
 
-          {blockers.length > 0 ? (
+          {upgradePlan && upgradePlan.pluginIds.length > 0 ? (
             <>
               <div className={styles.modalSectionHead}>
-                <span className={styles.modalSectionTitle}>{pm.switchBlockedSectionTitle}</span>
-                <span className={styles.modalSectionMeta}>{pm.switchBlockedSectionMeta}</span>
+                <span className={styles.modalSectionTitle}>{pm.switchUpgradeConfirmPluginsTitle}</span>
+                <span className={`${styles.modalSectionMeta} tabular`}>
+                  {upgradePlan.pluginIds.length}
+                </span>
               </div>
               <div className={styles.modalStatusList}>
-                {blockers.map((blocker) => (
-                  <div key={`${blocker.kind}:${blocker.id}`} className={styles.modalStatusRow}>
+                {upgradePlan.pluginIds.map((pid) => (
+                  <div key={pid} className={styles.modalStatusRow}>
                     <div className={styles.modalStatusLeft}>
                       <span className={styles.modalStatusName}>
-                        {pluginDisplayNames.get(blocker.id) ?? blocker.id}
-                      </span>
-                      <span className={styles.modalStatusNote}>
-                        {blocker.kind === 'commandPackage'
-                          ? pm.switchBlockerCommandTag
-                          : pm.switchBlockerPluginTag}
+                        {pluginDisplayNames.get(pid) ?? pid}
                       </span>
                     </div>
                     <div className={styles.modalStatusRight}>
-                      <span
-                        className={`${styles.agentState} ${
-                          phase === 'upgrading' ? styles.agentStateRunning : styles.agentStateFail
-                        } tabular`}
-                      >
-                        {blocker.installedVersion && blocker.activeVersion
-                          ? `${blocker.installedVersion} → ${blocker.activeVersion}`
-                          : renderBlockerCodeLabel(blocker.code)}
-                      </span>
+                      {renderStatusBadge(phase === 'upgrading' ? 'running' : 'pending')}
                     </div>
                   </div>
                 ))}
@@ -776,14 +1223,42 @@ export function ProfileSwitchModal({
             </>
           ) : null}
 
-          {diagnostics.length > 0 ? (
-            <ul className={styles.diagList}>
-              {diagnostics.map((d, idx) => (
-                <li key={`${d.code}-${idx}`} className={styles.diagItem}>
-                  <span>{d.message}</span>
-                </li>
-              ))}
-            </ul>
+          {upgradePlan && upgradePlan.standaloneCommands.length > 0 ? (
+            <>
+              <div className={styles.modalSectionHead}>
+                <span className={styles.modalSectionTitle}>{pm.switchUpgradeConfirmCommandsTitle}</span>
+                <span className={`${styles.modalSectionMeta} tabular`}>
+                  {upgradePlan.standaloneCommands.length}
+                </span>
+              </div>
+              <div className={styles.modalStatusList}>
+                {upgradePlan.standaloneCommands.map((cmd) => (
+                  <div key={cmd.selector} className={styles.modalStatusRow}>
+                    <div className={styles.modalStatusLeft}>
+                      <span className={styles.modalStatusName}>{cmd.selector}</span>
+                    </div>
+                    <div className={styles.modalStatusRight}>
+                      {renderStatusBadge(phase === 'upgrading' ? 'running' : 'pending')}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : null}
+
+          {upgradePlan && upgradePlan.effects.length > 0 ? (
+            <>
+              <div className={styles.modalSectionHead}>
+                <span className={styles.modalSectionTitle}>{pm.switchEffectsTitle}</span>
+              </div>
+              <ul className={styles.breakdownList}>
+                {upgradePlan.effects.map((eff, idx) => (
+                  <li key={`${eff.code}-${idx}`}>
+                    {formatConfirmationEffectMessage(eff, locale, pluginDisplayNames)}
+                  </li>
+                ))}
+              </ul>
+            </>
           ) : null}
         </>
       ) : (
@@ -846,6 +1321,28 @@ export function ProfileSwitchModal({
             </div>
           ) : null}
 
+          {phase === 'done-write-failed' ? (
+            <div className={`${styles.receiptBar} ${styles.receiptDanger}`} role="alert">
+              <div className={styles.receiptBody}>
+                <div className={styles.receiptTitle}>
+                  <Icon name="warning" size="xs" />
+                  <span>{pm.switchWriteFailedTitle}</span>
+                </div>
+                <p className={styles.receiptCopy}>{pm.switchWriteFailedDesc}</p>
+                {writeDetails?.failedPlugins?.length ? (
+                  <ul className={styles.breakdownList}>
+                    {writeDetails.failedPlugins.map((fp) => (
+                      <li key={fp.pluginId}>
+                        {pm.switchHalfWriteFailed}:{' '}
+                        {pluginDisplayNames.get(fp.pluginId) ?? fp.pluginId}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
           {phase === 'done-half-write' ? (
             <div className={`${styles.receiptBar} ${styles.receiptDanger}`} role="alert">
               <div className={styles.receiptBody}>
@@ -868,7 +1365,7 @@ export function ProfileSwitchModal({
                     ) : null}
                     {writeDetails.failedPlugins.map((fp) => (
                       <li key={fp.pluginId}>
-                        {pm.switchHalfWriteFailed}: {fp.pluginId} ({fp.code}: {fp.message})
+                        {pm.switchHalfWriteFailed}: {fp.pluginId}
                       </li>
                     ))}
                   </ul>
@@ -902,11 +1399,28 @@ export function ProfileSwitchModal({
           ) : null}
 
           {phase === 'ready' ? (
-            <p className="modal-copy tabular">
-              {affectedPluginCount > 0 || previewCommandPackages.length > 0
-                ? `${pm.switchReadySummaryPrefix}${affectedPluginCount || 1}${pm.switchReadySummaryMid}`
-                : pm.switchReadyNoopSummary}
-            </p>
+            <p className="modal-copy tabular">{readySummaryText}</p>
+          ) : null}
+
+          {phase === 'ready' && pendingConfigCount > 0 && agentRows.length === 0 && joinedCommandRows.length === 0 ? (
+            <>
+              <div className={styles.modalSectionHead}>
+                <span className={styles.modalSectionTitle}>{pm.switchPendingConfigTitle}</span>
+                <span className={`${styles.modalSectionMeta} tabular`}>{pendingConfigCount}</span>
+              </div>
+              <div className={styles.modalStatusList}>
+                {pendingConfigPlugins.map((pid) => (
+                  <div key={pid} className={styles.modalStatusRow}>
+                    <div className={styles.modalStatusLeft}>
+                      <span className={styles.modalStatusName}>
+                        {pluginDisplayNames.get(pid) ?? pid}
+                      </span>
+                    </div>
+                    <div className={styles.modalStatusRight}>{renderStatusBadge('pending')}</div>
+                  </div>
+                ))}
+              </div>
+            </>
           ) : null}
 
           {agentRows.length > 0 ? (
@@ -930,36 +1444,36 @@ export function ProfileSwitchModal({
                         </span>
                       ) : null}
                     </div>
-                    <div className={styles.modalStatusRight}>{renderAgentStateBadge(row)}</div>
+                    <div className={styles.modalStatusRight}>{renderStatusBadge(row.state)}</div>
                   </div>
                 ))}
               </div>
             </>
           ) : null}
 
-          {previewCommandPackages.length > 0 ? (
+          {joinedCommandRows.length > 0 ? (
             <>
               <div className={styles.modalSectionHead}>
                 <span className={styles.modalSectionTitle}>{pm.switchCommandPackagesTitle}</span>
                 <span className={`${styles.modalSectionMeta} tabular`}>
-                  {previewCommandPackages.length}
+                  {joinedCommandRows.length}
                 </span>
               </div>
               <div className={styles.modalStatusList}>
-                {previewCommandPackages.map((pkg) => (
+                {joinedCommandRows.map((pkg) => (
                   <div key={pkg.packageId} className={styles.modalStatusRow}>
                     <div className={styles.modalStatusLeft}>
                       <span className={styles.modalStatusName}>{pkg.selector}</span>
-                      <span className={styles.modalStatusNote}>
-                        {pkg.hasPluginIntent
-                          ? pm.switchCommandPackageManaged
-                          : pm.switchCommandPackageStandalone}
-                      </span>
+                      {pkg.hasPluginIntent !== undefined ? (
+                        <span className={styles.modalStatusNote}>
+                          {pkg.hasPluginIntent
+                            ? pm.switchCommandPackageManaged
+                            : pm.switchCommandPackageStandalone}
+                        </span>
+                      ) : null}
                     </div>
                     <div className={styles.modalStatusRight}>
-                      <span className={`${styles.agentState} ${styles.agentStateIdle}`}>
-                        {pkg.action === 'no-op' ? pm.agentStatusNoop : pm.agentStatusPending}
-                      </span>
+                      {renderStatusBadge(pkg.displayState)}
                     </div>
                   </div>
                 ))}
@@ -968,24 +1482,49 @@ export function ProfileSwitchModal({
           ) : null}
 
           {previewData?.confirmation?.effects?.length && phase === 'ready' ? (
-            <ul className={styles.breakdownList}>
-              {previewData.confirmation.effects.map((eff, idx) => (
-                <li key={`${eff.code}-${idx}`}>{eff.message}</li>
-              ))}
-            </ul>
+            <>
+              <div className={styles.modalSectionHead}>
+                <span className={styles.modalSectionTitle}>{pm.switchEffectsTitle}</span>
+              </div>
+              <ul className={styles.breakdownList}>
+                {previewData.confirmation.effects.map((eff, idx) => (
+                  <li key={`${eff.code}-${idx}`}>
+                    {formatConfirmationEffectMessage(eff, locale, pluginDisplayNames)}
+                  </li>
+                ))}
+              </ul>
+            </>
           ) : null}
 
           {diagnostics.length > 0 && phase !== 'ready' ? (
             <ul className={styles.diagList}>
               {diagnostics.map((d, idx) => (
                 <li key={`${d.code}-${idx}`} className={styles.diagItem}>
-                  <span>{d.message}</span>
+                  <span>{formatProfileDiagnosticMessage(d, locale, pluginDisplayNames)}</span>
                 </li>
               ))}
             </ul>
           ) : null}
         </>
       )}
+
+      {rawTechLines.length > 0 ? (
+        <details className="quiet-disclosure">
+          <summary>
+            <Icon name="chevronRight" size="xs" className="chev" />
+            <span>{pm.techDetailsTitle}</span>
+          </summary>
+          <div className="disclosure-body">
+            <ul className={styles.diagList}>
+              {rawTechLines.map((line, idx) => (
+                <li key={idx} className={styles.diagItem}>
+                  <span>{line}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </details>
+      ) : null}
     </ModalDialog>
   );
 }

@@ -474,7 +474,13 @@ function createBaseMockApiClient(overrides: Partial<Record<keyof ApiClient, unkn
         confirmation: null,
       }),
     })),
+    previewLifecycle: vi.fn(async () =>
+      okReceipt('plugin.sync', { nodeResults: [], rootResults: [], confirmation: { required: true, provided: false, effects: [] } }),
+    ),
     executeLifecycle: vi.fn(async () => okReceipt('plugin.sync', { nodeResults: [], rootResults: [] })),
+    previewCommandPackageSync: vi.fn(async () =>
+      okReceipt('command.package.sync', { dryRun: true, packages: [], confirmation: { required: true, provided: false, effects: [] } }),
+    ),
     syncCommandPackage: vi.fn(async () => okReceipt('command.package.sync', { packages: [] })),
     patchPluginConfig: vi.fn(async () => okReceipt('plugin.config.patch', {})),
     ...overrides,
@@ -844,12 +850,26 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
     const upgradeBtn = await within(dialog).findByRole('button', { name: '升级并同步后再切换' });
     fireEvent.click(upgradeBtn);
 
+    // Must run preview first before confirming upgrade execution (no blind refresh: true)
+    const confirmUpgradeBtn = await within(dialog).findByRole('button', { name: '确认升级并继续' });
+    expect(apiClient.previewLifecycle).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'sync',
+        plugins: ['official/dev-workflow'],
+      }),
+    );
+    expect(apiClient.previewCommandPackageSync).toHaveBeenCalledWith(
+      'official',
+      'standalone-cmd',
+      expect.objectContaining({ context: 'user' }),
+    );
+    fireEvent.click(confirmUpgradeBtn);
+
     await waitFor(() => {
       expect(apiClient.executeLifecycle).toHaveBeenCalledWith(
         expect.objectContaining({
           action: 'sync',
           plugins: ['official/dev-workflow'],
-          refresh: true,
           yes: true,
         }),
       );
@@ -1303,5 +1323,1254 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
       name: 'Subagent Runner · Generic output (Skills & shared commands)',
     });
     expect(genericLayerBtn.getAttribute('title')).toBe('Generic output (Skills & shared commands)');
+  });
+});
+
+describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
+  afterEach(() => cleanup());
+
+  it('Item 1 (A1): blocks saving redacted placeholders verbatim until explicitly replaced, unset, excluded, or layer removed', async () => {
+    const repairSummary: ConfigProfileSummaryDto = {
+      id: 'repair',
+      name: '待修复方案',
+      status: 'invalid',
+      invalidCode: 'profileSourceMissing',
+      code: 'profileSourceMissing',
+      message: 'Restore or sync the Active source',
+      diffCount: 2,
+    };
+    const repairDoc: ConfigProfileDocumentDto = {
+      schemaVersion: 1,
+      id: 'repair',
+      name: '待修复方案',
+      plugins: {
+        'gone/ghost': {
+          binding: { kind: 'source', sourceIdentity: 'git:gone#main' },
+          common: { set: { ghostField: '[redacted]' } },
+        },
+        'official/agent-subagent': {
+          binding: { kind: 'source', sourceIdentity: 'git:official#main' },
+          common: { set: { routingMode: 'conservative' } },
+        },
+      },
+    };
+
+    const apiClient = createBaseMockApiClient({
+      listProfiles: vi.fn(async () => okReceipt<ConfigProfileListData>('config.profile.list', { profiles: [repairSummary] })),
+      getProfile: vi.fn(async () =>
+        okReceipt<ConfigProfileShowData>('config.profile.show', {
+          ...repairSummary,
+          document: repairDoc,
+          redactedFields: [
+            { pluginId: 'gone/ghost', layer: 'common', fieldKey: 'ghostField' },
+            { pluginId: 'official/agent-subagent', layer: 'common', fieldKey: 'routingMode' },
+          ],
+          diffs: [],
+        }),
+      ),
+    });
+
+    render(<App apiClient={apiClient} initialToken="tok-123" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    const row = (await screen.findByText('待修复方案')).closest('li')!;
+    fireEvent.click(within(row).getByRole('button', { name: '编辑配置' }));
+
+    // Redacted warning banner must appear and Save must remain disabled even after removing gone/ghost layer
+    expect(await screen.findByText(/已脱敏/)).toBeTruthy();
+    const removeGhostBtn = screen.getByRole('button', { name: /移出此层.*gone\/ghost/ });
+    fireEvent.click(removeGhostBtn);
+
+    // Still 1 unresolved redacted field on official/agent-subagent -> Save MUST stay disabled!
+    const saveButtons = screen.getAllByRole('button', { name: '保存方案修改' }) as HTMLButtonElement[];
+    expect(saveButtons.every((b) => b.disabled)).toBe(true);
+    expect(apiClient.editProfile).not.toHaveBeenCalled();
+
+    // Explicitly replace the remaining redacted field with a real value -> Save unlocks and sends real value
+    const routingGroup = await screen.findByRole('group', { name: '路由策略' });
+    fireEvent.click(within(routingGroup).getByRole('button', { name: '平衡' }));
+
+    await waitFor(() => {
+      const enabledSave = screen.getAllByRole('button', { name: '保存方案修改' })[0] as HTMLButtonElement;
+      expect(enabledSave.disabled).toBe(false);
+    });
+    fireEvent.click(screen.getAllByRole('button', { name: '保存方案修改' })[0]!);
+
+    await waitFor(() => {
+      expect(apiClient.editProfile).toHaveBeenCalledWith(
+        'repair',
+        expect.objectContaining({
+          document: expect.objectContaining({
+            plugins: {
+              'official/agent-subagent': expect.objectContaining({
+                common: { set: { routingMode: 'balanced' } },
+              }),
+            },
+          }),
+        }),
+      );
+    });
+    const sentDoc = JSON.stringify((apiClient.editProfile as ReturnType<typeof vi.fn>).mock.calls[0]![1]);
+    expect(sentDoc).not.toContain('[redacted]');
+  });
+
+  it('Item 2 (A8 + B6a): enforces upgradeBlockers guard, runs preview-before-sync without refresh, syncs syncRootPluginIds, and never treats partial sync as success', async () => {
+    const previewLifecycle = vi.fn(async (_body: unknown) =>
+      okReceipt('plugin.sync', {
+        nodeResults: [
+          { pluginId: 'official/dev-workflow', target: 'codex', scope: 'user', execution: 'planned', change: 'upgrade' },
+        ],
+        rootResults: [],
+        confirmation: { required: true, provided: false, effects: [] },
+      }),
+    );
+    const previewCommandPackageSync = vi.fn(async () =>
+      okReceipt('command.package.sync', {
+        dryRun: true,
+        changes: [{ kind: 'commandPackage', id: 'official/standalone-cmd', action: 'upgrade' }],
+        confirmation: { required: true, provided: false, effects: [] },
+      }),
+    );
+    const executeLifecycle = vi
+      .fn<(body: unknown) => Promise<unknown>>()
+      // First attempt: partial failure -> MUST NOT declare upgrade succeeded!
+      .mockResolvedValueOnce({
+        exitCode: 4,
+        result: {
+          schemaVersion: 2,
+          command: 'plugin.sync',
+          status: 'partial',
+          data: { nodeResults: [], rootResults: [] },
+          diagnostics: [{ code: 'platformMutationFailed', severity: 'error', message: 'Codex sync failed' }],
+          nextActions: [],
+        },
+      })
+      // Second attempt: success
+      .mockResolvedValueOnce(okReceipt('plugin.sync', { nodeResults: [], rootResults: [] }));
+
+    const previewApplyProfile = vi
+      .fn()
+      // Call 1: generic blocked with empty upgradeBlockers (e.g. profileSourceMissing)
+      .mockResolvedValueOnce({
+        exitCode: 3,
+        result: {
+          schemaVersion: 2,
+          command: 'config.profile.apply',
+          status: 'blocked',
+          data: {
+            operationId: 'op-blk-empty',
+            profileId: 'no-codex',
+            mode: 'apply',
+            configWrite: 'notStarted',
+            upgradeBlockers: [],
+            confirmation: null,
+          },
+          diagnostics: [{ code: 'profileSourceMissing', severity: 'error', message: 'Restore or sync the Active source' }],
+          nextActions: [],
+        },
+      })
+      // Call 2: real upgradeBlockers with dependency plugin having syncRootPluginIds + standalone command package
+      .mockResolvedValueOnce({
+        exitCode: 3,
+        result: {
+          schemaVersion: 2,
+          command: 'config.profile.apply',
+          status: 'blocked',
+          data: {
+            operationId: 'op-blk-dep',
+            profileId: 'no-codex',
+            mode: 'apply',
+            configWrite: 'notStarted',
+            previewTargets: [
+              { pluginId: 'official/agent-subagent', target: 'codex', scope: 'user', action: 'blocked', blockerCodes: ['configApplyVersionMismatch'] },
+            ],
+            previewCommandPackages: [
+              {
+                packageId: 'official/standalone-cmd',
+                selector: 'official/standalone-cmd',
+                pluginId: 'official/standalone-cmd',
+                hasPluginIntent: false,
+                platforms: ['codex'],
+                includeCommon: true,
+                action: 'blocked',
+                blockerCodes: ['nativeToolSyncRequired'],
+              },
+            ],
+            upgradeBlockers: [
+              {
+                kind: 'plugin',
+                id: 'official/agent-subagent',
+                syncRootPluginIds: ['official/dev-workflow'],
+                code: 'configApplyVersionMismatch',
+                installedVersion: '1.0.0',
+                activeVersion: '1.2.0',
+              },
+              {
+                kind: 'commandPackage',
+                id: 'official/standalone-cmd',
+                code: 'nativeToolSyncRequired',
+              },
+            ],
+            confirmation: null,
+          },
+          diagnostics: [{ code: 'configApplyVersionMismatch', severity: 'error', message: 'Sync official/agent-subagent first' }],
+          nextActions: [],
+        },
+      })
+      // Call 3: after successful upgrade -> ready
+      .mockResolvedValueOnce(
+        okReceipt<ConfigProfileApplyData>('config.profile.apply', {
+          operationId: 'op-ready-after',
+          profileId: 'no-codex',
+          mode: 'apply',
+          configWrite: 'notStarted',
+          configWriteDetails: {
+            writtenPlugins: [],
+            unchangedPlugins: [],
+            unattemptedPlugins: ['official/agent-subagent'],
+            failedPlugins: [],
+          },
+          previewTargets: [
+            { pluginId: 'official/agent-subagent', target: 'codex', scope: 'user', action: 'refresh', blockerCodes: [] },
+          ],
+          previewCommandPackages: [],
+          confirmation: { required: true, provided: false, effects: [] },
+        }),
+      );
+
+    const apiClient = createBaseMockApiClient({
+      previewApplyProfile,
+      previewLifecycle,
+      previewCommandPackageSync,
+      executeLifecycle,
+    });
+
+    render(<App apiClient={apiClient} initialToken="tok-123" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    const driftedRow = (await screen.findByText('省额降级方案')).closest('li')!;
+
+    // 2a: Empty upgradeBlockers -> must NOT show outdated-plugin upgrade screen
+    fireEvent.click(within(driftedRow).getByRole('button', { name: '切换' }));
+    const dialog1 = await screen.findByRole('dialog');
+    await waitFor(() => {
+      expect(within(dialog1).queryByText('插件源已更新，已安装插件尚未升级')).toBeNull();
+      expect(within(dialog1).queryByRole('button', { name: '升级并同步后再切换' })).toBeNull();
+    });
+    expect(within(dialog1).getByText(/插件源已不存在或尚未就绪/)).toBeTruthy();
+
+    // Retry preview -> gets real upgradeBlockers
+    fireEvent.click(within(dialog1).getByRole('button', { name: '重新加载' }));
+    const upgradeEntryBtn = await within(dialog1).findByRole('button', { name: '升级并同步后再切换' });
+
+    // 2b: Clicking upgrade entry MUST run preview first (using syncRootPluginIds & NO refresh: true!)
+    fireEvent.click(upgradeEntryBtn);
+    await waitFor(() => {
+      expect(previewLifecycle).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'sync',
+          plugins: ['official/dev-workflow'],
+        }),
+      );
+      expect(previewCommandPackageSync).toHaveBeenCalledWith(
+        'official',
+        'standalone-cmd',
+        expect.objectContaining({ context: 'user' }),
+      );
+    });
+    expect((previewLifecycle.mock.calls[0]![0] as Record<string, unknown>).refresh).toBeUndefined();
+    expect(executeLifecycle).not.toHaveBeenCalled();
+
+    // Confirm upgrade -> Attempt 1 returns status: 'partial' -> MUST NOT claim success or call previewApplyProfile #3!
+    const confirmUpgradeBtn = await within(dialog1).findByRole('button', { name: '确认升级并继续' });
+    fireEvent.click(confirmUpgradeBtn);
+    await waitFor(() => {
+      expect(executeLifecycle).toHaveBeenCalledTimes(1);
+    });
+    expect((executeLifecycle.mock.calls[0]![0] as Record<string, unknown>).refresh).toBeUndefined();
+    expect(executeLifecycle.mock.calls[0]![0]).toMatchObject({
+      action: 'sync',
+      plugins: ['official/dev-workflow'],
+      yes: true,
+    });
+    expect(within(dialog1).queryByText('已完成升级同步，预检已通过，请确认切换。')).toBeNull();
+    expect(previewApplyProfile).toHaveBeenCalledTimes(2);
+
+    // Retry upgrade -> preview again -> confirm -> Attempt 2 succeeds -> advances to ready!
+    fireEvent.click(await within(dialog1).findByRole('button', { name: '升级并同步后再切换' }));
+    fireEvent.click(await within(dialog1).findByRole('button', { name: '确认升级并继续' }));
+    expect(await within(dialog1).findByText('已完成升级同步，预检已通过，请确认切换。')).toBeTruthy();
+    expect(previewApplyProfile).toHaveBeenCalledTimes(3);
+  });
+
+  it('Item 3 (A2 + A11 + Core B6b): keeps apply-only partial failure in partial-apply, distinguishes configWrite failed, and preserves noApply on save-only retry', async () => {
+    const applyProfileStream = vi
+      .fn()
+      // Call 1: apply -> partial apply
+      .mockResolvedValueOnce({
+        kind: 'receipt',
+        receipt: {
+          exitCode: 4,
+          result: {
+            schemaVersion: 2,
+            command: 'config.profile.apply',
+            status: 'partial',
+            data: {
+              operationId: 'op-1',
+              profileId: 'no-codex',
+              mode: 'apply',
+              configWrite: 'succeeded',
+              apply: {
+                schemaVersion: 3,
+                state: 'partial',
+                nodeResults: [
+                  { pluginId: 'official/agent-subagent', target: 'codex', scope: 'user', execution: 'failed' },
+                ],
+                rootResults: [],
+              },
+              confirmation: null,
+            },
+            diagnostics: [],
+            nextActions: [],
+          },
+        },
+      })
+      // Call 2: retry apply-only -> STILL partial with configWrite: 'notStarted'!
+      .mockResolvedValueOnce({
+        kind: 'receipt',
+        receipt: {
+          exitCode: 4,
+          result: {
+            schemaVersion: 2,
+            command: 'config.profile.apply',
+            status: 'partial',
+            data: {
+              operationId: 'op-2',
+              profileId: 'no-codex',
+              mode: 'apply-only',
+              configWrite: 'notStarted',
+              apply: {
+                schemaVersion: 3,
+                state: 'partial',
+                nodeResults: [
+                  { pluginId: 'official/agent-subagent', target: 'codex', scope: 'user', execution: 'failed' },
+                ],
+                rootResults: [],
+              },
+              confirmation: null,
+            },
+            diagnostics: [],
+            nextActions: [],
+          },
+        },
+      })
+      // Call 3: save-only -> configWrite: 'failed' (0 written)
+      .mockResolvedValueOnce({
+        kind: 'receipt',
+        receipt: {
+          exitCode: 1,
+          result: {
+            schemaVersion: 2,
+            command: 'config.profile.apply',
+            status: 'failed',
+            data: {
+              operationId: 'op-3',
+              profileId: 'no-codex',
+              mode: 'save-only',
+              configWrite: 'failed',
+              configWriteDetails: {
+                writtenPlugins: [],
+                unchangedPlugins: [],
+                unattemptedPlugins: ['official/dev-workflow'],
+                failedPlugins: [{ pluginId: 'official/agent-subagent', code: 'configWriteFailed', message: 'EACCES' }],
+              },
+              confirmation: null,
+            },
+            diagnostics: [{ code: 'configWriteFailed', severity: 'error', message: 'EACCES' }],
+            nextActions: [],
+          },
+        },
+      })
+      // Call 4: retry of save-only failed -> half-write partial
+      .mockResolvedValueOnce({
+        kind: 'receipt',
+        receipt: {
+          exitCode: 4,
+          result: {
+            schemaVersion: 2,
+            command: 'config.profile.apply',
+            status: 'partial',
+            data: {
+              operationId: 'op-4',
+              profileId: 'no-codex',
+              mode: 'save-only',
+              configWrite: 'partial',
+              configWriteDetails: {
+                writtenPlugins: ['official/agent-subagent'],
+                unchangedPlugins: [],
+                unattemptedPlugins: [],
+                failedPlugins: [{ pluginId: 'official/dev-workflow', code: 'configWriteFailed', message: 'EACCES' }],
+              },
+              confirmation: null,
+            },
+            diagnostics: [],
+            nextActions: [],
+          },
+        },
+      })
+      // Call 5: retry of save-only half-write -> succeeds as saved-only
+      .mockResolvedValueOnce({
+        kind: 'receipt',
+        receipt: okReceipt<ConfigProfileApplyData>('config.profile.apply', {
+          operationId: 'op-5',
+          profileId: 'no-codex',
+          mode: 'save-only',
+          configWrite: 'succeeded',
+          apply: { schemaVersion: 3, state: 'skipped', nodeResults: [], rootResults: [] },
+          confirmation: null,
+        }),
+      });
+
+    const apiClient = createBaseMockApiClient({ applyProfileStream });
+    render(<App apiClient={apiClient} initialToken="tok-123" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    const driftedRow = (await screen.findByText('省额降级方案')).closest('li')!;
+    fireEvent.click(within(driftedRow).getByRole('button', { name: '切换' }));
+
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(await within(dialog).findByRole('button', { name: '确认切换并生效' }));
+    expect(await within(dialog).findByText('已保存，部分未生效')).toBeTruthy();
+
+    // Retry apply-only -> STILL partial with configWrite: 'notStarted' -> MUST stay in partial-apply!
+    fireEvent.click(within(dialog).getByRole('button', { name: '重试生效' }));
+    await waitFor(() => expect(applyProfileStream).toHaveBeenCalledTimes(2));
+    expect(within(dialog).getByText('已保存，部分未生效')).toBeTruthy();
+    expect(within(dialog).queryByText('已切换并全部生效')).toBeNull();
+    expect(within(dialog).getByRole('button', { name: '重试生效' })).toBeTruthy();
+    fireEvent.click(within(dialog).getAllByRole('button', { name: '关闭' })[0]!);
+
+    // Save-only -> configWrite: 'failed' (distinct from half-write!) -> retry preserves noApply: true
+    const refreshedRow = (await screen.findByText('省额降级方案')).closest('li')!;
+    fireEvent.click(within(refreshedRow).getByRole('button', { name: '切换' }));
+    const dialog2 = await screen.findByRole('dialog');
+    fireEvent.click(await within(dialog2).findByRole('button', { name: '仅保存配置' }));
+    expect(await within(dialog2).findByText('配置写入失败')).toBeTruthy();
+    expect(within(dialog2).queryByText('配置半写中断')).toBeNull();
+
+    // Click retry on write-failed -> MUST preserve noApply: true!
+    fireEvent.click(within(dialog2).getByRole('button', { name: '重新仅保存' }));
+    await waitFor(() => {
+      expect(applyProfileStream).toHaveBeenNthCalledWith(
+        4,
+        'no-codex',
+        expect.objectContaining({ noApply: true, yes: true }),
+        expect.anything(),
+      );
+    });
+
+    // Now in half-write of save-only -> retry MUST ALSO preserve noApply: true!
+    expect(await within(dialog2).findByText('配置半写中断')).toBeTruthy();
+    fireEvent.click(within(dialog2).getByRole('button', { name: '重新仅保存' }));
+    await waitFor(() => {
+      expect(applyProfileStream).toHaveBeenNthCalledWith(
+        5,
+        'no-codex',
+        expect.objectContaining({ noApply: true, yes: true }),
+        expect.anything(),
+      );
+    });
+    expect(await within(dialog2).findByText('已保存，尚未生效')).toBeTruthy();
+  });
+
+  it('Item 4 (A3): catches pre-header fetch drop as streamDisconnected, treats mid-stream error after writing as disconnected, and keeps Retry apply available even if Store matches', async () => {
+    // 4a: Pre-header network error in apiClient.applyProfileStream -> streamDisconnected
+    const networkDropFetch = vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const rawClient = createApiClient({ getToken: () => 'tok', fetchImpl: networkDropFetch as unknown as typeof fetch });
+    const preHeaderOutcome = await rawClient.applyProfileStream('no-codex', { context: 'user', yes: true });
+    expect(preHeaderOutcome.kind).toBe('streamDisconnected');
+
+    // 4b + 4c: Mid-stream event:'error' after writing started -> done-disconnected -> after Refresh & check, matched profile STILL has Retry apply!
+    let storeMatched = false;
+    const listProfiles = vi.fn(async () =>
+      okReceipt<ConfigProfileListData>('config.profile.list', {
+        profiles: [
+          {
+            id: 'no-codex',
+            name: '省额降级方案',
+            status: storeMatched ? 'matched' : 'drifted',
+            diffCount: storeMatched ? 0 : 2,
+          },
+        ],
+      }),
+    );
+    const applyProfileStream = vi
+      .fn()
+      .mockImplementationOnce(
+        async (
+          _id: string,
+          _body: unknown,
+          handlers?: { onProgress?: (ev: ConfigProfileApplyProgressEventDto) => void },
+        ) => {
+          handlers?.onProgress?.({
+            event: 'progress',
+            protocol: 'aw.progress.v1',
+            operationId: 'op-err-1',
+            stage: 'writing',
+            state: 'running',
+          });
+          storeMatched = true;
+          return { kind: 'error' as const, code: 'cliFailed', status: 500, message: 'process crashed' };
+        },
+      )
+      .mockResolvedValueOnce({
+        kind: 'receipt' as const,
+        receipt: okReceipt<ConfigProfileApplyData>('config.profile.apply', {
+          operationId: 'op-retry-ok',
+          profileId: 'no-codex',
+          mode: 'apply-only',
+          configWrite: 'notStarted',
+          apply: { schemaVersion: 3, state: 'succeeded', nodeResults: [], rootResults: [] },
+          confirmation: null,
+        }),
+      });
+
+    const apiClient = createBaseMockApiClient({ listProfiles, applyProfileStream });
+    render(<App apiClient={apiClient} initialToken="tok-123" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    const row = (await screen.findByText('省额降级方案')).closest('li')!;
+    fireEvent.click(within(row).getByRole('button', { name: '切换' }));
+
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(await within(dialog).findByRole('button', { name: '确认切换并生效' }));
+
+    // Must enter done-disconnected, NOT plain done-error
+    expect(await within(dialog).findByText('连接中断，未收到最终结果')).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: '刷新核对' }));
+
+    // After refresh, even though list says status: 'matched', row MUST offer enabled Retry apply (NOT disabled 当前匹配)!
+    await waitFor(() => {
+      const updatedRow = screen.getByText('省额降级方案').closest('li')!;
+      const retryBtn = within(updatedRow).getByRole('button', { name: '重试生效' }) as HTMLButtonElement;
+      expect(retryBtn.disabled).toBe(false);
+    });
+
+    // Running retry apply-only succeeds cleanly -> clears disconnected marker -> reverts to disabled 当前匹配
+    const updatedRow = screen.getByText('省额降级方案').closest('li')!;
+    fireEvent.click(within(updatedRow).getByRole('button', { name: '重试生效' }));
+    const retryDialog = await screen.findByRole('dialog');
+    expect(await within(retryDialog).findByText('已切换并全部生效')).toBeTruthy();
+    fireEvent.click(within(retryDialog).getByRole('button', { name: '完成' }));
+
+    await waitFor(() => {
+      const finalRow = screen.getByText('省额降级方案').closest('li')!;
+      const matchBtn = within(finalRow).getByRole('button', { name: '当前匹配' }) as HTMLButtonElement;
+      expect(matchBtn.disabled).toBe(true);
+    });
+  });
+
+  it('Item 5 (A4): checks receipt.result.status === success on list, show, delete, and update-from-current', async () => {
+    // 5a: blocked list -> error banner, NOT empty state
+    const blockedListApi = createBaseMockApiClient({
+      listProfiles: vi.fn(async () => ({
+        exitCode: 3,
+        result: {
+          schemaVersion: 2 as const,
+          command: 'config.profile.list',
+          status: 'blocked' as const,
+          data: {},
+          diagnostics: [{ code: 'profileInvalid', severity: 'error' as const, message: 'Bad profile' }],
+          nextActions: [],
+        },
+      })),
+    });
+    render(<App apiClient={blockedListApi} initialToken="tok-123" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.queryByText('还没有保存的配置方案')).toBeNull();
+    cleanup();
+
+    // 5b: blocked show / blocked delete / blocked save -> error surfaced, no fake 0-diff, no fake empty editor, no fake success toast
+    const blockedOpsApi = createBaseMockApiClient({
+      getProfile: vi.fn(async () => ({
+        exitCode: 3,
+        result: {
+          schemaVersion: 2 as const,
+          command: 'config.profile.show',
+          status: 'blocked' as const,
+          data: {},
+          diagnostics: [{ code: 'profileVersionUnsupported', severity: 'error' as const, message: 'Unsupported version 2' }],
+          nextActions: [],
+        },
+      })),
+      deleteProfile: vi.fn(async () => ({
+        exitCode: 3,
+        result: {
+          schemaVersion: 2 as const,
+          command: 'config.profile.delete',
+          status: 'blocked' as const,
+          data: { confirmation: null },
+          diagnostics: [{ code: 'profileVersionUnsupported', severity: 'error' as const, message: 'Cannot delete version 2' }],
+          nextActions: [],
+        },
+      })),
+      saveProfile: vi.fn(async () => ({
+        exitCode: 3,
+        result: {
+          schemaVersion: 2 as const,
+          command: 'config.profile.save',
+          status: 'blocked' as const,
+          data: { confirmation: null },
+          diagnostics: [{ code: 'profileInvalid', severity: 'error' as const, message: 'Cannot overwrite' }],
+          nextActions: [],
+        },
+      })),
+    });
+
+    render(<App apiClient={blockedOpsApi} initialToken="tok-123" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+
+    // Expand -> blocked show MUST show error alert and NEVER "已与当前生效配置完全一致"
+    fireEvent.click(await screen.findByRole('button', { name: /省额降级方案/ }));
+    expect(await screen.findByText(/版本高于当前工具支持范围/)).toBeTruthy();
+    expect(screen.queryByText(/已与当前生效配置完全一致/)).toBeNull();
+
+    // Edit -> blocked show MUST NOT open ProfileEditorView
+    const row = screen.getByText('省额降级方案').closest('li')!;
+    fireEvent.click(within(row).getByRole('button', { name: '编辑配置' }));
+    await waitFor(() => {
+      expect(blockedOpsApi.getProfile).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.queryByText(/离线编辑模式/)).toBeNull();
+
+    // Delete -> blocked delete MUST NOT show success toast
+    fireEvent.click(within(row).getByRole('button', { name: '删除' }));
+    const delDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(delDialog).getByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(blockedOpsApi.deleteProfile).toHaveBeenCalled());
+    expect(screen.queryByText('已删除配置方案')).toBeNull();
+  });
+
+  it('Item 6 (B1): consecutive edits in the same session always fetch fresh show detail and never revert the first edit', async () => {
+    let persistedDoc: ConfigProfileDocumentDto = {
+      schemaVersion: 1,
+      id: 'no-codex',
+      name: 'p1',
+      description: 'initial-desc',
+      plugins: {
+        'official/agent-subagent': {
+          binding: { kind: 'source', sourceIdentity: 'git:official#main' },
+          common: { set: { routingMode: 'conservative' } },
+        },
+      },
+    };
+
+    const getProfile = vi.fn(async () =>
+      okReceipt<ConfigProfileShowData>('config.profile.show', {
+        id: persistedDoc.id,
+        name: persistedDoc.name,
+        description: persistedDoc.description,
+        status: 'drifted',
+        diffCount: 1,
+        document: structuredClone(persistedDoc),
+        diffs: [],
+      }),
+    );
+    const listProfiles = vi.fn(async () =>
+      okReceipt<ConfigProfileListData>('config.profile.list', {
+        profiles: [
+          {
+            id: persistedDoc.id,
+            name: persistedDoc.name,
+            description: persistedDoc.description,
+            status: 'drifted',
+            diffCount: 1,
+          },
+        ],
+      }),
+    );
+    const editProfile = vi.fn(async (_id: string, body: { document: ConfigProfileDocumentDto }) => {
+      persistedDoc = structuredClone(body.document);
+      return okReceipt('config.profile.edit', { document: persistedDoc, created: false, confirmation: null });
+    });
+
+    const apiClient = createBaseMockApiClient({ listProfiles, getProfile, editProfile });
+    render(<App apiClient={apiClient} initialToken="tok-123" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+
+    // Edit 1: rename p1 -> new-p1
+    const row1 = (await screen.findByText('p1')).closest('li')!;
+    fireEvent.click(within(row1).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(await screen.findByRole('button', { name: '编辑名称与备注' }));
+    fireEvent.change(screen.getByLabelText('方案名称'), { target: { value: 'new-p1' } });
+    fireEvent.click(screen.getAllByRole('button', { name: '保存方案修改' })[0]!);
+    await waitFor(() => expect(editProfile).toHaveBeenCalledTimes(1));
+    expect(persistedDoc.name).toBe('new-p1');
+
+    // Back to list -> Edit 2 immediately from collapsed row -> edit ONLY description
+    fireEvent.click(screen.getByRole('button', { name: '返回方案列表' }));
+    const row2 = (await screen.findByText('new-p1')).closest('li')!;
+    fireEvent.click(within(row2).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(await screen.findByRole('button', { name: '编辑名称与备注' }));
+    expect((screen.getByLabelText('方案名称') as HTMLInputElement).value).toBe('new-p1');
+    fireEvent.change(screen.getByLabelText('适用场景备注（选填）'), { target: { value: 'updated-desc' } });
+    fireEvent.click(screen.getAllByRole('button', { name: '保存方案修改' })[0]!);
+
+    await waitFor(() => expect(editProfile).toHaveBeenCalledTimes(2));
+    expect(getProfile).toHaveBeenCalledTimes(2);
+    expect(persistedDoc.name).toBe('new-p1');
+    expect(persistedDoc.description).toBe('updated-desc');
+  });
+
+  it('Item 7 (B2): stale/superseded edit click race aborts cleanly without opening an empty editor', async () => {
+    let resolveP1!: (v: CliReceipt<ConfigProfileShowData>) => void;
+    let resolveP2!: (v: CliReceipt<ConfigProfileShowData>) => void;
+
+    const getProfile = vi.fn((id: string) => {
+      return new Promise<CliReceipt<ConfigProfileShowData>>((resolve) => {
+        if (id === 'full-power') resolveP1 = resolve;
+        else resolveP2 = resolve;
+      });
+    });
+
+    const apiClient = createBaseMockApiClient({ getProfile });
+    render(<App apiClient={apiClient} initialToken="tok-123" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+
+    const row1 = (await screen.findByText('全量主力方案')).closest('li')!;
+    const row2 = screen.getByText('省额降级方案').closest('li')!;
+
+    // Click edit on P1, then immediately click edit on P2
+    fireEvent.click(within(row1).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(within(row2).getByRole('button', { name: '编辑配置' }));
+
+    // Resolve superseded P1 first -> MUST NOT open P1 editor!
+    resolveP1(
+      okReceipt<ConfigProfileShowData>('config.profile.show', {
+        id: 'full-power',
+        name: '全量主力方案',
+        status: 'matched',
+        diffCount: 0,
+        document: { schemaVersion: 1, id: 'full-power', name: '全量主力方案', plugins: {} },
+        diffs: [],
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(screen.queryByText(/离线编辑模式/)).toBeNull();
+    expect(screen.queryByRole('heading', { name: '全量主力方案' })).toBeNull();
+
+    // Now resolve P2 -> opens P2 with its real document (1 managed field)
+    resolveP2(
+      okReceipt<ConfigProfileShowData>('config.profile.show', {
+        id: 'no-codex',
+        name: '省额降级方案',
+        status: 'drifted',
+        diffCount: 1,
+        document: {
+          schemaVersion: 1,
+          id: 'no-codex',
+          name: '省额降级方案',
+          plugins: {
+            'official/agent-subagent': {
+              binding: { kind: 'source', sourceIdentity: 'git:official#main' },
+              common: { set: { routingMode: 'conservative' } },
+            },
+          },
+        },
+        diffs: [],
+      }),
+    );
+
+    expect(await screen.findByRole('heading', { name: '省额降级方案' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '全量主力方案' })).toBeNull();
+    expect(screen.getAllByText(/1 项/).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('Item 8 (B3): preserves object-array row identity so expanded rows stay open and input stays connected across typing and item additions', async () => {
+    const executorsSchema = {
+      fields: {
+        executors: {
+          type: 'array',
+          title: '执行器列表',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string', title: '名称', required: true },
+            },
+          },
+        },
+      },
+    };
+    const docWithExecutors: ConfigProfileDocumentDto = {
+      schemaVersion: 1,
+      id: 'no-codex',
+      name: '省额降级方案',
+      plugins: {
+        'official/agent-subagent': {
+          binding: { kind: 'source', sourceIdentity: 'git:official#main' },
+          common: {
+            set: {
+              executors: [{ name: 'alpha' }],
+            },
+          },
+        },
+      },
+    };
+
+    const apiClient = createBaseMockApiClient({
+      getProfile: vi.fn(async () =>
+        okReceipt<ConfigProfileShowData>('config.profile.show', {
+          id: 'no-codex',
+          name: '省额降级方案',
+          status: 'drifted',
+          diffCount: 1,
+          document: docWithExecutors,
+          diffs: [],
+        }),
+      ),
+      getPluginConfig: vi.fn(async () => ({
+        schema: okReceipt('plugin.config.schema', executorsSchema),
+        get: okReceipt('plugin.config.get', { fields: [] }),
+      })),
+      getProfileConfigView: vi.fn(async () =>
+        okReceipt('plugin.config.get', {
+          fields: [{ key: 'executors', valueState: 'configured', effectiveValue: [{ name: 'alpha' }], sourceLayer: 'common' }],
+        }),
+      ),
+    });
+
+    render(<App apiClient={apiClient} initialToken="tok-123" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    const row = (await screen.findByText('省额降级方案')).closest('li')!;
+    fireEvent.click(within(row).getByRole('button', { name: '编辑配置' }));
+
+    // Expand executors[0]
+    const expandBtn = await screen.findByRole('button', { name: 'alpha' });
+    fireEvent.click(expandBtn);
+    expect(expandBtn.getAttribute('aria-expanded')).toBe('true');
+
+    const nameInput = await screen.findByDisplayValue('alpha');
+    fireEvent.change(nameInput, { target: { value: 'alphax' } });
+    fireEvent.change(nameInput, { target: { value: 'alphaxy' } });
+
+    // Row MUST stay expanded and exact same input DOM node MUST stay connected!
+    expect(nameInput.isConnected).toBe(true);
+    expect((nameInput as HTMLInputElement).value).toBe('alphaxy');
+    const updatedExpandBtn = screen.getByRole('button', { name: 'alphaxy' });
+    expect(updatedExpandBtn.getAttribute('aria-expanded')).toBe('true');
+
+    // Adding a new row MUST keep the newly added row expanded
+    fireEvent.click(screen.getByRole('button', { name: '添加项' }));
+    const expandedBtns = screen.getAllByRole('button').filter((b) => b.getAttribute('aria-expanded') === 'true');
+    expect(expandedBtns.length).toBe(1);
+  });
+
+  it('Item 9 (A5): keeps empty KV object in set mode ({}) on last-key delete, and preserves KV drafts & validation errors across layer switches while blocking Save', async () => {
+    const kvSchema = {
+      fields: {
+        env: {
+          type: 'object',
+          title: '环境变量',
+          additionalProperties: { type: 'string' },
+        },
+        mode: {
+          type: 'string',
+          title: '模式',
+        },
+      },
+    };
+    const kvDoc: ConfigProfileDocumentDto = {
+      schemaVersion: 1,
+      id: 'no-codex',
+      name: '省额降级方案',
+      plugins: {
+        'official/agent-subagent': {
+          binding: { kind: 'source', sourceIdentity: 'git:official#main' },
+          common: { set: { env: { KEY: 'a' }, mode: 'fast' } },
+        },
+        'official/dev-workflow': {
+          binding: { kind: 'source', sourceIdentity: 'git:official#main' },
+          common: { set: { reviewExecutor: 'pi-fast' } },
+        },
+      },
+    };
+
+    const apiClient = createBaseMockApiClient({
+      getProfile: vi.fn(async () =>
+        okReceipt<ConfigProfileShowData>('config.profile.show', {
+          id: 'no-codex',
+          name: '省额降级方案',
+          status: 'drifted',
+          diffCount: 1,
+          document: kvDoc,
+          diffs: [],
+        }),
+      ),
+      getPluginConfig: vi.fn(async (_s: string, name: string) => {
+        if (name === 'agent-subagent') {
+          return {
+            schema: okReceipt('plugin.config.schema', kvSchema),
+            get: okReceipt('plugin.config.get', { fields: [] }),
+          };
+        }
+        return {
+          schema: okReceipt('plugin.config.schema', {
+            fields: { reviewExecutor: { type: 'string', title: '审查执行器' } },
+          }),
+          get: okReceipt('plugin.config.get', { fields: [] }),
+        };
+      }),
+      getProfileConfigView: vi.fn(async () => okReceipt('plugin.config.get', { fields: [] })),
+    });
+
+    render(<App apiClient={apiClient} initialToken="tok-123" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    const row = (await screen.findByText('省额降级方案')).closest('li')!;
+    fireEvent.click(within(row).getByRole('button', { name: '编辑配置' }));
+
+    // 9a: Delete the only KV key -> field MUST remain in 'set' mode with {} (NEVER flip to excluded)
+    expect(await screen.findByDisplayValue('KEY')).toBeTruthy();
+    const deleteKvBtn = screen.getByRole('button', { name: /删除.*KEY/i });
+    fireEvent.click(deleteKvBtn);
+
+    const envModeGroup = screen.getByRole('group', { name: /环境变量/ });
+    expect(within(envModeGroup).getByRole('button', { name: '配置值' }).getAttribute('aria-pressed')).toBe('true');
+
+    // Save and verify env: {} is submitted in set (NOT dropped!)
+    fireEvent.click(screen.getAllByRole('button', { name: '保存方案修改' })[0]!);
+    await waitFor(() => expect(apiClient.editProfile).toHaveBeenCalledTimes(1));
+    const sentPayload = (apiClient.editProfile as ReturnType<typeof vi.fn>).mock.calls[0]![1] as {
+      document: ConfigProfileDocumentDto;
+    };
+    expect(sentPayload.document.plugins['official/agent-subagent']?.common?.set).toEqual({
+      env: {},
+      mode: 'fast',
+    });
+
+    // 9b: Add blank KV row -> Save MUST be disabled -> switch to dev-workflow -> Save STILL disabled -> switch back -> blank row & error preserved!
+    fireEvent.click(screen.getByRole('button', { name: '添加键值' }));
+    await waitFor(() => {
+      const saveBtns = screen.getAllByRole('button', { name: '保存方案修改' }) as HTMLButtonElement[];
+      expect(saveBtns.every((b) => b.disabled)).toBe(true);
+    });
+
+    // Switch to another plugin layer
+    fireEvent.click(screen.getByRole('button', { name: '开发工作流 · 通用设置' }));
+    expect(await screen.findByLabelText('审查执行器')).toBeTruthy();
+    const saveBtnsOnOtherLayer = screen.getAllByRole('button', { name: '保存方案修改' }) as HTMLButtonElement[];
+    expect(saveBtnsOnOtherLayer.every((b) => b.disabled)).toBe(true);
+
+    // Switch back to agent-subagent -> blank KV row & error MUST still be there!
+    fireEvent.click(screen.getByRole('button', { name: '子代理调度 · 通用设置' }));
+    expect(await screen.findByPlaceholderText('键名')).toBeTruthy();
+    const saveBtnsBack = screen.getAllByRole('button', { name: '保存方案修改' }) as HTMLButtonElement[];
+    expect(saveBtnsBack.every((b) => b.disabled)).toBe(true);
+  });
+
+  it('Item 10 (A6): counts pending config writes from configWriteDetails independently of previewTargets and joins terminal commandResults by packageId', async () => {
+    const previewApplyProfile = vi
+      .fn()
+      // Call 1: pre-configured uninstalled plugin (unattemptedPlugins has 1, previewTargets & previewCommandPackages empty)
+      .mockResolvedValueOnce(
+        okReceipt<ConfigProfileApplyData>('config.profile.apply', {
+          operationId: 'op-precfg-1',
+          profileId: 'no-codex',
+          mode: 'apply',
+          configWrite: 'notStarted',
+          configWriteDetails: {
+            writtenPlugins: [],
+            unchangedPlugins: [],
+            unattemptedPlugins: ['repro/host-p'],
+            failedPlugins: [],
+          },
+          previewTargets: [],
+          previewCommandPackages: [],
+          confirmation: { required: true, provided: false, effects: [] },
+        }),
+      )
+      // Call 2: 2 plugins pending write (1 host + 1 command package)
+      .mockResolvedValueOnce(
+        okReceipt<ConfigProfileApplyData>('config.profile.apply', {
+          operationId: 'op-cmd-1',
+          profileId: 'no-codex',
+          mode: 'apply',
+          configWrite: 'notStarted',
+          configWriteDetails: {
+            writtenPlugins: [],
+            unchangedPlugins: [],
+            unattemptedPlugins: ['official/agent-subagent', 'official/subagent-cmd'],
+            failedPlugins: [],
+          },
+          previewTargets: [
+            { pluginId: 'official/agent-subagent', target: 'codex', scope: 'user', action: 'refresh', blockerCodes: [] },
+          ],
+          previewCommandPackages: [
+            {
+              packageId: 'official/subagent-cmd',
+              selector: 'official/subagent-cmd',
+              pluginId: 'official/subagent-cmd',
+              hasPluginIntent: false,
+              platforms: ['codex'],
+              includeCommon: true,
+              action: 'update',
+              blockerCodes: [],
+            },
+          ],
+          confirmation: { required: true, provided: false, effects: [] },
+        }),
+      );
+
+    const applyProfileStream = vi.fn(async () => ({
+      kind: 'receipt' as const,
+      receipt: okReceipt<ConfigProfileApplyData>('config.profile.apply', {
+        operationId: 'op-cmd-apply',
+        profileId: 'no-codex',
+        mode: 'apply',
+        configWrite: 'succeeded',
+        configWriteDetails: {
+          writtenPlugins: ['official/agent-subagent', 'official/subagent-cmd'],
+          unchangedPlugins: [],
+          unattemptedPlugins: [],
+          failedPlugins: [],
+        },
+        apply: {
+          schemaVersion: 3,
+          state: 'succeeded',
+          nodeResults: [
+            { pluginId: 'official/agent-subagent', target: 'codex', scope: 'user', execution: 'applied' },
+          ],
+          rootResults: [],
+          commandResults: [
+            {
+              packageId: 'official/subagent-cmd',
+              selector: 'official/subagent-cmd',
+              action: 'update',
+              state: 'completed',
+            },
+          ],
+        },
+        confirmation: null,
+      }),
+    }));
+
+    const apiClient = createBaseMockApiClient({ previewApplyProfile, applyProfileStream });
+    render(<App apiClient={apiClient} initialToken="tok-123" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    const row = (await screen.findByText('省额降级方案')).closest('li')!;
+
+    // 10a: Pre-configured uninstalled plugin MUST NOT show "无需写入新变更"
+    fireEvent.click(within(row).getByRole('button', { name: '切换' }));
+    const dialog1 = await screen.findByRole('dialog');
+    await within(dialog1).findByRole('button', { name: '确认切换并生效' });
+    expect(within(dialog1).queryByText('当前配置已与该方案一致，无需写入新变更。')).toBeNull();
+    expect(within(dialog1).getByText(/1 个插件配置/)).toBeTruthy();
+    fireEvent.click(within(dialog1).getByRole('button', { name: '取消' }));
+
+    // 10b: 2 plugins pending write + terminal commandResults state joined by packageId
+    fireEvent.click(within(row).getByRole('button', { name: '切换' }));
+    const dialog2 = await screen.findByRole('dialog');
+    expect(await within(dialog2).findByText(/2 个插件配置/)).toBeTruthy();
+    fireEvent.click(within(dialog2).getByRole('button', { name: '确认切换并生效' }));
+    expect(await within(dialog2).findByText('已切换并全部生效')).toBeTruthy();
+    // Command package row MUST show terminal '已生效' (NOT stuck on '待同步'!)
+    expect(within(dialog2).queryByText('待同步')).toBeNull();
+    expect(within(dialog2).getAllByText('已生效').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('Item 11 (A7): ProfileCaptureModal default-checks active layers whose only stored value is a sensitive field', async () => {
+    const sensitiveOnlyLayerSchema = {
+      fields: {
+        secretKey: { type: 'string', title: '访问密钥', sensitive: true },
+        env: { type: 'string', title: '环境' },
+        mode: { type: 'string', title: '模式' },
+      },
+    };
+
+    const apiClient = createBaseMockApiClient({
+      getPlugins: vi.fn(async () => ({
+        list: okReceipt('plugin.list', {
+          items: [
+            {
+              pluginId: 'official/sec-only',
+              sourceId: 'official',
+              name: 'sec-only',
+              kind: 'command' as const,
+              version: '1.0.0',
+              displayName: '凭据插件',
+            },
+          ],
+        }),
+        status: okReceipt('plugin.status', { requirements: { state: 'valid', declarations: [] }, inventory: [] }),
+      })),
+      getPluginConfig: vi.fn(async () => ({
+        schema: okReceipt('plugin.config.schema', sensitiveOnlyLayerSchema),
+        get: okReceipt('plugin.config.get', {
+          fields: [
+            {
+              key: 'secretKey',
+              valueState: 'configured',
+              effectiveValue: '[redacted]',
+              sourceLayer: 'common',
+              storedSourceLayer: 'common',
+            },
+            { key: 'env', valueState: 'missing', effectiveValue: null, sourceLayer: 'missing' },
+            { key: 'mode', valueState: 'missing', effectiveValue: null, sourceLayer: 'missing' },
+          ],
+        }),
+      })),
+    });
+
+    render(<App apiClient={apiClient} initialToken="tok-123" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    fireEvent.click(await screen.findByRole('button', { name: '保存当前为方案' }));
+
+    const dialog = await screen.findByRole('dialog');
+    const layerCheckbox = (await within(dialog).findByRole('checkbox', { name: /通用设置 \(2\)/ })) as HTMLInputElement;
+    expect(layerCheckbox.checked).toBe(true);
+    expect(within(dialog).getByText(/访问密钥/)).toBeTruthy();
+    expect(within(dialog).getByText(/敏感凭据已自动排除/)).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: '保存方案（2 项）' })).toBeTruthy();
+  });
+
+  it('Item 12 (A9): localizes confirmation effects and CLI diagnostics in zh-CN main UI and confines raw CLI messages to technical details', async () => {
+    const rawInvalidSummary: ConfigProfileSummaryDto = {
+      id: 'raw-invalid',
+      name: '失效方案',
+      status: 'invalid',
+      invalidCode: 'profileSourceMissing',
+      code: 'profileSourceMissing',
+      message: 'Restore or sync the Active source',
+      diffCount: 0,
+    };
+    const rawEffectPreview = okReceipt<ConfigProfileApplyData>('config.profile.apply', {
+      operationId: 'op-loc-1',
+      profileId: 'no-codex',
+      mode: 'apply',
+      configWrite: 'notStarted',
+      configWriteDetails: {
+        writtenPlugins: [],
+        unchangedPlugins: [],
+        unattemptedPlugins: ['official/agent-subagent'],
+        failedPlugins: [],
+      },
+      previewTargets: [],
+      previewCommandPackages: [],
+      confirmation: {
+        required: true,
+        provided: false,
+        effects: [
+          {
+            code: 'updateCommandRuntimeConfig',
+            impact: 'shared',
+            message: 'Runtime configuration for common: {"format":"text"}',
+            subject: { pluginId: 'official/agent-subagent' },
+          },
+        ],
+      },
+    });
+    const partialWithRawDiag = {
+      kind: 'receipt' as const,
+      receipt: {
+        exitCode: 4,
+        result: {
+          schemaVersion: 2 as const,
+          command: 'config.profile.apply',
+          status: 'partial' as const,
+          data: {
+            operationId: 'op-loc-2',
+            profileId: 'no-codex',
+            mode: 'apply' as const,
+            configWrite: 'succeeded' as const,
+            apply: {
+              schemaVersion: 3 as const,
+              state: 'partial' as const,
+              nodeResults: [{ pluginId: 'official/agent-subagent', target: 'codex' as const, scope: 'user' as const, execution: 'failed' as const }],
+              rootResults: [],
+            },
+            confirmation: null,
+          },
+          diagnostics: [
+            {
+              code: 'platformMutationFailed',
+              severity: 'error' as const,
+              message: 'The operation reported platformMutationFailed.',
+            },
+          ],
+          nextActions: [],
+        },
+      },
+    };
+
+    const apiClient = createBaseMockApiClient({
+      listProfiles: vi.fn(async () =>
+        okReceipt<ConfigProfileListData>('config.profile.list', {
+          profiles: [
+            rawInvalidSummary,
+            { id: 'no-codex', name: '省额降级方案', status: 'drifted', diffCount: 1 },
+          ],
+        }),
+      ),
+      previewApplyProfile: vi.fn(async () => rawEffectPreview),
+      applyProfileStream: vi.fn(async () => partialWithRawDiag),
+    });
+
+    render(<App apiClient={apiClient} initialToken="tok-123" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+
+    // Main list row MUST show localized Chinese guidance, NOT raw English "Restore or sync the Active source"
+    expect(await screen.findByText('失效方案')).toBeTruthy();
+    const invalidRow = screen.getByText('失效方案').closest('li')!;
+    expect(within(invalidRow).queryByText(/Restore or sync the Active source/)).toBeNull();
+    expect(within(invalidRow).getByText(/插件源已不存在或尚未就绪/)).toBeTruthy();
+
+    // Open switch modal -> confirmation effect must be localized in main UI, raw text only inside <details>
+    const driftedRow = screen.getByText('省额降级方案').closest('li')!;
+    fireEvent.click(within(driftedRow).getByRole('button', { name: '切换' }));
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByRole('button', { name: '确认切换并生效' });
+    const rawEffectNode = within(dialog).queryByText(/Runtime configuration for common/);
+    if (rawEffectNode) {
+      expect(rawEffectNode.closest('details')).not.toBeNull();
+    }
+
+    // Apply -> partial diagnostic raw English MUST be strictly inside <details>, while main UI shows localized Chinese
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认切换并生效' }));
+    expect(await within(dialog).findByText('已保存，部分未生效')).toBeTruthy();
+    expect(within(dialog).getByText(/部分 Agent 输出写入失败/)).toBeTruthy();
+    const rawDiagNode = within(dialog).queryByText(/The operation reported platformMutationFailed/);
+    if (rawDiagNode) {
+      expect(rawDiagNode.closest('details')).not.toBeNull();
+    }
+  });
+
+  it('Item 13 (A10): enforces word-wrapping CSS rules for 64-character unbroken profile names across list, modal, and editor', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const profilesCss = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/features/profiles/ProfilesView.module.css'),
+      'utf8',
+    );
+    const globalCss = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/styles/global.css'),
+      'utf8',
+    );
+
+    const rowNameBlock = profilesCss.match(/\.rowName\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(rowNameBlock).toContain('min-width: 0');
+    expect(rowNameBlock).toMatch(/overflow-wrap:\s*anywhere|word-break:\s*break-word/);
+
+    const modalTitleBlock = globalCss.match(/\.modal-title\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(modalTitleBlock).toContain('min-width: 0');
+    expect(modalTitleBlock).toMatch(/overflow-wrap:\s*anywhere|word-break:\s*break-word/);
+
+    const longName = 'W'.repeat(64);
+    const apiClient = createBaseMockApiClient({
+      listProfiles: vi.fn(async () =>
+        okReceipt<ConfigProfileListData>('config.profile.list', {
+          profiles: [{ id: 'long-name', name: longName, status: 'drifted', diffCount: 1 }],
+        }),
+      ),
+    });
+
+    render(<App apiClient={apiClient} initialToken="tok-123" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    expect(await screen.findByText(longName)).toBeTruthy();
   });
 });

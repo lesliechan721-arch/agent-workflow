@@ -61,17 +61,22 @@ import {
   countPatchFields,
   extractIncludedLayerKeys,
   formatLayerLabel,
+  formatProfileDiagnosticMessage,
   formatUnsetProjection,
   getFieldModeInPatch,
   getLayerPatch,
   makeLayerKey,
+  makeRedactedFieldKey,
+  makeScopedKvKey,
   normalizeProfileDocument,
   parseLayerKey,
+  parseScopedKvKey,
   removeLayerFromDraft,
   resolvePluginSourceIdentity,
   splitPluginId,
   updateDraftField,
   type OfflineFieldMode,
+  type RedactedFieldCoordinate,
 } from './profileHelpers.ts';
 import { formatProfileMessage, getProfileMessages } from './profileMessages.ts';
 import styles from './ProfilesView.module.css';
@@ -79,6 +84,7 @@ import styles from './ProfilesView.module.css';
 const EMPTY_FIELDS: Record<string, ConfigSchemaField> = {};
 
 interface LoadedLayerView {
+  layerKey: string | null;
   schema: ConfigSchemaData | null;
   entriesByKey: Record<string, ConfigFieldEntry>;
   externalPluginValues: Record<string, Record<string, unknown>>;
@@ -87,6 +93,7 @@ interface LoadedLayerView {
 export interface ProfileEditorViewProps {
   profileId: string;
   initialDocument: ConfigProfileDocumentDto;
+  initialRedactedFields?: readonly RedactedFieldCoordinate[];
   activeContext: ActiveWorkContextRef;
   locale: UiLocale;
   apiClient: ApiClient;
@@ -104,6 +111,7 @@ export interface ProfileEditorViewProps {
 export function ProfileEditorView({
   profileId,
   initialDocument,
+  initialRedactedFields = [],
   activeContext,
   locale,
   apiClient,
@@ -128,6 +136,12 @@ export function ProfileEditorView({
   const [draftDoc, setDraftDoc] = useState<ConfigProfileDocumentDto>(() =>
     cloneValue(initialDocument),
   );
+  const [baselineRedacted, setBaselineRedacted] = useState<RedactedFieldCoordinate[]>(() => [
+    ...initialRedactedFields,
+  ]);
+  const [unresolvedRedacted, setUnresolvedRedacted] = useState<RedactedFieldCoordinate[]>(() => [
+    ...initialRedactedFields,
+  ]);
   const [includedLayers, setIncludedLayers] = useState<string[]>(() =>
     extractIncludedLayerKeys(initialDocument),
   );
@@ -142,10 +156,12 @@ export function ProfileEditorView({
   const [saving, setSaving] = useState(false);
   const [layerLoading, setLayerLoading] = useState(false);
   const [layerView, setLayerView] = useState<LoadedLayerView>({
+    layerKey: null,
     schema: null,
     entriesByKey: {},
     externalPluginValues: {},
   });
+  const [schemasByLayerKey, setSchemasByLayerKey] = useState<Record<string, ConfigSchemaData>>({});
   const [validateDiagnostics, setValidateDiagnostics] = useState<Diagnostic[]>([]);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [suggestionsTarget, setSuggestionsTarget] = useState<SuggestionsModalTarget | null>(null);
@@ -179,6 +195,7 @@ export function ProfileEditorView({
     if (resetSignal === prevResetSignalRef.current) return;
     prevResetSignalRef.current = resetSignal;
     setDraftDoc(cloneValue(baselineDoc));
+    setUnresolvedRedacted([...baselineRedacted]);
     const keys = extractIncludedLayerKeys(baselineDoc);
     setIncludedLayers(keys);
     setActiveLayerKey(keys[0] ?? null);
@@ -186,7 +203,7 @@ export function ProfileEditorView({
     setSaveError(null);
     setKvDraftRows({});
     setKvFieldErrors({});
-  }, [resetSignal, baselineDoc]);
+  }, [resetSignal, baselineDoc, baselineRedacted]);
 
   const pluginDisplayNames = useMemo(() => {
     const map = new Map<string, string>();
@@ -217,17 +234,16 @@ export function ProfileEditorView({
 
   // Load schema + offline synthesized config-view (injecting unsaved draft!) when active plugin/layer/locale changes
   useEffect(() => {
-    if (!activePluginId || !activeSourceId || !activePluginName) {
-      setLayerView({ schema: null, entriesByKey: {}, externalPluginValues: {} });
+    if (!activeLayerKey || !activePluginId || !activeSourceId || !activePluginName) {
+      setLayerView({ layerKey: null, schema: null, entriesByKey: {}, externalPluginValues: {} });
       setLayerLoading(false);
       return;
     }
 
     const controller = new AbortController();
     const mySeq = ++layerSeqRef.current;
+    const requestedLayerKey = activeLayerKey;
     setLayerLoading(true);
-    setKvDraftRows({});
-    setKvFieldErrors({});
     setActiveSectionId('');
 
     void (async () => {
@@ -258,14 +274,23 @@ export function ProfileEditorView({
           return;
         }
 
-        const schema = (configRes.schema.result.data ?? null) as ConfigSchemaData | null;
-        const viewFields = ((viewRes.result.data ?? {}) as ConfigGetData).fields ?? [];
+        const schema =
+          configRes.schema.result.status === 'success'
+            ? ((configRes.schema.result.data ?? null) as ConfigSchemaData | null)
+            : null;
+        const viewFields =
+          viewRes.result.status === 'success'
+            ? (((viewRes.result.data ?? {}) as ConfigGetData).fields ?? [])
+            : [];
         const entriesByKey: Record<string, ConfigFieldEntry> = {};
         for (const entry of viewFields) {
           entriesByKey[entry.key] = entry;
         }
 
-        setLayerView({ schema, entriesByKey, externalPluginValues: {} });
+        setLayerView({ layerKey: requestedLayerKey, schema, entriesByKey, externalPluginValues: {} });
+        if (schema) {
+          setSchemasByLayerKey((prev) => ({ ...prev, [requestedLayerKey]: schema }));
+        }
         setLayerLoading(false);
 
         // Also fetch external valueRef providers through offline draft view!
@@ -289,7 +314,10 @@ export function ProfileEditorView({
                   if (!mountedRef.current || controller.signal.aborted || mySeq !== layerSeqRef.current) {
                     return;
                   }
-                  const refFields = ((refRes.result.data ?? {}) as ConfigGetData).fields ?? [];
+                  const refFields =
+                    refRes.result.status === 'success'
+                      ? (((refRes.result.data ?? {}) as ConfigGetData).fields ?? [])
+                      : [];
                   const refValues: Record<string, unknown> = {};
                   for (const rf of refFields) {
                     if (rf.effectiveValue !== null && rf.effectiveValue !== undefined) {
@@ -314,7 +342,7 @@ export function ProfileEditorView({
         if (!mountedRef.current || controller.signal.aborted || mySeq !== layerSeqRef.current) {
           return;
         }
-        setLayerView({ schema: null, entriesByKey: {}, externalPluginValues: {} });
+        setLayerView({ layerKey: requestedLayerKey, schema: null, entriesByKey: {}, externalPluginValues: {} });
         setLayerLoading(false);
       }
     })();
@@ -322,11 +350,22 @@ export function ProfileEditorView({
     return () => controller.abort();
   }, [activeLayerKey, activePluginId, activeSourceId, activePluginName, activePlatform, apiClient, contextQuery, locale, profileId]);
 
+  const unresolvedRedactedKeySet = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of unresolvedRedacted) {
+      set.add(makeRedactedFieldKey(item.pluginId, item.layer, item.fieldKey));
+    }
+    return set;
+  }, [unresolvedRedacted]);
+
   const changeCount = useMemo(
     () => countDraftChanges(baselineDoc, draftDoc),
     [baselineDoc, draftDoc],
   );
-  const isDirty = changeCount > 0 || Object.keys(kvFieldErrors).length > 0;
+  const isDirty =
+    changeCount > 0
+    || Object.keys(kvDraftRows).length > 0
+    || Object.keys(kvFieldErrors).length > 0;
 
   useEffect(() => {
     onDirtyChange?.(isDirty);
@@ -334,7 +373,7 @@ export function ProfileEditorView({
 
   // Debounced cross-plugin joint validation via /api/profiles/:id/validate
   useEffect(() => {
-    if (changeCount === 0) {
+    if (changeCount === 0 || unresolvedRedacted.length > 0) {
       setValidateDiagnostics([]);
       return;
     }
@@ -352,7 +391,7 @@ export function ProfileEditorView({
           if (!mountedRef.current || controller.signal.aborted || mySeq !== validateSeqRef.current) {
             return;
           }
-          if (res.result.status === 'failed' || res.result.status === 'blocked') {
+          if (res.result.status !== 'success') {
             setValidateDiagnostics(res.result.diagnostics ?? []);
           } else {
             setValidateDiagnostics([]);
@@ -367,10 +406,11 @@ export function ProfileEditorView({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [draftDoc, changeCount, apiClient, contextQuery, profileId]);
+  }, [draftDoc, changeCount, unresolvedRedacted.length, apiClient, contextQuery, profileId]);
 
-  const fields = layerView.schema?.fields ?? EMPTY_FIELDS;
-  const presentation = layerView.schema?.presentation;
+  const isLayerViewReady = !layerLoading && layerView.layerKey === activeLayerKey;
+  const fields = isLayerViewReady ? (layerView.schema?.fields ?? EMPTY_FIELDS) : EMPTY_FIELDS;
+  const presentation = isLayerViewReady ? layerView.schema?.presentation : undefined;
   const activePatch = activePluginId ? getLayerPatch(draftDoc, activePluginId, activeLayer) : undefined;
 
   // Build effective local values map for the active layer (combining offline set values + offline effective fallback)
@@ -399,90 +439,161 @@ export function ProfileEditorView({
     return keys;
   }, [activePatch]);
 
-  const handleKvDraftRowsChange = useCallback((kvScopePath: KvScopePath, rows: KvRowItem[] | null) => {
-    setKvDraftRows((prev) => {
-      if (rows === null) {
-        if (!Object.hasOwn(prev, kvScopePath)) return prev;
-        const next = { ...prev };
-        delete next[kvScopePath];
-        return next;
-      }
-      if (prev[kvScopePath] === rows) return prev;
-      return { ...prev, [kvScopePath]: rows };
-    });
-  }, []);
+  const activeLayerPrefix = activePluginId ? `${activePluginId}\0${activeLayer}\0` : null;
 
-  const handleKvErrorChange = useCallback((kvScopePath: KvScopePath, error: KvFieldErrorKind | null) => {
-    setKvFieldErrors((prev) => {
-      if (error === null) {
-        if (!Object.hasOwn(prev, kvScopePath)) return prev;
-        const next = { ...prev };
-        delete next[kvScopePath];
-        return next;
-      }
-      if (prev[kvScopePath] === error) return prev;
-      return { ...prev, [kvScopePath]: error };
-    });
-  }, []);
+  const handleKvDraftRowsChange = useCallback(
+    (kvScopePath: KvScopePath, rows: KvRowItem[] | null) => {
+      if (!activePluginId) return;
+      const scopedKey = makeScopedKvKey(activePluginId, activeLayer, kvScopePath);
+      setKvDraftRows((prev) => {
+        if (rows === null) {
+          if (!Object.hasOwn(prev, scopedKey)) return prev;
+          const next = { ...prev };
+          delete next[scopedKey];
+          return next;
+        }
+        if (prev[scopedKey] === rows) return prev;
+        return { ...prev, [scopedKey]: rows };
+      });
+    },
+    [activePluginId, activeLayer],
+  );
 
-  const clearKvDraftForPrefix = useCallback((prefix: KvScopePath) => {
-    setKvDraftRows((prev) => clearRecordPrefix(prev, prefix));
-    setKvFieldErrors((prev) => clearRecordPrefix(prev, prefix));
-  }, []);
+  const handleKvErrorChange = useCallback(
+    (kvScopePath: KvScopePath, error: KvFieldErrorKind | null) => {
+      if (!activePluginId) return;
+      const scopedKey = makeScopedKvKey(activePluginId, activeLayer, kvScopePath);
+      setKvFieldErrors((prev) => {
+        if (error === null) {
+          if (!Object.hasOwn(prev, scopedKey)) return prev;
+          const next = { ...prev };
+          delete next[scopedKey];
+          return next;
+        }
+        if (prev[scopedKey] === error) return prev;
+        return { ...prev, [scopedKey]: error };
+      });
+    },
+    [activePluginId, activeLayer],
+  );
+
+  const clearKvDraftForPrefix = useCallback(
+    (prefix: KvScopePath) => {
+      if (!activePluginId) return;
+      const scopedPrefix = makeScopedKvKey(activePluginId, activeLayer, prefix);
+      setKvDraftRows((prev) => clearRecordPrefix(prev, scopedPrefix));
+      setKvFieldErrors((prev) => clearRecordPrefix(prev, scopedPrefix));
+    },
+    [activePluginId, activeLayer],
+  );
 
   const kvDraftStore = useMemo<KvDraftStore>(
     () => ({
       rowIdentity,
-      getDraftRows: (kvScopePath: KvScopePath) => kvDraftRows[kvScopePath],
+      getDraftRows: (kvScopePath: KvScopePath) =>
+        activePluginId ? kvDraftRows[makeScopedKvKey(activePluginId, activeLayer, kvScopePath)] : undefined,
       setDraftRows: handleKvDraftRowsChange,
       setFieldError: handleKvErrorChange,
       clearPrefix: clearKvDraftForPrefix,
     }),
-    [rowIdentity, kvDraftRows, handleKvDraftRowsChange, handleKvErrorChange, clearKvDraftForPrefix],
+    [
+      rowIdentity,
+      activePluginId,
+      activeLayer,
+      kvDraftRows,
+      handleKvDraftRowsChange,
+      handleKvErrorChange,
+      clearKvDraftForPrefix,
+    ],
   );
 
   const activeKvPaths = useMemo(
-    () => (layerView.schema ? collectActiveKvPaths(fields, localValues, isCommonLayer, rowIdentity) : null),
-    [layerView.schema, fields, localValues, isCommonLayer, rowIdentity],
+    () =>
+      isLayerViewReady && layerView.schema
+        ? collectActiveKvPaths(fields, localValues, isCommonLayer, rowIdentity)
+        : null,
+    [isLayerViewReady, layerView.schema, fields, localValues, isCommonLayer, rowIdentity],
   );
+
+  const activeLayerRawKvErrors = useMemo(() => {
+    if (!activeLayerPrefix) return {};
+    const out: Record<string, KvFieldErrorKind> = {};
+    for (const [scopedKey, kind] of Object.entries(kvFieldErrors)) {
+      if (scopedKey.startsWith(activeLayerPrefix)) {
+        out[scopedKey.slice(activeLayerPrefix.length)] = kind;
+      }
+    }
+    return out;
+  }, [kvFieldErrors, activeLayerPrefix]);
 
   const activeKvFieldErrors = useMemo(
-    () => (activeKvPaths ? pruneRecordToActivePaths(kvFieldErrors, activeKvPaths) : kvFieldErrors),
-    [kvFieldErrors, activeKvPaths],
+    () => (activeKvPaths ? pruneRecordToActivePaths(activeLayerRawKvErrors, activeKvPaths) : activeLayerRawKvErrors),
+    [activeLayerRawKvErrors, activeKvPaths],
   );
 
-  const validationErrors = useMemo(() => {
-    const base = validateDraftFields(
-      fields,
-      localValues,
-      setModeKeys,
-      {},
-      isCommonLayer,
-      cm,
-    );
+  const localValidationErrors = useMemo(() => {
+    const base = isLayerViewReady
+      ? validateDraftFields(fields, localValues, setModeKeys, {}, isCommonLayer, cm)
+      : { byPath: {} as Record<string, string> };
     const merged: Record<string, string> = { ...base.byPath };
     for (const [scope, kind] of Object.entries(activeKvFieldErrors)) {
-      const path = activeKvPaths?.get(scope);
-      if (!path) continue;
+      const path = activeKvPaths?.get(scope) ?? scope;
       merged[path] = kind === 'duplicateKey' ? cm.errDuplicateKvKey : cm.errBlankKvKey;
     }
+    return merged;
+  }, [isLayerViewReady, fields, localValues, setModeKeys, isCommonLayer, cm, activeKvFieldErrors, activeKvPaths]);
+
+  // Collect local validation errors across ALL OTHER included layers (KV drafts + cached schemas)
+  const otherLayerLocalErrors = useMemo(() => {
+    const items: Array<{ layerKey: string; pluginId: string; layer: ConfigProfileLayer; message: string }> = [];
+    const includedSet = new Set(includedLayers);
+
+    for (const [scopedKey, kind] of Object.entries(kvFieldErrors)) {
+      const parsed = parseScopedKvKey(scopedKey);
+      if (!parsed) continue;
+      const layerKey = makeLayerKey(parsed.pluginId, parsed.layer);
+      if (layerKey === activeLayerKey || !includedSet.has(layerKey)) continue;
+      items.push({
+        layerKey,
+        pluginId: parsed.pluginId,
+        layer: parsed.layer,
+        message: kind === 'duplicateKey' ? cm.errDuplicateKvKey : cm.errBlankKvKey,
+      });
+    }
+
+    for (const layerKey of includedLayers) {
+      if (layerKey === activeLayerKey) continue;
+      const cachedSchema = schemasByLayerKey[layerKey];
+      if (!cachedSchema?.fields) continue;
+      const { pluginId, layer } = parseLayerKey(layerKey);
+      const patch = getLayerPatch(draftDoc, pluginId, layer);
+      if (!patch?.set) continue;
+      const layerSetKeys = new Set(Object.keys(patch.set));
+      const res = validateDraftFields(
+        cachedSchema.fields,
+        patch.set,
+        layerSetKeys,
+        {},
+        layer === 'common',
+        cm,
+      );
+      for (const msg of Object.values(res.byPath)) {
+        items.push({ layerKey, pluginId, layer, message: msg });
+      }
+    }
+
+    return items;
+  }, [includedLayers, activeLayerKey, kvFieldErrors, schemasByLayerKey, draftDoc, cm]);
+
+  const validationErrors = useMemo(() => {
+    const merged: Record<string, string> = { ...localValidationErrors };
     for (const diag of validateDiagnostics) {
       if (diag.subject?.pluginId === activePluginId && diag.subject?.field) {
-        merged[diag.subject.field] = diag.message;
+        merged[diag.subject.field] = formatProfileDiagnosticMessage(diag, locale, pluginDisplayNames);
       }
     }
     return merged;
-  }, [
-    fields,
-    localValues,
-    setModeKeys,
-    isCommonLayer,
-    cm,
-    activeKvFieldErrors,
-    activeKvPaths,
-    validateDiagnostics,
-    activePluginId,
-  ]);
+  }, [localValidationErrors, validateDiagnostics, activePluginId, locale, pluginDisplayNames]);
 
   const { sections, showTabs } = useMemo(
     () => deriveConfigSections(fields, presentation, cm.sectionGeneral),
@@ -537,24 +648,44 @@ export function ProfileEditorView({
     return items;
   }, [includedLayers, pluginSummaries, availablePlatforms]);
 
+  function resolveRedactedField(pluginId: string, layer: ConfigProfileLayer, fieldKey: string): void {
+    const key = makeRedactedFieldKey(pluginId, layer, fieldKey);
+    setUnresolvedRedacted((prev) =>
+      prev.some((item) => makeRedactedFieldKey(item.pluginId, item.layer, item.fieldKey) === key)
+        ? prev.filter((item) => makeRedactedFieldKey(item.pluginId, item.layer, item.fieldKey) !== key)
+        : prev,
+    );
+  }
+
   function handleSetFieldMode(fieldKey: string, mode: OfflineFieldMode): void {
     if (!activePluginId || saving) return;
     const field = fields[fieldKey];
-    if (!field || field.sensitive) return;
+    if (field?.sensitive) return;
+    if (!field && mode === 'set') return;
     const sourceIdentity = resolvePluginSourceIdentity(activePluginId, sources, draftDoc);
     let valueToSet: unknown = undefined;
-    if (mode === 'set') {
+    if (mode === 'set' && field) {
       const existing = activePatch?.set?.[fieldKey];
-      if (existing !== undefined) {
+      const isStillRedacted = unresolvedRedactedKeySet.has(
+        makeRedactedFieldKey(activePluginId, activeLayer, fieldKey),
+      );
+      if (existing !== undefined && !isStillRedacted) {
         valueToSet = existing;
       } else {
         const entry = layerView.entriesByKey[fieldKey];
-        if (entry && entry.effectiveValue !== undefined && entry.effectiveValue !== null) {
+        if (
+          entry
+          && entry.effectiveValue !== undefined
+          && entry.effectiveValue !== null
+          && entry.effectiveValue !== '[redacted]'
+        ) {
           valueToSet = cloneValue(entry.effectiveValue);
         } else if (field.default !== undefined) {
           valueToSet = cloneValue(field.default);
         } else if (field.type === 'object' && field.properties) {
           valueToSet = createEmptyObjectFromSchema(field);
+        } else if (field.type === 'object' && field.additionalProperties) {
+          valueToSet = {};
         } else if (field.type === 'array' || field.type === 'set') {
           valueToSet = [];
         } else if (field.type === 'boolean') {
@@ -565,6 +696,7 @@ export function ProfileEditorView({
       }
     } else {
       clearKvDraftForPrefix(kvRoot(fieldKey));
+      resolveRedactedField(activePluginId, activeLayer, fieldKey);
     }
     setDraftDoc((prev) =>
       updateDraftField(prev, activePluginId, activeLayer, fieldKey, mode, valueToSet, sourceIdentity),
@@ -575,9 +707,15 @@ export function ProfileEditorView({
 
   function handleChangeFieldValue(fieldKey: string, nextVal: unknown): void {
     if (!activePluginId || saving) return;
+    const field = fields[fieldKey];
+    const normalizedVal =
+      field?.type === 'object' && field.additionalProperties && nextVal === undefined
+        ? {}
+        : nextVal;
     const sourceIdentity = resolvePluginSourceIdentity(activePluginId, sources, draftDoc);
+    resolveRedactedField(activePluginId, activeLayer, fieldKey);
     setDraftDoc((prev) =>
-      updateDraftField(prev, activePluginId, activeLayer, fieldKey, 'set', nextVal, sourceIdentity),
+      updateDraftField(prev, activePluginId, activeLayer, fieldKey, 'set', normalizedVal, sourceIdentity),
     );
     setJustSavedReceipt(null);
     setSaveError(null);
@@ -586,7 +724,29 @@ export function ProfileEditorView({
   function handleRemoveLayer(layerKey: string): void {
     if (saving) return;
     const { pluginId, layer } = parseLayerKey(layerKey);
+    const layerPrefix = `${pluginId}\0${layer}\0`;
     setDraftDoc((prev) => removeLayerFromDraft(prev, pluginId, layer));
+    setUnresolvedRedacted((prev) =>
+      prev.filter((item) => !(item.pluginId === pluginId && item.layer === layer)),
+    );
+    setKvDraftRows((prev) => {
+      let changed = false;
+      const next: Record<string, KvRowItem[]> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (k.startsWith(layerPrefix)) changed = true;
+        else next[k] = v;
+      }
+      return changed ? next : prev;
+    });
+    setKvFieldErrors((prev) => {
+      let changed = false;
+      const next: Record<string, KvFieldErrorKind> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (k.startsWith(layerPrefix)) changed = true;
+        else next[k] = v;
+      }
+      return changed ? next : prev;
+    });
     setIncludedLayers((prev) => {
       const next = prev.filter((k) => k !== layerKey);
       if (activeLayerKey === layerKey) {
@@ -608,6 +768,7 @@ export function ProfileEditorView({
   function handleDiscard(): void {
     if (saving) return;
     setDraftDoc(cloneValue(baselineDoc));
+    setUnresolvedRedacted([...baselineRedacted]);
     const keys = extractIncludedLayerKeys(baselineDoc);
     setIncludedLayers(keys);
     setActiveLayerKey(keys[0] ?? null);
@@ -628,6 +789,7 @@ export function ProfileEditorView({
 
   async function handleSave(): Promise<void> {
     if (saving) return;
+    if (unresolvedRedacted.length > 0 || totalLocalErrorCount > 0) return;
     setSaveError(null);
     const normalized = normalizeProfileDocument(draftDoc);
     setSaving(true);
@@ -637,7 +799,7 @@ export function ProfileEditorView({
         document: normalized,
       });
       if (!mountedRef.current) return;
-      if (valRes.result.status === 'failed' || valRes.result.status === 'blocked') {
+      if (valRes.result.status !== 'success') {
         setValidateDiagnostics(valRes.result.diagnostics ?? []);
         return;
       }
@@ -647,15 +809,24 @@ export function ProfileEditorView({
         document: normalized,
       });
       if (!mountedRef.current) return;
-      if (editRes.result.status === 'failed' || editRes.result.status === 'blocked') {
+      if (editRes.result.status !== 'success') {
         setValidateDiagnostics(editRes.result.diagnostics ?? []);
-        setSaveError(editRes.result.diagnostics?.[0]?.message ?? gm.errRequestFailed);
+        const firstDiag = editRes.result.diagnostics?.[0];
+        setSaveError(
+          firstDiag
+            ? formatProfileDiagnosticMessage(firstDiag, locale, pluginDisplayNames)
+            : gm.errRequestFailed,
+        );
         return;
       }
 
       const savedDoc = editRes.result.data.document ?? normalized;
       setBaselineDoc(cloneValue(savedDoc));
       setDraftDoc(cloneValue(savedDoc));
+      setBaselineRedacted([]);
+      setUnresolvedRedacted([]);
+      setKvDraftRows({});
+      setKvFieldErrors({});
       setValidateDiagnostics([]);
       setJustSavedReceipt(
         `${pm.editorSavedReceiptPrefix}${savedDoc.name}${pm.editorSavedReceiptSuffix}`,
@@ -707,6 +878,12 @@ export function ProfileEditorView({
 
     const mode = getFieldModeInPatch(activePatch, key);
     const entry = layerView.entriesByKey[key];
+    const isRedacted = Boolean(
+      activePluginId
+      && unresolvedRedactedKeySet.has(makeRedactedFieldKey(activePluginId, activeLayer, key)),
+    );
+    const effectiveControlValue =
+      isRedacted && localValues[key] === '[redacted]' ? undefined : localValues[key];
     const isCollectionField =
       (field.type === 'array' && field.items?.type === 'object')
       || (field.type === 'object' && Boolean(field.properties));
@@ -780,7 +957,7 @@ export function ProfileEditorView({
           fieldKey={key}
           field={field}
           entry={entry}
-          value={localValues[key]}
+          value={effectiveControlValue}
           isDirty={false}
           canRestore={false}
           isCommonLayer={isCommonLayer}
@@ -806,7 +983,7 @@ export function ProfileEditorView({
         <ConfigTopLevelFieldControl
           fieldKey={key}
           field={field}
-          value={localValues[key]}
+          value={effectiveControlValue}
           isCommonLayer={isCommonLayer}
           locale={locale}
           validationErrors={validationErrors}
@@ -834,14 +1011,75 @@ export function ProfileEditorView({
           {modeSelector}
         </div>
         {field.description ? <p className={styles.offlineFieldDesc}>{field.description}</p> : null}
+        {isRedacted ? (
+          <div className={`${styles.fieldStateCopy} ${styles.fieldStateCopyWarn}`} role="alert">
+            {pm.editorRedactedFieldNotice}
+          </div>
+        ) : null}
         {bodyNode}
       </div>
     );
   }
 
-  const totalErrorCount = validateDiagnostics.length + Object.keys(validationErrors).length;
+  function renderUnknownPatchFieldRow(key: string): ReactElement {
+    const mode = getFieldModeInPatch(activePatch, key);
+    const isRedacted = Boolean(
+      activePluginId
+      && unresolvedRedactedKeySet.has(makeRedactedFieldKey(activePluginId, activeLayer, key)),
+    );
+    return (
+      <div key={`unknown:${key}`} className={styles.offlineFieldRow}>
+        <div className={styles.offlineFieldTop}>
+          <div className={styles.offlineFieldTitleLine}>
+            <span className={styles.offlineFieldTitle}>{key}</span>
+          </div>
+          <div className="segmented" role="group" aria-label={`${key}${pm.editorModeAriaSuffix}`}>
+            <button
+              type="button"
+              className={`seg-btn ${styles.segAmber}`}
+              aria-pressed={mode === 'unset'}
+              onClick={() => handleSetFieldMode(key, 'unset')}
+            >
+              {pm.editorModeUnset}
+            </button>
+            <button
+              type="button"
+              className="seg-btn"
+              aria-pressed={mode === 'excluded'}
+              onClick={() => handleSetFieldMode(key, 'excluded')}
+            >
+              {pm.editorModeExcluded}
+            </button>
+          </div>
+        </div>
+        <div className={`${styles.fieldStateCopy} ${styles.fieldStateCopyWarn}`} role="alert">
+          {isRedacted ? pm.editorRedactedFieldNotice : pm.editorUnknownFieldNotice}
+        </div>
+      </div>
+    );
+  }
+
+  const unknownPatchKeys = useMemo(() => {
+    if (!activePatch) return [];
+    const known = new Set(Object.keys(fields));
+    const keys = new Set<string>([
+      ...Object.keys(activePatch.set ?? {}),
+      ...(activePatch.unset ?? []),
+    ]);
+    return Array.from(keys).filter((k) => !known.has(k));
+  }, [activePatch, fields]);
+
+  const totalLocalErrorCount = Object.keys(localValidationErrors).length + otherLayerLocalErrors.length;
+  const totalErrorCount =
+    validateDiagnostics.length + totalLocalErrorCount + unresolvedRedacted.length;
   const totalManagedCount = countDocumentManagedFields(draftDoc);
-  const canSave = isDirty && validateDiagnostics.length === 0 && !saving && Boolean(draftDoc.name.trim());
+  const canSave =
+    isDirty
+    && validateDiagnostics.length === 0
+    && totalLocalErrorCount === 0
+    && unresolvedRedacted.length === 0
+    && !saving
+    && Boolean(draftDoc.name.trim());
   const nonSensitiveFieldCount = Object.values(fields).filter(
     (f) => !f.sensitive && !(isCommonLayer && f.platformOnly),
   ).length;
@@ -936,6 +1174,78 @@ export function ProfileEditorView({
         </div>
       ) : null}
 
+      {unresolvedRedacted.length > 0 ? (
+        <div className={`${styles.receiptBar} ${styles.receiptWarn}`} role="alert">
+          <div className={styles.receiptBody}>
+            <div className={styles.receiptTitle}>
+              <Icon name="warning" size="xs" />
+              <span>
+                {formatProfileMessage(pm.editorRedactedBannerTitle, { n: unresolvedRedacted.length })}
+              </span>
+            </div>
+            <p className={styles.receiptCopy}>{pm.editorRedactedBannerDesc}</p>
+            <ul className={styles.diagList}>
+              {unresolvedRedacted.map((item) => {
+                const jumpKey = makeLayerKey(item.pluginId, item.layer);
+                const pluginLabel = pluginDisplayNames.get(item.pluginId) ?? item.pluginId;
+                return (
+                  <li
+                    key={makeRedactedFieldKey(item.pluginId, item.layer, item.fieldKey)}
+                    className={styles.diagItem}
+                  >
+                    <span>
+                      {pluginLabel} · {formatLayerLabel(item.layer, locale)} · {item.fieldKey}
+                    </span>
+                    {jumpKey !== activeLayerKey ? (
+                      <button
+                        type="button"
+                        className="notice-action"
+                        onClick={() => handleAddLayer(jumpKey)}
+                      >
+                        {pm.editorValidateJump}
+                      </button>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        </div>
+      ) : null}
+
+      {otherLayerLocalErrors.length > 0 ? (
+        <div className={`${styles.receiptBar} ${styles.receiptDanger}`} role="alert">
+          <div className={styles.receiptBody}>
+            <div className={styles.receiptTitle}>
+              <Icon name="warning" size="xs" />
+              <span>
+                {formatProfileMessage(pm.editorLocalErrorBannerTitle, {
+                  n: otherLayerLocalErrors.length,
+                })}
+              </span>
+            </div>
+            <p className={styles.receiptCopy}>{pm.editorLocalErrorOtherLayer}</p>
+            <ul className={styles.diagList}>
+              {otherLayerLocalErrors.map((err, idx) => (
+                <li key={`${err.layerKey}-${idx}`} className={styles.diagItem}>
+                  <span>
+                    {pluginDisplayNames.get(err.pluginId) ?? err.pluginId} ·{' '}
+                    {formatLayerLabel(err.layer, locale)}：{err.message}
+                  </span>
+                  <button
+                    type="button"
+                    className="notice-action"
+                    onClick={() => setActiveLayerKey(err.layerKey)}
+                  >
+                    {pm.editorValidateJump}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      ) : null}
+
       {validateDiagnostics.length > 0 || saveError ? (
         <div className={`${styles.receiptBar} ${styles.receiptDanger}`} role="alert">
           <div className={styles.receiptBody}>
@@ -947,27 +1257,44 @@ export function ProfileEditorView({
               <p className={styles.receiptCopy}>{saveError}</p>
             ) : null}
             {validateDiagnostics.length > 0 ? (
-              <ul className={styles.diagList}>
-                {validateDiagnostics.map((d, idx) => {
-                  const targetPlugin = d.subject?.pluginId;
-                  const targetLayer = (d.subject?.target as ConfigProfileLayer | undefined) ?? 'common';
-                  const jumpKey = targetPlugin ? makeLayerKey(targetPlugin, targetLayer) : null;
-                  return (
-                    <li key={`${d.code}-${idx}`} className={styles.diagItem}>
-                      <span>{d.message}</span>
-                      {jumpKey && jumpKey !== activeLayerKey ? (
-                        <button
-                          type="button"
-                          className="notice-action"
-                          onClick={() => handleAddLayer(jumpKey)}
-                        >
-                          {pm.editorValidateJump}
-                        </button>
-                      ) : null}
-                    </li>
-                  );
-                })}
-              </ul>
+              <>
+                <ul className={styles.diagList}>
+                  {validateDiagnostics.map((d, idx) => {
+                    const targetPlugin = d.subject?.pluginId;
+                    const targetLayer = (d.subject?.target as ConfigProfileLayer | undefined) ?? 'common';
+                    const jumpKey = targetPlugin ? makeLayerKey(targetPlugin, targetLayer) : null;
+                    return (
+                      <li key={`${d.code}-${idx}`} className={styles.diagItem}>
+                        <span>{formatProfileDiagnosticMessage(d, locale, pluginDisplayNames)}</span>
+                        {jumpKey && jumpKey !== activeLayerKey ? (
+                          <button
+                            type="button"
+                            className="notice-action"
+                            onClick={() => handleAddLayer(jumpKey)}
+                          >
+                            {pm.editorValidateJump}
+                          </button>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+                <details className="quiet-disclosure">
+                  <summary>
+                    <Icon name="chevronRight" size="xs" className="chev" />
+                    <span>{pm.techDetailsTitle}</span>
+                  </summary>
+                  <div className="disclosure-body">
+                    <ul className={styles.diagList}>
+                      {validateDiagnostics.map((d, idx) => (
+                        <li key={`raw-${d.code}-${idx}`} className={styles.diagItem}>
+                          <span>{d.message}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </details>
+              </>
             ) : null}
           </div>
         </div>
@@ -1010,9 +1337,11 @@ export function ProfileEditorView({
                   const isActive = activeLayerKey === key;
                   const layerLabel = formatLayerLabel(layer, locale);
                   const managedInLayer = countPatchFields(getLayerPatch(draftDoc, group.pluginId, layer));
-                  const hasDiag = validateDiagnostics.some(
-                    (d) => d.subject?.pluginId === group.pluginId,
-                  );
+                  const hasDiag =
+                    validateDiagnostics.some((d) => d.subject?.pluginId === group.pluginId)
+                    || unresolvedRedacted.some((r) => r.pluginId === group.pluginId && r.layer === layer)
+                    || otherLayerLocalErrors.some((e) => e.layerKey === key)
+                    || (isActive && Object.keys(localValidationErrors).length > 0);
                   return (
                     <div
                       key={key}
@@ -1105,7 +1434,7 @@ export function ProfileEditorView({
                 </button>
               </div>
 
-              {layerLoading ? (
+              {layerLoading || !isLayerViewReady ? (
                 <p className="modal-copy">{pm.editorLoadingLayer}</p>
               ) : (
                 <>
@@ -1137,15 +1466,18 @@ export function ProfileEditorView({
                     </div>
                   ) : null}
 
-                  {activeSection ? (
-                    <KvDraftContext.Provider value={kvDraftStore}>
-                      <fieldset disabled={saving} className={configStyles.formFieldset}>
+                  <KvDraftContext.Provider value={kvDraftStore}>
+                    <fieldset key={activeLayerKey} disabled={saving} className={configStyles.formFieldset}>
+                      {activeSection ? (
                         <div role={showTabs ? 'tabpanel' : undefined}>
                           {activeSection.fieldKeys.map((key) => renderOfflineFieldRow(key))}
                         </div>
-                      </fieldset>
-                    </KvDraftContext.Provider>
-                  ) : null}
+                      ) : null}
+                      {unknownPatchKeys.length > 0 ? (
+                        <div>{unknownPatchKeys.map((key) => renderUnknownPatchFieldRow(key))}</div>
+                      ) : null}
+                    </fieldset>
+                  </KvDraftContext.Provider>
                 </>
               )}
             </>

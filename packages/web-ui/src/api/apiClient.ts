@@ -434,12 +434,23 @@ export function createApiClient(options: ApiClientOptions) {
       };
       if (token) headers.Authorization = `Bearer ${token}`;
 
-      const response = await doFetch(`/api/profiles/${encodeURIComponent(id)}/apply`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-        signal: handlers.signal,
-      });
+      let response: Response;
+      try {
+        response = await doFetch(`/api/profiles/${encodeURIComponent(id)}/apply`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+          signal: handlers.signal,
+        });
+      } catch (err) {
+        if (handlers.signal?.aborted) {
+          throw err;
+        }
+        return {
+          kind: 'streamDisconnected',
+          message: err instanceof Error ? err.message : undefined,
+        };
+      }
 
       if (response.status === 401) {
         options.onUnauthorized?.();

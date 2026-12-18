@@ -24,8 +24,11 @@ import { ProfileEditorView } from './ProfileEditorView.tsx';
 import {
   formatDiffValue,
   formatLayerLabel,
+  formatProfileCodeMessage,
+  formatProfileDiagnosticMessage,
   formatUnsetProjection,
   groupDiffsByPluginLayer,
+  type RedactedFieldCoordinate,
 } from './profileHelpers.ts';
 import { formatProfileCount, formatProfileMessage, getProfileMessages } from './profileMessages.ts';
 import {
@@ -48,6 +51,11 @@ export interface ProfilesViewProps {
   showToast: (msg: string) => void;
 }
 
+interface ActionErrorState {
+  message: string;
+  rawDetails?: string;
+}
+
 export function ProfilesView({
   activeContext,
   locale,
@@ -67,10 +75,12 @@ export function ProfilesView({
 
   const [profiles, setProfiles] = useState<ConfigProfileSummaryDto[]>([]);
   const [listLoading, setListLoading] = useState(true);
-  const [listError, setListError] = useState<string | null>(null);
+  const [listError, setListError] = useState<ActionErrorState | null>(null);
+  const [actionError, setActionError] = useState<ActionErrorState | null>(null);
 
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [detailsById, setDetailsById] = useState<Record<string, ConfigProfileShowData>>({});
+  const [detailErrorsById, setDetailErrorsById] = useState<Record<string, ActionErrorState>>({});
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
 
   const [switchTarget, setSwitchTarget] = useState<{
@@ -80,17 +90,26 @@ export function ProfilesView({
   const [captureOpen, setCaptureOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ConfigProfileSummaryDto | null>(null);
   const [updateTarget, setUpdateTarget] = useState<ConfigProfileSummaryDto | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
 
   const [editingState, setEditingState] = useState<{
     profileId: string;
+    loadGeneration: number;
     document: ConfigProfileDocumentDto;
+    redactedFields: RedactedFieldCoordinate[];
   } | null>(null);
   const [pendingSyncNotice, setPendingSyncNotice] = useState<ProfileSwitchCompletionNotice | null>(null);
+  const [disconnectedProfileIds, setDisconnectedProfileIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
 
   const mountedRef = useRef(true);
   const listSeqRef = useRef(0);
   const detailSeqRef = useRef(0);
+  const editLoadSeqRef = useRef(0);
+  const editLoadGenerationRef = useRef(0);
+  const editAbortRef = useRef<AbortController | null>(null);
   const expandedIdRef = useRef(expandedId);
   expandedIdRef.current = expandedId;
 
@@ -98,6 +117,7 @@ export function ProfilesView({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      editAbortRef.current?.abort();
       onDirtyChange?.(false);
       onBusyChange?.(false);
     };
@@ -111,19 +131,67 @@ export function ProfilesView({
     return map;
   }, [pluginSummaries]);
 
+  const invalidateDetailCache = useCallback((id: string) => {
+    setDetailsById((prev) => {
+      if (!Object.hasOwn(prev, id)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setDetailErrorsById((prev) => {
+      if (!Object.hasOwn(prev, id)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }, []);
+
   const loadDetail = useCallback(
     async (id: string, signal?: AbortSignal): Promise<ConfigProfileShowData | null> => {
       const mySeq = ++detailSeqRef.current;
       setDetailLoadingId(id);
+      setDetailErrorsById((prev) => {
+        if (!Object.hasOwn(prev, id)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
       try {
         const res = await apiClient.getProfile(id, contextQuery, locale, signal);
         if (!mountedRef.current || signal?.aborted || mySeq !== detailSeqRef.current) {
           return null;
         }
-        const data = res.result.data as ConfigProfileShowData;
+        const data = res.result.data as ConfigProfileShowData | undefined;
+        if (res.result.status !== 'success' || !data?.document) {
+          const firstDiag = res.result.diagnostics?.[0];
+          const errState: ActionErrorState = {
+            message: firstDiag
+              ? formatProfileDiagnosticMessage(firstDiag, locale, pluginDisplayNames)
+              : gm.errRequestFailed,
+            rawDetails: firstDiag?.message,
+          };
+          setDetailsById((prev) => {
+            if (!Object.hasOwn(prev, id)) return prev;
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
+          setDetailErrorsById((prev) => ({ ...prev, [id]: errState }));
+          return null;
+        }
         setDetailsById((prev) => ({ ...prev, [id]: data }));
         return data;
-      } catch {
+      } catch (err) {
+        if (!mountedRef.current || signal?.aborted || mySeq !== detailSeqRef.current) {
+          return null;
+        }
+        const code = err instanceof ApiClientError ? err.code : 'requestFailed';
+        setDetailErrorsById((prev) => ({
+          ...prev,
+          [id]: {
+            message: code === 'writeInProgress' ? gm.errWriteInProgress : gm.errRequestFailed,
+          },
+        }));
         return null;
       } finally {
         if (mountedRef.current && mySeq === detailSeqRef.current) {
@@ -131,7 +199,7 @@ export function ProfilesView({
         }
       }
     },
-    [apiClient, contextQuery, locale],
+    [apiClient, contextQuery, gm.errRequestFailed, gm.errWriteInProgress, locale, pluginDisplayNames],
   );
 
   const loadProfiles = useCallback(
@@ -142,21 +210,34 @@ export function ProfilesView({
       try {
         const res = await apiClient.listProfiles(contextQuery, locale, signal);
         if (!mountedRef.current || signal?.aborted || mySeq !== listSeqRef.current) return;
-        const list = res.result.data.profiles ?? [];
+        if (res.result.status !== 'success') {
+          const firstDiag = res.result.diagnostics?.[0];
+          setListError({
+            message: firstDiag
+              ? formatProfileDiagnosticMessage(firstDiag, locale, pluginDisplayNames)
+              : gm.errRequestFailed,
+            rawDetails: firstDiag?.message,
+          });
+          return;
+        }
+        const list = res.result.data?.profiles ?? [];
         setProfiles(list);
         if (expandedIdRef.current && list.some((p) => p.id === expandedIdRef.current)) {
           void loadDetail(expandedIdRef.current, signal);
         }
       } catch (err) {
         if (!mountedRef.current || signal?.aborted || mySeq !== listSeqRef.current) return;
-        setListError(err instanceof ApiClientError ? err.code : 'requestFailed');
+        const code = err instanceof ApiClientError ? err.code : 'requestFailed';
+        setListError({
+          message: code === 'writeInProgress' ? gm.errWriteInProgress : gm.errRequestFailed,
+        });
       } finally {
         if (mountedRef.current && mySeq === listSeqRef.current) {
           setListLoading(false);
         }
       }
     },
-    [apiClient, contextQuery, locale, loadDetail],
+    [apiClient, contextQuery, gm.errRequestFailed, gm.errWriteInProgress, locale, loadDetail, pluginDisplayNames],
   );
 
   useEffect(() => {
@@ -175,28 +256,82 @@ export function ProfilesView({
   }
 
   async function handleOpenEditor(profile: ConfigProfileSummaryDto): Promise<void> {
-    const existing = detailsById[profile.id];
-    const detail = existing?.document ? existing : await loadDetail(profile.id);
-    if (!mountedRef.current) return;
-    const doc: ConfigProfileDocumentDto = detail?.document ?? {
-      schemaVersion: 1,
-      id: profile.id,
-      name: profile.name,
-      ...(profile.description ? { description: profile.description } : {}),
-      plugins: {},
-    };
-    setEditingState({ profileId: profile.id, document: doc });
+    editAbortRef.current?.abort();
+    const controller = new AbortController();
+    editAbortRef.current = controller;
+    const myEditSeq = ++editLoadSeqRef.current;
+    setActionError(null);
+
+    try {
+      // Always fetch fresh `show` detail so consecutive edits never reuse stale cache
+      const res = await apiClient.getProfile(profile.id, contextQuery, locale, controller.signal);
+      if (!mountedRef.current || controller.signal.aborted || myEditSeq !== editLoadSeqRef.current) {
+        return;
+      }
+      const detail = res.result.data as ConfigProfileShowData | undefined;
+      if (res.result.status !== 'success' || !detail?.document) {
+        const firstDiag = res.result.diagnostics?.[0];
+        setActionError({
+          message: firstDiag
+            ? formatProfileDiagnosticMessage(firstDiag, locale, pluginDisplayNames)
+            : gm.errRequestFailed,
+          rawDetails: firstDiag?.message,
+        });
+        return;
+      }
+
+      setDetailsById((prev) => ({ ...prev, [profile.id]: detail }));
+      setDetailErrorsById((prev) => {
+        if (!Object.hasOwn(prev, profile.id)) return prev;
+        const next = { ...prev };
+        delete next[profile.id];
+        return next;
+      });
+      const loadGeneration = ++editLoadGenerationRef.current;
+      setEditingState({
+        profileId: profile.id,
+        loadGeneration,
+        document: detail.document,
+        redactedFields: detail.redactedFields ? [...detail.redactedFields] : [],
+      });
+    } catch (err) {
+      if (!mountedRef.current || controller.signal.aborted || myEditSeq !== editLoadSeqRef.current) {
+        return;
+      }
+      const code = err instanceof ApiClientError ? err.code : 'requestFailed';
+      setActionError({
+        message: code === 'writeInProgress' ? gm.errWriteInProgress : gm.errRequestFailed,
+      });
+    }
   }
 
   async function handleConfirmDelete(): Promise<void> {
     if (!deleteTarget || actionBusy) return;
     const target = deleteTarget;
     setActionBusy(true);
+    setModalError(null);
     onBusyChange?.(true);
     try {
-      await apiClient.deleteProfile(target.id, contextQuery);
+      const res = await apiClient.deleteProfile(target.id, contextQuery);
       if (!mountedRef.current) return;
+      if (res.result.status !== 'success') {
+        const firstDiag = res.result.diagnostics?.[0];
+        const msg = firstDiag
+          ? formatProfileDiagnosticMessage(firstDiag, locale, pluginDisplayNames)
+          : gm.errRequestFailed;
+        setModalError(msg);
+        showToast(msg);
+        return;
+      }
       setDeleteTarget(null);
+      setModalError(null);
+      invalidateDetailCache(target.id);
+      setDisconnectedProfileIds((prev) => {
+        if (!prev.has(target.id)) return prev;
+        const next = new Set(prev);
+        next.delete(target.id);
+        return next;
+      });
       if (expandedId === target.id) setExpandedId(null);
       if (pendingSyncNotice?.profileId === target.id) setPendingSyncNotice(null);
       showToast(pm.deleteDoneToast);
@@ -204,7 +339,9 @@ export function ProfilesView({
     } catch (err) {
       if (!mountedRef.current) return;
       const code = err instanceof ApiClientError ? err.code : 'requestFailed';
-      showToast(code === 'writeInProgress' ? gm.errWriteInProgress : gm.errRequestFailed);
+      const msg = code === 'writeInProgress' ? gm.errWriteInProgress : gm.errRequestFailed;
+      setModalError(msg);
+      showToast(msg);
     } finally {
       if (mountedRef.current) {
         setActionBusy(false);
@@ -217,16 +354,28 @@ export function ProfilesView({
     if (!updateTarget || actionBusy) return;
     const target = updateTarget;
     setActionBusy(true);
+    setModalError(null);
     onBusyChange?.(true);
     try {
-      await apiClient.saveProfile({
+      const res = await apiClient.saveProfile({
         ...contextQuery,
         id: target.id,
         overwrite: true,
         reuseExistingScope: true,
       });
       if (!mountedRef.current) return;
+      if (res.result.status !== 'success') {
+        const firstDiag = res.result.diagnostics?.[0];
+        const msg = firstDiag
+          ? formatProfileDiagnosticMessage(firstDiag, locale, pluginDisplayNames)
+          : gm.errRequestFailed;
+        setModalError(msg);
+        showToast(msg);
+        return;
+      }
       setUpdateTarget(null);
+      setModalError(null);
+      invalidateDetailCache(target.id);
       showToast(pm.updateDoneToast);
       await loadProfiles();
       if (expandedIdRef.current === target.id) {
@@ -235,7 +384,9 @@ export function ProfilesView({
     } catch (err) {
       if (!mountedRef.current) return;
       const code = err instanceof ApiClientError ? err.code : 'requestFailed';
-      showToast(code === 'writeInProgress' ? gm.errWriteInProgress : gm.errRequestFailed);
+      const msg = code === 'writeInProgress' ? gm.errWriteInProgress : gm.errRequestFailed;
+      setModalError(msg);
+      showToast(msg);
     } finally {
       if (mountedRef.current) {
         setActionBusy(false);
@@ -244,12 +395,14 @@ export function ProfilesView({
     }
   }
 
-  // Full-width offline editor view
+  // Full-width offline editor view (keyed by profileId:loadGeneration so switching never bleeds state)
   if (editingState) {
     return (
       <ProfileEditorView
+        key={`${editingState.profileId}:${editingState.loadGeneration}`}
         profileId={editingState.profileId}
         initialDocument={editingState.document}
+        initialRedactedFields={editingState.redactedFields}
         activeContext={activeContext}
         locale={locale}
         apiClient={apiClient}
@@ -262,7 +415,8 @@ export function ProfilesView({
           onDirtyChange?.(false);
           void loadProfiles();
         }}
-        onSaved={async () => {
+        onSaved={async (updatedDoc) => {
+          invalidateDetailCache(updatedDoc.id);
           await loadProfiles();
         }}
         onDirtyChange={onDirtyChange}
@@ -329,16 +483,19 @@ export function ProfilesView({
 
   function renderInlineDetail(profile: ConfigProfileSummaryDto): ReactElement {
     const detail = detailsById[profile.id];
-    const isLoadingDetail = detailLoadingId === profile.id && !detail;
+    const detailError = detailErrorsById[profile.id];
+    const isLoadingDetail = detailLoadingId === profile.id && !detail && !detailError;
     const allDiffs = detail?.diffs ?? [];
     const changedDiffs = allDiffs.filter((d) => d.kind !== 'unchanged');
     const unchangedDiffs = allDiffs.filter((d) => d.kind === 'unchanged');
     const changedGroups = groupDiffsByPluginLayer(changedDiffs);
     const unchangedGroups = groupDiffsByPluginLayer(unchangedDiffs);
     const managedPlugins = Object.keys(detail?.document?.plugins ?? {});
+    const invalidCode = profile.invalidCode ?? profile.code;
+    const localizedInvalidCopy = formatProfileCodeMessage(invalidCode, locale);
 
     const showDetailDesc =
-      profile.status === 'invalid' && Boolean(profile.message) && Boolean(profile.description);
+      profile.status === 'invalid' && Boolean(profile.description);
 
     return (
       <div className={styles.profileDetail}>
@@ -351,13 +508,43 @@ export function ProfilesView({
                 <Icon name="warning" size="xs" />
                 <span>{pm.statusInvalid}</span>
               </div>
-              {profile.message ? <p className={styles.receiptCopy}>{profile.message}</p> : null}
+              <p className={styles.receiptCopy}>{localizedInvalidCopy}</p>
             </div>
           </div>
         ) : null}
 
         {isLoadingDetail ? (
           <p className="modal-copy">{pm.loadingDetail}</p>
+        ) : detailError ? (
+          <div className={`${styles.receiptBar} ${styles.receiptDanger}`} role="alert">
+            <div className={styles.receiptBody}>
+              <div className={styles.receiptTitle}>
+                <Icon name="warning" size="xs" />
+                <span>{pm.detailLoadErrorTitle}</span>
+              </div>
+              <p className={styles.receiptCopy}>{detailError.message}</p>
+              {detailError.rawDetails ? (
+                <details className="quiet-disclosure">
+                  <summary>
+                    <Icon name="chevronRight" size="xs" className="chev" />
+                    <span>{pm.techDetailsTitle}</span>
+                  </summary>
+                  <div className="disclosure-body">
+                    <p className={styles.receiptCopy}>{detailError.rawDetails}</p>
+                  </div>
+                </details>
+              ) : null}
+            </div>
+            <div className={styles.receiptActions}>
+              <button
+                type="button"
+                className="btn btn-soft"
+                onClick={() => void loadDetail(profile.id)}
+              >
+                {pm.retryLoad}
+              </button>
+            </div>
+          </div>
         ) : (
           <>
             <div className={styles.diffSectionLabel}>
@@ -370,7 +557,10 @@ export function ProfilesView({
                 <button
                   type="button"
                   className={`btn btn-soft ${styles.btnRow}`}
-                  onClick={() => setUpdateTarget(profile)}
+                  onClick={() => {
+                    setModalError(null);
+                    setUpdateTarget(profile);
+                  }}
                 >
                   {pm.btnUpdateFromCurrent}
                 </button>
@@ -452,6 +642,12 @@ export function ProfilesView({
                       <dd>{managedPlugins.join(', ')}</dd>
                     </>
                   ) : null}
+                  {profile.status === 'invalid' && profile.message ? (
+                    <>
+                      <dt>{invalidCode ?? 'diagnostic'}</dt>
+                      <dd>{profile.message}</dd>
+                    </>
+                  ) : null}
                 </dl>
               </div>
             </details>
@@ -476,6 +672,34 @@ export function ProfilesView({
       </header>
       <p className={styles.desc}>{pm.pageDesc}</p>
 
+      {actionError ? (
+        <div className={`${styles.receiptBar} ${styles.receiptDanger}`} role="alert">
+          <div className={styles.receiptBody}>
+            <div className={styles.receiptTitle}>
+              <Icon name="warning" size="xs" />
+              <span>{pm.actionErrorTitle}</span>
+            </div>
+            <p className={styles.receiptCopy}>{actionError.message}</p>
+            {actionError.rawDetails ? (
+              <details className="quiet-disclosure">
+                <summary>
+                  <Icon name="chevronRight" size="xs" className="chev" />
+                  <span>{pm.techDetailsTitle}</span>
+                </summary>
+                <div className="disclosure-body">
+                  <p className={styles.receiptCopy}>{actionError.rawDetails}</p>
+                </div>
+              </details>
+            ) : null}
+          </div>
+          <div className={styles.receiptActions}>
+            <button type="button" className="btn btn-quiet" onClick={() => setActionError(null)}>
+              {pm.close}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {pendingSyncNotice ? (
         <div className={`${styles.receiptBar} ${styles.receiptWarn}`} role="status">
           <div className={styles.receiptBody}>
@@ -484,13 +708,17 @@ export function ProfilesView({
               <span>
                 {pendingSyncNotice.kind === 'saved-only'
                   ? pm.pendingSavedOnlyTitle
-                  : pm.pendingPartialTitle}
+                  : pendingSyncNotice.kind === 'disconnected'
+                    ? pm.pendingDisconnectedTitle
+                    : pm.pendingPartialTitle}
               </span>
             </div>
             <p className={styles.receiptCopy}>
               {pendingSyncNotice.kind === 'saved-only'
                 ? `${pm.pendingSavedOnlyDescPrefix}${pendingSyncNotice.profileName}${pm.pendingSavedOnlyDescSuffix}`
-                : `${pm.pendingPartialDescPrefix}${pendingSyncNotice.profileName}${pm.pendingPartialDescSuffix}`}
+                : pendingSyncNotice.kind === 'disconnected'
+                  ? `${pm.pendingDisconnectedDescPrefix}${pendingSyncNotice.profileName}${pm.pendingDisconnectedDescSuffix}`
+                  : `${pm.pendingPartialDescPrefix}${pendingSyncNotice.profileName}${pm.pendingPartialDescSuffix}`}
             </p>
           </div>
           <div className={styles.receiptActions}>
@@ -500,7 +728,12 @@ export function ProfilesView({
               onClick={() => {
                 const found = profiles.find((p) => p.id === pendingSyncNotice.profileId);
                 if (found) {
-                  setSwitchTarget({ profile: found, mode: 'apply-only' });
+                  const useApplyOnly =
+                    pendingSyncNotice.kind !== 'disconnected' || found.status === 'matched';
+                  setSwitchTarget({
+                    profile: found,
+                    mode: useApplyOnly ? 'apply-only' : 'preview',
+                  });
                 }
               }}
             >
@@ -510,12 +743,27 @@ export function ProfilesView({
         </div>
       ) : null}
 
-      {listLoading ? (
+      {listLoading && profiles.length === 0 ? (
         <p className="modal-copy">{pm.loadingList}</p>
       ) : listError ? (
         <div className={`${styles.receiptBar} ${styles.receiptDanger}`} role="alert">
           <div className={styles.receiptBody}>
-            <div className={styles.receiptTitle}>{gm.errRequestFailed}</div>
+            <div className={styles.receiptTitle}>
+              <Icon name="warning" size="xs" />
+              <span>{pm.listLoadErrorTitle}</span>
+            </div>
+            <p className={styles.receiptCopy}>{listError.message}</p>
+            {listError.rawDetails ? (
+              <details className="quiet-disclosure">
+                <summary>
+                  <Icon name="chevronRight" size="xs" className="chev" />
+                  <span>{pm.techDetailsTitle}</span>
+                </summary>
+                <div className="disclosure-body">
+                  <p className={styles.receiptCopy}>{listError.rawDetails}</p>
+                </div>
+              </details>
+            ) : null}
           </div>
           <div className={styles.receiptActions}>
             <button type="button" className="btn btn-soft" onClick={() => void loadProfiles()}>
@@ -534,6 +782,10 @@ export function ProfilesView({
             const expanded = expandedId === profile.id;
             const isMatched = profile.status === 'matched';
             const isInvalid = profile.status === 'invalid';
+            const needsDisconnectRetry = disconnectedProfileIds.has(profile.id) && !isInvalid;
+            const invalidSummaryText = isInvalid
+              ? formatProfileCodeMessage(profile.invalidCode ?? profile.code, locale)
+              : null;
 
             return (
               <li
@@ -574,36 +826,45 @@ export function ProfilesView({
                       </div>
                       <div
                         className={styles.rowSummary}
-                        title={
-                          isInvalid && profile.message
-                            ? profile.message
-                            : (profile.description ?? profile.id)
-                        }
+                        title={invalidSummaryText ?? profile.description ?? profile.id}
                       >
-                        {isInvalid && profile.message
-                          ? profile.message
-                          : (profile.description ?? profile.id)}
+                        {invalidSummaryText ?? profile.description ?? profile.id}
                       </div>
                     </div>
                   </button>
 
-                  {/* Strictly 3 actions in collapsed state: Switch (disabled/labeled when matched), Edit, Delete */}
+                  {/* Strictly 3 actions in collapsed state: Switch (or Retry apply after disconnect), Edit, Delete */}
                   <div className={styles.rowActions}>
                     <div className={styles.rowSwitchSlot}>
-                      <button
-                        type="button"
-                        className={`btn ${styles.btnRow} ${
-                          isMatched || isInvalid ? 'btn-quiet' : 'btn-accent-soft'
-                        }`}
-                        disabled={isMatched || isInvalid}
-                        onClick={() => setSwitchTarget({ profile, mode: 'preview' })}
-                      >
-                        {isMatched
-                          ? pm.actionCurrentMatch
-                          : isInvalid
-                            ? pm.actionUnavailable
-                            : pm.actionSwitch}
-                      </button>
+                      {needsDisconnectRetry ? (
+                        <button
+                          type="button"
+                          className={`btn btn-amber-soft ${styles.btnRow}`}
+                          onClick={() =>
+                            setSwitchTarget({
+                              profile,
+                              mode: isMatched ? 'apply-only' : 'preview',
+                            })
+                          }
+                        >
+                          {pm.btnRetryApply}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className={`btn ${styles.btnRow} ${
+                            isMatched || isInvalid ? 'btn-quiet' : 'btn-accent-soft'
+                          }`}
+                          disabled={isMatched || isInvalid}
+                          onClick={() => setSwitchTarget({ profile, mode: 'preview' })}
+                        >
+                          {isMatched
+                            ? pm.actionCurrentMatch
+                            : isInvalid
+                              ? pm.actionUnavailable
+                              : pm.actionSwitch}
+                        </button>
+                      )}
                     </div>
                     <button
                       type="button"
@@ -616,7 +877,10 @@ export function ProfilesView({
                     <button
                       type="button"
                       className={`btn btn-danger-quiet ${styles.btnRow}`}
-                      onClick={() => setDeleteTarget(profile)}
+                      onClick={() => {
+                        setModalError(null);
+                        setDeleteTarget(profile);
+                      }}
                     >
                       {pm.actionDelete}
                     </button>
@@ -640,7 +904,33 @@ export function ProfilesView({
         pluginDisplayNames={pluginDisplayNames}
         onClose={() => setSwitchTarget(null)}
         onBusyChange={onBusyChange}
-        onCompleted={async (notice) => {
+        onDisconnected={(prof) => {
+          setDisconnectedProfileIds((prev) => {
+            const next = new Set(prev);
+            next.add(prof.id);
+            return next;
+          });
+          setPendingSyncNotice({
+            kind: 'disconnected',
+            profileId: prof.id,
+            profileName: prof.name,
+          });
+        }}
+        onCompleted={async (notice, completedProfileId) => {
+          if (notice?.kind === 'disconnected') {
+            setDisconnectedProfileIds((prev) => {
+              const next = new Set(prev);
+              next.add(notice.profileId);
+              return next;
+            });
+          } else if (completedProfileId) {
+            setDisconnectedProfileIds((prev) => {
+              if (!prev.has(completedProfileId)) return prev;
+              const next = new Set(prev);
+              next.delete(completedProfileId);
+              return next;
+            });
+          }
           setPendingSyncNotice(notice);
           await Promise.all([loadProfiles(), onRefreshAll()]);
         }}
@@ -670,14 +960,20 @@ export function ProfilesView({
         title={pm.deleteTitle}
         closeLabel={pm.close}
         dismissible={!actionBusy}
-        onClose={() => setDeleteTarget(null)}
+        onClose={() => {
+          setDeleteTarget(null);
+          setModalError(null);
+        }}
         footer={
           <>
             <button
               type="button"
               className="btn btn-quiet"
               disabled={actionBusy}
-              onClick={() => setDeleteTarget(null)}
+              onClick={() => {
+                setDeleteTarget(null);
+                setModalError(null);
+              }}
             >
               {pm.cancel}
             </button>
@@ -697,6 +993,11 @@ export function ProfilesView({
           {deleteTarget?.name}
           {pm.deleteDescSuffix}
         </p>
+        {modalError ? (
+          <div className="inline-error" role="alert">
+            {modalError}
+          </div>
+        ) : null}
       </ModalDialog>
 
       {/* Update From Current Confirmation Modal */}
@@ -705,14 +1006,20 @@ export function ProfilesView({
         title={pm.updateTitle}
         closeLabel={pm.close}
         dismissible={!actionBusy}
-        onClose={() => setUpdateTarget(null)}
+        onClose={() => {
+          setUpdateTarget(null);
+          setModalError(null);
+        }}
         footer={
           <>
             <button
               type="button"
               className="btn btn-quiet"
               disabled={actionBusy}
-              onClick={() => setUpdateTarget(null)}
+              onClick={() => {
+                setUpdateTarget(null);
+                setModalError(null);
+              }}
             >
               {pm.cancel}
             </button>
@@ -732,6 +1039,11 @@ export function ProfilesView({
           {updateTarget?.name}
           {pm.updateDescSuffix}
         </p>
+        {modalError ? (
+          <div className="inline-error" role="alert">
+            {modalError}
+          </div>
+        ) : null}
       </ModalDialog>
     </section>
   );
