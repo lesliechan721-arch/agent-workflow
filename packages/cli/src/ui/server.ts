@@ -1,4 +1,4 @@
-import type { BootstrapResponse } from './ui-contract.js';
+import type { BootstrapResponse, ConfigProfileApplyStreamFrame } from './ui-contract.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -8,15 +8,32 @@ import { isPathInside } from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import { IMPLEMENTED_AW_CAPABILITIES } from '../commands/aw-capabilities.js';
 import { resolveCliPackageRoot } from '../utils/paths.js';
-import { createAwCliRunner, type AwCliRunner } from './cli-runner.js';
-import { cliRoute, mutatingRoute } from './cli-routes.js';
+import { createAwCliRunner, type AwCliRunner, type CliInput } from './cli-runner.js';
+import { cliRoute, matchRoute } from './cli-routes.js';
 import { listDirectories } from './fs-browse.js';
-import { ApiError, readBody } from './request.js';
+import { ApiError, check, readBody } from './request.js';
 import { openUiState } from './ui-state-store.js';
 
 function json(res: ServerResponse, status: number, data: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(data));
+}
+
+async function streamApply(res: ServerResponse, runner: AwCliRunner, input: CliInput): Promise<void> {
+  res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8' });
+  res.flushHeaders();
+  function send(frame: ConfigProfileApplyStreamFrame): void {
+    if (!res.destroyed) res.write(JSON.stringify(frame) + '\n');
+  }
+  // Losing the response stops delivery only. The write guard outlives the connection.
+  try {
+    const receipt = await runner.runJsonStream(input, send);
+    send({ event: 'result', receipt });
+  } catch (error) {
+    const { code, status } = error instanceof ApiError ? error : new ApiError('requestFailed', 500);
+    send({ event: 'error', code, status });
+  }
+  if (!res.destroyed) res.end();
 }
 
 function authenticate(req: IncomingMessage, port: number, expected: Buffer): number {
@@ -123,26 +140,34 @@ export async function startUiServer(options: {
       return;
     }
     const method = req.method!;
-    const mutating = mutatingRoute(method, url.pathname);
+    if (shutdown.signal.aborted) throw new ApiError('sessionShuttingDown', 503);
+    const route = matchRoute(method, url.pathname);
+    const { mutating } = route;
     guard(mutating);
-    if (method === 'GET' && url.pathname === '/api/bootstrap') {
+    if (route.action === 'bootstrap') {
       const cli = { version: options.version, capabilities: IMPLEMENTED_AW_CAPABILITIES };
       return json(res, 200, { cwd: options.cwd, ...await state.snapshot(), cli } satisfies BootstrapResponse);
     }
-    if (req.method === 'GET' && url.pathname === '/api/fs/list') {
+    if (route.action === 'fs') {
       return json(res, 200, await listDirectories(url.searchParams.get('path') ?? options.cwd, options.cwd));
     }
-    const body = method === 'GET' ? {} : await readBody(req);
+    let body = method === 'GET' ? Object.fromEntries(url.searchParams) : await readBody(req);
+    if (route.action === 'profileDelete' && url.searchParams.size) {
+      check(!Object.keys(body).length);
+      body = Object.fromEntries(url.searchParams);
+    }
     guard(mutating);
     if (mutating) writing = true;
     const disconnected = new AbortController();
     res.once('close', () => disconnected.abort());
     const signal = AbortSignal.any([shutdown.signal, disconnected.signal]);
     try {
-      const data = url.pathname === '/api/ui-state' || url.pathname.startsWith('/api/projects/')
+      const stream = req.headers.accept?.split(',').some(type => type.split(';')[0].trim().toLowerCase() === 'application/x-ndjson')
+        ? (input: CliInput) => streamApply(res, runner, input) : undefined;
+      const data = route.action === 'state'
         ? await state.update(method, url.pathname, body)
-        : await cliRoute(runner, method, url, body, options.cwd, mutating, signal);
-      if (!res.destroyed) json(res, 200, data);
+        : await cliRoute(runner, route, body, options.cwd, signal, stream);
+      if (!res.destroyed && !res.headersSent) json(res, 200, data);
     } finally {
       if (mutating) {
         writing = false;

@@ -4,8 +4,10 @@ import { existsSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { request } from 'node:http';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { normalizePluginCommand } from '@lesliechan721/aw-plugin-core/manifest';
 import { expect, it, vi } from 'vitest';
 
 import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
@@ -27,7 +29,9 @@ function client(url: URL) {
         res.on('error', reject);
       });
       req.on('error', reject);
-      req.end(JSON.stringify(body));
+      const payload = JSON.stringify(body);
+      if (payload !== undefined) req.setHeader('Content-Length', Buffer.byteLength(payload));
+      req.end(payload);
     });
 }
 
@@ -40,7 +44,7 @@ async function launch(args: string[], options: RunCliEntryOptions = {}) {
   } } });
   const url = await Promise.race([ready, done.then(({ exitCode }) => { throw new Error('Early exit ' + exitCode); })]);
   const api = client(url);
-  return { url, api, async stop() {
+  return { url, api, done, async stop() {
     await api('/api/session/shutdown', 'POST');
     expect((await done).exitCode).toBe(0);
   } };
@@ -287,3 +291,200 @@ it.skipIf(process.platform === 'win32')('previews and activates a local source, 
     expect((await api('/api/lifecycle/preview', 'POST', { ...install, plugins: ['--yes'] })).status).toBe(400);
   } finally { await stop(); }
 }, 30000);
+
+const profiles = '/api/profiles';
+const profile = profiles + '/fast';
+const packageSync = '/api/commands/team/demo/sync';
+const ndjson = { Accept: 'application/json, application/x-ndjson' };
+
+it.skipIf(process.platform === 'win32')('captures, edits, previews and applies a profile with a standalone command package', async () => {
+  const catalog = path.resolve('catalog');
+  const pluginId = 'team/demo';
+  const tools = path.join(catalog, 'plugins/demo/tools');
+  await fs.mkdir(tools, { recursive: true });
+  await fs.writeFile(path.join(tools, 'run.mjs'), 'console.log(1);');
+  await fs.writeFile(path.join(tools, 'suggestions.mjs'), `
+    let input = '';
+    for await (const chunk of process.stdin) input += chunk;
+    const { providerConfigValues } = JSON.parse(input);
+    console.log(JSON.stringify({ schemaVersion: 2, status: 'ok', items: [{ title: 'Mode', value: providerConfigValues.mode }] }));
+  `);
+  await createCatalogSnapshotFixture(catalog, 'demo', [], 'demo', manifest => {
+    manifest.platforms = ['codex'];
+    manifest.scripts = { config: { suggestions: { runner: 'node', path: './tools/suggestions.mjs' } } };
+    manifest.config = { schemaVersion: 5, fields: {
+      mode: { type: 'string', default: 'standard' }, choice: { type: 'string', suggestions: { provider: 'mode' } },
+    } };
+    manifest.command = normalizePluginCommand({ sourceDir: './tools', mode: 'static',
+      routes: { fallback: { runner: 'node', entry: 'run.mjs' } }, runtimeConfig: { scope: 'common', keys: ['mode'] } }, manifest);
+  });
+  const { api, stop } = await launch(['--no-open'], { env: { PATH: process.cwd() } });
+  async function call(route: string, method = 'GET', body?: object) {
+    const response = await api(route, method, body);
+    expect(response.status, route).toBe(200);
+    const receipt = JSON.parse(response.text);
+    expect(receipt, route).toMatchObject({ exitCode: 0, result: { schemaVersion: 2, status: 'success' } });
+    return receipt.result.data;
+  }
+  try {
+    await call('/api/sources/execute', 'POST', { action: 'add', id: 'team', path: catalog, primary: true, autoCheck: false, yes: true });
+    await call('/api/sources/execute', 'POST', { action: 'sync', id: 'team', yes: true });
+    await call(packageSync, 'POST', { yes: true });
+    const spec = { id: 'base', name: 'Base', selections: [{ pluginId, layers: [{ layer: 'common', includeFields: ['mode'] }] }] };
+    await call(profiles, 'POST', { spec });
+    const { document } = await call(profiles + '/base?locale=en&context=user');
+    document.id = 'fast';
+    document.plugins[pluginId].common = { set: { mode: 'speed' } };
+    const edit = { document, create: true };
+    expect(await call(profile + '/validate', 'POST', edit)).toMatchObject({ dryRun: true, document });
+    expect((await call(profiles + '?locale=zh-CN')).profiles.map(({ id }: { id: string }) => id)).toEqual(['base']);
+    expect(await call(profile + '/suggestions', 'POST', { pluginId, fieldPath: 'choice', draft: document }))
+      .toMatchObject({ layer: 'common', items: [{ value: 'speed' }] });
+    expect(await call(profile, 'PUT', edit)).toMatchObject({ created: true, document });
+    expect((await call(profile + '/config-view', 'POST', { pluginId })).fields)
+      .toContainEqual(expect.objectContaining({ key: 'mode', effectiveValue: 'speed' }));
+    const preview = await call(profile + '/apply/preview', 'POST', {});
+    expect(preview.previewCommandPackages).toMatchObject([{ selector: pluginId, hasPluginIntent: false, action: 'update' }]);
+    const stream = await api(profile + '/apply', 'POST', { yes: true }, ndjson);
+    const frames = stream.text.trim().split('\n').map(line => JSON.parse(line));
+    expect(frames.at(-1)).toMatchObject({ event: 'result', receipt: { exitCode: 0, result: { command: 'config.profile.apply',
+      data: { configWrite: 'succeeded', apply: { commandResults: [{ state: 'completed' }] } } } } });
+    expect(frames.length).toBeGreaterThan(1);
+    for (const frame of frames.slice(0, -1)) expect(frame).toMatchObject({
+      event: 'progress', protocol: 'aw.progress.v1', operationId: frames.at(-1).receipt.result.data.operationId,
+    });
+    expect(await call(profile + '/apply', 'POST', { yes: true, noApply: true })).toMatchObject({ mode: 'save-only' });
+    expect(await call(profiles, 'POST', { id: 'base', reuseExistingScope: true, overwrite: true, name: 'Updated' }))
+      .toMatchObject({ document: { name: 'Updated', plugins: { [pluginId]: { common: { set: { mode: 'speed' } } } } } });
+    expect(await call(profile + '?context=user', 'DELETE')).toMatchObject({ id: 'fast', deleted: true });
+  } finally { await stop(); }
+}, 30000);
+
+it('rejects ambiguous profile writes, unsafe arguments, unavailable project roots and unconfirmed execution', async () => {
+  const { api, stop } = await launch(['--no-open']);
+  try {
+    const invalid: [string, string, object?][] = [
+      ['GET', profiles + '/--yes'], ['DELETE', profiles + '/con.txt'], ['GET', profiles + '/a%2Fb'],
+      ['POST', profiles, { id: 'fast', overwrite: true }], ['POST', profiles, { spec: {}, id: 'fast' }],
+      ['POST', profiles, { id: 'fast', overwrite: true, reuseExistingScope: true, name: '--plugin' }],
+      ['PUT', profile, { document: { id: 'other' } }], ['DELETE', profile + '?context=project'],
+      ['POST', profile + '/config-view', { pluginId: '--help' }],
+      ['POST', profile + '/suggestions', { pluginId: 'team/demo', fieldPath: '--help' }],
+      ['POST', profile + '/apply', {}], ['POST', profile + '/apply/preview', { yes: true }],
+      ['POST', packageSync, { yes: 'true' }], ['POST', packageSync + '/preview', { yes: true }],
+      ['POST', '/api/commands/--yes/demo/sync', { yes: true }], ['POST', '/api/commands/team/a%2Fb/sync/preview'],
+      ['POST', packageSync, { yes: true, scriptTimeoutMs: 1 }], ['POST', profile + '/apply', { yes: true, scriptTimeoutMs: 1 }],
+    ];
+    for (const [method, route, body] of invalid) {
+      expect(await api(route, method, body, ndjson), route).toMatchObject({ status: 400, text: '{"code":"invalidRequest"}' });
+    }
+    expect(await api(profile, 'DELETE', { context: 'project', projectRoot: path.resolve('missing') }))
+      .toMatchObject({ status: 400, text: '{"code":"projectRootUnavailable"}' });
+  } finally { await stop(); }
+});
+
+async function launchProgressChild() {
+  const preload = path.resolve('progress.mjs');
+  await fs.writeFile(preload, `
+    import { existsSync, writeFileSync } from 'node:fs';
+    import { setTimeout as sleep } from 'node:timers/promises';
+    const argv = process.argv.slice(2);
+    const streaming = argv.includes('--progress-jsonl');
+    if (streaming) {
+      const frame = { protocol: 'aw.progress.v1', event: 'progress', operationId: 'op', stage: 'target', target: 'codex', state: 'running' };
+      process.stderr.write('noise\\nnull\\n{"protocol":"aw.progress.v1","event":"result"}\\n{"protocol":"other","event":"progress"}\\n');
+      const bytes = Buffer.from(JSON.stringify({ ...frame, message: '进行中' }) + '\\r\\n');
+      const split = bytes.indexOf('进') + 1;
+      process.stderr.write(bytes.subarray(0, split));
+      await sleep(15);
+      process.stderr.write(bytes.subarray(split));
+      setTimeout(() => process.exit(99), 15000).unref();
+      while (!existsSync('release')) await sleep(15);
+      process.stderr.write('broken {\\n' + JSON.stringify({ ...frame, state: 'completed' }) + '\\n');
+      writeFileSync('completed', '');
+    }
+    const result = { schemaVersion: 2, command: 'config.profile.apply', status: 'partial', data: { argv, cwd: process.cwd() }, diagnostics: [], nextActions: [] };
+    await new Promise(resolve => process.stdout.write(argv.includes('broken') ? 'invalid' : JSON.stringify(result), resolve));
+    process.exit(4);
+  `);
+  return launch(['--no-open'], { env: { NODE_OPTIONS: '--import=' + pathToFileURL(preload).href } });
+}
+
+it.skipIf(process.platform === 'win32').each(['result', 'disconnect'])(
+  'streams live profile progress while guarding only exact writes through %s', async mode => {
+    const { url, api, done } = await launchProgressChild();
+    const req = request(new URL(profile + '/apply', url), { method: 'POST', headers: {
+      ...ndjson, Authorization: 'Bearer ' + url.hash.slice(7), 'Content-Type': 'application/json',
+    }, signal: AbortSignal.timeout(10000) });
+    const response = once(req, 'response');
+    req.end(JSON.stringify({ yes: true, sync: true, applyOnly: true }));
+    let stopping = false;
+    try {
+      const [res] = await response;
+      expect(res.statusCode).toBe(200);
+      expect(res.headers).toMatchObject({ 'content-type': 'application/x-ndjson; charset=utf-8',
+        'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+      const lines = createInterface({ input: res })[Symbol.asyncIterator]();
+      const first = JSON.parse((await lines.next()).value);
+      expect(first).toMatchObject({ event: 'progress', protocol: 'aw.progress.v1', state: 'running', message: '进行中' });
+      expect(existsSync('completed')).toBe(false);
+      if (mode === 'disconnect') {
+        res.destroy();
+        await once(res, 'close');
+      }
+      for (const [method, route] of [['POST', profiles], ['PUT', profile], ['DELETE', profile],
+        ['POST', profile + '/apply'], ['POST', packageSync], ['POST', '/api/targets']]) {
+        expect(await api(route, method, {}, ndjson), route).toMatchObject({ status: 409, text: '{"code":"writeInProgress"}' });
+      }
+      if (mode === 'disconnect') {
+        const shutdown = await api('/api/session/shutdown', 'POST');
+        stopping = true;
+        expect(JSON.parse(shutdown.text)).toEqual({ accepted: true, waitingForWrite: true });
+        expect((await api(profiles)).status).toBe(503);
+      } else {
+        for (const [method, route] of [['POST', profile], ['GET', profile + '/apply'], ['PUT', profile + '/validate'],
+          ['DELETE', packageSync], ['POST', packageSync + '/preview/extra'], ['PUT', '/api/targets']]) {
+          expect((await api(route, method)).status, route).toBe(404);
+        }
+        const projectRoot = path.resolve('project');
+        await fs.mkdir(path.join(projectRoot, '.git'), { recursive: true });
+        const pluginId = 'team/demo';
+        const document = { schemaVersion: 1, id: 'fast', name: 'Fast', plugins: {} };
+        const reads: [string, string, object?, string[]?][] = [
+          ['GET', profiles], ['GET', profile], ['POST', profile + '/validate', { document, create: true }],
+          ['POST', profile + '/config-view', { pluginId, draft: document, platform: 'codex' },
+            ['plugin', 'config', 'get', pluginId, '--platform', 'codex', '--context', 'user', '--profile-draft-stdin']],
+          ['POST', profile + '/suggestions', { pluginId, fieldPath: 'choice', deps: { mode: 'a' }, timeoutMs: 500 },
+            ['plugin', 'config', 'suggestions', pluginId, 'choice', '--context', 'user', '--dep', 'mode=a', '--timeout-ms', '500', '--profile', 'fast']],
+          ['POST', profile + '/apply/preview', { sync: true, applyOnly: true },
+            ['config', 'profile', 'apply', 'fast', '--dry-run', '--context', 'user', '--sync', '--apply-only']],
+          ['POST', packageSync + '/preview', { context: 'project', projectRoot }, ['command', 'package', 'sync', pluginId, '--dry-run']],
+        ];
+        for (const [method, route, body, argv] of reads) {
+          const read = await api(route, method, body, ndjson);
+          expect(read.status, route).toBe(200);
+          const { data } = JSON.parse(read.text).result;
+          if (argv) expect(data.argv).toEqual([...argv, '--json']);
+          if (route === packageSync + '/preview') expect(data.cwd).toBe(projectRoot);
+        }
+      }
+      await fs.writeFile('release', '');
+      if (stopping) expect((await done).exitCode).toBe(0);
+      else {
+        expect(JSON.parse((await lines.next()).value)).toMatchObject({ event: 'progress', state: 'completed' });
+        expect(JSON.parse((await lines.next()).value)).toMatchObject({ event: 'result', receipt: { exitCode: 4, result: {
+          status: 'partial', data: { argv: ['config', 'profile', 'apply', 'fast', '--context', 'user', '--sync', '--apply-only', '--progress-jsonl', '--yes', '--json'] },
+        } } });
+        expect((await lines.next()).done).toBe(true);
+        const failure = await api(profiles + '/broken/apply', 'POST', { yes: true }, ndjson);
+        expect(failure.text.trim().split('\n').map(line => JSON.parse(line))).toMatchObject([
+          { state: 'running' }, { state: 'completed' }, { event: 'error', code: 'invalidCliOutput', status: 502 },
+        ]);
+      }
+      expect(existsSync('completed')).toBe(true);
+    } finally {
+      await fs.writeFile('release', '');
+      if (!stopping) await api('/api/session/shutdown', 'POST');
+      await done;
+    }
+  }, 20000);

@@ -1,11 +1,15 @@
 import { isPlatformTarget, type PlatformTarget as CorePlatformTarget } from '@lesliechan721/aw-plugin-core';
+import { normalizeConfigProfileCaptureSpec, validateConfigProfileId } from '@lesliechan721/aw-plugin-core/manifest';
 
 import { CATALOG_SOURCE_ID_PATTERN } from '../utils/catalog-source-id.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
-import type { AwCliRunner } from './cli-runner.js';
+import type { AwCliRunner, CliInput } from './cli-runner.js';
 import { availability } from './fs-browse.js';
 import { ApiError, check, only, record, type Fields } from './request.js';
 import type {
+  CommandPackageSyncData, ConfigProfileApplyData, ConfigProfileApplyRequest, ConfigProfileDeleteData,
+  ConfigProfileEditData, ConfigProfileEditRequest, ConfigProfileListData, ConfigProfileSaveData, ConfigProfileSaveRequest,
+  ConfigProfileShowData, ConfigProfileSuggestionsRequest, ConfigProfileViewRequest,
   ContextQuery, LifecycleData, LifecycleRequest, PlatformTarget, PluginDetailResponse, PluginListData,
   PluginShowData, PluginsOverviewResponse, PluginStatusData, SourceMutationData, SourceMutationRequest,
   SourceStatusData, TargetListData,
@@ -15,14 +19,51 @@ type AssertExact<A, B> = [A, B] extends [B, A] ? true : false;
 type Assert<T extends true> = T;
 export type PlatformTargetCheck = Assert<AssertExact<PlatformTarget, CorePlatformTarget>>;
 
-const pluginPath = /^\/api\/plugins\/([^/]+)\/([^/]+)(?:\/config(?:\/(suggestions|apply|reset))?)?$/u;
-const sourceCheck = /^\/api\/sources\/([^/]+)\/check$/u;
 const contextKeys = ['context', 'projectRoot'] satisfies (keyof ContextQuery)[];
 
-export function mutatingRoute(method: string, pathname: string): boolean {
-  if (method === 'GET') return false;
-  return !(method === 'POST' && (pathname === '/api/sources/preview' || pathname === '/api/lifecycle/preview'
-    || sourceCheck.test(pathname) || pluginPath.exec(pathname)?.[3] === 'suggestions'));
+// Match once, before the write guard. Dispatch and child cancellation use the same decision.
+const routes = [
+  [/^GET \/api\/bootstrap$/u, 'bootstrap', 'read'],
+  [/^GET \/api\/fs\/list$/u, 'fs', 'read'],
+  [/^PATCH \/api\/ui-state$/u, 'state', 'write'],
+  [/^POST \/api\/projects\/resolve$/u, 'state', 'write'],
+  [/^(?:PATCH|DELETE) \/api\/projects\/[^/]+$/u, 'state', 'write'],
+  [/^GET \/api\/targets$/u, 'targets', 'read'],
+  [/^POST \/api\/targets$/u, 'targets', 'write'],
+  [/^GET \/api\/sources$/u, 'sources', 'read'],
+  [/^POST \/api\/sources\/([^/]+)\/check$/u, 'sourceCheck', 'read'],
+  [/^POST \/api\/sources\/preview$/u, 'source', 'read'],
+  [/^POST \/api\/sources\/execute$/u, 'source', 'write'],
+  [/^POST \/api\/lifecycle\/preview$/u, 'lifecycle', 'read'],
+  [/^POST \/api\/lifecycle\/execute$/u, 'lifecycle', 'write'],
+  [/^GET \/api\/plugins$/u, 'plugins', 'read'],
+  [/^GET \/api\/plugins\/([^/]+)\/([^/]+)$/u, 'plugin', 'read'],
+  [/^GET \/api\/plugins\/([^/]+)\/([^/]+)\/config$/u, 'config', 'read'],
+  [/^POST \/api\/plugins\/([^/]+)\/([^/]+)\/config\/suggestions$/u, 'suggestions', 'read'],
+  [/^POST \/api\/plugins\/([^/]+)\/([^/]+)\/config$/u, 'patch', 'write'],
+  [/^POST \/api\/plugins\/([^/]+)\/([^/]+)\/config\/apply$/u, 'apply', 'write'],
+  [/^POST \/api\/plugins\/([^/]+)\/([^/]+)\/config\/reset$/u, 'reset', 'write'],
+  [/^GET \/api\/profiles$/u, 'profileList', 'read'],
+  [/^GET \/api\/profiles\/([^/]+)$/u, 'profileShow', 'read'],
+  [/^POST \/api\/profiles$/u, 'profileSave', 'write'],
+  [/^PUT \/api\/profiles\/([^/]+)$/u, 'profileEdit', 'write'],
+  [/^DELETE \/api\/profiles\/([^/]+)$/u, 'profileDelete', 'write'],
+  [/^POST \/api\/profiles\/([^/]+)\/validate$/u, 'profileEdit', 'read'],
+  [/^POST \/api\/profiles\/([^/]+)\/config-view$/u, 'profileView', 'read'],
+  [/^POST \/api\/profiles\/([^/]+)\/suggestions$/u, 'profileSuggestions', 'read'],
+  [/^POST \/api\/profiles\/([^/]+)\/apply\/preview$/u, 'profileApply', 'read'],
+  [/^POST \/api\/profiles\/([^/]+)\/apply$/u, 'profileApply', 'write'],
+  [/^POST \/api\/commands\/([^/]+)\/([^/]+)\/sync\/preview$/u, 'packageSync', 'read'],
+  [/^POST \/api\/commands\/([^/]+)\/([^/]+)\/sync$/u, 'packageSync', 'write'],
+] as const;
+
+export function matchRoute(method: string, pathname: string) {
+  const key = method + ' ' + pathname;
+  for (const [pattern, action, access] of routes) {
+    const match = pattern.exec(key);
+    if (match) return { action, match, mutating: access === 'write' };
+  }
+  throw new ApiError('notFound', 404);
 }
 
 function argument(value: unknown): string {
@@ -119,53 +160,127 @@ function dependencies(value: unknown): string[] {
   });
 }
 
-export async function cliRoute(runner: AwCliRunner, method: string, url: URL, body: Fields,
-  cwd: string, mutating: boolean, signal: AbortSignal) {
-  const { pathname } = url;
-  const read = method === 'GET';
-  if (!read && method !== 'POST') throw new ApiError('notFound', 404);
-  const input = read ? Object.fromEntries(url.searchParams) : body;
-  const context = input.context === undefined ? 'user' : input.context;
+function profileId(value: unknown): string {
+  try { return validateConfigProfileId(value); }
+  catch { throw new ApiError('invalidRequest'); }
+}
+
+function profileSave(body: Fields): Pick<CliInput, 'argv' | 'stdinText'> {
+  const argv = ['config', 'profile', 'save'];
+  if (body.spec !== undefined) {
+    only(body, [...contextKeys, 'spec'] satisfies (keyof ConfigProfileSaveRequest)[]);
+    try {
+      const spec = normalizeConfigProfileCaptureSpec(body.spec);
+      return { argv: [...argv, '--spec-stdin'], stdinText: JSON.stringify(spec) };
+    } catch { throw new ApiError('invalidRequest'); }
+    finally { delete body.spec; }
+  }
+  only(body, [...contextKeys, 'id', 'name', 'description', 'overwrite', 'reuseExistingScope'] satisfies (keyof ConfigProfileSaveRequest)[]);
+  check(body.overwrite === true && body.reuseExistingScope === true);
+  argv.push(profileId(body.id), '--overwrite');
+  for (const key of ['name', 'description']) {
+    if (body[key] !== undefined) argv.push('--' + key, argument(body[key]));
+  }
+  return { argv };
+}
+
+function documentInput(body: Fields, key: 'document' | 'draft', id: string): string {
+  const document = body[key];
+  delete body[key];
+  check(record(document) && document.id === id);
+  return JSON.stringify(document);
+}
+
+export async function cliRoute(runner: AwCliRunner, route: ReturnType<typeof matchRoute>, body: Fields,
+  cwd: string, signal: AbortSignal, stream?: (input: CliInput) => Promise<void>) {
+  const { action, match, mutating } = route;
+  const context = body.context === undefined ? 'user' : body.context;
   check(context === 'user' || context === 'project');
   if (context === 'project') {
-    const root = input.projectRoot;
+    const root = body.projectRoot;
     check(typeof root === 'string');
     if (await availability(root) !== 'ready') throw new ApiError('projectRootUnavailable');
     cwd = root;
   }
   const ctx = ['--context', context];
-  const run = <T extends object = Record<string, unknown>>(argv: string[], stdinText?: string) => {
+  const run = <T extends object = Record<string, unknown>>(argv: readonly string[], stdinText?: string) => {
     if (signal.aborted) throw new ApiError('sessionShuttingDown', 503);
     return runner.runJson<T>({ argv, cwd, mutating, signal, stdinText });
   };
-  if (pathname === '/api/targets') {
-    if (read) return run<TargetListData>(['target', 'list', ...ctx]);
+  if (action === 'profileList' || action === 'profileShow') {
+    only(body, [...contextKeys, 'locale']);
+    if (body.locale !== undefined) argument(body.locale);
+    if (action === 'profileList') return run<ConfigProfileListData>(['config', 'profile', 'list']);
+    return run<ConfigProfileShowData>(['config', 'profile', 'show', profileId(match[1])]);
+  }
+  if (action === 'profileSave') {
+    const { argv, stdinText } = profileSave(body);
+    return run<ConfigProfileSaveData>(argv, stdinText);
+  }
+  if (action === 'profileDelete') {
+    only(body, contextKeys);
+    return run<ConfigProfileDeleteData>(['config', 'profile', 'delete', profileId(match[1]), '--yes']);
+  }
+  if (action === 'profileEdit') {
+    only(body, [...contextKeys, 'document', 'create'] satisfies (keyof ConfigProfileEditRequest)[]);
+    const id = profileId(match[1]);
+    const argv = ['config', 'profile', 'edit', id, ...flags(body, 'create')];
+    if (!mutating) argv.push('--dry-run');
+    return run<ConfigProfileEditData>([...argv, '--value-stdin'], documentInput(body, 'document', id));
+  }
+  if (action === 'profileView' || action === 'profileSuggestions') {
+    const id = profileId(match[1]);
+    const keys = [...contextKeys, 'pluginId', 'platform', 'draft'] satisfies (keyof ConfigProfileViewRequest)[];
+    const suggestions = action === 'profileSuggestions';
+    only(body, suggestions ? [...keys, 'fieldPath', 'deps', 'timeoutMs'] satisfies (keyof ConfigProfileSuggestionsRequest)[] : keys);
+    const argv = ['plugin', 'config', suggestions ? 'suggestions' : 'get', pluginId(body.pluginId)];
+    if (suggestions) argv.push(argument(body.fieldPath));
+    if (body.platform !== undefined) {
+      check(isPlatformTarget(body.platform));
+      argv.push('--platform', body.platform);
+    }
+    argv.push(...ctx);
+    if (suggestions) argv.push(...dependencies(body.deps), ...timeout(body.timeoutMs, '--timeout-ms'));
+    if (body.draft === undefined) return run([...argv, '--profile', id]);
+    return run([...argv, '--profile-draft-stdin'], documentInput(body, 'draft', id));
+  }
+  if (action === 'profileApply' || action === 'packageSync') {
+    if (mutating) check(body.yes === true);
+    else check(body.yes === undefined || body.yes === false);
+    const keys = [...contextKeys, 'yes'] satisfies (keyof ConfigProfileApplyRequest)[];
+    if (action === 'packageSync') {
+      only(body, keys);
+      const selector = pluginId(match[1] + '/' + match[2]);
+      return run<CommandPackageSyncData>(['command', 'package', 'sync', selector, mutating ? '--yes' : '--dry-run']);
+    }
+    const allowed: (keyof ConfigProfileApplyRequest)[] = [...keys, 'sync', 'applyOnly'];
+    if (mutating) allowed.push('noApply');
+    only(body, allowed);
+    const argv = ['config', 'profile', 'apply', profileId(match[1])];
+    if (!mutating) argv.push('--dry-run');
+    argv.push(...ctx, ...flags(body, 'noApply', 'sync', 'applyOnly'));
+    if (mutating && stream) return stream({ argv: [...argv, '--progress-jsonl', '--yes'], cwd, mutating, signal });
+    if (mutating) argv.push('--yes');
+    return run<ConfigProfileApplyData>(argv);
+  }
+  if (action === 'targets') {
+    if (!mutating) return run<TargetListData>(['target', 'list', ...ctx]);
     only(body, [...contextKeys, 'targets', 'force', 'apply', 'yes']);
     const selected = targets(body.targets);
     return run<TargetListData & LifecycleData>(['target', 'set', ...(selected.length ? selected : ['--none']), ...ctx, ...flags(body, 'force', 'apply', 'yes')]);
   }
-  if (read && pathname === '/api/sources') return run<SourceStatusData>(['source', 'status']);
-  if (!read) {
-    const match = sourceCheck.exec(pathname);
-    if (match) return run<SourceStatusData>(['source', 'status', sourceId(match[1]), '--remote']);
-    if (pathname === '/api/sources/preview' || pathname === '/api/sources/execute') {
-      return run<SourceMutationData>(sourceArgs(body, !mutating));
-    }
-    if (pathname === '/api/lifecycle/preview' || pathname === '/api/lifecycle/execute') {
-      return run<LifecycleData>(lifecycleArgs(body, ctx, !mutating));
-    }
-  }
+  if (action === 'sources') return run<SourceStatusData>(['source', 'status']);
+  if (action === 'sourceCheck') return run<SourceStatusData>(['source', 'status', sourceId(match[1]), '--remote']);
+  if (action === 'source') return run<SourceMutationData>(sourceArgs(body, !mutating));
+  if (action === 'lifecycle') return run<LifecycleData>(lifecycleArgs(body, ctx, !mutating));
 
-  const locale = input.locale === undefined ? [] : ['--locale', argument(input.locale)];
-  if (read && pathname === '/api/plugins') {
+  const locale = body.locale === undefined ? [] : ['--locale', argument(body.locale)];
+  if (action === 'plugins') {
     const [list, status] = await Promise.all([run<PluginListData>(['plugin', 'list', ...locale]), run<PluginStatusData>(['plugin', 'status', ...ctx])]);
     return { list, status } satisfies PluginsOverviewResponse;
   }
-  const match = pluginPath.exec(pathname);
-  if (!match) throw new ApiError('notFound', 404);
   const id = pluginId(match[1] + '/' + match[2]);
-  if (pathname === '/api/plugins/' + id) {
-    if (!read) throw new ApiError('notFound', 404);
+  if (action === 'plugin') {
     const [show, status] = await Promise.all([run<PluginShowData>(['plugin', 'show', id, ...locale]), run<PluginStatusData>(['plugin', 'status', id, ...ctx])]);
     const { targets: supported, kind } = show.result.data;
     const remove = 'aw plugin remove ' + id + ' --scope ' + (kind === 'command' ? 'user' : context) + ' --only outputs';
@@ -176,13 +291,11 @@ export async function cliRoute(runner: AwCliRunner, method: string, url: URL, bo
     }
     return { show, status, commands } satisfies PluginDetailResponse;
   }
-  const { platform } = input;
+  const { platform } = body;
   check(platform === undefined || isPlatformTarget(platform));
   const layer = platform ? [...ctx, '--platform', platform] : ctx;
   const config = (action: string) => ['plugin', 'config', action, id];
-  const action = match[3];
-  if (read) {
-    if (action) throw new ApiError('notFound', 404);
+  if (action === 'config') {
     const [schema, get] = await Promise.all([run([...config('schema'), ...layer, ...locale]), run([...config('get'), ...layer])]);
     return { schema, get };
   }
@@ -203,6 +316,7 @@ export async function cliRoute(runner: AwCliRunner, method: string, url: URL, bo
     check(body.yes === true);
     return run([...config(action), ...options, ...flags(body, 'apply')]);
   }
+  if (action !== 'patch') throw new ApiError('notFound', 404);
   only(body, [...writeKeys, 'set', 'unset', 'apply']);
   const argv = [...config('patch'), '--value-stdin', ...options, ...flags(body, 'apply')];
   try {
