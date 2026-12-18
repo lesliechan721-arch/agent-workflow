@@ -324,10 +324,12 @@ describe('public plugin lifecycle', () => {
     const project = await fs.realpath(cwd);
     const file = path.join(project, platform === 'grok' ? '.grok/config.toml' : 'opencode.json');
     if (platform === 'grok') {
+      installNativeTestDiscovery({ platforms: ['grok'], executable: process.execPath });
       const host = resolvePlatformConfigRoot(platform, location);
       await fs.outputFile(path.join(host, 'trusted_folders.toml'), `[folders.${JSON.stringify(project)}]\ntrusted = true\ndecided_at = 1\n`);
     }
-    const nativeCliRunner: NativeCliRunner = async ({ args }) => {
+    const nativeCliRunner: NativeCliRunner = async ({ command, args }) => {
+      if (platform === 'grok') expect(command).toBe(process.execPath);
       const loaded = (await fs.readFile(file, 'utf8').catch(() => '')).includes('fixture-report check');
       const stdout = args.includes('--version') ? 'grok 1.0.77' : args[0] === 'inspect' ? JSON.stringify({
         grokVersion: '1.0.77', projectTrusted: true, plugins: [], skills: [], agents: [], mcpServers: [],
@@ -484,8 +486,8 @@ describe('public plugin lifecycle', () => {
       detail: expect.objectContaining({ reasonCode: 'ownerIdentityInvalid', path: localSettings }),
     }));
     const actionMessages = parsed.nextActions.map(action => action.message).join('\n');
-    expect(actionMessages).toContain(localSettings);
-    expect(actionMessages).not.toContain(sharedConfig);
+    expect(actionMessages).toContain(JSON.stringify(localSettings));
+    expect(actionMessages).not.toContain(JSON.stringify(sharedConfig));
   });
 
   it('points corrupt permission sidecar recovery at the sidecar file without telling users to move the shared directory', async () => {
@@ -510,7 +512,7 @@ describe('public plugin lifecycle', () => {
       detail: expect.objectContaining({ reasonCode: 'permissionOwnershipRead', path: sidecarFile }),
     }));
     const actionMessages = parsed.nextActions.map(action => action.message).join('\n');
-    expect(actionMessages).toContain(sidecarFile);
+    expect(actionMessages).toContain(JSON.stringify(sidecarFile));
     expect(actionMessages).not.toMatch(/move only this item outside the host scan directories/iu);
   });
 
