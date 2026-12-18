@@ -83,7 +83,18 @@ async function readJson(filePath: string) {
 }
 
 async function git(root: string, ...args: string[]): Promise<string> {
-  return (await execFileAsync('git', args, { cwd: root })).stdout.trim();
+  return (await execFileAsync('git', args, {
+    cwd: root,
+    env: {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_AUTHOR_NAME: 'Beta fixture',
+      GIT_AUTHOR_EMAIL: 'beta@example.invalid',
+      GIT_COMMITTER_NAME: 'Beta fixture',
+      GIT_COMMITTER_EMAIL: 'beta@example.invalid',
+    },
+  })).stdout.trim();
 }
 
 async function buildPackageTarball(root: string, name: string, version: string, payload: string,
@@ -224,7 +235,7 @@ async function publishCatalogInto(
   }
   await options.mutateSnapshot?.(snapshot);
   await commit(snapshot, 'published snapshot');
-  await git(snapshot, 'tag', '-a', `catalog-v${version}`, '-m', 'Published snapshot');
+  await git(snapshot, '-c', 'user.name=Beta fixture', '-c', 'user.email=beta@example.invalid', '-c', 'tag.gpgSign=false', 'tag', '-a', `catalog-v${version}`, '-m', 'Published snapshot');
   await git(snapshot, 'push', '--quiet', remote,
     ...(options.publishChannel === false ? [] : [`catalog/${manifest.channel}`]),
     `refs/tags/catalog-v${version}`);
