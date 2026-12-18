@@ -95,7 +95,14 @@ async function assertSafeHtmlOutput(root: string, html: string, configPaths: Rea
   const base = fold ? runRoot.toLowerCase() : runRoot;
   const file = fold ? target.toLowerCase() : target;
   for (const configPath of configPaths) {
-    const config = await canonicalizeExistingAncestor(configPath);
+    let config: string;
+    try {
+      config = await canonicalizeExistingAncestor(configPath);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOTDIR' && code !== 'EACCES' && code !== 'ELOOP' && code !== 'EPERM') throw error;
+      config = path.resolve(configPath);
+    }
     ensure(file !== (fold ? config.toLowerCase() : config), 'HTML output overlaps Eval config');
   }
   if (isPathInside(base, file, { allowEqual: true })) {

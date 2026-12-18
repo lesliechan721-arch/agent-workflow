@@ -681,6 +681,11 @@ it('attributes shell evidence to the executed path and excludes errors inside th
   ]) expect.soft(loads(command, prefix), command).toHaveLength(1);
   for (const command of [
     'env LANG=C ' + read + '; false', '(' + read + '); false', "zsh -lc '" + read + "'; false",
+    '(cd .; ' + read + '); false', '{ echo start; ' + read + '; }; false',
+    '(\n  ' + read + '\n  false\n)', '{\n  ' + read + '\n  false\n}',
+    '(ls >/dev/null; ' + read + '; false)',
+    'test -d . && (ls >/dev/null); (echo ok; ' + read + '); false',
+    '(false && true; ' + read + '); false',
     'test -d . && (ls >/dev/null)\n' + read + '\nfalse',
     'test -d . && { ls >/dev/null; }\n' + read + '\nfalse',
     'test -d . && (ls >/dev/null)\r\n' + read + '\r\nfalse',
@@ -694,6 +699,7 @@ it('attributes shell evidence to the executed path and excludes errors inside th
   expect.soft(loads(read + '; cat otherdemo/SKILL.md', disk + 'cat: otherdemo/SKILL.md: EACCES')).toHaveLength(1);
   expect.soft(loads('head ' + file + '; false', prefix + 'cat: ' + file + ': EACCES')).toEqual([]);
   for (const command of [
+    '(false && ' + read + '); false', 'false && { (true)\n' + read + '; }',
     'cat copy; false && { true; ' + read + '; }', 'cat copy; true || (true; ' + read + ')',
     'cat copy; false &&\n' + read, 'cat copy; true ||\r\n' + read + '; false',
     'cat copy; false && { (true)\n' + read + '; }',
@@ -704,4 +710,12 @@ it('attributes shell evidence to the executed path and excludes errors inside th
     'cat copy; false && (case a in a) echo hi;; b) echo bye;; esac; ' + read + '; true)',
     'cat copy; cat /dev/null # demo/SKILL.md\nfalse', "cat copy; false && bash -c 'true; " + read + "'",
   ]) expect.soft(loads(command, disk), command).toEqual([]);
+});
+
+it('keeps an unconditional grouped cmd read when a later command fails', () => {
+  const skills = pendingSkills(1);
+  const file = 'demo\\SKILL.md';
+  const disk = 'Demo skill instructions\r\n';
+  skills.observe('id', 'shell', { command: 'cmd /c "(echo a & type ' + file + ') & exit /b 1"' });
+  expect(skills.finish('id', true, 'a\r\n' + disk, (name) => name === file ? disk : undefined)).toHaveLength(1);
 });

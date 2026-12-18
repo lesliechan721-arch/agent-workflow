@@ -30,7 +30,7 @@ function splitShellSegments(body: string, cmd = false): ShellPart[] {
     } else if (continuation && (next === '\n' || next === '\r')) return;
     piped = next === '|';
     continuation = piped || next === '&&' || next === '||';
-    if (!piped) gated = !!groups.at(-1) || continuation;
+    if (!piped) gated = !!groups.at(-1)?.gated || continuation;
     current = '';
   };
   for (let i = 0; i < body.length; i++) {

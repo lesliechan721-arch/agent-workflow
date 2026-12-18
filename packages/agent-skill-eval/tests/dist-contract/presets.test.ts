@@ -67,6 +67,45 @@ it.each(['AW_SKILL_EVAL_CONFIG', 'XDG_CONFIG_HOME'])('writes report HTML despite
   expect(await fs.readFile(file, 'utf8')).toMatch(/^<!doctype html>/i);
 });
 
+async function expectReportWithoutConfig(env: NodeJS.ProcessEnv) {
+  const run = await frozenRun();
+  const file = path.join(root, 'out.html');
+  expect(cli(['report', run, '--no-config', '--html', file], 0, true, env).gradeId).toBe('v1');
+  expect(await fs.readFile(file, 'utf8')).toMatch(/^<!doctype html>/i);
+}
+
+it.each(['XDG_CONFIG_HOME', process.platform === 'win32' ? 'APPDATA' : 'HOME'])(
+  'writes report HTML when %s is a regular file',
+  async (key) => {
+    const file = path.join(root, 'not-a-directory');
+    await fs.writeFile(file, '');
+    await expectReportWithoutConfig({ [key]: file });
+  },
+);
+
+it.skipIf(process.platform === 'win32')('writes report HTML when HOME is /dev/null', async () => {
+  await expectReportWithoutConfig({ HOME: '/dev/null' });
+});
+
+it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  'writes report HTML when HOME cannot be traversed',
+  async () => {
+    const home = path.join(root, 'locked');
+    await fs.mkdir(home, { mode: 0o000 });
+    try {
+      await expectReportWithoutConfig({ HOME: home });
+    } finally {
+      await fs.chmod(home, 0o700);
+    }
+  },
+);
+
+it.skipIf(process.platform === 'win32')('writes report HTML despite a config symlink loop', async () => {
+  const loop = path.join(root, 'loop');
+  await fs.symlink(loop, loop);
+  await expectReportWithoutConfig({ AW_SKILL_EVAL_CONFIG: loop });
+});
+
 const edit = (args: string[], exit = 0, json = true) =>
   cli(['config', ...args, '--config', config], exit, json);
 const target = (id: string, tier: string) => [
