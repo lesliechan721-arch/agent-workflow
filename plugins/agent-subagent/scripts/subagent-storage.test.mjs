@@ -604,10 +604,11 @@ test('lists owned workspace runs and rereads append-only events using a cursor',
   const alternatePlatform = await create('platform', homeRoot, { ...identity, platform: 'claude' });
   const corrupt = await create('corrupt', homeRoot);
   await atomicJson(path.join(corrupt.entryDirectory, 'current.json'), { schema: 8 });
-  for (const [run, updatedAt] of [[first, 100], [second, 200], [other, 300]]) {
+  const base = Math.max(first.meta.createdAt, second.meta.createdAt, other.meta.createdAt);
+  for (const [run, offset] of [[first, 100], [second, 200], [other, 300]]) {
     const target = path.join(run.entryDirectory, 'current.json');
     const entry = await readJson(target);
-    await atomicJson(target, { ...entry, updatedAt: entry.createdAt + updatedAt });
+    await atomicJson(target, { ...entry, updatedAt: base + offset });
   }
   await files.atomicText(path.join(second.directory, 'draft.md'), '草稿');
   assert.deepEqual((await store.listRuns(context, { workspace: homeRoot })).map(({ handle }) => handle), [second.handle, first.handle]);
@@ -621,7 +622,7 @@ test('lists owned workspace runs and rereads append-only events using a cursor',
   await atomicJson(path.join(second.entryDirectory, 'current.json'), {
     ...(await readJson(path.join(second.entryDirectory, 'current.json'))),
     executionId: second.meta.executionId,
-    updatedAt: (await readJson(path.join(first.entryDirectory, 'current.json'))).updatedAt + 100,
+    updatedAt: base + 200,
   });
   const runs = await store.listRuns(context, { allWorkspaces: true, state: 'starting', limit: 2 });
   assert.deepEqual(runs.map(({ handle }) => handle), [other.handle, second.handle]);
