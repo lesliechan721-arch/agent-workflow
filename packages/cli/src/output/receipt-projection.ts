@@ -414,7 +414,7 @@ function projectData(command: Exclude<ProjectedCommandId, 'config.profile.apply'
       const receipt = r as unknown as CommandManagementResult;
       const data: RecordValue = command === 'command.list' ? pick(receipt, ['packages', 'orphanedPackages'])
         : command === 'command.show' ? pick(receipt, ['commands', 'recoveryActions'])
-          : pick(receipt, ['packages', 'orphanedPackages', 'changes', 'nativeToolChanges', 'packageReview', 'recoveryActions']);
+          : pick(receipt, ['dryRun', 'packages', 'orphanedPackages', 'changes', 'nativeToolChanges', 'packageReview', 'recoveryActions']);
       const contract = (value: RecordValue) => pick(value, ['id', 'title', 'description', 'defaultKey']);
       const launch = (value: RecordValue) => {
         const projected: RecordValue = pick(value, ['runner', 'entry', 'args', 'env', 'envFrom', 'cwd', 'contracts']);

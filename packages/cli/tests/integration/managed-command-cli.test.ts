@@ -473,6 +473,15 @@ console.log(JSON.stringify({ version: 2, artifacts: [{
     expect(await invokeCli(['source', 'sync', 'team', '--json'])).toMatchObject({ exitCode: 0 });
     const selector = 'team/dynamic';
     const syncArgs = ['package', 'sync', selector, '--json'];
+    expect(await invoke(['package', 'sync', selector, '--dry-run', '--yes', '--json'])).toMatchObject({ exitCode: 2 });
+    expect(await invoke(['package', 'sync', selector, '--dry-run', '--json'])).toMatchObject({
+      exitCode: 0,
+      receipt: {
+        status: 'success',
+        data: { dryRun: true, changes: [], packages: [], confirmation: { required: true, provided: false } },
+      },
+    });
+    expect(await invoke(['show', selector, '--json'])).toMatchObject({ exitCode: 3, receipt: { status: 'blocked' } });
     expect(await invoke(syncArgs)).toMatchObject({ exitCode: 3, receipt: { status: 'blocked', nextActions: [{
       kind: 'command', argv: ['aw', 'command', ...syncArgs], requiresConfirmation: true,
     }] } });

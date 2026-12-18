@@ -16,7 +16,10 @@ export function registerManagedCommandCli(
   const entries: Array<{ parent: Command; name: string; args: string; options: Array<[string, string]> }> = [
     { parent: group, name: 'list', args: '', options: [['--contract <id>', 'List ready packages with routes declaring this contract']] },
     { parent: group, name: 'show', args: '<selector>', options: [] },
-    { parent: packages, name: 'sync', args: '<source/plugin>', options: [['--yes', 'Confirm the listed package changes']] },
+    { parent: packages, name: 'sync', args: '<source/plugin>', options: [
+      ['--dry-run', 'Preview the listed package changes without publishing'],
+      ['--yes', 'Confirm the listed package changes'],
+    ] },
     { parent: packages, name: 'remove', args: '<selector>', options: [
       ['--force', 'Recover a damaged package with verified ownership'],
       ['--yes', 'Confirm package removal'],
