@@ -36,6 +36,10 @@
       "types": "./dist/sensitive-config.d.ts",
       "import": "./dist/sensitive-config.js"
     },
+    "./skill-authoring": {
+      "types": "./dist/skill-authoring.d.ts",
+      "import": "./dist/skill-authoring.js"
+    },
     "./skill-digest": {
       "types": "./dist/skill-digest.d.ts",
       "import": "./dist/skill-digest.js"

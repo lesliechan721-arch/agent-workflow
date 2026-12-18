@@ -1,4 +1,5 @@
 import { readDirectoryEntries, readDirectoryNames } from '@lesliechan721/aw-plugin-core/fs-entries';
+import { isSkillAuthorOnlyPath } from '@lesliechan721/aw-plugin-core/skill-authoring';
 import { resolveBundlePlatformRoot, type PlatformTarget } from '@lesliechan721/aw-plugin-core/manifest';
 import path from 'node:path';
 
@@ -854,6 +855,10 @@ async function assertRegularSkillLocalFile(options: {
     options.lexicalTarget,
     options.origin,
   );
+  const authorOnlyError = () => new Error(
+    `Invalid runtime Skill closure: ${referenceLabel} points to an author-only path that is not shipped in runtime Skill bundles.`,
+  );
+  if (isSkillAuthorOnlyPath(options.relativeTarget)) throw authorOnlyError();
   let current = options.skillRoot;
   const segments = options.relativeTarget.split('/');
   for (const [index, segment] of segments.entries()) {
@@ -864,6 +869,11 @@ async function assertRegularSkillLocalFile(options: {
     } catch (error) {
       if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) {
         if (options.declaredGeneratedFiles?.has(options.relativeTarget)) return;
+        // A document-relative link can name a shipped nested file. Only diagnose
+        // a mistaken Skill-root author path when the document target is absent.
+        if (options.source === 'markdown-link' && isSkillAuthorOnlyPath(options.lexicalTarget)) {
+          throw authorOnlyError();
+        }
         throw new Error(`Invalid runtime Skill closure: ${referenceLabel} is missing.`);
       }
       throw error;
@@ -951,8 +961,9 @@ export async function validateRuntimeSkillClosure(
   }
   const pending = ['SKILL.md'];
   const visited = new Set<string>();
-  const rootEntries = new Set(await readDirectoryNames(skillRoot));
+  const rootEntries = new Set((await readDirectoryNames(skillRoot)).filter((name) => !isSkillAuthorOnlyPath(name)));
   for (const target of options.declaredGeneratedFiles ?? []) {
+    if (isSkillAuthorOnlyPath(target)) continue;
     rootEntries.add(target.split('/')[0]!);
   }
   while (pending.length > 0) {

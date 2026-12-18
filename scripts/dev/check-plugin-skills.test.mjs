@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -25,10 +25,15 @@ test('help and argument errors work without a build', () => {
   }
 });
 
-function fixture(t, modes = {}) {
+function fixture(t, modes = {}, closure = 'export function validateRuntimeSkillClosure() {}') {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'aw-check-fixture-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const cli = path.join(root, 'fake cli.mjs');
+  const modulePath = path.join(root, 'src/utils/runtime-skill-closure.js');
+  if (closure !== null) {
+    mkdirSync(path.dirname(modulePath), { recursive: true });
+    writeFileSync(modulePath, closure);
+  }
   const log = path.join(root, 'calls.jsonl');
   writeFileSync(cli, `
     import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -60,7 +65,7 @@ function fixture(t, modes = {}) {
     console.log(mode === 'invalid' ? 'not JSON' : JSON.stringify(result));
   `);
   return {
-    root, cli,
+    root, cli, modulePath,
     calls: () => readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)),
   };
 }
@@ -179,4 +184,101 @@ test('an incomplete scan identifies the oversized file even without an error dia
   const result = run('--cli', cli, '--plugin', 'decision-kit', '--platform', 'codex');
   assert.equal(result.status, 1);
   assert.match(result.stderr, /SKILL.md:1 \[incomplete-scan\].*file-size-limit/);
+});
+
+test('missing or unusable closure modules fail before prepare', t => {
+  for (const closure of [null, 'export const unrelated = true;', 'throw new Error("load failed");']) {
+    const { cli, root, modulePath } = fixture(t, {}, closure);
+    const result = run('--cli', cli, '--plugin', 'decision-kit', '--platform', 'codex', '--json');
+    assert.equal(result.status, 1, result.stdout);
+    const { errors, results } = JSON.parse(result.stdout);
+    assert.deepEqual(results, []);
+    assert.equal(errors[0].path, modulePath);
+    assert.equal(errors[0].rule, closure === null ? 'missing-closure-module' : 'invalid-closure-module');
+    assert.match(errors[0].action, /pnpm build:ensure/);
+    assert.equal(existsSync(path.join(root, 'calls.jsonl')), false);
+  }
+});
+
+test('source closure failure is reported once while all platforms still run', t => {
+  const { cli, calls } = fixture(t, {}, `
+    export async function validateRuntimeSkillClosure() { throw new Error('Missing references/missing.md'); }
+  `);
+  const result = run('--cli', cli, '--plugin', 'decision-kit', '--skill', 'decision-grill', '--json');
+  assert.equal(result.status, 1, result.stdout);
+  const { errors, results } = JSON.parse(result.stdout);
+  assert.equal(errors.length, 1);
+  const context = { plugin: 'decision-kit', platform: 'source', skill: 'decision-grill' };
+  assert.deepEqual(results.filter(row => row.platform === 'source'), [{ ...context, state: 'failed', errors: 1 }]);
+  assert.deepEqual(errors[0], {
+    ...context, path: fileURLToPath(new URL('../../plugins/decision-kit/skills/decision-grill/SKILL.md', import.meta.url)),
+    rule: 'source-skill-closure', message: 'Missing references/missing.md',
+    action: 'Fix the Skill-local reference or declare generated runtime files in .agents-plugin/plugin.json, then re-run pnpm plugin:check-skills.',
+  });
+  assert.equal(calls().length, 3);
+});
+
+function sourceFixture(t, closure, buildConfig) {
+  const { root, cli } = fixture(t, {}, closure);
+  const plugin = path.join(root, 'example');
+  const manifest = path.join(plugin, '.agents-plugin/plugin.json');
+  mkdirSync(path.dirname(manifest), { recursive: true });
+  writeFileSync(manifest, JSON.stringify({ skills: './skills', buildConfig }));
+  const skill = path.join(plugin, 'skills/demo');
+  mkdirSync(skill, { recursive: true });
+  writeFileSync(path.join(skill, 'SKILL.md'), 'See [design](references/eval-design.md).');
+  return { plugin, manifest, skill, async check() {
+    const { parseArgs, runCheckPluginSkills } = await import('./check-plugin-skills.mjs');
+    return runCheckPluginSkills(parseArgs(['--plugin', 'example', '--cli', cli, '--platform', 'codex']), root);
+  } };
+}
+
+test('source validator receives both kinds of runtime targets grouped by skill', async t => {
+  const { plugin, check } = sourceFixture(t, `
+    import { appendFileSync } from 'node:fs';
+    import path from 'node:path';
+    export function validateRuntimeSkillClosure(dir, { declaredGeneratedFiles }) {
+      appendFileSync(path.join(dir, '../../targets'), JSON.stringify([path.basename(dir),
+        declaredGeneratedFiles instanceof Set ? [...declaredGeneratedFiles].sort() : null]) + '\\n');
+    }
+  `, {
+    skillRuntimeFiles: [{ skill: 'demo', target: 'scripts/run.mjs' }, { skill: 'alpha', target: 'scripts/alpha.mjs' }],
+    generatedSkillRuntimeFiles: [{ skill: 'demo', target: 'references/generated.md' }],
+  });
+  mkdirSync(path.join(plugin, 'skills/alpha'));
+  assert.deepEqual((await check()).errors, []);
+  assert.deepEqual(readFileSync(path.join(plugin, 'targets'), 'utf8').trim().split('\n').map(line => JSON.parse(line)), [
+    ['alpha', ['scripts/alpha.mjs']], ['demo', ['references/generated.md', 'scripts/run.mjs']],
+  ]);
+});
+
+const builtClosure = new URL('../../packages/cli/dist/src/utils/runtime-skill-closure.js', import.meta.url);
+test('real source closure distinguishes inline eval documentation from runtime links', {
+  skip: !existsSync(builtClosure),
+}, async t => {
+  const { skill, check } = sourceFixture(t, `export { validateRuntimeSkillClosure } from '${builtClosure.href}';`);
+  mkdirSync(path.join(skill, 'evals'));
+  writeFileSync(path.join(skill, 'evals/README.md'), 'Run `scripts/count.mjs`.');
+  mkdirSync(path.join(skill, 'references'));
+  const design = path.join(skill, 'references/eval-design.md');
+  writeFileSync(design, 'See `evals/README.md`.');
+  assert.deepEqual((await check()).errors, []);
+  writeFileSync(design, '[evals](evals/README.md)');
+  const { errors } = await check();
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].rule, 'source-skill-closure');
+  assert.match(errors[0].message, /evals\/README\.md/);
+});
+
+test('source checks reject escaping paths and linked roots or skill directories', async t => {
+  const { plugin, manifest, skill, check } = sourceFixture(t);
+  symlinkSync(skill, path.join(plugin, 'skills/link'), 'junction');
+  symlinkSync(path.dirname(skill), path.join(plugin, 'linked'), 'junction');
+  for (const skills of ['./skills', '../outside', './linked', './linked/demo']) {
+    writeFileSync(manifest, JSON.stringify({ skills }));
+    const { errors } = await check();
+    assert.equal(errors.length, 1, skills);
+    assert.equal(errors[0].platform, 'source');
+    assert.equal(errors[0].rule, 'source-skill-path');
+  }
 });

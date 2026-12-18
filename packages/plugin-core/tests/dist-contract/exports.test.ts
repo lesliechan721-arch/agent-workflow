@@ -83,6 +83,14 @@ import {
 const require = createRequire(import.meta.url)
 
 describe('public package exports', () => {
+  it('identifies author-only Skill paths through the skill-authoring entry', async () => {
+    const { isSkillAuthorOnlyPath } = await import('@lesliechan721/aw-plugin-core/skill-authoring')
+    expect(isSkillAuthorOnlyPath('evals/README.md')).toBe(true)
+    expect(isSkillAuthorOnlyPath('reports/summary.md')).toBe(true)
+    expect(isSkillAuthorOnlyPath('references/eval-design.md')).toBe(false)
+    expect(isSkillAuthorOnlyPath('references/reports/summary.md')).toBe(false)
+  })
+
   it('provides stable JSON for Review and Eval consumers', async () => {
     const { canonicalJson } = await import('@lesliechan721/aw-plugin-core/skill-digest')
     expect(canonicalJson({ z: [null, { b: true, a: 1 }], a: '你好' }))

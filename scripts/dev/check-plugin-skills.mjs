@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs as parseOptions } from 'node:util';
 
 import { checkSkill } from '../../plugins/agent-skill-toolkit/tooling/src/check-skill.mjs';
@@ -50,22 +50,74 @@ export function parseArgs(argv) {
     keepTemp: values['keep-temp'], scope: values.scope, skill: values.skill, config: values.config };
 }
 
+function readManifest(file) {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'));
+  } catch (error) {
+    error.path = file;
+    throw error;
+  }
+}
+
 export function discoverSkillPlugins(directory = pluginsDir) {
   const names = [];
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     if (!entry.isDirectory() || !pluginName.test(entry.name)) continue;
     const file = path.join(directory, entry.name, '.agents-plugin', 'plugin.json');
     if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
-    let plugin;
-    try {
-      plugin = JSON.parse(readFileSync(file, 'utf8'));
-    } catch (error) {
-      error.path = file;
-      throw error;
-    }
+    const plugin = readManifest(file);
     if (plugin.kind !== 'command' && (plugin.skills || plugin.artifacts)) names.push(entry.name);
   }
   return names.sort();
+}
+
+async function checkSourceSkills(plugin, pluginDir, manifest, selected, validateRuntimeSkillClosure, report) {
+  if (typeof manifest.skills !== 'string' || !manifest.skills.trim()) return;
+  const skillsRoot = path.resolve(pluginDir, manifest.skills);
+  function fail(skill, file, message, rule = 'source-skill-path') {
+    const context = { plugin, platform: 'source', skill };
+    report.results.push({ ...context, state: 'failed', errors: 1 });
+    report.errors.push({ ...context, path: file, rule, message,
+      action: rule === 'source-skill-path'
+        ? 'Use ordinary Skill directories inside the plugin without symbolic links.'
+        : 'Fix the Skill-local reference or declare generated runtime files in .agents-plugin/plugin.json, then re-run pnpm plugin:check-skills.' });
+  }
+
+  const relative = path.relative(pluginDir, skillsRoot);
+  const segments = relative.split(path.sep);
+  if (!relative || path.isAbsolute(relative) || segments[0] === '..') {
+    return fail('*', skillsRoot, 'Expected a Skill root inside the plugin directory.');
+  }
+  // Check each component before following it, including intermediate directories.
+  let current = pluginDir;
+  for (const segment of segments) {
+    current = path.join(current, segment);
+    const stats = lstatSync(current, { throwIfNoEntry: false });
+    if (stats?.isSymbolicLink()) return fail('*', current, 'Symbolic link in Skill root.');
+    if (!stats?.isDirectory()) return;
+  }
+
+  const declaredTargets = new Map();
+  for (const runtimeFile of [
+    ...(manifest.buildConfig?.skillRuntimeFiles ?? []),
+    ...(manifest.buildConfig?.generatedSkillRuntimeFiles ?? []),
+  ]) {
+    const targets = declaredTargets.get(runtimeFile.skill) ?? new Set();
+    targets.add(runtimeFile.target);
+    declaredTargets.set(runtimeFile.skill, targets);
+  }
+  const entries = readdirSync(skillsRoot, { withFileTypes: true });
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (selected.length && !selected.includes(entry.name)) continue;
+    const skillDir = path.join(skillsRoot, entry.name);
+    if (entry.isSymbolicLink()) fail(entry.name, skillDir, 'Symbolic link in Skill directory list.');
+    if (!entry.isDirectory()) continue;
+    try {
+      await validateRuntimeSkillClosure(skillDir, { declaredGeneratedFiles: declaredTargets.get(entry.name) });
+    } catch (error) {
+      fail(entry.name, path.join(skillDir, 'SKILL.md'), error.message, 'source-skill-closure');
+    }
+  }
 }
 
 function prepare(options, pluginDir, platform, out) {
@@ -154,6 +206,21 @@ export async function runCheckPluginSkills(options, directory = pluginsDir) {
       rule: 'missing-cli', message: 'CLI file not found.', action: 'Run pnpm build:ensure or provide --cli <file>.' });
     return report;
   }
+  const closureModulePath = path.join(path.dirname(options.cli), 'src', 'utils', 'runtime-skill-closure.js');
+  const moduleContext = { plugin: '*', platform: '*', skill: '*', path: closureModulePath,
+    action: 'Run pnpm build:ensure or provide --cli <file>.' };
+  let validateRuntimeSkillClosure;
+  try {
+    if (!lstatSync(closureModulePath, { throwIfNoEntry: false })?.isFile()) {
+      report.errors.push({ ...moduleContext, rule: 'missing-closure-module', message: 'Runtime skill closure module not found.' });
+      return report;
+    }
+    ({ validateRuntimeSkillClosure } = await import(pathToFileURL(closureModulePath).href));
+    if (typeof validateRuntimeSkillClosure !== 'function') throw new Error('Expected a validateRuntimeSkillClosure function export.');
+  } catch (error) {
+    report.errors.push({ ...moduleContext, rule: 'invalid-closure-module', message: error.message });
+    return report;
+  }
   const plugins = options.all ? discoverSkillPlugins(directory) : options.plugins;
   if (!plugins.length) throw new Error(`No Skill plugins found in ${directory}. Check plugin manifests.`);
   const parent = realpathSync(tmpdir());
@@ -162,10 +229,12 @@ export async function runCheckPluginSkills(options, directory = pluginsDir) {
   if (options.keepTemp) report.tempDir = temp;
   try {
     for (const plugin of plugins) {
+      const pluginDir = path.join(directory, plugin);
+      const source = path.join(pluginDir, '.agents-plugin', 'plugin.json');
+      await checkSourceSkills(plugin, pluginDir, readManifest(source), options.skill, validateRuntimeSkillClosure, report);
       for (const platform of options.platforms) {
         const out = path.join(temp, `${plugin}.${platform}`);
-        const prepared = prepare(options, path.join(directory, plugin), platform, out);
-        const source = path.join(directory, plugin, '.agents-plugin', 'plugin.json');
+        const prepared = prepare(options, pluginDir, platform, out);
         const items = prepared.skills?.length ? prepared.skills : [null];
         for (const item of items) {
           const skill = item?.skill || options.skill.join(',') || '*';

@@ -32,6 +32,8 @@ CI 覆盖三个主流操作系统平台，固定使用 Node 24（另有 Linux No
   - **Integration 入口**：名称 `Linux x64 / Node <22|24> / integration`，保留前置 build 后运行完整 `pnpm test:integration`（含串行 `process-lifecycle`）；Node 24 在集成测试前执行一次 shipped Catalog User capability matrix 及 `pnpm eval:role-boundary:verify`（离线零模型 `agent-subagent` 公开角色边界契约）。
 - **macOS arm64 普通测试**：普通 integration 按历史耗时分为两个独立 runner，每片默认最多 2 workers；分片 2 随后串行运行 integration 中的 `process-lifecycle` 测试。
 - **Linux 插件环境**：普通 CI 在 Linux x64 上分别使用 Node 24 和最低支持版本 Node 22.0.0 运行全量插件合同。每个作业执行一次正式构建，并将构建出的 CLI 严格配置到 `PATH` 中；随后通过 `pnpm plugin:test:built` 运行已有 runner，不重复编译。
+  - **最低版本 `Node 22.0.0` 本地粗筛与 PR CI 边界**：本机未装精确 `Node 22.0.0` 时，用较新 `Node 22.x` 加 `NODE_OPTIONS=--no-experimental-detect-module` **仅能作粗筛**（可暴露无扩展名 ESM 与 Node 22 全线事件循环行为），**不可替代精确 `22.0.0` 验证**——仍会漏掉早期小版本特异行为（如 `MockTimers` 与 POSIX `fs/promises` 内部行为差异）。
+  - 改动 CI 矩阵或最低版本兼容代码时，须在精确 `Node 22.0.0` 环境实跑验证，或先提 PR 触发 Hosted CI 实跑变绿后再合入 `main`（避免直推 `main` 失败而阻塞自动 `beta.yml`）。
 - **矩阵复合 Action**：普通 CI 和 release candidate 的插件矩阵均调用共享的 `.github/actions/plugin-tests` 复合 action，默认使用 Node 24。普通 CI 的 6 个插件作业最多同时运行 5 个，release candidate 保持 5 个 Node 24 作业。两个矩阵均覆盖 Linux x64（默认 3 workers）、macOS arm64（默认 2 workers）和 Windows x64（显式 1 worker）。Linux/macOS 普通测试及非 Windows 插件测试的默认并发可由仓库变量 `AW_TEST_WORKERS` 覆盖；普通 Windows 集成与插件测试固定 1 worker，不受该仓库变量覆盖；显式参数与串行约束优先。
 - **原生打包 smoke**：macOS arm64 的插件 job 和 Windows 插件分片 1 在插件合同完成后运行 `pnpm test:smoke:pack:cli`，复用该 job 的 Node、构建产物与 Windows native context，并保留失败诊断。Linux 的打包 smoke 继续由 release delivery 执行；集成测试 job 不再串行等待打包测试。macOS 与 Windows 的 pack job 另行缓存 npm 的 `_cacache` 下载数据，并显式向 smoke 传入该缓存目录；安装 prefix 仍每次新建，不缓存已安装产物。
 
