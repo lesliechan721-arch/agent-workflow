@@ -533,7 +533,10 @@ export async function offlinePermissionComponents(
   const snapshot = await readPermissionSidecar(ctx.env, platform, settingsPath);
   if (!snapshot.state) {
     if (options?.strict && (snapshot.unreadable || snapshot.raw !== null)) {
-      throw new Error(snapshot.unreadable ? 'permissionOwnershipUnreadable' : 'permissionOwnershipInvalid');
+      throw Object.assign(
+        new Error(snapshot.unreadable ? 'permissionOwnershipUnreadable' : 'permissionOwnershipInvalid'),
+        { location: snapshot.raw !== null ? snapshot.file : path.dirname(snapshot.file) },
+      );
     }
     return [];
   }

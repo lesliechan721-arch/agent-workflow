@@ -513,7 +513,10 @@ async function inventoryRead<T>(options: {
     return await options.operation();
   } catch (error) {
     if (options.reportAbsent || !isAbsentState(error)) {
-      options.errors.push(inventoryError(error, options.location, options.kind, options.env, options.cwd, options.relevance));
+      const errorLocation = error && typeof error === 'object' && 'location' in error
+        && typeof (error as { location?: unknown }).location === 'string'
+        ? (error as { location: string }).location : options.location;
+      options.errors.push(inventoryError(error, errorLocation, options.kind, options.env, options.cwd, options.relevance));
     }
     return options.absent;
   }

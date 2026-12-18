@@ -2363,7 +2363,12 @@ async function runRebuildCommandInSession(
   const retainedPackageActions: OperationAction[] = retainedPackages.map((entry) => ({ ...entry, kind: 'retainManagedCommandPackage', pluginId: `${entry.producer.sourceId}/${entry.producer.pluginName}`, scope: 'user' }));
   const readInventory = options.runtime?.inventoryCatalogSourceReferences
     ?? inventoryCatalogSourceReferences;
-  const inventoryRequest = { cwd: options.commandOptions.cwd, env: runtimeEnv, scope: options.commandOptions.scope };
+  const inventoryRequest = {
+    cwd: options.commandOptions.cwd,
+    env: runtimeEnv,
+    scope: options.commandOptions.scope,
+    ...(options.command === 'cleanup' ? { platforms: requestedPlatforms } : {}),
+  };
   const readCurrentInventory = (request: Parameters<typeof inventoryCatalogSourceReferences>[0] = inventoryRequest): Promise<CatalogSourceReferenceInventory> =>
     // The inventory includes other hosts' registries and owner markers. Sample them
     // outside any target or script lease, while sibling publishers are between writes.
@@ -2382,6 +2387,7 @@ async function runRebuildCommandInSession(
     const key = JSON.stringify([
       inventoryRequest.cwd,
       inventoryRequest.scope,
+      inventoryRequest.platforms ?? null,
       options.runtime?.catalogReadScope?.invalidationEpoch ?? null,
       options.runtime?.nativeObservationBatch?.writeEpoch ?? null,
       token ? awHomeMutationEpoch(token) : null,
@@ -5675,7 +5681,8 @@ export async function runRebuildCommand(
           options.runtime?.installAdmission,
           { cwd: executionInput.context.executionCwd, env: executionInput.context.env },
           () => inventoryCatalogSourceReferences({ cwd: executionInput.context.executionCwd,
-            env: executionInput.context.env, scope: options.commandOptions.scope }),
+            env: executionInput.context.env, scope: options.commandOptions.scope,
+            platforms: selectedPlatforms(options.commandOptions.platform) }),
           options.runtime?.signal,
         );
       } catch (error) {

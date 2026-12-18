@@ -488,6 +488,48 @@ describe('public plugin lifecycle', () => {
     expect(actionMessages).not.toContain(sharedConfig);
   });
 
+  it('points corrupt permission sidecar recovery at the sidecar file without telling users to move the shared directory', async () => {
+    const { location, source } = await fixture({ active: false, targets: ['opencode'] });
+    const { cwd, env } = location;
+    await fs.remove(path.join(source, 'plugins'));
+    await createDependencyCatalogSnapshotFixture(source, [{ name: 'demo', configureManifest(manifest) {
+      manifest.platforms = ['opencode'];
+      manifest.extensions = { permissions: [{ name: 'report', deny: ['fixture-report check'] }] };
+    } }]);
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: location.cliVersion, env });
+    expect((await runPublicLifecycle('install', ['team/demo'], { ...location, yes: true })).status).toBe('success');
+    const sidecarDir = path.join(await fs.realpath(env.AW_HOME!), 'platforms', 'opencode', 'permission-ownership');
+    const [sidecarName] = (await fs.readdir(sidecarDir)).filter(name => name.endsWith('.json'));
+    const sidecarFile = path.join(sidecarDir, sidecarName!);
+    await fs.writeFile(sidecarFile, '{broken');
+    const result = await runCliEntry([...projectOutputs, '--target', 'opencode', '--dry-run', '--json'], { cwd, env });
+    expect(result.exitCode, result.stdout).toBe(3);
+    const parsed = result.parseJsonStdout<CommandResult<LifecycleData>>();
+    expect(parsed.diagnostics).toContainEqual(expect.objectContaining({
+      code: 'stateInventoryFailed',
+      detail: expect.objectContaining({ reasonCode: 'permissionOwnershipRead', path: sidecarFile }),
+    }));
+    const actionMessages = parsed.nextActions.map(action => action.message).join('\n');
+    expect(actionMessages).toContain(sidecarFile);
+    expect(actionMessages).not.toMatch(/move only this item outside the host scan directories/iu);
+  });
+
+  it('cleans non-empty native project outputs with --target even when unselected platform env roots are invalid', async () => {
+    const { location } = await fixture({ targets: ['opencode'], platforms: ['opencode'] });
+    const { cwd, env } = location;
+    expect((await runPublicLifecycle('install', ['team/demo'], { ...location, yes: true })).status).toBe('success');
+    const outputDir = path.join(cwd, '.opencode', 'plugins', 'aw-team-demo');
+    expect(await fs.pathExists(outputDir)).toBe(true);
+    const dirtyEnv = { ...env, GROK_HOME: 'rel-grok', COPILOT_HOME: 'rel-copilot' };
+    const dry = await runCliEntry([...projectOutputs, '--target', 'opencode', '--dry-run', '--json'], { cwd, env: dirtyEnv });
+    expect(dry.exitCode, dry.stdout).toBe(0);
+    expect(dry.parseJsonStdout<CommandResult<LifecycleData>>().status).toBe('success');
+    const applied = await runCliEntry([...projectOutputs, '--target', 'opencode', '--yes', '--json'], { cwd, env: dirtyEnv });
+    expect(applied.exitCode, applied.stdout).toBe(0);
+    expect(applied.parseJsonStdout<CommandResult<LifecycleData>>().status).toBe('success');
+    expect(await fs.pathExists(outputDir)).toBe(false);
+  });
+
   it('prepares a confirmed public sync under one lock without rebuilding the approved native targets', async () => {
     const { location } = await fixture({ targets: ['pi'], platforms: ['pi'] });
     const installed = await runPublicLifecycle('install', ['team/demo'], { ...location, yes: true });
