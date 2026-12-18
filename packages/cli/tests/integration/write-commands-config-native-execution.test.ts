@@ -870,5 +870,80 @@ describe('five namespaced write commands', () => {
       expect(await f.readStore()).toMatchObject({ values: {}, platforms: { codex: { projectMode: 'platform-only' } } });
       expect(await snapshotRegularTree(legacyRoot)).toEqual(legacyBefore);
     }, 120_000);
+
+    // Test Value Gate: public CLI set/patch/unset/reset --apply must reuse locked preparation
+    // without double recovery.plan or redundant native runner lists, including deleting the last layer ({ exists: false }).
+    it('reuses locked preparation without double planning across public CLI set, patch, unset, and reset --apply', async (test) => {
+      const f = await createNativeConfigFixture(test);
+      // Clear platform layer so unset/reset exercise full file deletion ({ exists: false }).
+      const clearPlatform = await f.runPublic(['plugin', 'config', 'reset', 'team/native-config', '--platform', 'codex', '--context', 'project', '--yes']);
+      expect(clearPlatform, JSON.stringify(clearPlatform)).toMatchObject({ exitCode: 0 });
+      await expect(fs.pathExists(f.configFile)).resolves.toBe(false);
+
+      const runObserved = async (args: string[], stdinText?: string) => {
+        const stages: string[] = [];
+        const callsBefore = f.runtime.nativeCliRunner.mock.calls.length;
+        const captured = createCapturedCliIo();
+        const { Readable } = await import('node:stream');
+        const exitCode = await runCli([...args, '--json'], {
+          cwd: f.cwd,
+          env: f.env,
+          io: captured.io,
+          interactive: false,
+          nativeCliRunner: f.runtime.nativeCliRunner,
+          ...(stdinText !== undefined ? { stdin: Readable.from([stdinText]) } : {}),
+          debugLogger: {
+            log(event) {
+              if (event.type === 'performance:stage' && event.data?.phase === 'start' && typeof event.data.name === 'string') {
+                stages.push(event.data.name);
+              }
+            },
+          },
+        });
+        const nativeCalls = f.runtime.nativeCliRunner.mock.calls.length - callsBefore;
+        const planCount = stages.filter((name) => name === 'recovery.plan').length;
+        const recheckCount = stages.filter((name) => name === 'recovery.locked.recheck').length;
+        return { exitCode, payload: JSON.parse(captured.readStdout()), nativeCalls, planCount, recheckCount, stages };
+      };
+
+      const setRes = await runObserved(['plugin', 'config', 'set', 'team/native-config', 'mode', '--value-json', '"fast"', '--context', 'project', '--apply', '--yes']);
+      expect(setRes, JSON.stringify(setRes)).toMatchObject({ exitCode: 0, payload: { data: { configWrite: 'succeeded', apply: { state: 'succeeded' } } } });
+      expect(setRes.planCount).toBe(1);
+      expect(setRes.recheckCount).toBe(0);
+      expect(setRes.nativeCalls).toBeLessThanOrEqual(22);
+      await expect(fs.readFile(path.join(f.skillRoot, 'SKILL.md'), 'utf8')).resolves.toContain('mode=fast\n');
+
+      const patchRes = await runObserved(
+        ['plugin', 'config', 'patch', 'team/native-config', '--value-stdin', '--context', 'project', '--apply', '--yes'],
+        JSON.stringify({ set: { mode: 'turbo' } }),
+      );
+      expect(patchRes, JSON.stringify(patchRes)).toMatchObject({ exitCode: 0, payload: { data: { configWrite: 'succeeded', apply: { state: 'succeeded' } } } });
+      expect(patchRes.planCount).toBe(1);
+      expect(patchRes.recheckCount).toBe(0);
+      expect(patchRes.nativeCalls).toBeLessThanOrEqual(22);
+      await expect(fs.readFile(path.join(f.skillRoot, 'SKILL.md'), 'utf8')).resolves.toContain('mode=turbo\n');
+
+      // Deleting the last key removes config.json ({ exists: false }).
+      const unsetRes = await runObserved(['plugin', 'config', 'unset', 'team/native-config', 'mode', '--context', 'project', '--apply', '--yes']);
+      expect(unsetRes, JSON.stringify(unsetRes)).toMatchObject({ exitCode: 0, payload: { data: { configWrite: 'succeeded', apply: { state: 'succeeded' } } } });
+      expect(unsetRes.planCount).toBe(1);
+      expect(unsetRes.recheckCount).toBe(0);
+      expect(unsetRes.nativeCalls).toBeLessThanOrEqual(22);
+      await expect(fs.pathExists(f.configFile)).resolves.toBe(false);
+      await expect(fs.readFile(path.join(f.skillRoot, 'SKILL.md'), 'utf8')).resolves.toContain('mode=safe\n');
+
+      // Re-create a single layer then reset --apply deleting the last layer ({ exists: false }).
+      const reseed = await runObserved(['plugin', 'config', 'set', 'team/native-config', 'mode', '--value-json', '"reset-me"', '--context', 'project', '--apply', '--yes']);
+      expect(reseed, JSON.stringify(reseed)).toMatchObject({ exitCode: 0, planCount: 1, recheckCount: 0 });
+      await expect(fs.pathExists(f.configFile)).resolves.toBe(true);
+
+      const resetRes = await runObserved(['plugin', 'config', 'reset', 'team/native-config', '--context', 'project', '--apply', '--yes']);
+      expect(resetRes, JSON.stringify(resetRes)).toMatchObject({ exitCode: 0, payload: { data: { configWrite: 'succeeded', apply: { state: 'succeeded' } } } });
+      expect(resetRes.planCount).toBe(1);
+      expect(resetRes.recheckCount).toBe(0);
+      expect(resetRes.nativeCalls).toBeLessThanOrEqual(22);
+      await expect(fs.pathExists(f.configFile)).resolves.toBe(false);
+      await expect(fs.readFile(path.join(f.skillRoot, 'SKILL.md'), 'utf8')).resolves.toContain('mode=safe\n');
+    }, 120_000);
   });
 });

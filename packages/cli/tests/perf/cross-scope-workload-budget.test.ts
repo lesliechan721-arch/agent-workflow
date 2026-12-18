@@ -28,27 +28,28 @@ interface WorkloadBudget {
 
 // Node 24 reported these counts on both Linux x64 and macOS.
 // Each status read includes 1 lstat($AW_HOME/commands) to observe standalone command packages.
+// Ceilings leave ~1.15–1.25x headroom on FS counts while ratcheting deterministic native call counts.
 const budgets = {
   'status-project': {
-    nativeRunnerCalls: 4, nativeListCallsPerScope: 1, fs: fsWork(6330, 443, 348, 1158),
+    nativeRunnerCalls: 4, nativeListCallsPerScope: 1, fs: fsWork(2643, 440, 348, 1158),
   },
   'status-exact-root': {
-    nativeRunnerCalls: 4, nativeListCallsPerScope: 1, fs: fsWork(4886, 334, 271, 936),
+    nativeRunnerCalls: 4, nativeListCallsPerScope: 1, fs: fsWork(2038, 332, 271, 936),
   },
   'status-exact-solo': {
     nativeRunnerCalls: 4, nativeListCallsPerScope: 1,
-    fs: fsWork(2422, 168, 159, 540), projectFs: fsWork(423, 38, 19, 171),
+    fs: fsWork(1018, 168, 159, 540), projectFs: fsWork(124, 38, 19, 171),
   },
   'sync-single-noop': {
     // The final receipt observes the full context, including the User scope.
     nativeRunnerCalls: 16, nativeListCallsPerScope: 4,
-    fs: fsWork(17611, 1497, 1074, 3417), projectFs: fsWork(3980, 528, 227, 1159),
+    fs: fsWork(7143, 1380, 890, 3270), projectFs: fsWork(1953, 528, 227, 1159),
   },
   'sync-single-upgrade': {
-    nativeRunnerCalls: 24, nativeListCallsPerScope: 6, fs: fsWork(21108, 1910, 1454, 3703),
+    nativeRunnerCalls: 24, nativeListCallsPerScope: 6, fs: fsWork(10099, 1880, 1420, 3630),
   },
   'config-set-apply': {
-    nativeRunnerCalls: 31, nativeListCallsPerScope: 10, fs: fsWork(22227, 1919, 1572, 4295),
+    nativeRunnerCalls: 22, nativeListCallsPerScope: 7, fs: fsWork(6637, 1572, 1284, 3018),
   },
 } satisfies Record<string, WorkloadBudget>;
 const nativeListScopes = ['project/aw-local', 'user/aw-local'] as const;
@@ -104,6 +105,110 @@ it('bounds warm mixed lifecycle work across user and project scopes', async () =
       }
     }
     printPerfSummary({ name: 'cross-scope-mixed-workload-warm', cases, budgets });
+  } finally {
+    await isolation.cleanup();
+  }
+});
+
+it('bounds public CLI config set and reset --apply native calls without double planning', async () => {
+  const baseEnv = Object.fromEntries(Object.entries(process.env)
+    .filter(([name]) => /^(?:systemroot|windir|comspec|pathext|processor_architecture|AW_TEST_RUN_ID|AW_TEST_PROCESS_TREE_ID)$/iu.test(name)));
+  baseEnv.PATH = process.platform === 'win32' ? process.env.PATH : '/usr/bin:/bin';
+  const isolation = await createIsolatedTestEnv({ baseEnv });
+  const script = `
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const [repoRoot, sandboxRoot, reportPath] = process.argv.slice(1);
+const importPerf = (file) => import(pathToFileURL(path.join(repoRoot, 'scripts/perf', file)).href);
+const importCli = (file) => import(pathToFileURL(path.join(repoRoot, 'packages/cli/dist/src', file)).href);
+const { createWorkloadFixture } = await importPerf('workload-fixture.mjs');
+const { createPerfNativeRunner } = await importPerf('workload-fixture-native.mjs');
+const { runCli } = await importCli('index.js');
+
+const fixture = await createWorkloadFixture({
+  repoRoot, sandboxRoot, mixed: true, observeFanout: false, countNativeCalls: false,
+});
+const native = await createPerfNativeRunner({
+  binRoot: path.join(fixture.sandboxRoot, 'bin'),
+  sandboxRoot: fixture.sandboxRoot,
+  projectRoot: fixture.projectRoot,
+  env: fixture.env,
+  importCli,
+  countCalls: true,
+  initialState: fixture.exportNativeState(),
+});
+
+async function runPublic(args) {
+  let stdout = '';
+  let stderr = '';
+  const stages = [];
+  native.reset();
+  const exitCode = await native.withDiscovery(() => runCli([...args, '--json'], {
+    cwd: fixture.projectRoot,
+    env: fixture.env,
+    interactive: false,
+    nativeCliRunner: native.run,
+    io: {
+      stdout: (chunk) => { stdout += chunk; },
+      stderr: (chunk) => { stderr += chunk; },
+    },
+    debugLogger: {
+      log(event) {
+        if (event.type === 'performance:stage' && event.data?.phase === 'start' && typeof event.data.name === 'string') {
+          stages.push(event.data.name);
+        }
+      },
+    },
+  }));
+  return {
+    exitCode,
+    stderr,
+    payload: JSON.parse(stdout),
+    clientCalls: native.getRunnerCalls() - native.getSystemDiscoveryCalls(),
+    systemDiscoveryCalls: native.getSystemDiscoveryCalls(),
+    listCalls: native.getListCalls(),
+    planCount: stages.filter((name) => name === 'recovery.plan').length,
+    recheckCount: stages.filter((name) => name === 'recovery.locked.recheck').length,
+  };
+}
+
+const setResult = await runPublic(['plugin', 'config', 'set', 'local/cfg', 'mode', '--value-json', '"public-cli-fast"', '--platform', 'codex', '--context', 'project', '--apply', '--yes']);
+const resetResult = await runPublic(['plugin', 'config', 'reset', 'local/cfg', '--platform', 'codex', '--context', 'project', '--apply', '--yes']);
+await writeFile(reportPath, JSON.stringify({ setResult, resetResult }));
+`;
+  try {
+    const sandboxRoot = isolation.layout.fixtureCwd;
+    const reportPath = path.join(sandboxRoot, 'public-config-counts.json');
+    await execFileAsync(process.execPath, ['--input-type=module', '-e', script, repoRoot, sandboxRoot, reportPath], {
+      cwd: sandboxRoot,
+      env: isolation.env,
+      timeout: 60_000,
+      maxBuffer: 1024 * 1024,
+      windowsHide: true,
+    });
+    const { setResult, resetResult } = JSON.parse(await readFile(reportPath, 'utf8')) as Record<string, {
+      exitCode: number;
+      stderr: string;
+      payload: Record<string, unknown>;
+      clientCalls: number;
+      systemDiscoveryCalls: number;
+      listCalls: Record<string, number>;
+      planCount: number;
+      recheckCount: number;
+    }>;
+
+    for (const [label, res] of [['public config set --apply', setResult!], ['public config reset --apply', resetResult!]] as const) {
+      expect(res.exitCode, `${label} stderr: ${res.stderr}`).toBe(0);
+      expect(res.payload, label).toMatchObject({ status: 'success', data: { configWrite: 'succeeded', apply: { state: 'succeeded' } } });
+      expect(res.planCount, `${label} recovery.plan count`).toBe(1);
+      expect(res.recheckCount, `${label} recovery.locked.recheck count`).toBe(0);
+      expect(res.clientCalls, `${label} client nativeRunnerCalls`).toBe(22);
+      for (const scope of nativeListScopes) {
+        expect(res.listCalls[scope], `${label} native list ${scope}`).toBe(7);
+      }
+    }
   } finally {
     await isolation.cleanup();
   }
