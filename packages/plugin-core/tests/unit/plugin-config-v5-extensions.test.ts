@@ -10,7 +10,7 @@ import {
   getPluginConfigDependencyFields,
   getPluginConfigSuggestions,
   normalizePluginConfigDefinition,
-  selectPluginConfigProfile,
+  selectPluginConfigLayer,
   validatePluginConfigCandidate,
   validatePluginConfigValue,
   validatePluginManifest,
@@ -68,10 +68,10 @@ describe('Config v5 structural extensions', () => {
       .filter((id) => id.startsWith('aw.plugin-config-suggestions.'))).toEqual(['aw.plugin-config-suggestions.v2'])
     expect(deriveAwCapabilitiesFromManifest(validatePluginManifest(pluginRoot, consumer.manifest))).toContain('aw.plugin-config-ref-override.v1')
     expect(Object.keys(normalized.fields)).toEqual(['profile', 'profiles'])
-    expect(selectPluginConfigProfile(normalized).fields).toEqual({})
-    expect(selectPluginConfigProfile(normalized).presentation).toMatchObject({ groups: [], fieldViews: {} })
-    expect(selectPluginConfigProfile(normalized, 'pi').fields).toEqual(normalized.fields)
-    expect(selectPluginConfigProfile(normalized, 'pi').presentation?.groups).toHaveLength(1)
+    expect(selectPluginConfigLayer(normalized).fields).toEqual({})
+    expect(selectPluginConfigLayer(normalized).presentation).toMatchObject({ groups: [], fieldViews: {} })
+    expect(selectPluginConfigLayer(normalized, 'pi').fields).toEqual(normalized.fields)
+    expect(selectPluginConfigLayer(normalized, 'pi').presentation?.groups).toHaveLength(1)
     expect(() => assertPluginConfigReferenceSchemas(normalized, { plugin: 'consumer', dependencies: ['provider'],
       plugins: { provider: { definition: provider.manifest.config!, dependencies: [] } } }, source)).not.toThrow()
     const badProvider = normalizePluginConfigDefinition(config({ registry: scalar }))
@@ -99,13 +99,13 @@ describe('Config v5 structural extensions', () => {
       presentation: { groups: [{ id: 'main', title: 'Main', fields: ['shared', 'platform'] }] },
       platforms: { codex: { fields: { platform: { ...scalar, platformOnly: true, default: 'codex' } } } },
     }))
-    expect(Object.keys(selectPluginConfigProfile(normalized).fields)).toEqual(['shared', 'optional'])
-    expect(selectPluginConfigProfile(normalized).presentation?.groups?.[0]?.fields).toEqual(['shared'])
-    expect(selectPluginConfigProfile(normalized, 'codex').fields.platform?.default).toBe('codex')
-    expect(selectPluginConfigProfile(normalized, 'pi').fields.platform).toMatchObject({ platformOnly: true })
+    expect(Object.keys(selectPluginConfigLayer(normalized).fields)).toEqual(['shared', 'optional'])
+    expect(selectPluginConfigLayer(normalized).presentation?.groups?.[0]?.fields).toEqual(['shared'])
+    expect(selectPluginConfigLayer(normalized, 'codex').fields.platform?.default).toBe('codex')
+    expect(selectPluginConfigLayer(normalized, 'pi').fields.platform).toMatchObject({ platformOnly: true })
     const nested = normalizePluginConfigDefinition(config({ profile: fixed({ child: { ...scalar, platformOnly: true } }) }))
-    expect(selectPluginConfigProfile(nested).fields.profile).toMatchObject({ properties: {} })
-    expect(selectPluginConfigProfile(nested, 'codex').fields.profile).toMatchObject({ properties: { child: { platformOnly: true } } })
+    expect(selectPluginConfigLayer(nested).fields.profile).toMatchObject({ properties: {} })
+    expect(selectPluginConfigLayer(nested, 'codex').fields.profile).toMatchObject({ properties: { child: { platformOnly: true } } })
     for (const invalid of [
       { type: 'object', additionalProperties: { ...scalar, platformOnly: true } },
       { type: 'array', items: { ...scalar, platformOnly: false } }]) {
@@ -118,8 +118,8 @@ describe('Config v5 structural extensions', () => {
     }
   })
 
-  it('accepts an already selected v5 profile for runtime snapshots without reinterpreting its v5 fields as author-time v4', () => {
-    const definition = selectPluginConfigProfile(normalizePluginConfigDefinition(config({ shared: scalar,
+  it('accepts an already selected v5 layer for runtime snapshots without reinterpreting its v5 fields as author-time v4', () => {
+    const definition = selectPluginConfigLayer(normalizePluginConfigDefinition(config({ shared: scalar,
       platformSpecific: { ...scalar, platformOnly: true },
     })), 'codex')
     const snapshot = createRuntimeConfigSnapshot({ definition, declaration: { keys: ['shared'] },
@@ -147,8 +147,8 @@ describe('Config v5 structural extensions', () => {
       { definitions: { base: scalar } }))).toThrow(/choices/u)
     const propertyOverride = normalizePluginConfigDefinition(config({ value: fixed({ child: { ...ref('base'), platformOnly: true } }) },
       { definitions: { base: scalar } }))
-    expect(selectPluginConfigProfile(propertyOverride).fields.value).toMatchObject({ properties: {} })
-    expect(selectPluginConfigProfile(propertyOverride, 'codex').fields.value)
+    expect(selectPluginConfigLayer(propertyOverride).fields.value).toMatchObject({ properties: {} })
+    expect(selectPluginConfigLayer(propertyOverride, 'codex').fields.value)
       .toMatchObject({ properties: { child: { type: 'string', platformOnly: true } } })
   })
 
@@ -236,8 +236,8 @@ describe('nested Config v5 candidate pools', () => {
     const source = config({ defaultPool: field }, { definitions })
     expect(() => assertPluginManifestStructure(manifest('consumer', source))).not.toThrow()
     const normalized = normalizePluginConfigDefinition(source)
-    const common = selectPluginConfigProfile(normalized).fields.defaultPool!
-    const platform = selectPluginConfigProfile(normalized, 'codex').fields.defaultPool!
+    const common = selectPluginConfigLayer(normalized).fields.defaultPool!
+    const platform = selectPluginConfigLayer(normalized, 'codex').fields.defaultPool!
     expect(validatePluginConfigValue(common, value, 'defaultPool')).toMatchObject([
       { code: 'platformOnlyProperty', path: { segments: ['defaultPool', 'candidates', 0, 'model'] } },
     ])

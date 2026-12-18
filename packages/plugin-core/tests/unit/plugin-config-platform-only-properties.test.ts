@@ -7,7 +7,7 @@ import {
   getPluginConfigDependencyFields,
   getStrippedPlatformOnlyProperties,
   normalizePluginConfigDefinition,
-  selectPluginConfigProfile,
+  selectPluginConfigLayer,
   validatePluginConfigValue,
   validatePluginManifest,
 } from '../../src/manifest.js'
@@ -38,8 +38,8 @@ describe('Config v5 platform-only properties', () => {
       profile: fixed({ model: { ...ref('model'), platformOnly: true, required: true }, enabled: { type: 'boolean', platformOnly: false } }),
     }, { definitions: { model: scalar } }))
     const before = JSON.stringify(definition)
-    const common = selectPluginConfigProfile(definition).fields.profile!
-    const platform = selectPluginConfigProfile(definition, 'codex').fields.profile!
+    const common = selectPluginConfigLayer(definition).fields.profile!
+    const platform = selectPluginConfigLayer(definition, 'codex').fields.profile!
     expect(common).toMatchObject({ properties: { enabled: { type: 'boolean', platformOnly: false } } })
     expect(common.type === 'object' && common.properties).not.toHaveProperty('model')
     if (common.type !== 'object' || platform.type !== 'object') throw new Error('Expected fixed object views.')
@@ -53,7 +53,7 @@ describe('Config v5 platform-only properties', () => {
     expect(validatePluginConfigValue(platform, {}, 'profile')).toMatchObject([{ code: 'required', path: { property: 'model' } }])
     expect(validatePluginConfigValue(common, { model: 'opus' }, 'profile')).toEqual([{
       code: 'platformOnlyProperty', path: { field: 'profile', property: 'model', segments: ['profile', 'model'] },
-      message: 'Property "model" is platform-only for this branch and must be configured on a specific platform profile.', recoverable: true,
+      message: 'Property "model" is platform-only for this branch and must be configured on a specific platform layer.', recoverable: true,
     }])
     expect(validatePluginConfigValue(platform, { model: 'opus' })).toEqual([])
     expect(validatePluginConfigValue(common, { arbitrary: 'unknown' })).toMatchObject([{ code: 'additionalProperty' }])
@@ -66,8 +66,8 @@ describe('Config v5 platform-only properties', () => {
       hiddenSuggestions: fixed({ executor: { ...scalar, clearsOnChange: ['model'] }, model: platformScalar },
         { suggestions: { provider: 'profiles', targets: ['model'] } }),
     }))
-    const common = selectPluginConfigProfile(definition)
-    const platform = selectPluginConfigProfile(definition, 'claude')
+    const common = selectPluginConfigLayer(definition)
+    const platform = selectPluginConfigLayer(definition, 'claude')
     const profile = common.fields.profile!
     const profiles = common.fields.profiles!
     expect(profile).toMatchObject({
@@ -149,8 +149,8 @@ describe('Config v5 platform-only properties', () => {
     const codexOverride = { codex: { fields: { settings: { ...shape, default: { label: 'platform', model: 'local' } } } } }
     const validSource = manifestFor(['codex'], codexOverride)
     const normalized = validatePluginManifest('/tmp/common-default', validSource)
-    expect(selectPluginConfigProfile(normalized.config!).fields.settings?.default).toEqual({ label: 'shared' })
-    expect(selectPluginConfigProfile(normalized.config!, 'codex').fields.settings?.default).toEqual({ label: 'platform', model: 'local' })
+    expect(selectPluginConfigLayer(normalized.config!).fields.settings?.default).toEqual({ label: 'shared' })
+    expect(selectPluginConfigLayer(normalized.config!, 'codex').fields.settings?.default).toEqual({ label: 'platform', model: 'local' })
     expect(deriveAwCapabilitiesFromManifest(validSource as never)).toContain('aw.plugin-config-platform-only.v2')
     expect(() => assertPluginConfigReferenceSchemas(normalized.config!, { plugin: 'fixture', dependencies: [], plugins: {} }, validSource.config)).not.toThrow()
     // An uncovered supported platform inherits the baseline default and must still reject missing required platform-only properties.
@@ -225,10 +225,10 @@ describe('Config v5 platform-only properties', () => {
     const definition = normalizePluginConfigDefinition(config(fields, {
       presentation: presentation(true), platforms: { codex: { presentation: presentation(false) } },
     }))
-    expect(selectPluginConfigProfile(definition).presentation?.summaries?.compact?.omitMissing).toBe(true)
-    expect(selectPluginConfigProfile(definition).presentation?.fieldViews?.profile).toEqual({ summary: 'compact' })
-    expect(selectPluginConfigProfile(definition).fields.profile).toMatchObject({ properties: {} })
-    expect(selectPluginConfigProfile(definition, 'codex').presentation?.summaries?.compact?.omitMissing).toBe(false)
+    expect(selectPluginConfigLayer(definition).presentation?.summaries?.compact?.omitMissing).toBe(true)
+    expect(selectPluginConfigLayer(definition).presentation?.fieldViews?.profile).toEqual({ summary: 'compact' })
+    expect(selectPluginConfigLayer(definition).fields.profile).toMatchObject({ properties: {} })
+    expect(selectPluginConfigLayer(definition, 'codex').presentation?.summaries?.compact?.omitMissing).toBe(false)
     expect(() => normalizePluginConfigDefinition(config(fields, { presentation: presentation('true') }))).toThrow(/omitMissing/u)
     expect(() => normalizePluginConfigDefinition({ schemaVersion: 4, fields: { profile: fixed({ model: scalar }) },
       presentation: presentation(true) })).toThrow(/omitMissing/u)

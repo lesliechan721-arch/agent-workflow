@@ -7,7 +7,7 @@ import {
   assertFeatureRequirement,
   getPluginConfigDependencyKeys,
   isAuthorOnlySkillDirectory,
-  selectPluginConfigProfile,
+  selectPluginConfigLayer,
   PLATFORM_TARGETS,
   isPlatformTarget,
   type PlatformTarget,
@@ -553,7 +553,7 @@ async function resolvePortableFragmentDigestInputs(
             plugin: providerPlugin, plugins: options.plugins,
             platform: options.platform, scope: options.scope, config: options.offlineConfig,
           })
-          const schemaFields = selectPluginConfigProfile(providerPlugin.manifest.config ?? { schemaVersion: 5, fields: {} }, options.platform).fields
+          const schemaFields = selectPluginConfigLayer(providerPlugin.manifest.config ?? { schemaVersion: 5, fields: {} }, options.platform).fields
           providerConfig = {
             mode: 'artifact-render', targetScope: options.scope, schema: schemaFields,
             values: resolved.values, sources: {
@@ -581,7 +581,7 @@ async function resolvePortableFragmentDigestInputs(
             env: options.env,
           }).catch((error: unknown) => { throw new PluginConfigDiagnosticError({ ...configReadDiagnostic(error), subject }) })
           const relevant = providerPlugin.manifest.config
-            ? new Set(getPluginConfigDependencyKeys(selectPluginConfigProfile(providerPlugin.manifest.config, options.platform), providerKeys))
+            ? new Set(getPluginConfigDependencyKeys(selectPluginConfigLayer(providerPlugin.manifest.config, options.platform), providerKeys))
             : new Set(providerKeys)
           const relevantIssues = providerConfig.issues.filter((issue) => relevant.has(issue.key))
           const blocker = configIssueDiagnostic(relevantIssues)
@@ -620,9 +620,9 @@ async function resolvePortableScopeConfig(options: PortablePluginConfigOptions):
     const resolved = resolveReviewPluginProfileConfig({ plugin: options.plugin, plugins: options.plugins,
       platform: options.platform, scope: options.scope, config: options.offlineConfig })
     const config: ResolvedArtifactRenderConfig = {
-      mode: 'artifact-render', targetScope: options.scope, schema: selectPluginConfigProfile(options.plugin.manifest.config ?? { schemaVersion: 5, fields: {} }, options.platform).fields,
+      mode: 'artifact-render', targetScope: options.scope, schema: selectPluginConfigLayer(options.plugin.manifest.config ?? { schemaVersion: 5, fields: {} }, options.platform).fields,
       values: resolved.values, sources: {
-        ...Object.fromEntries(Object.keys(selectPluginConfigProfile(options.plugin.manifest.config ?? { schemaVersion: 5, fields: {} }, options.platform).fields).map((key) => [key, 'missing' as const])),
+        ...Object.fromEntries(Object.keys(selectPluginConfigLayer(options.plugin.manifest.config ?? { schemaVersion: 5, fields: {} }, options.platform).fields).map((key) => [key, 'missing' as const])),
         ...resolved.sources,
       }, issues: [], stores: {},
     }

@@ -226,9 +226,10 @@ describe('plugin config suggestions', () => {
     const result = await run('suggestions', consumerId, field, '--platform', 'codex');
     expect(result, result.stdout).toMatchObject({ exitCode: 0, data: { schemaVersion: 2,
       command: 'plugin.config.suggestions', status: 'success', diagnostics: [], data: {
-        pluginId: consumerId, providerPluginId: providerId, provider: 'models', profile: 'codex', fieldPath: ['workers', 0, 'models', 1, 'model-id'],
+        pluginId: consumerId, providerPluginId: providerId, provider: 'models', layer: 'codex', fieldPath: ['workers', 0, 'models', 1, 'model-id'],
         kind: 'scalar', status: 'ok', items: [{ value: 'codex / codex-label / second-engine', title: 'codex / codex-label / second-engine' }],
       } } });
+    expect(result.data.data).not.toHaveProperty('profile');
     const unindexed = await run('suggestions', consumerId, 'workers.0.models.model-id');
     expect(unindexed, unindexed.stdout).toMatchObject({ exitCode: 0, data: { data: {
       fieldPath: ['workers', 0, 'models', 'model-id'], items: [{ value: '<common> / common-label / none' }],
@@ -239,8 +240,9 @@ describe('plugin config suggestions', () => {
     } } });
     const overridden = await run('suggestions', consumerId, 'workers.models.model-id', '--dep', 'engine-id=custom=one');
     expect(overridden, overridden.stdout).toMatchObject({ exitCode: 0, data: { data: {
-      profile: 'common', fieldPath: ['workers', 'models', 'model-id'], items: [{ value: '<common> / common-label / custom=one' }],
+      layer: 'common', fieldPath: ['workers', 'models', 'model-id'], items: [{ value: '<common> / common-label / custom=one' }],
     } } });
+    expect(overridden.data.data).not.toHaveProperty('profile');
     expect(await fs.readFile(store('provider'), 'utf8')).toBe(providerStore);
     expect(await fs.pathExists(store('consumer'))).toBe(false);
     expect(result.stdout).not.toContain('fixture-development-secret');

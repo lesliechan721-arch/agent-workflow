@@ -11,7 +11,7 @@ import {
   canonicalizePluginConfigValueForSchema,
   canonicalizePluginConfigValues,
   getEffectivePluginConfigSetItems,
-  selectPluginConfigProfile,
+  selectPluginConfigLayer,
   PLATFORM_TARGETS,
   type PlatformTarget,
   type PluginConfigCompiledDefinition,
@@ -722,11 +722,11 @@ function documentStore(options: {
     values: options.platform ? platforms[options.platform] ?? {} : common.values };
 }
 
-export function pluginConfigStoreForProfile(store: PluginConfigStore, platform?: PlatformTarget): PluginConfigStore {
+export function pluginConfigStoreForLayer(store: PluginConfigStore, platform?: PlatformTarget): PluginConfigStore {
   return { ...store, platform, values: platform ? store.platforms?.[platform] ?? {} : store.common ?? store.values };
 }
 
-/** Replace one layer in memory without changing any other profile. */
+/** Replace one layer in memory without changing any other layer. */
 export function replacePluginConfigStoreLayer(store: PluginConfigStore, values: Record<string, PluginConfigValue>, platform?: PlatformTarget): PluginConfigStore {
   const common = platform ? store.common ?? store.values : canonicalizePluginConfigValues(values);
   const platforms = { ...store.platforms };
@@ -809,7 +809,7 @@ export async function readPluginConfigStore(options: {
   });
   const proposed = proposedConfigStore.getStore();
   if (options.scope === 'user' && proposed?.store.path === filePath && proposed.sourceIdentity === options.sourceIdentity) {
-    return pluginConfigStoreForProfile(proposed.store, options.platform);
+    return pluginConfigStoreForLayer(proposed.store, options.platform);
   }
   const allowedRoot = resolvePluginConfigAllowedRoot(options);
   if (options.sourceId) {
@@ -1113,7 +1113,7 @@ export async function resetPluginConfigStore(options: ResetPluginConfigStoreOpti
   return resetPluginConfigStoreTarget(options, false);
 }
 
-/** Delete the plugin's complete user document, including every platform profile. */
+/** Delete the plugin's complete user document, including every platform layer. */
 export async function deletePluginConfigStore(options: Omit<ResetPluginConfigStoreOptions, 'platform'>): Promise<ResetPluginConfigStoreReceipt> {
   return resetPluginConfigStoreTarget(options, true);
 }
@@ -1408,7 +1408,7 @@ async function applyConfigLayer(options: {
     }
 
     const value = options.entries[key] as PluginConfigValue;
-    // Inherited values must be legal in their originating common profile as well as this platform.
+    // Inherited values must be legal in their originating common layer as well as this platform.
     const commonField = options.commonSchema?.[key];
     const commonIssues = commonField ? validateCorePluginConfigValue(commonField, value, key) : [];
     const validationIssues = commonIssues.length > 0 ? commonIssues : validateCorePluginConfigValue(field, value, key);
@@ -1475,7 +1475,7 @@ export async function resolveEffectivePluginConfigFromStores(options: {
   };
 }): Promise<ResolvedEffectivePluginConfig> {
   const pluginName = assertSafePluginConfigSegment(options.pluginName ?? options.manifest.name);
-  const definition = options.manifest.config ? selectPluginConfigProfile(options.manifest.config, options.platform) : undefined;
+  const definition = options.manifest.config ? selectPluginConfigLayer(options.manifest.config, options.platform) : undefined;
   const schema = definition?.fields;
   if (!schema) {
     throw new PluginConfigSchemaResolutionError('configSchemaUnavailable', `Plugin "${pluginName}" does not declare an AW config schema.`);
@@ -1511,7 +1511,7 @@ export async function resolveEffectivePluginConfigFromStores(options: {
     });
   }
 
-  const commonFields = selectPluginConfigProfile(options.manifest.config!, undefined).fields;
+  const commonFields = selectPluginConfigLayer(options.manifest.config!, undefined).fields;
   const layers: Array<{ entries: Record<string, PluginConfigValue>; source: 'common' | 'platform' }> = [
     { entries: options.platform
       ? Object.fromEntries(Object.entries(userStore.common ?? (userStore.platform ? {} : userStore.values))
@@ -1708,8 +1708,8 @@ export async function assertPluginConfigMutationCandidate(options: {
       env: options.env,
     }))
     : undefined;
-  // Unsetting an unknown (stale) key has no effective profile to validate.
-  const selectedFields = options.manifest.config ? selectPluginConfigProfile(options.manifest.config, options.platform).fields : {};
+  // Unsetting an unknown (stale) key has no effective layer to validate.
+  const selectedFields = options.manifest.config ? selectPluginConfigLayer(options.manifest.config, options.platform).fields : {};
   if (!Object.keys(options.updates).length && options.removeKeys.every((key) => !Object.hasOwn(selectedFields, key))) return;
   const layers = resolveConfigurableLayers(pluginId, options.manifest, preferences);
   if (!layers.includes(options.platform ?? 'common')) return;
@@ -1717,8 +1717,8 @@ export async function assertPluginConfigMutationCandidate(options: {
   for (const key of options.removeKeys) delete values[key];
   for (const [key, value] of Object.entries(options.updates)) values[key] = value;
   const candidate = replacePluginConfigStoreLayer(user, values, options.platform);
-  const profiles = options.platform ? [options.platform] : layers.map((layer) => layer === 'common' ? undefined : layer);
-  for (const platform of profiles) {
+  const selectedPlatforms = options.platform ? [options.platform] : layers.map((layer) => layer === 'common' ? undefined : layer);
+  for (const platform of selectedPlatforms) {
     const references = hasExternalRefs
       ? await resolvePluginConfigReferenceContext({ ...options, platform, plugins: dependencyPlugins }) : undefined;
     const resolve = (store: PluginConfigStore) => resolveEffectivePluginConfigFromStores({ ...options, platform,
@@ -1864,7 +1864,7 @@ async function buildManifestFieldEntries(options: {
     operationContext: options.operationContext,
     catalogReadScope: options.catalogReadScope,
   });
-  const stored = pluginConfigStoreForProfile(effective.stores.user!, options.platform).values;
+  const stored = pluginConfigStoreForLayer(effective.stores.user!, options.platform).values;
   const fields = await Promise.all(Object.entries(effective.schema).map(async ([key, field]): Promise<ConfigFieldEntry> => {
     const state = effective.fieldStates[key];
     const source = effective.sources[key] ?? 'missing';
@@ -2048,7 +2048,7 @@ export async function resolveConfigRead(options: {
     scope: options.scope,
     ...(schemaAccess.schema ? { schema: schemaAccess.schema } : {}),
     ...(schemaAccess.plugin?.manifest.config?.fields
-      ? { fieldDefinitions: selectPluginConfigProfile(schemaAccess.plugin.manifest.config, options.platform).fields }
+      ? { fieldDefinitions: selectPluginConfigLayer(schemaAccess.plugin.manifest.config, options.platform).fields }
       : {}),
     fields: manifestFields,
   };
@@ -2105,7 +2105,7 @@ export function createPluginConfigSchemaIdentity(
       name: manifest.name,
       version: manifest.version,
       platform: platform ?? null,
-      config: manifest.config ? selectPluginConfigProfile(manifest.config, platform) : null,
+      config: manifest.config ? selectPluginConfigLayer(manifest.config, platform) : null,
     }))
     .digest('hex');
   return `${manifest.name}:${hash}`;

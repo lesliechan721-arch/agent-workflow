@@ -7,7 +7,7 @@ import {
   getEffectivePluginConfigSetItems,
   matchPluginConfigPreset,
   normalizePluginConfigDefinition,
-  selectPluginConfigProfile,
+  selectPluginConfigLayer,
   stablePluginConfigStringifyForSchema,
   validatePluginConfigValue,
   validatePluginManifest,
@@ -224,7 +224,7 @@ describe('Config v5 type: set', () => {
     })).toThrow(/duplicate preset value/u)
   })
 
-  it('strips platformOnly leaf set and scalar array properties in common profile and trims composite suggestion targets', () => {
+  it('strips platformOnly leaf set and scalar array properties in common layer and trims composite suggestion targets', () => {
     const definition = normalizePluginConfigDefinition({
       schemaVersion: 5,
       fields: {
@@ -250,8 +250,8 @@ describe('Config v5 type: set', () => {
         },
       },
     })
-    const common = selectPluginConfigProfile(definition)
-    const platform = selectPluginConfigProfile(definition, 'codex')
+    const common = selectPluginConfigLayer(definition)
+    const platform = selectPluginConfigLayer(definition, 'codex')
     expect(common.fields.entry).toMatchObject({
       properties: { executor: { clearsOnChange: ['model'] } },
       suggestions: { targets: ['model'] },

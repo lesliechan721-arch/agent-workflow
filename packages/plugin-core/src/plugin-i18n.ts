@@ -302,7 +302,7 @@ export async function buildPluginLocaleBundles(
 
 export interface PluginLocaleProjection {
   display: Pick<NormalizedPluginManifest, 'description' | 'interface'>
-  profile?: PluginConfigCompiledDefinition
+  layer?: PluginConfigCompiledDefinition
   i18n: LocaleResolutionMeta
 }
 
@@ -310,11 +310,11 @@ export function projectPluginLocale(
   manifest: NormalizedPluginManifest,
   requestedLocale: string,
   dictionaries: ReadonlyMap<string, PluginLocaleBundleV1>,
-  schema?: { profile?: PluginConfigCompiledDefinition; platform?: PlatformTarget },
+  schema?: { layer?: PluginConfigCompiledDefinition; platform?: PlatformTarget },
 ): PluginLocaleProjection {
   const display = structuredClone({ description: manifest.description, interface: manifest.interface })
-  const profile = structuredClone(schema?.profile)
-  const slots = schema ? layerSlots(profile) : pluginSlots(display)
+  const layer = structuredClone(schema?.layer)
+  const slots = schema ? layerSlots(layer) : pluginSlots(display)
   const candidates = [...new Set([requestedLocale, requestedLocale.split('-')[0]])].flatMap((tag) => {
     const dictionary = dictionaries.get(tag)
     if (!dictionary) return []
@@ -342,5 +342,5 @@ export function projectPluginLocale(
     requestedLocale, resolvedLocale, defaultLocale: manifest.i18n?.defaultLocale ?? null,
     fallbackUsed: missing || resolvedLocale !== requestedLocale || used.size > 1,
   }
-  return { display, profile, i18n }
+  return { display, layer, i18n }
 }

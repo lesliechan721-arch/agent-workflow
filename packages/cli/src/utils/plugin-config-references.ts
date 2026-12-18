@@ -4,7 +4,7 @@ import path from 'node:path';
 import {
   PLATFORM_TARGETS,
   validatePluginConfigCandidate,
-  selectPluginConfigProfile,
+  selectPluginConfigLayer,
   type PlatformTarget,
   type PluginConfigSchemaField,
   getPluginConfigDependencyFields,
@@ -69,7 +69,7 @@ export class PluginConfigReferenceBlockedError extends Error {
 function createReferenceEvidence(plugin: PluginMeta, platform?: PlatformTarget): PluginConfigReferenceEvidence {
   return { plugin: plugin.manifest.name, platform: platform ?? null, sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity,
     logicalIdentity: plugin.catalogLogicalIdentity,
-    definitionDigest: `sha256:${crypto.createHash('sha256').update(JSON.stringify({ platform: platform ?? null, config: plugin.manifest.config ? selectPluginConfigProfile(plugin.manifest.config, platform) : null,
+    definitionDigest: `sha256:${crypto.createHash('sha256').update(JSON.stringify({ platform: platform ?? null, config: plugin.manifest.config ? selectPluginConfigLayer(plugin.manifest.config, platform) : null,
       dependencies: plugin.manifest.dependencies ?? [] })).digest('hex')}`,
     stores: {}, sources: {} };
 }
@@ -96,9 +96,9 @@ export function pluginCanHaveConfigConsumers(manifest: NormalizedPluginManifest)
   if (manifest.fragmentProviders && Object.keys(manifest.fragmentProviders).length > 0) return true;
   const config = manifest.config;
   if (!config) return false;
-  if (hasTopLevelObjectArrayField(selectPluginConfigProfile(config, undefined).fields)) return true;
+  if (hasTopLevelObjectArrayField(selectPluginConfigLayer(config, undefined).fields)) return true;
   return PLATFORM_TARGETS.some((platform) =>
-    hasTopLevelObjectArrayField(selectPluginConfigProfile(config, platform).fields));
+    hasTopLevelObjectArrayField(selectPluginConfigLayer(config, platform).fields));
 }
 
 function assertExplicitReferencePluginsIdentity(options: {
@@ -250,7 +250,7 @@ export async function resolvePluginConfigReferenceContext(options: {
   const entries: Record<string, PluginConfigReferenceContext['plugins'][string]> = {};
   for (const plugin of closure) {
     if (!plugin.manifest.config) continue;
-    entries[plugin.manifest.name] = { definition: selectPluginConfigProfile(plugin.manifest.config, options.platform),
+    entries[plugin.manifest.name] = { definition: selectPluginConfigLayer(plugin.manifest.config, options.platform),
       dependencies: plugin.manifest.dependencies ?? [] };
   }
   const completeContext = { ...context, plugins: entries };
@@ -289,7 +289,7 @@ export async function resolvePluginConfigReferenceContext(options: {
   return { context: completeContext, evidence };
 }
 
-/** Bind each reviewed profile to its single owner document and same-profile providers. */
+/** Bind each reviewed layer to its single owner document and same-layer providers. */
 export async function collectPluginConfigReferenceEvidence(options: {
   plugin: PluginMeta; profiles: readonly { pluginName: string; scope: Scope; platform?: PlatformTarget }[];
   plugins: readonly PluginMeta[]; cwd: string; env?: NodeJS.ProcessEnv;
@@ -302,24 +302,24 @@ export async function collectPluginConfigReferenceEvidence(options: {
     plugins: options.plugins, catalogSource: options.catalogSource, operationContext: options.operationContext,
     catalogReadScope: options.catalogReadScope, env: options.env });
   const byName = new Map([...plugins, options.plugin].map((plugin) => [plugin.manifest.name, plugin]));
-  const profiles = new Map(options.profiles.map((profile) => [`${profile.pluginName}\0${profile.scope}\0${profile.platform ?? 'common'}`, profile]));
+  const layers = new Map(options.profiles.map((layer) => [`${layer.pluginName}\0${layer.scope}\0${layer.platform ?? 'common'}`, layer]));
   const evidence: PluginConfigReferenceEvidence[] = [];
-  for (const [, profile] of [...profiles].sort(([a], [b]) => a.localeCompare(b, 'en'))) {
-    const plugin = byName.get(profile.pluginName);
-    if (!plugin) throw new Error(`operationPlanStale: configuration owner ${profile.pluginName} is no longer in the selected source.`);
-    const entry = createReferenceEvidence(plugin, profile.platform);
+  for (const [, layer] of [...layers].sort(([a], [b]) => a.localeCompare(b, 'en'))) {
+    const plugin = byName.get(layer.pluginName);
+    if (!plugin) throw new Error(`operationPlanStale: configuration owner ${layer.pluginName} is no longer in the selected source.`);
+    const entry = createReferenceEvidence(plugin, layer.platform);
     const user = await readPluginConfigStore({ sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity,
       logicalIdentity: plugin.catalogLogicalIdentity, pluginName: plugin.manifest.name, scope: 'user',
-      platform: profile.platform, cwd: options.cwd, env: options.env });
+      platform: layer.platform, cwd: options.cwd, env: options.env });
     entry.stores.user = { exists: user.exists, state: user.state, rawDigest: user.rawDigest };
     evidence.push(entry);
     try {
       const references = await resolvePluginConfigReferenceContext({ sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity,
-        logicalIdentity: plugin.catalogLogicalIdentity, manifest: plugin.manifest, scope: profile.scope,
-        platform: profile.platform, cwd: options.cwd, env: options.env, plugins: [...byName.values()] });
+        logicalIdentity: plugin.catalogLogicalIdentity, manifest: plugin.manifest, scope: layer.scope,
+        platform: layer.platform, cwd: options.cwd, env: options.env, plugins: [...byName.values()] });
       evidence.push(...references.evidence);
-      const effective = await resolveEffectivePluginConfigFromStores({ manifest: plugin.manifest, targetScope: profile.scope,
-        platform: profile.platform, projectRoot: profile.scope === 'project' ? resolveAwProjectRoot(options.cwd) : '', stores: { user }, referenceContext: references.context });
+      const effective = await resolveEffectivePluginConfigFromStores({ manifest: plugin.manifest, targetScope: layer.scope,
+        platform: layer.platform, projectRoot: layer.scope === 'project' ? resolveAwProjectRoot(options.cwd) : '', stores: { user }, referenceContext: references.context });
       entry.sources = effective.sources;
     } catch (error) {
       evidence.push(...((error as { referenceEvidence?: PluginConfigReferenceEvidence[] }).referenceEvidence ?? []));
@@ -338,17 +338,17 @@ export interface PluginConfigReferenceConsumerImpact {
 }
 
 function providerReferences(consumer: PluginMeta, provider: PluginMeta, plugins: readonly PluginMeta[], platform?: PlatformTarget): Array<{ field: string; key: string }> {
-  const definition = consumer.manifest.config ? selectPluginConfigProfile(consumer.manifest.config, platform) : undefined;
+  const definition = consumer.manifest.config ? selectPluginConfigLayer(consumer.manifest.config, platform) : undefined;
   if (!definition) return [];
   const context: PluginConfigReferenceContext = { plugin: consumer.manifest.name, platform,
     dependencies: consumer.manifest.dependencies ?? [],
     plugins: Object.fromEntries(plugins.filter((plugin) => plugin.manifest.config).map((plugin) => [plugin.manifest.name, {
-      definition: selectPluginConfigProfile(plugin.manifest.config!, platform), dependencies: plugin.manifest.dependencies ?? [],
+      definition: selectPluginConfigLayer(plugin.manifest.config!, platform), dependencies: plugin.manifest.dependencies ?? [],
     }])) };
   return getPluginConfigDependencyFields(definition, Object.keys(definition.fields), context)
     .filter((entry) => entry.plugin === provider.manifest.name)
     .flatMap(({ field }) => {
-      const schema = provider.manifest.config ? selectPluginConfigProfile(provider.manifest.config, platform).fields[field] : undefined;
+      const schema = provider.manifest.config ? selectPluginConfigLayer(provider.manifest.config, platform).fields[field] : undefined;
       return schema?.type === 'array' && schema.items.type === 'object' && schema.validation?.uniqueBy
         ? [{ field, key: schema.validation.uniqueBy }] : [];
     });
@@ -403,11 +403,11 @@ export async function resolvePluginConfigReferenceConsumers(options: {
   const preferences = options.preferences ?? await observePreferences({ scope: 'user', cwd: options.plugin.rootDir, env: options.env });
   return [options.plugin, ...plugins.filter((plugin) => plugin.manifest.name !== options.plugin.manifest.name
     && (fragmentProviderKeysForConsumer(plugin, options.plugin).length > 0
-      || configValidationProfiles(plugin, preferences).some((platform) => providerReferences(plugin, options.plugin, plugins, platform).length > 0)))];
+      || configValidationLayers(plugin, preferences).some((platform) => providerReferences(plugin, options.plugin, plugins, platform).length > 0)))];
 }
 
-/** The same profiles participate in mutation validation, reference discovery and Review evidence. */
-export function configValidationProfiles(plugin: PluginMeta, preferences: PreferencesObservation): Array<PlatformTarget | undefined> {
+/** The same layers participate in mutation validation, reference discovery and Review evidence. */
+export function configValidationLayers(plugin: PluginMeta, preferences: PreferencesObservation): Array<PlatformTarget | undefined> {
   const pluginId = plugin.pluginId ?? (plugin.sourceId ? `${plugin.sourceId}/${plugin.manifest.name}` : plugin.manifest.name);
   return resolveConfigurableLayers(pluginId, plugin.manifest, preferences).map((layer) => layer === 'common' ? undefined : layer);
 }
@@ -442,14 +442,14 @@ export async function analyzePluginConfigReferenceMutation(options: {
     unreadableConsumers: [] as string[], removesCandidates: false, evidence: [] as unknown[] };
   if (!pluginCanHaveConfigConsumers(options.plugin.manifest)) return result;
   const preferences = options.preferences ?? await observePreferences(options);
-  const profiles = configValidationProfiles(options.plugin, preferences).filter((platform) => !options.platform || platform === options.platform);
-  const potentialFields = profiles.some((platform) => options.plugin.manifest.config
-    && Object.values(selectPluginConfigProfile(options.plugin.manifest.config, platform).fields).some((field) => field.type === 'array' && field.items.type === 'object'));
+  const layers = configValidationLayers(options.plugin, preferences).filter((platform) => !options.platform || platform === options.platform);
+  const potentialFields = layers.some((platform) => options.plugin.manifest.config
+    && Object.values(selectPluginConfigLayer(options.plugin.manifest.config, platform).fields).some((field) => field.type === 'array' && field.items.type === 'object'));
   if (!potentialFields) return result;
   const identity = { sourceId: options.plugin.sourceId, sourceIdentity: options.plugin.sourceIdentity,
     logicalIdentity: options.plugin.catalogLogicalIdentity };
-  const commonFields = selectPluginConfigProfile(options.plugin.manifest.config!, undefined).fields;
-  const canRemove = profiles.some((platform) => Object.entries(selectPluginConfigProfile(options.plugin.manifest.config!, platform).fields).some(([field, schema]) => {
+  const commonFields = selectPluginConfigLayer(options.plugin.manifest.config!, undefined).fields;
+  const canRemove = layers.some((platform) => Object.entries(selectPluginConfigLayer(options.plugin.manifest.config!, platform).fields).some(([field, schema]) => {
     if (schema.type !== 'array' || schema.items.type !== 'object') return false;
     const key = schema.validation?.uniqueBy;
     if (!key) return false;
@@ -482,7 +482,7 @@ export async function analyzePluginConfigReferenceMutation(options: {
     return result;
   }
   const consumers = plugins.filter((plugin) => plugin.manifest.name !== options.plugin.manifest.name);
-  for (const platform of profiles) {
+  for (const platform of layers) {
     const scope = options.scope;
     const resolveProvider = async (stores: typeof options.beforeStores) => {
       const references = pluginConfigHasExternalReferences(options.plugin.manifest)
@@ -505,7 +505,7 @@ export async function analyzePluginConfigReferenceMutation(options: {
       continue;
     }
     for (const consumer of consumers) {
-      if (!configValidationProfiles(consumer, preferences).includes(platform)) continue;
+      if (!configValidationLayers(consumer, preferences).includes(platform)) continue;
       const refs = providerReferences(consumer, options.plugin, plugins, platform);
       if (!refs.length) continue;
       const removes = refs.some((ref) => {

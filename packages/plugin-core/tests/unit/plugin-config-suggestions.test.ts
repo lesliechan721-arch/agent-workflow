@@ -6,7 +6,7 @@ import {
   deriveAwCapabilitiesFromManifest,
   validatePluginManifest,
 } from '../../src/manifest.js'
-import { selectPluginConfigProfile, validatePluginConfigCandidate } from '../../src/plugin-config.js'
+import { selectPluginConfigLayer, validatePluginConfigCandidate } from '../../src/plugin-config.js'
 
 const rootDir = '/tmp/config-suggestions'
 const manifestPath = `${rootDir}/.agents-plugin/plugin.json`
@@ -38,7 +38,7 @@ describe('Config v5 dynamic suggestion declarations', () => {
     assertPluginConfigSuggestionProviders(consumer.manifest, [consumer, provider])
     expect(deriveAwCapabilitiesFromManifest(provider.manifest)).toContain('aw.plugin-config-suggestions.v2')
     expect(deriveAwCapabilitiesFromManifest(consumer.manifest)).toContain('aw.plugin-config-suggestions.v2')
-    const config = selectPluginConfigProfile(consumer.manifest.config!)
+    const config = selectPluginConfigLayer(consumer.manifest.config!)
     expect(config.fields.commands).toMatchObject({ items: { properties: { models: { items: { properties: {
       model: { suggestions: { provider: 'executor-models', dependsOn: ['executor'] } },
     } } } } } })

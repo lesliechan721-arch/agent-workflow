@@ -91,7 +91,7 @@ export interface CliPhaseEventData {
   completed?: number;
   total?: number;
   subject?: string;
-  profile?: string;
+  layer?: string;
   durationMs?: number;
 }
 

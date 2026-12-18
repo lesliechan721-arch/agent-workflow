@@ -14,7 +14,7 @@ import {
   normalizeCommandRoutes,
   normalizeProducerIdentity,
   resolvePluginKind,
-  selectPluginConfigProfile,
+  selectPluginConfigLayer,
   validateCommandEntryFiles,
   validatePluginConfigCandidate,
   validatePluginConfigValue,
@@ -229,8 +229,8 @@ function runtimeConfigEvidence(config: ResolvedEffectivePluginConfig, keys: read
 
 function commonRuntimeConfigDigest(plugin: PluginMeta, platform: PlatformTarget, store: PluginConfigStore, keys: readonly string[]): string {
   assertReadyPluginConfigStore(store);
-  const definition = selectPluginConfigProfile(plugin.manifest.config!, platform);
-  const commonFields = selectPluginConfigProfile(plugin.manifest.config!, undefined).fields;
+  const definition = selectPluginConfigLayer(plugin.manifest.config!, platform);
+  const commonFields = selectPluginConfigLayer(plugin.manifest.config!, undefined).fields;
   const dependencies = getPluginConfigDependencyKeys(definition, keys)
     .filter((key) => {
       const field = definition.fields[key];
@@ -335,7 +335,7 @@ async function prepareRuntimeConfig(options: PreparedManagedCommandPackageOption
     }
     if (old && !refresh.has(platform) && (
       old.sourceContentDigest === record.sourceContentDigest
-      || previousConfigCompatible(selectPluginConfigProfile(options.plugin.manifest.config!, platform), keys, old)
+      || previousConfigCompatible(selectPluginConfigLayer(options.plugin.manifest.config!, platform), keys, old)
     )) {
       effectiveValues = selectConfigValues(old.effectiveValues, keys);
     } else {

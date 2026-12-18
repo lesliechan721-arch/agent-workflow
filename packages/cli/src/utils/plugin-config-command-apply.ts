@@ -1,5 +1,5 @@
 import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges } from '../output/managed-command-review-text.js';
-import { canonicalizeIdentityValue, getManagedCommandInvocationSelectors, selectPluginConfigProfile, type PlatformTarget } from '@lesliechan721/aw-plugin-core/manifest';
+import { canonicalizeIdentityValue, getManagedCommandInvocationSelectors, selectPluginConfigLayer, type PlatformTarget } from '@lesliechan721/aw-plugin-core/manifest';
 
 import type { CommandProducerResult, PluginMeta } from '../types.js';
 import { observePreferences } from '../intent/deployment-preferences.js';
@@ -96,7 +96,7 @@ export function configPackageResult(
       ?? (errors.length ? [`aw plugin sync ${selector}`, `aw command package sync ${selector}`] : []) };
 }
 
-/** Project a single saved User profile for lifecycle and managed-command preparation. */
+/** Project a single saved User layer for lifecycle and managed-command preparation. */
 export async function proposeConfigMutationStore(options: ApplyPluginConfigOptions & { mutation: PluginConfigImpactMutation }) {
   const plugin = options.plugin;
   const user = await readPluginConfigStore({ sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity,
@@ -110,7 +110,7 @@ export async function proposeConfigMutationStore(options: ApplyPluginConfigOptio
   // A patch cannot replace a damaged document. Keep the live error visible so
   // Review can still discover the installed outputs and their script scope.
   if (user.state === 'invalid') return user;
-  const schema = plugin.manifest.config ? selectPluginConfigProfile(plugin.manifest.config, options.platform).fields : undefined;
+  const schema = plugin.manifest.config ? selectPluginConfigLayer(plugin.manifest.config, options.platform).fields : undefined;
   const values = { ...user.values };
   for (const key of options.mutation.removeKeys ?? []) delete values[key];
   if (schema) Object.assign(values, await coercePluginConfigUpdates({ schema,

@@ -40,7 +40,7 @@ interface MutationData extends ConfigData {
   effective?: EffectiveSummary;
   otherProjectsMayRequireSync?: boolean;
 }
-type SuggestionData = Pick<PreparedConfigSuggestions, 'pluginId' | 'fieldPath' | 'profile' | 'provider' | 'providerPluginId' | 'kind'> & {
+type SuggestionData = Pick<PreparedConfigSuggestions, 'pluginId' | 'fieldPath' | 'layer' | 'provider' | 'providerPluginId' | 'kind'> & {
   status: 'ok' | 'not-applicable' | 'unavailable' | 'no-probe';
   items: ConfigSuggestionItemV2[];
   message?: string;
@@ -55,7 +55,7 @@ function contextSummary(data: ConfigData, options: RenderOptions): KeyValue[] {
     ...(context ? [{ label: 'Context', value: context }] : []),
     ...(project ? [{ label: 'Project', value: project }] : []),
     ...(data.scope ? [{ label: 'Scope', value: data.scope }] : []),
-    ...(data.platform ? [{ label: 'Profile', value: data.platform }] : []),
+    ...(data.platform ? [{ label: 'Layer', value: data.platform }] : []),
     ...(data.key ? [{ label: 'Field', value: data.key }] : []),
     ...(data.schema ? [{ label: 'Schema', value: `${data.schema.source} · ${data.schema.pluginVersion}` }] : []),
     ...(options.verbose && data.schema ? [
@@ -155,7 +155,7 @@ function suggestionsView(result: Parameters<ViewProjector>[0], data: Partial<Sug
   const summary: KeyValue[] = [
     ...(data.pluginId ? [{ label: 'Plugin', value: data.pluginId }] : []),
     ...(data.fieldPath ? [{ label: 'Field', value: data.fieldPath.join('.') }] : []),
-    ...(data.profile ? [{ label: 'Profile', value: data.profile }] : []),
+    ...(data.layer ? [{ label: 'Layer', value: data.layer }] : []),
     ...(data.status ? [{ label: 'Status', value: { text: data.status, tone: data.status === 'ok' ? 'success' as const : data.status === 'unavailable' ? 'error' as const : 'warning' as const } }] : []),
     ...(options.verbose && data.provider ? [{ label: 'Provider', value: `${data.providerPluginId ?? ''} · ${data.provider}` }] : []),
   ];

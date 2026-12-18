@@ -5,7 +5,7 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import { isPathInside } from '@lesliechan721/aw-plugin-core/fs-entries';
 import type { DistributionName, NormalizedPluginManifest, PlatformTarget, PluginConfigValue, PluginMeta, Scope } from '../types.js';
-import { selectPluginConfigProfile } from '@lesliechan721/aw-plugin-core/manifest';
+import { selectPluginConfigLayer } from '@lesliechan721/aw-plugin-core/manifest';
 import { redactString } from '../output/redact.js';
 import {
   createWindowsJobInvocation,
@@ -153,7 +153,7 @@ function collectScalarLeafTokens(value: unknown): string[] {
 }
 
 export function collectSensitivePluginConfigValues(manifest: NormalizedPluginManifest, values: Record<string, PluginConfigValue>, platform?: PlatformTarget): string[] {
-  const fields = manifest.config ? selectPluginConfigProfile(manifest.config, platform).fields : {};
+  const fields = manifest.config ? selectPluginConfigLayer(manifest.config, platform).fields : {};
   return Object.entries(fields).flatMap(([key, field]) => {
     const value = values[key];
     if (value === undefined) return [];

@@ -1,7 +1,7 @@
 import path from 'node:path';
 import fs from 'fs-extra';
 import {
-  getPluginConfigDependencyKeys, PLATFORM_TARGETS, readCatalogWorkspace, resolveSupportedPlatforms, selectPluginConfigProfile,
+  getPluginConfigDependencyKeys, PLATFORM_TARGETS, readCatalogWorkspace, resolveSupportedPlatforms, selectPluginConfigLayer,
   type PlatformTarget, type Scope,
 } from '@lesliechan721/aw-plugin-core';
 import { hasSensitiveConfigValue, hasSensitivePluginOverrides } from '@lesliechan721/aw-plugin-core/sensitive-config';
@@ -165,7 +165,7 @@ async function resolveInputs(options: EvalMaterializeOptions, cwd: string, host:
   }));
   for (const { manifest } of plugins) {
     if (!manifest.config) continue;
-    const { fields } = selectPluginConfigProfile(manifest.config, options.platform);
+    const { fields } = selectPluginConfigLayer(manifest.config, options.platform);
     if (hasSensitiveConfigValue({ properties: fields }, record(raw)[manifest.name])) throw new SensitiveConfigError();
   }
   const config = normalizeReviewProfileConfig(raw);

@@ -388,7 +388,7 @@ function strippedPropertiesForVariant(
   return new Set([...stripped.common, ...(branch ?? [])])
 }
 
-/** A common-profile object's declared platform-only properties omitted in the selected branch. */
+/** A common-layer object's declared platform-only properties omitted in the selected branch. */
 export function getStrippedPlatformOnlyProperties(field: PluginConfigObjectField, value: unknown): ReadonlySet<string> {
   return strippedPropertiesForVariant(field, resolvePluginConfigObjectProperties(field, value).variant)
 }
@@ -488,7 +488,7 @@ function validateObjectField(
       issues.push(stripped.has(property)
         ? {
             ...createIssue('platformOnlyProperty', field,
-              `Property "${property}" is platform-only for this branch and must be configured on a specific platform profile.`, property),
+              `Property "${property}" is platform-only for this branch and must be configured on a specific platform layer.`, property),
             path: { field, property, segments: [field, property] },
           }
         : createIssue('additionalProperty', field, 'Additional property is not allowed.', property))
@@ -673,7 +673,7 @@ export function validatePluginConfigDocument(
   value: unknown,
   context?: PluginConfigReferenceContext,
 ): PluginConfigValidationIssue[] {
-  definition = selectConfigProfile(definition, context?.platform)
+  definition = selectConfigLayer(definition, context?.platform)
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return [createIssue('type', '$document', 'Expected a config object.')]
   }
@@ -723,14 +723,14 @@ export function hasPluginConfigFieldSuggestions(field: PluginConfigSchemaField):
   return configSuggestions([field]).length > 0
 }
 
-/** Includes declarations in every platform profile and any source definitions supplied by the author. */
+/** Includes declarations in every platform layer and any source definitions supplied by the author. */
 export function getPluginConfigSuggestions(
   definition: PluginConfigDefinition | undefined,
   sourceConfig?: unknown,
 ): ConfigSuggestionsDeclaration[] {
   if (definition?.schemaVersion !== 5) return []
-  const profiles = [definition, ...Object.values(definition.platforms ?? {})]
-  const declarations = configSuggestions(profiles.flatMap((profile) => Object.values(profile.fields)))
+  const layers = [definition, ...Object.values(definition.platforms ?? {})]
+  const declarations = configSuggestions(layers.flatMap((layer) => Object.values(layer.fields)))
   const sourceFacts = getConfigSourceFacts(definition)
   if (sourceFacts !== undefined) {
     declarations.push(...sourceFacts.definitionSuggestions)
@@ -744,9 +744,9 @@ export function getPluginConfigSuggestions(
       const branch = platform === undefined ? undefined : ownProperty(sourcePlatforms, platform)
       if (source.definitions === undefined && (branch === undefined
         || asObject(branch, `config.platforms.${platform}`).definitions === undefined)) continue
-      const profile = platformConfigSource(source, platform, 'config')
+      const layer = platformConfigSource(source, platform, 'config')
       const collected = createPropertyMap<PluginConfigSchemaField>()
-      expandConfigReferences(profile, 'config', 5, undefined, collected)
+      expandConfigReferences(layer, 'config', 5, undefined, collected)
       declarations.push(...configSuggestions(Object.values(collected)))
     }
   }
@@ -776,7 +776,7 @@ export function getPluginConfigDependencyKeys(
   keys: readonly string[],
   context?: PluginConfigReferenceContext,
 ): string[] {
-  definition = selectConfigProfile(definition, context?.platform)
+  definition = selectConfigLayer(definition, context?.platform)
   if (context !== undefined) {
     return getPluginConfigDependencyFields(definition, keys, context)
       .filter((entry) => entry.plugin === context.plugin).map((entry) => entry.field)
@@ -800,10 +800,10 @@ function referencePlugin(
   context: PluginConfigReferenceContext | undefined,
   plugin: string,
 ): { definition: PluginConfigCompiledDefinition; dependencies: readonly string[]; values?: Readonly<Record<string, unknown>> } {
-  if (plugin === (context?.plugin ?? '')) return { definition: selectConfigProfile(definition, context?.platform), dependencies: context?.dependencies ?? [] }
+  if (plugin === (context?.plugin ?? '')) return { definition: selectConfigLayer(definition, context?.platform), dependencies: context?.dependencies ?? [] }
   const provider = ownProperty(context?.plugins, plugin)
   if (provider === undefined) throw new Error(`valueRefContext: Missing config provider plugin "${plugin}" in the same source context.`)
-  return { ...provider, definition: selectConfigProfile(provider.definition, context?.platform) }
+  return { ...provider, definition: selectConfigLayer(provider.definition, context?.platform) }
 }
 
 function assertReferenceSource(
@@ -839,7 +839,7 @@ export function getPluginConfigDependencyFields(
   keys: readonly string[],
   context?: PluginConfigReferenceContext,
 ): PluginConfigDependencyField[] {
-  definition = selectConfigProfile(definition, context?.platform)
+  definition = selectConfigLayer(definition, context?.platform)
   const result = new Map<string, PluginConfigDependencyField>()
   const visiting = new Set<string>()
   const visit = (plugin: string, field: string): void => {
@@ -882,32 +882,32 @@ export function getPluginConfigDependencyFields(
   return [...result.values()]
 }
 
-/** Associate common and declared platform profiles, or one explicit platform. Include source config to check unused definitions. */
+/** Associate common and declared platform layers, or one explicit platform. Include source config to check unused definitions. */
 export function assertPluginConfigReferenceSchemas(
   definition: PluginConfigDefinition,
   context: PluginConfigReferenceContext,
   sourceConfig?: unknown,
 ): void {
-  const profiles = new Set<PlatformTarget | undefined>([context.platform])
+  const layers = new Set<PlatformTarget | undefined>([context.platform])
   if (context.platform === undefined) {
     for (const config of [definition, ...Object.values(context.plugins).map((entry) => entry.definition)]) {
       if (config.schemaVersion === 5) {
         for (const platform of Object.keys(config.platforms ?? {})) {
-          if (isPlatformTarget(platform)) profiles.add(platform)
+          if (isPlatformTarget(platform)) layers.add(platform)
         }
       }
     }
   }
-  for (const platform of profiles) {
-    const compiled = completeConfigProfile(definition, platform)
+  for (const platform of layers) {
+    const compiled = completeConfigLayer(definition, platform)
     // Static checking must inspect the full author baseline, not its filtered common editing view.
-    const profileContext = { ...context, platform,
+    const layerContext = { ...context, platform,
       plugins: Object.fromEntries(Object.entries(context.plugins).map(([plugin, entry]) =>
-        [plugin, { ...entry, definition: completeConfigProfile(entry.definition, platform) }])) }
+        [plugin, { ...entry, definition: completeConfigLayer(entry.definition, platform) }])) }
     const source = sourceConfig === undefined ? undefined : asObject(sourceConfig, 'config')
     const sourceFacts = getConfigSourceFacts(definition)
     const allPlatformsDeclared = platform === undefined && sourceFacts?.allSupportedPlatformsDeclared === true
-    assertConfigProfileReferenceSchemas(compiled, profileContext,
+    assertConfigLayerReferenceSchemas(compiled, layerContext,
       source?.schemaVersion === 5 ? platformConfigSource(source, platform, 'config') : source,
       allPlatformsDeclared,
       sourceFacts?.definitionSchemas.get(platform))
@@ -915,16 +915,16 @@ export function assertPluginConfigReferenceSchemas(
       .some((config) => config.schemaVersion === 5)) {
       // Runtime common references cannot depend on fields or properties that
       // were removed, even though the authored platform schema is valid.
-      assertConfigProfileReferenceSchemas(selectConfigProfile(definition), {
+      assertConfigLayerReferenceSchemas(selectConfigLayer(definition), {
         ...context, platform,
         plugins: Object.fromEntries(Object.entries(context.plugins).map(([plugin, entry]) =>
-          [plugin, { ...entry, definition: selectConfigProfile(entry.definition) }])),
+          [plugin, { ...entry, definition: selectConfigLayer(entry.definition) }])),
       })
     }
   }
 }
 
-function assertConfigProfileReferenceSchemas(
+function assertConfigLayerReferenceSchemas(
   definition: PluginConfigCompiledDefinition,
   context: PluginConfigReferenceContext,
   sourceConfig?: Record<string, unknown>,
@@ -939,8 +939,8 @@ function assertConfigProfileReferenceSchemas(
   const defaultContext: PluginConfigReferenceContext = {
     ...context,
     plugins: Object.fromEntries(Object.entries(context.plugins).map(([plugin, entry]) => {
-      const profile = selectConfigProfile(entry.definition, context.platform)
-      return [plugin, { ...entry, definition: profile, values: defaults(profile) }]
+      const layer = selectConfigLayer(entry.definition, context.platform)
+      return [plugin, { ...entry, definition: layer, values: defaults(layer) }]
     })),
   }
   const assertDefaults = (config: PluginConfigDefinition, values: Record<string, unknown>, keys: readonly string[]): void => {
@@ -1116,7 +1116,7 @@ export function validatePluginConfigCandidate(
   keys?: readonly string[],
   context?: PluginConfigReferenceContext,
 ): PluginConfigValidationIssue[] {
-  definition = selectConfigProfile(definition, context?.platform)
+  definition = selectConfigLayer(definition, context?.platform)
   if (!isSafeJsonRecord(values)) return [createIssue('type', '$document', 'Expected a config JSON object.')]
   if (keys === undefined) return validatePluginConfigDocument(definition, values, context)
   return validateConfigCandidateFields(definition, values, keys, context)
@@ -1129,7 +1129,7 @@ export function getPluginConfigReferenceChoices(
   values: Record<string, unknown>,
   context?: PluginConfigReferenceContext,
 ): { choices: Array<{ value: PluginConfigScalar; title: string }>; issues: PluginConfigValidationIssue[] } {
-  definition = selectConfigProfile(definition, context?.platform)
+  definition = selectConfigLayer(definition, context?.platform)
   if (!('valueRef' in scalar) || scalar.valueRef === undefined) return { choices: [], issues: [] }
   const ref = scalar.valueRef
   const referenceField = '$reference'
@@ -2061,13 +2061,13 @@ function configVersion(input: Record<string, unknown>): ConfigVersion {
   return version === 3 || version === 4 || version === 5 ? version : 2
 }
 
-function resolveExternalProviderProfile(
+function resolveExternalProviderLayer(
   providerPlugin: string,
   platform: PlatformTarget | undefined,
   refPath: string,
   owner: ConfigOwner | undefined,
   referencedProviders?: Set<string>,
-): { ext: ExternalConfigDefinitionSource; profile: Record<string, unknown> } {
+): { ext: ExternalConfigDefinitionSource; layer: Record<string, unknown> } {
   if (owner?.plugin !== undefined && providerPlugin === owner.plugin) {
     throw new Error(`Invalid ${refPath}: self references must use local "#/..." syntax.`)
   }
@@ -2082,8 +2082,8 @@ function resolveExternalProviderProfile(
     throw new Error(`Invalid ${refPath}: provider plugin "${providerPlugin}" must use Config Definition v5.`)
   }
   referencedProviders?.add(providerPlugin)
-  const profile = platformConfigSource(ext.rawConfig, platform, `${providerPlugin}.config`)
-  return { ext, profile }
+  const layer = platformConfigSource(ext.rawConfig, platform, `${providerPlugin}.config`)
+  return { ext, layer }
 }
 
 interface RefExpansionScope {
@@ -2230,11 +2230,11 @@ function expandConfigReferences(input: Record<string, unknown>, path: string, ve
         if (isExternalScope(scope) && owner?.plugin !== undefined && refPlugin === owner.plugin) {
           throw new Error(`Invalid ${fieldPath}.$ref: circular definition reference.`)
         }
-        const { ext, profile } = resolveExternalProviderProfile(refPlugin, platform, `${fieldPath}.$ref`, owner, referencedProviders)
+        const { ext, layer } = resolveExternalProviderLayer(refPlugin, platform, `${fieldPath}.$ref`, owner, referencedProviders)
         nextScope = {
           plugin: refPlugin,
-          definitions: profile.definitions === undefined ? {} : asObject(profile.definitions, `${refPlugin}.config.definitions`),
-          fields: asObject(profile.fields, `${refPlugin}.config.fields`),
+          definitions: layer.definitions === undefined ? {} : asObject(layer.definitions, `${refPlugin}.config.definitions`),
+          fields: asObject(layer.fields, `${refPlugin}.config.fields`),
           ext,
         }
       }
@@ -2411,8 +2411,8 @@ function normalizeConfigSummaries(
       if (scope.external && owner?.plugin !== undefined && refPlugin === owner.plugin) {
         throw new Error(`Invalid ${summaryPath}.$ref: circular summary reference.`)
       }
-      const { profile } = resolveExternalProviderProfile(refPlugin, platform, `${summaryPath}.$ref`, owner, referencedProviders)
-      const extPresentation = profile.presentation === undefined ? {} : asObject(profile.presentation, `${refPlugin}.config.presentation`)
+      const { layer } = resolveExternalProviderLayer(refPlugin, platform, `${summaryPath}.$ref`, owner, referencedProviders)
+      const extPresentation = layer.presentation === undefined ? {} : asObject(layer.presentation, `${refPlugin}.config.presentation`)
       const extSummaries = extPresentation.summaries === undefined ? {} : asObject(extPresentation.summaries, `${refPlugin}.config.presentation.summaries`)
       nextScope = { plugin: refPlugin, summaries: extSummaries, external: true }
     }
@@ -2535,7 +2535,7 @@ function normalizeConfigSummaries(
   }
 }
 
-function normalizeConfigProfile(
+function normalizeConfigLayer(
   value: unknown,
   path = 'config',
   owner?: ConfigOwner,
@@ -2565,13 +2565,13 @@ function normalizeConfigProfile(
   }
   if (version === 5) assertSuggestionOwners(configSuggestions(Object.values(fields)), `${path}.fields`, owner)
   assertValueReferenceSchemas(fields, Object.values(fields), path, allowRefs, version >= 4, owner)
-  const referenceProfile = deferCommonValueChecks && version === 5
-    ? selectConfigProfile({ schemaVersion: 5, fields })
+  const referenceLayer = deferCommonValueChecks && version === 5
+    ? selectConfigLayer({ schemaVersion: 5, fields })
     : { schemaVersion: 4 as const, fields }
-  const defaultValues = Object.fromEntries(Object.entries(referenceProfile.fields).flatMap(([field, definition]) =>
+  const defaultValues = Object.fromEntries(Object.entries(referenceLayer.fields).flatMap(([field, definition]) =>
     definition.default === undefined ? [] : [[field, definition.default]]))
   // Cross-plugin defaults require the caller's complete dependency context.
-  const defaultIssues = validatePluginConfigReferences(referenceProfile, defaultValues, Object.keys(referenceProfile.fields), undefined, undefined, true)
+  const defaultIssues = validatePluginConfigReferences(referenceLayer, defaultValues, Object.keys(referenceLayer.fields), undefined, undefined, true)
     .filter((issue) => Object.hasOwn(defaultValues, issue.path.field))
   if (defaultIssues.length > 0) {
     throw new Error(`Invalid ${path}.default: ${formatPluginConfigIssue(defaultIssues[0]!)}`)
@@ -2644,14 +2644,14 @@ function platformConfigSource(
   }
 }
 
-/** Normalize every profile before discarding source references, so overrides retain their original definitions. */
+/** Normalize every layer before discarding source references, so overrides retain their original definitions. */
 export function normalizePluginConfigDefinition(
   value: unknown,
   path = 'config',
   owner?: ConfigOwner,
 ): PluginConfigDefinition {
   const input = asObject(value, path)
-  if (input.schemaVersion !== 5) return normalizeConfigProfile(input, path, owner)
+  if (input.schemaVersion !== 5) return normalizeConfigLayer(input, path, owner)
   assertAllowedKeys(input, path, ['schemaVersion', 'definitions', 'fields', 'presentation', 'platforms'])
   if (owner?.mode === 'bundle' && input.definitions !== undefined) {
     throw new Error(`Invalid ${path}.definitions: bundle config must not retain definitions.`)
@@ -2664,7 +2664,7 @@ export function normalizePluginConfigDefinition(
   facts.allSupportedPlatformsDeclared = allSupportedPlatformsDeclared
   const referencedProviders = new Set<string>()
   const commonDefinitions = createPropertyMap<PluginConfigSchemaField>()
-  const common = normalizeConfigProfile(
+  const common = normalizeConfigLayer(
     platformConfigSource(input, undefined, path),
     path,
     owner,
@@ -2676,7 +2676,7 @@ export function normalizePluginConfigDefinition(
   facts.definitionSuggestions.push(...configSuggestions(Object.values(commonDefinitions)))
   if (Object.keys(commonDefinitions).length > 0) facts.definitionSchemas.set(undefined, commonDefinitions)
   mergeConfigSourceSchemaFacts(facts, scanConfigSource({ definitions: commonDefinitions }))
-  for (const [field, schema] of Object.entries(selectConfigProfile(common).fields)) {
+  for (const [field, schema] of Object.entries(selectConfigLayer(common).fields)) {
     const fieldPath = `${path}.fields.${field}`
     assertChoices(schema, fieldPath)
     if (schema.type === 'array') assertChoices(schema.items as PluginConfigSchemaField, `${fieldPath}.items`)
@@ -2707,7 +2707,7 @@ export function normalizePluginConfigDefinition(
         throw new Error(`Invalid ${branchPath}.definitions: bundle config must not retain definitions.`)
       }
       const branchDefinitions = createPropertyMap<PluginConfigSchemaField>()
-      const compiled = normalizeConfigProfile(
+      const compiled = normalizeConfigLayer(
         platformConfigSource(input, platform, path),
         branchPath,
         owner,
@@ -2738,7 +2738,7 @@ export function normalizePluginConfigDefinition(
     for (const platform of [...candidatePlatforms].sort()) {
       const branchPath = `${path}.platforms.${platform}`
       const branchDefinitions = createPropertyMap<PluginConfigSchemaField>()
-      const compiled = normalizeConfigProfile(
+      const compiled = normalizeConfigLayer(
         platformConfigSource(input, platform, path),
         branchPath,
         owner,
@@ -2768,14 +2768,14 @@ export function normalizePluginConfigDefinition(
   return definition
 }
 
-function completeConfigProfile(
+function completeConfigLayer(
   definition: PluginConfigDefinition,
   platform?: PlatformTarget,
 ): PluginConfigCompiledDefinition {
   if (definition.schemaVersion !== 5) return definition
-  const profile = platform === undefined ? undefined : ownProperty(definition.platforms, platform)
-  return { schemaVersion: 4, fields: profile?.fields ?? definition.fields,
-    presentation: profile === undefined ? definition.presentation : profile.presentation }
+  const layer = platform === undefined ? undefined : ownProperty(definition.platforms, platform)
+  return { schemaVersion: 4, fields: layer?.fields ?? definition.fields,
+    presentation: layer === undefined ? definition.presentation : layer.presentation }
 }
 
 function hasPlatformOnlyObjectProperties(field: PluginConfigFixedObjectField): boolean {
@@ -2844,15 +2844,15 @@ function stripPlatformOnlyProperties(field: PluginConfigSchemaField): PluginConf
   return field
 }
 
-function selectConfigProfile(definition: PluginConfigDefinition, platform?: PlatformTarget): PluginConfigCompiledDefinition {
-  const profile = completeConfigProfile(definition, platform)
-  if (definition.schemaVersion !== 5 || platform !== undefined) return profile
+function selectConfigLayer(definition: PluginConfigDefinition, platform?: PlatformTarget): PluginConfigCompiledDefinition {
+  const layer = completeConfigLayer(definition, platform)
+  if (definition.schemaVersion !== 5 || platform !== undefined) return layer
   const entries = Object.entries(definition.fields).filter(([, field]) => field.platformOnly !== true)
     .map(([key, field]) => [key, stripPlatformOnlyProperties(field)] as const)
   const strippedTopLevel = entries.length !== Object.keys(definition.fields).length
-  if (!strippedTopLevel && entries.every(([key, field]) => field === definition.fields[key])) return profile
+  if (!strippedTopLevel && entries.every(([key, field]) => field === definition.fields[key])) return layer
   const fields = Object.assign(createPropertyMap<PluginConfigSchemaField>(), Object.fromEntries(entries))
-  if (!strippedTopLevel) return { schemaVersion: 4, fields, presentation: profile.presentation }
+  if (!strippedTopLevel) return { schemaVersion: 4, fields, presentation: layer.presentation }
   const presentation = definition.presentation
   return { schemaVersion: 4, fields,
     ...(presentation === undefined ? {} : { presentation: { ...presentation,
@@ -2865,20 +2865,20 @@ function selectConfigProfile(definition: PluginConfigDefinition, platform?: Plat
 }
 
 /**
- * Select a profile from an already normalized definition without validating it again.
+ * Select a layer from an already normalized definition without validating it again.
  * Common fixed objects are copied to remove platform-only properties.
  * Other field definitions and retained presentation entries may share the input's mutable objects; copy them before editing.
  */
-export function selectPluginConfigProfile(
+export function selectPluginConfigLayer(
   definition: PluginConfigDefinition,
   platform?: PlatformTarget,
   path = 'config',
 ): PluginConfigCompiledDefinition {
   if (platform !== undefined && !isPlatformTarget(platform)) throw new Error(`Invalid ${path}.platform: unknown config platform.`)
-  return selectConfigProfile(definition, platform)
+  return selectConfigLayer(definition, platform)
 }
 
-/** Compile one canonical platform, or the common profile when platform is omitted. */
+/** Compile one canonical platform, or the common layer when platform is omitted. */
 export function compilePluginConfigDefinition(
   value: unknown,
   platform?: PlatformTarget,
@@ -2886,5 +2886,248 @@ export function compilePluginConfigDefinition(
   owner?: ConfigOwner,
 ): PluginConfigCompiledDefinition {
   if (platform !== undefined && !isPlatformTarget(platform)) throw new Error(`Invalid ${path}.platform: unknown config platform.`)
-  return selectConfigProfile(normalizePluginConfigDefinition(value, path, owner), platform)
+  return selectConfigLayer(normalizePluginConfigDefinition(value, path, owner), platform)
+}
+
+export interface ConfigProfileLayerPatch {
+  set?: Record<string, PluginConfigValue>
+  unset?: string[]
+}
+
+export interface ConfigProfilePluginEntry {
+  binding: { kind: 'source'; sourceIdentity: string }
+  common?: ConfigProfileLayerPatch
+  platforms?: Partial<Record<PlatformTarget, ConfigProfileLayerPatch>>
+}
+
+export interface ConfigProfileDocumentV1 {
+  schemaVersion: 1
+  id: string
+  name: string
+  description?: string
+  plugins: Record<string, ConfigProfilePluginEntry>
+}
+
+type ConfigProfileMetadata = Pick<ConfigProfileDocumentV1, 'id' | 'name' | 'description'>
+type ProfileLayer = 'common' | PlatformTarget
+
+interface CaptureLayerSelection {
+  layer: ProfileLayer
+  includeFields?: string[]
+  excludeFields?: string[]
+}
+
+export interface ConfigProfileCaptureSpecV1 extends ConfigProfileMetadata {
+  overwrite?: boolean
+  selections: Array<{ pluginId: string; layers: CaptureLayerSelection[] }>
+}
+
+export interface PluginConfigIssue {
+  type: 'missing-required' | 'invalid-config'
+  code?: string
+  key: string
+  source?: 'default' | 'common' | 'platform' | 'missing'
+  message: string
+}
+
+export interface ConfigProfileUnsetEffectiveProjection {
+  validity: 'valid' | 'invalid' | 'missing'
+  sourceLayer: 'common' | 'default' | 'missing'
+  value?: PluginConfigValue
+  issues?: PluginConfigIssue[]
+}
+
+export interface ConfigProfileFieldDiff {
+  pluginId: string
+  layer: ProfileLayer
+  fieldKey: string
+  kind: 'add' | 'change' | 'unset' | 'unchanged'
+  currentValue?: PluginConfigValue
+  targetValue?: PluginConfigValue
+  effectiveAfterUnset?: ConfigProfileUnsetEffectiveProjection
+}
+
+export function validateConfigProfileId(value: unknown): string {
+  if (typeof value !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(value)
+    || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/u.test(value)) {
+    throw new Error('Invalid profile id: use 1..64 lowercase ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit. Avoid reserved device names.')
+  }
+  return value
+}
+
+/** Compare ID stems, excluding an exact match so the caller can handle overwrite separately. */
+export function hasConfigProfileIdCollision(id: string, existingIds: Iterable<string>): boolean {
+  const fold = (value: string) => value.replace(/[A-Z]/gu, letter => letter.toLowerCase())
+  const key = fold(id)
+  for (const other of existingIds) {
+    if (other !== id && fold(other) === key) return true
+  }
+  return false
+}
+
+function profileRecord(value: unknown, path: string, keys?: string[]): Record<string, unknown> {
+  if (!isSafeJsonRecord(value) || Object.keys(value).some(isDangerousConfigKey)) {
+    throw new Error(`Invalid ${path}: expected a safe JSON object.`)
+  }
+  if (keys) assertAllowedKeys(value, path, keys)
+  return value
+}
+
+function profileMetadata(input: Record<string, unknown>): ConfigProfileMetadata {
+  const id = validateConfigProfileId(input.id)
+  const name = nonEmptyString(input.name, 'profile.name')
+  if ([...name].length > 64) throw new Error('Invalid profile.name: expected 1..64 characters.')
+  const { description } = input
+  if (description === undefined) return { id, name }
+  if (typeof description !== 'string' || [...description].length > 256) {
+    throw new Error('Invalid profile.description: expected 0..256 characters.')
+  }
+  return { id, name, description }
+}
+
+function profilePluginId(value: unknown): string {
+  const id = nonEmptyString(value, 'profile.pluginId')
+  const [source, plugin, extra] = id.split('/')
+  if (!/^[a-z][a-z0-9-]{0,31}$/u.test(source) || !plugin || !PLUGIN_NAME_PATTERN.test(plugin) || extra !== undefined) {
+    throw new Error('Invalid profile.pluginId: use a source-qualified plugin ID (source/plugin).')
+  }
+  return id
+}
+
+function profileArray(value: unknown, path: string, allowEmpty = false): unknown[] {
+  if (!Array.isArray(value) || !isDenseDataArray(value) || (!allowEmpty && !value.length)) {
+    throw new Error(`Invalid ${path}: expected a ${allowEmpty ? '' : 'non-empty '}JSON array.`)
+  }
+  return value
+}
+
+function profileFieldKey(value: unknown, path: string): string {
+  if (typeof value !== 'string' || !CONFIG_KEY_PATTERN.test(value) || isDangerousConfigKey(value)) {
+    throw new Error(`Invalid ${path}: expected a safe configuration field name.`)
+  }
+  return value
+}
+
+function profileFieldList(value: unknown, path: string): string[] {
+  const fields = profileArray(value, path, true).map(field => profileFieldKey(field, path))
+  if (new Set(fields).size !== fields.length) throw new Error(`Invalid ${path}: duplicate field.`)
+  return fields
+}
+
+// Match PluginConfigValue even when the plugin is unavailable. Object arrays can nest twice.
+function isProfileValue(value: unknown): value is PluginConfigValue {
+  function scalar(item: unknown): boolean {
+    return typeof item === 'string' || typeof item === 'boolean' || (typeof item === 'number' && Number.isFinite(item))
+  }
+  function record(item: unknown, check: (child: unknown) => boolean): boolean {
+    return isSafeJsonRecord(item) && Object.entries(item).every(([key, child]) => !isDangerousConfigKey(key) && check(child))
+  }
+  function array(items: unknown[], depth: number): boolean {
+    return isDenseDataArray(items) && items.every(item => typeof item === typeof items[0]
+      && (scalar(item) || (depth > 0 && object(item, depth - 1))))
+  }
+  function object(item: unknown, depth: number): boolean {
+    return record(item, child => scalar(child) || (Array.isArray(child) ? array(child, depth) : record(child, scalar)))
+  }
+  return scalar(value) || (Array.isArray(value) ? array(value, 2) : object(value, 1))
+}
+
+function normalizeProfilePatch(value: unknown, path: string, schema?: PluginConfigCompiledDefinition): ConfigProfileLayerPatch {
+  const input = profileRecord(value, path, ['set', 'unset'])
+  const patch: ConfigProfileLayerPatch = {}
+  const field = (key: string): PluginConfigSchemaField | undefined => {
+    if (!schema) return undefined
+    const definition = ownProperty<PluginConfigSchemaField>(schema.fields, key)
+    if (!definition) throw new Error(`profileSchemaInvalid: unknown field ${path}.${key}.`)
+    if (definition.type === 'string' && definition.sensitive) {
+      throw new Error(`profileSensitiveFieldDenied: remove sensitive field ${path}.${key}.`)
+    }
+    return definition
+  }
+  if (input.set !== undefined) {
+    const values = profileRecord(input.set, `${path}.set`)
+    patch.set = Object.fromEntries(Object.keys(values).sort().map(key => {
+      const definition = field(profileFieldKey(key, `${path}.set`))
+      const raw = values[key]
+      if (!isProfileValue(raw)) throw new Error(`Invalid ${path}.set.${key}: expected a configuration value.`)
+      if (!definition) return [key, canonicalizePluginConfigValue(raw)]
+      const [issue] = validatePluginConfigValue(definition, raw, key)
+      if (issue) throw new Error(`profileSchemaInvalid: ${path}.${formatPluginConfigIssue(issue)}`)
+      return [key, canonicalizePluginConfigValueForSchema(definition, raw)]
+    }))
+  }
+  if (input.unset !== undefined) {
+    patch.unset = profileFieldList(input.unset, `${path}.unset`)
+    for (const key of patch.unset) {
+      if (patch.set && Object.hasOwn(patch.set, key)) throw new Error(`Invalid ${path}: cannot set and unset "${key}".`)
+      field(key)
+    }
+  }
+  return patch
+}
+
+/**
+ * Structural parsing is available for offline inspection. Supply the actual layer schema
+ * before using values to reject sensitive fields and normalize sets without reordering arrays.
+ */
+export function normalizeConfigProfileDocument(
+  value: unknown,
+  resolveLayer?: (pluginId: string, layer: ProfileLayer) => PluginConfigCompiledDefinition,
+): ConfigProfileDocumentV1 {
+  const input = profileRecord(value, 'profile', ['schemaVersion', 'id', 'name', 'description', 'plugins'])
+  if (input.schemaVersion !== 1) throw new Error('Invalid profile.schemaVersion: expected version 1.')
+  const metadata = profileMetadata(input)
+  const plugins: ConfigProfileDocumentV1['plugins'] = {}
+  let fieldCount = 0
+  for (const [id, raw] of Object.entries(profileRecord(input.plugins, 'profile.plugins'))) {
+    const path = `profile.plugins.${profilePluginId(id)}`
+    const plugin = profileRecord(raw, path, ['binding', 'common', 'platforms'])
+    const binding = profileRecord(plugin.binding, `${path}.binding`, ['kind', 'sourceIdentity'])
+    const { sourceIdentity } = binding
+    if (binding.kind !== 'source' || typeof sourceIdentity !== 'string' || !/^sha256:[0-9a-f]{64}$/u.test(sourceIdentity)) {
+      throw new Error(`Invalid ${path}.binding: expected a source binding with a lowercase SHA-256 identity.`)
+    }
+    const entry: ConfigProfilePluginEntry = { binding: { kind: 'source', sourceIdentity } }
+    const patch = (layer: ProfileLayer, rawPatch: unknown) => {
+      const result = normalizeProfilePatch(rawPatch, `${path}.${layer}`, resolveLayer?.(id, layer))
+      fieldCount += Object.keys(result.set ?? {}).length + (result.unset?.length ?? 0)
+      return result
+    }
+    if (plugin.common !== undefined) entry.common = patch('common', plugin.common)
+    if (plugin.platforms !== undefined) {
+      entry.platforms = {}
+      for (const [platform, layer] of Object.entries(profileRecord(plugin.platforms, `${path}.platforms`))) {
+        if (!isPlatformTarget(platform)) throw new Error(`Invalid ${path}.platforms: unknown platform "${platform}".`)
+        entry.platforms[platform] = patch(platform, layer)
+      }
+    }
+    plugins[id] = entry
+  }
+  if (!fieldCount) throw new Error('Invalid profile.plugins: select at least one non-sensitive field.')
+  return { schemaVersion: 1, ...metadata, plugins }
+}
+
+export function normalizeConfigProfileCaptureSpec(value: unknown): ConfigProfileCaptureSpecV1 {
+  const input = profileRecord(value, 'profile', ['id', 'name', 'description', 'overwrite', 'selections'])
+  const metadata = profileMetadata(input)
+  const overwrite = optionalBoolean(input.overwrite, 'profile.overwrite')
+  const selections = profileArray(input.selections, 'profile.selections').map((raw, index) => {
+    const path = `profile.selections[${index}]`
+    const selection = profileRecord(raw, path, ['pluginId', 'layers'])
+    const pluginId = profilePluginId(selection.pluginId)
+    const layers = profileArray(selection.layers, `${path}.layers`).map((item, position): CaptureLayerSelection => {
+      const prefix = `${path}.layers[${position}]`
+      const { layer, includeFields, excludeFields } = profileRecord(item, prefix, ['layer', 'includeFields', 'excludeFields'])
+      if (layer !== 'common' && !isPlatformTarget(layer)) throw new Error(`Invalid ${prefix}.layer: expected common or a platform target.`)
+      if (includeFields !== undefined && excludeFields !== undefined) {
+        throw new Error(`Invalid ${prefix}: choose either includeFields or excludeFields.`)
+      }
+      return { layer,
+        ...(includeFields === undefined ? {} : { includeFields: profileFieldList(includeFields, `${prefix}.includeFields`) }),
+        ...(excludeFields === undefined ? {} : { excludeFields: profileFieldList(excludeFields, `${prefix}.excludeFields`) }),
+      }
+    })
+    return { pluginId, layers }
+  })
+  return { ...metadata, ...(overwrite === undefined ? {} : { overwrite }), selections }
 }

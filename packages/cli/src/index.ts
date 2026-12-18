@@ -16,7 +16,7 @@ import { registerBeforeSignalExit, withNativeCliInterruption } from './utils/nat
 
 import { Argument, Command, CommanderError, InvalidArgumentError, Option } from 'commander';
 import {
-  compilePluginConfigDefinition, selectPluginConfigProfile, isPluginLocaleTag, PLATFORM_TARGETS,
+  compilePluginConfigDefinition, selectPluginConfigLayer, isPluginLocaleTag, PLATFORM_TARGETS,
   CONFIG_SUGGESTIONS_TIMEOUT_MIN_MS, CONFIG_SUGGESTIONS_TIMEOUT_MAX_MS, PLUGIN_AUTHORING_CAPABILITY_SURFACES,
 } from '@lesliechan721/aw-plugin-core/manifest';
 
@@ -469,18 +469,18 @@ async function resolveMultiSourceConfigRead(options: {
         }
         if (field) result.fields = [field];
       }
-      const profile = options.schemaOnly && plugin.manifest.config
-        ? selectPluginConfigProfile(plugin.manifest.config, result.platform) : undefined;
+      const layer = options.schemaOnly && plugin.manifest.config
+        ? selectPluginConfigLayer(plugin.manifest.config, result.platform) : undefined;
       const localized = options.schemaOnly && options.rawOptions.locale
-        ? await (await import('./utils/plugin-locale.js')).readPluginLocale(plugin, options.rawOptions.locale, { profile, platform: result.platform })
+        ? await (await import('./utils/plugin-locale.js')).readPluginLocale(plugin, options.rawOptions.locale, { layer, platform: result.platform })
         : undefined;
-      if (localized?.profile) result.fieldDefinitions = localized.profile.fields;
+      if (localized?.layer) result.fieldDefinitions = localized.layer.fields;
       return {
         pluginName: plugin.manifest.name,
         pluginId,
         sourceId: source.sourceId,
         sourceIdentity: source.sourceIdentity,
-        presentation: (localized?.profile ?? profile)?.presentation,
+        presentation: (localized?.layer ?? layer)?.presentation,
         i18n: localized?.i18n,
         warnings: localized?.warnings,
         result,
@@ -2110,7 +2110,7 @@ export function buildProgram(
               message: message || (status === 'unavailable' ? 'Suggestions are unavailable.'
                 : status === 'not-applicable' ? 'Suggestions do not apply to this selection.' : 'No suggestion probe for this selection.'),
             }] : diagnostics ?? [];
-            return commandResult(command, { pluginId: prepared.pluginId, fieldPath: prepared.fieldPath, profile: prepared.profile,
+            return commandResult(command, { pluginId: prepared.pluginId, fieldPath: prepared.fieldPath, layer: prepared.layer,
               provider: prepared.provider, providerPluginId: prepared.providerPluginId, kind: prepared.kind, status, items,
               ...(message === undefined ? {} : { message }), ...(diagnostics === undefined ? {} : { diagnostics }) }, {
               status: status === 'unavailable' ? 'failed' : 'success',
@@ -2119,7 +2119,7 @@ export function buildProgram(
               } })),
             });
           },
-        })), { subject: parts.join('.'), profile: platform ?? 'common', failed: (value) => value.status === 'failed' || value.status === 'blocked' });
+        })), { subject: parts.join('.'), layer: platform ?? 'common', failed: (value) => value.status === 'failed' || value.status === 'blocked' });
         writeJsonReceipt(io.stdout, result);
         commandExitState.exitCode = publicExitCode(result);
       } catch (error) {
@@ -2241,7 +2241,7 @@ export function buildProgram(
             if (!plugin.manifest.config && !cleanupOnly) throw Object.assign(new Error(
               `configSchemaUnavailable: Plugin "${plugin.manifest.name}" does not declare an AW config schema.`),
             { code: 'configSchemaUnavailable' });
-            const fields = plugin.manifest.config ? selectPluginConfigProfile(plugin.manifest.config, platform).fields : {};
+            const fields = plugin.manifest.config ? selectPluginConfigLayer(plugin.manifest.config, platform).fields : {};
             const store = await readPluginConfigStore({ sourceId: source.sourceId,
               sourceIdentity: source.sourceIdentity, logicalIdentity: source.logicalIdentity,
               pluginName: plugin.manifest.name, scope: 'user', platform, cwd: context.cwd, env: context.env,
@@ -2452,7 +2452,7 @@ export function buildProgram(
     });
 
   contextualCommand(config.command('apply').argument('<plugin>'))
-    .addOption(strictValueOption('--platform <target>', 'apply the selected configuration profile', PLATFORM_TARGETS))
+    .addOption(strictValueOption('--platform <target>', 'apply the selected configuration layer', PLATFORM_TARGETS))
     .option('--target <target>', 'limit existing-output refresh to this platform target', collectUniqueOption)
     .option('-y, --yes', 'confirm reviewed output changes', false)
     .option('--script-timeout <ms>', PLUGIN_SCRIPT_TIMEOUT_HELP)

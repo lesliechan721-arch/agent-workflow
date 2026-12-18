@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 import fs from 'fs-extra';
 import { describe, expect, it } from 'vitest';
 
-import { createRuntimeConfigSnapshot, createRuntimeConfigOrigin, createRuntimeConfigBinding, normalizePluginConfigDefinition, selectPluginConfigProfile, type RuntimeInstalledIdentity, type PluginConfigSchema } from '@lesliechan721/aw-plugin-core';
+import { createRuntimeConfigSnapshot, createRuntimeConfigOrigin, createRuntimeConfigBinding, normalizePluginConfigDefinition, selectPluginConfigLayer, type RuntimeInstalledIdentity, type PluginConfigSchema } from '@lesliechan721/aw-plugin-core';
 import { injectInstalledRuntimeConfig, createArtifactRuntimeConfigSnapshots } from '../../src/utils/runtime-config.js';
 import { writeDynamicSkillTree } from '../../src/utils/dynamic-skill-tree.js';
 import { readRuntimeConfig } from '../../authoring/assets/aw-runtime-config.mjs';
@@ -84,7 +84,7 @@ describe('runtime config reader boundary', () => {
       description: 'V5 runtime config', marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
       requires: { aw: { capabilities: ['aw.installed-runtime-config.v2'] } }, config, artifacts: { configKeys: ['shared', 'platformSpecific'] },
     };
-    const definition = selectPluginConfigProfile(config, 'codex');
+    const definition = selectPluginConfigLayer(config, 'codex');
     const snapshots = createArtifactRuntimeConfigSnapshots({ manifest, platform: 'codex', scope: 'project',
       components: [{ id: 'runtime-skill', kind: 'skill', name: 'runtime-skill', content: { files: {} }, runtimeConfig: { keys: ['shared'] } }],
       config: { mode: 'artifact-render', targetScope: 'project', schema: definition.fields, definition,

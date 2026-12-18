@@ -153,7 +153,7 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
   },
   'plugin.config.schema': {
     options: { '--locale': localeOption },
-    description: 'Show the configuration schema for a plugin and profile',
+    description: 'Show the configuration schema for a plugin and layer',
     arguments: { plugin: pluginSelector },
     examples: [['aw', 'plugin', 'config', 'schema', 'official/agent-subagent']],
   },
@@ -171,11 +171,11 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
       '--preset': { conflicts: ['--value-json', '--value-stdin'] },
     },
     rules: ['Pass exactly one of --value-json, --value-stdin, or --preset.', 'Sensitive fields require --value-stdin.'],
-    effects: ['Saves the value for the selected profile.', configApply],
+    effects: ['Saves the value for the selected layer.', configApply],
     examples: [['aw', 'plugin', 'config', 'set', 'official/agent-subagent', 'routingMode', '--value-json', '"native-only"']],
   },
   'plugin.config.patch': {
-    description: 'Save multiple configuration changes atomically in one profile',
+    description: 'Save multiple configuration changes atomically in one layer',
     arguments: { plugin: pluginSelector },
     options: { '--value-stdin': { required: true } },
     rules: ['Read one UTF-8 JSON object with optional set (object) and unset (array of keys). Change at least one key and use each key only once.'],
@@ -190,9 +190,9 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     examples: [['aw', 'plugin', 'config', 'unset', 'official/agent-subagent', 'routingMode']],
   },
   'plugin.config.reset': {
-    description: 'Clear a plugin’s saved configuration for the selected profile',
+    description: 'Clear a plugin’s saved configuration for the selected layer',
     arguments: { plugin: pluginSelector },
-    effects: ['Clears saved overrides for the selected profile. Review the reset and confirm with --yes when requested.', configApply],
+    effects: ['Clears saved overrides for the selected layer. Review the reset and confirm with --yes when requested.', configApply],
     examples: [['aw', 'plugin', 'config', 'reset', 'official/agent-subagent', '--platform', 'codex']],
   },
   'plugin.config.apply': {
@@ -209,7 +209,7 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
       'field-path': { description: 'Dot-separated configuration field path with optional array indices', format: 'key or path.0.key' },
     },
     options: { '--dep': { repeatable: true } },
-    rules: ['Dependency overrides use key=value. Omit --platform for the common profile.'],
+    rules: ['Dependency overrides use key=value. Omit --platform for the common layer.'],
     examples: [['aw', 'plugin', 'config', 'suggestions', 'official/agent-subagent', 'defaultPool.candidates']],
   },
   source: {

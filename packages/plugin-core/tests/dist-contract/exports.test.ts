@@ -27,7 +27,7 @@ import {
   readDirectoryNames as readCoreDirectoryNames,
   copyFilterExcludingOsMetadata as coreCopyFilterExcludingOsMetadata,
   resolvePluginConfigObjectProperties,
-  selectPluginConfigProfile,
+  selectPluginConfigLayer,
   getStrippedPlatformOnlyProperties,
   type PluginConfigObjectField,
   type PluginComponent,
@@ -59,7 +59,7 @@ import {
   resolvePluginKind,
   resolveSupportedPlatforms,
   compilePluginConfigDefinition,
-  selectPluginConfigProfile as selectManifestConfigProfile,
+  selectPluginConfigLayer as selectManifestConfigLayer,
   getStrippedPlatformOnlyProperties as getManifestStrippedProperties,
   deriveAwCapabilitiesFromManifest,
   parseStrictSemVer as parseManifestSemVer,
@@ -83,6 +83,18 @@ import {
 const require = createRequire(import.meta.url)
 
 describe('public package exports', () => {
+  it('publishes the layer selector and profile validators at both config entry points', async () => {
+    const core = await import('@lesliechan721/aw-plugin-core')
+    const manifest = await import('@lesliechan721/aw-plugin-core/manifest')
+    for (const entry of [core, manifest]) {
+      expect(entry).not.toHaveProperty('selectPluginConfig' + 'Profile')
+      expect(entry.selectPluginConfigLayer).toBeTypeOf('function')
+      expect(entry.validateConfigProfileId).toBeTypeOf('function')
+      expect(entry.hasConfigProfileIdCollision).toBeTypeOf('function')
+      expect(entry.normalizeConfigProfileDocument).toBeTypeOf('function')
+      expect(entry.normalizeConfigProfileCaptureSpec).toBeTypeOf('function')
+    }
+  })
   it('identifies author-only Skill paths through the skill-authoring entry', async () => {
     const { isSkillAuthorOnlyPath } = await import('@lesliechan721/aw-plugin-core/skill-authoring')
     expect(isSkillAuthorOnlyPath('evals/README.md')).toBe(true)
@@ -175,9 +187,9 @@ process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.
     expect([...resolveSupportedPlatforms(manifest)]).toEqual(['antigravity', 'pi'])
     expect(compilePluginConfigDefinition(manifest.config, 'antigravity').fields.agent?.default).toBe('Antigravity')
     expect(compilePluginConfigDefinition(manifest.config, 'pi').fields.agent?.default).toBe('common')
-    expect(selectPluginConfigProfile(manifest.config!, 'antigravity').fields.agent?.default).toBe('Antigravity')
-    expect(selectManifestConfigProfile(manifest.config!, 'pi').fields.agent?.default).toBe('common')
-    expect(() => selectManifestConfigProfile(manifest.config!, 'agent-skills' as never)).toThrow('config.platform')
+    expect(selectPluginConfigLayer(manifest.config!, 'antigravity').fields.agent?.default).toBe('Antigravity')
+    expect(selectManifestConfigLayer(manifest.config!, 'pi').fields.agent?.default).toBe('common')
+    expect(() => selectManifestConfigLayer(manifest.config!, 'agent-skills' as never)).toThrow('config.platform')
     expect(getAwCapabilityRegistry()).toContain('aw.plugin-config.v5')
   })
 
@@ -203,7 +215,7 @@ process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.
     expect(getAwCapabilityRegistry()).toEqual(expect.arrayContaining([
       'aw.plugin-config-platform-only.v2', 'aw.plugin-config-summary.v2',
     ]))
-    const profile = selectPluginConfigProfile(manifest.config!).fields.profile as PluginConfigObjectField
+    const profile = selectPluginConfigLayer(manifest.config!).fields.profile as PluginConfigObjectField
     expect(getStrippedPlatformOnlyProperties(profile, {})).toEqual(new Set(['model']))
     expect(getManifestStrippedProperties(profile, {})).toEqual(new Set(['model']))
   })

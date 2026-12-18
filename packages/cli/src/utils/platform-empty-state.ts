@@ -4,7 +4,7 @@ import {
   applyStaticSkillAgentUnmet, assertFeatureRequirement, COMPONENT_KINDS, getComponentFeatureRequirements,
   getPlatformCapabilityFact, getPluginConfigDependencyKeys, hasDeclaredFragments, isSkillFragmentMarkdown,
   parseFragmentPlaceholders, partitionStaticPluginComponents, resolveCanonicalRuntimeSourceIdentity,
-  resolveInvocationPolicy, resolvePlatformAgentNaming, scanSkillFragmentReferences, selectPluginConfigProfile,
+  resolveInvocationPolicy, resolvePlatformAgentNaming, scanSkillFragmentReferences, selectPluginConfigLayer,
   type CommandRoutes, type ComponentUnmet, type PlatformCapabilitiesV3, type PluginComponent, type PluginConfigValue,
 } from '@lesliechan721/aw-plugin-core/manifest';
 
@@ -246,7 +246,7 @@ export async function createPlatformInputEvidence(input: PlatformInputEvidenceOp
           providerConfigs.set(cacheKey, providerConfig);
         }
         const relevant = providerPlugin.manifest.config
-          ? new Set(getPluginConfigDependencyKeys(selectPluginConfigProfile(providerPlugin.manifest.config, platform), providerKeys))
+          ? new Set(getPluginConfigDependencyKeys(selectPluginConfigLayer(providerPlugin.manifest.config, platform), providerKeys))
           : new Set(providerKeys);
         if (providerConfig.issues.some((issue) => relevant.has(issue.key))) {
           throw new FragmentInputEvidenceUnavailableError(

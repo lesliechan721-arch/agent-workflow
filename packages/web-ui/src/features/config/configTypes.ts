@@ -237,7 +237,7 @@ export type ConfigSuggestionItem = ScalarSuggestionItem | ObjectSuggestionItem;
 export interface ConfigSuggestionsResponseData {
   pluginId?: string;
   fieldPath?: Array<string | number>;
-  profile?: string;
+  layer?: string;
   provider?: string;
   providerPluginId?: string;
   kind?: 'scalar' | 'set' | 'object';
