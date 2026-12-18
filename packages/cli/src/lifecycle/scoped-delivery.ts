@@ -6,7 +6,7 @@ import { deriveReceiptRecoveryFrontier, formatRecoveryFrontier } from './recover
 import { isDeliveryCapabilityGap } from '../utils/component-gap.js';
 import { CatalogSourceInventoryIncompleteError } from '../utils/catalog-source-references.js';
 import { inventoryRecoveryDiagnostic } from '../utils/inventory-recovery-diagnostic.js';
-import type { CommandProducerResult, PlatformName, PlatformSelection, ReceiptTargetResult, Scope } from '../types.js';
+import type { CommandProducerResult, PlatformName, PlatformSelection, ReceiptTargetIdentity, Scope } from '../types.js';
 import { commandPackageProviderSatisfied } from '../commands/lifecycle-command-package.js';
 import { refreshSealedNativePreview, runRebuildCommand } from '../commands/rebuild-command.js';
 import { createOperationPlan } from '../commands/operation-plan.js';
@@ -307,11 +307,10 @@ function nativeResults(plan: RecoveryPlan, group: NativeGroup,
     const target = pair(plan, pluginId, agent)!;
     if (!target) continue;
     target.backend = backend;
-    const matchesTarget = (entry: ReceiptTargetResult) => entry.target.pluginId === pluginId
-      && entry.target.platform === platform && entry.target.scope === plan.options.scope;
-    const backendTargets = result.targetResults.filter(matchesTarget);
-    const rebuildTargets = result.rebuildResults.filter((entry) => entry.target.pluginId === pluginId
-      && entry.target.platform === platform && entry.target.scope === plan.options.scope);
+    const matchesTarget = (identity: Pick<ReceiptTargetIdentity, 'pluginId' | 'platform' | 'scope'>) =>
+      identity.pluginId === pluginId && identity.platform === platform && identity.scope === plan.options.scope;
+    const backendTargets = result.targetResults.filter((entry) => matchesTarget(entry.target));
+    const rebuildTargets = result.rebuildResults.filter((entry) => matchesTarget(entry.target));
     const deploymentPlans = new Map([
       ...(group.preview.operationPlan?.deploymentPlans ?? []),
       ...(result.operationPlan?.deploymentPlans ?? []),
@@ -389,8 +388,13 @@ function nativeResults(plan: RecoveryPlan, group: NativeGroup,
         for (const error of producer.errors) block(target, error.code);
         if (producer.errors.length === 0) block(target, 'managedCommandRecoveryFailed');
       }
-      const succeeded = commandFailures.length === 0 && backendTargets.length > 0
-        && backendTargets.every((entry) => entry.state === 'completed');
+      // Cleanup omits selectors with no output or intent. A fingerprint means this
+      // specific target was planned and still requires an execution result.
+      const succeeded = commandFailures.length === 0 && (backendTargets.length > 0
+        ? backendTargets.every((entry) => entry.state === 'completed')
+        : group.command === 'cleanup' && result.overallState === 'succeeded'
+          && !target.blockers.length && !result.recoveryDiagnostics?.length && !rebuildTargets.length
+          && result.operationPlan?.evidence.targetOwnerFingerprints.some(matchesTarget) === false);
       const effects = deployments.flatMap((entry) => entry.effects);
       const changed = effects.some((effect) => effect.mutation !== 'none')
         || rebuildTargets.some((entry) => entry.cleanupMutation !== undefined);
@@ -401,20 +405,16 @@ function nativeResults(plan: RecoveryPlan, group: NativeGroup,
       } else {
         const blockedByDependency = !changed && backendTargets.length > 0
           && backendTargets.every((entry) => entry.errorCode === 'dependencyInstallFailed')
-          && result.rebuildResults.filter((entry) => entry.target.pluginId === pluginId && entry.target.platform === platform
-            && entry.target.scope === plan.options.scope).every((entry) => !entry.cleanupAttempted && entry.actions.length === 0);
+          && rebuildTargets.every((entry) => !entry.cleanupAttempted && entry.actions.length === 0);
         target.execution = blockedByDependency ? 'not-run'
           : changed || backendTargets.some((entry) => entry.state === 'completed') ? 'partial' : 'failed';
       }
       plan.receipt.outputsMayHaveChanged ||= changed;
       if (succeeded && (plan.command === 'cleanup' || plan.command === 'uninstall')) {
-        const completed = result.rebuildResults.filter((entry) => entry.target.pluginId === pluginId
-          && entry.target.platform === platform && entry.target.scope === plan.options.scope);
-        const footprints = result.nativeFootprints?.filter((entry) => entry.pluginId === pluginId
-          && entry.platform === platform && entry.scope === plan.options.scope);
-        const absent = completed.length > 0 && footprints !== undefined && footprints.length > 0
+        const footprints = result.nativeFootprints?.filter(matchesTarget);
+        const absent = rebuildTargets.length > 0 && footprints !== undefined && footprints.length > 0
           && footprints.every((entry) => !entry.shared)
-          && completed.every((entry) => entry.status === 'succeeded' && entry.cleanupAttempted
+          && rebuildTargets.every((entry) => entry.status === 'succeeded' && entry.cleanupAttempted
             && entry.removed.length + entry.absent.length > 0 && entry.residual.length === 0
             && entry.quarantined.length === 0 && entry.failures.length === 0);
         target.observation = absent ? 'missing' : 'unknown';
