@@ -53,11 +53,13 @@ async function fixture(t, bins = false) {
     await fs.mkdir(packageRoot, { recursive: true });
     const metadata = { name, version: '9.2.0-beta.3', type: 'module' };
     if (index < 2) metadata.dependencies = { [names[2]]: metadata.version, ...(bins || index === 1 ? {} : { 'third-party-demo': '^1.0.0' }) };
+    if (index === 0) metadata.dependencies[names[1]] = metadata.version;
     if (index < 2) metadata.optionalDependencies = Object.fromEntries(names.slice(3).map((name) => [name, metadata.version]));
     if (index >= 3) { metadata.os = ['win32']; metadata.cpu = [index === 3 ? 'x64' : 'arm64']; }
     if (bins && index < 2) {
       const bin = index === 0 ? 'aw' : 'aw-skill-eval';
       metadata.bin = { [bin]: './bin.js' };
+      if (index === 1) metadata.exports = { '.': './index.js', './bin': './bin.js' };
       await fs.writeFile(path.join(packageRoot, 'bin.js'), `#!/usr/bin/env node\nconsole.log(${JSON.stringify(bin)});\n`);
     }
     await fs.writeFile(path.join(packageRoot, 'package.json'), JSON.stringify(metadata));
@@ -85,8 +87,8 @@ test('candidate installation consumes all five tarballs and sends only third-par
   assert.deepEqual(requested, [{ 'third-party-demo': '^1.0.0' }]);
   for (const [index, bin] of ['aw', 'aw-skill-eval'].entries()) {
     const modules = path.join(installRoot, bin, 'node_modules');
-    await assert.rejects(fs.access(path.join(modules, names[1 - index])), { code: 'ENOENT' });
-    for (const name of [names[index], names[2]]) {
+    if (index === 1) await assert.rejects(fs.access(path.join(modules, names[0])), { code: 'ENOENT' });
+    for (const name of names.slice(index, 3)) {
       const installed = path.join(modules, ...name.split('/'));
       assert.equal((await fs.lstat(installed)).isSymbolicLink(), false);
       assert.equal(await fs.readFile(path.join(installed, 'candidate-marker'), 'utf8'), name);
@@ -148,7 +150,16 @@ test('installed entrypoints require a successful JSON version result matching th
   await installCandidatePackages(bundle, manifest, installed, env);
   const cliRoot = path.join(installed, 'aw', 'node_modules', ...names[0].split('/'));
   const evalRoot = path.join(installed, 'aw-skill-eval', 'node_modules', ...names[1].split('/'));
-  await fs.writeFile(path.join(evalRoot, 'bin.js'), '#!/usr/bin/env node\nconsole.log(JSON.stringify({commands:["cases validate","drivers inspect","doctor","run","report","regrade"]}));\n');
+  const forwardedRoot = path.join(installed, 'aw', 'node_modules', names[1]);
+  const writeEngine = (root, version) => fs.writeFile(path.join(root, 'bin.js'), [
+    '#!/usr/bin/env node',
+    'const commands = ["cases validate","drivers inspect","doctor","run","report","regrade"];',
+    `console.log(JSON.stringify(process.argv.includes('--help') ? { commands } : ${JSON.stringify({
+      name: names[1], version, capabilities: ['aw.eval-cli.v2'],
+    })}));`,
+  ].join('\n'));
+  await writeEngine(evalRoot, manifest.version);
+  await writeEngine(forwardedRoot, manifest.version);
   for (const packageRoot of [evalRoot, ...['aw', 'aw-skill-eval'].map((bin) => path.join(installed, bin, 'node_modules', names[2]))]) {
     const metadataPath = path.join(packageRoot, 'package.json');
     const metadata = JSON.parse(await fs.readFile(metadataPath, 'utf8'));
@@ -162,11 +173,19 @@ test('installed entrypoints require a successful JSON version result matching th
   const writeVersion = (stdout) => fs.writeFile(path.join(cliRoot, 'bin.js'), [
     '#!/usr/bin/env node',
     'import assert from "node:assert/strict";',
+    'if (process.argv[2] === "dev") {',
+    '  assert.deepEqual(process.argv.slice(2), ["dev", "eval", "version", "--json"]);',
+    `  await import("${names[1]}/bin");`,
+    '} else {',
     'assert.deepEqual(process.argv.slice(2), ["--version", "--json"]);',
     `process.stdout.write(${JSON.stringify(stdout)});`,
+    '}',
   ].join('\n'));
   await writeVersion(`${JSON.stringify(result)}\n`);
   await checkInstalledEntrypoints(installed, env);
+  await writeEngine(forwardedRoot, '9.2.0-beta.4');
+  await assert.rejects(checkInstalledEntrypoints(installed, env), { code: 'ERR_ASSERTION' });
+  await writeEngine(forwardedRoot, manifest.version);
   for (const invalid of [
     { ...result, schemaVersion: 1 },
     { ...result, command: 'help' },

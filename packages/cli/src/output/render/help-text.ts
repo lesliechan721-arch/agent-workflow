@@ -23,7 +23,7 @@ export interface HelpData {
     defaultValue?: string | number | boolean;
     conflicts: string[];
   }>;
-  commands: Array<{ command: string; name: string; description: string }>;
+  commands: Array<{ command: string; name: string; description: string; passthroughExitCode?: boolean }>;
   resultSchema: {
     schemaVersion: 2;
     statuses: ['success', 'partial', 'blocked', 'failed'];
@@ -63,7 +63,8 @@ export function renderHelpText(data: HelpData, options: Pick<RenderOptions, 'col
   const root = data.command === 'aw';
   const passthrough = data.resultSchema.passthroughExitCode;
   const globals = data.options.filter((option) => option.scope === 'global');
-  section('Commands', rows(data.commands.map(({ name, description }) => [name, description])));
+  section('Commands', rows(data.commands.map(({ name, description, passthroughExitCode }) =>
+    [name, passthroughExitCode ? description + ' [passthrough]' : description])));
   section('Arguments', rows(argumentRows));
   if (!root) section('Options', optionRows(data.options.filter((option) => option.scope === 'command')));
   if (root) {

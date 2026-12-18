@@ -1,14 +1,13 @@
 import path from 'node:path';
-import { ensure, EvalError, publish, save, segment } from '../common.js';
-import { authIsolation } from '../drivers/auth.js';
+import { ensure, publish, save, segment } from '../common.js';
 import { getDriver, driverVersion } from '../drivers/index.js';
-import { regrade, selectJudge, type Grade, type GradeOptions } from '../grader/index.js';
+import { regrade, assertIndependentJudges, type Grade, type GradeOptions } from '../grader/index.js';
 import { materialize } from '../materialize/index.js';
-import { loadPlan, selectedCases, type Plan, type PlanOptions } from '../plan/index.js';
-import { loadSuites, type ResolvedCase, type ResolvedSuite } from '../suite/index.js';
+import { preparePlan, type Plan, type PlanOptions } from '../plan/index.js';
+import type { ResolvedCase, ResolvedSuite } from '../suite/index.js';
 import { freezeCases } from './files.js';
 import { checkIsolation, runTrial, type TrialRef } from './trial.js';
-import type { IsolationLevel, JudgeRubricCheck } from '../types.js';
+import type { IsolationLevel } from '../types.js';
 
 async function inspectTargets(
   plan: Plan,
@@ -59,34 +58,24 @@ async function inspectTargets(
   return { targets, strictCases };
 }
 
-export type RunOptions = Omit<GradeOptions, 'suite'> & PlanOptions & { strictIsolation?: boolean };
+export type RunOptions = Omit<GradeOptions, 'suite'> & PlanOptions;
 
 export async function prepareRun(file: string, options: RunOptions) {
-  const plan = await loadPlan(file, { ...options, judgeOverride: options.judgeOverride ?? options.judge });
+  const { plan, suites, cases, warnings } = await preparePlan(file, {
+    ...options, judgeOverride: options.judgeOverride ?? options.judge,
+  });
   if (options.gradeId) segment(options.gradeId);
   if (options.strictIsolation) for (const target of plan.targets) target.isolation = 'strict';
-  const suites = await loadSuites(plan.suite, plan.timeoutMs);
-  const cases = selectedCases(suites, plan.filter);
   const cells = plan.cells.filter((cell) =>
     cases.some((c) => !c.applicableVariants || c.applicableVariants.includes(cell.variant)),
   );
   const { targets, strictCases } = await inspectTargets(plan, suites, cases, cells);
-  const blockedJudges = new Set<JudgeRubricCheck>();
-  for (const c of strictCases) {
-    for (const check of c.checks) {
-      if (check.kind !== 'judge-rubric') continue;
-      const { agent } = selectJudge(check, plan, plan.grader?.judgeOverride);
-      if (!agent) continue;
-      const isolation = await authIsolation(agent.driver, process.env, agent);
-      if (isolation.level === 'host-shared') blockedJudges.add(check);
-    }
-  }
-  return { plan, suites, cases, cells, targets, blockedJudges };
+  return { plan, suites, cases, cells, targets, strictCases, warnings };
 }
 
 export async function runPlan(file: string, out: string, options: RunOptions = {}): Promise<Grade> {
   const root = path.resolve(out);
-  const { plan, suites, cases, cells, targets, blockedJudges } = await prepareRun(file, options);
+  const { plan, suites, cases, cells, targets, strictCases } = await prepareRun(file, options);
   ensure(cells.length, 'empty matrix');
   const selected = new Set(
     cases.filter((c) =>
@@ -99,11 +88,7 @@ export async function runPlan(file: string, out: string, options: RunOptions = {
     const { level, strictRequested, conflictingSkills } = target.isolation;
     checkIsolation(level, strictRequested, conflictingSkills);
   }
-  if (blockedJudges.size)
-    throw new EvalError(
-      'hostIsolationConflict',
-      'Strict isolation requires a judge with independent authentication.',
-    );
+  for (const c of strictCases) await assertIndependentJudges(c, plan, plan.grader?.judgeOverride);
   for (const target of targets) {
     const version = await driverVersion(target.agent, root, process.env);
     inspected.set(target.id, { level: target.isolation.level, version });

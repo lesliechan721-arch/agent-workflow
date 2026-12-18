@@ -30,11 +30,11 @@ describe('one-command release entry', () => {
     })).toThrow('unknown field "catalog"');
   });
 
-  it('changes both Core and all four platform specifiers and rejects a swapped platform link', async () => {
+  it('changes Core, Eval, and all four platform specifiers and rejects a swapped platform link', async () => {
     const lock = await fs.readFile(new URL('../../../../pnpm-lock.yaml', import.meta.url), 'utf8');
     const { cli } = JSON.parse(await fs.readFile(new URL('../../../../release/version-targets.json', import.meta.url), 'utf8'));
     const updated = synchronizeCliLockfile(lock, cli, '99.1.2');
-    expect(updated.split('specifier: workspace:99.1.2')).toHaveLength(7);
+    expect(updated.split('specifier: workspace:99.1.2')).toHaveLength(8);
     const wrong = lock.replace('link:../aw-windows-job-win32-arm64', 'link:../aw-windows-job-win32-x64');
     expect(() => synchronizeCliLockfile(wrong, cli, '99.1.2')).toThrow(/Invalid pnpm-lock.yaml link/u);
   });

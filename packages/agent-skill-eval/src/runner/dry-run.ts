@@ -1,10 +1,18 @@
 import path from 'node:path';
 import { judgeCapabilities } from '../drivers/index.js';
 import { credentialRisk, judgeAdmission } from '../grader/judge.js';
-import { alignRegrade, readTrialMeta, selectJudge, type GradeOptions } from '../grader/index.js';
+import {
+  alignRegrade,
+  readTrialMeta,
+  selectJudge,
+  sharedJudge,
+  strictJudging,
+  type GradeOptions,
+} from '../grader/index.js';
 import type { Plan } from '../plan/index.js';
 import { collectSuiteWarnings, type ResolvedCase } from '../suite/index.js';
-import type { EvalDryRunReportV1 as Report, EvalWarning, EvalSuiteV1, JudgeRubricCheck } from '../types.js';
+import type { EvalDryRunReportV1 as Report, EvalWarning, EvalSuiteV1 } from '../types.js';
+import { dryRunText } from '../report/dry-run-text.js';
 import { prepareRun, type RunOptions } from './index.js';
 
 interface Work {
@@ -16,7 +24,7 @@ interface Work {
   count: number;
 }
 
-export function preview(
+export async function preview(
   mode: Report['mode'],
   plan: Plan,
   suites: EvalSuiteV1[],
@@ -24,8 +32,8 @@ export function preview(
   targets: Report['targets'],
   options: GradeOptions,
   alignment: EvalWarning[],
-  blockedJudges?: ReadonlySet<JudgeRubricCheck>,
-): Report {
+  directory?: string,
+): Promise<Report> {
   const run = mode === 'run';
   const allow = options.allowUnrestrictedJudge ?? plan.grader?.allowUnrestrictedJudge ?? false;
   const override = run ? plan.grader?.judgeOverride : options.judge;
@@ -99,7 +107,7 @@ export function preview(
         c.checks.some((check) => check.kind !== 'judge-rubric' && check.required !== false);
       const ref = caseKey + '/' + x.id;
       const requiresReadonlyAgent = x.mode === 'readonly-agent';
-      const { agent, source: selectedSource } = selectJudge(x, plan, override);
+      const { agent, source } = selectJudge(x, plan, override);
       if (!agent) {
         judges.push({
           source: 'missing',
@@ -119,8 +127,6 @@ export function preview(
         });
         continue;
       }
-      const source =
-        selectedSource === 'plan' && run && plan.grader?.defaultJudgeSource ? 'config' : selectedSource;
       const caps = judgeCapabilities(agent.driver);
       const admission = judgeAdmission(
         caps.judgeSafety,
@@ -129,16 +135,19 @@ export function preview(
         allow,
       );
       const unsafe = admission.blocked || !!agent.extraArgs?.length;
-      const shared = blockedJudges?.has(x) ?? false;
-      if (shared)
+      const shared = await sharedJudge(agent);
+      const strict = shared && strictJudging(plan, cells, options);
+      if (shared) {
         warnings.push({
           scope: 'judge',
           ref,
           code: 'hostSharedIsolation',
-          severity: 'blocking',
-          message: 'Strict isolation excludes judges that share state with the host.',
+          severity: strict ? 'blocking' : 'warn',
+          message: 'Judge authentication depends on host settings.',
         });
-      const blocked = unsafe || shared;
+        reasons.add('hostSharedIsolation');
+      }
+      const blocked = unsafe || strict;
       const credentialExposureRisk = admission.unrestricted && !blocked;
       judges.push({ source, ref, agent, ...caps, requiresReadonlyAgent, blocked, credentialExposureRisk });
       if (agent.acpCommand)
@@ -162,14 +171,11 @@ export function preview(
         });
     }
   }
+  const activeVariants = plan.variants.filter((v) =>
+    plan.cells.some((cell) => cellIds.has(cell.id) && cell.variant === v.id),
+  );
   const awMaterializeVariants = run
-    ? plan.variants
-        .filter(
-          (v) =>
-            v.subject.kind === 'aw-plugins' &&
-            plan.cells.some((cell) => cellIds.has(cell.id) && cell.variant === v.id),
-        )
-        .map((v) => v.id)
+    ? activeVariants.filter((v) => v.subject.kind === 'aw-plugins').map((v) => v.id)
     : [];
   const hasAnyExternalSideEffects = [
     setupCommands,
@@ -181,7 +187,9 @@ export function preview(
   const maxEngineInvocations = maxSubjectTurns + maxJudgeCalls;
   const hasMultiTurn = maxSubjectTurns > subjectTrials;
   if (!cellIds.size) reasons.add('emptyMatrix');
-  if (maxEngineInvocations > 10) reasons.add('invocationLimitExceeded');
+  const autoAuthorizeLimit = run ? 10 : 20;
+  if ((run ? maxEngineInvocations : maxJudgeCalls) > autoAuthorizeLimit)
+    reasons.add('invocationLimitExceeded');
   if (hasMultiTurn) {
     reasons.add('multiTurnCostUnboundedByTurnCount');
     warnings.push({
@@ -195,10 +203,25 @@ export function preview(
   if (allow) reasons.add('allowUnrestrictedJudge');
   if (options.allowPartial) reasons.add('allowPartial');
   for (const warning of warnings) if (warning.severity === 'blocking') reasons.add(warning.code);
-  return {
+  const resolvedSuites = (options.suite ?? plan.suite).map((s) => path.resolve(s));
+  const report: Omit<Report, 'humanSummary'> = {
     schemaVersion: 'aw.eval-dry-run.v1',
     mode,
-    resolvedSuites: (options.suite ?? plan.suite).map((s) => path.resolve(s)),
+    autoAuthorizeLimit,
+    ...(run
+      ? directory
+        ? { outputDir: path.resolve(directory) }
+        : {}
+      : { runDir: directory, completedFrozenTrials: work.reduce((sum, item) => sum + item.count, 0) }),
+    variants: (cellIds.size ? activeVariants : plan.variants).map(({ id, label }) => ({ id, label })),
+    suites: suites.flatMap(({ suite: { id, title, targetSkill, targetTier }, cases }, i) =>
+      cases.some((c) => selected.has(id + '::' + c.id))
+        ? [{ id, title, targetSkill, targetTier, path: resolvedSuites[i] }]
+        : [],
+    ),
+    targetResolutionSource: plan.targetResolutionSource,
+    ...(plan.resolvedTargetTier ? { resolvedTargetTier: plan.resolvedTargetTier } : {}),
+    resolvedSuites,
     selectedCaseCount: work.length,
     applicableCellCount: cellIds.size,
     trials: plan.trials,
@@ -224,17 +247,21 @@ export function preview(
     canAutoAuthorizeForExplicitUserRequest: reasons.size === 0,
     blockingReasons: [...reasons],
   };
+  return { ...report, humanSummary: dryRunText(report) };
 }
 
-export async function dryRunPlan(file: string, options: RunOptions = {}): Promise<Report> {
-  const { plan, suites, cases, cells, targets, blockedJudges } = await prepareRun(file, options);
+export async function dryRunPlan(
+  file: string,
+  options: RunOptions & { outputDir?: string } = {},
+): Promise<Report> {
+  const { plan, suites, cases, cells, targets, warnings } = await prepareRun(file, options);
   const work = cases.map((c) => {
     const matched = cells.filter(
       (cell) => !c.applicableVariants || c.applicableVariants.includes(cell.variant),
     );
     return { c, cells: matched, count: matched.length * plan.trials };
   });
-  return preview('run', plan, suites, work, targets, options, [], blockedJudges);
+  return preview('run', plan, suites, work, targets, options, warnings, options.outputDir);
 }
 
 export async function dryRunRegrade(root: string, options: GradeOptions = {}): Promise<Report> {
@@ -272,5 +299,5 @@ export async function dryRunRegrade(root: string, options: GradeOptions = {}): P
     const cells = refs.length && !changed ? applicable.filter((cell) => completed.has(cell.id)) : applicable;
     work.push({ c, cells, count });
   }
-  return preview('regrade', plan, suites, work, [], options, warnings);
+  return preview('regrade', plan, suites, work, [], options, warnings, path.resolve(root));
 }

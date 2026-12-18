@@ -13,13 +13,54 @@ function stripQuotes(token) {
   return token.replace(/^(['"])(.*)\1$/u, '$2');
 }
 
+function stripShellComments(scriptCommand) {
+  let result = '';
+  let quote = null;
+  for (let i = 0; i < scriptCommand.length; i += 1) {
+    const ch = scriptCommand[i];
+    if (quote) {
+      result += ch;
+      if (ch === '\\' && quote === '"' && i + 1 < scriptCommand.length) {
+        i += 1;
+        result += scriptCommand[i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '#' && (i === 0 || /[\s;&|\n]/u.test(scriptCommand[i - 1]))) {
+      while (i < scriptCommand.length && scriptCommand[i] !== '\n') i += 1;
+      if (i < scriptCommand.length) result += '\n';
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    result += ch;
+  }
+  return result;
+}
+
+function splitActiveShellSegments(scriptCommand) {
+  const rawSegments = stripShellComments(scriptCommand).trim().match(
+    /&&|\|\||[;\n]|(?:\\.|"(?:\\.|[^"\\])*"|'[^']*'|[^"'\\&;|\n]|&(?!&)|\|(?!\|))+/gu,
+  ) ?? [];
+  const active = [];
+  for (let i = 0; i < rawSegments.length; i += 1) {
+    const segment = rawSegments[i];
+    if (segment === '&&' || segment === '||' || segment === ';' || segment === '\n') continue;
+    const next = rawSegments[i + 1];
+    if (next === '||' || next === ';' || next === '\n') continue;
+    active.push(segment);
+  }
+  return active;
+}
+
 function parsePnpmInvocations(scriptCommand) {
   const targeted = new Map();
   const recursive = new Set();
+  const root = new Set();
 
   // Keep shell separators inside quoted arguments from becoming command boundaries.
-  const segments = scriptCommand.match(/&&|(?:\\.|"(?:\\.|[^"\\])*"|'[^']*'|[^"'\\&;\n]|&(?!&))+/gu) ?? [];
-  for (const segment of segments) {
+  for (const segment of splitActiveShellSegments(scriptCommand)) {
     const tokens = segment.match(/"[^"]*"|'[^']*'|\S+/gu)?.map(stripQuotes) ?? [];
     if (tokens[0] !== 'pnpm') continue;
 
@@ -53,10 +94,12 @@ function parsePnpmInvocations(scriptCommand) {
       targeted.get(filter).add(invokedScript);
     } else if (isRecursive) {
       recursive.add(invokedScript);
+    } else if (tokens.length === index + 1) {
+      root.add(invokedScript);
     }
   }
 
-  return { targeted, recursive };
+  return { targeted, recursive, root };
 }
 
 function findMissingRootTestPackages(rootDir) {
@@ -279,7 +322,7 @@ function parseNodeTestTargets(scriptCommand) {
     '--test-timeout',
   ]);
 
-  for (const segment of scriptCommand.split(/&&|;/u)) {
+  for (const segment of splitActiveShellSegments(scriptCommand)) {
     const tokens = segment.match(/"[^"]*"|'[^']*'|\S+/gu)?.map(stripQuotes) ?? [];
     if (tokens[0] !== 'node' || !tokens.includes('--test')) continue;
     for (let i = 1; i < tokens.length; i += 1) {
@@ -300,18 +343,54 @@ function parseNodeTestTargets(scriptCommand) {
   return targets;
 }
 
-function collectPluginTestFiles(rootDir, currentDir = rootDir) {
+function collectActiveNodeTestTargets(scripts, entryName, visited = new Set()) {
+  if (visited.has(entryName)) return [];
+  visited.add(entryName);
+  const command = scripts[entryName];
+  if (typeof command !== 'string' || !command.trim()) return [];
+  const targets = [...parseNodeTestTargets(command)];
+  for (const invoked of parsePnpmInvocations(command).root) {
+    targets.push(...collectActiveNodeTestTargets(scripts, invoked, visited));
+  }
+  return targets;
+}
+
+function collectTestFiles(rootDir, currentDir = rootDir) {
   const files = [];
   for (const entry of fs.readdirSync(currentDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
     if (EXCLUDED_SCAN_DIRS.has(entry.name)) continue;
     const fullPath = path.join(currentDir, entry.name);
     if (entry.isDirectory()) {
-      files.push(...collectPluginTestFiles(rootDir, fullPath));
+      files.push(...collectTestFiles(rootDir, fullPath));
     } else if (entry.isFile() && PLUGIN_TEST_FILE_RE.test(entry.name)) {
       files.push(path.relative(rootDir, fullPath).split(path.sep).join('/'));
     }
   }
   return files;
+}
+
+function findUncoveredNativeToolTests(rootDir) {
+  const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+  const scripts = rootPkg.scripts ?? {};
+  const nativeToolsDir = path.join(rootDir, 'native-tools');
+  if (!fs.existsSync(nativeToolsDir)) return [];
+
+  const testMatchers = collectActiveNodeTestTargets(scripts, 'test').map(globToRegExp);
+  const unitMatchers = collectActiveNodeTestTargets(scripts, 'test:unit').map(globToRegExp);
+  const violations = [];
+
+  for (const rel of collectTestFiles(nativeToolsDir)) {
+    const repoRel = `native-tools/${rel}`;
+    const inTest = testMatchers.some((re) => re.test(repoRel));
+    const inUnit = unitMatchers.some((re) => re.test(repoRel));
+    if (inTest && inUnit) continue;
+    const missing = [!inTest && 'scripts.test', !inUnit && 'scripts["test:unit"]'].filter(Boolean).join(' and ');
+    violations.push(
+      `Uncovered native tool test ${repoRel} (missing from ${missing}). Add "${repoRel}" to root package.json scripts["test:workers"] (or invoke a node --test script covering it from both scripts.test and scripts["test:unit"]).`,
+    );
+  }
+
+  return violations;
 }
 
 function findUncoveredPluginTests(rootDir, exceptions = PLUGIN_TEST_COVERAGE_EXCEPTIONS) {
@@ -343,7 +422,7 @@ function findUncoveredPluginTests(rootDir, exceptions = PLUGIN_TEST_COVERAGE_EXC
       ? declaredGlobs.filter((item) => typeof item === 'string').map(globToRegExp)
       : [];
 
-    for (const pluginRel of collectPluginTestFiles(pluginDir)) {
+    for (const pluginRel of collectTestFiles(pluginDir)) {
       const repoRel = `plugins/${pluginName}/${pluginRel}`;
       if (exceptions.has(repoRel)) continue;
       if (declaredMatchers.some((re) => re.test(pluginRel))) continue;
@@ -459,6 +538,63 @@ test('static check guards report how to wire an omitted check, reject non-&& cha
 test('every plugin test file is declared in plugin.json or wired into root test:workers', () => {
   const violations = findUncoveredPluginTests(repoRoot);
   assert.deepEqual(violations, [], violations.join('\n'));
+});
+
+test('every native-tools JS/TS test file is covered by root test and test:unit', () => {
+  const violations = findUncoveredNativeToolTests(repoRoot);
+  assert.deepEqual(violations, [], violations.join('\n'));
+});
+
+test('native tool test coverage guard flags unwired, unit-omitted, and swallowed tests while ignoring Go tests', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-native-test-guard-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const writeFile = (relPath, content) => {
+    const target = path.join(root, ...relPath.split('/'));
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, content);
+  };
+
+  writeFile('native-tools/windows-job/helper.test.mjs', '');
+  writeFile('native-tools/windows-job/unwired.test.mjs', '');
+  writeFile('native-tools/windows-job/job-helper/main_test.go', 'package main\n');
+
+  writeFile('package.json', JSON.stringify({
+    name: 'fixture',
+    scripts: {
+      test: 'pnpm test:workers',
+      'test:unit': 'pnpm test:workers || true # && pnpm native:windows-job:test',
+      'test:workers': 'node --test --test-concurrency=1 native-tools/windows-job/helper.test.mjs',
+      'native:windows-job:test': 'node --test native-tools/windows-job/*.test.mjs',
+    },
+  }));
+
+  const violations = findUncoveredNativeToolTests(root);
+  assert.equal(violations.length, 2, violations.join('\n'));
+  assert.match(violations[0], /Uncovered native tool test native-tools\/windows-job\/helper\.test\.mjs \(missing from scripts\["test:unit"\]\)/u);
+  assert.match(violations[1], /Uncovered native tool test native-tools\/windows-job\/unwired\.test\.mjs \(missing from scripts\.test and scripts\["test:unit"\]\)/u);
+
+  writeFile('package.json', JSON.stringify({
+    name: 'fixture',
+    scripts: {
+      test: 'pnpm test:workers ; echo swallowed',
+      'test:unit': 'pnpm test:workers',
+      'test:workers': 'node --test --test-concurrency=1 native-tools/windows-job/helper.test.mjs native-tools/windows-job/unwired.test.mjs',
+    },
+  }));
+  const semicolonViolations = findUncoveredNativeToolTests(root);
+  assert.equal(semicolonViolations.length, 2, semicolonViolations.join('\n'));
+  assert.match(semicolonViolations[0], /missing from scripts\.test\)/u);
+
+  writeFile('package.json', JSON.stringify({
+    name: 'fixture',
+    scripts: {
+      test: 'pnpm test:workers',
+      'test:unit': 'pnpm test:workers',
+      'test:workers': 'node --test --test-concurrency=1 native-tools/windows-job/helper.test.mjs native-tools/windows-job/unwired.test.mjs',
+    },
+  }));
+  assert.deepEqual(findUncoveredNativeToolTests(root), []);
 });
 
 test('plugin test coverage guard flags unregistered plugin tests and stale exceptions', (t) => {

@@ -400,7 +400,7 @@ it('resolves named references and rejects ambiguous target overrides', () => {
 });
 
 import { preview } from '../../src/runner/dry-run.js';
-it('counts custom commands per role and drops the subject entirely from regrade previews', () => {
+it('counts custom commands per role and drops the subject entirely from regrade previews', async () => {
   const target = {
     id: 't',
     materializationPlatform: 'generic',
@@ -429,12 +429,12 @@ it('counts custom commands per role and drops the subject entirely from regrade 
     conflictingSkills: [],
     blocked: true,
   };
-  const run = preview('run', plan, [], work, [{ ...plan.targets[0], isolation }], {}, []);
+  const run = await preview('run', plan, [], work, [{ ...plan.targets[0], isolation }], {}, []);
   expect(run.sideEffects.acpCommands.map((x) => x.role)).toEqual(['target', 'judge']);
   expect(run.warnings).toContainEqual(
     expect.objectContaining({ code: 'hostSharedIsolation', severity: 'blocking' }),
   );
-  const repeat = preview('regrade', plan, [], work, [], { judge: parseAgent('codex:x') }, []);
+  const repeat = await preview('regrade', plan, [], work, [], { judge: parseAgent('codex:x') }, []);
   expect(repeat.judges[0]).toMatchObject({ source: 'cli', blocked: false });
   expect(repeat.sideEffects.acpCommands).toEqual([]);
   expect(repeat.canAutoAuthorizeForExplicitUserRequest).toBe(true);
@@ -515,4 +515,72 @@ it('scrubs opaque keys and preserves distinct groups and their evidence referenc
   expect(result.evidence[result.trialPath]).toEqual({ '[REDACTED]': '[REDACTED]' });
   expect(result.evidence[result.trials[1].trialPath!]).toEqual({ marker: 'other' });
   expect(scrub(value, redactor([secret]))).toEqual(result);
+});
+
+it('expands only defaults in a tier, preserves order and rejects ambiguous sources', () => {
+  const target = { materializationPlatform: 'generic', agent: { driver: 'pi', model: 'm' } };
+  const preferred = { ...target, tiers: ['fast', 'strong'], default: true };
+  const userConfig = parseUserConfig({
+    schemaVersion: 'aw.eval-config.v1',
+    targets: {
+      z: preferred,
+      other: { ...target, tiers: ['fast', 'standard'] },
+      a: preferred,
+      last: { ...target, tiers: ['standard'] },
+    },
+  });
+  const base = {
+    schemaVersion: 'aw.eval-plan.v1',
+    suite: 's',
+    trials: 1,
+    variants: [{ id: 'v', subject: { kind: 'none' } }],
+  };
+  const targets = [{ ref: 'other' }];
+  const cells = [{ id: 'c', variant: 'v', target: 'other' }];
+  const plan = parsePlan({ ...base, targetTier: 'fast' }, { userConfig });
+  expect(plan).toMatchObject({ targetResolutionSource: 'plan-tier', resolvedTargetTier: 'fast' });
+  expect(plan.targets.map((t) => t.id)).toEqual(['z', 'a']);
+  expect(parsePlan({ ...base, targets }, { userConfig, tier: 'standard' }).targets.map((t) => t.id)).toEqual([
+    'other',
+    'last',
+  ]);
+  const invalid = expect.objectContaining({ code: 'invalidArguments', exit: 2 });
+  for (const bad of [
+    { targets, targetTier: 'fast' },
+    { cells },
+    { cells, targetTier: 'fast' },
+    { targetTier: 'other' },
+  ])
+    expect(() => parsePlan({ ...base, ...bad }, { userConfig })).toThrowError(invalid);
+  for (const options of [{ tier: 'fast' }, { targetOverrides: ['other'] }] as const)
+    expect(() => parsePlan({ ...base, targets, cells }, { userConfig, ...options })).toThrowError(invalid);
+  expect(() => parsePlan(base, { userConfig, targetOverrides: ['other'], tier: 'fast' })).toThrowError(
+    invalid,
+  );
+  for (const [extra, code] of [
+    [{}, 'missingTargets'],
+    [{ targetTier: 'frontier' }, 'unknownTierTarget'],
+  ] as const)
+    expect(() => parsePlan({ ...base, ...extra }, { userConfig })).toThrowError(
+      expect.objectContaining({ code, exit: 2 }),
+    );
+  for (const tiers of [[], ['fast', 'fast'], ['other']])
+    expect(() => parseUserConfig({ ...userConfig, targets: { test: { ...target, tiers } } })).toThrowError(
+      expect.objectContaining({ code: 'invalidConfig', exit: 3 }),
+    );
+  expect(() =>
+    parseUserConfig({ ...userConfig, judges: { test: { ...target.agent, tiers: ['fast'] } } }),
+  ).toThrowError(expect.objectContaining({ code: 'invalidConfig' }));
+});
+
+it('rejects parent segments in raw OS roots before joining the config path', () => {
+  for (const [api, env] of [
+    [path.posix, { XDG_CONFIG_HOME: '/x/../h' }],
+    [path.posix, { HOME: '/x/../h' }],
+    [path.win32, { AppData: 'C:\\x\\..\\h' }],
+    [path.win32, { XDG_CONFIG_HOME: 'D:/a/../b' }],
+  ] as const)
+    expect(() => resolveConfigPath({ env }, api)).toThrowError(
+      expect.objectContaining({ code: 'invalidArguments', exit: 2 }),
+    );
 });

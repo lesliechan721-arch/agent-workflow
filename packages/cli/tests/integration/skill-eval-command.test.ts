@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -6,6 +8,8 @@ import fs from 'fs-extra'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { runCli } from '../../src/index.js'
+const awEntry = fileURLToPath(new URL('../../dist/index.js', import.meta.url))
+const evalEntry = fileURLToPath(new URL('../../../agent-skill-eval/dist/bin.js', import.meta.url))
 const roots: string[] = []
 const platforms = ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic']
 
@@ -344,4 +348,81 @@ it('materializes executable-aw-home templates under deep output paths without le
   } finally {
     namespaced.mockRestore()
   }
+})
+
+// Observe the real child before its argument parser, including bytes that the Eval CLI would reject.
+function forwardProbe(args: string[], probe: string) {
+  const preload = `
+    import fs from 'node:fs';
+    if (fs.realpathSync(process.argv[1]) === fs.realpathSync(process.env.PROBE_BIN)) {
+      ${probe}
+    }
+  `
+  return spawnSync(process.execPath, [awEntry, 'dev', 'eval', ...args], {
+    env: {
+      ...process.env, AW_BIN: 'stale', PROBE_BIN: evalEntry,
+      NODE_OPTIONS: '--import=data:text/javascript,' + encodeURIComponent(preload),
+    },
+    input: Buffer.from([0, 255, 10]), timeout: 8000,
+  })
+}
+
+it.each(['cases', 'config', 'drivers', 'doctor', 'run', 'regrade', 'report', 'version', '--version'])(
+  'forwards Eval %s argv and streams verbatim with the physical AW entry', (command) => {
+    const args = [command, '--help', '--version', '--json', '--', 'a b', '', '$(echo ignored)']
+    const result = forwardProbe(args, `
+      fs.writeSync(1, fs.readFileSync(0));
+      fs.writeSync(2, JSON.stringify([process.env.AW_BIN, ...process.argv.slice(2)]));
+      process.exit(42);
+    `)
+    expect(result.status, result.stderr.toString()).toBe(42)
+    expect(result.stdout).toEqual(Buffer.from([0, 255, 10]))
+    expect(JSON.parse(result.stderr.toString())).toEqual([fs.realpathSync(awEntry), ...args])
+  },
+)
+
+it.skipIf(process.platform === 'win32')('forwards Eval interruption and re-raises the child signal', () => {
+  const result = forwardProbe(['run'], `
+    process.on('SIGTERM', () => process.kill(process.pid, 'SIGHUP'));
+    process.kill(process.ppid, 'SIGTERM');
+    await new Promise(() => setTimeout(() => process.exit(55), 4000));
+  `)
+  expect(result.signal, result.stderr.toString()).toBe('SIGHUP')
+})
+
+it('forwards Eval help and argument errors with the standalone wire format', () => {
+  for (const args of [['cases', 'validate', '--help', '--json'], ['run', '--unknown', '--json'], ['--version', '--json']]) {
+    const direct = spawnSync(process.execPath, [evalEntry, ...args], { encoding: 'utf8', timeout: 8000 })
+    const forwarded = spawnSync(process.execPath, [awEntry, 'dev', 'eval', ...args], { encoding: 'utf8', timeout: 8000 })
+    expect(direct.status).toBe(args.includes('--unknown') ? 2 : 0)
+    expect(forwarded).toMatchObject({ status: direct.status, stdout: direct.stdout, stderr: direct.stderr })
+  }
+})
+
+it.each([
+  '--json dev eval version', '-j dev eval run --help', 'dev --json eval doctor',
+  '--no-color dev eval --version', 'dev eval --json run', 'dev eval -- version',
+])('rejects ambiguous Eval forwarding before AW help or version can intercept %s', async (line) => {
+  const output = capture()
+  expect(await runCli(line.split(' '), { io: output.io })).toBe(2)
+  expect(output.stdout() + output.stderr()).toContain('invalidArguments')
+})
+
+it.each(['--json --version', '-V --json', '--json -V'])('returns Eval metadata for %s', (line) => {
+  const result = spawnSync(process.execPath, [awEntry, 'dev', 'eval', ...line.split(' ')], { encoding: 'utf8' })
+  expect(result.status, result.stderr).toBe(0)
+  expect(JSON.parse(result.stdout).name).toBe('@lesliechan721/agent-skill-eval')
+})
+
+it('binds AW_BIN to the CLI when runCli is called without an executable argv', () => {
+  const entry = new URL('../../dist/src/index.js', import.meta.url).href
+  const preload = 'console.log(process.env.AW_BIN); process.exit(0)'
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { runCli } from ${JSON.stringify(entry)}
+    process.exitCode = await runCli(['dev', 'eval', 'version'], {
+      env: { ...process.env, NODE_OPTIONS: '--import=data:text/javascript,${encodeURIComponent(preload)}' },
+    })
+  `], { encoding: 'utf8', timeout: 8000 })
+  expect(result.status, result.stderr).toBe(0)
+  expect(result.stdout.trim()).toBe(fs.realpathSync(awEntry))
 })

@@ -4,7 +4,7 @@ import { createPublicCommandInterruption } from './commands/public-interruption.
 import { CLI_OUTPUT_SCHEMA_VERSION, commandResult, isCommandResult, publicExitCode, renderPublicResult, safePublicMessage, type CommandResult, type Confirmation } from './output/public-result.js';
 import type { SourceStatusData } from './ui/ui-contract.js';
 import type { ConfigLayerError } from './utils/config-platforms.js';
-import { isPublicResultCommandId, type PublicResultCommandId } from './output/public-command-ids.js';
+import { EVAL_FORWARD_COMMANDS, isPublicResultCommandId, type PublicResultCommandId } from './output/public-command-ids.js';
 import { createCliProgressController, resolveCliProgressMode } from './output/cli-progress.js';
 import { resolveTerminalCapabilities } from './output/render/style.js';
 import { reportCliPhase, withCliPhase, type CliPhase } from './output/model.js';
@@ -746,8 +746,8 @@ export function buildProgram(
 
   const skill = dev.command('skill');
 
-  dev.command('eval')
-    .command('materialize')
+  const evaluation = dev.command('eval');
+  evaluation.command('materialize')
     .addOption(strictValueOption('--platform <target>', 'Platform target profile', PLATFORM_TARGETS).makeOptionMandatory())
     .addOption(strictValueOption('--scope <scope>', 'artifact scope', ['user', 'project']).makeOptionMandatory())
     .addOption(strictValueOption('--plugins <names>', 'comma-separated Workspace plugin names'))
@@ -764,6 +764,10 @@ export function buildProgram(
       writeJsonReceipt(io.stdout, result);
       commandExitState.exitCode = publicExitCode(result, result.diagnostics.some(({ code }) => code === 'invalidArguments'));
     });
+
+  for (const [name, description] of Object.entries(EVAL_FORWARD_COMMANDS)) {
+    evaluation.command(name).description(description);
+  }
 
   const review = dev.command('review');
   const reviewConfigDescription = 'review config JSON file keyed by plugin name ({ "<plugin>": { "<key>": <value> } })';
@@ -2873,6 +2877,7 @@ function buildHelpData(program: Command, selected: Command): HelpData {
       command: commandId(child),
       name: [child.name(), ...child.registeredArguments.map(argumentUsage)].join(' '),
       description: child.description(),
+      ...(id === 'dev.eval' && Object.hasOwn(EVAL_FORWARD_COMMANDS, child.name()) ? { passthroughExitCode: true } : {}),
     })),
     resultSchema: {
       schemaVersion: CLI_OUTPUT_SCHEMA_VERSION, statuses: ['success', 'partial', 'blocked', 'failed'],
@@ -2937,6 +2942,19 @@ function scanPresentation(program: Command, argv: readonly string[]) {
 }
 
 export async function runCli(argv: string[], options: CliRuntimeOptions = {}): Promise<number> {
+  // The engine owns the entire tail, including help, version and the delimiter.
+  const [group, command, leaf] = argv;
+  if (group === 'dev' && command === 'eval' && leaf) {
+    const versionIndex = leaf === '--json' || leaf === '-j' ? 3 : 2;
+    const version = argv[versionIndex] === '--version' || argv[versionIndex] === '-V';
+    if (version || Object.hasOwn(EVAL_FORWARD_COMMANDS, leaf)) {
+      const { forwardEval } = await import('./commands/eval-forward.js');
+      const args = version && leaf !== '--version'
+        ? ['--version', ...(versionIndex === 3 ? ['--json'] : []), ...argv.slice(versionIndex + 1)]
+        : argv.slice(2);
+      return forwardEval(args, options);
+    }
+  }
   const interruption = createPublicCommandInterruption();
   const io = { ...createDefaultIo(), ...options.io };
   const delimiter = argv.indexOf('--');
@@ -3014,6 +3032,17 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     }
     return interruption.cleanupFailed ? 1 : interruption.exitCode ?? publicExitCode(result, invalid);
   };
+  // The registered passthrough leaves describe group help only. Any leaf
+  // reaching AW parsing had options before the engine's argument boundary.
+  if ((selected?.parent && commandId(selected.parent) === 'dev.eval' && Object.hasOwn(EVAL_FORWARD_COMMANDS, selected.name()))
+    || (id === 'dev.eval' && (presentation.version || delimiter >= 0))) {
+    const failure = commandResult(null, {}, { status: 'failed', diagnostics: [{
+      code: 'invalidArguments', severity: 'error',
+      message: 'Use aw dev eval <command> [options] or aw dev eval --version [--json].',
+    }] });
+    failure.command = id;
+    return emit(failure, true);
+  }
   if (presentation.version) return emit(commandResult('version', { version: program.version()!, resultSchemaVersion: CLI_OUTPUT_SCHEMA_VERSION }));
   const emitHelp = (target: Command): number => {
     const data = buildHelpData(program, target);

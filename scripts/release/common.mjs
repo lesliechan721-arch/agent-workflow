@@ -46,12 +46,22 @@ export const CLI_RELEASE_PACKAGES = [
 ];
 export const catalogReleaseStagingRoot = path.join(releaseRoot, 'catalog-staging');
 
-export function productDependencies(name, historical = false) {
-  if (historical && name === CLI_PACKAGE_NAME) return { dependencies: [EVAL_PACKAGE_NAME, CORE_PACKAGE_NAME] };
-  if (historical && name === EVAL_PACKAGE_NAME) return { optionalDependencies: WINDOWS_JOB_PACKAGE_NAMES };
-  return [CLI_PACKAGE_NAME, EVAL_PACKAGE_NAME].includes(name)
-    ? { dependencies: [CORE_PACKAGE_NAME], optionalDependencies: WINDOWS_JOB_PACKAGE_NAMES }
-    : {};
+// Only immutable completion history may select a previous release graph.
+const coreAndJobs = { dependencies: [CORE_PACKAGE_NAME], optionalDependencies: WINDOWS_JOB_PACKAGE_NAMES };
+export const CLI_TOPOLOGIES = {
+  legacy: {
+    [CLI_PACKAGE_NAME]: { dependencies: [EVAL_PACKAGE_NAME, CORE_PACKAGE_NAME] },
+    [EVAL_PACKAGE_NAME]: { optionalDependencies: WINDOWS_JOB_PACKAGE_NAMES },
+  },
+  phase2a: { [CLI_PACKAGE_NAME]: coreAndJobs, [EVAL_PACKAGE_NAME]: coreAndJobs },
+  phase2b: {
+    [CLI_PACKAGE_NAME]: { ...coreAndJobs, dependencies: [EVAL_PACKAGE_NAME, CORE_PACKAGE_NAME] },
+    [EVAL_PACKAGE_NAME]: coreAndJobs,
+  },
+};
+
+export function productDependencies(name, topology = 'phase2b') {
+  return CLI_TOPOLOGIES[topology][name] ?? {};
 }
 
 const BUILD_ONLY_WORKSPACE_DEV_DEPENDENCIES = [
@@ -60,16 +70,30 @@ const BUILD_ONLY_WORKSPACE_DEV_DEPENDENCIES = [
   '@lesliechan721/aw-web-ui',
 ];
 
-export function assertProductDependencies(manifest, version, historical = false) {
-  const expected = productDependencies(manifest.name, historical);
-  if (!historical) {
-    for (const name of Object.keys(manifest.devDependencies ?? {})) {
-      if (
-        name.startsWith('@lesliechan721/')
-        && !(version.startsWith('workspace:') && BUILD_ONLY_WORKSPACE_DEV_DEPENDENCIES.includes(name))
-      ) {
-        throw new Error(`${manifest.name} must not depend on ${name} in devDependencies.`);
+export function pointsToInternalPackage(value) {
+  if (typeof value !== 'string') return false;
+  if (/^(?:npm|workspace):@lesliechan721\//u.test(value)) return true;
+  if (!/^(?:link|file|workspace):/u.test(value)) return false;
+  const target = path.posix.normalize(value.slice(value.indexOf(':') + 1).replaceAll('\\', '/')).replace(/\/$/u, '');
+  return CLI_RELEASE_PACKAGES.some(({ relativePath }) =>
+    target === '../' + path.posix.basename(path.posix.dirname(relativePath)));
+}
+
+export function assertProductDependencies(manifest, version, topology = 'phase2b') {
+  const expected = productDependencies(manifest.name, topology);
+  for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'devDependencies']) {
+    for (const [name, value] of Object.entries(manifest[field] ?? {})) {
+      if (pointsToInternalPackage(value)) {
+        throw new Error(`${manifest.name} must not use internal alias ${name} in ${field}.`);
       }
+    }
+  }
+  for (const name of Object.keys(manifest.devDependencies ?? {})) {
+    // Historical pnpm packs retained the build-only native runtime in devDependencies.
+    if (topology === 'legacy' && name === '@lesliechan721/aw-native-runtime') continue;
+    if (name.startsWith('@lesliechan721/')
+      && !(version.startsWith('workspace:') && BUILD_ONLY_WORKSPACE_DEV_DEPENDENCIES.includes(name))) {
+      throw new Error(`${manifest.name} must not depend on ${name} in devDependencies.`);
     }
   }
   for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
@@ -743,9 +767,9 @@ export async function computePackageTarballTreeDigest(tarballPath, options = {})
           `Packed ${packageJson.name} version must be ${options.expectedVersion}.`,
         );
       }
-      const historical = options.historicalTopology === true;
-      assertProductDependencies(packageJson, packageJson.version, historical);
-      for (const [field, names] of Object.entries(productDependencies(packageJson.name, historical))) {
+      const topology = options.historicalTopology;
+      assertProductDependencies(packageJson, packageJson.version, topology);
+      for (const [field, names] of Object.entries(productDependencies(packageJson.name, topology))) {
         for (const name of names) packageJson[field][name] = RELEASE_VERSION_SENTINEL;
       }
       const nativeIndex = WINDOWS_JOB_PACKAGE_NAMES.indexOf(packageJson.name);

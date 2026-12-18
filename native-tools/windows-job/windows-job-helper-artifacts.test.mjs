@@ -192,7 +192,7 @@ test('prepares the original helper from a recovered prepared archive without sou
   const { prepareWindowsJobSourceTestEnvironment } = await import('./test-environment.mjs')
   const { WINDOWS_JOB_REQUIRED_CHECKS } = await import('../../scripts/qualification/windows-job-containment.mjs')
   const { archiveCandidate, extractCandidate, sealCandidateDirectory } = await import('../../scripts/release/candidate-archive.mjs')
-  const { CLI_RELEASE_PACKAGES, computePackageTarballTreeDigest } = await import('../../scripts/release/common.mjs')
+  const { CLI_RELEASE_PACKAGES, computePackageTarballTreeDigest, productDependencies } = await import('../../scripts/release/common.mjs')
   const { calculateCanonicalDigest } = await import('../../scripts/release/release-model.mjs')
   const options = await fixture(t)
   const repoRoot = path.join(options.nativeRoot, 'workspace')
@@ -232,8 +232,9 @@ test('prepares the original helper from a recovered prepared archive without sou
       const packageParent = path.join(options.nativeRoot, `generic-${index}`)
       await mkdir(path.join(packageParent, 'package'), { recursive: true })
       const metadata = { name, version: selected.candidate.version }
-      if (name !== '@lesliechan721/aw-plugin-core') metadata.optionalDependencies = Object.fromEntries(selected.candidate.packages.map((entry) => [entry.name, selected.candidate.version]))
-      if (name !== '@lesliechan721/aw-plugin-core') metadata.dependencies = { '@lesliechan721/aw-plugin-core': selected.candidate.version }
+      for (const [field, names] of Object.entries(productDependencies(name))) {
+        metadata[field] = Object.fromEntries(names.map((dependency) => [dependency, selected.candidate.version]))
+      }
       await writeFile(path.join(packageParent, 'package/package.json'), JSON.stringify(metadata))
       await execFileAsync('tar', ['-czf', target, '-C', packageParent, 'package'])
     }

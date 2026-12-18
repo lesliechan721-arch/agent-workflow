@@ -120,12 +120,10 @@ export async function instantiate(root: string, box: Sandbox, c: ResolvedCase, s
     await writeBinShim(binDir, 'aw-skill-eval', evalBin);
     hasShim = true;
   }
-  if (subject.executable) {
-    await copyTree(path.join(source, 'aw-home'), box.aw);
-    if (process.env.AW_BIN) {
-      await writeBinShim(binDir, 'aw', process.env.AW_BIN);
-      hasShim = true;
-    }
+  if (subject.executable) await copyTree(path.join(source, 'aw-home'), box.aw);
+  if (process.env.AW_BIN) {
+    await writeBinShim(binDir, 'aw', process.env.AW_BIN);
+    hasShim = true;
   }
   if (hasShim) {
     box.env.PATH = box.env.PATH ? binDir + path.delimiter + box.env.PATH : binDir;

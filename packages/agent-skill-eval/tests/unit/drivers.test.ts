@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { expect, it } from 'vitest';
+import { pendingSkills } from '../../src/drivers/events.js';
 import { getDriver } from '../../src/index.js';
 import { sandbox } from '../../src/runner/environment.js';
 
@@ -642,4 +643,79 @@ it('limits malformed Claude settings to the affected driver', async () => {
   } finally {
     await box.dispose();
   }
+});
+
+it('redacts before clipping a judge failure to 512 characters including the credential warning', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const result = await judge(
+      { id: 'j', kind: 'judge-rubric', criterion: 'read', evidence: ['mechanical-results'] },
+      { driver: 'acp', acpCommand: [process.execPath, path.resolve('tests/fixtures/acp.mjs'), 'long-failure'] },
+      { root: box.root, trial: box.cwd, work: box.cwd, events: [], checks: [], timeoutMs: 5000, allow: true },
+    );
+    expect(result.code).toBe('judgeFailed');
+    expect(result.diagnostic).toContain('credentials');
+    expect(result.diagnostic).toContain('rejected by provider');
+    expect(result.diagnostic).toContain('token=[REDACTED]');
+    expect(result.diagnostic).not.toContain('literal');
+    expect(result.diagnostic).toHaveLength(512);
+  } finally {
+    await box.dispose();
+  }
+});
+
+it('attributes shell evidence to the executed path and excludes errors inside the matched text', () => {
+  const disk = '---\nname: demo\ndescription: demo\n---\nHandle ENOENT and permission denied.\n' + 'x'.repeat(220) + '\nTAIL\n';
+  const prefix = disk.slice(0, -5);
+  const file = 'demo/SKILL.md';
+  const read = 'cat ' + file;
+  const loads = (command: string, output: string, failed = true) => {
+    const skills = pendingSkills(1);
+    skills.observe('id', 'bash', { command });
+    return skills.finish('id', failed, output, (name) => name === file ? disk : undefined);
+  };
+  for (const command of [
+    'head -n 6 ' + file + '; false', read + ' | head -n 6; false', read + ' | sed -n 1,6p; false',
+    read + ' |\nhead -n 6; false',
+    "cat demo/SKILL.md | awk 'NR<7'; false", read + ' | tail -n +1 | head -6; false',
+  ]) expect.soft(loads(command, prefix), command).toHaveLength(1);
+  for (const command of [
+    'env LANG=C ' + read + '; false', '(' + read + '); false', "zsh -lc '" + read + "'; false",
+    '(cd .; ' + read + '); false', '{ echo start; ' + read + '; }; false',
+    '(\n  ' + read + '\n  false\n)', '{\n  ' + read + '\n  false\n}',
+    '(ls >/dev/null; ' + read + '; false)',
+    'test -d . && (ls >/dev/null); (echo ok; ' + read + '); false',
+    '(false && true; ' + read + '); false',
+    'test -d . && (ls >/dev/null)\n' + read + '\nfalse',
+    'test -d . && { ls >/dev/null; }\n' + read + '\nfalse',
+    'test -d . && (ls >/dev/null)\r\n' + read + '\r\nfalse',
+    'bash -c "cat \\"demo/SKILL.md\\""; false',
+  ]) {
+    expect.soft(loads(command, disk), command).toHaveLength(1);
+    expect.soft(loads(command, disk, false), command).toHaveLength(1);
+  }
+  expect.soft(loads(read + '; ' + read + '; false', disk + disk)).toHaveLength(1);
+  expect.soft(loads(read + '; cat other/SKILL.md', disk + 'cat: other/SKILL.md: No such file')).toHaveLength(1);
+  expect.soft(loads(read + '; cat otherdemo/SKILL.md', disk + 'cat: otherdemo/SKILL.md: EACCES')).toHaveLength(1);
+  expect.soft(loads('head ' + file + '; false', prefix + 'cat: ' + file + ': EACCES')).toEqual([]);
+  for (const command of [
+    '(false && ' + read + '); false', 'false && { (true)\n' + read + '; }',
+    'cat copy; false && { true; ' + read + '; }', 'cat copy; true || (true; ' + read + ')',
+    'cat copy; false &&\n' + read, 'cat copy; true ||\r\n' + read + '; false',
+    'cat copy; false && { (true)\n' + read + '; }',
+    'cat copy; false && { echo $(true); ' + read + '; }',
+    'cat copy; false && (echo $(true); ' + read + '; true)',
+    'cat copy; false && (echo $(echo $(true)); ' + read + '; true)',
+    'cat copy; false && { case a in a) echo hi;; esac; ' + read + '; }',
+    'cat copy; false && (case a in a) echo hi;; b) echo bye;; esac; ' + read + '; true)',
+    'cat copy; cat /dev/null # demo/SKILL.md\nfalse', "cat copy; false && bash -c 'true; " + read + "'",
+  ]) expect.soft(loads(command, disk), command).toEqual([]);
+});
+
+it('keeps an unconditional grouped cmd read when a later command fails', () => {
+  const skills = pendingSkills(1);
+  const file = 'demo\\SKILL.md';
+  const disk = 'Demo skill instructions\r\n';
+  skills.observe('id', 'shell', { command: 'cmd /c "(echo a & type ' + file + ') & exit /b 1"' });
+  expect(skills.finish('id', true, 'a\r\n' + disk, (name) => name === file ? disk : undefined)).toHaveLength(1);
 });

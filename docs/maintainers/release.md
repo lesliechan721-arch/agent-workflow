@@ -14,7 +14,7 @@ CLI 产品由五个紧密耦合的同版本 npm 包组成：
 | `@lesliechan721/aw-windows-job-win32-arm64` | Windows arm64 原生可执行 helper；`os: ["win32"]`, `cpu: ["arm64"]` |
 | `@lesliechan721/aw-plugin-core` | 平台中立的 Manifest、Schema、确定性 Catalog 校验与确定性摘要合同 |
 | `@lesliechan721/agent-skill-eval` | 独立多 Agent Skill Eval 引擎与 CLI；依赖 Core 并声明两架构 Windows Job `optionalDependencies` |
-| `@lesliechan721/aw` | CLI 顶层发布包；依赖 Core 并声明两架构 Windows Job `optionalDependencies`（与 `agent-skill-eval` 零运行时互依） |
+| `@lesliechan721/aw` | CLI 顶层发布包；依赖 Core 与精确同版本 `agent-skill-eval`（仅用于 `aw dev eval` 单向薄转发），并声明两架构 Windows Job `optionalDependencies` |
 
 ### 1.1 原生 Windows Helper 与源码边界
 
@@ -26,7 +26,7 @@ CLI 产品由五个紧密耦合的同版本 npm 包组成：
 
 ### 1.2 依赖解析与离线边界
 
-- `@lesliechan721/aw` 与 `@lesliechan721/agent-skill-eval` 为严格无环平级兄弟包，各自通过构建期嵌入的 `process-runtime` 从自身 `optionalDependencies` 解析适用平台包，两者均可完全独立安装并运行；新候选固定校验 6 项内部锁文件依赖（两包各 1 项 Core `dependencies` + 各 2 项 Windows `optionalDependencies`），同时在对比或读取历史已发布基线（如 `cli-v0.1.0-beta.115`）时保留只读历史拓扑兼容。
+- **5 包 7 边严格无环拓扑与单向隔离验证**：新候选固定校验 7 项内部同版本依赖（`aw` 依赖 `aw-plugin-core`、`agent-skill-eval` 及两架构 Windows `optionalDependencies` 共 4 边；`agent-skill-eval` 依赖 `aw-plugin-core` 及两架构 Windows `optionalDependencies` 共 3 边），两者各自通过构建期嵌入的 `process-runtime` 从自身 `optionalDependencies` 解析适用平台包。安装 `aw` 时必须从同批 tarball 解析精确同版本 `agent-skill-eval`（排除 workspace、全局 PATH 或远端 registry 补齐）；单独安装 `agent-skill-eval` 仍零依赖 `aw` 且独立可用。对比或读取不可变历史已发布基线时，按完整 manifest + lockfile 签名只读兼容历史 4 边拓扑（如 `cli-v0.1.0-beta.115`）与 6 边基线，不将新候选误降级为旧拓扑。
 - Windows 缺少 optional dependency 时，需要原生工具的操作在启动前失败；重新安装当前 CLI/Eval 并包含 optional dependencies 即可恢复。
 - 运行时绝对不访问 npm registry，不使用 AW 原生 cache、预取、离线 import 或原生 registry 配置。离线安装沿用包管理器缓存或预先准备的同版本完整依赖包。
 

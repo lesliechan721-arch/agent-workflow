@@ -1735,6 +1735,7 @@ export const REPORT_SCRIPT = `(function () {
       var itemCls = ck.status === 'unscored' ? 'is-excl' : 'is-fail';
       var badgeCls = ck.status === 'unscored' ? 'is-excl' : 'is-fail';
       var detailParts = [];
+      if (ck.resolvedJudge) detailParts.push(judgeLabel(ck.resolvedJudge));
       if (ck.score != null) detailParts.push('评分：' + ck.score);
       if (ck.code) detailParts.push('代码：' + ck.code);
       if (ck.evidence) detailParts.push(ck.evidence);
@@ -1784,6 +1785,7 @@ export const REPORT_SCRIPT = `(function () {
       var hasUnrestrictedPassed = false;
       passedChecks.forEach(function (ck) {
         var note = [checkKindLabel(ck.kind)];
+        if (ck.resolvedJudge) note.push(judgeLabel(ck.resolvedJudge));
         if (ck.score != null) note.push('评分 ' + ck.score);
         if (ck.evidence) note.push(ck.evidence);
         var rowContent = [el('span', { className: 'passed-check-name', text: ck.id })];
@@ -1881,7 +1883,7 @@ export const REPORT_SCRIPT = `(function () {
     var techLines = [];
     if (t.meta) {
       techLines.push('隔离：' + isolationLabel(t.meta.isolation) + ' · 驱动：' + t.meta.driverId + (t.meta.driverVersion ? ' ' + t.meta.driverVersion : ''));
-      techLines.push('模型：请求=' + (t.meta.requestedModel || '默认') + ' / 观测=' + (t.meta.observedModel || '未回报'));
+      techLines.push('模型：请求=' + modelLabel(t.meta.requestedModel, t.meta.requestedEffort) + ' / 观测=' + (t.meta.observedModel || '未回报'));
       if (t.meta.effectiveObservability) {
         techLines.push('观测：toolTrace=' + t.meta.effectiveObservability.toolTrace + ', skillLoad=' + t.meta.effectiveObservability.skillLoadObservability + ', streamComplete=' + String(t.meta.streamComplete));
       }
@@ -1986,8 +1988,22 @@ export const REPORT_SCRIPT = `(function () {
     hostPopover.style.top = top + 'px';
   }
 
+  function modelLabel(model, effort) {
+    return (model || '默认') + (effort ? '@' + effort : '');
+  }
+
+  function judgeLabel(agent) {
+    return agent.driver + (agent.acpPreset ? '/' + agent.acpPreset : '') + ':' + modelLabel(agent.model, agent.effort);
+  }
+
   function syncTopbar() {
-    if (brandMeta) brandMeta.textContent = MODEL.runName || '';
+    var judges = (activeGrade().resolvedJudges || []).map(function (entry) {
+      return judgeLabel(entry.agent) + ' (' + entry.source + ')';
+    });
+    if (brandMeta) {
+      brandMeta.textContent = (MODEL.runName || '') + (judges.length ? ' · 评判器 ' + judges.join('、') : '');
+      brandMeta.title = brandMeta.textContent;
+    }
     clear(regradeSelect);
     GRADES.forEach(function (g) {
       var label = g.gradeId;
@@ -2035,7 +2051,8 @@ export const REPORT_SCRIPT = `(function () {
         : rate === 100 ? 'is-top'
         : rate < 70 ? 'is-low' : 'is-warn';
 
-      var headChildren = [el('span', { className: 'a-combo-name', text: col.label, title: col.label })];
+      var title = col.label + ' · ' + modelLabel(col.model, col.effort);
+      var headChildren = [el('span', { className: 'a-combo-name', text: title, title: title })];
       if (st.hostShared) {
         headChildren.push(el('button', {
           type: 'button',

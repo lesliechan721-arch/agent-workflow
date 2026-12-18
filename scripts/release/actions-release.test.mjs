@@ -41,7 +41,7 @@ async function fixture(t) {
       name, version: base,
       ...(index >= 3 ? { os: ['win32'], cpu: [index === 3 ? 'x64' : 'arm64'] } : {}),
       ...(index === 0 || index === 2 ? {
-        dependencies: { [packages[1][1]]: `workspace:${base}` },
+        dependencies: { [packages[1][1]]: `workspace:${base}`, ...(directory === 'cli' ? { [packages[0][1]]: `workspace:${base}` } : {}) },
         optionalDependencies: Object.fromEntries(packages.slice(3).map(([, name]) => [name, `workspace:${base}`])),
       } : {}),
     };
@@ -57,8 +57,12 @@ async function fixture(t) {
   await fs.writeFile(path.join(repoRoot, '.gitignore'), '.release/\n');
   await fs.writeFile(path.join(repoRoot, 'pnpm-lock.yaml'), [
     "lockfileVersion: '9.0'", 'importers:',
+    ...['plugin-core', 'aw-windows-job-win32-x64', 'aw-windows-job-win32-arm64'].map((dir) => `  packages/${dir}: {}`),
     ...['agent-skill-eval', 'cli'].flatMap((directory) => [
       `  packages/${directory}:`, '    dependencies:',
+      ...(directory === 'cli' ? [
+        "      '@lesliechan721/agent-skill-eval':", `        specifier: workspace:${base}`, '        version: link:../agent-skill-eval',
+      ] : []),
       "      '@lesliechan721/aw-plugin-core':", `        specifier: workspace:${base}`, '        version: link:../plugin-core',
       '    optionalDependencies:',
       ...packages.slice(3).flatMap(([folder, name]) => [`      '${name}':`, `        specifier: workspace:${base}`, `        version: link:../${folder}`]),

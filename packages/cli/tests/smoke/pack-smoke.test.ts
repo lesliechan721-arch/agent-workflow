@@ -195,6 +195,7 @@ async function listBuildSnapshotEntries(root: string): Promise<string[]> {
 async function installDeclaredDependencyOnlyView(
   unpackedPackageRoot: string,
   workspacePackageRoot: string,
+  evalTarballPath: string,
 ): Promise<void> {
   const packageJson = await fs.readJson(
     path.join(unpackedPackageRoot, 'package.json'),
@@ -210,8 +211,13 @@ async function installDeclaredDependencyOnlyView(
       ...dependencyName.split('/'),
     );
     const targetDependency = path.join(nodeModulesRoot, ...dependencyName.split('/'));
-    await expect(fs.pathExists(sourceDependency)).resolves.toBe(true);
     await fs.ensureDir(path.dirname(targetDependency));
+    if (dependencyName === '@lesliechan721/agent-skill-eval') {
+      const unpacked = await unpackTarball(evalTarballPath, path.dirname(targetDependency));
+      await fs.rename(unpacked, targetDependency);
+      continue;
+    }
+    await expect(fs.pathExists(sourceDependency)).resolves.toBe(true);
     await fs.symlink(
       sourceDependency,
       targetDependency,
@@ -537,7 +543,9 @@ describe('pack smoke', () => {
       expect(metadata.dependencies?.['@lesliechan721/aw-native-runtime']).toBeUndefined();
       for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'devDependencies']) {
         for (const dependency of ['aw-native-runtime', 'aw-process-runtime', 'aw-web-ui', 'aw', 'agent-skill-eval']) {
-          expect(metadata[field]?.[`@lesliechan721/${dependency}`]).toBeUndefined();
+          const expected = name === 'cli' && field === 'dependencies' && dependency === 'agent-skill-eval'
+            ? metadata.version : undefined;
+          expect(metadata[field]?.[`@lesliechan721/${dependency}`]).toBe(expected);
         }
       }
       if (name === 'cli') {
@@ -587,13 +595,14 @@ describe('pack smoke', () => {
     npmLogSource.cache = npmCache.trim();
     markStage('npm install tarballs start');
     try {
-      for (const [prefix, consumer] of [[installPrefix, cliTarballPath], [evalPrefix, evalTarballPath]] as const) {
+      for (const prefix of [installPrefix, evalPrefix]) {
         await execFileAsync(process.execPath, [
           npmCli, 'install', ...npmDiagnosticsArgs, '--global',
           ...(process.platform === 'win32' ? [] : ['--omit=optional']),
           '--ignore-scripts', '--prefix', prefix,
           ...(windowsJobTarballPath ? [windowsJobTarballPath] : []),
-          coreTarballPath, consumer,
+          '--@lesliechan721:registry=http://127.0.0.1:1/', '--fetch-retries=0',
+          coreTarballPath, evalTarballPath, ...(prefix === installPrefix ? [cliTarballPath] : []),
         ], { cwd: tempRoot, env: envWithoutNodePath, maxBuffer: 20 * 1024 * 1024 });
       }
     } finally {
@@ -670,20 +679,25 @@ describe('pack smoke', () => {
     const installedCliRoot = path.join(globalNodeModules, '@lesliechan721', 'aw');
     const evalModules = path.join(evalPrefix, process.platform === 'win32' ? '' : 'lib', 'node_modules');
     const installedEvalRoot = path.join(evalModules, '@lesliechan721', 'agent-skill-eval');
+    const forwardedEvalRoot = path.join(globalNodeModules, '@lesliechan721', 'agent-skill-eval');
+    expect((await fs.lstat(forwardedEvalRoot)).isSymbolicLink()).toBe(false);
+    await expect(fs.pathExists(path.join(evalModules, '@lesliechan721', 'aw'))).resolves.toBe(false);
     for (const [consumer, sibling, entry] of [
       [installedCliRoot, 'agent-skill-eval', 'dist/process-runtime/windows-job.js'],
       [installedEvalRoot, 'aw', 'dist/index.js'],
     ] as const) {
       const modules = path.dirname(path.dirname(consumer));
       expect((await fs.lstat(path.join(modules, '@lesliechan721/aw-plugin-core'))).isSymbolicLink()).toBe(false);
-      await expect(fs.pathExists(path.join(modules, '@lesliechan721', sibling))).resolves.toBe(false);
       const probe = [
         "import assert from 'node:assert/strict';",
         "import { realpath } from 'node:fs/promises';",
         "const {prepareWindowsJobHelper} = await import(process.argv[1]);",
         "const core = await import('@lesliechan721/aw-plugin-core/skill-digest');",
         "assert.equal(typeof core.computeCanonicalDirectoryDigest, 'function');",
-        "await assert.rejects(import('@lesliechan721/' + process.argv[2]), {code:'ERR_MODULE_NOT_FOUND'});",
+        "import { fileURLToPath } from 'node:url';",
+        "if (process.argv[2] === 'aw') await assert.rejects(import('@lesliechan721/aw'), {code:'ERR_MODULE_NOT_FOUND'});",
+        "else assert.equal(fileURLToPath(import.meta.resolve('@lesliechan721/agent-skill-eval/bin')),",
+        "  await realpath('../agent-skill-eval/dist/bin.js'));",
         "const arch = process.argv[3];",
         "const resolve = () => prepareWindowsJobHelper({platform:'win32', arch});",
         "if (process.argv[4]) assert.equal(await realpath(await resolve()), await realpath(process.argv[4]));",
@@ -770,6 +784,19 @@ describe('pack smoke', () => {
       markStage(`${stage} end`);
       return result;
     };
+    const evalVersion = {
+      name: '@lesliechan721/agent-skill-eval', version: cliPackageJson.version, capabilities: ['aw.eval-cli.v2'],
+    };
+    const evalOptions = { cwd: tempRoot, env: externalAuthoringEnv };
+    const forwarded = await execAw(['dev', 'eval', 'version', '--json'], evalOptions);
+    expect(JSON.parse(forwarded.stdout)).toEqual(evalVersion);
+    const suite = path.join(tempRoot, 'pack-cases.json');
+    await fs.writeJson(suite, {
+      schemaVersion: 'aw.eval-suite.v1', suite: { id: 'pack' },
+      cases: [{ id: 'sample', prompt: 'test', checks: [{ id: 'clean', kind: 'tool-trace', maxCalls: 0 }] }],
+    });
+    const evalValidation = await execAw(['dev', 'eval', 'cases', 'validate', suite, '--json'], evalOptions);
+    expect(JSON.parse(evalValidation.stdout).cases[0].caseKey).toBe('pack::sample');
     for (const packageName of [
       '@lesliechan721/aw',
       '@lesliechan721/aw-plugin-core',
@@ -1660,6 +1687,10 @@ describe('pack smoke', () => {
       bin: { 'aw-skill-eval': string };
     };
     await expect(fs.pathExists(evalBin)).resolves.toBe(true);
+    const standalone = await execFileAsync(process.execPath, [
+      path.resolve(installedEvalRoot, installedEvalManifest.bin['aw-skill-eval']), '--version', '--json',
+    ], evalOptions);
+    expect(JSON.parse(standalone.stdout)).toEqual(evalVersion);
     markStage('installed Eval help start');
     const evalHelp = await execFileAsync(
       process.platform === 'win32' ? process.execPath : evalBin,
@@ -1673,8 +1704,9 @@ describe('pack smoke', () => {
     );
     markStage('installed Eval help end');
     expect(JSON.parse(evalHelp.stdout).commands).toEqual(expect.arrayContaining([
-      expect.stringMatching(/^cases validate /u), expect.stringMatching(/^drivers inspect /u),
-      'doctor', expect.stringMatching(/^config show /u), expect.stringMatching(/^run --plan /u), expect.stringMatching(/^regrade /u), expect.stringMatching(/^report /u),
+      expect.stringMatching(/^cases validate(?: |$)/u), expect.stringMatching(/^drivers inspect(?: |$)/u),
+      expect.stringMatching(/^doctor(?: |$)/u), expect.stringMatching(/^config show(?: |$)/u),
+      expect.stringMatching(/^run(?: |$)/u), expect.stringMatching(/^regrade(?: |$)/u), expect.stringMatching(/^report(?: |$)/u),
     ]));
     expect(evalHelp.stdout).not.toMatch(/capabilities|spec validate|audit validate|result validate/u);
     expect(evalHelp.stderr).toBe('');
@@ -1684,7 +1716,7 @@ describe('pack smoke', () => {
 
   it('packs the CLI tarball without the staged plugins-dist snapshot', smokeCase(async () => {
     const packageRoot = path.join(repoRoot(), 'packages', 'cli');
-    const { packageRoot: unpackedPackageRoot } = await preparePackedCli();
+    const { packageRoot: unpackedPackageRoot, evalTarballPath } = await preparePackedCli();
     const unpackedFiles = await listFilesRecursively(unpackedPackageRoot);
     await expect(fs.pathExists(path.join(unpackedPackageRoot, 'dist', 'index.js'))).resolves.toBe(true);
     await expect(fs.pathExists(path.join(
@@ -1737,12 +1769,12 @@ describe('pack smoke', () => {
       },
       files: ['dist/'],
     });
-    expect(unpackedPackageJson.dependencies['@lesliechan721/agent-skill-eval']).toBeUndefined();
+    expect(unpackedPackageJson.dependencies['@lesliechan721/agent-skill-eval']).toBe(unpackedPackageJson.version);
     expect(unpackedPackageJson.dependencies['@lesliechan721/aw-plugin-core'])
       .toBe(unpackedPackageJson.version);
     expect(unpackedPackageJson.bin).toEqual({ aw: './dist/index.js' });
 
-    await installDeclaredDependencyOnlyView(unpackedPackageRoot, packageRoot);
+    await installDeclaredDependencyOnlyView(unpackedPackageRoot, packageRoot, evalTarballPath);
     const isolatedVersion = await execFileAsync(
       process.execPath,
       [path.join(unpackedPackageRoot, 'dist', 'index.js'), '--version', '--json'],
@@ -1824,8 +1856,8 @@ describe('pack smoke', () => {
   }));
 
   it('validates the staging package manager from the unpacked tarball runtime', smokeCase(async () => {
-    const { packageRoot, tempRoot } = await preparePackedCli();
-    await installDeclaredDependencyOnlyView(packageRoot, path.join(repoRoot(), 'packages', 'cli'));
+    const { packageRoot, tempRoot, evalTarballPath } = await preparePackedCli();
+    await installDeclaredDependencyOnlyView(packageRoot, path.join(repoRoot(), 'packages', 'cli'), evalTarballPath);
     const packageJson = await fs.readJson(path.join(packageRoot, 'package.json')) as {
       dependencies: Record<string, string>;
     };
@@ -1857,7 +1889,7 @@ describe('pack smoke', () => {
   it('bundles manually invoked Skills from the unpacked tarball runtime', smokeCase(async () => {
     const root = repoRoot();
     const packageRoot = path.join(root, 'packages', 'cli');
-    const { packageRoot: unpackedPackageRoot, tempRoot } = await preparePackedCli();
+    const { packageRoot: unpackedPackageRoot, tempRoot, evalTarballPath } = await preparePackedCli();
     const tempRepo = path.join(tempRoot, 'repo');
     const outputRoot = path.join(tempRoot, 'plugins-dist');
     registerSmokeWritableRoot(tempRepo, 'pack smoke manual Skill repo root');
@@ -1875,7 +1907,7 @@ describe('pack smoke', () => {
     await fs.outputFile(path.join(sourceRoot, 'skills/review/README.md'), '# Manual Review\n');
     await fs.outputFile(path.join(sourceRoot, 'skills/review/agents/openai.yaml'), 'policy:\n  allow_implicit_invocation: false\n');
 
-    await installDeclaredDependencyOnlyView(unpackedPackageRoot, packageRoot);
+    await installDeclaredDependencyOnlyView(unpackedPackageRoot, packageRoot, evalTarballPath);
     await installCurrentSmokeDistIsolationBridge(unpackedPackageRoot);
     const { bundlePlugins } = (await import(
       pathToFileURL(path.join(unpackedPackageRoot, 'dist', 'scripts', 'bundle-plugins.js')).href

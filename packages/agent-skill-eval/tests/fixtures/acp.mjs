@@ -17,9 +17,29 @@ let turn = 0;
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line);
   if (trace) appendFileSync(trace, line + '\n');
+  if (mode === 'long-failure' && method === 'session/prompt') {
+    const message = 'rejected\n   by provider ' + 'x'.repeat(320) + ' token=' + 'literal-sensitive'.repeat(50) + ' ' + 'y'.repeat(300);
+    send({ id, error: { code: -32000, message } });
+    continue;
+  }
+  if (mode === 'fail-' + method || mode === 'early-exit') {
+    console.error('provider refused token=stderr-canary');
+    if (mode === 'early-exit') process.exit(5);
+    send({ id, error: { code: -32000, message: 'RPC denied password=rpc-canary' } });
+    continue;
+  }
   if (method === 'initialize') send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
-  if (method === 'session/new') send({ id, result: { sessionId: 's', models: { currentModelId: 'fake' } } });
-  if (method === 'session/set_model') send({ id, result: {} });
+  if (method === 'session/new') {
+    const configOptions = [{ category: 'thought_level', id: 'effort', currentValue: 'low' }];
+    if (mode.includes('config_option'))
+      configOptions.push({ category: 'model', id: 'llm', currentValue: 'fake' });
+    send({ id, result: { sessionId: 's', models: { currentModelId: 'fake' }, configOptions } });
+  }
+  if (method === 'session/set_model')
+    send({ id, result: mode === 'confirm-model' ? { modelId: 'reported' } : {} });
+  if (method === 'session/set_config_option')
+    send({ id, result: mode === 'confirm-config_option'
+      ? { configOptions: [{ id: 'llm', category: 'model', currentValue: 'reported' }] } : {} });
   if (method !== 'session/prompt') continue;
   const update = (sessionUpdate, fields) =>
     send({ method: 'session/update', params: { sessionId: 's', update: { sessionUpdate, ...fields } } });
@@ -59,7 +79,14 @@ for await (const line of createInterface({ input: process.stdin })) {
     );
   }
   const call = { toolCallId: 'r', name: 'read_file', args: { Path: '/x/demo/SKILL.md' } };
-  if (mode === 'unfinished-read') {
+  if (mode === 'compound') {
+    for (const [toolCallId, { command, output }] of Object.entries(JSON.parse(params.prompt[0].text))) {
+      update('tool_call', { toolCallId, name: 'bash', args: { command } });
+      update('tool_call_update', {
+        toolCallId, status: 'failed', content: [{ type: 'content', content: { type: 'text', text: output } }],
+      });
+    }
+  } else if (mode === 'unfinished-read') {
     update('tool_call', { ...call, status: 'in_progress' });
   } else if (mode === 'acp' && turn === 1) {
     update('tool_call', {

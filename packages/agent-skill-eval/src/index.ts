@@ -1,8 +1,8 @@
 export * from './types.js';
-export { resolveAcpPreset } from './validate.js';
+export { parseTier, resolveAcpPreset } from './validate.js';
 export * from './suite/index.js';
 export { runProviderProcess, prepareWindowsJobHelper } from '@lesliechan721/aw-process-runtime';
-export * from './plan/index.js';
+export { loadPlan, parseAgent, parsePlan, selectedCases, type Plan, type PlanOptions } from './plan/index.js';
 export { isolatedEnv } from './runner/environment.js';
 export * from './grader/results.js';
 export * from './metrics/index.js';

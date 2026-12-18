@@ -4,14 +4,14 @@ import { randomUUID } from 'node:crypto';
 import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { loadUserConfig, resolveJudgeSpecOrPreset } from './config/index.js';
+import { type ConfigEdit, editUserConfig, loadUserConfig, resolveConfigPath, resolveJudgeSpecOrPreset } from './config/index.js';
 import { collectSuiteWarnings, loadSuites } from './suite/index.js';
-import { parseAgent } from './plan/index.js';
-import { ensure, EvalError, isPathInside, noLinks } from './common.js';
+import { parseAgent, parseTier } from './validate.js';
+import { ensure, envValue, EvalError, isPathInside, noLinks } from './common.js';
 import { getDriver } from './drivers/index.js';
 import { dryRunPlan, dryRunRegrade } from './runner/dry-run.js';
 import { runPlan } from './runner/index.js';
-import { redactor, scrub } from './runner/environment.js';
+import { environmentRedactor, scrub } from './runner/environment.js';
 import { regrade, type Grade } from './grader/index.js';
 import { buildHtmlReportModel, loadGrade, renderHtmlReport, terminalTable } from './report/html-report.js';
 import type { EvalDriverId } from './types.js';
@@ -68,12 +68,43 @@ const RESERVED_RUN_ENTRIES = new Set([
   'comparisons',
 ]);
 
-async function assertSafeHtmlOutput(root: string, html: string): Promise<void> {
+// Loading selects one preset, but HTML must never replace any of them.
+// Resolve each environment source independently, including under --no-config.
+function protectedConfigPaths(config?: string): Set<string> {
+  const paths = new Set<string>();
+  if (config !== undefined) paths.add(resolveConfigPath({ config }).configPath!);
+  for (const key of ['AW_SKILL_EVAL_CONFIG', 'XDG_CONFIG_HOME', process.platform === 'win32' ? 'APPDATA' : 'HOME']) {
+    const value = envValue(process.env, key);
+    if (!value) continue;
+    try {
+      const { configPath } = resolveConfigPath({ env: { [key]: value } });
+      if (configPath) paths.add(configPath);
+    } catch (error) {
+      // Commands that actually load this source validate it in loadUserConfig.
+      if (!(error instanceof EvalError && error.code === 'invalidArguments')) throw error;
+    }
+  }
+  return paths;
+}
+
+async function assertSafeHtmlOutput(root: string, html: string, configPaths: ReadonlySet<string>): Promise<void> {
+  await noLinks(html);
   const runRoot = await canonicalizeExistingAncestor(root);
   const target = await canonicalizeExistingAncestor(html);
   const fold = process.platform === 'darwin' || process.platform === 'win32';
   const base = fold ? runRoot.toLowerCase() : runRoot;
   const file = fold ? target.toLowerCase() : target;
+  for (const configPath of configPaths) {
+    let config: string;
+    try {
+      config = await canonicalizeExistingAncestor(configPath);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOTDIR' && code !== 'EACCES' && code !== 'ELOOP' && code !== 'EPERM') throw error;
+      config = path.resolve(configPath);
+    }
+    ensure(file !== (fold ? config.toLowerCase() : config), 'HTML output overlaps Eval config');
+  }
   if (isPathInside(base, file, { allowEqual: true })) {
     const relative = path.relative(base, file);
     const first = relative.split(path.sep)[0]?.toLowerCase() ?? '';
@@ -112,6 +143,11 @@ async function main() {
       config: value,
       'no-config': flag,
       plan: value,
+      tier: { ...value, multiple: true },
+      platform: value,
+      label: value,
+      default: flag,
+      'no-default': flag,
       out: value,
       target: { ...value, multiple: true },
       suite: { ...value, multiple: true },
@@ -126,27 +162,80 @@ async function main() {
       'allow-partial': flag,
       'strict-isolation': flag,
       'allow-unrestricted-judge': flag,
-      help: flag,
+      help: { ...flag, short: 'h' },
+      version: flag,
     },
   });
   if (v.help)
     return {
       commands: [
+        'version',
         'cases validate <suite...>',
         'drivers inspect [driver[/preset][:model[@effort]]] [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config]',
-        'doctor',
+        'doctor [--models] [--config FILE | --no-config]',
         'config show [--config FILE | --no-config]',
-        'run --plan FILE [--suite FILE...] [--target NAME...] [--judge SPEC] [--config FILE | --no-config] [--strict-isolation] (--out DIR | --dry-run)',
-        'regrade DIR [--suite FILE...] [--grade-id ID] [--judge SPEC] [--config FILE | --no-config] [--dry-run]',
-        'report DIR [--html FILE] [--grade ID] [--compare-grade ID]',
+        'config set-target NAME --platform PLATFORM --agent SPEC [--tier TIER...] [--label TEXT] [--default | --no-default] [--config FILE] [--json]',
+        'config set-judge NAME --agent SPEC [--label TEXT] [--default] [--config FILE] [--json]',
+        'config set-default-judge NAME-OR-SPEC [--config FILE] [--json]',
+        'config unset (target NAME | judge NAME | default-judge) [--config FILE] [--json]',
+        'run --plan FILE [--suite FILE...] [--target NAME... | --tier TIER] [--judge SPEC] [--config FILE | --no-config] [--strict-isolation] [--grade-id ID] [--allow-unrestricted-judge] [--out DIR] [--html FILE] [--dry-run] [--json]',
+        'regrade DIR [--strict-isolation] [--suite FILE...] [--grade-id ID] [--judge SPEC] [--config FILE | --no-config] [--allow-partial] [--allow-unrestricted-judge] [--html FILE] [--compare-grade ID] [--dry-run] [--json]',
+        'report DIR [--html FILE] [--grade ID] [--compare-grade ID] [--json]',
       ],
     };
   ensure(!v['dry-run'] || cmd === 'run' || cmd === 'regrade', '--dry-run command');
   ensure(!v.target || cmd === 'run', '--target command');
+  ensure(!v.tier || cmd === 'run' || (cmd === 'config' && sub === 'set-target'), '--tier command');
+  ensure(
+    !(v.platform !== undefined || v.label !== undefined || v.default || v['no-default']) || cmd === 'config',
+    'config flags',
+  );
+  if (cmd === 'version' || v.version) {
+    ensure(v.version ? cmd === undefined : sub === undefined, 'version arguments');
+    const { name, version } = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
+    return v.json ? { name, version, capabilities: ['aw.eval-cli.v2'] } : version;
+  }
   const configOptions = { config: v.config, noConfig: v['no-config'] };
-  if (cmd === 'config' && sub === 'show') {
-    ensure(!args.length, 'config show arguments');
-    return loadUserConfig(configOptions);
+  if (cmd === 'config') {
+    const allowed = ['config', 'no-config', 'json'];
+    if (sub === 'set-judge' || sub === 'set-target') allowed.push('agent', 'label', 'default');
+    if (sub === 'set-target') allowed.push('platform', 'tier', 'no-default');
+    ensure(Object.keys(v).every((key) => allowed.includes(key)), 'config options');
+    if (sub === 'show') {
+      ensure(!args.length, 'config show arguments');
+      return loadUserConfig(configOptions);
+    }
+    ensure(!v['no-config'] && !(v.default && v['no-default']), 'config edit options');
+    const [name, key] = args;
+    ensure(name && (sub === 'unset' || args.length === 1), 'config arguments');
+    let edit: ConfigEdit;
+    switch (sub) {
+      case 'set-target':
+        ensure(v.platform && v.agent, '--platform and --agent');
+        edit = {
+          kind: sub, name, platform: v.platform, agent: v.agent, tiers: v.tier,
+          label: v.label, default: v['no-default'] ? false : v.default,
+        };
+        break;
+      case 'set-judge':
+        ensure(v.agent, '--agent');
+        edit = { kind: sub, name, agent: v.agent, label: v.label, default: v.default };
+        break;
+      case 'set-default-judge':
+        edit = { kind: sub, spec: name };
+        break;
+      case 'unset':
+        if (name === 'default-judge' && args.length === 1) edit = { kind: sub, group: name };
+        else {
+          ensure((name === 'target' || name === 'judge') && key && args.length === 2, 'config unset');
+          edit = { kind: sub, group: name, name: key };
+        }
+        break;
+      default:
+        throw new EvalError('invalidArguments', 'Use --help to list config commands.', 2);
+    }
+    const result = await editUserConfig(edit, configOptions);
+    return v.json ? result : ['已更新 ' + result.configPath, ...result.warnings].join('\n');
   }
   if (cmd === 'cases' && sub === 'validate') {
     const suites = await loadSuites([...(v.suite ?? []), ...args]);
@@ -190,23 +279,35 @@ async function main() {
   const opts = {
     signal: controller.signal,
     gradeId: v['grade-id'],
+    strictIsolation: v['strict-isolation'],
     allowUnrestrictedJudge: v['allow-unrestricted-judge'],
   };
+  const html = v.html && !v['dry-run'] ? path.resolve(v.html) : undefined;
+  // Fail before invoking models or workspace commands, then recheck the
+  // filesystem immediately before publishing into the completed run.
+  const configPaths = html ? protectedConfigPaths(v.config) : new Set<string>();
+  const outputRoot = cmd === 'run' ? v.out : sub;
+  if (html && outputRoot && cmd !== 'report') await assertSafeHtmlOutput(outputRoot, html, configPaths);
   let grade: Grade;
   let root: string;
   if (cmd === 'run') {
     ensure(v.plan && !sub && (v.out || v['dry-run']), '--plan and --out');
+    ensure(!v.tier || (v.tier.length === 1 && !v.target), '--tier selection');
+    const tier = v.tier ? parseTier(v.tier[0]) : undefined;
     const { config } = await loadUserConfig(configOptions);
     const runOptions = {
       ...opts,
       allowPartial: v['allow-partial'],
-      strictIsolation: v['strict-isolation'],
       userConfig: config,
       targetOverrides: v.target,
+      tier,
       suiteOverride: v.suite,
       judgeOverride: v.judge,
     };
-    if (v['dry-run']) return dryRunPlan(v.plan, runOptions);
+    if (v['dry-run']) {
+      const report = await dryRunPlan(v.plan, { ...runOptions, outputDir: v.out });
+      return v.json ? report : report.humanSummary;
+    }
     root = v.out!;
     grade = await runPlan(v.plan, root, runOptions);
   } else if (cmd === 'regrade' || cmd === 'report') {
@@ -220,14 +321,15 @@ async function main() {
           : undefined;
       const judge = v.judge === undefined ? undefined : resolveJudgeSpecOrPreset(v.judge, config);
       const gradeOptions = { ...opts, judge, suite: v.suite?.concat(args), allowPartial: v['allow-partial'] };
-      if (v['dry-run']) return dryRunRegrade(root, gradeOptions);
+      if (v['dry-run']) {
+        const report = await dryRunRegrade(root, gradeOptions);
+        return v.json ? report : report.humanSummary;
+      }
       grade = await regrade(root, gradeOptions);
     } else grade = v.grade === undefined ? await defaultGrade(root) : await loadGrade(root, v.grade);
   } else throw new EvalError('invalidArguments', 'Use --help to list commands.', 2);
-  if (v.html) {
-    const html = path.resolve(v.html);
-    await noLinks(html);
-    await assertSafeHtmlOutput(root, html);
+  if (html) {
+    await assertSafeHtmlOutput(root, html, configPaths);
     const existing = await fs.lstat(html).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error;
     });
@@ -241,11 +343,7 @@ async function main() {
   }
   return v.json ? grade : terminalTable(grade);
 }
-const redact = redactor(
-  Object.entries(process.env).flatMap(([key, value]) =>
-    value && value.length >= 8 && /(?:_API_KEY|_TOKEN|_PASSWORD|_SECRET)$/i.test(key) ? [value] : [],
-  ),
-);
+const redact = environmentRedactor();
 try {
   const result = await main();
   const output = typeof result === 'string' ? redact(result) : scrub(result, redact);
@@ -255,14 +353,20 @@ try {
       : JSON.stringify(output, null, process.argv.includes('--json') ? 0 : 2),
   );
 } catch (error) {
+  const parseArgError =
+    error instanceof TypeError &&
+    typeof (error as NodeJS.ErrnoException).code === 'string' &&
+    (error as NodeJS.ErrnoException).code!.startsWith('ERR_PARSE_ARGS_');
   const e =
     error instanceof EvalError
       ? error
-      : new EvalError(
-          'evaluationFailed',
-          String(error),
-          error instanceof SyntaxError || error instanceof TypeError ? 2 : 1,
-        );
+      : parseArgError
+        ? new EvalError('invalidArguments', error.message, 2)
+        : new EvalError(
+            'evaluationFailed',
+            String(error),
+            error instanceof SyntaxError || error instanceof TypeError ? 2 : 1,
+          );
   process.exitCode = e.exit;
   console.log(JSON.stringify({ code: e.code, message: redact(e.message) }));
 } finally {

@@ -77,6 +77,14 @@ export async function sandbox(runDir: string, host = process.env) {
 }
 export type Sandbox = Awaited<ReturnType<typeof sandbox>>;
 
+export function environmentRedactor() {
+  return redactor(
+    Object.entries(process.env).flatMap(([key, value]) =>
+      value && value.length >= 8 && /(?:_API_KEY|_TOKEN|_PASSWORD|_SECRET)$/i.test(key) ? [value] : [],
+    ),
+  );
+}
+
 export function redactor(secrets: string[] = []) {
   return (text: string): string => {
     for (const secret of secrets) if (secret) text = text.replaceAll(secret, '[REDACTED]');

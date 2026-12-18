@@ -1,13 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { parse } from 'yaml';
+import { isScalar, parseDocument } from 'yaml';
 
 import {
   calculateCanonicalDigest,
   normalizeStableTargetVersion,
 } from './release-model.mjs';
-import { CLI_RELEASE_PACKAGES, assertProductDependencies, productDependencies, stampProductDependencies, repoRoot as defaultRepoRoot, runReleaseGit } from './common.mjs';
+import { CLI_TOPOLOGIES, CLI_RELEASE_PACKAGES, assertProductDependencies, pointsToInternalPackage, productDependencies, stampProductDependencies, repoRoot as defaultRepoRoot, runReleaseGit } from './common.mjs';
 
 const BUMPS = new Set(['major', 'minor', 'patch']);
 const PLUGIN_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -94,47 +94,90 @@ export function bumpStableVersion(version, bump) {
   return `${major}.${minor}.${patch + 1n}`;
 }
 
-function versionedLockfile(contents, currentVersion, nextVersion, historical) {
-  normalizeStableTargetVersion(currentVersion);
-  normalizeStableTargetVersion(nextVersion);
-  const { importers } = parse(contents);
-  const specifier = new RegExp(`^([ \\t]*specifier: workspace:)${currentVersion.replaceAll('.', '\\.')}(?=\\r?$)`, 'gm');
-  const count = historical ? 4 : 6;
-  if ([...contents.matchAll(specifier)].length !== count) {
-    throw new Error(`pnpm-lock.yaml must contain ${historical ? 'four' : 'six'} exact specifier: workspace:${currentVersion} entries.`);
-  }
+function edgeCount(topology) {
+  return Object.values(CLI_TOPOLOGIES[topology]).flatMap((fields) => Object.values(fields).flat()).length;
+}
+
+// Select scalars by importer and dependency name. Replacing only their
+// source ranges preserves comments, quoting, line endings and unrelated pins.
+function lockfileEdges(contents, version, topology) {
+  const document = parseDocument(contents);
+  if (document.errors.length) throw document.errors[0];
+  const { importers } = document.toJS();
+  const ranges = [];
   for (const { name, relativePath } of CLI_RELEASE_PACKAGES) {
-    const importer = importers?.[path.posix.dirname(relativePath)];
+    const key = path.posix.dirname(relativePath);
+    const importer = assertObject(importers?.[key], `pnpm-lock.yaml importer ${key}`);
+    const expected = productDependencies(name, topology);
     const manifest = { name };
     for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'devDependencies']) {
-      manifest[field] = Object.fromEntries(Object.entries(importer?.[field] ?? {}).map(([key, entry]) => [key, entry.specifier]));
+      manifest[field] = Object.fromEntries(Object.entries(importer[field] ?? {}).map(([dep, entry]) => {
+        if (!expected[field]?.includes(dep) && pointsToInternalPackage(entry.version)) {
+          throw new Error(`Invalid pnpm-lock.yaml internal alias ${name} -> ${dep}.`);
+        }
+        return [dep, entry.specifier];
+      }));
     }
-    assertProductDependencies(manifest, `workspace:${currentVersion}`, historical);
-    for (const [field, names] of Object.entries(productDependencies(name, historical))) {
+    for (const [field, names] of Object.entries(expected)) {
       for (const dependency of names) {
+        const node = document.getIn(['importers', key, field, dependency, 'specifier'], true);
+        if (!isScalar(node) || node.value !== `workspace:${version}` || !node.range || node.anchor) {
+          throw new Error(`pnpm-lock.yaml must contain ${edgeCount(topology)} exact specifier: workspace:${version} entries. Invalid ${name} -> ${dependency}.`);
+        }
         const target = CLI_RELEASE_PACKAGES.find((entry) => entry.name === dependency);
         const directory = path.posix.basename(path.posix.dirname(target.relativePath));
         if (importer[field][dependency].version !== `link:../${directory}`) {
           throw new Error(`Invalid pnpm-lock.yaml link for ${name} -> ${dependency}.`);
         }
+        const [start, end] = node.range;
+        const raw = contents.slice(start, end);
+        if (![node.value, `'${node.value}'`, `"${node.value}"`].includes(raw)) {
+          throw new Error(`Unsupported pnpm-lock.yaml scalar for ${name} -> ${dependency}.`);
+        }
+        ranges.push(start + raw.indexOf(version));
       }
     }
+    assertProductDependencies(manifest, `workspace:${version}`, topology);
   }
-  return contents.replace(specifier, (_match, prefix) => `${prefix}${nextVersion}`);
+  return ranges;
+}
+
+function versionedLockfile(contents, currentVersion, nextVersion, topology) {
+  normalizeStableTargetVersion(currentVersion);
+  normalizeStableTargetVersion(nextVersion);
+  const ranges = lockfileEdges(contents, currentVersion, topology);
+  if (currentVersion === nextVersion) return contents;
+  let updated = contents;
+  for (const offset of ranges.sort((a, b) => b - a)) {
+    updated = updated.slice(0, offset) + nextVersion + updated.slice(offset + currentVersion.length);
+  }
+  lockfileEdges(updated, nextVersion, topology);
+  return updated;
 }
 
 export function synchronizeCliLockfile(contents, currentVersion, nextVersion) {
-  return versionedLockfile(contents, currentVersion, nextVersion, false);
+  return versionedLockfile(contents, currentVersion, nextVersion, 'phase2b');
 }
 
-export function assertLegacyCliLockfile(contents, version) {
-  versionedLockfile(contents, version, version, true);
+// Edge count selects a candidate, never proves it. Verify all five manifests
+// and the exact importer fields, versions and link destinations before use.
+export function publishedCliTopology(manifests, lock) {
+  const version = manifests[0].version;
+  const edges = manifests.flatMap((manifest) => ['dependencies', 'optionalDependencies']
+    .flatMap((field) => Object.keys(manifest[field] ?? {}).filter((name) => name.startsWith('@lesliechan721/'))));
+  const topology = Object.keys(CLI_TOPOLOGIES).find((key) => edgeCount(key) === edges.length);
+  if (!topology) throw new Error('Unknown published CLI dependency topology.');
+  for (const [index, { name }] of CLI_RELEASE_PACKAGES.entries()) {
+    const manifest = manifests[index];
+    if (manifest.name !== name || manifest.version !== version) throw new Error('Invalid published CLI baseline metadata.');
+    assertProductDependencies(manifest, `workspace:${version}`, topology);
+  }
+  versionedLockfile(lock, version, version, topology);
+  return topology;
 }
 
-// Only provenance checks may compare an old four-edge version bump.
-export function matchesHistoricalLockfile(before, after, currentVersion, nextVersion) {
-  const legacy = Boolean(parse(before).importers?.['packages/cli']?.dependencies?.['@lesliechan721/agent-skill-eval']);
-  return after === versionedLockfile(before, currentVersion, nextVersion, legacy);
+export function matchesHistoricalLockfile(before, after, currentVersion, nextVersion, topology) {
+  return after === versionedLockfile(before, currentVersion, nextVersion, topology);
 }
 
 export function parseTargetArgs(argv) {

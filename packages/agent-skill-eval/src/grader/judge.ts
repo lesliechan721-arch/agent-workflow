@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import { judgeSchema } from '../drivers/native.js';
-import { copyTree, EvalError, safePath } from '../common.js';
+import { clipDiagnostic, copyTree, EvalError, safePath } from '../common.js';
 import { prepareAuth } from '../drivers/auth.js';
 import { getDriver } from '../drivers/index.js';
 import { sumUsage } from '../metrics/index.js';
@@ -63,6 +63,8 @@ export async function judge(
   const box = await sandbox(ctx.root);
   const signal = AbortSignal.any([AbortSignal.timeout(ctx.timeoutMs), ...(ctx.signal ? [ctx.signal] : [])]);
   const secrets: string[] = [];
+  const redact = redactor(secrets);
+  const diagnostics: string[] = [];
   let session: EvalSession | undefined;
   const tokens: Usage[] = [];
   const result: Outcome = { status: 'error' };
@@ -73,6 +75,7 @@ export async function judge(
     session = await getDriver(driver).openSession({
       ...options,
       cwd: box.cwd,
+      scrub: redact,
       env: box.env,
       signal,
       isolation: { ...box.isolation, disableSkills: true },
@@ -114,13 +117,14 @@ export async function judge(
     let completed = false;
     for await (const event of session.sendTurn(prompt, { outputSchema: schema, signal })) {
       if (event.type === 'usage') tokens.push(event);
+      if (event.type === 'diagnostic') diagnostics.push(event.message || event.code);
       if (event.type === 'turn_end') {
         raw = event.finalText;
         structured = event.structuredOutput;
         completed = event.stopReason === 'completed';
       }
     }
-    if (!completed) throw new EvalError('judgeFailed');
+    if (!completed) throw new Error('Judge turn did not complete.');
     try {
       const value = structured === undefined ? parseJudgeText(raw) : structured;
       if (
@@ -143,29 +147,39 @@ export async function judge(
     } catch {
       throw new EvalError(
         'judgeInvalidStructuredOutput',
-        (structured === undefined ? raw : JSON.stringify(structured)).slice(0, 1024),
+        clipDiagnostic(redact(structured === undefined ? raw : JSON.stringify(structured)), 1024),
       );
     }
   } catch (error) {
-    result.code = error instanceof EvalError ? error.code : 'judgeFailed';
-    result.diagnostic = error instanceof Error ? error.message : String(error);
+    result.code =
+      error instanceof EvalError && !['driverClosed', 'acpClosed', 'acpRequestFailed'].includes(error.code)
+        ? error.code
+        : 'judgeFailed';
+    diagnostics.push(error instanceof Error ? error.message : String(error));
   } finally {
     try {
       if (session) {
         result.actualJudgeSafety = session.runtimeCapabilities.actualJudgeSafety;
         const closed = await session.close();
-        if (!closed.cleanupConfirmed)
-          Object.assign(result, {
-            status: 'error',
-            code: 'processCleanupUnconfirmed',
-            diagnostic: closed.diagnostics.join(' '),
-          });
+        for (const message of closed.diagnostics)
+          if (!diagnostics.some((d) => d.includes(message))) diagnostics.push(message);
+        if (!closed.cleanupConfirmed) {
+          result.status = 'error';
+          result.code = 'processCleanupUnconfirmed';
+        }
       }
     } finally {
       await box.dispose();
     }
   }
-  if (result.unrestricted) result.diagnostic = [credentialRisk, result.diagnostic].filter(Boolean).join(' ');
+  if (result.unrestricted) diagnostics.unshift(credentialRisk);
+  if (result.status === 'error') {
+    const detail = redact(diagnostics.join('\n')).replace(/\s+/g, ' ').trim();
+    if (result.code === 'judgeFailed') {
+      const failure = new EvalError('judgeFailed', clipDiagnostic(detail, 512) || 'Judge session failed without a response.');
+      result.diagnostic = failure.message;
+    } else result.diagnostic = detail;
+  } else if (result.unrestricted) result.diagnostic = credentialRisk;
   result.usage = sumUsage(tokens);
-  return scrub(result, redactor(secrets));
+  return scrub(result, redact);
 }

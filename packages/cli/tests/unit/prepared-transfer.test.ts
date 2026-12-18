@@ -49,7 +49,10 @@ async function fixture() {
       name: packageNames[index],
       version: targets.cli,
       ...(index === 3 || index === 4 ? {
-        dependencies: { [packageNames[2]!]: `workspace:${targets.cli}` },
+        dependencies: {
+          [packageNames[2]!]: `workspace:${targets.cli}`,
+          ...(index === 4 ? { [packageNames[3]!]: `workspace:${targets.cli}` } : {}),
+        },
         optionalDependencies: {
           [packageNames[0]!]: `workspace:${targets.cli}`,
           [packageNames[1]!]: `workspace:${targets.cli}`,
