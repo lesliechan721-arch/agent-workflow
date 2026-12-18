@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,12 +16,7 @@ const SELF_FILES = new Set([
 
 // Self-shrinking ratchet for pre-existing out-of-scope legacy violations.
 // New violations fail immediately; fixed legacy files also fail until removed here.
-export const LEGACY_BASELINE = Object.freeze({
-  'plugins/git-toolkit/scripts/eval-git-permissions.mjs::git-os-devnull': 1,
-  'plugins/git-toolkit/scripts/evals.test.mjs::git-os-devnull': 2,
-  'plugins/git-toolkit/skills/git-commit/evals/run-commit-evals.mjs::git-os-devnull': 1,
-  'plugins/git-toolkit/skills/git-reconcile/evals/run-reconcile-evals.mjs::git-os-devnull': 2,
-});
+export const LEGACY_BASELINE = Object.freeze({});
 
 const USAGE = 'Usage: node scripts/check-cross-os-paths.mjs [--root DIR] [--no-baseline] [--today YYYY-MM-DD] [--help]';
 const WAIVER_GUIDE = [
@@ -406,9 +401,13 @@ export function checkCrossOsPaths({ root = DEFAULT_ROOT, baseline = LEGACY_BASEL
     const source = today === undefined ? 'AW_GUARD_TODAY' : '--today';
     throw new RangeError(`Invalid ${source} "${todayUtc}". Expected a real UTC date in YYYY-MM-DD format.`);
   }
+  const resolvedRoot = path.resolve(root);
+  if (!statSync(resolvedRoot, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new RangeError(`Invalid --root "${resolvedRoot}". Expected an existing directory.`);
+  }
   const files = [];
   for (const sub of SCAN_ROOTS) {
-    walkCodeFiles(root, path.join(root, sub), files);
+    walkCodeFiles(resolvedRoot, path.join(resolvedRoot, sub), files);
   }
   const allFindings = [];
   for (const file of files) {

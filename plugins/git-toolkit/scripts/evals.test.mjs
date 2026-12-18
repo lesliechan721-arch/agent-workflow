@@ -80,10 +80,10 @@ function isolatedGitEnv() {
     LANG: 'C',
     LC_ALL: 'C',
     GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+    GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_COUNT: '2',
     GIT_CONFIG_KEY_0: 'core.hooksPath',
-    GIT_CONFIG_VALUE_0: process.platform === 'win32' ? 'NUL' : '/dev/null',
+    GIT_CONFIG_VALUE_0: '/dev/null',
     GIT_CONFIG_KEY_1: 'commit.gpgSign',
     GIT_CONFIG_VALUE_1: 'false',
   };
