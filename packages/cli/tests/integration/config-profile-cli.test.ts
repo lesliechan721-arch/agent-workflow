@@ -10,7 +10,8 @@ import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '.
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { resolvePluginConfigStorePath } from '../../src/utils/plugin-config.js';
 import { createCapturedCliIo } from '../helpers/cli-entry.js';
-import { createCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
+import { createCatalogSnapshotFixture, createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
+import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 const pluginId = 'team/demo';
@@ -26,6 +27,13 @@ async function fixture() {
       routes: { fallback: { runner: 'node', entry: 'run.mjs' } }, runtimeConfig: { scope: 'common', keys: ['mode'] } }, manifest);
   });
   await snapshot();
+  const cli = await activateCatalog(root);
+  const file = resolvePluginConfigStorePath({ cwd, env, sourceId: 'team', pluginName: 'demo', scope: 'user' });
+  return { ...cli, file, home: layout.awHomeDir, root, env, snapshot, cwd };
+}
+
+async function activateCatalog(root: string) {
+  const { env, layout: { fixtureCwd: cwd } } = getCurrentSourceTestIsolation();
   await replaceCatalogSourcesConfig({ env, expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest,
     config: { schemaVersion: 2, sources: [{ id: 'team', type: 'path', path: root, primary: true }] } });
   await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
@@ -36,11 +44,77 @@ async function fixture() {
     return { exitCode, ...JSON.parse(io.readStdout()), stderr: io.readStderr() };
   };
   const profile = (args: string[], input?: unknown) => run(['config', 'profile', ...args], input);
-  const file = resolvePluginConfigStorePath({ cwd, env, sourceId: 'team', pluginName: 'demo', scope: 'user' });
-  return { run, profile, file, home: layout.awHomeDir, root, env, snapshot, cwd };
+  return { run, profile };
 }
 
 describe('public configuration profiles', () => {
+  it.each(['apply', 'apply --sync'])('refreshes an OpenCode skill and a shared command package together on %s', async (mode) => {
+    const { env, layout } = getCurrentSourceTestIsolation();
+    installNativeTestDiscovery({ platforms: ['opencode'], executable: process.execPath });
+    const root = path.join(layout.fixtureCwd, 'catalog');
+    await fs.outputFile(path.join(root, 'plugins/host/render.mjs'), `
+import fs from 'node:fs';
+const { config, allowedOutputKinds } = JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT, 'utf8'));
+const skill = '---\\nname: demo\\ndescription: Demo skill.\\n---\\n' + config.values.mode + '\\n';
+const files = { 'SKILL.md': { text: skill }, 'README.md': { text: '# Demo\\n' } };
+console.log(JSON.stringify({ version: 3, omitted: [], unmet: [], components: allowedOutputKinds.includes('skill')
+  ? [{ id: 'demo', kind: 'skill', name: 'demo', content: { files } }] : [] }));
+`);
+    await fs.outputFile(path.join(root, 'plugins/tool/tools/run.mjs'), 'console.log(1);');
+    const snapshot = (version: string) => createDependencyCatalogSnapshotFixture(root, [
+      { name: 'host', configureManifest(manifest) {
+        manifest.platforms = ['opencode'];
+        manifest.extensions = undefined;
+        manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'standard' } } };
+        manifest.artifacts = { configKeys: ['mode'] };
+        manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
+      } },
+      { name: 'tool', configureManifest(manifest) {
+        manifest.kind = 'command';
+        manifest.version = version;
+        manifest.extensions = undefined;
+        manifest.config = { schemaVersion: 5, fields: { format: { type: 'string', default: 'text' } } };
+        manifest.command = normalizePluginCommand({ sourceDir: './tools', mode: 'static',
+          routes: { fallback: { runner: 'node', entry: 'run.mjs' } }, runtimeConfig: { scope: 'common', keys: ['format'] } }, manifest);
+      } },
+    ]);
+    await snapshot('1.0.0');
+    const { run, profile } = await activateCatalog(root);
+    expect(await run(['target', 'set', 'opencode', '--force', '--yes'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['plugin', 'install', 'team/host', 'team/tool', '--scope', 'user', '--yes'])).toMatchObject({ exitCode: 0 });
+    const saved = await profile(['save', 'base', '--plugin', 'team/host', '--plugin', 'team/tool', '--layer', 'common']);
+    expect(saved).toMatchObject({ exitCode: 0 });
+    const { document } = saved.data;
+    document.id = 'fast';
+    document.plugins['team/host'].common = { set: { mode: 'fast' } };
+    document.plugins['team/tool'].common = { set: { format: 'json' } };
+    expect(await profile(['edit', 'fast', '--create', '--value-stdin'], document)).toMatchObject({ exitCode: 0 });
+    const args = ['apply', 'fast'];
+    if (mode === 'apply --sync') {
+      await snapshot('2.0.0');
+      await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
+      args.push('--sync');
+    }
+    const staged = async () => (await fs.readdir(layout.tmpDir))
+      .filter((name) => name.startsWith('aw-command-package-') || name.startsWith('aw-deployment-'));
+    expect(await profile([...args, '--dry-run'])).toMatchObject({ exitCode: 0, data: {
+      previewCommandPackages: [{ selector: 'team/tool', action: mode === 'apply' ? 'update' : 'upgrade' }],
+    } });
+    expect(await staged()).toEqual([]);
+    expect(await profile(args)).toMatchObject({ exitCode: 3, data: { configWrite: 'notStarted', confirmation: { required: true } } });
+    expect(await staged()).toEqual([]);
+    const result = await profile([...args, '--yes']);
+    expect(result, JSON.stringify(result.diagnostics)).toMatchObject({ exitCode: 0, status: 'success', data: {
+      configWrite: 'succeeded', apply: { state: 'succeeded', commandResults: [{ selector: 'team/tool', action: 'updated', state: 'completed' }] },
+    } });
+    expect(await staged()).toEqual([]);
+    const skill = path.join(env.XDG_CONFIG_HOME!, 'opencode/plugins/aw-team-host/skills/demo/SKILL.md');
+    expect(await fs.readFile(skill, 'utf8')).toContain('fast');
+    const tool = await run(['command', 'show', 'team/tool']);
+    expect(await fs.readJson(path.join(tool.data.commands[0].resourceRoot, '.aw/runtime-config/common.json')))
+      .toMatchObject({ effectiveValues: { format: 'json' } });
+  }, 30_000);
+
   it('keeps recovery warnings in diagnostics and verbose stderr exclusively in the progress protocol', async () => {
     const { env, root, run, profile, snapshot, cwd } = await fixture();
     expect(await run(['command', 'package', 'sync', pluginId, '--yes'])).toMatchObject({ exitCode: 0 });

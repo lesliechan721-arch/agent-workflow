@@ -272,9 +272,9 @@ async function executeBatch(options: BatchOptions, token?: AwHomeMutationToken):
       if (prepared.recovery) {
         const recovery = prepared.recovery;
         const expectedHostPermissionEffects = recoveryHostPermissionEffects(recovery.plan);
+        // Both plans share staged command packages. Keep the reviewed plan alive
+        // until applyPluginConfig has consumed and disposed the rebound plan.
         const rebound = await prepared.rebind!();
-        prepared.recovery = undefined; // applyPluginConfig takes ownership of the rebound recovery.
-        await disposePluginConfigApply(recovery.plan);
         result.apply = (await applyPluginConfig({ ...apply, expectedHostPermissionEffects, reviewedConfirmation: result.confirmation!,
           rebuildRuntime: { nativeCliRunner, onInstallTargetState({ platform }, state) {
             if (state !== 'running' || started.has(platform)) return;
@@ -304,8 +304,11 @@ async function executeBatch(options: BatchOptions, token?: AwHomeMutationToken):
       : { code: 'profilePreflightFailed', message: 'Check the profile, Active Catalog and installed outputs, then retry.' });
     return result;
   } finally {
-    if (prepared.recovery) await disposePluginConfigApply(prepared.recovery.plan);
-    await Promise.all(prepared.entries.map(({ candidate }) => candidate?.cleanup()));
+    try {
+      if (prepared.recovery) await disposePluginConfigApply(prepared.recovery.plan);
+    } finally {
+      await Promise.all(prepared.entries.map(({ candidate }) => candidate?.cleanup()));
+    }
   }
 }
 
