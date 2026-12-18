@@ -574,21 +574,20 @@ export async function runIntentRoundTripCliChild(
   expectedExitCode = 0,
 ): Promise<string> {
   const packageRoot = getSourceTestRepositoryCwd();
+  const isolation = getCurrentSourceTestIsolation();
+  const childScript = path.join(packageRoot, 'tests', 'integration', 'fixtures', 'intent-round-trip-child.mjs');
   const startedAt = performance.now();
-  let output = '';
-  const child = spawn(process.execPath, [
-    path.join(packageRoot, 'node_modules', 'vitest', 'vitest.mjs'),
-    'run',
-    '--config',
-    'vitest.intent-round-trip-child.config.ts',
-    '--reporter=dot',
-  ], {
+  let stdout = '';
+  let stderr = '';
+  const child = spawn(process.execPath, [childScript], {
     cwd: packageRoot,
     env: {
       ...env,
       AW_INTENT_CHILD_ARGV: JSON.stringify(argv),
       AW_INTENT_CHILD_CWD: cwd,
       AW_INTENT_CHILD_EXIT_CODE: String(expectedExitCode),
+      AW_INTENT_CHILD_WRITABLE_ROOTS: JSON.stringify([...isolation.rootRegistry.writableStateRoots.keys()]),
+      AW_INTENT_CHILD_READONLY_ROOTS: JSON.stringify([...isolation.rootRegistry.readonlyFixtureRoots.keys()]),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -607,7 +606,8 @@ export async function runIntentRoundTripCliChild(
   // in the original captured output and are not copied into timing records.
   const capture = (chunk: Buffer, stream: 'stdout' | 'stderr'): void => {
     const text = String(chunk);
-    output += text;
+    if (stream === 'stdout') stdout += text;
+    else stderr += text;
     buffers[stream] += text;
     let index: number;
     while ((index = buffers[stream].indexOf('\n')) >= 0) {
@@ -642,8 +642,8 @@ export async function runIntentRoundTripCliChild(
     child.on('error', (error) => { emit('spawn-error'); reject(error); });
     child.on('close', (exitCode, signal) => { emit('close', { exitCode, signal }); resolve(exitCode); });
   });
-  expect(code, `aw ${argv.join(' ')} child failed:\n${output}`).toBe(0);
-  return output;
+  expect(code, `aw ${argv.join(' ')} child failed:\n${stdout}${stderr}`).toBe(0);
+  return stdout;
 }
 
 export function parseIntentRoundTripReceipt(output: string): {
@@ -680,10 +680,9 @@ export async function createNativeDependencyCatalog(
       plugin.configureManifest?.(manifest);
     },
   }));
-  await createDependencyCatalogSnapshotFixture(rootDir, definitions);
-  for (const plugin of plugins) {
+  await Promise.all(plugins.map((plugin) => {
     const skillRoot = path.join(rootDir, 'plugins', plugin.name, 'skills', `${plugin.name}-skill`);
-    await Promise.all([
+    return Promise.all([
       fs.outputFile(
         path.join(skillRoot, 'SKILL.md'),
         `---\nname: ${plugin.name}-skill\ndescription: ${plugin.name} skill.\n---\n`,
@@ -693,7 +692,7 @@ export async function createNativeDependencyCatalog(
         'policy:\n  allow_implicit_invocation: true\n',
       ),
     ]);
-  }
+  }));
   await createDependencyCatalogSnapshotFixture(rootDir, definitions);
 }
 

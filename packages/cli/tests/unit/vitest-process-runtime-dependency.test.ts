@@ -17,7 +17,6 @@ const integration = 'tests/integration/runtime.test.ts';
 const configurations: [string, string, ...string[]][] = [
   ['vitest.config.ts', integration, '--project', 'integration'],
   ['vitest.integration-shard.config.ts', integration, '--project', 'integration', '--shard=1/1'],
-  ['vitest.intent-round-trip-child.config.ts', 'tests/integration/fixtures/intent-round-trip-child.ts'],
   ['vitest.process-lock-child.config.ts', 'tests/integration/fixtures/aw-home-mutation-child.ts'],
   ['vitest.perf.config.ts', 'tests/perf/performance-budget.test.ts', '--project', 'performance'],
   ['vitest.fast.config.ts', 'tests/unit/command-options.test.ts'],
