@@ -14,9 +14,9 @@ import { selectExecution } from '../../../commands/scripts/runtime/plan.mjs';
 import { validateFrame } from '../../../commands/scripts/runtime/protocol.mjs';
 import { renderArtifactPlan } from '../../../scripts/render-artifacts.mjs';
 
-const pluginContext = process.env.AW_PLUGIN_CONTEXT ? JSON.parse(await readFile(process.env.AW_PLUGIN_CONTEXT, 'utf8')) : null;
-const sourceEvalRoot = pluginContext?.sourceRoot ? path.join(pluginContext.sourceRoot, 'skills', 'spawn-subagent', 'evals') : null;
-const load = async (name) => JSON.parse(await readFile(sourceEvalRoot ? path.join(sourceEvalRoot, name) : new URL(name, import.meta.url), 'utf8'));
+const sourceRoot = process.env.AW_PLUGIN_SOURCE_ROOT ?? fileURLToPath(new URL('../../../', import.meta.url));
+const sourceEvalRoot = path.join(sourceRoot, 'skills', 'spawn-subagent', 'evals');
+const load = async (name) => JSON.parse(await readFile(path.join(sourceEvalRoot, name), 'utf8'));
 const executors = await load('executor-instructions.cases.json');
 const joint = await load('joint-workflow.cases.json');
 const guideOnly = await load('joint-guide-only.cases.json');
@@ -141,7 +141,6 @@ test('native prepare injects the actual inline template through the independent 
 // Test Value Gate: the Eval provider consumes actual renderer output, not just its own fixture format.
 test('observes explicit candidate fields and registered executor directory in the actual rendered Skill', async () => {
   const f = await fixture({ mode: 'workspace' });
-  const sourceRoot = pluginContext?.sourceRoot ?? fileURLToPath(new URL('../../../', import.meta.url));
   try {
     const manifest = JSON.parse(await readFile(path.join(sourceRoot, '.agents-plugin', 'plugin.json'), 'utf8'));
     const declaredAdapters = Object.keys(manifest.config.fields.subagentCommands.items.variants.cases);

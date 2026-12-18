@@ -1,3 +1,6 @@
+import { realpathSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { AdapterError, executableAvailable, resolveLaunch } from './acp-presets.mjs';
 import { configure, currentModel, describeModels, selectAutoMode } from './acp-protocol.mjs';
 import { AcpSession } from './acp-session.mjs';
@@ -13,11 +16,12 @@ const requireAcp = (request) => {
 };
 
 const STOP_GRACE = 1500;
-const PROBE_TIMEOUT_MS = INTROSPECTION_TIMEOUT_MS - 2500;
+export const DEFAULT_PREPARE_TIMEOUT_MS = 10_000;
+export const DEFAULT_PROBE_TIMEOUT_MS = INTROSPECTION_TIMEOUT_MS - 2500;
 const emit = (type, data) => process.stdout.write(`${JSON.stringify({ protocolVersion: ADAPTER_PROTOCOL_VERSION, type, ...data })}\n`);
 const timedOut = () => { throw new AdapterError('backendTimeout', 'The ACP executable did not respond in time.'); };
 
-async function runStart(request, control) {
+async function runStart(request, control, prepareTimeoutMs = DEFAULT_PREPARE_TIMEOUT_MS) {
   let session;
   let model;
   let initialization;
@@ -162,7 +166,7 @@ async function runStart(request, control) {
       const effective = await configure(session.rpc, dialect, configured, session.sessionId, { ...request.execution, acpMode: request.acp.acpMode });
       model = currentModel(effective, dialect);
     };
-    await within(wait(prepare()), 10000, timedOut);
+    await within(wait(prepare()), prepareTimeoutMs, timedOut);
     if (failure) throw failure;
     const inTurn = session.canSteer;
     const communicationCapability = session.mcpMounted
@@ -263,7 +267,7 @@ async function runStart(request, control) {
   });
 }
 
-async function runProbe(request) {
+async function runProbe(request, probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS) {
   let environment = { status: 'available' };
   let result = { status: 'unsupported' };
   let session;
@@ -279,7 +283,7 @@ async function runProbe(request) {
         const dialect = await session.initialize();
         const details = await session.open();
         return describeModels(details, dialect);
-      })(), PROBE_TIMEOUT_MS, timedOut);
+      })(), probeTimeoutMs, timedOut);
     }
   } catch (error) {
     environment = { status: 'unavailable', code: (error instanceof AdapterError || error instanceof RuntimeError) ? error.code : 'backendInitializationFailed' };
@@ -295,43 +299,66 @@ async function runProbe(request) {
   emit('introspection', { environment, ...result });
 }
 
-const control = Object.create(null);
-let operation, recovery;
-const badFrame = () => new AdapterError('protocolInvalid', 'Use Adapter v8 JSONL input.');
-const rejectInput = () => {
-  if (recovery) {
-    recovery = null;
-    operation = Promise.resolve(emit('recovery', { status: 'failed', code: 'protocolInvalid' }));
-  } else if (operation) control.fail?.(badFrame());
-  else operation = Promise.resolve(emit('result', {
-    state: 'failed', generationStarted: false, backendExitCode: null, text: '', code: 'protocolInvalid',
-  }));
-};
-const done = deferred();
-const read = readLines(process.stdin, LIMITS.requestBytes, (frame) => {
-  if (!object(frame) || frame.protocolVersion !== ADAPTER_PROTOCOL_VERSION || recovery) return rejectInput();
-  if (operation) control.receive?.(frame);
-  else if (frame.type === 'start') operation = runStart(frame, control);
-  else if (frame.type === 'introspect') operation = runProbe(frame);
-  else if (frame.type === 'recover') {
-    recovery = frame;
-    try {
-      validateRecoverRequest(frame);
-      requireAcp(frame);
-      return;
-    } catch { rejectInput(); }
-  } else rejectInput();
-  done.resolve();
-}, () => { rejectInput(); done.resolve(); }, () => {
-  control.stdinClosed = true;
-  if (recovery) operation = Promise.resolve(emit('recovery', { status: 'unsupported', code: 'recoveryUnsupported' }));
-  else if (!operation) rejectInput();
-  else control.eof?.();
-  done.resolve();
-});
-await done.promise;
-try { await operation; }
-finally {
-  read();
-  process.stdin.pause();
+export async function runAcpAdapter({
+  prepareTimeoutMs = DEFAULT_PREPARE_TIMEOUT_MS,
+  probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+} = {}) {
+  if (!Number.isFinite(prepareTimeoutMs) || prepareTimeoutMs <= 0) {
+    throw new RangeError('prepareTimeoutMs must be a positive finite number.');
+  }
+  if (!Number.isFinite(probeTimeoutMs) || probeTimeoutMs <= 0) {
+    throw new RangeError('probeTimeoutMs must be a positive finite number.');
+  }
+  const control = Object.create(null);
+  let operation, recovery;
+  const badFrame = () => new AdapterError('protocolInvalid', 'Use Adapter v8 JSONL input.');
+  const rejectInput = () => {
+    if (recovery) {
+      recovery = null;
+      operation = Promise.resolve(emit('recovery', { status: 'failed', code: 'protocolInvalid' }));
+    } else if (operation) control.fail?.(badFrame());
+    else operation = Promise.resolve(emit('result', {
+      state: 'failed', generationStarted: false, backendExitCode: null, text: '', code: 'protocolInvalid',
+    }));
+  };
+  const done = deferred();
+  const read = readLines(process.stdin, LIMITS.requestBytes, (frame) => {
+    if (!object(frame) || frame.protocolVersion !== ADAPTER_PROTOCOL_VERSION || recovery) return rejectInput();
+    if (operation) control.receive?.(frame);
+    else if (frame.type === 'start') operation = runStart(frame, control, prepareTimeoutMs);
+    else if (frame.type === 'introspect') operation = runProbe(frame, probeTimeoutMs);
+    else if (frame.type === 'recover') {
+      recovery = frame;
+      try {
+        validateRecoverRequest(frame);
+        requireAcp(frame);
+        return;
+      } catch { rejectInput(); }
+    } else rejectInput();
+    done.resolve();
+  }, () => { rejectInput(); done.resolve(); }, () => {
+    control.stdinClosed = true;
+    if (recovery) operation = Promise.resolve(emit('recovery', { status: 'unsupported', code: 'recoveryUnsupported' }));
+    else if (!operation) rejectInput();
+    else control.eof?.();
+    done.resolve();
+  });
+  await done.promise;
+  try { await operation; }
+  finally {
+    read();
+    process.stdin.pause();
+  }
+}
+
+function isEntrypoint() {
+  if (!process.argv[1]) return false;
+  const self = fileURLToPath(import.meta.url);
+  if (self === process.argv[1] || self === path.resolve(process.argv[1])) return true;
+  try { return realpathSync(self) === realpathSync(process.argv[1]); }
+  catch { return false; }
+}
+
+if (isEntrypoint()) {
+  await runAcpAdapter();
 }

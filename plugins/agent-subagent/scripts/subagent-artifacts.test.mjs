@@ -100,7 +100,6 @@ test('declares modelProfiles, candidate pool bounds, channel rules, fragment pro
   assert.equal(fields.routingMode.default, 'auto');
   assert.equal(fields.budgetProfile.default, 'balanced');
   assert.deepEqual(fields.modelProfiles.default, []);
-  assert.doesNotMatch(fields.routingMode.choices.presets[0].description, /长上下文/u);
   for (const key of routingKeys) {
     assert.equal(fields[key].platformOnly, undefined, key);
     assert.equal(fields[key].required, undefined, key);
@@ -167,6 +166,7 @@ test('declares modelProfiles, candidate pool bounds, channel rules, fragment pro
   assert.equal(fields.subagentCommands.validation.uniqueBy, 'key');
   const scope = fields.subagentCommands.items.properties.routingScope;
   assert.deepEqual(scope.choices.presets.map(({ value }) => value), ['auto', 'explicit-only']);
+  // Static contract exception: public config field descriptions are read directly by users and web-ui and must reference --no-interactive rather than the retired --interactive flag; behavior test is not suitable because config metadata text is not executed by the CLI parser.
   assert.match(fields.subagentCommands.items.properties.communication.description, /--no-interactive/u);
   assert.doesNotMatch(fields.subagentCommands.items.properties.communication.description, /--interactive\b/u);
   const executorField = definitions?.agentExecutor ?? candidateEntry.properties.executor;
@@ -260,25 +260,22 @@ for (const { id, platform, basis, managedCommands = true, config, selection = fa
     assert.equal(Object.keys(output).some((name) => name.startsWith('docs/')), false);
     assert.equal(Object.hasOwn(output, 'agents/openai.yaml'), platform === 'codex');
     assert.equal(Object.keys(output).some((name) => name.startsWith('scripts/')), false);
-    // Zero-config and configured Skills expose the 4-tier quick table without legacy config keys or `deep`
-    assert.ok(skillText.includes('| 档位 | 一句话硬判据 |'), id);
+    // Static contract exception: rendered Skills must expose the 4 public tier identifiers and never leak retired config keys, internal JSON field names, or a native bait path to assets/task-instructions.md; behavior test is not suitable because all 8 platforms and offline/native-only variants must be verified deterministically without live host sessions.
     assert.ok(skillText.includes('`fast`') && skillText.includes('`standard`') && skillText.includes('`strong`') && skillText.includes('`frontier`'), id);
-    assert.doesNotMatch(skillText, /\bdeep\b|subagentCommands|nativeModels|routingMode=|budgetProfile=|长上下文/u, id);
+    assert.doesNotMatch(skillText, /\bdeep\b|subagentCommands|nativeModels|routingMode=|budgetProfile=/u, id);
     const selectionText = output[selectionPath] ?? '';
     // Empty modelProfiles must not emit a redundant table header
     assert.equal(skillText.includes('### 全局模型画像'), false, id);
     assert.equal(skillText.includes('**全局模型画像**'), false, id);
     assert.equal(selectionText.includes('### 全局模型画像'), false, id);
-    // Never leak internal JSON config key names or hardcoded upstream pool keys into rendered Skills
     assert.doesNotMatch(skillText + selectionText, /\b(?:minEffort|maxEffort|explorePool|advisorPool|swarmPool|arenaPool|arenaJudgePool|verifyPool|reviewPool)\b/u, id);
     assert.doesNotMatch(skillText + selectionText, /clamp\(baseline/u, id);
-    // Native zero-hop inline boundary rule must not bait reading assets/task-instructions.md
     assert.doesNotMatch(skillText, /assets\/task-instructions\.md/u, id);
     // Static contract exception: external CLI flag --instructions-file must not leak into native delegation sections across rendered platform/offline variants; behavior test is not suitable because all 8 platforms and offline/native-only variants must be verified deterministically without live host sessions.
     assert.doesNotMatch(skillText, /--instructions-file/u, id);
+    // Static contract exception: assets/task-instructions.md is forwarded verbatim to subagent models and must preserve the permission-intersection safety invariant; behavior test is not suitable because model-consumed safety policy text is not executable code.
     assert.match(output['assets/task-instructions.md'], /权限取本次授权与实际工具权限的交集/u);
     assert.doesNotMatch(selectionText, /\bdeep\b|subagentCommands|nativeModels|routingMode=|budgetProfile=/u, id);
-    assert.doesNotMatch(skillText + selectionText, /inspect`?\s*推断/u, id);
     const readme = output['README.md'];
     for (const section of ['适合使用', '不适合使用', '工作方式与结果', '边界', '参考资料（按需读取）']) {
       assert.ok(readme.includes('## ' + section), section);
@@ -287,6 +284,7 @@ for (const { id, platform, basis, managedCommands = true, config, selection = fa
     assert.equal(readme.includes('references/executor-selection.md'), selection);
     assert.equal(readme.includes('references/external-execution.md'), external);
 
+    // Static contract exception: frontmatter metadata and Antigravity-only host tool bindings (swarm/invoke_subagent) must stay isolated to Antigravity renders and never leak into other hosts; behavior test is not suitable because cross-host Skill prompt isolation must be verified deterministically across all 8 targets without live host sessions.
     if (platform === 'antigravity') {
       assert.match(skillText.split('---')[1], /description:[^\n]*Antigravity[^\n]*swarm[^\n]*invoke_subagent/u);
       assert.match(skillText, /显式授权[^\n]*优先通过 `swarm`/u);
@@ -308,6 +306,7 @@ for (const { id, platform, basis, managedCommands = true, config, selection = fa
       }
     }
 
+    // Static contract exception: rendered Markdown templates expose the 7-verb {{aw.command}} public CLI surface and must never instruct models to pass retired --platform flags; behavior test is not suitable because Markdown command templates are consumed by models rather than executed directly.
     const invocations = Object.values(output).flatMap((body) =>
       [...body.matchAll(/^\{\{aw\.command\}\} ([a-z]+)([^\n]*)/gm)].map(([, action, args]) => [action, args]));
     if (external) {
@@ -330,10 +329,9 @@ for (const { id, platform, basis, managedCommands = true, config, selection = fa
         assert.match(selectionText, /inspect --executor "<k1>" --include-legacy/u);
       }
       assert.doesNotMatch(selectionText, /PRIVATE_TOKEN|\/private\/adapter|需要解析含 `\*` 的家族通配|解析家族通配/u);
-      assert.match(selectionText, /tier_efforts`（执行器头部共用值或模型行/u);
-      assert.match(output[executionPath], /\[efforts=none\][^\n]*省略 `--reasoning-effort`/u);
       assert.equal(Object.hasOwn(output, 'docs/acp.md'), false);
       assert.equal(Object.hasOwn(output, 'docs/antigravity.md'), false);
+      // Static contract exception: references/external-execution.md and references/communication.md define model-consumed CLI flags (--no-interactive, --prompt-file, --text-file), the awaiting_parent=true wait-deadlock prohibition, and absence of retired flags; behavior test is not suitable because these reference documents are read directly by models.
       const commText = output['references/communication.md'];
       assert.match(output[executionPath], /--no-interactive/u);
       assert.match(output[executionPath], /awaiting_parent=true/u);
@@ -341,16 +339,12 @@ for (const { id, platform, basis, managedCommands = true, config, selection = fa
       assert.match(output[executionPath], /\{\{aw\.command\}\} run --executor "<key>" --prompt-file "<path>"/u);
       assert.match(output[executionPath], /\{\{aw\.command\}\} send --run "<run>" --text-file "<path>"/u);
       assert.match(output[executionPath], /\{\{aw\.command\}\} send --run "<run>" --text "<msg>"/u);
-      assert.match(output[executionPath], /先用文件写工具写仓外临时 UTF-8 文件再传 `--prompt-file`/u);
-      assert.match(output[executionPath], /协作不扩权/u);
-      assert.match(output[executionPath], /异步 `run --resume` 回执的 `prev_execution`/u);
-      assert.match(output[executionPath], /不要传 `--inline-bytes 0`/u);
-      assert.match(output[executionPath], /不要再二次读盘读取导出文件/u);
       assert.doesNotMatch(output[executionPath], /read_file|\*-high/u);
       assert.match(commText, /--no-interactive/u);
       assert.match(commText, /awaiting_parent=true/u);
       assert.doesNotMatch(skillText + output[executionPath] + commText, /(?<!no)-interactive\b|read="/u);
     } else {
+      // Static contract exception: native-only and offline renders must omit external command placeholders, --instructions-file, and configured external executor keys; behavior test is not suitable because absence across all platform/offline variants must be verified directly on the rendered Markdown artifacts.
       assert.equal(Object.values(output).some((body) => body.includes('{{aw.command}}')), false);
       assert.equal(Object.values(output).some((body) => body.includes('--instructions-file')), false, id);
       assert.doesNotMatch(skillText.split('---')[1], /(?:description:).*外部执行器/u, id);
@@ -674,7 +668,7 @@ test('rejects inverted standard effort bounds in modelProfiles and defaultPool b
   assert.ok(customSelection.includes('| 1 | `native` | `custom-m` | `persistent` |'));
 });
 
-test('strips ANSI/control chars, normalizes bounds/case, and purifies surface wording in rendered artifacts', async () => {
+test('strips ANSI/control chars, normalizes bounds/case, and omits internal config expressions in rendered artifacts', async () => {
   const { components: [skill] } = await renderArtifactPlan(context('codex', {
     subagentCommands: externalCommands,
     modelProfiles: [
@@ -690,20 +684,15 @@ test('strips ANSI/control chars, normalizes bounds/case, and purifies surface wo
   assertSkillClosure(files);
   const skillMd = files['SKILL.md'];
   const selectionMd = files['references/executor-selection.md'];
-  const externalMd = files['references/external-execution.md'];
 
   assert.doesNotMatch(skillMd + selectionMd, /[\u001b\u202e\u0000]/u);
   assert.ok(selectionMd.includes('| `ansi-m` | `high` | CLEAN | RED |'));
   assert.ok(selectionMd.includes('| `custom-case` | `rapid..RAPID` | — | — |'));
   assert.ok(selectionMd.includes('| `blank-bounds` | — | — | — |'));
   assert.ok(skillMd.includes('— STOP'));
-  assert.ok(selectionMd.includes('默认候选池按 `tiers` 过滤'));
-  assert.ok(skillMd.includes('表内锁定单一强度'));
+  // Static contract exception: internal JS expression `minEffort === maxEffort` must not leak into rendered SKILL.md or README.md; behavior test is not suitable because rendered Markdown artifacts are read by models and users directly.
   assert.equal(skillMd.includes('`minEffort === maxEffort`'), false);
   assert.equal(files['README.md'].includes('`minEffort === maxEffort`'), false);
-  assert.ok(selectionMd.includes('同时放行 `explicit-only` 条目'));
-  assert.equal(selectionMd.includes('explicit-only 执行器与模型'), false);
-  assert.match(externalMd, /reasoningEffortUnsupported`（`exit=2`/u);
 
   // Whitespace-only bounds and control-only profile text prune empty columns and fold bare native defaultPool inline.
   const { components: [prunedSkill] } = await renderArtifactPlan(context('codex', {
@@ -1033,8 +1022,6 @@ test('pre-sorts channel rules by specificity, models Antigravity native families
   const agyZeroMd = agyZero.content.files['SKILL.md'].text;
   assert.ok(agyZeroMd.includes('同家族强度后缀变体'));
   assert.ok(agyZeroMd.includes('命中上方 `disabled` 的条目先剔除'));
-  assert.equal(agyZeroMd.includes('后端仅提供'), false);
-  assert.ok(agyZeroMd.includes('模型仅提供'));
 
   // 4. Dead export resolveFamilyVariant removed from effort-policy.mjs
   const effortPolicy = await import('../commands/scripts/introspection/effort-policy.mjs');

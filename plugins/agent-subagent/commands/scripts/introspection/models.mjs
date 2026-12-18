@@ -133,7 +133,10 @@ async function probeExecutor(executor, workspace, environment, hostEnvironment, 
   validateIntrospectionRequest(request);
   const host = options.commandHost === undefined ? await validateCommandHost(hostEnvironment)
     : await validateCommandHostCoordinates(options.commandHost);
-  const binding = await managedLaunch(host, executor.plugin, environment, workspace, executor.subcommand, { signal: options.signal });
+  const binding = await managedLaunch(host, executor.plugin, environment, workspace, executor.subcommand, {
+    signal: options.signal,
+    ...(options.managedHostFallbackTimeoutMs === undefined ? {} : { fallbackTimeoutMs: options.managedHostFallbackTimeoutMs }),
+  });
   const invocation = managedCommandInvocation(host, binding);
   environment = { ...environment, AW_HOME: host.awHome };
   const result = await runProbeProcess(invocation, {
@@ -156,7 +159,7 @@ export async function introspectExecutor(executor, options) {
 async function inspectDirectory(executor, {
   workspace = process.cwd(), env = process.env, probe = probeExecutor, containment, signal, commandHost,
   timeoutMs = MAXIMUM_INTROSPECTION_TIMEOUT_MS, attemptTimeoutMs = INTROSPECTION_TIMEOUT_MS,
-  maxTimeoutRetries = 1, budgetProfile = 'balanced', modelProfiles, acp,
+  maxTimeoutRetries = 1, budgetProfile = 'balanced', modelProfiles, acp, managedHostFallbackTimeoutMs,
 } = {}) {
   let frame;
   let failure;
@@ -195,6 +198,7 @@ async function inspectDirectory(executor, {
         try {
           frame = await probe(executor, workspace, childEnv, env, {
             containment, signal: signal ? AbortSignal.any([signal, attemptDeadline]) : attemptDeadline, commandHost, acp,
+            ...(managedHostFallbackTimeoutMs === undefined ? {} : { managedHostFallbackTimeoutMs }),
           });
           if (!isIntrospectionResponse(frame)) {
             frame = undefined;
