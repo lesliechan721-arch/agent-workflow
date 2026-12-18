@@ -732,7 +732,9 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
     scope: options.scope,
     cwd: options.cwd,
     env: options.env,
-    ...(options.dryRun ? { readOnly: true, ephemeralGeneration: true } : {}),
+    ...(options.dryRun
+      ? { readOnly: true, ...(command !== 'cleanup' && command !== 'uninstall' ? { ephemeralGeneration: true } : {}) }
+      : {}),
   });
   try {
   options.signal?.throwIfAborted();

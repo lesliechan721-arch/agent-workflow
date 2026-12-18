@@ -94,6 +94,33 @@ describe('AW Portable writer', () => {
     expect(scanned.targets[0]).toMatchObject({ observation: kind === 'unknown-marker' ? 'unknown' : 'conflict' });
   });
 
+  // Test Value Gate: foreign leaf symlinks without an AW marker remain external
+  // and protected without marking unrelated Portable scans incomplete.
+  it('treats markerless foreign leaf symlinks as external while protecting them from writes', async () => {
+    const value = await fixture();
+    await fs.ensureDir(value.destinationRoot);
+    const foreignDir = path.join(value.root, 'shared-team-skill');
+    await fs.outputFile(path.join(foreignDir, 'SKILL.md'), '---\nname: shared-team-skill\ndescription: Team\n---\n');
+    const dirLink = path.join(value.destinationRoot, 'shared-team-skill');
+    await fs.symlink(foreignDir, dirLink, 'junction');
+    const danglingLink = path.join(value.destinationRoot, 'dangling-skill');
+    await fs.symlink(path.join(value.root, 'does-not-exist'), danglingLink, 'junction');
+    const observedDir = await observePortableSkill({ destinationRoot: value.destinationRoot, skill: 'shared-team-skill' });
+    expect(observedDir).toMatchObject({ ownership: 'external', observation: 'conflict', blocker: 'portableOutputConflict' });
+    const observedDangling = await observePortableSkill({ destinationRoot: value.destinationRoot, skill: 'dangling-skill' });
+    expect(observedDangling).toMatchObject({ ownership: 'external', observation: 'conflict', blocker: 'portableOutputConflict' });
+    expect(await scanPortableSkills({ destinationRoot: value.destinationRoot, platform: 'generic', scope: 'project', checkContent: () => false }))
+      .toEqual({ targets: [], complete: true });
+    await value.install();
+    const withAw = await scanPortableSkills({ destinationRoot: value.destinationRoot, platform: 'generic', scope: 'project', checkContent: () => false });
+    expect(withAw).toMatchObject({ complete: true, targets: [{ skill: 'alpha', ownership: 'aw' }] });
+    await expect(removePortableSkill({ destinationRoot: value.destinationRoot,
+      identity: { ...value.identity, skill: 'shared-team-skill' }, observed: observedDir, force: true }))
+      .rejects.toThrow('portableOutputConflict');
+    expect((await fs.lstat(dirLink)).isSymbolicLink()).toBe(true);
+    expect((await fs.lstat(danglingLink)).isSymbolicLink()).toBe(true);
+  });
+
   // Test Value Gate: the extra inventory exposes shallow residuals as unknown,
   // and a bare selector for an installed plugin still receives content checks.
   it('projects selected and shallow extra Portable observations without hiding residuals', async () => {

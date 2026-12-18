@@ -348,6 +348,94 @@ describe('public plugin lifecycle', () => {
     expect(await fs.readFile(file, 'utf8').catch(() => '')).not.toContain('fixture-report check');
   });
 
+  it('continues cleaning healthy outputs offline when one portable owner has an invalid pluginId', async () => {
+    const { location, source } = await fixture({ active: false, targets: ['generic', 'opencode'] });
+    const { cwd, env } = location;
+    await fs.remove(path.join(source, 'plugins'));
+    for (const name of ['main', 'dep']) {
+      await fs.outputFile(path.join(source, 'plugins', name, 'skills', name, 'SKILL.md'), `---\nname: ${name}\ndescription: ${name} skill\n---\nUse ${name}.\n`);
+      await fs.outputFile(path.join(source, 'plugins', name, 'skills', name, 'README.md'), `Use ${name}.`);
+    }
+    await createDependencyCatalogSnapshotFixture(source, [
+      { name: 'main', dependencies: ['dep'], configureManifest(manifest) { manifest.platforms = ['generic', 'opencode']; manifest.skills = './skills'; } },
+      { name: 'dep', configureManifest(manifest) { manifest.platforms = ['generic', 'opencode']; manifest.skills = './skills'; } },
+    ]);
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: location.cliVersion, env });
+    expect((await runPublicLifecycle('install', ['team/main'], { ...location, yes: true })).status).toBe('success');
+    await fs.remove(resolveCatalogGenerationStatePath(env));
+    await fs.remove(path.join(env.AW_HOME!, 'catalog-store'));
+    await fs.remove(await resolveIntentPath(location));
+    const badSkill = path.join(cwd, '.agents', 'skills', 'dep');
+    const badMarker = path.join(badSkill, '.agent-workflows-owner.json');
+    await fs.writeJson(badMarker, { ...await fs.readJson(badMarker), pluginId: 'BAD/dep' });
+    const result = await runCliEntry([...projectOutputs, '--yes', '--json'], location);
+    expect(result.exitCode, result.stdout).toBe(4);
+    const parsed = result.parseJsonStdout<CommandResult<LifecycleData>>();
+    expect(parsed.status).toBe('partial');
+    expect(parsed.diagnostics.map(({ code }) => code)).not.toContain('projectSelectionInvalid');
+    expect(parsed.diagnostics).toContainEqual(expect.objectContaining({
+      code: 'stateInventoryFailed', detail: expect.objectContaining({ path: badMarker }),
+    }));
+    expect(await fs.pathExists(path.join(cwd, '.agents', 'skills', 'main'))).toBe(false);
+    expect(await fs.pathExists(path.join(cwd, '.opencode', 'plugins', 'aw-team-main'))).toBe(false);
+    expect(await fs.pathExists(badSkill)).toBe(true);
+  });
+
+  it('keeps --dry-run zero-write on clean project outputs even when AW_HOME sits under a read-only parent', async () => {
+    const { location } = await fixture({ targets: ['generic'] });
+    const { cwd } = location;
+    expect((await runPublicLifecycle('install', ['team/demo'], { ...location, only: 'requirements' })).status).toBe('success');
+    const freshAwHome = path.join(location.env.AW_HOME!, 'dry-run-fresh-aw');
+    const freshEnv = { ...location.env, AW_HOME: freshAwHome };
+    const dry = await runCliEntry([...projectOutputs, '--target', 'generic', '--dry-run', '--json'], { cwd, env: freshEnv });
+    expect(dry.exitCode, dry.stdout).toBe(0);
+    expect(dry.parseJsonStdout()).toMatchObject({ status: 'success', data: { dryRun: true, changes: { outputs: 'none' } } });
+    expect(await fs.pathExists(path.join(freshAwHome, 'tmp'))).toBe(false);
+
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      const readOnlyParent = path.join(location.env.AW_HOME!, 'dry-run-ro-parent');
+      await fs.ensureDir(readOnlyParent);
+      await fs.chmod(readOnlyParent, 0o555);
+      try {
+        const roEnv = { ...location.env, AW_HOME: path.join(readOnlyParent, 'aw') };
+        const roDry = await runCliEntry([...projectOutputs, '--target', 'generic', '--dry-run', '--json'], { cwd, env: roEnv });
+        expect(roDry.exitCode, roDry.stdout).toBe(0);
+        expect(roDry.parseJsonStdout()).toMatchObject({ status: 'success', data: { dryRun: true, changes: { outputs: 'none' } } });
+      } finally {
+        await fs.chmod(readOnlyParent, 0o755);
+      }
+    }
+  });
+
+  it('deduplicates inventory diagnostics and manual recovery actions when merging omitted cleanup failures', async () => {
+    const { location, source, output } = await fixture({ active: false, targets: ['generic', 'opencode'] });
+    const { cwd, env } = location;
+    await fs.remove(path.join(source, 'plugins'));
+    await fs.outputFile(path.join(source, 'plugins', 'demo', 'skills', 'demo', 'SKILL.md'), '---\nname: demo\ndescription: demo skill\n---\nUse demo.\n');
+    await fs.outputFile(path.join(source, 'plugins', 'demo', 'skills', 'demo', 'README.md'), 'Use demo.');
+    await createDependencyCatalogSnapshotFixture(source, [
+      { name: 'demo', configureManifest(manifest) { manifest.platforms = ['generic', 'opencode']; manifest.skills = './skills'; } },
+    ]);
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: location.cliVersion, env });
+    expect((await runPublicLifecycle('install', ['team/demo'], { ...location, yes: true })).status).toBe('success');
+    await fs.remove(resolveCatalogGenerationStatePath(env));
+    await fs.remove(path.join(env.AW_HOME!, 'catalog-store'));
+    await fs.remove(await resolveIntentPath(location));
+    const brokenMarker = path.join(cwd, '.opencode', 'plugins', 'aw-team-demo', '.agent-workflows-owner.json');
+    await fs.writeFile(brokenMarker, '{');
+    const result = await runCliEntry([...projectOutputs, '--yes', '--json'], location);
+    expect(result.exitCode, result.stdout).toBe(4);
+    const parsed = result.parseJsonStdout<CommandResult<LifecycleData>>();
+    expect(parsed.status).toBe('partial');
+    expect(await fs.pathExists(output)).toBe(false);
+    expect(await fs.pathExists(path.dirname(brokenMarker))).toBe(true);
+    const inventoryDiags = parsed.diagnostics.filter(entry => entry.code === 'stateInventoryFailed'
+      && (entry.detail as { path?: string } | undefined)?.path === brokenMarker);
+    expect(inventoryDiags).toHaveLength(1);
+    const ownerHints = parsed.nextActions.filter(action => action.kind === 'manual' && action.message.includes('nativeOwnerRead'));
+    expect(ownerHints).toHaveLength(1);
+  });
+
   it('prepares a confirmed public sync under one lock without rebuilding the approved native targets', async () => {
     const { location } = await fixture({ targets: ['pi'], platforms: ['pi'] });
     const installed = await runPublicLifecycle('install', ['team/demo'], { ...location, yes: true });

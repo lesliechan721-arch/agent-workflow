@@ -1,12 +1,14 @@
 import path from 'node:path';
 import { isPathInside } from '@lesliechan721/aw-plugin-core/fs-entries';
+import { NATIVE_PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core/manifest';
 import type { AgentId } from '../intent/deployment-preferences.js';
 import type { IntentObservation } from '../intent/intent-store.js';
 import { scanPortableSkills } from '../portable/writer.js';
 import type { CatalogOperationContext } from '../utils/catalog-operation-context.js';
 import { inventoryCatalogSourceReferences, type CatalogSourceInventoryError } from '../utils/catalog-source-references.js';
 import type { ManagedCommandPackageView } from '../utils/managed-command-store.js';
-import { formatPluginId } from '../utils/multi-source-catalog.js';
+import { formatPluginId, parsePluginId } from '../utils/multi-source-catalog.js';
+import { SKILL_OWNER_MARKER } from '../utils/ownership.js';
 
 export interface ProjectOutputDiscoveryInput {
   readonly projectRoot: string;
@@ -22,6 +24,15 @@ export interface ProjectOutputDiscoveryResult {
   readonly inventoryErrors: readonly CatalogSourceInventoryError[];
 }
 
+function canonicalSourcePluginId(value: string): string | null {
+  try {
+    const parsed = parsePluginId(value);
+    return parsed.sourceId ? formatPluginId(parsed) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** These are selectors only. Scoped cleanup must still prove ownership before writing. */
 export async function discoverProjectOutputCleanupSelectors(
   { projectRoot, env, targets, intent, catalog, installedCommands }: ProjectOutputDiscoveryInput,
@@ -32,12 +43,6 @@ export async function discoverProjectOutputCleanupSelectors(
   const inventory = await inventoryCatalogSourceReferences({
     cwd: projectRoot, env, scope: 'project', includeProjectAgentSkills: true,
   });
-  for (const ref of inventory.references) {
-    if (ref.scope !== 'project' || ref.kind === 'namespacedConfig' || ref.kind === 'namespacedLifecycle'
-      || ref.disabledNativeActivation || ref.managedNativeRegistration || !ref.sourceId || !ref.pluginName
-      || !ref.platform || !selected.has(ref.platform)) continue;
-    ids.add(formatPluginId({ sourceId: ref.sourceId, pluginName: ref.pluginName }));
-  }
 
   // The shared scanner classifies .agents as Codex and cannot decode portable v1 plugin IDs.
   const destinationRoot = path.join(projectRoot, '.agents', 'skills');
@@ -50,11 +55,38 @@ export async function discoverProjectOutputCleanupSelectors(
     if (platform && !selected.has(platform)) continue;
     errors.push(portable ? { ...error, relevance: { global: false, scope: 'project' } } : error);
   }
+  for (const ref of inventory.references) {
+    if (ref.scope !== 'project' || ref.kind === 'namespacedConfig' || ref.kind === 'namespacedLifecycle'
+      || ref.disabledNativeActivation || ref.managedNativeRegistration || !ref.sourceId || !ref.pluginName
+      || !ref.platform || !selected.has(ref.platform)) continue;
+    const pluginId = canonicalSourcePluginId(`${ref.sourceId}/${ref.pluginName}`);
+    if (pluginId) {
+      ids.add(pluginId);
+      continue;
+    }
+    const recoveryPath = path.resolve(ref.location);
+    if (!errors.some(error => error.recoveryPath && isPathInside(recoveryPath, error.recoveryPath))) {
+      const nativePlatform = NATIVE_PLATFORM_TARGETS.find(platform => platform === ref.platform);
+      errors.push({ code: 'stateInventoryFailed', kind: 'ownerIdentityInvalid', location: ref.location, recoveryPath,
+        message: 'Inspect the project output and its ownership marker.',
+        relevance: { global: false, ...(nativePlatform ? { platform: nativePlatform } : {}), scope: 'project' } });
+    }
+  }
   if (selected.has('generic')) {
     const skills = await scanPortableSkills({ destinationRoot, platform: 'generic', scope: 'project', checkContent: () => false });
     for (const skill of skills.targets) {
       const identity = skill.owner ?? skill.recoverableIdentity;
-      if (identity) ids.add(identity.pluginId);
+      if (!identity) continue;
+      const pluginId = canonicalSourcePluginId(identity.pluginId);
+      if (pluginId) {
+        ids.add(pluginId);
+        continue;
+      }
+      const location = path.join(skill.physicalPath, SKILL_OWNER_MARKER);
+      if (!errors.some(error => error.recoveryPath && isPathInside(skill.physicalPath, error.recoveryPath))) {
+        errors.push({ code: 'stateInventoryFailed', kind: 'portableOwnerInvalid', location, recoveryPath: location,
+          message: 'Inspect the project Skill directory and its ownership marker.', relevance: { global: false, scope: 'project' } });
+      }
     }
     if (!skills.complete) {
       const paths = skills.targets.filter(skill => skill.blocker).map(skill => skill.physicalPath);

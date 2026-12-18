@@ -350,74 +350,100 @@ function inventoryErrorRelevance(
 ): CatalogSourceInventoryError['relevance'] {
   const repoRoot = resolveRepoRootSync(cwd);
   const awHome = resolveAwHome(env);
-  const canonicalRepoRoot = (() => {
+  const canonicalPath = (value: string, existingOnly = false): string => {
     try {
-      return fs.realpathSync(repoRoot);
+      return existingOnly ? fs.realpathSync(value) : canonicalizePathThroughExistingAncestorSync(value);
     } catch {
-      return path.resolve(repoRoot);
+      return path.resolve(value);
     }
-  })();
-  const canonicalAwHome = (() => {
-    try {
-      return canonicalizePathThroughExistingAncestorSync(awHome);
-    } catch {
-      return path.resolve(awHome);
+  };
+  const rootVariants = (value: string, existingOnly = false): string[] => [...new Set([value, canonicalPath(value, existingOnly)])];
+  for (const root of rootVariants(repoRoot, true)) {
+    const projectRoots: Array<[string, PlatformName]> = [
+      [path.join(root, '.codex'), 'codex'],
+      [path.join(root, '.agents', 'plugins'), 'antigravity'],
+      [path.join(root, '.agents'), 'codex'],
+      [path.join(root, '.claude'), 'claude'],
+      [path.join(root, '.github', 'copilot'), 'copilot'],
+      [path.join(root, '.grok'), 'grok'],
+      [path.join(root, '.opencode'), 'opencode'],
+      [path.join(root, '.pi'), 'pi'],
+    ];
+    for (const [platformRoot, platform] of projectRoots) {
+      if (pathSegmentsWithin(platformRoot, location) !== null) {
+        return { global: false, platform, scope: 'project' };
+      }
     }
-  })();
-  const projectRoots: Array<[string, PlatformName]> = [
-    [path.join(repoRoot, '.codex'), 'codex'],
-    [path.join(repoRoot, '.agents'), 'codex'],
-    [path.join(repoRoot, '.claude'), 'claude'],
-    [path.join(repoRoot, '.github', 'copilot'), 'copilot'],
-  ];
-  for (const [root, platform] of projectRoots) {
-    if (pathSegmentsWithin(root, location) !== null) {
-      return { global: false, platform, scope: 'project' };
+    const projectConfig = pathSegmentsWithin(path.join(root, '.agent-workflows', 'plugin-config'), location);
+    if (projectConfig !== null) {
+      return {
+        global: false,
+        ...(projectConfig[0] ? { sourceId: projectConfig[0] } : {}),
+        ...(projectConfig[1] ? { pluginName: projectConfig[1] } : {}),
+        scope: 'project',
+      };
+    }
+    if (pathSegmentsWithin(path.join(root, '.agent-workflows'), location) !== null) {
+      return { global: false, scope: 'project' };
     }
   }
-  for (const fileName of ['installed_plugins.json', 'known_marketplaces.json']) {
-    if (pathSegmentsWithin(path.join(getClaudeHome(env), 'plugins', fileName), location) !== null) {
-      return { global: false, platform: 'claude' };
+  for (const root of rootVariants(awHome)) {
+    if (pathSegmentsWithin(path.join(root, 'plugin-intents.json'), location) !== null) {
+      return { global: false, scope: 'user' };
     }
-  }
-  if (pathSegmentsWithin(getCodexHome(env), location) !== null) {
-    return { global: false, platform: 'codex', scope: 'user' };
-  }
-  if (pathSegmentsWithin(getClaudeHome(env), location) !== null) {
-    return { global: false, platform: 'claude', scope: 'user' };
-  }
-  const copilotRoot = resolvePlatformConfigRoot('copilot', { env, cwd });
-  if (pathSegmentsWithin(copilotRoot, location) !== null) {
-    return { global: false, platform: 'copilot', scope: 'user' };
-  }
-  for (const root of new Set([awHome, canonicalAwHome])) {
     const platformPath = pathSegmentsWithin(path.join(root, 'platforms'), location);
-    if (platformPath && (platformPath.length <= 2 || platformPath[2] === 'marketplaces')
-      && (platformPath[0] === 'codex' || platformPath[0] === 'claude' || platformPath[0] === 'copilot')) {
-      return { global: false, platform: platformPath[0], ...(platformPath[3] ? { sourceId: platformPath[3] } : {}) };
+    if (platformPath) {
+      if ((platformPath.length <= 2 || platformPath[2] === 'marketplaces')
+        && (platformPath[0] === 'codex' || platformPath[0] === 'claude' || platformPath[0] === 'copilot')) {
+        return { global: false, platform: platformPath[0], ...(platformPath[3] ? { sourceId: platformPath[3] } : {}) };
+      }
+      if (platformPath[0] === 'opencode' || platformPath[0] === 'antigravity'
+        || platformPath[0] === 'grok' || platformPath[0] === 'pi') {
+        const packages = platformPath[2] === 'packages';
+        return {
+          global: false,
+          platform: platformPath[0],
+          ...(packages && platformPath[3] ? { sourceId: platformPath[3] } : {}),
+          ...(packages ? { scope: 'user' as const } : {}),
+        };
+      }
     }
     const marketplace = pathSegmentsWithin(path.join(root, 'marketplaces'), location);
     if (marketplace?.[0]) return { global: false, sourceId: marketplace[0] };
-  }
-  for (const [root, scope] of [
-    [path.join(awHome, 'plugin-config'), 'user'],
-    [path.join(canonicalAwHome, 'plugin-config'), 'user'],
-    [path.join(repoRoot, '.agent-workflows', 'plugin-config'), 'project'],
-    [path.join(canonicalRepoRoot, '.agent-workflows', 'plugin-config'), 'project'],
-  ] as const) {
-    const segments = pathSegmentsWithin(root, location);
-    if (segments !== null) {
+    const userConfig = pathSegmentsWithin(path.join(root, 'plugin-config'), location);
+    if (userConfig !== null) {
       return {
         global: false,
-        ...(segments[0] ? { sourceId: segments[0] } : {}),
-        ...(segments[1] ? { pluginName: segments[1] } : {}),
-        scope,
+        ...(userConfig[0] ? { sourceId: userConfig[0] } : {}),
+        ...(userConfig[1] ? { pluginName: userConfig[1] } : {}),
+        scope: 'user',
       };
     }
   }
-  for (const root of new Set([repoRoot, canonicalRepoRoot])) {
-    if (pathSegmentsWithin(path.join(root, '.agent-workflows'), location) !== null) {
-      return { global: false, scope: 'project' };
+  const safePlatformRoot = (platform: PlatformName): string | null => {
+    try {
+      return resolvePlatformConfigRoot(platform, { env, cwd });
+    } catch {
+      return null;
+    }
+  };
+  const claudeHome = safePlatformRoot('claude');
+  if (claudeHome) {
+    for (const root of rootVariants(claudeHome)) {
+      for (const fileName of ['installed_plugins.json', 'known_marketplaces.json']) {
+        if (pathSegmentsWithin(path.join(root, 'plugins', fileName), location) !== null) {
+          return { global: false, platform: 'claude' };
+        }
+      }
+    }
+  }
+  for (const platform of ['codex', 'claude', 'copilot', 'grok', 'opencode', 'pi', 'antigravity'] as const) {
+    const root = safePlatformRoot(platform);
+    if (!root) continue;
+    for (const variant of rootVariants(root)) {
+      if (pathSegmentsWithin(variant, location) !== null) {
+        return { global: false, platform, scope: 'user' };
+      }
     }
   }
   return { global: true };
@@ -1713,7 +1739,7 @@ async function nativeOwnedReferences(options: { cwd: string; env: NodeJS.Process
     for (const platform of ['opencode', 'antigravity', 'grok'] as const) {
       const permissions = await inventoryRead({ operation: () => offlinePermissionComponents(ctx, scope === 'project' ? projectRoot : undefined, platform),
         absent: [], errors, cwd: options.cwd, env: options.env, location: path.join(resolveAwHome(options.env), 'platforms', platform, 'permission-ownership'),
-        kind: 'permissionOwnershipRead' });
+        kind: 'permissionOwnershipRead', relevance: { global: false, platform, scope } });
       for (const component of permissions) references.push({ kind: 'namespacedOwner', location: component.locator.settingsPath,
         sourceId: component.identity.sourceId, sourceIdentity: component.identity.sourceIdentity, pluginName: component.identity.plugin,
         platform, scope, ownedComponent: component });
@@ -1773,6 +1799,7 @@ export async function inventoryCatalogSourceReferences(options: {
       kind: 'lifecycleIntentRead',
       env,
       cwd: options.cwd,
+      relevance: { global: false, scope },
     });
     if (!state) continue;
     for (const pluginId of new Set(state.roots.map((root) => root.pluginId))) {

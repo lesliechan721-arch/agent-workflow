@@ -439,8 +439,24 @@ async function executePublicLifecycle(
           : commandResult(id, data);
         if (inventoryErrors.length) {
           const diagnostics = inventoryErrors.map(error => publicDiagnostic(inventoryRecoveryDiagnostic(error)));
-          result.diagnostics.push(...diagnostics);
-          result.nextActions.unshift(...projectPublicNextAction(deriveRecoveryFrontier({ diagnostics })));
+          const existingDiagnostics = new Set(result.diagnostics.map(entry => JSON.stringify(entry)));
+          for (const entry of diagnostics) {
+            const key = JSON.stringify(entry);
+            if (!existingDiagnostics.has(key)) {
+              existingDiagnostics.add(key);
+              result.diagnostics.push(entry);
+            }
+          }
+          const existingActions = new Set(result.nextActions.map(action => JSON.stringify(action)));
+          const addedActions: typeof result.nextActions = [];
+          for (const action of projectPublicNextAction(deriveRecoveryFrontier({ diagnostics }))) {
+            const key = JSON.stringify(action);
+            if (!existingActions.has(key)) {
+              existingActions.add(key);
+              addedActions.push(action);
+            }
+          }
+          if (addedActions.length) result.nextActions.unshift(...addedActions);
           result.status = data.changes.outputs === 'none' ? 'blocked' : 'partial';
         }
         return result;

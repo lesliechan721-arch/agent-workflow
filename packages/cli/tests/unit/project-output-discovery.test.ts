@@ -93,3 +93,59 @@ it('expands only host dependencies of valid project roots and keeps roots when A
   expect((await discoverProjectOutputCleanupSelectors({ ...input, targets: ['claude'], intent })).hostPluginIds)
     .toEqual(['team/root']);
 });
+
+it('isolates project discovery from damaged User state and unselected platforms', async () => {
+  const input = await project();
+  const grokHome = path.join(path.dirname(input.projectRoot), 'isolated-grok-home');
+  const env = { ...input.env, GROK_HOME: grokHome };
+  await fs.outputFile(path.join(env.AW_HOME!, 'plugin-intents.json'), '{broken-user-intent');
+  await fs.outputFile(path.join(grokHome, 'rules', 'user-bad.md'), '# agent-workflows-owner: {not-json\nhello\n');
+  const projectGrokRule = path.join(input.projectRoot, '.grok', 'rules', 'proj-bad.md');
+  await fs.outputFile(projectGrokRule, '# agent-workflows-owner: {not-json\nhello\n');
+  await fs.outputFile(path.join(env.AW_HOME!, 'platforms', 'opencode', 'permission-ownership'), 'not-a-directory');
+  await fs.outputFile(path.join(env.AW_HOME!, 'platforms', 'pi'), 'not-a-directory');
+  const genericOnly = await discoverProjectOutputCleanupSelectors({ ...input, env, targets: ['generic'] });
+  expect(genericOnly).toEqual({ hostPluginIds: [], inventoryErrors: [] });
+
+  const grokSelected = await discoverProjectOutputCleanupSelectors({ ...input, env, targets: ['grok'] });
+  expect(grokSelected.inventoryErrors).toEqual([expect.objectContaining({
+    code: 'stateInventoryFailed', kind: 'ownerHeaderParse', recoveryPath: projectGrokRule,
+    relevance: { global: false, platform: 'grok', scope: 'project' },
+  })]);
+
+  const projectIntent = path.join(input.projectRoot, '.agent-workflows', 'plugin-intents.json');
+  await fs.outputFile(projectIntent, '{broken-project-intent');
+  const withBrokenProjectIntent = await discoverProjectOutputCleanupSelectors({ ...input, env, targets: ['generic'] });
+  expect(withBrokenProjectIntent.inventoryErrors).toEqual([expect.objectContaining({
+    code: 'stateInventoryFailed', kind: 'lifecycleIntentRead', recoveryPath: projectIntent,
+    relevance: { global: false, scope: 'project' },
+  })]);
+});
+
+it('isolates an invalid portable pluginId as a targeted inventory error without poisoning healthy selectors', async () => {
+  const input = await project();
+  await fs.outputJson(path.join(input.projectRoot, '.agents', 'skills', 'main-host', '.agent-workflows-owner.json'), {
+    schemaVersion: 1, owner: 'agent-workflows', kind: 'portable-skill', pluginId: 'lp/main-host',
+    logicalIdentity: 'fixture', platform: 'generic', scope: 'project', skill: 'main-host',
+  });
+  const badMarker = path.join(input.projectRoot, '.agents', 'skills', 'dep-host', '.agent-workflows-owner.json');
+  await fs.outputJson(badMarker, {
+    schemaVersion: 1, owner: 'agent-workflows', kind: 'portable-skill', pluginId: 'BAD/dep-host',
+    logicalIdentity: 'fixture', platform: 'generic', scope: 'project', skill: 'dep-host',
+  });
+  const result = await discoverProjectOutputCleanupSelectors({ ...input, targets: ['generic'] });
+  expect(result.hostPluginIds).toEqual(['lp/main-host']);
+  expect(result.inventoryErrors).toEqual([expect.objectContaining({
+    code: 'stateInventoryFailed', recoveryPath: badMarker, relevance: { global: false, scope: 'project' },
+  })]);
+});
+
+it('ignores markerless foreign leaf symlinks under .agents/skills during project discovery', async () => {
+  const input = await project();
+  const external = path.join(path.dirname(input.projectRoot), 'shared-team-skill');
+  await fs.outputFile(path.join(external, 'SKILL.md'), '---\nname: shared-team-skill\ndescription: Team\n---\n');
+  await fs.ensureDir(path.join(input.projectRoot, '.agents', 'skills'));
+  await fs.symlink(external, path.join(input.projectRoot, '.agents', 'skills', 'shared-team-skill'), 'junction');
+  expect(await discoverProjectOutputCleanupSelectors({ ...input, targets: ['generic'] }))
+    .toEqual({ hostPluginIds: [], inventoryErrors: [] });
+});

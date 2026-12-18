@@ -388,9 +388,19 @@ export async function inspectNativeDeployment(ctx: ReadContext, binding: Deploym
       }
       if (inventory.some((row) => row.id === layout.nativeIdentity.packageId)) result.ownership = 'foreign';
       const projectRoot = binding.scope.kind === 'project' ? binding.scope.projectRoot : undefined;
-      const projectKey = retirement && projectRoot ? await resolveClaudeProjectKey(projectRoot) : undefined;
+      const projectKey = projectRoot ? await resolveClaudeProjectKey(projectRoot) : undefined;
       const validProjectPath = (value: unknown): value is string => typeof value === 'string' && path.isAbsolute(value)
         && !value.split(/[\\/]/u).includes('..');
+      const matchesProjectRow = async (candidate: unknown): Promise<boolean> => {
+        if (!projectRoot || !validProjectPath(candidate)) return false;
+        if (nativeSourceMatches(candidate, projectRoot)) return true;
+        try {
+          return await resolveClaudeProjectKey(candidate) === projectKey;
+        } catch (error) {
+          if (retirement) throw error;
+          return false;
+        }
+      };
       // Project scope denotes a physical workspace, not an AW marketplace
       // location. Resolve aliases in both inventories without reading other
       // projects' configuration or relaxing the marketplace path matcher.
@@ -398,9 +408,7 @@ export async function inspectNativeDeployment(ctx: ReadContext, binding: Deploym
         const matching: Record<string, unknown>[] = [];
         for (const row of records) {
           if (row.scope === 'user' || row.scope === 'managed') matching.push(row);
-          else if (projectRoot && ['project', 'local'].includes(String(row.scope))
-            && (retirement ? validProjectPath(row.projectPath) && await resolveClaudeProjectKey(row.projectPath) === projectKey
-              : nativeSourceMatches(row.projectPath, projectRoot))) matching.push(row);
+          else if (['project', 'local'].includes(String(row.scope)) && await matchesProjectRow(row.projectPath)) matching.push(row);
         }
         return matching;
       };

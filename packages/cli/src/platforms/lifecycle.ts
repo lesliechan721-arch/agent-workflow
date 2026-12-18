@@ -226,10 +226,9 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
     })));
   }
   const inheritedClaudeProject = binding.route === 'claude-marketplace' && binding.scope.kind === 'project'
-    && observation.registration === 'present' && observation.scopeRegistration === 'absent'
-    && observation.configuration?.activation === 'absent';
+    && observation.registration === 'present' && observation.scopeRegistration === 'absent';
   const claudeLocalUnregister = binding.route === 'claude-marketplace' && binding.scope.kind === 'project'
-    && !inheritedClaudeProject && observation.scopeRegistration === 'present' && observation.ownership === 'aw';
+    && observation.scopeRegistration === 'present' && observation.ownership === 'aw';
   const revokeActivation = !inheritedClaudeProject && !claudeLocalUnregister
     && observation.consumers.some((consumer) => consumer.activation === 'enabled' || consumer.activation === 'unknown');
   const unregisterClaude = (scope: 'user' | 'local') => {

@@ -223,11 +223,34 @@ export async function observePortableSkill(options: {
     if (!path.isAbsolute(options.destinationRoot) || path.dirname(physicalPath) !== path.resolve(options.destinationRoot)) {
       return finish({ observation: 'conflict', blocker: 'portableOutputConflict' }, 'boundary');
     }
-    if (!await assertPortablePath(path.parse(physicalPath).root, physicalPath, options.reads?.stat)) {
+    const parent = path.dirname(physicalPath);
+    if (!await assertPortablePath(path.parse(parent).root, parent, options.reads?.stat)) {
       return finish({ observation: 'absent' }, 'absent');
     }
-    const stat = await (options.reads?.stat ?? fs.lstat)(physicalPath);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+    const parentStat = await (options.reads?.stat ?? fs.lstat)(parent);
+    if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) {
+      return finish({ observation: 'conflict', blocker: 'portableOutputConflict' }, 'unsafe-path');
+    }
+    const stat = await (options.reads?.stat ?? fs.lstat)(physicalPath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined;
+      throw error;
+    });
+    if (!stat) {
+      return finish({ observation: 'absent' }, 'absent');
+    }
+    if (stat.isSymbolicLink()) {
+      // Preserve markerless foreign leaf symlinks without marking unrelated scans incomplete.
+      const markerPresent = await (options.reads?.stat ?? fs.lstat)(path.join(physicalPath, SKILL_OWNER_MARKER)).then(
+        () => true,
+        (error: NodeJS.ErrnoException) => (error.code === 'ENOENT' || error.code === 'ENOTDIR' ? false : 'unknown' as const),
+      );
+      return finish({
+        ownership: markerPresent === false ? 'external' : 'unknown',
+        observation: 'conflict',
+        blocker: 'portableOutputConflict',
+      }, markerPresent === false ? 'type' : 'unsafe-path');
+    }
+    if (!stat.isDirectory()) {
       return finish({ ownership: 'external', observation: 'conflict', blocker: 'portableOutputConflict' }, 'type');
     }
     const markerPath = path.join(physicalPath, SKILL_OWNER_MARKER);

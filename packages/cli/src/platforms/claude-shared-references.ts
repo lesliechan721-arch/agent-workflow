@@ -1,4 +1,4 @@
-import { stat } from 'node:fs/promises';
+import { lstat, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { readDirectoryNames } from '@lesliechan721/aw-plugin-core/fs-entries';
 
@@ -6,14 +6,27 @@ type ProjectPathProbe = 'present' | 'stale-missing' | 'unknown';
 
 interface ProjectPathIO {
   stat(target: string): Promise<{ isDirectory(): boolean }>;
+  lstat(target: string): Promise<{ isSymbolicLink(): boolean }>;
+  realpath?(target: string): Promise<string>;
   readDirectoryNames(target: string): Promise<string[]>;
+}
+
+function posixMountRoot(target: string, pathApi: typeof path): string | undefined {
+  const { root } = pathApi.parse(target);
+  const parts = target.split(pathApi.sep).filter(Boolean);
+  // /Volumes/<volume> (case-insensitive on macOS), /mnt/<volume>, /media/<user>/<volume>,
+  // and /run/media/<user>/<volume> can remain as empty directories when disconnected.
+  const depth = parts[0] === 'run' && parts[1] === 'media' ? 4
+    : parts[0] === 'media' ? 3
+      : parts[0]?.toLowerCase() === 'volumes' || parts[0] === 'mnt' ? 2 : 0;
+  return depth ? pathApi.join(root, ...parts.slice(0, depth)) : undefined;
 }
 
 /** A missing checkout is not evidence of deletion if its volume may be offline. */
 export async function probeRecordedClaudeProjectPath(
   projectPath: string,
   pathApi = path,
-  io: ProjectPathIO = { stat, readDirectoryNames },
+  io: ProjectPathIO = { stat, lstat, realpath, readDirectoryNames },
 ): Promise<ProjectPathProbe> {
   const windows = pathApi.sep === '\\';
   const { root } = pathApi.parse(projectPath);
@@ -21,23 +34,34 @@ export async function probeRecordedClaudeProjectPath(
     || windows && (root.length === 1 || /^[\\/]{2}[?.][\\/]/u.test(root))) return 'unknown';
 
   const target = pathApi.resolve(projectPath);
-  const parts = target.split(pathApi.sep).filter(Boolean);
-  // /Volumes/<volume>, /mnt/<volume> and /media/<user>/<volume> can
-  // remain as empty directories when the drive is disconnected.
-  const mountDepth = parts[0] === 'media' ? 3 : parts[0] === 'Volumes' || parts[0] === 'mnt' ? 2 : 0;
-  const mount = !windows && mountDepth ? pathApi.join(root, ...parts.slice(0, mountDepth)) : undefined;
+  const mount = windows ? undefined : posixMountRoot(target, pathApi);
   let current = target;
   while (true) {
     try {
       if (!(await io.stat(current)).isDirectory()) return 'unknown';
       if (current === target) return 'present';
       if (current === mount && !(await io.readDirectoryNames(current)).length) return 'unknown';
+      if (!windows && (await io.lstat(current)).isSymbolicLink()) {
+        if (!io.realpath) return 'unknown';
+        const resolved = await io.realpath(current);
+        const resolvedMount = posixMountRoot(resolved, pathApi);
+        if (resolved === pathApi.parse(resolved).root
+          || resolved === resolvedMount && !(await io.readDirectoryNames(resolved)).length) return 'unknown';
+      }
       return 'stale-missing';
     } catch (error) {
       if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return 'unknown';
+      try {
+        await io.lstat(current);
+        // Existing non-resolvable entries (e.g. dangling symlinks) may point to an offline volume.
+        return 'unknown';
+      } catch (lstatError) {
+        if (!['ENOENT', 'ENOTDIR'].includes((lstatError as NodeJS.ErrnoException).code ?? '')) return 'unknown';
+      }
     }
     if (current === root || current === mount) return 'unknown';
-    current = windows ? root : pathApi.dirname(current);
-    if (!windows && current === root) return 'unknown';
+    const parent = pathApi.dirname(current);
+    if (parent === current || (!windows && parent === root)) return 'unknown';
+    current = parent;
   }
 }
