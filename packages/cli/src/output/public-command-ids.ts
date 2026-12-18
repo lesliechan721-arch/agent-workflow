@@ -30,7 +30,7 @@ export const DIRECT_RESULT_COMMAND_IDS = [
 export const PUBLIC_RESULT_COMMAND_IDS = [...PROJECTED_COMMAND_IDS, ...DIRECT_RESULT_COMMAND_IDS] as const;
 export const EVAL_FORWARD_COMMANDS = {
   cases: 'Validate evaluation suites',
-  config: 'Inspect evaluation presets',
+  config: 'Inspect or manage evaluation presets',
   drivers: 'Inspect evaluation drivers and models',
   doctor: 'Check the evaluation environment',
   run: 'Preview or run an evaluation plan',

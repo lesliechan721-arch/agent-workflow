@@ -1,7 +1,7 @@
 ---
 name: aw-skill-eval
 description: >-
-  校验 aw.eval-suite.v1 套件、物化或排查 Eval 插件变体与单 Skill 消融、查看/管理预设或诊断 Skill Eval 驱动、执行跨宿主 Skill 评测/分档消融对照/离线重评/HTML 对比报告，或对冻结评测异常归因时使用。不用于运行普通单元/集成测试或项目自有 evals 目录离线单测、验证评测 CLI 自身构建与运行面，也不用于编写、修改或只读评审 Skill 与 Eval 用例资产。
+  校验 aw.eval-suite.v1 套件、物化或排查 Eval 插件变体与单 Skill 消融、查看/管理 Skill Eval 预设或诊断评测驱动、执行跨宿主 Skill 评测/分档消融对照/离线重评/HTML 对比报告，或对冻结评测异常归因时使用。不用于运行普通单元/集成测试或项目自有 evals 目录离线单测、验证评测 CLI 自身构建与运行面，也不用于编写、修改或只读评审 Skill 与 Eval 用例资产。
 compatibility: 需要支持 aw.skill-eval.v5 的 aw（配套内置 @lesliechan721/agent-skill-eval >=0.1.0），或在无 AW 环境中独立安装 aw-skill-eval。
 metadata:
   short-description: 校验套件、管理预设、预演与授权执行跨宿主 Skill Eval、离线重评及异常归因
@@ -29,7 +29,7 @@ Skill Eval 工作流入口：负责 `aw.eval-suite.v1` 套件校验、驱动与�
 **入口二元分流规则**：
 - 优先执行 `aw dev eval ...`（同版锁定 Eval 引擎并绑定当前 `aw`）。
 - 仅当环境不存在 `aw` 命令、且任务不依赖 `materialize` 或 `aw-plugins` 变体时，改用独立 `aw-skill-eval ...`；涉及物化或 `aw-plugins` 变体却缺少 `aw` 时，直接报告缺失前置条件并停止。
-- 任一入口返回校验、参数或执行错误时 fail-closed 停止，绝不换入口重试；若当前 `aw` 缺少下列子命令，停止并提示升级 `aw`（无 AW 独立环境则提示升级 `@lesliechan721/agent-skill-eval`）。
+- 任一入口返回校验、参数或执行错误时按报错信息处置，**绝不换另一 CLI 入口重试、绕过拒绝或手写回退脚本**（调用方自身传错参数如相对 `--config` 路径可按报错修正后同入口重调；套件、配置或环境失败须 fail-closed 停止）；若当前 `aw` 缺少下列子命令，停止并提示升级 `aw`（无 AW 独立环境则提示升级 `@lesliechan721/agent-skill-eval`）。
 
 始终通过公开 CLI 获取机器事实，绝不自写离线校验脚本或手工计算摘要：
 
@@ -43,10 +43,11 @@ aw dev eval run --plan <plan.json> [--suite <file>...] [--target <preset>...] [-
 aw dev eval run --plan <plan.json> --out <new-run-dir> [--suite <file>...] [--target <preset>...] [--tier <tier>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--grade-id <id>] [--allow-unrestricted-judge] [--html <report.html>] --json
 aw dev eval regrade <run-dir> [--suite <updated.json>...] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-partial] [--allow-unrestricted-judge] --dry-run --json
 aw dev eval regrade <run-dir> [--suite <updated.json>...] [--grade-id <id>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-partial] [--allow-unrestricted-judge] [--html <report.html>] [--compare-grade <base-id>] --json
-aw dev eval report <run-dir> [--grade <id>] [--compare-grade <base-id>] --html <report.html> --json
+aw dev eval report <run-dir> [--grade <id>] [--compare-grade <base-id>] [--html <report.html>] --json
 aw dev eval materialize --help
 ```
 
+- **`--config <file>` 路径约束**：区别于接受相对路径的 `--plan` / `--suite`，`--config <file>` 须为不含 `..` 且无符号链接的绝对路径（详见 执行与安全（`references/execution-and-safety.md`））。
 - `cases validate` 退出 `0` 即合法，返回用例键、双摘要与告警；非零退出按错误信息报告并停止。
 - **模型选型不变量**：模型 ID 只能来自用户当轮指定、计划文件、用户预设或带 `--models` 的只读探测输出，严禁凭记忆编造。仅当计划或请求缺少目标或评判时，先查 `aw dev eval config show --json`，无可用预设再查 `aw dev eval drivers inspect --models --json` 并向用户确认方案。
 - **持久写配置授权边界**：仅当用户明确要求保存、修改或删除预设时，才按 套件与计划契约（`references/suite-and-plan.md`）调用 `config set-*` / `unset`；单次运行评测缺预设时不得静默写入用户配置文件。
@@ -60,7 +61,7 @@ aw dev eval materialize --help
 - 直接消费 `--dry-run --json` 返回的单一事实源 `humanSummary`，用通俗中文向用户传达评测/重评范围、调用规模（`run` 注明单轮内工具调用可能触发多次底层请求；`regrade` 注明复用冻结结果且不重跑被测模型）、真实外部副作用或档位错配提醒，以及阻断或需要确认的原因；不向用户倾倒原始 JSON 键名、内部 schema 名或空项列表，绝不读取或显示凭据值。
 
 **结构化阻断与授权判定（依据 JSON 结构字段，不从自然语言 `humanSummary` 反推）**：
-- **硬阻断**：若预演 JSON 存在 `warnings[].severity === "blocking"`、`targets[].isolation.blocked`、`judges[].blocked` 或 `emptyMatrix`，属硬阻断——先报告阻断原因与修复选项并停止，不请求按原样直接开跑；
+- **硬阻断**：若预演 JSON 存在 `warnings[].severity === "blocking"`、`targets[].isolation.blocked`、`judges[].blocked` 或 `blockingReasons` 包含 `"emptyMatrix"`，属硬阻断——先报告阻断原因与修复选项并停止，不请求按原样直接开跑；
 - **自动放行**：无硬阻断时，仅当**用户本人在当前轮直接明确请求执行**，且 `--dry-run --json` 返回 `canAutoAuthorizeForExplicitUserRequest: true` 时可直接继续；
 - **显式确认**：其余情形（`canAutoAuthorizeForExplicitUserRequest` 为 `false`，或属于**上游工作流/其他 Skill 组合触发的执行请求**、用户未明示开跑，无论调用量多少均不算用户当轮直接明示执行），必须先展示上述预演决策卡并取得覆盖本次计划、副作用与风险的明确授权后才能正式运行。
 - 隔离冲突、20 次安全离线重评门槛与非受限评判凭据风险见 执行与安全（`references/execution-and-safety.md`）。

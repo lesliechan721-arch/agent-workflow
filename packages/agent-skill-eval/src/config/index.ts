@@ -111,7 +111,11 @@ function validateConfig(input: unknown): EvalUserConfigV1 {
           list(parseTier, 1)(v);
           ensure(new Set(v as string[]).size === (v as string[]).length, 'duplicate --tier');
         },
-        materializationPlatform: (v) => ensure(PLATFORM_TARGETS.some((target) => target === v), '--platform'),
+        materializationPlatform: (v) =>
+          ensure(
+            PLATFORM_TARGETS.some((target) => target === v),
+            '--platform (expected one of: ' + PLATFORM_TARGETS.join(', ') + ')',
+          ),
         agent: configured(false),
       }),
     ),

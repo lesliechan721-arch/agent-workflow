@@ -162,7 +162,7 @@ async function main() {
       'allow-partial': flag,
       'strict-isolation': flag,
       'allow-unrestricted-judge': flag,
-      help: flag,
+      help: { ...flag, short: 'h' },
       version: flag,
     },
   });
@@ -172,15 +172,15 @@ async function main() {
         'version',
         'cases validate <suite...>',
         'drivers inspect [driver[/preset][:model[@effort]]] [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config]',
-        'doctor',
+        'doctor [--models] [--config FILE | --no-config]',
         'config show [--config FILE | --no-config]',
         'config set-target NAME --platform PLATFORM --agent SPEC [--tier TIER...] [--label TEXT] [--default | --no-default] [--config FILE] [--json]',
         'config set-judge NAME --agent SPEC [--label TEXT] [--default] [--config FILE] [--json]',
         'config set-default-judge NAME-OR-SPEC [--config FILE] [--json]',
         'config unset (target NAME | judge NAME | default-judge) [--config FILE] [--json]',
-        'run --plan FILE [--suite FILE...] [--target NAME... | --tier TIER] [--judge SPEC] [--config FILE | --no-config] [--strict-isolation] [--out DIR] [--dry-run] [--json]',
-        'regrade DIR [--strict-isolation] [--suite FILE...] [--grade-id ID] [--judge SPEC] [--config FILE | --no-config] [--dry-run] [--json]',
-        'report DIR [--html FILE] [--grade ID] [--compare-grade ID]',
+        'run --plan FILE [--suite FILE...] [--target NAME... | --tier TIER] [--judge SPEC] [--config FILE | --no-config] [--strict-isolation] [--grade-id ID] [--allow-unrestricted-judge] [--out DIR] [--html FILE] [--dry-run] [--json]',
+        'regrade DIR [--strict-isolation] [--suite FILE...] [--grade-id ID] [--judge SPEC] [--config FILE | --no-config] [--allow-partial] [--allow-unrestricted-judge] [--html FILE] [--compare-grade ID] [--dry-run] [--json]',
+        'report DIR [--html FILE] [--grade ID] [--compare-grade ID] [--json]',
       ],
     };
   ensure(!v['dry-run'] || cmd === 'run' || cmd === 'regrade', '--dry-run command');
@@ -353,14 +353,20 @@ try {
       : JSON.stringify(output, null, process.argv.includes('--json') ? 0 : 2),
   );
 } catch (error) {
+  const parseArgError =
+    error instanceof TypeError &&
+    typeof (error as NodeJS.ErrnoException).code === 'string' &&
+    (error as NodeJS.ErrnoException).code!.startsWith('ERR_PARSE_ARGS_');
   const e =
     error instanceof EvalError
       ? error
-      : new EvalError(
-          'evaluationFailed',
-          String(error),
-          error instanceof SyntaxError || error instanceof TypeError ? 2 : 1,
-        );
+      : parseArgError
+        ? new EvalError('invalidArguments', error.message, 2)
+        : new EvalError(
+            'evaluationFailed',
+            String(error),
+            error instanceof SyntaxError || error instanceof TypeError ? 2 : 1,
+          );
   process.exitCode = e.exit;
   console.log(JSON.stringify({ code: e.code, message: redact(e.message) }));
 } finally {

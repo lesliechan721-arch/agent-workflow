@@ -97,7 +97,7 @@ const evalSubcommandPatterns = [
   /^run --plan <plan\.json> --out <new-run-dir>(?: \[--suite <file>\.\.\.\])?(?: \[--target <preset>\.\.\.\])?(?: \[--tier <tier>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--grade-id <id>\])?(?: \[--allow-unrestricted-judge\])?(?: \[--html <report\.html>\])? --json$/u,
   /^regrade <run-dir>(?: \[--suite <updated\.json>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--allow-partial\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
   /^regrade <run-dir>(?: \[--suite <updated\.json>\.\.\.\])?(?: \[--grade-id <id>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--allow-partial\])?(?: \[--allow-unrestricted-judge\])?(?: \[--html <report\.html>\])?(?: \[--compare-grade <base-id>\])? --json$/u,
-  /^report <run-dir>(?: \[--grade <id>\])?(?: \[--compare-grade <base-id>\])? --html <report\.html> --json$/u,
+  /^report <run-dir>(?: \[--grade <id>\])?(?: \[--compare-grade <base-id>\])?(?: \[--html <report\.html>\]| --html <report\.html>)? --json$/u,
 ]
 const allowedAwCommands = [
   /^aw dev eval materialize --help$/u,

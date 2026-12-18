@@ -6,7 +6,10 @@
 
 唯一权威校验入口为 `aw dev eval cases validate <suite.json...> --json`，返回 `{ cases, warnings }`：
 
-- **最小合法结构**：根对象含 `schemaVersion: "aw.eval-suite.v1"`、`suite: { id, title?, targetSkill?, targetTier?, defaults? }` 与非空 `cases[]`；`suite.id` 与 `case.id` 均禁止含 `:`，每条用例最少仅需 `id`、`prompt` 与至少含 1 条 `required: true` 检查的 `checks[]`，按需补充 `title`、`split`（`train` / `validation` / `regression` / `capability` / `sanity`）、`tags`、`applicableVariants`、`workspace`（`files` / `fixtureDir` / `setupCommands` / `pathPrepend`）、`interaction`（`single-turn` / `scripted`，默认 `maxTurns: 6`）、`stopPolicy`、`gradingPolicy` 与 `auditNotes`。
+- **最小合法结构**：
+  - 根对象含 `schemaVersion: "aw.eval-suite.v1"`、`suite: { id, title?, targetSkill?, targetTier?, defaults? }` 与非空 `cases[]`（`suite.id` 与 `case.id` 均禁止含 `:`）；
+  - 每条用例最少需 `id`、`prompt` 与至少含 1 条 `required: true` 检查的 `checks[]`；
+  - 按需补充 `title`、`split`（`train` / `validation` / `regression` / `capability` / `sanity`）、`tags`、`applicableVariants`、`workspace`（`files` / `fixtureDir` / `setupCommands` / `pathPrepend`）、`interaction`（`single-turn` / `scripted`，默认 `maxTurns: 6`）、`stopPolicy`、`gradingPolicy` 与 `auditNotes`。
 - **可选目标档位（`suite.targetTier`）**：取值为 `"fast"` / `"standard"` / `"strong"` / `"frontier"`；**不参与 `caseExecutionDigest` 或 `gradingDigest` 计算**，为既有套件补标档位不会破坏已有 `<runDir>` 的离线重评对齐。
 - **全局寻址与双摘要**：用例唯一键为 `suiteId::caseId`；校验时分别计算：
   - `caseExecutionDigest`：绑定 `prompt`、`workspace`（含 `fixtureDir` 与 `pathPrepend` 实际文件内容哈希）、`setupCommands`、`interaction`、`stopPolicy` 与生效默认值；
@@ -21,6 +24,7 @@
 
 - **统一代理参数语法**：`driver[/preset]:model[@effort]`。`driver` 限 `codex` / `pi` / `claude` / `acp`；`preset` 仅限 `agy` 或 `custom`；`model` 非空且不以 `-` 开头；`effort` 按最后一个 `@` 拆分且须匹配 `/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/`（解析期拒绝 `-x` 等非法值；模型 ID 本身含 `@` 时在 JSON 中使用结构化 `{ model, effort }`）。
 - **预设白名单与分档字段（`aw.eval-config.v1`）**：仅允许顶层键 `schemaVersion: "aw.eval-config.v1"`、`defaultJudge?`（引用 `judges` 具名 key 或内联配置代理）、`judges?` 与 `targets?`（含 `materializationPlatform`、`agent`、`label?`、`default?`、`tiers?`）。
+  - `materializationPlatform` / `--platform`（封闭 8 平台枚举）：`codex` / `claude` / `antigravity` / `opencode` / `pi` / `copilot` / `grok` / `generic`（其中 `acp/agy` 代理通常对应 `antigravity` 或 `generic`）。
   - `targets.<name>.tiers?`：可选非空无重复分档数组（元素取自 `"fast"` / `"standard"` / `"strong"` / `"frontier"`）；**`judges` 严禁增加 `tiers`**，评判器与被测档位彻底解耦。
   - `targets.<name>.default?`：单档展开时，若该档命中预设中存在 `default: true`，则仅展开全部 `default: true` 项；否则展开该档全部命中项（保持配置顺序）。跨档允许并存 `default: true`。
   - 配置代理仅允许 `driver`、`model`、`effort?` 与 `acpPreset: "agy"`，严格禁止 `custom`、`acpCommand`、`extraArgs`、`allowUnrestrictedJudge`、`allowPartial`、`isolation` 降级、自动授权阈值及任何凭据特征键名或值（命中报 `sensitiveConfigRejected` 或 `invalidConfig`）。
@@ -35,13 +39,18 @@ aw dev eval config unset judge <name> [--config <file>] [--json]
 aw dev eval config unset default-judge [--config <file>] [--json]
 ```
 
-  - **安全写盘不变量**：传 `--no-config` 或 `--default` 与 `--no-default` 并用、或无可用绝对路径根时直接报 `invalidArguments`（退出 `2`），绝不回落当前目录；已有配置文件非普通文件、含符号链接、JSON 损坏、schema 非法或含敏感内容时**严格 fail-closed 报错（退出 `3`），绝不覆盖原文件**；删除被 `defaultJudge` 引用的评判预设报 `invalidConfig`（退出 `3`）；删除不存在的键报 `unknownPreset`（退出 `2`）；同档已存在其他 `default: true` 目标时，`config set-target --default` 在回执告警中提示共存默认清单。
+  - **整条覆盖写入与多档位传参**：`config set-target` 与 `config set-judge` 为**整条重建覆写**（省略 `--tier`/`--label`/`--default` 会清除原字段），修改已有预设前先运行 `aw dev eval config show --json` 读取现有字段并完整带回需保留项；多档位须重复传 `--tier <t1> --tier <t2>`（空格或逗号分隔会报错）；`--platform` 须取上方 8 个封闭平台值之一。
+  - **路径与参数硬拒（退出 `2`）**：`--config <file>` 须为不含 `..` 且无符号链接的绝对路径；传 `--no-config`、`--default` 与 `--no-default` 并用、或无可用绝对路径根时直接报 `invalidArguments`（绝不回落当前目录）；删除不存在的键报 `unknownPreset`。
+  - **损坏保护与共存默认提醒（退出 `3`）**：已有配置文件非普通文件、含符号链接、JSON 损坏、schema 非法或含敏感内容时严格 fail-closed 报错，**绝不覆盖原文件**；删除被 `defaultJudge` 引用的评判预设报 `invalidConfig`；同档已存在其他 `default: true` 目标时，`config set-target --default` 在回执告警中提示共存默认清单。
 
 ## 3. 实验计划（`aw.eval-plan.v1`）、5 级确定性分档展开与冻结
 
 `aw.eval-plan.v1` 严格分离 **物化平台** 与 **执行驱动**，并支持计划模板复用（未知字段会直接拒收）：
 
-- **闭合顶层字段**：必填 `schemaVersion: "aw.eval-plan.v1"`、`suite`（单文件路径或路径数组，相对计划文件解析）、正整数 `trials` 与非空 `variants[]`（每项 `{ id, label?, subject }`）；目标由可选 `targets[]`、可选 `targetTier`（`"fast"` / `"standard"` / `"strong"` / `"frontier"`）、CLI `--target` / `--tier` 或活跃套件 `suite.targetTier` 提供；其余可选字段为 `filter`（`{ caseKeys?, splits?, tags? }`）、`cells[]`（`{ id, label?, variant, target }`，省略时取笛卡尔积）、`concurrency`（默认 `1`）、`timeoutMs`（默认 `300000`）与 `grader`（`{ defaultJudge?, allowUnrestrictedJudge? }`）。
+- **闭合顶层字段**：
+  - 必填：`schemaVersion: "aw.eval-plan.v1"`、`suite`（单路径或路径数组，相对计划文件解析）、正整数 `trials` 与非空 `variants[]`（每项 `{ id, label?, subject }`）；
+  - 目标来源：可选 `targets[]`、可选 `targetTier`（`"fast"` / `"standard"` / `"strong"` / `"frontier"`），或由 CLI `--target` / `--tier` 与活跃套件 `suite.targetTier` 提供；
+  - 其余可选字段：`filter`（`{ caseKeys?, splits?, tags? }`）、`cells[]`（`{ id, label?, variant, target }`，省略时取笛卡尔积）、`concurrency`（默认 `1`）、`timeoutMs`（默认 `300000`）与 `grader`（`{ defaultJudge?, allowUnrestrictedJudge? }`）。
 - **死配置与冲突硬拒（`invalidArguments`，退出 `2`）**：
   - 同份 `plan.json` 同时声明 `targets` 与 `targetTier` → 拒绝；
   - 同份 `plan.json` 声明了显式 `cells[]` 时，同时声明 `targetTier`、省略 `targets`、或 CLI 传入 `--target` / `--tier` → 一律拒绝；
@@ -60,7 +69,7 @@ aw dev eval config unset default-judge [--config <file>] [--json]
   5. 活跃套件的 `suite.targetTier`（`suite-tier`：0 个报 `missingTargets` 退出 `2`；2 种及以上不同档位报 `tierConflict` 退出 `2`；恰好 1 种则按该档展开）。
   - **单档展开规则**：从 `config.targets` 筛选 `tiers` 包含目标档位的预设——0 命中直接报 `unknownTierTarget`（退出 `2`，零借档回退）；命中中存在 `default: true` 则仅取全部 `default: true` 项，否则展开全部命中项。
 - **非阻断档位错配提醒（`targetTierMismatch`，`severity: "warn"`）**：仅按实际生效的目标与解析来源对照各活跃套件的 `suite.targetTier`（经分档展开且最终档位不符，或经预设引用且该预设声明了 `tiers` 但不含该档时发出提醒），不阻断运行并在 `humanSummary` 中醒目提示。
-- **准备期冻结**：完成目标展开、评判展开（含 `--judge <spec-or-preset>`，含 `:` 走代理语法、不含 `:` 查 `config.judges[name]`）与 `acpPreset` 归一化后，对全部展开目标的物化平台执行敏感插件配置校验并计算 `cells`，将展开终值 `targets[]`、`targetResolutionSource`、`resolvedTargetTier?` 冻结写入 `<runDir>/plan.snapshot.json`。
+- **准备期解析与冻结**：`--judge <spec-or-preset>` 含 `:` 时按代理语法解析、不含 `:` 时查 `config.judges[name]`；展开后的目标终值 `targets[]`、`targetResolutionSource`、`resolvedTargetTier?` 与生效评判配置一次性冻结写入 `<runDir>/plan.snapshot.json`。
 
 ## 4. 离线重评（`regrade`）对齐与零隐式读取
 

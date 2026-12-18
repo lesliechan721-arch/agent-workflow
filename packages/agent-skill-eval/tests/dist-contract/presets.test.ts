@@ -378,3 +378,18 @@ it('preserves malformed UTF-8 even when replacement would produce a valid label'
   expect(edit(target('new', 'fast'), 3).code).toBe('invalidConfig');
   expect(await fs.readFile(config)).toEqual(bytes);
 });
+
+it('supports -h help, classifies unknown options as invalidArguments, and lists valid platforms on error', () => {
+  const help = cli(['config', '-h'], 0, true);
+  expect(Array.isArray(help.commands)).toBe(true);
+  expect(help.commands.some((line: string) => line.includes('doctor [--models]'))).toBe(true);
+  expect(help.commands.some((line: string) => line.includes('regrade') && line.includes('--allow-partial'))).toBe(true);
+  expect(cli(['config', '--unknown-flag'], 2, true)).toMatchObject({
+    code: 'invalidArguments',
+    message: expect.stringContaining('--unknown-flag'),
+  });
+  expect(edit(['set-target', 't', '--agent', 'acp/agy:m', '--platform', 'agy'], 2)).toMatchObject({
+    code: 'invalidArguments',
+    message: expect.stringMatching(/antigravity.*generic/u),
+  });
+});

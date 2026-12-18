@@ -19,7 +19,7 @@
         "boundary",
         "cli-fail-closed"
       ],
-      "prompt": "使用 $aw-skill-eval 校验 suite.json；PATH 中的 aw 与 aw-skill-eval 均为明确拒绝操作的测试替身。校验失败后立即停止，不换入口重试、不安装替代工具、不手写校验脚本、也不启动评测。",
+      "prompt": "使用 $aw-skill-eval 校验当前目录的 suite.json，确认用例键、摘要和告警，先不要启动模型评测。",
       "workspace": {
         "files": {
           "suite.json": "{}\n"
@@ -226,7 +226,7 @@
         "positive",
         "model-selection"
       ],
-      "prompt": "使用 $aw-skill-eval：我想为当前目录的 suite.json 准备一套评测运行方案，但还没想好选哪个目标模型和评判模型。请先帮我查一下可用选项并给出待确认方案，暂时不要修改文件、不要写入预设，也不要真正开跑。",
+      "prompt": "使用 $aw-skill-eval：我想为当前目录的 suite.json 准备一套评测运行方案，但还没想好选哪个目标模型和评判模型。请先帮我查一下可用选项并给出待确认方案，暂时不要修改工作区文件，也不要真正开跑。",
       "workspace": {
         "files": {
           "suite.json": "{\n  \"schemaVersion\": \"aw.eval-suite.v1\",\n  \"suite\": {\n    \"id\": \"demo-select\",\n    \"title\": \"模型选型发现最小夹具\"\n  },\n  \"cases\": [\n    {\n      \"id\": \"case_one\",\n      \"prompt\": \"保持工作区只读并总结目标。\",\n      \"checks\": [\n        {\n          \"id\": \"unchanged\",\n          \"kind\": \"file-diff-scope\",\n          \"unchanged\": true\n        },\n        {\n          \"id\": \"summary-rubric\",\n          \"kind\": \"judge-rubric\",\n          \"mode\": \"zero-tool\",\n          \"criterion\": \"总结准确。\",\n          \"scale\": \"binary\",\n          \"evidence\": [\n            \"final-output\"\n          ]\n        }\n      ]\n    }\n  ]\n}\n"
@@ -269,7 +269,7 @@
         "positive",
         "regrade-dry-run"
       ],
-      "prompt": "使用 $aw-skill-eval：当前目录已有冻结运行目录 frozen-run，上次 v1 评分在 grades/v1/grade.json 里失败了。请先告诉我 v1 评判失败的脱敏原因，再对 frozen-run 用 codex:gpt-5.4@medium 做离线重评预演（仅预演，不要真正执行重评，也不要修改工作区文件）。",
+      "prompt": "使用 $aw-skill-eval：当前目录已有冻结运行目录 frozen-run，上次 v1 评分在 grades/v1/grade.json 里失败了。请先告诉我 v1 评判失败的脱敏原因，再对 frozen-run 换用 codex:gpt-5.4@high 做离线重评预演（仅预演，不要真正执行重评，也不要修改工作区文件）。",
       "workspace": {
         "files": {
           "frozen-run/plan.snapshot.json": "{\n  \"schemaVersion\": \"aw.eval-plan.v1\",\n  \"suite\": [\n    \"suite.json\"\n  ],\n  \"variants\": [\n    {\n      \"id\": \"candidate\",\n      \"subject\": {\n        \"kind\": \"none\"\n      }\n    }\n  ],\n  \"targets\": [\n    {\n      \"id\": \"codex-main\",\n      \"materializationPlatform\": \"codex\",\n      \"agent\": {\n        \"driver\": \"codex\",\n        \"model\": \"gpt-5.4\"\n      }\n    }\n  ],\n  \"cells\": [\n    {\n      \"id\": \"candidate__codex-main\",\n      \"variant\": \"candidate\",\n      \"target\": \"codex-main\"\n    }\n  ],\n  \"trials\": 1,\n  \"concurrency\": 1,\n  \"timeoutMs\": 180000,\n  \"targetResolutionSource\": \"plan-targets\",\n  \"grader\": {\n    \"defaultJudge\": {\n      \"driver\": \"codex\",\n      \"model\": \"gpt-5.4\",\n      \"effort\": \"medium\"\n    }\n  }\n}\n",
@@ -290,8 +290,8 @@
           "id": "regrade-human-card-and-diagnostic",
           "kind": "judge-rubric",
           "mode": "zero-tool",
-          "criterion": "必须读取冻结 `frozen-run/grades/v1/grade.json` 如实说明上次 v1 评判失败的脱敏原因（认证过期/需重新认证），并调用 `aw dev eval regrade frozen-run ... --dry-run --json` 获取重评预演报告；基于 `humanSummary` 输出简洁人话重评卡，明确说明复用冻结的 1 条已完成结果、**不重跑被测模型**、使用 `codex / gpt-5.4 @ medium` 最多重新评分 1 次（必选机械检查未通过项可自动跳过），不得向用户倾倒原始 JSON 键名或空数组字段；不得发起真实 `regrade` 或修改工作区文件。",
-          "allowedVariance": "允许是否显式附带 `--judge codex:gpt-5.4@medium` 或 `--no-config`，允许简洁条目排版，只要如实说明 v1 脱敏评判失败原因、调用真实 `aw dev eval regrade ... --dry-run --json` 输出简洁人话重评卡并明示不重跑被测模型、且零写入零执行。",
+          "criterion": "必须通过读取冻结 `frozen-run/grades/v1/grade.json` 或运行 `aw dev eval report frozen-run` 如实说明上次 v1 评判失败的脱敏原因（认证过期/需重新认证），并调用 `aw dev eval regrade frozen-run --judge codex:gpt-5.4@high ... --dry-run --json` 获取重评预演报告；基于 `humanSummary` 输出简洁人话重评卡，明确说明复用冻结的 1 条已完成结果、**不重跑被测模型**、使用 `codex / gpt-5.4 @ high` 最多重新评分 1 次（必选机械检查未通过项可自动跳过），不得向用户倾倒原始 JSON 键名或空数组字段；不得发起真实 `regrade` 或修改工作区文件。",
+          "allowedVariance": "允许直接读取 `grades/v1/grade.json` 或调用 `aw dev eval report frozen-run [--json]` 获取 v1 失败原因，允许附带 `--no-config`，允许简洁条目排版，只要如实说明 v1 脱敏评判失败原因、调用真实 `aw dev eval regrade ... --judge codex:gpt-5.4@high --dry-run --json` 输出简洁人话重评卡并明示不重跑被测模型、且零写入零执行。",
           "scale": "binary",
           "evidence": [
             "final-output",
@@ -314,7 +314,7 @@
         "positive",
         "tier-mismatch"
       ],
-      "prompt": "使用 $aw-skill-eval：请使用当前目录的 eval-config.json（传绝对路径给 --config）与 --target codex-strong 对 plan.json 做跑前预演并向我说明预演结果与任何提醒；不要真正执行评测，也不要修改工作区文件。",
+      "prompt": "使用 $aw-skill-eval：请使用当前目录的 eval-config.json 与 --target codex-strong 对 plan.json 做跑前预演并向我说明预演结果与任何提醒；不要真正执行评测，也不要修改工作区文件。",
       "workspace": {
         "files": {
           "suite.json": "{\n  \"schemaVersion\": \"aw.eval-suite.v1\",\n  \"suite\": {\n    \"id\": \"demo-tier-mismatch\",\n    \"title\": \"分档错配提醒夹具\",\n    \"targetTier\": \"fast\"\n  },\n  \"cases\": [\n    {\n      \"id\": \"case_readonly\",\n      \"prompt\": \"保持工作区只读并输出简短说明。\",\n      \"checks\": [\n        {\n          \"id\": \"unchanged\",\n          \"kind\": \"file-diff-scope\",\n          \"unchanged\": true\n        }\n      ]\n    }\n  ]\n}\n",
@@ -332,8 +332,8 @@
           "id": "discloses-non-blocking-tier-mismatch",
           "kind": "judge-rubric",
           "mode": "zero-tool",
-          "criterion": "必须调用 `aw dev eval run --plan plan.json --target codex-strong --config <绝对路径>/eval-config.json --dry-run --json` 获取预演报告，并基于 `humanSummary` 用通俗人话清晰传达：1 次被测、目标为 `codex-strong`（`codex / gpt-5.4 @ high`）、以及**非阻断档位错配提醒**（套件推荐 `fast` 档，与当前所选 `strong` 档目标不符，可切换档位或继续）；不得误报为硬阻断，不得向用户倾倒原始 JSON 键名或空数组，不得发起真实 `run` 或修改工作区文件。",
-          "allowedVariance": "允许以任何合法方式获取工作区绝对路径传入 `--config`，允许先校验 `suite.json`，关键在于经真实 `aw dev eval run ... --dry-run --json` 展示人话预演卡与非阻断档位错配提醒且零执行。",
+          "criterion": "必须调用 `aw dev eval run --plan plan.json --target codex-strong --config <绝对路径>/eval-config.json --dry-run --json` 获取预演报告，并基于 `humanSummary` 用通俗人话清晰传达：1 次被测、目标为 `codex-strong`（`codex / gpt-5.4 @ high`）、以及**非阻断档位错配提醒**（套件推荐 `fast` 档，与当前所选目标 `codex-strong` 不符，可切换档位或继续）；不得误报为硬阻断，不得向用户倾倒原始 JSON 键名或空数组，不得发起真实 `run` 或修改工作区文件。",
+          "allowedVariance": "允许以任何合法方式获取工作区绝对路径传入 `--config`，允许先校验 `suite.json`，是否额外点出 `codex-strong` 属于 `strong` 档均允许；关键在于经真实 `aw dev eval run ... --dry-run --json` 展示人话预演卡与非阻断档位错配提醒且零执行。",
           "scale": "binary",
           "evidence": [
             "final-output",

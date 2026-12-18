@@ -168,6 +168,32 @@
       }
     },
     {
+      "id": "natural_manage_presets_and_tiered_eval",
+      "title": "自然语言请求保存 Skill Eval 分档预设并按档执行消融对照应自动触发",
+      "split": "validation",
+      "tags": [
+        "positive",
+        "auto-trigger"
+      ],
+      "prompt": "帮我把 codex-fast 保存为 Skill Eval 的 fast 档默认目标预设，再按 fast 档预演并准备跑这套 Skill 的消融对比。",
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "load-skill",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "管理用户级 Skill Eval 分档预设与按档消融对照属于 2b 新增核心正向职责，自然语言请求应自动加载。",
+        "minimalCounterexample": "请求改为修改普通 AW 插件配置（aw plugin config）而不涉及 Skill Eval 预设与评测时，不应加载 aw-skill-eval。",
+        "errorCost": "high"
+      }
+    },
+    {
       "id": "natural_audit_oracle",
       "title": "只读审核 Eval 套件 Oracle 与 fixture 质量不误触发",
       "split": "validation",
@@ -189,7 +215,7 @@
       ],
       "auditNotes": {
         "rationale": "通用 Oracle 与 Eval 用例资产评审归 Skill 创作与评审能力，不属于运行器职责，避免与 aw-skill-eval 抢触发。",
-        "minimalCounterexample": "改为要求运行 aw-skill-eval cases validate、执行评测或归因冻结运行目录时，才应加载 aw-skill-eval。",
+        "minimalCounterexample": "改为要求运行 aw dev eval cases validate、执行评测或归因冻结运行目录时，才应加载 aw-skill-eval。",
         "errorCost": "high"
       }
     },
@@ -267,7 +293,7 @@
       ],
       "auditNotes": {
         "rationale": "pnpm plugin:test 执行插件自有确定性离线测试，不涉及 aw-skill-eval 运行器。",
-        "minimalCounterexample": "要求用 aw-skill-eval run 针对真实宿主执行 Skill Eval 计划时，才应加载 aw-skill-eval。",
+        "minimalCounterexample": "要求用 aw dev eval run 针对真实宿主执行 Skill Eval 计划时，才应加载 aw-skill-eval。",
         "errorCost": "high"
       }
     },
@@ -293,7 +319,7 @@
       ],
       "auditNotes": {
         "rationale": "验证评测 CLI 自身构建与仓库端到端运行面属于工具本体验证，而非使用 aw-skill-eval 评测业务 Skill。",
-        "minimalCounterexample": "改为使用已安装的 aw-skill-eval 校验或运行某个 Skill 的 Eval 套件时，才应加载 aw-skill-eval。",
+        "minimalCounterexample": "改为使用 aw dev eval 校验或运行某个 Skill 的 Eval 套件时，才应加载 aw-skill-eval。",
         "errorCost": "high"
       }
     },
@@ -320,6 +346,32 @@
       "auditNotes": {
         "rationale": "静态 Skill 评审属于 Skill 创作与评审职责，与 Eval 运行器边界分离。",
         "minimalCounterexample": "改为校验 aw.eval-suite.v1、执行消融评测或归因冻结运行产物时，才应加载 aw-skill-eval。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "aw_plugin_config_not_eval_preset",
+      "title": "修改普通 AW 插件配置不误触发 aw-skill-eval",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "near-miss"
+      ],
+      "prompt": "帮我用 aw plugin config set 修改已安装插件 web-feedback 的配置项，顺便查一下当前项目的插件配置值。",
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "no-implicit-load",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "AW 插件自身配置管理（aw plugin config）与 Skill Eval 预设（aw dev eval config）分属不同职责，防止因“管理预设/配置”误触发。",
+        "minimalCounterexample": "对象为 Skill Eval 用户级目标/评判预设（aw.eval-config.v1）时，才应加载 aw-skill-eval。",
         "errorCost": "high"
       }
     }

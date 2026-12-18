@@ -83,6 +83,8 @@ describe('Eval runtime owner gate', () => {
     'aw dev eval regrade <run-dir> [--suite <updated.json>...] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-partial] [--allow-unrestricted-judge] --dry-run --json',
     'aw dev eval regrade <run-dir> --json',
     'aw dev eval regrade <run-dir> [--suite <updated.json>...] [--grade-id <id>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-partial] [--allow-unrestricted-judge] [--html <report.html>] [--compare-grade <base-id>] --json',
+    'aw dev eval report <run-dir> --json',
+    'aw dev eval report <run-dir> [--grade <id>] [--compare-grade <base-id>] [--html <report.html>] --json',
     'aw dev eval report <run-dir> [--grade <id>] [--compare-grade <base-id>] --html <report.html> --json',
     'aw-skill-eval version --json',
     'aw-skill-eval cases validate <suite.json...> --json',
