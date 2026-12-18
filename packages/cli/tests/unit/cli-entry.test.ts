@@ -141,7 +141,7 @@ describe('CLI entry', () => {
   });
 
   it('documents Workspace and publication defaults on representative authoring help', async () => {
-    // Static contract exception: incorrect help sends authors to the wrong Workspace or remote; behavior tests cannot verify the text that users read before execution.
+    // Static contract exception: incorrect help sends authors to the wrong Workspace or remote; behavior test is not suitable because pre-execution help copy is consumed directly by users as static text.
     for (const [command, expected] of [
       [['dev', 'plugin', 'create'], 'nearest ancestor from current directory'],
       [['dev', 'plugin', 'validate'], 'nearest ancestor from plugin directory'],
@@ -186,6 +186,7 @@ describe('CLI entry', () => {
   it.each([['plugin', 'create'], ['skill', 'create']])('keeps %s %s help on public authoring commands', async (...command) => {
     const output = capture();
     expect(await runCli(['dev', ...command, '--help'], { io: output.io })).toBe(0);
+    // Static contract exception: scaffold help pointing to internal repo commands or removed flags misleads external authors; behavior test is not suitable because post-scaffold help guidance is read directly by users rather than executed by Commander.
     for (const nextCommand of [
       'aw dev plugin validate',
       'aw dev plugin test',

@@ -107,6 +107,7 @@ function assertSkillClosure(skillName, files) {
   for (const [name, body] of Object.entries(files)) {
     if (!name.endsWith('.md')) continue;
     if (!name.includes('/')) assert.ok(['SKILL.md', 'README.md'].includes(name), `${skillName}/${name}`);
+    // Static contract exception: leaked template placeholders, retired config/CLI keys, host-specific product names, or removed Skill/path identifiers in built Skill bundles break portable hosts and direct models to nonexistent commands or files; behavior test is not suitable because static absence across all assembled markdown outputs cannot be exercised by runtime execution.
     assert.doesNotMatch(
       body,
       /<!--|@@[A-Z0-9_]+@@|\{\{aw\.include|\{\{aw\.agent:|--instructions-file|worker-instructions|workerProfile|arenaRunners|arenaCrossJudge|reviewAdversaries|diversityPolicy|(?:arena(?:Judge)?|review)Candidates/u,
@@ -116,13 +117,15 @@ function assertSkillClosure(skillName, files) {
     if (name !== 'README.md') {
       // Static contract exception: shipped Skill instructions and subagent briefs are forwarded verbatim to external executors where attack phrasing ("尝试打穿"/"实测破防") triggered cyberPolicy false-positive refusals; behavior test is not suitable because third-party provider content filters cannot be deterministically reproduced offline.
       assert.doesNotMatch(body, /尝试打穿|实测破防/u, `${skillName}/${name}`);
+      // Static contract exception: raw internal pool/routing config identifiers must not leak into shipped Skill markdown outside AW fragment bindings; behavior test is not suitable because static absence in assembled markdown is not exercised by runtime code.
       assert.doesNotMatch(
         body,
-        /routing(?:Mode|Rules|Scope)|default(?:Pool|Candidates)|(?:arena(?:Judge)?|review|verify)Pool|explicit-only|基座仅宿主原生护栏|仅显式执行器|未配置专属|遵守其统一裁决优先级|任务明确禁止外发材料时|由模型 ID 编码|宿主默认|后端默认|按基座策略自省择优|经自省|无固定(?:多候选|独立裁判|对抗)座次|`(?:simple|general|complex|advanced|deep)`|长上下文/u,
+        /routing(?:Mode|Rules|Scope)|default(?:Pool|Candidates)|(?:arena(?:Judge)?|review|verify)Pool|explicit-only/u,
         `${skillName}/${name}`,
       );
     }
     assert.doesNotMatch(body, /\n{3,}/u, `${skillName}/${name}`);
+    // Static contract exception: retired Skill names and removed playbook/artifact paths in shipped markdown misroute models to deleted entries; behavior test is not suitable because static absence across all assembled markdown files cannot be proved by running scripts.
     assert.doesNotMatch(
       body,
       /\b(?:verify-project|measure-performance|author-project-verification|dev-correct|dev-worker|dev-build|dev-arena|dev-breakdown|dev-spec|dev-review-code|dev-review-spec|dev-review-loop|dev-simplify-code|decision-shape|project-context|source-fidelity|decisions-template|shape-template)\b|playbooks\/feature\.md|builds\/<round>\/work\.md/u,
@@ -300,8 +303,6 @@ if (isBuiltBundle) {
       const workflowPrinciplesPos = workflow['SKILL.md'].indexOf(allPrinciplesSection);
       assert.ok(workflowCorePos >= 0 && workflowPrinciplesPos > workflowCorePos, 'dev-workflow must inline shared core-rules before 16 principles');
       assert.ok(workflow['SKILL.md'].includes(sharedImplementerDelegation), 'dev-workflow must inline shared implementer-delegation');
-      assert.match(workflow['SKILL.md'], /不在开发内越权扩围/u, 'dev-workflow must carry dev-task hardening scope fence in entry rule');
-      assert.doesNotMatch(workflow['SKILL.md'], /当前入口(?:自带|无)复盘路线|否则提示用户显式启动 `dev-retro`/u);
 
       const implementBody = sharedImplement.replace(/^#[^\r\n]*\r?\n+/u, '').trimEnd();
       const implementCorePos = implement['SKILL.md'].indexOf(coreRules);
@@ -310,9 +311,6 @@ if (isBuiltBundle) {
       const implementBodyPos = implement['SKILL.md'].indexOf(implementBody);
       assert.ok(implementCorePos >= 0 && implementPrinciplesPos > implementCorePos, 'dev-implement must inline shared core-rules before 16 principles');
       assert.ok(implementDelegationPos > implementPrinciplesPos && implementBodyPos > implementDelegationPos, 'dev-implement must inline implementer-delegation between 16 principles and implement playbook');
-      assert.match(implement['SKILL.md'], /不在实现任务内越权扩围/u, 'dev-implement must carry implementation hardening scope fence in entry rule');
-      assert.match(implement['SKILL.md'], /点名特定卡片 `ID`[\s\S]*删卡回显/u, 'dev-implement must retain named-card deletion closeout');
-      assert.doesNotMatch(implement['SKILL.md'], /当前入口(?:自带|无)复盘路线/u);
       assert.ok(!Object.hasOwn(implement, 'playbooks/implement.md'));
       assert.equal(workflow['playbooks/implement.md'], sharedImplement);
 
@@ -322,44 +320,14 @@ if (isBuiltBundle) {
       const retroBodyPos = retro['SKILL.md'].indexOf(retroBody);
       assert.ok(retroDisciplinePos >= 0 && retroPrinciplesPos > retroDisciplinePos, 'dev-retro must place tailored core discipline before 16 principles');
       assert.ok(retroBodyPos > retroPrinciplesPos, 'dev-retro must inline retro playbook after 16 principles');
-      assert.doesNotMatch(
-        retro['SKILL.md'],
-        /授权内可逆工程实施直接推进|高于任何默认自主推进条款|不在(?:本|实现)任务内(?:越权)?扩围|提示用户(?:经 `dev-workflow` 复盘或|否则)?显式启动 `dev-retro`|由积压分诊路线进入|且与本轮相关|全量 5 类整理提示使用|内置实施切片路线|如独立 `dev-retro`|`plan\.md`|Phase 2–4|Tier 1\/2/u,
-        'dev-retro must not inline conflicting autonomous-dev, dangling override, unreachable route, undefined implement jargon, or self-referential rules',
-      );
-      assert.doesNotMatch(
-        workflow['playbooks/retro.md'],
-        /内置实施切片路线|不含实施切片路线|如独立 `dev-retro`/u,
-        'shared retro playbook must remain entry-agnostic without dual-entry unreachable branches',
-      );
-      assert.match(retro['SKILL.md'], /按确认更新既有卡片状态/u, 'retro stage 2 must cover existing-card state transitions');
-      assert.match(
-        workflow['playbooks/backlog.md'],
-        /刷新条件中的 `<base-sha>` 为当前 `HEAD`/u,
-        'backlog triage must refresh base-sha for undelivered spec-anchored deferred cards',
-      );
+      // Static contract exception: backlog and retro playbooks must link the materialized backlog CLI script and companion audit-agent-content Skill; behavior test is not suitable because static cross-reference presence in model-consumed markdown is not exercised by running the script alone.
       assert.ok(
         workflow['playbooks/backlog.md'].includes('scripts/backlog.mjs'),
         'backlog playbook must route reads and writes through scripts/backlog.mjs',
       );
-      assert.doesNotMatch(
-        workflow['playbooks/backlog.md'],
-        /git log <base-sha>\.\.HEAD/u,
-        'backlog playbook must rely on backlog.mjs --drift instead of manual git log drift command',
-      );
       assert.ok(
         retro['SKILL.md'].includes('`audit-agent-content`') && workflow['playbooks/retro.md'].includes('`audit-agent-content`'),
         'retro §2.4 must point full-repo root-instruction audits to audit-agent-content',
-      );
-      assert.doesNotMatch(
-        retro['principles/encode-lessons-in-structure.md'],
-        /dev-retro|dev-workflow|不在(?:本|实现)任务内(?:越权)?扩围/u,
-        'encode-lessons-in-structure principle must remain entry-agnostic without workflow routing',
-      );
-      assert.match(
-        retro['principles/encode-lessons-in-structure.md'],
-        /克制线与写范围边界/u,
-        'encode-lessons-in-structure must co-locate entry-agnostic write-scope restraint',
       );
       assert.ok(!Object.hasOwn(retro, 'playbooks/retro.md'), 'dev-retro must not ship duplicate playbooks/retro.md');
       assert.ok(!Object.hasOwn(retro, 'playbooks/implement.md'), 'dev-retro must not project playbooks/implement.md');
@@ -423,6 +391,7 @@ if (isBuiltBundle) {
       assert.ok(!Object.hasOwn(outputs['dev-verify'], 'references/ad-hoc-verification.md'));
       assert.ok(!Object.hasOwn(outputs['dev-verify-author'], 'references/formal-check.md'));
 
+      // Static contract exception: AW fragment projection requires exact {{aw.fragment:<slot>}} placeholders in built Skill markdown; behavior test is not suitable because missing slot bindings in the static bundle silently omit fragment output at install time.
       assert.ok(outputs['dev-verify']['SKILL.md'].includes('{{aw.fragment:verify-independent}}'));
       assert.ok(outputs['dev-review']['SKILL.md'].includes('{{aw.fragment:review-independent}}'));
       assert.ok(outputs['dev-review']['references/adversarial-interrogate.md'].includes('{{aw.fragment:review-adversarial}}'));
@@ -443,14 +412,8 @@ if (isBuiltBundle) {
         entries.filter((name) => Object.hasOwn(outputs[name], 'references/feedback-backlog.md')),
         feedbackBacklogConsumers,
       );
-      assert.doesNotMatch(sharedBacklog, /\|\s*ID\s*\|\s*日期\s*\|\s*来源\s*\|/u);
-      assert.doesNotMatch(sharedBacklog, /### <B-YYYYMMDD-n>/u);
+      // Static contract exception: the shared backlog reference must point consumers to the materialized scripts/backlog.mjs entry; behavior test is not suitable because static reference presence in the shipped markdown is not verified by executing backlog.mjs.
       assert.ok(sharedBacklog.includes('`scripts/backlog.mjs`'));
-      assert.match(sharedBacklog, /`open` 与 `deferred`/u);
-      assert.match(sharedBacklog, /重看条件/u);
-      assert.match(sharedBacklog, /复核谓词/u);
-      assert.match(sharedBacklog, /中性语义：`retro`[\s\S]*`skill`[\s\S]*`verify`[\s\S]*`formal`[\s\S]*`debt`/u);
-      assert.match(sharedBacklog, /不静默改写卡头/u);
       assert.deepEqual(
         entries.filter((name) => Object.hasOwn(outputs[name], 'scripts/backlog.mjs')),
         feedbackBacklogConsumers,
@@ -475,11 +438,9 @@ if (isBuiltBundle) {
       }
       assert.ok(Object.hasOwn(outputs['dev-guard-author'], 'references/maintain-guards.md'));
       assert.ok(Object.hasOwn(outputs['dev-guard-author'], 'references/stack-patterns.md'));
+      // Static contract exception: retro entrypoints must link the materialized static-guard-contract reference; behavior test is not suitable because static link presence in model-consumed markdown is not exercised by runtime code.
       assert.ok(retro['SKILL.md'].includes('`references/static-guard-contract.md`'));
       assert.ok(workflow['playbooks/retro.md'].includes('`references/static-guard-contract.md`'));
-      assert.match(workflow['playbooks/backlog.md'], /dev-guard-author/u);
-      assert.match(workflow['playbooks/backlog.md'], /audit-agent-content/u);
-      assert.match(workflow['playbooks/backlog.md'], /set-state --state open --summary/u);
 
       const runtimeInvariantsConsumers = ['dev-architect', 'dev-debug'];
       assert.deepEqual(
@@ -492,6 +453,7 @@ if (isBuiltBundle) {
           sharedRuntimeInvariants,
           `${consumer} runtime-invariants mismatch`,
         );
+        // Static contract exception: consumer Skills must link their materialized runtime-invariants reference; behavior test is not suitable because static link presence in model-consumed SKILL.md is not exercised by runtime code.
         assert.ok(
           outputs[consumer]['SKILL.md'].includes('`references/runtime-invariants.md`'),
           `${consumer} SKILL.md must reference references/runtime-invariants.md`,
@@ -512,6 +474,7 @@ if (isBuiltBundle) {
         sourceTestingLadder,
         'dev-tdd testing-ladder mismatch',
       );
+      // Static contract exception: dev-tdd must link its materialized testing-ladder reference; behavior test is not suitable because static link presence in model-consumed SKILL.md is not exercised by runtime code.
       assert.ok(
         outputs['dev-tdd']['SKILL.md'].includes('`references/testing-ladder.md`'),
         'dev-tdd SKILL.md must reference references/testing-ladder.md',

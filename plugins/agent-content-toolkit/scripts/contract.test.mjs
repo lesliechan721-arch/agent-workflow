@@ -111,6 +111,7 @@ test('materializes single-source ablation-protocol.md across codex, claude and g
         `${platform} audit-agent-content ablation-protocol.md diverged from shared canonical source`,
       );
     }
+    // Static contract exception: shipped Skill entrypoints must link their materialized ablation protocol and companion audit Skill; behavior test is not suitable because static cross-reference reachability in model-consumed SKILL.md is not exercised by runtime code.
     const auditSkillBody = readFileSync(path.join(runtimeSkill(platform, 'audit-agent-content'), 'SKILL.md'), 'utf8');
     assert.ok(auditSkillBody.includes('`references/ablation-protocol.md`'), `${platform}/audit-agent-content/SKILL.md`);
     const contentSkillBody = readFileSync(path.join(runtimeSkill(platform, 'agent-content'), 'SKILL.md'), 'utf8');

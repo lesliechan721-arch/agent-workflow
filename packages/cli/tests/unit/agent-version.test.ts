@@ -51,20 +51,25 @@ describe('agent-version', () => {
 
   it.each(['user', 'project'] as const)('uses the Codex native minimum for %s operations', async (scope) => {
     const requirement = getCodexOperationRequirement(scope);
-    expect(requirement.scope).toBe(scope);
-    await expect(probeCodexOperationVersion(requirement, {
-      runner: async () => ({ exitCode: 0, stdout: 'codex-cli 0.154.0', stderr: '' }),
+    expect(requirement).toEqual({
+      scope,
+      minimumVersion: getAgentVersionRequirement('codex').minVersion,
+    });
+    const boundaryRequirement = { scope, minimumVersion: '1.2.3' };
+    await expect(probeCodexOperationVersion(boundaryRequirement, {
+      runner: async () => ({ exitCode: 0, stdout: 'codex-cli 1.2.2', stderr: '' }),
     })).resolves.toMatchObject({
       status: 'tooOld',
-      requiredMinVersion: '0.155.0',
-      detectedVersion: '0.154.0',
+      reasonCode: 'agentVersionTooLow',
+      requiredMinVersion: '1.2.3',
+      detectedVersion: '1.2.2',
     });
-    await expect(probeCodexOperationVersion(requirement, {
-      runner: async () => ({ exitCode: 0, stdout: 'codex-cli 0.155.0', stderr: '' }),
+    await expect(probeCodexOperationVersion(boundaryRequirement, {
+      runner: async () => ({ exitCode: 0, stdout: 'codex-cli 1.2.3', stderr: '' }),
     })).resolves.toMatchObject({
       status: 'supported',
-      requiredMinVersion: '0.155.0',
-      detectedVersion: '0.155.0',
+      requiredMinVersion: '1.2.3',
+      detectedVersion: '1.2.3',
     });
   });
 
@@ -88,10 +93,11 @@ describe('agent-version', () => {
 
   it('treats stdout/stderr mixed output as one probe stream', async () => {
     const result = await probeAgentVersion('codex', {
+      minimumVersion: '1.2.0',
       runner: async () => ({
         exitCode: 0,
         stdout: 'codex-cli',
-        stderr: '0.155.0',
+        stderr: '1.2.0',
       }),
     });
 
@@ -99,11 +105,11 @@ describe('agent-version', () => {
       platform: 'codex',
       command: 'codex',
       status: 'supported',
-      detectedVersion: '0.155.0',
-      requiredMinVersion: '0.155.0',
+      detectedVersion: '1.2.0',
+      requiredMinVersion: '1.2.0',
     });
     expect(result.rawOutput).toContain('codex-cli');
-    expect(result.rawOutput).toContain('0.155.0');
+    expect(result.rawOutput).toContain('1.2.0');
   });
 
   it('passes the effective Codex home and agent kind only to Codex version probes', async () => {
@@ -124,16 +130,18 @@ describe('agent-version', () => {
 
     await probeAgentVersion('codex', {
       env: codexEnv,
+      minimumVersion: '1.0.0',
       runner: async (invocation) => {
         codexInvocation = invocation;
-        return { exitCode: 0, stdout: 'codex-cli 0.155.0', stderr: '' };
+        return { exitCode: 0, stdout: 'codex-cli 1.0.0', stderr: '' };
       },
     });
     await probeAgentVersion('claude', {
       env: claudeEnv,
+      minimumVersion: '2.0.0',
       runner: async (invocation) => {
         claudeInvocation = invocation;
-        return { exitCode: 0, stdout: '2.1.292 (Claude Code)', stderr: '' };
+        return { exitCode: 0, stdout: '2.0.0 (Claude Code)', stderr: '' };
       },
     });
 
@@ -156,97 +164,85 @@ describe('agent-version', () => {
       calls += 1;
       return {
         exitCode: 0,
-        stdout: 'codex-cli 0.155.0',
+        stdout: 'codex-cli 1.0.0',
         stderr: '',
       };
     };
     const first = await probeAgentVersion('codex', {
       cwd: '/repo',
       env: { ...process.env, PATH: '/bin' },
+      minimumVersion: '1.0.0',
       runner,
     });
     const second = await probeAgentVersion('codex', {
       cwd: '/repo',
       env: { ...process.env, PATH: '/bin' },
+      minimumVersion: '1.0.0',
       runner,
     });
 
     expect(calls).toBe(1);
-    expect(first).toMatchObject({ status: 'supported', detectedVersion: '0.155.0' });
-    expect(second).toMatchObject({ status: 'supported', detectedVersion: '0.155.0' });
+    expect(first).toMatchObject({ status: 'supported', detectedVersion: '1.0.0' });
+    expect(second).toMatchObject({ status: 'supported', detectedVersion: '1.0.0' });
     expect(second).not.toBe(first);
   });
 
   it('rereads a downgraded Claude and a repaired retry using the same runner', async () => {
-    let version = '2.1.317';
+    let version = '2.1.0';
     const runner = async () => ({ exitCode: 0, stdout: `${version} (Claude Code)`, stderr: '' });
-    const options = { cwd: '/repo', env: { PATH: '/bin' }, runner };
+    const options = { cwd: '/repo', env: { PATH: '/bin' }, minimumVersion: '2.0.0', runner };
     await expect(probeAgentVersion('claude', options)).resolves.toMatchObject({ status: 'supported' });
-    version = '2.1.100';
+    version = '1.9.0';
     await expect(probeAgentVersion('claude', { ...options, cache: false }))
-      .resolves.toMatchObject({ status: 'tooOld', detectedVersion: '2.1.100' });
-    version = '2.1.318';
+      .resolves.toMatchObject({ status: 'tooOld', detectedVersion: '1.9.0' });
+    version = '2.0.0';
     await expect(probeAgentVersion('claude', { ...options, cache: false }))
-      .resolves.toMatchObject({ status: 'supported', detectedVersion: '2.1.318' });
-  });
-
-  it.each(['0.145.0', '0.154.999'])('rejects Codex %s below the 0.155.0 minimum', async (version) => {
-    await expect(
-      probeAgentVersion('codex', {
-        runner: async () => ({
-          exitCode: 0,
-          stdout: `codex-cli ${version}`,
-          stderr: '',
-        }),
-      }),
-    ).resolves.toMatchObject({
-      status: 'tooOld',
-      reasonCode: 'agentVersionTooLow',
-      detectedVersion: version,
-      requiredMinVersion: '0.155.0',
-    });
+      .resolves.toMatchObject({ status: 'supported', detectedVersion: '2.0.0' });
   });
 
   it('compares prerelease precedence with strict SemVer rules', async () => {
     await expect(
       probeAgentVersion('codex', {
+        minimumVersion: '1.2.0',
         runner: async () => ({
           exitCode: 0,
-          stdout: 'codex-cli 0.155.0-beta.1',
+          stdout: 'codex-cli 1.2.0-beta.1',
           stderr: '',
         }),
       }),
     ).resolves.toMatchObject({
       status: 'tooOld',
       reasonCode: 'agentVersionTooLow',
-      detectedVersion: '0.155.0-beta.1',
+      detectedVersion: '1.2.0-beta.1',
     });
 
     await expect(
       probeAgentVersion('codex', {
+        minimumVersion: '1.2.0',
         runner: async () => ({
           exitCode: 0,
-          stdout: 'codex-cli 0.155.1-alpha.1',
+          stdout: 'codex-cli 1.2.1-alpha.1',
           stderr: '',
         }),
       }),
     ).resolves.toMatchObject({
       status: 'supported',
-      detectedVersion: '0.155.1-alpha.1',
+      detectedVersion: '1.2.1-alpha.1',
     });
 
     await expect(
       probeAgentVersion('claude', {
+        minimumVersion: '2.0.0',
         runner: async () => ({
           exitCode: 0,
-          stdout: '2.1.292-alpha.1 (Claude Code)',
+          stdout: '2.0.0-alpha.1 (Claude Code)',
           stderr: '',
         }),
       }),
     ).resolves.toMatchObject({
       status: 'tooOld',
       reasonCode: 'agentVersionTooLow',
-      detectedVersion: '2.1.292-alpha.1',
+      detectedVersion: '2.0.0-alpha.1',
     });
   });
 
@@ -295,9 +291,10 @@ describe('agent-version', () => {
     });
 
     const tooLow = await probeAgentVersion('codex', {
+      minimumVersion: '1.0.0',
       runner: async () => ({
         exitCode: 0,
-        stdout: 'codex-cli 0.130.0',
+        stdout: 'codex-cli 0.9.0',
         stderr: '',
       }),
     });
@@ -305,7 +302,8 @@ describe('agent-version', () => {
       platform: 'codex',
       status: 'tooOld',
       reasonCode: 'agentVersionTooLow',
-      detectedVersion: '0.130.0',
+      detectedVersion: '0.9.0',
+      requiredMinVersion: '1.0.0',
     });
   });
 });

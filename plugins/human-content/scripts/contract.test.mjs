@@ -91,6 +91,7 @@ test('public package and self-contained explain-clearly resources are present', 
     for (const [, target] of text.matchAll(/`((?:references|assets|scripts)\/[^`\s]+)`/g)) {
       referencedPaths.add(target.split('#')[0]);
     }
+    // Static contract exception: shipped explain-clearly SKILL.md must explicitly reference every bundled reference document so models can discover them; behavior test is not suitable because static reference reachability in model-consumed markdown is not exercised by runtime code.
     for (const requiredRef of REQUIRED_REFERENCES) {
       assert.ok(referencedPaths.has(requiredRef), `SKILL.md must explicitly reference ${requiredRef}`);
     }
