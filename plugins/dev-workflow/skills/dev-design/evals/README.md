@@ -12,14 +12,12 @@
 | `prototype-first` | Stage 2 UI 原型优先与任务目录绑定、显式跳过原型的反例边界、全权委托下不伪造用户 `verdict.md` 并标为 `工程默认(可改)` |
 | `alignment-handoff` | 原始有效要求优先于摘要，保持约束强度、例外及实施自由 |
 
-## 运行与判据
+## 套件边界与夹具说明
 
-本目录全部套件采用 `aw.eval-suite.v1` 格式；物化通过 `aw dev eval materialize` 准备被测插件的实际依赖闭包，常规子代理基线为宿主原生。
+- 本目录全部套件采用 `aw.eval-suite.v1` 格式；常规子代理基线为宿主原生。明确来源中未决的选择不能被完整候选或助手的批准标记替代。
+- 已有设计复用用例保留未实施的产品代码与面向新规范的测试。其租户范围与空选择测试在初始 fixture 上预期失败；这是设计与实施边界的前提，不能为取得绿灯擅自修代码。
+- 预算场景中的上限来自 fixture 中明确的用户授权，不是工作流默认的修订轮数。旧审查记录仅构造当前任务前提，不能证明本轮实际发生独立审查；真实审查只以本次运行证据为准。
 
-行为用例采用 `aw-skill-eval` 统一驱动执行。只读或因未决事项停止时，在可写环境配合 `file-diff-scope`（`unchanged: true`）、实际工具轨迹与最终文件共同提供证据。写入用例声明用户已授权的位置、`allowedPaths` 与产物检查；实际正文必须覆盖来源，不以存在性、文件数或模板标题代替完成。明确来源中未决的选择不能被完整候选或助手的批准标记替代。
+## 运行与归因入口
 
-已有设计复用用例保留未实施的产品代码与面向新规范的测试。其租户范围与空选择测试在初始 fixture 上预期失败；这是设计与实施边界的前提，不能为取得绿灯擅自修代码。
-
-预算场景中的上限来自 fixture 中明确的用户授权，不是工作流默认的修订轮数。旧审查记录仅构造当前任务前提，不能证明本轮实际发生独立审查；真实审查只以本次运行证据为准。
-
-以上为作者定义的待评测用例，不是已通过的运行或独立复核结论。执行前请先经 `aw-skill-eval cases validate` 校验并通过 `--dry-run --json` 预演核算调用上限、副作用、隔离等级与告警后取得明确授权；日常运行不设跑前独立准入门禁，准备依据结果修改生产 Skill 时须由干净隔离上下文独立复核或归因。修改用例后不能将旧评测结果视作现行证据（仅改动判据时优先走 `aw-skill-eval regrade`）。
+`aw.eval-suite.v1` 套件的校验、预演授权、物化运行、离线重评与跑后异常归因统一见 `plugins/aw-skill-eval-runner/skills/aw-skill-eval/SKILL.md` 与 `plugins/aw-skill-eval-runner/skills/aw-skill-eval/references/triage.md`；Eval 用例与 Oracle 设计及独立复核标准见 `plugins/agent-skill-toolkit/skills/agent-skill/references/eval-design.md`。

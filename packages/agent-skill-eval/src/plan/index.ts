@@ -43,6 +43,7 @@ export function selectedCases(suites: ResolvedSuite[], filter: Plan['filter']) {
     );
 }
 
+import { sensitivePlanKey } from '../secrets.js';
 export { parseAgent } from '../validate.js';
 
 const identifier = (x: unknown) => {
@@ -54,11 +55,7 @@ const strings = list(string, 1);
 function rejectSensitive(value: unknown): void {
   if (value && typeof value === 'object')
     for (const [key, child] of Object.entries(value)) {
-      if (
-        /(?:secret|password|passwd|token|apikey|privatekey|credential|authorization)$/i.test(
-          key.replace(/[-_]/g, ''),
-        )
-      ) {
+      if (sensitivePlanKey(key)) {
         throw new EvalError('sensitiveConfigRejected', 'Remove sensitive plugin settings.', 3);
       }
       rejectSensitive(child);

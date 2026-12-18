@@ -141,6 +141,8 @@ jobs:
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
+      # Reserve 15 of 20 slots for Linux, platform, delivery and Windows qualification.
+      max-parallel: 5
       matrix:
         include:
           - runner: ubuntu-24.04
@@ -178,6 +180,14 @@ jobs:
             shard: 3/3
             timeout: 90
             pack_smoke: false
+          - runner: ubuntu-24.04
+            os: linux
+            arch: x64
+            node: '22.0.0'
+            name: Linux x64 / Node 22.0.0 / plugins
+            shard: ''
+            timeout: 30
+            pack_smoke: false
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
     env:
@@ -192,6 +202,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/plugin-tests
         with:
+          node-version: ${{ matrix.node || '24' }}
           arch: ${{ matrix.arch }}
           shard: ${{ matrix.shard }}
       - name: Locate npm download cache

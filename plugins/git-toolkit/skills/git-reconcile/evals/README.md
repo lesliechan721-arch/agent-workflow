@@ -16,10 +16,8 @@ pnpm plugin:test -- git-toolkit
 
 ## 触发评测
 
-`git-reconcile-router` 的 26 条用例覆盖 merge、rebase、cherry-pick 冲突、语义合并、fast-forward、already-up-to-date、独立 clean merge 与相邻提交路由。
+`git-reconcile-router` 的 26 条用例（`trigger-cases.json`）覆盖 merge、rebase、cherry-pick 冲突、语义合并、fast-forward、already-up-to-date、独立 clean merge 与相邻提交路由。
 
-使用 `aw-skill-eval` 校验 `trigger-cases.json`。需要运行模型时，把该套件写入[评测计划](../../../../../docs/reference/review-and-eval.md)，再执行 `aw-skill-eval run`。
+## 运行与归因入口
 
-```bash
-aw-skill-eval cases validate plugins/git-toolkit/skills/git-reconcile/evals/trigger-cases.json --json
-```
+`aw.eval-suite.v1` 套件的校验、预演授权、物化运行、离线重评与跑后异常归因统一见 `plugins/aw-skill-eval-runner/skills/aw-skill-eval/SKILL.md` 与 `plugins/aw-skill-eval-runner/skills/aw-skill-eval/references/triage.md`；Eval 用例与 Oracle 设计及独立复核标准见 `plugins/agent-skill-toolkit/skills/agent-skill/references/eval-design.md`。

@@ -1,6 +1,9 @@
 name: Plugin tests
 description: Build the CLI and run plugin contracts on the native runner.
 inputs:
+  node-version:
+    description: Node.js version to run plugin contracts on.
+    default: '24'
   arch:
     description: Native Node.js architecture.
     required: true
@@ -27,7 +30,7 @@ runs:
         version: 10.33.0
     - uses: actions/setup-node@v6
       with:
-        node-version: '24'
+        node-version: ${{ inputs.node-version }}
         architecture: ${{ inputs.arch }}
         cache: pnpm
     - name: Check the native runtime

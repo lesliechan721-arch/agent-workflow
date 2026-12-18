@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core';
 import { ensure, envValue, EvalError, noLinks, segment } from '../common.js';
+import { sensitiveConfigKey, sensitiveText } from '../secrets.js';
 import { agent, bool, dict, one, parseAgent, shape, string, validateModelOptions } from '../validate.js';
 import type { EvalAgentRef, EvalConfiguredAgentRef, EvalUserConfigV1 } from '../types.js';
 
@@ -39,23 +40,13 @@ export function resolveConfigPath(
 }
 
 function checkSensitive(value: unknown): void {
-  const sensitive = (s: string) =>
-    /:\/\/[^/\s@]+@|\b(?:sk-|gh[pousr]_|github_pat_|bearer\s+)|(?:token|password|secret|api[_-]?key)\s*[:=]/i.test(
-      s,
-    );
   const reject = () => {
     throw new EvalError('sensitiveConfigRejected', 'Remove credentials from Eval config.', 3);
   };
-  if (typeof value === 'string' && sensitive(value)) reject();
+  if (typeof value === 'string' && sensitiveText.test(value)) reject();
   if (value && typeof value === 'object') {
     for (const [key, child] of Object.entries(value)) {
-      if (
-        sensitive(key) ||
-        /(?:secret|password|passwd|token|apikey|privatekey|credential|authorization)/i.test(
-          key.replace(/[-_]/g, ''),
-        )
-      )
-        reject();
+      if (sensitiveConfigKey(key)) reject();
       checkSensitive(child);
     }
   }

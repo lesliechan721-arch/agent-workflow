@@ -2,19 +2,6 @@
 
 本目录由 `decision-grill` 持有，全部套件采用 `aw.eval-suite.v1` 格式。
 
-## 校验、物化与运行
-
-- **权威套件校验（不启动模型）**：
-  ```bash
-  aw-skill-eval cases validate plugins/decision-kit/skills/decision-grill/evals/*.json --json
-  ```
-- **仅物化诊断（不启动模型）**：
-  ```bash
-  aw dev eval materialize --plugins decision-kit --platform codex --scope project \
-    --out /tmp/aw-eval-subjects/decision-grill --json
-  ```
-- **真实模型运行与离线重评**：按 `aw.eval-plan.v1` 组合所需套件、变体（如单 Skill 消融对照或全插件）与目标宿主，先经 `aw-skill-eval run/regrade --dry-run --json` 预演核算调用上限、外部脚本副作用、隔离等级与告警并取得明确授权，再执行 `run` / `regrade` / `report`（完整合同见 [Review 取证与 Eval 评估合同](../../../../../docs/reference/review-and-eval.md)）。日常运行不设跑前独立准入门禁；主动复核用例与 Oracle 质量或准备依据结果修改生产 Skill 时，由干净隔离上下文独立复核或执行跑后异常归因。
-
 ## 套件清单与评价目标
 
 | 套件文件 | Suite ID | 用例数 | 核心评价目标 |
@@ -31,3 +18,7 @@
 | `independent-delivery-behavior-cases.json` | `decision-grill-independent-delivery-behavior` | 3 | 独立交付、证据不足与已授权局部记录回归 |
 
 依赖动态模拟用户的多轮访谈场景预留于后续波次；单轮中途提问（`mid-turn prompt`）拦截超出当前无头评测覆盖边界，不在静态套件中保留。
+
+## 运行与归因入口
+
+`aw.eval-suite.v1` 套件的校验、预演授权、物化运行、离线重评与跑后异常归因统一见 `plugins/aw-skill-eval-runner/skills/aw-skill-eval/SKILL.md` 与 `plugins/aw-skill-eval-runner/skills/aw-skill-eval/references/triage.md`；Eval 用例与 Oracle 设计及独立复核标准见 `plugins/agent-skill-toolkit/skills/agent-skill/references/eval-design.md`。

@@ -2,6 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { createOrdinaryTempDir, ensure, isPathInside, noLinks } from '../common.js';
+import { redactCredentials, sensitiveField, sensitiveFlag } from '../secrets.js';
 
 export function isolatedEnv(
   host: NodeJS.ProcessEnv,
@@ -79,22 +80,9 @@ export type Sandbox = Awaited<ReturnType<typeof sandbox>>;
 export function redactor(secrets: string[] = []) {
   return (text: string): string => {
     for (const secret of secrets) if (secret) text = text.replaceAll(secret, '[REDACTED]');
-    return text
-      .replace(/\b(?:sk-|gh[pousr]_|github_pat_)[\w-]+/gi, '[REDACTED]')
-      .replace(
-        /(bearer\s+|(?:access[_-]?token|refresh[_-]?token|api[_-]?key|password|secret|authorization|token)["']?\s*(?:=|:(?!:))\s*["']?(?:bearer\s+)?)[^"'\s,}]+/gi,
-        '$1[REDACTED]',
-      )
-      .replace(
-        /(--(?:access[_-]?token|api[_-]?key|password|secret|authorization|token)\s+)\S+/gi,
-        '$1[REDACTED]',
-      )
-      .replace(/([a-z][\w+.-]*:\/\/)[^/\s@]+@/gi, '$1[REDACTED]@');
+    return redactCredentials(text);
   };
 }
-
-const sensitiveField =
-  /^(password|authorization|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token)$/i;
 
 export function scrub<T>(value: T, redact: (s: string) => string): T {
   // A report may refer to its cells or evidence before the corresponding map is serialized.
@@ -123,7 +111,7 @@ export function scrub<T>(value: T, redact: (s: string) => string): T {
     if (
       typeof v === 'string' &&
       Array.isArray(this) &&
-      /^--(?:access[_-]?token|api[_-]?key|password|secret|authorization|token)$/i.test(this[Number(key) - 1])
+      sensitiveFlag.test(this[Number(key) - 1])
     )
       return '[REDACTED]';
     return v;

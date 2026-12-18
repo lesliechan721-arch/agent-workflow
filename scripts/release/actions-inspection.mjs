@@ -40,13 +40,14 @@ function repository(options) {
 // verification until this list is updated. The beta job itself can still run.
 // release native evidence requires the entire native-windows-job workflow and
 // validates its qualified artifact, transitively covering its aggregation job.
-const REQUIRED_MAIN_CI_JOBS = [
+export const REQUIRED_MAIN_CI_JOBS = [
   'Linux x64 / Node 22 / unit',
   'Linux x64 / Node 22 / integration',
   'Linux x64 / Node 24 / unit',
   'Linux x64 / Node 24 / integration',
   'Linux x64 / Node 24 / release delivery',
   'Linux x64 / Node 24 / release native evidence',
+  'Linux x64 / Node 22.0.0 / plugins',
   'Linux x64 / Node 24 / plugins',
   'macOS arm64 / Node 24 / plugins',
   'Windows x64 / Node 24 / plugins 1 of 3',

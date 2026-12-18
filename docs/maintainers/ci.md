@@ -31,8 +31,8 @@ CI 覆盖三个主流操作系统平台，固定使用 Node 24（另有 Linux No
   - **Unit 入口**：名称 `Linux x64 / Node <22|24> / unit`，保留前置 `pnpm build`（部分真实作者验证单测依赖已构建的 Core 导出和 CLI dist 合同），然后运行 package 单元测试、`test:workers`，随后运行 `test:types` 与 `pnpm check:static`（统一执行 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`、`check:orphan-src`、`check:repo-skills` 与 `check:secret-literals`）。
   - **Integration 入口**：名称 `Linux x64 / Node <22|24> / integration`，保留前置 build 后运行完整 `pnpm test:integration`（含串行 `process-lifecycle`）；Node 24 在集成测试前执行一次 shipped Catalog User capability matrix 及 `pnpm eval:role-boundary:verify`（离线零模型 `agent-subagent` 公开角色边界契约）。
 - **macOS arm64 普通测试**：普通 integration 按历史耗时分为两个独立 runner，每片默认最多 2 workers；分片 2 随后串行运行 integration 中的 `process-lifecycle` 测试。
-- **Linux 插件环境**：Linux 插件测试执行一次正式构建，并将构建出的 CLI 严格配置到 `PATH` 中；随后通过 `pnpm plugin:test:built` 运行已有 runner，不重复编译。
-- **矩阵复合 Action**：普通 CI 和 release candidate 的插件矩阵均调用共享的 `.github/actions/plugin-tests` 复合 action，与其他测试平铺显示，覆盖 Linux x64（默认 3 workers）、macOS arm64（默认 2 workers）和 Windows x64（显式 1 worker）。Linux/macOS 普通测试及非 Windows 插件测试的默认并发可由仓库变量 `AW_TEST_WORKERS` 覆盖；普通 Windows 集成与插件测试固定 1 worker，不受该仓库变量覆盖；显式参数与串行约束优先。
+- **Linux 插件环境**：普通 CI 在 Linux x64 上分别使用 Node 24 和最低支持版本 Node 22.0.0 运行全量插件合同。每个作业执行一次正式构建，并将构建出的 CLI 严格配置到 `PATH` 中；随后通过 `pnpm plugin:test:built` 运行已有 runner，不重复编译。
+- **矩阵复合 Action**：普通 CI 和 release candidate 的插件矩阵均调用共享的 `.github/actions/plugin-tests` 复合 action，默认使用 Node 24。普通 CI 的 6 个插件作业最多同时运行 5 个，release candidate 保持 5 个 Node 24 作业。两个矩阵均覆盖 Linux x64（默认 3 workers）、macOS arm64（默认 2 workers）和 Windows x64（显式 1 worker）。Linux/macOS 普通测试及非 Windows 插件测试的默认并发可由仓库变量 `AW_TEST_WORKERS` 覆盖；普通 Windows 集成与插件测试固定 1 worker，不受该仓库变量覆盖；显式参数与串行约束优先。
 - **原生打包 smoke**：macOS arm64 的插件 job 和 Windows 插件分片 1 在插件合同完成后运行 `pnpm test:smoke:pack:cli`，复用该 job 的 Node、构建产物与 Windows native context，并保留失败诊断。Linux 的打包 smoke 继续由 release delivery 执行；集成测试 job 不再串行等待打包测试。macOS 与 Windows 的 pack job 另行缓存 npm 的 `_cacache` 下载数据，并显式向 smoke 传入该缓存目录；安装 prefix 仍每次新建，不缓存已安装产物。
 
 ### 2.2 Windows 独立测试分片与长时任务
@@ -47,7 +47,7 @@ CI 覆盖三个主流操作系统平台，固定使用 Node 24（另有 Linux No
   ```bash
   node ../../scripts/test/run-vitest.mjs run --project integration tests/integration --config vitest.integration-shard.config.ts --shard "<index>/6"
   ```
-- **并发与 Runner**：采用六个独立的 Vitest runner，普通 CI 使用固定 1 worker（不受仓库变量覆盖）。普通平台集成步骤由 `.github/actions/platform-integration` 共享，Windows 最后一片的 process-lifecycle、command-runtime-config 仍串行。整轮 CI 峰值并发控制在 ≤20 槽位内。
+- **并发与 Runner**：采用六个独立的 Vitest runner，普通 CI 使用固定 1 worker（不受仓库变量覆盖）。普通平台集成步骤由 `.github/actions/platform-integration` 共享，Windows 最后一片的 process-lifecycle、command-runtime-config 仍串行。整轮 CI 峰值为 20 个槽位（Linux 普通测试 4、跨平台集成 8、插件 5、release delivery 1、Windows 原生资格 2）。
 - **2 workers 准入**：[独立 Windows integration 对照工作流](../../.github/workflows/windows-integration-workers.yml) 仅支持 `workflow_dispatch`，可指定 `workers=1|2` 与 `shards=6|4`，核对精确源码 SHA 与实际生效参数后执行完整分片。固定同一 SHA 至少 3 次完整样本与同拓扑 1 worker 基线对照，零失败且最慢片中位数净降 ≥15% 方可切换普通 CI；对照运行不构成发布或普通 CI 必需证据。
 - **完整互斥校验入口**：
   在 `packages/cli` 目录下执行：
@@ -109,7 +109,7 @@ CI 显式设置 `AW_TEST_SHARD_PLATFORM` 为 `win32`、`darwin` 或 `linux`；�
 
 ### 3.2 检查清单同步与 API 容错
 
-- **Job 名称硬性同步**：CI job 名称发生变更时，**必须同步更新 `scripts/release/actions-inspection.mjs` 中的必要检查列表**和 `scripts/release/source-candidate.test.mjs` 中对应的验证。发布检查要求 `Linux x64 / Node 24 / release delivery` 和 `Linux x64 / Node 24 / release native evidence` 两项成功。缺少任一项（包括只有旧 `release verification` 的 main CI 证据）均安全回退至完整验证。`native-windows-job / qualified` 由 `release native evidence` 对整个 reusable workflow 的成功依赖与同次 `windows-job-qualified` 制品校验传递保护，不重复列为独立必要项；当前完整普通 CI 的 23 个非跳过作业对应 22 个显式必要检查。首次自动 Beta 的 `reuse_main_ci` 仅限 `push` 事件；显式恢复校验历史候选验证复用时（`canReuseCandidateVerification`）允许在 `workflow_dispatch` 下按同一 `AW-CI` 注解 tag 复核这 22 项 main CI 检查。
+- **Job 名称硬性同步**：CI job 名称发生变更时，**必须同步更新 `scripts/release/actions-inspection.mjs` 中的必要检查列表**和 `scripts/release/source-candidate.test.mjs` 中对应的验证。`scripts/release/actions-inspection.test.mjs` 解析 `ci.yml` 和 `windows-job.yml`，展开矩阵并逐项核对必要检查名。发布检查要求 `Linux x64 / Node 24 / release delivery` 和 `Linux x64 / Node 24 / release native evidence` 两项成功。缺少任一项（包括只有旧 `release verification` 的 main CI 证据）均安全回退至完整验证。`native-windows-job / qualified` 由 `release native evidence` 对整个 reusable workflow 的成功依赖与同次 `windows-job-qualified` 制品校验传递保护，不重复列为独立必要项；当前完整普通 CI 的 24 个非跳过作业对应 23 个显式必要检查。首次自动 Beta 的 `reuse_main_ci` 仅限 `push` 事件；显式恢复校验历史候选验证复用时（`canReuseCandidateVerification`）允许在 `workflow_dispatch` 下按同一 `AW-CI` 注解 tag 复核这 23 项 main CI 检查。
 - **候选验证作业清单同步**：`.github/workflows/release-candidate.yml` 的 13 个候选验证作业名（`candidate / prepare`、6 个 `candidate / <os> <arch> / Node 24 candidate smoke`、`candidate / Linux x64 / Node 22.0.0 minimum candidate smoke` 与 CLI 的 5 项 `candidate / ... / plugins*`）集中定义在 `scripts/release/actions-inspection.mjs`，并由 `scripts/release/actions-inspection.test.mjs` 结构化解析工作流 YAML 校验同步。工作流改名时必须同步更新常量，否则 fail-closed 回退全量验证矩阵。
 - **历史快照 Transport 校验**：自动 Beta 比较 Catalog 时，当前候选执行完整校验；历史基线快照只执行 transport 校验（检查快照布局、摘要与 marketplace 投影），不按当前插件合同重新校验旧插件。历史快照无法读取或完整性校验失败时，按生产内容有变化选择新版本。
 
@@ -127,7 +127,7 @@ CI 的 Linux Node 24 发布验证分为两个独立必要检查：
 
 正式发布候选的验证仍保留以下门禁：
 
-- **跨平台 Smoke 消费同一候选与恢复矩阵复用**：六种 OS/CPU（Linux x64、Linux arm64、macOS x64、macOS arm64、Windows x64、Windows arm64）的 Node 24 smoke 和精确 Node 22.0.0 最低版本 smoke 消费同一恢复包，绝不重新编译源码。在显式恢复（`repair-cli`、`repair-cli-tag`、`resume`）或重跑命中已保存的不可变恢复包时，若受信任历史 Run（持有本候选未过期 `initial`/`final` 归档）中存在单次已完成 attempt（排除当前进行中 attempt）全量通过 `prepare`、全部 7 项候选 smoke 及（CLI 产品的）5 项 `plugins*` 或已核验的 `AW-CI` 22 项 main CI 检查，`inspect` 输出 `recovery_verified=true`；`prepare` 仍强制下载并校验归档 SHA-256 摘要，随后跳过重复的 `plugin-tests`、`smoke` 与 `minimum-node` 作业。任一检查缺失、未成功或 GitHub API 报错时 `recovery_verified` 均为 `false` 并回退执行完整验证矩阵。
+- **跨平台 Smoke 消费同一候选与恢复矩阵复用**：六种 OS/CPU（Linux x64、Linux arm64、macOS x64、macOS arm64、Windows x64、Windows arm64）的 Node 24 smoke 和精确 Node 22.0.0 最低版本 smoke 消费同一恢复包，绝不重新编译源码。在显式恢复（`repair-cli`、`repair-cli-tag`、`resume`）或重跑命中已保存的不可变恢复包时，若受信任历史 Run（持有本候选未过期 `initial`/`final` 归档）中存在单次已完成 attempt（排除当前进行中 attempt）全量通过 `prepare`、全部 7 项候选 smoke 及（CLI 产品的）5 项 `plugins*` 或已核验的 `AW-CI` 23 项 main CI 检查，`inspect` 输出 `recovery_verified=true`；`prepare` 仍强制下载并校验归档 SHA-256 摘要，随后跳过重复的 `plugin-tests`、`smoke` 与 `minimum-node` 作业。任一检查缺失、未成功或 GitHub API 报错时 `recovery_verified` 均为 `false` 并回退执行完整验证矩阵。
 - **安装入口版本校验**：通过已安装的 `aw` shim 执行 `--version --json`，核验输出协议版本、`command: version`、`status: success` 和 `data.version` 与候选包版本一致；不解析默认英文文本。
 - **Fake 边界**：fake native runner 的 Catalog smoke 仅用于确定性参数接线测试，**绝不能冒充真实 Codex/Claude 已通过 qualification**。任一门禁未通过就不准许发布。
 

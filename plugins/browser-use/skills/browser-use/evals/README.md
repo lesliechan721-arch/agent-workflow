@@ -40,6 +40,8 @@ node scripts/qualify-browser.mjs --out <另一不存在的目录> --headed
 
 验收覆盖：命名会话与显式 `--session`、多视口（1440x900 / 390x844）与主题切换、原生临时路径截图（零工作区污染）与显式路径 PNG、等待加载态与 `#spinner` 隐藏、按需 `--content-boundaries --max-output`、`get box`/`get styles`、`eval --stdin`、`network requests --type --status` 与 `network route` Mock、标签页、`trace` 以及只关闭自有会话。
 
-## 后续模型对照
+## 后续模型对照与运行入口
 
-正式运行按 `aw.eval-plan.v1` 与公开 `aw-skill-eval` 流程执行：先通过 `--dry-run --json` 预演核算调用上限、副作用、隔离等级与告警并取得明确执行授权，再执行 `run / regrade / report`（涉 AW 插件变体时自动经 `aw dev eval materialize` 准备模板），不在普通 plugin test 或 build 中调用模型；日常运行不设跑前独立准入门禁，主动复核 Oracle 或准备据此修改生产 Skill 时再由干净隔离上下文独立复核或归因。与官方 `agent-browser` Skill 对照时，应使用同一原生 CLI、环境与前端任务集，比较实际产物正确性、误操作率、调用步数与上下文消耗。
+与官方 `agent-browser` Skill 对照时，应使用同一原生 CLI、环境与前端任务集，比较实际产物正确性、误操作率、调用步数与上下文消耗。
+
+`aw.eval-suite.v1` 套件的校验、预演授权、物化运行、离线重评与跑后异常归因统一见 `plugins/aw-skill-eval-runner/skills/aw-skill-eval/SKILL.md` 与 `plugins/aw-skill-eval-runner/skills/aw-skill-eval/references/triage.md`；Eval 用例与 Oracle 设计及独立复核标准见 `plugins/agent-skill-toolkit/skills/agent-skill/references/eval-design.md`。
