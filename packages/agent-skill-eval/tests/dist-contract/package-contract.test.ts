@@ -137,5 +137,7 @@ it('exposes the standalone CLI version and capabilities via the public bin entry
   }
   const help = spawnSync(process.execPath, ['dist/bin.js', '--help'], { encoding: 'utf8' });
   expect(help.status).toBe(0);
-  expect(JSON.parse(help.stdout).commands).toContain('version');
+  expect(JSON.parse(help.stdout).commands).toEqual(expect.arrayContaining([
+    expect.stringMatching(/^version(?: |$)/u),
+  ]));
 });
