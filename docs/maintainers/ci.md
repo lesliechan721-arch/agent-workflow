@@ -57,7 +57,7 @@ CI 覆盖三个主流操作系统平台，固定使用 Node 24（另有 Linux No
   ```
   **必须使用 `list --shard --json` 检查，严禁使用 `list --filesOnly`**。
 - **分片 6 附加任务**：
-  除集成测试外，分片 6 额外承接串行 `process-lifecycle` 测试（`node ../../scripts/test/run-vitest.mjs run --project process-lifecycle --pool=forks --maxWorkers=1 --no-file-parallelism tests/integration tests/unit/test-command-diagnostics.test.ts`）与诊断回归，并运行 `tests/unit/command-runtime-config.test.ts`。
+  除集成测试外，分片 6 额外承接串行 `process-lifecycle` 测试（`node ../../scripts/test/run-vitest.mjs run --project process-lifecycle --pool=forks --maxWorkers=1 --no-file-parallelism tests/integration tests/unit/process-lock.test.ts tests/unit/test-command-diagnostics.test.ts`），覆盖进程锁单测与诊断回归，并运行 `tests/unit/command-runtime-config.test.ts`。
 - **作业超时**：该集成测试 Job 超时上限设置为 60 分钟。
 - **默认用例超时**：`packages/cli/vitest.config.ts` 仅为 Windows `integration` 项目设置 `30_000ms` 默认 `testTimeout` 余量（吸收 Windows runner 偶发数秒级 I/O 与进程创建抖动）；其它项目与 Linux/macOS 保持 `15_000ms`，显式声明超时（如 publisher 历史用例 60s/90s）仍以各自配置为准。
 
@@ -87,6 +87,7 @@ CI 显式设置 `AW_TEST_SHARD_PLATFORM` 为 `win32`、`darwin` 或 `linux`；�
   更新映射时按完整真实 runner 的每插件、每目标耗时测算，依据入口文件的 dequeue 间隔计算目标平台无关去重的预期收益，并计入分片 2 的 pack smoke 耗时；不能把共享 fixture 中的叶子测试位置当成入口文件。映射注释中的预估不是端到端壁钟。目标平台无关声明、运行时隔离及保留原生后端的规则见[测试指南](testing.md#插件测试与-native-mode)。真实 runner 回归检查各片并集、互斥、平台与 backend 完整性和失败传播；所有三个 CI 分片均属于发布前的必要检查项。
 - **分片 1 附加任务**：分片 1 额外承接真实文件占用与跨卷移动资格测试。
 - **分片 2 打包任务**：插件测试完成后运行 Windows x64 的 `pnpm test:smoke:pack:cli`，保留当前 source-candidate helper 和 native context。
+- **分片 3 Eval 套件**：插件测试完成后复用当前 source-candidate helper、native context 与 `pnpm build` 产物运行 `pnpm --filter @lesliechan721/agent-skill-eval test:unit && pnpm --filter @lesliechan721/agent-skill-eval test:dist`。
 - **作业超时与诊断**：
   插件 Job 超时上限设置为 90 分钟（此为故障观察上限，非正常等待时长）。
   每个分片均启用命令阶段耗时、PowerShell 调用次数、累计耗时及最大耗时诊断。
