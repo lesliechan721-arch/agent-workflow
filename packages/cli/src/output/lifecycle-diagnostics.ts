@@ -12,7 +12,7 @@ const messages: Record<string, string> = {
   commandPluginUserScopeOnly: 'Command plugins can only be installed or removed in User scope.',
   commandPackageManagedByPlugin: 'Manage this command package with the plugin lifecycle commands.',
   pluginKindConflict: 'Remove or retire the installed plugin before installing its new kind.',
-  noTargetsEnabled: 'No effective deployment targets are enabled. Set targets or choose --only requirements.',
+  noTargetsEnabled: 'No effective deployment targets are enabled. Use aw target set to enable targets or pass --target for project output cleanup.',
   projectRootUnavailable: 'A valid project root is required for this request.',
   sourceMissing: 'The selected Catalog source is not configured.',
   sourceActiveUnavailable: 'The selected source has no usable Active Catalog.',

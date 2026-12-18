@@ -179,7 +179,11 @@ AW 严格区分**公开恢复状态回执**与**底层放置事实**两层模型
    ```
 2. **针对 `orphaned`**：
    ```bash
+   # 清理单个显式插件在指定平台的孤儿输出
    aw plugin remove official/decision-kit --only outputs --scope user --target codex --yes
+   # 或在单工作树 / linked worktree 中一键预演并撤销当前工作树的全部 AW 项目输出
+   aw plugin remove --only outputs --scope project --dry-run
+   aw plugin remove --only outputs --scope project --yes
    ```
 3. **针对 `blocked`**：
    - 查看详细阻塞原因与 diagnostics：
@@ -221,9 +225,19 @@ AW 严格区分**公开恢复状态回执**与**底层放置事实**两层模型
 1. **理解保护机制**：
    AW 绝不会对宿主目录执行盲目的递归删除。只有在文件头部包含合法 AW owner marker 且路径与声明完全一致时才会被判定为 AW-owned。
 2. **确认是否为共享 Native 包**：
-   Codex 与 Claude Code 的静态与动态 Skill 会进入用户层级的共享 Native 包。只要还有任何一个已安装插件引用该包，该共享包就必须保留。
-3. **使用 `--force` 强行清理已损坏的弱状态**：
-   若确认某专属目录确系 AW 产物，但因元数据损坏导致普通清理无法确认，使用强行清理（注意：`--scope` 与 `--target` 为必填项，强制清理限定于单一明确的 target 目标）：
+   Codex 与 Claude Code 的原生包位于用户层级的共享位置。只要仍有 User 作用域或其他有效项目的引用，共享包目录就必须保留；在 Claude 项目级移除或清理输出时，AW 会撤销当前项目的 `local` 登记并保留受保护共享包，且在主工作树清理时自动跳过磁盘已删目录的死路径。
+3. **单工作树 / linked worktree 一键撤销项目输出与偏好损坏恢复**：
+   若需在删除工作树前撤净当前工作树的全部 AW 项目输出（保留 `.agent-workflows/plugin-intents.json` 与配置），先只读预演再确认执行：
+   ```bash
+   aw plugin remove --only outputs --scope project --dry-run
+   aw plugin remove --only outputs --scope project --yes
+   ```
+   若省略 `--target` 时报 `noTargetsEnabled`（本机未启用目标）或 `deploymentPreferencesInvalid`（部署偏好损坏），显式传入 `--target <target>` 仍可直接清理所选平台：
+   ```bash
+   aw plugin remove --only outputs --scope project --target codex --yes
+   ```
+4. **使用 `--force` 强行清理已损坏的弱状态**：
+   若确认某专属目录确系 AW 产物，但因元数据损坏导致普通清理无法确认，使用强行清理（必须显式指定插件、`--scope` 与单一明确的 `--target`；省略插件列表的一键项目输出清理禁止 `--force`）：
    ```bash
    # 仅清理明确由 AW 拥有的专属残留，限定单一 target，仍受合法 root 与非符号链接门禁限制
    aw plugin remove <source/plugin> --only outputs --scope user --target codex --force --yes

@@ -571,8 +571,14 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
             const scopedNativeConsumer = shared ? live.registration === 'present'
               && live.consumers.some((consumer) => consumer.activation === 'enabled')
               : live.package === 'present' && live.ownership === 'aw';
-            if (scopedNativeConsumer && (live.ownership === 'aw' || live.ownership === 'shared')) {
+            const existingConsumer = scopedNativeConsumer && (live.ownership === 'aw' || live.ownership === 'shared');
+            // An inactive Claude local registration still needs removal, but consumes no dependencies.
+            const ownedLocalRegistration = binding.route === 'claude-marketplace' && binding.scope.kind === 'project'
+              && live.scopeRegistration === 'present' && live.ownership === 'aw';
+            if (existingConsumer || ownedLocalRegistration) {
               owned.push({ pluginId: root.pluginId, agent: platform, scope: demand.scope });
+            }
+            if (existingConsumer) {
               if (!shared) nativePackage ??= { sourceIdentity: binding.plugin.sourceIdentity, skillsReady: false };
               existing.push({ pluginId: root.pluginId, agent: platform, scope: demand.scope,
                 ...(nativePackage ? { nativePackage } : {}) });

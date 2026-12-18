@@ -36,6 +36,36 @@ function commandResult(producer: ProducerIdentity, state: 'completed' | 'failed'
 }
 
 describe('scoped Native recovery receipt', () => {
+  it.each([
+    { command: 'cleanup', state: 'succeeded', reason: 'already clean', execution: 'no-op' },
+    { command: 'cleanup', state: 'succeeded', reason: 'missing planned result', execution: 'failed' },
+    { command: 'cleanup', state: 'succeeded', reason: 'inventory diagnostic', execution: 'failed' },
+    { command: 'cleanup', state: 'failed', reason: 'failed inventory', execution: 'failed' },
+    { command: 'cleanup', state: 'partial', reason: 'partial inventory', execution: 'failed' },
+    { command: 'uninstall', state: 'succeeded', reason: 'missing uninstall result', execution: 'failed' },
+  ] as const)('handles an omitted $command target with $reason', async ({ command, state, reason, execution }) => {
+    const { layout, env } = getCurrentSourceTestIsolation();
+    const target = { pluginId: 'team/demo', platform: 'claude' as const, scope: 'user' as const };
+    const planned = reason === 'missing planned result' ? [{ ...target, fingerprint: 'sha256:fixture' }] : [];
+    const inventoryError = { code: 'stateInventoryFailed', message: 'Cannot read inventory.' };
+    native.run.mockImplementation(async ({ runtime }): Promise<RebuildCommandResult> => ({
+      platforms: [], plugins: [], warnings: ['Selected configuration preserved.'],
+      targetResults: [], receiptTargets: [], rebuildResults: [],
+      overallState: runtime.previewOperationPlan ? 'succeeded' : state,
+      recoveryDiagnostics: !runtime.previewOperationPlan && reason === 'inventory diagnostic' ? [inventoryError] : [],
+      operationPlan: createOperationPlan({ actions: [], intentChanges: [], changes: [], warnings: [],
+        evidence: { catalogDigests: [], intentDigests: [], configDigests: [], targetOwnerFingerprints: planned } }),
+    }));
+    const plan = await prepareScopedRecovery(command, [target.pluginId], {
+      scope: target.scope, cwd: layout.fixtureCwd, env, cliVersion: '1.0.0', targets: [target.platform], yes: true,
+    }, { nativeCliRunner: async () => ({ exitCode: 0, stdout: 'claude-cli 99.0.0', stderr: '' }) });
+    const receipt = await executeScopedRecovery(plan);
+    expect(receipt.ok).toBe(execution === 'no-op');
+    expect(receipt.targetResults).toMatchObject([{ execution, content: 'unknown', observation: 'unknown',
+      blockers: execution === 'no-op' ? [] : [{ code: 'nativeRecoveryFailed' }] }]);
+    if (reason === 'inventory diagnostic') expect(receipt.blockers).toContainEqual(inventoryError);
+  });
+
   // A frozen native tool authority change requires approval even when no filesystem actions are listed.
   it('requires authorization for a shared package native tool change before execution', async () => {
     const isolation = getCurrentSourceTestIsolation();

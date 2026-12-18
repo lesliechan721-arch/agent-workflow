@@ -31,7 +31,8 @@ import { grokProjectPermissionsAuthorized } from '../platforms/grok-permission-c
 import { isPermissionHost } from '../platforms/host-permission-policy.js';
 import { hostPermissionFingerprint, missingPermissionOwnershipWarning, pendingRelatedProjectNotices, permissionComponent, permissionOwnerContentDigest, updateHostPermissions } from '../platforms/permission-ownership.js';
 import { permissionFileFingerprint, readPermissionSidecar } from '../platforms/permission-sidecar.js';
-import { canonicalizePathThroughExistingAncestor } from '../utils/state-paths.js';
+import { canonicalizePathThroughExistingAncestor, resolveClaudeProjectKey } from '../utils/state-paths.js';
+import { probeRecordedClaudeProjectPath } from '../platforms/claude-shared-references.js';
 import type { RelatedOpenCodeProjectBatch } from '../platforms/opencode-related-permissions.js';
 import { gapSupplementFiles, ownedSupplementFile, staticSupplementFiles } from '../platforms/supplement-layout.js';
 import { projectPlatformMarketplace } from '../platforms/projection-marketplace.js';
@@ -576,18 +577,34 @@ async function sharedReferences(context: RebuildExecutionContext, binding: Deplo
     try {
       const installed = await jsonObject(path.join(host.configRoot, 'plugins', 'installed_plugins.json'));
       const plugins = installed.plugins;
-      if (plugins !== undefined && (!plugins || typeof plugins !== 'object' || Array.isArray(plugins))) return 'unknown';
-      const raw = (plugins as Record<string, unknown> | undefined)?.[layout.nativeIdentity.registrationId!];
-      const records = raw === undefined ? [] : Array.isArray(raw) ? raw : [raw];
-      for (const rawRecord of records) {
-        if (!rawRecord || typeof rawRecord !== 'object') return 'unknown';
-        const record = rawRecord as Record<string, unknown>;
-        if (record.scope !== 'user' && record.scope !== 'local') return 'unknown';
-        if (record.scope === 'local' && (typeof record.projectPath !== 'string' || !path.isAbsolute(record.projectPath))) return 'unknown';
-        if (record.scope === 'user' ? binding.scope.kind !== 'user'
-          : binding.scope.kind !== 'project' || path.resolve(record.projectPath as string) !== path.resolve(binding.scope.projectRoot)) return 'present';
+      if (plugins !== undefined && !isPlainRecord(plugins)) return 'unknown';
+      const raw = plugins?.[layout.nativeIdentity.registrationId!];
+      const records: unknown[] = raw === undefined ? [] : Array.isArray(raw) ? raw : [raw];
+      let projectKey: string | undefined;
+      let sawUnknown = view?.desiredComplete === false;
+      for (const record of records) {
+        const { scope, projectPath } = isPlainRecord(record) ? record : {};
+        if (scope === 'user') {
+          if (binding.scope.kind !== 'user') return 'present';
+          continue;
+        }
+        if (scope !== 'local' || typeof projectPath !== 'string') {
+          sawUnknown = true;
+          continue;
+        }
+        const probe = await probeRecordedClaudeProjectPath(projectPath);
+        if (probe === 'stale-missing') continue;
+        if (probe === 'unknown') {
+          sawUnknown = true;
+          continue;
+        }
+        if (binding.scope.kind === 'user') return 'present';
+        try {
+          projectKey ??= await resolveClaudeProjectKey(binding.scope.projectRoot);
+          if (await resolveClaudeProjectKey(projectPath) !== projectKey) return 'present';
+        } catch { sawUnknown = true; }
       }
-      return view && !view.desiredComplete ? 'unknown' : 'none';
+      return sawUnknown ? 'unknown' : 'none';
     } catch { return 'unknown'; }
   }
   if (binding.route === 'codex-marketplace' && view?.desiredComplete && view.scopes.includes('user')

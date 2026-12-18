@@ -2661,7 +2661,7 @@ function configurePublicCommands(program: Command, options: ProgramOptions, io: 
   });
 
   for (const name of ['install', 'remove', 'sync'] as const) {
-    const cmd = plugin.command(name).argument(name === 'sync' ? '[plugins...]' : '<plugins...>');
+    const cmd = plugin.command(name).argument(name === 'install' ? '<plugins...>' : '[plugins...]');
     // Keep collection and validation at their existing boundaries.
     const target = new Option('--target <target>', 'Select an execution target').argParser(collectUniqueOption);
     target.argChoices = [...PLATFORM_TARGETS];
@@ -3170,7 +3170,8 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
       ? await configMutationFailure(error, options.env ?? process.env, options.cwd ?? process.cwd())
       : error as { code?: string; message?: string };
     const invalidOption = id !== 'dev.eval.materialize' && id !== 'plugin.config.suggestions'
-      && (error instanceof InvalidArgumentError || error instanceof CommanderError && error.code === 'commander.invalidArgument');
+      && (error instanceof InvalidArgumentError || error instanceof CommanderError && (error.code === 'commander.invalidArgument'
+        || error.code === 'commander.conflictingOption' && id === 'plugin.remove' && selected?.args.length === 0));
     const code = argumentError ? invalidOption ? 'invalidOptionValue' : 'invalidArguments'
       : raw.code ?? (await import('./utils/catalog-generation-error.js')).catalogGenerationErrorCode(error);
     const blocked = code === 'confirmationRequired' || /unavailable|missing|stale|conflict|unsupported|identityMismatch/iu.test(code);

@@ -16,7 +16,7 @@
 
 **配置展示元数据投影与多语言查询（`--locale <tag>`）**：`aw plugin config schema <plugin> --json` 公开投影当前 profile 的 `presentation`（`groups`、构建期已展开的 `summaries` 与 `fieldViews`）。`plugin list`、`plugin show <plugin>` 与 `plugin config schema <plugin>` 支持可选 `--locale <tag>`（合法 BCP-47 短标签，非法返回退出码 `2`）：省略时保持默认行为；传入时从已校验本地 Active 插件 bundle 的 `./.agents-plugin/i18n/<locale>.json` 按 `requestedLocale → 语言主标签 → manifest 原文` 逐项回退投影展示文本并附 `i18n: { requestedLocale, resolvedLocale, defaultLocale, fallbackUsed }`；词典缺失或损坏时 fail-open 回退原文并发出非阻塞 `pluginLocaleUnavailable` 警告。
 
-`plugin install/remove` 要求非空插件列表及 `--scope user|project`。没有 `--all` 或 `--offline`。`--context` 控制读取 User 或 User/当前 Project 联合需求，不能将 `--scope project` 与 `--context user` 组合。`--target` 只过滤本次执行，不修改本机偏好。未指定 context 时保留项目发现规则，结果报告实际 coverage。
+`plugin install <plugins...>` 要求非空插件列表及 `--scope user|project`；`plugin remove [plugins...]` 同样要求 `--scope user|project`，仅在 `--only outputs --scope project` 时允许省略插件列表以一键清理当前项目根（含 linked worktree）下可证实归属 AW 的项目级宿主输出（其他模式或 `--scope user` 省略插件列表报 `missingArgument`，退出码 `2`）。两者均没有 `--all` 或 `--offline`。`--context` 控制读取 User 或 User/当前 Project 联合需求，不能将 `--scope project` 与 `--context user` 组合。`--target` 只过滤本次执行，不修改本机偏好。未指定 context 时保留项目发现规则，结果报告实际 coverage。
 
 | 模式 | 需求 | 输出 | 配置 |
 | --- | --- | --- | --- |
@@ -24,10 +24,17 @@
 | install --only requirements | 加入直接根 | 不部署 | 保留 |
 | remove | 取消直接根 | 安全移除 | 保留 |
 | remove --only requirements | 取消直接根 | 保留 | 保留 |
-| remove --only outputs | 保留 | 清理所选物理 scope/target | 保留 |
+| remove --only outputs | 保留 | 清理所选物理 scope/target（`--scope project` 可省略插件列表） | 保留 |
 | remove --delete-config | 取消直接根 | 安全移除 | 删除全部本机 common/平台覆盖 |
 
-`--only` 只接受一个值。install 不支持 outputs-only。requirements-only 不接受 `--target` 或 `--script-timeout`。普通 remove 不接受 `--target`；宿主插件的 outputs-only 必须提供至少一个 target，可清理已从本机策略关闭的平台。独立命令插件（`kind: "command"`）仅限 `--scope user`（传 `--scope project` 加锁前报 `commandPluginUserScopeOnly`），不依赖本机 `targets`（空 targets 仍可安装，`remove --only outputs` 无需 `--target`；混合批次含宿主插件时仍按原规则校验宿主部分）。`--delete-config` 不能与 `--only` 组合。普通 remove 默认清理本次请求释放、没有独立声明或其他消费者且归属可确认的依赖；`--keep-dependencies` 保留它们，不能与 `--only` 组合。普通 remove 的 `--force` 绕过仍被其他插件依赖的阻断，但保留消费者并继续执行所有删除安全检查；outputs-only 的 `--force` 仅用于受限损坏输出恢复，requirements-only 不接受它。保留需求时，后续 sync 可重新部署。普通 install 对宿主插件在保存需求前检查有效平台集合，空集合返回 `noTargetsEnabled`。
+`--only` 只接受一个值。install 不支持 outputs-only。requirements-only 不接受 `--target` 或 `--script-timeout`。普通 remove 不接受 `--target`；显式指定宿主插件的 outputs-only 必须提供至少一个 `--target`，可清理已从本机策略关闭的平台。省略插件列表执行 `aw plugin remove --only outputs --scope project` 时，自动发现并清理当前项目根下可证实归属 AW 的项目级宿主输出（含传递项目依赖，不修改声明与配置，不纳入 `kind: "command"` 插件）：未传 `--target` 时读取本机部署偏好已启用的 `targets`（偏好损坏返回 `blocked`/`3` `deploymentPreferencesInvalid`，未启用任何目标返回 `blocked`/`3` `noTargetsEnabled` 并提示传 `--target` 或先运行 `aw target set`）；显式传入 `--target` 时仅清理所选平台，即使部署偏好缺失或损坏仍可执行。该省略形态带 `--dry-run`（无 `--yes`）执行零写入预演，返回 `dryRun: true`、`changes` 全为 `none`，无阻断时 `status: "success"`（退出码 `0`），有阻断时 `status: "blocked"`（退出码 `3`）；无 `--dry-run` 且无 `--yes` 且存在待撤销输出时返回 `status: "blocked"`（退出码 `3`、`confirmationRequired`），其 `nextActions` 遵循统一确认重试协议（`requiresConfirmation: true`，不自动携带 `--yes`，保留省略插件形态、显式 `--target` 与 `--json`，如 `["aw","plugin","remove","--scope","project","--only","outputs"]`）；当所选有效目标上无待撤销输出且无盘点错误时，无论 `.agent-workflows/plugin-intents.json` 是否存在均幂等返回 `status: "success"`（退出码 `0`、`changes.outputs: "none"`，带 `--dry-run` 保留 `dryRun: true`），不要求确认。
+
+```sh
+aw plugin remove --only outputs --scope project --dry-run
+aw plugin remove official/agent-subagent --scope user --only requirements
+```
+
+独立命令插件（`kind: "command"`）仅限 `--scope user`（传 `--scope project` 加锁前报 `commandPluginUserScopeOnly`），不依赖本机 `targets`（空 targets 仍可安装，`remove --only outputs` 无需 `--target`；混合批次含宿主插件时仍按原规则校验宿主部分）。`--delete-config` 与 `--keep-dependencies` 均不能与 `--only` 组合。普通 remove 默认清理本次请求释放、没有独立声明或其他消费者且归属可确认的依赖；`--keep-dependencies` 保留它们。`--force` 要求显式提供插件列表且不能与 `--only requirements` 组合（省略插件列表传入 `--force` 返回 `invalidOptionValue`，退出码 `2`）：普通 remove 的 `--force` 绕过仍被其他插件依赖的阻断，保留消费者并继续执行所有删除安全检查；outputs-only 的 `--force` 仅用于受限损坏输出恢复。保留需求时，后续 sync 可重新部署。普通 install 对宿主插件在保存需求前检查有效平台集合，空集合返回 `noTargetsEnabled`。
 
 普通 install 若所有实际候选目标（不含已排除、不受支持或预检已确认不适用的目标）均因缺少或无效配置受阻，则在保存需求、启用首次安装的来源候选和部署前返回 `blocked`（退出码 3）。修复配置后重新执行原 install；若来源尚无 Active，先用 `aw source sync` 显式启用来源。`install --only requirements` 不受此部署配置门禁限制。部分目标已就绪时仍保存全局需求并处理独立就绪目标；有已完成部分或业务变更时返回 `partial`（退出码 4）。
 

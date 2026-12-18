@@ -1168,7 +1168,7 @@ describe('five namespaced write commands', () => {
 
   // Test Value Gate: the selected active removal still must preserve another
   // scope's registration; an outputs-only request cannot gain its deletion authority.
-  it.each(['shared', 'outputs-only'] as const)('keeps the proven Claude package during %s removal', async (mode) => {
+  it.each(['shared', 'outputs-only', 'linked', 'deleted'] as const)('checks Claude registration and package lifetime during %s removal', async (mode) => {
     const isolation = getCurrentSourceTestIsolation();
     const { env, layout: { fixtureCwd: cwd } } = isolation;
     const sourceRoot = path.join(cwd, 'preserved-claude-remove');
@@ -1179,24 +1179,104 @@ describe('five namespaced write commands', () => {
     const claude = await createClaudeNativeTestRuntime(isolation);
     const scope = 'project' as const;
     const location = { cwd, env, cliVersion: '1.0.0', scope, context: scope, yes: true as const };
-    if (mode === 'shared') {
+    const user = mode === 'shared' || mode === 'linked';
+    if (user) {
       const installed = await installFixturePlugin(['team/demo'], { cwd, platform: 'claude', scope: 'user' }, claude.runtime);
       expect(installed.overallState).toBe('succeeded');
     }
     const installed = await installFixturePlugin(['team/demo'], { cwd, platform: 'claude', scope }, claude.runtime);
     expect(installed.overallState).toBe('succeeded');
+    const other = path.join(isolation.layout.rootDir, 'other-claude-project');
+    if (mode === 'linked' || mode === 'deleted') {
+      registerCurrentTestWritableStateRoot(other, 'linked Claude project');
+      await git(cwd, ['init'], env);
+      await git(cwd, ['worktree', 'add', '--orphan', '-b', 'other', other], env);
+      const linked = await runPublicLifecycle('install', ['team/demo'], { ...location, cwd: other }, claude.runtime);
+      expect(linked.status, JSON.stringify(linked)).toBe('success');
+    }
     const deployment = await nativeFixtureLayout('demo', 'team', scope, 'claude');
     const registration = deployment.nativeIdentity.registrationId!;
     if (mode === 'outputs-only') {
       const cleared = await runPublicLifecycle('remove', ['team/demo'], { ...location, only: 'requirements' }, claude.runtime);
       expect(cleared.status).toBe('success');
     }
+    const readRecords = async () => (await fs.readJson(claude.installedPath)).plugins[registration] ?? [];
+    const before = await readRecords();
+    expect(before).toContainEqual(expect.objectContaining({ scope: 'local', projectPath: claude.projectRoot }));
+    if (mode === 'linked' || mode === 'deleted') {
+      expect(before).toContainEqual(expect.objectContaining({ scope: 'local', projectPath: await fs.realpath(other) }));
+      if (mode === 'deleted') await fs.remove(other);
+    }
+    claude.nativeCliRunner.mockClear();
     const result = await runPublicLifecycle('remove', ['team/demo'], { ...location,
-      ...(mode === 'outputs-only' ? { only: 'outputs' as const, targets: ['claude'] } : {}) }, claude.runtime);
+      ...(mode === 'outputs-only' || mode === 'linked' ? { only: 'outputs' as const, targets: ['claude'] } : {}) }, claude.runtime);
     expect(result.status, JSON.stringify(result)).toBe('success');
-    expect(await fs.pathExists(deployment.packageRoot)).toBe(true);
-    const records = (await fs.readJson(claude.installedPath)).plugins[registration];
-    expect(records).toContainEqual(expect.objectContaining({ scope: mode === 'shared' ? 'user' : 'local' }));
+    expect(await fs.pathExists(deployment.packageRoot)).toBe(mode !== 'deleted');
+    expect(await readRecords()).toEqual(before.filter((row: { projectPath?: string }) => row.projectPath !== claude.projectRoot));
+    const settings = await fs.readJson(path.join(cwd, '.claude', 'settings.local.json'));
+    expect(settings.enabledPlugins).not.toHaveProperty([registration]);
+    if (user) expect((await fs.readJson(path.join(claude.claudeHome, 'settings.json'))).enabledPlugins[registration]).toBe(true);
+    const mutations = claude.nativeCliRunner.mock.calls.map(([call]) => call.args.slice(call.args.indexOf('plugin')))
+      .filter(args => args[0] === 'plugin' && args[1] !== 'list' && args[2] !== 'list');
+    expect(mutations).toEqual([['plugin', 'uninstall', registration, '--scope', 'local']]);
+  });
+
+  // Test Value Gate: when `claude plugin list --json` fails (scopeRegistration === 'unknown'),
+  // neither outputs-only cleanup nor regular project remove may disable the User plugin
+  // or silently report exit 0 success while leaving the local registration active.
+  it.each([
+    { mode: 'user-only-outputs-only', installProject: false, onlyOutputs: true },
+    { mode: 'dual-outputs-only', installProject: true, onlyOutputs: true },
+    { mode: 'project-only-ordinary', installProject: true, onlyOutputs: false },
+    { mode: 'dual-ordinary', installProject: true, onlyOutputs: false, installUser: true },
+  ] as const)('blocks without disabling User or silently succeeding when claude plugin list fails ($mode)', async ({ mode, installProject, onlyOutputs, ...rest }) => {
+    const installUser = 'installUser' in rest ? rest.installUser : !installProject || mode.startsWith('dual');
+    const isolation = getCurrentSourceTestIsolation();
+    const { env, layout: { fixtureCwd: cwd } } = isolation;
+    const sourceRoot = path.join(cwd, `claude-unknown-list-${mode}`);
+    await createNativeDependencyCatalog(sourceRoot, [{ name: 'demo', configureManifest: manifest => { manifest.platforms = ['claude']; } }]);
+    const config = await readCatalogSourcesConfigSnapshot(env);
+    await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
+      sources: [{ id: 'team', type: 'path', primary: true, path: sourceRoot }] }, expectedDigest: config.digest, env });
+    const claude = await createClaudeNativeTestRuntime(isolation);
+    if (installUser) {
+      expect((await installFixturePlugin(['team/demo'], { cwd, platform: 'claude', scope: 'user' }, claude.runtime)).overallState).toBe('succeeded');
+    }
+    if (installProject) {
+      expect((await installFixturePlugin(['team/demo'], { cwd, platform: 'claude', scope: 'project' }, claude.runtime)).overallState).toBe('succeeded');
+    }
+    const deployment = await nativeFixtureLayout('demo', 'team', 'project', 'claude');
+    const registration = deployment.nativeIdentity.registrationId!;
+    const localSettingsPath = path.join(cwd, '.claude', 'settings.local.json');
+    if (!installProject) {
+      await fs.outputJson(localSettingsPath, { enabledPlugins: { [registration]: true } });
+    }
+    const localSettingsBefore = await fs.readFile(localSettingsPath, 'utf8');
+    const installedBefore = await fs.readFile(claude.installedPath, 'utf8');
+    const baseRunner = claude.nativeCliRunner;
+    const failingListRunner = vi.fn(async (invocation: Parameters<typeof baseRunner>[0]) => {
+      const pluginIndex = invocation.args.indexOf('plugin');
+      const args = pluginIndex < 0 ? invocation.args : invocation.args.slice(pluginIndex);
+      if (claude.isClaudeInvocation(invocation) && args[0] === 'plugin' && args[1] === 'list') {
+        return { exitCode: 1, stdout: '', stderr: 'plugin list failed' };
+      }
+      return baseRunner(invocation);
+    });
+    const failingRuntime = { ...claude.runtime, nativeCliRunner: failingListRunner };
+    const result = await runPublicLifecycle('remove', onlyOutputs ? [] : ['team/demo'], {
+      cwd, env, cliVersion: '1.0.0', scope: 'project', context: 'project', yes: true,
+      ...(onlyOutputs ? { only: 'outputs' as const, targets: ['claude'] } : {}),
+    }, failingRuntime);
+    expect(result.status, JSON.stringify(result)).not.toBe('success');
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'nativeObservationUnknown' }));
+    const mutations = failingListRunner.mock.calls.map(([call]) => call.args.slice(call.args.indexOf('plugin')))
+      .filter(args => args[0] === 'plugin' && args[1] !== 'list' && args[2] !== 'list');
+    expect(mutations).toEqual([]);
+    expect(await fs.readFile(localSettingsPath, 'utf8')).toBe(localSettingsBefore);
+    expect(await fs.readFile(claude.installedPath, 'utf8')).toBe(installedBefore);
+    if (installUser) {
+      expect((await fs.readJson(path.join(claude.claudeHome, 'settings.json'))).enabledPlugins[registration]).toBe(true);
+    }
   });
 
   it('cleans live ownership after source config deletion while uninstall remains catalog dependent', async () => {

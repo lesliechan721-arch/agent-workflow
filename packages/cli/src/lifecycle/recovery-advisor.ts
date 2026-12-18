@@ -184,8 +184,11 @@ function inventoryCandidate(issue: RecoveryIssue, issues: readonly RecoveryIssue
   const toDiagnostic = (value: RecoveryIssue): Diagnostic => ({ ...value, severity: 'error', message: '', detail: safeRecoveryDetail(value.detail) });
   const native = subject?.field === 'nativeSource' && nativeSourceRecovery(toDiagnostic(issue), issues.map(toDiagnostic));
   if (native) return manual(`${identity}: ${native.message}`, code, subject);
-  if (code === 'nativeStateUnreadable' || detail.reasonCode.startsWith('config')) {
-    return manual(`${identity}: Back up ${detail.path ? JSON.stringify(detail.path) : 'the affected configuration'} and inspect its format and permissions (${detail.reasonCode}). Repair only the invalid entries after review. Retain unrelated configuration, then run status for the same context and target.`, code, subject);
+  if (code === 'nativeStateUnreadable' || detail.reasonCode.startsWith('config') || detail.reasonCode === 'permissionOwnershipRead') {
+    const action = manual(`${identity}: Back up ${detail.path ? JSON.stringify(detail.path) : 'the affected configuration'} and inspect its format and permissions (${detail.reasonCode}). Repair only the invalid entries after review. Retain unrelated configuration, then run status for the same context and target.`, code, subject);
+    return detail.reasonCode === 'permissionOwnershipRead' && detail.path
+      ? { ...action, canonicalKey: JSON.stringify(['manual', code, detail.reasonCode, detail.path, undefined, subject?.target, subject?.scope]) }
+      : action;
   }
   if (code === PREVIOUS_DEPLOYMENT_RETAINED) {
     return manual(`${identity}: Check ${detail.path ? `the previous output at ${JSON.stringify(detail.path)}` : 'the previous output'} in the affected scope before preparing the retry.`, code, subject);

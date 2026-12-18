@@ -46,5 +46,5 @@ metadata:
 
 ## 工作位置与中断恢复
 
-- **工作位置与单写者归属**：Tier 0 短任务对话闭合；首次落盘过程产物或替换旧依据前读 `references/workspace.md`，将精确路径与写范围传下游。
+- **工作位置与单写者归属**：Tier 0 短任务对话闭合；定位、读取或首次落盘过程产物及替换旧依据前读 `references/workspace.md`（未入 Git 追踪的 `.dev-workflows/<task>/` 默认锚主工作树根），将精确路径与写范围传下游。
 - **中断恢复与安全暂停**：中断续跑活跃 `runs/<round>/plan.md`、外部回执不明或需安全暂停时，先读 `references/recovery.md` 只读对账。

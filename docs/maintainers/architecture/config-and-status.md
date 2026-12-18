@@ -121,11 +121,11 @@ Pi 的首包登记可能使原生清单显示此前不可见的 Project 段。�
 
 原生命令在项目中报告 enabled 时，即使没有显式项目条目，也保留 enabled。neutral 与项目查询的差异说明上下文结果，不还原安装由哪个 scope 发起。显式条目和 AW Intent 用于共享引用与精确写入保护，继承启用本身不是独立项目引用。
 
-User neutral 查询已排除调用项目覆盖，其原生 enabled 必须保留为实际共享使用者，不能因本地条目 absent/disabled 而排除删除保护。只有 Project 的独立引用需要区分继承与显式条目。Claude Project 无 local 登记且无显式条目时，撤销本 scope 不新建停用覆盖；已有 local 登记继续按既有原生 disable 合同撤销，最终有效状态如实保留。
+User neutral 查询已排除调用项目覆盖，其原生 enabled 必须保留为实际共享使用者，不能因本地条目 absent/disabled 而排除删除保护。只有 Project 的独立引用需要区分继承与显式条目。Claude Project 无 local 登记时，撤销本 scope 保持零写入、不新建停用覆盖；已有 AW 归属的 local 登记直接经 `claude plugin uninstall <id> --scope local` 卸载当前项目的 `local` 登记并删除 `.claude/settings.local.json` 中对应 `enabledPlugins[id]` 键以恢复 `user` 继承（不写入 `false` 禁用覆盖；共享包受保护时保留共享原生包，详见[原生路由](platforms.md#2-原生包正文与-lifecycle-路由)），最终有效状态如实保留。
 
 Codex 显式 project false 覆盖 user true。撤销项目需求时移除 AW 自身项目 activation entry，让有效用户激活继续继承；不能写 false 代替删除。用户操作不读取或修改未授权项目，也不能把共享 payload 当作项目已启用。
 
-共享引用在本次内存中按 JointDemandSnapshot、实际 owner 和路由可证明的原生注册/activation 记录确定：明确仍有引用为 present，完整覆盖且无引用才为 none，其余为 unknown。两份 Intent 可读不证明全部历史项目无引用。普通卸载和离线清理中，unknown 时可撤本次精确 activation，但保留共享包与恢复说明。只有[确认下架退役](lifecycle.md#停用已从-catalog-移除的插件)可以在严格归属证明下撤销共享包；共享引用未知不等于 ownership 或原生登记观测未知。已下架的同源包、失效激活或市场投影残留继续按可见 scope 保留状态与清理入口。无 Intent 不自动新增依赖需求。
+共享引用在本次内存中按 JointDemandSnapshot、实际 owner 和路由可证明的原生注册/activation 记录确定（Claude `local` 登记的路径别名规范化与已删死路径跳过规则见[原生路由](platforms.md#2-原生包正文与-lifecycle-路由)）：明确仍有引用为 present，完整覆盖且无引用才为 none，其余为 unknown。两份 Intent 可读不证明全部历史项目无引用。普通卸载和离线清理中，unknown 时可撤本次精确 activation（或 Claude Project 的当前 `local` 登记），但保留共享包与恢复说明。只有[确认下架退役](lifecycle.md#停用已从-catalog-移除的插件)可以在严格归属证明下撤销共享包；共享引用未知不等于 ownership 或原生登记观测未知。已下架的同源包、失效激活或市场投影残留继续按可见 scope 保留状态与清理入口。无 Intent 不自动新增依赖需求。
 
 依赖按完整身份和实际布局选择；提供者失败只阻断其真实消费者，独立平台和无依赖命令包继续。共享包损坏不改用另一条安装路由。foreign、不可读现场、配置损坏与能力缺口保持可见，不能由无需求豁免吞掉。
 

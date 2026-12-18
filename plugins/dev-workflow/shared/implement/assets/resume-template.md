@@ -5,7 +5,7 @@
 - **Paused At**: `<YYYY-MM-DD HH:MM>`
 - **Trigger**: `<用户显式暂停 | 预算上限 | 不可逆动作待授权 | 产品前提待裁决 | 中断交接>`
 - **Stage / Budget**: `<awaiting_approval | executing | verifying | delivered> · <原预算上限与已用量（换会话不重置）>`
-- **Authoritative Pointers**: `<task>/runs/<round>/plan.md` · `<task>/decisions.tsv`（如有） · `<task>/spec.md`（如有）
+- **Authoritative Pointers**: 任务目录绝对路径（默认 `<过程根>/.dev-workflows/<task>/`）下的 `runs/<round>/plan.md` · `decisions.tsv`（如有） · `spec.md`（如有）
 
 ## Stop Point & Delta
 
@@ -14,8 +14,8 @@
 
 ## Workspace & Git State
 
-- **集成主线**：`<branch> @ <commit-sha>`；未提交改动：`<无 / 具体文件摘要；主分支默认未自动创建 wip: commit>`
-- **临时 worktree / 分支**：`<无 / 路径、分支名、是否已临时提交保活及清理条件>`
+- **当前集成工作区**：`<path> · <branch> @ <commit-sha>`；未提交改动：`<无 / 具体文件摘要；共享当前集成工作区默认未自动创建 wip: commit>`
+- **本轮临时切片 worktree / 分支**：`<无 / 路径、分支名、是否已临时提交保活及清理条件（不含用户或宿主自建任务 worktree）>`
 
 ## Active Run Handles
 
