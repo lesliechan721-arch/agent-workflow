@@ -318,6 +318,46 @@ describe('confirmed Catalog retirement of shared native routes', () => {
     expect(await fs.pathExists(f.layout.packageRoot)).toBe(true);
   });
 
+  it.each(['cleanup', 'remove'] as const)('blocks Claude project %s instead of emitting deactivate when scopeRegistration is unknown', async (operation) => {
+    const f = await fixture('claude');
+    const input = await f.input(f.binding, false);
+    input.operation = operation;
+    input.observation = {
+      ...input.observation,
+      registration: 'unknown',
+      scopeRegistration: 'unknown',
+      consumers: input.observation.consumers.map(consumer => ({ ...consumer, activation: 'unknown' })),
+      diagnostics: [{ code: 'nativeObservationFailed', severity: 'warning', message: 'plugin list failed' }],
+    };
+    const prepared = preparePlatformLifecycle(input);
+    expect(prepared).toMatchObject({
+      status: 'blocked',
+      diagnostics: [expect.objectContaining({ code: 'nativeObservationUnknown' })],
+    });
+  });
+
+  it('confirms an uncertain Claude local unregister via scopeRegistration postcheck while user registration remains', async () => {
+    const f = await fixture('claude');
+    const input = await f.input(f.binding, false);
+    const prepared = preparePlatformLifecycle({ ...input, operation: 'remove' });
+    if (prepared.status !== 'ready') throw new Error(JSON.stringify(prepared.diagnostics));
+    const baseRunner = f.runner.getMockImplementation()!;
+    f.runner.mockImplementation(async (invocation) => {
+      if (invocation.args[1] === 'uninstall' && invocation.args.includes('local')) {
+        await baseRunner(invocation);
+        return { exitCode: 1, stdout: '', stderr: 'interrupted after local uninstall' };
+      }
+      return baseRunner(invocation);
+    });
+    const receipt = await f.execute(prepared.prepared);
+    expect(receipt.after).toMatchObject({ registration: 'present', scopeRegistration: 'absent', ownership: 'aw' });
+    expect(receipt.effects).toEqual([expect.objectContaining({
+      status: 'applied',
+      mutation: 'confirmed',
+      diagnostics: [expect.objectContaining({ code: 'nativeMutationConfirmedByPostcheck', severity: 'warning' })],
+    })]);
+  });
+
   // Test Value Gate: physical project aliases in both native inventories must
   // not silently skip the current local uninstall, with or without the package.
   it('retires Claude local registrations recorded under aliases of the current physical project only', async () => {

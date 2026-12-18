@@ -40,13 +40,19 @@ export async function probeRecordedClaudeProjectPath(
     try {
       if (!(await io.stat(current)).isDirectory()) return 'unknown';
       if (current === target) return 'present';
-      if (current === mount && !(await io.readDirectoryNames(current)).length) return 'unknown';
-      if (!windows && (await io.lstat(current)).isSymbolicLink()) {
+      if (!windows) {
+        if (current === mount && !(await io.readDirectoryNames(current)).length) return 'unknown';
         if (!io.realpath) return 'unknown';
         const resolved = await io.realpath(current);
-        const resolvedMount = posixMountRoot(resolved, pathApi);
-        if (resolved === pathApi.parse(resolved).root
-          || resolved === resolvedMount && !(await io.readDirectoryNames(resolved)).length) return 'unknown';
+        if (resolved === pathApi.parse(resolved).root) return 'unknown';
+        const canonicalTarget = pathApi.join(resolved, pathApi.relative(current, target));
+        const resolvedMount = posixMountRoot(canonicalTarget, pathApi);
+        if (resolvedMount) {
+          const relative = pathApi.relative(resolvedMount, resolved);
+          if (relative === '..' || relative.startsWith(`..${pathApi.sep}`) || pathApi.isAbsolute(relative)) return 'unknown';
+          if (resolved === resolvedMount && (resolved !== current || current !== mount)
+            && !(await io.readDirectoryNames(resolved)).length) return 'unknown';
+        }
       }
       return 'stale-missing';
     } catch (error) {

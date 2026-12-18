@@ -1221,6 +1221,64 @@ describe('five namespaced write commands', () => {
     expect(mutations).toEqual([['plugin', 'uninstall', registration, '--scope', 'local']]);
   });
 
+  // Test Value Gate: when `claude plugin list --json` fails (scopeRegistration === 'unknown'),
+  // neither outputs-only cleanup nor regular project remove may disable the User plugin
+  // or silently report exit 0 success while leaving the local registration active.
+  it.each([
+    { mode: 'user-only-outputs-only', installProject: false, onlyOutputs: true },
+    { mode: 'dual-outputs-only', installProject: true, onlyOutputs: true },
+    { mode: 'project-only-ordinary', installProject: true, onlyOutputs: false },
+    { mode: 'dual-ordinary', installProject: true, onlyOutputs: false, installUser: true },
+  ] as const)('blocks without disabling User or silently succeeding when claude plugin list fails ($mode)', async ({ mode, installProject, onlyOutputs, ...rest }) => {
+    const installUser = 'installUser' in rest ? rest.installUser : !installProject || mode.startsWith('dual');
+    const isolation = getCurrentSourceTestIsolation();
+    const { env, layout: { fixtureCwd: cwd } } = isolation;
+    const sourceRoot = path.join(cwd, `claude-unknown-list-${mode}`);
+    await createNativeDependencyCatalog(sourceRoot, [{ name: 'demo', configureManifest: manifest => { manifest.platforms = ['claude']; } }]);
+    const config = await readCatalogSourcesConfigSnapshot(env);
+    await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
+      sources: [{ id: 'team', type: 'path', primary: true, path: sourceRoot }] }, expectedDigest: config.digest, env });
+    const claude = await createClaudeNativeTestRuntime(isolation);
+    if (installUser) {
+      expect((await installFixturePlugin(['team/demo'], { cwd, platform: 'claude', scope: 'user' }, claude.runtime)).overallState).toBe('succeeded');
+    }
+    if (installProject) {
+      expect((await installFixturePlugin(['team/demo'], { cwd, platform: 'claude', scope: 'project' }, claude.runtime)).overallState).toBe('succeeded');
+    }
+    const deployment = await nativeFixtureLayout('demo', 'team', 'project', 'claude');
+    const registration = deployment.nativeIdentity.registrationId!;
+    const localSettingsPath = path.join(cwd, '.claude', 'settings.local.json');
+    if (!installProject) {
+      await fs.outputJson(localSettingsPath, { enabledPlugins: { [registration]: true } });
+    }
+    const localSettingsBefore = await fs.readFile(localSettingsPath, 'utf8');
+    const installedBefore = await fs.readFile(claude.installedPath, 'utf8');
+    const baseRunner = claude.nativeCliRunner;
+    const failingListRunner = vi.fn(async (invocation: Parameters<typeof baseRunner>[0]) => {
+      const pluginIndex = invocation.args.indexOf('plugin');
+      const args = pluginIndex < 0 ? invocation.args : invocation.args.slice(pluginIndex);
+      if (claude.isClaudeInvocation(invocation) && args[0] === 'plugin' && args[1] === 'list') {
+        return { exitCode: 1, stdout: '', stderr: 'plugin list failed' };
+      }
+      return baseRunner(invocation);
+    });
+    const failingRuntime = { ...claude.runtime, nativeCliRunner: failingListRunner };
+    const result = await runPublicLifecycle('remove', onlyOutputs ? [] : ['team/demo'], {
+      cwd, env, cliVersion: '1.0.0', scope: 'project', context: 'project', yes: true,
+      ...(onlyOutputs ? { only: 'outputs' as const, targets: ['claude'] } : {}),
+    }, failingRuntime);
+    expect(result.status, JSON.stringify(result)).not.toBe('success');
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'nativeObservationUnknown' }));
+    const mutations = failingListRunner.mock.calls.map(([call]) => call.args.slice(call.args.indexOf('plugin')))
+      .filter(args => args[0] === 'plugin' && args[1] !== 'list' && args[2] !== 'list');
+    expect(mutations).toEqual([]);
+    expect(await fs.readFile(localSettingsPath, 'utf8')).toBe(localSettingsBefore);
+    expect(await fs.readFile(claude.installedPath, 'utf8')).toBe(installedBefore);
+    if (installUser) {
+      expect((await fs.readJson(path.join(claude.claudeHome, 'settings.json'))).enabledPlugins[registration]).toBe(true);
+    }
+  });
+
   it('cleans live ownership after source config deletion while uninstall remains catalog dependent', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const sourceRoot = path.join(isolation.layout.fixtureCwd, 'unavailable-removal-source');

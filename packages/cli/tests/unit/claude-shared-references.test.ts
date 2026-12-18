@@ -69,9 +69,102 @@ describe('recorded Claude project paths', () => {
       await fs.symlink('/Volumes/DefinitelyUnmountedDrive999/repo', dangling, 'junction');
       expect(await probeRecordedClaudeProjectPath(dangling)).toBe('unknown');
       expect(await probeRecordedClaudeProjectPath(path.join(dangling, 'sub'))).toBe('unknown');
+      if (process.platform !== 'win32') {
+        const drives = path.join(temp, 'drives');
+        const chain = path.join(temp, 'chain1');
+        const rootLink = path.join(temp, 'rootlink');
+        await fs.symlink('/Volumes', drives);
+        await fs.symlink(drives, chain);
+        await fs.symlink('/', rootLink);
+        expect(await probeRecordedClaudeProjectPath(path.join(drives, 'DefinitelyUnmountedDrive999', 'repo'))).toBe('unknown');
+        expect(await probeRecordedClaudeProjectPath(path.join(chain, 'DefinitelyUnmountedDrive999', 'repo'))).toBe('unknown');
+        expect(await probeRecordedClaudeProjectPath(path.join(rootLink, 'Volumes', 'DefinitelyUnmountedDrive999', 'repo'))).toBe('unknown');
+        if (await fs.pathExists('/Volumes/Macintosh HD')) {
+          expect(await probeRecordedClaudeProjectPath('/Volumes/Macintosh HD/Volumes/DefinitelyUnmountedDrive999/repo')).toBe('unknown');
+        }
+      }
     } finally {
       await fs.remove(temp);
     }
+  });
+
+  it('canonicalizes POSIX ancestors through ancestor symlinks and mount-parent symlinks before mount checks', async () => {
+    const symlinks: Record<string, string> = {
+      '/home/alice/drives': '/Volumes',
+      '/home/alice/chain1': '/home/alice/drives',
+      '/home/alice/root-link': '/',
+      '/Volumes/Macintosh HD': '/',
+      '/var/run': '/run',
+    };
+    const dirs: Record<string, string[]> = {
+      '/': ['Volumes', 'home', 'run', 'var'],
+      '/home': ['alice'],
+      '/home/alice': ['drives', 'chain1', 'root-link'],
+      '/var': ['run'],
+      '/Volumes': ['Macintosh HD', 'EmptyOff', 'LiveVol'],
+      '/Volumes/EmptyOff': [],
+      '/Volumes/LiveVol': ['other-repo'],
+      '/run': ['media'],
+      '/run/media': ['alice'],
+      '/run/media/alice': ['EmptyOff', 'LiveVol'],
+      '/run/media/alice/EmptyOff': [],
+      '/run/media/alice/LiveVol': ['other-repo'],
+    };
+    const resolvePosix = (input: string, followFinal: boolean): { resolved: string; isSymlink: boolean } => {
+      const parts = path.posix.resolve(input).split('/').filter(Boolean);
+      let current = '/';
+      let finalSymlink = false;
+      for (let i = 0; i < parts.length; i++) {
+        const next = path.posix.join(current, parts[i]!);
+        const isLast = i === parts.length - 1;
+        const target = symlinks[next];
+        if (target) {
+          if (isLast && !followFinal) {
+            finalSymlink = true;
+            current = next;
+          } else {
+            const expanded = resolvePosix(target, true).resolved;
+            current = expanded;
+          }
+        } else {
+          current = next;
+        }
+      }
+      return { resolved: current, isSymlink: finalSymlink };
+    };
+    const posixIo = {
+      async stat(target: string) {
+        const { resolved } = resolvePosix(target, true);
+        if (Object.hasOwn(dirs, resolved)) return { isDirectory: () => true };
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      },
+      async lstat(target: string) {
+        const { resolved, isSymlink } = resolvePosix(target, false);
+        if (isSymlink) return { isSymbolicLink: () => true };
+        if (Object.hasOwn(dirs, resolved)) return { isSymbolicLink: () => false };
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      },
+      async realpath(target: string) {
+        const { resolved } = resolvePosix(target, true);
+        if (Object.hasOwn(dirs, resolved)) return resolved;
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      },
+      async readDirectoryNames(target: string) {
+        const { resolved } = resolvePosix(target, true);
+        if (Object.hasOwn(dirs, resolved)) return dirs[resolved]!;
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      },
+    };
+    expect(await probeRecordedClaudeProjectPath('/home/alice/drives/AbsentVol/repo', path.posix, posixIo)).toBe('unknown');
+    expect(await probeRecordedClaudeProjectPath('/home/alice/chain1/AbsentVol/repo', path.posix, posixIo)).toBe('unknown');
+    expect(await probeRecordedClaudeProjectPath('/home/alice/root-link/Volumes/AbsentVol/repo', path.posix, posixIo)).toBe('unknown');
+    expect(await probeRecordedClaudeProjectPath('/Volumes/Macintosh HD/Volumes/AbsentVol/repo', path.posix, posixIo)).toBe('unknown');
+    expect(await probeRecordedClaudeProjectPath('/Volumes/Macintosh HD/missing/repo', path.posix, posixIo)).toBe('unknown');
+    expect(await probeRecordedClaudeProjectPath('/home/alice/drives/EmptyOff/repo', path.posix, posixIo)).toBe('unknown');
+    expect(await probeRecordedClaudeProjectPath('/var/run/media/alice/EmptyOff/repo', path.posix, posixIo)).toBe('unknown');
+    expect(await probeRecordedClaudeProjectPath('/var/run/media/alice/AbsentVol/repo', path.posix, posixIo)).toBe('unknown');
+    expect(await probeRecordedClaudeProjectPath('/home/alice/drives/LiveVol/gone', path.posix, posixIo)).toBe('stale-missing');
+    expect(await probeRecordedClaudeProjectPath('/var/run/media/alice/LiveVol/gone', path.posix, posixIo)).toBe('stale-missing');
   });
 
   it.each([

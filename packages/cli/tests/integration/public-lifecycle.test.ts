@@ -436,6 +436,58 @@ describe('public plugin lifecycle', () => {
     expect(ownerHints).toHaveLength(1);
   });
 
+  it('does not swallow AW_HOME inventory errors when PI_CODING_AGENT_DIR points at HOME and ignores unselected invalid platform roots', async () => {
+    const { location } = await fixture({ targets: ['generic'] });
+    const { cwd, env } = location;
+    const isolatedEnv = {
+      ...env,
+      GROK_HOME: 'rel-grok',
+      XDG_CONFIG_HOME: 'rel-xdg',
+      COPILOT_HOME: 'rel-copilot',
+    };
+    const isolated = await runCliEntry([...projectOutputs, '--target', 'generic', '--dry-run', '--json'], { cwd, env: isolatedEnv });
+    expect(isolated.exitCode, isolated.stdout).toBe(0);
+    expect(isolated.parseJsonStdout()).toMatchObject({ status: 'success', data: { dryRun: true } });
+
+    const home = env.HOME!;
+    const shadowedAwHome = path.join(home, '.aw-shadow-test');
+    await fs.outputFile(path.join(shadowedAwHome, 'marketplaces'), 'not-a-directory');
+    const shadowed = await runCliEntry([...projectOutputs, '--target', 'codex', '--dry-run', '--json'], {
+      cwd, env: { ...env, AW_HOME: shadowedAwHome, PI_CODING_AGENT_DIR: '~' },
+    });
+    expect(shadowed.exitCode, shadowed.stdout).toBe(3);
+    expect(shadowed.parseJsonStdout<CommandResult<LifecycleData>>()).toMatchObject({
+      status: 'blocked',
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'stateInventoryFailed' })]),
+    });
+  });
+
+  it('points ownerIdentityInvalid recovery actions at the project host config rather than AW_HOME marketplace config.json', async () => {
+    const { location } = await fixture({ targets: ['claude'] });
+    const { cwd, env } = location;
+    const { canonicalNamespaceRoot } = await import('../../src/platforms/identity.js');
+    const { getManagedPlatformRoot } = await import('../../src/platforms/layout.js');
+    const awRoot = await canonicalNamespaceRoot(env.AW_HOME!);
+    const claudeHome = await canonicalNamespaceRoot(resolvePlatformConfigRoot('claude', location));
+    const marketRoot = path.join(getManagedPlatformRoot(awRoot, 'claude', 'claude-marketplace', claudeHome), 'marketplaces', 'lp');
+    const sharedConfig = path.join(marketRoot, 'config.json');
+    await fs.outputJson(sharedConfig, { schemaVersion: 2, sourceId: 'lp', sourceIdentity: `sha256:${'a'.repeat(64)}`, marketplaceName: 'aw-lp' });
+    await fs.outputJson(path.join(marketRoot, '.claude-plugin/marketplace.json'), { name: 'aw-lp', owner: { name: 'Probe' }, plugins: [] });
+    const localSettings = path.join(await fs.realpath(cwd), '.claude', 'settings.local.json');
+    await fs.outputJson(localSettings, { enabledPlugins: { 'Bad_Plugin@aw-lp': true } });
+    const result = await runCliEntry([...projectOutputs, '--target', 'claude', '--dry-run', '--json'], { cwd, env });
+    expect(result.exitCode, result.stdout).toBe(3);
+    const parsed = result.parseJsonStdout<CommandResult<LifecycleData>>();
+    expect(parsed.status).toBe('blocked');
+    expect(parsed.diagnostics).toContainEqual(expect.objectContaining({
+      code: 'stateInventoryFailed',
+      detail: expect.objectContaining({ reasonCode: 'ownerIdentityInvalid', path: localSettings }),
+    }));
+    const actionMessages = parsed.nextActions.map(action => action.message).join('\n');
+    expect(actionMessages).toContain(localSettings);
+    expect(actionMessages).not.toContain(sharedConfig);
+  });
+
   it('prepares a confirmed public sync under one lock without rebuilding the approved native targets', async () => {
     const { location } = await fixture({ targets: ['pi'], platforms: ['pi'] });
     const installed = await runPublicLifecycle('install', ['team/demo'], { ...location, yes: true });

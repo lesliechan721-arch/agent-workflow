@@ -40,8 +40,14 @@ export async function discoverProjectOutputCleanupSelectors(
   const selected = new Set<string>(targets);
   const ids = new Set<string>();
   const commands = new Set(installedCommands.filter(view => view.pluginKind === 'command').map(view => view.selector));
+  const selectedNativePlatforms = NATIVE_PLATFORM_TARGETS.filter(platform => selected.has(platform));
   const inventory = await inventoryCatalogSourceReferences({
-    cwd: projectRoot, env, scope: 'project', includeProjectAgentSkills: true,
+    cwd: projectRoot,
+    env,
+    scope: 'project',
+    includeProjectAgentSkills: selected.has('generic'),
+    platforms: selectedNativePlatforms,
+    strictPermissionOwnership: true,
   });
 
   // The shared scanner classifies .agents as Codex and cannot decode portable v1 plugin IDs.
@@ -64,10 +70,11 @@ export async function discoverProjectOutputCleanupSelectors(
       ids.add(pluginId);
       continue;
     }
-    const recoveryPath = path.resolve(ref.location);
+    const rawLocation = ref.consumerLocation ?? ref.location;
+    const recoveryPath = path.resolve(rawLocation);
     if (!errors.some(error => error.recoveryPath && isPathInside(recoveryPath, error.recoveryPath))) {
       const nativePlatform = NATIVE_PLATFORM_TARGETS.find(platform => platform === ref.platform);
-      errors.push({ code: 'stateInventoryFailed', kind: 'ownerIdentityInvalid', location: ref.location, recoveryPath,
+      errors.push({ code: 'stateInventoryFailed', kind: 'ownerIdentityInvalid', location: rawLocation, recoveryPath,
         message: 'Inspect the project output and its ownership marker.',
         relevance: { global: false, ...(nativePlatform ? { platform: nativePlatform } : {}), scope: 'project' } });
     }

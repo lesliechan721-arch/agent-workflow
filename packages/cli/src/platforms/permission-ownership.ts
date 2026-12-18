@@ -521,12 +521,22 @@ export async function missingPermissionOwnershipWarning(ctx: ReadContext, plugin
 }
 
 /** Only the host configuration path computed from the caller's current scope is eligible for offline cleanup. */
-export async function offlinePermissionComponents(ctx: ReadContext, projectRoot: string | undefined, platform: PermissionHost = 'opencode') {
+export async function offlinePermissionComponents(
+  ctx: ReadContext,
+  projectRoot: string | undefined,
+  platform: PermissionHost = 'opencode',
+  options?: { strict?: boolean },
+) {
   const scope = projectRoot ? { kind: 'project' as const, projectRoot } : { kind: 'user' as const };
   const settingsPath = await scopedPermissionPath(ctx, platform, scope);
   if (!settingsPath) return [];
   const snapshot = await readPermissionSidecar(ctx.env, platform, settingsPath);
-  if (!snapshot.state) return [];
+  if (!snapshot.state) {
+    if (options?.strict && (snapshot.unreadable || snapshot.raw !== null)) {
+      throw new Error(snapshot.unreadable ? 'permissionOwnershipUnreadable' : 'permissionOwnershipInvalid');
+    }
+    return [];
+  }
   const hostConfigRoot = platform === 'opencode' ? getOpenCodePermissionRoot(ctx) : resolvePlatformConfigRoot(platform, ctx);
   if (!hostConfigRoot) return [];
   if (platform === 'grok' && projectRoot && !await grokProjectPermissionsAuthorized(ctx, hostConfigRoot, projectRoot)) return [];

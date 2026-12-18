@@ -1081,8 +1081,12 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     ]) {
       const automatic = automaticRetirements.some((candidate) => candidate.pluginId === item.pluginId
         && candidate.target === item.agent && candidate.scope === item.scope);
+      const unknownClaudeProject = item.agent === 'claude' && item.scope === 'project'
+        && ('deploymentObservations' in item && item.deploymentObservations?.some(({ after }) =>
+          after.scopeRegistration === 'unknown' || after.registration === 'unknown') === true
+          || 'blockers' in item && item.blockers?.some(({ code }) => code === 'nativeObservationFailed') === true);
       if (!automatic && !explicitlyRemoves(item)
-        || !ownsOutput(item) || !targets.includes(item.agent!)
+        || !ownsOutput(item) && !unknownClaudeProject || !targets.includes(item.agent!)
         || !options.force && requiredNativeActivation(item)
         || !options.force && demand.placements.some((placement) => placement.pluginId === item.pluginId
           && placement.target === item.agent && placement.scope === item.scope)) continue;

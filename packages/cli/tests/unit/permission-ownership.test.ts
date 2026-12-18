@@ -427,3 +427,16 @@ it('freezes shared withdrawals and rejects unrelated edits between confirmed rem
   expect(await fs.readFile(f.target, 'utf8')).toBe(edit);
   expect((await offlinePermissionComponents(f.ctx, undefined)).map((component) => component.identity.plugin)).toEqual(['first']);
 });
+
+it('throws in strict mode when permission sidecar is corrupt or unreadable while keeping absent empty', async () => {
+  const f = await fixture();
+  expect(await offlinePermissionComponents(f.ctx, undefined, 'opencode', { strict: true })).toEqual([]);
+  await fs.mkdir(path.dirname(f.sidecar), { recursive: true });
+  await fs.writeFile(f.sidecar, '{broken');
+  expect(await offlinePermissionComponents(f.ctx, undefined, 'opencode')).toEqual([]);
+  await expect(offlinePermissionComponents(f.ctx, undefined, 'opencode', { strict: true })).rejects.toThrow('permissionOwnershipInvalid');
+  await fs.rm(path.dirname(f.sidecar), { recursive: true, force: true });
+  await fs.writeFile(path.dirname(f.sidecar), 'not-a-directory');
+  expect(await offlinePermissionComponents(f.ctx, undefined, 'opencode')).toEqual([]);
+  await expect(offlinePermissionComponents(f.ctx, undefined, 'opencode', { strict: true })).rejects.toThrow('permissionOwnershipUnreadable');
+});

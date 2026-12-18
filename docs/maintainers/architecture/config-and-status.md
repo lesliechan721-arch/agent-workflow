@@ -121,7 +121,7 @@ Pi 的首包登记可能使原生清单显示此前不可见的 Project 段。�
 
 原生命令在项目中报告 enabled 时，即使没有显式项目条目，也保留 enabled。neutral 与项目查询的差异说明上下文结果，不还原安装由哪个 scope 发起。显式条目和 AW Intent 用于共享引用与精确写入保护，继承启用本身不是独立项目引用。
 
-User neutral 查询已排除调用项目覆盖，其原生 enabled 必须保留为实际共享使用者，不能因本地条目 absent/disabled 而排除删除保护。只有 Project 的独立引用需要区分继承与显式条目。Claude Project 无 local 登记且无显式条目时，撤销本 scope 保持零写入、不新建停用覆盖；已有 AW 归属的 local 登记直接经 `claude plugin uninstall <id> --scope local` 卸载当前项目的 `local` 登记并删除 `.claude/settings.local.json` 中对应 `enabledPlugins[id]` 键以恢复 `user` 继承（不写入 `false` 禁用覆盖；共享包受保护时保留共享原生包，详见[原生路由](platforms.md#2-原生包正文与-lifecycle-路由)），最终有效状态如实保留。
+User neutral 查询已排除调用项目覆盖，其原生 enabled 必须保留为实际共享使用者，不能因本地条目 absent/disabled 而排除删除保护。只有 Project 的独立引用需要区分继承与显式条目。Claude Project 无 local 登记时，撤销本 scope 保持零写入、不新建停用覆盖；已有 AW 归属的 local 登记直接经 `claude plugin uninstall <id> --scope local` 卸载当前项目的 `local` 登记并删除 `.claude/settings.local.json` 中对应 `enabledPlugins[id]` 键以恢复 `user` 继承（不写入 `false` 禁用覆盖；共享包受保护时保留共享原生包，详见[原生路由](platforms.md#2-原生包正文与-lifecycle-路由)），最终有效状态如实保留。
 
 Codex 显式 project false 覆盖 user true。撤销项目需求时移除 AW 自身项目 activation entry，让有效用户激活继续继承；不能写 false 代替删除。用户操作不读取或修改未授权项目，也不能把共享 payload 当作项目已启用。
 

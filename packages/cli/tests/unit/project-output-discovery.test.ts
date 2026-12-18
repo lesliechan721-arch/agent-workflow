@@ -149,3 +149,149 @@ it('ignores markerless foreign leaf symlinks under .agents/skills during project
   expect(await discoverProjectOutputCleanupSelectors({ ...input, targets: ['generic'] }))
     .toEqual({ hostPluginIds: [], inventoryErrors: [] });
 });
+
+it('keeps AW_HOME inventory errors global even when a user platform root points at HOME', async () => {
+  const input = await project();
+  const home = path.dirname(input.env.AW_HOME!);
+  await fs.outputFile(path.join(input.env.AW_HOME!, 'marketplaces'), 'not-a-directory');
+  for (const extra of [{ PI_CODING_AGENT_DIR: '~' }, { GROK_HOME: home }] as const) {
+    const result = await discoverProjectOutputCleanupSelectors({
+      ...input,
+      env: { ...input.env, HOME: home, ...extra },
+      targets: ['codex'],
+    });
+    expect(result.inventoryErrors).toContainEqual(expect.objectContaining({
+      code: 'stateInventoryFailed',
+      kind: 'marketplaceDirectoryRead',
+      relevance: { global: true },
+    }));
+  }
+});
+
+it.each(['opencode', 'grok'] as const)('blocks selected %s project discovery when permission-ownership is corrupt or unreadable without leaking to generic', async (platform) => {
+  const input = await project();
+  const { createHash } = await import('node:crypto');
+  const { resolvePlatformConfigRoot } = await import('../../src/platforms/discovery.js');
+  const settingsPath = path.join(input.projectRoot, platform === 'grok' ? '.grok/config.toml' : 'opencode.json');
+  await fs.outputFile(settingsPath, platform === 'grok' ? '[permissions]\nallow = ["Bash(echo hi *)"]\n' : JSON.stringify({ permissions: [] }));
+  if (platform === 'grok') {
+    const host = resolvePlatformConfigRoot('grok', { cwd: input.projectRoot, env: input.env });
+    await fs.outputFile(path.join(host, 'trusted_folders.toml'), `[folders.${JSON.stringify(input.projectRoot)}]\ntrusted = true\ndecided_at = 1\n`);
+  }
+  const sidecarDir = path.join(input.env.AW_HOME!, 'platforms', platform, 'permission-ownership');
+  const sidecarFile = path.join(sidecarDir, `${createHash('sha256').update(settingsPath).digest('hex')}.json`);
+  await fs.outputFile(sidecarFile, '{broken');
+  const corrupt = await discoverProjectOutputCleanupSelectors({ ...input, targets: [platform] });
+  expect(corrupt.inventoryErrors).toContainEqual(expect.objectContaining({
+    code: 'stateInventoryFailed',
+    kind: 'permissionOwnershipRead',
+    relevance: { global: false, platform, scope: 'project' },
+  }));
+  expect(await discoverProjectOutputCleanupSelectors({ ...input, targets: ['generic'] }))
+    .toEqual({ hostPluginIds: [], inventoryErrors: [] });
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    await fs.chmod(sidecarDir, 0o000);
+    try {
+      const denied = await discoverProjectOutputCleanupSelectors({ ...input, targets: [platform] });
+      expect(denied.inventoryErrors).toContainEqual(expect.objectContaining({
+        code: 'stateInventoryFailed',
+        kind: 'permissionOwnershipRead',
+        relevance: { global: false, platform, scope: 'project' },
+      }));
+    } finally {
+      await fs.chmod(sidecarDir, 0o755);
+    }
+  }
+});
+
+it.each(['claude', 'codex'] as const)('points ownerIdentityInvalid at the project %s host config instead of shared AW_HOME marketplace config.json', async (platform) => {
+  const input = await project();
+  const { resolvePlatformConfigRoot } = await import('../../src/platforms/discovery.js');
+  const { canonicalNamespaceRoot } = await import('../../src/platforms/identity.js');
+  const { getManagedPlatformRoot } = await import('../../src/platforms/layout.js');
+  const awRoot = await canonicalNamespaceRoot(input.env.AW_HOME!);
+  const hostRoot = await canonicalNamespaceRoot(resolvePlatformConfigRoot(platform, { cwd: input.projectRoot, env: input.env }));
+  const marketRoot = path.join(getManagedPlatformRoot(awRoot, platform, `${platform}-marketplace`, hostRoot), 'marketplaces', 'lp');
+  const configJson = path.join(marketRoot, 'config.json');
+  await fs.outputJson(configJson, { schemaVersion: 2, sourceId: 'lp', sourceIdentity: `sha256:${'a'.repeat(64)}`, marketplaceName: 'aw-lp' });
+  await fs.outputJson(path.join(marketRoot, platform === 'claude' ? '.claude-plugin/marketplace.json' : '.agents/plugins/marketplace.json'), {
+    name: 'aw-lp', owner: { name: 'Probe' }, plugins: [],
+  });
+  const hostFile = path.join(input.projectRoot, platform === 'claude' ? '.claude/settings.local.json' : '.codex/config.toml');
+  await fs.outputFile(hostFile, platform === 'claude'
+    ? JSON.stringify({ enabledPlugins: { 'Bad_Plugin@aw-lp': true } })
+    : '[plugins."Bad_Plugin@aw-lp"]\nenabled = true\n');
+  const result = await discoverProjectOutputCleanupSelectors({ ...input, targets: [platform] });
+  expect(result.hostPluginIds).toEqual([]);
+  expect(result.inventoryErrors).toEqual([expect.objectContaining({
+    code: 'stateInventoryFailed',
+    kind: 'ownerIdentityInvalid',
+    recoveryPath: hostFile,
+    relevance: { global: false, platform, scope: 'project' },
+  })]);
+  expect(result.inventoryErrors[0]?.recoveryPath).not.toBe(configJson);
+});
+
+it('ignores invalid config root env vars for unselected platforms during explicit target discovery', async () => {
+  const input = await project();
+  const brokenEnv = {
+    ...input.env,
+    GROK_HOME: 'rel-grok',
+    XDG_CONFIG_HOME: 'rel-xdg',
+    COPILOT_HOME: 'rel-copilot',
+  };
+  expect(await discoverProjectOutputCleanupSelectors({ ...input, env: brokenEnv, targets: ['generic'] }))
+    .toEqual({ hostPluginIds: [], inventoryErrors: [] });
+  expect(await discoverProjectOutputCleanupSelectors({ ...input, env: brokenEnv, targets: ['codex'] }))
+    .toEqual({ hostPluginIds: [], inventoryErrors: [] });
+});
+
+it('discovers the current Claude project despite unreadable, looping, or NUL other-project entries in installed_plugins.json', async () => {
+  const input = await project();
+  const { resolvePlatformConfigRoot } = await import('../../src/platforms/discovery.js');
+  const { canonicalNamespaceRoot } = await import('../../src/platforms/identity.js');
+  const { getManagedPlatformRoot } = await import('../../src/platforms/layout.js');
+  const awRoot = await canonicalNamespaceRoot(input.env.AW_HOME!);
+  const claudeHome = await canonicalNamespaceRoot(resolvePlatformConfigRoot('claude', { cwd: input.projectRoot, env: input.env }));
+  const marketRoot = path.join(getManagedPlatformRoot(awRoot, 'claude', 'claude-marketplace', claudeHome), 'marketplaces', 'lp');
+  await fs.outputJson(path.join(marketRoot, 'config.json'), {
+    schemaVersion: 2, sourceId: 'lp', sourceIdentity: `sha256:${'a'.repeat(64)}`, marketplaceName: 'aw-lp',
+  });
+  await fs.outputJson(path.join(marketRoot, '.claude-plugin/marketplace.json'), {
+    name: 'aw-lp', owner: { name: 'Probe' }, plugins: [],
+  });
+  const badEntries: Array<Record<string, unknown>> = [
+    { scope: 'local', projectPath: '/abs/\0bad', installPath: path.join(marketRoot, 'plugins', 'demo'), version: '1.0.0' },
+  ];
+  const lockedParent = path.join(path.dirname(input.projectRoot), 'locked-other-project');
+  const loopA = path.join(path.dirname(input.projectRoot), 'loop-a');
+  const loopB = path.join(path.dirname(input.projectRoot), 'loop-b');
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    await fs.ensureDir(path.join(lockedParent, 'repo'));
+    await fs.chmod(lockedParent, 0o000);
+    await fs.symlink(loopB, loopA);
+    await fs.symlink(loopA, loopB);
+    badEntries.push(
+      { scope: 'local', projectPath: path.join(lockedParent, 'repo'), installPath: path.join(marketRoot, 'plugins', 'demo'), version: '1.0.0' },
+      { scope: 'local', projectPath: path.join(loopA, 'repo'), installPath: path.join(marketRoot, 'plugins', 'demo'), version: '1.0.0' },
+    );
+  }
+  try {
+    await fs.outputJson(path.join(claudeHome, 'plugins', 'installed_plugins.json'), {
+      version: 2,
+      plugins: {
+        'demo@aw-lp': [
+          ...badEntries,
+          { scope: 'local', projectPath: input.projectRoot, installPath: path.join(marketRoot, 'plugins', 'demo'), version: '1.0.0' },
+        ],
+      },
+    });
+    const result = await discoverProjectOutputCleanupSelectors({ ...input, targets: ['claude'] });
+    expect(result).toEqual({ hostPluginIds: ['lp/demo'], inventoryErrors: [] });
+  } finally {
+    await fs.chmod(lockedParent, 0o755).catch(() => {});
+    await fs.remove(lockedParent).catch(() => {});
+    await fs.remove(loopA).catch(() => {});
+    await fs.remove(loopB).catch(() => {});
+  }
+});

@@ -1545,6 +1545,7 @@ async function cleanupOfflineOwnedComponents(options: {
 async function previewOfflineOwnedComponents(options: {
   targets: LiveCleanupTarget[];
   evidence?: OfflineCleanupTargetEvidence[];
+  nativePreparation?: OfflineNativeCleanupPreparation;
   cwd: string;
   env: NodeJS.ProcessEnv;
   nativeCliRunner?: NativeCliRunner;
@@ -1558,6 +1559,26 @@ async function previewOfflineOwnedComponents(options: {
   if (options.evidence) {
     preview.offlineCleanupPlans = options.evidence;
     preview.operationPlan = createOfflineCleanupOperationPlan(options.evidence);
+  }
+  const blockedTargets = [...(options.nativePreparation?.targets.values() ?? [])].flatMap((target) => {
+    const receipts = target.platformDeployment?.blockedReceipts ?? [];
+    if (!receipts.length) return [];
+    const diagnostics = receipts.flatMap((receipt) => receipt.diagnostics);
+    const message = diagnostics.map((diagnostic) => `${diagnostic.code}: ${diagnostic.message}`).join('; ')
+      || 'nativePreparationBlocked: The native deployment could not be prepared.';
+    const result = failedResult('cleanup', target.identity, message);
+    result.deploymentReceipts = [...receipts];
+    return [{ result, code: diagnostics[0]?.code ?? 'nativePreparationBlocked' }];
+  });
+  if (blockedTargets.length) {
+    preview.rebuildResults = blockedTargets.map(({ result }) => result);
+    preview.targetResults = blockedTargets.map(({ result, code }) => ({ ...toTargetResult(result), errorCode: code }));
+    preview.overallState = 'failed';
+    preview.platforms = [...new Set(blockedTargets.map(({ result }) => result.target.platform))];
+    preview.receiptTargets = blockedTargets.map(({ result }) => ({
+      pluginName: result.target.pluginName, pluginId: result.target.pluginId, sourceId: result.target.sourceId,
+      platform: result.target.platform, scope: result.target.scope,
+    }));
   }
   await options.onPreviewStage?.('dependencyPlan');
   return preview;
@@ -2972,6 +2993,7 @@ async function runRebuildCommandInSession(
       const previewResult = await previewOfflineOwnedComponents({
         targets: cleanupTargets,
         evidence,
+        nativePreparation,
         cwd: options.commandOptions.cwd,
         env: runtimeEnv,
         nativePreviewEpoch: options.runtime.nativeObservationBatch?.writeEpoch,

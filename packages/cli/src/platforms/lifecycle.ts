@@ -225,11 +225,14 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
       reasonCode: 'packageUpdateBlockedByUnmet', requiredFeatures: [],
     })));
   }
-  const inheritedClaudeProject = binding.route === 'claude-marketplace' && binding.scope.kind === 'project'
+  const claudeProject = binding.route === 'claude-marketplace' && binding.scope.kind === 'project';
+  const inheritedClaudeProject = claudeProject
     && observation.registration === 'present' && observation.scopeRegistration === 'absent';
-  const claudeLocalUnregister = binding.route === 'claude-marketplace' && binding.scope.kind === 'project'
+  const claudeLocalUnregister = claudeProject
     && observation.scopeRegistration === 'present' && observation.ownership === 'aw';
-  const revokeActivation = !inheritedClaudeProject && !claudeLocalUnregister
+  const claudeProjectObservationUnknown = claudeProject
+    && (observation.scopeRegistration === 'unknown' || observation.registration === 'unknown');
+  const revokeActivation = !claudeProject
     && observation.consumers.some((consumer) => consumer.activation === 'enabled' || consumer.activation === 'unknown');
   const unregisterClaude = (scope: 'user' | 'local') => {
     add('unregister', identity!.sourceLocation, [], true, scope);
@@ -283,6 +286,9 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
         [], true, slot.component.identity.artifactKey, slot.physicalKey), component: slot.component });
     }
   } else if (removing || empty) {
+    if (claudeProjectObservationUnknown) {
+      return blocked('nativeObservationUnknown', 'The native registration could not be observed. Check the client and retry.');
+    }
     // Claude local uninstall also removes the activation override, even when the package stays shared.
     if (claudeLocalUnregister && identity) unregisterClaude('local');
     else if (nativeRoute(binding.route) && identity && observation.registration !== 'absent'
@@ -343,6 +349,9 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
         || consumer?.activation !== 'enabled')) {
         add('activate', evidence.layout.activationPath, ids);
       }
+    } else if (complete && !retainPackage && nativeRoute(binding.route) && identity
+      && claudeProjectObservationUnknown && observation.package !== 'absent') {
+      return blocked('nativeObservationUnknown', 'The native registration could not be observed. Check the client and retry.');
     } else if (complete && !retainPackage && nativeRoute(binding.route) && identity && observation.registration === 'present'
       && (observation.ownership === 'aw' || observation.ownership === 'shared')) {
       // A valid supplement-only set withdraws this binding's previous package.
@@ -638,8 +647,12 @@ export async function executePlatformLifecycle(ctx: MutationContext,
       && state.identity.packageId === receipt.after.nativeIdentity.packageId
       && (state.identity.registrationId === receipt.after.nativeIdentity.registrationId || binding.route === 'grok-cli')
       && state.identity.sourceLocation === receipt.after.nativeIdentity.sourceLocation;
+    const scopedClaudeLocalOnly = effect.kind === 'unregister' && binding.route === 'claude-marketplace'
+      && effect.nativeScope === 'local';
     const verified = exactIdentity && (effect.kind === 'register' && state.before.registration === 'absent' && receipt.after.registration === 'present' && nativeContentReady
-      || effect.kind === 'unregister' && state.before.registration === 'present' && receipt.after.registration === 'absent'
+      || effect.kind === 'unregister' && (scopedClaudeLocalOnly
+        ? state.before.scopeRegistration === 'present' && receipt.after.scopeRegistration === 'absent'
+        : state.before.registration === 'present' && receipt.after.registration === 'absent')
       || effect.kind === 'activate' && beforeConsumer?.activation === 'disabled' && afterConsumer?.activation === 'enabled'
       || effect.kind === 'deactivate' && state.before.consumers.some((item) => item.activation === 'enabled')
         && receipt.after.consumers.length > 0 && receipt.after.consumers.every((item) => item.activation === 'disabled'));
