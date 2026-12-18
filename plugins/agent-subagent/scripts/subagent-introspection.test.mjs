@@ -1303,7 +1303,15 @@ test('inspect does not retry non-timeout failures, aborted signals, or exhausted
     env: {}, timeoutMs: 80, attemptTimeoutMs: 80,
     probe: (_executor, _workspace, _childEnv, _hostEnv, { signal }) => new Promise((_resolve, reject) => {
       tightBudgetAttempts++;
-      signal.addEventListener('abort', () => reject(Object.assign(new Error('deadline'), { code: 'introspectionTimeout' })), { once: true });
+      // Model an active probe handle: AbortSignal.timeout() is unref'd and does
+      // not keep Node 22's test event loop alive on its own.
+      const pendingWork = setTimeout(() => {}, 60_000);
+      const onAbort = () => {
+        clearTimeout(pendingWork);
+        reject(Object.assign(new Error('deadline'), { code: 'introspectionTimeout' }));
+      };
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
     }),
   });
   assert.equal(tightBudgetAttempts, 1);

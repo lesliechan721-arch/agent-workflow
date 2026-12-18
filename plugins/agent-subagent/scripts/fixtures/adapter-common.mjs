@@ -17,6 +17,15 @@ globalThis.setTimeout = (callback, milliseconds, ...args) => {
   realClearTimeout(realTimeout(() => {}, milliseconds));
   return clockTimeout(callback, milliseconds, ...args);
 };
+// Node 22.0.0 MockTimers.#clearTimer throws on undefined/null handles.
+const clockClearTimeout = clearTimeout;
+globalThis.clearTimeout = (timer) => {
+  if (timer !== undefined && timer !== null) clockClearTimeout(timer);
+};
+const clockClearInterval = clearInterval;
+globalThis.clearInterval = (timer) => {
+  if (timer !== undefined && timer !== null) clockClearInterval(timer);
+};
 realTimeout(() => process.exit(9), 120000).unref();
 
 let active;

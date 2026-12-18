@@ -86,6 +86,10 @@ async function fixture(t, backend = 'codex', scenario = 'success') {
     const target = path.win32.join('node_modules', packageName, 'backend.mjs');
     const shim = ['@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0', '', 'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"', '  SET PATHEXT=%PATHEXT:;.JS;=;%', ')', '', `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${target}" %*`, ''].join('\r\n');
     await fs.writeFile(path.join(bin, `${backend}.cmd`), shim);
+  } else {
+    // Node 22.0.0 keeps --experimental-detect-module off by default, so
+    // extensionless ESM shims require an explicit package type scope.
+    await fs.writeFile(path.join(bin, 'package.json'), '{"type":"module"}\n');
   }
   const executable = windows ? path.join(fakePackage, 'backend.mjs') : path.join(bin, backend);
   await fs.writeFile(executable, `#!${process.execPath}
