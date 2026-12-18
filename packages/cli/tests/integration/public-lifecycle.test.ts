@@ -62,7 +62,8 @@ const piRunner: NativeCliRunner = async (invocation) => {
   const packages: string[] = settings.packages ?? [];
   await fs.outputJson(file, { ...settings, packages: invocation.args[0] === 'install'
     ? [...new Set([...packages, source])] : packages.filter((entry) => entry !== source) });
-  return { exitCode: 0, stdout: '', stderr: '' };
+  const stdout = invocation.args[0] === 'remove' ? `Removing ${source}...\nRemoved ${source}\n` : '';
+  return { exitCode: 0, stdout, stderr: '' };
 };
 
 async function runPublicLifecycle(...args: Parameters<typeof executePublicLifecycle>) {
@@ -127,6 +128,197 @@ describe('public plugin lifecycle', () => {
     await fs.chmod(path.join(bin, process.platform === 'win32' ? 'pi.exe' : 'pi'), 0o755);
     isolation.env.PATH = `${bin}${path.delimiter}${isolation.env.PATH ?? ''}`;
   });
+  const projectOutputs = ['plugin', 'remove', '--only', 'outputs', '--scope', 'project'];
+  it('reviews and retracts only linked worktree outputs, then removes the main project despite a deleted worktree', async () => {
+    const { location, source } = await fixture({ active: false, targets: ['claude'] });
+    const { cwd, env } = location;
+    const claude = await createClaudeNativeTestRuntime({ layout: { fixtureCwd: cwd }, env });
+    await fs.remove(path.join(source, 'plugins'));
+    await createNativeDependencyCatalog(source, ['shared', 'demo', 'middle', 'leaf'].map((name, index, names) => ({
+      name, dependencies: index ? names.slice(index + 1, index + 2) : [], configureManifest(manifest) { manifest.platforms = ['claude']; },
+    })));
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: location.cliVersion, env });
+    const run = async (root: string, args: string[], expected = 0) => {
+      const result = await runCliEntry(args, { cwd: root, env, nativeCliRunner: claude.nativeCliRunner });
+      expect(result.exitCode, result.stdout + result.stderr).toBe(expected);
+      return result.parseJsonStdout<CommandResult<LifecycleData>>();
+    };
+    await run(cwd, ['plugin', 'install', 'team/shared', '--scope', 'user', '--yes', '--json']);
+    await run(cwd, ['plugin', 'install', 'team/shared', 'team/demo', '--scope', 'project', '--yes', '--json']);
+    const repository = (args: string[]) => git(cwd, ['-c', 'core.longpaths=true', '-c', 'core.hooksPath=/dev/null', ...args],
+      { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' });
+    await repository(['add', '-f', '.agent-workflows/plugin-intents.json']);
+    await repository(['-c', 'user.name=Fixture', '-c', 'user.email=test@example.org', 'commit', '-m', 'Project roots']);
+    const linked = path.join(path.dirname(cwd), 'linked');
+    const stale = path.join(path.dirname(cwd), 'stale');
+    for (const root of [linked, stale]) {
+      await repository(['worktree', 'add', '--detach', root, 'HEAD']);
+      await run(root, ['plugin', 'sync', '--yes', '--json']);
+    }
+    const canonical = await fs.realpath(linked);
+    const alias = process.platform === 'darwin' ? canonical.replace(/^\/private\/var\//u, '/var/') : canonical;
+    const intent = await resolveIntentPath({ ...location, cwd: linked });
+    const preserved = await Promise.all([intent, await resolveIntentPath({ ...location, scope: 'user' }),
+      path.join(env.AW_HOME!, 'deployment-preferences.json')].map(async file => ({ file, bytes: await fs.readFile(file) })));
+    const before = await fs.readJson(claude.installedPath);
+    const registrations = [...claude.packageRoots.keys()];
+    expect(registrations).toHaveLength(4);
+    for (const id of registrations) expect(before.plugins[id]).toContainEqual(expect.objectContaining({ projectPath: canonical }));
+    const snapshot = () => Promise.all([linked, env.AW_HOME!, claude.claudeHome].map(snapshotRegularTree));
+    const original = await snapshot();
+    const dry = await run(alias, [...projectOutputs, '--dry-run', '--json']);
+    expect(dry.data).toMatchObject({ dryRun: true, confirmation: { required: true }, request: { targetOrigin: 'preference' },
+      changes: { outputs: 'none', requirements: 'none', preferences: 'none', config: 'none', sources: 'none' } });
+    const preview = await run(alias, [...projectOutputs, '--json'], 3);
+    expect(preview.diagnostics).toContainEqual(expect.objectContaining({ code: 'confirmationRequired' }));
+    expect(preview.data.confirmation).toEqual(dry.data.confirmation);
+    const retry = preview.nextActions.find(action => action.kind === 'command' && action.requiresConfirmation);
+    expect(retry).toMatchObject({ argv: ['aw', 'plugin', 'remove', '--scope', 'project', '--only', 'outputs', '--json'] });
+    expect(await snapshot()).toEqual(original);
+    if (retry?.kind !== 'command') throw new Error('Missing retry');
+    const result = await run(alias, [...retry.argv.slice(1), '--yes']);
+    expect(result.data.changes).toMatchObject({ outputs: 'changed', requirements: 'none' });
+    for (const { file, bytes } of preserved) expect(await fs.readFile(file)).toEqual(bytes);
+    const after = await fs.readJson(claude.installedPath);
+    const settings = await fs.readJson(path.join(linked, '.claude', 'settings.local.json'));
+    for (const id of registrations) {
+      expect(after.plugins[id]).toEqual(before.plugins[id].filter((item: { projectPath?: string }) => item.projectPath !== canonical));
+      expect(settings.enabledPlugins).not.toHaveProperty([id]);
+      expect(await fs.pathExists(claude.packageRoots.get(id)!)).toBe(true);
+    }
+    const empty = await run(alias, [...projectOutputs, '--json']);
+    expect(empty.data.changes.outputs).toBe('none');
+    for (const root of [linked, stale]) await repository(['worktree', 'remove', '--force', root]);
+    await run(cwd, ['plugin', 'remove', 'team/demo', 'team/shared', '--scope', 'project', '--yes', '--json']);
+    for (const id of registrations) {
+      expect((await fs.readJson(claude.installedPath)).plugins[id]).not.toContainEqual(expect.objectContaining({ projectPath: claude.projectRoot }));
+      if (id.startsWith('shared@')) expect((await fs.readJson(path.join(claude.claudeHome, 'settings.json'))).enabledPlugins[id]).toBe(true);
+    }
+  }, 30_000);
+
+  it('recovers selected project outputs offline without intent or readable preferences', async () => {
+    const { location, output } = await fixture({ targets: ['generic', 'pi'] });
+    const { cwd, env } = location;
+    const installed = await runPublicLifecycle('install', ['team/demo'], location);
+    expect(installed.status, JSON.stringify(installed.diagnostics)).toBe('success');
+    const preferences = path.join(env.AW_HOME!, 'deployment-preferences.json');
+    const settings = path.join(cwd, '.pi/settings.json');
+    const original = await fs.readFile(settings);
+    await fs.remove(resolveCatalogGenerationStatePath(env));
+    await fs.remove(await resolveIntentPath(location));
+    await fs.writeFile(preferences, '{');
+    const runner = vi.fn(piRunner);
+    const clean = (...flags: string[]) => runCliEntry([...projectOutputs, ...flags, '--json'], { cwd, env, nativeCliRunner: runner });
+    const blocked = await clean('--yes');
+    expect(blocked.exitCode, blocked.stdout).toBe(3);
+    expect(blocked.parseJsonStdout()).toMatchObject({ diagnostics: [{ code: 'deploymentPreferencesInvalid' }] });
+    const preview = await clean('--target', 'generic');
+    expect(preview.exitCode, preview.stdout).toBe(3);
+    expect(preview.parseJsonStdout()).toMatchObject({ nextActions: [{ requiresConfirmation: true,
+      argv: ['aw', 'plugin', 'remove', '--scope', 'project', '--target', 'generic', '--only', 'outputs', '--json'] }] });
+    const removed = await clean('--target', 'generic', '--yes');
+    expect(removed.exitCode, removed.stdout).toBe(0);
+    expect(await fs.pathExists(output)).toBe(false);
+    expect(await fs.readFile(settings)).toEqual(original);
+    expect(await fs.readFile(preferences, 'utf8')).toBe('{');
+    expect(runner).not.toHaveBeenCalled();
+    await fs.remove(preferences);
+    const pi = await clean('--target', 'pi', '--yes');
+    expect(pi.exitCode, pi.stdout).toBe(0);
+    expect((await fs.readJson(settings)).packages).toEqual([]);
+    expect(await fs.pathExists(await resolveIntentPath(location))).toBe(false);
+    expect(await fs.pathExists(preferences)).toBe(false);
+  });
+
+  it('blocks missing and empty targets, but treats a known empty project as clean', async () => {
+    const { location } = await fixture({ targets: [] });
+    for (const state of ['empty', 'missing']) {
+      if (state === 'missing') await fs.remove(path.join(location.env.AW_HOME!, 'deployment-preferences.json'));
+      const blocked = await runCliEntry([...projectOutputs, '--dry-run', '--json'], location);
+      expect(blocked.exitCode, blocked.stdout).toBe(3);
+      expect(blocked.parseJsonStdout()).toMatchObject({ data: { dryRun: true }, diagnostics: [
+        { code: 'noTargetsEnabled', message: expect.stringMatching(/--target|aw target set/u) },
+      ] });
+    }
+    for (const flags of [[], ['--dry-run']]) {
+      const empty = await runCliEntry([...projectOutputs, '--target', 'generic', ...flags, '--json'], location);
+      expect(empty.exitCode, empty.stdout).toBe(0);
+      expect(empty.parseJsonStdout()).toMatchObject({ status: 'success', data: {
+        ...(flags.length ? { dryRun: true } : {}), changes: { outputs: 'none' }, nodeResults: [],
+      } });
+    }
+  });
+
+  it('reports an unreadable project inventory while cleaning independent outputs and retaining foreign files', async () => {
+    const { location, output } = await fixture();
+    expect((await runPublicLifecycle('install', ['team/demo'], location)).status).toBe('success');
+    // A broken declaration is independent of the portable writer's own scan.
+    const damaged = await resolveIntentPath(location);
+    const foreign = path.join(location.cwd, '.agents/skills/manual/SKILL.md');
+    await fs.outputFile(damaged, '{');
+    await fs.outputFile(foreign, 'manual');
+    for (const [flags, status] of [[['--dry-run'], 'blocked'], [['--yes'], 'partial'], [['--yes'], 'blocked']] as const) {
+      const result = await runCliEntry([...projectOutputs, ...flags, '--json'], location);
+      expect(result.parseJsonStdout(), result.stdout).toMatchObject({ status, diagnostics: expect.arrayContaining([
+        expect.objectContaining({ code: 'stateInventoryFailed', detail: expect.objectContaining({ path: damaged }) }),
+      ]), nextActions: expect.arrayContaining([expect.objectContaining({ kind: 'manual' })]) });
+      expect(await fs.pathExists(output)).toBe(flags[0] === '--dry-run');
+      expect(await fs.readFile(damaged, 'utf8')).toBe('{');
+      expect(await fs.readFile(foreign, 'utf8')).toBe('manual');
+    }
+  });
+
+  it('preserves a foreign Skill while withdrawing independent Pi output', async () => {
+    const { location, output } = await fixture({ targets: ['generic', 'pi'] });
+    expect((await runPublicLifecycle('install', ['team/demo'], location)).status).toBe('success');
+    const marker = path.join(output, '.agent-workflows-owner.json');
+    await fs.writeJson(marker, { ...await fs.readJson(marker), owner: 'foreign' });
+    const foreign = await snapshotRegularTree(output);
+    const result = await runCliEntry([...projectOutputs, '--yes', '--json'], { ...location, nativeCliRunner: piRunner });
+    expect(result.exitCode, result.stdout).toBe(4);
+    expect(result.parseJsonStdout()).toMatchObject({ status: 'partial', diagnostics: expect.arrayContaining([
+      expect.objectContaining({ code: 'stateInventoryFailed', detail: expect.objectContaining({ path: marker }) }),
+    ]) });
+    expect(await snapshotRegularTree(output)).toEqual(foreign);
+    expect((await fs.readJson(path.join(location.cwd, '.pi/settings.json'))).packages).toEqual([]);
+  });
+
+  it.each(['opencode', 'grok'] as const)('drops the last project permission sidecar for %s', async (platform) => {
+    const { location, source } = await fixture({ active: false, targets: [platform] });
+    const { cwd, env } = location;
+    await fs.remove(path.join(source, 'plugins'));
+    await createDependencyCatalogSnapshotFixture(source, [{ name: 'demo', configureManifest(manifest) {
+      manifest.platforms = [platform];
+      manifest.extensions = { permissions: [{ name: 'report', deny: ['fixture-report check'] }] };
+    } }]);
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: location.cliVersion, env });
+    const project = await fs.realpath(cwd);
+    const file = path.join(project, platform === 'grok' ? '.grok/config.toml' : 'opencode.json');
+    if (platform === 'grok') {
+      const host = resolvePlatformConfigRoot(platform, location);
+      await fs.outputFile(path.join(host, 'trusted_folders.toml'), `[folders.${JSON.stringify(project)}]\ntrusted = true\ndecided_at = 1\n`);
+    }
+    const nativeCliRunner: NativeCliRunner = async ({ args }) => {
+      const loaded = (await fs.readFile(file, 'utf8').catch(() => '')).includes('fixture-report check');
+      const stdout = args.includes('--version') ? 'grok 1.0.77' : args[0] === 'inspect' ? JSON.stringify({
+        grokVersion: '1.0.77', projectTrusted: true, plugins: [], skills: [], agents: [], mcpServers: [],
+        permissions: { sources: loaded ? [file + ' (config)'] : [], loaded: Number(loaded) },
+        configSources: { layers: loaded ? [{ role: 'project', path: file }] : [] },
+      }) : '[]';
+      return { exitCode: 0, stdout, stderr: '' };
+    };
+    const installed = await runPublicLifecycle('install', ['team/demo'], { ...location, yes: true }, { nativeCliRunner });
+    expect(installed.status, JSON.stringify(installed.diagnostics)).toBe('success');
+    const directory = path.join(env.AW_HOME!, 'platforms', platform, 'permission-ownership');
+    const records = await fs.readdir(directory);
+    expect(records).toHaveLength(1);
+    expect(await fs.readFile(file, 'utf8')).toContain('fixture-report check');
+    const removed = await runCliEntry([...projectOutputs, '--yes', '--json'], { cwd, env, nativeCliRunner });
+    expect(removed.exitCode, removed.stdout).toBe(0);
+    expect(await fs.pathExists(path.join(directory, records[0]!))).toBe(false);
+    expect(await fs.readFile(file, 'utf8').catch(() => '')).not.toContain('fixture-report check');
+  });
+
   it('prepares a confirmed public sync under one lock without rebuilding the approved native targets', async () => {
     const { location } = await fixture({ targets: ['pi'], platforms: ['pi'] });
     const installed = await runPublicLifecycle('install', ['team/demo'], { ...location, yes: true });

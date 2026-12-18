@@ -128,7 +128,7 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
   },
   'plugin.remove': {
     description: 'Remove requirements and owned output, including orphan dependencies',
-    arguments: { plugins: pluginSelector },
+    arguments: { plugins: { ...pluginSelector, description: 'Plugin names or source-qualified IDs. Omit only with --only outputs --scope project.' } },
     options: {
       ...previewOptions,
       '--target': { repeatable: true },
@@ -138,12 +138,14 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     },
     rules: [
       '--scope project requires project context. Standalone command plugins require --scope user.',
-      '--target is accepted only with --only outputs and is required when removing host plugin outputs.',
-      '--force cannot be combined with --only requirements.',
+      '--target is accepted only with --only outputs and is required for explicitly named host plugins.',
+      'Omit plugins with --only outputs --scope project to clean owned outputs in this project on enabled targets. Pass --target to select targets even when preferences are missing or damaged.',
+      '--force requires explicit plugins and cannot be combined with --only requirements.',
       '--keep-dependencies and --delete-config each require normal removal without --only.',
     ],
     effects: ['Removes owned output and releases orphan dependencies by default. Review the effects and confirm with --yes when requested.'],
-    examples: [['aw', 'plugin', 'remove', 'official/agent-subagent', '--scope', 'user', '--only', 'requirements']],
+    examples: [['aw', 'plugin', 'remove', '--only', 'outputs', '--scope', 'project', '--dry-run'],
+      ['aw', 'plugin', 'remove', 'official/agent-subagent', '--scope', 'user', '--only', 'requirements']],
   },
   'plugin.config': {
     description: 'Manage user common and platform configuration',
