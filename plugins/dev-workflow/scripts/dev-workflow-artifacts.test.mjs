@@ -519,6 +519,35 @@ if (testContext) {
         'dev-tdd SKILL.md must reference references/testing-ladder.md',
       );
     });
+
+    test(`${label}: enforces implementer-instructions byte budget, plan-template line budget, and retro cross-playbook link guard`, async () => {
+      const workflow = await collectFiles(path.join(skillsRoot, 'dev-workflow'));
+      const retro = await collectFiles(path.join(skillsRoot, 'dev-retro'));
+
+      // Static contract exception: implementer-instructions.md is forwarded verbatim to isolated subagents with a hard 6 KB context budget, plan-template.md declares a <=60-line DAG/status table cap, and retro.md must never reference unprojected `playbooks/implement.md` which breaks check-skill in dev-retro; behavior test is not suitable because size/line budgets and static cross-skill link hygiene are properties of the shipped markdown artifacts themselves.
+      const implementerInstructionsBytes = Buffer.byteLength(workflow['assets/implementer-instructions.md'], 'utf8');
+      assert.ok(
+        implementerInstructionsBytes <= 6144,
+        `[${label}] [implementer-instructions-byte-budget] dev-workflow/assets/implementer-instructions.md (source: plugins/dev-workflow/shared/implement/assets/implementer-instructions.md) is ${implementerInstructionsBytes} UTF-8 bytes, exceeding the 6144-byte (6 KB) hard budget. Fix: prune redundant prose or move task-specific details into the 7 dynamic facts in plugins/dev-workflow/shared/implement/assets/implementer-instructions.md.`,
+      );
+
+      const planTemplateLines = workflow['assets/plan-template.md'].replace(/\r?\n$/u, '').split(/\r?\n/u).length;
+      assert.ok(
+        planTemplateLines <= 60,
+        `[${label}] [plan-template-line-budget] dev-workflow/assets/plan-template.md (source: plugins/dev-workflow/shared/implement/assets/plan-template.md) has ${planTemplateLines} lines, exceeding the 60-line template budget. Fix: keep plan.md a concise DAG/status table and move detailed task contracts into spec.md or tasks/<NN>-<slug>.md in plugins/dev-workflow/shared/implement/assets/plan-template.md.`,
+      );
+
+      const retroImplementLinkTargets = [
+        ['plugins/dev-workflow/shared/retro/playbooks/retro.md', sharedRetro],
+        ['dev-retro/SKILL.md', retro['SKILL.md']],
+        ['dev-workflow/playbooks/retro.md', workflow['playbooks/retro.md']],
+      ].filter(([, content]) => /(?:`\.?\/?playbooks\/implement\.md(?:#[^`]+)?`|\(\.?\/?playbooks\/implement\.md(?:#[^)]+)?\))/u.test(content)).map(([targetLabel]) => targetLabel);
+      assert.deepEqual(
+        retroImplementLinkTargets,
+        [],
+        `[${label}] [retro-no-unprojected-implement-link] Forbidden local reference to playbooks/implement.md found in: ${retroImplementLinkTargets.join(', ')}. dev-retro intentionally does not project playbooks/implement.md (causes check-skill broken link). Fix: use entry-agnostic routing phrasing in plugins/dev-workflow/shared/retro/playbooks/retro.md instead of referencing playbooks/implement.md.`,
+      );
+    });
   }
 }
 

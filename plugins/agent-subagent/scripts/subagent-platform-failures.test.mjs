@@ -22,7 +22,7 @@ const originalExecFile = childProcess.execFile;
 const originalSpawn = childProcess.spawn;
 const hostPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
 const hostIsWindows = process.platform === 'win32';
-const originalToNamespacedPath = path.toNamespacedPath;
+const originalToNamespacedPath = path.win32.toNamespacedPath;
 const originalMkdtemp = fs.mkdtemp;
 const windowsNamespacePrefix = '\\\\?\\';
 const pluginRoot = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -52,7 +52,7 @@ function windowsHostFixture(t, execute) {
     Object.defineProperty(process, 'platform', hostPlatformDescriptor);
     if (systemRoot === undefined) delete process.env[systemRootKey];
     else process.env[systemRootKey] = systemRoot;
-    path.toNamespacedPath = originalToNamespacedPath;
+    path.win32.toNamespacedPath = originalToNamespacedPath;
     fs.mkdtemp = originalMkdtemp;
   });
   Object.defineProperty(process, 'platform', { ...hostPlatformDescriptor, value: 'win32' });
@@ -60,11 +60,13 @@ function windowsHostFixture(t, execute) {
   if (!hostIsWindows) {
     const tempRoots = [...new Set([path.resolve(os.tmpdir()), realpathSync(os.tmpdir())])];
     const shouldNamespace = (candidate) => isInsideAnyRoot(candidate, tempRoots) && !isInsideAnyRoot(candidate, excludedNamespaceRoots);
-    path.toNamespacedPath = (value) => {
+    // Patch path.win32 rather than POSIX path: Node 22.0.0 fs/promises invokes
+    // path.toNamespacedPath (path.posix) internally on Linux/macOS.
+    path.win32.toNamespacedPath = (value) => {
       if (typeof value === 'string' && !value.startsWith(windowsNamespacePrefix) && shouldNamespace(value)) {
         return `${windowsNamespacePrefix}${value}`;
       }
-      return originalToNamespacedPath.call(path, value);
+      return originalToNamespacedPath.call(path.win32, value);
     };
     fs.mkdtemp = async (prefix, ...options) => {
       if (typeof prefix === 'string' && prefix.startsWith(windowsNamespacePrefix)) {
@@ -1035,7 +1037,7 @@ test('Windows staging directories use namespaced mkdtemp prefixes without leakin
         });
         const { createRun, storeContext } = await import('../commands/scripts/runtime/store.mjs');
         const context = await storeContext({ homeRoot: isolated, sourceIdentity });
-        const expectedPrefix = path.toNamespacedPath(`${context.root}-`);
+        const expectedPrefix = path.win32.toNamespacedPath(`${context.root}-`);
         assert.equal(expectedPrefix.startsWith(windowsNamespacePrefix), true);
         const mkdtemp = fs.mkdtemp;
         const rmdir = fs.rmdir;
@@ -1118,7 +1120,7 @@ test('Windows staging directories use namespaced mkdtemp prefixes without leakin
       return { result: true };
     });
 
-    const namespacedJobPrefix = path.toNamespacedPath(expectedPrefix);
+    const namespacedJobPrefix = path.win32.toNamespacedPath(expectedPrefix);
     assert.equal(namespacedJobPrefix.startsWith(windowsNamespacePrefix), true);
     const seenPrefixes = [];
     const mkdtemp = fs.mkdtemp;

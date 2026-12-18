@@ -392,7 +392,8 @@ test('codex-v8 preserves completed text and sessionId when thread/unsubscribe er
     const dir = path.join(base, mode), bin = path.join(dir, 'bin'), runDir = path.join(dir, 'run');
     await fs.mkdir(bin, { recursive: true });
     await fs.mkdir(runDir, { recursive: true, mode: 0o700 });
-    await fs.writeFile(path.join(bin, 'codex'), `#!/usr/bin/env node
+    await fs.writeFile(path.join(bin, 'package.json'), '{"type":"module"}\n');
+    await fs.writeFile(path.join(bin, 'codex'), `#!${process.execPath}
 import { createInterface } from "node:readline";
 if (process.argv.includes("--version")) { console.log("codex 0.1.0"); process.exit(0); }
 const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
@@ -460,7 +461,8 @@ test('adapterMain keeps localTreeStopUnconfirmed when beforeSubmission stop leav
     if (orphanPid) { try { process.kill(orphanPid, 'SIGKILL'); } catch {} }
     await fs.rm(dir, { recursive: true, force: true });
   });
-  await fs.writeFile(path.join(bin, 'codex'), `#!/usr/bin/env node
+  await fs.writeFile(path.join(bin, 'package.json'), '{"type":"module"}\n');
+  await fs.writeFile(path.join(bin, 'codex'), `#!${process.execPath}
 import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 if (process.argv.includes("--version")) { console.log("codex 0.1.0"); process.exit(0); }

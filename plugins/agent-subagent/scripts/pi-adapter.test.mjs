@@ -237,7 +237,13 @@ capture({ eof: true });
 
 async function installPi(root) {
   const body = '#!' + process.execPath + '\n' + fakePi;
-  if (!windows) return fs.writeFile(path.join(root, 'pi'), body, { mode: 0o700 });
+  if (!windows) {
+    const bin = path.join(root, 'bin');
+    await fs.mkdir(bin, { recursive: true });
+    // Node 22.0.0 keeps --experimental-detect-module off by default.
+    await fs.writeFile(path.join(bin, 'package.json'), '{"type":"module"}\n');
+    return fs.writeFile(path.join(bin, 'pi'), body, { mode: 0o700 });
+  }
   const dir = path.join(root, 'node_modules/pi');
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'pi', bin: { pi: 'pi.mjs' } }));
@@ -251,7 +257,8 @@ async function installPi(root) {
 }
 
 function piEnvironment(root, scenario) {
-  return { ...(windows ? process.env : {}), PATH: [root, path.dirname(process.execPath), ...(windows ? [] : ['/usr/bin', '/bin'])].join(path.delimiter),
+  const bin = windows ? root : path.join(root, 'bin');
+  return { ...(windows ? process.env : {}), PATH: [bin, path.dirname(process.execPath), ...(windows ? [] : ['/usr/bin', '/bin'])].join(path.delimiter),
     HOME: root, USERPROFILE: root, SCENARIO: scenario };
 }
 
