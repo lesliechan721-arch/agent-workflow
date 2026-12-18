@@ -51,5 +51,5 @@ metadata:
 ## 4. 交付与共存边界
 
 - **回复内容**：返回交接单的**绝对路径**、2–4 行核心摘要、已脱敏提示（如执行了脱敏）以及一句可直接复制给下一会话的开场提示。
-- **与任务恢复机制共存**：若仓库存在活跃的 `.dev-workflows/<task>/runs/<round>/plan.md` 或 `.dev-workflows/<task>/runs/<round>/handoffs/resume.md`，仅在指针区块引用其路径，**绝不覆写、篡改或替代**原实施轮次的单写者状态管理。
+- **与任务恢复机制共存**：若仓库存在活跃的 `.dev-workflows/<task>/runs/<round>/plan.md` 或 `.dev-workflows/<task>/runs/<round>/handoffs/resume.md`（未入 Git 追踪的普通 Git 仓默认位于主工作树根），仅在指针区块引用其路径，**绝不覆写、篡改或替代**原实施轮次的单写者状态管理。
 - **硬边界**：绝不修改项目源码或任务状态文件；绝不自动 `git add`、`git commit`、`git push` 或创建 PR。

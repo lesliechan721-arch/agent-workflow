@@ -3,7 +3,7 @@
 > 切片状态（`Status`）与 DAG 依赖（`Blocked by`）由 `plan.md` 单源维护（4 档模型选型在派发时由 `spawn-subagent` 裁定）；本文件仅记录不可变任务合同与核验后的 `Execution Record`。
 
 - **Write Scope**: `<允许修改的白名单文件/目录；共享文件唯一集成者>`
-- **Report Path**: `<过程根绝对路径（默认主工作树根）下的 runs/<round>/handoffs/task-<NN>-report.md>`
+- **Report Path**: `<过程根绝对路径下的 runs/<round>/handoffs/task-<NN>-report.md>`
 
 ## What to build
 

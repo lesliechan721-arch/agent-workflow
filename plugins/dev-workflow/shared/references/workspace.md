@@ -23,9 +23,10 @@
 
 ### 过程根锚定与沙箱降级（默认 `.dev-workflows/<task>/`）
 
-- **主工作树锚定**：非子模块、非裸仓（`git worktree list --porcelain` 不含 `bare` 项）Git 仓库（含 linked worktree）中，默认将 `.dev-workflows/<task>/` 锚定到主工作树根（列表首项 `worktree`）。
-- **例外与回退**：仅当目标 `.dev-workflows/<task>/` 已被当前分支显式纳入 Git 追踪时，以当前分支工作区副本为准；子模块、裸仓布局或非 Git 目录回退当前工作区根。
-- **沙箱禁写降级**：在 linked worktree 中若宿主沙箱禁止写入主工作树根 `.dev-workflows/`，按顺序执行：① 先明确告知用户并建议放开主工作树写权限或从主工作树重开会话；② 若用户选择在受限沙箱继续推进，允许落盘至 `<wt>/.dev-workflows/<task>/`，并在 `spec.md` 与 `plan.md` 顶部显式标注 `过程根：权威副本位于 <wt>`，移除该 worktree 前须先无损回迁主工作树并核对一致。
+- **主工作树锚定**：非子模块（`git rev-parse --show-superproject-working-tree` 为空）、非裸仓（`git worktree list --porcelain` 不含 `bare` 项）Git 仓库（含 linked worktree）中，默认将 `.dev-workflows/<task>/` 锚定到主工作树根（列表首项 `worktree`）。
+- **例外与回退**：仅当目标 `.dev-workflows/<task>/` 已被当前分支显式纳入 Git 追踪时，以当前分支工作区副本为准；子模块、裸仓布局回退当前工作树根，非 Git 目录回退当前目录。
+- **沙箱禁写降级**：在 linked worktree 中若宿主沙箱禁止写入主工作树根 `.dev-workflows/`，按顺序执行：① 先明确告知用户并建议放开主工作树写权限或从主工作树重开会话；② 若用户选择在受限沙箱继续推进，允许落盘至 `<wt>/.dev-workflows/<task>/`，在落盘于 `<wt>` 的 `spec.md` / `plan.md`（按存在）顶部显式标注 `过程根：权威副本位于 <wt>`，并在交付回复中醒目提醒用户：移除该 worktree 前须先将其无损回迁主工作树并核对一致。
+- **仓库级账本不降级**：`.dev-workflows/backlog.md` 始终按 `references/feedback-backlog.md` 锚定主工作树根；沙箱禁写时仅用 `--dry-run` 预览，严禁在 `<wt>` 或 `<task>/` 下另建副本。
 
 ## 2. 单写者归属表（强制）
 
@@ -36,7 +37,7 @@
 | `<task>/spec.md`、`<task>/spec-preview.html` | 主协调者（产品边界变更须用户确认） | 子代理只读 |
 | `<task>/runs/<round>/plan.md`、`<task>/decisions.tsv`、`<task>/runs/<round>/handoffs/resume.md` | 主协调者独占（`plan.md` 为 `Stage`/`Budget`/`Status`/`Blocked by` 唯一真相源） | 子代理只读 |
 | `<task>/runs/<round>/tasks/<NN>-<slug>.md` | 主协调者创建不可变任务合同，核验后独占回填 `Execution Record` | 子代理只读 |
-| `<task>/runs/<round>/handoffs/task-<NN>-report.md` | 对应切片 `<NN>` 执行子代理写至过程根绝对路径（默认主工作树根；沙箱禁跨工作树写时，在最终回复按同格式输出由主协调者代存） | 其余角色只读 |
+| `<task>/runs/<round>/handoffs/task-<NN>-report.md` | 对应切片 `<NN>` 执行子代理写至过程根绝对路径（沙箱禁跨工作树写时，在最终回复按同格式输出由主协调者代存） | 其余角色只读 |
 | `<task>/runs/<round>/evidence/` | 主协调者及获授权的独立 `dev-verify` 子代理按独立文件名写入（严禁覆写他人证据；沙箱禁写时在回复返回脚本正文由主协调者代存） | 其余角色只读 |
 | `<task>/research/<topic>.md` | 主协调者独占（核验只读探索产出后落盘） | 所有子代理只读 |
 | 代码工作区（当前集成工作区或临时切片 worktree） | 主协调者分配的白名单写者（同波并发写规则见 `references/parallel-worktree.md`） | 其余只读 |

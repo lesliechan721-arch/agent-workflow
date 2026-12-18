@@ -14,7 +14,7 @@
 
 ## 3. 初始化并严守追加式决策日志
 
-在工作目录建立 gitignore 的 `decisions.tsv`，每次迭代都通过随包脚本维护（`init` 与首次 `append` 自动写入表头）：
+按 `references/workspace.md` 过程根（默认主工作树根的 `.dev-workflows/<task>/`）建立不入库的 `decisions.tsv`，每次迭代都通过随包脚本维护（`init` 与首次 `append` 自动写入表头）：
 
 ```sh
 node scripts/decision-log.mjs init <logfile>

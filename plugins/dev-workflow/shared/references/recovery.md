@@ -18,7 +18,7 @@
      - `<task>/decisions.tsv` 末尾记录（如有，运行 `node scripts/decision-log.mjs tail <logfile> --n 15`）；
      - `<task>/runs/<round>/handoffs/resume.md`（如有）。
      仅针对未完成或异常切片，再按需读取对应 `tasks/<NN>-<slug>.md` 与 `handoffs/task-<NN>-report.md`。
-   - **分支 B（非轮次或 Tier 0 轻任务，无 `runs/`）**：只读已有 `<task>/spec.md`、`<task>/prototypes/verdict.md`、`<task>/reviews/`（如有）与当前工作树，确认停点与原累计预算，不建 `runs/` 目录。
+   - **分支 B（非轮次或 Tier 0 轻任务，无 `runs/`）**：从过程根绝对路径（默认主工作树根）只读已有 `<task>/spec.md`、`<task>/prototypes/verdict.md`、`<task>/reviews/`（如有）与当前工作树，确认停点与原累计预算，不建 `runs/` 目录。
 
 ### 1.2 只读对账真实工作区与外部句柄
 
@@ -47,5 +47,5 @@
 1. **停开新分派**：不再启动新子代理；正在进行的原子步尽量安全收尾，或保留活跃外部 `run` 句柄供下次恢复接手。
 2. **共享当前集成工作区默认不自动建 `wip:` commit**：无论当前集成工作区为主工作树还是独立任务 worktree，均保持本地分支历史干净，不静默创建 `wip:` 提交，也不自动 `git add` 过程目录。**仅当用户明确要求提交，或独占临时切片 worktree 需跨会话保活未合并改动时**，才按需在当前临时切片分支提交并记录 commit SHA。
 3. **按分支保存停点**：
-   - **分支 A（存在活跃 `runs/<round>/`）**：主协调者按 `assets/resume-template.md` 独占写入过程根绝对路径（默认主工作树根）下的 `<task>/runs/<round>/handoffs/resume.md`（只记当前 `Stage`、`Budget`、停点差集、工作树/worktree 现状、活跃句柄与恢复第一动作，不重复抄写全表），并同步更新 `plan.md` 与 `decisions.tsv`（如有），向用户汇报当前停点、`resume.md` 路径与下次续跑入口。
+   - **分支 A（存在活跃 `runs/<round>/`）**：主协调者按 `assets/resume-template.md` 独占写入过程根绝对路径下的 `<task>/runs/<round>/handoffs/resume.md`（只记当前 `Stage`、`Budget`、停点差集、工作树/worktree 现状、活跃句柄与恢复第一动作，不重复抄写全表），并同步更新 `plan.md` 与 `decisions.tsv`（如有），向用户汇报当前停点、`resume.md` 路径与下次续跑入口。
    - **分支 B（非轮次或 Tier 0 轻任务，无 `runs/`）**：保留已有 `spec.md`/`prototypes/`/`reviews/` 或当前集成工作区现状，**不新建 `runs/` 目录**；直接在回复中汇报停点、已核验事实、原累计预算与下次恢复第一动作。
