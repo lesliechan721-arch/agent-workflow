@@ -343,6 +343,7 @@ export class CatalogPreparationReadScope {
   #verifiedScriptBundles = new Map<string, Promise<PluginMeta>>();
   readonly #staticDeclarations = new Map<string, { files: RawStaticPluginFileReadScope; variants: Map<string, Promise<ExpectedComponentSet>> }>();
   readonly #bundleFingerprints = new Map<string, Promise<string>>();
+  #snapshotBindingSources = new Map<string, Promise<unknown>>();
   // Keep source object identity as the binding authority, but allow lookup by
   // exact plugin path within this short-lived read scope.
   readonly #bindings = new Map<CatalogSourceResolution,
@@ -853,6 +854,7 @@ export class CatalogPreparationReadScope {
     this.#verifiedConfigManifests = new Map();
     this.#verifiedConfigManifestFileDigests = new Map();
     this.#verifiedScriptBundles = new Map();
+    this.#snapshotBindingSources = new Map();
     // Retain only the completed transport binding; its entry validator loses
     // all original byte digests and successful manifests. Later entry checks
     // re-read actual plugin bytes. Independent commit/final reads still rebind
@@ -896,6 +898,66 @@ export class CatalogPreparationReadScope {
     const fingerprint = await (result ?? calculatePluginBundleFingerprint(plugin.rootDir));
     signal?.throwIfAborted();
     return fingerprint;
+  }
+
+  /** Reuse an immutable Active snapshot marker read within this validated observation window. */
+  static async resolveSnapshotBindingSource<T>(
+    readScope: CatalogPreparationReadScope | undefined,
+    source: Pick<CatalogSourceResolution, 'sourceId' | 'sourceIdentity' | 'logicalIdentity' | 'snapshotDigest' | 'rootDir'>,
+    read: () => Promise<T>,
+  ): Promise<T> {
+    const signal = readScope ? readScope.#options.signal : undefined;
+    signal?.throwIfAborted();
+    let cacheKey: string | undefined;
+    if (readScope) {
+      for (const [boundSource, binding] of readScope.#bindings) {
+        if (
+          boundSource.sourceId === source.sourceId
+          && boundSource.sourceIdentity === source.sourceIdentity
+          && boundSource.logicalIdentity === source.logicalIdentity
+          && boundSource.snapshotDigest === source.snapshotDigest
+          && boundSource.rootDir === source.rootDir
+          && binding.sourceId === source.sourceId
+          && binding.sourceIdentity === source.sourceIdentity
+          && (
+            (binding.entry
+              && binding.entry.snapshotRoot === source.rootDir
+              && binding.entry.metadata.logicalIdentity === source.logicalIdentity
+              && binding.entry.metadata.snapshotDigest === source.snapshotDigest)
+            || (binding.closure
+              && binding.closure.snapshotRoot === source.rootDir
+              && binding.closure.logicalIdentity === source.logicalIdentity
+              && binding.closure.snapshotDigest === source.snapshotDigest)
+          )
+        ) {
+          cacheKey = JSON.stringify([
+            source.sourceId,
+            source.sourceIdentity,
+            source.logicalIdentity,
+            source.snapshotDigest,
+            source.rootDir,
+          ]);
+          break;
+        }
+      }
+    }
+    if (!readScope || !cacheKey) {
+      const value = await read();
+      signal?.throwIfAborted();
+      return value;
+    }
+    const cache = readScope.#snapshotBindingSources;
+    let pending = cache.get(cacheKey) as Promise<T> | undefined;
+    if (!pending) {
+      pending = read();
+      cache.set(cacheKey, pending);
+      void pending.catch(() => {
+        if (cache.get(cacheKey!) === pending) cache.delete(cacheKey!);
+      });
+    }
+    const value = await pending;
+    signal?.throwIfAborted();
+    return structuredClone(value);
   }
 
   /** Only declarations are reusable; capability and recipient partitioning stays local to each consumer. */

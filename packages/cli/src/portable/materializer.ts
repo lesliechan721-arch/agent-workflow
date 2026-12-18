@@ -360,7 +360,11 @@ async function resolvePortableCatalogProfileInput(
     managedCommands: options.managedCommands,
   });
   return {
-    source: await resolveCatalogSnapshotBindingSource(source),
+    source: await CatalogPreparationReadScope.resolveSnapshotBindingSource(
+      options.catalogReadScope,
+      source,
+      () => resolveCatalogSnapshotBindingSource(source),
+    ),
     subject: { plugin: pluginName },
     profile: inputs.profile,
     providerConfigs: inputs.providerConfigs,
@@ -540,7 +544,11 @@ export async function materializePortableSkillsFromCatalog(
           dependencyPluginIds: materialized.dependencyPluginIds,
           configDigest: materialized.configDigest,
           digest: materialized.digest,
-          sourceBindingSource: await resolveCatalogSnapshotBindingSource(source),
+          sourceBindingSource: await CatalogPreparationReadScope.resolveSnapshotBindingSource(
+            options.catalogReadScope,
+            source,
+            () => resolveCatalogSnapshotBindingSource(source),
+          ),
         };
       },
     });
