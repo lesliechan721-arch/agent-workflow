@@ -225,8 +225,13 @@ export function receiptResult(command: PublicResultCommandId, data: LifecycleDat
   data.changes.preferences = receipt.preferencesChanged ? 'changed' : data.changes.preferences;
   data.changes.config = receipt.configChanged ? 'changed' : data.changes.config;
   const commandPackageChanged = receipt.commandResults?.some(({ action, state }) => action !== 'unchanged' && state === 'completed');
-  if (data.changes.outputs !== 'changed' && (commandPackageChanged || receipt.outputsMayHaveChanged)) data.changes.outputs = commandPackageChanged
-    || receipt.targetResults.some((target) => target.execution === 'applied' && target.observation !== 'unknown') ? 'changed' : 'unknown';
+  if (data.changes.outputs !== 'changed' && (commandPackageChanged || receipt.outputsMayHaveChanged)) {
+    // A confirmed unregistration can leave the consumer's activation unknown.
+    const outputChanged = commandPackageChanged || receipt.targetResults.some((target) => target.execution === 'applied'
+      && (target.observation !== 'unknown' || target.deploymentReceipts?.some((deployment) =>
+        deployment.effects.some((effect) => effect.status === 'applied' && effect.mutation === 'confirmed'))));
+    data.changes.outputs = outputChanged ? 'changed' : 'unknown';
+  }
   // A started backend or script may have changed external state before it failed.
   if (data.changes.outputs === 'none' && receipt.targetResults.some((target) => ['failed', 'partial'].includes(target.execution))) data.changes.outputs = 'unknown';
   if (receipt.allSatisfied !== undefined) data.allSatisfied = receipt.allSatisfied;

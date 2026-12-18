@@ -129,6 +129,35 @@ describe('public plugin lifecycle', () => {
     isolation.env.PATH = `${bin}${path.delimiter}${isolation.env.PATH ?? ''}`;
   });
   const projectOutputs = ['plugin', 'remove', '--only', 'outputs', '--scope', 'project'];
+  it.each([
+    { mode: 'ordinary', clearActivation: false },
+    { mode: 'outputs-only', clearActivation: false },
+    { mode: 'ordinary', clearActivation: true },
+  ])('reports and removes the Claude local registration ($mode, clearActivation=$clearActivation)', async ({ mode, clearActivation }) => {
+    const { location: { cwd, env } } = await fixture({ targets: ['claude'], platforms: ['claude'] });
+    const claude = await createClaudeNativeTestRuntime({ layout: { fixtureCwd: cwd }, env });
+    const run = async (command: 'install' | 'remove', options: string[] = []) => {
+      const result = await runCliEntry(['plugin', command, 'team/demo', '--scope', 'project', ...options, '--yes', '--json'],
+        { cwd, env, nativeCliRunner: claude.nativeCliRunner });
+      expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+      return result.parseJsonStdout<CommandResult<LifecycleData>>().data;
+    };
+    await run('install');
+    const [[id, packageRoot]] = [...claude.packageRoots];
+    expect((await fs.readJson(claude.installedPath)).plugins[id]).toContainEqual(
+      expect.objectContaining({ scope: 'local', projectPath: claude.projectRoot }));
+    expect(await fs.pathExists(packageRoot)).toBe(true);
+    if (clearActivation) await fs.writeJson(path.join(cwd, '.claude', 'settings.local.json'), { enabledPlugins: {} });
+
+    const outputsOnly = mode === 'outputs-only';
+    const removed = await run('remove', outputsOnly ? ['--only', 'outputs', '--target', 'claude'] : []);
+    expect((await fs.readJson(claude.installedPath)).plugins).not.toHaveProperty([id]);
+    expect(claude.nativeCliRunner.mock.calls.map(([call]) => call.args.slice(call.args.indexOf('plugin'))))
+      .toContainEqual(['plugin', 'uninstall', id, '--scope', 'local']);
+    expect(await fs.pathExists(packageRoot)).toBe(outputsOnly);
+    expect(removed.changes).toMatchObject({ outputs: 'changed', requirements: outputsOnly ? 'none' : 'changed' });
+  });
+
   it('reviews and retracts only linked worktree outputs, then removes the main project despite a deleted worktree', async () => {
     const { location, source } = await fixture({ active: false, targets: ['claude'] });
     const { cwd, env } = location;

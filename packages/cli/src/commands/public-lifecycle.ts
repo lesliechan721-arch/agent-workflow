@@ -437,11 +437,6 @@ async function executePublicLifecycle(
         const result = hostPluginIds.length
           ? await applyPlan(await preparePlan('cleanup', hostPluginIds, { ...recovery, targets }, runtime))
           : commandResult(id, data);
-        // A confirmed local unregistration changes project output even when
-        // the shared package remains and its overall absence cannot be proven.
-        if (data.changes.outputs === 'unknown' && data.nodeResults.some(node => node.deploymentReceipts?.some(
-          receipt => receipt.effects.some(effect => effect.status === 'applied' && effect.mutation === 'confirmed'),
-        ))) data.changes.outputs = 'changed';
         if (inventoryErrors.length) {
           const diagnostics = inventoryErrors.map(error => publicDiagnostic(inventoryRecoveryDiagnostic(error)));
           result.diagnostics.push(...diagnostics);
