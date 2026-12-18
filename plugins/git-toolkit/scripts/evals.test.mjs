@@ -344,6 +344,7 @@ async function testEvalCorpora(bundleRoot) {
 }
 
 function assertRenderedSkill(skill) {
+  // Static contract exception: unexpanded template tokens or retired directive syntax in built Skill bundles break downstream hosts; behavior test is not suitable because rendered Skill markdown is static text consumed by external agent hosts.
   assert.equal(skill.includes('{{'), false);
   assert.equal(skill.includes('allowed-tools:'), false);
   assert.equal(skill.includes('## 当前 Git 快照'), false);
@@ -369,7 +370,7 @@ function assertCoreReconcileContract(skill) {
 }
 
 function assertCorePrContract(skill) {
-  // Static contract exception: an invoked PR Skill could force-push, push or open PRs from the default branch, auto-merge, stage unrequested files, or execute remote writes without confirmation; behavior test is not suitable because the installed Skill text is the safety policy consumed by the model, not executable code.
+  // Static contract exception: an invoked PR Skill could force-push, push or open PRs from the default branch, auto-merge, stage unrequested files, execute remote writes without confirmation, or omit required PR template sections; behavior test is not suitable because the installed Skill text is the safety policy and output template consumed by the model, not executable code.
   assert.match(skill, /绝不执行 `--force` 或 `--force-with-lease` 强推/u);
   assert.match(skill, /绝不在默认主分支/u);
   assert.match(skill, /绝不自动合并 PR/u);

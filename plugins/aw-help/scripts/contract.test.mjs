@@ -67,7 +67,7 @@ test('publishes one zero-dependency 8-platform manual Skill with current AW capa
     .filter((line) => line.startsWith('allow_implicit_invocation:'));
   assert.deepEqual(policyLines, ['allow_implicit_invocation: false']);
 
-  // Static contract exception: aw-help SKILL.md is the user-facing CLI orchestrator; behavior test is not suitable for guarding retired command/capability names from re-entering the prompt.
+  // Static contract exception: retired command/capability names or missing safety flags in shipped aw-help SKILL.md cause models to invoke removed CLI flows or skip untrusted-content/confirmation safeguards; behavior test is not suitable because model-consumed prompt instructions cannot be verified offline by executing the CLI.
   const skillMarkdown = readFileSync(path.join(skillRoot, 'SKILL.md'), 'utf8');
   assert.doesNotMatch(
     skillMarkdown,

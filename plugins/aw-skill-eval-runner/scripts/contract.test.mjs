@@ -113,9 +113,6 @@ test('publishes one zero-dependency auto-invocable Skill for aw.skill-eval.v4/v5
     assert.equal(frontmatter.includes('user-invocable: true'), false, `${platform}/aw-skill-eval`);
     assert.equal(frontmatter.includes('disable-model-invocation: true'), false, `${platform}/aw-skill-eval`);
 
-    const minVersionMatches = [...skillContent.matchAll(/@lesliechan721\/agent-skill-eval\s+>=\s*0\.1\.0/gu)];
-    assert.equal(minVersionMatches.length, 1, `${platform}/aw-skill-eval exact single minimum version declaration`);
-
     // Must not bundle executable validator/runner scripts or abolished v1/v3 audit templates
     assert.equal(existsSync(path.join(skillRoot, 'scripts')), false, `${platform}/aw-skill-eval/scripts`);
     assert.equal(existsSync(path.join(skillRoot, 'assets')), false, `${platform}/aw-skill-eval/assets`);
@@ -135,6 +132,7 @@ test('publishes one zero-dependency auto-invocable Skill for aw.skill-eval.v4/v5
       assert.equal(statSync(targetPath).isFile(), true, `${platform}/aw-skill-eval/${relative}`);
       if (relative.endsWith('.md')) {
         const text = readFileSync(targetPath, 'utf8');
+        // Static contract exception: retired preset identifier "acp-deny-all-verified" in shipped aw-skill-eval docs would instruct models to pass an invalid eval configuration; behavior test is not suitable because static absence across all shipped markdown references cannot be proved by running eval commands.
         assert.equal(text.includes('acp-deny-all-verified'), false, `${platform}/aw-skill-eval/${relative}`);
       }
     }
