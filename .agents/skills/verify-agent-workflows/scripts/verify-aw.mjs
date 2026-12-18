@@ -8,7 +8,7 @@
  *   command-plugin  Run isolated hostless command-plugin (kind: "command") authoring, install, execution, TOCTOU guard, and removal loop.
  *   subagent-v8     Verify built-in ACP/Pi/Codex Adapter v8, standalone command Adapter v8 linkage, and the 7-verb subagent runtime.
  *   web-feedback    Verify shipped official web-feedback generic managed commands, offline pack, MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only batch ingest.
- *   eval-surface    Verify aw dev eval materialize (static, ablation, sensitive/existing-out guards, executable-aw-home) and standalone aw-skill-eval CLI (help, cases validate, doctor, drivers inspect, invalid-args).
+ *   eval-surface    Verify aw dev eval materialize, aw dev eval passthrough (version/--version/--help, config set-target/unset + corrupt reject, --tier & humanSummary, 20-call safe regrade & host-shared boundary), aw-skill-eval-runner offline-export, verify-eval-runtime-owner, and standalone aw-skill-eval CLI.
  *   web-console     Verify CLI protocol extensions (--dry-run, config patch --value-stdin, --locale, config schema presentation), aw ui entry/exit boundaries, loopback security/static/shutdown, and optional headless Chromium (agent-browser) E2E gate.
  *   delivery        Run selected repo delivery smoke gates serially with persisted logs.
  *   all             Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> eval-surface -> web-console -> delivery under one unified evidence directory.
@@ -48,11 +48,11 @@ const ALLOWED_FORMATS = new Set(['json', 'text']);
 const DELIVERY_GATES = Object.freeze({
   'static': { cmd: 'pnpm', args: ['run', 'check:static'], description: 'Unified build-free repo static gate (check:plugin-esm + check:plugin-skill-deps + check:cross-os-paths + check:orphan-src + check:repo-skills + check:secret-literals)' },
   'dist': { cmd: 'pnpm', args: ['run', 'test:dist'], description: 'Formal build + Eval/Core/CLI dist contracts, build smoke & browser-use eval contract' },
-  'runtime-owner': { cmd: 'pnpm', args: ['run', 'eval:runtime-owner:verify'], description: 'aw-skill-eval-runner Skill closure, minimum agent-skill-eval version & aw/aw-skill-eval public command-surface contract check' },
+  'runtime-owner': { cmd: 'pnpm', args: ['run', 'eval:runtime-owner:verify'], description: 'aw-skill-eval-runner Skill closure, minimum agent-skill-eval version, one-way CLI eval-forward import boundary & aw.skill-eval.v4/v5 command-surface contract check' },
   'role-boundary': { cmd: 'pnpm', args: ['run', 'eval:role-boundary:verify'], description: 'spawn-subagent role-boundary public contract & closure check' },
   'shipped-catalog': { cmd: process.execPath, args: ['scripts/qualification/shipped-catalog-user.mjs'], description: 'Shipped official Catalog 8-platform capability matrix & agent-subagent v8 projection check' },
   'cross-plugin-runtime': { kind: 'builtin', description: 'Cross-plugin runtimeExports + skillRuntimeFiles[].import detached cold install, cacheable:true provider byte-change invalidation, missing-export zero-output failure/recovery, and dev-workflow -> agent-skill-toolkit -> agent-content-toolkit dependency closure & shared-root preservation' },
-  'pack': { cmd: 'pnpm', args: ['run', 'test:smoke:pack:cli'], description: '3-package tarball content (aw, agent-skill-eval, aw-plugin-core), zero aw->eval runtime dependency & isolated bin/ESM closure smoke' },
+  'pack': { cmd: 'pnpm', args: ['run', 'test:smoke:pack:cli'], description: '5-package tarball content, 7-edge pinned aw->eval dependency & one-way isolated aw/aw-skill-eval bin and ESM closure smoke' },
   'authoring': { cmd: 'pnpm', args: ['run', 'test:smoke:authoring:external'], description: 'External Workspace v1 authoring -> catalog -> project install smoke' },
   'plugin-scripts': { cmd: 'pnpm', args: ['run', 'test:smoke:plugin-scripts'], description: 'Plugin scripts staging & bundle dependency closure smoke' },
   'publish-catalog': { cmd: 'pnpm', args: ['run', 'test:smoke:publish:catalog'], description: 'Local bare Git remote catalog publish/fetch/provider smoke' },
@@ -69,7 +69,7 @@ Commands:
   command-plugin   Run isolated hostless command-plugin (kind: "command") authoring, user-only install, command run, and cleanup loop
   subagent-v8      Verify built-in ACP/Pi/Codex Adapter v8, standalone command Adapter v8 linkage, and the 7-verb subagent runtime
   web-feedback     Verify shipped official web-feedback generic managed commands, pack, MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only ingest
-  eval-surface     Verify aw dev eval materialize and standalone aw-skill-eval CLI surfaces offline in an isolated sandbox
+  eval-surface     Verify aw dev eval materialize, aw dev eval passthrough (2b), runner offline-export, runtime-owner gate & standalone aw-skill-eval offline in an isolated sandbox
   web-console      Verify --dry-run, config patch --value-stdin, --locale/presentation, aw ui loopback server & optional headless Chromium E2E
   delivery         Run selected repo delivery smoke gates serially
   all              Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> eval-surface -> web-console -> delivery into one evidence directory
@@ -5827,6 +5827,49 @@ async function runEvalSurface(ctx) {
       }
     }
 
+    // E01b-E01e: aw dev eval --help --json group help (materialize + 8 passthrough subcommands) & version/--version passthrough.
+    const evalPkgJson = JSON.parse(fs.readFileSync(path.join(ctx.repoRoot, 'packages/agent-skill-eval/package.json'), 'utf8'));
+    const groupHelpRes = execNode('E01b-dev-eval-group-help', ctx.cliEntry, [
+      'dev', 'eval', '--help', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'help', parseAwEnvelope: true });
+    const groupCmds = groupHelpRes.json.data?.commands ?? [];
+    const expectedPassthroughIds = [
+      'dev.eval.cases', 'dev.eval.config', 'dev.eval.drivers', 'dev.eval.doctor',
+      'dev.eval.run', 'dev.eval.regrade', 'dev.eval.report', 'dev.eval.version',
+    ];
+    if (groupHelpRes.json.data?.command !== 'dev.eval'
+      || groupCmds.length !== expectedPassthroughIds.length + 1
+      || !groupCmds.some((c) => c.command === 'dev.eval.materialize' && !c.passthroughExitCode)
+      || expectedPassthroughIds.some((id) => !groupCmds.some((c) => c.command === id && c.passthroughExitCode === true))) {
+      throw new AssertionFailure('E01b dev eval --help --json did not list materialize + 8 passthrough subcommands', groupHelpRes.json.data);
+    }
+    const verCmdRes = execNode('E01c-dev-eval-version-passthrough', ctx.cliEntry, [
+      'dev', 'eval', 'version', '--json',
+    ], { expectedExit: 0 });
+    const verCmdJson = JSON.parse(verCmdRes.res.stdout);
+    if (verCmdJson.name !== '@lesliechan721/agent-skill-eval'
+      || verCmdJson.version !== evalPkgJson.version
+      || !Array.isArray(verCmdJson.capabilities)
+      || !verCmdJson.capabilities.includes('aw.eval-cli.v2')) {
+      throw new AssertionFailure('E01c aw dev eval version --json mismatch', verCmdJson);
+    }
+    const verFlagRes = execNode('E01d-dev-eval-version-flag-passthrough', ctx.cliEntry, [
+      'dev', 'eval', '--version', '--json',
+    ], { expectedExit: 0 });
+    const verFlagJson = JSON.parse(verFlagRes.res.stdout);
+    if (verFlagJson.name !== '@lesliechan721/agent-skill-eval'
+      || verFlagJson.version !== evalPkgJson.version
+      || !Array.isArray(verFlagJson.capabilities)
+      || !verFlagJson.capabilities.includes('aw.eval-cli.v2')) {
+      throw new AssertionFailure('E01d aw dev eval --version --json mismatch (must bypass AW --version)', verFlagJson);
+    }
+    const verTextRes = execNode('E01e-dev-eval-version-text', ctx.cliEntry, [
+      'dev', 'eval', '--version',
+    ], { expectedExit: 0 });
+    if (verTextRes.res.stdout.trim() !== evalPkgJson.version) {
+      throw new AssertionFailure('E01e aw dev eval --version plain text mismatch', { stdout: verTextRes.res.stdout });
+    }
+
     // E02: Build isolated Catalog workspace with non-sensitive + sensitive config and managed command.
     const evalWs = path.join(sandbox.root, 'eval-workspace');
     const evalOutputs = path.join(sandbox.root, 'eval-outputs');
@@ -5979,13 +6022,17 @@ async function runEvalSurface(ctx) {
       throw new AssertionFailure('E06 existing --out did not fail cleanly or damaged existing template', existingRes.json);
     }
 
-    // E07: Standalone aw-skill-eval --help lists all 7 public commands.
+    // E07: Standalone aw-skill-eval --help lists all 12 public commands (including version & config write subcommands).
     const evalHelp = execNode('E07-eval-bin-help', evalBinEntry, ['--help'], { expectedExit: 0 });
     const evalHelpJson = JSON.parse(evalHelp.res.stdout);
-    const expectedCmdPrefixes = ['cases validate', 'drivers inspect', 'doctor', 'config show', 'run ', 'regrade ', 'report '];
+    const expectedCmdPrefixes = [
+      'version', 'cases validate', 'drivers inspect', 'doctor',
+      'config show', 'config set-target', 'config set-judge', 'config set-default-judge', 'config unset',
+      'run ', 'regrade ', 'report ',
+    ];
     if (!Array.isArray(evalHelpJson.commands)
       || evalHelpJson.commands.length !== expectedCmdPrefixes.length
-      || expectedCmdPrefixes.some((prefix) => !evalHelpJson.commands.some((cmd) => cmd.startsWith(prefix)))) {
+      || expectedCmdPrefixes.some((prefix) => !evalHelpJson.commands.some((cmd) => cmd === prefix || cmd.startsWith(prefix)))) {
       throw new AssertionFailure('E07 aw-skill-eval --help command list mismatch', evalHelpJson);
     }
 
@@ -6103,6 +6150,275 @@ async function runEvalSurface(ctx) {
     if (custom?.acpPreset !== 'custom' || custom.level !== 'host-shared' || custom.available !== false
       || custom.credentialState !== 'unknown' || custom.judgeSafety !== 'advisory') {
       throw new AssertionFailure('E14 custom ACP without a command must be unavailable and host-shared', custom);
+    }
+
+    // E15a-E15e: aw dev eval config set-target / set-judge / unset + corrupted config fail-closed reject (exit 3).
+    const managedCfg = path.join(sandbox.root, 'eval-managed-config.json');
+    const setFast = JSON.parse(execNode('E15a-dev-eval-config-set-target-fast', ctx.cliEntry, [
+      'dev', 'eval', 'config', 'set-target', 'fast-pi',
+      '--platform', 'generic', '--agent', 'pi:fixture-fast@low',
+      '--tier', 'fast', '--default', '--config', managedCfg, '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 }).res.stdout);
+    const persistedCfg = JSON.parse(fs.readFileSync(managedCfg, 'utf8'));
+    if (setFast.configPath !== managedCfg
+      || !Array.isArray(setFast.warnings)
+      || !persistedCfg.targets?.['fast-pi']?.tiers?.includes('fast')
+      || persistedCfg.targets['fast-pi'].default !== true
+      || persistedCfg.targets['fast-pi'].agent?.effort !== 'low') {
+      throw new AssertionFailure('E15a config set-target fast-pi did not persist expected tier/default/effort', { setFast, persistedCfg });
+    }
+    execNode('E15b-dev-eval-config-set-target-strong', ctx.cliEntry, [
+      'dev', 'eval', 'config', 'set-target', 'strong-pi',
+      '--platform', 'generic', '--agent', 'pi:fixture-strong@high',
+      '--tier', 'strong', '--config', managedCfg, '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 });
+    execNode('E15c-dev-eval-config-set-judge', ctx.cliEntry, [
+      'dev', 'eval', 'config', 'set-judge', 'safe-judge',
+      '--agent', 'pi:fixture-judge', '--default', '--config', managedCfg, '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 });
+    const unsetReferencedJudge = JSON.parse(execNode('E15d-dev-eval-config-unset-referenced-judge-reject', ctx.cliEntry, [
+      'dev', 'eval', 'config', 'unset', 'judge', 'safe-judge', '--config', managedCfg, '--json',
+    ], { env: emptyPathEnv, expectedExit: 3 }).res.stdout);
+    if (unsetReferencedJudge.code !== 'invalidConfig') {
+      throw new AssertionFailure('E15d unset judge referenced by defaultJudge must exit 3 invalidConfig', unsetReferencedJudge);
+    }
+    execNode('E15e-dev-eval-config-unset-and-restore', ctx.cliEntry, [
+      'dev', 'eval', 'config', 'unset', 'default-judge', '--config', managedCfg, '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 });
+    execNode('E15f-dev-eval-config-unset-judge', ctx.cliEntry, [
+      'dev', 'eval', 'config', 'unset', 'judge', 'safe-judge', '--config', managedCfg, '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 });
+    execNode('E15g-dev-eval-config-set-default-judge', ctx.cliEntry, [
+      'dev', 'eval', 'config', 'set-default-judge', 'pi:fixture-judge', '--config', managedCfg, '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 });
+
+    const corruptCfg = path.join(sandbox.root, 'eval-corrupt-config.json');
+    const corruptBytes = '{corrupted-eval-config-must-not-overwrite\n';
+    fs.writeFileSync(corruptCfg, corruptBytes, 'utf8');
+    const corruptReject = JSON.parse(execNode('E15h-dev-eval-config-corrupt-reject', ctx.cliEntry, [
+      'dev', 'eval', 'config', 'set-target', 'blocked-target',
+      '--platform', 'generic', '--agent', 'pi:fixture-bad',
+      '--config', corruptCfg, '--json',
+    ], { env: emptyPathEnv, expectedExit: 3 }).res.stdout);
+    if (corruptReject.code !== 'invalidConfig' || fs.readFileSync(corruptCfg, 'utf8') !== corruptBytes) {
+      throw new AssertionFailure('E15h corrupted config must exit 3 invalidConfig without overwriting original file', {
+        corruptReject,
+        after: fs.readFileSync(corruptCfg, 'utf8'),
+      });
+    }
+
+    // E16a-E16d: Deterministic --tier expansion, humanSummary single source of truth, targetTierMismatch & unknownTierTarget.
+    const tierSuitePath = path.join(sandbox.root, 'tier-suite.json');
+    writeJson(tierSuitePath, {
+      schemaVersion: 'aw.eval-suite.v1',
+      suite: { id: 'tier-suite', targetSkill: 'probe-skill', targetTier: 'fast' },
+      cases: [{ id: 't1', prompt: 'Verify tier expansion', checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }] }],
+    });
+    const tierPlanPath = path.join(sandbox.root, 'tier-plan.json');
+    writeJson(tierPlanPath, {
+      schemaVersion: 'aw.eval-plan.v1',
+      suite: tierSuitePath,
+      trials: 1,
+      variants: [{ id: 'plain', subject: { kind: 'none' } }],
+    });
+    const tierPreviewJson = JSON.parse(execNode('E16a-dev-eval-tier-dry-run-json', ctx.cliEntry, [
+      'dev', 'eval', 'run', '--plan', tierPlanPath, '--tier', 'fast', '--config', managedCfg, '--dry-run', '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 }).res.stdout);
+    if (tierPreviewJson.targetResolutionSource !== 'cli-tier'
+      || tierPreviewJson.resolvedTargetTier !== 'fast'
+      || tierPreviewJson.targets?.length !== 1
+      || tierPreviewJson.targets[0].id !== 'fast-pi'
+      || typeof tierPreviewJson.humanSummary !== 'string'
+      || !tierPreviewJson.humanSummary.includes('fast')
+      || /canAutoAuthorizeForExplicitUserRequest|hasAnyExternalSideEffects|aw\.eval-dry-run\.v1/.test(tierPreviewJson.humanSummary)) {
+      throw new AssertionFailure('E16a --tier fast dry-run JSON or humanSummary invalid', tierPreviewJson);
+    }
+    const tierPreviewText = execNode('E16b-dev-eval-tier-dry-run-text', ctx.cliEntry, [
+      'dev', 'eval', 'run', '--plan', tierPlanPath, '--tier', 'fast', '--config', managedCfg, '--dry-run',
+    ], { env: emptyPathEnv, expectedExit: 0 });
+    if (tierPreviewText.res.stdout.trim() !== tierPreviewJson.humanSummary.trim()) {
+      throw new AssertionFailure('E16b non-JSON dry-run text diverged from JSON humanSummary', {
+        text: tierPreviewText.res.stdout.trim(),
+        humanSummary: tierPreviewJson.humanSummary.trim(),
+      });
+    }
+    const tierMismatch = JSON.parse(execNode('E16c-dev-eval-tier-mismatch-warn', ctx.cliEntry, [
+      'dev', 'eval', 'run', '--plan', tierPlanPath, '--target', 'strong-pi', '--config', managedCfg, '--dry-run', '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 }).res.stdout);
+    const mismatchWarn = tierMismatch.warnings?.find((w) => w.code === 'targetTierMismatch');
+    if (!mismatchWarn || mismatchWarn.severity !== 'warn' || !tierMismatch.humanSummary?.includes('fast')) {
+      throw new AssertionFailure('E16c expected non-blocking targetTierMismatch warning in JSON and humanSummary', tierMismatch);
+    }
+    const unknownTier = JSON.parse(execNode('E16d-dev-eval-unknown-tier-reject', ctx.cliEntry, [
+      'dev', 'eval', 'run', '--plan', tierPlanPath, '--tier', 'frontier', '--config', managedCfg, '--dry-run', '--json',
+    ], { env: emptyPathEnv, expectedExit: 2 }).res.stdout);
+    if (unknownTier.code !== 'unknownTierTarget') {
+      throw new AssertionFailure('E16d unconfigured tier must exit 2 unknownTierTarget without fallback', unknownTier);
+    }
+
+    // E17a-E17d: 20-call safe offline regrade threshold, humanSummary parity, 21-call confirm gate & host-shared judge boundary.
+    const createFrozenRunFixture = (dir, trialCount) => {
+      fs.mkdirSync(dir, { recursive: true });
+      const execDigest = 'sha256:' + 'a'.repeat(64);
+      const gradeDigest = 'sha256:' + 'b'.repeat(64);
+      const matDigest = 'sha256:' + 'c'.repeat(64);
+      const caseDir = 'regrade-suite__r1__00000000';
+      writeJson(path.join(dir, 'plan.snapshot.json'), {
+        schemaVersion: 'aw.eval-plan.v1',
+        suite: [path.join(dir, 'suite.json')],
+        variants: [{ id: 'plain', subject: { kind: 'none' } }],
+        targets: [{ id: 'fast-pi', materializationPlatform: 'generic', agent: { driver: 'pi', model: 'fixture-fast' } }],
+        cells: [{ id: 'plain__fast-pi', variant: 'plain', target: 'fast-pi' }],
+        trials: trialCount,
+        concurrency: 1,
+        timeoutMs: 300000,
+        targetResolutionSource: 'plan-targets',
+        grader: { defaultJudge: { driver: 'pi', model: 'fixture-judge' } },
+      });
+      writeJson(path.join(dir, 'suites.snapshot.json'), [{
+        schemaVersion: 'aw.eval-suite.v1',
+        suite: { id: 'regrade-suite', targetSkill: 'probe-skill' },
+        cases: [{
+          id: 'r1',
+          caseKey: 'regrade-suite::r1',
+          caseDir,
+          prompt: 'Frozen trial prompt',
+          checks: [{ id: 'rubric-1', kind: 'judge-rubric', required: true, criterion: 'Quality check', evidence: ['final-output'] }],
+          gradingPolicy: { shortCircuitOnRequiredMechanicalFailure: false },
+          timeoutMs: 300000,
+          maxTurns: 1,
+          workspace: { files: {}, setupCommands: [], pathPrepend: [] },
+          expectedHashes: {},
+          pathHashes: [],
+          caseExecutionDigest: execDigest,
+          gradingDigest: gradeDigest,
+        }],
+      }]);
+      const trials = [];
+      for (let attempt = 1; attempt <= trialCount; attempt += 1) {
+        const trialPath = `trials/${caseDir}/plain__fast-pi/attempt-${attempt}`;
+        trials.push({
+          caseKey: 'regrade-suite::r1',
+          cellId: 'plain__fast-pi',
+          attempt,
+          trialPath,
+          subject: { path: 'subjects/plain/generic-project', materializationDigest: matDigest, skills: [], executable: false, claude: false },
+        });
+        writeJson(path.join(dir, trialPath, 'trial-meta.json'), {
+          caseKey: 'regrade-suite::r1',
+          caseExecutionDigest: execDigest,
+          subjectMaterializationDigest: matDigest,
+          cellId: 'plain__fast-pi',
+          attempt,
+          driverId: 'pi',
+          driverVersion: '0.0.0-fixture',
+          requestedModel: 'fixture-fast',
+          observedModel: 'fixture-fast',
+          isolation: 'strict',
+          effectiveObservability: { toolTrace: 'complete', skillLoadObservability: 'complete' },
+          streamComplete: true,
+          truncatedByStopPolicy: false,
+          stopPolicy: { kind: 'turn-complete' },
+          stopReason: 'completed',
+          timing: { startedAt: '2026-12-18T00:00:00.000Z', durationMs: 10 },
+          executionUsage: {},
+          status: 'completed',
+          cleanupConfirmed: true,
+          diagnostics: [],
+        });
+      }
+      writeJson(path.join(dir, 'trials.json'), trials);
+    };
+
+    const frozen20Dir = path.join(sandbox.root, 'frozen-regrade-20');
+    createFrozenRunFixture(frozen20Dir, 20);
+    const regrade20 = JSON.parse(execNode('E17a-dev-eval-regrade-20-safe-auto', ctx.cliEntry, [
+      'dev', 'eval', 'regrade', frozen20Dir, '--dry-run', '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 }).res.stdout);
+    if (regrade20.mode !== 'regrade'
+      || regrade20.autoAuthorizeLimit !== 20
+      || regrade20.completedFrozenTrials !== 20
+      || regrade20.estimatedCalls?.maxJudgeCalls !== 20
+      || regrade20.canAutoAuthorizeForExplicitUserRequest !== true
+      || !regrade20.humanSummary?.includes('不重跑被测模型')
+      || regrade20.humanSummary.includes('自动跳过评分')) {
+      throw new AssertionFailure('E17a 20-call safe offline regrade dry-run did not meet auto-authorize / honest summary contract', regrade20);
+    }
+    const regrade20Text = execNode('E17b-dev-eval-regrade-20-text', ctx.cliEntry, [
+      'dev', 'eval', 'regrade', frozen20Dir, '--dry-run',
+    ], { env: emptyPathEnv, expectedExit: 0 });
+    if (regrade20Text.res.stdout.trim() !== regrade20.humanSummary.trim()) {
+      throw new AssertionFailure('E17b non-JSON regrade dry-run text diverged from JSON humanSummary', {
+        text: regrade20Text.res.stdout.trim(),
+        humanSummary: regrade20.humanSummary.trim(),
+      });
+    }
+
+    const frozen21Dir = path.join(sandbox.root, 'frozen-regrade-21');
+    createFrozenRunFixture(frozen21Dir, 21);
+    const regrade21 = JSON.parse(execNode('E17c-dev-eval-regrade-21-confirm-gate', ctx.cliEntry, [
+      'dev', 'eval', 'regrade', frozen21Dir, '--dry-run', '--json',
+    ], { env: emptyPathEnv, expectedExit: 0 }).res.stdout);
+    if (regrade21.autoAuthorizeLimit !== 20
+      || regrade21.completedFrozenTrials !== 21
+      || regrade21.canAutoAuthorizeForExplicitUserRequest !== false
+      || !regrade21.blockingReasons?.includes('invocationLimitExceeded')) {
+      throw new AssertionFailure('E17c 21-call regrade must exceed 20-call auto-authorize limit', regrade21);
+    }
+
+    const sharedClaudeDir = path.join(sandbox.root, 'shared-claude-judge');
+    fs.mkdirSync(sharedClaudeDir, { recursive: true });
+    writeJson(path.join(sharedClaudeDir, 'settings.json'), { apiKeyHelper: '/bin/echo fixture-helper' });
+    const sharedJudgeEnv = { ...emptyPathEnv, CLAUDE_CONFIG_DIR: sharedClaudeDir };
+    delete sharedJudgeEnv.ANTHROPIC_API_KEY;
+    delete sharedJudgeEnv.ANTHROPIC_AUTH_TOKEN;
+    delete sharedJudgeEnv.CLAUDE_CODE_OAUTH_TOKEN;
+    const regradeHostShared = JSON.parse(execNode('E17d-dev-eval-regrade-host-shared-judge', ctx.cliEntry, [
+      'dev', 'eval', 'regrade', frozen20Dir, '--judge', 'claude:fixture-judge', '--dry-run', '--json',
+    ], { env: sharedJudgeEnv, expectedExit: 0 }).res.stdout);
+    const hostSharedJudgeWarn = regradeHostShared.warnings?.find((w) => w.code === 'hostSharedIsolation' && w.scope === 'judge');
+    if (!hostSharedJudgeWarn
+      || regradeHostShared.canAutoAuthorizeForExplicitUserRequest !== false
+      || !regradeHostShared.blockingReasons?.includes('hostSharedIsolation')) {
+      throw new AssertionFailure('E17d host-shared judge must revoke regrade auto-authorization and emit judge hostSharedIsolation warning', regradeHostShared);
+    }
+
+    // E18a-E18b: aw-skill-eval-runner offline-export materialization & verify-eval-runtime-owner.mjs one-way gate.
+    const runnerExportOut = path.join(evalOutputs, 'runner-offline-export');
+    const runnerExport = execNode('E18a-runner-offline-export', ctx.cliEntry, [
+      'dev', 'eval', 'materialize',
+      '--workspace-root', ctx.repoRoot,
+      '--platform', 'codex',
+      '--scope', 'user',
+      '--plugin', 'aw-skill-eval-runner',
+      '--runtime-mode', 'offline-export',
+      '--out', runnerExportOut,
+      '--json',
+    ], { cwd: sandbox.project, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.eval.materialize', parseAwEnvelope: true });
+    const exportedRunnerSkill = runnerExport.json.data?.materializedSkills?.find((s) => s.skillName === 'aw-skill-eval');
+    const exportedRunnerSkillMd = exportedRunnerSkill
+      ? path.join(runnerExport.json.data.workspaceTemplateDir, exportedRunnerSkill.relativePath, 'SKILL.md')
+      : null;
+    if (runnerExport.json.data?.runtimeMode !== 'offline-export'
+      || !exportedRunnerSkillMd
+      || !fs.existsSync(exportedRunnerSkillMd)
+      || fs.readFileSync(exportedRunnerSkillMd, 'utf8').includes('{{aw.command}}')) {
+      throw new AssertionFailure('E18a aw-skill-eval-runner offline-export failed or leaked command placeholder', runnerExport.json.data);
+    }
+
+    const runtimeOwnerScript = path.join(ctx.repoRoot, 'scripts/verify-eval-runtime-owner.mjs');
+    const runtimeOwnerRes = execNode('E18b-verify-eval-runtime-owner', runtimeOwnerScript, [], {
+      cwd: ctx.repoRoot,
+      env: process.env,
+      expectedExit: 0,
+    });
+    const runtimeOwnerJson = JSON.parse(runtimeOwnerRes.res.stdout);
+    if (runtimeOwnerJson.invariant !== 'awSkillEvalExecutionOwner'
+      || runtimeOwnerJson.cliImportBoundary?.verified !== true
+      || runtimeOwnerJson.cliImportBoundary?.allowedFile !== 'commands/eval-forward.ts'
+      || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v4')
+      || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v5')) {
+      throw new AssertionFailure('E18b verify-eval-runtime-owner.mjs did not confirm one-way eval-forward boundary and v4/v5 capabilities', runtimeOwnerJson);
     }
 
     const report = {

@@ -5,10 +5,39 @@ import { lstat, readFile, readdir, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { scanJavaScriptImportSpecifiers } from '../packages/cli/authoring/scripts/lib/javascript-import-scanner.mjs'
 import { compareStrictSemVer, parseStrictSemVer } from '../packages/cli/authoring/scripts/lib/semver.mjs'
 
 const scriptPath = fileURLToPath(import.meta.url)
 const repositoryRoot = path.resolve(path.dirname(scriptPath), '..')
+const EVAL_PACKAGE_NAME = '@lesliechan721/agent-skill-eval'
+const ALLOWED_CLI_EVAL_FORWARDER = 'commands/eval-forward.ts'
+const ALLOWED_CLI_EVAL_SPECIFIER = `${EVAL_PACKAGE_NAME}/bin`
+const CLI_SOURCE_EXTENSIONS = new Set(['.ts', '.mts', '.cts', '.js', '.mjs', '.cjs', '.tsx', '.jsx'])
+const EXPECTED_AW_EVAL_PASSTHROUGH_COMMANDS = [
+  'dev.eval.cases',
+  'dev.eval.config',
+  'dev.eval.drivers',
+  'dev.eval.doctor',
+  'dev.eval.run',
+  'dev.eval.regrade',
+  'dev.eval.report',
+  'dev.eval.version',
+]
+const EXPECTED_EVAL_BIN_COMMANDS = [
+  'version',
+  'cases validate',
+  'drivers inspect',
+  'doctor',
+  'config show',
+  'config set-target',
+  'config set-judge',
+  'config set-default-judge',
+  'config unset',
+  'run',
+  'regrade',
+  'report',
+]
 const runnerSkillFiles = new Set([
   'README.md',
   'SKILL.md',
@@ -22,7 +51,26 @@ const runnerSkillDirectories = new Set(['agents', 'references'])
 // Prose may name a command without providing a runnable example.
 const inlineReferences = new Set([
   'aw command run',
+  'aw dev eval',
+  'aw dev eval ...',
   'aw dev eval materialize',
+  'aw dev eval version',
+  'aw dev eval cases validate',
+  'aw dev eval config show',
+  'aw dev eval config set-target',
+  'aw dev eval config set-judge',
+  'aw dev eval config set-default-judge',
+  'aw dev eval config unset',
+  'aw dev eval drivers inspect',
+  'aw dev eval doctor',
+  'aw dev eval run',
+  'aw dev eval regrade',
+  'aw dev eval regrade <runDir>',
+  'aw dev eval report',
+  'aw dev eval report --html',
+  'aw-skill-eval',
+  'aw-skill-eval ...',
+  'aw-skill-eval version',
   'aw-skill-eval cases validate',
   'aw-skill-eval config show',
   'aw-skill-eval drivers inspect',
@@ -32,18 +80,32 @@ const inlineReferences = new Set([
   'aw-skill-eval regrade <runDir>',
   'aw-skill-eval report --html',
 ])
-const allowedAwCommands = [/^aw dev eval materialize --help$/u]
-const allowedEvalCommands = [
-  /^aw-skill-eval cases validate <suite\.json\.\.\.> --json$/u,
-  /^aw-skill-eval config show(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
-  /^aw-skill-eval drivers inspect(?: \[driver\[\/preset\](?:\[:model(?:\[@effort\])?\]|:model(?:\[@effort\])?)\])?(?: \[--agent <spec>\])?(?: \[--models\]| --models)?(?: \[--acp-command <arg>\.\.\.\])?(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
-  /^aw-skill-eval doctor(?: \[--models\]| --models)?(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
-  /^aw-skill-eval run --plan <plan\.json>(?: \[--suite <file>\.\.\.\])?(?: \[--target <preset>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
-  /^aw-skill-eval run --plan <plan\.json> --out <new-run-dir>(?: \[--suite <file>\.\.\.\])?(?: \[--target <preset>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--grade-id <id>\])?(?: \[--allow-unrestricted-judge\])?(?: \[--html <report\.html>\])? --json$/u,
-  /^aw-skill-eval regrade <run-dir>(?: \[--suite <updated\.json>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--allow-partial\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
-  /^aw-skill-eval regrade <run-dir>(?: \[--suite <updated\.json>\.\.\.\])?(?: \[--grade-id <id>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--allow-partial\])?(?: \[--allow-unrestricted-judge\])?(?: \[--html <report\.html>\])?(?: \[--compare-grade <base-id>\])? --json$/u,
-  /^aw-skill-eval report <run-dir>(?: \[--grade <id>\])?(?: \[--compare-grade <base-id>\])? --html <report\.html> --json$/u,
+const evalSubcommandPatterns = [
+  /^version --json$/u,
+  /^--version --json$/u,
+  /^cases validate <suite\.json\.\.\.> --json$/u,
+  /^config show(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
+  /^config set-target <name> --platform <platform> --agent <spec>(?: \[--tier <tier>\.\.\.\])?(?: \[--label <text>\])?(?: \[--default\])?(?: \[--no-default\])?(?: \[--config <file>\])?(?: \[--json\]| --json)$/u,
+  /^config set-judge <name> --agent <spec>(?: \[--label <text>\])?(?: \[--default\])?(?: \[--config <file>\])?(?: \[--json\]| --json)$/u,
+  /^config set-default-judge <preset-or-spec>(?: \[--config <file>\])?(?: \[--json\]| --json)$/u,
+  /^config unset target <name>(?: \[--config <file>\])?(?: \[--json\]| --json)$/u,
+  /^config unset judge <name>(?: \[--config <file>\])?(?: \[--json\]| --json)$/u,
+  /^config unset default-judge(?: \[--config <file>\])?(?: \[--json\]| --json)$/u,
+  /^drivers inspect(?: \[driver\[\/preset\](?:\[:model(?:\[@effort\])?\]|:model(?:\[@effort\])?)\])?(?: \[--agent <spec>\])?(?: \[--models\]| --models)?(?: \[--acp-command <arg>\.\.\.\])?(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
+  /^doctor(?: \[--models\]| --models)?(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
+  /^run --plan <plan\.json>(?: \[--suite <file>\.\.\.\])?(?: \[--target <preset>\.\.\.\])?(?: \[--tier <tier>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
+  /^run --plan <plan\.json> --out <new-run-dir>(?: \[--suite <file>\.\.\.\])?(?: \[--target <preset>\.\.\.\])?(?: \[--tier <tier>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--grade-id <id>\])?(?: \[--allow-unrestricted-judge\])?(?: \[--html <report\.html>\])? --json$/u,
+  /^regrade <run-dir>(?: \[--suite <updated\.json>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--allow-partial\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
+  /^regrade <run-dir>(?: \[--suite <updated\.json>\.\.\.\])?(?: \[--grade-id <id>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--allow-partial\])?(?: \[--allow-unrestricted-judge\])?(?: \[--html <report\.html>\])?(?: \[--compare-grade <base-id>\])? --json$/u,
+  /^report <run-dir>(?: \[--grade <id>\])?(?: \[--compare-grade <base-id>\])?(?: \[--html <report\.html>\]| --html <report\.html>)? --json$/u,
 ]
+const allowedAwCommands = [
+  /^aw dev eval materialize --help$/u,
+  ...evalSubcommandPatterns.map((pattern) => new RegExp(`^aw dev eval ${pattern.source.slice(1)}`, 'u')),
+]
+const allowedEvalCommands = evalSubcommandPatterns.map(
+  (pattern) => new RegExp(`^aw-skill-eval ${pattern.source.slice(1)}`, 'u'),
+)
 
 function fail(message) {
   throw new Error(message)
@@ -53,12 +115,74 @@ function sha256(value) {
   return `sha256:${createHash('sha256').update(value).digest('hex')}`
 }
 
+async function collectSourceFiles(root, relative = '') {
+  const directory = path.join(root, relative)
+  const entries = await readdir(directory, { withFileTypes: true })
+  const collected = []
+  for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
+    const entryRelative = relative ? `${relative}/${entry.name}` : entry.name
+    const entryPath = path.join(root, entryRelative)
+    const info = await lstat(entryPath)
+    if (info.isSymbolicLink()) fail(`CLI source tree contains a symlink: ${entryRelative}`)
+    if (entry.isDirectory()) {
+      collected.push(...await collectSourceFiles(root, entryRelative))
+      continue
+    }
+    if (entry.isFile() && CLI_SOURCE_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
+      collected.push(entryRelative)
+    }
+  }
+  return collected
+}
+
+export async function assertCliEvalImportBoundary(cliSrcRoot) {
+  const canonicalRoot = await realpath(cliSrcRoot).catch((error) => {
+    fail(`CLI source root is unavailable: ${error.message}`)
+  })
+  const files = await collectSourceFiles(canonicalRoot)
+  let foundForwarder = false
+  const loaders = new Set(['dynamic-import', 'require', 'require-resolve', 'create-require'])
+  for (const relative of files) {
+    const content = await readFile(path.join(canonicalRoot, relative), 'utf8')
+    const imports = scanJavaScriptImportSpecifiers(content, { includeExpressions: true })
+    const evalImports = imports.filter(({ specifier }) => specifier.includes('agent-skill-eval'))
+    if (relative !== ALLOWED_CLI_EVAL_FORWARDER) {
+      if (evalImports.length) {
+        fail(
+          `CLI source ${relative} must not import or reference ${EVAL_PACKAGE_NAME}; only ${ALLOWED_CLI_EVAL_FORWARDER} may resolve ${ALLOWED_CLI_EVAL_SPECIFIER}.`,
+        )
+      }
+      continue
+    }
+
+    foundForwarder = true
+    if (imports.some(({ kind }) => loaders.has(kind))) {
+      fail(`CLI source ${relative} must not load modules dynamically in-process.`)
+    }
+    if (!evalImports.length || evalImports.some(({ kind, literal, specifier }) =>
+      kind !== 'import-meta-resolve' || !literal || specifier !== ALLOWED_CLI_EVAL_SPECIFIER)) {
+      fail(`CLI source ${relative} may only reference ${ALLOWED_CLI_EVAL_SPECIFIER} inside import.meta.resolve.`)
+    }
+  }
+
+  if (!foundForwarder) {
+    fail(`CLI source tree is missing ${ALLOWED_CLI_EVAL_FORWARDER}.`)
+  }
+
+  return {
+    allowedFile: ALLOWED_CLI_EVAL_FORWARDER,
+    allowedSpecifier: ALLOWED_CLI_EVAL_SPECIFIER,
+    checkedFiles: files.length,
+    verified: true,
+  }
+}
+
 function parseMinimumPackageVersion(skill) {
   const matches = [...skill.matchAll(
     /@lesliechan721\/agent-skill-eval\s+>=\s*((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)/gu,
   )]
   const versions = [...new Set(matches.map((match) => match[1]))]
-  if (versions.length !== 1) {
+  if (matches.length !== 1 || versions.length !== 1) {
     fail('Runner final SKILL.md must declare exactly one agent-skill-eval minimum version.')
   }
   parseStrictSemVer(versions[0], 'Runner agent-skill-eval minimum version')
@@ -243,10 +367,11 @@ export async function assertRunnerSkillBundle(skillRoot) {
     } else if (extension === '.json') {
       const value = JSON.parse(await readFile(path.join(canonicalRoot, entry), 'utf8'))
       const capabilities = value.requiredCapabilities
-      if (!Array.isArray(capabilities) || !capabilities.includes('aw.skill-eval.v4')
-        || !capabilities.includes('aw.cli-output.v2')
-        || capabilities.some((id) => id.startsWith('aw.skill-eval.') && id !== 'aw.skill-eval.v4')) {
-        fail('Runner requires aw.skill-eval.v4 and aw.cli-output.v2.')
+      const required = ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.cli-output.v2']
+      if (!Array.isArray(capabilities)
+        || required.some((id) => !capabilities.includes(id))
+        || capabilities.some((id) => id.startsWith('aw.skill-eval.') && id !== 'aw.skill-eval.v4' && id !== 'aw.skill-eval.v5')) {
+        fail('Runner requires aw.skill-eval.v4, aw.skill-eval.v5, and aw.cli-output.v2.')
       }
       if (containsSchemaMarker(value)) {
         fail(`Runner final Skill contains a machine schema marker: ${entry}`)
@@ -292,27 +417,50 @@ export async function verifyEvalRuntimeOwner() {
     'aw-skill-eval-runner',
   )
   const packageJson = JSON.parse(await readFile(path.join(evalRoot, 'package.json'), 'utf8'))
-  if (packageJson.name !== '@lesliechan721/agent-skill-eval') {
-    fail('Built Eval runtime package identity must be @lesliechan721/agent-skill-eval.')
+  if (packageJson.name !== EVAL_PACKAGE_NAME) {
+    fail(`Built Eval runtime package identity must be ${EVAL_PACKAGE_NAME}.`)
   }
   const evalApi = await import(pathToFileURL(evalApiPath).href)
 
   await assertPublicPackageVersions(repositoryRoot)
-  const cliRoot = path.join(repositoryRoot, 'packages/cli')
+  const cliRoot = path.join(repositoryRoot, 'packages', 'cli')
   const cli = JSON.parse(await readFile(path.join(cliRoot, 'package.json'), 'utf8'))
-  if (cli.devDependencies?.[packageJson.name]) fail('AW must be independent of Eval.')
+  if (!cli.dependencies?.[packageJson.name] || cli.devDependencies?.[packageJson.name]) {
+    fail('AW CLI must forward to the locked Eval package via dependencies only.')
+  }
+  const cliImportBoundary = await assertCliEvalImportBoundary(path.join(cliRoot, 'src'))
+
   const { IMPLEMENTED_AW_CAPABILITIES } = await import('../packages/cli/dist/src/commands/aw-capabilities.js')
   const { stdout } = await captureCommand(process.execPath, [path.join(cliRoot, 'dist/index.js'), 'dev', 'eval', '--help', '--json'])
   const help = JSON.parse(stdout)
-  if (!IMPLEMENTED_AW_CAPABILITIES.includes('aw.skill-eval.v4') || help.status !== 'success'
-    || help.data.commands.length !== 1 || help.data.commands[0].command !== 'dev.eval.materialize') {
-    fail('AW must expose aw.skill-eval.v4 through aw dev eval materialize.')
+  const helpCommands = Array.isArray(help?.data?.commands) ? help.data.commands : []
+  const hasMaterialize = helpCommands.some(
+    (entry) => entry.command === 'dev.eval.materialize' && !entry.passthroughExitCode,
+  )
+  const hasAllForwarded = EXPECTED_AW_EVAL_PASSTHROUGH_COMMANDS.every((command) =>
+    helpCommands.some((entry) => entry.command === command && entry.passthroughExitCode === true),
+  )
+  if (
+    !IMPLEMENTED_AW_CAPABILITIES.includes('aw.skill-eval.v4')
+    || !IMPLEMENTED_AW_CAPABILITIES.includes('aw.skill-eval.v5')
+    || help.status !== 'success'
+    || helpCommands.length !== EXPECTED_AW_EVAL_PASSTHROUGH_COMMANDS.length + 1
+    || !hasMaterialize
+    || !hasAllForwarded
+  ) {
+    fail('AW must expose aw.skill-eval.v4 and aw.skill-eval.v5 through aw dev eval materialize and the 8 forwarded Eval subcommands.')
   }
+
   const evalHelp = await captureCommand(process.execPath, [path.join(evalRoot, 'dist/bin.js'), '--help'])
   const commands = JSON.parse(evalHelp.stdout).commands
-  const expected = ['cases validate', 'drivers inspect', 'doctor', 'config show', 'run', 'regrade', 'report']
-  if (commands.length !== expected.length || expected.some((name) =>
-    !commands.some((entry) => entry === name || entry.startsWith(name + ' ')))) fail('Unexpected Eval command surface.')
+  if (
+    !Array.isArray(commands)
+    || commands.length !== EXPECTED_EVAL_BIN_COMMANDS.length
+    || EXPECTED_EVAL_BIN_COMMANDS.some((name) =>
+      !commands.some((entry) => entry === name || entry.startsWith(name + ' ')))
+  ) {
+    fail('Unexpected Eval command surface.')
+  }
   for (const name of ['loadSuites', 'runPlan', 'regrade', 'renderHtmlReport']) {
     if (typeof evalApi[name] !== 'function') fail('Missing Eval owner export ' + name)
   }
@@ -356,8 +504,9 @@ export async function verifyEvalRuntimeOwner() {
       package: packageJson.name,
       version: packageJson.version,
     },
+    cliImportBoundary,
     schemas: [{ name: 'judge-output', digest }],
-    capability: 'aw.skill-eval.v4',
+    capabilities: ['aw.skill-eval.v4', 'aw.skill-eval.v5'],
     commands,
     runnerBundles,
     cleanTarballBins: {

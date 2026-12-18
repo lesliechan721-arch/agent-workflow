@@ -126,6 +126,10 @@ export async function runTrial(
       await instantiate(root, box, c, ref.subject);
       box.env = { ...commandEnv };
       before = await files(box.cwd);
+      const skillFiles = new Set(ref.subject.skills.map((dir) => dir + '/SKILL.md'));
+      if (ref.subject.claude) {
+        for (const file of [...skillFiles]) skillFiles.add(file.replace(/^\.agents\//, '.claude/'));
+      }
       const prepared = await prepareAuth(agent, box, secrets);
       if (level !== 'host-shared') level = prepared;
       checkIsolation(level, target.isolation === 'strict', []);
@@ -133,6 +137,13 @@ export async function runTrial(
       session = await getDriver(driver).openSession({
         ...options,
         cwd: box.cwd,
+        scrub: redact,
+        // Resolve only against the pre-turn disk snapshot. Tool paths never trigger host reads.
+        expectedSkillContent(file) {
+          if (file.split(/[\\/]/).includes('..')) return;
+          const key = path.relative(box.cwd, path.resolve(box.cwd, file)).split(path.sep).join('/');
+          return skillFiles.has(key) ? before.get(key)?.bytes?.toString('utf8') : undefined;
+        },
         env: box.env,
         signal,
         permissionMode: 'auto',
@@ -197,6 +208,7 @@ export async function runTrial(
       driverId: agent.driver,
       driverVersion: version,
       requestedModel: agent.model ?? null,
+      requestedEffort: agent.effort ?? null,
       observedModel: session?.runtimeCapabilities.model ?? null,
       isolation: level,
       stopPolicy: c.stopPolicy,

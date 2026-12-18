@@ -5,8 +5,10 @@ import fs from 'fs-extra'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
+  assertCliEvalImportBoundary,
   assertRunnerSkillBundle,
 } from '../../../../scripts/verify-eval-runtime-owner.mjs'
+import { scanJavaScriptImportSpecifiers } from '../../authoring/scripts/lib/javascript-import-scanner.mjs'
 
 const tempRoots: string[] = []
 
@@ -18,9 +20,8 @@ async function writeRunnerSkill(commands: string | string[]): Promise<string> {
     '---',
     'name: aw-skill-eval',
     'description: Validate, inspect, dry-run, execute, regrade, report, and triage AW Agent Skill Evals.',
+    'compatibility: Requires aw supporting aw.skill-eval.v5 (bundling @lesliechan721/agent-skill-eval >=0.1.0), or standalone aw-skill-eval.',
     '---',
-    '',
-    'Requires @lesliechan721/agent-skill-eval >=0.1.0.',
     '',
     '```sh',
     ...commandLines,
@@ -32,9 +33,21 @@ async function writeRunnerSkill(commands: string | string[]): Promise<string> {
     path.join(root, 'agents', 'openai.yaml'),
     'interface:\n  display_name: AW Skill Eval\npolicy:\n  allow_implicit_invocation: true\n',
   )
-  await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), { schemaVersion: 1, requiredCapabilities: ['aw.skill-eval.v4', 'aw.cli-output.v2'] })
+  await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
+    schemaVersion: 1,
+    requiredCapabilities: ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.cli-output.v2'],
+  })
   for (const name of ['triage', 'suite-and-plan', 'execution-and-safety']) {
     await fs.outputFile(path.join(root, 'references', name + '.md'), '# Reference\n')
+  }
+  return root
+}
+
+async function writeCliSrcFixture(files: Record<string, string>): Promise<string> {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-cli-eval-boundary-'))
+  tempRoots.push(root)
+  for (const [relativePath, content] of Object.entries(files)) {
+    await fs.outputFile(path.join(root, relativePath), content)
   }
   return root
 }
@@ -46,31 +59,56 @@ afterEach(async () => {
 describe('Eval runtime owner gate', () => {
   it.each([
     'aw dev eval materialize --help',
+    'aw dev eval version --json',
+    'aw dev eval --version --json',
+    'aw dev eval cases validate <suite.json...> --json',
+    'aw dev eval config show --json',
+    'aw dev eval config show [--config <file>] [--no-config] --json',
+    'aw dev eval config set-target <name> --platform <platform> --agent <spec> [--tier <tier>...] [--label <text>] [--default] [--no-default] [--config <file>] [--json]',
+    'aw dev eval config set-judge <name> --agent <spec> [--label <text>] [--default] [--config <file>] [--json]',
+    'aw dev eval config set-default-judge <preset-or-spec> [--config <file>] [--json]',
+    'aw dev eval config unset target <name> [--config <file>] [--json]',
+    'aw dev eval config unset judge <name> [--config <file>] [--json]',
+    'aw dev eval config unset default-judge [--config <file>] [--json]',
+    'aw dev eval drivers inspect --json',
+    'aw dev eval drivers inspect --models --json',
+    'aw dev eval drivers inspect [driver[/preset][:model[@effort]]] [--models] [--acp-command <arg>...] --json',
+    'aw dev eval doctor --json',
+    'aw dev eval doctor [--models] [--config <file>] [--no-config] --json',
+    'aw dev eval run --plan <plan.json> --dry-run --json',
+    'aw dev eval run --plan <plan.json> [--suite <file>...] [--target <preset>...] [--tier <tier>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-unrestricted-judge] --dry-run --json',
+    'aw dev eval run --plan <plan.json> --out <new-run-dir> --json',
+    'aw dev eval run --plan <plan.json> --out <new-run-dir> [--suite <file>...] [--target <preset>...] [--tier <tier>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--grade-id <id>] [--allow-unrestricted-judge] [--html <report.html>] --json',
+    'aw dev eval regrade <run-dir> --dry-run --json',
+    'aw dev eval regrade <run-dir> [--suite <updated.json>...] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-partial] [--allow-unrestricted-judge] --dry-run --json',
+    'aw dev eval regrade <run-dir> --json',
+    'aw dev eval regrade <run-dir> [--suite <updated.json>...] [--grade-id <id>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-partial] [--allow-unrestricted-judge] [--html <report.html>] [--compare-grade <base-id>] --json',
+    'aw dev eval report <run-dir> --json',
+    'aw dev eval report <run-dir> [--grade <id>] [--compare-grade <base-id>] [--html <report.html>] --json',
+    'aw dev eval report <run-dir> [--grade <id>] [--compare-grade <base-id>] --html <report.html> --json',
+    'aw-skill-eval version --json',
     'aw-skill-eval cases validate <suite.json...> --json',
-    'aw-skill-eval config show --json',
     'aw-skill-eval config show [--config <file>] [--no-config] --json',
-    'aw-skill-eval drivers inspect --json',
     'aw-skill-eval drivers inspect --models --json',
-    'aw-skill-eval drivers inspect [driver[/preset][:model[@effort]]] [--models] [--acp-command <arg>...] --json',
-    'aw-skill-eval doctor --json',
     'aw-skill-eval doctor [--models] [--config <file>] [--no-config] --json',
-    'aw-skill-eval run --plan <plan.json> --dry-run --json',
-    'aw-skill-eval run --plan <plan.json> [--suite <file>...] [--target <preset>...] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-unrestricted-judge] --dry-run --json',
-    'aw-skill-eval run --plan <plan.json> --out <new-run-dir> --json',
-    'aw-skill-eval run --plan <plan.json> --out <new-run-dir> [--suite <file>...] [--target <preset>...] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--grade-id <id>] [--allow-unrestricted-judge] [--html <report.html>] --json',
-    'aw-skill-eval regrade <run-dir> --dry-run --json',
-    'aw-skill-eval regrade <run-dir> [--suite <updated.json>...] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--allow-partial] [--allow-unrestricted-judge] --dry-run --json',
-    'aw-skill-eval regrade <run-dir> --json',
-    'aw-skill-eval regrade <run-dir> [--suite <updated.json>...] [--grade-id <id>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--allow-partial] [--allow-unrestricted-judge] [--html <report.html>] [--compare-grade <base-id>] --json',
+    'aw-skill-eval run --plan <plan.json> [--suite <file>...] [--target <preset>...] [--tier <tier>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-unrestricted-judge] --dry-run --json',
+    'aw-skill-eval regrade <run-dir> [--strict-isolation] --dry-run --json',
     'aw-skill-eval report <run-dir> --html <report.html> --json',
   ])('accepts a public command %s', async (command) => {
     await expect(assertRunnerSkillBundle(await writeRunnerSkill(command))).resolves.toBeDefined()
   })
 
   it.each([
-    'aw dev eval prepare --help', 'aw dev eval check --json', 'aw skill eval check <plugin>',
-    'aw-skill-eval spec validate <spec>', 'aw-skill-eval audit validate <audit> --spec <spec>',
-    'aw-skill-eval run <spec>', 'aw-skill-eval run', 'aw-skill-eval run --plan <plan.json> --out <new-run-dir> --unsafe',
+    'aw dev eval prepare --help',
+    'aw dev eval check --json',
+    'aw skill eval check <plugin>',
+    'aw dev eval config show [--config <file> | --no-config] --json',
+    'aw dev eval config unset (target <name> | judge <name>) --json',
+    'aw-skill-eval spec validate <spec>',
+    'aw-skill-eval audit validate <audit> --spec <spec>',
+    'aw-skill-eval run <spec>',
+    'aw-skill-eval run',
+    'aw-skill-eval run --plan <plan.json> --out <new-run-dir> --unsafe',
     'aw-skill-eval result validate <result> --spec <spec> --audit <audit>',
     'aw-skill-eval config show [--config <file> | --no-config] --json',
   ])('rejects an undocumented invocation %s', async (command) => {
@@ -95,12 +133,12 @@ describe('Eval runtime owner gate', () => {
     ['README.md', '```console\n$ node helper.mjs\n```'],
     ['SKILL.md', '```shell-session\n$ node helper.mjs\n```'],
     ['SKILL.md', '```terminal\n$ node helper.mjs\n```'],
-    ['SKILL.md', 'Use `env AW_EVAL=1 aw-skill-eval doctor --json`.'],
+    ['SKILL.md', 'Use `env AW_EVAL=1 aw dev eval doctor --json`.'],
     ['SKILL.md', 'Use `python helper.py`.'],
     ['SKILL.md', 'Use `python3 helper.py`.'],
     ['SKILL.md', 'Use `/usr/bin/node helper.mjs`.'],
   ])('rejects undocumented commands in %s (%s)', async (file, content) => {
-    const root = await writeRunnerSkill('aw-skill-eval cases validate <suite.json...> --json')
+    const root = await writeRunnerSkill('aw dev eval cases validate <suite.json...> --json')
     await fs.ensureFile(path.join(root, file))
     await fs.appendFile(path.join(root, file), `\n${content}\n`)
 
@@ -113,30 +151,185 @@ describe('Eval runtime owner gate', () => {
     '```js\nexport function validateSuite(input) { return input.cases.length > 0 }\n```',
     '```json\n{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object"}\n```',
   ])('rejects an embedded implementation in a reference (%s)', async (source) => {
-    const root = await writeRunnerSkill('aw-skill-eval doctor --json')
+    const root = await writeRunnerSkill('aw dev eval doctor --json')
     await fs.appendFile(path.join(root, 'references/suite-and-plan.md'), source)
     await expect(assertRunnerSkillBundle(root)).rejects.toThrow(/embedded/u)
   })
 
   it('rejects missing references and stale capabilities', async () => {
-    const root = await writeRunnerSkill('aw-skill-eval doctor --json')
-    await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), { requiredCapabilities: ['aw.skill-eval.v3'] })
-    await expect(assertRunnerSkillBundle(root)).rejects.toThrow('aw.skill-eval.v4')
+    const root = await writeRunnerSkill('aw dev eval doctor --json')
+    await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
+      requiredCapabilities: ['aw.skill-eval.v4', 'aw.cli-output.v2'],
+    })
+    await expect(assertRunnerSkillBundle(root)).rejects.toThrow('aw.skill-eval.v5')
+
+    await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
+      requiredCapabilities: ['aw.skill-eval.v3', 'aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.cli-output.v2'],
+    })
+    await expect(assertRunnerSkillBundle(root)).rejects.toThrow('aw.skill-eval.v5')
+
+    await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
+      requiredCapabilities: ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.cli-output.v2'],
+    })
     await fs.remove(path.join(root, 'references', 'suite-and-plan.md'))
     await expect(assertRunnerSkillBundle(root)).rejects.toThrow('suite-and-plan.md')
   })
 
   it.each(['scripts/validate-eval-cases.mjs', 'scripts/run-evals'])('rejects any bundled scripts directory entry: %s', async (file) => {
-    const root = await writeRunnerSkill('aw-skill-eval doctor --json')
+    const root = await writeRunnerSkill('aw dev eval doctor --json')
     await fs.outputFile(path.join(root, file), 'export {}\n')
 
     await expect(assertRunnerSkillBundle(root)).rejects.toThrow('unexpected directory: scripts')
   })
 
   it.each(['references/aw-eval-profile.md', 'references/audit-and-triage.md', 'references/other.md'])('rejects an unapproved Runner file: %s', async (file) => {
-    const root = await writeRunnerSkill('aw-skill-eval doctor --json')
+    const root = await writeRunnerSkill('aw dev eval doctor --json')
     await fs.outputFile(path.join(root, file), '# unapproved\n')
 
     await expect(assertRunnerSkillBundle(root)).rejects.toThrow(`unexpected file: ${file}`)
   })
+
+  it('allows commands/eval-forward.ts to resolve only @lesliechan721/agent-skill-eval/bin', async () => {
+    const cliSrc = await writeCliSrcFixture({
+      'index.ts': 'export { forwardEval } from "./commands/eval-forward.js"\n',
+      'commands/eval-forward.ts': [
+        'import { fileURLToPath } from "node:url"',
+        'export function resolveBin() {',
+        '  return fileURLToPath(import.meta.resolve("@lesliechan721/agent-skill-eval/bin"))',
+        '}',
+      ].join('\n'),
+    })
+
+    await expect(assertCliEvalImportBoundary(cliSrc)).resolves.toMatchObject({
+      allowedFile: 'commands/eval-forward.ts',
+      allowedSpecifier: '@lesliechan721/agent-skill-eval/bin',
+    })
+  })
+
+  it.each([
+    [
+      'static import from another CLI module',
+      {
+        'commands/eval-forward.ts': 'export const bin = import.meta.resolve("@lesliechan721/agent-skill-eval/bin")\n',
+        'commands/skill-eval.ts': 'import { runPlan } from "@lesliechan721/agent-skill-eval"\nexport const run = runPlan\n',
+      },
+      /commands\/skill-eval\.ts/u,
+    ],
+    [
+      'bin resolution from another CLI module',
+      {
+        'commands/eval-forward.ts': 'export const bin = import.meta.resolve("@lesliechan721/agent-skill-eval/bin")\n',
+        'index.ts': 'export const bin = import.meta.resolve("@lesliechan721/agent-skill-eval/bin")\n',
+      },
+      /index\.ts/u,
+    ],
+    [
+      'relative path import into agent-skill-eval',
+      {
+        'commands/eval-forward.ts': 'export const bin = import.meta.resolve("@lesliechan721/agent-skill-eval/bin")\n',
+        'commands/other.ts': 'import { loadSuites } from "../../../agent-skill-eval/src/index.js"\nexport { loadSuites }\n',
+      },
+      /commands\/other\.ts/u,
+    ],
+    [
+      'library API import inside commands/eval-forward.ts',
+      {
+        'commands/eval-forward.ts': [
+          'import { runPlan } from "@lesliechan721/agent-skill-eval"',
+          'export const bin = import.meta.resolve("@lesliechan721/agent-skill-eval/bin")',
+          'export { runPlan }',
+        ].join('\n'),
+      },
+      /commands\/eval-forward\.ts/u,
+    ],
+    [
+      'dynamic import inside commands/eval-forward.ts',
+      {
+        'commands/eval-forward.ts': [
+          'export const bin = import.meta.resolve("@lesliechan721/agent-skill-eval/bin")',
+          'export async function load() { return import("@lesliechan721/agent-skill-eval/bin") }',
+        ].join('\n'),
+      },
+      /commands\/eval-forward\.ts/u,
+    ],
+    [
+      'non-bin subpath resolve inside commands/eval-forward.ts',
+      {
+        'commands/eval-forward.ts': 'export const api = import.meta.resolve("@lesliechan721/agent-skill-eval")\n',
+      },
+      /commands\/eval-forward\.ts/u,
+    ],
+    [
+      'missing commands/eval-forward.ts',
+      {
+        'index.ts': 'export const ok = true\n',
+      },
+      /eval-forward\.ts/u,
+    ],
+  ])('rejects CLI-to-Eval import boundary violation: %s', async (_label, files, pattern) => {
+    const cliSrc = await writeCliSrcFixture(files)
+    await expect(assertCliEvalImportBoundary(cliSrc)).rejects.toThrow(pattern)
+  })
+})
+
+const resolveBin = 'import.meta.resolve("@lesliechan721/agent-skill-eval/bin")'
+
+it.each([
+  ['require', 'require'],
+  ['import', 'dynamic-import'],
+  ['require.resolve', 'require-resolve'],
+])('scans %s after a dot inside template text', (callee, kind) => {
+  const source = 'const x = `${prefix}.${' + callee + '("./ext.js")}`;'
+  expect(scanJavaScriptImportSpecifiers(source)).toEqual([{ kind, specifier: './ext.js' }])
+})
+
+it('ignores parentheses in tagged template text', () => {
+  expect(scanJavaScriptImportSpecifiers('const x = require`(${"./not-a-call.js"})`;')).toEqual([])
+})
+
+it.each([
+  `import(${resolveBin})`,
+  'const a = 1; export const x = `${a}.${import(' + resolveBin + ')}`;',
+  `const bin = ${resolveBin}; require(bin)`,
+  `import { createRequire as load } from "node:module"; load(import.meta.url)(${resolveBin})`,
+])('rejects in-process loading in the Eval forwarder: %s', async (source) => {
+  const root = await writeCliSrcFixture({ 'commands/eval-forward.ts': source })
+  await expect(assertCliEvalImportBoundary(root)).rejects.toThrow(/eval-forward/)
+})
+
+it.each([
+  'const a = 1; export const y = `${a}.${import("@lesliechan721/agent-skill-eval")}`;',
+  'const x = `.${' + resolveBin + '}`;',
+  "import('@lesliechan721/' + 'agent-skill-eval')",
+  "const pkg = '@lesliechan721/agent-skill-eval'; import(pkg)",
+  "const pkg: string = '@lesliechan721/agent-skill-eval'; import(pkg)",
+  "let pkg = '@lesliechan721/agent-skill-eval'; import(pkg)",
+  "var pkg: Extract<string | number, string> = '@lesliechan721/agent-skill-eval'; import(pkg)",
+  "const pkg = '@lesliechan721/' + 'agent-skill-eval'; import(pkg)",
+  'const pkg = `@lesliechan721/agent-skill-eval`; import(pkg)',
+  'const base = "agent-"; const pkg = `@lesliechan721/${base}` + "skill-eval"; import(pkg)',
+  "const pkg = 'agent-skill-eval'; import(`@lesliechan721/${pkg}`)",
+  "require.resolve('../agent-' + 'skill-eval/dist/bin.js')",
+  'import(`@${owner}/agent-skill-eval/${file}`)',
+  'import.meta.resolve(`@lesliechan721/${"agent-skill-eval"}`)',
+  'export { foo } from "@lesliechan721/agent-skill-\\x65val"',
+])('checks Eval imports in expressions: %s', async (source) => {
+  const root = await writeCliSrcFixture({ 'commands/eval-forward.ts': resolveBin, 'other.ts': source })
+  await expect(assertCliEvalImportBoundary(root)).rejects.toThrow(/other.ts/)
+})
+
+it('ignores notes, comments and literal examples outside import expressions', async () => {
+  const root = await writeCliSrcFixture({
+    'commands/eval-forward.ts': resolveBin + '; // import(bin)',
+    'other.ts': [
+      "export const docs = './agent-skill-eval-notes.md'; /* require('@lesliechan721/agent-skill-eval') */",
+      "const pkg: string = './safe.js'",
+      "const note = 'agent-skill-eval'",
+      "import(pkg)",
+      'const other = `./other.js`',
+      "consoleLog('agent-skill-eval')",
+      "import(other)",
+    ].join('\n'),
+  })
+  await expect(assertCliEvalImportBoundary(root)).resolves.toMatchObject({ verified: true })
 })

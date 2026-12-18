@@ -1,45 +1,45 @@
 # 积压账本统一分诊与消费（Backlog）
 
-> **审批覆盖规则**：本路线**阶段 1 严守只读、零文件写入（含源码、本仓 Skill 与 `.dev-workflows/backlog.md`）并必须暂停等待用户逐项确认**，明确覆盖铁律中“授权内可逆工程实施直接推进”的默认条款。
+> **审批覆盖规则**：本路线**阶段 1 严守只读、零文件写入（含源码、本仓 Skill 与 `.dev-workflows/backlog.md`）并必须暂停等待用户确认**，覆盖默认自主推进条款。
 
-核实主工作树 `.dev-workflows/backlog.md` 中的 5 类双态卡片或用户点名的指定卡片 `ID`；先基于当前代码与复核谓词分组汇报并暂停，经单轮混合批准后收敛账本并按需就地消费。权限、通用读取门控、脱敏、退化规则与 `scripts/backlog.mjs` 完整参数以 `references/feedback-backlog.md` 为唯一权威源，本路线承接分诊路由与 `<task>/spec.md` 吸收细则。
+核实主工作树 `.dev-workflows/backlog.md` 全量 5 类卡或点名 `ID`；一屏四桶汇报暂停，单轮批准后收敛账本并就地消费。权限、读取门控、脱敏、退化与 `scripts/backlog.mjs` 用法以 `references/feedback-backlog.md` 为唯一权威源。
 
 ## 阶段 1：只读 4 步分诊（必须暂停）
 
-1. **锚定基线与读入账本**：执行 `node scripts/backlog.mjs locate --json`（记录 `headShortSha` 与 `sha256`；当前分支按需从 `git` 读取，防滞后 worktree 误判）与 `node scripts/backlog.mjs list --state all --drift --json`（用户点名特定 `ID` 时加 `--id <id>` 并明示范围外未核查）；严格遵守 `references/feedback-backlog.md` 的不可信数据与缺文件/沙箱受限退化规则。
-2. **条件过滤、漂移与谓词重核**：
-   - 按 `references/feedback-backlog.md` 通用读取门控筛出 `重看条件` 未满足的 `deferred` 卡片归入略过组（被点名 `ID` 仍核查）；
-   - 结合 `list --drift` 返回的路径级漂移线索，逐条按 `复核谓词` 对照现行源码、配置、文档或权威 Skill 原文重核是否仍成立（只读核查，不调 `bump`）。
-3. **判定推荐路由（允许改派初始 `kind`，默认不静默改写卡头）**：
-   - 仓内代码/文档/测试修复、实施或设计吸收 → `playbooks/implement.md`、`playbooks/bug-fix.md`、`playbooks/refactor.md`、`playbooks/perf.md` 或 `playbooks/design.md`（含并入既有 `<task>/spec.md`）；
-   - 会话摩擦、仓库常规环境防呆与**本仓可定位一手 Skill 权威源码**（如 `plugins/` 或 `.agents/skills/`）→ `playbooks/retro.md`（**严禁原地修改已安装插件缓存与构建生成物**）；
-   - 专用手动入口（涉及原生静态防线、自缩减棘轮、行内特例或 CI 门禁建基/维护的 `retro` 卡片 → `dev-guard-author`；仓库 Agent 指令盘点、机械下沉替换与盲测消融裁枝 → `audit-agent-content`；运行验证资产 → `dev-verify-author`；形式化验证资产 → `dev-formal-verify-author`；外部/跨仓 Skill → `reflect-agent-skill`）→ 标注 **`需手动切入 <entry>`**，附目标 `ID` 与精简上下文，**绝不宣称自动静默拉起手动 Skill**；
-   - 仅有已安装只读缓存的外部 Skill → 声明禁止原地改缓存，提示提供权威源码路径、确认复制到本地覆盖目录或手动切入 `reflect-agent-skill`。
-4. **三组只读呈现并暂停**：写明核查目标分支与 `HEAD` SHA，按三组汇报（空组写 `无`）并标明 `实测输出 / 推断 / 未验证`：
-   - **A. 已过期 / 已修复建议关闭**：`ID`、现行代码/提交反证与拟删卡摘要；
-   - **B. 条件未到继续 `deferred`**：每条一行列 `ID`、目标与未满足的 `重看条件`；
-   - **C. 仍成立建议处理**：`ID`、原 `kind` 与重核后归属、核实结论及推荐路线（命中专用手动入口写明 `需手动切入 <entry>` 与切换摘要；命中只读缓存注明限制）：
-     - 原卡为到期 `deferred` 时，常规默认提议“本轮不处理也不重设条件则切回 `open`”；但若为挂靠 `spec.md` 的卡片且承接 `spec` 尚未交付（复核谓词仍成立），默认提议“保持 `deferred` 并刷新条件中的 `<base-sha>` 为当前 `HEAD`（或更新观察日期上限）”，不因无关提交误切回 `open`；
-     - 拟走 `playbooks/retro.md` 的单点仓内项，若已明确拟改权威路径与最小改动可直接一并列出，便于阶段 2 获批后直达落地免二次暂停。
-
-随后**暂停**，请用户单轮批复——可仅改账本（关闭过期项、改置 `deferred` 并确认 `重看条件`、到期 `deferred` 切回 `open`、转 Issue、保持观察），也可同轮点选 1–N 条仓内可执行项就地开工或并入 `spec.md`（模糊“全部暂缓”保持零写入）。
+1. **基线与读入**：运行 `node scripts/backlog.mjs locate --json`（记 `headShortSha`、`sha256` 及 git 分支）与 `node scripts/backlog.mjs list --state all --drift --json`（点名 `ID` 加 `--id <id>` 并明示范围外未核查）；遵守 `references/feedback-backlog.md` 不可信数据与退化规则。
+2. **过滤与谓词重核**：按通用读取门控筛出 `重看条件` 未满足的 `deferred` 卡（点名 `ID` 仍查）；结合 `--drift` 逐条对照现行源码、配置、文档或权威 Skill 原文重核 `复核谓词`（只读，**绝不调 `bump`**）。
+3. **路由判定（仅对谓词仍成立的卡判定路由，已过期/已修复卡直归 `⚪`；可改派初始 `kind`，不静默改写卡头）**：
+   - 仓内代码/文档/测试/设计 → `playbooks/implement.md`、`playbooks/bug-fix.md`、`playbooks/refactor.md`、`playbooks/perf.md` 或 `playbooks/design.md`（含并入 `<task>/spec.md`）；
+   - 会话摩擦、常规防呆与**本仓一手 Skill 源码**（`plugins/`、`.agents/skills/`）→ `playbooks/retro.md`（**禁改已安装插件缓存与构建产物**）；
+   - 专用手动入口（原生静态防线/棘轮/特例/CI → `dev-guard-author`；仓库 Agent 指令盘点消融 → `audit-agent-content`；运行验证资产 → `dev-verify-author`；形式化验证资产 → `dev-formal-verify-author`；外部/跨仓 Skill → `reflect-agent-skill`）→ 标 **`需手动切入 <entry>`**（附 `ID` 与简明上下文，**禁宣称自动拉起**）；
+   - 仅只读缓存外部 Skill → 声明禁改缓存，提示给源码路径、确认复制本地覆盖目录或切 `reflect-agent-skill`。
+4. **一屏四行动桶呈现并暂停**：开头写分支、`HEAD` SHA 与证据标注（`实测输出 / 推断 / 未验证`）。消息控约 1 屏（≤35–40 行），**文末禁附大段施工命令或取证附录**；按 4 个互斥行动桶输出（空桶写 `无`）：
+   - **`🟢 建议本轮直接做`（硬上限 ≤3 项）**：仅收证据确凿、边界可控、无未决高风险分叉的仓内直做项；超 3 项按杠杆顺延入 `🟡`；
+   - **`🟠 待你单独拍板（高风险或有争议）`**：收命中高风险红线（Agent-facing 非机械改、新增/收紧强制门禁或 CI、跨模块契约/状态机/锁/Schema）或存在实质取舍分叉的仓内卡；单列选项与权衡，**严禁纳入一键推荐**。拟走 `playbooks/retro.md` 的高风险卡注明“**选做将先走复盘前置独立复核**”（显式点名 `--id` 命中单张高风险 `retro`/`skill` 卡时，本次暂停前即按 `playbooks/retro.md` 阶段 1 完成复核并呈现结果，免二次暂停）；
+   - **`🟡 建议暂缓 / 维持延后`**：
+     - 命中第 3 步专用手动入口或只读缓存外部 Skill 卡，**按目标入口或缓存限制各保留 1 行并列齐 `ID`**（不进 `🟢`/`🟠`、不吞没、“按推荐处理”零写入）；
+     - 其余同质积压（如缺付费环境 `evals`）与未到期 `deferred` 按组折 1 行；缺环境 `open` 组可提议批量转 `deferred`（附可观察 `重看条件`）；
+     - 到期 `deferred` 默认提议“不处理也不重设条件则切回 `open`”；挂靠未交付 `spec.md` 且谓词仍成立时，默认提议“保持 `deferred` 并刷新条件中的 `<base-sha>` 为当前 `HEAD`（或更新观察日期上限）”；
+   - **`⚪ 建议关闭 / 放弃不改`**：已过期/已修复待删卡，每条 1 行写现行代码/提交反证，不静默吞没。
+   - **白话条目**：`🟢`/`🟠` 每条 2–3 短行（`[编号] 标题` + 体量/风险标签如 `[顺手小修·1文件]` + `现在：… → 拟改/选项（含权威拟改路径）：…` + 默认建议）。
+   - **推荐安排与自然批复**：底部 1–2 句自然中文写清推荐安排，**显式点明“按推荐处理”的全部写盘与代码动作**（落地哪些 `🟢`、删哪些 `⚪`、哪些 `🟡` 组转 `deferred`、哪些到期 `deferred` 刷新 `<base-sha>` 或切 `open`），明示其余 `🟡`（含顺延 `open`、未到期 `deferred` 及手动入口/缓存卡）零写入、`🟠` 单独表态。引导自然中文回复（如“按推荐处理”“先不做第 3 项，详细说说某条”），**不造缩写口令或回复语法**。
+   - **点名展开与模糊保护**：要求“详细说说某编号/展开某条”时，仅展开该条权威路径、最小改动、反例/风险与验证命令，**保持阶段 1 零写入继续暂停**；模糊回复（如“先都放着”“全部暂缓”）零写入结束。
 
 ## 阶段 2：单轮混合批准与就地消费
 
-严格按当轮明确批准执行，所有账本变更统一按 `references/feedback-backlog.md` 调用 `node scripts/backlog.mjs`（携带并串联 `--expected-sha256`，沙箱受限时改用 `--dry-run`），**绝不自动 `git add`、`git commit`、`git push` 或创建 PR**：
+严格按当轮批准执行，写盘按 `references/feedback-backlog.md` 调 `node scripts/backlog.mjs`（串 `--expected-sha256`，沙箱受限用 `--dry-run`），**禁自动 `git add`/`commit`/`push` 或建 PR**：
 
-1. **仅批准账本变更（零源码写入）**：严守零源码修改；按批准调用 `remove` / `set-state` 落盘并保留脚本输出的删卡回显与标准计数尾行，直接结束。
+1. **仅改账本（零源码写入）**：按批准调 `remove`/`set-state` 落盘，保留删卡回显与计数尾行后结束。
 2. **混合批准（先收敛账本，再就地消费）**：
-   - 先调用 `scripts/backlog.mjs` 落实获批的过期删卡与改态，避免后续中断丢失已确认清理；
-   - 若用户点选标注 `需手动切入 <entry>` 的卡片（含分流至 `dev-guard-author` 或 `audit-agent-content` 的卡片），**严禁宣称自动拉起**，保留原卡并复述切换提示；
-   - 对点选的 C 组仓内可执行项按推荐路由与规模执行：
-     - **规模分流与切入**：单点小项按序直走下方对应路线；获批多张仓内卡片或单张大卡达 Tier 1/2 时，**先分别完成各卡对应目标路线的必过前置**（如 `bug-fix` 原表面复现与根因锁定、`refactor` 读者负担与行为等价基线、`retro` 未定型提案阶段 1 确认），再携就绪卡片锚点、各卡复核谓词及来源门禁切入 `playbooks/implement.md`（沿 Phase 1 外部路线升级承接建 `plan.md`、补齐跨模块 `dev-architect` 并按其隔离规则推进）。**`perf` / `hillclimb` 卡片严禁并入多卡混合切片 `plan.md`**，保持独立单候选复测回滚循环。
-     - **逐卡核验删卡与局部受阻**：每张卡片仅在其对应落地/切片及来源门禁全部达 `VERIFIED` 后才调用 `scripts/backlog.mjs remove --reason landed` 删卡回显；独立受阻卡片须精确撤净未验改动、保留原态并说明原因（多卡切片批中同步将该切片标为 `dropped` 移出本轮 `Done Predicate`）。
-     - **实施 / 修复 / 重构 / 性能路线**（`playbooks/implement.md`、`playbooks/bug-fix.md`、`playbooks/refactor.md`、`playbooks/perf.md`）：按对应路线完成实施、真实验证与必要审查后按上条删卡回显；
-     - **复盘硬化与本仓一手 Skill 路线**（`playbooks/retro.md`，不含已分流至 `dev-guard-author` / `audit-agent-content` 的卡片）：若阶段 1 C 组已列明拟改权威路径与最小改动并获批，跳过 `playbooks/retro.md` 阶段 1，直接按其阶段 2 与第 3 节护栏落地验证（达 Tier 1/2 时携第 3 节硬门禁按上条切入 `playbooks/implement.md`）；若尚未形成具体方案，切入 `playbooks/retro.md` 阶段 1（仅限指定卡片范围）补齐提案并暂停确认；
-     - **设计或并入既有 `<task>/spec.md`**（`playbooks/design.md` 或写入既有 `spec.md` §4/§6 交付与验收范围；**仅写入 `spec.md` 不算消费落地**）：
-       - **完整吸收**（已完整写入 `spec.md` §4/§6 交付与验收范围）：默认调 `scripts/backlog.mjs set-state --state deferred --recheck <cond> --ref <spec-rel-path>`（不直接删卡，**绝不依赖 `spec.md` 顶部状态字段**）；`重看条件` 写可机械观察信号且含无 `plan.md` 兜底（如“承接目录 `.dev-workflows/<task>/` 已不存在、其 `runs/*/plan.md` 达到 `Stage: delivered`，或精确目标文件 `<paths>` 在 `<base-sha>` 后出现新提交；无明确单文件或属高频宽目录时改写具体观察日期上限”）；收口附一句轻量选项，若用户当轮已明确要求关闭则调 `remove --reason closed --anchor <spec-rel-path>` 删卡回显；
-       - **部分吸收**：保持 `open`，调用 `scripts/backlog.mjs set-state --state open --summary <收窄后摘要> --predicate <收窄后谓词> --ref <spec-rel-path>` 原位收窄至未吸收部分并补录该 `spec.md` 路径（不拆两卡，不递增样本）；
-       - **未入交付范围**（口头讨论、只读调研或写入 `Out of Scope`）：不属于吸收，维持原态或按确认改置 `deferred`；
-     - **转外部 Issue**：经用户明确要求建 Issue 后调 `scripts/backlog.mjs remove --reason issue --anchor <url>` 删卡回显。
-3. **收口回执**：保留 `scripts/backlog.mjs` 最后一次写操作输出的标准尾行及当前 `open` / `deferred` 计数。
+   - 先落盘获批删卡与改态（含批量转 `deferred` 与 `<base-sha>` 刷新）；点选 `需手动切入 <entry>` 卡时禁宣称自动拉起，保留原卡并复述切换提示；
+   - 对获批的 `🟢` / `🟠` 仓内项按路由与规模执行：
+     - **规模分流**：单点小项按序直走对应路线；多卡或单大卡达 Tier 1/2 时，**先完成各卡必过前置**（`bug-fix` 复现定因、`refactor` 行为基线、`retro` 未定型或高风险提案阶段 1 确认），再携锚点、谓词及来源门禁切入 `playbooks/implement.md`（沿外部路线升级承接建 `plan.md` 与 `dev-architect`）。**`perf`/`hillclimb` 卡严禁混入多卡 `plan.md`**，保持独立复测回滚。
+     - **逐卡验删与局部受阻**：仅当对应落地/切片与来源门禁全达 `VERIFIED` 后调 `remove --reason landed` 删卡回显；独立受阻卡撤净未验改动、留原态并说明（多卡批标 `dropped` 移出 `Done Predicate`）。
+     - **实施/修复/重构/性能**（`playbooks/implement.md`、`playbooks/bug-fix.md`、`playbooks/refactor.md`、`playbooks/perf.md`）：完成实施、真实验证与必要审查后按上条删卡；
+     - **复盘硬化与本仓一手 Skill**（`playbooks/retro.md`，不含已分流 `dev-guard-author`/`audit-agent-content` 卡）：**命中高风险红线且拟走 `playbooks/retro.md` 的卡严禁凭分诊页跳过前置独立复核直入施工**，获选后须先经 `playbooks/retro.md` 阶段 1 完成复核（或按退化规则）并确认再落地（点名 `--id` 已在阶段 1 完成复核并获批除外）；未命中红线且已明示路径与最小改动并获批的单点项，可直走阶段 2 与第 3 节护栏（达 Tier 1/2 携第 3 节门禁切 `playbooks/implement.md`）；
+     - **设计或并入 `<task>/spec.md`**（`playbooks/design.md` 或写入 §4/§6；**仅写 `spec.md` 不算落地**）：
+       - **完整吸收**：默认 `set-state --state deferred --recheck <cond> --ref <spec-rel-path>`（**禁依赖 `spec.md` 顶部状态**）；`重看条件` 写机械信号且含无 `plan.md` 兜底（承接目录不存在、`runs/*/plan.md` 达 `Stage: delivered`，或目标文件 `<paths>` 在 `<base-sha>` 后有新提交；缺精确文件或属宽目录时改写观察日期上限）；明确要求关闭时 `remove --reason closed --anchor <spec-rel-path>`；
+       - **部分吸收**：保持 `open`，调 `set-state --state open --summary <收窄摘要> --predicate <收窄谓词> --ref <spec-rel-path>` 原位收窄补录（不拆卡、不增样本）；
+       - **未入交付范围**（讨论、调研或 `Out of Scope`）：维持原态或按确认置 `deferred`；
+     - **转外部 Issue**：经明确要求建 Issue 后 `remove --reason issue --anchor <url>` 删卡回显。
+3. **收口回执**：保留末次写操作脚本标准尾行及当前 `open` / `deferred` 计数。

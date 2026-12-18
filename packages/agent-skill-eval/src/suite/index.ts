@@ -2,7 +2,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { computeCanonicalDirectoryDigest } from '@lesliechan721/aw-plugin-core/skill-digest';
 import { digest, ensure, json, noLinks, relative, safePath, sha, walk } from '../common.js';
-import { agent, bool, content, dict, integer, list, one, shape, string, unique } from '../validate.js';
+import { agent, bool, content, dict, integer, list, one, parseTier, shape, string, unique } from '../validate.js';
 import type { EvalCaseV1, EvalSuiteV1, EvalWarning } from '../types.js';
 
 export type ResolvedCase = EvalCaseV1 & {
@@ -142,6 +142,7 @@ export function parseSuite(input: unknown): EvalSuiteV1 {
       id: caseKeyPart,
       'title?': string,
       'targetSkill?': string,
+      'targetTier?': parseTier,
       'defaults?': shape({
         'timeoutMs?': integer(),
         'maxTurns?': integer(),

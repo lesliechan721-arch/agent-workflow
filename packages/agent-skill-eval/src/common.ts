@@ -19,6 +19,11 @@ export function ensure(condition: unknown, context: string): asserts condition {
   if (!condition) throw new EvalError('invalidArguments', 'Invalid ' + context, 2);
 }
 
+// Apply only to scrubbed text. Unicode mode matches lone surrogates, never intact pairs.
+export function clipDiagnostic(text: string, limit: number, tail = false): string {
+  return (tail ? text.slice(-limit) : text.slice(0, limit)).replace(/[\ud800-\udfff]/gu, '');
+}
+
 export function envValue(env: NodeJS.ProcessEnv, name: string, windows = process.platform === 'win32') {
   return windows ? Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1] : env[name];
 }

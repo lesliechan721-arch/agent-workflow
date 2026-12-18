@@ -1,1 +1,1 @@
-TEST DOUBLE. Deterministic read-only stub for config show / drivers inspect --models / doctor --models / cases validate; refuses run/regrade. Never use as production CLI.
+TEST DOUBLE. Deterministic read-only `aw` / `aw-skill-eval` stub for config show / drivers inspect --models / doctor --models / cases validate / version; refuses run/regrade and config writes. Never use as production CLI.

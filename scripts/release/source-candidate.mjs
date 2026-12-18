@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 
 import { CLI_RELEASE_PACKAGES, assertProductDependencies, productDependencies, repoRoot as defaultRepoRoot, runReleaseGit } from './common.mjs';
 import { normalizeStableTargetVersion } from './release-model.mjs';
-import { matchesHistoricalLockfile, normalizeVersionTargets, setReleaseTargets, synchronizeCliLockfile } from './release-target.mjs';
+import { publishedCliTopology, matchesHistoricalLockfile, normalizeVersionTargets, setReleaseTargets, synchronizeCliLockfile } from './release-target.mjs';
 
 const VERSION = '(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-beta\\.([1-9]\\d*))?';
 const SOURCE_TAG = new RegExp(`^release/(cli|catalog)/v(${VERSION})$`);
@@ -57,7 +57,13 @@ async function readJson(repoRoot, commit, relativePath) {
   return { ...blob, value };
 }
 
-function withoutVersionFields(value, relativePath, historical) {
+export async function readPublishedCliTopology(root, commit, env = process.env) {
+  const read = async (relativePath) => (await runReleaseGit(['show', `${commit}:${relativePath}`], { cwd: root, env })).stdout;
+  const manifests = await Promise.all(CLI_RELEASE_PACKAGES.map(async ({ relativePath }) => JSON.parse(await read(relativePath))));
+  return publishedCliTopology(manifests, await read('pnpm-lock.yaml'));
+}
+
+function withoutVersionFields(value, relativePath, topology) {
   const normalized = structuredClone(value);
   if (relativePath === CATALOG_METADATA) {
     if (normalized.catalog) delete normalized.catalog.version;
@@ -65,7 +71,7 @@ function withoutVersionFields(value, relativePath, historical) {
     delete normalized.cli;
   } else {
     delete normalized.version;
-    for (const [field, names] of Object.entries(productDependencies(value.name, historical))) {
+    for (const [field, names] of Object.entries(productDependencies(value.name, topology))) {
       for (const name of names) delete normalized[field]?.[name];
     }
   }
@@ -76,7 +82,11 @@ async function assertVersionOnlyDiff(repoRoot, sourceHead, candidateHead, produc
   const { stdout } = await git(repoRoot, [
     'diff', '--no-renames', '--name-only', '-z', sourceHead, candidateHead, '--',
   ]);
-  for (const relativePath of stdout.split('\0').filter(Boolean)) {
+  const changed = stdout.split('\0').filter(Boolean);
+  const topology = allowLegacyHistory && changed.some((file) =>
+    file === 'pnpm-lock.yaml' || CLI_PACKAGES.some((entry) => entry.path === file))
+    ? await readPublishedCliTopology(repoRoot, sourceHead) : 'phase2b';
+  for (const relativePath of changed) {
     const cliPath = [CLI_TARGETS, 'pnpm-lock.yaml', ...CLI_PACKAGES.map((entry) => entry.path)].includes(relativePath);
     const catalogPath = relativePath === CATALOG_METADATA
       || /^plugins\/[a-z0-9]+(?:-[a-z0-9]+)*\/\.agents-plugin\/plugin\.json$/.test(relativePath);
@@ -91,7 +101,7 @@ async function assertVersionOnlyDiff(repoRoot, sourceHead, candidateHead, produc
       const oldTarget = normalizeVersionTargets((await readJson(repoRoot, sourceHead, CLI_TARGETS)).value);
       const nextTarget = normalizeVersionTargets((await readJson(repoRoot, candidateHead, CLI_TARGETS)).value);
       if (allowLegacyHistory
-        ? !matchesHistoricalLockfile(before.contents, after.contents, oldTarget.cli, nextTarget.cli)
+        ? !matchesHistoricalLockfile(before.contents, after.contents, oldTarget.cli, nextTarget.cli, topology)
         : after.contents !== synchronizeCliLockfile(before.contents, oldTarget.cli, nextTarget.cli)) {
         throw new Error('Source candidate lockfile changes exceed necessary CLI version synchronization.');
       }
@@ -105,11 +115,8 @@ async function assertVersionOnlyDiff(repoRoot, sourceHead, candidateHead, produc
     } catch (error) {
       throw new Error(`Invalid candidate JSON: ${relativePath}.`, { cause: error });
     }
-    const historical = allowLegacyHistory && (oldValue.name === '@lesliechan721/aw'
-      ? Boolean(oldValue.dependencies?.['@lesliechan721/agent-skill-eval'])
-      : !oldValue.dependencies?.['@lesliechan721/aw-plugin-core']);
     if (!isDeepStrictEqual(
-      withoutVersionFields(oldValue, relativePath, historical), withoutVersionFields(nextValue, relativePath, historical),
+      withoutVersionFields(oldValue, relativePath, topology), withoutVersionFields(nextValue, relativePath, topology),
     )) throw new Error(`Source candidate changes non-version fields: ${relativePath}.`);
     if (relativePath.endsWith('/.agents-plugin/plugin.json')) {
       normalizeStableTargetVersion(nextValue.version, `${relativePath} version`);

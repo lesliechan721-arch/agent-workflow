@@ -22,7 +22,7 @@ async function fixture(change?: (manifests: Array<Record<string, any>>) => void)
   roots.push(root);
   const manifests = names.map((name, index) => ({
     name, version: '1.2.3',
-    ...(index < 2 ? { dependencies: { [names[2]!]: '1.2.3' } } : {}),
+    ...(index < 2 ? { dependencies: { [names[2]!]: '1.2.3', ...(index === 0 ? { [names[1]!]: '1.2.3' } : {}) } } : {}),
     ...(index < 2 ? { optionalDependencies: Object.fromEntries(nativeNames.map((entry) => [entry, '1.2.3'])) } : {}),
     ...(index >= 3 ? { os: ['win32'], cpu: [['x64', 'arm64'][index - 3]] } : {}),
   }));
@@ -75,7 +75,9 @@ describe('local five-package CLI installation', () => {
     ['foreign package', (entries: any[]) => { entries[0].name = '@foreign/cli'; }, 'CLI tarball must contain'],
     ['different version', (entries: any[]) => { entries[1].version = '1.2.4'; }, 'same package version'],
     ['workspace reference', (entries: any[]) => { entries[1].optionalDependencies[nativeNames[0]!] = 'workspace:*'; }, 'exact package version'],
-    ['sibling', (entries: any[]) => { entries[0].dependencies[names[1]!] = '1.2.3'; }, 'must not depend'],
+    ['missing Eval', (entries: any[]) => { delete entries[0].dependencies[names[1]!]; }, 'exact package version'],
+    ['floating Eval', (entries: any[]) => { entries[0].dependencies[names[1]!] = '^1.2.3'; }, 'exact package version'],
+    ['reverse edge', (entries: any[]) => { entries[1].dependencies[names[0]!] = '1.2.3'; }, 'must not depend'],
     ['private dependency', (entries: any[]) => { entries[1].dependencies['@lesliechan721/aw-process-runtime'] = '*'; }, 'must not depend'],
     ['missing CLI helper', (entries: any[]) => { delete entries[0].optionalDependencies[nativeNames[1]!]; }, 'exact package version'],
     ['missing Eval Core', (entries: any[]) => { delete entries[1].dependencies[names[2]!]; }, 'exact package version'],

@@ -35,7 +35,20 @@ type HelpOption = {
   defaultValue?: unknown;
 };
 
-it.each(publicTree(buildProgram()).map(({ argv, command }) => ({
+const evalLeaves = ['cases', 'config', 'drivers', 'doctor', 'run', 'regrade', 'report', 'version'];
+
+it('marks only forwarded Eval children in both group help formats', async () => {
+  const { data } = JSON.parse(await invoke(['dev', 'eval', '--help', '--json']));
+  const text = await invoke(['dev', 'eval', '--help']);
+  expect(data.commands.filter((child: { passthroughExitCode?: boolean }) => child.passthroughExitCode === true)
+    .map((child: { name: string }) => child.name).sort()).toEqual([...evalLeaves].sort());
+  expect(data.commands).toContainEqual(expect.objectContaining({ command: 'dev.eval.materialize' }));
+  expect(text.match(/\[passthrough\]/gu)).toHaveLength(8);
+  expect(text).not.toMatch(/materialize.*\[passthrough\]/u);
+});
+
+it.each(publicTree(buildProgram()).filter(({ argv }) =>
+  !(argv[0] === 'dev' && argv[1] === 'eval' && evalLeaves.includes(argv[2]!))).map(({ argv, command }) => ({
   argv,
   id: argv.join('.') || 'aw',
   arguments: command.registeredArguments.map((argument) => argument.name()),

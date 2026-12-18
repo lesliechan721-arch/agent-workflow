@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildHtmlReportModel,
   renderHtmlReport,
+  terminalTable,
   type HtmlReportModel,
 } from '../../src/report/html-report.js';
 import type { Grade } from '../../src/grader/index.js';
@@ -56,6 +57,7 @@ function makeGrade(gradeId: string, trials: GradedTrial[], k = 3): Grade {
   const caseKeys = [...new Set(trials.map((t) => t.caseKey))];
   return {
     gradeId,
+    resolvedJudges: [],
     createdAt: '2026-12-15T00:00:00.000Z',
     summary: summarize(trials, k),
     cells: Object.fromEntries(
@@ -526,6 +528,14 @@ describe('r2 Variant A HTML report', () => {
 
     const v1 = makeGrade('v1', v1Trials, 3);
     const v2 = makeGrade('v2', v2Trials, 3);
+    const agent = { driver: 'pi', model: 'reviewer', effort: 'low' } as const;
+    v2.resolvedJudges = [{ source: 'check', agent }];
+    v2Trials[0].meta = makeMeta({ caseKey: 's::c1', requestedEffort: 'high', isolation: 'host-shared' });
+    v2Trials[0].checks[0].resolvedJudge = agent;
+    v2Trials[0].checks.push({
+      kind: 'judge-rubric', id: 'optional', required: false, checkDigest: 'sha256:r3',
+      status: 'error', code: 'judgeFailed', diagnostic: 'provider refused [REDACTED]', resolvedJudge: agent,
+    });
     // Verify our fixture indeed has null pass@3 / pass^3 because n=2 < k=3
     expect(v1.cells['base__codex']!.cases[0]!.passAtK).toBeNull();
     expect(v1.cells['base__codex']!.cases[0]!.passPowerK).toBeNull();
@@ -536,16 +546,19 @@ describe('r2 Variant A HTML report', () => {
         schemaVersion: 'aw.eval-plan.v1',
         suite: ['s.json'],
         variants: [{ id: 'base', label: 'Base', subject: { kind: 'none' } }],
-        targets: [{ id: 'codex', label: 'Codex', materializationPlatform: 'codex', agent: { driver: 'codex', model: 'gpt-5' } }],
+        targets: [{ id: 'codex', label: 'Codex', materializationPlatform: 'codex', agent: { driver: 'codex', model: 'gpt-5', effort: 'high' } }],
         cells: [{ id: 'base__codex', variant: 'base', target: 'codex' }],
         trials: 3,
       }),
     );
-    await fs.writeFile(path.join(runDir, 'grades', 'v1', 'grade.json'), JSON.stringify(v1));
+    await fs.writeFile(path.join(runDir, 'grades', 'v1', 'grade.json'), JSON.stringify({ ...v1, resolvedJudges: undefined }));
     await fs.writeFile(path.join(runDir, 'grades', 'v2', 'grade.json'), JSON.stringify(v2));
 
     const model = await buildHtmlReportModel(runDir, { grade: 'v2', compareGrade: 'v1' });
     expect(model.gradeId).toBe('v2');
+    expect.soft(terminalTable(model.grades[0])).toContain('gpt-5@high');
+    expect.soft(terminalTable(model.grades[0])).toContain('pi:reviewer@low');
+    expect(terminalTable(model.grades[1])).not.toContain('reviewer');
     expect(model.compareGradeId).toBe('v1');
     expect(model.grades.map((g) => g.gradeId)).toEqual(['v2', 'v1']);
     expect(model.comparisons).toEqual([]);
@@ -562,12 +575,24 @@ describe('r2 Variant A HTML report', () => {
     const cellBtn = dom.root.querySelector('.matrix-cell-btn')!;
     expect(cellBtn).not.toBeNull();
     expect(cellBtn.textContent).toContain('改判');
+    expect.soft(dom.document.getElementById('app')!.textContent).toContain('gpt-5@high');
+    expect.soft(dom.document.getElementById('brand-meta')!.textContent).toContain('pi:reviewer@low');
+    dom.click(cellBtn);
+    const details = dom.document.getElementById('drawer-body')!.textContent;
+    expect.soft(details).toContain('pi:reviewer@low');
+    expect.soft(details).toContain('provider refused [REDACTED]');
+    expect.soft(details).toContain('gpt-5@high');
+    dom.click(dom.document.getElementById('drawer-close')!);
     expect(dom.root.querySelector('.host-trigger')).not.toBeNull();
 
     // Switch metric to passAtK -> renders "样本不足" because valid n=2 < k=3
     const passAtKBtn = dom.root.querySelector('[data-metric="passAtK"]')!;
     dom.click(passAtKBtn);
     expect(dom.root.querySelector('.matrix-cell-btn')!.textContent).toContain('样本不足');
+    const select = dom.document.getElementById('regrade-select')!;
+    select.value = 'v1';
+    dom.change(select);
+    expect(dom.document.getElementById('brand-meta')!.textContent).not.toContain('reviewer');
   });
 
   it('ignores stray Wave 3 comparisons/pairs.json in Wave 1 and renders zero-valid-sample grades without error', async () => {

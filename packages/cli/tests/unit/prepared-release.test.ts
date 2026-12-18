@@ -222,6 +222,7 @@ describe('local prepared release', () => {
       name: '@lesliechan721/aw', version: '1.2.0',
       optionalDependencies: { '@lesliechan721/aw-windows-job-win32-x64': 'workspace:1.2.0', '@lesliechan721/aw-windows-job-win32-arm64': 'workspace:1.2.0' },
       dependencies: {
+        '@lesliechan721/agent-skill-eval': 'workspace:1.2.0',
         '@lesliechan721/aw-plugin-core': 'workspace:1.2.0',
       },
     }, null, 2)}\n`);
@@ -242,8 +243,12 @@ describe('local prepared release', () => {
     await fs.writeFile(path.join(root, 'pnpm-lock.yaml'), [
       'lockfileVersion: 9.0',
       'importers:',
+      ...['plugin-core', 'aw-windows-job-win32-x64', 'aw-windows-job-win32-arm64'].map((dir) => `  packages/${dir}: {}`),
       ...['cli', 'agent-skill-eval'].flatMap((directory) => [
         `  packages/${directory}:`, '    dependencies:',
+        ...(directory === 'cli' ? [
+          "      '@lesliechan721/agent-skill-eval':", '        specifier: workspace:1.2.0', '        version: link:../agent-skill-eval',
+        ] : []),
         "      '@lesliechan721/aw-plugin-core':", '        specifier: workspace:1.2.0', '        version: link:../plugin-core',
         '    optionalDependencies:',
         ...['x64', 'arm64'].flatMap((arch) => [
@@ -273,14 +278,17 @@ describe('local prepared release', () => {
     expect(corePackage.version).toBe('1.2.1');
     expect(windowsX64Package.version).toBe('1.2.1');
     expect(windowsArm64Package.version).toBe('1.2.1');
+    expect(cli.dependencies).toEqual({
+      '@lesliechan721/aw-plugin-core': 'workspace:1.2.1', '@lesliechan721/agent-skill-eval': 'workspace:1.2.1',
+    });
+    expect(evalPackage.dependencies).toEqual({ '@lesliechan721/aw-plugin-core': 'workspace:1.2.1' });
     for (const sibling of [cli, evalPackage]) {
-      expect(sibling.dependencies).toEqual({ '@lesliechan721/aw-plugin-core': 'workspace:1.2.1' });
       expect(sibling.optionalDependencies).toEqual({
         '@lesliechan721/aw-windows-job-win32-x64': 'workspace:1.2.1',
         '@lesliechan721/aw-windows-job-win32-arm64': 'workspace:1.2.1',
       });
     }
-    expect((await fs.readFile(path.join(root, 'pnpm-lock.yaml'), 'utf8')).match(/specifier: workspace:1\.2\.1$/gm)).toHaveLength(6);
+    expect((await fs.readFile(path.join(root, 'pnpm-lock.yaml'), 'utf8')).match(/specifier: workspace:1\.2\.1$/gm)).toHaveLength(7);
   });
 
   it('prepares and publishes Catalog-only without reading CLI targets or npm state', async () => {
@@ -616,6 +624,7 @@ describe('local prepared release', () => {
       name: '@lesliechan721/aw', version: '1.2.0',
       optionalDependencies: { '@lesliechan721/aw-windows-job-win32-x64': 'workspace:1.2.0', '@lesliechan721/aw-windows-job-win32-arm64': 'workspace:1.2.0' },
       dependencies: {
+        '@lesliechan721/agent-skill-eval': 'workspace:1.2.0',
         '@lesliechan721/aw-plugin-core': 'workspace:1.2.0',
       },
     }));
@@ -634,7 +643,10 @@ describe('local prepared release', () => {
       expect(receivedSnapshot).toBe(snapshot);
       const manifest = JSON.parse(await fs.readFile(path.join(packageRoot, 'package.json'), 'utf8'));
       if (name === 'cli' || name === 'eval') {
-        expect(manifest.dependencies).toEqual({ '@lesliechan721/aw-plugin-core': '1.2.0' });
+        expect(manifest.dependencies).toEqual({
+          '@lesliechan721/aw-plugin-core': '1.2.0',
+          ...(name === 'cli' ? { '@lesliechan721/agent-skill-eval': '1.2.0' } : {}),
+        });
         expect(manifest.optionalDependencies).toEqual({
           '@lesliechan721/aw-windows-job-win32-x64': '1.2.0',
           '@lesliechan721/aw-windows-job-win32-arm64': '1.2.0',

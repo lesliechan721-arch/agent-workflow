@@ -1,3 +1,4 @@
+import { EVAL_TIERS, type EvalTier } from './types.js';
 import type { AcpPresetId, EvalAgentRef, EvalSessionRequest } from './types.js';
 import { ensure } from './common.js';
 
@@ -13,6 +14,11 @@ export const one =
   (...values: readonly string[]): Rule =>
   (x) =>
     ensure(typeof x === 'string' && values.includes(x), values.join('/'));
+export function parseTier(input: unknown): EvalTier {
+  one(...EVAL_TIERS)(input);
+  return input as EvalTier;
+}
+
 export const list =
   (rule: Rule, min = 0): Rule =>
   (x) => {

@@ -169,7 +169,7 @@ macOS 和 Linux 上，默认处理 `SIGINT` 或 `SIGTERM` 时，CLI 先清理当
 | plugin list/show | 来源限定身份、可用版本、插件公开元数据（传 `--locale` 时附 `i18n` 解析元数据）；requested 模式明确只列直接需求 |
 | plugin config | 读取层、字段定义与 `presentation`（`groups`/`summaries`/`fieldViews`，传 `--locale` 时附 `i18n` 元数据）、有效值来源、脱敏后的值状态；写入结果（`set`/`patch`/`unset`/`reset`）与输出 apply 结果分开 |
 | source/cache | 配置与 Active 的区别、版本/健康/影响、检查是否完整、逐项保留/删除结果；缓存大小未知不写成 0 |
-| dev | source/final/profile 身份、验证结果、必要产物与 source-binding 路径；`dev eval materialize` 返回 `EvalMaterializeDataV1`（见 [Eval 物化合同](review-and-eval.md#5-aw-eval-物化合同aw-dev-eval-materialize)）；发布计划和发布事实分开 |
+| dev | source/final/profile 身份、验证结果、必要产物与 source-binding 路径；`dev eval materialize`（`aw.skill-eval.v4`）返回 `EvalMaterializeDataV1`（见 [Eval 物化与转发合同](review-and-eval.md#5-aw-eval-物化与同版转发合同aw-dev-eval)），`dev eval <cases\|config\|drivers\|doctor\|run\|regrade\|report\|version>` 与 `dev eval --version`（`aw.skill-eval.v5`）为子程序透传入口，不包入 AW `data`；发布计划和发布事实分开 |
 | command 管理 | 命令与 package 身份、可用性、实际变化、诊断；不把 run 子程序输出包入 data |
 | self/help | 当前 executable 能力、实际参数与结果 schema 信息；使用当前注册事实，不维护另一份手写命令真值 |
 
@@ -334,4 +334,8 @@ remainingTargets 只列本次请求选择中未完成的目标，不能把过滤
 
 **子程序透传协议边界：**
 
-有运行配置的插件使用 `来源/插件/平台`，其他插件使用 `来源/插件`。`aw command run <调用选择器> [--no-fallback] -- [args...]` 与 `aw command run <cmdu-id> -- [args...]` 透传 stdin/stdout/stderr、二进制或流式字节和子程序退出码。AW 根据 `--` 后的首词匹配插件子命令，剩余参数按原 argv 传入业务入口。启动前错误使用安全英文 stderr，语法和路由错误退出码为 2，其他启动错误退出码为 1。`command run` 不支持 `--` 前的 `--no-color` / `--no-progress`；这些参数在 `--` 后由子程序自行解释且原样透传。[调用与路由](managed-commands.md#调用与路由)
+- **托管命令透传（`aw command run`）**：有运行配置的插件使用 `来源/插件/平台`，其他插件使用 `来源/插件`。`aw command run <调用选择器> [--no-fallback] -- [args...]` 与 `aw command run <cmdu-id> -- [args...]` 透传 stdin/stdout/stderr、二进制或流式字节和子程序退出码。AW 根据 `--` 后的首词匹配插件子命令，剩余参数按原 argv 传入业务入口。启动前错误使用安全英文 stderr，语法和路由错误退出码为 2，其他启动错误退出码为 1。`command run` 不支持 `--` 前的 `--no-color` / `--no-progress`；这些参数在 `--` 后由子程序自行解释且原样透传。[调用与路由](managed-commands.md#调用与路由)
+- **同版 Eval 引擎透传（`aw dev eval`，能力 `aw.skill-eval.v5`）**：`aw dev eval` 命令组包含自管命令 `materialize`（`aw.skill-eval.v4`，返回 Schema v2 `CommandResult`）与 8 条透传子命令（`cases`、`config`、`drivers`、`doctor`、`run`、`regrade`、`report`、`version`）以及 `aw dev eval --version` 绕行入口。
+  - `aw dev eval --help` / `aw dev eval --help --json` 由 AW CLI 返回 Schema v2 组帮助，其中 8 条透传子命令在 JSON `data.commands[]` 标记 `passthroughExitCode: true`（文本帮助附 `[passthrough]` 标记），`materialize` 保持为 AW 自管命令；
+  - `aw dev eval <透传子命令> ...`（含其后 `--help`、`--json`、`--version`、`--` 等全部尾部参数）与 `aw dev eval --version [--json]` 在 Commander 之前直接透传给同版本 `@lesliechan721/agent-skill-eval/bin` 子进程（不被 AW 全局 `--version`、`--json` 或帮助层截胡），并自动注入 `AW_BIN` 指向当前运行 `aw` 的物理入口路径；
+  - 透传原样继承 stdin/stdout/stderr、退出码与中断信号（POSIX 优先重发原信号，无法重发时回退 `128 + signalNumber`；Windows 转发 `SIGINT`/`SIGTERM` 返回 `130`/`143`）。完整 Eval 子命令与输出合同见 [Review 取证与 Eval 评估合同](review-and-eval.md#6-agent-skill-eval-机器合同lesliechan721agent-skill-eval)。

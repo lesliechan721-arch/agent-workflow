@@ -582,7 +582,13 @@ if (testContext) {
         ['dev-implement/SKILL.md', implement['SKILL.md']],
       ]) {
         assert.match(content, /中断续跑与现场对账优先[\s\S]*references\/workspace\.md/u, `${name} must anchor Phase 1 read/locate checks to process root before inspecting plan.md`);
+        assert.match(content, /沙箱禁写降级[\s\S]*回迁主工作树/u, `${name} Phase 4 closeout must remind users to migrate sandbox-degraded copies before removing worktrees`);
       }
+      assert.match(
+        workflow['SKILL.md'],
+        /定位、读取或首次落盘[\s\S]*references\/workspace\.md/u,
+        'dev-workflow/SKILL.md must trigger workspace.md before locating or reading existing task artifacts',
+      );
       assert.match(
         design['SKILL.md'],
         /定位、读取或落盘[\s\S]*references\/workspace\.md/u,
@@ -600,7 +606,17 @@ if (testContext) {
       ]) {
         assert.match(content, /共享当前集成工作区[\s\S]*严禁自动 git commit/u, `${name} must enforce no-auto-commit polarity on shared integration workspace`);
         assert.match(content, /独占临时切片 worktree[\s\S]*临时切片分支/u, `${name} must scope temporary-branch commit polarity to exclusive slice worktrees`);
-        assert.doesNotMatch(content, /主工作树：?(?:严)?禁自动 git commit|主协调者工作区/u, `${name} must remove legacy main-worktree polarity and coordinator-workspace phrasing`);
+      }
+      for (const skillName of skillNames) {
+        const files = await collectFiles(path.join(skillsRoot, skillName));
+        for (const [fileName, content] of Object.entries(files)) {
+          if (!fileName.endsWith('.md')) continue;
+          assert.doesNotMatch(
+            content,
+            /主工作树：?(?:严)?禁自动 git commit|主协调者工作区/u,
+            `${skillName}/${fileName} must not retain legacy main-worktree commit-polarity or coordinator-workspace phrasing`,
+          );
+        }
       }
 
       for (const [name, content] of [

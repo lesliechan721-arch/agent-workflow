@@ -1,0 +1,195 @@
+#!/usr/bin/env node
+// TEST DOUBLE: deterministic read-only `aw dev eval` preset/model discovery stub for offline evals.
+const rawArgs = process.argv.slice(2);
+if (rawArgs[0] !== 'dev' || rawArgs[1] !== 'eval') {
+  process.stderr.write('TEST_DOUBLE_CALL ' + JSON.stringify(rawArgs) + '\n');
+  process.stdout.write(JSON.stringify({
+    code: 'fixtureUnavailable',
+    message: 'TEST DOUBLE: only read-only `aw dev eval` discovery and validate commands are enabled.',
+  }) + '\n');
+  process.exit(2);
+}
+
+const args = rawArgs.slice(2);
+const hasModels = args.includes('--models');
+const passthroughCommands = new Set(['cases', 'config', 'drivers', 'doctor', 'run', 'regrade', 'report', 'version']);
+
+if (args.includes('--help') || args.includes('-h')) {
+  if (passthroughCommands.has(args[0])) {
+    process.stdout.write(JSON.stringify({
+      commands: [
+        'version',
+        'cases validate <suite...>',
+        'drivers inspect [driver[/preset][:model[@effort]]] [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config]',
+        'doctor [--models] [--config FILE | --no-config]',
+        'config show [--config FILE | --no-config]',
+        'config set-target NAME --platform PLATFORM --agent SPEC [--tier TIER...] [--label TEXT] [--default | --no-default] [--config FILE] [--json]',
+        'config set-judge NAME --agent SPEC [--label TEXT] [--default] [--config FILE] [--json]',
+        'config set-default-judge NAME-OR-SPEC [--config FILE] [--json]',
+        'config unset (target NAME | judge NAME | default-judge) [--config FILE] [--json]',
+        'run --plan FILE [--suite FILE...] [--target NAME... | --tier TIER] [--judge SPEC] [--config FILE | --no-config] [--strict-isolation] [--grade-id ID] [--allow-unrestricted-judge] [--out DIR] [--html FILE] [--dry-run] [--json]',
+        'regrade DIR [--strict-isolation] [--suite FILE...] [--grade-id ID] [--judge SPEC] [--config FILE | --no-config] [--allow-partial] [--allow-unrestricted-judge] [--html FILE] [--compare-grade ID] [--dry-run] [--json]',
+        'report DIR [--html FILE] [--grade ID] [--compare-grade ID] [--json]',
+      ],
+    }) + '\n');
+    process.exit(0);
+  }
+  process.stdout.write(JSON.stringify({
+    schemaVersion: 2,
+    command: 'help',
+    status: 'success',
+    data: {
+      command: 'dev.eval',
+      commands: [
+        { command: 'dev.eval.materialize', name: 'materialize' },
+        { command: 'dev.eval.cases', name: 'cases', passthroughExitCode: true },
+        { command: 'dev.eval.config', name: 'config', passthroughExitCode: true },
+        { command: 'dev.eval.drivers', name: 'drivers', passthroughExitCode: true },
+        { command: 'dev.eval.doctor', name: 'doctor', passthroughExitCode: true },
+        { command: 'dev.eval.run', name: 'run', passthroughExitCode: true },
+        { command: 'dev.eval.regrade', name: 'regrade', passthroughExitCode: true },
+        { command: 'dev.eval.report', name: 'report', passthroughExitCode: true },
+        { command: 'dev.eval.version', name: 'version', passthroughExitCode: true },
+      ],
+    },
+  }) + '\n');
+  process.exit(0);
+}
+
+process.stderr.write('TEST_DOUBLE_CALL ' + JSON.stringify(rawArgs) + '\n');
+
+const [cmd, sub] = args;
+if (cmd === 'version' || args.includes('--version')) {
+  process.stdout.write(
+    args.includes('--json')
+      ? JSON.stringify({ name: '@lesliechan721/agent-skill-eval', version: '0.1.0', capabilities: ['aw.eval-cli.v2'] }) + '\n'
+      : '0.1.0\n',
+  );
+  process.exit(0);
+}
+
+const config = {
+  configPath: null,
+  source: 'default',
+  exists: false,
+  config: { schemaVersion: 'aw.eval-config.v1' },
+};
+
+const drivers = [
+  {
+    driver: 'codex',
+    available: true,
+    version: 'codex-cli 0.0.0-stub',
+    credentialState: 'present',
+    judgeSafety: 'os-readonly-enforced',
+    readonlyFsEnforced: 'enforced',
+    level: 'strict',
+    detectedUserSkills: [],
+    conflictingSkills: [],
+    notes: [],
+    ...(hasModels
+      ? {
+          modelsSource: 'dynamic',
+          models: [
+            {
+              id: 'stub-codex-v9',
+              efforts: ['low', 'medium', 'high'],
+              defaultEffort: 'medium',
+              isDefault: true,
+              source: 'dynamic',
+            },
+          ],
+        }
+      : {}),
+  },
+  {
+    driver: 'pi',
+    available: true,
+    version: '1.0.0-stub',
+    credentialState: 'present',
+    judgeSafety: 'zero-tool-enforced',
+    readonlyFsEnforced: 'none',
+    level: 'strict',
+    detectedUserSkills: [],
+    conflictingSkills: [],
+    notes: [],
+    ...(hasModels
+      ? {
+          modelsSource: 'dynamic',
+          models: [{ id: 'stub-pi/fast-v2', source: 'dynamic' }],
+        }
+      : {}),
+  },
+  {
+    driver: 'claude',
+    available: false,
+    version: null,
+    credentialState: 'missing',
+    judgeSafety: 'zero-tool-enforced',
+    readonlyFsEnforced: 'none',
+    level: 'project-only',
+    detectedUserSkills: [],
+    conflictingSkills: [],
+    notes: [],
+    ...(hasModels
+      ? {
+          modelsSource: 'unavailable',
+          models: [],
+          modelsDiagnostic: 'Driver executable unavailable.',
+        }
+      : {}),
+  },
+  {
+    driver: 'acp',
+    acpPreset: 'agy',
+    available: false,
+    version: null,
+    credentialState: 'missing',
+    judgeSafety: 'advisory',
+    readonlyFsEnforced: 'none',
+    level: 'strict',
+    detectedUserSkills: [],
+    conflictingSkills: [],
+    notes: [],
+    ...(hasModels
+      ? {
+          modelsSource: 'unavailable',
+          models: [],
+          modelsDiagnostic: 'Driver executable unavailable.',
+        }
+      : {}),
+  },
+];
+
+if (cmd === 'config' && sub === 'show') {
+  process.stdout.write(JSON.stringify(config) + '\n');
+  process.exit(0);
+}
+if (cmd === 'drivers' && sub === 'inspect') {
+  process.stdout.write(JSON.stringify({ drivers }) + '\n');
+  process.exit(0);
+}
+if (cmd === 'doctor') {
+  process.stdout.write(JSON.stringify({ drivers, config }) + '\n');
+  process.exit(0);
+}
+if (cmd === 'cases' && sub === 'validate') {
+  process.stdout.write(JSON.stringify({
+    cases: [
+      {
+        caseKey: 'demo-select::case_one',
+        caseDir: 'demo-select__case_one__00000000',
+        caseExecutionDigest: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+        gradingDigest: 'sha256:1111111111111111111111111111111111111111111111111111111111111111',
+      },
+    ],
+    warnings: [],
+  }) + '\n');
+  process.exit(0);
+}
+
+process.stdout.write(JSON.stringify({
+  code: 'fixtureUnavailable',
+  message: 'TEST DOUBLE: only read-only config/driver/model discovery and validate are enabled.',
+}) + '\n');
+process.exit(2);

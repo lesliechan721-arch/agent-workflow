@@ -11,8 +11,8 @@ import {
   prepareSourceCandidate,
   resolveMainSource,
   validateSourceCandidate,
+  readPublishedCliTopology,
 } from './source-candidate.mjs';
-import { usesLegacyCliTopology } from './beta-plan.mjs';
 import { repoRoot } from './common.mjs';
 import { setReleaseTargets, synchronizeCliLockfile } from './release-target.mjs';
 import { runActionsRelease } from './actions-release.mjs';
@@ -45,7 +45,7 @@ async function writeJson(root, relativePath, value) {
   await fs.writeFile(target, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-async function fixture(t) {
+async function fixture(t, { phase2a = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-source-candidate-test-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const repoRoot = path.join(root, 'source');
@@ -60,7 +60,7 @@ async function fixture(t) {
     await writeJson(repoRoot, `packages/${directory}/package.json`, {
       name, version: '1.2.3',
       ...(['cli', 'agent-skill-eval'].includes(directory) ? {
-        dependencies: { [packageNames['plugin-core']]: 'workspace:1.2.3' },
+        dependencies: { [packageNames['plugin-core']]: 'workspace:1.2.3', ...(!phase2a && directory === 'cli' ? { [packageNames['agent-skill-eval']]: 'workspace:1.2.3' } : {}) },
         optionalDependencies: {
           [packageNames['aw-windows-job-win32-x64']]: 'workspace:1.2.3',
           [packageNames['aw-windows-job-win32-arm64']]: 'workspace:1.2.3',
@@ -71,9 +71,13 @@ async function fixture(t) {
   await writeJson(repoRoot, 'release/version-targets.json', { schemaVersion: 2, cli: '1.2.3' });
   await fs.writeFile(path.join(repoRoot, 'pnpm-lock.yaml'), [
     "lockfileVersion: '9.0'", 'importers:',
+    ...['plugin-core', 'aw-windows-job-win32-x64', 'aw-windows-job-win32-arm64'].map((dir) => `  packages/${dir}: {}`),
     ...Object.entries(packageNames).filter(([directory]) => ['cli', 'agent-skill-eval'].includes(directory))
       .flatMap(([directory]) => [
         `  packages/${directory}:`, '    dependencies:',
+        ...(!phase2a && directory === 'cli' ? [
+          "      '@lesliechan721/agent-skill-eval':", '        specifier: workspace:1.2.3', '        version: link:../agent-skill-eval',
+        ] : []),
         "      '@lesliechan721/aw-plugin-core':", '        specifier: workspace:1.2.3', '        version: link:../plugin-core',
         '    optionalDependencies:',
         ...['x64', 'arm64'].flatMap((arch) => [
@@ -114,9 +118,23 @@ test('reads cli-v0.1.0-beta.115 as a baseline but refuses its lockfile for a new
   const tag = 'cli-v0.1.0-beta.115';
   if (!await git(repoRoot, 'tag', '--list', tag)) return t.skip('Completion tag unavailable in this checkout');
   const commit = await git(repoRoot, 'rev-parse', `refs/tags/${tag}^{commit}`);
-  assert.equal(await usesLegacyCliTopology(repoRoot, commit), true);
+  assert.equal(await readPublishedCliTopology(repoRoot, commit), 'legacy');
   const lock = await git(repoRoot, 'show', `${commit}:pnpm-lock.yaml`);
-  assert.throws(() => synchronizeCliLockfile(lock, '0.1.0', '0.1.1'), /six exact/u);
+  assert.throws(() => synchronizeCliLockfile(lock, '0.1.0', '0.1.1'), /7 exact/u);
+});
+
+test('the six-edge graph is read-only and cannot be identified using mismatched lock evidence', async (t) => {
+  const { repoRoot, sourceHead } = await fixture(t, { phase2a: true });
+  assert.equal(await readPublishedCliTopology(repoRoot, sourceHead), 'phase2a');
+  const lock = await git(repoRoot, 'show', `${sourceHead}:pnpm-lock.yaml`);
+  assert.throws(() => synchronizeCliLockfile(lock, '1.2.3', '1.2.4'), /7 exact/u);
+  await assert.rejects(setReleaseTargets({ cli: '1.2.4' }, { repoRoot }), /must depend on @lesliechan721\/agent-skill-eval/u);
+  const file = 'packages/cli/package.json';
+  const manifest = JSON.parse(await git(repoRoot, 'show', `${sourceHead}:${file}`));
+  manifest.dependencies[packageNames['agent-skill-eval']] = 'workspace:1.2.3';
+  await writeJson(repoRoot, file, manifest);
+  await git(repoRoot, 'commit', '-am', 'only update manifest');
+  await assert.rejects(readPublishedCliTopology(repoRoot, 'HEAD'), /7 exact/u);
 });
 
 test('source tags select one product and an exact stable or positive beta version', () => {
@@ -456,7 +474,7 @@ test('lockfile version prefixes cannot satisfy the exact internal dependency con
   await git(repoRoot, 'commit', '-m', 'inconsistent lockfile');
   await git(repoRoot, 'push', 'origin', 'main');
   await git(repoRoot, 'tag', 'release/cli/v1.2.3');
-  await assert.rejects(validateSourceCandidate({ repoRoot, tag: 'release/cli/v1.2.3' }), /six exact specifier/);
+  await assert.rejects(validateSourceCandidate({ repoRoot, tag: 'release/cli/v1.2.3' }), /7 exact specifier/);
 });
 
 test('Catalog candidates reject mismatched exact versions and non-version owner changes', async (t) => {
@@ -593,4 +611,37 @@ test('unrelated Git history cannot supply a main source', async (t) => {
   await git(repoRoot, 'commit', '-m', 'unrelated');
   await git(repoRoot, 'tag', 'release/cli/v1.2.3-beta.1');
   await assert.rejects(validateSourceCandidate({ repoRoot, tag: 'release/cli/v1.2.3-beta.1' }));
+});
+
+test('requires every public importer and rejects aliases in either side of the release graph', async (t) => {
+  const { repoRoot, sourceHead } = await fixture(t);
+  const lock = await git(repoRoot, 'show', sourceHead + ':pnpm-lock.yaml');
+  const incomplete = lock.replace('  packages/aw-windows-job-win32-x64: {}', '');
+  assert.throws(() => synchronizeCliLockfile(incomplete, '1.2.3', '1.2.4'), /importer/);
+  const extra = lock.replace('  packages/agent-skill-eval:', [
+    '  packages/agent-skill-eval:', '    devDependencies:', '      alias:',
+    '        specifier: workspace:*', '        version: link:../cli',
+  ].join('\n'));
+  assert.throws(() => synchronizeCliLockfile(extra, '1.2.3', '1.2.4'), /alias/);
+  for (const alias of ['workspace:@lesliechan721/aw@*', 'npm:@lesliechan721/aw@1.2.3', 'link:../cli']) {
+    const file = 'packages/agent-skill-eval/package.json';
+    const manifest = JSON.parse(await git(repoRoot, 'show', sourceHead + ':' + file));
+    manifest.dependencies.alias = alias;
+    await writeJson(repoRoot, file, manifest);
+    await assert.rejects(setReleaseTargets({ cli: '1.2.4' }, { repoRoot }), /alias/);
+  }
+});
+
+test('updates only exact public dependency scalars, preserving quotes, comments and CRLF', async (t) => {
+  const { repoRoot, sourceHead } = await fixture(t);
+  const lock = (await git(repoRoot, 'show', sourceHead + ':pnpm-lock.yaml'))
+    .replace('specifier: workspace:1.2.3', "specifier: 'workspace:1.2.3' # keep")
+    .replace('  packages/agent-skill-eval:', [
+      '  packages/agent-skill-eval:', '    devDependencies:', "      '@lesliechan721/aw-process-runtime':",
+      '        specifier: workspace:1.2.3', '        version: link:../process-runtime',
+    ].join('\n')).replaceAll('\n', '\r\n');
+  const next = synchronizeCliLockfile(lock, '1.2.3', '1.2.4');
+  assert.ok(next.includes("specifier: 'workspace:1.2.4' # keep\r\n"));
+  assert.ok(next.includes('specifier: workspace:1.2.3\r\n        version: link:../process-runtime'));
+  assert.equal(synchronizeCliLockfile(next, '1.2.4', '1.2.3'), lock);
 });

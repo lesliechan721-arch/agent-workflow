@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ensure, EvalError, save, json } from '../common.js';
 import type { EvalDriverEvent, EvalSession, EvalSessionRequest } from '../types.js';
+import { redactor } from '../runner/environment.js';
 import { sumUsage } from '../metrics/index.js';
 import { validateModelOptions } from '../validate.js';
 import { connect, type Channel, type Closure } from './process.js';
@@ -18,6 +19,15 @@ export function judgeSchema() {
 type Native = 'codex' | 'claude' | 'pi';
 export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<EvalSession> {
   validateModelOptions(r);
+  const scrub = r.scrub ?? redactor();
+  function diagnostic(code: string, value: unknown): EvalDriverEvent {
+    const message = Array.isArray(value) ? value.filter((v) => typeof v === 'string').join(' ') : value;
+    return {
+      type: 'diagnostic',
+      code: id + '.' + code,
+      message: scrub(typeof message === 'string' && message.trim() ? message : id + ' ' + code),
+    };
+  }
   const judge = r.toolPolicy === 'zero-tool';
   const root = r.isolation?.ephemeralAuthDir;
   ensure(root && r.isolation && r.env.HOME === r.isolation.trialHomeDir, 'isolated home');
@@ -132,7 +142,7 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
   // Start the fixed judge command with a private schema before the caller can
   // provide evidence. Nothing is written to stdin until admission succeeds.
   if (judge) {
-    initialized = await connect([id, ...(await args(await judgeSchema()))], r);
+    initialized = await connect([id, ...(await args(await judgeSchema()))], r, r.scrub);
   }
   return {
     get sessionId() {
@@ -152,7 +162,7 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
         ...(options?.signal ? [options.signal] : []),
       ]);
       const pipe = (active =
-        initialized ?? (await connect([id, ...(await args(options?.outputSchema))], { ...r, signal })));
+        initialized ?? (await connect([id, ...(await args(options?.outputSchema))], { ...r, signal }, r.scrub)));
       initialized = undefined;
       const cancel = () => {
         void pipe.close();
@@ -199,7 +209,10 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
               done = true;
               tokens = usage(event.usage);
             }
-            if (type === 'turn.failed' || type === 'error') failed = true;
+            if (type === 'turn.failed' || type === 'error') {
+              failed = true;
+              yield diagnostic(type, event.error?.message ?? event.error ?? message);
+            }
             if (type === 'item.completed' && item?.type === 'agent_message') text = item.text;
             if (type === 'item.completed' && item?.type === 'reasoning')
               yield { type: 'thinking_delta', text: item.text, turnIndex };
@@ -227,14 +240,22 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
           } else if (id === 'pi') {
             if (type === 'session') sessionId = event.id;
             if (type === 'agent_end') done = true;
+            if (type === 'error' || type === 'agent_error') {
+              failed = true;
+              yield diagnostic(type, event.error?.message ?? event.errorMessage ?? event.error ?? message);
+            }
             if (type === 'message_end' && message?.role === 'assistant') {
-              text = message.content
+              const content = message.content ?? [];
+              text = content
                 .filter((v: { type: string }) => v.type === 'text')
                 .map((v: { text: string }) => v.text)
                 .join('');
               tokens = sumUsage([tokens, usage(message.usage)]);
-              if (['error', 'aborted'].includes(message.stopReason)) failed = true;
-              for (const block of message.content)
+              if (['error', 'aborted'].includes(message.stopReason)) {
+                failed = true;
+                yield diagnostic(message.stopReason, message.errorMessage ?? text);
+              }
+              for (const block of content)
                 if (block.type === 'thinking') yield { type: 'thinking_delta', text: block.thinking, turnIndex };
             }
             if (['tool_execution_start', 'tool_execution_end'].includes(type))
@@ -270,12 +291,15 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
                     output: block.content,
                     isError: block.is_error,
                   };
-                  yield* skills.finish(block.tool_use_id, block.is_error);
+                  yield* skills.finish(block.tool_use_id, block.is_error, block.content, r.expectedSkillContent);
                 }
               }
             if (type === 'result') {
               done = true;
-              failed ||= !!event.is_error;
+              if (event.is_error) {
+                failed = true;
+                yield diagnostic(type, event.result || event.errors || event.error?.message || event.subtype);
+              }
               structuredOutput = event.structured_output;
               finalText = event.result ?? finalText;
               tokens = usage({ ...event.usage, total_cost_usd: event.total_cost_usd });
@@ -297,7 +321,7 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
             skills.observe(callId, name, args);
             if (result) {
               yield { type: 'tool_result', callId, name, output, isError, turnIndex };
-              yield* skills.finish(callId, isError);
+              yield* skills.finish(callId, isError, output, r.expectedSkillContent);
             }
           }
         }
@@ -306,6 +330,8 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
         await finish(pipe);
         active = undefined;
       }
+      if (last.exitCode !== 0 && !signal.aborted)
+        yield diagnostic('exit', id + ' exited with ' + (last.signal ?? last.exitCode ?? 'unknown status'));
       yield { type: 'usage', ...tokens };
       const ok = done && !failed && last.cleanupConfirmed && last.exitCode === 0 && !signal.aborted;
       const skillsComplete = complete && !skills.hasPending();

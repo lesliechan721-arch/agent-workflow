@@ -28,7 +28,19 @@ export const DIRECT_RESULT_COMMAND_IDS = [
 ] as const;
 
 export const PUBLIC_RESULT_COMMAND_IDS = [...PROJECTED_COMMAND_IDS, ...DIRECT_RESULT_COMMAND_IDS] as const;
-export const NON_RESULT_BYPASS_COMMAND_IDS = ['command.run', 'ui'] as const;
+export const EVAL_FORWARD_COMMANDS = {
+  cases: 'Validate evaluation suites',
+  config: 'Inspect or manage evaluation presets',
+  drivers: 'Inspect evaluation drivers and models',
+  doctor: 'Check the evaluation environment',
+  run: 'Preview or run an evaluation plan',
+  regrade: 'Score frozen results again',
+  report: 'Render an evaluation report',
+  version: 'Show the Eval engine version',
+} as const;
+export const NON_RESULT_BYPASS_COMMAND_IDS = [
+  'command.run', 'ui', ...Object.keys(EVAL_FORWARD_COMMANDS).map((name) => `dev.eval.${name}` as const),
+] as const;
 
 export type ProjectedCommandId = (typeof PROJECTED_COMMAND_IDS)[number];
 export type PublicResultCommandId = (typeof PUBLIC_RESULT_COMMAND_IDS)[number];

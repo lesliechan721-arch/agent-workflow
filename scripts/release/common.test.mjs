@@ -186,6 +186,7 @@ test('allows private @lesliechan721/aw-web-ui only as a workspace build-only dev
     name: '@lesliechan721/aw',
     version: '0.1.0',
     dependencies: {
+      '@lesliechan721/agent-skill-eval': 'workspace:0.1.0',
       '@lesliechan721/aw-plugin-core': 'workspace:0.1.0',
     },
     optionalDependencies: {
@@ -203,7 +204,7 @@ test('allows private @lesliechan721/aw-web-ui only as a workspace build-only dev
   assert.throws(
     () => assertProductDependencies({
       ...cliManifest,
-      dependencies: { '@lesliechan721/aw-plugin-core': '0.1.0' },
+      dependencies: { '@lesliechan721/aw-plugin-core': '0.1.0', '@lesliechan721/agent-skill-eval': '0.1.0' },
       optionalDependencies: {
         '@lesliechan721/aw-windows-job-win32-x64': '0.1.0',
         '@lesliechan721/aw-windows-job-win32-arm64': '0.1.0',

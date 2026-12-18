@@ -460,7 +460,8 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     examples: [['aw', 'dev', 'skill', 'validate', 'plugins/demo/skills/demo']],
   },
   'dev.eval': {
-    description: 'Prepare isolated Skill evaluation templates',
+    description: 'Prepare templates and run Skill evaluations',
+    rules: ['Forwarded commands use Eval options, output and exit codes. Use --version to query the Eval engine.'],
     examples: [['aw', 'dev', 'eval', 'materialize', '--plugin', 'demo', '--platform', 'codex',
       '--scope', 'project', '--out', './subject']],
   },

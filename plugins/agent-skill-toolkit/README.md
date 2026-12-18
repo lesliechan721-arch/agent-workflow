@@ -12,7 +12,7 @@ aw plugin install agent-skill-toolkit --scope user
 | Skill | 用户结果 |
 | --- | --- |
 | `agent-skill` | 设计、创建、修改、重构和只读评审单 Skill 或多 Skill 组合，并完成相称自检 |
-| `reflect-agent-skill`（手动调用） | 基于当前会话或显式日志按 3 项持久性门槛输出 `Accepted / Rejected / Backlog` 只读提案，批准后仅改权威源码或确认后的本地副本并自检 |
+| `reflect-agent-skill`（手动调用） | 基于当前会话或显式日志按 3 项持久性门槛前置按能力退化的独立复核并输出一屏 `Accepted / Rejected / Backlog` 只读提案，经确认后仅改权威源码或本地副本并自检 |
 
 例如：“按这些真实踩坑记录创建部署检查 Skill，不运行模型。”、“重构这组 Skill，去掉抽象空话并合并薄壳入口。”或“只读评审这个插件的 Skill 边界和触发描述，不修改文件。”
 
