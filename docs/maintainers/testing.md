@@ -30,7 +30,7 @@
 | Performance gate | `pnpm test:perf:gate` | 核验正式构建、确定性工作量、冷启动模块边界和 fast unit wall-time |
 | 离线 A/B | `pnpm perf:compare --base <A> --candidate <B>` | 在本机交错运行两份正式构建并报告退坡 |
 | Smoke | 见下方命令表 | 真实 build、stage、pack、fetch 和插件脚本产物 |
-| Qualification harness | `pnpm test:qualification:harness` | 并发运行全部 19 个离线资格 harness 测试文件（含 `native-platform*` 与 `windows-job-containment`），纳入常规 Linux Node 24 unit CI；仅验证 runner 与收尾逻辑，不提供真实客户端或 Windows 支持证据 |
+| Qualification harness | `pnpm test:qualification:harness` | 并发运行全部 20 个离线资格 harness 测试文件（`scripts/qualification/*.test.mjs`，含 `native-platform*` 与 `windows-job-containment`），纳入常规 Linux Node 24 unit CI；仅验证 runner 与收尾逻辑，不提供真实客户端或 Windows 支持证据 |
 | Native qualification | `pnpm qualification:native-platforms` | 在隔离环境中运行无认证多平台真实客户端资格；不进入普通测试或构建 |
 | Windows Job qualification | `pnpm qualification:windows-job` | 在真实 Windows x64/arm64 主机验证 Eval 与插件两种 Job；tag 发布 smoke 必须运行，普通本地 test/build 不运行 |
 | Plugin test | `pnpm plugin:test <plugin> \| --all`（已 build 用 `plugin:test:built`，降噪加 `--progress summary`） | 插件自己的确定性 Node 测试 |
@@ -53,7 +53,7 @@
 | `pnpm test:release:automation` | 在已有正式 build 后验证精确 source tag、临时 bare remote、artifact 恢复与真实 smoke harness 边界；不访问官方发布目标 |
 | `pnpm test:smoke:fetch` | 通过本地 bare Git remote 校验 publish、fetch 和 Git provider 消费；复用 publish catalog smoke |
 | `pnpm test:smoke:plugin-scripts` | 校验真实插件脚本 staging、依赖闭包和 bundle 布局 |
-| `pnpm test:qualification:harness` | 并发运行全部 19 个离线资格 harness 测试文件（`scripts/qualification/*.test.mjs`，含 `native-platform*` 与 `windows-job-containment`），验证资格执行器解析、隔离、脱敏、进程监督与收尾合同；不提供真实客户端或 Windows 支持证据 |
+| `pnpm test:qualification:harness` | 并发运行全部 20 个离线资格 harness 测试文件（`scripts/qualification/*.test.mjs`，含 `native-platform*` 与 `windows-job-containment`），验证资格执行器解析、隔离、脱敏、进程监督与收尾合同；不提供真实客户端或 Windows 支持证据 |
 | `pnpm qualification:windows-job` | 在真实 Windows 主机执行两种 Job 的全部 17 项必需检查，包含 stdio、退出码、快速成功、root/parent/helper 退出、后代、生产 timeout/abort、名称碰撞和 ready 失败；mock 和非 Windows 运行不提供此证据 |
 
 跨平台测试证据必须来自实际 runner；本机通过不表示整个矩阵通过。CI 矩阵与发布验证详情参见 [CI 说明](ci.md)。
