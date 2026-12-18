@@ -30,9 +30,8 @@
 | Performance gate | `pnpm test:perf:gate` | 核验正式构建、确定性工作量、冷启动模块边界和 fast unit wall-time |
 | 离线 A/B | `pnpm perf:compare --base <A> --candidate <B>` | 在本机交错运行两份正式构建并报告退坡 |
 | Smoke | 见下方命令表 | 真实 build、stage、pack、fetch 和插件脚本产物 |
-| Native qualification | `pnpm qualification:codex-project-native` | 显式验证精确 Codex CLI 的 shared native 与 project activation 行为；不进入普通测试或构建 |
-| Native performance qualification | `pnpm qualification:codex-native-performance` | 显式验证精确 Codex CLI 的 scoped list、隔离本地安装和中位数预算；不进入普通测试或构建 |
-| 历史 Portable provider qualification | `pnpm qualification:project-skills-provider` | 仅保留旧第三方 provider 的历史资格，不证明当前 AW 自有 writer 或客户端加载行为 |
+| Qualification harness | `pnpm test:qualification:harness` | 并发运行全部 19 个离线资格 harness 测试文件（含 `native-platform*` 与 `windows-job-containment`），纳入常规 Linux Node 24 unit CI；仅验证 runner 与收尾逻辑，不提供真实客户端或 Windows 支持证据 |
+| Native qualification | `pnpm qualification:native-platforms` | 在隔离环境中运行无认证多平台真实客户端资格；不进入普通测试或构建 |
 | Windows Job qualification | `pnpm qualification:windows-job` | 在真实 Windows x64/arm64 主机验证 Eval 与插件两种 Job；tag 发布 smoke 必须运行，普通本地 test/build 不运行 |
 | Plugin test | `pnpm plugin:test <plugin> \| --all`（已 build 用 `plugin:test:built`，降噪加 `--progress summary`） | 插件自己的确定性 Node 测试 |
 | Model eval | 见所属插件与 [Review 与 Eval 架构说明](architecture/review-eval.md) | 需要模型理解、判断、路由或完成任务的语义合同；不进入普通 CI |
@@ -54,13 +53,7 @@
 | `pnpm test:release:automation` | 在已有正式 build 后验证精确 source tag、临时 bare remote、artifact 恢复与真实 smoke harness 边界；不访问官方发布目标 |
 | `pnpm test:smoke:fetch` | 通过本地 bare Git remote 校验 publish、fetch 和 Git provider 消费；复用 publish catalog smoke |
 | `pnpm test:smoke:plugin-scripts` | 校验真实插件脚本 staging、依赖闭包和 bundle 布局 |
-| `pnpm test:qualification:codex-project-native:harness` | 使用 fake executable 验证 qualification harness 的解析、隔离、脱敏、精确版本门禁和 schema；不提供 native 支持证据 |
-| `pnpm qualification:codex-project-native` | 使用 PATH 中精确 `codex-cli 0.151.0` 运行离线真实 qualification，并输出单个 schema 1 JSON report |
-| `pnpm test:qualification:codex-native-performance:harness` | 使用 fake executable 验证两个版本的参数、隔离、缺失 binary 和报告合同；不提供真实性能证据 |
-| `pnpm qualification:codex-native-performance` | 使用显式提供的精确 `0.151.0` 或 `0.153.0` binary，运行五次本地 native plugin 安装并输出 schema 1 JSON report |
-| `pnpm test:qualification:project-skills-provider:harness` | 使用 fake provider 验证资格 runner 本身；不提供真实安装或加载证据 |
-| `pnpm qualification:project-skills-provider` | 历史 provider 资格；当前产品使用 AW writer，新测试覆盖真实复制、归属、stale、冲突、离线清理与部分失败，客户端加载须另做精确平台资格 |
-| `pnpm test:qualification:windows-job:harness` | 在非 Windows 主机验证 Eval/plugin qualification 的生产接线、失败和收尾合同；不提供 Windows 支持证据 |
+| `pnpm test:qualification:harness` | 并发运行全部 19 个离线资格 harness 测试文件（`scripts/qualification/*.test.mjs`，含 `native-platform*` 与 `windows-job-containment`），验证资格执行器解析、隔离、脱敏、进程监督与收尾合同；不提供真实客户端或 Windows 支持证据 |
 | `pnpm qualification:windows-job` | 在真实 Windows 主机执行两种 Job 的全部 17 项必需检查，包含 stdio、退出码、快速成功、root/parent/helper 退出、后代、生产 timeout/abort、名称碰撞和 ready 失败；mock 和非 Windows 运行不提供此证据 |
 
 跨平台测试证据必须来自实际 runner；本机通过不表示整个矩阵通过。CI 矩阵与发布验证详情参见 [CI 说明](ci.md)。
@@ -69,13 +62,9 @@
 
 Catalog build 的 unit/integration 必须覆盖第三方公开 `aw dev catalog build` 的默认 advisory，以及官方 strict scanner 对不匹配 requirement 的阻断。`pnpm test:smoke:build` 必须证明官方 `pnpm build` 使用 `--strict-requirements` 语义；`release:verify:catalog:core` 通过该 build 覆盖此门禁。
 
-Codex project native qualification 是显式 suite。它不得由 `pnpm test`、unit、integration、build 或 release 默认链隐式调用。runner 必须覆盖真实用户 home 环境变量，使用自己的临时 Codex home、AW home、项目和本地 marketplace，只执行本地命令，并在成功或失败后清理。报告不得包含真实或临时绝对路径、credential 或 native stderr；退出码反映最低 qualification 合同。报告是一次性兼容性证据，不是 installed ledger。macOS 报告只证明该次 macOS 运行；Windows 必须在 Windows 上独立运行，未运行时保留明确的 evidence gap。
+多平台有限资格证据见 [Native Skills 固定版本记录](../../scripts/qualification/evidence/README.md)。它分别记录宿主发现、scope 隔离与生命周期的实际覆盖，不代替模型调用语义或 AW adapter 端到端验证；历史版本记录不能证明当前版本行为。
 
-新的多平台有限资格证据见 [Native Skills 固定版本记录](../../scripts/qualification/evidence/README.md)。它分别记录宿主发现、scope 隔离与生命周期的实际覆盖，不代替模型调用语义或 AW adapter 端到端验证；0.151.0 等历史 suite 不能证明当前版本行为。
-
-Harness 的确定性测试可以使用 fake executable，但 fake 只验证 runner 本身。native kind 的 `supported` 结果、project activation 和 trust 行为只能来自显式真实 qualification；无法从 `0.151.0` 离线 JSON 或行为证明的 kind 必须报告 `unsupported`。
-
-Native performance qualification 必须通过 `CODEX_QUALIFICATION_VERSION` 选择 `0.151.0` 或 `0.153.0`，并通过 `CODEX_QUALIFICATION_CLI` 提供本机已有的精确 binary。runner 不自动下载。每个 sample 使用新的临时 home、项目和 local marketplace。两个版本都验证 marketplace-scoped JSON list；`0.153.0` 还要求该 local list 在阻断 proxy 时成功。代表性 local native install 的五次同机中位数必须低于 15 秒（`<15000ms`）。binary 缺失或版本不精确时必须报告未运行或失败，不能用 fake harness 代替。
+Harness 的确定性测试（`pnpm test:qualification:harness`）可以使用 fake executable，但 fake 只验证 runner 本身。native kind 的 `supported` 结果、project activation 和 trust 行为只能来自显式真实 qualification。
 
 Windows 工具的确定性测试使用显式 reader context、隔离的包依赖目录和真实临时目录，验证协议与平台选择、从各自消费包（CLI / Eval）自身依赖解析、文件缺失、optional dependency 缺失恢复提示，以及 required 失败不启动消费者。通用包 tarball 检查无 EXE、精确版本依赖及平台包 os/cpu metadata。候选安装 smoke 验证实际 helper 可解析和调用；npm 安装退出 0 不能代替 optional dependency 完整性检查。纯 Node 的 `native-tools/**/*.test.*` 契约测试（如 `native-tools/windows-job/windows-job-helper-artifacts.test.mjs`，可单独运行 `pnpm native:windows-job:test`）同时纳入 `pnpm test:workers`、`pnpm test:unit` 与 `pnpm test`，并由 `scripts/test/root-test-coverage.test.mjs` 守卫防漏接。
 
@@ -172,11 +161,8 @@ Skill 和 prompt 的确定性测试只保留结构、模板、平台元数据、
 | 第三方作者公开闭环与 tarball dependency closure | Smoke | `pnpm test:smoke:authoring:external`；它不得通过 monorepo cwd、`NODE_PATH` 或 workspace symlink 取得依赖 |
 | Build、bundle、staging、Git publisher 或 tarball | Smoke | 对应 build、plugin-scripts、catalog stage/publish 或 CLI pack smoke |
 | 公开 JSON 或 schema | Unit + Integration | 对应 schema 测试、CLI JSON harness，并同步架构和消费者文档；涉及 `packages/plugin-core` 契约类型或 manifest schema 时补跑 `pnpm test:types` |
-| Codex shared native/project activation qualification | 独立 qualification | `pnpm test:qualification:codex-project-native:harness`，并在支持的本机运行 `pnpm qualification:codex-project-native`；Windows 未实跑时必须报告证据缺口 |
-| 无认证 Native 托管资格 | 独立 qualification | build 后运行 `pnpm test:qualification:native-platforms:harness`，有精确 binary 时运行 `pnpm qualification:native-platforms`；`--public-aw` 要求受支持客户端的真实公开生命周期、v2 状态与原生作用域证据，继续使用生产 profile。远端矩阵、边界及报告见 [CI 无认证资格](ci.md#6-无认证-native-客户端资格)。Harness 不能替代真实客户端结果 |
+| 无认证 Native 托管资格 | 独立 qualification | build 后运行 `pnpm test:qualification:harness`，有精确 binary 时运行 `pnpm qualification:native-platforms`；`--public-aw` 要求受支持客户端的真实公开生命周期、v2 状态与原生作用域证据，继续使用生产 profile。远端矩阵、边界及报告见 [CI 无认证资格](ci.md#6-无认证-native-客户端资格)。Harness 不能替代真实客户端结果 |
 | 宿主命令权限 | Unit + Integration + 独立资格 | 用公开 AW 入口验证 Review、配置写入、归属和撤回。交互资格在固定客户端的新会话中先观测基线，再核对 `allow`、`ask`、`deny`、启动次数与作用域。保存版本、OS、AW 构建及配置摘要。仅能读取配置或停在登录页时记录实际范围。候选变化后重做受影响的观察。已有证据及其复用边界见[命令权限资格记录](../../scripts/qualification/evidence/README.md#命令权限资格)。 |
-| Codex native 性能与版本合同 | Unit + Integration + 独立 qualification | Codex observation/native CLI 定向 unit、grouped write 与 Git batch integration、`pnpm test:qualification:codex-native-performance:harness`；有精确 binary 时分别运行两个版本的 `pnpm qualification:codex-native-performance`，缺失版本必须报告证据缺口 |
-| User/Project Portable provider 行为 | 独立 qualification + Unit/Integration | 定向恢复测试与 `pnpm test:qualification:project-skills-provider:harness`；支持的本机运行 `pnpm qualification:project-skills-provider`，记录固定版本、OS、scope、Agent、lock、内容和失败证据，其他平台实测待补，不以实测范围建立 OS/架构门禁 |
 
 所有 `packages/*`、`scripts/*` 或 `plugins/*` 代码改动交付前运行 `pnpm check:static`（对齐 `ci.yml` unit 必过门禁）；所有文档或代码改动最后运行 `git diff --check`。
 

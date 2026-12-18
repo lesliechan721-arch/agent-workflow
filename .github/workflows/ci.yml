@@ -56,6 +56,8 @@ jobs:
         run: pnpm eval:role-boundary:verify
       - run: pnpm test:unit
         if: matrix.suite == 'unit'
+      - run: pnpm test:qualification:harness
+        if: matrix.suite == 'unit' && matrix.node == '24'
       - run: pnpm test:integration
         if: matrix.suite == 'integration'
       - run: pnpm test:types

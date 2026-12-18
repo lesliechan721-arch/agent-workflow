@@ -28,7 +28,7 @@
 CI 覆盖三个主流操作系统平台，固定使用 Node 24（另有 Linux Node 22 兼容验证）：
 
 - **Linux Node 22/24 普通测试**：每个 Node 版本包含一个 unit job 和一个 integration job，默认最多 4 workers：
-  - **Unit 入口**：名称 `Linux x64 / Node <22|24> / unit`，保留前置 `pnpm build`（部分真实作者验证单测依赖已构建的 Core 导出和 CLI dist 合同），然后运行 package 单元测试、`test:workers`，随后运行 `test:types` 与 `pnpm check:static`（统一执行 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`、`check:orphan-src`、`check:repo-skills` 与 `check:secret-literals`）。
+  - **Unit 入口**：名称 `Linux x64 / Node <22|24> / unit`，保留前置 `pnpm build`（部分真实作者验证单测依赖已构建的 Core 导出和 CLI dist 合同），然后运行 package 单元测试、`test:workers`，随后运行 `test:types` 与 `pnpm check:static`（统一执行 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`、`check:orphan-src`、`check:repo-skills` 与 `check:secret-literals`）；Node 24 另外运行 `pnpm eval:runtime-owner:verify` 与 `pnpm test:qualification:harness`（并发覆盖全部 19 个离线资格 harness 测试文件）。
   - **Integration 入口**：名称 `Linux x64 / Node <22|24> / integration`，保留前置 build 后运行完整 `pnpm test:integration`（含串行 `process-lifecycle`）；Node 24 在集成测试前执行一次 shipped Catalog User capability matrix 及 `pnpm eval:role-boundary:verify`（离线零模型 `agent-subagent` 公开角色边界契约）。
 - **macOS arm64 普通测试**：普通 integration 按历史耗时分为两个独立 runner，每片默认最多 2 workers；分片 2 随后串行运行 integration 中的 `process-lifecycle` 测试。
 - **Linux 插件环境**：普通 CI 在 Linux x64 上分别使用 Node 24 和最低支持版本 Node 22.0.0 运行全量插件合同。每个作业执行一次正式构建，并将构建出的 CLI 严格配置到 `PATH` 中；随后通过 `pnpm plugin:test:built` 运行已有 runner，不重复编译。
@@ -50,7 +50,6 @@ CI 覆盖三个主流操作系统平台，固定使用 Node 24（另有 Linux No
   node ../../scripts/test/run-vitest.mjs run --project integration tests/integration --config vitest.integration-shard.config.ts --shard "<index>/6"
   ```
 - **并发与 Runner**：采用六个独立的 Vitest runner，普通 CI 使用固定 1 worker（不受仓库变量覆盖）。普通平台集成步骤由 `.github/actions/platform-integration` 共享，Windows 最后一片的 process-lifecycle、command-runtime-config 仍串行。整轮 CI 峰值为 20 个槽位（Linux 普通测试 4、跨平台集成 8、插件 5、release delivery 1、Windows 原生资格 2）。
-- **2 workers 准入**：[独立 Windows integration 对照工作流](../../.github/workflows/windows-integration-workers.yml) 仅支持 `workflow_dispatch`，可指定 `workers=1|2` 与 `shards=6|4`，核对精确源码 SHA 与实际生效参数后执行完整分片。固定同一 SHA 至少 3 次完整样本与同拓扑 1 worker 基线对照，零失败且最慢片中位数净降 ≥15% 方可切换普通 CI；对照运行不构成发布或普通 CI 必需证据。
 - **完整互斥校验入口**：
   在 `packages/cli` 目录下执行：
   ```bash
@@ -193,7 +192,7 @@ CI 的 Linux Node 24 发布验证分为两个独立必要检查：
 
 常规 CI 和资格候选都检查本次构建的完整官方 Catalog，覆盖八个目标的 User、Project 范围，分别核对静态 Skill 以及 `agent-subagent`、`agent-explore`、`agent-advisor`、`agent-orchestrate`、`dev-workflow` 五个含动态或跨插件片段绑定插件的 Skill 与主会话 Instruction（均无原生角色，其中 `agent-orchestrate` 与 `dev-workflow` 核对其源码目录下全部 Skill 且无主会话 Instruction；Codex Project 仍验证其作用域下无 `agent` 补足产物）。该检查以固定的 CLI 发现数据驱动生产 renderer 和组件准备；git-toolkit 的额外投影和 generic 公开安装读取正文与调用字段。Claude、Pi、OpenCode 的已安装 Skill 调用行为由各自的真实探针验证。[Catalog 检查](../../scripts/qualification/shipped-catalog-user.mjs) · [调用实测](../../scripts/qualification/evidence/native-manual-skill-invocation-2026-11-20.json)
 
-手动运行选中 `component_matrix=true`，或给 PR 添加 `native-qualification-components` 标签，可在 `all` 的真实客户端资格中追加单组件、混合包和第一方安装检查。各检查使用独立临时 HOME 与本地 Catalog，断言安装回执、作用域、实际文件、无变化同步、更新、移除和重装。generic 还核对外来文件冲突及零产物，并在 Ubuntu x64 通过公开入口安装全部官方插件。Pi 从 Git 原始字节提取冻结快照，先核对已发布清单的 SHA-256，确认候选 CLI 拒绝冻结的 beta.76 旧命令声明且未写入需求。已发布的 AW CLI beta.85 在隔离环境中建立旧安装，核对旧角色缺口与调度 Skill 依赖错误。随后在旧快照仍可用时撤销退役根插件的需求，切换到候选 Catalog 和 CLI，设置 Guide 的平台基线、同步 Guide 并安装两个新消费者；核对三个 Skill 的实际文件（候选不再交付原生 `subagent` 角色）。候选目录资格同时检查两套消费者的主会话 Instruction（generic 省略）及无专用原生角色。单独运行 frozen 套件时，`AW_QUALIFICATION_FROZEN_CLI_ROOT` 指向已安装的 beta.85 包目录。Antigravity 通过 `client=antigravity-user-public` 加同一开关，在专用的六宿主资格中检查两个作用域。也可选择单一客户端以单独复验。[公共组件资格](../../scripts/qualification/native-platform-public-components.mjs) · [工作流](../../.github/workflows/native-platform-qualification.yml)
+手动运行选中 `component_matrix=true`，或给 PR 添加 `native-qualification-components` 标签，可在 `all` 的真实客户端资格中追加单组件、混合包和第一方安装检查。各检查使用独立临时 HOME 与本地 Catalog，断言安装回执、作用域、实际文件、无变化同步、更新、移除和重装。generic 还核对外来文件冲突及零产物，并在 Ubuntu x64 通过公开入口安装全部官方插件。候选目录资格同时检查官方动态插件的 Skill、两套消费者的主会话 Instruction（generic 省略）及无专用原生角色。Antigravity 通过 `client=antigravity-user-public` 加同一开关，在专用的六宿主资格中检查两个作用域。也可选择单一客户端以单独复验。[公共组件资格](../../scripts/qualification/native-platform-public-components.mjs) · [工作流](../../.github/workflows/native-platform-qualification.yml)
 
 完整组件资格（`all` 加 `component_matrix=true`，或标签 `native-qualification-components`）在 POSIX 宿主上并行运行 2 组（两台 macOS 宿主合计 4 组），在 Windows 宿主上并行运行 3 组（两台 Windows 宿主合计 6 组），全部宿主合计 15 个并行资格作业。选择全部宿主时，`qualify-ubuntu-extras` 在 Ubuntu x64 独立承担 generic 附加组件资格。每组内部独立的资格操作共用并发池：macOS arm64、Windows 与 `qualify-ubuntu-extras` 默认 2 路，Linux 常规组默认 3 路，`macos-15-intel` 多客户端分组默认 1 路；通过环境变量 `AW_QUALIFICATION_CONCURRENCY` 或手动输入 `qualification_concurrency=1|2|3` 可覆盖。合成矩阵共用组级临时作者环境与模板，采用批量安装与「1 单包 + 剩余批量」移除并逐插件核验全部文件与外来保护。
 
@@ -208,7 +207,7 @@ CI 的 Linux Node 24 发布验证分为两个独立必要检查：
 
 从同一次 Actions 运行读取每台宿主各分组（POSIX 两组、Windows 三组）的 `report.json`、对应作业结果。Ubuntu x64 的完整组件资格还要求独立附加作业通过、三份组件报告齐全；该作业不生成主客户端 `report.json`，直接查看组件报告与步骤结果。各组报告在成功或失败后均上传，失败不取消其他组；只有实际成功的必需单元才构成通过。只选一个客户端或关闭组件矩阵时，每台宿主仍使用一个 `native-qualification-<runner>` 制品。接口观察仍由原 Ubuntu x64 客户端组单独上传，接口专项保留自己的报告。
 
-Linux 的公开 CLI 生命周期和组件资格在启动受管插件脚本时，把本次外层 AW 的标记传给脚本的隔离环境。冻结目录的历史基线仅对已验证的 `@lesliechan721/aw@0.1.0-beta.85` 包和入口使用该包自己的脚本 runner；候选与历史包分别绑定。脚本 runner 同时生成自己的标记并管理自己的进程组。若调用已经带有另一份外层标记，资格工具会在启动前报错。组件报告用 `pluginScriptSupervision` 记录这项测试条件。观察器逐次检查标记和退出情况，当前归属无法确认时保留失败。[资格预加载器](../../scripts/qualification/native-platform-public-plugin-marker.mjs)
+Linux 的公开 CLI 生命周期和组件资格在启动受管插件脚本时，把本次外层 AW 的标记传给脚本的隔离环境。脚本 runner 同时生成自己的标记并管理自己的进程组。若调用已经带有另一份外层标记，资格工具会在启动前报错。组件报告用 `pluginScriptSupervision` 记录这项测试条件。观察器逐次检查标记和退出情况，当前归属无法确认时保留失败。[资格预加载器](../../scripts/qualification/native-platform-public-plugin-marker.mjs)
 
 组件资格要求 v2 回执属于本次公开命令，并且状态符合公开退出码。`commandFailures` 保留最多 16 条失败，包含实际取得的退出和清理信息。POSIX 进程观察器会将外层 AW 正常退出时仍存活的后代判为清理失败。有观察记录时，报告附上首末快照、按 PID 和启动时间匹配的进程名、行形态和身份确认。AW 返回失败回执，或 AW 写完回执后外层清理失败时，`awReceipt` 保留受控的状态、诊断和已知夹具的目标结果。`scope` 和 `context` 分别记录命令适用的安装范围与请求上下文。`target.set` 写个人偏好，Catalog 来源命令没有插件安装范围。独立 Catalog 插件各自保留失败及已知夹具名称。[公开 CLI 退出码](../reference/cli.md#3-状态与进程退出码) · [公共组件资格](../../scripts/qualification/native-platform-public-components.mjs)
 
@@ -289,7 +288,7 @@ POSIX 公开 AW 命令会管理独立的原生命令进程组，不套用 custom
 
 实际通过的 scope 以新报告为准。外部模型、MCP、Hook、Instructions、未覆盖的 Agent 执行、Codex App 和其他 Desktop、最低版本矩阵都保持未验证。Antigravity App、Project 目录候选及独立 User 公开入口各自报告。工作流使用无凭据 Hosted runner。
 
-本地复现先运行 `pnpm build` 和 `pnpm test:qualification:native-platforms:harness`，再创建候选清单并显式选择已安装入口或临时下载：
+本地复现先运行 `pnpm build` 和 `pnpm test:qualification:harness`，再创建候选清单并显式选择已安装入口或临时下载：
 
 ```bash
 node scripts/qualification/native-platforms.mjs --write-candidate /tmp/aw-native-candidate.json --source-sha "$(git rev-parse HEAD)"

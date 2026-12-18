@@ -59,11 +59,7 @@ jobs:
       - run: pnpm build
       - name: Check shipped Catalog capability combinations for all eight targets in both scopes
         run: node scripts/qualification/shipped-catalog-user.mjs "${{ runner.temp }}/shipped-catalog-user.json"
-      - run: pnpm test:qualification:native-platforms:harness
-      - run: node --test --test-concurrency=1 scripts/qualification/native-platform-interface-probes.test.mjs scripts/qualification/native-platform-antigravity-management.test.mjs
-      - name: Verify the Antigravity User qualification harness
-        if: inputs.client == 'antigravity-user-public' || github.event.label.name == 'native-qualification-antigravity-user' || github.event.label.name == 'native-qualification-antigravity-user-public' || github.event.label.name == 'native-qualification-antigravity-user-windows' || github.event.label.name == 'native-qualification-antigravity-user-remaining'
-        run: node --test --test-concurrency=1 scripts/qualification/native-platform-antigravity-distributions.test.mjs scripts/qualification/native-platform-antigravity-user.test.mjs
+      - run: pnpm test:qualification:harness
       - name: Bind the candidate to this source and exact bundle bytes
         shell: bash
         run: |
