@@ -10,7 +10,8 @@ import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import { nativeTest as test } from './fixtures/native-test.mjs';
 import { promisify } from 'node:util';
-import { assertNoReparsePath, currentUserIdentity, protectPrivatePath, protectPrivatePaths, resolveSafeCommand, safeSpawn, verifyPrivatePath, verifyPrivatePaths, windowsOperation } from '../commands/scripts/runtime/platform.mjs';
+import { assertNoReparsePath, currentUserIdentity, protectPrivatePath, protectPrivatePaths, resolveSafeCommand, safeSpawn, verifyPrivatePath, verifyPrivatePaths } from '../commands/scripts/runtime/platform.mjs';
+import { windowsOperation } from './fixtures/windows-powershell.mjs';
 import { observeTree, ownsProcess, processIdentity, processTable, stopOwnedTree } from '../commands/scripts/runtime/processes.mjs';
 import { windowsJobExecutable, windowsNativeOperation } from '../commands/scripts/runtime/windows-native.mjs';
 import { createRun, removeScratch, storeContext } from '../commands/scripts/runtime/store.mjs';
@@ -25,7 +26,7 @@ async function temporary(t, beforeRemove = async () => {}) {
 
 // Test Value Gate: actual owner permissions and link rejection protect private
 // run state. Windows executes the ACL implementation, never a chmod substitute.
-test('native private resources verify owner access and reject links', { timeout: 40000 }, async (t) => {
+test('native private resources verify owner access and reject links', { timeout: 90000 }, async (t) => {
   const directory = await temporary(t);
   const identityStarted = performance.now();
   const owner = await currentUserIdentity();
@@ -505,7 +506,7 @@ test('native Windows ACL protection matches independent system ACL evidence', { 
 
 // Test Value Gate: persisted CIM identities and full-precision lock identities
 // must remain equal to independent Windows APIs, and mismatches cannot kill.
-test('native Windows process identities preserve CIM and full tick precision', { skip: process.platform !== 'win32', timeout: 60000 }, async (t) => {
+test('native Windows process identities preserve CIM and full tick precision', { skip: process.platform !== 'win32', timeout: 90000 }, async (t) => {
   const reference = await windowsOperation([
     '$native = [Diagnostics.Process]::GetProcessById([int]$data.pid)',
     '$item = Get-CimInstance Win32_Process -Filter ("ProcessId=" + [int]$data.pid)',
@@ -556,7 +557,7 @@ test('native Windows root publication never overwrites a file or directory', { s
 
 // Test Value Gate: creating a run must not initialize permissions on an existing
 // unsafe root or alter an occupied file, even when fresh resource ACLs can be set.
-test('native Windows run creation preserves occupied and unsafe roots', { skip: process.platform !== 'win32', timeout: 60000 }, async (t) => {
+test('native Windows run creation preserves occupied and unsafe roots', { skip: process.platform !== 'win32', timeout: 90000 }, async (t) => {
   const directory = await temporary(t);
   const identity = { sourceId: 'fixture', sourceIdentity: 'fixture-source', pluginId: 'fixture/agent-subagent', pluginName: 'agent-subagent',
     pluginVersion: '1.0.0', platform: 'codex', scope: 'user', configScope: 'user', artifactId: 'spawn-subagent-skill', skillKey: 'spawn-subagent' };

@@ -1676,6 +1676,45 @@ describe('runtime Skill resource closure', () => {
     await expect(validateRuntimeSkillClosure(skillRoot)).resolves.toBeUndefined();
   });
 
+  function createSkillWithAuthorFiles(design: string): Promise<string> {
+    return createRuntimeSkill('Read `references/eval-design.md`.\n', {
+      'references/eval-design.md': design,
+      'evals/README.md': 'Run `scripts/count.mjs`.\n',
+      'evals/run.mjs': 'export {};\n',
+      'reports/summary.md': '# Summary\n',
+    });
+  }
+
+  it('ignores author-only examples in supporting docs even when source files exist', async () => {
+    const skillRoot = await createSkillWithAuthorFiles(
+      'See `evals/README.md` and `reports/summary.md`.\n',
+    );
+    await expect(validateRuntimeSkillClosure(skillRoot)).resolves.toBeUndefined();
+    await expect(validateRuntimeSkillClosure(skillRoot, {
+      declaredGeneratedFiles: new Set(['evals/generated.json']),
+    })).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['[evals](evals/README.md)', 'markdown-link', 'evals/README.md'],
+    ['[report](reports/summary.md)', 'markdown-link', 'reports/summary.md'],
+    ['[evals](../evals/README.md)', 'markdown-link', '../evals/README.md'],
+    ['`node evals/run.mjs`', 'inline-command', 'evals/run.mjs'],
+  ])('rejects author-only runtime reference %s even when the source file exists', async (design, source, target) => {
+    const skillRoot = await createSkillWithAuthorFiles(design);
+    await expect(validateRuntimeSkillClosure(skillRoot)).rejects.toThrow(
+      `${source} target "${target}" from "references/eval-design.md" points to an author-only path`,
+    );
+  });
+
+  it('keeps document-relative Markdown links to nested runtime reports', async () => {
+    const skillRoot = await createRuntimeSkill('Read `references/eval-design.md`.\n', {
+      'references/eval-design.md': '[report](reports/summary.md)',
+      'references/reports/summary.md': '# Runtime summary',
+    });
+    await expect(validateRuntimeSkillClosure(skillRoot)).resolves.toBeUndefined();
+  });
+
   it('distinguishes target-Skill business paths in supporting docs from local execution targets', async () => {
     const skillRoot = await createRuntimeSkill('Read `references/profile.md`.\n', {
       'references/profile.md': [

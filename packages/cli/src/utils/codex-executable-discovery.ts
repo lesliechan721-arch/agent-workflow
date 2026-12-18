@@ -50,7 +50,7 @@ const MAX_WINDOWS_SEARCH_ENTRIES = 50_000;
 const PACKAGE_NAME = '@openai/codex';
 
 const queryRunner: NativeCliRunner = async (invocation) => {
-  const result = await execFileAsync(invocation.command, invocation.args, {
+  const pending = execFileAsync(invocation.command, invocation.args, {
     cwd: invocation.cwd,
     env: invocation.env,
     timeout: invocation.timeoutMs ?? QUERY_TIMEOUT_MS,
@@ -59,6 +59,9 @@ const queryRunner: NativeCliRunner = async (invocation) => {
     shell: false,
     windowsHide: true,
   });
+  pending.child.stdin?.on('error', () => {});
+  pending.child.stdin?.end();
+  const result = await pending;
   return { exitCode: 0, stdout: result.stdout, stderr: result.stderr };
 };
 

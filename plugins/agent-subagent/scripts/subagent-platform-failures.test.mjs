@@ -10,6 +10,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { useWindowsNativeFixture, windowsNativeSpawn } from './fixtures/windows-native-host.mjs';
+import { createWindowsOperation } from './fixtures/windows-powershell.mjs';
 import { safeError } from '../commands/scripts/runtime/contracts.mjs';
 import { resolveProbeExecutable, runProbeProcess } from '../commands/scripts/introspection/process.mjs';
 
@@ -184,9 +185,19 @@ async function ownedExecution(root, owner, id, overrides = {}) {
   return { directory, entryDirectory, containerDirectory, meta, handle: `aw8-${id}-${key}` };
 }
 
-// Test Value Gate: one transient identity failure must not poison later callers.
+// Test Value Gate: one transient identity failure must not poison later callers,
+// and identity host failures must retain only safe redacted execution diagnostics.
 // Concurrent callers share the attempt, while successful identity reads stay cached.
 test('identity initialization recovers after a shared native failure', async (t) => {
+  const secret = 'PRIVATE_HOST_INPUT';
+  const diagnosticCases = [
+    { error: { code: 'ENOENT' }, reason: 'launchFailed', systemCode: 'ENOENT' },
+    { error: { code: 7, signal: null, killed: false }, reason: 'processExit', exitCode: 7 },
+    { error: { code: null, signal: 'SIGTERM', killed: true }, reason: 'timeout', signal: 'SIGTERM', killed: true },
+    { error: { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', killed: true }, reason: 'outputLimit', systemCode: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', killed: true },
+    { error: { code: secret, signal: secret }, reason: 'executionFailed' },
+  ];
+  let selectedDiagnostic = null;
   const failure = new Error('private host diagnostic');
   let calls = 0; let rejectFirst;
   let output = '"本机\\用户","S-1-5-21-123-456-789-1001"\r\n';
@@ -195,10 +206,35 @@ test('identity initialization recovers after a shared native failure', async (t)
     assert.deepEqual(args, ['/user', '/fo', 'csv', '/nh']);
     assert.equal(options.shell, false);
     assert.equal(options.timeout, 15000);
+    if (selectedDiagnostic) {
+      throw Object.assign(new Error(secret), { cmd: secret, stdout: secret, stderr: secret, ...selectedDiagnostic.error });
+    }
     calls++;
     if (calls === 1) return new Promise((resolve, reject) => { rejectFirst = reject; });
     return { stdout: output };
   });
+  assert.equal(Object.hasOwn(api, 'windowsOperation'), false, 'Production platform.mjs must not ship the test-only PowerShell helper.');
+  for (const scenario of diagnosticCases) {
+    selectedDiagnostic = scenario;
+    await assert.rejects(api.currentUserIdentity(), (error) => {
+      assert.equal(error.code, 'platformOperationFailed');
+      const exposed = safeError(error);
+      assert.equal(JSON.stringify(exposed).includes(secret), false);
+      const details = JSON.parse(exposed.message.slice(exposed.message.indexOf('{')));
+      assert.equal(details.operation, 'identity');
+      assert.equal(details.phase, 'execute');
+      assert.equal(details.reason, scenario.reason);
+      assert.equal(details.timeoutMs, 15000);
+      assert.ok(Number.isSafeInteger(details.elapsedMs) && details.elapsedMs >= 0);
+      assert.equal(details.exitCode, scenario.exitCode ?? null);
+      assert.equal(details.systemCode, scenario.systemCode ?? null);
+      assert.equal(details.signal, scenario.signal ?? null);
+      assert.equal(details.killed, scenario.killed ?? false);
+      assert.ok(Buffer.byteLength(exposed.message) < 768);
+      return true;
+    });
+  }
+  selectedDiagnostic = null;
   const first = api.currentUserIdentity();
   const concurrent = api.currentUserIdentity();
   const rejected = Promise.all([
@@ -219,28 +255,112 @@ test('identity initialization recovers after a shared native failure', async (t)
   assert.equal(calls, 6);
 });
 
-// Test Value Gate: native failures must retain actionable categories without
-// exposing the host command, input, environment, stdout, or stderr to consumers.
-test('Windows host failures retain only safe execution and parse diagnostics', async (t) => {
+// Test Value Gate: the Windows PowerShell test oracle must close stdin,
+// skip JSON input decoding when empty, retry at most one cold-start timeout
+// (never after warm-up, including concurrent warm-up), and redact failures.
+test('Windows PowerShell test helper retries one cold-start timeout, skips empty input, and redacts failures', async (t) => {
   const secret = 'PRIVATE_HOST_INPUT';
-  const cases = [
-    { error: { code: 'ENOENT' }, reason: 'launchFailed', phase: 'execute', systemCode: 'ENOENT' },
-    { error: { code: 7, signal: null, killed: false }, reason: 'processExit', phase: 'execute', exitCode: 7 },
-    { error: { code: null, signal: 'SIGTERM', killed: true }, reason: 'timeout', phase: 'execute', signal: 'SIGTERM', killed: true },
-    { error: { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', killed: true }, reason: 'outputLimit', phase: 'execute', systemCode: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', killed: true },
-    { error: { code: secret, signal: secret }, reason: 'executionFailed', phase: 'execute' },
-    { stdout: secret, reason: 'invalidJson', phase: 'parse' },
-  ];
-  let selected; let budget;
-  const api = await windowsHostFixture(t, async (command, args, options) => {
-    budget = options.timeout;
-    assert.ok(budget > 15000 && budget <= 30000, 'PowerShell needs cold-start headroom and a bounded timeout.');
-    if (selected.error) throw Object.assign(new Error(secret), { cmd: secret, stdout: secret, stderr: secret, ...selected.error });
-    return { stdout: selected.stdout };
+  windowsHostFixture(t, async () => assert.fail('Unexpected direct host execution.'));
+  const previousModulePaths = {
+    PSModulePath: process.env.PSModulePath,
+    winPSModulePath: process.env.winPSModulePath,
+    AW_SUBAGENT_PLATFORM_INPUT: process.env.AW_SUBAGENT_PLATFORM_INPUT,
+  };
+  process.env.PSModulePath = 'foreign-ps7-modules';
+  process.env.winPSModulePath = 'foreign-winps-modules';
+  process.env.AW_SUBAGENT_PLATFORM_INPUT = 'stale-input';
+  t.after(() => {
+    for (const [key, value] of Object.entries(previousModulePaths)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   });
+
+  // 1. Cold-start timeout retries once, succeeds, closes stdin, then warm timeout fails without retry.
+  let warmCalls = 0;
+  let stdinClosed = 0;
+  const recorded = [];
+  const warmHelper = createWindowsOperation({
+    execute: (_command, args, options) => {
+      warmCalls++;
+      recorded.push({ args, env: options.env, timeout: options.timeout });
+      const promise = (async () => {
+        if (warmCalls === 1) throw Object.assign(new Error(secret), { code: null, signal: 'SIGTERM', killed: true });
+        if (warmCalls === 2) return { stdout: '"S-1-5-21-1"' };
+        if (warmCalls === 3) return { stdout: 'true' };
+        throw Object.assign(new Error(secret), { code: null, signal: 'SIGTERM', killed: true });
+      })();
+      promise.child = { stdin: { end: () => { stdinClosed++; } } };
+      return promise;
+    },
+  });
+  assert.equal(await warmHelper('Write-Output \'"S-1-5-21-1"\'', {}, 'identity'), 'S-1-5-21-1');
+  assert.equal(warmCalls, 2);
+  assert.equal(stdinClosed, 2);
+  assert.deepEqual(recorded[0].args.slice(0, -1), ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand']);
+  assert.equal(Buffer.from(recorded[0].args.at(-1), 'base64').toString('utf16le').includes('ConvertFrom-Json'), false);
+  assert.equal(recorded[0].env.AW_SUBAGENT_PLATFORM_INPUT, undefined);
+  assert.equal(Object.keys(recorded[0].env).some((name) => /^(?:win)?psmodulepath$/i.test(name)), false);
+  assert.ok(recorded[0].timeout > 15000 && recorded[0].timeout <= 30000);
+
+  assert.equal(await warmHelper('$true | ConvertTo-Json -Compress', { target: 'C:\\demo' }, 'acl'), true);
+  assert.equal(warmCalls, 3);
+  assert.equal(Buffer.from(recorded[2].args.at(-1), 'base64').toString('utf16le').includes('ConvertFrom-Json'), true);
+  assert.deepEqual(JSON.parse(Buffer.from(recorded[2].env.AW_SUBAGENT_PLATFORM_INPUT, 'base64').toString('utf8')), { target: 'C:\\demo' });
+
+  await assert.rejects(warmHelper('hang'), (error) => {
+    assert.equal(error.code, 'platformOperationFailed');
+    const details = JSON.parse(safeError(error).message.slice(safeError(error).message.indexOf('{')));
+    assert.equal(details.reason, 'timeout');
+    return true;
+  });
+  assert.equal(warmCalls, 4, 'A warm PowerShell helper must not silently retry timeouts.');
+
+  // 2. Concurrent cold calls: once peer B warms the helper, A's later timeout must not retry.
+  let rejectA;
+  let concurrentCalls = 0;
+  const concurrentHelper = createWindowsOperation({
+    execute: (_command, args) => {
+      concurrentCalls++;
+      const decoded = Buffer.from(args.at(-1), 'base64').toString('utf16le');
+      if (decoded.endsWith('\ncall-a')) {
+        return new Promise((_resolve, reject) => { rejectA = reject; });
+      }
+      return Promise.resolve({ stdout: '"warm"' });
+    },
+  });
+  const callA = concurrentHelper('call-a');
+  const callB = concurrentHelper('call-b');
+  assert.equal(await callB, 'warm');
+  rejectA(Object.assign(new Error(secret), { code: null, signal: 'SIGTERM', killed: true }));
+  await assert.rejects(callA, (error) => {
+    assert.equal(error.code, 'platformOperationFailed');
+    const details = JSON.parse(safeError(error).message.slice(safeError(error).message.indexOf('{')));
+    assert.equal(details.reason, 'timeout');
+    return true;
+  });
+  assert.equal(concurrentCalls, 2, 'A timeout observed after a concurrent caller warmed PowerShell must not retry.');
+
+  // 3. Cold-start non-timeout errors never retry; repeated cold timeouts cap at 2 attempts; secrets stay redacted.
+  const cases = [
+    { error: { code: 'ENOENT' }, reason: 'launchFailed', phase: 'execute', systemCode: 'ENOENT', attempts: 1 },
+    { error: { code: 7, signal: null, killed: false }, reason: 'processExit', phase: 'execute', exitCode: 7, attempts: 1 },
+    { error: { code: null, signal: 'SIGTERM', killed: true }, reason: 'timeout', phase: 'execute', signal: 'SIGTERM', killed: true, attempts: 2 },
+    { error: { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', killed: true }, reason: 'outputLimit', phase: 'execute', systemCode: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', killed: true, attempts: 1 },
+    { error: { code: secret, signal: secret }, reason: 'executionFailed', phase: 'execute', attempts: 1 },
+    { stdout: secret, reason: 'invalidJson', phase: 'parse', attempts: 1 },
+  ];
   for (const scenario of cases) {
-    selected = scenario;
-    await assert.rejects(api.windowsOperation(secret, { privateInput: secret }), (error) => {
+    let calls = 0; let budget;
+    const helper = createWindowsOperation({
+      execute: async (_command, _args, options) => {
+        calls++;
+        budget = options.timeout;
+        if (scenario.error) throw Object.assign(new Error(secret), { cmd: secret, stdout: secret, stderr: secret, ...scenario.error });
+        return { stdout: scenario.stdout };
+      },
+    });
+    await assert.rejects(helper(secret, { privateInput: secret }), (error) => {
       assert.equal(error.code, 'platformOperationFailed');
       const exposed = safeError(error);
       assert.equal(JSON.stringify(exposed).includes(secret), false);
@@ -257,6 +377,7 @@ test('Windows host failures retain only safe execution and parse diagnostics', a
       assert.ok(Buffer.byteLength(exposed.message) < 768);
       return true;
     });
+    assert.equal(calls, scenario.attempts, `Unexpected attempt count for ${scenario.reason}.`);
   }
 });
 
