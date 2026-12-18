@@ -12,9 +12,12 @@ type ShellPart = { text: string; gated: boolean; piped: boolean };
 
 function splitShellSegments(body: string, cmd = false): ShellPart[] {
   const segments: ShellPart[] = [];
-  const groups: boolean[] = [];
+  const groups: { close: ')' | '}'; gated: boolean }[] = [];
+  const caseDepths: number[] = [];
+  let innerParens = 0;
   let gated = false;
   let piped = false;
+  let continuation = false;
   let current = '';
   let quote: "'" | '"' | null = null;
   let escape = false;
@@ -24,9 +27,10 @@ function splitShellSegments(body: string, cmd = false): ShellPart[] {
       const prefix = /^(?:command|env|[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S*))\s+/;
       while (prefix.test(text)) text = text.replace(prefix, '');
       segments.push({ text, gated, piped });
-    } else if (next === '\n' || next === '\r') return;
+    } else if (continuation && (next === '\n' || next === '\r')) return;
     piped = next === '|';
-    if (!piped) gated = !!groups.at(-1) || next === '&&' || next === '||';
+    continuation = piped || next === '&&' || next === '||';
+    if (!piped) gated = !!groups.at(-1) || continuation;
     current = '';
   };
   for (let i = 0; i < body.length; i++) {
@@ -60,13 +64,32 @@ function splitShellSegments(body: string, cmd = false): ShellPart[] {
       while (i + 1 < body.length && body[i + 1] !== '\n') i++;
       continue;
     }
-    if ((ch === '(' || (ch === '{' && /\s/.test(body[i + 1] ?? ''))) && !current.trim()) {
-      groups.push(gated);
+    // A case arm ends its pattern with an unpaired ')'. Only groups
+    // opened inside this case can close before the corresponding esac.
+    if (ch === 'c' && !cmd && !innerParens && !current.trim() && /^case\s/.test(body.slice(i))) {
+      caseDepths.push(groups.length);
+    }
+    if (ch === 'e' && caseDepths.length && !current.trim() && /^esac(?=$|[\s;|&)])/.test(body.slice(i))) {
+      caseDepths.pop();
+    }
+    // Parentheses within a command (including $(...)) belong to that
+    // command. Their separators and closers cannot end an outer group.
+    if (innerParens || (ch === '(' && current.trim())) {
+      if (ch === '(') innerParens++;
+      if (ch === ')') innerParens--;
+      current += ch;
       continue;
     }
-    if (groups.length && (ch === ')' || (ch === '}' && !current.trim()))) {
+    if ((ch === '(' || (ch === '{' && /\s/.test(body[i + 1] ?? ''))) && !current.trim()) {
+      groups.push({ close: ch === '(' ? ')' : '}', gated });
+      continuation = false;
+      continue;
+    }
+    const group = groups.at(-1);
+    if (group?.close === ch && (ch === ')' ? caseDepths.at(-1) !== groups.length : !current.trim())) {
       flush();
-      gated = groups.pop()!;
+      groups.pop();
+      gated = group.gated;
       continue;
     }
     if ((ch === '&' || ch === '|') && body[i + 1] === ch) {

@@ -12,7 +12,7 @@ beforeEach(async () => {
 });
 afterEach(async () => fs.rm(root, { recursive: true, force: true }));
 
-function cli(args: string[], exit = 0, json = true) {
+function cli(args: string[], exit = 0, json = true, env: NodeJS.ProcessEnv = {}) {
   const result = spawnSync(
     process.execPath,
     [path.resolve('dist/bin.js'), ...args, ...(json ? ['--json'] : [])],
@@ -23,12 +23,49 @@ function cli(args: string[], exit = 0, json = true) {
         CLAUDE_CONFIG_DIR: path.join(root, '.claude'),
         PATH: process.env.PATH,
         SystemRoot: process.env.SystemRoot,
+        ...env,
       },
     },
   );
   expect(result.status, result.stdout + result.stderr).toBe(exit);
   return json ? JSON.parse(result.stdout) : result.stdout.trimEnd();
 }
+
+async function frozenRun() {
+  const run = path.join(root, 'run');
+  const gradeDir = path.join(run, 'grades', 'v1');
+  await fs.mkdir(gradeDir, { recursive: true });
+  await fs.writeFile(path.join(gradeDir, 'grade.json'), JSON.stringify({ gradeId: 'v1', trials: [] }));
+  await fs.writeFile(path.join(run, 'plan.snapshot.json'), JSON.stringify({ cells: [] }));
+  return run;
+}
+
+it.each(['disabled', 'explicit', 'env', 'xdg', 'home'] as const)('protects %s config paths from report HTML', async (source) => {
+  const run = await frozenRun();
+  const env = {
+    AW_SKILL_EVAL_CONFIG: path.join(root, 'env.json'),
+    XDG_CONFIG_HOME: path.join(root, 'xdg'),
+    HOME: root,
+    APPDATA: root,
+  };
+  const xdg = path.join(env.XDG_CONFIG_HOME, 'aw-skill-eval', 'config.json');
+  const home = path.join(root, process.platform === 'win32' ? '' : '.config', 'aw-skill-eval', 'config.json');
+  const file = { disabled: xdg, explicit: config, env: env.AW_SKILL_EVAL_CONFIG, xdg, home }[source];
+  const flags = source === 'disabled' ? ['--no-config'] : ['--config', config];
+  const bytes = Buffer.from('{"schemaVersion":"aw.eval-config.v1"}\r\n');
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, bytes);
+  expect(cli(['report', run, ...flags, '--html', file], 2, true, env).code).toBe('invalidArguments');
+  expect(await fs.readFile(file)).toEqual(bytes);
+});
+
+it.each(['AW_SKILL_EVAL_CONFIG', 'XDG_CONFIG_HOME'])('writes report HTML despite invalid %s', async (key) => {
+  const run = await frozenRun();
+  const file = path.join(root, 'out.html');
+  const value = key === 'AW_SKILL_EVAL_CONFIG' ? 'relative/config.json' : root + '/../bad';
+  expect(cli(['report', run, '--html', file], 0, true, { [key]: value }).gradeId).toBe('v1');
+  expect(await fs.readFile(file, 'utf8')).toMatch(/^<!doctype html>/i);
+});
 
 const edit = (args: string[], exit = 0, json = true) =>
   cli(['config', ...args, '--config', config], exit, json);

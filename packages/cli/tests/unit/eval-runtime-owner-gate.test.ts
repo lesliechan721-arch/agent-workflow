@@ -8,6 +8,7 @@ import {
   assertCliEvalImportBoundary,
   assertRunnerSkillBundle,
 } from '../../../../scripts/verify-eval-runtime-owner.mjs'
+import { scanJavaScriptImportSpecifiers } from '../../authoring/scripts/lib/javascript-import-scanner.mjs'
 
 const tempRoots: string[] = []
 
@@ -272,7 +273,21 @@ describe('Eval runtime owner gate', () => {
 const resolveBin = 'import.meta.resolve("@lesliechan721/agent-skill-eval/bin")'
 
 it.each([
+  ['require', 'require'],
+  ['import', 'dynamic-import'],
+  ['require.resolve', 'require-resolve'],
+])('scans %s after a dot inside template text', (callee, kind) => {
+  const source = 'const x = `${prefix}.${' + callee + '("./ext.js")}`;'
+  expect(scanJavaScriptImportSpecifiers(source)).toEqual([{ kind, specifier: './ext.js' }])
+})
+
+it('ignores parentheses in tagged template text', () => {
+  expect(scanJavaScriptImportSpecifiers('const x = require`(${"./not-a-call.js"})`;')).toEqual([])
+})
+
+it.each([
   `import(${resolveBin})`,
+  'const a = 1; export const x = `${a}.${import(' + resolveBin + ')}`;',
   `const bin = ${resolveBin}; require(bin)`,
   `import { createRequire as load } from "node:module"; load(import.meta.url)(${resolveBin})`,
 ])('rejects in-process loading in the Eval forwarder: %s', async (source) => {
@@ -281,8 +296,16 @@ it.each([
 })
 
 it.each([
+  'const a = 1; export const y = `${a}.${import("@lesliechan721/agent-skill-eval")}`;',
+  'const x = `.${' + resolveBin + '}`;',
   "import('@lesliechan721/' + 'agent-skill-eval')",
   "const pkg = '@lesliechan721/agent-skill-eval'; import(pkg)",
+  "const pkg: string = '@lesliechan721/agent-skill-eval'; import(pkg)",
+  "let pkg = '@lesliechan721/agent-skill-eval'; import(pkg)",
+  "var pkg: Extract<string | number, string> = '@lesliechan721/agent-skill-eval'; import(pkg)",
+  "const pkg = '@lesliechan721/' + 'agent-skill-eval'; import(pkg)",
+  'const pkg = `@lesliechan721/agent-skill-eval`; import(pkg)',
+  'const base = "agent-"; const pkg = `@lesliechan721/${base}` + "skill-eval"; import(pkg)',
   "const pkg = 'agent-skill-eval'; import(`@lesliechan721/${pkg}`)",
   "require.resolve('../agent-' + 'skill-eval/dist/bin.js')",
   'import(`@${owner}/agent-skill-eval/${file}`)',
@@ -296,7 +319,15 @@ it.each([
 it('ignores notes, comments and literal examples outside import expressions', async () => {
   const root = await writeCliSrcFixture({
     'commands/eval-forward.ts': resolveBin + '; // import(bin)',
-    'other.ts': "const docs = './agent-skill-eval-notes.md'; /* require('@lesliechan721/agent-skill-eval') */",
+    'other.ts': [
+      "export const docs = './agent-skill-eval-notes.md'; /* require('@lesliechan721/agent-skill-eval') */",
+      "const pkg: string = './safe.js'",
+      "const note = 'agent-skill-eval'",
+      "import(pkg)",
+      'const other = `./other.js`',
+      "consoleLog('agent-skill-eval')",
+      "import(other)",
+    ].join('\n'),
   })
   await expect(assertCliEvalImportBoundary(root)).resolves.toMatchObject({ verified: true })
 })

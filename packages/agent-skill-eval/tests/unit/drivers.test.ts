@@ -676,10 +676,14 @@ it('attributes shell evidence to the executed path and excludes errors inside th
   };
   for (const command of [
     'head -n 6 ' + file + '; false', read + ' | head -n 6; false', read + ' | sed -n 1,6p; false',
+    read + ' |\nhead -n 6; false',
     "cat demo/SKILL.md | awk 'NR<7'; false", read + ' | tail -n +1 | head -6; false',
   ]) expect.soft(loads(command, prefix), command).toHaveLength(1);
   for (const command of [
     'env LANG=C ' + read + '; false', '(' + read + '); false', "zsh -lc '" + read + "'; false",
+    'test -d . && (ls >/dev/null)\n' + read + '\nfalse',
+    'test -d . && { ls >/dev/null; }\n' + read + '\nfalse',
+    'test -d . && (ls >/dev/null)\r\n' + read + '\r\nfalse',
     'bash -c "cat \\"demo/SKILL.md\\""; false',
   ]) {
     expect.soft(loads(command, disk), command).toHaveLength(1);
@@ -691,6 +695,13 @@ it('attributes shell evidence to the executed path and excludes errors inside th
   expect.soft(loads('head ' + file + '; false', prefix + 'cat: ' + file + ': EACCES')).toEqual([]);
   for (const command of [
     'cat copy; false && { true; ' + read + '; }', 'cat copy; true || (true; ' + read + ')',
+    'cat copy; false &&\n' + read, 'cat copy; true ||\r\n' + read + '; false',
+    'cat copy; false && { (true)\n' + read + '; }',
+    'cat copy; false && { echo $(true); ' + read + '; }',
+    'cat copy; false && (echo $(true); ' + read + '; true)',
+    'cat copy; false && (echo $(echo $(true)); ' + read + '; true)',
+    'cat copy; false && { case a in a) echo hi;; esac; ' + read + '; }',
+    'cat copy; false && (case a in a) echo hi;; b) echo bye;; esac; ' + read + '; true)',
     'cat copy; cat /dev/null # demo/SKILL.md\nfalse', "cat copy; false && bash -c 'true; " + read + "'",
   ]) expect.soft(loads(command, disk), command).toEqual([]);
 });

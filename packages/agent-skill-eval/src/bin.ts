@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util';
 import { type ConfigEdit, editUserConfig, loadUserConfig, resolveConfigPath, resolveJudgeSpecOrPreset } from './config/index.js';
 import { collectSuiteWarnings, loadSuites } from './suite/index.js';
 import { parseAgent, parseTier } from './validate.js';
-import { ensure, EvalError, isPathInside, noLinks } from './common.js';
+import { ensure, envValue, EvalError, isPathInside, noLinks } from './common.js';
 import { getDriver } from './drivers/index.js';
 import { dryRunPlan, dryRunRegrade } from './runner/dry-run.js';
 import { runPlan } from './runner/index.js';
@@ -68,14 +68,33 @@ const RESERVED_RUN_ENTRIES = new Set([
   'comparisons',
 ]);
 
-async function assertSafeHtmlOutput(root: string, html: string, configPath: string | null): Promise<void> {
+// Loading selects one preset, but HTML must never replace any of them.
+// Resolve each environment source independently, including under --no-config.
+function protectedConfigPaths(config?: string): Set<string> {
+  const paths = new Set<string>();
+  if (config !== undefined) paths.add(resolveConfigPath({ config }).configPath!);
+  for (const key of ['AW_SKILL_EVAL_CONFIG', 'XDG_CONFIG_HOME', process.platform === 'win32' ? 'APPDATA' : 'HOME']) {
+    const value = envValue(process.env, key);
+    if (!value) continue;
+    try {
+      const { configPath } = resolveConfigPath({ env: { [key]: value } });
+      if (configPath) paths.add(configPath);
+    } catch (error) {
+      // Commands that actually load this source validate it in loadUserConfig.
+      if (!(error instanceof EvalError && error.code === 'invalidArguments')) throw error;
+    }
+  }
+  return paths;
+}
+
+async function assertSafeHtmlOutput(root: string, html: string, configPaths: ReadonlySet<string>): Promise<void> {
   await noLinks(html);
   const runRoot = await canonicalizeExistingAncestor(root);
   const target = await canonicalizeExistingAncestor(html);
   const fold = process.platform === 'darwin' || process.platform === 'win32';
   const base = fold ? runRoot.toLowerCase() : runRoot;
   const file = fold ? target.toLowerCase() : target;
-  if (configPath) {
+  for (const configPath of configPaths) {
     const config = await canonicalizeExistingAncestor(configPath);
     ensure(file !== (fold ? config.toLowerCase() : config), 'HTML output overlaps Eval config');
   }
@@ -259,9 +278,9 @@ async function main() {
   const html = v.html && !v['dry-run'] ? path.resolve(v.html) : undefined;
   // Fail before invoking models or workspace commands, then recheck the
   // filesystem immediately before publishing into the completed run.
-  const configPath = html ? resolveConfigPath(configOptions).configPath : null;
+  const configPaths = html ? protectedConfigPaths(v.config) : new Set<string>();
   const outputRoot = cmd === 'run' ? v.out : sub;
-  if (html && outputRoot && cmd !== 'report') await assertSafeHtmlOutput(outputRoot, html, configPath);
+  if (html && outputRoot && cmd !== 'report') await assertSafeHtmlOutput(outputRoot, html, configPaths);
   let grade: Grade;
   let root: string;
   if (cmd === 'run') {
@@ -303,7 +322,7 @@ async function main() {
     } else grade = v.grade === undefined ? await defaultGrade(root) : await loadGrade(root, v.grade);
   } else throw new EvalError('invalidArguments', 'Use --help to list commands.', 2);
   if (html) {
-    await assertSafeHtmlOutput(root, html, configPath);
+    await assertSafeHtmlOutput(root, html, configPaths);
     const existing = await fs.lstat(html).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error;
     });
