@@ -95,15 +95,16 @@ export async function createClaudeNativeTestRuntime(
         const manifest = await fs.readJson(path.join(root, '.claude-plugin', 'plugin.json'));
         packageRoots.set(id, root);
         records.push({ scope, ...(scope === 'local' ? { projectPath: invocationRoot } : {}), version: manifest.version, installPath: root });
-      } else packageRoots.delete(id);
+      } else if (!records.length) packageRoots.delete(id);
       const plugins = { ...installed.plugins };
       if (records.length) plugins[id] = records; else delete plugins[id];
       await fs.outputJson(installedPath, { version: 2, plugins });
     }
     if (['install', 'uninstall', 'enable', 'disable'].includes(args[1]!)) {
-      await fs.outputJson(settingsPath, { ...settings, enabledPlugins: { ...settings.enabledPlugins,
-        [id]: !['disable', 'uninstall'].includes(args[1]!),
-      } });
+      const enabledPlugins = { ...settings.enabledPlugins };
+      if (args[1] === 'uninstall') delete enabledPlugins[id];
+      else enabledPlugins[id] = args[1] !== 'disable';
+      await fs.outputJson(settingsPath, { ...settings, enabledPlugins });
     }
     return { exitCode: 0, stdout: '', stderr: '' };
   });

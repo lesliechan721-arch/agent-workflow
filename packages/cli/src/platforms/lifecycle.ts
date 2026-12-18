@@ -228,8 +228,14 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
   const inheritedClaudeProject = binding.route === 'claude-marketplace' && binding.scope.kind === 'project'
     && observation.registration === 'present' && observation.scopeRegistration === 'absent'
     && observation.configuration?.activation === 'absent';
-  const revokeActivation = !inheritedClaudeProject
+  const claudeLocalUnregister = binding.route === 'claude-marketplace' && binding.scope.kind === 'project'
+    && !inheritedClaudeProject && observation.scopeRegistration === 'present' && observation.ownership === 'aw';
+  const revokeActivation = !inheritedClaudeProject && !claudeLocalUnregister
     && observation.consumers.some((consumer) => consumer.activation === 'enabled' || consumer.activation === 'unknown');
+  const unregisterClaude = (scope: 'user' | 'local') => {
+    add('unregister', identity!.sourceLocation, [], true, scope);
+    effects.at(-1)!.nativeScope = scope;
+  };
   const hasReferences = inheritedClaudeProject || evidence.sharedReferences !== 'none';
   const complete = hasCompleteDeliveryDeclaration(expected);
   // Preserve destinations whose previous use cannot be safely withdrawn. Independent
@@ -255,12 +261,8 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
     // after both the local marketplace entry and activation keys have gone.
     if (binding.route === 'claude-marketplace') {
       const registrations = retirement.claudeRegistrations!;
-      const unregister = (scope: 'user' | 'local') => {
-        add('unregister', identity!.sourceLocation, [], true, scope);
-        effects.at(-1)!.nativeScope = scope;
-      };
-      if (binding.scope.kind === 'project' && registrations.local) unregister('local');
-      if (registrations.user && (binding.scope.kind === 'user' || fullRetirement)) unregister('user');
+      if (binding.scope.kind === 'project' && registrations.local) unregisterClaude('local');
+      if (registrations.user && (binding.scope.kind === 'user' || fullRetirement)) unregisterClaude('user');
     } else if (fullRetirement && observation.registration === 'present') {
       add('unregister', identity!.sourceLocation, [], true);
     }
@@ -282,8 +284,9 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
         [], true, slot.component.identity.artifactKey, slot.physicalKey), component: slot.component });
     }
   } else if (removing || empty) {
-    // Scope-local entries are revoked before any package or native registration.
-    if (nativeRoute(binding.route) && identity && observation.registration !== 'absent'
+    // Claude local uninstall also removes the activation override, even when the package stays shared.
+    if (claudeLocalUnregister && identity) unregisterClaude('local');
+    else if (nativeRoute(binding.route) && identity && observation.registration !== 'absent'
       && (observation.ownership === 'aw' || observation.ownership === 'shared') && revokeActivation) {
       add('deactivate', evidence.layout.activationPath, [], true);
     }
@@ -293,7 +296,7 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
       state.removals.push({ effectId: add('remove-owned', contributionDestination(slot.component) ?? evidence.layout.activationPath, [], true, slot.component.identity.artifactKey, slot.physicalKey), component: slot.component });
     }
     const preserveSharedPackage = hasReferences || operation === 'cleanup' && sharedMarketplaceRoute(binding);
-    if (nativeRoute(binding.route) && identity && !preserveSharedPackage && observation.ownership === 'aw'
+    if (!claudeLocalUnregister && nativeRoute(binding.route) && identity && !preserveSharedPackage && observation.ownership === 'aw'
       && observation.registration === 'present') add('unregister', identity.sourceLocation, [], true);
     for (const slot of removable.filter((item) => 'path' in item.component)) {
       state.removals.push({ effectId: add('remove-owned', componentPath(slot.component)!, [], true, '', slot.physicalKey), component: slot.component });
@@ -341,12 +344,13 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
         || consumer?.activation !== 'enabled')) {
         add('activate', evidence.layout.activationPath, ids);
       }
-    } else if (!retainPackage && nativeRoute(binding.route) && identity && observation.registration === 'present'
+    } else if (complete && !retainPackage && nativeRoute(binding.route) && identity && observation.registration === 'present'
       && (observation.ownership === 'aw' || observation.ownership === 'shared')) {
       // A valid supplement-only set withdraws this binding's previous package.
       // It does not install or register an empty native source.
-      if (complete && revokeActivation) add('deactivate', evidence.layout.activationPath, [], true);
-      if (complete && !hasReferences && observation.ownership === 'aw') add('unregister', identity.sourceLocation, [], true);
+      if (revokeActivation) add('deactivate', evidence.layout.activationPath, [], true);
+      if (claudeLocalUnregister) unregisterClaude('local');
+      else if (!hasReferences && observation.ownership === 'aw') add('unregister', identity.sourceLocation, [], true);
     }
     for (const contribution of allContributions) {
       if (retainPackage && !independentContribution(contribution)) continue;
@@ -439,6 +443,8 @@ export async function executePlatformLifecycle(ctx: MutationContext,
     const removal = state.removals.find((item) => item.effectId === effect.id);
     const contribution = state.contributions.find((item) => item.effectId === effect.id);
     const packageRemoval = removal && componentPath(removal.component) === plan.evidence.layout.packageRoot;
+    const scopedClaudeLocalOnly = effect.kind === 'unregister' && binding.route === 'claude-marketplace'
+      && !retiring && effect.nativeScope === 'local';
     const dependencyFailed = cannotContinue || !packageReady && ['register', 'refresh', 'activate'].includes(effect.kind)
       || !nativeReady && (effect.kind === 'activate' || binding.route === 'grok-cli'
         && contribution?.component.kind === 'shared-config' && contribution.component.locator.kind === 'host-permissions')
@@ -489,13 +495,14 @@ export async function executePlatformLifecycle(ctx: MutationContext,
         if (!moreClaudeScopes) {
           if (!(retiring && binding.route === 'copilot-marketplace')) {
             const checked = await observe();
+            const unregisterAbsent = scopedClaudeLocalOnly ? checked.scopeRegistration === 'absent'
+              : checked.registration === 'absent' || outcome.unregisterConfirmed && piProjectRegistrationHidden(binding, checked);
             if (checked.physicalKey !== binding.physicalKey || retiring
               && (checked.ownership !== state.before.ownership || !checked.retirement?.marketplaceProof
                 || binding.route === 'claude-marketplace' && (!checked.retirement.claudeRegistrations
                   || checked.retirement.claudeRegistrations.managed || checked.retirement.claudeRegistrations.unsupported)
                 || checked.retirement.marketplaceProof.fingerprint !== state.before.retirement?.marketplaceProof?.fingerprint)
-              || checked.registration !== 'absent'
-              && !(outcome.unregisterConfirmed && piProjectRegistrationHidden(binding, checked))) {
+              || !unregisterAbsent) {
               throw Object.assign(new Error('nativeUnregisterPostcheckFailed'), { mutation: 'possible',
                 ...(retiring ? { code: 'nativeUnregisterPostcheckFailed' } : {}) });
             }
@@ -507,7 +514,7 @@ export async function executePlatformLifecycle(ctx: MutationContext,
           nativeRemoved = true;
         }
       }
-      if (effect.kind === 'deactivate') activationRemoved = true;
+      if (effect.kind === 'deactivate' || scopedClaudeLocalOnly) activationRemoved = true;
     } catch (error) {
       const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
       const mutation = error && typeof error === 'object' && 'mutation' in error ? error.mutation : undefined;
@@ -561,7 +568,7 @@ export async function executePlatformLifecycle(ctx: MutationContext,
       if (effect.kind === 'publish-package') packageReady = false;
       if (retiring || ctx.stopAfterFailedDeactivation && effect.kind === 'deactivate') cannotContinue = true;
       if (effect.kind === 'register' || effect.kind === 'refresh') nativeReady = false;
-      if (effect.kind === 'deactivate') activationRemoved = false;
+      if (effect.kind === 'deactivate' || scopedClaudeLocalOnly) activationRemoved = false;
       if (removal && !('path' in removal.component)) activationRemoved = false;
       for (const componentId of effect.componentIds) {
         const component = plan.expected.components.find((item) => item.id === componentId);
