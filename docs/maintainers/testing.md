@@ -77,7 +77,7 @@ Harness 的确定性测试可以使用 fake executable，但 fake 只验证 runn
 
 Native performance qualification 必须通过 `CODEX_QUALIFICATION_VERSION` 选择 `0.151.0` 或 `0.153.0`，并通过 `CODEX_QUALIFICATION_CLI` 提供本机已有的精确 binary。runner 不自动下载。每个 sample 使用新的临时 home、项目和 local marketplace。两个版本都验证 marketplace-scoped JSON list；`0.153.0` 还要求该 local list 在阻断 proxy 时成功。代表性 local native install 的五次同机中位数必须低于 15 秒（`<15000ms`）。binary 缺失或版本不精确时必须报告未运行或失败，不能用 fake harness 代替。
 
-Windows 工具的确定性测试使用显式 reader context、隔离的包依赖目录和真实临时目录，验证协议与平台选择、从各自消费包（CLI / Eval）自身依赖解析、文件缺失、optional dependency 缺失恢复提示，以及 required 失败不启动消费者。通用包 tarball 检查无 EXE、精确版本依赖及平台包 os/cpu metadata。候选安装 smoke 验证实际 helper 可解析和调用；npm 安装退出 0 不能代替 optional dependency 完整性检查。
+Windows 工具的确定性测试使用显式 reader context、隔离的包依赖目录和真实临时目录，验证协议与平台选择、从各自消费包（CLI / Eval）自身依赖解析、文件缺失、optional dependency 缺失恢复提示，以及 required 失败不启动消费者。通用包 tarball 检查无 EXE、精确版本依赖及平台包 os/cpu metadata。候选安装 smoke 验证实际 helper 可解析和调用；npm 安装退出 0 不能代替 optional dependency 完整性检查。纯 Node 的 `native-tools/**/*.test.*` 契约测试（如 `native-tools/windows-job/windows-job-helper-artifacts.test.mjs`，可单独运行 `pnpm native:windows-job:test`）同时纳入 `pnpm test:workers`、`pnpm test:unit` 与 `pnpm test`，并由 `scripts/test/root-test-coverage.test.mjs` 守卫防漏接。
 
 Windows Job 显式生产资格使用 `pnpm native:windows-job:prepare` 构建当前 CLI 版本的两架构候选，`pnpm native:windows-job:reproduce` 按固定 Go 版本、固定环境和隔离 Go cache 重建，逐字节比较。真实 x64/arm64 runner 从本次 candidate 解包适用平台包，运行 `pnpm qualification:windows-job` 及 source-candidate 原生插件测试。timeout、AbortSignal、forced helper exit、ACL、Job 分配、进程身份和后代回收均须通过对应真实入口；交叉编译、合成 fixture 或 fake 不能关闭 Windows 资格缺口。平台包随本次 CLI 产品统一发布，没有消费者文本锁或独立发布验证。
 
