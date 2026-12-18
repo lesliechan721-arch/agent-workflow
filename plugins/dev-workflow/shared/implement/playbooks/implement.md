@@ -16,8 +16,8 @@
 
 | 分级 | 适用范围 | 过程产物与执行方式 |
 | --- | --- | --- |
-| **Tier 0** | 单一原子单元（1–2 文件单点改动、无需拆片或并行） | 零落盘（不建 `runs/`），主工作树直接闭环实现并进入 Phase 4 |
-| **Tier 1** | 2–3 个清晰顺序切片、无同波并发写 | 读 `references/workspace.md` 按 `assets/plan-template.md` 建轻量 `runs/<round>/plan.md`；复用主工作树按序推进；`decisions.tsv` 按需可选 |
+| **Tier 0** | 单一原子单元（1–2 文件单点改动、无需拆片或并行） | 零落盘（不建 `runs/`），当前集成工作区直接闭环实现并进入 Phase 4 |
+| **Tier 1** | 2–3 个清晰顺序切片、无同波并发写 | 读 `references/workspace.md` 按 `assets/plan-template.md` 建轻量 `runs/<round>/plan.md`；复用当前集成工作区按序推进；`decisions.tsv` 按需可选 |
 | **Tier 2** | ≥4 个切片，或任意含同波并发前沿、需独立任务书交接的多子代理协同或宽范围机械重构的任务 | 读 `references/workspace.md` 建完整 `plan.md` + `tasks/<NN>-<slug>.md`（`assets/task-template.md`）+ 必建 `decisions.tsv`（`scripts/decision-log.mjs`） |
 
 2. **吞吐检查点（Tier 1/2 动工或分派前必答 4 问；Tier 0 一句话说明单点直做依据即可，不必展开 4 条 `n/a`）**：
@@ -38,10 +38,10 @@
 ## Phase 3：Frontier 动态多代理执行（Execution Loop）
 
 1. **按需探索落盘**：需跨多模块查清陌生实现时，优先复用当前环境可用的隔离只读调查/探索能力（无专用能力时经 `spawn-subagent` 派只读调查）；由主协调者核验后独占落盘至 `<task>/research/<topic>.md`，供后续切片传路径引用。
-2. **第 1 片探路合入**：先在主工作树完成并验真第 1 片高风险/共享基础切片（优先在真实风险表面而非仅单测验证关键假设），标 `verified`（并按需入账 `decisions.tsv`）后再放行 `Blocked by` 全为 `verified` 的就绪前沿。
+2. **第 1 片探路合入**：先在当前集成工作区完成并验真第 1 片高风险/共享基础切片（优先在真实风险表面而非仅单测验证关键假设），标 `verified`（并按需入账 `decisions.tsv`）后再放行 `Blocked by` 全为 `verified` 的就绪前沿。
 3. **按需隔离与合并**：
-   - **Tier 0/1 与串行切片**：直接复用主工作树，不建 worktree。
-   - **同波并发写入（≥2 张就绪切片并行写代码）**：**读取 `references/parallel-worktree.md`**，严格执行先决基线提交门禁（不满足则退回主工作树串行）、临时 worktree 隔离、绝对路径与回执兜底、冲突升级及合入后集成复验清理。
+   - **Tier 0/1 与串行切片**：直接复用当前集成工作区，不建临时切片 worktree。
+   - **同波并发写入（≥2 张就绪切片并行写代码）**：**读取 `references/parallel-worktree.md`**，严格执行先决基线提交门禁（不满足则退回当前集成工作区串行）、临时切片 worktree 隔离、过程根绝对路径与回执兜底、冲突升级及合入后集成复验清理。
 4. **多代理委派与编排协作**：
    - **常规切片实现**：按入口实现子代理委派规范派发（全新干净上下文、原样转发 `assets/implementer-instructions.md` 并仅填 7 项动态事实，含接受原型 `verdict.md` 与不可变快照路径），并核对回执中的行为测试修前红→修后绿证据或跳过理由与替代实测；若改动改变了既有 `verify-*` 依赖的公开契约，将其纳入本波消费者同步更新（严禁削弱断言换绿灯）。
    - **高保真 UI 原型切片**：涉及已接受 `高保真视觉基线` UI 原型或明确锁定视觉外观的设计稿时，直做与派发均在任务正文动态附入高保真 UI 闭环要求——开工前先通读受影响既有样式表并按 `verdict.md`/规格清理或隔离重做容器内的存量样式冲突（严禁在未通读的旧样式末尾盲目叠加），环境已装 `browser-use` 或具备无头浏览器能力时完成真实样式渲染与组件级截图自检（临时截图仅存系统临时目录、不写入代码工作区）并附入回执（无浏览器或看图能力时如实标明未验证，严禁静默零看图交差）——并纳入切片 `VERIFIED` 门槛；若子代理沙箱缺浏览器而主控具备浏览器与看图能力，由主控补截核验后再标 `VERIFIED`；若整机均无浏览器或看图能力，核验构建、行为测试与样式契约后可解锁非视觉下游切片，同时在台账与回复显式记录 `视觉渲染未实看` 并移交 Phase 4 / 用户收口（严禁因主动省步将截图延后而放行）。
@@ -79,7 +79,7 @@ node scripts/decision-log.mjs append <logfile> --phase implement --decision "<�
    - **收敛硬停与续修边界**：完整审查满 2 轮仍阻塞或同前提连败 2 次证伪未收拢时，立即安全暂停交用户裁决：同一机制/耦合面反复阻塞或叠开关修补的，默认推荐回退 `dev-architect` 重塑或锁死 `spec.md` 边界（不推荐继续局部打补丁）；获批续修沿用**原轮次**（禁借另开新轮重置 2 轮上限或主控直改），仍交 fresh implementer 修复并按上条分级重验 1 次（再阻即停）。
 4. **终态复核、删卡、收口与清理**：
    - **来源门禁终态确认与多卡局部受阻分账**（适用时）：核对 Phase 4.3 阻塞修复（如有）未破坏 `plan.md` `Done Predicate` 携带的全部来源路线门禁（涉及改动的项定向补跑达标）；若涉及多卡批次且某独立卡片受阻，精确撤净其未验改动、保留账本原卡，并将对应切片标为 `dropped` 移出本轮 `Done Predicate`（在台账与回复写明原因），允许其余已通过验真的切片继续收口。
-   - **账本删卡、台账核对与状态收口**：获批消费的账本卡片仅在其对应切片及来源门禁全部达 `VERIFIED` 后，按入口协议逐卡调用 `scripts/backlog.mjs remove --reason landed` 删卡回显；Tier 2 抽查 `decisions.tsv` 确认关键 evidence 路径可达；确认 `git worktree list` 无残留临时 worktree/分支；全部收口确认后，存在 `plan.md` 则置 `Stage: delivered`。
+   - **账本删卡、台账核对与状态收口**：获批消费的账本卡片仅在其对应切片及来源门禁全部达 `VERIFIED` 后，按入口协议逐卡调用 `scripts/backlog.mjs remove --reason landed` 删卡回显；Tier 2 抽查 `decisions.tsv` 确认关键 evidence 路径可达；核对 `git worktree list` 中无本轮新建的残留临时切片 worktree/分支（严禁误删用户或宿主自建的任务 worktree）；全部收口确认后，存在 `plan.md` 则置 `Stage: delivered`。
    - **沉淀提示与过程目录保留**：若 `dev-verify` 提出沉淀、既有 `verify-*` 补录或 `Stale` 同步建议，末尾一句话提示落地脚本或启动 `dev-verify-author`；其余延后线索（含超当前写范围的仓库级静态防线/棘轮或基线缩减机会，记 `retro` 卡而不混入业务 Diff）与复盘衔接按入口铁律与账本/分诊路线处理。保留 `.dev-workflows/<task>/` 过程目录供追溯（不自动 `git add`/提交，绝不自动 `git push` 或建 PR）。
 
 ## 安全暂停出口

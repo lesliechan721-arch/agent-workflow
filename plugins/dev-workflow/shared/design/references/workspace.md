@@ -15,6 +15,12 @@
    - `<task>/research/` — 主协调者核验只读探索产出后独占落盘的事实笔记 `<topic>.md`；
    - `<task>/tmp/` — 可重建临时产物。
 
+### 过程根锚定与沙箱降级（默认 `.dev-workflows/<task>/`）
+
+- **主工作树锚定**：非子模块、非裸仓（`git worktree list --porcelain` 不含 `bare` 项）Git 仓库（含 linked worktree）中，默认将 `.dev-workflows/<task>/` 锚定到主工作树根（列表首项 `worktree`）。
+- **例外与回退**：仅当目标 `.dev-workflows/<task>/` 已被当前分支显式纳入 Git 追踪时，以当前分支工作区副本为准；子模块、裸仓布局或非 Git 目录回退当前工作区根。
+- **沙箱禁写降级**：在 linked worktree 中若宿主沙箱禁止写入主工作树根 `.dev-workflows/`，按顺序执行：① 先明确告知用户并建议放开主工作树写权限或从主工作树重开会话；② 若用户选择在受限沙箱继续推进，允许落盘至 `<wt>/.dev-workflows/<task>/`，并在 `spec.md` 顶部显式标注 `过程根：权威副本位于 <wt>`（进入实施轮次时同步标注 `plan.md`），移除该 worktree 前须先无损回迁主工作树并核对一致。
+
 ## 2. 写入归属与 Git 纪律
 
 - **主协调者独占写规格与目录**：`<task>/spec.md`、`<task>/spec-preview.html` 与 `<task>/research/<topic>.md` 由主协调者维护（产品边界变更须获用户真实确认）；只读探索、审查或咨询子代理仅读不写正式规格。
