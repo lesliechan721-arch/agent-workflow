@@ -553,6 +553,7 @@ if (testContext) {
       const workflow = await collectFiles(path.join(skillsRoot, 'dev-workflow'));
       const implement = await collectFiles(path.join(skillsRoot, 'dev-implement'));
       const design = await collectFiles(path.join(skillsRoot, 'dev-design'));
+      const handoff = await collectFiles(path.join(skillsRoot, 'dev-handoff'));
 
       // Static contract exception: worktree process-root anchoring, sandbox fallback, dual-layer commit polarity, Phase 4 closeout scope, and carrier-neutral pre-removal guards are safety invariants read directly by agents from materialized Skill artifacts where missing guards cause silent data loss or unintended commits/deletions; behavior test is not suitable because LLM adherence to prompt instructions cannot be deterministically verified offline without model evals.
       for (const [name, content] of [
@@ -560,15 +561,27 @@ if (testContext) {
         ['dev-implement/references/workspace.md', implement['references/workspace.md']],
         ['dev-design/references/workspace.md', design['references/workspace.md']],
       ]) {
+        assert.match(content, /^首次定位、读取[^\n]*$/mu, `${name} opening trigger must cover locate/read before workspace resolution`);
+        assert.doesNotMatch(content, /仅在首次决定(?:任务)?保存位置/u, `${name} must not retain write-only opening trigger`);
         assert.match(content, /--show-superproject-working-tree/u, `${name} must specify Git superproject probe matching backlog.mjs non-submodule guard`);
         assert.match(content, /git worktree list --porcelain/u, `${name} must specify Git porcelain worktree probe for main worktree root`);
         assert.match(content, /Git 追踪/u, `${name} must preserve current-branch exception for Git-tracked task directories`);
+        assert.match(
+          content,
+          /例外与回退\*\*：[^\n]*过程根：权威副本位于 <wt>[^\n]*当前工作树副本为准/u,
+          `${name} must close the read/recovery loop for sandbox-degraded <wt> authority copies`,
+        );
         assert.match(content, /过程根：权威副本位于 <wt>/u, `${name} must mandate explicit sandbox-fallback authority header`);
         assert.match(content, /回迁主工作树/u, `${name} must require migrating sandbox-fallback copy back to main worktree before removal`);
       }
+      assert.doesNotMatch(
+        design['references/workspace.md'],
+        /plan\.md/u,
+        'dev-design/references/workspace.md must not leak unreachable plan.md implementation details',
+      );
       assert.match(
         workflow['references/workspace.md'],
-        /backlog\.md[\s\S]*references\/feedback-backlog\.md[\s\S]*另建副本/u,
+        /backlog\.md[^\n]*references\/feedback-backlog\.md[^\n]*另建副本/u,
         'workspace.md must forbid duplicating repo-level backlog.md inside linked worktree or task dirs',
       );
       assert.doesNotMatch(
@@ -581,31 +594,39 @@ if (testContext) {
         ['dev-workflow/playbooks/implement.md', workflow['playbooks/implement.md']],
         ['dev-implement/SKILL.md', implement['SKILL.md']],
       ]) {
-        assert.match(content, /中断续跑与现场对账优先[\s\S]*references\/workspace\.md/u, `${name} must anchor Phase 1 read/locate checks to process root before inspecting plan.md`);
-        assert.match(content, /沙箱禁写降级[\s\S]*回迁主工作树/u, `${name} Phase 4 closeout must remind users to migrate sandbox-degraded copies before removing worktrees`);
+        assert.match(content, /中断续跑与现场对账优先\*\*：[^\n]*references\/workspace\.md/u, `${name} must anchor Phase 1 read/locate checks to process root on the same line before inspecting plan.md`);
+        assert.match(content, /沙箱禁写降级[^\n]*回迁主工作树/u, `${name} Phase 4 closeout must remind users to migrate sandbox-degraded copies before removing worktrees`);
       }
       assert.match(
         workflow['SKILL.md'],
-        /定位、读取或首次落盘[\s\S]*references\/workspace\.md/u,
+        /定位、读取[^\n]*references\/workspace\.md/u,
         'dev-workflow/SKILL.md must trigger workspace.md before locating or reading existing task artifacts',
       );
       assert.match(
         design['SKILL.md'],
-        /定位、读取或落盘[\s\S]*references\/workspace\.md/u,
+        /定位、读取[^\n]*references\/workspace\.md/u,
         'dev-design/SKILL.md must trigger workspace.md before locating or reading existing task artifacts',
       );
       assert.match(
         design['SKILL.md'],
-        /沙箱禁写降级[\s\S]*回迁主工作树/u,
+        /沙箱禁写降级[^\n]*回迁主工作树/u,
         'dev-design/SKILL.md delivery summary must remind users to migrate sandbox-degraded copies before removing worktrees',
+      );
+      assert.match(
+        handoff['SKILL.md'],
+        /已有产物路径[^\n]*\r?\n[^\n]*主工作树根[^\n]*过程根：权威副本位于 <wt>/u,
+        'dev-handoff/SKILL.md artifact-pointer section must locate untracked .dev-workflows artifacts at main worktree root or sandbox-degraded <wt>',
       );
 
       for (const [name, content] of [
         ['dev-workflow/SKILL.md', workflow['SKILL.md']],
         ['dev-implement/SKILL.md', implement['SKILL.md']],
       ]) {
-        assert.match(content, /共享当前集成工作区[\s\S]*严禁自动 git commit/u, `${name} must enforce no-auto-commit polarity on shared integration workspace`);
-        assert.match(content, /独占临时切片 worktree[\s\S]*临时切片分支/u, `${name} must scope temporary-branch commit polarity to exclusive slice worktrees`);
+        assert.match(content, /切片任务书[^\n]*过程根绝对路径/u, `${name} delegation item 2 must unconditionally pass process-root absolute path`);
+        assert.match(content, /权威依据指针[^\n]*过程根绝对路径/u, `${name} delegation item 3 must unconditionally pass process-root absolute path`);
+        assert.doesNotMatch(content, /跨 worktree 时传过程根绝对路径/u, `${name} must not restrict process-root absolute paths to cross-worktree slice subagents`);
+        assert.match(content, /共享当前集成工作区[^\n]*严禁自动 git commit/u, `${name} must enforce no-auto-commit polarity on shared integration workspace`);
+        assert.match(content, /独占临时切片 worktree[^\n]*临时切片分支/u, `${name} must scope temporary-branch commit polarity to exclusive slice worktrees`);
       }
       for (const skillName of skillNames) {
         const files = await collectFiles(path.join(skillsRoot, skillName));
@@ -624,7 +645,7 @@ if (testContext) {
         ['dev-implement/SKILL.md', implement['SKILL.md']],
         ['dev-workflow/references/recovery.md', workflow['references/recovery.md']],
       ]) {
-        assert.match(content, /本轮新建[\s\S]*临时切片 worktree/u, `${name} must restrict closeout/recovery cleanup to temporary slice worktrees created in this round`);
+        assert.match(content, /本轮新建[^\n]*临时切片 worktree/u, `${name} must restrict closeout/recovery cleanup to temporary slice worktrees created in this round`);
         assert.match(content, /用户或宿主自建的任务 worktree/u, `${name} must forbid deleting user- or host-created task worktrees`);
         assert.doesNotMatch(content, /主工作树直接闭环|复用主工作树|退回主工作树串行|先在主工作树完成/u, `${name} must refer to current integration workspace for code checkouts`);
       }
@@ -638,10 +659,15 @@ if (testContext) {
         assert.doesNotMatch(content, /主协调者工作区|主工作区绝对路径/u, `${name} must use process-root phrasing`);
         assert.match(content, /过程根/u, `${name} must anchor .dev-workflows paths to process root`);
       }
+      assert.match(
+        workflow['assets/task-template.md'],
+        /权威指针\*\*：[^\n]*过程根绝对路径/u,
+        'task-template.md authoritative pointers must use process-root absolute paths',
+      );
 
       const parallelWorktree = workflow['references/parallel-worktree.md'];
-      assert.match(parallelWorktree, /git worktree remove[\s\S]*--force[\s\S]*0[\s\S]*被忽略/u, 'parallel-worktree.md must warn that git worktree remove silently deletes ignored files with exit code 0');
-      assert.match(parallelWorktree, /已合入集成主线[\s\S]*放弃/u, 'parallel-worktree.md must require branch merge/abandon check before removal');
+      assert.match(parallelWorktree, /git worktree remove[^\n]*--force[^\n]*0[^\n]*被忽略/u, 'parallel-worktree.md must warn that git worktree remove silently deletes ignored files with exit code 0');
+      assert.match(parallelWorktree, /已合入集成主线[^\n]*放弃/u, 'parallel-worktree.md must require branch merge/abandon check before removal');
       assert.doesNotMatch(parallelWorktree, /项目级插件输出/u, 'parallel-worktree.md must remain carrier-neutral without AW-specific plugin-output phrasing');
     });
   }

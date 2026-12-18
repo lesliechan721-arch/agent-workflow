@@ -8,7 +8,7 @@
 ## What to build
 
 - **端到端行为**：<本切片交付的可观察变化、关键边界与失败/取消语义>
-- **权威指针**：`<task>/spec.md §X.Y`、`<task>/prototypes/<topic>/verdict.md` 与不可变原型快照路径、`<task>/research/<topic>.md` 或来源路线锚点（已证根因/行为基线/获批提案/冻结性能基线/卡片 `ID`，删去不适用项）
+- **权威指针**：过程根绝对路径下的 `<task>/spec.md §X.Y`、`<task>/prototypes/<topic>/verdict.md` 与不可变原型快照路径、`<task>/research/<topic>.md` 或来源路线锚点（已证根因/行为基线/获批提案/冻结性能基线/卡片 `ID`，删去不适用项）
 - **定型契约摘录（可选）**：<仅按需摘录架构/原型已定型的类型签名、Schema 或状态约束；**严禁粘贴易过时的实现源码**>
 
 ## Acceptance Criteria

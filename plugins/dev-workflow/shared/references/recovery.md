@@ -11,20 +11,20 @@
 ### 1.1 先停新分派，再按分支最小读取定锚
 
 1. **冻结新分派**：先停止受影响的新子代理启动，防止叠加冲突写入者。
-2. **最小读取（不重读全目录历史）**：
-   - **分支 A（存在活跃 `runs/<round>/plan.md`）**：从过程根绝对路径（默认主工作树根，定位规则见 `references/workspace.md`）只读四份锚点恢复全局态势：
+2. **最小读取（按 `references/workspace.md` 过程根绝对路径读取，不重读全目录历史）**：
+   - **分支 A（存在活跃 `runs/<round>/plan.md`）**：只读四份锚点恢复全局态势：
      - `<task>/spec.md` **Part I**（如有，明确边界与已确认决策）；
      - 活跃 `<task>/runs/<round>/plan.md`（`Stage`、`Budget`、切片状态表与活跃执行句柄）；
      - `<task>/decisions.tsv` 末尾记录（如有，运行 `node scripts/decision-log.mjs tail <logfile> --n 15`）；
      - `<task>/runs/<round>/handoffs/resume.md`（如有）。
      仅针对未完成或异常切片，再按需读取对应 `tasks/<NN>-<slug>.md` 与 `handoffs/task-<NN>-report.md`。
-   - **分支 B（非轮次或 Tier 0 轻任务，无 `runs/`）**：从过程根绝对路径（默认主工作树根）只读已有 `<task>/spec.md`、`<task>/prototypes/verdict.md`、`<task>/reviews/`（如有）与当前工作树，确认停点与原累计预算，不建 `runs/` 目录。
+   - **分支 B（非轮次或 Tier 0 轻任务，无 `runs/`）**：只读已有 `<task>/spec.md`、`<task>/prototypes/verdict.md`、`<task>/reviews/`（如有）与当前集成工作区，确认停点与原累计预算，不建 `runs/` 目录。
 
 ### 1.2 只读对账真实工作区与外部句柄
 
 记录只是线索，现场可能已有用户手改或仍在运行的写入者。必须先只读对账：
 
-- **Git 与工作树**：检查 `git status`、`git log -n 10 --oneline`、`git worktree list`，核对当前集成工作区 `HEAD`、未提交改动及本轮新建的残留临时切片 worktree/分支（严禁误删用户或宿主自建的任务 worktree）。
+- **Git 与工作树**：检查 `git status`、`git log -n 10 --oneline`、`git worktree list`，核对当前集成工作区 `HEAD`、未提交改动及本轮新建的残留临时切片 worktree/分支。
 - **外部 `run` 句柄（分支 A）**：对照 `plan.md` `Active Executions` 登记的句柄，沿 `spawn-subagent` 原句柄只读核对真实运行态（运行中 / 已完成 / 已失败 / 不存在），不另造生命周期协议。
 - **副作用安全**：回执或外部操作结果不明时，先只读查明已发生、部分发生、仍在跑还是未发生，绝不盲目重发有副作用的操作。严禁盲目 `git reset`、清空目录或按进程名强杀。
 

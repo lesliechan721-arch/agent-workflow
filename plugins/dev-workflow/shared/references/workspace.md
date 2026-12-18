@@ -1,6 +1,6 @@
 # 工作位置、过程目录与单写者归属
 
-仅在首次决定任务保存位置、建立实施轮次或替换旧交付依据时读取；已有明确路径直接沿用。Tier 0 清晰单点短任务可在对话闭合，不强制建目录。
+首次定位、读取、决定任务保存位置、建立实施轮次或替换旧交付依据时读取；显式给出的绝对路径或非 `.dev-workflows/` 仓内路径直接沿用。Tier 0 清晰单点短任务可在对话闭合，不强制建目录。
 
 ## 1. 位置选择顺序
 
@@ -21,10 +21,10 @@
      - `evidence/` — 本轮运行证据、命令日志、审查与验证摘录；
    - `<task>/tmp/` — 可重建临时产物。
 
-### 过程根锚定与沙箱降级（默认 `.dev-workflows/<task>/`）
+### 过程根锚定与沙箱降级（`.dev-workflows/<task>/`）
 
-- **主工作树锚定**：非子模块（`git rev-parse --show-superproject-working-tree` 为空）、非裸仓（`git worktree list --porcelain` 不含 `bare` 项）Git 仓库（含 linked worktree）中，默认将 `.dev-workflows/<task>/` 锚定到主工作树根（列表首项 `worktree`）。
-- **例外与回退**：仅当目标 `.dev-workflows/<task>/` 已被当前分支显式纳入 Git 追踪时，以当前分支工作区副本为准；子模块、裸仓布局回退当前工作树根，非 Git 目录回退当前目录。
+- **主工作树锚定**：非子模块（`git rev-parse --show-superproject-working-tree` 为空）、非裸仓（`git worktree list --porcelain` 不含 `bare` 项）Git 仓库（含 linked worktree）中，所有相对 `.dev-workflows/<task>/` 路径默认锚定到主工作树根（列表首项 `worktree`）。
+- **例外与回退**：当目标 `.dev-workflows/<task>/` 已被当前分支显式纳入 Git 追踪，或当前 linked worktree `<wt>/.dev-workflows/<task>/` 下已存在顶部标注 `过程根：权威副本位于 <wt>` 的沙箱降级副本时，以当前工作树副本为准（若主工作树同时存在同名任务目录，先提醒用户核对合并再继续）；子模块、裸仓布局回退当前工作树根，非 Git 目录回退当前目录。
 - **沙箱禁写降级**：在 linked worktree 中若宿主沙箱禁止写入主工作树根 `.dev-workflows/`，按顺序执行：① 先明确告知用户并建议放开主工作树写权限或从主工作树重开会话；② 若用户选择在受限沙箱继续推进，允许落盘至 `<wt>/.dev-workflows/<task>/`，在落盘于 `<wt>` 的 `spec.md` / `plan.md`（按存在）顶部显式标注 `过程根：权威副本位于 <wt>`，并在交付回复中醒目提醒用户：移除该 worktree 前须先将其无损回迁主工作树并核对一致。
 - **仓库级账本不降级**：`.dev-workflows/backlog.md` 始终按 `references/feedback-backlog.md` 锚定主工作树根；沙箱禁写时仅用 `--dry-run` 预览，严禁在 `<wt>` 或 `<task>/` 下另建副本。
 

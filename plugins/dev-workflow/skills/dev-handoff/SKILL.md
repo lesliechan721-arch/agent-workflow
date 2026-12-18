@@ -34,7 +34,7 @@ metadata:
 3. **`Suggested Skills`**
    - 列出下一会话建议加载或显式调用的 Skill 名称及一句话用途（无则写 `无特定要求`）。
 4. **已有产物路径 / URL 指针（严禁复制正文）**
-   - 用列表给出绝对路径或 URL 与一句话角色：如 `spec.md`、`plan.md`、`handoffs/resume.md`、`decisions.tsv`、`research/<topic>.md`、ADR、关键源码、测试日志、PR/issue URL。
+   - 用列表给出绝对路径或 URL 与一句话角色：如 `spec.md`、`plan.md`、`handoffs/resume.md`、`decisions.tsv`、`research/<topic>.md`、ADR、关键源码、测试日志、PR/issue URL（未入 Git 追踪的 `.dev-workflows/<task>/` 在非子模块、非裸仓 Git 仓中默认位于主工作树根，或当前 `<wt>` 顶部标注 `过程根：权威副本位于 <wt>` 的沙箱降级副本）。
    - **只写指针，不重复粘贴上述文档正文、大段 diff 或完整 commit 列表**。
 5. **未决阻塞、避坑记录与恢复第一动作**
    - 尚未解决的阻塞、已排除的错误方向/环境坑点（防止下一会话重复踩坑）、未落盘的用户口头偏好。
@@ -51,5 +51,5 @@ metadata:
 ## 4. 交付与共存边界
 
 - **回复内容**：返回交接单的**绝对路径**、2–4 行核心摘要、已脱敏提示（如执行了脱敏）以及一句可直接复制给下一会话的开场提示。
-- **与任务恢复机制共存**：若仓库存在活跃的 `.dev-workflows/<task>/runs/<round>/plan.md` 或 `.dev-workflows/<task>/runs/<round>/handoffs/resume.md`（未入 Git 追踪的普通 Git 仓默认位于主工作树根），仅在指针区块引用其路径，**绝不覆写、篡改或替代**原实施轮次的单写者状态管理。
+- **与任务恢复机制共存**：若仓库存在活跃的 `.dev-workflows/<task>/runs/<round>/plan.md` 或 `.dev-workflows/<task>/runs/<round>/handoffs/resume.md`，仅在指针区块引用其路径，**绝不覆写、篡改或替代**原实施轮次的单写者状态管理。
 - **硬边界**：绝不修改项目源码或任务状态文件；绝不自动 `git add`、`git commit`、`git push` 或创建 PR。
