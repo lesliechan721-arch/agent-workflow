@@ -187,7 +187,7 @@ CI 的 Linux Node 24 发布验证分为两个独立必要检查：
 
 ## 6. 无认证 Native 客户端资格
 
-[`native-platform-qualification.yml`](../../.github/workflows/native-platform-qualification.yml) 是独立手动工作流，不属于普通 PR 更新、自动 Beta 或发布通过门禁。可在 Actions 选择一个固定客户端或 `all`；首次工作流尚未进入默认分支时，也可手动给 PR 添加 `native-qualification` 标签运行全部客户端。只有本次添加该标签才触发，普通 PR 更新不触发；`native-qualification-copilot` 标签在相同六环境中只验证 Copilot，用于定向修复验证，不代表其他客户端重验。重跑使用 Actions 的 rerun 或重新添加对应标签。
+[`native-platform-qualification.yml`](../../.github/workflows/native-platform-qualification.yml) 是独立的每周非阻塞定时巡检与按需手动工作流，不属于普通 PR 更新、自动 Beta 或发布通过门禁。除在 Actions 手动选择固定客户端或 `all` 触发外，工作流每周日 UTC 02:00（北京时间周日 10:00，`schedule: - cron: '0 2 * * 0'`）在默认分支自动运行完整组件巡检，等价于 `client=all`、`hosts=all`、`component_matrix=true`（触发 `native-windows-job`、`candidate` 与 15 个并行资格作业，不重复启动独立 `interface-probes` 作业）。工作流保持只读权限（`contents: read`、`actions: read`），异常仅通过 GitHub Actions 默认通知感知，不申请自动建 Issue 等额外写权限。首次工作流尚未进入默认分支时，也可手动给 PR 添加 `native-qualification` 标签运行全部客户端。只有本次添加该标签才触发，普通 PR 更新不触发；`native-qualification-copilot` 标签在相同六环境中只验证 Copilot，用于定向修复验证，不代表其他客户端重验。重跑使用 Actions 的 rerun 或重新添加对应标签。
 
 运行客户端资格矩阵时，每次都在自己的 runner 上构建 Windows helper，验证 x64 和 arm64，再上传供本次运行使用的制品。同一分支的全客户端验证和 Antigravity 专项可以同时执行这些步骤。候选制品就绪后，`qualify-posix` 中选中的 Linux、macOS 宿主立即具备启动条件，不等待 Windows helper；`qualify-windows` 还必须等待本次 Windows helper 资格作业结束并校验其制品。两组恢复同一候选，使用共享 composite action 执行宿主检查。实际启动时间取决于 GitHub runner 可用量；各宿主的失败互不取消，不取消同一分支的其他运行。只有实际运行成功的精确单元才构成证据，工作流文件存在不表示矩阵已通过。手动运行可用 `hosts=windows-x64-and-macos-x64` 选择 Windows x64 和 macOS x64，或用 `hosts=windows-x64-and-arm64` 复测两种 Windows 架构。默认 `all` 与原有 PR 标签按各自原矩阵执行。
 
@@ -195,7 +195,7 @@ CI 的 Linux Node 24 发布验证分为两个独立必要检查：
 
 手动运行选中 `component_matrix=true`，或给 PR 添加 `native-qualification-components` 标签，可在 `all` 的真实客户端资格中追加单组件、混合包和第一方安装检查。各检查使用独立临时 HOME 与本地 Catalog，断言安装回执、作用域、实际文件、无变化同步、更新、移除和重装。generic 还核对外来文件冲突及零产物，并在 Ubuntu x64 通过公开入口安装全部官方插件。候选目录资格同时检查官方动态插件的 Skill、两套消费者的主会话 Instruction（generic 省略）及无专用原生角色。Antigravity 通过 `client=antigravity-user-public` 加同一开关，在专用的六宿主资格中检查两个作用域。也可选择单一客户端以单独复验。[公共组件资格](../../scripts/qualification/native-platform-public-components.mjs) · [工作流](../../.github/workflows/native-platform-qualification.yml)
 
-完整组件资格（`all` 加 `component_matrix=true`，或标签 `native-qualification-components`）在 POSIX 宿主上并行运行 2 组（两台 macOS 宿主合计 4 组），在 Windows 宿主上并行运行 3 组（两台 Windows 宿主合计 6 组），全部宿主合计 15 个并行资格作业。选择全部宿主时，`qualify-ubuntu-extras` 在 Ubuntu x64 独立承担 generic 附加组件资格。每组内部独立的资格操作共用并发池：macOS arm64、Windows 与 `qualify-ubuntu-extras` 默认 2 路，Linux 常规组默认 3 路，`macos-15-intel` 多客户端分组默认 1 路；通过环境变量 `AW_QUALIFICATION_CONCURRENCY` 或手动输入 `qualification_concurrency=1|2|3` 可覆盖。合成矩阵共用组级临时作者环境与模板，采用批量安装与「1 单包 + 剩余批量」移除并逐插件核验全部文件与外来保护。
+完整组件资格（每周日 UTC 02:00 定时 `schedule`、`all` 加 `component_matrix=true`，或标签 `native-qualification-components`）在 POSIX 宿主上并行运行 2 组（四台 POSIX 宿主合计 8 组），在 Windows 宿主上并行运行 3 组（两台 Windows 宿主合计 6 组），加上 `qualify-ubuntu-extras` 在 Ubuntu x64 独立承担的 generic 附加组件资格，全部宿主合计 15 个并行资格作业（另加 `candidate` 与可复用 `native-windows-job`；不重复启动独立 `interface-probes`，由 Ubuntu x64 `pi,claude` 组内嵌非阻塞接口观察覆盖）。每组内部独立的资格操作共用并发池：macOS arm64、Windows 与 `qualify-ubuntu-extras` 默认 2 路，Linux 常规组默认 3 路，`macos-15-intel` 多客户端分组默认 1 路；通过环境变量 `AW_QUALIFICATION_CONCURRENCY` 或手动输入 `qualification_concurrency=1|2|3` 可覆盖。合成矩阵共用组级临时作者环境与模板，采用批量安装与「1 单包 + 剩余批量」移除并逐插件核验全部文件与外来保护。
 
 | 分组 | 每台宿主的制品 | 宿主相关检查 |
 | --- | --- | --- |
