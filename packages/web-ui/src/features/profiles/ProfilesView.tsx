@@ -27,7 +27,7 @@ import {
   formatUnsetProjection,
   groupDiffsByPluginLayer,
 } from './profileHelpers.ts';
-import { formatProfileMessage, getProfileMessages } from './profileMessages.ts';
+import { formatProfileCount, formatProfileMessage, getProfileMessages } from './profileMessages.ts';
 import {
   ProfileSwitchModal,
   type ProfileSwitchCompletionNotice,
@@ -337,9 +337,12 @@ export function ProfilesView({
     const unchangedGroups = groupDiffsByPluginLayer(unchangedDiffs);
     const managedPlugins = Object.keys(detail?.document?.plugins ?? {});
 
+    const showDetailDesc =
+      profile.status === 'invalid' && Boolean(profile.message) && Boolean(profile.description);
+
     return (
       <div className={styles.profileDetail}>
-        {profile.description ? <p className={styles.detailDesc}>{profile.description}</p> : null}
+        {showDetailDesc ? <p className={styles.detailDesc}>{profile.description}</p> : null}
 
         {profile.status === 'invalid' ? (
           <div className={`${styles.receiptBar} ${styles.receiptDanger}`} role="alert">
@@ -384,8 +387,7 @@ export function ProfilesView({
                         {formatLayerLabel(group.layer, locale)}
                       </span>
                       <span className={`${styles.diffLayerMeta} tabular`}>
-                        {group.items.length}
-                        {pm.diffGroupCountSuffix}
+                        {formatProfileCount(group.items.length, pm.diffGroupCountOne, pm.diffGroupCount)}
                       </span>
                     </div>
                     {group.items.map((d) => renderDiffItem(d))}
@@ -412,8 +414,7 @@ export function ProfilesView({
                             {formatLayerLabel(group.layer, locale)}
                           </span>
                           <span className={`${styles.diffLayerMeta} tabular`}>
-                            {group.items.length}
-                            {pm.diffGroupItemsSuffix}
+                            {formatProfileCount(group.items.length, pm.diffGroupItemsOne, pm.diffGroupItems)}
                           </span>
                         </div>
                         <ul className={styles.summaryFields}>
@@ -567,11 +568,18 @@ export function ProfilesView({
                           </span>
                         ) : (
                           <span className={`${styles.rowStatus} ${styles.rowStatusDiff} tabular`}>
-                            {formatProfileMessage(pm.statusDiff, { n: profile.diffCount })}
+                            {formatProfileCount(profile.diffCount, pm.statusDiffOne, pm.statusDiff)}
                           </span>
                         )}
                       </div>
-                      <div className={styles.rowSummary}>
+                      <div
+                        className={styles.rowSummary}
+                        title={
+                          isInvalid && profile.message
+                            ? profile.message
+                            : (profile.description ?? profile.id)
+                        }
+                      >
                         {isInvalid && profile.message
                           ? profile.message
                           : (profile.description ?? profile.id)}

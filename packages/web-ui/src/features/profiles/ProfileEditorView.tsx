@@ -1008,6 +1008,7 @@ export function ProfileEditorView({
                 <div className={styles.railPluginLabel}>{group.displayName}</div>
                 {group.layers.map(({ layer, key }) => {
                   const isActive = activeLayerKey === key;
+                  const layerLabel = formatLayerLabel(layer, locale);
                   const managedInLayer = countPatchFields(getLayerPatch(draftDoc, group.pluginId, layer));
                   const hasDiag = validateDiagnostics.some(
                     (d) => d.subject?.pluginId === group.pluginId,
@@ -1021,21 +1022,22 @@ export function ProfileEditorView({
                         type="button"
                         className={styles.railLayerBtn}
                         aria-current={isActive ? 'true' : undefined}
-                        aria-label={`${group.displayName} · ${formatLayerLabel(layer, locale)}`}
+                        aria-label={`${group.displayName} · ${layerLabel}`}
+                        title={layerLabel}
                         onClick={() => setActiveLayerKey(key)}
                       >
                         <span className={styles.railLayerLeft}>
                           {hasDiag ? (
                             <span className="status-dot status-dot-danger" aria-hidden="true" />
                           ) : null}
-                          <span>{formatLayerLabel(layer, locale)}</span>
+                          <span className={styles.railLayerName}>{layerLabel}</span>
                         </span>
                         <span className={`${styles.railLayerCount} tabular`}>{managedInLayer}</span>
                       </button>
                       <button
                         type="button"
                         className={styles.railRemoveBtn}
-                        aria-label={`${pm.editorRailRemoveLayer}: ${group.displayName} · ${formatLayerLabel(layer, locale)}`}
+                        aria-label={`${pm.editorRailRemoveLayer}: ${group.displayName} · ${layerLabel}`}
                         title={pm.editorRailRemoveLayer}
                         onClick={() => handleRemoveLayer(key)}
                       >

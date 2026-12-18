@@ -802,6 +802,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
 }
 
 .railPluginLabel {
@@ -810,6 +811,7 @@
   font-size: 0.72rem;
   font-weight: 500;
   color: var(--muted);
+  word-break: break-word;
 }
 
 .railPluginLabel:first-child {
@@ -820,6 +822,7 @@
   display: flex;
   align-items: center;
   gap: 2px;
+  min-width: 0;
   border-radius: 8px;
   transition: background-color 100ms ease;
 }
@@ -855,9 +858,15 @@
 }
 
 .railLayerLeft {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.railLayerName {
+  display: block;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

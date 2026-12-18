@@ -1024,4 +1024,284 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
     fireEvent.click(screen.getByRole('button', { name: '定位修改' }));
     expect(await screen.findByLabelText('审查执行器')).toBeTruthy();
   });
+
+  it('captures configured dependency/non-root plugins and their excluded sensitive fields while leaving unconfigured plugins unchecked', async () => {
+    const provSchema = {
+      fields: {
+        mode: { type: 'string', title: '执行模式', default: 'fast' },
+        secretToken: { type: 'string', title: '访问密钥', sensitive: true },
+      },
+    };
+    const consSchema = {
+      fields: {
+        preferredExecutor: { type: 'string', title: '首选执行器', default: 'alpha' },
+      },
+    };
+    const unusedSchema = {
+      fields: {
+        unusedOpt: { type: 'string', title: '未启用项', default: 'off' },
+        unusedSecret: { type: 'string', title: '未启用密钥', sensitive: true },
+      },
+    };
+
+    const apiClient = createBaseMockApiClient({
+      getTargets: vi.fn(async () =>
+        okReceipt('target.list', {
+          availability: [
+            { id: 'generic' as const, selected: true, availability: 'available' as const },
+            { id: 'opencode' as const, selected: true, availability: 'available' as const },
+          ],
+        }),
+      ),
+      getPlugins: vi.fn(async () => ({
+        list: okReceipt('plugin.list', {
+          items: [
+            {
+              pluginId: 'ui-local/cons',
+              sourceId: 'ui-local',
+              name: 'cons',
+              kind: 'host' as const,
+              version: '0.1.0',
+              displayName: '路由消费插件',
+            },
+            {
+              pluginId: 'ui-local/prov',
+              sourceId: 'ui-local',
+              name: 'prov',
+              kind: 'host' as const,
+              version: '0.1.0',
+              displayName: '核心提供方',
+            },
+            {
+              pluginId: 'ui-local/unused',
+              sourceId: 'ui-local',
+              name: 'unused',
+              kind: 'host' as const,
+              version: '0.1.0',
+              displayName: '未配置插件',
+            },
+          ],
+        }),
+        status: okReceipt('plugin.status', {
+          requirements: {
+            state: 'valid',
+            declarations: [
+              {
+                scope: 'user' as const,
+                state: 'valid',
+                // Only `cons` is a direct root; `prov` is installed transitively as a dependency (`installedInActiveScope: false`)
+                roots: ['ui-local/cons'],
+              },
+            ],
+          },
+          inventory: [
+            {
+              pluginId: 'ui-local/cons',
+              sourceId: 'ui-local',
+              sourceState: 'ready',
+              blockerCodes: [],
+              targetResults: [
+                { pluginId: 'ui-local/cons', requirementScope: 'user' as const, target: 'generic' as const, summary: 'ready' as const, blockerCodes: [] },
+              ],
+            },
+          ],
+        }),
+      })),
+      getPluginConfig: vi.fn(async (_sourceId: string, pluginName: string, _ctx: unknown, _locale: string, platform?: string) => {
+        if (pluginName === 'prov') {
+          const isCommon = !platform;
+          const isGeneric = platform === 'generic';
+          return {
+            schema: okReceipt('plugin.config.schema', provSchema),
+            get: okReceipt('plugin.config.get', {
+              fields: [
+                {
+                  key: 'mode',
+                  valueState: isCommon || isGeneric ? 'configured' : 'default',
+                  effectiveValue: isGeneric ? 'fast' : 'turbo',
+                  sourceLayer: isGeneric ? 'platform' : 'common',
+                  storedSourceLayer: isCommon ? 'common' : isGeneric ? 'platform' : undefined,
+                  storedValue: isCommon ? 'turbo' : isGeneric ? 'fast' : undefined,
+                },
+                {
+                  key: 'secretToken',
+                  valueState: 'configured',
+                  effectiveValue: '[redacted]',
+                  sourceLayer: 'common',
+                  storedSourceLayer: isCommon ? 'common' : undefined,
+                },
+              ],
+            }),
+          };
+        }
+        if (pluginName === 'cons') {
+          const isGeneric = platform === 'generic';
+          return {
+            schema: okReceipt('plugin.config.schema', consSchema),
+            get: okReceipt('plugin.config.get', {
+              fields: [
+                {
+                  key: 'preferredExecutor',
+                  valueState: isGeneric ? 'configured' : 'default',
+                  effectiveValue: isGeneric ? 'alpha' : 'alpha',
+                  sourceLayer: isGeneric ? 'platform' : 'default',
+                  storedSourceLayer: isGeneric ? 'platform' : undefined,
+                  storedValue: isGeneric ? 'alpha' : undefined,
+                },
+              ],
+            }),
+          };
+        }
+        return {
+          schema: okReceipt('plugin.config.schema', unusedSchema),
+          get: okReceipt('plugin.config.get', {
+            fields: [
+              {
+                key: 'unusedOpt',
+                valueState: 'default',
+                effectiveValue: 'off',
+                sourceLayer: 'default',
+              },
+              {
+                key: 'unusedSecret',
+                valueState: 'missing',
+                effectiveValue: null,
+                sourceLayer: 'missing',
+              },
+            ],
+          }),
+        };
+      }),
+    });
+
+    render(<App apiClient={apiClient} initialToken="tok-123" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    fireEvent.click(await screen.findByRole('button', { name: '保存当前为方案' }));
+
+    const dialog = await screen.findByRole('dialog');
+    // Non-root dependency plugin `prov` MUST appear along with its sensitive field exclusion notice
+    expect(await within(dialog).findByText('核心提供方')).toBeTruthy();
+    expect(within(dialog).getByText('路由消费插件')).toBeTruthy();
+    expect(within(dialog).getByText(/访问密钥/)).toBeTruthy();
+    expect(within(dialog).getByText(/敏感凭据已自动排除/)).toBeTruthy();
+    // Unconfigured plugin's sensitive field must NOT appear while none of its layers are selected
+    expect(within(dialog).queryByText(/未启用密钥/)).toBeNull();
+
+    // Submit capture and verify both `prov` (common + generic) and `cons` (generic) are captured, and `unused` is excluded
+    fireEvent.change(within(dialog).getByLabelText('方案名称'), { target: { value: '基线方案' } });
+    fireEvent.change(within(dialog).getByLabelText('方案标识'), { target: { value: 'baseline' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: /保存方案/ }));
+
+    await waitFor(() => {
+      expect(apiClient.saveProfile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          spec: expect.objectContaining({
+            id: 'baseline',
+            name: '基线方案',
+            selections: [
+              { pluginId: 'ui-local/cons', layers: [{ layer: 'generic' }] },
+              { pluginId: 'ui-local/prov', layers: [{ layer: 'common' }, { layer: 'generic' }] },
+            ],
+          }),
+        }),
+      );
+    });
+  });
+
+  it('does not duplicate profile description on expand, pluralizes English difference counts, and sets title on editor rail layers', async () => {
+    const singleDiffSummary: ConfigProfileSummaryDto = {
+      id: 'single-diff',
+      name: 'Single Diff Profile',
+      description: 'Unique profile description text',
+      status: 'drifted',
+      diffCount: 1,
+    };
+    const multiDiffSummary: ConfigProfileSummaryDto = {
+      id: 'multi-diff',
+      name: 'Multi Diff Profile',
+      description: 'Three diffs across two groups',
+      status: 'drifted',
+      diffCount: 3,
+    };
+
+    const multiDoc: ConfigProfileDocumentDto = {
+      schemaVersion: 1,
+      id: 'multi-diff',
+      name: 'Multi Diff Profile',
+      description: 'Three diffs across two groups',
+      plugins: {
+        'official/agent-subagent': {
+          binding: { kind: 'source', sourceIdentity: 'git:official#main' },
+          platforms: {
+            generic: { set: { routingMode: 'conservative' } },
+          },
+        },
+      },
+    };
+
+    const apiClient = createBaseMockApiClient({
+      listProfiles: vi.fn(async () =>
+        okReceipt<ConfigProfileListData>('config.profile.list', {
+          profiles: [singleDiffSummary, multiDiffSummary],
+        }),
+      ),
+      getProfile: vi.fn(async (id: string) =>
+        okReceipt<ConfigProfileShowData>('config.profile.show', {
+          ...(id === 'single-diff' ? singleDiffSummary : multiDiffSummary),
+          document: multiDoc,
+          diffs: [
+            {
+              pluginId: 'official/agent-subagent',
+              layer: 'common',
+              fieldKey: 'routingMode',
+              kind: 'change',
+              currentValue: 'balanced',
+              targetValue: 'conservative',
+            },
+            {
+              pluginId: 'official/dev-workflow',
+              layer: 'generic',
+              fieldKey: 'reviewExecutor',
+              kind: 'change',
+              currentValue: 'alpha',
+              targetValue: 'beta',
+            },
+            {
+              pluginId: 'official/dev-workflow',
+              layer: 'generic',
+              fieldKey: 'parallelism',
+              kind: 'add',
+              targetValue: 2,
+            },
+          ],
+        }),
+      ),
+    });
+
+    render(<App apiClient={apiClient} initialToken="tok-123" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+
+    // Expand profile in zh-CN: description must appear ONLY ONCE (not duplicated in expanded panel)
+    fireEvent.click(await screen.findByRole('button', { name: /Single Diff Profile/ }));
+    await screen.findByRole('button', { name: '用当前配置更新' });
+    expect(screen.getAllByText('Unique profile description text')).toHaveLength(1);
+
+    // Switch to English and check singular/plural + no description duplication
+    fireEvent.click(screen.getByRole('button', { name: '切换为英文' }));
+    await screen.findByRole('button', { name: 'Update from current' });
+    expect(screen.getAllByText('Unique profile description text')).toHaveLength(1);
+    expect(screen.queryByText(/\b1 differences\b/)).toBeNull();
+    // Both the row summary for single-diff (diffCount: 1) and the 1-item diff group show "1 difference"
+    expect(screen.getAllByText('1 difference')).toHaveLength(2);
+    expect(screen.getByText('3 differences')).toBeTruthy();
+    expect(screen.getByText('2 differences')).toBeTruthy();
+
+    // Open offline editor and verify left rail layer button has full title tooltip for long layer names
+    const multiRow = screen.getByText('Multi Diff Profile').closest('li')!;
+    fireEvent.click(within(multiRow).getByRole('button', { name: 'Edit settings' }));
+    const genericLayerBtn = await screen.findByRole('button', {
+      name: 'Subagent Runner · Generic output (Skills & shared commands)',
+    });
+    expect(genericLayerBtn.getAttribute('title')).toBe('Generic output (Skills & shared commands)');
+  });
 });

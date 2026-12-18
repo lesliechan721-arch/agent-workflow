@@ -14,6 +14,7 @@ export const PROFILE_MESSAGES = {
     retryLoad: '重新加载',
     /* Row statuses & 3 actions */
     statusMatched: '已匹配',
+    statusDiffOne: '有 {n} 处差异',
     statusDiff: '有 {n} 处差异',
     statusInvalid: '方案不可用',
     actionSwitch: '切换',
@@ -27,8 +28,10 @@ export const PROFILE_MESSAGES = {
     diffMatchedSummaryPrefix: '已与当前生效配置完全一致 · 共纳管 ',
     diffMatchedSummarySuffix: ' 项配置',
     btnUpdateFromCurrent: '用当前配置更新',
-    diffGroupCountSuffix: ' 处差异',
-    diffGroupItemsSuffix: ' 项',
+    diffGroupCountOne: '{n} 处差异',
+    diffGroupCount: '{n} 处差异',
+    diffGroupItemsOne: '{n} 项',
+    diffGroupItems: '{n} 项',
     badgeAdd: '新增',
     badgeChange: '变更',
     badgeUnset: '清除此层设置',
@@ -215,6 +218,7 @@ export const PROFILE_MESSAGES = {
     retryLoad: 'Retry',
     /* Row statuses & 3 actions */
     statusMatched: 'Matched',
+    statusDiffOne: '{n} difference',
     statusDiff: '{n} differences',
     statusInvalid: 'Unavailable',
     actionSwitch: 'Switch',
@@ -228,8 +232,10 @@ export const PROFILE_MESSAGES = {
     diffMatchedSummaryPrefix: 'Matches current settings · ',
     diffMatchedSummarySuffix: ' managed fields',
     btnUpdateFromCurrent: 'Update from current',
-    diffGroupCountSuffix: ' differences',
-    diffGroupItemsSuffix: ' items',
+    diffGroupCountOne: '{n} difference',
+    diffGroupCount: '{n} differences',
+    diffGroupItemsOne: '{n} item',
+    diffGroupItems: '{n} items',
     badgeAdd: 'Add',
     badgeChange: 'Change',
     badgeUnset: 'Clear this layer',
@@ -418,4 +424,12 @@ export function formatProfileMessage(
   return template.replace(/\{(\w+)\}/g, (_m, key: string) =>
     Object.hasOwn(params, key) ? String(params[key]) : `{${key}}`,
   );
+}
+
+export function formatProfileCount(
+  count: number,
+  singularTemplate: string,
+  pluralTemplate: string,
+): string {
+  return formatProfileMessage(count === 1 ? singularTemplate : pluralTemplate, { n: count });
 }

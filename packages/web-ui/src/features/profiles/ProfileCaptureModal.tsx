@@ -35,11 +35,18 @@ interface CaptureFieldOption {
   storedValue?: unknown;
 }
 
+interface CaptureSensitiveField {
+  key: string;
+  title: string;
+  platformOnly: boolean;
+}
+
 interface CaptureLayerOption {
   layer: ConfigProfileLayer;
   layerKey: string;
   hasStored: boolean;
   fields: CaptureFieldOption[];
+  sensitiveFields: CaptureSensitiveField[];
 }
 
 interface CapturePluginOption {
@@ -52,6 +59,29 @@ interface ExcludedSensitiveNote {
   pluginDisplayName: string;
   layer: ConfigProfileLayer;
   fieldTitle: string;
+}
+
+const CAPTURE_INSPECT_CONCURRENCY = 4;
+
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  limit: number,
+  signal: AbortSignal,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  let nextIndex = 0;
+  const workerCount = Math.min(limit, items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (!signal.aborted) {
+        const index = nextIndex;
+        nextIndex += 1;
+        if (index >= items.length) return;
+        await worker(items[index]!);
+      }
+    }),
+  );
 }
 
 export interface ProfileCaptureModalProps {
@@ -90,7 +120,6 @@ export function ProfileCaptureModal({
   const [error, setError] = useState<string | null>(null);
 
   const [pluginOptions, setPluginOptions] = useState<CapturePluginOption[]>([]);
-  const [sensitiveNotes, setSensitiveNotes] = useState<ExcludedSensitiveNote[]>([]);
   const [selectedLayers, setSelectedLayers] = useState<Set<string>>(() => new Set());
   const [excludedFields, setExcludedFields] = useState<Set<string>>(() => new Set());
 
@@ -125,97 +154,125 @@ export function ProfileCaptureModal({
     setDescription('');
     setExcludedFields(new Set());
 
-    const candidates = pluginSummaries.filter((s) => s.installedInActiveScope);
-    const listToInspect = candidates.length > 0 ? candidates : [...pluginSummaries];
+    // Inspect all plugins in authorized active sources (including transitive dependencies
+    // and pre-configured uninstalled plugins) so default capture matches CLI `config profile save`.
+    const listToInspect = [...pluginSummaries];
 
     void (async () => {
-      const nextPlugins: CapturePluginOption[] = [];
-      const nextSensitive: ExcludedSensitiveNote[] = [];
+      const layerSlotsByPlugin: Array<Array<CaptureLayerOption | null>> = listToInspect.map((summary) =>
+        Array<CaptureLayerOption | null>(
+          summary.kind === 'command' ? 1 : 1 + activePlatforms.length,
+        ).fill(null),
+      );
+      const tasks: Array<{
+        pluginIndex: number;
+        layerIndex: number;
+        summary: PluginSummaryView;
+        layer: ConfigProfileLayer;
+      }> = [];
+
+      listToInspect.forEach((summary, pluginIndex) => {
+        const layersToCheck: ConfigProfileLayer[] =
+          summary.kind === 'command' ? ['common'] : ['common', ...activePlatforms];
+        layersToCheck.forEach((layer, layerIndex) => {
+          tasks.push({ pluginIndex, layerIndex, summary, layer });
+        });
+      });
+
       const defaultSelected = new Set<string>();
 
-      await Promise.all(
-        listToInspect.map(async (summary) => {
-          const layersToCheck: ConfigProfileLayer[] =
-            summary.kind === 'command' ? ['common'] : ['common', ...activePlatforms];
+      await runWithConcurrency(
+        tasks,
+        CAPTURE_INSPECT_CONCURRENCY,
+        controller.signal,
+        async ({ pluginIndex, layerIndex, summary, layer }) => {
+          try {
+            const res = await apiClient.getPluginConfig(
+              summary.item.sourceId,
+              summary.item.name,
+              contextQuery,
+              locale,
+              layer === 'common' ? undefined : layer,
+              controller.signal,
+            );
+            if (res.schema.result.status !== 'success' || res.get.result.status !== 'success') {
+              return;
+            }
+            const sData = (res.schema.result.data ?? {}) as ConfigSchemaData;
+            const gData = (res.get.result.data ?? {}) as ConfigGetData;
+            if (!sData.fields || Object.keys(sData.fields).length === 0) return;
 
-          const layerResults = await Promise.all(
-            layersToCheck.map(async (layer) => {
-              try {
-                const res = await apiClient.getPluginConfig(
-                  summary.item.sourceId,
-                  summary.item.name,
-                  contextQuery,
-                  locale,
-                  layer === 'common' ? undefined : layer,
-                  controller.signal,
-                );
-                const sData = (res.schema.result.data ?? {}) as ConfigSchemaData;
-                const gData = (res.get.result.data ?? {}) as ConfigGetData;
-                if (!sData.fields || Object.keys(sData.fields).length === 0) return null;
+            const entryByKey = new Map<string, ConfigFieldEntry>();
+            for (const entry of gData.fields ?? []) {
+              entryByKey.set(entry.key, entry);
+            }
 
-                const entryByKey = new Map<string, ConfigFieldEntry>();
-                for (const entry of gData.fields ?? []) {
-                  entryByKey.set(entry.key, entry);
-                }
-
-                const nonSensitiveFields: CaptureFieldOption[] = [];
-                let hasStored = false;
-                for (const [key, field] of Object.entries(sData.fields)) {
-                  if (layer === 'common' && field.platformOnly) continue;
-                  if (field.sensitive) {
-                    if (layer === 'common' || field.platformOnly) {
-                      nextSensitive.push({
-                        pluginDisplayName: summary.displayName,
-                        layer,
-                        fieldTitle: field.title ?? key,
-                      });
-                    }
-                    continue;
-                  }
-                  const entry = entryByKey.get(key);
-                  const storedHere =
-                    layer === 'common'
-                      ? entry?.storedSourceLayer === 'common'
-                      : entry?.storedSourceLayer === 'platform';
-                  if (storedHere) hasStored = true;
-                  nonSensitiveFields.push({
-                    key,
-                    title: field.title ?? key,
-                    storedHere,
-                    storedValue: storedHere ? (entry?.storedValue ?? entry?.effectiveValue) : undefined,
-                  });
-                }
-
-                if (nonSensitiveFields.length === 0) return null;
-                const layerKey = makeLayerKey(summary.item.pluginId, layer);
-                if (hasStored) defaultSelected.add(layerKey);
-                return {
-                  layer,
-                  layerKey,
-                  hasStored,
-                  fields: nonSensitiveFields,
-                } satisfies CaptureLayerOption;
-              } catch {
-                return null;
+            const nonSensitiveFields: CaptureFieldOption[] = [];
+            const sensitiveFields: CaptureSensitiveField[] = [];
+            let hasStored = false;
+            for (const [key, field] of Object.entries(sData.fields)) {
+              if (layer === 'common' && field.platformOnly) continue;
+              if (field.sensitive) {
+                sensitiveFields.push({
+                  key,
+                  title: field.title ?? key,
+                  platformOnly: Boolean(field.platformOnly),
+                });
+                continue;
               }
-            }),
-          );
+              const entry = entryByKey.get(key);
+              const storedHere =
+                layer === 'common'
+                  ? entry?.storedSourceLayer === 'common'
+                  : entry?.storedSourceLayer === 'platform';
+              if (storedHere) hasStored = true;
+              nonSensitiveFields.push({
+                key,
+                title: field.title ?? key,
+                storedHere,
+                storedValue: storedHere ? (entry?.storedValue ?? entry?.effectiveValue) : undefined,
+              });
+            }
 
-          const validLayers = layerResults.filter((l): l is CaptureLayerOption => l !== null);
-          if (validLayers.length > 0) {
-            nextPlugins.push({
-              pluginId: summary.item.pluginId,
-              displayName: summary.displayName,
-              layers: validLayers,
-            });
+            if (nonSensitiveFields.length === 0) return;
+            const layerKey = makeLayerKey(summary.item.pluginId, layer);
+            if (hasStored) defaultSelected.add(layerKey);
+            layerSlotsByPlugin[pluginIndex]![layerIndex] = {
+              layer,
+              layerKey,
+              hasStored,
+              fields: nonSensitiveFields,
+              sensitiveFields,
+            };
+          } catch {
+            // Skip layers/plugins without readable config definitions
           }
-        }),
+        },
       );
 
       if (!mountedRef.current || controller.signal.aborted) return;
-      nextPlugins.sort((a, b) => a.pluginId.localeCompare(b.pluginId));
+
+      const nextPlugins: CapturePluginOption[] = [];
+      listToInspect.forEach((summary, pluginIndex) => {
+        const validLayers = layerSlotsByPlugin[pluginIndex]!.filter(
+          (l): l is CaptureLayerOption => l !== null,
+        );
+        if (validLayers.length > 0) {
+          nextPlugins.push({
+            pluginId: summary.item.pluginId,
+            displayName: summary.displayName,
+            layers: validLayers,
+          });
+        }
+      });
+
+      nextPlugins.sort((a, b) => {
+        const aStored = a.layers.some((l) => l.hasStored) ? 0 : 1;
+        const bStored = b.layers.some((l) => l.hasStored) ? 0 : 1;
+        if (aStored !== bStored) return aStored - bStored;
+        return a.pluginId.localeCompare(b.pluginId);
+      });
       setPluginOptions(nextPlugins);
-      setSensitiveNotes(nextSensitive);
       // If no layer had stored values yet, keep defaultSelected empty so user explicitly chooses
       setSelectedLayers(defaultSelected);
       setLoading(false);
@@ -223,6 +280,32 @@ export function ProfileCaptureModal({
 
     return () => controller.abort();
   }, [open, activePlatforms, apiClient, contextQuery, locale, pluginSummaries]);
+
+  const visibleSensitiveNotes = useMemo<ExcludedSensitiveNote[]>(() => {
+    const notes: ExcludedSensitiveNote[] = [];
+    for (const pl of pluginOptions) {
+      const chosenLayers = pl.layers.filter((l) => selectedLayers.has(l.layerKey));
+      if (chosenLayers.length === 0) continue;
+      const seenSharedKeys = new Set<string>();
+      const orderedLayers = [...chosenLayers].sort((a, b) =>
+        a.layer === 'common' ? -1 : b.layer === 'common' ? 1 : 0,
+      );
+      for (const l of orderedLayers) {
+        for (const sf of l.sensitiveFields) {
+          if (!sf.platformOnly) {
+            if (seenSharedKeys.has(sf.key)) continue;
+            seenSharedKeys.add(sf.key);
+          }
+          notes.push({
+            pluginDisplayName: pl.displayName,
+            layer: l.layer,
+            fieldTitle: sf.title,
+          });
+        }
+      }
+    }
+    return notes;
+  }, [pluginOptions, selectedLayers]);
 
   const selectedFieldCount = useMemo(() => {
     let count = 0;
@@ -440,15 +523,17 @@ export function ProfileCaptureModal({
                 </div>
               ))}
 
-              {sensitiveNotes.map((note, idx) => (
+              {visibleSensitiveNotes.map((note, idx) => (
                 <div
                   key={`${note.pluginDisplayName}-${note.layer}-${note.fieldTitle}-${idx}`}
                   className={styles.sensitiveExcluded}
                 >
                   <Icon name="lock" size="xs" />
                   <span>
-                    {note.pluginDisplayName} · {formatLayerLabel(note.layer, locale)} · {note.fieldTitle}（
-                    {pm.captureSensitiveExcluded}）
+                    {note.pluginDisplayName} · {formatLayerLabel(note.layer, locale)} · {note.fieldTitle}
+                    {locale === 'zh-CN'
+                      ? `（${pm.captureSensitiveExcluded}）`
+                      : ` (${pm.captureSensitiveExcluded})`}
                   </span>
                 </div>
               ))}
