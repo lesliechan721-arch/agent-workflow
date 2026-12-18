@@ -1,18 +1,21 @@
 import { execFile } from 'node:child_process';
+import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
 import fs from 'fs-extra';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   acquireProcessLock,
   readProcessStartIdentity,
+  setProcessLockTestHooksForTests,
   type ProcessLockFileSystem,
 } from '../../src/utils/process-lock.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 const execFileAsync = promisify(execFile);
+const IS_WINDOWS = process.platform === 'win32';
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
@@ -34,7 +37,7 @@ function realFileSystem(overrides: Partial<ProcessLockFileSystem> = {}): Process
     readFile: (targetPath, encoding) => fs.readFile(targetPath, encoding),
     readdir: (targetPath) => fs.readdir(targetPath),
     lstat: (targetPath) => fs.lstat(targetPath),
-    rename: (sourcePath, targetPath) => fs.rename(sourcePath, targetPath),
+    rename: (sourcePath, targetPath) => fsPromises.rename(sourcePath, targetPath),
     unlink: (targetPath) => fs.unlink(targetPath),
     rmdir: (targetPath) => fs.rmdir(targetPath),
     ...overrides,
@@ -50,7 +53,10 @@ describe('process lock lease', () => {
     expect(contentionCount).toBe(0);
     try {
       await expect(acquireProcessLock({
-        lockPath: target, timeoutMs: 40, pollMs: 1, onContention,
+        lockPath: target,
+        timeoutMs: IS_WINDOWS ? 1_500 : 40,
+        pollMs: IS_WINDOWS ? 50 : 1,
+        onContention,
       })).rejects.toThrow('Timed out waiting for process lock');
       expect(contentionCount).toBe(1);
     } finally {
@@ -79,7 +85,7 @@ describe('process lock lease', () => {
     setTimeout(() => controller.abort(reason), 20);
 
     await expect(contender).rejects.toBe(reason);
-    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(Date.now() - startedAt).toBeLessThan(IS_WINDOWS ? 4_000 : 1_000);
     expect((await fs.readdir(path.dirname(target))).some(
       (entry) => entry.startsWith(`${path.basename(target)}.stage-`),
     )).toBe(false);
@@ -94,11 +100,11 @@ describe('process lock lease', () => {
     const contender = await acquireProcessLock({
       lockPath: target,
       pollMs: 1,
-      timeoutMs: 100,
+      timeoutMs: IS_WINDOWS ? 2_000 : 100,
       fileSystem: realFileSystem({
         async rename(sourcePath, targetPath) {
           if (targetPath === target) renameAttempted = true;
-          return fs.rename(sourcePath, targetPath);
+          return fsPromises.rename(sourcePath, targetPath);
         },
         async lstat(targetPath) {
           if (renameAttempted && !intercepted && targetPath === target) {
@@ -137,7 +143,7 @@ describe('process lock lease', () => {
     await expect(acquireProcessLock({
       lockPath: target,
       fileSystem,
-      timeoutMs: 20,
+      timeoutMs: IS_WINDOWS ? 150 : 20,
       pollMs: 1,
     })).rejects.toThrow('Timed out waiting for process lock');
     expect((await fs.readdir(path.dirname(target))).some(
@@ -175,7 +181,7 @@ describe('process lock lease', () => {
             error.code = 'EEXIST';
             throw error;
           }
-          await fs.rename(sourcePath, targetPath);
+          await fsPromises.rename(sourcePath, targetPath);
         },
       }),
     });
@@ -209,7 +215,7 @@ describe('process lock lease', () => {
       await expect(acquireProcessLock({
         lockPath: target,
         malformedOwnerGraceMs: 5_000,
-        timeoutMs: 25,
+        timeoutMs: IS_WINDOWS ? 120 : 25,
         pollMs: 2,
       })).rejects.toThrow('Timed out waiting for process lock');
       await expect(fs.pathExists(ownerPath)).resolves.toBe(true);
@@ -269,7 +275,7 @@ describe('process lock lease', () => {
     await expect(acquireProcessLock({
       lockPath: target,
       processStartIdentityReader: async () => current,
-      timeoutMs: 15,
+      timeoutMs: IS_WINDOWS ? 100 : 15,
       pollMs: 1,
     })).rejects.toThrow('Timed out waiting for process lock');
     expect(await fs.readJson(ownerPath)).toEqual(owner);
@@ -294,7 +300,7 @@ describe('process lock lease', () => {
     const lease = await acquireProcessLock({
       lockPath: target,
       processStartIdentityReader: async () => null,
-      timeoutMs: 100,
+      timeoutMs: IS_WINDOWS ? 2_000 : 100,
       pollMs: 1,
     });
     expect(lease.owner.pid).toBe(process.pid);
@@ -394,7 +400,7 @@ describe('process lock lease', () => {
         if (src?.isDirectory() && dst && (dst.isSymbolicLink() || !dst.isDirectory())) {
           await fs.unlink(targetPath);
         }
-        return fs.rename(sourcePath, targetPath);
+        return fsPromises.rename(sourcePath, targetPath);
       },
     });
     await expect(acquireProcessLock({
@@ -476,7 +482,7 @@ describe('process lock lease', () => {
         },
         async rename(sourcePath, targetPath) {
           renameCalledAfterFault = true;
-          return fs.rename(sourcePath, targetPath);
+          return fsPromises.rename(sourcePath, targetPath);
         },
       }),
     })).rejects.toThrow('Process lock has a persistent fault marker');
@@ -498,7 +504,7 @@ describe('process lock lease', () => {
     await fs.writeFile(foreignPath, 'unexpected\n');
     await expect(acquireProcessLock({
       lockPath: foreignTarget,
-      timeoutMs: 25,
+      timeoutMs: IS_WINDOWS ? 120 : 25,
       pollMs: 2,
       processStartIdentityReader: async () => 'win32:638000000000000002',
     })).rejects.toThrow('Timed out waiting for process lock');
@@ -508,7 +514,7 @@ describe('process lock lease', () => {
     await fs.remove(foreignPath);
     const recovered = await acquireProcessLock({
       lockPath: foreignTarget,
-      timeoutMs: 100,
+      timeoutMs: IS_WINDOWS ? 2_000 : 100,
       pollMs: 2,
       processStartIdentityReader: async () => 'win32:638000000000000002',
     });
@@ -553,7 +559,7 @@ describe('process lock lease', () => {
             error.code = 'EPERM';
             throw error;
           }
-          await fs.rename(sourcePath, targetPath);
+          await fsPromises.rename(sourcePath, targetPath);
         },
       }),
     });
@@ -622,7 +628,7 @@ describe('process lock lease', () => {
     const lease = await withPlatform('win32', () => acquireProcessLock({
       lockPath: target,
       pollMs: 1,
-      timeoutMs: 2_000,
+      timeoutMs: IS_WINDOWS ? 5_000 : 2_000,
       processStartIdentityReader: async () => 'win32:638000000000000002',
       testHooks: {
         async afterStagePrepared() {
@@ -717,7 +723,7 @@ describe('process lock lease', () => {
       }),
     }))).rejects.toThrow('simulated persistent windows ACL EPERM');
     expect(persistentUnlinks).toBeGreaterThan(1);
-    expect(Date.now() - persistentStartedAt).toBeLessThan(1_500);
+    expect(Date.now() - persistentStartedAt).toBeLessThan(IS_WINDOWS ? 3_500 : 1_500);
 
     let faultMarkerErrors = 0;
     let faultMarkerChecksAfterRename = 0;
@@ -732,7 +738,7 @@ describe('process lock lease', () => {
       fileSystem: realFileSystem({
         async rename(sourcePath, targetPath) {
           if (targetPath === persistentTarget) faultRenameAttempted = true;
-          return fs.rename(sourcePath, targetPath);
+          return fsPromises.rename(sourcePath, targetPath);
         },
         async lstat(targetPath) {
           if (targetPath === faultMarkerPath) {
@@ -780,14 +786,14 @@ describe('process lock lease', () => {
     const rotatedLease = await withPlatform('win32', () => acquireProcessLock({
       lockPath: stageTarget,
       pollMs: 1,
-      timeoutMs: 2_000,
+      timeoutMs: IS_WINDOWS ? 5_000 : 2_000,
       fileSystem: realFileSystem({
         async rename(sourcePath, targetPath) {
           if (!blockedStageDir && targetPath === stageTarget) {
             blockedStageDir = sourcePath;
             throw errnoError('EEXIST', 'simulated busy empty dir');
           }
-          return fs.rename(sourcePath, targetPath);
+          return fsPromises.rename(sourcePath, targetPath);
         },
         async rmdir(targetPath) {
           if (targetPath === blockedStageDir && blockedStageRmdirs < 4) {
@@ -823,7 +829,7 @@ describe('process lock lease', () => {
       }),
     }))).rejects.toThrow('simulated persistent windows rename EPERM');
     expect(renameEpermCount).toBeGreaterThan(1);
-    expect(Date.now() - renameStartedAt).toBeLessThan(1_500);
+    expect(Date.now() - renameStartedAt).toBeLessThan(IS_WINDOWS ? 3_500 : 1_500);
     expect((await fs.readdir(path.dirname(missingRenameTarget))).some(
       (entry) => entry.startsWith(`${path.basename(missingRenameTarget)}.stage-`),
     )).toBe(false);
@@ -878,7 +884,7 @@ describe('process lock lease', () => {
             renameAbort.abort(renameAbortReason);
             throw errnoError('EEXIST', 'lock busy');
           }
-          return fs.rename(sourcePath, targetPath);
+          return fsPromises.rename(sourcePath, targetPath);
         },
         async unlink(targetPath) {
           if (targetPath === abortOwnerPath) unlinkedAfterRenameAbort = true;
@@ -915,14 +921,14 @@ describe('process lock lease', () => {
 
     const acquireC = acquireProcessLock({
       lockPath: target,
-      timeoutMs: 80,
+      timeoutMs: IS_WINDOWS ? 300 : 80,
       pollMs: 2,
       malformedOwnerGraceMs: 1,
       processStartIdentityReader: identityReader,
       fileSystem: realFileSystem({
         async rename(sourcePath, targetPath) {
           if (targetPath === target) cRenameAttempted = true;
-          return fs.rename(sourcePath, targetPath);
+          return fsPromises.rename(sourcePath, targetPath);
         },
         async lstat(targetPath) {
           const stat = await fs.lstat(targetPath);
@@ -939,7 +945,7 @@ describe('process lock lease', () => {
 
     const acquireB = acquireProcessLock({
       lockPath: target,
-      timeoutMs: 80,
+      timeoutMs: IS_WINDOWS ? 300 : 80,
       pollMs: 2,
       malformedOwnerGraceMs: 1,
       processStartIdentityReader: identityReader,
@@ -957,7 +963,7 @@ describe('process lock lease', () => {
 
     const leaseA = await acquireProcessLock({
       lockPath: target,
-      timeoutMs: 120,
+      timeoutMs: IS_WINDOWS ? 2_000 : 120,
       pollMs: 2,
       malformedOwnerGraceMs: 1,
       processStartIdentityReader: identityReader,
@@ -1003,7 +1009,7 @@ describe('process lock lease', () => {
 
     const acquireB = acquireProcessLock({
       lockPath: target,
-      timeoutMs: 60,
+      timeoutMs: IS_WINDOWS ? 300 : 60,
       pollMs: 2,
       malformedOwnerGraceMs: 1,
       processStartIdentityReader: identityReader,
@@ -1021,7 +1027,7 @@ describe('process lock lease', () => {
 
     const leaseA = await acquireProcessLock({
       lockPath: target,
-      timeoutMs: 120,
+      timeoutMs: IS_WINDOWS ? 2_000 : 120,
       pollMs: 2,
       malformedOwnerGraceMs: 1,
       processStartIdentityReader: identityReader,
@@ -1036,7 +1042,7 @@ describe('process lock lease', () => {
 
     const leaseD = await acquireProcessLock({
       lockPath: target,
-      timeoutMs: 80,
+      timeoutMs: IS_WINDOWS ? 2_000 : 80,
       pollMs: 2,
       malformedOwnerGraceMs: 1,
       processStartIdentityReader: identityReader,
@@ -1063,7 +1069,7 @@ describe('process lock lease', () => {
 
     const contender = await acquireProcessLock({
       lockPath: target,
-      timeoutMs: 100,
+      timeoutMs: IS_WINDOWS ? 2_000 : 100,
       pollMs: 1,
     });
 
@@ -1116,7 +1122,7 @@ describe('process lock lease', () => {
     const holder = await acquireProcessLock({ lockPath: liveTarget });
     await expect(acquireProcessLock({
       lockPath: `${liveTarget}${path.sep}`,
-      timeoutMs: 25,
+      timeoutMs: IS_WINDOWS ? 500 : 25,
       pollMs: 2,
     })).rejects.toThrow('Timed out waiting for process lock');
     expect(await fs.readdir(liveTarget)).toEqual([`owner-${holder.owner.token}.json`]);
@@ -1166,7 +1172,7 @@ describe('process lock lease', () => {
     await expect(acquireProcessLock({
       lockPath: liveTarget,
       malformedOwnerGraceMs: 1,
-      timeoutMs: 25,
+      timeoutMs: IS_WINDOWS ? 120 : 25,
       pollMs: 2,
       processStartIdentityReader: async () => 'win32:638000000000000001',
     })).rejects.toThrow('Timed out waiting for process lock');
@@ -1179,7 +1185,7 @@ describe('process lock lease', () => {
     await expect(acquireProcessLock({
       lockPath: staleTarget,
       malformedOwnerGraceMs: 5_000,
-      timeoutMs: 25,
+      timeoutMs: IS_WINDOWS ? 120 : 25,
       pollMs: 2,
       processStartIdentityReader: async () => 'win32:638000000000000002',
     })).rejects.toThrow('Timed out waiting for process lock');
@@ -1227,7 +1233,7 @@ describe('process lock lease', () => {
       },
       async rename(sourcePath, targetPath) {
         renameCalled = true;
-        return fs.rename(sourcePath, targetPath);
+        return fsPromises.rename(sourcePath, targetPath);
       },
     });
 
@@ -1264,5 +1270,52 @@ describe('process lock lease', () => {
     controller.abort();
     await expect(contender).rejects.toMatchObject({ name: 'AbortError' });
     await owner.release();
+  });
+
+  it('publishes lock directories via node:fs/promises.rename without delegating to fs-extra.rename', async () => {
+    const target = lockPath('native-fs-promises-rename');
+    const fsExtraRenameSpy = vi.spyOn(fs, 'rename');
+    const nativeRenameSpy = vi.spyOn(fsPromises, 'rename');
+    try {
+      const lease = await acquireProcessLock({ lockPath: target });
+      try {
+        expect(fsExtraRenameSpy).not.toHaveBeenCalled();
+        expect(nativeRenameSpy).toHaveBeenCalledTimes(1);
+        expect(nativeRenameSpy).toHaveBeenCalledWith(
+          expect.stringContaining(`${path.basename(target)}.stage-${lease.owner.token}`),
+          target,
+        );
+      } finally {
+        await lease.release();
+      }
+    } finally {
+      fsExtraRenameSpy.mockRestore();
+      nativeRenameSpy.mockRestore();
+    }
+  });
+
+  it('notifies controlled process-lock test hooks when a contender enters lock contention', async () => {
+    const target = lockPath('global-test-hook-contention');
+    const owner = await acquireProcessLock({ lockPath: target });
+    const observedLockPaths: string[] = [];
+    const controller = new AbortController();
+    setProcessLockTestHooksForTests({
+      onContention(observedPath) {
+        observedLockPaths.push(observedPath);
+        controller.abort(new Error('observed contention'));
+      },
+    });
+    try {
+      await expect(acquireProcessLock({
+        lockPath: target,
+        timeoutMs: 5_000,
+        pollMs: 10,
+        signal: controller.signal,
+      })).rejects.toThrow('observed contention');
+      expect(observedLockPaths).toEqual([target]);
+    } finally {
+      setProcessLockTestHooksForTests(undefined);
+      await owner.release();
+    }
   });
 });

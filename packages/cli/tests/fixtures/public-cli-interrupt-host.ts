@@ -8,6 +8,7 @@ import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '.
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
 import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
+import { setProcessLockTestHooksForTests } from '../../src/utils/process-lock.js';
 import { defaultPluginProcessRunner } from '../../src/utils/plugin-scripts.js';
 
 const [root, awHome, continued, readyPath, mode] = process.argv.slice(2);
@@ -56,15 +57,15 @@ if (waitingForLock && readyPath) {
   const acquired = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   let holder: Promise<void> | undefined;
-  const rename = fs.rename;
   const holdLock = async () => {
     holder = withAwHomeMutationLock({ env, action: async () => {
-      fs.rename = new Proxy(rename, { apply(target, receiver, args) {
-        if (typeof args[1] === 'string' && path.basename(args[1]) === 'aw-home-mutation.lock') {
-          void fs.outputFile(readyPath, 'waiting');
-        }
-        return Reflect.apply(target, receiver, args);
-      } });
+      setProcessLockTestHooksForTests({
+        async onContention(lockPath) {
+          if (path.basename(lockPath) === 'aw-home-mutation.lock') {
+            await fs.outputFile(readyPath, 'waiting');
+          }
+        },
+      });
       acquired.resolve();
       await release.promise;
     } });
@@ -74,7 +75,7 @@ if (waitingForLock && readyPath) {
     await holdLock();
     process.exitCode = await runCli(args, { cwd, env, interactive: false });
   } finally {
-    fs.rename = rename;
+    setProcessLockTestHooksForTests(undefined);
     release.resolve();
     await holder;
   }
