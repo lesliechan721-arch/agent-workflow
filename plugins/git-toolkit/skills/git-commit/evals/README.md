@@ -14,8 +14,6 @@ pnpm plugin:test -- git-toolkit
 
 `git-commit` 仅由用户显式调用。`trigger-cases.json` 保留 4 条 validation 反例，覆盖普通提交、已暂存提交、提交并推送和只拟写 message；它们都不应隐式加载此技能。平台产物测试核对 Codex 的 `allow_implicit_invocation: false` 和 Claude 的 `disable-model-invocation: true`、`user-invocable: true`。
 
-使用 `aw-skill-eval` 校验 `trigger-cases.json`。需要运行模型时，把该套件写入[评测计划](../../../../../docs/reference/review-and-eval.md)，再执行 `aw-skill-eval run`。
+## 运行与归因入口
 
-```bash
-aw-skill-eval cases validate plugins/git-toolkit/skills/git-commit/evals/trigger-cases.json --json
-```
+`aw.eval-suite.v1` 套件的校验、预演授权、物化运行、离线重评与跑后异常归因统一见 `plugins/aw-skill-eval-runner/skills/aw-skill-eval/SKILL.md` 与 `plugins/aw-skill-eval-runner/skills/aw-skill-eval/references/triage.md`；Eval 用例与 Oracle 设计及独立复核标准见 `plugins/agent-skill-toolkit/skills/agent-skill/references/eval-design.md`。

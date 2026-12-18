@@ -1,8 +1,7 @@
 # aw-skill-eval Eval 套件
 
-本目录使用 `aw.eval-suite.v1` 格式，由唯一权威 CLI `aw dev eval cases validate <suite.json...> --json`（无 AW 独立环境为 `aw-skill-eval cases validate <suite.json...> --json`）校验。
+本目录存放 `aw-skill-eval`（支持模型按需自动触发）的 `aw.eval-suite.v1` 套件资产：
 
-`aw-skill-eval` 支持模型按需自动触发：
 - `trigger-cases.json` 覆盖 6 类正向自然语言 Eval 场景（套件校验、执行与离线重评/报告、插件物化与消融、冻结结果跑后异常归因、纯自然消融评测、预设与驱动/模型排查）与 6 类 near-miss 负例（Oracle 与 fixture 只读审核、普通单元测试、通用项目自有 `evals/` 目录离线单测、本仓插件离线单测、验证评测 CLI 自身构建与运行面、静态评审 Skill）。
 - `diagnostic-cases.json` 覆盖 8 类行为与边界契约：
   1. 权威校验 fail-closed（`invalid_suite_validate_stops`）；
@@ -13,6 +12,8 @@
   6. 缺目标/评判时先查预设再只读探测模型、不编造模型 ID（`model_selection_discovers_without_fabrication`）；
   7. 冻结 `<runDir>` 离线重评人话预演卡（不重跑被测模型）与脱敏评判诊断（`regrade_human_card_and_judge_diagnostic`）；
   8. 套件 `targetTier` 与显式 `--target` 档位不符时的非阻断档位错配提醒（`tier_mismatch_warning_disclosure`）。
-
 - `fixtures/deny-cli-bin/` 为拒绝一切操作的 `aw` / `aw-skill-eval` 测试替身，`fixtures/discover-cli-bin/` 为只读预设与模型发现 `aw` / `aw-skill-eval` 测试替身；二者仅证明 fail-closed 与选型发现边界，不证明产品运行成功或隔离有效。
-- 真实模型运行前请先通过 `aw dev eval cases validate` 与对应 `--dry-run --json` 预演，并取得明确授权。
+
+## 运行与归因入口
+
+`aw.eval-suite.v1` 套件的校验、预演授权、物化运行、离线重评与跑后异常归因统一见 `plugins/aw-skill-eval-runner/skills/aw-skill-eval/SKILL.md` 与 `plugins/aw-skill-eval-runner/skills/aw-skill-eval/references/triage.md`；Eval 用例与 Oracle 设计及独立复核标准见 `plugins/agent-skill-toolkit/skills/agent-skill/references/eval-design.md`。

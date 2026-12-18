@@ -9,6 +9,7 @@ import { parse } from 'yaml';
 import {
   canReuseCandidateVerification, findRecoveryArtifact, readRemoteCompletion, resolveCliPublicationMode,
   REQUIRED_CANDIDATE_PLUGIN_JOBS, REQUIRED_CANDIDATE_PREPARE_JOB, REQUIRED_CANDIDATE_SMOKE_JOBS,
+  REQUIRED_MAIN_CI_JOBS,
 } from './actions-inspection.mjs';
 import { parseActionsArgs } from './actions-release.mjs';
 import { captureCommand } from './common.mjs';
@@ -200,21 +201,7 @@ test('failed or partially executed CLI plugin jobs cannot fall back to main CI v
     return { stdout: 'tag\nAutomatic beta\n\nAW-CI: 50/1\n' };
   };
   const ciRun = { id: 50, run_attempt: 1, event: 'push', head_branch: 'main', head_sha: betaCandidate.sourceHead, head_repository: { full_name: 'owner/repo' } };
-  const mainCiJobs = [
-    'Linux x64 / Node 22 / unit', 'Linux x64 / Node 22 / integration',
-    'Linux x64 / Node 24 / unit', 'Linux x64 / Node 24 / integration',
-    'Linux x64 / Node 24 / release delivery', 'Linux x64 / Node 24 / release native evidence',
-    'Linux x64 / Node 24 / plugins', 'macOS arm64 / Node 24 / plugins',
-    'Windows x64 / Node 24 / plugins 1 of 3', 'Windows x64 / Node 24 / plugins 2 of 3',
-    'Windows x64 / Node 24 / plugins 3 of 3',
-    'native-windows-job / Windows Job / fixed-toolchain candidate',
-    'native-windows-job / Windows Job / Windows x64 source qualification',
-    'native-windows-job / Windows Job / Windows arm64 source qualification',
-    'darwin arm64 / Node 24 / integration 1 of 2', 'darwin arm64 / Node 24 / integration 2 of 2',
-    'win32 x64 / Node 24 / integration 1 of 6', 'win32 x64 / Node 24 / integration 2 of 6',
-    'win32 x64 / Node 24 / integration 3 of 6', 'win32 x64 / Node 24 / integration 4 of 6',
-    'win32 x64 / Node 24 / integration 5 of 6', 'win32 x64 / Node 24 / integration 6 of 6',
-  ].map((name) => ({ name, status: 'completed', conclusion: 'success' }));
+  const mainCiJobs = REQUIRED_MAIN_CI_JOBS.map((name) => ({ name, status: 'completed', conclusion: 'success' }));
   const requestFor = (attemptJobs) => async (endpoint) => ({
     json: async () => {
       if (endpoint.includes('/ci.yml/runs')) return { workflow_runs: [ciRun] };
@@ -348,20 +335,55 @@ test('Release workflows stage and upload a final recovery record only when publi
   }
 });
 
+async function readWorkflow(name) {
+  return parse(await fs.readFile(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
+}
+
+function jobNames(id, job) {
+  const matrix = job.strategy?.matrix ?? {};
+  if (matrix.include && Object.keys(matrix).length > 1) {
+    throw new Error(`Unsupported mixed matrix with include and dimensions in job ${id}`);
+  }
+  const entries = matrix.include ?? Object.entries(matrix).reduce((rows, [key, values]) =>
+    rows.flatMap((row) => values.map((value) => ({ ...row, [key]: value }))), [{}]);
+  return entries.map((entry) => (job.name ?? id).replace(/\$\{\{ matrix\.(\w+) \}\}/gu, (_, key) => entry[key]));
+}
+
+test('main CI reuse requires exactly the workflow checks before beta', async () => {
+  // Static contract exception: missing checks can allow unverified beta reuse; behavior test is not suitable because GitHub expands matrices and prefixes reusable workflow job names.
+  const { jobs } = await readWorkflow('ci');
+  const { beta, 'native-windows-job': native, ...direct } = jobs;
+  assert.equal(native.uses, './.github/workflows/windows-job.yml');
+  assert.equal(direct['release-native-evidence'].needs, 'native-windows-job');
+  const windows = await readWorkflow('windows-job');
+  // The native evidence job already requires the qualified aggregate to succeed.
+  const names = Object.entries(direct).flatMap(([id, job]) => jobNames(id, job));
+  for (const [id, job] of Object.entries(windows.jobs)) {
+    if (id === 'qualified') continue;
+    names.push(...jobNames(id, job).map((name) => `${native.name ?? 'native-windows-job'} / ${name}`));
+  }
+  assert.deepEqual([...REQUIRED_MAIN_CI_JOBS].sort(), names.sort());
+  assert.deepEqual([...beta.needs].sort(), [...Object.keys(direct), 'native-windows-job'].sort());
+  const plugins = direct['plugin-tests'];
+  const minimum = plugins.strategy.matrix.include.find((entry) => entry.name === 'Linux x64 / Node 22.0.0 / plugins');
+  assert.equal(minimum?.node, '22.0.0');
+  const action = plugins.steps.find((step) => step.uses === './.github/actions/plugin-tests');
+  assert.equal(action.with['node-version'], "${{ matrix.node || '24' }}");
+  const pluginTests = parse(await fs.readFile(new URL('../../.github/actions/plugin-tests/action.yml', import.meta.url), 'utf8'));
+  assert.equal(pluginTests.inputs['node-version'].default, '24');
+  const setup = pluginTests.runs.steps.find((step) => step.uses?.startsWith('actions/setup-node@'));
+  assert.equal(setup.with['node-version'], '${{ inputs.node-version }}');
+});
+
 test('candidate workflow gates the exact 13 checks and still downloads and verifies the archive', async () => {
   // Static contract exception: job names and gates control whether verification is skipped; behavior test is not suitable because GitHub evaluates the reusable workflow and expands each matrix.
-  const readWorkflow = async (name) => parse(await fs.readFile(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
   const { jobs } = await readWorkflow('release-candidate');
   for (const product of ['cli', 'catalog']) {
     const caller = await readWorkflow(`release-${product}`);
     assert.equal(caller.jobs.candidate.uses, './.github/workflows/release-candidate.yml');
     assert.equal(caller.jobs.candidate.name ?? 'candidate', 'candidate');
   }
-  const names = (id) => {
-    const job = jobs[id];
-    return (job.strategy?.matrix.include ?? [{}]).map((entry) => 'candidate / ' + (job.name ?? id)
-      .replace(/\$\{\{ matrix\.(\w+) \}\}/gu, (_, key) => entry[key]));
-  };
+  const names = (id) => jobNames(id, jobs[id]).map((name) => `candidate / ${name}`);
   assert.deepEqual(names('prepare'), [REQUIRED_CANDIDATE_PREPARE_JOB]);
   const smoke = [...names('smoke'), ...names('minimum-node')];
   assert.equal(smoke.length, 7);

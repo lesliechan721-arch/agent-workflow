@@ -306,12 +306,17 @@ it('rejects unsafe presets without exposing rejected keys or values', () => {
   for (const value of [
     'sk-canary',
     'ghp_canary',
+    'ghr_canary',
     'github_pat_canary',
     'Bearer canary',
     'https://u:canary@host',
     'https://:canary@host',
     'https://canary@host',
+    'Authorization: canary',
+    '"refresh_token": "canary"',
+    '--private-key canary',
   ]) {
+    expect(redactor()(value)).not.toContain('canary');
     for (const input of [{ [value]: true }, { defaultJudge: { driver: 'pi', model: value } }])
       expect(() => parseUserConfig({ ...base, ...input })).toThrowError(
         expect.objectContaining({
@@ -453,8 +458,11 @@ it('accepts ordinary task and risk names in presets, labels and model paths', ()
     schemaVersion: 'aw.eval-config.v1',
     judges: { 'risk-control': agent },
     targets: { 'task-runner': { label: 'Task-oriented target', materializationPlatform: 'generic', agent } },
+    defaultJudge: { driver: 'codex', model: 'task-codex' },
   };
   expect(parseUserConfig(config)).toEqual(config);
+  const report = { config, credentialState: 'present', tokenCount: '10', cellId: 'token::task-codex' };
+  expect(scrub(report, redactor())).toEqual(report);
 });
 
 it.each([' -evil', 'gpt-6\n--extra', 'a b', 'a\t', 'm\x01', 'm\x7f', 'm\x85'])(
@@ -471,6 +479,26 @@ it.each([' -evil', 'gpt-6\n--extra', 'a b', 'a\t', 'm\x01', 'm\x7f', 'm\x85'])(
 );
 
 import { redactor, scrub } from '../../src/runner/environment.js';
+
+it('protects the same credential names in presets, fields, assignments and command arguments', () => {
+  const names = ['passwd', 'private_key', 'credential', 'authorization', 'refresh-token', 'accessToken', 'apiKey'];
+  for (const name of names) {
+    const config = { schemaVersion: 'aw.eval-config.v1' };
+    const rejected = expect.objectContaining({ code: 'sensitiveConfigRejected', exit: 3 });
+    expect(() => parseUserConfig({ ...config, [name]: 'canary' })).toThrowError(rejected);
+    const flag = '--' + name;
+    const fields = { [name]: 'canary', argv: [flag, 'canary'] };
+    expect(scrub(fields, redactor())).toEqual({ [name]: '[REDACTED]', argv: [flag, '[REDACTED]'] });
+    for (const label of [name + '=canary', flag + ' canary']) {
+      expect(redactor()(label)).toBe(label.replace('canary', '[REDACTED]'));
+      const judge = { driver: 'pi', model: 'demo', label };
+      expect(() => parseUserConfig({ ...config, judges: { demo: judge } })).toThrowError(rejected);
+    }
+  }
+  expect(redactor()('cupbearer canary')).toBe('cupbearer canary');
+  expect(redactor()('Authorization:Bearer canary')).toBe('Authorization:Bearer [REDACTED]');
+  expect(redactor()('a'.repeat(20_000) + '://user@host')).toBe('a'.repeat(20_000) + '://[REDACTED]@host');
+});
 
 it('scrubs opaque keys and preserves distinct groups and their evidence references', () => {
   const secret = 'opaque-canary-98765';

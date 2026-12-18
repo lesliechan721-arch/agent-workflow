@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { chmod, cp, link, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 import { exportExtension } from '../commands/lib/extension-export.mjs';
@@ -12,7 +12,8 @@ import { removeFile, writeBatch } from '../commands/lib/store.mjs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const cli = fileURLToPath(new URL('../commands/cli.mjs', import.meta.url));
+const pluginRoot = fileURLToPath(new URL('..', import.meta.url));
+const cli = join(pluginRoot, 'commands', 'cli.mjs');
 const png = Buffer.from('89504e470d0a1a0a', 'hex');
 
 async function temp(t) {
@@ -590,7 +591,6 @@ test('CLI resolves real pack, overlay and extension assets from its command bund
 });
 
 test('plugin asset closure, Skill contract, default pack and extension export are complete and self-contained', async (t) => {
-  const pluginRoot = fileURLToPath(new URL('..', import.meta.url));
   const overlayPath = join(pluginRoot, 'commands', 'assets', 'overlay.js');
   const extDir = join(pluginRoot, 'commands', 'extension');
   const skillDir = join(pluginRoot, 'skills', 'web-feedback');
@@ -682,10 +682,7 @@ async function resolveBuiltCliArtifacts() {
   }
   for (const cliPkgDir of candidates) {
     const cliEntry = join(cliPkgDir, 'dist', 'index.js');
-    const catalogDir = join(cliPkgDir, 'plugins-dist');
-    if (await pathExists(cliEntry) && await pathExists(join(catalogDir, 'catalog-manifest.json'))) {
-      return { cliEntry, catalogDir };
-    }
+    if (await pathExists(cliEntry)) return cliEntry;
   }
   return null;
 }
@@ -726,9 +723,9 @@ async function waitForProcessExit(pid) {
 }
 
 test('built aw CLI installs web-feedback on generic + native targets and runs all 5 command groups in isolated AW_HOME', { timeout: 60_000 }, async (t) => {
-  const built = await resolveBuiltCliArtifacts();
-  if (!built) {
-    t.skip('built packages/cli/dist/index.js and packages/cli/plugins-dist are not available in this standalone environment');
+  const cliEntry = await resolveBuiltCliArtifacts();
+  if (!cliEntry) {
+    t.skip('built packages/cli/dist/index.js is not available in this standalone environment');
     return;
   }
 
@@ -774,32 +771,26 @@ test('built aw CLI installs web-feedback on generic + native targets and runs al
     PATH: `${binDir}${sep}${process.env.PATH ?? ''}`,
   };
 
-  const aw = async (args, stdin) => {
-    const res = await runAwCli(built.cliEntry, args, { env, cwd: workDir, stdin });
-    return res;
-  };
+  const aw = (args, stdin) => runAwCli(cliEntry, args, { env, cwd: workDir, stdin });
 
-  // Stage a self-contained single-plugin local catalog snapshot from built plugins-dist.
-  const localCatalog = join(root, 'local-catalog');
-  await mkdir(join(localCatalog, 'plugins'), { recursive: true });
-  await mkdir(join(localCatalog, '.agents', 'plugins'), { recursive: true });
-  await mkdir(join(localCatalog, '.claude-plugin'), { recursive: true });
-  await cp(join(built.catalogDir, 'plugins', 'web-feedback'), join(localCatalog, 'plugins', 'web-feedback'), { recursive: true });
-  const fullCatalog = JSON.parse(await readFile(join(built.catalogDir, 'catalog-manifest.json'), 'utf8'));
-  const wfEntries = fullCatalog.entries.filter((entry) => entry.name === 'web-feedback');
-  assert.equal(wfEntries.length, 1, 'built catalog-manifest.json must include web-feedback');
-  await writeFile(join(localCatalog, 'catalog-manifest.json'), JSON.stringify({ ...fullCatalog, entries: wfEntries }, null, 2) + '\n');
-  for (const rel of [join('.agents', 'plugins', 'marketplace.json'), join('.claude-plugin', 'marketplace.json')]) {
-    const mp = JSON.parse(await readFile(join(built.catalogDir, rel), 'utf8'));
-    const filtered = mp.plugins.filter((plugin) => plugin.name === 'web-feedback');
-    await writeFile(join(localCatalog, rel), JSON.stringify({ ...mp, plugins: filtered }, null, 2) + '\n');
+  const workspace = join(root, 'workspace');
+  await mkdir(workspace);
+  const createRes = await aw(['dev', 'catalog', 'create', '--workspace-root', workspace, '--owner-name', 'Test', '--json']);
+  assert.equal(createRes.exit, 0, createRes.stdout + createRes.stderr);
+
+  // Copy authoring inputs only. The staged bundle already has a Skill receipt that catalog build regenerates.
+  const pluginDir = join(workspace, 'plugins', 'web-feedback');
+  for (const input of ['.agents-plugin/plugin.json', '.agents-plugin/i18n', 'commands', 'skills', 'README.md']) {
+    await cp(join(pluginRoot, input), join(pluginDir, input), {
+      recursive: true,
+      filter: (source) => basename(source) !== 'aw-plugin-requirements.json',
+    });
   }
-  await writeFile(join(localCatalog, '.aw-generated.json'), JSON.stringify({
-    schemaVersion: 1,
-    kind: 'catalog',
-    workspaceIdentity: 'wf-test:' + createHash('sha256').update(resolve(localCatalog)).digest('hex'),
-    sourceIdentity: 'sha256:' + createHash('sha256').update('source:' + resolve(localCatalog)).digest('hex'),
-  }, null, 2) + '\n');
+  const localCatalog = join(workspace, 'local-catalog');
+  const buildRes = await aw(['dev', 'catalog', 'build', '--workspace-root', workspace, '--out', localCatalog, '--json']);
+  assert.equal(buildRes.exit, 0, buildRes.stdout + buildRes.stderr);
+  const catalog = JSON.parse(await readFile(join(localCatalog, 'catalog-manifest.json'), 'utf8'));
+  assert.deepEqual(catalog.entries.map((entry) => entry.name), ['web-feedback']);
 
   const addRes = await aw(['source', 'add', 'wf-local', '--path', localCatalog, '--no-auto-check', '--json']);
   assert.equal(addRes.exit, 0, addRes.stdout + addRes.stderr);
@@ -860,6 +851,8 @@ test('built aw CLI installs web-feedback on generic + native targets and runs al
   assert.equal(overlayRes.receipt.ok, true);
   assert.ok(overlayRes.receipt.path.startsWith(join(awHome, 'commands', 'packages')));
   assert.equal((await stat(overlayRes.receipt.path)).isFile(), true);
+  const expectedOverlay = await readFile(join(pluginRoot, 'commands', 'assets', 'overlay.js'));
+  assert.ok(expectedOverlay.equals(await readFile(overlayRes.receipt.path)), 'installed overlay must match the plugin under test');
 
   // 2. pack (multi-candidate compare shell)
   const candA = join(workDir, 'a.html');
@@ -908,7 +901,7 @@ test('built aw CLI installs web-feedback on generic + native targets and runs al
     receiverPid = undefined;
   } finally {
     if (receiverPid !== undefined) {
-      await runAwCli(built.cliEntry, ['command', 'run', 'wf-local/web-feedback', '--', 'receiver', 'stop', '--out', fbOut, '--json'], { env, cwd: workDir });
+      await aw(['command', 'run', 'wf-local/web-feedback', '--', 'receiver', 'stop', '--out', fbOut, '--json']);
       await waitForProcessExit(receiverPid);
     }
   }

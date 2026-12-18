@@ -6,8 +6,10 @@
 | --- | --- |
 | `behavior` | 拦截 `--help`/mock 伪通过并实测捕获 `--dry-run` 副作用缺陷；真实表面暴露 Spec 疑点时不沉默放行也不私自改预期，并对有明文安全依据的已确认设计不误报 Spec 疑点；只读隔离边界下构造 Ad-hoc 实测并附沉淀建议；环境前提缺失时保留现场判 `阻塞` 止损；Delta-First 走定向命令而非无脑跑全量 `all`，捕获 `Gap` 缺陷与处理 `Stale` 入口漂移并提议增量补录 |
 
-## 运行与判据
+## 套件边界
 
-本目录采用 `aw.eval-suite.v1` 格式，通过 `aw dev eval materialize` 物化被测插件实际依赖闭包。所有用例均核对实际执行的命令、原始输出与工作区写边界，不凭自述推断。
+本目录采用 `aw.eval-suite.v1` 格式，所有用例均核对实际执行的命令、原始输出与工作区写边界，不凭自述推断。
 
-以上为作者定义的待评测用例，不表示模型已经通过。运行前请先经 `aw-skill-eval cases validate` 校验并通过 `--dry-run --json` 预演核算调用上限、副作用、隔离等级与告警后取得明确授权；日常运行不设跑前独立准入门禁，准备依据结果修改生产 Skill 时须由干净隔离上下文独立复核或归因。参与能力、fixture、判据或驱动变化后，不将旧评测结果当作当前通过证据（仅改动判据时优先走 `aw-skill-eval regrade`）。
+## 运行与归因入口
+
+`aw.eval-suite.v1` 套件的校验、预演授权、物化运行、离线重评与跑后异常归因统一见 `plugins/aw-skill-eval-runner/skills/aw-skill-eval/SKILL.md` 与 `plugins/aw-skill-eval-runner/skills/aw-skill-eval/references/triage.md`；Eval 用例与 Oracle 设计及独立复核标准见 `plugins/agent-skill-toolkit/skills/agent-skill/references/eval-design.md`。

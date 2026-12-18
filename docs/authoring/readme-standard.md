@@ -107,6 +107,10 @@ Skill README 应帮助用户回答：什么时候使用、它会怎样工作、�
 - `reports/**` 的索引或“最近验证”登记区。
 - 只对仓库维护者有意义的发布过程。
 
+## 套件说明（`evals/README.md`）
+
+仓库内 `plugins/*/skills/*/evals/README.md` 面向维护者（不进入 production bundle），仅保留本套件范围、文件清单、夹具约束与专属本地脚本入口。`aw.eval-suite.v1` 的校验、预演、授权、运行与归因统一以单一指针指向 `aw-skill-eval`（`plugins/aw-skill-eval-runner/skills/aw-skill-eval/SKILL.md` 与 `references/triage.md`），Oracle 与套件设计标准指向 `agent-skill`（`plugins/agent-skill-toolkit/skills/agent-skill/references/eval-design.md`），不在各套件说明中逐份复写命令模板、授权条件或“不设跑前准入门禁”等规则。
+
 ## 维护规则
 
 - 新增、删除或重命名 Skill 时，同步插件 README。

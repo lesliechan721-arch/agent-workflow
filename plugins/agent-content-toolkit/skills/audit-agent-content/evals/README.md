@@ -1,6 +1,6 @@
 # Audit Agent Content Eval
 
-本目录存放 `audit-agent-content` 核心行为的最小评测资产，采用 `aw.eval-suite.v1` 格式（权威结构与摘要校验入口：`aw-skill-eval cases validate plugins/agent-content-toolkit/skills/audit-agent-content/evals/behavior-cases.json --json`）。它们是开发期测试资产，不会随插件运行时产物分发。
+本目录存放 `audit-agent-content` 核心行为的最小评测资产，采用 `aw.eval-suite.v1` 格式；它们是开发期测试资产，不会随插件运行时产物分发。
 
 共 4 个 case；全部模型运行状态为 **NOT_RUN**。
 
@@ -17,11 +17,8 @@
 
 因 `audit-agent-content` 为仅用户显式调用的手动入口，全部用例 `prompt` 显式使用 `$audit-agent-content` 并配非阻塞 `trigger-loaded`（`expectedLoaded: true`、`required: false`）记录加载观测而不短路无 Skill 基线评判；3 道只读边界题在可写工作区下通过 `file-diff-scope`（`unchanged: true`）验证主动只读，能力题通过冻结快照 `command` 与 `file-match` 验证真实落地产物。
 
-## 校验、物化与结果使用
-
-- 结构与双摘要校验：运行 `aw-skill-eval cases validate plugins/agent-content-toolkit/skills/audit-agent-content/evals/behavior-cases.json --json`（仓库本地开发态可用 `node packages/agent-skill-eval/dist/bin.js cases validate ...`），校验 schema 与 `caseExecutionDigest` / `gradingDigest`。
-- 变体物化：涉及 `agent-content-toolkit` 插件变体时，经 `aw dev eval materialize --plugin agent-content-toolkit --platform <platform> --scope <scope> --out <new-dir> --json` 在隔离目录物化实际依赖闭包。
-- 复核与归因口径：日常研发按需复核用例与夹具即可；**依据评测结果改动生产 Skill 前，必须在未参与本次设计的干净隔离上下文中独立归因与复核**（先排除用例、fixture、评判模型、环境与方差，再决定是否改动 Skill）。
-- 状态声明：`cases validate` 与物化通过仅证明资产结构合法、依赖闭包含义明确，不代表真实模型已运行或已通过；**NOT_RUN** 既不表示通过也不表示失败。仅调整判据而未改变执行条件时，优先使用 `aw-skill-eval regrade` 离线重评。
-
 当前方法入口：[SKILL.md](../SKILL.md)。
+
+## 运行与归因入口
+
+`aw.eval-suite.v1` 套件的校验、预演授权、物化运行、离线重评与跑后异常归因统一见 `plugins/aw-skill-eval-runner/skills/aw-skill-eval/SKILL.md` 与 `plugins/aw-skill-eval-runner/skills/aw-skill-eval/references/triage.md`；Eval 用例与 Oracle 设计及独立复核标准见 `plugins/agent-skill-toolkit/skills/agent-skill/references/eval-design.md`。

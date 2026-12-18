@@ -8,6 +8,8 @@
 
 语义与视觉质量由实际模型结果及合格评审判断，不用 prose 正则、固定字体、截图张数或文件长度代替。没有动画可以是高频操作的正确答案；表格局部横向滚动也可以是有效适配。新增确定性测试仅应保护公开结构或真实产物边界，现有 AW validator 能覆盖的合同不再复制实现。
 
-带 `holdout` 标签的项应在候选方法固定后才用于比较；标签只用于人工选择，不是运行器提供的隔离保证。若已用其结果调整正文，应重新保留未用于调整的任务。当前用例由作者编写和自检，尚未做独立 Oracle 复核，也没有模型运行结果；用例定义不代表质量已通过。
+带 `holdout` 标签的项应在候选方法固定后才用于比较；标签只用于人工选择，不是运行器提供的隔离保证。若已用其结果调整正文，应重新保留未用于调整的任务。当前用例由作者编写和自检，尚未做独立 Oracle 复核，也没有模型运行结果。
 
-校验、物化与评测执行使用当前公开 AW Eval 工作流（`aw-skill-eval cases validate`、`aw dev eval materialize`、`aw-skill-eval run / regrade / report`）：执行前先通过 `--dry-run --json` 预演核算调用上限、外部脚本副作用、隔离等级与告警并取得明确授权；日常运行不设跑前独立准入门禁，主动复核用例与 Oracle 质量或准备据此修改生产 Skill 时由未参与起草的干净隔离上下文独立复核或归因。不能把包检查、物化模板生成或作者自检说成模型评测成功。
+## 运行与归因入口
+
+`aw.eval-suite.v1` 套件的校验、预演授权、物化运行、离线重评与跑后异常归因统一见 `plugins/aw-skill-eval-runner/skills/aw-skill-eval/SKILL.md` 与 `plugins/aw-skill-eval-runner/skills/aw-skill-eval/references/triage.md`；Eval 用例与 Oracle 设计及独立复核标准见 `plugins/agent-skill-toolkit/skills/agent-skill/references/eval-design.md`。
