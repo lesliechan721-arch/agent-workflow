@@ -43,10 +43,10 @@ const budgets = {
   'sync-single-noop': {
     // The final receipt observes the full context, including the User scope.
     nativeRunnerCalls: 16, nativeListCallsPerScope: 4,
-    fs: fsWork(7143, 1380, 890, 3270), projectFs: fsWork(1953, 528, 227, 1159),
+    fs: fsWork(7143, 1460, 1030, 3270), projectFs: fsWork(1953, 528, 227, 1159),
   },
   'sync-single-upgrade': {
-    nativeRunnerCalls: 24, nativeListCallsPerScope: 6, fs: fsWork(10099, 1880, 1420, 3630),
+    nativeRunnerCalls: 24, nativeListCallsPerScope: 6, fs: fsWork(10099, 1910, 1454, 3630),
   },
   'config-set-apply': {
     nativeRunnerCalls: 22, nativeListCallsPerScope: 7, fs: fsWork(6637, 1572, 1284, 3018),

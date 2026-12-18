@@ -102,7 +102,7 @@ export async function executeJointRecovery(plan: RecoveryPlan,
         let preparation: Awaited<ReturnType<typeof readJointPreparation>>;
         try {
           preparation = await measureRecoveryPerformanceStage(performanceRuntime, 'recovery.locked.demand', () =>
-            readJointPreparation({ ...joint.originalOptions, signal: performanceRuntime.signal }, true, plan.runtime.catalogReadScope, token));
+            readJointPreparation({ ...joint.originalOptions, signal: performanceRuntime.signal }, true));
         } catch (error) {
           // A control-file failure during rebind is a known pre-write stop, not
           // an uncertain execution failure. Keep the original reviewed targets.

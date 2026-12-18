@@ -175,7 +175,6 @@ export async function prepareJointRecovery(command: RecoveryCommand, selectors: 
     && (isInstallBatch(command) || command === 'uninstall');
   const reads = preparation ?? await readJointPreparation(options, locked, runtime.catalogReadScope, runtime.awHomeMutationToken);
   const { snapshot, catalogReadScope } = reads;
-  runtime = { ...runtime, catalogReadScope };
   options = reads.options;
   const read = (nativeObservationBatch?: NativeObservationBatch) => prepareJointRecoveryInSession(
     command, selectors, options, runtime, snapshot, { catalogReadScope, nativeObservationBatch });
