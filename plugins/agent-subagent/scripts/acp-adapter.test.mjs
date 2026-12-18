@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mcpTool, selectAutoMode } from '../commands/scripts/adapters/acp-protocol.mjs';
+import { DEFAULT_PREPARE_TIMEOUT_MS, DEFAULT_PROBE_TIMEOUT_MS } from '../commands/scripts/adapters/acp-v8.mjs';
 import { configuredAcp } from '../commands/scripts/runtime/contracts.mjs';
 
 const presets = [
@@ -37,14 +38,19 @@ const commChannel = (directory, sentLog = path.join(directory, 'mcp-sent.log'), 
   script: { command: process.execPath, args: [mockMcp, sentLog, replyFile] },
 });
 
-function harness(t, { preset = 'custom', overrides = {}, settings = {}, binary, inspect = false, recover = false, onIdle } = {}) {
+function harness(t, { preset = 'custom', overrides = {}, settings = {}, binary, inspect = false, recover = false, onIdle, timingOverrides } = {}) {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'aw-acp-'));
   const traceFile = path.join(directory, 'trace.jsonl');
   const sentLog = path.join(directory, 'mcp-sent.log');
   const replyFile = path.join(directory, 'mcp-reply.txt');
   writeFileSync(traceFile, '');
   writeFileSync(sentLog, '');
-  const entry = script('../commands/scripts/adapters/acp-v8.mjs');
+  let entry = script('../commands/scripts/adapters/acp-v8.mjs');
+  if (timingOverrides) {
+    const launcher = path.join(directory, 'acp-v8-launcher.mjs');
+    writeFileSync(launcher, `import { runAcpAdapter } from ${JSON.stringify(pathToFileURL(entry).href)};\nawait runAcpAdapter(${JSON.stringify(timingOverrides)});\n`);
+    entry = launcher;
+  }
   const defaultArgs = ['acp', ...(inspect ? [] : ['--test-arg'])];
   let command = process.execPath;
   let args = [agent, ...defaultArgs];
@@ -652,14 +658,28 @@ test('v2 reports an EOF after prompt acceptance without inventing completion', a
   assert.equal(result.backendExitCode, 41);
 });
 
-test('one hung probe terminates within its fifteen-second budget', { timeout: 16000 }, async (t) => {
-  const start = performance.now();
-  const run = harness(t, { inspect: true, settings: { hangInitialize: true } });
-  const result = await run.done();
-  assert.equal(result.status, 'unsupported');
-  assert.deepEqual(result.environment, { status: 'unavailable', code: 'backendTimeout' });
-  assert.ok(performance.now() - start < 15000);
-  assert.equal(run.trace().at(-1).kind, 'stdinClosed');
+test('one hung probe and one hung prepare terminate within their configured budgets', { timeout: 10000 }, async (t) => {
+  assert.equal(DEFAULT_PREPARE_TIMEOUT_MS, 10_000);
+  assert.equal(DEFAULT_PROBE_TIMEOUT_MS, 12_500);
+  await t.test('hung probe', async (sub) => {
+    const start = performance.now();
+    const run = harness(sub, { inspect: true, settings: { hangInitialize: true }, timingOverrides: { probeTimeoutMs: 400 } });
+    const result = await run.done();
+    assert.equal(result.status, 'unsupported');
+    assert.deepEqual(result.environment, { status: 'unavailable', code: 'backendTimeout' });
+    assert.ok(performance.now() - start < 5000);
+    assert.equal(run.trace().at(-1).kind, 'stdinClosed');
+  });
+  await t.test('hung prepare', async (sub) => {
+    const start = performance.now();
+    const run = harness(sub, { settings: { hangInitialize: true }, timingOverrides: { prepareTimeoutMs: 400 } });
+    const result = await run.done();
+    assert.equal(result.state, 'failed');
+    assert.equal(result.code, 'backendTimeout');
+    assert.equal(result.generationStarted, false);
+    assert.ok(performance.now() - start < 5000);
+    assert.equal(run.trace().at(-1).kind, 'stdinClosed');
+  });
 });
 
 test('cleanup stops a descendant that keeps the ACP stdout pipe open', { skip: process.platform === 'win32' }, async (t) => {
