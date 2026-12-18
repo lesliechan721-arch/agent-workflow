@@ -284,7 +284,7 @@ export async function windowsJobMembers(scope, stop = false) {
 async function windowsJobLaunch(invocation, options) {
   const parent = options.resourceDirectory ?? await fs.realpath(os.tmpdir());
   if (options.resourceDirectory !== undefined) await verifyPrivatePath(parent, 'directory');
-  const created = await fs.mkdtemp(path.toNamespacedPath(path.join(parent, 'job-')));
+  const created = await fs.mkdtemp(path.win32.toNamespacedPath(path.join(parent, 'job-')));
   const directory = path.join(parent, path.basename(created));
   try {
     await protectPrivatePath(directory, 'directory');

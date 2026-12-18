@@ -32,9 +32,11 @@
 2. **混合批准（先收敛账本，再就地消费）**：
    - 先调用 `scripts/backlog.mjs` 落实获批的过期删卡与改态，避免后续中断丢失已确认清理；
    - 若用户点选标注 `需手动切入 <entry>` 的卡片（含分流至 `dev-guard-author` 或 `audit-agent-content` 的卡片），**严禁宣称自动拉起**，保留原卡并复述切换提示；
-   - 对点选的 C 组仓内可执行项按推荐路由依次执行：
-     - **实施 / 修复 / 重构 / 性能路线**（`playbooks/implement.md`、`playbooks/bug-fix.md`、`playbooks/refactor.md`、`playbooks/perf.md`）：完成实施、真实验证与必要审查后，调 `scripts/backlog.mjs remove --reason landed` 删卡回显；未落地或阻塞保留原卡并说明原因；
-     - **复盘硬化与本仓一手 Skill 路线**（`playbooks/retro.md`，不含已分流至 `dev-guard-author` / `audit-agent-content` 的卡片）：若阶段 1 C 组已列明拟改权威路径与最小改动并获批，跳过 `playbooks/retro.md` 阶段 1，直接按其阶段 2 与第 3 节护栏落地验证后调 `scripts/backlog.mjs remove --reason landed` 删卡回显；若尚未形成具体方案，切入 `playbooks/retro.md` 阶段 1（仅限指定卡片范围）补齐提案并暂停确认（复杂跨文件 Skill 改造可按 `playbooks/implement.md` 切片并沿用 `playbooks/retro.md` 第 3 节校验与缓存护栏）；
+   - 对点选的 C 组仓内可执行项按推荐路由与规模执行：
+     - **规模分流与切入**：单点小项按序直走下方对应路线；获批多张仓内卡片或单张大卡达 Tier 1/2 时，**先分别完成各卡对应目标路线的必过前置**（如 `bug-fix` 原表面复现与根因锁定、`refactor` 读者负担与行为等价基线、`retro` 未定型提案阶段 1 确认），再携就绪卡片锚点、各卡复核谓词及来源门禁切入 `playbooks/implement.md`（沿 Phase 1 外部路线升级承接建 `plan.md`、补齐跨模块 `dev-architect` 并按其隔离规则推进）。**`perf` / `hillclimb` 卡片严禁并入多卡混合切片 `plan.md`**，保持独立单候选复测回滚循环。
+     - **逐卡核验删卡与局部受阻**：每张卡片仅在其对应落地/切片及来源门禁全部达 `VERIFIED` 后才调用 `scripts/backlog.mjs remove --reason landed` 删卡回显；独立受阻卡片须精确撤净未验改动、保留原态并说明原因（多卡切片批中同步将该切片标为 `dropped` 移出本轮 `Done Predicate`）。
+     - **实施 / 修复 / 重构 / 性能路线**（`playbooks/implement.md`、`playbooks/bug-fix.md`、`playbooks/refactor.md`、`playbooks/perf.md`）：按对应路线完成实施、真实验证与必要审查后按上条删卡回显；
+     - **复盘硬化与本仓一手 Skill 路线**（`playbooks/retro.md`，不含已分流至 `dev-guard-author` / `audit-agent-content` 的卡片）：若阶段 1 C 组已列明拟改权威路径与最小改动并获批，跳过 `playbooks/retro.md` 阶段 1，直接按其阶段 2 与第 3 节护栏落地验证（达 Tier 1/2 时携第 3 节硬门禁按上条切入 `playbooks/implement.md`）；若尚未形成具体方案，切入 `playbooks/retro.md` 阶段 1（仅限指定卡片范围）补齐提案并暂停确认；
      - **设计或并入既有 `<task>/spec.md`**（`playbooks/design.md` 或写入既有 `spec.md` §4/§6 交付与验收范围；**仅写入 `spec.md` 不算消费落地**）：
        - **完整吸收**（已完整写入 `spec.md` §4/§6 交付与验收范围）：默认调 `scripts/backlog.mjs set-state --state deferred --recheck <cond> --ref <spec-rel-path>`（不直接删卡，**绝不依赖 `spec.md` 顶部状态字段**）；`重看条件` 写可机械观察信号且含无 `plan.md` 兜底（如“承接目录 `.dev-workflows/<task>/` 已不存在、其 `runs/*/plan.md` 达到 `Stage: delivered`，或精确目标文件 `<paths>` 在 `<base-sha>` 后出现新提交；无明确单文件或属高频宽目录时改写具体观察日期上限”）；收口附一句轻量选项，若用户当轮已明确要求关闭则调 `remove --reason closed --anchor <spec-rel-path>` 删卡回显；
        - **部分吸收**：保持 `open`，调用 `scripts/backlog.mjs set-state --state open --summary <收窄后摘要> --predicate <收窄后谓词> --ref <spec-rel-path>` 原位收窄至未吸收部分并补录该 `spec.md` 路径（不拆两卡，不递增样本）；
