@@ -292,7 +292,7 @@ export interface PreparedConfigMutationHandoff {
   prepared: PreparedPluginConfigApply;
   proposedStoreState: ConfigStoreSnapshotState;
   expectedEvidence?: unknown;
-  expectedHostPermissionEffects?: readonly unknown[];
+  expectedHostPermissionEffects?: Confirmation['effects'];
   expectedCommandPackageEvidence?: readonly ConfigCommandPackageEvidence[];
 }
 
@@ -1082,6 +1082,9 @@ async function withConfigMutationSelection<T>(options: ApplyPluginConfigWriteOpt
   }
 
   // Reuse the CLI review only in the exact lock that observed its target selection and while its handoff remains fresh.
+  const expectedEvidence = options.expectedEvidence ?? options.preparedHandoff?.expectedEvidence;
+  const expectedHostPermissionEffects = options.expectedHostPermissionEffects ?? options.preparedHandoff?.expectedHostPermissionEffects;
+  const expectedCommandPackageEvidence = options.expectedCommandPackageEvidence ?? options.preparedHandoff?.expectedCommandPackageEvidence;
   const providedHandoff = options.awHomeMutationToken !== undefined
     && options.preparedHandoff?.token === options.awHomeMutationToken
     && LockedPreparedExecution.isFreshForToken(options.preparedHandoff.prepared.plan, options.awHomeMutationToken)
@@ -1095,36 +1098,36 @@ async function withConfigMutationSelection<T>(options: ApplyPluginConfigWriteOpt
     && options.reviewedSelectionToken !== undefined && options.reviewedSelectionToken === options.awHomeMutationToken) {
     if (providedHandoff) {
       if (
-        options.expectedEvidence !== undefined
-        && JSON.stringify(options.expectedEvidence) !== JSON.stringify(providedHandoff.prepared.evidence)
+        expectedEvidence !== undefined
+        && JSON.stringify(expectedEvidence) !== JSON.stringify(providedHandoff.prepared.evidence)
       ) {
         throw new ManagedCommandError('operationReviewStale', 'Configuration apply inputs changed. Prepare a new Review.');
       }
       const hostEffects = recoveryHostPermissionEffects(providedHandoff.prepared.plan);
       if (
-        options.expectedHostPermissionEffects
+        expectedHostPermissionEffects
         && hostEffects.some((effect) =>
-          !options.expectedHostPermissionEffects!.some((reviewed) => JSON.stringify(effect) === JSON.stringify(reviewed)))
+          !expectedHostPermissionEffects.some((reviewed) => JSON.stringify(effect) === JSON.stringify(reviewed)))
       ) {
         throw new ManagedCommandError('operationReviewStale', 'Host permission effects changed after Review. Prepare a new Review.');
       }
       if (
-        options.expectedCommandPackageEvidence !== undefined
+        expectedCommandPackageEvidence !== undefined
         && canonicalizeIdentityValue(providedHandoff.prepared.commandPackageEvidence)
-          !== canonicalizeIdentityValue(options.expectedCommandPackageEvidence)
+          !== canonicalizeIdentityValue(expectedCommandPackageEvidence)
       ) {
         throw new ManagedCommandError('operationReviewStale', 'The reviewed command package or configuration changed. Prepare a new Review.');
       }
       checkConfigConfirmation(applyOptions, deriveConfigApplyConfirmation(applyOptions, providedHandoff.prepared));
       return consume(selection, undefined, {
         reviewedConfirmation: options.reviewedConfirmation,
-        expectedHostPermissionEffects: options.expectedHostPermissionEffects ?? hostEffects,
-        expectedCommandPackageEvidence: options.expectedCommandPackageEvidence ?? providedHandoff.prepared.commandPackageEvidence,
+        expectedHostPermissionEffects: expectedHostPermissionEffects ?? hostEffects,
+        expectedCommandPackageEvidence: expectedCommandPackageEvidence ?? providedHandoff.prepared.commandPackageEvidence,
       }, providedHandoff);
     }
-    if (options.expectedEvidence === undefined) {
+    if (expectedEvidence === undefined) {
       return consume(selection, undefined, { reviewedConfirmation: options.reviewedConfirmation,
-        expectedHostPermissionEffects: options.expectedHostPermissionEffects });
+        expectedHostPermissionEffects });
     }
   }
   // Prepare locked execution in the current AW_HOME mutation lock for direct helper callers and cross-lock reviews.
@@ -1141,22 +1144,22 @@ async function withConfigMutationSelection<T>(options: ApplyPluginConfigWriteOpt
     : undefined;
   try {
     if (
-      options.expectedEvidence !== undefined
-      && JSON.stringify(options.expectedEvidence) !== JSON.stringify(prepared.evidence)
+      expectedEvidence !== undefined
+      && JSON.stringify(expectedEvidence) !== JSON.stringify(prepared.evidence)
     ) {
       throw new ManagedCommandError('operationReviewStale', 'Configuration apply inputs changed. Prepare a new Review.');
     }
     const current = deriveConfigApplyConfirmation(applyOptions, prepared);
     checkConfigConfirmation(applyOptions, current);
     const hostEffects = recoveryHostPermissionEffects(prepared.plan);
-    if (options.expectedHostPermissionEffects && hostEffects.some((effect) =>
-      !options.expectedHostPermissionEffects!.some((reviewed) => JSON.stringify(effect) === JSON.stringify(reviewed)))) {
+    if (expectedHostPermissionEffects && hostEffects.some((effect) =>
+      !expectedHostPermissionEffects.some((reviewed) => JSON.stringify(effect) === JSON.stringify(reviewed)))) {
       throw new ManagedCommandError('operationReviewStale', 'Host permission effects changed after Review. Prepare a new Review.');
     }
     if (
-      options.expectedCommandPackageEvidence !== undefined
+      expectedCommandPackageEvidence !== undefined
       && canonicalizeIdentityValue(prepared.commandPackageEvidence)
-        !== canonicalizeIdentityValue(options.expectedCommandPackageEvidence)
+        !== canonicalizeIdentityValue(expectedCommandPackageEvidence)
     ) {
       throw new ManagedCommandError('operationReviewStale', 'The reviewed command package or configuration changed. Prepare a new Review.');
     }

@@ -1031,7 +1031,70 @@ describe('same-lock config reuse, dual-epoch fallback, and safety boundaries', (
     });
     expect(await listAwTempDirs()).toEqual(tempBefore);
 
-    // Case 3: full re-plan path also enforces expectedCommandPackageEvidence mismatch before writing config.
+    // Case 3: stale handoff-only caller (omitting top-level expected*) still enforces preparedHandoff.expectedEvidence before writing config.
+    await withAwHomeMutationLock({
+      tracksWrites: true,
+      env,
+      action: async (awHomeMutationToken) => {
+        const rebuildRuntime: RebuildCommandRuntime = {
+          awHomeMutationToken,
+          catalogSource: resolution,
+          catalogOperationContext: catalogContext,
+          catalogReadScope: new CatalogPreparationReadScope({ env, mutationToken: awHomeMutationToken }),
+        };
+        const reviewed = await preparePublicConfigConfirmation({
+          plugin,
+          scope: 'user',
+          context: 'user',
+          cwd,
+          env,
+          cliVersion: '1.0.0',
+          awHomeMutationToken,
+          yes: true,
+          mutation: { kind: 'reset' },
+          rebuildRuntime,
+        });
+        expect(reviewed.handoff).toBeDefined();
+
+        advanceAwHomeMutationEpoch(awHomeMutationToken);
+        const skillBefore = await fs.readFile(skillPath, 'utf8');
+        await fs.writeFile(skillPath, `${skillBefore}\n# external edit handoff-only\n`);
+
+        let caught: unknown;
+        try {
+          await resetPluginConfigWithHelper({
+            plugin,
+            pluginName: 'demo',
+            sourceId: 'team',
+            sourceIdentity,
+            logicalIdentity: resolution.logicalIdentity,
+            scope: 'user',
+            context: 'user',
+            cliVersion: '1.0.0',
+            cwd,
+            env,
+            rebuildRuntime,
+            awHomeMutationToken,
+            reviewedSelection: reviewed.selection,
+            reviewedSelectionToken: awHomeMutationToken,
+            reviewedConfirmation: reviewed.confirmation,
+            preparedHandoff: reviewed.handoff,
+            apply: true,
+            sharedNativeApplyConfirmed: true,
+          });
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught).toBeDefined();
+        expect((caught as { code?: string }).code).toBe('operationReviewStale');
+        expect(configWriteStateForError(caught)).toBe('notStarted');
+        await expect(fs.pathExists(configFile)).resolves.toBe(true);
+        expect(await fs.readFile(skillPath, 'utf8')).toContain('# external edit handoff-only');
+      },
+    });
+    expect(await listAwTempDirs()).toEqual(tempBefore);
+
+    // Case 4: full re-plan path also enforces expectedCommandPackageEvidence mismatch before writing config.
     let cmdEvidenceError: unknown;
     try {
       await applyPluginConfigWrite({

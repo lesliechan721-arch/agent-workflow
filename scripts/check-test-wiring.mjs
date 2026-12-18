@@ -179,14 +179,31 @@ function splitActiveShellSegments(scriptCommand) {
 
   const operators = new Set(['&&', '||', ';', '\n', '|', '&']);
   const active = [];
+  let group = [];
+  let groupPrevOp;
+  const flushGroup = (nextOp) => {
+    if (group.length > 0) {
+      const blocked = groupPrevOp === '||'
+        || nextOp === '||'
+        || nextOp === ';'
+        || nextOp === '\n'
+        || nextOp === '|'
+        || nextOp === '&';
+      if (!blocked) active.push(...group);
+      group = [];
+    }
+  };
   for (let i = 0; i < rawSegments.length; i += 1) {
-    const segment = rawSegments[i];
-    if (operators.has(segment)) continue;
-    const prev = rawSegments[i - 1];
-    const next = rawSegments[i + 1];
-    if (prev === '||' || next === '||' || next === ';' || next === '\n' || next === '|' || next === '&') continue;
-    active.push(segment);
+    const token = rawSegments[i];
+    if (operators.has(token)) {
+      if (token === '&&') continue;
+      flushGroup(token);
+      groupPrevOp = token;
+      continue;
+    }
+    group.push(token);
   }
+  flushGroup(undefined);
   return active;
 }
 
@@ -687,11 +704,10 @@ export function findMissingStaticChecks(rootDir) {
   if (hasTestWiringScriptFile) {
     requiredSet.add('check:test-wiring');
     const selfScript = scripts['check:test-wiring'];
-    const selfSegments = typeof selfScript === 'string' && !/[\r\n]/u.test(selfScript)
-      ? splitActiveShellSegments(selfScript)
-      : [];
-    const selfInvokesGuard = selfSegments.length === 1
-      && /^node[ \t]+(?:\.\/)?scripts\/check-test-wiring\.mjs$/u.test(selfSegments[0].trim());
+    const normalizedSelf = typeof selfScript === 'string' && !/[\r\n]/u.test(selfScript)
+      ? stripShellComments(selfScript).trim()
+      : '';
+    const selfInvokesGuard = /^node[ \t]+(?:\.\/)?scripts\/check-test-wiring\.mjs$/u.test(normalizedSelf);
     if (!selfInvokesGuard) {
       violations.push({
         rule: 'missing-static-check-wire',

@@ -883,4 +883,32 @@ test('rejects || RHS fallback bypasses, standalone background & bypasses, and tr
   });
   const multiFilterRun = runChecker(['--root', multiFilterRepo]);
   assert.equal(multiFilterRun.status, 0, multiFilterRun.stderr);
+
+  // 5. Whole &&-chain trailing ||, &, or ; and leading || drop the entire chain.
+  for (const [label, suffix, prefix] of [
+    ['trailing || true', ' && true || true', ''],
+    ['trailing &', ' && true &', ''],
+    ['trailing ; true', ' && true; true', ''],
+    ['leading true ||', '', 'true || true && '],
+  ]) {
+    const chainBypassRepo = makeFixture(t, {
+      'package.json': JSON.stringify({
+        name: 'fixture-chain-bypass',
+        scripts: {
+          test: `${prefix}pnpm test:workers${suffix}`,
+          'test:unit': `${prefix}pnpm test:workers${suffix}`,
+          'test:workers': `${prefix}node --test scripts/x.test.mjs${suffix}`,
+          'check:test-wiring': `${prefix}node scripts/check-test-wiring.mjs${suffix}`,
+          'check:static': 'pnpm check:test-wiring',
+        },
+      }),
+      '.github/workflows/ci.yml': minimalValidCiYaml(),
+      'scripts/check-test-wiring.mjs': '// stub\n',
+      'scripts/x.test.mjs': '',
+    });
+    const res = runChecker(['--root', chainBypassRepo]);
+    assert.equal(res.status, 1, `expected exit 1 for ${label}`);
+    assert.match(res.stderr, /\[missing-static-check-wire\]/u, `expected missing-static-check-wire for ${label}`);
+    assert.match(res.stderr, /\[unwired-script-test\]/u, `expected unwired-script-test for ${label}`);
+  }
 });
