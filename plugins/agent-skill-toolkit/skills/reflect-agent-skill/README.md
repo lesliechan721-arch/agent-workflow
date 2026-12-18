@@ -1,6 +1,6 @@
 # Reflect Agent Skill
 
-显式启动的深度/跨仓 Agent Skill 会话复盘入口（独立于 `dev-workflow`，零额外安装依赖）：基于当前会话（或用户显式提供的日志路径），按 3 项持久性门槛（6 个月仍成立、改变未来动作、先读原文路由到既有 Skill）输出 `Accepted / Rejected / Backlog` 只读提案，经用户逐项批准后修改权威源码（复杂跨文件/共享模板改动按环境优先派发干净上下文子代理实施，或按需提供交接摘要交给可用工作流实施与审查）、按需同步 `.dev-workflows/backlog.md` 双态卡片并执行静态自检。
+显式启动的深度/跨仓 Agent Skill 会话复盘入口（独立于 `dev-workflow`，零额外安装依赖）：基于当前会话（或用户显式提供的日志路径），按 3 项持久性门槛（6 个月仍成立、改变未来动作、先读原文路由到既有 Skill）对 `Accepted` 项前置按能力退化的独立复核，输出一屏精简 `Accepted / Rejected / Backlog` 只读提案（`Accepted` 拆建议直接改与待单独拍板），经用户确认后修改权威源码（复杂跨文件/共享模板改动按环境优先派发干净上下文子代理实施，或按需提供交接摘要交给可用工作流实施与审查）、按需同步 `.dev-workflows/backlog.md` 双态卡片并执行静态自检。
 
 本 Skill 仅支持用户显式调用（如 `$reflect-agent-skill`），不会在普通对话中自动触发；`generic` 导出仅在 `metadata` 记录手动调用意图。
 
