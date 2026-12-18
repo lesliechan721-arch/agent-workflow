@@ -156,6 +156,7 @@ function applyResult(value: ConfigApplyResult, diagnostics: Diagnostic[]): Recor
 }
 
 export type PublicConfigProfileApplyData = {
+  dryRun?: boolean;
   operationId: string;
   profileId: string;
   mode: ConfigBatchResult['mode'];
@@ -182,6 +183,7 @@ export function projectConfigProfileApplyReceipt(batch: ConfigBatchResult): Comm
   for (const problem of configWrite.failedPlugins) diagnostics.push(diagnostic(problem, 'error', { pluginId: problem.pluginId }));
   const nested = applyResult({ ...apply, commandResults: undefined }, diagnostics);
   const data: PublicConfigProfileApplyData = {
+    ...(batch.dryRun && { dryRun: true }),
     operationId: batch.operationId, profileId, mode, configWrite: configWrite.state,
     configWriteDetails: pick(configWrite, ['writtenPlugins', 'unchangedPlugins', 'unattemptedPlugins', 'failedPlugins']),
     previewTargets: batch.previewTargets.map((item) => pick(item, ['pluginId', 'target', 'scope', 'action', 'blockerCodes'])),
@@ -191,7 +193,7 @@ export function projectConfigProfileApplyReceipt(batch: ConfigBatchResult): Comm
       commandResults: commandResults(apply.commandResults ?? [], diagnostics),
       ...(apply.state === 'skipped' ? { skipReason: mode === 'save-only' ? 'saveOnly' : apply.reason } : {}) },
     ...(batch.upgradeBlockers.length && { upgradeBlockers: batch.upgradeBlockers.map((entry) =>
-      pick(entry, ['kind', 'id', 'code', 'installedVersion', 'activeVersion'])) }),
+      pick(entry, ['kind', 'id', 'code', 'installedVersion', 'activeVersion', 'syncRootPluginIds'])) }),
     confirmation: confirmation && { ...confirmation, effects: confirmation.effects.map((effect) =>
       ({ ...effect, message: message(effect.message, effect.code) })) },
   };
@@ -251,7 +253,7 @@ export function isPublicWrite(command: string): boolean { return writeCommands.h
 function projectData(command: Exclude<ProjectedCommandId, 'config.profile.apply'>, r: RecordValue, diagnostics: Diagnostic[]): RecordValue {
   switch (command) {
     case 'config.profile.list': return pick(r, ['profiles']);
-    case 'config.profile.show': return pick(r, ['id', 'name', 'description', 'status', 'diffCount', 'diffs', 'code', 'message', 'document']);
+    case 'config.profile.show': return pick(r, ['id', 'name', 'description', 'status', 'diffCount', 'diffs', 'redactedFields', 'code', 'message', 'document']);
     case 'config.profile.edit': return pick(r, ['document', 'created', 'dryRun']);
     case 'config.profile.save': return pick(r, ['document', 'excludedSensitiveFields']);
     case 'config.profile.delete': return pick(r, ['id', 'deleted']);

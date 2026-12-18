@@ -30,6 +30,28 @@ describe('public CLI presentation boundary', () => {
       ...NON_RESULT_BYPASS_COMMAND_IDS].sort());
   });
 
+  it('rejects --dry-run with --yes on every command that offers both', async () => {
+    const visit = async (command: ReturnType<typeof buildProgram>, path: string[]) => {
+      const flags = command.options.map((option) => option.long);
+      if (flags.includes('--dry-run') && flags.includes('--yes')) {
+        const args = command.registeredArguments.filter((arg) => arg.required).map(() => 'example');
+        const result = await invoke([...path, ...args, '--dry-run', '--yes', '--json']);
+        expect(result.code, path.join(' ')).toBe(2);
+        expect(JSON.parse(result.stdout).diagnostics[0].code).toBe('invalidArguments');
+      }
+      for (const child of command.commands) await visit(child, [...path, child.name()]);
+    };
+    await visit(buildProgram(), []);
+  });
+
+  it('advertises profile option conflicts in machine-readable help', async () => {
+    for (const [verb, flags, other] of [['save', '--spec-stdin', '--overwrite'], ['apply', '--dry-run', '--yes'],
+      ['apply', '--no-apply', '--sync']] as const) {
+      const help = JSON.parse((await invoke(['config', 'profile', verb, '--help', '--json'])).stdout);
+      expect.soft(help.data.options).toContainEqual(expect.objectContaining({ flags, conflicts: expect.arrayContaining([other]) }));
+    }
+  });
+
   it('moves only non-JSON diagnostics into the document before Next', async () => {
     const human = await invoke(['plugin', 'install', '--bogus', '--verbose', '--no-progress']);
     expect(human.code).toBe(2);

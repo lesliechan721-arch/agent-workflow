@@ -179,7 +179,10 @@ function profileSave(body: Fields): Pick<CliInput, 'argv' | 'stdinText'> {
   check(body.overwrite === true && body.reuseExistingScope === true);
   argv.push(profileId(body.id), '--overwrite');
   for (const key of ['name', 'description']) {
-    if (body[key] !== undefined) argv.push('--' + key, argument(body[key]));
+    const value = body[key];
+    if (value === undefined) continue;
+    check(typeof value === 'string' && !value.includes('\0') && (key === 'description' || value.trim().length > 0));
+    argv.push(`--${key}=${value}`);
   }
   return { argv };
 }

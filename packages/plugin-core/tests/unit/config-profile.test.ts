@@ -62,7 +62,8 @@ describe('config profile documents', () => {
       ...['abc', 'sha256:' + 'a'.repeat(63), 'sha256:' + 'B'.repeat(64)].map(sourceIdentity => ({ kind: 'source', sourceIdentity }))]) {
       expect(() => normalizeConfigProfileDocument(document({ binding: invalid, common: { unset: ['mode'] } }))).toThrow(/binding/)
     }
-    for (const entry of [{}, { common: { set: {}, unset: [] } }, { platforms: { unknown: { unset: ['mode'] } } },
+    for (const entry of [{}, { common: {}, platforms: { pi: { unset: ['mode'] } } },
+      { common: { unset: ['mode'] }, platforms: { pi: { set: {} } } }, { common: { set: {}, unset: [] } }, { platforms: { unknown: { unset: ['mode'] } } },
       { codex: { unset: ['mode'] } }, { common: { unset: ['mode'], extra: true } }]) {
       expect(() => normalizeConfigProfileDocument(document(entry))).toThrow()
     }

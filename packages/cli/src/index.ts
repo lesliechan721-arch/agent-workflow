@@ -292,20 +292,12 @@ async function readUtf8Stdin(stdin: NodeJS.ReadableStream, strict = false): Prom
   return strict ? new TextDecoder('utf-8', { fatal: true }).decode(bytes) : bytes.toString('utf8');
 }
 
-// As in Core's locale reader, compare object member counts after syntax validation.
-// JSON.parse collapses duplicate names, including equivalent Unicode escapes.
-function jsonMemberCount(text: string): number {
-  let count = 0;
-  for (const [token] of text.matchAll(/"(?:[^"\\]|\\.)*"|:/gu)) if (token === ':') count++;
-  return count;
-}
-
 async function readJsonStdin(stdin: NodeJS.ReadableStream, kind: string): Promise<unknown> {
   let input: unknown;
   try {
     const text = await readUtf8Stdin(stdin, true);
-    input = JSON.parse(text);
-    if (jsonMemberCount(text) !== jsonMemberCount(JSON.stringify(input))) throw new Error('Duplicate JSON key.');
+    const { parseUniqueJson } = await import('./utils/strict-json.js');
+    input = parseUniqueJson(text);
   }
   catch { throw new WriteCommandRequestError(`Expected a single UTF-8 JSON ${kind} on stdin.`); }
   return input;
@@ -2057,6 +2049,7 @@ export function buildProgram(
   }
 
   const profiles = program.command('config').command('profile');
+  const layers = ['common', ...PLATFORM_TARGETS];
   const collect = (value: string, previous: string[] = []) => [...previous, value];
   for (const verb of ['list', 'show', 'save', 'edit', 'apply', 'delete'] as const) {
     const entry = profiles.command(verb);
@@ -2065,18 +2058,22 @@ export function buildProgram(
       .addOption(strictValueOption('--name <name>', 'Display name'))
       .addOption(strictValueOption('--description <text>', 'Profile description'))
       .option('--plugin <source/plugin>', 'Select a plugin', collect)
-      .option('--layer <layer>', 'Select common or an enabled platform', collect)
+      .addOption(new Option('--layer <layer>', 'Select common or an enabled platform')
+        .choices(layers).argParser((value, previous: string[] = []) => {
+          if (!layers.includes(value)) throw new WriteCommandRequestError('Choose common or a platform target.');
+          return collect(value, previous);
+        }))
       .addOption(new Option('--include-field <key>', 'Capture only named fields').argParser(collect).conflicts('excludeField'))
       .option('--exclude-field <key>', 'Skip named fields', collect)
       .option('--overwrite', 'Update an existing profile')
       .addOption(new Option('--spec-stdin', 'Read a JSON capture specification from stdin')
-        .conflicts(['name', 'description', 'plugin', 'layer', 'includeField', 'excludeField']));
+        .conflicts(['name', 'description', 'plugin', 'layer', 'includeField', 'excludeField', 'overwrite']));
     if (verb === 'edit') entry.option('--create', 'Allow creating a new profile')
       .requiredOption('--value-stdin', 'Read a complete profile document from stdin')
       .option('--dry-run', 'Validate without saving');
     if (verb === 'apply') entry
       .addOption(strictValueOption('--context <context>', 'Installation context', ['user', 'project']))
-      .option('--dry-run', 'Preview the planned changes without writing')
+      .addOption(new Option('--dry-run', 'Preview the planned changes without writing').conflicts('yes'))
       .addOption(new Option('--no-apply', 'Save settings only').conflicts(['applyOnly', 'sync']))
       .option('--apply-only', 'Refresh outputs only if the saved settings still match')
       .option('--sync', 'Allow reviewed plugin and command package upgrades')

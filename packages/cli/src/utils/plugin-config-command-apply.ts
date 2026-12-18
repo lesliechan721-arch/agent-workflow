@@ -228,9 +228,8 @@ export async function prepareConfigSelectionPackages(options: ApplyPluginConfigO
 }
 
 export function commandOnlyCandidatesMatch(selection: Pick<ConfigMutationApplySelection, 'applyCommandPackages'>,
-  entries: readonly ConfigCommandApplyCandidate[], options: { allowUnchanged?: boolean } = {}): boolean {
+  entries: readonly ConfigCommandApplyCandidate[]): boolean {
   return entries.length === selection.applyCommandPackages.length && entries.every(({ evidence, candidate }) =>
-    options.allowUnchanged && evidence.keepRevision && evidence.expectedPackage ||
     candidate?.previous && evidence.record && evidence.resourceDigest && evidence.expectedPackage && evidence.review
     && !evidence.blocker && !evidence.review.routeChanges.length && !evidence.review.affectedPermissions.length
     && !evidence.review.permissionReadFailures.length && !evidence.review.existingApprovalsMayMatch

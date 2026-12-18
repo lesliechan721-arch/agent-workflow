@@ -3063,6 +3063,9 @@ function normalizeProfilePatch(value: unknown, path: string, schema?: PluginConf
       field(key)
     }
   }
+  if (!Object.keys(patch.set ?? {}).length && !patch.unset?.length) {
+    throw new Error(`Invalid ${path}: select at least one field to set or unset.`)
+  }
   return patch
 }
 

@@ -2,6 +2,9 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import { describe, expect, it } from 'vitest';
 import { createNativeToolReaderSource, normalizePluginCommand, type ConfigProfileDocumentV1 } from '@lesliechan721/aw-plugin-core/manifest';
+import { portableStaticInputDigest } from '../../src/portable/materializer.js';
+import { publicExitCode } from '../../src/output/public-result.js';
+import { projectConfigProfileApplyReceipt } from '../../src/output/receipt-projection.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
@@ -13,7 +16,7 @@ import { resolvePluginConfigStorePath, writePluginConfigStore } from '../../src/
 import { createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
-async function fixture() {
+async function fixture(common = false) {
   const { env, layout } = getCurrentSourceTestIsolation();
   const cwd = layout.fixtureCwd;
   const root = path.join(cwd, 'catalog');
@@ -27,12 +30,12 @@ async function fixture() {
         manifest.version = version;
         manifest.platforms = [...platforms];
         manifest.config = { schemaVersion: 5, fields: {
-          mode: { type: 'string', default: 'original' },
+          mode: common && version === '2.0.0' ? { type: 'number', default: 1 } : { type: 'string', default: 'original' },
           registry: { type: 'array', default: [{ key: 'old' }], validation: { uniqueBy: 'key' },
             items: { type: 'object', properties: { key: { type: 'string', required: true } }, additionalProperties: false } },
         } };
         manifest.command = normalizePluginCommand({ sourceDir: './tools', platforms, mode: 'static',
-          routes: { fallback: { runner: 'node', entry: 'run.mjs' } }, runtimeConfig: { keys: ['mode'] } }, manifest);
+          routes: { fallback: { runner: 'node', entry: 'run.mjs' } }, runtimeConfig: { ...(common && { scope: 'common' }), keys: ['mode'] } }, manifest);
         if (native) manifest.nativeTools = { reader: './.aw/native-tool-reader.mjs',
           definitions: [{ key: 'windows-job', protocol: 'aw.windows-job.v1' }],
           consumers: [{ kind: 'plugin-command', tools: [{ key: 'windows-job', platforms: ['win32'], policy: 'required' }] }] };
@@ -69,6 +72,30 @@ async function fixture() {
 }
 
 describe('profile batch preparation and recovery', () => {
+  it('refuses an incompatible inherited common snapshot during profile sync', async () => {
+    const { batch: { env, cwd }, current, refresh, live } = await fixture(true);
+    await refresh('2.0.0');
+    await expect(withResolvedCatalogPlugin({ selector: 'team/alpha', cliVersion: '1.0.0', env, consume: async ({ plugin }) => {
+      const candidate = await prepareManagedCommandPackage({ plugin, cwd, env, operation: { kind: 'profile-sync',
+        selection: { includeCommon: false, platforms: ['codex'], refreshRoutes: false }, activePlatforms: ['codex'] } });
+      await candidate.cleanup();
+    } })).rejects.toMatchObject({ code: 'commandRuntimeConfigInvalid' });
+    expect((await live()).resourceRoot).toBe(current.resourceRoot);
+  });
+
+  it('reports failed before any commit and partial only after writing a store', async () => {
+    const { batch } = await fixture();
+    for (const [index, status, code] of [[0, 'failed', 1], [1, 'partial', 4]] as const) {
+      const result = await applyPluginConfigBatch({ ...batch, mode: 'save-only', onBeforeStoreWrite(_, i) {
+        if (index === i) throw new Error('I/O failure');
+      } });
+      const receipt = projectConfigProfileApplyReceipt(result);
+      expect(receipt).toMatchObject({ status, data: { configWrite: status } });
+      expect(result.configWrite.writtenPlugins).toHaveLength(index);
+      expect(publicExitCode(receipt)).toBe(code);
+    }
+  });
+
   it('protects an unmanaged reference, then repairs half-written stores and publishes both snapshots once', async () => {
     const { store, file, current, batch, live } = await fixture();
     for (const name of ['beta', 'other']) await writePluginConfigStore({ ...store(name), values: { selected: 'old' } });
@@ -182,6 +209,22 @@ it('reconciles both native and generic deliveries after interruption, retains sa
     for (const file of [generic, native]) expect(await fs.readFile(file, 'utf8')).toContain('updated');
   }
   for (const target of ['codex', 'generic']) for (const state of ['pending', 'running', 'completed']) expect(events).toContain(target + '/' + state);
+  plugins['team/one']!.common.set.mode = 'pending';
+  await applyPluginConfigBatch({ ...batch, mode: 'save-only' });
+  expect((await applyPluginConfigBatch({ ...batch, mode: 'apply-only', dryRun: true })).upgradeBlockers).toEqual([]);
+  await fs.appendFile(path.join(root, 'plugins/one/render.mjs'), '\n// changed source, identical output\n');
+  await sync('1.0.0');
+  const drift = await applyPluginConfigBatch({ ...batch, dryRun: true });
+  expect(drift.previewTargets.filter(({ pluginId }) => pluginId === 'team/one')).toEqual(expect.arrayContaining(
+    ['generic', 'codex'].map((target) => expect.objectContaining({ target, action: 'blocked', blockerCodes: ['sourceContentMismatch'] }))));
+  expect(projectConfigProfileApplyReceipt(drift).data.upgradeBlockers).toEqual([{
+    kind: 'plugin', id: 'team/one', code: 'sourceContentMismatch', installedVersion: '1.0.0', activeVersion: '1.0.0',
+    syncRootPluginIds: ['team/one'],
+  }]);
+  const confirmed = await applyPluginConfigBatch({ ...batch, allowUpgradeSync: true });
+  expect(confirmed.confirmation?.effects).toContainEqual(expect.objectContaining({ code: 'upgradePlugin' }));
+  expect(confirmed.apply.state, JSON.stringify(confirmed)).toBe('succeeded');
+  expect((await applyPluginConfigBatch({ ...batch, dryRun: true })).upgradeBlockers).toEqual([]);
   fail = true;
   plugins['team/one']!.common.set.mode = 'retry';
   const failed = await applyPluginConfigBatch(batch);
@@ -199,3 +242,60 @@ it('reconciles both native and generic deliveries after interruption, retains sa
   expect(upgraded.apply.state, JSON.stringify(upgraded.blockers)).toBe('succeeded');
   expect((await applyPluginConfigBatch({ ...batch, dryRun: true })).upgradeBlockers).toEqual([]);
 }, 60_000);
+
+it('routes a dependency upgrade to just its desired roots and detects a legacy portable static source change', async () => {
+  const { env, layout } = getCurrentSourceTestIsolation();
+  const cwd = layout.fixtureCwd;
+  const root = path.join(cwd, 'catalog');
+  const sync = async (text: string, version: string) => {
+    await fs.outputFile(path.join(root, 'plugins/dep/skills/dep/SKILL.md'), `---\nname: dep\ndescription: Demo.\n---\n${text}\n`);
+    await fs.outputFile(path.join(root, 'plugins/dep/skills/dep/README.md'), '# Demo\n');
+    await createDependencyCatalogSnapshotFixture(root, [
+      { name: 'dep', configureManifest(manifest) {
+        manifest.version = version;
+        manifest.platforms = ['generic'];
+        manifest.extensions = undefined;
+        manifest.skills = './skills';
+        manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string' } } };
+      } },
+      ...['zeta', 'alpha', 'other'].map((name) => ({ name, dependencies: name === 'other' ? [] : ['dep'],
+        configureManifest(manifest: import('../../src/types.js').PluginMeta['manifest']) {
+          manifest.platforms = ['generic'];
+        } })),
+    ]);
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
+  };
+  await fs.ensureDir(root);
+  await replaceCatalogSourcesConfig({ env, expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest,
+    config: { schemaVersion: 2, sources: [{ id: 'team', type: 'path', path: root, primary: true }] } });
+  await sync('first', '1.0.0');
+  await setTargets({ cwd, env, scope: 'user' }, ['generic']);
+  const { runRecovery } = await import('../../src/lifecycle/operation.js');
+  const options = { cwd, env, context: 'user' as const, yes: true };
+  const installed = await runRecovery('install', ['team/zeta', 'team/alpha', 'team/other'],
+    { ...options, scope: 'user', cliVersion: '1.0.0' }, options);
+  expect(installed.ok, JSON.stringify(installed.blockers)).toBe(true);
+  const sourceIdentity = await withResolvedCatalogPlugin({ selector: 'team/dep', cliVersion: '1.0.0', env,
+    consume: ({ plugin }) => plugin.sourceIdentity! });
+  const batch = { ...options, mode: 'apply' as const, plugins: { 'team/dep': {
+    binding: { kind: 'source' as const, sourceIdentity }, common: { set: { mode: 'new' } },
+  } } };
+  const marker = path.join(layout.homeDir, '.agents/skills/dep/.agent-workflows-owner.json');
+  const owner = await fs.readJson(marker);
+  const catalog = await fs.readJson(path.join(root, 'catalog-manifest.json'));
+  const content = catalog.entries.find(({ name }: { name: string }) => name === 'dep').contentDigest;
+  expect(owner.sourceContentDigest).toBe(content);
+  delete owner.sourceContentDigest;
+  owner.deployment.staticInputDigest = portableStaticInputDigest(content, 'generic', 'user', true);
+  await fs.writeJson(marker, owner);
+  expect((await applyPluginConfigBatch({ ...batch, dryRun: true })).upgradeBlockers).toEqual([]);
+  await sync('second', '1.0.0');
+  const roots = ['team/alpha', 'team/zeta'];
+  const drift = await applyPluginConfigBatch(batch);
+  expect.soft(drift.configWrite.state).toBe('notStarted');
+  expect.soft(drift.upgradeBlockers).toMatchObject([{ id: 'team/dep', code: 'sourceContentMismatch', syncRootPluginIds: roots }]);
+  await sync('third', '2.0.0');
+  const version = await applyPluginConfigBatch({ ...batch, dryRun: true });
+  expect(projectConfigProfileApplyReceipt(version).data.upgradeBlockers)
+    .toMatchObject([{ id: 'team/dep', code: 'configApplyVersionMismatch', syncRootPluginIds: roots }]);
+}, 30000);

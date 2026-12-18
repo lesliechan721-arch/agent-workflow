@@ -2,21 +2,21 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import fs from 'fs-extra';
 import {
-  hasConfigDrivenRendering, PLATFORM_TARGETS, type ConfigProfilePluginEntry, type PlatformTarget,
+  PLATFORM_TARGETS, type ConfigProfilePluginEntry, type PlatformTarget,
 } from '@lesliechan721/aw-plugin-core/manifest';
-import { observeIntent } from '../intent/intent-store.js';
+import { portableStaticInputDigest } from '../portable/materializer.js';
 import { recoveryHostPermissionEffects } from '../lifecycle/confirmation.js';
 import { prepareRecovery } from '../lifecycle/operation.js';
 import { readRecoveryStatus } from '../lifecycle/world-observer.js';
 import type { Confirmation } from '../output/public-result.js';
-import type { ConfigApplyResult, PluginMeta, Scope } from '../types.js';
+import type { ConfigApplyResult, Scope } from '../types.js';
 import { handoffReviewedArtifactRenderResults } from './artifact-renderer.js';
 import { withAwHomeMutationLock, type AwHomeMutationToken } from './aw-home-mutation-lock.js';
 import type { CommandConfigSelection, CommandUpgradeCode } from './managed-command-materialization.js';
 import type { NativeCliRunner } from './native-cli.js';
 import { resolveCliPackageRoot } from './paths.js';
 import { withProposedPluginConfigStores, withoutProposedPluginConfigStores, writePluginConfigEnvelopeAtomic } from './plugin-config.js';
-import { commandOnlyCandidatesMatch, prepareConfigCommandPackages, type ConfigCommandApplyCandidate } from './plugin-config-command-apply.js';
+import { prepareConfigCommandPackages, type ConfigCommandApplyCandidate } from './plugin-config-command-apply.js';
 import { discoverPluginConfigManagedCommandPackages } from './plugin-config-impact.js';
 import { compareFields, ConfigProfileError, readConfigProfile, validateConfigProfileDocument } from './plugin-config-profiles.js';
 import { resolvePluginConfigReferenceConsumers } from './plugin-config-references.js';
@@ -45,6 +45,7 @@ export interface ApplyPluginConfigBatchOptions {
 }
 
 interface UpgradeBlocker {
+  syncRootPluginIds?: string[];
   kind: 'plugin' | 'commandPackage';
   id: string;
   code: CommandUpgradeCode;
@@ -53,6 +54,7 @@ interface UpgradeBlocker {
 }
 interface Problem { code: string; message: string }
 export interface ConfigBatchResult {
+  dryRun?: boolean;
   operationId: string;
   profileId: string;
   mode: ApplyPluginConfigBatchOptions['mode'];
@@ -102,15 +104,6 @@ async function selectConsumers(joint: Joint, env?: NodeJS.ProcessEnv) {
   return { referencePlugins, selections, consumers: [...selections.keys()].map((id) => joint.plugins.get(id)!) };
 }
 
-function commandOnly(plugin: PluginMeta, entry?: ConfigProfilePluginEntry): boolean {
-  const { manifest } = plugin;
-  const command = manifest.command;
-  if (!entry || !command?.runtimeConfig || command.mode !== 'static' || manifest.dependencies?.length
-    || hasConfigDrivenRendering(manifest) || manifest.fragmentProviders) return false;
-  return [entry.common, ...Object.values(entry.platforms ?? {})].every((patch) =>
-    [...Object.keys(patch?.set ?? {}), ...patch?.unset ?? []].every((key) => command.runtimeConfig!.keys.includes(key)));
-}
-
 interface Preparation {
   entries: ConfigCommandApplyCandidate[];
   recovery?: PreparedPluginConfigApply;
@@ -125,11 +118,10 @@ async function prepareBatch(options: BatchOptions, joint: Joint, apply: ApplyPlu
   result.blockers.push(...commands.errors);
   const entries = prepared.entries = await prepareConfigCommandPackages(apply, commands.packages, consumers, referencePlugins,
     { selections, allowUpgradeSync });
-  const roots = new Set<string>();
-  for (const scope of new Set<Scope>(['user', context])) {
-    const intent = await observeIntent({ env, cwd, scope });
-    if (intent.state === 'valid') for (const { pluginId } of intent.value.roots) roots.add(pluginId);
-  }
+  const cliVersion: string = (await fs.readJson(path.join(resolveCliPackageRoot(), 'package.json'))).version;
+  const selectors = [...selections.keys()];
+  const status = await readRecoveryStatus({ cwd, env, context, cliVersion, plugins: selectors, nativeCliRunner });
+  const roots = new Set(status.declaredRoots?.map(({ pluginId }) => pluginId));
   for (const { target, plugin, evidence, candidate, upgrade } of entries) {
     const id = plugin.pluginId!;
     const selection = selections.get(id)!;
@@ -144,18 +136,16 @@ async function prepareBatch(options: BatchOptions, joint: Joint, apply: ApplyPlu
   }
   const hook = configApplyPackageHook(apply, entries, referencePlugins);
   const commandPackageEvidence = entries.map(({ evidence }) => evidence);
-  const fast = consumers.every((plugin) => commandOnly(plugin, joint.document.plugins[plugin.pluginId!])
-    && entries.some((entry) => entry.plugin === plugin && !entry.upgrade))
-    && commandOnlyCandidatesMatch({ applyCommandPackages: commands.packages.map(({ packageId }) => packageId) },
-      entries, { allowUnchanged: true });
-  if (!fast) {
-    const cliVersion: string = (await fs.readJson(path.join(resolveCliPackageRoot(), 'package.json'))).version;
-    const selectors = [...selections.keys()];
-    const status = await readRecoveryStatus({ cwd, env, context, cliVersion, plugins: selectors, nativeCliRunner });
-    const exactTargets = status.existingTargets?.filter(({ pluginId, agent }) => {
-      const selection = selections.get(pluginId);
-      return selection && (selection.includeCommon || selection.platforms.includes(agent));
-    });
+  const exactTargets = status.existingTargets?.filter(({ pluginId, agent }) => {
+    const selection = selections.get(pluginId);
+    return selection && (selection.includeCommon || selection.platforms.includes(agent));
+  });
+  // Package upgrades have their own staged candidate, permission review and confirmation.
+  // Host recovery would also gate them on unrelated deployment preferences.
+  const standalone = !exactTargets?.length && consumers.every((plugin) =>
+    entries.some((entry) => entry.plugin === plugin)
+      && (plugin.manifest.kind === 'command' || !roots.has(plugin.pluginId!)));
+  if (!standalone) {
     const packagePreparationCache = new Map(entries.flatMap(({ target, candidate }) =>
       candidate ? [[target.packageId, Promise.resolve(candidate)] as const] : []));
     const request = { context, scope: context, cwd, env, cliVersion, existingOnly: true, exactTargets, filterExactTargets: true };
@@ -173,23 +163,44 @@ async function prepareBatch(options: BatchOptions, joint: Joint, apply: ApplyPlu
     result.blockers.push(...receipt.blockers, ...receipt.errors);
     result.warnings.push(...plan.warnings.map((message) => ({ code: 'configApplyWarning', message })));
     if (plan.blockExecution && !result.blockers.length) result.blockers.push({ code: 'configApplyBlocked', message: 'Check plugin status before applying.' });
-    for (const target of receipt.targetResults) {
-      if (target.satisfaction === 'unsupported' || target.satisfaction === 'excluded') continue;
-      const { pluginId, agent, scope, blockers } = target;
+    const syncRoots = (id: string) => {
+      if (roots.has(id)) return [id];
+      const consumers = new Set<string>();
+      for (const provider of status.boundGraph?.providers.values() ?? []) {
+        if (provider.pluginId !== id) continue;
+        for (const { rootPluginId } of provider.declaredConsumers) if (roots.has(rootPluginId)) consumers.add(rootPluginId);
+      }
+      return [...(consumers.size ? consumers : roots)].sort();
+    };
+    const targets = receipt.targetResults.filter(({ satisfaction }) => satisfaction !== 'unsupported' && satisfaction !== 'excluded');
+    // Recovery may omit a no-op target when rendering the new source produces identical bytes.
+    const observed = exactTargets?.filter((item) => !targets.some((target) => target.pluginId === item.pluginId
+      && target.scope === item.scope && target.agent === item.agent)) ?? [];
+    for (const target of [...targets, ...observed]) {
+      const { pluginId, agent, scope } = target;
       const observation = status.scopedObservations?.find((item) =>
         item.pluginId === pluginId && item.agent === agent && item.scope === scope);
-      const installedVersion = observation?.installedVersion ?? target.installedVersion;
-      const activeVersion = joint.plugins.get(pluginId)?.manifest.version ?? target.expectedVersion;
-      const upgrade = installedVersion && activeVersion && installedVersion !== activeVersion;
+      const planned = 'execution' in target ? target : undefined;
+      const installedVersion = observation?.installedVersion ?? planned?.installedVersion;
+      const activeVersion = joint.plugins.get(pluginId)?.manifest.version ?? planned?.expectedVersion;
+      const activeDigest = joint.sourceContentDigests.get(pluginId);
+      const installedDigest = observation?.installedSourceContentDigest;
+      const sourceChanged = activeDigest && (installedDigest ? installedDigest !== activeDigest
+        : observation?.installedStaticInputDigest && observation.installedStaticInputDigest !== portableStaticInputDigest(activeDigest, agent, scope, true));
+      const upgrade = installedVersion && activeVersion && installedVersion !== activeVersion ? 'configApplyVersionMismatch'
+        : sourceChanged ? 'sourceContentMismatch' : undefined;
+      if (!planned && !upgrade) continue;
       if (upgrade && !result.upgradeBlockers.some((entry) => entry.kind === 'plugin' && entry.id === pluginId
-        && entry.installedVersion === installedVersion)) {
-        result.upgradeBlockers.push({ kind: 'plugin', id: pluginId, code: 'configApplyVersionMismatch', activeVersion, installedVersion });
+        && entry.installedVersion === installedVersion && entry.code === upgrade)) {
+        result.upgradeBlockers.push({ kind: 'plugin', id: pluginId, code: upgrade, activeVersion, installedVersion,
+          syncRootPluginIds: syncRoots(pluginId) });
       }
+      const blockers = planned?.blockers ?? [];
       result.blockers.push(...blockers);
       const blockerCodes = blockers.map(({ code }) => code);
-      if (upgrade && !allowUpgradeSync) blockerCodes.push('configApplyVersionMismatch');
+      if (upgrade && !allowUpgradeSync) blockerCodes.push(upgrade);
       result.previewTargets.push({ pluginId, target: agent, scope, blockerCodes,
-        action: blockerCodes.length ? 'blocked' : upgrade ? 'upgrade' : target.execution === 'no-op' ? 'no-op' : 'refresh' });
+        action: blockerCodes.length ? 'blocked' : upgrade ? 'upgrade' : planned?.execution === 'no-op' ? 'no-op' : 'refresh' });
     }
   }
   const confirmation = deriveConfigApplyConfirmation({ ...apply, yes: options.yes }, prepared.recovery, { commandPackageEvidence });
@@ -220,7 +231,7 @@ async function executeBatch(options: BatchOptions, token?: AwHomeMutationToken):
     try { options.onProgress?.({ ...frame, operationId, event: 'progress', protocol: 'aw.progress.v1' }); }
     catch { /* A disconnected observer cannot cancel an in-flight write. */ }
   };
-  const result: ConfigBatchResult = { profileId, mode, operationId, context, warnings: [],
+  const result: ConfigBatchResult = { profileId, mode, operationId, context, warnings: [], ...(options.dryRun && { dryRun: true }),
     configWrite: { state: 'notStarted', writtenPlugins: [], unchangedPlugins: [], unattemptedPlugins: [], failedPlugins: [] },
     previewTargets: [], previewCommandPackages: [], upgradeBlockers: [], blockers: [], confirmation: null,
     apply: { state: 'skipped', reason: 'notRequested', targetResults: [] } };
@@ -255,7 +266,7 @@ async function executeBatch(options: BatchOptions, token?: AwHomeMutationToken):
             common: store.common ?? {}, platforms: store.platforms ?? {}, awHomeMutationToken: token });
           write.writtenPlugins.push(pluginId);
         } catch {
-          write.state = 'partial';
+          write.state = write.writtenPlugins.length > 0 ? 'partial' : 'failed';
           write.failedPlugins.push({ pluginId, code: 'configWriteFailed', message: `Check write access for ${pluginId} and reapply the full profile.` });
           emit({ stage: 'writing', state: 'failed' });
           return result;

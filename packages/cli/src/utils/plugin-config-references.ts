@@ -491,7 +491,13 @@ export async function analyzePluginConfigReferenceMutation(options: {
     return result;
   }
   const consumers = plugins.filter((plugin) => plugin.manifest.name !== options.plugin.manifest.name);
-  for (const platform of layers) {
+  // A consumer can inherit common values even on platforms the provider never deploys to.
+  const consumerLayers = new Map(consumers.map((consumer) => [consumer, configValidationLayers(consumer, preferences)]));
+  const affected = new Set(layers);
+  if (affected.has(undefined)) {
+    for (const active of consumerLayers.values()) for (const platform of active) affected.add(platform);
+  }
+  for (const platform of affected) {
     const scope = options.scope;
     const resolveProvider = async (stores: typeof options.beforeStores) => {
       const references = pluginConfigHasExternalReferences(options.plugin.manifest)
@@ -513,8 +519,8 @@ export async function analyzePluginConfigReferenceMutation(options: {
       result.evidence.push({ plugin: options.plugin.manifest.name, scope, platform, unavailable: true });
       continue;
     }
-    for (const consumer of consumers) {
-      if (!configValidationLayers(consumer, preferences).includes(platform)) continue;
+    for (const [consumer, active] of consumerLayers) {
+      if (!active.includes(platform)) continue;
       const refs = providerReferences(consumer, options.plugin, plugins, platform);
       if (!refs.length) continue;
       const removes = refs.some((ref) => {

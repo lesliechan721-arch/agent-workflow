@@ -518,6 +518,7 @@ export interface ConfigProfileSummaryDto {
   name: string;
   description?: string;
   status: ConfigProfileStatus;
+  invalidCode?: string;
   diffCount: number;
   code?: string;
   message?: string;
@@ -530,6 +531,7 @@ export interface ConfigProfileListData {
 export interface ConfigProfileShowData extends ConfigProfileSummaryDto {
   document?: ConfigProfileDocumentDto;
   diffs?: ConfigProfileFieldDiffDto[];
+  redactedFields?: Array<{ pluginId: string; layer: ConfigProfileLayer; fieldKey: string }>;
 }
 
 export interface ConfigProfileSaveData {
@@ -571,6 +573,7 @@ export interface ConfigProfilePreviewCommandPackageDto {
 }
 
 export interface ConfigProfileUpgradeBlockerDto {
+  syncRootPluginIds?: string[];
   kind: 'plugin' | 'commandPackage';
   id: string;
   code: 'nativeToolSyncRequired' | 'configApplyVersionMismatch' | 'sourceContentMismatch';
@@ -579,6 +582,7 @@ export interface ConfigProfileUpgradeBlockerDto {
 }
 
 export interface ConfigProfileApplyData {
+  dryRun?: boolean;
   operationId?: string;
   profileId?: string;
   mode?: 'apply' | 'save-only' | 'apply-only';
@@ -633,6 +637,7 @@ export type ConfigProfileApplyStreamFrame =
   | { event: 'error'; code: string; status: number; message?: string };
 
 export interface CommandPackageSyncData {
+  dryRun?: boolean;
   packages?: unknown[];
   orphanedPackages?: unknown[];
   changes?: Array<{ kind: string; id: string; action: string }>;

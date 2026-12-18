@@ -29,7 +29,7 @@ function client(url: URL) {
         res.on('error', reject);
       });
       req.on('error', reject);
-      const payload = JSON.stringify(body);
+      const payload = Buffer.isBuffer(body) ? body : JSON.stringify(body);
       if (payload !== undefined) req.setHeader('Content-Length', Buffer.byteLength(payload));
       req.end(payload);
     });
@@ -359,9 +359,21 @@ it.skipIf(process.platform === 'win32')('captures, edits, previews and applies a
     expect(await call(profile + '/apply', 'POST', { yes: true, noApply: true })).toMatchObject({ mode: 'save-only' });
     expect(await call(profiles, 'POST', { id: 'base', reuseExistingScope: true, overwrite: true, name: 'Updated' }))
       .toMatchObject({ document: { name: 'Updated', plugins: { [pluginId]: { common: { set: { mode: 'speed' } } } } } });
+    const reuse = { id: 'base', reuseExistingScope: true, overwrite: true, name: '--plugin' };
+    for (const description of ['', '-text']) {
+      expect(await call(profiles, 'POST', { ...reuse, description })).toMatchObject({ document: { name: '--plugin', description } });
+    }
     expect(await call(profile + '?context=user', 'DELETE')).toMatchObject({ id: 'fast', deleted: true });
   } finally { await stop(); }
 }, 30000);
+
+it('rejects duplicate JSON members at the HTTP boundary even with equivalent escapes', async () => {
+  const { api, stop } = await launch(['--no-open']);
+  try {
+    const raw = Buffer.from('{"id":"unsafe","\\u0069d":"fast","overwrite":true,"reuseExistingScope":true}');
+    expect(await api(profiles, 'POST', raw)).toMatchObject({ status: 400, text: '{"code":"invalidRequest"}' });
+  } finally { await stop(); }
+});
 
 it('rejects ambiguous profile writes, unsafe arguments, unavailable project roots and unconfirmed execution', async () => {
   const { api, stop } = await launch(['--no-open']);
@@ -369,7 +381,7 @@ it('rejects ambiguous profile writes, unsafe arguments, unavailable project root
     const invalid: [string, string, object?][] = [
       ['GET', profiles + '/--yes'], ['DELETE', profiles + '/con.txt'], ['GET', profiles + '/a%2Fb'],
       ['POST', profiles, { id: 'fast', overwrite: true }], ['POST', profiles, { spec: {}, id: 'fast' }],
-      ['POST', profiles, { id: 'fast', overwrite: true, reuseExistingScope: true, name: '--plugin' }],
+      ['POST', profiles, { id: 'fast', overwrite: true, reuseExistingScope: true, name: '--plugin\0' }],
       ['PUT', profile, { document: { id: 'other' } }], ['DELETE', profile + '?context=project'],
       ['POST', profile + '/config-view', { pluginId: '--help' }],
       ['POST', profile + '/suggestions', { pluginId: 'team/demo', fieldPath: '--help' }],

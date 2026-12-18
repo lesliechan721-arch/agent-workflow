@@ -302,6 +302,14 @@ async function prepareRuntimeConfig(options: PreparedManagedCommandPackageOption
   const keys = record.runtimeConfigKeys;
   const snapshots = new Map<PlatformTarget | null, CommandRuntimeConfigSnapshot>();
   const evidence = new Map<PlatformTarget | null, string>();
+  function canInherit(old: CommandRuntimeConfigSnapshot, keys: readonly string[], platform?: PlatformTarget): boolean {
+    if (old.sourceContentDigest === record.sourceContentDigest
+      || previousConfigCompatible(selectPluginConfigLayer(options.plugin.manifest.config!, platform), keys, old)) return true;
+    if (operation.kind === 'profile-sync') {
+      throw new ManagedCommandError('commandRuntimeConfigInvalid', 'An unselected snapshot is incompatible. Sync the command package first.');
+    }
+    return false;
+  }
   if (record.runtimeConfigScope === 'common' && keys) {
     let effectiveValues: Record<string, PluginConfigValue>;
     const old = oldSnapshots.get(null);
@@ -309,7 +317,7 @@ async function prepareRuntimeConfig(options: PreparedManagedCommandPackageOption
       // Author validation checks resources without applying an installed user's config.
       effectiveValues = {};
     } else if (old && (operation.kind === 'config-apply' && !operation.refreshCommon
-      || operation.kind === 'profile-sync' && !operation.selection.includeCommon)) {
+      || operation.kind === 'profile-sync' && !operation.selection.includeCommon) && canInherit(old, keys)) {
       effectiveValues = selectConfigValues(old.effectiveValues, keys);
     } else {
       const config = await resolveCommandRuntimeConfig(options);
@@ -346,13 +354,8 @@ async function prepareRuntimeConfig(options: PreparedManagedCommandPackageOption
     if (!refresh.has(platform) && !old) {
       throw new ManagedCommandError('commandRuntimeConfigInvalid', 'A previously applied snapshot is damaged. Run aw command package sync to refresh it.');
     }
-    if (old && !refresh.has(platform) && (
-      old.sourceContentDigest === record.sourceContentDigest
-      || previousConfigCompatible(selectPluginConfigLayer(options.plugin.manifest.config!, platform), keys, old)
-    )) {
+    if (old && !refresh.has(platform) && canInherit(old, keys, platform)) {
       effectiveValues = selectConfigValues(old.effectiveValues, keys);
-    } else if (operation.kind === 'profile-sync' && !refresh.has(platform)) {
-      throw new ManagedCommandError('commandRuntimeConfigInvalid', 'An unselected snapshot is incompatible. Sync the command package first.');
     } else {
       const config = await resolveCommandRuntimeConfig(options, platform);
       effectiveValues = applyRuntimeConfig(config, keys);

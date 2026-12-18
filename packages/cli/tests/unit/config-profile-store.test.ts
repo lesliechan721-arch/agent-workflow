@@ -20,6 +20,7 @@ import {
   captureConfigProfile, deleteConfigProfile, editConfigProfile, inspectConfigProfile, listConfigProfiles,
   validateConfigProfileDocument,
 } from '../../src/utils/plugin-config-profiles.js';
+import { applyPluginConfigBatch } from '../../src/utils/plugin-config-batch-write.js';
 import { analyzePluginConfigMutationImpact } from '../../src/utils/plugin-config-impact.js';
 import { preparePluginConfigSuggestions } from '../../src/utils/plugin-config-suggestions.js';
 import { resolveAwHome } from '../../src/utils/state-paths.js';
@@ -77,7 +78,7 @@ describe('joint user stores', () => {
 });
 
 
-async function fixture() {
+async function fixture(commandProvider = false) {
   const f = setup();
   const { env, cwd } = f;
   const root = path.join(cwd, 'catalog');
@@ -91,6 +92,7 @@ async function fixture() {
       items: providerConfigValues.registry.map(({ key }) => ({ value: key, title: key })) }));
   `);
   await fs.outputFile(path.join(root, 'plugins/cmd/tools/run.mjs'), 'console.log("ok");');
+  if (commandProvider) await fs.outputFile(path.join(root, 'plugins/alternate/tools/run.mjs'), 'console.log("ok");');
   await createDependencyCatalogSnapshotFixture(root, [
     { name: 'cmd', configureManifest(manifest) {
       manifest.kind = 'command';
@@ -109,6 +111,12 @@ async function fixture() {
       manifest.scripts = { config: { suggestions: { runner: 'node', path: './scripts/suggest.mjs' } } };
     } },
     { name: 'alternate', configureManifest(manifest) {
+      if (commandProvider) {
+        manifest.kind = 'command';
+        manifest.extensions = undefined;
+        manifest.command = normalizePluginCommand({ sourceDir: './tools', mode: 'static',
+          routes: { fallback: { runner: 'node', entry: 'run.mjs' } } }, manifest);
+      }
       manifest.config = normalizePluginConfigDefinition({ schemaVersion: 5, fields: {
         registry: { type: 'array', default: [], validation: { uniqueBy: 'key' },
           items: { type: 'object', additionalProperties: false, properties: { key: { type: 'string', required: true } } } },
@@ -146,6 +154,125 @@ async function fixture() {
 }
 
 describe('external configuration profiles', () => {
+  it('protects platform references to a common provider without that platform on edit and apply', async () => {
+    const f = await fixture(true);
+    await f.save('alternate', { registry: [{ key: 'old' }] });
+    await f.save('first', { alternative: 'old' }, 'codex');
+    const before = await f.snapshot();
+    const document = f.doc({ 'team/alternate': { binding: f.binding, common: { set: { registry: [] } } } });
+    await expect(f.lock((awHomeMutationToken) => editConfigProfile({ ...f, awHomeMutationToken, create: true, document })))
+      .rejects.toMatchObject({ code: 'configReferenceInUse' });
+    expect(await fs.pathExists(f.file)).toBe(false);
+    await fs.outputJson(f.file, document);
+    expect(await applyPluginConfigBatch({ cwd: f.cwd, env: f.env, context: 'user', mode: 'apply', profileId: f.id, yes: true }))
+      .toMatchObject({ blockers: [{ code: 'configReferenceInUse' }], configWrite: { state: 'notStarted' } });
+    const consumerFirst = f.doc({
+      'team/first': { binding: f.binding, common: { set: { suggested: 'other' } } },
+      ...document.plugins,
+    });
+    await expect(validateConfigProfileDocument({ ...f, document: consumerFirst })).rejects.toMatchObject({ code: 'configReferenceInUse' });
+    expect(await f.snapshot()).toEqual(before);
+  });
+
+  it('preserves healthy values through a repair and identifies only untrusted set fields', async () => {
+    const f = await fixture();
+    await f.save('cmd', { mode: 'current' });
+    await fs.outputJson(f.file, f.doc({
+      'team/cmd': { binding: f.binding, common: { set: { mode: 'keep' } } },
+      'team/provider': { binding: f.binding, common: { set: { mode: 'safe', obsolete: 'private' } },
+        platforms: { claude: { set: { mode: 'private' } } } },
+      'lost/plugin': { binding: f.binding, common: { set: { mode: 'private' } } },
+    }));
+    const result = await inspectConfigProfile(f);
+    expect(JSON.stringify(result)).not.toContain('private');
+    expect(result.diffs).toContainEqual(expect.objectContaining({ pluginId: 'team/cmd', currentValue: 'current', targetValue: 'keep' }));
+    expect(result.redactedFields).toEqual([
+      { pluginId: 'team/provider', layer: 'common', fieldKey: 'obsolete' },
+      { pluginId: 'team/provider', layer: 'claude', fieldKey: 'mode' },
+      { pluginId: 'lost/plugin', layer: 'common', fieldKey: 'mode' },
+    ]);
+    const { document } = result;
+    delete document.plugins['lost/plugin'];
+    delete document.plugins['team/provider']!.common!.set!.obsolete;
+    delete document.plugins['team/provider']!.platforms;
+    await f.lock((awHomeMutationToken) => editConfigProfile({ ...f, document, awHomeMutationToken }));
+    expect((await fs.readJson(f.file)).plugins).toMatchObject({
+      'team/cmd': { common: { set: { mode: 'keep' } } }, 'team/provider': { common: { set: { mode: 'safe' } } },
+    });
+  });
+
+  it('never recreates a deleted profile from the default scope', async () => {
+    const f = await fixture();
+    await f.save('provider', { mode: 'current' });
+    await expect(f.lock((awHomeMutationToken) => captureConfigProfile({ ...f, awHomeMutationToken, overwrite: true })))
+      .rejects.toMatchObject({ code: 'profileNotFound' });
+    expect(await fs.pathExists(f.file)).toBe(false);
+  });
+
+  it('isolates malformed files and sensitive profiles in the list', async () => {
+    const f = await fixture();
+    const pluginId = 'team/provider';
+    const clean = f.doc({ [pluginId]: { binding: f.binding, common: { unset: ['mode'] } } });
+    const unsafe = f.doc({ [pluginId]: { binding: f.binding, common: { set: { token: 'private', mode: 'saved' } } } });
+    const file = (id: string) => path.join(path.dirname(f.file), id + '.json');
+    await fs.outputJson(f.file, unsafe);
+    await fs.writeJson(file('healthy'), { ...clean, id: 'healthy' });
+    await fs.writeJson(file('Upper'), unsafe);
+    await fs.writeJson(file('future'), { ...clean, id: 'future', schemaVersion: 2 });
+    await fs.mkdir(file('directory'));
+    if (process.platform !== 'win32') await fs.symlink(f.file, file('link'));
+    const list = await listConfigProfiles(f);
+    expect(JSON.stringify(list)).not.toContain('private');
+    expect(Object.fromEntries(list.map((item) => [item.id, item.invalidCode ?? item.status]))).toEqual({
+      healthy: 'matched', work: 'profileSensitiveFieldDenied', Upper: 'profileInvalid',
+      future: 'profileVersionUnsupported', directory: 'profileInvalid', ...(process.platform !== 'win32' && { link: 'profileInvalid' }),
+    });
+  });
+
+  it('allows recovery of a sensitive profile while rejecting sensitive reads and new input', async () => {
+    const f = await fixture();
+    const pluginId = 'team/provider';
+    const clean = f.doc({ [pluginId]: { binding: f.binding, common: { unset: ['mode'] } } });
+    const unsafe = f.doc({ [pluginId]: { binding: f.binding, common: { set: { token: 'private', mode: 'saved' } } } });
+    await fs.outputJson(f.file, unsafe);
+    await expect(resolveConfigRead({ ...f.store('provider'), profileId: f.id })).rejects.toMatchObject({ code: 'profileSensitiveFieldDenied' });
+    await f.lock(async (awHomeMutationToken) => {
+      const options = { ...f, awHomeMutationToken, overwrite: true };
+      await expect(editConfigProfile({ ...options, document: unsafe })).rejects.toMatchObject({ code: 'profileSensitiveFieldDenied' });
+      await editConfigProfile({ ...options, document: clean });
+      expect(await fs.readJson(f.file)).toEqual(clean);
+      await fs.writeJson(f.file, unsafe);
+      const captured = await captureConfigProfile(options);
+      expect(captured.excludedSensitiveFields).toEqual([{ pluginId, layer: 'common', fieldKey: 'token' }]);
+      expect(await fs.readJson(f.file)).toEqual(clean);
+      await fs.writeJson(f.file, unsafe);
+      const spec = { id: f.id, name: clean.name, overwrite: true, selections: [{ pluginId, layers: [{ layer: 'common', includeFields: ['token'] }] }] };
+      await expect(captureConfigProfile({ ...options, spec })).rejects.toMatchObject({ code: 'profileSensitiveFieldDenied' });
+      await captureConfigProfile({ ...options, pluginIds: [pluginId], layers: ['common'] });
+      expect(await fs.readFile(f.file, 'utf8')).not.toContain('private');
+      await fs.writeJson(f.file, unsafe);
+      await deleteConfigProfile(options);
+      expect(await fs.pathExists(f.file)).toBe(false);
+    });
+  });
+
+  it('refuses malformed UTF-8 and duplicate members before reading or mutating profiles', async () => {
+    const f = await fixture();
+    const json = JSON.stringify(f.doc({ 'team/cmd': { binding: f.binding, common: { set: { mode: 'private' } } } }));
+    const malformed = Buffer.from(json);
+    malformed[json.indexOf('private')] = 0xff;
+    for (const bytes of [malformed, Buffer.from('{"schemaVersion":2,' + json.slice(1)),
+      Buffer.from(json.replace('"mode":', '"m\\u006fde":"other","mode":'))]) {
+      await fs.outputFile(f.file, bytes);
+      await expect(inspectConfigProfile(f)).rejects.toMatchObject({ code: 'profileInvalid' });
+      await f.lock(async (awHomeMutationToken) => {
+        await expect(deleteConfigProfile({ ...f, awHomeMutationToken })).rejects.toMatchObject({ code: 'profileInvalid' });
+        await expect(captureConfigProfile({ ...f, awHomeMutationToken, overwrite: true })).rejects.toMatchObject({ code: 'profileInvalid' });
+      });
+      expect(await fs.readFile(f.file)).toEqual(bytes);
+    }
+  });
+
   it('captures only saved active layers, skips secrets and preserves the exact selection on overwrite', async () => {
     const f = await fixture();
     await f.lock(async (awHomeMutationToken) => {

@@ -164,8 +164,13 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
   },
   'config.profile.save': {
     description: 'Capture saved settings as a configuration profile', arguments: { id: profileId },
-    options: { '--plugin': { repeatable: true }, '--layer': { repeatable: true },
-      '--include-field': { repeatable: true, conflicts: ['--exclude-field'] }, '--exclude-field': { repeatable: true, conflicts: ['--include-field'] } },
+    options: {
+      '--spec-stdin': { conflicts: ['--name', '--description', '--plugin', '--layer', '--include-field', '--exclude-field', '--overwrite'] },
+      '--plugin': { repeatable: true, conflicts: ['--spec-stdin'] }, '--layer': { repeatable: true, conflicts: ['--spec-stdin'] },
+      '--overwrite': { conflicts: ['--spec-stdin'] }, '--name': { conflicts: ['--spec-stdin'] }, '--description': { conflicts: ['--spec-stdin'] },
+      '--include-field': { repeatable: true, conflicts: ['--exclude-field', '--spec-stdin'] },
+      '--exclude-field': { repeatable: true, conflicts: ['--include-field', '--spec-stdin'] },
+    },
     rules: ['Supply an ID or read a complete capture specification with --spec-stdin.',
       'By default, capture saved active layers and skip sensitive fields. Overwrite reuses the previous selection.'],
     examples: [['aw', 'config', 'profile', 'save', 'work']],
@@ -176,6 +181,8 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
   },
   'config.profile.apply': {
     description: 'Apply a profile and refresh affected installations', arguments: { id: profileId },
+    options: { ...previewOptions, '--no-apply': { conflicts: ['--apply-only', '--sync'] },
+      '--apply-only': { conflicts: ['--no-apply'] }, '--sync': { conflicts: ['--no-apply'] } },
     rules: ['Review changes with --dry-run. Use --sync to allow upgrades and --yes to confirm listed effects.',
       'After a partial save, reapply the full profile. After a refresh failure, use --apply-only.'],
     effects: ['Saves each changed plugin once. Saved settings survive refresh failures.'],

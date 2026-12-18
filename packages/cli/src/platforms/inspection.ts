@@ -228,6 +228,7 @@ export async function inspectDeployment(ctx: ReadContext, binding: DeploymentBin
       const marker = await readSkillOwnerMarker({ skillRoot: layout.packageRoot, allowedRoot: packageComponent.allowedRoot,
         expectedIdentity: packageComponent.identity });
       if (marker?.sourceIdentity) result.packageSourceIdentity = marker.sourceIdentity;
+      if (marker?.nativeProjection?.sourceContentDigest) result.installedSourceContentDigest = marker.nativeProjection.sourceContentDigest;
       result.components = await inspectPackageComponents(layout.packageRoot, marker?.nativeProjection);
     }
     if (state === 'error') result.diagnostics.push(...unknownDeployment(binding, 'deploymentOwnershipUnreadable').diagnostics);

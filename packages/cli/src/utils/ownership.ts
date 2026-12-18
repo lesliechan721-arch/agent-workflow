@@ -57,6 +57,7 @@ export function parseSharedOwnerToken(value: string): OwnerIdentity | null {
 }
 
 export interface NativeProjectionEvidence {
+  sourceContentDigest?: string;
   physicalIdentity: PhysicalIdentity;
   preparation?: 'complete' | 'partial';
   components: Array<{ id: string; nativeName: string; relativeOutputs: string[] }>;
@@ -69,7 +70,7 @@ export type SkillOwnerMarker = OwnerIdentity & { schemaVersion: 3; nativeProject
 function nativeProjection(value: unknown, owner?: OwnerIdentity): NativeProjectionEvidence {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Native projection evidence must be an object.');
   const record = value as Record<string, unknown>;
-  if (Object.keys(record).some((key) => !['components', 'inputDigest', 'contentDigest', 'physicalIdentity', 'preparation', 'piExtensionDigest'].includes(key))
+  if (Object.keys(record).some((key) => !['components', 'inputDigest', 'contentDigest', 'physicalIdentity', 'preparation', 'piExtensionDigest', 'sourceContentDigest'].includes(key))
     || !Array.isArray(record.components)
     || typeof record.inputDigest !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(record.inputDigest)
     || typeof record.contentDigest !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(record.contentDigest)) throw new Error('Native projection evidence is invalid.');
@@ -106,10 +107,15 @@ function nativeProjection(value: unknown, owner?: OwnerIdentity): NativeProjecti
     if (new Set(outputs).size !== outputs.length) throw new Error('Native projection outputs must be unique.');
     return { id: component.id, nativeName: component.nativeName, relativeOutputs: outputs };
   });
+  const sourceContentDigest = record.sourceContentDigest;
+  if (sourceContentDigest !== undefined && (typeof sourceContentDigest !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(sourceContentDigest))) {
+    throw new Error('Native source content digest is invalid.');
+  }
   const piExtensionDigest = record.piExtensionDigest;
   const hasPiExtensionDigest = typeof piExtensionDigest === 'string' && /^sha256:[a-f0-9]{64}$/u.test(piExtensionDigest)
     && physical.route === 'pi-package' && components.some((component) => component.relativeOutputs.includes('index.mjs'));
   return { components, inputDigest: record.inputDigest, contentDigest: record.contentDigest, physicalIdentity: physical as unknown as PhysicalIdentity,
+    ...(sourceContentDigest && { sourceContentDigest }),
     ...(record.preparation ? { preparation: record.preparation } : {}), ...(hasPiExtensionDigest ? { piExtensionDigest } : {}) };
 }
 

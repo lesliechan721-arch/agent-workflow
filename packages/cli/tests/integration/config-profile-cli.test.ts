@@ -20,7 +20,8 @@ async function fixture() {
   const cwd = layout.fixtureCwd;
   const root = path.join(cwd, 'catalog');
   await fs.outputFile(path.join(root, 'plugins/demo/tools/run.mjs'), 'console.log(1);');
-  const snapshot = () => createCatalogSnapshotFixture(root, 'demo', [], 'demo', (manifest) => {
+  const snapshot = (version = '1.0.0') => createCatalogSnapshotFixture(root, 'demo', [], 'demo', (manifest) => {
+    manifest.version = version;
     manifest.platforms = ['codex'];
     manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'standard' }, token: { type: 'string', sensitive: true } } };
     manifest.command = normalizePluginCommand({ sourceDir: './tools', mode: 'static',
@@ -48,6 +49,47 @@ async function activateCatalog(root: string) {
 }
 
 describe('public configuration profiles', () => {
+  it('upgrades a standalone package with no host targets only after explicit sync confirmation', async () => {
+    const { run, profile, env, snapshot, file, cwd } = await fixture();
+    // Unrelated host demand must not gate a separately installed command package.
+    const identity = await withResolvedCatalogPlugin({ selector: pluginId, cliVersion: '1.0.0', env,
+      consume: ({ plugin }) => plugin.catalogLogicalIdentity! });
+    await addRoot({ scope: 'user', cwd, env }, 'team/other', identity);
+    expect(await run(['command', 'package', 'sync', pluginId, '--yes'])).toMatchObject({ exitCode: 0 });
+    const { document } = (await profile(['save', 'work', '--plugin', pluginId])).data;
+    document.plugins[pluginId].common = { set: { mode: 'upgraded' } };
+    expect(await profile(['edit', 'work', '--value-stdin'], document)).toMatchObject({ exitCode: 0 });
+    await snapshot('2.0.0');
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
+    const apply = ['apply', 'work'];
+    const blocked = await profile([...apply, '--dry-run']);
+    expect(blocked.diagnostics.map(({ code }: { code: string }) => code)).toEqual(['configApplyVersionMismatch']);
+    expect(await profile([...apply, '--sync', '--dry-run'])).toMatchObject({ exitCode: 0, data: {
+      previewTargets: [], confirmation: { required: true, effects: expect.arrayContaining([expect.objectContaining({ code: 'upgradeCommandPackage' })]) },
+      previewCommandPackages: [{ hasPluginIntent: false, action: 'upgrade' }],
+    } });
+    expect(await profile([...apply, '--sync'])).toMatchObject({ exitCode: 3, nextActions: expect.arrayContaining([
+      expect.objectContaining({ kind: 'command', argv: expect.arrayContaining(['--sync']) }),
+    ]) });
+    expect(await fs.pathExists(file)).toBe(false);
+    expect(await profile([...apply, '--sync', '--yes'])).toMatchObject({ exitCode: 0, data: { apply: { state: 'succeeded' } } });
+    const command = (await run(['command', 'show', pluginId])).data.commands[0];
+    expect(await fs.readJson(path.join(command.resourceRoot, '.aw/runtime-config/common.json')))
+      .toMatchObject({ pluginVersion: '2.0.0', effectiveValues: { mode: 'upgraded' } });
+  });
+
+  it('rejects invalid layers and mixing a spec with overwrite, and marks dry runs', async () => {
+    const { profile } = await fixture();
+    const spec = { id: 'work', name: 'Work', selections: [{ pluginId, layers: [{ layer: 'common' }] }] };
+    expect.soft(await profile(['save', 'work', '--layer', 'bogus'])).toMatchObject({ exitCode: 2, diagnostics: [{ code: 'invalidArguments' }] });
+    expect(await profile(['save', '--spec-stdin'], spec)).toMatchObject({ exitCode: 0 });
+    expect.soft(await profile(['save', '--spec-stdin', '--overwrite'], { ...spec, overwrite: true })).toMatchObject({ exitCode: 2 });
+    expect.soft(await profile(['apply', 'work', '--dry-run'])).toMatchObject({ data: { dryRun: true } });
+    expect.soft(await profile(['delete', 'work'])).toMatchObject({ nextActions: expect.arrayContaining([
+      expect.objectContaining({ kind: 'command', argv: expect.arrayContaining(['aw', 'config', 'profile', 'delete', 'work']) }),
+    ]) });
+  });
+
   it.each(['apply', 'apply --sync'])('refreshes an OpenCode skill and a shared command package together on %s', async (mode) => {
     const { env, layout } = getCurrentSourceTestIsolation();
     installNativeTestDiscovery({ platforms: ['opencode'], executable: process.execPath });
@@ -151,7 +193,7 @@ console.log(JSON.stringify({ version: 3, omitted: [], unmet: [], components: all
     await fs.outputJson(pathToProfile, { schemaVersion: 1, id: 'stale', name: 'Stale',
       plugins: { [pluginId]: { binding, common: { set: { mode: unknown } } } } });
     const show = await profile(['show', 'stale']);
-    expect(show.data).toMatchObject({ status: 'invalid', document: { plugins: {
+    expect(show.data).toMatchObject({ status: 'invalid', redactedFields: [{ pluginId, layer: 'common', fieldKey: 'mode' }], document: { plugins: {
       [pluginId]: { common: { set: { mode: '[redacted]' } } },
     } } });
     expect(JSON.stringify(show)).not.toContain(unknown);

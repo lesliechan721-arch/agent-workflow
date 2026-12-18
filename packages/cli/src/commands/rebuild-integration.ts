@@ -194,6 +194,7 @@ export interface RebuildIntegration {
   postcheckCodexProvider(target: DesiredTarget): Promise<void>;
   captureCodexPostMutationSnapshots(): Promise<void>;
   buildTarget(options: {
+    sourceContentDigest?: string;
     sourceId?: string;
     sourceIdentity?: string;
     pluginId?: string;
