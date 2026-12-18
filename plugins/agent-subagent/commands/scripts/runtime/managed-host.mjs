@@ -99,13 +99,14 @@ async function inspectCommand(host, selector, environment, workspace, options) {
 }
 
 export const DEFAULT_COMMAND_METADATA_TIMEOUT_MS = 10_000;
+const MAX_SET_TIMEOUT_MS = 2_147_483_647;
 
 async function commandMetadata(host, operation, args, environment, workspace, {
   signal,
   fallbackTimeoutMs = DEFAULT_COMMAND_METADATA_TIMEOUT_MS,
 } = {}) {
-  if (!Number.isFinite(fallbackTimeoutMs) || fallbackTimeoutMs <= 0) {
-    throw new RangeError('fallbackTimeoutMs must be a positive finite number.');
+  if (!Number.isFinite(fallbackTimeoutMs) || fallbackTimeoutMs <= 0 || fallbackTimeoutMs > MAX_SET_TIMEOUT_MS) {
+    throw new RangeError(`fallbackTimeoutMs must be a positive finite number <= ${MAX_SET_TIMEOUT_MS}.`);
   }
   signal?.throwIfAborted();
   return await new Promise((resolve, reject) => {

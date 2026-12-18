@@ -306,4 +306,38 @@ describe('agent-version', () => {
       requiredMinVersion: '1.0.0',
     });
   });
+
+  it('falls back to the platform default minimumVersion when minimumVersion is omitted', async () => {
+    const defaultMin = getAgentVersionRequirement('codex').minVersion;
+    const belowDefaultMin = `${defaultMin}-alpha.1`;
+
+    await expect(probeAgentVersion('codex', {
+      cache: false,
+      runner: async () => ({
+        exitCode: 0,
+        stdout: `codex-cli ${defaultMin}`,
+        stderr: '',
+      }),
+    })).resolves.toMatchObject({
+      platform: 'codex',
+      status: 'supported',
+      detectedVersion: defaultMin,
+      requiredMinVersion: defaultMin,
+    });
+
+    await expect(probeAgentVersion('codex', {
+      cache: false,
+      runner: async () => ({
+        exitCode: 0,
+        stdout: `codex-cli ${belowDefaultMin}`,
+        stderr: '',
+      }),
+    })).resolves.toMatchObject({
+      platform: 'codex',
+      status: 'tooOld',
+      reasonCode: 'agentVersionTooLow',
+      detectedVersion: belowDefaultMin,
+      requiredMinVersion: defaultMin,
+    });
+  });
 });

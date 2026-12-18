@@ -540,3 +540,12 @@ test('handles import type = require, verbatimModuleSyntax emit rules, exports su
     ],
   );
 });
+
+test('rejects empty or whitespace --root with exit 2 instead of falling back to DEFAULT_ROOT', () => {
+  for (const emptyRoot of ['', '   ']) {
+    assert.throws(() => checkOrphanSrc(emptyRoot), RangeError);
+    const run = runChecker(emptyRoot);
+    assert.equal(run.status, 2);
+    assert.match(run.stderr, /Invalid --root/u);
+  }
+});

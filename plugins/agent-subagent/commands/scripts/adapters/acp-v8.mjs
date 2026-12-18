@@ -299,15 +299,17 @@ async function runProbe(request, probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS) {
   emit('introspection', { environment, ...result });
 }
 
+const MAX_SET_TIMEOUT_MS = 2_147_483_647;
+
 export async function runAcpAdapter({
   prepareTimeoutMs = DEFAULT_PREPARE_TIMEOUT_MS,
   probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
 } = {}) {
-  if (!Number.isFinite(prepareTimeoutMs) || prepareTimeoutMs <= 0) {
-    throw new RangeError('prepareTimeoutMs must be a positive finite number.');
+  if (!Number.isFinite(prepareTimeoutMs) || prepareTimeoutMs <= 0 || prepareTimeoutMs > MAX_SET_TIMEOUT_MS) {
+    throw new RangeError(`prepareTimeoutMs must be a positive finite number <= ${MAX_SET_TIMEOUT_MS}.`);
   }
-  if (!Number.isFinite(probeTimeoutMs) || probeTimeoutMs <= 0) {
-    throw new RangeError('probeTimeoutMs must be a positive finite number.');
+  if (!Number.isFinite(probeTimeoutMs) || probeTimeoutMs <= 0 || probeTimeoutMs > MAX_SET_TIMEOUT_MS) {
+    throw new RangeError(`probeTimeoutMs must be a positive finite number <= ${MAX_SET_TIMEOUT_MS}.`);
   }
   const control = Object.create(null);
   let operation, recovery;

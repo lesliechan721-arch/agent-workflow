@@ -8,7 +8,7 @@
 
 | Gate 名称 | 底层命令 | 覆盖的真实表面 | 适用改动域 |
 | --- | --- | --- | --- |
-| `static` | `pnpm run check:static` | 统一免构建仓库静态门禁（聚合 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`、`check:orphan-src`、`check:repo-skills`、`check:secret-literals`，同步 Linux unit CI） | 任意 `packages/*/src`、`plugins/*` Skill/脚本/ESM 导出、`.agents/skills/*`、跨 OS 路径或插件依赖 |
+| `static` | `pnpm run check:static` | 统一免构建仓库静态门禁（按 package.json check:static 聚合全部 check:* 守门，同步 Linux unit CI） | 任意 `packages/*/src`、`plugins/*` Skill/脚本/ESM 导出、`.agents/skills/*`、跨 OS 路径或插件依赖 |
 | `dist` | `pnpm run test:dist` | 正式构建一次 + Eval/Core/CLI dist 契约 + build smoke（含 `--strict-requirements`）+ `browser-use` Eval 契约 | 任意 `packages/*`、构建脚本、公开 schema/导出或 `plugins/browser-use` Eval 契约 |
 | `runtime-owner` | `pnpm run eval:runtime-owner:verify` | `aw-skill-eval-runner` 物化 Skill 闭包、`@lesliechan721/agent-skill-eval` 最低版本、反符号链接边界、`packages/cli/src/` 单向防回流门禁（仅 `commands/eval-forward.ts` 可解析 `@lesliechan721/agent-skill-eval/bin`）与 `aw.skill-eval.v4`/`v5` 公开命令面契约校核（静态与产物契约门禁，不替代真实模型 Eval） | `plugins/aw-skill-eval-runner`、`packages/agent-skill-eval`、`packages/cli/src/commands/{skill-eval,eval-forward}.ts` |
 | `role-boundary` | `pnpm run eval:role-boundary:verify` | `spawn-subagent` 角色边界公共契约与发布闭包校验（同步 Linux Node 24 integration CI） | `plugins/agent-subagent`、`plugins/agent-advisor`、`plugins/agent-explore`、子代理角色边界与 Eval 契约 |

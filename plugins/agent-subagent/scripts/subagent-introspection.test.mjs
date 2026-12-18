@@ -1425,6 +1425,12 @@ test('plugin binding lookup bypasses the standalone fallback cap with an inspect
   // Without an upstream signal, managedLaunch enforces its standalone fallback cap.
   await assert.rejects(
     managedLaunch(slowHost, pluginBinding.plugin, process.env, workspace, pluginBinding.subcommand, {
+      fallbackTimeoutMs: 2_147_483_648,
+    }),
+    RangeError,
+  );
+  await assert.rejects(
+    managedLaunch(slowHost, pluginBinding.plugin, process.env, workspace, pluginBinding.subcommand, {
       fallbackTimeoutMs: legacyFallbackCapMs,
     }),
     { code: 'managedCommandUnavailable' },

@@ -783,6 +783,9 @@ export function checkOrphanSrc(rootDir = DEFAULT_ROOT, options = {}) {
     const source = options.today === undefined ? 'AW_GUARD_TODAY' : '--today';
     throw new RangeError(`Invalid ${source} "${todayUtc}". Expected a real UTC date in YYYY-MM-DD format.`);
   }
+  if (typeof rootDir !== 'string' || rootDir.trim() === '') {
+    throw new RangeError(`Invalid --root "${rootDir ?? ''}". Expected an existing directory.`);
+  }
   const resolvedRoot = path.resolve(rootDir);
   if (!isDirectory(resolvedRoot)) {
     throw new RangeError(`Invalid --root "${resolvedRoot}". Expected an existing directory.`);
@@ -909,7 +912,10 @@ function main(argv = process.argv.slice(2)) {
     return;
   }
 
-  const customRoot = values.root ? path.resolve(values.root) : undefined;
+  if (values.root !== undefined && values.root.trim() === '') {
+    throw new RangeError(`Invalid --root "${values.root}". Expected an existing directory.`);
+  }
+  const customRoot = values.root !== undefined ? path.resolve(values.root) : undefined;
   const rootDir = customRoot ?? DEFAULT_ROOT;
   const useBaseline = !values['no-baseline'] && !customRoot;
   const result = checkOrphanSrc(rootDir, {

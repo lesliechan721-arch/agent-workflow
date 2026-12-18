@@ -401,6 +401,9 @@ export function checkCrossOsPaths({ root = DEFAULT_ROOT, baseline = LEGACY_BASEL
     const source = today === undefined ? 'AW_GUARD_TODAY' : '--today';
     throw new RangeError(`Invalid ${source} "${todayUtc}". Expected a real UTC date in YYYY-MM-DD format.`);
   }
+  if (typeof root !== 'string' || root.trim() === '') {
+    throw new RangeError(`Invalid --root "${root ?? ''}". Expected an existing directory.`);
+  }
   const resolvedRoot = path.resolve(root);
   if (!statSync(resolvedRoot, { throwIfNoEntry: false })?.isDirectory()) {
     throw new RangeError(`Invalid --root "${resolvedRoot}". Expected an existing directory.`);
@@ -467,7 +470,10 @@ function main(argv = process.argv.slice(2)) {
     ].join('\n') + '\n');
     return;
   }
-  const customRoot = values.root ? path.resolve(values.root) : undefined;
+  if (values.root !== undefined && values.root.trim() === '') {
+    throw new RangeError(`Invalid --root "${values.root}". Expected an existing directory.`);
+  }
+  const customRoot = values.root !== undefined ? path.resolve(values.root) : undefined;
   const root = customRoot ?? DEFAULT_ROOT;
   const useBaseline = !values['no-baseline'] && !customRoot;
   const result = checkCrossOsPaths({ root, baseline: useBaseline ? LEGACY_BASELINE : null, today: values.today });

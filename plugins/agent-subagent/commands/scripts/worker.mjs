@@ -13,10 +13,11 @@ import { OBSERVATION_FAILURE_LIMIT, observeTree, stopOwnedTree } from './runtime
 import { storeContext, readExecution, recordFiles, readRecord, saveGap, removeScratch, delay, RUN_SCHEMA, validateExecutionFinal } from './runtime/store.mjs';
 
 export const DEFAULT_LOCAL_STOP_TIMEOUT_MS = 30_000;
+const MAX_SET_TIMEOUT_MS = 2_147_483_647;
 
 export async function runWorker(directory, { localStopTimeoutMs = DEFAULT_LOCAL_STOP_TIMEOUT_MS } = {}) {
-  if (!Number.isFinite(localStopTimeoutMs) || localStopTimeoutMs <= 0) {
-    throw new RangeError('localStopTimeoutMs must be a positive finite number.');
+  if (!Number.isFinite(localStopTimeoutMs) || localStopTimeoutMs <= 0 || localStopTimeoutMs > MAX_SET_TIMEOUT_MS) {
+    throw new RangeError(`localStopTimeoutMs must be a positive finite number <= ${MAX_SET_TIMEOUT_MS}.`);
   }
   const startedAt = Date.now();
   const context = await storeContext({ root: path.dirname(path.dirname(path.dirname(directory))) });

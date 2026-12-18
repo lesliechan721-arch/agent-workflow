@@ -369,4 +369,69 @@ describe('commitExpectedConfigStoreTransition dual-epoch continuity proof', () =
       },
     });
   });
+
+  it('LockedPreparedExecution.isFreshForToken validates active token, dual epochs, batch epoch, and group/cleanup platform epochs', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    let releasedToken!: AwHomeMutationToken;
+    let releasedPlan!: RecoveryPlan;
+
+    await withAwHomeMutationLock({
+      env: isolation.env,
+      tracksWrites: true,
+      action: async (token) => {
+        // Fresh bound plan with both rebuild and cleanup groups.
+        const fresh = await setupBoundLockedPlan(token, { withCleanup: true });
+        expect(LockedPreparedExecution.isFreshForToken(fresh.plan, token)).toBe(true);
+
+        // Outputs-only epoch bump invalidates 'all' epoch.
+        advanceAwHomeMutationEpoch(token, 'outputs');
+        expect(LockedPreparedExecution.isFreshForToken(fresh.plan, token)).toBe(false);
+        await fresh.plan.context.dispose();
+
+        // Inputs epoch bump invalidates both 'all' and 'inputs' epochs.
+        const inputStale = await setupBoundLockedPlan(token, { withCleanup: true });
+        expect(LockedPreparedExecution.isFreshForToken(inputStale.plan, token)).toBe(true);
+        advanceAwHomeMutationEpoch(token, 'inputs');
+        expect(LockedPreparedExecution.isFreshForToken(inputStale.plan, token)).toBe(false);
+        await inputStale.plan.context.dispose();
+
+        // External host platform epoch drift invalidates batch/group freshness.
+        const platformStale = await setupBoundLockedPlan(token, { withCleanup: true });
+        expect(LockedPreparedExecution.isFreshForToken(platformStale.plan, token)).toBe(true);
+        platformStale.batch.invalidatePlatform('codex');
+        expect(LockedPreparedExecution.isFreshForToken(platformStale.plan, token)).toBe(false);
+        await platformStale.plan.context.dispose();
+
+        // Consumed (executing) plan is no longer fresh.
+        const executing = await setupBoundLockedPlan(token);
+        expect(LockedPreparedExecution.isFreshForToken(executing.plan, token)).toBe(true);
+        expect(LockedPreparedExecution.consume(executing.plan, token, () => ({ id: 'reviewed' }))).toBeDefined();
+        expect(LockedPreparedExecution.isFreshForToken(executing.plan, token)).toBe(false);
+        await executing.plan.context.dispose();
+
+        // Disposed plan is no longer fresh.
+        const disposed = await setupBoundLockedPlan(token);
+        expect(LockedPreparedExecution.isFreshForToken(disposed.plan, token)).toBe(true);
+        await disposed.plan.context.dispose();
+        expect(LockedPreparedExecution.isFreshForToken(disposed.plan, token)).toBe(false);
+
+        // Capture a bound plan whose token will expire after lock release.
+        const expiring = await setupBoundLockedPlan(token);
+        releasedToken = token;
+        releasedPlan = expiring.plan;
+      },
+    });
+
+    // Expired token is not fresh.
+    expect(LockedPreparedExecution.isFreshForToken(releasedPlan, releasedToken)).toBe(false);
+
+    // Different active token cannot validate a plan bound to another token.
+    await withAwHomeMutationLock({
+      env: isolation.env,
+      tracksWrites: true,
+      action: async (otherToken) => {
+        expect(LockedPreparedExecution.isFreshForToken(releasedPlan, otherToken)).toBe(false);
+      },
+    });
+  });
 });

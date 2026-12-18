@@ -71,6 +71,7 @@ import { captureManagedCommandPackageEvidence, ManagedCommandError, managedComma
 import { configPackageResult, inspectConfigCommandPackageReview, prepareConfigCommandPackages, prepareConfigSelectionPackages, proposeConfigMutationStore, verifyConfigSelectionPackages, commandOnlyCandidatesMatch, type LockedConfigCommandCandidates, type ConfigCommandApplyCandidate,
   type ConfigCommandPackageEvidence, type ConfigCommandPackageReview } from './plugin-config-command-apply.js';
 import {
+  LockedPreparedExecution,
   commitExpectedConfigStoreTransition,
   type ConfigStoreSnapshotState,
 } from '../lifecycle/locked-preparation.js';
@@ -1080,11 +1081,17 @@ async function withConfigMutationSelection<T>(options: ApplyPluginConfigWriteOpt
     if (selection.skipReason) return consumeWithoutApply(selection);
   }
 
-  // Reuse the CLI review only in the exact lock that observed its target selection.
-  const providedHandoff = options.preparedHandoff?.token === options.awHomeMutationToken
+  // Reuse the CLI review only in the exact lock that observed its target selection and while its handoff remains fresh.
+  const providedHandoff = options.awHomeMutationToken !== undefined
+    && options.preparedHandoff?.token === options.awHomeMutationToken
+    && LockedPreparedExecution.isFreshForToken(options.preparedHandoff.prepared.plan, options.awHomeMutationToken)
     ? options.preparedHandoff
     : undefined;
-  if (options.reviewedSelection === selection && options.reviewedConfirmation
+  const staleHandoff = Boolean(options.preparedHandoff && !providedHandoff);
+  if (staleHandoff && options.preparedHandoff) {
+    await disposePluginConfigApply(options.preparedHandoff.prepared.plan);
+  }
+  if (!staleHandoff && options.reviewedSelection === selection && options.reviewedConfirmation
     && options.reviewedSelectionToken !== undefined && options.reviewedSelectionToken === options.awHomeMutationToken) {
     if (providedHandoff) {
       if (
@@ -1145,6 +1152,13 @@ async function withConfigMutationSelection<T>(options: ApplyPluginConfigWriteOpt
     if (options.expectedHostPermissionEffects && hostEffects.some((effect) =>
       !options.expectedHostPermissionEffects!.some((reviewed) => JSON.stringify(effect) === JSON.stringify(reviewed)))) {
       throw new ManagedCommandError('operationReviewStale', 'Host permission effects changed after Review. Prepare a new Review.');
+    }
+    if (
+      options.expectedCommandPackageEvidence !== undefined
+      && canonicalizeIdentityValue(prepared.commandPackageEvidence)
+        !== canonicalizeIdentityValue(options.expectedCommandPackageEvidence)
+    ) {
+      throw new ManagedCommandError('operationReviewStale', 'The reviewed command package or configuration changed. Prepare a new Review.');
     }
     const authorization: ConfigWriteAuthorization = { reviewedConfirmation: current, expectedHostPermissionEffects: hostEffects,
       expectedCommandPackageEvidence: prepared.commandPackageEvidence };
@@ -1415,52 +1429,55 @@ export async function resetPluginConfigWithHelper(
         await options.reviewPreflight?.();
         const layerError = options.plugin && options.apply
           ? await observeConfigLayerError({ ...options, plugin: options.plugin }) : undefined;
-        return withConfigMutationSelection({ ...options, apply: options.apply && !layerError, awHomeMutationToken }, async (selection, commandOnly, authorization, handoff) => {
-          const rebuildRuntime = {
-            ...options.rebuildRuntime,
-            awHomeMutationToken,
-            referencePlugins: selection?.referencePlugins ?? options.rebuildRuntime?.referencePlugins,
-          };
-          const beforeWriteEpoch = awHomeMutationEpoch(awHomeMutationToken, 'all');
-          const beforeInputEpoch = awHomeMutationEpoch(awHomeMutationToken, 'inputs');
-          const saved = await resetPluginConfigWithHelperUnlocked({ ...options, scope: options.context ?? options.scope,
-            apply: false, awHomeMutationToken, rebuildRuntime });
-          if (options.apply !== true) return saved;
-          if (layerError) return { ...saved, overallState: 'partial', apply: configApplyLayerFailure(layerError) };
-          if (!options.plugin) {
-            const apply = unavailableApply('sourceUnavailable', 'source');
-            const cause = configActiveAvailabilityError(options.pluginError);
-            return { ...saved, overallState: 'partial', apply: cause ? { ...apply, error: { stage: 'source', ...cause } } : apply };
-          }
-          if (saved.apply.state === 'skipped' && saved.apply.reason === 'noConfigChange') return saved;
-          if (selection?.skipReason) return { ...saved, apply: skippedApply(selection.skipReason) };
-          if (commandOnly) {
-            const apply = await commandOnly();
-            return { ...saved, apply, overallState: apply.state === 'succeeded' ? 'succeeded' : 'partial' };
-          }
-          const applyOptions: ApplyPluginConfigOptions = {
-            ...options,
-            ...selection,
-            ...authorization,
-            expectedEvidence: undefined,
-            plugin: options.plugin,
-            rebuildRuntime,
-            awHomeMutationToken,
-          };
-          const lockedPreparation = await tryCommitLockedConfigPreparation({
-            applyOptions,
-            handoff,
-            token: awHomeMutationToken,
-            beforeWriteEpoch,
-            beforeInputEpoch,
-          });
-          const applied = await applyPluginConfig(applyOptions, lockedPreparation)
-            .catch((error: unknown) => {
-              if (error instanceof Error) Object.assign(error, { configWrite: 'succeeded' });
-              throw error;
+        let configCommitted = false;
+        try {
+          return await withConfigMutationSelection({ ...options, apply: options.apply && !layerError, awHomeMutationToken }, async (selection, commandOnly, authorization, handoff) => {
+            const rebuildRuntime = {
+              ...options.rebuildRuntime,
+              awHomeMutationToken,
+              referencePlugins: selection?.referencePlugins ?? options.rebuildRuntime?.referencePlugins,
+            };
+            const beforeWriteEpoch = awHomeMutationEpoch(awHomeMutationToken, 'all');
+            const beforeInputEpoch = awHomeMutationEpoch(awHomeMutationToken, 'inputs');
+            const saved = await resetPluginConfigWithHelperUnlocked({ ...options, scope: options.context ?? options.scope,
+              apply: false, awHomeMutationToken, rebuildRuntime });
+            configCommitted = true;
+            if (options.apply !== true) return saved;
+            if (layerError) return { ...saved, overallState: 'partial', apply: configApplyLayerFailure(layerError) };
+            if (!options.plugin) {
+              const apply = unavailableApply('sourceUnavailable', 'source');
+              const cause = configActiveAvailabilityError(options.pluginError);
+              return { ...saved, overallState: 'partial', apply: cause ? { ...apply, error: { stage: 'source', ...cause } } : apply };
+            }
+            if (saved.apply.state === 'skipped' && saved.apply.reason === 'noConfigChange') return saved;
+            if (selection?.skipReason) return { ...saved, apply: skippedApply(selection.skipReason) };
+            if (commandOnly) {
+              const apply = await commandOnly();
+              return { ...saved, apply, overallState: apply.state === 'succeeded' ? 'succeeded' : 'partial' };
+            }
+            const applyOptions: ApplyPluginConfigOptions = {
+              ...options,
+              ...selection,
+              ...authorization,
+              expectedEvidence: undefined,
+              plugin: options.plugin,
+              rebuildRuntime,
+              awHomeMutationToken,
+            };
+            const lockedPreparation = await tryCommitLockedConfigPreparation({
+              applyOptions,
+              handoff,
+              token: awHomeMutationToken,
+              beforeWriteEpoch,
+              beforeInputEpoch,
             });
-          return { ...saved, overallState: applied.overallState === 'succeeded' ? 'succeeded' : 'partial', apply: applied.apply };
-        });
+            const applied = await applyPluginConfig(applyOptions, lockedPreparation);
+            return { ...saved, overallState: applied.overallState === 'succeeded' ? 'succeeded' : 'partial', apply: applied.apply };
+          });
+        } catch (error: unknown) {
+          if (configCommitted && error instanceof Error) Object.assign(error, { configWrite: 'succeeded' });
+          throw error;
+        }
       },
     });
   } finally {

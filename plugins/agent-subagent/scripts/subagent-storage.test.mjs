@@ -15,7 +15,7 @@ import { safeSpawn } from '../commands/scripts/runtime/platform.mjs';
 import { waitRuns, readRun } from '../commands/scripts/runtime/commands.mjs';
 import { selectExecution } from '../commands/scripts/runtime/plan.mjs';
 import { executionConfiguration, prepareRun, prepareResume, prepareRecover } from '../commands/scripts/runtime/runner.mjs';
-import { DEFAULT_LOCAL_STOP_TIMEOUT_MS } from '../commands/scripts/worker.mjs';
+import { DEFAULT_LOCAL_STOP_TIMEOUT_MS, runWorker } from '../commands/scripts/worker.mjs';
 
 const require = createRequire(import.meta.url);
 const scanEntrypoint = require.resolve('../commands/scripts/scan-expired.mjs');
@@ -522,6 +522,7 @@ nativeTest('runner applies communication defaults independently to run and resum
 
 nativeTest('worker keeps the complete answer through independent close failures', { timeout: 35000 }, async (t) => {
   assert.equal(DEFAULT_LOCAL_STOP_TIMEOUT_MS, 30_000);
+  await assert.rejects(() => runWorker('/nonexistent', { localStopTimeoutMs: 2_147_483_648 }), RangeError);
   const cases = [
     ['stderr', 'diagnosticLimitExceeded'], ['nonzero', 'adapterExitNonzero'], ['timeout', 'localStopTimeout'],
     ['scratch', 'scratchCleanupFailed'], ['invalid-final', 'adapterResultInvalid'], ['mirror', 'mirrorOutputFailed'],

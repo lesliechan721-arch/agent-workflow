@@ -106,6 +106,41 @@ export class LockedPreparedExecution {
   }
 
   /**
+   * Verify that a sealed preparation bound to `plan` is still unconsumed, owned by the active `token`,
+   * and matches all live dual-epoch ('all' and 'inputs') and observation batch/platform write epochs.
+   */
+  static isFreshForToken(plan: RecoveryPlan, token: AwHomeMutationToken): boolean {
+    const prepared = plans.get(plan);
+    if (!prepared || prepared.executing || prepared.token !== token || !isActiveAwHomeMutationToken(token)) {
+      return false;
+    }
+    if (
+      prepared.preparedEpoch !== awHomeMutationEpoch(token, 'all')
+      || prepared.preparedInputEpoch !== awHomeMutationEpoch(token, 'inputs')
+      || prepared.preparedBatchWriteEpoch !== prepared.batch.writeEpoch
+    ) {
+      return false;
+    }
+    for (const entry of prepared.groups.values()) {
+      if (
+        entry.inputEpoch !== prepared.preparedInputEpoch
+        || ![...entry.platformEpochs].every(([platform, epoch]) => prepared.batch.platformWriteEpoch(platform) === epoch)
+      ) {
+        return false;
+      }
+    }
+    for (const entry of prepared.cleanupGroups.values()) {
+      if (
+        entry.inputEpoch !== prepared.preparedInputEpoch
+        || ![...entry.platformEpochs].every(([platform, epoch]) => prepared.batch.platformWriteEpoch(platform) === epoch)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
    * Explicitly prove dual-epoch ('all' and 'inputs') continuity across a single expected config store commit.
    * Fail-closed: returns false without mutating any seal state if any continuity, epoch, store, reference,
    * command, or external host epoch condition fails.

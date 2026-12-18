@@ -538,11 +538,11 @@ test('missing or non-directory --root fails with a clear diagnostic while partia
 
   const missingRoot = path.join(root, 'does-not-exist');
   const fileRoot = path.join(root, 'scripts', 'only-scripts.mjs');
-  for (const badRoot of [missingRoot, fileRoot]) {
+  for (const badRoot of [missingRoot, fileRoot, '', '   ']) {
     assert.throws(() => checkCrossOsPaths({ root: badRoot, baseline: null }), /--root|existing directory/iu);
     const result = runChecker(badRoot);
-    assert.ok(result.status > 0, `expected non-zero exit for ${badRoot}`);
-    assert.match(result.stderr, /--root|existing directory/iu);
-    assert.doesNotMatch(result.stdout, /Checked 0 JS\/TS/u);
+    assert.equal(result.status, 2, `expected exit 2 for ${JSON.stringify(badRoot)}`);
+    assert.match(result.stderr, /Invalid --root/u);
+    assert.doesNotMatch(result.stdout, /Checked \d+ JS\/TS/u);
   }
 });

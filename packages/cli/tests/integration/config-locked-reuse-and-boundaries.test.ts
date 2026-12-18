@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { preparePublicConfigConfirmation } from '../../src/commands/public-config-confirmation.js';
 import type { RebuildCommandRuntime } from '../../src/commands/rebuild-command.js';
 import { createEmptyPreferences, setTargets, writePreferences } from '../../src/intent/deployment-preferences.js';
+import { executeRecovery, prepareRecovery } from '../../src/lifecycle/operation.js';
 import type { PluginMeta } from '../../src/types.js';
 import {
   advanceAwHomeMutationEpoch,
@@ -799,5 +800,265 @@ describe('same-lock config reuse, dual-epoch fallback, and safety boundaries', (
     expect(await listAwTempDirs()).toEqual(tempBefore);
     // Keep disposePluginConfigApply imported & verified idempotent.
     expect(typeof disposePluginConfigApply).toBe('function');
+  }, 60_000);
+
+  it('rejects stale same-lock preparedHandoff before writing or deleting config when an intervening write + external edit occurs, preserving disk edits', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const cwd = isolation.layout.fixtureCwd;
+    const env = isolation.env;
+    await fs.ensureDir(path.join(cwd, '.git'));
+    await writePreferences({ scope: 'user', cwd, env }, { ...createEmptyPreferences(), targets: ['generic'] });
+
+    const sourceRoot = path.join(cwd, 'stale-handoff-source');
+    await fs.outputFile(path.join(sourceRoot, 'plugins', 'demo', 'scripts', 'render.mjs'), [
+      'import { readFile } from "node:fs/promises";',
+      'const c = JSON.parse(await readFile(process.env.AW_PLUGIN_CONTEXT, "utf8"));',
+      'const mode = c.config.values.mode ?? "safe";',
+      'console.log(JSON.stringify({ version: 3, components: c.allowedOutputKinds.includes("skill") ? [{ id: "demo", kind: "skill", name: "demo", content: { files: { "SKILL.md": { text: `---\\nname: demo\\ndescription: Demo.\\n---\\nmode=${mode}\\n` }, "README.md": { text: "Demo\\n" } } } }] : [], omitted: [], unmet: [] }));',
+    ].join('\n'));
+    await createCatalogSnapshotFixture(sourceRoot, 'demo', [], 'demo\n', (manifest) => {
+      manifest.platforms = ['generic'];
+      manifest.config = {
+        schemaVersion: 5,
+        fields: { mode: { type: 'string', default: 'safe' } },
+      };
+      manifest.scripts = { artifacts: { render: { runner: 'node', path: './scripts/render.mjs' } } };
+      manifest.artifacts = { configKeys: ['mode'], scopes: ['user'] };
+    });
+
+    const source = { id: 'team', type: 'path' as const, primary: true, path: sourceRoot };
+    const sourceIdentity = await calculateCatalogSourceIdentity(source);
+    const before = await readCatalogSourcesConfigSnapshot(env);
+    await replaceCatalogSourcesConfig({
+      config: { schemaVersion: 2, sources: [source] },
+      expectedDigest: before.digest,
+      env,
+    });
+
+    const installPlan = await prepareRecovery('install', ['team/demo'], {
+      scope: 'user',
+      context: 'user',
+      cwd,
+      env,
+      cliVersion: '1.0.0',
+      targets: ['generic'],
+      yes: true,
+    });
+    const installReceipt = await executeRecovery(installPlan, { yes: true });
+    await installPlan.context.dispose();
+    expect(installReceipt.ok).toBe(true);
+
+    const readScope = new CatalogPreparationReadScope({ env });
+    const catalogContext = await readScope.resolve({ sourceIds: ['team'] }, true);
+    const resolution = catalogContext.catalog.sources[0]!.resolution!;
+    const plugin: PluginMeta = {
+      ...(await CatalogPreparationReadScope.readManifest(readScope, resolution, 'demo')),
+      pluginId: 'team/demo',
+      sourceId: 'team',
+      sourceIdentity,
+      catalogLogicalIdentity: resolution.logicalIdentity,
+    };
+    const configFile = resolvePluginConfigStorePath({
+      sourceId: 'team',
+      pluginName: 'demo',
+      scope: 'user',
+      cwd,
+      env,
+    });
+    const skillPath = path.join(env.HOME!, '.agents', 'skills', 'demo', 'SKILL.md');
+    const tempBefore = await listAwTempDirs();
+
+    // Case 1: applyPluginConfigWrite with stale same-lock preparedHandoff must reject BEFORE writing config.json.
+    await withAwHomeMutationLock({
+      tracksWrites: true,
+      env,
+      action: async (awHomeMutationToken) => {
+        const rebuildRuntime: RebuildCommandRuntime = {
+          awHomeMutationToken,
+          catalogSource: resolution,
+          catalogOperationContext: catalogContext,
+          catalogReadScope: new CatalogPreparationReadScope({ env, mutationToken: awHomeMutationToken }),
+        };
+        const reviewed = await preparePublicConfigConfirmation({
+          plugin,
+          scope: 'user',
+          context: 'user',
+          cwd,
+          env,
+          cliVersion: '1.0.0',
+          awHomeMutationToken,
+          yes: true,
+          mutation: { kind: 'patch', updates: { mode: 'fast' } },
+          rebuildRuntime,
+        });
+        expect(reviewed.handoff).toBeDefined();
+
+        advanceAwHomeMutationEpoch(awHomeMutationToken);
+        const skillBefore = await fs.readFile(skillPath, 'utf8');
+        await fs.writeFile(skillPath, `${skillBefore}\n# external edit before apply\n`);
+
+        let caught: unknown;
+        try {
+          await applyPluginConfigWrite({
+            plugin,
+            pluginName: 'demo',
+            scope: 'user',
+            context: 'user',
+            cliVersion: '1.0.0',
+            cwd,
+            env,
+            rebuildRuntime,
+            awHomeMutationToken,
+            request: { updates: { mode: 'fast' } },
+            reviewedSelection: reviewed.selection,
+            reviewedSelectionToken: awHomeMutationToken,
+            reviewedConfirmation: reviewed.confirmation,
+            expectedEvidence: reviewed.evidence,
+            expectedCommandPackageEvidence: reviewed.commandPackageEvidence,
+            expectedHostPermissionEffects: reviewed.hostPermissionEffects,
+            preparedHandoff: reviewed.handoff,
+            apply: true,
+            sharedNativeApplyConfirmed: true,
+          });
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught).toBeDefined();
+        expect((caught as { code?: string }).code).toBe('operationReviewStale');
+        expect(configWriteStateForError(caught)).toBe('notStarted');
+        await expect(fs.pathExists(configFile)).resolves.toBe(false);
+        expect(await fs.readFile(skillPath, 'utf8')).toContain('# external edit before apply');
+      },
+    });
+    expect(await listAwTempDirs()).toEqual(tempBefore);
+
+    // Seed config + sync so we can verify resetPluginConfigWithHelper with stale same-lock preparedHandoff.
+    await writePluginConfigStore({
+      sourceId: 'team',
+      sourceIdentity,
+      logicalIdentity: resolution.logicalIdentity,
+      pluginName: 'demo',
+      scope: 'user',
+      cwd,
+      env,
+      values: { mode: 'fast' },
+    });
+    const syncPlan = await prepareRecovery('sync', ['team/demo'], {
+      scope: 'user',
+      context: 'user',
+      cwd,
+      env,
+      cliVersion: '1.0.0',
+      targets: ['generic'],
+      yes: true,
+    });
+    await executeRecovery(syncPlan, { yes: true });
+    await syncPlan.context.dispose();
+
+    // Case 2: resetPluginConfigWithHelper with stale same-lock preparedHandoff must reject BEFORE deleting config.json.
+    await withAwHomeMutationLock({
+      tracksWrites: true,
+      env,
+      action: async (awHomeMutationToken) => {
+        const rebuildRuntime: RebuildCommandRuntime = {
+          awHomeMutationToken,
+          catalogSource: resolution,
+          catalogOperationContext: catalogContext,
+          catalogReadScope: new CatalogPreparationReadScope({ env, mutationToken: awHomeMutationToken }),
+        };
+        const reviewed = await preparePublicConfigConfirmation({
+          plugin,
+          scope: 'user',
+          context: 'user',
+          cwd,
+          env,
+          cliVersion: '1.0.0',
+          awHomeMutationToken,
+          yes: true,
+          mutation: { kind: 'reset' },
+          rebuildRuntime,
+        });
+        expect(reviewed.handoff).toBeDefined();
+
+        advanceAwHomeMutationEpoch(awHomeMutationToken);
+        const skillBefore = await fs.readFile(skillPath, 'utf8');
+        await fs.writeFile(skillPath, `${skillBefore}\n# external edit before reset\n`);
+
+        let caught: unknown;
+        try {
+          await resetPluginConfigWithHelper({
+            plugin,
+            pluginName: 'demo',
+            sourceId: 'team',
+            sourceIdentity,
+            logicalIdentity: resolution.logicalIdentity,
+            scope: 'user',
+            context: 'user',
+            cliVersion: '1.0.0',
+            cwd,
+            env,
+            rebuildRuntime,
+            awHomeMutationToken,
+            reviewedSelection: reviewed.selection,
+            reviewedSelectionToken: awHomeMutationToken,
+            reviewedConfirmation: reviewed.confirmation,
+            expectedEvidence: reviewed.evidence,
+            expectedCommandPackageEvidence: reviewed.commandPackageEvidence,
+            expectedHostPermissionEffects: reviewed.hostPermissionEffects,
+            preparedHandoff: reviewed.handoff,
+            apply: true,
+            sharedNativeApplyConfirmed: true,
+          });
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught).toBeDefined();
+        expect((caught as { code?: string }).code).toBe('operationReviewStale');
+        expect(configWriteStateForError(caught)).toBe('notStarted');
+        await expect(fs.pathExists(configFile)).resolves.toBe(true);
+        const storeAfter = await readPluginConfigStore({
+          sourceId: 'team',
+          sourceIdentity,
+          logicalIdentity: resolution.logicalIdentity,
+          pluginName: 'demo',
+          scope: 'user',
+          cwd,
+          env,
+        });
+        expect(storeAfter.values).toEqual({ mode: 'fast' });
+        expect(await fs.readFile(skillPath, 'utf8')).toContain('# external edit before reset');
+      },
+    });
+    expect(await listAwTempDirs()).toEqual(tempBefore);
+
+    // Case 3: full re-plan path also enforces expectedCommandPackageEvidence mismatch before writing config.
+    let cmdEvidenceError: unknown;
+    try {
+      await applyPluginConfigWrite({
+        plugin,
+        pluginName: 'demo',
+        scope: 'user',
+        context: 'user',
+        cliVersion: '1.0.0',
+        cwd,
+        env,
+        request: { updates: { mode: 'changed' } },
+        expectedCommandPackageEvidence: [{
+          packageId: 'team/demo',
+          pluginId: 'team/demo',
+          revision: 'rev-tampered',
+          resourceDigest: 'sha256:tampered',
+          commandDigest: 'sha256:tampered',
+        }] as unknown as NonNullable<Parameters<typeof applyPluginConfigWrite>[0]['expectedCommandPackageEvidence']>,
+        apply: true,
+        sharedNativeApplyConfirmed: true,
+      });
+    } catch (error) {
+      cmdEvidenceError = error;
+    }
+    expect(cmdEvidenceError).toBeDefined();
+    expect((cmdEvidenceError as { code?: string }).code).toBe('operationReviewStale');
+    expect(configWriteStateForError(cmdEvidenceError)).toBe('notStarted');
+    expect(await listAwTempDirs()).toEqual(tempBefore);
   }, 60_000);
 });

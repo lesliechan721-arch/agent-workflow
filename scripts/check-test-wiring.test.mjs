@@ -690,6 +690,17 @@ test('CLI supports --help, exits 2 on missing/non-directory --root or invalid --
   assert.equal(missingRoot.status, 2);
   assert.match(missingRoot.stderr, /Invalid --root/u);
 
+  const emptyRoot = runChecker(['--root', '']);
+  assert.equal(emptyRoot.status, 2);
+  assert.match(emptyRoot.stderr, /Invalid --root/u);
+
+  const blankRoot = runChecker(['--root', '   ']);
+  assert.equal(blankRoot.status, 2);
+  assert.match(blankRoot.stderr, /Invalid --root/u);
+
+  assert.throws(() => checkTestWiring({ root: '' }), RangeError);
+  assert.throws(() => checkTestWiring({ root: '   ' }), RangeError);
+
   const fileAsRoot = makeFixture(t, { 'not-a-dir.txt': 'x' });
   const fileRootRun = runChecker(['--root', path.join(fileAsRoot, 'not-a-dir.txt')]);
   assert.equal(fileRootRun.status, 2);
@@ -715,7 +726,26 @@ test('CLI supports --help, exits 2 on missing/non-directory --root or invalid --
   assert.equal(repoRun.status, 0, repoRun.stderr);
   assert.match(repoRun.stdout, /Checked test wiring/u);
 
-  // Fixture with unwired scripts/foo.test.mjs exits 1 with actionable stderr.
+  // Valid isolated external --root exits 0 without requiring main-repo TEST_WIRING_EXCEPTIONS files.
+  const validRepo = makeFixture(t, {
+    'package.json': JSON.stringify({
+      name: 'fixture-valid',
+      scripts: {
+        test: 'pnpm test:workers',
+        'test:unit': 'pnpm test:workers',
+        'test:workers': 'node --test scripts/ok.test.mjs',
+        'check:static': 'pnpm check:a',
+        'check:a': 'echo ok',
+      },
+    }),
+    '.github/workflows/ci.yml': minimalValidCiYaml(),
+    'scripts/ok.test.mjs': '',
+  });
+  const validRun = runChecker(['--root', validRepo]);
+  assert.equal(validRun.status, 0, validRun.stderr);
+  assert.match(validRun.stdout, /Checked test wiring/u);
+
+  // Fixture with unwired scripts/foo.test.mjs exits 1 with actionable stderr (no dummy exception file needed).
   const badRepo = makeFixture(t, {
     'package.json': JSON.stringify({
       name: 'fixture',
@@ -728,7 +758,6 @@ test('CLI supports --help, exits 2 on missing/non-directory --root or invalid --
       },
     }),
     '.github/workflows/ci.yml': minimalValidCiYaml(),
-    'plugins/agent-skill-toolkit/tooling/isolation.test.mjs': '',
     'scripts/ok.test.mjs': '',
     'scripts/foo.test.mjs': '',
   });
@@ -736,4 +765,122 @@ test('CLI supports --help, exits 2 on missing/non-directory --root or invalid --
   assert.equal(badRun.status, 1);
   assert.match(badRun.stderr, /scripts\/foo\.test\.mjs \[unwired-script-test\]/u);
   assert.match(badRun.stderr, /scripts\["test:workers"\]/u);
+  assert.doesNotMatch(badRun.stderr, /stale-exception/u);
+});
+
+test('rejects || RHS fallback bypasses, standalone background & bypasses, and trailing check:test-wiring args while preserving redirections and multi-filter pnpm invocations', (t) => {
+  // 1. `true || ...` RHS conditional fallback must not count as active blocking coverage.
+  const orRhsRepo = makeFixture(t, {
+    'package.json': JSON.stringify({
+      name: 'fixture-or',
+      scripts: {
+        test: 'true || pnpm test:workers',
+        'test:unit': 'true || pnpm test:workers',
+        'test:workers': 'true || node --test scripts/never-runs.test.mjs',
+        'check:test-wiring': 'true || node scripts/check-test-wiring.mjs',
+        'check:static': 'pnpm check:test-wiring',
+      },
+    }),
+    '.github/workflows/ci.yml': minimalValidCiYaml(),
+    'scripts/check-test-wiring.mjs': '// stub\n',
+    'scripts/never-runs.test.mjs': '',
+  });
+  const orRun = runChecker(['--root', orRhsRepo]);
+  assert.equal(orRun.status, 1);
+  assert.match(orRun.stderr, /\[missing-static-check-wire\]/u);
+  assert.match(orRun.stderr, /scripts\/never-runs\.test\.mjs \[unwired-script-test\]/u);
+
+  // 2. Standalone background `&` must not count as active blocking coverage.
+  const bgRepo = makeFixture(t, {
+    'package.json': JSON.stringify({
+      name: 'fixture-bg',
+      scripts: {
+        test: 'pnpm test:workers',
+        'test:unit': 'pnpm test:workers',
+        'test:workers': 'node --test scripts/never-runs.test.mjs &',
+        'check:test-wiring': 'node scripts/check-test-wiring.mjs &',
+        'check:static': 'pnpm check:test-wiring',
+      },
+    }),
+    '.github/workflows/ci.yml': minimalValidCiYaml(),
+    'scripts/check-test-wiring.mjs': '// stub\n',
+    'scripts/never-runs.test.mjs': '',
+  });
+  const bgRun = runChecker(['--root', bgRepo]);
+  assert.equal(bgRun.status, 1);
+  assert.match(bgRun.stderr, /\[missing-static-check-wire\]/u);
+  assert.match(bgRun.stderr, /scripts\/never-runs\.test\.mjs \[unwired-script-test\]/u);
+
+  // Redirections containing `&` (2>&1, >&2, &>) remain active blocking commands.
+  const redirectRepo = makeFixture(t, {
+    'package.json': JSON.stringify({
+      name: 'fixture-redirect',
+      scripts: {
+        test: 'pnpm test:workers',
+        'test:unit': 'pnpm test:workers',
+        'test:workers': 'node --test scripts/a.test.mjs 2>&1 && node --test scripts/b.test.mjs >&2 && node --test scripts/c.test.mjs &>out.log',
+        'check:test-wiring': 'node scripts/check-test-wiring.mjs',
+        'check:static': 'pnpm check:test-wiring',
+      },
+    }),
+    '.github/workflows/ci.yml': minimalValidCiYaml(),
+    'scripts/check-test-wiring.mjs': '// stub\n',
+    'scripts/a.test.mjs': '',
+    'scripts/b.test.mjs': '',
+    'scripts/c.test.mjs': '',
+  });
+  const redirectRun = runChecker(['--root', redirectRepo]);
+  assert.equal(redirectRun.status, 0, redirectRun.stderr);
+
+  // 3. check:test-wiring self-guard rejects trailing args (--help / --root).
+  for (const badSelf of [
+    'node scripts/check-test-wiring.mjs --help',
+    'node scripts/check-test-wiring.mjs --root /tmp/other-dir',
+  ]) {
+    const selfArgsRepo = makeFixture(t, {
+      'package.json': JSON.stringify({
+        name: 'fixture-self-args',
+        scripts: {
+          test: 'pnpm test:workers',
+          'test:unit': 'pnpm test:workers',
+          'test:workers': 'node --test scripts/ok.test.mjs',
+          'check:test-wiring': badSelf,
+          'check:static': 'pnpm check:test-wiring',
+        },
+      }),
+      '.github/workflows/ci.yml': minimalValidCiYaml(),
+      'scripts/check-test-wiring.mjs': '// stub\n',
+      'scripts/ok.test.mjs': '',
+    });
+    const res = runChecker(['--root', selfArgsRepo]);
+    assert.equal(res.status, 1, `expected exit 1 for ${badSelf}`);
+    assert.match(res.stderr, /\[missing-static-check-wire\]/u);
+  }
+
+  // 4. Multi-filter pnpm invocations register all filtered packages.
+  const multiFilterRepo = makeFixture(t, {
+    'package.json': JSON.stringify({
+      name: 'fixture-multi-filter',
+      scripts: {
+        test: 'pnpm --filter @scope/a --filter @scope/b test && pnpm test:workers',
+        'test:unit': 'pnpm -F @scope/a --filter=@scope/b test:unit && pnpm test:workers',
+        'test:workers': 'node --test scripts/ok.test.mjs',
+        'check:test-wiring': 'node scripts/check-test-wiring.mjs',
+        'check:static': 'pnpm check:test-wiring',
+      },
+    }),
+    'packages/a/package.json': JSON.stringify({
+      name: '@scope/a',
+      scripts: { test: 'node --test', 'test:unit': 'node --test' },
+    }),
+    'packages/b/package.json': JSON.stringify({
+      name: '@scope/b',
+      scripts: { test: 'node --test', 'test:unit': 'node --test' },
+    }),
+    '.github/workflows/ci.yml': minimalValidCiYaml(),
+    'scripts/check-test-wiring.mjs': '// stub\n',
+    'scripts/ok.test.mjs': '',
+  });
+  const multiFilterRun = runChecker(['--root', multiFilterRepo]);
+  assert.equal(multiFilterRun.status, 0, multiFilterRun.stderr);
 });

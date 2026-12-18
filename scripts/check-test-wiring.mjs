@@ -45,11 +45,19 @@ function resolveTodayUtc(today) {
 }
 
 function assertRootDirectory(rootDir) {
+  if (typeof rootDir !== 'string' || rootDir.trim() === '') {
+    throw new RangeError(`Invalid --root "${rootDir ?? ''}". Expected an existing directory.`);
+  }
   const resolvedRoot = path.resolve(rootDir);
   if (!statSync(resolvedRoot, { throwIfNoEntry: false })?.isDirectory()) {
     throw new RangeError(`Invalid --root "${resolvedRoot}". Expected an existing directory.`);
   }
   return resolvedRoot;
+}
+
+function resolveDefaultExceptions(resolvedRoot, exceptions) {
+  if (exceptions !== undefined) return exceptions;
+  return resolvedRoot === path.resolve(DEFAULT_ROOT) ? TEST_WIRING_EXCEPTIONS : [];
 }
 
 function isTestOrFixturePath(fileRelative) {
@@ -98,15 +106,85 @@ function stripShellComments(scriptCommand) {
 }
 
 function splitActiveShellSegments(scriptCommand) {
-  const rawSegments = stripShellComments(scriptCommand).trim().match(
-    /&&|\|\||[;\n|]|(?:\\.|"(?:\\.|[^"\\])*"|'[^']*'|[^"'\\&;|\n]|&(?!&))+/gu,
-  ) ?? [];
+  const input = stripShellComments(scriptCommand).trim();
+  const rawSegments = [];
+  let current = '';
+  let quote = null;
+
+  const flushCurrent = () => {
+    const trimmed = current.trim();
+    if (trimmed) rawSegments.push(trimmed);
+    current = '';
+  };
+
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (quote) {
+      current += ch;
+      if (ch === '\\' && quote === '"' && i + 1 < input.length) {
+        i += 1;
+        current += input[i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '\\' && i + 1 < input.length) {
+      current += ch + input[i + 1];
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (input.startsWith('&&', i)) {
+      flushCurrent();
+      rawSegments.push('&&');
+      i += 1;
+      continue;
+    }
+    if (input.startsWith('||', i)) {
+      flushCurrent();
+      rawSegments.push('||');
+      i += 1;
+      continue;
+    }
+    if (input.startsWith('|&', i)) {
+      flushCurrent();
+      rawSegments.push('|');
+      i += 1;
+      continue;
+    }
+    if (ch === ';' || ch === '\n' || ch === '|') {
+      flushCurrent();
+      rawSegments.push(ch);
+      continue;
+    }
+    if (ch === '&') {
+      const prevChar = i > 0 ? input[i - 1] : '';
+      const nextChar = i + 1 < input.length ? input[i + 1] : '';
+      if (prevChar === '>' || prevChar === '<' || nextChar === '>') {
+        current += ch;
+      } else {
+        flushCurrent();
+        rawSegments.push('&');
+      }
+      continue;
+    }
+    current += ch;
+  }
+  flushCurrent();
+
+  const operators = new Set(['&&', '||', ';', '\n', '|', '&']);
   const active = [];
   for (let i = 0; i < rawSegments.length; i += 1) {
     const segment = rawSegments[i];
-    if (segment === '&&' || segment === '||' || segment === ';' || segment === '\n' || segment === '|') continue;
+    if (operators.has(segment)) continue;
+    const prev = rawSegments[i - 1];
     const next = rawSegments[i + 1];
-    if (next === '||' || next === ';' || next === '\n' || next === '|') continue;
+    if (prev === '||' || next === '||' || next === ';' || next === '\n' || next === '|' || next === '&') continue;
     active.push(segment);
   }
   return active;
@@ -121,16 +199,22 @@ function parsePnpmInvocations(scriptCommand) {
     const tokens = segment.match(/"[^"]*"|'[^']*'|\S+/gu)?.map(stripQuotes) ?? [];
     if (tokens[0] !== 'pnpm') continue;
 
-    let filter = null;
+    const filters = [];
     let isRecursive = false;
     let index = 1;
     while (index < tokens.length) {
       const token = tokens[index];
       if (token === '--filter' || token === '-F') {
-        filter = tokens[index + 1] ?? null;
+        const value = tokens[index + 1];
+        if (value) filters.push(value);
         index += 2;
       } else if (token.startsWith('--filter=')) {
-        filter = stripQuotes(token.slice('--filter='.length));
+        const value = stripQuotes(token.slice('--filter='.length));
+        if (value) filters.push(value);
+        index += 1;
+      } else if (token.startsWith('-F=')) {
+        const value = stripQuotes(token.slice('-F='.length));
+        if (value) filters.push(value);
         index += 1;
       } else if (token === '-r' || token === '--recursive') {
         isRecursive = true;
@@ -146,9 +230,11 @@ function parsePnpmInvocations(scriptCommand) {
     const invokedScript = tokens[index];
     if (!invokedScript) continue;
 
-    if (filter) {
-      if (!targeted.has(filter)) targeted.set(filter, new Set());
-      targeted.get(filter).add(invokedScript);
+    if (filters.length > 0) {
+      for (const filter of filters) {
+        if (!targeted.has(filter)) targeted.set(filter, new Set());
+        targeted.get(filter).add(invokedScript);
+      }
     } else if (isRecursive) {
       recursive.add(invokedScript);
     } else if (tokens.length === index + 1) {
@@ -605,7 +691,7 @@ export function findMissingStaticChecks(rootDir) {
       ? splitActiveShellSegments(selfScript)
       : [];
     const selfInvokesGuard = selfSegments.length === 1
-      && /^node[ \t]+(?:\.\/)?scripts\/check-test-wiring\.mjs(?:[ \t]+.*)?$/u.test(selfSegments[0].trim());
+      && /^node[ \t]+(?:\.\/)?scripts\/check-test-wiring\.mjs$/u.test(selfSegments[0].trim());
     if (!selfInvokesGuard) {
       violations.push({
         rule: 'missing-static-check-wire',
@@ -896,32 +982,36 @@ function inspectScriptTests(rootDir, validExceptionPaths) {
   return { violations, scannedPaths, coveredWithoutException };
 }
 
-export function findUncoveredPluginTests(rootDir, { exceptions = TEST_WIRING_EXCEPTIONS, today } = {}) {
+export function findUncoveredPluginTests(rootDir, { exceptions, today } = {}) {
   const resolvedRoot = assertRootDirectory(rootDir);
   const todayUtc = resolveTodayUtc(today);
-  const { validByPath } = validateExceptions(resolvedRoot, exceptions, todayUtc);
+  const { validByPath } = validateExceptions(resolvedRoot, resolveDefaultExceptions(resolvedRoot, exceptions), todayUtc);
   return inspectPluginTests(resolvedRoot, validByPath).violations;
 }
 
-export function findUncoveredNativeToolTests(rootDir, { exceptions = TEST_WIRING_EXCEPTIONS, today } = {}) {
+export function findUncoveredNativeToolTests(rootDir, { exceptions, today } = {}) {
   const resolvedRoot = assertRootDirectory(rootDir);
   const todayUtc = resolveTodayUtc(today);
-  const { validByPath } = validateExceptions(resolvedRoot, exceptions, todayUtc);
+  const { validByPath } = validateExceptions(resolvedRoot, resolveDefaultExceptions(resolvedRoot, exceptions), todayUtc);
   return inspectNativeToolTests(resolvedRoot, validByPath).violations;
 }
 
-export function findUncoveredScriptTests(rootDir, { exceptions = TEST_WIRING_EXCEPTIONS, today } = {}) {
+export function findUncoveredScriptTests(rootDir, { exceptions, today } = {}) {
   const resolvedRoot = assertRootDirectory(rootDir);
   const todayUtc = resolveTodayUtc(today);
-  const { validByPath } = validateExceptions(resolvedRoot, exceptions, todayUtc);
+  const { validByPath } = validateExceptions(resolvedRoot, resolveDefaultExceptions(resolvedRoot, exceptions), todayUtc);
   return inspectScriptTests(resolvedRoot, validByPath).violations;
 }
 
-export function checkTestWiring({ root = DEFAULT_ROOT, today, exceptions = TEST_WIRING_EXCEPTIONS } = {}) {
+export function checkTestWiring({ root = DEFAULT_ROOT, today, exceptions } = {}) {
   const resolvedRoot = assertRootDirectory(root);
   const todayUtc = resolveTodayUtc(today);
 
-  const { violations: exceptionViolations, validByPath } = validateExceptions(resolvedRoot, exceptions, todayUtc);
+  const { violations: exceptionViolations, validByPath } = validateExceptions(
+    resolvedRoot,
+    resolveDefaultExceptions(resolvedRoot, exceptions),
+    todayUtc,
+  );
   const rootPackageViolations = findMissingRootTestPackages(resolvedRoot);
   const staticCheckViolations = findMissingStaticChecks(resolvedRoot);
   const ciStaticViolations = findMissingCiStaticCheck(resolvedRoot);
@@ -1013,7 +1103,10 @@ function main(argv = process.argv.slice(2)) {
     return;
   }
 
-  const root = values.root ? path.resolve(values.root) : DEFAULT_ROOT;
+  if (values.root !== undefined && values.root.trim() === '') {
+    throw new RangeError(`Invalid --root "${values.root}". Expected an existing directory.`);
+  }
+  const root = values.root !== undefined ? path.resolve(values.root) : DEFAULT_ROOT;
   const result = checkTestWiring({ root, today: values.today });
 
   if (result.violations.length > 0) {

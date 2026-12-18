@@ -9,7 +9,8 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mcpTool, selectAutoMode } from '../commands/scripts/adapters/acp-protocol.mjs';
-import { DEFAULT_PREPARE_TIMEOUT_MS, DEFAULT_PROBE_TIMEOUT_MS } from '../commands/scripts/adapters/acp-v8.mjs';
+import { within } from '../commands/scripts/adapters/acp-transport.mjs';
+import { DEFAULT_PREPARE_TIMEOUT_MS, DEFAULT_PROBE_TIMEOUT_MS, runAcpAdapter } from '../commands/scripts/adapters/acp-v8.mjs';
 import { configuredAcp } from '../commands/scripts/runtime/contracts.mjs';
 
 const presets = [
@@ -661,6 +662,9 @@ test('v2 reports an EOF after prompt acceptance without inventing completion', a
 test('one hung probe and one hung prepare terminate within their configured budgets', { timeout: 10000 }, async (t) => {
   assert.equal(DEFAULT_PREPARE_TIMEOUT_MS, 10_000);
   assert.equal(DEFAULT_PROBE_TIMEOUT_MS, 12_500);
+  await assert.rejects(() => runAcpAdapter({ prepareTimeoutMs: 2_147_483_648 }), RangeError);
+  await assert.rejects(() => runAcpAdapter({ probeTimeoutMs: 2_147_483_648 }), RangeError);
+  await assert.rejects(() => within(Promise.resolve('ok'), 2_147_483_648, () => 'timeout'), RangeError);
   await t.test('hung probe', async (sub) => {
     const start = performance.now();
     const run = harness(sub, { inspect: true, settings: { hangInitialize: true }, timingOverrides: { probeTimeoutMs: 400 } });

@@ -12,6 +12,7 @@ import {
   setProcessLockTestHooksForTests,
   type ProcessLockFileSystem,
 } from '../../src/utils/process-lock.js';
+import { resetSourceStateForTests } from '../setup/reset-source-state.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 const execFileAsync = promisify(execFile);
@@ -1317,5 +1318,17 @@ describe('process lock lease', () => {
       setProcessLockTestHooksForTests(undefined);
       await owner.release();
     }
+  });
+
+  it('clears processLockTestHooks when resetSourceStateForTests() runs', async () => {
+    const target = lockPath('reset-source-state-clears-process-lock-hooks');
+    setProcessLockTestHooksForTests({
+      afterStagePrepared: async () => {
+        throw new Error('leaked-process-lock-hook');
+      },
+    });
+    resetSourceStateForTests();
+    const lease = await acquireProcessLock({ lockPath: target });
+    await lease.release();
   });
 });
