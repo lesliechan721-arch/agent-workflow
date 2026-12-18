@@ -35,7 +35,10 @@ export interface CodexExecutableDiscovery {
   appExecutables?: string[];
 }
 
-type CodexDiscoveryTestOverrides = Pick<CodexExecutableDiscoveryOptions, 'macApplicationsDirectories' | 'queryRunner'>;
+type CodexDiscoveryTestOverrides = Pick<CodexExecutableDiscoveryOptions, 'macApplicationsDirectories' | 'queryRunner'> & {
+  /** Keep OS App queries on the test override even when a caller supplies an explicit queryRunner. */
+  forceQueryRunner?: boolean;
+};
 let discoveryOverridesForTests: CodexDiscoveryTestOverrides | undefined;
 
 export function setCodexDiscoveryOverridesForTests(overrides: CodexDiscoveryTestOverrides | undefined): void {
@@ -461,7 +464,9 @@ export async function discoverCodexExecutables(
 ): Promise<CodexExecutableDiscovery> {
   const options: CodexExecutableDiscoveryOptions = {
     ...input,
-    queryRunner: input.queryRunner ?? discoveryOverridesForTests?.queryRunner,
+    queryRunner: discoveryOverridesForTests?.forceQueryRunner && discoveryOverridesForTests.queryRunner
+      ? discoveryOverridesForTests.queryRunner
+      : (input.queryRunner ?? discoveryOverridesForTests?.queryRunner),
     macApplicationsDirectories: input.macApplicationsDirectories ?? discoveryOverridesForTests?.macApplicationsDirectories,
   };
   options.signal?.throwIfAborted();
