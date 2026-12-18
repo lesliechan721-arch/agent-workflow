@@ -69,6 +69,7 @@ export { readManagedCommandSource } from './managed-command-closure.js';
 export type ManagedCommandPackageOperation =
   | { kind: 'materialize' }
   | { kind: 'explicit-sync' }
+  | { kind: 'profile-sync'; selection: CommandConfigSelection; activePlatforms: readonly PlatformTarget[] }
   | { kind: 'platform-sync'; platforms: readonly PlatformTarget[] }
   | { kind: 'config-apply'; platforms: readonly PlatformTarget[]; refreshRoutes: boolean; refreshCommon?: boolean };
 
@@ -307,8 +308,9 @@ async function prepareRuntimeConfig(options: PreparedManagedCommandPackageOption
     if (operation.kind === 'materialize') {
       // Author validation checks resources without applying an installed user's config.
       effectiveValues = {};
-    } else if (operation.kind === 'config-apply' && !operation.refreshCommon && old) {
-      effectiveValues = old.effectiveValues;
+    } else if (old && (operation.kind === 'config-apply' && !operation.refreshCommon
+      || operation.kind === 'profile-sync' && !operation.selection.includeCommon)) {
+      effectiveValues = selectConfigValues(old.effectiveValues, keys);
     } else {
       const config = await resolveCommandRuntimeConfig(options);
       effectiveValues = applyRuntimeConfig(config, keys);
@@ -325,6 +327,17 @@ async function prepareRuntimeConfig(options: PreparedManagedCommandPackageOption
   const refresh = new Set(operation.kind === 'explicit-sync'
     ? previous?.record.runtimeConfigScope === 'platform' ? oldPlatforms : command.platforms
     : 'platforms' in operation ? operation.platforms : []);
+  if (operation.kind === 'profile-sync' && record.runtimeConfigScope === 'platform' && keys) {
+    const { selection, activePlatforms } = operation;
+    const store = selection.includeCommon ? await readCommandCommonStore(options) : undefined;
+    for (const target of command.platforms) {
+      if (!activePlatforms.includes(target)) continue;
+      if (selection.platforms.includes(target) || store &&
+        previous?.record.runtimeConfigCommonDigests?.[target] !== commonRuntimeConfigDigest(options.plugin, target, store, keys)) {
+        refresh.add(target);
+      }
+    }
+  }
   if (record.runtimeConfigScope === 'platform' && keys) for (const platform of command.platforms) {
     const old = oldSnapshots.get(platform);
     if (!refresh.has(platform) && !oldPlatforms.includes(platform)) continue;
@@ -338,6 +351,8 @@ async function prepareRuntimeConfig(options: PreparedManagedCommandPackageOption
       || previousConfigCompatible(selectPluginConfigLayer(options.plugin.manifest.config!, platform), keys, old)
     )) {
       effectiveValues = selectConfigValues(old.effectiveValues, keys);
+    } else if (operation.kind === 'profile-sync' && !refresh.has(platform)) {
+      throw new ManagedCommandError('commandRuntimeConfigInvalid', 'An unselected snapshot is incompatible. Sync the command package first.');
     } else {
       const config = await resolveCommandRuntimeConfig(options, platform);
       effectiveValues = applyRuntimeConfig(config, keys);
@@ -364,6 +379,18 @@ async function prepareRuntimeConfig(options: PreparedManagedCommandPackageOption
   return { snapshots, changes, evidence };
 }
 
+export type CommandUpgradeCode = 'nativeToolSyncRequired' | 'configApplyVersionMismatch' | 'sourceContentMismatch';
+
+export class CommandUpgradeRequired extends ManagedCommandError {
+  constructor(readonly reason: CommandUpgradeCode, readonly installedVersion: string) {
+    // Single-plugin callers expose the historical combined version/content diagnostic.
+    super(reason === 'sourceContentMismatch' ? 'configApplyVersionMismatch' : reason,
+      reason === 'nativeToolSyncRequired'
+        ? 'Native tool changes require aw plugin sync or aw command package sync before configuration apply.'
+        : 'The installed command package differs from Active Catalog. Run aw plugin sync or aw command package sync.');
+  }
+}
+
 async function verifyCommandConfigApplySource(
   plugin: PluginMeta, previous: InstalledPackage | undefined, view: ManagedCommandPackageView | undefined, native?: NativeToolClosure,
 ) {
@@ -371,13 +398,15 @@ async function verifyCommandConfigApplySource(
     throw new ManagedCommandError('commandBindingInvalid', 'Configuration apply requires a usable installed command package. Run aw command package sync.');
   }
   if (canonicalizeIdentityValue(previous.record.nativeTools) !== canonicalizeIdentityValue(native)) {
-    throw new ManagedCommandError('nativeToolSyncRequired', 'Native tool changes require aw plugin sync or aw command package sync before configuration apply.');
+    throw new CommandUpgradeRequired('nativeToolSyncRequired', previous.record.pluginVersion);
   }
-  const mismatch = () => new ManagedCommandError('configApplyVersionMismatch',
-    'The installed command package differs from Active Catalog. Run aw plugin sync or aw command package sync.');
-  if (!plugin.manifest.command || previous.record.pluginVersion !== plugin.manifest.version) throw mismatch();
+  if (!plugin.manifest.command || previous.record.pluginVersion !== plugin.manifest.version) {
+    throw new CommandUpgradeRequired('configApplyVersionMismatch', previous.record.pluginVersion);
+  }
   const source = await readManagedCommandSource(plugin);
-  if (previous.record.sourceContentDigest !== source.sourceContentDigest) throw mismatch();
+  if (previous.record.sourceContentDigest !== source.sourceContentDigest) {
+    throw new CommandUpgradeRequired('sourceContentMismatch', previous.record.pluginVersion);
+  }
   if (view?.availability === 'unavailable') {
     throw new ManagedCommandError('commandBindingInvalid', 'Configuration apply requires a usable installed command package. Run aw command package sync.');
   }
@@ -400,9 +429,16 @@ export function canRefreshPlatformScopedCommandConfig(
   return installed.runtimeConfigPlatforms.includes(platform);
 }
 
+export interface CommandConfigSelection {
+  platforms: readonly PlatformTarget[];
+  includeCommon: boolean;
+  refreshRoutes: boolean;
+}
+
 /** Select only the snapshots and routes whose applied inputs differ. */
 export async function inspectManagedCommandConfigApply(options: PackageInputs & {
   platform?: PlatformTarget;
+  selection?: CommandConfigSelection;
   activePlatforms: readonly PlatformTarget[];
 }): Promise<Extract<ManagedCommandPackageOperation, { kind: 'config-apply' }> | undefined> {
   const { plugin, platform } = options;
@@ -414,24 +450,29 @@ export async function inspectManagedCommandConfigApply(options: PackageInputs & 
   const { keys, scope } = command.runtimeConfig ?? {};
   const canRefresh = (target: PlatformTarget) =>
     canRefreshPlatformScopedCommandConfig(target, command, record, { activePlatforms: options.activePlatforms });
+  const { platforms: selected, includeCommon, refreshRoutes: checkRoutes } = options.selection ?? {
+    platforms: platform ? [platform] : [], includeCommon: !platform, refreshRoutes: !platform,
+  };
   const platforms: PlatformTarget[] = [];
   let refreshCommon = false;
-  if (!platform && keys && scope === 'common') {
+  if (includeCommon && keys && scope === 'common') {
     const config = await resolveCommandRuntimeConfig(options);
     refreshCommon = commandInputDigest(applyRuntimeConfig(config, keys)) !== record.runtimeConfigCommonDigest;
-  } else if (platform && keys && canRefresh(platform)) {
-    const config = await resolveCommandRuntimeConfig(options, platform);
-    const values = applyRuntimeConfig(config, keys);
-    const snapshot = await readManagedCommandRuntimeConfigSnapshot(previous!.resourceRoot, record, platform);
-    if (canonicalizeIdentityValue(values) !== canonicalizeIdentityValue(snapshot.effectiveValues)) platforms.push(platform);
-  } else if (!platform && scope === 'platform' && keys && record.runtimeConfigPlatforms.length) {
-    const store = await readCommandCommonStore(options);
+  } else if (scope === 'platform' && keys && record.runtimeConfigPlatforms.length) {
+    const store = includeCommon ? await readCommandCommonStore(options) : undefined;
     for (const target of record.runtimeConfigPlatforms) {
-      if (canRefresh(target)
-        && record.runtimeConfigCommonDigests?.[target] !== commonRuntimeConfigDigest(plugin, target, store, keys)) platforms.push(target);
+      if (!canRefresh(target)) continue;
+      if (store && record.runtimeConfigCommonDigests?.[target] !== commonRuntimeConfigDigest(plugin, target, store, keys)) {
+        platforms.push(target);
+      } else if (selected.includes(target)) {
+        const config = await resolveCommandRuntimeConfig(options, target);
+        const values = applyRuntimeConfig(config, keys);
+        const snapshot = await readManagedCommandRuntimeConfigSnapshot(previous!.resourceRoot, record, target);
+        if (canonicalizeIdentityValue(values) !== canonicalizeIdentityValue(snapshot.effectiveValues)) platforms.push(target);
+      }
     }
   }
-  const refreshRoutes = !platform && command.mode === 'dynamic' && command.refreshKeys.length > 0
+  const refreshRoutes = checkRoutes && command.mode === 'dynamic' && command.refreshKeys.length > 0
     && record.routeConfigDigest !== routeConfigDigest(plugin, await commonRouteConfig(options));
   return platforms.length || refreshRoutes || refreshCommon
     ? { kind: 'config-apply', platforms, refreshRoutes, ...(refreshCommon ? { refreshCommon } : {}) }

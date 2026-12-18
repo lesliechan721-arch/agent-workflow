@@ -1,3 +1,4 @@
+import type { ConfigBatchResult } from '../utils/plugin-config-batch-write.js';
 import { isProjectedCommandId, type ProjectedCommandId } from './public-command-ids.js';
 import type { AwSelfCheckResult, AwSelfDescribeResult, PluginRequirementsResult } from '../commands/aw-capabilities.js';
 import type { CatalogSourceMutationReceipt } from '../commands/catalog-source.js';
@@ -129,7 +130,7 @@ function versionReport(value: RecordValue): RecordValue {
 function producer(value: RecordValue): RecordValue {
   return pick(value, ['sourceId', 'sourceIdentity', 'pluginName']);
 }
-function commandResults(values: CommandProducerResult[], diagnostics: Diagnostic[]): unknown {
+function commandResults(values: CommandProducerResult[], diagnostics: Diagnostic[]) {
   return values.map((entry) => {
     const subject = { pluginId: entry.selector, scope: 'user' as const };
     diagnostics.push(...entry.errors.map((error) => diagnostic(error, 'error', subject)));
@@ -152,6 +153,59 @@ function applyResult(value: ConfigApplyResult, diagnostics: Diagnostic[]): Recor
   const applyDiagnostics = value.diagnostics ?? [];
   diagnostics.push(...applyDiagnostics.filter(({ code }) => code !== SKILL_INVOCATION_NOTICE), ...projectSkillInvocationDiagnostics(applyDiagnostics));
   return data;
+}
+
+export type PublicConfigProfileApplyData = {
+  operationId: string;
+  profileId: string;
+  mode: ConfigBatchResult['mode'];
+  configWrite: ConfigBatchResult['configWrite']['state'];
+  configWriteDetails: Omit<ConfigBatchResult['configWrite'], 'state'>;
+  previewTargets: ConfigBatchResult['previewTargets'];
+  previewCommandPackages: ConfigBatchResult['previewCommandPackages'];
+  apply: {
+    schemaVersion: 3;
+    state: ConfigApplyResult['state'];
+    nodeResults: NonNullable<ConfigApplyResult['nodeResults']>;
+    rootResults: NonNullable<ConfigApplyResult['rootResults']>;
+    commandResults: ReturnType<typeof commandResults>;
+    skipReason?: string;
+  };
+  upgradeBlockers?: ConfigBatchResult['upgradeBlockers'];
+  confirmation: Confirmation | null;
+};
+
+export function projectConfigProfileApplyReceipt(batch: ConfigBatchResult): CommandResult<PublicConfigProfileApplyData> {
+  const { configWrite, apply, mode, profileId, confirmation } = batch;
+  const diagnostics = [...batch.blockers.map((problem) => diagnostic(problem)),
+    ...batch.warnings.map((problem) => diagnostic(problem, 'warning'))];
+  for (const problem of configWrite.failedPlugins) diagnostics.push(diagnostic(problem, 'error', { pluginId: problem.pluginId }));
+  const nested = applyResult({ ...apply, commandResults: undefined }, diagnostics);
+  const data: PublicConfigProfileApplyData = {
+    operationId: batch.operationId, profileId, mode, configWrite: configWrite.state,
+    configWriteDetails: pick(configWrite, ['writtenPlugins', 'unchangedPlugins', 'unattemptedPlugins', 'failedPlugins']),
+    previewTargets: batch.previewTargets.map((item) => pick(item, ['pluginId', 'target', 'scope', 'action', 'blockerCodes'])),
+    previewCommandPackages: batch.previewCommandPackages.map((item) => pick(item,
+      ['packageId', 'selector', 'pluginId', 'hasPluginIntent', 'platforms', 'includeCommon', 'action', 'blockerCodes'])),
+    apply: { ...nested, schemaVersion: 3, state: apply.state, nodeResults: apply.nodeResults ?? [], rootResults: apply.rootResults ?? [],
+      commandResults: commandResults(apply.commandResults ?? [], diagnostics),
+      ...(apply.state === 'skipped' ? { skipReason: mode === 'save-only' ? 'saveOnly' : apply.reason } : {}) },
+    ...(batch.upgradeBlockers.length && { upgradeBlockers: batch.upgradeBlockers.map((entry) =>
+      pick(entry, ['kind', 'id', 'code', 'installedVersion', 'activeVersion'])) }),
+    confirmation: confirmation && { ...confirmation, effects: confirmation.effects.map((effect) =>
+      ({ ...effect, message: message(effect.message, effect.code) })) },
+  };
+  const partial = configWrite.state === 'partial' || apply.state === 'partial' || apply.state === 'unavailable';
+  const nextActions: NextAction[] = [];
+  if (partial) {
+    const retry = configWrite.state === 'succeeded' || mode === 'apply-only';
+    nextActions.push({ kind: 'command', argv: ['aw', 'config', 'profile', 'apply', profileId, '--context', batch.context, ...(retry ? ['--apply-only'] : [])],
+      reason: retry ? 'Refresh the saved configuration again.' : 'Check write access and reapply the entire profile.', requiresConfirmation: true });
+  } else if (batch.blockers.length) {
+    nextActions.push({ kind: 'manual', message: diagnostics[0]!.message });
+  }
+  return commandResult('config.profile.apply', data, { diagnostics, nextActions,
+    status: partial ? 'partial' : batch.blockers.length ? 'blocked' : configWrite.state === 'failed' ? 'failed' : 'success' });
 }
 
 function sourceImpact(value: RecordValue): RecordValue {
@@ -187,14 +241,20 @@ function reviewSkills(value: RecordValue): RecordValue {
 }
 function requirementsObservations(value: RecordValue): RecordValue { return { ...pick(value, ['code', 'blocking', 'path', 'provenance', 'command', 'capability']), message: message(value.message, String(value.code)) }; }
 
-const writeCommands = new Set(['source.add', 'source.update', 'source.remove', 'source.sync', 'cache.prune', 'target.set', 'target.exclude', 'target.include',
+const writeCommands = new Set(['config.profile.save', 'config.profile.edit', 'config.profile.apply', 'config.profile.delete',
+  'source.add', 'source.update', 'source.remove', 'source.sync', 'cache.prune', 'target.set', 'target.exclude', 'target.include',
   'plugin.config.set', 'plugin.config.patch', 'plugin.config.unset', 'plugin.config.reset', 'plugin.config.apply', 'command.package.sync', 'command.package.remove',
   'dev.source.activate', 'dev.source.deactivate', 'dev.plugin.create', 'dev.plugin.remove', 'dev.plugin.build', 'dev.skill.create', 'dev.skill.export', 'dev.catalog.create', 'dev.catalog.version',
   'dev.catalog.build', 'dev.catalog.publish.plan', 'dev.catalog.publish.apply', 'dev.review.prepare', 'dev.plugin.requirements']);
 export function isPublicWrite(command: string): boolean { return writeCommands.has(command); }
 
-function projectData(command: ProjectedCommandId, r: RecordValue, diagnostics: Diagnostic[]): RecordValue {
+function projectData(command: Exclude<ProjectedCommandId, 'config.profile.apply'>, r: RecordValue, diagnostics: Diagnostic[]): RecordValue {
   switch (command) {
+    case 'config.profile.list': return pick(r, ['profiles']);
+    case 'config.profile.show': return pick(r, ['id', 'name', 'description', 'status', 'diffCount', 'diffs', 'code', 'message', 'document']);
+    case 'config.profile.edit': return pick(r, ['document', 'created', 'dryRun']);
+    case 'config.profile.save': return pick(r, ['document', 'excludedSensitiveFields']);
+    case 'config.profile.delete': return pick(r, ['id', 'deleted']);
     case 'self.describe': return pick(r as unknown as AwSelfDescribeResult, ['awVersion', 'coreVersion', 'capabilities', 'capabilitySetDigest']);
     case 'self.check': {
       const data: RecordValue = pick(r as unknown as AwSelfCheckResult, ['awVersion', 'coreVersion', 'source', 'plugin', 'requiredCapabilities', 'capabilitySetDigest', 'missingCapabilities', 'observations']);
@@ -499,6 +559,7 @@ export function projectReceipt(command: string, input: unknown, options: {
   if (isCommandResult(input)) return input;
   const r = record(input);
   if (!isProjectedCommandId(command)) throw new Error(`No public result projection is defined for ${command}.`);
+  if (command === 'config.profile.apply') return projectConfigProfileApplyReceipt(input as ConfigBatchResult);
   const authorRoots = command.startsWith('dev.') && typeof r.workspaceRoot === 'string' ? [r.workspaceRoot] : [];
   const subject: Diagnostic['subject'] = {
     ...(typeof r.sourceId === 'string' ? { sourceId: r.sourceId } : {}),

@@ -55,6 +55,11 @@ const configKey = { description: 'Configuration key declared by the plugin', for
 const sourceId = { description: 'Configured Catalog source ID', format: 'id' };
 const sourcePluginDir = { description: 'Path to a source plugin directory', format: 'path' };
 const targetApply = 'Use --apply to refresh affected outputs and --yes if the review requires confirmation.';
+const profileId = { description: 'Configuration profile ID', format: '1 to 64 lowercase letters, digits, dots, underscores or hyphens' };
+const profileRead = {
+  '--profile': { conflicts: ['--profile-draft-stdin'] },
+  '--profile-draft-stdin': { conflicts: ['--profile'] },
+};
 const configApply = 'Use --apply to refresh existing affected outputs. Reviewed changes may require --yes.';
 const authoringWorkflow = [
   'During development, keep the current stable target when production content changes.',
@@ -147,6 +152,39 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     examples: [['aw', 'plugin', 'remove', '--only', 'outputs', '--scope', 'project', '--dry-run'],
       ['aw', 'plugin', 'remove', 'official/agent-subagent', '--scope', 'user', '--only', 'requirements']],
   },
+  config: { description: 'Manage configuration across plugins', examples: [['aw', 'config', 'profile', 'list']] },
+  'config.profile': { description: 'Capture, edit and apply named configuration profiles', examples: [['aw', 'config', 'profile', 'list']] },
+  'config.profile.list': {
+    description: 'Compare saved profiles with current settings',
+    examples: [['aw', 'config', 'profile', 'list']],
+  },
+  'config.profile.show': {
+    description: 'Inspect profile fields, current differences and fallback values', arguments: { id: profileId },
+    examples: [['aw', 'config', 'profile', 'show', 'work']],
+  },
+  'config.profile.save': {
+    description: 'Capture saved settings as a configuration profile', arguments: { id: profileId },
+    options: { '--plugin': { repeatable: true }, '--layer': { repeatable: true },
+      '--include-field': { repeatable: true, conflicts: ['--exclude-field'] }, '--exclude-field': { repeatable: true, conflicts: ['--include-field'] } },
+    rules: ['Supply an ID or read a complete capture specification with --spec-stdin.',
+      'By default, capture saved active layers and skip sensitive fields. Overwrite reuses the previous selection.'],
+    examples: [['aw', 'config', 'profile', 'save', 'work']],
+  },
+  'config.profile.edit': {
+    description: 'Validate or replace a profile without changing current settings', arguments: { id: profileId },
+    examples: [['aw', 'config', 'profile', 'edit', 'work', '--value-stdin', '--dry-run']],
+  },
+  'config.profile.apply': {
+    description: 'Apply a profile and refresh affected installations', arguments: { id: profileId },
+    rules: ['Review changes with --dry-run. Use --sync to allow upgrades and --yes to confirm listed effects.',
+      'After a partial save, reapply the full profile. After a refresh failure, use --apply-only.'],
+    effects: ['Saves each changed plugin once. Saved settings survive refresh failures.'],
+    examples: [['aw', 'config', 'profile', 'apply', 'work', '--dry-run']],
+  },
+  'config.profile.delete': {
+    description: 'Delete only the saved profile', arguments: { id: profileId },
+    examples: [['aw', 'config', 'profile', 'delete', 'work', '--yes']],
+  },
   'plugin.config': {
     description: 'Manage user common and platform configuration',
     examples: [['aw', 'plugin', 'config', 'get', 'official/agent-subagent']],
@@ -159,6 +197,7 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
   },
   'plugin.config.get': {
     description: 'Read saved and effective configuration values',
+    options: profileRead,
     arguments: { plugin: pluginSelector, key: configKey },
     examples: [['aw', 'plugin', 'config', 'get', 'official/agent-subagent']],
   },
@@ -208,7 +247,7 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
       plugin: exactPlugin,
       'field-path': { description: 'Dot-separated configuration field path with optional array indices', format: 'key or path.0.key' },
     },
-    options: { '--dep': { repeatable: true } },
+    options: { ...profileRead, '--dep': { repeatable: true } },
     rules: ['Dependency overrides use key=value. Omit --platform for the common layer.'],
     examples: [['aw', 'plugin', 'config', 'suggestions', 'official/agent-subagent', 'defaultPool.candidates']],
   },

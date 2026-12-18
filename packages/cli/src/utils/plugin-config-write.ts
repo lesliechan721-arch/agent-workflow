@@ -316,7 +316,7 @@ function checkConfigConfirmation(options: ApplyPluginConfigOptions, current: Con
   });
 }
 
-function configApplyPackageHook(
+export function configApplyPackageHook(
   options: ApplyPluginConfigOptions, entries: readonly ConfigCommandApplyCandidate[], referencePlugins: readonly PluginMeta[],
 ): NonNullable<RebuildCommandRuntime['scheduledCommandPackages']> {
   const env = options.env ?? process.env;
@@ -330,7 +330,7 @@ function configApplyPackageHook(
       : plugin.manifest.dependencies?.length ? target.runtimeConfigPlatforms.filter((platform) => !options.platform || platform === options.platform) : [],
     ...(evidence.blocker && ['nativeToolSyncRequired', 'configApplyVersionMismatch'].includes(evidence.blocker.code)
       ? { blocker: evidence.blocker } : {}),
-    dependencies: resolvePluginMetaDependencyClosure(referencePlugins, [plugin.manifest.name])
+    dependencies: resolvePluginMetaDependencyClosure(referencePlugins.filter((entry) => entry.sourceId === plugin.sourceId), [plugin.manifest.name])
       .filter((entry) => entry.manifest.name !== plugin.manifest.name).map((entry) => entry.pluginId ?? entry.manifest.name),
   }));
   const selected = (pluginId: string, packageId?: string) => entries.filter(({ target, plugin }) =>

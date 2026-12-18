@@ -132,3 +132,10 @@ describe('public CLI presentation boundary', () => {
     expect(JSON.parse(result.stdout).command).toBe('plugin');
   });
 });
+
+it('keeps malformed profile progress requests machine-readable, even without an explicit JSON option', async () => {
+  const result = await invoke(['config', 'profile', 'apply', 'demo', '--progress-jsonl', '--no-apply', '--apply-only', '--verbose']);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toBe('');
+  expect(JSON.parse(result.stdout)).toMatchObject({ command: 'config.profile.apply', status: 'failed' });
+});

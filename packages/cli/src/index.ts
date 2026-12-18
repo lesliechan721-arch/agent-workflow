@@ -65,7 +65,7 @@ export type {
   CatalogStoreStatusResult,
 } from './commands/catalog-store.js';
 export type CliRuntimeOptions = CliExecutionContextInput;
-type ProgramOptions = CliRuntimeOptions & { explicitJson?: boolean; uiContext?: CliExecutionContext };
+type ProgramOptions = CliRuntimeOptions & { profileProgress?: (text: string) => void; explicitJson?: boolean; uiContext?: CliExecutionContext };
 const receiptSinks = new WeakMap<(text: string) => void, (value: unknown) => void>();
 const PLUGIN_SCRIPT_TIMEOUT_HELP = 'Override the plugin script timeout in milliseconds for renderers and fragment providers';
 
@@ -133,6 +133,8 @@ interface RawSourceMutationOptions extends RawDiagnosticsOptions {
 }
 
 interface RawConfigOptions extends RawDiagnosticsOptions {
+  profile?: string;
+  profileDraftStdin?: boolean;
   locale?: string;
   context?: string;
   platform?: string;
@@ -298,17 +300,26 @@ function jsonMemberCount(text: string): number {
   return count;
 }
 
-async function readConfigPatch(stdin: NodeJS.ReadableStream): Promise<{
-  updates: Record<string, unknown>;
-  removeKeys: string[];
-}> {
+async function readJsonStdin(stdin: NodeJS.ReadableStream, kind: string): Promise<unknown> {
   let input: unknown;
   try {
     const text = await readUtf8Stdin(stdin, true);
     input = JSON.parse(text);
     if (jsonMemberCount(text) !== jsonMemberCount(JSON.stringify(input))) throw new Error('Duplicate JSON key.');
   }
-  catch { throw new WriteCommandRequestError('Expected a single UTF-8 JSON patch on stdin.'); }
+  catch { throw new WriteCommandRequestError(`Expected a single UTF-8 JSON ${kind} on stdin.`); }
+  return input;
+}
+
+async function profileReadOptions(raw: RawConfigOptions, stdin: NodeJS.ReadableStream) {
+  return { profileId: raw.profile, profileDraft: raw.profileDraftStdin ? await readJsonStdin(stdin, 'profile draft') : undefined };
+}
+
+async function readConfigPatch(stdin: NodeJS.ReadableStream): Promise<{
+  updates: Record<string, unknown>;
+  removeKeys: string[];
+}> {
+  const input = await readJsonStdin(stdin, 'patch');
   const isObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value);
   if (!isObject(input) || Object.keys(input).some(key => key !== 'set' && key !== 'unset')) {
@@ -451,6 +462,7 @@ async function resolveMultiSourceConfigRead(options: {
       const { assertPluginConfigPlatform } = await import('./utils/config-platforms.js');
       assertPluginConfigPlatform(plugin.manifest, options.rawOptions.platform as PlatformTarget | undefined);
       const result = await resolveConfigRead({
+        ...await profileReadOptions(options.rawOptions, options.context.stdin),
         schemaOnly: options.schemaOnly,
         pluginName: plugin.manifest.name,
         plugin,
@@ -2044,6 +2056,43 @@ export function buildProgram(
       });
   }
 
+  const profiles = program.command('config').command('profile');
+  const collect = (value: string, previous: string[] = []) => [...previous, value];
+  for (const verb of ['list', 'show', 'save', 'edit', 'apply', 'delete'] as const) {
+    const entry = profiles.command(verb);
+    if (verb !== 'list') entry.argument(verb === 'save' ? '[id]' : '<id>');
+    if (verb === 'save') entry
+      .addOption(strictValueOption('--name <name>', 'Display name'))
+      .addOption(strictValueOption('--description <text>', 'Profile description'))
+      .option('--plugin <source/plugin>', 'Select a plugin', collect)
+      .option('--layer <layer>', 'Select common or an enabled platform', collect)
+      .addOption(new Option('--include-field <key>', 'Capture only named fields').argParser(collect).conflicts('excludeField'))
+      .option('--exclude-field <key>', 'Skip named fields', collect)
+      .option('--overwrite', 'Update an existing profile')
+      .addOption(new Option('--spec-stdin', 'Read a JSON capture specification from stdin')
+        .conflicts(['name', 'description', 'plugin', 'layer', 'includeField', 'excludeField']));
+    if (verb === 'edit') entry.option('--create', 'Allow creating a new profile')
+      .requiredOption('--value-stdin', 'Read a complete profile document from stdin')
+      .option('--dry-run', 'Validate without saving');
+    if (verb === 'apply') entry
+      .addOption(strictValueOption('--context <context>', 'Installation context', ['user', 'project']))
+      .option('--dry-run', 'Preview the planned changes without writing')
+      .addOption(new Option('--no-apply', 'Save settings only').conflicts(['applyOnly', 'sync']))
+      .option('--apply-only', 'Refresh outputs only if the saved settings still match')
+      .option('--sync', 'Allow reviewed plugin and command package upgrades')
+      .option('--progress-jsonl', 'Stream JSON progress on stderr and return a single JSON result');
+    if (verb === 'delete' || verb === 'apply') entry.option('-y, --yes', 'Confirm reviewed changes');
+    entry.action(async () => {
+      const { runConfigProfile } = await import('./commands/config-profile.js');
+      const raw = entry.opts<RawDiagnosticsOptions & import('./commands/config-profile.js').ProfileOptions>();
+      const context = createActionContext(`config.profile.${verb}`, raw);
+      const input = raw.specStdin || verb === 'edit' ? await readJsonStdin(context.stdin, 'profile') : undefined;
+      const result = await runActionWithContext(context, () => runConfigProfile(verb, entry.args[0], raw, context, input,
+        options.profileProgress ? (event) => options.profileProgress!(JSON.stringify(event) + '\n') : undefined));
+      writeJsonReceipt(io.stdout, result);
+      commandExitState.exitCode = publicExitCode(result);
+    });
+  }
   const config = plugin.command('config');
   const configCommand = (command: Command): Command => command
     .addOption(strictValueOption('--platform <target>', 'configuration platform; omitted means common', PLATFORM_TARGETS))
@@ -2062,7 +2111,10 @@ export function buildProgram(
   const configPlatform = (rawOptions: RawConfigOptions): PlatformTarget | undefined => rawOptions.platform === undefined
     ? undefined : normalizeWriteRequest(() => parsePlatformTargetValue(rawOptions.platform));
 
-  configCommand(config.command('suggestions'))
+  const profileRead = (command: Command) => command
+    .addOption(strictValueOption('--profile <id>', 'Read settings from a saved profile').conflicts('profileDraftStdin'))
+    .option('--profile-draft-stdin', 'Read an unsaved JSON profile from stdin');
+  profileRead(configCommand(config.command('suggestions')))
     .argument('<plugin>')
     .argument('<field-path>')
     .option('--dep <key=value>', 'override a dependency value', (value: string, previous: string[] = []) => [...previous, value])
@@ -2095,11 +2147,12 @@ export function buildProgram(
           throw new ConfigSuggestionArgumentError(`Use a decimal integer between ${CONFIG_SUGGESTIONS_TIMEOUT_MIN_MS} and ${CONFIG_SUGGESTIONS_TIMEOUT_MAX_MS} milliseconds.`);
         }
         const work = await configContext(context, rawOptions, false);
+        const profileView = await profileReadOptions(rawOptions, context.stdin);
         const result = await withCliPhase(context.reporter, 'load-suggestions', () => runActionWithContext(context, () => withResolvedConfigPlugin({
           selector, cliVersion: resolveCliVersion(), env: context.env, signal: context.signal,
           consume: async ({ plugin, source, catalogReadScope }) => {
             const prepared = await preparePluginConfigSuggestions({
-              plugin, platform, context: work.context, cwd: context.cwd, env: context.env, fieldPath: parts,
+              ...profileView, plugin, platform, context: work.context, cwd: context.cwd, env: context.env, fieldPath: parts,
               dependencyOverrides, timeoutMs, signal: context.signal, catalogSource: source, catalogReadScope,
             });
             const { status, items, message, diagnostics } = prepared.project(await prepared.run());
@@ -2124,11 +2177,12 @@ export function buildProgram(
         commandExitState.exitCode = publicExitCode(result);
       } catch (error) {
         context.signal?.throwIfAborted();
-        if (error instanceof ConfigLayerError) {
+        const { ConfigProfileError } = await import('./utils/plugin-config-profiles.js');
+        if (error instanceof ConfigLayerError || error instanceof ConfigProfileError) {
           const result = commandResult(command, {}, { status: 'blocked', diagnostics: [{
             code: error.code, severity: 'error', message: error.message,
             subject: { pluginId: selector, ...(platform === undefined ? {} : { target: platform }), field },
-          }], nextActions: error.nextActions });
+          }], nextActions: error instanceof ConfigLayerError ? error.nextActions : [] });
           writeJsonReceipt(io.stdout, result);
           commandExitState.exitCode = publicExitCode(result);
           return;
@@ -2154,7 +2208,7 @@ export function buildProgram(
   for (const command of ['schema', 'list', 'get'] as const) {
     const entry = configCommand((command === 'list' ? new Command(command) : config.command(command)).argument('<plugin>'));
     if (command === 'schema') entry.addOption(localeOption());
-    if (command === 'get') entry.argument('[key]');
+    if (command === 'get') profileRead(entry).argument('[key]');
     entry.action(async (...args: unknown[]) => {
       const { projectReceipt } = await import('./output/receipt-projection.js');
       const selector = args[0] as string;
@@ -2891,7 +2945,7 @@ function buildHelpData(program: Command, selected: Command): HelpData {
 }
 
 function scanPresentation(program: Command, argv: readonly string[]) {
-  const result = { json: false, help: false, version: false, verbose: false, noColor: false, noProgress: false,
+  const result = { json: false, progressJsonl: false, help: false, version: false, verbose: false, noColor: false, noProgress: false,
     hasUnknownOption: false, invalidShortCluster: false };
   let command = program;
   for (let index = 0; index < argv.length; index++) {
@@ -2902,6 +2956,7 @@ function scanPresentation(program: Command, argv: readonly string[]) {
     if (token.startsWith('--')) {
       const flag = token.split('=')[0]!;
       const option = available.find((entry) => entry.long === flag);
+      if (flag === '--progress-jsonl' && option) result.progressJsonl = true;
       if (flag === '--json') result.json = true;
       if (flag === '--verbose') result.verbose = true;
       if (flag === '--no-color') result.noColor = true;
@@ -2969,7 +3024,8 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
   } };
   const program = buildProgram(commandOptions, (text) => { stderr.push({ kind: 'legacy-diagnostic', text }); });
   const presentation = scanPresentation(program, awArgs);
-  const json = presentation.json;
+  const json = presentation.json || presentation.progressJsonl;
+  if (presentation.progressJsonl && !presentation.noProgress) commandOptions.profileProgress = io.stderr;
   commandOptions.explicitJson = json;
   commandOptions.uiContext = context;
   const verbose = presentation.verbose || options.diagnostics?.verbose === true;
@@ -3024,8 +3080,8 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     io.stdout(json ? `${JSON.stringify(wireResult)}\n` : renderPublicResult(result, {
       verbose, color: capabilities.colorStdout, tty: capabilities.stdoutIsTty, width: capabilities.stdoutColumns,
     }));
-    if (json) for (const diagnostic of result.diagnostics) io.stderr(`${diagnostic.code}: ${diagnostic.message}\n`);
-    if (json ? options.diagnostics?.verbose || awArgs.includes('--verbose') : verbose) {
+    if (json && !presentation.progressJsonl) for (const diagnostic of result.diagnostics) io.stderr(`${diagnostic.code}: ${diagnostic.message}\n`);
+    if (!presentation.progressJsonl && (json ? options.diagnostics?.verbose || awArgs.includes('--verbose') : verbose)) {
       for (const { kind, text } of stderr) {
         if (json || (kind === 'log' && text.trim())) io.stderr(`${safePublicMessage(text.trim())}\n`);
       }
@@ -3060,7 +3116,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
   // runner provides the same cleanup contract. Managed run exited above.
   const stopListening = controlledInterrupt ? interruption.listen() : () => undefined;
   const progressMode = resolveCliProgressMode({
-    json, verbose, noProgress: presentation.noProgress, capabilities,
+    json, verbose, noProgress: presentation.noProgress || presentation.progressJsonl, capabilities,
     bypass: presentation.help || presentation.version || !isPublicResultCommandId(id),
   });
   const unregisterProgressCleanup = progressMode.kind === 'tty'

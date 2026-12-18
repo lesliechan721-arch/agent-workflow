@@ -1,3 +1,5 @@
+import type { ConfigProfileInspection } from '../../../utils/plugin-config-profiles.js';
+import type { PublicConfigProfileApplyData } from '../../receipt-projection.js';
 import type { ConfigApplyResult, ConfigFieldEntry, ConfigMutationReceiptBase, ConfigReceiptFieldEntry, ConfigSchemaEvidence } from '../../../types.js';
 import type { ResolvedConfigRead, ResetPluginConfigStoreReceipt, summarizeEffectivePluginConfig } from '../../../utils/plugin-config.js';
 import type { ConfigSuggestionItemV2, ObjectSuggestionChildItemV2, ObjectSuggestionPatch, PreparedConfigSuggestions } from '../../../utils/plugin-config-suggestions.js';
@@ -214,7 +216,55 @@ function mutationView(result: Parameters<ViewProjector>[0], data: MutationData, 
   return { summary, sections };
 }
 
+interface ProfileData extends Partial<ConfigProfileInspection> {
+  profiles?: Omit<ConfigProfileInspection, 'diffs' | 'document'>[];
+  profileId?: string;
+  configWrite?: PublicConfigProfileApplyData['configWrite'];
+  previewTargets?: PublicConfigProfileApplyData['previewTargets'];
+  previewCommandPackages?: PublicConfigProfileApplyData['previewCommandPackages'];
+  apply?: Apply;
+  dryRun?: boolean;
+  deleted?: boolean;
+  excludedSensitiveFields?: Array<{ pluginId: string; layer: string; fieldKey: string }>;
+}
+
+function profileView(data: ProfileData, options: RenderOptions): ResultDocument {
+  const summary: KeyValue[] = [];
+  const sections: DocumentSection[] = [];
+  const id = data.id ?? data.profileId ?? data.document?.id;
+  if (id) summary.push({ label: 'Profile', value: id });
+  if (data.status) summary.push({ label: 'Status', value: data.status });
+  if (data.dryRun) summary.push({ label: 'Preview', value: 'No changes saved' });
+  if (data.deleted) summary.push({ label: 'Deleted', value: 'yes' });
+  if (data.configWrite) summary.push({ label: 'Config write', value: data.configWrite });
+  if (data.message) sections.push({ blocks: [{ kind: 'note', tone: 'warning', text: data.message }] });
+  if (data.profiles) sections.push({ title: 'Profiles', blocks: [{ kind: 'table',
+    columns: [{ key: 'id' }, { key: 'name' }, { key: 'status' }, { key: 'differences' }],
+    rows: data.profiles.map(({ id, name, status, diffCount }) => ({ id, name, status, differences: String(diffCount) })),
+    emptyText: 'No profiles saved. Use aw config profile save <id>.',
+  }] });
+  if (data.diffs) sections.push({ title: 'Fields', blocks: [{ kind: 'list', items: data.diffs.map((diff) => {
+    const fallback = diff.effectiveAfterUnset;
+    const value = fallback ? `${fallback.sourceLayer} (${fallback.validity}) ${displayValue(fallback.value)}` : displayValue(diff.targetValue);
+    return { marker: '•', text: `${diff.pluginId} / ${diff.layer} / ${diff.fieldKey}  ${diff.kind}  ${displayValue(diff.currentValue)} → ${value}` };
+  }) }] });
+  const items = [
+    ...data.previewTargets?.map(({ pluginId, target, scope, action }) => `${pluginId} / ${target} / ${scope}  ${action}`) ?? [],
+    ...data.previewCommandPackages?.map(({ selector, action }) => `${selector}  ${action}`) ?? [],
+    ...data.excludedSensitiveFields?.map(({ pluginId, layer, fieldKey }) => `${pluginId} / ${layer} / ${fieldKey}  excluded (sensitive)`) ?? [],
+  ];
+  if (items.length) sections.push({ blocks: [{ kind: 'list', items: items.map((text) => ({ marker: '•', text })) }] });
+  if (data.apply) {
+    summary.push({ label: 'Apply', value: data.apply.state });
+    sections.push(...rootResultSections(data.apply.rootResults ?? [], options, 'receipt'),
+      ...nodeResultSections(data.apply.nodeResults ?? [], options, 'Apply Targets'),
+      ...commandPackageSections(data.apply.commandResults ?? [], options));
+  }
+  return { summary, sections };
+}
+
 export const configView: ViewProjector = (result, options) => {
+  if (result.command?.startsWith('config.profile.')) return profileView(result.data, options);
   switch (result.command) {
     case 'plugin.config.schema': return schemaView(result.data, options);
     case 'plugin.config.get': return getView(result.data, options);

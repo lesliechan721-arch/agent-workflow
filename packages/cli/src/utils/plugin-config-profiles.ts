@@ -39,7 +39,7 @@ interface WriteOptions extends ProfileOptions {
 
 type ProfileErrorCode = 'profileSourceMissing' | 'profileSourceIdentityMismatch' | 'profilePluginUnavailable'
   | 'profileSchemaInvalid' | 'profileSensitiveFieldDenied' | 'profileInvalid' | 'profileNotFound'
-  | 'profileAlreadyExists' | 'profileIdCollision' | 'configReferenceInUse';
+  | 'profileAlreadyExists' | 'profileIdCollision' | 'configReferenceInUse' | 'profileDrifted';
 
 export class ConfigProfileError extends Error {
   constructor(readonly code: ProfileErrorCode, message: string) {
@@ -440,6 +440,7 @@ interface ProfileSummary {
 }
 
 export interface ConfigProfileInspection extends ProfileSummary {
+  document: ConfigProfileDocumentV1;
   diffs: ConfigProfileFieldDiff[];
 }
 
@@ -457,7 +458,7 @@ function unavailableDiffs(document: ConfigProfileDocumentV1): ConfigProfileField
   return diffs;
 }
 
-async function compareFields(options: ProfileOptions, joint: JointView): Promise<ConfigProfileFieldDiff[]> {
+export async function compareFields(options: ProfileOptions, joint: JointView): Promise<ConfigProfileFieldDiff[]> {
   const diffs: ConfigProfileFieldDiff[] = [];
   for (const { pluginId, store } of joint.beforeStores.values()) {
     const entry = joint.document.plugins[pluginId];
@@ -494,15 +495,24 @@ async function inspectDocument(options: ProfileOptions, document: ConfigProfileD
   let problem: ConfigProfileError | undefined;
   try {
     const joint = await jointView(document, catalog);
+    document = joint.document;
     diffs = await compareFields(options, joint);
     await validateJoint(options, joint, catalog);
   } catch (error) {
     if (!(error instanceof ConfigProfileError) || error.code === 'profileSensitiveFieldDenied') throw error;
     problem = error.code === 'configReferenceInUse' ? invalidSchema(document.id, error.message) : error;
-    diffs ??= unavailableDiffs(document);
+    if (!diffs) {
+      diffs = unavailableDiffs(document);
+      document = structuredClone(document);
+      for (const entry of Object.values(document.plugins)) {
+        for (const [, patch] of patches(entry)) {
+          if (patch.set) patch.set = Object.fromEntries(Object.keys(patch.set).map((key) => [key, '[redacted]']));
+        }
+      }
+    }
   }
   const diffCount = diffs.filter(({ kind }) => kind !== 'unchanged').length;
-  return { id, name, description, diffs, diffCount,
+  return { id, name, description, document, diffs, diffCount,
     status: problem ? 'invalid' : diffCount ? 'drifted' : 'matched',
     ...(problem && { code: problem.code, message: problem.message }) };
 }
@@ -522,7 +532,7 @@ export async function listConfigProfiles(options: ProfileOptions): Promise<Profi
   const catalog = await currentCatalog(options, documents.flatMap((doc) => Object.keys(doc.plugins)));
   const result: ProfileSummary[] = [];
   for (const document of documents) {
-    const { diffs: _, ...summary } = await inspectDocument(options, document, catalog);
+    const { diffs: _, document: _document, ...summary } = await inspectDocument(options, document, catalog);
     result.push(summary);
   }
   return result;

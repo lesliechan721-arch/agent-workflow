@@ -9,7 +9,7 @@ import {
   type ManagedCommandRouteReview,
 } from './managed-command-cli-review.js';
 import {
-  inspectManagedCommandConfigApply,
+  CommandUpgradeRequired, inspectManagedCommandConfigApply, type CommandConfigSelection, type ManagedCommandPackageOperation,
   prepareManagedCommandPackage, verifyPreparedManagedCommandPackage,
   type PreparedManagedCommandPackage,
 } from './managed-command-materialization.js';
@@ -46,6 +46,7 @@ export interface ConfigCommandApplyCandidate {
   plugin: PluginMeta;
   target: ConfigCommandPackage;
   candidate?: PreparedManagedCommandPackage;
+  upgrade?: CommandUpgradeRequired;
   evidence: ConfigCommandPackageEvidence;
 }
 
@@ -145,6 +146,7 @@ function createMutationConfigReader(options: ApplyPluginConfigOptions & {
 
 export async function prepareConfigCommandPackages(options: ApplyPluginConfigOptions, targets: readonly ConfigCommandPackage[],
   plugins: readonly PluginMeta[], referencePlugins: readonly PluginMeta[],
+  batch?: { selections: ReadonlyMap<string, CommandConfigSelection>; allowUpgradeSync?: boolean },
 ): Promise<ConfigCommandApplyCandidate[]> {
   const env = options.env ?? process.env;
   const signal = options.rebuildRuntime?.signal;
@@ -157,17 +159,26 @@ export async function prepareConfigCommandPackages(options: ApplyPluginConfigOpt
   try {
     for (const target of targets) {
       signal?.throwIfAborted();
-      const plugin = plugins.find((entry) => entry.manifest.name === target.producer.pluginName)!;
+      const plugin = plugins.find((entry) => entry.manifest.name === target.producer.pluginName && entry.sourceId === target.producer.sourceId)!;
       const prior = reviewed?.find(({ packageId }) => packageId === target.packageId);
       const input = { plugin, cwd: options.cwd, env, referencePlugins,
         resolveConfig: readMutationConfig?.(plugin) };
       const evidence: ConfigCommandPackageEvidence = { packageId: target.packageId };
-      const entry = { target, plugin, evidence, candidate: undefined as PreparedManagedCommandPackage | undefined };
+      const entry: ConfigCommandApplyCandidate = { target, plugin, evidence };
       entries.push(entry);
       try {
         const activePlatforms = resolveActiveConfigPlatforms(packageSelector(target), plugin.manifest, preferences)
           .filter((platform) => !options.targets || options.targets.includes(platform));
-        const operation = await inspectManagedCommandConfigApply({ ...input, platform: options.platform, activePlatforms });
+        const selection = batch?.selections.get(packageSelector(target));
+        let operation: ManagedCommandPackageOperation | undefined;
+        try {
+          operation = await inspectManagedCommandConfigApply({ ...input, platform: options.platform, selection, activePlatforms });
+        } catch (error) {
+          if (!(error instanceof CommandUpgradeRequired) || !selection) throw error;
+          entry.upgrade = error;
+          if (!batch?.allowUpgradeSync) throw error;
+          operation = { kind: 'profile-sync', selection, activePlatforms };
+        }
         if (!operation) {
           if (!target.installed) continue;
           const view = await readManagedCommandPackageView(target.packageId, env);
@@ -177,7 +188,7 @@ export async function prepareConfigCommandPackages(options: ApplyPluginConfigOpt
         }
         if (prior?.keepRevision) throw stale();
         if (prior?.blocker) { evidence.blocker = prior.blocker; continue; }
-        if (reviewed && !prior?.record && operation.refreshRoutes) throw stale();
+        if (reviewed && !prior?.record && operation.kind === 'config-apply' && operation.refreshRoutes) throw stale();
         const reviewedRoutes = prior?.record?.routes;
         const candidate = await prepareManagedCommandPackage({ ...input, operation, signal,
           scriptTimeoutMs: options.rebuildRuntime?.scriptTimeoutMs,
@@ -216,8 +227,10 @@ export async function prepareConfigSelectionPackages(options: ApplyPluginConfigO
     selection.applyCommandPackages.includes(item.packageId)), selection.consumers, selection.referencePlugins);
 }
 
-export function commandOnlyCandidatesMatch(selection: ConfigMutationApplySelection, entries: readonly ConfigCommandApplyCandidate[]): boolean {
+export function commandOnlyCandidatesMatch(selection: Pick<ConfigMutationApplySelection, 'applyCommandPackages'>,
+  entries: readonly ConfigCommandApplyCandidate[], options: { allowUnchanged?: boolean } = {}): boolean {
   return entries.length === selection.applyCommandPackages.length && entries.every(({ evidence, candidate }) =>
+    options.allowUnchanged && evidence.keepRevision && evidence.expectedPackage ||
     candidate?.previous && evidence.record && evidence.resourceDigest && evidence.expectedPackage && evidence.review
     && !evidence.blocker && !evidence.review.routeChanges.length && !evidence.review.affectedPermissions.length
     && !evidence.review.permissionReadFailures.length && !evidence.review.existingApprovalsMayMatch

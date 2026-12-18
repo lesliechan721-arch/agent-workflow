@@ -94,10 +94,18 @@ describe('managed command store and run preparation', () => {
     expect(next.resourceRoot).not.toBe(first.resourceRoot);
     expect(await inspectManagedCommand(selector, isolated.env)).toMatchObject({ availability: 'empty', resourceRoot: next.resourceRoot });
     await expect(resolveManagedCommand(selector, isolated.env)).rejects.toMatchObject({ code: 'commandRouteNotFound' });
-    await expect(fs.lstat(first.resourceRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await fs.lstat(first.resourceRoot)).isDirectory()).toBe(true);
     await expect(publish(beforeRecord, review)).rejects.toMatchObject({ code: 'operationReviewStale' });
     await expect(removeManagedCommandPackage(first.id, isolated.env, { expectedPackage: review })).rejects.toMatchObject({ code: 'operationReviewStale' });
     expect(await inspectManagedCommand(selector, isolated.env)).toMatchObject({ availability: 'empty', resourceRoot: next.resourceRoot });
+    const current = await captureManagedCommandPackageEvidence(await readManagedCommandPackageView(first.id, isolated.env), isolated.env);
+    await fs.writeFile(path.join(first.resourceRoot, 'entry.mjs'), '// inactive');
+    const third = await publish(beforeRecord, current);
+    await expect(fs.lstat(first.resourceRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await fs.lstat(next.resourceRoot)).isDirectory()).toBe(true);
+    expect((await fs.lstat(third.resourceRoot)).isDirectory()).toBe(true);
+    await removeManagedCommandPackage(first.id, isolated.env);
+    await expect(fs.lstat(installedPackageRoot(first.id))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   // Exercises no-lock readers across pointer switches with a real filesystem.

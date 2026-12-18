@@ -73,3 +73,13 @@ describe('configuration result presentation', () => {
     expect(printed).toMatch(/\n {4,}.*Fast \(set \{"effort":"low"\}\) · recommended/u);
   });
 });
+
+it('shows the actual fallback and pending package effects for profile users', () => {
+  const show = renderPublicResult(commandResult('config.profile.show', { id: 'fast', name: 'Fast', status: 'drifted', diffCount: 1,
+    diffs: [{ pluginId: 'team/demo', layer: 'codex', fieldKey: 'mode', kind: 'unset',
+      effectiveAfterUnset: { validity: 'valid', sourceLayer: 'common', value: 'slow' } }] }));
+  expect(show).toMatch(/team\/demo.*codex.*mode.*unset.*common.*slow/iu);
+  const apply = renderPublicResult(commandResult('config.profile.apply', { profileId: 'fast', configWrite: 'notStarted',
+    previewCommandPackages: [{ selector: 'team/demo', action: 'upgrade' }] }));
+  expect(apply).toMatch(/team\/demo.*upgrade/iu);
+});
