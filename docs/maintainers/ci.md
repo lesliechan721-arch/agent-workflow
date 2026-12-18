@@ -35,7 +35,7 @@ CI 覆盖三个主流操作系统平台，固定使用 Node 24（另有 Linux No
   - **最低版本 `Node 22.0.0` 本地粗筛与 PR CI 边界**：本机未装精确 `Node 22.0.0` 时，用较新 `Node 22.x` 加 `NODE_OPTIONS=--no-experimental-detect-module` **仅能作粗筛**（可暴露无扩展名 ESM 与 Node 22 全线事件循环行为），**不可替代精确 `22.0.0` 验证**——仍会漏掉早期小版本特异行为（如 `MockTimers` 与 POSIX `fs/promises` 内部行为差异）。
   - 改动 CI 矩阵或最低版本兼容代码时，须在精确 `Node 22.0.0` 环境实跑验证，或先提 PR 触发 Hosted CI 实跑变绿后再合入 `main`（避免直推 `main` 失败而阻塞自动 `beta.yml`）。
 - **矩阵复合 Action**：普通 CI 和 release candidate 的插件矩阵均调用共享的 `.github/actions/plugin-tests` 复合 action，默认使用 Node 24。普通 CI 的 6 个插件作业最多同时运行 5 个，release candidate 保持 5 个 Node 24 作业。两个矩阵均覆盖 Linux x64（默认 3 workers）、macOS arm64（默认 2 workers）和 Windows x64（显式 1 worker）。Linux/macOS 普通测试及非 Windows 插件测试的默认并发可由仓库变量 `AW_TEST_WORKERS` 覆盖；普通 Windows 集成与插件测试固定 1 worker，不受该仓库变量覆盖；显式参数与串行约束优先。
-- **原生打包 smoke**：macOS arm64 的插件 job 和 Windows 插件分片 1 在插件合同完成后运行 `pnpm test:smoke:pack:cli`，复用该 job 的 Node、构建产物与 Windows native context，并保留失败诊断。Linux 的打包 smoke 继续由 release delivery 执行；集成测试 job 不再串行等待打包测试。macOS 与 Windows 的 pack job 另行缓存 npm 的 `_cacache` 下载数据，并显式向 smoke 传入该缓存目录；安装 prefix 仍每次新建，不缓存已安装产物。
+- **原生打包 smoke**：macOS arm64 的插件 job 和 Windows 插件分片 2 在插件合同完成后运行 `pnpm test:smoke:pack:cli`，复用该 job 的 Node、构建产物与 Windows native context，并保留失败诊断。Linux 的打包 smoke 继续由 release delivery 执行；集成测试 job 不再串行等待打包测试。macOS 与 Windows 的 pack job 另行缓存 npm 的 `_cacache` 下载数据，并显式向 smoke 传入该缓存目录；安装 prefix 仍每次新建，不缓存已安装产物。
 
 ### 2.2 Windows 独立测试分片与长时任务
 
@@ -84,9 +84,9 @@ CI 显式设置 `AW_TEST_SHARD_PLATFORM` 为 `win32`、`darwin` 或 `linux`；�
 - **分片分配算法**：
   默认 `--test-shard` 沿用 Node 的文件相对路径排序、轮流分配规则，由测试入口先分片，再划分目标平台无关和平台相关批次，不拆分单个文件。Windows CI 显式使用 `--test-shard-profile windows-ci`，按历史耗时对少量插件的三个 Node 片做置换；同一插件的所有目标平台与 native/portable backend 使用同一映射。该 profile 只接受 `--all` 和 `<index>/3`，无效组合在准备插件前失败。
   映射及来源 run 位于 `packages/cli/scripts/test-plugin-scripts.ts` 的 `WINDOWS_CI_NODE_TEST_SHARDS`；未列入的插件保持原片号。新增或重命名文件仍由 runner 自动纳入三片覆盖，不依赖文件 allowlist。`AW_PLUGIN_TEST` 的 `shard` 表示 CI 片号，`nodeShard` 表示 profile 生效后的 Node 片号；默认模式不增加后者。
-  更新映射时按完整真实 runner 的每插件、每目标耗时测算，依据入口文件的 dequeue 间隔计算目标平台无关去重的预期收益，并计入分片 1 的 pack smoke 耗时；不能把共享 fixture 中的叶子测试位置当成入口文件。映射注释中的预估不是端到端壁钟。目标平台无关声明、运行时隔离及保留原生后端的规则见[测试指南](testing.md#插件测试与-native-mode)。真实 runner 回归检查各片并集、互斥、平台与 backend 完整性和失败传播；所有三个 CI 分片均属于发布前的必要检查项。
+  更新映射时按完整真实 runner 的每插件、每目标耗时测算，依据入口文件的 dequeue 间隔计算目标平台无关去重的预期收益，并计入分片 2 的 pack smoke 耗时；不能把共享 fixture 中的叶子测试位置当成入口文件。映射注释中的预估不是端到端壁钟。目标平台无关声明、运行时隔离及保留原生后端的规则见[测试指南](testing.md#插件测试与-native-mode)。真实 runner 回归检查各片并集、互斥、平台与 backend 完整性和失败传播；所有三个 CI 分片均属于发布前的必要检查项。
 - **分片 1 附加任务**：分片 1 额外承接真实文件占用与跨卷移动资格测试。
-- **分片 1 打包任务**：插件测试完成后运行 Windows x64 的 `pnpm test:smoke:pack:cli`，保留当前 source-candidate helper 和 native context。
+- **分片 2 打包任务**：插件测试完成后运行 Windows x64 的 `pnpm test:smoke:pack:cli`，保留当前 source-candidate helper 和 native context。
 - **作业超时与诊断**：
   插件 Job 超时上限设置为 90 分钟（此为故障观察上限，非正常等待时长）。
   每个分片均启用命令阶段耗时、PowerShell 调用次数、累计耗时及最大耗时诊断。
