@@ -123,7 +123,7 @@ Codex 共享 package 单元中的 Agent 引用总是按 user 渲染视图评估�
 | 平台/route | 包与能力投影 | ensure/refresh 与撤销 |
 | --- | --- | --- |
 | Codex / codex-marketplace | .codex-plugin；包内 Skills/MCP/Hooks，Instructions 用 SessionStart/SubagentStart 直接 additionalContext；Agent 角色为对应 scope 的 agents TOML | Marketplace/add 与 scope activation；刷新按审核 remove/add；撤销先 activation，无引用才 native remove 与精确补足清理 |
-| Claude / claude-marketplace | .claude-plugin；五类包内，Instructions 合并主/子代理 Hook 直接正文 | Marketplace install/update，user 或项目 local scope；卸载后清理无引用 AW 来源 |
+| Claude / claude-marketplace | .claude-plugin；五类包内，Instructions 合并主/子代理 Hook 直接正文 | Marketplace install/update，user 或项目 local scope；项目级撤回直接 local uninstall 恢复 user 继承；卸载后按有效引用清理无引用 AW 来源 |
 | Antigravity / antigravity-cli | .antigravity-plugin，Skills/MCP/Agents/Hooks/Rules | 本地 install/list JSON；版本与同版本正文更新直接 install；disable/uninstall 后观测 |
 | Antigravity / antigravity-directory | 同一格式，公开 App 用户目录或项目 .agents/plugins | 精确独占目录发布/更新/撤销，不修改 CLI 私有状态 |
 | OpenCode / opencode-directory | V2 默认 `{id, setup}` 对象，无外部 SDK 运行时依赖；skill/mcp transform、tool/session hook；Skill 的 location 为绝对路径，context hook 直接追加 system 正文 | 公开本地插件目录；更新后 reload/新会话，移除独占包；不写远程 server |
@@ -135,6 +135,10 @@ Codex 共享 package 单元中的 Agent 引用总是按 user 渲染视图评估�
 本机 `generic` 生命周期在插件的 `command.platforms` 命中时使用共享命令包，并按 `command.runtimeConfig.scope` 将 Skill 的 `{{aw.command}}` 绑定到两段 `<source/plugin>`（无运行配置或 `common`）或三段 `<source/plugin/generic>`（`platform` 级快照，写入 `.aw/runtime-config/generic.json`）。混选 Native 时各目标使用同一份共享命令包并各自保留独立平台快照，不覆盖其他已发布平台快照；`generic` 仍跳过托管命令权限继承与显式覆盖。独立的 `aw dev skill export --platform <target>`（含 `generic` 与全部 Native 目标）中 `skill.managed-commands` 为 `unsupported`，静态命令占位符仍 fail-closed 报 `commandReferenceInvalid`，动态/片段消费方按该能力降级为纯原生导出。见[托管命令](../../reference/managed-commands.md)。
 
 表格定义固定适配方式。AW 检查实际入口、scope 和组件映射后发布可交付的内容，并记录具体缺口。各版本、宿主和产品面的会话资格另按实际证据记录。
+
+`claude-marketplace` 在项目级非退役撤回（普通 `remove`、`--only outputs` 清理、同步期有意空集或纯补足撤回既有原生包）下，只要 `observation.scopeRegistration === 'present'` 且 `observation.ownership === 'aw'`（非仅继承 `user`），均直接发出 `unregister`（`nativeScope: 'local'`）执行 `claude plugin uninstall <id> --scope local`，从 `~/.claude/plugins/installed_plugins.json` 清除当前 `projectPath` 的 `local` 登记并删除 `<projectRoot>/.claude/settings.local.json` 中对应 `enabledPlugins[id]` 键以恢复 `user` 继承，不再发出多余的 `deactivate`（`claude plugin disable --scope local`）。当为 `cleanup` 或存在其他引用时，共享原生包目录（`packageRoot`）、`user` 登记及它项目 `local` 登记保持不动；仅继承 `user`（`scopeRegistration === 'absent'`）时保持零写入。该路径的 `unregister` 后置复核检查 `checked.scopeRegistration === 'absent'`（允许 `user` 登记继续存在使聚合 `registration` 仍为 `present`）并确认激活已撤回。
+
+评估 `claude-marketplace` 的 `sharedReferences` 时，读取 `~/.claude/plugins/installed_plugins.json` 中同注册 ID 的 `user` 与 `local` 记录：对 `local` 记录的 `projectPath` 先经 [`probeRecordedClaudeProjectPath`](../../../packages/cli/src/platforms/claude-shared-references.ts) 探测磁盘状态，再经现存祖先规范路径键（`resolveClaudeProjectKey`，消除如 macOS `/var` 与 `/private/var` 的符号链接别名）与当前 `binding.scope.projectRoot` 比对，避免将当前项目自身误判为外部引用。若其它项目的 `projectPath` 在磁盘上已删除（`ENOENT`/`ENOTDIR`）且最近非根祖先目录可达（POSIX 上若止于 `/Volumes/<vol>`、`/mnt/<vol>` 或 `/media/<user>/<vol>` 且挂载目录为空则视为可能未挂载外置卷，Windows 上校验盘符根可达），跳过该死路径记录，不再因已直接删除的 worktree 或项目目录永久阻断主工作树/User 共享包清理；对目标存在且为目录且异于当前项目根的记录返回 `present`；对非目录、相对/含 `..` 或非法路径、挂载点或卷根不可达、`stat` 报权限或 I/O 错误（如 `EACCES`/`EPERM`/`EIO`）以及畸形 JSON 记录，一律保守返回 `unknown`，不降低共享包保护边界。
 
 健康 Active 确认插件已下架的[退役](lifecycle.md#停用已从-catalog-移除的插件)复用同一 adapter 计划与执行管线。共享原生包的退役动作与普通停用不同：
 

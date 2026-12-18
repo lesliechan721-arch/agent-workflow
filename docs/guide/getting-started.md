@@ -239,14 +239,23 @@ aw plugin remove official/dev-workflow --scope project --yes
 
 ### 只修改需求或只清理输出
 
-若宿主目录中残留了未引用的插件产物，使用 `aw plugin remove --only outputs` 针对物理目标进行安全清理（注意：`--scope` 与 `--target` 均为必填选项）：
+若只需撤回宿主目录中的插件产物而不改需求声明与配置，使用 `aw plugin remove --only outputs`（`--scope` 必填）：
+
+- **一键撤销当前工作树 / linked worktree 的全部项目输出**：省略插件列表执行 `aw plugin remove --only outputs --scope project`，自动发现并清理当前项目根下所有已启用目标上的 AW 项目级宿主输出（含传递项目依赖），不改动 `.agent-workflows/plugin-intents.json`、共享包与配置；若需仅清指定平台（或在本机偏好缺失/损坏时恢复清理），可显式传入 `--target <target>`。
+- **清理单个显式插件的输出**：显式指定宿主插件时须提供至少一个 `--target`（可清理已从本机偏好关闭的平台；独立命令插件在 `--scope user` 无需 `--target`）。
 
 ```bash
-# 查看用户范围目标清理的待确认影响
-aw plugin remove official/decision-kit --only outputs --scope user --target codex
+# 只读预演撤销当前工作树/linked worktree 全部已启用目标上的 AW 项目输出（零写入）
+aw plugin remove --only outputs --scope project --dry-run
 
-# 确认清理特定平台上的项目残留输出
-aw plugin remove official/decision-kit --only outputs --scope project --target codex --yes
+# 确认一键撤销当前工作树的项目级输出（不修改 plugin-intents.json 与配置）
+aw plugin remove --only outputs --scope project --yes
+
+# 仅清理指定平台上的项目输出（偏好缺失或损坏时仍可执行）
+aw plugin remove --only outputs --scope project --target codex --yes
+
+# 查看单个显式插件在用户范围目标清理的待确认影响
+aw plugin remove official/decision-kit --only outputs --scope user --target codex
 ```
 
 ### 安全所有权保护边界
@@ -254,7 +263,7 @@ aw plugin remove official/decision-kit --only outputs --scope project --target c
 AW 在执行清理时受到严格的安全限制：
 - **仅清理可证明为 AW 拥有（AW-owned）的产物**：只有包含合法的 AW owner marker 且路径与声明完全一致的文件才允许被删除。
 - **严格保护外部（foreign）与共享（shared）内容**：宿主平台自身的配置文件、用户其他插件或跨插件共享包体绝不删除。
-- **弱状态损坏时的强行清理**：若本地状态损坏但确认需要清理专属残留，使用强制清理选项：`aw plugin remove <source/plugin> --only outputs --scope <scope> --target <target> --force --yes`（针对精确的单个 target 目标执行）。
+- **弱状态损坏时的强行清理**：若本地状态损坏但确认需要清理专属残留，使用强制清理选项：`aw plugin remove <source/plugin> --only outputs --scope <scope> --target <target> --force --yes`（必须显式指定插件，且限定单一明确的 target 目标）。
 
 ---
 
@@ -267,11 +276,12 @@ AW 在执行清理时受到严格的安全限制：
 | 只保存需求 | `aw plugin install official/decision-kit --scope user --only requirements` |
 | 列出直接需求根 | `aw plugin list --requested --scope user` |
 | 离线取消需求 | `aw plugin remove official/decision-kit --scope user --only requirements` |
-| 清理所选输出并保留需求和配置 | `aw plugin remove official/decision-kit --scope user --only outputs --target codex --yes` |
+| 预演或一键撤销当前工作树项目输出（保留需求与配置） | `aw plugin remove --only outputs --scope project --dry-run` / `--yes` |
+| 清理指定插件输出并保留需求和配置 | `aw plugin remove official/decision-kit --scope user --only outputs --target codex --yes` |
 | 创建作者工作区 | `aw dev catalog create --workspace-root ./catalog-workspace` |
 | 查询完整命令帮助 | `aw --help` 或 `aw --json` |
 
-普通 remove 要求可验证的 Active；来源不可用时不会先取消需求。使用两个独立 `--only` 模式恢复：requirements 只取消合法声明中的完整 ID，outputs 只清理有归属证据的输出。保留需求时，后续 sync 可以重新部署。`--delete-config` 额外删除该插件全部本机配置，不能与 `--only` 组合；`--force` 只用于 outputs-only 的受限恢复。install/remove 必须提供非空插件列表，不支持 `--all` 或 `--offline`。
+普通 remove 要求可验证的 Active；来源不可用时不会先取消需求。使用两个独立 `--only` 模式恢复：`requirements` 只取消合法声明中的完整 ID，`outputs` 只清理有归属证据的输出（`--only outputs --scope project` 支持省略插件列表一键撤销当前工作树项目输出）。保留需求时，后续 sync 可以重新部署。`--delete-config` 与 `--keep-dependencies` 均不能与 `--only` 组合；`--force` 必须显式指定插件且不能与 `--only requirements` 组合（普通 remove 绕过依赖保护，outputs-only 用于单一目标的受限损坏输出恢复）。`install` 以及除 `--only outputs --scope project` 外的 `remove` 必须提供非空插件列表；两者均不支持 `--all` 或 `--offline`。
 
 默认文本与 JSON 使用同一事实。自动化显式增加 `--json`，根据 `status`、稳定诊断 code 和 `data` 判断结果，不解析英文句子。`success` 退出 0，参数错误 2，`blocked` 3，`partial` 4，其它执行失败 1。完整取得的 needsSync 查询可以成功；未知和覆盖缺口不能当作成功。完整字段和透传例外见 [CLI 合同](../reference/cli.md)。
 

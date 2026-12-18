@@ -10,7 +10,7 @@
 
 固定布局由 adapter resolve 按真实产品入口、物理 namespace、scope 和原生身份确定。冲突按真实物理位置判断，不从 target 名称组合推断。共享单元固定 render scope，同一位置的 scope、来源、类别或集合不一致时阻断该组，不按执行顺序覆盖。结构合法的偏好可保存，Review 保留冲突原因和旧输出。
 
-日常命令位于 `aw plugin`：`list`、`show`、`install`、`remove`、`sync`（可加 `--rebuild`）、`status`、`config`。平台偏好由 `aw target` 管理。install/remove 必须显式提供非空插件列表和 `--scope`；`--scope project --context user` 写前拒绝。sync/status 使用 context；宿主插件 remove 的 outputs-only 模式使用物理清理 scope 和显式 target。独立命令插件（`kind: "command"`）仅允许 `--scope user`（`--scope project` 或写入 Project Intent 加锁前报 `commandPluginUserScopeOnly`），在 `BoundProviderGraph` 中表达为单一无平台 User 节点，不依赖 `aw target set`（零 targets 可安装、`remove --only outputs` 无需 `--target`），不触发任何宿主 CLI 探测或宿主文件写入，与 `<AW_HOME>/commands/packages/<pkg-id>/` 保持 1-to-1 生命周期；同一 `<source>/<plugin>` 跨版本切换 `kind` 时拒绝原地转换（`pluginKindConflict`）。`--target` 只过滤当前执行，不修改偏好。宿主插件普通 install 在保存需求前检查平台，空 targets 返回 `noTargetsEnabled`；仅保存需求使用 `--only requirements`。
+日常命令位于 `aw plugin`：`list`、`show`、`install`、`remove`、`sync`（可加 `--rebuild`）、`status`、`config`。平台偏好由 `aw target` 管理。`install` 必须显式提供非空插件列表和 `--scope`；`remove` 必须提供 `--scope`，仅在 `--only outputs --scope project` 时允许省略插件列表（且禁止 `--force`），其余模式与 `--scope user` 仍须提供非空插件列表；`--scope project --context user` 写前拒绝。`sync`/`status` 使用 context；显式指定宿主插件的 `remove --only outputs` 使用物理清理 scope 和显式 `--target`；省略插件列表的 `remove --only outputs --scope project` 未传 `--target` 时读取本机偏好中已启用的 `targets`（损坏报 `deploymentPreferencesInvalid`，为空报 `noTargetsEnabled`），显式传 `--target` 时仅清理所选平台并可绕过缺失或损坏偏好。独立命令插件（`kind: "command"`）仅允许 `--scope user`（`--scope project` 或写入 Project Intent 加锁前报 `commandPluginUserScopeOnly`），在 `BoundProviderGraph` 中表达为单一无平台 User 节点，不依赖 `aw target set`（零 targets 可安装、`remove --only outputs` 无需 `--target`），不触发任何宿主 CLI 探测或宿主文件写入，与 `<AW_HOME>/commands/packages/<pkg-id>/` 保持 1-to-1 生命周期；同一 `<source>/<plugin>` 跨版本切换 `kind` 时拒绝原地转换（`pluginKindConflict`）。`--target` 只过滤当前执行，不修改偏好。宿主插件普通 install 在保存需求前检查平台，空 targets 返回 `noTargetsEnabled`；仅保存需求使用 `--only requirements`。
 
 公开命令、模式组合、确认和输出字段的完整合同见 [CLI 参考](../../reference/cli.md)。CLI 始终非交互，重要副作用通过冻结 Review 计划与 `--yes` 确认。公共结果通过 `status/data/diagnostics/nextActions` 输出，生命周期将内部 intent/agent 投影为 requirements/target，保留节点执行、根状态与实际变化。内部回执和业务存储格式保持独立。
 所有强配置在现有 AW_HOME mutation lock 下原子提交。Review 冻结两份声明、偏好、来源、配置与输出证据，执行锁内重读；stale 不写。依赖提供者失败阻止相关消费者，独立目标继续。共享 Native 包体及 activation 分别观察和报告，不扫描历史项目，不把共享刷新说成更新了其它项目的独立包。
@@ -27,7 +27,7 @@ generic writer 的可重建 owner marker 绑定 source/plugin、target、scope�
 
 cleanup 从本次精确部署的 owner/native observation 与恢复候选取得位置，不扫描旧 Agent Portable 残留或其他项目。客户端缺失不能阻止证据充分的独占补足清理；原生卸载确需客户端时保留来源与重试证据，不能猜注册已不存在。
 
-管理记录、路径存在和共享引用不自动授予删除权限。对于仍在 Catalog 的插件，有效共享 native、禁用 activation 和 user 继承本身也不构成 project 的待清理输出；确认下架后的例外见[停用已移除插件](#停用已从-catalog-移除的插件)。状态证据与范围判断见[状态与配置](config-and-status.md)。Codex private cache 和 installed manifest 不参与普通生命周期、repair、residue 或 cleanup 成败判断，AW 不直接删除它们。
+管理记录、路径存在和共享引用不自动授予删除权限。对于仍在 Catalog 的插件，共享原生包本身、仅禁用 activation 和仅 `user` 继承不构成 project 的待清理输出（Claude Project 存在 AW 归属的本机 `local` 登记时，直接卸载该项目的 `local` 登记并保留受保护共享包，见[原生路由](platforms.md#2-原生包正文与-lifecycle-路由)）；确认下架后的例外见[停用已移除插件](#停用已从-catalog-移除的插件)。状态证据与范围判断见[状态与配置](config-and-status.md)。Codex private cache 和 installed manifest 不参与普通生命周期、repair、residue 或 cleanup 成败判断，AW 不直接删除它们。
 
 ## 写入流程与确认
 
@@ -108,7 +108,7 @@ Codex 项目安装或同步需要接替无声明的 AW User 激活时，先核�
 - `cleanup`：不运行 renderer，也不读取依赖图、安装门槛或 Active。两种 scope 均只清理可由 live owner marker/token 或已绑定 offline evidence 证明属于 AW 的所选输出；保留 Intent、偏好、plugin config、foreign 内容和 shared/native payload。
 - `cleanup --force`：用于恢复专属且已损坏的 AW-owned 输出，仍保留两份 Intent、偏好和配置。只接受 shallow plan 中精确的 `skill-directory` 与 exclusive `owned-text-file`，不运行 renderer 或读取其源码来推测动态名称；候选必须位于合法 Agent/scope root，路径链和目标不能是 symlink，节点类型、basename 和 artifactKey 必须一致，不能是 shared config、native plugin store 或 marketplace root。有效的其它 owner，以及完全没有 AW owner header/marker 的文件或目录，在普通清理和 force 清理中均保留。
 
-用户直接请求的 `remove --only outputs` 与 `remove --only outputs --force` 分别使用内部 `cleanup` 与 `cleanup --force` 的专用流程，不进入恢复写入 pipeline。普通联合 remove 也可拆成保持声明与依赖顺序的 scoped cleanup 子步骤；仅当该子步骤属于本次所选根或自动孤儿依赖、完整验证并绑定当前 Active source、精确目标及 live ownership 时，才按普通 native remove 语义计划无剩余引用的 AW-owned 原生包移除。此授权不传给 outputs-only、离线、提供位置迁移或未知来源的清理，原共享及外部归属保护不变。两种 scope 都只清理所选 Agent 中可证明归属的现场，不改 Intent、部署偏好或插件配置。无 Active 时仍可凭 live 或已绑定离线证据恢复，未知路径、foreign 与 shared 内容保持不动。`--force` 仅处理现有合同允许的专属损坏输出。两者都不运行 renderer。
+用户直接请求的 `remove --only outputs` 与 `remove --only outputs --force` 分别使用内部 `cleanup` 与 `cleanup --force` 的专用流程，不进入恢复写入 pipeline。省略插件列表执行 `remove --only outputs --scope project` 时，由[`project-output-discovery.ts`](../../../packages/cli/src/lifecycle/project-output-discovery.ts)先基于 `inventoryCatalogSourceReferences({ scope: 'project', includeProjectAgentSkills: true })`（选中 `generic` 时另经 `scanPortableSkills` 扫描项目 `.agents/skills`）执行纯磁盘项目级归属盘点——绝不触发无关 `user` 作用域原生 CLI 探测，排除配置/生命周期命名空间、仅禁用激活、managed 登记与 `kind: "command"` 插件，再合并合法 Project Intent 根及（本地 Active 可读且同 `logicalIdentity` 绑定时的）传递项目级宿主依赖，推导待清理宿主选择器后沿既有 `cleanup` 管线核验归属并执行；无待清输出且无盘点错误时幂等返回 `success`（`changes.outputs: "none"`），存在盘点错误时保留受保护内容、继续清理其余独立目标并按实际变化返回 `blocked` 或 `partial`。OpenCode 与 Grok 最后一个项目级权限 owner 撤净后随之删除对应权限归属侧车文件。普通联合 remove 也可拆成保持声明与依赖顺序的 scoped cleanup 子步骤；仅当该子步骤属于本次所选根或自动孤儿依赖、完整验证并绑定当前 Active source、精确目标及 live ownership 时，才按普通 native remove 语义计划无剩余引用的 AW-owned 原生包移除。此授权不传给 outputs-only、离线、提供位置迁移或未知来源的清理，原共享及外部归属保护不变。对于 `claude-marketplace` 的项目级普通移除、`cleanup` 或同步期有意空集/纯补足撤回既有原生包，只要当前项目存在 AW 归属的 `local` 登记（非仅继承 `user`），均直接发出 `unregister`（`nativeScope: "local"`，`claude plugin uninstall <id> --scope local`）以移除该项目 `local` 登记并删除 `.claude/settings.local.json` 中对应 `enabledPlugins[id]` 键、恢复 `user` 继承，同时在 `cleanup` 或存在其它引用时完整保留共享原生包、`user` 登记与它项目 `local` 登记；仅继承 `user` 时保持零写入。两种 scope 都只清理所选 Agent 中可证明归属的现场，不改 Intent、部署偏好或插件配置。无 Active 时仍可凭 live 或已绑定离线证据恢复，未知路径、foreign 与 shared 内容保持不动。`--force` 仅处理现有合同允许的专属损坏输出。两者都不运行 renderer。
 
 selected source/plugin 的 namespaced config inventory 损坏不阻止该目标的 cleanup 或 uninstall；命令保留坏 config，并提示之后使用 `config reset`。ownership、foreign/shared/global 或安全输出 inventory 错误仍 fail closed；强配置损坏由 `remove --only requirements` 或普通 remove 的停用分支报告，不被普通 cleanup 覆盖。
 
@@ -118,7 +118,7 @@ selected source/plugin 的 namespaced config inventory 损坏不阻止该目标�
 
 ### 受限 force cleanup
 
-force cleanup 是专属损坏输出的恢复动作，不是删除权限升级。它限定单一明确 target，要求前述 shallow 类型、合法 root、非 symlink 路径链、节点类型、basename 和 artifactKey 校验全部通过。没有批量 force cleanup；不能绕过依赖、非插件内容或共享内容保护。完成后重新安装是新的操作和 Review。
+force cleanup 是专属损坏输出的恢复动作，不是删除权限升级。它要求显式插件列表并限定单一明确 target，要求前述 shallow 类型、合法 root、非 symlink 路径链、节点类型、basename 和 artifactKey 校验全部通过。省略插件列表的 `remove --only outputs --scope project` 禁止 `--force`（没有批量 force cleanup）；不能绕过依赖、非插件内容或共享内容保护。完成后重新安装是新的操作和 Review。
 
 ### 停用已从 Catalog 移除的插件
 
