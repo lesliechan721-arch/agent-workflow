@@ -136,7 +136,7 @@ function createMutationConfigReader(options: ApplyPluginConfigOptions & {
     const references = pluginConfigHasExternalReferences(manifest)
       ? await resolvePluginConfigReferenceContext({ ...identity(plugin), ...commonOptions,
         manifest, scope: 'user', platform, plugins: referencePlugins,
-        storeOverrides: new Map([[options.plugin.manifest.name, { user: candidate }]]) })
+        storeOverrides: new Map([[candidate.path, { store: candidate, sourceIdentity: options.plugin.sourceIdentity }]]) })
       : undefined;
     return resolveEffectivePluginConfigFromStores({ manifest, platform, targetScope: 'user', projectRoot: '',
       stores: { user }, referenceContext: references?.context, referenceEvidence: references?.evidence });

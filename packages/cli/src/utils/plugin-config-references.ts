@@ -30,8 +30,10 @@ import {
   readPluginConfigStore,
   resolveAwProjectRoot,
   resolveEffectivePluginConfigFromStores,
+  resolvePluginConfigStorePath,
   type PluginConfigSource,
   type PluginConfigStore,
+  type ProposedPluginConfigStores,
   type ResolvedEffectivePluginConfig,
 } from './plugin-config.js';
 
@@ -227,7 +229,7 @@ export async function resolvePluginConfigReferenceContext(options: {
   catalogSource?: ConfigCatalogSource;
   operationContext?: CatalogOperationContext;
   catalogReadScope?: CatalogPreparationReadScope;
-  storeOverrides?: ReadonlyMap<string, Partial<Record<Scope, PluginConfigStore>>>;
+  storeOverrides?: ProposedPluginConfigStores;
   /** Suggestions may proceed with no referenced values from a damaged or unreadable Store. */
   allowInvalidStores?: boolean;
 }): Promise<{ context: PluginConfigReferenceContext; evidence: PluginConfigReferenceEvidence[] }> {
@@ -262,10 +264,9 @@ export async function resolvePluginConfigReferenceContext(options: {
     const entry = createReferenceEvidence(plugin, options.platform);
     evidence.push(entry);
     try {
-      const overrides = options.storeOverrides?.get(plugin.manifest.name);
       const storeEvidence = (store: PluginConfigStore) => ({ exists: store.exists, state: store.state,
         ...(store.rawDigest ? { rawDigest: store.rawDigest } : {}) });
-      const user = overrides?.user ?? await readPluginConfigStore({ ...identity, scope: 'user', platform: options.platform })
+      const user = await readPluginConfigStore({ ...identity, scope: 'user', platform: options.platform, storeOverrides: options.storeOverrides })
         .catch((error: unknown) => {
           if (!options.allowInvalidStores) throw error;
           return undefined;
@@ -291,7 +292,8 @@ export async function resolvePluginConfigReferenceContext(options: {
 
 /** Bind each reviewed layer to its single owner document and same-layer providers. */
 export async function collectPluginConfigReferenceEvidence(options: {
-  plugin: PluginMeta; profiles: readonly { pluginName: string; scope: Scope; platform?: PlatformTarget }[];
+  storeOverrides?: ProposedPluginConfigStores;
+  plugin: PluginMeta; layers: readonly { pluginName: string; scope: Scope; platform?: PlatformTarget }[];
   plugins: readonly PluginMeta[]; cwd: string; env?: NodeJS.ProcessEnv;
   catalogSource?: ConfigCatalogSource;
   operationContext?: CatalogOperationContext;
@@ -302,7 +304,7 @@ export async function collectPluginConfigReferenceEvidence(options: {
     plugins: options.plugins, catalogSource: options.catalogSource, operationContext: options.operationContext,
     catalogReadScope: options.catalogReadScope, env: options.env });
   const byName = new Map([...plugins, options.plugin].map((plugin) => [plugin.manifest.name, plugin]));
-  const layers = new Map(options.profiles.map((layer) => [`${layer.pluginName}\0${layer.scope}\0${layer.platform ?? 'common'}`, layer]));
+  const layers = new Map(options.layers.map((layer) => [`${layer.pluginName}\0${layer.scope}\0${layer.platform ?? 'common'}`, layer]));
   const evidence: PluginConfigReferenceEvidence[] = [];
   for (const [, layer] of [...layers].sort(([a], [b]) => a.localeCompare(b, 'en'))) {
     const plugin = byName.get(layer.pluginName);
@@ -310,13 +312,13 @@ export async function collectPluginConfigReferenceEvidence(options: {
     const entry = createReferenceEvidence(plugin, layer.platform);
     const user = await readPluginConfigStore({ sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity,
       logicalIdentity: plugin.catalogLogicalIdentity, pluginName: plugin.manifest.name, scope: 'user',
-      platform: layer.platform, cwd: options.cwd, env: options.env });
+      platform: layer.platform, cwd: options.cwd, env: options.env, storeOverrides: options.storeOverrides });
     entry.stores.user = { exists: user.exists, state: user.state, rawDigest: user.rawDigest };
     evidence.push(entry);
     try {
       const references = await resolvePluginConfigReferenceContext({ sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity,
         logicalIdentity: plugin.catalogLogicalIdentity, manifest: plugin.manifest, scope: layer.scope,
-        platform: layer.platform, cwd: options.cwd, env: options.env, plugins: [...byName.values()] });
+        platform: layer.platform, cwd: options.cwd, env: options.env, storeOverrides: options.storeOverrides, plugins: [...byName.values()] });
       evidence.push(...references.evidence);
       const effective = await resolveEffectivePluginConfigFromStores({ manifest: plugin.manifest, targetScope: layer.scope,
         platform: layer.platform, projectRoot: layer.scope === 'project' ? resolveAwProjectRoot(options.cwd) : '', stores: { user }, referenceContext: references.context });
@@ -432,8 +434,8 @@ export async function analyzePluginConfigReferenceMutation(options: {
   operationContext?: CatalogOperationContext;
   catalogReadScope?: CatalogPreparationReadScope;
   preferences?: PreferencesObservation;
-  beforeStores: { user: PluginConfigStore; project?: PluginConfigStore };
-  afterStores: { user: PluginConfigStore; project?: PluginConfigStore };
+  beforeStores: ProposedPluginConfigStores;
+  afterStores: ProposedPluginConfigStores;
 }): Promise<{ consumers: PluginConfigReferenceConsumerImpact[]; blockedReferences: Array<Extract<PluginConfigReferenceBlocker, { kind: 'validation' }>>;
   unreadableConsumers: string[]; removesCandidates: boolean; evidence: unknown[] }> {
   options = { ...options, scope: options.context ?? options.scope };
@@ -448,13 +450,20 @@ export async function analyzePluginConfigReferenceMutation(options: {
   if (!potentialFields) return result;
   const identity = { sourceId: options.plugin.sourceId, sourceIdentity: options.plugin.sourceIdentity,
     logicalIdentity: options.plugin.catalogLogicalIdentity };
+  const providerPath = resolvePluginConfigStorePath({ ...identity, pluginName: options.plugin.manifest.name,
+    scope: 'user', cwd: options.cwd, env: options.env });
+  function providerStore(stores: ProposedPluginConfigStores): PluginConfigStore {
+    const entry = stores.get(providerPath);
+    if (!entry || entry.sourceIdentity !== identity.sourceIdentity) throw new Error('Missing provider configuration snapshot.');
+    return entry.store;
+  }
   const commonFields = selectPluginConfigLayer(options.plugin.manifest.config!, undefined).fields;
   const canRemove = layers.some((platform) => Object.entries(selectPluginConfigLayer(options.plugin.manifest.config!, platform).fields).some(([field, schema]) => {
     if (schema.type !== 'array' || schema.items.type !== 'object') return false;
     const key = schema.validation?.uniqueBy;
     if (!key) return false;
     const value = (stores: typeof options.beforeStores) => {
-      const user = stores.user;
+      const user = providerStore(stores);
       const common = user.common ?? (user.platform ? {} : user.values);
       const values = platform ? user.platforms?.[platform] ?? {} : {};
       const inheritsCommon = !platform || Object.hasOwn(commonFields, field) && !schema.platformOnly;
@@ -488,9 +497,9 @@ export async function analyzePluginConfigReferenceMutation(options: {
       const references = pluginConfigHasExternalReferences(options.plugin.manifest)
         ? await resolvePluginConfigReferenceContext({ ...identity, manifest: options.plugin.manifest,
             scope, platform, cwd: options.cwd, env: options.env, plugins,
-            storeOverrides: new Map([[options.plugin.manifest.name, stores]]) }) : undefined;
+            storeOverrides: stores }) : undefined;
       return resolveEffectivePluginConfigFromStores({ manifest: options.plugin.manifest,
-        targetScope: scope, platform, projectRoot: scope === 'project' ? resolveAwProjectRoot(options.cwd) : '', stores,
+        targetScope: scope, platform, projectRoot: scope === 'project' ? resolveAwProjectRoot(options.cwd) : '', stores: { user: providerStore(stores) },
         referenceContext: references?.context });
     };
     let providerBefore: ResolvedEffectivePluginConfig;
@@ -520,16 +529,13 @@ export async function analyzePluginConfigReferenceMutation(options: {
         const consumerIdentity = { sourceId: consumer.sourceId, sourceIdentity: consumer.sourceIdentity,
           logicalIdentity: consumer.catalogLogicalIdentity, pluginName: consumer.manifest.name,
           cwd: options.cwd, env: options.env };
-        const user = await readPluginConfigStore({ ...consumerIdentity, scope: 'user', platform });
-        const stores = { user };
-        const resolveConsumer = async (providerStores: typeof options.beforeStores) => {
+        const resolveConsumer = async (storeOverrides: ProposedPluginConfigStores) => {
+          const user = await readPluginConfigStore({ ...consumerIdentity, scope: 'user', platform, storeOverrides });
           const references = await resolvePluginConfigReferenceContext({ ...identity, manifest: consumer.manifest,
-            scope, platform, cwd: options.cwd, env: options.env, plugins,
-            storeOverrides: new Map([[options.plugin.manifest.name, providerStores]]) });
-          const effective = await resolveEffectivePluginConfigFromStores({ manifest: consumer.manifest,
-            targetScope: scope, platform, projectRoot: scope === 'project' ? resolveAwProjectRoot(options.cwd) : '', stores,
+            scope, platform, cwd: options.cwd, env: options.env, plugins, storeOverrides });
+          return resolveEffectivePluginConfigFromStores({ manifest: consumer.manifest,
+            targetScope: scope, platform, projectRoot: scope === 'project' ? resolveAwProjectRoot(options.cwd) : '', stores: { user },
             referenceContext: references.context, referenceEvidence: references.evidence });
-          return effective;
         };
         const [before, after] = await Promise.all([
           resolveConsumer(options.beforeStores), resolveConsumer(options.afterStores),
@@ -579,7 +585,7 @@ export async function analyzePluginConfigReferenceMutation(options: {
         result.consumers.push({ plugin: consumer, scope, platform, before, after });
         result.evidence.push({ plugin: consumer.manifest.name, scope, platform,
           definition: consumer.manifest.config, identity: consumerIdentity,
-          stores: Object.fromEntries(Object.entries(stores).map(([layer, store]) => [layer,
+          stores: Object.fromEntries(Object.entries(before.stores).map(([layer, store]) => [layer,
             { exists: store.exists, state: store.state, rawDigest: store.rawDigest }])),
           references: before.referenceEvidence });
       } catch {

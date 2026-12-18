@@ -18,6 +18,7 @@ import {
   type PluginConfigSuggestionsDeclaration,
 } from '@lesliechan721/aw-plugin-core/manifest';
 
+import { withConfigProfileView, type ConfigProfileReadOptions } from './plugin-config-profiles.js';
 import { observePreferences } from '../intent/deployment-preferences.js';
 import { assertConfigLayerWritable } from './config-platforms.js';
 import { resolveWorkContext } from '../intent/work-context.js';
@@ -333,7 +334,7 @@ function suggestionCacheFieldScope(
 }
 
 /** Prepare inside the Active Catalog lease that supplied the consumer bundle. */
-export async function preparePluginConfigSuggestions(options: ConfigReadOptions & Draft & {
+export async function preparePluginConfigSuggestions(options: ConfigReadOptions & ConfigProfileReadOptions & Draft & {
   plugin: PluginMeta;
   fieldPath: FieldPath;
   dependencyValues?: ConfigValues;
@@ -341,6 +342,10 @@ export async function preparePluginConfigSuggestions(options: ConfigReadOptions 
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<PreparedConfigSuggestions> {
+  if (options.profileId !== undefined || options.profileDraft !== undefined) {
+    const { profileId: _, profileDraft: __, ...read } = options;
+    return withConfigProfileView(options, () => preparePluginConfigSuggestions(read));
+  }
   const { plugin, platform, signal } = options;
   signal?.throwIfAborted();
   if (!plugin.sourceId || !plugin.sourceIdentity) throw new Error('The plugin Catalog source is unavailable.');

@@ -50,7 +50,7 @@ import {
   resolvePluginConfigStorePath,
   resolvePluginConfigSchemaAccess,
   summarizeEffectivePluginConfig,
-  withProposedPluginConfigStore,
+  withProposedPluginConfigStores,
   type PluginConfigValue,
 } from './plugin-config.js';
 import {
@@ -510,9 +510,11 @@ export async function preparePluginConfigApply(
       nativeCliRunner: options.nativeCliRunner ?? options.rebuildRuntime?.nativeCliRunner,
       awHomeMutationToken: options.awHomeMutationToken,
     });
-    plan = options.mutation
-      ? await withProposedPluginConfigStore(await proposeConfigMutationStore({ ...options, mutation: options.mutation }),
-        options.plugin.sourceIdentity, prepare)
+    const proposed = options.mutation && await proposeConfigMutationStore({ ...options, mutation: options.mutation });
+    plan = proposed
+      ? await withProposedPluginConfigStores(new Map([[proposed.path, {
+        store: proposed, sourceIdentity: options.plugin.sourceIdentity,
+      }]]), prepare)
       : await prepare();
     commandCandidateCleanup.set(plan, cleanup);
     plan.warnings.push(...retainedLegacyTargets.map((target) =>
@@ -527,7 +529,7 @@ export async function preparePluginConfigApply(
       if (candidate?.routeConfigEvidence) layers.push({ pluginName: target.producer.pluginName, scope: 'user' });
     }
     const references = await collectPluginConfigReferenceEvidence({ plugin: options.plugin, plugins: referencePlugins,
-      profiles: layers, cwd: options.cwd, env: options.env, ...catalogRefs });
+      layers, cwd: options.cwd, env: options.env, ...catalogRefs });
     const commandPackageEvidence = entries.map(({ evidence }) => evidence);
     return { plan, retainedLegacyTargets, retainedLegacyObservations, commandPackages: commands.packages, commandDiscoveryErrors: commands.errors,
       commandPackageEvidence, commandPackageReviews: commandPackageEvidence.flatMap(({ review }) => review ? [review] : []),
