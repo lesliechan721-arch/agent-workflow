@@ -99,7 +99,7 @@ aw plugin install dev-workflow --scope user
 ## 边界
 
 - **只读与设计硬边界**：`dev-research` 默认零写入对话直答，不进入 `spec.md` 仪式；`dev-design` 严格停在写代码之前；`dev-workflow` 的积压分诊/复盘路线、`dev-retro` 与 `dev-guard-author` 维护模式阶段 1 严格只读暂停，仅在确认批准后改仓库、本仓一手 Skill 源码、原生静态门禁或账本（严禁修改已安装插件缓存与构建生成物）；`dev-handoff` 默认仅写系统临时目录且脱敏为 `<REDACTED>`，不覆写活跃 `plan.md`；`dev-investigate`、`dev-review`（含独立边界实测）只读报告，不直接修改产品代码；自动收口中的独立 `dev-verify` 严守不改产品仓（脚本落本轮证据目录并提议沉淀）。
-- **过程目录与 Git 边界**：`dev-implement` / `dev-workflow` 的 `.dev-workflows/<task>/` 过程目录默认不自动 `git add` 或提交且完成后保留；同波并发写入才创建临时 worktree 并于合回后清理；显式暂停默认不在主分支自动创建 `wip:` commit，实施中绝不自动 `git push` 或建 PR。
+- **过程目录与 Git 边界**：`dev-implement` / `dev-workflow` / `dev-design` 未入 Git 追踪的 `.dev-workflows/<task>/` 过程目录默认锚定主工作树根、不自动 `git add` 或提交且完成后保留；同波并发写入才创建临时切片 worktree 并于合回后清理；显式暂停默认不自动创建 `wip:` commit，实施中绝不自动 `git push` 或建 PR。
 - **外部传输边界**：遵循 `agent-subagent` 统一裁决优先级——任务明确禁止外发时绝对限定宿主原生，基座将 `routingMode` 设为 `native-only` 时同样全局限定原生。
 - **验证与防呆边界**：原生静态门禁、自缩减棘轮与 CI 接线由手动 `$dev-guard-author` 建基与常态维护（坏基线即停不改业务源码，维护期只改静态检查脚本/基线/CI，对运行/形式化验证资产与 Agent 指令文档漂移只探不代劳）；长期项目运行验证 Skill 由手动 `$dev-verify-author` 建设与维护，高危形式化验证 Skill 由手动 `$dev-formal-verify-author` 建设与维护（两者维护期均严禁修改产品源码）；`$dev-retro` 聚焦会话环境摩擦复盘与本仓一手 Skill 改进，统一两阶段审批，仅对重复出现 ≥2 次的系统性错误类启动架构级硬化；部署、删真实数据、强推共享分支、对外发信等不可逆动作仍需明确授权。
 - **跨会话双态账本**：主工作树 `.dev-workflows/backlog.md` 存放自包含 `open` / `deferred` 双态卡片——写入型开发收口对跨范围实证项在安全条件（账本已被忽略或位于非 Git 目录且已存在，且非必过门禁失败）下免确认自动记卡并附分档回执，只读入口与未忽略的 Git 仓（含已跟踪账本）仍须写前确认；统一由 `$dev-workflow` 一屏四桶整理核实并路由消费，消费落地/失效/关闭即删卡并回显，子代理禁写，常规开发启动零读取。
