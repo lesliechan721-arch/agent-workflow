@@ -11,7 +11,7 @@
 ### 1.1 先停新分派，再按分支最小读取定锚
 
 1. **冻结新分派**：先停止受影响的新子代理启动，防止叠加冲突写入者。
-2. **最小读取（按 `references/workspace.md` 过程根绝对路径读取，不重读全目录历史）**：
+2. **最小读取（按 `references/workspace.md` 解析任务目录绝对路径，默认 `<过程根>/.dev-workflows/<task>/`，不重读全目录历史）**：
    - **分支 A（存在活跃 `runs/<round>/plan.md`）**：只读四份锚点恢复全局态势：
      - `<task>/spec.md` **Part I**（如有，明确边界与已确认决策）；
      - 活跃 `<task>/runs/<round>/plan.md`（`Stage`、`Budget`、切片状态表与活跃执行句柄）；
@@ -47,5 +47,5 @@
 1. **停开新分派**：不再启动新子代理；正在进行的原子步尽量安全收尾，或保留活跃外部 `run` 句柄供下次恢复接手。
 2. **共享当前集成工作区默认不自动建 `wip:` commit**：无论当前集成工作区为主工作树还是独立任务 worktree，均保持本地分支历史干净，不静默创建 `wip:` 提交，也不自动 `git add` 过程目录。**仅当用户明确要求提交，或独占临时切片 worktree 需跨会话保活未合并改动时**，才按需在当前临时切片分支提交并记录 commit SHA。
 3. **按分支保存停点**：
-   - **分支 A（存在活跃 `runs/<round>/`）**：主协调者按 `assets/resume-template.md` 独占写入过程根绝对路径下的 `<task>/runs/<round>/handoffs/resume.md`（只记当前 `Stage`、`Budget`、停点差集、工作树/worktree 现状、活跃句柄与恢复第一动作，不重复抄写全表），并同步更新 `plan.md` 与 `decisions.tsv`（如有），向用户汇报当前停点、`resume.md` 路径与下次续跑入口。
+   - **分支 A（存在活跃 `runs/<round>/`）**：主协调者按 `assets/resume-template.md` 独占写入任务目录绝对路径下的 `runs/<round>/handoffs/resume.md`（只记当前 `Stage`、`Budget`、停点差集、工作树/worktree 现状、活跃句柄与恢复第一动作，不重复抄写全表），并同步更新 `plan.md` 与 `decisions.tsv`（如有），向用户汇报当前停点、`resume.md` 路径与下次续跑入口。
    - **分支 B（非轮次或 Tier 0 轻任务，无 `runs/`）**：保留已有 `spec.md`/`prototypes/`/`reviews/` 或当前集成工作区现状，**不新建 `runs/` 目录**；直接在回复中汇报停点、已核验事实、原累计预算与下次恢复第一动作。

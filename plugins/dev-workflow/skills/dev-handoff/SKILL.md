@@ -34,7 +34,7 @@ metadata:
 3. **`Suggested Skills`**
    - 列出下一会话建议加载或显式调用的 Skill 名称及一句话用途（无则写 `无特定要求`）。
 4. **已有产物路径 / URL 指针（严禁复制正文）**
-   - 用列表给出绝对路径或 URL 与一句话角色：如 `spec.md`、`plan.md`、`handoffs/resume.md`、`decisions.tsv`、`research/<topic>.md`、ADR、关键源码、测试日志、PR/issue URL（未入 Git 追踪的 `.dev-workflows/<task>/` 在非子模块、非裸仓 Git 仓中默认位于主工作树根，或当前 `<wt>` 顶部标注 `过程根：权威副本位于 <wt>` 的沙箱降级副本）。
+   - 用列表给出绝对路径或 URL 与一句话角色：如 `spec.md`、`plan.md`、`handoffs/resume.md`、`decisions.tsv`、`research/<topic>.md`、ADR、关键源码、测试日志、PR/issue URL（未入 Git 追踪的 `.dev-workflows/<task>/` 在非子模块、非裸仓 Git 仓中默认位于主工作树根，或当前 `<wt>` 已存在的未追踪任务目录，如顶部标注 `过程根：权威副本位于 <wt>` 的沙箱降级副本）。
    - **只写指针，不重复粘贴上述文档正文、大段 diff 或完整 commit 列表**。
 5. **未决阻塞、避坑记录与恢复第一动作**
    - 尚未解决的阻塞、已排除的错误方向/环境坑点（防止下一会话重复踩坑）、未落盘的用户口头偏好。
