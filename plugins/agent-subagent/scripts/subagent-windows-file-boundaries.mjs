@@ -9,6 +9,7 @@ import { fixtureCommandHost, pluginBinding } from './fixtures/managed-adapter.mj
 import { pathToFileURL } from 'node:url';
 import { guideRuntimeScripts } from './fixtures/guide-runtime-resources.mjs';
 import { qualificationAdapter, waitForCommunication, receipt, checkQualificationResult, checkQualificationExport } from './fixtures/windows-qualification.mjs';
+import { windowsOperation } from './fixtures/windows-powershell.mjs';
 
 // Explicit fake-only qualification. Product source is copied unchanged.
 const emit = (phase, pass, code, details = {}) => process.stdout.write(`AW_SUBAGENT_WINDOWS_QUALIFICATION ${JSON.stringify({ phase, pass, code, ...details })}\n`);
@@ -152,7 +153,7 @@ async function main() {
       try {
         if (!(await fs.stat(parent)).isDirectory()) continue;
         candidate = await fs.mkdtemp(path.join(parent, 'aw-cross-volume-'));
-        const result = await platform.windowsOperation(volumeSource, { left: await fs.realpath(directory), right: await fs.realpath(candidate) });
+        const result = await windowsOperation(volumeSource, { left: await fs.realpath(directory), right: await fs.realpath(candidate) });
         if (result?.differentRoots && result?.differentVolumes && result?.fixed) { workspace = await fs.realpath(candidate); break; }
       } catch (error) {
         if (candidate) { await fs.rm(candidate, { recursive: true, force: true }); throw error; }
