@@ -6,7 +6,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { fail, RuntimeError } from './contracts.mjs';
-import { readWindowsShim, windowsPowerShellEnvironment, windowsShimEnvironment } from '../introspection/executable.mjs';
+import { readWindowsShim, windowsShimEnvironment } from '../introspection/executable.mjs';
 import { windowsJobExecutable, windowsNativeOperation } from './windows-native.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -19,55 +19,21 @@ function windowsSystemExecutable(...parts) {
   return path.join(root, 'System32', ...parts);
 }
 
-const windowsPowerShell = () => windowsSystemExecutable('WindowsPowerShell', 'v1.0', 'powershell.exe');
-
-function nativeFailure(error, operation, started, timeoutMs, phase = 'execute') {
+function nativeFailure(error, operation, started, timeoutMs) {
   const systemCode = ['ENOENT', 'EACCES', 'EPERM', 'ENOMEM', 'EAGAIN', 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'].includes(error.code) ? error.code : null;
-  const reason = phase === 'parse' ? 'invalidJson'
-    : systemCode === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'outputLimit'
-      : error.killed === true ? 'timeout'
-        : systemCode !== null ? 'launchFailed'
-          : Number.isSafeInteger(error.code) ? 'processExit' : 'executionFailed';
+  const reason = systemCode === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'outputLimit'
+    : error.killed === true ? 'timeout'
+      : systemCode !== null ? 'launchFailed'
+        : Number.isSafeInteger(error.code) ? 'processExit' : 'executionFailed';
   // Native errors can contain commands, inputs and raw output. Expose only
   // fixed categories and scalar process evidence.
   const diagnostic = {
-    operation, phase, reason, elapsedMs: Math.round(performance.now() - started), timeoutMs,
+    operation, phase: 'execute', reason, elapsedMs: Math.round(performance.now() - started), timeoutMs,
     exitCode: Number.isSafeInteger(error.code) ? error.code : null, systemCode,
     signal: ['SIGTERM', 'SIGKILL', 'SIGINT', 'SIGABRT', 'SIGBREAK'].includes(error.signal) ? error.signal : null,
     killed: error.killed === true,
   };
   fail('platformOperationFailed', `A native Windows identity, access-control, or process operation failed. ${JSON.stringify(diagnostic)}`);
-}
-
-// Only fixed program text reaches PowerShell. Paths, identities and arguments
-// are JSON data in an environment value, never executable command text.
-export async function windowsOperation(source, input = {}, operation = 'other') {
-  const executable = windowsPowerShell();
-  // Cold PowerShell startup and ACL operations can exceed 15 seconds on CI.
-  const timeoutMs = 30000;
-  const started = performance.now();
-  let phase = 'execute';
-  const script = [
-    "$ErrorActionPreference = 'Stop'",
-    '[Environment]::SetEnvironmentVariable("PSModulePath", [IO.Path]::Combine($PSHOME, "Modules"), "Process")',
-    '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)',
-    "$data = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:AW_SUBAGENT_PLATFORM_INPUT)) | ConvertFrom-Json",
-    source,
-  ].join('\n');
-  try {
-    const { stdout } = await execFileAsync(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
-      shell: false, windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024,
-      env: {
-        ...windowsPowerShellEnvironment(process.env),
-        AW_SUBAGENT_PLATFORM_INPUT: Buffer.from(JSON.stringify(input)).toString('base64'),
-        AW_SUBAGENT_NATIVE_OPERATION: operation,
-      },
-    });
-    phase = 'parse';
-    return stdout.trim() ? JSON.parse(stdout) : null;
-  } catch (error) {
-    nativeFailure(error, 'windowsOperation', started, timeoutMs, phase);
-  }
 }
 
 export async function currentUserIdentity() {
