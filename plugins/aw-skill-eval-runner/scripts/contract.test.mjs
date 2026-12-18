@@ -7,10 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const root = realpathSync(process.env.AW_PLUGIN_ROOT);
-const context = process.env.AW_PLUGIN_CONTEXT
-  ? JSON.parse(readFileSync(process.env.AW_PLUGIN_CONTEXT, 'utf8'))
-  : null;
-const sourceRoot = context?.sourceRoot ?? fileURLToPath(new URL('../', import.meta.url));
+const sourceRoot = process.env.AW_PLUGIN_SOURCE_ROOT ?? fileURLToPath(new URL('../', import.meta.url));
 const repoCliEntry = path.resolve(sourceRoot, '..', '..', 'packages', 'cli', 'dist', 'index.js');
 const windows = process.platform === 'win32';
 

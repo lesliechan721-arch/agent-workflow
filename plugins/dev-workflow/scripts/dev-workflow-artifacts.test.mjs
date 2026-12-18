@@ -9,11 +9,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const manifest = JSON.parse(await readFile(path.join(root, '.agents-plugin/plugin.json'), 'utf8'));
-const testContext = process.env.AW_PLUGIN_CONTEXT
-  ? JSON.parse(await readFile(process.env.AW_PLUGIN_CONTEXT, 'utf8'))
-  : undefined;
-const sourceRoot = testContext?.sourceRoot ?? root;
-const sourceManifest = testContext
+const isBuiltBundle = Boolean(process.env.AW_PLUGIN_SOURCE_ROOT);
+const sourceRoot = process.env.AW_PLUGIN_SOURCE_ROOT ?? root;
+const sourceManifest = isBuiltBundle
   ? JSON.parse(await readFile(path.join(sourceRoot, '.agents-plugin/plugin.json'), 'utf8'))
   : manifest;
 
@@ -201,7 +199,7 @@ test('declares the pure-static 16-Skill dev-workflow manifest with verifyPool, r
   ]) {
     assert.ok(!manifest.requires.aw.capabilities.includes(unused), unused);
   }
-  if (testContext) {
+  if (isBuiltBundle) {
     for (const field of Object.values(manifest.config.fields)) {
       const candidate = field.properties.candidates.items;
       assert.deepEqual(candidate.suggestions.targets, ['model', 'minEffort', 'maxEffort']);
@@ -234,7 +232,7 @@ test('declares the pure-static 16-Skill dev-workflow manifest with verifyPool, r
   assert.deepEqual(Object.keys(sourceManifest.buildConfig.skillIncludes).sort(), [
     'core-rules', 'design-playbook', 'implement-playbook', 'implementer-delegation', 'principles-design', 'principles-execution', 'research-playbook', 'retro-playbook',
   ]);
-  if (testContext) {
+  if (isBuiltBundle) {
     assert.equal(manifest.buildConfig?.skillIncludes, undefined);
     assert.equal(manifest.buildConfig?.skillRuntimeFiles, undefined);
   }
@@ -260,7 +258,7 @@ const sharedStaticGuardContract = await readFile(path.join(sourceRoot, 'shared/r
 const sharedRuntimeInvariants = await readFile(path.join(sourceRoot, 'shared/references/runtime-invariants.md'), 'utf8');
 const sourceTestingLadder = await readFile(path.join(sourceRoot, 'skills/dev-tdd/references/testing-ladder.md'), 'utf8');
 
-if (testContext) {
+if (isBuiltBundle) {
   for (const [label, skillsRoot, isGeneric] of [
     ['canonical', path.join(root, 'skills'), false],
     ['generic', path.join(root, 'generic/skills'), true],
@@ -553,7 +551,7 @@ if (testContext) {
 
 // Test Value Gate: execute the shipped append-only decision ledger, checking its file and exit status.
 test('shipped decision ledger accepts implement phase, escapes literal flags, preserves history, and rejects invalid logs', async (t) => {
-  const scriptSource = testContext
+  const scriptSource = isBuiltBundle
     ? path.join(root, 'skills/dev-implement/scripts/decision-log.mjs')
     : path.join(sourceRoot, 'shared/scripts/decision-log.mjs');
   const directory = await mkdtemp(path.join(os.tmpdir(), 'aw-dev-workflow-ledger-'));
@@ -683,7 +681,7 @@ test('shipped decision ledger accepts implement phase, escapes literal flags, pr
 });
 
 test('decision-log supports --file <path> and --file=<path> aliases and rejects invalid --file combinations', async (t) => {
-  const scriptSource = testContext
+  const scriptSource = isBuiltBundle
     ? path.join(root, 'skills/dev-implement/scripts/decision-log.mjs')
     : path.join(sourceRoot, 'shared/scripts/decision-log.mjs');
   const directory = await mkdtemp(path.join(os.tmpdir(), 'aw-dev-workflow-ledger-file-flag-'));
@@ -829,7 +827,7 @@ test('decision-log supports --file <path> and --file=<path> aliases and rejects 
 });
 
 // Exercise the actual distributed CLI in a fresh directory, including its Git and filesystem boundaries.
-const backlogScript = testContext
+const backlogScript = isBuiltBundle
   ? path.join(root, 'skills/dev-workflow/scripts/backlog.mjs')
   : path.join(sourceRoot, 'shared/scripts/backlog.mjs');
 

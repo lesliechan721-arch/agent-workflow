@@ -83,6 +83,7 @@ aw dev plugin build plugins/demo --json
 ```
 
 - **单插件闭环**：`scripts.tests.node` 注册确定性 Node 测试；覆盖已有构建输出须显式加 `--force --yes`；涉及共享 provider 或被依赖插件改动时，按依赖顺序核验受影响消费者。
+- **测试环境变量与平台无关去重**：测试运行器（`AW_PLUGIN_EVENT=test`）在平台无关批次与目标平台批次均注入 `AW_PLUGIN_ROOT`（隔离测试 bundle 根）与 `AW_PLUGIN_SOURCE_ROOT`（经 `realpath` 规范化的插件源码目录绝对路径）。确认不依赖目标平台上下文或投影差异的测试文件，可在源码 `.agents-plugin/test-platform-agnostic.json` 登记精确插件相对路径（正斜杠、不带 `./`，不允许 glob），按 `target-platform-agnostic` 单次执行并通过 `AW_PLUGIN_SOURCE_ROOT` 读取源码或夹具；声明为平台无关的测试仍由运行器严格拦截读取 `AW_PLUGIN_CONTEXT` 与 `AW_PLUGIN_PLATFORM`（即使捕获异常也会 fail-closed 失败）。**只读作者契约边界**：运行器隔离 bundle 拷贝并守卫平台上下文，**不在 OS 层对 `sourceRoot` 挂载只读文件系统**；测试按公开契约严禁向 `AW_PLUGIN_SOURCE_ROOT` 写入、修改或删除文件。
 - **删除插件源**：先核对反向依赖与 Git 状态，再执行 `aw dev plugin remove <plugin> --yes --json`。该命令要求目标已存在于 Git `HEAD` 且内容、权限位与目录形态与 `HEAD` 完全一致（含未跟踪、ignored 或符号链接均会拒绝）；遇保护性拒绝时报告根因，严禁改用 `rm -rf` 或改写 `HEAD`。
 - **源码取证与物化**：
   - 纯静态取证（不运行插件代码、build 或 renderer）：`aw dev review inspect <target> --view review --json`；只有 `ready` final 代表匹配当前输入。

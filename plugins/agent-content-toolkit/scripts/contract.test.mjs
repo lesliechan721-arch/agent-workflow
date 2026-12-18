@@ -5,10 +5,9 @@ import path from 'node:path';
 import test from 'node:test';
 
 const root = realpathSync(process.env.AW_PLUGIN_ROOT);
-const testContext = process.env.AW_PLUGIN_CONTEXT
-  ? JSON.parse(readFileSync(process.env.AW_PLUGIN_CONTEXT, 'utf8'))
+const sourceRoot = process.env.AW_PLUGIN_SOURCE_ROOT
+  ? realpathSync(process.env.AW_PLUGIN_SOURCE_ROOT)
   : undefined;
-const sourceRoot = testContext?.sourceRoot ? realpathSync(testContext.sourceRoot) : undefined;
 const windows = process.platform === 'win32';
 const modelCallableSkills = ['agent-content'];
 const manualSkills = ['audit-agent-content'];

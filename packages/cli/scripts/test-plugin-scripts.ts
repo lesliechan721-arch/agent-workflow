@@ -629,6 +629,7 @@ async function runPreparedPluginTests(options: {
     await fs.ensureDir(tempDir);
     await preparePluginScriptDirectories(tempDir);
     const canonicalProjectRoot = await fs.realpath(projectRoot);
+    const canonicalSourceRoot = await fs.realpath(options.prepared.sourceRoot);
     // Keep the original test staging/import closure. Tests may dynamically
     // read support files brought in by a different declared test entry.
     await copyTestsIntoBundle({
@@ -646,7 +647,7 @@ async function runPreparedPluginTests(options: {
     const writtenContext = options.platform ? await writeTestContext({
       referencePlugins: options.referencePlugins,
       bundleRoot,
-      sourceRoot: options.prepared.sourceRoot,
+      sourceRoot: canonicalSourceRoot,
       manifest: options.prepared.manifest,
       platform: options.platform,
       scope: options.scope,
@@ -672,6 +673,7 @@ async function runPreparedPluginTests(options: {
       delete spawnEnv.AW_PLUGIN_CONTEXT;
       delete spawnEnv.AW_PLUGIN_PLATFORM;
     }
+    spawnEnv.AW_PLUGIN_SOURCE_ROOT = canonicalSourceRoot;
     spawnEnv.NODE_PATH = '';
     removeNativeToolEnvironment(spawnEnv);
     const closure = getNativeToolConsumerClosure(await loadPluginNativeToolClosure(bundleRoot, options.prepared.manifest), 'plugin-test', 'node');

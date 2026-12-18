@@ -6,15 +6,13 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const context = process.env.AW_PLUGIN_CONTEXT
-  ? JSON.parse(readFileSync(process.env.AW_PLUGIN_CONTEXT, 'utf8'))
-  : null;
-if (context) {
-  assert.equal(context.event, 'test');
-  assert.equal(context.plugin.name, 'aw-development-toolkit');
-  assert.equal(path.isAbsolute(context.sourceRoot), true);
+const sourceRootEnv = process.env.AW_PLUGIN_SOURCE_ROOT;
+if (sourceRootEnv) {
+  assert.equal(process.env.AW_PLUGIN_EVENT, 'test');
+  assert.equal(process.env.AW_PLUGIN_NAME, 'aw-development-toolkit');
+  assert.equal(path.isAbsolute(sourceRootEnv), true);
 }
-const sourceRoot = context?.sourceRoot ?? fileURLToPath(new URL('../', import.meta.url));
+const sourceRoot = sourceRootEnv ?? fileURLToPath(new URL('../', import.meta.url));
 const devEvalRoot = path.join(sourceRoot, 'skills', 'develop-aw', 'evals');
 const materializeEvalRoot = path.join(sourceRoot, 'skills', 'aw-materialize', 'evals');
 const devCases = JSON.parse(readFileSync(path.join(devEvalRoot, 'method-cases.json'), 'utf8')).cases;
