@@ -329,6 +329,9 @@ it.skipIf(process.platform === 'win32')('captures, edits, previews and applies a
   try {
     await call('/api/sources/execute', 'POST', { action: 'add', id: 'team', path: catalog, primary: true, autoCheck: false, yes: true });
     await call('/api/sources/execute', 'POST', { action: 'sync', id: 'team', yes: true });
+    expect(await call(packageSync + '/preview', 'POST', {})).toMatchObject({
+      dryRun: true, changes: [], confirmation: { required: true, provided: false },
+    });
     await call(packageSync, 'POST', { yes: true });
     const spec = { id: 'base', name: 'Base', selections: [{ pluginId, layers: [{ layer: 'common', includeFields: ['mode'] }] }] };
     await call(profiles, 'POST', { spec });
