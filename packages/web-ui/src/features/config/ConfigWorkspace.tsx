@@ -29,14 +29,17 @@ import {
   cloneValue,
   collectExternalValueRefPlugins,
   countSectionItems,
-  createEmptyObjectFromSchema,
   deriveConfigSections,
-  isRecord,
   isStoredInCurrentLayer,
   needsConfirmation,
-  resolveObjectProperties,
   validateDraftFields,
 } from './configEngine.ts';
+import {
+  clearRecordPrefix,
+  collectActiveKvPaths,
+  ConfigTopLevelFieldControl,
+  pruneRecordToActivePaths,
+} from './ConfigFormBody.tsx';
 import { ConfigIcon } from './ConfigIcons.tsx';
 import { getConfigMessages } from './configMessages.ts';
 import type {
@@ -52,24 +55,16 @@ import type {
 } from './configTypes.ts';
 import {
   KvDraftContext,
-  KvObjectControl,
-  ObjectPropertiesEditor,
   ProvenanceInline,
-  ScalarArrayControl,
-  ScalarFieldControl,
   SensitiveFieldRow,
-  SetFieldControl,
   type KvDraftStore,
   type KvFieldErrorKind,
   type KvRowItem,
 } from './FieldRenderers.tsx';
 import {
   createRowIdentityRegistry,
-  kvProperty,
   kvRoot,
-  kvRow,
   type KvScopePath,
-  type RowIdentityRegistry,
 } from './rowIdentity.ts';
 import { SuggestionsModal } from './SuggestionsModal.tsx';
 import styles from './ConfigWorkspace.module.css';
@@ -137,81 +132,6 @@ const CORRUPT_STORE_CODES = new Set([
 ]);
 
 const EMPTY_FIELDS: Record<string, ConfigSchemaField> = {};
-
-function clearRecordPrefix<T>(
-  prev: Record<string, T>,
-  prefix: string,
-): Record<string, T> {
-  let changed = false;
-  const next: Record<string, T> = {};
-  for (const [path, val] of Object.entries(prev)) {
-    if (path === prefix || path.startsWith(`${prefix}.`)) {
-      changed = true;
-    } else {
-      next[path] = val;
-    }
-  }
-  return changed ? next : prev;
-}
-
-function pruneRecordToActivePaths<T>(
-  prev: Record<string, T>,
-  activePaths: ReadonlyMap<string, string>,
-): Record<string, T> {
-  let changed = false;
-  const next: Record<string, T> = {};
-  for (const [path, val] of Object.entries(prev)) {
-    if (activePaths.has(path)) {
-      next[path] = val;
-    } else {
-      changed = true;
-    }
-  }
-  return changed ? next : prev;
-}
-
-// Project active draft scopes onto the current schema paths for validation.
-function collectActiveKvPaths(
-  fields: Record<string, ConfigSchemaField>,
-  draftValues: Record<string, unknown>,
-  isCommonLayer: boolean,
-  rowIdentity: RowIdentityRegistry,
-): Map<string, string> {
-  const active = new Map<string, string>();
-
-  function visit(
-    field: ConfigSchemaField,
-    value: unknown,
-    objectPath: string,
-    kvScopePath: KvScopePath,
-    isTopLevel = false,
-  ): void {
-    if (isCommonLayer && field.platformOnly) return;
-    if (field.type === 'object') {
-      if (field.properties) {
-        if (isTopLevel && !isRecord(value) && !field.required) return;
-        const obj = isRecord(value) ? value : {};
-        const { properties } = resolveObjectProperties(field, obj);
-        for (const [key, prop] of Object.entries(properties)) {
-          visit(prop, obj[key], `${objectPath}.${key}`, kvProperty(kvScopePath, key));
-        }
-      } else if (field.additionalProperties) {
-        active.set(kvScopePath, objectPath);
-      }
-    } else if (field.type === 'array' && field.items?.type === 'object' && Array.isArray(value)) {
-      const itemSchema = field.items;
-      value.forEach((item, index) => {
-        if (!isRecord(item)) return;
-        visit(itemSchema, item, `${objectPath}.${index}`, kvRow(kvScopePath, rowIdentity.getRowId(item)));
-      });
-    }
-  }
-
-  for (const [key, field] of Object.entries(fields)) {
-    visit(field, draftValues[key], key, kvRoot(key), true);
-  }
-  return active;
-}
 
 export function ConfigWorkspace({
   pluginId,
@@ -1243,175 +1163,32 @@ export function ConfigWorkspace({
       );
     }
 
-    if (field.type === 'set') {
-      return (
-        <div key={key} className={styles.settingRowStacked}>
-          <div className={styles.settingTitleLine}>
-            <span className={styles.settingTitle}>{field.title ?? key}</span>
-            <ProvenanceInline
-              entry={entry}
-              isDirty={fieldDirty}
-              isCommonLayer={isCommonLayer}
-              canRestore={canRestore}
-              locale={locale}
-              onRestore={() => restoreField(key)}
-            />
-          </div>
-          <SetFieldControl
-            fieldPath={key}
-            field={field}
-            label={field.title ?? key}
-            value={draftValues[key]}
-            error={visibleValidationErrors[key]}
-            locale={locale}
-            onChange={(next) => updateFieldDraft(key, next)}
-            onOpenSuggestions={(spec) => setSuggestionsTarget(spec)}
-          />
-        </div>
-      );
-    }
-
-    if (field.type === 'object' && field.properties) {
-      const objVal = isRecord(draftValues[key]) ? draftValues[key] : null;
-      return (
-        <div key={key} className={styles.settingRowStacked}>
-          <div className={styles.settingTitleLine}>
-            <span className={styles.settingTitle}>{field.title ?? key}</span>
-            <ProvenanceInline
-              entry={entry}
-              isDirty={fieldDirty}
-              isCommonLayer={isCommonLayer}
-              canRestore={canRestore}
-              locale={locale}
-              onRestore={() => restoreField(key)}
-            />
-          </div>
-          {field.description ? <p className={styles.settingDesc}>{field.description}</p> : null}
-          {objVal || field.required ? (
-            <ObjectPropertiesEditor
-              objectPath={key}
-              kvScopePath={kvRoot(key)}
-              objectSchema={field}
-              value={objVal ?? {}}
-              isCommonLayer={isCommonLayer}
-              locale={locale}
-              validationErrors={visibleValidationErrors}
-              localValues={draftValues}
-              externalPluginValues={externalPluginValues}
-              availablePlatforms={availablePlatforms}
-              onSwitchPlatform={(target) => requestLayerSwitch(target)}
-              onChange={(nextObj) => updateFieldDraft(key, nextObj)}
-              onOpenSuggestions={(spec) => setSuggestionsTarget(spec)}
-            />
-          ) : (
-            <div>
-              <button
-                type="button"
-                className="btn btn-soft"
-                onClick={() => updateFieldDraft(key, createEmptyObjectFromSchema(field))}
-              >
-                <Icon name="plus" size="xs" />
-                <span>{cm.configureObjectBtn}</span>
-              </button>
-            </div>
-          )}
-        </div>
-      );
-    }
-
-    if (field.type === 'object' && field.additionalProperties) {
-      return (
-        <div key={key} className={styles.settingRowStacked}>
-          <div className={styles.settingTitleLine}>
-            <span className={styles.settingTitle}>{field.title ?? key}</span>
-            <ProvenanceInline
-              entry={entry}
-              isDirty={fieldDirty}
-              isCommonLayer={isCommonLayer}
-              canRestore={canRestore}
-              locale={locale}
-              onRestore={() => restoreField(key)}
-            />
-          </div>
-          <KvObjectControl
-            key={key}
-            kvScopePath={kvRoot(key)}
-            fieldPath={key}
-            label={field.title ?? key}
-            description={field.description}
-            valueSchema={typeof field.additionalProperties === 'object' ? field.additionalProperties : undefined}
-            value={isRecord(draftValues[key]) ? (draftValues[key] as Record<string, unknown>) : undefined}
-            error={visibleValidationErrors[key]}
-            validationErrors={visibleValidationErrors}
-            locale={locale}
-            onChange={(next) => updateFieldDraft(key, Object.keys(next).length > 0 ? next : undefined)}
-          />
-        </div>
-      );
-    }
-
-    if (field.type === 'array' && field.items && field.items.type !== 'object') {
-      const itemType =
-        field.items.type === 'number' || field.items.type === 'boolean'
-          ? field.items.type
-          : 'string';
-      return (
-        <div key={key} className={styles.settingRowStacked}>
-          <div className={styles.settingTitleLine}>
-            <span className={styles.settingTitle}>{field.title ?? key}</span>
-            <ProvenanceInline
-              entry={entry}
-              isDirty={fieldDirty}
-              isCommonLayer={isCommonLayer}
-              canRestore={canRestore}
-              locale={locale}
-              onRestore={() => restoreField(key)}
-            />
-          </div>
-          <ScalarArrayControl
-            label={field.title ?? key}
-            description={field.description}
-            itemType={itemType}
-            value={draftValues[key]}
-            error={visibleValidationErrors[key]}
-            locale={locale}
-            onChange={(next) => updateFieldDraft(key, next)}
-          />
-        </div>
-      );
-    }
-
     return (
-      <div key={key} className={styles.settingRow}>
-        <div className={styles.settingText}>
-          <div className={styles.settingTitleLine}>
-            <span className={styles.settingTitle}>{field.title ?? key}</span>
-            <ProvenanceInline
-              entry={entry}
-              isDirty={fieldDirty}
-              isCommonLayer={isCommonLayer}
-              canRestore={canRestore}
-              locale={locale}
-              onRestore={() => restoreField(key)}
-            />
-          </div>
-          {field.description ? <p className={styles.settingDesc}>{field.description}</p> : null}
-        </div>
-        <div className={styles.settingControl}>
-          <ScalarFieldControl
-            fieldPath={key}
-            field={field}
-            label={field.title ?? key}
-            value={draftValues[key]}
-            localValues={draftValues}
-            externalPluginValues={externalPluginValues}
-            error={visibleValidationErrors[key]}
+      <ConfigTopLevelFieldControl
+        key={key}
+        fieldKey={key}
+        field={field}
+        value={draftValues[key]}
+        isCommonLayer={isCommonLayer}
+        locale={locale}
+        validationErrors={visibleValidationErrors}
+        localValues={draftValues}
+        externalPluginValues={externalPluginValues}
+        availablePlatforms={availablePlatforms}
+        titleExtra={
+          <ProvenanceInline
+            entry={entry}
+            isDirty={fieldDirty}
+            isCommonLayer={isCommonLayer}
+            canRestore={canRestore}
             locale={locale}
-            onChange={(next) => updateFieldDraft(key, next)}
-            onOpenSuggestions={(spec) => setSuggestionsTarget(spec)}
+            onRestore={() => restoreField(key)}
           />
-        </div>
-      </div>
+        }
+        onSwitchPlatform={(target) => requestLayerSwitch(target)}
+        onChange={(next) => updateFieldDraft(key, next)}
+        onOpenSuggestions={(spec) => setSuggestionsTarget(spec)}
+      />
     );
   }
 

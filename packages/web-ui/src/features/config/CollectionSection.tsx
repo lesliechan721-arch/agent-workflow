@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from 'react';
+import { useState, type ReactElement, type ReactNode } from 'react';
 
 import { Icon } from '../../components/Icons.tsx';
 import { TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
@@ -43,6 +43,8 @@ interface CollectionSectionProps {
   localValues: Record<string, unknown>;
   externalPluginValues: Record<string, Record<string, unknown>>;
   availablePlatforms: readonly PlatformTarget[];
+  hideHeader?: boolean;
+  headerExtra?: ReactNode;
   onSwitchPlatform: (target: PlatformTarget) => void;
   onChange: (nextValue: unknown) => void;
   onRestore: () => void;
@@ -63,6 +65,8 @@ export function CollectionSection({
   localValues,
   externalPluginValues,
   availablePlatforms,
+  hideHeader = false,
+  headerExtra,
   onSwitchPlatform,
   onChange,
   onRestore,
@@ -134,23 +138,36 @@ export function CollectionSection({
 
     return (
       <section aria-label={fieldTitle} className={styles.sectionBlock}>
-        <div className={styles.secBar}>
-          <div className={styles.secBarLeft}>
-            <h2 className={styles.secSubtitle}>{fieldTitle}</h2>
-            <ProvenanceInline
-              entry={entry}
-              isDirty={isDirty}
-              isCommonLayer={isCommonLayer}
-              canRestore={canRestore}
-              locale={locale}
-              onRestore={onRestore}
-            />
+        {!hideHeader ? (
+          <div className={styles.secBar}>
+            <div className={styles.secBarLeft}>
+              <h2 className={styles.secSubtitle}>{fieldTitle}</h2>
+              <ProvenanceInline
+                entry={entry}
+                isDirty={isDirty}
+                isCommonLayer={isCommonLayer}
+                canRestore={canRestore}
+                locale={locale}
+                onRestore={onRestore}
+              />
+            </div>
+            {headerExtra}
+            <button type="button" className="btn btn-soft" disabled={!canAdd} onClick={handleAdd}>
+              <Icon name="plus" size="xs" />
+              <span>{m.addItem}</span>
+            </button>
           </div>
-          <button type="button" className="btn btn-soft" disabled={!canAdd} onClick={handleAdd}>
-            <Icon name="plus" size="xs" />
-            <span>{m.addItem}</span>
-          </button>
-        </div>
+        ) : (
+          <div className={styles.secBar}>
+            <div className={styles.secBarLeft}>
+              <span className={styles.originMuted}>{items.length} {m.nestedCountSuffix}</span>
+            </div>
+            <button type="button" className="btn btn-soft" disabled={!canAdd} onClick={handleAdd}>
+              <Icon name="plus" size="xs" />
+              <span>{m.addItem}</span>
+            </button>
+          </div>
+        )}
 
         {field.description ? <p className={styles.secDesc}>{field.description}</p> : null}
         {fieldErr ? <p className={styles.fieldError}>{fieldErr}</p> : null}
@@ -288,19 +305,22 @@ export function CollectionSection({
   if (!objValue) {
     return (
       <section aria-label={fieldTitle} className={styles.sectionBlock}>
-        <div className={styles.secBar}>
-          <div className={styles.secBarLeft}>
-            <h2 className={styles.secSubtitle}>{fieldTitle}</h2>
-            <ProvenanceInline
-              entry={entry}
-              isDirty={isDirty}
-              isCommonLayer={isCommonLayer}
-              canRestore={canRestore}
-              locale={locale}
-              onRestore={onRestore}
-            />
+        {!hideHeader ? (
+          <div className={styles.secBar}>
+            <div className={styles.secBarLeft}>
+              <h2 className={styles.secSubtitle}>{fieldTitle}</h2>
+              <ProvenanceInline
+                entry={entry}
+                isDirty={isDirty}
+                isCommonLayer={isCommonLayer}
+                canRestore={canRestore}
+                locale={locale}
+                onRestore={onRestore}
+              />
+            </div>
+            {headerExtra}
           </div>
-        </div>
+        ) : null}
         <div className={styles.emptyState}>
           <p className={styles.emptyTitle}>{m.emptyObjectTitle}</p>
           {field.description ? <p className={styles.emptyDesc}>{field.description}</p> : null}
@@ -363,32 +383,35 @@ export function CollectionSection({
 
   return (
     <section aria-label={fieldTitle} className={styles.sectionBlock}>
-      <div className={styles.secBar}>
-        <div className={styles.secBarLeft}>
-          <h2 className={styles.secSubtitle}>{fieldTitle}</h2>
-          <ProvenanceInline
-            entry={entry}
-            isDirty={isDirty}
-            isCommonLayer={isCommonLayer}
-            canRestore={canRestore}
-            locale={locale}
-            onRestore={onRestore}
-          />
+      {!hideHeader ? (
+        <div className={styles.secBar}>
+          <div className={styles.secBarLeft}>
+            <h2 className={styles.secSubtitle}>{fieldTitle}</h2>
+            <ProvenanceInline
+              entry={entry}
+              isDirty={isDirty}
+              isCommonLayer={isCommonLayer}
+              canRestore={canRestore}
+              locale={locale}
+              onRestore={onRestore}
+            />
+          </div>
+          {headerExtra}
+          {!field.required && isCommonLayer ? (
+            <button
+              type="button"
+              className={styles.textActionMuted}
+              onClick={() => {
+                kvDraftStore.clearPrefix(kvRoot(fieldKey));
+                setExpandedRowId(null);
+                onChange(undefined);
+              }}
+            >
+              {m.clearValue}
+            </button>
+          ) : null}
         </div>
-        {!field.required && isCommonLayer ? (
-          <button
-            type="button"
-            className={styles.textActionMuted}
-            onClick={() => {
-              kvDraftStore.clearPrefix(kvRoot(fieldKey));
-              setExpandedRowId(null);
-              onChange(undefined);
-            }}
-          >
-            {m.clearValue}
-          </button>
-        ) : null}
-      </div>
+      ) : null}
 
       {field.description ? <p className={styles.secDesc}>{field.description}</p> : null}
 

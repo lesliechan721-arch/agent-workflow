@@ -3,7 +3,12 @@ import { useCallback, useEffect, useRef, useState, type ReactElement } from 'rea
 import { contextRefToQuery, type ApiClient } from '../../api/apiClient.ts';
 import { Icon } from '../../components/Icons.tsx';
 import { ModalDialog } from '../../components/ModalDialog.tsx';
-import type { ActiveWorkContextRef, PlatformTarget, UiLocale } from '../../types.ts';
+import type {
+  ActiveWorkContextRef,
+  ConfigProfileDocumentDto,
+  PlatformTarget,
+  UiLocale,
+} from '../../types.ts';
 import { getConfigMessages } from './configMessages.ts';
 import type {
   ConfigSuggestionItem,
@@ -23,6 +28,11 @@ interface SuggestionsModalProps {
   platform: PlatformTarget | undefined;
   locale: UiLocale;
   apiClient: ApiClient;
+  profileDraftContext?: {
+    profileId: string;
+    pluginId: string;
+    draft: ConfigProfileDocumentDto;
+  };
   onClose: () => void;
 }
 
@@ -38,6 +48,7 @@ export function SuggestionsModal({
   platform,
   locale,
   apiClient,
+  profileDraftContext,
   onClose,
 }: SuggestionsModalProps): ReactElement | null {
   const m = getConfigMessages(locale);
@@ -47,6 +58,8 @@ export function SuggestionsModal({
 
   const abortRef = useRef<AbortController | null>(null);
   const seqRef = useRef(0);
+  const profileDraftRef = useRef(profileDraftContext);
+  profileDraftRef.current = profileDraftContext;
 
   const fetchSuggestions = useCallback(
     async (spec: SuggestionsModalTarget) => {
@@ -60,18 +73,31 @@ export function SuggestionsModal({
 
       try {
         // Strictly omit locale from suggestions requests; logical deps & schema hint remain language-invariant.
-        const body = {
-          ...contextRefToQuery(activeContext),
-          fieldPath: spec.fieldPath,
-          ...(Object.keys(spec.deps).length > 0 ? { deps: spec.deps } : {}),
-          ...(platform ? { platform } : {}),
-        };
-        const receipt = await apiClient.postPluginConfigSuggestions(
-          sourceId,
-          pluginName,
-          body,
-          controller.signal,
-        );
+        const draftCtx = profileDraftRef.current;
+        const receipt = draftCtx
+          ? await apiClient.postProfileSuggestions(
+              draftCtx.profileId,
+              {
+                ...contextRefToQuery(activeContext),
+                pluginId: draftCtx.pluginId,
+                fieldPath: spec.fieldPath,
+                ...(Object.keys(spec.deps).length > 0 ? { deps: spec.deps } : {}),
+                ...(platform ? { platform } : {}),
+                draft: draftCtx.draft,
+              },
+              controller.signal,
+            )
+          : await apiClient.postPluginConfigSuggestions(
+              sourceId,
+              pluginName,
+              {
+                ...contextRefToQuery(activeContext),
+                fieldPath: spec.fieldPath,
+                ...(Object.keys(spec.deps).length > 0 ? { deps: spec.deps } : {}),
+                ...(platform ? { platform } : {}),
+              },
+              controller.signal,
+            );
         if (controller.signal.aborted || mySeq !== seqRef.current) return;
 
         const payload = (receipt.result.data ?? {}) as ConfigSuggestionsResponseData;

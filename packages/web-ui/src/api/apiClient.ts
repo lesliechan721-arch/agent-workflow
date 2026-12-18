@@ -2,6 +2,20 @@ import type {
   ActiveWorkContextRef,
   BootstrapResponse,
   CliReceipt,
+  CommandPackageSyncData,
+  ConfigProfileApplyData,
+  ConfigProfileApplyProgressEventDto,
+  ConfigProfileApplyRequest,
+  ConfigProfileApplyStreamFrame,
+  ConfigProfileDeleteData,
+  ConfigProfileEditData,
+  ConfigProfileEditRequest,
+  ConfigProfileListData,
+  ConfigProfileSaveData,
+  ConfigProfileSaveRequest,
+  ConfigProfileShowData,
+  ConfigProfileSuggestionsRequest,
+  ConfigProfileViewRequest,
   ContextQuery,
   FsListResponse,
   LifecycleData,
@@ -16,6 +30,11 @@ import type {
   UiLocale,
   UiStateSnapshot,
 } from '../types.ts';
+
+export type ProfileApplyStreamOutcome =
+  | { kind: 'receipt'; receipt: CliReceipt<ConfigProfileApplyData> }
+  | { kind: 'error'; code: string; status: number; message?: string }
+  | { kind: 'streamDisconnected'; message?: string };
 
 export class ApiClientError extends Error {
   readonly status: number;
@@ -297,6 +316,234 @@ export function createApiClient(options: ApiClientOptions) {
         method: 'POST',
         body: {},
       });
+    },
+
+    listProfiles(
+      ctx: ContextQuery,
+      locale: UiLocale,
+      signal?: AbortSignal,
+    ): Promise<CliReceipt<ConfigProfileListData>> {
+      return request<CliReceipt<ConfigProfileListData>>(
+        `/profiles${buildContextParams(ctx, { locale })}`,
+        { signal },
+      );
+    },
+
+    getProfile(
+      id: string,
+      ctx: ContextQuery,
+      locale: UiLocale,
+      signal?: AbortSignal,
+    ): Promise<CliReceipt<ConfigProfileShowData>> {
+      return request<CliReceipt<ConfigProfileShowData>>(
+        `/profiles/${encodeURIComponent(id)}${buildContextParams(ctx, { locale })}`,
+        { signal },
+      );
+    },
+
+    saveProfile(
+      body: ConfigProfileSaveRequest,
+      signal?: AbortSignal,
+    ): Promise<CliReceipt<ConfigProfileSaveData>> {
+      return request<CliReceipt<ConfigProfileSaveData>>('/profiles', {
+        method: 'POST',
+        body,
+        signal,
+      });
+    },
+
+    validateProfile(
+      id: string,
+      body: ConfigProfileEditRequest,
+      signal?: AbortSignal,
+    ): Promise<CliReceipt<ConfigProfileEditData>> {
+      return request<CliReceipt<ConfigProfileEditData>>(
+        `/profiles/${encodeURIComponent(id)}/validate`,
+        { method: 'POST', body, signal },
+      );
+    },
+
+    editProfile(
+      id: string,
+      body: ConfigProfileEditRequest,
+      signal?: AbortSignal,
+    ): Promise<CliReceipt<ConfigProfileEditData>> {
+      return request<CliReceipt<ConfigProfileEditData>>(
+        `/profiles/${encodeURIComponent(id)}`,
+        { method: 'PUT', body, signal },
+      );
+    },
+
+    deleteProfile(
+      id: string,
+      ctx: ContextQuery,
+      signal?: AbortSignal,
+    ): Promise<CliReceipt<ConfigProfileDeleteData>> {
+      return request<CliReceipt<ConfigProfileDeleteData>>(
+        `/profiles/${encodeURIComponent(id)}${buildContextParams(ctx)}`,
+        { method: 'DELETE', signal },
+      );
+    },
+
+    getProfileConfigView(
+      id: string,
+      body: ConfigProfileViewRequest,
+      signal?: AbortSignal,
+    ): Promise<CliReceipt<Record<string, unknown>>> {
+      return request<CliReceipt<Record<string, unknown>>>(
+        `/profiles/${encodeURIComponent(id)}/config-view`,
+        { method: 'POST', body, signal },
+      );
+    },
+
+    postProfileSuggestions(
+      id: string,
+      body: ConfigProfileSuggestionsRequest,
+      signal?: AbortSignal,
+    ): Promise<CliReceipt<Record<string, unknown>>> {
+      return request<CliReceipt<Record<string, unknown>>>(
+        `/profiles/${encodeURIComponent(id)}/suggestions`,
+        { method: 'POST', body, signal },
+      );
+    },
+
+    previewApplyProfile(
+      id: string,
+      body: ConfigProfileApplyRequest,
+      signal?: AbortSignal,
+    ): Promise<CliReceipt<ConfigProfileApplyData>> {
+      const { yes: _omitYes, ...previewBody } = body;
+      return request<CliReceipt<ConfigProfileApplyData>>(
+        `/profiles/${encodeURIComponent(id)}/apply/preview`,
+        { method: 'POST', body: previewBody, signal },
+      );
+    },
+
+    async applyProfileStream(
+      id: string,
+      body: ConfigProfileApplyRequest,
+      handlers: {
+        onProgress?: (event: ConfigProfileApplyProgressEventDto) => void;
+        signal?: AbortSignal;
+      } = {},
+    ): Promise<ProfileApplyStreamOutcome> {
+      const token = options.getToken();
+      const headers: Record<string, string> = {
+        Accept: 'application/x-ndjson, application/json',
+        'Content-Type': 'application/json',
+      };
+      if (token) headers.Authorization = `Bearer ${token}`;
+
+      const response = await doFetch(`/api/profiles/${encodeURIComponent(id)}/apply`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: handlers.signal,
+      });
+
+      if (response.status === 401) {
+        options.onUnauthorized?.();
+        throw new ApiClientError(401, 'unauthorized');
+      }
+
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
+        const code = typeof payload?.code === 'string' ? payload.code : 'requestFailed';
+        throw new ApiClientError(response.status, code);
+      }
+
+      const contentType = response.headers.get('content-type') ?? '';
+      if (!contentType.includes('application/x-ndjson')) {
+        const receipt = await response.json().catch(() => null) as CliReceipt<ConfigProfileApplyData> | null;
+        if (!receipt) return { kind: 'streamDisconnected' };
+        return { kind: 'receipt', receipt };
+      }
+
+      if (!response.body) {
+        return { kind: 'streamDisconnected' };
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let terminal: ProfileApplyStreamOutcome | null = null;
+
+      const processLine = (rawLine: string): void => {
+        const line = rawLine.trim();
+        if (!line) return;
+        let parsed: ConfigProfileApplyStreamFrame | null = null;
+        try {
+          parsed = JSON.parse(line) as ConfigProfileApplyStreamFrame;
+        } catch {
+          return;
+        }
+        if (!parsed || typeof parsed !== 'object' || !('event' in parsed)) return;
+        if (parsed.event === 'progress') {
+          handlers.onProgress?.(parsed);
+        } else if (parsed.event === 'result') {
+          terminal = { kind: 'receipt', receipt: parsed.receipt };
+        } else if (parsed.event === 'error') {
+          terminal = {
+            kind: 'error',
+            code: parsed.code,
+            status: parsed.status,
+            message: parsed.message,
+          };
+        }
+      };
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let newlineIdx = buffer.indexOf('\n');
+          while (newlineIdx !== -1) {
+            const line = buffer.slice(0, newlineIdx);
+            buffer = buffer.slice(newlineIdx + 1);
+            processLine(line);
+            newlineIdx = buffer.indexOf('\n');
+          }
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          processLine(buffer);
+        }
+      } catch (err) {
+        if (terminal) return terminal;
+        return {
+          kind: 'streamDisconnected',
+          message: err instanceof Error ? err.message : undefined,
+        };
+      } finally {
+        reader.releaseLock();
+      }
+
+      return terminal ?? { kind: 'streamDisconnected' };
+    },
+
+    previewCommandPackageSync(
+      sourceId: string,
+      packageName: string,
+      body: ContextQuery & { scriptTimeoutMs?: number },
+      signal?: AbortSignal,
+    ): Promise<CliReceipt<CommandPackageSyncData>> {
+      return request<CliReceipt<CommandPackageSyncData>>(
+        `/commands/${encodeURIComponent(sourceId)}/${encodeURIComponent(packageName)}/sync/preview`,
+        { method: 'POST', body, signal },
+      );
+    },
+
+    syncCommandPackage(
+      sourceId: string,
+      packageName: string,
+      body: ContextQuery & { yes: true; scriptTimeoutMs?: number },
+      signal?: AbortSignal,
+    ): Promise<CliReceipt<CommandPackageSyncData>> {
+      return request<CliReceipt<CommandPackageSyncData>>(
+        `/commands/${encodeURIComponent(sourceId)}/${encodeURIComponent(packageName)}/sync`,
+        { method: 'POST', body, signal },
+      );
     },
   };
 }
