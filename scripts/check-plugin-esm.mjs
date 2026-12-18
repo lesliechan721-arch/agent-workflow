@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+const USAGE = 'Usage: node scripts/check-plugin-esm.mjs [--root DIR] [--plugins-dir DIR] [--help]';
 const ts = createRequire(path.join(repoRoot, 'packages/cli/package.json'))('typescript');
 const excludedDirectories = new Set(['node_modules', '.git']);
 const execFileAsync = promisify(execFile);
@@ -273,14 +274,40 @@ async function checkModules(root, pluginsDir) {
   return errors === 0 ? 0 : 1;
 }
 
+function resolveDirectoryOption(flag, rawValue, baseDir) {
+  if (typeof rawValue !== 'string' || rawValue.trim() === '') {
+    throw new RangeError(`Invalid ${flag} "${rawValue ?? ''}". Expected an existing directory.`);
+  }
+  const resolved = baseDir ? path.resolve(baseDir, rawValue) : path.resolve(rawValue);
+  if (!statSync(resolved, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new RangeError(`Invalid ${flag} "${rawValue}". Expected an existing directory.`);
+  }
+  return resolved;
+}
+
 try {
-  const { values } = parseArgs({ options: {
-    root: { type: 'string', default: repoRoot },
-    'plugins-dir': { type: 'string', default: 'plugins' },
-  } });
-  const root = path.resolve(values.root);
-  process.exitCode = await checkModules(root, path.resolve(root, values['plugins-dir']));
+  const { values } = parseArgs({
+    options: {
+      root: { type: 'string' },
+      'plugins-dir': { type: 'string' },
+      help: { type: 'boolean' },
+    },
+    allowPositionals: false,
+  });
+  if (values.help) {
+    console.log(USAGE);
+    process.exitCode = 0;
+  } else {
+    const root = values.root === undefined
+      ? path.resolve(repoRoot)
+      : resolveDirectoryOption('--root', values.root);
+    const pluginsDir = resolveDirectoryOption('--plugins-dir', values['plugins-dir'] ?? 'plugins', root);
+    process.exitCode = await checkModules(root, pluginsDir);
+  }
 } catch (error) {
-  console.error(error.message);
-  process.exitCode = 1;
+  const isCliUsageError = error instanceof RangeError
+    || (error instanceof Error && typeof error.code === 'string' && error.code.startsWith('ERR_PARSE_ARGS_'));
+  console.error(error instanceof Error ? error.message : String(error));
+  if (isCliUsageError) console.error(USAGE);
+  process.exitCode = isCliUsageError ? 2 : 1;
 }

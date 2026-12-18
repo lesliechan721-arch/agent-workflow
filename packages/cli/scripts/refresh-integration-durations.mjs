@@ -363,11 +363,46 @@ export function readLogDirectory(directory) {
 }
 
 function discoverIntegrationFiles() {
-  const output = execFileSync(process.execPath, [
-    path.join(repoRoot, 'scripts/test/run-vitest.mjs'), 'list', '--project', 'integration',
-    'tests/integration', '--config', 'vitest.integration-shard.config.ts', '--json',
-  ], { cwd: cliRoot, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'inherit'] });
-  return [...new Set(JSON.parse(output).map((entry) => path.relative(cliRoot, entry.file).replaceAll('\\', '/')))].sort();
+  try {
+    const output = execFileSync(process.execPath, [
+      path.join(repoRoot, 'scripts/test/run-vitest.mjs'), 'list', '--project', 'integration',
+      'tests/integration', '--config', 'vitest.integration-shard.config.ts', '--json',
+    ], { cwd: cliRoot, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'inherit'] });
+    return [...new Set(JSON.parse(output).map((entry) => path.relative(cliRoot, entry.file).replaceAll('\\', '/')))].sort();
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `Failed to discover local integration test files before refreshing durations (run "pnpm build" first if workspace dist artifacts are missing): ${detail}`,
+      { cause: error },
+    );
+  }
+}
+
+export function refreshIntegrationDurations({
+  run,
+  logDir,
+  tsv,
+  timingsOut,
+  tableUrl = new URL('./integration-durations.json', import.meta.url),
+  previousTable,
+  discoverFiles = discoverIntegrationFiles,
+  readRuns = readCiRuns,
+  readLogs = readLogDirectory,
+  readFile = fs.readFileSync,
+  writeFile = fs.writeFileSync,
+}) {
+  if ([run, logDir, tsv].filter(Boolean).length !== 1) {
+    throw new Error('Choose exactly one timing source: --run, --log-dir or --tsv (see --help).');
+  }
+  if (run) validateSampleKeys(run);
+  // Fail fast on missing local build/Vitest discovery before fetching remote CI logs.
+  const discoveredFiles = discoverFiles();
+  const rows = run ? readRuns(run) : logDir ? readLogs(logDir)
+    : parseTimingsTsv(readFile(tsv, 'utf8'));
+  validateRuns(rows);
+  if (timingsOut) writeFile(timingsOut, formatTimingsTsv(rows));
+  const prior = previousTable ?? JSON.parse(readFile(tableUrl, 'utf8'));
+  return calibrateDurations(rows, discoveredFiles, prior);
 }
 
 function main() {
@@ -388,16 +423,14 @@ function main() {
       + 'Without --write, print estimates without replacing integration-durations.json.');
     return;
   }
-  if ([values.run, values['log-dir'], values.tsv].filter(Boolean).length !== 1) {
-    throw new Error('Choose exactly one timing source: --run, --log-dir or --tsv (see --help).');
-  }
-  const rows = values.run ? readCiRuns(values.run) : values['log-dir'] ? readLogDirectory(values['log-dir'])
-    : parseTimingsTsv(fs.readFileSync(values.tsv, 'utf8'));
-  validateRuns(rows);
-  if (values['timings-out']) fs.writeFileSync(values['timings-out'], formatTimingsTsv(rows));
   const tableUrl = new URL('./integration-durations.json', import.meta.url);
-  const previousTable = JSON.parse(fs.readFileSync(tableUrl, 'utf8'));
-  const { table, report, sourceCoverage } = calibrateDurations(rows, discoverIntegrationFiles(), previousTable);
+  const { table, report, sourceCoverage } = refreshIntegrationDurations({
+    run: values.run,
+    logDir: values['log-dir'],
+    tsv: values.tsv,
+    timingsOut: values['timings-out'],
+    tableUrl,
+  });
   console.log(JSON.stringify({
     sourceRuns: table.sourceRuns,
     sourceCoverage,

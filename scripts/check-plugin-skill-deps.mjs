@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { LineCounter, isMap, isScalar, parseDocument } from 'yaml';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+const USAGE = 'Usage: node scripts/check-plugin-skill-deps.mjs [--root DIR] [--plugins-dir DIR] [--help]';
 const FRONTMATTER_RE = /^---\r?\n([^]*?)\r?\n---(?:\r?\n|$)/u;
 const QUALIFIED_REF_RE = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+):([A-Za-z0-9_-]+)(?![A-Za-z0-9_-])/gu;
 
@@ -148,16 +149,40 @@ function checkPluginSkillDependencies(root, pluginsDir) {
   return 1;
 }
 
+function resolveDirectoryOption(flag, rawValue, baseDir) {
+  if (typeof rawValue !== 'string' || rawValue.trim() === '') {
+    throw new RangeError(`Invalid ${flag} "${rawValue ?? ''}". Expected an existing directory.`);
+  }
+  const resolved = baseDir ? path.resolve(baseDir, rawValue) : path.resolve(rawValue);
+  if (!statSync(resolved, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new RangeError(`Invalid ${flag} "${rawValue}". Expected an existing directory.`);
+  }
+  return resolved;
+}
+
 try {
   const { values } = parseArgs({
     options: {
-      root: { type: 'string', default: repoRoot },
-      'plugins-dir': { type: 'string', default: 'plugins' },
+      root: { type: 'string' },
+      'plugins-dir': { type: 'string' },
+      help: { type: 'boolean' },
     },
+    allowPositionals: false,
   });
-  const root = path.resolve(values.root);
-  process.exitCode = checkPluginSkillDependencies(root, path.resolve(root, values['plugins-dir']));
+  if (values.help) {
+    console.log(USAGE);
+    process.exitCode = 0;
+  } else {
+    const root = values.root === undefined
+      ? path.resolve(repoRoot)
+      : resolveDirectoryOption('--root', values.root);
+    const pluginsDir = resolveDirectoryOption('--plugins-dir', values['plugins-dir'] ?? 'plugins', root);
+    process.exitCode = checkPluginSkillDependencies(root, pluginsDir);
+  }
 } catch (error) {
-  console.error(error.message);
-  process.exitCode = 1;
+  const isCliUsageError = error instanceof RangeError
+    || (error instanceof Error && typeof error.code === 'string' && error.code.startsWith('ERR_PARSE_ARGS_'));
+  console.error(error instanceof Error ? error.message : String(error));
+  if (isCliUsageError) console.error(USAGE);
+  process.exitCode = isCliUsageError ? 2 : 1;
 }

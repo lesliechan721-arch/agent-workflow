@@ -333,6 +333,23 @@ test('rejects symlinked .agents/skills container directory', async (t) => {
   );
 });
 
+test('rejects blank, missing, or non-directory --root with exit 2 and supports --help', async (t) => {
+  const root = makeFixture(t, { 'not-a-dir.txt': 'plain file\n' });
+  const missingDir = path.join(root, 'missing-dir');
+  const regularFile = path.join(root, 'not-a-dir.txt');
+
+  const help = spawnSync(process.execPath, [scriptPath, '--help'], { encoding: 'utf8' });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /Usage: node scripts\/check-repo-skills\.mjs/u);
+
+  for (const badRoot of ['', '   ', missingDir, regularFile]) {
+    await assert.rejects(() => checkRepoSkills({ root: badRoot }), /Invalid --root/u);
+    const cli = spawnSync(process.execPath, [scriptPath, '--root', badRoot], { encoding: 'utf8' });
+    assert.equal(cli.status, 2, `root=${JSON.stringify(badRoot)} stdout=${cli.stdout} stderr=${cli.stderr}`);
+    assert.match(cli.stderr, /Invalid --root/u);
+  }
+});
+
 test('passes on the real repository .agents/skills directory', () => {
   const cli = spawnSync(process.execPath, [scriptPath], {
     encoding: 'utf8',

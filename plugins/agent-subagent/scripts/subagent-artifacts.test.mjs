@@ -290,7 +290,7 @@ for (const { id, platform, basis, managedCommands = true, config, selection = fa
     if (platform === 'antigravity') {
       assert.match(skillText.split('---')[1], /description:[^\n]*Antigravity[^\n]*swarm[^\n]*invoke_subagent/u);
       assert.match(skillText, /显式授权[^\n]*优先通过 `swarm`/u);
-      for (const fragment of ['`brief`', '`kill`', 'no swarm yet; only the coordinator can start one', 'TypeName', 'invoke_subagent', 'Model: "inherit"']) {
+      for (const fragment of ['`brief`', '`kill`', 'no swarm yet; only the coordinator can start one', 'TypeName', 'invoke_subagent', 'Model: "inherit"', '`waiting`', '`working`', '`share`/`branch`']) {
         assert.ok(skillText.includes(fragment), fragment);
       }
       assert.doesNotMatch(skillText, /\bswarm_wait\b|\bread_board\b|workspace: "inherit"/u);
