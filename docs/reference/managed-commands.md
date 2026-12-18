@@ -187,7 +187,7 @@ AW 只为声明了运行配置的包生成读取器与快照。调用时仅核�
 - `run` 和 `show` 读本机 `catalog-sources.json` 派生身份。文件缺失时按内置 `official` 来源处理，损坏时停止。两个入口均为离线读取，使用当前已核验包和 revision。
 - 独立 `owner.json` 为 `{schemaVersion: 2, owner: "agent-workflows", kind: "plugin-command-package", producer: {sourceId, sourceIdentity, pluginName}}`。它证明目录归属，适用于恢复损坏包。
 - `revisions/<uuid>/` 包含完整自足资源树、`.aw-command-producer.json` 和按需注入的 reader。producer 记录使用 `schemaVersion: 3`，含 `pluginKind`（`'host' | 'command'`）、`producer`、`pluginVersion`、`sourceContentDigest`、`routes`（含每条路由的 `contracts`）和 `runtimeConfigPlatforms`（`common` 或无配置时为 `[]`）。按声明保存 `nativeTools`、`dynamicRefreshKeys`、`routeConfigDigest`、逐键的 `routeConfigKeyDigests`、`runtimeConfigScope`、`runtimeConfigKeys`、`runtimeConfigCommonDigest`（`scope: "common"`）或 `runtimeConfigCommonDigests`（`scope: "platform"`）。来源内容摘要涵盖 manifest、命令源目录与 renderer 闭包。只更新配置快照时摘要保持相同。
-- 完整准备和复核后，AW 在单一 `AW_HOME` 写锁内原子替换 `current.json`（`{schemaVersion: 2, revision: "<uuid>"}`）。一次读取固定在同一个 revision，路由、契约、入口和读取器来自同一版本。渲染或暂存失败时，旧版本继续可用。切换后尽力清理旧目录，仍被进程占用的旧目录可后续回收。更新或移除前先结束活跃任务。
+- 完整准备和复核后，AW 在单一 `AW_HOME` 写锁内原子替换 `current.json`（`{schemaVersion: 2, revision: "<uuid>"}`）。一次读取固定在同一个 revision，路由、契约、入口和读取器来自同一版本。渲染或暂存失败时，旧版本继续可用。切换指针前记录紧邻的 `previousRevision`，清理 `revisions/` 目录时保留当前 `newRevision` 与最近 1 个旧版本 `previousRevision`（仅回收更早的历史 revision，连续发布第 3 代时回收第 1 代），降低单次配置切换中断在途外部子代理的风险；包完整性取证仍仅绑定 `current.json` 与当前活态 revision。仍被进程占用的更早旧目录可后续回收；执行整包移除或卸载时彻底删除全部 revision 目录（含保留旧版）与 `owner.json`。
 
 ## 包维护与配置应用
 
@@ -198,13 +198,14 @@ AW 只为声明了运行配置的包生成读取器与快照。调用时仅核�
 | `aw source sync` | 刷新 Active Catalog。已安装命令包继续使用当前 revision。 |
 | 确认更新到不含 `command` 的宿主插件版本 | 在写锁内按 owner 撤销共享包，包括本次只选择 Portable 部署的更新。撤销后按名查询或执行会报 `commandNotFound`。需要清理损坏残留时，使用回执中的精确 `pkg-id`。 |
 | 来源移除或改绑 | 原名称失去旧包定位。用 `aw command list` 查找孤立包的 `pkg-id`，据此精确移除。 |
-| `aw command package sync <来源/插件>` | 通过本机 Active Catalog 单独同步命令包。对 `kind: "command"` 插件，不允许绕过缺失的 User Intent 凭空安装（引导改用 `aw plugin install` / `aw plugin sync`）；已有包时可用于修复同步。对 `kind: "host"` 伴生包沿用单包同步并提示权限影响。 |
+| `aw command package sync <来源/插件>` | 通过本机 Active Catalog 单独同步命令包。支持 `--dry-run` 只读预检（与 `--yes` 互斥，零写入并返回 `dryRun: true`、`packageReview`、`nativeToolChanges` 与 `confirmation`）。对 `kind: "command"` 插件，不允许绕过缺失的 User Intent 凭空安装（引导改用 `aw plugin install` / `aw plugin sync`）；已有包时可用于修复同步。对 `kind: "host"` 伴生包沿用单包同步并提示权限影响。 |
 | `aw command package remove <来源/插件 \| pkg-id>` | 按 owner 移除整包。对存在活跃 User Intent 或活跃依赖消费者的 `kind: "command"` 插件拒绝直接删除（报 `commandPackageManagedByPlugin` / `dependencyStillRequired`，引导 `aw plugin remove`）；对 `--only requirements` 遗留包、`host` 伴生包或孤立 `pkg-id` 放行精确移除。 |
 
 保存配置只写 Config Store。命令读取上次应用的 snapshot 和路由。配置应用只刷新已安装且存在受影响输入的包，一次最多发布一个新 revision。配置存储分为 `common` 与 `platforms.<target>`（`kind: "command"` 仅允许 `common`）。`--context user` 检查 User 部署，`--context project` 可检查 User 与当前项目，其他项目保留未检查。
 
 - `config apply --platform <target>` 可以刷新所选目标（包括 7 个 Native 目标与 `--platform generic`）已发布的平台快照与受影响 Skill（对 `kind: "command"` 的 `--platform` 请求继续报错，且不为从未同步过的平台凭空初始化快照）。对无依赖的静态路由命令包，仅变更 `runtimeConfig.keys` 且不影响 Skill、路由与权限证据时，直接仅刷新对应 `.aw/runtime-config/<target>.json`；共享动态路由和其他平台的已应用值保持原状。
 - 没有 `--platform` 时，公共 `refreshKeys` 的变化触发一次动态重渲染，并在本次可见部署中刷新受影响的 Skill 和权限；`scope: "common"` 的运行配置键变化刷新 `common.json` 并发布新 `revision`；`scope: "platform"` 的公共键变化重算已发布且受影响的平台快照。
+- 跨插件配置方案批量应用（`aw config profile apply`）同时修改同一命令包的多个平台配置层或公共配置时，将受影响平台集合与公共快照合并为单次准备、最多发布 1 个新 `revision`，未触及平台的既有已应用快照原样保留。
 - 刷新前先核对当前 Active Catalog，按顺序处理 `sourceActiveUnavailable` 或 `pluginUnavailable`、原生工具闭包变更 `nativeToolSyncRequired`、版本或来源内容差异 `configApplyVersionMismatch`。核验失败时保留旧包和已保存配置。按诊断同步来源或先更新插件/共享包，再重试应用。[配置写入与回执](../maintainers/architecture/config-and-status.md)
 
 ## 命令管理与 JSON
@@ -212,7 +213,7 @@ AW 只为声明了运行配置的包生成读取器与快照。调用时仅核�
 ```text
 aw command list [--contract <id>] [--json]
 aw command show <来源/插件> [--json]
-aw command package sync <来源/插件> [--yes] [--json]
+aw command package sync <来源/插件> [--dry-run] [--yes] [--json]
 aw command package remove <来源/插件 | pkg-id> [--force] [--yes] [--json]
 ```
 

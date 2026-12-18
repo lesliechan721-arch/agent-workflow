@@ -6524,16 +6524,24 @@ async function runWebConsole(ctx) {
     });
   });
 
-  const runAbAsync = (session, args, { stdin, timeout = 30_000 } = {}) => new Promise((resolve, reject) => {
+  const runAbAsync = (session, args, { stdin, timeout = 45_000 } = {}) => new Promise((resolve, reject) => {
     const fullArgs = session ? ['--session', session, ...args] : args;
     const child = spawn('agent-browser', fullArgs, { stdio: ['pipe', 'pipe', 'pipe'], timeout });
     let stdout = '';
+    let stderr = '';
     child.stdout.setEncoding('utf8').on('data', (c) => { stdout += c; });
-    child.stderr.resume();
+    child.stderr.setEncoding('utf8').on('data', (c) => { stderr += c; });
     child.on('error', reject);
     child.on('close', (code) => {
-      if (code !== 0) reject(new AssertionFailure(`U07 agent-browser ${args[0]} exited ${code}`));
-      else resolve(stdout);
+      if (code !== 0) {
+        reject(new AssertionFailure(`U07 agent-browser ${args[0]} exited ${code}`, {
+          args,
+          stdout: stdout.slice(0, 1200),
+          stderr: stderr.slice(0, 1200),
+        }));
+      } else {
+        resolve(stdout);
+      }
     });
     child.stdin.on('error', () => {});
     if (stdin !== undefined) child.stdin.end(stdin);
@@ -6592,6 +6600,7 @@ async function runWebConsole(ctx) {
     const pluginDir = path.join(ws, 'plugins', 'i18n-probe');
     fs.mkdirSync(path.join(pluginDir, '.agents-plugin', 'i18n'), { recursive: true });
     fs.mkdirSync(path.join(pluginDir, 'skills', 'probe-skill', 'agents'), { recursive: true });
+    fs.mkdirSync(path.join(pluginDir, 'scripts'), { recursive: true });
     fs.writeFileSync(path.join(pluginDir, 'README.md'), '# I18n Probe\n', 'utf8');
     fs.writeFileSync(path.join(pluginDir, 'skills', 'probe-skill', 'README.md'), '# Probe Skill\n', 'utf8');
     fs.writeFileSync(
@@ -6602,6 +6611,23 @@ async function runWebConsole(ctx) {
     fs.writeFileSync(
       path.join(pluginDir, 'skills', 'probe-skill', 'SKILL.md'),
       '---\nname: probe-skill\ndescription: Verify i18n, config patch, and dry-run\n---\n\nProbe body.\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(pluginDir, 'scripts', 'config-suggestions.mjs'),
+      `import { readFileSync } from 'node:fs';
+const req = JSON.parse(readFileSync(0, 'utf8'));
+const cfg = req.providerConfigValues ?? {};
+const mode = typeof cfg.mode === 'string' && cfg.mode.length > 0 ? cfg.mode : 'default';
+const executors = Array.isArray(cfg.executors) ? cfg.executors : [];
+const items = [
+  { value: 'tag-' + mode, title: 'Tag for ' + mode, source: 'dynamic' },
+  ...executors
+    .filter((e) => e && typeof e.key === 'string' && e.key.length > 0)
+    .map((e) => ({ value: 'exec-' + e.key, title: 'Executor ' + (e.label || e.key), source: 'dynamic' })),
+];
+process.stdout.write(JSON.stringify({ schemaVersion: 2, status: 'ok', items }) + '\\n');
+`,
       'utf8',
     );
     writeJson(path.join(pluginDir, '.agents-plugin', 'plugin.json'), {
@@ -6626,6 +6652,15 @@ async function runWebConsole(ctx) {
         defaultLocale: 'en',
         locales: ['zh-CN'],
       },
+      scripts: {
+        config: {
+          suggestions: {
+            runner: 'node',
+            path: './scripts/config-suggestions.mjs',
+            timeoutMs: 10000,
+          },
+        },
+      },
       config: {
         schemaVersion: 5,
         fields: {
@@ -6643,10 +6678,26 @@ async function runWebConsole(ctx) {
             sensitive: true,
             description: 'Sensitive token description in English',
           },
+          executors: {
+            title: 'Executors',
+            type: 'array',
+            required: false,
+            default: [{ key: 'beta', label: 'Beta' }],
+            validation: { uniqueBy: 'key' },
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                key: { title: 'Key', type: 'string', required: true },
+                label: { title: 'Label', type: 'string', required: true },
+              },
+            },
+          },
         },
         presentation: {
           groups: [
             { id: 'general', title: 'General Settings', fields: ['mode', 'secretToken'] },
+            { id: 'executors', title: 'Executors', fields: ['executors'] },
           ],
         },
       },
@@ -6661,10 +6712,117 @@ async function runWebConsole(ctx) {
       config: {
         groups: {
           general: { title: '基础设置' },
+          executors: { title: '执行器' },
         },
         fields: {
           mode: { title: '执行模式', description: '中文模式说明' },
           secretToken: { title: '密钥令牌' },
+          executors: { title: '执行器列表' },
+        },
+      },
+    });
+
+    const consumerDir = path.join(ws, 'plugins', 'consumer-probe');
+    fs.mkdirSync(path.join(consumerDir, '.agents-plugin', 'i18n'), { recursive: true });
+    fs.mkdirSync(path.join(consumerDir, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(consumerDir, 'README.md'), '# Route Consumer\n', 'utf8');
+    fs.writeFileSync(
+      path.join(consumerDir, 'scripts', 'render.mjs'),
+      `import { readFileSync } from 'node:fs';
+const ctx = JSON.parse(readFileSync(process.env.AW_PLUGIN_CONTEXT, 'utf8'));
+const vals = ctx.config?.values ?? {};
+const preferredExecutor = vals.preferredExecutor ?? 'builtin';
+const suggestedTag = vals.suggestedTag ?? 'tag-fast';
+const allowed = new Set(ctx.allowedOutputKinds ?? []);
+const components = allowed.has('skill') ? [{
+  id: 'skill:route-skill',
+  kind: 'skill',
+  name: 'route-skill',
+  content: {
+    files: {
+      'README.md': { text: '# Route Skill\\n' },
+      'SKILL.md': {
+        text: '---\\nname: route-skill\\ndescription: Rendered route skill\\n---\\n\\npreferredExecutor=' + preferredExecutor + '\\nsuggestedTag=' + suggestedTag + '\\n',
+      },
+    },
+  },
+}] : [];
+process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet: [] }) + '\\n');
+`,
+      'utf8',
+    );
+    writeJson(path.join(consumerDir, '.agents-plugin', 'plugin.json'), {
+      schemaVersion: 4,
+      kind: 'host',
+      name: 'consumer-probe',
+      version: '0.1.0',
+      description: 'Cross-plugin valueRef and suggestions consumer',
+      platforms: ['generic'],
+      dependencies: ['i18n-probe'],
+      marketplace: {
+        category: 'workflow',
+        strict: true,
+        policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
+      },
+      interface: {
+        displayName: 'Route Consumer',
+        shortDescription: 'Consumes executors from I18n Probe',
+        capabilities: ['Skills'],
+      },
+      i18n: {
+        defaultLocale: 'en',
+        locales: ['zh-CN'],
+      },
+      artifacts: {
+        configKeys: ['preferredExecutor', 'suggestedTag'],
+      },
+      scripts: {
+        artifacts: {
+          render: {
+            runner: 'node',
+            path: './scripts/render.mjs',
+          },
+        },
+      },
+      config: {
+        schemaVersion: 5,
+        fields: {
+          preferredExecutor: {
+            title: 'Preferred Executor',
+            type: 'string',
+            required: false,
+            default: 'builtin',
+            valueRef: {
+              plugin: 'i18n-probe',
+              field: 'executors',
+              key: 'key',
+              include: ['builtin'],
+            },
+          },
+          suggestedTag: {
+            title: 'Suggested Tag',
+            type: 'string',
+            required: false,
+            default: 'tag-fast',
+            suggestions: {
+              plugin: 'i18n-probe',
+              provider: 'mode-tags',
+            },
+          },
+        },
+      },
+    });
+    writeJson(path.join(consumerDir, '.agents-plugin', 'i18n', 'zh-CN.json'), {
+      schemaVersion: 1,
+      plugin: {
+        displayName: '路由消费方',
+        shortDescription: '跨插件引用执行器与动态建议',
+        description: '跨插件引用执行器与动态建议',
+      },
+      config: {
+        fields: {
+          preferredExecutor: { title: '首选执行器' },
+          suggestedTag: { title: '推荐标签' },
         },
       },
     });
@@ -6704,12 +6862,32 @@ async function runWebConsole(ctx) {
 
     const cmdDir = writeProbe('cmd-probe', {
       kind: 'command',
+      config: {
+        schemaVersion: 5,
+        fields: {
+          format: {
+            title: 'Output Format',
+            type: 'string',
+            required: false,
+            default: 'text',
+          },
+        },
+      },
       command: {
         sourceDir: './commands',
         mode: 'static',
+        runtimeConfig: {
+          scope: 'common',
+          keys: ['format'],
+        },
         routes: { subcommands: [{ name: 'run', runner: 'node', entry: 'run.mjs' }] },
       },
     }, 'Command Probe', 'Run a local command', '命令探针', '运行本地命令');
+    writeJson(path.join(cmdDir, '.agents-plugin', 'i18n', 'zh-CN.json'), {
+      schemaVersion: 1,
+      plugin: { displayName: '命令探针', shortDescription: '运行本地命令', description: '运行本地命令' },
+      config: { fields: { format: { title: '输出格式' } } },
+    });
     fs.mkdirSync(path.join(cmdDir, 'commands'));
     fs.writeFileSync(path.join(cmdDir, 'commands', 'run.mjs'), 'console.log("ok");\n');
 
@@ -6812,6 +6990,32 @@ async function runWebConsole(ctx) {
       expectedExit: 2,
       expectedStatus: 'failed',
     });
+
+    // Seed cross-plugin values & platform override, then install host plugins + apply command config so all 3 are healthy
+    execStep('U05d-seed-provider-executors', [
+      'plugin', 'config', 'set', 'ui-local/i18n-probe', 'executors',
+      '--value-json', JSON.stringify([{ key: 'alpha', label: 'Alpha' }, { key: 'beta', label: 'Beta' }]),
+      '--context', 'user', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.set' });
+    execStep('U05e-seed-provider-generic-layer', [
+      'plugin', 'config', 'set', 'ui-local/i18n-probe', 'mode',
+      '--platform', 'generic', '--value-json', JSON.stringify('gen-override'),
+      '--context', 'user', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.set' });
+    execStep('U05f-seed-consumer-config', [
+      'plugin', 'config', 'patch', 'ui-local/consumer-probe', '--context', 'user', '--value-stdin', '--json',
+    ], {
+      input: JSON.stringify({ set: { preferredExecutor: 'alpha', suggestedTag: 'tag-thorough' } }),
+      expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.patch',
+    });
+    execStep('U05g-seed-command-config-apply', [
+      'plugin', 'config', 'set', 'ui-local/cmd-probe', 'format',
+      '--value-json', JSON.stringify('json'), '--context', 'user', '--apply', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.set' });
+    execStep('U05h-install-provider-consumer', [
+      'plugin', 'install', 'ui-local/i18n-probe', 'ui-local/consumer-probe',
+      '--scope', 'user', '--target', 'generic', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
 
     // U06: Start real aw ui --no-open loopback server, verify CSP/assets/auth/fs-browse/shutdown
     fs.writeFileSync(path.join(sandbox.project, 'ordinary-file.txt'), 'must not be listed\n', 'utf8');
@@ -7006,6 +7210,381 @@ async function runWebConsole(ctx) {
         await checkCards('960x760', flippedLang);
         await toggle();
         await checkCards('960x760', initialLang);
+
+        // U07f: Real headless Chromium Config Profiles E2E (capture, 3-action collapsed row, offline 3-state editor
+        // with unsaved-draft dynamic suggestions & cross-plugin valueRef joint validation, inline real unset fallback
+        // diff, bilingual toggle + dual viewport zero overflow, NDJSON switch confirmation & progress, upgrade-blocked
+        // -> upgrade sync -> re-preview -> switch loop, Update from current, Delete)
+        await runAbAsync(abSession, ['set', 'viewport', '1440', '900']);
+        const evalJson = async (code) => JSON.parse(JSON.parse(await runAbAsync(abSession, ['eval', '--stdin'], { stdin: code })));
+        const waitFn = (expr, timeout = 30_000) => runAbAsync(abSession, ['wait', '--fn', expr], { timeout });
+        const clickButton = async (labels, { rootSelector = 'body', exact = true } = {}) => {
+          const res = await evalJson(`(() => {
+            const root = document.querySelector(${JSON.stringify(rootSelector)}) || document.body;
+            const labels = ${JSON.stringify(labels)};
+            const exact = ${JSON.stringify(exact)};
+            const btn = Array.from(root.querySelectorAll('button')).find((b) => {
+              if (b.disabled) return false;
+              const txt = (b.innerText || b.textContent || '').trim();
+              const aria = (b.getAttribute('aria-label') || '').trim();
+              return labels.some((l) => exact ? (txt === l || aria === l) : (txt.includes(l) || aria.includes(l)));
+            });
+            if (!btn) return JSON.stringify({ found: false, available: Array.from(root.querySelectorAll('button')).map((b) => (b.innerText || b.getAttribute('aria-label') || '').trim()).slice(0, 30) });
+            btn.click();
+            return JSON.stringify({ found: true, text: (btn.innerText || btn.textContent || '').trim() });
+          })()`);
+          if (!res?.found) {
+            throw new AssertionFailure(`U07f button not found (${labels.join(' | ')}) in ${rootSelector}`, res);
+          }
+          return res;
+        };
+        const setControlValue = async (selector, value) => {
+          const res = await evalJson(`(() => {
+            const el = document.querySelector(${JSON.stringify(selector)});
+            if (!el) return JSON.stringify({ found: false });
+            const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+            const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+            setter.call(el, ${JSON.stringify(value)});
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+            return JSON.stringify({ found: true, value: el.value });
+          })()`);
+          if (!res?.found) {
+            throw new AssertionFailure(`U07f control not found: ${selector}`, res);
+          }
+          return res;
+        };
+
+        // 1. Navigate to first-class Config Profiles page via sidebar
+        await clickButton(['配置方案', 'Config profiles'], { rootSelector: 'nav, aside' });
+        await waitFn(`Boolean(document.querySelector('main h1')) && /配置方案|Config profiles/u.test(document.querySelector('main h1').textContent || '')`);
+        const profilesEmptyCheck = await evalJson(`JSON.stringify({
+          overflowX: document.documentElement.scrollWidth > window.innerWidth,
+          heading: document.querySelector('main h1')?.textContent?.trim() || '',
+        })`);
+        if (profilesEmptyCheck.overflowX) {
+          throw new AssertionFailure('U07f1 profiles empty view overflowed horizontally at 1440x900', profilesEmptyCheck);
+        }
+
+        // 2. Capture 'Baseline' and 'Alt Mode' profiles via ProfileCaptureModal
+        const captureProfileViaUi = async (displayName, expectedId) => {
+          await clickButton(['保存当前为方案', 'Save current as profile'], { rootSelector: 'main' });
+          await waitFn(`Boolean(document.querySelector('dialog[open] #capture-profile-name')) && !/正在读取|Reading currently/u.test(document.querySelector('dialog[open]')?.innerText || '')`);
+          const modalText = await evalJson(`JSON.stringify(document.querySelector('dialog[open]')?.innerText || '')`);
+          if (!/敏感凭据已自动排除|Sensitive credentials automatically excluded/u.test(modalText)) {
+            throw new AssertionFailure('U07f2 capture modal did not show sensitive credential exclusion notice', { modalText });
+          }
+          await setControlValue('dialog[open] #capture-profile-name', displayName);
+          await waitFn(`document.querySelector('dialog[open] #capture-profile-id')?.value === ${JSON.stringify(expectedId)}`);
+          await clickButton(['保存方案（', 'Save profile ('], { rootSelector: 'dialog[open]', exact: false });
+          await waitFn(`!document.querySelector('dialog[open]') && (document.querySelector('main')?.innerText || '').includes(${JSON.stringify(displayName)})`);
+        };
+        await captureProfileViaUi('Baseline', 'baseline');
+        await captureProfileViaUi('Alt Mode', 'alt-mode');
+
+        // Verify disk storage invariants for captured profile (0600, zero sensitive keys, zero extra plugin-config files)
+        const baselineFile = path.join(sandbox.env.AW_HOME, 'config-profiles', 'baseline.json');
+        const baselineStat = fs.lstatSync(baselineFile);
+        const baselineRaw = fs.readFileSync(baselineFile, 'utf8');
+        if (!baselineStat.isFile() || baselineStat.isSymbolicLink()
+          || (process.platform !== 'win32' && (baselineStat.mode & 0o777) !== 0o600)
+          || baselineRaw.includes('secretToken') || baselineRaw.includes(secretVal)) {
+          throw new AssertionFailure('U07f2 captured baseline.json violated file mode or sensitive-field isolation', {
+            mode: (baselineStat.mode & 0o777).toString(8),
+            hasSecret: baselineRaw.includes('secretToken') || baselineRaw.includes(secretVal),
+          });
+        }
+
+        // Verify collapsed row ('Baseline', while newly captured 'Alt Mode' auto-expanded) has strictly 3 action buttons
+        const collapsedActionsCheck = await evalJson(`(() => {
+          const item = Array.from(document.querySelectorAll('main ul > li')).find((li) => (li.innerText || '').includes('Baseline'));
+          if (!item) return JSON.stringify({ found: false });
+          const trigger = item.querySelector('button[aria-expanded]');
+          const rowActionBtns = Array.from(item.querySelectorAll('button')).filter((b) => b !== trigger);
+          return JSON.stringify({
+            found: true,
+            expanded: trigger?.getAttribute('aria-expanded'),
+            actionCount: rowActionBtns.length,
+            actions: rowActionBtns.map((b) => ({ text: (b.innerText || '').trim(), disabled: b.disabled })),
+          });
+        })()`);
+        if (!collapsedActionsCheck.found || collapsedActionsCheck.expanded !== 'false'
+          || collapsedActionsCheck.actionCount !== 3 || !collapsedActionsCheck.actions[0]?.disabled) {
+          throw new AssertionFailure('U07f2 collapsed profile row must expose strictly 3 actions with disabled Current match', collapsedActionsCheck);
+        }
+
+        // 3. Offline multi-plugin 3-state editor: unsaved draft dynamic suggestions + cross-plugin valueRef joint validation
+        const liveProviderStorePath = path.join(sandbox.env.AW_HOME, 'plugin-config', 'ui-local', 'i18n-probe', 'config.json');
+        const liveConsumerStorePath = path.join(sandbox.env.AW_HOME, 'plugin-config', 'ui-local', 'consumer-probe', 'config.json');
+        const liveProviderBefore = fs.readFileSync(liveProviderStorePath, 'utf8');
+        const liveConsumerBefore = fs.readFileSync(liveConsumerStorePath, 'utf8');
+
+        const openAltEditor = await evalJson(`(() => {
+          const item = Array.from(document.querySelectorAll('main ul > li')).find((li) => (li.innerText || '').includes('Alt Mode'));
+          const btn = item && Array.from(item.querySelectorAll('button')).find((b) => /编辑配置|Edit settings/u.test((b.innerText || '').trim()));
+          if (!btn) return JSON.stringify({ found: false });
+          btn.click();
+          return JSON.stringify({ found: true });
+        })()`);
+        if (!openAltEditor.found) {
+          throw new AssertionFailure('U07f3 could not open offline editor for Alt Mode', openAltEditor);
+        }
+        await waitFn(`Boolean(document.querySelector('main aside')) && /离线编辑模式|Offline editor/u.test(document.querySelector('main')?.innerText || '')`);
+
+        // Check offline editor zero horizontal overflow on both 1440x900 and 960x760
+        for (const [w, h] of [[1440, 900], [960, 760]]) {
+          await runAbAsync(abSession, ['set', 'viewport', String(w), String(h)]);
+          const editorOverflow = await evalJson(`JSON.stringify({
+            viewport: innerWidth + 'x' + innerHeight,
+            overflowX: document.documentElement.scrollWidth > window.innerWidth,
+          })`);
+          if (editorOverflow.overflowX) {
+            throw new AssertionFailure(`U07f3 offline editor overflowed horizontally at ${w}x${h}`, editorOverflow);
+          }
+        }
+        await runAbAsync(abSession, ['set', 'viewport', '1440', '900']);
+
+        const selectEditorLayer = async (pluginSubstrings, layerSubstrings) => {
+          const res = await evalJson(`(() => {
+            const pSubs = ${JSON.stringify(pluginSubstrings)};
+            const lSubs = ${JSON.stringify(layerSubstrings)};
+            const btn = Array.from(document.querySelectorAll('main aside button[aria-label]')).find((b) => {
+              const aria = b.getAttribute('aria-label') || '';
+              return pSubs.some((p) => aria.includes(p)) && lSubs.some((l) => aria.includes(l));
+            });
+            if (!btn) return JSON.stringify({ found: false, labels: Array.from(document.querySelectorAll('main aside button[aria-label]')).map((b) => b.getAttribute('aria-label')) });
+            btn.click();
+            return JSON.stringify({ found: true, aria: btn.getAttribute('aria-label') });
+          })()`);
+          if (!res?.found) {
+            throw new AssertionFailure(`U07f3 editor rail layer not found`, res);
+          }
+          await waitFn(`!/正在加载当前插件离线视图|Loading offline view/u.test(document.querySelector('main')?.innerText || '')`);
+        };
+
+        // 3a. Edit i18n-probe common.mode -> 'draft-turbo' (unsaved!), then query suggestions on consumer-probe
+        await selectEditorLayer(['多语言探针', 'I18n Probe'], ['通用设置', 'Shared settings']);
+        await waitFn(`Boolean(document.querySelector('main input[aria-label="执行模式"], main input[aria-label="Execution Mode"]'))`);
+        await setControlValue('main input[aria-label="执行模式"], main input[aria-label="Execution Mode"]', 'draft-turbo');
+
+        await selectEditorLayer(['路由消费方', 'Route Consumer'], ['通用设置', 'Shared settings']);
+        await waitFn(`Boolean(document.querySelector('main input[aria-label="推荐标签"], main input[aria-label="Suggested Tag"]'))`);
+        await clickButton(['动态推荐', 'Suggestions'], { rootSelector: 'main' });
+        await waitFn(`Boolean(document.querySelector('dialog[open]')) && (document.querySelector('dialog[open]')?.innerText || '').includes('Tag for draft-turbo')`);
+        const pickedDraftSuggestion = await evalJson(`(() => {
+          const dlg = document.querySelector('dialog[open]');
+          if (!dlg) return JSON.stringify({ found: false });
+          const rows = Array.from(dlg.querySelectorAll('li, div, button'));
+          const itemContainer = rows.find((el) => (el.innerText || '').includes('Tag for draft-turbo') && el.querySelector('button'));
+          const useBtn = itemContainer
+            ? Array.from(itemContainer.querySelectorAll('button')).find((b) => /选用|Use/u.test((b.innerText || '').trim()))
+            : Array.from(dlg.querySelectorAll('button')).find((b) => (b.innerText || '').includes('Tag for draft-turbo'));
+          if (!useBtn) return JSON.stringify({ found: false, text: dlg.innerText });
+          useBtn.click();
+          return JSON.stringify({ found: true });
+        })()`);
+        if (!pickedDraftSuggestion.found) {
+          throw new AssertionFailure('U07f3a could not select unsaved-draft suggestion "Tag for draft-turbo"', pickedDraftSuggestion);
+        }
+        await waitFn(`!document.querySelector('dialog[open]') && (document.querySelector('main input[aria-label="推荐标签"], main input[aria-label="Suggested Tag"]')?.value === 'tag-draft-turbo')`);
+
+        // 3b. Set i18n-probe generic.mode to Clear this layer (unset -> real fallback to common 'thorough')
+        await selectEditorLayer(['多语言探针', 'I18n Probe'], ['通用输出', 'Generic']);
+        await waitFn(`Boolean(document.querySelector('main [role="group"]'))`);
+        await clickButton(['清除此层设置', 'Clear this layer'], { rootSelector: 'main [role="group"]' });
+
+        // 3c. Clear i18n-probe common.executors -> triggers live cross-plugin valueRef joint validation failure!
+        await selectEditorLayer(['多语言探针', 'I18n Probe'], ['通用设置', 'Shared settings']);
+        await clickButton(['执行器', 'Executors'], { rootSelector: 'main [role="tablist"]', exact: false });
+        await waitFn(`Boolean(document.querySelector('main [role="group"]'))`);
+        await clickButton(['清除此层设置', 'Clear this layer'], { rootSelector: 'main [role="group"]' });
+        await waitFn(`Boolean(document.querySelector('main [role="alert"]')) && /跨插件联合校验未通过|Cross-plugin validation failed/u.test(document.querySelector('main [role="alert"]')?.innerText || '')`);
+        const saveDisabledOnConflict = await evalJson(`(() => {
+          const btn = Array.from(document.querySelectorAll('main button')).find((b) => /保存方案修改|Save profile changes/u.test((b.innerText || '').trim()));
+          return JSON.stringify({ found: Boolean(btn), disabled: Boolean(btn?.disabled) });
+        })()`);
+        if (!saveDisabledOnConflict.found || !saveDisabledOnConflict.disabled) {
+          throw new AssertionFailure('U07f3c save button must be disabled while cross-plugin valueRef validation fails', saveDisabledOnConflict);
+        }
+
+        // Fix consumer-probe.common.preferredExecutor -> 'beta' and cmd-probe.common.format -> 'yaml'
+        await selectEditorLayer(['路由消费方', 'Route Consumer'], ['通用设置', 'Shared settings']);
+        await waitFn(`Boolean(document.querySelector('main select[aria-label="首选执行器"] option[value="beta"], main select[aria-label="Preferred Executor"] option[value="beta"]'))`);
+        await setControlValue('main select[aria-label="首选执行器"], main select[aria-label="Preferred Executor"]', 'beta');
+        try {
+          await waitFn(`!document.querySelector('main [role="alert"]')`, 15_000);
+        } catch (err) {
+          const alertDiag = await evalJson(`JSON.stringify({
+            selectVal: document.querySelector('main select[aria-label="首选执行器"], main select[aria-label="Preferred Executor"]')?.value,
+            alertText: document.querySelector('main [role="alert"]')?.innerText || null,
+          })`);
+          throw new AssertionFailure('U07f3c validation alert did not clear after setting preferredExecutor=beta', alertDiag);
+        }
+
+        await selectEditorLayer(['命令探针', 'Command Probe'], ['通用设置', 'Shared settings']);
+        await waitFn(`Boolean(document.querySelector('main input[aria-label="输出格式"], main input[aria-label="Output Format"]'))`);
+        await setControlValue('main input[aria-label="输出格式"], main input[aria-label="Output Format"]', 'yaml');
+
+        await waitFn(`Array.from(document.querySelectorAll('main button')).some((b) => /保存方案修改|Save profile changes/u.test((b.innerText || '').trim()) && !b.disabled)`);
+        await clickButton(['保存方案修改', 'Save profile changes'], { rootSelector: 'main' });
+        await waitFn(`/已保存对|Saved changes to/u.test(document.querySelector('main')?.innerText || '') && Array.from(document.querySelectorAll('main button')).some((b) => /^(返回方案列表|Back to profiles)$/u.test((b.innerText || '').trim()) && !b.disabled)`);
+
+        // Confirm live Store v6 files on disk are byte-for-byte untouched after offline profile save!
+        if (fs.readFileSync(liveProviderStorePath, 'utf8') !== liveProviderBefore
+          || fs.readFileSync(liveConsumerStorePath, 'utf8') !== liveConsumerBefore) {
+          throw new AssertionFailure('U07f3 offline editor mutated live Config Store v6 on disk');
+        }
+
+        await clickButton(['返回方案列表', 'Back to profiles'], { rootSelector: 'main' });
+        await waitFn(`Boolean(document.querySelector('main ul')) && (document.querySelector('main ul')?.innerText || '').includes('Alt Mode')`);
+
+        // 4. Inline expanded live diff (real unset fallback + Update from current) + bilingual toggle & dual-viewport check
+        const expandAlt = await evalJson(`(() => {
+          const item = Array.from(document.querySelectorAll('main ul > li')).find((li) => (li.innerText || '').includes('Alt Mode'));
+          const trigger = item?.querySelector('button[aria-expanded]');
+          if (!trigger) return JSON.stringify({ found: false });
+          if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+          return JSON.stringify({ found: true });
+        })()`);
+        if (!expandAlt.found) throw new AssertionFailure('U07f4 could not expand Alt Mode row', expandAlt);
+        await waitFn(`/清除此层设置 → 沿用通用设置（draft-turbo）|Clear this layer → inherits shared setting \\(draft-turbo\\)/u.test(document.querySelector('main')?.innerText || '')`);
+
+        const checkProfilesViewportAndGlossary = async (viewport, lang) => {
+          await runAbAsync(abSession, ['set', 'viewport', String(viewport[0]), String(viewport[1])]);
+          const expectedUnset = lang === 'zh-CN'
+            ? '清除此层设置 → 沿用通用设置（draft-turbo）'
+            : 'Clear this layer → inherits shared setting (draft-turbo)';
+          const expectedUpdate = lang === 'zh-CN' ? '用当前配置更新' : 'Update from current';
+          await waitFn(`document.documentElement.lang === ${JSON.stringify(lang)} && (document.querySelector('main')?.innerText || '').includes(${JSON.stringify(expectedUpdate)})`);
+          const snap = await evalJson(`(() => {
+            const text = document.querySelector('main')?.innerText || '';
+            const forbidden = ['Config v5', 'Config Store v6', 'platformOnly', 'subagentCommands', '插件目录'].filter((w) => text.includes(w));
+            return JSON.stringify({
+              lang: document.documentElement.lang,
+              viewport: innerWidth + 'x' + innerHeight,
+              overflowX: document.documentElement.scrollWidth > window.innerWidth,
+              hasUnsetFallback: text.includes(${JSON.stringify(expectedUnset)}),
+              hasUpdateBtn: text.includes(${JSON.stringify(expectedUpdate)}),
+              forbidden,
+            });
+          })()`);
+          if (snap.overflowX || !snap.hasUnsetFallback || !snap.hasUpdateBtn || snap.forbidden.length > 0) {
+            throw new AssertionFailure(`U07f4 profiles page check failed (${viewport.join('x')} ${lang})`, snap);
+          }
+        };
+        const currentLangAfterExplore = await evalJson(`JSON.stringify(document.documentElement.lang === 'zh-CN' ? 'zh-CN' : 'en')`);
+        const otherLang = currentLangAfterExplore === 'zh-CN' ? 'en' : 'zh-CN';
+        await checkProfilesViewportAndGlossary([1440, 900], currentLangAfterExplore);
+        await toggle();
+        await checkProfilesViewportAndGlossary([1440, 900], otherLang);
+        await checkProfilesViewportAndGlossary([960, 760], otherLang);
+        await toggle();
+        await checkProfilesViewportAndGlossary([960, 760], currentLangAfterExplore);
+        await runAbAsync(abSession, ['set', 'viewport', '1440', '900']);
+
+        // 5. Switch Confirmation Modal (previewTargets + previewCommandPackages + NDJSON live progress)
+        const clickSwitchAlt = await evalJson(`(() => {
+          const item = Array.from(document.querySelectorAll('main ul > li')).find((li) => (li.innerText || '').includes('Alt Mode'));
+          const btn = item && Array.from(item.querySelectorAll('button')).find((b) => /^(切换|Switch)$/u.test((b.innerText || '').trim()) && !b.disabled);
+          if (!btn) return JSON.stringify({ found: false });
+          btn.click();
+          return JSON.stringify({ found: true });
+        })()`);
+        if (!clickSwitchAlt.found) throw new AssertionFailure('U07f5 Switch button for Alt Mode not found/enabled', clickSwitchAlt);
+        await waitFn(`Boolean(document.querySelector('dialog[open]')) && Array.from(document.querySelectorAll('dialog[open] button')).some((b) => /确认切换并生效|Confirm switch & apply/u.test((b.innerText || '').trim()) && !b.disabled)`);
+        const switchPreviewText = await evalJson(`JSON.stringify(document.querySelector('dialog[open]')?.innerText || '')`);
+        if (!/通用输出|Generic/u.test(switchPreviewText) || !switchPreviewText.includes('ui-local/cmd-probe')) {
+          throw new AssertionFailure('U07f5 switch modal preview missing previewTargets (generic) or previewCommandPackages (ui-local/cmd-probe)', { switchPreviewText });
+        }
+        await clickButton(['确认切换并生效', 'Confirm switch & apply'], { rootSelector: 'dialog[open]' });
+        await waitFn(`/已切换并全部生效|Switched and applied/u.test(document.querySelector('dialog[open]')?.innerText || '')`, 45_000);
+        const switchDoneText = await evalJson(`JSON.stringify(document.querySelector('dialog[open]')?.innerText || '')`);
+        if (!/已生效|Applied/u.test(switchDoneText)) {
+          throw new AssertionFailure('U07f5 switch modal did not show Applied agent state after NDJSON completion', { switchDoneText });
+        }
+        await clickButton(['完成', 'Done'], { rootSelector: 'dialog[open]' });
+        await waitFn(`!document.querySelector('dialog[open]')`);
+
+        // Verify disk side effects: rendered generic skill reflects switched config & cmd-probe retains 2 revisions
+        const renderedSkillPath = path.join(sandbox.env.HOME, '.agents', 'skills', 'route-skill', 'SKILL.md');
+        const renderedSkillText = fs.existsSync(renderedSkillPath) ? fs.readFileSync(renderedSkillPath, 'utf8') : '';
+        if (!renderedSkillText.includes('preferredExecutor=beta') || !renderedSkillText.includes('suggestedTag=tag-draft-turbo')) {
+          throw new AssertionFailure('U07f5 rendered generic skill did not reflect switched profile values', { renderedSkillPath, renderedSkillText });
+        }
+        const cmdPkgList = execStep('U07f5b-command-list-revisions', ['command', 'list', '--json'], {
+          expectedExit: 0, expectedStatus: 'success', expectedCommand: 'command.list',
+        });
+        const cmdPkgEntry = cmdPkgList.json.data?.packages?.find((p) => p.selector === 'ui-local/cmd-probe');
+        const cmdRevisionsDir = cmdPkgEntry ? path.join(sandbox.env.AW_HOME, 'commands', 'packages', cmdPkgEntry.packageId, 'revisions') : null;
+        const retainedRevisions = cmdRevisionsDir && fs.existsSync(cmdRevisionsDir)
+          ? fs.readdirSync(cmdRevisionsDir).filter((d) => !d.startsWith('.'))
+          : [];
+        if (retainedRevisions.length !== 2) {
+          throw new AssertionFailure('U07f5b expected shared command package to retain 2 revisions (current + 1 previous)', { cmdRevisionsDir, retainedRevisions });
+        }
+
+        // 6. Upgrade-blocked -> explicit Upgrade & sync -> auto re-preview -> Confirm switch loop
+        const cmdManifestPath = path.join(cmdDir, '.agents-plugin', 'plugin.json');
+        const cmdManifestJson = JSON.parse(fs.readFileSync(cmdManifestPath, 'utf8'));
+        cmdManifestJson.version = '0.2.0';
+        writeJson(cmdManifestPath, cmdManifestJson);
+        execStep('U07f6a-catalog-rebuild-v020', [
+          'dev', 'catalog', 'build', '--workspace-root', ws, '--force', '--yes', '--json',
+        ], { cwd: ws, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.build' });
+        execStep('U07f6b-source-sync-v020', [
+          'source', 'sync', 'ui-local', '--yes', '--json',
+        ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.sync' });
+
+        const clickSwitchBaseline = await evalJson(`(() => {
+          const item = Array.from(document.querySelectorAll('main ul > li')).find((li) => (li.innerText || '').includes('Baseline'));
+          const btn = item && Array.from(item.querySelectorAll('button')).find((b) => /^(切换|Switch)$/u.test((b.innerText || '').trim()) && !b.disabled);
+          if (!btn) return JSON.stringify({ found: false });
+          btn.click();
+          return JSON.stringify({ found: true });
+        })()`);
+        if (!clickSwitchBaseline.found) throw new AssertionFailure('U07f6 Switch button for Baseline not found/enabled', clickSwitchBaseline);
+        await waitFn(`Boolean(document.querySelector('dialog[open]')) && Array.from(document.querySelectorAll('dialog[open] button')).some((b) => /升级并同步后再切换|Upgrade & sync, then continue/u.test((b.innerText || '').trim()) && !b.disabled)`, 30_000);
+        await clickButton(['升级并同步后再切换', 'Upgrade & sync, then continue'], { rootSelector: 'dialog[open]' });
+        await waitFn(`/已完成升级同步，预检已通过|Upgrades completed and preview passed/u.test(document.querySelector('dialog[open]')?.innerText || '')`, 45_000);
+        await clickButton(['确认切换并生效', 'Confirm switch & apply'], { rootSelector: 'dialog[open]' });
+        await waitFn(`/已切换并全部生效|Switched and applied/u.test(document.querySelector('dialog[open]')?.innerText || '')`, 45_000);
+        await clickButton(['完成', 'Done'], { rootSelector: 'dialog[open]' });
+        await waitFn(`!document.querySelector('dialog[open]') && Boolean(document.querySelector('main ul')) && (document.querySelector('main ul')?.innerText || '').includes('Alt Mode')`);
+
+        // 7. Update from current & Delete profile via UI
+        const expandAltForUpdate = await evalJson(`(() => {
+          const item = Array.from(document.querySelectorAll('main ul > li')).find((li) => (li.innerText || '').includes('Alt Mode'));
+          const trigger = item?.querySelector('button[aria-expanded]');
+          if (!trigger) return JSON.stringify({ found: false });
+          if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+          return JSON.stringify({ found: true });
+        })()`);
+        if (!expandAltForUpdate.found) throw new AssertionFailure('U07f7 could not expand Alt Mode for update', expandAltForUpdate);
+        await waitFn(`Array.from(document.querySelectorAll('main button')).some((b) => /^(用当前配置更新|Update from current)$/u.test((b.innerText || '').trim()))`);
+        await clickButton(['用当前配置更新', 'Update from current'], { rootSelector: 'main' });
+        await waitFn(`Boolean(document.querySelector('dialog[open]'))`);
+        await clickButton(['确认更新', 'Update profile'], { rootSelector: 'dialog[open]' });
+        await waitFn(`!document.querySelector('dialog[open]')`);
+        await waitFn(`(() => {
+          const item = Array.from(document.querySelectorAll('main ul > li')).find((li) => (li.innerText || '').includes('Alt Mode'));
+          return Boolean(item) && /已匹配|Matched/u.test(item.innerText || '');
+        })()`);
+
+        const clickDeleteAlt = await evalJson(`(() => {
+          const item = Array.from(document.querySelectorAll('main ul > li')).find((li) => (li.innerText || '').includes('Alt Mode'));
+          const btn = item && Array.from(item.querySelectorAll('button')).find((b) => /^(删除|Delete)$/u.test((b.innerText || '').trim()));
+          if (!btn) return JSON.stringify({ found: false });
+          btn.click();
+          return JSON.stringify({ found: true });
+        })()`);
+        if (!clickDeleteAlt.found) throw new AssertionFailure('U07f7 Delete button for Alt Mode not found', clickDeleteAlt);
+        await waitFn(`Boolean(document.querySelector('dialog[open]')) && Array.from(document.querySelectorAll('dialog[open] button')).some((b) => /^(确认删除|Delete profile)$/u.test((b.innerText || '').trim()) && !b.disabled)`);
+        await clickButton(['确认删除', 'Delete profile'], { rootSelector: 'dialog[open]' });
+        await waitFn(`!document.querySelector('dialog[open]') && !(document.querySelector('main ul')?.innerText || '').includes('Alt Mode')`);
+        if (fs.existsSync(path.join(sandbox.env.AW_HOME, 'config-profiles', 'alt-mode.json'))) {
+          throw new AssertionFailure('U07f7 deleted profile file alt-mode.json still exists on disk');
+        }
+        steps.push({ id: 'U07f-config-profiles-chromium-e2e', status: 'pass', retainedRevisions: retainedRevisions.length });
         const errParsed = JSON.parse(await runAbAsync(abSession, ['errors', '--json']));
         const pageErrors = Array.isArray(errParsed) ? errParsed : (errParsed?.data?.errors ?? errParsed?.errors);
         if (!Array.isArray(pageErrors) || pageErrors.length !== 0) {

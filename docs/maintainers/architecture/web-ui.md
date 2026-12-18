@@ -9,9 +9,9 @@
 | 模块 | 职责与所有权 |
 | --- | --- |
 | `packages/cli/src/commands/ui.ts` | 解析 `aw ui` 参数（`--port`、`--cwd`、`--no-open`）、拦截非 TTY/CI（退出码 `3`）与 `--json`（退出码 `2`），并处理浏览器打开失败降级打印 |
-| `packages/cli/src/ui/server.ts` | 基于 `node:http` 监听 `127.0.0.1`、执行 Host/Origin/Bearer 鉴权、托管 `packages/cli/dist/web/` 静态资源与严格 CSP、维护单飞写护栏与 3 步优雅停服 |
-| `packages/cli/src/ui/cli-runner.ts` | 使用 `spawn(..., { detached: true, shell: false, windowsHide: true })` 流式收集子进程输出（合计上限 32 MiB）、透传 `cwd`/stdin/`AbortSignal`，并在全平台隔离终端进程组信号（Windows 结合既有 Job helper 回收进程树） |
-| `packages/cli/src/ui/cli-routes.ts` | 将 REST/JSON 路由白名单映射为单次 CLI 命令（含 `--dry-run` 预检、`plugin config patch --value-stdin` 与 `--locale` 查询） |
+| `packages/cli/src/ui/server.ts` | 基于 `node:http` 监听 `127.0.0.1`、执行 Host/Origin/Bearer 鉴权、托管 `packages/cli/dist/web/` 静态资源与严格 CSP、维护单飞写护栏与 3 步优雅停服；对 `POST /api/profiles/:id/apply` 按 `Accept: application/x-ndjson` 流式转发进度帧与终态 `result`/`error` 帧（前端断连仅停止响应发送，不强杀在途写子进程并保持写锁直到子进程自然退出） |
+| `packages/cli/src/ui/cli-runner.ts` | 使用 `spawn(..., { detached: true, shell: false, windowsHide: true })` 流式收集子进程输出（合计上限 32 MiB）、提供 `runJsonStream` 边读取 `stderr` 边解析带 `protocol: 'aw.progress.v1'` 的 JSONL 进度帧（忽略非协议杂音，保持 `stdout` 仅收唯一 JSON 回执）、透传 `cwd`/stdin/`AbortSignal`，并在全平台隔离终端进程组信号（Windows 结合既有 Job helper 回收进程树） |
+| `packages/cli/src/ui/cli-routes.ts` | 将精确 `(method, path)` 读写白名单映射为单次 CLI 命令，涵盖插件生命周期、配置、目标、来源、配置方案（只读 `GET /api/profiles{,/:id}`、`POST /api/profiles/:id/{validate,config-view,suggestions,apply/preview}` 与写入 `POST /api/profiles`、`PUT /api/profiles/:id`、`POST /api/profiles/:id/apply`、`DELETE /api/profiles/:id`）及独立共享命令包同步（`POST /api/commands/:source/:name/sync{,/preview}`） |
 | `packages/cli/src/ui/ui-state-store.ts` | `$AW_HOME/ui-state.json` 唯一写者；通过 `safe-fs` 原子替换写入，拒绝 symlink，损坏/非法时 fail-open 回退默认空态 |
 | `packages/cli/src/ui/fs-browse.ts` | 内置只读文件夹浏览器与仓库根校验：仅列出子目录名与 `.git`/`pnpm-workspace.yaml` 标记，绝不列出普通文件或读取文件内容 |
 | `packages/cli/src/ui/browser-open.ts` | 按 OS 无 shell 唤起系统默认浏览器 |
@@ -37,13 +37,14 @@
 
 ## 4. 弱状态与项目历史复核
 
-- **状态所有权**：本机目标偏好、User/Project Intent、插件源配置与 Config Store v6 均属强配置，只允许通过 CLI 子进程写入；`$AW_HOME/ui-state.json`（`schemaVersion: 1`，记录 `locale`、`onboardingDismissed`、`recentProjects`、`lastActiveContext`）属弱状态，损坏或字段非法时自动回退默认空态，绝不阻断控制台或任何 CLI 命令。
+- **状态所有权**：本机目标偏好、User/Project Intent、插件源配置、Config Store v6 与 `<AW_HOME>/config-profiles/*.json` 均属强配置，只允许通过 CLI 子进程写入；`$AW_HOME/ui-state.json`（`schemaVersion: 1`，记录 `locale`、`onboardingDismissed`、`recentProjects`、`lastActiveContext`）属弱状态，损坏或字段非法时自动回退默认空态，绝不阻断控制台或任何 CLI 命令。
 - **仓库根校验与失效保留**：启动 `cwd`/`--cwd` 与用户添加的项目路径均先经 `fs.stat` 确认存在且为目录，再调用 `resolveRequiredCanonicalRepoRoot` 规范化到含 `.git` 或 `pnpm-workspace.yaml` 的仓库根（非仓库目录、普通文件或不存在路径直接拒绝入列）。复核历史条目时同时检查目录仍存在且自身仍等于规范仓库根（防止子仓库删掉 `.git` 后静默归并到父仓库）；失效条目不静默删除，按 `missing` 或 `notRepository` 在侧栏灰显，仅提供「移除记录」（不删磁盘文件）。
 - **容量与消歧**：历史项目上限 30 条，超出时淘汰最早的未置顶项（全部 30 条均已置顶时返回 `409 allProjectsPinned`，不静默覆盖）；同名项目自动附最短唯一父路径消歧。
 
 ## 5. 界面与配置工作区不变量
 
 - **主画布配置工作区**：保留左侧窄项目侧栏，右侧开放主画布切为插件专属配置工作区，消费 `aw plugin config schema <plugin> --locale <locale> --json`（含 `presentation` 投影）与 `aw plugin config get <plugin> --json`。嵌套 2 层对象数组采用原生 `<dialog>` 弹窗聚焦编辑，不手风琴套手风琴；未保存修改（`dirty`）严格锁定在当前所选作用域层，有未保存修改时切换「适用于」层须先确认，确保每次保存严格对应单次原子 `aw plugin config patch --value-stdin`。
+- **一级「配置方案」页与离线多插件编辑**：左侧主导航提供一级入口「配置方案 / Config profiles」。列表收起态每行仅保留「切换（当前匹配）」「编辑配置」「删除」3 项操作；行内展开展示逐字段实时差异（`unset` 严格按真实回退投影展示落点，绝不笼统称「恢复默认」）及标题栏右侧「用当前配置更新 / Update from current」按钮。切换弹窗聚焦展示 `previewTargets` / `previewCommandPackages` 与实时 NDJSON 逐 Agent 进度流，清晰区分「已保存，部分未生效 · 重试生效」「配置半写中断 · 重新应用」与「连接中断，未收到最终结果 · 刷新核对」，并在版本/原生工具/独立共享命令包落后阻断态支持先显式升级同步再自动重算返回确认态。离线编辑页复用 `features/config/` 字段渲染器与建议弹窗，以独立三态草稿（`set`/`unset`/`excluded`）保留跨插件/切层未保存修改、经 `POST /api/profiles/:id/{config-view,suggestions}` 透传未保存草稿查询动态建议、支持实时跨插件联合校验并维护独立 `dirty` 离开守卫。
 - **语言与动态推荐隔离**：首次打开按浏览器语言自动匹配（`zh*` → `zh-CN`，其余 → `en`），手动切换实时刷新界面文案与插件/配置展示文本；切换语言绝不改变传给配置建议脚本的逻辑 `hint` 与推荐结果。未译或部分缺失译文的插件按 `defaultLocale` 呈现轻量原文回退提示。
 - **交互与可访问性底线**：正常已装项静默，仅待更新或异常轻提醒；支持键盘导航与 `:focus-visible`，弹窗/抽屉打开时对主壳设置 `inert` 且 `Esc` 归还焦点；遵守 `prefers-reduced-motion`；中英文在 `1440×900` 与 `960×760` 视口均零横向溢出；使用精简 `1.5px` 线性 SVG，零 Emoji。
 
@@ -65,6 +66,8 @@
 | `project` 范围 | 项目 | Project | 指当前选中的代码仓库（`--scope project`） |
 | `user` 范围 | 所有项目 | All projects | 指个人跨项目全局范围（`--scope user`），详情中可表述为「所有项目通用」/ `Available in all projects` |
 | `generic` 目标 | 通用输出（Skills 与共享命令） | Generic output (Skills & shared commands) | 准确反映当前能力（通用 Skills 与本机共享托管命令及平台配置快照），不称「仅 Skills」 |
+| 配置方案（`config profile`） | 配置方案 | Config profile | 外置跨插件配置快照，按值比对当前生效配置；`profile` 正式归属配置方案 |
+| 配置层（`config layer`） | 通用设置 / Agent 配置层 | Shared settings / Agent layer | 取代旧「配置 profile」称谓；主界面展示「通用设置」或具体 Agent 名称 |
 
 ### 动作与后果区分词
 
@@ -73,6 +76,9 @@
 | 后果维度 | 简体中文标准表述 | English standard wording | 必须保留的区分 |
 | --- | --- | --- | --- |
 | 保存配置 vs 应用生效 | `仅保存` / `保存并生效` / `已保存，尚未生效` / `重试生效` | `Save only` / `Save & apply` / `Saved, not yet applied` / `Retry apply` | 保存成功后若应用失败，保留已保存配置，绝不回报为「保存失败」或「未修改」 |
+| 配置方案切换失败三态 | `已保存，部分未生效（重试生效）` / `配置半写中断（重新应用）` / `连接中断，未收到最终结果（刷新核对）` | `Saved, partially applied (Retry apply)` / `Interrupted mid-write (Reapply)` / `Connection lost before final result (Refresh & check)` | 严格区分全部已保存但刷新部分失败、写盘受控中断半写与无终态回执断流，断流不猜测半写结果 |
+| 清除此层设置（`unset`）回退 | `清除此层设置 → 沿用通用设置 / 使用默认值 / 未设置 / 回退值无效（需修正）` | `Clear this layer → Inherits shared settings / Uses default / Not set / Fallback value invalid (needs fix)` | 必须按真实回退投影展示落点，严禁笼统称「恢复默认」 |
+| 更新配置方案快照 | `用当前配置更新` | `Update from current` | 仅按方案既有纳管范围覆写方案文件，不修改当前生效配置或已安装输出 |
 | 更新插件源 vs 升级插件 | `检查更新` / `启用新版本` / `插件源已更新，已安装插件尚未升级` | `Check for updates` / `Activate update` / `Plugin source updated; installed plugins are not upgraded automatically` | 同步/启用插件源不等于升级已安装插件 |
 | 移除项目需求 vs 移除记录 vs 删除输出 | `仅从当前项目移除` / `移除记录（不删磁盘文件）` / `移除并清理已交付输出` | `Remove from current project only` / `Remove from list (keeps files on disk)` / `Remove and clean managed outputs` | 取消项目需求、移除失效历史条目与删除磁盘受管输出严格区分；永不删除 foreign/shared 内容 |
 | 多目标执行结果状态 | `已生效` / `部分交付` / `受阻` / `失败` / `未确认` | `Applied` / `Partial` / `Blocked` / `Failed` / `Unconfirmed` | 保留 CLI 四态（`success`/`partial`/`blocked`/`failed`）与逐 Agent 真实结果，绝不把 `unconfirmed`/未知显示为「已就绪」或「未安装」 |
