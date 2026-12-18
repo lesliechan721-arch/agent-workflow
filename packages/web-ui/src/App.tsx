@@ -20,6 +20,8 @@ import { OperationModal, type PendingOperationSpec } from './features/lifecycle/
 import { OnboardingFlow } from './features/onboarding/OnboardingFlow.tsx';
 import { PluginDetailDrawer } from './features/plugins/PluginDetailDrawer.tsx';
 import { PluginsGridView } from './features/plugins/PluginsGridView.tsx';
+import { getProfileMessages } from './features/profiles/profileMessages.ts';
+import { ProfilesView } from './features/profiles/ProfilesView.tsx';
 import { AddProjectModal } from './features/projects/AddProjectModal.tsx';
 import { Sidebar, type NavSection } from './features/sidebar/Sidebar.tsx';
 import { SourcesView } from './features/sources/SourcesView.tsx';
@@ -134,6 +136,9 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   const [configDirty, setConfigDirty] = useState(false);
   const [configBusy, setConfigBusy] = useState(false);
   const [configResetKey, setConfigResetKey] = useState(0);
+  const [profilesDirty, setProfilesDirty] = useState(false);
+  const [profilesBusy, setProfilesBusy] = useState(false);
+  const [profilesResetKey, setProfilesResetKey] = useState(0);
   const [pendingAppNav, setPendingAppNav] = useState<PendingAppNav | null>(null);
   const [addProjectOpen, setAddProjectOpen] = useState(false);
   const [pendingOp, setPendingOp] = useState<PendingOperationSpec | null>(null);
@@ -161,6 +166,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
 
   const m = getMessages(locale);
   const cm = getConfigMessages(locale);
+  const pm = getProfileMessages(locale);
 
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -352,6 +358,10 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   const handleAgentsBusy = useCallback((busy: boolean) => {
     void controllers.current?.locale.setWriteBusy('agents', busy);
   }, []);
+  const handleProfilesBusy = useCallback((busy: boolean) => {
+    setProfilesBusy(busy);
+    void controllers.current?.locale.setWriteBusy('profiles', busy);
+  }, []);
 
   async function handleToggleLocale(): Promise<void> {
     const next: UiLocale = locale === 'zh-CN' ? 'en' : 'zh-CN';
@@ -402,6 +412,13 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         return;
       }
     }
+    if (activeNav === 'profiles') {
+      if (profilesBusy) return;
+      if (profilesDirty) {
+        setPendingAppNav(action);
+        return;
+      }
+    }
     executeAppNav(action);
   }
 
@@ -410,6 +427,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
       setActiveNav(action.nav);
       setConfigTarget(null);
       setConfigDirty(false);
+      setProfilesDirty(false);
       setSelectedUnavailable(null);
     } else if (action.kind === 'user-context') {
       void performSelectUserContext();
@@ -794,6 +812,22 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
               }}
               onRequestSync={handleSyncAll}
             />
+          ) : activeNav === 'profiles' ? (
+            <ProfilesView
+              activeContext={activeContext}
+              locale={locale}
+              apiClient={apiClient}
+              targets={targets}
+              pluginSummaries={pluginSummaries}
+              sources={sources}
+              resetSignal={profilesResetKey}
+              onRefreshAll={async () => {
+                await Promise.all([loadPlugins(), loadSources(), loadTargets()]);
+              }}
+              onDirtyChange={setProfilesDirty}
+              onBusyChange={handleProfilesBusy}
+              showToast={showToast}
+            />
           ) : (
             <SourcesView
               locale={locale}
@@ -859,7 +893,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
 
       <ModalDialog
         open={Boolean(pendingAppNav)}
-        title={cm.dirtySwitchTitle}
+        title={!configTarget && activeNav === 'profiles' ? pm.editorLeaveTitle : cm.dirtySwitchTitle}
         closeLabel={cm.close}
         onClose={() => setPendingAppNav(null)}
         footer={
@@ -869,7 +903,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
               className="btn btn-quiet"
               onClick={() => setPendingAppNav(null)}
             >
-              {cm.dirtySwitchStay}
+              {!configTarget && activeNav === 'profiles' ? pm.editorLeaveStay : cm.dirtySwitchStay}
             </button>
             <button
               type="button"
@@ -880,15 +914,19 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
                 if (!nav) return;
                 setConfigDirty(false);
                 setConfigResetKey((k) => k + 1);
+                setProfilesDirty(false);
+                setProfilesResetKey((k) => k + 1);
                 executeAppNav(nav);
               }}
             >
-              {cm.dirtySwitchDiscard}
+              {!configTarget && activeNav === 'profiles' ? pm.editorLeaveDiscard : cm.dirtySwitchDiscard}
             </button>
           </>
         }
       >
-        <p className="modal-copy">{cm.dirtySwitchDesc}</p>
+        <p className="modal-copy">
+          {!configTarget && activeNav === 'profiles' ? pm.editorLeaveDesc : cm.dirtySwitchDesc}
+        </p>
       </ModalDialog>
 
       <ModalDialog

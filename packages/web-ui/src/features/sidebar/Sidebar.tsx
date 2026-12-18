@@ -5,7 +5,7 @@ import { getMessages } from '../../i18n/messages.ts';
 import type { ActiveWorkContextRef, ProjectHistoryEntry, UiLocale } from '../../types.ts';
 import styles from './Sidebar.module.css';
 
-export type NavSection = 'explore' | 'installed' | 'agents' | 'sources';
+export type NavSection = 'explore' | 'installed' | 'agents' | 'profiles' | 'sources';
 
 interface SidebarProps {
   locale: UiLocale;
@@ -106,6 +106,18 @@ export function Sidebar({
           <span className={styles.navItemLeft}>
             <Icon name="agents" size="sm" />
             <span>{m.navAgents}</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          className={styles.navItem}
+          aria-current={activeNav === 'profiles' ? 'page' : undefined}
+          onClick={() => onSelectNav('profiles')}
+        >
+          <span className={styles.navItemLeft}>
+            <Icon name="profiles" size="sm" />
+            <span>{m.navProfiles}</span>
           </span>
         </button>
       </nav>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { PROFILE_MESSAGES } from '../src/features/profiles/profileMessages.ts';
 import {
   detectBrowserLocale,
   formatOriginalLanguageNote,
@@ -10,10 +11,12 @@ import {
 
 const FORBIDDEN_INTERNAL_JARGON = [
   /\bConfig v5\b/i,
+  /\bConfig Store v6\b/i,
   /\bplatformOnly\b/,
   /\bsubagentCommands\b/,
   /\bcommon\b/,
   /\bActive\b/,
+  /插件目录/,
 ];
 
 // Detect common UI emoji blocks (zero Emoji in UI copy)
@@ -45,6 +48,14 @@ describe('bilingual dictionary and terminology discipline', () => {
     for (const [id, names] of Object.entries(TARGET_DISPLAY_NAMES)) {
       expect(EMOJI_RE.test(names['zh-CN']), `emoji in target zh-CN ${id}`).toBe(false);
       expect(EMOJI_RE.test(names.en), `emoji in target en ${id}`).toBe(false);
+    }
+    for (const locale of ['zh-CN', 'en'] as const) {
+      for (const [key, value] of Object.entries(PROFILE_MESSAGES[locale])) {
+        expect(EMOJI_RE.test(value), `emoji found in PROFILE_MESSAGES.${locale}.${key}`).toBe(false);
+        for (const pattern of FORBIDDEN_INTERNAL_JARGON) {
+          expect(pattern.test(value), `forbidden jargon ${pattern} in PROFILE_MESSAGES.${locale}.${key}: ${value}`).toBe(false);
+        }
+      }
     }
   });
 
