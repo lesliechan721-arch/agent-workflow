@@ -676,5 +676,4 @@ export interface ConfigProfileApplyRequest extends ContextQuery {
   sync?: boolean;
   applyOnly?: boolean;
   yes?: boolean;
-  scriptTimeoutMs?: number;
 }

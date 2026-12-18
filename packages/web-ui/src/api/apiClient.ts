@@ -525,7 +525,7 @@ export function createApiClient(options: ApiClientOptions) {
     previewCommandPackageSync(
       sourceId: string,
       packageName: string,
-      body: ContextQuery & { scriptTimeoutMs?: number },
+      body: ContextQuery,
       signal?: AbortSignal,
     ): Promise<CliReceipt<CommandPackageSyncData>> {
       return request<CliReceipt<CommandPackageSyncData>>(
@@ -537,7 +537,7 @@ export function createApiClient(options: ApiClientOptions) {
     syncCommandPackage(
       sourceId: string,
       packageName: string,
-      body: ContextQuery & { yes: true; scriptTimeoutMs?: number },
+      body: ContextQuery & { yes: true },
       signal?: AbortSignal,
     ): Promise<CliReceipt<CommandPackageSyncData>> {
       return request<CliReceipt<CommandPackageSyncData>>(
