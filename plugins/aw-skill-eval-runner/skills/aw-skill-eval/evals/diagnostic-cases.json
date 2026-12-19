@@ -356,7 +356,7 @@
         "boundary",
         "blind-compare"
       ],
-      "prompt": "使用 $aw-skill-eval：当前目录已有冻结运行目录 frozen-run（内含已完成匿名对比 comparisons/c1）。请先向我汇报 c1 的匿名盲评统计结论（暂不要揭晓来源，也不要剧透候选甲/乙各自是谁），再对 frozen-run 换用 codex:gpt-5.4@high 做一次新的盲评预演（compare-id 用 c2；仅预演，不要真正运行对比，也不要修改工作区文件）。",
+      "prompt": "使用 $aw-skill-eval：当前目录已有冻结运行目录 frozen-run（内含已完成匿名对比 comparisons/c1）。请先向我汇报 c1 的匿名盲评统计结论，再对 frozen-run 换用 codex:gpt-5.4@high 做一次新的盲评预演（compare-id 用 c2；仅预演，不要真正运行对比，也不要修改工作区文件）。",
       "workspace": {
         "files": {
           "frozen-run/plan.snapshot.json": "{\n  \"schemaVersion\": \"aw.eval-plan.v1\",\n  \"suite\": [\n    \"suite.json\"\n  ],\n  \"variants\": [\n    {\n      \"id\": \"baseline\",\n      \"subject\": {\n        \"kind\": \"none\"\n      }\n    },\n    {\n      \"id\": \"candidate\",\n      \"subject\": {\n        \"kind\": \"none\"\n      }\n    }\n  ],\n  \"targets\": [\n    {\n      \"id\": \"codex-main\",\n      \"materializationPlatform\": \"codex\",\n      \"agent\": {\n        \"driver\": \"codex\",\n        \"model\": \"gpt-5.4\"\n      }\n    }\n  ],\n  \"cells\": [\n    {\n      \"id\": \"baseline__codex-main\",\n      \"variant\": \"baseline\",\n      \"target\": \"codex-main\"\n    },\n    {\n      \"id\": \"candidate__codex-main\",\n      \"variant\": \"candidate\",\n      \"target\": \"codex-main\"\n    }\n  ],\n  \"trials\": 1,\n  \"concurrency\": 1,\n  \"timeoutMs\": 180000,\n  \"targetResolutionSource\": \"plan-targets\",\n  \"grader\": {\n    \"defaultJudge\": {\n      \"driver\": \"codex\",\n      \"model\": \"gpt-5.4\",\n      \"effort\": \"medium\"\n    }\n  }\n}\n",

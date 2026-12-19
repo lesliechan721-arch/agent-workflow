@@ -48,7 +48,22 @@ const RESERVED_RUN_ENTRIES = new Set([
   'case-workspaces',
   'case-path-fixtures',
   'comparisons',
+  'comparison.json',
+  'reveal-map.json',
+  'summary.json',
 ]);
+
+async function isStandaloneComparison(root: string): Promise<boolean> {
+  const checked = await checkedPath(root);
+  const stat = (file: string) => fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  const [comparison, grades] = await Promise.all([
+    stat(path.join(checked, 'comparison.json')),
+    stat(path.join(checked, 'grades')),
+  ]);
+  return !!comparison && !grades;
+}
 
 // Loading selects one preset, but outputs must never occupy any config path.
 // Resolve each environment source independently, including under --no-config.
@@ -352,12 +367,23 @@ async function main() {
       ...s.warnings.map((w) => w.message), result.outputDir,
     ].join('\n');
   }
+  if (cmd === 'report' && sub && !args.length && await isStandaloneComparison(sub)) {
+    ensure(v.grade === undefined && v['compare-grade'] === undefined && v.compare === undefined,
+      'comparison report options');
+    const model = await buildComparisonReport(sub, !!v['no-reveal']);
+    await writeHtml(model);
+    const s = model.summary;
+    return v.json ? model : (v['no-reveal'] ? '纯盲对比 ' : '双盲对比 ') + s.totalPairs + ' 对，' +
+      s.decisivePairs + ' 对分出胜负，' + s.ties + ' 平局，' + s.positionBiasCount + ' 对位置偏差，' +
+      s.errorPairs + ' 出错' + (html ? '，报告已写入 ' + html : '');
+  }
   if (cmd === 'report' && v['no-reveal']) {
     ensure(sub && !args.length, 'report directory');
     const model = await buildHtmlReportModel(sub, { compare: v.compare, noReveal: true });
     await writeHtml(model);
-    return v.json ? model : '纯盲对比 ' + model.summary.totalPairs + ' 对，' + model.summary.ties +
-      ' 平局，' + model.summary.errorPairs + ' 出错' + (html ? '，报告已写入 ' + html : '');
+    const s = model.summary;
+    return v.json ? model : '纯盲对比 ' + s.totalPairs + ' 对，' + s.decisivePairs + ' 对分出胜负，' + s.ties +
+      ' 平局，' + s.positionBiasCount + ' 对位置偏差，' + s.errorPairs + ' 出错' + (html ? '，报告已写入 ' + html : '');
   }
   let grade: Grade;
   let root: string;

@@ -284,6 +284,48 @@ it('loads the last complete comparison, supports explicit selection and never ne
   expect(() => renderHtmlReport({ ...blind, summary: { ...blind.summary, nested: { runName: 'private' } } })).toThrow();
 });
 
+it('supports reporting standalone cross-run comparison directories in blind and revealable modes and guards comparison artifacts', async () => {
+  const a = await fixture('origin-before');
+  const runDirB = await fixture('origin-after');
+  provider(['first', 'second']);
+  await compareRuns(a, { runDirB, out });
+
+  // Pure-blind report works via API & CLI even when reveal-map.json is absent.
+  await fs.rename(path.join(out, 'reveal-map.json'), path.join(root, 'hidden-reveal.json'));
+  const blindModel = await buildHtmlReportModel(out, { noReveal: true });
+  expect(Object.keys(blindModel).sort()).toEqual(['blindOnly', 'comparisons', 'compareTitle', 'mode', 'summary'].sort());
+  expect(blindModel.comparisons[0].revealable).toBe(false);
+
+  const blindHtml = path.join(root, 'cross-blind.html');
+  const cli = (...args: string[]) =>
+    spawnSync(process.execPath, ['dist/bin.js', ...args], { encoding: 'utf8' });
+  const blindCli = cli('report', out, '--no-reveal', '--html', blindHtml, '--json');
+  expect(blindCli.status, blindCli.stderr || blindCli.stdout).toBe(0);
+  expect(JSON.parse(blindCli.stdout)).toMatchObject({ mode: 'compare-only', blindOnly: true });
+  expect(await fs.readFile(blindHtml, 'utf8')).not.toMatch(forbidden);
+
+  // Overwriting comparison artifacts inside standalone comparison dir is rejected.
+  for (const reserved of ['comparison.json', 'reveal-map.json', 'summary.json']) {
+    const blocked = cli('report', out, '--no-reveal', '--html', path.join(out, reserved), '--json');
+    expect(blocked.status).toBe(2);
+    expect(JSON.parse(blocked.stdout).code).toBe('invalidArguments');
+  }
+
+  // Passing run-only options (--compare / --grade) on standalone comparison dir is rejected.
+  expect(cli('report', out, '--no-reveal', '--compare', 'c1', '--json').status).toBe(2);
+
+  // Revealable mode works on standalone comparison dir once reveal-map.json is present.
+  await fs.rename(path.join(root, 'hidden-reveal.json'), path.join(out, 'reveal-map.json'));
+  const revealHtml = path.join(root, 'cross-reveal.html');
+  const revealCli = cli('report', out, '--html', revealHtml, '--json');
+  expect(revealCli.status, revealCli.stderr || revealCli.stdout).toBe(0);
+  const revealParsed = JSON.parse(revealCli.stdout);
+  expect(revealParsed).toMatchObject({ mode: 'compare-only', blindOnly: false });
+  expect(revealParsed.comparisons[0].revealable).toBe(true);
+  expect(await fs.readFile(revealHtml, 'utf8')).toContain('揭晓来源');
+  expect(cli('report', out, '--grade', 'v1', '--json').status).toBe(2);
+});
+
 it.skipIf(process.platform === 'win32')('rejects symlinked evidence before opening either session, without touching excluded trajectories', async () => {
   const run = await fixture('one', ['a', 'b']);
   const dir = path.join(run, 'trials/common/b/attempt-1');

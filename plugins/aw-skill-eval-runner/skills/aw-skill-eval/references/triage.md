@@ -18,7 +18,8 @@
 
 逐项核对关键证据，不拿总通过率或自述结论代替冻结轨迹与 Diff：
 
-- **分母与排除项**：先区分失败、未评分（`observabilityGap` / `truncatedByStopPolicy` / `missingFrozenTrial` / `caseExecutionModified`）与出错（超时、`processCleanupUnconfirmed`、`judgeSafetyInsufficient`、`judgeFailed`、`judgeInvalidStructuredOutput`、`judgeMissing`）。未评分与出错属于观测或运行故障，先修环境、配置或判据，不误判为 Skill 能力退化。
+- **分母与排除项**：先区分失败、未评分（`observabilityGap` / `truncatedByStopPolicy` / `missingFrozenTrial` / `caseExecutionModified`）与出错（超时、`processCleanupUnconfirmed`、`judgeSafetyInsufficient`、`judgeFailed`、`judgeInvalidStructuredOutput`、`judgeMissing`、`simulatorSafetyInsufficient`、`simulatorFailed`、`simulatorInvalidStructuredOutput`）。未评分与出错属于观测或运行故障，先修环境、配置或判据，不误判为 Skill 能力退化。
+- **模拟用户与盲评异常边界**：对含 `simulated-user` 的多轮 Trial，核对 `trial-meta.json` 的 `userSimulator` / `usage.userSimulator` 与 `trajectory.jsonl` 的 `simulatorReason` / `user_simulator_stop` / `max-turns`，将模拟用户出错、越界或过早停止与被测 Skill 退化分开归因。排查盲评对比异常（`errorPairs`、`positionBiasDetected`、`compareSessionFailed`、`compareSimulatorMismatch`）时仅读取匿名 `comparison.json` 与 `summary.json`，**未获用户明确要求揭晓前严禁读取 `reveal-map.json` 或穿透泄露来源 `cellId`**。
 - **评判失败脱敏诊断**：`judgeFailed` 与驱动故障在 `grade.json`、终端输出与 HTML 报告中均附带先全量脱敏后截断的根因详情（包括 `openSession()` 阶段 RPC 失败与驱动错误；若原始 stderr 超过 16 KiB，为防凭据截断泄露会舍弃原文并输出安全摘要）。排查评判出错时先看对应检查项的脱敏诊断，定位认证过期、模型不可用或 RPC 错误，再决定是否换用安全评判器做离线重评。
 - **评判器身份与诚实模型回传**：核对 `grade.json` 与 `summary.json` 顶层的 `judgeOverride` / `resolvedJudges`（含来源 `cli` / `check` / `plan` / `config` 与脱敏驱动/模型/推理强度，不含 `extraArgs`）以及每条未短路 `judge-rubric` 的 `resolvedJudge`，结合 `trial-meta.json` 的 `observedModel` 与 `requestedEffort` 排查跨重评改判或模型差异。若驱动协议未显式回传实测模型 ID，`observedModel` 会诚实记录为 `null`（不会拿请求模型冒充）；兼容读取旧版冻结 `grade.json` 时，缺失的评判器身份字段视作历史记录未采集。
 - **宿主机隔离干扰**：检查 `trial-meta.json` 的 `isolation` 与 `diagnostics`；处于 `host-shared`（含隐式或显式 `acp/custom`）时核查轨迹是否误读本机残留用户 Skill，将宿主干扰与 Skill 自身缺陷明确分开。

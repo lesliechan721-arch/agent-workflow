@@ -192,6 +192,11 @@ async function discover(root: string, options: ReportOptions) {
       throw error;
     }
   }
+  const direct = await safePath(root, 'comparison.json');
+  const stat = await fs.lstat(direct).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (stat?.isFile()) return buildComparisonReport(root, options.noReveal);
 }
 
 export function buildHtmlReportModel(runDir: string, options: ReportOptions & { noReveal: true }): Promise<BlindOnlyHtmlReportModel>;

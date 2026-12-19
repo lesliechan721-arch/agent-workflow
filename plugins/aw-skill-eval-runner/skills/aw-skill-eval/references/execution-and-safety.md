@@ -17,7 +17,7 @@
 - **三模式免确认上限**：
   - `mode === "run"`：`autoAuthorizeLimit = 10`（`maxEngineInvocations <= 10`，计入 `maxSubjectTurns + maxJudgeCalls + maxUserSimulatorCalls`），须零外部副作用、无多轮（含 `simulated-user` 动态多轮恒设 `hasMultiTurn: true` 并强制人工确认）、无阻断或共享认证风险、无非受限评判；
   - `mode === "regrade"`：满足全部安全前提（零外部副作用、无阻塞警告、非空矩阵、全部评判器满足强制安全且**非 `host-shared`**、未启用 `--allow-unrestricted-judge` / `--allow-partial`）时，免确认上限为 **`autoAuthorizeLimit = 20`**（`maxJudgeCalls <= 20`）；
-  - `mode === "compare"`：沿用 **`autoAuthorizeLimit = 20`**（`maxJudgeCalls = pairedCount * 2`，即 ≤10 对），须 `pairedCount > 0`、无阻塞告警、评判器安全且**非 `host-shared`**、未传 `--include-trajectory` / `--allow-unrestricted-judge` / `--allow-partial` 且无外部副作用（`compare` 绝不自动继承冻结 `allowUnrestrictedJudge`）。
+  - `mode === "compare"`：沿用 **`autoAuthorizeLimit = 20`**（`maxJudgeCalls = pairedCount * 2`，即 ≤10 对），须 `pairedCount > 0`、无阻塞告警、评判器安全且**非 `host-shared`**、未传 `--include-trajectory` / `--allow-unrestricted-judge` / `--allow-partial` 且无外部副作用。
 - **重评与盲评计数语义**：`regrade` 与 `compare` 的 `subjectTrials` 恒为 `0`，不重跑被测模型；`regrade` 的 `maxJudgeCalls` 与 `commandChecks` 自动排除未完成冻结 Trial、`caseExecutionModified` 与 `missingFrozenTrial`，仅当 `hasShortCircuitableRubrics === true` 时提示必选机械检查未通过项自动跳过。硬阻断（含 `userSimulator?.blocked`）与组合调用授权闸门遵循 `SKILL.md` §3（不因 20 次上限放宽）。
 
 ## 3. 隔离分级与宿主机冲突

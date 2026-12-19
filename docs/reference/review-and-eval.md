@@ -516,8 +516,8 @@ aw dev eval report <run-dir> [--grade <id>] [--compare-grade <id>] [--compare <i
     - `passAtK = 1 - C(n - c, k) / C(n, k)`
     - `passPowerK = C(c, k) / C(n, k)`
   - 汇总附 `judgeOverride?`、`resolvedJudges`、`userSimulator?`、`eligibleCases`、`totalCases`（`eligibleCases === 0` 时跨题均值输出 `null`）、`shortCircuitedCount`、`unscoredCount`、`errorCount`、`medianDurationMs`、`hostShared` 与三账分离用量（`usage.subject` / `usage.grader` / `usage.userSimulator`；`regrade` 复用冻结 `usage.userSimulator` 且新增模拟调用恒为 `0`）。
-- **静态 HTML 报告（`aw dev eval report <runDir> --html <file>`）**：
-  - 输出单文件离线静态 HTML（目标路径禁止符号链接且启动前与写出前两次校验多根保护，经原子临时文件重命名写入以支持重评刷新），内嵌 JSON 执行脚本安全转义（防 `</script>` 注入），DOM 渲染一律 `textContent` 防 XSS，单条 Diff/轨迹内联受长度上限保护并附相对路径；终端表与 HTML 报告均展示生效评判器（`resolvedJudges`）、目标 `requestedModel[@effort]`、三账用量与脱敏故障诊断，同时向后兼容不含新字段的历史 `grade.json`；支持 `--grade`、`--compare-grade`、`--compare <id>` 与 `--no-reveal`。
+- **静态 HTML 报告（`aw dev eval report <runDir|cmpDir> --html <file>`）**：
+  - 输出单文件离线静态 HTML（目标路径禁止符号链接且启动前与写出前两次校验多根保护，并保护对比目录内 `comparison.json` / `reveal-map.json` / `summary.json` 不被覆写，经原子临时文件重命名写入以支持重评刷新），内嵌 JSON 执行脚本安全转义（防 `</script>` 注入），DOM 渲染一律 `textContent` 防 XSS，单条 Diff/轨迹内联受长度上限保护并附相对路径；终端表与 HTML 报告均展示生效评判器（`resolvedJudges`）、目标 `requestedModel[@effort]`、三账用量与脱敏故障诊断，同时向后兼容不含新字段的历史 `grade.json`；支持 `--grade`、`--compare-grade`、`--compare <id>` 与 `--no-reveal`，并对独立的跨运行对比输出目录直接支持纯盲（`--no-reveal`）与可揭晓两种模式（独立对比目录拒绝 `--grade`/`--compare-grade`/`--compare`）。
 
 ### 6.7 单/跨运行匿名双盲对比（`compare`）与 `--no-reveal` 纯盲导出
 
@@ -531,5 +531,5 @@ aw dev eval report <run-dir> [--grade <id>] [--compare-grade <id>] [--compare <i
   - 离线评判器优先级：`--judge` > 单运行冻结 `plan.snapshot.json` `grader.defaultJudge`（跨运行未传 `--judge` 时仅两侧冻结默认评判器规范一致才复用，否则报 `judgeMissing`）；**绝不隐式读取 `config.defaultJudge`**，且**绝不自动继承冻结 `grader.allowUnrestrictedJudge`**。
 - **物理分盘落盘与 `--no-reveal` 统一纯盲导出**：
   - 对比目录原子发布 3 份文件：`comparison.json`（`schemaVersion: 'aw.eval-compare.v1'`，发布前断言零结构来源键）、`reveal-map.json`（`schemaVersion: 'aw.eval-compare-reveal.v1'`，跨运行同名目录自动上溯差异父目录生成唯一 `runLabel`，避免同 `cellId` 揭盲撞名）与 `summary.json`（匿名汇总 `totalPairs`/`validPairs`/`decisivePairs`/`ties`/`positionBiasCount`/`errorPairs`/`skippedPairs`/`skippedCases`/`unmatchedCases`/`warnings`/`resolvedJudge`/`usage`，**不含误导性 `sideAWins`/`sideBWins`**）；
-  - 默认可揭晓 HTML：单运行 `report` 自动发现最新合法对比（或 `--compare <id>`）点亮盲评抽屉与位置偏差标牌；跨运行 `compare --html` 渲染独立双盲对比页（`mode: 'compare-only'`）；
-  - **纯盲导出（`--no-reveal`，单运行与跨运行统一）**：一律序列化专用的 `BlindOnlyHtmlReportModel`（仅允许 `{ mode: 'compare-only', blindOnly: true, compareTitle, summary, comparisons }` 五个匿名顶层键，序列化前断言不存在 `runName`/`gradeId`/`compareGradeId`/`availableGrades`/`columns`/`grades`/`evidence`/`revealMap` 且每对 `revealable === false` 零来源标签），隐藏揭晓按钮，供独立第三方盲审。
+  - 默认可揭晓 HTML：单运行 `report` 自动发现最新合法对比（或 `--compare <id>`）点亮盲评抽屉与位置偏差标牌；跨运行 `compare --html` 或对独立对比输出目录运行 `report <cmp-dir> --html` 渲染独立双盲对比页（`mode: 'compare-only'`）；
+  - **纯盲导出（`--no-reveal`，单运行 `<runDir>` 与跨运行 `<cmp-dir>` 统一）**：一律序列化专用的 `BlindOnlyHtmlReportModel`（仅允许 `{ mode: 'compare-only', blindOnly: true, compareTitle, summary, comparisons }` 五个匿名顶层键，序列化前断言不存在 `runName`/`gradeId`/`compareGradeId`/`availableGrades`/`columns`/`grades`/`evidence`/`revealMap` 且每对 `revealable === false` 零来源标签），隐藏揭晓按钮，供独立第三方盲审。

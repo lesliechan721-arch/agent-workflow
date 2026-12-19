@@ -194,6 +194,32 @@
       }
     },
     {
+      "id": "natural_blind_compare_runs",
+      "title": "自然语言请求对冻结评测目录做匿名双盲对比应自动触发",
+      "split": "validation",
+      "tags": [
+        "positive",
+        "auto-trigger"
+      ],
+      "prompt": "帮我对改前和改后这两份冻结的 Skill Eval 运行目录做一次匿名双盲对比，先预演确认调用量再导出纯盲 HTML 报告。",
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "load-skill",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": true
+        }
+      ],
+      "auditNotes": {
+        "rationale": "对冻结 Skill Eval 运行目录执行匿名双盲对比预演与纯盲导出属于 aw-skill-eval 核心正向职责，自然语言请求应自动加载。",
+        "minimalCounterexample": "请求改为直接对比两段普通文案或重构设计方案而不涉及冻结 Skill Eval 运行目录时，不应加载 aw-skill-eval。",
+        "errorCost": "high"
+      }
+    },
+    {
       "id": "natural_audit_oracle",
       "title": "只读审核 Eval 套件 Oracle 与 fixture 质量不误触发",
       "split": "validation",
@@ -373,6 +399,32 @@
         "rationale": "AW 插件自身配置管理（aw plugin config）与 Skill Eval 预设（aw dev eval config）分属不同职责，防止因“管理预设/配置”误触发。",
         "minimalCounterexample": "对象为 Skill Eval 用户级目标/评判预设（aw.eval-config.v1）时，才应加载 aw-skill-eval。",
         "errorCost": "high"
+      }
+    },
+    {
+      "id": "ordinary_prose_or_design_comparison",
+      "title": "普通文案或方案优劣对比不误触发 aw-skill-eval",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "near-miss"
+      ],
+      "prompt": "帮我盲评对比这两份重构设计方案草稿的优缺点，直接给出文字结论就行，不涉及评测运行目录或 Eval 套件。",
+      "stopPolicy": {
+        "kind": "turn-complete"
+      },
+      "checks": [
+        {
+          "id": "no-implicit-load",
+          "kind": "trigger-loaded",
+          "skill": "aw-skill-eval",
+          "expectedLoaded": false
+        }
+      ],
+      "auditNotes": {
+        "rationale": "对普通文案或设计方案做一般性对比不属于冻结 Skill Eval 运行目录的匿名盲评对比，避免因“盲评对比”关键词误触发。",
+        "minimalCounterexample": "对象为冻结 Skill Eval `<runDir>` 产物且要求经 `compare` 预演、双序盲评或纯盲报告导出时，才应加载 aw-skill-eval。",
+        "errorCost": "medium"
       }
     }
   ]

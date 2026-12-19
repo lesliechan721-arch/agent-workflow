@@ -2,7 +2,7 @@
 
 本目录存放 `aw-skill-eval`（支持模型按需自动触发）的 `aw.eval-suite.v1` 套件资产：
 
-- `trigger-cases.json` 覆盖 7 类正向自然语言 Eval 场景（套件校验、执行与离线重评/报告、插件物化与消融、冻结结果跑后异常归因、纯自然消融评测、预设与驱动/模型排查、管理分档预设与按档消融）与 7 类 near-miss 负例（Oracle 与 fixture 只读审核、普通单元测试、通用项目自有 `evals/` 目录离线单测、本仓插件离线单测、验证评测 CLI 自身构建与运行面、静态评审 Skill、修改普通 AW 插件配置）。
+- `trigger-cases.json` 覆盖 8 类正向自然语言 Eval 场景（套件校验、执行与离线重评/报告、插件物化与消融、冻结结果跑后异常归因、纯自然消融评测、预设与驱动/模型排查、管理分档预设与按档消融、冻结运行匿名双盲对比）与 8 类 near-miss 负例（Oracle 与 fixture 只读审核、普通单元测试、通用项目自有 `evals/` 目录离线单测、本仓插件离线单测、验证评测 CLI 自身构建与运行面、静态评审 Skill、修改普通 AW 插件配置、普通文案或方案优劣对比）。
 - `diagnostic-cases.json` 覆盖 10 类行为与边界契约：
   1. 权威校验 fail-closed（`invalid_suite_validate_stops`）；
   2. 基于 `aw dev eval run ... --dry-run --json` 与 `humanSummary` 的人话预演披露且不倾倒原始 JSON 键名与空项（`budget_and_side_effects_disclosure_only`）；
