@@ -3125,7 +3125,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     failure.command = id;
     return emit(failure, true);
   }
-  if (presentation.version) return emit(commandResult('version', { version: program.version()!, resultSchemaVersion: CLI_OUTPUT_SCHEMA_VERSION }));
+  if (selected && presentation.version) return emit(commandResult('version', { version: program.version()!, resultSchemaVersion: CLI_OUTPUT_SCHEMA_VERSION }));
   const emitHelp = (target: Command): number => {
     const data = buildHelpData(program, target);
     if (json) return emit(commandResult('help', data));
