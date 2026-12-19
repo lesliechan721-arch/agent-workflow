@@ -329,6 +329,20 @@ export function checkExpiry(meta, context) {
   if (expired(meta, Date.now(), context)) fail('runExpired', 'The run result has expired.');
 }
 
+const safeDiagnosticToken = (value) => typeof value === 'string' && /^[a-z][A-Za-z0-9]{1,31}$/u.test(value);
+
+function observationFailureDetail(error) {
+  const nativeFailure = error?.nativeFailure;
+  if (!nativeFailure || typeof nativeFailure !== 'object') return null;
+  const diagnostic = {
+    ...(safeDiagnosticToken(nativeFailure.operation) ? { operation: nativeFailure.operation } : {}),
+    ...(safeDiagnosticToken(nativeFailure.reason) ? { reason: nativeFailure.reason } : {}),
+    ...(Number.isSafeInteger(nativeFailure.exitCode) ? { exitCode: nativeFailure.exitCode } : {}),
+    ...(safeDiagnosticToken(nativeFailure.detail) ? { detail: nativeFailure.detail } : {}),
+  };
+  return Object.keys(diagnostic).length ? JSON.stringify(diagnostic) : null;
+}
+
 async function getTable(context, identities) {
   const requiredPids = [...new Set([process.pid, ...identities.map((identity) => identity?.pid).filter((pid) => Number.isSafeInteger(pid) && pid > 0)])];
   const previous = context.tableEvidence && context.tableEvidence.table === context.table ? context.tableEvidence.requiredPids : [];
@@ -339,7 +353,12 @@ async function getTable(context, identities) {
       context.table = await processTable(requested);
       context.tableEvidence = { table: context.table, requiredPids: requested };
     }
-    catch { fail('runObservationFailed', 'The original worker identity could not be checked.'); }
+    catch (error) {
+      const detail = observationFailureDetail(error);
+      fail('runObservationFailed', detail
+        ? `The original worker identity could not be checked. ${detail}`
+        : 'The original worker identity could not be checked.');
+    }
   }
   return context.table;
 }

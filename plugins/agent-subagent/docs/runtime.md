@@ -141,7 +141,7 @@ Windows 支持涵盖原生 Windows 进程和文件系统上的完整 `run`/`wait
 
 Windows 文件、ACL 和进程操作使用固定的版本化 JSON stdin/stdout 协议；输入最多 256 KiB，输出最多 8 MiB，每次调用最多 30 秒。ACL 保护和验证按 18 KiB 输入分批（供 `openRuns`、`list` 与 `scanExpired` 复用）；每个目标分别检查，批次失败后二分隔离坏目标。根目录通过无覆盖移动发布；已有文件或目录不能被替换。
 
-进程表查询包含当前 PID 与已有归属链、待确认身份的 PID。时间身份保留 CIM 的微秒精度，停止时在同一个打开句柄上校验创建时间和用户 SID。当前用户 SID 通过系统 `whoami.exe` 查询并在进程内缓存。
+进程表查询包含当前 PID 与已有归属链、待确认身份的 PID。快照缺失必需活跃 PID、出现重复 PID 或快照瞬态失败时，helper 内部立即有界重采快照以收口 PID 复用竞态；当必需 PID 拒绝 `SYNCHRONIZE` 但允许 `PROCESS_QUERY_LIMITED_INFORMATION` 时，降级读取创建时间并将该行 `PPID` 置 `0`（仅用于按 `(pid, started)` 核对存活/PID 复用，绝不凭旧快照 `PPID` 扩展父子归属链），彻底不可读的必需 PID 仍按 fail-closed 报错并仅输出白名单故障类别（不含路径、SID 或原始错误正文）。时间身份保留 CIM 的微秒精度，停止时在同一个打开句柄上校验创建时间和用户 SID。当前用户 SID 通过系统 `whoami.exe` 查询并在进程内缓存。
 
 每个附加的 adapter/backend 使用独占、命名且私有的 Windows Job。helper 先以 suspended 状态创建 root，加入 Job，写入并验证私有 ready 文件，再恢复 root。root 正常退出、父进程退出或 helper 终止后清理全部后代；保留 root 退出码，containment 失败使用 250，父进程提前退出使用 251。helper 缺失或失败时不回退为仅按 PID/PPID 执行。
 
