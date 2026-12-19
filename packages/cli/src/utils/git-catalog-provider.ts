@@ -15,7 +15,7 @@ import {
   canonicalizeCatalogGitUrl,
 } from './catalog-source-identity.js';
 import { CatalogProviderCompatibilityError } from './catalog-public-error.js';
-import { validateCatalogSnapshotTransport, type CatalogSnapshotValidation } from './catalog-snapshot.js';
+import { transportValidationCache, validateCatalogSnapshotTransport, type CatalogSnapshotValidation } from './catalog-snapshot.js';
 import { measureCatalogPerformanceStage } from './catalog-performance.js';
 import type { DebugLogger } from '../output/model.js';
 import { readCatalogSnapshotLogicalIdentity } from './catalog-generation-store.js';
@@ -420,6 +420,10 @@ function advertisedFetchTarget(advertised: AdvertisedRef): GitFetchTarget & { ob
 
 type GitProviderRuntimeOptions = CatalogProviderRuntimeOptions & { debugLogger?: DebugLogger };
 
+export interface GitCatalogPrepareOptions extends GitProviderRuntimeOptions {
+  readonly preferRemoteObservation?: boolean;
+}
+
 export type CatalogGitRefProbeResult = {
   sourceId: string;
   sourceIdentity: string;
@@ -448,21 +452,13 @@ export function matchObservedGitRef(observed: CatalogGitRefProbeResult, active: 
   return undefined;
 }
 
-// Only resolutions originating from this provider's private, validated staging
-// can skip a repeated transport scan or authorize moving their snapshot tree.
-const gitTransportValidation = new WeakMap<CatalogSourceResolution, Readonly<CatalogSnapshotValidation>>();
-
-export function getGitCatalogTransportValidation(
-  resolution: CatalogSourceResolution,
-): Readonly<CatalogSnapshotValidation> | undefined {
-  return gitTransportValidation.get(resolution);
-}
-
 export function takeGitCatalogTransportValidation(
   resolution: CatalogSourceResolution,
 ): Readonly<CatalogSnapshotValidation> | undefined {
-  const validation = gitTransportValidation.get(resolution);
-  gitTransportValidation.delete(resolution);
+  // Only Git staging is eligible for the Store's move-on-publication path.
+  if (resolution.transport !== 'git') return;
+  const validation = transportValidationCache.get(resolution);
+  transportValidationCache.delete(resolution);
   return validation;
 }
 
@@ -762,7 +758,7 @@ export const catalogGitProviderInternal = {
 
 async function prepareGitCatalogSource(
   source: GitCatalogSource,
-  options: GitProviderRuntimeOptions,
+  options: GitCatalogPrepareOptions,
 ): Promise<CatalogPreparedGitSource> {
   const env = options.env ?? process.env;
   if (options.signal?.aborted) {
@@ -786,7 +782,7 @@ async function prepareGitCatalogSource(
     if (cleaned) return;
     cleaned = true;
     deadline.dispose();
-    if (resolution) gitTransportValidation.delete(resolution);
+    if (resolution) transportValidationCache.delete(resolution);
     if (refreshRoot) await fs.remove(refreshRoot);
   };
   const publicFailure = (error: unknown): Error => {
@@ -811,27 +807,33 @@ async function prepareGitCatalogSource(
     const objectsDir = path.join(refreshRoot, 'objects.git');
     const stagingRoot = path.join(refreshRoot, 'snapshot');
     const initialFormat: GitObjectFormat = fixed && requestedRef.length === 64 ? 'sha256' : 'sha1';
-    await initializeObjects({ objectsDir, objectFormat: initialFormat, env, deadline });
-    // Check URL rewrite in exactly the same isolated repository context used by fetch.
-    effectiveTransport = await resolveEffectiveGitUrl({
-      gitDir: objectsDir,
-      configuredTransport: source.url, env, deadline,
-    });
+    const observe = fullRef && options.preferRemoteObservation === true;
+    if (!observe) await initializeObjects({ objectsDir, objectFormat: initialFormat, env, deadline });
+    // ls-remote accepts an explicit git-dir even before init. Use the same
+    // path for rewrite, advertisement and fetch, never the caller's repo.
+    const transportContext = { gitDir: objectsDir, configuredTransport: source.url, env, deadline };
+    effectiveTransport = await resolveEffectiveGitUrl(transportContext);
     const local = fullRef ? await readLocalGitTransport(effectiveTransport, env, deadline) : undefined;
     const bundleTag = fullRef && requestedRef.startsWith('refs/tags/') && local?.bundleHeads !== undefined;
+    const observeRemote = observe && !local?.bundleHeads && local?.objectFormat !== 'sha256';
     const target: GitFetchTarget = bundleTag
       ? { ...advertisedFetchTarget(resolveAdvertisedRef(requestedRef, local!.bundleHeads!)), fetchSpec: requestedRef }
-      : fullRef || fixed
+      : (fullRef && !observeRemote) || fixed
         ? { fetchSpec: requestedRef, objectFormat: local?.objectFormat ?? initialFormat }
         : await resolveFetchTarget({
           gitDir: objectsDir, transport: source.url, requestedRef, env, deadline,
           debugLogger: options.debugLogger,
         });
-    if (target.objectFormat !== initialFormat) {
-      await fs.remove(objectsDir);
-      await initializeObjects({ objectsDir, objectFormat: target.objectFormat, env, deadline });
-    }
     const fetch = async (): Promise<FetchedGitCommit> => {
+      if (observe || target.objectFormat !== initialFormat) {
+        if (!observe) await fs.remove(objectsDir);
+        await initializeObjects({ objectsDir, objectFormat: target.objectFormat, env, deadline });
+      }
+      // Initialization and the intervening lock wait can change the user's
+      // effective rewrite. Never fetch the observed ID from a different URL.
+      if (observe && await resolveEffectiveGitUrl(transportContext) !== effectiveTransport) {
+        throw new CatalogGitPolicyError('Catalog Git URL rewrite changed after observation. Run sync again.');
+      }
       const result = await fetchCommit({ objectsDir, transport: source.url, ...target, env, deadline, debugLogger: options.debugLogger });
       // A peeled advertisement binds the direct ref object to the fetched
       // commit. For an unpeeled fetch, fetchCommit proves that relation itself.
@@ -839,9 +841,10 @@ async function prepareGitCatalogSource(
       return !result.resolvedRefObject && observed?.resolvedCommit === result.resolvedCommit && observed.resolvedRefObject
         ? { ...result, resolvedRefObject: observed.resolvedRefObject } : result;
     };
-    // Full non-bundle refs and fixed SHAs keep the direct fetch. Short refs
-    // and already listed local bundle tags may defer payload materialization.
-    let fetched: FetchedGitCommit | undefined = (fullRef && !bundleTag || fixed) ? await fetch() : undefined;
+    // A deferred fetch uses the advertised object ID, even if the ref moves.
+    const direct = fixed || (fullRef && !bundleTag && (!observeRemote
+      || target.objectFormat === 'sha256' || target.observation?.resolvedRefObject !== undefined));
+    let fetched = direct ? await fetch() : undefined;
     const observation = fetched ?? target.observation;
     if (!observation) throw new CatalogGitPolicyError('Catalog Git ref observation is unavailable.');
     let materializing: Promise<CatalogSourceResolution> | undefined;
@@ -852,7 +855,7 @@ async function prepareGitCatalogSource(
         await materializeCommit({
           objectsDir, commit: fetched.resolvedCommit, subdir: source.subdir, destination: stagingRoot, env, deadline,
         });
-        const validation = await validateCatalogSnapshotTransport(stagingRoot, options.debugLogger);
+        const validation = await validateCatalogSnapshotTransport(stagingRoot, options.debugLogger, 'staging');
         throwIfAborted(deadline.signal);
         const requiredCapabilities = validation.manifest.requires.aw.capabilities ?? [];
         const support = checkAwCapabilitySupport(requiredCapabilities, IMPLEMENTED_AW_CAPABILITIES);
@@ -874,7 +877,7 @@ async function prepareGitCatalogSource(
           transport: 'git',
           cleanup,
         };
-        gitTransportValidation.set(resolution, Object.freeze({ ...validation }));
+        transportValidationCache.set(resolution, Object.freeze({ ...validation }));
         return resolution;
       } catch (error) {
         throw publicFailure(error);

@@ -41,6 +41,7 @@ import { readCatalogSourcesConfigSnapshot, type CatalogSourcesConfigSnapshot } f
 import { canonicalizePathThroughExistingAncestor, resolveAwHome } from './state-paths.js';
 import type { MultiSourceCatalogResolution } from './multi-source-catalog.js';
 import type { DebugLogger } from '../output/model.js';
+import { measureCatalogPerformanceStage } from './catalog-performance.js';
 
 export interface CatalogOperationContext {
   generationSet: CatalogGenerationSet;
@@ -551,10 +552,11 @@ export class CatalogPreparationReadScope {
   }
 
   async validateClosure(source: CatalogSourceResolution, closure: ValidatedClosureBinding,
-    entries: readonly CatalogManifestV7Entry[]): Promise<void> {
+    entries: readonly CatalogManifestV7Entry[], debugLogger?: DebugLogger): Promise<void> {
     const windowEntries = this.#validatedStoreEntries;
     const plugins = entries.length
-      ? await validateCatalogPluginClosureComplete(source.rootDir, entries, closure.layoutMode)
+      ? await measureCatalogPerformanceStage(debugLogger, 'catalog.closure.scan',
+        () => validateCatalogPluginClosureComplete(source.rootDir, entries, closure.layoutMode))
       : [];
     this.#options.signal?.throwIfAborted();
     if (windowEntries !== this.#validatedStoreEntries) return;
@@ -1066,6 +1068,7 @@ function collectTransitiveClosureNames(
  * 4. 将已验闭包写入新 closureReadScope.#bindings，防止下游静默退化为整库扫描。
  */
 export async function recheckCatalogClosureForCommit(options: {
+  debugLogger?: DebugLogger;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   sourceId: string;
@@ -1122,7 +1125,7 @@ export async function recheckCatalogClosureForCommit(options: {
     layoutMode,
     validatedPlugins: new Set(),
     entriesByName,
-  }, closureEntries).catch((cause: unknown) => {
+  }, closureEntries, options.debugLogger).catch((cause: unknown) => {
     options.signal?.throwIfAborted();
     throw new CatalogGenerationError({
       code: 'catalogGenerationMetadataInvalid',

@@ -9,9 +9,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { calculateCatalogSourceIdentity } from '../../src/utils/catalog-source-identity.js';
 import {
   catalogGitProviderInternal,
-  getGitCatalogTransportValidation,
   takeGitCatalogTransportValidation,
 } from '../../src/utils/git-catalog-provider.js';
+import { transportValidationCache } from '../../src/utils/catalog-snapshot.js';
 import {
   NativeCliError,
   execFileNativeCliRunner,
@@ -180,6 +180,7 @@ describe('Catalog providers', () => {
     const isolation = getCurrentSourceTestIsolation();
     const sourceRoot = fixturePath('path-race');
     await createCatalogSnapshotFixture(sourceRoot);
+    const stages: string[] = [];
     const originalCopy = fs.copy.bind(fs);
     const copy = vi.spyOn(fs, 'copy').mockImplementation(async (...args) => {
       await originalCopy(...args);
@@ -189,8 +190,13 @@ describe('Catalog providers', () => {
     try {
       await expect(catalogPathProviderInternal.resolve({
         id: 'local', type: 'path', primary: true, path: sourceRoot,
-      }, { cliVersion: '1.0.0', env: isolation.env }))
+      }, { cliVersion: '1.0.0', env: isolation.env, debugLogger: { log(event) {
+        if (event.type === 'performance:stage' && event.data?.phase === 'success') stages.push(String(event.data.name));
+      } } }))
         .rejects.toThrow(/changed during snapshot copy/u);
+      expect(await fs.pathExists(copy.mock.calls[0]![1])).toBe(false);
+      expect(stages.filter((name) => name === 'catalog.transport.sourceScan')).toHaveLength(2);
+      expect(stages.filter((name) => name === 'catalog.transport.validate')).toHaveLength(3);
     } finally {
       copy.mockRestore();
     }
@@ -258,8 +264,8 @@ describe('Catalog providers', () => {
       expect(history.stdout.trim()).toBe('1');
 
       // A real, private snapshot has an identity-bound, once-consumable proof.
-      expect(getGitCatalogTransportValidation({ ...resolution })).toBeUndefined();
-      expect(getGitCatalogTransportValidation(resolution)).toMatchObject({
+      expect(transportValidationCache.get({ ...resolution })).toBeUndefined();
+      expect(transportValidationCache.get(resolution)).toMatchObject({
         rootDir: resolution.rootDir, manifestDigest: resolution.manifestDigest, snapshotDigest: resolution.snapshotDigest,
       });
       expect(takeGitCatalogTransportValidation(resolution)).toBeDefined();
@@ -295,6 +301,42 @@ describe('Catalog providers', () => {
     ], { cwd: sourceRoot });
     await expect(catalogGitProviderInternal.resolve(source, options))
       .rejects.toThrow(/Catalog Git ref "refs\/heads\/missing" does not exist/u);
+  });
+
+  it('pins an observed full ref through URL rewrite and later branch motion without early init', async () => {
+    const { source, sourceRoot, commit } = await makeBareGitCatalog('git-observe');
+    const url = 'https://catalog.example.invalid/rewrite.git';
+    const config = fixturePath('observe.gitconfig');
+    const trace = fixturePath('observe.trace');
+    await execFileAsync('git', ['config', '--file', config, 'url.' + source.url + '.insteadOf', url]);
+    const options = {
+      cliVersion: '1.0.0', preferRemoteObservation: true,
+      env: { ...getCurrentSourceTestIsolation().env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1', GIT_TRACE: trace },
+    };
+    const prepared = await catalogGitProviderInternal.prepare({ ...source, url }, options);
+    try {
+      expect(prepared.resolvedCommit).toBe(commit);
+      const observed = await fs.readFile(trace, 'utf8');
+      expect(observed).not.toMatch(/built-in: git (?:fetch|init) /u);
+      expect(observed.match(/built-in: git ls-remote -- /gu)).toHaveLength(1);
+      await execFileAsync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+        'commit', '--allow-empty', '-m', 'ref moved'], { cwd: sourceRoot });
+      await execFileAsync('git', ['push', source.url, 'HEAD:refs/heads/stable'], { cwd: sourceRoot });
+      expect((await prepared.materialize()).resolvedCommit).toBe(commit);
+      expect(await fs.readFile(trace, 'utf8')).toContain(commit + ':refs/aw/catalog/');
+    } finally {
+      await prepared.cleanup();
+    }
+    const pending = await catalogGitProviderInternal.prepare({ ...source, url }, options);
+    await fs.writeFile(trace, '');
+    await fs.writeFile(config, '[url "ext::invalid"]\n  insteadOf = ' + url + '\n');
+    try {
+      await expect(pending.materialize()).rejects.toThrow(/disallowed/u);
+    } finally {
+      await pending.cleanup();
+    }
+    await expect(catalogGitProviderInternal.prepare({ ...source, url }, options)).rejects.toThrow(/disallowed/u);
+    expect(await fs.readFile(trace, 'utf8')).not.toMatch(/built-in: git (?:fetch|ls-remote -- )/u);
   });
 
   it('defers short-ref fetch and rejects branch/tag ambiguity even when both point to one commit', async () => {

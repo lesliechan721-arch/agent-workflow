@@ -1021,6 +1021,133 @@ describe('Catalog Active store and state', () => {
     }
   });
 
+  it('observes a matching full Git ref once without init or fetch only when acquiring its own lock', async () => {
+    const { source, env, options } = await arrangeGitCatalog();
+    await git(source.url, ['branch', 'main'], env);
+    await replaceCatalogSourcesConfig({
+      config: { schemaVersion: 2, sources: [{ ...source, refPolicy: { type: 'explicit', ref: 'refs/heads/main' } }] },
+      expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest, env,
+    });
+    const trace = fixturePath('sync.trace');
+    const readCommands = async () => (await fs.readFile(trace, 'utf8')).split(/\r?\n/u)
+      .filter((line) => !line.includes('--get-url'))
+      .flatMap((line) => line.match(/built-in: git (init|fetch|ls-remote) /u)?.slice(1) ?? []);
+    const stages: string[] = [];
+    const debugLogger: DebugLogger = { log(event) {
+      if (event.type === 'performance:stage' && event.data?.phase === 'success') stages.push(String(event.data.name));
+    } };
+    const sync = { ...options, env: { ...env, GIT_TRACE: trace }, runtime: { debugLogger } };
+    const initial = await syncCatalogSourceGeneration(sync);
+    expect(await readCommands()).toEqual(['init', 'fetch']);
+    await fs.writeFile(trace, '');
+    stages.length = 0;
+    expect(await syncCatalogSourceGeneration(sync)).toMatchObject({ outcome: 'unchanged', active: initial.active });
+    expect(await readCommands()).toEqual(['ls-remote']);
+    expect(stages.filter((stage) => stage === 'catalog.transport.storeScan')).toHaveLength(1);
+    expect(stages.filter((stage) => stage === 'catalog.transport.validate')).toHaveLength(1);
+    await fs.writeFile(trace, '');
+    await mutationLock.withAwHomeMutationLock({ env, action: async (token) => {
+      expect(await activateCatalogSourceGeneration({ ...sync, token })).toMatchObject({ outcome: 'unchanged' });
+    } });
+    expect(await readCommands()).toEqual(['init', 'fetch']);
+  });
+
+  it.each(['annotated tag', 'fixed commit', 'bundle', 'SHA-256'])('keeps direct fetch for %s on sync', async (kind) => {
+    const { source, env, options } = await arrangeGitCatalog();
+    let ref = 'refs/heads/catalog/latest';
+    if (kind === 'annotated tag') {
+      await git(source.url, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'tag', '-a', 'release', '-m', 'tag'], env);
+      ref = 'refs/tags/release';
+    } else if (kind === 'fixed commit') {
+      ref = await git(source.url, ['rev-parse', 'HEAD'], env);
+    } else if (kind === 'bundle') {
+      const bundle = fixturePath('sync.bundle');
+      await git(source.url, ['bundle', 'create', bundle, ref], env);
+      source.url = bundle;
+    } else {
+      source.url = fixturePath('sha256');
+      await createCatalogSnapshotFixture(source.url);
+      await git(source.url, ['init', '--object-format=sha256', '-b', 'catalog/latest'], env);
+      await git(source.url, ['add', '.'], env);
+      await git(source.url, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'snapshot'], env);
+    }
+    await replaceCatalogSourcesConfig({
+      config: { schemaVersion: 2, sources: [{ ...source, refPolicy: { type: 'explicit', ref } }] },
+      expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest, env,
+    });
+    const initial = await syncCatalogSourceGeneration(options);
+    const trace = fixturePath('direct.trace');
+    expect(await syncCatalogSourceGeneration({ ...options, env: { ...env, GIT_TRACE: trace } }))
+      .toMatchObject({ outcome: 'unchanged', active: initial.active });
+    const commands = await fs.readFile(trace, 'utf8');
+    expect(commands.match(/built-in: git fetch /gu)).toHaveLength(1);
+    expect(commands).not.toContain('built-in: git ls-remote -- ');
+  });
+
+  it('checks Path source and locked Store once without staging, then validates a changed copy once', async () => {
+    const { env } = getCurrentSourceTestIsolation();
+    const root = fixturePath('sync-path');
+    await createCatalogSnapshotFixture(root);
+    await configurePathSource(root);
+    const stages: string[] = [];
+    const debugLogger: DebugLogger = { log(event) {
+      if (event.type === 'performance:stage' && event.data?.phase === 'success') stages.push(String(event.data.name));
+    } };
+    const options = { sourceId: 'team', cliVersion: '1.0.0', env, runtime: { debugLogger } };
+    const initial = await syncCatalogSourceGeneration(options);
+    const tmp = path.join(env.AW_HOME!, 'tmp');
+    await fs.remove(tmp);
+    stages.length = 0;
+    const copy = vi.spyOn(fs, 'copy');
+    try {
+      expect(await syncCatalogSourceGeneration(options)).toMatchObject({ outcome: 'unchanged', active: initial.active });
+      expect(copy).not.toHaveBeenCalled();
+      expect(await fs.pathExists(tmp)).toBe(false);
+      expect(stages.filter((name) => name === 'catalog.transport.sourceScan')).toHaveLength(1);
+      expect(stages.filter((name) => name === 'catalog.transport.storeScan')).toHaveLength(1);
+      expect(stages.filter((name) => name === 'catalog.transport.validate')).toHaveLength(2);
+    } finally {
+      copy.mockRestore();
+    }
+    await createCatalogSnapshotFixture(root, 'demo', [], 'new content\n');
+    stages.length = 0;
+    expect(await syncCatalogSourceGeneration(options)).toMatchObject({ outcome: 'activated' });
+    expect(stages.filter((name) => name === 'catalog.transport.sourceScan')).toHaveLength(2);
+    expect(stages.filter((name) => name === 'catalog.transport.storeScan')).toHaveLength(3);
+    expect(stages.filter((name) => name === 'catalog.transport.validate')).toHaveLength(6);
+  });
+
+  it('rejects Active drift while materializing a late Path repair outside the lock', async () => {
+    const { env } = getCurrentSourceTestIsolation();
+    const root = fixturePath('repair-path');
+    await createCatalogSnapshotFixture(root);
+    await configurePathSource(root);
+    const options = { sourceId: 'team', cliVersion: '1.0.0', env };
+    const { active } = await syncCatalogSourceGeneration(options);
+    const { metadataPath } = resolveCatalogStoreLocation({ ...active!, env });
+    const concurrent = { ...active!, activatedAt: '2024-01-01T00:00:00.000Z' };
+    const preparePath: typeof catalogPathProviderInternal.prepare = async (...args) => {
+      const prepared = await catalogPathProviderInternal.prepare(...args);
+      return { ...prepared, materialize: async () => {
+        const controller = new AbortController();
+        await mutationLock.withAwHomeMutationLock({
+          env, signal: controller.signal, onContention: () => controller.abort(),
+          action: () => withCatalogGenerationStateTransaction({
+            env, action: async (state) => ({
+              state: { ...state, sources: { team: { active: concurrent } } }, result: undefined,
+            }),
+          }),
+        });
+        return prepared.materialize();
+      } };
+    };
+    await expect(syncCatalogSourceGeneration({ ...options, runtime: {
+      preparePath, afterCandidateResolved: () => fs.writeFile(metadataPath, 'late damage'),
+    } })).rejects.toMatchObject({ code: 'catalogGenerationReviewStale' });
+    expect((await readCatalogGenerationState(env)).sources.team?.active).toEqual(concurrent);
+    expect(await fs.readFile(metadataPath, 'utf8')).toBe('late damage');
+  });
+
   it('reuses only a healthy same-commit Git Active, rechecks impact under lock and repairs late damage', async () => {
     const { options, env, source } = await arrangeGitCatalog();
     const stages: string[] = [];
@@ -1037,7 +1164,14 @@ describe('Catalog Active store and state', () => {
     const materialize = vi.fn();
     const prepareGit: typeof catalogGitProviderInternal.prepare = async (...args) => {
       const prepared = await catalogGitProviderInternal.prepare(...args);
-      return { ...prepared, materialize: async () => { materialize(); return prepared.materialize(); } };
+      return { ...prepared, materialize: async () => {
+        const controller = new AbortController();
+        await mutationLock.withAwHomeMutationLock({
+          env, signal: controller.signal, onContention: () => controller.abort(),
+          action: async () => { materialize(); },
+        });
+        return prepared.materialize();
+      } };
     };
     const runtime = { prepareGit, debugLogger };
     const latest = await syncCatalogSourceGeneration({ ...options, runtime, check: true });
@@ -1134,7 +1268,7 @@ describe('Catalog Active store and state', () => {
       ...options, runtime: { afterCandidateResolved: () => fs.appendFile(readme, 'late local damage') },
     })).rejects.toMatchObject({ code: 'catalogReplaceDamagedRequired' });
     expect((await readCatalogGenerationState(env)).sources.team?.active).toEqual(upgraded.active);
-    expect(await fs.readFile(readme)).not.toEqual(original);
+    expect(await fs.readFile(readme)).toEqual(Buffer.concat([original, Buffer.from('late local damage')]));
 
     const recovered = await syncCatalogSourceGeneration(options);
     expect(recovered).toMatchObject({ outcome: 'activated', activeChanged: true, resolution: { catalogVersion: '3.0.0' } });
