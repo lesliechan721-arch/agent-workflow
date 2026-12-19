@@ -57,7 +57,7 @@ const DELIVERY_GATES = Object.freeze({
   'authoring': { cmd: 'pnpm', args: ['run', 'test:smoke:authoring:external'], description: 'External Workspace v1 authoring -> catalog -> project install smoke' },
   'plugin-scripts': { cmd: 'pnpm', args: ['run', 'test:smoke:plugin-scripts'], description: 'Plugin scripts staging & bundle dependency closure smoke' },
   'publish-catalog': { cmd: 'pnpm', args: ['run', 'test:smoke:publish:catalog'], description: 'Local bare Git remote catalog publish/fetch/provider smoke' },
-  'perf-gate': { cmd: 'pnpm', args: ['run', 'test:perf:gate'], description: 'Process-lifecycle + 13 deterministic cross-scope/cold-start perf budget checks + fast unit wall gate' },
+  'perf-gate': { cmd: 'pnpm', args: ['run', 'test:perf:gate'], description: 'Process-lifecycle + 18 deterministic cross-scope/cold-start perf budget checks + fast unit wall gate' },
 });
 
 function printHelp() {
@@ -71,7 +71,7 @@ Commands:
   subagent-v8      Verify built-in ACP/Pi/Codex Adapter v8, standalone command Adapter v8 linkage, and the 7-verb subagent runtime
   web-feedback     Verify shipped official web-feedback generic managed commands, pack, MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only ingest
   eval-surface     Verify aw dev eval materialize, aw dev eval passthrough (2c compare, blind HTML, multi-turn and ACP isolation), runner offline-export, runtime-owner gate & standalone aw-skill-eval offline in an isolated sandbox
-  web-console      Verify --dry-run, config patch --value-stdin, --locale/presentation, aw ui loopback server & optional headless Chromium E2E
+  web-console      Verify --dry-run, config patch --value-stdin, --locale/presentation, aw config profile CLI, aw ui loopback server & optional headless Chromium E2E
   delivery         Run selected repo delivery smoke gates serially
   all              Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> eval-surface -> web-console -> delivery into one evidence directory
 
@@ -1427,6 +1427,52 @@ async function runCliLifecycle(ctx) {
     if (!fs.existsSync(deployedSkillPath) || !fs.existsSync(ownerMarkerPath)) {
       throw new AssertionFailure('S22g1 plugin sync did not restore probe-skill');
     }
+    // S22g1b-S22g1c: Single-platform invalid config root isolation (42639e0f3):
+    // 1) Full-scope `plugin status` isolates broken sibling roots into deduplicated platform-scoped
+    //    `platformConfigRootInvalid` diagnostics (exit 4, partial) while still observing healthy `generic` as ready.
+    // 2) Explicit `--target generic` scoped dry-run excludes unselected broken platforms entirely (exit 0, zero root errors).
+    const brokenSiblingRootsEnv = {
+      ...sandbox.env,
+      PI_CODING_AGENT_DIR: 'file:///path/%ZZ',
+      GROK_HOME: 'rel-grok',
+      COPILOT_HOME: 'rel-copilot',
+    };
+    const siblingRootStatus = execStep('S22g1b-invalid-sibling-platform-root-partial', [
+      'plugin', 'status', '--context', 'project', '--json',
+    ], {
+      env: brokenSiblingRootsEnv,
+      expectedExit: 4,
+      expectedStatus: 'partial',
+      expectedCommand: 'plugin.status',
+    });
+    const genericTargetResult = siblingRootStatus.json.data?.inventory
+      ?.find((item) => item.pluginId === 'verify-local/probe-plugin')
+      ?.targetResults?.find((tr) => tr.target === 'generic');
+    const rootInvalidTargets = (siblingRootStatus.json.diagnostics ?? [])
+      .filter((d) => d.code === 'stateInventoryFailed' && d.detail?.reasonCode === 'platformConfigRootInvalid')
+      .map((d) => d.subject?.target)
+      .sort();
+    if (genericTargetResult?.summary !== 'ready'
+      || genericTargetResult?.satisfaction !== 'satisfied'
+      || (siblingRootStatus.json.diagnostics ?? []).length !== 3
+      || JSON.stringify(rootInvalidTargets) !== JSON.stringify(['copilot', 'grok', 'pi'])) {
+      throw new AssertionFailure('S22g1b expected partial status preserving ready generic while deduplicating platformConfigRootInvalid for copilot/grok/pi', {
+        genericTargetResult,
+        diagnostics: siblingRootStatus.json.diagnostics,
+      });
+    }
+    const scopedDryRun = execStep('S22g1c-explicit-target-excludes-broken-siblings', [
+      'plugin', 'remove', '--only', 'outputs', '--scope', 'project', '--target', 'generic', '--dry-run', '--json',
+    ], {
+      env: brokenSiblingRootsEnv,
+      expectedExit: 0,
+      expectedStatus: 'success',
+      expectedCommand: 'plugin.remove',
+    });
+    if (scopedDryRun.json.data?.dryRun !== true
+      || (scopedDryRun.json.diagnostics ?? []).some((d) => d.code === 'stateInventoryFailed')) {
+      throw new AssertionFailure('S22g1c explicit --target generic dry-run leaked errors from unselected broken platform roots', scopedDryRun.json);
+    }
     const corruptSkillDir = path.join(sandbox.project, '.agents', 'skills', 'corrupt-owner-probe');
     const corruptSkillFile = path.join(corruptSkillDir, 'SKILL.md');
     const corruptMarkerPath = path.join(corruptSkillDir, '.agent-workflows-owner.json');
@@ -1602,6 +1648,11 @@ async function runCommandPlugin(ctx) {
               contracts: [{ id: 'aw.verify-probe.v1', title: 'Verify Probe', defaultKey: 'probe' }],
             },
           ],
+          fallback: {
+            runner: 'node',
+            entry: 'ping.mjs',
+            args: ['--fallback'],
+          },
         },
       },
     });
@@ -1692,7 +1743,23 @@ async function runCommandPlugin(ctx) {
       throw new AssertionFailure('C11 command run did not forward fixed args + caller args accurately', runPayload);
     }
 
-    // C12a-C12b: Atomic TOCTOU guards fail-closed with exit 2 before launching child process
+    // C11b: Unknown subcommand routes to fallback when --no-fallback is not passed
+    const runFallback = execStep('C11b-command-run-fallback', [
+      'command', 'run', 'cmd-local/probe-cmd',
+      '--revision', cmdView.revision,
+      '--', 'unknown-op', 'arg1',
+    ], { expectedExit: 0 });
+    let fallbackPayload;
+    try {
+      fallbackPayload = JSON.parse(runFallback.res.stdout);
+    } catch (err) {
+      throw new AssertionFailure(`C11b command run fallback stdout was not expected JSON (${err.message})`, { stdout: runFallback.res.stdout });
+    }
+    if (fallbackPayload.ok !== true || JSON.stringify(fallbackPayload.argv) !== JSON.stringify(['--fallback', 'unknown-op', 'arg1'])) {
+      throw new AssertionFailure('C11b command run fallback did not forward fallback args + full caller argv', fallbackPayload);
+    }
+
+    // C12a-C12c: Atomic TOCTOU guards & --no-fallback fail-closed with exit 2 before launching child process
     const badContract = execStep('C12a-command-contract-mismatch', [
       'command', 'run', 'cmd-local/probe-cmd',
       '--contract', 'aw.wrong-contract.v1', '--revision', cmdView.revision,
@@ -1712,6 +1779,17 @@ async function runCommandPlugin(ctx) {
     if (!badRevision.res.stderr.includes('commandRevisionMismatch') || badRevision.res.stdout.trim() !== '') {
       throw new AssertionFailure('C12b expected commandRevisionMismatch with zero child stdout', {
         stderr: badRevision.res.stderr, stdout: badRevision.res.stdout,
+      });
+    }
+
+    const noFallback = execStep('C12c-command-no-fallback-reject', [
+      'command', 'run', 'cmd-local/probe-cmd',
+      '--no-fallback', '--revision', cmdView.revision,
+      '--', 'unknown-op', 'arg1',
+    ], { expectedExit: 2 });
+    if (!noFallback.res.stderr.includes('commandRouteNotFound') || noFallback.res.stdout.trim() !== '') {
+      throw new AssertionFailure('C12c expected commandRouteNotFound with zero child stdout when --no-fallback rejects unknown subcommand', {
+        stderr: noFallback.res.stderr, stdout: noFallback.res.stdout,
       });
     }
 
@@ -3537,6 +3615,22 @@ async function runSubagentV8(ctx) {
       || suggestScalarEffort.status !== 'ok'
       || suggestScalarEffort.items?.map((item) => item.value).join(',') !== 'low,medium,high,xhigh') {
       throw new AssertionFailure('V09e11 config-suggestions executor-effort did not return online effort menu for matrix-alpha', suggestScalarEffort);
+    }
+    const suggestEffortsSet = runPartASuggest('V09e12-config-suggestions-efforts-set', {
+      schemaVersion: 2,
+      provider: 'executor-efforts',
+      kind: 'set',
+      platform: 'generic',
+      cwd: sandbox.project,
+      commandHost: partACommandHost,
+      dependencyValues: { executor: 'probe-routing', id: 'matrix-alpha' },
+      providerConfigValues: { subagentCommands: genericRoutingCommands, modelProfiles: routingModelProfiles },
+      deadlineAt: Date.now() + 10_000,
+    });
+    if (suggestEffortsSet.schemaVersion !== 2
+      || suggestEffortsSet.status !== 'ok'
+      || suggestEffortsSet.items?.map((item) => item.value).join(',') !== 'low,medium,high,xhigh') {
+      throw new AssertionFailure('V09e12 config-suggestions executor-efforts did not return set effort menu for matrix-alpha', suggestEffortsSet);
     }
 
     const partAReport = {
@@ -7457,6 +7551,114 @@ process.stdout.write(JSON.stringify({ version: 3, components, omitted: [], unmet
       'plugin', 'install', 'ui-local/i18n-probe', 'ui-local/consumer-probe',
       '--scope', 'user', '--target', 'generic', '--yes', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
+
+    // U05i: Direct offline CLI coverage for all 6 `aw config profile` verbs (save/list/show/edit/apply/delete)
+    // Leaves live values & empty profile store identical for U06/U07/U07f.
+    const profileSave = execStep('U05i1-profile-save', [
+      'config', 'profile', 'save', 'cli-smoke',
+      '--name', 'CLI Smoke',
+      '--plugin', 'ui-local/i18n-probe',
+      '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.save' });
+    const savedDoc = profileSave.json.data?.document;
+    const savedCommonSet = savedDoc?.plugins?.['ui-local/i18n-probe']?.common?.set;
+    if (profileSave.res.stdout.includes(secretVal) || profileSave.res.stderr.includes(secretVal)
+      || savedCommonSet?.mode !== 'thorough'
+      || Object.hasOwn(savedCommonSet ?? {}, 'secretToken')) {
+      throw new AssertionFailure('U05i1 config profile save leaked sensitive field or missed mode=thorough', profileSave.json.data);
+    }
+    const profileList = execStep('U05i2-profile-list', [
+      'config', 'profile', 'list', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.list' });
+    if (!profileList.json.data?.profiles?.some((p) => p.id === 'cli-smoke' && p.status === 'matched')) {
+      throw new AssertionFailure('U05i2 config profile list did not report cli-smoke as matched', profileList.json.data);
+    }
+    const profileShow = execStep('U05i3-profile-show', [
+      'config', 'profile', 'show', 'cli-smoke', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.show' });
+    if (profileShow.res.stdout.includes(secretVal)
+      || profileShow.json.data?.document?.plugins?.['ui-local/i18n-probe']?.common?.set?.mode !== 'thorough') {
+      throw new AssertionFailure('U05i3 config profile show leaked secret or missed captured mode', profileShow.json.data);
+    }
+    const editedDocFast = structuredClone(savedDoc);
+    editedDocFast.plugins['ui-local/i18n-probe'].common.set.mode = 'fast';
+    const profileEditDry = execStep('U05i4-profile-edit-dry-run', [
+      'config', 'profile', 'edit', 'cli-smoke', '--value-stdin', '--dry-run', '--json',
+    ], {
+      input: JSON.stringify(editedDocFast),
+      expectedExit: 0,
+      expectedStatus: 'success',
+      expectedCommand: 'config.profile.edit',
+    });
+    if (profileEditDry.json.data?.dryRun !== true) {
+      throw new AssertionFailure('U05i4 config profile edit --dry-run did not report dryRun: true', profileEditDry.json.data);
+    }
+    const profileShowAfterDryEdit = execStep('U05i4b-profile-show-unchanged-after-dry-edit', [
+      'config', 'profile', 'show', 'cli-smoke', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.show' });
+    if (profileShowAfterDryEdit.json.data?.document?.plugins?.['ui-local/i18n-probe']?.common?.set?.mode !== 'thorough') {
+      throw new AssertionFailure('U05i4b config profile edit --dry-run mutated saved profile on disk', profileShowAfterDryEdit.json.data);
+    }
+    execStep('U05i5-profile-edit', [
+      'config', 'profile', 'edit', 'cli-smoke', '--value-stdin', '--json',
+    ], {
+      input: JSON.stringify(editedDocFast),
+      expectedExit: 0,
+      expectedStatus: 'success',
+      expectedCommand: 'config.profile.edit',
+    });
+    const profileApplyDry = execStep('U05i6-profile-apply-dry-run', [
+      'config', 'profile', 'apply', 'cli-smoke', '--context', 'user', '--dry-run', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.apply' });
+    if (profileApplyDry.json.data?.dryRun !== true) {
+      throw new AssertionFailure('U05i6 config profile apply --dry-run did not report dryRun: true', profileApplyDry.json.data);
+    }
+    const liveBeforeApply = execStep('U05i6b-config-get-unchanged-after-dry-apply', [
+      'plugin', 'config', 'get', 'ui-local/i18n-probe', '--context', 'user', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.get' });
+    const modeFieldBefore = liveBeforeApply.json.data?.fields?.find?.((f) => f.key === 'mode') ?? liveBeforeApply.json.data?.fields?.mode;
+    if ((modeFieldBefore?.effectiveValue ?? modeFieldBefore?.value) !== 'thorough') {
+      throw new AssertionFailure('U05i6b config profile apply --dry-run mutated live config', liveBeforeApply.json.data);
+    }
+    execStep('U05i7a-profile-apply-real', [
+      'config', 'profile', 'apply', 'cli-smoke', '--context', 'user', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.apply' });
+    const liveAfterApply = execStep('U05i7b-config-get-after-profile-apply', [
+      'plugin', 'config', 'get', 'ui-local/i18n-probe', '--context', 'user', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.get' });
+    const modeFieldAfter = liveAfterApply.json.data?.fields?.find?.((f) => f.key === 'mode') ?? liveAfterApply.json.data?.fields?.mode;
+    const secretFieldAfter = liveAfterApply.json.data?.fields?.find?.((f) => f.key === 'secretToken') ?? liveAfterApply.json.data?.fields?.secretToken;
+    if ((modeFieldAfter?.effectiveValue ?? modeFieldAfter?.value) !== 'fast'
+      || liveAfterApply.res.stdout.includes(secretVal)
+      || (secretFieldAfter?.valueState ?? secretFieldAfter?.source) === 'unset') {
+      throw new AssertionFailure('U05i7b config profile apply did not update mode=fast or disturbed sensitive secretToken', liveAfterApply.json.data);
+    }
+    execStep('U05i7c-profile-edit-restore-baseline', [
+      'config', 'profile', 'edit', 'cli-smoke', '--value-stdin', '--json',
+    ], {
+      input: JSON.stringify(savedDoc),
+      expectedExit: 0,
+      expectedStatus: 'success',
+      expectedCommand: 'config.profile.edit',
+    });
+    execStep('U05i7d-profile-apply-restore-baseline', [
+      'config', 'profile', 'apply', 'cli-smoke', '--context', 'user', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.apply' });
+    const profileDeleteUnconfirmed = execStep('U05i8a-profile-delete-unconfirmed', [
+      'config', 'profile', 'delete', 'cli-smoke', '--json',
+    ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'config.profile.delete' });
+    if (!profileDeleteUnconfirmed.json.diagnostics?.some((d) => d.code === 'confirmationRequired')) {
+      throw new AssertionFailure('U05i8a config profile delete without --yes must block with confirmationRequired', profileDeleteUnconfirmed.json);
+    }
+    execStep('U05i8b-profile-delete-confirmed', [
+      'config', 'profile', 'delete', 'cli-smoke', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.delete' });
+    const profileListAfterDelete = execStep('U05i9-profile-list-empty', [
+      'config', 'profile', 'list', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'config.profile.list' });
+    if ((profileListAfterDelete.json.data?.profiles?.length ?? -1) !== 0) {
+      throw new AssertionFailure('U05i9 expected empty profile store after deleting cli-smoke', profileListAfterDelete.json.data);
+    }
 
     // U06: Start real aw ui --no-open loopback server, verify CSP/assets/auth/fs-browse/shutdown
     fs.writeFileSync(path.join(sandbox.project, 'ordinary-file.txt'), 'must not be listed\n', 'utf8');
