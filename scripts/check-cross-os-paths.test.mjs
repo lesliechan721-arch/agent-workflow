@@ -22,7 +22,8 @@ function makeFixture(t, files) {
   return root;
 }
 
-test('current repository passes cross-OS path checks with no new violations or stale baseline entries', () => {
+test('current repository passes cross-OS path checks with empty LEGACY_BASELINE and zero violations', () => {
+  assert.deepEqual(LEGACY_BASELINE, {});
   const result = checkCrossOsPaths({ root: repoRoot, baseline: LEGACY_BASELINE });
   assert.deepEqual(result.violations, []);
   assert.deepEqual(result.staleBaseline, []);
@@ -527,4 +528,21 @@ test('inline trailing waiver covers only its own line and does not spill onto th
       [4, 'missing-is-absolute'],
     ],
   );
+});
+
+test('missing or non-directory --root fails with a clear diagnostic while partial scan subdirs remain allowed', (t) => {
+  const root = makeFixture(t, { 'scripts/only-scripts.mjs': 'export const ok = true;\n' });
+  const partial = checkCrossOsPaths({ root, baseline: null });
+  assert.equal(partial.filesChecked, 1);
+  assert.deepEqual(partial.violations, []);
+
+  const missingRoot = path.join(root, 'does-not-exist');
+  const fileRoot = path.join(root, 'scripts', 'only-scripts.mjs');
+  for (const badRoot of [missingRoot, fileRoot, '', '   ']) {
+    assert.throws(() => checkCrossOsPaths({ root: badRoot, baseline: null }), /--root|existing directory/iu);
+    const result = runChecker(badRoot);
+    assert.equal(result.status, 2, `expected exit 2 for ${JSON.stringify(badRoot)}`);
+    assert.match(result.stderr, /Invalid --root/u);
+    assert.doesNotMatch(result.stdout, /Checked \d+ JS\/TS/u);
+  }
 });

@@ -7,7 +7,6 @@ import { promisify } from 'node:util';
 import { repoRoot, sha256 } from './native-platform-runtime.mjs';
 import { installReceiptCodes, nativePath, readInstalled, targetOf, nativePackage, checkSettled, runGrokCommand, grokUserRegistration } from './native-platform-public-state.mjs';
 import { addOfficialCatalog, officialSource } from './native-platform-shipped-git.mjs';
-import { resolveFrozenPublicAwPackage } from './native-platform-public-process.mjs';
 
 const manifestFile = '.agents-plugin/plugin.json';
 // Candidate plugins own no native roles (all deliver Skills and/or main-session instructions only).
@@ -34,10 +33,6 @@ export const shippedDynamicPlugins = {
   'agent-orchestrate': { skills: readOfficialPluginSkills('agent-orchestrate'), instructions: [], roles: [] },
   'dev-workflow': { skills: readOfficialPluginSkills('dev-workflow'), instructions: [], roles: [] },
 };
-// Immutable historical beta.76 source, bound to the digest below; not a current plugin set.
-const frozenRoleSkills = { 'agent-subagent': { subagent: 'skills/spawn-subagent/assets/task-instructions.md' },
-  'codex-enhance': { 'codex-explore': 'skills/codex-explore/assets/explore-instructions.md',
-    'codex-advisor': 'skills/codex-advisor/assets/advisor-instructions.md' } };
 export const rolePlatform = platform => !['generic', 'opencode'].includes(platform);
 
 function authoredSkillMarker(skill, label) {
@@ -162,13 +157,11 @@ export async function qualifyProjectDependencies(ctx, report) {
   }
 }
 
-export async function qualifyCatalog(ctx, report, catalog, frozen) {
-  const roleSkills = frozen ? frozenRoleSkills : candidateRoleSkills;
+export async function qualifyCatalog(ctx, report, catalog) {
+  const roleSkills = candidateRoleSkills;
   const snapshot = await fs.readFile(path.join(catalog, 'catalog-manifest.json'));
   const metadata = JSON.parse(snapshot);
-  const label = frozen ? 'frozen' : 'candidate';
-  if (frozen) assert.equal(sha256(snapshot), '95b7be92ed40dc2068227c29459963bcb0170446e10646bc650d08a45c9e6b1f',
-    'Frozen expectations refer to published catalog beta.76 at 2d866d18.');
+  const label = 'candidate';
   const local = path.join(ctx.root, label);
   await fs.cp(catalog, local, { recursive: true, filter: file => path.relative(catalog, file) !== '.git' });
   const marker = path.join(local, '.aw-generated.json');
@@ -176,7 +169,6 @@ export async function qualifyCatalog(ctx, report, catalog, frozen) {
     await fs.access(marker);
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
-    assert(!frozen, 'A frozen release must carry its original catalog identity');
     const identity = 'sha256:' + sha256('native-component-qualification');
     await fs.writeFile(marker, JSON.stringify({ schemaVersion: 1, kind: 'catalog', workspaceIdentity: identity, sourceIdentity: identity }));
   }
@@ -187,74 +179,38 @@ export async function qualifyCatalog(ctx, report, catalog, frozen) {
   await ctx.aw(['source', 'sync', catalogId, '--yes']);
   const active = JSON.parse(await fs.readFile(path.join(ctx.env.AW_HOME, 'catalog-state.json'), 'utf8')).sources[catalogId].active;
   report.catalog = { kind: label, version: metadata.catalogVersion, manifestSha256: sha256(snapshot), active,
-    config: frozen ? 'isolated historical defaults' : 'isolated zero-config defaults', plugins: Object.fromEntries(Object.keys(roleSkills).map(name => {
+    config: 'isolated zero-config defaults', plugins: Object.fromEntries(Object.keys(roleSkills).map(name => {
       const plugin = metadata.entries.find(entry => entry.name === name);
       return [name, { version: plugin.version, artifactDigest: plugin.artifactDigest }];
     })) };
   const roots = Object.keys(roleSkills);
   const ids = roots.map(plugin => catalogId + '/' + plugin);
   const request = ['plugin', 'install', ...ids, '--scope', ctx.scope, '--target', ctx.platform, '--yes'];
-  let baseline = ctx.result;
-  if (frozen) {
-    // The candidate rejects the retired command manifest before recording demand.
-    // Establish the historical state with a released CLI, then upgrade with the candidate.
-    const rejected = await ctx.result(request);
-    assert.equal(rejected.exitCode, 3);
-    assert.equal(rejected.value.status, 'blocked');
-    assert.deepEqual(rejected.value.data.requirements, { state: 'absent', roots: [] });
-    assert.deepEqual(rejected.value.data.nodeResults, []);
-    const diagnostics = rejected.value.diagnostics.map(item => item.code);
-    assert(diagnostics.includes('sourceUnavailable'));
-    const historical = resolveFrozenPublicAwPackage(process.env.AW_QUALIFICATION_FROZEN_CLI_ROOT);
-    baseline = args => ctx.result(args, ctx.project, undefined, historical.entry, historical.root);
-    report.catalog.baselineCli = historical.version;
-    report.catalog.candidateInstall = { status: rejected.value.status, exitCode: rejected.exitCode, diagnostics };
-  }
-  const installation = await baseline(request);
-  // This baseline explicitly executes a released CLI against the frozen catalog.
-  const installNodes = frozen ? installation.value.data.targetResults : installation.value.data.nodeResults;
-  const expectsFrozenFailure = frozen && ctx.platform !== 'codex';
-  report.install = { exitCode: installation.exitCode, ...(installation.failure && !expectsFrozenFailure ? installation.failure.awReceipt : {
+  const installation = await ctx.result(request);
+  const installNodes = installation.value.data.nodeResults;
+  report.install = { exitCode: installation.exitCode, ...(installation.failure ? installation.failure.awReceipt : {
     status: installation.value.status, targets: installNodes?.map(target => ({ pluginId: target.pluginId,
       execution: target.execution, blockerCodes: target.blockerCodes, gaps: target.componentGaps,
       plans: (target.deploymentPlans ?? []).map(plan => ({
         expected: plan.expected, actual: target.deploymentReceipts?.find(r => r.bindingId === plan.bindingId)?.after.components })) })),
   }) };
-  const observation = await baseline(['plugin', 'status', '--context', ctx.scope]);
-  if (!expectsFrozenFailure) {
-    assert.equal(installation.exitCode, 0, 'Shipped role plugin installation failed.');
-    assert.equal(observation.exitCode, 0, 'Shipped role plugin status failed.');
-    if (frozen) {
-      assert.equal(observation.value.data.inSync, true);
-      assert.equal(observation.value.data.allSatisfied, true);
-      assert.equal(observation.value.data.counts.pending, 0);
-    } else checkSettled(observation.value);
-  } else {
-    assert.equal(metadata.release.state, 'published');
-    assert.equal(installation.exitCode, 4, 'The frozen scheduling Skill reports a genuine unmet dependency.');
-    assert.equal(installation.value.status, 'partial');
-    assert(installation.value.diagnostics.some(item => item.code === 'platformComponentsUnmet' && item.severity === 'error'));
-    assert(installation.value.data.remainingTargets.length > 0);
-  }
-  report.readOnlyStatus = { exitCode: observation.exitCode, status: observation.value.status, ...(frozen ? { counts: observation.value.data.counts } : { targetCounts: observation.value.data.targetCounts, rootCounts: observation.value.data.rootCounts }),
+  const observation = await ctx.result(['plugin', 'status', '--context', ctx.scope]);
+  assert.equal(installation.exitCode, 0, 'Shipped role plugin installation failed.');
+  assert.equal(observation.exitCode, 0, 'Shipped role plugin status failed.');
+  checkSettled(observation.value);
+  report.readOnlyStatus = { exitCode: observation.exitCode, status: observation.value.status,
+    targetCounts: observation.value.data.targetCounts, rootCounts: observation.value.data.rootCounts,
     inSync: observation.value.data.inSync, allSatisfied: observation.value.data.allSatisfied };
   const status = observation.value;
   for (const [plugin, roles] of Object.entries(roleSkills)) {
     const entry = metadata.entries.find(entry => entry.name === plugin);
     const id = catalogId + '/' + plugin;
-    const matchesScope = row => row.pluginId === id && row.target === ctx.platform && row.scope === ctx.scope;
-    const target = frozen ? status.data.inventory.flatMap(item => item.targetResults).find(matchesScope) : targetOf(status, ctx, id);
-    const installedTarget = frozen ? installNodes.find(matchesScope) : targetOf(installation.value, ctx, id);
+    const target = targetOf(status, ctx, id);
+    const installedTarget = targetOf(installation.value, ctx, id);
     assert(target && installedTarget, id + ': missing status or lifecycle target');
     const gaps = installedTarget.componentGaps ?? [];
-    if (frozen && ctx.platform !== 'codex' && (plugin === 'codex-enhance' || ctx.platform !== 'claude')) {
-      const missingSkills = gaps.filter(gap => gap.providerPluginId === id && gap.kind === 'skill');
-      const names = plugin === 'agent-subagent' ? ['spawn-subagent'] : Object.keys(roles).sort();
-      assert.deepEqual(missingSkills.map(gap => gap.name).sort(), names);
-      assert(missingSkills.every(gap => gap.reasonCode === 'dependency-unmet' && !gap.requiredFeatures.length));
-    }
     const roleGaps = gaps.filter(gap => gap.providerPluginId === id && gap.kind === 'agent');
-    const expectRoles = rolePlatform(ctx.platform) && (!frozen || ctx.platform === 'codex');
+    const expectRoles = rolePlatform(ctx.platform);
     const packageRoot = nativePackage(target);
     const installed = [];
     for (const [name, sourcePath] of Object.entries(roles)) {
@@ -268,9 +224,8 @@ export async function qualifyCatalog(ctx, report, catalog, frozen) {
         installed.push({ name, ...await readInstalled(ctx, file, prompt.trim().split(/\r?\n/u)[0]) });
       } else {
         assert(gap?.reasonCode && gap.requiredFeatures.length, id + '/' + name + ' must retain its skipped reason');
-        const installedIds = frozen ? installedTarget.installedComponentIds ?? []
-          : installedTarget.postAssessment?.deployments.flatMap(unit => unit.installedComponents
-            .filter(component => component.presence === 'present').map(component => component.id)) ?? [];
+        const installedIds = installedTarget.postAssessment?.deployments.flatMap(unit => unit.installedComponents
+          .filter(component => component.presence === 'present').map(component => component.id)) ?? [];
         assert(!installedIds.includes(gap.id));
         if (ctx.platform === 'pi') {
           const dir = ctx.scope === 'project' ? path.join(ctx.project, '.pi') : ctx.env.PI_CODING_AGENT_DIR;
@@ -279,79 +234,33 @@ export async function qualifyCatalog(ctx, report, catalog, frozen) {
         }
       }
     }
-    let skills;
-    if (!frozen) {
-      const [name] = shippedDynamicPlugins[plugin].skills;
-      assert(!gaps.some(gap => gap.providerPluginId === id && gap.kind === 'skill'));
-      assert.equal(roleGaps.length, expectRoles ? 0 : Object.keys(roles).length);
-      skills = [await readInstalled(ctx, nativePath(ctx, { id }, 'skill', packageRoot, name), name)];
-      if (plugin !== 'agent-subagent') {
-        const trigger = `${name}-trigger`;
-        const instructionGaps = gaps.filter(gap => gap.providerPluginId === id && gap.kind === 'instruction');
-        assert.deepEqual(instructionGaps, [], `${id}: native instruction cannot be unmet`);
-        // Generic deliberately omits its trigger. Other platforms publish it through the native package or supplement.
-        if (ctx.platform !== 'generic') {
-          const manifestText = await fs.readFile(path.join(catalog, entry.source, manifestFile), 'utf8').catch(error => {
-            if (error.code !== 'ENOENT') throw error;
-            return null;
-          });
-          const inlineInstruction = manifestText
-            ? JSON.parse(manifestText).extensions?.instructions?.find(item => item.name === trigger)?.content
-            : undefined;
-          const text = inlineInstruction ?? await fs.readFile(path.join(catalog, entry.source, 'shared/trigger-instruction.md'), 'utf8');
-          skills.push(await readInstalled(ctx, nativePath(ctx, { id }, 'instruction', packageRoot, trigger), text.trim().split(/\r?\n/u)[0]));
-        }
+    const [name] = shippedDynamicPlugins[plugin].skills;
+    assert(!gaps.some(gap => gap.providerPluginId === id && gap.kind === 'skill'));
+    assert.equal(roleGaps.length, expectRoles ? 0 : Object.keys(roles).length);
+    const skills = [await readInstalled(ctx, nativePath(ctx, { id }, 'skill', packageRoot, name), name)];
+    if (plugin !== 'agent-subagent') {
+      const trigger = `${name}-trigger`;
+      const instructionGaps = gaps.filter(gap => gap.providerPluginId === id && gap.kind === 'instruction');
+      assert.deepEqual(instructionGaps, [], `${id}: native instruction cannot be unmet`);
+      // Generic deliberately omits its trigger. Other platforms publish it through the native package or supplement.
+      if (ctx.platform !== 'generic') {
+        const manifestText = await fs.readFile(path.join(catalog, entry.source, manifestFile), 'utf8').catch(error => {
+          if (error.code !== 'ENOENT') throw error;
+          return null;
+        });
+        const inlineInstruction = manifestText
+          ? JSON.parse(manifestText).extensions?.instructions?.find(item => item.name === trigger)?.content
+          : undefined;
+        const text = inlineInstruction ?? await fs.readFile(path.join(catalog, entry.source, 'shared/trigger-instruction.md'), 'utf8');
+        skills.push(await readInstalled(ctx, nativePath(ctx, { id }, 'instruction', packageRoot, trigger), text.trim().split(/\r?\n/u)[0]));
       }
     }
-    report.catalog.plugins[plugin] = { version: entry.version, artifactDigest: entry.artifactDigest, installed, ...(skills ? { skills } : {}),
+    report.catalog.plugins[plugin] = { version: entry.version, artifactDigest: entry.artifactDigest, installed, skills,
       gaps: gaps.filter(gap => gap.providerPluginId === id).map(({ id, kind, name, reasonCode }) => ({ id, kind, name, reasonCode })) };
   }
-  if (frozen && ctx.platform === 'pi') {
-    const catalogCandidate = path.join(repoRoot, 'packages/cli/plugins-dist');
-    const retained = path.join(ctx.root, 'old-publication');
-    const requirements = installation.value.data.requirements.roots;
-    assert.deepEqual([...requirements].sort(), [...ids].sort());
-    // Withdraw the retired root while its historical Catalog is still available. The candidate has no alias.
-    const retiredId = ids.find(id => !id.endsWith('/agent-subagent'));
-    const withdrawal = await baseline(['plugin', 'remove', retiredId, '--only', 'requirements', '--scope', ctx.scope, '--yes']);
-    assert.equal(withdrawal.exitCode, 0);
-    await fs.rename(local, retained);
-    await fs.cp(catalogCandidate, local, { recursive: true });
-    await fs.copyFile(path.join(retained, '.aw-generated.json'), marker);
-    await ctx.aw(['source', 'sync', catalogId, '--yes']);
-    const refresh = await ctx.aw(['plugin', 'sync', `${catalogId}/agent-subagent`, '--context', ctx.scope, '--target', 'pi', '--yes']);
-    assert.deepEqual(refresh.data.remainingTargets, []);
-    await ctx.aw(['plugin', 'install', `${catalogId}/agent-explore`, `${catalogId}/agent-advisor`, '--scope', ctx.scope, '--target', 'pi', '--yes']);
-    const current = await ctx.aw(['plugin', 'status', '--context', ctx.scope]);
-    checkSettled(current);
-    const candidateManifest = JSON.parse(await fs.readFile(path.join(local, 'catalog-manifest.json'), 'utf8'));
-    const currentActive = JSON.parse(await fs.readFile(path.join(ctx.env.AW_HOME, 'catalog-state.json'), 'utf8')).sources[catalogId].active;
-    assert.notEqual(currentActive.snapshotDigest, active.snapshotDigest);
-    report.upgrade = { command: refresh.command, status: refresh.status, active: currentActive, plugins: {} };
-    for (const [plugin, roles] of Object.entries(candidateRoleSkills)) {
-      const entry = candidateManifest.entries.find(entry => entry.name === plugin);
-      if (plugin === 'agent-subagent') assert.notEqual(entry.artifactDigest, report.catalog.plugins[plugin].artifactDigest);
-      const id = catalogId + '/' + plugin;
-      const target = targetOf(current, ctx, id);
-      const directory = nativePackage(target);
-      const installed = [];
-      for (const [name, sourcePath] of Object.entries(roles)) {
-        const prompt = await fs.readFile(path.join(local, entry.source, sourcePath), 'utf8');
-        installed.push({ name, ...await readInstalled(ctx, nativePath(ctx, { id }, 'agent', directory, name), prompt.trim().split(/\r?\n/u)[0]) });
-      }
-      if (plugin === 'agent-subagent') {
-        await assert.rejects(fs.stat(path.join(directory, 'agents', `aw-${catalogId}-${plugin}-subagent.md`)), { code: 'ENOENT' });
-      }
-      const [skill] = shippedDynamicPlugins[plugin].skills;
-      installed.push({ name: skill, ...await readInstalled(ctx, nativePath(ctx, { id }, 'skill', directory, skill), skill) });
-      report.upgrade.plugins[plugin] = { version: entry.version, artifactDigest: entry.artifactDigest, installed };
-    }
-  }
-  if (!frozen) {
-    await qualifyRemainingPlugins(ctx, report, catalog, catalogId, metadata.entries.filter(entry => !Object.hasOwn(roleSkills, entry.name)));
-    assert.equal(Object.keys(report.catalog.plugins).length, metadata.entries.length);
-    checkSettled(await ctx.aw(['plugin', 'status', '--context', ctx.scope]));
-  }
+  await qualifyRemainingPlugins(ctx, report, catalog, catalogId, metadata.entries.filter(entry => !Object.hasOwn(roleSkills, entry.name)));
+  assert.equal(Object.keys(report.catalog.plugins).length, metadata.entries.length);
+  checkSettled(await ctx.aw(['plugin', 'status', '--context', ctx.scope]));
 }
 
 const execFileAsync = promisify(execFile);

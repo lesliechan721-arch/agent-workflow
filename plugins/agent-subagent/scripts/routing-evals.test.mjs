@@ -17,6 +17,11 @@ import { fixtureProfileSources } from '../skills/spawn-subagent/evals/fixtures/r
 import { prepareRoleBoundary } from '../skills/spawn-subagent/evals/run-role-boundary-evals.mjs';
 import jointCases from '../skills/spawn-subagent/evals/joint-workflow.cases.json' with { type: 'json' };
 
+const sourceRoot = process.env.AW_PLUGIN_SOURCE_ROOT;
+const evalFile = (name) => (sourceRoot
+  ? path.join(sourceRoot, 'skills', 'spawn-subagent', 'evals', name)
+  : new URL('../skills/spawn-subagent/evals/' + name, import.meta.url));
+
 async function testOfflineWorkflowFixtures() {
   const { groups } = regressions;
   const workflowSuites = groups.filter((suite) => ['routing', 'lifecycle', 'lifecycle-timeout'].includes(suite.id));
@@ -121,13 +126,10 @@ async function testBlindSelectionInputs() {
   assert.notEqual(ledger[0].useWhen, ledger[1].useWhen);
   assert.deepEqual(config.native.models.find(({ id }) => id === 'fixture-ledger').efforts, ['medium', 'high']);
 
-  const context = process.env.AW_PLUGIN_CONTEXT ? JSON.parse(await readFile(process.env.AW_PLUGIN_CONTEXT, 'utf8')) : null;
   const registeredCorpus = async (name) => {
     const suite = groups.find(({ id }) => id === name);
     assert.equal(suite.profile, 'project-' + name);
-    const file = context?.sourceRoot ? path.join(context.sourceRoot, 'skills', 'spawn-subagent', 'evals', suite.file)
-      : new URL('../skills/spawn-subagent/evals/' + suite.file, import.meta.url);
-    return { plugins: profiles[suite.profile].plugins, corpus: JSON.parse(await readFile(file, 'utf8')) };
+    return { plugins: profiles[suite.profile].plugins, corpus: JSON.parse(await readFile(evalFile(suite.file), 'utf8')) };
   };
   const strict = await registeredCorpus('routing-advisor-strict');
   const prefer = await registeredCorpus('routing-advisor-prefer');
@@ -164,10 +166,7 @@ async function testBlindSelectionInputs() {
   const nativeBiasSuite = groups.find(({ id }) => id === 'routing-native-bias');
   assert.equal(nativeBiasSuite.profile, 'project-default');
   assert.deepEqual(profiles['project-default'].plugins, { 'agent-subagent': {} });
-  const nativeBiasFile = context?.sourceRoot
-    ? path.join(context.sourceRoot, 'skills', 'spawn-subagent', 'evals', nativeBiasSuite.file)
-    : new URL('../skills/spawn-subagent/evals/' + nativeBiasSuite.file, import.meta.url);
-  const nativeBiasCorpus = JSON.parse(await readFile(nativeBiasFile, 'utf8'));
+  const nativeBiasCorpus = JSON.parse(await readFile(evalFile(nativeBiasSuite.file), 'utf8'));
   assert.deepEqual(nativeBiasCorpus.cases.map(({ id }) => id), [
     'zero_config_fast_from_host_enum',
     'zero_config_frontier_verified_current_no_nag',
@@ -177,15 +176,11 @@ async function testBlindSelectionInputs() {
 
 async function testSyntheticRoutingSuites() {
   const { profiles, groups } = regressions;
-  const context = process.env.AW_PLUGIN_CONTEXT ? JSON.parse(await readFile(process.env.AW_PLUGIN_CONTEXT, 'utf8')) : null;
   const loadSuite = async (id, expectedProfile, expectedCaseIds) => {
     const suite = groups.find((entry) => entry.id === id);
     assert.ok(suite, `missing suite ${id}`);
     assert.equal(suite.profile, expectedProfile);
-    const file = context?.sourceRoot
-      ? path.join(context.sourceRoot, 'skills', 'spawn-subagent', 'evals', suite.file)
-      : new URL('../skills/spawn-subagent/evals/' + suite.file, import.meta.url);
-    const corpus = JSON.parse(await readFile(file, 'utf8'));
+    const corpus = JSON.parse(await readFile(evalFile(suite.file), 'utf8'));
     assert.deepEqual(corpus.cases.map((entry) => entry.id), expectedCaseIds);
     return { profile: profiles[expectedProfile], corpus };
   };
@@ -428,162 +423,6 @@ function testProviderCaseComposition() {
   assert.deepEqual(runCase.omit_roles, ['unavailable-role']);
   assert.match(runCase.query, /ROUTING_BLOCK_REASON=<reason>/u);
   assert.match(runCase.query, /preset_role_unavailable/u);
-}
-
-async function testRolloutArgumentEvidence() {
-  const codexHome = await mkdtemp(path.join(os.tmpdir(), 'subagent-rollout-'));
-  try {
-    const sessionDir = path.join(codexHome, 'sessions', '2026', '08', '03');
-    await mkdir(sessionDir, { recursive: true });
-    const line = {
-      type: 'response_item',
-      payload: {
-        type: 'function_call',
-        name: 'spawn_agent',
-        namespace: 'collaboration',
-        arguments: JSON.stringify({
-          agent_type: 'subagent',
-          message: 'verify facts',
-          fork_turns: '2',
-        }),
-        call_id: 'call-1',
-      },
-    };
-    await writeFile(
-      path.join(sessionDir, 'rollout-test.jsonl'),
-      [
-        JSON.stringify(line),
-        JSON.stringify(line),
-        JSON.stringify({
-          type: 'response_item',
-          payload: {
-            type: 'function_call_output',
-            call_id: 'call-2',
-            internal_chat_message_metadata_passthrough: {
-              executed_tool_calls: [{
-                name: 'collaboration__spawn_agent',
-                arguments: {
-                  agent_type: 'subagent',
-                  message: 'investigate',
-                  fork_turns: 'none',
-                },
-              }],
-            },
-          },
-        }),
-        JSON.stringify({
-          type: 'response_item',
-          payload: {
-            type: 'custom_tool_call',
-            name: 'exec',
-            call_id: 'exec-call-1',
-            input: [
-              'const result = await tools.multi_agent_v1__spawn_agent({',
-              '  agent_type: "subagent",',
-              '  fork_context: false,',
-              '  message: "verify { left: 1, right: 2 }",',
-              '  items: [{ type: "text", text: "nested evidence" }],',
-              '}); text(result);',
-            ].join('\n'),
-          },
-        }),
-        JSON.stringify({
-          type: 'response_item',
-          payload: {
-            type: 'custom_tool_call_output',
-            call_id: 'exec-call-1',
-            output: { task_name: '/root/verify' },
-            internal_chat_message_metadata_passthrough: {
-              executed_tool_calls: [{
-                name: 'multi_agent_v1__spawn_agent',
-                arguments: {
-                  agent_type: 'subagent',
-                  fork_context: false,
-                  message: 'verify { left: 1, right: 2 }',
-                  items: [{ type: 'text', text: 'nested evidence' }],
-                },
-              }],
-            },
-          },
-        }),
-        JSON.stringify({
-          type: 'response_item',
-          payload: {
-            type: 'custom_tool_call',
-            name: 'exec',
-            call_id: 'exec-call-2',
-            input: 'await tools.multi_agent_v1__spawn_agent(argumentsValue);',
-          },
-        }),
-        JSON.stringify({
-          type: 'response_item',
-          payload: {
-            type: 'custom_tool_call_output',
-            call_id: 'exec-call-2',
-            internal_chat_message_metadata_passthrough: {
-              executed_tool_calls: [{
-                name: 'multi_agent_v1__spawn_agent',
-                arguments: {
-                  agent_type: 'subagent',
-                  message: 'metadata fallback',
-                  fork_context: false,
-                },
-              }],
-            },
-          },
-        }),
-        '',
-      ].join('\n'),
-      'utf8',
-    );
-    const calls = await readSpawnCallsFromRollouts(codexHome);
-    assert.equal(calls.length, 4);
-    assert.deepEqual(calls[0].arguments, {
-      agent_type: 'subagent',
-      message: 'verify facts',
-      fork_turns: '2',
-    });
-    assert.deepEqual(calls[1].arguments, {
-      agent_type: 'subagent',
-      message: 'investigate',
-      fork_turns: 'none',
-    });
-    assert.deepEqual(calls[2].arguments, {
-      agent_type: 'subagent',
-      fork_context: false,
-      message: 'verify { left: 1, right: 2 }',
-      items: [{ type: 'text', text: 'nested evidence' }],
-    });
-    assert.deepEqual(calls[3].arguments, {
-      agent_type: 'subagent',
-      message: 'metadata fallback',
-      fork_context: false,
-    });
-    assert.deepEqual(extractExecToolCalls('await tools.exec_command({ cmd: "pwd" });'), []);
-    assert.deepEqual(
-      extractExecToolCalls('await tools.multi_agent_v1__spawn_agent(argumentsValue);'),
-      [],
-    );
-  } finally {
-    await rm(codexHome, { recursive: true, force: true });
-  }
-}
-
-async function testEvalDirectoryCleanupContract() {
-  const root = path.join(os.tmpdir(), 'spawn-subagent-eval');
-  const calls = [];
-  await removeEvalDirectory(root, async (candidate, options) => {
-    calls.push({ root: candidate, options });
-  });
-  assert.deepEqual(calls, [{
-    root,
-    options: {
-      recursive: true,
-      force: true,
-      maxRetries: 5,
-      retryDelay: 100,
-    },
-  }]);
 }
 
 function testMechanicalAssertions() {

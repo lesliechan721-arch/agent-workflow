@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
+import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -47,8 +48,17 @@ export interface ProcessLockFileSystem {
 
 export interface ProcessLockTestHooks {
   afterStagePrepared?: (stageDir: string) => Promise<void>;
+  onContention?: (lockPath: string) => Promise<void> | void;
   afterStaleObserve?: (ownerPath: string) => Promise<void>;
   afterReleaseOwnerUnlinked?: () => Promise<void>;
+}
+
+let processLockTestHooks: ProcessLockTestHooks | undefined;
+
+export function setProcessLockTestHooksForTests(
+  hooks: ProcessLockTestHooks | undefined,
+): void {
+  processLockTestHooks = hooks;
 }
 
 const defaultFileSystem: ProcessLockFileSystem = {
@@ -57,7 +67,9 @@ const defaultFileSystem: ProcessLockFileSystem = {
   readFile: (targetPath, encoding) => fs.readFile(targetPath, encoding),
   readdir: (targetPath) => fs.readdir(targetPath),
   lstat: (targetPath) => fs.lstat(targetPath),
-  rename: (sourcePath, targetPath) => fs.rename(sourcePath, targetPath),
+  // Bypass fs-extra/graceful-fs rename so Windows lock publication never enters
+  // graceful-fs's 60-second implicit retry loop or symlink-following fs.stat fallback.
+  rename: (sourcePath, targetPath) => fsPromises.rename(sourcePath, targetPath),
   unlink: (targetPath) => fs.unlink(targetPath),
   rmdir: (targetPath) => fs.rmdir(targetPath),
 };
@@ -335,6 +347,10 @@ export async function acquireProcessLock(options: {
 }): Promise<ProcessLockLease> {
   const fileSystem = options.fileSystem ?? defaultFileSystem;
   const identityReader = options.processStartIdentityReader ?? readProcessStartIdentity;
+  const testHooks: ProcessLockTestHooks | undefined =
+    options.testHooks || processLockTestHooks
+      ? { ...processLockTestHooks, ...options.testHooks }
+      : undefined;
   const timeoutMs = options.timeoutMs ?? 10_000;
   const pollMs = options.pollMs ?? 10;
   const graceMs = options.malformedOwnerGraceMs ?? 250;
@@ -368,6 +384,8 @@ export async function acquireProcessLock(options: {
     if (!contentionReported) {
       contentionReported = true;
       try { options.onContention?.(); } catch { /* progress cannot change lock acquisition */ }
+      await testHooks?.onContention?.(lockPath);
+      throwIfAborted();
     }
     await new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(finish, pollMs);
@@ -510,7 +528,7 @@ export async function acquireProcessLock(options: {
         }
         await fileSystem.unlink(ownerPath);
         ownerRemoved = true;
-        await options.testHooks?.afterReleaseOwnerUnlinked?.();
+        await testHooks?.afterReleaseOwnerUnlinked?.();
       }
       try {
         await fileSystem.rmdir(lockPath);
@@ -568,7 +586,7 @@ export async function acquireProcessLock(options: {
             await fileSystem.mkdir(stageDir);
             stageDirCreated = true;
             await fileSystem.writeFile(stageOwnerPath, ownerContents, { flag: 'wx' });
-            await options.testHooks?.afterStagePrepared?.(stageDir);
+            await testHooks?.afterStagePrepared?.(stageDir);
             throwIfAborted();
             let canRename = true;
             try {
@@ -612,7 +630,7 @@ export async function acquireProcessLock(options: {
         fileSystem,
         identityReader,
         persistentFaultPath,
-        hooks: options.testHooks,
+        hooks: testHooks,
       });
       throwIfAborted();
       if (recovery.kind === 'recovered') {

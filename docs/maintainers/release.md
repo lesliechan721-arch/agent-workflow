@@ -71,24 +71,6 @@ pnpm native:windows-job:reproduce
 pnpm qualification:windows-job
 ```
 
-### 2.3 Codex Native 资格评测
-
-Codex native qualification 是显式、本机、离线的维护者入口，不进入普通 test、build 或 release：
-- 现有 `0.151.0` project activation 行为评测：
-  ```bash
-  pnpm qualification:codex-project-native
-  ```
-- 性能和 scoped list 合同分别对本机已有的两个精确 binary 运行（命令不会自动下载）：
-  ```bash
-  CODEX_QUALIFICATION_VERSION=0.151.0 CODEX_QUALIFICATION_CLI=/path/to/codex-0.151.0 pnpm qualification:codex-native-performance
-  CODEX_QUALIFICATION_VERSION=0.153.0 CODEX_QUALIFICATION_CLI=/path/to/codex-0.153.0 pnpm qualification:codex-native-performance
-  ```
-- **评测约束与判定**：
-  - 每次运行只使用临时 home、临时项目和 local marketplace，并阻断 proxy。
-  - 两个版本都必须支持 marketplace-scoped JSON list；`0.153.0` 的 local scoped list 不得依赖远程 Catalog。
-  - 代表性 local native install 运行五次，中位数必须低于 15 秒（`< 15000ms`）；精确 binary 缺失时保留未运行缺口。
-  - 该 qualification 不接入 app-server plugin/reconcile，也不证明运行中的 Codex App 会自动刷新。
-
 ---
 
 ## 3. GitHub Actions 官方发布工作流与外部基础设施配置

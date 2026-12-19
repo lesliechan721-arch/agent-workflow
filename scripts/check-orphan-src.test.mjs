@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,7 +22,21 @@ function makeFixture(t, files) {
   return root;
 }
 
-test('current repository passes orphan src/ check with zero new violations or stale baseline entries', () => {
+function runChecker(root, args = [], envToday) {
+  const env = { ...process.env };
+  if (envToday === undefined) delete env.AW_GUARD_TODAY;
+  else env.AW_GUARD_TODAY = envToday;
+  const rootArgs = root === null ? [] : ['--root', root];
+  return spawnSync(process.execPath, [checkerScript, ...rootArgs, ...args], { env, encoding: 'utf8' });
+}
+
+function assertWaiverExamples(message) {
+  assert.match(message, /\/\/ orphan-src-ok: .+ \(until: YYYY-MM-DD; approved-by: <owner-or-pr>\)/u);
+  assert.match(message, /\/\/ orphan-src-ok: .+ \(remove-when: .+\)/u);
+}
+
+test('current repository passes orphan src/ check with empty LEGACY_BASELINE and zero violations', () => {
+  assert.deepEqual(LEGACY_BASELINE, []);
   const result = checkOrphanSrc(repoRoot, { baseline: LEGACY_BASELINE });
   assert.deepEqual(result.violations, []);
   assert.deepEqual(result.invalidWaivers, []);
@@ -92,7 +106,8 @@ test('flags newly added orphan src/ modules with actionable remediation and non-
   const result = checkOrphanSrc(root);
   assert.equal(result.violations.length, 1);
   assert.equal(result.violations[0].file, 'packages/beta/src/dead-module.ts');
-  assert.match(result.violations[0].message, /orphan-src-ok: <reason>/u);
+  assert.equal(result.violations[0].rule, 'orphan-src');
+  assertWaiverExamples(result.violations[0].message);
 
   let failed = false;
   try {
@@ -145,42 +160,188 @@ test('scans src/coverage and src/dist, stops fallback index.ts when entry fields
   );
 });
 
-test('anchors header waivers, checks entire header block, and propagates reachability from valid waivers', (t) => {
+test('anchors header waivers, checks entire header block, and propagates reachability from valid form A waivers', (t) => {
   const root = makeFixture(t, {
     'packages/gamma/package.json': JSON.stringify({ name: 'gamma' }),
     'packages/gamma/tsconfig.json': JSON.stringify({ compilerOptions: { outDir: 'dist', rootDir: 'src' } }),
     'packages/gamma/src/index.ts': 'export const ok = true;\n',
     'packages/gamma/src/waived.ts': [
-      '// orphan-src-ok: loaded dynamically by external host',
+      '// orphan-src-ok: loaded dynamically by external host (until: 2026-12-31; approved-by: #42)',
       "import { helper } from './waived-helper.js';",
       'export const waived = helper;',
     ].join('\n'),
     'packages/gamma/src/waived-helper.ts': "export { deep } from './waived-deep.js';\nexport const helper = 1;\n",
     'packages/gamma/src/waived-deep.ts': 'export const deep = 2;\n',
-    'packages/gamma/src/not-anchored.ts': '// Example: // orphan-src-ok: not a standalone directive\nexport const nope = 1;\n',
+    'packages/gamma/src/not-anchored.ts': '// Example: // orphan-src-ok: not a standalone directive (until: 2026-12-31; approved-by: #42)\nexport const nope = 1;\n',
     'packages/gamma/src/valid-then-invalid.ts': [
-      '// orphan-src-ok: first line has a reason',
+      '// orphan-src-ok: first line has valid form A (until: 2026-12-31; approved-by: #42)',
       '// orphan-src-ok:',
       'export const mixed = 1;',
     ].join('\n'),
     'packages/gamma/src/bad-waiver-colon.ts': '// orphan-src-ok:\nexport const bad1 = true;\n',
     'packages/gamma/src/bad-waiver-bare.ts': '// orphan-src-ok   \nexport const bad2 = true;\n',
+    'packages/gamma/src/bad-waiver-legacy.ts': '// orphan-src-ok: legacy reason without condition\nexport const bad3 = true;\n',
   });
 
-  const result = checkOrphanSrc(root);
+  const result = checkOrphanSrc(root, { today: '2026-12-18' });
   assert.deepEqual(
     result.violations.map((item) => item.file),
     ['packages/gamma/src/not-anchored.ts'],
   );
   assert.deepEqual(
-    result.invalidWaivers.map((item) => ({ file: item.file, line: item.line })),
+    result.invalidWaivers.map((item) => ({ file: item.file, line: item.line, rule: item.rule })),
     [
-      { file: 'packages/gamma/src/bad-waiver-bare.ts', line: 1 },
-      { file: 'packages/gamma/src/bad-waiver-colon.ts', line: 1 },
-      { file: 'packages/gamma/src/valid-then-invalid.ts', line: 2 },
+      { file: 'packages/gamma/src/bad-waiver-bare.ts', line: 1, rule: 'invalid-waiver' },
+      { file: 'packages/gamma/src/bad-waiver-colon.ts', line: 1, rule: 'invalid-waiver' },
+      { file: 'packages/gamma/src/bad-waiver-legacy.ts', line: 1, rule: 'invalid-waiver' },
+      { file: 'packages/gamma/src/valid-then-invalid.ts', line: 2, rule: 'invalid-waiver' },
     ],
   );
   assert.match(result.invalidWaivers[0].message, /non-empty reason/u);
+  for (const item of result.invalidWaivers) {
+    assertWaiverExamples(item.message);
+  }
+});
+
+test('form A waivers enforce real calendar dates, approved-by, and UTC expiration; expired waivers do not grant reachability', (t) => {
+  const invalidDates = ['2026-02-30', '2026-13-01', '2026-2-01', '1900-02-29', '2026-04-31', '0000-01-01'];
+  const files = {
+    'packages/dates/package.json': JSON.stringify({ name: 'dates' }),
+    'packages/dates/tsconfig.json': JSON.stringify({ compilerOptions: { outDir: 'dist', rootDir: 'src' } }),
+    'packages/dates/src/index.ts': 'export const ok = true;\n',
+    'packages/dates/src/missing-approver.ts': '// orphan-src-ok: reason (until: 2026-12-31)\nexport const a = 1;\n',
+    'packages/dates/src/empty-approver.ts': '// orphan-src-ok: reason (until: 2026-12-31; approved-by:   )\nexport const b = 1;\n',
+    'packages/dates/src/missing-reason.ts': '// orphan-src-ok: (until: 2026-12-31; approved-by: team)\nexport const c = 1;\n',
+    'packages/dates/src/leap-valid.ts': [
+      '// orphan-src-ok: leap year valid (until: 2000-02-29; approved-by: #10)',
+      "import { leapDep } from './leap-dep.js';",
+      'export const leap = leapDep;',
+    ].join('\n'),
+    'packages/dates/src/leap-dep.ts': 'export const leapDep = 1;\n',
+    'packages/dates/src/later-valid.ts': '// orphan-src-ok: later deadline (until: 2020-01-01; approved-by: #11)\nexport const later = 2;\n',
+  };
+  invalidDates.forEach((date, idx) => {
+    files[`packages/dates/src/bad-date-${idx}.ts`] = `// orphan-src-ok: debt (until: ${date}; approved-by: #1)\nexport const x = ${idx};\n`;
+  });
+
+  const root = makeFixture(t, files);
+
+  const onLeapDay = checkOrphanSrc(root, { today: '2000-02-29' });
+  assert.deepEqual(onLeapDay.violations, []);
+  const invalidFiles = onLeapDay.invalidWaivers.filter((hit) => hit.rule === 'invalid-waiver').map((hit) => hit.file);
+  assert.equal(invalidFiles.length, invalidDates.length + 3);
+  assert.deepEqual(onLeapDay.invalidWaivers.filter((hit) => hit.rule === 'expired-waiver'), []);
+
+  const afterLeapDay = checkOrphanSrc(root, { today: '2000-03-01' });
+  assert.deepEqual(
+    afterLeapDay.invalidWaivers.filter((hit) => hit.rule === 'expired-waiver').map((hit) => hit.file),
+    ['packages/dates/src/leap-valid.ts'],
+  );
+  // Expired waiver must not propagate reachability to leap-dep.ts
+  assert.deepEqual(
+    afterLeapDay.violations.map((hit) => hit.file),
+    ['packages/dates/src/leap-dep.ts'],
+  );
+
+  const afterLater = checkOrphanSrc(root, { today: '2020-01-02' });
+  assert.deepEqual(
+    afterLater.invalidWaivers.filter((hit) => hit.rule === 'expired-waiver').map((hit) => hit.file),
+    ['packages/dates/src/later-valid.ts', 'packages/dates/src/leap-valid.ts'],
+  );
+});
+
+test('form B (remove-when) is allowed only in test/fixture scopes and rejected in production src/', (t) => {
+  const allowed = ['tests/unit/a.ts', '__tests__/a.ts', 'fixtures/a.ts', 'a.test.ts', 'a_test.ts', 'a.spec.ts'];
+  const denied = ['a.ts', 'contests/a.ts', 'fixtures-old/a.ts', 'a.test.dir/a.ts', 'evals/a.ts'];
+  const files = {
+    'packages/scope/package.json': JSON.stringify({ name: 'scope' }),
+    'packages/scope/tsconfig.json': JSON.stringify({ compilerOptions: { outDir: 'dist', rootDir: 'src' } }),
+    'packages/scope/src/index.ts': 'export const ok = true;\n',
+    'packages/scope/src/fixtures/empty-condition.ts': '// orphan-src-ok: fixture (remove-when:   )\nexport const empty = 1;\n',
+  };
+  for (const rel of [...allowed, ...denied]) {
+    files[`packages/scope/src/${rel}`] = '// orphan-src-ok: test stub (remove-when: harness retired)\nexport const stub = 1;\n';
+  }
+  const root = makeFixture(t, files);
+
+  const result = checkOrphanSrc(root, { today: '9999-12-31' });
+  assert.deepEqual(result.violations, []);
+  const scopeErrors = result.invalidWaivers.filter((hit) => hit.rule === 'waiver-scope');
+  assert.deepEqual(
+    scopeErrors.map((hit) => hit.file),
+    denied.map((rel) => `packages/scope/src/${rel}`).sort(),
+  );
+  for (const hit of scopeErrors) {
+    assert.match(hit.message, /use form A/iu);
+    assertWaiverExamples(hit.message);
+  }
+  assert.deepEqual(
+    result.invalidWaivers.filter((hit) => hit.rule === 'invalid-waiver').map((hit) => hit.file),
+    ['packages/scope/src/fixtures/empty-condition.ts'],
+  );
+});
+
+test('CLI supports --today, AW_GUARD_TODAY, --no-baseline, --help, and fails on invalid dates or missing --root', (t) => {
+  const root = makeFixture(t, {
+    'packages/cli-opts/package.json': JSON.stringify({ name: 'cli-opts' }),
+    'packages/cli-opts/tsconfig.json': JSON.stringify({ compilerOptions: { outDir: 'dist', rootDir: 'src' } }),
+    'packages/cli-opts/src/index.ts': 'export const ok = true;\n',
+    'packages/cli-opts/src/debt.ts': '// orphan-src-ok: migrating (until: 2020-01-01; approved-by: cli)\nexport const debt = 1;\n',
+  });
+
+  const before = new Date().toISOString().slice(0, 10);
+  const expired = runChecker(root);
+  const after = new Date().toISOString().slice(0, 10);
+  assert.equal(expired.status, 1);
+  assert.match(expired.stderr, /packages\/cli-opts\/src\/debt\.ts:1 \[expired-waiver\].*2020-01-01/u);
+  assert.ok(expired.stderr.includes(before) || expired.stderr.includes(after));
+  assertWaiverExamples(expired.stderr);
+
+  for (const pass of [
+    runChecker(root, [], '2019-12-31'),
+    runChecker(root, ['--today', '2019-12-31']),
+    runChecker(root, ['--today', '2020-01-01'], '2020-01-02'),
+    runChecker(root, ['--no-baseline', '--today', '2020-01-01']),
+  ]) {
+    assert.equal(pass.status, 0, pass.stderr);
+    assert.match(pass.stdout, /Checked 2 src\/ TypeScript files/u);
+  }
+
+  const overridden = runChecker(root, ['--today', '2020-01-02'], '2019-12-31');
+  assert.equal(overridden.status, 1);
+  assert.match(overridden.stderr, /\[expired-waiver\].*2020-01-02/u);
+
+  for (const [args, envToday, source] of [
+    [['--today', '2026-02-30'], '2019-12-31', '--today'],
+    [['--today', '2026-1-01'], undefined, '--today'],
+    [['--today'], undefined, '--today'],
+    [[], '2026-13-01', 'AW_GUARD_TODAY'],
+    [[], '', 'AW_GUARD_TODAY'],
+  ]) {
+    const bad = runChecker(root, args, envToday);
+    assert.ok(bad.status > 0);
+    assert.ok(bad.stderr.includes(source), bad.stderr);
+    assert.match(bad.stderr, /YYYY-MM-DD/u);
+    assert.doesNotMatch(bad.stderr, /expired-waiver/u);
+  }
+  assert.throws(() => checkOrphanSrc(root, { today: '2026-02-30' }), /YYYY-MM-DD/u);
+
+  const help = runChecker(root, ['--help']);
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /--no-baseline/u);
+  assert.match(help.stdout, /--today YYYY-MM-DD/u);
+  assert.match(help.stdout, /AW_GUARD_TODAY/u);
+  assert.match(help.stdout, /UTC/u);
+  assertWaiverExamples(help.stdout);
+
+  const missingDir = path.join(root, 'does-not-exist');
+  const filePath = path.join(root, 'packages', 'cli-opts', 'package.json');
+  for (const badRoot of [missingDir, filePath]) {
+    assert.throws(() => checkOrphanSrc(badRoot), /--root|existing directory/iu);
+    const cliResult = runChecker(badRoot);
+    assert.ok(cliResult.status > 0, `expected non-zero exit for ${badRoot}`);
+    assert.match(cliResult.stderr, /--root|existing directory/iu);
+  }
 });
 
 test('resolves .mjs/.cjs/.js extensions strictly, reads JSONC/extends tsconfig, supports exports wildcards & #imports, and traces package .mjs entries', (t) => {
@@ -378,4 +539,13 @@ test('handles import type = require, verbatimModuleSyntax emit rules, exports su
       'packages/exports-prec/src/features/a.ts',
     ],
   );
+});
+
+test('rejects empty or whitespace --root with exit 2 instead of falling back to DEFAULT_ROOT', () => {
+  for (const emptyRoot of ['', '   ']) {
+    assert.throws(() => checkOrphanSrc(emptyRoot), RangeError);
+    const run = runChecker(emptyRoot);
+    assert.equal(run.status, 2);
+    assert.match(run.stderr, /Invalid --root/u);
+  }
 });

@@ -49,7 +49,23 @@ func decodeLaunchConfig(encoded string) (launchConfig, error) {
 	return config, nil
 }
 
+func needsWindowsQuoting(value string) bool {
+	if value == "" {
+		return true
+	}
+	for _, char := range value {
+		switch char {
+		case ' ', '\t', '\n', '\r', '\v', '"':
+			return true
+		}
+	}
+	return false
+}
+
 func quoteWindowsArgument(value string) string {
+	if !needsWindowsQuoting(value) {
+		return value
+	}
 	var output strings.Builder
 	output.WriteByte('"')
 	backslashes := 0

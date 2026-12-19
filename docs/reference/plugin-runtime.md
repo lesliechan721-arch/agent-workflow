@@ -388,3 +388,16 @@ generic 安装根据作者声明的 Skill 名称校验并写入通用目录，wr
 - **排除规则**：保留的 runtime receipt 仅在由 AW 生成或经内容哈希校验后，才从**精确路径**中排除，严禁按 basename 进行全局通配排除。
 - **阻断行为**：一旦在产物中发现敏感明文，立即阻断本次物化提交，**绝不修改 live marketplace、Codex registration 或 project activation**。
 - **证据定位**：receipt 属于可删除、可重建的弱状态现场证据，绝不是作者维护的持久账本。
+
+---
+
+## 5. 插件测试运行器环境合同（`scripts.tests.node`）
+
+通过 `aw dev plugin test`（或本仓 `pnpm plugin:test`）执行 `scripts.tests.node` 声明的确定性 Node 测试时，运行器在隔离测试 bundle 副本中启动 `node --test`（`AW_PLUGIN_EVENT=test`）并注入以下公开环境变量：
+
+- **`AW_PLUGIN_ROOT`**：当前隔离测试 bundle 根目录的规范绝对路径（`realpath`）。
+- **`AW_PLUGIN_SOURCE_ROOT`**：当前插件源码目录经 `realpath` 规范化的绝对路径。该变量在**目标平台无关批次（`target-platform-agnostic`）与目标平台批次**下统一注入，且不改变发布 manifest 或运行时合同。
+- **`AW_PLUGIN_NAME` / `AW_PLUGIN_VERSION` / `AW_PLUGIN_EVENT` / `AW_PLUGIN_SCOPE`**：当前插件标识、版本、事件名（`"test"`）与测试范围。
+- **`AW_PLUGIN_CONTEXT` / `AW_PLUGIN_PLATFORM`**：仅在目标平台批次注入；在源码 `.agents-plugin/test-platform-agnostic.json` 中精确声明为目标平台无关的测试文件按 `target-platform-agnostic` 单次执行，不生成或注入这两项变量，且由运行器（`plugin-test-context-guard.mjs`）强制拦截读取——即使代码捕获异常或提供默认值回退，测试仍会 fail-closed 失败。
+
+**只读作者契约边界**：运行器通过隔离 bundle 拷贝与上下文守卫保障产物和平台隔离，但**不在 OS 层对 `sourceRoot` 挂载只读文件系统**。作者测试仅可只读访问 `AW_PLUGIN_SOURCE_ROOT`（如校验源码与构建产物一致性或读取离线 `evals/` 夹具），**严禁**向 `AW_PLUGIN_SOURCE_ROOT` 写入、修改或删除文件；需要写盘的临时夹具必须创建在 `os.tmpdir()` 或当前隔离工作目录内并在测试结束后清理。

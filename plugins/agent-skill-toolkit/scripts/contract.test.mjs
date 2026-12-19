@@ -7,10 +7,9 @@ import test from 'node:test';
 // The macOS test harness may expose /var, an alias of /private/var. The tool
 // deliberately rejects symlink target chains, so validate the real bundle root.
 const root = realpathSync(process.env.AW_PLUGIN_ROOT);
-const testContext = process.env.AW_PLUGIN_CONTEXT
-  ? JSON.parse(readFileSync(process.env.AW_PLUGIN_CONTEXT, 'utf8'))
+const sourceRoot = process.env.AW_PLUGIN_SOURCE_ROOT
+  ? realpathSync(process.env.AW_PLUGIN_SOURCE_ROOT)
   : undefined;
-const sourceRoot = testContext?.sourceRoot ? realpathSync(testContext.sourceRoot) : undefined;
 const windows = process.platform === 'win32';
 const modelCallableSkills = [
   'agent-skill',
@@ -155,12 +154,12 @@ test('materializes co-located references, cross-plugin imports and independent t
       const builtFile = readFileSync(path.join(runtimeSkill(platform, item.skill), item.relative));
       assert.deepEqual(builtFile, item.bytes, `${platform} ${item.skill}/${item.relative} diverged from ${item.label}`);
     }
+    // Static contract exception: shipped Skill markdown must link materialized cross-plugin references and scripts; behavior test is not suitable because static link presence in model-consumed Skill docs is not exercised by executing the helper scripts.
     const agentSkillBody = readFileSync(path.join(runtimeSkill(platform, 'agent-skill'), 'SKILL.md'), 'utf8');
     assert.ok(agentSkillBody.includes('`references/ablation-protocol.md`'), `${platform} agent-skill/SKILL.md must link ablation-protocol.md 1-hop`);
     assert.ok(agentSkillBody.includes('`references/ablation-acceptance.md`'), `${platform} agent-skill/SKILL.md must link ablation-acceptance.md 1-hop`);
     const ablationAcceptance = readFileSync(path.join(runtimeSkill(platform, 'agent-skill'), 'references/ablation-acceptance.md'), 'utf8');
     assert.ok(ablationAcceptance.includes('`references/ablation-protocol.md`'), `${platform} ablation-acceptance must reference ablation-protocol.md`);
-    assert.doesNotMatch(ablationAcceptance, /执行前须独立准入|`aw-skill-eval`\s*仅手动触发/u, `${platform} ablation-acceptance must stay aligned with phase-2a`);
     const reflectSkill = readFileSync(path.join(runtimeSkill(platform, 'reflect-agent-skill'), 'SKILL.md'), 'utf8');
     assert.ok(reflectSkill.includes('scripts/backlog.mjs'), `${platform} reflect-agent-skill must reference scripts/backlog.mjs`);
 

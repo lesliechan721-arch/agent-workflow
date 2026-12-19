@@ -26,16 +26,23 @@ export const sensitiveFlag = new RegExp(`^${flag}$`, 'i');
 
 const token = new RegExp(String.raw`${prefix}[\w-]+`, 'gi');
 const value = new RegExp(
-  String.raw`(${bearer}|${assignment}(?:=|:(?!:))\s*["']?(?:${bearer})?)[^"'\s,}]+`,
+  String.raw`(${bearer}|${assignment}(?:=|:(?!:))\s*(?:${bearer})?)(?:(")(${bearer})?(?:\\.|[^"\\\r\n])+|(')(${bearer})?(?:\\.|[^'\\\r\n])+|[^"'\s,}]+)`,
   'gi',
 );
-const argument = new RegExp(String.raw`(${flag}\s+)\S+`, 'gi');
+const argument = new RegExp(
+  String.raw`(${flag}\s+)(?:"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|\S+)`,
+  'gi',
+);
 const url = new RegExp(String.raw`((?<![\w+.-])[a-z][\w+.-]*://)${userinfo}`, 'gi');
 
 export function redactCredentials(text: string): string {
   return text
     .replace(token, '[REDACTED]')
-    .replace(value, '$1[REDACTED]')
+    .replace(
+      value,
+      (_match, head: string, dq = '', dBearer = '', sq = '', sBearer = '') =>
+        `${head}${dq}${dBearer}${sq}${sBearer}[REDACTED]`,
+    )
     .replace(argument, '$1[REDACTED]')
     .replace(url, '$1[REDACTED]@');
 }

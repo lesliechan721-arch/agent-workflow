@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,7 +11,7 @@ import {
   validateCatalogSnapshotComplete,
   validateCatalogSnapshotTransport,
 } from '@lesliechan721/aw-plugin-core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import { planAutomaticBeta } from '../../../../scripts/release/beta-plan.mjs';
 import { computePackageTarballTreeDigest } from '../../../../scripts/release/common.mjs';
@@ -36,6 +37,42 @@ const packages = [
   ['cli', '@lesliechan721/aw'],
 ];
 
+type FixtureTopology = 'legacy' | 'wrong-link' | 'phase2a' | 'phase2b';
+interface FixtureTemplate {
+  repoRoot: string;
+  remote: string;
+  remoteUrl: string;
+  baselineSource: string;
+  initialPackages: Array<{ name: string; tarballPath: string }>;
+  catalogRoot: string;
+  registryEntries: Array<[string, Array<[string, string]>]>;
+}
+
+let templateRootPromise: Promise<string> | undefined;
+const tarballTemplateCache = new Map<string, Promise<string>>();
+const catalogTemplateCache = new Map<string, Promise<string>>();
+const fixtureTemplateCache = new Map<string, Promise<FixtureTemplate>>();
+
+function ensureTemplateRoot(): Promise<string> {
+  if (!templateRootPromise) {
+    templateRootPromise = fs.mkdtemp(path.join(os.tmpdir(), 'aw-beta-plan-templates-'));
+  }
+  return templateRootPromise;
+}
+
+function toGitUrl(targetPath: string): string {
+  return targetPath.replaceAll('\\', '/');
+}
+
+async function rewriteOriginUrl(repoRoot: string, previousUrl: string, nextUrl: string): Promise<void> {
+  const configPath = path.join(repoRoot, '.git', 'config');
+  const current = await fs.readFile(configPath, 'utf8');
+  if (!current.includes(previousUrl)) {
+    throw new Error(`Expected origin remote URL ${previousUrl} in ${configPath}.`);
+  }
+  await fs.writeFile(configPath, current.replace(previousUrl, nextUrl));
+}
+
 async function writeJson(filePath: string, value: unknown): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   await fs.writeFile(filePath, `${JSON.stringify(value, null, 2)}\n`);
@@ -46,10 +83,21 @@ async function readJson(filePath: string) {
 }
 
 async function git(root: string, ...args: string[]): Promise<string> {
-  return (await execFileAsync('git', args, { cwd: root })).stdout.trim();
+  return (await execFileAsync('git', args, {
+    cwd: root,
+    env: {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_AUTHOR_NAME: 'Beta fixture',
+      GIT_AUTHOR_EMAIL: 'beta@example.invalid',
+      GIT_COMMITTER_NAME: 'Beta fixture',
+      GIT_COMMITTER_EMAIL: 'beta@example.invalid',
+    },
+  })).stdout.trim();
 }
 
-async function packageTarball(root: string, name: string, version: string, payload: string,
+async function buildPackageTarball(root: string, name: string, version: string, payload: string,
   options: { thirdParty?: string; executable?: boolean; internalVersion?: string; topology?: 'legacy' | 'phase2a' } = {}): Promise<string> {
   const directory = await fs.mkdtemp(path.join(root, 'pack-'));
   const manifest = {
@@ -72,7 +120,23 @@ async function packageTarball(root: string, name: string, version: string, paylo
     { mode: options.executable === false ? 0o644 : 0o755 });
   const tarballPath = `${directory}.tgz`;
   await execFileAsync('tar', ['-czf', tarballPath, '-C', directory, 'package']);
+  await fs.rm(directory, { recursive: true, force: true });
   return tarballPath;
+}
+
+async function packageTarball(_root: string, name: string, version: string, payload: string,
+  options: { thirdParty?: string; executable?: boolean; internalVersion?: string; topology?: 'legacy' | 'phase2a' } = {}): Promise<string> {
+  const key = JSON.stringify([name, version, payload, options]);
+  let pending = tarballTemplateCache.get(key);
+  if (!pending) {
+    pending = (async () => {
+      const tarballDir = path.join(await ensureTemplateRoot(), 'tarballs');
+      await fs.mkdir(tarballDir, { recursive: true });
+      return buildPackageTarball(tarballDir, name, version, payload, options);
+    })();
+    tarballTemplateCache.set(key, pending);
+  }
+  return pending;
 }
 
 async function packagesAt(root: string, version: string, payload: string) {
@@ -81,48 +145,139 @@ async function packagesAt(root: string, version: string, payload: string) {
   })));
 }
 
+async function getCatalogTemplate(readme: string): Promise<string> {
+  let pending = catalogTemplateCache.get(readme);
+  if (!pending) {
+    pending = (async () => {
+      const hash = crypto.createHash('sha256').update(readme).digest('hex').slice(0, 16);
+      const directory = path.join(await ensureTemplateRoot(), 'catalogs', hash);
+      await createCatalogSnapshotFixture(directory, 'demo', [], readme);
+      const marker = await readJson(path.join(directory, '.aw-generated.json'));
+      marker.workspaceIdentity = 'fixture:automatic-beta';
+      await writeJson(path.join(directory, '.aw-generated.json'), marker);
+      return directory;
+    })();
+    catalogTemplateCache.set(readme, pending);
+  }
+  return pending;
+}
+
 async function catalogAt(root: string, readme = '# Production README\n') {
-  await createCatalogSnapshotFixture(root, 'demo', [], readme);
-  const marker = await readJson(path.join(root, '.aw-generated.json'));
-  marker.workspaceIdentity = 'fixture:automatic-beta';
-  await writeJson(path.join(root, '.aw-generated.json'), marker);
+  const templateDir = await getCatalogTemplate(readme);
+  await fs.cp(templateDir, root, { recursive: true });
   return root;
 }
 
 async function commit(root: string, message = 'source change') {
   await git(root, 'add', '.');
-  await git(root, 'commit', '--quiet', '-m', message);
+  await git(root, '-c', 'user.name=Beta fixture', '-c', 'user.email=beta@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', message);
   return git(root, 'rev-parse', 'HEAD');
 }
 
-async function fixture(published = true, topology: 'legacy' | 'wrong-link' | 'phase2a' | 'phase2b' = 'phase2b') {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-beta-plan-test-'));
-  roots.push(root);
-  const repoRoot = path.join(root, 'source');
-  const remote = path.join(root, 'remote.git');
-  await fs.mkdir(repoRoot);
-  await git(root, 'init', '--quiet', '--bare', remote);
-  await git(repoRoot, 'init', '--quiet', '--initial-branch=main');
+async function publishCliInto(
+  root: string,
+  repoRoot: string,
+  registry: Map<string, Map<string, string>>,
+  version: string,
+  source: string,
+  payload: string,
+) {
+  const originalHead = await git(repoRoot, 'rev-parse', 'main');
+  await git(repoRoot, 'checkout', '--quiet', '--detach', source);
+  await writeJson(path.join(repoRoot, 'release', 'version-targets.json'), {
+    schemaVersion: 2, cli: version.split('-', 1)[0],
+  });
+  const changes = await git(repoRoot, 'status', '--porcelain');
+  if (changes) await commit(repoRoot, 'legacy version candidate');
+  await git(repoRoot, 'tag', `cli-v${version}`);
+  await git(repoRoot, 'push', '--quiet', 'origin', `refs/tags/cli-v${version}`);
+  await git(repoRoot, 'checkout', '--quiet', 'main');
+  if (await git(repoRoot, 'rev-parse', 'HEAD') !== originalHead) {
+    throw new Error(`Expected main HEAD ${originalHead} after publishCli.`);
+  }
+  for (const name of nativeNames) registry.get(name)!.set(version, 'native-evidence-not-downloaded-by-planner');
+  for (const artifact of await packagesAt(root, version, payload)) registry.get(artifact.name)!.set(version, artifact.tarballPath);
+}
+
+async function publishCatalogInto(
+  repoRoot: string,
+  remote: string,
+  version: string,
+  source: string,
+  snapshot: string,
+  options: { parentRef?: string; publishChannel?: boolean; mutateSnapshot?: (snapshot: string) => Promise<void> } = {},
+) {
+  const manifest = await readJson(path.join(snapshot, 'catalog-manifest.json'));
+  manifest.catalogVersion = version;
+  manifest.channel = version.includes('-') ? 'beta' : 'latest';
+  manifest.release = { state: 'published', sourceHead: source };
+  const history = await readCatalogPublicationPluginHistory({
+    workspaceRoot: repoRoot, remoteUrl: remote,
+    branches: ['catalog/latest', 'catalog/beta'], env: process.env,
+  });
+  const versions = resolvePublishedPluginVersions({ channel: manifest.channel,
+    entries: manifest.entries, officialPluginHistory: history });
+  for (const entry of manifest.entries) {
+    const pluginRoot = path.join(snapshot, 'plugins', entry.name);
+    for (const platform of ['agents', 'claude', 'codex']) {
+      const pluginPath = path.join(pluginRoot, `.${platform}-plugin`, 'plugin.json');
+      const plugin = await readJson(pluginPath);
+      plugin.version = versions[entry.name];
+      await writeJson(pluginPath, plugin);
+    }
+    Object.assign(entry, await createCatalogManifestV7Entry(await readPluginManifest(pluginRoot, { mode: 'bundle' }), pluginRoot));
+  }
+  await writeJson(path.join(snapshot, 'catalog-manifest.json'), manifest);
+  await git(snapshot, 'init', '--quiet', `--initial-branch=catalog/${manifest.channel}`);
+  if (options.parentRef) {
+    await git(snapshot, 'fetch', '--quiet', remote, `refs/heads/${options.parentRef}`);
+    await git(snapshot, 'reset', '--mixed', 'FETCH_HEAD');
+  }
+  await options.mutateSnapshot?.(snapshot);
+  await commit(snapshot, 'published snapshot');
+  await git(snapshot, '-c', 'user.name=Beta fixture', '-c', 'user.email=beta@example.invalid', '-c', 'tag.gpgSign=false', 'tag', '-a', `catalog-v${version}`, '-m', 'Published snapshot');
+  await git(snapshot, 'push', '--quiet', remote,
+    ...(options.publishChannel === false ? [] : [`catalog/${manifest.channel}`]),
+    `refs/tags/catalog-v${version}`);
+}
+
+async function createUnpublishedTemplate(topology: FixtureTopology): Promise<FixtureTemplate> {
+  const baseRoot = path.join(await ensureTemplateRoot(), 'fixtures', `unpublished-${topology}`);
+  const repoRoot = path.join(baseRoot, 'source');
+  const remote = path.join(baseRoot, 'remote.git');
+  const remoteUrl = toGitUrl(remote);
+  await fs.mkdir(repoRoot, { recursive: true });
+  await Promise.all([
+    git(baseRoot, 'init', '--quiet', '--bare', remote),
+    git(repoRoot, 'init', '--quiet', '--initial-branch=main'),
+  ]);
+  await Promise.all([
+    fs.rm(path.join(remote, 'hooks'), { recursive: true, force: true }),
+    fs.rm(path.join(repoRoot, '.git', 'hooks'), { recursive: true, force: true }),
+  ]);
   await git(repoRoot, 'config', 'user.name', 'Beta fixture');
   await git(repoRoot, 'config', 'user.email', 'beta@example.invalid');
   await git(repoRoot, 'config', 'commit.gpgsign', 'false');
-  await writeJson(path.join(repoRoot, '.aw-workspace.json'), {
-    schemaVersion: 1, kind: 'aw-catalog-workspace', workspaceIdentity: 'fixture:automatic-beta',
-  });
-  await writeJson(path.join(repoRoot, 'release', 'version-targets.json'), { schemaVersion: 2, cli: '1.0.0' });
-  await writeJson(path.join(repoRoot, 'plugins', 'marketplace-source.json'), {
-    owner: { name: 'Fixture Owner', url: 'https://example.invalid/fixture' },
-    interface: { displayName: 'Fixture Marketplace' }, catalog: { version: '1.0.0' },
-  });
-  await writeJson(path.join(repoRoot, 'plugins', 'demo', '.agents-plugin', 'plugin.json'), {
-    schemaVersion: 3, name: 'demo', version: '1.0.0',
-  });
-  await fs.mkdir(path.join(repoRoot, 'packages', 'cli', 'src'), { recursive: true });
   const legacy = topology === 'legacy' || topology === 'wrong-link';
   const jobs = Object.fromEntries(nativeNames.map((name) => [name, 'workspace:1.0.0']));
   const core = { [packages[1][1]]: 'workspace:1.0.0' };
   const importers: Record<string, unknown> = {};
   const products = [...packages, ...nativeNames.map((name) => [name.split('/')[1], name])];
+  const writes: Array<Promise<unknown>> = [
+    writeJson(path.join(repoRoot, '.aw-workspace.json'), {
+      schemaVersion: 1, kind: 'aw-catalog-workspace', workspaceIdentity: 'fixture:automatic-beta',
+    }),
+    writeJson(path.join(repoRoot, 'release', 'version-targets.json'), { schemaVersion: 2, cli: '1.0.0' }),
+    writeJson(path.join(repoRoot, 'plugins', 'marketplace-source.json'), {
+      owner: { name: 'Fixture Owner', url: 'https://example.invalid/fixture' },
+      interface: { displayName: 'Fixture Marketplace' }, catalog: { version: '1.0.0' },
+    }),
+    writeJson(path.join(repoRoot, 'plugins', 'demo', '.agents-plugin', 'plugin.json'), {
+      schemaVersion: 3, name: 'demo', version: '1.0.0',
+    }),
+    fs.mkdir(path.join(repoRoot, 'packages', 'cli', 'src'), { recursive: true }).then(() =>
+      fs.writeFile(path.join(repoRoot, 'packages', 'cli', 'src', 'index.ts'), 'export const value = 1;\n')),
+  ];
   for (const [directory, name] of products) {
     const fields = directory === 'cli' ? {
       dependencies: topology === 'phase2a' ? core : { ...core, [packages[0][1]]: 'workspace:1.0.0' },
@@ -130,7 +285,7 @@ async function fixture(published = true, topology: 'legacy' | 'wrong-link' | 'ph
     } : directory === 'agent-skill-eval' ? {
       ...(!legacy ? { dependencies: core } : {}), optionalDependencies: jobs,
     } : {};
-    await writeJson(path.join(repoRoot, 'packages', directory, 'package.json'), { name, version: '1.0.0', ...fields });
+    writes.push(writeJson(path.join(repoRoot, 'packages', directory, 'package.json'), { name, version: '1.0.0', ...fields }));
     importers[`packages/${directory}`] = Object.fromEntries(Object.entries(fields).map(([field, dependencies]) =>
       [field, Object.fromEntries(Object.entries(dependencies).map(([key, specifier]) => {
         const target = topology === 'wrong-link' && key === packages[0][1] ? 'plugin-core'
@@ -138,78 +293,96 @@ async function fixture(published = true, topology: 'legacy' | 'wrong-link' | 'ph
         return [key, { specifier, version: `link:../${target}` }];
       }))]));
   }
-  await fs.writeFile(path.join(repoRoot, 'pnpm-lock.yaml'), stringify({ importers }));
-  await fs.writeFile(path.join(repoRoot, 'packages', 'cli', 'src', 'index.ts'), 'export const value = 1;\n');
+  writes.push(fs.writeFile(path.join(repoRoot, 'pnpm-lock.yaml'), stringify({ importers })));
+  await Promise.all(writes);
   const baselineSource = await commit(repoRoot, 'initial source');
-  await git(repoRoot, 'remote', 'add', 'origin', remote);
+  await git(repoRoot, 'remote', 'add', 'origin', remoteUrl);
   await git(repoRoot, 'push', '--quiet', 'origin', 'main');
-  const registry = new Map<string, Map<string, string>>([...packages.map(([, name]) => name), ...nativeNames].map((name) => [name, new Map()]));
-  const initialPackages = await packagesAt(root, '1.0.0', 'export const value = 1;\n');
-  const initialCatalog = await catalogAt(path.join(root, 'initial-catalog'));
+  const [initialPackages, catalogRoot] = await Promise.all([
+    packagesAt(baseRoot, '1.0.0', 'export const value = 1;\n'),
+    getCatalogTemplate('# Production README\n'),
+  ]);
+  const registryEntries: Array<[string, Array<[string, string]>]> = [
+    ...packages.map(([, name]) => name),
+    ...nativeNames,
+  ].map((name) => [name, []]);
+  return { repoRoot, remote, remoteUrl, baselineSource, initialPackages, catalogRoot, registryEntries };
+}
+
+async function getFixtureTemplate(published: boolean, topology: FixtureTopology): Promise<FixtureTemplate> {
+  const key = `${published ? 'published' : 'unpublished'}:${topology}`;
+  let pending = fixtureTemplateCache.get(key);
+  if (!pending) {
+    pending = (async () => {
+      if (!published) {
+        return createUnpublishedTemplate(topology);
+      }
+      const unpublished = await getFixtureTemplate(false, topology);
+      const baseRoot = path.join(await ensureTemplateRoot(), 'fixtures', `published-${topology}`);
+      const repoRoot = path.join(baseRoot, 'source');
+      const remote = path.join(baseRoot, 'remote.git');
+      const remoteUrl = toGitUrl(remote);
+      const initialCatalog = path.join(baseRoot, 'initial-catalog');
+      await fs.mkdir(baseRoot, { recursive: true });
+      await Promise.all([
+        fs.cp(unpublished.repoRoot, repoRoot, { recursive: true }),
+        fs.cp(unpublished.remote, remote, { recursive: true }),
+        fs.cp(unpublished.catalogRoot, initialCatalog, { recursive: true }),
+      ]);
+      await rewriteOriginUrl(repoRoot, unpublished.remoteUrl, remoteUrl);
+      const registry = new Map<string, Map<string, string>>(
+        unpublished.registryEntries.map(([name, entries]) => [name, new Map(entries)]),
+      );
+      await publishCliInto(baseRoot, repoRoot, registry, '1.0.0', unpublished.baselineSource, 'export const value = 1;\n');
+      await publishCatalogInto(repoRoot, remote, '1.0.0', unpublished.baselineSource, initialCatalog);
+      await fs.rm(initialCatalog, { recursive: true, force: true });
+      return {
+        repoRoot,
+        remote,
+        remoteUrl,
+        baselineSource: unpublished.baselineSource,
+        initialPackages: unpublished.initialPackages,
+        catalogRoot: unpublished.catalogRoot,
+        registryEntries: [...registry.entries()].map(([name, versions]) => [name, [...versions.entries()]]),
+      };
+    })();
+    fixtureTemplateCache.set(key, pending);
+  }
+  return pending;
+}
+
+async function fixture(published = true, topology: FixtureTopology = 'phase2b') {
+  const template = await getFixtureTemplate(published, topology);
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-beta-plan-test-'));
+  roots.push(root);
+  const repoRoot = path.join(root, 'source');
+  const remote = path.join(root, 'remote.git');
+  let currentCatalog = path.join(root, 'current-catalog');
+  await Promise.all([
+    fs.cp(template.repoRoot, repoRoot, { recursive: true }),
+    fs.cp(template.remote, remote, { recursive: true }),
+    fs.cp(template.catalogRoot, currentCatalog, { recursive: true }),
+  ]);
+  await rewriteOriginUrl(repoRoot, template.remoteUrl, toGitUrl(remote));
+  const baselineSource = template.baselineSource;
+  const registry = new Map<string, Map<string, string>>(
+    template.registryEntries.map(([name, entries]) => [name, new Map(entries)]),
+  );
 
   async function publishCli(version: string, source: string, payload: string) {
-    const originalHead = await git(repoRoot, 'rev-parse', 'main');
-    await git(repoRoot, 'checkout', '--quiet', '--detach', source);
-    await writeJson(path.join(repoRoot, 'release', 'version-targets.json'), {
-      schemaVersion: 2, cli: version.split('-', 1)[0],
-    });
-    const changes = await git(repoRoot, 'status', '--porcelain');
-    if (changes) await commit(repoRoot, 'legacy version candidate');
-    await git(repoRoot, 'tag', `cli-v${version}`);
-    await git(repoRoot, 'push', '--quiet', 'origin', `refs/tags/cli-v${version}`);
-    await git(repoRoot, 'checkout', '--quiet', 'main');
-    expect(await git(repoRoot, 'rev-parse', 'HEAD')).toBe(originalHead);
-    for (const name of nativeNames) registry.get(name)!.set(version, 'native-evidence-not-downloaded-by-planner');
-    for (const artifact of await packagesAt(root, version, payload)) registry.get(artifact.name)!.set(version, artifact.tarballPath);
+    await publishCliInto(root, repoRoot, registry, version, source, payload);
+    expect(await git(repoRoot, 'rev-parse', 'HEAD')).toBe(await git(repoRoot, 'rev-parse', 'main'));
   }
 
   async function publishCatalog(version: string, source: string, snapshot: string,
     options: { parentRef?: string; publishChannel?: boolean; mutateSnapshot?: (snapshot: string) => Promise<void> } = {}) {
-    const manifest = await readJson(path.join(snapshot, 'catalog-manifest.json'));
-    manifest.catalogVersion = version;
-    manifest.channel = version.includes('-') ? 'beta' : 'latest';
-    manifest.release = { state: 'published', sourceHead: source };
-    const history = await readCatalogPublicationPluginHistory({
-      workspaceRoot: repoRoot, remoteUrl: remote,
-      branches: ['catalog/latest', 'catalog/beta'], env: process.env,
-    });
-    const versions = resolvePublishedPluginVersions({ channel: manifest.channel,
-      entries: manifest.entries, officialPluginHistory: history });
-    for (const entry of manifest.entries) {
-      const pluginRoot = path.join(snapshot, 'plugins', entry.name);
-      for (const platform of ['agents', 'claude', 'codex']) {
-        const pluginPath = path.join(pluginRoot, `.${platform}-plugin`, 'plugin.json');
-        const plugin = await readJson(pluginPath);
-        plugin.version = versions[entry.name];
-        await writeJson(pluginPath, plugin);
-      }
-      Object.assign(entry, await createCatalogManifestV7Entry(await readPluginManifest(pluginRoot, { mode: 'bundle' }), pluginRoot));
-    }
-    await writeJson(path.join(snapshot, 'catalog-manifest.json'), manifest);
-    await git(snapshot, 'init', '--quiet', `--initial-branch=catalog/${manifest.channel}`);
-    await git(snapshot, 'config', 'user.name', 'Beta fixture');
-    await git(snapshot, 'config', 'user.email', 'beta@example.invalid');
-    await git(snapshot, 'config', 'commit.gpgsign', 'false');
-    if (options.parentRef) {
-      await git(snapshot, 'fetch', '--quiet', remote, `refs/heads/${options.parentRef}`);
-      await git(snapshot, 'reset', '--mixed', 'FETCH_HEAD');
-    }
-    await options.mutateSnapshot?.(snapshot);
-    await commit(snapshot, 'published snapshot');
-    await git(snapshot, 'tag', '-a', `catalog-v${version}`, '-m', 'Published snapshot');
-    await git(snapshot, 'push', '--quiet', remote,
-      ...(options.publishChannel === false ? [] : [`catalog/${manifest.channel}`]),
-      `refs/tags/catalog-v${version}`);
+    await publishCatalogInto(repoRoot, remote, version, source, snapshot, options);
   }
 
-  if (published) {
-    await publishCli('1.0.0', baselineSource, 'export const value = 1;\n');
-    await publishCatalog('1.0.0', baselineSource, initialCatalog);
-  }
-  let currentPackages = initialPackages;
-  let currentCatalog = await catalogAt(path.join(root, 'current-catalog'));
+  let currentPackages = [...template.initialPackages];
   let sourceHead = baselineSource;
   let builds = 0;
+  let changeSequence = 0;
   const options = {
     repoRoot,
     remote,
@@ -241,7 +414,8 @@ async function fixture(published = true, topology: 'legacy' | 'wrong-link' | 'ph
         currentCatalog = await catalogAt(path.join(root, `changed-catalog-${builds}`), '# Changed production README\n');
       }
       if (target) await writeJson(path.join(repoRoot, 'release', 'version-targets.json'), { schemaVersion: 2, cli: target });
-      await fs.writeFile(path.join(repoRoot, 'README.md'), `Development notes ${Date.now()}\n`);
+      changeSequence += 1;
+      await fs.writeFile(path.join(repoRoot, 'README.md'), `Development notes ${Date.now()}-${changeSequence}\n`);
       sourceHead = await commit(repoRoot);
       await git(repoRoot, 'push', '--quiet', 'origin', 'main');
       options.sourceHead = sourceHead;
@@ -251,8 +425,27 @@ async function fixture(published = true, topology: 'legacy' | 'wrong-link' | 'ph
   };
 }
 
+beforeAll(async () => {
+  await Promise.all([
+    getFixtureTemplate(true, 'phase2b'),
+    packagesAt('', '1.0.0', 'export const value = 2;\n'),
+    getCatalogTemplate('# Changed production README\n'),
+  ]);
+});
+
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
+});
+
+afterAll(async () => {
+  const root = templateRootPromise ? await templateRootPromise.catch(() => undefined) : undefined;
+  templateRootPromise = undefined;
+  tarballTemplateCache.clear();
+  catalogTemplateCache.clear();
+  fixtureTemplateCache.clear();
+  if (root) {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
 
 // Test Value Gate: native production inputs must select the CLI axis even when

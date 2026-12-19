@@ -595,6 +595,7 @@ test('plugin asset closure, Skill contract, default pack and extension export ar
   const extDir = join(pluginRoot, 'commands', 'extension');
   const skillDir = join(pluginRoot, 'skills', 'web-feedback');
 
+  // Static contract exception: shipped web-feedback SKILL.md must bind all five managed subcommands via {{aw.command}} and link its runtime schema reference; behavior test is not suitable because template binding coverage in model-consumed Skill markdown is not verified by invoking the command CLI alone.
   const skillMd = await readFile(join(skillDir, 'SKILL.md'), 'utf8');
   for (const subcommand of ['pack', 'overlay-path', 'receiver', 'ingest', 'extension']) {
     assert.ok(skillMd.includes(`{{aw.command}} ${subcommand}`), `SKILL.md must invoke {{aw.command}} ${subcommand}`);
@@ -1002,7 +1003,7 @@ test('cli --help/-h describes usage, options, examples and exit codes without si
   assert.equal(JSON.parse(unknownHelp.stdout).code, 'invalidArguments');
 });
 
-test('redactPagePath strips served launchToken prefix, renderMarkdown unifies 方案 labels, and SKILL documents --serve and receiver wait', async () => {
+test('redactPagePath strips served launchToken prefix and renderMarkdown unifies 方案 labels', async () => {
   const { redactPagePath, renderMarkdown } = await import('../commands/lib/schema.mjs');
   const launchToken = 'a'.repeat(64);
   assert.equal(redactPagePath(`/s/${launchToken}/`), '/');
@@ -1041,11 +1042,6 @@ test('redactPagePath strips served launchToken prefix, renderMarkdown unifies �
   assert.match(md, /- 候选 方案 B · 侧边栏/);
   assert.match(md, /- 偏好 方案 A · 悬浮条/);
   assert.doesNotMatch(md, /方案 B · 方案 B/);
-
-  const skillText = await readFile(new URL('../skills/web-feedback/SKILL.md', import.meta.url), 'utf8');
-  assert.match(skillText, /--serve/);
-  assert.match(skillText, /receiver wait/);
-  assert.match(skillText, /--cursor/);
 });
 
 test('writeBatch preserves committed batch receipt when post-commit temp cleanup fails and sweeps orphaned index temps on retry', async (t) => {

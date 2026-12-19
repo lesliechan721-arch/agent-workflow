@@ -9,10 +9,6 @@ import {
 } from '../../src/utils/local-marketplace.js';
 import type { MarketplaceManifest } from '../../src/types.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
-import {
-  cleanupOrphanNamespacedMarketplaceRoot,
-  commitMarketplaceGenerationBackup,
-} from '../../src/utils/orphan-marketplace-cleanup.js';
 import { inventoryCatalogSourceReferences, resolveCleanupMarketplaceIdentity } from '../../src/utils/catalog-source-references.js';
 import { offlineCleanupEvidenceFromInventory } from '../../src/commands/offline-cleanup-evidence.js';
 import { getNativeTestLayout } from '../helpers/native-execution-fixture.js';
@@ -64,9 +60,6 @@ describe('namespaced marketplace root', () => {
       sourceId: 'official', marketplaceName: 'ordinary-claude' }));
     if (process.platform === 'win32') expect(inventory.references).not.toContainEqual(expect.objectContaining({
       kind: 'namespacedMarketplace', sourceId: 'official', marketplaceName: 'namespace-claude' }));
-    await expect(cleanupOrphanNamespacedMarketplaceRoot({ sourceId: 'official', sourceIdentity, marketplaceName: 'aw',
-      cwd: isolation.layout.fixtureCwd, env: isolation.env })).resolves.toBe(false);
-    await expect(fs.pathExists(root)).resolves.toBe(true);
   });
 
   it('projects marketplace entries and product enums to one native platform', () => {
@@ -164,14 +157,6 @@ describe('namespaced marketplace root', () => {
       code: 'marketplaceRootInvalid',
       location: target,
     });
-    await expect(cleanupOrphanNamespacedMarketplaceRoot({
-      sourceId: 'official',
-      sourceIdentity,
-      marketplaceName: 'aw',
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-    })).resolves.toBe(false);
-    await expect(fs.pathExists(root)).resolves.toBe(true);
   });
 
   it.each([
@@ -220,14 +205,6 @@ describe('namespaced marketplace root', () => {
     })).rejects.toMatchObject({
       code: 'marketplaceRootInvalid',
     });
-    await expect(cleanupOrphanNamespacedMarketplaceRoot({
-      sourceId: 'official',
-      sourceIdentity,
-      marketplaceName: 'aw',
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-    })).resolves.toBe(false);
-    await expect(fs.pathExists(root)).resolves.toBe(true);
   });
 
   it('rejects a symlinked trusted marketplace root before reading JSON', async () => {
@@ -251,196 +228,7 @@ describe('namespaced marketplace root', () => {
     });
   });
 
-  it('keeps the canonical root intact when the quarantine rename is denied', async () => {
-    const isolation = getCurrentSourceTestIsolation();
-    const root = path.join(isolation.env.AW_HOME!, 'marketplaces', 'official');
-    await createMarketplaceRoot(root);
-    const denied = Object.assign(new Error('permission denied'), { code: 'EACCES' });
-    const rename = vi.spyOn(fs, 'rename').mockRejectedValueOnce(denied);
-
-    await expect(cleanupOrphanNamespacedMarketplaceRoot({
-      sourceId: 'official',
-      sourceIdentity,
-      marketplaceName: 'aw',
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-    })).rejects.toMatchObject({ code: 'EACCES' });
-
-    rename.mockRestore();
-    await expect(fs.pathExists(root)).resolves.toBe(true);
-    await expect(readStrictNamespacedMarketplaceRoot({
-      trustedMarketplaceRoot: path.dirname(root),
-      rootDir: root,
-      sourceId: 'official',
-      sourceIdentity,
-      marketplaceName: 'aw',
-    })).resolves.not.toBeNull();
-  });
-
-  it('keeps a validated quarantine after EBUSY and safely removes it on retry', async () => {
-    const isolation = getCurrentSourceTestIsolation();
-    const root = path.join(isolation.env.AW_HOME!, 'marketplaces', 'official');
-    const quarantineRoot = path.join(isolation.env.AW_HOME!, 'marketplace-quarantine');
-    await createMarketplaceRoot(root);
-    const actualRemove = fs.remove.bind(fs);
-    const remove = vi.spyOn(fs, 'remove').mockImplementation(async (candidate) => {
-      if (path.basename(candidate) === 'official'
-        && candidate.startsWith(`${quarantineRoot}${path.sep}`)) {
-        throw Object.assign(new Error('resource busy'), { code: 'EBUSY' });
-      }
-      return actualRemove(candidate);
-    });
-
-    await expect(cleanupOrphanNamespacedMarketplaceRoot({
-      sourceId: 'official',
-      sourceIdentity,
-      marketplaceName: 'aw',
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-    })).rejects.toThrow('orphanMarketplaceQuarantined: EBUSY');
-
-    remove.mockRestore();
-    await expect(fs.pathExists(root)).resolves.toBe(false);
-    const quarantines = (await fs.readdir(quarantineRoot)).filter((entry) => entry !== '.aw-owner.json');
-    expect(quarantines).toHaveLength(1);
-    await expect(readStrictNamespacedMarketplaceRoot({
-      trustedMarketplaceRoot: quarantineRoot,
-      rootDir: path.join(quarantineRoot, quarantines[0]!, 'official'),
-      sourceId: 'official',
-      sourceIdentity,
-      marketplaceName: 'aw',
-    })).resolves.not.toBeNull();
-
-    await expect(cleanupOrphanNamespacedMarketplaceRoot({
-      sourceId: 'official',
-      sourceIdentity,
-      marketplaceName: 'aw',
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-    })).resolves.toBe(false);
-    await expect(fs.readdir(quarantineRoot)).resolves.toEqual(['.aw-owner.json']);
-  });
-
-  it.each(['EBUSY', 'EPERM'])(
-    'keeps the new generation after its backup is durably quarantined and cleanup gets %s',
-    async (code) => {
-      const isolation = getCurrentSourceTestIsolation();
-      const marketplacesRoot = path.join(isolation.env.AW_HOME!, 'marketplaces');
-      const activeRoot = path.join(marketplacesRoot, 'team');
-      const backupRoot = path.join(marketplacesRoot, 'team.backup-test');
-      const quarantineRoot = path.join(isolation.env.AW_HOME!, 'marketplace-quarantine');
-      const teamIdentity = `sha256:${'b'.repeat(64)}`;
-      await Promise.all([
-        fs.outputFile(path.join(activeRoot, 'generation.txt'), 'new\n'),
-        fs.outputJson(path.join(backupRoot, 'config.json'), {
-          schemaVersion: 2,
-          sourceId: 'team',
-          sourceIdentity: teamIdentity,
-          marketplaceName: 'aw-team',
-        }),
-        fs.outputJson(path.join(backupRoot, '.agents', 'plugins', 'marketplace.json'), {
-          name: 'aw-team', owner: {}, interface: {}, plugins: [],
-        }),
-        fs.outputFile(path.join(backupRoot, 'generation.txt'), 'old\n'),
-      ]);
-      const actualRemove = fs.remove.bind(fs);
-      const remove = vi.spyOn(fs, 'remove').mockImplementation(async (candidate) => {
-        if (path.basename(String(candidate)) === 'team'
-          && String(candidate).startsWith(`${quarantineRoot}${path.sep}`)) {
-          throw Object.assign(new Error(`injected ${code}`), { code });
-        }
-        return actualRemove(candidate);
-      });
-
-      await expect(commitMarketplaceGenerationBackup({
-        backupRoot,
-        sourceId: 'team',
-        sourceIdentity: teamIdentity,
-        marketplaceName: 'aw-team',
-        env: isolation.env,
-      })).rejects.toMatchObject({ durableMaterializeCommit: true });
-
-      remove.mockRestore();
-      await expect(fs.readFile(path.join(activeRoot, 'generation.txt'), 'utf8')).resolves.toBe('new\n');
-      await expect(fs.pathExists(backupRoot)).resolves.toBe(false);
-      const quarantines = (await fs.readdir(quarantineRoot)).filter((entry) => entry !== '.aw-owner.json');
-      expect(quarantines).toHaveLength(1);
-      await expect(fs.readFile(path.join(
-        quarantineRoot,
-        quarantines[0]!,
-        'team',
-        'generation.txt',
-      ), 'utf8')).resolves.toBe('old\n');
-    },
-  );
-
-  it('does not quarantine a marketplace root with a foreign source identity', async () => {
-    const isolation = getCurrentSourceTestIsolation();
-    const root = path.join(isolation.env.AW_HOME!, 'marketplaces', 'official');
-    await createMarketplaceRoot(root);
-
-    await expect(cleanupOrphanNamespacedMarketplaceRoot({
-      sourceId: 'official',
-      sourceIdentity: `sha256:${'b'.repeat(64)}`,
-      marketplaceName: 'aw',
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-    })).resolves.toBe(false);
-    await expect(fs.pathExists(root)).resolves.toBe(true);
-  });
-
-  it('keeps the root when global Claude consumer identity records are invalid', async () => {
-    const isolation = getCurrentSourceTestIsolation();
-    const root = path.join(isolation.env.AW_HOME!, 'marketplaces', 'official');
-    await createMarketplaceRoot(root);
-    await fs.outputJson(
-      path.join(isolation.env.AW_CLAUDE_HOME!, 'plugins', 'installed_plugins.json'),
-      { plugins: { 'broken@aw': ['invalid-record'] } },
-    );
-
-    await expect(cleanupOrphanNamespacedMarketplaceRoot({
-      sourceId: 'official',
-      sourceIdentity,
-      marketplaceName: 'aw',
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-    })).resolves.toBe(false);
-    await expect(fs.pathExists(root)).resolves.toBe(true);
-  });
-
-  it('does not let a swallowed Claude permission error authorize marketplace deletion', async () => {
-    const isolation = getCurrentSourceTestIsolation();
-    const root = path.join(isolation.env.AW_HOME!, 'marketplaces', 'official');
-    const installedPath = path.join(
-      isolation.env.AW_CLAUDE_HOME!,
-      'plugins',
-      'installed_plugins.json',
-    );
-    await createMarketplaceRoot(root);
-    await fs.outputJson(installedPath, {
-      plugins: { 'retained@aw': [{ marketplace: 'aw', name: 'retained', scope: 'user' }] },
-    });
-    const originalPathExists = fs.pathExists.bind(fs);
-    vi.spyOn(fs, 'pathExists').mockImplementation(async (candidate) => {
-      if (path.resolve(String(candidate)) === path.resolve(installedPath)) return false;
-      return originalPathExists(candidate);
-    });
-
-    await expect(cleanupOrphanNamespacedMarketplaceRoot({
-      sourceId: 'official',
-      sourceIdentity,
-      marketplaceName: 'aw',
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-    })).resolves.toBe(false);
-    await expect(fs.pathExists(root)).resolves.toBe(true);
-    await expect(fs.pathExists(path.join(
-      isolation.env.AW_HOME!,
-      'marketplace-quarantine',
-    ))).resolves.toBe(false);
-  });
-
-  it.each(['EACCES', 'EPERM'])('types Claude inventory %s and performs zero marketplace deletion', async (code) => {
+  it.each(['EACCES', 'EPERM'])('types Claude inventory %s', async (code) => {
     const isolation = getCurrentSourceTestIsolation();
     const root = path.join(isolation.env.AW_HOME!, 'marketplaces', 'official');
     const installedPath = path.join(
@@ -467,14 +255,6 @@ describe('namespaced marketplace root', () => {
       kind: 'nativeStateRead',
       relevance: { global: false, platform: 'claude' },
     }));
-    await expect(cleanupOrphanNamespacedMarketplaceRoot({
-      sourceId: 'official',
-      sourceIdentity,
-      marketplaceName: 'aw',
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-    })).resolves.toBe(false);
-    await expect(fs.pathExists(root)).resolves.toBe(true);
   });
 
   it('ignores an unbound Claude record and recognizes an explicit marketplace key', async () => {
@@ -609,60 +389,7 @@ describe('namespaced marketplace root', () => {
       platforms: 'all',
     });
     expect(inventory.errors).toEqual([]);
-
-    await expect(cleanupOrphanNamespacedMarketplaceRoot({
-      sourceId: 'official',
-      sourceIdentity,
-      marketplaceName: 'aw',
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-    })).resolves.toBe(true);
-    await expect(fs.pathExists(root)).resolves.toBe(false);
-    await expect(fs.pathExists(path.join(
-      isolation.env.AW_HOME!,
-      'marketplace-quarantine',
-    ))).resolves.toBe(true);
   });
-
-  it.each(['file', 'symlink'] as const)(
-    'ignores a Codex cache residue %s root while deleting only the AW marketplace',
-    async (nodeKind) => {
-      const isolation = getCurrentSourceTestIsolation();
-      const root = path.join(isolation.env.AW_HOME!, 'marketplaces', 'official');
-      const cacheRoot = path.join(isolation.env.AW_CODEX_HOME!, 'plugins', 'cache', 'aw');
-      const outside = path.join(isolation.layout.rootDir, `outside-cache-${nodeKind}`);
-      await createMarketplaceRoot(root);
-      await fs.outputFile(path.join(isolation.env.AW_CODEX_HOME!, 'config.toml'), [
-        '[marketplaces.aw]',
-        `source = ${JSON.stringify(root)}`,
-        'source_type = "local"',
-        '',
-      ].join('\n'));
-      if (nodeKind === 'file') {
-        await fs.outputFile(cacheRoot, 'not a directory\n');
-      } else {
-        await fs.outputJson(path.join(outside, 'retained', '1.0.0', 'plugin.json'), {
-          id: 'retained', version: '1.0.0',
-        });
-        await fs.ensureDir(path.dirname(cacheRoot));
-        await fs.symlink(outside, cacheRoot);
-      }
-
-      await expect(cleanupOrphanNamespacedMarketplaceRoot({
-        sourceId: 'official',
-        sourceIdentity,
-        marketplaceName: 'aw',
-        cwd: isolation.layout.fixtureCwd,
-        env: isolation.env,
-      })).resolves.toBe(true);
-      await expect(fs.pathExists(root)).resolves.toBe(false);
-      await expect(fs.pathExists(cacheRoot)).resolves.toBe(true);
-      await expect(fs.pathExists(path.join(
-        isolation.env.AW_HOME!,
-        'marketplace-quarantine',
-      ))).resolves.toBe(true);
-    },
-  );
 
   it('ignores regular files in the Codex cache root inventory', async () => {
     const isolation = getCurrentSourceTestIsolation();
@@ -682,124 +409,8 @@ describe('namespaced marketplace root', () => {
     expect(inventory.errors).toEqual([]);
   });
 
-  it.each([
-    ['missing manifest', async (manifestPath: string) => fs.ensureDir(path.dirname(manifestPath))],
-    ['malformed manifest', async (manifestPath: string) => fs.outputFile(manifestPath, '{')],
-    ['nonregular manifest', async (manifestPath: string) => fs.ensureDir(manifestPath)],
-    ['foreign manifest', async (manifestPath: string) => fs.outputJson(manifestPath, {
-      id: 'someone-else@aw',
-      version: '1.0.0',
-    })],
-  ] as const)('leaves Codex %s residue untouched while deleting only the AW marketplace', async (_label, createResidue) => {
-    const isolation = getCurrentSourceTestIsolation();
-    const root = path.join(isolation.env.AW_HOME!, 'marketplaces', 'official');
-    await createMarketplaceRoot(root);
-    await fs.outputFile(path.join(isolation.env.AW_CODEX_HOME!, 'config.toml'), [
-      '[marketplaces.aw]',
-      `source = ${JSON.stringify(root)}`,
-      'source_type = "local"',
-      '',
-    ].join('\n'));
-    const manifestPath = path.join(
-      isolation.env.AW_CODEX_HOME!,
-      'plugins',
-      'uncertain@aw',
-      'manifest.json',
-    );
-    await createResidue(manifestPath);
-
-    await expect(cleanupOrphanNamespacedMarketplaceRoot({
-      sourceId: 'official',
-      sourceIdentity,
-      marketplaceName: 'aw',
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-    })).resolves.toBe(true);
-    await expect(fs.pathExists(root)).resolves.toBe(false);
-    await expect(fs.pathExists(path.dirname(manifestPath))).resolves.toBe(true);
-    await expect(fs.pathExists(path.join(
-      isolation.env.AW_HOME!,
-      'marketplace-quarantine',
-    ))).resolves.toBe(true);
-  });
-
-  it.each([
-    ['missing registration with installed residue', async (isolation: ReturnType<typeof getCurrentSourceTestIsolation>) => {
-      await fs.outputJson(path.join(
-        isolation.env.AW_CODEX_HOME!,
-        'plugins',
-        'retained@aw',
-        'manifest.json',
-      ), { id: 'retained@aw', version: '1.0.0' });
-    }],
-    ['foreign registration with cache residue', async (isolation: ReturnType<typeof getCurrentSourceTestIsolation>) => {
-      await fs.outputFile(path.join(isolation.env.AW_CODEX_HOME!, 'config.toml'), [
-        '[marketplaces.aw]',
-        `source = ${JSON.stringify(path.join(isolation.layout.rootDir, 'foreign-marketplace'))}`,
-        'source_type = "local"',
-        '',
-      ].join('\n'));
-      await fs.outputJson(path.join(
-        isolation.env.AW_CODEX_HOME!,
-        'plugins',
-        'cache',
-        'aw',
-        'retained',
-        '1.0.0',
-        'plugin.json',
-      ), { id: 'retained', version: '1.0.0' });
-    }],
-  ] as const)('does not claim %s while deleting the AW marketplace', async (_label, createResidue) => {
-    const isolation = getCurrentSourceTestIsolation();
-    const root = path.join(isolation.env.AW_HOME!, 'marketplaces', 'official');
-    await createMarketplaceRoot(root);
-    await createResidue(isolation);
-
-    await expect(cleanupOrphanNamespacedMarketplaceRoot({
-      sourceId: 'official',
-      sourceIdentity,
-      marketplaceName: 'aw',
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-    })).resolves.toBe(true);
-    await expect(fs.pathExists(root)).resolves.toBe(false);
-    await expect(fs.pathExists(path.join(
-      isolation.env.AW_HOME!,
-      'marketplace-quarantine',
-    ))).resolves.toBe(true);
-  });
-
-  it('keeps the root when a configured Codex plugin has an empty cache directory', async () => {
-    const isolation = getCurrentSourceTestIsolation();
-    const root = path.join(isolation.env.AW_HOME!, 'marketplaces', 'official');
-    await createMarketplaceRoot(root);
-    await fs.outputFile(path.join(isolation.env.AW_CODEX_HOME!, 'config.toml'), [
-      '[marketplaces.aw]',
-      `source = ${JSON.stringify(root)}`,
-      'source_type = "local"',
-      '',
-      '[plugins."retained@aw"]',
-      'enabled = true',
-      '',
-    ].join('\n'));
-    const cacheRoot = path.join(isolation.env.AW_CODEX_HOME!, 'plugins', 'cache', 'aw');
-    await Promise.all([
-      fs.ensureDir(path.join(cacheRoot, 'retained')),
-      fs.ensureDir(path.join(cacheRoot, 'unrelated')),
-    ]);
-
-    await expect(cleanupOrphanNamespacedMarketplaceRoot({
-      sourceId: 'official',
-      sourceIdentity,
-      marketplaceName: 'aw',
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-    })).resolves.toBe(false);
-    await expect(fs.pathExists(root)).resolves.toBe(true);
-  });
-
   it.each(['missing', 'foreign'] as const)(
-    'keeps a non-primary root for config-only residue with %s registration',
+    'retains a non-primary root reference for config-only residue with %s registration',
     async (registration) => {
       const isolation = getCurrentSourceTestIsolation();
       const root = path.join(isolation.env.AW_HOME!, 'marketplaces', 'team');
@@ -840,14 +451,6 @@ describe('namespaced marketplace root', () => {
         platform: 'codex',
         scope: 'user',
       }));
-      await expect(cleanupOrphanNamespacedMarketplaceRoot({
-        sourceId: 'team',
-        sourceIdentity: teamIdentity,
-        marketplaceName: 'aw-team',
-        cwd: isolation.layout.fixtureCwd,
-        env: isolation.env,
-      })).resolves.toBe(false);
-      await expect(fs.pathExists(root)).resolves.toBe(true);
     },
   );
 });

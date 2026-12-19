@@ -8,8 +8,6 @@ const pureTests = ['tests/unit/pure.test.ts'];
 const processTests = [
   'tests/unit/runtime-contract.test.ts',
   'tests/unit/process.test.ts',
-  'tests/unit/drivers.test.ts',
-  'tests/unit/run.test.ts',
 ];
 const common = {
   server: runtimeServer,

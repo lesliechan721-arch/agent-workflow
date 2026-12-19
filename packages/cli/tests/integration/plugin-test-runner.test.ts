@@ -574,6 +574,98 @@ describe('plugin script test runner', () => {
     }
   });
 
+  // Test Value Gate: AW_PLUGIN_SOURCE_ROOT must give both agnostic and platform
+  // batches the canonical plugin source path without relaxing context guards.
+  it('injects realpath-normalized AW_PLUGIN_SOURCE_ROOT in agnostic and platform batches while keeping context reads fail-closed', async () => {
+    const repoRoot = await makeTempRepo();
+    let passedRepoRoot = repoRoot;
+    if (process.platform !== 'win32') {
+      const aliasRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-plugin-source-alias-'));
+      tempDirs.push(aliasRoot);
+      passedRepoRoot = path.join(aliasRoot, 'repo-link');
+      await fs.symlink(repoRoot, passedRepoRoot);
+    }
+    const canonicalSourceRoot = await fs.realpath(pluginRoot(repoRoot));
+    await configureTestManifest({
+      repoRoot,
+      platforms: ['codex', 'claude'],
+      testEntries: ['./scripts/independent.test.mjs', './scripts/target.test.mjs'],
+    });
+    await fs.outputJson(path.join(pluginRoot(repoRoot), '.agents-plugin', 'test-platform-agnostic.json'), [
+      'scripts/independent.test.mjs',
+    ]);
+    await writeNodeTestFile(repoRoot, 'independent.test.mjs', [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'import fs from "node:fs";',
+      'import path from "node:path";',
+      'test("agnostic reads canonical AW_PLUGIN_SOURCE_ROOT", () => {',
+      `  const expected = ${JSON.stringify(canonicalSourceRoot)};`,
+      '  assert.equal(process.env.AW_PLUGIN_SOURCE_ROOT, expected);',
+      '  assert.notEqual(process.env.AW_PLUGIN_SOURCE_ROOT, process.env.AW_PLUGIN_ROOT);',
+      '  assert.ok(!Object.keys(process.env).includes("AW_PLUGIN_CONTEXT"));',
+      '  assert.ok(!Object.keys(process.env).includes("AW_PLUGIN_PLATFORM"));',
+      '  const manifest = JSON.parse(fs.readFileSync(path.join(process.env.AW_PLUGIN_SOURCE_ROOT, ".agents-plugin", "plugin.json"), "utf8"));',
+      '  assert.equal(manifest.name, "git-commit");',
+      '  console.log(`agnostic-source=${process.env.AW_PLUGIN_SOURCE_ROOT}`);',
+      '});',
+    ].join('\n'));
+    await writeNodeTestFile(repoRoot, 'target.test.mjs', [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'import fs from "node:fs";',
+      'test("platform batch reads matching canonical AW_PLUGIN_SOURCE_ROOT", () => {',
+      `  const expected = ${JSON.stringify(canonicalSourceRoot)};`,
+      '  const context = JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT, "utf8"));',
+      '  assert.equal(process.env.AW_PLUGIN_SOURCE_ROOT, expected);',
+      '  assert.equal(context.sourceRoot, expected);',
+      '  assert.notEqual(process.env.AW_PLUGIN_SOURCE_ROOT, process.env.AW_PLUGIN_ROOT);',
+      '  console.log(`platform-source=${context.platform}:${process.env.AW_PLUGIN_SOURCE_ROOT}`);',
+      '});',
+    ].join('\n'));
+
+    const output = captureOutput();
+    const code = await runPluginScriptTests(['git-commit'], {
+      repoRoot: passedRepoRoot,
+      nativePlatform: 'linux',
+      env: {
+        ...process.env,
+        AW_PLUGIN_SOURCE_ROOT: '/bogus/parent-source-root',
+        AW_PLUGIN_CONTEXT: 'parent-private',
+        AW_PLUGIN_PLATFORM: 'claude',
+      },
+      ...output,
+    });
+    expect(code, output.readStdout() + output.readStderr()).toBe(0);
+    expect(output.readStdout().match(/agnostic-source=/gu)).toHaveLength(1);
+    expect(output.readStdout()).toContain(`agnostic-source=${canonicalSourceRoot}`);
+    expect(output.readStdout()).toContain(`platform-source=codex:${canonicalSourceRoot}`);
+    expect(output.readStdout()).toContain(`platform-source=claude:${canonicalSourceRoot}`);
+
+    for (const [name, read] of [
+      ['AW_PLUGIN_CONTEXT', 'process.env.AW_PLUGIN_CONTEXT'],
+      ['AW_PLUGIN_PLATFORM', 'process.env.AW_PLUGIN_PLATFORM'],
+    ]) {
+      await writeNodeTestFile(repoRoot, 'independent.test.mjs', [
+        'import test from "node:test";',
+        'import assert from "node:assert/strict";',
+        'test("reading AW_PLUGIN_SOURCE_ROOT does not relax guarded context reads", () => {',
+        `  assert.equal(process.env.AW_PLUGIN_SOURCE_ROOT, ${JSON.stringify(canonicalSourceRoot)});`,
+        `  try { void (${read} ?? "fallback"); } catch {}`,
+        '});',
+      ].join('\n'));
+      const conflict = captureOutput();
+      expect(await runPluginScriptTests(['git-commit', '--test-file', 'scripts/independent.test.mjs'], {
+        repoRoot: passedRepoRoot,
+        nativePlatform: 'linux',
+        ...conflict,
+      })).toBe(1);
+      const report = conflict.readStdout() + conflict.readStderr();
+      expect(report).toContain('independent.test.mjs');
+      expect(report).toContain(name);
+    }
+  });
+
   it('rejects target context reads when the test entry is reached through a path alias', async () => {
     const repoRoot = await makeTempRepo();
     const canonicalRoot = await fs.realpath(repoRoot);

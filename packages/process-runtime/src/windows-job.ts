@@ -86,6 +86,7 @@ export function encodeWindowsJobHelperConfig(config: WindowsJobHelperConfig): st
 }
 
 export function quoteWindowsCommandLineArgument(value: string): string {
+  if (value.length > 0 && !/[ \t\n\r\v"]/u.test(value)) return value
   let output = '"'
   let backslashes = 0
   for (const character of value) {

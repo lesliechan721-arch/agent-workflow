@@ -356,6 +356,8 @@ export async function executeJointRecovery(plan: RecoveryPlan,
           retainCommandPackages: checked.runtime.retainCommandPackages };
         runtime.managedCommandProducerCache ??= new Map();
         const executionEpoch = runtime.nativeObservationBatch?.writeEpoch;
+        const beforeExecutionAwEpoch = awHomeMutationEpoch(token);
+        const beforeExecutionCatalogInvalidationEpoch = preparation.catalogReadScope.invalidationEpoch;
         let interrupted: unknown;
         const readCurrentProviders = async (plugins: string[], targets: AgentId[], projectPlugins?: string[]) => {
           const { cwd, env, cliVersion } = joint.originalOptions;
@@ -462,7 +464,21 @@ export async function executeJointRecovery(plan: RecoveryPlan,
         try {
           // The reviewed Catalog may still be readable after Active has moved. Bind the
           // final read to the current sources, once per binding across both scopes.
-          const catalogReadScope = new CatalogPreparationReadScope({ env, signal: runtime.signal });
+          // On a verified clean no-op (zero AW_HOME writes, zero native mutations, zero
+          // bundle invalidations), reuse the lease's read scope for immutable Active
+          // snapshot validation while still re-reading live control files, intents,
+          // preferences, and outputs from disk.
+          const canReuseCatalogReadScope = receipt.ok
+            && executionEpoch !== undefined
+            && runtime.nativeObservationBatch?.writeEpoch === executionEpoch
+            && !receipt.outputsMayHaveChanged
+            && !receipt.declarationChanged
+            && !receipt.preferencesChanged
+            && awHomeMutationEpoch(token) === beforeExecutionAwEpoch
+            && preparation.catalogReadScope.invalidationEpoch === beforeExecutionCatalogInvalidationEpoch;
+          const catalogReadScope = canReuseCatalogReadScope
+            ? preparation.catalogReadScope
+            : new CatalogPreparationReadScope({ env, signal: runtime.signal });
           // A successful execution with no native mutation can reuse the same
           // live native window, even if an independent AW command package changed.
           // All strong inputs and package/status projections are still read now;

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer, request } from 'node:http';
 import { execFile, fork } from 'node:child_process';
 import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -1617,6 +1617,312 @@ test('acquireOutput retries transient Windows rename/cleanup contention, bounds 
   assert.equal(timedRenames, 1);
   assert.ok(Date.now() - startedAt < 100);
   await delay(35);
+
+  // 7b. Deterministic early timer wakeup regression (simulating libuv integer-ms truncation returning
+  //     < requestedMs): final clamped waits never wrap around into a spurious extra rename, still
+  //     honor AbortSignal during the final wait, and normal >25ms retries still acquire within budget.
+  const outEarlyWake = join(work, 'live-early-wake');
+  await mkdir(outEarlyWake);
+  const earlyHolderRelease = await acquireOutput(outEarlyWake);
+  try {
+    let fakeNow = 100;
+    let earlyRenames = 0;
+    await assert.rejects(
+      () => acquireOutput(outEarlyWake, {
+        timeoutMs: 15,
+        retryDelayMs: 1,
+        nowMsFn: () => fakeNow,
+        sleepFn: async (ms) => {
+          // Simulate libuv waking 0.5ms early on the clamped 15ms wait, then crossing deadline on follow-up sleep.
+          fakeNow += ms > 1 ? ms - 0.5 : ms;
+        },
+        renameFn: async (src, dst) => {
+          earlyRenames += 1;
+          return rename(src, dst);
+        },
+      }),
+      (error) => error.code === 'receiverAlreadyRunning',
+    );
+    assert.equal(earlyRenames, 1);
+    assert.ok(fakeNow >= 115 && fakeNow <= 116, `expected final clamped wait to settle near deadline 115 without sleeping full 25ms poll, got ${fakeNow}`);
+
+    // AbortSignal during final clamped wait must still preempt receiverAlreadyRunning and clean stage.
+    const abortAc = new AbortController();
+    const abortReason = Object.assign(new Error('aborted during final wait'), { code: 'interrupted', exitCode: 143 });
+    let abortNow = 200;
+    let abortRenames = 0;
+    await assert.rejects(
+      () => acquireOutput(outEarlyWake, {
+        timeoutMs: 15,
+        signal: abortAc.signal,
+        nowMsFn: () => abortNow,
+        sleepFn: async (ms, signal) => {
+          abortNow += ms - 1;
+          abortAc.abort(abortReason);
+          if (signal?.aborted) throw signal.reason;
+        },
+        renameFn: async (src, dst) => {
+          abortRenames += 1;
+          return rename(src, dst);
+        },
+      }),
+      (error) => error === abortReason,
+    );
+    assert.equal(abortRenames, 1);
+    assert.equal((await readdir(outEarlyWake)).some((name) => name.startsWith('.wf-receiver-start-')), false);
+
+    // AbortSignal racing with final clamped wait completion (signal aborted right as deadline is reached)
+    // must still reject with the abort reason rather than receiverAlreadyRunning.
+    const raceAc = new AbortController();
+    const raceReason = Object.assign(new Error('aborted at deadline'), { code: 'interrupted', exitCode: 143 });
+    let raceNow = 250;
+    await assert.rejects(
+      () => acquireOutput(outEarlyWake, {
+        timeoutMs: 15,
+        signal: raceAc.signal,
+        nowMsFn: () => raceNow,
+        sleepFn: async (ms) => {
+          raceNow += ms;
+          raceAc.abort(raceReason);
+        },
+      }),
+      (error) => error === raceReason,
+    );
+    assert.equal((await readdir(outEarlyWake)).some((name) => name.startsWith('.wf-receiver-start-')), false);
+
+    // Budget larger than one 25ms poll interval still retries and acquires when holder releases in time.
+    let retryNow = 300;
+    let retryRenames = 0;
+    const retryRelease = await acquireOutput(outEarlyWake, {
+      timeoutMs: 60,
+      nowMsFn: () => retryNow,
+      sleepFn: async (ms) => {
+        retryNow += ms;
+        await earlyHolderRelease();
+      },
+      renameFn: async (src, dst) => {
+        retryRenames += 1;
+        return rename(src, dst);
+      },
+    });
+    assert.equal(retryRenames, 2);
+    await retryRelease();
+  } finally {
+    await earlyHolderRelease().catch(() => {});
+  }
+
+  // 7c. Missing-lock transient retry also enforces deadline when backoff >= remaining or sleep wakes early.
+  const outMissingDeadline = join(work, 'missing-early-wake');
+  await mkdir(outMissingDeadline);
+  let missingNow = 400;
+  let missingRenames = 0;
+  await assert.rejects(
+    () => acquireOutput(outMissingDeadline, {
+      platform: 'win32',
+      timeoutMs: 10,
+      retryDelayMs: 15,
+      nowMsFn: () => missingNow,
+      sleepFn: async (ms) => {
+        missingNow += ms > 1 ? ms - 0.5 : ms;
+      },
+      renameFn: async () => {
+        missingRenames += 1;
+        throw Object.assign(new Error('missing lock eperm'), { code: 'EPERM' });
+      },
+    }),
+    { code: 'EPERM' },
+  );
+  assert.equal(missingRenames, 1);
+  assert.ok(missingNow >= 410 && missingNow <= 411, `expected missing-lock clamped wait to settle near deadline 410 without sleeping full backoff, got ${missingNow}`);
+
+  // Missing-lock retry where backoff < remaining but sleep overshoots deadline must also stop without a 2nd rename.
+  let overshootNow = 500;
+  let overshootRenames = 0;
+  await assert.rejects(
+    () => acquireOutput(outMissingDeadline, {
+      platform: 'win32',
+      timeoutMs: 10,
+      retryDelayMs: 5,
+      nowMsFn: () => overshootNow,
+      sleepFn: async () => {
+        overshootNow += 12;
+      },
+      renameFn: async () => {
+        overshootRenames += 1;
+        throw Object.assign(new Error('missing lock overshoot eperm'), { code: 'EPERM' });
+      },
+    }),
+    { code: 'EPERM' },
+  );
+  assert.equal(overshootRenames, 1);
+
+  // 7d. Guard seams: huge finite timeout/backoff clamps single sleep to signed 32-bit timer max,
+  //     clock failure still cleans stage, and custom sleepFn rejection unwraps signal.reason.
+  let hugeNow = 0;
+  const hugeSleeps = [];
+  await assert.rejects(
+    () => acquireOutput(outMissingDeadline, {
+      platform: 'win32',
+      timeoutMs: 3_000_000_000,
+      retryDelayMs: 3_000_000_000,
+      nowMsFn: () => hugeNow,
+      sleepFn: async (ms) => {
+        hugeSleeps.push(ms);
+        hugeNow += ms;
+      },
+      renameFn: async () => {
+        throw Object.assign(new Error('huge backoff eperm'), { code: 'EPERM' });
+      },
+    }),
+    { code: 'EPERM' },
+  );
+  assert.ok(hugeSleeps.length >= 2 && hugeSleeps.every((ms) => ms > 0 && ms <= 2_147_483_647), `unexpected huge sleeps: ${hugeSleeps}`);
+
+  await assert.rejects(
+    () => acquireOutput(outMissingDeadline, {
+      nowMsFn: () => { throw new Error('clock exploded'); },
+    }),
+    /clock exploded/,
+  );
+  assert.deepEqual(await readdir(outMissingDeadline), []);
+
+  const wrapAc = new AbortController();
+  const wrapReason = Object.assign(new Error('wrapped abort reason'), { code: 'interrupted', exitCode: 143 });
+  await assert.rejects(
+    () => acquireOutput(outMissingDeadline, {
+      platform: 'win32',
+      timeoutMs: 10,
+      retryDelayMs: 15,
+      signal: wrapAc.signal,
+      sleepFn: async (ms, signal) => {
+        setTimeout(() => wrapAc.abort(wrapReason), 5);
+        await delay(ms, undefined, { signal });
+      },
+      renameFn: async () => {
+        throw Object.assign(new Error('missing lock eperm'), { code: 'EPERM' });
+      },
+    }),
+    (error) => error === wrapReason,
+  );
+  assert.deepEqual(await readdir(outMissingDeadline), []);
+
+  // 7e. AbortSignal arriving during stale or missing-lock cleanup must take priority over renameError (B-20261218-10).
+  const outAbortStale = join(work, 'abort-stale-missing');
+  await mkdir(outAbortStale);
+  const abortMissingAc = new AbortController();
+  const abortMissingReason = Object.assign(new Error('abort during missing rmdir'), { code: 'interrupted', exitCode: 143 });
+  await assert.rejects(
+    () => acquireOutput(outAbortStale, {
+      platform: 'win32',
+      timeoutMs: 0,
+      retryDelayMs: 1,
+      signal: abortMissingAc.signal,
+      renameFn: async () => { throw Object.assign(new Error('missing lock eperm'), { code: 'EPERM' }); },
+      rmdirFn: async (target) => {
+        abortMissingAc.abort(abortMissingReason);
+        return rmdir(target);
+      },
+    }),
+    (error) => error === abortMissingReason,
+  );
+  assert.deepEqual(await readdir(outAbortStale), []);
+
+  const abortDeadAc = new AbortController();
+  const abortDeadReason = Object.assign(new Error('abort during 2nd dead-PID cleanup'), { code: 'interrupted', exitCode: 143 });
+  await mkdir(join(outAbortStale, '.wf-receiver-owner'), { recursive: true });
+  await writeFile(join(outAbortStale, '.wf-receiver-owner', `99999999-${randomUUID()}`), '');
+  let deadUnlinks = 0;
+  await assert.rejects(
+    () => acquireOutput(outAbortStale, {
+      timeoutMs: 0,
+      retryDelayMs: 1,
+      signal: abortDeadAc.signal,
+      renameFn: async () => { throw Object.assign(new Error('lock exists'), { code: 'EEXIST' }); },
+      unlinker: async (target) => {
+        deadUnlinks += 1;
+        if (deadUnlinks === 2) abortDeadAc.abort(abortDeadReason);
+        // Keep a stale owner marker after 1st cleanup so 2nd attempt hits dead-PID recovery at deadline.
+        if (deadUnlinks === 1) {
+          await rm(target, { force: true });
+          await writeFile(join(outAbortStale, '.wf-receiver-owner', `99999998-${randomUUID()}`), '');
+          return;
+        }
+        return rm(target, { force: true });
+      },
+    }),
+    (error) => error === abortDeadReason,
+  );
+  await rm(join(outAbortStale, '.wf-receiver-owner'), { recursive: true, force: true });
+  assert.deepEqual(await readdir(outAbortStale), []);
+
+  // 7f. Non-clamped retries must re-check deadline after next-iteration lstat before calling renameFn (B-20261218-11),
+  //     while still preserving first post-stale-cleanup rename at timeoutMs=0.
+  const outLstatCutoff = join(work, 'lstat-cutoff');
+  await mkdir(outLstatCutoff);
+  const cutoffHolderRelease = await acquireOutput(outLstatCutoff);
+  try {
+    let liveCutoffNow = 0;
+    let liveCutoffRenames = 0;
+    let liveCutoffAfterSleep = false;
+    await assert.rejects(
+      () => acquireOutput(outLstatCutoff, {
+        timeoutMs: 26,
+        nowMsFn: () => liveCutoffNow,
+        sleepFn: async (ms) => {
+          liveCutoffNow += ms;
+          liveCutoffAfterSleep = true;
+          await cutoffHolderRelease();
+        },
+        lstatFn: async (target) => {
+          if (liveCutoffAfterSleep) {
+            liveCutoffAfterSleep = false;
+            liveCutoffNow += 2; // pushes 25 -> 27 >= 26 before 2nd rename
+          }
+          return lstat(target);
+        },
+        renameFn: async (src, dst) => {
+          liveCutoffRenames += 1;
+          return rename(src, dst);
+        },
+      }),
+      (error) => error.code === 'receiverAlreadyRunning',
+    );
+    assert.equal(liveCutoffRenames, 1);
+    assert.equal(await readOutputOwner(join(outLstatCutoff, '.wf-receiver-owner')), null);
+  } finally {
+    await cutoffHolderRelease().catch(() => {});
+  }
+
+  let missingCutoffNow = 0;
+  let missingCutoffRenames = 0;
+  let missingCutoffAfterSleep = false;
+  await assert.rejects(
+    () => acquireOutput(outLstatCutoff, {
+      platform: 'win32',
+      timeoutMs: 16,
+      retryDelayMs: 15,
+      nowMsFn: () => missingCutoffNow,
+      sleepFn: async (ms) => {
+        missingCutoffNow += ms;
+        missingCutoffAfterSleep = true;
+      },
+      lstatFn: async (target) => {
+        if (missingCutoffAfterSleep) {
+          missingCutoffAfterSleep = false;
+          missingCutoffNow += 2; // pushes 15 -> 17 >= 16 before 2nd rename
+        }
+        return lstat(target);
+      },
+      renameFn: async (src, dst) => {
+        missingCutoffRenames += 1;
+        if (missingCutoffRenames === 1) throw Object.assign(new Error('missing lock eperm'), { code: 'EPERM' });
+        return rename(src, dst);
+      },
+    }),
+    { code: 'EPERM' },
+  );
+  assert.equal(missingCutoffRenames, 1);
+  assert.deepEqual(await readdir(outLstatCutoff), []);
 
   // 8. Retrying unlink during release preserves a newer generation lock published in the meantime.
   const outGen = join(work, 'gen-preserve');

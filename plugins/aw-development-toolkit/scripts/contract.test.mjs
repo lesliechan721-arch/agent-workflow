@@ -121,7 +121,7 @@ test('publishes pure-static 8-platform aw-materialize (model) and develop-aw (ma
     runSkillValidate(skillRoot, manual ? 'claude-current' : 'portable-agent-skills');
   }
 
-  // Static contract exception: SKILL.md is the shipped orchestrator contract; behavior test is not suitable for guarding retired entry names and critical release redline anchors from re-entering the prompt.
+  // Static contract exception: retired entry names or missing release redline anchors in shipped SKILL.md direct models to removed Skills or unsafe publication flows; behavior test is not suitable because model-consumed prompt text cannot be deterministically verified offline without static inspection.
   const developSkill = readFileSync(path.join(runtimeSkill('codex', 'develop-aw'), 'SKILL.md'), 'utf8');
   const materializeSkill = readFileSync(path.join(runtimeSkill('codex', 'aw-materialize'), 'SKILL.md'), 'utf8');
   assert.doesNotMatch(developSkill, /publish-aw-catalog|\bcursor\b/iu);
