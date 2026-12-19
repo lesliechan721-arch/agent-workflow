@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { prepareCompare, type CompareOptions } from '../compare/index.js';
 import { judgeCapabilities } from '../drivers/index.js';
 import { credentialRisk, judgeAdmission } from '../grader/judge.js';
 import {
@@ -11,7 +12,7 @@ import {
 } from '../grader/index.js';
 import type { Plan } from '../plan/index.js';
 import { collectSuiteWarnings, type ResolvedCase } from '../suite/index.js';
-import type { EvalDryRunReportV1 as Report, EvalWarning, EvalSuiteV1 } from '../types.js';
+import type { AnonymousComparisonSummary, EvalDryRunReportV1 as Report, EvalWarning, EvalSuiteV1 } from '../types.js';
 import { dryRunText } from '../report/dry-run-text.js';
 import { prepareRun, type RunOptions } from './index.js';
 
@@ -25,7 +26,7 @@ interface Work {
 }
 
 export async function preview(
-  mode: Report['mode'],
+  mode: 'run' | 'regrade',
   plan: Plan,
   suites: EvalSuiteV1[],
   work: Work[],
@@ -33,6 +34,7 @@ export async function preview(
   options: GradeOptions,
   alignment: EvalWarning[],
   directory?: string,
+  userSimulator?: Report['userSimulator'],
 ): Promise<Report> {
   const run = mode === 'run';
   const allow = options.allowUnrestrictedJudge ?? plan.grader?.allowUnrestrictedJudge ?? false;
@@ -45,11 +47,13 @@ export async function preview(
   const reasons = new Set<string>();
   const cellIds = new Set<string>();
   let maxSubjectTurns = 0;
+  let maxUserSimulatorCalls = 0;
   let maxJudgeCalls = 0;
   let subjectTrials = 0;
   let hasShortCircuitableRubrics = false;
   const selected = new Set(work.map(({ c }) => c.caseKey));
   const warnings = alignment.concat(collectSuiteWarnings(suites).filter((w) => selected.has(w.ref!)));
+  if (userSimulator?.isolation === 'host-shared') reasons.add('hostSharedIsolation');
   for (const { id, agent, isolation } of targets) {
     if (agent.acpCommand)
       acpCommands.push({
@@ -84,8 +88,12 @@ export async function preview(
     const replay = c.checks.some((x) => x.kind === 'command' && x.runOnFrozenSnapshot);
     if (run) {
       subjectTrials += count;
-      const turns =
-        c.interaction?.mode === 'scripted' ? Math.min(c.maxTurns, c.interaction.replies.length + 1) : 1;
+      let turns = 1;
+      if (c.interaction?.mode === 'scripted') turns = Math.min(c.maxTurns, c.interaction.replies.length + 1);
+      if (c.interaction?.mode === 'simulated-user') {
+        turns = c.maxTurns;
+        maxUserSimulatorCalls += (turns - 1) * count;
+      }
       maxSubjectTurns += turns * count;
       if (c.workspace?.setupCommands?.length)
         setupCommands.push({ caseKey, commands: c.workspace.setupCommands });
@@ -184,7 +192,7 @@ export async function preview(
     acpCommands,
     awMaterializeVariants,
   ].some((list) => list.length > 0);
-  const maxEngineInvocations = maxSubjectTurns + maxJudgeCalls;
+  const maxEngineInvocations = maxSubjectTurns + maxJudgeCalls + maxUserSimulatorCalls;
   const hasMultiTurn = maxSubjectTurns > subjectTrials;
   if (!cellIds.size) reasons.add('emptyMatrix');
   const autoAuthorizeLimit = run ? 10 : 20;
@@ -228,6 +236,7 @@ export async function preview(
     estimatedCalls: {
       subjectTrials,
       maxSubjectTurns,
+      maxUserSimulatorCalls,
       maxJudgeCalls,
       maxEngineInvocations,
       hasMultiTurn,
@@ -243,6 +252,7 @@ export async function preview(
     },
     targets,
     judges,
+    ...(userSimulator ? { userSimulator } : {}),
     warnings,
     canAutoAuthorizeForExplicitUserRequest: reasons.size === 0,
     blockingReasons: [...reasons],
@@ -254,14 +264,14 @@ export async function dryRunPlan(
   file: string,
   options: RunOptions & { outputDir?: string } = {},
 ): Promise<Report> {
-  const { plan, suites, cases, cells, targets, warnings } = await prepareRun(file, options);
+  const { plan, suites, cases, cells, targets, warnings, userSimulator } = await prepareRun(file, options);
   const work = cases.map((c) => {
     const matched = cells.filter(
       (cell) => !c.applicableVariants || c.applicableVariants.includes(cell.variant),
     );
     return { c, cells: matched, count: matched.length * plan.trials };
   });
-  return preview('run', plan, suites, work, targets, options, warnings, options.outputDir);
+  return preview('run', plan, suites, work, targets, options, warnings, options.outputDir, userSimulator);
 }
 
 export async function dryRunRegrade(root: string, options: GradeOptions = {}): Promise<Report> {
@@ -300,4 +310,41 @@ export async function dryRunRegrade(root: string, options: GradeOptions = {}): P
     work.push({ c, cells, count });
   }
   return preview('regrade', plan, suites, work, [], options, warnings, path.resolve(root));
+}
+
+export type ComparePreview = Report & Pick<AnonymousComparisonSummary,
+  'skippedCases' | 'skippedPairs' | 'unmatchedCases'> & { readonly mode: 'compare'; readonly pairedCount: number };
+
+export async function dryRunCompare(runDir: string, options: CompareOptions = {}): Promise<ComparePreview> {
+  const { pairs, selectedCaseCount, alignment, policy, outputDir } = await prepareCompare(runDir, options, true);
+  const pairedCount = pairs.length;
+  const maxJudgeCalls = pairedCount * 2;
+  const autoAuthorizeLimit = 20;
+  const reasons = new Set<string>();
+  if (maxJudgeCalls > autoAuthorizeLimit) reasons.add('invocationLimitExceeded');
+  if (policy.shared) reasons.add('hostSharedIsolation');
+  if (policy.unsafe) reasons.add('judgeSafetyInsufficient');
+  if (options.allowPartial) reasons.add('allowPartial');
+  if (options.allowUnrestrictedJudge) reasons.add('allowUnrestrictedJudge');
+  if (options.includeTrajectory) reasons.add('compareTrajectoryLeakRisk');
+  for (const w of alignment.warnings) if (w.severity === 'blocking') reasons.add(w.code);
+  const command = policy.judge.acpCommand;
+  if (command) reasons.add('externalSideEffects');
+  const report: Omit<ComparePreview, 'humanSummary'> = {
+    schemaVersion: 'aw.eval-dry-run.v1', mode: 'compare', autoAuthorizeLimit, outputDir,
+    suites: [], variants: [], targets: [], resolvedSuites: [], judges: [policy.info],
+    pairedCount, selectedCaseCount, applicableCellCount: pairedCount ? 2 : 0, trials: pairedCount,
+    completedFrozenTrials: pairedCount * 2, ...alignment,
+    estimatedCalls: {
+      subjectTrials: 0, maxSubjectTurns: 0, maxJudgeCalls, maxUserSimulatorCalls: 0,
+      maxEngineInvocations: maxJudgeCalls, hasMultiTurn: false, hasShortCircuitableRubrics: false,
+    },
+    sideEffects: {
+      setupCommands: [], pathPrepend: [], commandChecks: [], awMaterializeVariants: [],
+      acpCommands: command ? [{ role: 'judge', ref: 'compare', command }] : [],
+      hasAnyExternalSideEffects: !!command,
+    },
+    blockingReasons: [...reasons], canAutoAuthorizeForExplicitUserRequest: !reasons.size,
+  };
+  return { ...report, humanSummary: dryRunText(report) };
 }

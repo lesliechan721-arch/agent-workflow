@@ -7,9 +7,12 @@ if (args.includes('--version')) {
   console.log('replay');
   process.exit(0);
 }
+const schema = args.includes('--output-schema')
+  ? JSON.parse(readFileSync(args[args.indexOf('--output-schema') + 1], 'utf8'))
+  : args.includes('--json-schema') ? JSON.parse(args[args.indexOf('--json-schema') + 1]) : undefined;
 let prompt = '';
 for await (const chunk of process.stdin) prompt += chunk;
-writeFileSync(process.argv[1] + '.request', JSON.stringify({ args, prompt }));
+writeFileSync(process.argv[1] + '.request', JSON.stringify({ args, prompt, schema }));
 const send = (x) => console.log(JSON.stringify(x).replace('{"type"', '{\r"type"'));
 const final =
   prompt === 'go'

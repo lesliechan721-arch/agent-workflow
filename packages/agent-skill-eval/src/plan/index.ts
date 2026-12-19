@@ -16,7 +16,8 @@ import type {
   EvalWarning,
 } from '../types.js';
 
-export type Plan = Omit<EvalRunPlanV1, 'targetTier' | 'targets' | 'suite' | 'grader' | 'cells'> & {
+export type Plan = Omit<EvalRunPlanV1, 'targetTier' | 'targets' | 'suite' | 'grader' | 'cells' | 'userSimulator'> & {
+  userSimulator?: EvalAgentRef;
   cells: NonNullable<EvalRunPlanV1['cells']>;
   suite: string[];
   targets: EvalTarget[];
@@ -35,6 +36,7 @@ export interface PlanOptions {
   targetOverrides?: readonly string[];
   tier?: EvalTier;
   judgeOverride?: string | EvalAgentRef;
+  userSimulator?: string | EvalAgentRef;
   userConfig?: EvalUserConfigV1;
 }
 
@@ -58,6 +60,7 @@ const identifier = (x: unknown) => {
 };
 const optionalLabel = { id: identifier, 'label?': string };
 const strings = list(string, 1);
+const agentOrPreset = (value: unknown) => typeof value === 'string' ? string(value) : agent(value);
 function rejectSensitive(value: unknown): void {
   if (value && typeof value === 'object')
     for (const [key, child] of Object.entries(value)) {
@@ -139,8 +142,9 @@ function readPlan(input: unknown, { suiteOverride, targetOverrides, tier }: Plan
     trials: integer(),
     'concurrency?': integer(),
     'timeoutMs?': integer(),
+    'userSimulator?': agentOrPreset,
     'grader?': shape({
-      'defaultJudge?': (v) => (typeof v === 'string' ? string(v) : agent(v)),
+      'defaultJudge?': agentOrPreset,
       'allowUnrestrictedJudge?': bool,
     }),
   })(raw);
@@ -170,7 +174,7 @@ function tierEntries(tier: EvalTier, config?: EvalUserConfigV1) {
   return (defaults.length ? defaults : matches).map(([ref]) => ({ ref }));
 }
 
-function expandPlan(raw: EvalRunPlanV1, { userConfig, judgeOverride }: PlanOptions, selection: Selection) {
+function expandPlan(raw: EvalRunPlanV1, { userConfig, judgeOverride, userSimulator }: PlanOptions, selection: Selection) {
   const entries = 'tier' in selection ? tierEntries(selection.tier, userConfig) : selection.entries;
   const targets = entries.map((t) => {
     if (!('ref' in t)) return t;
@@ -182,9 +186,11 @@ function expandPlan(raw: EvalRunPlanV1, { userConfig, judgeOverride }: PlanOptio
   const defaultJudge = raw.grader?.defaultJudge ?? userConfig?.defaultJudge;
   const expand = (spec: string | EvalAgentRef) =>
     typeof spec === 'string' ? resolveJudgeSpecOrPreset(spec, userConfig) : structuredClone(spec);
-  const { targetTier, grader, ...base } = raw;
+  const { targetTier, grader, userSimulator: configuredSimulator, ...base } = raw;
+  const simulator = userSimulator ?? configuredSimulator;
   const p = {
     ...base,
+    ...(simulator !== undefined ? { userSimulator: expand(simulator) } : {}),
     targets,
     suite: [raw.suite].flat(),
     targetResolutionSource: selection.source,
@@ -199,6 +205,7 @@ function expandPlan(raw: EvalRunPlanV1, { userConfig, judgeOverride }: PlanOptio
         }
       : {}),
   } as Omit<Plan, 'cells'> & Pick<EvalRunPlanV1, 'cells'>;
+  if (p.userSimulator) agent(p.userSimulator);
   if (p.grader?.defaultJudge) agent(p.grader.defaultJudge);
   if (p.grader?.judgeOverride) agent(p.grader.judgeOverride);
   if (p.grader && grader?.defaultJudge === undefined && userConfig?.defaultJudge !== undefined)

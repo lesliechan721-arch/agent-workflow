@@ -4,11 +4,16 @@ import { probeModels, unavailable } from './models.js';
 import { resolveAcpPreset, validateModelOptions } from '../validate.js';
 import { sandbox } from '../runner/environment.js';
 import { ensure, envValue, EvalError } from '../common.js';
-import type { EvalAgentRef, EvalDriver, EvalDriverId } from '../types.js';
+import { CONFIGURED_ACP_PRESETS, type EvalAgentRef, type EvalDriver, type EvalDriverId } from '../types.js';
 import { credentialState, inspectIsolation } from './auth.js';
 import { execute } from './process.js';
 import { nativeSession } from './native.js';
-import { acpSession } from './acp.js';
+import { acpCommands, acpSession } from './acp.js';
+
+export const builtinDrivers: readonly EvalAgentRef[] = [
+  { driver: 'codex' }, { driver: 'pi' }, { driver: 'claude' },
+  ...CONFIGURED_ACP_PRESETS.map((acpPreset): EvalAgentRef => ({ driver: 'acp', acpPreset })),
+];
 
 export function judgeCapabilities(id: EvalDriverId) {
   return {
@@ -43,11 +48,12 @@ export async function driverVersion(
   runDir: string,
   host: NodeJS.ProcessEnv,
 ): Promise<string | null> {
-  if (ref.driver === 'acp' && resolveAcpPreset(ref) === 'custom') return null;
+  const preset = ref.driver === 'acp' ? resolveAcpPreset(ref) : undefined;
+  if (preset === 'custom') return null;
   const box = await sandbox(runDir, host);
   try {
     const result = await execute(
-      [ref.driver === 'acp' ? 'agy' : ref.driver, '--version'],
+      [preset ? acpCommands[preset][0] : ref.driver, '--version'],
       { cwd: box.cwd, env: box.env },
       5000,
     );
@@ -67,7 +73,7 @@ export function getDriver(id: EvalDriverId): EvalDriver {
     async inspect(options) {
       const { env, cwd } = options;
       const acpPreset = id === 'acp' ? resolveAcpPreset(options) : undefined;
-      const command = id !== 'acp' ? id : acpPreset === 'agy' ? 'agy' : options.acpCommand?.[0];
+      const command = acpPreset === 'custom' ? options.acpCommand?.[0] : acpPreset ? acpCommands[acpPreset][0] : id;
       const available = !!command && (await executable(command, cwd, env));
       const acpCommand = options.acpCommand?.slice();
       if (acpCommand?.length && path.basename(acpCommand[0]) !== acpCommand[0])
@@ -101,8 +107,6 @@ export function getDriver(id: EvalDriverId): EvalDriver {
         throw new EvalError('judgeSafetyInsufficient', 'Remove arbitrary judge arguments.');
       if (id === 'acp') {
         validateModelOptions(request);
-        ensure(!request.acpPreset || ['agy', 'custom'].includes(request.acpPreset), 'ACP preset');
-        ensure(resolveAcpPreset(request) !== 'custom' || request.acpCommand?.length, 'custom ACP command');
         return acpSession(request);
       }
       return nativeSession(id, request);

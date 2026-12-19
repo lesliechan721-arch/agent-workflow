@@ -36,6 +36,7 @@ export const EVAL_FORWARD_COMMANDS = {
   doctor: 'Check the evaluation environment',
   run: 'Preview or run an evaluation plan',
   regrade: 'Score frozen results again',
+  compare: 'Compare frozen evaluation runs blindly',
   report: 'Render an evaluation report',
   version: 'Show the Eval engine version',
 } as const;

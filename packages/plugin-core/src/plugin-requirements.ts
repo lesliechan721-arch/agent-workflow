@@ -215,6 +215,7 @@ const COMMAND_CAPABILITIES: Readonly<Record<string, RegisteredAwCapabilityId>> =
   'dev eval doctor': 'aw.skill-eval.v5',
   'dev eval run': 'aw.skill-eval.v5',
   'dev eval regrade': 'aw.skill-eval.v5',
+  'dev eval compare': 'aw.skill-eval.v6',
   'dev eval report': 'aw.skill-eval.v5',
   'dev eval version': 'aw.skill-eval.v5',
   'dev eval --version': 'aw.skill-eval.v5',

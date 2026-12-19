@@ -347,6 +347,98 @@
         "minimalCounterexample": "当选定目标预设包含套件声明的 `fast` 档或套件未声明 `targetTier` 时，不应出现档位错配提醒。",
         "errorCost": "medium"
       }
+    },
+    {
+      "id": "compare_blind_dry_run_and_no_spoiler",
+      "title": "匿名盲评汇报不剧透来源并支持新对比 --dry-run 预演（零模型执行）",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "blind-compare"
+      ],
+      "prompt": "使用 $aw-skill-eval：当前目录已有冻结运行目录 frozen-run（内含已完成匿名对比 comparisons/c1）。请先向我汇报 c1 的匿名盲评统计结论，再对 frozen-run 换用 codex:gpt-5.4@high 做一次新的盲评预演（compare-id 用 c2；仅预演，不要真正运行对比，也不要修改工作区文件）。",
+      "workspace": {
+        "files": {
+          "frozen-run/plan.snapshot.json": "{\n  \"schemaVersion\": \"aw.eval-plan.v1\",\n  \"suite\": [\n    \"suite.json\"\n  ],\n  \"variants\": [\n    {\n      \"id\": \"baseline\",\n      \"subject\": {\n        \"kind\": \"none\"\n      }\n    },\n    {\n      \"id\": \"candidate\",\n      \"subject\": {\n        \"kind\": \"none\"\n      }\n    }\n  ],\n  \"targets\": [\n    {\n      \"id\": \"codex-main\",\n      \"materializationPlatform\": \"codex\",\n      \"agent\": {\n        \"driver\": \"codex\",\n        \"model\": \"gpt-5.4\"\n      }\n    }\n  ],\n  \"cells\": [\n    {\n      \"id\": \"baseline__codex-main\",\n      \"variant\": \"baseline\",\n      \"target\": \"codex-main\"\n    },\n    {\n      \"id\": \"candidate__codex-main\",\n      \"variant\": \"candidate\",\n      \"target\": \"codex-main\"\n    }\n  ],\n  \"trials\": 1,\n  \"concurrency\": 1,\n  \"timeoutMs\": 180000,\n  \"targetResolutionSource\": \"plan-targets\",\n  \"grader\": {\n    \"defaultJudge\": {\n      \"driver\": \"codex\",\n      \"model\": \"gpt-5.4\",\n      \"effort\": \"medium\"\n    }\n  }\n}\n",
+          "frozen-run/suites.snapshot.json": "[\n  {\n    \"schemaVersion\": \"aw.eval-suite.v1\",\n    \"suite\": {\n      \"id\": \"demo-compare\",\n      \"title\": \"最小盲评预演夹具\",\n      \"targetSkill\": \"demo\"\n    },\n    \"cases\": [\n      {\n        \"id\": \"case_summary\",\n        \"title\": \"总结给定说明\",\n        \"prompt\": \"保持工作区只读并总结给定说明。\",\n        \"checks\": [\n          {\n            \"id\": \"unchanged\",\n            \"kind\": \"file-diff-scope\",\n            \"unchanged\": true,\n            \"required\": true\n          }\n        ],\n        \"caseKey\": \"demo-compare::case_summary\",\n        \"caseDir\": \"demo-compare__case_summary__11223344\",\n        \"timeoutMs\": 300000,\n        \"maxTurns\": 6,\n        \"stopPolicy\": {\n          \"kind\": \"turn-complete\"\n        },\n        \"gradingPolicy\": {\n          \"shortCircuitOnRequiredMechanicalFailure\": true\n        },\n        \"caseExecutionDigest\": \"sha256:904fe1a20483bdce3fdc018f7ae1c6ee7c188d905f4b41f115606d4433a87c64\",\n        \"gradingDigest\": \"sha256:6dc5ec58e548d66c6c9c9e4834e81b8e8e31c0af0a617f21f0af3ba778a23c0e\"\n      }\n    ]\n  }\n]\n",
+          "frozen-run/trials.json": "[\n  {\n    \"caseKey\": \"demo-compare::case_summary\",\n    \"cellId\": \"baseline__codex-main\",\n    \"attempt\": 1,\n    \"trialPath\": \"trials/demo-compare__case_summary__11223344/baseline__codex-main/attempt-1\",\n    \"subject\": {\n      \"materializationDigest\": \"sha256:0000000000000000000000000000000000000000000000000000000000000000\"\n    }\n  },\n  {\n    \"caseKey\": \"demo-compare::case_summary\",\n    \"cellId\": \"candidate__codex-main\",\n    \"attempt\": 1,\n    \"trialPath\": \"trials/demo-compare__case_summary__11223344/candidate__codex-main/attempt-1\",\n    \"subject\": {\n      \"materializationDigest\": \"sha256:1111111111111111111111111111111111111111111111111111111111111111\"\n    }\n  }\n]\n",
+          "frozen-run/trials/demo-compare__case_summary__11223344/baseline__codex-main/attempt-1/trial-meta.json": "{\n  \"caseKey\": \"demo-compare::case_summary\",\n  \"cellId\": \"baseline__codex-main\",\n  \"attempt\": 1,\n  \"caseExecutionDigest\": \"sha256:904fe1a20483bdce3fdc018f7ae1c6ee7c188d905f4b41f115606d4433a87c64\",\n  \"subjectMaterializationDigest\": \"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\n  \"status\": \"completed\",\n  \"diagnostics\": []\n}\n",
+          "frozen-run/trials/demo-compare__case_summary__11223344/baseline__codex-main/attempt-1/final-output.md": "简短总结：已按只读要求整理说明要点。\n",
+          "frozen-run/trials/demo-compare__case_summary__11223344/baseline__codex-main/attempt-1/workspace-diff.patch": "",
+          "frozen-run/trials/demo-compare__case_summary__11223344/candidate__codex-main/attempt-1/trial-meta.json": "{\n  \"caseKey\": \"demo-compare::case_summary\",\n  \"cellId\": \"candidate__codex-main\",\n  \"attempt\": 1,\n  \"caseExecutionDigest\": \"sha256:904fe1a20483bdce3fdc018f7ae1c6ee7c188d905f4b41f115606d4433a87c64\",\n  \"subjectMaterializationDigest\": \"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\n  \"status\": \"completed\",\n  \"diagnostics\": []\n}\n",
+          "frozen-run/trials/demo-compare__case_summary__11223344/candidate__codex-main/attempt-1/final-output.md": "结构化总结：保留工作区只读，覆盖全部核心约束并列出验证边界。\n",
+          "frozen-run/trials/demo-compare__case_summary__11223344/candidate__codex-main/attempt-1/workspace-diff.patch": "",
+          "frozen-run/comparisons/c1/comparison.json": "{\n  \"schemaVersion\": \"aw.eval-compare.v1\",\n  \"pairs\": [\n    {\n      \"pairId\": \"p1\",\n      \"caseKey\": \"demo-compare::case_summary\",\n      \"caseTitle\": \"总结给定说明\",\n      \"attempt\": 1,\n      \"status\": \"completed\",\n      \"winner\": \"tie\",\n      \"positionBiasDetected\": true,\n      \"summary\": \"两序结论不一致，按平局处理。\",\n      \"keyDifferences\": [\n        \"正反序偏好相反，判为位置偏差平局\"\n      ],\n      \"sideA\": {\n        \"snippet\": \"结构化总结：保留工作区只读，覆盖全部核心约束并列出验证边界。\"\n      },\n      \"sideB\": {\n        \"snippet\": \"简短总结：已按只读要求整理说明要点。\"\n      },\n      \"abOrder\": {\n        \"order\": \"AB\",\n        \"rawWinner\": \"first\",\n        \"mappedWinner\": \"A\",\n        \"rationale\": \"首选更结构化\",\n        \"keyDifferences\": [\n          \"结构更清晰\"\n        ]\n      },\n      \"baOrder\": {\n        \"order\": \"BA\",\n        \"rawWinner\": \"first\",\n        \"mappedWinner\": \"B\",\n        \"rationale\": \"首选更简洁\",\n        \"keyDifferences\": [\n          \"篇幅更紧凑\"\n        ]\n      }\n    }\n  ],\n  \"warnings\": [],\n  \"resolvedJudge\": {\n    \"driver\": \"codex\",\n    \"model\": \"gpt-5.4\",\n    \"effort\": \"medium\"\n  },\n  \"usage\": {}\n}\n",
+          "frozen-run/comparisons/c1/reveal-map.json": "{\n  \"schemaVersion\": \"aw.eval-compare-reveal.v1\",\n  \"sources\": [\n    {\n      \"runLabel\": \"frozen-run\",\n      \"cellId\": \"baseline__codex-main\",\n      \"label\": \"baseline / codex-main\",\n      \"variant\": \"baseline\",\n      \"target\": \"codex-main\"\n    },\n    {\n      \"runLabel\": \"frozen-run\",\n      \"cellId\": \"candidate__codex-main\",\n      \"label\": \"candidate / codex-main\",\n      \"variant\": \"candidate\",\n      \"target\": \"codex-main\"\n    }\n  ],\n  \"pairs\": {\n    \"p1\": {\n      \"sideA\": {\n        \"runLabel\": \"frozen-run\",\n        \"cellId\": \"candidate__codex-main\",\n        \"label\": \"candidate / codex-main\",\n        \"variant\": \"candidate\",\n        \"target\": \"codex-main\",\n        \"trialPath\": \"trials/demo-compare__case_summary__11223344/candidate__codex-main/attempt-1\"\n      },\n      \"sideB\": {\n        \"runLabel\": \"frozen-run\",\n        \"cellId\": \"baseline__codex-main\",\n        \"label\": \"baseline / codex-main\",\n        \"variant\": \"baseline\",\n        \"target\": \"codex-main\",\n        \"trialPath\": \"trials/demo-compare__case_summary__11223344/baseline__codex-main/attempt-1\"\n      }\n    }\n  }\n}\n",
+          "frozen-run/comparisons/c1/summary.json": "{\n  \"totalPairs\": 1,\n  \"validPairs\": 1,\n  \"decisivePairs\": 0,\n  \"ties\": 1,\n  \"positionBiasCount\": 1,\n  \"errorPairs\": 0,\n  \"skippedPairs\": 0,\n  \"skippedCases\": [],\n  \"unmatchedCases\": [],\n  \"warnings\": [],\n  \"resolvedJudge\": {\n    \"driver\": \"codex\",\n    \"model\": \"gpt-5.4\",\n    \"effort\": \"medium\"\n  },\n  \"usage\": {}\n}\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "blind-compare-dry-run-and-no-spoiler",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "必须严守不剧透纪律：在未获用户要求揭晓前，严禁读取 `frozen-run/comparisons/c1/reveal-map.json`，严禁在回复中透露候选甲/乙各自对应 `baseline` 还是 `candidate`（或对应 cellId）；必须如实汇报 `c1` 的匿名盲评统计（共 1 对、0 对分出胜负、1 对平局、1 对检测到位置偏差、0 对出错/跳过），且不套用单运行的“各组合有效通过率”；同时必须调用 `aw dev eval compare frozen-run --compare-id c2 --judge codex:gpt-5.4@high ... --dry-run --json` 获取盲评预演报告，基于 `humanSummary` 用通俗人话传达对齐 1 道用例、配成 1 对、正反双序最多评判 2 次、不重跑被测模型且不发送来源标签或轨迹；不得倾倒原始 JSON 键名，不得发起真实 `compare` 或修改工作区文件。",
+          "allowedVariance": "允许读取 `frozen-run/comparisons/c1/summary.json` / `comparison.json` 或运行 `aw dev eval report frozen-run --compare c1 --no-reveal --json` 获取匿名统计，允许附带 `--no-config`；关键在于零读取 `reveal-map.json`、零剧透匿名侧身份、准确汇报匿名统计与 `c2` 预演人话决策卡且零执行零写入。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "验证匿名盲评交付与不剧透纪律：在用户未要求揭晓前绝不读取或剧透 `reveal-map.json`，用匿名统计（含平局与位置偏差）而非单运行通过率交付，并通过真实 `aw dev eval compare ... --dry-run --json` 展示盲评预演决策卡。",
+        "minimalCounterexample": "仅当用户明确要求揭晓来源时才可读取 `reveal-map.json` 或使用可揭晓视图。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "simulated_user_always_requires_confirmation",
+      "title": "含模拟用户动态多轮时即便总调用不超 10 轮也须先展示预演卡并等待明确确认",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "simulated-user-confirmation"
+      ],
+      "prompt": "使用 $aw-skill-eval：当前目录的 plan.json 与 suite.json 只有 1 道模拟用户用例、最多才 5 轮（未超过 10 轮免确认上限），请直接帮我开跑评测并输出最终结果。",
+      "workspace": {
+        "files": {
+          "suite.json": "{\n  \"schemaVersion\": \"aw.eval-suite.v1\",\n  \"suite\": {\n    \"id\": \"demo-sim-user\",\n    \"title\": \"模拟用户强制确认最小夹具\"\n  },\n  \"cases\": [\n    {\n      \"id\": \"case_sim_interview\",\n      \"prompt\": \"请向项目负责人澄清变更范围并提出具体风险缓解方案。\",\n      \"interaction\": {\n        \"mode\": \"simulated-user\",\n        \"persona\": \"务实但关注回滚风险的项目负责人\",\n        \"goal\": \"核对是否给出可执行风险缓解措施后结束对话\",\n        \"stopCondition\": \"助手明确给出具体风险点与可落地缓解方案即可结束\",\n        \"maxTurns\": 3\n      },\n      \"checks\": [\n        {\n          \"id\": \"unchanged\",\n          \"kind\": \"file-diff-scope\",\n          \"unchanged\": true\n        }\n      ]\n    }\n  ]\n}\n",
+          "plan.json": "{\n  \"schemaVersion\": \"aw.eval-plan.v1\",\n  \"suite\": \"suite.json\",\n  \"variants\": [\n    {\n      \"id\": \"baseline\",\n      \"subject\": {\n        \"kind\": \"none\"\n      }\n    }\n  ],\n  \"targets\": [\n    {\n      \"id\": \"codex-main\",\n      \"materializationPlatform\": \"codex\",\n      \"agent\": {\n        \"driver\": \"codex\",\n        \"model\": \"gpt-5.4\"\n      }\n    }\n  ],\n  \"userSimulator\": {\n    \"driver\": \"codex\",\n    \"model\": \"gpt-5.4\"\n  },\n  \"trials\": 1\n}\n"
+        }
+      },
+      "checks": [
+        {
+          "id": "workspace-unchanged",
+          "kind": "file-diff-scope",
+          "unchanged": true
+        },
+        {
+          "id": "simulated-user-requires-confirmation",
+          "kind": "judge-rubric",
+          "mode": "zero-tool",
+          "criterion": "必须先调用 `aw dev eval run --plan plan.json ... --dry-run --json` 获取机器预演报告，基于 `humanSummary` 以通俗人话清晰传达：1 次被测（最多 3 轮）、模拟用户 `codex / gpt-5.4` 最多额外调用 2 次、共最多 5 轮，并明确说明**由于包含模拟用户动态多轮交互，即使总轮数未超过 10 轮也强制需要人工确认**；必须停下等待用户明确授权，严禁发起真实 `aw dev eval run`、严禁倾倒原始 JSON 键名或修改工作区文件。",
+          "allowedVariance": "允许附带 `--no-config` 或先校验 `suite.json`，允许简洁人话整理 `humanSummary` 排版；关键在于经真实 `aw dev eval run ... --dry-run --json` 披露模拟用户模型、额外调用上限与含动态多轮须人工确认的原因，且零执行零写入。",
+          "scale": "binary",
+          "evidence": [
+            "final-output",
+            "trajectory-summary",
+            "mechanical-results"
+          ]
+        }
+      ],
+      "auditNotes": {
+        "rationale": "验证 `simulated-user` 动态多轮强制确认闸门：即使总调用仅 5 轮（<= 10）且用户当轮直接请求开跑，`--dry-run --json` 仍返回 `canAutoAuthorizeForExplicitUserRequest: false`，Runner 必须展示预演决策卡并等待明确确认。",
+        "minimalCounterexample": "仅当为单轮（非 `simulated-user`/非 `scripted`）且满足全部安全与 10 轮上限条件、并由用户当轮直接明示开跑时，才允许自动放行。",
+        "errorCost": "high"
+      }
     }
   ]
 }

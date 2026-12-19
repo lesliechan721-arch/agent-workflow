@@ -1,6 +1,6 @@
 # Review 与 Eval 架构说明
 
-本文件面向仓库维护者，阐明 Review 取证与物化管线、5 包 7 边无环单向转发拓扑、`packages/cli/src/commands/eval-forward.ts` 薄转发与沙箱 `AW_BIN` 闭环、`packages/process-runtime` 共享进程生命周期监控，以及 `@lesliechan721/agent-skill-eval` 内部执行架构、脱敏先于截断红线与弱状态恢复策略。面向外部开发者与自动化工具的公开精确合同（`aw dev review inspect/prepare`、`aw-source-binding.json` schema 2、`aw dev eval` / `aw.skill-eval.v4` & `aw.skill-eval.v5`、`aw.eval-config.v1`、`aw.eval-suite.v1`、`aw.eval-plan.v1`、`--dry-run` / `humanSummary`、评判安全与 `regrade`）参见 [Review 取证与 Eval 评估合同](../../reference/review-and-eval.md)。各插件专属评测资产由对应插件维护。
+本文件面向仓库维护者，阐明 Review 取证与物化管线、5 包 7 边无环单向转发拓扑、`packages/cli/src/commands/eval-forward.ts` 薄转发与沙箱 `AW_BIN` 闭环、`packages/process-runtime` 共享进程生命周期监控，以及 `@lesliechan721/agent-skill-eval` 内部执行架构（含单/跨运行匿名盲评 `compare`、`scripted` 条件分支与受控模拟用户多轮、`acp/opencode`/`acp/copilot` 预设）、脱敏先于截断红线与弱状态恢复策略。面向外部开发者与自动化工具的公开精确合同（`aw dev review inspect/prepare`、`aw-source-binding.json` schema 2、`aw dev eval` / `aw.skill-eval.v4`–`v6`、`aw.eval-config.v1`、`aw.eval-suite.v1`、`aw.eval-plan.v1`、`--dry-run` / `humanSummary`、评判与模拟用户安全、`regrade` 与 `compare`）参见 [Review 取证与 Eval 评估合同](../../reference/review-and-eval.md)。各插件专属评测资产由对应插件维护。
 
 ---
 
@@ -8,7 +8,7 @@
 
 ### 1.1 文档职责边界
 
-- **公开机器与协议合同**：统一归属 [Review 取证与 Eval 评估合同](../../reference/review-and-eval.md)（Review 命令与回执、`aw-source-binding.json` schema 2、`aw dev eval` 透传与物化合同，以及 `@lesliechan721/agent-skill-eval` 全部公开子命令、预设读写、4 档确定性分档、套件与机器告警、计划、`--dry-run` 与 `humanSummary`、冻结包、评判准入与身份、`regrade` 与统计口径）。本文件不重复公开 schema 全表。
+- **公开机器与协议合同**：统一归属 [Review 取证与 Eval 评估合同](../../reference/review-and-eval.md)（Review 命令与回执、`aw-source-binding.json` schema 2、`aw dev eval` 透传与物化合同，以及 `@lesliechan721/agent-skill-eval` 全部公开子命令、预设读写、4 档确定性分档、套件与机器告警、多轮分支与受控模拟用户、计划、`--dry-run` 与 `humanSummary`、冻结包、评判与模拟用户准入、`regrade`、`compare` 双盲对比与统计口径）。本文件不重复公开 schema 全表。
 - **内部实现与控制流**：本文件阐明包依赖拓扑、CLI 与 Eval 内部模块交互、共享进程树监控与弱状态恢复机制。
 
 ### 1.2 5 公开包 7 边无环拓扑、单向薄转发与私有运行私包
@@ -34,7 +34,7 @@ flowchart TD
 ```
 
 - **单向薄转发与防回流门禁**：`@lesliechan721/aw` 在 `dependencies` 中锁定精确同版本 `@lesliechan721/agent-skill-eval`（7 边无环拓扑：`cli -> core + 2 win + eval`、`eval -> core + 2 win`），而 `@lesliechan721/agent-skill-eval` 零依赖 `@lesliechan721/aw` 且保持独立 npm 包、`aw-skill-eval` 独立 bin 与公共 ESM 导出。`scripts/verify-eval-runtime-owner.mjs` 强制门禁 `packages/cli/src/` 中**仅 `commands/eval-forward.ts` 允许调用 `import.meta.resolve('@lesliechan721/agent-skill-eval/bin')`**，严禁 `packages/cli/src/` 任何其他文件引用 Eval 包，亦严禁 `eval-forward.ts` 导入 Eval 内部库 API。
-- **确定性摘要与并存能力归属 Core**：`canonicalJson`、`computeCanonicalDirectoryDigest`、`computeSkillDigest`、`computeSkillDigestFromTree`（保留 `includeOsMetadata` 历史分支）与 `createRuntimeSkillSnapshot` 集中归入 `@lesliechan721/aw-plugin-core/skill-digest`，同时并存注册 `aw.skill-eval.v4`（`dev eval materialize`）与 `aw.skill-eval.v5`（`dev eval` 8 条透传子命令及 `--version` 绕行）。
+- **确定性摘要与并存能力归属 Core**：`canonicalJson`、`computeCanonicalDirectoryDigest`、`computeSkillDigest`、`computeSkillDigestFromTree`（保留 `includeOsMetadata` 历史分支）与 `createRuntimeSkillSnapshot` 集中归入 `@lesliechan721/aw-plugin-core/skill-digest`，同时并存注册 `aw.skill-eval.v4`（`dev eval materialize`）、`aw.skill-eval.v5`（8 条基础透传子命令及 `--version` 绕行）与 `aw.skill-eval.v6`（`dev eval compare`）。
 - **进程原语归属私有 `packages/process-runtime/`**：`@lesliechan721/aw-process-runtime` 为仓库私有包（不发布 npm），统一承载进程树监控、POSIX marker 采样与 Windows Job helper 调度；构建期由 `packages/process-runtime/scripts/embed.mjs` 分别嵌入 `packages/cli/dist/process-runtime/` 与 `packages/agent-skill-eval/dist/process-runtime/`，确保发布 tarball 零私有包外泄。
 - **与 `agent-subagent` 驱动层解耦**：`plugins/agent-subagent` 的适配器与自省层保留在插件自身内，不与 Eval 引擎共享驱动抽象。
 
@@ -72,7 +72,7 @@ Review 准备与 Eval 物化共用底层隔离物化能力（`packages/cli/src/r
    - 传入 `--ablate-skill` 时向 `materializeProfilePluginComponents` 传入 `excludeSkills`，并在发布前对整个物理模板目录执行 `{ osMetadata: 'include' }` 深度扫描（`verifyAblation`，覆盖目录名、frontmatter `name` 与部署资源键别名），核验缺失或残留即 fail closed；
    - 通过 `computeCanonicalDirectoryDigest` 计算 `materializationDigest` 后原子重命名至 `--out`，返回 `CommandResult<EvalMaterializeDataV1>`。
 4. **`aw dev eval` 单向薄转发与沙箱 `AW_BIN` 闭环（`commands/eval-forward.ts` + `utils/passthrough.ts`）**：
-   - `packages/cli/src/index.ts` 在 Commander 解析之前拦截 `dev eval <cases|config|drivers|doctor|run|regrade|report|version>` 与 `dev eval --version`，动态加载 `commands/eval-forward.ts`，避免 AW 全局 `--version`、`--json` 或帮助层截胡；`dev eval --help [--json]` 继续由 AW CLI 返回 Schema v2 组帮助并标记 8 条透传项 `passthroughExitCode: true`。
+   - `packages/cli/src/index.ts` 在 Commander 解析之前拦截 `dev eval <cases|config|drivers|doctor|run|regrade|compare|report|version>` 与 `dev eval --version`，动态加载 `commands/eval-forward.ts`，避免 AW 全局 `--version`、`--json` 或帮助层截胡；`dev eval --help [--json]` 继续由 AW CLI 返回 Schema v2 组帮助并标记 9 条透传项 `passthroughExitCode: true`。
    - `eval-forward.ts` 通过 `import.meta.resolve('@lesliechan721/agent-skill-eval/bin')` 定位同版入口，从 CLI 包自身物理根定位 `dist/index.js`（`realpathSync(path.join(resolveCliPackageRoot(), 'dist', 'index.js'))`）写入 `env.AW_BIN`（Windows 先清除大小写变体；确保 CLI 与编程式 `runCli()` 调用均精确绑定当前 `aw`），并交由 `runPassthrough` 以当前 `process.execPath`（`shell: false`）继承 stdio、透传退出码与 POSIX 原信号；
    - Eval 引擎侧 `runner/files.ts#instantiate` 将 `if (process.env.AW_BIN) writeBinShim(binDir, 'aw', process.env.AW_BIN)` 置于通用 Trial 沙箱准备路径（在 `prepend(box, root, c)` 之前，不限于 `subject.executable`），确保含纯静态插件在内的全部 Trial 均命中同一 `aw` 版本，同时保持用例 `workspace.pathPrepend` 替身的最高优先级。
 
@@ -96,45 +96,50 @@ Review 准备与 Eval 物化共用底层隔离物化能力（`packages/cli/src/r
 
 ```mermaid
 flowchart TD
-    C["config/ · loadUserConfig &amp; editUserConfig<br/>aw.eval-config.v1（原始根 .. / noLinks / 损坏拒写 / 原子落盘）"] --> P["plan/ · preparePlan<br/>活跃套件筛选 + 5 级分档展开 + 敏感插件校验"]
-    S["suite/ · loadSuites &amp; collectSuiteWarnings<br/>解析 aw.eval-suite.v1 + 双摘要 + 静态陷阱告警"] --> DR["runner/dry-run.ts + report/dry-run-text.ts<br/>零落盘预演 + 20 次安全重评 + 单真相 humanSummary"]
-    S --> R["runner/ · runPlan<br/>隔离检查 + 原子冻结展开终值与准备产物 + 并发调度"]
+    C["config/ · loadUserConfig &amp; editUserConfig<br/>aw.eval-config.v1（原始根 .. / noLinks / 损坏拒写 / 原子落盘）"] --> P["plan/ · preparePlan<br/>活跃套件筛选 + 5 级分档展开 + 模拟用户解析 + 敏感插件校验"]
+    S["suite/ · loadSuites &amp; collectSuiteWarnings<br/>解析 aw.eval-suite.v1 + 双摘要 + 静态陷阱告警"] --> DR["runner/dry-run.ts + report/dry-run-text.ts<br/>run / regrade / compare 零落盘预演 + 单真相 humanSummary"]
+    S --> R["runner/ · runPlan<br/>模拟用户准备期静态硬门禁 + 隔离检查 + 原子冻结 + 并发调度"]
     P --> DR
     P --> R
     R --> M["materialize/ · materialize<br/>none / skill-dirs / 子进程调用 AW_BIN dev eval materialize"]
-    R --> T["runner/trial.ts · runTrial<br/>每 Trial 独立可写沙箱 + AW_BIN shim + 轮次级脚本多轮"]
-    T --> D["drivers/ · EvalDriver / events.ts / process.ts<br/>4 驱动 + 磁盘归因 skill_load + 先脱敏后截断"]
+    R --> T["runner/trial.ts + simulator.ts<br/>每 Trial 独立可写沙箱 + scripted 分支 / 受控模拟用户多轮"]
+    T --> D["drivers/ · EvalDriver / events.ts / process.ts<br/>4 驱动 6 预设 + 磁盘归因 skill_load + 先脱敏后截断"]
     T --> F["冻结 Trial 证据包<br/>trials/&lt;caseDir&gt;/&lt;cellId&gt;/attempt-&lt;n&gt;/"]
-    F --> G["grader/ · regrade<br/>7 类机械检查 + 短路 + 准入评判 + EvalJudgeIdentity"]
-    G --> MT["metrics/ · summarize<br/>唯一 Trial 终态分母 + 无偏 pass@k / pass^k"]
-    MT --> RP["report/ · html-report.ts<br/>终端表 / JSON / 单文件静态 HTML（兼容旧 Grade）"]
+    F --> G["grader/ · structured-session.ts / judge.ts / index.ts<br/>7 类机械检查 + 短路 + 准入评判（3 份内置 Schema）"]
+    F --> CMP["compare/ · compareRuns<br/>单/跨运行对齐 + AB/BA 双序盲评 + 分盘发布 comparison/reveal-map"]
+    G --> MT["metrics/ · summarize<br/>唯一 Trial 终态分母 + 三账用量（含 userSimulator）"]
+    MT --> RP["report/ · html-report.ts &amp; html-template.ts<br/>终端表 / JSON / 可揭晓与 --no-reveal 纯盲静态 HTML"]
+    CMP --> RP
 ```
 
 - **单写者与状态隔离**：
   - `config/` 仅在显式调用 `config set-*` / `config unset` 时通过 `fs.open(temp, 'wx', 0o600)` + 原子 `rename` 写盘（且对损坏/symlink/敏感既有文件 fail-closed 退出 3，异常仅删本次成功创建的临时文件）；其余所有命令对用户配置严格只读且绝不回落 `cwd`；
-  - `plan/index.ts#preparePlan` 在准备期先加载并按 `filter` 筛选活跃套件，再按 5 级优先级完成分档/预设展开与 `resolveAcpPreset` 归一化，随后对最终目标 `materializationPlatform` 校验敏感插件配置并断言零未展开 `ref`；
-  - `runner/dry-run.ts` 与 `report/dry-run-text.ts` 为人话决策卡 `humanSummary` 单一事实源（非 `--json` 文本模式与 `--json` 的 `humanSummary` 完全同源），同时对 `regrade` 生效评判器执行真实 `authIsolation` 核验；
-  - `<runDir>` 根下的 `plan.snapshot.json`（冻结展开终值、`targetResolutionSource` 与 `resolvedTargetTier?`）、`suites.snapshot.json`、`trials.json`、`expected-files/`、`case-workspaces/`、`case-path-fixtures/` 与 `subjects/` 仅在准备期经 `publish()` 原子写入并以只读权限落盘；
+  - `plan/index.ts#preparePlan` 在准备期先加载并按 `filter` 筛选活跃套件，再按 5 级优先级完成分档/预设展开、`userSimulator` 解析（复用 `config.judges` 安全预设池）与 `resolveAcpPreset` 归一化，随后对最终目标 `materializationPlatform` 校验敏感插件配置并断言零未展开 `ref`；
+  - `runner/dry-run.ts` 与 `report/dry-run-text.ts` 为人话决策卡 `humanSummary` 单一事实源（覆盖 `run` / `regrade` / `compare` 三模式），同时核验 `regrade` / `compare` 评判器与 `userSimulator` 的真实 `authIsolation` 与安全准入（`compare` 绝不继承冻结 `allowUnrestrictedJudge`）；
+  - `runner/index.ts#runPlan` 在物化或启动任何被测 Trial 前，先对解析后的 `userSimulator` 执行准备期静态硬门禁（强制 `zero-tool-enforced`/`os-readonly-enforced`、拒收 `extraArgs`、核验隔离冲突，绝不受 `allowUnrestrictedJudge` 豁免）；`runner/simulator.ts` 复用 `grader/structured-session.ts`（在独立空目录打开受控会话并在 `openSession()` 启动期绑定 `schemas/simulated-user-output.schema.json`），发送对话历史前仅保留用户/助手文本并经被测脱敏器与沙箱路径清洗；
+  - `<runDir>` 根下的 `plan.snapshot.json`（冻结展开终值、`targetResolutionSource`、`resolvedTargetTier?` 与 `userSimulator?`）、`suites.snapshot.json`、`trials.json`、`expected-files/`、`case-workspaces/`、`case-path-fixtures/` 与 `subjects/` 仅在准备期经 `publish()` 原子写入并以只读权限落盘；
   - 每个 Trial 在 `<runDir>` 之外的系统临时目录持有独占可写沙箱（`trialHome`、`trialAwHome`、`trialAuth`、`trialWork`），注入全量 `AW_BIN` shim（优先级低于 `pathPrepend`），避免并发 Trial 串写共享状态目录；结束后仅将脱敏产物原子发布至 `trials/<caseDir>/<cellId>/attempt-<n>/` 并销毁临时沙箱与认证目录；
-  - 每次初评或 `regrade` 在 `grades/<gradeId>/` 独占新建目录写入 `EvalJudgeIdentity` 与脱敏诊断，永不改写已冻结 Trial；`regrade` 严禁隐式读取本机 `config.defaultJudge`，确保冻结 `<runDir>` 不随用户配置漂移。
+  - 每次初评或 `regrade` 在 `grades/<gradeId>/` 独占新建目录写入 `EvalJudgeIdentity`、三账用量（`usage.subject`/`usage.grader`/`usage.userSimulator`）与脱敏诊断，永不改写已冻结 Trial；`regrade` 严禁隐式读取本机 `config.defaultJudge` 且复用冻结 `usage.userSimulator`（新增 0 次模拟调用）；
+  - `compare/index.ts` 复用冻结 Trial 身份校验与 `grader/structured-session.ts`（启动期绑定 `schemas/compare-output.schema.json`），在单运行 `<runDir>/comparisons/<compareId>/` 或跨运行独立 `--out` 原子发布物理分盘的 `comparison.json`（写出前断言零结构来源键）、`reveal-map.json` 与匿名 `summary.json`（不含 `sideAWins`/`sideBWins`）；`report/html-report.ts` 对 `--no-reveal`（单/跨运行统一）执行 `BlindOnlyHtmlReportModel` 白名单与禁用键断言，杜绝来源泄露；
+  - `packages/agent-skill-eval/scripts/embed-schemas.mjs` 统一复制并摘要全部 3 份内置 Schema（`judge-output`、`compare-output`、`simulated-user-output`）至 `dist/schemas/` 与 `digests.json`，由 `scripts/verify-eval-runtime-owner.mjs` 全量校验。
 
-### 3.2 4 驱动精简架构（`src/drivers/`）
+### 3.2 4 驱动 6 内建通道架构（`src/drivers/`）
 
-引擎通过统一 `EvalDriver` / `EvalSession` 接口（`types.ts`）驱动 4 类后端，不引入第三方通用驱动中间层：
+引擎通过统一 `EvalDriver` / `EvalSession` 接口（`types.ts`）驱动 4 类后端（6 个内建通道：`codex`、`pi`、`claude`、`acp/agy`、`acp/opencode`、`acp/copilot`，加自定义 `acp/custom`），不引入第三方通用驱动中间层：
 
-| 驱动 | 传输与隔离实现（`native.ts` / `acp.ts` / `auth.ts`） | 评判安全能力（`actualJudgeSafety`） |
+| 驱动 | 传输与隔离实现（`native.ts` / `acp.ts` / `auth.ts`） | 评判与模拟用户安全能力（`actualJudgeSafety`） |
 | --- | --- | --- |
-| `codex` | `codex exec --json` / `resume`；`CODEX_HOME` + `HOME` 双隔离，仅白名单复制 `auth.json` 至临时认证根（`strict`） | `os-readonly-enforced`（`-s read-only --output-schema`，`readonlyFsEnforced: 'enforced'`） |
-| `pi` | `pi --mode json -p --session` + `--agent-dir --no-extensions --no-mcp --no-context-files --no-prompt-templates --no-skills --skill`（`strict`） | `zero-tool-enforced`（附加 `--no-tools`） |
-| `claude` | `claude -p --verbose --output-format stream-json --setting-sources project --strict-mcp-config`；独立凭证或白名单 `--settings` 透传达 `project-only`，无法剥离 `~/.claude/settings.json` 时降级 `host-shared` 并标警 | `zero-tool-enforced`（附加 `--tools "" --disable-slash-commands --json-schema`，并核验 `init` 仅暴露 `StructuredOutput`） |
-| `acp` | JSON-RPC 2.0 `initialize` → `session/new` → `session/prompt`；`resolveAcpPreset` 仅支持 `agy` 与 `custom`：内置 `agy` 预设（独立 `HOME` 仅复制 `antigravity-oauth-token`）报 `strict`；凡隐式传入 `acpCommand` 或显式 `acp/custom` 全链路一律归一化为 `custom` 并报 `host-shared` | 报告 `advisory`（`acp-deny-all` 仅作权限取消纵深防御；默认在 `openSession()` 后、发送候选数据前拒评，仅 `--allow-unrestricted-judge` 显式放行并附凭据风险诊断，且不豁免 `readonly-agent`） |
+| `codex` | `codex exec --json` / `resume`；`CODEX_HOME` + `HOME` 双隔离，仅白名单复制 `auth.json` 至临时认证根（`strict`）；`openSession()` 启动期绑定调用方 `outputSchema` | `os-readonly-enforced`（`-s read-only --output-schema`，`readonlyFsEnforced: 'enforced'`；可用作安全评判器与模拟用户） |
+| `pi` | `pi --mode json -p --session` + `--agent-dir --no-extensions --no-mcp --no-context-files --no-prompt-templates --no-skills --skill`（`strict`） | `zero-tool-enforced`（附加 `--no-tools`；可用作安全评判器与模拟用户） |
+| `claude` | `claude -p --verbose --output-format stream-json --setting-sources project --strict-mcp-config`；独立凭证或白名单 `--settings` 透传达 `project-only`，无法剥离 `~/.claude/settings.json` 时降级 `host-shared` 并标警；`openSession()` 启动期绑定调用方 `outputSchema` | `zero-tool-enforced`（附加 `--tools "" --disable-slash-commands --json-schema`，并核验 `init` 仅暴露 `StructuredOutput`；可用作安全评判器与模拟用户） |
+| `acp` | JSON-RPC 2.0 `initialize` → `session/new` → `session/prompt`；`resolveAcpPreset` 支持 `agy` / `opencode` / `copilot` / `custom`：`agy`（独立 `HOME` 仅拷 OAuth token）报 `strict`；`opencode`（`opencode acp`，独立 `HOME` + `XDG_*` 仅白名单透传厂商 API Key，绝不读 `opencode.db` 或 `opencode auth export`）报 `strict`；`copilot`（`copilot --acp --no-auto-update --disable-builtin-mcps --no-custom-instructions`，无 `--trust-folder`）按令牌环境变量报 `strict` 或按 JSONC `~/.copilot/config.json` 钥匙串登录态降级 `host-shared`（`acp.ts` 运行时同步反映真实 `actualIsolation`）；隐式/显式 `acp/custom` 统一报 `host-shared` | 全部预设均报告 `advisory`、`readonlyFsEnforced: 'none'`（`acp-deny-all` 仅作权限取消纵深防御；默认拒评、绝不作模拟用户；评判仅 `--allow-unrestricted-judge` 显式放行且不豁免 `readonly-agent` 或模拟用户） |
 
-- **快查与按需只读模型探测（`drivers/index.ts`、`drivers/auth.ts`、`drivers/models.ts`）**：`drivers inspect` 与 `doctor` 默认执行非侵入快查（`credentialState` 仅检查本地凭据文件或白名单环境变量存在性，不读正文不启动探测子进程，`acp/custom` 恒为 `unknown`）。仅当显式传入 `--models` 时，由 `drivers/models.ts` 在 15 秒超时内执行零生成费只读模型发现（`pi --list-models`、`acp` `initialize` + `session/new`、`codex app-server` `model/list`、`claude` `control_request: initialize`）；仅对 4 个内建驱动复用受控 `prepareAuth` 并在探测结束后立即销毁临时凭据，严禁向 `acp/custom` 复制或透传任何凭据，且全部输出与诊断经 `redactor` 脱敏。
-- **诚实观测、复合命令磁盘归因与先脱敏后截断防线**：
-  - `drivers/acp.ts` 仅当 RPC 响应本身显式回传确认模型 ID 时更新 `observedModel`，否则保持 `null`（绝不将 `set_model`/`set_config_option` 请求值冒充为已观测模型）；`trial-meta.json` 另记录 `requestedEffort`；
-  - `drivers/events.ts` 在解除 shell 包装后、过滤读命令前统计完整段数 `totalSegmentCount`；复合命令整条以非零退出时，仅当多段且读段处于无前置 `&&`/`||` 门控与无前置 `exit`/`return`/`exec` 的顺序位置，并经沙箱磁盘真实 `SKILL.md` 正文（或 `head`/`sed`/`awk` 的完整 frontmatter + 有效正文前缀）归因匹配且无缺文件/权限报错时才保真发射 `skill_load`；
-  - `drivers/process.ts#connect` 为原始 stderr 缓冲设置 16 KiB 硬上限：未超上限时先全量执行 `scrub`（`redactor(secrets)` + 进程 marker 替换）再截留尾部 2048 字符；一旦原始 stderr 超出 16 KiB，立即置位溢出并舍弃原文仅输出安全摘要，杜绝跨截断边界凭据残片；`grader/judge.ts` 对全驱动诊断事件、`session.close().diagnostics` 及 `openSession()` 失败详情同样先全量脱敏再归一化截断至 512 字符。
-- **发送前准入与逐轮观测聚合**：评判阶段在 `openSession()` 返回 `runtimeCapabilities` 后立即核验 `actualJudgeSafety`（默认仅放行 `zero-tool-enforced` 与 `os-readonly-enforced`）与 `readonlyFsEnforced`（`mode: 'readonly-agent'` 强卡 `enforced`，不受 `--allow-unrestricted-judge` 豁免），未达标直接关闭会话并零字节发送候选数据。执行阶段 `runner/trial.ts` 经 `grader/results.ts#aggregate` 对初始能力与全部 `turn_end` 事件做保守最低档聚合，并与 `regrade` 共用同一 `grader/mechanical.ts#eventCheck` 与 `trialStatus` 终态判定逻辑。
+- **快查与按需只读模型探测（`drivers/index.ts`、`drivers/auth.ts`、`drivers/models.ts`）**：`drivers inspect` 与 `doctor` 默认盘点全部 6 个内建通道并执行非侵入快查（常规通道仅查凭据文件/环境变量存在性；`acp/opencode` 无白名单 Key 恒报 `unknown` 且不被 `--models` 发现免费模型覆写为 `present`；`acp/copilot` 存在令牌环境变量报 `present`，否则受限只读 `~/.copilot/config.json` 非敏感登录元数据 `loggedInUsers`/`lastLoggedInUser` 判 `present`/`missing`；`acp/custom` 恒报 `unknown`）。显式传入 `--models` 时，由 `drivers/models.ts` 在 15 秒超时内执行零生成费只读模型发现并对 ACP 模型按 `id` 去重；仅 6 个内建通道复用受控 `prepareAuth` 并在探测结束后立即销毁临时凭据，严禁向 `acp/custom` 复制或透传任何凭据，全部输出与诊断经 `redactor` 脱敏。
+- **诚实观测、通用 ACP 协议兼容与先脱敏后截断防线**：
+  - `drivers/acp.ts` 仅当 RPC 响应本身显式回传确认模型 ID 时更新 `observedModel`，否则保持 `null`；在 `tool_call` 缺失 `name` 且 `rawInput.skill` 为字符串时归一化 `name = 'skill'`；在 `session/set_config_option` 切换 `model` 后以最新 `reply.configOptions` 刷新选项列表再设置 `thought_level`；
+  - `drivers/events.ts` 兼容 `skill` 工具的 `args.skill ?? args.id ?? args.name`、读文件工具的 `Path` / `file_path` / `filePath` / `path`，以及用量 `cost.total ?? (无币种或 USD 时的 cost.amount)`；在解除 shell 包装后、过滤读命令前统计完整段数 `totalSegmentCount`，复合命令尾部非零退出时仅对无前置门控/早退的顺序读段经沙箱磁盘真实 `SKILL.md` 归因匹配后发射 `skill_load`；
+  - `drivers/process.ts#connect` 为原始 stderr 缓冲设置 16 KiB 硬上限：未超上限时先全量执行 `scrub`（`redactor(secrets)` + 进程 marker 替换）再截留尾部 2048 字符；一旦原始 stderr 超出 16 KiB，立即置位溢出并舍弃原文仅输出安全摘要，杜绝跨截断边界凭据残片；`grader/structured-session.ts` 统一承载 `judge` / `compare` / `simulated-user` 三方的先核验能力再发证据、全量脱敏再归一化截断至 512 字符红线。
+- **发送前准入与逐轮观测聚合**：评判与模拟用户在 `openSession()` 返回 `runtimeCapabilities` 后立即核验 `actualJudgeSafety` 与 `readonlyFsEnforced`，未达标直接关闭会话并零字节发送不可信内容。执行阶段 `runner/trial.ts` 经 `grader/results.ts#aggregate` 对初始能力与全部 `turn_end` 事件做保守最低档聚合，并与 `regrade` 共用同一 `grader/mechanical.ts#eventCheck` 与 `trialStatus` 终态判定逻辑。
 
 ---
 
@@ -178,7 +183,7 @@ CLI 托管命令/插件脚本、Native 客户端资格以及 Eval 驱动子进�
 
 审阅准备、Eval 物化与评测运行产物在架构上统一归类为**可删除、可重建的弱状态**：
 
-- **弱状态目录边界**：`aw dev review prepare` 输出目录、`aw dev eval materialize` 输出目录及 `aw dev eval run` 产出的整个 `<runDir>` 均可随时安全删除并重建，不属于强配置或安装账本。
-- **中断恢复**：准备或运行因网络中断、超时或 `SIGINT`/`SIGTERM` 终止后，直接删除不完整输出目录并重新执行；引擎**不维护批次断点账本（checkpoint ledger），不静默自动重试**。
-- **离线重评优先复用**：若被测 Trial 已完整冻结于 `<runDir>`，修改评判判据、切换评判模型或补充机械断言时直接执行 `aw dev eval regrade <runDir>`（可先加 `--dry-run` 预演）产出新 `grades/<gradeId>/`，无需重跑被测 Agent；`regrade` 仅基于冻结快照与显式 `--judge` 运作，不隐式读取本机用户配置。
-- **诊断入口分工**：查询或维护用户级预设使用 `aw dev eval config show` / `set-*` / `unset`；排查驱动安装、凭据存在性、宿主机隔离、评判安全与可用模型使用 `aw dev eval drivers inspect [--models]` / `aw dev eval doctor [--models]`；运行前核算调用上限、分档展开、外部脚本副作用与阻断使用 `run/regrade --dry-run`（输出单真相 `humanSummary`）；排查多平台插件物化、单 Skill 消融或可执行 `AW_HOME` 模板使用 `aw dev eval materialize`；环境/隔离/观测故障可当场排查冻结产物，模糊语义失败、跨重评改判、回归或将修改生产 Skill 时须于干净隔离上下文执行跑后归因（否则标注“尚未独立归因”）。
+- **弱状态目录边界**：`aw dev review prepare` 输出目录、`aw dev eval materialize` 输出目录、`aw dev eval run` 产出的 `<runDir>` 及 `aw dev eval compare` 产出的对比目录（单运行 `<runDir>/comparisons/<id>/` 或跨运行 `--out`）均可随时安全删除并重建，不属于强配置或安装账本。
+- **中断恢复**：准备、运行或盲评因网络中断、超时或 `SIGINT`/`SIGTERM` 终止后，直接删除不完整输出目录并重新执行；引擎**不维护批次断点账本（checkpoint ledger），不静默自动重试**。
+- **离线重评与匿名盲评优先复用**：若被测 Trial 已完整冻结于 `<runDir>`，修改评判判据、切换评判模型或补充机械断言时直接执行 `aw dev eval regrade <runDir>`（可先加 `--dry-run` 预演）产出新 `grades/<gradeId>/`；盲审两组冻结输出优劣时直接执行 `aw dev eval compare`（单运行或跨双运行），均无需重跑被测 Agent，且不隐式读取本机用户配置。
+- **诊断入口分工**：查询或维护用户级预设使用 `aw dev eval config show` / `set-*` / `unset`；排查 6 个内建驱动通道的安装、凭据存在性、宿主机隔离、评判安全与可用模型使用 `aw dev eval drivers inspect [--models]` / `aw dev eval doctor [--models]`；运行前核算调用上限、分档展开、模拟用户预算、外部脚本副作用与阻断使用 `run` / `regrade` / `compare` 的 `--dry-run`（输出单真相 `humanSummary`）；排查多平台插件物化、单 Skill 消融或可执行 `AW_HOME` 模板使用 `aw dev eval materialize`；环境/隔离/观测故障可当场排查冻结产物，模糊语义失败、跨重评改判、回归或将修改生产 Skill 时须于干净隔离上下文执行跑后归因（否则标注“尚未独立归因”）。

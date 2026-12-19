@@ -393,8 +393,10 @@ it('supports -h help, classifies unknown options as invalidArguments, and lists 
     expect.stringMatching(/--agent.*--acp-command.*--models.*--config.*--no-config.*--json/),
   );
   expect(command('config show')).toEqual(expect.stringMatching(/--config.*--no-config.*--json/));
-  expect(command('run')).toEqual(expect.stringMatching(/--allow-partial.*--allow-unrestricted-judge/));
+  expect(command('run')).toEqual(expect.stringMatching(/--user-simulator.*--allow-partial.*--allow-unrestricted-judge/));
   expect(command('regrade')).toEqual(expect.stringMatching(/--allow-partial.*--allow-unrestricted-judge/));
+  expect(command('compare')).toEqual(expect.stringMatching(/--no-reveal.*--dry-run.*--json/));
+  expect(command('report')).toEqual(expect.stringMatching(/--compare ID.*--no-reveal.*--json/));
   expect(cli(['config', '--unknown-flag'], 2, true)).toMatchObject({
     code: 'invalidArguments',
     message: expect.stringContaining('--unknown-flag'),

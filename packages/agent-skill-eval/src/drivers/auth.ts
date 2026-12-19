@@ -31,8 +31,57 @@ function collectCredentials(value: unknown, secrets: string[], key = ''): void {
 const homeOf = (env: NodeJS.ProcessEnv) => envValue(env, 'HOME') ?? envValue(env, 'USERPROFILE');
 async function exists(file: string) {
   return fs.lstat(file).catch((e: NodeJS.ErrnoException) => {
-    if (e.code !== 'ENOENT') throw e;
+    if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
   });
+}
+
+const opencodeKeys = [
+  'GEMINI_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY',
+  'OPENROUTER_API_KEY', 'XAI_API_KEY', 'DEEPSEEK_API_KEY', 'GROQ_API_KEY', 'MISTRAL_API_KEY', 'OPENCODE_API_KEY',
+];
+
+function providerKeys(host: NodeJS.ProcessEnv) {
+  return opencodeKeys.flatMap((key) => {
+    const value = envValue(host, key);
+    return value?.trim() ? [{ key, value }] : [];
+  });
+}
+
+function loginRecord(value: unknown) {
+  if (!value || typeof value !== 'object' || !('host' in value) || !('login' in value)) return;
+  const { host, login } = value;
+  if (typeof host === 'string' && host.trim() && typeof login === 'string' && login.trim())
+    return { host, login };
+}
+
+async function copilotAuth(host: NodeJS.ProcessEnv) {
+  for (const key of ['COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN']) {
+    const token = envValue(host, key);
+    if (token?.trim()) return { kind: 'token', token } as const;
+  }
+  const home = homeOf(host);
+  if (home) {
+    const file = path.join(home, '.copilot', 'config.json');
+    if ((await exists(file))?.isFile()) {
+      await noLinks(file);
+      const raw = await fs.readFile(file, 'utf8');
+      // Keep quoted strings (including URLs and escaped quotes) intact in JSONC.
+      const clean = raw.replace(/"(?:[^"\\]|\\.)*"|\/\/[^\r\n]*/g, (s) => s.startsWith('//') ? '' : s);
+      try {
+        const data: unknown = JSON.parse(clean);
+        if (data && typeof data === 'object') {
+          const loggedInUsers = 'loggedInUsers' in data && Array.isArray(data.loggedInUsers)
+            ? data.loggedInUsers.map(loginRecord).filter((user) => user !== undefined) : [];
+          const lastLoggedInUser = 'lastLoggedInUser' in data ? loginRecord(data.lastLoggedInUser) : undefined;
+          if (lastLoggedInUser || loggedInUsers.length)
+            return { kind: 'keychain', home, config: { loggedInUsers, lastLoggedInUser } } as const;
+        }
+      } catch {
+        // Malformed metadata gives no evidence of a login. Never echo config contents.
+      }
+    }
+  }
+  return { kind: 'missing' } as const;
 }
 
 async function claudeSettings(host: NodeJS.ProcessEnv): Promise<{
@@ -83,9 +132,11 @@ export async function authIsolation(
   ref: Pick<EvalSessionRequest, 'acpCommand' | 'acpPreset'>,
 ) {
   const claude = id === 'claude' ? await claudeSettings(host) : undefined;
-  const custom = id === 'acp' && resolveAcpPreset(ref) === 'custom';
-  const level: IsolationLevel = custom ? 'host-shared' : (claude?.level ?? 'strict');
-  return { level, custom, dir: claude?.dir, diagnostic: claude?.diagnostic };
+  const preset = id === 'acp' ? resolveAcpPreset(ref) : undefined;
+  const copilot = preset === 'copilot' ? (await copilotAuth(host)).kind : undefined;
+  const custom = preset === 'custom';
+  const level: IsolationLevel = custom || copilot === 'keychain' ? 'host-shared' : (claude?.level ?? 'strict');
+  return { level, custom, copilot, dir: claude?.dir, diagnostic: claude?.diagnostic };
 }
 
 export async function inspectIsolation(
@@ -94,10 +145,12 @@ export async function inspectIsolation(
   targets: readonly string[],
   ref: Pick<EvalSessionRequest, 'acpCommand' | 'acpPreset'> = {},
 ) {
-  const { level, custom, dir, diagnostic } = await authIsolation(id, host, ref);
+  const { level, custom, copilot, dir, diagnostic } = await authIsolation(id, host, ref);
   const detected = new Set<string>();
   if (level === 'host-shared') {
-    const roots = [dir, homeOf(host) && path.join(homeOf(host)!, '.agents')];
+    const home = homeOf(host);
+    const roots = [dir, home && path.join(home, '.agents')];
+    if (home && copilot === 'keychain') roots.push(path.join(home, '.copilot'), path.join(home, '.claude'));
     async function scan(root: string, depth: number): Promise<void> {
       if (!(await exists(root))?.isDirectory()) return;
       for (const entry of await readDirectoryEntries(root)) {
@@ -128,7 +181,7 @@ export async function inspectIsolation(
               ? 'Custom ACP isolation is unverified.'
               : (diagnostic ?? 'Shared host authentication may affect results.'),
           ]
-        : [],
+        : copilot === 'missing' ? ['Set COPILOT_GITHUB_TOKEN or run copilot login.'] : [],
   };
 }
 
@@ -161,7 +214,13 @@ function credentialFile(id: EvalAgentRef['driver'], host: NodeJS.ProcessEnv) {
 
 export async function credentialState(agent: EvalAgentRef, host: NodeJS.ProcessEnv) {
   const { driver } = agent;
-  if (driver === 'acp' && resolveAcpPreset(agent) === 'custom') return 'unknown';
+  if (driver === 'acp') {
+    switch (resolveAcpPreset(agent)) {
+      case 'custom': return 'unknown';
+      case 'opencode': return providerKeys(host).length ? 'present' : 'unknown';
+      case 'copilot': return (await copilotAuth(host)).kind === 'missing' ? 'missing' : 'present';
+    }
+  }
   const keys = driver === 'claude' ? claudeCredential : allowedEnv[driver];
   if (Object.keys(host).some((key) => keys.test(key) && host[key])) return 'present';
   const [dir, name] = credentialFile(driver, host);
@@ -175,10 +234,6 @@ export async function credentialState(agent: EvalAgentRef, host: NodeJS.ProcessE
   }
 }
 
-export function isolateCustomEnv(env: NodeJS.ProcessEnv) {
-  for (const key of Object.keys(env)) if (/^(?:HTTPS?|ALL)_PROXY$/i.test(key)) delete env[key];
-}
-
 export async function prepareAuth(
   agent: EvalAgentRef,
   box: Sandbox,
@@ -186,8 +241,34 @@ export async function prepareAuth(
   host = process.env,
   purpose: 'session' | 'models' = 'session',
 ) {
-  if (agent.driver === 'acp' && resolveAcpPreset(agent) === 'custom') {
-    isolateCustomEnv(box.env);
+  const preset = agent.driver === 'acp' ? resolveAcpPreset(agent) : undefined;
+  if (preset === 'opencode') {
+    for (const { key, value } of providerKeys(host)) {
+      box.env[key] = value;
+      secrets.push(value);
+    }
+    return 'strict';
+  }
+  if (preset === 'copilot') {
+    const auth = await copilotAuth(host);
+    const dir = path.join(box.auth, 'copilot');
+    await fs.mkdir(dir, { mode: 0o700 });
+    box.env.COPILOT_HOME = dir;
+    box.env.COPILOT_AUTO_UPDATE = 'false';
+    box.env.COPILOT_TELEMETRY_DISABLED = 'true';
+    if (auth.kind === 'keychain') {
+      await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify(auth.config), { mode: 0o600, flag: 'wx' });
+      box.env.HOME = auth.home;
+      return 'host-shared';
+    }
+    if (auth.kind === 'token') {
+      box.env.COPILOT_GITHUB_TOKEN = auth.token;
+      secrets.push(auth.token);
+    }
+    return 'strict';
+  }
+  if (preset === 'custom') {
+    for (const key of Object.keys(box.env)) if (/^(?:HTTPS?|ALL)_PROXY$/i.test(key)) delete box.env[key];
     return 'host-shared';
   }
   const allow = allowedEnv[agent.driver];

@@ -1,13 +1,33 @@
 import path from 'node:path';
-import { ensure, publish, save, segment } from '../common.js';
-import { getDriver, driverVersion } from '../drivers/index.js';
+import { ensure, EvalError, publish, save, segment } from '../common.js';
+import { getDriver, driverVersion, judgeCapabilities } from '../drivers/index.js';
 import { regrade, assertIndependentJudges, type Grade, type GradeOptions } from '../grader/index.js';
 import { materialize } from '../materialize/index.js';
 import { preparePlan, type Plan, type PlanOptions } from '../plan/index.js';
 import type { ResolvedCase, ResolvedSuite } from '../suite/index.js';
 import { freezeCases } from './files.js';
 import { checkIsolation, runTrial, type TrialRef } from './trial.js';
-import type { IsolationLevel } from '../types.js';
+import { judgeAdmission } from '../grader/structured-session.js';
+import type { EvalDryRunReportV1, EvalWarning, IsolationLevel } from '../types.js';
+
+function targetSkills(plan: Plan, suites: ResolvedSuite[], selected: Set<ResolvedCase>, variants: Set<string>) {
+  const skills = suites.flatMap((s) =>
+    s.suite.targetSkill && s.cases.some((c) => selected.has(c)) ? [s.suite.targetSkill] : [],
+  );
+  for (const c of selected)
+    for (const check of c.checks)
+      if (check.kind === 'trigger-loaded') {
+        if (check.skill) skills.push(check.skill);
+        skills.push(...(check.expectedLoadedSkills ?? []));
+      }
+  for (const { id, subject } of plan.variants) {
+    if (!variants.has(id)) continue;
+    if (subject.kind !== 'none' && subject.targetSkill) skills.push(subject.targetSkill);
+    if (subject.kind === 'aw-plugins') skills.push(...(subject.ablateSkills ?? []));
+    if (subject.kind === 'skill-dirs') skills.push(...subject.dirs.map((d) => path.basename(d)));
+  }
+  return skills;
+}
 
 async function inspectTargets(
   plan: Plan,
@@ -23,24 +43,9 @@ async function inspectTargets(
     const selected = new Set(
       cases.filter((c) => !c.applicableVariants || c.applicableVariants.some((v) => variants.has(v))),
     );
-    const skills = suites.flatMap((s) =>
-      s.suite.targetSkill && s.cases.some((c) => selected.has(c)) ? [s.suite.targetSkill] : [],
-    );
-    for (const c of selected)
-      for (const check of c.checks)
-        if (check.kind === 'trigger-loaded') {
-          if (check.skill) skills.push(check.skill);
-          skills.push(...(check.expectedLoadedSkills ?? []));
-        }
-    for (const { id, subject } of plan.variants) {
-      if (!variants.has(id)) continue;
-      if (subject.kind !== 'none' && subject.targetSkill) skills.push(subject.targetSkill);
-      if (subject.kind === 'aw-plugins') skills.push(...(subject.ablateSkills ?? []));
-      if (subject.kind === 'skill-dirs') skills.push(...subject.dirs.map((d) => path.basename(d)));
-    }
     const isolation = await getDriver(target.agent.driver).inspectHostIsolation({
       env: process.env,
-      targetSkills: skills,
+      targetSkills: targetSkills(plan, suites, selected, variants),
       ...target.agent,
     });
     const strictRequested = target.isolation === 'strict';
@@ -58,6 +63,53 @@ async function inspectTargets(
   return { targets, strictCases };
 }
 
+async function inspectSimulator(
+  plan: Plan,
+  suites: ResolvedSuite[],
+  selected: Set<ResolvedCase>,
+  strictCases: Set<ResolvedCase>,
+  warnings: EvalWarning[],
+): Promise<EvalDryRunReportV1['userSimulator']> {
+  const simulated = [...selected].filter((c) => c.interaction?.mode === 'simulated-user');
+  if (!simulated.length) return;
+  const agent = plan.userSimulator;
+  const scope = 'userSimulator';
+  if (!agent) {
+    warnings.push({
+      scope, severity: 'blocking', code: 'missingUserSimulator',
+      message: 'Specify --user-simulator or configure userSimulator in the plan.',
+    });
+    return { judgeSafety: 'missing', blocked: true };
+  }
+  const { judgeSafety, readonlyFsEnforced } = judgeCapabilities(agent.driver);
+  if (agent.extraArgs !== undefined)
+    warnings.push({
+      scope, severity: 'blocking', code: 'invalidArguments',
+      message: 'Remove extraArgs from the user simulator.',
+    });
+  if (judgeAdmission(judgeSafety, readonlyFsEnforced, false).blocked)
+    warnings.push({
+      scope, severity: 'blocking', code: 'simulatorSafetyInsufficient',
+      message: 'Choose a user simulator with enforced safety, such as codex:MODEL.',
+    });
+  const variants = new Set(plan.cells.filter((cell) =>
+    simulated.some((c) => !c.applicableVariants || c.applicableVariants.includes(cell.variant)),
+  ).map((cell) => cell.variant));
+  const { level, conflictingSkills } = await getDriver(agent.driver).inspectHostIsolation({
+    ...agent, env: process.env, targetSkills: targetSkills(plan, suites, new Set(simulated), variants),
+  });
+  if (level === 'host-shared') {
+    const conflict = conflictingSkills.length > 0 || simulated.some((c) => strictCases.has(c));
+    warnings.push({
+      scope, severity: conflict ? 'blocking' : 'warn',
+      code: conflict ? 'hostIsolationConflict' : 'hostSharedIsolation',
+      message: 'User simulator shares host settings. Use independent authentication or isolate conflicting skills.',
+    });
+  }
+  const blocked = warnings.some((w) => w.scope === scope && w.severity === 'blocking');
+  return { agent, judgeSafety, isolation: level, blocked };
+}
+
 export type RunOptions = Omit<GradeOptions, 'suite'> & PlanOptions;
 
 export async function prepareRun(file: string, options: RunOptions) {
@@ -70,18 +122,21 @@ export async function prepareRun(file: string, options: RunOptions) {
     cases.some((c) => !c.applicableVariants || c.applicableVariants.includes(cell.variant)),
   );
   const { targets, strictCases } = await inspectTargets(plan, suites, cases, cells);
-  return { plan, suites, cases, cells, targets, strictCases, warnings };
-}
-
-export async function runPlan(file: string, out: string, options: RunOptions = {}): Promise<Grade> {
-  const root = path.resolve(out);
-  const { plan, suites, cases, cells, targets, strictCases } = await prepareRun(file, options);
-  ensure(cells.length, 'empty matrix');
   const selected = new Set(
     cases.filter((c) =>
       cells.some((cell) => !c.applicableVariants || c.applicableVariants.includes(cell.variant)),
     ),
   );
+  const userSimulator = await inspectSimulator(plan, suites, selected, strictCases, warnings);
+  return { plan, suites, cases, cells, targets, strictCases, selected, warnings, userSimulator };
+}
+
+export async function runPlan(file: string, out: string, options: RunOptions = {}): Promise<Grade> {
+  const root = path.resolve(out);
+  const { plan, suites, cases, cells, targets, strictCases, selected, warnings } = await prepareRun(file, options);
+  ensure(cells.length, 'empty matrix');
+  const blocker = warnings.find((w) => w.scope === 'userSimulator' && w.severity === 'blocking');
+  if (blocker) throw new EvalError(blocker.code, blocker.message, blocker.code === 'missingUserSimulator' ? 2 : 1);
   const jobs: TrialRef[] = [];
   const inspected = new Map<string, { level: IsolationLevel; version: string | null }>();
   for (const target of targets) {
@@ -137,6 +192,7 @@ export async function runPlan(file: string, out: string, options: RunOptions = {
         target,
         level,
         version,
+        plan.userSimulator,
         options.signal,
       );
     }

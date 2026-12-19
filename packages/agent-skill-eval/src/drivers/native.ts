@@ -9,11 +9,11 @@ import { validateModelOptions } from '../validate.js';
 import { connect, type Channel, type Closure } from './process.js';
 import { pendingSkills, usage } from './events.js';
 
-export function judgeSchema() {
-  const location = import.meta.url.endsWith('.ts')
-    ? '../../schemas/judge-output.schema.json'
-    : '../schemas/judge-output.schema.json';
-  return json<Record<string, unknown>>(fileURLToPath(new URL(location, import.meta.url)));
+export type SchemaName = 'judge' | 'compare' | 'simulated-user';
+
+export function outputSchema(name: SchemaName) {
+  const base = import.meta.url.endsWith('.ts') ? '../../schemas/' : '../schemas/';
+  return json<Record<string, unknown>>(fileURLToPath(new URL(base + name + '-output.schema.json', import.meta.url)));
 }
 
 type Native = 'codex' | 'claude' | 'pi';
@@ -139,10 +139,10 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
       ...extra,
     ];
   }
-  // Start the fixed judge command with a private schema before the caller can
-  // provide evidence. Nothing is written to stdin until admission succeeds.
+  // Zero-tool sessions start before admission. Bind the format before any stdin;
+  // direct callers without a schema retain the original judge format.
   if (judge) {
-    initialized = await connect([id, ...(await args(await judgeSchema()))], r, r.scrub);
+    initialized = await connect([id, ...(await args(r.outputSchema ?? await outputSchema('judge')))], r, r.scrub);
   }
   return {
     get sessionId() {
@@ -162,7 +162,7 @@ export async function nativeSession(id: Native, r: EvalSessionRequest): Promise<
         ...(options?.signal ? [options.signal] : []),
       ]);
       const pipe = (active =
-        initialized ?? (await connect([id, ...(await args(options?.outputSchema))], { ...r, signal }, r.scrub)));
+        initialized ?? (await connect([id, ...(await args(r.outputSchema ?? options?.outputSchema))], { ...r, signal }, r.scrub)));
       initialized = undefined;
       const cancel = () => {
         void pipe.close();

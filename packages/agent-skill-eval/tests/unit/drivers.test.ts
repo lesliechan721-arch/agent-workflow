@@ -411,6 +411,7 @@ it.skipIf(process.platform === 'win32')(
         ...box.env,
         OPENAI_API_KEY: 'private-openai-value',
         ANTHROPIC_API_KEY: 'private-claude-value',
+        GH_TOKEN: 'private-copilot-value',
         PATH: box.cwd + path.delimiter + process.env.PATH,
       };
       const agy = path.join(box.home, '.gemini/antigravity-cli');
@@ -418,7 +419,7 @@ it.skipIf(process.platform === 'win32')(
       await fs.writeFile(path.join(agy, 'antigravity-oauth-token'), 'private-agy-value');
       await fs.mkdir(env.PI_CODING_AGENT_DIR!);
       await fs.writeFile(path.join(env.PI_CODING_AGENT_DIR!, 'auth.json'), '{}');
-      for (const name of ['codex', 'pi', 'claude', 'agy', 'custom']) {
+      for (const name of ['codex', 'pi', 'claude', 'agy', 'opencode', 'copilot', 'custom']) {
         await fs.copyFile('tests/fixtures/models.mjs', path.join(box.cwd, name));
         await fs.chmod(path.join(box.cwd, name), 0o755);
       }
@@ -446,17 +447,25 @@ it.skipIf(process.platform === 'win32')(
       const quick = inspect('doctor');
       expect
         .soft(quick.drivers.map((d: { version: string }) => d.version))
-        .toEqual(['codex', 'pi', 'claude', 'agy'].map((name) => name + ' 1.2.3'));
+        .toEqual(['codex', 'pi', 'claude', 'agy', 'opencode', 'copilot'].map((name) => name + ' 1.2.3'));
       expect(quick.config.source).toBe('disabled');
       expect(quick.drivers.map((d: { credentialState: string }) => d.credentialState)).toEqual(
-        Array(4).fill('present'),
+        Array(6).fill('present'),
       );
       expect((await fs.readdir(box.cwd)).filter((f) => f.endsWith('.log'))).toEqual([]);
       const { drivers } = inspect('doctor', '--models');
       expect(
         drivers.map((d: { models: { id: string }[] }) => d.models[0]?.id),
         JSON.stringify(drivers),
-      ).toEqual(['small', 'local/tiny', 'opus', 'v']);
+      ).toEqual(['small', 'local/tiny', 'opus', 'v', 'opencode/demo-free', 'auto']);
+      expect(drivers[5].models).toHaveLength(1);
+      const free = await getDriver('acp').inspect({
+        cwd: box.cwd, acpPreset: 'opencode', models: true,
+        env: { ...box.env, PATH: env.PATH },
+      });
+      expect(free).toMatchObject({
+        credentialState: 'unknown', modelsSource: 'dynamic', models: [{ id: 'opencode/demo-free' }],
+      });
       expect(drivers[0]).toMatchObject({
         modelsSource: 'dynamic',
         judgeSafety: 'os-readonly-enforced',
@@ -481,7 +490,7 @@ it.skipIf(process.platform === 'win32')(
         version: null,
         models: [{ id: 'v' }],
       });
-      for (const name of ['codex', 'pi', 'claude', 'agy', 'custom']) {
+      for (const name of ['codex', 'pi', 'claude', 'agy', 'opencode', 'copilot', 'custom']) {
         const log = await fs.readFile(path.join(box.cwd, name + '.log'), 'utf8');
         expect(log).not.toMatch(/prompt|thread\/start/);
         const home = JSON.parse(log.split('\n')[0])[0];
@@ -633,7 +642,7 @@ it('limits malformed Claude settings to the affected driver', async () => {
     expect(r.status, r.stdout).toBe(0);
     expect(r.stdout).not.toContain('broken-canary');
     const { drivers } = JSON.parse(r.stdout);
-    expect(drivers).toHaveLength(4);
+    expect(drivers).toHaveLength(6);
     expect(drivers[2]).toMatchObject({
       driver: 'claude',
       credentialState: 'unknown',
@@ -669,7 +678,9 @@ it('degrades Claude when settings.json is a directory without breaking other doc
     );
     expect(r.status, r.stdout + r.stderr).toBe(0);
     const { drivers } = JSON.parse(r.stdout);
-    expect(drivers.map((d: { driver: string }) => d.driver)).toEqual(['codex', 'pi', 'claude', 'acp']);
+    expect(
+      drivers.map((d: { driver: string; acpPreset?: string }) => (d.acpPreset ? `${d.driver}/${d.acpPreset}` : d.driver)),
+    ).toEqual(['codex', 'pi', 'claude', 'acp/agy', 'acp/opencode', 'acp/copilot']);
     expect(drivers[0]).toMatchObject({ driver: 'codex', level: 'strict' });
     expect(drivers[1]).toMatchObject({ driver: 'pi', level: 'strict' });
     expect(drivers[2]).toMatchObject({
@@ -679,7 +690,9 @@ it('degrades Claude when settings.json is a directory without breaking other doc
       modelsSource: 'unavailable',
       notes: expect.arrayContaining([expect.stringContaining('settings.json')]),
     });
-    expect(drivers[3]).toMatchObject({ driver: 'acp', level: 'strict' });
+    expect(drivers[3]).toMatchObject({ driver: 'acp', acpPreset: 'agy', level: 'strict' });
+    expect(drivers[4]).toMatchObject({ driver: 'acp', acpPreset: 'opencode', level: 'strict' });
+    expect(drivers[5]).toMatchObject({ driver: 'acp', acpPreset: 'copilot', level: 'strict' });
   } finally {
     await box.dispose();
   }
@@ -781,4 +794,199 @@ it('keeps an unconditional grouped cmd read when a later command fails', () => {
   const disk = 'Demo skill instructions\r\n';
   skills.observe('id', 'shell', { command: 'cmd /c "(echo a & type ' + file + ') & exit /b 1"' });
   expect(skills.finish('id', true, 'a\r\n' + disk, (name) => name === file ? disk : undefined)).toHaveLength(1);
+});
+
+it.each(['switch', 'variants'])('handles ACP %s frames across model, skill and cost updates', async (mode) => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const trace = path.join(box.root, 'rpc');
+    const session = await getDriver('acp').openSession({
+      cwd: box.cwd, env: box.env, permissionMode: 'default', signal: AbortSignal.timeout(5000),
+      acpCommand: [process.execPath, path.resolve('tests/fixtures/acp.mjs'), mode, trace],
+      ...(mode === 'switch' ? { model: 'new', effort: 'high' } : {}),
+    });
+    try {
+      if (mode === 'switch') {
+        const frames = (await fs.readFile(trace, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+        expect(frames.slice(-2).map((f) => f.params)).toMatchObject([
+          { configId: 'llm', value: 'new' }, { configId: 'new-effort', value: 'high' },
+        ]);
+        expect(session.runtimeCapabilities.model).toBeNull();
+        return;
+      }
+      for (const [cost, expected] of [
+        [{ amount: 3 }, 3], [{ amount: 4, currency: 'USD' }, 4],
+        [{ amount: 7, currency: 'EUR' }, undefined], [{ total: 0, amount: 5 }, 0],
+        [{ total: 4, amount: 7, currency: 'EUR' }, undefined],
+      ] as const) {
+        const events = [];
+        for await (const event of session.sendTurn(JSON.stringify(cost))) events.push(event);
+        expect.soft(events.find((e) => e.type === 'usage')?.costUsd).toBe(expected);
+        expect.soft(events.flatMap((e) => e.type === 'skill_load' ? [e.skillName] : []))
+          .toEqual(['unnamed', 'by-id', 'by-name', 'by-path']);
+      }
+    } finally {
+      await session.close();
+    }
+  } finally {
+    await box.dispose();
+  }
+});
+
+it('isolates OpenCode storage and forwards only supported provider keys for redaction', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const keys = ['GEMINI', 'GOOGLE_GENERATIVE_AI', 'OPENAI', 'ANTHROPIC', 'OPENROUTER', 'XAI', 'DEEPSEEK',
+      'GROQ', 'MISTRAL', 'OPENCODE'].map((key) => key + '_API_KEY');
+    const providers = Object.fromEntries(keys.map((key) => [key, 'value-' + key]));
+    const host = {
+      HOME: box.cwd, XDG_DATA_HOME: box.cwd, XDG_CONFIG_DIRS: box.cwd, OPENCODE_CONFIG: 'blocked',
+      OTHER_API_KEY: 'blocked', ...providers,
+    };
+    const agent = { driver: 'acp', acpPreset: 'opencode' } as const;
+    const secrets: string[] = [];
+    expect(await prepareAuth(agent, box, secrets, host)).toBe('strict');
+    expect(box.env).toMatchObject(providers);
+    expect(secrets.sort()).toEqual(Object.values(providers).sort());
+    expect(Object.values(box.env)).not.toContain('blocked');
+    expect(box.env.HOME).toBe(box.home);
+    expect(box.env.XDG_DATA_HOME).not.toBe(host.XDG_DATA_HOME);
+    expect(box.env.XDG_CONFIG_DIRS).toBeUndefined();
+    expect(await credentialState(agent, {})).toBe('unknown');
+    expect(await credentialState(agent, providers)).toBe('present');
+  } finally {
+    await box.dispose();
+  }
+});
+
+it('reports missing Copilot credentials when .copilot is a regular file', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    await fs.writeFile(path.join(box.cwd, '.copilot'), '');
+    expect(await credentialState({ driver: 'acp', acpPreset: 'copilot' }, { HOME: box.cwd })).toBe('missing');
+  } finally {
+    await box.dispose();
+  }
+});
+
+it.each(['token', 'keychain', 'missing'])('projects minimal Copilot %s authentication and isolation', async (mode) => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const agent = { driver: 'acp', acpPreset: 'copilot' } as const;
+    const host: NodeJS.ProcessEnv = { HOME: box.cwd };
+    const login = { host: 'https://github.com', login: 'tester' };
+    const user = { ...login, token: 'never-copy' };
+    const config = { loggedInUsers: [user], lastLoggedInUser: user, instructions: 'never-copy' };
+    const skills = [];
+    for (const dir of ['.copilot', '.agents', '.claude']) {
+      for (const sub of ['skills', 'plugins']) {
+        const name = dir.slice(1) + '-' + sub;
+        skills.push(name);
+        const base = path.join(host.HOME!, dir, sub, name);
+        await fs.mkdir(base, { recursive: true });
+        await fs.writeFile(path.join(base, 'SKILL.md'), 'name: ' + name);
+      }
+    }
+    await fs.writeFile(path.join(box.cwd, '.copilot/config.json'), mode === 'missing'
+      ? '{"loggedInUsers":[{}],"lastLoggedInUser":null}'
+      : '// login\n' + JSON.stringify(config) + ' // trailing comment');
+    if (mode === 'token') Object.assign(host, { COPILOT_GITHUB_TOKEN: 'token1', GH_TOKEN: 'token2', GITHUB_TOKEN: 'token3' });
+    const shared = mode === 'keychain';
+    const level = shared ? 'host-shared' : 'strict';
+    const secrets: string[] = [];
+    expect(await credentialState(agent, host)).toBe(mode === 'missing' ? 'missing' : 'present');
+    const isolation = await getDriver('acp').inspectHostIsolation({ ...agent, env: host, targetSkills: skills });
+    expect(isolation).toMatchObject({ level, conflictingSkills: shared ? skills : [] });
+    if (mode === 'missing') expect(isolation.notes?.join(' ')).toMatch(/COPILOT_GITHUB_TOKEN.*copilot login/);
+    expect(await prepareAuth(agent, box, secrets, host)).toBe(level);
+    expect(box.env.HOME).toBe(shared ? host.HOME : box.home);
+    expect(box.env.COPILOT_HOME).not.toBe(path.join(box.cwd, '.copilot'));
+    expect(secrets).toEqual(mode === 'token' ? ['token1'] : []);
+    expect(box.env.COPILOT_GITHUB_TOKEN).toBe(mode === 'token' ? 'token1' : undefined);
+    const copied = path.join(box.env.COPILOT_HOME!, 'config.json');
+    if (shared) expect(JSON.parse(await fs.readFile(copied, 'utf8'))).toEqual({
+      loggedInUsers: [login], lastLoggedInUser: login,
+    });
+    else await expect(fs.access(copied)).rejects.toThrow();
+    if (process.platform === 'win32' || mode === 'missing') return;
+    const bin = path.join(box.root, 'copilot');
+    await fs.copyFile('tests/fixtures/acp.mjs', bin);
+    await fs.chmod(bin, 0o755);
+    box.env.PATH = box.root + path.delimiter + process.env.PATH;
+    const session = await getDriver('acp').openSession({
+      ...agent, cwd: box.cwd, env: box.env, permissionMode: 'default',
+      isolation: box.isolation, signal: AbortSignal.timeout(5000),
+    });
+    try {
+      expect(session.runtimeCapabilities).toMatchObject({
+        actualIsolation: level, actualJudgeSafety: 'advisory', readonlyFsEnforced: 'none',
+      });
+    } finally {
+      await session.close();
+    }
+  } finally {
+    await box.dispose();
+  }
+});
+
+it.skipIf(process.platform === 'win32').each(['codex', 'claude'] as const)(
+  'binds the requested %s schema before the first turn', async (driver) => {
+    const box = await sandbox(path.resolve('evidence'));
+    try {
+      const bin = path.join(box.root, driver);
+      await fs.copyFile('tests/fixtures/native.mjs', bin);
+      await fs.chmod(bin, 0o755);
+      box.env.PATH = box.root + path.delimiter + process.env.PATH;
+      const outputSchema = { type: 'object', properties: { action: { type: 'string' } } };
+      const session = await getDriver(driver).openSession({
+        cwd: box.cwd, env: box.env, isolation: box.isolation, permissionMode: 'default',
+        toolPolicy: 'zero-tool', outputSchema, signal: AbortSignal.timeout(5000),
+      });
+      try {
+        for await (const e of session.sendTurn('go')) {
+          if (e.type === 'turn_end') expect(e.stopReason).toBe('completed');
+        }
+        expect(JSON.parse(await fs.readFile(bin + '.request', 'utf8')).schema).toEqual(outputSchema);
+      } finally {
+        await session.close();
+      }
+    } finally {
+      await box.dispose();
+    }
+  },
+);
+
+it('blocks advisory simulator sessions before reading or sending conversation history', async () => {
+  const { structuredSession } = await import('../../src/grader/structured-session.js');
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    const trace = path.join(box.root, 'trace');
+    const prompt = vi.fn(() => 'history');
+    const result = await structuredSession({
+      root: box.root, timeoutMs: 5000, schema: 'simulated-user', requiredSafety: 'enforced',
+      agent: { driver: 'acp', acpCommand: [process.execPath, path.resolve('tests/fixtures/acp.mjs'), 'judge', trace] },
+      prompt,
+    });
+    expect(result).toMatchObject({ status: 'error', code: 'simulatorSafetyInsufficient' });
+    expect(prompt).not.toHaveBeenCalled();
+    expect(await fs.readFile(trace, 'utf8')).not.toContain('session/prompt');
+  } finally {
+    await box.dispose();
+  }
+});
+
+it('validates the runtime reply condition and closed comparison output', async () => {
+  const { parseStructuredOutput } = await import('../../src/grader/structured-session.js');
+  const stop = { action: 'stop', reason: 'done' };
+  expect(parseStructuredOutput('simulated-user', { ...stop, reply: null })).toEqual(stop);
+  expect(parseStructuredOutput('simulated-user', stop)).toEqual(stop);
+  for (const reply of ['', null, ' ', undefined]) {
+    expect(() => parseStructuredOutput('simulated-user', { action: 'reply', reply, reason: 'explain' })).toThrow();
+  }
+  const answer = { action: 'reply', reply: 'yes', reason: 'confirm' };
+  expect(parseStructuredOutput('simulated-user', answer)).toEqual(answer);
+  const order = { winner: 'first', rationale: 'clearer', keyDifferences: ['detail'] };
+  expect(parseStructuredOutput('compare', order)).toEqual(order);
+  for (const bad of [{ winner: 'A' }, { keyDifferences: [1] }, { source: 'A' }])
+    expect(() => parseStructuredOutput('compare', { ...order, ...bad })).toThrow();
 });

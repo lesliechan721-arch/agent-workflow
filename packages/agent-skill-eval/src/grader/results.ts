@@ -1,5 +1,6 @@
 import type {
   EvalDriverEvent,
+  Usage,
   EvalJudgeIdentity,
   EvalSessionRuntimeCapabilities,
   ObservabilityLevel,
@@ -8,9 +9,13 @@ import type {
   JudgeSafetyLevel,
 } from '../types.js';
 
-export type Usage = Omit<Extract<EvalDriverEvent, { type: 'usage' }>, 'type'>;
+export type { Usage } from '../types.js';
 export type TurnEnd = Extract<EvalDriverEvent, { type: 'turn_end' }>;
-export type Event = EvalDriverEvent | { type: 'user_turn'; text: string; turnIndex: number };
+export type Event =
+  | EvalDriverEvent
+  | { type: 'user_turn'; text: string; turnIndex: number; source?: 'scripted'; branchIndex?: number | 'default' }
+  | { type: 'user_turn'; text: string; turnIndex: number; source: 'simulated-user'; simulatorReason: string }
+  | { type: 'user_simulator_stop'; turnIndex: number; simulatorReason: string };
 export interface Observation {
   effectiveObservability: { toolTrace: ObservabilityLevel; skillLoadObservability: ObservabilityLevel };
   streamComplete: boolean;
@@ -32,6 +37,8 @@ export interface TrialMeta extends Observation {
   stopReason: TurnEnd['stopReason'];
   timing: { startedAt: string; durationMs: number };
   executionUsage: Usage;
+  userSimulator?: EvalJudgeIdentity;
+  usage?: { userSimulator: Usage };
   status: 'completed' | 'error';
   cleanupConfirmed: boolean;
   diagnostics: string[];

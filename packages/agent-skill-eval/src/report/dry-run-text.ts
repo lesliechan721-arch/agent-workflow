@@ -12,6 +12,10 @@ function impact(report: Preview): string[] {
   const { setupCommands, commandChecks, pathPrepend, acpCommands, awMaterializeVariants } =
     report.sideEffects;
   const notes = new Set<string>();
+  const simulator = report.userSimulator;
+  if (simulator)
+    notes.add('模拟用户 ' + (simulator.agent ? model(simulator.agent) : '未配置') +
+      '，最多额外调用 ' + report.estimatedCalls.maxUserSimulatorCalls + ' 次，含动态多轮须人工确认');
   if (awMaterializeVariants.length)
     notes.add('将在本地构建插件副本（' + awMaterializeVariants.join('、') + '），请核对插件来源');
   if (pathPrepend.length)
@@ -28,13 +32,36 @@ function impact(report: Preview): string[] {
   if (conflicts.length) notes.add('请隔离同名技能 ' + conflicts.join('、') + ' 后重试');
   for (const w of report.warnings) {
     switch (w.code) {
+      case 'compareSimulatorMismatch':
+        notes.add('两侧模拟用户不同，可能影响对比结果');
+        break;
+      case 'compareUnmatchedCases':
+        notes.add('两侧用例不同，仅比较共同用例');
+        break;
+      case 'compareTrajectoryLeakRisk':
+        notes.add('轨迹摘要可能暴露候选来源');
+        break;
       case 'targetTierMismatch': {
         const tier = report.suites.find((s) => s.id === w.ref)?.targetTier;
         notes.add(w.ref + ' 推荐 ' + tier + ' 档，与当前选择不符，可切换档位或继续');
         break;
       }
-      case 'hostSharedIsolation':
-        notes.add((w.scope === 'judge' ? '评判器' : '被测模型') + '与宿主共享认证或设置，请改用独立认证');
+      case 'hostSharedIsolation': {
+        const role = w.scope === 'userSimulator' ? '模拟用户' : w.scope === 'judge' ? '评判器' : '被测模型';
+        notes.add(role + '与宿主共享认证或设置，请改用独立认证');
+        break;
+      }
+      case 'hostIsolationConflict':
+        notes.add('模拟用户与宿主隔离要求冲突，请使用独立认证或隔离同名技能');
+        break;
+      case 'missingUserSimulator':
+        notes.add('请指定模拟用户模型');
+        break;
+      case 'simulatorSafetyInsufficient':
+        notes.add('请换用强制禁用工具或强制只读的模拟用户');
+        break;
+      case 'invalidArguments':
+        if (w.scope === 'userSimulator') notes.add('请移除模拟用户的额外参数');
         break;
       case 'unrestrictedJudgeCredentialRisk':
         notes.add('非受限评判可能读取临时凭据，请改用受限评判器');
@@ -58,7 +85,7 @@ function impact(report: Preview): string[] {
         notes.add('提前停止可能造成漏评，请核对停止条件');
         break;
       case 'multiTurnCostUnboundedByTurnCount':
-        notes.add('含多轮对话，请确认请求预算');
+        if (!simulator) notes.add('含多轮对话，请确认请求预算');
         break;
     }
   }
@@ -100,8 +127,14 @@ export function dryRunText(report: Preview): string {
       : '需要确认';
   const judges = [...new Set(report.judges.flatMap((j) => (j.agent ? [model(j.agent)] : [])))];
   const judge = judges.length ? '，评判用 ' + judges.join('、') : '';
-  const lines = [(run ? '运行评测' : '离线重评，不重跑被测模型') + '（' + decision + '）'];
-  if (run) {
+  const compare = report.mode === 'compare';
+  const lines = [(compare ? '离线双盲对比' : run ? '运行评测' : '离线重评，不重跑被测模型') + '（' + decision + '）'];
+  if (compare) {
+    lines.push('对齐 ' + report.selectedCaseCount + ' 道用例，配成 ' + maxJudgeCalls / 2 +
+      ' 对，正反双序最多评判 ' + maxJudgeCalls + ' 次' + judge);
+    lines.push('不重跑被测模型，不发送来源标签' +
+      (report.warnings.some((w) => w.code === 'compareTrajectoryLeakRisk') ? '，附脱敏轨迹摘要' : '或轨迹'));
+  } else if (run) {
     const suites = report.suites.map((s) => s.targetSkill ?? s.title ?? s.id).join('、');
     const variants = report.variants.map((v) => v.label ?? v.id).join(' / ');
     const tier = report.resolvedTargetTier ? '按 ' + report.resolvedTargetTier + ' 档选择 ' : '';
@@ -118,7 +151,8 @@ export function dryRunText(report: Preview): string {
     );
     lines.push(
       subjectTrials +
-        ' 次被测，最多 ' +
+        (report.userSimulator ? ' 次被测（最多 ' + report.estimatedCalls.maxSubjectTurns + ' 轮）' : ' 次被测') +
+        '，最多 ' +
         maxJudgeCalls +
         ' 次评分，共最多 ' +
         maxEngineInvocations +

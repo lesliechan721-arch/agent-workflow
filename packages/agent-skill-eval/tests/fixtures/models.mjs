@@ -18,6 +18,13 @@ if (
 )
   process.exit(2);
 if (id === 'agy' && !agy) process.exit(3);
+if (id === 'opencode' && (agy || process.argv.slice(2).join(' ') !== 'acp')) process.exit(7);
+if (id === 'copilot' && (
+  process.argv.slice(2).join(' ') !== '--acp --no-auto-update --disable-builtin-mcps --no-custom-instructions' ||
+  env.COPILOT_AUTO_UPDATE !== 'false' || env.COPILOT_TELEMETRY_DISABLED !== 'true' ||
+  env.COPILOT_GITHUB_TOKEN !== 'private-copilot-value' || env.GH_TOKEN || env.OPENAI_API_KEY
+)) process.exit(8);
+const choices = id === 'copilot' ? ['auto', 'auto'] : id === 'opencode' ? ['opencode/demo-free'] : ['v'];
 if (id === 'pi') {
   trace(process.argv[2]);
   if (!existsSync(path.join(env.PI_CODING_AGENT_DIR, 'auth.json')) || process.argv[2] !== '--list-models')
@@ -57,7 +64,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         : msg.method === 'session/new'
           ? {
               sessionId: 'fake',
-              configOptions: [{ category: 'model', currentValue: 'v', options: [{ value: 'v' }] }],
+              configOptions: [{ category: 'model', currentValue: choices[0], options: choices.map((value) => ({ value })) }],
             }
           : null;
   send({ jsonrpc: '2.0', id: msg.id, result });

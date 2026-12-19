@@ -1,4 +1,4 @@
-import { EVAL_TIERS, type EvalTier } from './types.js';
+import { CONFIGURED_ACP_PRESETS, EVAL_TIERS, type EvalTier } from './types.js';
 import type { AcpPresetId, EvalAgentRef, EvalSessionRequest } from './types.js';
 import { ensure } from './common.js';
 
@@ -50,8 +50,13 @@ export function unique(values: string[]): void {
   ensure(new Set(values).size === values.length, 'duplicate identifiers');
 }
 
+function acpPreset(value: unknown): asserts value is AcpPresetId {
+  one(...CONFIGURED_ACP_PRESETS, 'custom')(value);
+}
+
 export function resolveAcpPreset(ref: Pick<EvalSessionRequest, 'acpCommand' | 'acpPreset'>): AcpPresetId {
-  return ref.acpCommand?.length || ref.acpPreset === 'custom' ? 'custom' : 'agy';
+  if (ref.acpPreset !== undefined) acpPreset(ref.acpPreset);
+  return ref.acpCommand?.length ? 'custom' : (ref.acpPreset ?? 'agy');
 }
 
 export const validEffort = (v: unknown): v is string =>
@@ -75,19 +80,24 @@ export function parseModelSpec(value: string) {
 }
 
 export function parseAgent(value: string): EvalAgentRef {
-  const parts = /^(codex|pi|claude|acp)(?:\/(agy|custom))?:([^\s]+)$/.exec(value);
+  const parts = /^([a-z]+)(?:\/([a-z]+))?:([^\s]+)$/.exec(value);
   ensure(parts && (!parts[2] || parts[1] === 'acp'), 'driver[/preset]:model[@effort]');
   const spec = parseModelSpec(parts[3]);
   ensure(spec, 'model or effort');
-  const ref: EvalAgentRef = { driver: parts[1] as EvalAgentRef['driver'], ...spec };
-  if (ref.driver === 'acp') ref.acpPreset = resolveAcpPreset({ acpPreset: parts[2] as AcpPresetId });
-  return ref;
+  const driver = parts[1];
+  if (driver === 'acp') {
+    const preset = parts[2] ?? 'agy';
+    acpPreset(preset);
+    return { driver, ...spec, acpPreset: preset };
+  }
+  ensure(driver === 'pi' || driver === 'claude' || driver === 'codex', 'driver');
+  return { driver, ...spec };
 }
 
 export const agent: Rule = (x) => {
   shape({
     driver: one('codex', 'pi', 'claude', 'acp'),
-    'acpPreset?': one('agy', 'custom'),
+    'acpPreset?': string,
     'acpCommand?': list(string, 1),
     'model?': string,
     'effort?': string,

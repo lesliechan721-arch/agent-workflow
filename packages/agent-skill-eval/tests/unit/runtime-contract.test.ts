@@ -1,7 +1,7 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
@@ -3208,4 +3208,91 @@ describe('explicit unmanaged-confirmed provider mode', () => {
       await removeTempDir(root)
     }
   })
+})
+
+it('freezes the first matching scripted branch and fallback and stops normally on a miss', async () => {
+  const { runPlan } = await import('../../src/index.js');
+  const { writeFile, realpath } = await import('node:fs/promises');
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'scripted-')));
+  try {
+    vi.stubEnv('HOME', root);
+    const out = path.join(root, 'out');
+    const plan = path.join(root, 'plan.json');
+    const miss = { matchPattern: '^absent', reply: 'bad' };
+    await writeFile(path.join(root, 'cases.json'), JSON.stringify({
+      schemaVersion: 'aw.eval-suite.v1', suite: { id: 'demo' },
+      cases: [{
+        id: 'branches', prompt: 'begin', checks: [{ id: 'x', kind: 'tool-trace', maxCalls: 20 }],
+        interaction: { mode: 'scripted', replies: [
+          { branches: [miss, { matchPattern: '^next', reply: 'first' }, { matchPattern: '.', reply: 'later' }] },
+          { branches: [miss], defaultReply: 'fallback' }, { branches: [miss] }, 'never',
+        ] },
+      }],
+    }));
+    await writeFile(plan, JSON.stringify({
+      schemaVersion: 'aw.eval-plan.v1', suite: 'cases.json', trials: 1,
+      targets: [{ id: 't', materializationPlatform: 'generic', agent: {
+        driver: 'acp', acpCommand: [process.execPath, path.resolve('tests/fixtures/acp.mjs'), 'trial'],
+      } }],
+      variants: [{ id: 'v', subject: { kind: 'none' } }],
+    }));
+    const { trials } = await runPlan(plan, out);
+    expect(trials[0].meta).toMatchObject({ status: 'completed', stopReason: 'completed' });
+    const log = await readFile(path.join(out, trials[0].trialPath!, 'trajectory.jsonl'), 'utf8');
+    const turns = log.trim().split('\n').map((line) => JSON.parse(line)).filter((e) => e.type === 'user_turn');
+    expect(turns).toMatchObject([
+      { text: 'begin' }, { source: 'scripted', text: 'first', branchIndex: 1, turnIndex: 2 },
+      { source: 'scripted', text: 'fallback', branchIndex: 'default', turnIndex: 3 },
+    ]);
+  } finally {
+    vi.unstubAllEnvs();
+    await removeTempDir(root);
+  }
+});
+
+it.each([
+  ['compare', 'a', 'b', '--out', 'report.html/results', '--html', 'report.html', '--dry-run'],
+  ['compare', 'a', 'b', '--out', 'report.html/results', '--html', 'report.html'],
+  ['run', '--plan', 'plan.json', '--out', 'report.html/results', '--html', 'report.html'],
+  ['compare', 'a', 'b', '--out', 'aw-skill-eval/config.json'],
+  ['run', '--plan', 'plan.json', '--out', 'aw-skill-eval/config.json/results'],
+  ['run', '--plan', 'plan.json', '--out', 'aw-skill-eval'],
+  ['compare', 'a', 'b', '--out', 'out', '--html', 'aw-skill-eval/config.json/blind.html'],
+])('rejects overlapping outputs before loading inputs in %s (case %#)', async (...args) => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'eval-overlap-')))
+  try {
+    const res = spawnSync(process.execPath, [path.resolve('dist/bin.js'), ...args, '--json', '--no-config'], {
+      cwd: root, encoding: 'utf8', env: { ...process.env, XDG_CONFIG_HOME: root },
+    })
+    expect(res.status, res.stdout).toBe(2)
+    expect(JSON.parse(res.stdout)).toMatchObject({ code: 'invalidArguments', message: expect.stringMatching(/HTML|config/) })
+    expect(await readdir(root)).toEqual([])
+  } finally {
+    await removeTempDir(root)
+  }
+})
+
+it('rejects comparison HTML paths overlapping either source, artifacts or any config before opening a judge', async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'compare-paths-')))
+  try {
+    for (const name of ['a', 'b']) await mkdir(path.join(root, name))
+    const config = path.join(root, 'local.json')
+    await writeFile(config, '{}')
+    for (const html of [
+      'a/trials.json', 'a/comparisons/x', 'b/plan.snapshot.json', 'b/other.html',
+      'out/comparison.json', 'out/summary.json', 'out/reveal-map.json', 'local.json', 'aw-skill-eval/config.json',
+      'local.json/blind.html',
+    ]) {
+      const res = spawnSync(process.execPath, [path.resolve('dist/bin.js'), 'compare', 'a', 'b',
+        '--out', 'out', '--html', html, '--json', '--no-config'], {
+        cwd: root, encoding: 'utf8', env: { ...process.env, AW_SKILL_EVAL_CONFIG: config, XDG_CONFIG_HOME: root },
+      })
+      expect(res.status, res.stdout).toBe(2)
+      expect(JSON.parse(res.stdout)).toMatchObject({ code: 'invalidArguments', message: expect.stringMatching(/HTML/) })
+    }
+    expect(await readFile(config, 'utf8')).toBe('{}')
+    await expect(stat(path.join(root, 'out'))).rejects.toMatchObject({ code: 'ENOENT' })
+  } finally {
+    await removeTempDir(root)
+  }
 })

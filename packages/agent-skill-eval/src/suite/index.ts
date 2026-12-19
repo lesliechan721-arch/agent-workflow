@@ -42,7 +42,11 @@ const file = (x: unknown) => {
 };
 const pattern = (x: unknown) => {
   string(x);
-  new RegExp(x as string);
+  try {
+    new RegExp(x as string);
+  } catch {
+    ensure(false, 'regular expression');
+  }
 };
 const strings = list(string);
 const split = one('train', 'validation', 'regression', 'capability', 'sanity');
@@ -134,6 +138,30 @@ function check(value: unknown): void {
   c.required ??= true;
 }
 
+function scriptedStep(step: unknown) {
+  if (typeof step === 'string') return string(step);
+  if (step && typeof step === 'object' && 'branches' in step)
+    return shape({
+      branches: list(shape({ matchPattern: pattern, reply: string }), 1),
+      'defaultReply?': string,
+    })(step);
+  return shape({ 'matchPattern?': pattern, reply: string })(step);
+}
+
+function interactionSpec(value: unknown) {
+  const mode = value && typeof value === 'object' && 'mode' in value && value.mode;
+  switch (mode) {
+    case 'scripted':
+      return shape({ mode: string, replies: list(scriptedStep, 1), 'maxTurns?': integer() })(value);
+    case 'simulated-user':
+      return shape({
+        mode: string, persona: string, goal: string, stopCondition: string, 'maxTurns?': integer(),
+      })(value);
+    default:
+      return shape({ mode: one('single-turn') })(value);
+  }
+}
+
 export function parseSuite(input: unknown): EvalSuiteV1 {
   const suite = structuredClone(input) as EvalSuiteV1;
   shape({
@@ -164,18 +192,7 @@ export function parseSuite(input: unknown): EvalSuiteV1 {
           'setupCommands?': strings,
           'pathPrepend?': list(file),
         }),
-        'interaction?': (x) =>
-          (x as { mode: string })?.mode === 'scripted'
-            ? shape({
-                mode: one('scripted'),
-                replies: list(
-                  (y) =>
-                    typeof y === 'string' ? string(y) : shape({ 'matchPattern?': pattern, reply: string })(y),
-                  1,
-                ),
-                'maxTurns?': integer(),
-              })(x)
-            : shape({ mode: one('single-turn') })(x),
+        'interaction?': interactionSpec,
         'stopPolicy?': (x) =>
           (x as { kind: string })?.kind === 'turn-complete'
             ? shape({ kind: one('turn-complete') })(x)
@@ -192,6 +209,13 @@ export function parseSuite(input: unknown): EvalSuiteV1 {
   })(suite);
   unique(suite.cases.map((c) => c.id));
   for (const c of suite.cases) {
+    const interaction = c.interaction;
+    if (interaction && interaction.mode !== 'single-turn') {
+      const maxTurns = interaction.maxTurns ?? suite.suite.defaults?.maxTurns ?? 6;
+      if (interaction.mode === 'simulated-user')
+        ensure(maxTurns >= 2 && maxTurns <= 20, 'simulated-user maxTurns (expected 2..20)');
+      c.interaction = { ...interaction, maxTurns };
+    }
     ensure(
       c.checks.some((check) => check.required),
       'required check',
@@ -233,9 +257,7 @@ export async function loadSuites(files: string[], timeout = 300000): Promise<Res
           expectedHashes[x.expectedFile] = sha(await fs.readFile(await safePath(root, x.expectedFile)));
         }
       const interaction = c.interaction ?? { mode: 'single-turn' };
-      const maxTurns =
-        (interaction.mode === 'scripted' && interaction.maxTurns) || suite.defaults?.maxTurns || 6;
-      if (interaction.mode === 'scripted') interaction.maxTurns = maxTurns;
+      const maxTurns = interaction.mode === 'single-turn' ? (suite.defaults?.maxTurns ?? 6) : interaction.maxTurns!;
       const timeoutMs = suite.defaults?.timeoutMs ?? timeout;
       const stopPolicy = c.stopPolicy ?? { kind: 'turn-complete' };
       const gradingPolicy = {

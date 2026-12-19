@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "action": { "type": "string", "enum": ["reply", "stop"] },
+    "reply": { "type": ["string", "null"] },
+    "reason": { "type": "string" }
+  },
+  "required": ["action", "reply", "reason"],
+  "additionalProperties": false
+}

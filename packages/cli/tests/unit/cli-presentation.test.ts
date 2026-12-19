@@ -23,7 +23,7 @@ describe('public CLI presentation boundary', () => {
       });
     const actual = leaves(buildProgram());
     expect(NON_RESULT_BYPASS_COMMAND_IDS.filter((id) => id.startsWith('dev.eval.')).sort()).toEqual([
-      'dev.eval.cases', 'dev.eval.config', 'dev.eval.doctor', 'dev.eval.drivers',
+      'dev.eval.cases', 'dev.eval.compare', 'dev.eval.config', 'dev.eval.doctor', 'dev.eval.drivers',
       'dev.eval.regrade', 'dev.eval.report', 'dev.eval.run', 'dev.eval.version',
     ]);
     expect(actual.sort()).toEqual([...PUBLIC_RESULT_COMMAND_IDS.filter((id) => id !== 'help' && id !== 'version'),

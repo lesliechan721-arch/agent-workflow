@@ -21,6 +21,7 @@ const EXPECTED_AW_EVAL_PASSTHROUGH_COMMANDS = [
   'dev.eval.doctor',
   'dev.eval.run',
   'dev.eval.regrade',
+  'dev.eval.compare',
   'dev.eval.report',
   'dev.eval.version',
 ]
@@ -36,7 +37,18 @@ const EXPECTED_EVAL_BIN_COMMANDS = [
   'config unset',
   'run',
   'regrade',
+  'compare',
   'report',
+]
+const EXPECTED_EVAL_SCHEMAS = [
+  ['judge-output', 'judge-output.schema.json'],
+  ['compare-output', 'compare-output.schema.json'],
+  ['simulated-user-output', 'simulated-user-output.schema.json'],
+]
+const EXPECTED_AW_SKILL_EVAL_CAPABILITIES = [
+  'aw.skill-eval.v4',
+  'aw.skill-eval.v5',
+  'aw.skill-eval.v6',
 ]
 const runnerSkillFiles = new Set([
   'README.md',
@@ -66,8 +78,12 @@ const inlineReferences = new Set([
   'aw dev eval run',
   'aw dev eval regrade',
   'aw dev eval regrade <runDir>',
+  'aw dev eval compare',
+  'aw dev eval compare <runDir>',
   'aw dev eval report',
   'aw dev eval report --html',
+  'aw dev eval report --compare',
+  'aw dev eval report --no-reveal',
   'aw-skill-eval',
   'aw-skill-eval ...',
   'aw-skill-eval version',
@@ -78,6 +94,8 @@ const inlineReferences = new Set([
   'aw-skill-eval run',
   'aw-skill-eval regrade',
   'aw-skill-eval regrade <runDir>',
+  'aw-skill-eval compare',
+  'aw-skill-eval compare <runDir>',
   'aw-skill-eval report --html',
 ])
 const evalSubcommandPatterns = [
@@ -93,11 +111,15 @@ const evalSubcommandPatterns = [
   /^config unset default-judge(?: \[--config <file>\])?(?: \[--json\]| --json)$/u,
   /^drivers inspect(?: \[driver\[\/preset\](?:\[:model(?:\[@effort\])?\]|:model(?:\[@effort\])?)\])?(?: \[--agent <spec>\])?(?: \[--models\]| --models)?(?: \[--acp-command <arg>\.\.\.\])?(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
   /^doctor(?: \[--models\]| --models)?(?: \[--config <file>\])?(?: \[--no-config\])? --json$/u,
-  /^run --plan <plan\.json>(?: \[--suite <file>\.\.\.\])?(?: \[--target <preset>\.\.\.\])?(?: \[--tier <tier>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
-  /^run --plan <plan\.json> --out <new-run-dir>(?: \[--suite <file>\.\.\.\])?(?: \[--target <preset>\.\.\.\])?(?: \[--tier <tier>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--grade-id <id>\])?(?: \[--allow-unrestricted-judge\])?(?: \[--html <report\.html>\])? --json$/u,
+  /^run --plan <plan\.json>(?: \[--suite <file>\.\.\.\])?(?: \[--target <preset>\.\.\.\])?(?: \[--tier <tier>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--user-simulator <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
+  /^run --plan <plan\.json> --out <new-run-dir>(?: \[--suite <file>\.\.\.\])?(?: \[--target <preset>\.\.\.\])?(?: \[--tier <tier>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--user-simulator <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--grade-id <id>\])?(?: \[--allow-unrestricted-judge\])?(?: \[--html <report\.html>\])? --json$/u,
   /^regrade <run-dir>(?: \[--suite <updated\.json>\.\.\.\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--allow-partial\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
   /^regrade <run-dir>(?: \[--suite <updated\.json>\.\.\.\])?(?: \[--grade-id <id>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--strict-isolation\])?(?: \[--allow-partial\])?(?: \[--allow-unrestricted-judge\])?(?: \[--html <report\.html>\])?(?: \[--compare-grade <base-id>\])? --json$/u,
-  /^report <run-dir>(?: \[--grade <id>\])?(?: \[--compare-grade <base-id>\])?(?: \[--html <report\.html>\]| --html <report\.html>)? --json$/u,
+  /^compare <run-dir>(?: \[--cells <cellA,cellB>\])?(?: \[--compare-id <id>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--criteria <text-or-file>\])?(?: \[--include-trajectory\])?(?: \[--allow-partial\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
+  /^compare <run-dir>(?: \[--cells <cellA,cellB>\])?(?: \[--compare-id <id>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--criteria <text-or-file>\])?(?: \[--include-trajectory\])?(?: \[--allow-partial\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])?(?: \[--html <report\.html>\]| --html <report\.html>)?(?: \[--no-reveal\]| --no-reveal)? --json$/u,
+  /^compare <run-dir-a> <run-dir-b>(?: \[--cell-a <id>\])?(?: \[--cell-b <id>\])?(?: \[--out <new-dir>\])?(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--criteria <text-or-file>\])?(?: \[--include-trajectory\])?(?: \[--allow-partial\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])? --dry-run --json$/u,
+  /^compare <run-dir-a> <run-dir-b>(?: \[--cell-a <id>\])?(?: \[--cell-b <id>\])? --out <new-dir>(?: \[--judge <spec-or-preset>\])?(?: \[--config <file>\])?(?: \[--no-config\])?(?: \[--criteria <text-or-file>\])?(?: \[--include-trajectory\])?(?: \[--allow-partial\])?(?: \[--strict-isolation\])?(?: \[--allow-unrestricted-judge\])?(?: \[--html <report\.html>\]| --html <report\.html>)?(?: \[--no-reveal\]| --no-reveal)? --json$/u,
+  /^report <run-dir>(?: \[--grade <id>\])?(?: \[--compare-grade <base-id>\])?(?: \[--compare <id>\])?(?: \[--html <report\.html>\]| --html <report\.html>)?(?: \[--no-reveal\]| --no-reveal)? --json$/u,
 ]
 const allowedAwCommands = [
   /^aw dev eval materialize --help$/u,
@@ -367,11 +389,12 @@ export async function assertRunnerSkillBundle(skillRoot) {
     } else if (extension === '.json') {
       const value = JSON.parse(await readFile(path.join(canonicalRoot, entry), 'utf8'))
       const capabilities = value.requiredCapabilities
-      const required = ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.cli-output.v2']
+      const required = [...EXPECTED_AW_SKILL_EVAL_CAPABILITIES, 'aw.cli-output.v2']
+      const allowedEvalCapabilities = new Set(EXPECTED_AW_SKILL_EVAL_CAPABILITIES)
       if (!Array.isArray(capabilities)
         || required.some((id) => !capabilities.includes(id))
-        || capabilities.some((id) => id.startsWith('aw.skill-eval.') && id !== 'aw.skill-eval.v4' && id !== 'aw.skill-eval.v5')) {
-        fail('Runner requires aw.skill-eval.v4, aw.skill-eval.v5, and aw.cli-output.v2.')
+        || capabilities.some((id) => id.startsWith('aw.skill-eval.') && !allowedEvalCapabilities.has(id))) {
+        fail('Runner requires aw.skill-eval.v4, aw.skill-eval.v5, aw.skill-eval.v6, and aw.cli-output.v2.')
       }
       if (containsSchemaMarker(value)) {
         fail(`Runner final Skill contains a machine schema marker: ${entry}`)
@@ -441,14 +464,15 @@ export async function verifyEvalRuntimeOwner() {
     helpCommands.some((entry) => entry.command === command && entry.passthroughExitCode === true),
   )
   if (
-    !IMPLEMENTED_AW_CAPABILITIES.includes('aw.skill-eval.v4')
-    || !IMPLEMENTED_AW_CAPABILITIES.includes('aw.skill-eval.v5')
+    EXPECTED_AW_SKILL_EVAL_CAPABILITIES.some((id) => !IMPLEMENTED_AW_CAPABILITIES.includes(id))
     || help.status !== 'success'
     || helpCommands.length !== EXPECTED_AW_EVAL_PASSTHROUGH_COMMANDS.length + 1
     || !hasMaterialize
     || !hasAllForwarded
   ) {
-    fail('AW must expose aw.skill-eval.v4 and aw.skill-eval.v5 through aw dev eval materialize and the 8 forwarded Eval subcommands.')
+    fail(
+      `AW must expose ${EXPECTED_AW_SKILL_EVAL_CAPABILITIES.join(', ')} through aw dev eval materialize and the ${EXPECTED_AW_EVAL_PASSTHROUGH_COMMANDS.length} forwarded Eval subcommands.`,
+    )
   }
 
   const evalHelp = await captureCommand(process.execPath, [path.join(evalRoot, 'dist/bin.js'), '--help'])
@@ -461,16 +485,23 @@ export async function verifyEvalRuntimeOwner() {
   ) {
     fail('Unexpected Eval command surface.')
   }
-  for (const name of ['loadSuites', 'runPlan', 'regrade', 'renderHtmlReport']) {
+  for (const name of ['loadSuites', 'runPlan', 'regrade', 'compareRuns', 'renderHtmlReport']) {
     if (typeof evalApi[name] !== 'function') fail('Missing Eval owner export ' + name)
   }
 
-  const schema = 'judge-output.schema.json'
-  const digest = sha256(await readFile(path.join(evalRoot, 'schemas', schema)))
   const schemaRoot = path.join(evalRoot, 'dist/schemas')
   const digests = JSON.parse(await readFile(path.join(schemaRoot, 'digests.json'), 'utf8'))
-  if (digests['judge-output'] !== digest || sha256(await readFile(path.join(schemaRoot, schema))) !== digest) {
-    fail('Bundled judge output schema digest does not match its source.')
+  const expectedDigestKeys = EXPECTED_EVAL_SCHEMAS.map(([name]) => name).sort()
+  if (JSON.stringify(Object.keys(digests).sort()) !== JSON.stringify(expectedDigestKeys)) {
+    fail(`Bundled schema digest keys mismatch: expected ${expectedDigestKeys.join(', ')}.`)
+  }
+  const schemas = []
+  for (const [name, schemaFile] of EXPECTED_EVAL_SCHEMAS) {
+    const digest = sha256(await readFile(path.join(evalRoot, 'schemas', schemaFile)))
+    if (digests[name] !== digest || sha256(await readFile(path.join(schemaRoot, schemaFile))) !== digest) {
+      fail(`Bundled ${name} schema digest does not match its source.`)
+    }
+    schemas.push({ name, digest })
   }
 
   const closureValidator = await import(pathToFileURL(closureValidatorPath).href)
@@ -505,8 +536,8 @@ export async function verifyEvalRuntimeOwner() {
       version: packageJson.version,
     },
     cliImportBoundary,
-    schemas: [{ name: 'judge-output', digest }],
-    capabilities: ['aw.skill-eval.v4', 'aw.skill-eval.v5'],
+    schemas,
+    capabilities: [...EXPECTED_AW_SKILL_EVAL_CAPABILITIES],
     commands,
     runnerBundles,
     cleanTarballBins: {

@@ -1,9 +1,15 @@
 import { resolveAcpPreset, validModel } from '../validate.js';
 import { ensure, EvalError } from '../common.js';
-import type { EvalDriverEvent, EvalSession, EvalSessionRequest } from '../types.js';
+import type { ConfiguredAcpPresetId, EvalDriverEvent, EvalSession, EvalSessionRequest } from '../types.js';
 import { redactor } from '../runner/environment.js';
 import { connect } from './process.js';
 import { pendingSkills, usage } from './events.js';
+
+export const acpCommands = {
+  agy: ['agy', 'acp'],
+  opencode: ['opencode', 'acp'],
+  copilot: ['copilot', '--acp', '--no-auto-update', '--disable-builtin-mcps', '--no-custom-instructions'],
+} as const satisfies Record<ConfiguredAcpPresetId, readonly string[]>;
 
 type ConfigOption = { category?: string; id?: string; currentValue?: unknown };
 
@@ -27,10 +33,13 @@ export async function acpSession(
   onOpened?: (data: unknown) => void,
 ): Promise<EvalSession> {
   const scrub = request.scrub ?? redactor();
-  const custom = resolveAcpPreset(request) === 'custom';
-  ensure(!custom || request.acpCommand?.length, 'custom ACP command');
+  const preset = resolveAcpPreset(request);
+  const command = preset === 'custom' ? request.acpCommand : acpCommands[preset];
+  ensure(command?.length, 'custom ACP command');
+  const shared = preset === 'custom' ||
+    (preset === 'copilot' && request.env.HOME !== request.isolation?.trialHomeDir);
   const channel = await connect(
-    [...(custom ? request.acpCommand! : ['agy', 'acp']), ...(request.extraArgs ?? [])],
+    [...command, ...(request.extraArgs ?? [])],
     request,
     request.scrub,
   );
@@ -91,16 +100,18 @@ export async function acpSession(
     ensure(typeof sessionId === 'string' && sessionId, 'ACP sessionId');
     onOpened?.(opened);
     let model = confirmedModel(opened);
+    let configOptions: ConfigOption[] | undefined = opened.configOptions;
     for (const [category, value] of [
       ['model', request.model],
       ['thought_level', request.effort],
     ]) {
-      const option = opened.configOptions?.find((o: { category: string }) => o.category === category);
+      const option = configOptions?.find((o) => o.category === category);
       if (!value || option?.currentValue === value || (category === 'model' && model === value)) continue;
       if (!option && category !== 'model') throw new EvalError('unsupportedEffort');
       const reply = option
         ? await rpc('session/set_config_option', { sessionId, configId: option.id, value })
         : await rpc('session/set_model', { sessionId, modelId: value });
+      if (category === 'model' && Array.isArray(reply.configOptions)) configOptions = reply.configOptions;
       // Acknowledging a setter is not an observation of the active model.
       const next = confirmedModel(reply, category === 'model' ? option?.id : undefined);
       if (category === 'model' || next !== null) model = next;
@@ -115,7 +126,7 @@ export async function acpSession(
     return {
       sessionId,
       runtimeCapabilities: {
-        actualIsolation: custom ? 'host-shared' : 'strict',
+        actualIsolation: shared ? 'host-shared' : 'strict',
         actualJudgeSafety: 'advisory',
         readonlyFsEnforced: 'none',
         toolTrace: 'complete',
@@ -177,7 +188,7 @@ export async function acpSession(
               const callId = u.toolCallId;
               const name =
                 u.name ??
-                u.rawInput?.name ??
+                (typeof u.rawInput?.skill === 'string' ? 'skill' : u.rawInput?.name) ??
                 calls.get(callId) ??
                 (u.kind === 'read' ? 'read_file' : (u.title ?? u.kind));
               const args = u.args ?? u.rawInput?.args ?? u.rawInput ?? { path: u.locations?.[0]?.path };
