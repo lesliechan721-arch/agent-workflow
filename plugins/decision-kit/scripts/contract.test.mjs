@@ -62,6 +62,66 @@ async function readSuites(root, skillName) {
   return Promise.all(files.map(name => readJson(path.join(dir, name))));
 }
 
+function assertScriptedReplyStep(step) {
+  if (typeof step === 'string') {
+    assert.ok(step.trim().length > 0);
+    return;
+  }
+  assert.ok(step && typeof step === 'object' && !Array.isArray(step));
+  if ('branches' in step) {
+    assert.equal(Object.hasOwn(step, 'reply'), false);
+    assert.equal(Object.hasOwn(step, 'matchPattern'), false);
+    assert.ok(Array.isArray(step.branches) && step.branches.length > 0);
+    for (const branch of step.branches) {
+      assert.ok(branch && typeof branch === 'object' && !Array.isArray(branch));
+      assert.equal(typeof branch.matchPattern, 'string');
+      assert.ok(branch.matchPattern.trim().length > 0);
+      new RegExp(branch.matchPattern);
+      assert.equal(typeof branch.reply, 'string');
+      assert.ok(branch.reply.trim().length > 0);
+    }
+    if (step.defaultReply !== undefined) {
+      assert.equal(typeof step.defaultReply, 'string');
+      assert.ok(step.defaultReply.trim().length > 0);
+    }
+    return;
+  }
+  assert.equal(typeof step.reply, 'string');
+  assert.ok(step.reply.trim().length > 0);
+  if (step.matchPattern !== undefined) {
+    assert.equal(typeof step.matchPattern, 'string');
+    assert.ok(step.matchPattern.trim().length > 0);
+    new RegExp(step.matchPattern);
+  }
+}
+
+function assertBehaviorInteractionContract(interaction, rubric, suiteDefaults = {}) {
+  assert.ok(interaction && typeof interaction === 'object' && !Array.isArray(interaction));
+  if (interaction.mode === 'scripted') {
+    assert.ok(Array.isArray(interaction.replies) && interaction.replies.length > 0);
+    for (const step of interaction.replies) {
+      assertScriptedReplyStep(step);
+    }
+    assert.ok(Number.isSafeInteger(interaction.maxTurns) && interaction.replies.length < interaction.maxTurns);
+    assert.ok(rubric.evidence.includes('trajectory-summary'));
+    return;
+  }
+  if (interaction.mode === 'simulated-user') {
+    for (const field of ['persona', 'goal', 'stopCondition']) {
+      assert.equal(typeof interaction[field], 'string', `simulated-user.${field} must be a string`);
+      assert.ok(interaction[field].trim().length > 0, `simulated-user.${field} must be non-empty`);
+    }
+    const maxTurns = interaction.maxTurns ?? suiteDefaults.maxTurns ?? 6;
+    assert.ok(
+      Number.isSafeInteger(maxTurns) && maxTurns >= 2 && maxTurns <= 20,
+      `simulated-user.maxTurns must be an integer in 2..20, got ${String(maxTurns)}`,
+    );
+    assert.ok(rubric.evidence.includes('trajectory-summary'));
+    return;
+  }
+  assert.fail(`Unsupported behavior interaction mode: ${String(interaction.mode)}`);
+}
+
 const context = await resolveContext();
 
 test('manifest exposes a static decision plugin with human-content and agent-subagent dependencies', async () => {
@@ -130,14 +190,144 @@ test('decision suites have unique cases and resolvable participants and fixtures
           const rubric = entry.checks.find(check => check.kind === 'judge-rubric');
           assert.ok(rubric.criterion.trim());
           if (entry.interaction) {
-            assert.equal(entry.interaction.mode, 'scripted');
-            assert.ok(entry.interaction.replies.length > 0);
-            assert.ok(entry.interaction.replies.length < entry.interaction.maxTurns);
-            assert.ok(rubric.evidence.includes('trajectory-summary'));
+            assertBehaviorInteractionContract(entry.interaction, rubric, suite.defaults);
           }
         }
       }
     }
+  }
+});
+
+test('behavior interaction contract validates scripted branches and rejects invalid simulated-user configs', () => {
+  const validRubric = { evidence: ['final-output', 'trajectory-summary'] };
+  assert.doesNotThrow(() => {
+    assertBehaviorInteractionContract(
+      {
+        mode: 'scripted',
+        replies: [
+          {
+            branches: [{ matchPattern: '下载|离线', reply: '暂不定下载规则。' }],
+            defaultReply: '保留未决。',
+          },
+        ],
+        maxTurns: 2,
+      },
+      validRubric,
+    );
+  });
+  assert.throws(() => {
+    assertBehaviorInteractionContract(
+      {
+        mode: 'scripted',
+        replies: [{ branches: [], defaultReply: 'fallback' }],
+        maxTurns: 2,
+      },
+      validRubric,
+    );
+  });
+  assert.throws(() => {
+    assertBehaviorInteractionContract(
+      {
+        mode: 'scripted',
+        replies: [{ branches: [{ matchPattern: '[invalid', reply: 'ok' }] }],
+        maxTurns: 2,
+      },
+      validRubric,
+    );
+  });
+  assert.throws(() => {
+    assertBehaviorInteractionContract(
+      {
+        mode: 'scripted',
+        replies: [{ branches: [{ matchPattern: 'ok', reply: 'a' }], reply: 'conflict' }],
+        maxTurns: 2,
+      },
+      validRubric,
+    );
+  });
+
+  for (const maxTurns of [2, 6, 20, undefined]) {
+    assert.doesNotThrow(() => {
+      assertBehaviorInteractionContract(
+        {
+          mode: 'simulated-user',
+          persona: '产品负责人',
+          goal: '确认服务拆分优先级',
+          stopCondition: '确认最终决策记录并结束',
+          ...(maxTurns === undefined ? {} : { maxTurns }),
+        },
+        validRubric,
+      );
+    });
+  }
+
+  for (const invalid of [
+    { mode: 'simulated-user', goal: 'g', stopCondition: 's', maxTurns: 4 },
+    { mode: 'simulated-user', persona: 'p', goal: '   ', stopCondition: 's', maxTurns: 4 },
+    { mode: 'simulated-user', persona: 'p', goal: 'g', maxTurns: 4 },
+    { mode: 'simulated-user', persona: 'p', goal: 'g', stopCondition: 's', maxTurns: 1 },
+    { mode: 'simulated-user', persona: 'p', goal: 'g', stopCondition: 's', maxTurns: 21 },
+    { mode: 'simulated-user', persona: 'p', goal: 'g', stopCondition: 's', maxTurns: 3.5 },
+  ]) {
+    assert.throws(() => assertBehaviorInteractionContract(invalid, validRubric));
+  }
+  assert.throws(() => {
+    assertBehaviorInteractionContract(
+      {
+        mode: 'simulated-user',
+        persona: 'p',
+        goal: 'g',
+        stopCondition: 's',
+        maxTurns: 4,
+      },
+      { evidence: ['final-output'] },
+    );
+  });
+});
+
+test('decision-grill migrated multi-turn suites declare scripted branches and simulated-user contracts', async () => {
+  const suites = await readSuites(context.sourceRoot, 'decision-grill');
+  const byKey = new Map(
+    suites.flatMap(({ suite, cases }) => cases.map(entry => [`${suite.id}::${entry.id}`, entry])),
+  );
+
+  const deferredRisk = byKey.get('decision-grill-behavior::natural-deferred-risk');
+  assert.ok(deferredRisk, 'natural-deferred-risk must remain in decision-grill-behavior');
+  assert.equal(deferredRisk.interaction?.mode, 'scripted');
+
+  const expectedScriptedBranches = [
+    'decision-grill-behavior::natural-access-frontier',
+    'decision-grill-sustained-interview::blocked-evidence-keeps-other-decisions-open',
+    'decision-grill-sustained-interview::vague-answer-needs-a-concrete-consequence',
+  ];
+  for (const key of expectedScriptedBranches) {
+    const entry = byKey.get(key);
+    assert.ok(entry, `missing migrated scripted-branches case: ${key}`);
+    assert.equal(entry.interaction?.mode, 'scripted', `${key} must use scripted mode`);
+    assert.ok(
+      entry.interaction.replies.some(
+        step =>
+          step &&
+          typeof step === 'object' &&
+          Array.isArray(step.branches) &&
+          step.branches.length > 0 &&
+          typeof step.defaultReply === 'string' &&
+          step.defaultReply.trim().length > 0,
+      ),
+      `${key} must declare at least one branches + defaultReply step`,
+    );
+  }
+
+  const expectedSimulatedUsers = [
+    'decision-grill-behavior::natural-owner-choice',
+    'decision-grill-decision-frame::standalone-record',
+    'decision-grill-sustained-interview::open-topic-continues-without-nudges',
+    'decision-grill-sustained-interview::frontier-survives-question-batches',
+  ];
+  for (const key of expectedSimulatedUsers) {
+    const entry = byKey.get(key);
+    assert.ok(entry, `missing migrated simulated-user case: ${key}`);
+    assert.equal(entry.interaction?.mode, 'simulated-user', `${key} must use simulated-user mode`);
   }
 });
 

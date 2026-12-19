@@ -57,7 +57,7 @@ function runAw(args, { cwd, env } = {}) {
   return spawnSync(launcher.target, args, options);
 }
 
-function hasEvalV5Cli() {
+function hasEvalV6Cli() {
   const launcher = resolveAwLauncher();
   if (launcher.explicit) return true;
   const help = runAw(['dev', 'eval', '--help', '--json']);
@@ -67,6 +67,7 @@ function hasEvalV5Cli() {
     const commands = parsed?.data?.commands;
     return Array.isArray(commands)
       && commands.some((entry) => entry?.command === 'dev.eval.regrade')
+      && commands.some((entry) => entry?.command === 'dev.eval.compare')
       && commands.some((entry) => entry?.command === 'dev.eval.report');
   } catch {
     return false;
@@ -83,16 +84,17 @@ function materializeCaseFiles(baseDir, entry) {
   return dir;
 }
 
-test('publishes one zero-dependency auto-invocable Skill for aw.skill-eval.v4/v5 with valid metadata and clean bundle closure', () => {
+test('publishes one zero-dependency auto-invocable Skill for aw.skill-eval.v4/v5/v6 with valid metadata and clean bundle closure', () => {
   const manifest = JSON.parse(readFileSync(path.join(root, '.agents-plugin', 'plugin.json'), 'utf8'));
   assert.equal(manifest.name, 'aw-skill-eval-runner');
   assert.deepEqual(manifest.dependencies ?? [], []);
   assert.ok(manifest.requires.aw.capabilities.includes('aw.skill-eval.v4'));
   assert.ok(manifest.requires.aw.capabilities.includes('aw.skill-eval.v5'));
+  assert.ok(manifest.requires.aw.capabilities.includes('aw.skill-eval.v6'));
   assert.ok(manifest.requires.aw.capabilities.includes('aw.cli-output.v2'));
   assert.deepEqual(
     manifest.requires.aw.capabilities.filter((id) => id.startsWith('aw.skill-eval.')).sort(),
-    ['aw.skill-eval.v4', 'aw.skill-eval.v5'],
+    ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6'],
   );
 
   const expectedFiles = [
@@ -158,10 +160,11 @@ test('publishes one zero-dependency auto-invocable Skill for aw.skill-eval.v4/v5
   assert.ok(Array.isArray(receipt.requiredCapabilities));
   assert.ok(receipt.requiredCapabilities.includes('aw.skill-eval.v4'));
   assert.ok(receipt.requiredCapabilities.includes('aw.skill-eval.v5'));
+  assert.ok(receipt.requiredCapabilities.includes('aw.skill-eval.v6'));
   assert.ok(receipt.requiredCapabilities.includes('aw.cli-output.v2'));
   assert.deepEqual(
     receipt.requiredCapabilities.filter((id) => id.startsWith('aw.skill-eval.')).sort(),
-    ['aw.skill-eval.v4', 'aw.skill-eval.v5'],
+    ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6'],
   );
 });
 
@@ -203,7 +206,28 @@ test('diagnostic-cases inline fixtures match real Grade/CheckResult schema and p
   assert.match(judgeCheck.checkDigest ?? '', /^sha256:[0-9a-f]{64}$/u);
   assert.match(judgeCheck.diagnostic ?? '', /authentication expired.*redacted/u);
 
-  if (!hasEvalV5Cli()) {
+  const compareCase = byId.get('compare_blind_dry_run_and_no_spoiler');
+  assert.ok(compareCase, 'missing compare_blind_dry_run_and_no_spoiler case');
+  const compareSummaryRaw = compareCase.workspace.files['frozen-run/comparisons/c1/summary.json'];
+  const compareComparisonRaw = compareCase.workspace.files['frozen-run/comparisons/c1/comparison.json'];
+  const compareRevealRaw = compareCase.workspace.files['frozen-run/comparisons/c1/reveal-map.json'];
+  assert.equal(typeof compareSummaryRaw, 'string', 'missing frozen-run/comparisons/c1/summary.json');
+  assert.equal(typeof compareComparisonRaw, 'string', 'missing frozen-run/comparisons/c1/comparison.json');
+  assert.equal(typeof compareRevealRaw, 'string', 'missing frozen-run/comparisons/c1/reveal-map.json');
+  const compareSummary = JSON.parse(compareSummaryRaw);
+  const compareComparison = JSON.parse(compareComparisonRaw);
+  const compareReveal = JSON.parse(compareRevealRaw);
+  assert.equal(compareComparison.schemaVersion, 'aw.eval-compare.v1');
+  assert.equal(compareReveal.schemaVersion, 'aw.eval-compare-reveal.v1');
+  assert.equal(compareSummary.totalPairs, 1);
+  assert.equal(compareSummary.positionBiasCount, 1);
+  assert.equal(Object.hasOwn(compareSummary, 'sideAWins'), false);
+  assert.equal(Object.hasOwn(compareSummary, 'sideBWins'), false);
+
+  const simUserCase = byId.get('simulated_user_always_requires_confirmation');
+  assert.ok(simUserCase, 'missing simulated_user_always_requires_confirmation case');
+
+  if (!hasEvalV6Cli()) {
     return;
   }
 
@@ -275,4 +299,101 @@ test('diagnostic-cases inline fixtures match real Grade/CheckResult schema and p
   assert.equal(htmlJson.gradeId, 'v1');
   const htmlContent = readFileSync(htmlPath, 'utf8');
   assert.match(htmlContent, /codex authentication expired \(token redacted\); re-authenticate before regrade/u);
+
+  const compareDir = materializeCaseFiles(sandbox, compareCase);
+  const compareDry = runAw([
+    'dev', 'eval', 'compare', 'frozen-run',
+    '--compare-id', 'c2',
+    '--judge', 'codex:gpt-5.4@high',
+    '--no-config', '--dry-run', '--json',
+  ], { cwd: compareDir });
+  assert.equal(compareDry.status, 0, compareDry.stderr || compareDry.stdout);
+  const compareDryReport = JSON.parse(compareDry.stdout);
+  assert.equal(compareDryReport.schemaVersion, 'aw.eval-dry-run.v1');
+  assert.equal(compareDryReport.mode, 'compare');
+  assert.equal(compareDryReport.pairedCount, 1);
+  assert.equal(compareDryReport.estimatedCalls.maxJudgeCalls, 2);
+  assert.equal(compareDryReport.autoAuthorizeLimit, 20);
+  assert.equal(compareDryReport.canAutoAuthorizeForExplicitUserRequest, true);
+  assert.ok(typeof compareDryReport.humanSummary === 'string' && compareDryReport.humanSummary.trim().length > 0);
+
+  const blindHtmlPath = path.join(sandbox, 'blind-c1.html');
+  const blindReport = runAw([
+    'dev', 'eval', 'report', 'frozen-run',
+    '--compare', 'c1',
+    '--html', blindHtmlPath,
+    '--no-reveal', '--json',
+  ], { cwd: compareDir });
+  assert.equal(blindReport.status, 0, blindReport.stderr || blindReport.stdout);
+  const blindModel = JSON.parse(blindReport.stdout);
+  assert.equal(blindModel.mode, 'compare-only');
+  assert.equal(blindModel.blindOnly, true);
+  assert.equal(blindModel.summary.totalPairs, 1);
+  assert.equal(blindModel.summary.positionBiasCount, 1);
+  assert.equal(blindModel.comparisons[0].revealable, false);
+  const blindHtmlContent = readFileSync(blindHtmlPath, 'utf8');
+  assert.equal(blindHtmlContent.includes('baseline__codex-main'), false);
+  assert.equal(blindHtmlContent.includes('candidate__codex-main'), false);
+
+  const simUserDir = materializeCaseFiles(sandbox, simUserCase);
+  const simUserDry = runAw([
+    'dev', 'eval', 'run', '--plan', 'plan.json', '--no-config', '--dry-run', '--json',
+  ], { cwd: simUserDir });
+  assert.equal(simUserDry.status, 0, simUserDry.stderr || simUserDry.stdout);
+  const simUserReport = JSON.parse(simUserDry.stdout);
+  assert.equal(simUserReport.schemaVersion, 'aw.eval-dry-run.v1');
+  assert.equal(simUserReport.mode, 'run');
+  assert.equal(simUserReport.estimatedCalls.subjectTrials, 1);
+  assert.equal(simUserReport.estimatedCalls.maxSubjectTurns, 3);
+  assert.equal(simUserReport.estimatedCalls.maxUserSimulatorCalls, 2);
+  assert.equal(simUserReport.estimatedCalls.maxEngineInvocations, 5);
+  assert.equal(simUserReport.estimatedCalls.hasMultiTurn, true);
+  assert.equal(simUserReport.userSimulator?.blocked, false);
+  assert.equal(simUserReport.canAutoAuthorizeForExplicitUserRequest, false);
+  assert.ok(simUserReport.blockingReasons.includes('multiTurnCostUnboundedByTurnCount'));
+  assert.match(simUserReport.humanSummary, /模拟用户.*含动态多轮须人工确认/u);
+});
+
+test('discover-cli-bin offline stubs expose aw.skill-eval.v6 / aw.eval-cli.v3 commands and all 6 built-in drivers', () => {
+  const fixtureDir = path.join(sourceRoot, 'skills', 'aw-skill-eval', 'evals', 'fixtures', 'discover-cli-bin');
+  const awStub = path.join(fixtureDir, 'aw');
+  const evalStub = path.join(fixtureDir, 'aw-skill-eval');
+
+  const awGroupHelp = spawnSync(process.execPath, [awStub, 'dev', 'eval', '--help', '--json'], { encoding: 'utf8' });
+  assert.equal(awGroupHelp.status, 0, awGroupHelp.stderr || awGroupHelp.stdout);
+  const groupCommands = JSON.parse(awGroupHelp.stdout).data?.commands ?? [];
+  assert.ok(
+    groupCommands.some((entry) => entry.command === 'dev.eval.compare' && entry.passthroughExitCode === true),
+    'discover-cli-bin/aw dev eval --help must advertise dev.eval.compare',
+  );
+
+  for (const [label, cmd, prefix] of [
+    ['aw', awStub, ['dev', 'eval']],
+    ['aw-skill-eval', evalStub, []],
+  ]) {
+    const version = spawnSync(process.execPath, [cmd, ...prefix, 'version', '--json'], { encoding: 'utf8' });
+    assert.equal(version.status, 0, `${label} version failed: ${version.stderr || version.stdout}`);
+    assert.deepEqual(JSON.parse(version.stdout).capabilities, ['aw.eval-cli.v2', 'aw.eval-cli.v3']);
+
+    const help = spawnSync(process.execPath, [cmd, ...prefix, 'compare', '--help'], { encoding: 'utf8' });
+    assert.equal(help.status, 0, `${label} compare --help failed: ${help.stderr || help.stdout}`);
+    const commands = JSON.parse(help.stdout).commands ?? [];
+    assert.ok(commands.some((line) => line.startsWith('compare ')), `${label} help must include compare`);
+    assert.ok(
+      commands.some((line) => line.startsWith('doctor ') && line.includes('--agent') && line.includes('--acp-command') && line.includes('--json')),
+      `${label} help must include full doctor options`,
+    );
+
+    const inspect = spawnSync(process.execPath, [cmd, ...prefix, 'drivers', 'inspect', '--models', '--json'], { encoding: 'utf8' });
+    assert.equal(inspect.status, 0, `${label} drivers inspect failed: ${inspect.stderr || inspect.stdout}`);
+    const drivers = JSON.parse(inspect.stdout).drivers ?? [];
+    const keys = drivers.map((entry) => (entry.acpPreset ? `${entry.driver}/${entry.acpPreset}` : entry.driver));
+    assert.deepEqual(keys, ['codex', 'pi', 'claude', 'acp/agy', 'acp/opencode', 'acp/copilot']);
+    const opencode = drivers.find((entry) => entry.acpPreset === 'opencode');
+    assert.equal(opencode?.credentialState, 'unknown');
+    assert.equal(opencode?.available, false);
+    const copilot = drivers.find((entry) => entry.acpPreset === 'copilot');
+    assert.equal(copilot?.credentialState, 'missing');
+    assert.equal(copilot?.available, false);
+  }
 });

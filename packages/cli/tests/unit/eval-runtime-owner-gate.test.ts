@@ -19,8 +19,8 @@ async function writeRunnerSkill(commands: string | string[]): Promise<string> {
   await fs.outputFile(path.join(root, 'SKILL.md'), [
     '---',
     'name: aw-skill-eval',
-    'description: Validate, inspect, dry-run, execute, regrade, report, and triage AW Agent Skill Evals.',
-    'compatibility: Requires aw supporting aw.skill-eval.v5 (bundling @lesliechan721/agent-skill-eval >=0.1.0), or standalone aw-skill-eval.',
+    'description: Validate, inspect, dry-run, execute, regrade, blind-compare, report, and triage AW Agent Skill Evals.',
+    'compatibility: Requires aw supporting aw.skill-eval.v6 (bundling @lesliechan721/agent-skill-eval >=0.1.0), or standalone aw-skill-eval.',
     '---',
     '',
     '```sh',
@@ -35,7 +35,7 @@ async function writeRunnerSkill(commands: string | string[]): Promise<string> {
   )
   await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
     schemaVersion: 1,
-    requiredCapabilities: ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.cli-output.v2'],
+    requiredCapabilities: ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6', 'aw.cli-output.v2'],
   })
   for (const name of ['triage', 'suite-and-plan', 'execution-and-safety']) {
     await fs.outputFile(path.join(root, 'references', name + '.md'), '# Reference\n')
@@ -76,24 +76,32 @@ describe('Eval runtime owner gate', () => {
     'aw dev eval doctor --json',
     'aw dev eval doctor [--models] [--config <file>] [--no-config] --json',
     'aw dev eval run --plan <plan.json> --dry-run --json',
-    'aw dev eval run --plan <plan.json> [--suite <file>...] [--target <preset>...] [--tier <tier>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-unrestricted-judge] --dry-run --json',
+    'aw dev eval run --plan <plan.json> [--suite <file>...] [--target <preset>...] [--tier <tier>] [--judge <spec-or-preset>] [--user-simulator <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-unrestricted-judge] --dry-run --json',
     'aw dev eval run --plan <plan.json> --out <new-run-dir> --json',
-    'aw dev eval run --plan <plan.json> --out <new-run-dir> [--suite <file>...] [--target <preset>...] [--tier <tier>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--grade-id <id>] [--allow-unrestricted-judge] [--html <report.html>] --json',
+    'aw dev eval run --plan <plan.json> --out <new-run-dir> [--suite <file>...] [--target <preset>...] [--tier <tier>] [--judge <spec-or-preset>] [--user-simulator <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--grade-id <id>] [--allow-unrestricted-judge] [--html <report.html>] --json',
     'aw dev eval regrade <run-dir> --dry-run --json',
     'aw dev eval regrade <run-dir> [--suite <updated.json>...] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-partial] [--allow-unrestricted-judge] --dry-run --json',
     'aw dev eval regrade <run-dir> --json',
     'aw dev eval regrade <run-dir> [--suite <updated.json>...] [--grade-id <id>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-partial] [--allow-unrestricted-judge] [--html <report.html>] [--compare-grade <base-id>] --json',
+    'aw dev eval compare <run-dir> --dry-run --json',
+    'aw dev eval compare <run-dir> [--cells <cellA,cellB>] [--compare-id <id>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] --dry-run --json',
+    'aw dev eval compare <run-dir> [--cells <cellA,cellB>] [--compare-id <id>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--html <report.html>] [--no-reveal] --json',
+    'aw dev eval compare <run-dir-a> <run-dir-b> [--cell-a <id>] [--cell-b <id>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] --dry-run --json',
+    'aw dev eval compare <run-dir-a> <run-dir-b> [--cell-a <id>] [--cell-b <id>] --out <new-dir> [--judge <spec-or-preset>] [--config <file>] [--no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--html <report.html>] [--no-reveal] --json',
     'aw dev eval report <run-dir> --json',
-    'aw dev eval report <run-dir> [--grade <id>] [--compare-grade <base-id>] [--html <report.html>] --json',
+    'aw dev eval report <run-dir> [--grade <id>] [--compare-grade <base-id>] [--compare <id>] [--html <report.html>] [--no-reveal] --json',
     'aw dev eval report <run-dir> [--grade <id>] [--compare-grade <base-id>] --html <report.html> --json',
+    'aw dev eval report <run-dir> [--compare <id>] --html <report.html> --no-reveal --json',
     'aw-skill-eval version --json',
     'aw-skill-eval cases validate <suite.json...> --json',
     'aw-skill-eval config show [--config <file>] [--no-config] --json',
     'aw-skill-eval drivers inspect --models --json',
     'aw-skill-eval doctor [--models] [--config <file>] [--no-config] --json',
-    'aw-skill-eval run --plan <plan.json> [--suite <file>...] [--target <preset>...] [--tier <tier>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-unrestricted-judge] --dry-run --json',
+    'aw-skill-eval run --plan <plan.json> [--suite <file>...] [--target <preset>...] [--tier <tier>] [--judge <spec-or-preset>] [--user-simulator <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-unrestricted-judge] --dry-run --json',
     'aw-skill-eval regrade <run-dir> [--strict-isolation] --dry-run --json',
-    'aw-skill-eval report <run-dir> --html <report.html> --json',
+    'aw-skill-eval compare <run-dir> [--cells <cellA,cellB>] [--compare-id <id>] --dry-run --json',
+    'aw-skill-eval compare <run-dir-a> <run-dir-b> [--cell-a <id>] [--cell-b <id>] --out <new-dir> [--no-reveal] --json',
+    'aw-skill-eval report <run-dir> [--compare <id>] --html <report.html> --no-reveal --json',
   ])('accepts a public command %s', async (command) => {
     await expect(assertRunnerSkillBundle(await writeRunnerSkill(command))).resolves.toBeDefined()
   })
@@ -111,6 +119,9 @@ describe('Eval runtime owner gate', () => {
     'aw-skill-eval run --plan <plan.json> --out <new-run-dir> --unsafe',
     'aw-skill-eval result validate <result> --spec <spec> --audit <audit>',
     'aw-skill-eval config show [--config <file> | --no-config] --json',
+    'aw dev eval compare <run-dir> [--cells <cellA,cellB> | --cell-a <id>] --json',
+    'aw dev eval compare <run-dir-a> <run-dir-b> --json',
+    'aw dev eval compare <run-dir> --unsafe --json',
   ])('rejects an undocumented invocation %s', async (command) => {
     await expect(assertRunnerSkillBundle(await writeRunnerSkill(command))).rejects.toThrow(/undocumented/u)
   })
@@ -159,17 +170,17 @@ describe('Eval runtime owner gate', () => {
   it('rejects missing references and stale capabilities', async () => {
     const root = await writeRunnerSkill('aw dev eval doctor --json')
     await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
-      requiredCapabilities: ['aw.skill-eval.v4', 'aw.cli-output.v2'],
-    })
-    await expect(assertRunnerSkillBundle(root)).rejects.toThrow('aw.skill-eval.v5')
-
-    await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
-      requiredCapabilities: ['aw.skill-eval.v3', 'aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.cli-output.v2'],
-    })
-    await expect(assertRunnerSkillBundle(root)).rejects.toThrow('aw.skill-eval.v5')
-
-    await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
       requiredCapabilities: ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.cli-output.v2'],
+    })
+    await expect(assertRunnerSkillBundle(root)).rejects.toThrow('aw.skill-eval.v6')
+
+    await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
+      requiredCapabilities: ['aw.skill-eval.v3', 'aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6', 'aw.cli-output.v2'],
+    })
+    await expect(assertRunnerSkillBundle(root)).rejects.toThrow('aw.skill-eval.v6')
+
+    await fs.outputJson(path.join(root, 'aw-plugin-requirements.json'), {
+      requiredCapabilities: ['aw.skill-eval.v4', 'aw.skill-eval.v5', 'aw.skill-eval.v6', 'aw.cli-output.v2'],
     })
     await fs.remove(path.join(root, 'references', 'suite-and-plan.md'))
     await expect(assertRunnerSkillBundle(root)).rejects.toThrow('suite-and-plan.md')

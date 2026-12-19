@@ -8,7 +8,7 @@ if (process.argv.includes('--version')) {
   console.log('fake-1');
   process.exit(0);
 }
-const [mode, trace] = process.argv.slice(2);
+const [mode, trace] = process.argv[2] === '--acp' ? ['copilot'] : process.argv.slice(2);
 const send = (data) => {
   if (mode === 'acp') process.stdout.write('  \r\n');
   console.log(JSON.stringify({ jsonrpc: '2.0', ...data }));
@@ -31,15 +31,27 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (method === 'initialize') send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
   if (method === 'session/new') {
     const configOptions = [{ category: 'thought_level', id: 'effort', currentValue: 'low' }];
-    if (mode.includes('config_option'))
+    if (mode === 'switch') configOptions.length = 0;
+    if (mode === 'switch' || mode.includes('config_option'))
       configOptions.push({ category: 'model', id: 'llm', currentValue: 'fake' });
     send({ id, result: { sessionId: 's', models: { currentModelId: 'fake' }, configOptions } });
   }
   if (method === 'session/set_model')
     send({ id, result: mode === 'confirm-model' ? { modelId: 'reported' } : {} });
+  if (method === 'session/set_config_option' && mode === 'switch') {
+    if (params.configId === 'llm') send({ id, result: { configOptions: [
+      { id: 'new-effort', category: 'thought_level', currentValue: 'low' },
+    ] } });
+    else if (params.configId === 'new-effort' && params.value === 'high') send({ id, result: {} });
+    else process.exit(9);
+    continue;
+  }
   if (method === 'session/set_config_option')
     send({ id, result: mode === 'confirm-config_option'
-      ? { configOptions: [{ id: 'llm', category: 'model', currentValue: 'reported' }] } : {} });
+      ? { configOptions: [
+          { id: 'llm', category: 'model', currentValue: 'reported' },
+          { id: 'effort', category: 'thought_level', currentValue: params.configId === 'effort' ? params.value : 'low' },
+        ] } : {} });
   if (method !== 'session/prompt') continue;
   const update = (sessionUpdate, fields) =>
     send({ method: 'session/update', params: { sessionId: 's', update: { sessionUpdate, ...fields } } });
@@ -79,7 +91,15 @@ for await (const line of createInterface({ input: process.stdin })) {
     );
   }
   const call = { toolCallId: 'r', name: 'read_file', args: { Path: '/x/demo/SKILL.md' } };
-  if (mode === 'compound') {
+  if (mode === 'variants') {
+    for (const [toolCallId, fields] of Object.entries([
+      { rawInput: { skill: 'org:unnamed' }, title: 'Load skill' },
+      { name: 'skill', rawInput: { id: 'by-id' } },
+      { name: 'skill', rawInput: { name: 'by-name' } },
+      { name: 'read', rawInput: { filePath: '/x/by-path/SKILL.md' } },
+    ])) update('tool_call', { toolCallId, ...fields, status: 'completed' });
+    update('usage_update', { cost: JSON.parse(params.prompt[0].text) });
+  } else if (mode === 'compound') {
     for (const [toolCallId, { command, output }] of Object.entries(JSON.parse(params.prompt[0].text))) {
       update('tool_call', { toolCallId, name: 'bash', args: { command } });
       update('tool_call_update', {

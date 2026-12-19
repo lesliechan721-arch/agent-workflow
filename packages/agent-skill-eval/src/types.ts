@@ -1,6 +1,8 @@
 import type { PlatformTarget } from '@lesliechan721/aw-plugin-core';
 
-export type AcpPresetId = 'agy' | 'custom';
+export const CONFIGURED_ACP_PRESETS = ['agy', 'opencode', 'copilot'] as const;
+export type ConfiguredAcpPresetId = (typeof CONFIGURED_ACP_PRESETS)[number];
+export type AcpPresetId = ConfiguredAcpPresetId | 'custom';
 export type EvalDriverId = 'codex' | 'pi' | 'claude' | 'acp';
 export type IsolationLevel = 'strict' | 'project-only' | 'host-shared';
 export type ObservabilityLevel = 'complete' | 'partial' | 'none';
@@ -26,6 +28,7 @@ export interface EvalSessionRuntimeCapabilities {
 }
 
 export interface EvalSessionRequest {
+  readonly outputSchema?: Record<string, unknown>;
   readonly scrub?: (text: string) => string;
   readonly expectedSkillContent?: (file: string) => string | undefined;
   readonly cwd: string;
@@ -87,6 +90,8 @@ export type EvalDriverEvent =
       stopReason: 'completed' | 'failed' | 'cancelled' | 'max-turns' | 'stop-policy';
     }
   | { type: 'diagnostic'; code: string; message: string };
+
+export type Usage = Omit<Extract<EvalDriverEvent, { type: 'usage' }>, 'type'>;
 
 export interface EvalSession {
   readonly sessionId: string | null;
@@ -274,6 +279,25 @@ export interface JudgeRubricCheck {
   judge?: EvalAgentRef;
 }
 
+export type ScriptedReplyStep =
+  | string
+  | { readonly matchPattern?: string; readonly reply: string }
+  | {
+      readonly branches: ReadonlyArray<{ readonly matchPattern: string; readonly reply: string }>;
+      readonly defaultReply?: string;
+    };
+
+export type InteractionSpec =
+  | { readonly mode: 'single-turn' }
+  | { readonly mode: 'scripted'; readonly replies: readonly ScriptedReplyStep[]; readonly maxTurns?: number }
+  | {
+      readonly mode: 'simulated-user';
+      readonly persona: string;
+      readonly goal: string;
+      readonly stopCondition: string;
+      readonly maxTurns?: number; // resolved via case ?? suite.defaults ?? 6, valid 2..20
+    };
+
 export interface EvalCaseV1 {
   id: string;
   title?: string;
@@ -287,13 +311,7 @@ export interface EvalCaseV1 {
     setupCommands?: string[];
     pathPrepend?: string[];
   };
-  interaction?:
-    | { mode: 'single-turn' }
-    | {
-        mode: 'scripted';
-        replies: ReadonlyArray<string | { matchPattern?: string; reply: string }>;
-        maxTurns?: number;
-      };
+  interaction?: InteractionSpec;
   stopPolicy?: EvalStopPolicy;
   checks: Array<DeterministicCheck | JudgeRubricCheck>;
   gradingPolicy?: { shortCircuitOnRequiredMechanicalFailure?: boolean };
@@ -348,11 +366,12 @@ export interface EvalRunPlanV1 {
   trials: number;
   concurrency?: number;
   timeoutMs?: number;
+  userSimulator?: string | EvalAgentRef;
   grader?: { defaultJudge?: EvalAgentRef | string; allowUnrestrictedJudge?: boolean };
 }
 export interface EvalConfiguredAgentRef {
   readonly driver: EvalDriverId;
-  readonly acpPreset?: 'agy'; // 严禁 'custom' / acpCommand / extraArgs
+  readonly acpPreset?: ConfiguredAcpPresetId; // 严禁 'custom' / acpCommand / extraArgs
   readonly model: string; // 非空，不以 '-' 开头，值禁敏感凭据特征
   readonly effort?: string; // /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/
 }
@@ -385,16 +404,30 @@ export interface EvalWarning {
     | 'readonlyAgentEnforcementRequired'
     | 'caseExecutionModified'
     | 'missingFrozenTrial'
+    | 'missingUserSimulator'
+    | 'simulatorSafetyInsufficient'
+    | 'hostIsolationConflict'
+    | 'invalidArguments'
+    | 'compareUnmatchedCases'
+    | 'compareSimulatorMismatch'
+    | 'compareTrajectoryLeakRisk'
+    | 'emptyMatrix'
     | 'multiTurnCostUnboundedByTurnCount';
   readonly severity: 'warn' | 'blocking';
-  readonly scope: 'suite' | 'plan' | 'target' | 'judge';
+  readonly scope: 'suite' | 'plan' | 'target' | 'judge' | 'userSimulator' | 'compare';
   readonly ref?: string;
   readonly message: string;
 }
 
 export interface EvalDryRunReportV1 {
   readonly schemaVersion: 'aw.eval-dry-run.v1';
-  readonly mode: 'run' | 'regrade';
+  readonly mode: 'run' | 'regrade' | 'compare';
+  readonly userSimulator?: {
+    readonly agent?: EvalAgentRef;
+    readonly judgeSafety: JudgeSafetyLevel | 'missing';
+    readonly isolation?: IsolationLevel;
+    readonly blocked: boolean;
+  };
   readonly humanSummary: string;
   readonly suites: ReadonlyArray<{
     readonly id: string;
@@ -418,7 +451,8 @@ export interface EvalDryRunReportV1 {
     readonly subjectTrials: number;
     readonly maxSubjectTurns: number;
     readonly maxJudgeCalls: number;
-    readonly maxEngineInvocations: number; // maxSubjectTurns + maxJudgeCalls（不含单轮内工具循环底层请求）
+    readonly maxUserSimulatorCalls?: number;
+    readonly maxEngineInvocations: number; // maxSubjectTurns + maxJudgeCalls + maxUserSimulatorCalls（不含单轮内工具循环底层请求）
     readonly hasMultiTurn: boolean;
     readonly hasShortCircuitableRubrics: boolean;
   };
@@ -464,4 +498,74 @@ export interface EvalDryRunReportV1 {
   readonly warnings: readonly EvalWarning[];
   readonly canAutoAuthorizeForExplicitUserRequest: boolean;
   readonly blockingReasons: readonly string[];
+}
+
+export interface BlindPairOrderResult {
+  readonly order: 'AB' | 'BA';
+  readonly rawWinner: 'first' | 'second' | 'tie';
+  readonly mappedWinner: 'A' | 'B' | 'tie';
+  readonly rationale: string;
+  readonly keyDifferences: readonly string[];
+}
+
+export interface AnonymousComparisonPair {
+  readonly pairId: string;
+  readonly caseKey: string;
+  readonly caseTitle?: string;
+  readonly attempt: number;
+  readonly status: 'completed' | 'error';
+  readonly winner: 'A' | 'B' | 'tie' | 'error';
+  readonly positionBiasDetected: boolean;
+  readonly summary: string;
+  readonly keyDifferences: readonly string[];
+  readonly sideA: { readonly snippet: string; readonly diffSummary?: string };
+  readonly sideB: { readonly snippet: string; readonly diffSummary?: string };
+  readonly abOrder?: BlindPairOrderResult;
+  readonly baOrder?: BlindPairOrderResult;
+  readonly diagnostics?: readonly string[];
+}
+
+export interface AnonymousComparisonSummary {
+  readonly totalPairs: number;
+  readonly validPairs: number;
+  readonly decisivePairs: number;
+  readonly ties: number;
+  readonly positionBiasCount: number;
+  readonly errorPairs: number;
+  readonly skippedPairs: number;
+  readonly skippedCases: ReadonlyArray<{ readonly caseKey: string; readonly reason: string }>;
+  readonly unmatchedCases: ReadonlyArray<{ readonly caseKey: string; readonly presentIn: 'A' | 'B' }>;
+  readonly warnings: readonly EvalWarning[]; // 严格匿名非识别告警（如 compareUnmatchedCases / compareSimulatorMismatch / compareTrajectoryLeakRisk）
+  readonly resolvedJudge: EvalJudgeIdentity;
+  readonly usage: Usage;
+}
+
+export interface BlindOnlyHtmlReportModel {
+  readonly mode: 'compare-only';
+  readonly blindOnly: true;
+  readonly compareTitle: string; // 中性匿名标题，绝不含源 runName/目录名
+  readonly summary: AnonymousComparisonSummary;
+  readonly comparisons: readonly HtmlBlindComparisonItem[]; // 每项 revealable: false 且无 cellId/label
+}
+
+export interface RevealedSide {
+  readonly runLabel: string; // 跨运行同名目录时自动上溯差异父目录保证唯一
+  readonly cellId: string;
+  readonly label: string; // 单运行为列标签；跨运行为 "<runLabel> · <cellLabel>"
+  readonly variant: string;
+  readonly target: string;
+  readonly trialPath: string;
+}
+
+export interface HtmlBlindComparisonItem {
+  readonly id: string;
+  readonly caseKey: string;
+  readonly caseTitle?: string;
+  readonly winner: 'A' | 'B' | 'tie' | 'error';
+  readonly winnerText: string;
+  readonly positionBiasDetected: boolean;
+  readonly summary: string;
+  readonly revealable: boolean;
+  readonly sideA: { readonly cellId?: string; readonly label?: string; readonly snippet: string };
+  readonly sideB: { readonly cellId?: string; readonly label?: string; readonly snippet: string };
 }

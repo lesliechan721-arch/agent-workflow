@@ -8,7 +8,7 @@
  *   command-plugin  Run isolated hostless command-plugin (kind: "command") authoring, install, execution, TOCTOU guard, and removal loop.
  *   subagent-v8     Verify built-in ACP/Pi/Codex Adapter v8, standalone command Adapter v8 linkage, and the 7-verb subagent runtime.
  *   web-feedback    Verify shipped official web-feedback generic managed commands, offline pack, MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only batch ingest.
- *   eval-surface    Verify aw dev eval materialize, aw dev eval passthrough (version/--version/--help, config set-target/unset + corrupt reject, --tier & humanSummary, 20-call safe regrade & host-shared boundary), aw-skill-eval-runner offline-export, verify-eval-runtime-owner, and standalone aw-skill-eval CLI.
+ *   eval-surface    Verify aw dev eval materialize, aw dev eval passthrough (version/--version/--help, config set-target/unset + corrupt reject, --tier & humanSummary, safe regrade, compare & blind HTML, scripted branches, simulator safety and ACP isolation), aw-skill-eval-runner offline-export, verify-eval-runtime-owner, and standalone aw-skill-eval CLI.
  *   web-console     Verify CLI protocol extensions (--dry-run, config patch --value-stdin, --locale, config schema presentation), aw ui entry/exit boundaries, loopback security/static/shutdown, and optional headless Chromium (agent-browser) E2E gate.
  *   delivery        Run selected repo delivery smoke gates serially with persisted logs.
  *   all             Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> eval-surface -> web-console -> delivery under one unified evidence directory.
@@ -49,7 +49,7 @@ const ALLOWED_FORMATS = new Set(['json', 'text']);
 const DELIVERY_GATES = Object.freeze({
   'static': { cmd: 'pnpm', args: ['run', 'check:static'], description: 'Unified build-free repo static gate (all check:* guards aggregated by package.json check:static)' },
   'dist': { cmd: 'pnpm', args: ['run', 'test:dist'], description: 'Formal build + Eval/Core/CLI dist contracts, build smoke & browser-use eval contract' },
-  'runtime-owner': { cmd: 'pnpm', args: ['run', 'eval:runtime-owner:verify'], description: 'aw-skill-eval-runner Skill closure, minimum agent-skill-eval version, one-way CLI eval-forward import boundary & aw.skill-eval.v4/v5 command-surface contract check' },
+  'runtime-owner': { cmd: 'pnpm', args: ['run', 'eval:runtime-owner:verify'], description: 'aw-skill-eval-runner Skill closure, minimum agent-skill-eval version, one-way CLI eval-forward import boundary & aw.skill-eval.v4/v5/v6 command-surface contract check' },
   'role-boundary': { cmd: 'pnpm', args: ['run', 'eval:role-boundary:verify'], description: 'spawn-subagent role-boundary public contract & closure check' },
   'shipped-catalog': { cmd: process.execPath, args: ['scripts/qualification/shipped-catalog-user.mjs'], description: 'Shipped official Catalog 8-platform capability matrix & agent-subagent v8 projection check' },
   'cross-plugin-runtime': { kind: 'builtin', description: 'Cross-plugin runtimeExports + skillRuntimeFiles[].import detached cold install, cacheable:true provider byte-change invalidation, missing-export zero-output failure/recovery, and dev-workflow -> agent-skill-toolkit -> agent-content-toolkit dependency closure & shared-root preservation' },
@@ -70,7 +70,7 @@ Commands:
   command-plugin   Run isolated hostless command-plugin (kind: "command") authoring, user-only install, command run, and cleanup loop
   subagent-v8      Verify built-in ACP/Pi/Codex Adapter v8, standalone command Adapter v8 linkage, and the 7-verb subagent runtime
   web-feedback     Verify shipped official web-feedback generic managed commands, pack, MV3 extension export, loopback receiver (--serve preview & receiver wait), and read-only ingest
-  eval-surface     Verify aw dev eval materialize, aw dev eval passthrough (2b), runner offline-export, runtime-owner gate & standalone aw-skill-eval offline in an isolated sandbox
+  eval-surface     Verify aw dev eval materialize, aw dev eval passthrough (2c compare, blind HTML, multi-turn and ACP isolation), runner offline-export, runtime-owner gate & standalone aw-skill-eval offline in an isolated sandbox
   web-console      Verify --dry-run, config patch --value-stdin, --locale/presentation, aw ui loopback server & optional headless Chromium E2E
   delivery         Run selected repo delivery smoke gates serially
   all              Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> web-feedback -> eval-surface -> web-console -> delivery into one evidence directory
@@ -6043,7 +6043,7 @@ async function runEvalSurface(ctx) {
       }
     }
 
-    // E01b-E01e: aw dev eval --help --json group help (materialize + 8 passthrough subcommands) & version/--version passthrough.
+    // E01b-E01e: aw dev eval --help --json group help (materialize + 9 passthrough subcommands) & version/--version passthrough.
     const evalPkgJson = JSON.parse(fs.readFileSync(path.join(ctx.repoRoot, 'packages/agent-skill-eval/package.json'), 'utf8'));
     const groupHelpRes = execNode('E01b-dev-eval-group-help', ctx.cliEntry, [
       'dev', 'eval', '--help', '--json',
@@ -6051,22 +6051,22 @@ async function runEvalSurface(ctx) {
     const groupCmds = groupHelpRes.json.data?.commands ?? [];
     const expectedPassthroughIds = [
       'dev.eval.cases', 'dev.eval.config', 'dev.eval.drivers', 'dev.eval.doctor',
-      'dev.eval.run', 'dev.eval.regrade', 'dev.eval.report', 'dev.eval.version',
+      'dev.eval.run', 'dev.eval.regrade', 'dev.eval.compare', 'dev.eval.report', 'dev.eval.version',
     ];
     if (groupHelpRes.json.data?.command !== 'dev.eval'
       || groupCmds.length !== expectedPassthroughIds.length + 1
       || !groupCmds.some((c) => c.command === 'dev.eval.materialize' && !c.passthroughExitCode)
       || expectedPassthroughIds.some((id) => !groupCmds.some((c) => c.command === id && c.passthroughExitCode === true))) {
-      throw new AssertionFailure('E01b dev eval --help --json did not list materialize + 8 passthrough subcommands', groupHelpRes.json.data);
+      throw new AssertionFailure('E01b dev eval --help --json did not list materialize + 9 passthrough subcommands', groupHelpRes.json.data);
     }
+    const evalCapabilities = ['aw.eval-cli.v2', 'aw.eval-cli.v3'];
     const verCmdRes = execNode('E01c-dev-eval-version-passthrough', ctx.cliEntry, [
       'dev', 'eval', 'version', '--json',
     ], { expectedExit: 0 });
     const verCmdJson = JSON.parse(verCmdRes.res.stdout);
     if (verCmdJson.name !== '@lesliechan721/agent-skill-eval'
       || verCmdJson.version !== evalPkgJson.version
-      || !Array.isArray(verCmdJson.capabilities)
-      || !verCmdJson.capabilities.includes('aw.eval-cli.v2')) {
+      || JSON.stringify(verCmdJson.capabilities) !== JSON.stringify(evalCapabilities)) {
       throw new AssertionFailure('E01c aw dev eval version --json mismatch', verCmdJson);
     }
     const verFlagRes = execNode('E01d-dev-eval-version-flag-passthrough', ctx.cliEntry, [
@@ -6075,8 +6075,7 @@ async function runEvalSurface(ctx) {
     const verFlagJson = JSON.parse(verFlagRes.res.stdout);
     if (verFlagJson.name !== '@lesliechan721/agent-skill-eval'
       || verFlagJson.version !== evalPkgJson.version
-      || !Array.isArray(verFlagJson.capabilities)
-      || !verFlagJson.capabilities.includes('aw.eval-cli.v2')) {
+      || JSON.stringify(verFlagJson.capabilities) !== JSON.stringify(evalCapabilities)) {
       throw new AssertionFailure('E01d aw dev eval --version --json mismatch (must bypass AW --version)', verFlagJson);
     }
     const verTextRes = execNode('E01e-dev-eval-version-text', ctx.cliEntry, [
@@ -6238,13 +6237,13 @@ async function runEvalSurface(ctx) {
       throw new AssertionFailure('E06 existing --out did not fail cleanly or damaged existing template', existingRes.json);
     }
 
-    // E07: Standalone aw-skill-eval --help lists all 12 public commands (including version & config write subcommands).
+    // E07: Standalone aw-skill-eval --help lists all 13 public commands (including version & config write subcommands).
     const evalHelp = execNode('E07-eval-bin-help', evalBinEntry, ['--help'], { expectedExit: 0 });
     const evalHelpJson = JSON.parse(evalHelp.res.stdout);
     const expectedCmdPrefixes = [
       'version', 'cases validate', 'drivers inspect', 'doctor',
       'config show', 'config set-target', 'config set-judge', 'config set-default-judge', 'config unset',
-      'run ', 'regrade ', 'report ',
+      'run ', 'regrade ', 'compare ', 'report ',
     ];
     if (!Array.isArray(evalHelpJson.commands)
       || evalHelpJson.commands.length !== expectedCmdPrefixes.length
@@ -6309,10 +6308,12 @@ async function runEvalSurface(ctx) {
       'doctor', '--json',
     ], { cwd: sandbox.project, env: emptyPathEnv, expectedExit: 0 });
     const evalDoctorJson = JSON.parse(evalDoctor.res.stdout);
-    const doctorDrivers = (evalDoctorJson.drivers ?? []).map((d) => d.driver);
-    if (doctorDrivers.join(',') !== 'codex,pi,claude,acp'
+    const doctorDrivers = (evalDoctorJson.drivers ?? []).map((d) => d.driver === 'acp' ? 'acp/' + d.acpPreset : d.driver);
+    if (doctorDrivers.join(',') !== 'codex,pi,claude,acp/agy,acp/opencode,acp/copilot'
       || evalDoctorJson.config?.exists !== false
-      || !evalDoctorJson.drivers.every((d) => d.available === false && d.credentialState === 'missing'
+      || !evalDoctorJson.drivers.every((d) => d.available === false
+        && d.credentialState === (d.acpPreset === 'opencode' ? 'unknown' : 'missing')
+        && d.level === (d.driver === 'claude' ? 'project-only' : 'strict')
         && d.judgeSafety && d.readonlyFsEnforced)) {
       throw new AssertionFailure('E10a aw-skill-eval doctor isolated drivers mismatch', evalDoctorJson);
     }
@@ -6625,7 +6626,6 @@ async function runEvalSurface(ctx) {
     const runtimeOwnerScript = path.join(ctx.repoRoot, 'scripts/verify-eval-runtime-owner.mjs');
     const runtimeOwnerRes = execNode('E18b-verify-eval-runtime-owner', runtimeOwnerScript, [], {
       cwd: ctx.repoRoot,
-      env: process.env,
       expectedExit: 0,
     });
     const runtimeOwnerJson = JSON.parse(runtimeOwnerRes.res.stdout);
@@ -6633,8 +6633,233 @@ async function runEvalSurface(ctx) {
       || runtimeOwnerJson.cliImportBoundary?.verified !== true
       || runtimeOwnerJson.cliImportBoundary?.allowedFile !== 'commands/eval-forward.ts'
       || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v4')
-      || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v5')) {
-      throw new AssertionFailure('E18b verify-eval-runtime-owner.mjs did not confirm one-way eval-forward boundary and v4/v5 capabilities', runtimeOwnerJson);
+      || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v5')
+      || !runtimeOwnerJson.capabilities?.includes('aw.skill-eval.v6')) {
+      throw new AssertionFailure('E18b verify-eval-runtime-owner.mjs did not confirm one-way eval-forward boundary and v4/v5/v6 capabilities', runtimeOwnerJson);
+    }
+
+    // E19: inspect login metadata without invoking a host CLI. Only a plan has target skills to match.
+    const devEval = (id, args, expectedExit = 0, env = emptyPathEnv) => JSON.parse(execNode(id, ctx.cliEntry,
+      ['dev', 'eval', ...args, '--json'], { env, expectedExit }).res.stdout);
+    const inspectAcp = (id, preset, env, level, credentialState) => {
+      const { drivers } = JSON.parse(execNode(id, evalBinEntry, [
+        'drivers', 'inspect', 'acp/' + preset, '--json',
+      ], { env, expectedExit: 0 }).res.stdout);
+      const driver = drivers[0];
+      if (drivers.length !== 1 || driver.acpPreset !== preset || driver.available !== false
+        || driver.level !== level || driver.credentialState !== credentialState) {
+        throw new AssertionFailure(id + ' unexpected ACP isolation', drivers);
+      }
+      return driver;
+    };
+    inspectAcp('E19a-opencode-no-key', 'opencode', emptyPathEnv, 'strict', 'unknown');
+    inspectAcp('E19b-copilot-token', 'copilot', { ...emptyPathEnv, COPILOT_GITHUB_TOKEN: 'offline-fixture' }, 'strict', 'present');
+    const copilotHome = path.join(sandbox.root, 'login-home');
+    const loginEnv = { ...emptyPathEnv, HOME: copilotHome, USERPROFILE: copilotHome, COPILOT_HOME: path.join(copilotHome, '.copilot') };
+    const conflict = path.join(loginEnv.COPILOT_HOME, 'skills', 'probe-skill');
+    fs.mkdirSync(conflict, { recursive: true });
+    fs.writeFileSync(path.join(conflict, 'SKILL.md'), '---\nname: probe-skill\n---\n');
+    fs.writeFileSync(path.join(loginEnv.COPILOT_HOME, 'config.json'),
+      '// Offline login metadata\n{"lastLoggedInUser":{"host":"https://github.com","login":"fixture"}}\n');
+    const login = inspectAcp('E19c-copilot-login', 'copilot', loginEnv, 'host-shared', 'present');
+    const copilotConfig = path.join(copilotHome, 'eval.json');
+    writeJson(copilotConfig, {
+      schemaVersion: 'aw.eval-config.v1',
+      targets: { shared: { materializationPlatform: 'generic', agent: { driver: 'acp', acpPreset: 'copilot', model: 'demo' } } },
+    });
+    const conflictPreview = devEval('E19d-copilot-conflict', [
+      'run', '--plan', tierPlanPath, '--config', copilotConfig, '--target', 'shared', '--dry-run',
+    ], 0, loginEnv);
+    if (!login.detectedUserSkills.includes('probe-skill')
+      || !conflictPreview.targets[0]?.isolation.conflictingSkills.includes('probe-skill')
+      || !conflictPreview.blockingReasons.includes('hostIsolationConflict')) {
+      throw new AssertionFailure('E19 Copilot shared skill conflict missed', conflictPreview);
+    }
+
+    // E20: validate the published cases, then isolate one real interaction for exact call accounting.
+    const grill = path.join(ctx.repoRoot, 'plugins/decision-kit/skills/decision-grill/evals');
+    const suites = fs.readdirSync(grill).filter((name) => name.endsWith('.json')).sort().map((name) => path.join(grill, name));
+    const validated = devEval('E20a-decision-grill', ['cases', 'validate', ...suites]);
+    const simulated = validated.cases.filter((c) => c.interaction?.mode === 'simulated-user');
+    const branching = validated.cases.filter((c) => c.interaction?.mode === 'scripted'
+      && c.interaction.replies.some((step) => step.branches?.length));
+    if (validated.cases.length !== 72 || validated.warnings.length || branching.length !== 3 || simulated.length !== 4) {
+      throw new AssertionFailure('E20a decision-grill case coverage mismatch', {
+        cases: validated.cases.length, warnings: validated.warnings, branching: branching.length, simulated: simulated.length,
+      });
+    }
+    const interaction = simulated[0].interaction;
+    const interactionSuite = path.join(sandbox.root, 'interaction.json');
+    const interactionPlan = path.join(sandbox.root, 'interaction-plan.json');
+    const probeCase = { id: 'probe', prompt: 'Ask once', checks: [{ id: 'clean', kind: 'file-diff-scope', unchanged: true }] };
+    const probeSuite = { schemaVersion: 'aw.eval-suite.v1', suite: { id: 'interaction' } };
+    const probePlan = {
+      schemaVersion: 'aw.eval-plan.v1', suite: interactionSuite, trials: 1,
+      variants: [{ id: 'plain', subject: { kind: 'none' } }],
+      targets: [{ id: 'offline', materializationPlatform: 'generic', agent: { driver: 'pi', model: 'fixture' } }],
+      grader: { defaultJudge: { driver: 'pi', model: 'fixture-judge' } },
+    };
+    writeJson(interactionSuite, { ...probeSuite, cases: [{ ...probeCase, interaction }] });
+    writeJson(interactionPlan, probePlan);
+    const simulatorArgs = ['run', '--plan', interactionPlan, '--user-simulator'];
+    const rejectedOut = path.join(evalOutputs, 'unsafe-simulator');
+    const rejected = devEval('E20b-unsafe-simulator', [...simulatorArgs, 'acp/opencode:opencode/big-pickle',
+      '--allow-unrestricted-judge', '--out', rejectedOut], 1);
+    if (rejected.code !== 'simulatorSafetyInsufficient' || fs.existsSync(rejectedOut)) {
+      throw new AssertionFailure('E20b unsafe simulator must fail before creating output', rejected);
+    }
+    const safe = devEval('E20c-simulator-preview', [...simulatorArgs, 'codex:demo', '--dry-run']);
+    if (safe.estimatedCalls?.maxSubjectTurns !== interaction.maxTurns
+      || safe.estimatedCalls.maxUserSimulatorCalls !== interaction.maxTurns - 1
+      || safe.canAutoAuthorizeForExplicitUserRequest !== false) {
+      throw new AssertionFailure('E20c simulator budget or confirmation mismatch', safe);
+    }
+
+    // E21: the same local Pi protocol shim plays the subject and a deliberately position-biased judge.
+    const shimDir = path.join(sandbox.root, 'offline-bin');
+    fs.mkdirSync(shimDir);
+    const pi = path.join(shimDir, 'pi');
+    const piOutput = (text) => [
+      JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }] } }),
+      JSON.stringify({ type: 'agent_end' }),
+    ].join('\n');
+    const subjectOutput = JSON.stringify(piOutput('Which option?'));
+    const judgeOutput = JSON.stringify(piOutput(JSON.stringify({ winner: 'first', rationale: 'First candidate', keyDifferences: [] })));
+    const shimEnv = { ...emptyPathEnv, PATH: shimDir };
+    if (process.platform === 'win32') {
+      // Windows Job rejects .cmd and .bat launchers. Compile the fixed response with the inbox .NET compiler.
+      const systemRoot = process.env.SystemRoot;
+      const compiler = systemRoot && path.join(systemRoot, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe');
+      if (!compiler || !fs.existsSync(compiler)) throw new BlockedError('Offline Pi probe requires .NET Framework csc.exe');
+      shimEnv.SystemRoot = systemRoot;
+      fs.writeFileSync(pi + '.cs', `using System;
+class Probe {
+  static void Main(string[] args) {
+    if (Array.IndexOf(args, "--version") >= 0) { Console.WriteLine("pi 1.0.0"); return; }
+    Console.In.ReadToEnd();
+    Console.WriteLine(Array.IndexOf(args, "--no-tools") >= 0 ? ${judgeOutput} : ${subjectOutput});
+  }
+}`);
+      const build = runCmd(compiler, ['/nologo', '/out:pi.exe', 'pi.cs'], { cwd: shimDir, env: shimEnv });
+      if (build.exitCode !== 0) throw new AssertionFailure('Cannot build offline Pi probe', build);
+    } else {
+      fs.symlinkSync(process.execPath, path.join(shimDir, 'node'));
+      fs.symlinkSync('/bin/ps', path.join(shimDir, 'ps'));
+      fs.writeFileSync(pi, `#!/usr/bin/env node
+if (process.argv.includes('--version')) {
+  console.log('pi 1.0.0');
+} else {
+  process.stdin.resume();
+  process.stdin.on('end', () => console.log(process.argv.includes('--no-tools') ? ${judgeOutput} : ${subjectOutput}));
+}
+`, { mode: 0o755 });
+    }
+    const single = path.join(evalOutputs, 'single');
+    const cross = ['left', 'right'].map((parent) => path.join(evalOutputs, parent, 'same-run'));
+    const scripted = {
+      mode: 'scripted', maxTurns: 3, replies: [
+        { branches: [{ matchPattern: 'option', reply: 'first match' }, { matchPattern: 'Which', reply: 'wrong' }] },
+        { branches: [{ matchPattern: 'never', reply: 'wrong' }], defaultReply: 'fallback' },
+      ],
+    };
+    writeJson(interactionSuite, { ...probeSuite, cases: [{ ...probeCase, interaction: scripted }] });
+    writeJson(interactionPlan, { ...probePlan, variants: [...probePlan.variants, { id: 'other', subject: { kind: 'none' } }] });
+    devEval('E21a-scripted-run', ['run', '--plan', interactionPlan, '--out', single], 0, shimEnv);
+    const readJson = (dir, file) => JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+    const trialRefs = readJson(single, 'trials.json');
+    if (trialRefs.length !== 2) throw new AssertionFailure('E21a expected two frozen cells', trialRefs);
+    for (const ref of trialRefs) {
+      const events = fs.readFileSync(path.join(single, ref.trialPath, 'trajectory.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+      const replies = events.filter((e) => e.type === 'user_turn' && e.source === 'scripted');
+      if (replies.length !== 2 || replies[0].branchIndex !== 0 || replies[0].text !== 'first match'
+        || replies[1].branchIndex !== 'default' || replies[1].text !== 'fallback') {
+        throw new AssertionFailure('E21a expected first matching branch then default reply', replies);
+      }
+    }
+    for (const dir of cross) {
+      createFrozenRunFixture(dir, 1);
+      const [ref] = readJson(dir, 'trials.json');
+      fs.writeFileSync(path.join(dir, ref.trialPath, 'final-output.md'), 'Offline answer');
+      fs.writeFileSync(path.join(dir, ref.trialPath, 'workspace-diff.patch'), '');
+    }
+
+    // E22: compare both ways, then verify the published files independently of the CLI receipt.
+    const snapshot = (dirs) => JSON.stringify(dirs.map((dir) => fs.readdirSync(dir, { recursive: true }).sort().map((name) => {
+      const file = path.join(dir, name);
+      const stat = fs.statSync(file);
+      return [name, stat.mtimeMs, stat.isFile() ? sha256File(file) : null];
+    })));
+    const beforeCross = snapshot(cross);
+    const cmp = path.join(evalOutputs, 'comparison');
+    const singleCmp = path.join(single, 'comparisons', 'c1');
+    const reportModel = (html) => {
+      const data = /<script[^>]+id="report-data"[^>]*>([\s\S]*?)<\/script>/.exec(html);
+      if (!data) throw new AssertionFailure('E22 missing embedded report data');
+      return JSON.parse(data[1]);
+    };
+    for (const [kind, roots, dir] of [['single', [single], singleCmp], ['cross', cross, cmp]]) {
+      const args = ['compare', ...roots];
+      const dry = devEval('E22-' + kind + '-preview', [...args, '--dry-run']);
+      if (dry.mode !== 'compare' || dry.autoAuthorizeLimit !== 20 || dry.estimatedCalls?.maxJudgeCalls !== 2
+        || !dry.humanSummary?.includes('双盲') || fs.existsSync(dir)) {
+        throw new AssertionFailure('E22 invalid compare preview', dry);
+      }
+      const blind = path.join(evalOutputs, kind + '-blind.html');
+      const htmlArgs = ['--html', blind, '--no-reveal'];
+      const destination = kind === 'single' ? ['--compare-id', 'c1'] : ['--out', cmp, ...htmlArgs];
+      const receipt = devEval('E22-' + kind + '-compare', [...args, ...destination], 0, shimEnv);
+      if (kind === 'single') {
+        devEval('E22-single-blind', ['report', single, '--compare', 'c1', ...htmlArgs]);
+        const revealable = path.join(evalOutputs, 'revealable.html');
+        devEval('E22-single-report', ['report', single, '--html', revealable]);
+        if (reportModel(fs.readFileSync(revealable, 'utf8')).comparisons[0]?.revealable !== true) {
+          throw new AssertionFailure('E22 default report did not discover the comparison');
+        }
+      }
+      const comparison = readJson(dir, 'comparison.json');
+      const summary = readJson(dir, 'summary.json');
+      const reveal = readJson(dir, 'reveal-map.json');
+      const pair = comparison.pairs[0];
+      const origins = reveal.pairs[pair?.pairId];
+      const sides = [origins?.sideA, origins?.sideB];
+      const anonymous = JSON.stringify([comparison, summary]);
+      if (receipt.outputDir !== dir || comparison.schemaVersion !== 'aw.eval-compare.v1'
+        || comparison.pairs.length !== 1 || pair.winner !== 'tie' || pair.positionBiasDetected !== true
+        || pair.abOrder?.rawWinner !== 'first' || pair.baOrder?.rawWinner !== 'first'
+        || summary.totalPairs !== 1 || summary.validPairs !== 1 || summary.positionBiasCount !== 1
+        || /"(cellId|variant|target|runDir|trialPath|label|runLabel|revealMap|sideAWins|sideBWins)":/.test(anonymous)) {
+        throw new AssertionFailure('E22 anonymous double-order result mismatch', { comparison, summary });
+      }
+      if (reveal.schemaVersion !== 'aw.eval-compare-reveal.v1' || !sides.every((side) => side?.label && side.cellId)
+        || sides[0].label === sides[1].label
+        || (kind === 'cross' && (sides[0].cellId !== sides[1].cellId || sides[0].runLabel === sides[1].runLabel
+          || !sides.every((side) => side.runLabel && side.label === side.runLabel + ' · plain / fast-pi')))) {
+        throw new AssertionFailure('E22 missing or ambiguous reveal labels', reveal);
+      }
+      const html = fs.readFileSync(blind, 'utf8');
+      const model = reportModel(html);
+      if (Object.keys(model).sort().join(',') !== 'blindOnly,compareTitle,comparisons,mode,summary'
+        || model.blindOnly !== true || model.mode !== 'compare-only' || model.comparisons.length !== 1
+        || model.comparisons[0].revealable !== false
+        || /runName|gradeId|compareGradeId|availableGrades|columns|grades|evidence|revealMap|cellId|label|runLabel|揭晓来源/.test(html)
+        || sides.some((side) => [side.cellId, side.label, side.trialPath, ...(kind === 'cross' ? [side.runLabel] : [])].some((value) =>
+          html.includes(value) || anonymous.includes(value)))) {
+        throw new AssertionFailure('E22 invalid blind HTML or source disclosure', kind);
+      }
+    }
+
+    const published = snapshot([singleCmp, cmp]);
+    const collision = path.join(evalOutputs, 'collision');
+    for (const [id, args] of [
+      ['missing-out', cross],
+      ['duplicate-id', [single, '--compare-id', 'c1']],
+      ['html-overlap', [...cross, '--out', collision, '--html', path.join(collision, 'comparison.json')]],
+    ]) {
+      const error = devEval('E23-' + id, ['compare', ...args], 2, shimEnv);
+      if (error.code !== 'invalidArguments') throw new AssertionFailure('E23 ' + id, error);
+    }
+    if (fs.existsSync(collision) || published !== snapshot([singleCmp, cmp]) || beforeCross !== snapshot(cross)) {
+      throw new AssertionFailure('E23 compare modified a source or overwrote published artifacts');
     }
 
     const report = {

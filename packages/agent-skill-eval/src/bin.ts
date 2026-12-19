@@ -8,13 +8,13 @@ import { type ConfigEdit, editUserConfig, loadUserConfig, resolveConfigPath, res
 import { collectSuiteWarnings, loadSuites } from './suite/index.js';
 import { parseAgent, parseTier } from './validate.js';
 import { ensure, envValue, EvalError, isPathInside, noLinks } from './common.js';
-import { getDriver } from './drivers/index.js';
-import { dryRunPlan, dryRunRegrade } from './runner/dry-run.js';
+import { builtinDrivers, getDriver } from './drivers/index.js';
+import { canonicalizeExistingAncestor, checkedPath, compareRuns } from './compare/index.js';
+import { dryRunCompare, dryRunPlan, dryRunRegrade } from './runner/dry-run.js';
 import { runPlan } from './runner/index.js';
 import { environmentRedactor, scrub } from './runner/environment.js';
 import { regrade, type Grade } from './grader/index.js';
-import { buildHtmlReportModel, loadGrade, renderHtmlReport, terminalTable } from './report/html-report.js';
-import type { EvalDriverId } from './types.js';
+import { buildComparisonReport, buildHtmlReportModel, loadGrade, renderHtmlReport, terminalTable } from './report/html-report.js';
 
 const controller = new AbortController();
 const cancel = (signal: NodeJS.Signals) => controller.abort(signal);
@@ -37,24 +37,6 @@ async function defaultGrade(root: string): Promise<Grade> {
   return latest;
 }
 
-async function canonicalizeExistingAncestor(target: string): Promise<string> {
-  const resolved = path.resolve(target);
-  const tail: string[] = [];
-  let current = resolved;
-  while (true) {
-    try {
-      const real = await fs.realpath(current);
-      return tail.length ? path.join(real, ...tail.reverse()) : real;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      const parent = path.dirname(current);
-      if (parent === current) return resolved;
-      tail.push(path.basename(current));
-      current = parent;
-    }
-  }
-}
-
 const RESERVED_RUN_ENTRIES = new Set([
   'plan.snapshot.json',
   'suites.snapshot.json',
@@ -66,9 +48,24 @@ const RESERVED_RUN_ENTRIES = new Set([
   'case-workspaces',
   'case-path-fixtures',
   'comparisons',
+  'comparison.json',
+  'reveal-map.json',
+  'summary.json',
 ]);
 
-// Loading selects one preset, but HTML must never replace any of them.
+async function isStandaloneComparison(root: string): Promise<boolean> {
+  const checked = await checkedPath(root);
+  const stat = (file: string) => fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  const [comparison, grades] = await Promise.all([
+    stat(path.join(checked, 'comparison.json')),
+    stat(path.join(checked, 'grades')),
+  ]);
+  return !!comparison && !grades;
+}
+
+// Loading selects one preset, but outputs must never occupy any config path.
 // Resolve each environment source independently, including under --no-config.
 function protectedConfigPaths(config?: string): Set<string> {
   const paths = new Set<string>();
@@ -87,13 +84,16 @@ function protectedConfigPaths(config?: string): Set<string> {
   return paths;
 }
 
-async function assertSafeHtmlOutput(root: string, html: string, configPaths: ReadonlySet<string>): Promise<void> {
-  await noLinks(html);
-  const runRoot = await canonicalizeExistingAncestor(root);
-  const target = await canonicalizeExistingAncestor(html);
-  const fold = process.platform === 'darwin' || process.platform === 'win32';
-  const base = fold ? runRoot.toLowerCase() : runRoot;
-  const file = fold ? target.toLowerCase() : target;
+function pathKey(target: string): string {
+  return process.platform === 'darwin' || process.platform === 'win32' ? target.toLowerCase() : target;
+}
+
+async function checkedOutput(input: string, label: string, configPaths: ReadonlySet<string>) {
+  const resolved = await checkedPath(input).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOTDIR') throw error;
+    throw new EvalError('invalidArguments', label + ' has a non-directory parent. Choose another path.', 2);
+  });
+  const key = pathKey(await canonicalizeExistingAncestor(resolved));
   for (const configPath of configPaths) {
     let config: string;
     try {
@@ -103,13 +103,35 @@ async function assertSafeHtmlOutput(root: string, html: string, configPaths: Rea
       if (code !== 'ENOTDIR' && code !== 'EACCES' && code !== 'ELOOP' && code !== 'EPERM') throw error;
       config = path.resolve(configPath);
     }
-    ensure(file !== (fold ? config.toLowerCase() : config), 'HTML output overlaps Eval config');
+    const reserved = pathKey(config);
+    ensure(!isPathInside(reserved, key) && !isPathInside(key, reserved),
+      label + ' overlaps Eval config. Choose another path.');
   }
-  if (isPathInside(base, file, { allowEqual: true })) {
-    const relative = path.relative(base, file);
-    const first = relative.split(path.sep)[0]?.toLowerCase() ?? '';
-    ensure(first !== '' && !RESERVED_RUN_ENTRIES.has(first), 'HTML output file');
+  return { resolved, key };
+}
+
+async function assertSafeHtmlOutput(
+  roots: string[], html: string, configPaths: ReadonlySet<string>, comparisonDir?: string,
+): Promise<string> {
+  const { resolved, key: file } = await checkedOutput(html, 'HTML output', configPaths);
+  for (const root of roots) {
+    const base = pathKey(await canonicalizeExistingAncestor(root));
+    ensure(!isPathInside(file, base), 'HTML output overlaps a run directory. Choose another path.');
+    if (!isPathInside(base, file)) continue;
+    const first = path.relative(base, file).split(path.sep)[0].toLowerCase();
+    ensure(roots.length === 1 && !RESERVED_RUN_ENTRIES.has(first), 'HTML output overlaps frozen run data.');
   }
+  if (comparisonDir) {
+    const dir = pathKey(await canonicalizeExistingAncestor(comparisonDir));
+    const first = path.relative(dir, file).split(path.sep)[0].toLowerCase();
+    ensure(!isPathInside(file, dir) && !['comparison.json', 'reveal-map.json', 'summary.json'].includes(first),
+      'HTML output overlaps comparison artifacts.');
+  }
+  const existing = await fs.lstat(resolved).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  ensure(!existing || existing.isFile(), 'HTML output file');
+  return resolved;
 }
 
 async function publishHtml(html: string, text: string) {
@@ -152,12 +174,21 @@ async function main() {
       target: { ...value, multiple: true },
       suite: { ...value, multiple: true },
       judge: value,
+      'user-simulator': value,
       agent: value,
       models: flag,
       'acp-command': { ...value, multiple: true },
       html: value,
       grade: value,
       'compare-grade': value,
+      compare: value,
+      'compare-id': value,
+      cells: value,
+      'cell-a': value,
+      'cell-b': value,
+      criteria: value,
+      'include-trajectory': flag,
+      'no-reveal': flag,
       'grade-id': value,
       'allow-partial': flag,
       'strict-isolation': flag,
@@ -178,13 +209,24 @@ async function main() {
         'config set-judge NAME --agent SPEC [--label TEXT] [--default] [--config FILE] [--json]',
         'config set-default-judge NAME-OR-SPEC [--config FILE] [--json]',
         'config unset (target NAME | judge NAME | default-judge) [--config FILE] [--json]',
-        'run --plan FILE [--suite FILE...] [--target NAME... | --tier TIER] [--judge SPEC] [--config FILE | --no-config] [--strict-isolation] [--grade-id ID] [--allow-partial] [--allow-unrestricted-judge] [--out DIR] [--html FILE] [--dry-run] [--json]',
+        'run --plan FILE [--suite FILE...] [--target NAME... | --tier TIER] [--judge SPEC] [--user-simulator <spec-or-preset>] [--config FILE | --no-config] [--strict-isolation] [--grade-id ID] [--allow-partial] [--allow-unrestricted-judge] [--out DIR] [--html FILE] [--dry-run] [--json]',
         'regrade DIR [--strict-isolation] [--suite FILE...] [--grade-id ID] [--judge SPEC] [--config FILE | --no-config] [--allow-partial] [--allow-unrestricted-judge] [--html FILE] [--compare-grade ID] [--dry-run] [--json]',
-        'report DIR [--html FILE] [--grade ID] [--compare-grade ID] [--json]',
+        'compare <run-dir> [--cells <cellA,cellB>] [--compare-id <id>] | compare <run-dir-a> <run-dir-b> [--cell-a <id>] [--cell-b <id>] (--out <new-dir> | --dry-run) [--judge <spec-or-preset>] [--config FILE | --no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--html FILE] [--no-reveal] [--dry-run] [--json]',
+        'report DIR [--html FILE] [--grade ID] [--compare-grade ID] [--compare ID] [--no-reveal] [--json]',
       ],
     };
-  ensure(!v['dry-run'] || cmd === 'run' || cmd === 'regrade', '--dry-run command');
+  const compareFlags = ['cells', 'cell-a', 'cell-b', 'compare-id', 'criteria', 'include-trajectory'];
+  if (cmd === 'compare') {
+    const allowed = new Set([...compareFlags, 'out', 'judge', 'allow-partial', 'strict-isolation',
+      'allow-unrestricted-judge', 'config', 'no-config', 'dry-run', 'json', 'html', 'no-reveal']);
+    ensure(sub && args.length <= 1 && Object.keys(v).every((key) => allowed.has(key)), 'compare arguments. See compare --help.');
+    ensure(v.config === undefined || !v['no-config'], '--config with --no-config');
+  } else ensure(!Object.keys(v).some((key) => compareFlags.includes(key)), 'compare-only options');
+  ensure(v.compare === undefined || cmd === 'report', '--compare command');
+  ensure(!v['no-reveal'] || cmd === 'report' || cmd === 'compare', '--no-reveal command');
+  ensure(!v['dry-run'] || cmd === 'run' || cmd === 'regrade' || cmd === 'compare', '--dry-run command');
   ensure(!v.target || cmd === 'run', '--target command');
+  ensure(v['user-simulator'] === undefined || cmd === 'run', '--user-simulator command');
   ensure(!v.tier || cmd === 'run' || (cmd === 'config' && sub === 'set-target'), '--tier command');
   ensure(
     !(v.platform !== undefined || v.label !== undefined || v.default || v['no-default']) || cmd === 'config',
@@ -193,7 +235,7 @@ async function main() {
   if (cmd === 'version' || v.version) {
     ensure(v.version ? cmd === undefined : sub === undefined, 'version arguments');
     const { name, version } = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
-    return v.json ? { name, version, capabilities: ['aw.eval-cli.v2'] } : version;
+    return v.json ? { name, version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3'] } : version;
   }
   const configOptions = { config: v.config, noConfig: v['no-config'] };
   if (cmd === 'config') {
@@ -249,9 +291,7 @@ async function main() {
     const list =
       arg !== undefined
         ? [parseAgent(arg.includes(':') ? arg : arg + ':default')]
-        : (['codex', 'pi', 'claude', 'acp'] as EvalDriverId[]).map((driver) =>
-            parseAgent(driver + ':default'),
-          );
+        : builtinDrivers;
     ensure(
       !command || (list.length === 1 && list[0].driver === 'acp' && command.every((s) => s.trim())),
       '--acp-command',
@@ -282,12 +322,69 @@ async function main() {
     strictIsolation: v['strict-isolation'],
     allowUnrestrictedJudge: v['allow-unrestricted-judge'],
   };
-  const html = v.html && !v['dry-run'] ? path.resolve(v.html) : undefined;
-  // Fail before invoking models or workspace commands, then recheck the
-  // filesystem immediately before publishing into the completed run.
-  const configPaths = html ? protectedConfigPaths(v.config) : new Set<string>();
-  const outputRoot = cmd === 'run' ? v.out : sub;
-  if (html && outputRoot && cmd !== 'report') await assertSafeHtmlOutput(outputRoot, html, configPaths);
+  const out = cmd === 'run' || cmd === 'compare' ? v.out : undefined;
+  const configPaths = v.html !== undefined || out !== undefined ? protectedConfigPaths(v.config) : new Set<string>();
+  if (out !== undefined) await checkedOutput(out, '--out', configPaths);
+  const roots = cmd === 'compare' ? [sub, ...args] : [cmd === 'run' ? v.out : sub];
+  const sources = roots.filter((root): root is string => !!root);
+  const comparisonDir = cmd === 'compare' && args.length ? v.out : undefined;
+  const html = v.html === undefined ? undefined : await assertSafeHtmlOutput(sources, v.html, configPaths, comparisonDir);
+  async function writeHtml(model: Parameters<typeof renderHtmlReport>[0]) {
+    if (!html) return;
+    const text = renderHtmlReport(scrub(model, redact));
+    await assertSafeHtmlOutput(sources, html, configPaths, comparisonDir);
+    await publishHtml(html, text);
+  }
+  async function offlineJudge() {
+    const config = v.config !== undefined || (v.judge !== undefined && !v.judge.includes(':'))
+      ? (await loadUserConfig(configOptions)).config : undefined;
+    return v.judge === undefined ? undefined : resolveJudgeSpecOrPreset(v.judge, config);
+  }
+  if (cmd === 'compare') {
+    const options = {
+      signal: opts.signal, strictIsolation: opts.strictIsolation, allowUnrestrictedJudge: opts.allowUnrestrictedJudge,
+      runDirB: args[0], cells: v.cells?.split(','), cellA: v['cell-a'], cellB: v['cell-b'],
+      compareId: v['compare-id'], out: v.out, judge: await offlineJudge(), criteria: v.criteria,
+      includeTrajectory: v['include-trajectory'], allowPartial: v['allow-partial'],
+    };
+    if (v['dry-run']) {
+      const report = await dryRunCompare(sub, options);
+      return v.json ? report : report.humanSummary;
+    }
+    const result = await compareRuns(sub, options);
+    if (html) {
+      const model = args.length || v['no-reveal']
+        ? await buildComparisonReport(result.outputDir, v['no-reveal'])
+        : await buildHtmlReportModel(sub, {
+          compare: v['compare-id'] ?? 'c1', grade: (await defaultGrade(sub)).gradeId, html,
+        });
+      await writeHtml(model);
+    }
+    const s = result.summary;
+    return v.json ? result : [
+      '双盲对比 ' + s.totalPairs + ' 对，' + s.decisivePairs + ' 对分出胜负，' + s.ties + ' 平局，' +
+        s.positionBiasCount + ' 对位置偏差，' + s.errorPairs + ' 出错，' + s.skippedPairs + ' 跳过',
+      ...s.warnings.map((w) => w.message), result.outputDir,
+    ].join('\n');
+  }
+  if (cmd === 'report' && sub && !args.length && await isStandaloneComparison(sub)) {
+    ensure(v.grade === undefined && v['compare-grade'] === undefined && v.compare === undefined,
+      'comparison report options');
+    const model = await buildComparisonReport(sub, !!v['no-reveal']);
+    await writeHtml(model);
+    const s = model.summary;
+    return v.json ? model : (v['no-reveal'] ? '纯盲对比 ' : '双盲对比 ') + s.totalPairs + ' 对，' +
+      s.decisivePairs + ' 对分出胜负，' + s.ties + ' 平局，' + s.positionBiasCount + ' 对位置偏差，' +
+      s.errorPairs + ' 出错' + (html ? '，报告已写入 ' + html : '');
+  }
+  if (cmd === 'report' && v['no-reveal']) {
+    ensure(sub && !args.length, 'report directory');
+    const model = await buildHtmlReportModel(sub, { compare: v.compare, noReveal: true });
+    await writeHtml(model);
+    const s = model.summary;
+    return v.json ? model : '纯盲对比 ' + s.totalPairs + ' 对，' + s.decisivePairs + ' 对分出胜负，' + s.ties +
+      ' 平局，' + s.positionBiasCount + ' 对位置偏差，' + s.errorPairs + ' 出错' + (html ? '，报告已写入 ' + html : '');
+  }
   let grade: Grade;
   let root: string;
   if (cmd === 'run') {
@@ -303,6 +400,7 @@ async function main() {
       tier,
       suiteOverride: v.suite,
       judgeOverride: v.judge,
+      userSimulator: v['user-simulator'],
     };
     if (v['dry-run']) {
       const report = await dryRunPlan(v.plan, { ...runOptions, outputDir: v.out });
@@ -315,11 +413,7 @@ async function main() {
     root = sub;
     if (cmd === 'regrade') {
       ensure(!args.length || v.suite, '--suite');
-      const config =
-        v.config !== undefined || (v.judge !== undefined && !v.judge.includes(':'))
-          ? (await loadUserConfig(configOptions)).config
-          : undefined;
-      const judge = v.judge === undefined ? undefined : resolveJudgeSpecOrPreset(v.judge, config);
+      const judge = await offlineJudge();
       const gradeOptions = { ...opts, judge, suite: v.suite?.concat(args), allowPartial: v['allow-partial'] };
       if (v['dry-run']) {
         const report = await dryRunRegrade(root, gradeOptions);
@@ -328,18 +422,12 @@ async function main() {
       grade = await regrade(root, gradeOptions);
     } else grade = v.grade === undefined ? await defaultGrade(root) : await loadGrade(root, v.grade);
   } else throw new EvalError('invalidArguments', 'Use --help to list commands.', 2);
-  if (html) {
-    await assertSafeHtmlOutput(root, html, configPaths);
-    const existing = await fs.lstat(html).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error;
-    });
-    ensure(!existing || existing.isFile(), 'HTML output file');
+  if (html || v.compare !== undefined) {
     const model = await buildHtmlReportModel(root, {
-      grade: grade.gradeId,
-      compareGrade: v['compare-grade'],
-      html,
+      grade: grade.gradeId, compareGrade: v['compare-grade'], compare: v.compare, html,
     });
-    await publishHtml(html, renderHtmlReport(scrub(model, redact)));
+    await writeHtml(model);
+    if (v.compare !== undefined && v.json) return { ...grade, comparisons: model.comparisons };
   }
   return v.json ? grade : terminalTable(grade);
 }

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "plugin": {
     "displayName": "AW Skill Eval Runner",
-    "shortDescription": "Validate suites, manage presets, preview and run authorized cross-Agent Skill Evals, re-grade offline, and triage failures",
-    "description": "Validate aw.eval-suite.v1 suites, inspect or manage user presets and drivers, preview with --dry-run and run authorized cross-Agent Skill evaluations, tiered ablation comparisons, offline re-grading, and comparison reports, and triage frozen failure artifacts."
+    "shortDescription": "Validate suites, manage presets, preview and run authorized cross-Agent Skill Evals, offline re-grading, blind comparisons, and failure triage",
+    "description": "Validate aw.eval-suite.v1 suites, inspect or manage user presets and drivers, preview with --dry-run and run authorized cross-Agent Skill evaluations, tiered ablation comparisons, offline re-grading, blind A/B comparisons, and reports, and triage frozen failure artifacts."
   }
 }

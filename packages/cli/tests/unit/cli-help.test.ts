@@ -35,7 +35,7 @@ type HelpOption = {
   defaultValue?: unknown;
 };
 
-const evalLeaves = ['cases', 'config', 'drivers', 'doctor', 'run', 'regrade', 'report', 'version'];
+const evalLeaves = ['cases', 'config', 'drivers', 'doctor', 'run', 'regrade', 'compare', 'report', 'version'];
 
 it('marks only forwarded Eval children in both group help formats', async () => {
   const { data } = JSON.parse(await invoke(['dev', 'eval', '--help', '--json']));
@@ -43,7 +43,7 @@ it('marks only forwarded Eval children in both group help formats', async () => 
   expect(data.commands.filter((child: { passthroughExitCode?: boolean }) => child.passthroughExitCode === true)
     .map((child: { name: string }) => child.name).sort()).toEqual([...evalLeaves].sort());
   expect(data.commands).toContainEqual(expect.objectContaining({ command: 'dev.eval.materialize' }));
-  expect(text.match(/\[passthrough\]/gu)).toHaveLength(8);
+  expect(text.match(/\[passthrough\]/gu)).toHaveLength(evalLeaves.length);
   expect(text).not.toMatch(/materialize.*\[passthrough\]/u);
 });
 

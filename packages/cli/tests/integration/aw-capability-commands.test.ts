@@ -36,6 +36,7 @@ describe('AW capability CLI commands', () => {
           'aw.platform-render-context.v3',
           'aw.skill-eval.v4',
           'aw.skill-eval.v5',
+          'aw.skill-eval.v6',
           'aw.review-preparation.v2',
           'aw.review-inspection.v3',
         ]),

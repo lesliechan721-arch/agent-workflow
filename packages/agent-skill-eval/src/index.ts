@@ -13,4 +13,5 @@ export { regrade, type Grade, type GradeOptions } from './grader/index.js';
 export { runPlan, type RunOptions } from './runner/index.js';
 export * from './report/html-report.js';
 export * from './config/index.js';
-export { dryRunPlan, dryRunRegrade } from './runner/dry-run.js';
+export { dryRunPlan, dryRunRegrade, dryRunCompare, type ComparePreview } from './runner/dry-run.js';
+export { compareRuns, type CompareOptions, type Comparison, type RevealMap } from './compare/index.js';

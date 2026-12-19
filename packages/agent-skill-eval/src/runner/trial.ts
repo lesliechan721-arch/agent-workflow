@@ -4,14 +4,16 @@ import fs from 'node:fs/promises';
 import { EvalError, noLinks, publish, save } from '../common.js';
 import { getDriver } from '../drivers/index.js';
 import { prepareAuth } from '../drivers/auth.js';
+import { judgeIdentity } from '../grader/index.js';
 import { checkResult, commandCheck } from '../grader/mechanical.js';
 import { aggregate, type Event, type CheckResult, type TrialMeta, type TurnEnd } from '../grader/results.js';
 import { sumUsage } from '../metrics/index.js';
 import type { Subject } from '../materialize/index.js';
 import type { ResolvedCase } from '../suite/index.js';
-import type { EvalTarget, EvalSession, IsolationLevel } from '../types.js';
+import type { EvalAgentRef, EvalTarget, EvalSession, IsolationLevel, ScriptedReplyStep } from '../types.js';
 import { files, freezeDiff, instantiate } from './files.js';
-import { redactor, sandbox, scrub } from './environment.js';
+import { environmentRedactor, redactor, sandbox, scrub } from './environment.js';
+import { createSimulator } from './simulator.js';
 
 export function checkIsolation(level: IsolationLevel, strict: boolean, conflicts: string[]) {
   if (level === 'host-shared' && (strict || conflicts.length)) {
@@ -22,12 +24,30 @@ export function checkIsolation(level: IsolationLevel, strict: boolean, conflicts
   }
 }
 
-async function converse(session: EvalSession, c: ResolvedCase, events: Event[], signal: AbortSignal) {
-  let input = c.prompt;
-  let finalText = '';
+type UserTurn = Extract<Event, { type: 'user_turn' }>;
+
+function scriptedTurn(step: ScriptedReplyStep | undefined, answer: string, turnIndex: number): UserTurn | undefined {
+  if (step === undefined) return;
+  const next = { type: 'user_turn', source: 'scripted', turnIndex } as const;
+  if (typeof step === 'string') return { ...next, text: step };
+  if ('branches' in step) {
+    const index = step.branches.findIndex((branch) => new RegExp(branch.matchPattern).test(answer));
+    const text = index < 0 ? step.defaultReply : step.branches[index].reply;
+    if (text !== undefined) return { ...next, text, branchIndex: index < 0 ? 'default' : index };
+  } else if (!step.matchPattern || new RegExp(step.matchPattern).test(answer)) {
+    return { ...next, text: step.reply };
+  }
+}
+
+type Simulator = Awaited<ReturnType<typeof createSimulator>>;
+
+async function converse(
+  session: EvalSession, c: ResolvedCase, events: Event[], signal: AbortSignal, simulator?: Simulator,
+) {
+  let input: UserTurn = { type: 'user_turn', text: c.prompt, turnIndex: 1 };
   const interaction = c.interaction!;
   for (let i = 0; i < c.maxTurns; i++) {
-    events.push({ type: 'user_turn', text: input, turnIndex: i + 1 });
+    events.push(input);
     let end: TurnEnd | undefined;
     const policy = c.stopPolicy!;
     const timer =
@@ -36,7 +56,7 @@ async function converse(session: EvalSession, c: ResolvedCase, events: Event[], 
         : undefined;
     const turnSignal = timer ? AbortSignal.any([timer, signal]) : signal;
     try {
-      for await (const e of session.sendTurn(input, { signal: turnSignal })) {
+      for await (const e of session.sendTurn(input.text, { signal: turnSignal })) {
         if (e.type === 'turn_end') {
           end = e;
           break;
@@ -75,18 +95,28 @@ async function converse(session: EvalSession, c: ResolvedCase, events: Event[], 
     if (timer?.aborted) end = { ...end, stopReason: 'stop-policy', streamComplete: false };
     events.push(end);
     if (end.stopReason === 'failed' || end.stopReason === 'cancelled') throw new EvalError('turnFailed');
-    finalText = end.finalText;
-    if (end.stopReason !== 'completed' || interaction.mode !== 'scripted') break;
-    const reply = interaction.replies[i];
-    if (reply === undefined) break;
-    if (typeof reply !== 'string' && reply.matchPattern && !new RegExp(reply.matchPattern).test(finalText)) break;
+    if (end.stopReason !== 'completed' || interaction.mode === 'single-turn') break;
+    if (interaction.mode === 'scripted') {
+      const next = scriptedTurn(interaction.replies[i], end.finalText, i + 2);
+      if (!next) break;
+      input = next;
+    }
     if (i + 1 === c.maxTurns) {
       end.stopReason = 'max-turns';
       break;
     }
-    input = typeof reply === 'string' ? reply : reply.reply;
+    if (interaction.mode === 'simulated-user') {
+      const result = await simulator!.next(interaction, events);
+      if (result.status === 'error') return result;
+      const { output } = result;
+      const simulatorReason = output.reason;
+      if (output.action === 'stop') {
+        events.push({ type: 'user_simulator_stop', turnIndex: i + 1, simulatorReason });
+        break;
+      }
+      input = { type: 'user_turn', turnIndex: i + 2, source: 'simulated-user', text: output.reply, simulatorReason };
+    }
   }
-  return finalText;
 }
 
 export interface TrialRef {
@@ -103,6 +133,7 @@ export async function runTrial(
   target: EvalTarget,
   level: IsolationLevel,
   version: string | null,
+  userSimulator?: EvalAgentRef,
   outer?: AbortSignal,
 ) {
   const start = Date.now();
@@ -120,9 +151,12 @@ export async function runTrial(
   let session: EvalSession | undefined;
   let before: Awaited<ReturnType<typeof files>> = new Map();
   let after: typeof before = new Map();
-  let finalText = '';
+  const simulatorAgent = c.interaction?.mode === 'simulated-user' ? userSimulator : undefined;
+  let simulator: Simulator | undefined;
   try {
     try {
+      if (simulatorAgent)
+        simulator = await createSimulator(simulatorAgent, box, redact, { root, signal, timeoutMs: c.timeoutMs });
       await instantiate(root, box, c, ref.subject);
       box.env = { ...commandEnv };
       before = await files(box.cwd);
@@ -156,8 +190,11 @@ export async function runTrial(
       });
       if (session.runtimeCapabilities.actualIsolation === 'host-shared') level = 'host-shared';
       checkIsolation(level, target.isolation === 'strict', []);
-      finalText = await converse(session, c, events, signal);
-      status = 'completed';
+      const failure = await converse(session, c, events, signal, simulator);
+      if (failure) {
+        diagnostics.push(failure.code, failure.diagnostic);
+        if (failure.code === 'processCleanupUnconfirmed') cleanupConfirmed = false;
+      } else status = 'completed';
     } catch (error) {
       if (error instanceof EvalError && error.code === 'hostIsolationConflict') throw error;
       if (error instanceof EvalError && error.code === 'processCleanupUnconfirmed') cleanupConfirmed = false;
@@ -199,6 +236,7 @@ export async function runTrial(
     // The first diagnostic is the primary error code consumed by the grader.
     if (level === 'host-shared') diagnostics.push('host-shared: host state can affect this result');
     const ends = events.filter((e): e is TurnEnd => e.type === 'turn_end');
+    const finalText = ends.at(-1)?.finalText ?? '';
     const meta: TrialMeta = {
       caseKey: c.caseKey,
       caseExecutionDigest: c.caseExecutionDigest,
@@ -216,6 +254,10 @@ export async function runTrial(
       ...aggregate(session?.runtimeCapabilities ?? { toolTrace: 'none', skillLoadObservability: 'none' }, ends),
       timing: { startedAt: new Date(start).toISOString(), durationMs: Date.now() - start },
       executionUsage: sumUsage(events.flatMap((e) => (e.type === 'usage' ? [e] : []))),
+      ...(simulatorAgent ? {
+        userSimulator: judgeIdentity(simulatorAgent, environmentRedactor()),
+        usage: { userSimulator: sumUsage(simulator?.usage ?? []) },
+      } : {}),
       status,
       cleanupConfirmed,
       diagnostics,

@@ -333,6 +333,7 @@ describe('AW capability contracts', () => {
     ['eval doctor', 'aw.skill-eval.v5'],
     ['eval run', 'aw.skill-eval.v5'],
     ['eval regrade', 'aw.skill-eval.v5'],
+    ['eval compare', 'aw.skill-eval.v6'],
     ['eval report', 'aw.skill-eval.v5'],
     ['eval version', 'aw.skill-eval.v5'],
     ['eval --version', 'aw.skill-eval.v5'],

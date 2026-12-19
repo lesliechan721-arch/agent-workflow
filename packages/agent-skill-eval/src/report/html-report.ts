@@ -1,10 +1,15 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
-import { ensure, json, safePath, segment } from '../common.js';
+import { ensure, EvalError, json, safePath, segment } from '../common.js';
 import type { Grade } from '../grader/index.js';
 import type { Plan } from '../plan/index.js';
-import { REPORT_CSS, REPORT_SCRIPT } from './html-template.js';
+import { assertAnonymous, cellLabel, checkedPath, type Comparison, type RevealMap } from '../compare/index.js';
+import type {
+  AnonymousComparisonPair, AnonymousComparisonSummary, BlindOnlyHtmlReportModel, HtmlBlindComparisonItem,
+} from '../types.js';
+import { bool, content, integer, list, one, shape, string, unique } from '../validate.js';
+import { COMPARISON_CSS, comparisonScript, REPORT_CSS, REPORT_SCRIPT } from './html-template.js';
 
 export const MAX_INLINE_EVIDENCE_BYTES = 65536;
 
@@ -36,11 +41,13 @@ export interface HtmlReportModel {
   }>;
   grades: Grade[];
   evidence: Record<string, TrialEvidence>;
-  comparisons?: readonly unknown[];
+  comparisons?: readonly HtmlBlindComparisonItem[];
 }
 export interface ReportOptions {
   grade?: string;
   compareGrade?: string;
+  compare?: string;
+  noReveal?: boolean;
   html?: string;
 }
 
@@ -86,8 +93,122 @@ async function inline(root: string, file: string, base: string): Promise<InlineF
   }
 }
 
-export async function buildHtmlReportModel(runDir: string, options: ReportOptions = {}): Promise<HtmlReportModel> {
-  const root = path.resolve(runDir);
+type RevealableReport = Omit<BlindOnlyHtmlReportModel, 'blindOnly'> & { blindOnly: false };
+type ComparisonReport = BlindOnlyHtmlReportModel | RevealableReport;
+const title = 'A/B 双盲对比';
+const count = integer(0);
+const usage = shape(Object.fromEntries(['inputTokens', 'outputTokens', 'thinkingTokens', 'cacheReadTokens', 'costUsd']
+  .map((key) => [key + '?', (v: unknown) => ensure(Number.isFinite(v), 'usage')])));
+const summaryShape = shape({
+  totalPairs: count, validPairs: count, decisivePairs: count, ties: count, positionBiasCount: count,
+  errorPairs: count, skippedPairs: count,
+  skippedCases: list(shape({ caseKey: string, reason: one('caseExecutionModified') })),
+  unmatchedCases: list(shape({ caseKey: string, presentIn: one('A', 'B') })),
+  warnings: list(shape({
+    code: one('compareUnmatchedCases', 'compareSimulatorMismatch', 'compareTrajectoryLeakRisk',
+      'caseExecutionModified', 'hostSharedIsolation', 'unrestrictedJudgeCredentialRisk'),
+    scope: one('compare', 'judge'), severity: one('warn'), message: string,
+  })),
+  resolvedJudge: shape({
+    driver: string, 'model?': string, 'acpPreset?': string, 'effort?': string, 'customCommand?': bool,
+  }),
+  usage,
+});
+const blindSide = shape({ snippet: content });
+const blindShape = shape({
+  mode: one('compare-only'), blindOnly: (value) => ensure(value === true, 'blind mode'),
+  compareTitle: one(title), summary: summaryShape,
+  comparisons: list(shape({
+    id: string, caseKey: string, 'caseTitle?': content, winner: one('A', 'B', 'tie', 'error'),
+    winnerText: string, positionBiasDetected: bool, summary: content,
+    revealable: (value) => ensure(value === false, 'blind pair'), sideA: blindSide, sideB: blindSide,
+  })),
+});
+
+function comparisonItem(pair: AnonymousComparisonPair, map?: RevealMap): HtmlBlindComparisonItem {
+  const origin = map?.pairs[pair.pairId];
+  ensure(!map || (origin?.sideA && origin.sideB), 'reveal mapping');
+  const side = (key: 'sideA' | 'sideB') => {
+    const { snippet, diffSummary } = pair[key];
+    const src = origin?.[key];
+    content(snippet);
+    if (diffSummary !== undefined) content(diffSummary);
+    if (src) {
+      string(src.cellId);
+      string(src.label);
+    }
+    return {
+      snippet: diffSummary ? snippet + '\n\n' + diffSummary : snippet,
+      ...(src ? { cellId: src.cellId, label: src.label } : {}),
+    };
+  };
+  const orders = [pair.abOrder, pair.baOrder].map((order, i) =>
+    (i === 0 ? '正序（甲、乙）' : '反序（乙、甲）') + (order ? order.rationale : '评判失败'));
+  const winners = { A: '候选甲胜出', B: '候选乙胜出', tie: '平局', error: '评判出错' };
+  ensure(Object.hasOwn(winners, pair.winner), 'comparison winner');
+  return {
+    id: segment(pair.pairId), caseKey: pair.caseKey, caseTitle: pair.caseTitle ?? pair.caseKey,
+    winner: pair.winner, winnerText: winners[pair.winner], positionBiasDetected: pair.positionBiasDetected,
+    summary: ['第 ' + pair.attempt + ' 次 · ' + pair.summary, ...orders, ...pair.keyDifferences].join('\n'),
+    revealable: !!origin, sideA: side('sideA'), sideB: side('sideB'),
+  };
+}
+
+export async function buildComparisonReport(directory: string, noReveal = false): Promise<ComparisonReport> {
+  const dir = await checkedPath(directory);
+  const data = await json<Comparison>(await safePath(dir, 'comparison.json'));
+  ensure(data.schemaVersion === 'aw.eval-compare.v1' && Array.isArray(data.pairs), 'comparison version');
+  assertAnonymous(data);
+  const summary = await json<AnonymousComparisonSummary>(await safePath(dir, 'summary.json'));
+  summaryShape(summary);
+  ensure(data.pairs.length === summary.totalPairs, 'comparison pair count');
+  const map = noReveal ? undefined : await json<RevealMap>(await safePath(dir, 'reveal-map.json'));
+  ensure(noReveal || map?.schemaVersion === 'aw.eval-compare-reveal.v1', 'reveal map version');
+  const comparisons = data.pairs.map((pair) => comparisonItem(pair, map));
+  unique(comparisons.map(({ id }) => id));
+  const report: ComparisonReport = {
+    mode: 'compare-only', blindOnly: noReveal, compareTitle: title, summary, comparisons,
+  };
+  if (noReveal) blindShape(report);
+  return report;
+}
+
+async function discover(root: string, options: ReportOptions) {
+  const dir = await safePath(root, 'comparisons');
+  if (options.compare !== undefined)
+    return buildComparisonReport(await safePath(dir, segment(options.compare)), options.noReveal);
+  const entries = await readDirectoryEntries(dir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  const ids = entries.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name);
+  for (const id of ids.sort().reverse()) {
+    try {
+      return await buildComparisonReport(await safePath(dir, segment(id)), options.noReveal);
+    } catch (error) {
+      // Auto-discovery skips incomplete or unsupported comparisons. An explicit ID fails closed.
+      if (error instanceof EvalError || error instanceof SyntaxError || error instanceof TypeError ||
+          (error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+  }
+  const direct = await safePath(root, 'comparison.json');
+  const stat = await fs.lstat(direct).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (stat?.isFile()) return buildComparisonReport(root, options.noReveal);
+}
+
+export function buildHtmlReportModel(runDir: string, options: ReportOptions & { noReveal: true }): Promise<BlindOnlyHtmlReportModel>;
+export function buildHtmlReportModel(runDir: string, options?: ReportOptions & { noReveal?: false }): Promise<HtmlReportModel>;
+export function buildHtmlReportModel(runDir: string, options: ReportOptions): Promise<HtmlReportModel | BlindOnlyHtmlReportModel>;
+export async function buildHtmlReportModel(runDir: string, options: ReportOptions = {}): Promise<HtmlReportModel | BlindOnlyHtmlReportModel> {
+  const root = await checkedPath(runDir);
+  const comparison = await discover(root, options);
+  if (options.noReveal) {
+    ensure(comparison?.blindOnly, 'blind export. Create a comparison or select a valid --compare ID.');
+    return comparison;
+  }
   const base = options.html ? path.dirname(path.resolve(options.html)) : root;
   const plan = await json<Plan>(await safePath(root, 'plan.snapshot.json'));
   const availableGrades = (await readDirectoryEntries(await safePath(root, 'grades')))
@@ -112,10 +233,9 @@ export async function buildHtmlReportModel(runDir: string, options: ReportOption
       }
   const columns = plan.cells.map((cell) => {
     const target = plan.targets.find((t) => t.id === cell.target)!;
-    const variant = plan.variants.find((v) => v.id === cell.variant)!;
     return {
       ...cell,
-      label: cell.label ?? (variant.label ?? variant.id) + ' / ' + (target.label ?? target.id),
+      label: cellLabel(plan, cell),
       driver: target.agent.driver,
       model: target.agent.model,
       effort: target.agent.effort,
@@ -130,12 +250,39 @@ export async function buildHtmlReportModel(runDir: string, options: ReportOption
     columns,
     grades,
     evidence,
-    comparisons: [],
+    comparisons: comparison?.comparisons ?? [],
   };
 }
 
-export function renderHtmlReport(model: HtmlReportModel): string {
+export function renderHtmlReport(model: HtmlReportModel | ComparisonReport): string {
+  if ('blindOnly' in model && model.blindOnly) blindShape(model);
   const data = escapeInlineJson(model);
+  if ('mode' in model) {
+    const html = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>A/B 双盲对比</title>
+  <style>${COMPARISON_CSS}</style>
+</head>
+<body>
+  <main id="app"></main>
+  <script type="application/json" id="report-data">${data}</script>
+  <script>${comparisonScript(model.blindOnly)}</script>
+</body>
+</html>`;
+    if (model.blindOnly) {
+      // Verify the actual serialized payload and the surrounding HTML independently.
+      const embedded = /<script type="application\/json" id="report-data">([\s\S]*?)<\/script>/.exec(html);
+      ensure(embedded?.[1] === data, 'blind export payload');
+      blindShape(JSON.parse(embedded[1]));
+      ensure(!/runName|gradeId|compareGradeId|availableGrades|columns|grades|evidence|revealMap|cellId|label|runLabel|揭晓来源/.test(
+        html.replace(data, ''),
+      ), 'blind export template');
+    }
+    return html;
+  }
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
