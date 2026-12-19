@@ -2,6 +2,7 @@ import { getMessages, TARGET_DISPLAY_NAMES } from '../../i18n/messages.ts';
 import type {
   ConfigProfileDocumentDto,
   ConfigProfileFieldDiffDto,
+  ConfigProfileIssueDto,
   ConfigProfileLayer,
   ConfigProfileLayerPatchDto,
   ConfigProfilePluginEntryDto,
@@ -101,13 +102,85 @@ export function formatDiffValue(value: unknown, locale: UiLocale): string {
   }
 }
 
+export function formatConfigIssueMessage(
+  issue: Pick<ConfigProfileIssueDto, 'type' | 'code'>,
+  locale: UiLocale,
+): string {
+  const pm = getProfileMessages(locale);
+  if (issue.type === 'missing-required' || issue.code === 'required') {
+    return pm.issueRequired;
+  }
+  switch (issue.code) {
+    case 'valueRef':
+    case 'valueRefMissing':
+      return pm.issueValueRef;
+    case 'valueRefSource':
+      return pm.issueValueRefSource;
+    case 'valueRefReserved':
+      return pm.issueValueRefReserved;
+    case 'type':
+      return pm.issueType;
+    case 'const':
+      return pm.issueConst;
+    case 'choice':
+    case 'choices':
+      return pm.issueChoice;
+    case 'format':
+    case 'pattern':
+    case 'minLength':
+    case 'maxLength':
+      return pm.issueFormat;
+    case 'minimum':
+    case 'maximum':
+    case 'integer':
+    case 'multipleOf':
+      return pm.issueRange;
+    case 'minItems':
+    case 'maxItems':
+    case 'uniqueItems':
+    case 'uniqueBy':
+    case 'minProperties':
+    case 'maxProperties':
+    case 'additionalProperty':
+    case 'variant':
+    case 'dangerousKey':
+    case 'unknownField':
+    case 'platformOnlyProperty':
+    case 'maxBytes':
+      return pm.issueConstraint;
+    default:
+      return pm.issueGeneric;
+  }
+}
+
 export function formatUnsetProjection(
   projection: ConfigProfileUnsetEffectiveProjectionDto | undefined,
   locale: UiLocale,
-): { text: string; isInvalid: boolean; issueMessages: string[] } {
+): {
+  text: string;
+  isInvalid: boolean;
+  isUnverifiable: boolean;
+  issueMessages: string[];
+  rawIssueMessages: string[];
+} {
   const pm = getProfileMessages(locale);
-  if (!projection || projection.validity === 'missing' || projection.sourceLayer === 'missing') {
-    return { text: pm.unsetToMissing, isInvalid: false, issueMessages: [] };
+  if (!projection) {
+    return {
+      text: pm.unsetUnverifiable,
+      isInvalid: false,
+      isUnverifiable: true,
+      issueMessages: [],
+      rawIssueMessages: [],
+    };
+  }
+  if (projection.validity === 'missing' || projection.sourceLayer === 'missing') {
+    return {
+      text: pm.unsetToMissing,
+      isInvalid: false,
+      isUnverifiable: false,
+      issueMessages: [],
+      rawIssueMessages: [],
+    };
   }
   if (projection.validity === 'invalid') {
     const text =
@@ -116,23 +189,31 @@ export function formatUnsetProjection(
         : projection.sourceLayer === 'default'
           ? pm.unsetInvalidDefault
           : pm.unsetInvalidGeneric;
-    const issueMessages = (projection.issues ?? [])
+    const issues = projection.issues ?? [];
+    const issueMessages = Array.from(
+      new Set(issues.map((issue) => formatConfigIssueMessage(issue, locale))),
+    );
+    const rawIssueMessages = issues
       .map((i) => i.message)
       .filter((msg): msg is string => Boolean(msg && msg.trim().length > 0));
-    return { text, isInvalid: true, issueMessages };
+    return { text, isInvalid: true, isUnverifiable: false, issueMessages, rawIssueMessages };
   }
   const valStr = formatDiffValue(projection.value, locale);
   if (projection.sourceLayer === 'common') {
     return {
       text: `${pm.unsetToCommonPrefix}${valStr}${pm.unsetToCommonSuffix}`,
       isInvalid: false,
+      isUnverifiable: false,
       issueMessages: [],
+      rawIssueMessages: [],
     };
   }
   return {
     text: `${pm.unsetToDefaultPrefix}${valStr}${pm.unsetToDefaultSuffix}`,
     isInvalid: false,
+    isUnverifiable: false,
     issueMessages: [],
+    rawIssueMessages: [],
   };
 }
 
@@ -184,10 +265,12 @@ export function getLayerPatch(
   pluginId: string,
   layer: ConfigProfileLayer,
 ): ConfigProfileLayerPatchDto | undefined {
+  if (!Object.hasOwn(doc.plugins, pluginId)) return undefined;
   const entry = doc.plugins[pluginId];
   if (!entry) return undefined;
   if (layer === 'common') return entry.common;
-  return entry.platforms?.[layer];
+  if (!entry.platforms || !Object.hasOwn(entry.platforms, layer)) return undefined;
+  return entry.platforms[layer];
 }
 
 export function getFieldModeInPatch(
@@ -237,12 +320,38 @@ export function countDocumentManagedFields(doc: ConfigProfileDocumentDto): numbe
   return total;
 }
 
+export function findUnserializableSetFields(
+  doc: ConfigProfileDocumentDto,
+): RedactedFieldCoordinate[] {
+  const invalid: RedactedFieldCoordinate[] = [];
+  for (const [pluginId, entry] of Object.entries(doc.plugins)) {
+    const checkPatch = (layer: ConfigProfileLayer, patch?: ConfigProfileLayerPatchDto): void => {
+      if (!patch?.set) return;
+      for (const [fieldKey, val] of Object.entries(patch.set)) {
+        if (val === undefined) {
+          invalid.push({ pluginId, layer, fieldKey });
+        }
+      }
+    };
+    checkPatch('common', entry.common);
+    if (entry.platforms) {
+      for (const [platform, patch] of Object.entries(entry.platforms)) {
+        checkPatch(platform as PlatformTarget, patch);
+      }
+    }
+  }
+  return invalid;
+}
+
 export function resolvePluginSourceIdentity(
   pluginId: string,
   sources: readonly SourceStatusEntry[],
   existingDoc?: ConfigProfileDocumentDto,
 ): string {
-  const existing = existingDoc?.plugins[pluginId]?.binding?.sourceIdentity;
+  const existing =
+    existingDoc && Object.hasOwn(existingDoc.plugins, pluginId)
+      ? existingDoc.plugins[pluginId]?.binding?.sourceIdentity
+      : undefined;
   if (existing) return existing;
   const { sourceId } = splitPluginId(pluginId);
   const matched = sources.find((s) => s.sourceId === sourceId);
@@ -258,7 +367,7 @@ export function updateDraftField(
   value: unknown,
   sourceIdentity: string,
 ): ConfigProfileDocumentDto {
-  const prevEntry = doc.plugins[pluginId];
+  const prevEntry = Object.hasOwn(doc.plugins, pluginId) ? doc.plugins[pluginId] : undefined;
   if (!prevEntry && mode === 'excluded') return doc;
 
   const entry: ConfigProfilePluginEntryDto = prevEntry
@@ -326,7 +435,7 @@ export function removeLayerFromDraft(
   pluginId: string,
   layer: ConfigProfileLayer,
 ): ConfigProfileDocumentDto {
-  const prevEntry = doc.plugins[pluginId];
+  const prevEntry = Object.hasOwn(doc.plugins, pluginId) ? doc.plugins[pluginId] : undefined;
   if (!prevEntry) return doc;
 
   const entry: ConfigProfilePluginEntryDto = {
@@ -405,8 +514,8 @@ export function countDraftChanges(
 
   const allPlugins = new Set([...Object.keys(normA.plugins), ...Object.keys(normB.plugins)]);
   for (const pid of allPlugins) {
-    const aEntry = normA.plugins[pid];
-    const bEntry = normB.plugins[pid];
+    const aEntry = Object.hasOwn(normA.plugins, pid) ? normA.plugins[pid] : undefined;
+    const bEntry = Object.hasOwn(normB.plugins, pid) ? normB.plugins[pid] : undefined;
     const layers = new Set<ConfigProfileLayer>();
     if (aEntry?.common || bEntry?.common) layers.add('common');
     for (const p of Object.keys(aEntry?.platforms ?? {})) layers.add(p as PlatformTarget);
@@ -463,6 +572,12 @@ export function formatProfileCodeMessage(
   const pm = getProfileMessages(locale);
   const gm = getMessages(locale);
   switch (code) {
+    case 'profileAlreadyExists':
+      return pm.diagProfileAlreadyExists;
+    case 'profilePluginUnavailable':
+      return pm.diagProfilePluginUnavailable;
+    case 'profileIdCollision':
+      return pm.diagProfileIdCollision;
     case 'profileSensitiveFieldDenied':
       return pm.diagProfileSensitiveFieldDenied;
     case 'profileSourceMissing':

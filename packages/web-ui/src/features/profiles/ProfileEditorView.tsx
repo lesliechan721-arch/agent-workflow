@@ -60,6 +60,7 @@ import {
   countDraftChanges,
   countPatchFields,
   extractIncludedLayerKeys,
+  findUnserializableSetFields,
   formatLayerLabel,
   formatProfileDiagnosticMessage,
   formatUnsetProjection,
@@ -82,6 +83,28 @@ import { formatProfileMessage, getProfileMessages } from './profileMessages.ts';
 import styles from './ProfilesView.module.css';
 
 const EMPTY_FIELDS: Record<string, ConfigSchemaField> = {};
+
+function pruneScopedLayerRecords<T>(
+  prev: Record<string, T>,
+  layerPrefix: string,
+  activePaths: ReadonlyMap<string, string>,
+): Record<string, T> {
+  let changed = false;
+  const next: Record<string, T> = {};
+  for (const [scopedKey, val] of Object.entries(prev)) {
+    if (scopedKey.startsWith(layerPrefix)) {
+      const localScope = scopedKey.slice(layerPrefix.length);
+      if (activePaths.has(localScope)) {
+        next[scopedKey] = val;
+      } else {
+        changed = true;
+      }
+    } else {
+      next[scopedKey] = val;
+    }
+  }
+  return changed ? next : prev;
+}
 
 interface LoadedLayerView {
   layerKey: string | null;
@@ -151,8 +174,9 @@ export function ProfileEditorView({
   const [activeSectionId, setActiveSectionId] = useState<string>('');
   const [editingMeta, setEditingMeta] = useState(false);
   const [addLayerOpen, setAddLayerOpen] = useState(false);
+  const [addLayerLoading, setAddLayerLoading] = useState(false);
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
-  const [justSavedReceipt, setJustSavedReceipt] = useState<string | null>(null);
+  const [justSavedReceipt, setJustSavedReceipt] = useState<{ profileName: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [layerLoading, setLayerLoading] = useState(false);
   const [layerView, setLayerView] = useState<LoadedLayerView>({
@@ -161,7 +185,12 @@ export function ProfileEditorView({
     entriesByKey: {},
     externalPluginValues: {},
   });
-  const [schemasByLayerKey, setSchemasByLayerKey] = useState<Record<string, ConfigSchemaData>>({});
+  const [schemasByLayerKey, setSchemasByLayerKey] = useState<ReadonlyMap<string, ConfigSchemaData>>(
+    () => new Map(),
+  );
+  const [configurableLayersByPlugin, setConfigurableLayersByPlugin] = useState<
+    ReadonlyMap<string, readonly ConfigProfileLayer[] | null>
+  >(() => new Map());
   const [validateDiagnostics, setValidateDiagnostics] = useState<Diagnostic[]>([]);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [suggestionsTarget, setSuggestionsTarget] = useState<SuggestionsModalTarget | null>(null);
@@ -278,18 +307,37 @@ export function ProfileEditorView({
           configRes.schema.result.status === 'success'
             ? ((configRes.schema.result.data ?? null) as ConfigSchemaData | null)
             : null;
+        const configGetData =
+          configRes.get.result.status === 'success'
+            ? ((configRes.get.result.data ?? null) as ConfigGetData | null)
+            : null;
+        const authLayers = configGetData?.configurableLayers ?? schema?.configurableLayers;
+        if (configRes.schema.result.status === 'success' || configRes.get.result.status === 'success') {
+          setConfigurableLayersByPlugin((prev) => {
+            const next = new Map(prev);
+            next.set(activePluginId, authLayers !== undefined ? [...authLayers] : null);
+            return next;
+          });
+        }
         const viewFields =
           viewRes.result.status === 'success'
             ? (((viewRes.result.data ?? {}) as ConfigGetData).fields ?? [])
             : [];
-        const entriesByKey: Record<string, ConfigFieldEntry> = {};
+        const entriesByKey: Record<string, ConfigFieldEntry> = Object.create(null) as Record<
+          string,
+          ConfigFieldEntry
+        >;
         for (const entry of viewFields) {
           entriesByKey[entry.key] = entry;
         }
 
         setLayerView({ layerKey: requestedLayerKey, schema, entriesByKey, externalPluginValues: {} });
         if (schema) {
-          setSchemasByLayerKey((prev) => ({ ...prev, [requestedLayerKey]: schema }));
+          setSchemasByLayerKey((prev) => {
+            const next = new Map(prev);
+            next.set(requestedLayerKey, schema);
+            return next;
+          });
         }
         setLayerLoading(false);
 
@@ -350,6 +398,76 @@ export function ProfileEditorView({
     return () => controller.abort();
   }, [activeLayerKey, activePluginId, activeSourceId, activePluginName, activePlatform, apiClient, contextQuery, locale, profileId]);
 
+  // Probe authoritative configurableLayers for any unprobed plugins when Add Layer picker opens
+  const configurableLayersByPluginRef = useRef(configurableLayersByPlugin);
+  configurableLayersByPluginRef.current = configurableLayersByPlugin;
+
+  useEffect(() => {
+    if (!addLayerOpen) return;
+    const unprobed = pluginSummaries.filter(
+      (s) => !configurableLayersByPluginRef.current.has(s.item.pluginId),
+    );
+    if (unprobed.length === 0) {
+      setAddLayerLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setAddLayerLoading(true);
+    void (async () => {
+      const updates = new Map<string, readonly ConfigProfileLayer[] | null>();
+      let nextIndex = 0;
+      const workerCount = Math.min(4, unprobed.length);
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (!controller.signal.aborted) {
+            const idx = nextIndex++;
+            if (idx >= unprobed.length) return;
+            const summary = unprobed[idx]!;
+            try {
+              const res = await apiClient.getPluginConfig(
+                summary.item.sourceId,
+                summary.item.name,
+                contextQuery,
+                locale,
+                undefined,
+                controller.signal,
+              );
+              const gData =
+                res.get.result.status === 'success'
+                  ? ((res.get.result.data ?? null) as ConfigGetData | null)
+                  : null;
+              const sData =
+                res.schema.result.status === 'success'
+                  ? ((res.schema.result.data ?? null) as ConfigSchemaData | null)
+                  : null;
+              const authLayers = gData?.configurableLayers ?? sData?.configurableLayers;
+              updates.set(summary.item.pluginId, authLayers !== undefined ? [...authLayers] : null);
+            } catch {
+              updates.set(summary.item.pluginId, null);
+            }
+          }
+        }),
+      );
+      if (!mountedRef.current || controller.signal.aborted) return;
+      setConfigurableLayersByPlugin((prev) => {
+        const next = new Map(prev);
+        for (const [pid, layers] of updates.entries()) {
+          next.set(pid, layers);
+        }
+        return next;
+      });
+      setAddLayerLoading(false);
+    })();
+
+    return () => controller.abort();
+  }, [addLayerOpen, pluginSummaries, apiClient, contextQuery, locale]);
+
+  const unserializableSetFields = useMemo(
+    () => findUnserializableSetFields(draftDoc),
+    [draftDoc],
+  );
+
   const unresolvedRedactedKeySet = useMemo(() => {
     const set = new Set<string>();
     for (const item of unresolvedRedacted) {
@@ -364,6 +482,7 @@ export function ProfileEditorView({
   );
   const isDirty =
     changeCount > 0
+    || unserializableSetFields.length > 0
     || Object.keys(kvDraftRows).length > 0
     || Object.keys(kvFieldErrors).length > 0;
 
@@ -373,7 +492,7 @@ export function ProfileEditorView({
 
   // Debounced cross-plugin joint validation via /api/profiles/:id/validate
   useEffect(() => {
-    if (changeCount === 0 || unresolvedRedacted.length > 0) {
+    if (changeCount === 0 || unresolvedRedacted.length > 0 || unserializableSetFields.length > 0) {
       setValidateDiagnostics([]);
       return;
     }
@@ -406,7 +525,15 @@ export function ProfileEditorView({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [draftDoc, changeCount, unresolvedRedacted.length, apiClient, contextQuery, profileId]);
+  }, [
+    draftDoc,
+    changeCount,
+    unresolvedRedacted.length,
+    unserializableSetFields.length,
+    apiClient,
+    contextQuery,
+    profileId,
+  ]);
 
   const isLayerViewReady = !layerLoading && layerView.layerKey === activeLayerKey;
   const fields = isLayerViewReady ? (layerView.schema?.fields ?? EMPTY_FIELDS) : EMPTY_FIELDS;
@@ -531,6 +658,13 @@ export function ProfileEditorView({
     [activeLayerRawKvErrors, activeKvPaths],
   );
 
+  // Cascade prune stale nested KV drafts & errors for the active layer whenever its draft changes
+  useEffect(() => {
+    if (!activeLayerPrefix || !activeKvPaths) return;
+    setKvDraftRows((prev) => pruneScopedLayerRecords(prev, activeLayerPrefix, activeKvPaths));
+    setKvFieldErrors((prev) => pruneScopedLayerRecords(prev, activeLayerPrefix, activeKvPaths));
+  }, [activeLayerPrefix, activeKvPaths]);
+
   const localValidationErrors = useMemo(() => {
     const base = isLayerViewReady
       ? validateDraftFields(fields, localValues, setModeKeys, {}, isCommonLayer, cm)
@@ -540,13 +674,32 @@ export function ProfileEditorView({
       const path = activeKvPaths?.get(scope) ?? scope;
       merged[path] = kind === 'duplicateKey' ? cm.errDuplicateKvKey : cm.errBlankKvKey;
     }
+    for (const coord of unserializableSetFields) {
+      if (coord.pluginId === activePluginId && coord.layer === activeLayer) {
+        merged[coord.fieldKey] = pm.editorErrSetValueRequired;
+      }
+    }
     return merged;
-  }, [isLayerViewReady, fields, localValues, setModeKeys, isCommonLayer, cm, activeKvFieldErrors, activeKvPaths]);
+  }, [
+    isLayerViewReady,
+    fields,
+    localValues,
+    setModeKeys,
+    isCommonLayer,
+    cm,
+    activeKvFieldErrors,
+    activeKvPaths,
+    unserializableSetFields,
+    activePluginId,
+    activeLayer,
+    pm.editorErrSetValueRequired,
+  ]);
 
-  // Collect local validation errors across ALL OTHER included layers (KV drafts + cached schemas)
+  // Collect local validation errors across ALL OTHER included layers (KV drafts + unserializable Set + cached schemas)
   const otherLayerLocalErrors = useMemo(() => {
     const items: Array<{ layerKey: string; pluginId: string; layer: ConfigProfileLayer; message: string }> = [];
     const includedSet = new Set(includedLayers);
+    const seenUnserializable = new Set<string>();
 
     for (const [scopedKey, kind] of Object.entries(kvFieldErrors)) {
       const parsed = parseScopedKvKey(scopedKey);
@@ -561,9 +714,21 @@ export function ProfileEditorView({
       });
     }
 
+    for (const coord of unserializableSetFields) {
+      const layerKey = makeLayerKey(coord.pluginId, coord.layer);
+      if (layerKey === activeLayerKey || !includedSet.has(layerKey)) continue;
+      seenUnserializable.add(makeRedactedFieldKey(coord.pluginId, coord.layer, coord.fieldKey));
+      items.push({
+        layerKey,
+        pluginId: coord.pluginId,
+        layer: coord.layer,
+        message: `${coord.fieldKey}: ${pm.editorErrSetValueRequired}`,
+      });
+    }
+
     for (const layerKey of includedLayers) {
       if (layerKey === activeLayerKey) continue;
-      const cachedSchema = schemasByLayerKey[layerKey];
+      const cachedSchema = schemasByLayerKey.get(layerKey);
       if (!cachedSchema?.fields) continue;
       const { pluginId, layer } = parseLayerKey(layerKey);
       const patch = getLayerPatch(draftDoc, pluginId, layer);
@@ -577,13 +742,23 @@ export function ProfileEditorView({
         layer === 'common',
         cm,
       );
-      for (const msg of Object.values(res.byPath)) {
+      for (const [fieldPath, msg] of Object.entries(res.byPath)) {
+        if (seenUnserializable.has(makeRedactedFieldKey(pluginId, layer, fieldPath))) continue;
         items.push({ layerKey, pluginId, layer, message: msg });
       }
     }
 
     return items;
-  }, [includedLayers, activeLayerKey, kvFieldErrors, schemasByLayerKey, draftDoc, cm]);
+  }, [
+    includedLayers,
+    activeLayerKey,
+    kvFieldErrors,
+    unserializableSetFields,
+    schemasByLayerKey,
+    draftDoc,
+    cm,
+    pm.editorErrSetValueRequired,
+  ]);
 
   const validationErrors = useMemo(() => {
     const merged: Record<string, string> = { ...localValidationErrors };
@@ -626,13 +801,18 @@ export function ProfileEditorView({
     }));
   }, [includedLayers, pluginDisplayNames]);
 
-  // Candidate layers not yet added to the rail
+  // Candidate layers not yet added to the rail (obeying authoritative per-plugin configurableLayers when known)
   const addableLayers = useMemo(() => {
     const includedSet = new Set(includedLayers);
     const items: Array<{ pluginId: string; displayName: string; layer: ConfigProfileLayer; key: string }> = [];
     for (const summary of pluginSummaries) {
-      const layers: ConfigProfileLayer[] =
-        summary.kind === 'command' ? ['common'] : ['common', ...availablePlatforms];
+      const authLayers = configurableLayersByPlugin.get(summary.item.pluginId);
+      const layers: readonly ConfigProfileLayer[] =
+        authLayers != null
+          ? authLayers
+          : summary.kind === 'command'
+            ? ['common']
+            : ['common', ...availablePlatforms];
       for (const layer of layers) {
         const key = makeLayerKey(summary.item.pluginId, layer);
         if (!includedSet.has(key)) {
@@ -646,7 +826,16 @@ export function ProfileEditorView({
       }
     }
     return items;
-  }, [includedLayers, pluginSummaries, availablePlatforms]);
+  }, [includedLayers, pluginSummaries, availablePlatforms, configurableLayersByPlugin]);
+
+  const activeAvailablePlatforms = useMemo<PlatformTarget[]>(() => {
+    if (!activePluginId) return availablePlatforms;
+    const authLayers = configurableLayersByPlugin.get(activePluginId);
+    if (authLayers != null) {
+      return authLayers.filter((l): l is PlatformTarget => l !== 'common');
+    }
+    return availablePlatforms;
+  }, [activePluginId, availablePlatforms, configurableLayersByPlugin]);
 
   function resolveRedactedField(pluginId: string, layer: ConfigProfileLayer, fieldKey: string): void {
     const key = makeRedactedFieldKey(pluginId, layer, fieldKey);
@@ -759,6 +948,7 @@ export function ProfileEditorView({
   }
 
   function handleAddLayer(layerKey: string): void {
+    if (saving) return;
     setIncludedLayers((prev) => (prev.includes(layerKey) ? prev : [...prev, layerKey]));
     setActiveLayerKey(layerKey);
     setAddLayerOpen(false);
@@ -789,9 +979,19 @@ export function ProfileEditorView({
 
   async function handleSave(): Promise<void> {
     if (saving) return;
-    if (unresolvedRedacted.length > 0 || totalLocalErrorCount > 0) return;
+    if (unresolvedRedacted.length > 0 || totalLocalErrorCount > 0 || unserializableSetFields.length > 0) {
+      return;
+    }
     setSaveError(null);
+    if (findUnserializableSetFields(draftDoc).length > 0) {
+      setSaveError(pm.editorErrSetValueRequired);
+      return;
+    }
     const normalized = normalizeProfileDocument(draftDoc);
+    if (findUnserializableSetFields(normalized).length > 0) {
+      setSaveError(pm.editorErrSetValueRequired);
+      return;
+    }
     setSaving(true);
     try {
       const valRes = await apiClient.validateProfile(profileId, {
@@ -828,9 +1028,7 @@ export function ProfileEditorView({
       setKvDraftRows({});
       setKvFieldErrors({});
       setValidateDiagnostics([]);
-      setJustSavedReceipt(
-        `${pm.editorSavedReceiptPrefix}${savedDoc.name}${pm.editorSavedReceiptSuffix}`,
-      );
+      setJustSavedReceipt({ profileName: savedDoc.name });
       await onSaved(savedDoc);
       showToast(`${pm.editorSavedReceiptPrefix}${savedDoc.name}${pm.editorSavedReceiptSuffix}`);
     } catch (err) {
@@ -897,6 +1095,7 @@ export function ProfileEditorView({
         <button
           type="button"
           className="seg-btn"
+          disabled={saving}
           aria-pressed={mode === 'set'}
           onClick={() => handleSetFieldMode(key, 'set')}
         >
@@ -905,6 +1104,7 @@ export function ProfileEditorView({
         <button
           type="button"
           className={`seg-btn ${styles.segAmber}`}
+          disabled={saving}
           aria-pressed={mode === 'unset'}
           onClick={() => handleSetFieldMode(key, 'unset')}
         >
@@ -913,6 +1113,7 @@ export function ProfileEditorView({
         <button
           type="button"
           className="seg-btn"
+          disabled={saving}
           aria-pressed={mode === 'excluded'}
           onClick={() => handleSetFieldMode(key, 'excluded')}
         >
@@ -938,6 +1139,7 @@ export function ProfileEditorView({
               value: entry.fallback.effectiveValue,
               issues: (entry.fallback.issues ?? []).map((iss) => ({
                 type: 'invalid-config' as const,
+                code: iss.code,
                 key,
                 message: iss.message ?? '',
               })),
@@ -966,7 +1168,7 @@ export function ProfileEditorView({
           validationErrors={validationErrors}
           localValues={localValues}
           externalPluginValues={layerView.externalPluginValues}
-          availablePlatforms={availablePlatforms}
+          availablePlatforms={activeAvailablePlatforms}
           hideHeader
           onSwitchPlatform={(target) => {
             if (!activePluginId) return;
@@ -989,7 +1191,7 @@ export function ProfileEditorView({
           validationErrors={validationErrors}
           localValues={localValues}
           externalPluginValues={layerView.externalPluginValues}
-          availablePlatforms={availablePlatforms}
+          availablePlatforms={activeAvailablePlatforms}
           hideTitleRow
           onSwitchPlatform={(target) => {
             if (!activePluginId) return;
@@ -1037,6 +1239,7 @@ export function ProfileEditorView({
             <button
               type="button"
               className={`seg-btn ${styles.segAmber}`}
+              disabled={saving}
               aria-pressed={mode === 'unset'}
               onClick={() => handleSetFieldMode(key, 'unset')}
             >
@@ -1045,6 +1248,7 @@ export function ProfileEditorView({
             <button
               type="button"
               className="seg-btn"
+              disabled={saving}
               aria-pressed={mode === 'excluded'}
               onClick={() => handleSetFieldMode(key, 'excluded')}
             >
@@ -1077,6 +1281,7 @@ export function ProfileEditorView({
     isDirty
     && validateDiagnostics.length === 0
     && totalLocalErrorCount === 0
+    && unserializableSetFields.length === 0
     && unresolvedRedacted.length === 0
     && !saving
     && Boolean(draftDoc.name.trim());
@@ -1114,6 +1319,7 @@ export function ProfileEditorView({
             <button
               type="button"
               className="btn btn-quiet"
+              disabled={saving}
               onClick={() => setEditingMeta((prev) => !prev)}
             >
               <Icon name="edit" size="xs" />
@@ -1148,8 +1354,10 @@ export function ProfileEditorView({
               id="offline-profile-name"
               className="input"
               type="text"
+              disabled={saving}
               value={draftDoc.name}
               onChange={(e) => {
+                if (saving) return;
                 setDraftDoc((prev) => ({ ...prev, name: e.target.value }));
                 setJustSavedReceipt(null);
               }}
@@ -1163,9 +1371,11 @@ export function ProfileEditorView({
               id="offline-profile-desc"
               className="input"
               type="text"
+              disabled={saving}
               placeholder={pm.captureDescPlaceholder}
               value={draftDoc.description ?? ''}
               onChange={(e) => {
+                if (saving) return;
                 setDraftDoc((prev) => ({ ...prev, description: e.target.value }));
                 setJustSavedReceipt(null);
               }}
@@ -1200,6 +1410,7 @@ export function ProfileEditorView({
                       <button
                         type="button"
                         className="notice-action"
+                        disabled={saving}
                         onClick={() => handleAddLayer(jumpKey)}
                       >
                         {pm.editorValidateJump}
@@ -1235,6 +1446,7 @@ export function ProfileEditorView({
                   <button
                     type="button"
                     className="notice-action"
+                    disabled={saving}
                     onClick={() => setActiveLayerKey(err.layerKey)}
                   >
                     {pm.editorValidateJump}
@@ -1303,7 +1515,11 @@ export function ProfileEditorView({
           <div className={styles.receiptBody}>
             <div className={styles.receiptTitle}>
               <Icon name="check" size="xs" />
-              <span>{justSavedReceipt}</span>
+              <span>
+                {pm.editorSavedReceiptPrefix}
+                {justSavedReceipt.profileName}
+                {pm.editorSavedReceiptSuffix}
+              </span>
             </div>
             <p className={styles.receiptCopy}>{pm.editorSavedReceiptDesc}</p>
           </div>
@@ -1350,6 +1566,7 @@ export function ProfileEditorView({
                       <button
                         type="button"
                         className={styles.railLayerBtn}
+                        disabled={saving}
                         aria-current={isActive ? 'true' : undefined}
                         aria-label={`${group.displayName} · ${layerLabel}`}
                         title={layerLabel}
@@ -1366,6 +1583,7 @@ export function ProfileEditorView({
                       <button
                         type="button"
                         className={styles.railRemoveBtn}
+                        disabled={saving}
                         aria-label={`${pm.editorRailRemoveLayer}: ${group.displayName} · ${layerLabel}`}
                         title={pm.editorRailRemoveLayer}
                         onClick={() => handleRemoveLayer(key)}
@@ -1382,7 +1600,7 @@ export function ProfileEditorView({
           <button
             type="button"
             className={`btn btn-soft ${styles.railAddBtn}`}
-            disabled={addableLayers.length === 0}
+            disabled={saving || addableLayers.length === 0}
             onClick={() => setAddLayerOpen(true)}
           >
             <Icon name="plus" size="xs" />
@@ -1403,7 +1621,7 @@ export function ProfileEditorView({
               <button
                 type="button"
                 className="btn btn-soft"
-                disabled={addableLayers.length === 0}
+                disabled={saving || addableLayers.length === 0}
                 onClick={() => setAddLayerOpen(true)}
               >
                 <Icon name="plus" size="xs" />
@@ -1428,6 +1646,7 @@ export function ProfileEditorView({
                 <button
                   type="button"
                   className="btn btn-quiet"
+                  disabled={saving}
                   onClick={() => handleRemoveLayer(activeLayerKey)}
                 >
                   {pm.editorRailRemoveLayer}
@@ -1536,7 +1755,9 @@ export function ProfileEditorView({
         }
       >
         <p className="modal-copy">{pm.editorAddLayerDesc}</p>
-        {addableLayers.length === 0 ? (
+        {addLayerLoading ? (
+          <p className="modal-copy">{pm.editorAddLayerLoading}</p>
+        ) : addableLayers.length === 0 ? (
           <p className="modal-copy">{pm.editorAddLayerEmpty}</p>
         ) : (
           <div className={styles.pickList}>
@@ -1545,6 +1766,7 @@ export function ProfileEditorView({
                 key={item.key}
                 type="button"
                 className={styles.pickItem}
+                disabled={saving}
                 onClick={() => handleAddLayer(item.key)}
               >
                 <span className={styles.pickItemTitle}>

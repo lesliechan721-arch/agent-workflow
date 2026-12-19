@@ -1,4 +1,5 @@
 import type {
+  ConfigProfileLayer,
   Confirmation,
   Diagnostic,
   LifecycleNodeResult,
@@ -147,6 +148,7 @@ export interface ConfigSchemaData {
   pluginId?: string;
   sourceId?: string;
   platform?: string;
+  configurableLayers?: ConfigProfileLayer[];
   fields?: Record<string, ConfigSchemaField>;
   presentation?: ConfigPresentation;
   i18n?: LocaleResolutionMeta;
@@ -205,6 +207,7 @@ export interface ConfigGetData {
   pluginName?: string;
   pluginId?: string;
   platform?: string;
+  configurableLayers?: ConfigProfileLayer[];
   fields?: ConfigFieldEntry[];
 }
 

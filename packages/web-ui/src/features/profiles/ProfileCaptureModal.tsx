@@ -85,6 +85,56 @@ async function runWithConcurrency<T>(
   );
 }
 
+function extractCaptureLayerOption(
+  summary: PluginSummaryView,
+  layer: ConfigProfileLayer,
+  sData: ConfigSchemaData,
+  gData: ConfigGetData,
+): CaptureLayerOption | null {
+  if (!sData.fields || Object.keys(sData.fields).length === 0) return null;
+
+  const entryByKey = new Map<string, ConfigFieldEntry>();
+  for (const entry of gData.fields ?? []) {
+    entryByKey.set(entry.key, entry);
+  }
+
+  const nonSensitiveFields: CaptureFieldOption[] = [];
+  const sensitiveFields: CaptureSensitiveField[] = [];
+  let hasStored = false;
+  for (const [key, field] of Object.entries(sData.fields)) {
+    if (layer === 'common' && field.platformOnly) continue;
+    const entry = entryByKey.get(key);
+    const storedHere =
+      layer === 'common'
+        ? entry?.storedSourceLayer === 'common'
+        : entry?.storedSourceLayer === 'platform';
+    if (storedHere) hasStored = true;
+    if (field.sensitive) {
+      sensitiveFields.push({
+        key,
+        title: field.title ?? key,
+        platformOnly: Boolean(field.platformOnly),
+      });
+      continue;
+    }
+    nonSensitiveFields.push({
+      key,
+      title: field.title ?? key,
+      storedHere,
+      storedValue: storedHere ? (entry?.storedValue ?? entry?.effectiveValue) : undefined,
+    });
+  }
+
+  if (nonSensitiveFields.length === 0) return null;
+  return {
+    layer,
+    layerKey: makeLayerKey(summary.item.pluginId, layer),
+    hasStored,
+    fields: nonSensitiveFields,
+    sensitiveFields,
+  };
+}
+
 export interface ProfileCaptureModalProps {
   open: boolean;
   activeContext: ActiveWorkContextRef;
@@ -118,13 +168,21 @@ export function ProfileCaptureModal({
   const [profileId, setProfileId] = useState('');
   const [idManuallyEdited, setIdManuallyEdited] = useState(false);
   const [description, setDescription] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; rawDetails?: string } | null>(null);
 
   const [pluginOptions, setPluginOptions] = useState<CapturePluginOption[]>([]);
   const [selectedLayers, setSelectedLayers] = useState<Set<string>>(() => new Set());
   const [excludedFields, setExcludedFields] = useState<Set<string>>(() => new Set());
 
   const mountedRef = useRef(true);
+
+  const pluginDisplayNames = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of pluginSummaries) {
+      map.set(s.item.pluginId, s.displayName);
+    }
+    return map;
+  }, [pluginSummaries]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -160,30 +218,66 @@ export function ProfileCaptureModal({
     const listToInspect = [...pluginSummaries];
 
     void (async () => {
-      const layerSlotsByPlugin: Array<Array<CaptureLayerOption | null>> = listToInspect.map((summary) =>
-        Array<CaptureLayerOption | null>(
-          summary.kind === 'command' ? 1 : 1 + activePlatforms.length,
-        ).fill(null),
-      );
-      const tasks: Array<{
+      const layerSlotsByPlugin: Array<Array<CaptureLayerOption | null>> = listToInspect.map(() => []);
+      const platformTasks: Array<{
         pluginIndex: number;
         layerIndex: number;
         summary: PluginSummaryView;
-        layer: ConfigProfileLayer;
+        layer: PlatformTarget;
       }> = [];
-
-      listToInspect.forEach((summary, pluginIndex) => {
-        const layersToCheck: ConfigProfileLayer[] =
-          summary.kind === 'command' ? ['common'] : ['common', ...activePlatforms];
-        layersToCheck.forEach((layer, layerIndex) => {
-          tasks.push({ pluginIndex, layerIndex, summary, layer });
-        });
-      });
-
       const defaultSelected = new Set<string>();
 
+      // Phase 1: inspect each plugin's common layer first to obtain authoritative configurableLayers.
       await runWithConcurrency(
-        tasks,
+        listToInspect.map((summary, pluginIndex) => ({ summary, pluginIndex })),
+        CAPTURE_INSPECT_CONCURRENCY,
+        controller.signal,
+        async ({ summary, pluginIndex }) => {
+          try {
+            const res = await apiClient.getPluginConfig(
+              summary.item.sourceId,
+              summary.item.name,
+              contextQuery,
+              locale,
+              undefined,
+              controller.signal,
+            );
+            if (res.schema.result.status !== 'success' || res.get.result.status !== 'success') {
+              return;
+            }
+            const sData = (res.schema.result.data ?? {}) as ConfigSchemaData;
+            const gData = (res.get.result.data ?? {}) as ConfigGetData;
+            const authLayers = gData.configurableLayers ?? sData.configurableLayers;
+            const allowedLayers: ConfigProfileLayer[] =
+              authLayers !== undefined
+                ? [...authLayers]
+                : summary.kind === 'command'
+                  ? ['common']
+                  : ['common', ...activePlatforms];
+
+            const slots = Array<CaptureLayerOption | null>(allowedLayers.length).fill(null);
+            layerSlotsByPlugin[pluginIndex] = slots;
+
+            allowedLayers.forEach((layer, layerIndex) => {
+              if (layer === 'common') {
+                const option = extractCaptureLayerOption(summary, 'common', sData, gData);
+                if (option) {
+                  slots[layerIndex] = option;
+                  if (option.hasStored) defaultSelected.add(option.layerKey);
+                }
+              } else {
+                platformTasks.push({ pluginIndex, layerIndex, summary, layer });
+              }
+            });
+          } catch {
+            // Skip plugins without readable config definitions
+          }
+        },
+      );
+
+      // Phase 2: inspect only authoritative platform layers permitted for each plugin.
+      await runWithConcurrency(
+        platformTasks,
         CAPTURE_INSPECT_CONCURRENCY,
         controller.signal,
         async ({ pluginIndex, layerIndex, summary, layer }) => {
@@ -193,7 +287,7 @@ export function ProfileCaptureModal({
               summary.item.name,
               contextQuery,
               locale,
-              layer === 'common' ? undefined : layer,
+              layer,
               controller.signal,
             );
             if (res.schema.result.status !== 'success' || res.get.result.status !== 'success') {
@@ -201,52 +295,13 @@ export function ProfileCaptureModal({
             }
             const sData = (res.schema.result.data ?? {}) as ConfigSchemaData;
             const gData = (res.get.result.data ?? {}) as ConfigGetData;
-            if (!sData.fields || Object.keys(sData.fields).length === 0) return;
-
-            const entryByKey = new Map<string, ConfigFieldEntry>();
-            for (const entry of gData.fields ?? []) {
-              entryByKey.set(entry.key, entry);
+            const option = extractCaptureLayerOption(summary, layer, sData, gData);
+            if (option) {
+              layerSlotsByPlugin[pluginIndex]![layerIndex] = option;
+              if (option.hasStored) defaultSelected.add(option.layerKey);
             }
-
-            const nonSensitiveFields: CaptureFieldOption[] = [];
-            const sensitiveFields: CaptureSensitiveField[] = [];
-            let hasStored = false;
-            for (const [key, field] of Object.entries(sData.fields)) {
-              if (layer === 'common' && field.platformOnly) continue;
-              const entry = entryByKey.get(key);
-              const storedHere =
-                layer === 'common'
-                  ? entry?.storedSourceLayer === 'common'
-                  : entry?.storedSourceLayer === 'platform';
-              if (storedHere) hasStored = true;
-              if (field.sensitive) {
-                sensitiveFields.push({
-                  key,
-                  title: field.title ?? key,
-                  platformOnly: Boolean(field.platformOnly),
-                });
-                continue;
-              }
-              nonSensitiveFields.push({
-                key,
-                title: field.title ?? key,
-                storedHere,
-                storedValue: storedHere ? (entry?.storedValue ?? entry?.effectiveValue) : undefined,
-              });
-            }
-
-            if (nonSensitiveFields.length === 0) return;
-            const layerKey = makeLayerKey(summary.item.pluginId, layer);
-            if (hasStored) defaultSelected.add(layerKey);
-            layerSlotsByPlugin[pluginIndex]![layerIndex] = {
-              layer,
-              layerKey,
-              hasStored,
-              fields: nonSensitiveFields,
-              sensitiveFields,
-            };
           } catch {
-            // Skip layers/plugins without readable config definitions
+            // Skip layers without readable config definitions
           }
         },
       );
@@ -348,15 +403,15 @@ export function ProfileCaptureModal({
     const trimmedName = name.trim();
     const trimmedId = profileId.trim();
     if (!trimmedName) {
-      setError(pm.captureErrNameRequired);
+      setError({ message: pm.captureErrNameRequired });
       return;
     }
     if (!isValidProfileId(trimmedId)) {
-      setError(pm.captureErrIdInvalid);
+      setError({ message: pm.captureErrIdInvalid });
       return;
     }
     if (selectedFieldCount === 0) {
-      setError(pm.captureErrEmptySelection);
+      setError({ message: pm.captureErrEmptySelection });
       return;
     }
 
@@ -397,7 +452,12 @@ export function ProfileCaptureModal({
       if (!mountedRef.current) return;
       if (res.result.status !== 'success') {
         const firstDiag = res.result.diagnostics?.[0];
-        setError(firstDiag ? formatProfileDiagnosticMessage(firstDiag, locale) : gm.errRequestFailed);
+        setError({
+          message: firstDiag
+            ? formatProfileDiagnosticMessage(firstDiag, locale, pluginDisplayNames)
+            : gm.errRequestFailed,
+          rawDetails: firstDiag?.message,
+        });
         return;
       }
       await onSaved(trimmedId);
@@ -405,7 +465,9 @@ export function ProfileCaptureModal({
     } catch (err) {
       if (!mountedRef.current) return;
       const code = err instanceof ApiClientError ? err.code : 'requestFailed';
-      setError(code === 'writeInProgress' ? gm.errWriteInProgress : gm.errRequestFailed);
+      setError({
+        message: code === 'writeInProgress' ? gm.errWriteInProgress : gm.errRequestFailed,
+      });
     } finally {
       if (mountedRef.current) setSubmitting(false);
     }
@@ -599,7 +661,18 @@ export function ProfileCaptureModal({
 
         {error ? (
           <div className="inline-error" role="alert">
-            {error}
+            <div>{error.message}</div>
+            {error.rawDetails ? (
+              <details className="quiet-disclosure">
+                <summary>
+                  <Icon name="chevronRight" size="xs" className="chev" />
+                  <span>{pm.techDetailsTitle}</span>
+                </summary>
+                <div className="disclosure-body">
+                  <p className={styles.receiptCopy}>{error.rawDetails}</p>
+                </div>
+              </details>
+            ) : null}
           </div>
         ) : null}
       </div>

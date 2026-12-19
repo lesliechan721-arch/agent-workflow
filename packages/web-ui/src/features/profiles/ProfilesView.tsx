@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 
 import {
   ApiClientError,
@@ -33,6 +33,7 @@ import {
 import { formatProfileCount, formatProfileMessage, getProfileMessages } from './profileMessages.ts';
 import {
   ProfileSwitchModal,
+  type ProfileApplyMode,
   type ProfileSwitchCompletionNotice,
 } from './ProfileSwitchModal.tsx';
 import styles from './ProfilesView.module.css';
@@ -79,13 +80,18 @@ export function ProfilesView({
   const [actionError, setActionError] = useState<ActionErrorState | null>(null);
 
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [detailsById, setDetailsById] = useState<Record<string, ConfigProfileShowData>>({});
-  const [detailErrorsById, setDetailErrorsById] = useState<Record<string, ActionErrorState>>({});
+  const [detailsById, setDetailsById] = useState<ReadonlyMap<string, ConfigProfileShowData>>(
+    () => new Map(),
+  );
+  const [detailErrorsById, setDetailErrorsById] = useState<ReadonlyMap<string, ActionErrorState>>(
+    () => new Map(),
+  );
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
 
   const [switchTarget, setSwitchTarget] = useState<{
+    sessionId: number;
     profile: ConfigProfileSummaryDto;
-    mode: 'preview' | 'apply-only';
+    initialMode: 'preview' | 'apply-only' | 'save-only';
   } | null>(null);
   const [captureOpen, setCaptureOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ConfigProfileSummaryDto | null>(null);
@@ -100,18 +106,75 @@ export function ProfilesView({
     redactedFields: RedactedFieldCoordinate[];
   } | null>(null);
   const [pendingSyncNotice, setPendingSyncNotice] = useState<ProfileSwitchCompletionNotice | null>(null);
-  const [disconnectedProfileIds, setDisconnectedProfileIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
+  const [disconnectedModesById, setDisconnectedModesById] = useState<
+    ReadonlyMap<string, ProfileApplyMode>
+  >(() => new Map());
 
   const mountedRef = useRef(true);
   const listSeqRef = useRef(0);
   const detailSeqRef = useRef(0);
-  const editLoadSeqRef = useRef(0);
+  const navSeqRef = useRef(0);
   const editLoadGenerationRef = useRef(0);
   const editAbortRef = useRef<AbortController | null>(null);
   const expandedIdRef = useRef(expandedId);
   expandedIdRef.current = expandedId;
+
+  const hasActiveModal = Boolean(switchTarget || captureOpen || deleteTarget || updateTarget);
+
+  const abortPendingEdit = useCallback(() => {
+    editAbortRef.current?.abort();
+    editAbortRef.current = null;
+  }, []);
+
+  const openSwitchSurface = useCallback(
+    (profile: ConfigProfileSummaryDto, initialMode: 'preview' | 'apply-only' | 'save-only') => {
+      const sessionId = ++navSeqRef.current;
+      abortPendingEdit();
+      setEditingState(null);
+      setCaptureOpen(false);
+      setDeleteTarget(null);
+      setUpdateTarget(null);
+      setModalError(null);
+      setSwitchTarget({ sessionId, profile, initialMode });
+    },
+    [abortPendingEdit],
+  );
+
+  const openCaptureSurface = useCallback(() => {
+    navSeqRef.current += 1;
+    abortPendingEdit();
+    setSwitchTarget(null);
+    setDeleteTarget(null);
+    setUpdateTarget(null);
+    setModalError(null);
+    setCaptureOpen(true);
+  }, [abortPendingEdit]);
+
+  const openDeleteSurface = useCallback(
+    (profile: ConfigProfileSummaryDto) => {
+      navSeqRef.current += 1;
+      abortPendingEdit();
+      setSwitchTarget(null);
+      setCaptureOpen(false);
+      setUpdateTarget(null);
+      setModalError(null);
+      setDeleteTarget(profile);
+    },
+    [abortPendingEdit],
+  );
+
+  const openUpdateSurface = useCallback(
+    (profile: ConfigProfileSummaryDto) => {
+      navSeqRef.current += 1;
+      abortPendingEdit();
+      setSwitchTarget(null);
+      setCaptureOpen(false);
+      setDeleteTarget(null);
+      setModalError(null);
+      setUpdateTarget(profile);
+    },
+    [abortPendingEdit],
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -133,15 +196,15 @@ export function ProfilesView({
 
   const invalidateDetailCache = useCallback((id: string) => {
     setDetailsById((prev) => {
-      if (!Object.hasOwn(prev, id)) return prev;
-      const next = { ...prev };
-      delete next[id];
+      if (!prev.has(id)) return prev;
+      const next = new Map(prev);
+      next.delete(id);
       return next;
     });
     setDetailErrorsById((prev) => {
-      if (!Object.hasOwn(prev, id)) return prev;
-      const next = { ...prev };
-      delete next[id];
+      if (!prev.has(id)) return prev;
+      const next = new Map(prev);
+      next.delete(id);
       return next;
     });
   }, []);
@@ -151,9 +214,9 @@ export function ProfilesView({
       const mySeq = ++detailSeqRef.current;
       setDetailLoadingId(id);
       setDetailErrorsById((prev) => {
-        if (!Object.hasOwn(prev, id)) return prev;
-        const next = { ...prev };
-        delete next[id];
+        if (!prev.has(id)) return prev;
+        const next = new Map(prev);
+        next.delete(id);
         return next;
       });
       try {
@@ -171,27 +234,36 @@ export function ProfilesView({
             rawDetails: firstDiag?.message,
           };
           setDetailsById((prev) => {
-            if (!Object.hasOwn(prev, id)) return prev;
-            const next = { ...prev };
-            delete next[id];
+            if (!prev.has(id)) return prev;
+            const next = new Map(prev);
+            next.delete(id);
             return next;
           });
-          setDetailErrorsById((prev) => ({ ...prev, [id]: errState }));
+          setDetailErrorsById((prev) => {
+            const next = new Map(prev);
+            next.set(id, errState);
+            return next;
+          });
           return null;
         }
-        setDetailsById((prev) => ({ ...prev, [id]: data }));
+        setDetailsById((prev) => {
+          const next = new Map(prev);
+          next.set(id, data);
+          return next;
+        });
         return data;
       } catch (err) {
         if (!mountedRef.current || signal?.aborted || mySeq !== detailSeqRef.current) {
           return null;
         }
         const code = err instanceof ApiClientError ? err.code : 'requestFailed';
-        setDetailErrorsById((prev) => ({
-          ...prev,
-          [id]: {
+        setDetailErrorsById((prev) => {
+          const next = new Map(prev);
+          next.set(id, {
             message: code === 'writeInProgress' ? gm.errWriteInProgress : gm.errRequestFailed,
-          },
-        }));
+          });
+          return next;
+        });
         return null;
       } finally {
         if (mountedRef.current && mySeq === detailSeqRef.current) {
@@ -256,16 +328,17 @@ export function ProfilesView({
   }
 
   async function handleOpenEditor(profile: ConfigProfileSummaryDto): Promise<void> {
-    editAbortRef.current?.abort();
+    if (hasActiveModal || actionBusy) return;
+    const myNavSeq = ++navSeqRef.current;
+    abortPendingEdit();
     const controller = new AbortController();
     editAbortRef.current = controller;
-    const myEditSeq = ++editLoadSeqRef.current;
     setActionError(null);
 
     try {
       // Always fetch fresh `show` detail so consecutive edits never reuse stale cache
       const res = await apiClient.getProfile(profile.id, contextQuery, locale, controller.signal);
-      if (!mountedRef.current || controller.signal.aborted || myEditSeq !== editLoadSeqRef.current) {
+      if (!mountedRef.current || controller.signal.aborted || myNavSeq !== navSeqRef.current) {
         return;
       }
       const detail = res.result.data as ConfigProfileShowData | undefined;
@@ -280,13 +353,22 @@ export function ProfilesView({
         return;
       }
 
-      setDetailsById((prev) => ({ ...prev, [profile.id]: detail }));
-      setDetailErrorsById((prev) => {
-        if (!Object.hasOwn(prev, profile.id)) return prev;
-        const next = { ...prev };
-        delete next[profile.id];
+      setDetailsById((prev) => {
+        const next = new Map(prev);
+        next.set(profile.id, detail);
         return next;
       });
+      setDetailErrorsById((prev) => {
+        if (!prev.has(profile.id)) return prev;
+        const next = new Map(prev);
+        next.delete(profile.id);
+        return next;
+      });
+      setSwitchTarget(null);
+      setCaptureOpen(false);
+      setDeleteTarget(null);
+      setUpdateTarget(null);
+      setModalError(null);
       const loadGeneration = ++editLoadGenerationRef.current;
       setEditingState({
         profileId: profile.id,
@@ -295,7 +377,7 @@ export function ProfilesView({
         redactedFields: detail.redactedFields ? [...detail.redactedFields] : [],
       });
     } catch (err) {
-      if (!mountedRef.current || controller.signal.aborted || myEditSeq !== editLoadSeqRef.current) {
+      if (!mountedRef.current || controller.signal.aborted || myNavSeq !== navSeqRef.current) {
         return;
       }
       const code = err instanceof ApiClientError ? err.code : 'requestFailed';
@@ -326,9 +408,9 @@ export function ProfilesView({
       setDeleteTarget(null);
       setModalError(null);
       invalidateDetailCache(target.id);
-      setDisconnectedProfileIds((prev) => {
+      setDisconnectedModesById((prev) => {
         if (!prev.has(target.id)) return prev;
-        const next = new Set(prev);
+        const next = new Map(prev);
         next.delete(target.id);
         return next;
       });
@@ -482,8 +564,8 @@ export function ProfilesView({
   }
 
   function renderInlineDetail(profile: ConfigProfileSummaryDto): ReactElement {
-    const detail = detailsById[profile.id];
-    const detailError = detailErrorsById[profile.id];
+    const detail = detailsById.get(profile.id);
+    const detailError = detailErrorsById.get(profile.id);
     const isLoadingDetail = detailLoadingId === profile.id && !detail && !detailError;
     const allDiffs = detail?.diffs ?? [];
     const changedDiffs = allDiffs.filter((d) => d.kind !== 'unchanged');
@@ -493,6 +575,14 @@ export function ProfilesView({
     const managedPlugins = Object.keys(detail?.document?.plugins ?? {});
     const invalidCode = profile.invalidCode ?? profile.code;
     const localizedInvalidCopy = formatProfileCodeMessage(invalidCode, locale);
+    const rawUnsetIssues: Array<{ fieldKey: string; message: string }> = [];
+    for (const d of changedDiffs) {
+      if (d.kind !== 'unset') continue;
+      const projection = formatUnsetProjection(d.effectiveAfterUnset, locale);
+      for (const message of projection.rawIssueMessages) {
+        rawUnsetIssues.push({ fieldKey: d.fieldKey, message });
+      }
+    }
 
     const showDetailDesc =
       profile.status === 'invalid' && Boolean(profile.description);
@@ -557,10 +647,7 @@ export function ProfilesView({
                 <button
                   type="button"
                   className={`btn btn-soft ${styles.btnRow}`}
-                  onClick={() => {
-                    setModalError(null);
-                    setUpdateTarget(profile);
-                  }}
+                  onClick={() => openUpdateSurface(profile)}
                 >
                   {pm.btnUpdateFromCurrent}
                 </button>
@@ -648,6 +735,12 @@ export function ProfilesView({
                       <dd>{profile.message}</dd>
                     </>
                   ) : null}
+                  {rawUnsetIssues.map((iss, idx) => (
+                    <Fragment key={`${iss.fieldKey}-${idx}`}>
+                      <dt>{iss.fieldKey}</dt>
+                      <dd>{iss.message}</dd>
+                    </Fragment>
+                  ))}
                 </dl>
               </div>
             </details>
@@ -664,7 +757,7 @@ export function ProfilesView({
         <button
           type="button"
           className="btn btn-primary"
-          onClick={() => setCaptureOpen(true)}
+          onClick={openCaptureSurface}
         >
           <Icon name="plus" size="xs" />
           <span>{pm.btnSaveCurrent}</span>
@@ -717,7 +810,9 @@ export function ProfilesView({
               {pendingSyncNotice.kind === 'saved-only'
                 ? `${pm.pendingSavedOnlyDescPrefix}${pendingSyncNotice.profileName}${pm.pendingSavedOnlyDescSuffix}`
                 : pendingSyncNotice.kind === 'disconnected'
-                  ? `${pm.pendingDisconnectedDescPrefix}${pendingSyncNotice.profileName}${pm.pendingDisconnectedDescSuffix}`
+                  ? pendingSyncNotice.mode === 'save-only'
+                    ? `${pm.pendingDisconnectedSaveOnlyDescPrefix}${pendingSyncNotice.profileName}${pm.pendingDisconnectedSaveOnlyDescSuffix}`
+                    : `${pm.pendingDisconnectedDescPrefix}${pendingSyncNotice.profileName}${pm.pendingDisconnectedDescSuffix}`
                   : `${pm.pendingPartialDescPrefix}${pendingSyncNotice.profileName}${pm.pendingPartialDescSuffix}`}
             </p>
           </div>
@@ -728,16 +823,21 @@ export function ProfilesView({
               onClick={() => {
                 const found = profiles.find((p) => p.id === pendingSyncNotice.profileId);
                 if (found) {
-                  const useApplyOnly =
-                    pendingSyncNotice.kind !== 'disconnected' || found.status === 'matched';
-                  setSwitchTarget({
-                    profile: found,
-                    mode: useApplyOnly ? 'apply-only' : 'preview',
-                  });
+                  if (pendingSyncNotice.kind === 'disconnected' && pendingSyncNotice.mode === 'save-only') {
+                    openSwitchSurface(found, 'save-only');
+                  } else {
+                    const useApplyOnly =
+                      pendingSyncNotice.kind !== 'disconnected' || found.status === 'matched';
+                    openSwitchSurface(found, useApplyOnly ? 'apply-only' : 'preview');
+                  }
                 }
               }}
             >
-              {pendingSyncNotice.kind === 'saved-only' ? pm.btnApplyNow : pm.btnRetryApply}
+              {pendingSyncNotice.kind === 'saved-only'
+                ? pm.btnApplyNow
+                : pendingSyncNotice.kind === 'disconnected' && pendingSyncNotice.mode === 'save-only'
+                  ? pm.btnRetrySaveOnly
+                  : pm.btnRetryApply}
             </button>
           </div>
         </div>
@@ -782,7 +882,7 @@ export function ProfilesView({
             const expanded = expandedId === profile.id;
             const isMatched = profile.status === 'matched';
             const isInvalid = profile.status === 'invalid';
-            const needsDisconnectRetry = disconnectedProfileIds.has(profile.id) && !isInvalid;
+            const disconnectedMode = !isInvalid ? disconnectedModesById.get(profile.id) : undefined;
             const invalidSummaryText = isInvalid
               ? formatProfileCodeMessage(profile.invalidCode ?? profile.code, locale)
               : null;
@@ -833,21 +933,27 @@ export function ProfilesView({
                     </div>
                   </button>
 
-                  {/* Strictly 3 actions in collapsed state: Switch (or Retry apply after disconnect), Edit, Delete */}
+                  {/* Strictly 3 actions in collapsed state: Switch (or Retry apply / Retry save only after disconnect), Edit, Delete */}
                   <div className={styles.rowActions}>
                     <div className={styles.rowSwitchSlot}>
-                      {needsDisconnectRetry ? (
+                      {disconnectedMode !== undefined ? (
                         <button
                           type="button"
                           className={`btn btn-amber-soft ${styles.btnRow}`}
                           onClick={() =>
-                            setSwitchTarget({
+                            openSwitchSurface(
                               profile,
-                              mode: isMatched ? 'apply-only' : 'preview',
-                            })
+                              disconnectedMode === 'save-only'
+                                ? 'save-only'
+                                : isMatched
+                                  ? 'apply-only'
+                                  : 'preview',
+                            )
                           }
                         >
-                          {pm.btnRetryApply}
+                          {disconnectedMode === 'save-only'
+                            ? pm.btnRetrySaveOnly
+                            : pm.btnRetryApply}
                         </button>
                       ) : (
                         <button
@@ -856,7 +962,7 @@ export function ProfilesView({
                             isMatched || isInvalid ? 'btn-quiet' : 'btn-accent-soft'
                           }`}
                           disabled={isMatched || isInvalid}
-                          onClick={() => setSwitchTarget({ profile, mode: 'preview' })}
+                          onClick={() => openSwitchSurface(profile, 'preview')}
                         >
                           {isMatched
                             ? pm.actionCurrentMatch
@@ -869,6 +975,7 @@ export function ProfilesView({
                     <button
                       type="button"
                       className={`btn btn-quiet ${styles.btnRow}`}
+                      disabled={hasActiveModal || actionBusy}
                       onClick={() => void handleOpenEditor(profile)}
                     >
                       {pm.actionEdit}
@@ -877,10 +984,7 @@ export function ProfilesView({
                     <button
                       type="button"
                       className={`btn btn-danger-quiet ${styles.btnRow}`}
-                      onClick={() => {
-                        setModalError(null);
-                        setDeleteTarget(profile);
-                      }}
+                      onClick={() => openDeleteSurface(profile)}
                     >
                       {pm.actionDelete}
                     </button>
@@ -894,47 +998,51 @@ export function ProfilesView({
         </ul>
       )}
 
-      {/* Focused Switch Confirm & Live NDJSON Progress Modal */}
-      <ProfileSwitchModal
-        profile={switchTarget?.profile ?? null}
-        initialMode={switchTarget?.mode ?? 'preview'}
-        activeContext={activeContext}
-        locale={locale}
-        apiClient={apiClient}
-        pluginDisplayNames={pluginDisplayNames}
-        onClose={() => setSwitchTarget(null)}
-        onBusyChange={onBusyChange}
-        onDisconnected={(prof) => {
-          setDisconnectedProfileIds((prev) => {
-            const next = new Set(prev);
-            next.add(prof.id);
-            return next;
-          });
-          setPendingSyncNotice({
-            kind: 'disconnected',
-            profileId: prof.id,
-            profileName: prof.name,
-          });
-        }}
-        onCompleted={async (notice, completedProfileId) => {
-          if (notice?.kind === 'disconnected') {
-            setDisconnectedProfileIds((prev) => {
-              const next = new Set(prev);
-              next.add(notice.profileId);
+      {/* Focused Switch Confirm & Live NDJSON Progress Modal (fresh instance per open session) */}
+      {switchTarget ? (
+        <ProfileSwitchModal
+          key={switchTarget.sessionId}
+          profile={switchTarget.profile}
+          initialMode={switchTarget.initialMode}
+          activeContext={activeContext}
+          locale={locale}
+          apiClient={apiClient}
+          pluginDisplayNames={pluginDisplayNames}
+          onClose={() => setSwitchTarget(null)}
+          onBusyChange={onBusyChange}
+          onDisconnected={(prof, mode) => {
+            setDisconnectedModesById((prev) => {
+              const next = new Map(prev);
+              next.set(prof.id, mode);
               return next;
             });
-          } else if (completedProfileId) {
-            setDisconnectedProfileIds((prev) => {
-              if (!prev.has(completedProfileId)) return prev;
-              const next = new Set(prev);
-              next.delete(completedProfileId);
-              return next;
+            setPendingSyncNotice({
+              kind: 'disconnected',
+              profileId: prof.id,
+              profileName: prof.name,
+              mode,
             });
-          }
-          setPendingSyncNotice(notice);
-          await Promise.all([loadProfiles(), onRefreshAll()]);
-        }}
-      />
+          }}
+          onCompleted={async (notice, completedProfileId) => {
+            if (notice?.kind === 'disconnected') {
+              setDisconnectedModesById((prev) => {
+                const next = new Map(prev);
+                next.set(notice.profileId, notice.mode ?? prev.get(notice.profileId) ?? 'apply');
+                return next;
+              });
+            } else if (completedProfileId) {
+              setDisconnectedModesById((prev) => {
+                if (!prev.has(completedProfileId)) return prev;
+                const next = new Map(prev);
+                next.delete(completedProfileId);
+                return next;
+              });
+            }
+            setPendingSyncNotice(notice);
+            await Promise.all([loadProfiles(), onRefreshAll()]);
+          }}
+        />
+      ) : null}
 
       {/* Capture Current as Profile Modal */}
       <ProfileCaptureModal

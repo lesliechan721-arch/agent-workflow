@@ -30,10 +30,13 @@ import {
 import { formatProfileMessage, getProfileMessages } from './profileMessages.ts';
 import styles from './ProfilesView.module.css';
 
+export type ProfileApplyMode = 'apply' | 'save-only' | 'apply-only';
+
 export interface ProfileSwitchCompletionNotice {
   kind: 'saved-only' | 'partial' | 'disconnected';
   profileId: string;
   profileName: string;
+  mode?: ProfileApplyMode;
 }
 
 interface AgentLiveState {
@@ -66,6 +69,7 @@ type SwitchModalPhase =
   | 'ready'
   | 'applying'
   | 'retrying'
+  | 'refreshing'
   | 'done-success'
   | 'done-saved-only'
   | 'done-partial-apply'
@@ -76,14 +80,14 @@ type SwitchModalPhase =
 
 export interface ProfileSwitchModalProps {
   profile: ConfigProfileSummaryDto | null;
-  initialMode?: 'preview' | 'apply-only';
+  initialMode?: 'preview' | 'apply-only' | 'save-only';
   activeContext: ActiveWorkContextRef;
   locale: UiLocale;
   apiClient: ApiClient;
   pluginDisplayNames: ReadonlyMap<string, string>;
   onClose: () => void;
   onBusyChange?: (busy: boolean) => void;
-  onDisconnected?: (profile: ConfigProfileSummaryDto) => void;
+  onDisconnected?: (profile: ConfigProfileSummaryDto, mode: ProfileApplyMode) => void;
   onCompleted: (notice: ProfileSwitchCompletionNotice | null, completedProfileId?: string) => Promise<void>;
 }
 
@@ -307,7 +311,13 @@ export function ProfileSwitchModal({
   const contextQuery = useMemo(() => contextRefToQuery(activeContext), [activeContext]);
 
   const [phase, setPhase] = useState<SwitchModalPhase>('previewing');
-  const [lastApplyMode, setLastApplyMode] = useState<'apply' | 'save-only' | 'apply-only'>('apply');
+  const [lastApplyMode, setLastApplyMode] = useState<ProfileApplyMode>(() =>
+    initialMode === 'save-only'
+      ? 'save-only'
+      : initialMode === 'apply-only'
+        ? 'apply-only'
+        : 'apply',
+  );
   const [stageNote, setStageNote] = useState<string>('');
   const [upgradedNote, setUpgradedNote] = useState(false);
   const [previewData, setPreviewData] = useState<ConfigProfileApplyData | null>(null);
@@ -320,18 +330,19 @@ export function ProfileSwitchModal({
 
   const seqRef = useRef(0);
   const mountedRef = useRef(true);
+  const autoStartedRef = useRef(false);
 
   const isBusy =
     phase === 'upgrade-previewing'
     || phase === 'upgrading'
     || phase === 'applying'
-    || phase === 'retrying';
+    || phase === 'retrying'
+    || phase === 'refreshing';
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      seqRef.current += 1;
       onBusyChange?.(false);
     };
   }, [onBusyChange]);
@@ -485,14 +496,14 @@ export function ProfileSwitchModal({
         if (outcome.kind === 'streamDisconnected') {
           if (outcome.message) setRawErrorDetails([outcome.message]);
           setPhase('done-disconnected');
-          onDisconnected?.(profileObj);
+          onDisconnected?.(profileObj, mode);
           return;
         }
         if (outcome.kind === 'error') {
           if (outcome.message) setRawErrorDetails([`${outcome.code}: ${outcome.message}`]);
           if (writeOrApplyStarted) {
             setPhase('done-disconnected');
-            onDisconnected?.(profileObj);
+            onDisconnected?.(profileObj, mode);
             return;
           }
           setErrorMsg(
@@ -607,17 +618,40 @@ export function ProfileSwitchModal({
     ],
   );
 
-  // Trigger preview (or immediate apply-only retry) whenever modal opens for a profile
-  const profileId = profile?.id ?? null;
+  // Trigger preview (or immediate apply-only / save-only recovery) once per keyed modal session
   useEffect(() => {
     if (!profile) return;
-    if (initialMode === 'apply-only') {
-      void runStreamApply(profile, 'apply-only');
+    if (autoStartedRef.current) return;
+    autoStartedRef.current = true;
+    if (initialMode === 'apply-only' || initialMode === 'save-only') {
+      void runStreamApply(profile, initialMode);
     } else {
       void runPreview(profile.id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [profileId, initialMode]);
+  }, []);
+
+  async function handleRefreshCheck(): Promise<void> {
+    if (!profile || isBusy) return;
+    const mySeq = ++seqRef.current;
+    setPhase('refreshing');
+    try {
+      await onCompleted(
+        {
+          kind: 'disconnected',
+          profileId: profile.id,
+          profileName: profile.name,
+          mode: lastApplyMode,
+        },
+        profile.id,
+      );
+      if (!mountedRef.current || mySeq !== seqRef.current) return;
+      onClose();
+    } catch {
+      if (!mountedRef.current || mySeq !== seqRef.current) return;
+      setPhase('done-disconnected');
+    }
+  }
 
   async function handlePreviewUpgrade(): Promise<void> {
     if (!profile || !previewData) return;
@@ -1019,34 +1053,36 @@ export function ProfileSwitchModal({
         </>
       );
     }
-    if (phase === 'done-disconnected') {
+    if (phase === 'done-disconnected' || phase === 'refreshing') {
       return (
         <>
-          <button type="button" className="btn btn-quiet" onClick={onClose}>
+          <button type="button" className="btn btn-quiet" disabled={isBusy} onClick={onClose}>
             {pm.close}
           </button>
           <button
             type="button"
             className="btn btn-amber-soft"
-            onClick={() => void runStreamApply(profile, 'apply-only')}
+            disabled={isBusy}
+            onClick={() =>
+              void runStreamApply(profile, retryPreservesSaveOnly ? 'save-only' : 'apply-only')
+            }
           >
-            {pm.btnRetryApply}
+            {retryPreservesSaveOnly ? pm.btnRetrySaveOnly : pm.btnRetryApply}
           </button>
           <button
             type="button"
             className="btn btn-primary"
-            onClick={() => {
-              void onCompleted(
-                {
-                  kind: 'disconnected',
-                  profileId: profile.id,
-                  profileName: profile.name,
-                },
-                profile.id,
-              ).then(() => onClose());
-            }}
+            disabled={isBusy}
+            onClick={() => void handleRefreshCheck()}
           >
-            {pm.btnRefreshCheck}
+            {phase === 'refreshing' ? (
+              <>
+                <Icon name="spinner" size="xs" className={styles.spin} />
+                <span>{pm.btnRefreshingCheck}</span>
+              </>
+            ) : (
+              pm.btnRefreshCheck
+            )}
           </button>
         </>
       );
@@ -1374,14 +1410,18 @@ export function ProfileSwitchModal({
             </div>
           ) : null}
 
-          {phase === 'done-disconnected' ? (
+          {phase === 'done-disconnected' || phase === 'refreshing' ? (
             <div className={`${styles.receiptBar} ${styles.receiptDanger}`} role="alert">
               <div className={styles.receiptBody}>
                 <div className={styles.receiptTitle}>
                   <Icon name="warning" size="xs" />
                   <span>{pm.switchDisconnectedTitle}</span>
                 </div>
-                <p className={styles.receiptCopy}>{pm.switchDisconnectedDesc}</p>
+                <p className={styles.receiptCopy}>
+                  {retryPreservesSaveOnly
+                    ? pm.switchDisconnectedSaveOnlyDesc
+                    : pm.switchDisconnectedDesc}
+                </p>
               </div>
             </div>
           ) : null}
