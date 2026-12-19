@@ -125,6 +125,33 @@ it('plans lifecycle changes from candidates and active sources without acquiring
   expect([...runtime.installed]).toEqual(installed);
 });
 
+it.each(['uninstall', 'retire'])('previews %s with a read-only AW_HOME and no tmp directory', async (action) => {
+  installNativeTestDiscovery({ platforms: ['codex'] });
+  const { env, cwd, source, run } = await fixture();
+  await setTargets({ env, cwd, scope: 'user' }, ['codex']);
+  expect(await run(['plugin', 'install', 'team/demo', '--scope', 'user', '--yes'])).toMatchObject({ exitCode: 0 });
+  if (action === 'retire') {
+    await fs.remove(path.join(source, 'plugins', 'demo'));
+    await createCatalogSnapshotFixture(source, 'other');
+    expect(await run(['source', 'sync', 'team', '--yes'])).toMatchObject({ exitCode: 0 });
+  }
+  const home = env.AW_HOME!;
+  const tmp = path.join(home, 'tmp');
+  await fs.remove(tmp);
+  const before = await snapshotRegularTree(home);
+  const mode = (await fs.stat(home)).mode & 0o777;
+  try {
+    await fs.chmod(home, 0o555);
+    const result = await run(['plugin', 'remove', 'team/demo', '--scope', 'user', '--dry-run']);
+    expect(result).toMatchObject({ exitCode: 0, status: 'success', data: { dryRun: true,
+      confirmation: { required: true }, changes: { requirements: 'none', outputs: 'none' } } });
+    expect(await fs.pathExists(tmp)).toBe(false);
+    expect(await snapshotRegularTree(home)).toEqual(before);
+  } finally {
+    await fs.chmod(home, mode);
+  }
+});
+
 it('shows planned standalone command routes without publishing the package', async () => {
   const { preview, source, env } = await fixture();
   await fs.outputFile(path.join(source, 'plugins/demo/commands/run.mjs'), 'console.log("ready");');

@@ -150,7 +150,7 @@ export async function prepareRetire(options: RetireOptions, runtime: RebuildComm
     scope: options.scope,
     cwd: options.cwd,
     env: options.env,
-    ...(options.dryRun ? { readOnly: true, ephemeralGeneration: true } : {}),
+    ...(options.dryRun ? { readOnly: true } : {}),
   });
   if (ownsPreparedResults) {
     const dispose = context.dispose;

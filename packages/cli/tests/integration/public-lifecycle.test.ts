@@ -312,7 +312,7 @@ describe('public plugin lifecycle', () => {
     expect((await fs.readJson(path.join(location.cwd, '.pi/settings.json'))).packages).toEqual([]);
   });
 
-  it.each(['opencode', 'grok'] as const)('drops the last project permission sidecar for %s', async (platform) => {
+  async function projectPermissions(platform: 'opencode' | 'grok') {
     const { location, source } = await fixture({ active: false, targets: [platform] });
     const { cwd, env } = location;
     await fs.remove(path.join(source, 'plugins'));
@@ -344,10 +344,48 @@ describe('public plugin lifecycle', () => {
     const records = await fs.readdir(directory);
     expect(records).toHaveLength(1);
     expect(await fs.readFile(file, 'utf8')).toContain('fixture-report check');
+    return { cwd, env, file, sidecar: path.join(directory, records[0]!), nativeCliRunner };
+  }
+
+  it.each(['opencode', 'grok'] as const)('drops the last project permission sidecar for %s', async (platform) => {
+    const { cwd, env, file, sidecar, nativeCliRunner } = await projectPermissions(platform);
     const removed = await runCliEntry([...projectOutputs, '--yes', '--json'], { cwd, env, nativeCliRunner });
     expect(removed.exitCode, removed.stdout).toBe(0);
-    expect(await fs.pathExists(path.join(directory, records[0]!))).toBe(false);
+    expect(await fs.pathExists(sidecar)).toBe(false);
     expect(await fs.readFile(file, 'utf8').catch(() => '')).not.toContain('fixture-report check');
+  });
+
+  it.each(['opencode', 'grok'] as const)('blocks inaccessible project permission residue for %s', async (platform) => {
+    const { cwd, env, file, sidecar, nativeCliRunner } = await projectPermissions(platform);
+    await fs.remove(await resolveIntentPath({ cwd, env, scope: 'project' }));
+    await fs.remove(path.join(cwd, '.' + platform, 'plugins'));
+    if (platform === 'opencode') env.OPENCODE_CONFIG_DIR = 'rel-opencode';
+    else await fs.remove(path.join(resolvePlatformConfigRoot(platform, { cwd, env }), 'trusted_folders.toml'));
+    const original = await fs.readFile(file);
+    const remove = (selectors: string[]) => runCliEntry(['plugin', 'remove', ...selectors, '--only', 'outputs',
+      '--scope', 'project', '--target', platform, '--yes', '--json'], { cwd, env, nativeCliRunner });
+    for (const bytes of [await fs.readFile(sidecar), Buffer.from('{broken')]) {
+      await fs.writeFile(sidecar, bytes);
+      for (const selectors of [[], ['team/demo']]) {
+        const result = await remove(selectors);
+        expect.soft(result.exitCode, result.stdout).toBe(3);
+        const body = result.parseJsonStdout<CommandResult<LifecycleData>>();
+        expect.soft(body).toMatchObject({ status: 'blocked', data: { changes: { outputs: 'none' } } });
+        expect.soft(body.diagnostics).toContainEqual(expect.objectContaining({ severity: 'error',
+          code: platform === 'grok' ? 'grokProjectAuthorizationDenied' : 'permissionConfigurationPathUnconfirmed' }));
+        expect.soft(body.nextActions.map(action => action.message).join(' ')).toMatch(
+          platform === 'grok' ? /trust/i : /absolute OPENCODE_CONFIG_DIR/i);
+        expect(await fs.readFile(file)).toEqual(original);
+        expect(await fs.readFile(sidecar)).toEqual(bytes);
+      }
+    }
+    await fs.remove(file);
+    await fs.remove(sidecar);
+    for (const selectors of [[], ['team/demo']]) {
+      const clean = await remove(selectors);
+      expect(clean.exitCode, clean.stdout).toBe(0);
+      expect(clean.parseJsonStdout()).toMatchObject({ status: 'success', data: { changes: { outputs: 'none' } } });
+    }
   });
 
   it('continues cleaning healthy outputs offline when one portable owner has an invalid pluginId', async () => {
