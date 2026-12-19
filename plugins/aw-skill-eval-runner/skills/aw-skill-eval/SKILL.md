@@ -1,15 +1,15 @@
 ---
 name: aw-skill-eval
 description: >-
-  校验 aw.eval-suite.v1 套件、物化或排查 Eval 插件变体与单 Skill 消融、查看/管理 Skill Eval 预设或诊断评测驱动、执行跨宿主 Skill 评测/分档消融对照/离线重评/HTML 对比报告，或对冻结评测异常归因时使用。不用于运行普通单元/集成测试或项目自有 evals 目录离线单测、验证评测 CLI 自身构建与运行面，也不用于编写、修改或只读评审 Skill 与 Eval 用例资产。
-compatibility: 需要支持 aw.skill-eval.v5 的 aw（配套内置 @lesliechan721/agent-skill-eval >=0.1.0），或在无 AW 环境中独立安装 aw-skill-eval。
+  校验 aw.eval-suite.v1 套件、物化或排查 Eval 插件变体与单 Skill 消融、查看/管理 Skill Eval 预设或诊断评测驱动、执行跨宿主 Skill 评测/分档消融对照/离线重评/匿名盲评对比/HTML 对比报告，或对冻结评测异常归因时使用。不用于运行普通单元/集成测试或项目自有 evals 目录离线单测、验证评测 CLI 自身构建与运行面，也不用于编写、修改或只读评审 Skill 与 Eval 用例资产。
+compatibility: 需要支持 aw.skill-eval.v6 的 aw（配套内置 @lesliechan721/agent-skill-eval >=0.1.0），或在无 AW 环境中独立安装 aw-skill-eval。
 metadata:
-  short-description: 校验套件、管理预设、预演与授权执行跨宿主 Skill Eval、离线重评及异常归因
+  short-description: 校验套件、管理预设、预演与授权执行跨宿主 Skill Eval、离线重评、匿名盲评对比及异常归因
 ---
 
 # AW Skill Eval
 
-Skill Eval 工作流入口：负责 `aw.eval-suite.v1` 套件校验、驱动与用户预设查看/管理、跑前 `--dry-run` 预演决策卡与授权把关、跨宿主评测执行（`run` / `regrade` / `report`）及冻结产物异常归因（`triage`）。底层 schema、告警检测、摘要计算、分档展开、预演核算与运行一律交给公开 CLI（优先 `aw dev eval`），不在对话或临时脚本中复制其实现。
+Skill Eval 工作流入口：负责 `aw.eval-suite.v1` 套件校验、驱动与用户预设查看/管理、跑前 `--dry-run` 预演决策卡与授权把关、跨宿主评测执行（`run` / `regrade` / `compare` / `report`）及冻结产物异常归因（`triage`）。底层 schema、告警检测、摘要计算、分档展开、预演核算与运行一律交给公开 CLI（优先 `aw dev eval`），不在对话或临时脚本中复制其实现。
 
 评测与归因期间，被测 Skill 与用例文件保持只读；不为通过评测而修改用例、Oracle 或目标 Skill。
 
@@ -19,10 +19,10 @@ Skill Eval 工作流入口：负责 `aw.eval-suite.v1` 套件校验、驱动与�
 | --- | --- | --- |
 | 校验套件或排查字段/告警 | 运行 `aw dev eval cases validate`，交付用例键、双摘要与告警后结束；不启动模型 | 字段语义、分档、预设写入、消融与重评对齐读 套件与计划契约（`references/suite-and-plan.md`） |
 | 查看/管理预设、排查驱动/模型或插件物化 | 运行 `aw dev eval config show`、`aw dev eval drivers inspect`（按需加 `--models`）、`aw dev eval doctor`、`aw dev eval materialize` 或经用户明确要求的 `config set-*` / `unset` 后结束 | 预设路径、模型发现、隔离与安全读 执行与安全（`references/execution-and-safety.md`）；预设写入骨架、分档展开与代理语法读 套件与计划契约（`references/suite-and-plan.md`） |
-| 执行评测、按档消融对照、离线重评或生成报告 | 缺目标/评判时先查预设或探测模型确认 → 执行对应 `--dry-run --json` → 按授权门槛确认 → 运行 `run` / `regrade` / `report` → 异常时按需 `triage` | 执行与安全（`references/execution-and-safety.md`）；计划、分档展开、`--target`/`--tier`/`--judge`/`--suite` 覆盖或 `regrade` 对齐读 套件与计划契约（`references/suite-and-plan.md`）；需要跑后归因时读 跑后异常归因（`references/triage.md`） |
+| 执行评测、按档消融对照、离线重评、匿名盲评对比或生成报告 | 缺目标/评判/模拟用户时先查预设或探测模型确认 → 执行对应 `--dry-run --json` → 按授权门槛确认 → 运行 `run` / `regrade` / `compare` / `report` → 异常时按需 `triage` | 执行与安全（`references/execution-and-safety.md`）；计划、分档、多轮与模拟用户、`regrade` 与 `compare` 单/跨运行规则读 套件与计划契约（`references/suite-and-plan.md`）；需要跑后归因时读 跑后异常归因（`references/triage.md`） |
 | 对冻结评测结果做异常归因 | 环境/工具/隔离/观测故障当场查冻结产物；模糊语义失败、回归或将驱动生产 Skill 修改时按下方独立归因边界处理 | 跑后异常归因（`references/triage.md`） |
 
-已有冻结 `<runDir>` 时直接复用，不重复运行被测 Agent；改评判标准优先走 `regrade`。
+已有冻结 `<runDir>` 时直接复用，不重复运行被测 Agent；改评判标准优先走 `regrade`，盲审两组冻结输出优劣优先走 `compare`。
 
 ## 2. 权威公开命令、入口分流与选型不变量
 
@@ -39,11 +39,15 @@ aw dev eval cases validate <suite.json...> --json
 aw dev eval config show [--config <file>] [--no-config] --json
 aw dev eval drivers inspect [driver[/preset][:model[@effort]]] [--models] [--acp-command <arg>...] --json
 aw dev eval doctor [--models] [--config <file>] [--no-config] --json
-aw dev eval run --plan <plan.json> [--suite <file>...] [--target <preset>...] [--tier <tier>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-unrestricted-judge] --dry-run --json
-aw dev eval run --plan <plan.json> --out <new-run-dir> [--suite <file>...] [--target <preset>...] [--tier <tier>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--grade-id <id>] [--allow-unrestricted-judge] [--html <report.html>] --json
+aw dev eval run --plan <plan.json> [--suite <file>...] [--target <preset>...] [--tier <tier>] [--judge <spec-or-preset>] [--user-simulator <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-unrestricted-judge] --dry-run --json
+aw dev eval run --plan <plan.json> --out <new-run-dir> [--suite <file>...] [--target <preset>...] [--tier <tier>] [--judge <spec-or-preset>] [--user-simulator <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--grade-id <id>] [--allow-unrestricted-judge] [--html <report.html>] --json
 aw dev eval regrade <run-dir> [--suite <updated.json>...] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-partial] [--allow-unrestricted-judge] --dry-run --json
 aw dev eval regrade <run-dir> [--suite <updated.json>...] [--grade-id <id>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--strict-isolation] [--allow-partial] [--allow-unrestricted-judge] [--html <report.html>] [--compare-grade <base-id>] --json
-aw dev eval report <run-dir> [--grade <id>] [--compare-grade <base-id>] [--html <report.html>] --json
+aw dev eval compare <run-dir> [--cells <cellA,cellB>] [--compare-id <id>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] --dry-run --json
+aw dev eval compare <run-dir> [--cells <cellA,cellB>] [--compare-id <id>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--html <report.html>] [--no-reveal] --json
+aw dev eval compare <run-dir-a> <run-dir-b> [--cell-a <id>] [--cell-b <id>] [--judge <spec-or-preset>] [--config <file>] [--no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] --dry-run --json
+aw dev eval compare <run-dir-a> <run-dir-b> [--cell-a <id>] [--cell-b <id>] --out <new-dir> [--judge <spec-or-preset>] [--config <file>] [--no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--html <report.html>] [--no-reveal] --json
+aw dev eval report <run-dir> [--grade <id>] [--compare-grade <base-id>] [--compare <id>] [--html <report.html>] [--no-reveal] --json
 aw dev eval materialize --help
 ```
 
@@ -55,21 +59,22 @@ aw dev eval materialize --help
 
 ## 3. 跑前 `--dry-run` 预演护栏与授权闸门（硬门槛）
 
-启动任何 `run` 或 `regrade` 前，**必须先运行对应的 `--dry-run --json`**，不在对话中手算调用量或手工扫描 JSON。
+启动任何 `run`、`regrade` 或 `compare` 前，**必须先运行对应的 `--dry-run --json`**，不在对话中手算调用量或手工扫描 JSON。
 
 **向用户展示预演决策卡**：
-- 直接消费 `--dry-run --json` 返回的单一事实源 `humanSummary`，用通俗中文向用户传达评测/重评范围、调用规模（`run` 注明单轮内工具调用可能触发多次底层请求；`regrade` 注明复用冻结结果且不重跑被测模型）、真实外部副作用或档位错配提醒，以及阻断或需要确认的原因；不向用户倾倒原始 JSON 键名、内部 schema 名或空项列表，绝不读取或显示凭据值。
+- 直接消费 `--dry-run --json` 返回的单一事实源 `humanSummary`，用通俗中文向用户传达评测/重评/盲评范围、调用规模（`run` 注明单轮内工具调用可能触发多次底层请求，含模拟用户时单列模拟用户模型与最大额外调用次数；`regrade` 与 `compare` 注明复用冻结结果且不重跑被测模型）、真实外部副作用或档位错配/轨迹泄密提醒，以及阻断或需要确认的原因；不向用户倾倒原始 JSON 键名、内部 schema 名或空项列表，绝不读取或显示凭据值。
 
 **结构化阻断与授权判定（依据 JSON 结构字段，不从自然语言 `humanSummary` 反推）**：
-- **硬阻断**：若预演 JSON 存在 `warnings[].severity === "blocking"`、`targets[].isolation.blocked`、`judges[].blocked` 或 `blockingReasons` 包含 `"emptyMatrix"`，属硬阻断——先报告阻断原因与修复选项并停止，不请求按原样直接开跑；
+- **硬阻断**：若预演 JSON 存在 `warnings[].severity === "blocking"`、`targets[].isolation.blocked`、`judges[].blocked`、`userSimulator?.blocked` 或 `blockingReasons` 包含 `"emptyMatrix"`，属硬阻断——先报告阻断原因与修复选项并停止，不请求按原样直接开跑；
 - **自动放行**：无硬阻断时，仅当**用户本人在当前轮直接明确请求执行**，且 `--dry-run --json` 返回 `canAutoAuthorizeForExplicitUserRequest: true` 时可直接继续；
-- **显式确认**：其余情形（`canAutoAuthorizeForExplicitUserRequest` 为 `false`，或属于**上游工作流/其他 Skill 组合触发的执行请求**、用户未明示开跑，无论调用量多少均不算用户当轮直接明示执行），必须先展示上述预演决策卡并取得覆盖本次计划、副作用与风险的明确授权后才能正式运行。
-- 隔离冲突、20 次安全离线重评门槛与非受限评判凭据风险见 执行与安全（`references/execution-and-safety.md`）。
+- **显式确认**：其余情形（`canAutoAuthorizeForExplicitUserRequest` 为 `false`——含动态多轮/`simulated-user`、超额调用、外部副作用、轨迹摘要或共享认证等，或属于**上游工作流/其他 Skill 组合触发的执行请求**、用户未明示开跑，无论调用量多少均不算用户当轮直接明示执行），必须先展示上述预演决策卡并取得覆盖本次计划、副作用与风险的明确授权后才能正式运行。
+- 隔离冲突、20 次安全离线重评/盲评门槛、受控模拟用户双闸门与非受限评判凭据风险见 执行与安全（`references/execution-and-safety.md`）。
 
 ## 4. 执行、报告与跑后异常归因（`triage`）
 
-- **不自动重试、不绕过拒绝**：命中配置损坏/敏感拦截、未知预设/档位、宿主隔离冲突、消融校验失败、评判安全不足或冻结执行条件变更等阻断时，保留原始错误码与恢复选项并停止，严禁擅自追加 `--allow-unrestricted-judge`、`--allow-partial` 或改动用户宿主目录/凭据。
-- **通俗交付实据**：报告实际运行目录、评判版本、HTML 报告路径（若生成）、生效评判器与各组合**有效通过率**（单列**未评分**、**出错**、**机械短路**数量以及共享宿主机或非受限评判提醒，不将未评分或出错混入通过率分母），以及实际发生的外部副作用。仅在报告硬阻断故障或用户当轮明确询问技术隔离/评判安全等级时，才附带对应的公开等级或错误码。
+- **不自动重试、不绕过拒绝**：命中配置损坏/敏感拦截、未知预设/档位、宿主隔离冲突、消融校验失败、评判或模拟用户安全不足、或冻结执行条件变更等阻断时，保留原始错误码与恢复选项并停止，严禁擅自追加 `--allow-unrestricted-judge`、`--allow-partial` 或改动用户宿主目录/凭据。
+- **通俗交付实据**：`run` / `regrade` 报告实际运行目录、评判版本、HTML 报告路径（若生成）、生效评判器与各组合**有效通过率**（单列**未评分**、**出错**、**机械短路**数量以及共享宿主机或非受限评判提醒，不将未评分或出错混入通过率分母），以及实际发生的外部副作用。仅在报告硬阻断故障或用户当轮明确询问技术隔离/评判安全等级时，才附带对应的公开等级或错误码。
+- **盲评交付与不剧透纪律**：`compare` 仅交付对比输出目录、HTML 报告路径（若生成）、生效评判器与匿名统计（总对数、有效分出胜负对数、平局数、位置偏差数、出错/跳过对数及匿名告警），**不套用单运行的“各组合有效通过率”**；**未获用户明确要求揭晓来源前，严禁读取 `reveal-map.json` 或在回复中剧透各匿名侧对应的真实变体/目标/运行来源**（对外分享纯盲报告时使用 `--no-reveal`）。
 - **跑后 `triage` 与独立归因边界**：
   - 环境、工具、隔离或观测故障（如超时、隔离冲突、观测缺口、脱敏评判报错）允许当场诊断交付；仅含预期的无 Skill / 消融基线失败且不修改生产 Skill 时可直接交付。
   - 若出现模糊语义失败、跨重评改判、相对基线回归或结果将驱动生产 Skill 修改，须由**独立上下文**（未参与本次被测 Skill 或 Oracle 设计、且未接收作者预设结论）读取 跑后异常归因（`references/triage.md`）完成独立归因：当前上下文满足该条件时可直接执行；否则须另启干净隔离上下文，仅传客观路径与冻结证据，不传作者预设结论。

@@ -1,6 +1,6 @@
 # Review 取证与 Eval 评估合同
 
-本文件是面向代码审阅者、外部评测工具与自动化审计者的公开精确合同，定义 AW 只读 Review 取证接口、Review 准备与来源绑定凭据合同、人读报告边界、AW Eval 多平台物化与同版转发合同（`aw dev eval materialize` / `aw.skill-eval.v4` 与 `aw dev eval` 透传子命令组 / `aw.skill-eval.v5`），以及独立评测工具 `@lesliechan721/agent-skill-eval`（`aw dev eval` 主入口与独立 `aw-skill-eval` CLI）的公开子命令、用户级预设读写、4 档确定性分档、套件与静态告警、实验计划与人话预演决策卡（`humanSummary`）、冻结证据包、混合评判、安全离线重评、评判器身份与统计报告合同。内部包拓扑、进程生命周期监控与弱状态恢复架构参见 [Review 与 Eval 架构说明](../maintainers/architecture/review-eval.md)。各插件专属评测资产归各插件维护。
+本文件是面向代码审阅者、外部评测工具与自动化审计者的公开精确合同，定义 AW 只读 Review 取证接口、Review 准备与来源绑定凭据合同、人读报告边界、AW Eval 多平台物化与同版转发合同（`aw dev eval materialize` / `aw.skill-eval.v4`、`aw dev eval` 基础透传子命令组 / `aw.skill-eval.v5` 与 `aw dev eval compare` / `aw.skill-eval.v6`），以及独立评测工具 `@lesliechan721/agent-skill-eval`（`aw dev eval` 主入口与独立 `aw-skill-eval` CLI）的公开子命令、用户级预设读写、4 档确定性分档、套件与静态告警、多轮分支与受控模拟用户、实验计划与人话预演决策卡（`humanSummary`）、冻结证据包、混合评判、安全离线重评、单/跨运行匿名双盲对比、评判器身份与统计报告合同。内部包拓扑、进程生命周期监控与弱状态恢复架构参见 [Review 与 Eval 架构说明](../maintainers/architecture/review-eval.md)。各插件专属评测资产归各插件维护。
 
 ---
 
@@ -213,7 +213,7 @@ aw dev review prepare <plugin-or-source-skill> --platform <platform> --scope <sc
 
 ## 5. AW Eval 物化与同版转发合同（`aw dev eval`）
 
-`@lesliechan721/aw` 在 `dependencies` 中单向锁定精确同版本 `@lesliechan721/agent-skill-eval`，仅通过薄透传入口 `aw dev eval`（能力 ID：`aw.skill-eval.v5`）将 8 个 Eval 子命令与 `--version` 转发至同版引擎并自动注入 `AW_BIN`；`@lesliechan721/agent-skill-eval` 保持零依赖 `aw` 且可独立安装。AW CLI 自身直接实现的 Eval 物化命令为 `aw dev eval materialize`（能力 ID：`aw.skill-eval.v4`，两者均可通过 `aw self describe --json` 核验），负责按 Workspace 插件闭包含 8 平台物化、单 Skill 全投影消融与可执行隔离托管命令模板生成，**绝不启动大模型或第三方 Agent 客户端**。`aw dev eval` 透传协议与 `passthroughExitCode` 帮助合同见 [CLI 合同](cli.md#6-stdoutstderr-与英文文本)。
+`@lesliechan721/aw` 在 `dependencies` 中单向锁定精确同版本 `@lesliechan721/agent-skill-eval`，仅通过薄透传入口 `aw dev eval`（能力 ID：`aw.skill-eval.v5` 覆盖 8 条基础透传子命令与 `--version`，`aw.skill-eval.v6` 覆盖 `compare`）将 9 个 Eval 子命令与 `--version` 转发至同版引擎并自动注入 `AW_BIN`；`@lesliechan721/agent-skill-eval` 保持零依赖 `aw` 且可独立安装。AW CLI 自身直接实现的 Eval 物化命令为 `aw dev eval materialize`（能力 ID：`aw.skill-eval.v4`，三项能力均可通过 `aw self describe --json` 核验），负责按 Workspace 插件闭包含 8 平台物化、单 Skill 全投影消融与可执行隔离托管命令模板生成，**绝不启动大模型或第三方 Agent 客户端**。`aw dev eval` 透传协议与 `passthroughExitCode` 帮助合同见 [CLI 合同](cli.md#6-stdoutstderr-与英文文本)。
 
 ### 5.1 命令接口与输入门禁
 
@@ -300,22 +300,24 @@ export type EvalMaterializeDataV1 =
 
 ## 6. Agent Skill Eval 机器合同（`@lesliechan721/agent-skill-eval`）
 
-Eval 评测系统的机器合同与执行引擎归属独立 npm 包 `@lesliechan721/agent-skill-eval`（保留 `loadSuites`、`runPlan`、`regrade`、`renderHtmlReport` 等 ESM 公开导出与 `./bin` 子入口）。在已安装 `aw` 的环境中统一优先通过同版锁定的 `aw dev eval <子命令>` 调用；在无 AW 环境且不涉及物化或 `aw-plugins` 变体时，可直接调用独立 CLI `aw-skill-eval <子命令>`，两者字节级同协议。
+Eval 评测系统的机器合同与执行引擎归属独立 npm 包 `@lesliechan721/agent-skill-eval`（保留 `loadSuites`、`runPlan`、`regrade`、`compareRuns`、`renderHtmlReport` 等 ESM 公开导出与 `./bin` 子入口）。在已安装 `aw` 的环境中统一优先通过同版锁定的 `aw dev eval <子命令>` 调用；在无 AW 环境且不涉及物化或 `aw-plugins` 变体时，可直接调用独立 CLI `aw-skill-eval <子命令>`，两者字节级同协议。
 
 ### 6.1 公开 CLI 入口、驱动语法与诊断探测
 
 ```mermaid
 flowchart LR
-    Config["aw.eval-config.v1<br/>(config show / set-* / unset)"] --> DryRun["run / regrade --dry-run<br/>(零落盘预演 + humanSummary)"]
-    Suite["aw.eval-suite.v1<br/>(targetTier?)"] --> Validate["aw dev eval cases validate<br/>(双摘要 + warnings[])"]
-    Plan["aw.eval-plan.v1<br/>(targetTier?)"] --> DryRun
+    Config["aw.eval-config.v1<br/>(config show / set-* / unset)"] --> DryRun["run / regrade / compare --dry-run<br/>(零落盘预演 + humanSummary)"]
+    Suite["aw.eval-suite.v1<br/>(targetTier? / 分支 / 模拟用户)"] --> Validate["aw dev eval cases validate<br/>(双摘要 + warnings[])"]
+    Plan["aw.eval-plan.v1<br/>(targetTier? / userSimulator?)"] --> DryRun
     DryRun --> Run["aw dev eval run"]
     Run -- "仅 aw-plugins 变体" --> Mat["aw dev eval materialize"]
     Run --> Bundle["冻结证据包 &lt;runDir&gt;"]
     Bundle --> Grade["机械短路 + 发送前安全准入评判"]
     Grade --> Report["aw dev eval report (终端/JSON/HTML)"]
     Bundle --> Regrade["aw dev eval regrade (零重跑被测 Agent)"]
+    Bundle --> Compare["aw dev eval compare (单/跨运行双盲对比)"]
     Regrade --> Report
+    Compare --> Report
 ```
 
 公开子命令（以主入口 `aw dev eval` 展示，无 AW 独立环境等价使用 `aw-skill-eval`；全部支持 `--json`，成功与错误输出统一经凭据脱敏器过滤）：
@@ -331,34 +333,37 @@ aw dev eval config set-default-judge <preset-or-spec> [--config <file>] [--json]
 aw dev eval config unset (target <name> | judge <name> | default-judge) [--config <file>] [--json]
 aw dev eval drivers inspect [driver[/preset][:model[@effort]]] [--agent <spec>] [--acp-command <arg>...] [--models] [--config <file> | --no-config] [--json]
 aw dev eval doctor [--agent <spec>] [--acp-command <arg>...] [--models] [--config <file> | --no-config] [--json]
-aw dev eval run --plan <plan.json> [--suite <file>...] [--target <name>... | --tier <tier>] [--judge <agent-or-preset>] [--config <file> | --no-config] [--strict-isolation] [--grade-id <id>] [--allow-unrestricted-judge] [--html <file>] (--out <new-run-dir> | --dry-run) [--json]
+aw dev eval run --plan <plan.json> [--suite <file>...] [--target <name>... | --tier <tier>] [--judge <agent-or-preset>] [--user-simulator <spec-or-preset>] [--config <file> | --no-config] [--strict-isolation] [--grade-id <id>] [--allow-unrestricted-judge] [--html <file>] (--out <new-run-dir> | --dry-run) [--json]
 aw dev eval regrade <run-dir> [--suite <updated.json>...] [--grade-id <id>] [--judge <agent-or-preset>] [--config <file> | --no-config] [--strict-isolation] [--allow-partial] [--allow-unrestricted-judge] [--html <file>] [--compare-grade <id>] [--dry-run] [--json]
-aw dev eval report <run-dir> [--grade <id>] [--compare-grade <id>] [--html <file>] [--json]
+aw dev eval compare <run-dir> [--cells <cellA,cellB>] [--compare-id <id>] [--judge <spec-or-preset>] [--config <file> | --no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--html <file>] [--no-reveal] [--dry-run] [--json]
+aw dev eval compare <run-dir-a> <run-dir-b> [--cell-a <id>] [--cell-b <id>] (--out <new-dir> | --dry-run) [--judge <spec-or-preset>] [--config <file> | --no-config] [--criteria <text-or-file>] [--include-trajectory] [--allow-partial] [--strict-isolation] [--allow-unrestricted-judge] [--html <file>] [--no-reveal] [--json]
+aw dev eval report <run-dir> [--grade <id>] [--compare-grade <id>] [--compare <id>] [--html <file>] [--no-reveal] [--json]
 ```
 
-- **版本查询（`version` / `--version`）**：默认输出精确包版本号 `<version>`；传入 `--json` 输出 `{ name: "@lesliechan721/agent-skill-eval", version, capabilities: ["aw.eval-cli.v2"] }`。`aw dev eval --version [--json]` 直接透传至同版 Eval 引擎，不返回 AW CLI 自身版本号。
+- **版本查询（`version` / `--version`）**：默认输出精确包版本号 `<version>`；传入 `--json` 输出 `{ name: "@lesliechan721/agent-skill-eval", version, capabilities: ["aw.eval-cli.v2", "aw.eval-cli.v3"] }`（保留 `aw.eval-cli.v2` 兼容旧检查，新增 `aw.eval-cli.v3` 标志支持 `compare`、`simulated-user` 与新增 ACP 预设）。`aw dev eval --version [--json]` 直接透传至同版 Eval 引擎，不返回 AW CLI 自身版本号。
 
 - **统一代理参数语法（`parseAgent`）**：`driver[/preset]:model[@effort]`。
   - `driver` 仅支持 4 类：`codex`、`pi`、`claude`、`acp`；
-  - `preset` 仅限 `acp` 使用，且封闭为 `agy | custom`；隐式提供 `acpCommand` 或显式声明 `acpPreset: 'custom'` 时，全链路经统一 `resolveAcpPreset` 归一化为 `custom`（无 `acpCommand` 的 `acp/custom` 在需要打开会话的命令中明确拒绝）；
+  - `preset` 仅限 `acp` 使用，封闭为 `agy | opencode | copilot | custom`（裸 `acp` 等价 `acp/agy`）；隐式提供 `acpCommand` 或显式声明 `acpPreset: 'custom'` 时，全链路经统一 `resolveAcpPreset` 归一化为 `custom`（无 `acpCommand` 的 `acp/custom` 在需要打开会话的命令中明确拒绝）；
   - `model` 必填非空字符串且不能以 `-` 开头；
   - `effort` 按最后一个 `@` 拆分，须匹配 `/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/`（解析期即拒绝 `-x` 等非法参数；若模型 ID 本身含 `@`，可在 `plan.json` / `config.json` 中使用结构化 `{ model, effort }` 字段表达）。
 - **`drivers inspect` 与 `doctor` 诊断合同**：
+  - `drivers inspect`（无参数）与 `doctor` 默认盘点全部 **6 个内建通道**：`codex`、`pi`、`claude`、`acp/agy`、`acp/opencode`、`acp/copilot`。
   - `drivers inspect` 返回 `{ drivers }`，支持单个位置参数或 `--agent <spec>` 选择单驱动（二者不可同时传入）；仅在显式传入 `--config <file>` 时加载并校验用户配置，不因未使用的损坏默认配置而阻断纯驱动检查（同时接受 `--no-config`）。
   - `doctor` 返回 `{ drivers, config }`（同时包含经脱敏的用户配置解析结果），**不接受位置参数**（传入位置参数报 `invalidArguments` 退出码 `2`；筛选单驱动须使用 `--agent <spec>`）。
   - 每条驱动记录保留既有扁平字段（`driver`、`available`、`version`、`level`、`detectedUserSkills`、`conflictingSkills`、`notes`），并包含：
-    - `acpPreset?: 'agy' | 'custom'`（仅 `acp` 驱动输出）；
-    - `credentialState: 'present' | 'missing' | 'unknown'`：默认快查仅非侵入检查本地凭据文件或白名单环境变量**存在性**，不读正文、不启动模型探测子进程；文件存在不代表凭据未过期；`acp/custom` 恒为 `'unknown'`；
-    - `judgeSafety: 'zero-tool-enforced' | 'os-readonly-enforced' | 'advisory'`；
-    - `readonlyFsEnforced: 'enforced' | 'none'`。
+    - `acpPreset?: 'agy' | 'opencode' | 'copilot' | 'custom'`（仅 `acp` 驱动输出）；
+    - `credentialState: 'present' | 'missing' | 'unknown'`：默认快查不启动模型探测子进程，常规通道仅非侵入检查本地凭据文件或白名单环境变量**存在性**、不读正文（文件存在不代表凭据未过期）；`acp/opencode` 无白名单 API Key 环境变量时恒保持 `'unknown'`（即使 `--models` 成功发现免费模型也不覆写为 `'present'`）；**`acp/copilot` 快查受限只读例外**：存在令牌环境变量（`COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`）时返回 `'present'`，未设置令牌时允许受限只读宿主 `~/.copilot/config.json`（剥离 JSONC `//` 注释）中的非敏感登录元数据（`loggedInUsers` / `lastLoggedInUser`）以区分 `'present'` 与 `'missing'`（绝不读取或提取 OS 钥匙串凭据，亦不证明钥匙串登录未过期）；`acp/custom` 恒为 `'unknown'`；
+    - `judgeSafety: 'zero-tool-enforced' | 'os-readonly-enforced' | 'advisory'`（`acp/opencode` 与 `acp/copilot` 均报告 `'advisory'`）；
+    - `readonlyFsEnforced: 'enforced' | 'none'`（`acp/opencode` 与 `acp/copilot` 均报告 `'none'`）。
   - 探测自定义 ACP 时通过可重复参数 `--acp-command <arg>` 传入（传递以 `-` 开头的参数写作 `--acp-command=--flag`，仅限单个 `acp` 目标）；查 `acp/custom` 且未传 `--acp-command` 时返回 `available: false`、`credentialState: 'unknown'`、`level: 'host-shared'` 及诊断提示，不误探 `agy`。
-  - **显式只读模型发现（`--models`）**：仅在显式传入 `--models` 时，对 `available: true` 且非 `credentialState: 'missing'` 的驱动在 **15 秒超时**保护下执行零模型生成费的只读探测，返回 `modelsSource: 'dynamic' | 'builtin' | 'unavailable'`、`models?: EvalDriverModelInfo[]`（`id`、`efforts?`、`defaultEffort?`、`isDefault?`、`source`）与经脱敏的 `modelsDiagnostic?`：
-    - 仅对 4 个内建通道（`codex` / `pi` / `claude` / `acp(agy)`）复用隔离临时认证（探测结束立即销毁、全部输出与诊断脱敏）；**严禁向 `acp/custom` 复制或透传任何其他驱动凭据**；
-    - 只读探测路径：`pi --list-models`、`acp(agy)` 及带 `--acp-command` 的 `acp(custom)` 只读 `initialize` + `session/new`（零 `session/prompt` 立即关闭）、`codex app-server` 只读 `initialize` + `model/list`、`claude --print --input-format stream-json --output-format stream-json --verbose` 只读 `control_request: initialize`；未登录、超时或协议不可用时诚实返回 `modelsSource: 'unavailable'`、`models: []` 与脱敏诊断。
+  - **显式只读模型发现（`--models`）**：仅在显式传入 `--models` 时，对 `available: true` 且非 `credentialState: 'missing'` 的驱动在 **15 秒超时**保护下执行零模型生成费的只读探测，返回 `modelsSource: 'dynamic' | 'builtin' | 'unavailable'`、`models?: EvalDriverModelInfo[]`（`id`、`efforts?`、`defaultEffort?`、`isDefault?`、`source`，ACP 模型列表按 `id` 去重）与经脱敏的 `modelsDiagnostic?`：
+    - 仅对 6 个内建通道（`codex` / `pi` / `claude` / `acp/agy` / `acp/opencode` / `acp/copilot`）复用隔离临时认证（探测结束立即销毁、全部输出与诊断脱敏）；**严禁向 `acp/custom` 复制或透传任何其他驱动凭据**；
+    - 只读探测路径：`pi --list-models`、`acp`（`agy` / `opencode` / `copilot` 及带 `--acp-command` 的 `custom`）只读 `initialize` + `session/new`（零 `session/prompt` 立即关闭）、`codex app-server` 只读 `initialize` + `model/list`、`claude --print --input-format stream-json --output-format stream-json --verbose` 只读 `control_request: initialize`；未登录、超时或协议不可用时诚实返回 `modelsSource: 'unavailable'`、`models: []` 与脱敏诊断。
 - **职责分层与覆盖边界**：
-  - CLI 负责套件校验与静态陷阱告警、用户预设读取、驱动/模型诊断、零副作用预演核算（`--dry-run`）与冻结执行/离线重评/报告，不内置跑前 `--audit` 门禁；日常运行不设跑前独立准入门禁，通用 Eval 用例与 Oracle 质量复核归 `agent-skill`，跑前预演授权把关、执行编排与跑后冻结产物归因（`triage`）归 `aw-skill-eval-runner`（模糊语义失败或将修改生产 Skill 前须由干净隔离上下文独立归因，否则标注“尚未独立归因”）。
-  - **无头评测覆盖缺口**：当前无头评测引擎仅支持 `single-turn` 与轮次级 `scripted` 多轮交互，**不拦截单轮中途提问（`mid-turn prompt`）**（该类交互超出当前无头评测边界，不在 CLI 引擎内实现）；匿名对比命令（`compare`）与动态模拟用户预留于后续波次，当前版本不提供。
-- **退出码**：`0` 命令正常完成（包含带失败/出错 Trial 的完整评判报告正常返回）、`1` 执行、隔离冲突或评判/清理失败（含 `hostIsolationConflict`）、`2` 参数、未知预设（`unknownPreset`）、缺目标/分档冲突/无匹配分档预设（`missingTargets`、`tierConflict`、`unknownTierTarget`）或结构解析错误、`3` 敏感或非法配置拒绝（`sensitiveConfigRejected`、`invalidConfig`，含损坏配置文件拒写与删除被引用默认评判器，及物化配置阻断）、`130` / `143` 对应 `SIGINT` / `SIGTERM`。
+  - CLI 负责套件校验与静态陷阱告警、用户预设读取、驱动/模型诊断、零副作用预演核算（`--dry-run`）与冻结执行/离线重评/匿名双盲对比/报告，不内置跑前 `--audit` 门禁；日常运行不设跑前独立准入门禁，通用 Eval 用例与 Oracle 质量复核归 `agent-skill`，跑前预演授权把关、执行编排与跑后冻结产物归因（`triage`）归 `aw-skill-eval-runner`（模糊语义失败或将修改生产 Skill 前须由干净隔离上下文独立归因，否则标注“尚未独立归因”）。
+  - **无头评测覆盖缺口**：无头评测引擎支持 `single-turn`、轮次级 `scripted`（含条件分支）与受控 `simulated-user` 多轮交互，**不拦截单轮中途提问（`mid-turn prompt`）**（该类交互超出无头评测边界，不在 CLI 引擎内实现）。
+- **退出码**：`0` 命令正常完成（包含带失败/出错 Trial 的完整评判或盲评报告正常返回）、`1` 执行、隔离冲突、模拟用户准备期安全拒绝或评判/清理失败（含 `hostIsolationConflict`、`simulatorSafetyInsufficient`、`caseExecutionModified`）、`2` 参数、未知预设（`unknownPreset`）、缺目标/缺模拟用户/分档冲突/无匹配分档预设/空矩阵（`missingTargets`、`missingUserSimulator`、`tierConflict`、`unknownTierTarget`、`emptyMatrix`）或结构解析错误、`3` 敏感或非法配置拒绝（`sensitiveConfigRejected`、`invalidConfig`，含损坏配置文件拒写与删除被引用默认评判器，及物化配置阻断）、`130` / `143` 对应 `SIGINT` / `SIGTERM`。
 
 ### 6.2 套件合同（`aw.eval-suite.v1`）、用例寻址与机器告警
 
@@ -370,7 +375,11 @@ aw dev eval report <run-dir> [--grade <id>] [--compare-grade <id>] [--html <file
     - `id`（禁止含 `:`）、`title?`、`split?`（`train | validation | regression | capability | sanity`）、`tags?`、`applicableVariants?`（显式声明适用变体，避免跨配置误套 Oracle）；
     - `prompt`；
     - `workspace?`: `{ files?, fixtureDir?, setupCommands?, pathPrepend? }`；
-    - `interaction?`: `{ mode: 'single-turn' }`（默认）或 `{ mode: 'scripted', replies: Array<string | { matchPattern?: string; reply: string }>, maxTurns?: number }`（轮次级多轮，默认 `maxTurns = 6`；不支持单轮中途 `mid-turn prompt` 拦截，动态模拟用户预留于后续波次）；
+    - `interaction?`（三态可区分联合）：
+      - `{ mode: 'single-turn' }`（默认）；
+      - `{ mode: 'scripted', replies: Array<string | { matchPattern?: string; reply: string } | { branches: ReadonlyArray<{ matchPattern: string; reply: string }>; defaultReply?: string }>, maxTurns?: number }`（轮次级多轮，默认 `maxTurns = 6`；`branches` 须为非空数组、每项 `matchPattern` 为非空合法 JS 正则且 `reply` 非空，`defaultReply` 可选非空，同一步禁止同时声明 `branches` 与 `reply`/`matchPattern`；按序首命中发送对应 `reply`，全未命中发 `defaultReply` 或正常结束，`trajectory.jsonl` 的 `user_turn` 记 `source: 'scripted'` 与 `branchIndex?: number | 'default'`）；
+      - `{ mode: 'simulated-user', persona: string, goal: string, stopCondition: string, maxTurns?: number }`（三项文本必填非空；`maxTurns` 按 `case.interaction.maxTurns ?? suite.defaults.maxTurns ?? 6` 解析且须为 `2..20` 正整数；仅当助手以 `completed` 结束且当前轮次 `< maxTurns` 时调用受控模拟用户，返回 `schemas/simulated-user-output.schema.json` `{ action: 'reply' | 'stop', reply?, reason }`，`'stop'` 记 `user_simulator_stop` 正常结束，回复记 `user_turn` 与脱敏 `simulatorReason`）；
+      - 全部 `branches` / `defaultReply` 与 `simulated-user` 字段均计入 `caseExecutionDigest`（不支持单轮中途 `mid-turn prompt` 拦截）。
     - `stopPolicy?`: `{ kind: 'turn-complete' }`（默认）或 `{ kind: 'after-first-skill-load', maxSeconds?: number }`，与 `checks` 严格正交；
     - `checks`: 确定性检查（7 类）与语义评判检查（`judge-rubric`）的非空数组，每项含唯一 `id` 与默认 `required: true`，且每题至少包含 1 条 `required: true` 检查；
     - `gradingPolicy?`: `{ shortCircuitOnRequiredMechanicalFailure?: boolean }`（默认 `true`）；
@@ -394,7 +403,7 @@ aw dev eval report <run-dir> [--grade <id>] [--compare-grade <id>] [--html <file
   - `judges?`: `Record<string, EvalConfiguredAgentRef & { label?: string }>`（键名非空且不含 `:`；**严禁为 `judges` 声明 `tiers`**，评判器与被测档位彻底解耦）；
   - `targets?`: `Record<string, { label?: string; materializationPlatform: PlatformTarget; agent: EvalConfiguredAgentRef; tiers?: readonly EvalTier[]; default?: boolean }>`（键名须为合法路径段标识符；`tiers` 为可选非空无重复 `EvalTier` 数组；`default?: boolean` 在分档展开时作为同档默认筛选标记，并供 `config show` 选型参考）。
 - **配置代理与安全拒绝**：
-  - `EvalConfiguredAgentRef` 仅允许 `driver`（`codex | pi | claude | acp`）、`model`（必填非空且不以 `-` 开头）、`effort?`（`/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/`）与 `acpPreset?: 'agy'`；严格禁止 `'custom'`、`acpCommand`、`extraArgs`、`allowUnrestrictedJudge`、`allowPartial`、`isolation` 降级、自动授权阈值与 `trials`/`concurrency`/`suites`/`variants`。
+  - `EvalConfiguredAgentRef` 仅允许 `driver`（`codex | pi | claude | acp`）、`model`（必填非空且不以 `-` 开头）、`effort?`（`/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/`）与 `acpPreset?: 'agy' | 'opencode' | 'copilot'`；严格禁止 `'custom'`、`acpCommand`、`extraArgs`、`allowUnrestrictedJudge`、`allowPartial`、`isolation` 降级、自动授权阈值与 `trials`/`concurrency`/`suites`/`variants`。
   - **敏感键名 + 字符串值双向拦截**：递归检查任意键名（如 `secret`/`password`/`token`/`apiKey`/`credential`/`authorization`）与任意字符串值（含 `://user:pass@`、`sk-`、`gh[pousr]_`/`github_pat_`、`bearer ` 及 `token|password|secret|api_key` 赋值特征），命中即以 `sensitiveConfigRejected`（退出码 `3`）拒绝且**错误消息绝不回显原值**；其余结构错误以 `invalidConfig`（退出码 `3`）拒绝。
 - **路径查找、原始根 `..` 校验与 `noLinks` 守卫**：
   - 优先级：`--no-config`（直接禁用，返回 `source: 'disabled', configPath: null, exists: false`）> `--config <file>`（须为绝对路径，只读时文件缺失报 `invalidArguments` 退出码 `2`）> `$AW_SKILL_EVAL_CONFIG`（非空时须为绝对路径，只读时文件缺失报 `invalidArguments` 退出码 `2`）> 默认 OS 用户路径（POSIX：绝对 `$XDG_CONFIG_HOME/aw-skill-eval/config.json` 或绝对 `$HOME/.config/aw-skill-eval/config.json`；Windows：绝对 `%XDG_CONFIG_HOME%` 或绝对 `%APPDATA%` 下的 `aw-skill-eval/config.json`）；
@@ -421,41 +430,43 @@ aw dev eval report <run-dir> [--grade <id>] [--compare-grade <id>] [--html <file
   - `targetTier?: EvalTier`（`'fast' | 'standard' | 'strong' | 'frontier'`）声明计划级目标档位；
   - **死配置与冲突硬拒（`invalidArguments`，退出码 `2`）**：同份 `plan.json` 同时声明 `targets` 与 `targetTier` 拒绝；显式声明 `cells[]` 时同时声明 `targetTier`、省略 `targets` 或 CLI 传入 `--target` / `--tier` 一律拒绝；CLI 同时传入 `--target` 与 `--tier` 拒绝。
 - `cells?`: 可选显式 `(variant, target)` 矩阵单元列表，省略时自动取 `variants × targets` 笛卡尔积（ID 为 `<variant>__<target>`）。
-- `trials`（正整数）、`concurrency?`（默认 `1`）、`timeoutMs?`（默认 `300000`）、`grader?`（`defaultJudge?` 支持内联 `EvalAgentRef`、具名评判预设名或 `driver[/preset]:model[@effort]`；`allowUnrestrictedJudge?`）。
+- `trials`（正整数）、`concurrency?`（默认 `1`）、`timeoutMs?`（默认 `300000`）、`userSimulator?`（内联 `EvalAgentRef`、具名评判预设名或 `driver[/preset]:model[@effort]`）、`grader?`（`defaultJudge?` 支持内联 `EvalAgentRef`、具名评判预设名或 `driver[/preset]:model[@effort]`；`allowUnrestrictedJudge?`）。
+- **模拟用户配置解析（复用 `config.judges` 安全预设池）**：`--user-simulator <spec-or-preset>` > `plan.userSimulator`（含 `:` 按 `parseAgent` 解析，不含 `:` 查 `config.judges[name]`，未命中报 `unknownPreset` 退出码 `2`；不新增第三套用户预设表）。活跃用例含 `simulated-user` 但未解析出模拟器时，`--dry-run` 发射阻塞告警 `missingUserSimulator`，`run` 退出码 `2`。
 - **5 级准备期确定性展开优先级（零运行期动态路由、零借档回退）**：
   - 准备期先加载并按 `plan.filter` 筛选活跃用例与活跃套件，再按优先级解析目标：`① CLI --target <name>...`（`cli-target`，严格查 `config.targets`）> `② CLI --tier <tier>`（`cli-tier`）> `③ plan.targets`（`plan-targets`）> `④ plan.targetTier`（`plan-tier`）> `⑤ 活跃套件的 suite.targetTier`（`suite-tier`：0 个报 `missingTargets` 退出 `2`；≥2 种不同档位报 `tierConflict` 退出 `2`；恰 1 种按该档展开）；
   - **单档展开规则**：筛选 `config.targets` 中 `tiers?.includes(tier)` 的预设——0 命中报 `unknownTierTarget`（退出 `2`，零借档回退）；命中中存在 `default: true` 则仅取全部 `default: true` 项，否则展开该档全部命中项（保持配置顺序）；
   - **档位错配提醒（`targetTierMismatch`，`severity: 'warn'`，非阻断）**：仅按实际生效目标与解析来源对照各活跃套件的 `suite.targetTier = T`（忽略已被 CLI 覆写的旧 `plan.targetTier`）——经分档展开且 `resolvedTargetTier !== T`，或经预设引用且该预设声明了 `tiers` 但不含 `T` 时发射提醒；
   - `run` / `regrade` 的 `--judge <agent-or-preset>`：含 `:` 时按 `parseAgent` 解析，不含 `:` 时按具名键查 `config.judges[name]`（未命中报 `unknownPreset` 退出码 `2`）。
-- **敏感插件拒绝与自包含冻结**：展开全部目标与评判并完成 `resolveAcpPreset` 归一化后，基于最终展开出的全部目标 `materializationPlatform` 执行敏感键名规则及目标插件 manifest `sensitive: true` 校验（命中抛出 `sensitiveConfigRejected` 退出码 `3`）并计算 `cells`，最后将展开终值 `targets[]`、`targetResolutionSource`、`resolvedTargetTier?` 冻结写入 `<runDir>/plan.snapshot.json`。
+- **敏感插件拒绝与自包含冻结**：展开全部目标、评判与模拟用户并完成 `resolveAcpPreset` 归一化后，基于最终展开出的全部目标 `materializationPlatform` 执行敏感键名规则及目标插件 manifest `sensitive: true` 校验（命中抛出 `sensitiveConfigRejected` 退出码 `3`）并计算 `cells`，最后将展开终值 `targets[]`、`targetResolutionSource`、`resolvedTargetTier?` 与生效 `userSimulator?` 冻结写入 `<runDir>/plan.snapshot.json`。
 
-#### 零副作用预演核算与单一事实源人话决策卡（`run/regrade --dry-run`）
+#### 零副作用预演核算与单一事实源人话决策卡（`run / regrade / compare --dry-run`）
 
-- `run --dry-run`（可省略 `--out`）与 `regrade --dry-run` 严格零落盘、零物化、零执行外部脚本或 `acpCommand`、零模型调用。
-- **单一事实源 `humanSummary`**：未传 `--json` 时直接输出确定性生成的 3–4 行中文人话决策卡 `report.humanSummary`；传 `--json` 时返回完整 `EvalDryRunReportV1`（`schemaVersion: 'aw.eval-dry-run.v1'`，`mode: 'run' | 'regrade'`）并内含同源 `humanSummary`：
-  - `humanSummary` 严禁包含内部 schema 名、JSON 键名或原始英文错误码；空数组副作用、零冲突与零告警折叠为一句安民提示，仅在存在真实外部命令、共享认证、非受限评判、档位错配或硬阻断时单列醒目人话条目；
-  - `regrade` 预演卡仅陈述确定事实与调用上限（复用 `<runDir>` 已冻结的 `completedFrozenTrials` 条已完成结果、不重跑被测模型、最多重新评分 M 次；仅当 `hasShortCircuitableRubrics === true` 时附必选机械检查未通过自动跳过说明，关闭短路策略时不承诺自动跳过，绝不虚报精确跳过数）；`run --dry-run` 未传 `--out` 时不虚构输出目录；
+- `run --dry-run`（可省略 `--out`）、`regrade --dry-run` 与 `compare --dry-run`（跨运行可省略 `--out`）严格零落盘、零物化、零执行外部脚本或 `acpCommand`、零模型调用。
+- **单一事实源 `humanSummary`**：未传 `--json` 时直接输出确定性生成的 3–4 行中文人话决策卡 `report.humanSummary`；传 `--json` 时返回完整 `EvalDryRunReportV1`（`schemaVersion: 'aw.eval-dry-run.v1'`，`mode: 'run' | 'regrade' | 'compare'`）并内含同源 `humanSummary`：
+  - `humanSummary` 严禁包含内部 schema 名、JSON 键名或原始英文错误码；空数组副作用、零冲突与零告警折叠为一句安民提示，仅在存在真实外部命令、模拟用户动态多轮、共享认证、非受限评判、档位错配、轨迹泄密风险或硬阻断时单列醒目人话条目；
+  - `regrade` 与 `compare` 预演卡仅陈述确定事实与调用上限（不重跑被测模型；`regrade` 报告复用的 `completedFrozenTrials` 条已完成结果、最多重新评分 M 次及短路说明；`compare` 报告对齐用例数、配对数 `pairedCount`、正反双序最多 `pairedCount * 2` 次评判与默认不传来源标签或轨迹）；`run --dry-run` 含 `simulated-user` 时按 `effectiveMaxTurns` 核算 `maxSubjectTurns` 与 `maxUserSimulatorCalls` 并在 `humanSummary` 单列模拟用户模型、最大额外调用次数与“含动态多轮须人工确认”。
 - **结构化字段与安全放行边界**：
-  - 新增人读上下文与分档字段：`autoAuthorizeLimit`（`run: 10`，`regrade: 20`）、`suites[]`（`id`/`title?`/`targetSkill?`/`targetTier?`/`path`）、`variants[]`（`id`/`label?`）、`outputDir?`（仅 `run` 传 `--out` 填充）、`runDir?` 与 `completedFrozenTrials?`（仅 `regrade` 填充）、`targetResolutionSource?`、`resolvedTargetTier?`、`humanSummary`；
-  - 既有核算字段：`resolvedSuites`、`selectedCaseCount`、`applicableCellCount`、`trials`、`estimatedCalls`（`subjectTrials`、`maxSubjectTurns`、`maxJudgeCalls`、`maxEngineInvocations`、`hasMultiTurn`、`hasShortCircuitableRubrics`）、`sideEffects`（`setupCommands`、`pathPrepend`、`commandChecks`、`acpCommands`、`awMaterializeVariants`、`hasAnyExternalSideEffects`）、`targets` 与 `judges`；
-  - **重评评判器 `host-shared` 核验**：`dryRunRegrade` 与 `dryRunPlan` 同样对每条生效评判器执行真实 `authIsolation` 核验；凡任一评判器处于 `host-shared`（如 Claude `apiKeyHelper` 或共享宿主设置、`acp/custom`），发射 `hostSharedIsolation` 告警（`scope: 'judge'`）并加入 `blockingReasons` 取消自动放行（严格隔离下硬阻断）；
-  - `warnings: EvalWarning[]`（封闭告警码：`targetTierMismatch`、`stopPolicyMayCauseUnscored`、`applicableVariantsEmptyMatch`、`missingJudgeForRubric`、`hostSharedIsolation`、`unrestrictedJudgeCredentialRisk`、`readonlyAgentEnforcementRequired`、`caseExecutionModified`、`missingFrozenTrial`、`multiTurnCostUnboundedByTurnCount`）；
-  - `canAutoAuthorizeForExplicitUserRequest` 与 `blockingReasons[]`：`mode === 'run'` 要求 `maxEngineInvocations <= 10` 且 `!hasMultiTurn`；`mode === 'regrade'` 放宽为 `maxJudgeCalls <= 20`；两者均要求 `!hasAnyExternalSideEffects`、无 `host-shared`/冲突目标、全部评判器满足强制安全且非 `host-shared`、未启用 `--allow-unrestricted-judge`/`--allow-partial`、无 `blocking` 告警且矩阵非空（非阻断 `targetTierMismatch` 不计入 `blockingReasons`）。
+  - 上下文与分档字段：`autoAuthorizeLimit`（`run: 10`，`regrade: 20`，`compare: 20`）、`suites[]`（`id`/`title?`/`targetSkill?`/`targetTier?`/`path`）、`variants[]`（`id`/`label?`）、`outputDir?`、`runDir?`、`completedFrozenTrials?`、`pairedCount?`（仅 `compare`）、`userSimulator?`（`{ agent?, judgeSafety, isolation?, blocked }`）、`targetResolutionSource?`、`resolvedTargetTier?`、`humanSummary`；
+  - 核算字段：`resolvedSuites`、`selectedCaseCount`、`applicableCellCount`、`trials`、`estimatedCalls`（`subjectTrials`、`maxSubjectTurns`、`maxJudgeCalls`、`maxUserSimulatorCalls?`、`maxEngineInvocations`、`hasMultiTurn`、`hasShortCircuitableRubrics`）、`sideEffects`（`setupCommands`、`pathPrepend`、`commandChecks`、`acpCommands`、`awMaterializeVariants`、`hasAnyExternalSideEffects`）、`targets` 与 `judges`；
+  - **重评与盲评评判器 `host-shared` 核验**：`dryRunRegrade`、`dryRunCompare` 与 `dryRunPlan` 均对每条生效评判器与模拟用户执行真实 `authIsolation` 核验；凡处于 `host-shared`，发射 `hostSharedIsolation` 告警并加入 `blockingReasons` 取消自动放行（严格隔离下硬阻断）；`compare` 绝不继承冻结计划的 `grader.allowUnrestrictedJudge`；
+  - `warnings: EvalWarning[]`（封闭告警码：`targetTierMismatch`、`stopPolicyMayCauseUnscored`、`applicableVariantsEmptyMatch`、`missingJudgeForRubric`、`hostSharedIsolation`、`unrestrictedJudgeCredentialRisk`、`readonlyAgentEnforcementRequired`、`caseExecutionModified`、`missingFrozenTrial`、`missingUserSimulator`、`simulatorSafetyInsufficient`、`hostIsolationConflict`、`invalidArguments`、`compareUnmatchedCases`、`compareSimulatorMismatch`、`compareTrajectoryLeakRisk`、`emptyMatrix`、`multiTurnCostUnboundedByTurnCount`）；
+  - `canAutoAuthorizeForExplicitUserRequest` 与 `blockingReasons[]`：`mode === 'run'` 要求 `maxEngineInvocations <= 10` 且 `!hasMultiTurn`（含 `simulated-user` 动态多轮恒为 `false`）；`mode === 'regrade'` 放宽为 `maxJudgeCalls <= 20`；`mode === 'compare'` 沿用 `maxJudgeCalls <= 20`（即 ≤10 对）且额外要求无 `--include-trajectory`；三者均要求 `!hasAnyExternalSideEffects`、无 `host-shared`/冲突目标或模拟用户、全部评判器满足强制安全且非 `host-shared`、未启用 `--allow-unrestricted-judge`/`--allow-partial`、无 `blocking` 告警且矩阵非空（非阻断 `targetTierMismatch` 不计入 `blockingReasons`）。
 
 ### 6.4 宿主机隔离分级、凭据安全与冻结证据包（`<runDir>`）
 
 - **隔离分级（`strict` | `project-only` | `host-shared`）**：
-  - `codex`（`CODEX_HOME` + `HOME` 双隔离，仅白名单复制 `auth.json` 至临时认证目录）、`pi`（`--agent-dir` + `--no-extensions --no-mcp --no-context-files --no-prompt-templates --no-skills --skill`）与 `acp(agy)`（独立 `HOME` 仅复制 `.gemini/antigravity-cli/antigravity-oauth-token`）默认达 `strict`；
+  - `codex`（`CODEX_HOME` + `HOME` 双隔离，仅白名单复制 `auth.json` 至临时认证目录）、`pi`（`--agent-dir` + `--no-extensions --no-mcp --no-context-files --no-prompt-templates --no-skills --skill`）、`acp/agy`（独立 `HOME` 仅复制 `.gemini/antigravity-cli/antigravity-oauth-token`）、`acp/opencode`（启动 `opencode acp`，完整隔离 `HOME` 与全部 `XDG_*`，**严禁复制 `opencode.db` 或调用 `opencode auth export`**，仅白名单透传 10 项厂商 API Key 环境变量并纳入脱敏 secrets），以及通过环境变量令牌（`COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN` 按此优先级取首个非空值透传为 `COPILOT_GITHUB_TOKEN`）鉴权的 `acp/copilot`（启动 `copilot --acp --no-auto-update --disable-builtin-mcps --no-custom-instructions`，严禁传 `--trust-folder`）默认达 `strict`；
   - `claude` 在独立环境变量/凭证或白名单 `--settings` 透传可用时走 `--setting-sources project --strict-mcp-config` 达 `project-only`；当本机认证/代理位于 `~/.claude/settings.json` 且无法仅白名单透传时诚实降级为 `host-shared` 并记录告警（绝不向宿主用户插件目录写入状态）；
+  - **仅靠 OS 钥匙串鉴权的 `acp/copilot` 诚实报 `host-shared`**：未设置令牌环境变量但 `~/.copilot/config.json`（JSONC）存在有效 `loggedInUsers`/`lastLoggedInUser` 时，仅复制最小非敏感登录记录至隔离 `COPILOT_HOME/config.json` 并保留宿主 `HOME` 供 OS 钥匙串鉴权，运行时 `actualIsolation` 同步回报 `host-shared` 并扫描 `~/.copilot/{skills,plugins}`、`~/.agents/{skills,plugins}`、`~/.claude/{skills,plugins}`，绝不自动提取系统钥匙串凭据；
   - **隐式/显式 `acp/custom` 统一报 `host-shared`**：凡提供 `acpCommand` 或声明 `acpPreset: 'custom'`，在 `drivers inspect`、`doctor`、`--dry-run`、运行期预检与 Trial 执行全链路一律归一化为 `custom` 并如实报告 `host-shared`（绝不虚报 `strict`）。
-  - **硬阻断（`hostIsolationConflict`）**：任一目标处于 `host-shared` 且（开启 `--strict-isolation` / `target.isolation === 'strict'` **或** 检出与目标/排除 Skill 同名的用户 Skill）时，在物化与任何子进程启动前直接拒绝并以退出码 `1` 退出。
+  - **硬阻断（`hostIsolationConflict`）**：任一目标或模拟用户处于 `host-shared` 且（开启 `--strict-isolation` / `target.isolation === 'strict'` **或** 检出与目标/排除 Skill 同名的用户 Skill）时，在物化与任何子进程启动前直接拒绝并以退出码 `1` 退出。
 - **每 Trial 独立可写沙箱与凭据边界**：
   - 每次 Trial 在 `<runDir>` 之外的系统临时目录实例化独立可写 `trialHome`、`trialAwHome`（`executable-aw-home` 时从模板复制）、`trialAuth` 与 `trialWork`，完整覆写全量宿主覆盖环境变量，注入 `GIT_TERMINAL_PROMPT=0` 与最小 Git 配置（不继承宿主 credential helper）；凡存在 `AW_BIN`（经 `aw dev eval` 自动注入），统一为全部被测对象（含纯静态插件）在沙箱 `bin` 写入同版 `aw` shim（优先级低于用例 `workspace.pathPrepend` 替身）；
   - 临时认证目录与 OAuth token 在活命令检查与产物冻结前删除，严禁落盘于 `<runDir>`；轨迹、输出、Diff 与诊断落盘前均执行凭据脱敏；严禁向 `acp/custom` 透传其他驱动凭据。
 - **完全自包含冻结证据包（`<runDir>`，弱状态可删除重建）**：
-  - 准备期原子发布只读文件：`plan.snapshot.json`（含全部已展开预设终值、`targetResolutionSource` 与 `resolvedTargetTier?`）、`suites.snapshot.json`、`trials.json`、`expected-files/<caseDir>/`、`case-workspaces/<caseDir>/`、`case-path-fixtures/<caseDir>/` 与 `subjects/<variantId>/<platform>-<scope>/`；
-  - 每次 `(caseKey, cellId, attempt)` 独占写入并冻结 `trials/<caseDir>/<cellId>/attempt-<n>/`：`trial-meta.json`（含 `caseKey`、`caseExecutionDigest`、`subjectMaterializationDigest`、`driverId`/`driverVersion`、`requestedModel`/`requestedEffort?`/`observedModel`——协议未显式回传实测模型 ID 时 `observedModel` 诚实置 `null`，绝不以请求值冒充、`isolation`、`effectiveObservability`、`streamComplete`、`stopPolicy`/`stopReason`/`truncatedByStopPolicy`、`timing`、`executionUsage`、`status`、`cleanupConfirmed`、`diagnostics`）、`live-checks.json`、`trajectory.jsonl`（每轮用户输入记为 `user_turn`）、`final-output.md`、`workspace-diff.json`、`workspace-diff.patch` 与 `artifacts/`；
-  - 评判产物独占写入 `grades/<gradeId>/`（`summary.json`、`grade.json`；若 `--suite` 传入新套件则同步冻结新 `suites.snapshot.json` 与 `expected-files/`），永不改写已冻结 Trial。
+  - 准备期原子发布只读文件：`plan.snapshot.json`（含全部已展开预设终值、`targetResolutionSource`、`resolvedTargetTier?` 与生效 `userSimulator?`）、`suites.snapshot.json`、`trials.json`、`expected-files/<caseDir>/`、`case-workspaces/<caseDir>/`、`case-path-fixtures/<caseDir>/` 与 `subjects/<variantId>/<platform>-<scope>/`；
+  - 每次 `(caseKey, cellId, attempt)` 独占写入并冻结 `trials/<caseDir>/<cellId>/attempt-<n>/`：`trial-meta.json`（含 `caseKey`、`caseExecutionDigest`、`subjectMaterializationDigest`、`driverId`/`driverVersion`、`requestedModel`/`requestedEffort?`/`observedModel`——协议未显式回传实测模型 ID 时 `observedModel` 诚实置 `null`，绝不以请求值冒充、`userSimulator?` 脱敏身份与 `simulatorUsage?`、`isolation`、`effectiveObservability`、`streamComplete`、`stopPolicy`/`stopReason`/`truncatedByStopPolicy`、`timing`、`executionUsage`、`status`、`cleanupConfirmed`、`diagnostics`）、`live-checks.json`、`trajectory.jsonl`（每轮用户输入记为 `user_turn`，模拟用户主动结束记为 `user_simulator_stop`）、`final-output.md`、`workspace-diff.json`、`workspace-diff.patch` 与 `artifacts/`；
+  - 评判产物独占写入 `grades/<gradeId>/`（`summary.json`、`grade.json`；若 `--suite` 传入新套件则同步冻结新 `suites.snapshot.json` 与 `expected-files/`），单运行盲评产物独占写入 `comparisons/<compareId>/`，均永不改写已冻结 Trial。
 
 ### 6.5 机械短路、发送前安全准入评判与唯一 Trial 终态规则
 
@@ -471,8 +482,8 @@ aw dev eval report <run-dir> [--grade <id>] [--compare-grade <id>] [--html <file
 3. **发送前安全准入（`judge-rubric`）、脱敏故障诊断与评判器身份**：
    - 评判驱动必须在 `openSession()` 阶段返回经核验的 `runtimeCapabilities.actualJudgeSafety` 与 `readonlyFsEnforced` 后，才允许调用 `sendTurn()` 发送 `<untrusted_candidate>` 证据；未达标即刻关闭会话且零字节发送候选数据，将该判据记 `error`（`judgeSafetyInsufficient`）。
    - **默认放行等级仅限两档**：`zero-tool-enforced`（Claude `--tools "" --strict-mcp-config --json-schema`、Pi `--no-tools --no-mcp --no-extensions --no-skills`）与 `os-readonly-enforced`（Codex `-s read-only --output-schema`）。
-   - **非受限评判与凭据外泄风险**：当前 ACP 驱动报告 `advisory`（`acp-deny-all` 对 `session/request_permission` 返回 `cancelled` 仅作纵深防御，不作为默认放行等级），默认拒评；仅显式提供 `--allow-unrestricted-judge`（或计划 `grader.allowUnrestrictedJudge: true`）时放行，并在 `--dry-run` 产出 `unrestrictedJudgeCredentialRisk` 告警、在 `grade.json` 标记 `unrestricted: true` 且附带诊断明确披露**沙箱内复制的临时凭据可能被未受权限拦截的工具读取**（HTML 报告检查明细显示「非受限」标牌）。
-   - **`readonly-agent` 不受豁免**：`mode: 'readonly-agent'` 额外强制要求 `readonlyFsEnforced === 'enforced'`，未满足时预演报 `readonlyAgentEnforcementRequired` 并阻断、运行期直接拒评，**即使开启 `--allow-unrestricted-judge` 也不豁免**。
+   - **非受限评判与凭据外泄风险**：全部 ACP 预设（`agy` / `opencode` / `copilot` / `custom`）均报告 `advisory`（`acp-deny-all` 对 `session/request_permission` 返回 `cancelled` 仅作纵深防御，不作为默认放行等级），默认拒评；仅显式提供 `--allow-unrestricted-judge`（或计划 `grader.allowUnrestrictedJudge: true`）时放行，并在 `--dry-run` 产出 `unrestrictedJudgeCredentialRisk` 告警、在 `grade.json` 标记 `unrestricted: true` 且附带诊断明确披露**沙箱内复制的临时凭据可能被未受权限拦截的工具读取**（HTML 报告检查明细显示「非受限」标牌）。
+   - **`readonly-agent` 与受控模拟用户永不豁免**：`mode: 'readonly-agent'` 额外强制要求 `readonlyFsEnforced === 'enforced'`，未满足时预演报 `readonlyAgentEnforcementRequired` 并阻断、运行期直接拒评；含 `simulated-user` 用例时，模拟用户实行**准备期静态硬门禁 + 发送前复核双闸门**——在任何物化或被测调用之前即核验 `actualJudgeSafety ∈ {'zero-tool-enforced', 'os-readonly-enforced'}`、拒收 `extraArgs` 并核验宿主隔离冲突（未通过立即以退出码 `1` 中止整次 `run`，零被测调用），运行期于独立空工作目录在 `openSession()` 启动期绑定 `schemas/simulated-user-output.schema.json`，对话历史仅保留经被测脱敏器与沙箱路径清洗的用户/助手正文（不含工具事件或系统诊断），**两者均绝不受 `--allow-unrestricted-judge` 或 `plan.grader.allowUnrestrictedJudge` 豁免**；模拟用户运行期异常或输出非法结构化 JSON 时不重试，将该 Trial 记 `status: 'error'` 并冻结已有轨迹。
    - **脱敏评判诊断（先脱敏后截断、溢出宁丢不漏）**：`codex`/`pi`/`claude`/`acp`（含 `openSession()` RPC 失败与进程早退）在评判失败时将脱敏诊断写入 `EvalError('judgeFailed', detail)` 并落盘于 `grade.json`、终端报错与 HTML 报告（不再出现裸 `judgeFailed`）。原始 stderr 缓冲上限 16 KiB：未超上限先全量脱敏再截留尾部 2048 字符，超出上限立即舍弃原始缓冲仅输出安全摘要；合并评判诊断同样先全量脱敏再归一化截断至 512 字符。
    - **评判器脱敏身份（`EvalJudgeIdentity`）**：定义 `{ driver, acpPreset?, model?, effort?, customCommand? }`（不含 `extraArgs` 与敏感原值）；`grade.json` 与 `summary.json` 顶层记录 `judgeOverride?: EvalJudgeIdentity` 与去重 `resolvedJudges: ReadonlyArray<{ source: 'cli' | 'check' | 'plan' | 'config'; agent: EvalJudgeIdentity }>`，每条未短路 `judge-rubric` 检查记录 `resolvedJudge?: EvalJudgeIdentity`。
    - 评判模型返回非合法 JSON 或未通过输出 Schema（`{ verdict: 'pass'|'fail', score: 0..5, evidence: string }`）校验时，不静默猜测，记 `error`（`judgeInvalidStructuredOutput`，保存脱敏截断诊断）。
@@ -504,6 +515,21 @@ aw dev eval report <run-dir> [--grade <id>] [--compare-grade <id>] [--html <file
   - 每题无偏指标（仅 `n >= k` 时计算，否则返回 `null`）：
     - `passAtK = 1 - C(n - c, k) / C(n, k)`
     - `passPowerK = C(c, k) / C(n, k)`
-  - 汇总附 `judgeOverride?`、`resolvedJudges`、`eligibleCases`、`totalCases`（`eligibleCases === 0` 时跨题均值输出 `null`）、`shortCircuitedCount`、`unscoredCount`、`errorCount`、`medianDurationMs`、`hostShared` 与分账用量（`usage.subject` / `usage.grader`）。
+  - 汇总附 `judgeOverride?`、`resolvedJudges`、`eligibleCases`、`totalCases`（`eligibleCases === 0` 时跨题均值输出 `null`）、`shortCircuitedCount`、`unscoredCount`、`errorCount`、`medianDurationMs`、`hostShared` 与三账分离用量（`usage.subject` / `usage.grader` / `usage.userSimulator`；`regrade` 复用冻结 `usage.userSimulator` 且新增模拟调用恒为 `0`）。
 - **静态 HTML 报告（`aw dev eval report <runDir> --html <file>`）**：
-  - 输出单文件离线静态 HTML（目标路径禁止符号链接，经原子临时文件重命名写入以支持重评刷新），内嵌 JSON 执行脚本安全转义（防 `</script>` 注入），DOM 渲染一律 `textContent` 防 XSS，单条 Diff/轨迹内联受长度上限保护并附相对路径；终端表与 HTML 报告均展示生效评判器（`resolvedJudges`）、目标 `requestedModel[@effort]` 与脱敏故障诊断，同时向后兼容不含新字段的历史 `grade.json`；支持 `--grade` 与 `--compare-grade` 切换查看重评改判变化。
+  - 输出单文件离线静态 HTML（目标路径禁止符号链接且启动前与写出前两次校验多根保护，经原子临时文件重命名写入以支持重评刷新），内嵌 JSON 执行脚本安全转义（防 `</script>` 注入），DOM 渲染一律 `textContent` 防 XSS，单条 Diff/轨迹内联受长度上限保护并附相对路径；终端表与 HTML 报告均展示生效评判器（`resolvedJudges`）、目标 `requestedModel[@effort]`、三账用量与脱敏故障诊断，同时向后兼容不含新字段的历史 `grade.json`；支持 `--grade`、`--compare-grade`、`--compare <id>` 与 `--no-reveal`。
+
+### 6.7 单/跨运行匿名双盲对比（`compare`）与 `--no-reveal` 纯盲导出
+
+- **两种互斥对比形态（非法混用返回 `invalidArguments` 退出码 `2`）**：
+  - **单 `<runDir>` 模式**：`aw dev eval compare <run-dir> [--cells <cellA,cellB>] [--compare-id <id>] ...`——恰含 2 个 cell 时可省略 `--cells`，否则须显式指定；禁止传 `--cell-a` / `--cell-b` / `--out`；原子落盘于 `<runDir>/comparisons/<compareId>/`（默认 `c1`，已有目录拒绝不覆写）。
+  - **跨两个 `<runDir>` 模式**：`aw dev eval compare <run-dir-a> <run-dir-b> [--cell-a <id>] [--cell-b <id>] (--out <new-dir> | --dry-run) ...`——单侧恰含 1 个 cell 时可省略对应选项，多 cell 时须显式指定；非 `--dry-run` 必传全新且位于两源 `<runDir>` 之外的无 symlink 目录 `--out <new-dir>`，严禁修改源目录；禁止传 `--cells` / `--compare-id`。
+- **冻结对齐与可比性核查**：复用冻结 Trial 身份校验，按 `caseKey` 与同 `attempt` 的 `completed` 试验配对；同题 `caseExecutionDigest` 不一致默认拒评 `caseExecutionModified`（`--allow-partial` 跳过并记入 `skippedCases`）；单侧缺失用例取交集并发 `compareUnmatchedCases`；交集含 `simulated-user` 且两侧模拟用户身份不同并发 `compareSimulatorMismatch`；最终有效可配对总数为 0 时在 `--dry-run` 标 `emptyMatrix` 阻断、执行期退出 `2`。
+- **匿名取证、`AB`+`BA` 双序去偏与离线评判器边界**：
+  - 仅发送原始 `prompt`、可选 `--criteria <text-or-file>`、匿名 `final-output.md` 与 `workspace-diff.patch`（转义包裹于 `<untrusted_candidate_a>` / `<untrusted_candidate_b>`），严禁附带结构来源元数据并默认排除 `trajectory.jsonl`（不破坏性改写候选自然语言正文）；显式传 `--include-trajectory` 时附脱敏动作序列并发 `compareTrajectoryLeakRisk` 取消自动放行；
+  - 每对独立随机映射至匿名 `sideA`/`sideB` 并强制执行正反双序评判（`openSession()` 启动期绑定 `schemas/compare-output.schema.json`）；两序一致采纳胜者（`positionBiasDetected: false`），两序矛盾自动折叠为 `winner: 'tie'` 且 `positionBiasDetected: true`，任一序失败记 `status: 'error'`；
+  - 离线评判器优先级：`--judge` > 单运行冻结 `plan.snapshot.json` `grader.defaultJudge`（跨运行未传 `--judge` 时仅两侧冻结默认评判器规范一致才复用，否则报 `judgeMissing`）；**绝不隐式读取 `config.defaultJudge`**，且**绝不自动继承冻结 `grader.allowUnrestrictedJudge`**。
+- **物理分盘落盘与 `--no-reveal` 统一纯盲导出**：
+  - 对比目录原子发布 3 份文件：`comparison.json`（`schemaVersion: 'aw.eval-compare.v1'`，发布前断言零结构来源键）、`reveal-map.json`（`schemaVersion: 'aw.eval-compare-reveal.v1'`，跨运行同名目录自动上溯差异父目录生成唯一 `runLabel`，避免同 `cellId` 揭盲撞名）与 `summary.json`（匿名汇总 `totalPairs`/`validPairs`/`decisivePairs`/`ties`/`positionBiasCount`/`errorPairs`/`skippedPairs`/`skippedCases`/`unmatchedCases`/`warnings`/`resolvedJudge`/`usage`，**不含误导性 `sideAWins`/`sideBWins`**）；
+  - 默认可揭晓 HTML：单运行 `report` 自动发现最新合法对比（或 `--compare <id>`）点亮盲评抽屉与位置偏差标牌；跨运行 `compare --html` 渲染独立双盲对比页（`mode: 'compare-only'`）；
+  - **纯盲导出（`--no-reveal`，单运行与跨运行统一）**：一律序列化专用的 `BlindOnlyHtmlReportModel`（仅允许 `{ mode: 'compare-only', blindOnly: true, compareTitle, summary, comparisons }` 五个匿名顶层键，序列化前断言不存在 `runName`/`gradeId`/`compareGradeId`/`availableGrades`/`columns`/`grades`/`evidence`/`revealMap` 且每对 `revealable === false` 零来源标签），隐藏揭晓按钮，供独立第三方盲审。
