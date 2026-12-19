@@ -17,6 +17,7 @@ import {
   string,
   validateModelOptions,
 } from '../validate.js';
+import { CONFIGURED_ACP_PRESETS } from '../types.js';
 import type { EvalAgentRef, EvalConfiguredAgentRef, EvalUserConfigV1 } from '../types.js';
 
 export interface ConfigOptions {
@@ -74,7 +75,7 @@ const configured = (label: boolean) => (input: unknown) => {
     driver: one('codex', 'pi', 'claude', 'acp'),
     model: string,
     'effort?': string,
-    'acpPreset?': (v) => ensure(v === 'agy', 'ACP preset (only agy can be saved)'),
+    'acpPreset?': one(...CONFIGURED_ACP_PRESETS),
     ...(label ? { 'label?': string } : {}),
   })(input);
   const ref = input as EvalConfiguredAgentRef;

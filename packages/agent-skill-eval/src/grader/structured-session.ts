@@ -1,0 +1,189 @@
+import { clipDiagnostic, copyTree, ensure, EvalError } from '../common.js';
+import { prepareAuth } from '../drivers/auth.js';
+import { getDriver } from '../drivers/index.js';
+import { outputSchema, type SchemaName } from '../drivers/native.js';
+import { sumUsage } from '../metrics/index.js';
+import { sandbox, redactor, scrub } from '../runner/environment.js';
+import type { BlindPairOrderResult, EvalAgentRef, EvalSession, JudgeSafetyLevel, Usage } from '../types.js';
+
+export const credentialRisk =
+  'Tools without permission controls may read temporary credentials copied into the sandbox.';
+
+export function judgeAdmission(safety: JudgeSafetyLevel, fs: string, readonly: boolean, allow = false) {
+  const safe = safety === 'zero-tool-enforced' || safety === 'os-readonly-enforced';
+  const readonlyBlocked = readonly && fs !== 'enforced';
+  const unrestricted = safety === 'advisory' && allow;
+  return { readonlyBlocked, unrestricted, blocked: readonlyBlocked || (!safe && !unrestricted) };
+}
+
+interface Outputs {
+  judge: { verdict: 'pass' | 'fail'; score: number; evidence: string };
+  compare: {
+    winner: BlindPairOrderResult['rawWinner'];
+    rationale: string;
+    keyDifferences: string[];
+  };
+  'simulated-user': { action: 'reply'; reply: string; reason: string } | { action: 'stop'; reason: string; reply?: string };
+}
+
+const parsers: { [K in SchemaName]: (data: Record<string, unknown>) => Outputs[K] } = {
+  judge(data) {
+    const { verdict, score, evidence } = data;
+    ensure(Object.keys(data).length === 3 && (verdict === 'pass' || verdict === 'fail'), 'verdict');
+    ensure(typeof score === 'number' && score >= 0 && score <= 5, 'score');
+    ensure(typeof evidence === 'string', 'evidence');
+    return { verdict, score, evidence };
+  },
+  compare(data) {
+    const { winner, rationale, keyDifferences } = data;
+    ensure(Object.keys(data).length === 3 && (winner === 'first' || winner === 'second' || winner === 'tie'), 'winner');
+    ensure(typeof rationale === 'string', 'rationale');
+    ensure(Array.isArray(keyDifferences) && keyDifferences.every((item) => typeof item === 'string'), 'key differences');
+    return { winner, rationale, keyDifferences };
+  },
+  'simulated-user'(data) {
+    const { action, reason, reply } = data;
+    ensure(Object.keys(data).every((key) => ['action', 'reason', 'reply'].includes(key)), 'simulator fields');
+    ensure(typeof reason === 'string', 'reason');
+    if (action === 'stop') {
+      ensure(reply == null || typeof reply === 'string', 'stop reply');
+      return reply == null ? { action, reason } : { action, reason, reply };
+    }
+    ensure(action === 'reply' && typeof reply === 'string' && reply.trim(), 'non-empty simulator reply');
+    return { action, reason, reply };
+  },
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function parseStructuredOutput<K extends SchemaName>(schema: K, value: unknown): Outputs[K] {
+  ensure(isRecord(value), 'structured output');
+  return parsers[schema](value);
+}
+
+function parseText(raw: string): unknown {
+  const block = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(raw.trim());
+  return JSON.parse(block ? block[1] : raw);
+}
+
+type Request<K extends SchemaName> = {
+  schema: K;
+  agent: EvalAgentRef;
+  root: string;
+  timeoutMs: number;
+  signal?: AbortSignal;
+  // Read evidence only after the driver has confirmed the required protections.
+  prompt: () => string | Promise<string>;
+} & (
+  | { schema: 'simulated-user'; requiredSafety: 'enforced' }
+  | { schema: 'judge'; requiredSafety: 'enforced' | 'allow-advisory'; readonlyWork?: string }
+  | { schema: 'compare'; requiredSafety: 'enforced' | 'allow-advisory' }
+);
+
+type Result<K extends SchemaName> = {
+  usage: Usage;
+  actualJudgeSafety?: JudgeSafetyLevel;
+  unrestricted?: boolean;
+  diagnostic?: string;
+} & (
+  | { status: 'completed'; output: Outputs[K] }
+  | { status: 'error'; code: string; diagnostic: string }
+);
+
+export async function structuredSession<K extends SchemaName>(req: Request<K>): Promise<Result<K>> {
+  const signal = AbortSignal.any([AbortSignal.timeout(req.timeoutMs), ...(req.signal ? [req.signal] : [])]);
+  const box = await sandbox(req.root);
+  const secrets: string[] = [];
+  const redact = redactor(secrets);
+  const diagnostics: string[] = [];
+  const tokens: Usage[] = [];
+  let session: EvalSession | undefined;
+  let unrestricted = false;
+  let output: Outputs[K] | undefined;
+  const simulator = req.schema === 'simulated-user';
+  const role = simulator ? 'simulator' : req.schema;
+  let code = role + 'Failed';
+  try {
+    const { driver, ...options } = req.agent;
+    const schema = await outputSchema(req.schema);
+    await prepareAuth(req.agent, box, secrets);
+    session = await getDriver(driver).openSession({
+      ...options,
+      cwd: box.cwd,
+      scrub: redact,
+      env: box.env,
+      signal,
+      isolation: { ...box.isolation, disableSkills: true },
+      permissionMode: 'default',
+      sandbox: 'read-only',
+      toolPolicy: driver === 'acp' && !simulator ? 'acp-deny-all' : 'zero-tool',
+      outputSchema: schema,
+    });
+    const { actualJudgeSafety, readonlyFsEnforced } = session.runtimeCapabilities;
+    const work = req.schema === 'judge' && 'readonlyWork' in req ? req.readonlyWork : undefined;
+    const admission = judgeAdmission(
+      actualJudgeSafety, readonlyFsEnforced, work !== undefined, !simulator && req.requiredSafety === 'allow-advisory',
+    );
+    if (admission.blocked)
+      throw new EvalError(
+        role + 'SafetyInsufficient',
+        'Choose an enforced agent such as codex:MODEL. Readonly mode requires filesystem enforcement.',
+      );
+    unrestricted = admission.unrestricted;
+    signal.throwIfAborted();
+    if (work !== undefined) await copyTree(work, box.cwd);
+    const prompt = [
+      'Return only a bare JSON object matching the following schema. No Markdown code fences or extra text.',
+      JSON.stringify(schema),
+      await req.prompt(),
+    ].join('\n');
+    let raw = '';
+    let structured: unknown;
+    let completed = false;
+    for await (const event of session.sendTurn(prompt, { outputSchema: schema, signal })) {
+      if (event.type === 'usage') tokens.push(event);
+      if (event.type === 'diagnostic') diagnostics.push(event.message || event.code);
+      if (event.type === 'turn_end') {
+        raw = event.finalText;
+        structured = event.structuredOutput;
+        completed = event.stopReason === 'completed';
+      }
+    }
+    if (!completed) throw new Error(role + ' turn did not complete.');
+    try {
+      output = parseStructuredOutput<K>(req.schema, structured === undefined ? parseText(raw) : structured);
+    } catch {
+      throw new EvalError(role + 'InvalidStructuredOutput', structured === undefined ? raw : JSON.stringify(structured));
+    }
+  } catch (error) {
+    if (error instanceof EvalError && !['driverClosed', 'acpClosed', 'acpRequestFailed'].includes(error.code))
+      code = error.code === 'judgeSafetyInsufficient' ? role + 'SafetyInsufficient' : error.code;
+    diagnostics.push(error instanceof Error ? error.message : String(error));
+  } finally {
+    try {
+      if (session) {
+        const closed = await session.close();
+        for (const message of closed.diagnostics)
+          if (!diagnostics.some((d) => d.includes(message))) diagnostics.push(message);
+        if (!closed.cleanupConfirmed) {
+          output = undefined;
+          code = 'processCleanupUnconfirmed';
+        }
+      }
+    } finally {
+      await box.dispose();
+    }
+  }
+  const meta = {
+    usage: sumUsage(tokens),
+    actualJudgeSafety: session?.runtimeCapabilities.actualJudgeSafety,
+    ...(unrestricted ? { unrestricted: true, diagnostic: credentialRisk } : {}),
+  };
+  if (output !== undefined) return { ...meta, status: 'completed', output: scrub(output, redact) };
+  if (unrestricted) diagnostics.unshift(credentialRisk);
+  const detail = redact(diagnostics.join('\n')).replace(/\s+/g, ' ').trim();
+  const diagnostic = clipDiagnostic(detail, code.endsWith('InvalidStructuredOutput') ? 1024 : 512);
+  return { ...meta, status: 'error', code, diagnostic: diagnostic || code };
+}

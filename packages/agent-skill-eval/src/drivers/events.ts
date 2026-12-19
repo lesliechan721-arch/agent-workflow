@@ -146,11 +146,12 @@ function readCommandSegments(command: string): ReadSegment[] {
 function* skillEvents(name: string, input: unknown, turnIndex: number): Generator<Candidate> {
   if (typeof input !== 'object' || !input) return;
   const args = input as Record<string, unknown>;
-  if (name.toLowerCase() === 'skill' && typeof args.skill === 'string') {
-    yield { load: { type: 'skill_load', skillName: args.skill.split(':').at(-1)!, source: 'native-event', turnIndex } };
+  const skill = args.skill ?? args.id ?? args.name;
+  if (name.toLowerCase() === 'skill' && typeof skill === 'string') {
+    yield { load: { type: 'skill_load', skillName: skill.split(':').at(-1)!, source: 'native-event', turnIndex } };
   }
   const sources: ReadSegment[] = /^(read_file|read|Read|readFile)$/.test(name)
-    ? [args.Path ?? args.file_path ?? args.path].flatMap((text) => typeof text === 'string' ? [{ text }] : [])
+    ? [args.Path ?? args.file_path ?? args.filePath ?? args.path].flatMap((text) => typeof text === 'string' ? [{ text }] : [])
     : /^(command_execution|bash|shell|execute)$/i.test(name) && typeof args.command === 'string'
       ? readCommandSegments(args.command)
       : [];
@@ -240,6 +241,10 @@ export function pendingSkills(turnIndex: number) {
 
 export function usage(raw: Record<string, unknown> = {}): Usage {
   const result: Usage = {};
+  const cost = raw.cost && typeof raw.cost === 'object' ? raw.cost : undefined;
+  const usd = cost && (!('currency' in cost) || cost.currency == null || cost.currency === 'USD')
+    ? ('total' in cost ? cost.total : undefined) ?? ('amount' in cost ? cost.amount : undefined)
+    : undefined;
   const fields = {
     inputTokens: raw.inputTokens ?? raw.input_tokens ?? raw.input,
     outputTokens: raw.outputTokens ?? raw.output_tokens ?? raw.output,
@@ -250,7 +255,7 @@ export function usage(raw: Record<string, unknown> = {}): Usage {
       raw.cached_input_tokens ??
       raw.cacheRead ??
       raw.cacheReadTokens,
-    costUsd: raw.total_cost_usd ?? raw.costUsd ?? (raw.cost as { total?: number })?.total,
+    costUsd: raw.total_cost_usd ?? raw.costUsd ?? usd,
   };
   for (const [key, n] of Object.entries(fields))
     if (typeof n === 'number' && n >= 0) result[key as keyof Usage] = n;

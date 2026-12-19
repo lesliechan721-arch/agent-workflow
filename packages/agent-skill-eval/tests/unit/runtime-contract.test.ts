@@ -3209,3 +3209,43 @@ describe('explicit unmanaged-confirmed provider mode', () => {
     }
   })
 })
+
+it('freezes the first matching scripted branch and fallback and stops normally on a miss', async () => {
+  const { runPlan } = await import('../../src/index.js');
+  const { writeFile, realpath } = await import('node:fs/promises');
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'scripted-')));
+  try {
+    vi.stubEnv('HOME', root);
+    const out = path.join(root, 'out');
+    const plan = path.join(root, 'plan.json');
+    const miss = { matchPattern: '^absent', reply: 'bad' };
+    await writeFile(path.join(root, 'cases.json'), JSON.stringify({
+      schemaVersion: 'aw.eval-suite.v1', suite: { id: 'demo' },
+      cases: [{
+        id: 'branches', prompt: 'begin', checks: [{ id: 'x', kind: 'tool-trace', maxCalls: 20 }],
+        interaction: { mode: 'scripted', replies: [
+          { branches: [miss, { matchPattern: '^next', reply: 'first' }, { matchPattern: '.', reply: 'later' }] },
+          { branches: [miss], defaultReply: 'fallback' }, { branches: [miss] }, 'never',
+        ] },
+      }],
+    }));
+    await writeFile(plan, JSON.stringify({
+      schemaVersion: 'aw.eval-plan.v1', suite: 'cases.json', trials: 1,
+      targets: [{ id: 't', materializationPlatform: 'generic', agent: {
+        driver: 'acp', acpCommand: [process.execPath, path.resolve('tests/fixtures/acp.mjs'), 'trial'],
+      } }],
+      variants: [{ id: 'v', subject: { kind: 'none' } }],
+    }));
+    const { trials } = await runPlan(plan, out);
+    expect(trials[0].meta).toMatchObject({ status: 'completed', stopReason: 'completed' });
+    const log = await readFile(path.join(out, trials[0].trialPath!, 'trajectory.jsonl'), 'utf8');
+    const turns = log.trim().split('\n').map((line) => JSON.parse(line)).filter((e) => e.type === 'user_turn');
+    expect(turns).toMatchObject([
+      { text: 'begin' }, { source: 'scripted', text: 'first', branchIndex: 1, turnIndex: 2 },
+      { source: 'scripted', text: 'fallback', branchIndex: 'default', turnIndex: 3 },
+    ]);
+  } finally {
+    vi.unstubAllEnvs();
+    await removeTempDir(root);
+  }
+});

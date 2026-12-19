@@ -23,11 +23,11 @@ export function checkIsolation(level: IsolationLevel, strict: boolean, conflicts
 }
 
 async function converse(session: EvalSession, c: ResolvedCase, events: Event[], signal: AbortSignal) {
-  let input = c.prompt;
+  let input: Extract<Event, { type: 'user_turn' }> = { type: 'user_turn', text: c.prompt, turnIndex: 1 };
   let finalText = '';
   const interaction = c.interaction!;
   for (let i = 0; i < c.maxTurns; i++) {
-    events.push({ type: 'user_turn', text: input, turnIndex: i + 1 });
+    events.push(input);
     let end: TurnEnd | undefined;
     const policy = c.stopPolicy!;
     const timer =
@@ -36,7 +36,7 @@ async function converse(session: EvalSession, c: ResolvedCase, events: Event[], 
         : undefined;
     const turnSignal = timer ? AbortSignal.any([timer, signal]) : signal;
     try {
-      for await (const e of session.sendTurn(input, { signal: turnSignal })) {
+      for await (const e of session.sendTurn(input.text, { signal: turnSignal })) {
         if (e.type === 'turn_end') {
           end = e;
           break;
@@ -79,12 +79,21 @@ async function converse(session: EvalSession, c: ResolvedCase, events: Event[], 
     if (end.stopReason !== 'completed' || interaction.mode !== 'scripted') break;
     const reply = interaction.replies[i];
     if (reply === undefined) break;
-    if (typeof reply !== 'string' && reply.matchPattern && !new RegExp(reply.matchPattern).test(finalText)) break;
     if (i + 1 === c.maxTurns) {
       end.stopReason = 'max-turns';
       break;
     }
-    input = typeof reply === 'string' ? reply : reply.reply;
+    const next = { type: 'user_turn', source: 'scripted', turnIndex: i + 2 } as const;
+    if (typeof reply === 'string') input = { ...next, text: reply };
+    else if ('branches' in reply) {
+      const index = reply.branches.findIndex((branch) => new RegExp(branch.matchPattern).test(finalText));
+      const text = index < 0 ? reply.defaultReply : reply.branches[index].reply;
+      if (text === undefined) break;
+      input = { ...next, text, branchIndex: index < 0 ? 'default' : index };
+    } else {
+      if (reply.matchPattern && !new RegExp(reply.matchPattern).test(finalText)) break;
+      input = { ...next, text: reply.reply };
+    }
   }
   return finalText;
 }

@@ -602,3 +602,54 @@ it('rejects parent segments in raw OS roots before joining the config path', () 
       expect.objectContaining({ code: 'invalidArguments', exit: 2 }),
     );
 });
+
+it('expands simulator presets independently of the judge and accepts built-in ACP targets', () => {
+  const base = {
+    schemaVersion: 'aw.eval-plan.v1',
+    suite: 's',
+    variants: [{ id: 'v', subject: { kind: 'none' } }],
+    trials: 1,
+    targets: [{ ref: 'main' }],
+    userSimulator: 'helper',
+  };
+  for (const preset of ['agy', 'opencode', 'copilot']) {
+    const ref = { driver: 'acp', model: 'org/m', acpPreset: preset };
+    expect(parseAgent('acp/' + preset + ':org/m')).toEqual(ref);
+    const userConfig = parseUserConfig({
+      schemaVersion: 'aw.eval-config.v1',
+      targets: { main: { materializationPlatform: 'generic', agent: ref } },
+      judges: { helper: { driver: 'pi', model: 'demo', label: 'human' } },
+      defaultJudge: ref,
+    });
+    expect(parsePlan(base, { userConfig })).toMatchObject({
+      targets: [{ agent: ref }], userSimulator: { driver: 'pi', model: 'demo' }, grader: { defaultJudge: ref },
+    });
+    expect(parsePlan(base, { userConfig, userSimulator: 'codex:m@low' }).userSimulator)
+      .toEqual({ driver: 'codex', model: 'm', effort: 'low' });
+    expect(parsePlan({ ...base, userSimulator: ref }, { userConfig }).userSimulator).toEqual(ref);
+    expect(() => parsePlan({ ...base, userSimulator: 'unknown' }, { userConfig }))
+      .toThrowError(expect.objectContaining({ code: 'unknownPreset', exit: 2 }));
+    for (const userSimulator of ['', { driver: 'pi', model: '-bad' }, { driver: 'acp', acpPreset: 'unknown' }])
+      expect(() => parsePlan({ ...base, userSimulator }, { userConfig })).toThrow();
+  }
+});
+
+it('keeps frozen simulator usage separate from subject and grading even on trial errors', () => {
+  const meta = {
+    caseKey: 's::a', caseExecutionDigest: 'x', subjectMaterializationDigest: 'm', cellId: 'c',
+    attempt: 1, driverId: 'pi', driverVersion: null, requestedModel: null, observedModel: null,
+    isolation: 'strict', stopPolicy: undefined, stopReason: 'failed', status: 'error',
+    timing: { startedAt: '', durationMs: 1 }, cleanupConfirmed: true, diagnostics: [],
+    executionUsage: { inputTokens: 2 }, usage: { userSimulator: { inputTokens: 5 } },
+    userSimulator: { driver: 'pi', model: 'sim' },
+    ...aggregate({ toolTrace: 'complete', skillLoadObservability: 'complete' }, []),
+  } as const;
+  const summary = summarize([{
+    ...meta, meta: { ...meta, diagnostics: [] }, gradingDigest: 'g',
+    checks: [{ id: 'j', kind: 'judge-rubric', required: true, checkDigest: 'c', status: 'error', usage: { inputTokens: 7 } }],
+  }], 1);
+  const expected = { subject: { inputTokens: 2 }, grader: { inputTokens: 7 }, userSimulator: { inputTokens: 5 } };
+  expect(summary.userSimulator).toEqual(meta.userSimulator);
+  expect(summary.usage).toEqual(expected);
+  expect(summary.cases[0].usage).toEqual(expected);
+});

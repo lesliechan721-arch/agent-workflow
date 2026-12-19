@@ -8,13 +8,12 @@ import { type ConfigEdit, editUserConfig, loadUserConfig, resolveConfigPath, res
 import { collectSuiteWarnings, loadSuites } from './suite/index.js';
 import { parseAgent, parseTier } from './validate.js';
 import { ensure, envValue, EvalError, isPathInside, noLinks } from './common.js';
-import { getDriver } from './drivers/index.js';
+import { builtinDrivers, getDriver } from './drivers/index.js';
 import { dryRunPlan, dryRunRegrade } from './runner/dry-run.js';
 import { runPlan } from './runner/index.js';
 import { environmentRedactor, scrub } from './runner/environment.js';
 import { regrade, type Grade } from './grader/index.js';
 import { buildHtmlReportModel, loadGrade, renderHtmlReport, terminalTable } from './report/html-report.js';
-import type { EvalDriverId } from './types.js';
 
 const controller = new AbortController();
 const cancel = (signal: NodeJS.Signals) => controller.abort(signal);
@@ -249,9 +248,7 @@ async function main() {
     const list =
       arg !== undefined
         ? [parseAgent(arg.includes(':') ? arg : arg + ':default')]
-        : (['codex', 'pi', 'claude', 'acp'] as EvalDriverId[]).map((driver) =>
-            parseAgent(driver + ':default'),
-          );
+        : builtinDrivers;
     ensure(
       !command || (list.length === 1 && list[0].driver === 'acp' && command.every((s) => s.trim())),
       '--acp-command',

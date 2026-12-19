@@ -282,3 +282,45 @@ it('preserves the old config on failed publication and never deletes a colliding
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+it('binds ordered branches, fallback and simulator instructions to execution and validates resolved limits', async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'interactions-')));
+  try {
+    const file = path.join(root, 'cases.json');
+    const read = async (interaction: object, maxTurns?: number) => {
+      await fs.writeFile(file, JSON.stringify({
+        schemaVersion: 'aw.eval-suite.v1', suite: { id: 's', defaults: { maxTurns } },
+        cases: [{ id: 'c', prompt: 'go', interaction, checks: [{ id: 'x', kind: 'tool-trace', maxCalls: 1 }] }],
+      }));
+      return (await loadSuites([file]))[0].cases[0];
+    };
+    const scripted = (step: object) => ({ mode: 'scripted', replies: ['ok', { reply: 'yes' }, step] });
+    const branches = [{ matchPattern: '^A', reply: 'one' }, { matchPattern: '.', reply: 'two' }];
+    const first = await read(scripted({ branches }));
+    for (const step of [{ branches, defaultReply: 'fallback' }, { branches: [...branches].reverse() }]) {
+      const next = await read(scripted(step));
+      expect(next.caseExecutionDigest).not.toBe(first.caseExecutionDigest);
+      expect(next.gradingDigest).toBe(first.gradingDigest);
+    }
+    for (const step of [
+      { branches: [] }, { branches, matchPattern: '.' }, { branches, reply: 'mixed' },
+      { branches, defaultReply: ' ' }, { branches: [{ matchPattern: '[', reply: 'ok' }] },
+      { branches: [{ matchPattern: ' ', reply: 'ok' }] }, { branches: [{ matchPattern: '.', reply: '' }] },
+    ]) await expect(read(scripted(step))).rejects.toMatchObject({ exit: 2 });
+    const sim = { mode: 'simulated-user', persona: 'tester', goal: 'answer', stopCondition: 'done' };
+    const initial = await read(sim);
+    expect(initial.maxTurns).toBe(6);
+    expect((await read(sim, 2)).interaction).toEqual({ ...sim, maxTurns: 2 });
+    expect((await read({ ...sim, maxTurns: 20 }, 1)).maxTurns).toBe(20);
+    for (const key of ['persona', 'goal', 'stopCondition']) {
+      expect((await read({ ...sim, [key]: 'changed' })).caseExecutionDigest).not.toBe(initial.caseExecutionDigest);
+      await expect(read({ ...sim, [key]: ' ' })).rejects.toMatchObject({ exit: 2 });
+    }
+    for (const maxTurns of [1, 21, 2.5]) {
+      await expect(read({ ...sim, maxTurns })).rejects.toMatchObject({ exit: 2 });
+      await expect(read(sim, maxTurns)).rejects.toMatchObject({ exit: 2 });
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

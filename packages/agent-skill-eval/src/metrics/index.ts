@@ -46,6 +46,7 @@ function stats(rows: GradedTrial[]) {
     hostShared: rows.some((r) => r.meta?.isolation === 'host-shared'),
     usage: {
       subject: sumUsage(rows.map((r) => r.meta?.executionUsage)),
+      userSimulator: sumUsage(rows.map((r) => r.meta?.usage?.userSimulator)),
       grader: sumUsage(rows.flatMap((r) => r.checks.map((c) => c.usage))),
     },
   };
@@ -53,6 +54,7 @@ function stats(rows: GradedTrial[]) {
 
 export function summarize(rows: GradedTrial[], k: number) {
   const counts = stats(rows);
+  const userSimulator = rows.find((r) => r.meta?.userSimulator)?.meta?.userSimulator;
   const groups = new Map<string, GradedTrial[]>();
   for (const r of rows) {
     const key = JSON.stringify([r.caseKey, r.cellId]);
@@ -70,6 +72,7 @@ export function summarize(rows: GradedTrial[], k: number) {
   const n = counts.passed + counts.failed;
   return {
     ...counts,
+    ...(userSimulator ? { userSimulator } : {}),
     n,
     c: counts.passed,
     k,

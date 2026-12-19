@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -60,15 +61,15 @@ it('accepts a minimal suite through the published bin and exposes the same ident
 it('dispatches the published doctor and inspection commands as machine-readable JSON', async () => {
   const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'inspect-')));
   try {
-    for (const argv of [['drivers', 'inspect', 'acp/agy:fake'], ['doctor']]) {
+    for (const argv of [['drivers', 'inspect', 'acp/agy:fake'], ['drivers', 'inspect'], ['doctor']]) {
       const reply = spawnSync(process.execPath, ['dist/bin.js', ...argv, '--json'], {
         env: { HOME: dir, USERPROFILE: dir, PATH: dir, TMPDIR: dir },
         encoding: 'utf8',
       });
       expect(reply.status, reply.stdout + reply.stderr).toBe(0);
       const { drivers } = JSON.parse(reply.stdout);
-      expect(drivers.map((d: { driver: string }) => d.driver)).toEqual(
-        argv[0] === 'doctor' ? ['codex', 'pi', 'claude', 'acp'] : ['acp'],
+      expect(drivers.map((d: { driver: string; acpPreset?: string }) => d.acpPreset ? 'acp/' + d.acpPreset : d.driver)).toEqual(
+        argv.length === 3 ? ['acp/agy'] : ['codex', 'pi', 'claude', 'acp/agy', 'acp/opencode', 'acp/copilot'],
       );
       expect(drivers.every((d: { available: boolean }) => !d.available)).toBe(true);
     }
@@ -140,4 +141,32 @@ it('exposes the standalone CLI version and capabilities via the public bin entry
   expect(JSON.parse(help.stdout).commands).toEqual(expect.arrayContaining([
     expect.stringMatching(/^version(?: |$)/u),
   ]));
+});
+
+it('ships strict output schemas with matching SHA-256 digests', async () => {
+  const digests = JSON.parse(await readFile('dist/schemas/digests.json', 'utf8'));
+  const fields = {
+    'judge-output': ['verdict', 'score', 'evidence'],
+    'compare-output': ['winner', 'rationale', 'keyDifferences'],
+    'simulated-user-output': ['action', 'reply', 'reason'],
+  };
+  expect(Object.keys(digests).sort()).toEqual(Object.keys(fields).sort());
+  for (const [name, keys] of Object.entries(fields)) {
+    const file = name + '.schema.json';
+    const bytes = await readFile(path.join('dist/schemas', file));
+    expect(bytes).toEqual(await readFile(path.join('schemas', file)));
+    expect(digests[name]).toBe('sha256:' + createHash('sha256').update(bytes).digest('hex'));
+    const schema = JSON.parse(bytes.toString('utf8'));
+    expect(schema).toMatchObject({ type: 'object', additionalProperties: false });
+    expect(Object.keys(schema.properties).sort()).toEqual(keys.sort());
+    expect(schema.required.sort()).toEqual(keys);
+    if (name === 'compare-output') expect(schema.properties).toEqual({
+      winner: { type: 'string', enum: ['first', 'second', 'tie'] },
+      rationale: { type: 'string' }, keyDifferences: { type: 'array', items: { type: 'string' } },
+    });
+    if (name === 'simulated-user-output') expect(schema.properties).toEqual({
+      action: { type: 'string', enum: ['reply', 'stop'] },
+      reply: { type: ['string', 'null'] }, reason: { type: 'string' },
+    });
+  }
 });

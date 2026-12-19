@@ -4,7 +4,7 @@ import { ensure } from '../common.js';
 import type { EvalAgentRef, EvalDriverInspection, EvalDriverModelInfo } from '../types.js';
 import { parseModelSpec, resolveAcpPreset, validEffort, validModel } from '../validate.js';
 import { sandbox, redactor, type Sandbox } from '../runner/environment.js';
-import { isolateCustomEnv, prepareAuth } from './auth.js';
+import { prepareAuth } from './auth.js';
 import { acpSession } from './acp.js';
 import { connect, execute, type Channel } from './process.js';
 
@@ -46,8 +46,10 @@ function acpModels(opened: unknown): Model[] {
     ),
   );
   const legacy = opened.models;
-  if (models.length || !object(legacy)) return models;
-  return rows(legacy.availableModels).flatMap((o) => model(o.modelId, o.modelId === legacy.currentModelId));
+  const available = models.length || !object(legacy)
+    ? models
+    : rows(legacy.availableModels).flatMap((o) => model(o.modelId, o.modelId === legacy.currentModelId));
+  return [...new Map(available.map((m) => [m.id, m])).values()];
 }
 
 async function reply(channel: Channel, match: (msg: Row) => boolean): Promise<Row> {
@@ -137,6 +139,7 @@ async function discover(ref: EvalAgentRef, box: Sandbox, signal: AbortSignal): P
     const session = await acpSession(
       {
         ...ctx,
+        isolation: box.isolation,
         acpPreset: ref.acpPreset,
         acpCommand: ref.acpCommand,
         permissionMode: 'default',
@@ -192,19 +195,15 @@ export async function probeModels(
   const secrets: string[] = [];
   const box = await sandbox(path.resolve('.aw-eval-inspect'), host);
   try {
-    const custom = ref.driver === 'acp' && resolveAcpPreset(ref) === 'custom';
-    if (custom) {
-      isolateCustomEnv(box.env);
-    } else {
-      await prepareAuth(ref, box, secrets, host, 'models');
-    }
+    const preset = ref.driver === 'acp' ? resolveAcpPreset(ref) : undefined;
+    await prepareAuth(ref, box, secrets, host, 'models');
     const redact = redactor(secrets);
     const models = (await discover(ref, box, signal)).filter(
       (m) => redact(JSON.stringify(m)) === JSON.stringify(m),
     );
     if (signal.aborted) return unavailable('Model discovery timed out or was cancelled.');
     return models.length
-      ? { modelsSource: 'dynamic', models, ...(!custom ? { credentialState: 'present' as const } : {}) }
+      ? { modelsSource: 'dynamic', models, ...(preset !== 'custom' && preset !== 'opencode' ? { credentialState: 'present' as const } : {}) }
       : unavailable('No usable models returned.');
   } catch {
     return unavailable(

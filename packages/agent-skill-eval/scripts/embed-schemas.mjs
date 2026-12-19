@@ -1,10 +1,14 @@
-import { chmod, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 
-const source = new URL('../schemas/judge-output.schema.json', import.meta.url);
 const output = new URL('../dist/schemas/', import.meta.url);
 await mkdir(output, { recursive: true });
-await copyFile(source, new URL('judge-output.schema.json', output));
-const digest = createHash('sha256').update(await readFile(source)).digest('hex');
-await writeFile(new URL('digests.json', output), JSON.stringify({ 'judge-output': 'sha256:' + digest }) + '\n');
+const digests = {};
+for (const name of ['judge-output', 'compare-output', 'simulated-user-output']) {
+  const file = name + '.schema.json';
+  const bytes = await readFile(new URL('../schemas/' + file, import.meta.url));
+  await writeFile(new URL(file, output), bytes);
+  digests[name] = 'sha256:' + createHash('sha256').update(bytes).digest('hex');
+}
+await writeFile(new URL('digests.json', output), JSON.stringify(digests) + '\n');
 await chmod(new URL('../dist/bin.js', import.meta.url), 0o755);
