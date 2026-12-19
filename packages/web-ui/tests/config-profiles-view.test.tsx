@@ -327,8 +327,12 @@ function createBaseMockApiClient(overrides: Partial<Record<keyof ApiClient, unkn
     getPluginConfig: vi.fn(async (_sourceId: string, pluginName: string, _ctx: unknown, _locale: string, platform?: string) => {
       if (pluginName === 'agent-subagent') {
         return {
-          schema: okReceipt('plugin.config.schema', subagentSchema),
+          schema: okReceipt('plugin.config.schema', {
+            ...subagentSchema,
+            configurableLayers: ['common', 'codex', 'claude'],
+          }),
           get: okReceipt('plugin.config.get', {
+            configurableLayers: ['common', 'codex', 'claude'],
             fields: [
               {
                 key: 'routingMode',
@@ -350,8 +354,12 @@ function createBaseMockApiClient(overrides: Partial<Record<keyof ApiClient, unkn
         };
       }
       return {
-        schema: okReceipt('plugin.config.schema', devWorkflowSchema),
+        schema: okReceipt('plugin.config.schema', {
+          ...devWorkflowSchema,
+          configurableLayers: ['common', 'codex'],
+        }),
         get: okReceipt('plugin.config.get', {
+          configurableLayers: ['common', 'codex'],
           fields: [
             {
               key: 'reviewExecutor',
@@ -1132,8 +1140,12 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
           const isCommon = !platform;
           const isGeneric = platform === 'generic';
           return {
-            schema: okReceipt('plugin.config.schema', provSchema),
+            schema: okReceipt('plugin.config.schema', {
+              ...provSchema,
+              configurableLayers: ['common', 'generic'],
+            }),
             get: okReceipt('plugin.config.get', {
+              configurableLayers: ['common', 'generic'],
               fields: [
                 {
                   key: 'mode',
@@ -1157,8 +1169,12 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
         if (pluginName === 'cons') {
           const isGeneric = platform === 'generic';
           return {
-            schema: okReceipt('plugin.config.schema', consSchema),
+            schema: okReceipt('plugin.config.schema', {
+              ...consSchema,
+              configurableLayers: ['common', 'generic'],
+            }),
             get: okReceipt('plugin.config.get', {
+              configurableLayers: ['common', 'generic'],
               fields: [
                 {
                   key: 'preferredExecutor',
@@ -1173,8 +1189,12 @@ describe('Config Profiles view, switch modal, capture modal, offline 3-state edi
           };
         }
         return {
-          schema: okReceipt('plugin.config.schema', unusedSchema),
+          schema: okReceipt('plugin.config.schema', {
+            ...unusedSchema,
+            configurableLayers: ['common', 'generic'],
+          }),
           get: okReceipt('plugin.config.get', {
+            configurableLayers: ['common', 'generic'],
             fields: [
               {
                 key: 'unusedOpt',
@@ -2400,8 +2420,12 @@ describe('Round 1 Web UI blocker regressions (Items 1-13)', () => {
         status: okReceipt('plugin.status', { requirements: { state: 'valid', declarations: [] }, inventory: [] }),
       })),
       getPluginConfig: vi.fn(async () => ({
-        schema: okReceipt('plugin.config.schema', sensitiveOnlyLayerSchema),
+        schema: okReceipt('plugin.config.schema', {
+          ...sensitiveOnlyLayerSchema,
+          configurableLayers: ['common'],
+        }),
         get: okReceipt('plugin.config.get', {
+          configurableLayers: ['common'],
           fields: [
             {
               key: 'secretKey',
@@ -3574,5 +3598,352 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     const editorSection = screen.getByRole('region', { name: '省额降级方案' });
     expect(await within(editorSection).findByText('Saved changes to "省额降级方案"')).toBeTruthy();
     expect(within(editorSection).queryByText('已保存对「省额降级方案」的方案修改')).toBeNull();
+  });
+
+  it('F3 (B-FINAL-1): clears stale disconnect recovery state & banner after offline edit or update-from-current so next switch runs fresh preview', async () => {
+    let currentName = '省额降级方案';
+    let currentRouting = 'fast';
+    const applyCalls: Array<Record<string, unknown>> = [];
+    const applyProfileStream = vi.fn(async (_id: string, body: Record<string, unknown>) => {
+      applyCalls.push(body);
+      return { kind: 'streamDisconnected' as const, message: 'EOF before receipt' };
+    });
+    const previewApplyProfile = vi.fn(async () =>
+      okReceipt<ConfigProfileApplyData>('config.profile.apply', {
+        operationId: 'op-preview-after-edit',
+        profileId: 'no-codex',
+        mode: 'apply',
+        configWrite: 'notStarted',
+        configWriteDetails: {
+          writtenPlugins: [],
+          unchangedPlugins: [],
+          unattemptedPlugins: ['official/agent-subagent'],
+          failedPlugins: [],
+        },
+        previewTargets: [],
+        previewCommandPackages: [],
+        confirmation: { required: true, provided: false, effects: [] },
+      }),
+    );
+    const listProfiles = vi.fn(async () =>
+      okReceipt<ConfigProfileListData>('config.profile.list', {
+        profiles: [
+          { id: 'no-codex', name: currentName, status: 'drifted', diffCount: 1 },
+        ],
+      }),
+    );
+    const getProfile = vi.fn(async (id: string) =>
+      okReceipt<ConfigProfileShowData>('config.profile.show', {
+        id,
+        name: currentName,
+        status: 'drifted',
+        diffCount: 1,
+        document: {
+          schemaVersion: 1,
+          id,
+          name: currentName,
+          plugins: {
+            'official/agent-subagent': {
+              binding: { kind: 'source', sourceIdentity: 'git:official#main' },
+              common: { set: { routingMode: currentRouting } },
+            },
+          },
+        },
+        diffs: [
+          {
+            pluginId: 'official/agent-subagent',
+            layer: 'common',
+            fieldKey: 'routingMode',
+            kind: 'change',
+            currentValue: 'balanced',
+            targetValue: currentRouting,
+          },
+        ],
+      }),
+    );
+    const editProfile = vi.fn(async (_id: string, body: { document: ConfigProfileDocumentDto }) => {
+      currentName = body.document.name;
+      currentRouting = String(
+        body.document.plugins['official/agent-subagent']?.common?.set?.routingMode ?? currentRouting,
+      );
+      return okReceipt('config.profile.edit', { document: body.document });
+    });
+    const saveProfile = vi.fn(async () =>
+      okReceipt('config.profile.save', {
+        document: {
+          schemaVersion: 1,
+          id: 'no-codex',
+          name: currentName,
+          plugins: {},
+        },
+        excludedSensitiveFields: [],
+        confirmation: null,
+      }),
+    );
+
+    const apiClient = createBaseMockApiClient({
+      listProfiles,
+      getProfile,
+      editProfile,
+      saveProfile,
+      previewApplyProfile,
+      applyProfileStream,
+    });
+
+    render(<App apiClient={apiClient} initialToken="tok-123" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+
+    // 1. Trigger save-only disconnect -> click 刷新核对 -> stale banner & row recovery button appear
+    const row = (await screen.findByText('省额降级方案')).closest('li')!;
+    fireEvent.click(within(row).getByRole('button', { name: '切换' }));
+    const switchDialog = await screen.findByRole('dialog');
+    fireEvent.click(await within(switchDialog).findByRole('button', { name: '仅保存配置' }));
+    expect(await within(switchDialog).findByText('连接中断，未收到最终结果')).toBeTruthy();
+    fireEvent.click(within(switchDialog).getByRole('button', { name: '刷新核对' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    expect(screen.getByText('连接中断，结果待确认')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: '重新仅保存' }).length).toBe(2);
+    expect(applyCalls).toHaveLength(1);
+    expect(previewApplyProfile).toHaveBeenCalledTimes(1);
+
+    // 2. Offline edit & rename the same profile -> save -> return to list
+    const rowAfterDisconnect = screen.getByText('省额降级方案').closest('li')!;
+    fireEvent.click(within(rowAfterDisconnect).getByRole('button', { name: '编辑配置' }));
+    fireEvent.click(await screen.findByRole('button', { name: '编辑名称与备注' }));
+    const nameInput = document.getElementById('offline-profile-name') as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: '已改名新方案' } });
+    fireEvent.click(screen.getAllByRole('button', { name: '保存方案修改' })[0]!);
+    await waitFor(() => expect(editProfile).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: '返回方案列表' }));
+
+    // 3. Stale recovery banner & direct save-only button MUST be gone!
+    const renamedRow = (await screen.findByText('已改名新方案')).closest('li')!;
+    expect(screen.queryByText('连接中断，结果待确认')).toBeNull();
+    expect(screen.queryByRole('button', { name: '重新仅保存' })).toBeNull();
+    const switchBtn = within(renamedRow).getByRole('button', { name: '切换' });
+
+    // Clicking Switch MUST run fresh preview (NEVER directly issue noApply: true, yes: true)
+    fireEvent.click(switchBtn);
+    const previewDlg = await screen.findByRole('dialog');
+    expect(await within(previewDlg).findByRole('button', { name: '确认切换并生效' })).toBeTruthy();
+    expect(previewApplyProfile).toHaveBeenCalledTimes(2);
+    expect(applyCalls).toHaveLength(1);
+
+    // 4. Trigger save-only disconnect again -> Update from current MUST also clear recovery state!
+    fireEvent.click(within(previewDlg).getByRole('button', { name: '仅保存配置' }));
+    expect(await within(previewDlg).findByText('连接中断，未收到最终结果')).toBeTruthy();
+    fireEvent.click(within(previewDlg).getByRole('button', { name: '刷新核对' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByText('连接中断，结果待确认')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /已改名新方案/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '用当前配置更新' }));
+    const updateDlg = await screen.findByRole('dialog');
+    fireEvent.click(within(updateDlg).getByRole('button', { name: '确认更新' }));
+    await waitFor(() => expect(saveProfile).toHaveBeenCalledTimes(1));
+
+    expect(screen.queryByText('连接中断，结果待确认')).toBeNull();
+    expect(screen.queryByRole('button', { name: '重新仅保存' })).toBeNull();
+  });
+
+  it('F4-a (A-FINAL-1): ProfileCaptureModal never falls back to global targets when configurableLayers is omitted and warns about unverified platform layers', async () => {
+    const getPluginConfig = vi.fn(
+      async (_sourceId: string, pluginName: string, _ctx: unknown, _locale: string, platform?: string) => {
+        if (pluginName === 'agent-subagent') {
+          return {
+            schema: okReceipt('plugin.config.schema', {
+              // configurableLayers intentionally omitted (e.g., deployment-preferences.json damaged)
+              fields: {
+                routingMode: { type: 'string', title: '路由模式' },
+              },
+            }),
+            get: okReceipt('plugin.config.get', {
+              // configurableLayers intentionally omitted
+              fields: [
+                {
+                  key: 'routingMode',
+                  valueState: 'configured',
+                  effectiveValue: platform ? 'stale-platform' : 'balanced',
+                  sourceLayer: platform ? 'platform' : 'common',
+                  storedSourceLayer: platform ? 'platform' : 'common',
+                  storedValue: platform ? 'stale-platform' : 'balanced',
+                },
+              ],
+            }),
+          };
+        }
+        return {
+          schema: okReceipt('plugin.config.schema', {
+            configurableLayers: ['common', 'codex'],
+            fields: {
+              reviewExecutor: { type: 'string', title: '审查执行器' },
+            },
+          }),
+          get: okReceipt('plugin.config.get', {
+            configurableLayers: ['common', 'codex'],
+            fields: [
+              {
+                key: 'reviewExecutor',
+                valueState: 'configured',
+                effectiveValue: 'codex-main',
+                sourceLayer: platform ? 'platform' : 'common',
+                storedSourceLayer: platform ? undefined : 'common',
+                storedValue: platform ? undefined : 'codex-main',
+              },
+            ],
+          }),
+        };
+      },
+    );
+    const saveProfile = vi.fn(
+      async (_req: { spec?: { selections: Array<{ pluginId: string; layers: Array<{ layer: string }> }> } }) =>
+        okReceipt('config.profile.save', {}),
+    );
+    const apiClient = createBaseMockApiClient({ getPluginConfig, saveProfile });
+
+    render(<App apiClient={apiClient} initialToken="tok-123" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    fireEvent.click(await screen.findByRole('button', { name: '保存当前为方案' }));
+
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByText('子代理调度');
+
+    // Must show localized warning about unverified platform layers mentioning 子代理调度
+    const alert = within(dialog).getByRole('alert');
+    expect(alert.textContent).toMatch(/子代理调度/);
+    expect(alert.textContent).toMatch(/平台层|核实/);
+
+    // Must NEVER probe or show unverified global platform layers (codex/claude) for agent-subagent
+    const subagentPlatformCalls = getPluginConfig.mock.calls.filter(
+      (call) => call[1] === 'agent-subagent' && call[4] !== undefined,
+    );
+    expect(subagentPlatformCalls).toHaveLength(0);
+
+    const subagentRow = within(dialog).getByText('子代理调度').parentElement!;
+    expect(within(subagentRow).getByText(/通用设置/)).toBeTruthy();
+    expect(within(subagentRow).queryByText(/Codex/)).toBeNull();
+    expect(within(subagentRow).queryByText(/Claude/)).toBeNull();
+
+    // Submitting sends ONLY confirmed common layer for agent-subagent
+    fireEvent.change(within(dialog).getByLabelText('方案名称'), { target: { value: 'Degraded Safe' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: /保存方案/ }));
+    await waitFor(() => expect(saveProfile).toHaveBeenCalledTimes(1));
+    const subagentSel = saveProfile.mock.calls[0]?.[0]?.spec?.selections.find(
+      (s) => s.pluginId === 'official/agent-subagent',
+    );
+    expect(subagentSel?.layers.map((l) => l.layer)).toEqual(['common']);
+  });
+
+  it('F4-b (A-FINAL-1): ProfileEditorView Add Layer does not offer unverified platform layers or cache failed probes and retries cleanly on reopen', async () => {
+    let devWorkflowProbeCount = 0;
+    const getPluginConfig = vi.fn(async (_sourceId: string, pluginName: string) => {
+      if (pluginName === 'agent-subagent') {
+        return {
+          schema: okReceipt('plugin.config.schema', {
+            configurableLayers: ['common'],
+            fields: {
+              routingMode: { type: 'string', title: '路由模式' },
+            },
+          }),
+          get: okReceipt('plugin.config.get', {
+            configurableLayers: ['common'],
+            fields: [
+              {
+                key: 'routingMode',
+                valueState: 'configured',
+                effectiveValue: 'balanced',
+                sourceLayer: 'common',
+                storedSourceLayer: 'common',
+                storedValue: 'balanced',
+              },
+            ],
+          }),
+        };
+      }
+      devWorkflowProbeCount += 1;
+      if (devWorkflowProbeCount === 1) {
+        throw new Error('transient CLI probe error');
+      }
+      return {
+        schema: okReceipt('plugin.config.schema', {
+          configurableLayers: ['common'],
+          fields: {
+            reviewExecutor: { type: 'string', title: '审查执行器' },
+          },
+        }),
+        get: okReceipt('plugin.config.get', {
+          configurableLayers: ['common'],
+          fields: [
+            {
+              key: 'reviewExecutor',
+              valueState: 'configured',
+              effectiveValue: 'pi-fast',
+              sourceLayer: 'common',
+              storedSourceLayer: 'common',
+              storedValue: 'pi-fast',
+            },
+          ],
+        }),
+      };
+    });
+
+    const singlePluginDoc: ConfigProfileDocumentDto = {
+      schemaVersion: 1,
+      id: 'no-codex',
+      name: '省额降级方案',
+      plugins: {
+        'official/agent-subagent': {
+          binding: { kind: 'source', sourceIdentity: 'git:official#main' },
+          common: { set: { routingMode: 'fast' } },
+        },
+      },
+    };
+
+    const apiClient = createBaseMockApiClient({
+      getProfile: vi.fn(async () =>
+        okReceipt<ConfigProfileShowData>('config.profile.show', {
+          id: 'no-codex',
+          name: '省额降级方案',
+          status: 'drifted',
+          diffCount: 1,
+          document: singlePluginDoc,
+          diffs: [],
+        }),
+      ),
+      getPluginConfig,
+      getProfileConfigView: vi.fn(async () => okReceipt('plugin.config.get', { fields: [] })),
+    });
+
+    render(<App apiClient={apiClient} initialToken="tok-123" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    const row = (await screen.findByText('省额降级方案')).closest('li')!;
+    fireEvent.click(within(row).getByRole('button', { name: '编辑配置' }));
+    await screen.findByText(/离线编辑模式/);
+
+    // 1st open of Add Layer: dev-workflow probe fails transiently
+    fireEvent.click(await screen.findByRole('button', { name: '添加插件或层' }));
+    const dialog1 = await screen.findByRole('dialog');
+    await waitFor(() => expect(devWorkflowProbeCount).toBe(1));
+
+    // Must show localized warning mentioning 开发工作流 and NEVER offer global Codex / Claude layers
+    const warn1 = await within(dialog1).findByRole('alert');
+    expect(warn1.textContent).toMatch(/开发工作流/);
+    expect(within(dialog1).queryByText(/开发工作流 · Codex/)).toBeNull();
+    expect(within(dialog1).queryByText(/开发工作流 · Claude/)).toBeNull();
+    expect(within(dialog1).queryByText(/开发工作流 · 通用设置/)).toBeNull();
+
+    // Close and reopen Add Layer -> MUST retry probe (failure was NOT cached!) and succeed with ONLY common
+    fireEvent.click(within(dialog1).getAllByRole('button', { name: '关闭' })[0]!);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    fireEvent.click(screen.getByRole('button', { name: '添加插件或层' }));
+    const dialog2 = await screen.findByRole('dialog');
+    await waitFor(() => expect(devWorkflowProbeCount).toBe(2));
+
+    expect(await within(dialog2).findByText(/开发工作流 · 通用设置/)).toBeTruthy();
+    expect(within(dialog2).queryByRole('alert')).toBeNull();
+    expect(within(dialog2).queryByText(/开发工作流 · Codex/)).toBeNull();
+    expect(within(dialog2).queryByText(/开发工作流 · Claude/)).toBeNull();
   });
 });

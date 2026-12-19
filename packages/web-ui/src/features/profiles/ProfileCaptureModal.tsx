@@ -26,7 +26,7 @@ import {
   makeLayerKey,
   suggestProfileIdFromName,
 } from './profileHelpers.ts';
-import { getProfileMessages } from './profileMessages.ts';
+import { formatProfileMessage, getProfileMessages } from './profileMessages.ts';
 import styles from './ProfilesView.module.css';
 
 interface CaptureFieldOption {
@@ -152,7 +152,6 @@ export function ProfileCaptureModal({
   activeContext,
   locale,
   apiClient,
-  targets,
   pluginSummaries,
   onClose,
   onBusyChange,
@@ -171,6 +170,7 @@ export function ProfileCaptureModal({
   const [error, setError] = useState<{ message: string; rawDetails?: string } | null>(null);
 
   const [pluginOptions, setPluginOptions] = useState<CapturePluginOption[]>([]);
+  const [unverifiedPluginNames, setUnverifiedPluginNames] = useState<string[]>([]);
   const [selectedLayers, setSelectedLayers] = useState<Set<string>>(() => new Set());
   const [excludedFields, setExcludedFields] = useState<Set<string>>(() => new Set());
 
@@ -196,12 +196,6 @@ export function ProfileCaptureModal({
     onBusyChange?.(submitting);
   }, [submitting, onBusyChange]);
 
-  const activePlatforms = useMemo<PlatformTarget[]>(() => {
-    const selected = targets.filter((t) => t.selected).map((t) => t.id);
-    if (selected.length > 0) return selected;
-    return targets.filter((t) => t.availability === 'available').map((t) => t.id);
-  }, [targets]);
-
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
@@ -212,6 +206,7 @@ export function ProfileCaptureModal({
     setIdManuallyEdited(false);
     setDescription('');
     setExcludedFields(new Set());
+    setUnverifiedPluginNames([]);
 
     // Inspect all plugins in authorized active sources (including transitive dependencies
     // and pre-configured uninstalled plugins) so default capture matches CLI `config profile save`.
@@ -226,6 +221,7 @@ export function ProfileCaptureModal({
         layer: PlatformTarget;
       }> = [];
       const defaultSelected = new Set<string>();
+      const unverifiedPluginIds = new Set<string>();
 
       // Phase 1: inspect each plugin's common layer first to obtain authoritative configurableLayers.
       await runWithConcurrency(
@@ -243,18 +239,32 @@ export function ProfileCaptureModal({
               controller.signal,
             );
             if (res.schema.result.status !== 'success' || res.get.result.status !== 'success') {
+              unverifiedPluginIds.add(summary.item.pluginId);
               return;
             }
             const sData = (res.schema.result.data ?? {}) as ConfigSchemaData;
             const gData = (res.get.result.data ?? {}) as ConfigGetData;
-            const authLayers = gData.configurableLayers ?? sData.configurableLayers;
-            const allowedLayers: ConfigProfileLayer[] =
-              authLayers !== undefined
-                ? [...authLayers]
-                : summary.kind === 'command'
-                  ? ['common']
-                  : ['common', ...activePlatforms];
+            const authLayers = Array.isArray(gData.configurableLayers)
+              ? gData.configurableLayers
+              : Array.isArray(sData.configurableLayers)
+                ? sData.configurableLayers
+                : null;
 
+            if (authLayers === null) {
+              // Degraded/missing configurableLayers: never fall back to global platform targets.
+              // Only inspect/include the confirmed 'common' layer and warn that platform layers could not be verified.
+              if (summary.kind !== 'command') {
+                unverifiedPluginIds.add(summary.item.pluginId);
+              }
+              const option = extractCaptureLayerOption(summary, 'common', sData, gData);
+              if (option) {
+                layerSlotsByPlugin[pluginIndex] = [option];
+                if (option.hasStored) defaultSelected.add(option.layerKey);
+              }
+              return;
+            }
+
+            const allowedLayers: ConfigProfileLayer[] = [...authLayers];
             const slots = Array<CaptureLayerOption | null>(allowedLayers.length).fill(null);
             layerSlotsByPlugin[pluginIndex] = slots;
 
@@ -270,7 +280,7 @@ export function ProfileCaptureModal({
               }
             });
           } catch {
-            // Skip plugins without readable config definitions
+            unverifiedPluginIds.add(summary.item.pluginId);
           }
         },
       );
@@ -291,6 +301,7 @@ export function ProfileCaptureModal({
               controller.signal,
             );
             if (res.schema.result.status !== 'success' || res.get.result.status !== 'success') {
+              unverifiedPluginIds.add(summary.item.pluginId);
               return;
             }
             const sData = (res.schema.result.data ?? {}) as ConfigSchemaData;
@@ -301,7 +312,7 @@ export function ProfileCaptureModal({
               if (option.hasStored) defaultSelected.add(option.layerKey);
             }
           } catch {
-            // Skip layers without readable config definitions
+            unverifiedPluginIds.add(summary.item.pluginId);
           }
         },
       );
@@ -328,14 +339,18 @@ export function ProfileCaptureModal({
         if (aStored !== bStored) return aStored - bStored;
         return a.pluginId.localeCompare(b.pluginId);
       });
+      const nextUnverified = listToInspect
+        .filter((s) => unverifiedPluginIds.has(s.item.pluginId))
+        .map((s) => s.displayName);
       setPluginOptions(nextPlugins);
+      setUnverifiedPluginNames(nextUnverified);
       // If no layer had stored values yet, keep defaultSelected empty so user explicitly chooses
       setSelectedLayers(defaultSelected);
       setLoading(false);
     })();
 
     return () => controller.abort();
-  }, [open, activePlatforms, apiClient, contextQuery, locale, pluginSummaries]);
+  }, [open, apiClient, contextQuery, locale, pluginSummaries]);
 
   const visibleSensitiveNotes = useMemo<ExcludedSensitiveNote[]>(() => {
     const notes: ExcludedSensitiveNote[] = [];
@@ -563,45 +578,64 @@ export function ProfileCaptureModal({
           <span className="field-label">{pm.captureRangeLabel}</span>
           {loading ? (
             <p className="modal-copy">{pm.captureLoading}</p>
-          ) : pluginOptions.length === 0 ? (
-            <p className="modal-copy">{pm.captureNoPlugins}</p>
           ) : (
-            <div className={styles.scopeList}>
-              {pluginOptions.map((pl) => (
-                <div key={pl.pluginId} className={styles.scopePluginRow}>
-                  <span className={styles.scopePluginTitle}>{pl.displayName}</span>
-                  <div className={styles.scopeLayers}>
-                    {pl.layers.map((layer) => (
-                      <label key={layer.layerKey} className="check-row">
-                        <input
-                          type="checkbox"
-                          checked={selectedLayers.has(layer.layerKey)}
-                          onChange={() => toggleLayer(layer.layerKey)}
-                        />
-                        <span>
-                          {formatLayerLabel(layer.layer, locale)} ({layer.fields.length})
-                        </span>
-                      </label>
-                    ))}
+            <>
+              {unverifiedPluginNames.length > 0 ? (
+                <div className={`${styles.receiptBar} ${styles.receiptWarn}`} role="alert">
+                  <div className={styles.receiptBody}>
+                    <div className={styles.receiptTitle}>
+                      <Icon name="warning" size="xs" />
+                      <span>{pm.captureUnverifiedLayersTitle}</span>
+                    </div>
+                    <p className={styles.receiptCopy}>
+                      {formatProfileMessage(pm.captureUnverifiedLayersDesc, {
+                        plugins: unverifiedPluginNames.join(locale === 'zh-CN' ? '、' : ', '),
+                      })}
+                    </p>
                   </div>
                 </div>
-              ))}
+              ) : null}
+              {pluginOptions.length === 0 ? (
+                <p className="modal-copy">{pm.captureNoPlugins}</p>
+              ) : (
+                <div className={styles.scopeList}>
+                  {pluginOptions.map((pl) => (
+                    <div key={pl.pluginId} className={styles.scopePluginRow}>
+                      <span className={styles.scopePluginTitle}>{pl.displayName}</span>
+                      <div className={styles.scopeLayers}>
+                        {pl.layers.map((layer) => (
+                          <label key={layer.layerKey} className="check-row">
+                            <input
+                              type="checkbox"
+                              checked={selectedLayers.has(layer.layerKey)}
+                              onChange={() => toggleLayer(layer.layerKey)}
+                            />
+                            <span>
+                              {formatLayerLabel(layer.layer, locale)} ({layer.fields.length})
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
 
-              {visibleSensitiveNotes.map((note, idx) => (
-                <div
-                  key={`${note.pluginDisplayName}-${note.layer}-${note.fieldTitle}-${idx}`}
-                  className={styles.sensitiveExcluded}
-                >
-                  <Icon name="lock" size="xs" />
-                  <span>
-                    {note.pluginDisplayName} · {formatLayerLabel(note.layer, locale)} · {note.fieldTitle}
-                    {locale === 'zh-CN'
-                      ? `（${pm.captureSensitiveExcluded}）`
-                      : ` (${pm.captureSensitiveExcluded})`}
-                  </span>
+                  {visibleSensitiveNotes.map((note, idx) => (
+                    <div
+                      key={`${note.pluginDisplayName}-${note.layer}-${note.fieldTitle}-${idx}`}
+                      className={styles.sensitiveExcluded}
+                    >
+                      <Icon name="lock" size="xs" />
+                      <span>
+                        {note.pluginDisplayName} · {formatLayerLabel(note.layer, locale)} · {note.fieldTitle}
+                        {locale === 'zh-CN'
+                          ? `（${pm.captureSensitiveExcluded}）`
+                          : ` (${pm.captureSensitiveExcluded})`}
+                      </span>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
+              )}
+            </>
           )}
         </div>
 

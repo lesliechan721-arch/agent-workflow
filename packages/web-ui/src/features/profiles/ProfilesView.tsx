@@ -209,6 +209,16 @@ export function ProfilesView({
     });
   }, []);
 
+  const clearProfileRecoveryState = useCallback((id: string) => {
+    setDisconnectedModesById((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Map(prev);
+      next.delete(id);
+      return next;
+    });
+    setPendingSyncNotice((prev) => (prev?.profileId === id ? null : prev));
+  }, []);
+
   const loadDetail = useCallback(
     async (id: string, signal?: AbortSignal): Promise<ConfigProfileShowData | null> => {
       const mySeq = ++detailSeqRef.current;
@@ -408,14 +418,8 @@ export function ProfilesView({
       setDeleteTarget(null);
       setModalError(null);
       invalidateDetailCache(target.id);
-      setDisconnectedModesById((prev) => {
-        if (!prev.has(target.id)) return prev;
-        const next = new Map(prev);
-        next.delete(target.id);
-        return next;
-      });
+      clearProfileRecoveryState(target.id);
       if (expandedId === target.id) setExpandedId(null);
-      if (pendingSyncNotice?.profileId === target.id) setPendingSyncNotice(null);
       showToast(pm.deleteDoneToast);
       await loadProfiles();
     } catch (err) {
@@ -458,6 +462,7 @@ export function ProfilesView({
       setUpdateTarget(null);
       setModalError(null);
       invalidateDetailCache(target.id);
+      clearProfileRecoveryState(target.id);
       showToast(pm.updateDoneToast);
       await loadProfiles();
       if (expandedIdRef.current === target.id) {
@@ -499,6 +504,7 @@ export function ProfilesView({
         }}
         onSaved={async (updatedDoc) => {
           invalidateDetailCache(updatedDoc.id);
+          clearProfileRecoveryState(updatedDoc.id);
           await loadProfiles();
         }}
         onDirtyChange={onDirtyChange}

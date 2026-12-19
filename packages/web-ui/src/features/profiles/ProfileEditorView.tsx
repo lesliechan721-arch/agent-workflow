@@ -138,7 +138,6 @@ export function ProfileEditorView({
   activeContext,
   locale,
   apiClient,
-  targets,
   pluginSummaries,
   sources,
   resetSignal = 0,
@@ -175,6 +174,11 @@ export function ProfileEditorView({
   const [editingMeta, setEditingMeta] = useState(false);
   const [addLayerOpen, setAddLayerOpen] = useState(false);
   const [addLayerLoading, setAddLayerLoading] = useState(false);
+  const [addLayerProbeNonce, setAddLayerProbeNonce] = useState(0);
+  const [addLayerUnverifiedPlugins, setAddLayerUnverifiedPlugins] = useState<string[]>([]);
+  const [degradedCommonPluginIds, setDegradedCommonPluginIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
   const [justSavedReceipt, setJustSavedReceipt] = useState<{ profileName: string } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -189,7 +193,7 @@ export function ProfileEditorView({
     () => new Map(),
   );
   const [configurableLayersByPlugin, setConfigurableLayersByPlugin] = useState<
-    ReadonlyMap<string, readonly ConfigProfileLayer[] | null>
+    ReadonlyMap<string, readonly ConfigProfileLayer[]>
   >(() => new Map());
   const [validateDiagnostics, setValidateDiagnostics] = useState<Diagnostic[]>([]);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -241,12 +245,6 @@ export function ProfileEditorView({
     }
     return map;
   }, [pluginSummaries]);
-
-  const availablePlatforms = useMemo<PlatformTarget[]>(() => {
-    const selected = targets.filter((t) => t.selected).map((t) => t.id);
-    if (selected.length > 0) return selected;
-    return targets.filter((t) => t.availability === 'available').map((t) => t.id);
-  }, [targets]);
 
   const activeParsed = useMemo(
     () => (activeLayerKey ? parseLayerKey(activeLayerKey) : null),
@@ -311,11 +309,15 @@ export function ProfileEditorView({
           configRes.get.result.status === 'success'
             ? ((configRes.get.result.data ?? null) as ConfigGetData | null)
             : null;
-        const authLayers = configGetData?.configurableLayers ?? schema?.configurableLayers;
-        if (configRes.schema.result.status === 'success' || configRes.get.result.status === 'success') {
+        const authLayers = Array.isArray(configGetData?.configurableLayers)
+          ? configGetData.configurableLayers
+          : Array.isArray(schema?.configurableLayers)
+            ? schema.configurableLayers
+            : null;
+        if (authLayers !== null) {
           setConfigurableLayersByPlugin((prev) => {
             const next = new Map(prev);
-            next.set(activePluginId, authLayers !== undefined ? [...authLayers] : null);
+            next.set(activePluginId, [...authLayers]);
             return next;
           });
         }
@@ -408,14 +410,20 @@ export function ProfileEditorView({
       (s) => !configurableLayersByPluginRef.current.has(s.item.pluginId),
     );
     if (unprobed.length === 0) {
+      setAddLayerUnverifiedPlugins([]);
+      setDegradedCommonPluginIds(new Set());
       setAddLayerLoading(false);
       return;
     }
 
     const controller = new AbortController();
     setAddLayerLoading(true);
+    setAddLayerUnverifiedPlugins([]);
+    setDegradedCommonPluginIds(new Set());
     void (async () => {
-      const updates = new Map<string, readonly ConfigProfileLayer[] | null>();
+      const updates = new Map<string, readonly ConfigProfileLayer[]>();
+      const unverifiedIds = new Set<string>();
+      const degradedCommonIds = new Set<string>();
       let nextIndex = 0;
       const workerCount = Math.min(4, unprobed.length);
       await Promise.all(
@@ -441,27 +449,55 @@ export function ProfileEditorView({
                 res.schema.result.status === 'success'
                   ? ((res.schema.result.data ?? null) as ConfigSchemaData | null)
                   : null;
-              const authLayers = gData?.configurableLayers ?? sData?.configurableLayers;
-              updates.set(summary.item.pluginId, authLayers !== undefined ? [...authLayers] : null);
+              const authLayers = Array.isArray(gData?.configurableLayers)
+                ? gData.configurableLayers
+                : Array.isArray(sData?.configurableLayers)
+                  ? sData.configurableLayers
+                  : null;
+              if (authLayers !== null) {
+                updates.set(summary.item.pluginId, [...authLayers]);
+              } else {
+                // Do not cache degraded or failed probes so reopening / retrying probes cleanly.
+                const commonConfirmed =
+                  res.schema.result.status === 'success'
+                  && res.get.result.status === 'success'
+                  && Boolean(sData?.fields && Object.values(sData.fields).some((f) => !f.platformOnly));
+                if (commonConfirmed) {
+                  degradedCommonIds.add(summary.item.pluginId);
+                }
+                if (
+                  res.schema.result.status !== 'success'
+                  || res.get.result.status !== 'success'
+                  || summary.kind !== 'command'
+                ) {
+                  unverifiedIds.add(summary.item.pluginId);
+                }
+              }
             } catch {
-              updates.set(summary.item.pluginId, null);
+              unverifiedIds.add(summary.item.pluginId);
             }
           }
         }),
       );
       if (!mountedRef.current || controller.signal.aborted) return;
-      setConfigurableLayersByPlugin((prev) => {
-        const next = new Map(prev);
-        for (const [pid, layers] of updates.entries()) {
-          next.set(pid, layers);
-        }
-        return next;
-      });
+      if (updates.size > 0) {
+        setConfigurableLayersByPlugin((prev) => {
+          const next = new Map(prev);
+          for (const [pid, layers] of updates.entries()) {
+            next.set(pid, layers);
+          }
+          return next;
+        });
+      }
+      setDegradedCommonPluginIds(degradedCommonIds);
+      setAddLayerUnverifiedPlugins(
+        unprobed.filter((s) => unverifiedIds.has(s.item.pluginId)).map((s) => s.displayName),
+      );
       setAddLayerLoading(false);
     })();
 
     return () => controller.abort();
-  }, [addLayerOpen, pluginSummaries, apiClient, contextQuery, locale]);
+  }, [addLayerOpen, addLayerProbeNonce, pluginSummaries, apiClient, contextQuery, locale]);
 
   const unserializableSetFields = useMemo(
     () => findUnserializableSetFields(draftDoc),
@@ -801,18 +837,18 @@ export function ProfileEditorView({
     }));
   }, [includedLayers, pluginDisplayNames]);
 
-  // Candidate layers not yet added to the rail (obeying authoritative per-plugin configurableLayers when known)
+  // Candidate layers not yet added to the rail (strictly confirmed layers; never fall back to global platforms)
   const addableLayers = useMemo(() => {
     const includedSet = new Set(includedLayers);
     const items: Array<{ pluginId: string; displayName: string; layer: ConfigProfileLayer; key: string }> = [];
     for (const summary of pluginSummaries) {
       const authLayers = configurableLayersByPlugin.get(summary.item.pluginId);
       const layers: readonly ConfigProfileLayer[] =
-        authLayers != null
+        authLayers !== undefined
           ? authLayers
-          : summary.kind === 'command'
+          : degradedCommonPluginIds.has(summary.item.pluginId)
             ? ['common']
-            : ['common', ...availablePlatforms];
+            : [];
       for (const layer of layers) {
         const key = makeLayerKey(summary.item.pluginId, layer);
         if (!includedSet.has(key)) {
@@ -826,16 +862,20 @@ export function ProfileEditorView({
       }
     }
     return items;
-  }, [includedLayers, pluginSummaries, availablePlatforms, configurableLayersByPlugin]);
+  }, [includedLayers, pluginSummaries, configurableLayersByPlugin, degradedCommonPluginIds]);
+
+  const hasUnprobedPlugins = useMemo(
+    () => pluginSummaries.some((s) => !configurableLayersByPlugin.has(s.item.pluginId)),
+    [pluginSummaries, configurableLayersByPlugin],
+  );
+  const canOpenAddLayer = addableLayers.length > 0 || hasUnprobedPlugins;
 
   const activeAvailablePlatforms = useMemo<PlatformTarget[]>(() => {
-    if (!activePluginId) return availablePlatforms;
+    if (!activePluginId) return [];
     const authLayers = configurableLayersByPlugin.get(activePluginId);
-    if (authLayers != null) {
-      return authLayers.filter((l): l is PlatformTarget => l !== 'common');
-    }
-    return availablePlatforms;
-  }, [activePluginId, availablePlatforms, configurableLayersByPlugin]);
+    if (!authLayers) return [];
+    return authLayers.filter((l): l is PlatformTarget => l !== 'common');
+  }, [activePluginId, configurableLayersByPlugin]);
 
   function resolveRedactedField(pluginId: string, layer: ConfigProfileLayer, fieldKey: string): void {
     const key = makeRedactedFieldKey(pluginId, layer, fieldKey);
@@ -1600,11 +1640,11 @@ export function ProfileEditorView({
           <button
             type="button"
             className={`btn btn-soft ${styles.railAddBtn}`}
-            disabled={saving || addableLayers.length === 0}
+            disabled={saving || !canOpenAddLayer}
             onClick={() => setAddLayerOpen(true)}
           >
             <Icon name="plus" size="xs" />
-            <span>{addableLayers.length === 0 ? pm.editorRailAllAdded : pm.editorRailAddLayer}</span>
+            <span>{!canOpenAddLayer ? pm.editorRailAllAdded : pm.editorRailAddLayer}</span>
           </button>
 
           <div className={styles.railSensitiveNote}>
@@ -1621,7 +1661,7 @@ export function ProfileEditorView({
               <button
                 type="button"
                 className="btn btn-soft"
-                disabled={saving || addableLayers.length === 0}
+                disabled={saving || !canOpenAddLayer}
                 onClick={() => setAddLayerOpen(true)}
               >
                 <Icon name="plus" size="xs" />
@@ -1757,25 +1797,55 @@ export function ProfileEditorView({
         <p className="modal-copy">{pm.editorAddLayerDesc}</p>
         {addLayerLoading ? (
           <p className="modal-copy">{pm.editorAddLayerLoading}</p>
-        ) : addableLayers.length === 0 ? (
-          <p className="modal-copy">{pm.editorAddLayerEmpty}</p>
         ) : (
-          <div className={styles.pickList}>
-            {addableLayers.map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                className={styles.pickItem}
-                disabled={saving}
-                onClick={() => handleAddLayer(item.key)}
-              >
-                <span className={styles.pickItemTitle}>
-                  {item.displayName} · {formatLayerLabel(item.layer, locale)}
-                </span>
-                <span className={styles.pickItemAction}>{pm.editorAddLayerBtn}</span>
-              </button>
-            ))}
-          </div>
+          <>
+            {addLayerUnverifiedPlugins.length > 0 ? (
+              <div className={`${styles.receiptBar} ${styles.receiptWarn}`} role="alert">
+                <div className={styles.receiptBody}>
+                  <div className={styles.receiptTitle}>
+                    <Icon name="warning" size="xs" />
+                    <span>{pm.editorAddLayerUnverifiedTitle}</span>
+                  </div>
+                  <p className={styles.receiptCopy}>
+                    {formatProfileMessage(pm.editorAddLayerUnverifiedDesc, {
+                      plugins: addLayerUnverifiedPlugins.join(locale === 'zh-CN' ? '、' : ', '),
+                    })}
+                  </p>
+                </div>
+                <div className={styles.receiptActions}>
+                  <button
+                    type="button"
+                    className="btn btn-soft"
+                    onClick={() => setAddLayerProbeNonce((n) => n + 1)}
+                  >
+                    {pm.retryLoad}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            {addableLayers.length === 0 ? (
+              addLayerUnverifiedPlugins.length === 0 ? (
+                <p className="modal-copy">{pm.editorAddLayerEmpty}</p>
+              ) : null
+            ) : (
+              <div className={styles.pickList}>
+                {addableLayers.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    className={styles.pickItem}
+                    disabled={saving}
+                    onClick={() => handleAddLayer(item.key)}
+                  >
+                    <span className={styles.pickItemTitle}>
+                      {item.displayName} · {formatLayerLabel(item.layer, locale)}
+                    </span>
+                    <span className={styles.pickItemAction}>{pm.editorAddLayerBtn}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
         )}
       </ModalDialog>
 
