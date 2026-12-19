@@ -4,7 +4,7 @@
 
 ## 1. 用户预设、驱动体检与模型发现
 
-- **用户级预设（`aw.eval-config.v1`）**：路径查找优先级为 `--no-config` > `--config <file>` > `$AW_SKILL_EVAL_CONFIG` > OS 用户配置目录（POSIX 为 `$XDG_CONFIG_HOME/aw-skill-eval/config.json` 或 `$HOME/.config/aw-skill-eval/config.json`；Windows 为 `%XDG_CONFIG_HOME%` 或 `%APPDATA%` 下同路径）。**所有配置路径（含 `--config <file>`、`$AW_SKILL_EVAL_CONFIG` 与默认环境变量根）均须为不含 `..` 的绝对路径且拒绝符号链接，绝不回落当前目录**。`run`/`regrade` 等命令严格只读；缺目标或评判时先运行 `aw dev eval config show --json` 查看已有预设。
+- **用户级预设（`aw.eval-config.v1`）**：路径查找优先级为 `--no-config` > `--config <file>` > `$AW_SKILL_EVAL_CONFIG` > OS 用户配置目录（POSIX 为 `$XDG_CONFIG_HOME/aw-skill-eval/config.json` 或 `$HOME/.config/aw-skill-eval/config.json`；Windows 为 `%XDG_CONFIG_HOME%` 或 `%APPDATA%` 下同路径）。**所有配置路径（含 `--config <file>`、`$AW_SKILL_EVAL_CONFIG` 与默认环境变量根）均须为不含原始 `..` 段的绝对路径（命中即以 `invalidArguments` / 退出码 `2` 拒收）且拒绝符号链接，绝不回落当前目录**。`run`/`regrade` 等命令严格只读；缺目标或评判时先运行 `aw dev eval config show --json` 查看已有预设。
 - **驱动快查**：
   - `aw dev eval drivers inspect --json` 默认快查不启动模型探测子进程，返回 `available`、`acpPreset`、`credentialState`（`present` / `missing` / `unknown`，仅非侵入检查本地凭据文件或白名单环境变量存在性，不读正文；`acp/custom` 恒为 `unknown`）、`level`、`detectedUserSkills`、`judgeSafety` 与 `readonlyFsEnforced`。
   - 筛选单驱动时可直接传裸 `driver` 或 `driver/preset`（如 `codex` 或 `acp/custom`，无需编造 `:model`）；检查自定义 ACP 须**同时指定单目标 `acp/custom` 与 `--acp-command <arg>`**（以 `-` 开头的参数写作 `--acp-command=--flag`；省略目标仅传 `--acp-command` 会报 `invalidArguments`，缺命令则诚实返回不可用）。
@@ -43,7 +43,7 @@ Eval 引擎为每次 Trial 分配独立可写临时沙箱（`trialHome`、`trial
 ## 5. 物化模式、敏感配置与诊断边界
 
 - **同版锁定与版本核验**：用 `aw dev eval version --json` 核验当前 `aw` 绑定的 Eval 引擎版本与能力。
-- **敏感配置与脱敏**：用户配置、计划校验与 `aw dev eval materialize` 均双向拒绝敏感键名与敏感字符串值（`sensitiveConfigRejected`），所有成功、错误与诊断输出严格先全量脱敏再截断，绝不回显或落盘真实凭据原值。
+- **敏感配置与脱敏**：用户配置、计划校验与 `aw dev eval materialize` 均双向拒绝敏感键名与敏感字符串值（含通用 URL userinfo `://<userinfo>@`，报 `sensitiveConfigRejected`、退出码 `3`；脱敏输出为 `://[REDACTED]@`），所有成功、错误与诊断输出严格先全量脱敏再截断，绝不回显或落盘真实凭据原值。
 - **物化模式（`aw-plugins`）**：
   - `static`：多插件静态投影与非敏感配置；
   - `executable-aw-home`：含托管命令插件时生成隔离 `AW_HOME` 模板与命令选择器清单，每次 Trial 复制独立副本并由 `aw command run` 即时生成运行上下文；

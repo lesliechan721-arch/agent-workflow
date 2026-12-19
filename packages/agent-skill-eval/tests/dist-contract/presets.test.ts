@@ -382,8 +382,19 @@ it('preserves malformed UTF-8 even when replacement would produce a valid label'
 it('supports -h help, classifies unknown options as invalidArguments, and lists valid platforms on error', () => {
   const help = cli(['config', '-h'], 0, true);
   expect(Array.isArray(help.commands)).toBe(true);
-  expect(help.commands.some((line: string) => line.includes('doctor [--models]'))).toBe(true);
-  expect(help.commands.some((line: string) => line.includes('regrade') && line.includes('--allow-partial'))).toBe(true);
+  const command = (prefix: string) =>
+    help.commands.find((line: string) => line === prefix || line.startsWith(prefix + ' '));
+  expect(command('version')).toContain('--json');
+  expect(command('cases validate')).toEqual(expect.stringMatching(/--suite.*--json/));
+  expect(command('drivers inspect')).toEqual(
+    expect.stringMatching(/--agent.*--acp-command.*--models.*--config.*--no-config.*--json/),
+  );
+  expect(command('doctor')).toEqual(
+    expect.stringMatching(/--agent.*--acp-command.*--models.*--config.*--no-config.*--json/),
+  );
+  expect(command('config show')).toEqual(expect.stringMatching(/--config.*--no-config.*--json/));
+  expect(command('run')).toEqual(expect.stringMatching(/--allow-partial.*--allow-unrestricted-judge/));
+  expect(command('regrade')).toEqual(expect.stringMatching(/--allow-partial.*--allow-unrestricted-judge/));
   expect(cli(['config', '--unknown-flag'], 2, true)).toMatchObject({
     code: 'invalidArguments',
     message: expect.stringContaining('--unknown-flag'),
