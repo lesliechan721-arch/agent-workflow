@@ -136,6 +136,14 @@ it('maps independent AB/BA sessions, folds contradictions, excludes failures and
   expect(requests).toHaveLength(8);
 });
 
+it('keeps inline criteria beginning with a regular file and a slash', async () => {
+  const run = await fixture('single', ['a', 'b']);
+  const criteria = path.join(run, 'trials.json', 'readability');
+  const { prompts } = provider();
+  await compareRuns(run, { criteria });
+  expect(prompts[0]).toContain(criteria);
+});
+
 it('selects two cells explicitly, rejects mixed modes, ambiguous selections and overlapping destinations', async () => {
   const a = await fixture('a', ['a', 'b', 'c']);
   const runDirB = await fixture('b');

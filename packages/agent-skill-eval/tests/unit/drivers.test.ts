@@ -792,6 +792,16 @@ it('isolates OpenCode storage and forwards only supported provider keys for reda
   }
 });
 
+it('reports missing Copilot credentials when .copilot is a regular file', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    await fs.writeFile(path.join(box.cwd, '.copilot'), '');
+    expect(await credentialState({ driver: 'acp', acpPreset: 'copilot' }, { HOME: box.cwd })).toBe('missing');
+  } finally {
+    await box.dispose();
+  }
+});
+
 it.each(['token', 'keychain', 'missing'])('projects minimal Copilot %s authentication and isolation', async (mode) => {
   const box = await sandbox(path.resolve('evidence'));
   try {

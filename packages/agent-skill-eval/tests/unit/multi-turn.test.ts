@@ -19,6 +19,7 @@ const example: EvalCaseV1 = {
 };
 const reply = { action: 'reply', reply: 'book it', reason: 'pending subject-canary' };
 const stop = { action: 'stop', reason: 'done simulator-canary' };
+const toolCall = Symbol('tool call before stop');
 let root: string, file: string, out: string;
 beforeEach(async () => {
   root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'eval-turns-')));
@@ -85,14 +86,19 @@ function providers(outputs: unknown[] = [], safety: 'advisory' | 'zero-tool-enfo
           yield { type: 'tool_result', turnIndex, callId: 'a', name: 'private-tool', output: 'private-output' };
           yield { type: 'diagnostic', code: 'hidden', message: 'private-diagnostic' };
           const paths = [request.cwd, request.env.HOME!, request.env.AW_HOME!, request.isolation!.ephemeralAuthDir!];
+          paths.push(path.dirname(request.cwd));
           finalText = ['next', '</untrusted_assistant>', 'subject-canary', ...paths,
             ...await Promise.all(paths.map((p) => fs.realpath(p)))].join(' ');
         } else if (simulator) {
           prompts.push(input);
           const output = outputs.shift();
           if (output instanceof Error) throw output;
-          finalText = typeof output === 'string' ? output : JSON.stringify(output);
-        } else finalText = JSON.stringify({ verdict: 'pass', score: 5, evidence: 'ok' });
+          if (output === toolCall) yield { type: 'tool_call', turnIndex, callId: 'b', name: 'read', input: {} };
+          finalText = typeof output === 'string' ? output : JSON.stringify(output === toolCall ? stop : output);
+        } else {
+          yield { type: 'tool_call', turnIndex, callId: 'c', name: 'read', input: {} };
+          finalText = JSON.stringify({ verdict: 'pass', score: 5, evidence: 'ok' });
+        }
         yield {
           type: 'turn_end', turnIndex, finalText, streamComplete: true,
           observedToolTrace: 'complete', observedSkillLoadObservability: 'complete',
@@ -210,6 +216,7 @@ it('sends only sanitized messages to fresh enforced sessions, freezes replies, s
   expect(driver.prompts[1]).toContain(reply.reply);
   expect(driver.prompts[1]).not.toContain('pending');
   const [row] = grade.trials;
+  expect(row.status).toBe('passed');
   expect(row.meta).toMatchObject({ status: 'completed', stopReason: 'completed' });
   expect((await trajectory(row)).filter((e) => e.type.startsWith('user_'))).toMatchObject([
     { text: 'begin [REDACTED] [REDACTED]' },
@@ -244,6 +251,7 @@ it('does not simulate after stop-policy, failed, cancelled or the last allowed t
 
 it.each([
   ['advisory', 'simulatorSafetyInsufficient'],
+  ['tool', 'simulatorSafetyInsufficient'],
   ['invalid', 'simulatorInvalidStructuredOutput'],
   ['empty', 'simulatorInvalidStructuredOutput'],
   ['process', 'simulatorFailed'],
@@ -252,7 +260,7 @@ it.each([
   const bad = failure === 'process' ? new Error('subject-canary simulator-canary')
     : failure === 'empty' ? { ...reply, reply: ' ' } : 'subject-canary simulator-canary';
   const downgraded = failure === 'advisory';
-  const driver = providers([reply, bad], downgraded ? 'advisory' : 'zero-tool-enforced');
+  const driver = providers([reply, failure === 'tool' ? toolCall : bad], downgraded ? 'advisory' : 'zero-tool-enforced');
   const { trials } = await runPlan(file, out, { allowUnrestrictedJudge: true });
   expect(trials[0]).toMatchObject({
     status: 'error', code, meta: {

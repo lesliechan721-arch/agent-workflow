@@ -31,7 +31,7 @@ function collectCredentials(value: unknown, secrets: string[], key = ''): void {
 const homeOf = (env: NodeJS.ProcessEnv) => envValue(env, 'HOME') ?? envValue(env, 'USERPROFILE');
 async function exists(file: string) {
   return fs.lstat(file).catch((e: NodeJS.ErrnoException) => {
-    if (e.code !== 'ENOENT') throw e;
+    if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
   });
 }
 

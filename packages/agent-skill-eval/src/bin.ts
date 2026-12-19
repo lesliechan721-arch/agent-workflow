@@ -50,7 +50,7 @@ const RESERVED_RUN_ENTRIES = new Set([
   'comparisons',
 ]);
 
-// Loading selects one preset, but HTML must never replace any of them.
+// Loading selects one preset, but outputs must never occupy any config path.
 // Resolve each environment source independently, including under --no-config.
 function protectedConfigPaths(config?: string): Set<string> {
   const paths = new Set<string>();
@@ -69,13 +69,16 @@ function protectedConfigPaths(config?: string): Set<string> {
   return paths;
 }
 
-async function assertSafeHtmlOutput(
-  roots: string[], html: string, configPaths: ReadonlySet<string>, comparisonDir?: string,
-): Promise<void> {
-  await noLinks(html);
-  const target = await canonicalizeExistingAncestor(html);
-  const fold = process.platform === 'darwin' || process.platform === 'win32';
-  const file = fold ? target.toLowerCase() : target;
+function pathKey(target: string): string {
+  return process.platform === 'darwin' || process.platform === 'win32' ? target.toLowerCase() : target;
+}
+
+async function checkedOutput(input: string, label: string, configPaths: ReadonlySet<string>) {
+  const resolved = await checkedPath(input).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOTDIR') throw error;
+    throw new EvalError('invalidArguments', label + ' has a non-directory parent. Choose another path.', 2);
+  });
+  const key = pathKey(await canonicalizeExistingAncestor(resolved));
   for (const configPath of configPaths) {
     let config: string;
     try {
@@ -85,25 +88,35 @@ async function assertSafeHtmlOutput(
       if (code !== 'ENOTDIR' && code !== 'EACCES' && code !== 'ELOOP' && code !== 'EPERM') throw error;
       config = path.resolve(configPath);
     }
-    ensure(file !== (fold ? config.toLowerCase() : config), 'HTML output overlaps Eval config');
+    const reserved = pathKey(config);
+    ensure(!isPathInside(reserved, key) && !isPathInside(key, reserved),
+      label + ' overlaps Eval config. Choose another path.');
   }
+  return { resolved, key };
+}
+
+async function assertSafeHtmlOutput(
+  roots: string[], html: string, configPaths: ReadonlySet<string>, comparisonDir?: string,
+): Promise<string> {
+  const { resolved, key: file } = await checkedOutput(html, 'HTML output', configPaths);
   for (const root of roots) {
-    const runRoot = await canonicalizeExistingAncestor(root);
-    const base = fold ? runRoot.toLowerCase() : runRoot;
+    const base = pathKey(await canonicalizeExistingAncestor(root));
+    ensure(!isPathInside(file, base), 'HTML output overlaps a run directory. Choose another path.');
     if (!isPathInside(base, file)) continue;
     const first = path.relative(base, file).split(path.sep)[0].toLowerCase();
-    ensure(roots.length === 1 && first && !RESERVED_RUN_ENTRIES.has(first), 'HTML output overlaps frozen run data.');
+    ensure(roots.length === 1 && !RESERVED_RUN_ENTRIES.has(first), 'HTML output overlaps frozen run data.');
   }
   if (comparisonDir) {
-    const dir = await canonicalizeExistingAncestor(comparisonDir);
-    const first = path.relative(fold ? dir.toLowerCase() : dir, file).split(path.sep)[0].toLowerCase();
-    ensure(first && !['comparison.json', 'reveal-map.json', 'summary.json'].includes(first),
+    const dir = pathKey(await canonicalizeExistingAncestor(comparisonDir));
+    const first = path.relative(dir, file).split(path.sep)[0].toLowerCase();
+    ensure(!isPathInside(file, dir) && !['comparison.json', 'reveal-map.json', 'summary.json'].includes(first),
       'HTML output overlaps comparison artifacts.');
   }
-  const existing = await fs.lstat(path.resolve(html)).catch((error: NodeJS.ErrnoException) => {
+  const existing = await fs.lstat(resolved).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
   });
   ensure(!existing || existing.isFile(), 'HTML output file');
+  return resolved;
 }
 
 async function publishHtml(html: string, text: string) {
@@ -294,12 +307,13 @@ async function main() {
     strictIsolation: v['strict-isolation'],
     allowUnrestrictedJudge: v['allow-unrestricted-judge'],
   };
-  const html = v.html !== undefined && (!v['dry-run'] || cmd === 'compare') ? await checkedPath(v.html) : undefined;
-  const configPaths = html ? protectedConfigPaths(v.config) : new Set<string>();
+  const out = cmd === 'run' || cmd === 'compare' ? v.out : undefined;
+  const configPaths = v.html !== undefined || out !== undefined ? protectedConfigPaths(v.config) : new Set<string>();
+  if (out !== undefined) await checkedOutput(out, '--out', configPaths);
   const roots = cmd === 'compare' ? [sub, ...args] : [cmd === 'run' ? v.out : sub];
   const sources = roots.filter((root): root is string => !!root);
   const comparisonDir = cmd === 'compare' && args.length ? v.out : undefined;
-  if (html) await assertSafeHtmlOutput(sources, html, configPaths, comparisonDir);
+  const html = v.html === undefined ? undefined : await assertSafeHtmlOutput(sources, v.html, configPaths, comparisonDir);
   async function writeHtml(model: Parameters<typeof renderHtmlReport>[0]) {
     if (!html) return;
     const text = renderHtmlReport(scrub(model, redact));

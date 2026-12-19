@@ -465,7 +465,7 @@ aw dev eval report <run-dir> [--grade <id>] [--compare-grade <id>] [--compare <i
   - 临时认证目录与 OAuth token 在活命令检查与产物冻结前删除，严禁落盘于 `<runDir>`；轨迹、输出、Diff 与诊断落盘前均执行凭据脱敏；严禁向 `acp/custom` 透传其他驱动凭据。
 - **完全自包含冻结证据包（`<runDir>`，弱状态可删除重建）**：
   - 准备期原子发布只读文件：`plan.snapshot.json`（含全部已展开预设终值、`targetResolutionSource`、`resolvedTargetTier?` 与生效 `userSimulator?`）、`suites.snapshot.json`、`trials.json`、`expected-files/<caseDir>/`、`case-workspaces/<caseDir>/`、`case-path-fixtures/<caseDir>/` 与 `subjects/<variantId>/<platform>-<scope>/`；
-  - 每次 `(caseKey, cellId, attempt)` 独占写入并冻结 `trials/<caseDir>/<cellId>/attempt-<n>/`：`trial-meta.json`（含 `caseKey`、`caseExecutionDigest`、`subjectMaterializationDigest`、`driverId`/`driverVersion`、`requestedModel`/`requestedEffort?`/`observedModel`——协议未显式回传实测模型 ID 时 `observedModel` 诚实置 `null`，绝不以请求值冒充、`userSimulator?` 脱敏身份与 `simulatorUsage?`、`isolation`、`effectiveObservability`、`streamComplete`、`stopPolicy`/`stopReason`/`truncatedByStopPolicy`、`timing`、`executionUsage`、`status`、`cleanupConfirmed`、`diagnostics`）、`live-checks.json`、`trajectory.jsonl`（每轮用户输入记为 `user_turn`，模拟用户主动结束记为 `user_simulator_stop`）、`final-output.md`、`workspace-diff.json`、`workspace-diff.patch` 与 `artifacts/`；
+  - 每次 `(caseKey, cellId, attempt)` 独占写入并冻结 `trials/<caseDir>/<cellId>/attempt-<n>/`：`trial-meta.json`（含 `caseKey`、`caseExecutionDigest`、`subjectMaterializationDigest`、`driverId`/`driverVersion`、`requestedModel`/`requestedEffort?`/`observedModel`——协议未显式回传实测模型 ID 时 `observedModel` 诚实置 `null`，绝不以请求值冒充、`userSimulator?` 脱敏身份与 `usage?: { userSimulator }`、`isolation`、`effectiveObservability`、`streamComplete`、`stopPolicy`/`stopReason`/`truncatedByStopPolicy`、`timing`、`executionUsage`、`status`、`cleanupConfirmed`、`diagnostics`）、`live-checks.json`、`trajectory.jsonl`（每轮用户输入记为 `user_turn`，模拟用户主动结束记为 `user_simulator_stop`）、`final-output.md`、`workspace-diff.json`、`workspace-diff.patch` 与 `artifacts/`；
   - 评判产物独占写入 `grades/<gradeId>/`（`summary.json`、`grade.json`；若 `--suite` 传入新套件则同步冻结新 `suites.snapshot.json` 与 `expected-files/`），单运行盲评产物独占写入 `comparisons/<compareId>/`，均永不改写已冻结 Trial。
 
 ### 6.5 机械短路、发送前安全准入评判与唯一 Trial 终态规则
@@ -515,7 +515,7 @@ aw dev eval report <run-dir> [--grade <id>] [--compare-grade <id>] [--compare <i
   - 每题无偏指标（仅 `n >= k` 时计算，否则返回 `null`）：
     - `passAtK = 1 - C(n - c, k) / C(n, k)`
     - `passPowerK = C(c, k) / C(n, k)`
-  - 汇总附 `judgeOverride?`、`resolvedJudges`、`eligibleCases`、`totalCases`（`eligibleCases === 0` 时跨题均值输出 `null`）、`shortCircuitedCount`、`unscoredCount`、`errorCount`、`medianDurationMs`、`hostShared` 与三账分离用量（`usage.subject` / `usage.grader` / `usage.userSimulator`；`regrade` 复用冻结 `usage.userSimulator` 且新增模拟调用恒为 `0`）。
+  - 汇总附 `judgeOverride?`、`resolvedJudges`、`userSimulator?`、`eligibleCases`、`totalCases`（`eligibleCases === 0` 时跨题均值输出 `null`）、`shortCircuitedCount`、`unscoredCount`、`errorCount`、`medianDurationMs`、`hostShared` 与三账分离用量（`usage.subject` / `usage.grader` / `usage.userSimulator`；`regrade` 复用冻结 `usage.userSimulator` 且新增模拟调用恒为 `0`）。
 - **静态 HTML 报告（`aw dev eval report <runDir> --html <file>`）**：
   - 输出单文件离线静态 HTML（目标路径禁止符号链接且启动前与写出前两次校验多根保护，经原子临时文件重命名写入以支持重评刷新），内嵌 JSON 执行脚本安全转义（防 `</script>` 注入），DOM 渲染一律 `textContent` 防 XSS，单条 Diff/轨迹内联受长度上限保护并附相对路径；终端表与 HTML 报告均展示生效评判器（`resolvedJudges`）、目标 `requestedModel[@effort]`、三账用量与脱敏故障诊断，同时向后兼容不含新字段的历史 `grade.json`；支持 `--grade`、`--compare-grade`、`--compare <id>` 与 `--no-reveal`。
 

@@ -144,7 +144,8 @@ async function criteriaText(input?: string): Promise<string | undefined> {
     if (!stat) return input;
     ensure(stat.isFile(), '--criteria. Use plain text or a regular file.');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENAMETOOLONG') return input;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENAMETOOLONG' || code === 'ENOTDIR') return input;
     throw error;
   }
   return fs.readFile(file, 'utf8');

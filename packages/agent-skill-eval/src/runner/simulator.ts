@@ -25,8 +25,8 @@ export async function createSimulator(
   context: { root: string; timeoutMs: number; signal: AbortSignal },
 ) {
   // Capture aliases before the subject can change its working directories.
-  const dirs = [box.home, box.cwd, box.aw, box.auth];
-  const paths = [...dirs, ...await Promise.all(dirs.map((dir) => fs.realpath(dir)))];
+  const dirs = [box.home, box.cwd, box.aw, box.auth, box.root];
+  const paths = (await Promise.all(dirs.map(async (dir) => [dir, await fs.realpath(dir)]))).flat();
   const aliases = new Set(paths.flatMap((p) => [p, p.replaceAll('\\', '/')]));
   const clean = (text: string) => {
     for (const alias of aliases) text = text.replaceAll(alias, '[REDACTED]');

@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
@@ -3250,6 +3250,28 @@ it('freezes the first matching scripted branch and fallback and stops normally o
   }
 });
 
+it.each([
+  ['compare', 'a', 'b', '--out', 'report.html/results', '--html', 'report.html', '--dry-run'],
+  ['compare', 'a', 'b', '--out', 'report.html/results', '--html', 'report.html'],
+  ['run', '--plan', 'plan.json', '--out', 'report.html/results', '--html', 'report.html'],
+  ['compare', 'a', 'b', '--out', 'aw-skill-eval/config.json'],
+  ['run', '--plan', 'plan.json', '--out', 'aw-skill-eval/config.json/results'],
+  ['run', '--plan', 'plan.json', '--out', 'aw-skill-eval'],
+  ['compare', 'a', 'b', '--out', 'out', '--html', 'aw-skill-eval/config.json/blind.html'],
+])('rejects overlapping outputs before loading inputs in %s (case %#)', async (...args) => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'eval-overlap-')))
+  try {
+    const res = spawnSync(process.execPath, [path.resolve('dist/bin.js'), ...args, '--json', '--no-config'], {
+      cwd: root, encoding: 'utf8', env: { ...process.env, XDG_CONFIG_HOME: root },
+    })
+    expect(res.status, res.stdout).toBe(2)
+    expect(JSON.parse(res.stdout)).toMatchObject({ code: 'invalidArguments', message: expect.stringMatching(/HTML|config/) })
+    expect(await readdir(root)).toEqual([])
+  } finally {
+    await removeTempDir(root)
+  }
+})
+
 it('rejects comparison HTML paths overlapping either source, artifacts or any config before opening a judge', async () => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'compare-paths-')))
   try {
@@ -3259,6 +3281,7 @@ it('rejects comparison HTML paths overlapping either source, artifacts or any co
     for (const html of [
       'a/trials.json', 'a/comparisons/x', 'b/plan.snapshot.json', 'b/other.html',
       'out/comparison.json', 'out/summary.json', 'out/reveal-map.json', 'local.json', 'aw-skill-eval/config.json',
+      'local.json/blind.html',
     ]) {
       const res = spawnSync(process.execPath, [path.resolve('dist/bin.js'), 'compare', 'a', 'b',
         '--out', 'out', '--html', html, '--json', '--no-config'], {
