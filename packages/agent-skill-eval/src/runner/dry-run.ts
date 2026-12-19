@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { prepareCompare, type CompareOptions } from '../compare/index.js';
 import { judgeCapabilities } from '../drivers/index.js';
 import { credentialRisk, judgeAdmission } from '../grader/judge.js';
 import {
@@ -11,7 +12,7 @@ import {
 } from '../grader/index.js';
 import type { Plan } from '../plan/index.js';
 import { collectSuiteWarnings, type ResolvedCase } from '../suite/index.js';
-import type { EvalDryRunReportV1 as Report, EvalWarning, EvalSuiteV1 } from '../types.js';
+import type { AnonymousComparisonSummary, EvalDryRunReportV1 as Report, EvalWarning, EvalSuiteV1 } from '../types.js';
 import { dryRunText } from '../report/dry-run-text.js';
 import { prepareRun, type RunOptions } from './index.js';
 
@@ -25,7 +26,7 @@ interface Work {
 }
 
 export async function preview(
-  mode: Report['mode'],
+  mode: 'run' | 'regrade',
   plan: Plan,
   suites: EvalSuiteV1[],
   work: Work[],
@@ -309,4 +310,41 @@ export async function dryRunRegrade(root: string, options: GradeOptions = {}): P
     work.push({ c, cells, count });
   }
   return preview('regrade', plan, suites, work, [], options, warnings, path.resolve(root));
+}
+
+export type ComparePreview = Report & Pick<AnonymousComparisonSummary,
+  'skippedCases' | 'skippedPairs' | 'unmatchedCases'> & { readonly mode: 'compare'; readonly pairedCount: number };
+
+export async function dryRunCompare(runDir: string, options: CompareOptions = {}): Promise<ComparePreview> {
+  const { pairs, selectedCaseCount, alignment, policy, outputDir } = await prepareCompare(runDir, options, true);
+  const pairedCount = pairs.length;
+  const maxJudgeCalls = pairedCount * 2;
+  const autoAuthorizeLimit = 20;
+  const reasons = new Set<string>();
+  if (maxJudgeCalls > autoAuthorizeLimit) reasons.add('invocationLimitExceeded');
+  if (policy.shared) reasons.add('hostSharedIsolation');
+  if (policy.unsafe) reasons.add('judgeSafetyInsufficient');
+  if (options.allowPartial) reasons.add('allowPartial');
+  if (options.allowUnrestrictedJudge) reasons.add('allowUnrestrictedJudge');
+  if (options.includeTrajectory) reasons.add('compareTrajectoryLeakRisk');
+  for (const w of alignment.warnings) if (w.severity === 'blocking') reasons.add(w.code);
+  const command = policy.judge.acpCommand;
+  if (command) reasons.add('externalSideEffects');
+  const report: Omit<ComparePreview, 'humanSummary'> = {
+    schemaVersion: 'aw.eval-dry-run.v1', mode: 'compare', autoAuthorizeLimit, outputDir,
+    suites: [], variants: [], targets: [], resolvedSuites: [], judges: [policy.info],
+    pairedCount, selectedCaseCount, applicableCellCount: pairedCount ? 2 : 0, trials: pairedCount,
+    completedFrozenTrials: pairedCount * 2, ...alignment,
+    estimatedCalls: {
+      subjectTrials: 0, maxSubjectTurns: 0, maxJudgeCalls, maxUserSimulatorCalls: 0,
+      maxEngineInvocations: maxJudgeCalls, hasMultiTurn: false, hasShortCircuitableRubrics: false,
+    },
+    sideEffects: {
+      setupCommands: [], pathPrepend: [], commandChecks: [], awMaterializeVariants: [],
+      acpCommands: command ? [{ role: 'judge', ref: 'compare', command }] : [],
+      hasAnyExternalSideEffects: !!command,
+    },
+    blockingReasons: [...reasons], canAutoAuthorizeForExplicitUserRequest: !reasons.size,
+  };
+  return { ...report, humanSummary: dryRunText(report) };
 }

@@ -1,4 +1,4 @@
-export const REPORT_CSS = `:root {
+const BASE_CSS = `:root {
   --bg-canvas: #fafafa;
   --bg-surface: #ffffff;
   --bg-subtle: #f4f5f7;
@@ -64,6 +64,86 @@ input:focus-visible,
   outline-offset: 2px;
 }
 
+`;
+
+const BLIND_CSS = `.blind-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.blind-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 14px 16px;
+}
+
+.blind-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.blind-head-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
+.blind-case { font-size: 13.5px; font-weight: 600; color: var(--ink-1); }
+
+.blind-winner {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pass-ink);
+  background: #edf8f1;
+  padding: 2px 8px;
+  border-radius: 4px;
+}
+
+.blind-winner.is-tie { color: var(--ink-2); background: var(--bg-subtle); }
+.blind-gap { margin: 0; font-size: 12.5px; color: var(--ink-2); }
+
+.blind-revealed {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line-strong);
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.blind-snippets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.snippet-box {
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-canvas);
+  font-size: 12.5px;
+}
+
+.snippet-head { font-weight: 600; color: var(--ink-1); margin-bottom: 4px; }
+.snippet-text { margin: 0; color: var(--ink-2); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.blind-gap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.blind-winner.is-bias { color: var(--warn-ink); background: var(--warn-soft); }
+.blind-totals { font-weight: 600; color: var(--ink-2); margin: 12px 0; }
+`;
+
+export const REPORT_CSS = `${BASE_CSS}
 .num { font-variant-numeric: tabular-nums; }
 .mono { font-family: var(--font-mono); }
 
@@ -575,7 +655,7 @@ input:focus-visible,
 .cell-excl .cell-tag { font-size: 12px; color: var(--excl-ink); }
 
 .cell-cost .cell-main { font-size: 13.5px; font-weight: 500; color: var(--ink-1); }
-.cell-cost .cell-tag { font-size: 12px; color: var(--ink-quiet); }
+.cell-cost .cell-tag { white-space: normal; font-size: 12px; color: var(--ink-quiet); }
 
 .regrade-dot {
   display: inline-block;
@@ -959,76 +1039,7 @@ input:focus-visible,
   word-break: break-all;
 }
 
-/* A/B Blind Cards (Wave 3) */
-.blind-list {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.blind-card {
-  background: var(--bg-surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  padding: 14px 16px;
-}
-
-.blind-card-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.blind-head-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-bottom: 4px;
-}
-
-.blind-case { font-size: 13.5px; font-weight: 600; color: var(--ink-1); }
-
-.blind-winner {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--pass-ink);
-  background: #edf8f1;
-  padding: 2px 8px;
-  border-radius: 4px;
-}
-
-.blind-winner.is-tie { color: var(--ink-2); background: var(--bg-subtle); }
-.blind-gap { margin: 0; font-size: 12.5px; color: var(--ink-2); }
-
-.blind-revealed {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--line-strong);
-  display: flex;
-  gap: 14px;
-  flex-wrap: wrap;
-  font-size: 12.5px;
-}
-
-.blind-snippets {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.snippet-box {
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--bg-canvas);
-  font-size: 12.5px;
-}
-
-.snippet-head { font-weight: 600; color: var(--ink-1); margin-bottom: 4px; }
-.snippet-text { margin: 0; color: var(--ink-2); line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+${BLIND_CSS}
 
 /* Footer */
 .footer {
@@ -1048,9 +1059,6 @@ input:focus-visible,
 @media (max-width: 900px) {
   .a-score-strip {
     grid-template-columns: repeat(var(--strip-cols-md, 2), minmax(0, 1fr));
-  }
-  .blind-snippets {
-    grid-template-columns: 1fr;
   }
 }
 
@@ -1077,6 +1085,184 @@ input:focus-visible,
   .drawer-head, .drawer-body { padding-left: 18px; padding-right: 18px; }
   .footer { padding: 0 16px 28px; }
 }`;
+
+const DOM_HELPERS = `  function el(tag, props, children) {
+    var node = document.createElement(tag);
+    if (props) {
+      if (props.className) node.className = props.className;
+      if (props.id) node.id = props.id;
+      if (props.text != null) node.textContent = String(props.text);
+      if (props.type) node.type = props.type;
+      if (props.title) node.title = props.title;
+      if (props.disabled) node.disabled = true;
+      if (props.checked != null) node.checked = Boolean(props.checked);
+      if (props.attrs) {
+        Object.keys(props.attrs).forEach(function (k) {
+          if (props.attrs[k] != null) node.setAttribute(k, String(props.attrs[k]));
+        });
+      }
+      if (props.style) {
+        Object.keys(props.style).forEach(function (k) {
+          if (k.indexOf('--') === 0) node.style.setProperty(k, String(props.style[k]));
+          else node.style[k] = String(props.style[k]);
+        });
+      }
+    }
+    if (Array.isArray(children)) {
+      children.forEach(function (child) {
+        if (child == null || child === false) return;
+        if (typeof child === 'string' || typeof child === 'number') {
+          node.appendChild(document.createTextNode(String(child)));
+        } else {
+          node.appendChild(child);
+        }
+      });
+    }
+    return node;
+  }
+
+  function clear(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+`;
+
+// The blind export embeds only this card renderer, never the reveal handlers or matrix script.
+const BLIND_CARDS = `
+  function buildBlindCard(bp) {
+    var view = bp.revealable ? revealView(bp) : {};
+    function snippet(side, name) {
+      return el('div', { className: 'snippet-box' }, [
+        el('div', { className: 'snippet-head', text: name }),
+        el('p', { className: 'snippet-text', text: side.snippet })
+      ]);
+    }
+    return el('article', { className: 'blind-card' }, [
+      el('div', { className: 'blind-card-top' }, [
+        el('div', { className: 'blind-head-line' }, [
+          el('span', { className: 'blind-case', text: bp.caseTitle || bp.caseKey }),
+          el('span', {
+            className: 'blind-winner' + (bp.winner === 'tie' || bp.winner === 'error' ? ' is-tie' : ''),
+            text: bp.winnerText
+          }),
+          bp.positionBiasDetected && el('span', { className: 'blind-winner is-bias', text: '位置偏差' })
+        ]),
+        view.action
+      ]),
+      el('p', { className: 'blind-gap', text: bp.summary }),
+      view.names,
+      el('details', { className: 'fold' }, [
+        el('summary', { text: '查看对比片段' }),
+        el('div', { className: 'fold-body blind-snippets' }, [
+          snippet(bp.sideA, '候选甲'), snippet(bp.sideB, '候选乙')
+        ])
+      ])
+    ]);
+  }
+  function renderBlindList(host) {
+    if (COMPARISONS.some(function (bp) { return bp.revealable; })) renderRevealOverview(host);
+    host.appendChild(el('div', { className: 'blind-list' }, COMPARISONS.map(buildBlindCard)));
+  }
+`;
+
+const REVEAL_ACTIONS = `
+  function sourceName(side) {
+    return side.label || (COL_MAP[side.cellId] || {}).label || side.cellId;
+  }
+  function revealView(bp) {
+    var shown = Boolean(state.revealedPairs[bp.id]);
+    return {
+      action: el('button', {
+        type: 'button', className: 'quiet-action', text: shown ? '恢复盲评' : '揭晓来源',
+        attrs: { 'data-reveal-pair': bp.id, 'aria-pressed': String(shown) }
+      }),
+      names: shown && el('div', { className: 'blind-revealed' }, [
+        el('strong', { text: '候选甲 · ' + sourceName(bp.sideA) }),
+        el('strong', { text: '候选乙 · ' + sourceName(bp.sideB) })
+      ])
+    };
+  }
+  function allShown() {
+    return COMPARISONS.every(function (bp) { return state.revealedPairs[bp.id]; });
+  }
+  function renderRevealOverview(host) {
+    host.appendChild(el('button', {
+      type: 'button', className: 'quiet-action', id: 'reveal-all-blind',
+      text: allShown() ? '全部恢复双盲' : '全部揭晓来源'
+    }));
+    if (!allShown()) return;
+    var totals = new Map();
+    COMPARISONS.forEach(function (bp) {
+      ['A', 'B'].forEach(function (side) {
+        var name = sourceName(bp['side' + side]);
+        var stats = totals.get(name) || { wins: 0, losses: 0, ties: 0 };
+        totals.set(name, stats);
+        if (bp.winner === 'error') return;
+        if (bp.winner === 'tie') stats.ties++;
+        else if (bp.winner === side) stats.wins++;
+        else stats.losses++;
+      });
+    });
+    totals.forEach(function (stats, name) {
+      host.appendChild(el('div', {
+        className: 'blind-totals',
+        text: name + ' · ' + stats.wins + ' 胜 / ' + stats.losses + ' 负 / ' + stats.ties + ' 平'
+      }));
+    });
+  }
+  function toggleReveal(node) {
+    var btn = node.closest('[data-reveal-pair]');
+    if (btn) {
+      var id = btn.getAttribute('data-reveal-pair');
+      state.revealedPairs[id] = !state.revealedPairs[id];
+    } else if (node.closest('#reveal-all-blind')) {
+      var next = !allShown();
+      COMPARISONS.forEach(function (bp) { state.revealedPairs[bp.id] = next; });
+    } else return false;
+    return true;
+  }
+`;
+
+export const COMPARISON_CSS = `${BASE_CSS}
+${BLIND_CSS}
+#app { max-width: 960px; margin: auto; padding: clamp(16px, 4vw, 48px); }
+h1 { margin: 0; font-size: 24px; }
+.blind-list { margin-top: 18px; }
+.blind-case { font-size: 16px; }
+.blind-gap { line-height: 1.7; }
+.fold { margin-top: 14px; }
+summary { cursor: pointer; color: var(--accent); margin-bottom: 10px; }
+.quiet-action { cursor: pointer; background: var(--bg-surface); color: var(--accent);
+  border: 1px solid var(--accent-line); border-radius: 6px; padding: 6px 12px; }
+.quiet-action:hover { background: var(--accent-soft); }
+`;
+
+export function comparisonScript(blindOnly: boolean) {
+  return `(function () {
+  'use strict';
+  var MODEL = JSON.parse(document.getElementById('report-data').textContent);
+  var COMPARISONS = MODEL.comparisons;
+  var app = document.getElementById('app');
+  ${DOM_HELPERS}
+  ${BLIND_CARDS}
+  ${blindOnly ? '' : REVEAL_ACTIONS + `
+  var state = { revealedPairs: Object.create(null) };
+  var COL_MAP = Object.create(null);
+  document.addEventListener('click', function (e) {
+    if (toggleReveal(e.target)) draw();
+  });`}
+  function draw() {
+    clear(app);
+    var s = MODEL.summary;
+    app.appendChild(el('h1', { text: MODEL.compareTitle }));
+    app.appendChild(el('p', { className: 'blind-totals', text: '${blindOnly ? '纯盲导出模式 · ' : ''}' +
+      s.totalPairs + ' 对 · ' + s.decisivePairs + ' 对分出胜负 · ' + s.ties + ' 平局（含 ' +
+      s.positionBiasCount + ' 对位置偏差） · ' + s.errorPairs + ' 出错 · ' + s.skippedPairs + ' 跳过' }));
+    s.warnings.forEach(function (w) { app.appendChild(el('p', { text: w.message })); });
+    renderBlindList(app);
+  }
+  draw();
+})();`;
+}
 
 export const REPORT_SCRIPT = `(function () {
   'use strict';
@@ -1130,44 +1316,7 @@ export const REPORT_SCRIPT = `(function () {
   var lastTriggerEl = null;
   var activeHostBtn = null;
 
-  function el(tag, props, children) {
-    var node = document.createElement(tag);
-    if (props) {
-      if (props.className) node.className = props.className;
-      if (props.id) node.id = props.id;
-      if (props.text != null) node.textContent = String(props.text);
-      if (props.type) node.type = props.type;
-      if (props.title) node.title = props.title;
-      if (props.disabled) node.disabled = true;
-      if (props.checked != null) node.checked = Boolean(props.checked);
-      if (props.attrs) {
-        Object.keys(props.attrs).forEach(function (k) {
-          if (props.attrs[k] != null) node.setAttribute(k, String(props.attrs[k]));
-        });
-      }
-      if (props.style) {
-        Object.keys(props.style).forEach(function (k) {
-          if (k.indexOf('--') === 0) node.style.setProperty(k, String(props.style[k]));
-          else node.style[k] = String(props.style[k]);
-        });
-      }
-    }
-    if (Array.isArray(children)) {
-      children.forEach(function (child) {
-        if (child == null || child === false) return;
-        if (typeof child === 'string' || typeof child === 'number') {
-          node.appendChild(document.createTextNode(String(child)));
-        } else {
-          node.appendChild(child);
-        }
-      });
-    }
-    return node;
-  }
-
-  function clear(node) {
-    while (node.firstChild) node.removeChild(node.firstChild);
-  }
+${DOM_HELPERS}
 
   function svgIcon(kind, cls) {
     var svg = document.createElementNS(SVG_NS, 'svg');
@@ -1256,17 +1405,16 @@ export const REPORT_SCRIPT = `(function () {
     return (usage.inputTokens || 0) + (usage.outputTokens || 0) + (usage.thinkingTokens || 0);
   }
 
-  function formatUsageCost(subjectUsage, graderUsage, divisor) {
-    var n = divisor > 0 ? divisor : 1;
-    var cost = ((subjectUsage && subjectUsage.costUsd) || 0) + ((graderUsage && graderUsage.costUsd) || 0);
-    var hasCost = (subjectUsage && typeof subjectUsage.costUsd === 'number') || (graderUsage && typeof graderUsage.costUsd === 'number');
-    if (hasCost) return '$' + (cost / n).toFixed(3);
-    var tok = totalTokens(subjectUsage) + totalTokens(graderUsage);
-    if (tok > 0) {
-      var avg = Math.round(tok / n);
+  function formatUsageCost(usage, divisor) {
+    function cost(item) {
+      if (item && typeof item.costUsd === 'number') return '$' + (item.costUsd / divisor).toFixed(3);
+      var tok = totalTokens(item);
+      if (!tok) return '—';
+      var avg = Math.round(tok / divisor);
       return avg >= 1000 ? (avg / 1000).toFixed(1) + 'k tok' : avg + ' tok';
     }
-    return '—';
+    if (!usage) return '—';
+    return '被测 ' + cost(usage.subject) + ' · 模拟用户 ' + cost(usage.userSimulator) + ' · 评判 ' + cost(usage.grader);
   }
 
   function formatBytes(bytes) {
@@ -1407,7 +1555,7 @@ export const REPORT_SCRIPT = `(function () {
 
     var medianDurationMs = caseStat ? caseStat.medianDurationMs : null;
     var costText = caseStat
-      ? formatUsageCost(caseStat.usage && caseStat.usage.subject, caseStat.usage && caseStat.usage.grader, trials.length || 1)
+      ? formatUsageCost(caseStat.usage, trials.length || 1)
       : '—';
 
     return {
@@ -1561,67 +1709,8 @@ export const REPORT_SCRIPT = `(function () {
     return { line: line, sub: sub };
   }
 
-  function buildBlindCard(bp) {
-    var revealed = Boolean(state.revealedPairs[bp.id]);
-    var colA = COL_MAP[bp.sideA && bp.sideA.cellId];
-    var colB = COL_MAP[bp.sideB && bp.sideB.cellId];
-    var nameA = colA ? colA.label : (bp.sideA && bp.sideA.cellId) || 'A';
-    var nameB = colB ? colB.label : (bp.sideB && bp.sideB.cellId) || 'B';
-    var labelA = revealed ? '候选甲（' + nameA + '）' : '候选甲';
-    var labelB = revealed ? '候选乙（' + nameB + '）' : '候选乙';
-
-    var revealBtn = el('button', {
-      type: 'button',
-      className: 'quiet-action',
-      attrs: { 'data-reveal-pair': bp.id, 'aria-pressed': revealed ? 'true' : 'false' }
-    }, [svgIcon('eye'), revealed ? '恢复盲评' : '揭晓来源']);
-
-    var cardChildren = [
-      el('div', { className: 'blind-card-top' }, [
-        el('div', null, [
-          el('div', { className: 'blind-head-line' }, [
-            el('span', { className: 'blind-case', text: bp.caseTitle || bp.caseKey }),
-            el('span', {
-              className: 'blind-winner' + (bp.winner === 'tie' ? ' is-tie' : ''),
-              text: bp.winnerText || (bp.winner === 'tie' ? '平局' : bp.winner === 'A' ? '候选甲胜出' : '候选乙胜出')
-            })
-          ]),
-          el('p', { className: 'blind-gap', text: bp.summary || '' })
-        ]),
-        revealBtn
-      ])
-    ];
-
-    if (revealed) {
-      cardChildren.push(el('div', { className: 'blind-revealed' }, [
-        el('span', null, ['候选甲：', el('strong', { text: nameA })]),
-        el('span', null, ['候选乙：', el('strong', { text: nameB })])
-      ]));
-    }
-
-    var foldBody = el('div', { className: 'fold-body' }, [
-      el('div', { className: 'blind-snippets' }, [
-        el('div', { className: 'snippet-box' }, [
-          el('div', { className: 'snippet-head', text: labelA }),
-          el('p', { className: 'snippet-text', text: (bp.sideA && bp.sideA.snippet) || '' })
-        ]),
-        el('div', { className: 'snippet-box' }, [
-          el('div', { className: 'snippet-head', text: labelB }),
-          el('p', { className: 'snippet-text', text: (bp.sideB && bp.sideB.snippet) || '' })
-        ])
-      ])
-    ]);
-
-    cardChildren.push(el('details', { className: 'fold' }, [
-      el('summary', null, [
-        el('span', { text: '查看对比片段' }),
-        el('span', { className: 'fold-caret' }, [svgIcon('chevR')])
-      ]),
-      foldBody
-    ]));
-
-    return el('article', { className: 'blind-card' }, cardChildren);
-  }
+${REVEAL_ACTIONS}
+${BLIND_CARDS}
 
   function renderDrawerCell(grade, caseObj, col) {
     var trials = trialsForCell(grade, caseObj.caseKey, col.id);
@@ -1679,7 +1768,11 @@ export const REPORT_SCRIPT = `(function () {
     });
     var metaText = [
       formatDuration(t.meta && t.meta.timing ? t.meta.timing.durationMs : null),
-      formatUsageCost(t.meta && t.meta.executionUsage, graderUsage, 1),
+      formatUsageCost({
+        subject: t.meta && t.meta.executionUsage,
+        userSimulator: t.meta && t.meta.usage && t.meta.usage.userSimulator,
+        grader: graderUsage
+      }, 1),
       judgeCalls + ' 次评判'
     ].join(' · ');
 
@@ -1933,17 +2026,10 @@ export const REPORT_SCRIPT = `(function () {
       drawerSub.textContent = col.label + ' · ' + isolationLabel(iso) + ' · 通过率 ' + (st.rate != null ? st.rate + '%' : '—');
       renderDrawerCell(grade, caseObj, col);
     } else if (state.drawerMode === 'blind' && COMPARISONS.length > 0) {
-      var allRevealed = COMPARISONS.every(function (bp) { return Boolean(state.revealedPairs[bp.id]); });
       drawerTitle.textContent = 'A/B 双盲对比（' + COMPARISONS.length + '）';
       drawerSub.textContent = '匿名化与位置偏差校正对比 · 点击揭晓对应组合';
       clear(drawerBody);
-      drawerBody.appendChild(el('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, [
-        el('button', { type: 'button', className: 'quiet-action', id: 'reveal-all-blind' }, [
-          svgIcon('eye'),
-          allRevealed ? '全部恢复双盲' : '全部揭晓来源'
-        ])
-      ]));
-      drawerBody.appendChild(el('div', { className: 'blind-list' }, COMPARISONS.map(buildBlindCard)));
+      renderBlindList(drawerBody);
     }
   }
 
@@ -2088,6 +2174,7 @@ export const REPORT_SCRIPT = `(function () {
       strip.appendChild(el('div', { className: 'a-score-col' }, [
         el('div', { className: 'a-score-head' }, headChildren),
         el('div', { className: 'a-score-row' }, rowChildren),
+        el('div', { className: 'a-score-note', text: formatUsageCost(st.usage, 1) }),
         el('div', { className: 'score-bar-track', attrs: { 'aria-hidden': 'true' } }, [
           el('div', { className: 'score-bar-fill ' + barCls, style: { width: (rate != null ? rate : 0) + '%' } })
         ])
@@ -2301,18 +2388,7 @@ export const REPORT_SCRIPT = `(function () {
       syncDrawer();
       return;
     }
-    var revealBtn = target.closest('[data-reveal-pair]');
-    if (revealBtn) {
-      var pid = revealBtn.getAttribute('data-reveal-pair');
-      state.revealedPairs[pid] = !state.revealedPairs[pid];
-      syncDrawer();
-      return;
-    }
-    if (target.closest('#reveal-all-blind')) {
-      var allRev = COMPARISONS.every(function (bp) { return Boolean(state.revealedPairs[bp.id]); });
-      COMPARISONS.forEach(function (bp) { state.revealedPairs[bp.id] = !allRev; });
-      syncDrawer();
-    }
+    if (toggleReveal(target)) syncDrawer();
   });
 
   document.addEventListener('change', function (e) {

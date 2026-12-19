@@ -45,6 +45,8 @@ it('accepts a minimal suite through the published bin and exposes the same ident
       'resolveJudgeSpecOrPreset',
       'dryRunPlan',
       'dryRunRegrade',
+      'dryRunCompare',
+      'compareRuns',
       'regrade',
       'getDriver',
       'prepareWindowsJobHelper',
@@ -134,10 +136,15 @@ it('exposes the standalone CLI version and capabilities via the public bin entry
     const json = spawnSync(process.execPath, [entry, command, '--json'], { encoding: 'utf8' });
     expect(json.status, json.stdout + json.stderr).toBe(0);
     expect(json.stderr).toBe('');
-    expect(JSON.parse(json.stdout)).toEqual({ name, version, capabilities: ['aw.eval-cli.v2'] });
+    expect(JSON.parse(json.stdout)).toEqual({ name, version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3'] });
   }
   const help = spawnSync(process.execPath, ['dist/bin.js', '--help'], { encoding: 'utf8' });
   expect(help.status).toBe(0);
+  const compare = spawnSync(process.execPath, [entry, 'compare', '--help'], { encoding: 'utf8' });
+  expect(compare.status).toBe(0);
+  const { commands } = JSON.parse(compare.stdout);
+  expect(commands).toHaveLength(13);
+  expect(commands).toContainEqual(expect.stringMatching(/^compare .*--cells .*--out .*--no-reveal/u));
   expect(JSON.parse(help.stdout).commands).toEqual(expect.arrayContaining([
     expect.stringMatching(/^version(?: |$)/u),
   ]));

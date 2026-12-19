@@ -32,6 +32,15 @@ function impact(report: Preview): string[] {
   if (conflicts.length) notes.add('请隔离同名技能 ' + conflicts.join('、') + ' 后重试');
   for (const w of report.warnings) {
     switch (w.code) {
+      case 'compareSimulatorMismatch':
+        notes.add('两侧模拟用户不同，可能影响对比结果');
+        break;
+      case 'compareUnmatchedCases':
+        notes.add('两侧用例不同，仅比较共同用例');
+        break;
+      case 'compareTrajectoryLeakRisk':
+        notes.add('轨迹摘要可能暴露候选来源');
+        break;
       case 'targetTierMismatch': {
         const tier = report.suites.find((s) => s.id === w.ref)?.targetTier;
         notes.add(w.ref + ' 推荐 ' + tier + ' 档，与当前选择不符，可切换档位或继续');
@@ -118,8 +127,14 @@ export function dryRunText(report: Preview): string {
       : '需要确认';
   const judges = [...new Set(report.judges.flatMap((j) => (j.agent ? [model(j.agent)] : [])))];
   const judge = judges.length ? '，评判用 ' + judges.join('、') : '';
-  const lines = [(run ? '运行评测' : '离线重评，不重跑被测模型') + '（' + decision + '）'];
-  if (run) {
+  const compare = report.mode === 'compare';
+  const lines = [(compare ? '离线双盲对比' : run ? '运行评测' : '离线重评，不重跑被测模型') + '（' + decision + '）'];
+  if (compare) {
+    lines.push('对齐 ' + report.selectedCaseCount + ' 道用例，配成 ' + maxJudgeCalls / 2 +
+      ' 对，正反双序最多评判 ' + maxJudgeCalls + ' 次' + judge);
+    lines.push('不重跑被测模型，不发送来源标签' +
+      (report.warnings.some((w) => w.code === 'compareTrajectoryLeakRisk') ? '，附脱敏轨迹摘要' : '或轨迹'));
+  } else if (run) {
     const suites = report.suites.map((s) => s.targetSkill ?? s.title ?? s.id).join('、');
     const variants = report.variants.map((v) => v.label ?? v.id).join(' / ');
     const tier = report.resolvedTargetTier ? '按 ' + report.resolvedTargetTier + ' 档选择 ' : '';

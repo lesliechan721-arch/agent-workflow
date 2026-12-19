@@ -463,7 +463,7 @@ describe('r2 Variant A HTML report', () => {
     expect(html).toContain('../eval-run/' + trialRel + '/workspace-diff.patch');
   });
 
-  it('hides A/B blind comparison button in Wave 1 when no comparisons exist and embeds multi-grade regrade & empty-sample pass@k/pass^k data', async () => {
+  it('hides A/B blind comparison button when no comparisons exist and embeds multi-grade regrade & empty-sample pass@k/pass^k data', async () => {
     const root = await makeTempDir();
     const runDir = path.join(root, 'multi-grade-run');
     const t1Path = 'trials/s__c1__11111111/base__codex/attempt-1';
@@ -526,6 +526,8 @@ describe('r2 Variant A HTML report', () => {
       v1Trials[2]!,
     ];
 
+    v1Trials[0].meta!.usage = { userSimulator: { costUsd: 0.012 } };
+    v1Trials[0].checks[0].usage = { costUsd: 0.006 };
     const v1 = makeGrade('v1', v1Trials, 3);
     const v2 = makeGrade('v2', v2Trials, 3);
     const agent = { driver: 'pi', model: 'reviewer', effort: 'low' } as const;
@@ -592,10 +594,16 @@ describe('r2 Variant A HTML report', () => {
     const select = dom.document.getElementById('regrade-select')!;
     select.value = 'v1';
     dom.change(select);
+    dom.click(dom.root.querySelector('[data-metric="cost"]')!);
+    const cost = dom.root.querySelector('.matrix-cell-btn')!;
+    expect(cost.textContent).toMatch(/被测.*0\.021.*模拟用户.*0\.004.*评判.*0\.002/);
+    dom.click(cost);
+    dom.click(dom.root.querySelector('[data-pick-trial="0"]')!);
+    expect(dom.root.querySelector('.trial-meta')!.textContent).toMatch(/被测.*0\.021.*模拟用户.*0\.012.*评判.*0\.006/);
     expect(dom.document.getElementById('brand-meta')!.textContent).not.toContain('reviewer');
   });
 
-  it('ignores stray Wave 3 comparisons/pairs.json in Wave 1 and renders zero-valid-sample grades without error', async () => {
+  it('ignores stray comparisons/pairs.json and renders zero-valid-sample grades without error', async () => {
     const root = await makeTempDir();
     const runDir = path.join(root, 'wave1-ignore-pairs-run');
     const trialRel = 'trials/s__c1__11111111/a__codex/attempt-1';
@@ -634,7 +642,6 @@ describe('r2 Variant A HTML report', () => {
       }),
     );
     await fs.writeFile(path.join(runDir, 'grades', 'v1', 'grade.json'), JSON.stringify(grade));
-    // Stray comparisons/pairs.json must not be loaded in Wave 1
     await fs.writeFile(
       path.join(runDir, 'comparisons', 'cmp-1', 'pairs.json'),
       JSON.stringify([{ id: 'p1', caseKey: 's::c1', winner: 'A', summary: 'stale', sideA: { cellId: 'a__codex', snippet: 'A' }, sideB: { cellId: 'a__codex', snippet: 'B' } }]),
@@ -796,4 +803,53 @@ describe('r2 Variant A HTML report', () => {
     dom.click(dom.root.querySelector('[data-open-cell="s1::restricted-fail"]')!);
     expect(drawerBody.querySelectorAll('.unrestricted-badge')).toHaveLength(0);
   });
+});
+
+it('shows bias and order details, reveals wins by real source only on request, and omits controls from blind exports', () => {
+  const a = { cellId: 'same', label: 'Old · Same', snippet: '<first>' };
+  const b = { cellId: 'same', label: 'New · Same', snippet: 'second' };
+  const summary = {
+    totalPairs: 3, validPairs: 3, ties: 1, positionBiasCount: 1, errorPairs: 0, decisivePairs: 2, skippedPairs: 0,
+    skippedCases: [], unmatchedCases: [], warnings: [], resolvedJudge: { driver: 'pi' }, usage: {},
+  } as const;
+  const pair = {
+    id: '1', caseKey: 's::c', winner: 'A', winnerText: '甲胜', summary: '正序 first，反序 second',
+    positionBiasDetected: false, revealable: true, sideA: a, sideB: b,
+  } as const;
+  const model = {
+    mode: 'compare-only', blindOnly: false, compareTitle: 'A/B 双盲对比', summary,
+    comparisons: [pair, { ...pair, id: '2', winner: 'B', sideA: b, sideB: a },
+      { ...pair, id: '3', winner: 'tie', winnerText: '平局', positionBiasDetected: true }],
+  } as const;
+  const dom = mountReportDom(renderHtmlReport(model));
+  const app = dom.document.getElementById('app')!;
+  expect(app.textContent).toMatch(/位置偏差/);
+  expect(app.textContent).toMatch(/正序.*反序/);
+  expect(app.textContent).not.toContain('Old');
+  dom.click(app.querySelector('[data-reveal-pair]')!);
+  expect(app.textContent).toContain('Old · Same');
+  dom.click(app.querySelector('#reveal-all-blind')!);
+  expect(app.textContent).toMatch(/Old · Same.*2 胜.*0 负.*1 平/);
+  dom.click(app.querySelector('#reveal-all-blind')!);
+  expect(app.textContent).not.toContain('Old');
+  const matrix = mountReportDom(renderHtmlReport({
+    runName: 'test', gradeId: 'v1', availableGrades: ['v1'], columns: [], grades: [makeGrade('v1', [])],
+    evidence: {}, comparisons: model.comparisons,
+  }));
+  matrix.click(matrix.root.querySelector('#open-blind-drawer')!);
+  const drawer = matrix.root.querySelector('#drawer-body')!;
+  expect(drawer.textContent).not.toContain('Old');
+  matrix.click(drawer.querySelector('#reveal-all-blind')!);
+  expect(drawer.textContent).toMatch(/Old · Same.*2 胜.*0 负.*1 平/);
+  const blind = { ...model, blindOnly: true, comparisons: [{
+    ...pair, revealable: false, sideA: { snippet: a.snippet }, sideB: { snippet: b.snippet },
+  }] } as const;
+  const html = renderHtmlReport(blind);
+  expect(html).not.toMatch(/揭晓来源|runName|gradeId|availableGrades|columns|grades|evidence|revealMap|cellId|runLabel|label/);
+  expect(html).toContain('纯盲导出模式');
+  expect(mountReportDom(html).root.querySelector('.blind-card')!.textContent).toContain('<first>');
+  expect(() => renderHtmlReport({ ...blind, comparisons: [pair] })).toThrow();
+  const malformed = JSON.parse(JSON.stringify(blind));
+  delete malformed.mode;
+  expect(() => renderHtmlReport(malformed)).toThrow();
 });
