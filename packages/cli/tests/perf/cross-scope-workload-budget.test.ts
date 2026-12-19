@@ -173,6 +173,7 @@ it('bounds public multi-target lifecycle and unchanged Path and Git sync work', 
   expect.soft(pathSync.stages['catalog.transport.storeScan']).toBe(1);
   expect.soft(gitSync.fetches).toBe(0);
   expect.soft(gitSync.remoteProbes).toBe(1);
+  expect.soft(gitSync.stages['catalog.transport.storeScan']).toBe(1);
 
   for (const [name, observation] of Object.entries({
     'multi-target-install': install,

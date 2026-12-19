@@ -193,7 +193,10 @@ async function attachWorkloadFixture({
   if (observeFanout) {
     const { catalogGitProviderInternal: git } = await importCli('utils/git-catalog-provider.js');
     const { catalogPathProviderInternal: pathProvider } = await importCli('utils/path-catalog-provider.js');
-    providerMethods.push([git, 'resolve'], [git, 'prepare'], [git, 'probeRef'], [pathProvider, 'resolve']);
+    providerMethods.push(
+      [git, 'resolve'], [git, 'prepare'], [git, 'probeRef'],
+      [pathProvider, 'resolve'], [pathProvider, 'prepare'],
+    );
   }
   let fanoutProviderInvocations = 0;
   async function observeProviders(action) {

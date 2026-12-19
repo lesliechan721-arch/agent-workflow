@@ -324,6 +324,7 @@ interface ValidatedClosureBinding {
   layoutMode: CatalogBundleLayoutMode;
   validatedPlugins: Set<string>;
   entriesByName: Map<string, CatalogManifestV7Entry>;
+  debugLogger?: DebugLogger;
 }
 
 /** Bound Active evidence may be used by consumers of a single read-only preparation. */
@@ -1029,7 +1030,9 @@ export class CatalogPreparationReadScope {
           if (!entry) throw new Error(`Catalog plugin ${JSON.stringify(name)} does not exist.`);
           return entry;
         });
-        const plugins = await validateCatalogPluginClosureComplete(source.rootDir, closureEntries, binding.closure.layoutMode);
+        const closure = binding.closure;
+        const plugins = await measureCatalogPerformanceStage(closure.debugLogger, 'catalog.closure.scan',
+          () => validateCatalogPluginClosureComplete(source.rootDir, closureEntries, closure.layoutMode));
         if (readScope && readScope.#bindings.get(source) === binding) {
           for (const name of closureNames) binding.closure.validatedPlugins.add(name);
           readScope.#rememberValidatedManifests(source, plugins);
@@ -1125,6 +1128,7 @@ export async function recheckCatalogClosureForCommit(options: {
     layoutMode,
     validatedPlugins: new Set(),
     entriesByName,
+    debugLogger: options.debugLogger,
   }, closureEntries, options.debugLogger).catch((cause: unknown) => {
     options.signal?.throwIfAborted();
     throw new CatalogGenerationError({

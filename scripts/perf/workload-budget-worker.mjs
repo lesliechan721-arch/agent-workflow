@@ -95,13 +95,22 @@ async function publicMulti() {
       () => fixture.runPublic(['source', 'sync', 'local']), { workspaceRoot: repoRoot, includeCopy: true });
     return { ...result, copies: fs.copy };
   };
+  const isRemoteLsRemote = (line) => {
+    const marker = 'built-in: git ls-remote ';
+    const index = line.indexOf(marker);
+    if (index === -1) return false;
+    const tokens = line.slice(index + marker.length).trim().split(/\s+/u);
+    const separator = tokens.indexOf('--');
+    const options = separator === -1 ? tokens : tokens.slice(0, separator);
+    return !options.includes('--get-url');
+  };
   const gitSync = async () => {
     await writeFile(gitEnv.GIT_TRACE, '');
     const result = await fixture.runPublic(['source', 'sync', 'remote'], gitEnv);
     const trace = (await readFile(gitEnv.GIT_TRACE, 'utf8')).split(/\r?\n/u);
     return { ...result,
       fetches: trace.filter((line) => line.includes('built-in: git fetch ')).length,
-      remoteProbes: trace.filter((line) => line.includes('built-in: git ls-remote ') && !line.includes('--get-url')).length };
+      remoteProbes: trace.filter(isRemoteLsRemote).length };
   };
 
   // First activation must exercise both probes before a zero can count as a pass.

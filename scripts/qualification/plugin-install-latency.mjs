@@ -260,7 +260,9 @@ async function sample(input, env, project) {
     // These are the same provider boundaries observed by the existing perf suite.
     for (const [provider, method, counter] of [
       [catalogPathProviderInternal, 'resolve', 'path'],
+      [catalogPathProviderInternal, 'prepare', 'path'],
       [catalogGitProviderInternal, 'resolve', 'git'],
+      [catalogGitProviderInternal, 'prepare', 'git'],
       [catalogGitProviderInternal, 'probeRef', 'gitRefProbe'],
     ]) {
       const original = provider[method];
