@@ -1,15 +1,28 @@
 import { describe, expect, it } from 'vitest';
 
-import { PROFILE_MESSAGES } from '../src/features/profiles/profileMessages.ts';
 import {
   detectBrowserLocale,
   formatOriginalLanguageNote,
-  MESSAGES,
   shouldShowOriginalLanguageNote,
-  TARGET_DISPLAY_NAMES,
 } from '../src/i18n/messages.ts';
 
-const FORBIDDEN_INTERNAL_JARGON = [
+// Narrow glob strictly targeting message modules so src/index.ts (bootApp) is never imported.
+const DISCOVERED_MESSAGE_MODULES = import.meta.glob<Record<string, unknown>>(
+  '../src/**/*[mM]essages.ts',
+  { eager: true },
+);
+
+const REQUIRED_DICTIONARY_EXPORTS = [
+  'MESSAGES',
+  'CONFIG_MESSAGES',
+  'PROFILE_MESSAGES',
+  'TARGET_DISPLAY_NAMES',
+] as const;
+
+const LOCALES = ['zh-CN', 'en'] as const;
+type DictLocale = (typeof LOCALES)[number];
+
+const FORBIDDEN_SHARED_JARGON: readonly RegExp[] = [
   /\bConfig v5\b/i,
   /\bConfig Store v6\b/i,
   /\bplatformOnly\b/,
@@ -17,45 +30,367 @@ const FORBIDDEN_INTERNAL_JARGON = [
   /\bcommon\b/,
   /\bActive\b/,
   /插件目录/,
+  /目录源/,
 ];
 
-// Detect common UI emoji blocks (zero Emoji in UI copy)
-const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+// `scope` is forbidden in zh-CN UI copy, while natural English phrases like "selected scope" are allowed.
+const FORBIDDEN_ZH_ONLY_JARGON: readonly RegExp[] = [/\bscope\b/i];
+
+// Node 22+ compatible Unicode emoji detector that avoids false positives on digits, '#', '*', and '✓'.
+const EMOJI_RE = /(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|[#*0-9]\uFE0F?\u20E3)/u;
+
+const PLACEHOLDER_RE = /\{(\w+)\}/g;
+
+export interface BilingualAuditResult {
+  discoveredExports: string[];
+  violations: string[];
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function extractPlaceholderSet(value: string): string[] {
+  const names = new Set<string>();
+  for (const match of value.matchAll(PLACEHOLDER_RE)) {
+    if (match[1]) names.add(match[1]);
+  }
+  return [...names].sort();
+}
+
+function stripPlaceholders(value: string): string {
+  return value.replace(PLACEHOLDER_RE, ' ');
+}
+
+function auditStringEntry(
+  label: string,
+  locale: DictLocale,
+  value: unknown,
+  violations: string[],
+): value is string {
+  if (typeof value !== 'string') {
+    violations.push(`${label}: expected string value`);
+    return false;
+  }
+  if (value.trim().length === 0) {
+    violations.push(`${label}: value must be non-empty`);
+    return true;
+  }
+  if (EMOJI_RE.test(value)) {
+    violations.push(`${label}: emoji character found in "${value}"`);
+  }
+  // Strip {placeholder} tokens before scanning forbidden jargon so params like {scope} are not misflagged.
+  const sanitized = stripPlaceholders(value);
+  for (const pattern of FORBIDDEN_SHARED_JARGON) {
+    if (pattern.test(sanitized)) {
+      violations.push(`${label}: forbidden jargon ${pattern} in "${value}"`);
+    }
+  }
+  if (locale === 'zh-CN') {
+    for (const pattern of FORBIDDEN_ZH_ONLY_JARGON) {
+      if (pattern.test(sanitized)) {
+        violations.push(`${label}: forbidden zh-CN jargon ${pattern} in "${value}"`);
+      }
+    }
+  }
+  return true;
+}
+
+function auditLocalePair(
+  label: string,
+  zhValue: unknown,
+  enValue: unknown,
+  violations: string[],
+): void {
+  const zhIsStr = auditStringEntry(`${label}.zh-CN`, 'zh-CN', zhValue, violations);
+  const enIsStr = auditStringEntry(`${label}.en`, 'en', enValue, violations);
+  if (zhIsStr && enIsStr) {
+    const zhPh = extractPlaceholderSet(zhValue);
+    const enPh = extractPlaceholderSet(enValue);
+    if (zhPh.length !== enPh.length || zhPh.some((name, idx) => name !== enPh[idx])) {
+      violations.push(
+        `${label}: placeholder set mismatch (zh-CN: [${zhPh.join(', ')}], en: [${enPh.join(', ')}])`,
+      );
+    }
+  }
+}
+
+function auditDictionaryExport(label: string, raw: unknown, violations: string[]): void {
+  if (!isPlainObject(raw)) {
+    violations.push(`${label}: expected plain object bilingual dictionary`);
+    return;
+  }
+  const topKeys = Object.keys(raw);
+  if (topKeys.length === 0) {
+    violations.push(`${label}: dictionary export must not be empty`);
+    return;
+  }
+
+  // Shape 1: locale-first dictionary { 'zh-CN': Record<string, string>, en: Record<string, string> }
+  if (topKeys.some((k) => k === 'zh-CN' || k === 'en')) {
+    const extraKeys = topKeys.filter((k) => k !== 'zh-CN' && k !== 'en');
+    if (extraKeys.length > 0) {
+      violations.push(`${label}: unexpected top-level locale keys: ${extraKeys.join(', ')}`);
+    }
+    const missingLocales = LOCALES.filter((loc) => !Object.hasOwn(raw, loc));
+    if (missingLocales.length > 0) {
+      violations.push(`${label}: missing locale(s): ${missingLocales.join(', ')}`);
+      return;
+    }
+
+    const zhMap = raw['zh-CN'];
+    const enMap = raw.en;
+    if (!isPlainObject(zhMap) || Object.keys(zhMap).length === 0) {
+      violations.push(`${label}.zh-CN: expected non-empty plain object`);
+      return;
+    }
+    if (!isPlainObject(enMap) || Object.keys(enMap).length === 0) {
+      violations.push(`${label}.en: expected non-empty plain object`);
+      return;
+    }
+
+    const zhKeys = Object.keys(zhMap).sort();
+    const enKeys = Object.keys(enMap).sort();
+    const zhOnly = zhKeys.filter((k) => !Object.hasOwn(enMap, k));
+    const enOnly = enKeys.filter((k) => !Object.hasOwn(zhMap, k));
+    if (zhOnly.length > 0) {
+      violations.push(`${label}: keys missing in en: ${zhOnly.join(', ')}`);
+    }
+    if (enOnly.length > 0) {
+      violations.push(`${label}: keys missing in zh-CN: ${enOnly.join(', ')}`);
+    }
+
+    const allKeys = [...new Set([...zhKeys, ...enKeys])].sort();
+    for (const key of allKeys) {
+      const hasZh = Object.hasOwn(zhMap, key);
+      const hasEn = Object.hasOwn(enMap, key);
+      if (hasZh && hasEn) {
+        auditLocalePair(`${label}.${key}`, zhMap[key], enMap[key], violations);
+      } else if (hasZh) {
+        auditStringEntry(`${label}.${key}.zh-CN`, 'zh-CN', zhMap[key], violations);
+      } else if (hasEn) {
+        auditStringEntry(`${label}.${key}.en`, 'en', enMap[key], violations);
+      }
+    }
+    return;
+  }
+
+  // Shape 2: entry-first nested locale map Record<string, { 'zh-CN': string, en: string }>
+  for (const [entryKey, entryValue] of Object.entries(raw)) {
+    const entryLabel = `${label}.${entryKey}`;
+    if (!isPlainObject(entryValue)) {
+      violations.push(`${entryLabel}: expected { 'zh-CN': string, en: string } bilingual entry`);
+      continue;
+    }
+    const entryKeys = Object.keys(entryValue);
+    const extraKeys = entryKeys.filter((k) => k !== 'zh-CN' && k !== 'en');
+    if (extraKeys.length > 0) {
+      violations.push(`${entryLabel}: unexpected locale keys: ${extraKeys.join(', ')}`);
+    }
+    const missingLocales = LOCALES.filter((loc) => !Object.hasOwn(entryValue, loc));
+    if (missingLocales.length > 0) {
+      violations.push(`${entryLabel}: missing locale(s): ${missingLocales.join(', ')}`);
+      continue;
+    }
+    auditLocalePair(entryLabel, entryValue['zh-CN'], entryValue.en, violations);
+  }
+}
+
+export function auditBilingualModules(
+  modules: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
+  requiredExports: readonly string[] = [],
+): BilingualAuditResult {
+  const discoveredExports: string[] = [];
+  const violations: string[] = [];
+
+  const moduleEntries = Object.entries(modules).sort(([a], [b]) => a.localeCompare(b));
+  if (moduleEntries.length === 0) {
+    violations.push('No message modules discovered');
+  }
+
+  for (const [modulePath, mod] of moduleEntries) {
+    const nonFunctionExports = Object.entries(mod).filter(([, value]) => typeof value !== 'function');
+    if (nonFunctionExports.length === 0) {
+      violations.push(`${modulePath}: contains no bilingual dictionary exports`);
+      continue;
+    }
+    for (const [exportName, exportValue] of nonFunctionExports) {
+      discoveredExports.push(exportName);
+      auditDictionaryExport(`${modulePath}#${exportName}`, exportValue, violations);
+    }
+  }
+
+  for (const req of requiredExports) {
+    if (!discoveredExports.includes(req)) {
+      violations.push(`Missing required bilingual dictionary export: ${req}`);
+    }
+  }
+
+  return { discoveredExports, violations };
+}
 
 describe('bilingual dictionary and terminology discipline', () => {
-  it('maintains exact key parity between zh-CN and en with non-empty values', () => {
-    const zhKeys = Object.keys(MESSAGES['zh-CN']).sort();
-    const enKeys = Object.keys(MESSAGES.en).sort();
-    expect(enKeys).toEqual(zhKeys);
-
-    for (const key of zhKeys) {
-      const zhVal = MESSAGES['zh-CN'][key as keyof typeof MESSAGES['zh-CN']];
-      const enVal = MESSAGES.en[key as keyof typeof MESSAGES.en];
-      expect(zhVal.trim().length, `zh-CN.${key} empty`).toBeGreaterThan(0);
-      expect(enVal.trim().length, `en.${key} empty`).toBeGreaterThan(0);
+  it('auto-discovers all message modules via narrow glob, covers all 4 required exports, and has zero violations', () => {
+    const result = auditBilingualModules(DISCOVERED_MESSAGE_MODULES, REQUIRED_DICTIONARY_EXPORTS);
+    expect(result.discoveredExports.length).toBeGreaterThanOrEqual(REQUIRED_DICTIONARY_EXPORTS.length);
+    for (const name of REQUIRED_DICTIONARY_EXPORTS) {
+      expect(result.discoveredExports).toContain(name);
     }
+    expect(result.violations).toEqual([]);
   });
 
-  it('contains zero forbidden internal source jargon and zero emoji characters', () => {
-    for (const locale of ['zh-CN', 'en'] as const) {
-      for (const [key, value] of Object.entries(MESSAGES[locale])) {
-        expect(EMOJI_RE.test(value), `emoji found in ${locale}.${key}`).toBe(false);
-        for (const pattern of FORBIDDEN_INTERNAL_JARGON) {
-          expect(pattern.test(value), `forbidden jargon ${pattern} in ${locale}.${key}: ${value}`).toBe(false);
-        }
-      }
-    }
-    for (const [id, names] of Object.entries(TARGET_DISPLAY_NAMES)) {
-      expect(EMOJI_RE.test(names['zh-CN']), `emoji in target zh-CN ${id}`).toBe(false);
-      expect(EMOJI_RE.test(names.en), `emoji in target en ${id}`).toBe(false);
-    }
-    for (const locale of ['zh-CN', 'en'] as const) {
-      for (const [key, value] of Object.entries(PROFILE_MESSAGES[locale])) {
-        expect(EMOJI_RE.test(value), `emoji found in PROFILE_MESSAGES.${locale}.${key}`).toBe(false);
-        for (const pattern of FORBIDDEN_INTERNAL_JARGON) {
-          expect(pattern.test(value), `forbidden jargon ${pattern} in PROFILE_MESSAGES.${locale}.${key}: ${value}`).toBe(false);
-        }
-      }
+  it('rejects malformed modules, missing locales, blank target names, placeholder renames, forbidden jargon, zh-CN scope, and emoji while allowing valid English scope and safe symbols', () => {
+    // 1. Missing locale in locale-first dictionary (must NOT be silently skipped)
+    const missingLocale = auditBilingualModules({
+      '../src/fake/brokenMessages.ts': {
+        BROKEN: { 'zh-CN': { title: '标题' } },
+      },
+    });
+    expect(missingLocale.violations).toEqual(
+      expect.arrayContaining([expect.stringContaining('missing locale(s): en')]),
+    );
+
+    // 2. Missing locale in nested target-style dictionary
+    const missingNestedLocale = auditBilingualModules({
+      '../src/fake/targetMessages.ts': {
+        TARGET_DISPLAY_NAMES: {
+          codex: { 'zh-CN': 'Codex' },
+        },
+      },
+    });
+    expect(missingNestedLocale.violations).toEqual(
+      expect.arrayContaining([expect.stringContaining('missing locale(s): en')]),
+    );
+
+    // 3. Blank target display name
+    const blankTarget = auditBilingualModules({
+      '../src/fake/targetMessages.ts': {
+        TARGET_DISPLAY_NAMES: {
+          codex: { 'zh-CN': '   ', en: 'Codex' },
+        },
+      },
+    });
+    expect(blankTarget.violations).toEqual(
+      expect.arrayContaining([expect.stringContaining('value must be non-empty')]),
+    );
+
+    // 4. One-sided {placeholder} rename
+    const renamedPlaceholder = auditBilingualModules({
+      '../src/fake/phMessages.ts': {
+        PH: {
+          'zh-CN': { count: '共 {n} 项' },
+          en: { count: 'Total {count} items' },
+        },
+      },
+    });
+    expect(renamedPlaceholder.violations).toEqual(
+      expect.arrayContaining([expect.stringContaining('placeholder set mismatch')]),
+    );
+
+    // 5. Reordered/repeated placeholders with identical name set + {scope} placeholder stripped before jargon check
+    const validPlaceholders = auditBilingualModules({
+      '../src/fake/phOkMessages.ts': {
+        PH_OK: {
+          'zh-CN': {
+            reordered: '{b} 的 {a}（重复 {a}）',
+            withScopeParam: '作用于 {scope} 范围',
+          },
+          en: {
+            reordered: '{a} for {b}',
+            withScopeParam: 'Applies to {scope} settings',
+          },
+        },
+      },
+    });
+    expect(validPlaceholders.violations).toEqual([]);
+
+    // 6. Malformed new message module (no dictionary export or broken non-dictionary object)
+    const emptyModule = auditBilingualModules({
+      '../src/fake/emptyMessages.ts': {
+        getHelper: () => 'hello',
+      },
+    });
+    expect(emptyModule.violations).toEqual(
+      expect.arrayContaining([expect.stringContaining('contains no bilingual dictionary exports')]),
+    );
+
+    const malformedExport = auditBilingualModules({
+      '../src/fake/malformedMessages.ts': {
+        NOT_A_DICT: { foo: 'bar' },
+      },
+    });
+    expect(malformedExport.violations).toEqual(
+      expect.arrayContaining([expect.stringContaining('expected { \'zh-CN\': string, en: string }')]),
+    );
+
+    // 7. Forbidden zh-CN "scope", "目录源", and case-sensitive "Active"
+    const zhScopeBad = auditBilingualModules({
+      '../src/fake/scopeMessages.ts': {
+        SCOPE_BAD: {
+          'zh-CN': { note: '当前 scope 无效' },
+          en: { note: 'Current scope is invalid' },
+        },
+      },
+    });
+    expect(zhScopeBad.violations).toHaveLength(1);
+    expect(zhScopeBad.violations[0]).toContain('zh-CN');
+    expect(zhScopeBad.violations[0]).toContain('scope');
+
+    const dirSourceBad = auditBilingualModules({
+      '../src/fake/jargonMessages.ts': {
+        JARGON_BAD: {
+          'zh-CN': { note: '请检查目录源设置' },
+          en: { note: 'Check plugin source settings' },
+        },
+      },
+    });
+    expect(dirSourceBad.violations).toEqual(
+      expect.arrayContaining([expect.stringContaining('目录源')]),
+    );
+
+    const activeCaseBad = auditBilingualModules({
+      '../src/fake/activeMessages.ts': {
+        ACTIVE_BAD: {
+          'zh-CN': { note: '检查状态' },
+          en: { note: 'Check Active snapshot' },
+        },
+      },
+    });
+    expect(activeCaseBad.violations).toEqual(
+      expect.arrayContaining([expect.stringContaining('Active')]),
+    );
+
+    // 8. Legal English "selected scope" + lowercase "active" + digits / "#" / "✓" must pass
+    const validCopy = auditBilingualModules({
+      '../src/fake/okMessages.ts': {
+        OK_COPY: {
+          'zh-CN': {
+            scopeOk: '变更将应用到所选范围。',
+            symbolsOk: '第 1 步，共 2 步 #token= ✓',
+          },
+          en: {
+            scopeOk: 'Changes will apply to the selected scope while active writes finish.',
+            symbolsOk: 'Step 1 of 2 #token= ✓',
+          },
+        },
+      },
+    });
+    expect(validCopy.violations).toEqual([]);
+
+    // 9. Emoji interception (pictographic, keycap, regional indicator)
+    for (const sample of ['完成 🚀', '已就绪 ✅', '步骤 1️⃣', '区域 🇺🇸']) {
+      const emojiBad = auditBilingualModules({
+        '../src/fake/emojiMessages.ts': {
+          EMOJI_BAD: {
+            'zh-CN': { label: sample },
+            en: { label: 'Clean text' },
+          },
+        },
+      });
+      expect(
+        emojiBad.violations,
+        `expected emoji rejection for ${sample}`,
+      ).toEqual(expect.arrayContaining([expect.stringContaining('emoji character found')]));
     }
   });
 
