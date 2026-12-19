@@ -14,7 +14,7 @@
     "fields": {
       "verifyPool": {
         "title": "Verify 独立验真候选池",
-        "description": "可选。用于 dev-verify 独立干净上下文实测验真（目标档位为 standard，按表面专长匹配，UI/视觉核对避开纯文本模型）；留空沿用 agent-subagent 策略与自省选席；配置后须明确边界（推荐优先池内 / 仅限池内）并填入至少 1 条候选。",
+        "description": "可选。按需用于 dev-verify 在未自动化真实表面（如浏览器 UI 视觉、真实外部宿主或无 e2e 活体服务）的独立干净上下文实测（目标档位为 standard，按表面专长匹配，UI/视觉核对避开纯文本模型）；留空沿用 agent-subagent 策略与自省选席；配置后须明确边界（推荐优先池内 / 仅限池内）并填入至少 1 条候选。",
         "properties": {
           "candidates": {
             "title": "候选列表",
@@ -30,7 +30,7 @@
       },
       "reviewPool": {
         "title": "Review 审查与边界实测候选池",
-        "description": "可选。共用于 dev-review 常规独立视角审查（目标档位为 strong，默认择优 1 席与作者异构，支持按需多席拆分）与独立边界实测（目标档位为 frontier，择优 2 席跨家族异构）；留空沿用 agent-subagent 策略与自省选席；配置后须明确边界（推荐优先池内 / 仅限池内）并填入至少 1 条候选。",
+        "description": "可选。共用于 dev-review 常规与 R2 增量独立审查（目标档位为 strong，默认 1 席与作者异构，实质 Agent-Facing 或超大改动按需排他拆席）与核心高危/显式边界实测（目标档位为 frontier，高危并轨 1 席与席 A 跨家族异构，显式压测双家族 2 席、单家族 1 席禁克隆）；留空沿用 agent-subagent 策略与自省选席；配置后须明确边界（推荐优先池内 / 仅限池内）并填入至少 1 条候选。",
         "properties": {
           "candidates": {
             "title": "候选列表",

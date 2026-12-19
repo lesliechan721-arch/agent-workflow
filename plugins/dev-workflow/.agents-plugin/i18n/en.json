@@ -14,7 +14,7 @@
     "fields": {
       "verifyPool": {
         "title": "Independent verification pool",
-        "description": "Optional pool for clean-context real-surface verification in dev-verify (target tier: standard; matches by surface strengths and avoids text-only models for UI or visual checks). Leave empty to follow agent-subagent policy and dynamic introspection. Once configured, choose a pool boundary (prefer recommended, or strict) and add at least one candidate.",
+        "description": "Optional pool used on demand for clean-context verification of unautomated real surfaces (browser UI visual checks, real external hosts, or live services without e2e tests) in dev-verify (target tier: standard; matches by surface strengths and avoids text-only models for UI or visual checks). Leave empty to follow agent-subagent policy and dynamic introspection. Once configured, choose a pool boundary (prefer recommended, or strict) and add at least one candidate.",
         "properties": {
           "candidates": {
             "title": "Candidates",
@@ -30,7 +30,7 @@
       },
       "reviewPool": {
         "title": "Review & boundary-verification pool",
-        "description": "Optional pool shared by standard independent reviews (target tier: strong, preferring 1 seat from a different model family than the author) and independent boundary verification (target tier: frontier, picking 2 cross-family seats) in dev-review. Leave empty to follow agent-subagent policy and dynamic introspection. Once configured, choose a pool boundary (prefer recommended, or strict) and add at least one candidate.",
+        "description": "Optional pool shared by standard and R2 incremental independent reviews (target tier: strong, defaulting to 1 seat from a different model family than the author, with exclusive splits for substantive Agent-Facing or oversized diffs) and core high-risk or explicit boundary verification (target tier: frontier; 1 seat cross-family with Seat A in high-risk reviews, or 2 cross-family seats in explicit stress tests, converging to 1 seat without cloning when only a single model family is available) in dev-review. Leave empty to follow agent-subagent policy and dynamic introspection. Once configured, choose a pool boundary (prefer recommended, or strict) and add at least one candidate.",
         "properties": {
           "candidates": {
             "title": "Candidates",

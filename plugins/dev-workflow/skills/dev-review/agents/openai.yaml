@@ -1,6 +1,6 @@
 interface:
   display_name: "dev-review"
-  short_description: "只读双轴审查规格反盲从、代码质量与影响面，高危路径升级边界实测。"
-  default_prompt: "使用 $dev-review 双轴审查当前改动的规格符合度、潜在 Spec 疑点、代码质量与影响面，高危运行时路径做独立边界与契约实测。"
+  short_description: "只读双轴审查规格反盲从、代码质量与影响面，核心高危并轨异构边界实测。"
+  default_prompt: "使用 $dev-review 双轴审查当前改动的规格符合度、潜在 Spec 疑点、代码质量与影响面，命中核心高危运行不变量时并轨异构边界实测。"
 policy:
   allow_implicit_invocation: true

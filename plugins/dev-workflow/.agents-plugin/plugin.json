@@ -383,7 +383,7 @@
       "verifyPool": {
         "type": "object",
         "title": "Verify 独立验真候选池",
-        "description": "可选。用于 dev-verify 独立干净上下文实测验真（目标档位为 standard，按表面专长匹配，UI/视觉核对避开纯文本模型）；留空沿用 agent-subagent 策略与自省选席；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
+        "description": "可选。按需用于 dev-verify 在未自动化真实表面（如浏览器 UI 视觉、真实外部宿主或无 e2e 活体服务）的独立干净上下文实测（目标档位为 standard，按表面专长匹配，UI/视觉核对避开纯文本模型）；留空沿用 agent-subagent 策略与自省选席；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
         "properties": {
           "scope": {
             "$ref": "agent-subagent#/config/definitions/poolScope"
@@ -412,7 +412,7 @@
       "reviewPool": {
         "type": "object",
         "title": "Review 审查与边界实测候选池",
-        "description": "可选。共用于 dev-review 常规独立视角审查（目标档位为 strong，默认择优 1 席与作者异构，支持按需多席拆分）与独立边界实测（目标档位为 frontier，择优 2 席跨家族异构）；留空沿用 agent-subagent 策略与自省选席；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
+        "description": "可选。共用于 dev-review 常规与 R2 增量独立审查（目标档位为 strong，默认 1 席与作者异构，实质 Agent-Facing 或超大改动按需排他拆席）与核心高危/显式边界实测（目标档位为 frontier，高危并轨 1 席与席 A 跨家族异构，显式压测双家族 2 席、单家族 1 席禁克隆）；留空沿用 agent-subagent 策略与自省选席；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
         "properties": {
           "scope": {
             "$ref": "agent-subagent#/config/definitions/poolScope"
@@ -487,7 +487,7 @@
       ],
       "params": {
         "poolKey": "verifyPool",
-        "listPrefix": "**独立验真视角**：仅当待验改动由当前会话刚编写或由本轮多代理实现合入（且非低风险单点无跨边界改动），或用户/上游显式要求额外独立实测时，",
+        "listPrefix": "**独立验真视角**：仅当宿主具子代理能力，且（待验改动由当前会话刚编写或由本轮多代理实现合入、非纯文档或清晰单点小改，并存在前置同版本非 mock 真实测试尚未覆盖的承诺运行表面——如浏览器 UI、真实外部宿主二进制/容器、无自动化 e2e 的活体服务或缺非 mock 集成测试的 CLI/存储路径；或用户/上游显式要求额外独立实测）时，",
         "lead": "启动 **1 席**全新干净上下文独立验真者",
         "targetTier": "standard",
         "effortGuidance": "单表面常规实测保持基线；极简冒烟或单条命令复核偏轻，多表面联动、异步恢复或复杂状态对照偏重",
@@ -503,11 +503,11 @@
       ],
       "params": {
         "poolKey": "reviewPool",
-        "listPrefix": "**常规审查独立视角**：仅在常规审查中、且被审对象由当前会话刚编写或由本轮多代理实现合入、需要正式独立审查时，",
-        "lead": "默认启动 **1 席**干净上下文独立审查者",
+        "listPrefix": "**独立审查视角**：当被审对象由当前会话刚编写或由本轮多代理实现合入、需要正式独立审查时，",
+        "lead": "启动干净上下文独立审查者",
         "targetTier": "strong",
-        "effortGuidance": "常规改动审查保持基线；单文件小范围清晰改动偏轻，跨边界、并发或核心契约改动偏重",
-        "roleSuffix": "优先与作者模型家族异构",
+        "effortGuidance": "常规双轴、核心高危席 A 与 R2 增量复审保持基线；单文件清晰小改偏轻",
+        "roleSuffix": "按下方配席表定席位并优先与作者模型家族异构",
         "noneEnding": "。"
       }
     },
@@ -520,9 +520,10 @@
       "params": {
         "poolKey": "reviewPool",
         "listPrefix": "2. ",
-        "lead": "并行启动 **2 席**彼此隔离、不互看结论且未参与被审版本编写的独立边界验证者",
+        "lead": "启动未参与被审版本编写的独立边界验证者",
         "targetTier": "frontier",
-        "effortGuidance": "常规边界与契约实测保持基线；单边界低耦合探针偏轻，高危并发、状态机或安全边界深度复现验证偏重",
+        "effortGuidance": "核心并发、权限或沙箱深度边界验证保持基线；其余常规边界与契约实测偏轻",
+        "roleSuffix": "高危并轨 1 席、显式压测双家族并行 2 席；仅单模型家族时严禁克隆同模型双席（常规收敛为 1 席，仅超大 diff 可按排他目录分片拆 2 席）",
         "indent": 3,
         "noneEnding": "。"
       }

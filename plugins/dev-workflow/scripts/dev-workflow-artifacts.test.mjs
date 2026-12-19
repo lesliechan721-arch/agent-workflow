@@ -214,10 +214,21 @@ test('declares the pure-static 16-Skill dev-workflow manifest with verifyPool, r
       }
     }
   }
-  assert.match(manifest.fragments['verify-independent'].params.roleSuffix, /前端\/视觉专长/u);
-  assert.match(manifest.fragments['verify-independent'].params.roleSuffix, /严禁修改产品源码/u);
   assert.equal(manifest.fragments['verify-independent'].params.noneEnding, '。');
   assert.equal(manifest.fragments['review-independent'].params.noneEnding, '。');
+  assert.equal(manifest.fragments['review-adversarial'].params.indent, 3);
+  assert.equal(manifest.fragments['review-adversarial'].params.noneEnding, '。');
+  // Static contract exception: manifest fragment roleSuffix/lead/listPrefix/effortGuidance text is rendered verbatim into materialized verify/review Skills where dropping author-session preconditions, read-only/visual-specialist guards, single-family no-clone bans, or leaking backend effort literals breaks isolation or causes cross-plugin contradictions; behavior test is not suitable because candidate-pool fragment instructions are consumed by LLM orchestrators rather than deterministic code.
+  assert.match(manifest.fragments['verify-independent'].params.listPrefix, /当前会话刚编写|本轮多代理/u);
+  assert.doesNotMatch(manifest.fragments['verify-independent'].params.listPrefix, /Ready Gate/u);
+  assert.match(manifest.fragments['verify-independent'].params.roleSuffix, /前端\/视觉专长/u);
+  assert.match(manifest.fragments['verify-independent'].params.roleSuffix, /严禁修改产品源码/u);
+  assert.doesNotMatch(manifest.fragments['review-independent'].params.effortGuidance, /\b(?:high|xhigh)\b/iu);
+  assert.doesNotMatch(manifest.fragments['review-adversarial'].params.effortGuidance, /\b(?:high|xhigh)\b/iu);
+  assert.match(
+    `${manifest.fragments['review-adversarial'].params.lead} ${manifest.fragments['review-adversarial'].params.roleSuffix ?? ''}`,
+    /禁克隆同模型双席/u,
+  );
 
   assert.deepEqual(sourceManifest.buildConfig.runtimeExports, [
     {
@@ -658,6 +669,82 @@ if (testContext) {
       assert.match(parallelWorktree, /git worktree remove[^\n]*--force[^\n]*被忽略/u, 'parallel-worktree.md must warn that git worktree remove silently deletes ignored files');
       assert.match(parallelWorktree, /已合入集成主线/u, 'parallel-worktree.md must require branch merge/abandon check before removal');
       assert.doesNotMatch(parallelWorktree, /项目级插件输出/u, 'parallel-worktree.md must remain carrier-neutral without AW-specific plugin-output phrasing');
+    });
+
+    test(`${label}: enforces verify/review safety invariants, legacy removals, subagent probe bounds, and char budgets`, async () => {
+      const workflow = await collectFiles(path.join(skillsRoot, 'dev-workflow'));
+      const implement = await collectFiles(path.join(skillsRoot, 'dev-implement'));
+      const verify = await collectFiles(path.join(skillsRoot, 'dev-verify'));
+      const review = await collectFiles(path.join(skillsRoot, 'dev-review'));
+      const verifySkill = verify['SKILL.md'];
+      const reviewSkill = review['SKILL.md'];
+      const adversarial = review['references/adversarial-interrogate.md'];
+
+      // Static contract exception: agents could receive caller-specific verify instructions, carrier-specific repo jargon, obsolete rules, oversized review or implement prompts, parallel workspace races, or review sections 1–4 missing escalation pointers, R2 handoff inputs, single-family cloning bans, probe isolation, sink/exemption guards, bounded probes, or mutually exclusive triage/escalation fences; behavior test is not suitable because model responses cannot reliably establish prompt structure, prohibitions, probe caps or character counts.
+      assert.doesNotMatch(verifySkill, /传入下游 `dev-review`|上游 Ready Gate|物化走查|非免独立验审|或直达交付/u, 'dev-verify must remain caller/carrier-neutral without undefined upstream labels or direct-call early-exit shortcuts');
+      assert.match(verifySkill, /运行期临时输出与端口[^\n]*系统临时目录[^\n]*禁写/u, 'dev-verify delegation brief must isolate runtime temp outputs and ports from product workspace during parallel runs');
+
+      const reviewSection1 = reviewSkill.match(/^## 1\.[\s\S]*?(?=^## 2\.)/mu)?.[0] ?? '';
+      const reviewSection2 = reviewSkill.match(/^## 2\.[\s\S]*?(?=^## 3\.)/mu)?.[0] ?? '';
+      const reviewSection3 = reviewSkill.match(/^## 3\.[\s\S]*?(?=^## 4\.)/mu)?.[0] ?? '';
+      const reviewSection4 = reviewSkill.match(/^## 4\.[\s\S]*?(?=^## 交付)/mu)?.[0] ?? '';
+      assert.ok(reviewSection1, 'dev-review must contain section 1');
+      assert.ok(reviewSection2, 'dev-review must contain section 2');
+      assert.ok(reviewSection3, 'dev-review must contain section 3 (subagent mandatory scope)');
+      assert.ok(reviewSection4, 'dev-review must contain section 4');
+
+      assert.match(reviewSection1, /共享可变状态|锁\/租约/u, 'dev-review section 1 must preserve concurrency/lock high-risk escalation boundary');
+      assert.match(reviewSection1, /沙箱\/权限[^\n]*新增\/扩大/u, 'dev-review section 1 must preserve sandbox/permission and expanded raw-sink escalation boundary');
+      assert.match(reviewSection1, /不可逆删除|清理所有权|持久状态迁移/u, 'dev-review section 1 must preserve irreversible-delete/migration high-risk escalation boundary');
+      assert.match(reviewSection1, /关键运行时争议[^\n]*references\/adversarial-interrogate\.md/u, 'dev-review section 1 upgrade condition #3 must retain pointer to adversarial-interrogate.md');
+      assert.match(reviewSection1, /skill-composition\.md`?\s*及其他命中参考/u, 'dev-review external file channel must retain forwarding of other matching references');
+      assert.match(reviewSection1, /仅单模型家族[\s\S]*禁克隆/u, 'dev-review seating table must forbid cloning dual same-model seats');
+      assert.match(reviewSection1, /严禁重开 R1 零阻塞未改/u, 'dev-review delegation brief must carry R2 zero-blocking lock for subagents skipping section 1');
+      assert.match(reviewSection1, /R2 增附[^\n]*阻塞项\/复现探针[^\n]*零阻塞面/u, 'dev-review delegation brief inputs must pass R2 diff range, R1 blocking probes, and locked zero-blocking surfaces');
+      assert.match(reviewSection1, /系统临时目录[\s\S]*严禁写入产品工作区/u, 'dev-review delegation brief must isolate temporary probe scripts from dirty parallel workspaces');
+      assert.match(reviewSection2, /无并行 `dev-verify` 在途/u, 'dev-review section 2 must not bounce unautomated surfaces as insufficient evidence while parallel dev-verify is in flight');
+      assert.match(reviewSection2, /汇点[\s\S]*严禁归入 `基线旧债`/u, 'dev-review section 2 must forbid dismissing newly reachable sinks as baseline debt');
+      assert.doesNotMatch(reviewSection2, /非安全遥测启发式极端语法/u, 'dev-review section 2 must remain carrier-neutral without single-incident telemetry phrasing');
+      assert.match(reviewSection3, /不免除本项可运行探针/u, 'dev-review section 3 must tell subagents that prior passing checks do not exempt Axis B.2 probes');
+      assert.match(reviewSection3, /未初始化\/降级[\s\S]*汇点/u, 'dev-review section 3 must require cold-start/degraded and sink probe in subagent-read scope');
+      assert.match(reviewSection3, /R2 增量席[^\n]*R1 阻塞探针/u, 'dev-review section 3 must specify R2 incremental probe obligations in subagent-read scope');
+      assert.match(reviewSection3, /系统临时目录/u, 'dev-review section 3 must keep temporary probe execution isolated in system temp dir');
+      const probeBatchCap = /(?<!\d)3[-–]5[`*\s]*组/u;
+      const rootCauseCap = /(?<!\d)5(?!\d)[`*\s]*个独立根因[`*\s]*高危/u;
+      assert.match(reviewSection3, probeBatchCap, 'dev-review section 3 must cap probe scripts to 3-5 batches in subagent-read scope');
+      assert.match(reviewSection3, rootCauseCap, 'dev-review section 3 must cap probe convergence at first 5 high-risk independent root causes in subagent-read scope');
+      assert.match(reviewSection4, /核对代码事实[^\n]*免复跑验证脚本/u, 'dev-review section 4 must keep static code fact check before skipping script re-runs');
+      assert.match(reviewSection4, /已归 `非阻塞建议` 的越界加固一律不暂停/u, 'dev-review section 4 escalation must stay mutually exclusive with non-blocking suggestions');
+
+      assert.doesNotMatch(reviewSkill, /必须触发第 2 轮独立复审并同步做独立 `dev-verify`|Ready Gate|物化走查/u, 'dev-review must retire unconditional R2 dev-verify coupling and stay caller/carrier neutral');
+      assert.ok(
+        [...reviewSkill].length <= 6791,
+        `[${label}] dev-review/SKILL.md char count (${[...reviewSkill].length}) must not exceed HEAD baseline (6791)`,
+      );
+
+      assert.doesNotMatch(adversarial, /仅单家族时仍保留 \*\*2 席\*\*|Ready Gate/u, 'adversarial-interrogate must remove forced 2-seat single-family cloning and Ready Gate leakage');
+      assert.match(adversarial, /高危并轨席 B 优先与席 A 跨家族异构[\s\S]*仅 2 家族/u, 'adversarial-interrogate must resolve 2-family Seat B vs author-family selection priority');
+      assert.match(adversarial, probeBatchCap, 'adversarial-interrogate must cap probe scripts to 3-5 batches');
+      assert.match(adversarial, rootCauseCap, 'adversarial-interrogate must cap probe convergence at first 5 high-risk independent root causes');
+      assert.match(adversarial, /存活反例与免复跑非阻塞项[\s\S]*不冒充主审已验证反例/u, 'adversarial-interrogate output must separate un-reverified non-blocking items from verified counterexamples');
+      assert.doesNotMatch(adversarial, /低概率不报/u, 'adversarial-interrogate reporter brief must not suppress low-probability findings');
+
+      for (const [name, content] of [
+        ['dev-workflow/playbooks/implement.md', workflow['playbooks/implement.md']],
+        ['dev-implement/SKILL.md', implement['SKILL.md']],
+      ]) {
+        assert.doesNotMatch(content, /无跨边界且未外派编码的 Tier 0 单点改动/u, `${name} must retire legacy Tier 0 undelegated-only exemption`);
+        assert.doesNotMatch(content, /同步重跑定向独立 `dev-verify` \+ 第 2 轮独立 `dev-review`/u, `${name} Phase 4.3 must retire mandatory R2 dev-verify + multi-seat review`);
+        assert.doesNotMatch(content, /物化走查|\bLane 0\b/u, `${name} must remain carrier-neutral without AW materialization jargon or one-off Lane 0 labels`);
+        assert.match(content, /待并行验审回执汇合后统一分诊修复[^\n]*禁在在途席位退出前改写共享工作区/u, `${name} Phase 4.2 must enforce parallel convergence barrier before editing shared workspace`);
+        assert.match(content, /`plan\.md`（如有）置 `Stage: verifying`/u, `${name} Phase 4.2 must preserve Tier 0 zero-disk optional plan.md guard`);
+        assert.match(content, /存在 `plan\.md` 则置 `Stage: delivered`/u, `${name} Phase 4.4 must preserve Tier 0 zero-disk optional plan.md guard`);
+      }
+      assert.doesNotMatch(workflow['SKILL.md'], /物化走查|重审红线/u, 'dev-workflow/SKILL.md must remain carrier-neutral without AW materialization jargon or undefined 重审红线');
+      assert.ok(
+        [...workflow['playbooks/implement.md']].length <= 9076,
+        `[${label}] dev-workflow/playbooks/implement.md char count (${[...workflow['playbooks/implement.md']].length}) must not exceed HEAD baseline (9076)`,
+      );
     });
   }
 }

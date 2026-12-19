@@ -51,7 +51,7 @@ aw plugin install dev-workflow --scope user
 | [`dev-debug`](skills/dev-debug/README.md) | 亲手复现故障、二分排除假设并用运行证据锁定根因（不凭猜测叠补丁） |
 | [`dev-architect`](skills/dev-architect/README.md) | 跨模块/接口改动写代码前，先用调用示例和两套具体类型签名定清边界与状态所有权 |
 | [`dev-tdd`](skills/dev-tdd/README.md) | 新增/修改自动化测试或要求先红后绿 TDD 回归保护，过滤锁内部实现的伪测试 |
-| [`dev-review`](skills/dev-review/README.md) | 只读双轴审查规格反盲从、代码质量与影响面，主控怀疑式分诊并严守收敛上限；高危可运行变更自动升级多代理独立边界实测 |
+| [`dev-review`](skills/dev-review/README.md) | 只读双轴审查规格反盲从、代码质量与影响面，主控怀疑式分诊并严守收敛上限；核心高危可运行变更并轨异构错位边界实测（单家族降 1 席） |
 | [`dev-verify`](skills/dev-verify/README.md) | 在真实 CLI、API、UI、存储或异步表面执行四象限行为实测，拦截编译绿等代理指标伪通过并上报 Spec 疑点 |
 | [`dev-benchmark`](skills/dev-benchmark/README.md) | 按 7 项硬核检验核查延迟、吞吐、提速/回归声明，给出明确裁决 |
 
@@ -91,8 +91,8 @@ aw plugin install dev-workflow --scope user
 
 `dev-workflow` 暴露 2 个可选候选池（`verifyPool` 与 `reviewPool`），均采用统一 `CandidatePool` 对象 `{ scope: "prefer" | "strict", candidates: CandidateEntry[1..16] }`（条目支持 `{ executor?, model?, minEffort?, maxEffort?, useWhen? }`，可在 `common` 一次配置并按平台覆盖，给 `native` 精确锁模型或上下限时须在目标平台层配置；角色池列入即授权、不按 `modelProfiles.tiers` 排除）：
 
-- `verifyPool`：用于 `dev-verify` 独立干净上下文实测验真（目标档位 `standard`，按 `modelProfiles` 专长与 `useWhen` 匹配，UI/视觉核对避开纯文本模型）；留空沿用 `agent-subagent` 策略与自省选席，推荐 `scope: "prefer"`。
-- `reviewPool`：共用于 `dev-review` 常规独立视角审查（目标档位 `strong`，默认择优 1 席与作者异构，支持按需多席拆分）与独立边界实测（目标档位 `frontier`，择优 2 席跨家族异构）；留空沿用 `agent-subagent` 策略与自省选席，推荐 `scope: "prefer"`。多席异构补位项请留空 `useWhen`，模型专长与档位统一在 `agent-subagent` 的 `modelProfiles` 维护。
+- `verifyPool`：按需用于 `dev-verify` 在未自动化真实表面（浏览器 UI 视觉、真实外部宿主或无 e2e 活体服务）的独立干净上下文实测（目标档位 `standard`，按 `modelProfiles` 专长与 `useWhen` 匹配，UI/视觉核对避开纯文本模型）；留空沿用 `agent-subagent` 策略与自省选席，推荐 `scope: "prefer"`。
+- `reviewPool`：共用于 `dev-review` 常规与 R2 增量独立审查（目标档位 `strong`，默认 1 席与作者异构，实质 Agent-Facing 或超大改动按需排他拆席）与核心高危/显式边界实测（目标档位 `frontier`，高危并轨 1 席与席 A 跨家族异构，显式压测双家族 2 席、单家族 1 席禁克隆）；留空沿用 `agent-subagent` 策略与自省选席，推荐 `scope: "prefer"`。多席异构补位项请留空 `useWhen`，模型专长与档位统一在 `agent-subagent` 的 `modelProfiles` 维护。
 
 所有候选池均遵循 `agent-subagent` 统一裁决优先级（任务禁外发最高，基座 `routingMode=native-only` 全局拦外部；包括本机 `generic` 在内的全部 8 个本机目标均完整保留池内外部执行器；因本插件依赖静态命令插件 `web-feedback`，不支持离线 `aw dev skill export`）。
 
