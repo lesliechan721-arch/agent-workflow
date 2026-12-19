@@ -541,6 +541,89 @@ describe('Round 3 frontend blocking regression fixes (A2, A3, B2, B4)', () => {
     expect(await within(dialog2).findByRole('button', { name: 'Confirm & run' })).toBeTruthy();
   });
 
+  it('B2-sync: updates closedby synchronously at DOM commit before MutationObserver fires and restores focus on close', async () => {
+    const trigger = document.createElement('button');
+    trigger.textContent = 'Trigger';
+    document.body.append(trigger);
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+
+    const execDeferred = deferred<CliReceipt<LifecycleData>>();
+    const apiClient = {
+      previewLifecycle: vi.fn(async () => ({
+        exitCode: 0,
+        result: {
+          schemaVersion: 2,
+          command: 'plugin.install',
+          status: 'success' as const,
+          data: { dryRun: true },
+          diagnostics: [],
+          nextActions: [],
+        },
+      })),
+      executeLifecycle: vi.fn(() => execDeferred.promise),
+    } as unknown as ApiClient;
+
+    const op: PendingOperationSpec = {
+      kind: 'lifecycle',
+      title: 'Confirm installation',
+      summary: 'official/demo',
+      request: { action: 'install', plugins: ['official/demo'], scope: 'user', context: 'user' },
+    };
+
+    try {
+      const { container, rerender } = render(
+        <OperationModal
+          operation={op}
+          locale="en"
+          apiClient={apiClient}
+          onClose={vi.fn()}
+          onCompleted={vi.fn(async () => {})}
+          onRetryTargets={vi.fn()}
+        />,
+      );
+
+      const confirmBtn = await screen.findByRole('button', { name: 'Confirm & run' });
+      const dialog = screen.getByRole('dialog') as HTMLDialogElement;
+      fireEvent.click(confirmBtn);
+      await screen.findByText('Running…');
+      expect(dialog.getAttribute('closedby')).toBe('none');
+
+      // Capture closedby inside the MutationObserver microtask at the exact DOM commit of 'Completed'
+      // (before React schedules passive useEffect flush).
+      const observedAtCommit = new Promise<string | null>((resolve) => {
+        const observer = new MutationObserver(() => {
+          if (container.textContent?.includes('Completed')) {
+            observer.disconnect();
+            resolve(dialog.getAttribute('closedby'));
+          }
+        });
+        observer.observe(container, { childList: true, subtree: true, characterData: true });
+      });
+
+      execDeferred.resolve({
+        exitCode: 0,
+        result: { schemaVersion: 2, command: 'plugin.install', status: 'success', data: {}, diagnostics: [], nextActions: [] },
+      });
+
+      expect(await observedAtCommit).toBe('closerequest');
+
+      rerender(
+        <OperationModal
+          operation={null}
+          locale="en"
+          apiClient={apiClient}
+          onClose={vi.fn()}
+          onCompleted={vi.fn(async () => {})}
+          onRetryTargets={vi.fn()}
+        />,
+      );
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      trigger.remove();
+    }
+  });
+
   /* =========================================================================
      B4: KV blank key & duplicate key across section switching NEVER silently delete entries
      ========================================================================= */

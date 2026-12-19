@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactElement, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, type ReactElement, type ReactNode } from 'react';
 
 import { Icon } from './Icons.tsx';
 
@@ -31,7 +31,7 @@ export function ModalDialog({
   dismissibleRef.current = dismissible;
   const titleId = useId();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef.current;
@@ -48,7 +48,7 @@ export function ModalDialog({
     };
   }, [open]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
 
@@ -63,7 +63,7 @@ export function ModalDialog({
     }
   }, [open, dismissible]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const dialog = dialogRef.current;
     if (!dialog) return;
