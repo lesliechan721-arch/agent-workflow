@@ -1,8 +1,7 @@
 import crypto from 'node:crypto';
-import os from 'node:os';
 import path from 'node:path';
 import fs from 'fs-extra';
-import { createOrdinaryTempDir, isOsMetadataFileName, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
+import { isOsMetadataFileName, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import {
   getComponentFeatureRequirements,
   isSkillAgentReferenceMarkdown,
@@ -14,13 +13,12 @@ import {
   type ExpectedComponentSet,
   type PlatformCapabilitiesV3,
   type PlatformRenderContextV3,
-  type PluginComponent,
   type SourceRef,
 } from '@lesliechan721/aw-plugin-core/manifest';
 import type { PlatformTarget, PluginMeta } from '../types.js';
 import { assertNoSensitiveConfigValues, calculateFileDigest } from './plugin-scripts.js';
 import { artifactValueDigest } from './artifact-plan.js';
-import { validateRuntimeSkillClosure } from './runtime-skill-closure.js';
+import { validateRuntimeSkillClosureInMemory } from './runtime-skill-closure.js';
 import { scanNodeImportContract } from './plugin-script-contract.js';
 import { realpathNative } from './state-paths.js';
 
@@ -192,102 +190,74 @@ export async function verifyPlatformComponentResources(options: {
   const bundleRoot = await realpathNative(options.plugin.rootDir);
   const files: VerifiedComponentFile[] = [];
   const { bundleFiles, commandResources } = await collectBundleResources(options);
-  const staging = await createOrdinaryTempDir(os.tmpdir(), 'aw-component-closure-');
-  try {
-    for (const component of options.expected.components) {
-      if (component.kind !== 'skill') continue;
-      const componentFiles: Record<string, Buffer> = Object.create(null);
-      const modes: Record<string, number> = Object.create(null);
-      for (const [file, resource] of Object.entries(component.content.files)) {
-        const outputPath = relativePath(file, 'output');
-        const staticReceipt = outputPath === 'aw-plugin-requirements.json' && options.expected.sources[component.id] === 'static';
-        if ((!staticReceipt && RESERVED_FILES.has(outputPath)) || isOsMetadataFileName(path.posix.basename(outputPath)) || outputPath.split('/').some((part) => ['.agents-plugin', '.codex-plugin', '.claude-plugin'].includes(part))) {
-          throw new Error(`componentResourceReserved: "${file}" is reserved for AW.`);
-        }
-        let bytes: Buffer;
-        let source: SourceRef | undefined;
-        let mode = 0o644;
-        if ('text' in resource) bytes = Buffer.from(resource.text, 'utf8');
-        else {
-          source = resource.source;
-          const sourcePath = relativePath(source.path, 'source');
-          let location: string;
-          if (source.kind === 'bundle') {
-            const dynamic = options.expected.sources[component.id] === 'dynamic';
-            if (dynamic && !options.resources.some((entry) => entry.kind === 'bundle'
-              && (sourcePath === entry.name.replace(/^\.\//u, '') || sourcePath.startsWith(`${entry.name.replace(/^\.\//u, '')}/`)))) {
-              throw new Error(`componentResourceDenied: source "${source.path}" is outside declared sourceDirs.`);
-            }
-            location = await regularPath(bundleRoot, sourcePath, false);
-          } else {
-            const importName = source.name;
-            const entry = options.resources.find((entry) => entry.kind === 'runtime-import' && entry.name === importName);
-            if (!entry) throw new Error(`componentResourceDenied: unknown runtime import "${source.name}".`);
-            const declaration = options.plugin.manifest.artifacts?.runtimeImports?.find((candidate) => candidate.name === importName);
-            if (!declaration?.resolved || sourcePath !== path.posix.basename(declaration.resolved.path)) {
-              throw new Error('componentResourceDenied: runtime import path must identify its declared file.');
-            }
-            location = await regularPath(bundleRoot, declaration.resolved.path, false);
-            if (await calculateFileDigest(location) !== entry.digest) throw new Error('componentResourceInvalid: runtime import changed during preparation.');
-          }
-          bytes = await fs.readFile(location);
-          if ((await fs.stat(location)).mode & 0o111) mode = 0o755;
-        }
-        if (staticReceipt) {
-          const actual = parseAwPluginRequirementsReceipt(JSON.parse(bytes.toString('utf8')));
-          const expected = createAwPluginRequirementsReceipt({ name: options.plugin.manifest.name, version: options.plugin.manifest.version },
-            options.plugin.manifest.requires?.aw.capabilities ?? []);
-          if (artifactValueDigest(actual) !== artifactValueDigest(expected)) throw new Error('componentResourceInvalid: Static requirements receipt does not match the verified plugin.');
-        } else assertNoSensitiveConfigValues(bytes.toString('utf8'), options.sensitiveValues,
-          'componentSensitiveConfigExposed: Component resources contain sensitive config.');
-        // A capability gap can hide a Skill later. Its verified Markdown must still satisfy the renderer contract.
-        if (isSkillAgentReferenceMarkdown(outputPath) && scanSkillAgentReferences(outputPath, bytes.toString('utf8')).length) {
-          if (options.expected.sources[component.id] === 'dynamic'
-            && !options.plugin.manifest.requires?.aw.capabilities?.includes(SKILL_AGENT_PLACEHOLDER_CAPABILITY)) {
-            throw new Error('agentReferenceInvalid: dynamic Skill references require ' + SKILL_AGENT_PLACEHOLDER_CAPABILITY + '.');
-          }
-        }
-        componentFiles[outputPath] = bytes;
-        modes[outputPath] = mode;
-        files.push({ componentId: component.id, path: outputPath, bytes, ...(source ? { source } : {}), ...(mode === 0o755 ? { mode } : {}) });
+  for (const component of options.expected.components) {
+    if (component.kind !== 'skill') continue;
+    const componentFiles: Record<string, Buffer> = Object.create(null);
+    for (const [file, resource] of Object.entries(component.content.files)) {
+      const outputPath = relativePath(file, 'output');
+      const staticReceipt = outputPath === 'aw-plugin-requirements.json' && options.expected.sources[component.id] === 'static';
+      if ((!staticReceipt && RESERVED_FILES.has(outputPath)) || isOsMetadataFileName(path.posix.basename(outputPath)) || outputPath.split('/').some((part) => ['.agents-plugin', '.codex-plugin', '.claude-plugin'].includes(part))) {
+        throw new Error(`componentResourceReserved: "${file}" is reserved for AW.`);
       }
-      const skillText = componentFiles['SKILL.md']?.toString('utf8');
-      if (!skillText || !componentFiles['SKILL.md']!.equals(Buffer.from(skillText, 'utf8'))) throw new Error('componentResourceInvalid: SKILL.md must be valid UTF-8 text.');
-      getComponentFeatureRequirements(component, { skillText });
-      await validateSkillClosure(component, componentFiles, modes, staging);
+      let bytes: Buffer;
+      let source: SourceRef | undefined;
+      let mode = 0o644;
+      if ('text' in resource) bytes = Buffer.from(resource.text, 'utf8');
+      else {
+        source = resource.source;
+        const sourcePath = relativePath(source.path, 'source');
+        let location: string;
+        if (source.kind === 'bundle') {
+          const dynamic = options.expected.sources[component.id] === 'dynamic';
+          if (dynamic && !options.resources.some((entry) => entry.kind === 'bundle'
+            && (sourcePath === entry.name.replace(/^\.\//u, '') || sourcePath.startsWith(`${entry.name.replace(/^\.\//u, '')}/`)))) {
+            throw new Error(`componentResourceDenied: source "${source.path}" is outside declared sourceDirs.`);
+          }
+          location = await regularPath(bundleRoot, sourcePath, false);
+        } else {
+          const importName = source.name;
+          const entry = options.resources.find((entry) => entry.kind === 'runtime-import' && entry.name === importName);
+          if (!entry) throw new Error(`componentResourceDenied: unknown runtime import "${source.name}".`);
+          const declaration = options.plugin.manifest.artifacts?.runtimeImports?.find((candidate) => candidate.name === importName);
+          if (!declaration?.resolved || sourcePath !== path.posix.basename(declaration.resolved.path)) {
+            throw new Error('componentResourceDenied: runtime import path must identify its declared file.');
+          }
+          location = await regularPath(bundleRoot, declaration.resolved.path, false);
+          if (await calculateFileDigest(location) !== entry.digest) throw new Error('componentResourceInvalid: runtime import changed during preparation.');
+        }
+        bytes = await fs.readFile(location);
+        if ((await fs.stat(location)).mode & 0o111) mode = 0o755;
+      }
+      if (staticReceipt) {
+        const actual = parseAwPluginRequirementsReceipt(JSON.parse(bytes.toString('utf8')));
+        const expected = createAwPluginRequirementsReceipt({ name: options.plugin.manifest.name, version: options.plugin.manifest.version },
+          options.plugin.manifest.requires?.aw.capabilities ?? []);
+        if (artifactValueDigest(actual) !== artifactValueDigest(expected)) throw new Error('componentResourceInvalid: Static requirements receipt does not match the verified plugin.');
+      } else assertNoSensitiveConfigValues(bytes.toString('utf8'), options.sensitiveValues,
+        'componentSensitiveConfigExposed: Component resources contain sensitive config.');
+      // A capability gap can hide a Skill later. Its verified Markdown must still satisfy the renderer contract.
+      if (isSkillAgentReferenceMarkdown(outputPath) && scanSkillAgentReferences(outputPath, bytes.toString('utf8')).length) {
+        if (options.expected.sources[component.id] === 'dynamic'
+          && !options.plugin.manifest.requires?.aw.capabilities?.includes(SKILL_AGENT_PLACEHOLDER_CAPABILITY)) {
+          throw new Error('agentReferenceInvalid: dynamic Skill references require ' + SKILL_AGENT_PLACEHOLDER_CAPABILITY + '.');
+        }
+      }
+      componentFiles[outputPath] = bytes;
+      files.push({ componentId: component.id, path: outputPath, bytes, ...(source ? { source } : {}), ...(mode === 0o755 ? { mode } : {}) });
     }
-    const currentResources = await resolvePlatformComponentResources(options.plugin);
-    if (artifactValueDigest(currentResources) !== artifactValueDigest(options.resources)) {
-      throw new Error('componentResourceChanged: Declared resources changed during rendering.');
-    }
-    // The caller receives bytes, so a later source change cannot alter the frozen candidate.
-    return { resources: options.resources, files, bundleFiles, commandResources,
-      digest: artifactValueDigest({ resources: options.resources, commandResources, files: [...files.map((file) => ({ componentId: file.componentId, path: file.path,
-        digest: `sha256:${crypto.createHash('sha256').update(file.bytes).digest('hex')}`, mode: file.mode ?? 0o644 })), ...bundleFiles.map((file) => ({ path: file.path,
-          digest: `sha256:${crypto.createHash('sha256').update(file.bytes).digest('hex')}`, mode: file.mode ?? 0o644 }))] }) };
-  } finally {
-    await fs.remove(staging);
+    await validateRuntimeSkillClosureInMemory(component.name, componentFiles, component.runtimeConfig
+      ? { declaredGeneratedFiles: new Set(['.aw-runtime-config.json', 'scripts/aw-runtime-config.mjs']) } : undefined);
+    getComponentFeatureRequirements(component, { skillText: componentFiles['SKILL.md']!.toString('utf8') });
   }
-}
-
-async function validateSkillClosure(component: PluginComponent, files: Record<string, Buffer>, modes: Record<string, number>, staging: string): Promise<void> {
-  const skillRoot = path.join(staging, crypto.createHash('sha256').update(component.id).digest('hex'));
-  await fs.ensureDir(skillRoot);
-  for (const [file, bytes] of Object.entries(files)) {
-    const target = path.join(skillRoot, ...file.split('/'));
-    await fs.ensureDir(path.dirname(target));
-    await fs.writeFile(target, bytes, { mode: modes[file], flag: 'wx' });
+  const currentResources = await resolvePlatformComponentResources(options.plugin);
+  if (artifactValueDigest(currentResources) !== artifactValueDigest(options.resources)) {
+    throw new Error('componentResourceChanged: Declared resources changed during rendering.');
   }
-  const generated = component.kind === 'skill' && component.runtimeConfig ? ['.aw-runtime-config.json', 'scripts/aw-runtime-config.mjs'] : [];
-  await validateRuntimeSkillClosure(skillRoot, { declaredGeneratedFiles: new Set(generated) });
-  const entryFiles = Object.keys(files).filter((file) => /\.[cm]?js$/iu.test(file));
-  if (entryFiles.length) {
-    const textFiles = Object.fromEntries(Object.entries(files).filter(([file]) => entryFiles.includes(file) || file.endsWith('/package.json') || file === 'package.json')
-      .map(([file, bytes]) => [file, bytes.toString('utf8')]));
-    const scan = scanNodeImportContract({ files: { ...textFiles, ...Object.fromEntries(generated.map((file) => [file, ''])) },
-      filePaths: [...Object.keys(files), ...generated], entryFiles, dependencies: [], devDependencies: [] });
-    if (scan.errors.length) throw new Error(`componentResourceClosureInvalid: ${scan.errors.join('\n')}`);
-  }
+  // The caller receives bytes, so a later source change cannot alter the frozen candidate.
+  return { resources: options.resources, files, bundleFiles, commandResources,
+    digest: artifactValueDigest({ resources: options.resources, commandResources, files: [...files.map((file) => ({ componentId: file.componentId, path: file.path,
+      digest: `sha256:${crypto.createHash('sha256').update(file.bytes).digest('hex')}`, mode: file.mode ?? 0o644 })), ...bundleFiles.map((file) => ({ path: file.path,
+        digest: `sha256:${crypto.createHash('sha256').update(file.bytes).digest('hex')}`, mode: file.mode ?? 0o644 }))] }) };
 }
 
 async function collectBundleResources(options: {

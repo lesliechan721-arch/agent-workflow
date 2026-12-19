@@ -4,7 +4,7 @@ import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 
 import fs from 'fs-extra';
-import { createOrdinaryTempDir } from '@lesliechan721/aw-plugin-core/fs-entries';
+import { createOrdinaryTempDir, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { isPlatformTarget, PLATFORM_TARGETS, resolveCatalogBundleLayoutMode, resolveSupportedPlatforms, validateCatalogPluginClosureComplete, type PlatformTarget } from '@lesliechan721/aw-plugin-core';
 import { COMPONENT_KINDS, resolveInvocationPolicy, type InstalledCommandProducer } from '@lesliechan721/aw-plugin-core/manifest';
 import { createIsolatedSkillEnv, materializeProfilePluginComponents, prepareSkillPluginBundle, type ComponentPreparationBinding } from '../review/skill-materialization.js';
@@ -71,7 +71,69 @@ export interface PortableMaterializationProvenance {
 export type LocalCommandRecords = Readonly<Record<string, InstalledCommandProducer | null>>;
 export type ResolveLocalCommandRecord = (plugin: PluginMeta) => Promise<InstalledCommandProducer | null>;
 
-export interface MaterializePortableSkillsOptions {
+// Carried only by the options spread through the directory publisher. Neither
+// a serialized receipt nor another publisher's promise can supply this proof.
+const recordSkill = Symbol('record portable skill');
+const validatedSkill = Symbol('validated portable skill');
+interface PublicationOptions {
+  [recordSkill]?: (token: typeof validatedSkill, tree: DynamicSkillTree, digest: string) => void;
+}
+
+// File digests cannot detect added empty directories. Those can make an
+// otherwise external inline code path local to the Skill.
+async function verifyPublishedLayout(root: string, files: DynamicSkillTree['files']): Promise<void> {
+  let found = 0;
+  async function visit(dir: string): Promise<void> {
+    const directory = path.join(root, dir);
+    const stat = await fs.lstat(directory);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('portableOutputConflict');
+    const before = found;
+    for (const entry of await readDirectoryEntries(directory)) {
+      const relative = path.posix.join(dir, entry.name);
+      if (entry.isFile() && Object.hasOwn(files, relative)) found++;
+      else if (entry.isDirectory()) await visit(relative);
+      else throw new Error('portableOutputConflict');
+    }
+    if (found === before) throw new Error('portableOutputConflict');
+  }
+  await visit('');
+  if (found !== Object.keys(files).length) throw new Error('portableOutputConflict');
+}
+
+export type PortableGenerationCheck = (tree: DynamicSkillTree, digest: string) => Promise<boolean>;
+
+export async function publishPortableGeneration(
+  generations: Map<string, Promise<void>>,
+  generation: string,
+  publish: (options: PublicationOptions) => Promise<unknown>,
+): Promise<PortableGenerationCheck | undefined> {
+  const pending = generations.get(generation);
+  if (pending) {
+    await pending;
+    return undefined;
+  }
+  const checked = new Map<string, { files: DynamicSkillTree['files']; digest: string }>();
+  const publication = publish({
+    [recordSkill](token, tree, digest) {
+      if (token === validatedSkill) checked.set(tree.skillKey, { files: tree.files, digest });
+    },
+  }).then(() => {});
+  generations.set(generation, publication);
+  await publication;
+  return async (tree, digest) => {
+    const expected = checked.get(tree.skillKey);
+    if (!expected || generations.get(generation) !== publication) return false;
+    const files = Object.entries(expected.files);
+    if (expected.digest !== digest || files.length !== Object.keys(tree.files).length
+      || files.some(([name, bytes]) => !tree.files[name]?.equals(bytes))) {
+      throw new Error('portableOutputConflict');
+    }
+    await verifyPublishedLayout(path.join(generation, 'skills', tree.skillKey), expected.files);
+    return true;
+  };
+}
+
+export interface MaterializePortableSkillsOptions extends PublicationOptions {
   localCommandRecords?: LocalCommandRecords;
   plugins: readonly PluginMeta[];
   pluginId: string;
@@ -108,7 +170,7 @@ export interface MaterializedPortableSkills {
   cleanup(): Promise<void>;
 }
 
-export interface MaterializePortableSkillsFromCatalogOptions {
+export interface MaterializePortableSkillsFromCatalogOptions extends PublicationOptions {
   localCommandRecords?: LocalCommandRecords;
   includeComponentGaps?: boolean;
   preparedResults?: PreparedArtifactRenderResults;
@@ -524,6 +586,7 @@ export async function materializePortableSkillsFromCatalog(
       consume: async ({ pluginId: resolvedPluginId, source, plugin: requestedPlugin }) => {
         const plugins = await resolvePortableCatalogPlugins({ source, requestedPlugin, catalogReadScope: options.catalogReadScope });
         const materialized = await materializePortableSkills({
+          [recordSkill]: options[recordSkill],
           plugins,
           pluginId: resolvedPluginId,
           platform: options.platform,
@@ -675,6 +738,8 @@ export async function materializePortableSkills(
       }
     }
     const seenNames = new Set<string>();
+    const candidates: PortableSkillCandidate[] = [];
+    const configByPlugin = new Map(configDigests);
     for (const candidate of trees) {
       if (seenNames.has(candidate.tree.skillKey)) {
         throw new Error(`Portable Skill name collision: "${candidate.tree.skillKey}".`);
@@ -682,18 +747,21 @@ export async function materializePortableSkills(
       seenNames.add(candidate.tree.skillKey);
       await copyTreeFiles(candidate.tree.files, path.join(skillsRoot, candidate.tree.skillKey));
       await validateRuntimeSkillClosure(path.join(skillsRoot, candidate.tree.skillKey));
+      const filesDigest = treeDigest(candidate.tree);
+      options[recordSkill]?.(validatedSkill, candidate.tree, filesDigest);
+      candidates.push({
+        name: candidate.tree.skillKey,
+        ...skillDescriptions(candidate.tree),
+        providerPluginId: pluginId(candidate.plugin),
+        providerDisplayName: candidate.plugin.manifest.interface?.displayName
+          ?? candidate.plugin.manifest.name,
+        relation: candidate.relation,
+        dynamic: candidate.dynamic,
+        filesDigest,
+        configDigest: configByPlugin.get(pluginId(candidate.plugin)),
+      });
     }
-    const candidates = trees.map((candidate): PortableSkillCandidate => ({
-      name: candidate.tree.skillKey,
-      ...skillDescriptions(candidate.tree),
-      providerPluginId: pluginId(candidate.plugin),
-      providerDisplayName: candidate.plugin.manifest.interface?.displayName
-        ?? candidate.plugin.manifest.name,
-      relation: candidate.relation,
-      dynamic: candidate.dynamic,
-      filesDigest: treeDigest(candidate.tree),
-      configDigest: new Map(configDigests).get(pluginId(candidate.plugin)),
-    })).sort((left, right) => left.name.localeCompare(right.name));
+    candidates.sort((left, right) => left.name.localeCompare(right.name));
     const dependencyPluginIds = closure
       .filter((plugin) => plugin.manifest.name !== requested.manifest.name)
       .map(pluginId);

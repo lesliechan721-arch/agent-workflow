@@ -19,7 +19,8 @@ import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 const state = vi.hoisted(() => ({ content: 'first', builds: 0, catalogUnavailable: false,
   skills: [{ name: 'alpha', providerPluginId: 'team/root' }] }));
-vi.mock('../../src/portable/materializer.js', () => ({
+vi.mock(import('../../src/portable/materializer.js'), async (importOriginal) => ({
+  ...await importOriginal(),
   resolvePortableCatalogBindingInput: async (options: { platform: PortablePlatformTarget; scope: 'user' | 'project' }) => {
     if (state.catalogUnavailable) throw new Error('Catalog unavailable');
     return { source: { kind: 'catalog-snapshot', sourceId: 'team', catalogSourceIdentity: portableJsonDigest('catalog'),
@@ -82,6 +83,14 @@ beforeEach(() => { state.content = 'first'; state.builds = 0; state.catalogUnava
   state.skills = [{ name: 'alpha', providerPluginId: 'team/root' }]; });
 
 describe('AW Portable recovery', () => {
+  it('rejects a digest-consistent publication with no materializer proof and a broken closure', async () => {
+    state.content = '[missing](missing.md)';
+    const result = await preparePortableRecovery(await fixture(), undefined, new Map());
+    expect(state.builds).toBe(1);
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ stage: 'skill-validation' }));
+    expect(result.targets).toEqual([]);
+  });
+
   // Test Value Gate: a Native target must never fall back to the generic writer.
   it('rejects a Native target before materialization or publishing', async () => {
     const options = await fixture('project', ['antigravity', 'generic'] as never);
