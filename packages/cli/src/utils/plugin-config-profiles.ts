@@ -16,7 +16,8 @@ import { recoveryInterruptionCode } from '../recovery/interruption.js';
 import type { PluginMeta } from '../types.js';
 import { withAwHomeMutationLock, type AwHomeMutationToken } from './aw-home-mutation-lock.js';
 import { CatalogPreparationReadScope, type CatalogOperationContext } from './catalog-operation-context.js';
-import { resolveConfigurableLayers, type ConfigLayer } from './config-platforms.js';
+import { rethrowFatalError } from './codex-executable-discovery.js';
+import { ConfigLayerError, resolveConfigurableLayers, type ConfigLayer } from './config-platforms.js';
 import { checkAwCapabilitySupport } from './manifest.js';
 import {
   assertNoConfigSymlink, atomicRemoveConfigFile, atomicReplaceConfigFile, pluginConfigStoreForLayer,
@@ -31,6 +32,7 @@ import { resolveAwHome } from './state-paths.js';
 interface ProfileOptions {
   cwd: string;
   env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
   catalogReadScope?: CatalogPreparationReadScope;
   operationContext?: CatalogOperationContext;
 }
@@ -139,8 +141,13 @@ function fieldKeys(patch: ConfigProfileLayerPatch): string[] {
   return [...Object.keys(patch.set ?? {}), ...(patch.unset ?? [])];
 }
 
-async function currentCatalog(options: ProfileOptions, pluginIds?: string[]) {
-  const scope = options.catalogReadScope ?? new CatalogPreparationReadScope({ env: options.env });
+function rethrowSharedFailure(error: unknown, signal?: AbortSignal) {
+  rethrowFatalError(error);
+  if (error instanceof ConfigLayerError || recoveryInterruptionCode(error, signal)) throw error;
+}
+
+async function currentCatalog(options: ProfileOptions, pluginIds?: string[], mode: 'strict' | 'list' = 'strict') {
+  const scope = options.catalogReadScope ?? new CatalogPreparationReadScope({ env: options.env, signal: options.signal });
   const catalog = options.operationContext?.catalog ?? await scope.resolveManifestOnly({ env: options.env });
   const sources = new Map<string, string>();
   const plugins = new Map<string, PluginMeta>();
@@ -148,10 +155,17 @@ async function currentCatalog(options: ProfileOptions, pluginIds?: string[]) {
   const requested = pluginIds && new Set(pluginIds.map((id) => id.split('/')[0]));
   for (const { resolution: source } of catalog.sources) {
     if (!source || (requested && !requested.has(source.sourceId))) continue;
+    // Only listing can omit a broken source. Writes need the complete consumer inventory.
+    let all: PluginMeta[];
+    try {
+      all = await CatalogPreparationReadScope.readAllConfigPlugins(scope, source);
+    } catch (error) {
+      if (mode !== 'list') throw error;
+      rethrowSharedFailure(error, options.signal);
+      continue;
+    }
     sources.set(source.sourceId, source.sourceIdentity);
     for (const { name, contentDigest } of source.manifest.entries) sourceContentDigests.set(`${source.sourceId}/${name}`, contentDigest);
-    // A partial manifest inventory cannot prove that a removed key has no consumers.
-    const all = await CatalogPreparationReadScope.readAllConfigPlugins(scope, source);
     for (const plugin of all) {
       if (checkAwCapabilitySupport(plugin.manifest.requires?.aw.capabilities ?? [], IMPLEMENTED_AW_CAPABILITIES).supported) {
         plugins.set(`${source.sourceId}/${plugin.manifest.name}`, plugin);
@@ -342,9 +356,16 @@ export async function withConfigProfileView<T>(options: ProfileOptions & ConfigP
   if (options.profileId !== undefined && options.profileDraft !== undefined) {
     throw new ConfigProfileError('profileInvalid', 'Choose a saved profile or a draft.');
   }
-  const document = options.profileId === undefined
-    ? normalizeConfigProfileDocument(options.profileDraft)
-    : await requireProfile(options.profileId, options.env);
+  let document: ConfigProfileDocumentV1;
+  if (options.profileId === undefined) {
+    try {
+      document = normalizeConfigProfileDocument(options.profileDraft);
+    } catch {
+      throw new ConfigProfileError('profileInvalid', 'Supply a valid version 1 draft with at least one plugin.');
+    }
+  } else {
+    document = await requireProfile(options.profileId, options.env);
+  }
   const catalog = await currentCatalog(options, Object.keys(document.plugins));
   let joint: JointView;
   try {
@@ -600,6 +621,7 @@ export async function listConfigProfiles(options: ProfileOptions): Promise<Profi
   const documents: ConfigProfileDocumentV1[] = [];
   const result: ProfileSummary[] = [];
   function invalid(id: string, error: unknown) {
+    rethrowSharedFailure(error, options.signal);
     const code = error instanceof ConfigProfileError ? error.code : 'profileInvalid';
     result.push({ id, name: id, status: 'invalid', diffCount: 0, code, invalidCode: code });
   }
@@ -612,7 +634,7 @@ export async function listConfigProfiles(options: ProfileOptions): Promise<Profi
     }
   }
   if (documents.length) {
-    const catalog = await currentCatalog(options, documents.flatMap((doc) => Object.keys(doc.plugins)));
+    const catalog = await currentCatalog(options, documents.flatMap((doc) => Object.keys(doc.plugins)), 'list');
     for (const document of documents) {
       try {
         const { diffs: _, document: _document, redactedFields: _fields, ...summary } = await inspectDocument(options, document, catalog);

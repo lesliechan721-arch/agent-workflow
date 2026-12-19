@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { normalizePluginCommand } from '@lesliechan721/aw-plugin-core/manifest';
 import { runCli } from '../../src/index.js';
 import { addRoot } from '../../src/intent/intent-store.js';
+import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
+import { setProcessLockTestHooksForTests } from '../../src/utils/process-lock.js';
 import { withResolvedCatalogPlugin } from '../../src/utils/multi-source-catalog.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
@@ -79,6 +81,129 @@ async function hostPackageFixture() {
 }
 
 describe('public configuration profiles', () => {
+  it('isolates a damaged secondary Active manifest when listing profiles', async () => {
+    const { profile, root, env, cwd } = await fixture();
+    const second = path.join(cwd, 'secondary');
+    await createCatalogSnapshotFixture(second, 'extra', [], 'extra', (manifest) => {
+      manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string' } } };
+    });
+    await replaceCatalogSourcesConfig({ env, expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest,
+      config: { schemaVersion: 2, sources: [{ id: 'team', type: 'path', path: root, primary: true },
+        { id: 'second', type: 'path', path: second, primary: false }] } });
+    await syncCatalogSourceGeneration({ sourceId: 'second', cliVersion: '1.0.0', env });
+    expect(await profile(['save', 'healthy', '--plugin', pluginId])).toMatchObject({ exitCode: 0 });
+    expect(await profile(['save', 'mixed', '--plugin', pluginId, '--plugin', 'second/extra'])).toMatchObject({ exitCode: 0 });
+    await withResolvedCatalogPlugin({ selector: 'second/extra', cliVersion: '1.0.0', env,
+      consume: ({ plugin }) => fs.writeFile(plugin.manifestPath, '{') });
+    expect(await profile(['list'])).toMatchObject({ exitCode: 0, data: { profiles: [
+      { id: 'healthy', status: 'matched' }, { id: 'mixed', status: 'invalid' },
+    ] } });
+  });
+
+  it('preserves deployment preference recovery instructions for profile reads and preflight', async () => {
+    const { profile, home } = await fixture();
+    expect(await profile(['save', 'work', '--plugin', pluginId])).toMatchObject({ exitCode: 0 });
+    await fs.writeFile(path.join(home, 'deployment-preferences.json'), '{');
+    for (const args of [['list'], ['show', 'work'], ['apply', 'work', '--dry-run'], ['apply', 'work']]) {
+      expect.soft(await profile(args), args.join(' ')).toMatchObject({ exitCode: 3, status: 'blocked',
+        diagnostics: [{ code: 'deploymentPreferencesInvalid' }],
+        nextActions: [{ kind: 'manual', message: expect.stringContaining('deployment-preferences.json') }],
+        ...(args[0] === 'apply' && { data: { configWrite: 'notStarted', operationId: expect.any(String) } }),
+      });
+    }
+  });
+
+  it('blocks invalid offline profiles consistently on get and suggestions without exposing values', async () => {
+    const { run, profile } = await fixture();
+    const { document } = (await profile(['save', 'work', '--plugin', pluginId])).data;
+    document.plugins[pluginId].common = { set: { token: 'private-fixture' } };
+    for (const [code, draft] of [['profileInvalid', { ...document, plugins: {} }], ['profileNotFound', undefined],
+      ['profileSensitiveFieldDenied', document]] as const) {
+      const args = draft ? ['--profile-draft-stdin'] : ['--profile', 'absent'];
+      for (const read of [['get', pluginId], ['suggestions', pluginId, 'mode']]) {
+        const result = await run(['plugin', 'config', ...read, ...args], draft);
+        expect.soft(result, read[0]).toMatchObject({ exitCode: 3, status: 'blocked', diagnostics: [{ code }] });
+        expect(JSON.stringify(result)).not.toContain('private-fixture');
+      }
+    }
+  });
+
+  it('honors an external abort before profile apply can write', async () => {
+    const { profile, cwd, env, file } = await fixture();
+    const { document } = (await profile(['save', 'work', '--plugin', pluginId])).data;
+    document.plugins[pluginId].common = { set: { mode: 'new' } };
+    expect(await profile(['edit', 'work', '--value-stdin'], document)).toMatchObject({ exitCode: 0 });
+    const io = createCapturedCliIo();
+    const exit = await runCli(['config', 'profile', 'apply', 'work', '--no-apply', '--json'],
+      { cwd, env, io: io.io, interactive: false, signal: AbortSignal.abort() });
+    expect(exit).toBe(1);
+    expect(JSON.parse(io.readStdout())).toMatchObject({ status: 'failed', diagnostics: [{ code: 'operationInterrupted' }],
+      nextActions: [], data: { operationId: expect.any(String), profileId: 'work', mode: 'save-only',
+        configWrite: 'notStarted', apply: { state: 'skipped' }, confirmation: null } });
+    expect(await fs.pathExists(file)).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32').each([['SIGINT', 130], ['SIGTERM', 143]] as const)(
+    'reports an unstarted profile when %s interrupts lock contention', async (signal, exitCode) => {
+      const { profile, env } = await fixture();
+      expect(await profile(['save', 'work', '--plugin', pluginId])).toMatchObject({ exitCode: 0 });
+      await withAwHomeMutationLock({ env, action: async () => {
+        setProcessLockTestHooksForTests({ onContention() { process.emit(signal, signal); } });
+        try {
+          expect(await profile(['apply', 'work'])).toMatchObject({ exitCode, status: 'failed',
+            diagnostics: [{ code: 'operationInterrupted' }], nextActions: [],
+            data: { operationId: expect.any(String), profileId: 'work', mode: 'apply', confirmation: null,
+              configWrite: 'notStarted', configWriteDetails: { writtenPlugins: [] }, apply: { state: 'skipped' } } });
+        } finally {
+          setProcessLockTestHooksForTests(undefined);
+        }
+      } });
+    });
+
+  it('cancels the running profile renderer before it can finish or run again', async () => {
+    const { env, layout: { fixtureCwd: cwd } } = getCurrentSourceTestIsolation();
+    const root = path.join(cwd, 'catalog');
+    const log = path.join(cwd, 'renderer.log');
+    await fs.outputFile(path.join(root, 'plugins/demo/render.mjs'), `
+import fs from 'node:fs';
+const { config, allowedOutputKinds } = JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT, 'utf8'));
+if (config.values.mode === 'slow') {
+  fs.appendFileSync(${JSON.stringify(log)}, 'start');
+  await new Promise(resolve => setTimeout(resolve, 3000));
+  fs.appendFileSync(${JSON.stringify(log)}, 'finish');
+}
+const files = { 'SKILL.md': { text: '---\\nname: demo\\ndescription: Demo skill.\\n---\\nDemo.\\n' }, 'README.md': { text: 'Demo.' } };
+console.log(JSON.stringify({ version: 3, omitted: [], unmet: [], components: allowedOutputKinds.includes('skill')
+  ? [{ id: 'demo', kind: 'skill', name: 'demo', content: { files } }] : [] }));
+`);
+    await createCatalogSnapshotFixture(root, 'demo', [], 'demo', (manifest) => {
+      manifest.platforms = ['generic'];
+      manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'standard' } } };
+      manifest.artifacts = { configKeys: ['mode'] };
+      manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
+    });
+    const { run, profile } = await activateCatalog(root);
+    expect(await run(['target', 'set', 'generic', '--yes'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['plugin', 'install', pluginId, '--scope', 'user', '--yes'])).toMatchObject({ exitCode: 0 });
+    const { document } = (await profile(['save', 'work', '--plugin', pluginId, '--layer', 'common'])).data;
+    document.plugins[pluginId].common = { set: { mode: 'slow' } };
+    expect(await profile(['edit', 'work', '--value-stdin'], document)).toMatchObject({ exitCode: 0 });
+    const io = createCapturedCliIo();
+    const controller = new AbortController();
+    const applying = runCli(['config', 'profile', 'apply', 'work', '--yes', '--json'],
+      { cwd, env, io: io.io, interactive: false, signal: controller.signal });
+    try {
+      await vi.waitFor(async () => expect(await fs.pathExists(log)).toBe(true), { timeout: 10_000 });
+    } finally {
+      controller.abort();
+      expect.soft(await applying).toBe(1);
+    }
+    expect(await fs.readFile(log, 'utf8')).toBe('start');
+    expect(JSON.parse(io.readStdout())).toMatchObject({ status: 'failed', diagnostics: [{ code: 'operationInterrupted' }],
+      nextActions: [], data: { operationId: expect.any(String), profileId: 'work', mode: 'apply',
+        configWrite: 'notStarted', apply: { state: 'skipped' }, confirmation: null } });
+  }, 30_000);
+
   it.each([false, true])('applies an uninstalled plugin without unrelated host targets (with package: %s)', async (mixed) => {
     const { run, profile, cwd, env, upgrade } = await hostPackageFixture();
     const identity = await withResolvedCatalogPlugin({ selector: pluginId, cliVersion: '1.0.0', env,

@@ -124,6 +124,25 @@ describe('public CLI presentation boundary', () => {
     expect((await invoke(['--version', '--json'], tty)).stdout).not.toContain('\x1b[');
   });
 
+  it('rejects unknown commands even when --version or -V is passed', async () => {
+    for (const args of [
+      ['bogus', '--version'],
+      ['dev', 'bogus', '--version'],
+      ['dev', 'bogus', '-V'],
+      ['dev', 'eval', 'bogus', '--version'],
+    ]) {
+      const human = await invoke(args);
+      expect(human.code, args.join(' ')).toBe(2);
+      expect(human.stdout, args.join(' ')).toContain('Unknown command.');
+      const machine = await invoke([...args, '--json']);
+      expect(machine.code, `${args.join(' ')} --json`).toBe(2);
+      expect(JSON.parse(machine.stdout)).toMatchObject({
+        status: 'failed',
+        diagnostics: [{ code: 'invalidArguments', message: 'Unknown command.' }],
+      });
+    }
+  });
+
   it('accepts display options on public commands and advertises them only for non-passthrough commands', async () => {
     const bareHelp = await invoke(['--no-color', '--no-progress', '--help'], { interactive: false });
     expect(bareHelp.code).toBe(0);

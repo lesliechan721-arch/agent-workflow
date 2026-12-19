@@ -4,7 +4,7 @@
 
 ## 1. 用户预设、驱动体检与模型发现
 
-- **用户级预设（`aw.eval-config.v1`）**：路径查找优先级为 `--no-config` > `--config <file>` > `$AW_SKILL_EVAL_CONFIG` > OS 用户配置目录（POSIX 为 `$XDG_CONFIG_HOME/aw-skill-eval/config.json` 或 `$HOME/.config/aw-skill-eval/config.json`；Windows 为 `%XDG_CONFIG_HOME%` 或 `%APPDATA%` 下同路径）。**所有配置路径（含 `--config <file>`、`$AW_SKILL_EVAL_CONFIG` 与默认环境变量根）均须为不含 `..` 的绝对路径且拒绝符号链接，绝不回落当前目录**。`run`/`regrade`/`compare` 等命令严格只读；缺目标、评判或模拟用户时先运行 `aw dev eval config show --json` 查看已有预设。
+- **用户级预设（`aw.eval-config.v1`）**：路径查找优先级为 `--no-config` > `--config <file>` > `$AW_SKILL_EVAL_CONFIG` > OS 用户配置目录（POSIX 为 `$XDG_CONFIG_HOME/aw-skill-eval/config.json` 或 `$HOME/.config/aw-skill-eval/config.json`；Windows 为 `%XDG_CONFIG_HOME%` 或 `%APPDATA%` 下同路径）。**所有配置路径（含 `--config <file>`、`$AW_SKILL_EVAL_CONFIG` 与默认环境变量根）均须为不含原始 `..` 段的绝对路径（命中即以 `invalidArguments` / 退出码 `2` 拒收）且拒绝符号链接，绝不回落当前目录**。`run`/`regrade`/`compare` 等命令严格只读；缺目标、评判或模拟用户时先运行 `aw dev eval config show --json` 查看已有预设。
 - **驱动快查（默认盘点 6 个内建通道）**：
   - `aw dev eval drivers inspect --json` 与 `aw dev eval doctor --json` 默认盘点 `codex`、`pi`、`claude`、`acp/agy`、`acp/opencode`、`acp/copilot` 全部 6 个内建通道，不启动模型探测子进程，返回 `available`、`acpPreset`、`credentialState`（`present` / `missing` / `unknown`）、`level`、`detectedUserSkills`、`judgeSafety` 与 `readonlyFsEnforced`。
   - **凭据态语义与受限读取例外**：一般通道仅非侵入检查本地凭据文件或白名单环境变量存在性，不读凭据正文；`acp/opencode` 无白名单 API Key 环境变量时 `credentialState` 恒保持 `unknown`（即使 `--models` 发现免费模型也不覆写为 `present`）；`acp/copilot` 存在令牌环境变量（`COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`）时报 `present`，无令牌时受限只读 `~/.copilot/config.json` 的非敏感登录元数据（`loggedInUsers` / `lastLoggedInUser`）判 `present` 或 `missing`；`acp/custom` 恒为 `unknown`。
@@ -46,7 +46,7 @@ Eval 引擎为每次 Trial 分配独立可写临时沙箱（`trialHome`、`trial
 ## 5. 物化模式、敏感配置与诊断边界
 
 - **同版锁定与版本核验**：用 `aw dev eval version --json` 核验当前 `aw` 绑定的 Eval 引擎版本与能力。
-- **敏感配置与脱敏**：用户配置、计划校验与 `aw dev eval materialize` 均双向拒绝敏感键名与敏感字符串值（`sensitiveConfigRejected`），所有成功、错误与诊断输出严格先全量脱敏再截断，绝不回显或落盘真实凭据原值。
+- **敏感配置与脱敏**：用户配置、计划校验与 `aw dev eval materialize` 均双向拒绝敏感键名与敏感字符串值（含通用 URL userinfo `://<userinfo>@`，报 `sensitiveConfigRejected`、退出码 `3`；脱敏输出为 `://[REDACTED]@`），所有成功、错误与诊断输出严格先全量脱敏再截断，绝不回显或落盘真实凭据原值。
 - **物化模式（`aw-plugins`）**：
   - `static`：多插件静态投影与非敏感配置；
   - `executable-aw-home`：含托管命令插件时生成隔离 `AW_HOME` 模板与命令选择器清单，每次 Trial 复制独立副本并由 `aw command run` 即时生成运行上下文；

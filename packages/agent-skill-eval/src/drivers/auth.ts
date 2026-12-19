@@ -84,7 +84,13 @@ async function copilotAuth(host: NodeJS.ProcessEnv) {
   return { kind: 'missing' } as const;
 }
 
-async function claudeSettings(host: NodeJS.ProcessEnv) {
+async function claudeSettings(host: NodeJS.ProcessEnv): Promise<{
+  dir: string | undefined;
+  env: Record<string, string>;
+  helper: string | undefined;
+  level: IsolationLevel;
+  diagnostic?: string;
+}> {
   const home = homeOf(host);
   const dir = envValue(host, 'CLAUDE_CONFIG_DIR') ?? (home ? path.join(home, '.claude') : undefined);
   if (Object.entries(host).some(([key, value]) => value && claudeCredential.test(key))) {
@@ -94,15 +100,17 @@ async function claudeSettings(host: NodeJS.ProcessEnv) {
   const env: Record<string, string> = {};
   let level: IsolationLevel = 'project-only';
   let helper: string | undefined;
-  if (file && (await exists(file))) {
+  const stat = file ? await exists(file) : undefined;
+  if (file && stat) {
+    const invalid = { dir, env, helper, level: 'host-shared' as const, diagnostic: 'Invalid Claude settings.json.' };
+    if (!stat.isFile()) return invalid;
     await noLinks(file);
     type Settings = { env?: Record<string, unknown>; apiKeyHelper?: string };
     const settings = await json<Settings>(file).catch((error: unknown) => {
       if (error instanceof SyntaxError) return null;
       throw error;
     });
-    if (!settings || typeof settings !== 'object' || Array.isArray(settings))
-      return { dir, env, helper, level: 'host-shared' as const, diagnostic: 'Invalid Claude settings.json.' };
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return invalid;
     for (const [key, value] of Object.entries(settings.env ?? {})) {
       if (authEnv.test(key) && typeof value === 'string') env[key] = value;
       else if (/^(AWS_|ANTHROPIC_|CLAUDE_CODE_USE_)/.test(key) && typeof value === 'string') {

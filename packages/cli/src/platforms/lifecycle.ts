@@ -232,8 +232,11 @@ export function preparePlatformLifecycle(input: LifecyclePrepareInput): PrepareR
     && observation.scopeRegistration === 'present' && observation.ownership === 'aw';
   const claudeProjectObservationUnknown = claudeProject
     && (observation.scopeRegistration === 'unknown' || observation.registration === 'unknown');
+  // Copilot can mask a configured activation while the project is untrusted.
+  const configured = observation.configuration?.activation;
   const revokeActivation = !claudeProject
-    && observation.consumers.some((consumer) => consumer.activation === 'enabled' || consumer.activation === 'unknown');
+    && (observation.consumers.some((consumer) => consumer.activation === 'enabled' || consumer.activation === 'unknown')
+      || binding.route === 'copilot-marketplace' && (configured === 'enabled' || configured === 'unknown'));
   const unregisterClaude = (scope: 'user' | 'local') => {
     add('unregister', identity!.sourceLocation, [], true, scope);
     effects.at(-1)!.nativeScope = scope;

@@ -8,10 +8,12 @@ import { portableStaticInputDigest } from '../portable/materializer.js';
 import { recoveryHostPermissionEffects } from '../lifecycle/confirmation.js';
 import { prepareRecovery } from '../lifecycle/operation.js';
 import { readRecoveryStatus } from '../lifecycle/world-observer.js';
-import type { Confirmation } from '../output/public-result.js';
-import type { ConfigApplyResult, Scope } from '../types.js';
+import type { Confirmation, NextAction } from '../output/public-result.js';
+import { recoveryInterruptionCode } from '../recovery/interruption.js';
+import type { CommandProducerResult, ConfigApplyResult, Scope } from '../types.js';
 import { handoffReviewedArtifactRenderResults } from './artifact-renderer.js';
 import { withAwHomeMutationLock, type AwHomeMutationToken } from './aw-home-mutation-lock.js';
+import { ConfigLayerError } from './config-platforms.js';
 import type { CommandConfigSelection, CommandUpgradeCode } from './managed-command-materialization.js';
 import type { NativeCliRunner } from './native-cli.js';
 import { resolveCliPackageRoot } from './paths.js';
@@ -40,6 +42,7 @@ export interface ApplyPluginConfigBatchOptions {
   onProgress?: (event: ConfigProfileApplyProgressEvent) => void;
   cwd: string;
   env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
   nativeCliRunner?: NativeCliRunner;
   onBeforeStoreWrite?: (pluginId: string, index: number) => void | Promise<void>;
 }
@@ -73,6 +76,7 @@ export interface ConfigBatchResult {
   upgradeBlockers: UpgradeBlocker[];
   confirmation: Confirmation | null;
   blockers: Problem[];
+  nextActions?: NextAction[];
   context: Scope;
   warnings: Problem[];
 }
@@ -112,7 +116,7 @@ interface Preparation {
 
 async function prepareBatch(options: BatchOptions, joint: Joint, apply: ApplyPluginConfigOptions,
   result: ConfigBatchResult, prepared: Preparation) {
-  const { env = process.env, cwd, context, nativeCliRunner, allowUpgradeSync } = options;
+  const { env = process.env, cwd, context, nativeCliRunner, allowUpgradeSync, signal } = options;
   const { referencePlugins, consumers, selections } = await selectConsumers(joint, env);
   const commands = await discoverPluginConfigManagedCommandPackages({ ...apply, consumers, referencePlugins, env });
   result.blockers.push(...commands.errors);
@@ -120,7 +124,7 @@ async function prepareBatch(options: BatchOptions, joint: Joint, apply: ApplyPlu
     { selections, allowUpgradeSync });
   const cliVersion: string = (await fs.readJson(path.join(resolveCliPackageRoot(), 'package.json'))).version;
   const selectors = [...selections.keys()];
-  const status = await readRecoveryStatus({ cwd, env, context, cliVersion, plugins: selectors, nativeCliRunner });
+  const status = await readRecoveryStatus({ cwd, env, context, cliVersion, plugins: selectors, nativeCliRunner, signal });
   const roots = new Set(status.declaredRoots?.map(({ pluginId }) => pluginId));
   for (const { target, plugin, evidence, candidate, upgrade } of entries) {
     const id = plugin.pluginId!;
@@ -134,7 +138,13 @@ async function prepareBatch(options: BatchOptions, joint: Joint, apply: ApplyPlu
       includeCommon: selection.includeCommon, action: evidence.blocker ? 'blocked' : upgrade ? 'upgrade' : evidence.keepRevision ? 'no-op' : 'update',
       blockerCodes: evidence.blocker ? [upgrade && !allowUpgradeSync ? upgrade.reason : evidence.blocker.code] : [] });
   }
-  const hook = configApplyPackageHook(apply, entries, referencePlugins);
+  const packages = configApplyPackageHook(apply, entries, referencePlugins);
+  const hook: typeof packages = { ...packages, execute(...args) {
+    signal?.throwIfAborted();
+    // A package can start before the first host target, including in a joint plan.
+    if (result.apply.state === 'skipped') result.apply = { state: 'partial', targetResults: [] };
+    return packages.execute(...args);
+  } };
   const commandPackageEvidence = entries.map(({ evidence }) => evidence);
   const exactTargets = status.existingTargets?.filter(({ pluginId, agent }) => {
     const selection = selections.get(pluginId);
@@ -146,14 +156,14 @@ async function prepareBatch(options: BatchOptions, joint: Joint, apply: ApplyPlu
   if (!standalone) {
     const packagePreparationCache = new Map(entries.flatMap(({ target, candidate }) =>
       candidate ? [[target.packageId, Promise.resolve(candidate)] as const] : []));
-    const request = { context, scope: context, cwd, env, cliVersion, existingOnly: true, exactTargets, filterExactTargets: true };
-    const runtime = { configApply: true, referencePlugins, nativeCliRunner, awHomeMutationToken: apply.awHomeMutationToken,
+    const request = { context, scope: context, cwd, env, signal, cliVersion, existingOnly: true, exactTargets, filterExactTargets: true };
+    const runtime = { configApply: true, referencePlugins, nativeCliRunner, signal, awHomeMutationToken: apply.awHomeMutationToken,
       scheduledCommandPackages: hook, packagePreparationCache };
     const plan = await prepareRecovery('sync', selectors, { ...request, dryRun: options.dryRun }, runtime);
     // Deployment fingerprints bind the raw bytes of committed stores. Rebind the
     // drivers to those bytes, keeping the reviewed renderer results and command candidates.
     prepared.rebind = () => prepareRecovery('sync', selectors, request, { ...runtime, prepareLockedExecution: true,
-      preparedArtifactRenderResults: handoffReviewedArtifactRenderResults(plan.runtime.preparedArtifactRenderResults) });
+      preparedArtifactRenderResults: handoffReviewedArtifactRenderResults(plan.runtime.preparedArtifactRenderResults, signal) });
     prepared.recovery = { plan, commandPackageEvidence, commandPackages: commands.packages, commandDiscoveryErrors: commands.errors,
       commandPackageReviews: commandPackageEvidence.flatMap(({ review }) => review ?? []),
       evidence: undefined, retainedLegacyTargets: [], retainedLegacyObservations: [] };
@@ -226,48 +236,52 @@ async function prepareBatch(options: BatchOptions, joint: Joint, apply: ApplyPlu
   return hook;
 }
 
-async function executeBatch(options: BatchOptions, token?: AwHomeMutationToken): Promise<ConfigBatchResult> {
-  const { cwd, env, context, mode, profileId = 'batch', nativeCliRunner } = options;
-  const operationId = randomUUID();
+async function executeBatch(options: BatchOptions, result: ConfigBatchResult, token?: AwHomeMutationToken): Promise<ConfigBatchResult> {
+  const { cwd, env, nativeCliRunner, signal } = options;
+  const { context, mode, profileId, operationId } = result;
   const emit = (frame: Frame) => {
     try { options.onProgress?.({ ...frame, operationId, event: 'progress', protocol: 'aw.progress.v1' }); }
     catch { /* A disconnected observer cannot cancel an in-flight write. */ }
   };
-  const result: ConfigBatchResult = { profileId, mode, operationId, context, warnings: [], ...(options.dryRun && { dryRun: true }),
-    configWrite: { state: 'notStarted', writtenPlugins: [], unchangedPlugins: [], unattemptedPlugins: [], failedPlugins: [] },
-    previewTargets: [], previewCommandPackages: [], upgradeBlockers: [], blockers: [], confirmation: null,
-    apply: { state: 'skipped', reason: 'notRequested', targetResults: [] } };
   const prepared: Preparation = { entries: [] };
   const write = result.configWrite;
+  let stage: Frame['stage'] = 'preflight';
   emit({ stage: 'preflight', state: 'running' });
   try {
+    signal?.throwIfAborted();
     const document = options.plugins ? { id: profileId, name: profileId, schemaVersion: 1, plugins: options.plugins }
-      : await readConfigProfile({ cwd, env, id: profileId });
-    const joint = await validateConfigProfileDocument({ cwd, env, document });
+      : await readConfigProfile({ cwd, env, signal, id: profileId });
+    const joint = await validateConfigProfileDocument({ cwd, env, signal, document });
     const changed = new Set((await compareFields(options, joint)).filter(({ kind }) => kind !== 'unchanged').map(({ pluginId }) => pluginId));
     if (mode === 'apply-only' && changed.size) throw new ConfigProfileError('profileDrifted', 'Saved values changed. Apply the full profile again.');
     const managed = [...joint.afterStores.values()].filter(({ pluginId }) => joint.document.plugins[pluginId]);
     const pending = managed.filter(({ pluginId }) => changed.has(pluginId));
     write.unchangedPlugins = managed.filter(({ pluginId }) => !changed.has(pluginId)).map(({ pluginId }) => pluginId);
     write.unattemptedPlugins = pending.map(({ pluginId }) => pluginId);
-    const apply: ApplyPluginConfigOptions = { cwd, env, context, scope: 'user', nativeCliRunner,
+    const apply: ApplyPluginConfigOptions = { cwd, env, context, scope: 'user', nativeCliRunner, rebuildRuntime: { signal, nativeCliRunner },
       plugin: joint.plugins.get(managed[0]!.pluginId)!, awHomeMutationToken: token };
     const hook = mode === 'save-only' ? undefined : await withProposedPluginConfigStores(joint.afterStores,
       () => prepareBatch(options, joint, apply, result, prepared));
+    signal?.throwIfAborted();
     emit({ stage: 'preflight', state: result.blockers.length ? 'failed' : 'completed' });
     if (!token || result.blockers.length) return result;
 
     if (mode !== 'apply-only') {
+      stage = 'writing';
       emit({ stage: 'writing', state: 'running' });
       for (const [index, { pluginId, store, sourceIdentity }] of pending.entries()) {
-        write.unattemptedPlugins.shift();
+        signal?.throwIfAborted();
         try {
           await options.onBeforeStoreWrite?.(pluginId, index);
+          signal?.throwIfAborted();
           const plugin = joint.plugins.get(pluginId)!;
           await writePluginConfigEnvelopeAtomic({ env, cwd, sourceId: plugin.sourceId!, pluginName: plugin.manifest.name, sourceIdentity,
             common: store.common ?? {}, platforms: store.platforms ?? {}, awHomeMutationToken: token });
           write.writtenPlugins.push(pluginId);
-        } catch {
+          write.unattemptedPlugins.shift();
+        } catch (error) {
+          if (recoveryInterruptionCode(error, signal)) throw error;
+          write.unattemptedPlugins.shift();
           write.state = write.writtenPlugins.length > 0 ? 'partial' : 'failed';
           write.failedPlugins.push({ pluginId, code: 'configWriteFailed', message: `Check write access for ${pluginId} and reapply the full profile.` });
           emit({ stage: 'writing', state: 'failed' });
@@ -278,10 +292,12 @@ async function executeBatch(options: BatchOptions, token?: AwHomeMutationToken):
       emit({ stage: 'writing', state: 'completed' });
     }
     if (!hook) return result;
+    stage = 'target';
     const targets = new Set(result.previewTargets.map(({ target }) => target));
     const started = new Set<PlatformTarget>();
     for (const target of targets) emit({ stage: 'target', target, state: 'pending' });
     try {
+      signal?.throwIfAborted();
       if (prepared.recovery) {
         const recovery = prepared.recovery;
         const expectedHostPermissionEffects = recoveryHostPermissionEffects(recovery.plan);
@@ -289,18 +305,28 @@ async function executeBatch(options: BatchOptions, token?: AwHomeMutationToken):
         // until applyPluginConfig has consumed and disposed the rebound plan.
         const rebound = await prepared.rebind!();
         result.apply = (await applyPluginConfig({ ...apply, expectedHostPermissionEffects, reviewedConfirmation: result.confirmation!,
-          rebuildRuntime: { nativeCliRunner, onInstallTargetState({ platform }, state) {
+          rebuildRuntime: { ...apply.rebuildRuntime, onInstallTargetState({ platform }, state) {
             if (state !== 'running' || started.has(platform)) return;
             started.add(platform);
             emit({ stage: 'target', target: platform, state });
           } } }, { ...recovery, plan: rebound })).apply;
       } else {
-        const commandResults = [];
-        for (const target of hook.targets) commandResults.push(...await hook.execute(target.pluginId, target.scope, token, target.packageId));
-        result.apply = { state: commandResults.every(({ state }) => state === 'completed') ? 'succeeded' : 'partial', targetResults: [], commandResults };
+        const commandResults: CommandProducerResult[] = [];
+        for (const target of hook.targets) {
+          commandResults.push(...await hook.execute(target.pluginId, target.scope, token, target.packageId));
+          result.apply = { state: 'partial', targetResults: [], commandResults };
+        }
+        if (commandResults.every(({ state }) => state === 'completed')) result.apply = { state: 'succeeded', targetResults: [], commandResults };
       }
     } catch (error) {
-      result.apply = error instanceof ConfigApplyInterruptedError ? error.apply : { state: 'partial', targetResults: [],
+      if (recoveryInterruptionCode(error, signal)) {
+        if (write.state === 'succeeded' || started.size || result.apply.state === 'partial') {
+          if (error instanceof ConfigApplyInterruptedError) result.apply = error.apply;
+          else if (result.apply.state === 'skipped') result.apply = { state: 'partial', targetResults: [] };
+        }
+        throw error;
+      }
+      result.apply = { state: 'partial', targetResults: [],
         errors: [{ stage: 'apply', code: 'configApplyFailed', message: 'Check plugin status and retry with --apply-only.' }] };
     }
     for (const target of targets) {
@@ -311,9 +337,11 @@ async function executeBatch(options: BatchOptions, token?: AwHomeMutationToken):
     }
     return result;
   } catch (error) {
-    emit({ stage: 'preflight', state: 'failed' });
+    if (stage !== 'target') emit({ stage, state: 'failed' });
+    if (recoveryInterruptionCode(error, signal)) throw error;
     if (options.plugins) throw error;
-    result.blockers.push(error instanceof ConfigProfileError ? { code: error.code, message: error.message }
+    if (error instanceof ConfigLayerError) result.nextActions = error.nextActions;
+    result.blockers.push(error instanceof ConfigLayerError || error instanceof ConfigProfileError ? { code: error.code, message: error.message }
       : { code: 'profilePreflightFailed', message: 'Check the profile, Active Catalog and installed outputs, then retry.' });
     return result;
   } finally {
@@ -326,6 +354,22 @@ async function executeBatch(options: BatchOptions, token?: AwHomeMutationToken):
 }
 
 export async function applyPluginConfigBatch(options: BatchOptions): Promise<ConfigBatchResult> {
-  return withoutProposedPluginConfigStores(() => options.dryRun ? executeBatch(options)
-    : withAwHomeMutationLock({ env: options.env, action: (token) => executeBatch(options, token) }));
+  const { profileId = 'batch', mode, context, env, signal } = options;
+  const result: ConfigBatchResult = { profileId, mode, operationId: randomUUID(), context, warnings: [], ...(options.dryRun && { dryRun: true }),
+    configWrite: { state: 'notStarted', writtenPlugins: [], unchangedPlugins: [], unattemptedPlugins: [], failedPlugins: [] },
+    previewTargets: [], previewCommandPackages: [], upgradeBlockers: [], blockers: [], confirmation: null,
+    apply: { state: 'skipped', reason: 'notRequested', targetResults: [] } };
+  try {
+    return await withoutProposedPluginConfigStores(() => options.dryRun ? executeBatch(options, result)
+      : withAwHomeMutationLock({ env, signal, action: (token) => executeBatch(options, result, token) }));
+  } catch (error) {
+    const code = recoveryInterruptionCode(error, signal);
+    if (!code) throw error;
+    const write = result.configWrite;
+    if (write.state === 'notStarted' && write.writtenPlugins.length) write.state = 'partial';
+    if (write.state === 'notStarted' && result.apply.state === 'skipped') result.confirmation = null;
+    result.blockers.push({ code, message: code === 'processCleanupUnconfirmed'
+      ? 'Process cleanup could not be confirmed.' : 'The command was interrupted. Completed changes are retained in the result.' });
+    return result;
+  }
 }

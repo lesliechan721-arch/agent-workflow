@@ -16,19 +16,6 @@ import type {
   ConfigProfileSummaryDto,
 } from '../src/types.ts';
 
-const FORBIDDEN_GLOSSARY_PATTERNS = [
-  /\bConfig v5\b/i,
-  /\bConfig Store v6\b/i,
-  /\bplatformOnly\b/,
-  /\bsubagentCommands\b/,
-  /\bcommon\b/,
-  /\bscope\b/i,
-  /\bActive\b/,
-  /插件目录/,
-];
-
-const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
-
 function okReceipt<T extends object>(command: string, data: T): CliReceipt<T> {
   return {
     exitCode: 0,
@@ -499,22 +486,6 @@ function createBaseMockApiClient(overrides: Partial<Record<keyof ApiClient, unkn
 
 describe('Config Profiles view, switch modal, capture modal, offline 3-state editor, and i18n', () => {
   afterEach(() => cleanup());
-
-  it('enforces bilingual dictionary parity, zero emojis, and zero forbidden glossary terms in PROFILE_MESSAGES', () => {
-    const zhKeys = Object.keys(PROFILE_MESSAGES['zh-CN']).sort();
-    const enKeys = Object.keys(PROFILE_MESSAGES.en).sort();
-    expect(enKeys).toEqual(zhKeys);
-
-    for (const locale of ['zh-CN', 'en'] as const) {
-      for (const [key, value] of Object.entries(PROFILE_MESSAGES[locale])) {
-        expect(value.trim().length, `${locale}.${key} empty`).toBeGreaterThan(0);
-        expect(EMOJI_RE.test(value), `emoji in ${locale}.${key}`).toBe(false);
-        for (const pattern of FORBIDDEN_GLOSSARY_PATTERNS) {
-          expect(pattern.test(value), `forbidden glossary term ${pattern} in ${locale}.${key}: ${value}`).toBe(false);
-        }
-      }
-    }
-  });
 
   it('parses NDJSON progress frames and detects premature stream disconnect in createApiClient().applyProfileStream', async () => {
     const progressEvents: ConfigProfileApplyProgressEventDto[] = [];

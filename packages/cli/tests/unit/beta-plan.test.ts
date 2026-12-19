@@ -14,7 +14,7 @@ import {
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import { planAutomaticBeta } from '../../../../scripts/release/beta-plan.mjs';
-import { computePackageTarballTreeDigest } from '../../../../scripts/release/common.mjs';
+import { computePackageTarballTreeDigest, RELEASE_GIT_READ_TIMEOUT_MS, runReleaseGit } from '../../../../scripts/release/common.mjs';
 import { readCatalogPublicationPluginHistory } from '../../src/commands/catalog-publication-inspection.js';
 import {
   calculateCatalogEntryArtifactDigest,
@@ -469,6 +469,26 @@ it.each([
 });
 
 describe('automatic beta product planning', () => {
+  it('retries transient main and history reads with the read-only Git timeout', async () => {
+    const f = await fixture();
+    const failed = new Set<string>();
+    const result = await planAutomaticBeta({
+      ...f.options,
+      gitRetryDelaysMs: [0],
+      log() {},
+      runGit: async (args: string[], options: { cwd: string; timeoutMs: number }) => {
+        expect(options.timeoutMs).toBe(RELEASE_GIT_READ_TIMEOUT_MS);
+        if (!failed.has(args[0])) {
+          failed.add(args[0]);
+          throw new Error('connection reset by peer');
+        }
+        return runReleaseGit(args, options);
+      },
+    });
+    expect(failed).toEqual(new Set(['ls-remote', 'fetch']));
+    expect(result.products.cli).toMatchObject({ changed: false, baselineSource: f.baselineSource });
+  });
+
   it('compares a legacy plugin baseline without requiring the current plugin contract', async () => {
     const f = await fixture();
     const snapshot = await catalogAt(path.join(f.root, 'legacy-plugin-baseline'), '# Legacy production README\n');

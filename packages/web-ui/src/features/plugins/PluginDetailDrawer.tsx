@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactElement } from 'react';
 
-import { contextRefToQuery, type ApiClient } from '../../api/apiClient.ts';
+import { ApiClientError, contextRefToQuery, type ApiClient } from '../../api/apiClient.ts';
 import { Icon, iconForPlugin } from '../../components/Icons.tsx';
 import {
   formatOriginalLanguageNote,
@@ -15,7 +15,7 @@ import type {
   RootSummaryState,
   UiLocale,
 } from '../../types.ts';
-import type { PluginSummaryView } from '../../utils/pluginStatus.ts';
+import type { PluginStatusMeta, PluginSummaryView } from '../../utils/pluginStatus.ts';
 import styles from './PluginDetailDrawer.module.css';
 
 interface PluginDetailDrawerProps {
@@ -30,6 +30,29 @@ interface PluginDetailDrawerProps {
   onUpdate: (summary: PluginSummaryView) => void;
   onRetryTargets: (summary: PluginSummaryView, targets: PlatformTarget[]) => void;
   onCopyText: (text: string) => void;
+}
+
+function formatDetailShowDiagnostic(
+  meta: PluginStatusMeta | undefined,
+  m: ReturnType<typeof getMessages>,
+): string | null {
+  if (!meta || (meta.status !== 'blocked' && meta.status !== 'failed')) {
+    return null;
+  }
+  const statusText = meta.status === 'blocked' ? m.outcomeBlocked : m.outcomeFailed;
+  const diagnostics = meta.diagnostics ?? [];
+  const errors = diagnostics.filter((d) => d.severity === 'error');
+  const picked = errors.length > 0 ? errors : diagnostics;
+  const details = picked
+    .map((diag) => {
+      const msg = diag.message?.trim();
+      const code = diag.code?.trim();
+      if (msg && code && !msg.includes(code)) return `${msg} (${code})`;
+      return msg || code || '';
+    })
+    .filter(Boolean)
+    .join('; ');
+  return details ? `${m.actionDetails} · ${statusText}: ${details}` : `${m.actionDetails} · ${statusText}`;
 }
 
 function targetSummaryLabel(summary: RootSummaryState, locale: UiLocale): string {
@@ -75,6 +98,7 @@ export function PluginDetailDrawer({
   const panelRef = useRef<HTMLElement | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const [detail, setDetail] = useState<PluginDetailResponse | null>(null);
+  const [detailShowMeta, setDetailShowMeta] = useState<PluginStatusMeta | undefined>(undefined);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -98,10 +122,13 @@ export function PluginDetailDrawer({
   useEffect(() => {
     if (!summary) {
       setDetail(null);
+      setDetailShowMeta(undefined);
       return;
     }
     const controller = new AbortController();
     setLoading(true);
+    setDetail(null);
+    setDetailShowMeta(undefined);
     void apiClient
       .getPluginDetail(
         summary.item.sourceId,
@@ -111,10 +138,24 @@ export function PluginDetailDrawer({
         controller.signal,
       )
       .then((res) => {
-        if (!controller.signal.aborted) setDetail(res);
+        if (controller.signal.aborted) return;
+        setDetail(res);
+        setDetailShowMeta({
+          status: res.show.result.status,
+          diagnostics: res.show.result.diagnostics ?? [],
+        });
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setDetail(null);
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setDetail(null);
+        const code = err instanceof ApiClientError ? err.code : 'requestFailed';
+        const msg = code === 'writeInProgress'
+          ? getMessages(locale).errWriteInProgress
+          : getMessages(locale).errRequestFailed;
+        setDetailShowMeta({
+          status: 'failed',
+          diagnostics: [{ code, severity: 'error', message: msg }],
+        });
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
@@ -125,6 +166,7 @@ export function PluginDetailDrawer({
   if (!summary) return null;
 
   const showData = detail?.show.result.data;
+  const showDiagnosticNotice = formatDetailShowDiagnostic(detailShowMeta, m);
   const isCommand = summary.kind === 'command';
   const hasConfig = Boolean(showData?.config?.available);
   const isProjectContext = activeContext !== 'user';
@@ -209,6 +251,18 @@ export function PluginDetailDrawer({
           {isStatusUnknown ? (
             <div className="notice-line notice-line-warn" role="alert">
               <span className="notice-line-text">{m.noticeStatusUnknown}</span>
+            </div>
+          ) : null}
+
+          {showDiagnosticNotice ? (
+            <div
+              className={`notice-line ${detailShowMeta?.status === 'failed' ? 'notice-line-danger' : 'notice-line-warn'}`}
+              role="alert"
+            >
+              <span className="notice-line-main">
+                <span className="status-dot status-dot-warn" aria-hidden="true" />
+                <span className="notice-line-text">{showDiagnosticNotice}</span>
+              </span>
             </div>
           ) : null}
 

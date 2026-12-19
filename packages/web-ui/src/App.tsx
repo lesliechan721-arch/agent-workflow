@@ -58,6 +58,30 @@ function createAppControllers(canPersist: () => boolean) {
   };
 }
 
+function formatReadReceiptDiagnostic(
+  meta: PluginStatusMeta | undefined,
+  label: string,
+  m: ReturnType<typeof getMessages>,
+): string | null {
+  if (!meta || (meta.status !== 'blocked' && meta.status !== 'failed')) {
+    return null;
+  }
+  const statusText = meta.status === 'blocked' ? m.outcomeBlocked : m.outcomeFailed;
+  const diagnostics = meta.diagnostics ?? [];
+  const errors = diagnostics.filter((d) => d.severity === 'error');
+  const picked = errors.length > 0 ? errors : diagnostics;
+  const details = picked
+    .map((diag) => {
+      const msg = diag.message?.trim();
+      const code = diag.code?.trim();
+      if (msg && code && !msg.includes(code)) return `${msg} (${code})`;
+      return msg || code || '';
+    })
+    .filter(Boolean)
+    .join('; ');
+  return details ? `${label} · ${statusText}: ${details}` : `${label} · ${statusText}`;
+}
+
 interface ConfigTargetState {
   pluginId: string;
   sourceId: string;
@@ -115,6 +139,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   const [bootError, setBootError] = useState<string | null>(null);
 
   const [targets, setTargets] = useState<TargetAvailabilityEntry[]>([]);
+  const [targetsStatusMeta, setTargetsStatusMeta] = useState<PluginStatusMeta | undefined>(undefined);
   const [targetsLoaded, setTargetsLoaded] = useState(false);
   const [targetsLoading, setTargetsLoading] = useState(false);
 
@@ -126,6 +151,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
   const [pluginsLoading, setPluginsLoading] = useState(false);
 
   const [sources, setSources] = useState<SourceStatusEntry[]>([]);
+  const [sourcesStatusMeta, setSourcesStatusMeta] = useState<PluginStatusMeta | undefined>(undefined);
   const [primarySourceId, setPrimarySourceId] = useState<string | undefined>(undefined);
   const [sourcesLoading, setSourcesLoading] = useState(false);
 
@@ -235,7 +261,28 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
       return apiClient.getTargets({ context: 'user' }, requestSignal);
     }, {
       signal,
-      onSuccess: (receipt) => setTargets(receipt.result.data.availability ?? []),
+      onSuccess: (receipt) => {
+        if (receipt.result.data.availability !== undefined) {
+          setTargets(receipt.result.data.availability);
+        } else if (receipt.result.status === 'success' || receipt.result.status === 'partial') {
+          setTargets([]);
+        }
+        setTargetsStatusMeta({
+          status: receipt.result.status,
+          diagnostics: receipt.result.diagnostics ?? [],
+        });
+      },
+      onError: (err) => {
+        if (err instanceof ApiClientError && err.status === 401) return;
+        const code = err instanceof ApiClientError ? err.code : 'requestFailed';
+        const msg = code === 'writeInProgress'
+          ? getMessages(latestLocaleRef.current).errWriteInProgress
+          : getMessages(latestLocaleRef.current).errRequestFailed;
+        setTargetsStatusMeta({
+          status: 'failed',
+          diagnostics: [{ code, severity: 'error', message: msg }],
+        });
+      },
       onSettled: () => {
         setTargetsLoaded(true);
         setTargetsLoading(false);
@@ -283,8 +330,33 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     }, {
       signal,
       onSuccess: (res) => {
-        setSources(res.result.data.sources ?? []);
-        setPrimarySourceId(res.result.data.primarySourceId);
+        if (res.result.data.sources !== undefined) {
+          setSources(res.result.data.sources);
+        } else if (res.result.status === 'success' || res.result.status === 'partial') {
+          setSources([]);
+        }
+        if (
+          res.result.data.primarySourceId !== undefined
+          || res.result.status === 'success'
+          || res.result.status === 'partial'
+        ) {
+          setPrimarySourceId(res.result.data.primarySourceId);
+        }
+        setSourcesStatusMeta({
+          status: res.result.status,
+          diagnostics: res.result.diagnostics ?? [],
+        });
+      },
+      onError: (err) => {
+        if (err instanceof ApiClientError && err.status === 401) return;
+        const code = err instanceof ApiClientError ? err.code : 'requestFailed';
+        const msg = code === 'writeInProgress'
+          ? getMessages(latestLocaleRef.current).errWriteInProgress
+          : getMessages(latestLocaleRef.current).errRequestFailed;
+        setSourcesStatusMeta({
+          status: 'failed',
+          diagnostics: [{ code, severity: 'error', message: msg }],
+        });
       },
       onSettled: () => setSourcesLoading(false),
     });
@@ -635,11 +707,25 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
     );
   }
 
+  if (bootstrap && !bootstrap.uiState.onboardingDismissed && !targetsLoaded) {
+    return (
+      <main className={styles.centerScreen}>
+        <div className={styles.centerCard}>
+          <p className={styles.centerDesc}>{m.onboardDetecting}</p>
+        </div>
+      </main>
+    );
+  }
+
+  const targetsHasError =
+    targetsStatusMeta?.status === 'blocked' || targetsStatusMeta?.status === 'failed';
   const hasSavedTargets = targets.some((t) => t.selected);
   const showOnboarding = Boolean(
     bootstrap
       && !bootstrap.uiState.onboardingDismissed
-      && (!targetsLoaded || !hasSavedTargets),
+      && targetsLoaded
+      && !targetsHasError
+      && !hasSavedTargets,
   );
 
   if (showOnboarding) {
@@ -685,6 +771,9 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
         ? m.errUiStateNotSaved
         : null;
 
+  const targetsDiagnosticNotice = formatReadReceiptDiagnostic(targetsStatusMeta, m.agentsTitle, m);
+  const sourcesDiagnosticNotice = formatReadReceiptDiagnostic(sourcesStatusMeta, m.sourcesTitle, m);
+
   return (
     <>
       <div ref={shellRef} className={styles.shell}>
@@ -725,6 +814,48 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
                   onClick={() => setWarningCode(null)}
                 >
                   {m.close}
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {targetsDiagnosticNotice ? (
+            <div className={styles.topNotice}>
+              <div
+                className={`notice-line ${targetsStatusMeta?.status === 'failed' ? 'notice-line-danger' : 'notice-line-warn'}`}
+                role="alert"
+              >
+                <span className="notice-line-main">
+                  <span className="status-dot status-dot-warn" aria-hidden="true" />
+                  <span className="notice-line-text">{targetsDiagnosticNotice}</span>
+                </span>
+                <button
+                  type="button"
+                  className="notice-action"
+                  onClick={() => void loadTargets()}
+                >
+                  {m.refresh}
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {sourcesDiagnosticNotice ? (
+            <div className={styles.topNotice}>
+              <div
+                className={`notice-line ${sourcesStatusMeta?.status === 'failed' ? 'notice-line-danger' : 'notice-line-warn'}`}
+                role="alert"
+              >
+                <span className="notice-line-main">
+                  <span className="status-dot status-dot-warn" aria-hidden="true" />
+                  <span className="notice-line-text">{sourcesDiagnosticNotice}</span>
+                </span>
+                <button
+                  type="button"
+                  className="notice-action"
+                  onClick={() => void loadSources()}
+                >
+                  {m.refresh}
                 </button>
               </div>
             </div>
@@ -787,7 +918,7 @@ export function App({ apiClient: injectedClient, initialToken }: AppProps = {}):
               summaries={pluginSummaries}
               loading={pluginsLoading || (pluginsContextStale && !pluginsLoadError)}
               loadError={pluginsLoadError}
-              hasNoTargets={targetsLoaded && !hasSavedTargets}
+              hasNoTargets={targetsLoaded && !targetsHasError && !hasSavedTargets}
               statusUnreadable={pluginStatusUnreadable}
               statusDiagnostics={effectivePluginStatusMeta?.diagnostics ?? []}
               onRefreshStatus={() => void loadPlugins()}

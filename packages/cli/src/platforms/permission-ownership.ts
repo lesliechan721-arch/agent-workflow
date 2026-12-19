@@ -480,10 +480,12 @@ export async function updateHostPermissions(ctx: ReadContext, locator: Permissio
   return changed;
 }
 
+const openCodePathRecovery = 'OpenCode permission rules were retained. Set an absolute OPENCODE_CONFIG_DIR and retry cleanup.';
+
 export async function missingPermissionOwnershipWarning(ctx: ReadContext, pluginId: string, scope: 'user' | 'project', settingsPath?: string, platform: PermissionHost = 'opencode', blockedProject = false): Promise<Diagnostic | undefined> {
   if (!settingsPath) return { code: 'permissionOwnershipDegraded', severity: 'warning',
     subject: { pluginId, target: platform, scope }, detail: { reasonCode: 'permission-config-path-unconfirmed' },
-    message: platform === 'opencode' ? 'OpenCode permission rules were retained. Set an absolute OPENCODE_CONFIG_DIR and retry cleanup.'
+    message: platform === 'opencode' ? openCodePathRecovery
       : platform === 'grok' ? 'Grok permission rules were retained. Verify GROK_HOME or the user home directory and retry cleanup.'
         : 'Antigravity permission rules were retained. Verify the user home directory and retry cleanup.' };
   const snapshot = await readPermissionSidecar(ctx.env, platform, settingsPath);
@@ -520,19 +522,47 @@ export async function missingPermissionOwnershipWarning(ctx: ReadContext, plugin
     message: 'Permission ownership could not be verified. Existing rules were kept. Review the host configuration and sync to rebuild ownership.' };
 }
 
+export class ProjectPermissionBlocker extends Error {
+  constructor(readonly code: 'permissionConfigurationPathUnconfirmed' | 'grokProjectAuthorizationDenied',
+    readonly location: string) {
+    super(code === 'permissionConfigurationPathUnconfirmed'
+      ? openCodePathRecovery
+      : 'Review this project in Grok. Grant trust only if you trust the project, then retry cleanup.');
+  }
+}
+
 /** Only the host configuration path computed from the caller's current scope is eligible for offline cleanup. */
 export async function offlinePermissionComponents(
   ctx: ReadContext,
   projectRoot: string | undefined,
   platform: PermissionHost = 'opencode',
-  options?: { strict?: boolean },
+  options?: { strict?: boolean; pluginIds?: readonly string[] },
 ) {
   const scope = projectRoot ? { kind: 'project' as const, projectRoot } : { kind: 'user' as const };
   const settingsPath = await scopedPermissionPath(ctx, platform, scope);
-  if (!settingsPath) return [];
-  const snapshot = await readPermissionSidecar(ctx.env, platform, settingsPath);
+  // The project sidecar key is independent of the OpenCode user override.
+  // This fallback can only detect residue, never authorize a write.
+  const sidecarTarget = settingsPath ?? (options?.strict && projectRoot && platform === 'opencode'
+    ? path.join(projectRoot, 'opencode.json') : undefined);
+  if (!sidecarTarget) return [];
+  const snapshot = await readPermissionSidecar(ctx.env, platform, sidecarTarget);
+  if (snapshot.raw === null && !snapshot.unreadable) return [];
+  const selected = options?.pluginIds;
+  const owners = Object.keys(snapshot.state?.owners ?? {}).flatMap(token => {
+    const identity = parseSharedOwnerToken(token);
+    return identity?.scope === scope.kind && identity.pluginId && (!selected || selected.includes(identity.pluginId))
+      ? [{ token, identity }] : [];
+  });
+  if (selected && snapshot.state && !owners.length) return [];
+  if (!settingsPath) throw new ProjectPermissionBlocker('permissionConfigurationPathUnconfirmed', sidecarTarget);
+  const hostConfigRoot = platform === 'opencode' ? getOpenCodePermissionRoot(ctx) : resolvePlatformConfigRoot(platform, ctx);
+  if (!hostConfigRoot) return [];
+  if (platform === 'grok' && projectRoot && !await grokProjectPermissionsAuthorized(ctx, hostConfigRoot, projectRoot)) {
+    if (options?.strict) throw new ProjectPermissionBlocker('grokProjectAuthorizationDenied', settingsPath);
+    return [];
+  }
   if (!snapshot.state) {
-    if (options?.strict && (snapshot.unreadable || snapshot.raw !== null)) {
+    if (options?.strict) {
       throw Object.assign(
         new Error(snapshot.unreadable ? 'permissionOwnershipUnreadable' : 'permissionOwnershipInvalid'),
         { location: snapshot.raw !== null ? snapshot.file : path.dirname(snapshot.file) },
@@ -540,13 +570,9 @@ export async function offlinePermissionComponents(
     }
     return [];
   }
-  const hostConfigRoot = platform === 'opencode' ? getOpenCodePermissionRoot(ctx) : resolvePlatformConfigRoot(platform, ctx);
-  if (!hostConfigRoot) return [];
-  if (platform === 'grok' && projectRoot && !await grokProjectPermissionsAuthorized(ctx, hostConfigRoot, projectRoot)) return [];
   const components = [];
-  for (const token of Object.keys(snapshot.state?.owners ?? {})) {
-    const identity = parseSharedOwnerToken(token);
-    if (!identity?.pluginId || !identity.sourceId || !identity.sourceIdentity || identity.scope !== (projectRoot ? 'project' : 'user')) continue;
+  for (const { token, identity } of owners) {
+    if (!identity.pluginId || !identity.sourceId || !identity.sourceIdentity) continue;
     const binding: DeploymentBinding = { plugin: { pluginId: identity.pluginId, sourceId: identity.sourceId, sourceIdentity: identity.sourceIdentity,
       version: '0.0.0' }, platform, route: platform === 'opencode' ? 'opencode-directory'
         : platform === 'grok' ? projectRoot ? 'grok-directory' : 'grok-cli' : 'antigravity-cli', scope,

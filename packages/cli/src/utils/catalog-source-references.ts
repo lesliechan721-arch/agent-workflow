@@ -37,7 +37,8 @@ import { canonicalMarketplaceRegistrationPath, readStrictNamespacedMarketplaceRo
 import { getDeploymentLayout, getManagedPlatformRoot, getInvocationPolicyPhysicalKey, isAntigravityProjectDirectory } from '../platforms/layout.js';
 import { deploymentPackageComponent } from '../platforms/inspection.js';
 import { canonicalNamespaceRoot, getPhysicalKey, identityDigest } from '../platforms/identity.js';
-import { offlinePermissionComponents } from '../platforms/permission-ownership.js';
+import { offlinePermissionComponents, ProjectPermissionBlocker } from '../platforms/permission-ownership.js';
+import type { PermissionHost } from '../platforms/host-permission-policy.js';
 import { resolvePlatformConfigRoot } from '../platforms/discovery.js';
 import { readPlatformPackageContentDigest } from './platform-empty-state.js';
 import type { DeploymentBinding, InstallRoute, RecoveryCandidate } from '../platforms/contracts.js';
@@ -1718,6 +1719,31 @@ async function verifyOrdinaryPackageTree(root: string): Promise<void> {
   await walk(root);
 }
 
+export async function inventoryPermissionComponents(
+  ctx: { cwd: string; env: NodeJS.ProcessEnv },
+  platform: PermissionHost,
+  projectRoot: string | undefined,
+  errors: CatalogSourceInventoryError[],
+  options: Parameters<typeof offlinePermissionComponents>[3],
+  cache?: InventoryCallReadCache,
+) {
+  const relevance = { global: false, platform, scope: projectRoot ? 'project' : 'user' } as const;
+  return inventoryRead({
+    operation: async () => {
+      try {
+        return await offlinePermissionComponents(ctx, projectRoot, platform, options);
+      } catch (error) {
+        if (isPlatformConfigRootError(error) && cache?.recordedPlatformRootErrors.has(platform)) return [];
+        if (!(error instanceof ProjectPermissionBlocker)) throw error;
+        errors.push(inventoryError(error, error.location, error.code, ctx.env, ctx.cwd, relevance));
+        return [];
+      }
+    },
+    absent: [], errors, cwd: ctx.cwd, env: ctx.env, location: path.join(resolveAwHome(ctx.env), 'platforms', platform, 'permission-ownership'),
+    kind: 'permissionOwnershipRead', relevance,
+  });
+}
+
 async function nativeOwnedReferences(options: { cwd: string; env: NodeJS.ProcessEnv; scope?: Scope;
   platforms: InventoryPlatformScope; strictPermissionOwnership?: boolean;
   repoRoot?: string; collectPathEvidence?: boolean; nativePathEvidencePlugins?: ReadonlySet<string>; observationPlugins?: ReadonlySet<string> },
@@ -1888,19 +1914,8 @@ async function nativeOwnedReferences(options: { cwd: string; env: NodeJS.Process
   // Grok rules are scope-local supplements. Codex supplements and Claude permission tokens use their existing exact readers.
   for (const scope of options.scope === 'user' ? ['user'] as const : ['user', 'project'] as const) {
     for (const platform of (['opencode', 'antigravity', 'grok'] as const).filter(includePlatform)) {
-      const permissions = await inventoryRead({
-        operation: async () => {
-          try {
-            return await offlinePermissionComponents(ctx, scope === 'project' ? projectRoot : undefined, platform,
-              { strict: options.strictPermissionOwnership });
-          } catch (error) {
-            if (isPlatformConfigRootError(error) && cache?.recordedPlatformRootErrors.has(platform)) return [];
-            throw error;
-          }
-        },
-        absent: [], errors, cwd: options.cwd, env: options.env, location: path.join(resolveAwHome(options.env), 'platforms', platform, 'permission-ownership'),
-        kind: 'permissionOwnershipRead', relevance: { global: false, platform, scope },
-      });
+      const permissions = await inventoryPermissionComponents(ctx, platform, scope === 'project' ? projectRoot : undefined,
+        errors, { strict: options.strictPermissionOwnership }, cache);
       for (const component of permissions) references.push({ kind: 'namespacedOwner', location: component.locator.settingsPath,
         sourceId: component.identity.sourceId, sourceIdentity: component.identity.sourceIdentity, pluginName: component.identity.plugin,
         platform, scope, ownedComponent: component });

@@ -58,7 +58,7 @@ export async function driverVersion(
       5000,
     );
     if (result.exitCode !== 0) return null;
-    return result.stdout.trim().split('\n')[0]?.slice(0, 160) || null;
+    return result.stdout.trim().split(/\r?\n/)[0]?.slice(0, 160) || null;
   } catch {
     return null;
   } finally {

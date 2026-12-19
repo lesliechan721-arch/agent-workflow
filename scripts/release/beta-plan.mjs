@@ -16,6 +16,7 @@ import {
   RELEASE_NETWORK_TIMEOUT_MS,
   repoRoot as defaultRepoRoot,
   resolveRegistryUrl,
+  runReadOnlyReleaseGit,
   runReleaseGit,
   withReleaseBuildSnapshot,
 } from './common.mjs';
@@ -83,13 +84,7 @@ function nextVersion({ declaration, previousDeclaration, occupied, productionCha
 }
 
 function git(root, args, env) {
-  return runReleaseGit(args, {
-    cwd: root,
-    env,
-    captureCommand: (command, commandArgs, options) => captureCommand(command, commandArgs, {
-      ...options, timeoutMs: RELEASE_NETWORK_TIMEOUT_MS,
-    }),
-  });
+  return runReleaseGit(args, { cwd: root, env, timeoutMs: RELEASE_NETWORK_TIMEOUT_MS });
 }
 
 async function jsonAt(root, commit, relativePath, env) {
@@ -105,8 +100,8 @@ async function declarationAt(root, commit, product, env) {
   return declaration;
 }
 
-async function mainTip(root, remote, env) {
-  const { stdout } = await git(root, ['ls-remote', '--refs', remote, 'refs/heads/main'], env);
+async function mainTip(remote, options) {
+  const { stdout } = await runReadOnlyReleaseGit(['ls-remote', '--refs', remote, 'refs/heads/main'], options);
   const entries = stdout.trim().split('\n').filter(Boolean);
   if (entries.length !== 1 || !/^[0-9a-f]{40,64}\trefs\/heads\/main$/u.test(entries[0])) {
     throw new Error('The remote must expose one main branch for automatic beta planning.');
@@ -390,17 +385,18 @@ export async function planAutomaticBeta({ repoRoot = defaultRepoRoot, sourceHead
   if (remotes.includes(remote)) remote = (await git(repoRoot, ['remote', 'get-url', remote], env)).stdout.trim();
   if (typeof remote !== 'string' || remote === '' || remote.startsWith('-')
     || /^[a-z][a-z\d+.-]*:\/\/[^/\s?#]*@/iu.test(remote)) throw new Error('Planning remote must not contain credentials.');
-  const initialMain = await mainTip(repoRoot, remote, env);
+  const readOptions = { ...injected, cwd: repoRoot, env };
+  const initialMain = await mainTip(remote, readOptions);
   if (initialMain !== sourceHead) return skipped(sourceHead, initialMain);
   const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-beta-plan-'));
   try {
     const cache = path.join(temporaryRoot, 'repository');
     await captureCommand('git', ['init', '--quiet', '--initial-branch=aw-beta-inspection', cache], { env });
-    await git(cache, ['fetch', '--no-tags', '--no-recurse-submodules', remote,
+    await runReadOnlyReleaseGit(['fetch', '--no-tags', '--no-recurse-submodules', remote,
       '+refs/heads/main:refs/heads/main', '+refs/tags/*:refs/tags/*',
       '+refs/heads/release-source/*:refs/heads/release-source/*',
       '+refs/pull/*/head:refs/aw/release-pull-heads/*',
-      '+refs/heads/catalog/*:refs/heads/catalog/*'], env);
+      '+refs/heads/catalog/*:refs/heads/catalog/*'], { ...readOptions, cwd: cache });
     const fetchedMain = (await git(cache, ['rev-parse', 'refs/heads/main'], env)).stdout.trim();
     if (fetchedMain !== sourceHead) return skipped(sourceHead, fetchedMain);
     const tags = (await git(cache, ['for-each-ref', '--format=%(refname:strip=2)', 'refs/tags'], env))
@@ -486,7 +482,7 @@ export async function planAutomaticBeta({ repoRoot = defaultRepoRoot, sourceHead
         }
       }
     }
-    const finalMain = await mainTip(repoRoot, remote, env);
+    const finalMain = await mainTip(remote, readOptions);
     if (finalMain !== sourceHead) return skipped(sourceHead, finalMain);
     return { schemaVersion: 1, sourceHead, skipped: false, products };
   } finally {

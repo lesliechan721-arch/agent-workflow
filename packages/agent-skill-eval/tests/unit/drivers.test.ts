@@ -60,7 +60,8 @@ it.skipIf(process.platform === 'win32').each(['codex', 'pi', 'claude', 'acp'] as
 );
 
 import { judge } from '../../src/grader/judge.js';
-import { credentialState, prepareAuth } from '../../src/drivers/auth.js';
+import { credentialState, inspectIsolation, prepareAuth } from '../../src/drivers/auth.js';
+import { driverVersion } from '../../src/drivers/index.js';
 import { vi } from 'vitest';
 
 it.skipIf(process.platform === 'win32').each(['codex', 'pi', 'claude'] as const)(
@@ -653,6 +654,72 @@ it('limits malformed Claude settings to the affected driver', async () => {
     await box.dispose();
   }
 });
+
+it('degrades Claude when settings.json is a directory without breaking other doctor drivers', async () => {
+  const box = await sandbox(path.resolve('evidence'));
+  try {
+    await fs.mkdir(path.join(box.env.CLAUDE_CONFIG_DIR!, 'settings.json'), { recursive: true });
+    const isolation = await inspectIsolation('claude', box.env, []);
+    expect(isolation).toMatchObject({
+      level: 'host-shared',
+      credentialState: 'unknown',
+      notes: ['Invalid Claude settings.json.'],
+    });
+    await expect(prepareAuth({ driver: 'claude' }, box, [], box.env)).rejects.toThrow(
+      'Invalid Claude settings.json.',
+    );
+    const r = spawnSync(
+      process.execPath,
+      [path.resolve('dist/bin.js'), 'doctor', '--models', '--no-config', '--json'],
+      {
+        env: { ...box.env, PATH: box.cwd },
+        encoding: 'utf8',
+      },
+    );
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    const { drivers } = JSON.parse(r.stdout);
+    expect(
+      drivers.map((d: { driver: string; acpPreset?: string }) => (d.acpPreset ? `${d.driver}/${d.acpPreset}` : d.driver)),
+    ).toEqual(['codex', 'pi', 'claude', 'acp/agy', 'acp/opencode', 'acp/copilot']);
+    expect(drivers[0]).toMatchObject({ driver: 'codex', level: 'strict' });
+    expect(drivers[1]).toMatchObject({ driver: 'pi', level: 'strict' });
+    expect(drivers[2]).toMatchObject({
+      driver: 'claude',
+      credentialState: 'unknown',
+      level: 'host-shared',
+      modelsSource: 'unavailable',
+      notes: expect.arrayContaining([expect.stringContaining('settings.json')]),
+    });
+    expect(drivers[3]).toMatchObject({ driver: 'acp', acpPreset: 'agy', level: 'strict' });
+    expect(drivers[4]).toMatchObject({ driver: 'acp', acpPreset: 'opencode', level: 'strict' });
+    expect(drivers[5]).toMatchObject({ driver: 'acp', acpPreset: 'copilot', level: 'strict' });
+  } finally {
+    await box.dispose();
+  }
+});
+
+it.skipIf(process.platform === 'win32')(
+  'strips trailing CR from CRLF --version output in driverVersion',
+  async () => {
+    const box = await sandbox(path.resolve('evidence'));
+    try {
+      const bin = path.join(box.root, 'codex');
+      await fs.writeFile(
+        bin,
+        "#!/usr/bin/env node\nprocess.stdout.write('codex 2.3.4\\r\\ncommit abcdef\\r\\n');\n",
+        { mode: 0o755 },
+      );
+      const version = await driverVersion(
+        { driver: 'codex' },
+        box.root,
+        { ...box.env, PATH: box.root + path.delimiter + process.env.PATH },
+      );
+      expect(version).toBe('codex 2.3.4');
+    } finally {
+      await box.dispose();
+    }
+  },
+);
 
 it('redacts before clipping a judge failure to 512 characters including the credential warning', async () => {
   const box = await sandbox(path.resolve('evidence'));
