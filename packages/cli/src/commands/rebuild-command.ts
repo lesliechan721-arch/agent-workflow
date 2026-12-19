@@ -3692,6 +3692,7 @@ async function runRebuildCommandInSession(
             entry.plugin.marketplaceName = marketplaceName;
             const desired = await inspection.buildTarget({
               sourceId: entry.source.sourceId,
+              sourceContentDigest: entry.source.manifest.entries.find(({ name }) => name === entry.plugin.manifest.name)?.contentDigest,
               sourceIdentity: entry.source.sourceIdentity,
               pluginId: entry.pluginId,
               marketplaceName,
@@ -4054,6 +4055,7 @@ async function runRebuildCommandInSession(
           }
           const target = await inspection.buildTarget({
             sourceId: entry.source.sourceId,
+            sourceContentDigest: entry.source.manifest.entries.find(({ name }) => name === entry.plugin.manifest.name)?.contentDigest,
             sourceIdentity: entry.source.sourceIdentity,
             pluginId: entry.pluginId,
             marketplaceName,
@@ -4144,6 +4146,7 @@ async function runRebuildCommandInSession(
               'target.build',
               () => integration.buildTarget({
                 sourceId: entry.source.sourceId,
+                sourceContentDigest: entry.source.manifest.entries.find(({ name }) => name === entry.plugin.manifest.name)?.contentDigest,
                 sourceIdentity: entry.source.sourceIdentity,
                 pluginId: entry.pluginId,
                 marketplaceName,

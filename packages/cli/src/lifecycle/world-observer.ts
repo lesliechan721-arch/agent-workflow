@@ -82,6 +82,8 @@ export interface NativeObservation {
   expectationConfirmed?: boolean;
 }
 export interface ScopedObservation extends RecoveryTarget {
+  installedSourceContentDigest?: string;
+  installedStaticInputDigest?: string;
   deploymentObservations?: ObservedDeployment[];
   materializedContent?: NativeObservation['content'];
   bindings?: readonly DeploymentBinding[];
@@ -355,6 +357,10 @@ async function recordPortableEvidence(ctx: ReadContext, scope: DeploymentBinding
     target.installedComponentCount = target.installedComponentIds.length;
   }
   if (installedVersion) target.installedVersion = installedVersion;
+  const owner = ownSkills.find((skill) => skill.observationEvidence?.owner?.sourceContentDigest)?.observationEvidence?.owner;
+  if (owner?.sourceContentDigest) target.installedSourceContentDigest = owner.sourceContentDigest;
+  else target.installedStaticInputDigest = ownSkills.find((skill) =>
+    skill.observationEvidence?.owner?.deployment?.staticInputDigest)?.observationEvidence?.owner?.deployment?.staticInputDigest;
   const oldVersion = target.expectedVersion && [...versions].some((version) => version && version !== target.expectedVersion);
   if (oldVersion) {
     if (target.content === 'unknown' && target.blockers.every(({ code }) => code === 'needs-preparation')) target.content = 'drifted';
@@ -965,7 +971,11 @@ function applyNativeObservation(target: ScopedObservation, native: NativeObserva
     target.installedComponentCount = native.installedComponentIds.length;
   }
   if (native.installedVersion) target.installedVersion = native.installedVersion;
-  if (native.deploymentObservations) target.deploymentObservations = native.deploymentObservations;
+  if (native.deploymentObservations) {
+    target.deploymentObservations = native.deploymentObservations;
+    target.installedSourceContentDigest = native.deploymentObservations.find(({ after }) =>
+      after.installedSourceContentDigest)?.after.installedSourceContentDigest;
+  }
   if (native.deploymentExclusions) target.deploymentExclusions = native.deploymentExclusions;
   target.blockers.push(...native.blockers);
   if (native.reasons?.length) target.reasons = [...native.reasons];

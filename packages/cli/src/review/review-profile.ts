@@ -4,7 +4,7 @@ import { canonicalJson } from '@lesliechan721/aw-plugin-core/skill-digest'
 import {
   canonicalizePluginConfigValueForSchema,
   canonicalizePluginConfigValues,
-  selectPluginConfigProfile,
+  selectPluginConfigLayer,
   formatPluginConfigIssue,
   getPluginConfigDependencyFields,
   validatePluginConfigCandidate,
@@ -191,7 +191,7 @@ export function resolveReviewPluginProfileConfig(options: {
 }): ReviewPluginProfileConfig {
   const plugins = options.plugins ?? [options.plugin]
   const definitions = new Map(plugins.map((plugin) => [plugin.manifest.name,
-    selectPluginConfigProfile(plugin.manifest.config ?? { schemaVersion: 5, fields: {} }, options.platform)]))
+    selectPluginConfigLayer(plugin.manifest.config ?? { schemaVersion: 5, fields: {} }, options.platform)]))
   const definition = definitions.get(options.plugin.manifest.name)!
   const context: PluginConfigReferenceContext = {
     platform: options.platform,

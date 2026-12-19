@@ -1,4 +1,4 @@
-import { selectPluginConfigProfile, type ExpectedComponentSet } from '@lesliechan721/aw-plugin-core/manifest';
+import { selectPluginConfigLayer, type ExpectedComponentSet } from '@lesliechan721/aw-plugin-core/manifest';
 
 import type {
   NormalizedPluginManifest,
@@ -201,7 +201,7 @@ export function analyzeCodexSurface(
   }
 
   const configInputs = Object.keys(manifest.config === undefined
-    ? {} : selectPluginConfigProfile(manifest.config, 'codex').fields).sort(compareText);
+    ? {} : selectPluginConfigLayer(manifest.config, 'codex').fields).sort(compareText);
 
   if (options.preparedComponents) {
     for (const component of options.preparedComponents.components) {

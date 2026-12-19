@@ -55,6 +55,7 @@ export interface PortableRecoveryOptions {
 export interface PortableTarget {
   componentId?: string;
   deployment?: PortableDeploymentFootprint;
+  sourceContentDigest?: string;
   sourceIdentity?: string;
   skill: string;
   agent: PortableAgent;
@@ -304,7 +305,7 @@ async function collectPreparation(rawOptions: PortableRecoveryOptions, allowMate
     options.signal?.throwIfAborted();
     let stage: PortablePreparationDiagnostic['stage'] = 'catalog-binding';
     try {
-      const { providerConfigs = [], policyNotices = [], staticProviderInputs, localCommandRecords, ...bindingInput } = await resolvePortableCatalogBindingInput({
+      const { providerConfigs = [], policyNotices = [], staticProviderInputs, sourceContentDigests, localCommandRecords, ...bindingInput } = await resolvePortableCatalogBindingInput({
         ...options, platform: agent, cwd: layout.cwd, catalogReadScope });
       const generation = path.join(layout.generationRoot, portableJsonDigest(options.selector).slice(7),
         // Previous generations requested only Skills and cannot account for the other component kinds.
@@ -404,11 +405,12 @@ async function collectPreparation(rawOptions: PortableRecoveryOptions, allowMate
           logicalIdentity: base.logicalIdentity, platform: agent, scope: options.scope, skill: candidate.name };
         const configDigest = candidate.configDigest ?? materialized.binding.profile.inputDigest;
         const expectedDigest = materialized.logicalSkillDigest(candidate.name);
+        const sourceContentDigest = sourceContentDigests?.[candidate.providerPluginId];
         const observed = await observePortableSkill({ reads, destinationRoot: layout.targetRoot(agent),
-          skill: candidate.name, identity, expectedDigest, configDigest, deployment: footprints.get(candidate.providerPluginId) });
+          skill: candidate.name, identity, expectedDigest, configDigest, sourceContentDigest, deployment: footprints.get(candidate.providerPluginId) });
         base.targets.push({ ...fromObservation(observed, agent, candidate.providerPluginId, expectedDigest),
           ...(invocationWarnings.has(candidate.name) ? { invocationWarning: invocationWarnings.get(candidate.name) } : {}),
-          deployment: footprints.get(candidate.providerPluginId),
+          sourceContentDigest, deployment: footprints.get(candidate.providerPluginId),
           componentId: skillIds.get(`${candidate.providerPluginId}/${candidate.name}`),
           sourceIdentity: materialized.binding.source.kind === 'catalog-snapshot' ? materialized.binding.source.catalogSourceIdentity : undefined,
           configDigest, inputDrift: observed.contentState === 'stale' || Boolean(observed.owner && observed.owner.configDigest !== configDigest),
@@ -683,7 +685,7 @@ export async function executePortableRecovery(options: {
       }
       const removal = cleanup || target.disposition === 'remove';
       const observe = () => observePortableSkill({ destinationRoot: layout.targetRoot(target.agent), skill: target.skill,
-        identity: target.ownerIdentity, ...(!removal ? { expectedDigest: target.expectedDigest, configDigest: target.configDigest, deployment: target.deployment } : {}) });
+        identity: target.ownerIdentity, ...(!removal ? { expectedDigest: target.expectedDigest, configDigest: target.configDigest, sourceContentDigest: target.sourceContentDigest, deployment: target.deployment } : {}) });
       const record = (after: PortableSkillObservation, execution: PortableExecutionTarget['execution'], blockers: string[]) => {
         const outcome = { ...target, ...fromObservation(after, target.agent, target.providerPluginId, target.expectedDigest),
           execution, blockers };
@@ -712,7 +714,7 @@ export async function executePortableRecovery(options: {
         } else {
           await publishPortableSkill({ sourceDir: target.sourcePath!, destinationRoot: layout.targetRoot(target.agent),
             identity: target.ownerIdentity, expectedDigest: target.expectedDigest, configDigest: target.configDigest!,
-            observed: target.observationEvidence, deployment: target.deployment, componentId: target.componentId, sourceIdentity: target.sourceIdentity });
+            observed: target.observationEvidence, deployment: target.deployment, sourceContentDigest: target.sourceContentDigest, componentId: target.componentId, sourceIdentity: target.sourceIdentity });
         }
         const after = await observe();
         const satisfied = removal ? after.observation === 'absent' : after.observation === 'satisfied' && after.ownership === 'aw';

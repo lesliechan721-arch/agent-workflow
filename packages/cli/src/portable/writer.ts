@@ -46,6 +46,7 @@ export interface PortableSkillOwner extends PortableOwnerIdentity {
   pluginVersion?: string;
   componentId?: string;
   sourceIdentity?: string;
+  sourceContentDigest?: string;
   deployment?: PortableDeploymentFootprint;
 }
 
@@ -72,7 +73,7 @@ function parseIdentity(value: unknown): PortableOwnerIdentity | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const row = value as Record<string, unknown>;
   if (Object.keys(row).some((key) => !['schemaVersion', 'owner', 'kind', 'pluginId',
-    'logicalIdentity', 'platform', 'scope', 'skill', 'filesDigest', 'configDigest', 'pluginVersion', 'componentId', 'sourceIdentity', 'deployment'].includes(key))) return undefined;
+    'logicalIdentity', 'platform', 'scope', 'skill', 'filesDigest', 'configDigest', 'pluginVersion', 'componentId', 'sourceIdentity', 'sourceContentDigest', 'deployment'].includes(key))) return undefined;
   if (row.schemaVersion !== 1 || row.owner !== 'agent-workflows' || row.kind !== 'portable-skill'
     || typeof row.pluginId !== 'string' || typeof row.logicalIdentity !== 'string'
     || !row.logicalIdentity || !isPortablePlatformTarget(row.platform)
@@ -113,6 +114,7 @@ function parseOwner(value: unknown): PortableSkillOwner | undefined {
   const componentId = typeof row.componentId === 'string' && row.componentId ? row.componentId : undefined;
   return { schemaVersion: 1, owner: 'agent-workflows', kind: 'portable-skill', ...identity,
     filesDigest: row.filesDigest, configDigest: row.configDigest, pluginVersion, componentId, deployment: readDeploymentFootprint(row.deployment, identity.skill),
+    sourceContentDigest: isDigest(row.sourceContentDigest) ? row.sourceContentDigest : undefined,
     sourceIdentity: isDigest(row.sourceIdentity) ? row.sourceIdentity : undefined };
 }
 
@@ -203,6 +205,7 @@ export async function observePortableSkill(options: {
   skill: string;
   identity?: PortableOwnerIdentity;
   expectedDigest?: string;
+  sourceContentDigest?: string;
   configDigest?: string;
   deployment?: PortableDeploymentFootprint;
   physicalPath?: string;
@@ -301,6 +304,7 @@ export async function observePortableSkill(options: {
       return finish({ ...observed, observation: 'drifted', contentState: 'damaged' }, physicalEvidence);
     }
     const stale = options.deployment && owner.deployment && JSON.stringify(options.deployment.skills) !== JSON.stringify(owner.deployment.skills)
+      || options.sourceContentDigest !== undefined && owner.sourceContentDigest !== undefined && owner.sourceContentDigest !== options.sourceContentDigest
       || options.expectedDigest !== undefined && installedDigest !== options.expectedDigest
       || options.configDigest !== undefined && owner.configDigest !== options.configDigest;
     return finish({ ...observed, observation: stale ? 'drifted' : 'satisfied',
@@ -364,6 +368,7 @@ export async function publishPortableSkill(options: {
   configDigest: string;
   componentId?: string;
   sourceIdentity?: string;
+  sourceContentDigest?: string;
   observed: PortableSkillObservation;
   deployment?: PortableDeploymentFootprint;
 }): Promise<void> {
@@ -385,6 +390,7 @@ export async function publishPortableSkill(options: {
   owner.componentId = options.componentId;
   owner.deployment = options.deployment;
   owner.sourceIdentity = options.sourceIdentity;
+  owner.sourceContentDigest = options.sourceContentDigest;
   await ensureRegularDirectoryPath(options.destinationRoot, 'Portable destination');
   const staging = await createOrdinaryTempDir(path.dirname(options.destinationRoot), '.aw-portable-stage-');
   const stagingStat = await fs.lstat(staging);

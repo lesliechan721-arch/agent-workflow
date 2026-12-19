@@ -340,7 +340,7 @@ describe('configuration references by platform', () => {
   it('binds evidence and schema identity to common and each selected profile', async () => {
     const f = await referenceFixture();
     const evidence = await collectPluginConfigReferenceEvidence({ plugin: f.consumer.plugin, plugins: f.plugins,
-      profiles: [{ pluginName: 'consumer', scope: 'user' }, { pluginName: 'consumer', scope: 'user', platform: 'codex' }],
+      layers: [{ pluginName: 'consumer', scope: 'user' }, { pluginName: 'consumer', scope: 'user', platform: 'codex' }],
       cwd: f.consumer.cwd, env: f.consumer.env });
     expect(evidence.filter((entry) => entry.plugin === 'provider').map((entry) => entry.platform).sort()).toEqual(['codex', null]);
     expect(evidence.every((entry) => entry.stores.user?.rawDigest?.startsWith('sha256:'))).toBe(true);
@@ -351,7 +351,7 @@ describe('configuration references by platform', () => {
   it('rejects reference evidence for an owner outside the selected source', async () => {
     const f = await referenceFixture();
     await expect(collectPluginConfigReferenceEvidence({ plugin: f.consumer.plugin, plugins: f.plugins,
-      profiles: [{ pluginName: 'missing', scope: 'user', platform: 'codex' }],
+      layers: [{ pluginName: 'missing', scope: 'user', platform: 'codex' }],
       cwd: f.consumer.cwd, env: f.consumer.env })).rejects.toThrow('configuration owner missing is no longer in the selected source');
   });
 });

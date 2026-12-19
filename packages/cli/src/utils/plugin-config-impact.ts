@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 
 import {
-  selectPluginConfigProfile,
+  selectPluginConfigLayer,
   canonicalizeIdentityValue,
   NATIVE_PLATFORM_TARGETS,
   type PlatformTarget,
@@ -30,11 +30,13 @@ import { recoveryInterruptionCode } from '../recovery/interruption.js';
 import { assertConfigLayerWritable, assertPluginConfigPlatform, resolveActiveConfigPlatforms } from './config-platforms.js';
 import {
   coercePluginConfigUpdates,
+  pluginConfigStoreForLayer,
   readPluginConfigStore,
   replacePluginConfigStoreLayer,
   resolveAwProjectRoot,
   resolveEffectivePluginConfigFromStores,
   type PluginConfigStore,
+  type ProposedPluginConfigStores,
   type PluginConfigValue,
   type ResolvedEffectivePluginConfig,
 } from './plugin-config.js';
@@ -45,7 +47,7 @@ import type {
 } from './catalog-operation-context.js';
 import {
   analyzePluginConfigReferenceMutation,
-  configValidationProfiles,
+  configValidationLayers,
   collectPluginConfigReferenceEvidence,
   fragmentProviderKeysForConsumer,
   pluginCanHaveConfigConsumers,
@@ -115,7 +117,7 @@ export interface PluginConfigMutationImpact {
   commandDiscoveryErrors: ManagedCommandPackageDiscovery['errors'];
   referenceBlockers?: PluginConfigReferenceBlocker[];
   referenceWarnings?: string[];
-  /** A broken old profile cannot certify a command-only update. */
+  /** A broken old layer cannot certify a command-only update. */
   invalidBefore?: boolean;
   affectedGenericTargets: readonly GenericConfigTarget[];
 }
@@ -360,32 +362,41 @@ function unknownImpact(options: {
 
 export async function analyzePluginConfigMutationImpact(options: {
   plugin: PluginMeta; scope: Scope; context?: Scope; platform?: PlatformTarget; cwd: string; env?: NodeJS.ProcessEnv;
-  visibleTargets: readonly ReceiptTargetIdentity[]; visibleGenericTargets?: readonly GenericConfigTarget[]; mutation: PluginConfigImpactMutation;
+  visibleTargets: readonly ReceiptTargetIdentity[]; visibleGenericTargets?: readonly GenericConfigTarget[];
   commandDiscovery?: ManagedCommandPackageDiscovery; referencePlugins?: readonly PluginMeta[]; consumers?: readonly PluginMeta[];
   catalogSource?: ConfigCatalogSource; operationContext?: CatalogOperationContext; catalogReadScope?: CatalogPreparationReadScope;
   includeEvidence?: boolean;
-}): Promise<PluginConfigMutationImpact> {
+} & ({ beforeStores: ProposedPluginConfigStores; afterStores: ProposedPluginConfigStores; mutation?: never }
+  | { beforeStores?: never; afterStores?: never; mutation: PluginConfigImpactMutation })): Promise<PluginConfigMutationImpact> {
   options = { ...options, scope: options.context ?? options.scope };
   const preferences = await observePreferences(options);
   assertPluginConfigPlatform(options.plugin.manifest, options.platform);
-  const hasUpdates = options.mutation.kind === 'patch' && Object.keys(options.mutation.updates ?? {}).length > 0;
-  if (hasUpdates) assertConfigLayerWritable(options.plugin.pluginId ?? (options.plugin.sourceId
-    ? `${options.plugin.sourceId}/${options.plugin.manifest.name}` : options.plugin.manifest.name),
-  options.plugin.manifest, preferences, options.platform);
-  const schema = options.plugin.manifest.config ? selectPluginConfigProfile(options.plugin.manifest.config, options.platform).fields : undefined;
+  const schema = options.plugin.manifest.config ? selectPluginConfigLayer(options.plugin.manifest.config, options.platform).fields : undefined;
   const identity = configIdentity(options.plugin);
   let user: PluginConfigStore;
   try { user = await readPluginConfigStore({ ...identity, pluginName: options.plugin.manifest.name,
-    scope: 'user', platform: options.platform, cwd: options.cwd, env: options.env }); }
+    scope: 'user', platform: options.platform, cwd: options.cwd, env: options.env, storeOverrides: options.beforeStores }); }
   catch { user = { path: '', exists: true, state: 'invalid', values: {}, invalidCode: 'invalidValues', issues: ['The store cannot be read.'] }; }
   const stores = { user };
-  const requestedRemoveKeys = [...new Set(options.mutation.kind === 'patch' ? options.mutation.removeKeys ?? [] : [])];
-  const updates = options.mutation.kind === 'patch' && schema ? await coercePluginConfigUpdates({ schema,
-    updates: options.mutation.updates ?? {}, cwd: options.cwd }) : {};
-  if (options.mutation.kind === 'patch' && schema && user.state !== 'invalid') {
+  const mutation = options.mutation;
+  const proposed = options.afterStores?.get(user.path);
+  if (options.afterStores && (!proposed || proposed.sourceIdentity !== identity.sourceIdentity)) {
+    throw new Error('Missing proposed configuration snapshot.');
+  }
+  const targetValues = proposed && pluginConfigStoreForLayer(proposed.store, options.platform).values;
+  const requestedRemoveKeys = targetValues
+    ? Object.keys(user.values).filter((key) => !Object.hasOwn(targetValues, key))
+    : [...new Set(mutation?.kind === 'patch' ? mutation.removeKeys ?? [] : [])];
+  const hasUpdates = Object.keys(targetValues ?? (mutation?.kind === 'patch' ? mutation.updates ?? {} : {})).length > 0;
+  if (hasUpdates) assertConfigLayerWritable(options.plugin.pluginId ?? (options.plugin.sourceId
+    ? `${options.plugin.sourceId}/${options.plugin.manifest.name}` : options.plugin.manifest.name),
+  options.plugin.manifest, preferences, options.platform);
+  const updates = targetValues ?? (mutation?.kind === 'patch' && schema ? await coercePluginConfigUpdates({ schema,
+    updates: mutation.updates ?? {}, cwd: options.cwd }) : {});
+  if (mutation?.kind === 'patch' && schema && user.state !== 'invalid') {
     for (const key of requestedRemoveKeys) if (!schema[key] && !Object.hasOwn(user.values, key)) throw new Error(`Unknown config key "${key}".`);
   }
-  const removedKeys = options.mutation.kind === 'reset' ? Object.keys(user.values)
+  const removedKeys = mutation?.kind === 'reset' ? Object.keys(user.values)
     : requestedRemoveKeys.filter((key) => Object.hasOwn(user.values, key));
   const updatedKeys = Object.entries(updates).filter(([key, value]) => !Object.hasOwn(user.values, key)
     || (schema?.[key]
@@ -393,18 +404,18 @@ export async function analyzePluginConfigMutationImpact(options: {
       : stablePluginConfigStringify(user.values[key]!) !== stablePluginConfigStringify(value))).map(([key]) => key);
   const staleRemovedKeys = removedKeys.filter((key) => !schema?.[key]);
   const changedKeys = [...updatedKeys, ...removedKeys];
-  const storeChanged = user.state === 'invalid' ? options.mutation.kind === 'reset' && user.exists || options.mutation.kind === 'patch'
+  const storeChanged = user.state === 'invalid' ? mutation?.kind === 'reset' && user.exists || mutation?.kind === 'patch'
     : changedKeys.length > 0;
-  const staleOnlyCleanup = !hasUpdates && options.mutation.kind === 'patch'
+  const staleOnlyCleanup = !hasUpdates && mutation?.kind === 'patch'
     && requestedRemoveKeys.every((key) => !schema?.[key]);
   const preferenceEvidence = preferences.state === 'valid' ? preferences.rawDigest : preferences.state;
   // A stale-key deletion is independent of the current target policy.
-  const unconfirmedReset = options.mutation.kind === 'reset'
+  const unconfirmedReset = mutation?.kind === 'reset'
     && (preferences.state === 'invalid' || preferences.state === 'unreadable');
-  const activeProfiles = (staleOnlyCleanup || unconfirmedReset) && (preferences.state === 'invalid' || preferences.state === 'unreadable')
-    ? [] : configValidationProfiles(options.plugin, preferences);
-  const profiles = activeProfiles.filter((platform) => !options.platform || platform === options.platform);
-  if (!activeProfiles.includes(options.platform)) {
+  const activeLayers = (staleOnlyCleanup || unconfirmedReset) && (preferences.state === 'invalid' || preferences.state === 'unreadable')
+    ? [] : configValidationLayers(options.plugin, preferences);
+  const layers = activeLayers.filter((platform) => !options.platform || platform === options.platform);
+  if (!activeLayers.includes(options.platform)) {
     return { impactState: unconfirmedReset ? 'unknown' : 'known', noEffectiveChange: !unconfirmedReset, storeChanged,
       storeDigest: `sha256:${crypto.createHash('sha256').update(JSON.stringify({ stores: digestStores(stores),
         platform: options.platform ?? null, preferences: preferenceEvidence })).digest('hex')}`,
@@ -462,13 +473,14 @@ export async function analyzePluginConfigMutationImpact(options: {
       })
       : [options.plugin]);
     if (includeEvidence) {
-      const profiles = plugins.flatMap((plugin) => configValidationProfiles(plugin, preferences)
+      const layers = plugins.flatMap((plugin) => configValidationLayers(plugin, preferences)
         .filter((platform) => !options.platform || platform === options.platform)
         .map((platform) => ({ pluginName: plugin.manifest.name, scope: options.scope, platform })));
       currentReferences = await collectPluginConfigReferenceEvidence({
         plugin: options.plugin,
         plugins: referencePlugins ?? [options.plugin],
-        profiles,
+        layers,
+        storeOverrides: options.beforeStores,
         cwd: options.cwd,
         env: options.env,
         catalogSource: options.catalogSource,
@@ -491,12 +503,15 @@ export async function analyzePluginConfigMutationImpact(options: {
   if (!storeChanged) return { impactState: commands.errors.length ? 'unknown' : 'known', noEffectiveChange: true,
     storeChanged: false, storeDigest: currentStoreDigest, changedKeys: [], updatedKeys: [], removedKeys: [], staleRemovedKeys: [],
     affectedTargets: [], affectedGenericTargets: [], sharedNativeRenderUnits: [], commandPackages: selectedCommands.packages, affectedCommandPackages: [], commandDiscoveryErrors: commands.errors };
-  const values = options.mutation.kind === 'reset' ? {} : { ...user.values };
-  if (options.mutation.kind === 'patch') {
+  const values = mutation?.kind === 'reset' ? {} : { ...user.values };
+  if (mutation?.kind === 'patch') {
     for (const key of requestedRemoveKeys) delete values[key];
     for (const [key, value] of Object.entries(updates)) values[key] = value;
   }
-  const afterStores = { user: replacePluginConfigStoreLayer(user, values, options.platform) };
+  const snapshot = (store: PluginConfigStore) => new Map([[store.path, { store, sourceIdentity: identity.sourceIdentity }]]);
+  const beforeStores = options.beforeStores ?? snapshot(user);
+  const candidate = proposed?.store ?? replacePluginConfigStoreLayer(user, values, options.platform);
+  const afterStores = options.afterStores ?? snapshot(candidate);
   const referenceImpact = await analyzePluginConfigReferenceMutation({
     ...options,
     plugins: referencePlugins,
@@ -504,7 +519,7 @@ export async function analyzePluginConfigMutationImpact(options: {
     operationContext: options.operationContext,
     catalogReadScope: options.catalogReadScope,
     preferences,
-    beforeStores: stores,
+    beforeStores,
     afterStores,
   });
   const referenceBlockers: PluginConfigReferenceBlocker[] = [
@@ -514,28 +529,26 @@ export async function analyzePluginConfigMutationImpact(options: {
   const referenceWarnings: string[] = referencesUnavailable ? ['Configuration reference impact is unknown.'] : [];
   let invalidBefore = false;
   const resolved = new Map<string, { before: ResolvedEffectivePluginConfig; after: ResolvedEffectivePluginConfig }>();
-  const resolveProfile = async (platform?: PlatformTarget) => {
+  const resolveLayer = async (platform?: PlatformTarget) => {
     const key = platform ?? 'common';
     if (resolved.has(key)) return resolved.get(key)!;
-    const references = hasExternalRefs
-      ? await resolvePluginConfigReferenceContext({
-        ...refSourceOptions,
-        manifest: options.plugin.manifest,
-        scope: options.scope,
-        platform,
-        cwd: options.cwd,
-        plugins: referencePlugins,
-      }) : undefined;
-    if (references) referenceImpact.evidence.push({ platform: platform ?? null, references: references.evidence });
-    const resolve = (candidate: typeof stores) => resolveEffectivePluginConfigFromStores({ manifest: options.plugin.manifest,
-      platform, targetScope: options.scope, projectRoot: options.scope === 'project' ? resolveAwProjectRoot(options.cwd) : '', stores: candidate,
-      referenceContext: references?.context });
-    const [before, after] = await Promise.all([resolve(stores), resolve(afterStores)]);
+    const resolve = async (candidate: PluginConfigStore, storeOverrides: ProposedPluginConfigStores) => {
+      const references = hasExternalRefs
+        ? await resolvePluginConfigReferenceContext({ ...refSourceOptions, manifest: options.plugin.manifest,
+          scope: options.scope, platform, cwd: options.cwd, plugins: referencePlugins, storeOverrides }) : undefined;
+      if (references && storeOverrides === beforeStores) {
+        referenceImpact.evidence.push({ platform: platform ?? null, references: references.evidence });
+      }
+      return resolveEffectivePluginConfigFromStores({ manifest: options.plugin.manifest,
+        platform, targetScope: options.scope, projectRoot: options.scope === 'project' ? resolveAwProjectRoot(options.cwd) : '',
+        stores: { user: candidate }, referenceContext: references?.context });
+    };
+    const [before, after] = await Promise.all([resolve(user, beforeStores), resolve(candidate, afterStores)]);
     invalidBefore ||= before.issues.length > 0;
     const pair = { before, after }; resolved.set(key, pair); return pair;
   };
   const consumerPair = (pluginName: string, platform?: PlatformTarget) => pluginName === options.plugin.manifest.name
-    ? resolveProfile(platform) : Promise.resolve(referenceImpact.consumers.find((consumer) => consumer.plugin.manifest.name === pluginName && consumer.platform === platform));
+    ? resolveLayer(platform) : Promise.resolve(referenceImpact.consumers.find((consumer) => consumer.plugin.manifest.name === pluginName && consumer.platform === platform));
   const allPlugins = new Map([options.plugin, ...plugins, ...referenceImpact.consumers.map((entry) => entry.plugin)].map((plugin) => [plugin.manifest.name, plugin]));
   const affectedTargets: ReceiptTargetIdentity[] = [];
   const affectedCommandPackages: ManagedCommandPackageDiscovery['packages'] = [];
@@ -547,24 +560,24 @@ export async function analyzePluginConfigMutationImpact(options: {
       const providerFragmentKeys = plugin.manifest.name === options.plugin.manifest.name
         ? [] : fragmentProviderKeysForConsumer(plugin, options.plugin);
       if (!plugin.manifest.config && providerFragmentKeys.length === 0) continue;
-      if (plugin.manifest.config && !configValidationProfiles(plugin, preferences).includes(target.platform)
+      if (plugin.manifest.config && !configValidationLayers(plugin, preferences).includes(target.platform)
         && providerFragmentKeys.length === 0) continue;
       let affected = false;
-      if (plugin.manifest.config && configValidationProfiles(plugin, preferences).includes(target.platform)) {
+      if (plugin.manifest.config && configValidationLayers(plugin, preferences).includes(target.platform)) {
         const pair = await consumerPair(target.pluginName, target.platform);
         if (pair || target.pluginName === options.plugin.manifest.name) {
           affected = !pair?.before || !pair.after;
           for (const consumer of targetConfigConsumers(plugin, target)) {
             if (!consumer.configKeys.length) continue;
-            const keys = getPluginConfigDependencyKeys(selectPluginConfigProfile(plugin.manifest.config, target.platform), consumer.configKeys);
+            const keys = getPluginConfigDependencyKeys(selectPluginConfigLayer(plugin.manifest.config, target.platform), consumer.configKeys);
             if (pair?.before && pair.after && rendererProjectionEqual(pair.before, pair.after, keys)) continue;
             affected = true; addSharedNativeConsumer(sharedNativeRenderUnits, consumer);
           }
         }
       }
       if (providerFragmentKeys.length > 0 && supportsPlatform(plugin.manifest, target.platform)) {
-        const providerPair = await resolveProfile(target.platform);
-        const providerKeys = getPluginConfigDependencyKeys(selectPluginConfigProfile(options.plugin.manifest.config!, target.platform), providerFragmentKeys);
+        const providerPair = await resolveLayer(target.platform);
+        const providerKeys = getPluginConfigDependencyKeys(selectPluginConfigLayer(options.plugin.manifest.config!, target.platform), providerFragmentKeys);
         if (!providerPair.before || !providerPair.after || !rendererProjectionEqual(providerPair.before, providerPair.after, providerKeys)) {
           affected = true;
           for (const scope of getProfileRenderScopes(target.platform, target.scope)) {
@@ -587,7 +600,7 @@ export async function analyzePluginConfigMutationImpact(options: {
       const providerFragmentKeys = plugin.manifest.name === options.plugin.manifest.name
         ? [] : fragmentProviderKeysForConsumer(plugin, options.plugin);
       let affected = false;
-      if (plugin.manifest.config && configValidationProfiles(plugin, preferences).includes('generic')) {
+      if (plugin.manifest.config && configValidationLayers(plugin, preferences).includes('generic')) {
         const pair = await consumerPair(target.pluginName, 'generic');
         if (pair || target.pluginName === options.plugin.manifest.name) {
           const artifacts = plugin.manifest.artifacts;
@@ -596,15 +609,15 @@ export async function analyzePluginConfigMutationImpact(options: {
             ...collectFragmentConsumerConfigKeys(plugin),
           ])];
           const keys = consumerKeys.length
-            ? getPluginConfigDependencyKeys(selectPluginConfigProfile(plugin.manifest.config, 'generic'), consumerKeys) : [];
+            ? getPluginConfigDependencyKeys(selectPluginConfigLayer(plugin.manifest.config, 'generic'), consumerKeys) : [];
           if (!pair?.before || !pair.after || !rendererProjectionEqual(pair.before, pair.after, keys)) {
             affected = true;
           }
         }
       }
       if (providerFragmentKeys.length > 0 && supportsPlatform(plugin.manifest, 'generic')) {
-        const providerPair = await resolveProfile('generic');
-        const providerKeys = getPluginConfigDependencyKeys(selectPluginConfigProfile(options.plugin.manifest.config!, 'generic'), providerFragmentKeys);
+        const providerPair = await resolveLayer('generic');
+        const providerKeys = getPluginConfigDependencyKeys(selectPluginConfigLayer(options.plugin.manifest.config!, 'generic'), providerFragmentKeys);
         if (!providerPair.before || !providerPair.after || !rendererProjectionEqual(providerPair.before, providerPair.after, providerKeys)) {
           affected = true;
         }
@@ -616,8 +629,8 @@ export async function analyzePluginConfigMutationImpact(options: {
       if (!plugin?.manifest.config) continue;
       const command = plugin.manifest.command;
       const matches = async (keys: string[], platform?: PlatformTarget) => {
-        if (!configValidationProfiles(plugin, preferences).includes(platform)) return false;
-        const definition = selectPluginConfigProfile(plugin.manifest.config!, platform);
+        if (!configValidationLayers(plugin, preferences).includes(platform)) return false;
+        const definition = selectPluginConfigLayer(plugin.manifest.config!, platform);
         const declared = keys.filter((key) => Object.hasOwn(definition.fields, key));
         if (declared.length === 0) return false;
         const pair = await consumerPair(target.producer.pluginName, platform);
@@ -632,19 +645,19 @@ export async function analyzePluginConfigMutationImpact(options: {
           || (await Promise.all(target.runtimeConfigPlatforms.map((platform) => matches(target.runtimeConfigKeys, platform)))).some(Boolean);
       if (routesChanged || runtimeChanged) affectedCommandPackages.push(target);
       if (routesChanged) {
-        const profiles = configValidationProfiles(plugin, preferences);
+        const layers = configValidationLayers(plugin, preferences);
         for (const visible of visibleTargets) {
           if (visible.pluginName === target.producer.pluginName && command?.platforms.includes(visible.platform)
-            && profiles.includes(visible.platform)) affectedTargets.push(visible);
+            && layers.includes(visible.platform)) affectedTargets.push(visible);
         }
-        if (command?.platforms.includes('generic') && profiles.includes('generic')) {
+        if (command?.platforms.includes('generic') && layers.includes('generic')) {
           affectedGenericTargets.push(...visibleGenericTargets.filter(({ pluginName }) => pluginName === target.producer.pluginName));
         }
       }
     }
-    // Common edits bind every active profile even when no installed output currently consumes it.
-    for (const platform of profiles) {
-      try { await resolveProfile(platform); }
+    // Common edits bind every active layer even when no installed output currently consumes it.
+    for (const platform of layers) {
+      try { await resolveLayer(platform); }
       catch { referenceWarnings.push(`${platform ?? 'common'} configuration reference impact is unknown.`); }
     }
     const storeDigest = `sha256:${crypto.createHash('sha256').update(JSON.stringify({ stores: digestStores(stores),

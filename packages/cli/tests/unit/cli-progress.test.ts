@@ -231,11 +231,11 @@ describe('CLI progress output', () => {
     controller.reporter.event({ type: 'cli:phase', data: { phase: 'prepare-source', status: 'done', label: unsafe, subject: 'official\n', durationMs: 200 } });
     controller.reporter.event({
       type: 'cli:phase', message: unsafe,
-      data: { phase: 'load-suggestions', status: 'start', label: unsafe, subject: 'defaultPool.candidates.0.model', profile: 'codex' },
+      data: { phase: 'load-suggestions', status: 'start', label: unsafe, subject: 'defaultPool.candidates.0.model', layer: 'codex' },
     });
     controller.reporter.event({
       type: 'cli:phase', message: unsafe,
-      data: { phase: 'load-suggestions', status: 'start', label: unsafe, subject: 'private/file', profile: unsafe },
+      data: { phase: 'load-suggestions', status: 'start', label: unsafe, subject: 'private/file', layer: unsafe },
     });
     controller.reporter.event({
       type: 'cli:phase', data: { phase: unsafe, status: 'start', label: unsafe },

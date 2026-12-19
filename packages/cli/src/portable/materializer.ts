@@ -140,6 +140,7 @@ export interface PortableCatalogBindingInput {
   /** Read-only configuration evidence; it is not part of the materialization identity. */
   providerConfigs?: ReadonlyArray<readonly [string, string]>;
   staticProviderInputs?: Readonly<Record<string, string>>;
+  sourceContentDigests?: Readonly<Record<string, string>>;
   policyNotices?: Diagnostic[];
 }
 
@@ -445,18 +446,21 @@ export async function recheckPortableCatalogBindingInput(
 // the fixed target profile completely determine this marker field across them.
 const staticInputDigests = new WeakMap<CatalogPreparationReadScope, Map<string, string>>();
 
+export function portableStaticInputDigest(content: string, platform: PlatformTarget, scope: Scope, managedCommands: boolean): string {
+  return portableJsonDigest({ content, profile: getAuthoringPlatformCapabilities(platform, scope, { portable: true, managedCommands }) });
+}
+
 function staticProviderInputs(options: MaterializePortableSkillsFromCatalogOptions & { managedCommands?: boolean },
   source: CatalogSourceResolution, plugins: PluginMeta[]): Record<string, string> {
   const digests = options.catalogReadScope && (staticInputDigests.get(options.catalogReadScope) ?? new Map<string, string>());
   if (options.catalogReadScope && digests) staticInputDigests.set(options.catalogReadScope, digests);
   const contents = new Map(source.manifest.entries.map((entry) => [entry.name, entry.contentDigest]));
   const managedCommands = options.managedCommands === true;
-  const profile = getAuthoringPlatformCapabilities(options.platform, options.scope, { portable: true, managedCommands });
   return Object.fromEntries(plugins.filter((plugin) => hasInheritableSkills(plugin)
     && !plugin.manifest.command?.platforms.includes(options.platform)).map((plugin) => {
     const content = contents.get(plugin.manifest.name)!;
     const key = `${options.platform}:${options.scope}:${managedCommands ? 'managed' : 'offline'}:${content}`;
-    const digest = digests?.get(key) ?? portableJsonDigest({ content, profile });
+    const digest = digests?.get(key) ?? portableStaticInputDigest(content, options.platform, options.scope, managedCommands);
     digests?.set(key, digest);
     return [pluginId(plugin), digest];
   }));
@@ -488,6 +492,8 @@ export async function resolvePortableCatalogBindingInput(
       })));
       return {
         ...bindingInput, localCommandRecords,
+        sourceContentDigests: Object.fromEntries(source.manifest.entries.map(({ name, contentDigest }) =>
+          [`${source.sourceId}/${name}`, contentDigest])),
         staticProviderInputs: staticProviderInputs({ ...options, managedCommands: true }, source, plugins),
         ...(options.platform === 'generic' ? { policyNotices: plugins.flatMap((plugin) =>
           selectPlatformInvocationPolicy(resolveInvocationPolicy(plugin.manifest, options.platform), {

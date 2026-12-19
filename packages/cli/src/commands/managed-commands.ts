@@ -49,6 +49,7 @@ export interface CommandManagementResult {
   packageReview?: ManagedCommandRouteReview & {
     runtimeConfigChanges?: Awaited<ReturnType<typeof prepareManagedCommandPackage>>['runtimeConfigChanges'];
   };
+  dryRun?: boolean;
   confirmation?: Confirmation | null;
 }
 
@@ -56,7 +57,7 @@ const HELP = `Usage:
   aw command list [--contract <id>] [--json]
   aw command show <source/plugin> [--json]
   aw command run <source/plugin[/platform]> [--no-fallback] [--contract <id>] [--revision <uuid>] -- [args...]
-  aw command package sync <source/plugin> [--yes] [--json]
+  aw command package sync <source/plugin> [--dry-run] [--yes] [--json]
   aw command package remove <source/plugin | pkg-id> [--force] [--yes] [--json]
 `;
 
@@ -70,7 +71,7 @@ function parseOptions(args: string[], allowed: string[]): { positionals: string[
     const equals = token.indexOf('=');
     const name = equals < 0 ? token : token.slice(0, equals);
     if (!allowed.includes(name) || Object.hasOwn(options, name)) invalid(`Unknown or repeated option: ${name}.`);
-    if (['--yes', '--json', '--force', '--no-fallback'].includes(name)) {
+    if (['--dry-run', '--yes', '--json', '--force', '--no-fallback'].includes(name)) {
       if (equals >= 0) invalid(`${name} does not take a value.`);
       options[name] = true;
     } else {
@@ -181,6 +182,10 @@ async function syncPackage(options: {
       });
       const message = `Synchronize the shared command package for ${selector}?`;
       setConfirmation(receipt, flags, selector, message);
+      if (flags['--dry-run']) {
+        receipt.dryRun = true;
+        return;
+      }
       await confirm(context, flags, [message, ...describeManagedCommandRouteReview(packageReview),
         ...describeManagedCommandRuntimeConfigChanges(packageReview.runtimeConfigChanges), ...native].join('\n'));
 
@@ -298,9 +303,10 @@ export async function runManagedCommandCli(args: string[], context: CliExecution
   try {
     if (!known.includes(action)) invalid('A list, show, run, or package command is required.');
     const allowed = action === 'package.remove' ? ['--force', '--yes', '--json']
-      : action === 'package.sync' ? ['--yes', '--json']
+      : action === 'package.sync' ? ['--dry-run', '--yes', '--json']
         : action === 'list' ? ['--contract', '--json'] : ['--json'];
     const { positionals, options } = parseOptions(args.slice(action.startsWith('package.') ? 2 : 1), allowed);
+    if (options['--dry-run'] && options['--yes']) invalid('Use either --dry-run or --yes.');
     const [selector] = positionals;
     if (action === 'list') {
       if (positionals.length) invalid('list does not accept positional arguments.');

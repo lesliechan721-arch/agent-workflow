@@ -527,6 +527,7 @@ export async function syncManagedCommandPackage(options: {
   const stagedRevision = path.join(staging, 'revisions', revision);
   const resourceRoot = path.join(packageRoot, 'revisions', revision);
   let unpublishedRevision: string | undefined;
+  let previousRevision: string | undefined;
   try {
     await copyManagedCommandDirectory(options.sourceDirectory, stagedRevision, env);
     if (options.expectedResourceDigest !== undefined
@@ -544,7 +545,8 @@ export async function syncManagedCommandPackage(options: {
       await ensureRegularDirectoryPath(path.dirname(resourceRoot), 'Managed command revisions');
       await fs.rename(stagedRevision, resourceRoot);
       unpublishedRevision = resourceRoot;
-      // Readers pin this pointer once. Earlier revisions can be removed only after the switch.
+      // Keep the last pinned revision for in-flight readers. A broken pointer must remain repairable.
+      previousRevision = await readCurrentRevision(packageRoot).catch(() => undefined);
       await writeJson(packageRoot, path.join(packageRoot, 'current.json'), pointer);
       unpublishedRevision = undefined;
     } else {
@@ -567,7 +569,7 @@ export async function syncManagedCommandPackage(options: {
   const errors: ManagedCommandDiagnostic[] = [];
   try {
     for (const name of await entriesAt(path.dirname(resourceRoot))) {
-      if (name === revision || !REVISION_ID.test(name)) continue;
+      if (name === revision || name === previousRevision || !REVISION_ID.test(name)) continue;
       const oldRoot = path.join(path.dirname(resourceRoot), name);
       try {
         await safePath(root, oldRoot);

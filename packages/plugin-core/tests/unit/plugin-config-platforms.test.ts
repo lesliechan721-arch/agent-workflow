@@ -5,7 +5,7 @@ import {
   compilePluginConfigDefinition,
   getPluginConfigReferenceChoices,
   normalizePluginConfigDefinition,
-  selectPluginConfigProfile,
+  selectPluginConfigLayer,
   validatePluginConfigCandidate,
 } from '../../src/plugin-config.js'
 import type { PluginConfigReferenceContext, PluginConfigScalarField } from '../../src/types.js'
@@ -14,7 +14,7 @@ import { PLATFORM_TARGETS } from '../../src/platform-support.js'
 
 const ref = (name: string) => ({ $ref: `#/config/definitions/${name}` })
 
-describe('Config platform profiles', () => {
+describe('Config platform layers', () => {
   // Platform defaults must use the replacement definition before any reference is expanded.
   it('compiles whole definitions, fields and presentation before expanding references and survives a bundle round trip', () => {
     const source = {
@@ -48,7 +48,7 @@ describe('Config platform profiles', () => {
     expect(compilePluginConfigDefinition(normalized, 'pi').fields.piOnly?.default).toBe(false)
     expect(compilePluginConfigDefinition(normalized, 'generic').fields.piOnly).toBeUndefined()
     for (const platform of [undefined, ...PLATFORM_TARGETS]) {
-      expect(selectPluginConfigProfile(normalized, platform)).toEqual(compilePluginConfigDefinition(normalized, platform))
+      expect(selectPluginConfigLayer(normalized, platform)).toEqual(compilePluginConfigDefinition(normalized, platform))
     }
     const manifest = validatePluginManifest('/tmp/platform-config', {
       schemaVersion: 4, name: 'platform-config', version: '1.0.0', description: 'Example',
@@ -62,31 +62,31 @@ describe('Config platform profiles', () => {
     expect(compilePluginConfigDefinition(bundled, 'codex')).toEqual(codex)
   })
 
-  it('selects current mutable normalized profiles without freezing or retaining an earlier selection', () => {
+  it('selects current mutable normalized layers without freezing or retaining an earlier selection', () => {
     const definition = normalizePluginConfigDefinition({ schemaVersion: 5,
       fields: { mode: { type: 'string', default: 'common' } },
       platforms: { codex: { fields: { mode: { type: 'string', default: 'codex' } } } },
     })
-    expect(selectPluginConfigProfile(definition).fields).toBe(definition.fields)
-    const profile = selectPluginConfigProfile(definition, 'codex')
-    expect(profile.fields.mode?.default).toBe('codex')
+    expect(selectPluginConfigLayer(definition).fields).toBe(definition.fields)
+    const layer = selectPluginConfigLayer(definition, 'codex')
+    expect(layer.fields.mode?.default).toBe('codex')
     definition.fields = { mode: { type: 'string', title: 'Common mode', default: 'updated common' } }
-    profile.fields.mode!.title = 'Codex mode'
-    expect(selectPluginConfigProfile(definition, 'codex').fields.mode?.title).toBe('Codex mode')
-    expect(selectPluginConfigProfile(definition, 'generic').fields.mode?.title).toBe('Common mode')
-    expect(selectPluginConfigProfile(definition).fields.mode?.default).toBe('updated common')
+    layer.fields.mode!.title = 'Codex mode'
+    expect(selectPluginConfigLayer(definition, 'codex').fields.mode?.title).toBe('Codex mode')
+    expect(selectPluginConfigLayer(definition, 'generic').fields.mode?.title).toBe('Common mode')
+    expect(selectPluginConfigLayer(definition).fields.mode?.default).toBe('updated common')
     const compiled = compilePluginConfigDefinition(definition, 'codex')
     compiled.fields.mode!.title = 'Isolated compile'
-    expect(selectPluginConfigProfile(definition, 'codex').fields.mode?.title).toBe('Codex mode')
+    expect(selectPluginConfigLayer(definition, 'codex').fields.mode?.title).toBe('Codex mode')
     const legacy = normalizePluginConfigDefinition({ fields: { enabled: { type: 'boolean' } } })
-    expect(selectPluginConfigProfile(legacy, 'codex')).toEqual(legacy)
-    expect(() => selectPluginConfigProfile(definition, 'agent-skills' as never, 'plugin.config'))
+    expect(selectPluginConfigLayer(legacy, 'codex')).toEqual(legacy)
+    expect(() => selectPluginConfigLayer(definition, 'agent-skills' as never, 'plugin.config'))
       .toThrow('Invalid plugin.config.platform: unknown config platform.')
-    expect(() => selectPluginConfigProfile(legacy, 'agent-skills' as never)).toThrow('config.platform')
+    expect(() => selectPluginConfigLayer(legacy, 'agent-skills' as never)).toThrow('config.platform')
   })
 
-  // Invalid inactive profiles and unused definitions must fail at the definition boundary.
-  it('rejects invalid declarations in every profile, including unused definitions and combined limits', () => {
+  // Invalid inactive layers and unused definitions must fail at the definition boundary.
+  it('rejects invalid declarations in every layer, including unused definitions and combined limits', () => {
     const base = { schemaVersion: 5, fields: {} }
     for (const branch of [
       { definitions: { unused: { type: 'number', default: 'invalid' } } },

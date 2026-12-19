@@ -45,6 +45,7 @@ describe('configuration result presentation', () => {
       },
     });
     const normal = renderPublicResult(result);
+    expect(normal).toMatch(/Layer\s+common/u);
     expect(normal).toMatch(/KEY\s+TYPE\s+FLAGS\s+DESCRIPTION/u);
     expect(normal).toMatch(/token\s+string\s+required, sensitive\s+Credential used by the provider/u);
     expect(normal).not.toContain('Fast preset');
@@ -53,9 +54,9 @@ describe('configuration result presentation', () => {
     expect(verbose).toContain('Preset fast: Fast preset (5) · recommended');
   });
 
-  it('introduces suggestions with plugin and profile context and retains nested patches', () => {
+  it('introduces suggestions with plugin and layer context and retains nested patches', () => {
     const result = commandResult('plugin.config.suggestions', {
-      pluginId: 'team/demo', fieldPath: ['profiles', 0], profile: 'codex', status: 'ok', kind: 'object', items: [
+      pluginId: 'team/demo', fieldPath: ['profiles', 0], layer: 'codex', status: 'ok', kind: 'object', items: [
         { title: 'Host default', unset: ['model'] },
         { title: 'Named model', set: { model: 'example' }, recommended: true, children: {
           title: 'Effort', items: [{ title: 'Fast', set: { effort: 'low' }, recommended: true }],
@@ -65,10 +66,20 @@ describe('configuration result presentation', () => {
     const printed = renderPublicResult(result);
     expect(printed).toMatch(/Plugin\s+team\/demo/u);
     expect(printed).toMatch(/Field\s+profiles\.0/u);
-    expect(printed).toMatch(/Profile\s+codex/u);
+    expect(printed).toMatch(/Layer\s+codex/u);
     expect(printed.indexOf('team/demo')).toBeLessThan(printed.indexOf('Host default'));
     expect(printed).toContain('Host default (unset model)');
     expect(printed).toContain('Named model (set {"model":"example"}) · recommended');
     expect(printed).toMatch(/\n {4,}.*Fast \(set \{"effort":"low"\}\) · recommended/u);
   });
+});
+
+it('shows the actual fallback and pending package effects for profile users', () => {
+  const show = renderPublicResult(commandResult('config.profile.show', { id: 'fast', name: 'Fast', status: 'drifted', diffCount: 1,
+    diffs: [{ pluginId: 'team/demo', layer: 'codex', fieldKey: 'mode', kind: 'unset',
+      effectiveAfterUnset: { validity: 'valid', sourceLayer: 'common', value: 'slow' } }] }));
+  expect(show).toMatch(/team\/demo.*codex.*mode.*unset.*common.*slow/iu);
+  const apply = renderPublicResult(commandResult('config.profile.apply', { profileId: 'fast', configWrite: 'notStarted',
+    previewCommandPackages: [{ selector: 'team/demo', action: 'upgrade' }] }));
+  expect(apply).toMatch(/team\/demo.*upgrade/iu);
 });

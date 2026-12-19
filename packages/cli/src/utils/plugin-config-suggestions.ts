@@ -9,7 +9,7 @@ import {
   canonicalizePluginConfigValueForSchema,
   getEffectivePluginConfigSetItems,
   resolvePluginConfigObjectProperties,
-  selectPluginConfigProfile,
+  selectPluginConfigLayer,
   validatePluginConfigValue,
   type PluginConfigObject,
   type PluginConfigScalar,
@@ -18,6 +18,7 @@ import {
   type PluginConfigSuggestionsDeclaration,
 } from '@lesliechan721/aw-plugin-core/manifest';
 
+import { withConfigProfileView, type ConfigProfileReadOptions } from './plugin-config-profiles.js';
 import { observePreferences } from '../intent/deployment-preferences.js';
 import { assertConfigLayerWritable } from './config-platforms.js';
 import { resolveWorkContext } from '../intent/work-context.js';
@@ -138,9 +139,9 @@ async function readConfig(plugin: PluginMeta, options: ConfigReadOptions & { pro
   const { manifest } = plugin;
   if (!manifest.config) return { values: {}, providerValues: {}, sensitiveValues: [] };
   const { platform } = options;
-  const schema: Record<string, PluginConfigSchemaField> = selectPluginConfigProfile(manifest.config, platform).fields;
+  const schema: Record<string, PluginConfigSchemaField> = selectPluginConfigLayer(manifest.config, platform).fields;
   const commonSchema: Record<string, PluginConfigSchemaField> = platform
-    ? Object.fromEntries(Object.entries(selectPluginConfigProfile(manifest.config).fields)
+    ? Object.fromEntries(Object.entries(selectPluginConfigLayer(manifest.config).fields)
       .filter(([key]) => schema[key] && !schema[key]!.platformOnly))
     : schema;
   const identity = { sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity,
@@ -314,7 +315,7 @@ export interface PreparedConfigSuggestions {
   pluginId: string;
   providerPluginId: string;
   provider: string;
-  profile: ConfigSuggestionsRequestV2['profile'];
+  layer: ConfigSuggestionsRequestV2['profile'];
   fieldPath: FieldPath;
   /** Cache mode keeps schema-independent candidates; field mode validates and selects the current recommendation. */
   project(response: ConfigSuggestionsResponseV2, target?: 'field' | 'cache'): ConfigSuggestionsResponseV2;
@@ -333,7 +334,7 @@ function suggestionCacheFieldScope(
 }
 
 /** Prepare inside the Active Catalog lease that supplied the consumer bundle. */
-export async function preparePluginConfigSuggestions(options: ConfigReadOptions & Draft & {
+export async function preparePluginConfigSuggestions(options: ConfigReadOptions & ConfigProfileReadOptions & Draft & {
   plugin: PluginMeta;
   fieldPath: FieldPath;
   dependencyValues?: ConfigValues;
@@ -341,6 +342,10 @@ export async function preparePluginConfigSuggestions(options: ConfigReadOptions 
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<PreparedConfigSuggestions> {
+  if (options.profileId !== undefined || options.profileDraft !== undefined) {
+    const { profileId: _, profileDraft: __, ...read } = options;
+    return withConfigProfileView(options, () => preparePluginConfigSuggestions(read));
+  }
   const { plugin, platform, signal } = options;
   signal?.throwIfAborted();
   if (!plugin.sourceId || !plugin.sourceIdentity) throw new Error('The plugin Catalog source is unavailable.');
@@ -350,7 +355,7 @@ export async function preparePluginConfigSuggestions(options: ConfigReadOptions 
   }), platform);
   assertFieldPath(options.fieldPath);
   const fields: Record<string, PluginConfigSchemaField> = plugin.manifest.config
-    ? selectPluginConfigProfile(plugin.manifest.config, platform).fields : {};
+    ? selectPluginConfigLayer(plugin.manifest.config, platform).fields : {};
   if (!ownValue(fields, options.fieldPath[0] as string)) {
     throw new ConfigSuggestionArgumentError('The selected field does not declare dynamic suggestions.');
   }
@@ -436,7 +441,7 @@ export async function preparePluginConfigSuggestions(options: ConfigReadOptions 
   const sensitiveValues = [...new Set([...consumerConfig.sensitiveValues, ...providerConfig.sensitiveValues])];
   return {
     kind: request.kind, hint: request.hint, sharedCacheKey, hintCacheKey,
-    pluginId, providerPluginId, provider: request.provider, profile: request.profile, fieldPath,
+    pluginId, providerPluginId, provider: request.provider, layer: request.profile, fieldPath,
     project: (response, target = 'field') => projectConfigSuggestionsResponse(response, sensitiveValues, {
       kind: request.kind, targets, hint: request.hint, mode: target,
       ...(target === 'field' ? {

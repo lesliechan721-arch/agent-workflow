@@ -212,11 +212,39 @@ if (request.provider === 'not-applicable' || request.provider === 'no-probe' || 
     return { exitCode, data: json ? JSON.parse(stdout) : undefined, stdout, stderr: captured.readStderr() };
   };
   const store = (pluginName: string) => resolvePluginConfigStorePath({ sourceId: 'team', pluginName, scope: 'user', cwd, env });
-  return { run: (...args: string[]) => invoke(args), text: (...args: string[]) => invoke(args, undefined, false),
+  return { invoke, run: (...args: string[]) => invoke(args), text: (...args: string[]) => invoke(args, undefined, false),
     saveSecret: (value: string, pluginId = providerId) => invoke(['set', pluginId, 'token', '--value-stdin'], value), store, cwd, env };
 }
 
 describe('plugin config suggestions', () => {
+  it('reads saved profiles and unsaved cross-plugin drafts without writing the provider store', async () => {
+    const { env, cwd, invoke, store } = await fixture();
+    const sourceIdentity = await withResolvedCatalogPlugin({ selector: providerId, cliVersion: '1.0.0', env,
+      consume: ({ plugin }) => plugin.sourceIdentity });
+    const document = (label: string) => ({ schemaVersion: 1, id: 'offline', name: 'Offline', plugins: {
+      [providerId]: { binding: { kind: 'source', sourceIdentity }, common: { set: { label } } },
+    } });
+    const captured = createCapturedCliIo();
+    expect(await runCli(['config', 'profile', 'edit', 'offline', '--create', '--value-stdin', '--json'],
+      { cwd, env, io: captured.io, stdin: Readable.from([JSON.stringify(document('saved'))]) })).toBe(0);
+    for (const label of ['saved', 'draft']) {
+      const options = label === 'saved' ? ['--profile', 'offline'] : ['--profile-draft-stdin'];
+      const input = label === 'saved' ? undefined : JSON.stringify(document(label));
+      const read = await invoke(['get', providerId, 'label', ...options], input);
+      expect(read.exitCode).toBe(0);
+      expect(JSON.stringify(read.data.data.fields)).toContain('"' + label + '"');
+      const result = await invoke(['suggestions', consumerId, 'workers.models.model-id', ...options], input);
+      expect(result.data.data).toMatchObject({ layer: 'common', items: [{ value: '<common> / ' + label + ' / none' }] });
+    }
+    const denied = document('private');
+    Object.assign(denied.plugins[providerId].common.set, { token: 'private-credential-marker' });
+    const rejected = await invoke(['suggestions', consumerId, 'workers.models.model-id', '--profile-draft-stdin'], JSON.stringify(denied));
+    expect(rejected.data.diagnostics).toMatchObject([{ code: 'profileSensitiveFieldDenied' }]);
+    expect(rejected.stdout + rejected.stderr).not.toContain('private-credential-marker');
+    expect((await invoke(['get', providerId, '--profile', 'offline', '--profile-draft-stdin'])).exitCode).toBe(2);
+    expect(await fs.pathExists(store('provider'))).toBe(false);
+  });
+
   it('queries an uninstalled same-source provider using selection and saved dependency values', async () => {
     const { run, store, saveSecret } = await fixture();
     const personal = await saveSecret('fixture-development-secret');
@@ -226,9 +254,10 @@ describe('plugin config suggestions', () => {
     const result = await run('suggestions', consumerId, field, '--platform', 'codex');
     expect(result, result.stdout).toMatchObject({ exitCode: 0, data: { schemaVersion: 2,
       command: 'plugin.config.suggestions', status: 'success', diagnostics: [], data: {
-        pluginId: consumerId, providerPluginId: providerId, provider: 'models', profile: 'codex', fieldPath: ['workers', 0, 'models', 1, 'model-id'],
+        pluginId: consumerId, providerPluginId: providerId, provider: 'models', layer: 'codex', fieldPath: ['workers', 0, 'models', 1, 'model-id'],
         kind: 'scalar', status: 'ok', items: [{ value: 'codex / codex-label / second-engine', title: 'codex / codex-label / second-engine' }],
       } } });
+    expect(result.data.data).not.toHaveProperty('profile');
     const unindexed = await run('suggestions', consumerId, 'workers.0.models.model-id');
     expect(unindexed, unindexed.stdout).toMatchObject({ exitCode: 0, data: { data: {
       fieldPath: ['workers', 0, 'models', 'model-id'], items: [{ value: '<common> / common-label / none' }],
@@ -239,8 +268,9 @@ describe('plugin config suggestions', () => {
     } } });
     const overridden = await run('suggestions', consumerId, 'workers.models.model-id', '--dep', 'engine-id=custom=one');
     expect(overridden, overridden.stdout).toMatchObject({ exitCode: 0, data: { data: {
-      profile: 'common', fieldPath: ['workers', 'models', 'model-id'], items: [{ value: '<common> / common-label / custom=one' }],
+      layer: 'common', fieldPath: ['workers', 'models', 'model-id'], items: [{ value: '<common> / common-label / custom=one' }],
     } } });
+    expect(overridden.data.data).not.toHaveProperty('profile');
     expect(await fs.readFile(store('provider'), 'utf8')).toBe(providerStore);
     expect(await fs.pathExists(store('consumer'))).toBe(false);
     expect(result.stdout).not.toContain('fixture-development-secret');

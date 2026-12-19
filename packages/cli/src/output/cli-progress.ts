@@ -114,14 +114,14 @@ function phaseEvent(data: Record<string, unknown>): ActivityEvent | undefined {
   const subject = subjectKind === 'source' ? safeIdentifier(data.subject, CATALOG_SOURCE_ID_PATTERN)
     : subjectKind === 'name' ? safeIdentifier(data.subject, PLUGIN_NAME)
       : subjectKind === 'field' ? safeIdentifier(data.subject, FIELD_PATH) : undefined;
-  const profile = subjectKind === 'field' && (data.profile === 'common' || isPlatformTarget(data.profile)) ? data.profile : undefined;
-  const suffix = `${subject ? ' ' + subject : ''}${profile ? ' (' + profile + ')' : ''}`;
+  const layer = subjectKind === 'field' && (data.layer === 'common' || isPlatformTarget(data.layer)) ? data.layer : undefined;
+  const suffix = `${subject ? ' ' + subject : ''}${layer ? ' (' + layer + ')' : ''}`;
   const total = safeCount(data.total);
   const completed = safeCount(data.completed);
   const counts = total !== undefined && completed !== undefined && completed <= total && total > 0
     ? ` (${completed}/${total})` : '';
   const activity: ActivitySpec = {
-    key: `phase:${phase}:${subject ?? ''}:${profile ?? ''}`,
+    key: `phase:${phase}:${subject ?? ''}:${layer ?? ''}`,
     kind: 'phase',
     startLabel: definition.label + suffix + counts,
     doneLabel: definition.done + suffix + counts,

@@ -1,3 +1,4 @@
+import { parseUniqueJson } from '../utils/strict-json.js';
 import type { IncomingMessage } from 'node:http';
 
 export class ApiError extends Error {
@@ -30,7 +31,7 @@ export async function readBody(req: IncomingMessage): Promise<Fields> {
     if (!size) return {};
     const bytes = Buffer.concat(chunks);
     try {
-      const body: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      const body = parseUniqueJson(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
       check(record(body));
       return body;
     } catch {

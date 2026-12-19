@@ -1,4 +1,4 @@
-import { PLATFORM_TARGETS, resolveSupportedPlatforms, resolvePluginKind, selectPluginConfigProfile } from '@lesliechan721/aw-plugin-core/manifest';
+import { PLATFORM_TARGETS, resolveSupportedPlatforms, resolvePluginKind, selectPluginConfigLayer } from '@lesliechan721/aw-plugin-core/manifest';
 import type { PreferencesObservation } from '../intent/deployment-preferences.js';
 import type { NextAction } from '../output/public-result.js';
 import type { PlatformTarget, PluginMeta } from '../types.js';
@@ -35,7 +35,7 @@ export function resolveConfigurableLayers(pluginId: string, manifest: ConfigMani
   if (!manifest.config) return [];
   const config = manifest.config;
   return (['common', ...active] as const).filter((layer) =>
-    Object.keys(selectPluginConfigProfile(config, layer === 'common' ? undefined : layer).fields).length > 0);
+    Object.keys(selectPluginConfigLayer(config, layer === 'common' ? undefined : layer).fields).length > 0);
 }
 
 export function classifyResidualConfigLayers(store: Pick<PluginConfigStore, 'common' | 'platforms'>,

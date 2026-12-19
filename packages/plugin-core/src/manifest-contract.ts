@@ -21,7 +21,7 @@ import {
   PLUGIN_MANIFEST_SCHEMA_VERSION,
   SOURCE_PLUGIN_MANIFEST_CONTRACT_VERSION,
 } from './manifest.js';
-import { selectPluginConfigProfile, getPluginConfigDependencyKeys, getPluginConfigSuggestions, normalizePluginConfigDefinition } from './plugin-config.js';
+import { selectPluginConfigLayer, getPluginConfigDependencyKeys, getPluginConfigSuggestions, normalizePluginConfigDefinition } from './plugin-config.js';
 
 import type {
   BundleSourceManifest,
@@ -1467,9 +1467,9 @@ function assertNonSensitiveTopLevelConfigKeys(
   }
   if (keys.length === 0) return;
   for (const platform of platforms) {
-    const profile = schema && selectPluginConfigProfile(schema, platform);
+    const layer = schema && selectPluginConfigLayer(schema, platform);
     for (const key of keys) {
-      const field = profile?.fields[key];
+      const field = layer?.fields[key];
       if (!field) {
         throw new Error(`Invalid ${fieldName}: unknown config key "${key}" for ${platform}.`);
       }
@@ -1477,7 +1477,7 @@ function assertNonSensitiveTopLevelConfigKeys(
         throw new Error(`Invalid ${fieldName}: sensitive config key "${key}" is not allowed.`);
       }
     }
-    if (profile) getPluginConfigDependencyKeys(profile, keys);
+    if (layer) getPluginConfigDependencyKeys(layer, keys);
   }
 }
 
@@ -1579,11 +1579,11 @@ function normalizeArtifacts(
   const configKeys = ensureStringArray(input.configKeys, `${fieldName}.configKeys`);
   if (new Set(configKeys).size !== configKeys.length) throw new Error(`Invalid ${fieldName}.configKeys: duplicate key.`);
   for (const platform of platforms) {
-    const profile = schema && selectPluginConfigProfile(schema, platform);
+    const layer = schema && selectPluginConfigLayer(schema, platform);
     for (const key of configKeys) {
-      if (!profile?.fields[key]) throw new Error(`Invalid ${fieldName}.configKeys: unknown config key "${key}" for ${platform}.`);
+      if (!layer?.fields[key]) throw new Error(`Invalid ${fieldName}.configKeys: unknown config key "${key}" for ${platform}.`);
     }
-    if (profile) getPluginConfigDependencyKeys(profile, configKeys);
+    if (layer) getPluginConfigDependencyKeys(layer, configKeys);
   }
   return {
     configKeys,

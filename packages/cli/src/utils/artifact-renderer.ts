@@ -8,7 +8,7 @@ import {
   partitionPluginComponents,
   assertPlatformRenderContext,
   resolvePlatformAgentNaming,
-  selectPluginConfigProfile,
+  selectPluginConfigLayer,
   type ComponentKind,
   type ExpectedComponentSet,
   type PlatformCapabilitiesV3,
@@ -71,7 +71,7 @@ export async function resolveArtifactRenderConfig(options: {
   env?: NodeJS.ProcessEnv;
 }): Promise<ResolvedArtifactRenderConfig> {
   const pluginName = options.pluginName ?? options.manifest.name;
-  const schema = options.manifest.config ? selectPluginConfigProfile(options.manifest.config, options.platform).fields : undefined;
+  const schema = options.manifest.config ? selectPluginConfigLayer(options.manifest.config, options.platform).fields : undefined;
   if (!schema) {
     const userStore = await readPluginConfigStore({
       sourceId: options.sourceId,

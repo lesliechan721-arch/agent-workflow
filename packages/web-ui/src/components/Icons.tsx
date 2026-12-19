@@ -5,6 +5,7 @@ export type IconName =
   | 'explore'
   | 'installed'
   | 'agents'
+  | 'profiles'
   | 'sources'
   | 'globe'
   | 'folder'
@@ -23,6 +24,10 @@ export type IconName =
   | 'settings'
   | 'warning'
   | 'trash'
+  | 'shield'
+  | 'lock'
+  | 'edit'
+  | 'spinner'
   | 'pluginDefault'
   | 'pluginWorkflow'
   | 'pluginSubagent'
@@ -90,6 +95,44 @@ function renderPaths(name: IconName): ReactElement {
           <path d="M9 12h.01" />
           <path d="M15 12h.01" />
           <path d="M12 3v3" />
+        </>
+      );
+    case 'profiles':
+      return (
+        <>
+          <path d="M4 7h16" />
+          <circle cx="9" cy="7" r="2" />
+          <path d="M4 12h16" />
+          <circle cx="15" cy="12" r="2" />
+          <path d="M4 17h16" />
+          <circle cx="11" cy="17" r="2" />
+        </>
+      );
+    case 'shield':
+      return (
+        <>
+          <path d="M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6l-7-3Z" />
+          <path d="m9.5 12 1.8 1.8 3.7-3.8" />
+        </>
+      );
+    case 'lock':
+      return (
+        <>
+          <rect x="5" y="11" width="14" height="9" rx="2" />
+          <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+        </>
+      );
+    case 'edit':
+      return (
+        <>
+          <path d="M12 20h9" />
+          <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
+        </>
+      );
+    case 'spinner':
+      return (
+        <>
+          <path d="M12 3a9 9 0 1 0 9 9" />
         </>
       );
     case 'sources':

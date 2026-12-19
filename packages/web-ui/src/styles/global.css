@@ -495,6 +495,7 @@ dialog.aw-modal[open] {
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 12px;
+  min-width: 0;
 }
 
 .modal-title {
@@ -503,6 +504,9 @@ dialog.aw-modal[open] {
   font-weight: 600;
   line-height: 1.35;
   color: var(--ink);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .modal-copy {
@@ -510,6 +514,9 @@ dialog.aw-modal[open] {
   font-size: var(--text-body);
   color: var(--muted);
   line-height: 1.55;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .modal-foot {

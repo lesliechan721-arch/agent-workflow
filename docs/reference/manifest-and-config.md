@@ -225,7 +225,7 @@ MCP 定义必须明确 `type`：`stdio` 使用 `command`、可选 `args/env`；`
 
 ### 3.1 组织模型、顶层公共定义与平台覆盖
 
-必须明确区分**Manifest 中的公共配置声明**与**Store 中的 `common` 值 Profile**：
+必须明确区分**Manifest 中的公共配置声明**与**Store 中的 `common` 配置层（Layer）**：
 - 在 Manifest 的 `config` 声明中，公共定义位于 `config` 顶层（即 `config.definitions`、`config.fields`、`config.presentation`），**没有 `common` 容器键**；平台特定分支位于 `config.platforms.<target>`。
 - 在用户持久存储的 Store v6 Envelope 中，`common` 是跨平台共享配置值的键名，二者层级不同，不得混淆。
 
@@ -366,7 +366,7 @@ Config v5 的非敏感标量字段、`type: "set"` 字段及固定对象的标�
   - 删除仍被 consumer 引用的 key 会直接失败（正确流程为：先新增目标 key，切换 consumer 引用，最后删除旧 key）。
   - 跨插件引用按消费者与提供方的对应可配置层配对核验。停用平台的历史配置保留，重新启用后恢复校验。
   - 普通保存操作不仅检查当前插件，还会保护授权来源视图中此前有效、且可能尚未安装的 consumer。
-  - 显式恢复例外：`aw plugin config reset` 作为恢复通道，允许清除当前 profile 覆盖并报告可能因此失效的下游引用。
+  - 显式恢复例外：`aw plugin config reset` 作为恢复通道，允许清除当前配置层覆盖并报告可能因此失效的下游引用。
 
 #### 条件对象（`variants`）与常量（`const`）
 
@@ -382,7 +382,7 @@ Config v5 的非敏感标量字段、`type: "set"` 字段及固定对象的标�
 
 #### 敏感字段（`sensitive: true`）规则
 
-敏感值保护适用于公共与所有平台 profile：
+敏感值保护适用于公共与所有平台配置层：
 - **仅限顶层 string**：仅允许顶层 `type: "string"` 的字段声明 `sensitive: true`。
 - **严禁默认值与枚举**：敏感字段严禁声明 `default` 或 `choices`。
 - **禁止复合类型声明**：`object`、对象子属性、KV child、`number`、`boolean`、`array` 严禁声明 sensitive。
@@ -416,7 +416,7 @@ Config v5 的非敏感标量字段、`type: "set"` 字段及固定对象的标�
 
 用户配置按命名空间独立持久化在 `<AW_HOME>/plugin-config/<sourceId>/<pluginName>/config.json`。Store v6 的底层物理文件 Envelope 结构、顶层白名单校验及并发写锁管道的完整定义参见[状态与配置架构说明](../maintainers/architecture/config-and-status.md#41-store-v6-物理持久化-envelope-规范)。本节仅说明作者与用户配置交互所需的值模型与变更行为。
 
-### 4.1 值模型与 Profile 层次
+### 4.1 值模型与配置层（Layer）
 
 Store v6 内部隔离维护两类配置值容器：
 - `common`：跨平台通用的用户配置键值映射（`Record<string, PluginConfigValue>`）。
@@ -438,5 +438,6 @@ Store v6 内部隔离维护两类配置值容器：
 
 - `aw plugin config set`：基于编译后的字段定义校验输入并原子提交单键变更。
 - `aw plugin config patch <plugin> --value-stdin`（能力 `aw.plugin-config-patch.v1`）：从 stdin 读取单个 UTF-8 JSON 对象 `{ set?: Record<string, unknown>, unset?: string[] }`（非空、`set`/`unset` 键集合严格互斥、拒绝未知顶层键），与 `set`/`unset` 共享同一校验与写入引擎，在单次 `AW_HOME` 写锁内原子提交全部键变更并执行至多一次 `--apply`；若 `--apply` 触发删输出或共享影响且未传 `--yes`，在保存前返回 `blocked`（退出码 `3`）与 `confirmationRequired`。
-- `aw plugin config unset`：仅移除当前 profile 中已存在的键，清理过期字段，不虚构未变化的生效状态。
+- `aw plugin config unset`：仅移除当前配置层中已存在的键，清理过期字段，不虚构未变化的生效状态。
 - `aw plugin config reset`：显式恢复通道。清除选定的 common 或指定平台层后，若仍有其它非空值层保留则回执标记 `clearedLayer`；若健康普通文件的最后一个值层被清空，或执行整文档重置与损坏文件恢复，文件被删除并返回 `deletedFile`。其它节点按实际类型处置：不存在为 `absent`、符号链接解除为 `unlinkedSymlink`、仅目录节点执行同父隔离并返回 `quarantinedDirectory`。具体底层物理存储恢复语义参见[状态与配置架构说明](../maintainers/architecture/config-and-status.md#41-store-v6-物理持久化-envelope-规范)。
+- `aw config profile {list,show,save,edit,apply,delete}`：插件零感知的跨插件外置配置方案（存储于 `<AW_HOME>/config-profiles/<id>.json`，`schemaVersion: 1`），按值比对当前唯一生效 Store v6，不引入激活指针或覆盖层。方案对目标配置层对称记录 `set` / `unset`（自动跳过或显式拒绝 `sensitive: true` 字段，绝不写入 `[redacted]` 或清空敏感凭据），切换时先做跨插件联合校验再按插件单次原子提交 Store v6（全部层均清空时安全删除空配置文件）并合并刷新产物；详见[CLI 合同](cli.md#1-入口请求与确认)与[跨插件配置方案架构](../maintainers/architecture/config-and-status.md#44-跨插件配置方案config-profiles与批量切换)。

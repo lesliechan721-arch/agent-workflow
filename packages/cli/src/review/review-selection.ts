@@ -5,7 +5,7 @@ import {
   expandSkillRuntimeSourceDirSync,
   isSkillIncludeMarkdown,
   scanSkillIncludeReferences,
-  selectPluginConfigProfile,
+  selectPluginConfigLayer,
   PLATFORM_TARGETS,
   getPluginConfigDependencyFields,
   readCatalogWorkspace,
@@ -594,12 +594,12 @@ function buildProfile(options: {
   for (const skill of selectedSkills.filter((entry) => entry.dynamic)) {
     for (const refreshKey of skill.refreshKeys) {
       const scope = skill.configScopes[refreshKey] ?? skill.configScope
-      const dependencies = getPluginConfigDependencyFields(selectPluginConfigProfile(skill.plugin.manifest.config ?? { schemaVersion: 5, fields: {} }, options.platform), [refreshKey], {
+      const dependencies = getPluginConfigDependencyFields(selectPluginConfigLayer(skill.plugin.manifest.config ?? { schemaVersion: 5, fields: {} }, options.platform), [refreshKey], {
         platform: options.platform,
         plugin: skill.pluginName,
         dependencies: skill.plugin.manifest.dependencies ?? [],
         plugins: Object.fromEntries(options.workspace.plugins.map((plugin) => [plugin.manifest.name, {
-          definition: selectPluginConfigProfile(plugin.manifest.config ?? { schemaVersion: 5, fields: {} }, options.platform),
+          definition: selectPluginConfigLayer(plugin.manifest.config ?? { schemaVersion: 5, fields: {} }, options.platform),
           dependencies: plugin.manifest.dependencies ?? [],
         }])),
       })
@@ -615,11 +615,11 @@ function buildProfile(options: {
   for (const [key, keys] of [...configKeys]) {
     const [pluginName, scope] = key.split('\0') as [string, Scope]
     const plugin = options.workspace.plugins.find((entry) => entry.manifest.name === pluginName)!
-    const definition = selectPluginConfigProfile(plugin.manifest.config ?? { schemaVersion: 5, fields: {} }, options.platform)
+    const definition = selectPluginConfigLayer(plugin.manifest.config ?? { schemaVersion: 5, fields: {} }, options.platform)
     const dependencies = getPluginConfigDependencyFields(definition, [...keys], {
       platform: options.platform, plugin: pluginName, dependencies: plugin.manifest.dependencies ?? [],
       plugins: Object.fromEntries(options.workspace.plugins.map((entry) => [entry.manifest.name, {
-        definition: selectPluginConfigProfile(entry.manifest.config ?? { schemaVersion: 5, fields: {} }, options.platform),
+        definition: selectPluginConfigLayer(entry.manifest.config ?? { schemaVersion: 5, fields: {} }, options.platform),
         dependencies: entry.manifest.dependencies ?? [],
       }])),
     })

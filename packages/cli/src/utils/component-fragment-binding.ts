@@ -5,7 +5,7 @@ import {
   parseFragmentPlaceholders,
   replaceFragmentPlaceholders,
   scanSkillFragmentReferences,
-  selectPluginConfigProfile,
+  selectPluginConfigLayer,
   type ArtifactFragmentRenderRequestV1,
   type ExpectedComponentSet,
   type FragmentBindingDeclaration,
@@ -49,7 +49,7 @@ export interface BoundPlatformFragments {
 
 function manifestHasSensitiveFields(plugin: PluginMeta, platform: PlatformTarget): boolean {
   if (!plugin.manifest.config) return false;
-  const fields = selectPluginConfigProfile(plugin.manifest.config, platform).fields;
+  const fields = selectPluginConfigLayer(plugin.manifest.config, platform).fields;
   return Object.values(fields).some((field) => {
     if (field.sensitive) return true;
     if (field.type !== 'object') return false;
@@ -112,7 +112,7 @@ function assertNoConfigIssuesForKeys(
 ): void {
   if (keys.length === 0 || config.issues.length === 0) return;
   const relevant = plugin.manifest.config
-    ? new Set(getPluginConfigDependencyKeys(selectPluginConfigProfile(plugin.manifest.config, platform), keys))
+    ? new Set(getPluginConfigDependencyKeys(selectPluginConfigLayer(plugin.manifest.config, platform), keys))
     : new Set(keys);
   const blocking = config.issues.filter((issue) => relevant.has(issue.key));
   if (blocking.length > 0) {

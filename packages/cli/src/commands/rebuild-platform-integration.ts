@@ -1901,7 +1901,8 @@ export class PlatformRebuildSession {
             || !packageDeliveryConfirmed(binding, before, bundle.contentDigest, requireIndependentActivation)) return false;
           const marker = await readSkillOwnerMarker({ skillRoot: owner.path, allowedRoot: owner.allowedRoot, expectedIdentity: owner.identity });
           const projection = marker?.nativeProjection;
-          if (!projection || projection.inputDigest !== inputDigests.get(binding.id) || projection.contentDigest !== bundle.contentDigest
+          if (!projection || input.sourceContentDigest && projection.sourceContentDigest !== input.sourceContentDigest
+            || projection.inputDigest !== inputDigests.get(binding.id) || projection.contentDigest !== bundle.contentDigest
             || projection.preparation !== 'complete' || projection.piExtensionDigest !== bundle.piExtensionDigest
             || artifactValueDigest(projection.components) !== artifactValueDigest(plan.projections.filter((item) => item.bundle).flatMap((item) => item.components))
             || artifactValueDigest(projection.physicalIdentity) !== artifactValueDigest((await getDeploymentLayout(ctx, binding)).physicalIdentity)) return false;
@@ -2189,6 +2190,7 @@ export class PlatformRebuildSession {
               let publication = this.published.get(prepared.plan.binding.physicalKey);
               if (!publication) {
                 publication = publishDirectory(bundle.stagingRoot, component, {
+                  sourceContentDigest: input.sourceContentDigest,
                   components: prepared.plan.projections.filter((projection) => projection.bundle !== null).flatMap((projection) => projection.components),
                   inputDigest: inputDigests.get(prepared.plan.binding.id)!, contentDigest: bundle.contentDigest,
                   ...(bundle.piExtensionDigest ? { piExtensionDigest: bundle.piExtensionDigest } : {}),
@@ -2374,6 +2376,7 @@ export class PlatformRebuildSession {
               && await readPlatformPackageContentDigest(root) === bundle.contentDigest) {
               const marker = await readSkillOwnerMarker({ skillRoot: root, allowedRoot: packageOwner.allowedRoot, expectedIdentity: packageOwner.identity });
               const projection: NativeProjectionEvidence = { components: mappings, contentDigest: bundle.contentDigest,
+                sourceContentDigest: input.sourceContentDigest,
                 inputDigest: inputDigests.get(prepared.plan.binding.id)!, preparation: prepared.plan.expected.unmet.some((gap) => !isDeliveryCapabilityGap(gap)) ? 'partial' : 'complete',
                 ...(bundle.piExtensionDigest && marker?.nativeProjection?.piExtensionDigest === bundle.piExtensionDigest
                   ? { piExtensionDigest: bundle.piExtensionDigest } : {}),

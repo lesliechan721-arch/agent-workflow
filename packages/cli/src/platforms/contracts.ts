@@ -212,6 +212,7 @@ export interface DeploymentObservation {
   };
   /** Version read from the verified owned package descriptor; absence means unknown. */
   packageVersion?: string;
+  installedSourceContentDigest?: string;
   /** Observed native installation bytes; absence does not confirm the installed content. */
   nativePackageContentDigest?: string;
   physicalKey: string;

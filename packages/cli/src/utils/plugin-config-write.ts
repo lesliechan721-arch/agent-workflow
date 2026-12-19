@@ -14,7 +14,7 @@ import { deriveConfirmation, recoveryHostPermissionEffects, reviewConfirmationMa
 import type { Confirmation } from '../output/public-result.js';
 import { deriveReceiptRecoveryFrontier } from '../lifecycle/recovery-advisor.js';
 import { projectComponentDelivery } from '../output/component-delivery.js';
-import { canonicalizeIdentityValue, selectPluginConfigProfile, type PlatformTarget } from '@lesliechan721/aw-plugin-core/manifest';
+import { canonicalizeIdentityValue, selectPluginConfigLayer, type PlatformTarget } from '@lesliechan721/aw-plugin-core/manifest';
 import { syncWriteCommand } from '../commands/write-commands.js';
 import {
   CONFIG_MUTATION_RECEIPT_SCHEMA_VERSION,
@@ -52,7 +52,7 @@ import {
   resolvePluginConfigStorePath,
   resolvePluginConfigSchemaAccess,
   summarizeEffectivePluginConfig,
-  withProposedPluginConfigStore,
+  withProposedPluginConfigStores,
   type PluginConfigStore,
   type PluginConfigValue,
 } from './plugin-config.js';
@@ -276,7 +276,7 @@ export interface PreparedPluginConfigApply {
   evidence: unknown;
   proposedStoreState?: ConfigStoreSnapshotState;
   postCommitReferences?: PluginConfigReferenceEvidence[];
-  referenceProfiles?: Array<{ pluginName: string; scope: Scope; platform?: PlatformTarget }>;
+  referenceLayers?: Array<{ pluginName: string; scope: Scope; platform?: PlatformTarget }>;
   referencePlugins?: PluginMeta[];
   commandEntries?: ConfigCommandApplyCandidate[];
   retainedLegacyTargets: ReceiptTargetIdentity[];
@@ -426,7 +426,7 @@ async function tryCommitLockedConfigPreparation(options: {
     await disposePluginConfigApply(handoff.prepared.plan);
     return undefined;
   };
-  if (handoff.token !== token || !handoff.prepared.postCommitReferences || !handoff.prepared.referenceProfiles) {
+  if (handoff.token !== token || !handoff.prepared.postCommitReferences || !handoff.prepared.referenceLayers) {
     return failClosed();
   }
   const afterWriteEpoch = awHomeMutationEpoch(token, 'all');
@@ -443,7 +443,7 @@ async function tryCommitLockedConfigPreparation(options: {
     const actualReferences = await collectPluginConfigReferenceEvidence({
       plugin: applyOptions.plugin,
       plugins: handoff.prepared.referencePlugins ?? [applyOptions.plugin],
-      profiles: handoff.prepared.referenceProfiles,
+      layers: handoff.prepared.referenceLayers,
       cwd: applyOptions.cwd,
       env: applyOptions.env,
       ...catalogRefs,
@@ -513,7 +513,7 @@ function checkConfigConfirmation(options: ApplyPluginConfigOptions, current: Con
   });
 }
 
-function configApplyPackageHook(
+export function configApplyPackageHook(
   options: ApplyPluginConfigOptions, entries: readonly ConfigCommandApplyCandidate[], referencePlugins: readonly PluginMeta[],
 ): NonNullable<RebuildCommandRuntime['scheduledCommandPackages']> {
   const env = options.env ?? process.env;
@@ -527,7 +527,7 @@ function configApplyPackageHook(
       : plugin.manifest.dependencies?.length ? target.runtimeConfigPlatforms.filter((platform) => !options.platform || platform === options.platform) : [],
     ...(evidence.blocker && ['nativeToolSyncRequired', 'configApplyVersionMismatch'].includes(evidence.blocker.code)
       ? { blocker: evidence.blocker } : {}),
-    dependencies: resolvePluginMetaDependencyClosure(referencePlugins, [plugin.manifest.name])
+    dependencies: resolvePluginMetaDependencyClosure(referencePlugins.filter((entry) => entry.sourceId === plugin.sourceId), [plugin.manifest.name])
       .filter((entry) => entry.manifest.name !== plugin.manifest.name).map((entry) => entry.pluginId ?? entry.manifest.name),
   }));
   const selected = (pluginId: string, packageId?: string) => entries.filter(({ target, plugin }) =>
@@ -710,30 +710,33 @@ export async function preparePluginConfigApply(
     const proposed = options.mutation
       ? await buildProposedStoreSnapshot({ ...options, mutation: options.mutation })
       : undefined;
-    plan = proposed
-      ? await withProposedPluginConfigStore(proposed.store, options.plugin.sourceIdentity, prepare)
+    const proposedStores = proposed
+      ? new Map([[proposed.store.path, { store: proposed.store, sourceIdentity: options.plugin.sourceIdentity }]])
+      : undefined;
+    plan = proposedStores
+      ? await withProposedPluginConfigStores(proposedStores, prepare)
       : await prepare();
     commandCandidateCleanup.set(plan, cleanup);
     plan.warnings.push(...retainedLegacyTargets.map((target) =>
       `${target.pluginId ?? target.pluginName}/${target.platform}/${target.scope}：保留已停用的历史输出；配置 apply 不创建激活。`));
-    const profiles: Array<{ pluginName: string; scope: Scope; platform?: PlatformTarget }> = configApplyRequestedTargets(plan).map((target) => ({
+    const layers: Array<{ pluginName: string; scope: Scope; platform?: PlatformTarget }> = configApplyRequestedTargets(plan).map((target) => ({
       pluginName: target.pluginId.split('/').at(-1)!, scope: target.scope, platform: target.agent,
     }));
     for (const { target, candidate } of entries) {
       for (const platform of candidate?.runtimeConfigEvidence.keys() ?? []) {
-        profiles.push({ pluginName: target.producer.pluginName, scope: 'user', platform: platform ?? undefined });
+        layers.push({ pluginName: target.producer.pluginName, scope: 'user', platform: platform ?? undefined });
       }
-      if (candidate?.routeConfigEvidence) profiles.push({ pluginName: target.producer.pluginName, scope: 'user' });
+      if (candidate?.routeConfigEvidence) layers.push({ pluginName: target.producer.pluginName, scope: 'user' });
     }
     const references = await collectPluginConfigReferenceEvidence({ plugin: options.plugin, plugins: referencePlugins,
-      profiles, cwd: options.cwd, env: options.env, ...catalogRefs });
-    const postCommitReferences = proposed?.state !== undefined
-      ? await withProposedPluginConfigStore(proposed.store, options.plugin.sourceIdentity, () =>
+      layers, cwd: options.cwd, env: options.env, ...catalogRefs });
+    const postCommitReferences = proposed?.state !== undefined && proposedStores
+      ? await withProposedPluginConfigStores(proposedStores, () =>
           collectPluginConfigReferenceEvidence({ plugin: options.plugin, plugins: referencePlugins,
-            profiles, cwd: options.cwd, env: options.env, ...catalogRefs }))
+            layers, cwd: options.cwd, env: options.env, ...catalogRefs }))
       : undefined;
     const commandPackageEvidence = entries.map(({ evidence }) => evidence);
-    return { plan, proposedStoreState: proposed?.state, postCommitReferences, referenceProfiles: profiles,
+    return { plan, proposedStoreState: proposed?.state, postCommitReferences, referenceLayers: layers,
       referencePlugins, commandEntries: entries, retainedLegacyTargets, retainedLegacyObservations,
       commandPackages: commands.packages, commandDiscoveryErrors: commands.errors,
       commandPackageEvidence, commandPackageReviews: commandPackageEvidence.flatMap(({ review }) => review ? [review] : []),
@@ -984,7 +987,7 @@ async function applyPluginConfigWriteUnlocked(options: ApplyPluginConfigWriteOpt
     currentPluginError: options.pluginError, scope: options.scope, platform: options.platform, cwd: options.cwd, env: options.env,
     catalogSource: catalogRefs.catalogSource, catalogReadScope: catalogRefs.catalogReadScope });
   const plugin = schemaAccess.plugin;
-  const definition = plugin?.manifest.config ? selectPluginConfigProfile(plugin.manifest.config, options.platform) : undefined;
+  const definition = plugin?.manifest.config ? selectPluginConfigLayer(plugin.manifest.config, options.platform) : undefined;
   if (!plugin || !definition && (Object.keys(requestedUpdates).length > 0 || removeKeys.length === 0)) {
     throw new PluginConfigSchemaResolutionError('configSchemaUnavailable', `Plugin "${pluginName}" does not declare an AW config schema.`);
   }

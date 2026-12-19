@@ -133,7 +133,7 @@ Codex 显式 project false 覆盖 user true。撤销项目需求时移除 AW 自
 
 owner、来源绑定、角色补足和空结果 receipt 均可重建。损坏弱证据不能永久阻断有充分 live ownership 的精确清理，也不能授予 foreign/shared 内容的删除权。历史文件不自动迁移或遍历删除；强配置的显式恢复仍遵循各自 schema 门禁。
 
-Core compile/select profile 借用对象修改前复制，不跨命令缓存；正则 binding 在 finally 中释放。生命周期与离线清理的具体授权见[生命周期](lifecycle.md)。
+Core compile/select layer（`selectPluginConfigLayer`）借用对象修改前复制，不跨命令缓存；正则 binding 在 finally 中释放。生命周期与离线清理的具体授权见[生命周期](lifecycle.md)。
 
 ---
 
@@ -205,7 +205,7 @@ sequenceDiagram
   - **已保存配置绝不回滚**：一旦原子提交完成，无论后续的平台发现、依赖解析或 renderer 抛出何种异常，**已提交的配置文档绝不被撤销**。回执以 `partial` 或 `unavailable` 报告，并附带安全恢复指引（如 `aw plugin sync`）。
   - JSON stdout 仅输出一个安全回执，敏感值不进入 argv、诊断或 Review。
 - **Config Review 证据绑定**：
-  - Config Review 与锁内 writer 使用同一用户文档、profile、context 和有效输入证据。
+  - Config Review 与锁内 writer 使用同一用户文档、配置层（layer）、context 和有效输入证据。
   - `common` 变化检查公共及该插件当前活跃平台，平台变化只检查该平台；same-platform `valueRef` 的 provider 使用相同编译配置。
   - 普通保存保护授权来源中原先有效的引用，包括尚未安装的消费者。
   - apply 通过同一动作图刷新已有的受影响原生、generic 与共享命令包输出。只有刷新确需的提供者才进入恢复闭包；若绑定个人提供者需要跨范围写入，使用[生命周期规定的确认和归属门禁](lifecycle.md#依赖与部分成功)。其他缺失输出提示同步。命令包发布前复核 Active 版本、现有归属、安装证据、资源与可见权限影响。证据变动时重新准备 Review。失败阻断相关消费者，独立目标继续。apply 沿用现有 Intent 与目标。
@@ -215,12 +215,12 @@ sequenceDiagram
 
 单独运行 CLI `plugin config apply` 时，若锁内状态已核实全部候选 Native 位置，且只有部分产物与已保存配置或现场内容不符，就为这些位置及其提供者准备刷新。需要复核的权限仍进入 Review。当前输入对应的空交付已经核实时，重复应用直接完成。命令包变更、Portable 输出或现场证据不足时沿用完整准备。
 
-CLI 的动态建议只读当前来源、profile 及非敏感配置（由调用方通过 `--dep` 显式覆盖依赖值）。查询无需写锁，候选与失败诊断均不进入 Store、有效值计算、Review 或 stale 证据。[配置建议脚本](../../reference/plugin-runtime.md#配置建议脚本)
+CLI 的动态建议只读当前来源、配置层（layer）及非敏感配置（由调用方通过 `--dep` 显式覆盖依赖值；通过 `--profile <id>` 或 `--profile-draft-stdin` 查询配置方案时基于内存合成目标视图求值）。查询无需写锁，候选与失败诊断均不进入 Store、有效值计算、Review 或 stale 证据。[配置建议脚本](../../reference/plugin-runtime.md#配置建议脚本)
 
 ### 4.3 配置变更命令行为与显式恢复（Set / Unset / Reset）
 
 - **`aw plugin config set`**：使用编译后的字段定义校验输入，通过 schema 与引用预检后原子提交。
-- **`aw plugin config unset`**：可删除用户文档当前 profile 中存在的 stale key，并在回执中标记，不伪造 effective 配置变化，也不触发无关 apply。
+- **`aw plugin config unset`**：可删除用户文档当前配置层中存在的 stale key，并在回执中标记，不伪造 effective 配置变化，也不触发无关 apply。
 - **`aw plugin config reset`（显式恢复语义）**：
   - 清除当前 common 或指定平台覆盖，并报告可能失效的引用。CLI 带 `--apply` 时由同一份确认计划披露配置删除和刷新影响。配置删除前，在当前写锁内核验候选配置与命令包证据。
   - 损坏用户文档仍可通过 schema-independent 恢复处理：
@@ -229,3 +229,19 @@ CLI 的动态建议只读当前来源、profile 及非敏感配置（由调用�
     - 特殊节点（FIFO、socket、设备节点等）直接拒绝。
   - **四种重置处置结果（Reset Disposition）**：回执中通过 `absent | clearedLayer | deletedFile | unlinkedSymlink | quarantinedDirectory` 明确处理结果。
   - 保存成功后 apply 失败不回滚；独立 apply 回执的 `configWrite` 为 `notStarted`。其它项目在下次 status/sync 时识别自己的过期输出。
+
+### 4.4 跨插件配置方案（Config Profiles）与批量切换
+
+跨插件配置方案由 AW Core、CLI 与 `aw ui` 提供，插件零感知、不改变 Store v6 的唯一生效配置模型：
+
+- **存储边界与所有权**：方案文档持久化在 `<AW_HOME>/config-profiles/<id>.json`（`schemaVersion: 1`，POSIX `0600`，同目录独占临时文件原子 `rename`），唯一写者为 `packages/cli/src/utils/plugin-config-profiles.ts`（须持 `AW_HOME` 写锁）。方案目录与 `<AW_HOME>/plugin-config/` 完全隔离，零持久化激活指针（`matched`/`drifted`/`invalid` 与差异明细均为纯派生只读视图），且不阻塞 `aw source remove`、来源重绑或状态扫描。
+- **边界解析与不变量**：
+  - 方案 ID 匹配 `^[a-z0-9][a-z0-9._-]{0,63}$`，拒绝 Windows 保留设备名，并在扫描目录时阻断仅 ASCII 大小写不同的碰撞。读取磁盘文件拒绝符号链接、非普通文件、未知高版本（`schemaVersion > 1`）、文件名与 `doc.id` 不一致、原型污染键及 `set`/`unset` 键重叠，只读报错且绝不静默覆写或删除原文件。
+  - 每个插件条目记录与 Store v6 同构的强来源身份绑定 `binding: { kind: 'source', sourceIdentity }`；Active Catalog 缺失、来源重绑失配、插件下架或字段与当前编译 Schema 冲突时整方案报 `invalid`。
+  - 默认捕获（未传 `--plugin` 与 `--spec-stdin`）仅采集当前授权来源中已有保存配置的插件 × 已有保存值的当前活跃层（复用 `resolveActiveConfigPlatforms` 排除历史停用层；`kind: "command"` 仅允许 `common`），自动跳过当前实际层中 `sensitive: true` 的字段并在 `excludedSensitiveFields` 列示；显式点名或磁盘/草稿包含敏感字段一律 fail-fast 拒绝（`profileSensitiveFieldDenied`），未知/失效字段沿用脱敏边界。
+  - 差异投影精确区分 `add` / `change` / `unset` / `unchanged`，对 `unset` 复用有效配置解析投影真实回退状态（`validity: 'valid' | 'invalid' | 'missing'`、`sourceLayer: 'common' | 'default' | 'missing'`、`value?`、`issues?`），完整覆盖 `common` 无效或 `default` 因 `valueRef` 断裂的失效情形。
+- **写前双阶段门禁与批量提交（`plugin-config-batch-write.ts`）**：
+  1. **Phase 1（无 ALS 基线校验）**：严格在无 ALS 覆盖状态下读取真实磁盘 `beforeStores`，合成跨插件多层联合终态 `afterStores`，执行全量 Schema、`platformOnly`、敏感字段及同源全量 `valueRef` 闭包校验（保护未被方案触碰的同源消费者）。
+  2. **Phase 2（多 Store ALS 恢复准备）**：经 `withProposedPluginConfigStores(afterStores)` 注入内存目标视图，对 Native、Generic、共享片段与共享命令包执行完整恢复准备，保留既有诊断优先级（`nativeToolSyncRequired` 优先于 `configApplyVersionMismatch` 与来源摘要漂移），冻结批量计划并经 `receipt-projection.ts` 投影公开 `previewTargets`、`previewCommandPackages`、`apply`（恢复 v3）与必填 `confirmation: Confirmation | null`。
+  3. **锁内单次提交与合并刷新**：在单一 `AW_HOME` 写锁内，每个有变更插件仅做一次 `PluginConfigEnvelopeV6` 原子 `rename` 写回（所有层均清空时安全 `unlink` 删除空配置文件，不留空 Envelope）；按共享命令包合并涉及的平台集合与 `common` 快照（最多发布 1 个新 revision，保留未触及平台快照及最近 1 代 `previousRevision`），并合并执行单次产物刷新；`--progress-jsonl`（未传 `--no-progress` 时）经 `stderr` 输出带 `protocol: 'aw.progress.v1'` 的进度帧。
+- **故障边界与幂等恢复**：写盘全部成功后若刷新部分失败，已保存 Store v6 绝不回滚，返回 `status: 'partial'` 并允许经 `aw config profile apply <id> --apply-only` 在 Store 仍匹配方案时独立重试刷新；若写盘途中受控失败（`configWrite: 'partial'`）或发生无回执强杀/断流，重跑同一 `apply` 按联合目标态预检并将待写 Store 集合与待刷新产物集合解耦，确保补写未完成插件并完整对账刷新全部受影响产物。

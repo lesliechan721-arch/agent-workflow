@@ -129,7 +129,7 @@ reader 同时核对来源证据与 binding；原生产物所在包具有当前 n
 
 在 `scripts.config.suggestions` 声明 `{ "runner": "node", "path": "./scripts/config-suggestions.mjs", "timeoutMs": 10000 }`。入口及其依赖必须位于可分发的插件文件闭包内。AW 从 Active Catalog 取得提供方，插件安装前即可查询。在插件根目录以当前 Node 启动脚本，stdin 收一个 UTF-8 JSON 对象后关闭，stdout 只写一个响应对象，最多 1 MiB。
 
-请求带 `schemaVersion: 2`、`kind`（`scalar`、`set` 或 `object`）、可选 `hint`、`provider`、`profile`、按名称和数字索引分段的 `fieldPath`、调用者 `cwd`、`consumer` 和 `providerPlugin`。两个插件身份均含 `pluginId`、`name`、`version`，提供方另含 `rootDir`。平台层请求带 `platform`，公共层省略。对象建议还带当前配置层及变体可编辑的 `targets`（可混合标量与 `set` 属性），包括两层固定对象数组项。若该配置层保留对象建议声明，但当前分支没有可编辑目标，AW 直接返回 `not-applicable`，跳过脚本启动。公共视图已移除整项建议声明时该路径不提供动态建议。已填的依赖属性位于 `dependencyValues`，提供方的非敏感有效配置位于 `providerConfigValues`。同插件查询叠加当前草稿，正在编辑的对象可包含部分有效属性，数组保留行的位置；嵌套对象建议带当前行补齐依赖后的草稿。跨插件查询使用提供方已保存的有效值。Store 损坏或无法读取时以空对象为基础，同插件仍叠加当前草稿。
+请求带 `schemaVersion: 2`、`kind`（`scalar`、`set` 或 `object`）、可选 `hint`、`provider`、`profile`（`aw.plugin-config-suggestions.v2` 线协议兼容保留字段，表示当前配置层；面向用户、CLI、Core 与 UI 公开面已统一改称 `layer`，仅本作者脚本输入协议保留 `request.profile` 以兼容已发布插件脚本）、按名称和数字索引分段的 `fieldPath`、调用者 `cwd`、`consumer` 和 `providerPlugin`。两个插件身份均含 `pluginId`、`name`、`version`，提供方另含 `rootDir`。平台层请求带 `platform`，公共层省略。对象建议还带当前配置层及变体可编辑的 `targets`（可混合标量与 `set` 属性），包括两层固定对象数组项。若该配置层保留对象建议声明，但当前分支没有可编辑目标，AW 直接返回 `not-applicable`，跳过脚本启动。公共视图已移除整项建议声明时该路径不提供动态建议。已填的依赖属性位于 `dependencyValues`，提供方的非敏感有效配置位于 `providerConfigValues`。同插件查询叠加当前草稿，正在编辑的对象可包含部分有效属性，数组保留行的位置；嵌套对象建议带当前行补齐依赖后的草稿。跨插件查询默认使用提供方已保存的有效值；通过 `aw plugin config suggestions --profile <id>` 或 `--profile-draft-stdin` 进行离线配置方案查询时，AW 在内存中叠加方案或未保存跨插件草稿合成目标视图后再传入 `providerConfigValues` 与 `dependencyValues`，不修改磁盘 Config Store。Store 损坏或无法读取时以空对象为基础，同插件仍叠加当前草稿。
 
 `deadlineAt` 给出本次执行时限的 Unix 毫秒时间戳，供探针预留返回静态候选的时间。AW 还可在请求中提供 `commandHost: { schemaVersion: 1, nodeExecutable, cliEntry, awHome }`。这三个绝对路径指向当前 Node、当前 AW 的公开 CLI 入口和本次 AW home，供兼容的提供方查询已注册命令。此对象只提供路径。命令仍须通过公开 `command show` 和 `command run` 接口进行验证和调用。
 
@@ -158,7 +158,7 @@ interface PluginArtifactsConfig {
 interface RenderEntry { runner: 'node'; path: string; args?: string[] }
 ~~~
 
-有 artifacts 必须有 render 入口。只有托管命令使用入口时可以没有 artifacts，并跳过五类组件请求。configKeys 必填、可为空，按编译后的 Config v5 profile 校验键及引用闭包。scopes 缺省两种，显式数组非空、无重复，匹配实际 **render scope**。共享包的 canonical scope 与项目 activation 分开，完整布局见[平台架构](../maintainers/architecture/platforms.md)。scope 不匹配表示该单元的动态组件有意不提供，不改变静态资源或共享 scope。
+有 artifacts 必须有 render 入口。只有托管命令使用入口时可以没有 artifacts，并跳过五类组件请求。configKeys 必填、可为空，按编译后的 Config v5 配置层校验键及引用闭包。scopes 缺省两种，显式数组非空、无重复，匹配实际 **render scope**。共享包的 canonical scope 与项目 activation 分开，完整布局见[平台架构](../maintainers/architecture/platforms.md)。scope 不匹配表示该单元的动态组件有意不提供，不改变静态资源或共享 scope。
 
 AW 在运行脚本前由固定平台布局确定 render units。每单元按权限调用同一入口：
 

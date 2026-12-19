@@ -97,6 +97,11 @@ export function verifiedConfirmationRetrySpec(
     case 'target.include':
       return withOptions([['--none', raw.none], ['--force', raw.force], context, ['--target', raw.target], ['--apply', raw.apply]],
         { requiresSameCwd: sameContext });
+    case 'config.profile.apply':
+      return withOptions([context, ['--apply-only', raw.applyOnly], ['--sync', raw.sync], ['--progress-jsonl', raw.progressJsonl]],
+        { requiresSameCwd: sameContext });
+    case 'config.profile.delete':
+      return withOptions([]);
     case 'command.package.sync':
     case 'command.package.remove':
       return withOptions([['--force', raw.force]], { requiresSameCwd: true });

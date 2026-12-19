@@ -4,7 +4,7 @@ import path from 'node:path';
 import fs from 'fs-extra';
 
 import { applyPlatformOverride } from './platform-entries.js';
-import { getPluginConfigDependencyKeys, selectPluginConfigProfile } from './plugin-config.js';
+import { getPluginConfigDependencyKeys, selectPluginConfigLayer } from './plugin-config.js';
 import { PLATFORM_TARGETS, normalizePlatformTargets, resolvePluginKind, resolveSupportedPlatforms } from './platform-support.js';
 import { isOsMetadataFileName, readDirectoryEntries } from './fs-entries.js';
 import { isSkillAuthorOnlyPath } from './skill-authoring.js';
@@ -522,7 +522,7 @@ export function validateManagedCommandManifest(manifest: NormalizedPluginManifes
   const validateKeys = (keys: string[], field: string, platform?: PlatformTarget): void => {
     if (keys.length === 0) return;
     if (!manifest.config) throw new Error(`Invalid ${field}: requires a config definition.`);
-    const config = selectPluginConfigProfile(manifest.config, platform);
+    const config = selectPluginConfigLayer(manifest.config, platform);
     const fieldLabel = platform === undefined ? field : `${field} for ${platform}`;
     for (const key of keys) {
       if (!Object.hasOwn(config.fields, key)) throw new Error(`Invalid ${fieldLabel}: unknown config key "${key}".`);
@@ -540,7 +540,7 @@ export function validateManagedCommandManifest(manifest: NormalizedPluginManifes
     }
     const config = manifest.config;
     if (config?.schemaVersion === 5 && command.refreshKeys.some((key) => config.fields[key]?.platformOnly === true
-      || Object.values(config.platforms ?? {}).some((profile) => profile.fields[key]?.platformOnly === true))) {
+      || Object.values(config.platforms ?? {}).some((layer) => layer.fields[key]?.platformOnly === true))) {
       throw new Error('Invalid command.refreshKeys: platformOnly config keys are not permitted.');
     }
     validateKeys(command.refreshKeys, 'command.refreshKeys');
