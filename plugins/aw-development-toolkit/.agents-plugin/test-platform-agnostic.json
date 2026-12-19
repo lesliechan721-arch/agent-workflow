@@ -1,0 +1,4 @@
+[
+  "scripts/contract.test.mjs",
+  "scripts/method-fixtures.test.mjs"
+]

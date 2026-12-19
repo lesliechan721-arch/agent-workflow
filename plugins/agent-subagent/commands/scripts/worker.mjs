@@ -12,7 +12,13 @@ import { safeSpawn } from './runtime/platform.mjs';
 import { OBSERVATION_FAILURE_LIMIT, observeTree, stopOwnedTree } from './runtime/processes.mjs';
 import { storeContext, readExecution, recordFiles, readRecord, saveGap, removeScratch, delay, RUN_SCHEMA, validateExecutionFinal } from './runtime/store.mjs';
 
-export async function runWorker(directory) {
+export const DEFAULT_LOCAL_STOP_TIMEOUT_MS = 30_000;
+const MAX_SET_TIMEOUT_MS = 2_147_483_647;
+
+export async function runWorker(directory, { localStopTimeoutMs = DEFAULT_LOCAL_STOP_TIMEOUT_MS } = {}) {
+  if (!Number.isFinite(localStopTimeoutMs) || localStopTimeoutMs <= 0 || localStopTimeoutMs > MAX_SET_TIMEOUT_MS) {
+    throw new RangeError(`localStopTimeoutMs must be a positive finite number <= ${MAX_SET_TIMEOUT_MS}.`);
+  }
   const startedAt = Date.now();
   const context = await storeContext({ root: path.dirname(path.dirname(path.dirname(directory))) });
   const run = await readExecution(context, directory);
@@ -487,7 +493,7 @@ export async function runWorker(directory) {
           await atomicJson(path.join(directory, 'owner.json'), run.meta);
         }
       }
-      if (stoppingAt !== undefined && now - stoppingAt >= 30000) { markFault('localStopTimeout'); break; }
+      if (stoppingAt !== undefined && now - stoppingAt >= localStopTimeoutMs) { markFault('localStopTimeout'); break; }
       // A dead adapter with inherited live pipes must not keep the run open forever.
       if (exited && now - stoppingAt >= 250) break;
       await delay(40);

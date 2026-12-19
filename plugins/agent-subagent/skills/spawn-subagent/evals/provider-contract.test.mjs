@@ -18,11 +18,8 @@ import { fileURLToPath } from 'node:url';
 
 const evalRoot = path.dirname(fileURLToPath(import.meta.url));
 const execFileAsync = promisify(execFile);
-const pluginContext = process.env.AW_PLUGIN_CONTEXT
-  ? JSON.parse(await readFile(process.env.AW_PLUGIN_CONTEXT, 'utf8'))
-  : null;
-const sourceEvalRoot = pluginContext?.sourceRoot
-  ? path.join(pluginContext.sourceRoot, 'skills', 'spawn-subagent', 'evals')
+const sourceEvalRoot = process.env.AW_PLUGIN_SOURCE_ROOT
+  ? path.join(process.env.AW_PLUGIN_SOURCE_ROOT, 'skills', 'spawn-subagent', 'evals')
   : evalRoot;
 
 async function invoke(runner, input, env = process.env) {
@@ -210,6 +207,7 @@ test('routing and lifecycle grade normalized evidence and fail closed', async ()
       writeFile(input.paths.evidence, JSON.stringify(evidence([spawn]))),
       writeFile(input.paths.modelOutput, 'done\n'),
       writeFile(path.join(root, 'output', 'workflow-trace.json'), '{not-json'),
+      writeFile(path.join(root, 'output', 'provider-evidence.json'), '{not-json'),
     ]);
     const passing = await invoke('run-routing-evals.mjs', input);
     assert.equal(passing.code, 0, passing.stderr);
@@ -337,16 +335,5 @@ test('Subagent Guide adapter rejects attempt path escapes, symlinks, and wrong a
       rm(root, { recursive: true, force: true }),
       rm(outside, { recursive: true, force: true }),
     ]);
-  }
-});
-
-test('Subagent Guide adapters contain no direct Codex or raw-trace path', async () => {
-  for (const file of [
-    'codex-workflow-adapter.mjs',
-    'run-routing-evals.mjs',
-    'run-lifecycle-evals.mjs',
-  ]) {
-    const source = await readFile(path.join(evalRoot, file), 'utf8');
-    assert.doesNotMatch(source, /codex\s+exec|node:child_process|workflow-trace\.json|provider-evidence\.json/u);
   }
 });

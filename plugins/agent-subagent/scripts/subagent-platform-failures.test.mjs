@@ -924,6 +924,88 @@ test('required process identities remain mandatory through observation and expir
   assert.ok(await fs.stat(path.join(run.directory, 'owner.json')));
 });
 
+// Test Value Gate: Windows native operation failures must forward allowlisted
+// stderr failure categories into runObservationFailed without leaking raw text.
+test('native operation failure categories propagate through worker observation without leaking raw stderr', async (t) => {
+  const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-native-detail-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  let nativeResponse = { stdout: '', stderr: 'aw-windows-job: native operation failed code=accessDenied\r\n', code: 250 };
+  const api = windowsHostFixture(t, async (_command, _args, _options, request) => {
+    if (!request) return { stdout: '"fixture","S-1-5-21-123-456-789-1001"\r\n' };
+    if (request.operation === 'processTable') return nativeResponse;
+    return { result: true };
+  });
+  const owner = await api.currentUserIdentity();
+  const { windowsNativeOperation } = await import('../commands/scripts/runtime/windows-native.mjs');
+  const { workerAlive } = await import('../commands/scripts/runtime/store.mjs');
+  const context = { root, owner, retentionHours: 1, sourceIdentity };
+  const meta = { worker: { pid: 424242, started: '10' } };
+
+  await assert.rejects(windowsNativeOperation('processTable', { requiredPids: [process.pid, 424242] }), (error) => {
+    assert.equal(error.code, 'platformOperationFailed');
+    assert.deepEqual(error.nativeFailure, {
+      operation: 'processTable', reason: 'processExit', exitCode: 250, detail: 'accessDenied',
+    });
+    assert.match(error.message, /"detail":"accessDenied"/);
+    return true;
+  });
+
+  await assert.rejects(workerAlive(context, meta), (error) => {
+    assert.equal(error.code, 'runObservationFailed');
+    assert.match(error.message, /"operation":"processTable"/);
+    assert.match(error.message, /"reason":"processExit"/);
+    assert.match(error.message, /"exitCode":250/);
+    assert.match(error.message, /"detail":"accessDenied"/);
+    return true;
+  });
+
+  for (const unsafeStderr of [
+    'aw-windows-job: native operation failed code=privateLeakedToken\n',
+    'aw-windows-job: native operation failed code=PRIVATE_CUSTOM\n',
+    'PRIVATE_PATH C:\\Users\\secret\\file.txt\n',
+    'aw-windows-job: native operation failed code=accessDenied extra=PRIVATE\n',
+    // Truncation at the 512-byte cap must discard the partial trailing line so
+    // an extra suffix or forged token cannot be clipped into an allowlisted detail.
+    `${'x'.repeat(454)}\naw-windows-job: native operation failed code=accessDenied extra=PRIVATE\n`,
+    `${'x'.repeat(454)}\naw-windows-job: native operation failed code=accessDeniedForged\n`,
+  ]) {
+    nativeResponse = { stdout: '', stderr: unsafeStderr, code: 250 };
+    await assert.rejects(workerAlive(context, meta), (error) => {
+      assert.equal(error.code, 'runObservationFailed');
+      assert.equal(error.message.includes('PRIVATE'), false);
+      assert.equal(error.message.includes('privateLeakedToken'), false);
+      assert.equal(error.message.includes('"detail"'), false);
+      assert.match(error.message, /"exitCode":250/);
+      return true;
+    });
+  }
+
+  // A valid complete CRLF line followed by >512 bytes of trailing stderr still parses cleanly.
+  nativeResponse = {
+    stdout: '',
+    stderr: `aw-windows-job: native operation failed code=accessDenied\r\n${'x'.repeat(600)}`,
+    code: 250,
+  };
+  await assert.rejects(workerAlive(context, meta), (error) => {
+    assert.equal(error.code, 'runObservationFailed');
+    assert.match(error.message, /"detail":"accessDenied"/);
+    return true;
+  });
+
+  // A valid complete line after an unlisted line still parses cleanly.
+  nativeResponse = {
+    stdout: '',
+    stderr: 'aw-windows-job: native operation failed code=privateLeakedToken\naw-windows-job: native operation failed code=snapshotMissingRequired\r\n',
+    code: 250,
+  };
+  await assert.rejects(workerAlive(context, meta), (error) => {
+    assert.equal(error.code, 'runObservationFailed');
+    assert.equal(error.message.includes('privateLeakedToken'), false);
+    assert.match(error.message, /"detail":"snapshotMissingRequired"/);
+    return true;
+  });
+});
+
 // Test Value Gate: Windows async startup publishes the native worker identity
 // without polling for adapter readiness.
 test('Windows async run records the worker without waiting for readiness', async (t) => {

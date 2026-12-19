@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { computeCanonicalDirectoryDigest } from '@lesliechan721/aw-plugin-core/skill-digest';
-import { copyTree, ensure, json, safePath, save, sha, walk } from '../common.js';
+import { copyTree, ensure, EvalError, json, safePath, save, sha, walk } from '../common.js';
 import { execute } from '../drivers/process.js';
 import type { ResolvedCase, ResolvedSuite } from '../suite/index.js';
 import type { Subject } from '../materialize/index.js';
@@ -57,6 +57,24 @@ async function resolveEvalBin(): Promise<string | undefined> {
   return undefined;
 }
 
+export async function prepareSetupCommand(
+  tempRoot: string,
+  index: number,
+  command: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<string[]> {
+  if (platform !== 'win32') return ['/bin/sh', '-c', command];
+  const name = `setup-${index}.cmd`;
+  await fs.writeFile(
+    path.join(tempRoot, name),
+    `@echo off\r\n${command.replace(/\r\n|\r|\n/g, '\r\n')}\r\n`,
+    { encoding: 'utf8', flag: 'wx' },
+  );
+  // temp.cwd is always <temp.root>/trialWork, so ..\setup-<index>.cmd avoids host TEMP
+  // spaces/metacharacters and cmd.exe backslash-quote mismatches while staying outside cwd.
+  return ['cmd.exe', '/d', '/v:off', '/c', `..\\${name}`];
+}
+
 export async function freezeCases(
   stage: string,
   sources: string[],
@@ -89,13 +107,15 @@ export async function freezeCases(
       if (selected.has(c) && workspace.setupCommands!.length) {
         const temp = await sandbox(stage);
         try {
+          ensure(path.dirname(temp.cwd) === temp.root, 'sandbox layout');
           await copyTree(work, temp.cwd);
           await prepend(temp, stage, c);
-          for (const cmd of workspace.setupCommands!) {
-            const args =
-              process.platform === 'win32' ? ['cmd.exe', '/d', '/s', '/c', cmd] : ['/bin/sh', '-c', cmd];
+          for (const [cmdIndex, cmd] of workspace.setupCommands!.entries()) {
+            const args = await prepareSetupCommand(temp.root, cmdIndex, cmd);
             const result = await execute(args, { cwd: temp.cwd, env: temp.env, signal }, c.timeoutMs);
-            ensure(result.exitCode === 0, 'setup command');
+            if (result.exitCode !== 0) {
+              throw new EvalError('invalidArguments', `Invalid setup command (exit ${result.exitCode})`, 2);
+            }
           }
           await fs.rm(work, { recursive: true });
           await copyTree(temp.cwd, work, true);

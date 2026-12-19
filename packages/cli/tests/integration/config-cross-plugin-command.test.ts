@@ -349,8 +349,8 @@ describe('cross-plugin public config apply', () => {
     expect(await fs.readFile(binding)).toEqual(before);
   }, 30_000);
 
-  // A dynamic renderer can withdraw output. Check both preparation phases individually.
-  it('reviews the proposed Codex output before saving and prepares execution once against the saved config', async () => {
+  // A dynamic renderer can withdraw output. Review under the lock and reuse the single locked preparation after saving.
+  it('reviews the proposed Codex output before saving and reuses the single locked preparation after saving', async () => {
     const { run, store, providerBinding, binding } = await createNativeReferenceFixture();
     const plan = vi.spyOn(await import('../../src/lifecycle/operation.js'), 'prepareRecovery');
     try {
@@ -364,14 +364,14 @@ describe('cross-plugin public config apply', () => {
       expect(denied.exitCode, JSON.stringify(denied.payload)).toBe(3);
       expect(denied.payload.data.confirmation.effects).toContainEqual(expect.objectContaining({ code: 'replaceSharedOutput',
         subject: { pluginId: 'team/provider', target: 'codex', scope: 'project' } }));
-      expect(plan.mock.calls.map(([, , , runtime]) => runtime?.prepareLockedExecution)).toEqual([false]);
+      expect(plan.mock.calls.map(([, , , runtime]) => runtime?.prepareLockedExecution)).toEqual([true]);
       expect(await fs.readFile(resolvePluginConfigStorePath(configStore))).toEqual(oldConfig);
       expect(await fs.readFile(binding)).toEqual(before);
       plan.mockClear();
       const accepted = await run([...args, '--yes']);
       expect(accepted.exitCode, JSON.stringify(accepted.payload)).toBe(0);
       expect(accepted.payload.data.confirmation.effects).toEqual(denied.payload.data.confirmation.effects);
-      expect(plan.mock.calls.map(([, , , runtime]) => runtime?.prepareLockedExecution)).toEqual([false, true]);
+      expect(plan.mock.calls.map(([, , , runtime]) => runtime?.prepareLockedExecution)).toEqual([true]);
       expect((await fs.readJson(providerBinding)).effectiveValues.label).toBe('codex-only');
       expect(await fs.readFile(binding)).toEqual(before);
     } finally { plan.mockRestore(); }

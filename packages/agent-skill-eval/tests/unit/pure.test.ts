@@ -498,6 +498,24 @@ it('protects the same credential names in presets, fields, assignments and comma
   expect(redactor()('cupbearer canary')).toBe('cupbearer canary');
   expect(redactor()('Authorization:Bearer canary')).toBe('Authorization:Bearer [REDACTED]');
   expect(redactor()('a'.repeat(20_000) + '://user@host')).toBe('a'.repeat(20_000) + '://[REDACTED]@host');
+  // Quoted values containing spaces, escaped quotes, punctuation, or CLI flags must be redacted as a whole.
+  expect(redactor()('{"password":"my secret value","note":"visible"}')).toBe(
+    '{"password":"[REDACTED]","note":"visible"}',
+  );
+  expect(redactor()('{"password": "a \\"quoted\\", } secret", "ok": 1}')).toBe(
+    '{"password": "[REDACTED]", "ok": 1}',
+  );
+  expect(redactor()("password='my secret value' other=visible")).toBe("password='[REDACTED]' other=visible");
+  expect(redactor()('{"authorization": "Bearer my secret token"}')).toBe(
+    '{"authorization": "Bearer [REDACTED]"}',
+  );
+  expect(redactor()('Authorization: Bearer "my secret token"')).toBe('Authorization: Bearer "[REDACTED]"');
+  expect(redactor()('{"token": "sk-abc123 trailing words"}')).toBe('{"token": "[REDACTED]"}');
+  expect(redactor()('{"password":"","other":"visible"}')).toBe('{"password":"","other":"visible"}');
+  expect(redactor()('password="unclosed secret tail')).toBe('password="[REDACTED]');
+  expect(redactor()('--password "my secret value" --flag ok')).toBe('--password [REDACTED] --flag ok');
+  expect(redactor()("--token 'my secret value' --flag ok")).toBe('--token [REDACTED] --flag ok');
+  expect(redactor()('password="' + 'a'.repeat(20_000))).toBe('password="[REDACTED]');
 });
 
 it('scrubs opaque keys and preserves distinct groups and their evidence references', () => {

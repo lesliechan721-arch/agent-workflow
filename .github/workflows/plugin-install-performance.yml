@@ -104,7 +104,7 @@ jobs:
           await assertWindowsJobCandidateEvidence(await readCandidate(root));
           await prepareWindowsJobSourceTestEnvironment({ root });
           JS
-          pnpm test:qualification:native-platforms:harness
+          pnpm test:qualification:harness
       - name: Preflight real clients and measure paired 4-read / 2-write installs
         shell: bash
         env:

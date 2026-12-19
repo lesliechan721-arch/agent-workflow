@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { constants } from 'node:fs';
-import { clients, sha256, fixedClientVersion, repoRoot } from './native-platform-runtime.mjs';
+import { clients, sha256, fixedClientVersion } from './native-platform-runtime.mjs';
 import { readCopilotSkills } from './native-platform-copilot-skills.mjs';
 import { assertPublicStatus, expectedOpenCodeObservation, publicFixtureVersion, readPublicNativeState, readPublicRemovedNativeScope, readDynamicConsumerContent, writeGrokFixtureFolderDecisions } from './native-platform-public-state.mjs';
 import { preparePublicOpenCodeObservation, capturePublicOpenCodePublication, readPublicOpenCodeSkills } from './native-platform-opencode-public.mjs';
@@ -350,7 +350,7 @@ export async function requireProductionSkillProfile(ctx) {
 async function observePublicComponentSuites(ctx, publicClientEntry) {
   const scopes = ctx.platform === 'antigravity' ? ['user', 'project'] : [ctx.scope];
   const units = scopes.flatMap(scope => {
-    const suites = ctx.platform === 'pi' ? ['pi-pair', 'matrix', 'candidate', 'frozen'] : ['matrix', 'candidate'];
+    const suites = ctx.platform === 'pi' ? ['pi-pair', 'matrix', 'candidate'] : ['matrix', 'candidate'];
     if (scope === 'project') suites.push('project-inheritance');
     if (ctx.platform === 'grok' && scope === 'project') suites.push('grok-hook-pair', 'grok-rule-pair', 'grok-user-hook-pair');
     return suites.map(suite => {
@@ -364,8 +364,7 @@ async function observePublicComponentSuites(ctx, publicClientEntry) {
       if (hostedTrace && process.platform === 'darwin' && ctx.platform === 'claude' && scope === 'project' && suite === 'matrix') {
         traceEntry = publicClientEntry;
       }
-      return { platform: ctx.platform, scope, suite, clientPath: ctx.env.PATH, traceEntry, grokBinary: ctx.grokBinary,
-        ...(suite === 'frozen' ? { catalog: path.join(repoRoot, '.qualification-frozen') } : {}) };
+      return { platform: ctx.platform, scope, suite, clientPath: ctx.env.PATH, traceEntry, grokBinary: ctx.grokBinary };
     });
   });
   const results = await runComponentSuites(units, undefined, ctx.group);

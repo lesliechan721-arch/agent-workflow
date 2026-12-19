@@ -6,7 +6,12 @@ import type { PreparedRebuildTarget } from '../commands/rebuild-integration.js';
 import type { OfflineNativeCleanupPreparation } from '../commands/rebuild-command.js';
 import type { NativeObservationBatch } from '../platforms/inspection-query.js';
 import type { PlatformName } from '../types.js';
-import { awHomeMutationEpoch, onAwHomeMutationRelease, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
+import {
+  awHomeMutationEpoch,
+  isActiveAwHomeMutationToken,
+  onAwHomeMutationRelease,
+  type AwHomeMutationToken,
+} from '../utils/aw-home-mutation-lock.js';
 import type { RecoveryPlan } from './operation-types.js';
 
 export interface PreparedOfflineCleanupGroup {
@@ -29,6 +34,31 @@ export interface PreparedRebuildGroup {
   preparedTargetErrors: Map<string, unknown>;
 }
 
+export type ConfigStoreSnapshotState =
+  | { exists: true; canonicalBytes: string }
+  | { exists: false };
+
+export interface ConfigStoreCommitTransitionProof {
+  token: AwHomeMutationToken;
+  expectedBeforeWriteEpoch: number;
+  expectedAfterWriteEpoch: number;
+  expectedBeforeInputEpoch: number;
+  expectedAfterInputEpoch: number;
+  proposedStoreState: ConfigStoreSnapshotState;
+  committedStoreState: ConfigStoreSnapshotState;
+  referenceEvidenceMatches: boolean;
+  commandEvidenceMatches: boolean;
+}
+
+function configStoreStatesEqual(
+  left: ConfigStoreSnapshotState,
+  right: ConfigStoreSnapshotState,
+): boolean {
+  if (!left.exists && !right.exists) return true;
+  if (left.exists && right.exists) return left.canonicalBytes === right.canonicalBytes;
+  return false;
+}
+
 const plans = new WeakMap<RecoveryPlan, LockedPreparedExecution>();
 const batches = new WeakMap<NativeObservationBatch, LockedPreparedExecution>();
 
@@ -45,6 +75,8 @@ export class LockedPreparedExecution {
     group: PreparedOfflineCleanupGroup;
   }>();
   private preparedEpoch?: number;
+  private preparedInputEpoch?: number;
+  private preparedBatchWriteEpoch?: number;
   private reviewedEvidence?: string;
   private executing = false;
 
@@ -54,7 +86,9 @@ export class LockedPreparedExecution {
 
   bind(plan: RecoveryPlan, evidence: string): void {
     this.reviewedEvidence = evidence;
-    this.preparedEpoch = awHomeMutationEpoch(this.token);
+    this.preparedEpoch = awHomeMutationEpoch(this.token, 'all');
+    this.preparedInputEpoch = awHomeMutationEpoch(this.token, 'inputs');
+    this.preparedBatchWriteEpoch = this.batch.writeEpoch;
     plans.set(plan, this);
     const disposeContext = plan.context.dispose;
     const detach = onAwHomeMutationRelease(this.token, () => plan.context.dispose());
@@ -69,6 +103,107 @@ export class LockedPreparedExecution {
       batches.delete(this.batch);
       try { await disposeContext(); } finally { await this.batch.dispose(); }
     };
+  }
+
+  /**
+   * Verify that a sealed preparation bound to `plan` is still unconsumed, owned by the active `token`,
+   * and matches all live dual-epoch ('all' and 'inputs') and observation batch/platform write epochs.
+   */
+  static isFreshForToken(plan: RecoveryPlan, token: AwHomeMutationToken): boolean {
+    const prepared = plans.get(plan);
+    if (!prepared || prepared.executing || prepared.token !== token || !isActiveAwHomeMutationToken(token)) {
+      return false;
+    }
+    if (
+      prepared.preparedEpoch !== awHomeMutationEpoch(token, 'all')
+      || prepared.preparedInputEpoch !== awHomeMutationEpoch(token, 'inputs')
+      || prepared.preparedBatchWriteEpoch !== prepared.batch.writeEpoch
+    ) {
+      return false;
+    }
+    for (const entry of prepared.groups.values()) {
+      if (
+        entry.inputEpoch !== prepared.preparedInputEpoch
+        || ![...entry.platformEpochs].every(([platform, epoch]) => prepared.batch.platformWriteEpoch(platform) === epoch)
+      ) {
+        return false;
+      }
+    }
+    for (const entry of prepared.cleanupGroups.values()) {
+      if (
+        entry.inputEpoch !== prepared.preparedInputEpoch
+        || ![...entry.platformEpochs].every(([platform, epoch]) => prepared.batch.platformWriteEpoch(platform) === epoch)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Explicitly prove dual-epoch ('all' and 'inputs') continuity across a single expected config store commit.
+   * Fail-closed: returns false without mutating any seal state if any continuity, epoch, store, reference,
+   * command, or external host epoch condition fails.
+   */
+  static commitExpectedConfigStoreTransition(
+    plan: RecoveryPlan,
+    proof: ConfigStoreCommitTransitionProof,
+  ): boolean {
+    const prepared = plans.get(plan);
+    if (!prepared || prepared.executing || prepared.token !== proof.token || !isActiveAwHomeMutationToken(proof.token)) {
+      return false;
+    }
+    if (
+      !Number.isInteger(proof.expectedBeforeWriteEpoch)
+      || !Number.isInteger(proof.expectedAfterWriteEpoch)
+      || !Number.isInteger(proof.expectedBeforeInputEpoch)
+      || !Number.isInteger(proof.expectedAfterInputEpoch)
+    ) {
+      return false;
+    }
+    if (
+      prepared.preparedEpoch !== proof.expectedBeforeWriteEpoch
+      || prepared.preparedInputEpoch !== proof.expectedBeforeInputEpoch
+      || prepared.preparedBatchWriteEpoch !== prepared.batch.writeEpoch
+    ) {
+      return false;
+    }
+    if (
+      proof.expectedAfterWriteEpoch !== proof.expectedBeforeWriteEpoch + 1
+      || awHomeMutationEpoch(proof.token, 'all') !== proof.expectedAfterWriteEpoch
+      || proof.expectedAfterInputEpoch !== proof.expectedBeforeInputEpoch + 1
+      || awHomeMutationEpoch(proof.token, 'inputs') !== proof.expectedAfterInputEpoch
+    ) {
+      return false;
+    }
+    if (!configStoreStatesEqual(proof.proposedStoreState, proof.committedStoreState)) {
+      return false;
+    }
+    if (proof.referenceEvidenceMatches !== true || proof.commandEvidenceMatches !== true) {
+      return false;
+    }
+    for (const entry of prepared.groups.values()) {
+      if (
+        entry.inputEpoch !== proof.expectedBeforeInputEpoch
+        || ![...entry.platformEpochs].every(([platform, epoch]) => prepared.batch.platformWriteEpoch(platform) === epoch)
+      ) {
+        return false;
+      }
+    }
+    for (const entry of prepared.cleanupGroups.values()) {
+      if (
+        entry.inputEpoch !== proof.expectedBeforeInputEpoch
+        || ![...entry.platformEpochs].every(([platform, epoch]) => prepared.batch.platformWriteEpoch(platform) === epoch)
+      ) {
+        return false;
+      }
+    }
+
+    prepared.preparedEpoch = proof.expectedAfterWriteEpoch;
+    prepared.preparedInputEpoch = proof.expectedAfterInputEpoch;
+    for (const entry of prepared.groups.values()) entry.inputEpoch = proof.expectedAfterInputEpoch;
+    for (const entry of prepared.cleanupGroups.values()) entry.inputEpoch = proof.expectedAfterInputEpoch;
+    return true;
   }
 
   static consume(plan: RecoveryPlan, token: AwHomeMutationToken, describe: (plan: RecoveryPlan) => unknown): LockedPreparedExecution | undefined {
@@ -152,6 +287,13 @@ export class LockedPreparedExecution {
     if (entry && entry.inputEpoch === awHomeMutationEpoch(token, 'inputs')
       && [...entry.platformEpochs].every(([platform, epoch]) => batch!.platformWriteEpoch(platform) === epoch)) return entry.group;
   }
+}
+
+export function commitExpectedConfigStoreTransition(
+  plan: RecoveryPlan,
+  proof: ConfigStoreCommitTransitionProof,
+): boolean {
+  return LockedPreparedExecution.commitExpectedConfigStoreTransition(plan, proof);
 }
 
 // This seal is private to the preparation window. The graph describes the

@@ -3,7 +3,8 @@ import type { Confirmation } from '../output/public-result.js';
 import { CatalogPreparationReadScope } from '../utils/catalog-operation-context.js';
 import { selectConfigMutationApply, type ConfigMutationApplySelection } from '../utils/plugin-config-impact.js';
 import {
-  deriveConfigApplyConfirmation, disposePluginConfigApply, preparePluginConfigApply, type ApplyPluginConfigOptions, type PreparedPluginConfigApply,
+  deriveConfigApplyConfirmation, disposePluginConfigApply, preparePluginConfigApply,
+  type ApplyPluginConfigOptions, type PreparedConfigMutationHandoff, type PreparedPluginConfigApply,
 } from '../utils/plugin-config-write.js';
 import { commandOnlyCandidatesMatch, prepareConfigSelectionPackages, type ConfigCommandPackageEvidence, type LockedConfigCommandCandidates } from '../utils/plugin-config-command-apply.js';
 import { recoveryHostPermissionEffects } from '../lifecycle/confirmation.js';
@@ -16,6 +17,7 @@ interface ReviewedConfigApply {
   selection?: ConfigMutationApplySelection;
   lockedCommands?: LockedConfigCommandCandidates;
   lockedPreparation?: PreparedPluginConfigApply;
+  handoff?: PreparedConfigMutationHandoff;
 }
 
 /** Review the same candidates selected for the write, under its AW_HOME mutation lock. */
@@ -49,7 +51,7 @@ export async function preparePublicConfigConfirmation(options: ApplyPluginConfig
     if (!selection?.commandOnly && !selection?.skipReason) {
       prepared = await preparePluginConfigApply({ ...options, ...selection,
         rebuildRuntime: { ...options.rebuildRuntime, referencePlugins: selection?.referencePlugins ?? options.rebuildRuntime?.referencePlugins,
-          prepareLockedExecution: options.mutation === undefined } }, { comparePublishedOutputs: options.mutation === undefined });
+          prepareLockedExecution: options.awHomeMutationToken !== undefined } }, { comparePublishedOutputs: options.mutation === undefined });
       commandPackageEvidence = prepared.commandPackageEvidence;
     }
     const hostPermissionEffects = prepared ? recoveryHostPermissionEffects(prepared.plan) : [];
@@ -66,8 +68,23 @@ export async function preparePublicConfigConfirmation(options: ApplyPluginConfig
         code: 'confirmationRequired', confirmation, onlyConfirmationRequired,
       });
     }
-    retained = Boolean(prepared && !options.mutation && options.awHomeMutationToken);
+    retained = Boolean(prepared && options.awHomeMutationToken && (options.mutation === undefined || prepared.proposedStoreState !== undefined));
+    if (retained && prepared && options.awHomeMutationToken) {
+      const retainedPlan = prepared.plan;
+      onAwHomeMutationRelease(options.awHomeMutationToken, () => disposePluginConfigApply(retainedPlan));
+    }
+    const handoff: PreparedConfigMutationHandoff | undefined = retained && prepared && options.awHomeMutationToken
+      && options.mutation !== undefined && prepared.proposedStoreState
+      ? {
+          token: options.awHomeMutationToken,
+          prepared,
+          proposedStoreState: prepared.proposedStoreState,
+          expectedEvidence: prepared.evidence,
+          expectedHostPermissionEffects: hostPermissionEffects,
+          expectedCommandPackageEvidence: commandPackageEvidence,
+        }
+      : undefined;
     return { confirmation, selection, lockedCommands, commandPackageEvidence, evidence: prepared?.evidence, hostPermissionEffects,
-      lockedPreparation: retained ? prepared : undefined };
+      lockedPreparation: retained ? prepared : undefined, handoff };
   } finally { if (prepared && !retained) await disposePluginConfigApply(prepared.plan); }
 }

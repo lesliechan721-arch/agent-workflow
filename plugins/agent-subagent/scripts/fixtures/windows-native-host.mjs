@@ -11,11 +11,14 @@ export function windowsNativeSpawn(execute, fallback) {
     if (command !== executable || args[0] !== '--operation') return fallback(command, args, options);
     const child = new EventEmitter();
     child.stdout = new PassThrough();
+    const pipeStderr = Array.isArray(options?.stdio) ? options.stdio[2] === 'pipe' : options?.stdio === 'pipe';
+    child.stderr = pipeStderr ? new PassThrough() : null;
     let closed = false;
     const close = (code, signal = null) => {
       if (closed) return;
       closed = true;
       child.stdout.end();
+      child.stderr?.end();
       child.emit('close', code, signal);
     };
     child.kill = (signal) => { close(null, signal); return true; };
@@ -28,6 +31,7 @@ export function windowsNativeSpawn(execute, fallback) {
           const request = JSON.parse(Buffer.concat(chunks).toString('utf8'));
           const response = await execute(command, args, options, request);
           if (response.error) { child.emit('error', response.error); close(null); return; }
+          if (response.stderr !== undefined) child.stderr?.write(response.stderr);
           const stdout = response.stdout ?? JSON.stringify({ schemaVersion: 1, result: response.result });
           child.stdout.write(stdout);
           close(response.code ?? 0, response.signal ?? null);

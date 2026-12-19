@@ -20,15 +20,13 @@ const WAIVER_LINE_RE = /^\/\/\s*orphan-src-ok(?=$|[\s:])(.*)$/u;
 
 // Self-shrinking ratchet for pre-existing zero-production-import src/ modules.
 // New orphan modules fail immediately; deleted or re-wired legacy modules also fail until removed here.
-export const LEGACY_BASELINE = Object.freeze([
-  'packages/cli/src/commands/init.ts',
-  'packages/cli/src/generators/agents.ts',
-  'packages/cli/src/generators/hooks.ts',
-  'packages/cli/src/utils/codex-roles.ts',
-  'packages/cli/src/utils/config-value.ts',
-  'packages/cli/src/utils/orphan-marketplace-cleanup.ts',
-  'packages/cli/src/utils/rendered-contract.ts',
-]);
+export const LEGACY_BASELINE = Object.freeze([]);
+
+const USAGE = 'Usage: node scripts/check-orphan-src.mjs [--root DIR] [--no-baseline] [--today YYYY-MM-DD] [--help]';
+const WAIVER_GUIDE = [
+  'Use form A for temporary debt: // orphan-src-ok: <reason> (until: YYYY-MM-DD; approved-by: <owner-or-pr>)',
+  'Form B is for tests/fixtures only: // orphan-src-ok: <reason> (remove-when: <condition>)',
+].join('\n');
 
 function toPosixRelative(rootDir, targetPath) {
   return path.relative(rootDir, targetPath).split(path.sep).join('/');
@@ -638,12 +636,62 @@ function extractImportSpecifiers(filePath) {
   return specifiers;
 }
 
-function inspectHeaderWaiver(filePath) {
+function isCalendarDate(value) {
+  if (typeof value !== 'string' || !/^(?!0000)\d{4}-\d{2}-\d{2}$/u.test(value)) return false;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function isTestOrFixturePath(fileRelative) {
+  return /(?:^|\/)(?:tests|__tests__|fixtures)\//u.test(fileRelative)
+    || /(?:\.test|_test|\.spec)\.[^/]+$/u.test(fileRelative);
+}
+
+function waiverError(suffix, fileRelative, todayUtc) {
+  if (!suffix.startsWith(':')) {
+    return {
+      rule: 'invalid-waiver',
+      message: 'Invalid waiver "// orphan-src-ok:" must include a non-empty reason and a parenthesized until or remove-when condition.',
+    };
+  }
+  const text = suffix.slice(1).trim();
+  const match = /^(.+?)\s+\((until|remove-when):\s*(.*)\)$/u.exec(text);
+  if (!match) {
+    return {
+      rule: 'invalid-waiver',
+      message: 'Invalid waiver "// orphan-src-ok:" must include a non-empty reason and a parenthesized until or remove-when condition.',
+    };
+  }
+  const [, , kind, value] = match;
+  if (kind === 'remove-when') {
+    if (!value.trim()) {
+      return { rule: 'invalid-waiver', message: 'Specify a non-empty remove-when condition.' };
+    }
+    if (!isTestOrFixturePath(fileRelative)) {
+      return { rule: 'waiver-scope', message: 'remove-when is limited to tests and fixtures. Use form A here.' };
+    }
+    return null;
+  }
+  const debt = /^([^;]+);\s*approved-by:\s*([^();]+)$/u.exec(value);
+  if (!debt || !debt[2].trim()) {
+    return { rule: 'invalid-waiver', message: 'Temporary waivers require until and a non-empty approved-by owner or PR.' };
+  }
+  const until = debt[1];
+  if (!isCalendarDate(until)) {
+    return { rule: 'invalid-waiver', message: `Invalid until date "${until}". Use a real calendar date in YYYY-MM-DD format.` };
+  }
+  if (todayUtc > until) {
+    return { rule: 'expired-waiver', message: `Waiver expired after ${until} (UTC today: ${todayUtc}). Remove it or obtain fresh approval.` };
+  }
+  return null;
+}
+
+function inspectHeaderWaiver(filePath, fileRelative, todayUtc) {
   const content = readFileSync(filePath, 'utf8').replace(/^\uFEFF/u, '');
   const lines = content.split(/\r?\n/u);
   let inBlockComment = false;
   let validLine = 0;
-  const invalidLines = [];
+  const invalidEntries = [];
 
   outer: for (let index = 0; index < lines.length; index += 1) {
     const trimmed = lines[index].trim();
@@ -676,11 +724,11 @@ function inspectHeaderWaiver(filePath) {
         if (cursor === trimmed) {
           const match = WAIVER_LINE_RE.exec(trimmed);
           if (match) {
-            const suffix = match[1];
-            if (/^:\s*\S+/u.test(suffix)) {
+            const error = waiverError(match[1], fileRelative, todayUtc);
+            if (!error) {
               if (validLine === 0) validLine = index + 1;
             } else {
-              invalidLines.push(index + 1);
+              invalidEntries.push({ line: index + 1, ...error });
             }
           }
         }
@@ -691,13 +739,13 @@ function inspectHeaderWaiver(filePath) {
     }
   }
 
-  if (invalidLines.length > 0) {
-    return { status: 'invalid', line: invalidLines[0], invalidLines };
+  if (invalidEntries.length > 0) {
+    return { status: 'invalid', line: invalidEntries[0].line, invalidEntries };
   }
   if (validLine > 0) {
-    return { status: 'valid', line: validLine, invalidLines: [] };
+    return { status: 'valid', line: validLine, invalidEntries: [] };
   }
-  return { status: 'none', line: 0, invalidLines: [] };
+  return { status: 'none', line: 0, invalidEntries: [] };
 }
 
 function discoverTsPackages(rootDir) {
@@ -728,11 +776,24 @@ function findOwnerPackage(filePath, packageContexts) {
 }
 
 export function checkOrphanSrc(rootDir = DEFAULT_ROOT, options = {}) {
+  const todayUtc = options.today === undefined
+    ? process.env.AW_GUARD_TODAY ?? new Date().toISOString().slice(0, 10)
+    : options.today;
+  if (!isCalendarDate(todayUtc)) {
+    const source = options.today === undefined ? 'AW_GUARD_TODAY' : '--today';
+    throw new RangeError(`Invalid ${source} "${todayUtc}". Expected a real UTC date in YYYY-MM-DD format.`);
+  }
+  if (typeof rootDir !== 'string' || rootDir.trim() === '') {
+    throw new RangeError(`Invalid --root "${rootDir ?? ''}". Expected an existing directory.`);
+  }
   const resolvedRoot = path.resolve(rootDir);
+  if (!isDirectory(resolvedRoot)) {
+    throw new RangeError(`Invalid --root "${resolvedRoot}". Expected an existing directory.`);
+  }
   const useDefaultBaseline = options.baseline === undefined && resolvedRoot === path.resolve(DEFAULT_ROOT);
-  const baseline = options.baseline !== undefined
-    ? options.baseline
-    : (useDefaultBaseline ? LEGACY_BASELINE : []);
+  const baseline = options.baseline === null
+    ? []
+    : (options.baseline !== undefined ? options.baseline : (useDefaultBaseline ? LEGACY_BASELINE : []));
   const baselineSet = new Set(baseline);
 
   const packages = discoverTsPackages(resolvedRoot);
@@ -747,7 +808,8 @@ export function checkOrphanSrc(rootDir = DEFAULT_ROOT, options = {}) {
 
   const waiversByFile = new Map();
   for (const srcFile of allSrcFiles) {
-    const waiver = inspectHeaderWaiver(srcFile);
+    const relPath = toPosixRelative(resolvedRoot, srcFile);
+    const waiver = inspectHeaderWaiver(srcFile, relPath, todayUtc);
     waiversByFile.set(srcFile, waiver);
     // Validly waived files are explicit standalone production entries, so their dependencies remain reachable.
     if (waiver.status === 'valid') {
@@ -785,11 +847,12 @@ export function checkOrphanSrc(rootDir = DEFAULT_ROOT, options = {}) {
     const relPath = toPosixRelative(resolvedRoot, srcFile);
     const waiver = waiversByFile.get(srcFile);
     if (waiver.status === 'invalid') {
-      for (const invalidLine of waiver.invalidLines) {
+      for (const issue of waiver.invalidEntries) {
         invalidWaivers.push({
           file: relPath,
-          line: invalidLine,
-          message: `${relPath}:${invalidLine}: Invalid waiver "// orphan-src-ok:" must include a non-empty reason (e.g. "// orphan-src-ok: <reason>").`,
+          line: issue.line,
+          rule: issue.rule,
+          message: `${relPath}:${issue.line} [${issue.rule}] ${issue.message}\n${WAIVER_GUIDE}`,
         });
       }
       continue;
@@ -801,7 +864,9 @@ export function checkOrphanSrc(rootDir = DEFAULT_ROOT, options = {}) {
     if (!baselineSet.has(relPath)) {
       violations.push({
         file: relPath,
-        message: `Orphan src/ module ${relPath} has zero production imports. Delete the dead module, wire it into a production entry point, or add "// orphan-src-ok: <reason>" at the top of the file if intentionally standalone.`,
+        line: 1,
+        rule: 'orphan-src',
+        message: `${relPath}:1 [orphan-src] Orphan src/ module ${relPath} has zero production imports. Delete the dead module, wire it into a production entry point, or add a header waiver at the top of the file.\n${WAIVER_GUIDE}`,
       });
     }
   }
@@ -829,13 +894,34 @@ function main(argv = process.argv.slice(2)) {
   const { values } = parseArgs({
     args: argv,
     options: {
+      help: { type: 'boolean' },
       root: { type: 'string' },
+      today: { type: 'string' },
+      'no-baseline': { type: 'boolean', default: false },
     },
     allowPositionals: false,
   });
 
-  const rootDir = values.root ? path.resolve(values.root) : DEFAULT_ROOT;
-  const result = checkOrphanSrc(rootDir);
+  if (values.help) {
+    process.stdout.write([
+      USAGE,
+      'The deadline is inclusive. --today overrides AW_GUARD_TODAY, which defaults to the current UTC date.',
+      'Place a header waiver at the top of the file before executable code.',
+      WAIVER_GUIDE,
+    ].join('\n') + '\n');
+    return;
+  }
+
+  if (values.root !== undefined && values.root.trim() === '') {
+    throw new RangeError(`Invalid --root "${values.root}". Expected an existing directory.`);
+  }
+  const customRoot = values.root !== undefined ? path.resolve(values.root) : undefined;
+  const rootDir = customRoot ?? DEFAULT_ROOT;
+  const useBaseline = !values['no-baseline'] && !customRoot;
+  const result = checkOrphanSrc(rootDir, {
+    baseline: useBaseline ? LEGACY_BASELINE : null,
+    today: values.today,
+  });
 
   if (result.violations.length > 0 || result.invalidWaivers.length > 0 || result.staleBaseline.length > 0) {
     for (const item of result.invalidWaivers) {
@@ -857,5 +943,11 @@ function main(argv = process.argv.slice(2)) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main();
+  try {
+    main();
+  } catch (error) {
+    if (!(error instanceof RangeError) && !error.code?.startsWith('ERR_PARSE_ARGS_')) throw error;
+    process.stderr.write(`${error.message}\n${USAGE}\n`);
+    process.exitCode = 2;
+  }
 }

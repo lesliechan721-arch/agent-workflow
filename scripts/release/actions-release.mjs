@@ -61,7 +61,8 @@ async function batchCli(candidate, options) {
   if (cli.sourceHead !== candidate.sourceHead || cli.channel !== candidate.channel) throw new Error('Catalog and CLI batch source or channel differ.');
   const inspection = await import('./actions-inspection.mjs');
   if (!await inspection.readRemoteCompletion(cli, options)) throw new Error('This Catalog batch requires its completed CLI publication first.');
-  return { candidate: cli, recovery: await inspection.findRecoveryArtifact(cli, options) };
+  // Only the Catalog workflow owns the current run and its preparation history.
+  return { candidate: cli, recovery: await inspection.findRecoveryArtifact(cli, { ...options, requireExisting: true }) };
 }
 
 async function completeBatch(candidate, options) {
@@ -73,13 +74,14 @@ async function completeBatch(candidate, options) {
   const { parseSourceTag, validateSourceCandidate } = await import('./source-candidate.mjs');
   const parsed = parseSourceTag(match[1]);
   if (parsed.channel !== candidate.channel) throw new Error('CLI and Catalog batch channels differ.');
-  const { runReleaseGit } = await import('./common.mjs');
+  const { runReadOnlyReleaseGit, runReleaseGit } = await import('./common.mjs');
   const git = (args) => (options.runGit ?? runReleaseGit)(args, { ...options, cwd: options.repoRoot });
+  const readGit = (args) => runReadOnlyReleaseGit(args, { ...options, cwd: options.repoRoot });
   const branch = `release-source/catalog/${parsed.version}`;
-  await git(['fetch', '--no-tags', options.remote ?? 'origin', `refs/heads/${branch}:refs/heads/${branch}`]);
-  const remote = await git(['ls-remote', options.remote ?? 'origin', `refs/tags/${match[1]}`]);
+  await readGit(['fetch', '--no-tags', options.remote ?? 'origin', `refs/heads/${branch}:refs/heads/${branch}`]);
+  const remote = await readGit(['ls-remote', options.remote ?? 'origin', `refs/tags/${match[1]}`]);
   if (remote.stdout.trim()) {
-    await git(['fetch', '--no-tags', options.remote ?? 'origin', `refs/tags/${match[1]}:refs/tags/${match[1]}`]);
+    await readGit(['fetch', '--no-tags', options.remote ?? 'origin', `refs/tags/${match[1]}:refs/tags/${match[1]}`]);
     const existing = await validateSourceCandidate({ ...options, tag: match[1] });
     if (existing.sourceHead !== candidate.sourceHead || !String(await tagMessage(match[1], options)).includes(`AW-CLI: ${candidate.tag}`)) throw new Error('The dependent Catalog tag conflicts with this CLI batch.');
     return;

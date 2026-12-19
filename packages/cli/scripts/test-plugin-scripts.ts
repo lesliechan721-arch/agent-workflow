@@ -122,18 +122,21 @@ interface NodeTestResult {
 const NODE_RUNTIME_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
 const REPO_ROOT_ENV = 'AW_PLUGIN_TEST_REPO_ROOT';
 const TEST_PLATFORM_ORDER: readonly PlatformTarget[] = ['codex', 'claude'];
-// CI shard -> sorted Node file shard. Source: successful Windows run
-// ef354b3d4c431890e33eddb269dc74b9441466ef
-// https://github.com/lesliechan721-arch/agent-workflow/actions/runs/45778991935
-// Estimate each plugin/target from complete AW_PLUGIN_TEST.elapsedMs and
-// halve the explicitly independent file intervals. With ~147s pack smoke on
-// shard 1, moving the two costly toolkit shards predicts 212/195/186s rather
-// than 312/192/90s (test execution + pack smoke, not end-to-end job wall-time).
-// dev-workflow has a single test file and uses the default Node shard order.
+// CI shard -> sorted Node file shard. Source: 4 successful main Windows CI runs
+// 50263901107@1 (eb9593222d50cfbc04aba70e19e4a25c46e482ff), 50238561438@1,
+// 50113232697@1, 50092247601@1
+// https://github.com/lesliechan721-arch/agent-workflow/actions/runs/50263901107
+// Estimate each plugin/node-shard from median complete AW_PLUGIN_TEST.elapsedMs
+// across the 4 runs. With ~162s pack smoke moved to shard 2 (alongside the
+// lightest agent-subagent node shard 2/3 at ~185s), mapping the 2-file plugins
+// ([1, 3, 2]) off shard 2 and git-toolkit ([3, 2, 1]) to shard 3 predicts
+// 346/347/333s rather than 505/207/313s (test execution + pack smoke, not
+// end-to-end job wall-time). dev-workflow stays on default shard 1/3.
 const WINDOWS_CI_NODE_TEST_SHARDS: ReadonlyMap<string, readonly [number, number, number]> = new Map([
   ['agent-skill-toolkit', [1, 3, 2]],
-  ['aw-development-toolkit', [3, 1, 2]],
+  ['aw-development-toolkit', [1, 3, 2]],
   ['git-toolkit', [3, 2, 1]],
+  ['web-feedback', [1, 3, 2]],
 ]);
 
 function resolveRepoRoot(): string {
@@ -626,6 +629,7 @@ async function runPreparedPluginTests(options: {
     await fs.ensureDir(tempDir);
     await preparePluginScriptDirectories(tempDir);
     const canonicalProjectRoot = await fs.realpath(projectRoot);
+    const canonicalSourceRoot = await fs.realpath(options.prepared.sourceRoot);
     // Keep the original test staging/import closure. Tests may dynamically
     // read support files brought in by a different declared test entry.
     await copyTestsIntoBundle({
@@ -643,7 +647,7 @@ async function runPreparedPluginTests(options: {
     const writtenContext = options.platform ? await writeTestContext({
       referencePlugins: options.referencePlugins,
       bundleRoot,
-      sourceRoot: options.prepared.sourceRoot,
+      sourceRoot: canonicalSourceRoot,
       manifest: options.prepared.manifest,
       platform: options.platform,
       scope: options.scope,
@@ -669,6 +673,7 @@ async function runPreparedPluginTests(options: {
       delete spawnEnv.AW_PLUGIN_CONTEXT;
       delete spawnEnv.AW_PLUGIN_PLATFORM;
     }
+    spawnEnv.AW_PLUGIN_SOURCE_ROOT = canonicalSourceRoot;
     spawnEnv.NODE_PATH = '';
     removeNativeToolEnvironment(spawnEnv);
     const closure = getNativeToolConsumerClosure(await loadPluginNativeToolClosure(bundleRoot, options.prepared.manifest), 'plugin-test', 'node');

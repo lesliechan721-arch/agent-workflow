@@ -462,6 +462,7 @@ it('runs only selected setup scripts with a bare skill directory and no AW', asy
     variants: [{ id: 'local', subject: { kind: 'skill-dirs', dirs: ['bare'] } }],
   });
   const check = { kind: 'file-match', id: 'initial', path: 'base.txt', contains: ['ready'] };
+  const quotedCheck = { kind: 'file-match', id: 'quoted', path: 'quoted file.txt', contains: ['quoted ready'] };
   await write(cwd, 'external/s.json', {
     ...suiteDoc,
     cases: [
@@ -469,8 +470,13 @@ it('runs only selected setup scripts with a bare skill directory and no AW', asy
         id: 'one',
         prompt: 'go',
         tags: ['selected'],
-        workspace: { setupCommands: ['echo ready > base.txt'] },
-        checks: [check],
+        workspace: {
+          setupCommands: [
+            'echo ready > base.txt',
+            'echo "quoted ready" > "quoted file.txt"',
+          ],
+        },
+        checks: [check, quotedCheck],
       },
       { id: 'skip', prompt: 'skip', workspace: { setupCommands: ['exit 17'] }, checks: [check] },
     ],
@@ -492,6 +498,57 @@ it('runs only selected setup scripts with a bare skill directory and no AW', asy
       'utf8',
     ),
   ).toContain('Demo.');
+  // Verify failing setup commands surface exit status without echoing raw stdout/stderr credentials.
+  await write(cwd, 'external/s.json', {
+    ...suiteDoc,
+    cases: [
+      {
+        id: 'broken',
+        prompt: 'go',
+        tags: ['selected'],
+        workspace: {
+          setupCommands: [
+            `"${process.execPath}" -e "console.log(JSON.stringify({password:'my secret value'})); console.error('setup-boom sk-secret1234567890'); process.exit(17)"`,
+          ],
+        },
+        checks: [check],
+      },
+    ],
+  });
+  const failed = spawnSync(
+    process.execPath,
+    [bin, 'run', '--plan', 'plan.json', '--out', 'run-failed', '--no-config', '--json'],
+    {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, HOME: cwd, AW_BIN: path.join(cwd, 'missing') },
+    },
+  );
+  expect(failed.status, failed.stdout + failed.stderr).toBe(2);
+  const failedDoc = JSON.parse(failed.stdout);
+  expect(failedDoc).toEqual({ code: 'invalidArguments', message: 'Invalid setup command (exit 17)' });
+  expect(failed.stdout + failed.stderr).not.toMatch(/setup-boom|my secret value|sk-secret1234567890/);
+});
+
+import { buildWindowsCommandLine } from '@lesliechan721/aw-process-runtime';
+import { prepareSetupCommand } from '../../src/runner/files.js';
+
+it('stages Windows setup commands into an external batch file with unquoted cmd.exe switches', async () => {
+  const root = await temp();
+  const command = 'echo "quoted ready" > "quoted file.txt"\necho done';
+  const winArgs = await prepareSetupCommand(root, 0, command, 'win32');
+  expect(winArgs).toEqual(['cmd.exe', '/d', '/v:off', '/c', '..\\setup-0.cmd']);
+  expect(
+    buildWindowsCommandLine('C:\\Windows\\System32\\cmd.exe', winArgs.slice(1)),
+  ).toBe('C:\\Windows\\System32\\cmd.exe /d /v:off /c ..\\setup-0.cmd');
+  const scriptBytes = await fs.readFile(path.join(root, 'setup-0.cmd'));
+  expect(scriptBytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))).toBe(false);
+  expect(scriptBytes.toString('utf8')).toBe('@echo off\r\necho "quoted ready" > "quoted file.txt"\r\necho done\r\n');
+  await expect(prepareSetupCommand(root, 0, command, 'win32')).rejects.toMatchObject({ code: 'EEXIST' });
+
+  const posixRoot = await temp();
+  expect(await prepareSetupCommand(posixRoot, 0, command, 'linux')).toEqual(['/bin/sh', '-c', command]);
+  expect(await fs.readdir(posixRoot)).toEqual([]);
 });
 
 import { runPlan, regrade } from '../../src/index.js';

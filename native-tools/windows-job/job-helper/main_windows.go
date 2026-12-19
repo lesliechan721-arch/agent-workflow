@@ -328,7 +328,7 @@ func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--operation" {
 		if err := runOperation(); err != nil {
 			// Operation diagnostics must not expose caller paths, SIDs or input.
-			fmt.Fprintln(os.Stderr, "aw-windows-job: native operation failed")
+			fmt.Fprintf(os.Stderr, "aw-windows-job: native operation failed code=%s\n", operationErrorCategory(err))
 			syscall.ExitProcess(helperContainmentFailureExitCode)
 		}
 		syscall.ExitProcess(0)

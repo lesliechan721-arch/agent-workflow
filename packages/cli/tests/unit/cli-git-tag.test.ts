@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { CLI_RELEASE_PACKAGES } from '../../../../scripts/release/common.mjs';
 
 import {
+  assertCliTagAvailable,
   assertPublishedCliArtifactsMatch,
   ensureCliTag,
 } from '../../../../scripts/release/cli-git-tag.mjs';
@@ -115,5 +116,43 @@ describe('CLI Git tag publisher', () => {
       '/prepared/artifacts/cli.tgz',
       expect.any(Object),
     );
+  });
+
+  it('retries transient ls-remote SSL timeout during tag availability checks without retrying push', async () => {
+    let lsRemoteCalls = 0;
+    await expect(assertCliTagAvailable(version, {
+      gitRetryDelaysMs: [0, 0],
+      sleep: async () => undefined,
+      log() {},
+      readLocalTag: async () => null,
+      runGit: async (args: string[]) => {
+        if (args[0] === 'ls-remote') {
+          lsRemoteCalls += 1;
+          if (lsRemoteCalls === 1) {
+            throw new Error("fatal: unable to access 'https://github.com/o/r/': SSL connection timeout");
+          }
+          return { stdout: '', stderr: '' };
+        }
+        throw new Error(`unexpected git ${args[0]}`);
+      },
+    })).resolves.toBeUndefined();
+    expect(lsRemoteCalls).toBe(2);
+
+    let pushCalls = 0;
+    await expect(ensureCliTag(version, sourceHead, {
+      gitRetryDelaysMs: [0, 0],
+      sleep: async () => undefined,
+      log() {},
+      readRemoteTag: async () => null,
+      readLocalTag: async () => null,
+      runGit: async (args: string[]) => {
+        if (args[0] === 'push') {
+          pushCalls += 1;
+          throw new Error("fatal: unable to access 'https://github.com/o/r/': SSL connection timeout");
+        }
+        return { stdout: '', stderr: '' };
+      },
+    })).rejects.toThrow(/SSL connection timeout/u);
+    expect(pushCalls).toBe(1);
   });
 });

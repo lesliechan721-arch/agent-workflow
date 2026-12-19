@@ -71,24 +71,6 @@ pnpm native:windows-job:reproduce
 pnpm qualification:windows-job
 ```
 
-### 2.3 Codex Native 资格评测
-
-Codex native qualification 是显式、本机、离线的维护者入口，不进入普通 test、build 或 release：
-- 现有 `0.151.0` project activation 行为评测：
-  ```bash
-  pnpm qualification:codex-project-native
-  ```
-- 性能和 scoped list 合同分别对本机已有的两个精确 binary 运行（命令不会自动下载）：
-  ```bash
-  CODEX_QUALIFICATION_VERSION=0.151.0 CODEX_QUALIFICATION_CLI=/path/to/codex-0.151.0 pnpm qualification:codex-native-performance
-  CODEX_QUALIFICATION_VERSION=0.153.0 CODEX_QUALIFICATION_CLI=/path/to/codex-0.153.0 pnpm qualification:codex-native-performance
-  ```
-- **评测约束与判定**：
-  - 每次运行只使用临时 home、临时项目和 local marketplace，并阻断 proxy。
-  - 两个版本都必须支持 marketplace-scoped JSON list；`0.153.0` 的 local scoped list 不得依赖远程 Catalog。
-  - 代表性 local native install 运行五次，中位数必须低于 15 秒（`< 15000ms`）；精确 binary 缺失时保留未运行缺口。
-  - 该 qualification 不接入 app-server plugin/reconcile，也不证明运行中的 Codex App 会自动刷新。
-
 ---
 
 ## 3. GitHub Actions 官方发布工作流与外部基础设施配置
@@ -130,7 +112,11 @@ Codex native qualification 是显式、本机、离线的维护者入口，不�
 4. **恢复包生命周期与白名单规范**：
    - 恢复包在首次远端写入前上传，按精确 run/artifact ID 与 digest 查找并恢复；`release-cli.yml` 的 `final-cli-*` 与 `release-catalog.yml` 的 `final-catalog-*` 均仅在 `publish` 步骤实际落盘并写出 `final_digest` 后暂存并上传（CLI 额外要求进入远端发布或修复且 `publicationStarted: true`），前置拦截（如跨 Run 占用、缺少运行身份、工具链完成校验、摘要或干跑校验失败）绝不触发 `final-*` 暂存或写回覆盖既有有效记录。
    - **Tar 白名单规范**：Actions 恢复包只保存 CLI 候选或 Catalog journal/pending repo 与固定版本的五包工具链；**绝对不包含凭据、任意 node_modules 或用户 home 目录**。白名单 regular-file tar 严格保留 `.git` 与 executable mode，在解包前必须严格核验 archive digest、路径、类型和完整文件清单。
-   - 恢复包缺失、损坏或超过 30 天保留期时必须提升版本；**空 runner 绝对不代表首次发布**，不得盲目重新运行旧发布。本地与 Actions 严禁同时操作同一候选。
+   - **空 runner 绝对不代表首次发布**。恢复包缺失、损坏或超过 30 天保留期时必须提升版本。唯一例外是同一次 `push` Run 在提交恢复包前失败，且满足下列全部条件，才可点击 `Re-run failed jobs` 从不可变源码 tag 重新执行首次 `prepare`。本地与 Actions 严禁同时操作同一候选。
+     - 当前 Run ID 和 attempt 必须是正整数。若 API 显示当前 Run 已有更高的 attempt，停止检查。跨 Run 或 `workflow_dispatch` 不能重新准备。同批 Catalog 查找关联 CLI 时必须取得已保存的 CLI 恢复包，Catalog 的重跑资格只适用于自身。
+     - 所有受信任 Run 均无精确匹配该候选的 `candidate-*`、`write-intent-*` 或 `final-*` 产物。即使 Run 列表中已有旧归档，若列表遗漏当前重跑的 Run，仍按 ID 直查产物，合并后再选择归档并检查是否过期。精确命名但无法核实 `workflow_run.head_sha` 的产物禁止下载，也会阻止重新准备，包括来自 main 的手动恢复产物。
+     - 当前 Run 此前每个 attempt 的作业均已完成，所有 `publish` 作业严格跳过（`steps: []`、`runner_id: null`），`candidate / prepare` 从未成功且其 `Save the immutable recovery candidate before any remote write` 上传步骤未成功。任一历史证据缺失或 GitHub API 查询失败均停止重新准备。
+   - **只读远端探测超时与瞬态重试**。发布检查与完成核验阶段的 `git ls-remote`、`git fetch` 和 GitHub Actions API GET 每次默认限时 45 秒，若调用方剩余时间更短则以剩余时间为限。GitHub 的 JSON 和 ZIP 响应体读取计入同一次 GET。超时、SSL、DNS、断连、HTTP 429 或 5xx 默认按 `2s → 5s` 退避重试。剩余时间不足以退避后再次读取时立即返回原错误。其他 4xx、认证拒绝、非法 JSON 和摘要冲突立即失败。`git push` 等写操作绝不接入该只读重试。
 
 ---
 
@@ -216,7 +202,7 @@ pnpm release -- beta --all --cli-bump patch --catalog-bump patch --plugin <plugi
 - **Catalog-only 不编译 Go**。
 - 缺少可用渠道 CLI、渠道不符、五包不完整或能力不支持时，**必须先发布对应渠道 CLI**；不跨渠道回退，也不使用当前未发布的源码 CLI。
 - 所选 CLI 用于本次 Catalog 的 build、validate、物化 smoke 和 publisher；Catalog 内容仍来自本次源码。
-- Catalog-only 从 npm 取得固定工具时，重新验证 metadata，并对短暂读取失败作有总时限的只读重试（不执行 publish，不增加持久状态）。
+- Catalog-only 从 npm 取得固定工具时，metadata 读取、CLI 完成 tag 核验与五包下载共用默认 120 秒总时限。完成 tag 的单次 Git 读取仍遵守 45 秒默认上限。只读重试不执行 publish，不增加持久状态。
 - 重新验证候选 CLI 的精确 version/head 完成 tag：在恢复、替换 prepared release 或写入 Catalog 前，重新核验该完成 tag。完成 tag 仅证明上传成功，不保证 npm registry 传播，亦不多次重复下载。
 
 ---
@@ -261,7 +247,7 @@ pnpm release -- beta --all --cli-bump patch --catalog-bump patch --plugin <plugi
 
 #### 6.1.3 Actions 上的修复操作
 
-- **同 Run 一键重跑（首选）**：当 `Release CLI` 的 `publish` 作业因瞬态故障重试耗尽或其他可恢复原因失败后，直接在该失败运行页点击 `Re-run failed jobs`。工作流跳过已通过的验证矩阵，自动识别同 Run 发布历史并切入 `same-run-repair`，按原不可变候选逐包核验已有包、按拓扑序补发缺失包、幂等补推 `cli-v<version>`，完成后下游 `catalog` 作业自动接续同批 Catalog。
+- **同 Run 一键重跑（首选）**：当 `Release CLI` 在准备前（`inspection`、`native` Windows 资格或 `prepare` 上传恢复包之前）因瞬态故障失败时，直接点击 `Re-run failed jobs` 会在核实此前 attempt 未提交过候选且从未进入 `publish` 后自动重新准备并走完完整验证与发布；当 `publish` 作业因瞬态故障重试耗尽或其他可恢复原因失败后，点击 `Re-run failed jobs` 会跳过已通过的验证矩阵，自动识别同 Run 发布历史并切入 `same-run-repair`，按原不可变候选逐包核验已有包、按拓扑序补发缺失包、幂等补推 `cli-v<version>`，完成后下游 `catalog` 作业自动接续同批 Catalog。
 - **跨 Run 显式修复**：跨不同运行不会静默自动修复；若需另起新运行修复，或在 Sigstore/Rekor 持续故障下启用应急 `disable_provenance`，在 `main` 上触发 `workflow_dispatch`（失败日志会打印精确命令）：
   ```sh
   gh workflow run release-cli.yml --ref main -f mode=repair-cli -f tag=<release/cli/v...>
@@ -280,7 +266,7 @@ Catalog 发布使用版本作用域的 Publication Journal 状态机（`.aw/publ
 
 1. **同计划恢复命令**：
    - 本地已有待恢复的 Catalog plan 时，使用原渠道的 `pnpm release <beta|release> --catalog` 续跑。命令核验原 prepared descriptor、五包和 journal，并使用原工具验证同一 plan，不再查询浮动标签。
-   - 在 Actions 中选择 `resume` 工作流并填写原 tag，继续原 plan；当受信任历史 attempt 已全量通过 `prepare` 与 7 项候选 smoke 时，`prepare` 校验归档 SHA-256 后直接跳过重复 smoke 矩阵进入发布。
+   - 在 Actions 中，若 `Release Catalog` 在 `inspection` 或 `prepare` 上传恢复包之前因偶发故障失败，可直接在该失败运行页点击 `Re-run failed jobs` 重新准备；若已生成恢复包并进入后续阶段，可同 Run 重跑或在 Actions 中选择 `resume` 工作流并填写原 tag 继续原 plan（当受信任历史 attempt 已全量通过 `prepare` 与 7 项候选 smoke 时，`prepare` 校验归档 SHA-256 后直接跳过重复 smoke 矩阵进入发布）。
    - 若同批 CLI 尚未完成，先用 `--repair-cli` 或 `--repair-cli-tag` 修复 CLI，再恢复 Catalog；完成检查失败会保留原 CLI repair 材料。
 2. **改动计划必须提升版本**：
    若修改了源码、调整了插件列表或重新打包生成了不同 Plan，必须提升 Catalog 版本号。若要同时发布新 CLI 或修改插件，先提升 Catalog version，再使用 `--all` 或 `--plugin` 创建新候选。
@@ -299,7 +285,7 @@ Catalog 发布使用版本作用域的 Publication Journal 状态机（`.aw/publ
 为确保发版自动化在真实网络中断或部分失败时能够可靠收敛，发布相关测试采用严格的环境隔离与风险分层：
 
 - **隔离测试环境**：发布自动化测试一律使用本地 bare Git remote 与假 GitHub API 桩（fake GitHub API），**严禁写真实 `origin`，严禁访问真实 official 远端或真实 npm registry**。
-- **覆盖范围**：必须全面覆盖参数互斥、白名单元数据 commit、所选轴远端隔离、空远端首个 beta 候选、所选轴无候选短路、单包瞬态重试白名单与脱敏 stderr 截断、注解 CLI tag 的创建/幂等补发/冲突拒绝、Actions 同 Run 自动对账恢复与跨 Run 拦截、`final_digest` 上传门禁、不可变候选验证复用及工作流 YAML 合同同步、以及 Catalog publication journal 的状态流转。
+- **覆盖范围**：必须全面覆盖参数互斥、白名单元数据 commit、所选轴远端隔离、空远端首个 beta 候选、所选轴无候选短路、单包瞬态重试白名单与脱敏 stderr 截断、只读远端 Git/GitHub API 超时与瞬态重试、注解 CLI tag 的创建/幂等补发/冲突拒绝、Actions 同 Run 准备前重跑放行与 fail-closed 拦截（含遗留 `write-intent-*` 与上传步骤 YAML 合同）、Actions 同 Run 自动对账恢复与跨 Run 拦截、`final_digest` 上传门禁、不可变候选验证复用及工作流 YAML 合同同步、以及 Catalog publication journal 的状态流转。
 - **发布风险到最低证据映射表**：
 
 | 发布风险场景 | 最低验证层级与证据要求 |

@@ -16,19 +16,6 @@ import { repoRoot, isolatedEnvironment, prepareEnvironment, renderPackage, execu
 import { waitForRpcGroupExit } from './native-platform-rpc.mjs';
 import { observeNativeWorkingDirectory, readSkills as readPublicSkills } from './native-platform-public-aw.mjs';
 import { assertMixedInstallReceipt, mixedNativeInstallIntervals } from './native-platform-public-batch.mjs';
-import './native-platform-process-names.test.mjs';
-import './native-platform-marker-confirmations.test.mjs';
-import './native-platform-process-query-timings.test.mjs';
-import './native-platform-acquisition.test.mjs';
-import './native-platform-copilot-skills.test.mjs';
-import './native-platform-copilot-grok-manual.test.mjs';
-import './native-platform-linux-environment.test.mjs';
-import './native-platform-grok-bootstrap.test.mjs';
-import './native-platform-managed-trace.test.mjs';
-import './native-platform-public-state.test.mjs';
-import './native-platform-opencode.test.mjs';
-import './native-platform-opencode-public.test.mjs';
-import './native-platform-codex-behavior.test.mjs';
 
 // A failed unit must release its slot, even when a sibling has not finished.
 test('bounds active qualification units and drains independent work after a failure', async () => {

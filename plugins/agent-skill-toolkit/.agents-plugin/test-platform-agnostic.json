@@ -1,3 +1,4 @@
 [
+  "scripts/contract.test.mjs",
   "scripts/tooling.test.mjs"
 ]

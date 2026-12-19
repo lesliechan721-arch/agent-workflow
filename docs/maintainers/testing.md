@@ -30,9 +30,8 @@
 | Performance gate | `pnpm test:perf:gate` | 核验正式构建、确定性工作量、冷启动模块边界和 fast unit wall-time |
 | 离线 A/B | `pnpm perf:compare --base <A> --candidate <B>` | 在本机交错运行两份正式构建并报告退坡 |
 | Smoke | 见下方命令表 | 真实 build、stage、pack、fetch 和插件脚本产物 |
-| Native qualification | `pnpm qualification:codex-project-native` | 显式验证精确 Codex CLI 的 shared native 与 project activation 行为；不进入普通测试或构建 |
-| Native performance qualification | `pnpm qualification:codex-native-performance` | 显式验证精确 Codex CLI 的 scoped list、隔离本地安装和中位数预算；不进入普通测试或构建 |
-| 历史 Portable provider qualification | `pnpm qualification:project-skills-provider` | 仅保留旧第三方 provider 的历史资格，不证明当前 AW 自有 writer 或客户端加载行为 |
+| Qualification harness | `pnpm test:qualification:harness` | 并发运行全部 20 个离线资格 harness 测试文件（`scripts/qualification/*.test.mjs`，含 `native-platform*` 与 `windows-job-containment`），纳入常规 Linux Node 24 unit CI；仅验证 runner 与收尾逻辑，不提供真实客户端或 Windows 支持证据 |
+| Native qualification | `pnpm qualification:native-platforms` | 在隔离环境中运行无认证多平台真实客户端资格；不进入普通测试或构建 |
 | Windows Job qualification | `pnpm qualification:windows-job` | 在真实 Windows x64/arm64 主机验证 Eval 与插件两种 Job；tag 发布 smoke 必须运行，普通本地 test/build 不运行 |
 | Plugin test | `pnpm plugin:test <plugin> \| --all`（已 build 用 `plugin:test:built`，降噪加 `--progress summary`） | 插件自己的确定性 Node 测试 |
 | Model eval | 见所属插件与 [Review 与 Eval 架构说明](architecture/review-eval.md) | 需要模型理解、判断、路由或完成任务的语义合同；不进入普通 CI |
@@ -54,13 +53,7 @@
 | `pnpm test:release:automation` | 在已有正式 build 后验证精确 source tag、临时 bare remote、artifact 恢复与真实 smoke harness 边界；不访问官方发布目标 |
 | `pnpm test:smoke:fetch` | 通过本地 bare Git remote 校验 publish、fetch 和 Git provider 消费；复用 publish catalog smoke |
 | `pnpm test:smoke:plugin-scripts` | 校验真实插件脚本 staging、依赖闭包和 bundle 布局 |
-| `pnpm test:qualification:codex-project-native:harness` | 使用 fake executable 验证 qualification harness 的解析、隔离、脱敏、精确版本门禁和 schema；不提供 native 支持证据 |
-| `pnpm qualification:codex-project-native` | 使用 PATH 中精确 `codex-cli 0.151.0` 运行离线真实 qualification，并输出单个 schema 1 JSON report |
-| `pnpm test:qualification:codex-native-performance:harness` | 使用 fake executable 验证两个版本的参数、隔离、缺失 binary 和报告合同；不提供真实性能证据 |
-| `pnpm qualification:codex-native-performance` | 使用显式提供的精确 `0.151.0` 或 `0.153.0` binary，运行五次本地 native plugin 安装并输出 schema 1 JSON report |
-| `pnpm test:qualification:project-skills-provider:harness` | 使用 fake provider 验证资格 runner 本身；不提供真实安装或加载证据 |
-| `pnpm qualification:project-skills-provider` | 历史 provider 资格；当前产品使用 AW writer，新测试覆盖真实复制、归属、stale、冲突、离线清理与部分失败，客户端加载须另做精确平台资格 |
-| `pnpm test:qualification:windows-job:harness` | 在非 Windows 主机验证 Eval/plugin qualification 的生产接线、失败和收尾合同；不提供 Windows 支持证据 |
+| `pnpm test:qualification:harness` | 并发运行全部 20 个离线资格 harness 测试文件（`scripts/qualification/*.test.mjs`，含 `native-platform*` 与 `windows-job-containment`），验证资格执行器解析、隔离、脱敏、进程监督与收尾合同；不提供真实客户端或 Windows 支持证据 |
 | `pnpm qualification:windows-job` | 在真实 Windows 主机执行两种 Job 的全部 17 项必需检查，包含 stdio、退出码、快速成功、root/parent/helper 退出、后代、生产 timeout/abort、名称碰撞和 ready 失败；mock 和非 Windows 运行不提供此证据 |
 
 跨平台测试证据必须来自实际 runner；本机通过不表示整个矩阵通过。CI 矩阵与发布验证详情参见 [CI 说明](ci.md)。
@@ -69,25 +62,21 @@
 
 Catalog build 的 unit/integration 必须覆盖第三方公开 `aw dev catalog build` 的默认 advisory，以及官方 strict scanner 对不匹配 requirement 的阻断。`pnpm test:smoke:build` 必须证明官方 `pnpm build` 使用 `--strict-requirements` 语义；`release:verify:catalog:core` 通过该 build 覆盖此门禁。
 
-Codex project native qualification 是显式 suite。它不得由 `pnpm test`、unit、integration、build 或 release 默认链隐式调用。runner 必须覆盖真实用户 home 环境变量，使用自己的临时 Codex home、AW home、项目和本地 marketplace，只执行本地命令，并在成功或失败后清理。报告不得包含真实或临时绝对路径、credential 或 native stderr；退出码反映最低 qualification 合同。报告是一次性兼容性证据，不是 installed ledger。macOS 报告只证明该次 macOS 运行；Windows 必须在 Windows 上独立运行，未运行时保留明确的 evidence gap。
+多平台有限资格证据见 [Native Skills 固定版本记录](../../scripts/qualification/evidence/README.md)。它分别记录宿主发现、scope 隔离与生命周期的实际覆盖，不代替模型调用语义或 AW adapter 端到端验证；历史版本记录不能证明当前版本行为。
 
-新的多平台有限资格证据见 [Native Skills 固定版本记录](../../scripts/qualification/evidence/README.md)。它分别记录宿主发现、scope 隔离与生命周期的实际覆盖，不代替模型调用语义或 AW adapter 端到端验证；0.151.0 等历史 suite 不能证明当前版本行为。
+Harness 的确定性测试（`pnpm test:qualification:harness`）可以使用 fake executable，但 fake 只验证 runner 本身。native kind 的 `supported` 结果、project activation 和 trust 行为只能来自显式真实 qualification。
 
-Harness 的确定性测试可以使用 fake executable，但 fake 只验证 runner 本身。native kind 的 `supported` 结果、project activation 和 trust 行为只能来自显式真实 qualification；无法从 `0.151.0` 离线 JSON 或行为证明的 kind 必须报告 `unsupported`。
-
-Native performance qualification 必须通过 `CODEX_QUALIFICATION_VERSION` 选择 `0.151.0` 或 `0.153.0`，并通过 `CODEX_QUALIFICATION_CLI` 提供本机已有的精确 binary。runner 不自动下载。每个 sample 使用新的临时 home、项目和 local marketplace。两个版本都验证 marketplace-scoped JSON list；`0.153.0` 还要求该 local list 在阻断 proxy 时成功。代表性 local native install 的五次同机中位数必须低于 15 秒（`<15000ms`）。binary 缺失或版本不精确时必须报告未运行或失败，不能用 fake harness 代替。
-
-Windows 工具的确定性测试使用显式 reader context、隔离的包依赖目录和真实临时目录，验证协议与平台选择、从各自消费包（CLI / Eval）自身依赖解析、文件缺失、optional dependency 缺失恢复提示，以及 required 失败不启动消费者。通用包 tarball 检查无 EXE、精确版本依赖及平台包 os/cpu metadata。候选安装 smoke 验证实际 helper 可解析和调用；npm 安装退出 0 不能代替 optional dependency 完整性检查。纯 Node 的 `native-tools/**/*.test.*` 契约测试（如 `native-tools/windows-job/windows-job-helper-artifacts.test.mjs`，可单独运行 `pnpm native:windows-job:test`）同时纳入 `pnpm test:workers`、`pnpm test:unit` 与 `pnpm test`，并由 `scripts/test/root-test-coverage.test.mjs` 守卫防漏接。
+Windows 工具的确定性测试使用显式 reader context、隔离的包依赖目录和真实临时目录，验证协议与平台选择、从各自消费包（CLI / Eval）自身依赖解析、文件缺失、optional dependency 缺失恢复提示，以及 required 失败不启动消费者。通用包 tarball 检查无 EXE、精确版本依赖及平台包 os/cpu metadata。候选安装 smoke 验证实际 helper 可解析和调用；npm 安装退出 0 不能代替 optional dependency 完整性检查。纯 Node 的 `native-tools/**/*.test.*` 契约测试（如 `native-tools/windows-job/windows-job-helper-artifacts.test.mjs`，可单独运行 `pnpm native:windows-job:test`）同时纳入 `pnpm test:workers`、`pnpm test:unit` 与 `pnpm test`，并由 `pnpm check:test-wiring` 与 `scripts/check-test-wiring.test.mjs` 双锁守卫防漏接。
 
 Windows Job 显式生产资格使用 `pnpm native:windows-job:prepare` 构建当前 CLI 版本的两架构候选，`pnpm native:windows-job:reproduce` 按固定 Go 版本、固定环境和隔离 Go cache 重建，逐字节比较。真实 x64/arm64 runner 从本次 candidate 解包适用平台包，运行 `pnpm qualification:windows-job` 及 source-candidate 原生插件测试。timeout、AbortSignal、forced helper exit、ACL、Job 分配、进程身份和后代回收均须通过对应真实入口；交叉编译、合成 fixture 或 fake 不能关闭 Windows 资格缺口。平台包随本次 CLI 产品统一发布，没有消费者文本锁或独立发布验证。
 
-发布自动化通过隔离 registry、本地 bare Git remote 与假 GitHub API 验证首次发布五包、单包 `npm publish` 瞬态白名单退避重试（含真实子进程脱敏 stderr 16 KiB 尾部截断、重试前查 npm 与 `treeDigest`/渠道重核、重试撞 `E403` 有界只读可见性等待及非白名单零重试）、部分发布与显式/同 Run 自动对账 repair、跨 Run 拦截不写回 `final-*` artifact、`publicationStarted` 单向置真、local vs Actions 恢复提示、不可变候选验证复用（CLI 双路径与 Catalog）及 `.github/workflows/release-{cli,candidate}.yml` 的 YAML 结构化合同同步，以及 repair 校验的短暂 metadata/归档不可见和时限失败。普通发布与显式/同 Run repair 在上传成功补齐缺失包后均不等待新上传包的远端下载校验；repair 仍须核验已有远端包及上传结果不确定的包，`--repair-cli-tag` 核验全部五包。可见性重试只能读取。Catalog 工具链测试区分同批本地五包、beta-only 和 stable-only，验证恢复使用固定版本与 tarball、渠道错误提前失败、CLI 成功后 Catalog 失败保留 CLI 成功；普通测试不访问真实 registry。
+发布自动化通过隔离 registry、本地 bare Git remote 与假 GitHub API 验证首次发布五包、单包 `npm publish` 瞬态白名单退避重试（含真实子进程脱敏 stderr 16 KiB 尾部截断、重试前查 npm 与 `treeDigest`/渠道重核、重试撞 `E403` 有界只读可见性等待及非白名单零重试）、只读远端 Git (`ls-remote`/`fetch`) 与 GitHub Actions API 的单次超时和剩余预算、HTTP 429 与响应体断流重试、其他 4xx 和无效内容立即失败（写操作零重试）、同 Run `push` 准备前失败重跑放行与 fail-closed 拦截（含缺失或过时的 attempt、遗留 `write-intent-*`、身份不明的产物、当前 Run 产物直查与过期拦截、同批 CLI 恢复包隔离及 `release-candidate.yml` 上传步骤 YAML 合同）、部分发布与显式/同 Run 自动对账 repair、跨 Run 拦截不写回 `final-*` artifact、`publicationStarted` 单向置真、local vs Actions 恢复提示、不可变候选验证复用（CLI 双路径与 Catalog）及 `.github/workflows/release-{cli,candidate}.yml` 的 YAML 结构化合同同步，以及 repair 校验的短暂 metadata/归档不可见和时限失败。普通发布与显式/同 Run repair 在上传成功补齐缺失包后均不等待新上传包的远端下载校验；repair 仍须核验已有远端包及上传结果不确定的包，`--repair-cli-tag` 核验全部五包。可见性重试只能读取。Catalog 工具链测试区分同批本地五包、beta-only 和 stable-only，验证恢复使用固定版本与 tarball、渠道错误提前失败、CLI 成功后 Catalog 失败保留 CLI 成功；普通测试不访问真实 registry。
 
 含 `buildImports` 或 `skillRuntimeFiles.import` 的 synthetic fixture 必须显式构造同一 source set 的 catalog runtime resolver。`plugin:test` 和 eval materialization 通过真实入口验证 resolver 注入；单插件 helper 缺 resolver 的 fail-closed 行为在最低 unit 层验证，不建立 sibling layout fallback。
 
 ## 插件测试与 Native Mode
 
-通用插件测试入口为 `pnpm plugin:test <plugin>`（单插件）或 `pnpm plugin:test --all`（全部插件）。已完成正式 build 后可使用 `pnpm plugin:test:built` 及相同参数直接运行已有产物，不重复编译；日常入口仍先编译。本仓维护官方插件时优先使用 `pnpm plugin:test <plugin>` / `pnpm plugin:test:built <plugin>`：不要用全局 `PATH` 中的 `aw` 验证本仓改动，也不要对含 `scripts.node.build` 构建生成物的插件绕过 `plugin:test` 裸跑源码 `node --test`。需执行 `dev plugin validate/build`、`dev review prepare`（如 `aw-materialize` 流程）等 CLI 作者命令或单 Skill 静态包检查时，先用 `pnpm build:ensure`（或 `pnpm build`）确保 `packages/cli/dist/` 新鲜（`pnpm aw` 不自动重建），再改用本仓 `pnpm aw dev …`（需要纯 JSON stdout 时用 `pnpm -s aw dev …`，不额外加 `--`）与 `node plugins/agent-skill-toolkit/tooling/src/check-skill.mjs <skill-dir> --format json`，不调用全局 `PATH` `aw` 或用户已安装缓存目录下的脚本。仓库级免构建静态门禁统一入口为 `pnpm check:static`（聚合 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`、`check:orphan-src`、`check:repo-skills`、`check:secret-literals`）。
+通用插件测试入口为 `pnpm plugin:test <plugin>`（单插件）或 `pnpm plugin:test --all`（全部插件）。已完成正式 build 后可使用 `pnpm plugin:test:built` 及相同参数直接运行已有产物，不重复编译；日常入口仍先编译。本仓维护官方插件时优先使用 `pnpm plugin:test <plugin>` / `pnpm plugin:test:built <plugin>`：不要用全局 `PATH` 中的 `aw` 验证本仓改动，也不要对含 `scripts.node.build` 构建生成物的插件绕过 `plugin:test` 裸跑源码 `node --test`。需执行 `dev plugin validate/build`、`dev review prepare`（如 `aw-materialize` 流程）等 CLI 作者命令或单 Skill 静态包检查时，先用 `pnpm build:ensure`（或 `pnpm build`）确保 `packages/cli/dist/` 新鲜（`pnpm aw` 不自动重建），再改用本仓 `pnpm aw dev …`（需要纯 JSON stdout 时用 `pnpm -s aw dev …`，不额外加 `--`）与 `node plugins/agent-skill-toolkit/tooling/src/check-skill.mjs <skill-dir> --format json`，不调用全局 `PATH` `aw` 或用户已安装缓存目录下的脚本。仓库级免构建静态门禁统一入口为 `pnpm check:static`（聚合 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`、`check:orphan-src`、`check:repo-skills`、`check:secret-literals`、`check:test-wiring`；`scripts/check-test-wiring.test.mjs` 同步保留在 `pnpm test:workers` 中对当前真实仓库执行独立接线断言以防守门自失效）。
 
 完成构建后，用 `pnpm plugin:check-skills --plugin decision-kit` 批量物化并检查 antigravity、codex、generic 的 Skill；除多平台运行包校验外，该入口亦对声明静态 `skills` 的插件执行静态源码运行时闭包校验（与 `packages/cli/tests/unit/bundle-layout.test.ts` 复用同一真值实现）。可重复指定 `--plugin`，或用 `--all` 检查全部声明 Skill 或动态组件的官方宿主插件。
 
@@ -95,7 +84,7 @@ Windows Job 显式生产资格使用 `pnpm native:windows-job:prepare` 构建当
 
 - **全新 `git worktree` 独立插件依赖**：`pnpm-workspace.yaml` 仅包含 `packages/*`；在未跑 `pnpm build` / `pnpm plugin:test` 的全新 worktree 中直接运行插件 `node --test` 前，先执行 `pnpm plugins:install -- --offline`（为各插件 manifest 声明的 `scripts.node.packageRoot` 执行 `--ignore-workspace --frozen-lockfile` 安装，避免被根 workspace 接管导致缺 `esbuild` 等依赖）。静态校验全部 `plugins/**/*.mjs`（及最近 `package.json` 声明 `"type": "module"` 的相对 `.js` 目标）语法与相对 ESM 命名导出可执行 `pnpm check:plugin-esm`。
 
-- **目标平台与原生后端是两条独立轴**：未声明的文件按所选目标平台全部执行（默认 `codex`、`claude`，受 staging manifest 支持平台约束）。只有确认不消费目标平台上下文或投影差异的文件，才能在源码插件的 `.agents-plugin/test-platform-agnostic.json` 中列出，例如 `["scripts/runtime.test.mjs"]`。清单为已声明 Node 测试入口的精确插件相对路径数组（使用正斜杠、不带 `./`），不允许 glob；无清单或未列出的新文件仍全平台执行。错列或已删除的路径失败。独立批次只执行一次，不生成或注入目标平台上下文；实际读取 `process.env.AW_PLUGIN_CONTEXT` 或 `process.env.AW_PLUGIN_PLATFORM` 会使对应文件失败，即使捕获错误或试图使用默认值。独立子进程自己提供的测试环境不受此读取限制。日志使用 `platform: "target-platform-agnostic"`。
+- **目标平台与原生后端是两条独立轴**：未声明的文件按所选目标平台全部执行（默认 `codex`、`claude`，受 staging manifest 支持平台约束）。测试运行器在 `event === 'test'` 下对平台无关批次与目标平台批次统一注入经 `realpath` 规范化的 `AW_PLUGIN_SOURCE_ROOT`（指向插件源码目录绝对路径）。只有确认不消费目标平台上下文或投影差异的文件，才能在源码插件的 `.agents-plugin/test-platform-agnostic.json` 中列出，例如 `["scripts/runtime.test.mjs"]`，并改由 `process.env.AW_PLUGIN_SOURCE_ROOT` 定位源码或离线夹具。清单为已声明 Node 测试入口的精确插件相对路径数组（使用正斜杠、不带 `./`），不允许 glob；无清单或未列出的新文件仍全平台执行。错列或已删除的路径失败。独立批次只执行一次，不生成或注入目标平台上下文；实际读取 `process.env.AW_PLUGIN_CONTEXT` 或 `process.env.AW_PLUGIN_PLATFORM` 会使对应文件失败，即使捕获错误或试图使用默认值。独立子进程自己提供的测试环境不受此读取限制。日志使用 `platform: "target-platform-agnostic"`。运行器隔离 bundle 拷贝并守卫 `AW_PLUGIN_CONTEXT`/`AW_PLUGIN_PLATFORM`，但**不在 OS 层对 `sourceRoot` 挂载只读文件系统**；作者测试按公开契约严禁向 `AW_PLUGIN_SOURCE_ROOT` 写文件（详见[插件测试运行器环境合同](../reference/plugin-runtime.md#5-插件测试运行器环境合同scriptstestsnode)）。
 - **原生后端不得随目标平台去重**：对 Windows `preferred` 且就绪的原生工具，适用的 native 与 portable 两组都必须运行，目标平台无关批次仍执行两组；`required` 继续要求本次真实 native 工具。此声明只供源端测试 runner 使用，不改变发布 manifest 或运行时合同。
 
 - **进度与心跳**：插件入口默认（`--progress verbose`）实时输出 `AW_PLUGIN_TEST` 进度，包含插件、目标平台、文件、用例开始/结果、耗时及诊断；运行中每 30 秒输出心跳。需要压缩本地或 Agent 日志行数时可传 `--progress summary`：省略逐用例 `dequeue`/`pass`/`diagnostic` 及通过时的全量 `spec` 输出，保留 `start`、30 秒心跳（附通过/失败/跳过计数）、实时 `fail`、批次 `summary` 与失败时的完整脱敏输出。进度事件在输出前脱敏。
@@ -172,11 +161,8 @@ Skill 和 prompt 的确定性测试只保留结构、模板、平台元数据、
 | 第三方作者公开闭环与 tarball dependency closure | Smoke | `pnpm test:smoke:authoring:external`；它不得通过 monorepo cwd、`NODE_PATH` 或 workspace symlink 取得依赖 |
 | Build、bundle、staging、Git publisher 或 tarball | Smoke | 对应 build、plugin-scripts、catalog stage/publish 或 CLI pack smoke |
 | 公开 JSON 或 schema | Unit + Integration | 对应 schema 测试、CLI JSON harness，并同步架构和消费者文档；涉及 `packages/plugin-core` 契约类型或 manifest schema 时补跑 `pnpm test:types` |
-| Codex shared native/project activation qualification | 独立 qualification | `pnpm test:qualification:codex-project-native:harness`，并在支持的本机运行 `pnpm qualification:codex-project-native`；Windows 未实跑时必须报告证据缺口 |
-| 无认证 Native 托管资格 | 独立 qualification | build 后运行 `pnpm test:qualification:native-platforms:harness`，有精确 binary 时运行 `pnpm qualification:native-platforms`；`--public-aw` 要求受支持客户端的真实公开生命周期、v2 状态与原生作用域证据，继续使用生产 profile。远端矩阵、边界及报告见 [CI 无认证资格](ci.md#6-无认证-native-客户端资格)。Harness 不能替代真实客户端结果 |
+| 无认证 Native 托管资格 | 独立 qualification | build 后运行 `pnpm test:qualification:harness`，有精确 binary 时运行 `pnpm qualification:native-platforms`；`--public-aw` 要求受支持客户端的真实公开生命周期、v2 状态与原生作用域证据，继续使用生产 profile。远端矩阵、边界及报告见 [CI 无认证资格](ci.md#6-无认证-native-客户端资格)。Harness 不能替代真实客户端结果 |
 | 宿主命令权限 | Unit + Integration + 独立资格 | 用公开 AW 入口验证 Review、配置写入、归属和撤回。交互资格在固定客户端的新会话中先观测基线，再核对 `allow`、`ask`、`deny`、启动次数与作用域。保存版本、OS、AW 构建及配置摘要。仅能读取配置或停在登录页时记录实际范围。候选变化后重做受影响的观察。已有证据及其复用边界见[命令权限资格记录](../../scripts/qualification/evidence/README.md#命令权限资格)。 |
-| Codex native 性能与版本合同 | Unit + Integration + 独立 qualification | Codex observation/native CLI 定向 unit、grouped write 与 Git batch integration、`pnpm test:qualification:codex-native-performance:harness`；有精确 binary 时分别运行两个版本的 `pnpm qualification:codex-native-performance`，缺失版本必须报告证据缺口 |
-| User/Project Portable provider 行为 | 独立 qualification + Unit/Integration | 定向恢复测试与 `pnpm test:qualification:project-skills-provider:harness`；支持的本机运行 `pnpm qualification:project-skills-provider`，记录固定版本、OS、scope、Agent、lock、内容和失败证据，其他平台实测待补，不以实测范围建立 OS/架构门禁 |
 
 所有 `packages/*`、`scripts/*` 或 `plugins/*` 代码改动交付前运行 `pnpm check:static`（对齐 `ci.yml` unit 必过门禁）；所有文档或代码改动最后运行 `git diff --check`。
 

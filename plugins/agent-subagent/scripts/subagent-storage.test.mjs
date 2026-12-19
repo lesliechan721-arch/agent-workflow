@@ -15,6 +15,7 @@ import { safeSpawn } from '../commands/scripts/runtime/platform.mjs';
 import { waitRuns, readRun } from '../commands/scripts/runtime/commands.mjs';
 import { selectExecution } from '../commands/scripts/runtime/plan.mjs';
 import { executionConfiguration, prepareRun, prepareResume, prepareRecover } from '../commands/scripts/runtime/runner.mjs';
+import { DEFAULT_LOCAL_STOP_TIMEOUT_MS, runWorker } from '../commands/scripts/worker.mjs';
 
 const require = createRequire(import.meta.url);
 const scanEntrypoint = require.resolve('../commands/scripts/scan-expired.mjs');
@@ -383,7 +384,7 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
 }
 `;
 
-async function installWorkerFixture(t) {
+async function installWorkerFixture(t, { localStopTimeoutMs } = {}) {
   const homeRoot = await temporaryHome(t);
   const runtime = path.join(homeRoot, 'runtime');
   const workspace = path.join(homeRoot, 'work');
@@ -392,9 +393,10 @@ async function installWorkerFixture(t) {
   await fs.writeFile(adapter, adapterSource);
   const worker = path.join(runtime, 'scripts', 'worker.mjs');
   const workerModule = new URL('../commands/scripts/worker.mjs', import.meta.url).href;
+  const workerOptions = localStopTimeoutMs === undefined ? '' : `, { localStopTimeoutMs: ${JSON.stringify(localStopTimeoutMs)} }`;
   await fs.writeFile(worker, `import { runWorker } from ${JSON.stringify(workerModule)};
 process.umask(0o077);
-await runWorker(process.argv[3]);
+await runWorker(process.argv[3]${workerOptions});
 `);
   await fs.writeFile(path.join(runtime, 'assets', 'task-instructions.md'), 'Fixture instructions.');
   const runtimeSnapshot = { resourceRoot: runtime, installedIdentity: identity, values: { subagentCommands: [
@@ -518,21 +520,25 @@ nativeTest('runner applies communication defaults independently to run and resum
     status: 'recovered', turnStatus: 'completed', text: '回拉完成' });
 });
 
-nativeTest('worker keeps the complete answer through independent close failures', { timeout: 65000 }, async (t) => {
+nativeTest('worker keeps the complete answer through independent close failures', { timeout: 35000 }, async (t) => {
+  assert.equal(DEFAULT_LOCAL_STOP_TIMEOUT_MS, 30_000);
+  await assert.rejects(() => runWorker('/nonexistent', { localStopTimeoutMs: 2_147_483_648 }), RangeError);
   const cases = [
     ['stderr', 'diagnosticLimitExceeded'], ['nonzero', 'adapterExitNonzero'], ['timeout', 'localStopTimeout'],
     ['scratch', 'scratchCleanupFailed'], ['invalid-final', 'adapterResultInvalid'], ['mirror', 'mirrorOutputFailed'],
     ['fallback', undefined],
   ];
-  await Promise.all(cases.map(([mode, code]) => t.test(mode, async (sub) => {
-    const setup = await installWorkerFixture(sub);
+  await Promise.all(cases.map(([mode, code]) => t.test(mode, mode === 'timeout' ? { timeout: 15000 } : {}, async (sub) => {
+    const setup = await installWorkerFixture(sub, mode === 'timeout' ? { localStopTimeoutMs: 500 } : undefined);
     const { run, exited, outputFile, release } = await launchFixture(sub, setup, mode);
     await waitForText(path.join(run.directory, 'draft.md'), '草稿 [redacted]');
     const answerPath = path.join(run.directory, 'answer.md');
     if (mode !== 'fallback') await waitForText(answerPath, '答案 [redacted]');
     else assert.equal(await absent(answerPath), true);
+    const releasedAt = performance.now();
     await release();
     assert.deepEqual(await exited, [0, null]);
+    if (mode === 'timeout') assert.ok(performance.now() - releasedAt < 15000);
     assert.equal(await fs.readFile(answerPath, 'utf8'), '答案 [redacted]');
     const observed = await store.observeRun(setup.context, await store.openRun(setup.context, run.handle));
     const { result, answer } = observed;

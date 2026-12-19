@@ -7,7 +7,8 @@ import { test } from 'node:test';
 import { parse } from 'yaml';
 
 import {
-  canReuseCandidateVerification, findRecoveryArtifact, readRemoteCompletion, resolveCliPublicationMode,
+  CANDIDATE_UPLOAD_STEP_NAME, canReuseCandidateVerification, findRecoveryArtifact, githubRequest,
+  readRemoteCompletion, resolveCliPublicationMode,
   REQUIRED_CANDIDATE_PLUGIN_JOBS, REQUIRED_CANDIDATE_PREPARE_JOB, REQUIRED_CANDIDATE_SMOKE_JOBS,
   REQUIRED_MAIN_CI_JOBS,
 } from './actions-inspection.mjs';
@@ -159,6 +160,399 @@ test('a manual recovery without its saved candidate cannot prepare the version a
   await assert.rejects(findRecoveryArtifact(candidate, {
     env: { ...env, GITHUB_EVENT_NAME: 'workflow_dispatch' }, githubRequest: api([], [], []),
   }), /no complete recovery artifact/u);
+});
+
+const uploadStepName = CANDIDATE_UPLOAD_STEP_NAME;
+const skippedPublishJob = {
+  name: 'publish',
+  status: 'completed',
+  conclusion: 'skipped',
+  steps: [],
+  runner_id: null,
+};
+const skippedPrepareJob = {
+  name: REQUIRED_CANDIDATE_PREPARE_JOB,
+  status: 'completed',
+  conclusion: 'skipped',
+  steps: [],
+  runner_id: null,
+};
+const preUploadFailedPrepareJob = {
+  name: REQUIRED_CANDIDATE_PREPARE_JOB,
+  status: 'completed',
+  conclusion: 'failure',
+  runner_id: 1000018621,
+  steps: [
+    { name: 'Inspect source, earlier runs, exact artifacts and remote state', status: 'completed', conclusion: 'failure' },
+    { name: uploadStepName, status: 'completed', conclusion: 'skipped' },
+  ],
+};
+
+test('same-run push retry allows fresh preparation when earlier attempts never committed a candidate or entered publication', async () => {
+  const pushAttempt2 = { ...env, GITHUB_EVENT_NAME: 'push', GITHUB_RUN_ATTEMPT: '2' };
+  const allowedPreviousJobs = [
+    [preUploadFailedPrepareJob, skippedPublishJob],
+    [skippedPrepareJob, skippedPublishJob],
+    [{
+      ...preUploadFailedPrepareJob,
+      steps: [{ name: uploadStepName, status: 'completed', conclusion: 'failure' }],
+    }, skippedPublishJob],
+    [{
+      name: REQUIRED_CANDIDATE_PREPARE_JOB,
+      status: 'completed',
+      conclusion: 'cancelled',
+      steps: [],
+      runner_id: 0,
+    }, skippedPublishJob],
+  ];
+  for (const jobs of allowedPreviousJobs) {
+    const logs = [];
+    const result = await findRecoveryArtifact(candidate, {
+      env: pushAttempt2,
+      githubRequest: api([], jobs),
+      log: (line) => logs.push(line),
+    });
+    assert.deepEqual(result, {
+      recovery_run: '',
+      recovery_artifact: '',
+      recovery_digest: '',
+      recovery_final: 'false',
+      recovery_archive: 'candidate.tar',
+    });
+    assert.equal(logs.length, 1);
+  }
+
+  // Multi-attempt chain (attempt 3) requires every prior attempt (1 and 2) to be pre-artifact.
+  const queriedAttempts = [];
+  const multiAttemptResult = await findRecoveryArtifact(candidate, {
+    env: { ...env, GITHUB_EVENT_NAME: 'push', GITHUB_RUN_ATTEMPT: '3' },
+    log() {},
+    githubRequest: async (endpoint) => {
+      const match = /\/attempts\/(\d+)\/jobs/u.exec(endpoint);
+      if (match) {
+        queriedAttempts.push(Number(match[1]));
+        return { json: async () => ({ jobs: match[1] === '1' ? [skippedPrepareJob, skippedPublishJob] : [preUploadFailedPrepareJob, skippedPublishJob] }) };
+      }
+      return { json: async () => endpoint.includes('/artifacts') ? { artifacts: [] } : { workflow_runs: [{ ...run, run_attempt: 3 }] } };
+    },
+  });
+  assert.equal(multiAttemptResult.recovery_artifact, '');
+  assert.deepEqual(queriedAttempts.sort(), [1, 2]);
+});
+
+test('missing recovery artifacts fail closed when any prior attempt may have committed a candidate, entered publication, or lacks evidence', async () => {
+  const pushAttempt2 = { ...env, GITHUB_EVENT_NAME: 'push', GITHUB_RUN_ATTEMPT: '2' };
+  const blockedJobSets = [
+    [],
+    [preUploadFailedPrepareJob],
+    [skippedPublishJob],
+    [{
+      name: REQUIRED_CANDIDATE_PREPARE_JOB,
+      status: 'completed',
+      conclusion: 'success',
+      runner_id: 99,
+      steps: [{ name: uploadStepName, status: 'completed', conclusion: 'success' }],
+    }, skippedPublishJob],
+    [{
+      ...preUploadFailedPrepareJob,
+      steps: [{ name: uploadStepName, status: 'completed', conclusion: 'success' }],
+    }, skippedPublishJob],
+    [{
+      ...preUploadFailedPrepareJob,
+      steps: [{ name: 'Inspect source, earlier runs, exact artifacts and remote state', status: 'completed', conclusion: 'failure' }],
+    }, skippedPublishJob],
+    [{
+      ...preUploadFailedPrepareJob,
+      status: 'in_progress',
+      conclusion: null,
+    }, skippedPublishJob],
+    [preUploadFailedPrepareJob, { ...skippedPublishJob, conclusion: 'failure', runner_id: 99, steps: [{ name: 'Set up job' }] }],
+    [preUploadFailedPrepareJob, { ...skippedPublishJob, runner_id: 0 }],
+    [preUploadFailedPrepareJob, { ...skippedPublishJob, steps: undefined }],
+  ];
+  for (const jobs of blockedJobSets) {
+    await assert.rejects(
+      findRecoveryArtifact(candidate, { env: pushAttempt2, githubRequest: api([], jobs), log() {} }),
+      /no complete recovery artifact/u,
+      JSON.stringify(jobs),
+    );
+  }
+
+  // Attempt 1 succeeded prepare (artifact later deleted) + Attempt 2 failed prepare -> Attempt 3 must reject.
+  await assert.rejects(findRecoveryArtifact(candidate, {
+    env: { ...env, GITHUB_EVENT_NAME: 'push', GITHUB_RUN_ATTEMPT: '3' },
+    log() {},
+    githubRequest: async (endpoint) => {
+      if (endpoint.includes('/attempts/1/jobs')) {
+        return { json: async () => ({ jobs: [{ name: REQUIRED_CANDIDATE_PREPARE_JOB, status: 'completed', conclusion: 'success', runner_id: 99, steps: [{ name: uploadStepName, status: 'completed', conclusion: 'success' }] }, skippedPublishJob] }) };
+      }
+      if (endpoint.includes('/attempts/2/jobs')) {
+        return { json: async () => ({ jobs: [preUploadFailedPrepareJob, skippedPublishJob] }) };
+      }
+      return { json: async () => endpoint.includes('/artifacts') ? { artifacts: [] } : { workflow_runs: [{ ...run, run_attempt: 3 }] } };
+    },
+  }), /no complete recovery artifact/u);
+
+  // Dangling write-intent artifact (even expired) must block fresh preparation.
+  const danglingWriteIntent = [{
+    id: 77,
+    name: `write-intent-cli-${candidate.version}-12-1`,
+    created_at: '2026-10-15T01:00:00Z',
+    expired: true,
+    workflow_run: { head_sha: candidate.candidateHead },
+  }];
+  await assert.rejects(
+    findRecoveryArtifact(candidate, { env: pushAttempt2, githubRequest: api(danglingWriteIntent, [preUploadFailedPrepareJob, skippedPublishJob]), log() {} }),
+    /no complete recovery artifact/u,
+  );
+  await assert.rejects(
+    findRecoveryArtifact(candidate, { env: { ...env, GITHUB_EVENT_NAME: 'push', GITHUB_RUN_ATTEMPT: '1' }, githubRequest: api(danglingWriteIntent, []), log() {} }),
+    /no complete recovery artifact/u,
+  );
+
+  // Another run or non-push event must still reject even if prior jobs were pre-artifact.
+  await assert.rejects(
+    findRecoveryArtifact(candidate, { env: pushAttempt2, githubRequest: api([], [preUploadFailedPrepareJob, skippedPublishJob], [run, { ...run, id: 15 }]), log() {} }),
+    /no complete recovery artifact/u,
+  );
+  for (const nonPushEvent of ['workflow_dispatch', 'schedule', undefined]) {
+    let queriedJobs = false;
+    await assert.rejects(
+      findRecoveryArtifact(candidate, {
+        env: { ...env, GITHUB_EVENT_NAME: nonPushEvent, GITHUB_RUN_ATTEMPT: '2' },
+        log() {},
+        githubRequest: async (endpoint) => {
+          if (endpoint.includes('/jobs')) queriedJobs = true;
+          return api([], [preUploadFailedPrepareJob, skippedPublishJob])(endpoint);
+        },
+      }),
+      /no complete recovery artifact/u,
+      `event=${String(nonPushEvent)}`,
+    );
+    assert.equal(queriedJobs, false, `event=${String(nonPushEvent)} must reject before inspecting jobs`);
+  }
+
+  // Invalid GITHUB_RUN_ATTEMPT must fail closed rather than silently defaulting to attempt 1.
+  for (const invalidAttempt of [undefined, '', '0', '-1', 'abc']) {
+    await assert.rejects(
+      findRecoveryArtifact(candidate, { env: { ...env, GITHUB_EVENT_NAME: 'push', GITHUB_RUN_ATTEMPT: invalidAttempt }, githubRequest: api([], [preUploadFailedPrepareJob, skippedPublishJob]), log() {} }),
+      /GITHUB_RUN_ATTEMPT/u,
+    );
+  }
+
+  // Eventual consistency: if /runs omits currentRunId on attempt 2, direct artifact lookup still discovers attempt 1's candidate.
+  const directArtifact = { id: 88, name: `candidate-cli-${candidate.version}`, created_at: '2026-10-15T01:00:00Z', expired: false, workflow_run: { head_sha: candidate.candidateHead } };
+  const recovered = await findRecoveryArtifact(candidate, {
+    env: pushAttempt2,
+    log() {},
+    githubRequest: async (endpoint) => ({
+      json: async () => endpoint.includes('/runs/12/artifacts') ? { artifacts: [directArtifact] }
+        : endpoint.includes('/jobs') ? { jobs: [preUploadFailedPrepareJob, skippedPublishJob] }
+          : { workflow_runs: [] },
+    }),
+    readArtifactDigest: async (entry) => { assert.equal(entry.id, 88); return digest; },
+  });
+  assert.equal(recovered.recovery_artifact, '88');
+  assert.equal(recovered.recovery_run, '12');
+
+  // GitHub API failure during job inspection must fail closed (not allow fresh prepare).
+  await assert.rejects(findRecoveryArtifact(candidate, {
+    env: pushAttempt2,
+    log() {},
+    githubRequest: async (endpoint) => {
+      if (endpoint.includes('/jobs')) throw new Error('GitHub API unavailable');
+      return { json: async () => endpoint.includes('/artifacts') ? { artifacts: [] } : { workflow_runs: [run] } };
+    },
+  }), /GitHub API unavailable/u);
+});
+
+test('a newer attempt reported by Actions cannot be omitted from preparation history', async () => {
+  for (const attempt of [1, 2]) {
+    await assert.rejects(findRecoveryArtifact(candidate, {
+      env: { ...env, GITHUB_EVENT_NAME: 'push', GITHUB_RUN_ATTEMPT: String(attempt) },
+      githubRequest: api([], [preUploadFailedPrepareJob, skippedPublishJob], [{ ...run, run_attempt: attempt + 1 }]),
+      log() {},
+    }), /GITHUB_RUN_ATTEMPT/u);
+  }
+});
+
+test('exact artifact names with unverifiable identity block preparation on push and main dispatch', async () => {
+  const dispatch = { ...run, id: 13, event: 'workflow_dispatch', head_branch: 'main', head_sha: 'd'.repeat(40) };
+  for (const owner of [run, dispatch]) {
+    const lookup = (artifact) => findRecoveryArtifact(candidate, {
+      env: { ...env, GITHUB_EVENT_NAME: 'push', GITHUB_RUN_ATTEMPT: '2' }, log() {},
+      githubRequest: async (endpoint) => api(
+        endpoint.includes(`/runs/${owner.id}/`) ? [artifact] : [],
+        [preUploadFailedPrepareJob, skippedPublishJob], [run, dispatch],
+      )(endpoint),
+      readArtifactDigest: async () => assert.fail('unverified artifact must not be downloaded'),
+    });
+    for (const name of [
+      `candidate-cli-${candidate.version}`, `final-cli-${candidate.version}-${owner.id}-1`,
+      `write-intent-cli-${candidate.version}-${owner.id}-1`,
+    ]) {
+      for (const identity of [{}, { workflow_run: null }, { workflow_run: { head_sha: 'e'.repeat(40) } }]) {
+        await assert.rejects(lookup({ name, ...identity }), /no complete recovery artifact/u, name);
+      }
+      assert.equal((await lookup({ name: `${name}-other` })).recovery_artifact, '');
+    }
+  }
+});
+
+test('a missing current push run still contributes its final archive and expiry before an older candidate', async () => {
+  const final = { ...initial, id: 92, name: `final-cli-${candidate.version}-12-1` };
+  const options = {
+    env: { ...env, GITHUB_EVENT_NAME: 'push', GITHUB_RUN_ATTEMPT: '2' },
+    runs: [prior], readArtifactDigest: async () => digest,
+  };
+  const recovered = await findRecoveryArtifact(candidate, { ...options, githubRequest: api([final]) });
+  assert.equal(recovered.recovery_run, '12');
+  assert.equal(recovered.recovery_archive, 'final.tar');
+  await assert.rejects(findRecoveryArtifact(candidate, {
+    ...options, githubRequest: api([{ ...final, expired: true }]),
+  }), /expired/u);
+});
+
+test('numeric and string run IDs reuse the same artifact evidence on listed and direct reads', async () => {
+  for (const key of [12, '12']) {
+    const artifactsByRun = new Map([[key, [initial]]]);
+    for (const runs of [[], [run]]) {
+      const result = await findRecoveryArtifact(candidate, {
+        env: { ...env, GITHUB_EVENT_NAME: 'push', GITHUB_RUN_ATTEMPT: '2' },
+        runs, artifactsByRun, readArtifactDigest: async () => digest,
+        githubRequest: async () => assert.fail('unexpected second request for cached artifacts'),
+      });
+      assert.equal(result.recovery_artifact, '84');
+      assert.equal(artifactsByRun.size, 1);
+    }
+  }
+});
+
+test('GitHub 429 and a truncated 200 JSON body share one retry budget and the remaining deadline', async (t) => {
+  const signals = t.mock.method(AbortSignal, 'timeout');
+  let now = 1000;
+  let calls = 0;
+  const result = await findRecoveryArtifact(candidate, {
+    env, runs: [run], githubTimeoutMs: 80, deadlineAt: 1100, now: () => now,
+    githubRetryDelaysMs: [30, 20], sleep: async (ms) => { now += ms; }, log() {},
+    fetch: async () => {
+      calls += 1;
+      if (calls === 1) return { ok: false, status: 429 };
+      if (calls === 2) return { ok: true, status: 200, json: async () => { throw new TypeError('terminated'); } };
+      return Response.json({ artifacts: [] });
+    },
+  });
+  assert.equal(result.recovery_artifact, '');
+  assert.equal(calls, 3);
+  assert.deepEqual(signals.mock.calls.map(({ arguments: args }) => args[0]), [80, 70, 50]);
+});
+
+test('GitHub requests reject invalid time limits before fetch', async () => {
+  for (const invalid of [0, -1, NaN, Infinity, null]) {
+    for (const field of ['githubTimeoutMs', 'timeoutMs', 'deadlineAt']) {
+      await assert.rejects(githubRequest('/runs', {
+        [field]: invalid, fetch: async () => assert.fail('unexpected fetch'),
+      }), /timeoutMs|deadlineAt/iu);
+    }
+  }
+});
+
+test('GitHub ZIP GET retries body timeouts and socket errors but never a digest conflict', async () => {
+  let calls = 0;
+  const delays = [];
+  await assert.rejects(findRecoveryArtifact(candidate, {
+    env, runs: [{ ...run, candidateArtifacts: [{ ...initial, digest }] }],
+    githubRetryDelaysMs: [10, 20, 30], sleep: async (ms) => delays.push(ms), log() {},
+    githubRequest: async (endpoint) => {
+      assert.match(endpoint, /\/artifacts\/84\/zip$/u);
+      calls += 1;
+      return { arrayBuffer: async () => {
+        if (calls === 1) throw new DOMException('read stalled', 'TimeoutError');
+        if (calls === 2) throw new TypeError('disconnected', { cause: { code: 'UND_ERR_SOCKET' } });
+        return Buffer.from('wrong archive');
+      } };
+    },
+  }), /digest does not match/u);
+  assert.equal(calls, 3);
+  assert.deepEqual(delays, [10, 20]);
+});
+
+test('GitHub JSON syntax errors are permanent even when the malformed text mentions a network error', async () => {
+  let calls = 0;
+  await assert.rejects(findRecoveryArtifact(candidate, {
+    env, runs: [run], githubRetryDelaysMs: [0, 0], log() {},
+    githubRequest: async () => {
+      calls += 1;
+      return { json: async () => { throw new SyntaxError('Unexpected token "fetch failed"'); } };
+    },
+  }), SyntaxError);
+  assert.equal(calls, 1);
+});
+
+test('githubRequest retries transient 5xx, 429, and network errors but fails immediately on 4xx refusals', async () => {
+  let attempts = 0;
+  const delays = [];
+  const response = await githubRequest('/repos/owner/repo/actions/runs', {
+    env: { GH_TOKEN: 'ghp_secretTokenValue' },
+    githubRetryDelaysMs: [10, 20, 30],
+    sleep: async (ms) => { delays.push(ms); },
+    log() {},
+    fetch: async () => {
+      attempts += 1;
+      if (attempts === 1) return { ok: false, status: 503 };
+      if (attempts === 2) throw new TypeError('fetch failed');
+      if (attempts === 3) return { ok: false, status: 429 };
+      return { ok: true, status: 200, json: async () => ({ workflow_runs: [] }) };
+    },
+  });
+  assert.equal(response.status, 200);
+  assert.equal(attempts, 4);
+  assert.deepEqual(delays, [10, 20, 30]);
+
+  for (const status of [401, 403, 404]) {
+    let calls = 0;
+    await assert.rejects(githubRequest('/repos/owner/repo/actions/runs', {
+      env: { GH_TOKEN: 'ghp_secretTokenValue' },
+      githubRetryDelaysMs: [10, 20],
+      sleep: async () => assert.fail(`must not retry HTTP ${status}`),
+      log() {},
+      fetch: async () => { calls += 1; return { ok: false, status }; },
+    }), new RegExp(`\\(${status}\\)`, 'u'));
+    assert.equal(calls, 1);
+  }
+});
+
+test('readRemoteCompletion retries transient git SSL timeout and fails immediately on permanent errors', async () => {
+  const ref = `refs/tags/cli-v${candidate.version}`;
+  let calls = 0;
+  const delays = [];
+  const completed = await readRemoteCompletion(candidate, {
+    gitRetryDelaysMs: [15, 30],
+    sleep: async (ms) => { delays.push(ms); },
+    log() {},
+    runGit: async () => {
+      calls += 1;
+      if (calls < 3) {
+        throw new Error("fatal: unable to access 'https://github.com/owner/repo/': SSL connection timeout");
+      }
+      return { stdout: `tag-object\t${ref}\n${candidate.candidateHead}\t${ref}^{}\n` };
+    },
+  });
+  assert.equal(completed, true);
+  assert.equal(calls, 3);
+  assert.deepEqual(delays, [15, 30]);
+
+  let permanentCalls = 0;
+  await assert.rejects(readRemoteCompletion(candidate, {
+    gitRetryDelaysMs: [15, 30],
+    sleep: async () => assert.fail('must not retry permanent git errors'),
+    log() {},
+    runGit: async () => {
+      permanentCalls += 1;
+      throw new Error('fatal: Authentication failed');
+    },
+  }), /Authentication failed/u);
+  assert.equal(permanentCalls, 1);
 });
 
 const saved = { recovery_artifact: '84' };
@@ -409,6 +803,10 @@ test('candidate workflow gates the exact 13 checks and still downloads and verif
   assert.equal(verify.run, `node scripts/release/actions-release.mjs unpack --archive "${download.with.path}/$ARCHIVE_NAME" --digest "$CANDIDATE_DIGEST"`);
   assert.equal(verify.env.ARCHIVE_NAME, '${{ steps.inspect.outputs.recovery_archive }}');
   assert.equal(verify.env.CANDIDATE_DIGEST, '${{ steps.inspect.outputs.recovery_digest }}');
+  const uploads = prepare.steps.filter((step) => step.name === CANDIDATE_UPLOAD_STEP_NAME);
+  assert.equal(uploads.length, 1);
+  assert.match(uploads[0].uses ?? '', /^actions\/upload-artifact@/u);
+  assert.equal(uploads[0].with?.name, 'candidate-${{ inputs.product }}-${{ steps.inspect.outputs.version }}');
 });
 
 test('release entry rejects ambiguous arguments before performing work', () => {

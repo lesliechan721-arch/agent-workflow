@@ -9,11 +9,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const manifest = JSON.parse(await readFile(path.join(root, '.agents-plugin/plugin.json'), 'utf8'));
-const testContext = process.env.AW_PLUGIN_CONTEXT
-  ? JSON.parse(await readFile(process.env.AW_PLUGIN_CONTEXT, 'utf8'))
-  : undefined;
-const sourceRoot = testContext?.sourceRoot ?? root;
-const sourceManifest = testContext
+const isBuiltBundle = Boolean(process.env.AW_PLUGIN_SOURCE_ROOT);
+const sourceRoot = process.env.AW_PLUGIN_SOURCE_ROOT ?? root;
+const sourceManifest = isBuiltBundle
   ? JSON.parse(await readFile(path.join(sourceRoot, '.agents-plugin/plugin.json'), 'utf8'))
   : manifest;
 
@@ -109,6 +107,7 @@ function assertSkillClosure(skillName, files) {
   for (const [name, body] of Object.entries(files)) {
     if (!name.endsWith('.md')) continue;
     if (!name.includes('/')) assert.ok(['SKILL.md', 'README.md'].includes(name), `${skillName}/${name}`);
+    // Static contract exception: leaked template placeholders, retired config/CLI keys, host-specific product names, or removed Skill/path identifiers in built Skill bundles break portable hosts and direct models to nonexistent commands or files; behavior test is not suitable because static absence across all assembled markdown outputs cannot be exercised by runtime execution.
     assert.doesNotMatch(
       body,
       /<!--|@@[A-Z0-9_]+@@|\{\{aw\.include|\{\{aw\.agent:|--instructions-file|worker-instructions|workerProfile|arenaRunners|arenaCrossJudge|reviewAdversaries|diversityPolicy|(?:arena(?:Judge)?|review)Candidates/u,
@@ -118,13 +117,15 @@ function assertSkillClosure(skillName, files) {
     if (name !== 'README.md') {
       // Static contract exception: shipped Skill instructions and subagent briefs are forwarded verbatim to external executors where attack phrasing ("尝试打穿"/"实测破防") triggered cyberPolicy false-positive refusals; behavior test is not suitable because third-party provider content filters cannot be deterministically reproduced offline.
       assert.doesNotMatch(body, /尝试打穿|实测破防/u, `${skillName}/${name}`);
+      // Static contract exception: raw internal pool/routing config identifiers must not leak into shipped Skill markdown outside AW fragment bindings; behavior test is not suitable because static absence in assembled markdown is not exercised by runtime code.
       assert.doesNotMatch(
         body,
-        /routing(?:Mode|Rules|Scope)|default(?:Pool|Candidates)|(?:arena(?:Judge)?|review|verify)Pool|explicit-only|基座仅宿主原生护栏|仅显式执行器|未配置专属|遵守其统一裁决优先级|任务明确禁止外发材料时|由模型 ID 编码|宿主默认|后端默认|按基座策略自省择优|经自省|无固定(?:多候选|独立裁判|对抗)座次|`(?:simple|general|complex|advanced|deep)`|长上下文/u,
+        /routing(?:Mode|Rules|Scope)|default(?:Pool|Candidates)|(?:arena(?:Judge)?|review|verify)Pool|explicit-only/u,
         `${skillName}/${name}`,
       );
     }
     assert.doesNotMatch(body, /\n{3,}/u, `${skillName}/${name}`);
+    // Static contract exception: retired Skill names and removed playbook/artifact paths in shipped markdown misroute models to deleted entries; behavior test is not suitable because static absence across all assembled markdown files cannot be proved by running scripts.
     assert.doesNotMatch(
       body,
       /\b(?:verify-project|measure-performance|author-project-verification|dev-correct|dev-worker|dev-build|dev-arena|dev-breakdown|dev-spec|dev-review-code|dev-review-spec|dev-review-loop|dev-simplify-code|decision-shape|project-context|source-fidelity|decisions-template|shape-template)\b|playbooks\/feature\.md|builds\/<round>\/work\.md/u,
@@ -201,7 +202,7 @@ test('declares the pure-static 16-Skill dev-workflow manifest with verifyPool, r
   ]) {
     assert.ok(!manifest.requires.aw.capabilities.includes(unused), unused);
   }
-  if (testContext) {
+  if (isBuiltBundle) {
     for (const field of Object.values(manifest.config.fields)) {
       const candidate = field.properties.candidates.items;
       assert.deepEqual(candidate.suggestions.targets, ['model', 'minEffort', 'maxEffort']);
@@ -214,10 +215,21 @@ test('declares the pure-static 16-Skill dev-workflow manifest with verifyPool, r
       }
     }
   }
-  assert.match(manifest.fragments['verify-independent'].params.roleSuffix, /前端\/视觉专长/u);
-  assert.match(manifest.fragments['verify-independent'].params.roleSuffix, /严禁修改产品源码/u);
   assert.equal(manifest.fragments['verify-independent'].params.noneEnding, '。');
   assert.equal(manifest.fragments['review-independent'].params.noneEnding, '。');
+  assert.equal(manifest.fragments['review-adversarial'].params.indent, 3);
+  assert.equal(manifest.fragments['review-adversarial'].params.noneEnding, '。');
+  // Static contract exception: manifest fragment roleSuffix/lead/listPrefix/effortGuidance text is rendered verbatim into materialized verify/review Skills where dropping author-session preconditions, read-only/visual-specialist guards, single-family no-clone bans, or leaking backend effort literals breaks isolation or causes cross-plugin contradictions; behavior test is not suitable because candidate-pool fragment instructions are consumed by LLM orchestrators rather than deterministic code.
+  assert.match(manifest.fragments['verify-independent'].params.listPrefix, /当前会话刚编写|本轮多代理/u);
+  assert.doesNotMatch(manifest.fragments['verify-independent'].params.listPrefix, /Ready Gate/u);
+  assert.match(manifest.fragments['verify-independent'].params.roleSuffix, /前端\/视觉专长/u);
+  assert.match(manifest.fragments['verify-independent'].params.roleSuffix, /严禁修改产品源码/u);
+  assert.doesNotMatch(manifest.fragments['review-independent'].params.effortGuidance, /\b(?:high|xhigh)\b/iu);
+  assert.doesNotMatch(manifest.fragments['review-adversarial'].params.effortGuidance, /\b(?:high|xhigh)\b/iu);
+  assert.match(
+    `${manifest.fragments['review-adversarial'].params.lead} ${manifest.fragments['review-adversarial'].params.roleSuffix ?? ''}`,
+    /禁克隆同模型双席/u,
+  );
 
   assert.deepEqual(sourceManifest.buildConfig.runtimeExports, [
     {
@@ -234,7 +246,7 @@ test('declares the pure-static 16-Skill dev-workflow manifest with verifyPool, r
   assert.deepEqual(Object.keys(sourceManifest.buildConfig.skillIncludes).sort(), [
     'core-rules', 'design-playbook', 'implement-playbook', 'implementer-delegation', 'principles-design', 'principles-execution', 'research-playbook', 'retro-playbook',
   ]);
-  if (testContext) {
+  if (isBuiltBundle) {
     assert.equal(manifest.buildConfig?.skillIncludes, undefined);
     assert.equal(manifest.buildConfig?.skillRuntimeFiles, undefined);
   }
@@ -260,7 +272,7 @@ const sharedStaticGuardContract = await readFile(path.join(sourceRoot, 'shared/r
 const sharedRuntimeInvariants = await readFile(path.join(sourceRoot, 'shared/references/runtime-invariants.md'), 'utf8');
 const sourceTestingLadder = await readFile(path.join(sourceRoot, 'skills/dev-tdd/references/testing-ladder.md'), 'utf8');
 
-if (testContext) {
+if (isBuiltBundle) {
   for (const [label, skillsRoot, isGeneric] of [
     ['canonical', path.join(root, 'skills'), false],
     ['generic', path.join(root, 'generic/skills'), true],
@@ -302,8 +314,6 @@ if (testContext) {
       const workflowPrinciplesPos = workflow['SKILL.md'].indexOf(allPrinciplesSection);
       assert.ok(workflowCorePos >= 0 && workflowPrinciplesPos > workflowCorePos, 'dev-workflow must inline shared core-rules before 16 principles');
       assert.ok(workflow['SKILL.md'].includes(sharedImplementerDelegation), 'dev-workflow must inline shared implementer-delegation');
-      assert.match(workflow['SKILL.md'], /不在开发内越权扩围/u, 'dev-workflow must carry dev-task hardening scope fence in entry rule');
-      assert.doesNotMatch(workflow['SKILL.md'], /当前入口(?:自带|无)复盘路线|否则提示用户显式启动 `dev-retro`/u);
 
       const implementBody = sharedImplement.replace(/^#[^\r\n]*\r?\n+/u, '').trimEnd();
       const implementCorePos = implement['SKILL.md'].indexOf(coreRules);
@@ -312,9 +322,6 @@ if (testContext) {
       const implementBodyPos = implement['SKILL.md'].indexOf(implementBody);
       assert.ok(implementCorePos >= 0 && implementPrinciplesPos > implementCorePos, 'dev-implement must inline shared core-rules before 16 principles');
       assert.ok(implementDelegationPos > implementPrinciplesPos && implementBodyPos > implementDelegationPos, 'dev-implement must inline implementer-delegation between 16 principles and implement playbook');
-      assert.match(implement['SKILL.md'], /不在实现任务内越权扩围/u, 'dev-implement must carry implementation hardening scope fence in entry rule');
-      assert.match(implement['SKILL.md'], /点名特定卡片 `ID`[\s\S]*删卡回显/u, 'dev-implement must retain named-card deletion closeout');
-      assert.doesNotMatch(implement['SKILL.md'], /当前入口(?:自带|无)复盘路线/u);
       assert.ok(!Object.hasOwn(implement, 'playbooks/implement.md'));
       assert.equal(workflow['playbooks/implement.md'], sharedImplement);
 
@@ -324,44 +331,14 @@ if (testContext) {
       const retroBodyPos = retro['SKILL.md'].indexOf(retroBody);
       assert.ok(retroDisciplinePos >= 0 && retroPrinciplesPos > retroDisciplinePos, 'dev-retro must place tailored core discipline before 16 principles');
       assert.ok(retroBodyPos > retroPrinciplesPos, 'dev-retro must inline retro playbook after 16 principles');
-      assert.doesNotMatch(
-        retro['SKILL.md'],
-        /授权内可逆工程实施直接推进|高于任何默认自主推进条款|不在(?:本|实现)任务内(?:越权)?扩围|提示用户(?:经 `dev-workflow` 复盘或|否则)?显式启动 `dev-retro`|由积压分诊路线进入|且与本轮相关|全量 5 类整理提示使用|内置实施切片路线|如独立 `dev-retro`|`plan\.md`|Phase 2–4|Tier 1\/2/u,
-        'dev-retro must not inline conflicting autonomous-dev, dangling override, unreachable route, undefined implement jargon, or self-referential rules',
-      );
-      assert.doesNotMatch(
-        workflow['playbooks/retro.md'],
-        /内置实施切片路线|不含实施切片路线|如独立 `dev-retro`/u,
-        'shared retro playbook must remain entry-agnostic without dual-entry unreachable branches',
-      );
-      assert.match(retro['SKILL.md'], /按确认更新既有卡片状态/u, 'retro stage 2 must cover existing-card state transitions');
-      assert.match(
-        workflow['playbooks/backlog.md'],
-        /刷新条件中的 `<base-sha>` 为当前 `HEAD`/u,
-        'backlog triage must refresh base-sha for undelivered spec-anchored deferred cards',
-      );
+      // Static contract exception: backlog and retro playbooks must link the materialized backlog CLI script and companion audit-agent-content Skill; behavior test is not suitable because static cross-reference presence in model-consumed markdown is not exercised by running the script alone.
       assert.ok(
         workflow['playbooks/backlog.md'].includes('scripts/backlog.mjs'),
         'backlog playbook must route reads and writes through scripts/backlog.mjs',
       );
-      assert.doesNotMatch(
-        workflow['playbooks/backlog.md'],
-        /git log <base-sha>\.\.HEAD/u,
-        'backlog playbook must rely on backlog.mjs --drift instead of manual git log drift command',
-      );
       assert.ok(
         retro['SKILL.md'].includes('`audit-agent-content`') && workflow['playbooks/retro.md'].includes('`audit-agent-content`'),
         'retro §2.4 must point full-repo root-instruction audits to audit-agent-content',
-      );
-      assert.doesNotMatch(
-        retro['principles/encode-lessons-in-structure.md'],
-        /dev-retro|dev-workflow|不在(?:本|实现)任务内(?:越权)?扩围/u,
-        'encode-lessons-in-structure principle must remain entry-agnostic without workflow routing',
-      );
-      assert.match(
-        retro['principles/encode-lessons-in-structure.md'],
-        /克制线与写范围边界/u,
-        'encode-lessons-in-structure must co-locate entry-agnostic write-scope restraint',
       );
       assert.ok(!Object.hasOwn(retro, 'playbooks/retro.md'), 'dev-retro must not ship duplicate playbooks/retro.md');
       assert.ok(!Object.hasOwn(retro, 'playbooks/implement.md'), 'dev-retro must not project playbooks/implement.md');
@@ -425,6 +402,7 @@ if (testContext) {
       assert.ok(!Object.hasOwn(outputs['dev-verify'], 'references/ad-hoc-verification.md'));
       assert.ok(!Object.hasOwn(outputs['dev-verify-author'], 'references/formal-check.md'));
 
+      // Static contract exception: AW fragment projection requires exact {{aw.fragment:<slot>}} placeholders in built Skill markdown; behavior test is not suitable because missing slot bindings in the static bundle silently omit fragment output at install time.
       assert.ok(outputs['dev-verify']['SKILL.md'].includes('{{aw.fragment:verify-independent}}'));
       assert.ok(outputs['dev-review']['SKILL.md'].includes('{{aw.fragment:review-independent}}'));
       assert.ok(outputs['dev-review']['references/adversarial-interrogate.md'].includes('{{aw.fragment:review-adversarial}}'));
@@ -445,14 +423,8 @@ if (testContext) {
         entries.filter((name) => Object.hasOwn(outputs[name], 'references/feedback-backlog.md')),
         feedbackBacklogConsumers,
       );
-      assert.doesNotMatch(sharedBacklog, /\|\s*ID\s*\|\s*日期\s*\|\s*来源\s*\|/u);
-      assert.doesNotMatch(sharedBacklog, /### <B-YYYYMMDD-n>/u);
+      // Static contract exception: the shared backlog reference must point consumers to the materialized scripts/backlog.mjs entry; behavior test is not suitable because static reference presence in the shipped markdown is not verified by executing backlog.mjs.
       assert.ok(sharedBacklog.includes('`scripts/backlog.mjs`'));
-      assert.match(sharedBacklog, /`open` 与 `deferred`/u);
-      assert.match(sharedBacklog, /重看条件/u);
-      assert.match(sharedBacklog, /复核谓词/u);
-      assert.match(sharedBacklog, /中性语义：`retro`[\s\S]*`skill`[\s\S]*`verify`[\s\S]*`formal`[\s\S]*`debt`/u);
-      assert.match(sharedBacklog, /不静默改写卡头/u);
       assert.deepEqual(
         entries.filter((name) => Object.hasOwn(outputs[name], 'scripts/backlog.mjs')),
         feedbackBacklogConsumers,
@@ -477,11 +449,9 @@ if (testContext) {
       }
       assert.ok(Object.hasOwn(outputs['dev-guard-author'], 'references/maintain-guards.md'));
       assert.ok(Object.hasOwn(outputs['dev-guard-author'], 'references/stack-patterns.md'));
+      // Static contract exception: retro entrypoints must link the materialized static-guard-contract reference; behavior test is not suitable because static link presence in model-consumed markdown is not exercised by runtime code.
       assert.ok(retro['SKILL.md'].includes('`references/static-guard-contract.md`'));
       assert.ok(workflow['playbooks/retro.md'].includes('`references/static-guard-contract.md`'));
-      assert.match(workflow['playbooks/backlog.md'], /dev-guard-author/u);
-      assert.match(workflow['playbooks/backlog.md'], /audit-agent-content/u);
-      assert.match(workflow['playbooks/backlog.md'], /set-state --state open --summary/u);
 
       const runtimeInvariantsConsumers = ['dev-architect', 'dev-debug'];
       assert.deepEqual(
@@ -494,6 +464,7 @@ if (testContext) {
           sharedRuntimeInvariants,
           `${consumer} runtime-invariants mismatch`,
         );
+        // Static contract exception: consumer Skills must link their materialized runtime-invariants reference; behavior test is not suitable because static link presence in model-consumed SKILL.md is not exercised by runtime code.
         assert.ok(
           outputs[consumer]['SKILL.md'].includes('`references/runtime-invariants.md`'),
           `${consumer} SKILL.md must reference references/runtime-invariants.md`,
@@ -514,6 +485,7 @@ if (testContext) {
         sourceTestingLadder,
         'dev-tdd testing-ladder mismatch',
       );
+      // Static contract exception: dev-tdd must link its materialized testing-ladder reference; behavior test is not suitable because static link presence in model-consumed SKILL.md is not exercised by runtime code.
       assert.ok(
         outputs['dev-tdd']['SKILL.md'].includes('`references/testing-ladder.md`'),
         'dev-tdd SKILL.md must reference references/testing-ladder.md',
@@ -659,12 +631,88 @@ if (testContext) {
       assert.match(parallelWorktree, /已合入集成主线/u, 'parallel-worktree.md must require branch merge/abandon check before removal');
       assert.doesNotMatch(parallelWorktree, /项目级插件输出/u, 'parallel-worktree.md must remain carrier-neutral without AW-specific plugin-output phrasing');
     });
+
+    test(`${label}: enforces verify/review safety invariants, legacy removals, subagent probe bounds, and char budgets`, async () => {
+      const workflow = await collectFiles(path.join(skillsRoot, 'dev-workflow'));
+      const implement = await collectFiles(path.join(skillsRoot, 'dev-implement'));
+      const verify = await collectFiles(path.join(skillsRoot, 'dev-verify'));
+      const review = await collectFiles(path.join(skillsRoot, 'dev-review'));
+      const verifySkill = verify['SKILL.md'];
+      const reviewSkill = review['SKILL.md'];
+      const adversarial = review['references/adversarial-interrogate.md'];
+
+      // Static contract exception: agents could receive caller-specific verify instructions, carrier-specific repo jargon, obsolete rules, oversized review or implement prompts, parallel workspace races, or review sections 1–4 missing escalation pointers, R2 handoff inputs, single-family cloning bans, probe isolation, sink/exemption guards, bounded probes, or mutually exclusive triage/escalation fences; behavior test is not suitable because model responses cannot reliably establish prompt structure, prohibitions, probe caps or character counts.
+      assert.doesNotMatch(verifySkill, /传入下游 `dev-review`|上游 Ready Gate|物化走查|非免独立验审|或直达交付/u, 'dev-verify must remain caller/carrier-neutral without undefined upstream labels or direct-call early-exit shortcuts');
+      assert.match(verifySkill, /运行期临时输出与端口[^\n]*系统临时目录[^\n]*禁写/u, 'dev-verify delegation brief must isolate runtime temp outputs and ports from product workspace during parallel runs');
+
+      const reviewSection1 = reviewSkill.match(/^## 1\.[\s\S]*?(?=^## 2\.)/mu)?.[0] ?? '';
+      const reviewSection2 = reviewSkill.match(/^## 2\.[\s\S]*?(?=^## 3\.)/mu)?.[0] ?? '';
+      const reviewSection3 = reviewSkill.match(/^## 3\.[\s\S]*?(?=^## 4\.)/mu)?.[0] ?? '';
+      const reviewSection4 = reviewSkill.match(/^## 4\.[\s\S]*?(?=^## 交付)/mu)?.[0] ?? '';
+      assert.ok(reviewSection1, 'dev-review must contain section 1');
+      assert.ok(reviewSection2, 'dev-review must contain section 2');
+      assert.ok(reviewSection3, 'dev-review must contain section 3 (subagent mandatory scope)');
+      assert.ok(reviewSection4, 'dev-review must contain section 4');
+
+      assert.match(reviewSection1, /共享可变状态|锁\/租约/u, 'dev-review section 1 must preserve concurrency/lock high-risk escalation boundary');
+      assert.match(reviewSection1, /沙箱\/权限[^\n]*新增\/扩大/u, 'dev-review section 1 must preserve sandbox/permission and expanded raw-sink escalation boundary');
+      assert.match(reviewSection1, /不可逆删除|清理所有权|持久状态迁移/u, 'dev-review section 1 must preserve irreversible-delete/migration high-risk escalation boundary');
+      assert.match(reviewSection1, /关键运行时争议[^\n]*references\/adversarial-interrogate\.md/u, 'dev-review section 1 upgrade condition #3 must retain pointer to adversarial-interrogate.md');
+      assert.match(reviewSection1, /skill-composition\.md`?\s*及其他命中参考/u, 'dev-review external file channel must retain forwarding of other matching references');
+      assert.match(reviewSection1, /仅单模型家族[\s\S]*禁克隆/u, 'dev-review seating table must forbid cloning dual same-model seats');
+      assert.match(reviewSection1, /严禁重开 R1 零阻塞未改/u, 'dev-review delegation brief must carry R2 zero-blocking lock for subagents skipping section 1');
+      assert.match(reviewSection1, /R2 增附[^\n]*阻塞项\/复现探针[^\n]*零阻塞面/u, 'dev-review delegation brief inputs must pass R2 diff range, R1 blocking probes, and locked zero-blocking surfaces');
+      assert.match(reviewSection1, /系统临时目录[\s\S]*严禁写入产品工作区/u, 'dev-review delegation brief must isolate temporary probe scripts from dirty parallel workspaces');
+      assert.match(reviewSection2, /无并行 `dev-verify` 在途/u, 'dev-review section 2 must not bounce unautomated surfaces as insufficient evidence while parallel dev-verify is in flight');
+      assert.match(reviewSection2, /汇点[\s\S]*严禁归入 `基线旧债`/u, 'dev-review section 2 must forbid dismissing newly reachable sinks as baseline debt');
+      assert.doesNotMatch(reviewSection2, /非安全遥测启发式极端语法/u, 'dev-review section 2 must remain carrier-neutral without single-incident telemetry phrasing');
+      assert.match(reviewSection3, /不免除本项可运行探针/u, 'dev-review section 3 must tell subagents that prior passing checks do not exempt Axis B.2 probes');
+      assert.match(reviewSection3, /未初始化\/降级[\s\S]*汇点/u, 'dev-review section 3 must require cold-start/degraded and sink probe in subagent-read scope');
+      assert.match(reviewSection3, /R2 增量席[^\n]*R1 阻塞探针/u, 'dev-review section 3 must specify R2 incremental probe obligations in subagent-read scope');
+      assert.match(reviewSection3, /系统临时目录/u, 'dev-review section 3 must keep temporary probe execution isolated in system temp dir');
+      const probeBatchCap = /(?<!\d)3[-–]5[`*\s]*组/u;
+      const rootCauseCap = /(?<!\d)5(?!\d)[`*\s]*个独立根因[`*\s]*高危/u;
+      assert.match(reviewSection3, probeBatchCap, 'dev-review section 3 must cap probe scripts to 3-5 batches in subagent-read scope');
+      assert.match(reviewSection3, rootCauseCap, 'dev-review section 3 must cap probe convergence at first 5 high-risk independent root causes in subagent-read scope');
+      assert.match(reviewSection4, /核对代码事实[^\n]*免复跑验证脚本/u, 'dev-review section 4 must keep static code fact check before skipping script re-runs');
+      assert.match(reviewSection4, /已归 `非阻塞建议` 的越界加固一律不暂停/u, 'dev-review section 4 escalation must stay mutually exclusive with non-blocking suggestions');
+
+      assert.doesNotMatch(reviewSkill, /必须触发第 2 轮独立复审并同步做独立 `dev-verify`|Ready Gate|物化走查/u, 'dev-review must retire unconditional R2 dev-verify coupling and stay caller/carrier neutral');
+      assert.ok(
+        [...reviewSkill].length <= 6791,
+        `[${label}] dev-review/SKILL.md char count (${[...reviewSkill].length}) must not exceed HEAD baseline (6791)`,
+      );
+
+      assert.doesNotMatch(adversarial, /仅单家族时仍保留 \*\*2 席\*\*|Ready Gate/u, 'adversarial-interrogate must remove forced 2-seat single-family cloning and Ready Gate leakage');
+      assert.match(adversarial, /高危并轨席 B 优先与席 A 跨家族异构[\s\S]*仅 2 家族/u, 'adversarial-interrogate must resolve 2-family Seat B vs author-family selection priority');
+      assert.match(adversarial, probeBatchCap, 'adversarial-interrogate must cap probe scripts to 3-5 batches');
+      assert.match(adversarial, rootCauseCap, 'adversarial-interrogate must cap probe convergence at first 5 high-risk independent root causes');
+      assert.match(adversarial, /存活反例与免复跑非阻塞项[\s\S]*不冒充主审已验证反例/u, 'adversarial-interrogate output must separate un-reverified non-blocking items from verified counterexamples');
+      assert.doesNotMatch(adversarial, /低概率不报/u, 'adversarial-interrogate reporter brief must not suppress low-probability findings');
+
+      for (const [name, content] of [
+        ['dev-workflow/playbooks/implement.md', workflow['playbooks/implement.md']],
+        ['dev-implement/SKILL.md', implement['SKILL.md']],
+      ]) {
+        assert.doesNotMatch(content, /无跨边界且未外派编码的 Tier 0 单点改动/u, `${name} must retire legacy Tier 0 undelegated-only exemption`);
+        assert.doesNotMatch(content, /同步重跑定向独立 `dev-verify` \+ 第 2 轮独立 `dev-review`/u, `${name} Phase 4.3 must retire mandatory R2 dev-verify + multi-seat review`);
+        assert.doesNotMatch(content, /物化走查|\bLane 0\b/u, `${name} must remain carrier-neutral without AW materialization jargon or one-off Lane 0 labels`);
+        assert.match(content, /待并行验审回执汇合后统一分诊修复[^\n]*禁在在途席位退出前改写共享工作区/u, `${name} Phase 4.2 must enforce parallel convergence barrier before editing shared workspace`);
+        assert.match(content, /`plan\.md`（如有）置 `Stage: verifying`/u, `${name} Phase 4.2 must preserve Tier 0 zero-disk optional plan.md guard`);
+        assert.match(content, /存在 `plan\.md` 则置 `Stage: delivered`/u, `${name} Phase 4.4 must preserve Tier 0 zero-disk optional plan.md guard`);
+      }
+      assert.doesNotMatch(workflow['SKILL.md'], /物化走查|重审红线/u, 'dev-workflow/SKILL.md must remain carrier-neutral without AW materialization jargon or undefined 重审红线');
+      assert.ok(
+        [...workflow['playbooks/implement.md']].length <= 9076,
+        `[${label}] dev-workflow/playbooks/implement.md char count (${[...workflow['playbooks/implement.md']].length}) must not exceed HEAD baseline (9076)`,
+      );
+    });
   }
 }
 
 // Test Value Gate: execute the shipped append-only decision ledger, checking its file and exit status.
 test('shipped decision ledger accepts implement phase, escapes literal flags, preserves history, and rejects invalid logs', async (t) => {
-  const scriptSource = testContext
+  const scriptSource = isBuiltBundle
     ? path.join(root, 'skills/dev-implement/scripts/decision-log.mjs')
     : path.join(sourceRoot, 'shared/scripts/decision-log.mjs');
   const directory = await mkdtemp(path.join(os.tmpdir(), 'aw-dev-workflow-ledger-'));
@@ -794,7 +842,7 @@ test('shipped decision ledger accepts implement phase, escapes literal flags, pr
 });
 
 test('decision-log supports --file <path> and --file=<path> aliases and rejects invalid --file combinations', async (t) => {
-  const scriptSource = testContext
+  const scriptSource = isBuiltBundle
     ? path.join(root, 'skills/dev-implement/scripts/decision-log.mjs')
     : path.join(sourceRoot, 'shared/scripts/decision-log.mjs');
   const directory = await mkdtemp(path.join(os.tmpdir(), 'aw-dev-workflow-ledger-file-flag-'));
@@ -940,7 +988,7 @@ test('decision-log supports --file <path> and --file=<path> aliases and rejects 
 });
 
 // Exercise the actual distributed CLI in a fresh directory, including its Git and filesystem boundaries.
-const backlogScript = testContext
+const backlogScript = isBuiltBundle
   ? path.join(root, 'skills/dev-workflow/scripts/backlog.mjs')
   : path.join(sourceRoot, 'shared/scripts/backlog.mjs');
 

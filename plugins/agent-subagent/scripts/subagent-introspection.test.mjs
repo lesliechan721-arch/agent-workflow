@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { inspectRegistry } from '../commands/scripts/introspection/inspect.mjs';
 import { parseCommand, executeCommand } from '../commands/scripts/subagent.mjs';
 import { introspectExecutor, introspectNativeExecutor, nativeExecutor } from '../commands/scripts/introspection/models.mjs';
+import { DEFAULT_COMMAND_METADATA_TIMEOUT_MS, managedLaunch } from '../commands/scripts/runtime/managed-host.mjs';
 import { fixtureCommandHost, pluginBinding, adapterDescriptor } from './fixtures/managed-adapter.mjs';
 import { eventually, sleep } from './fixtures/subagent-integration.mjs';
 
@@ -1394,26 +1395,61 @@ test('a slow plugin binding lookup honors the probe deadline and retries on time
 });
 
 // Test Value Gate: plugin binding lookup (`aw command show`) during inspect
-// must not abort at a legacy 10s cap while the 15s probe budget is still open.
-test('plugin binding lookup succeeds past 10s within the 15s inspect probe budget', { timeout: 20_000 }, async (t) => {
-  const workspace = await mkdtemp(path.join(await realpath(tmpdir()), 'aw-introspect-show-11s-'));
-  t.after(() => rm(workspace, { recursive: true, force: true }));
+// must honor the upstream probe signal instead of aborting at the standalone
+// managed-host fallback cap, while standalone lookups without an upstream
+// signal must still abort at that cap.
+test('plugin binding lookup bypasses the standalone fallback cap with an inspect signal and aborts without one', { timeout: 15_000 }, async (t) => {
+  assert.equal(DEFAULT_COMMAND_METADATA_TIMEOUT_MS, 10_000);
+  const legacyFallbackCapMs = 300;
+  const showDelayMs = 800;
+  const probeBudgetMs = 4000;
+  assert.ok(legacyFallbackCapMs < showDelayMs && showDelayMs < probeBudgetMs);
+  const workspace = await mkdtemp(path.join(await realpath(tmpdir()), 'aw-introspect-show-cap-'));
+  t.after(() => rm(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const entrypoint = path.join(workspace, 'adapter.mjs');
   await writeFile(entrypoint, `const chunks = []; for await (const chunk of process.stdin) chunks.push(chunk);
     console.log(JSON.stringify(${JSON.stringify(dynamic)}));`);
   const { host } = await fixtureCommandHost(workspace, { entrypoint });
-  const slowCli = path.join(workspace, 'slow-11s-aw-cli.mjs');
+  const completedMarker = path.join(workspace, 'show-completed.txt');
+  const slowCli = path.join(workspace, 'slow-aw-cli.mjs');
   const fixtureCliUrl = pathToFileURL(host.cliEntry).href;
-  await writeFile(slowCli, `const args = process.argv.slice(2);
+  await writeFile(slowCli, `import { writeFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
     if (args[0] === 'command' && args[1] === 'show') {
-      await new Promise((resolve) => setTimeout(resolve, 10_500));
+      await new Promise((resolve) => setTimeout(resolve, ${showDelayMs}));
+      writeFileSync(${JSON.stringify(completedMarker)}, 'done');
     }
     await import(${JSON.stringify(fixtureCliUrl)});`);
+  const slowHost = { ...host, cliEntry: slowCli };
+
+  // Without an upstream signal, managedLaunch enforces its standalone fallback cap.
+  await assert.rejects(
+    managedLaunch(slowHost, pluginBinding.plugin, process.env, workspace, pluginBinding.subcommand, {
+      fallbackTimeoutMs: 2_147_483_648,
+    }),
+    RangeError,
+  );
+  await assert.rejects(
+    managedLaunch(slowHost, pluginBinding.plugin, process.env, workspace, pluginBinding.subcommand, {
+      fallbackTimeoutMs: legacyFallbackCapMs,
+    }),
+    { code: 'managedCommandUnavailable' },
+  );
+  await assert.rejects(stat(completedMarker), { code: 'ENOENT' });
+
+  // With an upstream signal from inspectRegistry, the lookup succeeds past legacyFallbackCapMs within probeBudgetMs.
   const executor = { key: 'local', ...pluginBinding };
   const output = await inspectRegistry([executor], parseCommand(['inspect', '--executor', 'local', '--json']), {
-    workspace, commandHost: { ...host, cliEntry: slowCli }, env: process.env, platform: 'codex',
+    workspace,
+    commandHost: slowHost,
+    env: process.env,
+    platform: 'codex',
+    attemptTimeoutMs: probeBudgetMs,
+    timeoutMs: probeBudgetMs * 2,
+    managedHostFallbackTimeoutMs: legacyFallbackCapMs,
   });
   const result = JSON.parse(output);
+  assert.equal(await readFile(completedMarker, 'utf8'), 'done');
   assert.equal(result.environment, 'available');
   assert.equal(result.source, 'dynamic');
   assert.deepEqual(result.models.map(({ id }) => id), ['first', 'second']);

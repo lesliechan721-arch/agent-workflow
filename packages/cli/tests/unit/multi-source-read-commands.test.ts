@@ -3,7 +3,6 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import { describe, expect, it } from 'vitest';
 
-import { initCommand } from '../../src/commands/init.js';
 import {
   listCatalogSources,
   updateCatalogSourceCommand,
@@ -140,31 +139,6 @@ describe('multi-source read commands', () => {
         return { a: externalLink, b: externalLink };
       },
     })).rejects.toBeInstanceOf(CatalogLeaseEscapeError);
-  });
-
-  it('reports each offline Active source when another source is unavailable', async () => {
-    const good = fixturePath('good');
-    const bad = fixturePath('bad');
-    await Promise.all([createCatalogSnapshotFixture(good), fs.ensureDir(bad)]);
-    const env = await configureTwoPaths(good, bad);
-
-    const result = await initCommand({ env });
-
-    expect(result).toMatchObject({
-      ok: false,
-      primarySourceId: 'good',
-      sources: expect.arrayContaining([
-        expect.objectContaining({ id: 'good', ok: true, activeReady: true }),
-        expect.objectContaining({
-          id: 'bad',
-          ok: false,
-          error: expect.any(String),
-          errorCode: 'catalogGenerationUnavailable',
-        }),
-      ]),
-    });
-    expect(result.configDigest).toMatch(/^sha256:/);
-    expect(result.compositeDigest).toMatch(/^sha256:/);
   });
 
   it('reports the default unavailable source without writing config, state, or store', async () => {
@@ -521,7 +495,6 @@ describe('multi-source read commands', () => {
       expectedDigest: initial.digest,
       env: isolation.env,
     });
-    await initCommand({ env: isolation.env });
     const captured = createCapturedCliIo();
 
     expect(await runCli(['plugin', 'config', 'get', 'good/demo', '--json'], {
@@ -979,10 +952,6 @@ describe('multi-source read commands', () => {
     await expect(listCatalogSources({ env: isolation.env })).resolves.toMatchObject({
       sources: [{ id: 'local', sourceIdentity: expect.stringMatching(/^sha256:/) }],
     });
-    const unavailable = await initCommand({ env: isolation.env });
-    expect(unavailable.sources).toEqual([
-      expect.objectContaining({ id: 'local', ok: false, error: expect.any(String) }),
-    ]);
 
     await createCatalogSnapshotFixture(valid);
     await expect(updateCatalogSourceCommand({

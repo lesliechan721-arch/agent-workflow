@@ -6,13 +6,13 @@ import (
 	"unsafe"
 )
 
-const processQueryLimitedInformation = 0x1000
+const (
+	processQueryLimitedInformation = 0x1000
+	stillActiveExitCode            = 259
+)
 
-type processRow struct {
-	PID     uint32  `json:"pid"`
-	PPID    uint32  `json:"ppid"`
-	PGID    *uint32 `json:"pgid"`
-	Started string  `json:"started"`
+func isAccessDeniedError(err error) bool {
+	return errors.Is(err, syscall.ERROR_ACCESS_DENIED)
 }
 
 func processSnapshot() ([]processRow, error) {
@@ -76,81 +76,99 @@ func processOwner(handle syscall.Handle) (string, error) {
 	return user.User.Sid.String()
 }
 
-func processTable(requiredPIDs []uint32) ([]processRow, error) {
-	rows, err := processSnapshot()
+func inspectProcessPrimary(pid uint32, cimPrecision bool) (observedProcess, error) {
+	handle, err := openObservedProcess(pid, 0)
 	if err != nil {
-		return nil, err
+		return observedProcess{}, err
 	}
-	required := make(map[uint32]bool)
-	for _, pid := range requiredPIDs {
-		required[pid] = true
+	if handle == 0 {
+		return observedProcess{State: processStateExited}, nil
 	}
-	result := make([]processRow, 0, len(rows))
-	for _, row := range rows {
-		handle, err := openObservedProcess(row.PID, 0)
-		if err != nil {
-			if required[row.PID] {
-				return nil, err
-			}
-			continue
-		}
-		if handle == 0 {
-			delete(required, row.PID)
-			continue
-		}
-		row.Started, err = processCreation(handle, true)
-		exited, waitErr := waitStatus(handle)
-		syscall.CloseHandle(handle)
-		if err == nil {
-			err = waitErr
-		}
-		if err != nil {
-			if required[row.PID] {
-				return nil, err
-			}
-			continue
-		}
-		delete(required, row.PID)
-		if !exited {
-			result = append(result, row)
-		}
+	defer syscall.CloseHandle(handle)
+	started, err := processCreation(handle, cimPrecision)
+	if err != nil {
+		return observedProcess{}, err
 	}
-	// A required process absent from the snapshot needs separate exit evidence;
-	// a partial or racing snapshot must not turn a live process into "gone".
-	for pid := range required {
-		handle, err := openObservedProcess(pid, 0)
-		if err != nil {
-			return nil, err
-		}
-		if handle != 0 {
-			syscall.CloseHandle(handle)
-			return nil, errors.New("required process missing from snapshot")
-		}
+	exited, err := waitStatus(handle)
+	if err != nil {
+		return observedProcess{}, err
 	}
-	return result, nil
+	if exited {
+		return observedProcess{State: processStateExited}, nil
+	}
+	return observedProcess{State: processStateLive, Started: started}, nil
+}
+
+func inspectProcessLimited(pid uint32, cimPrecision bool) (observedProcess, error) {
+	// Some SYSTEM or protected processes deny SYNCHRONIZE while still permitting
+	// PROCESS_QUERY_LIMITED_INFORMATION. Returning their creation time lets callers
+	// prove PID reuse via (pid, started) without weakening fail-closed denial when
+	// even limited inspection is denied.
+	handle, err := syscall.OpenProcess(processQueryLimitedInformation, false, pid)
+	if errors.Is(err, syscall.Errno(87)) { // ERROR_INVALID_PARAMETER
+		return observedProcess{State: processStateExited}, nil
+	}
+	if err != nil {
+		return observedProcess{}, err
+	}
+	defer syscall.CloseHandle(handle)
+	var exitCode uint32
+	if err := syscall.GetExitCodeProcess(handle, &exitCode); err != nil {
+		return observedProcess{}, err
+	}
+	if exitCode != stillActiveExitCode {
+		return observedProcess{State: processStateExited}, nil
+	}
+	started, err := processCreation(handle, cimPrecision)
+	if err != nil {
+		return observedProcess{}, err
+	}
+	if err := syscall.GetExitCodeProcess(handle, &exitCode); err != nil {
+		return observedProcess{}, err
+	}
+	if exitCode != stillActiveExitCode {
+		return observedProcess{State: processStateExited}, nil
+	}
+	return observedProcess{State: processStateLive, Started: started}, nil
+}
+
+func inspectProcess(pid uint32, cimPrecision, allowLimited bool) (observedProcess, error) {
+	if !allowLimited {
+		return inspectProcessPrimary(pid, cimPrecision)
+	}
+	return inspectWithLimitedFallback(
+		func() (observedProcess, error) { return inspectProcessPrimary(pid, cimPrecision) },
+		func() (observedProcess, error) { return inspectProcessLimited(pid, cimPrecision) },
+		isAccessDeniedError,
+	)
+}
+
+func processTable(requiredPIDs []uint32) ([]processRow, error) {
+	return collectProcessTable(requiredPIDs, processObserver{
+		snapshot: processSnapshot,
+		inspect:  func(pid uint32, allowLimited bool) (observedProcess, error) { return inspectProcess(pid, true, allowLimited) },
+		isDenied: isAccessDeniedError,
+	})
 }
 
 func processStart(pid uint32) (any, error) {
-	handle, err := openObservedProcess(pid, 0)
-	if err != nil || handle == 0 {
-		return nil, err
-	}
-	defer syscall.CloseHandle(handle)
-	started, err := processCreation(handle, false)
+	obs, err := inspectProcess(pid, false, true)
 	if err != nil {
-		return nil, err
+		return nil, classifyInspectError(err, isAccessDeniedError)
 	}
-	exited, err := waitStatus(handle)
-	if err != nil || exited {
-		return nil, err
+	if obs.State != processStateLive {
+		return nil, nil
 	}
-	return started, nil
+	return obs.Started, nil
 }
 
 func processIdentity(pid uint32) (*processRow, error) {
 	handle, err := openObservedProcess(pid, 0)
 	if err != nil || handle == 0 {
-		return nil, err
+		if err != nil {
+			return nil, classifyInspectError(err, isAccessDeniedError)
+		}
+		return nil, nil
 	}
 	defer syscall.CloseHandle(handle)
 	owner, err := processOwner(handle)
@@ -164,21 +182,9 @@ func processIdentity(pid uint32) (*processRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := processSnapshot()
-	if err != nil {
-		return nil, err
-	}
-	exited, err := waitStatus(handle)
-	if err != nil || exited {
-		return nil, err
-	}
-	for _, row := range rows {
-		if row.PID == pid {
-			row.Started = started
-			return &row, nil
-		}
-	}
-	return nil, errors.New("live process missing from snapshot")
+	return findLiveProcessRow(pid, started, processSnapshot, func() (bool, error) {
+		return waitStatus(handle)
+	})
 }
 
 func processStop(pid uint32, started, sid string) (bool, error) {

@@ -232,7 +232,7 @@ test('automatic beta inspection reuses only the recorded successful main CI atte
   const jobs = [...requiredJobs, { name: 'beta / candidates', status: 'in_progress', conclusion: null }];
   const options = {
     repoRoot, log() {},
-    env: { GITHUB_REPOSITORY: 'owner/repo', GITHUB_EVENT_NAME: 'push', GITHUB_RUN_ID: '99' },
+    env: { GITHUB_REPOSITORY: 'owner/repo', GITHUB_EVENT_NAME: 'push', GITHUB_RUN_ID: '99', GITHUB_RUN_ATTEMPT: '1' },
     githubRequest: async (endpoint) => ({ json: async () => endpoint.includes('/jobs')
       ? { jobs } : { workflow_runs: endpoint.includes('/ci.yml/') ? [ci] : [] } }),
   };

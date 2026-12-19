@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { catalogGenerationErrorCode } from './catalog-generation-error.js';
 import { CatalogPluginNotFoundError } from './multi-source-catalog.js';
 import { resolveWorkContext } from '../intent/work-context.js';
@@ -40,6 +41,7 @@ import {
   assertPluginConfigMutationCandidate,
   assertSafePluginConfigSegment,
   coercePluginConfigUpdates,
+  namespacedConfigContent,
   patchPluginConfigStore,
   PluginConfigSchemaResolutionError,
   readPluginConfigStore,
@@ -51,6 +53,7 @@ import {
   resolvePluginConfigSchemaAccess,
   summarizeEffectivePluginConfig,
   withProposedPluginConfigStores,
+  type PluginConfigStore,
   type PluginConfigValue,
 } from './plugin-config.js';
 import {
@@ -60,12 +63,18 @@ import {
   type PluginConfigMutationImpact, type PluginConfigImpactMutation,
 } from './plugin-config-impact.js';
 import { collectPluginConfigReferenceEvidence, resolvePluginConfigReferencePlugins, resolvePluginConfigReferenceConsumers,
-  formatPluginConfigReferenceBlocker, PluginConfigReferenceBlockedError } from './plugin-config-references.js';
+  formatPluginConfigReferenceBlocker, PluginConfigReferenceBlockedError, type PluginConfigReferenceEvidence } from './plugin-config-references.js';
 import { resolvePluginMetaDependencyClosure } from './plugin-dependencies.js';
-import { canRefreshPlatformScopedCommandConfig, publishPreparedManagedCommandPackage } from './managed-command-materialization.js';
+import { canRefreshPlatformScopedCommandConfig, publishPreparedManagedCommandPackage, verifyPreparedManagedCommandPackage } from './managed-command-materialization.js';
+import { calculateManagedCommandResourceDigest } from './managed-command-closure.js';
 import { captureManagedCommandPackageEvidence, ManagedCommandError, managedCommandDiagnostic, readManagedCommandPackageView } from './managed-command-store.js';
 import { configPackageResult, inspectConfigCommandPackageReview, prepareConfigCommandPackages, prepareConfigSelectionPackages, proposeConfigMutationStore, verifyConfigSelectionPackages, commandOnlyCandidatesMatch, type LockedConfigCommandCandidates, type ConfigCommandApplyCandidate,
   type ConfigCommandPackageEvidence, type ConfigCommandPackageReview } from './plugin-config-command-apply.js';
+import {
+  LockedPreparedExecution,
+  commitExpectedConfigStoreTransition,
+  type ConfigStoreSnapshotState,
+} from '../lifecycle/locked-preparation.js';
 import {
   collectSensitivePluginConfigValues,
   redactPluginScriptOutput,
@@ -75,6 +84,8 @@ import { readSafeOperationError } from './safe-operation-diagnostic.js';
 import {
   withAwHomeMutationLock,
   advanceAwHomeMutationEpoch,
+  awHomeMutationEpoch,
+  onAwHomeMutationRelease,
   type AwHomeMutationToken,
 } from './aw-home-mutation-lock.js';
 import fs from 'fs-extra';
@@ -263,6 +274,11 @@ export interface ApplyPluginConfigOptions {
 export interface PreparedPluginConfigApply {
   plan: RecoveryPlan;
   evidence: unknown;
+  proposedStoreState?: ConfigStoreSnapshotState;
+  postCommitReferences?: PluginConfigReferenceEvidence[];
+  referenceLayers?: Array<{ pluginName: string; scope: Scope; platform?: PlatformTarget }>;
+  referencePlugins?: PluginMeta[];
+  commandEntries?: ConfigCommandApplyCandidate[];
   retainedLegacyTargets: ReceiptTargetIdentity[];
   retainedLegacyObservations: RecoveryTarget[];
   commandPackages: ManagedCommandPackageDiscovery['packages'];
@@ -271,7 +287,188 @@ export interface PreparedPluginConfigApply {
   commandPackageReviews: ConfigCommandPackageReview[];
 }
 
+export interface PreparedConfigMutationHandoff {
+  token: AwHomeMutationToken;
+  prepared: PreparedPluginConfigApply;
+  proposedStoreState: ConfigStoreSnapshotState;
+  expectedEvidence?: unknown;
+  expectedHostPermissionEffects?: Confirmation['effects'];
+  expectedCommandPackageEvidence?: readonly ConfigCommandPackageEvidence[];
+}
+
 const commandCandidateCleanup = new WeakMap<RecoveryPlan, () => Promise<unknown>>();
+const disposedConfigApplies = new WeakSet<RecoveryPlan>();
+
+async function buildProposedStoreSnapshot(
+  options: ApplyPluginConfigOptions & { mutation: PluginConfigImpactMutation },
+): Promise<{ store: PluginConfigStore; state?: ConfigStoreSnapshotState }> {
+  const raw = await proposeConfigMutationStore(options);
+  if (raw.state === 'invalid') {
+    return { store: raw, state: undefined };
+  }
+  if (!raw.exists) {
+    return {
+      store: { path: raw.path, exists: false, state: 'missing', values: {}, issues: [] },
+      state: { exists: false },
+    };
+  }
+  const canonicalBytes = namespacedConfigContent({
+    sourceId: options.plugin.sourceId,
+    sourceIdentity: options.plugin.sourceIdentity,
+    logicalIdentity: options.plugin.catalogLogicalIdentity,
+    scope: 'user',
+    pluginName: options.plugin.manifest.name,
+    common: raw.common ?? raw.values,
+    platforms: raw.platforms ?? {},
+  });
+  const rawDigest = `sha256:${crypto.createHash('sha256').update(Buffer.from(canonicalBytes, 'utf8')).digest('hex')}`;
+  return {
+    store: {
+      path: raw.path,
+      exists: true,
+      state: 'ready',
+      values: raw.values,
+      common: raw.common ?? raw.values,
+      platforms: raw.platforms ?? {},
+      ...(raw.platform ? { platform: raw.platform } : {}),
+      issues: [],
+      rawDigest,
+    },
+    state: { exists: true, canonicalBytes },
+  };
+}
+
+async function readCommittedConfigStoreState(options: {
+  plugin: PluginMeta;
+  cwd: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<ConfigStoreSnapshotState | undefined> {
+  try {
+    const store = await readPluginConfigStore({
+      sourceId: options.plugin.sourceId,
+      sourceIdentity: options.plugin.sourceIdentity,
+      logicalIdentity: options.plugin.catalogLogicalIdentity,
+      pluginName: options.plugin.manifest.name,
+      scope: 'user',
+      cwd: options.cwd,
+      env: options.env,
+    });
+    if (store.state === 'invalid') return undefined;
+    if (!store.exists) return { exists: false };
+    const stats = await fs.lstat(store.path);
+    if (!stats.isFile() || stats.isSymbolicLink()) return undefined;
+    const rawBytes = await fs.readFile(store.path);
+    const rawDigest = `sha256:${crypto.createHash('sha256').update(rawBytes).digest('hex')}`;
+    if (store.rawDigest !== rawDigest) return undefined;
+    return { exists: true, canonicalBytes: rawBytes.toString('utf8') };
+  } catch {
+    return undefined;
+  }
+}
+
+async function verifyPostCommitCommandPackageEvidence(
+  options: ApplyPluginConfigOptions,
+  prepared: PreparedPluginConfigApply,
+): Promise<boolean> {
+  const entries = prepared.commandEntries ?? [];
+  if (
+    options.expectedCommandPackageEvidence !== undefined
+    && canonicalizeIdentityValue(prepared.commandPackageEvidence)
+      !== canonicalizeIdentityValue(options.expectedCommandPackageEvidence)
+  ) {
+    return false;
+  }
+  if (!entries.length) return true;
+  const env = options.env ?? process.env;
+  const referencePlugins = prepared.referencePlugins ?? [options.plugin];
+  for (const { target, plugin, candidate, evidence } of entries) {
+    if (evidence.blocker) continue;
+    try {
+      const view = await readManagedCommandPackageView(target.packageId, env);
+      const installed = await captureManagedCommandPackageEvidence(view, env);
+      if (installed.packageDigest !== evidence.expectedPackage?.packageDigest) return false;
+      if (evidence.keepRevision) continue;
+      if (!candidate) return false;
+      const [stagedDigest, review] = await Promise.all([
+        calculateManagedCommandResourceDigest(candidate.resourceRoot),
+        inspectConfigCommandPackageReview(options, target, candidate),
+        verifyPreparedManagedCommandPackage({
+          plugin,
+          cwd: options.cwd,
+          env,
+          referencePlugins,
+          candidate,
+        }),
+      ]);
+      if (
+        stagedDigest !== evidence.resourceDigest
+        || canonicalizeIdentityValue(review) !== canonicalizeIdentityValue(evidence.review)
+      ) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function tryCommitLockedConfigPreparation(options: {
+  applyOptions: ApplyPluginConfigOptions;
+  handoff: PreparedConfigMutationHandoff | undefined;
+  token: AwHomeMutationToken;
+  beforeWriteEpoch: number;
+  beforeInputEpoch: number;
+}): Promise<PreparedPluginConfigApply | undefined> {
+  const { applyOptions, handoff, token, beforeWriteEpoch, beforeInputEpoch } = options;
+  if (!handoff) return undefined;
+  const failClosed = async (): Promise<undefined> => {
+    await disposePluginConfigApply(handoff.prepared.plan);
+    return undefined;
+  };
+  if (handoff.token !== token || !handoff.prepared.postCommitReferences || !handoff.prepared.referenceLayers) {
+    return failClosed();
+  }
+  const afterWriteEpoch = awHomeMutationEpoch(token, 'all');
+  const afterInputEpoch = awHomeMutationEpoch(token, 'inputs');
+  const committedStoreState = await readCommittedConfigStoreState({
+    plugin: applyOptions.plugin,
+    cwd: applyOptions.cwd,
+    env: applyOptions.env,
+  });
+  if (!committedStoreState) return failClosed();
+  const catalogRefs = runtimeCatalogRefOptions(applyOptions.rebuildRuntime, applyOptions.plugin.sourceId);
+  let referenceEvidenceMatches = false;
+  try {
+    const actualReferences = await collectPluginConfigReferenceEvidence({
+      plugin: applyOptions.plugin,
+      plugins: handoff.prepared.referencePlugins ?? [applyOptions.plugin],
+      layers: handoff.prepared.referenceLayers,
+      cwd: applyOptions.cwd,
+      env: applyOptions.env,
+      ...catalogRefs,
+    });
+    referenceEvidenceMatches = JSON.stringify(actualReferences) === JSON.stringify(handoff.prepared.postCommitReferences);
+  } catch {
+    referenceEvidenceMatches = false;
+  }
+  const commandEvidenceMatches = referenceEvidenceMatches
+    ? await verifyPostCommitCommandPackageEvidence(applyOptions, handoff.prepared)
+    : false;
+  const ok = commitExpectedConfigStoreTransition(handoff.prepared.plan, {
+    token,
+    expectedBeforeWriteEpoch: beforeWriteEpoch,
+    expectedAfterWriteEpoch: afterWriteEpoch,
+    expectedBeforeInputEpoch: beforeInputEpoch,
+    expectedAfterInputEpoch: afterInputEpoch,
+    proposedStoreState: handoff.proposedStoreState,
+    committedStoreState,
+    referenceEvidenceMatches,
+    commandEvidenceMatches,
+  });
+  if (!ok) return failClosed();
+  return handoff.prepared;
+}
 
 function configApplyRequestedTargets(plan: RecoveryPlan): RecoveryPlan['receipt']['requestedTargets'] {
   const targets = plan.joint
@@ -510,11 +707,14 @@ export async function preparePluginConfigApply(
       nativeCliRunner: options.nativeCliRunner ?? options.rebuildRuntime?.nativeCliRunner,
       awHomeMutationToken: options.awHomeMutationToken,
     });
-    const proposed = options.mutation && await proposeConfigMutationStore({ ...options, mutation: options.mutation });
-    plan = proposed
-      ? await withProposedPluginConfigStores(new Map([[proposed.path, {
-        store: proposed, sourceIdentity: options.plugin.sourceIdentity,
-      }]]), prepare)
+    const proposed = options.mutation
+      ? await buildProposedStoreSnapshot({ ...options, mutation: options.mutation })
+      : undefined;
+    const proposedStores = proposed
+      ? new Map([[proposed.store.path, { store: proposed.store, sourceIdentity: options.plugin.sourceIdentity }]])
+      : undefined;
+    plan = proposedStores
+      ? await withProposedPluginConfigStores(proposedStores, prepare)
       : await prepare();
     commandCandidateCleanup.set(plan, cleanup);
     plan.warnings.push(...retainedLegacyTargets.map((target) =>
@@ -530,8 +730,15 @@ export async function preparePluginConfigApply(
     }
     const references = await collectPluginConfigReferenceEvidence({ plugin: options.plugin, plugins: referencePlugins,
       layers, cwd: options.cwd, env: options.env, ...catalogRefs });
+    const postCommitReferences = proposed?.state !== undefined && proposedStores
+      ? await withProposedPluginConfigStores(proposedStores, () =>
+          collectPluginConfigReferenceEvidence({ plugin: options.plugin, plugins: referencePlugins,
+            layers, cwd: options.cwd, env: options.env, ...catalogRefs }))
+      : undefined;
     const commandPackageEvidence = entries.map(({ evidence }) => evidence);
-    return { plan, retainedLegacyTargets, retainedLegacyObservations, commandPackages: commands.packages, commandDiscoveryErrors: commands.errors,
+    return { plan, proposedStoreState: proposed?.state, postCommitReferences, referenceLayers: layers,
+      referencePlugins, commandEntries: entries, retainedLegacyTargets, retainedLegacyObservations,
+      commandPackages: commands.packages, commandDiscoveryErrors: commands.errors,
       commandPackageEvidence, commandPackageReviews: commandPackageEvidence.flatMap(({ review }) => review ? [review] : []),
       evidence: { recovery: describeRecoveryPlan(plan), references, commandPackageEvidence,
         retainedLegacyTargets } };
@@ -543,11 +750,19 @@ export async function preparePluginConfigApply(
 }
 
 export async function disposePluginConfigApply(plan: RecoveryPlan): Promise<void> {
+  if (disposedConfigApplies.has(plan)) return;
+  disposedConfigApplies.add(plan);
   const cleanup = commandCandidateCleanup.get(plan);
   commandCandidateCleanup.delete(plan);
-  await cleanup?.();
-  for (const child of plan.joint?.children ?? []) await disposePluginConfigApply(child);
-  await plan.context.dispose();
+  try {
+    await cleanup?.();
+  } finally {
+    try {
+      for (const child of plan.joint?.children ?? []) await disposePluginConfigApply(child);
+    } finally {
+      await plan.context.dispose();
+    }
+  }
 }
 
 export class ConfigApplyInterruptedError extends Error {
@@ -595,52 +810,57 @@ export async function applyPluginConfig(options: ApplyPluginConfigOptions, locke
   configWrite: 'notStarted'; overallState: RebuildReceiptOverallState; apply: ConfigApplyResult;
   otherProjectsMayRequireSync: boolean;
 }> {
-  return withAwHomeMutationLock({ tracksWrites: true, env: options.env, token: options.awHomeMutationToken,
-    signal: options.rebuildRuntime?.signal, action: async (token) => {
-    await options.reviewPreflight?.();
-    let prepared: PreparedPluginConfigApply | undefined;
-    let executionStarted = false;
-    try {
-      const { executeRecovery } = await import('../lifecycle/operation.js');
-      const expectedCommands = options.expectedCommandPackageEvidence
-        ?? (options.expectedEvidence as { commandPackageEvidence?: ConfigCommandPackageEvidence[] } | undefined)?.commandPackageEvidence;
-      prepared = lockedPreparation ?? await preparePluginConfigApply({ ...options, awHomeMutationToken: token,
-        rebuildRuntime: { ...options.rebuildRuntime, prepareLockedExecution: true },
-        expectedCommandPackageEvidence: expectedCommands });
-      if (options.expectedEvidence !== undefined
-        && JSON.stringify(options.expectedEvidence) !== JSON.stringify(prepared.evidence)) {
-        throw Object.assign(new Error('Configuration apply inputs changed. Prepare a new Review.'), { code: 'operationReviewStale' });
-      }
-      const authorizedEffects = new Set(options.expectedHostPermissionEffects?.map((effect) => JSON.stringify(effect)));
-      if (recoveryHostPermissionEffects(prepared.plan).some((effect) => !authorizedEffects.has(JSON.stringify(effect)))) {
-        throw Object.assign(new Error('Host permission effects changed after Review. Prepare a new Review.'), { code: 'operationReviewStale' });
-      }
-      checkConfigConfirmation(options, deriveConfigApplyConfirmation({ ...options, yes: options.reviewedConfirmation?.provided
-        ?? (options.sharedNativeApplyConfirmed === true) }, prepared));
-      const discoveryErrors: ConfigApplyError[] = prepared.commandDiscoveryErrors.map((error) => ({
-        stage: 'targetDiscovery', code: error.code, message: error.message,
-      }));
-      // The fast selection may not have enough visibility evidence (for
-      // example an offline source). The full existing-output plan is then
-      // authoritative. Do not report an empty successful execution as apply.
-      const { plan } = prepared;
-      if (!plan.blockExecution && !plan.receipt.blockers.length && !plan.receipt.errors.length
-        && !configApplyRequestedTargets(plan).length && !plan.receipt.targetResults.length
-        && !prepared.retainedLegacyTargets.length && !prepared.commandPackages.length && !discoveryErrors.length) {
-        return { configWrite: 'notStarted', overallState: 'succeeded',
-          apply: skippedApply('noVisibleTarget'), otherProjectsMayRequireSync: true };
-      }
-      let interruption: RecoveryInterruptedError | undefined;
-      executionStarted = true;
-      const receipt = await executeRecovery(prepared.plan, {
-        // The Config Review above authorizes this prepared plan and its frozen effects.
-        yes: true,
-        runtime: { ...options.rebuildRuntime, awHomeMutationToken: token },
-      }).catch((error: unknown) => {
-        if (!(error instanceof RecoveryInterruptedError)) throw error;
-        interruption = error;
-        return error.receipt;
-      });
+  try {
+    return await withAwHomeMutationLock({ tracksWrites: true, env: options.env, token: options.awHomeMutationToken,
+      signal: options.rebuildRuntime?.signal, action: async (token) => {
+      let prepared: PreparedPluginConfigApply | undefined = lockedPreparation;
+      let executionStarted = false;
+      try {
+        await options.reviewPreflight?.();
+        const { executeRecovery } = await import('../lifecycle/operation.js');
+        const expectedCommands = options.expectedCommandPackageEvidence
+          ?? (options.expectedEvidence as { commandPackageEvidence?: ConfigCommandPackageEvidence[] } | undefined)?.commandPackageEvidence;
+        prepared = lockedPreparation ?? await preparePluginConfigApply({ ...options, awHomeMutationToken: token,
+          rebuildRuntime: { ...options.rebuildRuntime, prepareLockedExecution: true },
+          expectedCommandPackageEvidence: expectedCommands });
+        if (options.expectedEvidence !== undefined
+          && JSON.stringify(options.expectedEvidence) !== JSON.stringify(prepared.evidence)) {
+          throw Object.assign(new Error('Configuration apply inputs changed. Prepare a new Review.'), { code: 'operationReviewStale' });
+        }
+        const authorizedEffects = new Set(options.expectedHostPermissionEffects?.map((effect) => JSON.stringify(effect)));
+        if (recoveryHostPermissionEffects(prepared.plan).some((effect) => !authorizedEffects.has(JSON.stringify(effect)))) {
+          throw Object.assign(new Error('Host permission effects changed after Review. Prepare a new Review.'), { code: 'operationReviewStale' });
+        }
+        checkConfigConfirmation(options, deriveConfigApplyConfirmation({ ...options, yes: options.reviewedConfirmation?.provided
+          ?? (options.sharedNativeApplyConfirmed === true) }, prepared));
+        const discoveryErrors: ConfigApplyError[] = prepared.commandDiscoveryErrors.map((error) => ({
+          stage: 'targetDiscovery', code: error.code, message: error.message,
+        }));
+        // The fast selection may not have enough visibility evidence (for
+        // example an offline source). The full existing-output plan is then
+        // authoritative. Do not report an empty successful execution as apply.
+        const { plan } = prepared;
+        if (!plan.blockExecution && !plan.receipt.blockers.length && !plan.receipt.errors.length
+          && !configApplyRequestedTargets(plan).length && !plan.receipt.targetResults.length
+          && !prepared.retainedLegacyTargets.length && !prepared.commandPackages.length && !discoveryErrors.length) {
+          return { configWrite: 'notStarted', overallState: 'succeeded',
+            apply: skippedApply('noVisibleTarget'), otherProjectsMayRequireSync: true };
+        }
+        let interruption: RecoveryInterruptedError | undefined;
+        executionStarted = true;
+        const receipt = await executeRecovery(prepared.plan, {
+          // The Config Review above authorizes this prepared plan and its frozen effects.
+          yes: true,
+          runtime: {
+            ...options.rebuildRuntime,
+            nativeCliRunner: options.nativeCliRunner ?? options.rebuildRuntime?.nativeCliRunner,
+            awHomeMutationToken: token,
+          },
+        }).catch((error: unknown) => {
+          if (!(error instanceof RecoveryInterruptedError)) throw error;
+          interruption = error;
+          return error.receipt;
+        });
       const retainedLegacyTargets = prepared.retainedLegacyTargets.filter((target) => !receipt.targetResults.some((result) =>
         (target.pluginId ? result.pluginId === target.pluginId : result.pluginId.split('/').at(-1) === target.pluginName)
           && result.agent === target.platform && result.scope === target.scope));
@@ -716,7 +936,10 @@ export async function applyPluginConfig(options: ApplyPluginConfigOptions, locke
     } finally {
       if (prepared) await disposePluginConfigApply(prepared.plan);
     }
-  } });
+    } });
+  } finally {
+    if (lockedPreparation) await disposePluginConfigApply(lockedPreparation.plan);
+  }
 }
 
 type ApplyPluginConfigWriteOptions = {
@@ -733,12 +956,14 @@ type ApplyPluginConfigWriteOptions = {
   applyGenericTargets?: readonly GenericConfigTarget[];
   candidateTargetsUnverified?: boolean;
   applyCommandPackages?: readonly string[];
+  expectedEvidence?: unknown;
   expectedCommandPackageEvidence?: readonly ConfigCommandPackageEvidence[];
   expectedHostPermissionEffects?: Confirmation['effects'];
   reviewedSelection?: ConfigMutationApplySelection;
   reviewedSelectionToken?: AwHomeMutationToken;
   reviewedConfirmation?: Confirmation;
   lockedCommands?: LockedConfigCommandCandidates;
+  preparedHandoff?: PreparedConfigMutationHandoff;
   nativeCliRunner?: NativeCliRunner;
   reinstallCommandImpl?: ReinstallCommand;
   rebuildRuntime?: RebuildCommandRuntime;
@@ -805,7 +1030,12 @@ type ConfigWriteAuthorization = Pick<ApplyPluginConfigOptions,
 
 /** Prepare the affected outputs and establish authorization before committing the User Store. */
 async function withConfigMutationSelection<T>(options: ApplyPluginConfigWriteOptions | ResetPluginConfigWriteOptions,
-  consume: (selection?: ConfigMutationApplySelection, commandOnly?: () => Promise<ConfigApplyResult>, authorization?: ConfigWriteAuthorization) => Promise<T>,
+  consume: (
+    selection?: ConfigMutationApplySelection,
+    commandOnly?: () => Promise<ConfigApplyResult>,
+    authorization?: ConfigWriteAuthorization,
+    handoff?: PreparedConfigMutationHandoff,
+  ) => Promise<T>,
 ): Promise<T> {
   if (options.apply !== true || !options.plugin) return consume();
   const mutation: PluginConfigImpactMutation = 'request' in options ? { kind: 'patch', ...options.request } : { kind: 'reset' };
@@ -854,64 +1084,162 @@ async function withConfigMutationSelection<T>(options: ApplyPluginConfigWriteOpt
     if (selection.skipReason) return consumeWithoutApply(selection);
   }
 
-  // Reuse the CLI review only in the exact lock that observed its target selection.
-  if (options.reviewedSelection === selection && options.reviewedConfirmation
-    && options.reviewedSelectionToken !== undefined && options.reviewedSelectionToken === options.awHomeMutationToken) {
-    return consume(selection, undefined, { reviewedConfirmation: options.reviewedConfirmation,
-      expectedHostPermissionEffects: options.expectedHostPermissionEffects });
+  // Reuse the CLI review only in the exact lock that observed its target selection and while its handoff remains fresh.
+  const expectedEvidence = options.expectedEvidence ?? options.preparedHandoff?.expectedEvidence;
+  const expectedHostPermissionEffects = options.expectedHostPermissionEffects ?? options.preparedHandoff?.expectedHostPermissionEffects;
+  const expectedCommandPackageEvidence = options.expectedCommandPackageEvidence ?? options.preparedHandoff?.expectedCommandPackageEvidence;
+  const providedHandoff = options.awHomeMutationToken !== undefined
+    && options.preparedHandoff?.token === options.awHomeMutationToken
+    && LockedPreparedExecution.isFreshForToken(options.preparedHandoff.prepared.plan, options.awHomeMutationToken)
+    ? options.preparedHandoff
+    : undefined;
+  const staleHandoff = Boolean(options.preparedHandoff && !providedHandoff);
+  if (staleHandoff && options.preparedHandoff) {
+    await disposePluginConfigApply(options.preparedHandoff.prepared.plan);
   }
-  // Refresh host evidence for a reviewed selection outside its original lock.
-  const prepared = await preparePluginConfigApply({ ...applyOptions, ...selection });
-  let authorization: ConfigWriteAuthorization;
+  if (!staleHandoff && options.reviewedSelection === selection && options.reviewedConfirmation
+    && options.reviewedSelectionToken !== undefined && options.reviewedSelectionToken === options.awHomeMutationToken) {
+    if (providedHandoff) {
+      if (
+        expectedEvidence !== undefined
+        && JSON.stringify(expectedEvidence) !== JSON.stringify(providedHandoff.prepared.evidence)
+      ) {
+        throw new ManagedCommandError('operationReviewStale', 'Configuration apply inputs changed. Prepare a new Review.');
+      }
+      const hostEffects = recoveryHostPermissionEffects(providedHandoff.prepared.plan);
+      if (
+        expectedHostPermissionEffects
+        && hostEffects.some((effect) =>
+          !expectedHostPermissionEffects.some((reviewed) => JSON.stringify(effect) === JSON.stringify(reviewed)))
+      ) {
+        throw new ManagedCommandError('operationReviewStale', 'Host permission effects changed after Review. Prepare a new Review.');
+      }
+      if (
+        expectedCommandPackageEvidence !== undefined
+        && canonicalizeIdentityValue(providedHandoff.prepared.commandPackageEvidence)
+          !== canonicalizeIdentityValue(expectedCommandPackageEvidence)
+      ) {
+        throw new ManagedCommandError('operationReviewStale', 'The reviewed command package or configuration changed. Prepare a new Review.');
+      }
+      checkConfigConfirmation(applyOptions, deriveConfigApplyConfirmation(applyOptions, providedHandoff.prepared));
+      return consume(selection, undefined, {
+        reviewedConfirmation: options.reviewedConfirmation,
+        expectedHostPermissionEffects: expectedHostPermissionEffects ?? hostEffects,
+        expectedCommandPackageEvidence: expectedCommandPackageEvidence ?? providedHandoff.prepared.commandPackageEvidence,
+      }, providedHandoff);
+    }
+    if (expectedEvidence === undefined) {
+      return consume(selection, undefined, { reviewedConfirmation: options.reviewedConfirmation,
+        expectedHostPermissionEffects });
+    }
+  }
+  // Prepare locked execution in the current AW_HOME mutation lock for direct helper callers and cross-lock reviews.
+  const prepared = await preparePluginConfigApply({
+    ...applyOptions,
+    ...selection,
+    rebuildRuntime: {
+      ...applyOptions.rebuildRuntime,
+      prepareLockedExecution: options.awHomeMutationToken !== undefined,
+    },
+  });
+  const detachRelease = options.awHomeMutationToken
+    ? onAwHomeMutationRelease(options.awHomeMutationToken, () => disposePluginConfigApply(prepared.plan))
+    : undefined;
   try {
+    if (
+      expectedEvidence !== undefined
+      && JSON.stringify(expectedEvidence) !== JSON.stringify(prepared.evidence)
+    ) {
+      throw new ManagedCommandError('operationReviewStale', 'Configuration apply inputs changed. Prepare a new Review.');
+    }
     const current = deriveConfigApplyConfirmation(applyOptions, prepared);
     checkConfigConfirmation(applyOptions, current);
     const hostEffects = recoveryHostPermissionEffects(prepared.plan);
-    if (options.expectedHostPermissionEffects && hostEffects.some((effect) =>
-      !options.expectedHostPermissionEffects!.some((reviewed) => JSON.stringify(effect) === JSON.stringify(reviewed)))) {
+    if (expectedHostPermissionEffects && hostEffects.some((effect) =>
+      !expectedHostPermissionEffects.some((reviewed) => JSON.stringify(effect) === JSON.stringify(reviewed)))) {
       throw new ManagedCommandError('operationReviewStale', 'Host permission effects changed after Review. Prepare a new Review.');
     }
-    authorization = { reviewedConfirmation: current, expectedHostPermissionEffects: hostEffects,
+    if (
+      expectedCommandPackageEvidence !== undefined
+      && canonicalizeIdentityValue(prepared.commandPackageEvidence)
+        !== canonicalizeIdentityValue(expectedCommandPackageEvidence)
+    ) {
+      throw new ManagedCommandError('operationReviewStale', 'The reviewed command package or configuration changed. Prepare a new Review.');
+    }
+    const authorization: ConfigWriteAuthorization = { reviewedConfirmation: current, expectedHostPermissionEffects: hostEffects,
       expectedCommandPackageEvidence: prepared.commandPackageEvidence };
-  } finally { await disposePluginConfigApply(prepared.plan); }
-  return consume(selection, undefined, authorization);
+    const handoff: PreparedConfigMutationHandoff | undefined = options.awHomeMutationToken && prepared.proposedStoreState
+      ? {
+          token: options.awHomeMutationToken,
+          prepared,
+          proposedStoreState: prepared.proposedStoreState,
+          expectedEvidence: prepared.evidence,
+          expectedHostPermissionEffects: hostEffects,
+          expectedCommandPackageEvidence: prepared.commandPackageEvidence,
+        }
+      : undefined;
+    if (!handoff) await disposePluginConfigApply(prepared.plan);
+    return await consume(selection, undefined, authorization, handoff);
+  } finally {
+    detachRelease?.();
+    await disposePluginConfigApply(prepared.plan);
+  }
 }
 
 export async function applyPluginConfigWrite(
   options: ApplyPluginConfigWriteOptions,
 ): Promise<PluginConfigWriteReceipt> {
-  if (options.context) await resolveWorkContext({ cwd: options.cwd, context: options.context });
-  const requestedPluginName = options.pluginName ?? options.plugin?.manifest.name;
-  if (!requestedPluginName) throw new Error('Plugin name is required for config write.');
-  assertSafePluginConfigSegment(requestedPluginName);
-  return withAwHomeMutationLock({
-    tracksWrites: true, env: options.env,
-    token: options.awHomeMutationToken, signal: options.rebuildRuntime?.signal,
-    action: async (awHomeMutationToken) => {
-      await options.reviewPreflight?.();
-      const hasUpdates = Object.keys(options.request.updates ?? {}).length > 0;
-      const layerError = options.plugin && (hasUpdates || options.apply)
-        ? await observeConfigLayerError({ ...options, plugin: options.plugin }) : undefined;
-      if (layerError && hasUpdates) throw layerError;
-      let configCommitted = false;
-      try {
-        return await withConfigMutationSelection({ ...options, apply: options.apply && !layerError, awHomeMutationToken }, async (selection, commandOnly, authorization) => {
-          const rebuildRuntime = { ...options.rebuildRuntime, awHomeMutationToken,
-            referencePlugins: selection?.referencePlugins ?? options.rebuildRuntime?.referencePlugins };
-          const saved = await applyPluginConfigWriteUnlocked({ ...options, scope: options.context ?? options.scope,
-            apply: false, awHomeMutationToken, rebuildRuntime }, selection?.impact);
-          configCommitted = true;
-          if (options.apply !== true || !options.plugin) return saved;
-          if (layerError) return { ...saved, overallState: 'partial', apply: configApplyLayerFailure(layerError) };
-          if (saved.apply.state === 'skipped' && saved.apply.reason === 'noConfigChange') return saved;
-          if (selection?.skipReason) return { ...saved, apply: skippedApply(selection.skipReason) };
-          if (commandOnly) {
-            const apply = await commandOnly();
-            return { ...saved, apply, overallState: apply.state === 'succeeded' ? 'succeeded' : 'partial' };
-          }
-          const applied = await applyPluginConfig({ ...options, ...selection, ...authorization, plugin: options.plugin, rebuildRuntime, awHomeMutationToken });
-          return { ...saved, overallState: applied.overallState === 'succeeded' ? 'succeeded' : 'partial', apply: applied.apply };
-        });
+  try {
+    if (options.context) await resolveWorkContext({ cwd: options.cwd, context: options.context });
+    const requestedPluginName = options.pluginName ?? options.plugin?.manifest.name;
+    if (!requestedPluginName) throw new Error('Plugin name is required for config write.');
+    assertSafePluginConfigSegment(requestedPluginName);
+    return await withAwHomeMutationLock({
+      tracksWrites: true, env: options.env,
+      token: options.awHomeMutationToken, signal: options.rebuildRuntime?.signal,
+      action: async (awHomeMutationToken) => {
+        await options.reviewPreflight?.();
+        const hasUpdates = Object.keys(options.request.updates ?? {}).length > 0;
+        const layerError = options.plugin && (hasUpdates || options.apply)
+          ? await observeConfigLayerError({ ...options, plugin: options.plugin }) : undefined;
+        if (layerError && hasUpdates) throw layerError;
+        let configCommitted = false;
+        try {
+          return await withConfigMutationSelection({ ...options, apply: options.apply && !layerError, awHomeMutationToken }, async (selection, commandOnly, authorization, handoff) => {
+            const rebuildRuntime = { ...options.rebuildRuntime, awHomeMutationToken,
+              referencePlugins: selection?.referencePlugins ?? options.rebuildRuntime?.referencePlugins };
+            const beforeWriteEpoch = awHomeMutationEpoch(awHomeMutationToken, 'all');
+            const beforeInputEpoch = awHomeMutationEpoch(awHomeMutationToken, 'inputs');
+            const saved = await applyPluginConfigWriteUnlocked({ ...options, scope: options.context ?? options.scope,
+              apply: false, awHomeMutationToken, rebuildRuntime }, selection?.impact);
+            configCommitted = true;
+            if (options.apply !== true || !options.plugin) return saved;
+            if (layerError) return { ...saved, overallState: 'partial', apply: configApplyLayerFailure(layerError) };
+            if (saved.apply.state === 'skipped' && saved.apply.reason === 'noConfigChange') return saved;
+            if (selection?.skipReason) return { ...saved, apply: skippedApply(selection.skipReason) };
+            if (commandOnly) {
+              const apply = await commandOnly();
+              return { ...saved, apply, overallState: apply.state === 'succeeded' ? 'succeeded' : 'partial' };
+            }
+            const applyOptions: ApplyPluginConfigOptions = {
+              ...options,
+              ...selection,
+              ...authorization,
+              expectedEvidence: undefined,
+              plugin: options.plugin,
+              rebuildRuntime,
+              awHomeMutationToken,
+            };
+            const lockedPreparation = await tryCommitLockedConfigPreparation({
+              applyOptions,
+              handoff,
+              token: awHomeMutationToken,
+              beforeWriteEpoch,
+              beforeInputEpoch,
+            });
+            const applied = await applyPluginConfig(applyOptions, lockedPreparation);
+            return { ...saved, overallState: applied.overallState === 'succeeded' ? 'succeeded' : 'partial', apply: applied.apply };
+          });
       } catch (error) {
         let sensitiveValues = options.plugin
           ? collectSensitivePluginConfigValues(
@@ -1000,7 +1328,10 @@ export async function applyPluginConfigWrite(
         throw safeError;
       }
     },
-  });
+    });
+  } finally {
+    if (options.preparedHandoff) await disposePluginConfigApply(options.preparedHandoff.prepared.plan);
+  }
 }
 
 type ResetPluginConfigWriteOptions = {
@@ -1020,12 +1351,14 @@ type ResetPluginConfigWriteOptions = {
   applyGenericTargets?: readonly GenericConfigTarget[];
   candidateTargetsUnverified?: boolean;
   applyCommandPackages?: readonly string[];
+  expectedEvidence?: unknown;
   expectedCommandPackageEvidence?: readonly ConfigCommandPackageEvidence[];
   expectedHostPermissionEffects?: Confirmation['effects'];
   reviewedSelection?: ConfigMutationApplySelection;
   reviewedSelectionToken?: AwHomeMutationToken;
   reviewedConfirmation?: Confirmation;
   lockedCommands?: LockedConfigCommandCandidates;
+  preparedHandoff?: PreparedConfigMutationHandoff;
   nativeCliRunner?: NativeCliRunner;
   reinstallCommandImpl?: ReinstallCommand;
   rebuildRuntime?: RebuildCommandRuntime;
@@ -1092,45 +1425,70 @@ async function resetPluginConfigWithHelperUnlocked(options: ResetPluginConfigWri
 export async function resetPluginConfigWithHelper(
   options: ResetPluginConfigWriteOptions,
 ): Promise<ResetPluginConfigWriteReceipt> {
-  if (options.context) await resolveWorkContext({ cwd: options.cwd, context: options.context });
-  assertSafePluginConfigSegment(options.pluginName);
-  return withAwHomeMutationLock({
-    tracksWrites: true, env: options.env,
-    token: options.awHomeMutationToken, signal: options.rebuildRuntime?.signal,
-    action: async (awHomeMutationToken) => {
-      await options.reviewPreflight?.();
-      const layerError = options.plugin && options.apply
-        ? await observeConfigLayerError({ ...options, plugin: options.plugin }) : undefined;
-      return withConfigMutationSelection({ ...options, apply: options.apply && !layerError, awHomeMutationToken }, async (selection, commandOnly, authorization) => {
-        const rebuildRuntime = {
-          ...options.rebuildRuntime,
-          awHomeMutationToken,
-          referencePlugins: selection?.referencePlugins ?? options.rebuildRuntime?.referencePlugins,
-        };
-        const saved = await resetPluginConfigWithHelperUnlocked({ ...options, scope: options.context ?? options.scope,
-          apply: false, awHomeMutationToken, rebuildRuntime });
-        if (options.apply !== true) return saved;
-        if (layerError) return { ...saved, overallState: 'partial', apply: configApplyLayerFailure(layerError) };
-        if (!options.plugin) {
-          const apply = unavailableApply('sourceUnavailable', 'source');
-          const cause = configActiveAvailabilityError(options.pluginError);
-          return { ...saved, overallState: 'partial', apply: cause ? { ...apply, error: { stage: 'source', ...cause } } : apply };
-        }
-        if (saved.apply.state === 'skipped' && saved.apply.reason === 'noConfigChange') return saved;
-        if (selection?.skipReason) return { ...saved, apply: skippedApply(selection.skipReason) };
-        if (commandOnly) {
-          const apply = await commandOnly();
-          return { ...saved, apply, overallState: apply.state === 'succeeded' ? 'succeeded' : 'partial' };
-        }
-        const applied = await applyPluginConfig({ ...options, ...selection, ...authorization, plugin: options.plugin, rebuildRuntime, awHomeMutationToken })
-          .catch((error: unknown) => {
-            if (error instanceof Error) Object.assign(error, { configWrite: 'succeeded' });
-            throw error;
+  try {
+    if (options.context) await resolveWorkContext({ cwd: options.cwd, context: options.context });
+    assertSafePluginConfigSegment(options.pluginName);
+    return await withAwHomeMutationLock({
+      tracksWrites: true, env: options.env,
+      token: options.awHomeMutationToken, signal: options.rebuildRuntime?.signal,
+      action: async (awHomeMutationToken) => {
+        await options.reviewPreflight?.();
+        const layerError = options.plugin && options.apply
+          ? await observeConfigLayerError({ ...options, plugin: options.plugin }) : undefined;
+        let configCommitted = false;
+        try {
+          return await withConfigMutationSelection({ ...options, apply: options.apply && !layerError, awHomeMutationToken }, async (selection, commandOnly, authorization, handoff) => {
+            const rebuildRuntime = {
+              ...options.rebuildRuntime,
+              awHomeMutationToken,
+              referencePlugins: selection?.referencePlugins ?? options.rebuildRuntime?.referencePlugins,
+            };
+            const beforeWriteEpoch = awHomeMutationEpoch(awHomeMutationToken, 'all');
+            const beforeInputEpoch = awHomeMutationEpoch(awHomeMutationToken, 'inputs');
+            const saved = await resetPluginConfigWithHelperUnlocked({ ...options, scope: options.context ?? options.scope,
+              apply: false, awHomeMutationToken, rebuildRuntime });
+            configCommitted = true;
+            if (options.apply !== true) return saved;
+            if (layerError) return { ...saved, overallState: 'partial', apply: configApplyLayerFailure(layerError) };
+            if (!options.plugin) {
+              const apply = unavailableApply('sourceUnavailable', 'source');
+              const cause = configActiveAvailabilityError(options.pluginError);
+              return { ...saved, overallState: 'partial', apply: cause ? { ...apply, error: { stage: 'source', ...cause } } : apply };
+            }
+            if (saved.apply.state === 'skipped' && saved.apply.reason === 'noConfigChange') return saved;
+            if (selection?.skipReason) return { ...saved, apply: skippedApply(selection.skipReason) };
+            if (commandOnly) {
+              const apply = await commandOnly();
+              return { ...saved, apply, overallState: apply.state === 'succeeded' ? 'succeeded' : 'partial' };
+            }
+            const applyOptions: ApplyPluginConfigOptions = {
+              ...options,
+              ...selection,
+              ...authorization,
+              expectedEvidence: undefined,
+              plugin: options.plugin,
+              rebuildRuntime,
+              awHomeMutationToken,
+            };
+            const lockedPreparation = await tryCommitLockedConfigPreparation({
+              applyOptions,
+              handoff,
+              token: awHomeMutationToken,
+              beforeWriteEpoch,
+              beforeInputEpoch,
+            });
+            const applied = await applyPluginConfig(applyOptions, lockedPreparation);
+            return { ...saved, overallState: applied.overallState === 'succeeded' ? 'succeeded' : 'partial', apply: applied.apply };
           });
-        return { ...saved, overallState: applied.overallState === 'succeeded' ? 'succeeded' : 'partial', apply: applied.apply };
-      });
-    },
-  });
+        } catch (error: unknown) {
+          if (configCommitted && error instanceof Error) Object.assign(error, { configWrite: 'succeeded' });
+          throw error;
+        }
+      },
+    });
+  } finally {
+    if (options.preparedHandoff) await disposePluginConfigApply(options.preparedHandoff.prepared.plan);
+  }
 }
 
 export async function describeResetAffectedFields(options: {

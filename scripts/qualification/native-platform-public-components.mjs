@@ -127,7 +127,7 @@ const componentCommandTimeoutMs = 180000;
 
 // Shared authoring and scope commands use the same receipt and process evidence
 // boundary. The result is data, not a callback into a suite's report.
-async function executeComponentCommand(executeAw, args, { command, platform, cwd, env, cliEntry = cli, trace = false, stageLog, frozenRoot }) {
+async function executeComponentCommand(executeAw, args, { command, platform, cwd, env, trace = false, stageLog }) {
   let response;
   let value;
   let stage = 'execute';
@@ -135,7 +135,7 @@ async function executeComponentCommand(executeAw, args, { command, platform, cwd
     ...command, stage, error: kind, ...componentProcessEvidence(error, response), ...componentReceiptEvidence(receipt, command, platform),
   });
   try {
-    response = await executeAw(publicAwNodeLauncher(cliEntry, trace, frozenRoot),
+    response = await executeAw(publicAwNodeLauncher(cli, trace),
       [...args, '--json', ...(stageLog ? ['--debug', '--log-file', stageLog] : [])],
       { cwd, env, timeoutMs: componentCommandTimeoutMs });
     // A Windows Job failure can return 250 even after AW has printed a receipt.
@@ -830,7 +830,7 @@ export async function runComponentSuites(units, dependencies, group) {
 async function runSuite({ platform, scope, clientPath, traceEntry, grokBinary, suite = 'matrix', catalog }, group,
   { executeAw = executePublicAw, executeCommand = execute } = {}) {
   assert(componentPlatforms.includes(platform) && ['user', 'project'].includes(scope));
-  assert(['matrix', 'pi-seven', 'candidate', 'frozen', 'project-inheritance'].includes(suite) || pairPrerequisites.has(suite));
+  assert(['matrix', 'pi-seven', 'candidate', 'project-inheritance'].includes(suite) || pairPrerequisites.has(suite));
   if (suite === 'project-inheritance') assert.equal(scope, 'project');
   if (suite.startsWith('pi-')) assert.equal(platform, 'pi');
   if (suite.startsWith('grok-')) assert.deepEqual([platform, scope], ['grok', 'project']);
@@ -870,7 +870,7 @@ async function runSuite({ platform, scope, clientPath, traceEntry, grokBinary, s
       report.pluginScriptSupervision = 'outer-qualification-marker-at-managed-launch';
     }
     let componentTraceIndex = 0;
-    async function result(args, cwd = project, trustRetry, cliEntry = cli, frozenRoot) {
+    async function result(args, cwd = project, trustRetry) {
       // Trace the first real discovery in this fresh home. A later probe could
       // succeed and lose the reason target selection originally failed.
       const command = componentCommand(args, dependencies);
@@ -895,7 +895,7 @@ async function runSuite({ platform, scope, clientPath, traceEntry, grokBinary, s
       let outcome;
       let failure;
       try {
-        outcome = await executeComponentCommand(executeAw, args, { command, platform, cwd, env: commandEnv, cliEntry, trace, stageLog, frozenRoot });
+        outcome = await executeComponentCommand(executeAw, args, { command, platform, cwd, env: commandEnv, trace, stageLog });
         failure = outcome.failure;
       } catch (error) {
         if (error instanceof ComponentCommandError) failure = error.failure;
@@ -964,7 +964,7 @@ async function runSuite({ platform, scope, clientPath, traceEntry, grokBinary, s
     const ctx = { root, project, env, aw, result, scope, platform, dependencies, publicAwFailureReason };
     if (suite === 'project-inheritance') await qualifyProjectDependencies(ctx, report);
     else if (suite === 'matrix' || suite === 'pi-seven' || pairPrerequisites.has(suite)) await matrix(ctx, report, group, executeAw);
-    else await qualifyCatalog(ctx, report, catalog ?? path.join(repoRoot, 'packages/cli/plugins-dist'), suite === 'frozen');
+    else await qualifyCatalog(ctx, report, catalog ?? path.join(repoRoot, 'packages/cli/plugins-dist'));
     report.status = 'passed';
   } catch (error) {
     report.reason = publicAwFailureReason(error)

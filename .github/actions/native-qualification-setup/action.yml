@@ -50,7 +50,7 @@ runs:
     - name: Verify Windows process setup and timeout handling
       if: runner.os == 'Windows'
       shell: bash
-      run: pnpm test:qualification:native-platforms:harness
+      run: pnpm test:qualification:harness
     - name: Compute the fixed-client download cache identity
       if: inputs.clients != ''
       id: client-cache

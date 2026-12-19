@@ -20,6 +20,8 @@ const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const semverPattern =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|(?:[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))(?:\.(?:0|[1-9]\d*|(?:[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 export const RELEASE_NETWORK_TIMEOUT_MS = 2 * 60 * 1000;
+export const RELEASE_GIT_READ_TIMEOUT_MS = 45_000;
+export const DEFAULT_READ_RETRY_DELAYS_MS = [2_000, 5_000];
 const gunzipAsync = promisify(gunzip);
 const MAX_PACKAGE_TREE_BYTES = 128 * 1024 * 1024;
 const CLI_PACKAGE_NAME = '@lesliechan721/aw';
@@ -232,6 +234,22 @@ export function cliRecoveryHint(context, mode, localHint) {
     `gh workflow run release-cli.yml --ref main -f mode=${mode} -f tag=${context.tag}`;
 }
 
+function checkTimeLimit(value, field) {
+  if (value !== undefined && (!Number.isFinite(value) || value <= 0)) {
+    throw new Error(`${field} must be a positive finite number of milliseconds.`);
+  }
+}
+
+function commandSignal({ timeoutMs, deadlineAt, now = Date.now }) {
+  checkTimeLimit(timeoutMs, 'timeoutMs');
+  checkTimeLimit(deadlineAt, 'deadlineAt');
+  if (deadlineAt !== undefined) {
+    timeoutMs = Math.min(timeoutMs ?? Infinity, deadlineAt - now());
+    if (timeoutMs <= 0) throw new Error('Release command deadline expired.');
+  }
+  return timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
+}
+
 export async function runCommand(command, args, options = {}) {
   const inheritedPnpmExecPath = process.env.npm_execpath?.trim();
   const useInheritedPnpm = command === 'pnpm'
@@ -252,9 +270,7 @@ export async function runCommand(command, args, options = {}) {
             ...(options.env ?? {}),
           },
       stdio: options.stdio ?? ['inherit', 'inherit', 'pipe'],
-      ...(options.timeoutMs
-        ? { signal: AbortSignal.timeout(options.timeoutMs) }
-        : {}),
+      signal: commandSignal(options),
     });
 
     const stderrTail = child.stderr ? forwardRedactedStderr(child.stderr) : null;
@@ -295,9 +311,7 @@ export async function captureCommand(command, args, options = {}) {
           ...(options.env ?? {}),
         },
       stdio: ['ignore', 'pipe', 'pipe'],
-      ...(options.timeoutMs
-        ? { signal: AbortSignal.timeout(options.timeoutMs) }
-        : {}),
+      signal: commandSignal(options),
     });
 
     let stdout = '';
@@ -532,6 +546,61 @@ function releaseGitEnvironment(env = process.env) {
   return next;
 }
 
+const READ_ONLY_REMOTE_GIT_COMMANDS = new Set(['ls-remote', 'fetch']);
+const PERMANENT_GIT_REMOTE_FAILURE =
+  /\b(?:returned error:\s*|HTTP(?:\/\d(?:\.\d)?)?(?:\s+status)?:?\s+)4(?!29)\d{2}\b|authentication failed|permission denied|could not read username|repository not found|not a git repository|couldn't find remote ref/iu;
+const TRANSIENT_GIT_REMOTE_FAILURE =
+  /ssl connection timeout|openssl ssl_connect|gnutls_handshake|ssl_error_syscall|tls handshake timeout|connection timed out|operation timed out|timed out|etimedout|connection reset|econnreset|connection refused|econnrefused|couldn't connect to server|failed to connect to|transfer closed with \d+ bytes remaining to read|broken pipe|epipe|could not resolve host|temporary failure in name resolution|eai_again|enotfound|rpc failed|early eof|unexpected disconnect|remote end hung up unexpectedly|recv failure|send failure|empty reply from server|\b(?:returned error:\s*|HTTP(?:\/\d(?:\.\d)?)?(?:\s+status)?:?\s+)(?:429|5\d{2})\b/iu;
+
+export function isTransientGitNetworkFailure(error) {
+  if (!error) return false;
+  const diagnostic = [error.message, error.stderr, error.cause?.message, error.cause?.code]
+    .filter((value) => typeof value === 'string' && value.length > 0)
+    .join('\n');
+  if (PERMANENT_GIT_REMOTE_FAILURE.test(diagnostic)) return false;
+  if (
+    error.code === 'ABORT_ERR'
+    || error.name === 'AbortError'
+    || error.name === 'TimeoutError'
+    || error.cause?.name === 'TimeoutError'
+  ) {
+    return true;
+  }
+  return TRANSIENT_GIT_REMOTE_FAILURE.test(diagnostic);
+}
+
+export async function retryTransientRead(operation, options = {}) {
+  const isRetryable = options.isRetryable ?? (() => false);
+  const delaysMs = options.delaysMs ?? DEFAULT_READ_RETRY_DELAYS_MS;
+  const sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const now = options.now ?? Date.now;
+  const { deadlineAt, timeoutMs, perAttemptTimeoutMs } = options;
+  checkTimeLimit(deadlineAt, 'deadlineAt');
+  checkTimeLimit(timeoutMs, 'timeoutMs');
+  checkTimeLimit(perAttemptTimeoutMs, 'perAttemptTimeoutMs');
+  const attemptLimit = perAttemptTimeoutMs ?? timeoutMs;
+  let lastError;
+  for (let attempt = 0; ; attempt += 1) {
+    const remainingMs = deadlineAt === undefined ? undefined : deadlineAt - now();
+    if (remainingMs !== undefined && remainingMs <= 0) {
+      throw lastError ?? new Error('Read-only release query deadline expired.');
+    }
+    try {
+      const limit = remainingMs === undefined || attemptLimit === undefined
+        ? attemptLimit
+        : Math.min(attemptLimit, remainingMs);
+      return await operation({ attempt, remainingMs, timeoutMs: limit });
+    } catch (error) {
+      lastError = error;
+      if (attempt >= delaysMs.length || !isRetryable(error)) throw error;
+      const delayMs = delaysMs[attempt];
+      if (deadlineAt !== undefined && deadlineAt - now() <= delayMs) throw error;
+      options.onRetry?.({ attempt: attempt + 1, delayMs, error });
+      if (delayMs > 0) await sleep(delayMs);
+    }
+  }
+}
+
 export async function runReleaseGit(args, options = {}) {
   const requestedRoot = path.resolve(options.cwd ?? repoRoot);
   const expectedRoot = await fs.realpath(requestedRoot);
@@ -541,6 +610,8 @@ export async function runReleaseGit(args, options = {}) {
     cwd: expectedRoot,
     env,
     replaceEnv: true,
+    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    ...(options.deadlineAt !== undefined ? { deadlineAt: options.deadlineAt, now: options.now } : {}),
   });
   const { stdout: topLevelOutput } = await invoke(['rev-parse', '--show-toplevel']);
   let actualRoot;
@@ -555,6 +626,32 @@ export async function runReleaseGit(args, options = {}) {
     );
   }
   return invoke(args);
+}
+
+export async function runReadOnlyReleaseGit(args, options = {}) {
+  if (!Array.isArray(args) || !READ_ONLY_REMOTE_GIT_COMMANDS.has(args[0])) {
+    throw new Error(
+      `Read-only release Git helper only accepts ls-remote or fetch, received ${JSON.stringify(args?.[0])}.`,
+    );
+  }
+  const { timeoutMs: defaultTimeoutMs = RELEASE_GIT_READ_TIMEOUT_MS, log = console.warn } = options;
+  return retryTransientRead(({ timeoutMs }) => {
+    return (options.runGit ?? runReleaseGit)(args, { ...options, timeoutMs });
+  }, {
+    timeoutMs: defaultTimeoutMs,
+    perAttemptTimeoutMs: options.gitReadTimeoutMs,
+    isRetryable: isTransientGitNetworkFailure,
+    delaysMs: options.gitRetryDelaysMs,
+    sleep: options.sleep,
+    now: options.now,
+    deadlineAt: options.deadlineAt,
+    onRetry: ({ attempt, delayMs, error }) => {
+      const detail = redactReleaseDiagnostic(error instanceof Error ? error.message : String(error))
+        .split('\n')[0]
+        .slice(0, 200);
+      log(`Retrying read-only git ${args[0]} (retry ${attempt}, waiting ${delayMs}ms): ${detail}`);
+    },
+  });
 }
 
 export async function resolvePublishedCliVersion(mode, options = {}) {

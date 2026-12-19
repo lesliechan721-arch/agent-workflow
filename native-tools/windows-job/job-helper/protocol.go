@@ -12,6 +12,50 @@ import (
 const operationInputLimit = 256 * 1024
 const operationOutputLimit = 8 * 1024 * 1024
 
+type operationError struct {
+	Category string
+	Err      error
+}
+
+func (e *operationError) Error() string {
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return e.Category
+}
+
+func (e *operationError) Unwrap() error {
+	return e.Err
+}
+
+var allowedOperationErrorCategories = map[string]bool{
+	"operationFailed":         true,
+	"snapshotFailed":          true,
+	"snapshotDuplicatePid":    true,
+	"snapshotMissingRequired": true,
+	"accessDenied":            true,
+	"inspectFailed":           true,
+}
+
+func validOperationErrorCategory(category string) bool {
+	return allowedOperationErrorCategories[category]
+}
+
+func wrapOperationError(category string, err error) error {
+	if !validOperationErrorCategory(category) {
+		category = "operationFailed"
+	}
+	return &operationError{Category: category, Err: err}
+}
+
+func operationErrorCategory(err error) string {
+	var opErr *operationError
+	if errors.As(err, &opErr) && validOperationErrorCategory(opErr.Category) {
+		return opErr.Category
+	}
+	return "operationFailed"
+}
+
 type operationRequest struct {
 	SchemaVersion int             `json:"schemaVersion"`
 	Operation     string          `json:"operation"`

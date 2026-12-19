@@ -7,7 +7,16 @@ const spawnNative = spawn;
 let windowsJobTool;
 const inputLimit = 256 * 1024;
 const outputLimit = 8 * 1024 * 1024;
+const stderrLimit = 512;
 const timeoutMs = 30000;
+const nativeFailureDetails = new Set([
+  'operationFailed',
+  'snapshotFailed',
+  'snapshotDuplicatePid',
+  'snapshotMissingRequired',
+  'accessDenied',
+  'inspectFailed',
+]);
 const sidPattern = /^S-1-\d+(?:-\d+)+$/;
 const ticks = (value) => typeof value === 'string' && /^\d{1,20}$/.test(value);
 const pid = (value) => Number.isSafeInteger(value) && value > 0 && value <= 0xffffffff;
@@ -61,24 +70,47 @@ export async function windowsJobExecutable() {
   return (await windowsJobTool).executable;
 }
 
+function parseNativeFailureDetail(chunks, truncated) {
+  if (!chunks.length) return null;
+  let text = Buffer.concat(chunks).toString('utf8');
+  if (truncated) {
+    const lastNewline = text.lastIndexOf('\n');
+    if (lastNewline < 0) return null;
+    text = text.slice(0, lastNewline + 1);
+  }
+  for (const line of text.split(/\r?\n/u)) {
+    const match = /^aw-windows-job: native operation failed code=([a-z][A-Za-z0-9]{1,31})$/u.exec(line);
+    if (match && nativeFailureDetails.has(match[1])) return match[1];
+  }
+  return null;
+}
+
 export async function windowsNativeOperation(operation, input = {}) {
   if (!validInput(operation, input)) fail('platformOperationFailed', 'A native Windows operation input is invalid.');
   const payload = Buffer.from(JSON.stringify({ schemaVersion: 1, operation, input }));
   if (payload.length > inputLimit) fail('platformOperationFailed', 'A native Windows operation input is too large.');
   const executable = await windowsJobExecutable();
   const started = performance.now();
-  const failure = (reason, code = null, signal = null) => {
+  const failure = (reason, code = null, signal = null, detail = null) => {
     const exitCode = Number.isSafeInteger(code) ? code : null;
-    const error = new RuntimeError('platformOperationFailed', `A native Windows identity, access-control, or process operation failed. ${JSON.stringify({ operation, reason, elapsedMs: Math.round(performance.now() - started), timeoutMs, exitCode, signal: ['SIGTERM', 'SIGKILL', 'SIGINT', 'SIGABRT', 'SIGBREAK'].includes(signal) ? signal : null })}`);
-    error.nativeFailure = { operation, reason, exitCode };
+    const diagnostic = {
+      operation, reason, elapsedMs: Math.round(performance.now() - started), timeoutMs, exitCode,
+      signal: ['SIGTERM', 'SIGKILL', 'SIGINT', 'SIGABRT', 'SIGBREAK'].includes(signal) ? signal : null,
+      ...(detail ? { detail } : {}),
+    };
+    const error = new RuntimeError('platformOperationFailed', `A native Windows identity, access-control, or process operation failed. ${JSON.stringify(diagnostic)}`);
+    error.nativeFailure = { operation, reason, exitCode, ...(detail ? { detail } : {}) };
     throw error;
   };
   let bytes;
   try {
     bytes = await new Promise((resolve, reject) => {
-      const child = spawnNative(executable, ['--operation'], { shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: process.env });
+      const child = spawnNative(executable, ['--operation'], { shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: process.env });
       const chunks = [];
+      const stderrChunks = [];
       let length = 0;
+      let stderrLength = 0;
+      let stderrTruncated = false;
       let reason;
       const timer = setTimeout(() => { reason = 'timeout'; child.kill('SIGKILL'); }, timeoutMs);
       child.stdout.on('data', (chunk) => {
@@ -86,16 +118,29 @@ export async function windowsNativeOperation(operation, input = {}) {
         if (length <= outputLimit) chunks.push(chunk);
         else { reason = 'outputLimit'; child.kill('SIGKILL'); }
       });
+      child.stderr?.on('data', (chunk) => {
+        if (!chunk.length) return;
+        if (stderrLength >= stderrLimit) { stderrTruncated = true; return; }
+        const remaining = stderrLimit - stderrLength;
+        if (chunk.length > remaining) {
+          stderrChunks.push(chunk.subarray(0, remaining));
+          stderrLength = stderrLimit;
+          stderrTruncated = true;
+        } else {
+          stderrChunks.push(chunk);
+          stderrLength += chunk.length;
+        }
+      });
       child.once('error', () => { clearTimeout(timer); reject({ reason: 'launchFailed' }); });
       child.stdin.once('error', () => { reason ??= 'inputFailed'; child.kill('SIGKILL'); });
       child.once('close', (code, signal) => {
         clearTimeout(timer);
-        if (reason || code !== 0) reject({ reason: reason ?? 'processExit', code, signal });
+        if (reason || code !== 0) reject({ reason: reason ?? 'processExit', code, signal, detail: !reason ? parseNativeFailureDetail(stderrChunks, stderrTruncated) : null });
         else resolve(Buffer.concat(chunks));
       });
       child.stdin.end(payload);
     });
-  } catch (error) { failure(error.reason ?? 'launchFailed', error.code, error.signal); }
+  } catch (error) { failure(error.reason ?? 'launchFailed', error.code, error.signal, error.detail ?? null); }
   let envelope;
   try { envelope = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
   catch { failure('invalidJson'); }

@@ -710,6 +710,9 @@ function documentStore(options: {
 }
 
 export function pluginConfigStoreForLayer(store: PluginConfigStore, platform?: PlatformTarget): PluginConfigStore {
+  if (!store.exists && store.state === 'missing') {
+    return { path: store.path, exists: false, state: 'missing', values: {}, issues: [] };
+  }
   return { ...store, platform, values: platform ? store.platforms?.[platform] ?? {} : store.common ?? store.values };
 }
 
@@ -754,7 +757,7 @@ async function readNamespacedStoreFile(options: {
     rawDigest: parsed.rawDigest, platform: options.platform });
 }
 
-function namespacedConfigContent(options: {
+export function namespacedConfigContent(options: {
   sourceId?: string; sourceIdentity?: string; logicalIdentity?: string; scope: Scope; pluginName: string;
   common: Record<string, PluginConfigValue>; platforms: NonNullable<PluginConfigStore['platforms']>;
 }): string {

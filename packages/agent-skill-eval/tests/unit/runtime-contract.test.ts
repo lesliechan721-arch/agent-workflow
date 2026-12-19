@@ -52,13 +52,29 @@ function killProcess(pid: number | undefined): void {
   }
 }
 
-async function expectProcessDead(pid: number): Promise<void> {
-  const deadline = Date.now() + 2_000
-  while (Date.now() < deadline) {
-    if (!processIsAlive(pid)) return
+async function waitForProcessExit(pid: number | undefined, timeoutMs = 2_000): Promise<boolean> {
+  if (!pid) return true
+  const deadline = performance.now() + timeoutMs
+  while (performance.now() < deadline) {
+    if (!processIsAlive(pid)) return true
     await new Promise((resolve) => setTimeout(resolve, 10))
   }
-  expect(processIsAlive(pid)).toBe(false)
+  return !processIsAlive(pid)
+}
+
+async function terminateProcess(pid: number | undefined): Promise<void> {
+  if (!pid) return
+  killProcess(pid)
+  await waitForProcessExit(pid)
+}
+
+async function expectProcessDead(pid: number): Promise<void> {
+  expect(await waitForProcessExit(pid)).toBe(true)
+}
+
+async function removeTempDir(root: string): Promise<void> {
+  // Windows can retain cwd handles briefly after a child or descendant process exits.
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 }
 
 const externalContainment = {
@@ -183,7 +199,7 @@ describe('managed provider containment gate', () => {
         descendantCleanupGuaranteed: true,
       })
     } finally {
-      await rm(root, { recursive: true, force: true })
+      await removeTempDir(root)
     }
   })
 
@@ -197,7 +213,7 @@ describe('managed provider containment gate', () => {
       })).rejects.toThrow('requires an explicitly confirmed external containment hook')
       await expect(stat(startedPath)).rejects.toThrow()
     } finally {
-      await rm(root, { recursive: true, force: true })
+      await removeTempDir(root)
     }
   })
 
@@ -214,7 +230,7 @@ describe('managed provider containment gate', () => {
         descendantCleanupGuaranteed: true,
       })
     } finally {
-      await rm(root, { recursive: true, force: true })
+      await removeTempDir(root)
     }
   })
 })
@@ -957,7 +973,7 @@ describe('shared provider process behavior', () => {
         },
       })
     } finally {
-      await rm(root, { recursive: true, force: true })
+      await removeTempDir(root)
     }
   })
 
@@ -2540,7 +2556,7 @@ describe('shared provider process behavior', () => {
       expect(result).toMatchObject({ exitCode: null, terminationReason: null })
       expect(result.stderr).toContain('ENOENT')
     } finally {
-      await rm(root, { recursive: true, force: true })
+      await removeTempDir(root)
     }
   })
 
@@ -2559,7 +2575,7 @@ describe('shared provider process behavior', () => {
       expect(result.stderr).toBe(stderr)
       expect(result.descendantCleanupGuaranteed).toBe(true)
     } finally {
-      await rm(root, { recursive: true, force: true })
+      await removeTempDir(root)
     }
   })
 
@@ -2589,8 +2605,8 @@ describe('shared provider process behavior', () => {
       expect(result).toMatchObject(expected)
       await expectProcessDead(providerPid)
     } finally {
-      killProcess(providerPid)
-      await rm(root, { recursive: true, force: true })
+      await terminateProcess(providerPid)
+      await removeTempDir(root)
     }
   })
 
@@ -2611,8 +2627,8 @@ describe('shared provider process behavior', () => {
       }))).rejects.toBeInstanceOf(ProviderProcessCleanupError)
       await expectProcessDead(providerPid)
     } finally {
-      killProcess(providerPid)
-      await rm(root, { recursive: true, force: true })
+      await terminateProcess(providerPid)
+      await removeTempDir(root)
     }
   })
 
@@ -2631,8 +2647,8 @@ describe('shared provider process behavior', () => {
       }))).rejects.toThrow('onSpawn failed')
       await expectProcessDead(providerPid)
     } finally {
-      killProcess(providerPid)
-      await rm(root, { recursive: true, force: true })
+      await terminateProcess(providerPid)
+      await removeTempDir(root)
     }
   })
 
@@ -2655,7 +2671,7 @@ describe('shared provider process behavior', () => {
         containmentLimitation: expect.stringContaining('non-portable'),
       })
     } finally {
-      await rm(root, { recursive: true, force: true })
+      await removeTempDir(root)
     }
   })
 
@@ -2704,7 +2720,7 @@ describe('shared provider process behavior', () => {
       })).rejects.toThrow(/identity lookup failed|sentinel could not be verified/u)
       await expect(stat(startedPath)).rejects.toThrow()
     } finally {
-      await rm(root, { recursive: true, force: true })
+      await removeTempDir(root)
     }
   })
 
@@ -2737,7 +2753,7 @@ describe('shared provider process behavior', () => {
         gradingEvidenceAccepted: true,
       })
     } finally {
-      await rm(root, { recursive: true, force: true })
+      await removeTempDir(root)
     }
   })
 
@@ -2812,8 +2828,8 @@ describe('shared provider process behavior', () => {
       })
       await expectProcessDead(providerPid)
     } finally {
-      killProcess(providerPid)
-      await rm(root, { recursive: true, force: true })
+      await terminateProcess(providerPid)
+      await removeTempDir(root)
     }
   })
 
@@ -2854,7 +2870,7 @@ describe('shared provider process behavior', () => {
       })
       expect(sentinelStopped).toBe(true)
     } finally {
-      await rm(root, { recursive: true, force: true })
+      await removeTempDir(root)
     }
   })
 
@@ -2911,8 +2927,8 @@ describe('shared provider process behavior', () => {
       })).rejects.toThrow('contract violation')
       await expectProcessDead(providerPid)
     } finally {
-      killProcess(providerPid)
-      await rm(root, { recursive: true, force: true })
+      await terminateProcess(providerPid)
+      await removeTempDir(root)
     }
   })
 
@@ -2973,7 +2989,7 @@ describe('shared provider process behavior', () => {
         containmentLimitation: expect.stringContaining('not OS-enforced'),
       })
     } finally {
-      await rm(root, { recursive: true, force: true })
+      await removeTempDir(root)
     }
   })
 
@@ -3171,8 +3187,8 @@ describe('explicit unmanaged-confirmed provider mode', () => {
       expect(inspectionAttempted).toBe(false)
       expect(processIsAlive(descendantPid)).toBe(true)
     } finally {
-      killProcess(descendantPid)
-      await rm(root, { recursive: true, force: true })
+      await terminateProcess(descendantPid)
+      await removeTempDir(root)
     }
   })
 
@@ -3189,7 +3205,7 @@ describe('explicit unmanaged-confirmed provider mode', () => {
         descendantCleanupGuaranteed: false,
       })
     } finally {
-      await rm(root, { recursive: true, force: true })
+      await removeTempDir(root)
     }
   })
 })

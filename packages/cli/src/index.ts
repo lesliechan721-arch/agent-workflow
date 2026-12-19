@@ -2271,6 +2271,7 @@ export function buildProgram(
         applyPluginConfigWrite,
         buildConfigMutationReceipt,
         configApplyLayerFailure,
+        disposePluginConfigApply,
       } = await import('./utils/plugin-config-write.js');
       const context = createActionContext(`config:${command}`, rawOptions);
       let resolvedPluginId: string | undefined;
@@ -2362,16 +2363,23 @@ export function buildProgram(
               nativeCliRunner: context.nativeCliRunner, awHomeMutationToken, yes: rawOptions.yes, mutation, rebuildRuntime })
               : undefined;
             const confirmation = reviewed?.confirmation ?? { required: false, provided: rawOptions.yes === true, effects: [] };
-            const writeReceipt = await applyPluginConfigWrite({ plugin, pluginName: plugin.manifest.name,
-              scope: work.context, context: work.context, platform, cliVersion: resolveCliVersion(),
-              cwd: context.cwd, env: context.env, nativeCliRunner: context.nativeCliRunner,
-              rebuildRuntime,
-              awHomeMutationToken, request,
-              reviewedSelection: reviewed?.selection, reviewedSelectionToken: awHomeMutationToken,
-              reviewedConfirmation: reviewed?.confirmation, lockedCommands: reviewed?.lockedCommands,
-              expectedCommandPackageEvidence: reviewed?.commandPackageEvidence,
-              expectedHostPermissionEffects: reviewed?.hostPermissionEffects,
-              apply, sharedNativeApplyConfirmed: rawOptions.yes === true }).catch(mapCandidateError);
+            let writeReceipt: Awaited<ReturnType<typeof applyPluginConfigWrite>>;
+            try {
+              writeReceipt = await applyPluginConfigWrite({ plugin, pluginName: plugin.manifest.name,
+                scope: work.context, context: work.context, platform, cliVersion: resolveCliVersion(),
+                cwd: context.cwd, env: context.env, nativeCliRunner: context.nativeCliRunner,
+                rebuildRuntime,
+                awHomeMutationToken, request,
+                reviewedSelection: reviewed?.selection, reviewedSelectionToken: awHomeMutationToken,
+                reviewedConfirmation: reviewed?.confirmation, lockedCommands: reviewed?.lockedCommands,
+                expectedEvidence: reviewed?.evidence,
+                expectedCommandPackageEvidence: reviewed?.commandPackageEvidence,
+                expectedHostPermissionEffects: reviewed?.hostPermissionEffects,
+                preparedHandoff: reviewed?.handoff,
+                apply, sharedNativeApplyConfirmed: rawOptions.yes === true }).catch(mapCandidateError);
+            } finally {
+              if (reviewed?.lockedPreparation) await disposePluginConfigApply(reviewed.lockedPreparation.plan);
+            }
             return buildConfigMutationReceipt(receiptCommand, {
               ...writeReceipt, confirmation, ok: writeReceipt.overallState === 'succeeded' && !cleanupApplyError, plugin: plugin.manifest.name,
               ...(cleanupApplyError ? {
@@ -2412,6 +2420,7 @@ export function buildProgram(
       const {
         buildConfigMutationReceipt,
         configApplyLayerFailure,
+        disposePluginConfigApply,
         resetPluginConfigWithHelper,
       } = await import('./utils/plugin-config-write.js');
       const { CatalogLeaseEscapeError, withResolvedCatalogPlugin, withResolvedConfigPlugin } = await import('./utils/multi-source-catalog.js');
@@ -2461,14 +2470,22 @@ export function buildProgram(
                 scope: work.context, context: work.context, platform, cwd: context.cwd, env: context.env,
                 cliVersion: resolveCliVersion(), nativeCliRunner: context.nativeCliRunner, awHomeMutationToken,
                 yes: rawOptions.yes, mutation: { kind: 'reset' }, rebuildRuntime }) : undefined;
-              const confirmation = reviewed?.confirmation ?? deletionReview ?? confirmDeletion();
-              const receipt = await resetPluginConfigWithHelper({ ...located, plugin, pluginError, platform, scope: work.context,
-                context: work.context, cliVersion: resolveCliVersion(), cwd: context.cwd, env: context.env, awHomeMutationToken,
-                nativeCliRunner: context.nativeCliRunner, apply,
-                reviewedSelection: reviewed?.selection, reviewedSelectionToken: awHomeMutationToken,
-                reviewedConfirmation: reviewed?.confirmation, lockedCommands: reviewed?.lockedCommands,
-                expectedCommandPackageEvidence: reviewed?.commandPackageEvidence, expectedHostPermissionEffects: reviewed?.hostPermissionEffects, rebuildRuntime,
-                sharedNativeApplyConfirmed: reviewed?.confirmation.provided });
+              let confirmation: Confirmation;
+              let receipt: Awaited<ReturnType<typeof resetPluginConfigWithHelper>>;
+              try {
+                confirmation = reviewed?.confirmation ?? deletionReview ?? confirmDeletion();
+                receipt = await resetPluginConfigWithHelper({ ...located, plugin, pluginError, platform, scope: work.context,
+                  context: work.context, cliVersion: resolveCliVersion(), cwd: context.cwd, env: context.env, awHomeMutationToken,
+                  nativeCliRunner: context.nativeCliRunner, apply,
+                  reviewedSelection: reviewed?.selection, reviewedSelectionToken: awHomeMutationToken,
+                  reviewedConfirmation: reviewed?.confirmation, lockedCommands: reviewed?.lockedCommands,
+                  expectedEvidence: reviewed?.evidence,
+                  expectedCommandPackageEvidence: reviewed?.commandPackageEvidence, expectedHostPermissionEffects: reviewed?.hostPermissionEffects,
+                  preparedHandoff: reviewed?.handoff, rebuildRuntime,
+                  sharedNativeApplyConfirmed: reviewed?.confirmation.provided });
+              } finally {
+                if (reviewed?.lockedPreparation) await disposePluginConfigApply(reviewed.lockedPreparation.plan);
+              }
               return { ...receipt, ...located, confirmation,
                 ...(cleanupApplyError ? {
                   overallState: 'partial' as const,
