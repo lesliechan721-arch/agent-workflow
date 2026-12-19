@@ -219,12 +219,15 @@ describe('CLI entry', () => {
     expect(output.stderr()).not.toContain('invalidArguments');
   });
 
-  it.each(['install', 'remove'])(
-    'rejects incomplete %s arguments without prompting interactively', async (command) => {
+  it.each([
+    ['install', 'invalidArguments'],
+    ['remove', 'missingArgument'],
+  ] as const)(
+    'rejects incomplete %s arguments without prompting interactively', async (command, expectedCode) => {
       const output = capture();
       expect(await runCli(['plugin', command, '--scope', 'user', '--json'], { interactive: true, io: output.io })).toBe(2);
-      expect(JSON.parse(output.stdout())).toMatchObject({ schemaVersion: 2, command: `plugin.${command}`, status: 'failed', data: {}, diagnostics: [{ code: 'invalidArguments' }] });
-      expect(output.stderr()).toContain('invalidArguments');
+      expect(JSON.parse(output.stdout())).toMatchObject({ schemaVersion: 2, command: `plugin.${command}`, status: 'failed', data: {}, diagnostics: [{ code: expectedCode }] });
+      expect(output.stderr()).toContain(expectedCode);
     });
 
   it.each(['schema', 'get', 'set', 'unset', 'reset'])(

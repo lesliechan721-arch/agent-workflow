@@ -172,7 +172,7 @@ export async function prepareRetire(options: RetireOptions, runtime: RebuildComm
       blockers.push(diagnostic('deploymentPreferencesInvalid'));
     }
     const inventory = await (runtime.inventoryCatalogSourceReferences ?? inventoryCatalogSourceReferences)({
-      cwd: context.executionCwd, env: context.env, scope: options.scope, includeProjectAgentSkills: true,
+      cwd: context.executionCwd, env: context.env, scope: options.scope, platforms: 'all', includeProjectAgentSkills: true,
     });
     options.signal?.throwIfAborted();
     const removed = await inspectRemovedPluginCleanup({ pluginId: options.selector, scope: options.scope,
@@ -341,6 +341,7 @@ export async function executeRetire(plan: RetirePlan, execution: { yes?: boolean
         }
         const inventory = await (runtime.inventoryCatalogSourceReferences ?? inventoryCatalogSourceReferences)({
           cwd: plan.context.executionCwd, env: plan.context.env, scope: plan.options.scope,
+          platforms: 'all',
           includeProjectAgentSkills: true,
         });
         const current = await inspectRemovedPluginCleanup({ pluginId: plan.options.selector, scope: plan.options.scope,

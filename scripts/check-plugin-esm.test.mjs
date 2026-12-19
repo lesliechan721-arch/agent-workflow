@@ -188,3 +188,29 @@ test('only exempts missing readers at manifest-declared AW injection locations',
   assert.equal(invalid.status, 1);
   assert.match(invalid.stderr, /plugins\/demo\/scripts\/entry\.mjs:1:.*missing.*scripts\/\.aw\/command-runtime-config\.mjs/i);
 });
+
+test('rejects blank, missing, or non-directory --root and --plugins-dir with exit 2 and supports --help', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'aw-plugin-esm-cli-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const regularFile = path.join(root, 'file.txt');
+  writeFileSync(regularFile, 'not a dir\n');
+
+  const help = spawnSync(process.execPath, [script, '--help'], { encoding: 'utf8', timeout: 10_000 });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /Usage: node scripts\/check-plugin-esm\.mjs/u);
+
+  for (const args of [
+    ['--root', ''],
+    ['--root', '   '],
+    ['--root', path.join(root, 'missing-dir')],
+    ['--root', regularFile],
+    ['--root', root, '--plugins-dir', ''],
+    ['--root', root, '--plugins-dir', '   '],
+    ['--root', root, '--plugins-dir', 'missing-plugins'],
+    ['--root', root, '--plugins-dir', 'file.txt'],
+  ]) {
+    const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', timeout: 10_000 });
+    assert.equal(result.status, 2, `args=${JSON.stringify(args)} stdout=${result.stdout} stderr=${result.stderr}`);
+    assert.match(result.stderr, /Invalid --(?:root|plugins-dir)/u);
+  }
+});

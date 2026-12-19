@@ -64,8 +64,11 @@ import {
   resolveCleanupMarketplaceIdentity,
   scopedCleanupMarketplaceEvidence,
   inventoryCatalogSourceReferences,
+  isPlatformConfigRootError,
+  normalizeInventoryPlatformScope,
   offlineOwnedPathEvidence,
   type CatalogSourceReferenceInventory,
+  type InventoryPlatformScope,
 } from '../utils/catalog-source-references.js';
 import { readCatalogSourcesConfigSnapshot } from '../utils/catalog-sources.js';
 import { readCodexConfigFile } from '../utils/codex-config.js';
@@ -1545,6 +1548,7 @@ async function cleanupOfflineOwnedComponents(options: {
 async function previewOfflineOwnedComponents(options: {
   targets: LiveCleanupTarget[];
   evidence?: OfflineCleanupTargetEvidence[];
+  nativePreparation?: OfflineNativeCleanupPreparation;
   cwd: string;
   env: NodeJS.ProcessEnv;
   nativeCliRunner?: NativeCliRunner;
@@ -1558,6 +1562,26 @@ async function previewOfflineOwnedComponents(options: {
   if (options.evidence) {
     preview.offlineCleanupPlans = options.evidence;
     preview.operationPlan = createOfflineCleanupOperationPlan(options.evidence);
+  }
+  const blockedTargets = [...(options.nativePreparation?.targets.values() ?? [])].flatMap((target) => {
+    const receipts = target.platformDeployment?.blockedReceipts ?? [];
+    if (!receipts.length) return [];
+    const diagnostics = receipts.flatMap((receipt) => receipt.diagnostics);
+    const message = diagnostics.map((diagnostic) => `${diagnostic.code}: ${diagnostic.message}`).join('; ')
+      || 'nativePreparationBlocked: The native deployment could not be prepared.';
+    const result = failedResult('cleanup', target.identity, message);
+    result.deploymentReceipts = [...receipts];
+    return [{ result, code: diagnostics[0]?.code ?? 'nativePreparationBlocked' }];
+  });
+  if (blockedTargets.length) {
+    preview.rebuildResults = blockedTargets.map(({ result }) => result);
+    preview.targetResults = blockedTargets.map(({ result, code }) => ({ ...toTargetResult(result), errorCode: code }));
+    preview.overallState = 'failed';
+    preview.platforms = [...new Set(blockedTargets.map(({ result }) => result.target.platform))];
+    preview.receiptTargets = blockedTargets.map(({ result }) => ({
+      pluginName: result.target.pluginName, pluginId: result.target.pluginId, sourceId: result.target.sourceId,
+      platform: result.target.platform, scope: result.target.scope,
+    }));
   }
   await options.onPreviewStage?.('dependencyPlan');
   return preview;
@@ -2085,34 +2109,62 @@ interface RemovedPluginCleanupRequest {
 export function inventoryReadResources(
   cwd: string,
   env: NodeJS.ProcessEnv,
-  options: { includeGenericUser?: boolean } = {},
+  options: { includeGenericUser?: boolean; platforms: InventoryPlatformScope },
 ): InstallResource[] {
   const request = { cwd, env };
-  const opencodePermissionRoot = getOpenCodePermissionRoot(request);
-  const antigravityGlobalPermissionRoot = path.join(
-    path.dirname(resolvePlatformConfigRoot('antigravity', request)),
-    'antigravity-cli',
-  );
+  const selected = normalizeInventoryPlatformScope(options.platforms);
+  const includePlatform = (platform: PlatformName): boolean => selected === null || selected.has(platform);
+  const safePlatformRoot = (platform: PlatformName | 'generic'): string | null => {
+    try {
+      return resolvePlatformConfigRoot(platform, request);
+    } catch (error) {
+      if (isPlatformConfigRootError(error)) return null;
+      throw error;
+    }
+  };
+  const opencodePermissionRoot = includePlatform('opencode')
+    ? (() => {
+        try {
+          return getOpenCodePermissionRoot(request) ?? null;
+        } catch (error) {
+          if (isPlatformConfigRootError(error)) return null;
+          throw error;
+        }
+      })()
+    : null;
+  const antigravityRoot = includePlatform('antigravity') ? safePlatformRoot('antigravity') : null;
+  const antigravityGlobalPermissionRoot = antigravityRoot
+    ? path.join(path.dirname(antigravityRoot), 'antigravity-cli')
+    : null;
+  const platformRoots = NATIVE_PLATFORM_TARGETS
+    .filter(includePlatform)
+    .map((platform) => safePlatformRoot(platform))
+    .filter((root): root is string => root !== null);
+  const genericRoot = options.includeGenericUser ? safePlatformRoot('generic') : null;
   const roots = [
     resolveAwHome(env),
     resolveRepoRootSync(cwd),
-    ...NATIVE_PLATFORM_TARGETS.map((platform) => resolvePlatformConfigRoot(platform, request)),
+    ...platformRoots,
     ...(opencodePermissionRoot ? [opencodePermissionRoot] : []),
-    antigravityGlobalPermissionRoot,
-    ...(options.includeGenericUser ? [resolvePlatformConfigRoot('generic', request)] : []),
+    ...(antigravityGlobalPermissionRoot ? [antigravityGlobalPermissionRoot] : []),
+    ...(genericRoot ? [genericRoot] : []),
   ];
   return [...new Set(roots)].map((value) => ({ kind: 'path', value, access: 'read' }));
 }
 
 export function runWithInventoryReadAdmission<T>(
   admission: InstallAdmission | undefined,
-  request: { cwd: string; env: NodeJS.ProcessEnv; includeGenericUser?: boolean },
+  request: { cwd: string; env: NodeJS.ProcessEnv; includeGenericUser?: boolean; platforms: InventoryPlatformScope },
   read: () => Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
+  normalizeInventoryPlatformScope(request.platforms);
   if (!admission) return read();
   return admission.run(
-    inventoryReadResources(request.cwd, request.env, { includeGenericUser: request.includeGenericUser }),
+    inventoryReadResources(request.cwd, request.env, {
+      includeGenericUser: request.includeGenericUser,
+      platforms: request.platforms,
+    }),
     read,
     signal,
   );
@@ -2194,11 +2246,12 @@ async function removedPluginOutputCleanupInContext(options: RemovedPluginCleanup
     ?? inventoryCatalogSourceReferences;
   const inventory = await runWithInventoryReadAdmission(
     admission,
-    { cwd: options.context.executionCwd, env: options.context.env },
+    { cwd: options.context.executionCwd, env: options.context.env, platforms: 'all' },
     () => inventoryReader({
       cwd: options.context.executionCwd,
       env: options.context.env,
       scope: options.context.scope,
+      platforms: 'all',
       includeProjectAgentSkills: true,
     }),
     options.runtime?.signal,
@@ -2342,13 +2395,18 @@ async function runRebuildCommandInSession(
   const retainedPackageActions: OperationAction[] = retainedPackages.map((entry) => ({ ...entry, kind: 'retainManagedCommandPackage', pluginId: `${entry.producer.sourceId}/${entry.producer.pluginName}`, scope: 'user' }));
   const readInventory = options.runtime?.inventoryCatalogSourceReferences
     ?? inventoryCatalogSourceReferences;
-  const inventoryRequest = { cwd: options.commandOptions.cwd, env: runtimeEnv, scope: options.commandOptions.scope };
+  const inventoryRequest: Parameters<typeof inventoryCatalogSourceReferences>[0] = {
+    cwd: options.commandOptions.cwd,
+    env: runtimeEnv,
+    scope: options.commandOptions.scope,
+    platforms: options.command === 'cleanup' ? requestedPlatforms : 'all',
+  };
   const readCurrentInventory = (request: Parameters<typeof inventoryCatalogSourceReferences>[0] = inventoryRequest): Promise<CatalogSourceReferenceInventory> =>
     // The inventory includes other hosts' registries and owner markers. Sample them
     // outside any target or script lease, while sibling publishers are between writes.
     runWithInventoryReadAdmission(
       admission,
-      { cwd: request.cwd, env: request.env ?? runtimeEnv },
+      { cwd: request.cwd, env: request.env ?? runtimeEnv, platforms: request.platforms },
       () => readInventory(request),
       options.runtime?.signal,
     );
@@ -2361,6 +2419,7 @@ async function runRebuildCommandInSession(
     const key = JSON.stringify([
       inventoryRequest.cwd,
       inventoryRequest.scope,
+      inventoryRequest.platforms ?? null,
       options.runtime?.catalogReadScope?.invalidationEpoch ?? null,
       options.runtime?.nativeObservationBatch?.writeEpoch ?? null,
       token ? awHomeMutationEpoch(token) : null,
@@ -2972,6 +3031,7 @@ async function runRebuildCommandInSession(
       const previewResult = await previewOfflineOwnedComponents({
         targets: cleanupTargets,
         evidence,
+        nativePreparation,
         cwd: options.commandOptions.cwd,
         env: runtimeEnv,
         nativePreviewEpoch: options.runtime.nativeObservationBatch?.writeEpoch,
@@ -3395,6 +3455,7 @@ async function runRebuildCommandInSession(
             JSON.stringify([
               inventoryRequest.cwd,
               inventoryRequest.scope,
+              inventoryRequest.platforms,
               [...touched].sort(),
               Object.entries(runtimeEnv).sort(([a], [b]) => a.localeCompare(b)),
             ]),
@@ -3408,6 +3469,7 @@ async function runRebuildCommandInSession(
               JSON.stringify([
                 inventoryRequest.cwd,
                 inventoryRequest.scope,
+                inventoryRequest.platforms,
                 null,
                 Object.entries(runtimeEnv).sort(([a], [b]) => a.localeCompare(b)),
               ]),
@@ -5647,13 +5709,15 @@ export async function runRebuildCommand(
   };
   const withCommands = async (result: RebuildCommandResult): Promise<RebuildCommandResult> => {
     if (options.command === 'cleanup' && (!options.runtime?.previewOperationPlan || result.overallState !== 'succeeded')) {
+      const cleanupPlatforms = selectedPlatforms(options.commandOptions.platform);
       let inventory: CatalogSourceReferenceInventory;
       try {
         inventory = await runWithInventoryReadAdmission(
           options.runtime?.installAdmission,
-          { cwd: executionInput.context.executionCwd, env: executionInput.context.env },
+          { cwd: executionInput.context.executionCwd, env: executionInput.context.env, platforms: cleanupPlatforms },
           () => inventoryCatalogSourceReferences({ cwd: executionInput.context.executionCwd,
-            env: executionInput.context.env, scope: options.commandOptions.scope }),
+            env: executionInput.context.env, scope: options.commandOptions.scope,
+            platforms: cleanupPlatforms }),
           options.runtime?.signal,
         );
       } catch (error) {

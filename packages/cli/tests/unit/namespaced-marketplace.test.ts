@@ -50,7 +50,7 @@ describe('namespaced marketplace root', () => {
         'namespace-claude': { source: { source: 'directory', path: path.toNamespacedPath(root) } },
       },
     });
-    const inventory = await inventoryCatalogSourceReferences({ cwd: isolation.layout.fixtureCwd, env: isolation.env });
+    const inventory = await inventoryCatalogSourceReferences({ cwd: isolation.layout.fixtureCwd, env: isolation.env, platforms: 'all' });
     expect(inventory.errors).toEqual([]);
     expect(inventory.references).toContainEqual(expect.objectContaining({ kind: 'namespacedMarketplace',
       sourceId: 'official', marketplaceName: 'aw' }));
@@ -248,6 +248,7 @@ describe('namespaced marketplace root', () => {
     const inventory = await inventoryCatalogSourceReferences({
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
+      platforms: 'all',
     });
     expect(inventory.errors).toContainEqual(expect.objectContaining({
       code: 'stateInventoryFailed',
@@ -288,6 +289,7 @@ describe('namespaced marketplace root', () => {
     const inventory = await inventoryCatalogSourceReferences({
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
+      platforms: 'all',
     });
 
     expect(inventory.errors).toEqual([]);
@@ -338,6 +340,7 @@ describe('namespaced marketplace root', () => {
     const currentOnly = await inventoryCatalogSourceReferences({
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
+      platforms: 'all',
     });
     expect(currentOnly.references).toContainEqual(expect.objectContaining({
       sourceId: 'official', pluginName: 'current', scope: 'project',
@@ -350,6 +353,7 @@ describe('namespaced marketplace root', () => {
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
       includePlatformHistoricalProjects: true,
+      platforms: 'all',
     });
     expect(withHistory.references).toContainEqual(expect.objectContaining({
       sourceId: 'official', pluginName: 'current', scope: 'project',
@@ -382,6 +386,7 @@ describe('namespaced marketplace root', () => {
     const inventory = await inventoryCatalogSourceReferences({
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
+      platforms: 'all',
     });
     expect(inventory.errors).toEqual([]);
   });
@@ -398,6 +403,7 @@ describe('namespaced marketplace root', () => {
     const inventory = await inventoryCatalogSourceReferences({
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
+      platforms: 'all',
     });
 
     expect(inventory.errors).toEqual([]);
@@ -435,6 +441,7 @@ describe('namespaced marketplace root', () => {
       const inventory = await inventoryCatalogSourceReferences({
         cwd: isolation.layout.fixtureCwd,
         env: isolation.env,
+        platforms: 'all',
       });
       expect(inventory.references).toContainEqual(expect.objectContaining({
         kind: 'namespacedMarketplace',
@@ -492,7 +499,7 @@ describe('current platform marketplace identity', () => {
       await fs.outputJson(path.join(host, 'settings.json'), { enabledPlugins: { [`demo@${marketplaceName}`]: true } });
       await fs.outputJson(path.join(cwd, '.github/copilot/settings.local.json'), { enabledPlugins: { [`demo@${marketplaceName}`]: false } });
     }
-    const inventory = await inventoryCatalogSourceReferences({ cwd, env });
+    const inventory = await inventoryCatalogSourceReferences({ cwd, env, platforms: 'all' });
     expect(inventory.errors).toEqual([]);
     expect(inventory.references).toContainEqual(expect.objectContaining({ sourceId, sourceIdentity, platform,
       marketplaceName, marketplaceRoot: root, location: path.join(root, 'config.json') }));
@@ -515,12 +522,12 @@ describe('current platform marketplace identity', () => {
     await writeSkillOwnerMarker({ skillRoot: component.path, allowedRoot: component.allowedRoot, identity: component.identity });
     const configPath = path.join(host, 'config.toml');
     await fs.outputFile(configPath, `[plugins."demo@${marketplaceName}"]\nenabled = true\n`);
-    const inventory = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user' });
+    const inventory = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user', platforms: 'all' });
     expect(inventory.references).toContainEqual(expect.objectContaining({ marketplaceRoot: root, recoveryCandidate: expect.objectContaining({ evidence: 'verified' }) }));
     expect(identity(inventory, 'codex', 'user')).toEqual({ marketplaceName, nativeRegistration: true });
     expect(evidence(inventory, 'codex', 'user')!.plan.actions).toContainEqual(expect.objectContaining({ recoveryCandidate: expect.objectContaining({ evidence: 'verified' }) }));
     await fs.appendFile(configPath, `[marketplaces.${marketplaceName}]\nsource = ${JSON.stringify(path.join(cwd, 'foreign'))}\nsource_type = "local"\n`);
-    const foreign = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user' });
+    const foreign = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user', platforms: 'all' });
     expect(identity(foreign, 'codex', 'user')).toEqual({ marketplaceIdentityUnresolved: true });
     expect(evidence(foreign, 'codex', 'user')!.plan.actions).toEqual([]);
     await expect(fs.pathExists(component.path)).resolves.toBe(true);
@@ -533,13 +540,13 @@ describe('current platform marketplace identity', () => {
     const writeRegistration = (location: string) => fs.outputFile(path.join(host, 'config.toml'),
       `[marketplaces.${marketplaceName}]\nsource = ${JSON.stringify(location)}\nsource_type = "local"\n[plugins."demo@${marketplaceName}"]\nenabled = true\n`);
     await writeRegistration(wrong);
-    let inventory = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user' });
+    let inventory = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user', platforms: 'all' });
     expect(inventory.references).not.toContainEqual(expect.objectContaining({ sourceId, sourceIdentity, marketplaceName }));
     expect(identity(inventory, 'codex', 'user')).toEqual({ marketplaceIdentityUnresolved: true });
     await fs.ensureDir(path.dirname(root));
     await fs.symlink(wrong, root, process.platform === 'win32' ? 'junction' : 'dir');
     await writeRegistration(root);
-    inventory = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user' });
+    inventory = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user', platforms: 'all' });
     expect(inventory.errors).toContainEqual(expect.objectContaining({ kind: 'marketplaceRootValidation', relevance: {
       global: false, platform: 'codex', sourceId,
     } }));
@@ -557,7 +564,7 @@ describe('current platform marketplace identity', () => {
       '[marketplaces.aw]', `source = ${JSON.stringify(legacyRoot)}`, 'source_type = "local"',
       `[plugins."demo@${marketplaceName}"]`, 'enabled = true', '[plugins."demo@aw"]', 'enabled = true', '',
     ].join('\n'));
-    const inventory = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user' });
+    const inventory = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user', platforms: 'all' });
     expect(identity(inventory, 'codex', 'user')).toEqual({ marketplaceIdentityUnresolved: true });
     expect(evidence(inventory, 'codex', 'user')!.plan.actions).toEqual([]);
   });
@@ -571,20 +578,20 @@ describe('current platform marketplace identity', () => {
       resolveCleanupMarketplaceIdentity({ references: inventory.references, sourceId: 'other', sourceIdentity: otherIdentity,
         pluginName: 'demo', platform: 'codex', scope: 'user' });
     // A manifest entry without a native consumer is also not an ambiguous activation.
-    expect(otherSource(await inventoryCatalogSourceReferences({ cwd, env, scope: 'user' }))).toEqual({});
+    expect(otherSource(await inventoryCatalogSourceReferences({ cwd, env, scope: 'user', platforms: 'all' }))).toEqual({});
     const canonical = `[marketplaces.${marketplaceName}]\nsource = ${JSON.stringify(root)}\nsource_type = "local"\n[plugins."demo@${marketplaceName}"]\nenabled = true\n`;
     await fs.outputFile(config, canonical);
-    const inventory = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user' });
+    const inventory = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user', platforms: 'all' });
     expect(identity(inventory, 'codex', 'user')).toEqual({ marketplaceName, nativeRegistration: true });
     expect(otherSource(inventory)).toEqual({});
     // A conflicting identity of the requested source is not an unrelated binding.
     expect(resolveCleanupMarketplaceIdentity({ references: inventory.references, sourceId, sourceIdentity: otherIdentity,
       pluginName: 'demo', platform: 'codex', scope: 'user' })).toEqual({ marketplaceIdentityUnresolved: true });
     await fs.outputFile(config, canonical.replace(JSON.stringify(root), JSON.stringify(path.join(cwd, 'foreign'))));
-    expect(otherSource(await inventoryCatalogSourceReferences({ cwd, env, scope: 'user' })))
+    expect(otherSource(await inventoryCatalogSourceReferences({ cwd, env, scope: 'user', platforms: 'all' })))
       .toEqual({ marketplaceIdentityUnresolved: true });
     await fs.outputFile(config, canonical + '[plugins."demo@outside"]\nenabled = true\n');
-    expect(otherSource(await inventoryCatalogSourceReferences({ cwd, env, scope: 'user' })))
+    expect(otherSource(await inventoryCatalogSourceReferences({ cwd, env, scope: 'user', platforms: 'all' })))
       .toEqual({ marketplaceIdentityUnresolved: true });
   });
 
@@ -592,11 +599,11 @@ describe('current platform marketplace identity', () => {
     const { env, cwd, host } = await fixture('claude');
     const id = `demo@${marketplaceName}`;
     await fs.outputJson(path.join(host, 'settings.json'), { enabledPlugins: { [id]: false } });
-    const inventory = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user' });
+    const inventory = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user', platforms: 'all' });
     expect(inventory.errors).toEqual([]);
     expect(identity(inventory, 'claude', 'user')).toEqual({});
     await fs.outputJson(path.join(host, 'plugins', 'installed_plugins.json'), { plugins: { [id]: [{ scope: 'user' }] } });
-    expect(identity(await inventoryCatalogSourceReferences({ cwd, env, scope: 'user' }), 'claude', 'user'))
+    expect(identity(await inventoryCatalogSourceReferences({ cwd, env, scope: 'user', platforms: 'all' }), 'claude', 'user'))
       .toEqual({ marketplaceIdentityUnresolved: true });
   });
 
@@ -613,12 +620,12 @@ describe('current platform marketplace identity', () => {
     } });
     await fs.outputJson(path.join(host, 'settings.json'), { enabledPlugins: { [`demo@${marketplaceName}`]: true } });
     await writeDeclaration(path.join(alias, path.relative(awHome, root)));
-    expect(identity(await inventoryCatalogSourceReferences({ cwd, env: aliasedEnv, scope: 'user' }), 'claude', 'user'))
+    expect(identity(await inventoryCatalogSourceReferences({ cwd, env: aliasedEnv, scope: 'user', platforms: 'all' }), 'claude', 'user'))
       .toEqual({ marketplaceName, nativeRegistration: true });
     // Agreement after normalization must never launder an invalid declaration.
     // cross-os-path-ok: asserts raw '..' segment rejection before OS resolution (remove-when: raw '..' segments are allowed)
     await writeDeclaration(`${root}${path.sep}..${path.sep}${sourceId}`);
-    expect(identity(await inventoryCatalogSourceReferences({ cwd, env: aliasedEnv, scope: 'user' }), 'claude', 'user'))
+    expect(identity(await inventoryCatalogSourceReferences({ cwd, env: aliasedEnv, scope: 'user', platforms: 'all' }), 'claude', 'user'))
       .toEqual({ marketplaceIdentityUnresolved: true });
   });
 
@@ -635,7 +642,7 @@ describe('current platform marketplace identity', () => {
     await writeOwnedTextFile({ path: supplement, allowedRoot: agents, content: 'description = "Fixture role"\n',
       identity: { owner: 'agent-workflows', sourceId, sourceIdentity, pluginId, plugin: 'demo', platform: 'codex', scope: 'project',
         physicalKey: `sha256:${'b'.repeat(64)}`, artifactKey: path.basename(supplement) } });
-    const inventory = await inventoryCatalogSourceReferences({ cwd, env });
+    const inventory = await inventoryCatalogSourceReferences({ cwd, env, platforms: 'all' });
     expect(inventory.errors).toEqual([]);
     expect(identity(inventory, 'codex', 'project')).toEqual({ marketplaceIdentityUnresolved: true });
     expect(evidence(inventory, 'codex', 'project')!.plan.actions).toEqual([expect.objectContaining({
@@ -651,7 +658,7 @@ describe('current platform marketplace identity', () => {
       source: { source: 'directory', path: root }, installLocation: root,
     } });
     await fs.outputJson(path.join(host, 'plugins/installed_plugins.json'), { plugins: { [`demo@${marketplaceName}`]: [{ scope: 'managed' }] } });
-    const inventory = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user' });
+    const inventory = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user', platforms: 'all' });
     expect(inventory.errors).toEqual([]);
     expect(inventory.references).toContainEqual(expect.objectContaining({ sourceId, pluginName: 'demo', platform: 'claude', managedNativeRegistration: true }));
     expect(identity(inventory, 'claude', 'user')).toEqual({ marketplaceName });
@@ -665,7 +672,7 @@ describe('current platform marketplace identity', () => {
     await fs.ensureDir(foreign);
     await fs.symlink(foreign, path.join(root, 'plugins'), process.platform === 'win32' ? 'junction' : 'dir');
     await fs.outputFile(path.join(host, 'config.toml'), `[marketplaces.${marketplaceName}]\nsource = ${JSON.stringify(root)}\nsource_type = "local"\n[plugins."demo@${marketplaceName}"]\nenabled = true\n`);
-    const inventory = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user' });
+    const inventory = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user', platforms: 'all' });
     expect(inventory.errors).toContainEqual(expect.objectContaining({ kind: 'nativeNamespaceUnsafe' }));
     expect(identity(inventory, 'codex', 'user')).toEqual({ marketplaceIdentityUnresolved: true });
     expect(evidence(inventory, 'codex', 'user')?.plan.actions ?? []).toEqual([]);
@@ -675,7 +682,7 @@ describe('current platform marketplace identity', () => {
     const { env, cwd, root, host } = await fixture('copilot');
     await writeRoot(root, 'copilot', [{ name: 'demo', source: './plugins/demo' }, { name: 'outside', source: '../outside' }]);
     await fs.outputJson(path.join(host, 'settings.json'), { enabledPlugins: { [`demo@${marketplaceName}`]: 'true' } });
-    const inventory = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user' });
+    const inventory = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user', platforms: 'all' });
     expect(inventory.errors).toContainEqual(expect.objectContaining({ kind: 'nativeStateRead', relevance: { global: false, platform: 'copilot', scope: 'user' } }));
     expect(inventory.references).toContainEqual(expect.objectContaining({ sourceId, sourceIdentity, pluginName: 'demo', platform: 'copilot', marketplaceManifestEntry: true }));
     expect(inventory.references).not.toContainEqual(expect.objectContaining({ sourceId, pluginName: 'outside' }));

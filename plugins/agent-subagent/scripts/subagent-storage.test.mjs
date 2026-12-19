@@ -1126,3 +1126,96 @@ test('live readRun refreshes inline answer when turn invalidation unlinks files 
     await fs.unlink(answerPath).catch(() => {});
   }
 });
+
+// Test Value Gate: a concurrent workerLost observation finalizing a crashed worker
+// (with or without pending outbox entries) must publish final.json before draining
+// outbox/ and must prevent awaitingParentSnapshot from waking waitRuns as running.
+test('concurrent workerLost finalization never wakes waitRuns as awaiting_parent running', async (t) => {
+  const { homeRoot, context } = await contextFixture(t, 24, false);
+  const workerIdentity = { pid: process.pid, started: process.platform === 'win32' ? '1' : 'fixture-worker' };
+
+  // 1. Outbox entry drained by concurrent workerLost between observeRun(readOnly=true) and awaitingParentSnapshot.
+  const run = await store.createRun(context, 'worker-lost-outbox', homeRoot, identity, { executor: 'fake', communication: true });
+  await store.publishRun(context, run);
+  run.meta.worker = workerIdentity;
+  await atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+  await atomicJson(path.join(run.directory, 'snapshot.json'), {
+    ...run.snapshot, state: 'running', ready: true, sequence: 2, awaitingParent: true, lastDeliveredSeq: 0,
+  });
+  await atomicJson(path.join(run.directory, 'events', '0000000000000001-aaaaaaaaaaaaaaaa.json'), {
+    type: 'message', text: 'Need input?',
+  });
+  const outboxDir = path.join(run.directory, 'outbox');
+  const outboxName = '0000000000000001-1-' + 'b'.repeat(32) + '.json';
+  const outboxFile = path.join(outboxDir, outboxName);
+  const finalFile = path.join(run.directory, 'final.json');
+  await atomicJson(outboxFile, { id: 'b'.repeat(32), text: 'Approved', phase: 'writing', ackSeq: 1 });
+
+  let finalPresentBeforeOutboxUnlink = null;
+  const origUnlink = fs.unlink.bind(fs);
+  const unlinkMock = t.mock.method(fs, 'unlink', async (target, ...args) => {
+    if (target === outboxFile) {
+      finalPresentBeforeOutboxUnlink = await fs.lstat(finalFile).then(() => true, () => false);
+    }
+    return origUnlink(target, ...args);
+  });
+
+  const origReaddir = fs.readdir.bind(fs);
+  let injected = false;
+  const readdirMock = t.mock.method(fs, 'readdir', async (target, ...args) => {
+    if (target === outboxDir && !injected) {
+      injected = true;
+      const peerContext = { ...context, table: undefined };
+      const peerRun = await store.openRun(peerContext, run.handle);
+      await store.observeRun(peerContext, peerRun, {
+        workerChild: { processIdentity: peerRun.meta.worker, exitCode: null, signalCode: 'SIGKILL' },
+      });
+    }
+    return origReaddir(target, ...args);
+  });
+
+  try {
+    const waited = await waitRuns(context, { operation: 'wait', runs: [run.handle], timeoutMs: 0, mode: 'any', json: true });
+    assert.equal(waited.exitCode, 0, waited.text);
+    const body = JSON.parse(waited.text);
+    assert.notEqual(body.status, 'events', 'Must not wake with status=events after final.json (workerLost) exists.');
+    assert.equal(body.runs[0].awaiting_parent, undefined, 'Must not report awaiting_parent=true after workerLost.');
+    assert.equal(finalPresentBeforeOutboxUnlink, true, 'observeRun must publish final.json before unlinking outbox records.');
+  } finally {
+    readdirMock.mock.restore();
+    unlinkMock.mock.restore();
+  }
+
+  // 2. Empty outbox + workerLost published before awaitingParentSnapshot re-reads snapshot.json.
+  const run2 = await store.createRun(context, 'worker-lost-empty', homeRoot, identity, { executor: 'fake', communication: true });
+  await store.publishRun(context, run2);
+  run2.meta.worker = workerIdentity;
+  await atomicJson(path.join(run2.directory, 'owner.json'), run2.meta);
+  await atomicJson(path.join(run2.directory, 'snapshot.json'), {
+    ...run2.snapshot, state: 'running', ready: true, sequence: 2, awaitingParent: true, lastDeliveredSeq: 0,
+  });
+  const outboxDir2 = path.join(run2.directory, 'outbox');
+  let injected2 = false;
+  const readdirMock2 = t.mock.method(fs, 'readdir', async (target, ...args) => {
+    const result = await origReaddir(target, ...args);
+    if (target === outboxDir2 && !injected2) {
+      injected2 = true;
+      const peerContext = { ...context, table: undefined };
+      const peerRun = await store.openRun(peerContext, run2.handle);
+      await store.observeRun(peerContext, peerRun, {
+        workerChild: { processIdentity: peerRun.meta.worker, exitCode: null, signalCode: 'SIGKILL' },
+      });
+    }
+    return result;
+  });
+
+  try {
+    const waited = await waitRuns(context, { operation: 'wait', runs: [run2.handle], timeoutMs: 0, mode: 'any', json: true });
+    assert.equal(waited.exitCode, 0, waited.text);
+    const body = JSON.parse(waited.text);
+    assert.notEqual(body.status, 'events', 'Must not wake with status=events when final.json was published.');
+    assert.equal(body.runs[0].awaiting_parent, undefined, 'Must not report awaiting_parent=true when final.json was published.');
+  } finally {
+    readdirMock2.mock.restore();
+  }
+});

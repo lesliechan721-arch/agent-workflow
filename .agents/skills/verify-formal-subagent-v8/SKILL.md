@@ -1,0 +1,83 @@
+---
+name: verify-formal-subagent-v8
+description: 检查 agent-subagent Adapter v8 耐久运行、双向通信、outbox/gap 记账、awaitingParent 唤醒、轮次切换回拉与 --resume 进程树互斥的形式化不变量。改动触及 worker.mjs、adapter-channel.mjs、commands.mjs、store.mjs 或 protocol.mjs 时用于一键复跑 TLC 模型检查并验证不变量。
+compatibility: Node.js >=22、Java >=11（脚本自动探测本机 JDK 11+）与固定版 TLA+ TLC（tlaplus v1.7.4 / TLC 2.19，SHA-256 校验，优先复用本仓已有缓存或自动缓存至 .tmp/verify-formal-subagent-v8/tools/）。
+metadata:
+  short-description: 一键复跑 agent-subagent v8 耐久通信与恢复协议 TLA+/TLC 形式化检查并追踪同步基准
+---
+
+# Verify Formal · Agent Subagent v8
+
+对 `plugins/agent-subagent` 的 Adapter v8 多进程耐久运行、双向通信桥、outbox/gap 诚实记账、`awaitingParent` 唤醒、轮次切换与 `read --recover` 回拉以及 `run --resume` 进程树互斥协议执行有界穷举 TLA+/TLC 模型检查（双模块 `SubagentComm.tla` + `SubagentLifecycle.tla`，6 组独立 profile）。
+
+## 属性承诺与危害（人话）
+
+- **属性（共 14 项不变量，分两组模块检验）**：
+  - **通信与队列安全（`SubagentComm.tla`）**：
+    1. **至多投递一次（`NoDuplicateSubmission`）**：任何父消息绝不会向子代理或适配器重复投递（持久化 `phase: "writing"` 后永不重放）。
+    2. **绝不伪报未提交（`NoFalseNotSubmitted`）**：凡已被子代理接收或已发往适配器且未获显式 `notSubmitted` 证明的父消息，绝不会在 `gaps/` 或终态报告中伪报为 `notSubmitted`。
+    3. **终态零静默丢消息（`NoSilentMessageLossAtTerminal`）**：一旦到达终态（`final.json` 存在），每一条写入过 `outbox/` 的父消息（含与 `closing` 并发落盘的消息）要么已确认送达并清理，要么通过 `gaps/ ∪ outbox/`（`eventReport`）如实报告为 `notSubmitted` 或 `unknown`，绝不静默消失。
+    4. **唤醒防陈旧且禁唤醒已终结运行（`NoStaleWakeupAfterDelivery` / `NoWakeupAfterTerminalFinal`）**：`awaitingParentSnapshot` 在确认 `outbox/` 为空后按序重读 `snapshot.json` 并重检 `readFinal(run)`，且 `observeRun(workerLost)` 先原子发布 `final.json` 再将 `outbox/` 转入 `gaps/`——绝不得以旧的 `lastDeliveredSeq` 重复唤醒已投递并删除的父消息，也绝不得在 `final.json` 已落盘后仍把运行汇报为 `state=running awaiting_parent=true`。
+    5. **不丢阻塞等待信号（`NoLostAwaitingParentSignal`）**：worker 存活且处于稳态 `running`、全部 `settleOutbox` 收尾完成后，只要子代理仍阻塞在 `receive_parent` 且桥接队列为空，磁盘 `snapshot.json.awaitingParent` 必为 `true`（覆盖被动投递与显式 `receive_parent` 重叠竞态）。
+    6. **Drain 协议纪律（`DrainProtocolDiscipline`）**：`drain` 帧至多发送一次，发出后绝不再向适配器发送 `message` 帧。
+  - **轮次持久、回拉与续跑安全（`SubagentLifecycle.tla`）**：
+    7. **续跑进程树严格互斥（`NoConcurrentResumedExecution`）**：`run --resume` 启动新执行 `E2` 时，旧执行 `E1` 的 worker 与所属子进程树必已全部退出。
+    8. **完成终态必须实证完备（`CompletedRequiresProof`）**：`final.json` 仅在完整 `answer.md` 落盘、`localTreeStopped=true` 且无故障/无停止请求时才可标记 `completed`。
+    9. **后置故障与单调性保护（`PostAnswerFaultPreservesAnswer` / `AnswerSelectionMonotonicity` / `RecoveryPublicationConsistency`）**：当前轮 `answer.md` 一经落盘，后置故障、`workerLost`、`stop` 或 `recover` 绝不删空或降级答案等级；中断的 `saveRecovery`（仅写出 `recovered.md` 未写 `recovery.json`）不可见，发布 `recovery.json` 后与 `recovered.md` 轮次严格一致。
+    10. **两阶段轮次切换双向防串轮（`NoStaleSupersededTurnRecovery` / `NoTurn2BindingWithStaleTurn1Files`）**：`invalidateSupersededTurn` 先原子清除 `binding.json` 中的旧 `turnId`/`turnBaseline`，再 `unlink` 旧 `answer.md`/`draft.md`，最后才写入新轮次 `turnId`——既保证 `Turn 2` 绑定绝不与陈旧 `Turn 1` 产物共存，也保证任意点崩溃后 `read --recover` 绝不把已被作废的 `Turn 1` 旧答案回拉复活。
+- **违约危害**：
+  - 通信与唤醒违约会导致父消息静默丢失或被重复执行、主代理永久空转或把已崩溃 `workerLost` 任务误判为仍在等待回复、以及新旧执行并发写同一工作区。
+  - 轮次切换崩溃窗口违约会导致 `read --recover` 把已被新轮次作废的 `Turn 1` 旧答案复活为 `answer=complete source=recovered`，或将 `Turn 1` 草稿混入 `Turn 2` 绑定。
+- **前提与边界**：
+  - 依赖单文件 `atomicJson` / `atomicText` 同盘原子替换语义（`files.mjs`）以及进程身份 `(pid, started)` 在 `workerAlive` / `confirmedTreeStopped` 中可准确区分原进程与退出状态。
+  - 模型覆盖 `passiveDelivery` 全部三种模式（`none` / `in-turn` / `turn-boundary`），不覆盖无通信模式（`communication=false`）及后端内部实现细节。
+
+## 覆盖范围与同步基准
+
+- **Sync Commit**：`775fc078c33b2215d58f1a87f8c89debd0799c52`（已同步至该已提交 `HEAD`，受覆盖的 5 个产品源码文件无未提交改动，全 6 组 profile / 14 项不变量冷启动 TLC 穷举通过）。
+- **覆盖文件与符号**：
+  - `<repo>/plugins/agent-subagent/commands/scripts/worker.mjs:state`、`event`、`maybeDrain`、`settleOutbox`、`flushOutbox`、`submitInput`、`invalidateSupersededTurn`（L195-L218）、`confirmPendingTurnBoundaryDelivery`、`acceptEvent`（L282-L380）、主循环及退出收尾（L454-L584）— `SubagentComm.tla` 中的 `WorkerFlushMarkWriting`、`BridgeStartPassiveSubmit`、`AdapterDelivery`、`ConfirmTurnBoundaryByChild`、`SettleSub*`/`SettleGap*`、`AdapterIdle`、`WorkerMaybeDrain`、`WorkerBeginClosing`、`WorkerResolveUnsettledOnExit`、`WorkerFinalOutboxSweep`、`WorkerPublishFinal`、`WorkerCrash`；以及 `SubagentLifecycle.tla` 中的 `WorkerSaveDraft`、`WorkerSaveAnswer`、`StartTurn2UnboundDelivery`、`StartTurn2BindingFrame`、`InvalidateStep1ClearBinding`、`InvalidateStep2Unlink`、`InvalidateStep3RebindTurn2`、`WorkerStopTree`、`WorkerWriteFinalAndExit`、`WorkerCrash`。
+  - `<repo>/plugins/agent-subagent/commands/scripts/runtime/adapter-channel.mjs:createChildChannel`（`updateAwaitingParent`、`schedule`、`receive`、`close`、`handleRequest`、`acceptInput`，L20-L155）— `SubagentComm.tla` 中的 `BridgeAwaitingParent`、`BridgeDeliverToReceiver`、`ReceivePublishSuccess`、`ReceivePublishFailure`、`ChildReceiveWait`、`ChildReceiveImmediate`、`ChildReceiveTimeout` 与 `receiveLock`（`receiveFinished`）屏障。
+  - `<repo>/plugins/agent-subagent/commands/scripts/runtime/commands.mjs:runTask`（`--resume` 门禁 L102-L126）、`eventReport`（L179-L206）、`awaitingParentSnapshot`（L208-L218）、`waitRuns`（L225-L282）、`recoverRun`（L292-L338）、`sendInput`（L378-L396）、`stopRun`（L406-L455）— `SubagentComm.tla` 中的 `SendCheckRunning`、`SendWriteOutbox`、`EffectiveGapStatus`、`WaitReadSnap1`、`WaitCheckOutboxEmpty`、`WaitRereadSnap`、`WaitRecheckFinal`；以及 `SubagentLifecycle.tla` 中的 `RecoverQueryBackend`、`StopCleanupOrphanTree`、`ParentResumeToE2`。
+  - `<repo>/plugins/agent-subagent/commands/scripts/runtime/store.mjs:saveGap`（L391-L396）、`readExecutionAnswer`（L461-L474）、`saveRecovery`（L476-L503）、`readFinal`（L527-L530）、`observeRun`（L545-L588）、`confirmedTreeStopped`（L352-L361）— `SubagentComm.tla` 中的 `SettleGapWrite`、`SettleGapUnlink`、`ObserveRunWriteFinal`、`ObserveRunDrainOutbox`；以及 `SubagentLifecycle.tla` 中的 `EffectiveAnswerKind`、`RecoverWriteBody`、`RecoverWriteMeta`、`ObserveRunWorkerLost`。
+  - `<repo>/plugins/agent-subagent/commands/scripts/runtime/protocol.mjs:createProtocolState`（L65-L167）— `SubagentComm.tla` 中的 `DrainProtocolDiscipline`（单次 `drain` 与 `drain` 后禁发 `message`）。
+- **抽象、省略与搜索边界**：
+  - **已建模规模**：
+    - `SubagentComm.tla`：2 条可并发发送的父消息 `Msgs = {1, 2}`、至多 1 条子消息 `MaxChildMsgs = 1`、任意点至多 1 次 worker 崩溃 `MaxCrashes = 1`，分别在 `none`（`50,635` 去重状态 / 深度 `25`）、`in-turn`（`263,082` 去重状态 / 深度 `27`）、`turn-boundary`（`432,575` 去重状态 / 深度 `31`）与 `comm-wakeup`（`263,082` 去重状态 / 深度 `27`）全空间穷举通过。
+    - `SubagentLifecycle.tla`：2 轮交互切换 `Turns = {1, 2}`、2 个对称并发 `read --recover` 调用者 `Recoverers = {r1, r2}`（`SYMMETRY Symmetry`）、任意点至多 1 次 worker 崩溃 `MaxCrashes = 1` 及 `E1 -> E2` 续跑（`lifecycle-core` 与 `lifecycle-recovery` 各 `12,560` 去重状态 / 深度 `22` 全通过）。
+    - 全套 6 组 profile 总耗时约 `16s`。
+  - **明确省略**：
+    1. 未建模 `--output-file` 外部镜像 inode 保护、`read --offset --limit` UTF-8 切片、脱敏正则与 `scan-expired.mjs` TTL 回收竞态。
+    2. 未建模 `snapshotWrites` 队列与 `eventWrites` 队列内部磁盘持久 I/O 失败、Windows 重命名重试与具体后端适配器（Codex/Pi/Claude/ACP）内部进程实现；假设 `stopOwnedTree` 返回 `stopped=true` 即反映真实子进程树已退出。
+    3. 未在 `SubagentComm.tla` 中纳入 `send` 超过 2 条或 `MaxCrashes > 1` 的无界规模。
+  - **有界边界声明**：有限边界内无反例仅证明在该模型、属性、假设与消息/轮次/崩溃界限内未发现违约，不构成无界正确证明；抽象模型检查与真实代码的一致性依赖上述 `file:symbol` 逐 `await`/syscall 映射核对。
+
+## 一键运行
+
+在仓库根目录执行（默认顺序运行全部 6 组 profile，保存原始 TLC 日志与 `summary.json` 到 `<repo>/.tmp/verify-formal-subagent-v8/runs/<run-id>/`）：
+
+```bash
+node .agents/skills/verify-formal-subagent-v8/scripts/run-tlc.mjs --profile all --format text
+```
+
+常用定向参数：
+- 单跑某组属性：`--profile comm-delivery-none` / `comm-delivery-in-turn` / `comm-delivery-turn-boundary` / `comm-wakeup` / `lifecycle-core` / `lifecycle-recovery`
+- 断网环境强制仅用本地缓存 jar：`--offline`（或指定 `--jar <path>` / `TLA2TOOLS_JAR`）
+- 机器可读输出：`--format json`
+- 退出码约定：`0` 全部通过（且探索状态数 `> 0`）、`1` 检出属性违约反例（含初始状态违约）、`2` 参数错误、`3` 环境/工具/校验或 TLC 运行阻塞（含 0 状态空检查）。
+
+## 负例敏感性基线
+
+以下可撤销破坏样例均在隔离临时副本中经一键命令实测核验（仅核验**模型检查器敏感性**；实现一致性由上节 `file:symbol` 逐 `await`/syscall 映射核验承担）：
+
+1. **`comm-wakeup`（缺失 `readFinal` 复检）**：在隔离副本 `<临时目录>/SubagentComm.tla` 中将 `WaitRecheckFinal` 的 `LET wakes == ~finalExists` 改为 `TRUE`（对应删掉 `commands.mjs:216` 的 `if (await readFinal(run)) return;`），运行 `--profile comm-wakeup --tla <临时目录>/SubagentComm.tla` → 退出码 `1`，报红 `Error: Invariant NoWakeupAfterTerminalFinal is violated.`（8 步：`1:Initial predicate -> 2:ChildReceiveWait -> 3:WaitReadSnap1 -> 4:WorkerCrash -> 5:ObserveRunWriteFinal -> 6:WaitCheckOutboxEmpty -> 7:WaitRereadSnap -> 8:WaitRecheckFinal`）。
+2. **`comm-wakeup`（先排空 `outbox/` 后写 `final.json`）**：在隔离副本 `<临时目录>/SubagentComm.tla` 中去掉 `ObserveRunDrainOutbox` 的 `finalExists` 前置守卫（对应倒回 `store.mjs:565-579` 的写序），运行 `--profile comm-wakeup --tla <临时目录>/SubagentComm.tla` → 退出码 `1`，报红 `Error: Invariant NoStaleWakeupAfterDelivery is violated.`（14 步）。
+3. **`comm-delivery-in-turn`（删除 `worker.mjs:115` 复检）**：在隔离副本 `<临时目录>/SubagentComm.tla` 中将 `SettleSubRecheck` 的 `snapAwaiting'` 改为 `UNCHANGED snapAwaiting` → 退出码 `1`，报红 `Error: Invariant NoLostAwaitingParentSignal is violated.`（10 步）。
+4. **`lifecycle-recovery`（先删 `answer.md` 后清 `binding.json`）**：在隔离副本 `<临时目录>/SubagentLifecycle.tla` 中颠倒 `InvalidateStep1ClearBinding` 与 `InvalidateStep2Unlink` 顺序（对应倒回 `worker.mjs:195-215` 的旧顺序），运行 `--profile lifecycle-recovery --tla <临时目录>/SubagentLifecycle.tla` → 退出码 `1`，报红 `Error: Invariant NoStaleSupersededTurnRecovery is violated.`（9 步）。
+5. **`lifecycle-core`（删旧文件前提前写 `Turn 2` 绑定 / 删 `--resume` 进程树守卫）**：在隔离副本 `<临时目录>/SubagentLifecycle.tla` 中于 `InvalidateStep1ClearBinding` 直接写入 `bindingTurn' = 2` → 退出码 `1`，报红 `Error: Invariant NoTurn2BindingWithStaleTurn1Files is violated.`（5 步）；去掉 `ParentResumeToE2` 的 `ownerLocalStopped /\ ~e1TreeAlive` 守卫 → 退出码 `1`，报红 `Error: Invariant NoConcurrentResumedExecution is violated.`（4 步）。
+
+## 失败分诊（建模错误 vs 真实产品缺陷）
+
+1. 将反例 `<profile>.log` 中的 `State 1..N` 按步序逐条回放到 `<repo>/plugins/agent-subagent/commands/scripts/` 对应文件：若某一步转换在当前源码中不可能发生，属**建模错误或代码漂移**（需按现行源码更新模型，不直接归为产品 bug）。
+2. 若每一步均对应当前源码真实可发生的 `await`/syscall 边界，属**真实产品缺陷**——保留原始反例日志并用代码术语短步序上报，**严禁削弱属性或迁就模型换通过**。
+3. 改动触及上述覆盖文件但跳过本检查或长期未同步时，提示用户显式启动 `dev-formal-verify-author` 执行维护模式以同步模型并更新 `Sync Commit`。

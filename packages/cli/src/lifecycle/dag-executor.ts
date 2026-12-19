@@ -537,7 +537,12 @@ export async function executeJointInstall(options: {
     if (observeContext && observeCwd) {
       await runWithInventoryReadAdmission(
         admission,
-        { cwd: observeCwd, env: observeContext.env, includeGenericUser: false },
+        {
+          cwd: observeCwd,
+          env: observeContext.env,
+          includeGenericUser: false,
+          platforms: position.agent === 'generic' ? [] : [position.agent],
+        },
         runRecheck,
         recheckSignal,
       );
@@ -561,7 +566,12 @@ export async function executeJointInstall(options: {
     const current = () => observeContext && observeCwd
       ? runWithInventoryReadAdmission(
           admission,
-          { cwd: observeCwd, env: observeContext.env, includeGenericUser: check.target === 'generic' },
+          {
+            cwd: observeCwd,
+            env: observeContext.env,
+            includeGenericUser: check.target === 'generic',
+            platforms: check.target === 'generic' ? [] : [check.target],
+          },
           () => options.observeProviders([check.pluginId], [check.target]),
           signal,
         )

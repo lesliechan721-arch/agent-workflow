@@ -10,7 +10,7 @@ import { observeIntent } from '../intent/intent-store.js';
 import { scanPortableSkills } from '../portable/writer.js';
 import { deriveJointDemand, readJointDemand } from '../recovery/joint-demand.js';
 import type { PluginMeta } from '../types.js';
-import { inventoryCatalogSourceReferences } from '../utils/catalog-source-references.js';
+import { assertCatalogSourceInventoryComplete, inventoryCatalogSourceReferences } from '../utils/catalog-source-references.js';
 import { canonicalizePathThroughExistingAncestorSync, resolveRepoRootSync, resolveUserHome } from '../utils/state-paths.js';
 import {
   inspectManagedCommandConfigApply, managedCommandProducerIdentity,
@@ -64,13 +64,17 @@ export async function assertNoHostOutputs(pluginIds: readonly string[], options:
   if (!pluginIds.length) return;
   // Ownership inventory reads filesystem evidence without invoking host adapters.
   const names = new Set(pluginIds.map((id) => id.split('/')[1]!));
-  const { references } = await inventoryCatalogSourceReferences({ ...options, scope: 'project',
+  const inventory = await inventoryCatalogSourceReferences({ ...options, scope: 'project', platforms: 'all',
     includePlatformHistoricalProjects: true, includeProjectAgentSkills: true, collectPathEvidence: false,
     knownPluginNames: [...names], observationPlugins: new Set(pluginIds) });
-  if (references.some((ref) => ref.sourceId && ref.pluginName && pluginIds.includes(`${ref.sourceId}/${ref.pluginName}`)
+  if (inventory.references.some((ref) => ref.sourceId && ref.pluginName && pluginIds.includes(`${ref.sourceId}/${ref.pluginName}`)
     && (ref.kind === 'namespacedOwner' || ref.kind === 'legacyOwner'
       || ref.managedNativeRegistration || ref.ownedComponent || ref.recoveryCandidate)
     && !ref.disabledNativeActivation)) throw kindConflict();
+  const blockingRootErrors = inventory.errors.filter((error) => error.kind === 'platformConfigRootInvalid');
+  if (blockingRootErrors.length > 0) {
+    assertCatalogSourceInventoryComplete({ ...inventory, errors: blockingRootErrors });
+  }
   const env = options.env ?? process.env;
   const portableRoots: Array<{ destinationRoot: string; scope: 'user' | 'project' }> = [];
   try {

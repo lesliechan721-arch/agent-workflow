@@ -199,11 +199,9 @@ export async function runWorker(directory, { localStopTimeoutMs = DEFAULT_LOCAL_
     await atomicJson(path.join(directory, 'binding.json'), binding);
   };
   const invalidateSupersededTurn = async ({ clearTurnId = false, clearTurnBaseline = clearTurnId, preserveDraft = false } = {}) => {
-    const filesToRemove = preserveDraft ? ['answer.md'] : ['answer.md', 'draft.md'];
-    for (const name of filesToRemove) {
-      await fs.unlink(path.join(directory, name)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
-    }
-    if (!preserveDraft) draftBytes = 0;
+    // Clear the superseded turn identity in binding.json BEFORE unlinking
+    // answer.md/draft.md so a crash mid-invalidation cannot leave answer.md
+    // deleted while binding.json still points read --recover at the old turn.
     const dropTurnId = clearTurnId && binding.turnId !== undefined;
     const dropTurnBaseline = clearTurnBaseline && binding.turnBaseline !== undefined;
     if (dropTurnId || dropTurnBaseline) {
@@ -213,6 +211,11 @@ export async function runWorker(directory, { localStopTimeoutMs = DEFAULT_LOCAL_
       binding = retained;
       await atomicJson(path.join(directory, 'binding.json'), binding);
     }
+    const filesToRemove = preserveDraft ? ['answer.md'] : ['answer.md', 'draft.md'];
+    for (const name of filesToRemove) {
+      await fs.unlink(path.join(directory, name)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+    }
+    if (!preserveDraft) draftBytes = 0;
     answer = preserveDraft && draftBytes > 0
       ? { kind: 'draft', bytes: draftBytes }
       : { kind: 'missing', bytes: 0 };
@@ -293,8 +296,8 @@ export async function runWorker(directory, { localStopTimeoutMs = DEFAULT_LOCAL_
       );
       if (turnChanged) {
         await invalidateSupersededTurn({
-          clearTurnId: frame.turnId === undefined,
-          clearTurnBaseline: frame.turnBaseline === undefined,
+          clearTurnId: true,
+          clearTurnBaseline: true,
           preserveDraft: hasPendingFreshDraft(),
         });
       }
@@ -307,7 +310,7 @@ export async function runWorker(directory, { localStopTimeoutMs = DEFAULT_LOCAL_
       if (frame.turnId !== undefined) {
         const turnIdChanged = frame.turnId !== binding.turnId;
         if (request.communication && binding.turnId !== undefined && turnIdChanged) {
-          await invalidateSupersededTurn({ clearTurnId: false, clearTurnBaseline: true });
+          await invalidateSupersededTurn({ clearTurnId: true, clearTurnBaseline: true });
         }
         await saveBinding({ turnId: frame.turnId });
         if (turnIdChanged) turnIdVersion++;
@@ -498,6 +501,9 @@ export async function runWorker(directory, { localStopTimeoutMs = DEFAULT_LOCAL_
   } catch (error) { markFault(error?.code && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(error.code) ? error.code : 'workerFailed', error); }
   await writes.catch(() => {});
   await closeBridge(stopReason === 'channelError' || fault ? 'error' : stopReason ? 'cancelled' : 'completed');
+  if (snapshot.state === 'running' || snapshot.awaitingParent) {
+    await state(snapshot.state === 'running' ? 'closing' : undefined, { awaitingParent: false }).catch(() => {});
+  }
   for (const [id, pending] of [...pendingDeliveries]) {
     pendingDeliveries.delete(id);
     if (!pending.confirmedByChild) pending.resolve({ status: 'unknown', code: 'inputDeliveryUnknown' });

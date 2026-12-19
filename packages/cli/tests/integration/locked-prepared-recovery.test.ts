@@ -192,9 +192,9 @@ it('rebuilds a healthy selected Portable root and keeps its verified dependency'
   } finally { await plan.context.dispose(); }
 });
 
-// Test Value Gate: multi-target offline cleanup must share read-only inventory per scope
+// Test Value Gate: multi-target offline cleanup must share read-only inventory per (scope, platform)
 // without redundant preview refreshes, while still rejecting pre-execution and inter-cleanup drift.
-it('shares read-only cleanup inventory per scope and still detects drift before and between cleanups', async () => {
+it('shares read-only cleanup inventory per (scope, platform) and still detects drift before and between cleanups', async () => {
   const f = await fixture(false, ['opencode', 'antigravity'], { a: ['d'], b: ['d'], d: [] }, (name, manifest) => {
     if (name === 'd') manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'safe' } } };
   });
@@ -217,8 +217,9 @@ it('shares read-only cleanup inventory per scope and still detects drift before 
     } },
   });
   try {
-    // 8 offline cleanup targets across 2 scopes (user + project): 1 inventory read per scope.
-    expect(reviewInventories).toBe(2);
+    // 8 offline cleanup targets across 2 scopes (user + project) x 2 platforms (opencode + antigravity):
+    // 1 scoped single-platform inventory read per (scope, platform), shared across sibling plugins.
+    expect(reviewInventories).toBe(4);
 
     // Drift between unlocked Review and locked execution must block before any deletion.
     await fs.writeFile(opencodeProjectB, `${originalProjectB}\n# modified after review\n`);
@@ -291,11 +292,11 @@ it('shares read-only cleanup inventory per scope and still detects drift before 
     'team/d:opencode:project',
     'team/d:opencode:user',
   ]);
-  // 2 in Review (1 per scope) + 2 in locked recheck (1 per scope); execution reads
+  // 4 in Review (1 per scope/platform) + 4 in locked recheck (1 per scope/platform); execution reads
   // fresh pre-write evidence per target (separate from locked recheck and post-cleanup readback).
-  expect(planInventories).toBe(2);
-  expect(lockedRecheckInventories).toBe(2);
-  expect(retireInventories).toBeLessThanOrEqual(20);
+  expect(planInventories).toBe(4);
+  expect(lockedRecheckInventories).toBe(4);
+  expect(retireInventories).toBeLessThanOrEqual(24);
   expect(await fs.pathExists(opencodeUserA)).toBe(false);
   expect(await fs.pathExists(opencodeUserD)).toBe(false);
   expect(await fs.pathExists(opencodeProjectB)).toBe(false);

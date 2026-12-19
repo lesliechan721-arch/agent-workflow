@@ -2,6 +2,8 @@ import { getCommandPackageId, getManagedCommandInvocationSelectors } from '@lesl
 
 import { operationPlanNativeToolChanges, type OperationAction } from './operation-plan.js';
 import { listCommandPluginPackages } from '../lifecycle/command-plugins.js';
+import { discoverProjectOutputCleanupSelectors } from '../lifecycle/project-output-discovery.js';
+import { inventoryRecoveryDiagnostic } from '../utils/inventory-recovery-diagnostic.js';
 import type { Scope } from '../types.js';
 import type { CommandExecutionContextInput } from './runtime.js';
 import { reportCliPhase, withCliPhase, type CommandReporter } from '../output/model.js';
@@ -14,7 +16,7 @@ import { projectRootTarget } from '../lifecycle/status-evaluator.js';
 import { deriveReceiptRecoveryFrontier, deriveRecoveryFrontier, projectPublicNextAction } from '../lifecycle/recovery-advisor.js';
 import { addRequirements, intentRemove, intentReceipt, selectsCatalogPluginKind } from './intent-command.js';
 import { observeIntent } from '../intent/intent-store.js';
-import { normalizeAgents, observePreferences } from '../intent/deployment-preferences.js';
+import { normalizeAgents, observePreferences, type AgentId } from '../intent/deployment-preferences.js';
 import { resolveWorkContext } from '../intent/work-context.js';
 import { activatePlannedSource, prepareRecovery, executeRecovery, type RecoveryPlan, type RecoveryOptions } from '../lifecycle/operation.js';
 import { prepareRetire, executeRetire, type RetirePlan } from '../lifecycle/retirement.js';
@@ -164,8 +166,13 @@ export async function runPublicLifecycle(command: 'install' | 'remove' | 'sync',
   if (options.scope !== undefined && !['user', 'project'].includes(options.scope)) return invalid('Invalid scope. Expected user or project.', 'scope');
   if (options.context !== undefined && !['user', 'project'].includes(options.context)) return invalid('Invalid context. Expected user or project.', 'context');
   if (command !== 'sync' && !options.scope) return lifecycleArgumentError(id, 'missingRequiredOption', 'Specify --scope user or --scope project.', 'scope');
-  if (command !== 'sync' && !plugins.length) return lifecycleArgumentError(id, 'missingArgument', 'Specify at least one plugin.');
-  if (command !== 'sync' && options.all) return invalid('Install and remove require an explicit plugin list.', 'all');
+  if (command !== 'sync' && !plugins.length) {
+    if (command !== 'remove' || options.only !== 'outputs' || options.scope !== 'project') {
+      return lifecycleArgumentError(id, 'missingArgument', 'Specify at least one plugin.');
+    }
+    if (options.force) return invalid('--force requires an explicit plugin list.', 'force');
+  }
+  if (command !== 'sync' && options.all) return invalid('--all is only supported for sync.', 'all');
   if (command === 'sync' && options.all && plugins.length) return invalid('Choose either explicit plugins or --all.', 'all');
   if (options.scope === 'project' && options.context === 'user') return invalid('Project scope requires project context.', 'context');
   if (options.only && !['requirements', 'outputs'].includes(options.only)) return invalid('Expected requirements or outputs.', 'only');
@@ -176,7 +183,7 @@ export async function runPublicLifecycle(command: 'install' | 'remove' | 'sync',
   const argumentsTargets = options.targets ?? options.target;
   if (options.only === 'requirements' && (argumentsTargets !== undefined || options.scriptTimeout !== undefined || options.scriptTimeoutMs !== undefined)) return invalid('Requirements-only does not accept target or script timeout options.');
   if (command === 'remove' && options.only !== 'outputs' && argumentsTargets !== undefined) return invalid('Use --only outputs to select removal targets.', 'target');
-  let selected: string[] | undefined;
+  let selected: AgentId[] | undefined;
   try { if (argumentsTargets) { selected = normalizeAgents(argumentsTargets); if (!selected.length) return invalid('Specify at least one target.', 'target'); } for (const plugin of plugins) parsePluginId(plugin); }
   catch { return invalid('Invalid plugin selector or target.'); }
   let timeout: number | undefined;
@@ -187,7 +194,7 @@ export async function runPublicLifecycle(command: 'install' | 'remove' | 'sync',
   const earlyBlocked = (code: string) => commandResult<LifecycleResponse>(id,
     options.dryRun ? { schemaVersion: 3, dryRun: true, changes: emptyLifecycleChanges(), confirmation: null } : {},
     { status: 'blocked', diagnostics: [publicDiagnostic(code)] });
-  if (options.scope === 'project') {
+  if (options.scope === 'project' && plugins.length) {
     try {
       const catalog = await new CatalogPreparationReadScope({ env }).resolve({});
       let commandPlugin = selectsCatalogPluginKind(catalog, plugins, 'command')
@@ -239,7 +246,7 @@ export async function runPublicLifecycle(command: 'install' | 'remove' | 'sync',
 async function executePublicLifecycle(
   command: 'install' | 'remove' | 'sync', plugins: string[], options: PublicLifecycleOptions,
   context: ReturnType<typeof createCommandExecutionContext>,
-  prepared: { work: Awaited<ReturnType<typeof resolveWorkContext>>; selected?: string[]; timeout?: number; token?: AwHomeMutationToken; packages?: ReturnType<typeof previewPackages> },
+  prepared: { work: Awaited<ReturnType<typeof resolveWorkContext>>; selected?: AgentId[]; timeout?: number; token?: AwHomeMutationToken; packages?: ReturnType<typeof previewPackages> },
 ): Promise<CommandResult<LifecycleData>> {
   const id = `plugin.${command}` as const;
   const { work, selected, timeout, token } = prepared;
@@ -250,7 +257,9 @@ async function executePublicLifecycle(
   const location = { cwd: work.projectRoot ?? options.cwd, scope: scope ?? work.context, env, signal: context.signal, onContention, token };
   const preferences = await observePreferences(location);
   if (!options.only && preferences.state !== 'valid' && preferences.state !== 'absent' && !options.dryRun) return commandResult<LifecycleData>(id, {}, { status: 'blocked', diagnostics: [publicDiagnostic('deploymentPreferencesInvalid')] });
-  const targets = options.only === 'requirements' ? [] : options.only === 'outputs' ? selected ?? [] : (preferences.state === 'valid' ? preferences.value.targets.filter((target) => !selected || selected.includes(target)) : []);
+  const enabled = preferences.state === 'valid' ? preferences.value.targets : [];
+  const targets = options.only === 'requirements' ? [] : options.only === 'outputs' ? selected ?? (plugins.length ? [] : enabled)
+    : enabled.filter(target => !selected || selected.includes(target));
   const observation = await observeIntent(location);
   const data = createLifecycleData({ plugins: [...plugins], scope: scope ?? null, context: work.context, targets,
     targetOrigin: selected ? 'argument' : targets.length ? 'preference' : 'none',
@@ -372,6 +381,16 @@ async function executePublicLifecycle(
       return result;
     };
     const applyPlan = async (plan: RecoveryPlan, sourceActivation?: SourceActivationNode): Promise<CommandResult<LifecycleData>> => {
+      // Intent survives cleanup. A selected root alone does not require confirmation.
+      // Native unregistration may exist only in the frozen deployment effects.
+      if (plan.command === 'cleanup' && !plugins.length && !plan.plannedImpact.outputs
+        && !plan.nativeGroups.some(group => group.preview.operationPlan?.deploymentPlans?.some(deployment => deployment.effects.length))) {
+        await plan.context.dispose();
+        if (plan.blockExecution || plan.receipt.blockers.length || plan.receipt.targetResults.some(target => target.blockers.length)) {
+          return previewResult(receiptResult(id, data, plan.receipt), true);
+        }
+        return commandResult(id, data);
+      }
       if (options.dryRun) {
         try {
           confirm({ plans: [plan], sourceActivation });
@@ -405,8 +424,43 @@ async function executePublicLifecycle(
       }
     };
     if (options.only === 'outputs') {
+      if (!plugins.length && !selected) {
+        if (preferences.state !== 'valid' && preferences.state !== 'absent') return blocked('deploymentPreferencesInvalid');
+        if (!targets.length) return blocked('noTargetsEnabled');
+      }
       const catalog = await new CatalogPreparationReadScope(recovery).resolve({}).catch(() => undefined);
       const installed = await listCommandPluginPackages(env);
+      if (!plugins.length) {
+        const { hostPluginIds, inventoryErrors } = await discoverProjectOutputCleanupSelectors({
+          projectRoot: location.cwd, env, targets, intent: observation, catalog, installedCommands: installed,
+        });
+        const result = hostPluginIds.length
+          ? await applyPlan(await preparePlan('cleanup', hostPluginIds, { ...recovery, targets }, runtime))
+          : commandResult(id, data);
+        if (inventoryErrors.length) {
+          const diagnostics = inventoryErrors.map(error => publicDiagnostic(inventoryRecoveryDiagnostic(error)));
+          const existingDiagnostics = new Set(result.diagnostics.map(entry => JSON.stringify(entry)));
+          for (const entry of diagnostics) {
+            const key = JSON.stringify(entry);
+            if (!existingDiagnostics.has(key)) {
+              existingDiagnostics.add(key);
+              result.diagnostics.push(entry);
+            }
+          }
+          const existingActions = new Set(result.nextActions.map(action => JSON.stringify(action)));
+          const addedActions: typeof result.nextActions = [];
+          for (const action of projectPublicNextAction(deriveRecoveryFrontier({ diagnostics }))) {
+            const key = JSON.stringify(action);
+            if (!existingActions.has(key)) {
+              existingActions.add(key);
+              addedActions.push(action);
+            }
+          }
+          if (addedActions.length) result.nextActions.unshift(...addedActions);
+          result.status = data.changes.outputs === 'none' ? 'blocked' : 'partial';
+        }
+        return result;
+      }
       const matchesInstalledCommand = (selector: string): boolean => {
         const parsed = parsePluginId(selector);
         const matches = installed.filter((view) => view.pluginKind === 'command'

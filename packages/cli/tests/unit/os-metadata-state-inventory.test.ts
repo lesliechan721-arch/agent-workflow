@@ -42,7 +42,7 @@ describe('cross-OS metadata files in CLI state inventory, plugin-config, marketp
     const legacy = await inventoryLegacyConfigReferences({ cwd, env: isolation.env, scope: 'user' });
     expect(legacy.errors).toEqual([]);
 
-    const full = await inventoryCatalogSourceReferences({ cwd, env: isolation.env, scope: 'user' });
+    const full = await inventoryCatalogSourceReferences({ cwd, env: isolation.env, scope: 'user', platforms: 'all' });
     expect(full.errors).toEqual([]);
 
     await expect(listNamespacedPluginConfigStores({ cwd, env: isolation.env, scope: 'user' })).resolves.toEqual([]);
@@ -52,7 +52,7 @@ describe('cross-OS metadata files in CLI state inventory, plugin-config, marketp
     // A symlink named .DS_Store MUST still trigger validation errors.
     await fs.rm(path.join(configRoot, '.DS_Store'));
     await fs.symlink(sourceRoot, path.join(configRoot, '.DS_Store'), process.platform === 'win32' ? 'junction' : 'dir');
-    const withSymlink = await inventoryCatalogSourceReferences({ cwd, env: isolation.env, scope: 'user' });
+    const withSymlink = await inventoryCatalogSourceReferences({ cwd, env: isolation.env, scope: 'user', platforms: 'all' });
     expect(withSymlink.errors).toContainEqual(expect.objectContaining({ kind: 'configNamespaceValidation' }));
     await expect(listNamespacedPluginConfigStores({ cwd, env: isolation.env, scope: 'user' }))
       .rejects.toThrow(/symbolic link/u);
@@ -74,7 +74,7 @@ describe('cross-OS metadata files in CLI state inventory, plugin-config, marketp
       await fs.outputFile(path.join(managedCodexMarketplaces, name), 'os metadata\n');
     }
 
-    const inventory = await inventoryCatalogSourceReferences({ cwd, env: isolation.env, scope: 'user' });
+    const inventory = await inventoryCatalogSourceReferences({ cwd, env: isolation.env, scope: 'user', platforms: 'all' });
     expect(inventory.errors).toEqual([]);
 
     // A symlink named Thumbs.db MUST still fail marketplaceRootValidation.
@@ -86,7 +86,7 @@ describe('cross-OS metadata files in CLI state inventory, plugin-config, marketp
       path.join(managedCodexMarketplaces, 'Thumbs.db'),
       process.platform === 'win32' ? 'junction' : 'dir',
     );
-    const withSymlink = await inventoryCatalogSourceReferences({ cwd, env: isolation.env, scope: 'user' });
+    const withSymlink = await inventoryCatalogSourceReferences({ cwd, env: isolation.env, scope: 'user', platforms: 'all' });
     expect(withSymlink.errors).toContainEqual(expect.objectContaining({
       kind: 'marketplaceRootValidation',
       relevance: { global: false, platform: 'codex', sourceId: 'Thumbs.db' },
@@ -149,7 +149,7 @@ describe('cross-OS metadata files in CLI state inventory, plugin-config, marketp
     );
     await fs.outputFile(codexSharedPlugins, 'not a directory\n');
 
-    const inventory = await inventoryCatalogSourceReferences({ cwd, env: isolation.env, scope: 'project' });
+    const inventory = await inventoryCatalogSourceReferences({ cwd, env: isolation.env, scope: 'project', platforms: 'all' });
     expect(inventory.errors).toContainEqual(expect.objectContaining({
       kind: 'nativePackageRead',
       relevance: { global: false, platform: 'opencode', scope: 'user' },

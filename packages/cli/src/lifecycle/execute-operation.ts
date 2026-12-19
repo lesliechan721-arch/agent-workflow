@@ -1,4 +1,4 @@
-import { getCommandPackageId } from '@lesliechan721/aw-plugin-core/manifest';
+import { getCommandPackageId, NATIVE_PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core/manifest';
 import { deriveReceiptRecoveryFrontier, formatRecoveryFrontier } from './recovery-advisor.js';
 import { unitActionId } from './action-planner.js';
 import { providerKey, type ProviderKey } from './bound-graph.js';
@@ -386,7 +386,12 @@ export async function executeJointRecovery(plan: RecoveryPlan,
             const observeProviders = (plugins: string[], agents: AgentId[], projectPlugins?: string[]) =>
               runWithInventoryReadAdmission(
                 runtime.installAdmission,
-                { cwd: joint.originalOptions.cwd, env: joint.originalOptions.env ?? plan.context.env, includeGenericUser: agents.includes('generic') },
+                {
+                  cwd: joint.originalOptions.cwd,
+                  env: joint.originalOptions.env ?? plan.context.env,
+                  includeGenericUser: agents.includes('generic'),
+                  platforms: NATIVE_PLATFORM_TARGETS.filter((platform) => agents.includes(platform)),
+                },
                 () => readCurrentProviders(plugins, agents, projectPlugins),
                 runtime.signal,
               );

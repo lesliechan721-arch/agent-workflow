@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -7,6 +7,7 @@ import { checkSkill } from '../plugins/agent-skill-toolkit/tooling/src/check-ski
 import { codePoints, isMapping, parseYaml } from '../plugins/agent-skill-toolkit/tooling/src/fields.mjs';
 
 const DEFAULT_ROOT = fileURLToPath(new URL('..', import.meta.url));
+const USAGE = 'Usage: node scripts/check-repo-skills.mjs [--root DIR] [--help]';
 const MAX_OPENAI_INTERFACE_NAME_LENGTH = 64;
 const MAX_OPENAI_SHORT_DESCRIPTION_LENGTH = 64;
 const MAX_OPENAI_DEFAULT_PROMPT_LENGTH = 1024;
@@ -116,8 +117,19 @@ function validateOpenAiYamlAwRules({ skillDir, skillName, relSkillDir, report })
   return violations;
 }
 
-export async function checkRepoSkills({ root = DEFAULT_ROOT } = {}) {
+function resolveRootDirectory(root) {
+  if (typeof root !== 'string' || root.trim() === '') {
+    throw new RangeError(`Invalid --root "${root ?? ''}". Expected an existing directory.`);
+  }
   const resolvedRoot = path.resolve(root);
+  if (!statSync(resolvedRoot, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new RangeError(`Invalid --root "${root}". Expected an existing directory.`);
+  }
+  return resolvedRoot;
+}
+
+export async function checkRepoSkills({ root = DEFAULT_ROOT } = {}) {
+  const resolvedRoot = resolveRootDirectory(root);
   const agentsRoot = path.join(resolvedRoot, '.agents');
   const agentsStat = lstatSync(agentsRoot, { throwIfNoEntry: false });
   if (!agentsStat) return { skillsChecked: 0, violations: [] };
@@ -220,11 +232,17 @@ async function main(argv = process.argv.slice(2)) {
     args: argv,
     options: {
       root: { type: 'string' },
+      help: { type: 'boolean' },
     },
     allowPositionals: false,
   });
 
-  const root = values.root ? path.resolve(values.root) : DEFAULT_ROOT;
+  if (values.help) {
+    process.stdout.write(`${USAGE}\n`);
+    return;
+  }
+
+  const root = values.root === undefined ? DEFAULT_ROOT : values.root;
   const result = await checkRepoSkills({ root });
 
   if (result.violations.length > 0) {
@@ -242,7 +260,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try {
     await main();
   } catch (error) {
+    const isCliUsageError = error instanceof RangeError
+      || (error instanceof Error && typeof error.code === 'string' && error.code.startsWith('ERR_PARSE_ARGS_'));
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    process.exitCode = 1;
+    if (isCliUsageError) process.stderr.write(`${USAGE}\n`);
+    process.exitCode = isCliUsageError ? 2 : 1;
   }
 }

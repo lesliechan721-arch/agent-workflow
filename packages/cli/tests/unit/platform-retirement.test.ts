@@ -131,7 +131,7 @@ async function fixture(platform: Platform, options: { installed?: boolean; userO
       const scope = args[4];
       const index = installedRows.findIndex((row) => row.scope === scope && (scope !== 'local' || row.projectPath === projectRecordPath));
       if (index < 0) return { exitCode: 1, stdout: '', stderr: 'not registered in scope' };
-      installedRows.splice(index, 1);
+      if (!options.persistentNative) installedRows.splice(index, 1);
       if (options.projectAliases) await writeInstalledRows();
     }
     return { exitCode: 0, stdout: '', stderr: '' };
@@ -153,7 +153,8 @@ async function fixture(platform: Platform, options: { installed?: boolean; userO
     return prepared.prepared;
   }
   async function execute(prepared: PreparedDeployment<PlatformDriverState>) {
-    const ctx = { ...context, cwd: prepared.plan.binding.scope.kind === 'project' ? prepared.plan.binding.scope.projectRoot : context.cwd };
+    const ctx = { ...context, confirmedCatalogRetirement: prepared.plan.evidence.confirmedCatalogRetirement,
+      cwd: prepared.plan.binding.scope.kind === 'project' ? prepared.plan.binding.scope.projectRoot : context.cwd };
     const services: MutationContext['services'] = { ...createNativeLifecycleServices(ctx, prepared.plan.evidence),
       verifyEvidence: async () => identityDigest(await inspectDeployment(ctx, prepared.plan.binding)) === prepared.plan.evidence.fingerprint,
       publishPackage: async () => { throw new Error('unexpected publication'); },
@@ -281,6 +282,80 @@ describe('confirmed Catalog retirement of shared native routes', () => {
     const remove = preparePlatformLifecycle({ ...input, operation: 'remove' });
     expect(remove.status).toBe('ready');
     if (remove.status === 'ready') expect(remove.prepared.plan.effects.map(({ kind }) => kind)).toContain('unregister');
+  });
+
+  it('withdraws only Claude local registration for offline cleanup and supplement-only sync', async () => {
+    const f = await fixture('claude');
+    const input = await f.input(f.binding, false);
+    const destination = f.configPath(f.projectA);
+    const local = expect.objectContaining({ kind: 'unregister', nativeScope: 'local', destructive: true });
+    const cleanup = preparePlatformLifecycle(input);
+    if (cleanup.status !== 'ready') throw new Error(JSON.stringify(cleanup.diagnostics));
+    expect(cleanup.prepared.plan.effects).toEqual([local]);
+    expect(hasSharedNativeRetirementEffect(cleanup.prepared.plan)).toBe(false);
+
+    const identity = { ...input.evidence.ownership[0]!.component.identity, scope: 'project' as const, artifactKey: 'permissions' };
+    input.evidence.ownership.push({ state: 'absent', component: { kind: 'shared-config', identity, label: 'permissions',
+      locator: { kind: 'claude-permissions', settingsPath: destination, ownerKey: 'test' } } });
+    const sync = preparePlatformLifecycle({ ...input, operation: 'ensure', projections: [{
+      renderUnitId: f.binding.renderUnitIds[0]!, bundle: null, components: [], diagnostics: [],
+      supplements: [{ id: 'permissions', kind: 'config-entry', destination, componentIds: [], stagingPath: '', contentDigest: 'permissions' }],
+    }] });
+    if (sync.status !== 'ready') throw new Error(JSON.stringify(sync.diagnostics));
+    expect(sync.prepared.plan.effects).toEqual([local, expect.objectContaining({ kind: 'write-supplement', destination })]);
+  });
+
+  it('keeps the package if a successful Claude uninstall leaves the local registration behind', async () => {
+    const f = await fixture('claude', { persistentNative: true });
+    f.installedRows.splice(0, f.installedRows.length, ...f.installedRows.filter(row => row.projectPath === f.projectA));
+    const input = await f.input(f.binding, false);
+    input.evidence.sharedReferences = 'none';
+    const result = preparePlatformLifecycle({ ...input, operation: 'remove' });
+    if (result.status !== 'ready') throw new Error(JSON.stringify(result.diagnostics));
+    const receipt = await f.execute(result.prepared);
+    expect(f.mutations).toEqual([['plugin', 'uninstall', code, '--scope', 'local']]);
+    expect(receipt.effects.map(effect => effect.status)).toEqual(['unknown', 'skipped']);
+    expect(await fs.pathExists(f.layout.packageRoot)).toBe(true);
+  });
+
+  it.each(['cleanup', 'remove'] as const)('blocks Claude project %s instead of emitting deactivate when scopeRegistration is unknown', async (operation) => {
+    const f = await fixture('claude');
+    const input = await f.input(f.binding, false);
+    input.operation = operation;
+    input.observation = {
+      ...input.observation,
+      registration: 'unknown',
+      scopeRegistration: 'unknown',
+      consumers: input.observation.consumers.map(consumer => ({ ...consumer, activation: 'unknown' })),
+      diagnostics: [{ code: 'nativeObservationFailed', severity: 'warning', message: 'plugin list failed' }],
+    };
+    const prepared = preparePlatformLifecycle(input);
+    expect(prepared).toMatchObject({
+      status: 'blocked',
+      diagnostics: [expect.objectContaining({ code: 'nativeObservationUnknown' })],
+    });
+  });
+
+  it('confirms an uncertain Claude local unregister via scopeRegistration postcheck while user registration remains', async () => {
+    const f = await fixture('claude');
+    const input = await f.input(f.binding, false);
+    const prepared = preparePlatformLifecycle({ ...input, operation: 'remove' });
+    if (prepared.status !== 'ready') throw new Error(JSON.stringify(prepared.diagnostics));
+    const baseRunner = f.runner.getMockImplementation()!;
+    f.runner.mockImplementation(async (invocation) => {
+      if (invocation.args[1] === 'uninstall' && invocation.args.includes('local')) {
+        await baseRunner(invocation);
+        return { exitCode: 1, stdout: '', stderr: 'interrupted after local uninstall' };
+      }
+      return baseRunner(invocation);
+    });
+    const receipt = await f.execute(prepared.prepared);
+    expect(receipt.after).toMatchObject({ registration: 'present', scopeRegistration: 'absent', ownership: 'aw' });
+    expect(receipt.effects).toEqual([expect.objectContaining({
+      status: 'applied',
+      mutation: 'confirmed',
+      diagnostics: [expect.objectContaining({ code: 'nativeMutationConfirmedByPostcheck', severity: 'warning' })],
+    })]);
   });
 
   // Test Value Gate: physical project aliases in both native inventories must

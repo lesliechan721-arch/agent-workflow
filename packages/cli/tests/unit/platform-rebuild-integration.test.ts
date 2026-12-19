@@ -1409,12 +1409,34 @@ async function marketplaceFixture(extras = false, names: readonly string[] = ['f
 }
 
 describe('shared marketplace generation', () => {
-  // Test Value Gate: retracting an inherited project requirement must not create
-  // a false local override. An existing local installation still uses disable.
+  it.each([
+    ['alias', 'none'], ['malformed', 'unknown'], ['mixed', 'present'],
+  ] as const)('classifies Claude project references with %s records', async (scenario, expected) => {
+    const item = await marketplaceFixture(false, ['first']);
+    try {
+      const user = item.targets[0]!;
+      const nativeId = user.platformDeployment!.plans[0]!.evidence.nativeIdentity!.registrationId!;
+      const cwd = item.claude.projectRoot;
+      const alias = path.join(path.dirname(cwd), 'current-project-alias');
+      await fs.symlink(cwd, alias, 'junction');
+      const records = [{ scope: 'local', projectPath: alias }];
+      if (scenario !== 'alias') records.push({ scope: 'local', projectPath: 'relative' });
+      if (scenario === 'mixed') records.push({ scope: 'local', projectPath: user.plugin.rootDir });
+      await fs.outputJson(item.claude.installedPath, { version: 2, plugins: { [nativeId]: records } });
+      const target = await item.integration.buildTarget({ plugin: user.plugin, platform: 'claude', cwd,
+        scope: 'project', command: 'uninstall',
+        catalog: { rootDir: user.plugin.rootDir, source: 'local', catalogVersion: '1.0.0', channel: 'latest' } });
+      expect(target.platformDeployment!.plans[0]!.evidence.sharedReferences).toBe(expected);
+    } finally { await item.context.platformRebuildSession?.dispose(); }
+  });
+
+  // Withdrawing a local installation restores User inheritance. An inherited
+  // installation needs no native mutation at all.
   it.each([
     { local: false, command: 'uninstall' },
     { local: false, command: 'sync' },
     { local: true, command: 'uninstall' },
+    { local: true, command: 'sync' },
   ] as const)('retracts Claude project with local=$local through $command without changing User', async ({ local, command }) => {
     const item = await marketplaceFixture(false, ['first']);
     const user = item.targets[0]!;
@@ -1448,7 +1470,9 @@ describe('shared marketplace generation', () => {
       expect(target.platformDeployment!.deployments[0]!.driverState.before).toMatchObject({ registration: 'present',
         scopeRegistration: local ? 'present' : 'absent', configuration: { activation: local ? 'enabled' : 'absent' },
         consumers: [expect.objectContaining({ activation: 'enabled' })] });
-      expect(plan.effects.map((effect) => effect.kind)).toEqual(local ? ['deactivate'] : []);
+      expect(plan.effects).toEqual(local ? [expect.objectContaining({
+        kind: 'unregister', nativeScope: 'local', destructive: true, destination: packageRoot,
+      })] : []);
       item.claude.nativeCliRunner.mockClear();
       const removed = await executeRebuildOperation({ command, target, driver: integration.driver });
       expect(removed.status, JSON.stringify(removed)).toBe('succeeded');
@@ -1459,13 +1483,13 @@ describe('shared marketplace generation', () => {
       }
       const nativeId = plan.evidence.layout.nativeIdentity.registrationId!;
       const settingsPath = path.join(input.cwd, '.claude/settings.local.json');
-      if (local) expect((await fs.readJson(settingsPath)).enabledPlugins[nativeId]).toBe(false);
+      if (local) expect((await fs.readJson(settingsPath)).enabledPlugins).not.toHaveProperty([nativeId]);
       else expect(await fs.pathExists(settingsPath)).toBe(false);
       const mutations = item.claude.nativeCliRunner.mock.calls.map(([call]) => call.args.slice(call.args.indexOf('plugin')))
         .filter((args) => args[0] === 'plugin' && args[1] !== 'list' && args[2] !== 'list');
-      expect(mutations).toEqual(local ? [['plugin', 'disable', nativeId, '--scope', 'local']] : []);
+      expect(mutations).toEqual(local ? [['plugin', 'uninstall', nativeId, '--scope', 'local']] : []);
       const records = (await fs.readJson(item.claude.installedPath)).plugins[nativeId] as Array<{ scope: string }>;
-      expect(records.map((record) => record.scope).sort()).toEqual(local ? ['local', 'user'] : ['user']);
+      expect(records.map((record) => record.scope)).toEqual(['user']);
       expect(await fs.readFile(skill, 'utf8')).toBe(content);
       const ctx = { cwd: input.cwd, env: item.context.env, runner: item.context.nativeCliRunner };
       const adapter = getAgentPluginAdapter('claude');
@@ -1473,8 +1497,167 @@ describe('shared marketplace generation', () => {
         .toContainEqual(expect.objectContaining({ activation: 'enabled' }));
       const project = await adapter.inspect(ctx, plan.binding);
       expect(project).toMatchObject({ package: 'present', ownership: 'aw', registration: 'present',
-        scopeRegistration: local ? 'present' : 'absent',
-        consumers: [expect.objectContaining({ activation: local ? 'disabled' : 'enabled' })] });
+        scopeRegistration: 'absent', consumers: [expect.objectContaining({ activation: 'enabled' })] });
+    } finally { await item.context.platformRebuildSession?.dispose(); }
+  });
+
+  // Test Value Gate: non-retirement Claude inspection must resolve projectPath
+  // symlink aliases consistently with sharedReferences, never falling back to
+  // disable or deleting the shared package while an alias registration remains.
+  it('matches Claude local symlink aliases in non-retirement inspection and postcheck', async () => {
+    const item = await marketplaceFixture(false, ['first']);
+    const user = item.targets[0]!;
+    const input = { plugin: user.plugin, platform: 'claude' as const, cwd: item.claude.projectRoot,
+      catalog: { rootDir: user.plugin.rootDir, source: 'local' as const, catalogVersion: '1.0.0', channel: 'latest' as const } };
+    const alias = path.join(path.dirname(item.claude.projectRoot), 'current-claude-alias');
+    await fs.symlink(item.claude.projectRoot, alias, 'junction');
+    let uninstallRemovesAlias = true;
+    const baseRunner = item.claude.nativeCliRunner;
+    const aliasRunner = vi.fn(async (invocation: Parameters<typeof baseRunner>[0]) => {
+      const pluginIndex = invocation.args.indexOf('plugin');
+      const args = pluginIndex < 0 ? invocation.args : invocation.args.slice(pluginIndex);
+      if (item.claude.isClaudeInvocation(invocation) && args[0] === 'plugin' && args[1] === 'list') {
+        const installed = await fs.readJson(item.claude.installedPath).catch(() => ({ plugins: {} }));
+        const userSettings = await fs.readJson(path.join(item.claude.claudeHome, 'settings.json')).catch(() => ({}));
+        const localSettings = await fs.readJson(path.join(item.claude.projectRoot, '.claude', 'settings.local.json')).catch(() => ({}));
+        const enabledPlugins = { ...userSettings.enabledPlugins, ...localSettings.enabledPlugins };
+        const rows = Object.entries(installed.plugins).flatMap(([id, raw]) =>
+          (raw as Array<{ scope: string; projectPath?: string; version: string; installPath: string }>).map((record) => ({
+            ...record, id, enabled: enabledPlugins[id] === true, readFromFolder: record.installPath,
+          })));
+        return { exitCode: 0, stdout: JSON.stringify(rows), stderr: '' };
+      }
+      if (item.claude.isClaudeInvocation(invocation) && args[0] === 'plugin' && args[1] === 'uninstall' && args.includes('local') && uninstallRemovesAlias) {
+        const res = await baseRunner(invocation);
+        const installed = await fs.readJson(item.claude.installedPath).catch(() => ({ plugins: {} }));
+        const id = args[2]!;
+        const remaining = (installed.plugins[id] ?? []).filter((record: { scope: string; projectPath?: string }) =>
+          record.scope !== 'local' || record.projectPath !== alias);
+        if (remaining.length) installed.plugins[id] = remaining; else delete installed.plugins[id];
+        await fs.outputJson(item.claude.installedPath, installed);
+        return res;
+      }
+      return baseRunner(invocation);
+    });
+    item.context.nativeCliRunner = aliasRunner;
+    const freshIntegration = async () => {
+      await item.context.platformRebuildSession!.dispose();
+      item.context.preparedArtifactRenderResults = new Map();
+      item.context.platformRebuildSession = new PlatformRebuildSession(item.context);
+      return createRebuildIntegration({ context: item.context });
+    };
+    try {
+      expect((await executeRebuildOperation({ command: 'install', target: user, driver: item.integration.driver })).status).toBe('succeeded');
+      const installProject = await freshIntegration();
+      const projectTarget = await installProject.buildTarget({ ...input, scope: 'project', command: 'install' });
+      await installProject.sealMarketplaceGenerations([projectTarget]);
+      expect((await executeRebuildOperation({ command: 'install', target: projectTarget, driver: installProject.driver })).status).toBe('succeeded');
+      const nativeId = projectTarget.platformDeployment!.plans[0]!.evidence.layout.nativeIdentity.registrationId!;
+      const packageRoot = projectTarget.platformDeployment!.plans[0]!.evidence.layout.packageRoot;
+
+      // Case 1: dual-scope (user + symlinked local) must plan unregister:local, never deactivate.
+      const db = await fs.readJson(item.claude.installedPath);
+      db.plugins[nativeId] = db.plugins[nativeId].map((row: { scope: string; projectPath?: string }) =>
+        row.scope === 'local' ? { ...row, projectPath: alias } : row);
+      await fs.outputJson(item.claude.installedPath, db);
+      const dualIntegration = await freshIntegration();
+      const dualRemove = await dualIntegration.buildTarget({ ...input, scope: 'project', command: 'uninstall' });
+      await dualIntegration.sealMarketplaceGenerations([dualRemove]);
+      expect(dualRemove.platformDeployment!.deployments[0]!.driverState.before).toMatchObject({
+        registration: 'present', scopeRegistration: 'present',
+      });
+      expect(dualRemove.platformDeployment!.plans[0]!.effects).toEqual([
+        expect.objectContaining({ kind: 'unregister', nativeScope: 'local' }),
+      ]);
+      expect((await executeRebuildOperation({ command: 'uninstall', target: dualRemove, driver: dualIntegration.driver })).status).toBe('succeeded');
+      expect((await fs.readJson(path.join(input.cwd, '.claude', 'settings.local.json'))).enabledPlugins).not.toHaveProperty([nativeId]);
+
+      // Case 1b: an unrelated local row under an unreadable directory must not block current project uninstall, while sharedReferences keeps packageRoot.
+      if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+        const lockedParent = path.join(path.dirname(item.claude.projectRoot), 'locked-claude-peer');
+        const lockedPeer = path.join(lockedParent, 'repo');
+        await fs.ensureDir(lockedPeer);
+        await fs.chmod(lockedParent, 0o000);
+        try {
+          await fs.outputJson(item.claude.installedPath, { version: 2, plugins: { [nativeId]: [
+            { scope: 'local', projectPath: item.claude.projectRoot, version: '1.0.0', installPath: packageRoot },
+            { scope: 'local', projectPath: lockedPeer, version: '1.0.0', installPath: packageRoot },
+          ] } });
+          await fs.outputJson(path.join(input.cwd, '.claude', 'settings.local.json'), { enabledPlugins: { [nativeId]: true } });
+          const lockedIntegration = await freshIntegration();
+          const lockedRemove = await lockedIntegration.buildTarget({ ...input, scope: 'project', command: 'uninstall' });
+          await lockedIntegration.sealMarketplaceGenerations([lockedRemove]);
+          expect(lockedRemove.platformDeployment!.plans[0]!.evidence.sharedReferences).toBe('unknown');
+          expect(lockedRemove.platformDeployment!.plans[0]!.effects).toEqual([
+            expect.objectContaining({ kind: 'unregister', nativeScope: 'local' }),
+          ]);
+          expect((await executeRebuildOperation({ command: 'uninstall', target: lockedRemove, driver: lockedIntegration.driver })).status).toBe('succeeded');
+          expect(await fs.pathExists(packageRoot)).toBe(true);
+        } finally {
+          await fs.chmod(lockedParent, 0o755);
+        }
+      }
+
+      // Case 2: residual symlink alias left behind after local uninstall must fail postcheck and retain packageRoot.
+      uninstallRemovesAlias = false;
+      await fs.outputJson(item.claude.installedPath, { version: 2, plugins: { [nativeId]: [
+        { scope: 'local', projectPath: item.claude.projectRoot, version: '1.0.0', installPath: packageRoot },
+        { scope: 'local', projectPath: alias, version: '1.0.0', installPath: packageRoot },
+      ] } });
+      await fs.outputJson(path.join(input.cwd, '.claude', 'settings.local.json'), { enabledPlugins: { [nativeId]: true } });
+      const residualIntegration = await freshIntegration();
+      const residualRemove = await residualIntegration.buildTarget({ ...input, scope: 'project', command: 'uninstall' });
+      await residualIntegration.sealMarketplaceGenerations([residualRemove]);
+      const residualResult = await executeRebuildOperation({ command: 'uninstall', target: residualRemove, driver: residualIntegration.driver });
+      expect(residualResult.status).toBe('failed');
+      expect(residualResult.deploymentReceipts?.[0]?.after.scopeRegistration).toBe('present');
+      expect(await fs.pathExists(packageRoot)).toBe(true);
+    } finally { await item.context.platformRebuildSession?.dispose(); }
+  });
+
+  // Test Value Gate: when a Claude plugin is registered only at user scope
+  // (scopeRegistration === 'absent'), a project settings.local.json override must
+  // never trigger local disable and silently deactivate the User plugin.
+  it.each([
+    { override: true, command: 'uninstall' },
+    { override: true, command: 'cleanup' },
+    { override: true, command: 'sync' },
+    { override: false, command: 'cleanup' },
+  ] as const)('keeps User-only Claude untouched when settings.local.json has enabledPlugins=$override during $command', async ({ override, command }) => {
+    const item = await marketplaceFixture(false, ['first']);
+    const user = item.targets[0]!;
+    const input = { plugin: user.plugin, platform: 'claude' as const, cwd: item.claude.projectRoot,
+      catalog: { rootDir: user.plugin.rootDir, source: 'local' as const, catalogVersion: '1.0.0', channel: 'latest' as const } };
+    const freshIntegration = async () => {
+      await item.context.platformRebuildSession!.dispose();
+      item.context.preparedArtifactRenderResults = new Map();
+      item.context.platformRebuildSession = new PlatformRebuildSession(item.context);
+      return createRebuildIntegration({ context: item.context });
+    };
+    try {
+      expect((await executeRebuildOperation({ command: 'install', target: user, driver: item.integration.driver })).status).toBe('succeeded');
+      const nativeId = user.platformDeployment!.plans[0]!.evidence.layout.nativeIdentity.registrationId!;
+      const settingsPath = path.join(input.cwd, '.claude', 'settings.local.json');
+      await fs.outputJson(settingsPath, { enabledPlugins: { [nativeId]: override } });
+      if (command === 'sync') await fs.writeFile(path.join(input.plugin.rootDir, 'render.mjs'),
+        'console.log(JSON.stringify({version:3,components:[],omitted:[],unmet:[]}));');
+      const integration = await freshIntegration();
+      const target = await integration.buildTarget({ ...input, scope: 'project', command });
+      await integration.sealMarketplaceGenerations([target]);
+      const plan = target.platformDeployment!.plans[0]!;
+      expect(target.platformDeployment!.deployments[0]!.driverState.before).toMatchObject({
+        registration: 'present', scopeRegistration: 'absent',
+        configuration: { activation: override ? 'enabled' : 'disabled' },
+      });
+      expect(plan.effects).toEqual([]);
+      item.claude.nativeCliRunner.mockClear();
+      const result = await executeRebuildOperation({ command, target, driver: integration.driver });
+      expect(result.status, JSON.stringify(result)).toBe('succeeded');
+      const mutations = item.claude.nativeCliRunner.mock.calls.map(([call]) => call.args.slice(call.args.indexOf('plugin')))
+        .filter((args) => args[0] === 'plugin' && args[1] !== 'list' && args[2] !== 'list');
+      expect(mutations).toEqual([]);
+      expect((await fs.readJson(settingsPath)).enabledPlugins[nativeId]).toBe(override);
+      expect((await fs.readJson(path.join(item.claude.claudeHome, 'settings.json'))).enabledPlugins[nativeId]).toBe(true);
     } finally { await item.context.platformRebuildSession?.dispose(); }
   });
 

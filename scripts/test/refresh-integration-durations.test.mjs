@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { calibrateDurations, formatTimingsTsv, parseIntegrationLog, parseTimingsTsv, readCiRuns, readCiSampleJobs, readLogDirectory } from '../../packages/cli/scripts/refresh-integration-durations.mjs';
+import { calibrateDurations, formatTimingsTsv, parseIntegrationLog, parseTimingsTsv, readCiRuns, readCiSampleJobs, readLogDirectory, refreshIntegrationDurations } from '../../packages/cli/scripts/refresh-integration-durations.mjs';
 
 // Protect the evidence boundary: partially skipped test files still ran, while
 // later serial steps must not contribute to ordinary integration weights.
@@ -359,4 +359,42 @@ test('local logs and TSV preserve qualified samples and reject overlapping attem
   assert.throws(() => calibrateDurations(rows.map((row) => row.runId === '1' ? { ...row, runId: '77' } : row), files), /mix bare and explicit/u);
   assert.throws(() => calibrateDurations(rows.map((row) => row.jobId === '21' ? { ...row, jobId: '11' } : row), files), /duplicate job ID.*across samples/u);
   assert.throws(() => calibrateDurations(rows.filter((row) => row.jobId !== '24'), files), /missing.*win32.*4\/4/u);
+});
+
+test('refreshIntegrationDurations discovers local integration files before fetching remote CI runs', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-refresh-order-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const timingsOut = path.join(root, 'timings.tsv');
+
+  let fetchCalls = 0;
+  assert.throws(() => refreshIntegrationDurations({
+    run: ['77@1', '77@2', '77@3'],
+    timingsOut,
+    discoverFiles: () => { throw new Error('missing @lesliechan721/aw-process-runtime'); },
+    readRuns: () => { fetchCalls += 1; return []; },
+  }), /missing @lesliechan721\/aw-process-runtime/u);
+  assert.equal(fetchCalls, 0);
+  assert.equal(fs.existsSync(timingsOut), false);
+
+  let discoverCalls = 0;
+  assert.throws(() => refreshIntegrationDurations({
+    run: ['77@1'],
+    discoverFiles: () => { discoverCalls += 1; return []; },
+    readRuns: () => [],
+  }), /3–5 distinct successful CI runs/u);
+  assert.equal(discoverCalls, 0);
+
+  const calls = [];
+  const rows = fixtureSamples();
+  const files = [...new Set(rows.map((row) => row.file))];
+  const { table } = refreshIntegrationDurations({
+    run: ['77@1', '77@2', '77@3'],
+    timingsOut,
+    previousTable: { sourceRuns: [], seconds: {} },
+    discoverFiles: () => { calls.push('discover'); return files; },
+    readRuns: () => { calls.push('fetch'); return rows; },
+  });
+  assert.deepEqual(calls, ['discover', 'fetch']);
+  assert.equal(fs.existsSync(timingsOut), true);
+  assert.deepEqual(table.sourceRuns, ['1', '2', '3']);
 });

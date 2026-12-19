@@ -208,12 +208,33 @@ describe('public CLI result boundary', () => {
     expect(output.code, output.stdout + output.stderr).toBe(2);
     expect(output.stdout).toMatch(/^× FAILED/u);
   });
+  it.each([
+    ['--scope project --yes', 'missingArgument'],
+    ['--only requirements --scope project', 'missingArgument'],
+    ['--only outputs --scope user --yes', 'missingArgument'],
+    ['--only outputs --scope project --force', 'invalidOptionValue'],
+    ['--only outputs --scope project --force --yes', 'invalidOptionValue'],
+    ['--only outputs --scope project --context user', 'invalidOptionValue'],
+    ['--only outputs --scope project --dry-run --yes', 'invalidOptionValue'],
+    ['team/demo --only outputs --scope project', 'invalidOptionValue'],
+  ])('rejects unsafe or incomplete removal: %s', async (args, code) => {
+    const { env, layout } = getCurrentSourceTestIsolation();
+    await fs.ensureDir(path.join(layout.fixtureCwd, '.git'));
+    const output = await invoke(['plugin', 'remove', ...args.split(' '), '--json'], { env, cwd: layout.fixtureCwd });
+    expect(output.code, output.stdout).toBe(2);
+    expect(JSON.parse(output.stdout)).toMatchObject({ command: 'plugin.remove', status: 'failed', diagnostics: [{ code }] });
+    expect(output.prompts).toBe(0);
+  });
   it('returns registered help without requiring business arguments or starting a prompt', async () => {
     const output = await invoke(['plugin', 'remove', '--help', '--json']);
     expect(output.code).toBe(0);
     const help = JSON.parse(output.stdout);
     expect(help.command).toBe('help');
     expect(help.data.command).toBe('plugin.remove');
+    expect(help.data.arguments).toMatchObject([{ name: 'plugins', required: false, variadic: true }]);
+    expect(help.data.examples).toContainEqual(['aw', 'plugin', 'remove', '--only', 'outputs', '--scope', 'project', '--dry-run']);
+    const install = await invoke(['plugin', 'install', '--help', '--json']);
+    expect(JSON.parse(install.stdout).data.arguments).toMatchObject([{ name: 'plugins', required: true, variadic: true }]);
     expect(help.data.options).toEqual(expect.arrayContaining([expect.objectContaining({ flags: '--only <mode>', choices: ['requirements', 'outputs'] })]));
     expect(output.prompts).toBe(0);
   });

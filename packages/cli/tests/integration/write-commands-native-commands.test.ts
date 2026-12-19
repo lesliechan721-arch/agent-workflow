@@ -476,6 +476,52 @@ describe('five namespaced write commands', () => {
     } });
   }, 90_000);
 
+  async function claudeCleanupFixture(names: string[]) {
+    const isolation = getCurrentSourceTestIsolation();
+    const cwd = isolation.layout.fixtureCwd;
+    const source = path.join(cwd, 'cleanup-source');
+    await createNativeDependencyCatalog(source, names.map((name) => ({
+      name, configureManifest(manifest) { manifest.platforms = ['claude']; },
+    })));
+    await configureCommandCatalog(source);
+    const claude = await createClaudeNativeTestRuntime(isolation);
+    await writePreferences({ scope: 'user', cwd, env: isolation.env }, { ...createEmptyPreferences(), targets: ['claude'] });
+    return { cwd, claude, run: invokePublicCommand(claude.nativeCliRunner) };
+  }
+
+  it('cleans a live Claude target and reports a clean sibling as a no-op in the same batch', async () => {
+    const { cwd, claude, run } = await claudeCleanupFixture(['live', 'clean']);
+    const installed = await run(cwd, ['plugin', 'install', 'team/live', '--scope', 'project', '--yes']);
+    expect(installed, JSON.stringify(installed)).toMatchObject({ exitCode: 0 });
+    const result = await run(cwd, ['plugin', 'remove', 'team/live', 'team/clean', '--scope', 'project',
+      '--only', 'outputs', '--target', 'claude', '--yes']);
+    expect(result).toMatchObject({ exitCode: 0, payload: { status: 'success', data: { nodeResults: expect.arrayContaining([
+      expect.objectContaining({ pluginId: 'team/live', execution: 'applied', blockerCodes: [] }),
+      expect.objectContaining({ pluginId: 'team/clean', execution: 'no-op', blockerCodes: [] }),
+    ]) } } });
+    expect((await fs.readJson(claude.installedPath)).plugins).toEqual({});
+  });
+
+  it('removes a Claude project requirement after outputs-only cleanup without touching the inherited User plugin', async () => {
+    const { cwd, claude, run } = await claudeCleanupFixture(['demo']);
+    for (const scope of ['user', 'project']) {
+      const installed = await run(cwd, ['plugin', 'install', 'team/demo', '--scope', scope, '--yes']);
+      expect(installed, JSON.stringify(installed)).toMatchObject({ exitCode: 0 });
+    }
+    const cleaned = await run(cwd, ['plugin', 'remove', '--scope', 'project', '--only', 'outputs', '--yes']);
+    expect(cleaned).toMatchObject({ exitCode: 0, payload: { data: { changes: { requirements: 'none', outputs: 'changed' } } } });
+    const registry = await fs.readJson(claude.installedPath);
+    const id = Object.keys(registry.plugins)[0]!;
+    expect(registry.plugins[id]).toMatchObject([{ scope: 'user' }]);
+    const removed = await run(cwd, ['plugin', 'remove', 'team/demo', '--scope', 'project', '--yes']);
+    expect(removed).toMatchObject({ exitCode: 0, payload: { status: 'success', data: {
+      changes: { requirements: 'changed', outputs: 'none' },
+      nodeResults: [expect.objectContaining({ pluginId: 'team/demo', target: 'claude', execution: 'no-op', blockerCodes: [] })],
+    } } });
+    expect(await fs.readJson(claude.installedPath)).toEqual(registry);
+    expect(await fs.pathExists(registry.plugins[id][0].installPath)).toBe(true);
+  });
+
   // Scoped output cleanup and the final uninstall leave the shared entry and its applied config usable offline.
   it('keeps a shared Claude command callable after the last Native deployment is removed', async () => {
     const isolation = getCurrentSourceTestIsolation();
@@ -581,7 +627,7 @@ describe('five namespaced write commands', () => {
     }
     for (const settings of [...projectSettings, userSettings]) {
       expect(await allowed(settings)).not.toContain(rule);
-      expect((await readSettings(settings)).enabledPlugins?.[nativeId]).toBe(false);
+      expect((await readSettings(settings)).enabledPlugins?.[nativeId]).toBeUndefined();
     }
     await fs.remove(sourceRoot);
     expect(await readPackage()).toMatchObject({ packageId, runtimeConfigPlatforms: ['claude'], availability: 'ready',
