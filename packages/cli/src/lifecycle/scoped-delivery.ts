@@ -84,6 +84,7 @@ import { operationPlanNativeToolChanges } from '../commands/operation-plan.js';
 import type {
   RecoveryCommand,
   RecoveryPreparationReads,
+  NativePreparationPhases,
   RecoveryOptions,
   NativeTarget,
   NativeGroup,
@@ -464,7 +465,9 @@ export async function refreshRecoveryNativePreviews(plan: RecoveryPlan, catalogR
     ?? nativeOperation(plan, group.pluginIds, group.platform, true,
       { ...plan.runtime, signal, nativeObservationBatch }, group.command, nativeGroupTargets(group), catalogReadScope), signal);
   for (const [index, group] of groups.entries()) {
+    const previous = group.preview.operationPlan;
     group.preview = previews[index]!;
+    if (previous !== group.preview.operationPlan) LockedPreparedExecution.retireGroup(nativeObservationBatch, previous);
     nativeResults(plan, group, group.preview, false);
   }
   completeReceipt(plan.receipt);
@@ -723,9 +726,47 @@ function scheduledCommandPackageBlocker(
   return scheduled.find((target) => closureIds.has(target.pluginId) && matchesTarget(target))?.blocker;
 }
 
+// A preview owns one Catalog lease through all phases. Yield its read slot at
+// each boundary, including when another source is queued on the same platform.
+function previewTurn() {
+  let arrive!: () => void;
+  let resume!: () => void;
+  const ready = new Promise<void>((resolve) => { arrive = resolve; });
+  const next = new Promise<void>((resolve) => { resume = resolve; });
+  return { ready, resume, wait() { arrive(); return next; } };
+}
+
+async function stageNativePreview<T>(phases: NativePreparationPhases,
+  read: (hooks: RebuildCommandRuntime['nativePreviewPhases']) => Promise<T>): Promise<() => Promise<T>> {
+  const ordinary = previewTurn();
+  const rendered = previewTurn();
+  const stop = new AbortController();
+  const result = read({
+    async beforeRender() { await ordinary.wait(); stop.signal.throwIfAborted(); },
+    async beforeSeal() { await rendered.wait(); stop.signal.throwIfAborted(); },
+  });
+  phases.cancel.push(() => {
+    stop.abort();
+    ordinary.resume();
+    rendered.resume();
+    return result;
+  });
+  // A blocked group may finish before either yield. An interruption must
+  // propagate to the scheduler in the phase in which it actually happened.
+  await Promise.race([ordinary.ready, result]);
+  phases.render.push(async () => {
+    ordinary.resume();
+    await Promise.race([rendered.ready, result]);
+  });
+  return () => {
+    rendered.resume();
+    return result;
+  };
+}
+
 export async function prepareScopedRecovery(command: RecoveryCommand, selectors: readonly string[],
   options: RecoveryOptions & { scope: Scope }, runtime: RebuildCommandRuntime = {},
-  { catalogReadScope = new CatalogPreparationReadScope(options), nativeObservationBatch, portableGenerations = new Map(), portableRenderResults = new Map() }: RecoveryPreparationReads = {}): Promise<RecoveryPlan> {
+  { phases, catalogReadScope = new CatalogPreparationReadScope(options), nativeObservationBatch, portableGenerations = new Map(), portableRenderResults = new Map() }: RecoveryPreparationReads = {}): Promise<RecoveryPlan> {
   runtime = { ...runtime, preparedArtifactRenderResults: runtime.preparedArtifactRenderResults ?? new Map() };
   options.signal?.throwIfAborted();
   const context = await createScopeContext({
@@ -907,125 +948,144 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
   const pendingGroups = [...groups.values()].map((pending) => ({
     ...nativeTargetSelection(pending.targets), command: pending.command,
   }));
-  const previews = await readNativeGroups(pendingGroups, async (group) => {
+  const readPreview = async (group: typeof pendingGroups[number], nativePreviewPhases?: RebuildCommandRuntime['nativePreviewPhases']) => {
     try {
       const preview = await nativeOperation(plan, group.pluginIds, group.platform, true,
-        preparationRuntime, group.command, group.targets, catalogReadScope);
+        { ...preparationRuntime, nativePreviewPhases }, group.command, group.targets, catalogReadScope);
       return { ok: true as const, preview };
     } catch (error) {
       if (recoveryInterruptionCode(error, options.signal)) throw error;
       return { ok: false as const, error };
     }
+  };
+  const previews = await readNativeGroups(pendingGroups, async (group) => {
+    if (phases) return stageNativePreview(phases, (hooks) => readPreview(group, hooks));
+    const result = await readPreview(group);
+    return async () => result;
   }, options.signal);
-  for (const [index, group] of pendingGroups.entries()) {
-    const result = previews[index]!;
-    if (result.ok) {
-      const { preview } = result;
-      const nativeGroup = { ...group, preview };
-      plan.nativeGroups.push(nativeGroup);
-      nativeResults(plan, nativeGroup, preview, false);
-      plan.changes.push(...(preview.operationPlan?.changes ?? []));
-      const nativeToolChanges = preview.operationPlan ? operationPlanNativeToolChanges(preview.operationPlan) : [];
-      if (nativeToolChanges.length) receipt.nativeToolChanges = [...(receipt.nativeToolChanges ?? []), ...nativeToolChanges];
-      for (const change of nativeToolChanges) {
-        for (const [verb, closure] of [['撤销', change.before], ['使用', change.after]] as const) {
-          if (closure) plan.changes.push(...describeNativeToolClosure(closure).map((description) =>
-            `${verb}原生工具 · ${change.producer.sourceId}/${change.producer.pluginName} · ${description}`));
+  const finishNative = async () => {
+    for (const [index, group] of pendingGroups.entries()) {
+      const result = await previews[index]!();
+      if (result.ok) {
+        const { preview } = result;
+        const nativeGroup = { ...group, preview };
+        plan.nativeGroups.push(nativeGroup);
+        nativeResults(plan, nativeGroup, preview, false);
+        plan.changes.push(...(preview.operationPlan?.changes ?? []));
+        const nativeToolChanges = preview.operationPlan ? operationPlanNativeToolChanges(preview.operationPlan) : [];
+        if (nativeToolChanges.length) receipt.nativeToolChanges = [...(receipt.nativeToolChanges ?? []), ...nativeToolChanges];
+        for (const change of nativeToolChanges) {
+          for (const [verb, closure] of [['撤销', change.before], ['使用', change.after]] as const) {
+            if (closure) plan.changes.push(...describeNativeToolClosure(closure).map((description) =>
+              `${verb}原生工具 · ${change.producer.sourceId}/${change.producer.pluginName} · ${description}`));
+          }
+        }
+        plan.warnings.push(...preview.warnings);
+      } else {
+        const { error } = result;
+        if (error instanceof CatalogSourceInventoryIncompleteError) {
+          receipt.blockers.push(...error.inventory.errors.map(inventoryRecoveryDiagnostic));
+        }
+        for (const { pluginId, platform } of group.targets) {
+          block(pair(plan, pluginId, agentForPlatform(platform))!, errorCode(error, 'nativePreparationFailed'));
         }
       }
-      plan.warnings.push(...preview.warnings);
-    } else {
-      const { error } = result;
-      if (error instanceof CatalogSourceInventoryIncompleteError) {
-        receipt.blockers.push(...error.inventory.errors.map(inventoryRecoveryDiagnostic));
-      }
-      for (const { pluginId, platform } of group.targets) {
-        block(pair(plan, pluginId, agentForPlatform(platform))!, errorCode(error, 'nativePreparationFailed'));
-      }
     }
-  }
-  const portableReads = receipt.requestedRoots.flatMap((pluginId) => {
-    const agents = receipt.targetResults.filter((target) => target.pluginId === pluginId
-      && !target.blockers.length && target.delivery?.kind === 'agent-skills').map((target) => target.agent).filter(isPortableAgent);
-    return agents.length ? [{ pluginId, agents }] : [];
-  });
-  const preparedGroups = await mapInstallReads(portableReads, async ({ pluginId, agents }) => {
-    try {
-      const prepared = command === 'cleanup' || command === 'uninstall'
-        ? await preparePortableCleanup({ scope: options.scope, context, selector: pluginId, agents, force: options.force, signal: options.signal })
-        : await preparePortableRecovery({ scope: options.scope, context, selector: pluginId, agents,
-          env: options.env, cliVersion: options.cliVersion, signal: options.signal,
-          resolveCommandRecord: (plugin) => genericLifecycleCommandRecord(plugin, context.env, runtime),
-          catalogOperationContext: demand.catalogOperationContext,
-          catalogContextMode: options.catalogContextMode,
-          dryRun: options.dryRun,
-          scriptTimeoutMs: options.scriptTimeoutMs,
-          excludedPluginIds: boundPortableClosure(options, pluginId)?.excludedPluginIds,
-          onScriptExecuted: () => { nativeObservationBatch?.invalidateAll(); catalogReadScope.invalidateBundleReads(); }
-        }, catalogReadScope, portableGenerations, portableRenderResults);
-      return { ok: true as const, prepared };
-    } catch (error) {
-      if (recoveryInterruptionCode(error, options.signal)) throw error;
-      return { ok: false as const, agents, pluginId, code: errorCode(error, 'portablePreparationFailed') };
-    }
-  }, { signal: options.signal });
-  for (const result of preparedGroups) {
-    if (result.ok) plan.portableGroups.push(result.prepared);
-    else for (const agent of result.agents) block(pair(plan, result.pluginId, agent)!, result.code);
-  }
-  for (const prepared of plan.portableGroups) portableResults(plan, prepared);
-  // A confirmed Portable no-op has no output to share, replace or retire. Its own
-  // generation, owner and bytes are still rechecked before execution and after it.
-  const portableNoOp = command === 'sync' && !plan.nativeGroups.length
-    && plan.portableGroups.length > 0 && plan.portableGroups.every((group) => isHealthyPortableProvider(group)
-      && group.options.agents.every((agent) => selectedAction(plan, group.options.selector, agent) === 'sync'));
-  if (command !== 'cleanup' && command !== 'uninstall' && !portableNoOp) {
-    // Complete scope demand protects copies contributed by unselected roots and their dependencies.
-    const desiredAgents = new Set([...receipt.selection.agents,
-      ...(demand.preferences.state === 'valid' ? demand.preferences.value.targets : [])]);
-    const protection = await mapInstallReads(demand.roots ?? [], async (root) => {
-      const portableAgents = [...desiredAgents].filter(isPortableAgent).filter((agent) => root.plugin
-        && resolveDelivery(root.plugin.manifest, agent, options.scope)?.kind === 'agent-skills'
-        && !pair(plan, root.pluginId, agent)?.blockers.length
-        && !scheduledCommandPackageBlocker(root.pluginId, agent, options, demand, runtime));
-      if (!portableAgents.length || plan.portableGroups.some((group) => group.options.selector === root.pluginId
-        && portableAgents.every((agent) => group.options.agents.includes(agent)))) return;
+  };
+  const preparePortable = async () => {
+    const portableReads = receipt.requestedRoots.flatMap((pluginId) => {
+      const agents = receipt.targetResults.filter((target) => target.pluginId === pluginId
+        && !target.blockers.length && target.delivery?.kind === 'agent-skills').map((target) => target.agent).filter(isPortableAgent);
+      return agents.length ? [{ pluginId, agents }] : [];
+    });
+    const preparedGroups = await mapInstallReads(portableReads, async ({ pluginId, agents }) => {
       try {
-        const prepared = await preparePortableRecovery({ scope: options.scope, context, selector: root.pluginId,
-            env: options.env, agents: portableAgents, cliVersion: options.cliVersion, signal: options.signal,
-          resolveCommandRecord: (plugin) => genericLifecycleCommandRecord(plugin, context.env, runtime),
+        const prepared = command === 'cleanup' || command === 'uninstall'
+          ? await preparePortableCleanup({ scope: options.scope, context, selector: pluginId, agents, force: options.force, signal: options.signal })
+          : await preparePortableRecovery({ scope: options.scope, context, selector: pluginId, agents,
+            env: options.env, cliVersion: options.cliVersion, signal: options.signal,
+            resolveCommandRecord: (plugin) => genericLifecycleCommandRecord(plugin, context.env, runtime),
             catalogOperationContext: demand.catalogOperationContext,
             catalogContextMode: options.catalogContextMode,
             dryRun: options.dryRun,
             scriptTimeoutMs: options.scriptTimeoutMs,
-            excludedPluginIds: boundPortableClosure(options, root.pluginId)?.excludedPluginIds,
-          onScriptExecuted: () => { nativeObservationBatch?.invalidateAll(); catalogReadScope.invalidateBundleReads(); }
-        }, catalogReadScope, portableGenerations, portableRenderResults);
-        if (!prepared.globalBlockers.length) return prepared;
+            excludedPluginIds: boundPortableClosure(options, pluginId)?.excludedPluginIds,
+            onScriptExecuted: () => { nativeObservationBatch?.invalidateAll(); catalogReadScope.invalidateBundleReads(); }
+          }, catalogReadScope, portableGenerations, portableRenderResults);
+        return { ok: true as const, prepared };
       } catch (error) {
         if (recoveryInterruptionCode(error, options.signal)) throw error;
-        // Missing current Portable evidence cannot protect historical residue.
+        return { ok: false as const, agents, pluginId, code: errorCode(error, 'portablePreparationFailed') };
       }
     }, { signal: options.signal });
-    plan.portableProtectionGroups = protection.filter((prepared) => prepared !== undefined);
-  }
+    for (const result of preparedGroups) {
+      if (result.ok) plan.portableGroups.push(result.prepared);
+      else for (const agent of result.agents) block(pair(plan, result.pluginId, agent)!, result.code);
+    }
+    for (const prepared of plan.portableGroups) portableResults(plan, prepared);
+    // A confirmed Portable no-op has no output to share, replace or retire. Its own
+    // generation, owner and bytes are still rechecked before execution and after it.
+    const portableNoOp = command === 'sync' && !pendingGroups.length && !plan.nativeGroups.length
+      && plan.portableGroups.length > 0 && plan.portableGroups.every((group) => isHealthyPortableProvider(group)
+        && group.options.agents.every((agent) => selectedAction(plan, group.options.selector, agent) === 'sync'));
+    if (command !== 'cleanup' && command !== 'uninstall' && !portableNoOp) {
+      // Complete scope demand protects copies contributed by unselected roots and their dependencies.
+      const desiredAgents = new Set([...receipt.selection.agents,
+        ...(demand.preferences.state === 'valid' ? demand.preferences.value.targets : [])]);
+      const protection = await mapInstallReads(demand.roots ?? [], async (root) => {
+        const portableAgents = [...desiredAgents].filter(isPortableAgent).filter((agent) => root.plugin
+          && resolveDelivery(root.plugin.manifest, agent, options.scope)?.kind === 'agent-skills'
+          && !pair(plan, root.pluginId, agent)?.blockers.length
+          && !scheduledCommandPackageBlocker(root.pluginId, agent, options, demand, runtime));
+        if (!portableAgents.length || plan.portableGroups.some((group) => group.options.selector === root.pluginId
+          && portableAgents.every((agent) => group.options.agents.includes(agent)))) return;
+        try {
+          const prepared = await preparePortableRecovery({ scope: options.scope, context, selector: root.pluginId,
+              env: options.env, agents: portableAgents, cliVersion: options.cliVersion, signal: options.signal,
+            resolveCommandRecord: (plugin) => genericLifecycleCommandRecord(plugin, context.env, runtime),
+              catalogOperationContext: demand.catalogOperationContext,
+              catalogContextMode: options.catalogContextMode,
+              dryRun: options.dryRun,
+              scriptTimeoutMs: options.scriptTimeoutMs,
+              excludedPluginIds: boundPortableClosure(options, root.pluginId)?.excludedPluginIds,
+            onScriptExecuted: () => { nativeObservationBatch?.invalidateAll(); catalogReadScope.invalidateBundleReads(); }
+          }, catalogReadScope, portableGenerations, portableRenderResults);
+          if (!prepared.globalBlockers.length) return prepared;
+        } catch (error) {
+          if (recoveryInterruptionCode(error, options.signal)) throw error;
+          // Missing current Portable evidence cannot protect historical residue.
+        }
+      }, { signal: options.signal });
+      plan.portableProtectionGroups = protection.filter((prepared) => prepared !== undefined);
+    }
 
-  options.signal?.throwIfAborted();
-  await checkFootprints(plan);
-  options.signal?.throwIfAborted();
-  for (const prepared of [...plan.portableGroups, ...plan.portableProtectionGroups]) {
-    delete prepared.options.signal;
-    delete prepared.options.onScriptExecuted;
+  };
+  const finish = async () => {
+    options.signal?.throwIfAborted();
+    await checkFootprints(plan);
+    options.signal?.throwIfAborted();
+    for (const prepared of [...plan.portableGroups, ...plan.portableProtectionGroups]) {
+      delete prepared.options.signal;
+      delete prepared.options.onScriptExecuted;
+    }
+    plan.plannedImpact.outputs = !plan.blockExecution && (
+      plan.nativeGroups.some((group) => (group.preview.operationPlan?.actions.length ?? 0) > 0
+        && nativeGroupTargets(group).some(({ pluginId, platform }) =>
+          pair(plan, pluginId, agentForPlatform(platform))?.blockers.length === 0))
+      || (plan.portableGroups.some((group) =>
+        group.targets.some((target) => pair(plan, group.options.selector, target.agent)?.blockers.length === 0
+          && (group.mode === 'cleanup' || target.observation === 'absent' || target.observation === 'drifted'
+            || (selectedAction(plan, group.options.selector, target.agent) === 'reinstall' && target.observation === 'satisfied' && target.ownership === 'aw'))))));
+    completeReceipt(receipt);
+  };
+  if (phases) {
+    phases.render.push(preparePortable);
+    phases.seal.push(finishNative, finish);
+  } else {
+    await finishNative();
+    await preparePortable();
+    await finish();
   }
-  plan.plannedImpact.outputs = !plan.blockExecution && (
-    plan.nativeGroups.some((group) => (group.preview.operationPlan?.actions.length ?? 0) > 0
-      && nativeGroupTargets(group).some(({ pluginId, platform }) =>
-        pair(plan, pluginId, agentForPlatform(platform))?.blockers.length === 0))
-    || (plan.portableGroups.some((group) =>
-      group.targets.some((target) => pair(plan, group.options.selector, target.agent)?.blockers.length === 0
-        && (group.mode === 'cleanup' || target.observation === 'absent' || target.observation === 'drifted'
-          || (selectedAction(plan, group.options.selector, target.agent) === 'reinstall' && target.observation === 'satisfied' && target.ownership === 'aw'))))));
-  completeReceipt(receipt);
   return plan;
   } catch (error) {
     await context.dispose();
@@ -1089,6 +1149,7 @@ export async function recheckPortableRecovery(plan: RecoveryPlan, groups: readon
         if (!pending) {
           pending = useClosureRecheck
             ? recheckCatalogClosureForCommit({
+                debugLogger: plan.runtime.debugLogger,
                 env: plan.context.env,
                 signal: plan.runtime.signal,
                 sourceId,
@@ -1192,9 +1253,13 @@ async function executePortableGroups(plan: RecoveryPlan, groups: readonly Portab
     if (!agents.length) continue;
     let interruption: PortableInterruptedError | undefined;
     const result = await executePortableRecovery({ prepared, token: nativeRuntime.awHomeMutationToken!, authorizeUpdate: plan.options.yes,
+      debugLogger: nativeRuntime.debugLogger,
       action: selectedAction(plan, prepared.options.selector, 'generic'), force: plan.options.force,
       targets: prepared.targets.filter((target) => agents.includes(target.agent)).map(({ skill, agent }) => ({ skill, agent })),
-      progress, checkPrewrite, onStart, admission: nativeRuntime.installAdmission, signal: nativeRuntime.signal }).catch((error) => {
+      progress, checkPrewrite, onStart,
+      onOutputWriteEpoch: (before, after) => LockedPreparedExecution.acceptExecutingOutputWriteInputEpoch(
+        nativeRuntime.nativeObservationBatch, nativeRuntime.awHomeMutationToken, before, after),
+      admission: nativeRuntime.installAdmission, signal: nativeRuntime.signal }).catch((error) => {
       if (!(error instanceof PortableInterruptedError)) throw error;
       interruption = error;
       return error.result;

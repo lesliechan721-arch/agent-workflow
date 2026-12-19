@@ -1,3 +1,4 @@
+import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import path from 'node:path';
 import fs from 'fs-extra';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -79,6 +80,34 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     }
   });
 
+  it.each(['activation', 'standalone package'] as const)('rechecks a User install after %s preparation', async (scenario) => {
+    const command = scenario === 'standalone package';
+    if (command) {
+      const { layout } = getCurrentSourceTestIsolation();
+      await fs.outputFile(path.join(layout.fixtureCwd, 'joint-source/plugins/tool/commands/run.mjs'), 'console.log("ok");');
+    }
+    const f = await fixture(false, ['generic'], { a: [], b: [], c: command ? ['tool'] : [], ...(command ? { tool: [] } : {}) },
+      (name, manifest) => {
+        if (name !== 'tool') return;
+        manifest.kind = 'command';
+        delete manifest.platforms;
+        delete manifest.skills;
+        manifest.command = { sourceDir: './commands', mode: 'static', routes: {
+          subcommands: [{ name: 'run', runner: 'node', entry: 'run.mjs', contracts: [{ id: 'aw.fixture.v1' }] }],
+        } };
+      });
+    if (!command) await fs.remove(resolveCatalogGenerationStatePath(f.options.env));
+    const stages: string[] = [];
+    const result = await runCliEntry(['plugin', 'install', 'team/c', '--scope', 'user', '--context', 'user', '--yes', '--json'],
+      { ...f.options, debugLogger: { log(event) {
+        if (event.data?.phase === 'start') stages.push(String(event.data.name));
+      } } });
+    expect(result.exitCode, result.stdout).toBe(0);
+    expect(stages.filter((name) => name === 'recovery.plan')).toHaveLength(command ? 1 : 2);
+    expect(stages.filter((name) => name === 'recovery.locked.recheck')).toHaveLength(1);
+    expect(await fs.readFile(path.join(f.userRoot, 'c', 'SKILL.md'), 'utf8')).toContain('Use c.');
+  });
+
   it('asks the CLI user to review the original install when a verified provider changes before writing', async () => {
     const value = await fixture();
     const user = { ...value.options, context: 'user' as const, scope: 'user' as const };
@@ -129,7 +158,8 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     try {
       const result = await runPublicLifecycle('install', ['team/a', 'team/b'], user, { debugLogger: { log(event) {
         if (event.data?.name === 'recovery.lock.wait' && event.data.phase === 'start') phase = 'recheck';
-        if (event.data?.name === 'recovery.locked.recheck' && event.data.phase === 'success') phase = undefined;
+        // Direct declarations skip replanning. Count the entire precommit window up to execution.
+        if (event.data?.name === 'recovery.child.execute' && event.data.phase === 'start') phase = undefined;
       } } });
       expect(result.status, JSON.stringify(result.diagnostics)).toBe('success');
       expect(scans).toEqual({ review: 1, recheck: 1 });

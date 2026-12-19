@@ -23,8 +23,8 @@ export const FORBIDDEN_STARTUP_SUBSYSTEMS = [
   'authoring',
 ];
 
-function emptyFsWork() {
-  return { total: 0, lstat: 0, readFile: 0, readdir: 0, realpath: 0 };
+function emptyFsWork(includeCopy) {
+  return { total: 0, lstat: 0, readFile: 0, readdir: 0, realpath: 0, ...(includeCopy ? { copy: 0 } : {}) };
 }
 
 function relativeInside(root, target) {
@@ -66,7 +66,8 @@ export function beginSandboxFsProbe(sandboxRoot, options = {}) {
   // Match both the fixture spelling and the spelling returned by native tools,
   // including POSIX temporary root symlinks and Windows long paths.
   const canonicalRoot = BUILTIN_REALPATH(root);
-  const totals = emptyFsWork();
+  const operations = options.includeCopy ? [...FS_OPERATIONS, 'copy'] : FS_OPERATIONS;
+  const totals = emptyFsWork(options.includeCopy);
   const byPath = options.includePaths ? new Map() : undefined;
   const restore = [];
   const activeOperations = new Set();
@@ -84,7 +85,7 @@ export function beginSandboxFsProbe(sandboxRoot, options = {}) {
         totals.total += 1;
         if (byPath) {
           const scopedPath = path.join(root, relative);
-          const work = byPath.get(scopedPath) ?? emptyFsWork();
+          const work = byPath.get(scopedPath) ?? emptyFsWork(options.includeCopy);
           work[operation] += 1;
           work.total += 1;
           byPath.set(scopedPath, work);
@@ -106,7 +107,7 @@ export function beginSandboxFsProbe(sandboxRoot, options = {}) {
 
   try {
     for (const surface of fsSurfaces(options.workspaceRoot ?? DEFAULT_WORKSPACE_ROOT)) {
-      for (const operation of FS_OPERATIONS) {
+      for (const operation of operations) {
         for (const name of [operation, `${operation}Sync`]) {
           const descriptor = Object.getOwnPropertyDescriptor(surface, name);
           const original = descriptor?.value;

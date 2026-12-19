@@ -8,6 +8,7 @@ import { CatalogGenerationError } from '../../src/utils/catalog-generation-error
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import {
   CatalogPreparationReadScope,
+  recheckCatalogClosureForCommit,
   type CatalogManifestOnlySource,
   type CatalogOperationContext,
 } from '../../src/utils/catalog-operation-context.js';
@@ -40,6 +41,17 @@ describe('Catalog manifest read window', () => {
     const catalogReadScope = new CatalogPreparationReadScope({ env });
     const operationContext = await catalogReadScope.resolve({ sourceIds: ['team'] }, true);
     const source = operationContext.catalog.sources[0]!.resolution!;
+    const scans: unknown[] = [];
+    const recheck = (closurePluginNames: string[]) => recheckCatalogClosureForCommit({
+      env, sourceId: 'team', original: operationContext, closurePluginNames,
+      debugLogger: { log(event) {
+        if (event.type === 'performance:stage' && event.data?.name === 'catalog.closure.scan') scans.push(event.data.phase);
+      } },
+    });
+    await recheck([]);
+    expect(scans).toEqual([]);
+    await recheck(['demo']);
+    expect(scans).toEqual(['start', 'success']);
     // The complete check already consumed and validated the manifest.
     await CatalogPreparationReadScope.validateEntries(catalogReadScope, source);
     const options = { selector: 'team/demo', cliVersion: '1.0.0', env, operationContext, catalogReadScope };
@@ -55,6 +67,8 @@ describe('Catalog manifest read window', () => {
     const previous = await fs.readFile(file);
     try {
       await fs.writeFile(file, 'not JSON');
+      await expect(recheck(['demo'])).rejects.toMatchObject({ code: 'catalogGenerationMetadataInvalid' });
+      expect(scans).toEqual(['start', 'success', 'start', 'failure']);
       expect(await consumer()).toBe('demo plugin');
       expect(await consumer()).toBe('demo plugin');
       // A separately opened window (or a source resolution with no binding)

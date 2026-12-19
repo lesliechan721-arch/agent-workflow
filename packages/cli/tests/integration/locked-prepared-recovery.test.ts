@@ -4,6 +4,7 @@ import fs from 'fs-extra';
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { executeJointInstall } from '../../src/lifecycle/dag-executor.js';
 import { sealExecutionGraph } from '../../src/lifecycle/locked-preparation.js';
+import { observeIntent } from '../../src/intent/intent-store.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
 import { addRequirements } from '../../src/commands/intent-command.js';
 import { prepareRecovery, executeRecovery, runRecovery } from '../../src/lifecycle/operation.js';
@@ -21,6 +22,87 @@ import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.
 import { runCliEntry } from '../helpers/cli-entry.js';
 
 beforeEach(() => { installNativeTestDiscovery({ appPlatforms: ['antigravity'] }); });
+
+it.each(['user', 'implicit Git', 'project', 'signal', 'runner', 'preferences', 'without yes'] as const)(
+  'only reuses a direct same-session User declaration (%s)', async (scenario) => {
+    const f = await fixture(false, ['opencode', 'generic'], { a: [], b: [], c: [] });
+    const user = { ...f.options, scope: 'user' as const };
+    const preferences = await setTargets(user, ['opencode', 'generic']);
+    const stages: string[] = [];
+    const debugLogger: RebuildCommandRuntime['debugLogger'] = { log(event) {
+      if (event.data?.phase === 'start' || event.data?.name === 'target.build') stages.push(String(event.data.name));
+    } };
+    if (scenario === 'user' || scenario === 'implicit Git' || scenario === 'project' || scenario === 'without yes') {
+      const result = await runCliEntry(['plugin', 'install', 'team/c', '--scope', scenario === 'project' ? 'project' : 'user',
+        ...(['user', 'without yes'].includes(scenario) ? ['--context', 'user'] : []),
+        ...(scenario === 'without yes' ? [] : ['--yes']), '--json'], { ...user, debugLogger });
+      expect(result.exitCode, result.stdout).toBe(0);
+    } else {
+      await withAwHomeMutationLock({ env: user.env, tracksWrites: true, action: async (token) => {
+        const runtime = { awHomeMutationToken: token, prepareLockedExecution: true, debugLogger };
+        const plan = await prepareRecovery('install', ['team/c'], { ...user, context: 'user',
+          ...(scenario === 'preferences' ? { preferences: preferences.value } : {}) }, runtime);
+        const result = await executeRecovery(plan, { yes: true, runtime: { ...runtime,
+          ...(scenario === 'signal' ? { signal: new AbortController().signal } : {}),
+          ...(scenario === 'runner' ? { nativeCliRunner: async () => { throw new Error('unexpected native command'); } } : {}) } });
+        expect(result.ok, JSON.stringify(result.errors)).toBe(true);
+      } });
+    }
+    expect(stages.filter((name) => name === 'recovery.plan')).toHaveLength(1);
+    expect(stages.filter((name) => name === 'recovery.locked.recheck')).toHaveLength(scenario === 'user' ? 0 : 1);
+    if (scenario === 'user') {
+      expect(stages.filter((name) => name === 'target.build')).toHaveLength(1);
+      expect(await fs.readFile(path.join(f.nativeSkill('opencode', 'user', 'c'), 'SKILL.md'), 'utf8')).toContain('Use c.');
+      expect(await fs.readFile(path.join(f.userRoot, 'c', 'SKILL.md'), 'utf8')).toContain('Use c.');
+    }
+  });
+
+it('rechecks the User replacement before retiring an owned Project provider', async () => {
+  const f = await fixture(false, ['opencode'], { a: [], b: ['d'], d: [] });
+  const user = { ...f.options, scope: 'user' as const, context: 'project' as const };
+  await setTargets(user, ['opencode']);
+  expect(await runRecovery('sync', ['team/b'], { ...user, scope: 'project' })).toMatchObject({ ok: true });
+  const previous = f.nativeSkill('opencode', 'project', 'd');
+  expect(await fs.pathExists(previous)).toBe(true);
+  let rechecks = 0;
+  const debugLogger: RebuildCommandRuntime['debugLogger'] = { log(event) {
+    if (event.data?.name === 'recovery.locked.recheck' && event.data.phase === 'start') rechecks++;
+  } };
+  await withAwHomeMutationLock({ env: user.env, tracksWrites: true, action: async (token) => {
+    const runtime = { awHomeMutationToken: token, prepareLockedExecution: true, debugLogger };
+    const plan = await prepareRecovery('install', ['team/d'], user, runtime);
+    expect(plan.joint?.providerChecks).toContainEqual(expect.objectContaining({ pluginId: 'team/d', projectCopy: 'owned' }));
+    expect(plan.joint?.providerRetirements.size).toBe(1);
+    expect(await executeRecovery(plan, { yes: true, runtime })).toMatchObject({ ok: true });
+  } });
+  expect(rechecks).toBe(1);
+  expect(await fs.pathExists(f.nativeSkill('opencode', 'user', 'd'))).toBe(true);
+  expect(await fs.pathExists(previous)).toBe(false);
+});
+
+it.each(['opencode', 'generic'] as const)('rejects late %s drift before committing a User install', async (platform) => {
+  const f = await fixture(false, ['opencode', 'generic'], { a: [], b: [] });
+  const options = { ...f.options, context: 'user' as const, scope: 'user' as const };
+  await setTargets(options, ['opencode', 'generic']);
+  const before = await observeIntent(options);
+  await withAwHomeMutationLock({ env: options.env, tracksWrites: true, action: async (token) => {
+    const runtime = { awHomeMutationToken: token, prepareLockedExecution: true };
+    const plan = await prepareRecovery('install', ['team/b'], options, runtime);
+    expect(plan.joint?.declaration).toBeDefined();
+    const native = path.join(f.nativeSkill('opencode', 'user', 'b'), 'SKILL.md');
+    const portable = path.join(f.userRoot, 'b', 'SKILL.md');
+    const external = platform === 'opencode' ? native : portable;
+    await fs.outputFile(external, 'foreign');
+    expect(await executeRecovery(plan, { yes: true, runtime })).toMatchObject({
+      declarationChanged: false, outputsMayHaveChanged: false, blockers: expect.arrayContaining([
+        expect.objectContaining({ code: 'operationReviewStale' }),
+      ]),
+    });
+    expect(await observeIntent(options)).toEqual(before);
+    expect(await fs.readFile(external, 'utf8')).toBe('foreign');
+    expect(await fs.pathExists(platform === 'opencode' ? portable : native)).toBe(false);
+  } });
+});
 
 it('narrows detail to the selected dependency closure without narrowing global ownership', async () => {
   const f = await fixture(false, ['claude'], { a: ['b'], b: [], c: [] });

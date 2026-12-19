@@ -34,14 +34,44 @@ async function canonicalTargetPath(targetPath) {
   await mkdir(parent, { recursive: true });
   return path.join(await realpath(parent), path.basename(resolved));
 }
-const configRenderer = (name) => `
+const configRenderer = (name, marker) => `
 import { readFile } from 'node:fs/promises';
-const { config, allowedOutputKinds } = JSON.parse(await readFile(process.env.AW_PLUGIN_CONTEXT, 'utf8'));
+const { config, allowedOutputKinds, platform } = JSON.parse(await readFile(process.env.AW_PLUGIN_CONTEXT, 'utf8'));
+${marker ? `import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(marker)}, 'artifact/' + platform + '/' + allowedOutputKinds.join(',') + '\\n');` : ''}
 const text = ${JSON.stringify(`---\nname: ${name}\ndescription: Configured performance fixture.\n---\nMode: `)} + config.values.mode + '\\n';
 const components = allowedOutputKinds.includes('skill') ? [{ id: '${name}', kind: 'skill', name: '${name}',
   content: { files: { 'SKILL.md': { text }, 'README.md': { text: 'Config fixture.\\n' } } } }] : [];
 console.log(JSON.stringify({ version: 3, components, omitted: [], unmet: [] }));
 `;
+
+const fragmentRenderer = (marker) => `
+import { appendFileSync, readFileSync } from 'node:fs';
+const { platform, requests, providerConfig } = JSON.parse(readFileSync(0, 'utf8'));
+appendFileSync(${JSON.stringify(marker)}, 'fragment/' + platform + '/body\\n');
+console.log(JSON.stringify({ schemaVersion: 1, fragments: Object.fromEntries(requests.map(({ id }) =>
+  [id, { text: 'Profile: ' + providerConfig.values.mode }])) }));
+`;
+
+async function prepareGitSource(root, outputRoot, env) {
+  const work = path.join(root, 'git-work');
+  const url = path.join(root, 'catalog.git');
+  const gitEnv = { ...env, PATH: process.env.PATH, AW_HOME: path.join(root, 'git-home'),
+    GIT_TRACE: path.join(root, 'git.trace') };
+  await cp(outputRoot, work, { recursive: true });
+  const git = (...args) => execFileSync('git', ['-c', 'core.longpaths=true', ...args],
+    { cwd: work, env: gitEnv, windowsHide: true });
+  git('-c', 'init.templateDir=', 'init', '--quiet', '--initial-branch=main');
+  git('add', '.');
+  git('-c', 'user.name=AW Perf', '-c', 'user.email=perf@example.test', 'commit', '--quiet', '-m', 'catalog');
+  git('clone', '--bare', '--quiet', work, url);
+  await mkdir(gitEnv.AW_HOME);
+  await writeFile(path.join(gitEnv.AW_HOME, 'catalog-sources.json'), JSON.stringify({
+    schemaVersion: 2, sources: [{ id: 'remote', type: 'git', primary: true, autoCheck: false, url,
+      refPolicy: { type: 'explicit', ref: 'refs/heads/main' } }],
+  }));
+  return gitEnv;
+}
 
 function fixtureEnvironment(root, binRoot) {
   const home = path.join(root, 'home');
@@ -163,7 +193,10 @@ async function attachWorkloadFixture({
   if (observeFanout) {
     const { catalogGitProviderInternal: git } = await importCli('utils/git-catalog-provider.js');
     const { catalogPathProviderInternal: pathProvider } = await importCli('utils/path-catalog-provider.js');
-    providerMethods.push([git, 'resolve'], [git, 'prepare'], [git, 'probeRef'], [pathProvider, 'resolve']);
+    providerMethods.push(
+      [git, 'resolve'], [git, 'prepare'], [git, 'probeRef'],
+      [pathProvider, 'resolve'], [pathProvider, 'prepare'],
+    );
   }
   let fanoutProviderInvocations = 0;
   async function observeProviders(action) {
@@ -193,14 +226,15 @@ async function attachWorkloadFixture({
   const io = { stdout() {}, stderr() {} };
   const workspace = { workspaceRoot, workspaceRootResolvedFrom: 'explicit', io };
 
-  async function writeSourcePlugin(name, version) {
+  const renderLog = path.join(sandboxRoot, 'renders.log');
+  async function writeSourcePlugin(name, version, multi = false) {
     const root = path.join(workspaceRoot, 'plugins', name);
     await mkdir(path.join(root, '.agents-plugin'), { recursive: true });
     const manifest = {
       schemaVersion: 4, name, version, description: `Performance fixture for ${name}.`,
       platforms: targets,
       marketplace: { category: 'workflow', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
-      ...(plugins[name].length ? { dependencies: plugins[name] } : {}),
+      ...(plugins[name]?.length ? { dependencies: plugins[name] } : {}),
     };
     await writeFile(path.join(root, 'README.md'), `# ${name}\n\nPerformance fixture.\n`);
     if (name === 'cfg') {
@@ -210,14 +244,23 @@ async function attachWorkloadFixture({
       // static Skill without running a renderer during unrelated solo syncs.
       manifest.artifacts = { configKeys: ['mode'], scopes: [mixed ? 'user' : 'project'] };
       manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
-      await writeFile(path.join(root, 'render.mjs'), configRenderer(mixed ? 'cfg-configured' : 'cfg'));
+      if (multi) {
+        manifest.fragmentProviders = { body: { providerConfigKeys: ['mode'] } };
+        manifest.scripts.fragments = { render: { runner: 'node', path: './fragments.mjs' } };
+        await writeFile(path.join(root, 'fragments.mjs'), fragmentRenderer(renderLog));
+      }
+      await writeFile(path.join(root, 'render.mjs'), configRenderer(mixed && !multi ? 'cfg-configured' : 'cfg',
+        multi ? renderLog : undefined));
+    } else if (name === 'consumer') {
+      manifest.dependencies = ['cfg'];
+      manifest.fragments = { body: { plugin: 'cfg', provider: 'body' } };
     }
-    if (name !== 'cfg' || mixed) {
+    if (name !== 'cfg' || (mixed && !multi)) {
       manifest.skills = './skills';
       const skillRoot = path.join(root, 'skills', name);
       await mkdir(skillRoot, { recursive: true });
       await writeFile(path.join(skillRoot, 'SKILL.md'),
-        `---\nname: ${name}\ndescription: Performance fixture for ${name}.\n---\nVersion: ${version}\n`);
+        `---\nname: ${name}\ndescription: Performance fixture for ${name}.\n---\nVersion: ${version}\n${name === 'consumer' ? '{{aw.fragment:body}}\n' : ''}`);
       await writeFile(path.join(skillRoot, 'README.md'), `Use ${name}.\n`);
     }
     await writeFile(path.join(root, '.agents-plugin', 'plugin.json'), JSON.stringify(manifest));
@@ -355,7 +398,38 @@ async function attachWorkloadFixture({
     getNativeSystemDiscoveryCalls: () => native?.getSystemDiscoveryCalls() ?? 0,
     getNativeListCalls: () => native?.getListCalls() ?? {},
     getFanoutProviderInvocations: () => fanoutProviderInvocations,
-    async initializeDisk() {
+    renderLog,
+    async runPublic(args, commandEnv = env) {
+      const { runCli } = await importCli('index.js');
+      const stages = {};
+      let stdout = '';
+      let stderr = '';
+      native.reset();
+      const start = performance.now();
+      const code = await withClientDiscovery(() => runCli([...args, '--json'], {
+        cwd: projectRoot, env: commandEnv, interactive: false, ...commandInput,
+        io: { stdout: (chunk) => { stdout += chunk; }, stderr: (chunk) => { stderr += chunk; } },
+        debugLogger: {
+          log({ type, data }) {
+            if (type !== 'performance:stage' || typeof data?.name !== 'string') return;
+            // Command stages emit only a terminal event. Recovery and Catalog emit both.
+            if (data.name === 'target.build' || data.phase === 'start') {
+              stages[data.name] = (stages[data.name] ?? 0) + 1;
+            }
+          },
+        },
+      }));
+      const jsMs = Math.round(performance.now() - start);
+      assert.equal(code, 0, `aw ${args.join(' ')} failed: ${stderr} ${stdout}`);
+      const receipt = JSON.parse(stdout);
+      assert.equal(receipt.status, 'success', stdout);
+      return { receipt, observation: { jsMs, stages, clientCalls: native.getRunnerCalls() - native.getSystemDiscoveryCalls() } };
+    },
+    async checkMultiOutputs(mode) {
+      await checkSkill('cfg', `Mode: ${mode}`, 'user');
+      await checkSkill('consumer', `Profile: ${mode}`, 'user');
+    },
+    async initializeDisk(multi = false) {
       await Promise.all([env.HOME, env.TMP, env.AW_HOME, binRoot, workspaceRoot, projectRoot]
         .map((dir) => mkdir(dir, { recursive: true })));
       execFileSync('git', ['-c', 'init.templateDir=', 'init', '--quiet', projectRoot], {
@@ -370,13 +444,22 @@ async function attachWorkloadFixture({
         ...workspace, ownerName: 'AW Performance', ownerUrl: 'https://example.invalid/perf',
         displayName: 'AW Performance', catalogVersion: '1.0.0',
       });
+      await writePreferences({ scope: 'user', cwd: projectRoot, env }, {
+        schemaVersion: 2, kind: 'aw-deployment-preferences', targets, exclusions: [],
+      });
+      if (multi) {
+        await writeSourcePlugin('cfg', '1.0.0', true);
+        await writeSourcePlugin('consumer', '1.0.0');
+        const { outputRoot } = await runCatalogBuildCommand({ ...workspace, force: true });
+        await writeFile(path.join(env.AW_HOME, 'catalog-sources.json'), JSON.stringify({
+          schemaVersion: 2, sources: [{ id: 'local', type: 'path', primary: true, autoCheck: false, path: outputRoot }],
+        }));
+        return prepareGitSource(sandboxRoot, outputRoot, env);
+      }
       await Promise.all(Object.keys(plugins).filter((name) => name !== 'solo')
         .map((name) => writeSourcePlugin(name, '1.0.0')));
       await observeProviders(() => publishSoloVersion('1.0.0'));
       if (observeFanout) assert(fanoutProviderInvocations > 0, 'The Catalog provider probe did not see the initial source sync.');
-      await writePreferences({ scope: 'user', cwd: projectRoot, env }, {
-        schemaVersion: 2, kind: 'aw-deployment-preferences', targets, exclusions: [],
-      });
       await install(userRoots, 'user');
       await install(projectRoots, 'project');
       for (const name of userRoots) {
@@ -389,6 +472,14 @@ async function attachWorkloadFixture({
       await checkConfigurationOutputs('initial');
     },
   };
+}
+
+export async function createMultiTargetFixture(repoRoot, sandboxRoot) {
+  const fixture = await attachWorkloadFixture({
+    repoRoot, sandboxRoot: await realpath(sandboxRoot), mixed: true, countNativeCalls: true,
+  });
+  const gitEnv = await fixture.initializeDisk(true);
+  return { fixture, gitEnv };
 }
 
 export async function createWorkloadFixture({

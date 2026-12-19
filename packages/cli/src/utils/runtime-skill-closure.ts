@@ -1,6 +1,7 @@
-import { readDirectoryEntries, readDirectoryNames } from '@lesliechan721/aw-plugin-core/fs-entries';
+import { isOsMetadataFileName, isPathInside, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { isSkillAuthorOnlyPath } from '@lesliechan721/aw-plugin-core/skill-authoring';
-import { resolveBundlePlatformRoot, type PlatformTarget } from '@lesliechan721/aw-plugin-core/manifest';
+import { resolveBundlePlatformRoot, scanNodeImportContract, type PlatformTarget } from '@lesliechan721/aw-plugin-core/manifest';
+import { isUtf8 } from 'node:buffer';
 import path from 'node:path';
 
 import fs from 'fs-extra';
@@ -804,30 +805,112 @@ function normalizeLocalTarget(
   return relativeTarget;
 }
 
-async function pathExistsWithoutFollowingSymlinks(
-  skillRoot: string,
-  relativeTarget: string,
-): Promise<boolean> {
-  let current = skillRoot;
-  for (const segment of relativeTarget.split('/')) {
-    current = path.join(current, segment);
-    let stats: fs.Stats;
-    try {
-      stats = await fs.lstat(current);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-      throw error;
+type SkillNode = 'file' | 'directory' | 'link' | 'other';
+interface SkillClosureFileAccess {
+  readonly skillKey: string;
+  readonly nodes: ReadonlyMap<string, SkillNode>;
+  read(relative: string): Promise<Buffer>;
+  checkRootFile?(relative: string, label: string): Promise<void>;
+  checkFile?(relative: string, label: string): Promise<void>;
+}
+
+interface SkillClosureOptions {
+  declaredGeneratedFiles?: ReadonlySet<string>;
+}
+
+async function checkDiskRootFile(root: string, relative: string, label: string): Promise<void> {
+  const target = path.join(root, relative);
+  const stats = await fs.lstat(target);
+  if (stats.isSymbolicLink()) throw new Error(`Invalid runtime Skill closure: ${label} contains a symbolic link.`);
+  if (!stats.isFile()) throw new Error(`Invalid runtime Skill closure: ${label} is not a regular file.`);
+}
+
+async function checkDiskFile(root: string, getRealRoot: () => Promise<string>, relative: string, label: string): Promise<void> {
+  await checkDiskRootFile(root, relative, label);
+  const target = path.join(root, relative);
+  const [realRoot, resolved] = await Promise.all([getRealRoot(), fs.realpath(target)]);
+  if (!isPathInside(realRoot, resolved, { allowEqual: false })) {
+    throw new Error(`Invalid runtime Skill closure: ${label} resolves outside the Skill root.`);
+  }
+  if (resolved !== path.join(realRoot, relative)) {
+    throw new Error(`Invalid runtime Skill closure: ${label} contains a symbolic link.`);
+  }
+}
+
+// One observation per call. Directory entries preserve exact spelling even on
+// case-insensitive hosts. Never descend through links or reuse leaf checks.
+async function diskSkillFiles(root: string, projection?: string): Promise<SkillClosureFileAccess> {
+  const skillKey = path.basename(root);
+  const stats = await fs.lstat(root).catch(() => undefined);
+  if (!stats?.isDirectory() || stats.isSymbolicLink()) {
+    throw new Error(`Invalid runtime Skill closure: skill ${JSON.stringify(skillKey)} root must be a regular directory.`);
+  }
+  let realRootPromise: Promise<string> | undefined;
+  const getRealRoot = () => (realRootPromise ??= fs.realpath(root));
+  const nodes = new Map<string, SkillNode>();
+  async function visit(directory: string): Promise<void> {
+    for (const entry of await readDirectoryEntries(path.join(root, directory))) {
+      const relative = directory ? `${directory}/${entry.name}` : entry.name;
+      if (projection && projection !== relative && !projection.startsWith(`${relative}/`)) continue;
+      if (isSkillAuthorOnlyPath(relative)) continue;
+      if (entry.isDirectory()) {
+        const info = await fs.lstat(path.join(root, relative));
+        if (info.isSymbolicLink() || !info.isDirectory()) {
+          throw new Error(`Invalid runtime Skill closure: skill ${JSON.stringify(skillKey)} requires a regular directory without symbolic links.`);
+        }
+        nodes.set(relative, 'directory');
+        await visit(relative);
+      } else {
+        nodes.set(relative, entry.isSymbolicLink() ? 'link' : entry.isFile() ? 'file' : 'other');
+      }
     }
-    if (stats.isSymbolicLink()) return true;
+  }
+  await visit('');
+  return {
+    skillKey, nodes,
+    read: (relative) => fs.readFile(path.join(root, relative)),
+    checkRootFile: (relative, label) => checkDiskRootFile(root, relative, label),
+    checkFile: (relative, label) => checkDiskFile(root, getRealRoot, relative, label),
+  };
+}
+
+function memorySkillFiles(skillKey: string, files: Readonly<Record<string, Buffer>>): SkillClosureFileAccess {
+  const nodes = new Map<string, SkillNode>();
+  for (const file of Object.keys(files)) {
+    if (isSkillAuthorOnlyPath(file) || isOsMetadataFileName(path.posix.basename(file))) continue;
+    const segments = file.split('/');
+    if (file.includes('\\') || WINDOWS_DRIVE_PATH_PATTERN.test(file) || segments.some((part) => !part || part === '.' || part === '..')) {
+      throw new Error(`Invalid runtime Skill closure: skill ${JSON.stringify(skillKey)} file ${JSON.stringify(file)} is not a normalized Skill-local path.`);
+    }
+    let parent = '';
+    for (const part of segments.slice(0, -1)) {
+      parent = parent ? `${parent}/${part}` : part;
+      if (Object.hasOwn(files, parent)) {
+        throw new Error(`Invalid runtime Skill closure: skill ${JSON.stringify(skillKey)} file ${JSON.stringify(file)} has a non-directory parent.`);
+      }
+      nodes.set(parent, 'directory');
+    }
+    nodes.set(file, 'file');
+  }
+  return { skillKey, nodes, read: async (relative) => files[relative]! };
+}
+
+function pathExistsWithoutFollowingSymlinks(access: SkillClosureFileAccess, relative: string): boolean {
+  let current = '';
+  for (const segment of relative.split('/')) {
+    current = current ? `${current}/${segment}` : segment;
+    const kind = access.nodes.get(current);
+    if (!kind) return false;
+    if (kind !== 'directory') return true;
   }
   return true;
 }
 
-async function shouldValidateReference(
-  skillRoot: string,
+function shouldValidateReference(
+  access: SkillClosureFileAccess,
   reference: RuntimeSkillReference,
   pathTarget: string,
-): Promise<boolean> {
+): boolean {
   if (isLexicallyLocalReference(reference, pathTarget)) return true;
   if (reference.source !== 'inline-command') return false;
   if (pathTarget === './eval-runtime-capabilities.json') return false;
@@ -837,70 +920,45 @@ async function shouldValidateReference(
   if (pathTarget.includes('\\')) return true;
   const relativeTarget = pathTarget.slice(2);
   if (relativeTarget === '' || relativeTarget.split('/').includes('..')) return true;
-  return pathExistsWithoutFollowingSymlinks(skillRoot, relativeTarget);
+  return pathExistsWithoutFollowingSymlinks(access, relativeTarget);
 }
 
-async function assertRegularSkillLocalFile(options: {
-  skillRoot: string;
-  skillKey: string;
+async function assertRegularSkillLocalFile(access: SkillClosureFileAccess, options: SkillClosureOptions & {
   source: RuntimeSkillReferenceSource | 'projection';
   lexicalTarget: string;
   relativeTarget: string;
   origin?: string;
-  declaredGeneratedFiles?: ReadonlySet<string>;
 }): Promise<void> {
-  const referenceLabel = formatReference(
-    options.skillKey,
-    options.source,
-    options.lexicalTarget,
-    options.origin,
-  );
+  const referenceLabel = formatReference(access.skillKey, options.source, options.lexicalTarget, options.origin);
   const authorOnlyError = () => new Error(
     `Invalid runtime Skill closure: ${referenceLabel} points to an author-only path that is not shipped in runtime Skill bundles.`,
   );
   if (isSkillAuthorOnlyPath(options.relativeTarget)) throw authorOnlyError();
-  let current = options.skillRoot;
+  let current = '';
   const segments = options.relativeTarget.split('/');
   for (const [index, segment] of segments.entries()) {
-    current = path.join(current, segment);
-    let stats: fs.Stats;
-    try {
-      stats = await fs.lstat(current);
-    } catch (error) {
-      if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) {
-        if (options.declaredGeneratedFiles?.has(options.relativeTarget)) return;
-        // A document-relative link can name a shipped nested file. Only diagnose
-        // a mistaken Skill-root author path when the document target is absent.
-        if (options.source === 'markdown-link' && isSkillAuthorOnlyPath(options.lexicalTarget)) {
-          throw authorOnlyError();
-        }
-        throw new Error(`Invalid runtime Skill closure: ${referenceLabel} is missing.`);
+    current = path.posix.join(current, segment);
+    const kind = access.nodes.get(current);
+    if (!kind) {
+      if (options.declaredGeneratedFiles?.has(options.relativeTarget)) return;
+      // A document-relative link can name a shipped nested file. Only diagnose
+      // a mistaken Skill-root author path when the document target is absent.
+      if (options.source === 'markdown-link' && isSkillAuthorOnlyPath(options.lexicalTarget)) {
+        throw authorOnlyError();
       }
-      throw error;
+      throw new Error(`Invalid runtime Skill closure: ${referenceLabel} is missing.`);
     }
-    if (stats.isSymbolicLink()) {
+    if (kind === 'link') {
       throw new Error(`Invalid runtime Skill closure: ${referenceLabel} contains a symbolic link.`);
     }
-    if (index < segments.length - 1 && !stats.isDirectory()) {
+    if (index < segments.length - 1 && kind !== 'directory') {
       throw new Error(`Invalid runtime Skill closure: ${referenceLabel} has a non-directory parent.`);
     }
-    if (index === segments.length - 1 && !stats.isFile()) {
+    if (index === segments.length - 1 && kind !== 'file') {
       throw new Error(`Invalid runtime Skill closure: ${referenceLabel} is not a regular file.`);
     }
   }
-
-  const [realSkillRoot, realTarget] = await Promise.all([
-    fs.realpath(options.skillRoot),
-    fs.realpath(current),
-  ]);
-  const relativeToRoot = path.relative(realSkillRoot, realTarget);
-  if (
-    relativeToRoot === '..'
-    || relativeToRoot.startsWith(`..${path.sep}`)
-    || path.isAbsolute(relativeToRoot)
-  ) {
-    throw new Error(`Invalid runtime Skill closure: ${referenceLabel} resolves outside the Skill root.`);
-  }
+  await access.checkFile?.(current, referenceLabel);
 }
 
 function resolveMarkdownTargetFromOrigin(origin: string, pathTarget: string): string {
@@ -915,12 +973,12 @@ function resolveMarkdownTargetFromOrigin(origin: string, pathTarget: string): st
   return path.posix.normalize(path.posix.join(path.posix.dirname(origin), pathTarget));
 }
 
-async function isResourceCodePath(
-  skillRoot: string,
+function isResourceCodePath(
+  access: SkillClosureFileAccess,
   origin: string,
   value: string,
   rootEntries: ReadonlySet<string>,
-): Promise<boolean> {
+): boolean {
   if (/\s/u.test(value)) return false;
   const { pathTarget: local } = stripReferenceSuffix(value);
   if (!local || local.endsWith('/') || local === '.' || local === '..') return false;
@@ -938,7 +996,7 @@ async function isResourceCodePath(
   if (fromDocument === '..' || fromDocument.startsWith('../') || path.posix.isAbsolute(fromDocument)) return false;
   // Recognize a legacy document-relative pointer, then validate its unchanged
   // path from the Skill root instead of silently accepting the old base.
-  return pathExistsWithoutFollowingSymlinks(skillRoot, fromDocument);
+  return pathExistsWithoutFollowingSymlinks(access, fromDocument);
 }
 
 function isAgentFacingTextResource(relativeTarget: string): boolean {
@@ -947,21 +1005,49 @@ function isAgentFacingTextResource(relativeTarget: string): boolean {
 
 export async function validateRuntimeSkillClosure(
   skillRoot: string,
-  options: { declaredGeneratedFiles?: ReadonlySet<string> } = {},
+  options: SkillClosureOptions = {},
 ): Promise<void> {
-  const skillRootStats = await fs.lstat(skillRoot).catch(() => undefined);
-  if (!skillRootStats?.isDirectory() || skillRootStats.isSymbolicLink()) {
-    throw new Error(`Invalid runtime Skill closure: skill ${JSON.stringify(path.basename(skillRoot))} root must be a regular directory.`);
+  return validateSkillClosure(await diskSkillFiles(skillRoot), options);
+}
+
+export async function validateRuntimeSkillClosureInMemory(
+  skillKey: string,
+  files: Readonly<Record<string, Buffer>>,
+  options: SkillClosureOptions = {},
+): Promise<void> {
+  return validateSkillClosure(memorySkillFiles(skillKey, files), options);
+}
+
+async function validateSkillImports(access: SkillClosureFileAccess, generated: ReadonlySet<string> = new Set()): Promise<void> {
+  const paths: string[] = [];
+  const entries: string[] = [];
+  for (const [file, kind] of access.nodes) {
+    if (kind !== 'file') continue;
+    paths.push(file);
+    if (/\.[cm]?js$/iu.test(file)) entries.push(file);
   }
-  const skillKey = path.basename(skillRoot);
-  const skillMarkdownPath = path.join(skillRoot, 'SKILL.md');
-  const skillMarkdownStats = await fs.lstat(skillMarkdownPath).catch(() => undefined);
-  if (!skillMarkdownStats?.isFile() || skillMarkdownStats.isSymbolicLink()) {
+  if (!entries.length) return;
+  const files: Record<string, string> = Object.create(null);
+  for (const file of [...entries, ...paths.filter((file) => path.posix.basename(file) === 'package.json')]) {
+    await access.checkFile?.(file, formatReference(access.skillKey, 'projection', file));
+    files[file] = (await access.read(file)).toString('utf8');
+  }
+  for (const file of generated) {
+    if (!access.nodes.has(file) && !isSkillAuthorOnlyPath(file)) files[file] = '';
+  }
+  const scan = scanNodeImportContract({ files, filePaths: paths, entryFiles: entries.sort() });
+  if (scan.errors.length) throw new Error(`componentResourceClosureInvalid: ${scan.errors.join('\n')}`);
+}
+
+async function validateSkillClosure(access: SkillClosureFileAccess, options: SkillClosureOptions): Promise<void> {
+  const { skillKey, nodes } = access;
+  if (nodes.get('SKILL.md') !== 'file') {
     throw new Error(`Invalid runtime Skill closure: skill ${JSON.stringify(skillKey)} is missing a regular SKILL.md.`);
   }
+  await access.checkRootFile?.('SKILL.md', `skill ${JSON.stringify(skillKey)} SKILL.md`);
   const pending = ['SKILL.md'];
   const visited = new Set<string>();
-  const rootEntries = new Set((await readDirectoryNames(skillRoot)).filter((name) => !isSkillAuthorOnlyPath(name)));
+  const rootEntries = new Set([...nodes.keys()].filter((name) => !name.includes('/')));
   for (const target of options.declaredGeneratedFiles ?? []) {
     if (isSkillAuthorOnlyPath(target)) continue;
     rootEntries.add(target.split('/')[0]!);
@@ -970,12 +1056,15 @@ export async function validateRuntimeSkillClosure(
     const origin = pending.shift()!;
     if (visited.has(origin)) continue;
     visited.add(origin);
-    const content = await fs.readFile(path.join(skillRoot, ...origin.split('/')), 'utf8');
-    const scan = scanMarkdown(content);
+    const bytes = await access.read(origin);
+    if (origin === 'SKILL.md' && (!bytes.length || !isUtf8(bytes))) {
+      throw new Error('componentResourceInvalid: SKILL.md must be valid UTF-8 text.');
+    }
+    const scan = scanMarkdown(bytes.toString('utf8'));
     const codeReferences: RuntimeSkillReference[] = [];
     const inlineCommands: string[] = [];
     for (const snippet of scan.inlineCodeSnippets) {
-      if (await isResourceCodePath(skillRoot, origin, snippet, rootEntries)) {
+      if (isResourceCodePath(access, origin, snippet, rootEntries)) {
         codeReferences.push({ lexicalTarget: snippet, source: 'inline-code' });
       } else {
         inlineCommands.push(snippet);
@@ -1007,7 +1096,7 @@ export async function validateRuntimeSkillClosure(
       if (!WINDOWS_DRIVE_PATH_PATTERN.test(pathTarget)) {
         pathTarget = pathTarget.replace(LINE_MARKER_PATTERN, '');
       }
-      if (!(await shouldValidateReference(skillRoot, reference, pathTarget))) continue;
+      if (!shouldValidateReference(access, reference, pathTarget)) continue;
       const relativeTarget = normalizeLocalTarget(
         skillKey,
         reference.source,
@@ -1015,9 +1104,7 @@ export async function validateRuntimeSkillClosure(
         pathTarget,
         origin,
       );
-      await assertRegularSkillLocalFile({
-        skillRoot,
-        skillKey,
+      await assertRegularSkillLocalFile(access, {
         source: reference.source,
         lexicalTarget: reference.lexicalTarget,
         relativeTarget,
@@ -1033,6 +1120,7 @@ export async function validateRuntimeSkillClosure(
       }
     }
   }
+  await validateSkillImports(access, options.declaredGeneratedFiles);
 }
 
 export async function validateRuntimeSkillClosuresRoot(skillsRoot: string): Promise<void> {
@@ -1063,9 +1151,7 @@ export async function validateSkillRuntimeProjectionFreshness(
       entry.target,
       entry.target,
     );
-    await assertRegularSkillLocalFile({
-      skillRoot,
-      skillKey: entry.skill,
+    await assertRegularSkillLocalFile(await diskSkillFiles(skillRoot, relativeTarget), {
       source: 'projection',
       lexicalTarget: entry.target,
       relativeTarget,
@@ -1098,9 +1184,7 @@ export async function validateSkillIncludeProjectionFreshness(
       entry.target,
       entry.target,
     );
-    await assertRegularSkillLocalFile({
-      skillRoot,
-      skillKey: entry.skill,
+    await assertRegularSkillLocalFile(await diskSkillFiles(skillRoot, relativeTarget), {
       source: 'projection',
       lexicalTarget: entry.target,
       relativeTarget,

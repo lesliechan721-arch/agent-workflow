@@ -1,11 +1,12 @@
 import path from 'node:path';
 
 import type { CatalogSourceResolution, PluginMeta } from '../types.js';
+import type { DebugLogger } from '../output/model.js';
 
 import { isPortablePlatformTarget, PORTABLE_PLATFORM_TARGETS, type ComponentUnmet } from '@lesliechan721/aw-plugin-core';
 import { getPlatformFeatureRegistry, isSkillInvocationFeature, resolveBundlePlatformRoot, type FeatureRequirement } from '@lesliechan721/aw-plugin-core/manifest';
 
-import { advanceAwHomeMutationEpoch, withAwHomeMutationLock, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
+import { advanceAwHomeMutationEpoch, awHomeMutationEpoch, withAwHomeMutationLock, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
 import {
   catalogOperationBindingsMatch,
   CatalogPreparationReadScope,
@@ -26,7 +27,9 @@ import { skillInvocationWarning } from '../utils/skill-invocation-warning.js';
 import { validateRuntimeSkillClosure } from '../utils/runtime-skill-closure.js';
 import type { PreparedArtifactRenderResults } from '../utils/artifact-renderer.js';
 import { materializePortableSkillsToDirectory } from './commands.js';
-import { resolvePortableCatalogBindingInput, type ResolveLocalCommandRecord } from './materializer.js';
+import {
+  publishPortableGeneration, resolvePortableCatalogBindingInput, type PortableGenerationCheck, type ResolveLocalCommandRecord,
+} from './materializer.js';
 import { assertPortablePath, portableJsonDigest, readHistoricalPortableMaterialization } from './historical-materialization.js';
 import { portableRecoveryLayout, type PortableAgent } from './recovery-layout.js';
 import {
@@ -317,6 +320,7 @@ async function collectPreparation(rawOptions: PortableRecoveryOptions, allowMate
       base.generations![agent] = generation;
       if (!base.generation) base.generation = generation;
       stage = 'generation-path';
+      let checked: PortableGenerationCheck | undefined;
       if (!await assertPortablePath(path.parse(generation).root, generation, reads?.stat)) {
         if (!allowMaterialize) {
           base.logicalIdentity = bindingInput.source.logicalIdentity;
@@ -329,14 +333,10 @@ async function collectPreparation(rawOptions: PortableRecoveryOptions, allowMate
           continue;
         }
         stage = 'materialize';
-        let publication = generations?.get(generation);
-        if (!publication) {
-          publication = materializePortableSkillsToDirectory({ ...options, platform: agent, cwd: layout.cwd,
+        checked = await publishPortableGeneration(generations ?? new Map(), generation, (proof) =>
+          materializePortableSkillsToDirectory({ ...options, ...proof, platform: agent, cwd: layout.cwd,
             out: generation, allowEmpty: true, allowUnmet: true, preparedResults, localCommandRecords,
-            catalogContextMode: options.catalogContextMode, dryRun: options.dryRun }, catalogReadScope).then(() => {});
-          generations?.set(generation, publication);
-        }
-        await publication;
+            catalogContextMode: options.catalogContextMode, dryRun: options.dryRun }, catalogReadScope));
       }
       stage = 'materialization-read';
       const materialized = await readHistoricalPortableMaterialization({ generationRoot: layout.generationRoot,
@@ -389,7 +389,9 @@ async function collectPreparation(rawOptions: PortableRecoveryOptions, allowMate
             { pluginId: candidate.providerPluginId, target: agent, scope: options.scope });
           if (warning) invocationWarnings.set(candidate.name, warning);
         }
-        await validateRuntimeSkillClosure(source);
+        if (!await checked?.(tree, materialized.logicalSkillDigest(candidate.name))) {
+          await validateRuntimeSkillClosure(source);
+        }
       }
       stage = 'output-observation';
       const footprints = new Map<string, PortableDeploymentFootprint>();
@@ -569,6 +571,7 @@ export async function portableReviewMatches(prepared: PortablePreparation, curre
 }
 
 export async function executePortableRecovery(options: {
+  debugLogger?: DebugLogger;
   prepared: PortablePreparation;
   token: AwHomeMutationToken;
   authorizeUpdate?: boolean;
@@ -578,6 +581,7 @@ export async function executePortableRecovery(options: {
   progress?: CheckedPortableProgress;
   admission?: InstallAdmission;
   checkPrewrite?: () => Promise<RecoveryDiagnostic | undefined>;
+  onOutputWriteEpoch?: (beforeInputEpoch: number, afterInputEpoch: number) => void;
   onStart?: () => void;
   signal?: AbortSignal;
 }): Promise<PortableExecution> {
@@ -617,6 +621,7 @@ export async function executePortableRecovery(options: {
         try {
           const original = selectCatalogOperationContext(prepared.options.catalogOperationContext, [parsed.sourceId!]);
           rechecked = await recheckCatalogClosureForCommit({
+            debugLogger: options.debugLogger,
             env: prepared.options.context.env,
             signal,
             sourceId: parsed.sourceId!,
@@ -706,7 +711,9 @@ export async function executePortableRecovery(options: {
           return record(after, 'no-op', []);
         }
         outputsMayHaveChanged = true;
+        const beforeInputEpoch = awHomeMutationEpoch(options.token, 'inputs');
         advanceAwHomeMutationEpoch(options.token);
+        options.onOutputWriteEpoch?.(beforeInputEpoch, awHomeMutationEpoch(options.token, 'inputs'));
         startedWrites.add(target);
         if (removal) {
           await removePortableSkill({ destinationRoot: layout.targetRoot(target.agent), identity: target.ownerIdentity,

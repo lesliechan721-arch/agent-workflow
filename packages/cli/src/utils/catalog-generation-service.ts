@@ -32,15 +32,17 @@ import {
   withCatalogGenerationStateTransaction,
 } from './catalog-generation-state.js';
 export { removeCatalogSourceGenerationState } from './catalog-generation-state.js';
-import { validateCatalogSnapshotTransport } from './catalog-snapshot.js';
+import { transportValidationCache, validateCatalogSnapshotTransport } from './catalog-snapshot.js';
 import { calculateCatalogSourceConfigFingerprint, calculateCatalogSourceIdentity } from './catalog-source-identity.js';
-import { readCatalogSourcesConfigSnapshot } from './catalog-sources.js';
+import { readCatalogSourcesConfigSnapshot, resolveCatalogSourceRef } from './catalog-sources.js';
 import { measureCatalogPerformanceStage } from './catalog-performance.js';
 import { CatalogProviderCompatibilityError, sanitizeCatalogSourceError } from './catalog-public-error.js';
-import { catalogGitProviderInternal, getGitCatalogTransportValidation, matchObservedGitRef } from './git-catalog-provider.js';
+import { catalogGitProviderInternal, matchObservedGitRef } from './git-catalog-provider.js';
 import { catalogPathProviderInternal } from './path-catalog-provider.js';
 import {
   readValidatedCatalogGenerationStoreEntry,
+  readVerifiedCatalogStoreManifest,
+  type VerifiedCatalogStoreManifest,
   resolveValidatedActiveCatalogGeneration,
 } from './catalog-generation-resolver.js';
 import { compareStrictSemVer } from './manifest.js';
@@ -65,6 +67,7 @@ export interface CatalogGenerationServiceRuntime {
   onContention?: (status: 'start' | 'done' | 'fail') => void;
   providers?: CatalogGenerationProviderSet;
   prepareGit?: typeof catalogGitProviderInternal.prepare;
+  preparePath?: typeof catalogPathProviderInternal.prepare;
   debugLogger?: DebugLogger;
   probeGitRef?: typeof catalogGitProviderInternal.probeRef;
   now?: () => Date;
@@ -131,12 +134,15 @@ type ResolvedCandidate = {
   source: CatalogSource;
   resolution: CatalogSourceResolution;
   candidate: CatalogGenerationCandidateEvidence;
-  reusedGit?: {
-    active: CatalogGenerationActiveV1;
-    store: CatalogStoreEntry;
-    materialize(): Promise<ResolvedCandidate>;
-  };
+  reusedActive?: ReusedActiveCandidate;
 };
+
+interface ReusedActiveCandidate {
+  readonly kind: CatalogSource['type'];
+  readonly active: CatalogGenerationActiveV1;
+  readonly reviewedStore?: CatalogStoreEntry;
+  materialize(): Promise<ResolvedCandidate>;
+}
 
 type CandidateContinuity = Pick<
   CatalogGenerationCandidateEvidence,
@@ -193,7 +199,7 @@ function assertProviderIdentity(source: CatalogSource, sourceIdentity: string, r
   }
 }
 
-function assertCapabilitySupport(sourceId: string, store: CatalogStoreEntry): void {
+function assertCapabilitySupport(sourceId: string, store: VerifiedCatalogStoreManifest): void {
   const compatibility = projectCatalogCapabilityCompatibility(store.metadata.requiredAwCapabilities);
   if (compatibility.state === 'unsupported') {
     throw new CatalogProviderCompatibilityError({
@@ -206,8 +212,8 @@ async function validateResolution(source: CatalogSource, sourceIdentity: string,
   resolution: CatalogSourceResolution, debugLogger?: DebugLogger): Promise<ResolvedCandidate> {
   try {
     assertProviderIdentity(source, sourceIdentity, resolution);
-    const validation = getGitCatalogTransportValidation(resolution)
-      ?? await validateCatalogSnapshotTransport(resolution.rootDir, debugLogger);
+    const validation = transportValidationCache.get(resolution)
+      ?? await validateCatalogSnapshotTransport(resolution.rootDir, debugLogger, 'staging');
     if (
       validation.rootDir !== resolution.rootDir
       || validation.manifestDigest !== resolution.manifestDigest
@@ -237,7 +243,7 @@ async function validateResolution(source: CatalogSource, sourceIdentity: string,
   }
 }
 
-function storeMatchesActive(store: CatalogStoreEntry, active: CatalogGenerationActiveV1): boolean {
+function storeMatchesActive(store: VerifiedCatalogStoreManifest, active: CatalogGenerationActiveV1): boolean {
   return store.metadata.logicalIdentity === active.logicalIdentity
     && store.metadata.snapshotDigest === active.snapshotDigest
     && store.metadata.manifestDigest === active.manifestDigest;
@@ -261,6 +267,8 @@ async function resolveCandidate(options: {
   runtime?: CatalogGenerationServiceRuntime;
   reuseActive?: CatalogGenerationActiveV1;
   reviewedStore?: CatalogStoreEntry | null;
+  reviewedManifest?: VerifiedCatalogStoreManifest;
+  preferRemoteObservation?: boolean;
 }): Promise<ResolvedCandidate> {
   const source = options.source ?? (await readCatalogSourcesConfigSnapshot(options.env)).config.sources
     .find((entry) => entry.id === options.sourceId);
@@ -270,46 +278,64 @@ async function resolveCandidate(options: {
   });
   const sourceIdentity = await calculateCatalogSourceIdentity(source);
   const active = options.reuseActive;
-  const gitProvider = options.runtime?.providers?.git ?? catalogGitProviderInternal.resolve;
-  const prepareGit = options.runtime?.prepareGit
-    ?? (gitProvider === catalogGitProviderInternal.resolve ? catalogGitProviderInternal.prepare : undefined);
-  if (source.type === 'git' && prepareGit && active?.sourceIdentity === sourceIdentity
+  if (active?.sourceIdentity === sourceIdentity
     && active.sourceConfigFingerprint === calculateCatalogSourceConfigFingerprint(source)) {
-    const prepared = await prepareGit(source, {
+    const providers = options.runtime?.providers;
+    const prepareGit = options.runtime?.prepareGit
+      ?? (!providers || providers.git === catalogGitProviderInternal.resolve ? catalogGitProviderInternal.prepare : undefined);
+    const preparePath = options.runtime?.preparePath
+      ?? (!providers || providers.path === catalogPathProviderInternal.resolve ? catalogPathProviderInternal.prepare : undefined);
+    const runtime = {
       cliVersion: options.cliVersion, env: options.env, signal: options.signal, debugLogger: options.runtime?.debugLogger,
-    });
-    try {
-      assertProviderIdentity(source, sourceIdentity, prepared);
-      const materialize = async () => validateResolution(source, sourceIdentity,
-        await prepared.materialize(), options.runtime?.debugLogger);
-      const matched = prepared.fixed ? undefined : matchObservedGitRef(prepared, active);
-      if (matched) {
-        const store = options.reviewedStore === undefined
-          ? await readActiveStore(active, options.env, options.runtime?.debugLogger).catch(() => null)
-          : options.reviewedStore;
-        if (store && storeMatchesActive(store, active)) {
-          assertCapabilitySupport(source.id, store);
-          const candidate = {
-            sourceConfigFingerprint: active.sourceConfigFingerprint,
-            sourceIdentity, logicalIdentity: active.logicalIdentity,
-            requestedRef: prepared.requestedRef, resolvedCommit: matched.resolvedCommit,
-            manifestDigest: active.manifestDigest, snapshotDigest: active.snapshotDigest,
-            catalogVersion: store.metadata.catalogVersion, channel: store.metadata.channel,
-          };
-          return {
-            source, candidate,
-            resolution: {
-              ...candidate, ...matched, sourceId: source.id, transport: 'git', rootDir: store.snapshotRoot,
-              manifest: store.manifest, cleanup: () => prepared.cleanup(),
-            },
-            reusedGit: { active, store, materialize },
-          };
+    };
+    const prepared = source.type === 'git'
+      ? await prepareGit?.(source, {
+        ...runtime,
+        preferRemoteObservation: options.preferRemoteObservation === true
+          && active.resolvedCommit.length === 40 && !active.resolvedRefObject,
+      })
+      : await preparePath?.(source, runtime);
+    if (prepared) {
+      try {
+        assertProviderIdentity(source, sourceIdentity, prepared);
+        const materialize = async () => validateResolution(source, sourceIdentity,
+          await prepared.materialize(), runtime.debugLogger);
+        const matched = 'fixed' in prepared
+          ? !prepared.fixed && matchObservedGitRef(prepared, active)
+          : prepared.snapshotDigest === active.snapshotDigest && prepared.manifestDigest === active.manifestDigest
+            && prepared.logicalIdentity === active.logicalIdentity && { resolvedCommit: prepared.resolvedCommit };
+        if (matched) {
+          const reviewedStore = options.reviewedStore === undefined && !options.reviewedManifest
+            ? await readActiveStore(active, options.env, runtime.debugLogger).catch(() => null)
+            : options.reviewedStore;
+          const store = reviewedStore ?? options.reviewedManifest;
+          if (store && storeMatchesActive(store, active)) {
+            assertCapabilitySupport(source.id, store);
+            const candidate = {
+              sourceConfigFingerprint: active.sourceConfigFingerprint,
+              sourceIdentity, logicalIdentity: active.logicalIdentity,
+              requestedRef: prepared.requestedRef, resolvedCommit: matched.resolvedCommit,
+              manifestDigest: active.manifestDigest, snapshotDigest: active.snapshotDigest,
+              catalogVersion: store.metadata.catalogVersion, channel: store.metadata.channel,
+            };
+            return {
+              source, candidate,
+              resolution: {
+                ...candidate, ...matched, sourceId: source.id, transport: source.type, rootDir: store.snapshotRoot,
+                manifest: store.manifest, cleanup: () => prepared.cleanup(),
+              },
+              reusedActive: {
+                kind: source.type, active, materialize,
+                reviewedStore: reviewedStore ?? undefined,
+              },
+            };
+          }
         }
+        return await materialize();
+      } catch (error) {
+        await prepared.cleanup().catch(() => warnCleanupFailure(source.id));
+        throw error;
       }
-      return await materialize();
-    } catch (error) {
-      await prepared.cleanup().catch(() => warnCleanupFailure(source.id));
-      throw error;
     }
   }
   return validateResolution(source, sourceIdentity,
@@ -441,7 +467,7 @@ async function enforceCatalogActivationCandidatePolicy(options: {
   candidate: CatalogGenerationCandidateEvidence;
   mode: CatalogActivationMode;
   env: NodeJS.ProcessEnv;
-  currentStore?: CatalogStoreEntry;
+  currentStore?: VerifiedCatalogStoreManifest;
   debugLogger?: DebugLogger;
 }): Promise<{ preserveActive: boolean; currentManifest?: CatalogManifestV7; currentSnapshotRoot?: string }> {
   const configuredChanged = Boolean(options.active)
@@ -888,7 +914,6 @@ async function activateResolvedCandidate(options: {
   cwd?: string;
   signal?: AbortSignal;
   runtime?: CatalogGenerationServiceRuntime;
-  store?: CatalogStoreEntry;
   expectedActive?: CatalogGenerationActiveV1 | null;
   expectedCandidate?: CatalogGenerationCandidateEvidence;
   expectedConfigDigest?: string;
@@ -899,15 +924,23 @@ async function activateResolvedCandidate(options: {
   token?: AwHomeMutationToken;
 }): Promise<CatalogGenerationSyncResult> {
   const candidate = options.resolved.candidate;
-  const reused = options.resolved.reusedGit;
-  const store = reused?.store ?? options.store ?? await measureCatalogPerformanceStage(
-    options.runtime?.debugLogger, 'catalog.store.publish', () => publishCatalogStoreEntry({
-      resolution: options.resolved.resolution, env: options.env, signal: options.signal, token: options.token,
-      afterInactiveRepairPrepared: options.runtime?.afterInactiveStoreRepairPrepared,
-      onContention: options.runtime?.onContention,
-    }));
-  assertStoreMatchesCandidate(options.sourceId, store, candidate);
-  return withAwHomeMutationLock({
+  const reused = options.resolved.reusedActive;
+  const debugLogger = options.runtime?.debugLogger;
+  if (!reused) {
+    const store = await measureCatalogPerformanceStage(
+      debugLogger, 'catalog.store.publish', () => publishCatalogStoreEntry({
+        resolution: options.resolved.resolution, env: options.env, signal: options.signal, token: options.token,
+        afterInactiveRepairPrepared: options.runtime?.afterInactiveStoreRepairPrepared,
+        onContention: options.runtime?.onContention,
+      }));
+    assertStoreMatchesCandidate(options.sourceId, store, candidate);
+  }
+  const needsOutOfLockMaterialize = Symbol('needsOutOfLockMaterialize');
+  type CommitResult = CatalogGenerationSyncResult | typeof needsOutOfLockMaterialize;
+  const commit = (repair?: {
+    fresh: ResolvedCandidate;
+    prepared: Awaited<ReturnType<typeof prepareCatalogStoreEntryRepair>>;
+  }) => withAwHomeMutationLock<CommitResult>({
     env: options.env,
     token: options.token,
     signal: options.signal,
@@ -920,7 +953,7 @@ async function activateResolvedCandidate(options: {
         expectedConfigDigest: options.expectedConfigDigest,
       });
       const syncedAt = now(options.runtime);
-      return withCatalogGenerationStateTransaction({
+      return withCatalogGenerationStateTransaction<CommitResult>({
         env: options.env,
         beforeReplace: async () => { await assertCurrentSource({
           sourceId: options.sourceId,
@@ -933,22 +966,27 @@ async function activateResolvedCandidate(options: {
           assertExpectedActive(options.sourceId, previous, options.expectedActive);
           if (reused) assertExpectedActive(options.sourceId, previous, reused.active);
           assertReviewedCandidate(options.sourceId, options.expectedCandidate, candidate);
-          let repairResolution: CatalogSourceResolution | undefined;
+          if (repair) assertReviewedCandidate(options.sourceId, candidate, repair.fresh.candidate);
           const lockedStore = await readCatalogStoreEntry({
             logicalIdentity: candidate.logicalIdentity, snapshotDigest: candidate.snapshotDigest, env: options.env,
-            debugLogger: options.runtime?.debugLogger,
-          }).catch(async (error: unknown) => {
+            debugLogger,
+          }).catch((error: unknown) => {
             if (!reused) throw error;
-            // The Active changed on disk while waiting for the lock. Reproduce
-            // the exact candidate before authorizing any replacement.
-            const fresh = await reused.materialize();
-            assertReviewedCandidate(options.sourceId, candidate, fresh.candidate);
-            repairResolution = fresh.resolution;
-            return reused.store;
+            if (options.token !== undefined) throw new CatalogGenerationError({
+              code: 'catalogReplaceDamagedRequired', sourceId: options.sourceId,
+              message: 'Active Catalog is damaged. Run aw source sync to repair it.', cause: error,
+            });
+            return undefined;
           });
-          assertStoreMatchesCandidate(options.sourceId, lockedStore, candidate);
-          if (reused) assertCapabilitySupport(options.sourceId, lockedStore);
-          const policy = await enforceCatalogActivationCandidatePolicy({
+          if (!lockedStore && !repair) return { state: current, result: needsOutOfLockMaterialize };
+          // A concurrent exact repair wins. Otherwise use the freshly reproduced
+          // snapshot for both sides of the same-key impact comparison.
+          const repairResolution = lockedStore ? undefined : repair?.fresh.resolution;
+          if (lockedStore) {
+            assertStoreMatchesCandidate(options.sourceId, lockedStore, candidate);
+            if (reused) assertCapabilitySupport(options.sourceId, lockedStore);
+          }
+          const policy = lockedStore ? await enforceCatalogActivationCandidatePolicy({
             sourceId: options.sourceId,
             source,
             active: previous,
@@ -956,16 +994,20 @@ async function activateResolvedCandidate(options: {
             mode: options.activationMode,
             env: options.env,
             currentStore: lockedStore,
-            debugLogger: options.runtime?.debugLogger,
-          });
+            debugLogger,
+          }) : {
+            preserveActive: true,
+            currentManifest: repairResolution!.manifest,
+            currentSnapshotRoot: repairResolution!.rootDir,
+          };
           const impact = await inspectActivationImpact({
             sourceId: options.sourceId,
             source,
             cwd: options.cwd ?? process.cwd(),
             env: options.env,
             mode: options.impactMode ?? 'generation',
-            candidateManifest: repairResolution?.manifest ?? lockedStore.manifest,
-            candidateSnapshotRoot: repairResolution?.rootDir ?? lockedStore.snapshotRoot,
+            candidateManifest: lockedStore?.manifest ?? repairResolution!.manifest,
+            candidateSnapshotRoot: lockedStore?.snapshotRoot ?? repairResolution!.rootDir,
             currentManifest: policy.currentManifest,
             currentSnapshotRoot: policy.currentSnapshotRoot,
             runtime: options.runtime,
@@ -980,16 +1022,8 @@ async function activateResolvedCandidate(options: {
             impact,
             impactConfirmed: options.impactConfirmed,
           });
-          if (repairResolution) {
-            const repair = await prepareCatalogStoreEntryRepair({
-              resolution: repairResolution, logicalIdentity: candidate.logicalIdentity,
-              snapshotDigest: candidate.snapshotDigest, env: options.env, signal: options.signal,
-            });
-            try {
-              assertStoreMatchesCandidate(options.sourceId, await repair.commit(), candidate);
-            } finally {
-              await repair.cleanup();
-            }
+          if (repair && !lockedStore) {
+            assertStoreMatchesCandidate(options.sourceId, await repair.prepared.commit(), candidate);
           }
           const activeInput = {
             sourceConfigFingerprint: candidate.sourceConfigFingerprint,
@@ -997,9 +1031,9 @@ async function activateResolvedCandidate(options: {
             requestedRef: candidate.requestedRef,
             resolvedCommit: candidate.resolvedCommit,
             ...gitRefProvenance(repairResolution ?? options.resolved.resolution),
-            logicalIdentity: store.metadata.logicalIdentity,
-            manifestDigest: store.metadata.manifestDigest,
-            snapshotDigest: store.metadata.snapshotDigest,
+            logicalIdentity: candidate.logicalIdentity,
+            manifestDigest: candidate.manifestDigest,
+            snapshotDigest: candidate.snapshotDigest,
           };
           const unchanged = policy.preserveActive || sameActive(previous, activeInput);
           const active: CatalogGenerationActiveV1 = unchanged
@@ -1025,6 +1059,30 @@ async function activateResolvedCandidate(options: {
         },
       });
     },
+  });
+  const result = reused
+    ? await measureCatalogPerformanceStage(debugLogger, `catalog.reuse.${reused.kind}`, () => commit())
+    : await commit();
+  if (result !== needsOutOfLockMaterialize) return result;
+  if (!reused || options.token !== undefined) throw new Error('Invalid Catalog repair lock ownership.');
+  return measureCatalogPerformanceStage(debugLogger, `catalog.reuse.${reused.kind}.repair`, async () => {
+    const fresh = await reused.materialize();
+    try {
+      assertReviewedCandidate(options.sourceId, candidate, fresh.candidate);
+      const prepared = await prepareCatalogStoreEntryRepair({
+        resolution: fresh.resolution, logicalIdentity: candidate.logicalIdentity,
+        snapshotDigest: candidate.snapshotDigest, env: options.env, signal: options.signal,
+      });
+      try {
+        const repaired = await commit({ fresh, prepared });
+        if (repaired === needsOutOfLockMaterialize) throw new Error('Missing prepared Catalog repair.');
+        return repaired;
+      } finally {
+        await prepared.cleanup();
+      }
+    } finally {
+      await fresh.resolution.cleanup().catch(() => warnCleanupFailure(options.sourceId));
+    }
   });
 }
 
@@ -1060,25 +1118,39 @@ export function activateCatalogSourceGeneration(options: ActivateCatalogSourceOp
 }
 
 async function activateReviewedSource(options: ActivateCatalogSourceOptions,
-  reviewedStore?: CatalogStoreEntry): Promise<CatalogGenerationSyncResult> {
+  review?: { store: CatalogStoreEntry }
+    | { manifest: VerifiedCatalogStoreManifest; verifyForChange(): Promise<CatalogStoreEntry> },
+): Promise<CatalogGenerationSyncResult> {
   const env = options.env ?? process.env;
   const initialCandidate = await readCandidateContinuity(options.sourceId, env);
   let resolved: ResolvedCandidate | undefined;
   try {
     const activationMode = options.activationMode ?? 'normal';
     const active = (await readCatalogGenerationState(env)).sources[options.sourceId]?.active;
-    resolved = await resolveCandidate({
-      ...options, env, reuseActive: activationMode === 'normal' ? active : undefined, reviewedStore,
-    });
-    assertReviewedCandidate(options.sourceId, options.expectedCandidate, resolved.candidate);
     assertExpectedActive(options.sourceId, active, options.expectedActive);
+    let reviewedStore = review && 'store' in review ? review.store : undefined;
+    const deferred = review && 'manifest' in review ? review : undefined;
+    try {
+      resolved = await resolveCandidate({
+        ...options, env, reuseActive: activationMode === 'normal' ? active : undefined,
+        reviewedStore, reviewedManifest: deferred?.manifest,
+        preferRemoteObservation: options.token === undefined,
+      });
+    } finally {
+      // Only a matching observation can defer payload verification to the
+      // commit lock. On a change or failed probe, still repair prior damage.
+      if (deferred && !resolved?.reusedActive && !options.signal?.aborted) {
+        reviewedStore = await deferred.verifyForChange();
+      }
+    }
+    assertReviewedCandidate(options.sourceId, options.expectedCandidate, resolved.candidate);
     const policy = await enforceCatalogActivationCandidatePolicy({
       sourceId: options.sourceId,
       source: resolved.source,
       active,
       candidate: resolved.candidate,
       mode: activationMode,
-      currentStore: resolved.reusedGit?.store ?? reviewedStore,
+      currentStore: resolved.reusedActive?.reviewedStore ?? reviewedStore ?? deferred?.manifest,
       debugLogger: options.runtime?.debugLogger,
       env,
     });
@@ -1573,21 +1645,6 @@ export async function replaceDamagedCatalogSourceGeneration(options: {
   }
 }
 
-async function inferredActivationMode(options: {
-  sourceId: string;
-  active: CatalogGenerationActiveV1 | undefined;
-  env: NodeJS.ProcessEnv;
-}): Promise<CatalogActivationMode> {
-  if (!options.active) return 'normal';
-  const source = (await readCatalogSourcesConfigSnapshot(options.env)).config.sources
-    .find((entry) => entry.id === options.sourceId);
-  if (!source) return 'normal';
-  return options.active.sourceConfigFingerprint !== calculateCatalogSourceConfigFingerprint(source)
-    || options.active.sourceIdentity !== await calculateCatalogSourceIdentity(source)
-    ? 'explicitSourceChange'
-    : 'normal';
-}
-
 export async function syncCatalogSourceGeneration(options: {
   sourceId: string;
   cliVersion: string;
@@ -1620,42 +1677,47 @@ export async function syncCatalogSourceGeneration(options: {
       });
     }
     assertExpectedActive(options.sourceId, active, options.expectedActive);
-    let reviewedStore: CatalogStoreEntry | undefined;
-    if (active) {
-      reviewedStore = await readActiveStore(active, env, options.runtime?.debugLogger).catch(() => undefined);
-      if (!reviewedStore) {
-        try {
-          await repairCatalogSourceGeneration({
-            ...options,
-            env,
-            expectedActive: active,
-            expectedConfigDigest: config.digest,
-          });
-        } catch (error) {
-          if (!(error instanceof CatalogGenerationError)
-            || error.code !== 'catalogReplaceDamagedRequired'
-            || options.replaceDamaged !== true) throw error;
-          return replaceDamagedCatalogSourceGeneration({
-            ...options,
-            env,
-            expectedActive: active,
-            expectedConfigDigest: config.digest,
-            impactConfirmed: true,
-          });
-        }
-      } else if (options.replaceDamaged === true) {
-        throw new CatalogGenerationError({
+    const activation = { ...options, env, expectedActive: active ?? null };
+    if (!active) return activateReviewedSource(activation);
+    const source = config.config.sources.find((entry) => entry.id === options.sourceId);
+    const changed = source && (active.sourceConfigFingerprint !== calculateCatalogSourceConfigFingerprint(source)
+      || active.sourceIdentity !== await calculateCatalogSourceIdentity(source));
+    const verifyForChange = async (): Promise<CatalogStoreEntry> => {
+      const store = await readActiveStore(active, env, options.runtime?.debugLogger).catch(() => undefined);
+      if (store) {
+        if (options.replaceDamaged) throw new CatalogGenerationError({
           code: 'catalogGenerationReviewStale', sourceId: options.sourceId,
           message: `Catalog source "${options.sourceId}" Active entry is not damaged.`,
         });
+        return store;
+      }
+      await repairCatalogSourceGeneration({ ...options, env, expectedActive: active, expectedConfigDigest: config.digest });
+      return readActiveStore(active, env, options.runtime?.debugLogger);
+    };
+    // A manifest can supply version/channel and review inputs, never proof
+    // that the Active payload is healthy. Preserve the full entry check for
+    // replacement, custom resolvers and ref/config transitions.
+    const canObserve = !changed && !options.replaceDamaged && source && !options.runtime?.providers
+      && (source.type === 'path' || resolveCatalogSourceRef(source.refPolicy, options.cliVersion) === active.requestedRef);
+    if (canObserve) {
+      const manifest = await readVerifiedCatalogStoreManifest({ ...active, env }).catch(() => undefined);
+      if (manifest && storeMatchesActive(manifest, active)) {
+        return activateReviewedSource(activation, { manifest, verifyForChange });
       }
     }
+    let store: CatalogStoreEntry;
+    try {
+      store = await verifyForChange();
+    } catch (error) {
+      if (!(error instanceof CatalogGenerationError)
+        || error.code !== 'catalogReplaceDamagedRequired' || !options.replaceDamaged) throw error;
+      return replaceDamagedCatalogSourceGeneration({
+        ...options, env, expectedActive: active, expectedConfigDigest: config.digest, impactConfirmed: true,
+      });
+    }
     return activateReviewedSource({
-      ...options,
-      env,
-      expectedActive: active ?? null,
-      activationMode: await inferredActivationMode({ sourceId: options.sourceId, active, env }),
-    }, reviewedStore);
+      ...activation, activationMode: changed ? 'explicitSourceChange' : 'normal',
+    }, { store });
   }
   const state = (await readCatalogGenerationState(env)).sources[options.sourceId];
   return checkCatalogSourceGeneration({ ...options, env }, state);

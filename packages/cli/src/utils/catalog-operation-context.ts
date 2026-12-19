@@ -41,6 +41,7 @@ import { readCatalogSourcesConfigSnapshot, type CatalogSourcesConfigSnapshot } f
 import { canonicalizePathThroughExistingAncestor, resolveAwHome } from './state-paths.js';
 import type { MultiSourceCatalogResolution } from './multi-source-catalog.js';
 import type { DebugLogger } from '../output/model.js';
+import { measureCatalogPerformanceStage } from './catalog-performance.js';
 
 export interface CatalogOperationContext {
   generationSet: CatalogGenerationSet;
@@ -323,6 +324,7 @@ interface ValidatedClosureBinding {
   layoutMode: CatalogBundleLayoutMode;
   validatedPlugins: Set<string>;
   entriesByName: Map<string, CatalogManifestV7Entry>;
+  debugLogger?: DebugLogger;
 }
 
 /** Bound Active evidence may be used by consumers of a single read-only preparation. */
@@ -551,10 +553,11 @@ export class CatalogPreparationReadScope {
   }
 
   async validateClosure(source: CatalogSourceResolution, closure: ValidatedClosureBinding,
-    entries: readonly CatalogManifestV7Entry[]): Promise<void> {
+    entries: readonly CatalogManifestV7Entry[], debugLogger?: DebugLogger): Promise<void> {
     const windowEntries = this.#validatedStoreEntries;
     const plugins = entries.length
-      ? await validateCatalogPluginClosureComplete(source.rootDir, entries, closure.layoutMode)
+      ? await measureCatalogPerformanceStage(debugLogger, 'catalog.closure.scan',
+        () => validateCatalogPluginClosureComplete(source.rootDir, entries, closure.layoutMode))
       : [];
     this.#options.signal?.throwIfAborted();
     if (windowEntries !== this.#validatedStoreEntries) return;
@@ -1027,7 +1030,9 @@ export class CatalogPreparationReadScope {
           if (!entry) throw new Error(`Catalog plugin ${JSON.stringify(name)} does not exist.`);
           return entry;
         });
-        const plugins = await validateCatalogPluginClosureComplete(source.rootDir, closureEntries, binding.closure.layoutMode);
+        const closure = binding.closure;
+        const plugins = await measureCatalogPerformanceStage(closure.debugLogger, 'catalog.closure.scan',
+          () => validateCatalogPluginClosureComplete(source.rootDir, closureEntries, closure.layoutMode));
         if (readScope && readScope.#bindings.get(source) === binding) {
           for (const name of closureNames) binding.closure.validatedPlugins.add(name);
           readScope.#rememberValidatedManifests(source, plugins);
@@ -1066,6 +1071,7 @@ function collectTransitiveClosureNames(
  * 4. 将已验闭包写入新 closureReadScope.#bindings，防止下游静默退化为整库扫描。
  */
 export async function recheckCatalogClosureForCommit(options: {
+  debugLogger?: DebugLogger;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   sourceId: string;
@@ -1122,7 +1128,8 @@ export async function recheckCatalogClosureForCommit(options: {
     layoutMode,
     validatedPlugins: new Set(),
     entriesByName,
-  }, closureEntries).catch((cause: unknown) => {
+    debugLogger: options.debugLogger,
+  }, closureEntries, options.debugLogger).catch((cause: unknown) => {
     options.signal?.throwIfAborted();
     throw new CatalogGenerationError({
       code: 'catalogGenerationMetadataInvalid',

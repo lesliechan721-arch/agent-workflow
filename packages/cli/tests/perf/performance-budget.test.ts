@@ -184,16 +184,26 @@ describe('multi-source performance budgets', () => {
   beforeEach(() => {
     installNativeTestDiscovery();
     const gitResolve = catalogGitProviderInternal.resolve;
+    const gitPrepare = catalogGitProviderInternal.prepare;
     const pathResolve = catalogPathProviderInternal.resolve;
+    const pathPrepare = catalogPathProviderInternal.prepare;
     fanoutProviderInvocations = 0;
     providerObservers = [
       vi.spyOn(catalogGitProviderInternal, 'resolve').mockImplementation((...args) => {
         fanoutProviderInvocations += 1;
         return gitResolve(...args);
       }),
+      vi.spyOn(catalogGitProviderInternal, 'prepare').mockImplementation((...args) => {
+        fanoutProviderInvocations += 1;
+        return gitPrepare(...args);
+      }),
       vi.spyOn(catalogPathProviderInternal, 'resolve').mockImplementation((...args) => {
         fanoutProviderInvocations += 1;
         return pathResolve(...args);
+      }),
+      vi.spyOn(catalogPathProviderInternal, 'prepare').mockImplementation((...args) => {
+        fanoutProviderInvocations += 1;
+        return pathPrepare(...args);
       }),
     ];
   });
@@ -340,6 +350,7 @@ describe('multi-source performance budgets', () => {
       expect(new Set(stageEvents.map((event) => event.data?.name))).toEqual(new Set([
         'catalog.load',
         'catalog.validation',
+        'catalog.closure.scan',
         'inventory',
         'dependency.plan',
         'target.build',

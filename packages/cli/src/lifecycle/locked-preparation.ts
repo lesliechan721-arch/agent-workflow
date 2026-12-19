@@ -2,7 +2,7 @@ import { getCommandPackageId } from '@lesliechan721/aw-plugin-core/manifest';
 import { createOperationPlan, type OperationAction, type OperationPlan } from '../commands/operation-plan.js';
 import { artifactValueDigest } from '../utils/artifact-plan.js';
 import { unitActionId, type ActionGraph, type FrozenTargetPlan } from './action-planner.js';
-import type { PreparedRebuildTarget } from '../commands/rebuild-integration.js';
+import type { PreparedRebuildTarget, RebuildExecutionContext } from '../commands/rebuild-integration.js';
 import type { OfflineNativeCleanupPreparation } from '../commands/rebuild-command.js';
 import type { NativeObservationBatch } from '../platforms/inspection-query.js';
 import type { PlatformName } from '../types.js';
@@ -22,6 +22,7 @@ export interface PreparedOfflineCleanupGroup {
 }
 
 export interface PreparedRebuildGroup {
+  context: RebuildExecutionContext;
   dependencyPlan: FrozenTargetPlan;
   ownedTextTargets: Set<string>;
   skillMarkerTargets: Set<string>;
@@ -62,6 +63,19 @@ function configStoreStatesEqual(
 const plans = new WeakMap<RecoveryPlan, LockedPreparedExecution>();
 const batches = new WeakMap<NativeObservationBatch, LockedPreparedExecution>();
 
+function activeNativeGroups(plan: RecoveryPlan) {
+  return [plan, ...plan.joint?.children ?? []].flatMap((child) => child.nativeGroups);
+}
+
+function tracePreparation(plan: RecoveryPlan, data: { pruned: number } | { reason: string }): void {
+  const logger = plan.runtime?.debugLogger;
+  if (!logger) return;
+  void Promise.resolve().then(() => logger.log({
+    type: 'recovery:preparation', level: 'debug', target: 'debugLog',
+    message: 'Locked recovery preparation.', data,
+  })).catch(() => undefined);
+}
+
 /** Lives only between locked preparation and execution. A serialized Review carries no authority. */
 export class LockedPreparedExecution {
   private readonly groups = new Map<OperationPlan, {
@@ -79,12 +93,26 @@ export class LockedPreparedExecution {
   private preparedBatchWriteEpoch?: number;
   private reviewedEvidence?: string;
   private executing = false;
+  private retired = 0;
 
   constructor(readonly token: AwHomeMutationToken, readonly batch: NativeObservationBatch) {
     batches.set(batch, this);
   }
 
+  static retireGroup(batch: NativeObservationBatch | undefined, plan: OperationPlan | undefined): void {
+    const owner = batch && batches.get(batch);
+    if (!owner || !plan) return;
+    if (owner.groups.delete(plan)) owner.retired++;
+    if (owner.cleanupGroups.delete(plan)) owner.retired++;
+  }
+
   bind(plan: RecoveryPlan, evidence: string): void {
+    const active = new Set(activeNativeGroups(plan).map(({ preview }) => preview.operationPlan));
+    const retained = this.groups.size + this.cleanupGroups.size;
+    for (const key of this.groups.keys()) if (!active.has(key)) this.groups.delete(key);
+    for (const key of this.cleanupGroups.keys()) if (!active.has(key)) this.cleanupGroups.delete(key);
+    const pruned = this.retired + retained - this.groups.size - this.cleanupGroups.size;
+    if (pruned) tracePreparation(plan, { pruned });
     this.reviewedEvidence = evidence;
     this.preparedEpoch = awHomeMutationEpoch(this.token, 'all');
     this.preparedInputEpoch = awHomeMutationEpoch(this.token, 'inputs');
@@ -114,30 +142,28 @@ export class LockedPreparedExecution {
     if (!prepared || prepared.executing || prepared.token !== token || !isActiveAwHomeMutationToken(token)) {
       return false;
     }
-    if (
-      prepared.preparedEpoch !== awHomeMutationEpoch(token, 'all')
-      || prepared.preparedInputEpoch !== awHomeMutationEpoch(token, 'inputs')
-      || prepared.preparedBatchWriteEpoch !== prepared.batch.writeEpoch
-    ) {
+    if (!prepared.epochsMatch() || prepared.preparedInputEpoch === undefined) {
+      tracePreparation(plan, { reason: 'epochChanged' });
       return false;
     }
-    for (const entry of prepared.groups.values()) {
-      if (
-        entry.inputEpoch !== prepared.preparedInputEpoch
-        || ![...entry.platformEpochs].every(([platform, epoch]) => prepared.batch.platformWriteEpoch(platform) === epoch)
-      ) {
-        return false;
-      }
-    }
-    for (const entry of prepared.cleanupGroups.values()) {
-      if (
-        entry.inputEpoch !== prepared.preparedInputEpoch
-        || ![...entry.platformEpochs].every(([platform, epoch]) => prepared.batch.platformWriteEpoch(platform) === epoch)
-      ) {
-        return false;
-      }
-    }
-    return true;
+    return prepared.groupsMatch(plan, prepared.preparedInputEpoch);
+  }
+
+  epochsMatch(): boolean {
+    return this.preparedEpoch === awHomeMutationEpoch(this.token, 'all')
+      && this.preparedInputEpoch === awHomeMutationEpoch(this.token, 'inputs')
+      && this.preparedBatchWriteEpoch === this.batch.writeEpoch;
+  }
+
+  private groupsMatch(plan: RecoveryPlan, inputEpoch: number): boolean {
+    const valid = activeNativeGroups(plan).every(({ preview }) => {
+      const key = preview.operationPlan;
+      const entry = key && (this.groups.get(key) ?? this.cleanupGroups.get(key));
+      return entry?.inputEpoch === inputEpoch
+        && [...entry.platformEpochs].every(([platform, epoch]) => this.batch.platformWriteEpoch(platform) === epoch);
+    });
+    if (!valid) tracePreparation(plan, { reason: 'missingOrStaleGroup' });
+    return valid;
   }
 
   /**
@@ -182,22 +208,7 @@ export class LockedPreparedExecution {
     if (proof.referenceEvidenceMatches !== true || proof.commandEvidenceMatches !== true) {
       return false;
     }
-    for (const entry of prepared.groups.values()) {
-      if (
-        entry.inputEpoch !== proof.expectedBeforeInputEpoch
-        || ![...entry.platformEpochs].every(([platform, epoch]) => prepared.batch.platformWriteEpoch(platform) === epoch)
-      ) {
-        return false;
-      }
-    }
-    for (const entry of prepared.cleanupGroups.values()) {
-      if (
-        entry.inputEpoch !== proof.expectedBeforeInputEpoch
-        || ![...entry.platformEpochs].every(([platform, epoch]) => prepared.batch.platformWriteEpoch(platform) === epoch)
-      ) {
-        return false;
-      }
-    }
+    if (!prepared.groupsMatch(plan, proof.expectedBeforeInputEpoch)) return false;
 
     prepared.preparedEpoch = proof.expectedAfterWriteEpoch;
     prepared.preparedInputEpoch = proof.expectedAfterInputEpoch;
@@ -209,8 +220,13 @@ export class LockedPreparedExecution {
   static consume(plan: RecoveryPlan, token: AwHomeMutationToken, describe: (plan: RecoveryPlan) => unknown): LockedPreparedExecution | undefined {
     const prepared = plans.get(plan);
     if (!prepared || prepared.token !== token) return;
+    const fresh = this.isFreshForToken(plan, token);
     plans.delete(plan);
-    if (prepared.preparedEpoch !== awHomeMutationEpoch(token) || prepared.reviewedEvidence !== JSON.stringify(describe(plan))) return;
+    if (!fresh) return;
+    if (prepared.reviewedEvidence !== JSON.stringify(describe(plan))) {
+      tracePreparation(plan, { reason: 'reviewChanged' });
+      return;
+    }
     prepared.executing = true;
     return prepared;
   }
@@ -223,12 +239,41 @@ export class LockedPreparedExecution {
     prepared.groups.set(plan, { inputEpoch: group.sealInputEpoch, platformEpochs, group });
   }
 
-  /** Advance cleanup input epochs only for the exact declaration committed by this executing plan. */
-  acceptCommittedInputEpoch(before: number, after: number): void {
+  static hasCompleteRebuildGroups(plan: RecoveryPlan, token: AwHomeMutationToken): boolean {
+    const prepared = plans.get(plan);
+    return !!prepared && this.isFreshForToken(plan, token) && activeNativeGroups(plan).every(({ preview }) =>
+      !!preview.operationPlan && prepared.groups.has(preview.operationPlan));
+  }
+
+  peekRebuildGroup(plan: OperationPlan | undefined): PreparedRebuildGroup | undefined {
+    if (!plan || !this.executing) return;
+    const entry = this.groups.get(plan);
+    if (entry && entry.inputEpoch === awHomeMutationEpoch(this.token, 'inputs')
+      && [...entry.platformEpochs].every(([platform, epoch]) => this.batch.platformWriteEpoch(platform) === epoch)) return entry.group;
+  }
+
+  /** Only the reviewed, read-back declaration may advance a group's strong inputs. */
+  acceptCommittedInputEpoch(before: number, after: number, scope: 'cleanup-only' | 'all-groups' = 'cleanup-only'): void {
     if (!this.executing || after !== before + 1) return;
+    if (scope === 'all-groups') for (const entry of this.groups.values()) {
+      if (entry.inputEpoch === before) entry.inputEpoch = after;
+    }
     for (const entry of this.cleanupGroups.values()) {
       if (entry.inputEpoch === before) entry.inputEpoch = after;
     }
+  }
+
+  /** Known Portable output writes inside this executing plan still advance the lock's
+   * inputs epoch for inherited-provider TOCTOU checks without invalidating sibling native staging. */
+  static acceptExecutingOutputWriteInputEpoch(
+    batch: NativeObservationBatch | undefined,
+    token: AwHomeMutationToken | undefined,
+    before: number,
+    after: number,
+  ): void {
+    const prepared = batch && batches.get(batch);
+    if (!prepared || !prepared.executing || prepared.token !== token) return;
+    prepared.acceptCommittedInputEpoch(before, after, 'all-groups');
   }
 
   static retainCleanupGroup(batch: NativeObservationBatch | undefined, plan: OperationPlan,
@@ -282,10 +327,9 @@ export class LockedPreparedExecution {
     plan: OperationPlan | undefined): PreparedRebuildGroup | undefined {
     const prepared = batch && batches.get(batch);
     if (!plan || !prepared?.executing || prepared.token !== token) return;
-    const entry = prepared.groups.get(plan);
+    const group = prepared.peekRebuildGroup(plan);
     prepared.groups.delete(plan);
-    if (entry && entry.inputEpoch === awHomeMutationEpoch(token, 'inputs')
-      && [...entry.platformEpochs].every(([platform, epoch]) => batch!.platformWriteEpoch(platform) === epoch)) return entry.group;
+    return group;
   }
 }
 

@@ -134,15 +134,20 @@ export async function executeJointRecovery(plan: RecoveryPlan,
           && !actual.project?.errors.length
           && !(actual.user.roots ?? []).some((root) => root.blockers.length > 0 || root.unreadableDependency)
           && !(actual.project?.roots ?? []).some((root) => root.blockers.length > 0 || root.unreadableDependency);
-        const pureLockedUninstall = plan.command === 'uninstall'
-          && completeReadableDemand
-          && !joint.originalOptions.preferences
-          && joint.providerRetirements.size === 0
-          && joint.providerChecks.length === 0
+        const sameSession = sameNativeRunner && performanceRuntime.signal === plan.runtime.signal;
+        const stableProviders = completeReadableDemand && !joint.originalOptions.preferences
+          && joint.providerRetirements.size === 0 && joint.providerChecks.length === 0;
+        const pureLockedUninstall = plan.command === 'uninstall' && stableProviders
           && joint.children.every((child) => child.command === 'cleanup' && child.portableResidues.length === 0)
           && LockedPreparedExecution.hasCompleteCleanupGroups(plan, token);
-        let prepared = ((!joint.declaration && !joint.originalOptions.preferences) || pureLockedUninstall)
-          && sameNativeRunner && performanceRuntime.signal === plan.runtime.signal
+        const pureLockedUserInstall = plan.command === 'install' && !!joint.declaration
+          && plan.options.yes === true && execution.yes !== false && sameSession && stableProviders
+          && plan.options.scope === 'user' && joint.snapshot.context.scopes.length === 1
+          && joint.snapshot.context.scopes[0] === 'user' && !joint.sourceActivatedInCurrentCommand
+          && !plan.standaloneCommands?.entries.some(({ action }) => action.kind === 'syncManagedCommandPackage')
+          && LockedPreparedExecution.hasCompleteRebuildGroups(plan, token);
+        let prepared = sameSession && ((!joint.declaration && !joint.originalOptions.preferences)
+          || pureLockedUninstall || pureLockedUserInstall)
           ? LockedPreparedExecution.consume(plan, token, describeRecoveryPlan) : undefined;
         // Keep validated renderer output, while giving locked target drivers, staging
         // and marketplace generations a separate owner from the unlocked Review.
@@ -180,6 +185,61 @@ export async function executeJointRecovery(plan: RecoveryPlan,
             && (!node.portableWithdrawal || node.dependsOn.length > 0);
         })) return blockedBeforeDeployment(plan);
         performanceRuntime.signal?.throwIfAborted();
+        if (prepared && checked === plan && joint.declaration) {
+          try {
+            const refreshedPlatforms = new Set<string>();
+            for (const child of children) {
+              if (child.portableGroups.length || child.portableProtectionGroups.length) {
+                const problem = await recheckPortableRecovery(
+                  { ...child, runtime: { ...child.runtime, signal: performanceRuntime.signal } },
+                  child.portableGroups,
+                  undefined,
+                  preparation.catalogReadScope,
+                );
+                if (problem) return blockedBeforeDeployment(plan, pureLockedUserInstall ? diagnostic('operationReviewStale') : problem);
+              }
+              for (const group of child.nativeGroups) {
+                const key = group.preview.operationPlan;
+                const rebuild = pureLockedUserInstall ? prepared.peekRebuildGroup(key) : undefined;
+                const cleanup = pureLockedUninstall ? prepared.peekCleanupGroup(key) : undefined;
+                if (!rebuild && !cleanup?.fullNativeCoverage) return blockedBeforeDeployment(plan);
+                if (cleanup && child.options.ordinaryNativeRemoval) {
+                  await verifyOrdinaryNativeRemovalCatalog({
+                    removal: child.options.ordinaryNativeRemoval,
+                    env: plan.context.env,
+                    runtime: { ...performanceRuntime, catalogReadScope: preparation.catalogReadScope },
+                  });
+                }
+                const context = rebuild?.context ?? cleanup!.nativePreparation.context;
+                const session = rebuild?.context.platformRebuildSession ?? cleanup?.nativePreparation.platformSession;
+                if (!session) return blockedBeforeDeployment(plan);
+                session.updateContext({
+                  ...context,
+                  signal: performanceRuntime.signal,
+                  nativeCliRunner: performanceRuntime.nativeCliRunner ?? context.nativeCliRunner,
+                  awHomeMutationToken: token,
+                  nativeObservationBatch: prepared.batch,
+                  catalogReadScope: preparation.catalogReadScope,
+                });
+                const targets = rebuild ? [...rebuild.preparedTargets.values()].map(({ target }) => target)
+                  : cleanup!.nativePreparation.targets.values();
+                for (const target of targets) {
+                  if (!target.platformDeployment) return blockedBeforeDeployment(plan, diagnostic('operationReviewStale'));
+                  if (!refreshedPlatforms.has(target.identity.platform)) {
+                    refreshedPlatforms.add(target.identity.platform);
+                    prepared.batch.refreshExecutionInspection(target.identity.platform);
+                  }
+                  await target.platformDeployment.verify();
+                }
+              }
+            }
+          } catch (error) {
+            if (recoveryInterruptionCode(error, performanceRuntime.signal)) throw error;
+            return blockedBeforeDeployment(plan, diagnostic('operationReviewStale'));
+          }
+        }
+        performanceRuntime.signal?.throwIfAborted();
+        if (prepared && checked === plan && joint.declaration && !prepared.epochsMatch()) return blockedBeforeDeployment(plan);
         const packageResults: NonNullable<RecoveryReceipt['commandResults']> = [];
         const commandEntries = checked.standaloneCommands?.entries ?? [];
         const commandReferences = [...checked.joint!.snapshot.user.plugins, ...(checked.joint!.snapshot.project?.plugins ?? [])];
@@ -275,52 +335,6 @@ export async function executeJointRecovery(plan: RecoveryPlan,
             child.preferencesEvidence = observationEvidence(committed);
           }
         }
-        if (prepared && checked === plan && declaration) {
-          try {
-            const refreshedPlatforms = new Set<string>();
-            for (const child of children) {
-              if (child.portableGroups.length || child.portableProtectionGroups.length) {
-                const problem = await recheckPortableRecovery(
-                  { ...child, runtime: { ...child.runtime, signal: performanceRuntime.signal } },
-                  child.portableGroups,
-                  undefined,
-                  preparation.catalogReadScope,
-                );
-                if (problem) return blockedBeforeDeployment(plan, problem);
-              }
-              for (const group of child.nativeGroups) {
-                const retained = prepared.peekCleanupGroup(group.preview.operationPlan);
-                if (!retained?.fullNativeCoverage) return blockedBeforeDeployment(plan, diagnostic('operationReviewStale'));
-                if (child.options.ordinaryNativeRemoval) {
-                  await verifyOrdinaryNativeRemovalCatalog({
-                    removal: child.options.ordinaryNativeRemoval,
-                    env: plan.context.env,
-                    runtime: { ...performanceRuntime, catalogReadScope: preparation.catalogReadScope },
-                  });
-                }
-                retained.nativePreparation.platformSession.updateContext({
-                  ...retained.nativePreparation.context,
-                  signal: performanceRuntime.signal,
-                  nativeCliRunner: performanceRuntime.nativeCliRunner ?? retained.nativePreparation.context.nativeCliRunner,
-                  awHomeMutationToken: token,
-                  nativeObservationBatch: prepared.batch,
-                  catalogReadScope: preparation.catalogReadScope,
-                });
-                for (const target of retained.nativePreparation.targets.values()) {
-                  if (!target.platformDeployment) return blockedBeforeDeployment(plan, diagnostic('operationReviewStale'));
-                  if (!refreshedPlatforms.has(target.identity.platform)) {
-                    refreshedPlatforms.add(target.identity.platform);
-                    prepared.batch.refreshExecutionInspection(target.identity.platform);
-                  }
-                  await target.platformDeployment.verify();
-                }
-              }
-            }
-          } catch (error) {
-            if (recoveryInterruptionCode(error, performanceRuntime.signal)) throw error;
-            return blockedBeforeDeployment(plan, diagnostic('operationReviewStale'));
-          }
-        }
         if (declaration) {
           const beforeInputEpoch = awHomeMutationEpoch(token, 'inputs');
           const saved = await writeIntent({ ...plan.options, scope: declaration.scope, token }, declaration.value);
@@ -341,7 +355,8 @@ export async function executeJointRecovery(plan: RecoveryPlan,
             return blockedBeforeDeployment(plan, diagnostic('operationReviewStale'), 'intent');
           }
           if (saved.changed) {
-            prepared?.acceptCommittedInputEpoch(beforeInputEpoch, awHomeMutationEpoch(token, 'inputs'));
+            prepared?.acceptCommittedInputEpoch(beforeInputEpoch, awHomeMutationEpoch(token, 'inputs'),
+              checked === plan && pureLockedUserInstall ? 'all-groups' : 'cleanup-only');
           }
         }
         const results: RecoveryReceipt[] = joint.children.filter((child) => child.blockExecution
