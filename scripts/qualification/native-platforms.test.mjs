@@ -630,9 +630,11 @@ test('Linux private marker row evidence preserves a real missing-marker failure'
   process.env.GITHUB_ACTIONS = 'true'; process.env.AW_NATIVE_QUALIFICATION_PROCESS_NAMES = '1';
   try {
     await publicProcessFixture(async (options) => {
-      const script = "require('node:child_process').spawn(process.execPath,['-e','setTimeout(()=>process.exit(0),1000)'],"
+      // Keep the unmarked child alive across multiple 1000ms marker-scan cycles
+      // so concurrent CI load cannot let it exit between initial and periodic ps scans.
+      const script = "require('node:child_process').spawn(process.execPath,['-e','setTimeout(()=>process.exit(0),4000)'],"
         + "{env:{...process.env,AW_NATIVE_QUALIFICATION_PUBLIC_AW_MARKER:'deliberately-incorrect-marker'},stdio:'ignore'});"
-        + 'setTimeout(()=>process.exit(0),1500);';
+        + 'setTimeout(()=>process.exit(0),6000);';
       await assert.rejects(executePublicAw(nodeLauncher, ['-e', script], options), (error) => {
         assert.match(error.message, /lost its process marker/);
         assert(error.publicAwMarkerRows?.length > 0);
@@ -656,7 +658,7 @@ test('Linux public AW verifies the sentinel and rejects a real unmarked child wi
   await publicProcessFixture(async options => {
     const preload = path.join(options.cwd, 'wrong-marker.cjs');
     await fs.writeFile(preload, `
-      require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{},1800)'], {
+      require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{},4000)'], {
         env: { AW_NATIVE_QUALIFICATION_PUBLIC_AW_MARKER: 'incorrect' }, stdio: 'ignore',
       });
     `);
@@ -682,9 +684,11 @@ test('Linux native Grok diagnostics retain a strict missing-marker failure', {
   process.env.GITHUB_ACTIONS = 'true'; process.env.AW_NATIVE_QUALIFICATION_PROCESS_NAMES = '1';
   try {
     await publicProcessFixture(async (options) => {
-      const script = "require('node:child_process').spawn(process.execPath,['-e','setTimeout(()=>process.exit(0),1000)'],"
+      // Keep the unmarked child alive across multiple 1000ms marker-scan cycles
+      // under concurrent CI load; rejection terminates both processes immediately.
+      const script = "require('node:child_process').spawn(process.execPath,['-e','setTimeout(()=>process.exit(0),4000)'],"
         + "{env:{...process.env,AW_AGENT_SKILL_EVAL_PROCESS_MARKER:'deliberately-incorrect-marker'},stdio:'ignore'});"
-        + 'setTimeout(()=>process.exit(0),1500);';
+        + 'setTimeout(()=>process.exit(0),6000);';
       await assert.rejects(execute(nodeLauncher, ['-e', script], { ...options, nativeClient: 'grok' }), error => {
         assert.match(error.message, /lost its process marker/);
         assert(error.qualificationMarkerRows?.length > 0);
