@@ -546,6 +546,7 @@ describe('phase 3B namespaced runtime stores', () => {
     const capturedInventory = await inventoryCatalogSourceReferences({
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
+      platforms: 'all',
     });
     const runtime = {
       env: isolation.env,
@@ -757,6 +758,7 @@ describe('phase 3B namespaced runtime stores', () => {
     const inventory = await inventoryCatalogSourceReferences({
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
+      platforms: 'all',
     });
     expect(inventory.references).not.toContainEqual(expect.objectContaining({ location: backupPath }));
   });
@@ -840,6 +842,7 @@ describe('phase 3B namespaced runtime stores', () => {
     const inventory = await inventoryCatalogSourceReferences({
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
+      platforms: 'all',
     });
     expect(inventory.references).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: 'namespacedOwner', location: role, sourceId: 'team' }),
@@ -862,6 +865,7 @@ describe('phase 3B namespaced runtime stores', () => {
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
       scope: 'project',
+      platforms: 'all',
     });
     expect(nativeProjectInventory.references).not.toContainEqual(expect.objectContaining({
       location: path.join(projectSkillRoot, '.agent-workflows-owner.json'),
@@ -925,6 +929,7 @@ describe('phase 3B namespaced runtime stores', () => {
     const ordinary = await inventoryCatalogSourceReferences({
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
+      platforms: 'all',
     });
     expect(ordinary.errors).toEqual([]);
     expect(ordinary.references).not.toContainEqual(expect.objectContaining({
@@ -934,6 +939,7 @@ describe('phase 3B namespaced runtime stores', () => {
     const orphanCleanup = await inventoryCatalogSourceReferences({
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
+      platforms: 'all',
     });
     expect(orphanCleanup.errors).toEqual([]);
     expect(orphanCleanup.references).not.toContainEqual(expect.objectContaining({
@@ -1113,6 +1119,7 @@ describe('phase 3B namespaced runtime stores', () => {
     const inventory = await inventoryCatalogSourceReferences({
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
+      platforms: 'all',
     });
     expect(inventory.references).not.toContainEqual(expect.objectContaining({
       kind: 'namespacedConfig',
@@ -1502,6 +1509,7 @@ describe('phase 3B namespaced runtime stores', () => {
     const inventory = await inventoryCatalogSourceReferences({
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
+      platforms: 'all',
     });
     expect(inventory.references).toContainEqual(expect.objectContaining({
       kind: 'namespacedOwner',
@@ -1522,6 +1530,7 @@ describe('phase 3B namespaced runtime stores', () => {
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
       scope: 'project',
+      platforms: 'all',
     });
     expect(nativeProjectInventory.references).not.toContainEqual(expect.objectContaining({
       location: path.join(validRoot, '.agent-workflows-owner.json'),
@@ -1553,6 +1562,7 @@ describe('phase 3B namespaced runtime stores', () => {
     const foreignInventory = await inventoryCatalogSourceReferences({
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
+      platforms: 'all',
     });
     expect(foreignInventory.errors).toEqual([]);
     expect(foreignInventory.references).toContainEqual(expect.objectContaining({
@@ -1576,6 +1586,7 @@ describe('phase 3B namespaced runtime stores', () => {
     const ownedInventory = await inventoryCatalogSourceReferences({
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
+      platforms: 'all',
     });
     expect(ownedInventory.errors).toContainEqual(expect.objectContaining({
       code: 'stateInventoryFailed',
@@ -1777,7 +1788,7 @@ describe('phase 3B namespaced runtime stores', () => {
     const foreign = path.join(path.dirname(copy), 'foreign/keep.txt');
     await fs.outputFile(foreign, 'Foreign content.\n');
     if (missingSource) await fs.remove(component.path);
-    const inventory = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user' });
+    const inventory = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user', platforms: 'all' });
     expect(inventory.errors).toEqual([]);
     const reference = inventory.references.find((entry) => entry.location === path.join(copy, SKILL_OWNER_MARKER));
     expect(reference).toMatchObject({ kind: 'namespacedMarketplace', sourceId: 'team', sourceIdentity: SOURCE_IDENTITY,
@@ -1796,7 +1807,7 @@ describe('phase 3B namespaced runtime stores', () => {
       && entry.ownedComponent.path === component.path)).toHaveLength(missingSource ? 0 : 1);
     expect(await fs.readFile(foreign, 'utf8')).toBe('Foreign content.\n');
     await fs.outputFile(path.join(copy, 'local-data.txt'), 'Keep local data.\n');
-    const changed = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user' });
+    const changed = await inventoryCatalogSourceReferences({ cwd, env, scope: 'user', platforms: 'all' });
     expect(changed.references.some((entry) => entry.location === reference!.location)).toBe(false);
     expect(changed.errors).toContainEqual(expect.objectContaining({ kind: 'nativeOwnerRead', message: expect.stringContaining('nativeCopyContentUnconfirmed') }));
     expect(await fs.readFile(path.join(copy, 'local-data.txt'), 'utf8')).toBe('Keep local data.\n');
@@ -1817,12 +1828,12 @@ describe('phase 3B namespaced runtime stores', () => {
     const installedPlan = installed.operationPlan!.deploymentPlans![0]!;
     const ownCandidates = (inventory: Awaited<ReturnType<typeof inventoryCatalogSourceReferences>>) => inventory.references.filter((reference) =>
       reference.sourceId === 'team' && reference.pluginName === 'demo' && reference.platform === platform && reference.recoveryCandidate);
-    const before = await inventoryCatalogSourceReferences({ cwd, env: runtime.env, scope: 'project' });
+    const before = await inventoryCatalogSourceReferences({ cwd, env: runtime.env, scope: 'project', platforms: 'all' });
     expect(ownCandidates(before).map((reference) => reference.scope)).toEqual(['user']);
     const nativeId = installedPlan.evidence.layout.nativeIdentity.registrationId!;
     if (platform === 'codex') await applyCodexConfigTransactionFile(path.join(cwd, '.codex/config.toml'), { upsertPluginActivations: { [nativeId]: true } });
     else await fs.outputJson(path.join(cwd, '.claude/settings.local.json'), { enabledPlugins: { [nativeId]: true } });
-    const after = await inventoryCatalogSourceReferences({ cwd, env: runtime.env, scope: 'project' });
+    const after = await inventoryCatalogSourceReferences({ cwd, env: runtime.env, scope: 'project', platforms: 'all' });
     expect(ownCandidates(after).map((reference) => reference.scope)).toEqual(['user', 'project']);
     expect(ownCandidates(after).every((reference) => reference.recoveryCandidate!.binding.physicalKey === installedPlan.binding.physicalKey)).toBe(true);
   });

@@ -546,6 +546,7 @@ export async function inspectCatalogSourceImpact(options: {
   const inventory = options.inventory ?? await inventoryCatalogSourceReferences({
     cwd: options.cwd,
     env,
+    platforms: 'all',
     includePlatformHistoricalProjects: true,
   });
   const projectRoot = resolveRepoRootSync(options.cwd);

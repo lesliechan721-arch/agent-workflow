@@ -16,7 +16,7 @@ function assertWritableHomePathForTests(
 
 function absoluteHomePath(value: string, source: string, platform: NodeJS.Platform = process.platform): string {
   const paths = platform === 'win32' ? path.win32 : path.posix;
-  if (!paths.isAbsolute(value) || (platform === 'win32' && /^[\\/](?![\\/])/u.test(value))) {
+  if (!paths.isAbsolute(value) || value.includes('\0') || (platform === 'win32' && /^[\\/](?![\\/])/u.test(value))) {
     throw new Error(`scopeEnvironmentAmbiguous: ${source} must be absolute.`);
   }
   return value;

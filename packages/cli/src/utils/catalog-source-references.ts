@@ -321,6 +321,31 @@ function claudeConsumersFromInstalled(
   return output;
 }
 
+export type InventoryPlatformScope = 'all' | readonly PlatformName[];
+
+export function isPlatformConfigRootError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error instanceof URIError) return true;
+  if (error.message === 'clientConfigRootInvalid') return true;
+  if (error.message.startsWith('scopeEnvironmentAmbiguous: CODEX_HOME ')
+    || error.message.startsWith('scopeEnvironmentAmbiguous: CLAUDE_CONFIG_DIR ')) return true;
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === 'ERR_INVALID_URL' || code === 'ERR_INVALID_FILE_URL_HOST' || code === 'ERR_INVALID_FILE_URL_PATH';
+}
+
+function isExpectedConfigRootFailure(error: unknown): boolean {
+  return isPlatformConfigRootError(error)
+    || (error instanceof Error && error.message.startsWith('scopeEnvironmentAmbiguous:'));
+}
+
+export function normalizeInventoryPlatformScope(platforms: InventoryPlatformScope): ReadonlySet<PlatformName> | null {
+  if (platforms === 'all') return null;
+  if (!Array.isArray(platforms)) {
+    throw new TypeError('inventoryPlatformsRequired: platforms must be "all" or an array of platform names.');
+  }
+  return new Set(platforms);
+}
+
 export interface CatalogSourceReferenceInventory {
   inventorySchemaVersion: 1;
   references: CatalogSourceReference[];
@@ -439,8 +464,9 @@ function inventoryErrorRelevance(
   const safePlatformRoot = (platform: PlatformName): string | null => {
     try {
       return resolvePlatformConfigRoot(platform, { env, cwd });
-    } catch {
-      return null;
+    } catch (error) {
+      if (isExpectedConfigRootFailure(error)) return null;
+      throw error;
     }
   };
   const claudeHome = safePlatformRoot('claude');
@@ -480,12 +506,16 @@ function inventoryError(
 ): CatalogSourceInventoryError {
   const message = error instanceof Error ? error.message : String(error);
   const safeRoot = (resolve: () => string): string[] => {
-    try { return [resolve()]; } catch { return []; }
+    try { return [resolve()]; } catch (rootError) {
+      if (isExpectedConfigRootFailure(rootError)) return [];
+      throw rootError;
+    }
   };
+  const scopedPlatform = relevance && !relevance.global ? relevance.platform : undefined;
   const sensitiveRoots = [
-    ...safeRoot(() => getCodexHome(env)),
-    ...safeRoot(() => getClaudeHome(env)),
-    ...safeRoot(() => resolvePlatformConfigRoot('copilot', { env, cwd })),
+    ...(!scopedPlatform || scopedPlatform === 'codex' ? safeRoot(() => getCodexHome(env)) : []),
+    ...(!scopedPlatform || scopedPlatform === 'claude' ? safeRoot(() => getClaudeHome(env)) : []),
+    ...(!scopedPlatform || scopedPlatform === 'copilot' ? safeRoot(() => resolvePlatformConfigRoot('copilot', { env, cwd })) : []),
     resolveRepoRootSync(cwd),
   ];
   return {
@@ -649,8 +679,12 @@ export async function inventoryLegacyOwnerReferences(options: {
   env?: NodeJS.ProcessEnv;
   scope?: Scope;
   includeProjectAgentSkills?: boolean;
+  platforms?: InventoryPlatformScope;
 }): Promise<CatalogSourceReferenceInventory> {
-  return inventoryLegacyOwnerReferencesWithRepoRoot(options, resolveRepoRootSync(options.cwd));
+  return inventoryLegacyOwnerReferencesWithRepoRoot(
+    { ...options, platforms: options.platforms ?? 'all' },
+    resolveRepoRootSync(options.cwd),
+  );
 }
 
 async function inventoryLegacyOwnerReferencesWithRepoRoot(options: {
@@ -658,18 +692,21 @@ async function inventoryLegacyOwnerReferencesWithRepoRoot(options: {
   env?: NodeJS.ProcessEnv;
   scope?: Scope;
   includeProjectAgentSkills?: boolean;
-  platforms?: readonly PlatformName[];
-}, repoRoot: string): Promise<CatalogSourceReferenceInventory> {
+  platforms: InventoryPlatformScope;
+}, repoRoot: string, cache?: InventoryCallReadCache): Promise<CatalogSourceReferenceInventory> {
   const env = options.env ?? process.env;
   const awHome = resolveAwHome(env);
-  const selected = options.platforms ? new Set(options.platforms) : null;
+  const selected = normalizeInventoryPlatformScope(options.platforms);
   const includeCodex = selected === null || selected.has('codex');
   const includeClaude = selected === null || selected.has('claude');
   const references: CatalogSourceReference[] = [];
   const errors: CatalogSourceInventoryError[] = [];
+  const ctx = { cwd: options.cwd, env };
+  const codexHome = includeCodex ? resolveInventoryPlatformRoot('codex', ctx, errors, cache) : null;
+  const claudeHome = includeClaude ? resolveInventoryPlatformRoot('claude', ctx, errors, cache) : null;
   const skillRoots = new Set([
-    ...(includeCodex ? [path.join(getCodexHome(env), 'skills')] : []),
-    ...(includeClaude ? [path.join(getClaudeHome(env), 'skills')] : []),
+    ...(codexHome ? [path.join(codexHome, 'skills')] : []),
+    ...(claudeHome ? [path.join(claudeHome, 'skills')] : []),
     ...(options.scope !== 'user' && (options.includeProjectAgentSkills ?? options.scope === undefined)
       ? [path.join(repoRoot, '.agents', 'skills')] : []),
     ...(options.scope === 'user' || !includeClaude ? [] : [
@@ -695,8 +732,9 @@ async function inventoryLegacyOwnerReferencesWithRepoRoot(options: {
     references.push(...await findDirectSkillOwnerMarkers(root, errors, env, options.cwd));
   }
   for (const configRoot of [
-    ...(includeCodex ? [getCodexHome(env)] : []),
-    ...(includeClaude ? [getClaudeHome(env), path.join(repoRoot, '.claude')] : []),
+    ...(codexHome ? [codexHome] : []),
+    ...(claudeHome ? [claudeHome] : []),
+    ...(includeClaude ? [path.join(repoRoot, '.claude')] : []),
   ]) {
     references.push(
       ...await findOwnedHeadersInDirectory(path.join(configRoot, 'rules'), new Set(['.md', '.rules']), true, errors, env, options.cwd),
@@ -717,8 +755,8 @@ async function inventoryLegacyOwnerReferencesWithRepoRoot(options: {
         options.cwd,
       )).filter((reference) => reference.kind === 'namespacedOwner'));
     }
-    for (const filePath of [path.join(getCodexHome(env), 'AGENTS.md')]) {
-      const reference = await readOwnedHeaderReference(filePath, false, errors, env, options.cwd);
+    if (codexHome) {
+      const reference = await readOwnedHeaderReference(path.join(codexHome, 'AGENTS.md'), false, errors, env, options.cwd);
       if (reference) references.push(reference);
     }
   }
@@ -1100,6 +1138,8 @@ interface InventoryCallReadCache {
   jsonFile: Map<string, Promise<unknown>>;
   ownedHeaders: Map<string, Promise<{ references: CatalogSourceReference[]; errors: CatalogSourceInventoryError[] }>>;
   canonicalRoot: Map<string, Promise<string>>;
+  platformConfigRoots: Map<PlatformName, string | null>;
+  recordedPlatformRootErrors: Set<PlatformName>;
 }
 
 function createInventoryCallReadCache(): InventoryCallReadCache {
@@ -1108,7 +1148,40 @@ function createInventoryCallReadCache(): InventoryCallReadCache {
     jsonFile: new Map(),
     ownedHeaders: new Map(),
     canonicalRoot: new Map(),
+    platformConfigRoots: new Map(),
+    recordedPlatformRootErrors: new Set(),
   };
+}
+
+function resolveInventoryPlatformRoot(
+  platform: PlatformName,
+  ctx: { cwd: string; env: NodeJS.ProcessEnv },
+  errors: CatalogSourceInventoryError[],
+  cache?: InventoryCallReadCache,
+): string | null {
+  if (cache?.platformConfigRoots.has(platform)) {
+    return cache.platformConfigRoots.get(platform)!;
+  }
+  try {
+    const root = resolvePlatformConfigRoot(platform, ctx);
+    cache?.platformConfigRoots.set(platform, root);
+    return root;
+  } catch (error) {
+    if (!isPlatformConfigRootError(error)) throw error;
+    cache?.platformConfigRoots.set(platform, null);
+    if (!cache || !cache.recordedPlatformRootErrors.has(platform)) {
+      cache?.recordedPlatformRootErrors.add(platform);
+      errors.push(inventoryError(
+        error,
+        path.join(resolveAwHome(ctx.env), 'platforms', platform),
+        'platformConfigRootInvalid',
+        ctx.env,
+        ctx.cwd,
+        { global: false, platform },
+      ));
+    }
+    return null;
+  }
 }
 
 function readCachedCodexConfig(
@@ -1315,13 +1388,15 @@ async function oldMarketplaceReferences(
   cwd: string,
   errors: CatalogSourceInventoryError[],
   includePlatformHistoricalProjects: boolean,
-  repoRoot = resolveRepoRootSync(cwd),
-  platforms?: readonly PlatformName[],
+  repoRoot: string,
+  platforms: InventoryPlatformScope,
+  cache?: InventoryCallReadCache,
 ): Promise<CatalogSourceReference[]> {
-  const selected = platforms ? new Set(platforms) : null;
+  const selected = normalizeInventoryPlatformScope(platforms);
   const includeCodex = selected === null || selected.has('codex');
   const includeClaude = selected === null || selected.has('claude');
   if (!includeCodex && !includeClaude) return [];
+  const ctx = { cwd, env };
   const output: CatalogSourceReference[] = [];
   const marketplacesRoot = path.join(resolveAwHome(env), 'marketplaces');
   const canonicalLegacyRoot = path.join(await canonicalNamespaceRoot(resolveAwHome(env)), 'marketplaces');
@@ -1351,100 +1426,111 @@ async function oldMarketplaceReferences(
   }
 
   if (includeCodex) {
-    const codexPath = path.join(getCodexHome(env), 'config.toml');
-    const codex = await inventoryRead({
-      operation: () => readCodexConfigFile(codexPath), absent: null, errors,
-      location: codexPath, kind: 'nativeStateRead', env, cwd,
-    });
-    const codexAw = codex?.snapshot.marketplaces.aw;
-    const codexAwIsNamespaced = [...namespacedPrimaryRoots].some((root) => isCanonicalCodexMarketplaceRegistration(codexAw, root));
-    if (codex && (Object.hasOwn(codex.snapshot.marketplaces, 'aw') || Object.keys(codex.snapshot.plugins).some(isAwPluginConsumerKey))
-      && !codexAwIsNamespaced) {
-      output.push({ kind: 'legacyMarketplace', location: codexPath });
-      for (const pluginId of Object.keys(codex.snapshot.plugins)) {
-        const pluginName = pluginNameFromMarketplaceId(pluginId, 'aw');
-        if (pluginName) output.push({
-          kind: 'legacyMarketplace',
-          location: codexPath,
-          pluginName,
-          platform: 'codex',
-          scope: 'user',
-        });
+    const codexHome = resolveInventoryPlatformRoot('codex', ctx, errors, cache);
+    if (codexHome) {
+      const codexPath = path.join(codexHome, 'config.toml');
+      const codex = await inventoryRead({
+        operation: () => readCodexConfigFile(codexPath), absent: null, errors,
+        location: codexPath, kind: 'nativeStateRead', env, cwd,
+        relevance: { global: false, platform: 'codex', scope: 'user' },
+      });
+      const codexAw = codex?.snapshot.marketplaces.aw;
+      const codexAwIsNamespaced = [...namespacedPrimaryRoots].some((root) => isCanonicalCodexMarketplaceRegistration(codexAw, root));
+      if (codex && (Object.hasOwn(codex.snapshot.marketplaces, 'aw') || Object.keys(codex.snapshot.plugins).some(isAwPluginConsumerKey))
+        && !codexAwIsNamespaced) {
+        output.push({ kind: 'legacyMarketplace', location: codexPath });
+        for (const pluginId of Object.keys(codex.snapshot.plugins)) {
+          const pluginName = pluginNameFromMarketplaceId(pluginId, 'aw');
+          if (pluginName) output.push({
+            kind: 'legacyMarketplace',
+            location: codexPath,
+            pluginName,
+            platform: 'codex',
+            scope: 'user',
+          });
+        }
       }
     }
   }
 
   if (includeClaude) {
-    const claudeHome = getClaudeHome(env);
-    const claudeSettingsPath = path.join(claudeHome, 'settings.json');
-    const claudeKnownPath = path.join(claudeHome, 'plugins', 'known_marketplaces.json');
-    const claudeInstalledPath = path.join(claudeHome, 'plugins', 'installed_plugins.json');
-    const settings = await inventoryRead({
-      operation: () => readClaudeSettings(claudeSettingsPath), absent: null, errors,
-      location: claudeSettingsPath, kind: 'nativeStateRead', env, cwd,
-    });
-    const known = await inventoryRead({
-      operation: () => readJsonFileIfExists<Record<string, unknown>>(claudeKnownPath), absent: null, errors,
-      location: claudeKnownPath, kind: 'nativeStateRead', env, cwd,
-    });
-    const declarationPaths = [
-      (settings?.extraKnownMarketplaces as Record<string, unknown> | undefined)?.aw,
-      known?.aw,
-      isRecord(known?.marketplaces) ? known.marketplaces.aw : undefined,
-    ].flatMap((value) => collectMarketplaceDeclarationPaths(value));
-    const claudeAwIsNamespaced = declarationPaths.length > 0
-      && declarationPaths.every((entry) => namespacedPrimaryRoots.has(path.normalize(entry)));
-    if ((
-      settings && (Object.hasOwn(settings.extraKnownMarketplaces ?? {}, 'aw')
-      || Object.entries(settings.enabledPlugins ?? {}).some(([key, enabled]) => isAwPluginConsumerKey(key) && enabled !== false)
-      || hasAwPluginConsumerKeys(settings.plugins?.installed)
-      || hasClaudeMarketplaceConsumer(settings.plugins?.installed))
-    ) && !claudeAwIsNamespaced) {
-      output.push({ kind: 'legacyMarketplace', location: claudeSettingsPath });
-      for (const consumer of claudeConsumersFromSettings(settings as unknown as Record<string, unknown>, 'aw', 'user')) {
-        if (consumer.disabledNativeActivation) continue;
-        output.push({ kind: 'legacyMarketplace', location: claudeSettingsPath, ...consumer });
-      }
-    }
-
-    if (known && (
-      Object.hasOwn(known, 'aw')
-      || (isRecord(known.marketplaces) && Object.hasOwn(known.marketplaces, 'aw'))
-      || hasClaudeMarketplaceConsumer(known)
-    ) && !claudeAwIsNamespaced) {
-      output.push({ kind: 'legacyMarketplace', location: claudeKnownPath });
-    }
-    const installed = await inventoryRead({
-      operation: () => readJsonFileIfExists<Record<string, unknown>>(claudeInstalledPath), absent: null, errors,
-      location: claudeInstalledPath, kind: 'nativeStateRead', env, cwd,
-    });
-    if (installed && (
-      hasAwPluginConsumerKeys(installed.plugins)
-      || hasClaudeMarketplaceConsumer(installed.plugins)
-    ) && !claudeAwIsNamespaced) {
-      output.push({ kind: 'legacyMarketplace', location: claudeInstalledPath });
-      const canonicalProjectRoot = await inventoryRead({
-        operation: () => fs.realpath(repoRoot),
-        absent: path.resolve(repoRoot), errors,
-        location: repoRoot, kind: 'projectRootRead', env, cwd,
+    const claudeHome = resolveInventoryPlatformRoot('claude', ctx, errors, cache);
+    let claudeAwIsNamespaced = false;
+    if (claudeHome) {
+      const claudeSettingsPath = path.join(claudeHome, 'settings.json');
+      const claudeKnownPath = path.join(claudeHome, 'plugins', 'known_marketplaces.json');
+      const claudeInstalledPath = path.join(claudeHome, 'plugins', 'installed_plugins.json');
+      const settings = await inventoryRead({
+        operation: () => readClaudeSettings(claudeSettingsPath), absent: null, errors,
+        location: claudeSettingsPath, kind: 'nativeStateRead', env, cwd,
+        relevance: { global: false, platform: 'claude', scope: 'user' },
       });
-      try {
-        for (const consumer of claudeConsumersFromInstalled(
-          installed,
-          'aw',
-          path.normalize(canonicalProjectRoot),
-          includePlatformHistoricalProjects,
-        )) {
-          output.push({ kind: 'legacyMarketplace', location: claudeInstalledPath, ...consumer });
+      const known = await inventoryRead({
+        operation: () => readJsonFileIfExists<Record<string, unknown>>(claudeKnownPath), absent: null, errors,
+        location: claudeKnownPath, kind: 'nativeStateRead', env, cwd,
+        relevance: { global: false, platform: 'claude' },
+      });
+      const declarationPaths = [
+        (settings?.extraKnownMarketplaces as Record<string, unknown> | undefined)?.aw,
+        known?.aw,
+        isRecord(known?.marketplaces) ? known.marketplaces.aw : undefined,
+      ].flatMap((value) => collectMarketplaceDeclarationPaths(value));
+      claudeAwIsNamespaced = declarationPaths.length > 0
+        && declarationPaths.every((entry) => namespacedPrimaryRoots.has(path.normalize(entry)));
+      if ((
+        settings && (Object.hasOwn(settings.extraKnownMarketplaces ?? {}, 'aw')
+        || Object.entries(settings.enabledPlugins ?? {}).some(([key, enabled]) => isAwPluginConsumerKey(key) && enabled !== false)
+        || hasAwPluginConsumerKeys(settings.plugins?.installed)
+        || hasClaudeMarketplaceConsumer(settings.plugins?.installed))
+      ) && !claudeAwIsNamespaced) {
+        output.push({ kind: 'legacyMarketplace', location: claudeSettingsPath });
+        for (const consumer of claudeConsumersFromSettings(settings as unknown as Record<string, unknown>, 'aw', 'user')) {
+          if (consumer.disabledNativeActivation) continue;
+          output.push({ kind: 'legacyMarketplace', location: claudeSettingsPath, ...consumer });
         }
-      } catch (error) {
-        errors.push(inventoryError(error, claudeInstalledPath, 'nativeStateRead', env, cwd));
+      }
+
+      if (known && (
+        Object.hasOwn(known, 'aw')
+        || (isRecord(known.marketplaces) && Object.hasOwn(known.marketplaces, 'aw'))
+        || hasClaudeMarketplaceConsumer(known)
+      ) && !claudeAwIsNamespaced) {
+        output.push({ kind: 'legacyMarketplace', location: claudeKnownPath });
+      }
+      const installed = await inventoryRead({
+        operation: () => readJsonFileIfExists<Record<string, unknown>>(claudeInstalledPath), absent: null, errors,
+        location: claudeInstalledPath, kind: 'nativeStateRead', env, cwd,
+        relevance: { global: false, platform: 'claude' },
+      });
+      if (installed && (
+        hasAwPluginConsumerKeys(installed.plugins)
+        || hasClaudeMarketplaceConsumer(installed.plugins)
+      ) && !claudeAwIsNamespaced) {
+        output.push({ kind: 'legacyMarketplace', location: claudeInstalledPath });
+        const canonicalProjectRoot = await inventoryRead({
+          operation: () => fs.realpath(repoRoot),
+          absent: path.resolve(repoRoot), errors,
+          location: repoRoot, kind: 'projectRootRead', env, cwd,
+        });
+        try {
+          for (const consumer of claudeConsumersFromInstalled(
+            installed,
+            'aw',
+            path.normalize(canonicalProjectRoot),
+            includePlatformHistoricalProjects,
+          )) {
+            output.push({ kind: 'legacyMarketplace', location: claudeInstalledPath, ...consumer });
+          }
+        } catch (error) {
+          errors.push(inventoryError(error, claudeInstalledPath, 'nativeStateRead', env, cwd));
+        }
       }
     }
     const projectSettingsPath = path.join(repoRoot, '.claude', 'settings.json');
     const projectSettings = await inventoryRead({
       operation: () => readJsonFileIfExists<Record<string, unknown>>(projectSettingsPath), absent: null, errors,
       location: projectSettingsPath, kind: 'nativeStateRead', env, cwd,
+      relevance: { global: false, platform: 'claude', scope: 'project' },
     });
     if (!claudeAwIsNamespaced) {
       for (const consumer of claudeConsumersFromSettings(projectSettings, 'aw', 'project')) {
@@ -1502,13 +1588,18 @@ async function managedMarketplaceDirectories(
   awRoot: string,
   cwd: string,
   env: NodeJS.ProcessEnv,
-  platforms?: readonly PlatformName[],
+  platforms: InventoryPlatformScope,
+  errors: CatalogSourceInventoryError[],
+  cache?: InventoryCallReadCache,
 ): Promise<Map<MarketplacePlatform, string>> {
-  const selected = platforms ? new Set(platforms) : null;
+  const selected = normalizeInventoryPlatformScope(platforms);
   const directories = new Map<MarketplacePlatform, string>();
+  const ctx = { cwd, env };
   for (const platform of MARKETPLACE_PLATFORMS) {
     if (selected && !selected.has(platform)) continue;
-    const configRoot = await canonicalNamespaceRoot(resolvePlatformConfigRoot(platform, { cwd, env }));
+    const rawRoot = resolveInventoryPlatformRoot(platform, ctx, errors, cache);
+    if (!rawRoot) continue;
+    const configRoot = await canonicalNamespaceRoot(rawRoot);
     directories.set(platform, path.join(getManagedPlatformRoot(awRoot, platform, `${platform}-marketplace`, configRoot), 'marketplaces'));
   }
   return directories;
@@ -1590,7 +1681,9 @@ async function observedProjectReference(options: {
       && supplementKeys.has(identity.physicalKey);
   })) return true;
   if (binding.platform !== 'claude' || !layout.marketplaceName) return false;
-  const installedPath = path.join(resolvePlatformConfigRoot('claude', { cwd, env }), 'plugins/installed_plugins.json');
+  const claudeHome = resolveInventoryPlatformRoot('claude', { cwd, env }, errors, cache);
+  if (!claudeHome) return false;
+  const installedPath = path.join(claudeHome, 'plugins/installed_plugins.json');
   return inventoryRead({ errors, env, cwd, location: installedPath, kind: 'nativeProjectRegistrationRead', absent: false,
     operation: async () => {
       const value = await readCachedJsonFile<Record<string, unknown>>(installedPath, cache) ?? null;
@@ -1626,12 +1719,12 @@ async function verifyOrdinaryPackageTree(root: string): Promise<void> {
 }
 
 async function nativeOwnedReferences(options: { cwd: string; env: NodeJS.ProcessEnv; scope?: Scope;
-  platforms?: readonly PlatformName[]; strictPermissionOwnership?: boolean;
+  platforms: InventoryPlatformScope; strictPermissionOwnership?: boolean;
   repoRoot?: string; collectPathEvidence?: boolean; nativePathEvidencePlugins?: ReadonlySet<string>; observationPlugins?: ReadonlySet<string> },
   errors: CatalogSourceInventoryError[], cache?: InventoryCallReadCache): Promise<CatalogSourceReference[]> {
   const references: CatalogSourceReference[] = [];
   const ctx = { cwd: options.cwd, env: options.env };
-  const selected = options.platforms ? new Set(options.platforms) : null;
+  const selected = normalizeInventoryPlatformScope(options.platforms);
   const includePlatform = (platform: PlatformName): boolean => selected === null || selected.has(platform);
   const nativePlatforms = NATIVE_PLATFORM_TARGETS.filter(includePlatform);
   const projectRoot = canonicalizePathThroughExistingAncestorSync(options.repoRoot ?? resolveRepoRootSync(options.cwd));
@@ -1639,7 +1732,8 @@ async function nativeOwnedReferences(options: { cwd: string; env: NodeJS.Process
   const add = (root: string, platform: PlatformName, scope: Scope, route: InstallRoute, hostRoot: string, managed = false, sourceId?: string) =>
     roots.set(root, { platform, scope, route, hostRoot, managed, sourceId });
   for (const platform of nativePlatforms) {
-    const hostRoot = resolvePlatformConfigRoot(platform, ctx);
+    const hostRoot = resolveInventoryPlatformRoot(platform, ctx, errors, cache);
+    if (!hostRoot) continue;
     if (platform === 'opencode' || platform === 'antigravity') add(path.join(hostRoot, 'plugins'), platform, 'user', `${platform}-directory`, hostRoot);
     if (platform === 'pi') add(path.join(hostRoot, 'aw-packages'), platform, 'user', 'pi-package', hostRoot);
     if (options.scope !== 'user') {
@@ -1658,6 +1752,8 @@ async function nativeOwnedReferences(options: { cwd: string; env: NodeJS.Process
       const route: Partial<Record<PlatformName, InstallRoute>> = { codex: 'codex-marketplace', claude: 'claude-marketplace',
         copilot: 'copilot-marketplace', antigravity: 'antigravity-cli', grok: 'grok-cli' };
       if (!route[platform]) continue;
+      const hostRoot = resolveInventoryPlatformRoot(platform, ctx, errors, cache);
+      if (!hostRoot) continue;
       for (const namespace of namespaces) {
         if (!namespace.isDirectory() || namespace.isSymbolicLink() || namespace.name === 'permission-ownership') continue;
         const base = path.join(managed, platform, namespace.name);
@@ -1665,7 +1761,7 @@ async function nativeOwnedReferences(options: { cwd: string; env: NodeJS.Process
         const sources = await inventoryCanonicalDirectoryEntries({ location: sourcesRoot, kind: 'nativeSourceRead', errors, env: options.env, cwd: options.cwd });
         for (const source of sources) if (source.isDirectory() && !source.isSymbolicLink()) {
           add(path.join(sourcesRoot, source.name, ...(['codex', 'claude', 'copilot'].includes(platform) ? ['plugins'] : [])),
-            platform, 'user', route[platform]!, resolvePlatformConfigRoot(platform, ctx), true, source.name);
+            platform, 'user', route[platform]!, hostRoot, true, source.name);
         }
       }
     }
@@ -1793,8 +1889,15 @@ async function nativeOwnedReferences(options: { cwd: string; env: NodeJS.Process
   for (const scope of options.scope === 'user' ? ['user'] as const : ['user', 'project'] as const) {
     for (const platform of (['opencode', 'antigravity', 'grok'] as const).filter(includePlatform)) {
       const permissions = await inventoryRead({
-        operation: () => offlinePermissionComponents(ctx, scope === 'project' ? projectRoot : undefined, platform,
-          { strict: options.strictPermissionOwnership }),
+        operation: async () => {
+          try {
+            return await offlinePermissionComponents(ctx, scope === 'project' ? projectRoot : undefined, platform,
+              { strict: options.strictPermissionOwnership });
+          } catch (error) {
+            if (isPlatformConfigRootError(error) && cache?.recordedPlatformRootErrors.has(platform)) return [];
+            throw error;
+          }
+        },
         absent: [], errors, cwd: options.cwd, env: options.env, location: path.join(resolveAwHome(options.env), 'platforms', platform, 'permission-ownership'),
         kind: 'permissionOwnershipRead', relevance: { global: false, platform, scope },
       });
@@ -1803,8 +1906,12 @@ async function nativeOwnedReferences(options: { cwd: string; env: NodeJS.Process
         platform, scope, ownedComponent: component });
     }
     if (includePlatform('grok')) {
-      const root = scope === 'user' ? path.join(resolvePlatformConfigRoot('grok', ctx), 'rules') : path.join(projectRoot, '.grok/rules');
-      references.push(...await findOwnedHeadersInDirectory(root, new Set(['.md', '.rules']), false, errors, options.env, options.cwd));
+      const grokBase = scope === 'user'
+        ? resolveInventoryPlatformRoot('grok', ctx, errors, cache)
+        : path.join(projectRoot, '.grok');
+      if (grokBase) {
+        references.push(...await findOwnedHeadersInDirectory(path.join(grokBase, 'rules'), new Set(['.md', '.rules']), false, errors, options.env, options.cwd));
+      }
     }
   }
   return references;
@@ -1814,7 +1921,7 @@ export async function inventoryCatalogSourceReferences(options: {
   cwd: string;
   env?: NodeJS.ProcessEnv;
   scope?: Scope;
-  platforms?: readonly PlatformName[];
+  platforms: InventoryPlatformScope;
   strictPermissionOwnership?: boolean;
   includeProjectAgentSkills?: boolean;
   includePlatformHistoricalProjects?: boolean;
@@ -1946,14 +2053,16 @@ export async function inventoryCatalogSourceReferences(options: {
       }
     }
   }
-  const selectedPlatforms = options.platforms ? new Set(options.platforms) : null;
+  const selectedPlatforms = normalizeInventoryPlatformScope(options.platforms);
   const includePlatform = (platform: PlatformName): boolean => selectedPlatforms === null || selectedPlatforms.has(platform);
   const includeCodex = includePlatform('codex');
   const includeClaude = includePlatform('claude');
   const includeCopilot = includePlatform('copilot');
-  const codexConfigPath = includeCodex ? path.join(getCodexHome(env), 'config.toml') : null;
+  const inventoryCtx = { cwd: options.cwd, env };
+  const codexHome = includeCodex ? resolveInventoryPlatformRoot('codex', inventoryCtx, errors, callCache) : null;
+  const codexConfigPath = codexHome ? path.join(codexHome, 'config.toml') : null;
   const projectCodexConfigPath = includeCodex ? path.join(repoRoot, '.codex', 'config.toml') : null;
-  const claudeHome = includeClaude ? getClaudeHome(env) : null;
+  const claudeHome = includeClaude ? resolveInventoryPlatformRoot('claude', inventoryCtx, errors, callCache) : null;
   const userClaudeSettingsPath = claudeHome ? path.join(claudeHome, 'settings.json') : null;
   const projectClaudeSettingsPath = includeClaude ? path.join(repoRoot, '.claude', 'settings.json') : null;
   const projectClaudeLocalSettingsPath = includeClaude ? path.join(repoRoot, '.claude', 'settings.local.json') : null;
@@ -1980,23 +2089,27 @@ export async function inventoryCatalogSourceReferences(options: {
     projectClaudeLocalSettings,
   ] = await Promise.all([
     nativeOwnedReferences({ ...options, env, repoRoot }, nativeErrors, callCache),
-    inventoryLegacyOwnerReferencesWithRepoRoot(options, repoRoot),
+    inventoryLegacyOwnerReferencesWithRepoRoot(options, repoRoot, callCache),
     Promise.all([
       codexConfigPath ? inventoryRead({
         operation: () => codexSharedOwnerReferences(codexConfigPath, 'user', sharedOwnerErrors, env, options.cwd, callCache),
         absent: [], errors: sharedOwnerErrors, location: codexConfigPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+        relevance: { global: false, platform: 'codex', scope: 'user' },
       }) : Promise.resolve([]),
       userClaudeSettingsPath ? inventoryRead({
         operation: () => claudeSharedOwnerReferences(userClaudeSettingsPath, 'user', sharedOwnerErrors, env, options.cwd, callCache),
         absent: [], errors: sharedOwnerErrors, location: userClaudeSettingsPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+        relevance: { global: false, platform: 'claude', scope: 'user' },
       }) : Promise.resolve([]),
       projectCodexConfigPath ? inventoryRead({
         operation: () => codexSharedOwnerReferences(projectCodexConfigPath, 'project', sharedOwnerErrors, env, options.cwd, callCache),
         absent: [], errors: sharedOwnerErrors, location: projectCodexConfigPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+        relevance: { global: false, platform: 'codex', scope: 'project' },
       }) : Promise.resolve([]),
       projectClaudeLocalSettingsPath ? inventoryRead({
         operation: () => claudeSharedOwnerReferences(projectClaudeLocalSettingsPath, 'project', sharedOwnerErrors, env, options.cwd, callCache),
         absent: [], errors: sharedOwnerErrors, location: projectClaudeLocalSettingsPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+        relevance: { global: false, platform: 'claude', scope: 'project' },
       }) : Promise.resolve([]),
     ]),
     oldMarketplaceReferences(
@@ -2006,30 +2119,37 @@ export async function inventoryCatalogSourceReferences(options: {
       options.includePlatformHistoricalProjects === true,
       repoRoot,
       options.platforms,
+      callCache,
     ),
     codexConfigPath ? inventoryRead({
       operation: () => readCachedCodexConfig(codexConfigPath, callCache), absent: null, errors: hostStateErrors,
       location: codexConfigPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+      relevance: { global: false, platform: 'codex', scope: 'user' },
     }) : Promise.resolve(null),
     projectCodexConfigPath ? inventoryRead({
       operation: () => readCachedCodexConfig(projectCodexConfigPath, callCache), absent: null, errors: hostStateErrors,
       location: projectCodexConfigPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+      relevance: { global: false, platform: 'codex', scope: 'project' },
     }) : Promise.resolve(null),
     userClaudeSettingsPath ? inventoryRead({
       operation: () => readCachedJsonFile<Record<string, unknown>>(userClaudeSettingsPath, callCache), absent: null, errors: hostStateErrors,
       location: userClaudeSettingsPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+      relevance: { global: false, platform: 'claude', scope: 'user' },
     }) : Promise.resolve(null),
     projectClaudeSettingsPath ? inventoryRead({
       operation: () => readCachedJsonFile<Record<string, unknown>>(projectClaudeSettingsPath, callCache), absent: null, errors: hostStateErrors,
       location: projectClaudeSettingsPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+      relevance: { global: false, platform: 'claude', scope: 'project' },
     }) : Promise.resolve(null),
     claudeKnownPath ? inventoryRead({
       operation: () => readCachedJsonFile<Record<string, unknown>>(claudeKnownPath, callCache), absent: null, errors: hostStateErrors,
       location: claudeKnownPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+      relevance: { global: false, platform: 'claude' },
     }) : Promise.resolve(null),
     claudeInstalledPath ? inventoryRead({
       operation: () => readCachedJsonFile<Record<string, unknown>>(claudeInstalledPath, callCache), absent: null, errors: hostStateErrors,
       location: claudeInstalledPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+      relevance: { global: false, platform: 'claude' },
     }) : Promise.resolve(null),
     inventoryCanonicalDirectoryEntries({
       errors: hostStateErrors, location: marketplacesRoot, kind: 'marketplaceDirectoryRead', env, cwd: options.cwd,
@@ -2038,6 +2158,7 @@ export async function inventoryCatalogSourceReferences(options: {
     projectClaudeLocalSettingsPath ? inventoryRead({
       operation: () => readCachedJsonFile<Record<string, unknown>>(projectClaudeLocalSettingsPath, callCache), absent: null, errors: hostStateErrors,
       location: projectClaudeLocalSettingsPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+      relevance: { global: false, platform: 'claude', scope: 'project' },
     }) : Promise.resolve(null),
   ]);
   references.push(...nativeRefs);
@@ -2049,23 +2170,29 @@ export async function inventoryCatalogSourceReferences(options: {
   references.push(...oldMarketplaceRefs);
   errors.push(...oldMarketplaceErrors);
   errors.push(...hostStateErrors);
-  const managedDirectories = await managedMarketplaceDirectories(canonicalAwRoot, options.cwd, env, options.platforms);
+  const managedDirectories = await managedMarketplaceDirectories(canonicalAwRoot, options.cwd, env, options.platforms, errors, callCache);
   const canonicalLegacyRoot = path.join(canonicalAwRoot, 'marketplaces');
   const nativeConsumers: CatalogSourceReference[] = [];
   const addConsumer = (location: string, marketplaceName: string, consumer: NativeMarketplaceConsumer): void => {
     nativeConsumers.push({ kind: 'namespacedMarketplace', location, marketplaceName, ...consumer });
   };
+  const copilotConsumerEntries = includeCopilot
+    ? (await Promise.all((['user', 'project'] as const).map(async (scope) => {
+        const copilotRoot = scope === 'user'
+          ? resolveInventoryPlatformRoot('copilot', inventoryCtx, errors, callCache)
+          : path.join(repoRoot, '.github', 'copilot');
+        if (!copilotRoot) return null;
+        const location = path.join(copilotRoot, scope === 'user' ? 'settings.json' : 'settings.local.json');
+        const plugins = await inventoryRead({ operation: () => readEnabledPluginsInventory(location), absent: {}, errors,
+          location, kind: 'nativeStateRead', env, cwd: options.cwd,
+          relevance: { global: false, platform: 'copilot', scope } });
+        return [location, plugins, 'copilot', scope] as const;
+      }))).filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+    : [];
   for (const [location, plugins, platform, scope] of [
     ...(codexConfigPath ? [[codexConfigPath, codexConfig?.snapshot.plugins ?? {}, 'codex', 'user'] as const] : []),
     ...(projectCodexConfigPath ? [[projectCodexConfigPath, projectCodexConfig?.snapshot.plugins ?? {}, 'codex', 'project'] as const] : []),
-    ...(includeCopilot ? await Promise.all((['user', 'project'] as const).map(async (scope) => {
-      const location = scope === 'user'
-        ? path.join(resolvePlatformConfigRoot('copilot', { cwd: options.cwd, env }), 'settings.json')
-        : path.join(repoRoot, '.github', 'copilot', 'settings.local.json');
-      const plugins = await inventoryRead({ operation: () => readEnabledPluginsInventory(location), absent: {}, errors,
-        location, kind: 'nativeStateRead', env, cwd: options.cwd });
-      return [location, plugins, 'copilot', scope] as const;
-    })) : []),
+    ...copilotConsumerEntries,
   ] as const) {
     for (const pluginId of Object.keys(plugins)) {
       const marketplaceName = pluginMarketplaceName(pluginId);
@@ -2076,9 +2203,9 @@ export async function inventoryCatalogSourceReferences(options: {
   }
   if (includeClaude) {
     for (const [location, settings, scope] of [
-      [userClaudeSettingsPath!, userClaudeSettings, 'user'],
-      [projectClaudeSettingsPath!, projectClaudeSettings, 'project'],
-      [projectClaudeLocalSettingsPath!, projectClaudeLocalSettings, 'project'],
+      ...(userClaudeSettingsPath ? [[userClaudeSettingsPath, userClaudeSettings, 'user'] as const] : []),
+      [projectClaudeSettingsPath!, projectClaudeSettings, 'project'] as const,
+      [projectClaudeLocalSettingsPath!, projectClaudeLocalSettings, 'project'] as const,
     ] as const) {
       if (!settings) continue;
       const installed = isRecord(settings.plugins) && isRecord(settings.plugins.installed) ? settings.plugins.installed : {};
@@ -2088,20 +2215,22 @@ export async function inventoryCatalogSourceReferences(options: {
       ].filter((name): name is string => !!name));
       for (const name of names) for (const consumer of claudeConsumersFromSettings(settings, name, scope)) addConsumer(location, name, consumer);
     }
-    const installedClaudeNames = new Set<string>();
-    if (isRecord(claudeInstalled?.plugins)) for (const [id, raw] of Object.entries(claudeInstalled.plugins)) {
-      const name = pluginMarketplaceName(id);
-      if (name) installedClaudeNames.add(name);
-      for (const entry of Array.isArray(raw) ? raw : [raw]) {
-        if (isRecord(entry) && typeof entry.marketplace === 'string') installedClaudeNames.add(entry.marketplace);
+    if (claudeInstalledPath) {
+      const installedClaudeNames = new Set<string>();
+      if (isRecord(claudeInstalled?.plugins)) for (const [id, raw] of Object.entries(claudeInstalled.plugins)) {
+        const name = pluginMarketplaceName(id);
+        if (name) installedClaudeNames.add(name);
+        for (const entry of Array.isArray(raw) ? raw : [raw]) {
+          if (isRecord(entry) && typeof entry.marketplace === 'string') installedClaudeNames.add(entry.marketplace);
+        }
       }
-    }
-    try {
-      if (installedClaudeNames.size === 0) claudeConsumersFromInstalled(claudeInstalled, '', path.normalize(canonicalProjectRoot));
-      for (const name of installedClaudeNames) for (const consumer of claudeConsumersFromInstalled(claudeInstalled, name,
-        path.normalize(canonicalProjectRoot), options.includePlatformHistoricalProjects === true, true)) addConsumer(claudeInstalledPath!, name, consumer);
-    } catch (error) {
-      errors.push(inventoryError(error, claudeInstalledPath!, 'nativeStateRead', env, options.cwd));
+      try {
+        if (installedClaudeNames.size === 0) claudeConsumersFromInstalled(claudeInstalled, '', path.normalize(canonicalProjectRoot));
+        for (const name of installedClaudeNames) for (const consumer of claudeConsumersFromInstalled(claudeInstalled, name,
+          path.normalize(canonicalProjectRoot), options.includePlatformHistoricalProjects === true, true)) addConsumer(claudeInstalledPath, name, consumer);
+      } catch (error) {
+        errors.push(inventoryError(error, claudeInstalledPath, 'nativeStateRead', env, options.cwd));
+      }
     }
   }
   references.push(...nativeConsumers);
@@ -2111,16 +2240,18 @@ export async function inventoryCatalogSourceReferences(options: {
   const registrations: CatalogSourceReference[] = [];
   const appendRegistration = (platform: MarketplacePlatform, location: string, marketplaceName: string,
     registrationPath: string | null, scope?: Scope): void => {
+    const managedDirectory = managedDirectories.get(platform);
     const sourceId = registrationPath
       ? (sourceIdFromCanonicalMarketplacePath(registrationPath, canonicalLegacyRoot)
-        ?? sourceIdFromCanonicalMarketplacePath(registrationPath, managedDirectories.get(platform)!))
+        ?? (managedDirectory ? sourceIdFromCanonicalMarketplacePath(registrationPath, managedDirectory) : null))
       : null;
     registrations.push({ kind: 'namespacedMarketplace', location, platform, marketplaceName,
       ...(sourceId ? { sourceId } : {}), ...(scope ? { scope } : {}), marketplaceRegistrationPath: registrationPath });
   };
   if (includeCodex) {
     for (const [location, config, scope] of [
-      [codexConfigPath!, codexConfig, 'user'], [projectCodexConfigPath!, projectCodexConfig, 'project'],
+      ...(codexConfigPath ? [[codexConfigPath, codexConfig, 'user'] as const] : []),
+      [projectCodexConfigPath!, projectCodexConfig, 'project'] as const,
     ] as const) {
       for (const [name, marketplace] of Object.entries(config?.snapshot.marketplaces ?? {})) {
         const source = marketplace.sourceType === 'local' && !marketplace.sourcePointsToManifest ? marketplace.source : undefined;
@@ -2130,10 +2261,13 @@ export async function inventoryCatalogSourceReferences(options: {
   }
   if (includeClaude) {
     for (const [location, declarations, scope] of [
-      [userClaudeSettingsPath!, userClaudeSettings?.extraKnownMarketplaces, 'user'],
-      [projectClaudeSettingsPath!, projectClaudeSettings?.extraKnownMarketplaces, 'project'],
-      [projectClaudeLocalSettingsPath!, projectClaudeLocalSettings?.extraKnownMarketplaces, 'project'],
-      [claudeKnownPath!, claudeKnown, undefined], [claudeKnownPath!, claudeKnown?.marketplaces, undefined],
+      ...(userClaudeSettingsPath ? [[userClaudeSettingsPath, userClaudeSettings?.extraKnownMarketplaces, 'user'] as const] : []),
+      [projectClaudeSettingsPath!, projectClaudeSettings?.extraKnownMarketplaces, 'project'] as const,
+      [projectClaudeLocalSettingsPath!, projectClaudeLocalSettings?.extraKnownMarketplaces, 'project'] as const,
+      ...(claudeKnownPath ? [
+        [claudeKnownPath, claudeKnown, undefined] as const,
+        [claudeKnownPath, claudeKnown?.marketplaces, undefined] as const,
+      ] : []),
     ] as const) {
       if (!isRecord(declarations)) continue;
       for (const [name, declaration] of Object.entries(declarations)) {

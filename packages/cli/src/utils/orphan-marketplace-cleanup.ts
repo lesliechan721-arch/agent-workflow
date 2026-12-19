@@ -172,6 +172,7 @@ export async function cleanupOrphanNamespacedMarketplaceRoot(options: {
   const inventory = await inventoryCatalogSourceReferences({
     cwd: options.cwd,
     env: options.env,
+    platforms: 'all',
   });
   try {
     assertCatalogSourceInventoryComplete(inventory);

@@ -131,7 +131,7 @@ describe('five namespaced write commands', () => {
     const active = await resolveActiveCatalogGeneration({ sourceId: 'team', env });
     const options = { scope, cwd, env, selector: 'team/demo', targets: ['codex'] };
     const review = await prepareRetire(options, runtime);
-    const inventory = await inventoryCatalogSourceReferences({ cwd, env, scope });
+    const inventory = await inventoryCatalogSourceReferences({ cwd, env, scope, platforms: 'all' });
     const outputReview = await inspectRemovedPluginCleanup({
       scope, cwd, env, inventory, pluginId: 'team/demo', nativeCliRunner: runtime.nativeCliRunner,
     });
@@ -185,7 +185,7 @@ describe('five namespaced write commands', () => {
     await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env, impactConfirmed: true });
     const options = { scope, cwd, env, selector: 'team/demo', targets: ['codex'] };
     const inspect = async (preparation?: RemovedPluginCleanupPreparation) => inspectRemovedPluginCleanup({ scope, cwd, env,
-      inventory: await inventoryCatalogSourceReferences({ cwd, env, scope }),
+      inventory: await inventoryCatalogSourceReferences({ cwd, env, scope, platforms: 'all' }),
       pluginId: 'team/demo', nativeCliRunner: runtime.nativeCliRunner, preparation });
     const review = await prepareRetire(options, runtime);
     expect(review.receipt.blockers).toEqual([]);

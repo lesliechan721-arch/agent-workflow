@@ -247,14 +247,14 @@ describe('user common and platform configuration', () => {
     await writePluginConfigStore({ ...f.store, platform: 'generic', values: { enabled: true } });
     const oldProjectFile = path.join(f.cwd, '.agent-workflows/plugin-config/team/demo/config.json');
     await fs.outputFile(oldProjectFile, '{broken old project values');
-    const inventory = await inventoryCatalogSourceReferences({ cwd: f.cwd, env: f.env, scope: 'project' });
+    const inventory = await inventoryCatalogSourceReferences({ cwd: f.cwd, env: f.env, scope: 'project', platforms: 'all' });
     expect(inventory.errors).toEqual([]);
     expect(inventory.references.filter((entry) => entry.kind === 'namespacedConfig'))
       .toEqual([expect.objectContaining({ sourceId: 'team', pluginName: 'demo', scope: 'user' })]);
     expect(await fs.readFile(oldProjectFile, 'utf8')).toBe('{broken old project values');
     const file = resolvePluginConfigStorePath(f.store);
     await fs.outputJson(file, { ...await fs.readJson(file), sourceId: 'other' });
-    const invalid = await inventoryCatalogSourceReferences({ cwd: f.cwd, env: f.env, scope: 'user' });
+    const invalid = await inventoryCatalogSourceReferences({ cwd: f.cwd, env: f.env, scope: 'user', platforms: 'all' });
     expect(invalid.errors.some((error) => error.kind === 'configFileValidation')).toBe(true);
     expect(invalid.references.filter((entry) => entry.kind === 'namespacedConfig')).toEqual([]);
   });
