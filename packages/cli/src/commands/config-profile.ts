@@ -2,8 +2,9 @@ import { validateConfigProfileId } from '@lesliechan721/aw-plugin-core/manifest'
 import { resolveWorkContext } from '../intent/work-context.js';
 import { commandResult, type CommandResult, type Confirmation } from '../output/public-result.js';
 import { projectConfigProfileApplyReceipt, projectReceipt } from '../output/receipt-projection.js';
+import { recoveryInterruptionCode } from '../recovery/interruption.js';
 import { withAwHomeMutationLock } from '../utils/aw-home-mutation-lock.js';
-import type { ConfigLayer } from '../utils/config-platforms.js';
+import { ConfigLayerError, type ConfigLayer } from '../utils/config-platforms.js';
 import { applyPluginConfigBatch, type ConfigProfileApplyProgressEvent } from '../utils/plugin-config-batch-write.js';
 import {
   captureConfigProfile, ConfigProfileError, deleteConfigProfile, editConfigProfile, inspectConfigProfile, listConfigProfiles,
@@ -57,9 +58,12 @@ export async function runConfigProfile(verb: 'list' | 'show' | 'save' | 'edit' |
       }
       case 'apply': {
         const work = await resolveWorkContext({ cwd, context: raw.context });
-        return projectConfigProfileApplyReceipt(await applyPluginConfigBatch({ profileId: id!, cwd, env, nativeCliRunner,
+        const batch = await applyPluginConfigBatch({ profileId: id!, cwd, env, nativeCliRunner, signal: context.signal,
           mode: raw.apply === false ? 'save-only' : raw.applyOnly ? 'apply-only' : 'apply',
-          context: work.context, allowUpgradeSync: raw.sync, dryRun: raw.dryRun, yes: raw.yes, onProgress }));
+          context: work.context, allowUpgradeSync: raw.sync, dryRun: raw.dryRun, yes: raw.yes, onProgress });
+        const result = projectConfigProfileApplyReceipt(batch);
+        if (batch.nextActions) result.nextActions = batch.nextActions;
+        return result;
       }
       case 'delete': {
         const confirmation: Confirmation = { required: true, provided: raw.yes === true,
@@ -72,9 +76,15 @@ export async function runConfigProfile(verb: 'list' | 'show' | 'save' | 'edit' |
       }
     }
   } catch (error) {
-    if (error instanceof ConfigProfileError) {
+    const interrupted = recoveryInterruptionCode(error, context.signal);
+    if (interrupted) {
+      return commandResult(command, {}, { status: 'failed', diagnostics: [{ code: interrupted, severity: 'error',
+        message: interrupted === 'processCleanupUnconfirmed' ? 'Process cleanup could not be confirmed.' : 'The command was interrupted.' }] });
+    }
+    if (error instanceof ConfigProfileError || error instanceof ConfigLayerError) {
       return commandResult(command, verb === 'show' || verb === 'list' ? {} : { confirmation: null },
-        { status: 'blocked', diagnostics: [{ code: error.code, severity: 'error', message: error.message }] });
+        { status: 'blocked', diagnostics: [{ code: error.code, severity: 'error', message: error.message }],
+          nextActions: error instanceof ConfigLayerError ? error.nextActions : [] });
     }
     if (error instanceof Error && /^(Invalid |profileSchemaInvalid:)/u.test(error.message)) {
       return invalid('Check the profile ID, version, plugin selections and configuration fields.');

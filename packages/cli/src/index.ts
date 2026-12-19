@@ -171,7 +171,6 @@ async function configMutationFailure(
   cwd: string,
 ): Promise<{ code: string; message: string; configWrite: 'notStarted' | 'failed' | 'succeeded'; apply?: ConfigApplyInterruptedError['apply'] }> {
   const { ConfigApplyInterruptedError, configWriteStateForError } = await import('./utils/plugin-config-write.js');
-  const { catalogPublicationFailure } = await import('./commands/catalog-publication-inspection.js');
   if (error instanceof ConfigApplyInterruptedError) return { code: error.code, message: error.operationDiagnostic.safeMessage,
     configWrite: error.configWrite, apply: error.apply };
   const configWrite = (error as { configWrite?: unknown })?.configWrite === 'succeeded' ? 'succeeded' : configWriteStateForError(error);
@@ -182,31 +181,37 @@ async function configMutationFailure(
       configWrite,
     };
   }
+  return { ...await configFailureDiagnostic(error, env, cwd, 'configMutationFailed'), configWrite };
+}
+
+async function configFailureDiagnostic(error: unknown, env: NodeJS.ProcessEnv, cwd: string,
+  fallback: 'configReadFailed' | 'configMutationFailed'): Promise<{ code: string; message: string }> {
+  const { catalogPublicationFailure } = await import('./commands/catalog-publication-inspection.js');
   const message = catalogPublicationFailure({
     error,
     env,
     sensitiveRoots: [cwd],
   }).message;
-  if (message.includes('Usage:')) return { code: 'invalidArguments', message, configWrite };
+  if (message.includes('Usage:')) return { code: 'invalidArguments', message };
   const { catalogGenerationErrorCode } = await import('./utils/catalog-generation-error.js');
   const generationCode = catalogGenerationErrorCode(error);
   if (generationCode === 'catalogGenerationUnavailable'
     || generationCode === 'catalogGenerationSourceMissing') {
-    return { code: 'catalogSourceUnavailable', message, configWrite };
+    return { code: 'catalogSourceUnavailable', message };
   }
-  if (generationCode !== 'catalogGenerationFailed') return { code: generationCode, message, configWrite };
+  if (generationCode !== 'catalogGenerationFailed') return { code: generationCode, message };
   const explicitCode = (error as { code?: unknown })?.code;
   if (typeof explicitCode === 'string' && /^[A-Za-z][A-Za-z0-9]*$/u.test(explicitCode)) {
-    return { code: explicitCode, message, configWrite };
+    return { code: explicitCode, message };
   }
-  if (message.includes('legacyStateUnsupported')) return { code: 'legacyStateUnsupported', message, configWrite };
-  if (message.includes('sourceChanged')) return { code: 'sourceChanged', message, configWrite };
-  if (message.includes('sourceMissing')) return { code: 'sourceMissing', message, configWrite };
+  if (message.includes('legacyStateUnsupported')) return { code: 'legacyStateUnsupported', message };
+  if (message.includes('sourceChanged')) return { code: 'sourceChanged', message };
+  if (message.includes('sourceMissing')) return { code: 'sourceMissing', message };
   if (message.startsWith('Cannot resolve required catalog sources:')) {
-    return { code: 'catalogSourceUnavailable', message, configWrite };
+    return { code: 'catalogSourceUnavailable', message };
   }
   const prefix = message.match(/^([A-Za-z][A-Za-z0-9]*):/u)?.[1];
-  return { code: prefix ?? 'configMutationFailed', message, configWrite };
+  return { code: prefix ?? fallback, message };
 }
 
 async function writeConfigMutationFailureReceipt(
@@ -3056,12 +3061,13 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
   const retryInvocation = (command: Command) => ({
     positionals: command.args, options: command.opts(), explicitJson: presentation.json,
   });
-  const controlledInterrupt = ['plugin.install', 'plugin.remove', 'plugin.sync', 'plugin.config.apply', 'plugin.config.suggestions',
+  const configInterrupt = id === 'plugin.config.apply' || id === 'plugin.config.suggestions' || id === 'config.profile.apply';
+  const controlledInterrupt = configInterrupt || ['plugin.install', 'plugin.remove', 'plugin.sync',
     'dev.plugin.create', 'dev.plugin.validate', 'dev.plugin.remove', 'dev.plugin.status',
     'dev.skill.create', 'dev.skill.validate'].includes(id ?? '');
   if (controlledInterrupt) {
     commandOptions.interruption = interruption;
-    commandOptions.signal = (id === 'plugin.config.apply' || id === 'plugin.config.suggestions') && options.signal
+    commandOptions.signal = configInterrupt && options.signal
       ? AbortSignal.any([options.signal, interruption.signal]) : interruption.signal;
   }
   if (id === 'command.run' && (presentation.noColor || presentation.noProgress)) {
@@ -3242,9 +3248,19 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
       return emitHelp(selected);
     }
     const argumentError = error instanceof CommanderError || error instanceof WriteCommandRequestError;
-    const raw = id?.startsWith('plugin.config.') && !(error instanceof CommanderError) && !(error instanceof WriteCommandRequestError)
-      ? await configMutationFailure(error, options.env ?? process.env, options.cwd ?? process.cwd())
-      : error as { code?: string; message?: string };
+    let raw = error as { code?: string; message?: string };
+    if (id === 'plugin.config.get' && !argumentError) {
+      const { ConfigProfileError } = await import('./utils/plugin-config-profiles.js');
+      const { ConfigLayerError } = await import('./utils/config-platforms.js');
+      if (error instanceof ConfigProfileError || error instanceof ConfigLayerError) {
+        return emit(commandResult(id, {}, { status: 'blocked',
+          diagnostics: [{ code: error.code, severity: 'error', message: error.message }],
+          nextActions: error instanceof ConfigLayerError ? error.nextActions : [] }));
+      }
+      raw = await configFailureDiagnostic(error, options.env ?? process.env, options.cwd ?? process.cwd(), 'configReadFailed');
+    } else if (id?.startsWith('plugin.config.') && !argumentError) {
+      raw = await configMutationFailure(error, options.env ?? process.env, options.cwd ?? process.cwd());
+    }
     const invalidOption = id !== 'dev.eval.materialize' && id !== 'plugin.config.suggestions'
       && (error instanceof InvalidArgumentError || error instanceof CommanderError && (error.code === 'commander.invalidArgument'
         || error.code === 'commander.conflictingOption' && id === 'plugin.remove' && selected?.args.length === 0));

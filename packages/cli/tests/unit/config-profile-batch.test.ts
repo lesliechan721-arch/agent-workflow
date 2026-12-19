@@ -72,6 +72,24 @@ async function fixture(common = false) {
 }
 
 describe('profile batch preparation and recovery', () => {
+  it.each([0, 1])('stops before store %i on abort and releases staging and the write lock', async (stop) => {
+    const { batch, file } = await fixture();
+    const { layout } = getCurrentSourceTestIsolation();
+    const controller = new AbortController();
+    const result = await applyPluginConfigBatch({ ...batch, signal: controller.signal, onBeforeStoreWrite(_, index) {
+      if (index === stop) controller.abort();
+    } });
+    const ids = ['team/alpha', 'team/beta'];
+    expect(result).toMatchObject({ blockers: [{ code: 'operationInterrupted' }], configWrite: {
+      state: stop ? 'partial' : 'notStarted', writtenPlugins: ids.slice(0, stop),
+      unattemptedPlugins: ids.slice(stop), failedPlugins: [],
+    } });
+    expect(await fs.pathExists(file('alpha'))).toBe(stop === 1);
+    expect(await fs.pathExists(file('beta'))).toBe(false);
+    expect((await fs.readdir(layout.tmpDir)).filter((name) => name.startsWith('aw-command-package-'))).toEqual([]);
+    expect((await applyPluginConfigBatch(batch)).configWrite.state).toBe('succeeded');
+  });
+
   it('refuses an incompatible inherited common snapshot during profile sync', async () => {
     const { batch: { env, cwd }, current, refresh, live } = await fixture(true);
     await refresh('2.0.0');
