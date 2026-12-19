@@ -4,7 +4,13 @@
 
 查询 AW 自管命令的精确选项、冲突规则与退出码（`0` 成功、`1` 失败、`2` 参数错误、`3` 阻塞、`4` 部分成功），统一使用 `<command> --help --json`（如 `aw dev plugin create --help --json`）。
 
-用 `aw dev eval --help --json` 查看评测入口。`materialize` 由 AW 自管（`aw.skill-eval.v4`）。标有 `passthroughExitCode: true` 的子命令和 `aw dev eval --version` 使用同版 Eval 引擎（`aw.skill-eval.v5`），参数、帮助、输出和退出码遵循引擎协议。插件同时调用两类命令时，在 `requires.aw.capabilities` 中声明这两项能力和 `aw.cli-output.v2`。
+用 `aw dev eval --help --json` 查看评测入口。插件在 `requires.aw.capabilities` 中按实际调用声明对应能力，并同时声明 `aw.cli-output.v2`。
+
+- `materialize` 由 AW 自管，声明 `aw.skill-eval.v4`。
+- `cases`、`config`、`drivers`、`doctor`、`run`、`regrade`、`report`、`version` 和别名 `aw dev eval --version` 声明 `aw.skill-eval.v5`。
+- `compare` 用于盲评冻结的运行结果，声明 `aw.skill-eval.v6`。
+
+标有 `passthroughExitCode: true` 的子命令和 `aw dev eval --version` 使用同版 Eval 引擎，参数、帮助、输出和退出码遵循引擎协议。
 
 ## 目录规范与创建
 

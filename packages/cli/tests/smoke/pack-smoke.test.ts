@@ -785,9 +785,11 @@ describe('pack smoke', () => {
       return result;
     };
     const evalVersion = {
-      name: '@lesliechan721/agent-skill-eval', version: cliPackageJson.version, capabilities: ['aw.eval-cli.v2'],
+      name: '@lesliechan721/agent-skill-eval', version: cliPackageJson.version, capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3'],
     };
     const evalOptions = { cwd: tempRoot, env: externalAuthoringEnv };
+    const compareHelp = await execAw(['dev', 'eval', 'compare', '--help'], evalOptions);
+    expect(JSON.parse(compareHelp.stdout).commands).toContainEqual(expect.stringMatching(/^compare(?: |$)/u));
     const forwarded = await execAw(['dev', 'eval', 'version', '--json'], evalOptions);
     expect(JSON.parse(forwarded.stdout)).toEqual(evalVersion);
     const suite = path.join(tempRoot, 'pack-cases.json');
@@ -1691,6 +1693,10 @@ describe('pack smoke', () => {
       path.resolve(installedEvalRoot, installedEvalManifest.bin['aw-skill-eval']), '--version', '--json',
     ], evalOptions);
     expect(JSON.parse(standalone.stdout)).toEqual(evalVersion);
+    const standaloneCompare = await execFileAsync(process.execPath, [
+      path.resolve(installedEvalRoot, installedEvalManifest.bin['aw-skill-eval']), 'compare', '--help',
+    ], evalOptions);
+    expect(standaloneCompare.stdout).toBe(compareHelp.stdout);
     markStage('installed Eval help start');
     const evalHelp = await execFileAsync(
       process.platform === 'win32' ? process.execPath : evalBin,
