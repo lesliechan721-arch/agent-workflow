@@ -169,16 +169,16 @@ async function main() {
   if (v.help)
     return {
       commands: [
-        'version',
-        'cases validate <suite...>',
-        'drivers inspect [driver[/preset][:model[@effort]]] [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config]',
-        'doctor [--models] [--config FILE | --no-config]',
-        'config show [--config FILE | --no-config]',
+        'version [--json]',
+        'cases validate <suite...> [--suite FILE...] [--json]',
+        'drivers inspect [driver[/preset][:model[@effort]]] [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]',
+        'doctor [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]',
+        'config show [--config FILE | --no-config] [--json]',
         'config set-target NAME --platform PLATFORM --agent SPEC [--tier TIER...] [--label TEXT] [--default | --no-default] [--config FILE] [--json]',
         'config set-judge NAME --agent SPEC [--label TEXT] [--default] [--config FILE] [--json]',
         'config set-default-judge NAME-OR-SPEC [--config FILE] [--json]',
         'config unset (target NAME | judge NAME | default-judge) [--config FILE] [--json]',
-        'run --plan FILE [--suite FILE...] [--target NAME... | --tier TIER] [--judge SPEC] [--config FILE | --no-config] [--strict-isolation] [--grade-id ID] [--allow-unrestricted-judge] [--out DIR] [--html FILE] [--dry-run] [--json]',
+        'run --plan FILE [--suite FILE...] [--target NAME... | --tier TIER] [--judge SPEC] [--config FILE | --no-config] [--strict-isolation] [--grade-id ID] [--allow-partial] [--allow-unrestricted-judge] [--out DIR] [--html FILE] [--dry-run] [--json]',
         'regrade DIR [--strict-isolation] [--suite FILE...] [--grade-id ID] [--judge SPEC] [--config FILE | --no-config] [--allow-partial] [--allow-unrestricted-judge] [--html FILE] [--compare-grade ID] [--dry-run] [--json]',
         'report DIR [--html FILE] [--grade ID] [--compare-grade ID] [--json]',
       ],

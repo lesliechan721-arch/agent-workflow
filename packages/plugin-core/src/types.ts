@@ -409,7 +409,7 @@ export type PluginConfigDefinition = PluginConfigCompiledDefinition | {
   schemaVersion: 5;
   fields: Record<string, PluginConfigSchemaField>;
   presentation?: PluginConfigPresentation;
-  /** Complete profiles compiled from raw common and platform declarations before reference expansion. */
+  /** Complete layers compiled from raw common and platform declarations before reference expansion. */
   platforms?: Partial<Record<PlatformTarget, PluginConfigPlatformDefinition>>;
 };
 export type PluginConfigSchema = PluginConfigDefinition;
@@ -417,7 +417,7 @@ export type PluginConfigSchema = PluginConfigDefinition;
 export interface PluginConfigReferenceContext {
   plugin: string;
   dependencies: readonly string[];
-  /** Omission selects the common profile. */
+  /** Omission selects the common layer. */
   platform?: PlatformTarget;
   plugins: Readonly<Record<string, {
     definition: PluginConfigDefinition;

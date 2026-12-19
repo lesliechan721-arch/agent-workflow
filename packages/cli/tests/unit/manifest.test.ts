@@ -1338,6 +1338,26 @@ describe('manifest utils', () => {
     });
   });
 
+  it('distinguishes template text from punctuation around imports and require calls', () => {
+    const source = [
+      'const dot = `.`',
+      'import "./side-effect.mjs";',
+      'export { value as ";" } from "./value.mjs";',
+      'require`(`;',
+      'require.resolve`(`;',
+      'module.require`(`;',
+      'import("./lazy.mjs"`)`);',
+      'require("./helper.cjs"`,`);',
+    ].join('\n');
+
+    expect(scanJavaScriptImportSpecifiers(source)).toEqual([
+      { kind: 'import', specifier: './side-effect.mjs' },
+      { kind: 'export', specifier: './value.mjs' },
+      { kind: 'dynamic-import', specifier: '', dynamic: true },
+      { kind: 'require', specifier: '', dynamic: true },
+    ]);
+  });
+
   it('scans static template import specifiers and rejects interpolated template specifiers', () => {
     const source = [
       'const lazy = import(`./helper\\x2emjs`);',

@@ -327,6 +327,12 @@ export function tokenizeJavaScriptImports(source: string): JavaScriptToken[] {
   return tokens;
 }
 
+function isPunctuation(token: JavaScriptToken | undefined, value: string): boolean {
+  return token?.kind === 'punctuation' && token.value === value;
+}
+
+// The authoring scanner also runs before Core is built (check:orphan-src).
+// Core reports non-literal calls as dynamic for plugin dependency validation.
 export function scanJavaScriptImportSpecifiers(source: string): ImportSpecifierReference[] {
   const references: ImportSpecifierReference[] = [];
   const tokens = tokenizeJavaScriptImports(source);
@@ -337,7 +343,7 @@ export function scanJavaScriptImportSpecifiers(source: string): ImportSpecifierR
     const following = tokens[argumentIndex + 1];
     if (
       specifier?.kind === 'string'
-      && (following?.value === ')' || following?.value === ',')
+      && (isPunctuation(following, ')') || isPunctuation(following, ','))
     ) {
       return { specifier: specifier.value };
     }
@@ -347,7 +353,7 @@ export function scanJavaScriptImportSpecifiers(source: string): ImportSpecifierR
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index]!;
     const previous = tokens[index - 1];
-    if (token.value === ';') pendingStatic = undefined;
+    if (isPunctuation(token, ';')) pendingStatic = undefined;
     if (pendingStatic && token.kind === 'identifier' && token.value === 'from') {
       const specifier = tokens[index + 1];
       if (specifier?.kind === 'string') {
@@ -356,36 +362,34 @@ export function scanJavaScriptImportSpecifiers(source: string): ImportSpecifierR
       pendingStatic = undefined;
       continue;
     }
+    if (token.kind !== 'identifier' || isPunctuation(previous, '.')) continue;
     if (
-      token.kind === 'identifier'
-      && token.value === 'module'
-      && previous?.value !== '.'
-      && tokens[index + 1]?.value === '.'
+      token.value === 'module'
+      && isPunctuation(tokens[index + 1], '.')
       && tokens[index + 2]?.kind === 'identifier'
       && tokens[index + 2]?.value === 'require'
-      && tokens[index + 3]?.value === '('
+      && isPunctuation(tokens[index + 3], '(')
     ) {
       references.push({ ...callSpecifier(index + 4), kind: 'require' });
       continue;
     }
-    if (token.kind !== 'identifier' || previous?.value === '.') continue;
-    if (token.value === 'require' && tokens[index + 1]?.value === '(') {
+    if (token.value === 'require' && isPunctuation(tokens[index + 1], '(')) {
       references.push({ ...callSpecifier(index + 2), kind: 'require' });
       continue;
     }
     if (
       token.value === 'require'
-      && tokens[index + 1]?.value === '.'
+      && isPunctuation(tokens[index + 1], '.')
       && tokens[index + 2]?.kind === 'identifier'
       && tokens[index + 2]?.value === 'resolve'
-      && tokens[index + 3]?.value === '('
+      && isPunctuation(tokens[index + 3], '(')
     ) {
       references.push({ ...callSpecifier(index + 4), kind: 'require-resolve' });
       continue;
     }
     if (token.value !== 'import' && token.value !== 'export') continue;
     pendingStatic = undefined;
-    if (token.value === 'import' && tokens[index + 1]?.value === '(') {
+    if (token.value === 'import' && isPunctuation(tokens[index + 1], '(')) {
       references.push({ ...callSpecifier(index + 2), kind: 'dynamic-import' });
       continue;
     }
