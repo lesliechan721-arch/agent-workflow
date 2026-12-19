@@ -12,6 +12,7 @@ import {
 
 import { IMPLEMENTED_AW_CAPABILITIES } from '../commands/aw-capabilities.js';
 import { observePreferences } from '../intent/deployment-preferences.js';
+import { recoveryInterruptionCode } from '../recovery/interruption.js';
 import type { PluginMeta } from '../types.js';
 import { withAwHomeMutationLock, type AwHomeMutationToken } from './aw-home-mutation-lock.js';
 import { CatalogPreparationReadScope, type CatalogOperationContext } from './catalog-operation-context.js';
@@ -20,7 +21,7 @@ import { checkAwCapabilitySupport } from './manifest.js';
 import {
   assertNoConfigSymlink, atomicRemoveConfigFile, atomicReplaceConfigFile, pluginConfigStoreForLayer,
   projectUnsetEffectiveValue, readPluginConfigStore, replacePluginConfigStoreLayer, resolveEffectivePluginConfig,
-  withProposedPluginConfigStores, withoutProposedPluginConfigStores, type PluginConfigStore,
+  withProposedPluginConfigStores, withoutProposedPluginConfigStores, type PluginConfigStore, type ResolvedEffectivePluginConfig,
 } from './plugin-config.js';
 import { analyzePluginConfigReferenceMutation, configValidationLayers } from './plugin-config-references.js';
 import { assertSafeFileMutationPath } from './safe-fs.js';
@@ -295,7 +296,10 @@ async function validateJoint(options: ProfileOptions, joint: JointView, catalog:
   for (const id of ids) {
     const plugin = joint.plugins.get(id)!;
     for (const platform of configValidationLayers(plugin, catalog.preferences)) {
-      const config = await effectiveLayer(options, joint, plugin, platform);
+      const config = await effectiveLayer(options, joint, plugin, platform).catch((error: unknown) => {
+        if (recoveryInterruptionCode(error) || !(error instanceof Error && 'referenceEvidence' in error)) throw error;
+        throw invalidSchema(id, 'Check the saved configuration of referenced plugins.');
+      });
       const issue = config.issues[0];
       if (issue) throw invalidSchema(id, `Fix ${platform ?? 'common'}/${issue.key} (${issue.code ?? issue.type}).`);
     }
@@ -541,12 +545,19 @@ export async function compareFields(options: ProfileOptions, joint: JointView): 
       const platform = platformOf(layer);
       const schema = selectPluginConfigLayer(plugin.manifest.config!, platform).fields;
       const saved = pluginConfigStoreForLayer(store, platform).values;
-      const effective = patch.unset?.some((key) => Object.hasOwn(saved, key))
-        ? await effectiveLayer(options, joint, plugin, platform) : undefined;
+      let effective: ResolvedEffectivePluginConfig | undefined;
+      if (patch.unset?.some((key) => Object.hasOwn(saved, key))) {
+        try {
+          effective = await effectiveLayer(options, joint, plugin, platform);
+        } catch (error) {
+          if (recoveryInterruptionCode(error)) throw error;
+          // Keep the saved diff even when a provider prevents verifying the fallback.
+        }
+      }
       for (const fieldKey of fieldKeys(patch)) {
         const diff = compareField(schema[fieldKey]!, saved, patch, fieldKey);
         diffs.push({ pluginId, layer, fieldKey, ...diff,
-          ...(diff.kind === 'unset' && { effectiveAfterUnset: projectUnsetEffectiveValue(effective!, fieldKey) }) });
+          ...(diff.kind === 'unset' && effective && { effectiveAfterUnset: projectUnsetEffectiveValue(effective, fieldKey) }) });
       }
     }
   }

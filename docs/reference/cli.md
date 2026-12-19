@@ -176,7 +176,7 @@ macOS 和 Linux 上，默认处理 `SIGINT` 或 `SIGTERM` 时，CLI 先清理当
 | plugin install/remove/sync | 请求根、需求提交事实、实际变化、执行节点及根状态、未完成目标与 coverage |
 | plugin status | 需求、目标策略、inventory、额外残留、coverage、两套互斥计数及满足情况 |
 | plugin list/show | 来源限定身份、可用版本、插件公开元数据（传 `--locale` 时附 `i18n` 解析元数据）；requested 模式明确只列直接需求 |
-| plugin config | 读取层（`layer`）、字段定义与 `presentation`（`groups`/`summaries`/`fieldViews`，传 `--locale` 时附 `i18n` 元数据）、有效值来源、脱敏后的值状态（`get`/`suggestions` 支持 `--profile`/`--profile-draft-stdin` 离线视图）；写入结果（`set`/`patch`/`unset`/`reset`）与输出 apply 结果分开 |
+| plugin config | 读取层（`layer`，本机部署偏好可读时 `plugin.config.get` 和 `plugin.config.schema` 附带可选字段 `configurableLayers`）、字段定义与 `presentation`（`groups`/`summaries`/`fieldViews`，传 `--locale` 时附 `i18n` 元数据）、有效值来源、脱敏后的值状态（`get`/`suggestions` 支持 `--profile`/`--profile-draft-stdin` 离线视图）；写入结果（`set`/`patch`/`unset`/`reset`）与输出 apply 结果分开 |
 | config profile | 方案摘要列表与按值匹配态（`matched`/`drifted`/`invalid`、`diffCount`）、逐字段实时差异（含 `unset` 真实回退投影）、捕获跳过敏感字段清单、离线编辑校验回执，以及批量切换的 `operationId`、`configWrite`/`configWriteDetails`、`previewTargets`/`previewCommandPackages`、恢复 v3 `apply`、`upgradeBlockers` 与 `confirmation` |
 | source/cache | 配置与 Active 的区别、版本/健康/影响、检查是否完整、逐项保留/删除结果；缓存大小未知不写成 0 |
 | dev | source/final/profile 身份、验证结果、必要产物与 source-binding 路径；`dev eval materialize`（`aw.skill-eval.v4`）返回 `EvalMaterializeDataV1`（见 [Eval 物化与转发合同](review-and-eval.md#5-aw-eval-物化与同版转发合同aw-dev-eval)），`dev eval <cases\|config\|drivers\|doctor\|run\|regrade\|report\|version>` 与 `dev eval --version`（`aw.skill-eval.v5`）为子程序透传入口，不包入 AW `data`；发布计划和发布事实分开 |

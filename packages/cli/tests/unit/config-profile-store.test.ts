@@ -225,6 +225,37 @@ describe('external configuration profiles', () => {
       .toEqual([['gone/ghost', 'mode'], ['team/provider', 'obsolete']]);
   });
 
+  it.each(['invalidJson', 'identityMismatch'])('preserves unset diffs and profile diagnostics for a provider with %s', async (invalidCode) => {
+    const f = await fixture();
+    await f.save('first', { selected: 'base' });
+    const provider = f.store('provider');
+    if (invalidCode === 'invalidJson') await fs.outputFile(resolvePluginConfigStorePath(provider), '{');
+    else await writePluginConfigStore({ ...provider, sourceIdentity: identity.sourceIdentity, values: { mode: 'old' } });
+    expect(await readPluginConfigStore(provider)).toMatchObject({ state: 'invalid', invalidCode });
+
+    const consumer = f.doc({ 'team/first': { binding: f.binding, common: { unset: ['selected'] } } });
+    await fs.outputJson(f.file, consumer);
+    await fs.writeJson(path.join(path.dirname(f.file), 'mixed.json'), {
+      ...consumer, id: 'mixed', name: 'Mixed sources', plugins: {
+        'gone/ghost': { binding: f.binding, common: { unset: ['mode'] } }, ...consumer.plugins,
+      },
+    });
+    const profiles = [
+      { id: 'mixed', name: 'Mixed sources', code: 'profileSourceMissing' },
+      { id: f.id, name: 'Work', code: 'profileSchemaInvalid' },
+    ];
+    expect.soft(await listConfigProfiles(f)).toMatchObject(profiles.map((profile) => ({
+      ...profile, status: 'invalid', invalidCode: profile.code,
+    })));
+    for (const profile of profiles) {
+      const result = await inspectConfigProfile({ ...f, id: profile.id });
+      expect(result).toMatchObject({ ...profile, status: 'invalid' });
+      const diff = result.diffs.find(({ pluginId }) => pluginId === 'team/first');
+      expect(diff).toMatchObject({ fieldKey: 'selected', kind: 'unset', currentValue: 'base' });
+      expect(diff).not.toHaveProperty('effectiveAfterUnset');
+    }
+  });
+
   it('never recreates a deleted profile from the default scope', async () => {
     const f = await fixture();
     await f.save('provider', { mode: 'current' });

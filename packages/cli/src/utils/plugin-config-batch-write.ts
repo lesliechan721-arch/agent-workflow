@@ -162,12 +162,15 @@ async function prepareBatch(options: BatchOptions, joint: Joint, apply: ApplyPlu
     result.warnings.push(...plan.warnings.map((message) => ({ code: 'configApplyWarning', message })));
     if (plan.blockExecution && !result.blockers.length) result.blockers.push({ code: 'configApplyBlocked', message: 'Check plugin status before applying.' });
     const { providerKey } = await import('../lifecycle/bound-graph.js');
+    const { platformPlacementPolicy } = await import('../lifecycle/platform-policy.js');
     const syncRoots = (id: string, agent: PlatformTarget, scope: Scope) => {
-      const provider = status.boundGraph?.providers.get(providerKey(agent, scope, id));
+      const provider = status.boundGraph?.providers.get(providerKey(agent, scope, id))
+        ?? (scope === 'project' && platformPlacementPolicy(agent).packageLayout === 'shared-user-package'
+          ? status.boundGraph?.providers.get(providerKey(agent, 'user', id)) : undefined);
       const scopedRoots = (status.declaredRoots ?? []).filter((root) => root.scope === scope).map((root) => root.pluginId);
       const ids = provider?.declaredConsumers.map(({ rootPluginId }) => rootPluginId) ?? [];
       if (scopedRoots.includes(id)) ids.push(id);
-      return ids.length ? ids : scopedRoots;
+      return status.boundGraph || ids.length ? ids : scopedRoots;
     };
     const targets = receipt.targetResults.filter(({ satisfaction }) => satisfaction !== 'unsupported' && satisfaction !== 'excluded');
     // Recovery may omit a no-op target when rendering the new source produces identical bytes.

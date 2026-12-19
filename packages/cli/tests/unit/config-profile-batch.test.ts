@@ -85,14 +85,18 @@ describe('profile batch preparation and recovery', () => {
 
   it('reports failed before any commit and partial only after writing a store', async () => {
     const { batch } = await fixture();
-    for (const [index, status, code] of [[0, 'failed', 1], [1, 'partial', 4]] as const) {
-      const result = await applyPluginConfigBatch({ ...batch, mode: 'save-only', onBeforeStoreWrite(_, i) {
+    for (const [mode, index, status, code, flags] of [
+      ['apply', 0, 'failed', 1, []],
+      ['save-only', 0, 'failed', 1, ['--no-apply']],
+      ['save-only', 1, 'partial', 4, ['--no-apply']],
+    ] as const) {
+      const result = await applyPluginConfigBatch({ ...batch, mode, onBeforeStoreWrite(_, i) {
         if (index === i) throw new Error('I/O failure');
       } });
       const receipt = projectConfigProfileApplyReceipt(result);
       expect(receipt).toMatchObject({ status, data: { configWrite: status } });
       expect.soft(receipt.nextActions).toMatchObject([{ kind: 'command', requiresConfirmation: true,
-        argv: ['aw', 'config', 'profile', 'apply', 'batch', '--context', 'user', '--no-apply'] }]);
+        argv: ['aw', 'config', 'profile', 'apply', 'batch', '--context', 'user', ...flags] }]);
       expect(result.configWrite.writtenPlugins).toHaveLength(index);
       expect(publicExitCode(receipt)).toBe(code);
     }
@@ -244,6 +248,52 @@ it('reconciles both native and generic deliveries after interruption, retains sa
   expect(upgraded.apply.state, JSON.stringify(upgraded.blockers)).toBe('succeeded');
   expect((await applyPluginConfigBatch({ ...batch, dryRun: true })).upgradeBlockers).toEqual([]);
 }, 60_000);
+
+it('limits a shared Codex dependency upgrade with a project supplement to its consuming roots', async () => {
+  const { createCodexNativeTestRuntime } = await import('../helpers/codex-native-fixture.js');
+  const { installNativeTestDiscovery } = await import('../helpers/native-execution-fixture.js');
+  const { runRecovery } = await import('../../src/lifecycle/operation.js');
+  const isolation = getCurrentSourceTestIsolation();
+  const { env, layout } = isolation;
+  const cwd = layout.fixtureCwd;
+  const root = path.join(cwd, 'catalog');
+  installNativeTestDiscovery({ platforms: ['codex'] });
+  const { nativeCliRunner } = await createCodexNativeTestRuntime(isolation);
+  await fs.ensureDir(path.join(cwd, '.git'));
+  await fs.ensureDir(root);
+  await replaceCatalogSourcesConfig({ env, expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest,
+    config: { schemaVersion: 2, sources: [{ id: 'team', type: 'path', path: root, primary: true }] } });
+  const sync = async (version: string) => {
+    await createDependencyCatalogSnapshotFixture(root, [
+      { name: 'dep', configureManifest(manifest) {
+        manifest.version = version;
+        manifest.extensions = { ...manifest.extensions, agents: [{ name: 'reviewer', description: 'Review.', prompt: 'Review changes.' }] };
+        manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string' } } };
+      } },
+      { name: 'userroot', dependencies: ['dep'] },
+      { name: 'projroot', dependencies: ['dep'] },
+      { name: 'unrelated-proj' },
+    ]);
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
+  };
+  await sync('1.0.0');
+  await setTargets({ cwd, env, scope: 'user' }, ['codex']);
+  const options = { cwd, env, yes: true, nativeCliRunner };
+  for (const scope of ['user', 'project'] as const) {
+    const roots = scope === 'user' ? ['team/userroot'] : ['team/projroot', 'team/unrelated-proj'];
+    const installed = await runRecovery('install', roots, { ...options, scope, context: scope, cliVersion: '1.0.0' }, options);
+    expect(installed.ok, JSON.stringify(installed.blockers)).toBe(true);
+  }
+  await sync('2.0.0');
+  const sourceIdentity = await withResolvedCatalogPlugin({ selector: 'team/dep', cliVersion: '1.0.0', env,
+    consume: ({ plugin }) => plugin.sourceIdentity! });
+  const preview = await applyPluginConfigBatch({ ...options, context: 'project', mode: 'apply', dryRun: true,
+    plugins: { 'team/dep': { binding: { kind: 'source', sourceIdentity }, common: { set: { mode: 'new' } } } } });
+  expect(preview.previewTargets).toEqual(expect.arrayContaining(['user', 'project'].map((scope) =>
+    expect.objectContaining({ pluginId: 'team/dep', target: 'codex', scope, blockerCodes: ['configApplyVersionMismatch'] }))));
+  expect(preview.upgradeBlockers).toMatchObject([{ id: 'team/dep', code: 'configApplyVersionMismatch',
+    syncRootPluginIds: ['team/projroot', 'team/userroot'] }]);
+}, 30000);
 
 it('routes a dependency upgrade to just its desired roots and detects a legacy portable static source change', async () => {
   const { env, layout } = getCurrentSourceTestIsolation();

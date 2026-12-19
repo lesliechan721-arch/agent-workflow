@@ -199,7 +199,7 @@ export function projectConfigProfileApplyReceipt(batch: ConfigBatchResult): Comm
   };
   const partial = configWrite.state === 'partial' || apply.state === 'partial' || apply.state === 'unavailable';
   const nextActions: NextAction[] = [];
-  if (partial || (mode === 'save-only' && configWrite.state === 'failed')) {
+  if (partial || configWrite.state === 'failed') {
     const retry = configWrite.state === 'succeeded' || mode === 'apply-only';
     const flags = retry ? ['--apply-only'] : mode === 'save-only' ? ['--no-apply'] : [];
     nextActions.push({ kind: 'command', argv: ['aw', 'config', 'profile', 'apply', profileId, '--context', batch.context, ...flags],
