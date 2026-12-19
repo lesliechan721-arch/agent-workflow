@@ -140,11 +140,9 @@ async function prepareBatch(options: BatchOptions, joint: Joint, apply: ApplyPlu
     const selection = selections.get(pluginId);
     return selection && (selection.includeCommon || selection.platforms.includes(agent));
   });
-  // Package upgrades have their own staged candidate, permission review and confirmation.
-  // Host recovery would also gate them on unrelated deployment preferences.
+  // Uninstalled plugins need no host recovery. Standalone packages have their own review.
   const standalone = !exactTargets?.length && consumers.every((plugin) =>
-    entries.some((entry) => entry.plugin === plugin)
-      && (plugin.manifest.kind === 'command' || !roots.has(plugin.pluginId!)));
+    plugin.manifest.kind === 'command' || !roots.has(plugin.pluginId!));
   if (!standalone) {
     const packagePreparationCache = new Map(entries.flatMap(({ target, candidate }) =>
       candidate ? [[target.packageId, Promise.resolve(candidate)] as const] : []));
@@ -163,14 +161,13 @@ async function prepareBatch(options: BatchOptions, joint: Joint, apply: ApplyPlu
     result.blockers.push(...receipt.blockers, ...receipt.errors);
     result.warnings.push(...plan.warnings.map((message) => ({ code: 'configApplyWarning', message })));
     if (plan.blockExecution && !result.blockers.length) result.blockers.push({ code: 'configApplyBlocked', message: 'Check plugin status before applying.' });
-    const syncRoots = (id: string) => {
-      if (roots.has(id)) return [id];
-      const consumers = new Set<string>();
-      for (const provider of status.boundGraph?.providers.values() ?? []) {
-        if (provider.pluginId !== id) continue;
-        for (const { rootPluginId } of provider.declaredConsumers) if (roots.has(rootPluginId)) consumers.add(rootPluginId);
-      }
-      return [...(consumers.size ? consumers : roots)].sort();
+    const { providerKey } = await import('../lifecycle/bound-graph.js');
+    const syncRoots = (id: string, agent: PlatformTarget, scope: Scope) => {
+      const provider = status.boundGraph?.providers.get(providerKey(agent, scope, id));
+      const scopedRoots = (status.declaredRoots ?? []).filter((root) => root.scope === scope).map((root) => root.pluginId);
+      const ids = provider?.declaredConsumers.map(({ rootPluginId }) => rootPluginId) ?? [];
+      if (scopedRoots.includes(id)) ids.push(id);
+      return ids.length ? ids : scopedRoots;
     };
     const targets = receipt.targetResults.filter(({ satisfaction }) => satisfaction !== 'unsupported' && satisfaction !== 'excluded');
     // Recovery may omit a no-op target when rendering the new source produces identical bytes.
@@ -190,17 +187,19 @@ async function prepareBatch(options: BatchOptions, joint: Joint, apply: ApplyPlu
       const upgrade = installedVersion && activeVersion && installedVersion !== activeVersion ? 'configApplyVersionMismatch'
         : sourceChanged ? 'sourceContentMismatch' : undefined;
       if (!planned && !upgrade) continue;
-      if (upgrade && !result.upgradeBlockers.some((entry) => entry.kind === 'plugin' && entry.id === pluginId
-        && entry.installedVersion === installedVersion && entry.code === upgrade)) {
-        result.upgradeBlockers.push({ kind: 'plugin', id: pluginId, code: upgrade, activeVersion, installedVersion,
-          syncRootPluginIds: syncRoots(pluginId) });
+      if (upgrade) {
+        const existing = result.upgradeBlockers.find((entry) => entry.kind === 'plugin' && entry.id === pluginId
+          && entry.installedVersion === installedVersion && entry.code === upgrade);
+        const syncRootPluginIds = [...new Set([...(existing?.syncRootPluginIds ?? []), ...syncRoots(pluginId, agent, scope)])].sort();
+        if (existing) existing.syncRootPluginIds = syncRootPluginIds;
+        else result.upgradeBlockers.push({ kind: 'plugin', id: pluginId, code: upgrade, activeVersion, installedVersion, syncRootPluginIds });
       }
       const blockers = planned?.blockers ?? [];
       result.blockers.push(...blockers);
-      const blockerCodes = blockers.map(({ code }) => code);
-      if (upgrade && !allowUpgradeSync) blockerCodes.push(upgrade);
-      result.previewTargets.push({ pluginId, target: agent, scope, blockerCodes,
-        action: blockerCodes.length ? 'blocked' : upgrade ? 'upgrade' : planned?.execution === 'no-op' ? 'no-op' : 'refresh' });
+      const blockerCodes = new Set(blockers.map(({ code }) => code));
+      if (upgrade && !allowUpgradeSync) blockerCodes.add(upgrade);
+      result.previewTargets.push({ pluginId, target: agent, scope, blockerCodes: [...blockerCodes],
+        action: blockerCodes.size ? 'blocked' : upgrade ? 'upgrade' : planned?.execution === 'no-op' ? 'no-op' : 'refresh' });
     }
   }
   const confirmation = deriveConfigApplyConfirmation({ ...apply, yes: options.yes }, prepared.recovery, { commandPackageEvidence });

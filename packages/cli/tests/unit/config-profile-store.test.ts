@@ -1,6 +1,7 @@
 import path from 'node:path';
 import fs from 'fs-extra';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import * as directory from '@lesliechan721/aw-plugin-core/fs-entries';
 import {
   normalizePluginCommand, normalizePluginConfigDefinition, type ConfigProfileDocumentV1,
 } from '@lesliechan721/aw-plugin-core/manifest';
@@ -201,12 +202,45 @@ describe('external configuration profiles', () => {
     });
   });
 
+  it('projects trusted unset fallbacks from the joint target even when another source is missing', async () => {
+    const f = await fixture();
+    await f.save('provider', { mode: 'turbo', enabled: true });
+    await f.save('provider', { mode: 'slow', enabled: true }, 'codex');
+    await f.save('first', { selected: 'base' });
+    await fs.outputJson(f.file, f.doc({
+      'gone/ghost': { binding: f.binding, common: { unset: ['mode'] } },
+      'team/provider': { binding: f.binding, common: { set: { enabled: false, registry: [{ key: 'new' }] } },
+        platforms: { codex: { unset: ['mode', 'enabled', 'obsolete'] } } },
+      'team/first': { binding: f.binding, common: { unset: ['selected'] } },
+    }));
+    const result = await inspectConfigProfile(f);
+    expect(result.status).toBe('invalid');
+    const unsets = result.diffs.filter((diff) => diff.kind === 'unset');
+    expect(unsets.filter((diff) => diff.effectiveAfterUnset)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ fieldKey: 'mode', effectiveAfterUnset: { validity: 'valid', sourceLayer: 'common', value: 'turbo' } }),
+      expect.objectContaining({ fieldKey: 'enabled', effectiveAfterUnset: { validity: 'valid', sourceLayer: 'common', value: false } }),
+      expect.objectContaining({ fieldKey: 'selected', effectiveAfterUnset: expect.objectContaining({ validity: 'invalid', sourceLayer: 'default' }) }),
+    ]));
+    expect(unsets.filter((diff) => !diff.effectiveAfterUnset).map(({ pluginId, fieldKey }) => [pluginId, fieldKey]))
+      .toEqual([['gone/ghost', 'mode'], ['team/provider', 'obsolete']]);
+  });
+
   it('never recreates a deleted profile from the default scope', async () => {
     const f = await fixture();
     await f.save('provider', { mode: 'current' });
     await expect(f.lock((awHomeMutationToken) => captureConfigProfile({ ...f, awHomeMutationToken, overwrite: true })))
       .rejects.toMatchObject({ code: 'profileNotFound' });
     expect(await fs.pathExists(f.file)).toBe(false);
+  });
+
+  it('reports a single invalid profile when extensions differ only by case', async () => {
+    // Simulate a case-sensitive volume on hosts where both names address the same file.
+    const names = vi.spyOn(directory, 'readDirectoryNames').mockResolvedValueOnce(['good.json', 'good.JSON']);
+    try {
+      expect(await listConfigProfiles(setup())).toMatchObject([
+        { id: 'good', status: 'invalid', invalidCode: 'profileIdCollision' },
+      ]);
+    } finally { names.mockRestore(); }
   });
 
   it('isolates malformed files and sensitive profiles in the list', async () => {

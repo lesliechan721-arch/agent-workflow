@@ -427,6 +427,7 @@ async function resolveMultiSourceConfigRead(options: {
   pluginId: string;
   sourceId: string;
   sourceIdentity?: string;
+  configurableLayers?: import('./utils/config-platforms.js').ConfigLayer[];
   presentation?: import('./types.js').PluginConfigPresentation;
   i18n?: import('./types.js').LocaleResolutionMeta;
   warnings?: import('./output/public-result.js').Diagnostic[];
@@ -451,7 +452,8 @@ async function resolveMultiSourceConfigRead(options: {
     cliVersion: resolveCliVersion(),
     env, signal, catalogReadScope,
     consume: async ({ pluginId, source, plugin, catalogReadScope }) => {
-      const { assertPluginConfigPlatform } = await import('./utils/config-platforms.js');
+      const { assertPluginConfigPlatform, resolveConfigurableLayers } = await import('./utils/config-platforms.js');
+      const { observePreferences } = await import('./intent/deployment-preferences.js');
       assertPluginConfigPlatform(plugin.manifest, options.rawOptions.platform as PlatformTarget | undefined);
       const result = await resolveConfigRead({
         ...await profileReadOptions(options.rawOptions, options.context.stdin),
@@ -479,11 +481,14 @@ async function resolveMultiSourceConfigRead(options: {
         ? await (await import('./utils/plugin-locale.js')).readPluginLocale(plugin, options.rawOptions.locale, { layer, platform: result.platform })
         : undefined;
       if (localized?.layer) result.fieldDefinitions = localized.layer.fields;
+      const preferences = await observePreferences({ scope: 'user', cwd: options.context.cwd, env });
       return {
         pluginName: plugin.manifest.name,
         pluginId,
         sourceId: source.sourceId,
         sourceIdentity: source.sourceIdentity,
+        configurableLayers: preferences.state === 'valid' || preferences.state === 'absent'
+          ? resolveConfigurableLayers(pluginId, plugin.manifest, preferences) : undefined,
         presentation: (localized?.layer ?? layer)?.presentation,
         i18n: localized?.i18n,
         warnings: localized?.warnings,
@@ -2220,6 +2225,7 @@ export function buildProgram(
         ok: true, configSchemaVersion: 5, command: `config:${command}`,
         plugin: resolved.pluginName, pluginName: resolved.pluginName, pluginId: resolved.pluginId,
         sourceId: resolved.sourceId, sourceIdentity: resolved.sourceIdentity,
+        ...(resolved.configurableLayers && { configurableLayers: resolved.configurableLayers }),
         context: work, platform: configPlatform(rawOptions) ?? 'common',
         ...(resolved.result.schema ? { schema: resolved.result.schema } : {}),
         ...(resolved.i18n ? { i18n: resolved.i18n, warnings: resolved.warnings } : {}),

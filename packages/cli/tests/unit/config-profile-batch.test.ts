@@ -91,6 +91,8 @@ describe('profile batch preparation and recovery', () => {
       } });
       const receipt = projectConfigProfileApplyReceipt(result);
       expect(receipt).toMatchObject({ status, data: { configWrite: status } });
+      expect.soft(receipt.nextActions).toMatchObject([{ kind: 'command', requiresConfirmation: true,
+        argv: ['aw', 'config', 'profile', 'apply', 'batch', '--context', 'user', '--no-apply'] }]);
       expect(result.configWrite.writtenPlugins).toHaveLength(index);
       expect(publicExitCode(receipt)).toBe(code);
     }
@@ -298,4 +300,19 @@ it('routes a dependency upgrade to just its desired roots and detects a legacy p
   const version = await applyPluginConfigBatch({ ...batch, dryRun: true });
   expect(projectConfigProfileApplyReceipt(version).data.upgradeBlockers)
     .toMatchObject([{ id: 'team/dep', code: 'configApplyVersionMismatch', syncRootPluginIds: roots }]);
+
+  await fs.ensureDir(path.join(cwd, '.git'));
+  const project = { ...options, context: 'project' as const, scope: 'project' as const, cliVersion: '1.0.0' };
+  const direct = await runRecovery('install', ['team/dep'], project, options);
+  expect(direct.ok, JSON.stringify(direct.blockers)).toBe(true);
+  const preview = () => applyPluginConfigBatch({ ...batch, context: 'project', dryRun: true });
+  const userOnly = await preview();
+  expect.soft(userOnly.upgradeBlockers).toMatchObject([{ id: 'team/dep', installedVersion: '1.0.0', syncRootPluginIds: roots }]);
+  expect((await runRecovery('sync', roots, project, options)).ok).toBe(true);
+  await sync('fourth', '3.0.0');
+  const both = await preview();
+  expect(both.upgradeBlockers).toMatchObject([{ id: 'team/dep', installedVersion: '2.0.0',
+    syncRootPluginIds: ['team/alpha', 'team/dep', 'team/zeta'] }]);
+  expect((await runRecovery('sync', both.upgradeBlockers[0]!.syncRootPluginIds!, project, options)).ok).toBe(true);
+  expect((await preview()).upgradeBlockers).toEqual([]);
 }, 30000);

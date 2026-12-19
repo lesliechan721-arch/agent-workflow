@@ -199,9 +199,10 @@ export function projectConfigProfileApplyReceipt(batch: ConfigBatchResult): Comm
   };
   const partial = configWrite.state === 'partial' || apply.state === 'partial' || apply.state === 'unavailable';
   const nextActions: NextAction[] = [];
-  if (partial) {
+  if (partial || (mode === 'save-only' && configWrite.state === 'failed')) {
     const retry = configWrite.state === 'succeeded' || mode === 'apply-only';
-    nextActions.push({ kind: 'command', argv: ['aw', 'config', 'profile', 'apply', profileId, '--context', batch.context, ...(retry ? ['--apply-only'] : [])],
+    const flags = retry ? ['--apply-only'] : mode === 'save-only' ? ['--no-apply'] : [];
+    nextActions.push({ kind: 'command', argv: ['aw', 'config', 'profile', 'apply', profileId, '--context', batch.context, ...flags],
       reason: retry ? 'Refresh the saved configuration again.' : 'Check write access and reapply the entire profile.', requiresConfirmation: true });
   } else if (batch.blockers.length) {
     nextActions.push({ kind: 'manual', message: diagnostics[0]!.message });
@@ -343,7 +344,7 @@ function projectData(command: Exclude<ProjectedCommandId, 'config.profile.apply'
       return data;
     }
     case 'plugin.config.schema': case 'plugin.config.get': case 'plugin.config.set': case 'plugin.config.patch': case 'plugin.config.unset': case 'plugin.config.reset': case 'plugin.config.apply': {
-      const data: RecordValue = pick(r, ['configSchemaVersion', 'plugin', 'pluginName', 'pluginId', 'sourceId', 'sourceIdentity', 'scope', 'platform', 'schema', 'fields', 'key', 'configWrite', 'affectedFields', 'removedKey', 'existed', 'deleted', 'resetDisposition', 'quarantineBasename', 'updatedKeys', 'removedKeys', 'effective', 'otherProjectsMayRequireSync', 'staleRemovedKeys']);
+      const data: RecordValue = pick(r, ['configSchemaVersion', 'plugin', 'pluginName', 'pluginId', 'sourceId', 'sourceIdentity', 'scope', 'platform', 'configurableLayers', 'schema', 'fields', 'key', 'configWrite', 'affectedFields', 'removedKey', 'existed', 'deleted', 'resetDisposition', 'quarantineBasename', 'updatedKeys', 'removedKeys', 'effective', 'otherProjectsMayRequireSync', 'staleRemovedKeys']);
       if (typeof r.context === 'string') data.context = r.context;
       else if (r.context) data.context = pick(record(r.context), ['context', 'projectRoot']);
       if (r.apply) data.apply = applyResult(r.apply as ConfigApplyResult, diagnostics);

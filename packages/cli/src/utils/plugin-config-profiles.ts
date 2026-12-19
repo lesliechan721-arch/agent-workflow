@@ -486,8 +486,10 @@ function compareField(field: ReturnType<typeof selectPluginConfigLayer>['fields'
   return { kind, ...(currentValue !== undefined && { currentValue }), ...(targetValue !== undefined && { targetValue }) };
 }
 
-async function inspectInvalidFields(document: ConfigProfileDocumentV1, catalog: ProfileCatalog) {
-  const stores = new Map([...(await catalog.baseline()).values()].map(({ pluginId, store }) => [pluginId, store]));
+async function inspectInvalidFields(options: ProfileOptions, document: ConfigProfileDocumentV1, catalog: ProfileCatalog) {
+  const beforeStores = await catalog.baseline();
+  const stores = new Map([...beforeStores.values()].map(({ pluginId, store }) => [pluginId, store]));
+  const verified: ConfigProfileDocumentV1['plugins'] = {};
   const redactedFields: NonNullable<ConfigProfileInspection['redactedFields']> = [];
   const diffs: ConfigProfileFieldDiff[] = [];
   for (const [pluginId, entry] of Object.entries(document.plugins)) {
@@ -498,15 +500,17 @@ async function inspectInvalidFields(document: ConfigProfileDocumentV1, catalog: 
     for (const [layer, patch] of patches(entry)) {
       const platform = platformOf(layer);
       const fields = trusted && allowed.includes(layer) ? selectPluginConfigLayer(trusted, platform).fields : undefined;
-      const saved = store && store.state !== 'invalid' ? pluginConfigStoreForLayer(store, platform).values : {};
+      const known: ConfigProfileLayerPatch = {};
       for (const fieldKey of fieldKeys(patch)) {
         const location = { pluginId, layer, fieldKey };
         const field = fields && Object.hasOwn(fields, fieldKey) ? fields[fieldKey] : undefined;
+        const set = patch.set && Object.hasOwn(patch.set, fieldKey);
         if (field && !field.sensitive) {
-          diffs.push({ ...location, ...compareField(field, saved, patch, fieldKey) });
+          if (!store || store.state === 'invalid') diffs.push({ ...location, ...compareField(field, {}, patch, fieldKey) });
+          else if (set) (known.set ??= {})[fieldKey] = patch.set![fieldKey]!;
+          else (known.unset ??= []).push(fieldKey);
           continue;
         }
-        const set = patch.set && Object.hasOwn(patch.set, fieldKey);
         if (set) {
           patch.set![fieldKey] = '[redacted]';
           redactedFields.push(location);
@@ -514,8 +518,16 @@ async function inspectInvalidFields(document: ConfigProfileDocumentV1, catalog: 
         diffs.push({ ...location, currentValue: '[redacted]', ...(set
           ? { kind: 'change', targetValue: '[redacted]' } : { kind: 'unset' }) });
       }
+      if (!known.set && !known.unset) continue;
+      const target: ConfigProfilePluginEntry = verified[pluginId] ??= { binding: entry.binding };
+      if (platform) (target.platforms ??= {})[platform] = known;
+      else target.common = known;
     }
   }
+  // Resolve all trusted edits together so an unset sees proposed common values and reference providers.
+  const afterStores = buildJointProposedStores(beforeStores, verified);
+  diffs.push(...await compareFields(options, { document: { ...document, plugins: verified },
+    beforeStores, afterStores, plugins: catalog.plugins, sourceContentDigests: catalog.sourceContentDigests }));
   return { diffs, redactedFields };
 }
 
@@ -557,7 +569,7 @@ async function inspectDocument(options: ProfileOptions, document: ConfigProfileD
     problem = error.code === 'configReferenceInUse' ? invalidSchema(document.id, error.message) : error;
     if (!diffs) {
       document = structuredClone(document);
-      ({ diffs, redactedFields } = await inspectInvalidFields(document, catalog));
+      ({ diffs, redactedFields } = await inspectInvalidFields(options, document, catalog));
     }
   }
   const diffCount = diffs.filter(({ kind }) => kind !== 'unchanged').length;
@@ -580,8 +592,8 @@ export async function listConfigProfiles(options: ProfileOptions): Promise<Profi
     const code = error instanceof ConfigProfileError ? error.code : 'profileInvalid';
     result.push({ id, name: id, status: 'invalid', diffCount: 0, code, invalidCode: code });
   }
-  for (const file of files.filter((name) => /\.json$/iu.test(name))) {
-    const id = file.slice(0, -5);
+  const ids = new Set(files.filter((name) => /\.json$/iu.test(name)).map((file) => file.slice(0, -5)));
+  for (const id of ids) {
     try {
       documents.push(await requireProfile(id, options.env, files));
     } catch (error) {

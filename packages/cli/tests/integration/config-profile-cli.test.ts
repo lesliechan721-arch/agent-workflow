@@ -48,7 +48,87 @@ async function activateCatalog(root: string) {
   return { run, profile };
 }
 
+async function hostPackageFixture() {
+  const { env, layout: { fixtureCwd: cwd } } = getCurrentSourceTestIsolation();
+  const root = path.join(cwd, 'catalog');
+  await fs.outputFile(path.join(root, 'plugins/demo/tools/run.mjs'), 'console.log(1);');
+  await fs.outputFile(path.join(root, 'plugins/demo/skills/demo/SKILL.md'), '---\nname: demo\ndescription: Demo.\n---\nDemo.\n');
+  await fs.outputFile(path.join(root, 'plugins/demo/skills/demo/README.md'), '# Demo\n');
+  const snapshot = (version: string) => createDependencyCatalogSnapshotFixture(root, [
+    { name: 'demo', configureManifest(manifest) {
+      manifest.version = version;
+      manifest.platforms = ['generic'];
+      manifest.extensions = undefined;
+      manifest.skills = './skills';
+      manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'standard' } } };
+      manifest.command = normalizePluginCommand({ sourceDir: './tools', mode: 'static',
+        routes: { fallback: { runner: 'node', entry: 'run.mjs' } }, runtimeConfig: { scope: 'common', keys: ['mode'] } }, manifest);
+    } },
+    { name: 'uninstalled', configureManifest(manifest) {
+      manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string' } } };
+    } },
+    { name: 'other' },
+  ]);
+  await snapshot('1.0.0');
+  const cli = await activateCatalog(root);
+  const upgrade = async () => {
+    await snapshot('2.0.0');
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
+  };
+  return { ...cli, env, cwd, upgrade };
+}
+
 describe('public configuration profiles', () => {
+  it.each([false, true])('applies an uninstalled plugin without unrelated host targets (with package: %s)', async (mixed) => {
+    const { run, profile, cwd, env, upgrade } = await hostPackageFixture();
+    const identity = await withResolvedCatalogPlugin({ selector: pluginId, cliVersion: '1.0.0', env,
+      consume: ({ plugin }) => plugin.catalogLogicalIdentity! });
+    await addRoot({ scope: 'user', cwd, env }, 'team/other', identity);
+    expect(await run(['target', 'set', '--none', '--yes'])).toMatchObject({ exitCode: 0 });
+    if (mixed) expect(await run(['command', 'package', 'sync', pluginId, '--yes'])).toMatchObject({ exitCode: 0 });
+    const ids = mixed ? ['team/uninstalled', pluginId] : ['team/uninstalled'];
+    const { document } = (await profile(['save', 'work', ...ids.flatMap((id) => ['--plugin', id])])).data;
+    for (const id of ids) document.plugins[id].common = { set: { mode: 'new' } };
+    expect(await profile(['edit', 'work', '--value-stdin'], document)).toMatchObject({ exitCode: 0 });
+    if (mixed) await upgrade();
+    const args = ['apply', 'work', ...(mixed ? ['--sync'] : [])];
+    const preview = await profile([...args, '--dry-run']);
+    expect.soft(preview, JSON.stringify(preview.diagnostics)).toMatchObject({ exitCode: 0, data: {
+      previewTargets: [], previewCommandPackages: mixed ? [{ action: 'upgrade' }] : [],
+    } });
+    const result = await profile([...args, '--yes']);
+    expect(result, JSON.stringify(result.diagnostics)).toMatchObject({ exitCode: 0, data: {
+      configWrite: 'succeeded', apply: { state: 'succeeded', commandResults: mixed ? [{ action: 'updated' }] : [] },
+    } });
+    expect(await profile(['show', 'work'])).toMatchObject({ data: { status: 'matched' } });
+  });
+
+  it('lists the same host and command package version mismatch once per target', async () => {
+    const { run, profile, upgrade } = await hostPackageFixture();
+    expect(await run(['target', 'set', 'generic', '--yes'])).toMatchObject({ exitCode: 0 });
+    expect(await run(['plugin', 'install', pluginId, '--scope', 'user', '--yes'])).toMatchObject({ exitCode: 0 });
+    expect(await profile(['save', 'work', '--plugin', pluginId, '--layer', 'common'])).toMatchObject({ exitCode: 0 });
+    await upgrade();
+    const result = await profile(['apply', 'work', '--dry-run']);
+    expect(result.data.previewTargets, JSON.stringify(result.diagnostics)).toMatchObject([{ pluginId, blockerCodes: ['configApplyVersionMismatch'] }]);
+  });
+
+  it('returns configurable layers on get and schema, respecting manifest support, exclusions and unavailable preferences', async () => {
+    const { run, home } = await fixture();
+    const get = () => run(['plugin', 'config', 'get', pluginId]);
+    expect.soft(await get()).toMatchObject({ exitCode: 0, data: { configurableLayers: ['common'] } });
+    expect(await run(['target', 'set', 'codex', 'generic', '--force', '--yes'])).toMatchObject({ exitCode: 0 });
+    expect.soft(await get()).toMatchObject({ exitCode: 0, data: { configurableLayers: ['common', 'codex'] } });
+    expect.soft(await run(['plugin', 'config', 'schema', pluginId])).toMatchObject({ exitCode: 0,
+      data: { configurableLayers: ['common', 'codex'] } });
+    expect(await run(['target', 'exclude', pluginId, '--target', 'codex'])).toMatchObject({ exitCode: 0 });
+    expect.soft(await get()).toMatchObject({ exitCode: 0, data: { configurableLayers: ['common'] } });
+    await fs.writeFile(path.join(home, 'deployment-preferences.json'), '{');
+    const degraded = await get();
+    expect(degraded.exitCode).toBe(0);
+    expect(degraded.data).not.toHaveProperty('configurableLayers');
+  });
+
   it('upgrades a standalone package with no host targets only after explicit sync confirmation', async () => {
     const { run, profile, env, snapshot, file, cwd } = await fixture();
     // Unrelated host demand must not gate a separately installed command package.
