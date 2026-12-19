@@ -601,8 +601,9 @@ it.each([{ selectors: [owner] }, { selectors: [] }])('retains permissions withou
   getCurrentSourceTestIsolation().env.OPENCODE_CONFIG_DIR = 'relative-config';
   const { exitCode, result } = await cli(projectA, ['plugin', 'remove', ...selectors, '--only', 'outputs', '--scope', 'project', '--context', 'project', '--target', 'opencode', '--yes']);
   expect(exitCode, JSON.stringify(result.diagnostics)).toBe(0);
-  expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'permissionOwnershipDegraded',
-    detail: expect.objectContaining({ reasonCode: 'permission-config-path-unconfirmed' }) }));
+  expect(result.diagnostics.filter(entry => entry.code === 'permissionOwnershipDegraded')).toMatchObject([{
+    subject: { target: 'opencode' }, detail: { reasonCode: 'permission-config-path-unconfirmed' },
+  }]);
   expect(await fs.readFile(projectConfig)).toEqual(previous);
   expect(await fs.pathExists(path.join(packages, bundle!))).toBe(false);
 });

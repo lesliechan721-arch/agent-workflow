@@ -84,10 +84,24 @@ describe('profile batch preparation and recovery', () => {
       state: stop ? 'partial' : 'notStarted', writtenPlugins: ids.slice(0, stop),
       unattemptedPlugins: ids.slice(stop), failedPlugins: [],
     } });
+    const receipt = projectConfigProfileApplyReceipt(result);
+    expect.soft(publicExitCode(receipt)).toBe(stop ? 4 : 1);
+    expect.soft(receipt).toMatchObject(stop ? { status: 'partial' } : { status: 'failed', nextActions: [],
+      data: { confirmation: null, apply: { state: 'skipped' } } });
     expect(await fs.pathExists(file('alpha'))).toBe(stop === 1);
     expect(await fs.pathExists(file('beta'))).toBe(false);
     expect((await fs.readdir(layout.tmpDir)).filter((name) => name.startsWith('aw-command-package-'))).toEqual([]);
     expect((await applyPluginConfigBatch(batch)).configWrite.state).toBe('succeeded');
+  });
+
+  it('reports unconfirmed cleanup before the first write as an execution failure', async () => {
+    const { batch } = await fixture();
+    const receipt = projectConfigProfileApplyReceipt(await applyPluginConfigBatch({ ...batch, onBeforeStoreWrite() {
+      throw Object.assign(new Error(), { code: 'processCleanupUnconfirmed' });
+    } }));
+    expect(receipt).toMatchObject({ status: 'failed', diagnostics: [{ code: 'processCleanupUnconfirmed' }],
+      nextActions: [], data: { configWrite: 'notStarted', confirmation: null, apply: { state: 'skipped' } } });
+    expect(publicExitCode(receipt)).toBe(1);
   });
 
   it('refuses an incompatible inherited common snapshot during profile sync', async () => {
@@ -236,6 +250,17 @@ it('reconciles both native and generic deliveries after interruption, retains sa
   plugins['team/one']!.common.set.mode = 'pending';
   await applyPluginConfigBatch({ ...batch, mode: 'save-only' });
   expect((await applyPluginConfigBatch({ ...batch, mode: 'apply-only', dryRun: true })).upgradeBlockers).toEqual([]);
+  for (const state of ['pending', 'running']) {
+    const controller = new AbortController();
+    const receipt = projectConfigProfileApplyReceipt(await applyPluginConfigBatch({ ...batch, mode: 'apply-only',
+      signal: controller.signal, onProgress(event) {
+        if (event.stage === 'target' && event.state === state) controller.abort();
+      } }));
+    expect.soft(receipt, state).toMatchObject({ status: state === 'pending' ? 'failed' : 'partial',
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'operationInterrupted' })]),
+      data: { configWrite: 'notStarted', apply: { state: state === 'pending' ? 'skipped' : 'partial' } } });
+    expect.soft(publicExitCode(receipt), state).toBe(state === 'pending' ? 1 : 4);
+  }
   await fs.appendFile(path.join(root, 'plugins/one/render.mjs'), '\n// changed source, identical output\n');
   await sync('1.0.0');
   const drift = await applyPluginConfigBatch({ ...batch, dryRun: true });

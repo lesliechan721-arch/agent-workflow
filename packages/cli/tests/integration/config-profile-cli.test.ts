@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { normalizePluginCommand } from '@lesliechan721/aw-plugin-core/manifest';
 import { runCli } from '../../src/index.js';
 import { addRoot } from '../../src/intent/intent-store.js';
+import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
+import { setProcessLockTestHooksForTests } from '../../src/utils/process-lock.js';
 import { withResolvedCatalogPlugin } from '../../src/utils/multi-source-catalog.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
@@ -134,10 +136,29 @@ describe('public configuration profiles', () => {
     const io = createCapturedCliIo();
     const exit = await runCli(['config', 'profile', 'apply', 'work', '--no-apply', '--json'],
       { cwd, env, io: io.io, interactive: false, signal: AbortSignal.abort() });
-    expect.soft(exit).not.toBe(0);
-    expect.soft(JSON.parse(io.readStdout())).toMatchObject({ diagnostics: [{ code: 'operationInterrupted' }] });
+    expect(exit).toBe(1);
+    expect(JSON.parse(io.readStdout())).toMatchObject({ status: 'failed', diagnostics: [{ code: 'operationInterrupted' }],
+      nextActions: [], data: { operationId: expect.any(String), profileId: 'work', mode: 'save-only',
+        configWrite: 'notStarted', apply: { state: 'skipped' }, confirmation: null } });
     expect(await fs.pathExists(file)).toBe(false);
   });
+
+  it.skipIf(process.platform === 'win32').each([['SIGINT', 130], ['SIGTERM', 143]] as const)(
+    'reports an unstarted profile when %s interrupts lock contention', async (signal, exitCode) => {
+      const { profile, env } = await fixture();
+      expect(await profile(['save', 'work', '--plugin', pluginId])).toMatchObject({ exitCode: 0 });
+      await withAwHomeMutationLock({ env, action: async () => {
+        setProcessLockTestHooksForTests({ onContention() { process.emit(signal, signal); } });
+        try {
+          expect(await profile(['apply', 'work'])).toMatchObject({ exitCode, status: 'failed',
+            diagnostics: [{ code: 'operationInterrupted' }], nextActions: [],
+            data: { operationId: expect.any(String), profileId: 'work', mode: 'apply', confirmation: null,
+              configWrite: 'notStarted', configWriteDetails: { writtenPlugins: [] }, apply: { state: 'skipped' } } });
+        } finally {
+          setProcessLockTestHooksForTests(undefined);
+        }
+      } });
+    });
 
   it('cancels the running profile renderer before it can finish or run again', async () => {
     const { env, layout: { fixtureCwd: cwd } } = getCurrentSourceTestIsolation();
@@ -175,11 +196,12 @@ console.log(JSON.stringify({ version: 3, omitted: [], unmet: [], components: all
       await vi.waitFor(async () => expect(await fs.pathExists(log)).toBe(true), { timeout: 10_000 });
     } finally {
       controller.abort();
-      await applying;
+      expect.soft(await applying).toBe(1);
     }
     expect(await fs.readFile(log, 'utf8')).toBe('start');
-    expect(JSON.parse(io.readStdout())).toMatchObject({ diagnostics: [{ code: 'operationInterrupted' }],
-      data: { configWrite: 'notStarted' } });
+    expect(JSON.parse(io.readStdout())).toMatchObject({ status: 'failed', diagnostics: [{ code: 'operationInterrupted' }],
+      nextActions: [], data: { operationId: expect.any(String), profileId: 'work', mode: 'apply',
+        configWrite: 'notStarted', apply: { state: 'skipped' }, confirmation: null } });
   }, 30_000);
 
   it.each([false, true])('applies an uninstalled plugin without unrelated host targets (with package: %s)', async (mixed) => {

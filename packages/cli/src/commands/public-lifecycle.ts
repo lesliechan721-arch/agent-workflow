@@ -444,8 +444,8 @@ async function executePublicLifecycle(
         // Native unregistration may exist only in the frozen deployment effects.
         const hasOutputs = plan?.plannedImpact.outputs || plan?.nativeGroups.some(group =>
           group.preview.operationPlan?.deploymentPlans?.some(deployment => deployment.effects.length));
-        // Explicit selectors bypass discovery. Check just their project sidecars before accepting an empty plan.
-        if (plugins.length && !hasOutputs) {
+        // Explicit selectors bypass discovery. Another platform's outputs say nothing about retained rules.
+        if (plugins.length) {
           for (const target of targets) {
             if (target === 'opencode' || target === 'grok') {
               await inventoryPermissionComponents(location, target, location.cwd, inventoryErrors, { strict: true, pluginIds: hostPluginIds });
@@ -467,7 +467,9 @@ async function executePublicLifecycle(
         for (const error of inventoryErrors) {
           const diagnostic = inventoryRecoveryDiagnostic(error);
           if (error.kind !== 'permissionConfigurationPathUnconfirmed' && error.kind !== 'grokProjectAuthorizationDenied') {
-            diagnostics.push(publicDiagnostic(diagnostic));
+            // For named outputs the plan already reports damaged ownership. Only discovery or an
+            // empty plan depends on a complete inventory to establish what can be removed.
+            if (discovery || !hasOutputs) diagnostics.push(publicDiagnostic(diagnostic));
           } else if (!hasOutputs) {
             diagnostics.push(publicDiagnostic({ ...diagnostic, code: error.kind, message: error.message }));
           } else if (!result.diagnostics.some(entry => entry.code === 'permissionOwnershipDegraded'
