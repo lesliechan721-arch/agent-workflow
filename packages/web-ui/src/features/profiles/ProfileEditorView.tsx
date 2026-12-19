@@ -320,6 +320,13 @@ export function ProfileEditorView({
             next.set(activePluginId, [...authLayers]);
             return next;
           });
+        } else {
+          setConfigurableLayersByPlugin((prev) => {
+            if (!prev.has(activePluginId)) return prev;
+            const next = new Map(prev);
+            next.delete(activePluginId);
+            return next;
+          });
         }
         const viewFields =
           viewRes.result.status === 'success'
@@ -392,6 +399,12 @@ export function ProfileEditorView({
         if (!mountedRef.current || controller.signal.aborted || mySeq !== layerSeqRef.current) {
           return;
         }
+        setConfigurableLayersByPlugin((prev) => {
+          if (!prev.has(activePluginId)) return prev;
+          const next = new Map(prev);
+          next.delete(activePluginId);
+          return next;
+        });
         setLayerView({ layerKey: requestedLayerKey, schema: null, entriesByKey: {}, externalPluginValues: {} });
         setLayerLoading(false);
       }

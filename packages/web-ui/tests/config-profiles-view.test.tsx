@@ -3946,4 +3946,63 @@ describe('Round 2 Web UI architectural convergence & 11 blocker regressions', ()
     expect(within(dialog2).queryByText(/开发工作流 · Codex/)).toBeNull();
     expect(within(dialog2).queryByText(/开发工作流 · Claude/)).toBeNull();
   });
+
+  it('F4-c: evicts stale cached configurableLayers on degraded active read and uses accurate partial-failure capture copy', async () => {
+    const base = createBaseMockApiClient();
+    let degraded = false;
+    let repaired = false;
+    const probe = vi.fn(async (sourceId: string, pluginName: string, ctx: { context: 'user' | 'project'; cwd?: string }, loc: 'zh-CN' | 'en', platform?: string) => {
+      if (pluginName === 'agent-subagent' && platform === 'claude') {
+        throw new Error('offline');
+      }
+      const res = await base.getPluginConfig(sourceId, pluginName, ctx, loc, platform as never);
+      const schemaData = res.schema.result.data as Record<string, unknown>;
+      const getData = res.get.result.data as Record<string, unknown>;
+      if (pluginName === 'agent-subagent') {
+        if (degraded && !repaired) {
+          delete schemaData.configurableLayers;
+          delete getData.configurableLayers;
+        } else {
+          const layers = repaired ? ['common'] : ['common', 'codex'];
+          schemaData.configurableLayers = layers;
+          getData.configurableLayers = layers;
+        }
+      }
+      return res;
+    });
+
+    const apiClient = createBaseMockApiClient({
+      getPluginConfig: probe,
+      saveProfile: base.saveProfile,
+    });
+
+    render(<App apiClient={apiClient} initialToken="tok-123" />);
+    fireEvent.click(await screen.findByRole('button', { name: '配置方案' }));
+    const row = (await screen.findByText('省额降级方案')).closest('li')!;
+    fireEvent.click(within(row).getByRole('button', { name: '编辑配置' }));
+    await screen.findByText(/离线编辑模式/);
+
+    // Subsequent degraded read during locale switch must evict previously cached ['common', 'codex']
+    degraded = true;
+    fireEvent.click(screen.getByRole('button', { name: '切换为英文' }));
+    await waitFor(() =>
+      expect(probe.mock.calls.some((args) => args[1] === 'agent-subagent' && args[3] === 'en')).toBe(true),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Add plugin or layer' }));
+    const dlg = await screen.findByRole('dialog');
+    await within(dlg).findByRole('alert');
+    expect(within(dlg).queryByText(/Subagent Runner · Codex/)).toBeNull();
+
+    // After preferences recover with ['common'], Retry re-probes agent-subagent and never offers stale Codex
+    repaired = true;
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(within(dlg).queryByRole('alert')).toBeNull());
+    expect(within(dlg).queryByText(/Subagent Runner · Codex/)).toBeNull();
+    fireEvent.click(within(dlg).getAllByRole('button', { name: 'Close' })[0]!);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    // Verify accurate capture warning wording (neither zh-CN nor en claims only shared/common layers when other confirmed layers remain)
+    expect(PROFILE_MESSAGES['zh-CN'].captureUnverifiedLayersDesc).not.toContain('仅展示已确认的通用设置');
+    expect(PROFILE_MESSAGES.en.captureUnverifiedLayersDesc).not.toContain('only confirmed shared settings');
+  });
 });
