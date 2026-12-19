@@ -1606,7 +1606,27 @@ ${DOM_HELPERS}
       try {
         var evt = JSON.parse(line);
         if (evt.type === 'user_turn') {
-          items.push({ role: '第 ' + (evt.turnIndex || 1) + ' 轮 · 用户', text: evt.text || '', tone: '' });
+          var userLabel = '第 ' + (evt.turnIndex || 1) + ' 轮 · 用户';
+          if (evt.source === 'simulated-user') {
+            userLabel += '（模拟用户）';
+          } else if (evt.source === 'scripted') {
+            var branchTag = evt.branchIndex === 'default'
+              ? ' · 默认分支'
+              : (typeof evt.branchIndex === 'number' ? ' · 分支 #' + (evt.branchIndex + 1) : '');
+            userLabel += '（脚本' + branchTag + '）';
+          }
+          items.push({
+            role: userLabel,
+            text: evt.text || '',
+            tool: evt.simulatorReason ? '模拟原因：' + evt.simulatorReason : '',
+            tone: ''
+          });
+        } else if (evt.type === 'user_simulator_stop') {
+          items.push({
+            role: '模拟用户停止 · 第 ' + (evt.turnIndex || 1) + ' 轮',
+            text: evt.simulatorReason || '模拟用户判定结束对话',
+            tone: ''
+          });
         } else if (evt.type === 'turn_end') {
           items.push({
             role: '第 ' + (evt.turnIndex || 1) + ' 轮 · Agent (' + (evt.stopReason || 'completed') + ')',

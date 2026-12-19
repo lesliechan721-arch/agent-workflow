@@ -382,7 +382,16 @@ it('preserves malformed UTF-8 even when replacement would produce a valid label'
 it('supports -h help, classifies unknown options as invalidArguments, and lists valid platforms on error', () => {
   const help = cli(['config', '-h'], 0, true);
   expect(Array.isArray(help.commands)).toBe(true);
-  expect(help.commands.some((line: string) => line.includes('doctor [--models]'))).toBe(true);
+  expect(
+    help.commands.some(
+      (line: string) =>
+        line.startsWith('doctor ') &&
+        line.includes('--agent') &&
+        line.includes('--acp-command') &&
+        line.includes('--models') &&
+        line.includes('--json'),
+    ),
+  ).toBe(true);
   expect(help.commands.some((line: string) => line.includes('regrade') && line.includes('--allow-partial'))).toBe(true);
   expect(cli(['config', '--unknown-flag'], 2, true)).toMatchObject({
     code: 'invalidArguments',

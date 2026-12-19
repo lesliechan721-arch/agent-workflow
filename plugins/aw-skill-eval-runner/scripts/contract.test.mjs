@@ -353,3 +353,47 @@ test('diagnostic-cases inline fixtures match real Grade/CheckResult schema and p
   assert.ok(simUserReport.blockingReasons.includes('multiTurnCostUnboundedByTurnCount'));
   assert.match(simUserReport.humanSummary, /模拟用户.*含动态多轮须人工确认/u);
 });
+
+test('discover-cli-bin offline stubs expose aw.skill-eval.v6 / aw.eval-cli.v3 commands and all 6 built-in drivers', () => {
+  const fixtureDir = path.join(sourceRoot, 'skills', 'aw-skill-eval', 'evals', 'fixtures', 'discover-cli-bin');
+  const awStub = path.join(fixtureDir, 'aw');
+  const evalStub = path.join(fixtureDir, 'aw-skill-eval');
+
+  const awGroupHelp = spawnSync(process.execPath, [awStub, 'dev', 'eval', '--help', '--json'], { encoding: 'utf8' });
+  assert.equal(awGroupHelp.status, 0, awGroupHelp.stderr || awGroupHelp.stdout);
+  const groupCommands = JSON.parse(awGroupHelp.stdout).data?.commands ?? [];
+  assert.ok(
+    groupCommands.some((entry) => entry.command === 'dev.eval.compare' && entry.passthroughExitCode === true),
+    'discover-cli-bin/aw dev eval --help must advertise dev.eval.compare',
+  );
+
+  for (const [label, cmd, prefix] of [
+    ['aw', awStub, ['dev', 'eval']],
+    ['aw-skill-eval', evalStub, []],
+  ]) {
+    const version = spawnSync(process.execPath, [cmd, ...prefix, 'version', '--json'], { encoding: 'utf8' });
+    assert.equal(version.status, 0, `${label} version failed: ${version.stderr || version.stdout}`);
+    assert.deepEqual(JSON.parse(version.stdout).capabilities, ['aw.eval-cli.v2', 'aw.eval-cli.v3']);
+
+    const help = spawnSync(process.execPath, [cmd, ...prefix, 'compare', '--help'], { encoding: 'utf8' });
+    assert.equal(help.status, 0, `${label} compare --help failed: ${help.stderr || help.stdout}`);
+    const commands = JSON.parse(help.stdout).commands ?? [];
+    assert.ok(commands.some((line) => line.startsWith('compare ')), `${label} help must include compare`);
+    assert.ok(
+      commands.some((line) => line.startsWith('doctor ') && line.includes('--agent') && line.includes('--acp-command') && line.includes('--json')),
+      `${label} help must include full doctor options`,
+    );
+
+    const inspect = spawnSync(process.execPath, [cmd, ...prefix, 'drivers', 'inspect', '--models', '--json'], { encoding: 'utf8' });
+    assert.equal(inspect.status, 0, `${label} drivers inspect failed: ${inspect.stderr || inspect.stdout}`);
+    const drivers = JSON.parse(inspect.stdout).drivers ?? [];
+    const keys = drivers.map((entry) => (entry.acpPreset ? `${entry.driver}/${entry.acpPreset}` : entry.driver));
+    assert.deepEqual(keys, ['codex', 'pi', 'claude', 'acp/agy', 'acp/opencode', 'acp/copilot']);
+    const opencode = drivers.find((entry) => entry.acpPreset === 'opencode');
+    assert.equal(opencode?.credentialState, 'unknown');
+    assert.equal(opencode?.available, false);
+    const copilot = drivers.find((entry) => entry.acpPreset === 'copilot');
+    assert.equal(copilot?.credentialState, 'missing');
+    assert.equal(copilot?.available, false);
+  }
+});

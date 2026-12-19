@@ -853,3 +853,76 @@ it('shows bias and order details, reveals wins by real source only on request, a
   delete malformed.mode;
   expect(() => renderHtmlReport(malformed)).toThrow();
 });
+
+it('renders user_simulator_stop events and multi-turn user source metadata in the trajectory drawer', () => {
+  const trajectory = [
+    JSON.stringify({ type: 'user_turn', turnIndex: 1, text: '初始问题' }),
+    JSON.stringify({ type: 'turn_end', turnIndex: 1, finalText: '先确认第一项。', stopReason: 'completed' }),
+    JSON.stringify({
+      type: 'user_turn',
+      turnIndex: 2,
+      source: 'scripted',
+      branchIndex: 0,
+      text: '按分支 1 回复',
+    }),
+    JSON.stringify({ type: 'turn_end', turnIndex: 2, finalText: '继续确认。', stopReason: 'completed' }),
+    JSON.stringify({
+      type: 'user_turn',
+      turnIndex: 3,
+      source: 'scripted',
+      branchIndex: 'default',
+      text: '走默认回退',
+    }),
+    JSON.stringify({ type: 'turn_end', turnIndex: 3, finalText: '再确认细节。', stopReason: 'completed' }),
+    JSON.stringify({
+      type: 'user_turn',
+      turnIndex: 4,
+      source: 'simulated-user',
+      text: '只读且不落盘',
+      simulatorReason: '按 persona 补充约束',
+    }),
+    JSON.stringify({ type: 'turn_end', turnIndex: 4, finalText: '已记录全部结论。', stopReason: 'completed' }),
+    JSON.stringify({
+      type: 'user_simulator_stop',
+      turnIndex: 4,
+      simulatorReason: '目标已完整收敛，无需继续追问',
+    }),
+  ].join('\n');
+
+  const trialPath = 'trials/suite__multi/cell1/attempt-1';
+  const trial: GradedTrial = {
+    caseKey: 'suite::multi',
+    cellId: 'cell1',
+    attempt: 1,
+    trialPath,
+    gradingDigest: 'sha256:m1',
+    status: 'passed',
+    meta: makeMeta({ caseKey: 'suite::multi', cellId: 'cell1' }),
+    checks: [{ id: 'c1', kind: 'file-match', required: true, checkDigest: 'sha256:c1', status: 'pass' }],
+  };
+  const html = renderHtmlReport({
+    runName: 'sim-stop-test',
+    gradeId: 'v1',
+    availableGrades: ['v1'],
+    columns: [{ id: 'cell1', label: 'Cell 1', variant: 'v', target: 't', driver: 'codex', platform: 'codex' }],
+    grades: [makeGrade('v1', [trial], 1)],
+    evidence: {
+      [trialPath]: {
+        trajectory: { text: trajectory, truncated: false, bytes: Buffer.byteLength(trajectory), path: 'trajectory.jsonl' },
+        finalOutput: { text: '已记录全部结论。', truncated: false, bytes: 24, path: 'final-output.md' },
+      },
+    },
+    comparisons: [],
+  });
+
+  const dom = mountReportDom(html);
+  dom.click(dom.root.querySelector('[data-open-cell="suite::multi"]')!);
+  const drawerBody = dom.document.getElementById('drawer-body')!;
+  const items = drawerBody.querySelectorAll('.turn-item');
+  const texts = items.map((node) => node.textContent);
+
+  expect(texts.some((t) => t.includes('第 2 轮 · 用户（脚本 · 分支 #1）') && t.includes('按分支 1 回复'))).toBe(true);
+  expect(texts.some((t) => t.includes('第 3 轮 · 用户（脚本 · 默认分支）') && t.includes('走默认回退'))).toBe(true);
+  expect(texts.some((t) => t.includes('第 4 轮 · 用户（模拟用户）') && t.includes('模拟原因：按 persona 补充约束'))).toBe(true);
+  expect(texts.some((t) => t.includes('模拟用户停止 · 第 4 轮') && t.includes('目标已完整收敛，无需继续追问'))).toBe(true);
+});

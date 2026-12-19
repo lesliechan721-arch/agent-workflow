@@ -188,7 +188,7 @@ async function main() {
         'version',
         'cases validate <suite...>',
         'drivers inspect [driver[/preset][:model[@effort]]] [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config]',
-        'doctor [--models] [--config FILE | --no-config]',
+        'doctor [--agent SPEC] [--acp-command ARG...] [--models] [--config FILE | --no-config] [--json]',
         'config show [--config FILE | --no-config]',
         'config set-target NAME --platform PLATFORM --agent SPEC [--tier TIER...] [--label TEXT] [--default | --no-default] [--config FILE] [--json]',
         'config set-judge NAME --agent SPEC [--label TEXT] [--default] [--config FILE] [--json]',
