@@ -151,6 +151,7 @@ async function main() {
       target: { ...value, multiple: true },
       suite: { ...value, multiple: true },
       judge: value,
+      'user-simulator': value,
       agent: value,
       models: flag,
       'acp-command': { ...value, multiple: true },
@@ -177,13 +178,14 @@ async function main() {
         'config set-judge NAME --agent SPEC [--label TEXT] [--default] [--config FILE] [--json]',
         'config set-default-judge NAME-OR-SPEC [--config FILE] [--json]',
         'config unset (target NAME | judge NAME | default-judge) [--config FILE] [--json]',
-        'run --plan FILE [--suite FILE...] [--target NAME... | --tier TIER] [--judge SPEC] [--config FILE | --no-config] [--strict-isolation] [--grade-id ID] [--allow-unrestricted-judge] [--out DIR] [--html FILE] [--dry-run] [--json]',
+        'run --plan FILE [--suite FILE...] [--target NAME... | --tier TIER] [--judge SPEC] [--user-simulator <spec-or-preset>] [--config FILE | --no-config] [--strict-isolation] [--grade-id ID] [--allow-unrestricted-judge] [--out DIR] [--html FILE] [--dry-run] [--json]',
         'regrade DIR [--strict-isolation] [--suite FILE...] [--grade-id ID] [--judge SPEC] [--config FILE | --no-config] [--allow-partial] [--allow-unrestricted-judge] [--html FILE] [--compare-grade ID] [--dry-run] [--json]',
         'report DIR [--html FILE] [--grade ID] [--compare-grade ID] [--json]',
       ],
     };
   ensure(!v['dry-run'] || cmd === 'run' || cmd === 'regrade', '--dry-run command');
   ensure(!v.target || cmd === 'run', '--target command');
+  ensure(v['user-simulator'] === undefined || cmd === 'run', '--user-simulator command');
   ensure(!v.tier || cmd === 'run' || (cmd === 'config' && sub === 'set-target'), '--tier command');
   ensure(
     !(v.platform !== undefined || v.label !== undefined || v.default || v['no-default']) || cmd === 'config',
@@ -300,6 +302,7 @@ async function main() {
       tier,
       suiteOverride: v.suite,
       judgeOverride: v.judge,
+      userSimulator: v['user-simulator'],
     };
     if (v['dry-run']) {
       const report = await dryRunPlan(v.plan, { ...runOptions, outputDir: v.out });
