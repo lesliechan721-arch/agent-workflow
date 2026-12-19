@@ -759,7 +759,9 @@ async function executePublicLifecycle(
         await preview?.context.dispose(); preview = undefined;
         data.nodeResults = []; data.rootResults = []; data.remainingTargets = [];
         if (!healthySelectors().length) return withSourceFailures(commandResult(id, data));
-        return withSourceFailures(await applyPlan(await preparePlan(command === 'sync' && options.rebuild ? 'reinstall' : command, healthySelectors(), recovery, { ...runtime, catalogReadScope: new CatalogPreparationReadScope(recovery) }), sourceActivation));
+        return withSourceFailures(await applyPlan(await preparePlan(command === 'sync' && options.rebuild ? 'reinstall' : command, healthySelectors(),
+          { ...recovery, sourceActivatedInCurrentCommand: true },
+          { ...runtime, catalogReadScope: new CatalogPreparationReadScope(recovery) }), sourceActivation));
       } finally { await preview?.context.dispose(); }
     }, projectIntentRoots);
   } catch (error) {

@@ -9,7 +9,7 @@ import { getCommandPackageId, hasConfigDrivenRendering, resolveInvocationPolicy 
 import { selectPlatformInvocationPolicy } from '../generators/permissions.js';
 import type { Scope } from '../types.js';
 import type { RebuildCommandRuntime } from '../commands/rebuild-command.js';
-import type { PreparedArtifactRenderResults } from '../utils/artifact-renderer.js';
+import { measureRecoveryPerformanceStage } from '../recovery/performance.js';
 import { finalizePreparedPlatformRebuildSession, getCommandPackagePreparationCache } from '../commands/rebuild-integration.js';
 import {
   commandPackagePath, invalidatePreparedLifecycleCommandPackage, prepareLifecycleCommandPackage,
@@ -51,8 +51,6 @@ import type { RecoveryStatus } from './world-observer.js';
 import { retriesFromRequestedRoots } from '../recovery/receipt.js';
 import type { RecoveryReceipt, RecoveryDiagnostic, RecoveryTarget } from '../recovery/receipt.js';
 import {
-  createInstallPhaseBarrier,
-  installConcurrencyLimits,
   limitInstallNativeRunner,
   mapInstallReads,
 } from '../recovery/install-concurrency.js';
@@ -62,6 +60,7 @@ import { isInstallConfigBlocked } from '../utils/plugin-config-diagnostics.js';
 import type {
   RecoveryCommand,
   RecoveryPreparationReads,
+  NativePreparationPhases,
   RecoveryOptions,
   RecoveryPlan,
   JointRecoveryState,
@@ -555,6 +554,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
   const children: RecoveryPlan[] = [];
   const { signal: _signal, ...executionOptions } = options;
   const joint: JointRecoveryState = { snapshot, demand, unplacedRoots, selectedContributions, children, originalOptions: executionOptions, providerChecks, providerRetirements: new Set(),
+    sourceActivatedInCurrentCommand: options.sourceActivatedInCurrentCommand,
     selectors: [...selectors], declaration, evidence, existingOutputTargets };
   const plan: RecoveryPlan = { command, options: { ...executionOptions, scope }, receipt, context, demand: baseDemand,
     originalIntent: observationEvidence(observedIntent), preferencesEvidence: observationEvidence(snapshot.user.preferences),
@@ -762,7 +762,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     const nativeTargets = targets.filter((target) => target !== 'generic');
     const batch = isInstallBatch(command);
     const portableGenerations = new Map<string, Promise<void>>();
-    const portableRenderResults: PreparedArtifactRenderResults = new Map();
+    const portableRenderResults = runtime.preparedArtifactRenderResults!;
     const targetGroups: Array<typeof targets> = batch ? [...nativeTargets, ...targets.filter((target) => target === 'generic')].map((target) => [target])
       : [...(nativeTargets.length ? [nativeTargets] : []), ...targets.filter((target) => target === 'generic').map((target) => [target])];
     // Existing personal providers only enter the write batch if their reviewed
@@ -841,7 +841,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
       return plan;
     };
     const prepareGroup = async (currentScope: Scope, groupTargets: typeof targets,
-      awaitSharedNativePreparation?: () => Promise<void>, awaitLockedPeerRenderers?: () => Promise<void>) => {
+      phases?: NativePreparationPhases) => {
       const placements = preparedPlacements.filter((item) => item.scope === currentScope && groupTargets.includes(item.target));
       if (!placements.length) return;
       const sourceDemand = currentScope === 'project' ? snapshot.project! : snapshot.user;
@@ -873,22 +873,23 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
               .map((item) => ({ pluginId: item.pluginId, platform: 'codex' as const, scope: 'user' as const })) : [],
           boundGraph: graph, rebuildTargets,
         }, batch && groupTargets[0] !== 'generic'
-          ? { ...runtime, batchInstallPlatform: groupTargets[0] as import('../types.js').PlatformName,
-              awaitSharedNativePreparation, awaitLockedPeerRenderers } : runtime,
-        { catalogReadScope, portableGenerations, portableRenderResults, nativeObservationBatch });
+          ? { ...runtime, batchInstallPlatform: groupTargets[0] as import('../types.js').PlatformName } : runtime,
+        { catalogReadScope, portableGenerations, portableRenderResults, nativeObservationBatch, phases });
       // Track contexts as soon as acquired, including a sibling that finishes after cancellation.
       children.push(child);
-      delete child.runtime.awaitSharedNativePreparation;
-      delete child.runtime.awaitLockedPeerRenderers;
       if (options.existingOnly) {
-        for (const item of child.receipt.targetResults) {
-          const boundDependency = placements.some((provider) => provider.pluginId === item.pluginId
-            && provider.target === item.agent && inheritedUserDependency(provider));
-          if (!boundDependency && !existingProjectActivations.has(targetKey(item))
-            && !currentStatus.existingTargets?.some((existing) => existing.pluginId === item.pluginId && existing.agent === item.agent && existing.scope === currentScope)) {
-            item.blockers.push(diagnostic('configApplyRequiresExistingOutput', '输出缺失或不可确认，请先运行 sync。'));
+        const checkExisting = async () => {
+          for (const item of child.receipt.targetResults) {
+            const boundDependency = placements.some((provider) => provider.pluginId === item.pluginId
+              && provider.target === item.agent && inheritedUserDependency(provider));
+            if (!boundDependency && !existingProjectActivations.has(targetKey(item))
+              && !currentStatus.existingTargets?.some((existing) => existing.pluginId === item.pluginId && existing.agent === item.agent && existing.scope === currentScope)) {
+              item.blockers.push(diagnostic('configApplyRequiresExistingOutput', '输出缺失或不可确认，请先运行 sync。'));
+            }
           }
-        }
+        };
+        if (phases) phases.seal.push(checkExisting);
+        else await checkExisting();
       }
       return child;
     };
@@ -901,58 +902,45 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     const sharesPlatform = new Set(nativeJobs.map(({ groupTargets }) => groupTargets[0])).size < nativeJobs.length;
     const opaquePreparation = preparedPlacements.some(({ plugin }) =>
       hasConfigDrivenRendering(plugin.manifest) || plugin.manifest.command?.mode === 'dynamic');
-    if (batch && sharesPlatform && opaquePreparation) {
-      // All ordinary evidence is captured before any renderer may invalidate
-      // the live windows. The actual shared session still builds User before
-      // Project on each host; only its isolated read-only preparation overlaps.
-      const barrier = createInstallPhaseBarrier(nativeJobs.length, options.signal);
-      const tails = new Map<AgentId, Promise<void>>();
-      const turns = new Map(nativeJobs.map((job) => {
-        const ticket = barrier.ticket();
-        const platform = job.groupTargets[0]!;
-        const previous = tails.get(platform);
-        let done!: () => void;
-        tails.set(platform, new Promise<void>((resolve) => { done = resolve; }));
-        return [job, { async wait() {
-          await ticket.wait();
-          await previous;
-          options.signal?.throwIfAborted();
-        }, finish() { ticket.arrive(); done(); } }] as const;
-      }));
-      const results = new Map<typeof jobs[number], RecoveryPlan | undefined>();
-      // Each participant must be able to reach the barrier; native process
-      // admission remains bounded by the operation runner.
-      await mapInstallReads(nativeJobs, async (job) => {
-        const turn = turns.get(job)!;
-        try { results.set(job, await prepareGroup(job.currentScope, job.groupTargets, turn.wait)); }
-        finally { turn.finish(); }
-      }, { signal: options.signal, limit: nativeJobs.length });
-      for (const job of jobs.filter(({ groupTargets }) => groupTargets.includes('generic'))) {
-        results.set(job, await prepareGroup(job.currentScope, job.groupTargets));
+    // Combining post-render checks is only safe without shared platform sessions.
+    if (sharesPlatform) runtime.singleLockedSync = undefined;
+    if (batch && opaquePreparation) {
+      // Isolate ordinary reads even when the read limit is one. Each preview
+      // yields its slot before rendering, then yields again before host checks.
+      const queues = jobs.map((): NativePreparationPhases => ({ render: [], seal: [], cancel: [] }));
+      const runPhase = async (phase: 'render' | 'seal') => {
+        options.signal?.throwIfAborted();
+        await measureRecoveryPerformanceStage(runtime, `recovery.native.${phase}`, async () => {
+          // Same-platform sessions are shared. User contributes before Project
+          // in both passes. Portable renderers must also finish before any seal.
+          for (const scope of snapshot.context.scopes) {
+            const scoped = queues.filter((_, index) => jobs[index]!.currentScope === scope);
+            await mapInstallReads(scoped, async (queue) => {
+              for (const step of queue[phase]) {
+                options.signal?.throwIfAborted();
+                await step();
+              }
+            }, { signal: options.signal });
+          }
+        });
+      };
+      try {
+        const ordered = await mapInstallReads(jobs, ({ currentScope, groupTargets }, index) =>
+          prepareGroup(currentScope, groupTargets, queues[index]), { signal: options.signal });
+        children.splice(0, children.length, ...ordered.filter((child): child is RecoveryPlan => child !== undefined));
+        await runPhase('render');
+        await runPhase('seal');
+      } catch (error) {
+        await Promise.allSettled(queues.flatMap((queue) => queue.cancel.map((cancel) => cancel())));
+        throw error;
       }
-      children.splice(0, children.length, ...jobs.flatMap((job) => {
-        const child = results.get(job);
-        return child ? [child] : [];
-      }));
     } else {
       for (const currentScope of snapshot.context.scopes) {
         const scoped = jobs.filter((job) => job.currentScope === currentScope);
         if (batch) {
           const start = children.length;
-          // Distinct hosts in one scope can finish their builds at different
-          // times. Seal only after all their renderers (including process-tree
-          // cleanup) have finished, so the last script cannot invalidate a
-          // sibling's just-read seal. No cross-scope or Portable plan opts in.
-          const peers = directSingleSelector !== undefined && opaquePreparation && !sharesPlatform
-            && scoped.length > 1 && scoped.length === jobs.length && nativeJobs.length === jobs.length
-            && scoped.length <= installConcurrencyLimits().reads
-            ? createInstallPhaseBarrier(scoped.length, options.signal) : undefined;
-          const tickets = peers ? new Map(scoped.map((job) => [job, peers.ticket()])) : undefined;
-          const ordered = await mapInstallReads(scoped, async (job) => {
-            const ticket = tickets?.get(job);
-            try { return await prepareGroup(job.currentScope, job.groupTargets, undefined, ticket?.wait); }
-            finally { ticket?.arrive(); }
-          }, { signal: options.signal, ...(peers ? { limit: scoped.length } : {}) });
+          const ordered = await mapInstallReads(scoped, (job) => prepareGroup(job.currentScope, job.groupTargets),
+            { signal: options.signal });
           children.splice(start, children.length - start, ...ordered.filter((child): child is RecoveryPlan => child !== undefined));
         } else for (const job of scoped) await prepareGroup(job.currentScope, job.groupTargets);
       }

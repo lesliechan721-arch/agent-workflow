@@ -1,8 +1,10 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'fs-extra';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from 'vitest';
 
+import { runCliEntry } from '../helpers/cli-entry.js';
+import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { preparePublicConfigConfirmation } from '../../src/commands/public-config-confirmation.js';
 import type { RebuildCommandRuntime } from '../../src/commands/rebuild-command.js';
 import { createEmptyPreferences, setTargets, writePreferences } from '../../src/intent/deployment-preferences.js';
@@ -54,7 +56,7 @@ function createStageCollector() {
   const stages: string[] = [];
   const debugLogger: NonNullable<RebuildCommandRuntime['debugLogger']> = {
     log(event) {
-      if (event.type === 'performance:stage' && event.data?.phase === 'start' && typeof event.data.name === 'string') {
+      if (event.type === 'performance:stage' && (event.data?.phase === 'start' || event.data?.name === 'target.build') && typeof event.data.name === 'string') {
         stages.push(event.data.name);
       }
     },
@@ -134,12 +136,82 @@ async function setupCodexConfigPlugin() {
 
 describe('same-lock config reuse, dual-epoch fallback, and safety boundaries', () => {
   beforeEach(() => {
-    installNativeTestDiscovery({ platforms: ['codex'] });
+    installNativeTestDiscovery({ platforms: ['codex', 'opencode'] });
   });
 
   afterEach(() => {
     setAtomicConfigAfterRenameHookForTests(undefined);
   });
+
+  it('builds once per native target with a renderer, fragment consumer and Portable output at reads=1', async () => {
+    const cores = vi.spyOn(os, 'availableParallelism').mockReturnValue(1);
+    onTestFinished(() => cores.mockRestore());
+    const isolation = getCurrentSourceTestIsolation();
+    const { env, layout: { fixtureCwd: cwd } } = isolation;
+    const source = path.join(cwd, 'mixed');
+    const marker = path.join(cwd, 'renders');
+    const targets = ['codex', 'opencode', 'generic'] as const;
+    await fs.outputFile(path.join(source, 'plugins/demo/render.mjs'), `import fs from 'node:fs';
+const c = JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT, 'utf8'));
+fs.appendFileSync(${JSON.stringify(marker)}, c.platform + '/' + c.allowedOutputKinds.join(',') + '\\n');
+const skill = { id: 'demo', kind: 'skill', name: 'demo', content: { files: { 'README.md': { text: 'Demo.' }, 'SKILL.md': {
+  text: '---\\nname: demo\\ndescription: Demo.\\n---\\nmode=' + c.config.values.mode + '\\n',
+} } } };
+console.log(JSON.stringify({ version: 3, components: c.allowedOutputKinds.includes('skill') ? [skill] : [], omitted: [], unmet: [] }));`);
+    await fs.outputFile(path.join(source, 'plugins/demo/fragments.mjs'), `import fs from 'node:fs';
+const req = JSON.parse(fs.readFileSync(0, 'utf8'));
+console.log(JSON.stringify({ schemaVersion: 1, fragments: Object.fromEntries(req.requests.map(({ id }) =>
+  [id, { text: 'profile=' + req.providerConfig.values.mode }])) }));`);
+    await fs.outputFile(path.join(source, 'plugins/consumer/skills/consumer/README.md'), 'Consumer.');
+    await fs.outputFile(path.join(source, 'plugins/consumer/skills/consumer/SKILL.md'),
+      '---\nname: consumer\ndescription: Consumer.\n---\n{{aw.fragment:body}}\n');
+    await createDependencyCatalogSnapshotFixture(source, [
+      { name: 'demo', configureManifest(manifest) {
+        delete manifest.extensions;
+        manifest.platforms = [...targets];
+        manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'safe' } } };
+        manifest.artifacts = { configKeys: ['mode'] };
+        manifest.fragmentProviders = { body: { providerConfigKeys: ['mode'] } };
+        manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } },
+          fragments: { render: { runner: 'node', path: './fragments.mjs' } } };
+      } },
+      { name: 'consumer', dependencies: ['demo'], configureManifest(manifest) {
+        delete manifest.extensions;
+        manifest.platforms = [...targets];
+        manifest.skills = './skills';
+        manifest.fragments = { body: { plugin: 'demo', provider: 'body' } };
+      } },
+    ]);
+    await replaceCatalogSourcesConfig({ env, expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest,
+      config: { schemaVersion: 2, sources: [{ id: 'team', type: 'path', primary: true, path: source }] } });
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', cwd, env });
+    await setTargets({ scope: 'user', cwd, env }, [...targets]);
+    const { nativeCliRunner } = await createCodexNativeTestRuntime(isolation);
+    const run = async (args: string[]) => {
+      const collector = createStageCollector();
+      await fs.writeFile(marker, '');
+      const result = await runCliEntry(['plugin', ...args, '--context', 'user', '--yes', '--json'],
+        { cwd, env, nativeCliRunner, debugLogger: collector.debugLogger });
+      expect(result.exitCode, result.stdout).toBe(0);
+      expect.soft(collector.planCount(), args.join(' ')).toBe(1);
+      expect.soft(collector.recheckCount(), args.join(' ')).toBe(0);
+      const builds = collector.stages.filter((stage) => stage === 'target.build').length;
+      expect.soft(builds, args.join(' ')).toBe(4);
+      return (await fs.readFile(marker, 'utf8')).trim().split('\n').sort();
+    };
+    await run(['install', 'team/demo', 'team/consumer', '--scope', 'user']);
+    const skill = (name: string) => fs.readFile(path.join(env.HOME!, '.agents/skills', name, 'SKILL.md'), 'utf8');
+    await run(['config', 'set', 'team/demo', 'mode', '--value-json', '"fast"', '--apply']);
+    expect(await skill('demo')).toContain('mode=fast');
+    expect(await skill('consumer')).toContain('profile=fast');
+    await run(['config', 'reset', 'team/demo', '--apply']);
+    expect(await skill('demo')).toContain('mode=safe');
+    expect(await skill('consumer')).toContain('profile=safe');
+    const renders = await run(['sync']);
+    expect(renders).toEqual(expect.arrayContaining(['opencode/skill', 'codex/skill']));
+    expect(new Set(renders).size).toBe(renders.length);
+    expect(renders.some((key) => key.startsWith('generic/'))).toBe(false);
+  }, 60_000);
 
   it('reuses locked preparation in direct helper path for set, unset ({ exists: false }), and reset ({ exists: false }) with zero temp leaks', async () => {
     const f = await setupCodexConfigPlugin();

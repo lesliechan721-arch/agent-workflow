@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi, type TestContext } from 'vitest';
+import { beforeEach, describe, expect, it, vi, onTestFinished, type TestContext } from 'vitest';
 import { writePreferences, createEmptyPreferences } from '../../src/intent/deployment-preferences.js';
 import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { runCli } from '../../src/index.js';
@@ -6,6 +6,10 @@ import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import path from 'node:path';
 import fs from 'fs-extra';
 import { PassThrough } from 'node:stream';
+import os from 'node:os';
+import { fixture } from '../helpers/joint-recovery-fixture.js';
+import { prepareRecovery } from '../../src/lifecycle/operation.js';
+import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
 import { createCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { getNativeTestLayout, installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import { createCommandTestTiming } from '../helpers/command-timing.js';
@@ -90,9 +94,57 @@ console.log(JSON.stringify({ version: 3, omitted: [], unmet: partial ? [gap] : [
 
 describe('five namespaced write commands', () => {
   beforeEach(async () => {
-    installNativeTestDiscovery({ platforms: ['codex', 'claude'] });
+    installNativeTestDiscovery({ platforms: ['codex', 'claude', 'opencode'] });
     await fs.ensureDir(path.join(getCurrentSourceTestIsolation().layout.fixtureCwd, '.git'));
   });
+
+  it.each(['success', 'abort', 'partial'] as const)('drains mixed User/Project renderers with one reader (%s)', async (scenario) => {
+    const parallelism = vi.spyOn(os, 'availableParallelism').mockReturnValue(1);
+    onTestFinished(() => parallelism.mockRestore());
+    const { layout } = getCurrentSourceTestIsolation();
+    for (const name of ['a', 'b']) {
+      await fs.outputFile(path.join(layout.fixtureCwd, 'joint-source/plugins', name, 'render.mjs'), `import fs from 'node:fs';
+const context = JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT, 'utf8'));
+if (${scenario === 'partial' && name === 'a'} && context.platform === 'opencode') throw new Error('one target failed');
+console.log(JSON.stringify({ version: 3, components: [], omitted: [], unmet: [] }));`);
+    }
+    const f = await fixture(false, ['opencode', 'generic'], { a: [], b: [] }, (_, manifest) => {
+      manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
+      manifest.artifacts = { configKeys: [] };
+    });
+    await writePreferences({ ...f.options, scope: 'user' }, { ...createEmptyPreferences(), targets: ['opencode', 'generic'] });
+    const stages: string[] = [];
+    const controller = new AbortController();
+    const debugLogger = { log(event: CommandEvent) {
+      if (event.data?.phase === 'start' || event.data?.name === 'target.build') stages.push(String(event.data.name));
+      if (scenario === 'abort' && event.data?.name === 'target.build' && event.data.phase === 'success') controller.abort();
+    } };
+    if (scenario === 'abort') {
+      const staging = async () => (await fs.readdir(os.tmpdir())).filter((file) =>
+        /^aw-(deployment|plugin-artifact-render|portable-preview|user-neutral)-/.test(file)).sort();
+      const before = await staging();
+      await expect(withAwHomeMutationLock({ env: f.options.env, action: (token) => prepareRecovery('sync', [],
+        { ...f.options, context: 'project', all: true, signal: controller.signal },
+        { prepareLockedExecution: true, signal: controller.signal, awHomeMutationToken: token, debugLogger }) }))
+        .rejects.toMatchObject({ name: 'AbortError' });
+      expect(stages).not.toContain('recovery.native.seal');
+      expect(await staging()).toEqual(before);
+      return;
+    }
+    const output = createCapturedCliIo();
+    const exit = await runCli(['plugin', 'sync', '--context', 'project', '--yes', '--json'],
+      { ...f.options, io: output.io, interactive: false, debugLogger });
+    expect(exit, output.readStdout()).toBe(scenario === 'partial' ? 4 : 0);
+    expect(await fs.readFile(path.join(f.nativeSkill('opencode', 'project', 'b'), 'SKILL.md'), 'utf8')).toContain('Use b.');
+    expect(await fs.readFile(path.join(f.userRoot, 'a', 'SKILL.md'), 'utf8')).toContain('Use a.');
+    expect(await fs.pathExists(path.join(f.nativeSkill('opencode', 'user', 'a'), 'SKILL.md'))).toBe(scenario !== 'partial');
+    const seal = stages.indexOf('recovery.native.seal');
+    expect(seal).toBeGreaterThan(stages.indexOf('recovery.native.render'));
+    expect(stages.slice(0, seal).filter((name) => name === 'target.build')).toHaveLength(2);
+    expect(stages).not.toContain('recovery.locked.recheck');
+    // A successful User write must invalidate the later Project group on this host.
+    if (scenario === 'success') expect(stages.slice(seal).filter((name) => name === 'target.build')).toHaveLength(1);
+  }, 30_000);
 
   // Test Value Gate: a final signal must preserve a real Skill repair and its verified receipt.
   it('keeps the verified generic Skill repair when configuration apply receives a final signal', async (test) => {

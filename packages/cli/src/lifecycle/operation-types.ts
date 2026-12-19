@@ -28,8 +28,16 @@ import type { NativeCliRunner } from '../utils/native-cli.js';
 import type { DemandContribution, JointDemandSnapshot, JointDemandPlan, JointPlacement, ProjectSkillProvider } from '../recovery/joint-demand.js';
 
 export type RecoveryCommand = 'sync' | 'install' | 'reinstall' | 'uninstall' | 'cleanup';
+// One platform and scope per queue. Only its coordinator advances these in order.
+export interface NativePreparationPhases {
+  render: Array<() => Promise<void>>;
+  seal: Array<() => Promise<void>>;
+  cancel: Array<() => Promise<unknown>>;
+}
+
 /** Borrowed during preparation. Returned plans must perform later checks independently. */
 export interface RecoveryPreparationReads {
+  phases?: NativePreparationPhases;
   catalogReadScope?: CatalogPreparationReadScope;
   portableGenerations?: Map<string, Promise<void>>;
   portableRenderResults?: PreparedArtifactRenderResults;
@@ -42,6 +50,8 @@ export interface RecoveryOptions {
   preferences?: DeploymentPreferences;
   /** Authorizes replacing a reviewed invalid regular preferences file with the empty candidate. */
   resetInvalidPreferences?: boolean;
+  /** Even a new locked preparation follows a source activation in this invocation. */
+  sourceActivatedInCurrentCommand?: true;
   /** Read-only candidate context used before first-source activation. */
   catalogOperationContext?: import('../utils/catalog-operation-context.js').CatalogOperationContext;
   /** Preview-only reuse mode (`pinned` only for controlled unactivated candidates prior to activation). */
@@ -155,6 +165,7 @@ export interface JointRecoveryState {
   }>;
   providerRetirements: Set<string>;
   originalNativeRunner?: NativeCliRunner;
+  sourceActivatedInCurrentCommand?: true;
   targetOrder?: Map<string, number>;
   selectors: string[];
   declaration?: { scope: Scope; value: PluginIntent };

@@ -22,6 +22,7 @@ function createStubRecoveryPlan(): { plan: RecoveryPlan; disposed: () => number 
   let disposeCount = 0;
   const plan = {
     command: 'sync',
+    nativeGroups: [],
     context: {
       dispose: async () => {
         disposeCount += 1;
@@ -37,6 +38,7 @@ function createStubOperationPlan(id: string): OperationPlan {
 
 function createStubRebuildGroup(sealInputEpoch: number): PreparedRebuildGroup {
   return {
+    context: {} as PreparedRebuildGroup['context'],
     dependencyPlan: { targets: [] },
     ownedTextTargets: new Set(),
     skillMarkerTargets: new Set(),
@@ -82,11 +84,56 @@ async function setupBoundLockedPlan(
   if (options.withCleanup) {
     LockedPreparedExecution.retainCleanupGroup(batch, cleanupOpPlan, createStubCleanupGroup(initialInputEpoch));
   }
+  plan.nativeGroups = (options.withCleanup ? [opPlan, cleanupOpPlan] : [opPlan]).map((operationPlan) =>
+    ({ preview: { operationPlan } })) as RecoveryPlan['nativeGroups'];
   owner.bind(plan, JSON.stringify({ id: 'reviewed' }));
   return { owner, batch, plan, opPlan, cleanupOpPlan };
 }
 
 describe('commitExpectedConfigStoreTransition dual-epoch continuity proof', () => {
+  it('drops stale replaced previews at bind while protecting live child groups and rejecting missing groups', async () => {
+    await withAwHomeMutationLock({ env: getCurrentSourceTestIsolation().env, tracksWrites: true, action: async (token) => {
+      const batch = createNativeObservationBatch({ phase: 'locked-execution' });
+      const owner = new LockedPreparedExecution(token, batch);
+      const { plan } = createStubRecoveryPlan();
+      const { plan: child } = createStubRecoveryPlan();
+      const obsolete = createStubOperationPlan('obsolete');
+      const active = createStubOperationPlan('current');
+      const epoch = awHomeMutationEpoch(token, 'inputs');
+      LockedPreparedExecution.retainGroup(batch, obsolete, createStubRebuildGroup(epoch));
+      LockedPreparedExecution.retainCleanupGroup(batch, obsolete, createStubCleanupGroup(epoch));
+      advanceAwHomeMutationEpoch(token, 'inputs');
+      child.nativeGroups = [{ preview: { operationPlan: active } }] as RecoveryPlan['nativeGroups'];
+      plan.joint = { children: [child] } as RecoveryPlan['joint'];
+      LockedPreparedExecution.retainGroup(batch, active, createStubRebuildGroup(epoch + 1));
+      owner.bind(plan, '{}');
+      expect(LockedPreparedExecution.isFreshForToken(plan, token)).toBe(true);
+      expect(LockedPreparedExecution.hasCompleteRebuildGroups(plan, token)).toBe(true);
+      LockedPreparedExecution.retireGroup(batch, active);
+      expect(LockedPreparedExecution.hasCompleteRebuildGroups(plan, token)).toBe(false);
+      expect(LockedPreparedExecution.isFreshForToken(plan, token)).toBe(false);
+    } });
+  });
+
+  it('only advances the expected input step during execution and consumes each rebuild once', async () => {
+    await withAwHomeMutationLock({ env: getCurrentSourceTestIsolation().env, tracksWrites: true, action: async (token) => {
+      const { owner, batch, plan, opPlan, cleanupOpPlan } = await setupBoundLockedPlan(token, { withCleanup: true });
+      const before = awHomeMutationEpoch(token, 'inputs');
+      owner.acceptCommittedInputEpoch(before, before + 1, 'all-groups');
+      expect(LockedPreparedExecution.isFreshForToken(plan, token)).toBe(true);
+      expect(LockedPreparedExecution.consume(plan, token, () => ({ id: 'reviewed' }))).toBe(owner);
+      owner.acceptCommittedInputEpoch(before, before + 2, 'all-groups');
+      expect(owner.peekRebuildGroup(opPlan)).toBeDefined();
+      advanceAwHomeMutationEpoch(token, 'inputs');
+      expect(owner.peekRebuildGroup(opPlan)).toBeUndefined();
+      owner.acceptCommittedInputEpoch(before, before + 1, 'all-groups');
+      expect(owner.peekRebuildGroup(opPlan)).toBeDefined();
+      expect(LockedPreparedExecution.consumeCleanupGroup(batch, token, cleanupOpPlan)).toBeDefined();
+      expect(LockedPreparedExecution.consumeGroup(batch, token, opPlan)).toBeDefined();
+      expect(LockedPreparedExecution.consumeGroup(batch, token, opPlan)).toBeUndefined();
+    } });
+  });
+
   it('advances preparedEpoch and all retained group inputEpochs on valid single-step commit ({ exists: true })', async () => {
     const isolation = getCurrentSourceTestIsolation();
     await withAwHomeMutationLock({

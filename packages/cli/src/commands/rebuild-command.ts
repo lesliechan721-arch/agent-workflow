@@ -239,13 +239,11 @@ export type RebuildCommandRuntime = Partial<RebuildExecutionContext> & {
   prepareLockedExecution?: boolean;
   /** Single selected sync prepared directly inside the public CLI lease. */
   singleLockedSync?: true;
-  /** Same-scope direct single sync: no sibling renderer may still be running at the seal. */
-  awaitLockedPeerRenderers?: () => Promise<void>;
+  /** Yield the current read slot while peers prepare their ordinary evidence or render. */
+  nativePreviewPhases?: { beforeRender(): Promise<void>; beforeSeal(): Promise<void> };
   /** In-memory identity of the locked Review. Its fingerprint alone cannot convey prepared targets. */
   reviewedNativePlan?: OperationPlan;
   installAdmission?: InstallAdmission;
-  /** Freeze ordinary evidence across groups before taking the platform's shared build turn. */
-  awaitSharedNativePreparation?: () => Promise<void>;
   nativeInstallBlockers?: ReadonlyMap<string, string>;
   /** Recheck inherited independent-directory providers when reviewed inputs change. */
   recheckInheritedProviders?: (identity: RebuildTargetIdentity, signal?: AbortSignal) => Promise<number | undefined>;
@@ -3439,7 +3437,7 @@ async function runRebuildCommandInSession(
       if (options.runtime?.previewOperationPlan) {
         await options.runtime.onPreviewStage?.('inventory');
       }
-      const preparedGroup = !options.runtime?.reviewPreflight && !rebuildCommandTestHooks?.afterTargetBuilt
+      const preparedGroup = !options.runtime?.previewOperationPlan && !options.runtime?.reviewPreflight && !rebuildCommandTestHooks?.afterTargetBuilt
         ? LockedPreparedExecution.consumeGroup(options.runtime?.nativeObservationBatch,
           options.runtime?.awHomeMutationToken, options.runtime?.reviewedNativePlan) : undefined;
       const touched = preparedGroup && options.command === 'sync' && options.runtime?.singleLockedSync
@@ -3635,13 +3633,13 @@ async function runRebuildCommandInSession(
         nativeActivationOnlyTargets: options.runtime?.nativeActivationOnlyTargets,
         commandResults: options.runtime?.commandResults,
       };
-      const awaitSharedNativePreparation = options.runtime?.previewOperationPlan ? options.runtime.awaitSharedNativePreparation : undefined;
-      const ordinaryContext = awaitSharedNativePreparation
+      const phases = options.runtime?.previewOperationPlan ? options.runtime.nativePreviewPhases : undefined;
+      const ordinaryContext = phases
         ? { ...executionContext, platformRebuildSession: undefined } as RebuildExecutionContext : executionContext;
       const inspection = createRebuildIntegration({
         context: ordinaryContext,
         scriptTimeoutMs: options.commandOptions.scriptTimeoutMs,
-        ...(awaitSharedNativePreparation ? { isolatedObservation: true } : {}),
+        ...(phases ? { isolatedObservation: true } : {}),
       });
       let plannedOwnedTextTargets = new Map<string, Set<string>>();
       let plannedSkillMarkerTargets = new Map<string, Set<string>>();
@@ -4106,9 +4104,8 @@ async function runRebuildCommandInSession(
         const preparedTargetErrors = new Map<string, unknown>();
         const collisionSelections: DesiredArtifactSelection[] = [];
         const groupChecks = new Map<string, () => Promise<void>>();
-        const awaitPeerRenderers = options.runtime?.previewOperationPlan ? options.runtime.awaitLockedPeerRenderers : undefined;
         const collectNativeChecks = !!options.runtime?.previewOperationPlan && !!executionContext.nativeObservationBatch
-          && (options.command === 'install' || executionSelections.some(isSyncTarget)) && (awaitPeerRenderers !== undefined || awaitSharedNativePreparation !== undefined || executionSelections.some((selection) =>
+          && (options.command === 'install' || executionSelections.some(isSyncTarget)) && (phases !== undefined || executionSelections.some((selection) =>
             planTargetFor(plan, selection)?.action !== 'block' && hasConfigDrivenRendering(selection.entry.plugin.manifest)));
         const inputs = executionSelections.flatMap((selection) => {
           const planned = planTargetFor(plan, selection)!;
@@ -4118,20 +4115,20 @@ async function runRebuildCommandInSession(
             scope: planned.resolvedScope, cwd: options.commandOptions.cwd, command: commandForTarget(selection, plan),
             catalog: toCatalogResolution(selection.entry.source) }];
         });
-        if (awaitSharedNativePreparation) {
-          await inspection.resolvePlatformTargets(inputs, true);
-          await awaitSharedNativePreparation();
-        }
-        const integration = createRebuildIntegration({
-          context: executionContext,
-          scriptTimeoutMs: options.commandOptions.scriptTimeoutMs,
-          operationScopedNativePhases: true,
-        });
-        if (awaitSharedNativePreparation) {
-          const reader = ordinaryContext.platformRebuildSession!;
-          try { await executionContext.platformRebuildSession!.adoptOrdinaryFrom(reader, inputs); }
-          finally { await reader.dispose(); }
-        }
+        const reader = phases && ordinaryContext.platformRebuildSession;
+        let integration: ReturnType<typeof createRebuildIntegration>;
+        try {
+          if (phases) {
+            await inspection.resolvePlatformTargets(inputs, true);
+            await phases.beforeRender();
+          }
+          integration = createRebuildIntegration({
+            context: executionContext,
+            scriptTimeoutMs: options.commandOptions.scriptTimeoutMs,
+            operationScopedNativePhases: true,
+          });
+          if (reader) await executionContext.platformRebuildSession!.adoptOrdinaryFrom(reader, inputs);
+        } finally { await reader?.dispose(); }
         await integration.resolvePlatformTargets(inputs, collectNativeChecks);
         const builds = await readSelections(async (selection, observationBatch) => {
           const { entry, platform } = selection;
@@ -4162,7 +4159,7 @@ async function runRebuildCommandInSession(
                 command: buildCommand,
                 observationBatch,
                 afterGroupRender: collectNativeChecks ? (verify) => groupChecks.set(key, verify) : undefined,
-                combinePostRenderSeal: options.runtime?.singleLockedSync && !awaitSharedNativePreparation && inputs.length === 1,
+                combinePostRenderSeal: options.runtime?.singleLockedSync && inputs.length === 1,
                 catalog: toCatalogResolution(entry.source),
               }),
             );
@@ -4194,7 +4191,10 @@ async function runRebuildCommandInSession(
             return { key, error };
           }
         });
-        if (awaitPeerRenderers) await awaitPeerRenderers();
+        if (phases) {
+          await phases.beforeSeal();
+          executionContext.platformRebuildSession!.updateContext(executionContext);
+        }
         if (groupChecks.size) await mapInstallReads(builds, async (build) => {
           if (!build?.target) return;
           const check = groupChecks.get(build.key);
@@ -4343,7 +4343,7 @@ async function runRebuildCommandInSession(
         preview.operationPlan = operationPlanFor(previewPreparation.targetActions, previewPreparation.deploymentPlans);
         if (options.runtime.nativeObservationBatch && catalogOperation) {
           const batch = options.runtime.nativeObservationBatch;
-          const group: PreparedRebuildGroup = { ...previewPreparation, dependencyPlan: initialPlan,
+          const group: PreparedRebuildGroup = { ...previewPreparation, context: executionContext, dependencyPlan: initialPlan,
             ownedTextTargets: exactOwnedTextTargets(initialPlan), skillMarkerTargets: exactSkillMarkerTargets(initialPlan) };
           if (batch.phase === 'locked-execution') preparedGroupForReview = group;
           refreshSealedPreview = async (reviewed) => {

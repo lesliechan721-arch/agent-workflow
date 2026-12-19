@@ -706,7 +706,7 @@ export async function executePortableRecovery(options: {
           return record(after, 'no-op', []);
         }
         outputsMayHaveChanged = true;
-        advanceAwHomeMutationEpoch(options.token);
+        advanceAwHomeMutationEpoch(options.token, 'outputs');
         startedWrites.add(target);
         if (removal) {
           await removePortableSkill({ destinationRoot: layout.targetRoot(target.agent), identity: target.ownerIdentity,
