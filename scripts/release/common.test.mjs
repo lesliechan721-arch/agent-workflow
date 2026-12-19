@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -224,6 +225,45 @@ test('allows private @lesliechan721/aw-web-ui only as a workspace build-only dev
     }, 'workspace:0.1.0'),
     /must not depend on @lesliechan721\/aw-unknown-private in devDependencies/u,
   );
+});
+
+test('timed-out Git reaps a TERM-resistant upload-pack holding its pipes before Node exits', {
+  skip: process.platform === 'win32',
+}, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-upload-pack-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const helper = path.join(dir, 'upload-pack');
+  fs.writeFileSync(helper, `trap '' TERM
+echo $$ > "$AW_UPLOAD_PACK.pid"
+exec sleep 5
+`);
+  // Measure process exit, since rejecting the promise alone can leave stderr open.
+  const program = `
+    import assert from 'node:assert/strict';
+    import { runReleaseGit } from ${JSON.stringify(new URL('./common.mjs', import.meta.url).href)};
+    await assert.rejects(
+      runReleaseGit(['ls-remote', '--upload-pack=sh "$AW_UPLOAD_PACK"', '.'], { timeoutMs: 250 }),
+      (error) => error.name === 'AbortError' && error.code === 'ABORT_ERR' && error.cause?.name === 'TimeoutError',
+    );
+  `;
+  const start = performance.now();
+  execFileSync(process.execPath, ['--input-type=module', '-e', program], {
+    env: { ...process.env, AW_UPLOAD_PACK: helper }, timeout: 8_000,
+  });
+  const elapsed = performance.now() - start;
+  const pid = Number(fs.readFileSync(`${helper}.pid`, 'utf8'));
+  assert.ok(elapsed < 1_500, `Git timeout kept Node alive for ${Math.round(elapsed)}ms`);
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+});
+
+test('caller cancellation stops read-only Git without retrying', async () => {
+  const controller = new AbortController();
+  const reason = new Error('cancelled by caller');
+  controller.abort(reason);
+  await assert.rejects(runReadOnlyReleaseGit(['ls-remote', '.'], {
+    signal: controller.signal,
+    sleep: async () => assert.fail('caller cancellation must not back off'),
+  }), { name: 'AbortError', code: 'ABORT_ERR', cause: reason });
 });
 
 test('runReleaseGit forwards timeoutMs and rejects non-read-only commands in runReadOnlyReleaseGit', async () => {

@@ -312,13 +312,16 @@ describe('public plugin lifecycle', () => {
     expect((await fs.readJson(path.join(location.cwd, '.pi/settings.json'))).packages).toEqual([]);
   });
 
-  it.each(['opencode', 'grok'] as const)('drops the last project permission sidecar for %s', async (platform) => {
-    const { location, source } = await fixture({ active: false, targets: [platform] });
+  async function projectPermissions(platform: 'opencode' | 'grok') {
+    const { location, source, output } = await fixture({ active: false, targets: [platform], name: 'good', platforms: ['generic'] });
     const { cwd, env } = location;
-    await fs.remove(path.join(source, 'plugins'));
     await createDependencyCatalogSnapshotFixture(source, [{ name: 'demo', configureManifest(manifest) {
       manifest.platforms = [platform];
       manifest.extensions = { permissions: [{ name: 'report', deny: ['fixture-report check'] }] };
+    } }, { name: 'good', configureManifest(manifest) {
+      manifest.platforms = ['generic'];
+      manifest.skills = './skills';
+      delete manifest.extensions;
     } }]);
     await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: location.cliVersion, env });
     const project = await fs.realpath(cwd);
@@ -344,10 +347,95 @@ describe('public plugin lifecycle', () => {
     const records = await fs.readdir(directory);
     expect(records).toHaveLength(1);
     expect(await fs.readFile(file, 'utf8')).toContain('fixture-report check');
+    return { cwd, env, file, sidecar: path.join(directory, records[0]!), nativeCliRunner, output };
+  }
+
+  it.each(['opencode', 'grok'] as const)('drops the last project permission sidecar for %s', async (platform) => {
+    const { cwd, env, file, sidecar, nativeCliRunner } = await projectPermissions(platform);
     const removed = await runCliEntry([...projectOutputs, '--yes', '--json'], { cwd, env, nativeCliRunner });
     expect(removed.exitCode, removed.stdout).toBe(0);
-    expect(await fs.pathExists(path.join(directory, records[0]!))).toBe(false);
+    expect(await fs.pathExists(sidecar)).toBe(false);
     expect(await fs.readFile(file, 'utf8').catch(() => '')).not.toContain('fixture-report check');
+  });
+
+  it.each(['opencode', 'grok'] as const)('reports inaccessible project permission residue for %s with and without independent outputs', async (platform) => {
+    const { cwd, env, file, sidecar, nativeCliRunner, output } = await projectPermissions(platform);
+    await setTargets({ cwd, env, scope: 'project' }, [platform, 'generic']);
+    const intent = await resolveIntentPath({ cwd, env, scope: 'project' });
+    await fs.remove(intent);
+    await fs.remove(path.join(cwd, '.' + platform, 'plugins'));
+    if (platform === 'opencode') env.OPENCODE_CONFIG_DIR = 'rel-opencode';
+    else await fs.remove(path.join(resolvePlatformConfigRoot(platform, { cwd, env }), 'trusted_folders.toml'));
+    const original = await fs.readFile(file);
+    const remove = (selectors: string[], ...targets: string[]) => runCliEntry(['plugin', 'remove', ...selectors, '--only', 'outputs',
+      '--scope', 'project', '--target', platform, ...targets, '--yes', '--json'], { cwd, env, nativeCliRunner });
+    for (const bytes of [await fs.readFile(sidecar), Buffer.from('{broken')]) {
+      await fs.writeFile(sidecar, bytes);
+      for (const selectors of [[], ['team/demo']]) {
+        const result = await remove(selectors);
+        expect.soft(result.exitCode, result.stdout).toBe(3);
+        const body = result.parseJsonStdout<CommandResult<LifecycleData>>();
+        expect.soft(body).toMatchObject({ status: 'blocked', data: { changes: { outputs: 'none' } } });
+        expect.soft(body.diagnostics).toContainEqual(expect.objectContaining({ severity: 'error',
+          code: platform === 'grok' ? 'grokProjectAuthorizationDenied' : 'permissionConfigurationPathUnconfirmed' }));
+        expect.soft(body.nextActions.map(action => action.message).join(' ')).toMatch(
+          platform === 'grok' ? /trust/i : /absolute OPENCODE_CONFIG_DIR/i);
+        expect(await fs.readFile(file)).toEqual(original);
+        expect(await fs.readFile(sidecar)).toEqual(bytes);
+      }
+      const installed = await runCliEntry(['plugin', 'install', 'team/good', '--scope', 'project', '--target', 'generic',
+        '--yes', '--json'], { cwd, env, nativeCliRunner });
+      expect(installed.exitCode, installed.stdout).toBe(0);
+      await fs.remove(intent);
+      expect(await fs.pathExists(output)).toBe(true);
+      const mixed = await remove(['team/demo', 'team/good'], '--target', 'generic');
+      expect(mixed.exitCode, mixed.stdout).toBe(0);
+      const body = mixed.parseJsonStdout<CommandResult<LifecycleData>>();
+      expect(body).toMatchObject({ status: 'success', data: { changes: { outputs: 'changed' } } });
+      expect.soft(body.diagnostics.filter(entry => entry.code === 'permissionOwnershipDegraded')).toMatchObject([{
+        severity: 'warning', subject: { target: platform, scope: 'project' },
+        detail: { reasonCode: platform === 'grok' ? 'grok-project-trust-required' : 'permission-config-path-unconfirmed' },
+      }]);
+      expect(await fs.pathExists(output)).toBe(false);
+      expect(await fs.readFile(file)).toEqual(original);
+      expect(await fs.readFile(sidecar)).toEqual(bytes);
+    }
+    await fs.remove(file);
+    await fs.remove(sidecar);
+    for (const selectors of [[], ['team/demo']]) {
+      const clean = await remove(selectors);
+      expect(clean.exitCode, clean.stdout).toBe(0);
+      const body = clean.parseJsonStdout<CommandResult<LifecycleData>>();
+      expect(body).toMatchObject({ status: 'success', data: { changes: { outputs: 'none' } } });
+      expect(body.diagnostics.map(entry => entry.code)).not.toContain('permissionOwnershipDegraded');
+    }
+  });
+
+  it.each(['opencode', 'grok'] as const)('reports damaged %s permission ownership without a package during named mixed cleanup', async (platform) => {
+    const { cwd, env, file, sidecar, nativeCliRunner, output } = await projectPermissions(platform);
+    await setTargets({ cwd, env, scope: 'project' }, [platform, 'generic']);
+    const installed = await runCliEntry(['plugin', 'install', 'team/good', '--scope', 'project', '--target', 'generic',
+      '--yes', '--json'], { cwd, env, nativeCliRunner });
+    expect(installed.exitCode, installed.stdout).toBe(0);
+    expect(await fs.pathExists(output)).toBe(true);
+    await fs.remove(await resolveIntentPath({ cwd, env, scope: 'project' }));
+    await fs.remove(path.join(cwd, '.' + platform, 'plugins'));
+    const original = await fs.readFile(file);
+    const broken = Buffer.from('{broken');
+    await fs.writeFile(sidecar, broken);
+
+    const mixed = await runCliEntry(['plugin', 'remove', 'team/demo', 'team/good', '--only', 'outputs', '--scope', 'project',
+      '--target', platform, '--target', 'generic', '--yes', '--json'], { cwd, env, nativeCliRunner });
+    expect(mixed.exitCode).toBe(4);
+    const body = mixed.parseJsonStdout<CommandResult<LifecycleData>>();
+    expect(body).toMatchObject({ status: 'partial', data: { changes: { outputs: 'changed' } } });
+    expect(body.diagnostics.filter(entry => entry.code === 'stateInventoryFailed')).toMatchObject([{
+      severity: 'error', subject: { target: platform, scope: 'project' }, detail: { reasonCode: 'permissionOwnershipRead', path: sidecar },
+    }]);
+    expect(body.nextActions).toContainEqual(expect.objectContaining({ kind: 'manual', message: expect.stringContaining(JSON.stringify(sidecar)) }));
+    expect(await fs.pathExists(output)).toBe(false);
+    expect(await fs.readFile(file)).toEqual(original);
+    expect(await fs.readFile(sidecar)).toEqual(broken);
   });
 
   it('continues cleaning healthy outputs offline when one portable owner has an invalid pluginId', async () => {

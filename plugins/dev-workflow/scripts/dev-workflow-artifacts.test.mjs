@@ -698,6 +698,50 @@ if (isBuiltBundle) {
         assert.match(content, /存在 `plan\.md` 则置 `Stage: delivered`/u, `${name} Phase 4.4 must preserve Tier 0 zero-disk optional plan.md guard`);
       }
       assert.doesNotMatch(workflow['SKILL.md'], /物化走查|重审红线/u, 'dev-workflow/SKILL.md must remain carrier-neutral without AW materialization jargon or undefined 重审红线');
+
+      // Static contract exception: the three specialized author Skills intentionally exclude shared principles/* projections and rely on explicit preamble cache/git and dirty-workspace safety guardrails in shipped markdown where missing prohibitions, post-jump placement, or bare commit wording induce silent auto-commits or destructive git restore; behavior test is not suitable because LLM adherence to prompt safety prohibitions cannot be deterministically verified offline without model evals.
+      for (const authorSkill of ['dev-guard-author', 'dev-verify-author', 'dev-formal-verify-author']) {
+        const authorFiles = await collectFiles(path.join(skillsRoot, authorSkill));
+        const authorPreamble = authorFiles['SKILL.md'].match(/^[\s\S]*?(?=^## )/mu)?.[0] ?? '';
+        assert.ok(authorPreamble, `${authorSkill}/SKILL.md must have a preamble before the first H2`);
+        assert.deepEqual(
+          Object.keys(authorFiles).filter((name) => name.startsWith('principles/')),
+          [],
+          `${authorSkill} must not project principles/`,
+        );
+        assert.match(authorPreamble, /严禁原地修改已安装插件缓存/u, `${authorSkill}/SKILL.md preamble must forbid editing installed plugin caches`);
+        for (const gitCmd of ['git add', 'git commit', 'git push']) {
+          assert.match(
+            authorPreamble,
+            new RegExp(`绝不自动[^\\n]*\`${gitCmd}\``, 'u'),
+            `${authorSkill}/SKILL.md preamble must forbid automatic ${gitCmd}`,
+          );
+        }
+      }
+      const guardAuthor = await collectFiles(path.join(skillsRoot, 'dev-guard-author'));
+      const verifyAuthor = await collectFiles(path.join(skillsRoot, 'dev-verify-author'));
+      const formalAuthor = await collectFiles(path.join(skillsRoot, 'dev-formal-verify-author'));
+      for (const gitCmd of ['git checkout', 'git restore', 'git reset']) {
+        assert.match(
+          verifyAuthor['SKILL.md'],
+          new RegExp(`禁[^\\n]*\`${gitCmd}\`[^\\n]*覆盖用户未提交改动`, 'u'),
+          `dev-verify-author/SKILL.md must forbid destructive ${gitCmd} on negative test cleanup`,
+        );
+        assert.match(
+          guardAuthor['references/static-guard-contract.md'],
+          new RegExp(`严禁使用[^\\n]*\`${gitCmd}\`[^\\n]*覆盖用户既有未提交改动`, 'u'),
+          `dev-guard-author static-guard-contract.md must forbid destructive ${gitCmd} on bad-sample cleanup`,
+        );
+      }
+      for (const gitCmd of ['git checkout', 'git restore']) {
+        assert.match(
+          formalAuthor['SKILL.md'],
+          new RegExp(`严禁使用[^\\n]*\`${gitCmd}\`[^\\n]*覆盖用户已有未提交改动`, 'u'),
+          `dev-formal-verify-author/SKILL.md must forbid destructive ${gitCmd} on negative test cleanup`,
+        );
+      }
+      assert.doesNotMatch(formalAuthor['references/maintain-formal.md'], /验证资产更新应单独提交/u, 'maintain-formal.md must not retain bare auto-commit-inducing phrasing');
+      assert.match(formalAuthor['references/maintain-formal.md'], /提示用户[^\n]*分开提交[^\n]*严禁自动[^\n]*`git commit`/u, 'maintain-formal.md must prompt the user to commit separately and forbid automatic git commit');
     });
   }
 }

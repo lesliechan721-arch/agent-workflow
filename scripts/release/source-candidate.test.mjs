@@ -13,7 +13,7 @@ import {
   validateSourceCandidate,
   readPublishedCliTopology,
 } from './source-candidate.mjs';
-import { repoRoot } from './common.mjs';
+import { repoRoot, runReleaseGit } from './common.mjs';
 import { setReleaseTargets, synchronizeCliLockfile } from './release-target.mjs';
 import { runActionsRelease } from './actions-release.mjs';
 import {
@@ -147,6 +147,27 @@ test('source tags select one product and an exact stable or positive beta versio
     'release/cli/v1.2.3-rc.1', 'release/cli/v1.2.3-beta.0', 'release/cli/v1.2.3-beta.01',
     'release/cli/v1.2.3\n', 'refs/tags/release/cli/v1.2.3',
   ]) assert.throws(() => parseSourceTag(tag), /Invalid source tag/);
+});
+
+test('candidate retries main and availability probes with the requested Git timeout', async (t) => {
+  const { repoRoot, sourceHead } = await fixture(t);
+  const failed = new Set();
+  const candidate = await prepareSourceCandidate({
+    repoRoot, sourceHead, product: 'cli', version: '1.2.3-beta.1', requireMainTip: true,
+    timeoutMs: 12_345, gitRetryDelaysMs: [0], log() {},
+    runGit: async (args, options) => {
+      assert.equal(args[0], 'ls-remote');
+      assert.equal(options.timeoutMs, 12_345);
+      const ref = args.at(-1);
+      if (!failed.has(ref)) {
+        failed.add(ref);
+        throw new Error('connection reset by peer');
+      }
+      return runReleaseGit(args, options);
+    },
+  });
+  assert.deepEqual(failed, new Set(['refs/heads/main', `refs/tags/${candidate.tag}`]));
+  assert.equal(await git(repoRoot, 'rev-parse', candidate.tag), candidate.candidateHead);
 });
 
 test('CLI preparation uses exact stable metadata in a direct child and preserves the caller tree', async (t) => {

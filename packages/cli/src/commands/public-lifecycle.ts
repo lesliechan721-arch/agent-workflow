@@ -4,6 +4,7 @@ import { operationPlanNativeToolChanges, type OperationAction } from './operatio
 import { listCommandPluginPackages } from '../lifecycle/command-plugins.js';
 import { discoverProjectOutputCleanupSelectors } from '../lifecycle/project-output-discovery.js';
 import { inventoryRecoveryDiagnostic } from '../utils/inventory-recovery-diagnostic.js';
+import { inventoryPermissionComponents, type CatalogSourceInventoryError } from '../utils/catalog-source-references.js';
 import type { Scope } from '../types.js';
 import type { CommandExecutionContextInput } from './runtime.js';
 import { reportCliPhase, withCliPhase, type CommandReporter } from '../output/model.js';
@@ -381,16 +382,6 @@ async function executePublicLifecycle(
       return result;
     };
     const applyPlan = async (plan: RecoveryPlan, sourceActivation?: SourceActivationNode): Promise<CommandResult<LifecycleData>> => {
-      // Intent survives cleanup. A selected root alone does not require confirmation.
-      // Native unregistration may exist only in the frozen deployment effects.
-      if (plan.command === 'cleanup' && !plugins.length && !plan.plannedImpact.outputs
-        && !plan.nativeGroups.some(group => group.preview.operationPlan?.deploymentPlans?.some(deployment => deployment.effects.length))) {
-        await plan.context.dispose();
-        if (plan.blockExecution || plan.receipt.blockers.length || plan.receipt.targetResults.some(target => target.blockers.length)) {
-          return previewResult(receiptResult(id, data, plan.receipt), true);
-        }
-        return commandResult(id, data);
-      }
       if (options.dryRun) {
         try {
           confirm({ plans: [plan], sourceActivation });
@@ -430,37 +421,6 @@ async function executePublicLifecycle(
       }
       const catalog = await new CatalogPreparationReadScope(recovery).resolve({}).catch(() => undefined);
       const installed = await listCommandPluginPackages(env);
-      if (!plugins.length) {
-        const { hostPluginIds, inventoryErrors } = await discoverProjectOutputCleanupSelectors({
-          projectRoot: location.cwd, env, targets, intent: observation, catalog, installedCommands: installed,
-        });
-        const result = hostPluginIds.length
-          ? await applyPlan(await preparePlan('cleanup', hostPluginIds, { ...recovery, targets }, runtime))
-          : commandResult(id, data);
-        if (inventoryErrors.length) {
-          const diagnostics = inventoryErrors.map(error => publicDiagnostic(inventoryRecoveryDiagnostic(error)));
-          const existingDiagnostics = new Set(result.diagnostics.map(entry => JSON.stringify(entry)));
-          for (const entry of diagnostics) {
-            const key = JSON.stringify(entry);
-            if (!existingDiagnostics.has(key)) {
-              existingDiagnostics.add(key);
-              result.diagnostics.push(entry);
-            }
-          }
-          const existingActions = new Set(result.nextActions.map(action => JSON.stringify(action)));
-          const addedActions: typeof result.nextActions = [];
-          for (const action of projectPublicNextAction(deriveRecoveryFrontier({ diagnostics }))) {
-            const key = JSON.stringify(action);
-            if (!existingActions.has(key)) {
-              existingActions.add(key);
-              addedActions.push(action);
-            }
-          }
-          if (addedActions.length) result.nextActions.unshift(...addedActions);
-          result.status = data.changes.outputs === 'none' ? 'blocked' : 'partial';
-        }
-        return result;
-      }
       const matchesInstalledCommand = (selector: string): boolean => {
         const parsed = parsePluginId(selector);
         const matches = installed.filter((view) => view.pluginKind === 'command'
@@ -474,6 +434,82 @@ async function executePublicLifecycle(
         return lifecycleArgumentError(id, 'invalidOptionValue', 'Outputs-only requires at least one explicit target for host plugins.', 'target');
       }
       if (commandIds.length && location.scope === 'project') return blocked('commandPluginUserScopeOnly');
+      if (location.scope === 'project') {
+        const discovery = plugins.length ? undefined : await discoverProjectOutputCleanupSelectors({
+          projectRoot: location.cwd, env, targets, intent: observation, catalog, installedCommands: installed,
+        });
+        const hostPluginIds = discovery?.hostPluginIds ?? hostIds;
+        const inventoryErrors: CatalogSourceInventoryError[] = [...(discovery?.inventoryErrors ?? [])];
+        const plan = hostPluginIds.length ? await preparePlan('cleanup', hostPluginIds, { ...recovery, targets }, runtime) : undefined;
+        // Native unregistration may exist only in the frozen deployment effects.
+        const hasOutputs = plan?.plannedImpact.outputs || plan?.nativeGroups.some(group =>
+          group.preview.operationPlan?.deploymentPlans?.some(deployment => deployment.effects.length));
+        // Explicit selectors bypass discovery. Another platform's outputs say nothing about retained rules.
+        if (plugins.length) {
+          for (const target of targets) {
+            if (target === 'opencode' || target === 'grok') {
+              await inventoryPermissionComponents(location, target, location.cwd, inventoryErrors, { strict: true, pluginIds: hostPluginIds });
+            }
+          }
+        }
+        let result = commandResult<LifecycleData>(id, data);
+        if (plan) {
+          if (hasOutputs || plugins.length && !inventoryErrors.length) result = await applyPlan(plan);
+          else {
+            // A retained intent alone needs no confirmation. Never execute a blocked, empty cleanup.
+            await plan.context.dispose();
+            if (plan.blockExecution || plan.receipt.blockers.length || plan.receipt.targetResults.some(target => target.blockers.length)) {
+              result = previewResult(receiptResult(id, data, plan.receipt), true);
+            }
+          }
+        }
+        const diagnostics: typeof result.diagnostics = [];
+        for (const error of inventoryErrors) {
+          const diagnostic = inventoryRecoveryDiagnostic(error);
+          if (error.kind !== 'permissionConfigurationPathUnconfirmed' && error.kind !== 'grokProjectAuthorizationDenied') {
+            // A named cleanup may have outputs only on another platform. Deduplicate against the affected host.
+            if (discovery || !hasOutputs || !result.diagnostics.some(entry =>
+              (entry.code === 'permissionOwnershipDegraded' || entry.code === 'stateInventoryFailed')
+              && entry.subject?.target === diagnostic.subject?.target)) {
+              diagnostics.push(publicDiagnostic(diagnostic));
+            }
+          } else if (!hasOutputs) {
+            diagnostics.push(publicDiagnostic({ ...diagnostic, code: error.kind, message: error.message }));
+          } else if (!result.diagnostics.some(entry => entry.code === 'permissionOwnershipDegraded'
+            && entry.subject?.target === diagnostic.subject?.target)) {
+            // The batch may only have outputs on another platform, with no package to report the retained rules.
+            const reasonCode = error.kind === 'grokProjectAuthorizationDenied' ? 'grok-project-trust-required' : 'permission-config-path-unconfirmed';
+            result.diagnostics.push(publicDiagnostic({ code: 'permissionOwnershipDegraded', message: error.message,
+              detail: { reasonCode } }, diagnostic.subject, 'warning'));
+          }
+        }
+        if (diagnostics.length) {
+          const existingDiagnostics = new Set(result.diagnostics.map(entry => JSON.stringify(entry)));
+          for (const entry of diagnostics) {
+            const key = JSON.stringify(entry);
+            if (!existingDiagnostics.has(key)) {
+              existingDiagnostics.add(key);
+              result.diagnostics.push(entry);
+            }
+          }
+          const existingActions = new Set(result.nextActions.map(action => JSON.stringify(action)));
+          const addedActions: typeof result.nextActions = [];
+          const actions = projectPublicNextAction(deriveRecoveryFrontier({ diagnostics }));
+          for (const diagnostic of diagnostics) {
+            if (diagnostic.code === 'permissionConfigurationPathUnconfirmed') actions.push({ kind: 'manual', message: diagnostic.message });
+          }
+          for (const action of actions) {
+            const key = JSON.stringify(action);
+            if (!existingActions.has(key)) {
+              existingActions.add(key);
+              addedActions.push(action);
+            }
+          }
+          if (addedActions.length) result.nextActions.unshift(...addedActions);
+          result.status = data.changes.outputs === 'none' ? 'blocked' : 'partial';
+        }
+        return result;
+      }
       if (!commandIds.length) {
         return await applyPlan(await preparePlan('cleanup', hostIds, { ...recovery, targets }, runtime));
       }

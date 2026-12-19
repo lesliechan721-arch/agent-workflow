@@ -4,7 +4,10 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
-import { CLI_RELEASE_PACKAGES, assertProductDependencies, productDependencies, repoRoot as defaultRepoRoot, runReleaseGit } from './common.mjs';
+import {
+  CLI_RELEASE_PACKAGES, assertProductDependencies, productDependencies, repoRoot as defaultRepoRoot,
+  runReadOnlyReleaseGit, runReleaseGit,
+} from './common.mjs';
 import { normalizeStableTargetVersion } from './release-model.mjs';
 import { publishedCliTopology, matchesHistoricalLockfile, normalizeVersionTargets, setReleaseTargets, synchronizeCliLockfile } from './release-target.mjs';
 
@@ -222,19 +225,19 @@ export async function validateSourceCandidate({ repoRoot = defaultRepoRoot, tag,
   return { ...parsed, ...source, tag };
 }
 
-async function assertMainTip(repoRoot, remote, sourceHead) {
-  const { stdout } = await git(repoRoot, ['ls-remote', '--refs', remote, 'refs/heads/main']);
+async function assertMainTip(remote, sourceHead, options) {
+  const { stdout } = await runReadOnlyReleaseGit(['ls-remote', '--refs', remote, 'refs/heads/main'], options);
   if (stdout.trim() !== `${sourceHead}\trefs/heads/main`) {
     throw new Error('Main source is stale; prepare a candidate from the current remote main commit.');
   }
 }
 
-async function assertRefsAvailable(repoRoot, branch, tag, remote) {
+async function assertRefsAvailable(branch, tag, remote, options) {
   const refs = [`refs/heads/${branch}`, `refs/tags/${tag}`];
-  const local = (await git(repoRoot, ['for-each-ref', '--format=%(refname)', ...refs])).stdout.trim();
+  const local = (await git(options.cwd, ['for-each-ref', '--format=%(refname)', ...refs])).stdout.trim();
   if (local !== '') throw new Error('Source candidate branch or tag is already occupied; select a new version.');
   if (remote !== undefined) {
-    const { stdout } = await git(repoRoot, ['ls-remote', '--refs', remote, ...refs]);
+    const { stdout } = await runReadOnlyReleaseGit(['ls-remote', '--refs', remote, ...refs], options);
     if (stdout.trim() !== '') throw new Error('Remote source candidate branch or tag is already occupied; select a new version.');
   }
 }
@@ -254,6 +257,7 @@ export async function prepareSourceCandidate({
   repoRoot = defaultRepoRoot, product, version, sourceHead, remote, push = false,
   mainRef = 'origin/main', requireMainTip = false, pluginBaseVersions = {}, ciRun, cliDistRoot, catalogCandidateTag,
   mutateCatalogVersion: mutate = mutateCatalogVersion,
+  ...injected
 }) {
   const tag = `release/${product}/v${version}`;
   const parsed = parseSourceTag(tag);
@@ -278,8 +282,9 @@ export async function prepareSourceCandidate({
   if (source.sourceHead !== source.candidateHead) throw new Error('Candidate preparation requires a commit on main.');
   const branch = `release-source/${product}/${version}`;
   const candidateRemote = push || requireMainTip ? remote ?? 'origin' : undefined;
-  if (requireMainTip) await assertMainTip(repoRoot, remote ?? 'origin', source.sourceHead);
-  await assertRefsAvailable(repoRoot, branch, tag, candidateRemote);
+  const readOptions = { ...injected, cwd: repoRoot };
+  if (requireMainTip) await assertMainTip(candidateRemote, source.sourceHead, readOptions);
+  await assertRefsAvailable(branch, tag, candidateRemote, readOptions);
   const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-source-candidate-'));
   const checkout = path.join(temporaryRoot, 'repository');
   try {
@@ -312,13 +317,13 @@ export async function prepareSourceCandidate({
       ...(ciRun === undefined && catalogCandidateTag === undefined ? [] : ['--annotate', '--message', `${ciRun === undefined ? 'Release batch' : `Automatic beta\n\nAW-CI: ${ciRun}`}\n${catalogCandidateTag === undefined ? '' : `AW-Catalog: ${catalogCandidateTag}`}`.trim()]),
       tag, candidateHead,
     ]);
-    await assertRefsAvailable(repoRoot, branch, tag, candidateRemote);
+    await assertRefsAvailable(branch, tag, candidateRemote, readOptions);
     await git(repoRoot, [
       'fetch', '--atomic', '--no-tags', checkout,
       `refs/heads/${branch}:refs/heads/${branch}`, `refs/tags/${tag}:refs/tags/${tag}`,
     ]);
     if (push) {
-      if (requireMainTip) await assertMainTip(repoRoot, candidateRemote, source.sourceHead);
+      if (requireMainTip) await assertMainTip(candidateRemote, source.sourceHead, readOptions);
       await git(repoRoot, ['push', '--atomic', '--no-follow-tags', candidateRemote, `refs/heads/${branch}`, `refs/tags/${tag}`]);
     }
     return { ...parsed, sourceHead: source.sourceHead, candidateHead, branch, tag };

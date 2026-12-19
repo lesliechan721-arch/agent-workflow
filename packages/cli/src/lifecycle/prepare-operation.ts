@@ -528,7 +528,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
   const context = await createScopeContext({
     ...options,
     scope,
-    ...(options.dryRun ? { readOnly: true, ephemeralGeneration: true } : {}),
+    ...(options.dryRun ? { readOnly: true, ephemeralGeneration: command !== 'uninstall' } : {}),
   });
   if (command !== 'uninstall') errors.push(...unplacedRoots.flatMap((root) => root.blockers));
   const baseDemand = scope === 'project' ? snapshot.project! : snapshot.user;

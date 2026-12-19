@@ -198,17 +198,19 @@ export function projectConfigProfileApplyReceipt(batch: ConfigBatchResult): Comm
       ({ ...effect, message: message(effect.message, effect.code) })) },
   };
   const partial = configWrite.state === 'partial' || apply.state === 'partial' || apply.state === 'unavailable';
+  const interrupted = batch.blockers.some(({ code }) => code === 'operationInterrupted' || code === 'processCleanupUnconfirmed');
+  const status = partial ? 'partial' : interrupted || configWrite.state === 'failed' ? 'failed'
+    : batch.blockers.length ? 'blocked' : 'success';
   const nextActions: NextAction[] = [];
   if (partial || configWrite.state === 'failed') {
     const retry = configWrite.state === 'succeeded' || mode === 'apply-only';
     const flags = retry ? ['--apply-only'] : mode === 'save-only' ? ['--no-apply'] : [];
     nextActions.push({ kind: 'command', argv: ['aw', 'config', 'profile', 'apply', profileId, '--context', batch.context, ...flags],
       reason: retry ? 'Refresh the saved configuration again.' : 'Check write access and reapply the entire profile.', requiresConfirmation: true });
-  } else if (batch.blockers.length) {
+  } else if (status === 'blocked') {
     nextActions.push({ kind: 'manual', message: diagnostics[0]!.message });
   }
-  return commandResult('config.profile.apply', data, { diagnostics, nextActions,
-    status: partial ? 'partial' : batch.blockers.length ? 'blocked' : configWrite.state === 'failed' ? 'failed' : 'success' });
+  return commandResult('config.profile.apply', data, { diagnostics, nextActions, status });
 }
 
 function sourceImpact(value: RecordValue): RecordValue {
