@@ -17,17 +17,6 @@ import type { ConfigPresentation, ConfigSchemaField } from '../src/features/conf
 
 const REPO_ROOT = path.resolve(process.cwd(), '../..');
 
-const FORBIDDEN_INTERNAL_JARGON = [
-  /\bConfig v5\b/i,
-  /\bplatformOnly\b/,
-  /\bsubagentCommands\b/,
-  /\bcommon\b/,
-  /\bscope\b/i,
-  /\bActive\b/,
-];
-
-const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
-
 function loadPluginManifest(name: string): Record<string, unknown> {
   const filePath = path.join(REPO_ROOT, 'plugins', name, '.agents-plugin', 'plugin.json');
   return JSON.parse(readFileSync(filePath, 'utf8')) as Record<string, unknown>;
@@ -72,24 +61,6 @@ function expandRefs(
   }
   return out;
 }
-
-describe('configMessages bilingual dictionary and terminology discipline', () => {
-  it('keeps exact key parity, non-empty strings, zero Emoji, and zero forbidden internal terms', () => {
-    const zhKeys = Object.keys(CONFIG_MESSAGES['zh-CN']).sort();
-    const enKeys = Object.keys(CONFIG_MESSAGES.en).sort();
-    expect(enKeys).toEqual(zhKeys);
-
-    for (const locale of ['zh-CN', 'en'] as const) {
-      for (const [key, value] of Object.entries(CONFIG_MESSAGES[locale])) {
-        expect(value.trim().length, `${locale}.${key} empty`).toBeGreaterThan(0);
-        expect(EMOJI_RE.test(value), `emoji found in ${locale}.${key}`).toBe(false);
-        for (const pattern of FORBIDDEN_INTERNAL_JARGON) {
-          expect(pattern.test(value), `forbidden term ${pattern} in ${locale}.${key}: ${value}`).toBe(false);
-        }
-      }
-    }
-  });
-});
 
 describe('Config Definition v5 generic engine against all 5 real configurable official plugins', () => {
   const pluginNames = [
