@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -300,7 +300,40 @@ export async function runCommand(command, args, options = {}) {
   });
 }
 
+async function stopCapturedCommand(child) {
+  if (!child.pid) return;
+  if (process.platform === 'win32') {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    try {
+      await promisify(execFile)('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+        windowsHide: true, timeout: 1_000,
+      });
+    } catch {
+      child.kill('SIGKILL');
+    }
+    return;
+  }
+  try {
+    process.kill(-child.pid, 'SIGTERM');
+    // The group can outlive its leader, even after both pipes have closed.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    process.kill(-child.pid, 'SIGKILL');
+  } catch (error) {
+    if (error.code === 'ESRCH') return;
+    child.kill('SIGKILL');
+    throw error;
+  }
+}
+
 export async function captureCommand(command, args, options = {}) {
+  const timeout = commandSignal(options);
+  const signal = options.signal === undefined
+    ? timeout
+    : AbortSignal.any(timeout ? [options.signal, timeout] : [options.signal]);
+  const abortError = () => Object.assign(new Error('The operation was aborted', { cause: signal.reason }), {
+    name: 'AbortError', code: 'ABORT_ERR',
+  });
+  if (signal?.aborted) throw abortError();
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd: options.cwd ?? repoRoot,
@@ -311,9 +344,22 @@ export async function captureCommand(command, args, options = {}) {
           ...(options.env ?? {}),
         },
       stdio: ['ignore', 'pipe', 'pipe'],
-      signal: commandSignal(options),
+      detached: process.platform !== 'win32' && signal !== undefined,
     });
 
+    // Keep the leader alive for taskkill and own cancellation until 'close', not just 'exit'.
+    const abort = async () => {
+      try {
+        await stopCapturedCommand(child);
+        reject(abortError());
+      } catch (error) {
+        reject(error);
+      } finally {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }
+    };
+    signal?.addEventListener('abort', abort, { once: true });
     let stdout = '';
     let stderr = '';
 
@@ -324,17 +370,22 @@ export async function captureCommand(command, args, options = {}) {
       stderr += String(chunk);
     });
 
-    child.on('error', reject);
-    child.on('close', (code, signal) => {
+    child.on('error', (error) => {
+      signal?.removeEventListener('abort', abort);
+      if (!signal?.aborted) reject(error);
+    });
+    child.on('close', (code, exitSignal) => {
+      signal?.removeEventListener('abort', abort);
+      if (signal?.aborted) return;
       if (code === 0) {
         resolve({ stdout, stderr });
         return;
       }
 
       const reason =
-        signal === null
+        exitSignal === null
           ? `exit code ${code ?? 'unknown'}`
-          : `signal ${signal}`;
+          : `signal ${exitSignal}`;
       const detail = redactReleaseDiagnostic(stderr.trim() || stdout.trim());
       const invocation = formatCommandInvocation(command, args);
       reject(
@@ -610,6 +661,7 @@ export async function runReleaseGit(args, options = {}) {
     cwd: expectedRoot,
     env,
     replaceEnv: true,
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     ...(options.deadlineAt !== undefined ? { deadlineAt: options.deadlineAt, now: options.now } : {}),
   });
@@ -640,7 +692,7 @@ export async function runReadOnlyReleaseGit(args, options = {}) {
   }, {
     timeoutMs: defaultTimeoutMs,
     perAttemptTimeoutMs: options.gitReadTimeoutMs,
-    isRetryable: isTransientGitNetworkFailure,
+    isRetryable: (error) => !options.signal?.aborted && isTransientGitNetworkFailure(error),
     delaysMs: options.gitRetryDelaysMs,
     sleep: options.sleep,
     now: options.now,
