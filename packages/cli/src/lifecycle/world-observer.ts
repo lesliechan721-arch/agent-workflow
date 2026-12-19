@@ -31,7 +31,12 @@ import { getPhysicalKey, identityDigest } from '../platforms/identity.js';
 import { deploymentPackageComponent, inspectDeployment, inspectStaticSupplements, requiredDeploymentActivation, unknownDeployment } from '../platforms/inspection.js';
 import { resolveStaticPlatformResourceRoot } from '../utils/component-resources.js';
 import { inspectOwnedComponents, readSkillOwnerMarker, type NativeProjectionEvidence } from '../utils/ownership.js';
-import { inventoryCatalogSourceReferences, type CatalogSourceReference, type CatalogSourceReferenceInventory } from '../utils/catalog-source-references.js';
+import {
+  inventoryCatalogSourceReferences,
+  type CatalogSourceReference,
+  type CatalogSourceReferenceInventory,
+  type InventoryPlatformScope,
+} from '../utils/catalog-source-references.js';
 import { resolvePartialCatalogOperationContext, CatalogPreparationReadScope } from '../utils/catalog-operation-context.js';
 import { checkAwCapabilitySupport } from '../utils/manifest.js';
 import { IMPLEMENTED_AW_CAPABILITIES } from '../commands/aw-capabilities.js';
@@ -1213,8 +1218,12 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
     options.signal?.throwIfAborted();
     options.onDemand?.(demand);
     options.signal?.throwIfAborted();
+    const inventoryPlatforms: InventoryPlatformScope = options.targets
+      ? NATIVE_PLATFORM_TARGETS.filter((platform) => options.targets!.includes(platform))
+      : 'all';
     const ownerInventory = options.nativeObservations ? { references: [], errors: [] }
       : options.ownerInventoryOverride ?? await measureRecoveryPerformanceStage(options, 'status.inventory', () => inventoryCatalogSourceReferences({ cwd: context.executionCwd, env: context.env, scope: options.scope,
+        platforms: inventoryPlatforms,
         knownPluginNames: demand.plugins.map((plugin) => plugin.manifest.name), collectPathEvidence: false,
         observationPlugins: options.observationPlugins }));
     options.signal?.throwIfAborted();
@@ -1901,10 +1910,14 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
       ...scopes.flatMap((demand) => demand.plugins.map((plugin) => plugin.manifest.name)),
       ...observationNodes.flatMap(({ plugin }) => plugin ? [plugin.manifest.name] : []),
     ])];
+    const sharedInventoryPlatforms: InventoryPlatformScope = options.targets
+      ? NATIVE_PLATFORM_TARGETS.filter((platform) => options.targets!.includes(platform))
+      : 'all';
     sharedInventoryPromise = measureRecoveryPerformanceStage(options, 'status.inventory', () => inventoryCatalogSourceReferences({
       cwd: snapshot.context.projectRoot ?? options.cwd,
       env: options.env ?? process.env,
       scope: 'project',
+      platforms: sharedInventoryPlatforms,
       knownPluginNames,
       collectPathEvidence: false,
       observationPlugins,

@@ -687,3 +687,49 @@ test('aborting Codex recovery reaps the adapter and backend tree on POSIX', { ti
     }
   }
 });
+
+// Test Value Gate: crashing worker.mjs immediately after unlinking answer.md during
+// Turn 1 -> Turn 2 superseding (both bound binding(turnId=turn-2) and unbound delivery)
+// must never leave stale binding.json.turnId="turn-1" for read --recover to resurrect.
+for (const bound of [true, false]) test(`worker crash right after unlinking superseded answer never recovers stale turn-1 (bound=${bound})`, { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const preload = path.join(f.directory, `crash-after-unlink-${bound}.mjs`);
+  await fs.writeFile(preload, `
+import fs from 'node:fs/promises';
+import path from 'node:path';
+if (path.basename(process.argv[1] ?? '') === 'worker.mjs') {
+  const unlink = fs.unlink;
+  fs.unlink = async (target, ...args) => {
+    const result = await unlink(target, ...args);
+    if (path.basename(String(target)) === 'answer.md') process.exit(137);
+    return result;
+  };
+}
+`);
+  const run = await f.run({
+    recovery: true, turnId: 'turn-1', recoveryTurn: 'turn-1',
+    recoveryText: 'Superseded turn-1 answer.',
+    initialTurnFrames: [{ type: 'answer', text: 'First turn.', turnId: 'turn-1' }],
+    beforeDelivery: bound ? [{ type: 'binding', turnId: 'turn-2' }] : [],
+  }, { env: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` } });
+  await f.initialized(run);
+  const { directory, meta } = await f.evidence(run.run);
+  await eventually(async () => await fs.readFile(path.join(directory, 'answer.md'), 'utf8') === 'First turn.', 'first answer');
+  successful(await f.command(['send', '--run', run.run, '--text', 'Supersede turn 1.']), 'send');
+  await eventually(() => {
+    try { process.kill(meta.worker.pid, 0); return false; }
+    catch (error) { if (error.code === 'ESRCH') return true; throw error; }
+  }, 'worker crash right after unlinking answer.md');
+
+  try {
+    await assert.rejects(fs.lstat(path.join(directory, 'answer.md')), { code: 'ENOENT' });
+    const binding = JSON.parse(await fs.readFile(path.join(directory, 'binding.json'), 'utf8'));
+    assert.equal(binding.turnId, undefined, 'Superseded turn-1 binding must be cleared before answer.md is unlinked.');
+    const recovered = await f.command(['read', '--run', run.run, '--recover', '--json'], { env: run.env });
+    assert.equal(recovered.code, 1, recovered.stdout + recovered.stderr);
+    assert.equal(JSON.parse(recovered.stdout).error.code, 'recoveryAmbiguous');
+    await assert.rejects(fs.lstat(path.join(directory, 'recovered.md')), { code: 'ENOENT' });
+  } finally {
+    await f.command(['stop', '--run', run.run]);
+  }
+});

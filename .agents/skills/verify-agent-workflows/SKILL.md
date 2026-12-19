@@ -1,10 +1,10 @@
 ---
 name: verify-agent-workflows
 description: >-
-  在 agent-workflows 仓库的真实运行表面（本地构建 CLI、宿主与独立命令插件隔离生命周期、generic 宿主托管命令与平台级运行快照、官方 agent-subagent 内建 ACP/Pi/Codex / generic 外部子代理与独立命令 Adapter v8 7 动词耐久运行面、官方 web-feedback 托管命令与回环批注运行面、aw dev eval 物化/同版透传与独立 aw-skill-eval CLI 运行面、作者与打包交付链路，及按需真实宿主与 Chromium 资格）执行端到端验证并留证时使用，也是在本仓库运行 dev-verify 的项目验证入口。写单元测试改用 dev-tdd，代码审查改用 dev-review，性能基准改用 dev-benchmark，验证其它外部项目不使用。
-compatibility: Node.js >=22、pnpm 10.33.0；POSIX 下 `delivery` 的 Vitest/`perf-gate` 需 `ps` 进程表权限；`subagent-v8` Part A 零宿主覆盖 ACP/Pi/Codex 协议与 `generic` 7 动词，Part B 需 PATH 任一受支持原生宿主 CLI（缺报 `verified-unreachable`）；`eval-surface` 离线隔离验证（零模型调用）；`web-feedback` 真实 Chromium 烟测需 `agent-browser` 与 Chromium；原生资格与在线联调需精确客户端、凭据或 Windows 主机。
+  在 agent-workflows 仓库的真实运行表面（本地构建 CLI、宿主与独立命令插件隔离生命周期、项目输出一键撤销、generic 宿主托管命令与平台级运行快照、官方 agent-subagent 内建 ACP/Pi/Codex / generic 外部子代理与独立命令 Adapter v8 7 动词耐久运行面、官方 web-feedback 托管命令与回环批注运行面、aw dev eval 物化/同版透传与独立 aw-skill-eval CLI 运行面、本地 Web 控制台 aw ui 与 CLI 协议扩展、作者与打包交付链路，及按需真实宿主与 Chromium 资格）执行端到端验证并留证时使用，也是在本仓库运行 dev-verify 的项目验证入口。写单元测试改用 dev-tdd，代码审查改用 dev-review，性能基准改用 dev-benchmark，验证其它外部项目不使用。
+compatibility: Node.js >=22、pnpm 10.33.0；POSIX 下 `delivery` 的 Vitest/`perf-gate` 需 `ps` 进程表权限；`subagent-v8` Part A 零宿主覆盖 ACP/Pi/Codex 协议与 `generic` 7 动词，Part B 需 PATH 任一受支持原生宿主 CLI（缺报 `verified-unreachable`）；`eval-surface` 离线隔离验证（零模型调用）；`web-feedback` 真实 Chromium 烟测与 `web-console --browser` 需 `agent-browser` 与 Chromium（`web-console --browser` 缺报 `verified-unreachable`，加 `--require-browser` 退出 `3`）；原生资格与在线联调需精确客户端、凭据或 Windows 主机。
 metadata:
-  short-description: 在 agent-workflows 真实运行表面执行隔离构建、CLI、命令插件、子代理 v8、web-feedback、Eval CLI 与交付验证并留证
+  short-description: 在 agent-workflows 真实运行表面执行隔离构建、CLI、命令插件、子代理 v8、web-feedback、Eval CLI、Web 控制台与交付验证并留证
 ---
 
 # Verify Agent Workflows
@@ -20,9 +20,9 @@ metadata:
 
 ## Launch
 
-- **构建与启动**：短生命周期 CLI；未构建或源码已改动时执行 `pnpm build`（或在 `scripts/verify-aw.mjs` 传 `--build` / `--ensure-build`；拉取新增 workspace 包提交后先执行 `pnpm install --frozen-lockfile --offline`），直接以 `node <repo>/packages/cli/dist/index.js`（以及 `eval-surface` 的 `node <repo>/packages/agent-skill-eval/dist/bin.js`）启动，不启动常驻后台服务（`web-feedback` 子命令仅在用例内短暂启停绑定 `127.0.0.1` 的临时回环接收器并在 `finally` 兜底停机）。
-- **空数据初始化**：脚本每次在 `realpath(os.tmpdir())` 创建全新仓库外沙箱并写入 `.aw-verify-sandbox.json` 哨兵；`cli-lifecycle`、`command-plugin` 与 `eval-surface` 在沙箱内初始化隔离目录并经真实 `dev catalog create` / `dev plugin create` 从空 `AW_HOME` 起步；`subagent-v8` 与 `web-feedback` 复制仓库正式构建的 `packages/cli/plugins-dist` 并在沙箱内完成隔离部署（零公网、零真实凭据、零付费模型调用、零浏览器依赖）。
-- **就绪判据**：`doctor` 通过 17 项必需产物完整性（含 `packages/web-ui/dist/index.html` 与 `packages/cli/dist/web/index.html`）、`build-stamp.json` 三摘要新鲜度、`self describe --json`（`schemaVersion: 2` 且具备 `aw.cli-output.v2` 与 `aw.plugin-recovery.v3`）及官方 `packages/cli/plugins-dist` schema 7 校验。
+- **构建与启动**：短生命周期 CLI；未构建或源码已改动时执行 `pnpm build`（或在 `scripts/verify-aw.mjs` 传 `--build` / `--ensure-build`；拉取新增 workspace 包或依赖提交后先执行 `pnpm install --frozen-lockfile --offline`），直接以 `node <repo>/packages/cli/dist/index.js`（以及 `eval-surface` 的 `node <repo>/packages/agent-skill-eval/dist/bin.js`）启动，不启动常驻后台服务（`web-feedback` 与 `web-console` 仅在用例内短暂启停绑定 `127.0.0.1` 的临时回环接收器或 `aw ui --no-open` 薄壳并在 `finally` 兜底停机）。
+- **空数据初始化**：脚本每次在 `realpath(os.tmpdir())` 创建全新仓库外沙箱并写入 `.aw-verify-sandbox.json` 哨兵；`cli-lifecycle`、`command-plugin`、`eval-surface` 与 `web-console` 在沙箱内初始化隔离目录并经真实 `dev catalog create` / `dev plugin create` 从空 `AW_HOME` 起步；`subagent-v8` 与 `web-feedback` 复制仓库正式构建的 `packages/cli/plugins-dist` 并在沙箱内完成隔离部署（零公网、零真实凭据、零付费模型调用、零浏览器依赖）。
+- **就绪判据**：`doctor` 通过 17 项必需产物完整性（含 `packages/web-ui/dist/index.html` 与 `packages/cli/dist/web/index.html`）、`build-stamp.json` 三摘要新鲜度、`packages/cli` 对 `@lesliechan721/agent-skill-eval/bin` 的 workspace 依赖链接校验、`self describe --json`（`schemaVersion: 2` 且具备 `aw.cli-output.v2` 与 `aw.plugin-recovery.v3`）及官方 `packages/cli/plugins-dist` schema 7 校验。
 - **隔离边界**：每次 CLI/命令插件/子代理 v8/`web-feedback`/`eval-surface`/`web-console` 运行均使用独立沙箱与从零构造的环境字典（不继承宿主用户目录与平台配置变量），可并行运行；`delivery` 及涉及 `pnpm build` 的门禁共享仓库构建锁与 `dist`，必须串行执行。
 
 ## Doctor
@@ -44,7 +44,7 @@ node scripts/verify-aw.mjs doctor --format text
 | --- | --- | --- | --- |
 | 构建身份、能力契约与官方 staging Catalog | `node scripts/verify-aw.mjs doctor --ensure-build` | `references/feature-map.md#1-构建与身份自检` | 快；Node >=22、pnpm 10.33.0 |
 | 作者工具、离线开发指南、CI 脚手架、本地开发源与目录同步 | `node scripts/verify-aw.mjs cli-lifecycle` | `references/feature-map.md#2-作者工具与本地目录闭环` | 快；离线，独立沙箱 |
-| 宿主生命周期、Agent-First Help（含 `dev review --config` 自描述）、`plugin guide`、8 平台偏好重置、`generic` 宿主托管命令（`common` 端到端与 `scope: "platform"` 作者校验）、确认重试与 foreign 保护 | `node scripts/verify-aw.mjs cli-lifecycle` | `references/feature-map.md#3-隔离宿主生命周期偏好重置与所有权保护` | 快；离线 `generic` target |
+| 宿主生命周期、Agent-First Help（含 `dev review --config` 自描述）、`plugin guide`、8 平台偏好重置、`generic` 宿主托管命令（`common` 端到端与 `scope: "platform"` 作者校验）、省略插件列表项目输出一键撤销（`aw plugin remove --only outputs --scope project`，含只读 `--dry-run`、`partial` 隔离与外来叶节点软链保护）、确认重试与 foreign 保护 | `node scripts/verify-aw.mjs cli-lifecycle` | `references/feature-map.md#3-隔离宿主生命周期偏好重置与所有权保护` | 快；离线 `generic` target |
 | 无宿主独立命令插件（`kind: "command"`）与 `aw command` 运行面/TOCTOU 门禁 | `node scripts/verify-aw.mjs command-plugin` | `references/feature-map.md#4-无宿主独立命令插件与托管命令运行面` | 快；离线，空 `targets` 可跑 |
 | 仓库统一静态门禁（`static`）、构建/打包 5 包（7 边单向隔离 `aw`→`eval`）tarball 闭包、外部作者闭环、官方 Catalog 能力矩阵、跨插件 `runtimeExports`/`cacheable`/依赖闭环（含 `backlog.mjs` 实跑）与 `dev review prepare`、角色边界/`aw-skill-eval-runner` runtime-owner、插件脚本、Catalog 发布或性能门禁 | `node scripts/verify-aw.mjs delivery --gates <csv>` | `references/feature-map.md#5-构建与打包交付链路` 与 `references/extended-gates.md` | 中–重；必须串行执行（11 项门禁），POSIX 下 Vitest wrapper / `perf-gate` 需允许 `ps` 进程表查询权限 |
 | 官方 `agent-subagent` 内建 ACP / 内建 Pi（`pi-v8.mjs` 防静默钳位与只读回拉）/ Codex `codexServiceTier` 与脱敏失败诊断、本机 `generic` 外部子代理与 `skill.managed-commands` 离线降级、`modelProfiles`/强度上下限钳位/`--include-legacy`/静态 `efforts` 前检与 `config-suggestions` 画像建议、独立命令 Adapter v8 联动、CLI 参数错误自愈、自省 15s/30s 超时重探与预算门禁、默认通信与 7 动词耐久运行面 | `node scripts/verify-aw.mjs subagent-v8`（按需加 `--native-target <id>` / `--require-native-host`） | `references/feature-map.md#6-官方子代理内建-acp-与-adapter-v8-运行面` | 中；零网络/零凭据；Part A 零宿主覆盖内建 ACP/Pi/Codex 协议、`generic` 7 动词、路由画像/静态前检与离线降级，仅 Part B 需本机存在任一受支持原生宿主 CLI（缺则记 `verified-unreachable`） |
@@ -61,7 +61,7 @@ node scripts/verify-aw.mjs doctor --format text
 
 ## Cleanup
 
-- **精确回收**：仅校验本次沙箱内 `.aw-verify-sandbox.json` 的 `kind` 与 `runId` 匹配后删除该临时目录；`web-feedback` 在 `finally` 优先通过 `receiver stop` 回收本次自建回环接收器，**绝不按进程名强杀或触碰用户主目录**。排障需保留现场时传 `--keep-sandbox`。
+- **精确回收**：仅校验本次沙箱内 `.aw-verify-sandbox.json` 的 `kind` 与 `runId` 匹配后删除该临时目录；`web-feedback` 在 `finally` 优先通过 `receiver stop` 回收本次自建回环接收器，`web-console` 优先通过 `POST /api/session/shutdown` 优雅停服并关闭临时 `agent-browser` 会话，**绝不按进程名强杀或触碰用户主目录**。排障需保留现场时传 `--keep-sandbox`。
 - **清理后核验**：清理完成后重新读取 `<evidence-dir>/summary.json`，确认 `runId` 一致、证据目录可读且 `evidencePersistedAfterCleanup: true`。
 
 ## Helpers

@@ -5,7 +5,7 @@ import { LIMITS, fail, safeError, identifier, redact } from './contracts.mjs';
 import { safeSpawn } from './platform.mjs';
 import { OBSERVATION_FAILURE_LIMIT, processTable, stopOwnedTree } from './processes.mjs';
 import { createRun, createExecution, publishRun, removeExecution, openRun, openRuns, observeRun, recordFiles, readRecord,
-  latestEventSequence, readEvents, readSnapshot, listRuns, readExecutionAnswer, readExecutionBinding, readExecutionRecovery, saveRecovery,
+  latestEventSequence, readEvents, readFinal, readSnapshot, listRuns, readExecutionAnswer, readExecutionBinding, readExecutionRecovery, saveRecovery,
   classifyVanishedFileError, workerAlive, confirmedTreeStopped, expired, checkExpiry, removeScratch, terminal, delay } from './store.mjs';
 import { executionConfiguration, prepareResume, prepareRecover } from './runner.mjs';
 import { createProtocolState, createFrameDecoder } from './protocol.mjs';
@@ -193,9 +193,14 @@ async function eventReport(run, request, data, { includeGaps = false } = {}) {
     const pending = [...new Set([...gaps, ...outbox])].filter((name) => !delivered.has(name)).sort();
     if (pending.length) data.gaps = await Promise.all(pending.map(async (name) => {
       if (gaps.has(name)) return readRecord(run, 'gaps', name);
-      const { id, text, phase } = await readRecord(run, 'outbox', name);
-      return phase === 'queued' ? { id, text, status: 'notSubmitted', code: 'runClosed' }
-        : { id, text, status: 'unknown', code: 'inputDeliveryUnknown' };
+      try {
+        const { id, text, phase } = await readRecord(run, 'outbox', name);
+        return phase === 'queued' ? { id, text, status: 'notSubmitted', code: 'runClosed' }
+          : { id, text, status: 'unknown', code: 'inputDeliveryUnknown' };
+      } catch (error) {
+        if (error.code === 'ENOENT') return readRecord(run, 'gaps', name);
+        throw error;
+      }
     }));
   }
 }
@@ -203,10 +208,14 @@ async function eventReport(run, request, data, { includeGaps = false } = {}) {
 async function awaitingParentSnapshot(run) {
   if (run.result || !run.meta.communication || run.snapshot.state !== 'running' || run.snapshot.awaitingParent !== true) return;
   if ((await recordFiles(run, 'outbox')).length) return;
-  // A successful delivery writes its cursor before unlinking the outbox record.
-  // Read after checking the outbox so an older snapshot cannot wake the caller.
+  // A successful delivery writes its cursor before unlinking the outbox record,
+  // and workerLost writes final.json before draining outbox records. Re-read
+  // snapshot.json and final.json after checking the outbox so neither an older
+  // snapshot nor a concurrently finalized workerLost run can wake the caller.
   const snapshot = await readSnapshot(run);
-  if (snapshot.state === 'running' && snapshot.awaitingParent === true) return snapshot;
+  if (snapshot.state !== 'running' || snapshot.awaitingParent !== true) return;
+  if (await readFinal(run)) return;
+  return snapshot;
 }
 
 async function reportAwaitingParent(run, snapshot, data) {

@@ -68,7 +68,8 @@ describe('five namespaced write commands', () => {
     await fs.outputFile(path.join(root, 'config.toml'), entries.flatMap(([directory, , key], index) => directory === 'agents'
       ? [`[agents.${JSON.stringify(key)}]`, `config_file = ${JSON.stringify(files[index])}`] : []).join('\n'));
     const inventory = await inventoryCatalogSourceReferences({ cwd: layout.fixtureCwd, env, scope: 'user',
-      knownPluginNames: ['agent-subagent', 'retired-investigation'] });
+      knownPluginNames: ['agent-subagent', 'retired-investigation'],
+      platforms: 'all' });
     expect(inventory.errors.filter((error) => error.kind === 'ownerHeaderPathValidation')).toHaveLength(4);
     expect(inventory.references.some((reference) => files.includes(reference.location))).toBe(false);
     expect(inventory.errors.map((error) => error.configKey).filter(Boolean)).toEqual(expect.arrayContaining([
@@ -89,7 +90,7 @@ describe('five namespaced write commands', () => {
       expect(manual).toContain('outside the host scan directories');
     }
     for (const [index, file] of files.entries()) await fs.move(file, path.join(layout.fixtureCwd, 'manual-backup', String(index)));
-    const recovered = await inventoryCatalogSourceReferences({ cwd: layout.fixtureCwd, env, scope: 'user' });
+    const recovered = await inventoryCatalogSourceReferences({ cwd: layout.fixtureCwd, env, scope: 'user', platforms: 'all' });
     expect(recovered.errors.filter((error) => error.kind === 'ownerHeaderPathValidation')).toEqual([]);
   });
 

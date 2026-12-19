@@ -25,6 +25,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const EXIT_PASS = 0;
@@ -423,6 +424,17 @@ async function runDoctor(ctx) {
       );
     }
     checks.push({ name: 'build.freshness', status: mismatches.length === 0 ? 'pass' : 'warn-allowed-stale', detail: buildFreshness });
+
+    // Verify workspace link for dynamic @lesliechan721/agent-skill-eval/bin forwarding (catches missing pnpm install after pulling new workspace deps)
+    let resolvedEvalBin = null;
+    try {
+      resolvedEvalBin = createRequire(defaultCliEntry).resolve('@lesliechan721/agent-skill-eval/bin');
+    } catch {
+      throw new BlockedError(
+        'Workspace dependency @lesliechan721/agent-skill-eval is not linked under packages/cli/node_modules. Run \'pnpm install --frozen-lockfile --offline\' first.',
+      );
+    }
+    checks.push({ name: 'workspace.eval-forward-link', status: 'pass', resolvedBin: resolvedEvalBin });
   }
 
   // Run self describe --json against target CLI entry in isolated env
@@ -525,8 +537,8 @@ async function runCliLifecycle(ctx) {
   const sandbox = createIsolatedSandbox('aw-verify-cli-', ctx.runId, ctx.repoRoot);
   const steps = [];
 
-  const execStep = (id, args, { cwd = sandbox.project, input, expectedExit, expectedStatus, expectedCommand }) => {
-    const res = runCmd(process.execPath, [ctx.cliEntry, ...args], { cwd, env: sandbox.env, input });
+  const execStep = (id, args, { cwd = sandbox.project, env = sandbox.env, input, expectedExit, expectedStatus, expectedCommand }) => {
+    const res = runCmd(process.execPath, [ctx.cliEntry, ...args], { cwd, env, input });
     fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
     fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
     let json = null;
@@ -1284,12 +1296,216 @@ async function runCliLifecycle(ctx) {
       throw new AssertionFailure('S21m expected commandNotFound after command package remove', gcmdShowAfterPkgRemove.json);
     }
 
+    // S22: Omitted-plugin project output cleanup (aw plugin remove --only outputs --scope project)
+    // Covers invalid argument combinations, read-only AW_HOME --dry-run zero-write, confirmation gate,
+    // main path + foreign leaf symlink preservation, clean no-op, offline corrupt single-marker partial
+    // isolation (exit 4), and noTargetsEnabled guard.
+    const omitNoOnly = execStep('S22a1-omitted-remove-without-only-outputs-exit2', [
+      'plugin', 'remove', '--scope', 'project', '--json',
+    ], { expectedExit: 2, expectedStatus: 'failed', expectedCommand: 'plugin.remove' });
+    if (!omitNoOnly.json.diagnostics.some((d) => d.code === 'missingArgument')) {
+      throw new AssertionFailure('S22a1 expected missingArgument when omitting plugins without --only outputs', omitNoOnly.json);
+    }
+    const omitUserScope = execStep('S22a2-omitted-remove-user-scope-exit2', [
+      'plugin', 'remove', '--only', 'outputs', '--scope', 'user', '--json',
+    ], { expectedExit: 2, expectedStatus: 'failed', expectedCommand: 'plugin.remove' });
+    if (!omitUserScope.json.diagnostics.some((d) => d.code === 'missingArgument')) {
+      throw new AssertionFailure('S22a2 expected missingArgument when omitting plugins with --scope user', omitUserScope.json);
+    }
+    const omitForce = execStep('S22a3-omitted-remove-force-exit2', [
+      'plugin', 'remove', '--only', 'outputs', '--scope', 'project', '--force', '--json',
+    ], { expectedExit: 2, expectedStatus: 'failed', expectedCommand: 'plugin.remove' });
+    if (!omitForce.json.diagnostics.some((d) => d.code === 'invalidOptionValue')) {
+      throw new AssertionFailure('S22a3 expected invalidOptionValue when combining omitted plugins with --force', omitForce.json);
+    }
+
+    // S22b: Re-install probe-plugin to project and plant a markerless foreign leaf symlink under .agents/skills
+    execStep('S22b-reinstall-probe-for-omitted-cleanup', [
+      'plugin', 'install', 'verify-local/probe-plugin', '--scope', 'project', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
+    if (!fs.existsSync(deployedSkillPath) || !fs.existsSync(ownerMarkerPath)) {
+      throw new AssertionFailure('S22b re-install did not materialize probe-skill and owner marker');
+    }
+    const intentsBeforeOmit = fs.readFileSync(intentsPath, 'utf8');
+    const foreignLeafTargetDir = path.join(sandbox.root, 'foreign-leaf-target');
+    const foreignLeafTargetFile = path.join(foreignLeafTargetDir, 'SKILL.md');
+    const foreignLeafContent = '---\nname: foreign-leaf-skill\ndescription: Markerless foreign leaf symlink target\n---\nDO NOT MODIFY\n';
+    fs.mkdirSync(foreignLeafTargetDir, { recursive: true });
+    fs.writeFileSync(foreignLeafTargetFile, foreignLeafContent, 'utf8');
+    const foreignLeafLink = path.join(sandbox.project, '.agents', 'skills', 'foreign-leaf-skill');
+    fs.symlinkSync(foreignLeafTargetDir, foreignLeafLink, process.platform === 'win32' ? 'junction' : 'dir');
+
+    // S22c1: Omitted-plugin --dry-run preview (preference targets, zero writes)
+    const omitDryRun = execStep('S22c1-omitted-remove-dry-run', [
+      'plugin', 'remove', '--only', 'outputs', '--scope', 'project', '--dry-run', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.remove' });
+    if (omitDryRun.json.data?.dryRun !== true
+      || omitDryRun.json.data?.request?.targetOrigin !== 'preference'
+      || omitDryRun.json.data?.confirmation?.required !== true
+      || Object.values(omitDryRun.json.data?.changes ?? {}).some((v) => v !== 'none')
+      || !fs.existsSync(deployedSkillPath)) {
+      throw new AssertionFailure('S22c1 omitted remove --dry-run violated zero-write preview contract', omitDryRun.json.data);
+    }
+
+    // S22c2: Omitted-plugin --dry-run zero-write on read-only AW_HOME parent
+    const roParent = path.join(sandbox.root, 'ro-aw-parent');
+    const roAwHome = path.join(roParent, 'aw');
+    fs.mkdirSync(roParent, { recursive: true });
+    const usePosixReadOnly = process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0;
+    if (usePosixReadOnly) fs.chmodSync(roParent, 0o555);
+    try {
+      const omitRoDry = execStep('S22c2-omitted-remove-dry-run-ro-aw-home', [
+        'plugin', 'remove', '--only', 'outputs', '--scope', 'project', '--target', 'generic', '--dry-run', '--json',
+      ], {
+        env: { ...sandbox.env, AW_HOME: roAwHome },
+        expectedExit: 0,
+        expectedStatus: 'success',
+        expectedCommand: 'plugin.remove',
+      });
+      if (omitRoDry.json.data?.dryRun !== true
+        || omitRoDry.json.data?.changes?.outputs !== 'none'
+        || fs.existsSync(roAwHome)
+        || !fs.existsSync(deployedSkillPath)) {
+        throw new AssertionFailure('S22c2 omitted remove --dry-run wrote to AW_HOME or mutated outputs', omitRoDry.json.data);
+      }
+    } finally {
+      if (usePosixReadOnly) fs.chmodSync(roParent, 0o755);
+    }
+
+    // S22d: Omitted-plugin confirmation gate without --yes (exit 3, omitted argv preserved in nextActions)
+    const omitBlocked = execStep('S22d-omitted-remove-no-yes-blocked', [
+      'plugin', 'remove', '--only', 'outputs', '--scope', 'project', '--json',
+    ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'plugin.remove' });
+    const omitRetry = omitBlocked.json.nextActions.find((a) => a.kind === 'command' && a.requiresConfirmation === true);
+    const expectedOmitArgv = ['aw', 'plugin', 'remove', '--scope', 'project', '--only', 'outputs', '--json'];
+    if (omitBlocked.json.data?.confirmation?.required !== true
+      || omitBlocked.json.data?.confirmation?.provided !== false
+      || !omitBlocked.json.diagnostics.some((d) => d.code === 'confirmationRequired')
+      || !omitRetry
+      || JSON.stringify(omitRetry.argv) !== JSON.stringify(expectedOmitArgv)
+      || !fs.existsSync(deployedSkillPath)) {
+      throw new AssertionFailure('S22d omitted remove confirmation gate/nextActions contract failed', {
+        confirmation: omitBlocked.json.data?.confirmation,
+        nextActions: omitBlocked.json.nextActions,
+      });
+    }
+
+    // S22e: Confirmed omitted-plugin main path removes owned outputs while preserving intents, foreign files & foreign leaf symlink
+    const omitConfirmed = execStep('S22e-omitted-remove-confirmed', [
+      'plugin', 'remove', '--only', 'outputs', '--scope', 'project', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.remove' });
+    if (omitConfirmed.json.data?.changes?.outputs !== 'changed'
+      || omitConfirmed.json.data?.changes?.requirements !== 'none'
+      || fs.existsSync(deployedSkillPath)
+      || fs.existsSync(ownerMarkerPath)) {
+      throw new AssertionFailure('S22e confirmed omitted remove did not clean owned project outputs', omitConfirmed.json.data);
+    }
+    if (fs.readFileSync(intentsPath, 'utf8') !== intentsBeforeOmit) {
+      throw new AssertionFailure('S22e omitted remove altered plugin-intents.json');
+    }
+    if (!fs.existsSync(foreignSkillPath)
+      || fs.readFileSync(foreignSkillPath, 'utf8') !== foreignContent
+      || !fs.lstatSync(foreignLeafLink).isSymbolicLink()
+      || fs.readFileSync(foreignLeafTargetFile, 'utf8') !== foreignLeafContent) {
+      throw new AssertionFailure('S22e omitted remove violated foreign file or markerless leaf symlink boundary');
+    }
+
+    // S22f: Idempotent clean-project no-op without --yes (exit 0, changes.outputs === "none")
+    const omitNoop = execStep('S22f-omitted-remove-clean-noop', [
+      'plugin', 'remove', '--only', 'outputs', '--scope', 'project', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.remove' });
+    if (omitNoop.json.data?.changes?.outputs !== 'none'
+      || !Array.isArray(omitNoop.json.data?.nodeResults)
+      || omitNoop.json.data.nodeResults.length !== 0) {
+      throw new AssertionFailure('S22f clean project omitted remove did not return idempotent no-op', omitNoop.json.data);
+    }
+
+    // S22g: Offline corrupt single owner marker partial isolation (exit 4, status: "partial")
+    execStep('S22g1-sync-probe-before-partial', [
+      'plugin', 'sync', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.sync' });
+    if (!fs.existsSync(deployedSkillPath) || !fs.existsSync(ownerMarkerPath)) {
+      throw new AssertionFailure('S22g1 plugin sync did not restore probe-skill');
+    }
+    const corruptSkillDir = path.join(sandbox.project, '.agents', 'skills', 'corrupt-owner-probe');
+    const corruptSkillFile = path.join(corruptSkillDir, 'SKILL.md');
+    const corruptMarkerPath = path.join(corruptSkillDir, '.agent-workflows-owner.json');
+    const corruptSkillBody = '---\nname: corrupt-owner-probe\ndescription: Corrupt owner isolation fixture\n---\nBody\n';
+    const corruptMarkerPayload = JSON.stringify({
+      schemaVersion: 1,
+      owner: 'agent-workflows',
+      kind: 'portable-skill',
+      pluginId: 'BAD/corrupt-probe',
+      logicalIdentity: 'fixture',
+      platform: 'generic',
+      scope: 'project',
+      skill: 'corrupt-owner-probe',
+    }, null, 2) + '\n';
+    fs.mkdirSync(corruptSkillDir, { recursive: true });
+    fs.writeFileSync(corruptSkillFile, corruptSkillBody, 'utf8');
+    fs.writeFileSync(corruptMarkerPath, corruptMarkerPayload, 'utf8');
+
+    const offlineAwHome = path.join(sandbox.root, 'offline-partial-aw');
+    const omitPartial = execStep('S22g2-omitted-remove-corrupt-marker-partial', [
+      'plugin', 'remove', '--only', 'outputs', '--scope', 'project', '--target', 'generic', '--yes', '--json',
+    ], {
+      env: { ...sandbox.env, AW_HOME: offlineAwHome },
+      expectedExit: 4,
+      expectedStatus: 'partial',
+      expectedCommand: 'plugin.remove',
+    });
+    const diagCodes = omitPartial.json.diagnostics.map((d) => d.code);
+    const hasCorruptDiag = omitPartial.json.diagnostics.some((d) =>
+      d.code === 'stateInventoryFailed'
+      && typeof d.detail?.path === 'string'
+      && path.resolve(d.detail.path) === path.resolve(corruptMarkerPath));
+    if (!hasCorruptDiag
+      || diagCodes.includes('projectSelectionInvalid')
+      || omitPartial.json.data?.changes?.outputs !== 'changed'
+      || fs.existsSync(deployedSkillPath)
+      || !fs.existsSync(corruptSkillFile)
+      || fs.readFileSync(corruptMarkerPath, 'utf8') !== corruptMarkerPayload
+      || !fs.existsSync(foreignSkillPath)
+      || fs.readFileSync(foreignSkillPath, 'utf8') !== foreignContent
+      || !fs.lstatSync(foreignLeafLink).isSymbolicLink()
+      || fs.readFileSync(foreignLeafTargetFile, 'utf8') !== foreignLeafContent) {
+      throw new AssertionFailure('S22g2 offline corrupt owner marker partial isolation check failed', {
+        diagnostics: omitPartial.json.diagnostics,
+        changes: omitPartial.json.data?.changes,
+      });
+    }
+
+    // S22h: Omitted-plugin without --target and without enabled preferences blocks with noTargetsEnabled (exit 3)
+    const noTargetsAwHome = path.join(sandbox.root, 'no-targets-aw');
+    const omitNoTargets = execStep('S22h-omitted-remove-no-targets-blocked', [
+      'plugin', 'remove', '--only', 'outputs', '--scope', 'project', '--dry-run', '--json',
+    ], {
+      env: { ...sandbox.env, AW_HOME: noTargetsAwHome },
+      expectedExit: 3,
+      expectedStatus: 'blocked',
+      expectedCommand: 'plugin.remove',
+    });
+    if (omitNoTargets.json.data?.dryRun !== true
+      || !omitNoTargets.json.diagnostics.some((d) => d.code === 'noTargetsEnabled')
+      || fs.existsSync(noTargetsAwHome)) {
+      throw new AssertionFailure('S22h expected blocked noTargetsEnabled with zero AW_HOME writes', omitNoTargets.json);
+    }
+
+    // S22i: Clean up planted fixtures and project requirements
+    fs.rmSync(corruptSkillDir, { recursive: true, force: true });
+    fs.unlinkSync(foreignLeafLink);
+    execStep('S22i-cleanup-omitted-probe-requirements', [
+      'plugin', 'remove', 'verify-local/probe-plugin', '--scope', 'project', '--only', 'requirements', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.remove' });
+
     cleanupResult = cleanupIsolatedSandbox(sandbox, ctx.runId, ctx.opts.keepSandbox);
     const report = {
       status: 'pass',
       stepCount: steps.length,
       steps,
       foreignFilePreserved: true,
+      foreignLeafSymlinkPreserved: true,
+      omittedProjectOutputCleanupVerified: true,
       genericHostManagedCommandVerified: true,
       sandboxCleanup: cleanupResult,
     };

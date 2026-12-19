@@ -173,7 +173,7 @@ describe('operation-local install concurrency', () => {
           writeActive = false;
         },
       );
-      const read = runWithInventoryReadAdmission(admission, { cwd, env }, async () => {
+      const read = runWithInventoryReadAdmission(admission, { cwd, env, platforms: 'all' }, async () => {
         if (writeActive) overlapped = true;
       });
       await new Promise((resolve) => setTimeout(resolve, 20));

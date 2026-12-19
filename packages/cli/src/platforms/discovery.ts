@@ -163,7 +163,13 @@ export function resolvePlatformConfigRoot(platform: PlatformTarget, ctx: ReadCon
     }
     if (root === '~') root = home;
     else if (root.startsWith('~/') || windows && root.startsWith('~\\')) root = paths.join(home, root.slice(2));
-    if (root.startsWith('file://')) root = fileURLToPath(root, { windows });
+    if (root.startsWith('file://')) {
+      try {
+        root = fileURLToPath(root, { windows });
+      } catch {
+        throw new Error('clientConfigRootInvalid');
+      }
+    }
     if (root.includes('\0')) throw new Error('clientConfigRootInvalid');
     return paths.resolve(ctx.cwd, root);
   }

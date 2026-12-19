@@ -391,7 +391,7 @@ export async function readRecord(run, part, name) {
 export async function saveGap(run, name, input, status, code, message) {
   const gap = { id: input.id, text: input.text, status, code, ...(message ? { message } : {}) };
   await atomicJson(path.join(run.directory, 'gaps', name), gap);
-  await fs.unlink(path.join(run.directory, 'outbox', name));
+  await fs.unlink(path.join(run.directory, 'outbox', name)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
   return gap;
 }
 
@@ -524,7 +524,7 @@ export function validateExecutionFinal(value) {
   return value;
 }
 
-async function readFinal(run) {
+export async function readFinal(run) {
   const file = await privateFile(run, 'final.json');
   return file && validateExecutionFinal(await readJson(file.path, 262144));
 }
@@ -556,13 +556,6 @@ export async function observeRun(context, run, { allowExpired = false, workerChi
       // After exit, the worker can no longer race this final metadata read.
       result = await readFinal(run).catch(() => null);
       if (!result) {
-        if (!readOnly && run.meta.communication) {
-          for (const name of await recordFiles(run, 'outbox')) {
-            const input = await readRecord(run, 'outbox', name);
-            const status = input.phase === 'queued' ? 'notSubmitted' : 'unknown';
-            await saveGap(run, name, input, status, status === 'unknown' ? 'inputDeliveryUnknown' : 'workerLost');
-          }
-        }
         const complete = await privateFile(run, 'answer.md');
         const draft = complete ? null : await privateFile(run, 'draft.md');
         result = { schema: RUN_SCHEMA, state: 'unknown', generationStarted: null, backendExitCode: null,
@@ -570,9 +563,19 @@ export async function observeRun(context, run, { allowExpired = false, workerChi
           answerBytes: complete?.bytes ?? draft?.bytes ?? 0,
           code: 'workerLost', message: 'The worker exited before publishing final metadata.' };
         if (!readOnly) {
+          // Publish final.json before draining outbox/ so awaitingParentSnapshot
+          // cannot observe an emptied outbox without seeing the terminal final record.
           await atomicJson(path.join(run.directory, 'final.json'), validateExecutionFinal(result));
           const touched = new Date();
           await fs.utimes(run.entryDirectory, touched, touched).catch(() => {});
+          if (run.meta.communication) {
+            for (const name of await recordFiles(run, 'outbox')) {
+              const input = await readRecord(run, 'outbox', name).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+              if (!input) continue;
+              const status = input.phase === 'queued' ? 'notSubmitted' : 'unknown';
+              await saveGap(run, name, input, status, status === 'unknown' ? 'inputDeliveryUnknown' : 'workerLost');
+            }
+          }
         }
       }
     }
