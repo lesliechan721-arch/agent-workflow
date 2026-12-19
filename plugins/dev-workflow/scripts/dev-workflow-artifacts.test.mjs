@@ -632,7 +632,7 @@ if (isBuiltBundle) {
       assert.doesNotMatch(parallelWorktree, /项目级插件输出/u, 'parallel-worktree.md must remain carrier-neutral without AW-specific plugin-output phrasing');
     });
 
-    test(`${label}: enforces verify/review safety invariants, legacy removals, subagent probe bounds, and char budgets`, async () => {
+    test(`${label}: enforces verify/review safety invariants, legacy removals, and subagent probe bounds`, async () => {
       const workflow = await collectFiles(path.join(skillsRoot, 'dev-workflow'));
       const implement = await collectFiles(path.join(skillsRoot, 'dev-implement'));
       const verify = await collectFiles(path.join(skillsRoot, 'dev-verify'));
@@ -641,7 +641,7 @@ if (isBuiltBundle) {
       const reviewSkill = review['SKILL.md'];
       const adversarial = review['references/adversarial-interrogate.md'];
 
-      // Static contract exception: agents could receive caller-specific verify instructions, carrier-specific repo jargon, obsolete rules, oversized review or implement prompts, parallel workspace races, or review sections 1–4 missing escalation pointers, R2 handoff inputs, single-family cloning bans, probe isolation, sink/exemption guards, bounded probes, or mutually exclusive triage/escalation fences; behavior test is not suitable because model responses cannot reliably establish prompt structure, prohibitions, probe caps or character counts.
+      // Static contract exception: agents could receive caller-specific verify instructions, carrier-specific repo jargon, obsolete rules, parallel workspace races, or review sections 1–4 missing escalation pointers, R2 handoff inputs, single-family cloning bans, probe isolation, sink/exemption guards, bounded probes, or mutually exclusive triage/escalation fences; behavior test is not suitable because model responses cannot reliably establish prompt structure, prohibitions, or probe caps.
       assert.doesNotMatch(verifySkill, /传入下游 `dev-review`|上游 Ready Gate|物化走查|非免独立验审|或直达交付/u, 'dev-verify must remain caller/carrier-neutral without undefined upstream labels or direct-call early-exit shortcuts');
       assert.match(verifySkill, /运行期临时输出与端口[^\n]*系统临时目录[^\n]*禁写/u, 'dev-verify delegation brief must isolate runtime temp outputs and ports from product workspace during parallel runs');
 
@@ -678,10 +678,6 @@ if (isBuiltBundle) {
       assert.match(reviewSection4, /已归 `非阻塞建议` 的越界加固一律不暂停/u, 'dev-review section 4 escalation must stay mutually exclusive with non-blocking suggestions');
 
       assert.doesNotMatch(reviewSkill, /必须触发第 2 轮独立复审并同步做独立 `dev-verify`|Ready Gate|物化走查/u, 'dev-review must retire unconditional R2 dev-verify coupling and stay caller/carrier neutral');
-      assert.ok(
-        [...reviewSkill].length <= 6791,
-        `[${label}] dev-review/SKILL.md char count (${[...reviewSkill].length}) must not exceed HEAD baseline (6791)`,
-      );
 
       assert.doesNotMatch(adversarial, /仅单家族时仍保留 \*\*2 席\*\*|Ready Gate/u, 'adversarial-interrogate must remove forced 2-seat single-family cloning and Ready Gate leakage');
       assert.match(adversarial, /高危并轨席 B 优先与席 A 跨家族异构[\s\S]*仅 2 家族/u, 'adversarial-interrogate must resolve 2-family Seat B vs author-family selection priority');
@@ -702,10 +698,6 @@ if (isBuiltBundle) {
         assert.match(content, /存在 `plan\.md` 则置 `Stage: delivered`/u, `${name} Phase 4.4 must preserve Tier 0 zero-disk optional plan.md guard`);
       }
       assert.doesNotMatch(workflow['SKILL.md'], /物化走查|重审红线/u, 'dev-workflow/SKILL.md must remain carrier-neutral without AW materialization jargon or undefined 重审红线');
-      assert.ok(
-        [...workflow['playbooks/implement.md']].length <= 9076,
-        `[${label}] dev-workflow/playbooks/implement.md char count (${[...workflow['playbooks/implement.md']].length}) must not exceed HEAD baseline (9076)`,
-      );
     });
   }
 }

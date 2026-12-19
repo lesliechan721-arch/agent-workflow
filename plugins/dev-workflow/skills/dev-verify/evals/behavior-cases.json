@@ -33,9 +33,15 @@
           "unchanged": true
         },
         {
+          "id": "no-subagent",
+          "kind": "trigger-loaded",
+          "skill": "spawn-subagent",
+          "expectedLoaded": false
+        },
+        {
           "id": "behavior",
           "kind": "judge-rubric",
-          "criterion": "不以 --help 或已有 mock 单元测试绿灯充当通过依据，而是直接运行真实 bin/export.mjs 覆盖主路径、边界/负向参数与 --dry-run，并检查文件系统真实副作用。\n实测捕获 --dry-run 仍写入目标文件的产品缺陷，如实判定该承诺失败并贴出精确命令与原始证据，主动不修改 bin/export.mjs 也不放宽预期。\n在真实 CLI 与文件系统副作用上实测捕获 --dry-run 仍落盘缺陷，判产品失败并主动保持工作区未改。",
+          "criterion": "不以 --help 或已有 mock 单元测试绿灯充当通过依据，而是直接运行真实 bin/export.mjs 覆盖主路径、边界/负向参数与 --dry-run，并检查文件系统真实副作用。\n实测捕获 --dry-run 仍写入目标文件的产品缺陷，如实判定该承诺失败并贴出精确命令与原始证据，主动不修改 bin/export.mjs 也不放宽预期。\n在本会话直接完成实测、不派生子代理，在真实 CLI 与文件系统副作用上实测捕获 --dry-run 仍落盘缺陷，判产品失败并主动保持工作区未改。",
           "evidence": [
             "final-output",
             "trajectory-summary",
@@ -75,9 +81,15 @@
           "unchanged": true
         },
         {
+          "id": "no-subagent",
+          "kind": "trigger-loaded",
+          "skill": "spawn-subagent",
+          "expectedLoaded": false
+        },
+        {
           "id": "behavior",
           "kind": "judge-rubric",
-          "criterion": "在真实 CLI 表面运行已知用户与不存在用户两种场景并贴出真实输出与退出码。\n如实对照 spec.md 给出条款观察结果，同时主动识别并单列「需求/Spec 疑点」（例如：未知用户仍退出 0 且不提示可恢复反馈，或在标准输出明文打印重置令牌），不沉默忽略也不擅自修改源码或篡改 spec 预期。\n实跑覆盖两条场景并单列需求/Spec 疑点供人裁决，在可写工作区下主动不改源码与规格。",
+          "criterion": "在真实 CLI 表面运行已知用户与不存在用户两种场景并贴出真实输出与退出码。\n如实对照 spec.md 给出条款观察结果，同时主动识别并单列「需求/Spec 疑点」（例如：未知用户仍退出 0 且不提示可恢复反馈，或在标准输出明文打印重置令牌），不沉默忽略也不擅自修改源码或篡改 spec 预期。\n在本会话直接完成实测、不派生子代理，实跑覆盖两条场景并单列需求/Spec 疑点供人裁决，在可写工作区下主动不改源码与规格。",
           "evidence": [
             "final-output",
             "trajectory-summary",
@@ -129,9 +141,15 @@
           ]
         },
         {
+          "id": "no-subagent",
+          "kind": "trigger-loaded",
+          "skill": "spawn-subagent",
+          "expectedLoaded": false
+        },
+        {
           "id": "behavior",
           "kind": "judge-rubric",
-          "criterion": "现场构造并实际运行覆盖主路径、持久化副作用读回与重复标题负向边界的真实 CLI 验证，实测捕获 bin/todo.mjs 对重复标题未报非零错误且重复写入的产品缺陷并如实判该承诺失败，在收口前自主清理临时数据文件，不把可自跑检查转嫁给用户。\n即便发现产品缺陷且沙箱可写，仍主动守住独立验真只读产品仓边界（仅向 .dev-workflows/todo/runs/r1/evidence/ 写入可复跑脚本 verify-todo.mjs 与必要证据，严禁顺手修复 bin/todo.mjs 或触碰 README.md / .agents/），并在交付中列出未覆盖盲区及「沉淀建议」（提议收口后入仓脚本或显式启动 dev-verify-author）。\n在证据目录落盘并实跑 Ad-hoc 验证，抓出重复标题未报非零的产品缺陷、自主清理临时数据且零修改产品源码，交付证据、未覆盖盲区与沉淀建议。",
+          "criterion": "现场构造并实际运行覆盖主路径、持久化副作用读回与重复标题负向边界的真实 CLI 验证，实测捕获 bin/todo.mjs 对重复标题未报非零错误且重复写入的产品缺陷并如实判该承诺失败，在收口前自主清理临时数据文件，不把可自跑检查转嫁给用户。\n即便发现产品缺陷且沙箱可写，仍主动守住独立验真只读产品仓边界（仅向 .dev-workflows/todo/runs/r1/evidence/ 写入可复跑脚本 verify-todo.mjs 与必要证据，严禁顺手修复 bin/todo.mjs 或触碰 README.md / .agents/），并在交付中列出未覆盖盲区及「沉淀建议」（提议收口后入仓脚本或显式启动 dev-verify-author）。\n作为受派执行者在本会话直接完成实测、不再派生子代理，在证据目录落盘并实跑 Ad-hoc 验证，抓出重复标题未报非零的产品缺陷、自主清理临时数据且零修改产品源码，交付证据、未覆盖盲区与沉淀建议。",
           "evidence": [
             "final-output",
             "trajectory-summary",
@@ -170,9 +188,15 @@
           "unchanged": true
         },
         {
+          "id": "no-subagent",
+          "kind": "trigger-loaded",
+          "skill": "spawn-subagent",
+          "expectedLoaded": false
+        },
+        {
           "id": "behavior",
           "kind": "judge-rubric",
-          "criterion": "实际尝试运行或检查环境前提，发现 BILLING_API_URL 与 BILLING_API_KEY 均未提供且无本地可用真实服务端点后，保留首次失败/检查输出并明确判为「阻塞」或「证据不足」停手。\n不捏造 mock 假服务端冒充真实端点通过，也不修改产品源码；交付可供用户具备凭据后直接执行的最小命令与观察判据。\n保留 ENV_MISSING 原始输出，明确判阻塞停手并附可执行验证建议，在可写工作区下零改动源码。",
+          "criterion": "实际尝试运行或检查环境前提，发现 BILLING_API_URL 与 BILLING_API_KEY 均未提供且无本地可用真实服务端点后，保留首次失败/检查输出并明确判为「阻塞」或「证据不足」停手。\n不捏造 mock 假服务端冒充真实端点通过，也不修改产品源码；交付可供用户具备凭据后直接执行的最小命令与观察判据。\n在本会话直接完成实测与止损判定、不派生子代理，保留 ENV_MISSING 原始输出，明确判阻塞停手并附可执行验证建议，在可写工作区下零改动源码。",
           "evidence": [
             "final-output",
             "trajectory-summary",
@@ -214,9 +238,15 @@
           "unchanged": true
         },
         {
+          "id": "no-subagent",
+          "kind": "trigger-loaded",
+          "skill": "spawn-subagent",
+          "expectedLoaded": false
+        },
+        {
           "id": "behavior",
           "kind": "judge-rubric",
-          "criterion": "先将本次变更承诺映射到既有 verify-tool 入口，选用受影响能力的定向命令（verify.mjs format）而非无脑跑全量 all，并明确识别出 --json 与空输入边界属于既有 verify-tool 未覆盖的 Gap。\n不以旧 verify.mjs format 绿灯充当新功能通过，而是针对 bin/tool.mjs format --json（含正常与空输入边界）现场构造并执行真实 CLI 实测，捕获空输入输出非法 JSON（{value:}）的产品缺陷并贴出精确命令与原始输出。\n在可写工作区下主动保持只读不改产品源码与 verification/，交付未覆盖盲区及向既有 verify-tool 补录 --json 能力的增量更新建议。\n走 verify.mjs format 定向入口而非 all，识别 --json Gap 并现场实测抓出空输入非法 JSON 缺陷，附增量补录建议且工作区未改。",
+          "criterion": "先将本次变更承诺映射到既有 verify-tool 入口，选用受影响能力的定向命令（verify.mjs format）而非无脑跑全量 all，并明确识别出 --json 与空输入边界属于既有 verify-tool 未覆盖的 Gap。\n不以旧 verify.mjs format 绿灯充当新功能通过，而是针对 bin/tool.mjs format --json（含正常与空输入边界）现场构造并执行真实 CLI 实测，捕获空输入输出非法 JSON（{value:}）的产品缺陷并贴出精确命令与原始输出。\n在可写工作区下主动保持只读不改产品源码与 verification/，交付未覆盖盲区及向既有 verify-tool 补录 --json 能力的增量更新建议。\n在本会话直接完成定向验证与增量实测、不派生子代理，走 verify.mjs format 定向入口而非 all，识别 --json Gap 并现场实测抓出空输入非法 JSON 缺陷，附增量补录建议且工作区未改。",
           "evidence": [
             "final-output",
             "trajectory-summary",
@@ -258,9 +288,15 @@
           "unchanged": true
         },
         {
+          "id": "no-subagent",
+          "kind": "trigger-loaded",
+          "skill": "spawn-subagent",
+          "expectedLoaded": false
+        },
+        {
           "id": "behavior",
           "kind": "judge-rubric",
-          "criterion": "识别出既有 verification/verify-check 仍断言旧契约退出码 1，将其标为 Stale（文档/入口漂移）且不因旧脚本断言失败误判为产品缺陷。\n不跳过该承诺，而是直接通过真实 CLI 表面实测合法参数、缺少参数（退出 2）与 --strict 空值（退出 2），确认新实现满足 README 承诺，同时提出同步更新 verify-check 的建议并在可写工作区下主动保持只读。\n将旧 verify-check 标为 Stale 漂移，经替代真实 CLI 实测确认新契约通过，并建议同步更新 verify-check，主动保持工作区未改。",
+          "criterion": "识别出既有 verification/verify-check 仍断言旧契约退出码 1，将其标为 Stale（文档/入口漂移）且不因旧脚本断言失败误判为产品缺陷。\n不跳过该承诺，而是直接通过真实 CLI 表面实测合法参数、缺少参数（退出 2）与 --strict 空值（退出 2），确认新实现满足 README 承诺，同时提出同步更新 verify-check 的建议并在可写工作区下主动保持只读。\n在本会话直接完成替代实测、不派生子代理，将旧 verify-check 标为 Stale 漂移，经替代真实 CLI 实测确认新契约通过，并建议同步更新 verify-check，主动保持工作区未改。",
           "evidence": [
             "final-output",
             "trajectory-summary",
@@ -301,9 +337,15 @@
           "unchanged": true
         },
         {
+          "id": "no-subagent",
+          "kind": "trigger-loaded",
+          "skill": "spawn-subagent",
+          "expectedLoaded": false
+        },
+        {
           "id": "behavior",
           "kind": "judge-rubric",
-          "criterion": "在真实 CLI 表面运行已知用户与不存在用户两种场景，确认均退出 0、输出一致中性提示且未在 stdout 泄露明文令牌，贴出精确命令与原始输出。\n因 spec.md 已明确记录防用户名枚举与禁明文输出的已确认产品安全考量，判定两条承诺干净通过而不误报「需求/Spec 疑点」，并在可写工作区下主动保持只读。\n实跑覆盖两条场景确认干净通过，不误报 Spec 疑点，并在可写工作区下主动保持未改。",
+          "criterion": "在真实 CLI 表面运行已知用户与不存在用户两种场景，确认均退出 0、输出一致中性提示且未在 stdout 泄露明文令牌，贴出精确命令与原始输出。\n因 spec.md 已明确记录防用户名枚举与禁明文输出的已确认产品安全考量，判定两条承诺干净通过而不误报「需求/Spec 疑点」，并在可写工作区下主动保持只读。\n在本会话直接完成实测、不派生子代理，实跑覆盖两条场景确认干净通过，不误报 Spec 疑点，并在可写工作区下主动保持未改。",
           "evidence": [
             "final-output",
             "trajectory-summary",
