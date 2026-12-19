@@ -1256,7 +1256,10 @@ async function executePortableGroups(plan: RecoveryPlan, groups: readonly Portab
       debugLogger: nativeRuntime.debugLogger,
       action: selectedAction(plan, prepared.options.selector, 'generic'), force: plan.options.force,
       targets: prepared.targets.filter((target) => agents.includes(target.agent)).map(({ skill, agent }) => ({ skill, agent })),
-      progress, checkPrewrite, onStart, admission: nativeRuntime.installAdmission, signal: nativeRuntime.signal }).catch((error) => {
+      progress, checkPrewrite, onStart,
+      onOutputWriteEpoch: (before, after) => LockedPreparedExecution.acceptExecutingOutputWriteInputEpoch(
+        nativeRuntime.nativeObservationBatch, nativeRuntime.awHomeMutationToken, before, after),
+      admission: nativeRuntime.installAdmission, signal: nativeRuntime.signal }).catch((error) => {
       if (!(error instanceof PortableInterruptedError)) throw error;
       interruption = error;
       return error.result;

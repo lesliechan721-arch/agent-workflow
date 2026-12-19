@@ -232,7 +232,7 @@ describe('authoring tools (profiles)', () => {
       } else if (variant === 'missing-skill') {
         await fs.remove(path.join(root, 'templates/SKILL.md')); expected = /SKILL\.md|ENOENT|missing/u;
       } else if (variant === 'path-collision') {
-        output.content.files.references = {text:'A file cannot also be a directory.\n'}; expected = /EEXIST.*references/u;
+        output.content.files.references = {text:'A file cannot also be a directory.\n'}; expected = /references\/runtime\.md.*non-directory parent/u;
       } else if (variant === 'missing-skill-entry') {
         delete output.content.files['SKILL.md']; expected = /SKILL\.md/u;
       } else if (variant === 'author-only-output') {

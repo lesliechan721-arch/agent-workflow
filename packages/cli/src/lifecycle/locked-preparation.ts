@@ -263,6 +263,19 @@ export class LockedPreparedExecution {
     }
   }
 
+  /** Known Portable output writes inside this executing plan still advance the lock's
+   * inputs epoch for inherited-provider TOCTOU checks without invalidating sibling native staging. */
+  static acceptExecutingOutputWriteInputEpoch(
+    batch: NativeObservationBatch | undefined,
+    token: AwHomeMutationToken | undefined,
+    before: number,
+    after: number,
+  ): void {
+    const prepared = batch && batches.get(batch);
+    if (!prepared || !prepared.executing || prepared.token !== token) return;
+    prepared.acceptCommittedInputEpoch(before, after, 'all-groups');
+  }
+
   static retainCleanupGroup(batch: NativeObservationBatch | undefined, plan: OperationPlan,
     group: PreparedOfflineCleanupGroup): void {
     const prepared = batch && batches.get(batch);

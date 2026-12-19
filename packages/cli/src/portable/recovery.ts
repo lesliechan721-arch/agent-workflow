@@ -6,7 +6,7 @@ import type { DebugLogger } from '../output/model.js';
 import { isPortablePlatformTarget, PORTABLE_PLATFORM_TARGETS, type ComponentUnmet } from '@lesliechan721/aw-plugin-core';
 import { getPlatformFeatureRegistry, isSkillInvocationFeature, resolveBundlePlatformRoot, type FeatureRequirement } from '@lesliechan721/aw-plugin-core/manifest';
 
-import { advanceAwHomeMutationEpoch, withAwHomeMutationLock, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
+import { advanceAwHomeMutationEpoch, awHomeMutationEpoch, withAwHomeMutationLock, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
 import {
   catalogOperationBindingsMatch,
   CatalogPreparationReadScope,
@@ -581,6 +581,7 @@ export async function executePortableRecovery(options: {
   progress?: CheckedPortableProgress;
   admission?: InstallAdmission;
   checkPrewrite?: () => Promise<RecoveryDiagnostic | undefined>;
+  onOutputWriteEpoch?: (beforeInputEpoch: number, afterInputEpoch: number) => void;
   onStart?: () => void;
   signal?: AbortSignal;
 }): Promise<PortableExecution> {
@@ -710,7 +711,9 @@ export async function executePortableRecovery(options: {
           return record(after, 'no-op', []);
         }
         outputsMayHaveChanged = true;
-        advanceAwHomeMutationEpoch(options.token, 'outputs');
+        const beforeInputEpoch = awHomeMutationEpoch(options.token, 'inputs');
+        advanceAwHomeMutationEpoch(options.token);
+        options.onOutputWriteEpoch?.(beforeInputEpoch, awHomeMutationEpoch(options.token, 'inputs'));
         startedWrites.add(target);
         if (removal) {
           await removePortableSkill({ destinationRoot: layout.targetRoot(target.agent), identity: target.ownerIdentity,
