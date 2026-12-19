@@ -94,15 +94,15 @@ OutboxEmptyOnDisk == \A m \in Msgs : outboxPhase[m] = "none"
 \* Bridge predicate adapter-channel.mjs:31
 BridgeAwaitingParent == (~bridgeClosed) /\ receiving /\ (~HasQueuedBridgeInput)
 
-\* worker.mjs:52 adapterClosing()
+\* worker.mjs:58 adapterClosing()
 AdapterClosing == closingStarted \/ workerPhase \in {"closing", "cleanup", "done"}
 
-\* worker.mjs:406-411 canSubmitInput()
+\* worker.mjs:415-420 canSubmitInput()
 CanPassiveSubmit ==
   /\ ~draining /\ ~AdapterClosing /\ ~stopReason
   /\ (PassiveMode = "in-turn" \/ (PassiveMode = "turn-boundary" /\ adapterIdle))
 
-\* Effective delivery gap view synthesized by commands.mjs:189-200 eventReport(includeGaps=true)
+\* Effective delivery gap view synthesized by commands.mjs:189-205 eventReport(includeGaps=true)
 EffectiveGapStatus(m) ==
   IF gapStatus[m] # "none" THEN gapStatus[m]
   ELSE IF outboxPhase[m] = "queued" THEN "notSubmitted"
@@ -148,7 +148,7 @@ Init ==
   /\ drainCount = 0
   /\ msgSentAfterDrain = FALSE
 
-(* ==================== 1. PARENT SEND (commands.mjs:370-388) ==================== *)
+(* ==================== 1. PARENT SEND (commands.mjs:379-397) ==================== *)
 
 \* Step 1: observeRun sees non-terminal running state (fails runEnded if worker dead or final exists)
 SendCheckRunning(m) ==
@@ -189,7 +189,7 @@ SendWriteOutbox(m) ==
 
 (* ==================== 2. WORKER FLUSH & BRIDGE DELIVERY ==================== *)
 
-\* worker.mjs:122-132 flushOutbox: persist phase="writing" before bridge.acceptInput (never replayed)
+\* worker.mjs:128-148 flushOutbox: persist phase="writing" before bridge.acceptInput (never replayed)
 WorkerFlushMarkWriting(m) ==
   /\ workerAlive /\ workerPhase = "running"
   /\ ~stopReason /\ ~draining /\ ~AdapterClosing /\ ~bridgeClosed
@@ -265,7 +265,7 @@ ReceivePublishFailure(m) ==
        everWrittenOutbox, backendAccepted, uncertainInFlight, submitCount,
        drainCount, msgSentAfterDrain>>
 
-\* adapter-channel.mjs:47-60 + worker.mjs:144-185: passive delivery via writeFrame(message)
+\* adapter-channel.mjs:47-60 + worker.mjs:150-191: passive delivery via writeFrame(message)
 BridgeStartPassiveSubmit(m) ==
   /\ workerAlive /\ ~bridgeClosed /\ ~receiving
   /\ PassiveMode # "none"
@@ -288,14 +288,14 @@ BridgeStartPassiveSubmit(m) ==
        everWrittenOutbox, backendAccepted,
        drainCount>>
 
-\* worker.mjs:323-348 acceptEvent('delivery'): legal even during closing before adapter exit
+\* worker.mjs:332-356 acceptEvent('delivery'): legal even during closing before adapter exit
 AdapterDelivery(m, st) ==
   /\ workerAlive /\ workerPhase \in {"running", "closing"}
   /\ bridgeStatus[m] = "in_adapter"
   /\ st \in {"submitted", "notSubmitted", "unknown"}
   /\ bridgeStatus' = [bridgeStatus EXCEPT ![m] = "settled"]
   /\ IF confirmedByChild[m] THEN
-       \* worker.mjs:327 already settled via confirmPendingTurnBoundaryDelivery
+       \* worker.mjs:336 already settled via confirmPendingTurnBoundaryDelivery
        UNCHANGED <<settlePc, settleOutcome, backendAccepted, uncertainInFlight>>
      ELSE IF st = "submitted" THEN
        /\ settleOutcome' = [settleOutcome EXCEPT ![m] = "submitted"]
@@ -321,7 +321,7 @@ AdapterDelivery(m, st) ==
        confirmedByChild, childMsgsSent, crashesLeft,
        everWrittenOutbox, submitCount, drainCount, msgSentAfterDrain>>
 
-\* worker.mjs:216-245 confirmPendingTurnBoundaryDelivery (triggered by child send/receive)
+\* worker.mjs:225-253 confirmPendingTurnBoundaryDelivery (triggered by child send/receive)
 ConfirmTurnBoundaryByChild(m) ==
   /\ workerAlive /\ ~bridgeClosed /\ ~AdapterClosing /\ ~stopReason
   /\ PassiveMode = "turn-boundary"
@@ -341,7 +341,7 @@ ConfirmTurnBoundaryByChild(m) ==
        everWrittenOutbox, uncertainInFlight, submitCount,
        drainCount, msgSentAfterDrain>>
 
-(* ==================== 3. SETTLE OUTBOX (worker.mjs:106-121, store.mjs:391-396) ==================== *)
+(* ==================== 3. SETTLE OUTBOX (worker.mjs:112-127, store.mjs:410-415) ==================== *)
 
 \* Step 1 (submitted): write snapshot.json(awaitingParent=false, lastDeliveredSeq=max(..., ackSeq))
 SettleSubWriteSnap(m) ==
@@ -375,7 +375,7 @@ SettleSubUnlink(m) ==
        everWrittenOutbox, backendAccepted, uncertainInFlight, submitCount,
        drainCount, msgSentAfterDrain>>
 
-\* Step 3 (submitted): worker.mjs:115 recheck bridge.isAwaitingParent() & release receiveFinished
+\* Step 3 (submitted): worker.mjs:121 recheck bridge.isAwaitingParent() & release receiveFinished
 SettleSubRecheck(m) ==
   /\ workerAlive /\ settlePc[m] = "sub_recheck"
   /\ snapAwaiting' = IF ~AdapterClosing /\ ~stopReason /\ BridgeAwaitingParent
@@ -397,7 +397,7 @@ SettleSubRecheck(m) ==
        everWrittenOutbox, backendAccepted, uncertainInFlight, submitCount,
        drainCount, msgSentAfterDrain>>
 
-\* Step 1 (gap): store.mjs:393 atomicJson(gaps/<name>)
+\* Step 1 (gap): store.mjs:412 atomicJson(gaps/<name>)
 SettleGapWrite(m) ==
   /\ workerAlive /\ settlePc[m] = "gap_write"
   /\ gapStatus' = [gapStatus EXCEPT ![m] = settleOutcome[m]]
@@ -413,7 +413,7 @@ SettleGapWrite(m) ==
        everWrittenOutbox, backendAccepted, uncertainInFlight, submitCount,
        drainCount, msgSentAfterDrain>>
 
-\* Step 2 (gap): store.mjs:394 unlink(outbox/<name>)
+\* Step 2 (gap): store.mjs:413 unlink(outbox/<name>)
 SettleGapUnlink(m) ==
   /\ workerAlive /\ settlePc[m] = "gap_unlink"
   /\ outboxPhase' = [outboxPhase EXCEPT ![m] = "none"]
@@ -429,7 +429,7 @@ SettleGapUnlink(m) ==
        everWrittenOutbox, backendAccepted, uncertainInFlight, submitCount,
        drainCount, msgSentAfterDrain>>
 
-\* Step 3 (gap): worker.mjs:118 event({ type: 'delivery', gap })
+\* Step 3 (gap): worker.mjs:124 event({ type: 'delivery', gap })
 SettleGapEvent(m) ==
   /\ workerAlive /\ settlePc[m] = "gap_event"
   /\ eventSeq' = eventSeq + 1
@@ -447,12 +447,12 @@ SettleGapEvent(m) ==
 
 (* ==================== 4. CHILD TOOLS & IDLE / DRAIN ==================== *)
 
-\* worker.mjs:390-396 + adapter-channel.mjs:104-110 child send_parent
+\* worker.mjs:399-405 + adapter-channel.mjs:104-110 child send_parent
 ChildSendParent ==
   /\ workerAlive /\ ~bridgeClosed /\ ~draining /\ ~AdapterClosing /\ ~stopReason
   /\ ~receiveLock
   /\ childMsgsSent < MaxChildMsgs
-  \* In turn-boundary mode, confirmPendingTurnBoundaryDelivery completes first (worker.mjs:394)
+  \* In turn-boundary mode, confirmPendingTurnBoundaryDelivery completes first (worker.mjs:403)
   /\ \A m \in Msgs : ~(PassiveMode = "turn-boundary" /\ bridgeStatus[m] = "in_adapter" /\ ~confirmedByChild[m])
   /\ eventSeq' = eventSeq + 1
   /\ childMsgsSent' = childMsgsSent + 1
@@ -523,7 +523,7 @@ ChildReceiveTimeout ==
        everWrittenOutbox, backendAccepted, uncertainInFlight, submitCount,
        drainCount, msgSentAfterDrain>>
 
-\* worker.mjs:348-354 acceptEvent('idle') after flushOutbox sees no pending delivery or queued outbox
+\* worker.mjs:357-363 acceptEvent('idle') after flushOutbox sees no pending delivery or queued outbox
 AdapterIdle ==
   /\ workerAlive /\ workerPhase = "running"
   /\ PassiveMode # "none"
@@ -543,7 +543,7 @@ AdapterIdle ==
        everWrittenOutbox, backendAccepted, uncertainInFlight, submitCount,
        drainCount, msgSentAfterDrain>>
 
-\* worker.mjs:97-105 maybeDrain: closes bridge and emits drain frame at most once
+\* worker.mjs:103-111 maybeDrain: closes bridge and emits drain frame at most once
 WorkerMaybeDrain ==
   /\ workerAlive /\ workerPhase = "running"
   /\ adapterIdle /\ ~draining /\ ~stopReason /\ ~AdapterClosing
@@ -568,9 +568,9 @@ WorkerMaybeDrain ==
 
 (* ==================== 5. CLOSING, STOP, CLEANUP & CRASH ==================== *)
 
-\* Parent stop (commands.mjs:409) or adapter closing (worker.mjs:355-360, 456-464)
+\* Parent stop (commands.mjs:418) or adapter closing (worker.mjs:364-369, 465-473)
 \* Closes bridge: unattempted in_queue entries immediately settle as notSubmitted (adapter-channel.mjs:88);
-\* in_adapter entries remain open for late delivery frame (worker.mjs:153-156).
+\* in_adapter entries remain open for late delivery frame (worker.mjs:159-162).
 WorkerBeginClosing ==
   /\ workerAlive /\ workerPhase = "running"
   /\ workerPhase' = "closing"
@@ -594,7 +594,7 @@ WorkerBeginClosing ==
        everWrittenOutbox, backendAccepted, uncertainInFlight, submitCount,
        drainCount, msgSentAfterDrain>>
 
-\* worker.mjs:495-499 post-loop: remaining unresolved adapter deliveries become unknown;
+\* worker.mjs:507-511 post-loop: remaining unresolved adapter deliveries become unknown;
 \* any delivering_recv interrupted by close timeout becomes unknown (adapter-channel.mjs:91).
 WorkerResolveUnsettledOnExit ==
   /\ workerAlive /\ workerPhase = "closing"
@@ -621,7 +621,7 @@ WorkerResolveUnsettledOnExit ==
        everWrittenOutbox, backendAccepted, uncertainInFlight, submitCount,
        drainCount, msgSentAfterDrain>>
 
-\* worker.mjs:534-540 final outbox sweep once all outboxSettles finished
+\* worker.mjs:546-556 final outbox sweep once all outboxSettles finished
 WorkerFinalOutboxSweep ==
   /\ workerAlive /\ workerPhase = "closing"
   /\ ~HasInAdapter /\ ~HasActiveSettle
@@ -642,7 +642,7 @@ WorkerFinalOutboxSweep ==
        everWrittenOutbox, backendAccepted, uncertainInFlight, submitCount,
        drainCount, msgSentAfterDrain>>
 
-\* worker.mjs:568-578 publish final.json, update snapshot.json, and exit cleanly
+\* worker.mjs:579-587 publish final.json, update snapshot.json, and exit cleanly
 WorkerPublishFinal ==
   /\ workerAlive /\ workerPhase = "cleanup"
   /\ finalExists' = TRUE
@@ -678,7 +678,7 @@ WorkerCrash ==
        childMsgsSent, everWrittenOutbox, backendAccepted, uncertainInFlight,
        submitCount, drainCount, msgSentAfterDrain>>
 
-\* store.mjs:565-577 observeRun(readOnly=false) Step 1: atomically publish final.json (workerLost) FIRST
+\* store.mjs:584-588 observeRun(readOnly=false) Step 1: atomically publish final.json (workerLost) FIRST
 ObserveRunWriteFinal ==
   /\ ~workerAlive /\ ~finalExists
   /\ finalExists' = TRUE
@@ -693,7 +693,7 @@ ObserveRunWriteFinal ==
        everWrittenOutbox, backendAccepted, uncertainInFlight, submitCount,
        drainCount, msgSentAfterDrain>>
 
-\* store.mjs:572-579 observeRun(readOnly=false) Step 2: drain remaining outbox/ entries into gaps/ AFTER final.json exists
+\* store.mjs:590-597 observeRun(readOnly=false) Step 2: drain remaining outbox/ entries into gaps/ AFTER final.json exists
 ObserveRunDrainOutbox(m) ==
   /\ ~workerAlive /\ finalExists
   /\ outboxPhase[m] \in {"queued", "writing"}
@@ -711,10 +711,10 @@ ObserveRunDrainOutbox(m) ==
        everWrittenOutbox, backendAccepted, uncertainInFlight, submitCount,
        drainCount, msgSentAfterDrain>>
 
-(* ==================== 6. PARENT WAIT awaitingParentSnapshot (commands.mjs:203-214) ==================== *)
+(* ==================== 6. PARENT WAIT awaitingParentSnapshot (commands.mjs:208-218) ==================== *)
 
 \* Step 1: observeRun sees live worker, no final.json, state="running", awaitingParent=true
-\* (store.mjs:552 returns synthetic workerLost final if !workerAlive)
+\* (store.mjs:571 returns synthetic workerLost final if !workerAlive)
 WaitReadSnap1 ==
   /\ waitPc = "idle"
   /\ workerAlive /\ ~finalExists /\ snapState = "running" /\ snapAwaiting
@@ -730,7 +730,7 @@ WaitReadSnap1 ==
        everWrittenOutbox, backendAccepted, uncertainInFlight, submitCount,
        drainCount, msgSentAfterDrain>>
 
-\* Step 2: commands.mjs:205 confirms outbox/ is empty on disk
+\* Step 2: commands.mjs:210 confirms outbox/ is empty on disk
 WaitCheckOutboxEmpty ==
   /\ waitPc = "read_snap1"
   /\ OutboxEmptyOnDisk
@@ -746,7 +746,7 @@ WaitCheckOutboxEmpty ==
        everWrittenOutbox, backendAccepted, uncertainInFlight, submitCount,
        drainCount, msgSentAfterDrain>>
 
-\* Step 3: commands.mjs:210-211 re-reads snapshot.json after outbox check
+\* Step 3: commands.mjs:215-216 re-reads snapshot.json after outbox check
 WaitRereadSnap ==
   /\ waitPc = "checked_outbox"
   /\ IF snapState = "running" /\ snapAwaiting THEN
@@ -767,7 +767,7 @@ WaitRereadSnap ==
        everWrittenOutbox, backendAccepted, uncertainInFlight, submitCount,
        drainCount, msgSentAfterDrain>>
 
-\* Step 4: commands.mjs:212 re-checks readFinal(run) before waking caller as running
+\* Step 4: commands.mjs:217 re-checks readFinal(run) before waking caller as running
 WaitRecheckFinal ==
   /\ waitPc = "reread_snap"
   /\ LET wakes == ~finalExists

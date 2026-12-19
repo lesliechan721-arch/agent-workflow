@@ -75,7 +75,7 @@ vars == <<
   invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr
 >>
 
-\* store.mjs:461-474 readExecutionAnswer priority: answer.md > (recovered.md + recovery.json) > draft.md > missing
+\* store.mjs:480-493 readExecutionAnswer priority: answer.md > (recovered.md + recovery.json) > draft.md > missing
 EffectiveAnswerKind ==
   IF answerFile # 0 THEN "complete"
   ELSE IF recBodyPresent /\ recMetaPresent THEN "complete"
@@ -137,7 +137,7 @@ BackendProduceTurnOutcome(t, outcome) ==
        wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
 
-\* worker.mjs:268-278 saveDraft: writes draft.md without touching answer.md
+\* worker.mjs:277-286 saveDraft: writes draft.md without touching answer.md
 WorkerSaveDraft ==
   /\ e1WorkerAlive /\ wPc \in {"turn1", "turn2"}
   /\ LET t == IF wPc = "turn1" THEN 1 ELSE 2
@@ -153,7 +153,7 @@ WorkerSaveDraft ==
        wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
 
-\* worker.mjs:250-267 saveAnswer: atomically publishes answer.md for current turn
+\* worker.mjs:259-276 saveAnswer: atomically publishes answer.md for current turn
 WorkerSaveAnswer ==
   /\ e1WorkerAlive /\ wPc \in {"turn1", "turn2"}
   /\ LET t == IF wPc = "turn1" THEN 1 ELSE 2
@@ -171,9 +171,9 @@ WorkerSaveAnswer ==
        wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
        invalidatedForTurn2>>
 
-(* ==================== 2. TURN 1 -> TURN 2 SUPERSEDING (worker.mjs:195-215, 288-339) ==================== *)
+(* ==================== 2. TURN 1 -> TURN 2 SUPERSEDING (worker.mjs:201-224, 289-349) ==================== *)
 
-\* Path A (worker.mjs:331-339): unbound delivery(submitted) after Turn 1 had complete answer
+\* Path A (worker.mjs:341-349): unbound delivery(submitted) after Turn 1 had complete answer
 \* calls invalidateSupersededTurn({ clearTurnId: true })
 StartTurn2UnboundDelivery ==
   /\ e1WorkerAlive /\ e1TreeAlive /\ wPc = "turn1"
@@ -190,7 +190,7 @@ StartTurn2UnboundDelivery ==
        finalState, finalAnswerKind, finalLocalStopped, stopFile,
        recPc, recTargetTurn, e2Started, crashesLeft, invalidatedForTurn2>>
 
-\* Path B (worker.mjs:288-295): binding({ turnId: 2 }) when binding.turnId = 1
+\* Path B (worker.mjs:289-301): binding({ turnId: 2 }) when binding.turnId = 1
 \* calls invalidateSupersededTurn({ clearTurnId: true, clearTurnBaseline: true }), then saveBinding({ turnId: 2 })
 StartTurn2BindingFrame ==
   /\ e1WorkerAlive /\ e1TreeAlive /\ wPc = "turn1"
@@ -208,7 +208,7 @@ StartTurn2BindingFrame ==
        finalState, finalAnswerKind, finalLocalStopped, stopFile,
        recPc, recTargetTurn, e2Started, crashesLeft, invalidatedForTurn2>>
 
-\* worker.mjs:199-208 invalidateSupersededTurn Step 1: clear superseded turnId in binding.json BEFORE unlinking
+\* worker.mjs:205-213 invalidateSupersededTurn Step 1: clear superseded turnId in binding.json BEFORE unlinking
 InvalidateStep1ClearBinding ==
   /\ e1WorkerAlive /\ wPc = "inv_clear_binding"
   /\ bindingTurn' = 0
@@ -222,7 +222,7 @@ InvalidateStep1ClearBinding ==
        invMode, recPc, recTargetTurn, e2Started, crashesLeft,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
 
-\* worker.mjs:209-213 invalidateSupersededTurn Step 2: unlink answer.md (and draft.md) AFTER binding.json cleared
+\* worker.mjs:214-217 invalidateSupersededTurn Step 2: unlink answer.md (and draft.md) AFTER binding.json cleared
 InvalidateStep2Unlink ==
   /\ e1WorkerAlive /\ wPc = "inv_unlink"
   /\ answerFile' = 0
@@ -239,7 +239,7 @@ InvalidateStep2Unlink ==
        recPc, recTargetTurn, e2Started, crashesLeft,
        everLiveAnswerCurr, everCompleteCurr>>
 
-\* worker.mjs:295 saveBinding({ turnId: 2 }) Step 3: publish Turn 2 binding AFTER old files unlinked
+\* worker.mjs:301 saveBinding({ turnId: 2 }) Step 3: publish Turn 2 binding AFTER old files unlinked
 InvalidateStep3RebindTurn2 ==
   /\ e1WorkerAlive /\ wPc = "inv_rebind2"
   /\ bindingTurn' = 2
@@ -283,7 +283,7 @@ WorkerEncounterFault ==
        wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
 
-\* commands.mjs:409 parent writes stop.json
+\* commands.mjs:418 parent writes stop.json
 ParentRequestStop ==
   /\ ~stopFile /\ finalState = "none"
   /\ stopFile' = TRUE
@@ -309,7 +309,7 @@ WorkerBeginShutdown ==
        invMode, recPc, recTargetTurn, e2Started, crashesLeft,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
 
-\* worker.mjs:501-506 stopOwnedTree: either confirms full tree stopped or fails unconfirmed
+\* worker.mjs:513-518 stopOwnedTree: either confirms full tree stopped or fails unconfirmed
 WorkerStopTree(succeeded) ==
   /\ e1WorkerAlive /\ wPc = "stopping_tree"
   /\ succeeded \in {TRUE, FALSE}
@@ -324,7 +324,7 @@ WorkerStopTree(succeeded) ==
        invMode, recPc, recTargetTurn, e2Started, crashesLeft,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
 
-\* worker.mjs:523-578 downgrade rule, atomic owner.json + final.json, exit
+\* worker.mjs:535-587 downgrade rule, atomic owner.json + final.json, exit
 WorkerWriteFinalAndExit ==
   /\ e1WorkerAlive /\ wPc = "write_final"
   /\ LET canComplete == (~faultOccurred) /\ workerStoppedTree /\ (~stopRequested) /\ (answerFile # 0)
@@ -360,7 +360,7 @@ WorkerCrash ==
        invMode, recPc, recTargetTurn, e2Started,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
 
-\* store.mjs:552-578 observeRun(readOnly=false): workerLost writes final.json preserving answer.md/draft.md
+\* store.mjs:571-597 observeRun(readOnly=false): workerLost writes final.json preserving answer.md/draft.md
 ObserveRunWorkerLost ==
   /\ ~e1WorkerAlive /\ finalState = "none"
   /\ LET ak == IF answerFile # 0 THEN "complete" ELSE IF draftFile # 0 THEN "draft" ELSE "missing"
@@ -375,7 +375,7 @@ ObserveRunWorkerLost ==
        stopFile, wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
 
-(* ==================== 4. READ --RECOVER (commands.mjs:284-330, store.mjs:476-503) ==================== *)
+(* ==================== 4. READ --RECOVER (commands.mjs:293-339, store.mjs:495-522) ==================== *)
 
 \* Step 1: recoverRun checks no complete answer, !workerAlive, bindingRecoverable, sessionId,
 \* and adapter queries backend for exact bindingTurn (returns recovered only when complete)
@@ -397,7 +397,7 @@ RecoverQueryBackend(r) ==
        wPc, invMode, e2Started, crashesLeft,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
 
-\* Step 2 (store.mjs:483-499): saveRecovery re-checks gates and writes recovered.md first
+\* Step 2 (store.mjs:502-518): saveRecovery re-checks gates and writes recovered.md first
 RecoverWriteBody(r) ==
   /\ recPc[r] = "queried"
   /\ EffectiveAnswerKind # "complete"
@@ -415,7 +415,7 @@ RecoverWriteBody(r) ==
        wPc, invMode, recTargetTurn, e2Started, crashesLeft,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
 
-\* Step 3 (store.mjs:500): saveRecovery publishes recovery.json last
+\* Step 3 (store.mjs:519): saveRecovery publishes recovery.json last
 RecoverWriteMeta(r) ==
   /\ recPc[r] = "wrote_body"
   /\ recMetaPresent' = TRUE
@@ -444,9 +444,9 @@ RecoverCrash(r) ==
        wPc, invMode, recTargetTurn, e2Started, crashesLeft,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
 
-(* ==================== 5. STOP CLEANUP & RUN --RESUME (commands.mjs:102-127, 425-447) ==================== *)
+(* ==================== 5. STOP CLEANUP & RUN --RESUME (commands.mjs:102-125, 442-450) ==================== *)
 
-\* commands.mjs:432-441 stopRun cleans orphaned tree after !workerAlive and persists owner.json
+\* commands.mjs:442-450 stopRun cleans orphaned tree after !workerAlive and persists owner.json
 StopCleanupOrphanTree(succeeded) ==
   /\ ~e1WorkerAlive
   /\ ~(ownerLocalStopped /\ ~e1TreeAlive)
@@ -461,7 +461,7 @@ StopCleanupOrphanTree(succeeded) ==
        wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
        invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
 
-\* commands.mjs:102-126 run --resume: requires final.json, confirmedTreeStopped, sessionId
+\* commands.mjs:102-125 run --resume: requires final.json, confirmedTreeStopped, sessionId
 ParentResumeToE2 ==
   /\ ~e2Started
   /\ finalState # "none"
