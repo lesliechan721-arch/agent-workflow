@@ -592,14 +592,15 @@ it('installs and cleans user permission rules at the effective global configurat
   expect(await fs.readJson(userConfig)).toEqual({ permissions: restricted });
 });
 
-it('retains permissions without blocking other cleanup when the configured global root is ambiguous', async () => {
+it.each([{ selectors: [owner] }, { selectors: [] }])('retains permissions without blocking other cleanup when the configured global root is ambiguous ($selectors)', async ({ selectors }) => {
   const { projectA, projectConfig, success, cli } = await fixture();
   await success(projectA, ['plugin', 'install', owner, '--scope', 'project', '--context', 'project', '--target', 'opencode', '--yes']);
   const previous = await fs.readFile(projectConfig);
   const packages = path.join(projectA, '.opencode/plugins');
   const [bundle] = await fs.readdir(packages);
   getCurrentSourceTestIsolation().env.OPENCODE_CONFIG_DIR = 'relative-config';
-  const { result } = await cli(projectA, ['plugin', 'remove', owner, '--only', 'outputs', '--scope', 'project', '--context', 'project', '--target', 'opencode', '--yes']);
+  const { exitCode, result } = await cli(projectA, ['plugin', 'remove', ...selectors, '--only', 'outputs', '--scope', 'project', '--context', 'project', '--target', 'opencode', '--yes']);
+  expect(exitCode, JSON.stringify(result.diagnostics)).toBe(0);
   expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'permissionOwnershipDegraded',
     detail: expect.objectContaining({ reasonCode: 'permission-config-path-unconfirmed' }) }));
   expect(await fs.readFile(projectConfig)).toEqual(previous);

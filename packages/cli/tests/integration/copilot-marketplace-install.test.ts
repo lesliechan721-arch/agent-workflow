@@ -11,14 +11,7 @@ import { runCliEntry } from '../helpers/cli-entry.js';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
-// Test Value Gate: a local marketplace exposes its other live entries before
-// their packages are published. Both roots must still be registered. A Project
-// consumer of an inherited package must report its actual User recovery scope.
-it.each([
-  { scope: 'user', inherited: false },
-  { scope: 'project', inherited: false },
-  { scope: 'project', inherited: true },
-] as const)('installs two Copilot roots with live marketplace entries ($scope, inherited: $inherited)', async ({ scope, inherited }) => {
+async function copilotFixture() {
   installNativeTestDiscovery({ platforms: ['copilot'], executable: process.execPath });
   const { env, layout } = getCurrentSourceTestIsolation();
   const cwd = layout.fixtureCwd;
@@ -46,6 +39,7 @@ it.each([
   let market: { root: string; name: string } | undefined;
   const installed: string[] = [];
   let observedUnpublishedSibling = false;
+  let projectTrusted = true;
   const readSettings = async (file: string) => await fs.pathExists(file) ? await fs.readJson(file) : {};
   const nativeCliRunner = async ({ args, cwd: observedCwd }: NativeCliInvocation) => {
     let value: unknown = [];
@@ -58,7 +52,7 @@ it.each([
           plugins: Array<{ name: string; version: string }>;
         };
         const user = await readSettings(userSettings);
-        const project = observedCwd === cwd ? await readSettings(projectSettings) : {};
+        const project = projectTrusted && observedCwd === cwd ? await readSettings(projectSettings) : {};
         value = await Promise.all(entries.map(async (entry) => {
           const id = `${entry.name}@${name}`;
           const enabled = (project.enabledPlugins?.[id] ?? user.enabledPlugins?.[id]) === true;
@@ -87,6 +81,47 @@ it.each([
     expect(result.exitCode, result.stdout + result.stderr).toBe(0);
     return result.parseJsonStdout();
   };
+  const install = (context: 'user' | 'project', selected: string[]) => run(context, 'install', ...selected, '--scope', context, '--target', 'copilot', '--yes');
+  return { install, run, invoke, plugins, ids, prompt, installed, projectSettings, userSettings,
+    setProjectTrust(trusted: boolean) { projectTrusted = trusted; },
+    async listProjectPlugins() {
+      const result = await nativeCliRunner({ command: process.execPath, args: ['plugin', 'list', '--json'], cwd });
+      return JSON.parse(result.stdout);
+    },
+    get market() { return market; },
+    get observedUnpublishedSibling() { return observedUnpublishedSibling; } };
+}
+
+it.each(['omitted', 'named'])('revokes local Copilot activation in an untrusted project (%s selector)', async (selector) => {
+  const { install, run, projectSettings, userSettings, setProjectTrust, listProjectPlugins } = await copilotFixture();
+  const plugin = 'team/helper';
+  const id = 'helper@aw-team';
+  await install('project', [plugin]);
+  await run('project', 'remove', plugin, '--scope', 'project', '--only', 'requirements', '--yes');
+  const user = await fs.readFile(userSettings, 'utf8');
+  expect((await fs.readJson(projectSettings)).enabledPlugins[id]).toBe(true);
+  setProjectTrust(false);
+  const disabled = expect.objectContaining({ name: 'helper', enabled: false });
+  expect(await listProjectPlugins()).toContainEqual(disabled);
+  const removed = await run('project', 'remove', ...(selector === 'named' ? [plugin] : []),
+    '--only', 'outputs', '--scope', 'project', '--target', 'copilot', '--yes');
+  expect(removed).toMatchObject({ status: 'success', data: { changes: { outputs: 'changed' } } });
+  expect((await fs.readJson(projectSettings)).enabledPlugins[id]).toBe(false);
+  expect(await fs.readFile(userSettings, 'utf8')).toBe(user);
+  setProjectTrust(true);
+  expect(await listProjectPlugins()).toContainEqual(disabled);
+});
+
+// Test Value Gate: a local marketplace exposes its other live entries before
+// their packages are published. Both roots must still be registered. A Project
+// consumer of an inherited package must report its actual User recovery scope.
+it.each([
+  { scope: 'user', inherited: false },
+  { scope: 'project', inherited: false },
+  { scope: 'project', inherited: true },
+] as const)('installs two Copilot roots with live marketplace entries ($scope, inherited: $inherited)', async ({ scope, inherited }) => {
+  const fixture = await copilotFixture();
+  const { install, run, invoke, plugins, ids, prompt, installed } = fixture;
   const deployment = (roles: string[]) => expect.objectContaining({
     installedComponents: roles.map((role) => expect.objectContaining({ id: `agent:${role}`, presence: 'present' })),
   });
@@ -96,11 +131,11 @@ it.each([
       postAssessment: { alignment: { outputHealth: 'intact' }, deployments: [deployment(roles)] },
     })),
   } });
-  const install = (context: 'user' | 'project', selected: string[]) => run(context, 'install', ...selected, '--scope', context, '--target', 'copilot', '--yes');
   if (inherited) {
     await expect(install('user', ids.slice(0, 1))).resolves.toMatchObject(applied('user', plugins.slice(0, 1)));
     await expect(install('project', ids.slice(1))).resolves.toMatchObject(applied('project', plugins.slice(1)));
   } else await expect(install(scope, ids)).resolves.toMatchObject(applied(scope, plugins));
+  const { market, observedUnpublishedSibling } = fixture;
   if (!inherited) expect(observedUnpublishedSibling).toBe(true);
   expect(installed).toEqual(plugins.map(({ name }) => name));
   for (const { name, roles } of plugins) for (const role of roles) {
