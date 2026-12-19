@@ -14,6 +14,7 @@ import type { PluginStagingRunner } from '../../src/generators/local-plugin.js';
 import { validateBundleLayout } from '../../src/utils/bundle-layout.js';
 import {
   validateRuntimeSkillClosure,
+  validateRuntimeSkillClosureInMemory,
   validateSkillRuntimeProjectionFreshness,
 } from '../../src/utils/runtime-skill-closure.js';
 import { bundlePlugins } from '../../scripts/bundle-plugins.js';
@@ -242,6 +243,7 @@ async function writePackageRuntimeFixture(repoRoot: string): Promise<void> {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(tempDirs.splice(0).map((dir) => fs.remove(dir)));
 });
 
@@ -1417,6 +1419,68 @@ describe('runtime Skill resource closure', () => {
     }
     return skillRoot;
   }
+
+  it('matches memory and disk closure verdicts and diagnostics on runtime trees', async () => {
+    const samples: Array<{
+      files: Record<string, string | Buffer>; generated?: string[]; error?: RegExp;
+    }> = [
+      { files: { 'README.md': 'only' }, error: /missing a regular SKILL.md/ },
+      { files: { 'SKILL.md': Buffer.from([0xc3, 0x28]) }, error: /valid UTF-8/ },
+      { files: { 'SKILL.md': '[guide](docs/guide.md)', docs: 'file' }, error: /non-directory parent/ },
+      { files: { 'SKILL.md': '[guide](docs)', 'docs/guide.md': 'file' }, error: /not a regular file/ },
+      { files: { 'SKILL.md': '[author](evals/test.md)', 'evals/test.md': 'test' }, error: /author-only/ },
+      { files: { 'SKILL.md': '[outside](%2e%2e/file)' }, error: /normalized Skill-local/ },
+      { files: { 'SKILL.md': '[guide](docs/a.md)', 'docs/a.md': '[next](b.md)' }, error: /from "docs\/a.md" is missing/ },
+      { files: { 'SKILL.md': '[guide](docs/a.md)', 'docs/A.md': 'case' }, error: /is missing/ },
+      { files: { 'SKILL.md': '[guide](docs/a.md)' }, generated: ['docs/A.md'], error: /is missing/ },
+      { files: { 'SKILL.md': '[guide](docs/a.md)' }, generated: ['docs/a.md'] },
+      { files: { 'SKILL.md': '[guide](docs/a.md)', 'docs/a.md': '[back](../SKILL.md)' } },
+      { files: { 'SKILL.md': 'Run.', 'scripts/run.mjs': "import './missing.mjs';" }, error: /Unable to resolve relative import/ },
+      { files: { 'SKILL.md': 'Run.', 'scripts/run.mjs': "import './reader.mjs';" }, generated: ['scripts/reader.mjs'] },
+      { files: { 'SKILL.md': 'Run.', 'run.cjs': "require('./lib');", 'lib/index.js': "require('node:fs');" } },
+    ];
+    for (const { files, generated, error } of samples) {
+      const root = await createRuntimeSkill('temporary');
+      await fs.remove(path.join(root, 'SKILL.md'));
+      const bytes = Object.fromEntries(Object.entries(files).map(([file, data]) => [file, Buffer.from(data)]));
+      for (const [file, data] of Object.entries(bytes)) await fs.outputFile(path.join(root, file), data);
+      const options = { declaredGeneratedFiles: new Set(generated) };
+      const disk = await validateRuntimeSkillClosure(root, options).catch((cause: Error) => cause.message);
+      if (error) expect(disk, JSON.stringify(files)).toMatch(error);
+      else expect(disk, JSON.stringify(files)).toBeUndefined();
+      const memory = await validateRuntimeSkillClosureInMemory(path.basename(root), bytes, options)
+        .catch((cause: Error) => cause.message);
+      expect(memory, JSON.stringify(files)).toEqual(disk);
+    }
+  });
+
+  it('rejects a file occupying an implicit directory even without a reference', async () => {
+    const root = await createRuntimeSkill('Body.', { docs: 'file' });
+    await expect(fs.outputFile(path.join(root, 'docs', 'child.txt'), 'file')).rejects.toThrow();
+    await expect(validateRuntimeSkillClosureInMemory('demo-skill', {
+      'SKILL.md': Buffer.from('Body.'), 'docs/child.txt': Buffer.from('file'), docs: Buffer.from('file'),
+    })).rejects.toThrow(/non-directory parent/);
+  });
+
+  it('checks the root and each shared directory once per call and rejects a later directory swap', async () => {
+    const root = await createRuntimeSkill('[a](docs/sub/a.md) [b](docs/sub/b.md) `cat ./extra/c.txt`', {
+      'docs/sub/a.md': 'a', 'docs/sub/b.md': 'b', 'extra/c.txt': 'c',
+    });
+    const realpath = vi.spyOn(fs, 'realpath');
+    const lstat = vi.spyOn(fs, 'lstat');
+    for (let call = 1; call <= 2; call++) {
+      await validateRuntimeSkillClosure(root);
+      expect(realpath.mock.calls.filter(([file]) => file === root)).toHaveLength(call);
+      for (const dir of ['docs', 'docs/sub', 'extra']) {
+        expect(lstat.mock.calls.filter(([file]) => file === path.join(root, dir)), dir).toHaveLength(call);
+      }
+    }
+    const docs = path.join(root, 'docs');
+    const outside = path.join(path.dirname(root), 'outside');
+    await fs.rename(docs, outside);
+    await fs.symlink(outside, docs, process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(validateRuntimeSkillClosure(root)).rejects.toThrow(/symbolic link/);
+  });
 
   it('allows current manifest-declared projected and generated runtime files in static source Skills', async () => {
     const pluginsRoot = path.resolve(import.meta.dirname, '../../../../plugins');

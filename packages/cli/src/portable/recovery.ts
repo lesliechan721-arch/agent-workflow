@@ -26,7 +26,9 @@ import { skillInvocationWarning } from '../utils/skill-invocation-warning.js';
 import { validateRuntimeSkillClosure } from '../utils/runtime-skill-closure.js';
 import type { PreparedArtifactRenderResults } from '../utils/artifact-renderer.js';
 import { materializePortableSkillsToDirectory } from './commands.js';
-import { resolvePortableCatalogBindingInput, type ResolveLocalCommandRecord } from './materializer.js';
+import {
+  publishPortableGeneration, resolvePortableCatalogBindingInput, type PortableGenerationCheck, type ResolveLocalCommandRecord,
+} from './materializer.js';
 import { assertPortablePath, portableJsonDigest, readHistoricalPortableMaterialization } from './historical-materialization.js';
 import { portableRecoveryLayout, type PortableAgent } from './recovery-layout.js';
 import {
@@ -317,6 +319,7 @@ async function collectPreparation(rawOptions: PortableRecoveryOptions, allowMate
       base.generations![agent] = generation;
       if (!base.generation) base.generation = generation;
       stage = 'generation-path';
+      let checked: PortableGenerationCheck | undefined;
       if (!await assertPortablePath(path.parse(generation).root, generation, reads?.stat)) {
         if (!allowMaterialize) {
           base.logicalIdentity = bindingInput.source.logicalIdentity;
@@ -329,14 +332,10 @@ async function collectPreparation(rawOptions: PortableRecoveryOptions, allowMate
           continue;
         }
         stage = 'materialize';
-        let publication = generations?.get(generation);
-        if (!publication) {
-          publication = materializePortableSkillsToDirectory({ ...options, platform: agent, cwd: layout.cwd,
+        checked = await publishPortableGeneration(generations ?? new Map(), generation, (proof) =>
+          materializePortableSkillsToDirectory({ ...options, ...proof, platform: agent, cwd: layout.cwd,
             out: generation, allowEmpty: true, allowUnmet: true, preparedResults, localCommandRecords,
-            catalogContextMode: options.catalogContextMode, dryRun: options.dryRun }, catalogReadScope).then(() => {});
-          generations?.set(generation, publication);
-        }
-        await publication;
+            catalogContextMode: options.catalogContextMode, dryRun: options.dryRun }, catalogReadScope));
       }
       stage = 'materialization-read';
       const materialized = await readHistoricalPortableMaterialization({ generationRoot: layout.generationRoot,
@@ -389,7 +388,9 @@ async function collectPreparation(rawOptions: PortableRecoveryOptions, allowMate
             { pluginId: candidate.providerPluginId, target: agent, scope: options.scope });
           if (warning) invocationWarnings.set(candidate.name, warning);
         }
-        await validateRuntimeSkillClosure(source);
+        if (!await checked?.(tree, materialized.logicalSkillDigest(candidate.name))) {
+          await validateRuntimeSkillClosure(source);
+        }
       }
       stage = 'output-observation';
       const footprints = new Map<string, PortableDeploymentFootprint>();

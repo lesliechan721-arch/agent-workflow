@@ -13,6 +13,12 @@ import {
   resolvePortableCatalogBindingInput,
 } from '../../src/portable/materializer.js';
 import { materializePortableSkillsToDirectory } from '../../src/portable/commands.js';
+import * as portableCommands from '../../src/portable/commands.js';
+import { createScopeContext } from '../../src/intent/scope-context.js';
+import { preparePortableRecovery, type PortableRecoveryOptions } from '../../src/portable/recovery.js';
+import { getAuthoringPlatformCapabilities } from '../../src/review/platform-profile.js';
+import { verifyPlatformComponentResources } from '../../src/utils/component-resources.js';
+import * as runtimeClosure from '../../src/utils/runtime-skill-closure.js';
 import { bundleLocalPlugin } from '../../src/generators/local-plugin.js';
 import { createCatalogRuntimeImportResolver } from '../../src/utils/catalog-runtime-projection.js';
 import { createAwPluginRequirementsReceipt, readPluginManifest } from '../../src/utils/manifest.js';
@@ -85,6 +91,69 @@ afterEach(async () => {
 });
 
 describe('portable materializer', () => {
+  it('validates text component closures without staging files or probing disk references', async () => {
+    const plugin = await pluginFixture(await tempRoot('aw-text-closure-'), baseManifest('text'));
+    const probes = [vi.spyOn(fs, 'lstat'), vi.spyOn(fs, 'writeFile'), vi.spyOn(fs, 'remove'), vi.spyOn(fs, 'ensureDir')];
+    const result = await verifyPlatformComponentResources({
+      plugin, resources: [], sensitiveValues: [], capabilities: getAuthoringPlatformCapabilities('generic', 'user'),
+      expected: { components: [{ id: 'demo', kind: 'skill', name: 'demo', content: { files: {
+        'SKILL.md': { text: '---\nname: demo\ndescription: Demo.\n---\n[run](scripts/run.mjs)' },
+        'scripts/run.mjs': { text: "import 'node:fs';" },
+      } } }], sources: { demo: 'dynamic' }, omitted: [], unmet: [] },
+    });
+    expect(result.files).toHaveLength(2);
+    for (const probe of probes) expect(probe).not.toHaveBeenCalled();
+  });
+
+  async function recoveryFixture(): Promise<PortableRecoveryOptions> {
+    const cwd = await tempRoot('aw-fresh-generation-');
+    const source = path.join(cwd, 'source');
+    await writeSkill(path.join(source, 'plugins', 'demo'), 'alpha', '[read](README.md) `optional/guide.md`');
+    await createCatalogSnapshotFixture(source, 'demo', [], 'Demo', (manifest) => {
+      manifest.platforms = ['generic'];
+      manifest.skills = './skills';
+    });
+    const env = { ...process.env, AW_HOME: path.join(cwd, 'home') };
+    await replaceCatalogSourcesConfig({ env, expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest,
+      config: { schemaVersion: 2, sources: [{ id: 'team', type: 'path', path: source, primary: true }] } });
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
+    const context = await createScopeContext({ scope: 'user', cwd, env });
+    return { selector: 'team/demo', agents: ['generic'], scope: 'user', cliVersion: '1.0.0', context };
+  }
+
+  it('skips only the fresh generation closure and rechecks historical bytes even with the same publications', async () => {
+    const options = await recoveryFixture();
+    const generations = new Map<string, Promise<void>>();
+    const scan = vi.spyOn(runtimeClosure, 'validateRuntimeSkillClosure');
+    const first = await preparePortableRecovery(options, undefined, generations);
+    expect(first.blockers).toEqual([]);
+    const source = path.join(first.generation, 'skills', 'alpha');
+    expect(first.targets[0]?.sourcePath).toBe(source);
+    expect(scan.mock.calls.some(([root]) => root.endsWith(path.join('materialized', 'skills', 'alpha')))).toBe(true);
+    expect(scan.mock.calls.filter(([root]) => root === source)).toHaveLength(0);
+    const next = await preparePortableRecovery(options, undefined, generations);
+    expect(next.blockers).toEqual([]);
+    expect(scan.mock.calls.filter(([root]) => root === source)).toHaveLength(1);
+    await fs.appendFile(path.join(source, 'README.md'), 'tampered');
+    expect((await preparePortableRecovery(options)).blockers).toContain('portableOutputConflict');
+  });
+
+  it.each(['bytes', 'empty directory'])('blocks fresh generation tampering with %s between publication and recovery', async (change) => {
+    const options = await recoveryFixture();
+    const publish = portableCommands.materializePortableSkillsToDirectory;
+    vi.spyOn(portableCommands, 'materializePortableSkillsToDirectory').mockImplementationOnce(async (...args) => {
+      const receipt = await publish(...args);
+      const skill = path.join(receipt.out, 'skills', 'alpha');
+      if (change === 'bytes') await fs.appendFile(path.join(skill, 'SKILL.md'), '[missing](missing.txt)');
+      // A new directory changes which inline code is Skill-local, without changing any file digest.
+      else await fs.ensureDir(path.join(skill, 'optional'));
+      return receipt;
+    });
+    const result = await preparePortableRecovery(options, undefined, new Map());
+    expect(result.blockers).toContain('portableOutputConflict');
+    expect(result.targets).toEqual([]);
+  });
+
   // Test Value Gate: actual process starts count once per equivalent request even
   // when independent materializations own their own final Skill trees.
   it('reuses equal dependency render requests while isolating effective config and sensitive batches', async () => {
