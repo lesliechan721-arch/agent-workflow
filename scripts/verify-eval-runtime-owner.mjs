@@ -419,6 +419,177 @@ export function assertCompatibleRuntimeVersion({
   }
 }
 
+const DISCOVER_CLI_FIXTURE_RELATIVE = path.join(
+  'plugins',
+  'aw-skill-eval-runner',
+  'skills',
+  'aw-skill-eval',
+  'evals',
+  'fixtures',
+  'discover-cli-bin',
+)
+
+function isolatedEvalProbeEnv() {
+  const env = { PATH: '' }
+  if (process.platform === 'win32') {
+    for (const key of ['SystemRoot', 'WINDIR', 'ComSpec']) {
+      if (process.env[key]) env[key] = process.env[key]
+    }
+  }
+  return env
+}
+
+function normalizeAwHelpCommands(commands) {
+  if (!Array.isArray(commands)) return []
+  return commands.map((entry) => ({
+    command: entry?.command,
+    name: entry?.name,
+    passthroughExitCode: entry?.passthroughExitCode === true,
+  }))
+}
+
+function normalizeDriverDescriptors(drivers) {
+  if (!Array.isArray(drivers)) return []
+  return drivers.map((entry) => ({
+    driver: entry?.driver,
+    ...(entry?.acpPreset ? { acpPreset: entry.acpPreset } : {}),
+    judgeSafety: entry?.judgeSafety,
+    readonlyFsEnforced: entry?.readonlyFsEnforced,
+  }))
+}
+
+function formatDriverKey(entry) {
+  return entry?.acpPreset ? `${entry.driver}/${entry.acpPreset}` : String(entry?.driver)
+}
+
+async function runJsonProbe(entryPath, args, label) {
+  const { stdout } = await captureCommand(process.execPath, [entryPath, ...args], {
+    cwd: path.dirname(entryPath),
+    env: isolatedEvalProbeEnv(),
+    replaceEnv: true,
+  }).catch((error) => {
+    fail(`${label} failed (${args.join(' ')}): ${error.message}`)
+  })
+  try {
+    return JSON.parse(stdout)
+  } catch (error) {
+    fail(`${label} returned invalid JSON (${args.join(' ')}): ${error.message}`)
+  }
+}
+
+export async function assertDiscoverCliStubParity({ fixtureDir, expected }) {
+  const rootInfo = await lstat(fixtureDir).catch((error) => {
+    fail(`discover-cli-bin fixture directory is unavailable (${fixtureDir}): ${error.message}`)
+  })
+  if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) {
+    fail(`discover-cli-bin fixture directory must be a regular non-symlink directory: ${fixtureDir}`)
+  }
+
+  const awStub = path.join(fixtureDir, 'aw')
+  const evalStub = path.join(fixtureDir, 'aw-skill-eval')
+  for (const [name, stubPath] of [['aw', awStub], ['aw-skill-eval', evalStub]]) {
+    const info = await lstat(stubPath).catch((error) => {
+      fail(`discover-cli-bin/${name} is missing (${stubPath}): ${error.message}`)
+    })
+    if (!info.isFile() || info.isSymbolicLink()) {
+      fail(`discover-cli-bin/${name} must be a regular non-symlink file: ${stubPath}`)
+    }
+  }
+
+  const expectedAwCommands = normalizeAwHelpCommands(expected.awHelpCommands)
+  const expectedForwardedNames = expectedAwCommands
+    .filter((entry) => entry.passthroughExitCode)
+    .map((entry) => entry.name)
+  const expectedCapabilities = expected.evalCapabilities
+  const expectedEvalHelp = expected.evalHelpCommands
+  const expectedDrivers = normalizeDriverDescriptors(expected.drivers)
+
+  const awGroupHelp = await runJsonProbe(awStub, ['dev', 'eval', '--help', '--json'], `discover-cli-bin/aw (${awStub})`)
+  const actualAwCommands = normalizeAwHelpCommands(awGroupHelp?.data?.commands)
+  if (
+    awGroupHelp?.status !== 'success'
+    || JSON.stringify(actualAwCommands) !== JSON.stringify(expectedAwCommands)
+  ) {
+    fail(
+      `discover-cli-bin/aw (${awStub}) dev eval --help --json drifted from built aw CLI. `
+      + `Expected ${JSON.stringify(expectedAwCommands)}, received ${JSON.stringify(actualAwCommands)}. `
+      + 'Update discover-cli-bin/aw to mirror packages/cli/dist/index.js dev eval --help --json.',
+    )
+  }
+
+  for (const forwardedName of expectedForwardedNames) {
+    const subHelp = await runJsonProbe(
+      awStub,
+      ['dev', 'eval', forwardedName, '--help'],
+      `discover-cli-bin/aw (${awStub})`,
+    )
+    if (!Array.isArray(subHelp?.commands) || JSON.stringify(subHelp.commands) !== JSON.stringify(expectedEvalHelp)) {
+      fail(
+        `discover-cli-bin/aw (${awStub}) dev eval ${forwardedName} --help drifted from built aw-skill-eval --help. `
+        + `Expected ${expectedEvalHelp.length} commands matching packages/agent-skill-eval/dist/bin.js --help, `
+        + `received ${JSON.stringify(subHelp?.commands ?? subHelp)}. `
+        + 'Update passthroughCommands and help commands in discover-cli-bin/aw.',
+      )
+    }
+  }
+
+  for (const [name, stubPath, prefix] of [
+    ['aw', awStub, ['dev', 'eval']],
+    ['aw-skill-eval', evalStub, []],
+  ]) {
+    const label = `discover-cli-bin/${name} (${stubPath})`
+
+    if (name === 'aw-skill-eval') {
+      const help = await runJsonProbe(stubPath, ['--help'], label)
+      if (!Array.isArray(help?.commands) || JSON.stringify(help.commands) !== JSON.stringify(expectedEvalHelp)) {
+        fail(
+          `${label} --help drifted from built aw-skill-eval --help. `
+          + `Expected ${JSON.stringify(expectedEvalHelp)}, received ${JSON.stringify(help?.commands ?? help)}. `
+          + `Update help commands in discover-cli-bin/${name}.`,
+        )
+      }
+    }
+
+    const version = await runJsonProbe(stubPath, [...prefix, 'version', '--json'], label)
+    if (
+      version?.name !== EVAL_PACKAGE_NAME
+      || !Array.isArray(version?.capabilities)
+      || JSON.stringify(version.capabilities) !== JSON.stringify(expectedCapabilities)
+    ) {
+      fail(
+        `${label} version --json drifted from built aw-skill-eval version --json. `
+        + `Expected name=${EVAL_PACKAGE_NAME} capabilities=${JSON.stringify(expectedCapabilities)}, `
+        + `received name=${JSON.stringify(version?.name)} capabilities=${JSON.stringify(version?.capabilities)}. `
+        + `Update version --json output in discover-cli-bin/${name}.`,
+      )
+    }
+
+    for (const [probeName, probeArgs] of [
+      ['drivers inspect --json', [...prefix, 'drivers', 'inspect', '--json']],
+      ['doctor --json', [...prefix, 'doctor', '--json']],
+    ]) {
+      const probed = await runJsonProbe(stubPath, probeArgs, label)
+      const actualDrivers = normalizeDriverDescriptors(probed?.drivers)
+      if (JSON.stringify(actualDrivers) !== JSON.stringify(expectedDrivers)) {
+        fail(
+          `${label} ${probeName} drifted from built aw-skill-eval drivers inspect --no-config --json. `
+          + `Expected drivers=${JSON.stringify(expectedDrivers.map(formatDriverKey))} (${JSON.stringify(expectedDrivers)}), `
+          + `received drivers=${JSON.stringify(actualDrivers.map(formatDriverKey))} (${JSON.stringify(actualDrivers)}). `
+          + `Update built-in drivers and safety metadata in discover-cli-bin/${name}.`,
+        )
+      }
+    }
+  }
+
+  return {
+    fixtureDir,
+    stubs: ['aw', 'aw-skill-eval'],
+    capabilities: [...expectedCapabilities],
+    driverKeys: expectedDrivers.map(formatDriverKey),
+    verified: true,
+  }
+}
+
 export async function verifyEvalRuntimeOwner() {
   const evalRoot = path.join(repositoryRoot, 'packages', 'agent-skill-eval')
   const evalApiPath = path.join(evalRoot, 'dist', 'index.js')
@@ -475,7 +646,8 @@ export async function verifyEvalRuntimeOwner() {
     )
   }
 
-  const evalHelp = await captureCommand(process.execPath, [path.join(evalRoot, 'dist/bin.js'), '--help'])
+  const evalBinPath = path.join(evalRoot, 'dist', 'bin.js')
+  const evalHelp = await captureCommand(process.execPath, [evalBinPath, '--help'])
   const commands = JSON.parse(evalHelp.stdout).commands
   if (
     !Array.isArray(commands)
@@ -485,9 +657,35 @@ export async function verifyEvalRuntimeOwner() {
   ) {
     fail('Unexpected Eval command surface.')
   }
+  const builtVersion = await runJsonProbe(evalBinPath, ['version', '--json'], 'built aw-skill-eval')
+  if (
+    builtVersion?.name !== EVAL_PACKAGE_NAME
+    || !Array.isArray(builtVersion?.capabilities)
+    || builtVersion.capabilities.length === 0
+  ) {
+    fail(`Unexpected built aw-skill-eval version output: ${JSON.stringify(builtVersion)}`)
+  }
+  const builtDrivers = await runJsonProbe(
+    evalBinPath,
+    ['drivers', 'inspect', '--no-config', '--json'],
+    'built aw-skill-eval',
+  )
+  if (!Array.isArray(builtDrivers?.drivers) || builtDrivers.drivers.length === 0) {
+    fail(`Unexpected built aw-skill-eval drivers inspect output: ${JSON.stringify(builtDrivers)}`)
+  }
   for (const name of ['loadSuites', 'runPlan', 'regrade', 'compareRuns', 'renderHtmlReport']) {
     if (typeof evalApi[name] !== 'function') fail('Missing Eval owner export ' + name)
   }
+
+  const discoverCliStubs = await assertDiscoverCliStubParity({
+    fixtureDir: path.join(repositoryRoot, DISCOVER_CLI_FIXTURE_RELATIVE),
+    expected: {
+      awHelpCommands: helpCommands,
+      evalHelpCommands: commands,
+      evalCapabilities: builtVersion.capabilities,
+      drivers: builtDrivers.drivers,
+    },
+  })
 
   const schemaRoot = path.join(evalRoot, 'dist/schemas')
   const digests = JSON.parse(await readFile(path.join(schemaRoot, 'digests.json'), 'utf8'))
@@ -539,6 +737,10 @@ export async function verifyEvalRuntimeOwner() {
     schemas,
     capabilities: [...EXPECTED_AW_SKILL_EVAL_CAPABILITIES],
     commands,
+    discoverCliStubs: {
+      ...discoverCliStubs,
+      fixtureDir: DISCOVER_CLI_FIXTURE_RELATIVE.split(path.sep).join('/'),
+    },
     runnerBundles,
     cleanTarballBins: {
       coveredBy: 'packages/cli/tests/smoke/pack-smoke.test.ts',

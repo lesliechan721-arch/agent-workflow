@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import {
   assertCliEvalImportBoundary,
+  assertDiscoverCliStubParity,
   assertRunnerSkillBundle,
 } from '../../../../scripts/verify-eval-runtime-owner.mjs'
 import { scanJavaScriptImportSpecifiers } from '../../authoring/scripts/lib/javascript-import-scanner.mjs'
@@ -49,6 +50,101 @@ async function writeCliSrcFixture(files: Record<string, string>): Promise<string
   for (const [relativePath, content] of Object.entries(files)) {
     await fs.outputFile(path.join(root, relativePath), content)
   }
+  return root
+}
+
+const sampleExpectedDiscoverSurface = {
+  awHelpCommands: [
+    { command: 'dev.eval.materialize', name: 'materialize', description: 'Materialize' },
+    { command: 'dev.eval.doctor', name: 'doctor', passthroughExitCode: true },
+    { command: 'dev.eval.compare', name: 'compare', passthroughExitCode: true },
+  ],
+  evalHelpCommands: [
+    'doctor [--agent SPEC] [--json]',
+    'compare <run-dir> [--json]',
+  ],
+  evalCapabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3'],
+  drivers: [
+    { driver: 'codex', judgeSafety: 'os-readonly-enforced', readonlyFsEnforced: 'enforced' },
+    { driver: 'acp', acpPreset: 'copilot', judgeSafety: 'advisory', readonlyFsEnforced: 'none' },
+  ],
+}
+
+async function writeDiscoverStubFixture(overrides: {
+  awHelpCommands?: unknown
+  awPassthrough?: string[]
+  awEvalHelpCommands?: unknown
+  awCapabilities?: unknown
+  awDrivers?: unknown
+  awDoctorDrivers?: unknown
+  evalHelpCommands?: unknown
+  evalCapabilities?: unknown
+  evalDrivers?: unknown
+  evalDoctorDrivers?: unknown
+} = {}): Promise<string> {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-discover-stub-parity-'))
+  tempRoots.push(root)
+  const awHelpCommands = overrides.awHelpCommands ?? sampleExpectedDiscoverSurface.awHelpCommands.map(
+    ({ command, name, passthroughExitCode }) => ({ command, name, ...(passthroughExitCode ? { passthroughExitCode: true } : {}) }),
+  )
+  const awPassthrough = overrides.awPassthrough ?? ['doctor', 'compare']
+  const awEvalHelpCommands = overrides.awEvalHelpCommands ?? sampleExpectedDiscoverSurface.evalHelpCommands
+  const awCapabilities = overrides.awCapabilities ?? sampleExpectedDiscoverSurface.evalCapabilities
+  const awDrivers = overrides.awDrivers ?? sampleExpectedDiscoverSurface.drivers
+  const awDoctorDrivers = overrides.awDoctorDrivers ?? awDrivers
+  const evalHelpCommands = overrides.evalHelpCommands ?? sampleExpectedDiscoverSurface.evalHelpCommands
+  const evalCapabilities = overrides.evalCapabilities ?? sampleExpectedDiscoverSurface.evalCapabilities
+  const evalDrivers = overrides.evalDrivers ?? sampleExpectedDiscoverSurface.drivers
+  const evalDoctorDrivers = overrides.evalDoctorDrivers ?? evalDrivers
+
+  await fs.outputFile(path.join(root, 'aw'), [
+    '#!/usr/bin/env node',
+    'const args = process.argv.slice(4);',
+    `const passthrough = new Set(${JSON.stringify(awPassthrough)});`,
+    'if (args.includes("--help")) {',
+    '  if (passthrough.has(args[0])) {',
+    `    process.stdout.write(JSON.stringify({ commands: ${JSON.stringify(awEvalHelpCommands)} }) + "\\n");`,
+    '  } else {',
+    `    process.stdout.write(JSON.stringify({ status: "success", data: { commands: ${JSON.stringify(awHelpCommands)} } }) + "\\n");`,
+    '  }',
+    '  process.exit(0);',
+    '}',
+    'if (args[0] === "version") {',
+    `  process.stdout.write(JSON.stringify({ name: "@lesliechan721/agent-skill-eval", capabilities: ${JSON.stringify(awCapabilities)} }) + "\\n");`,
+    '  process.exit(0);',
+    '}',
+    'if (args[0] === "drivers" && args[1] === "inspect") {',
+    `  process.stdout.write(JSON.stringify({ drivers: ${JSON.stringify(awDrivers)} }) + "\\n");`,
+    '  process.exit(0);',
+    '}',
+    'if (args[0] === "doctor") {',
+    `  process.stdout.write(JSON.stringify({ drivers: ${JSON.stringify(awDoctorDrivers)} }) + "\\n");`,
+    '  process.exit(0);',
+    '}',
+    'process.exit(2);',
+  ].join('\n'))
+
+  await fs.outputFile(path.join(root, 'aw-skill-eval'), [
+    '#!/usr/bin/env node',
+    'const args = process.argv.slice(2);',
+    'if (args.includes("--help")) {',
+    `  process.stdout.write(JSON.stringify({ commands: ${JSON.stringify(evalHelpCommands)} }) + "\\n");`,
+    '  process.exit(0);',
+    '}',
+    'if (args[0] === "version") {',
+    `  process.stdout.write(JSON.stringify({ name: "@lesliechan721/agent-skill-eval", capabilities: ${JSON.stringify(evalCapabilities)} }) + "\\n");`,
+    '  process.exit(0);',
+    '}',
+    'if (args[0] === "drivers" && args[1] === "inspect") {',
+    `  process.stdout.write(JSON.stringify({ drivers: ${JSON.stringify(evalDrivers)} }) + "\\n");`,
+    '  process.exit(0);',
+    '}',
+    'if (args[0] === "doctor") {',
+    `  process.stdout.write(JSON.stringify({ drivers: ${JSON.stringify(evalDoctorDrivers)} }) + "\\n");`,
+    '  process.exit(0);',
+    '}',
+    'process.exit(2);',
+  ].join('\n'))
   return root
 }
 
@@ -280,6 +376,83 @@ describe('Eval runtime owner gate', () => {
   ])('rejects CLI-to-Eval import boundary violation: %s', async (_label, files, pattern) => {
     const cliSrc = await writeCliSrcFixture(files)
     await expect(assertCliEvalImportBoundary(cliSrc)).rejects.toThrow(pattern)
+  })
+
+  it('accepts discover-cli-bin stubs matching the built aw and aw-skill-eval surface', async () => {
+    const fixtureDir = await writeDiscoverStubFixture()
+    await expect(assertDiscoverCliStubParity({
+      fixtureDir,
+      expected: sampleExpectedDiscoverSurface,
+    })).resolves.toMatchObject({
+      stubs: ['aw', 'aw-skill-eval'],
+      capabilities: ['aw.eval-cli.v2', 'aw.eval-cli.v3'],
+      driverKeys: ['codex', 'acp/copilot'],
+      verified: true,
+    })
+  })
+
+  it.each([
+    [
+      'stale aw dev eval --help --json missing compare',
+      {
+        awHelpCommands: [
+          { command: 'dev.eval.materialize', name: 'materialize' },
+          { command: 'dev.eval.doctor', name: 'doctor', passthroughExitCode: true },
+        ],
+      },
+      /discover-cli-bin\/aw .* dev eval --help --json drifted/u,
+    ],
+    [
+      'aw stub missing forwarded subcommand from passthroughCommands',
+      { awPassthrough: ['doctor'] },
+      /discover-cli-bin\/aw .* dev eval compare --help drifted/u,
+    ],
+    [
+      'stale aw-skill-eval --help doctor flags',
+      { evalHelpCommands: ['doctor [--json]', 'compare <run-dir> [--json]'] },
+      /discover-cli-bin\/aw-skill-eval .* --help drifted/u,
+    ],
+    [
+      'stale version --json capabilities in aw stub',
+      { awCapabilities: ['aw.eval-cli.v2'] },
+      /discover-cli-bin\/aw .* version --json drifted/u,
+    ],
+    [
+      'stale driver roster in aw-skill-eval drivers inspect',
+      {
+        evalDrivers: [
+          { driver: 'codex', judgeSafety: 'os-readonly-enforced', readonlyFsEnforced: 'enforced' },
+        ],
+      },
+      /discover-cli-bin\/aw-skill-eval .* drivers inspect --json drifted/u,
+    ],
+    [
+      'stale judgeSafety metadata in aw doctor output',
+      {
+        awDoctorDrivers: [
+          { driver: 'codex', judgeSafety: 'advisory', readonlyFsEnforced: 'enforced' },
+          { driver: 'acp', acpPreset: 'copilot', judgeSafety: 'advisory', readonlyFsEnforced: 'none' },
+        ],
+      },
+      /discover-cli-bin\/aw .* doctor --json drifted/u,
+    ],
+  ])('rejects discover-cli-bin drift: %s', async (_label, overrides, pattern) => {
+    const fixtureDir = await writeDiscoverStubFixture(overrides)
+    await expect(assertDiscoverCliStubParity({
+      fixtureDir,
+      expected: sampleExpectedDiscoverSurface,
+    })).rejects.toThrow(pattern)
+  })
+
+  it.skipIf(process.platform === 'win32')('rejects symlinked discover-cli-bin stub files', async () => {
+    const fixtureDir = await writeDiscoverStubFixture()
+    const target = path.join(fixtureDir, 'real-aw')
+    await fs.move(path.join(fixtureDir, 'aw'), target)
+    await fs.symlink(target, path.join(fixtureDir, 'aw'))
+    await expect(assertDiscoverCliStubParity({
+      fixtureDir,
+      expected: sampleExpectedDiscoverSurface,
+    })).rejects.toThrow(/discover-cli-bin\/aw must be a regular non-symlink file/u)
   })
 })
 
