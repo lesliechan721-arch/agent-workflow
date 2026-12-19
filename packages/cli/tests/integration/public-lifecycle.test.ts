@@ -411,6 +411,33 @@ describe('public plugin lifecycle', () => {
     }
   });
 
+  it.each(['opencode', 'grok'] as const)('reports damaged %s permission ownership without a package during named mixed cleanup', async (platform) => {
+    const { cwd, env, file, sidecar, nativeCliRunner, output } = await projectPermissions(platform);
+    await setTargets({ cwd, env, scope: 'project' }, [platform, 'generic']);
+    const installed = await runCliEntry(['plugin', 'install', 'team/good', '--scope', 'project', '--target', 'generic',
+      '--yes', '--json'], { cwd, env, nativeCliRunner });
+    expect(installed.exitCode, installed.stdout).toBe(0);
+    expect(await fs.pathExists(output)).toBe(true);
+    await fs.remove(await resolveIntentPath({ cwd, env, scope: 'project' }));
+    await fs.remove(path.join(cwd, '.' + platform, 'plugins'));
+    const original = await fs.readFile(file);
+    const broken = Buffer.from('{broken');
+    await fs.writeFile(sidecar, broken);
+
+    const mixed = await runCliEntry(['plugin', 'remove', 'team/demo', 'team/good', '--only', 'outputs', '--scope', 'project',
+      '--target', platform, '--target', 'generic', '--yes', '--json'], { cwd, env, nativeCliRunner });
+    expect(mixed.exitCode).toBe(4);
+    const body = mixed.parseJsonStdout<CommandResult<LifecycleData>>();
+    expect(body).toMatchObject({ status: 'partial', data: { changes: { outputs: 'changed' } } });
+    expect(body.diagnostics.filter(entry => entry.code === 'stateInventoryFailed')).toMatchObject([{
+      severity: 'error', subject: { target: platform, scope: 'project' }, detail: { reasonCode: 'permissionOwnershipRead', path: sidecar },
+    }]);
+    expect(body.nextActions).toContainEqual(expect.objectContaining({ kind: 'manual', message: expect.stringContaining(JSON.stringify(sidecar)) }));
+    expect(await fs.pathExists(output)).toBe(false);
+    expect(await fs.readFile(file)).toEqual(original);
+    expect(await fs.readFile(sidecar)).toEqual(broken);
+  });
+
   it('continues cleaning healthy outputs offline when one portable owner has an invalid pluginId', async () => {
     const { location, source } = await fixture({ active: false, targets: ['generic', 'opencode'] });
     const { cwd, env } = location;

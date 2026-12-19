@@ -467,9 +467,12 @@ async function executePublicLifecycle(
         for (const error of inventoryErrors) {
           const diagnostic = inventoryRecoveryDiagnostic(error);
           if (error.kind !== 'permissionConfigurationPathUnconfirmed' && error.kind !== 'grokProjectAuthorizationDenied') {
-            // For named outputs the plan already reports damaged ownership. Only discovery or an
-            // empty plan depends on a complete inventory to establish what can be removed.
-            if (discovery || !hasOutputs) diagnostics.push(publicDiagnostic(diagnostic));
+            // A named cleanup may have outputs only on another platform. Deduplicate against the affected host.
+            if (discovery || !hasOutputs || !result.diagnostics.some(entry =>
+              (entry.code === 'permissionOwnershipDegraded' || entry.code === 'stateInventoryFailed')
+              && entry.subject?.target === diagnostic.subject?.target)) {
+              diagnostics.push(publicDiagnostic(diagnostic));
+            }
           } else if (!hasOutputs) {
             diagnostics.push(publicDiagnostic({ ...diagnostic, code: error.kind, message: error.message }));
           } else if (!result.diagnostics.some(entry => entry.code === 'permissionOwnershipDegraded'
