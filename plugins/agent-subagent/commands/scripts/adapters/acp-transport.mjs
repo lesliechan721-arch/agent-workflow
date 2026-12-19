@@ -7,7 +7,12 @@ import { object } from '../runtime/contracts.mjs';
 const run = promisify(execFile);
 export const deferred = () => Promise.withResolvers();
 
+const MAX_SET_TIMEOUT_MS = 2_147_483_647;
+
 export async function within(promise, milliseconds, onTimeout) {
+  if (!Number.isFinite(milliseconds) || milliseconds > MAX_SET_TIMEOUT_MS) {
+    throw new RangeError(`milliseconds must be a finite number <= ${MAX_SET_TIMEOUT_MS}.`);
+  }
   let timer;
   try {
     return await Promise.race([

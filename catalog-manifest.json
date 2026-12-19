@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.148",
+  "catalogVersion": "0.1.0-beta.149",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -24,7 +24,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "67948668b0b9145882523f6cddfb4630a1427bca"
+    "sourceHead": "68654f7eedf5bd27f1041b430723bad6d1d9bea4"
   },
   "entries": [
     {
@@ -346,7 +346,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.4.0-beta.26",
+      "version": "0.4.0-beta.27",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -387,9 +387,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:400497ea65d349f7348a84348b7e3aebfe5dd77713c9525de72dee16f58d478f",
-      "manifestDigest": "sha256:c6892c4ecbebd95bb6b74a09b04a4cfc8313413912d9ed99637895a364fbad9c",
-      "contentDigest": "sha256:98e3097206c35042037839983515033a6d68d1e5e7e81b203c08f069400a92b2"
+      "artifactDigest": "sha256:ba8c6b03df73e85b649f494b5a953bd00488d0e065a1ebc16b2852c4436aec4b",
+      "manifestDigest": "sha256:98ade421ed378888a3857235d70c8a33e728d60a6ebe75136a9c03bfc14316b5",
+      "contentDigest": "sha256:157af454f75e29f18c55f2b52e34fda80ea17420728bd38d5b8a760ebb676d38"
     },
     {
       "name": "aw-development-toolkit",
@@ -859,7 +859,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.6",
+      "version": "0.1.0-beta.7",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -873,9 +873,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:5ff12e6b5026a9b8fafa599fc8adefd7a490812eb4c48bc184ce43ab7407fe03",
-      "manifestDigest": "sha256:fb597fa6ffc5b3e1784ae5c5883ad410d83fabb5d7f37bc8defa1280c7a3928b",
-      "contentDigest": "sha256:51513c7effbf1376d38fbe946fb5d2be3779ba40e29665cf7d9e8c13c7b0f8e6"
+      "artifactDigest": "sha256:fc2a1a0b1f4dedc8b18ea74ad761f6a065875103addcd674ef5758d0a8739a1c",
+      "manifestDigest": "sha256:feaec56d1e460f0dcc2816b9a965a9f8a88662f554b851789c5412609377d822",
+      "contentDigest": "sha256:0c14b4c5aea35e867878f23dea1f044d946e170990ee018d00871931aaa357b1"
     }
   ]
 }

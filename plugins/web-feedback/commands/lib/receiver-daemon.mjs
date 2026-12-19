@@ -310,6 +310,19 @@ async function removeEmptyOwnerDirectory(lock, {
   }
 }
 
+const LIVE_OWNER_POLL_MS = 25;
+const MAX_TIMER_MS = 2_147_483_647;
+const defaultNowMs = () => performance.now();
+
+async function waitUntilDeadline(deadline, nowMsFn, sleep, signal) {
+  for (;;) {
+    throwIfAborted(signal);
+    const remaining = deadline - nowMsFn();
+    if (remaining <= 0) return;
+    await sleep(Math.min(MAX_TIMER_MS, Math.ceil(remaining)));
+  }
+}
+
 export async function acquireOutput(out, {
   platform = process.platform,
   lstatFn = lstat,
@@ -318,6 +331,8 @@ export async function acquireOutput(out, {
   rmdirFn = rmdir,
   rmFn = rm,
   unlinker = unlink,
+  nowMsFn = defaultNowMs,
+  sleepFn = sleepWithSignal,
   timeoutMs = 1600,
   retryDelayMs = 15,
   signal,
@@ -329,12 +344,21 @@ export async function acquireOutput(out, {
   const created = await mkdtemp(toNamespacedPath(join(out, '.wf-receiver-start-')));
   const stage = join(out, basename(created));
   const name = process.pid + '-' + randomUUID();
-  const deadline = Date.now() + timeoutMs;
   const fsOptions = { platform, retryDelayMs };
+  const sleep = async (ms) => {
+    try {
+      await sleepFn(Math.min(MAX_TIMER_MS, ms), signal);
+    } catch (error) {
+      throwIfAborted(signal);
+      throw error;
+    }
+  };
   let acquired = false;
   let recoveredStale = false;
   let missingRenameAttempts = 0;
+  let retryTimeoutError = null;
   try {
+    const deadline = nowMsFn() + timeoutMs;
     await writeFile(join(stage, name), '', { flag: 'wx', mode: 0o600 });
     for (;;) {
       throwIfAborted(signal);
@@ -344,6 +368,7 @@ export async function acquireOutput(out, {
       });
       if (existing && !existing.isDirectory()) throw new Error('接收器所有权路径已被占用。');
       throwIfAborted(signal);
+      if (retryTimeoutError !== null && nowMsFn() >= deadline) throw retryTimeoutError;
       let renameError = null;
       try {
         // A published owner directory is non-empty from the moment it becomes visible.
@@ -361,28 +386,42 @@ export async function acquireOutput(out, {
       }
       throwIfAborted(signal);
       const owner = await readOutputOwner(lock, { ...fsOptions, lstatFn, readdirFn });
+      throwIfAborted(signal);
       if (!owner || !processExists(owner.pid)) {
         // Remove only the observed generation. A new owner always publishes a non-empty directory.
         if (owner) {
           missingRenameAttempts = 0;
           await removeOwnerFile(join(lock, owner.name), { ...fsOptions, unlinker });
           await removeEmptyOwnerDirectory(lock, { ...fsOptions, rmdirFn });
-          if (recoveredStale && Date.now() >= deadline) throw renameError;
+          throwIfAborted(signal);
+          if (recoveredStale && nowMsFn() >= deadline) throw renameError;
+          retryTimeoutError = recoveredStale ? renameError : null;
           recoveredStale = true;
           continue;
         }
         const removedEmpty = await removeEmptyOwnerDirectory(lock, { ...fsOptions, rmdirFn });
+        throwIfAborted(signal);
         if (removedEmpty) {
           missingRenameAttempts = 0;
-          if (recoveredStale && Date.now() >= deadline) throw renameError;
+          if (recoveredStale && nowMsFn() >= deadline) throw renameError;
+          retryTimeoutError = recoveredStale ? renameError : null;
           recoveredStale = true;
           continue;
         }
         missingRenameAttempts += 1;
         if (missingRenameAttempts >= 6) throw renameError;
-        const remaining = deadline - Date.now();
+        const remaining = deadline - nowMsFn();
         if (remaining <= 0) throw renameError;
-        await sleepWithSignal(Math.min(retryDelayMs * missingRenameAttempts, remaining), signal);
+        const backoffMs = retryDelayMs * missingRenameAttempts;
+        if (remaining <= backoffMs) {
+          await waitUntilDeadline(deadline, nowMsFn, sleep, signal);
+          throwIfAborted(signal);
+          throw renameError;
+        }
+        await sleep(backoffMs);
+        throwIfAborted(signal);
+        if (nowMsFn() >= deadline) throw renameError;
+        retryTimeoutError = renameError;
         continue;
       }
       missingRenameAttempts = 0;
@@ -390,11 +429,17 @@ export async function acquireOutput(out, {
       throwIfAborted(signal);
       if (await probe(session, { signal })) throw alreadyRunning(session.endpoint);
       throwIfAborted(signal);
-      const remaining = deadline - Date.now();
+      const remaining = deadline - nowMsFn();
       if (remaining <= 0) throw alreadyRunning(session.endpoint);
-      await sleepWithSignal(Math.min(25, remaining), signal);
+      if (remaining <= LIVE_OWNER_POLL_MS) {
+        await waitUntilDeadline(deadline, nowMsFn, sleep, signal);
+        throwIfAborted(signal);
+        throw alreadyRunning(session.endpoint);
+      }
+      await sleep(LIVE_OWNER_POLL_MS);
       throwIfAborted(signal);
-      if (Date.now() >= deadline) throw alreadyRunning(session.endpoint);
+      if (nowMsFn() >= deadline) throw alreadyRunning(session.endpoint);
+      retryTimeoutError = alreadyRunning(session.endpoint);
     }
   } finally {
     if (!acquired) {

@@ -98,7 +98,16 @@ async function inspectCommand(host, selector, environment, workspace, options) {
   return result;
 }
 
-async function commandMetadata(host, operation, args, environment, workspace, { signal } = {}) {
+export const DEFAULT_COMMAND_METADATA_TIMEOUT_MS = 10_000;
+const MAX_SET_TIMEOUT_MS = 2_147_483_647;
+
+async function commandMetadata(host, operation, args, environment, workspace, {
+  signal,
+  fallbackTimeoutMs = DEFAULT_COMMAND_METADATA_TIMEOUT_MS,
+} = {}) {
+  if (!Number.isFinite(fallbackTimeoutMs) || fallbackTimeoutMs <= 0 || fallbackTimeoutMs > MAX_SET_TIMEOUT_MS) {
+    throw new RangeError(`fallbackTimeoutMs must be a positive finite number <= ${MAX_SET_TIMEOUT_MS}.`);
+  }
   signal?.throwIfAborted();
   return await new Promise((resolve, reject) => {
     const child = spawn(host.nodeExecutable, [host.cliEntry, 'command', operation, ...args, '--json'], {
@@ -107,7 +116,7 @@ async function commandMetadata(host, operation, args, environment, workspace, { 
     });
     const chunks = []; let bytes = 0;
     const maxBytes = (operation === 'list' ? 8 : 1) * 1024 * 1024;
-    const timer = signal ? null : setTimeout(() => { child.kill(); reject(new Error('Command inspection timed out.')); }, 10000);
+    const timer = signal ? null : setTimeout(() => { child.kill(); reject(new Error('Command inspection timed out.')); }, fallbackTimeoutMs);
     child.stdout.on('data', (chunk) => {
       bytes += chunk.length;
       if (bytes > maxBytes) { clearTimeout(timer); child.kill(); reject(new Error('Command inspection exceeded its limit.')); }
