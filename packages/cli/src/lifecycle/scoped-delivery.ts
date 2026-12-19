@@ -1149,6 +1149,7 @@ export async function recheckPortableRecovery(plan: RecoveryPlan, groups: readon
         if (!pending) {
           pending = useClosureRecheck
             ? recheckCatalogClosureForCommit({
+                debugLogger: plan.runtime.debugLogger,
                 env: plan.context.env,
                 signal: plan.runtime.signal,
                 sourceId,
@@ -1252,6 +1253,7 @@ async function executePortableGroups(plan: RecoveryPlan, groups: readonly Portab
     if (!agents.length) continue;
     let interruption: PortableInterruptedError | undefined;
     const result = await executePortableRecovery({ prepared, token: nativeRuntime.awHomeMutationToken!, authorizeUpdate: plan.options.yes,
+      debugLogger: nativeRuntime.debugLogger,
       action: selectedAction(plan, prepared.options.selector, 'generic'), force: plan.options.force,
       targets: prepared.targets.filter((target) => agents.includes(target.agent)).map(({ skill, agent }) => ({ skill, agent })),
       progress, checkPrewrite, onStart, admission: nativeRuntime.installAdmission, signal: nativeRuntime.signal }).catch((error) => {

@@ -21,6 +21,11 @@ export const EXPECTED_PERF_SUMMARY_NAMES = [
   'install-local-stages-warm',
   'generic-cross-scope-observation-warm',
   'cross-scope-mixed-workload-warm',
+  'multi-target-install',
+  'multi-target-config-apply',
+  'multi-target-sync-noop',
+  'path-source-sync-noop',
+  'git-source-sync-noop',
   'cli-startup-module-boundary',
   'plugin-config-catalog-reads-warm',
   'git-source-remote-deadline-cleanup',
@@ -57,7 +62,7 @@ function runChild(label, args, timeoutMs, env) {
 }
 
 export function assertExpectedPerfSummaries(output) {
-  const names = stripVTControlCharacters(output)
+  const summaries = stripVTControlCharacters(output)
     .split(/\r?\n/u)
     .filter((line) => line.startsWith(SUMMARY_PREFIX))
     .map((line) => {
@@ -72,8 +77,9 @@ export function assertExpectedPerfSummaries(output) {
       if (!parsed || typeof parsed !== 'object' || typeof parsed.name !== 'string') {
         throw new Error('Performance gate found an AW_PERF_SUMMARY without a string name.');
       }
-      return parsed.name;
+      return parsed;
     });
+  const names = summaries.map(({ name }) => name);
   const duplicates = [...new Set(names.filter((name, index) => names.indexOf(name) !== index))].sort();
   const expected = new Set(EXPECTED_PERF_SUMMARY_NAMES);
   const actual = new Set(names);
@@ -87,6 +93,7 @@ export function assertExpectedPerfSummaries(output) {
       `duplicates=${duplicates.join(',') || 'none'}`,
     ].join(' '));
   }
+  return summaries;
 }
 
 export async function runPerfGate(dependencies = {}) {
@@ -105,7 +112,12 @@ export async function runPerfGate(dependencies = {}) {
     '--config',
     'vitest.perf.config.ts',
   ], PERF_HARD_TIMEOUT_MS, env);
-  assertExpectedPerfSummaries(performanceResult.stdout);
+  const summaries = assertExpectedPerfSummaries(performanceResult.stdout);
+  // Informational only. The controlled client runner does not model host startup latency.
+  for (const { name, jsMs, clientCalls } of summaries) {
+    if (!Number.isFinite(jsMs) || !Number.isFinite(clientCalls)) continue;
+    log(`AW_PERF_ESTIMATE ${JSON.stringify({ name, jsMs, clientCalls, estimatedRealHostMs: jsMs + clientCalls * 400 })}`);
+  }
 
   const fastUnitStartedAt = now();
   log('AW_TEST_WORKERS {"runner":"fast-unit-baseline","maxWorkers":2,"source":"performance baseline"}');

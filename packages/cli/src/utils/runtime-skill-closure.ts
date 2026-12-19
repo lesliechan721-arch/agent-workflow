@@ -810,6 +810,7 @@ interface SkillClosureFileAccess {
   readonly skillKey: string;
   readonly nodes: ReadonlyMap<string, SkillNode>;
   read(relative: string): Promise<Buffer>;
+  checkRootFile?(relative: string, label: string): Promise<void>;
   checkFile?(relative: string, label: string): Promise<void>;
 }
 
@@ -817,12 +818,17 @@ interface SkillClosureOptions {
   declaredGeneratedFiles?: ReadonlySet<string>;
 }
 
-async function checkDiskFile(root: string, realRoot: string, relative: string, label: string): Promise<void> {
+async function checkDiskRootFile(root: string, relative: string, label: string): Promise<void> {
   const target = path.join(root, relative);
   const stats = await fs.lstat(target);
   if (stats.isSymbolicLink()) throw new Error(`Invalid runtime Skill closure: ${label} contains a symbolic link.`);
   if (!stats.isFile()) throw new Error(`Invalid runtime Skill closure: ${label} is not a regular file.`);
-  const resolved = await fs.realpath(target);
+}
+
+async function checkDiskFile(root: string, getRealRoot: () => Promise<string>, relative: string, label: string): Promise<void> {
+  await checkDiskRootFile(root, relative, label);
+  const target = path.join(root, relative);
+  const [realRoot, resolved] = await Promise.all([getRealRoot(), fs.realpath(target)]);
   if (!isPathInside(realRoot, resolved, { allowEqual: false })) {
     throw new Error(`Invalid runtime Skill closure: ${label} resolves outside the Skill root.`);
   }
@@ -839,7 +845,8 @@ async function diskSkillFiles(root: string, projection?: string): Promise<SkillC
   if (!stats?.isDirectory() || stats.isSymbolicLink()) {
     throw new Error(`Invalid runtime Skill closure: skill ${JSON.stringify(skillKey)} root must be a regular directory.`);
   }
-  const realRoot = await fs.realpath(root);
+  let realRootPromise: Promise<string> | undefined;
+  const getRealRoot = () => (realRootPromise ??= fs.realpath(root));
   const nodes = new Map<string, SkillNode>();
   async function visit(directory: string): Promise<void> {
     for (const entry of await readDirectoryEntries(path.join(root, directory))) {
@@ -862,7 +869,8 @@ async function diskSkillFiles(root: string, projection?: string): Promise<SkillC
   return {
     skillKey, nodes,
     read: (relative) => fs.readFile(path.join(root, relative)),
-    checkFile: (relative, label) => checkDiskFile(root, realRoot, relative, label),
+    checkRootFile: (relative, label) => checkDiskRootFile(root, relative, label),
+    checkFile: (relative, label) => checkDiskFile(root, getRealRoot, relative, label),
   };
 }
 
@@ -1036,7 +1044,7 @@ async function validateSkillClosure(access: SkillClosureFileAccess, options: Ski
   if (nodes.get('SKILL.md') !== 'file') {
     throw new Error(`Invalid runtime Skill closure: skill ${JSON.stringify(skillKey)} is missing a regular SKILL.md.`);
   }
-  await access.checkFile?.('SKILL.md', `skill ${JSON.stringify(skillKey)} SKILL.md`);
+  await access.checkRootFile?.('SKILL.md', `skill ${JSON.stringify(skillKey)} SKILL.md`);
   const pending = ['SKILL.md'];
   const visited = new Set<string>();
   const rootEntries = new Set([...nodes.keys()].filter((name) => !name.includes('/')));

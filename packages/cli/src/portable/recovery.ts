@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import type { CatalogSourceResolution, PluginMeta } from '../types.js';
+import type { DebugLogger } from '../output/model.js';
 
 import { isPortablePlatformTarget, PORTABLE_PLATFORM_TARGETS, type ComponentUnmet } from '@lesliechan721/aw-plugin-core';
 import { getPlatformFeatureRegistry, isSkillInvocationFeature, resolveBundlePlatformRoot, type FeatureRequirement } from '@lesliechan721/aw-plugin-core/manifest';
@@ -570,6 +571,7 @@ export async function portableReviewMatches(prepared: PortablePreparation, curre
 }
 
 export async function executePortableRecovery(options: {
+  debugLogger?: DebugLogger;
   prepared: PortablePreparation;
   token: AwHomeMutationToken;
   authorizeUpdate?: boolean;
@@ -618,6 +620,7 @@ export async function executePortableRecovery(options: {
         try {
           const original = selectCatalogOperationContext(prepared.options.catalogOperationContext, [parsed.sourceId!]);
           rechecked = await recheckCatalogClosureForCommit({
+            debugLogger: options.debugLogger,
             env: prepared.options.context.env,
             signal,
             sourceId: parsed.sourceId!,

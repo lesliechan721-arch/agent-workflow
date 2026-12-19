@@ -63,7 +63,7 @@ interface WorkloadObservation {
   projectFs: ScopedFsWork;
 }
 
-it('bounds warm mixed lifecycle work across user and project scopes', async () => {
+async function runBudgetWorker<T>(names: string[]): Promise<T> {
   const baseEnv = Object.fromEntries(Object.entries(process.env)
     .filter(([name]) => /^(?:systemroot|windir|comspec|pathext|processor_architecture|AW_TEST_RUN_ID|AW_TEST_PROCESS_TREE_ID)$/iu.test(name)));
   baseEnv.PATH = process.platform === 'win32' ? process.env.PATH : '/usr/bin:/bin';
@@ -71,145 +71,116 @@ it('bounds warm mixed lifecycle work across user and project scopes', async () =
   try {
     const sandboxRoot = isolation.layout.fixtureCwd;
     const reportPath = path.join(sandboxRoot, 'workload-counts.json');
-    const names = Object.keys(budgets);
     const { stderr } = await execFileAsync(process.execPath, [worker, repoRoot, sandboxRoot, reportPath, ...names], {
       cwd: sandboxRoot,
       env: isolation.env,
-      timeout: 115_000,
+      timeout: names[0] === 'public-config' ? 60_000 : 115_000,
       maxBuffer: 1024 * 1024,
       windowsHide: true,
     });
     expect(stderr).not.toContain('fs-extra-WARN0003');
-    const cases: Record<string, WorkloadObservation> = JSON.parse(await readFile(reportPath, 'utf8'));
-    expect(Object.keys(cases)).toEqual(names);
-    for (const [name, budget] of Object.entries<WorkloadBudget>(budgets)) {
-      const { fs, projectFs, nativeRunnerCalls, nativeSystemDiscoveryCalls, nativeListCalls,
-        fanoutProviderInvocations } = cases[name]!;
-      const clientCalls = nativeRunnerCalls - nativeSystemDiscoveryCalls;
-      // Windows registers a separate system App discovery query with the runner.
-      const maxSystemDiscoveryCalls = process.platform === 'win32' ? budget.nativeListCallsPerScope : 0;
-      expect.soft(nativeSystemDiscoveryCalls, `${name} native system discovery`).toBeLessThanOrEqual(maxSystemDiscoveryCalls);
-      expect.soft(clientCalls, `${name} client nativeRunnerCalls`).toBe(budget.nativeRunnerCalls);
-      expect.soft(Object.keys(nativeListCalls).sort(), `${name} native list scope and marketplace`).toEqual(nativeListScopes);
-      for (const scope of nativeListScopes) {
-        expect.soft(nativeListCalls[scope], `${name} native list ${scope}`).toBe(budget.nativeListCallsPerScope);
-      }
-      expect.soft(fanoutProviderInvocations, `${name} fanoutProviderInvocations`).toBe(0);
-      for (const operation of fsOperations) {
-        expect.soft(fs[operation], `${name} sandbox fs ${operation} was observed`).toBeGreaterThan(0);
-        expect.soft(fs[operation], `${name} sandbox fs ${operation}`).toBeLessThanOrEqual(budget.fs[operation]);
-        if (budget.projectFs) {
-          expect.soft(projectFs[operation], `${name} project fs ${operation} was observed`).toBeGreaterThan(0);
-          expect.soft(projectFs[operation], `${name} project fs ${operation}`).toBeLessThanOrEqual(budget.projectFs[operation]);
-        }
-      }
-    }
-    printPerfSummary({ name: 'cross-scope-mixed-workload-warm', cases, budgets });
+    return JSON.parse(await readFile(reportPath, 'utf8'));
   } finally {
     await isolation.cleanup();
   }
-});
-
-it('bounds public CLI config set and reset --apply native calls without double planning', async () => {
-  const baseEnv = Object.fromEntries(Object.entries(process.env)
-    .filter(([name]) => /^(?:systemroot|windir|comspec|pathext|processor_architecture|AW_TEST_RUN_ID|AW_TEST_PROCESS_TREE_ID)$/iu.test(name)));
-  baseEnv.PATH = process.platform === 'win32' ? process.env.PATH : '/usr/bin:/bin';
-  const isolation = await createIsolatedTestEnv({ baseEnv });
-  const script = `
-import { writeFile } from 'node:fs/promises';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-
-const [repoRoot, sandboxRoot, reportPath] = process.argv.slice(1);
-const importPerf = (file) => import(pathToFileURL(path.join(repoRoot, 'scripts/perf', file)).href);
-const importCli = (file) => import(pathToFileURL(path.join(repoRoot, 'packages/cli/dist/src', file)).href);
-const { createWorkloadFixture } = await importPerf('workload-fixture.mjs');
-const { createPerfNativeRunner } = await importPerf('workload-fixture-native.mjs');
-const { runCli } = await importCli('index.js');
-
-const fixture = await createWorkloadFixture({
-  repoRoot, sandboxRoot, mixed: true, observeFanout: false, countNativeCalls: false,
-});
-const native = await createPerfNativeRunner({
-  binRoot: path.join(fixture.sandboxRoot, 'bin'),
-  sandboxRoot: fixture.sandboxRoot,
-  projectRoot: fixture.projectRoot,
-  env: fixture.env,
-  importCli,
-  countCalls: true,
-  initialState: fixture.exportNativeState(),
-});
-
-async function runPublic(args) {
-  let stdout = '';
-  let stderr = '';
-  const stages = [];
-  native.reset();
-  const exitCode = await native.withDiscovery(() => runCli([...args, '--json'], {
-    cwd: fixture.projectRoot,
-    env: fixture.env,
-    interactive: false,
-    nativeCliRunner: native.run,
-    io: {
-      stdout: (chunk) => { stdout += chunk; },
-      stderr: (chunk) => { stderr += chunk; },
-    },
-    debugLogger: {
-      log(event) {
-        if (event.type === 'performance:stage' && event.data?.phase === 'start' && typeof event.data.name === 'string') {
-          stages.push(event.data.name);
-        }
-      },
-    },
-  }));
-  return {
-    exitCode,
-    stderr,
-    payload: JSON.parse(stdout),
-    clientCalls: native.getRunnerCalls() - native.getSystemDiscoveryCalls(),
-    systemDiscoveryCalls: native.getSystemDiscoveryCalls(),
-    listCalls: native.getListCalls(),
-    planCount: stages.filter((name) => name === 'recovery.plan').length,
-    recheckCount: stages.filter((name) => name === 'recovery.locked.recheck').length,
-  };
 }
 
-const setResult = await runPublic(['plugin', 'config', 'set', 'local/cfg', 'mode', '--value-json', '"public-cli-fast"', '--platform', 'codex', '--context', 'project', '--apply', '--yes']);
-const resetResult = await runPublic(['plugin', 'config', 'reset', 'local/cfg', '--platform', 'codex', '--context', 'project', '--apply', '--yes']);
-await writeFile(reportPath, JSON.stringify({ setResult, resetResult }));
-`;
-  try {
-    const sandboxRoot = isolation.layout.fixtureCwd;
-    const reportPath = path.join(sandboxRoot, 'public-config-counts.json');
-    await execFileAsync(process.execPath, ['--input-type=module', '-e', script, repoRoot, sandboxRoot, reportPath], {
-      cwd: sandboxRoot,
-      env: isolation.env,
-      timeout: 60_000,
-      maxBuffer: 1024 * 1024,
-      windowsHide: true,
-    });
-    const { setResult, resetResult } = JSON.parse(await readFile(reportPath, 'utf8')) as Record<string, {
-      exitCode: number;
-      stderr: string;
-      payload: Record<string, unknown>;
-      clientCalls: number;
-      systemDiscoveryCalls: number;
-      listCalls: Record<string, number>;
-      planCount: number;
-      recheckCount: number;
-    }>;
-
-    for (const [label, res] of [['public config set --apply', setResult!], ['public config reset --apply', resetResult!]] as const) {
-      expect(res.exitCode, `${label} stderr: ${res.stderr}`).toBe(0);
-      expect(res.payload, label).toMatchObject({ status: 'success', data: { configWrite: 'succeeded', apply: { state: 'succeeded' } } });
-      expect(res.planCount, `${label} recovery.plan count`).toBe(1);
-      expect(res.recheckCount, `${label} recovery.locked.recheck count`).toBe(0);
-      expect(res.clientCalls, `${label} client nativeRunnerCalls`).toBe(22);
-      for (const scope of nativeListScopes) {
-        expect(res.listCalls[scope], `${label} native list ${scope}`).toBe(7);
+it('bounds warm mixed lifecycle work across user and project scopes', async () => {
+  const names = Object.keys(budgets);
+  const cases = await runBudgetWorker<Record<string, WorkloadObservation>>(names);
+  expect(Object.keys(cases)).toEqual(names);
+  for (const [name, budget] of Object.entries<WorkloadBudget>(budgets)) {
+    const { fs, projectFs, nativeRunnerCalls, nativeSystemDiscoveryCalls, nativeListCalls,
+      fanoutProviderInvocations } = cases[name]!;
+    const clientCalls = nativeRunnerCalls - nativeSystemDiscoveryCalls;
+    // Windows registers a separate system App discovery query with the runner.
+    const maxSystemDiscoveryCalls = process.platform === 'win32' ? budget.nativeListCallsPerScope : 0;
+    expect.soft(nativeSystemDiscoveryCalls, `${name} native system discovery`).toBeLessThanOrEqual(maxSystemDiscoveryCalls);
+    expect.soft(clientCalls, `${name} client nativeRunnerCalls`).toBe(budget.nativeRunnerCalls);
+    expect.soft(Object.keys(nativeListCalls).sort(), `${name} native list scope and marketplace`).toEqual(nativeListScopes);
+    for (const scope of nativeListScopes) {
+      expect.soft(nativeListCalls[scope], `${name} native list ${scope}`).toBe(budget.nativeListCallsPerScope);
+    }
+    expect.soft(fanoutProviderInvocations, `${name} fanoutProviderInvocations`).toBe(0);
+    for (const operation of fsOperations) {
+      expect.soft(fs[operation], `${name} sandbox fs ${operation} was observed`).toBeGreaterThan(0);
+      expect.soft(fs[operation], `${name} sandbox fs ${operation}`).toBeLessThanOrEqual(budget.fs[operation]);
+      if (budget.projectFs) {
+        expect.soft(projectFs[operation], `${name} project fs ${operation} was observed`).toBeGreaterThan(0);
+        expect.soft(projectFs[operation], `${name} project fs ${operation}`).toBeLessThanOrEqual(budget.projectFs[operation]);
       }
     }
-  } finally {
-    await isolation.cleanup();
+  }
+  printPerfSummary({ name: 'cross-scope-mixed-workload-warm', cases, budgets });
+});
+
+interface PublicObservation {
+  jsMs: number;
+  clientCalls: number;
+  stages: Record<string, number>;
+}
+
+function expectSinglePlan(label: string, result: PublicObservation) {
+  expect.soft(result.stages['recovery.plan'], label).toBe(1);
+  expect.soft(result.stages['recovery.locked.recheck'] ?? 0, label).toBe(0);
+}
+
+it('bounds public CLI config set and reset --apply native calls without double planning', async () => {
+  const cases = await runBudgetWorker<Record<'set' | 'reset', PublicObservation & {
+    listCalls: Record<string, number>;
+  }>>(['public-config']);
+  for (const action of ['set', 'reset'] as const) {
+    const res = cases[action];
+    const label = `public config ${action} --apply`;
+    expectSinglePlan(label, res);
+    expect(res.clientCalls, `${label} client nativeRunnerCalls`).toBe(22);
+    for (const scope of nativeListScopes) {
+      expect(res.listCalls[scope], `${label} native list ${scope}`).toBe(7);
+    }
+  }
+});
+
+it('bounds public multi-target lifecycle and unchanged Path and Git sync work', async () => {
+  const { install, config, sync, pathSync, gitSync } = await runBudgetWorker<{
+    install: PublicObservation & { selectedNativeDeploymentCount: number };
+    config: PublicObservation & { listCalls: Record<string, number> };
+    sync: PublicObservation & { renders: string[] };
+    pathSync: PublicObservation & { copies: number };
+    gitSync: PublicObservation & { fetches: number; remoteProbes: number };
+  }>(['public-multi']);
+
+  for (const [label, sample] of Object.entries({ install, config, sync })) {
+    expectSinglePlan(label, sample);
+    expect.soft(sample.clientCalls, label).toBeGreaterThan(0);
+  }
+  expect.soft(install.selectedNativeDeploymentCount).toBeGreaterThan(0);
+  expect.soft(install.stages['target.build']).toBe(install.selectedNativeDeploymentCount);
+  expect.soft(config.stages['target.build']).toBe(install.selectedNativeDeploymentCount);
+  // Two changed plugins on Codex and OpenCode, plus both Generic Skill trees.
+  expect.soft(config.clientCalls).toBeLessThanOrEqual(26);
+  expect.soft(Object.keys(config.listCalls)).toEqual(['user/aw-local']);
+  expect.soft(config.listCalls['user/aw-local']).toBeGreaterThan(0);
+  expect.soft(config.listCalls['user/aw-local']).toBeLessThanOrEqual(10);
+  expect.soft(sync.stages['catalog.closure.scan'] ?? 0, 'sync catalog.closure.scan').toBeGreaterThan(0);
+  expect.soft(sync.renders).toEqual(expect.arrayContaining([
+    'artifact/codex/skill', 'artifact/opencode/skill', 'fragment/codex/body', 'fragment/opencode/body',
+  ]));
+  expect.soft(sync.renders.some((key) => key.includes('/generic/'))).toBe(false);
+  expect.soft(new Set(sync.renders).size).toBe(sync.renders.length);
+
+  expect.soft(pathSync.copies).toBe(0);
+  expect.soft(pathSync.stages['catalog.transport.sourceScan']).toBe(1);
+  expect.soft(pathSync.stages['catalog.transport.storeScan']).toBe(1);
+  expect.soft(gitSync.fetches).toBe(0);
+  expect.soft(gitSync.remoteProbes).toBe(1);
+
+  for (const [name, observation] of Object.entries({
+    'multi-target-install': install,
+    'multi-target-config-apply': config,
+    'multi-target-sync-noop': sync,
+    'path-source-sync-noop': pathSync,
+    'git-source-sync-noop': gitSync,
+  })) {
+    printPerfSummary({ name, ...observation });
   }
 });

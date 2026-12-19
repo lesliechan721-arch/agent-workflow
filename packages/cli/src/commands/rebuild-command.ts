@@ -3240,6 +3240,7 @@ async function runRebuildCommandInSession(
                 // source binding and complete dependency closure from disk.
                 const original = selectCatalogOperationContext(catalogOperation, [source.sourceId]);
                 const { current, readScope } = await recheckCatalogClosureForCommit({
+                  debugLogger: options.runtime.debugLogger,
                   env: runtimeEnv, signal: options.runtime.signal, sourceId: source.sourceId,
                   original, closurePluginNames: names,
                 });

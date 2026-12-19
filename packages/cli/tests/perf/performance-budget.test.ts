@@ -340,6 +340,7 @@ describe('multi-source performance budgets', () => {
       expect(new Set(stageEvents.map((event) => event.data?.name))).toEqual(new Set([
         'catalog.load',
         'catalog.validation',
+        'catalog.closure.scan',
         'inventory',
         'dependency.plan',
         'target.build',
