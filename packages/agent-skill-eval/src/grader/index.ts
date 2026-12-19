@@ -77,7 +77,7 @@ export async function assertIndependentJudges(c: ResolvedCase, plan: Plan, overr
   }
 }
 
-function judgeIdentity(agent: EvalAgentRef, redact: (text: string) => string): EvalJudgeIdentity {
+export function judgeIdentity(agent: EvalAgentRef, redact: (text: string) => string): EvalJudgeIdentity {
   return {
     driver: agent.driver,
     ...(agent.driver === 'acp' ? { acpPreset: resolveAcpPreset(agent) } : {}),

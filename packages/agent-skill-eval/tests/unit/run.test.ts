@@ -1589,3 +1589,32 @@ process.stdin.on('end', () => console.log(JSON.stringify({ type: 'error', error:
     vi.unstubAllEnvs();
   }
 });
+
+it('accepts --user-simulator only on run and requires confirmation below the automatic call limit', async () => {
+  const cwd = await temp();
+  await write(cwd, 'cases.json', {
+    ...suiteDoc, cases: [{
+      id: 'chat', prompt: 'go', checks: [{ id: 'x', kind: 'file-diff-scope', unchanged: true }],
+      interaction: { mode: 'simulated-user', persona: 'owner', goal: 'choose', stopCondition: 'done', maxTurns: 3 },
+    }],
+  });
+  await write(cwd, 'plan.json', {
+    ...plan, targets: [{ ...plan.targets[0], agent: { driver: 'codex' } }],
+    variants: [{ id: 'v', subject: { kind: 'none' } }], userSimulator: 'acp/opencode:unsafe',
+  });
+  const run = (...args: string[]) => invoke(cwd, 'run', '--plan', 'plan.json', '--no-config', ...args);
+  const preview = run('--user-simulator', 'pi:operator', '--dry-run');
+  expect(preview.exit, preview.output).toBe(0);
+  expect(preview.data).toMatchObject({
+    estimatedCalls: { maxSubjectTurns: 3, maxUserSimulatorCalls: 2, maxEngineInvocations: 5 },
+    canAutoAuthorizeForExplicitUserRequest: false,
+  });
+  expect(preview.data.humanSummary).toMatch(/模拟用户.*operator.*2.*次/);
+  expect(preview.data.humanSummary).toContain('含动态多轮须人工确认');
+  expect(run('--user-simulator', 'unknown', '--out', 'out')).toMatchObject({ exit: 2, data: { code: 'unknownPreset' } });
+  expect(run('--allow-unrestricted-judge', '--out', 'out')).toMatchObject({
+    exit: 1, data: { code: 'simulatorSafetyInsufficient' },
+  });
+  expect(invoke(cwd, 'regrade', 'out', '--user-simulator', 'pi:operator').exit).toBe(2);
+  await expect(fs.stat(path.join(cwd, 'out'))).rejects.toMatchObject({ code: 'ENOENT' });
+});

@@ -12,6 +12,10 @@ function impact(report: Preview): string[] {
   const { setupCommands, commandChecks, pathPrepend, acpCommands, awMaterializeVariants } =
     report.sideEffects;
   const notes = new Set<string>();
+  const simulator = report.userSimulator;
+  if (simulator)
+    notes.add('模拟用户 ' + (simulator.agent ? model(simulator.agent) : '未配置') +
+      '，最多额外调用 ' + report.estimatedCalls.maxUserSimulatorCalls + ' 次，含动态多轮须人工确认');
   if (awMaterializeVariants.length)
     notes.add('将在本地构建插件副本（' + awMaterializeVariants.join('、') + '），请核对插件来源');
   if (pathPrepend.length)
@@ -33,8 +37,22 @@ function impact(report: Preview): string[] {
         notes.add(w.ref + ' 推荐 ' + tier + ' 档，与当前选择不符，可切换档位或继续');
         break;
       }
-      case 'hostSharedIsolation':
-        notes.add((w.scope === 'judge' ? '评判器' : '被测模型') + '与宿主共享认证或设置，请改用独立认证');
+      case 'hostSharedIsolation': {
+        const role = w.scope === 'userSimulator' ? '模拟用户' : w.scope === 'judge' ? '评判器' : '被测模型';
+        notes.add(role + '与宿主共享认证或设置，请改用独立认证');
+        break;
+      }
+      case 'hostIsolationConflict':
+        notes.add('模拟用户与宿主隔离要求冲突，请使用独立认证或隔离同名技能');
+        break;
+      case 'missingUserSimulator':
+        notes.add('请指定模拟用户模型');
+        break;
+      case 'simulatorSafetyInsufficient':
+        notes.add('请换用强制禁用工具或强制只读的模拟用户');
+        break;
+      case 'invalidArguments':
+        if (w.scope === 'userSimulator') notes.add('请移除模拟用户的额外参数');
         break;
       case 'unrestrictedJudgeCredentialRisk':
         notes.add('非受限评判可能读取临时凭据，请改用受限评判器');
@@ -58,7 +76,7 @@ function impact(report: Preview): string[] {
         notes.add('提前停止可能造成漏评，请核对停止条件');
         break;
       case 'multiTurnCostUnboundedByTurnCount':
-        notes.add('含多轮对话，请确认请求预算');
+        if (!simulator) notes.add('含多轮对话，请确认请求预算');
         break;
     }
   }
@@ -118,7 +136,8 @@ export function dryRunText(report: Preview): string {
     );
     lines.push(
       subjectTrials +
-        ' 次被测，最多 ' +
+        (report.userSimulator ? ' 次被测（最多 ' + report.estimatedCalls.maxSubjectTurns + ' 轮）' : ' 次被测') +
+        '，最多 ' +
         maxJudgeCalls +
         ' 次评分，共最多 ' +
         maxEngineInvocations +
