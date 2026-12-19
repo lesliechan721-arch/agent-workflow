@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.153",
+  "catalogVersion": "0.1.0-beta.154",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -24,7 +24,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "4a876fe8fee40a450a684bafcada71fb26624095"
+    "sourceHead": "f5f4eb4ff5096f052876900ab1e1b579445dd2ab"
   },
   "entries": [
     {
@@ -499,10 +499,10 @@
     {
       "name": "aw-skill-eval-runner",
       "source": "./plugins/aw-skill-eval-runner",
-      "description": "校验 aw.eval-suite.v1 套件、查看/管理用户预设与排查驱动，经 --dry-run 预演与授权执行跨 Agent Skill 评测、分档消融对照、离线重评与对比报告，并对冻结异常归因。",
+      "description": "校验 aw.eval-suite.v1 套件、查看/管理用户预设与排查驱动，经 --dry-run 预演与授权执行跨 Agent Skill 评测、分档消融对照、离线重评、匿名盲评对比与报告，并对冻结异常归因。",
       "interface": {
         "displayName": "AW Skill Eval Runner",
-        "shortDescription": "校验套件、管理预设、预演与授权执行跨 Agent Skill Eval、离线重评及异常归因",
+        "shortDescription": "校验套件、管理预设、预演与授权执行跨 Agent Skill Eval、离线重评、匿名盲评对比及异常归因",
         "capabilities": [
           "Skills"
         ]
@@ -518,7 +518,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.22",
+      "version": "0.1.0-beta.23",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -529,13 +529,14 @@
             "aw.plugin-skills.v1",
             "aw.portable-skills.v1",
             "aw.skill-eval.v4",
-            "aw.skill-eval.v5"
+            "aw.skill-eval.v5",
+            "aw.skill-eval.v6"
           ]
         }
       },
-      "artifactDigest": "sha256:cacf8cc46a42fbbe2d388b61e8189dce3a4da71ec7c4f1ec624ea3ded3ba5133",
-      "manifestDigest": "sha256:eeca5cdc061587e0bb2e256860974bbf0efc50bc098e1b4d4827b1365a35a827",
-      "contentDigest": "sha256:94636f1b00a886344746a97cb0007bf6e65096e2d0080012c9e73e67d539ae3c"
+      "artifactDigest": "sha256:243f52874399a0bcc615e9184a601c1db93d0ee46ba752335b4f6803d8b02084",
+      "manifestDigest": "sha256:f7bccd7fe636fbbc5a917e2dbbef35271a6f4fbd12f01485693d37e22b93f040",
+      "contentDigest": "sha256:f692b87e0c43a3c8a9bd0ba84fb1780df399bfc0f17fdc6d309e258a088808ab"
     },
     {
       "name": "browser-use",

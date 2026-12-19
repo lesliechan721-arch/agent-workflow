@@ -2,8 +2,8 @@
   "schemaVersion": 4,
   "kind": "host",
   "name": "aw-skill-eval-runner",
-  "version": "0.1.0-beta.22",
-  "description": "校验 aw.eval-suite.v1 套件、查看/管理用户预设与排查驱动，经 --dry-run 预演与授权执行跨 Agent Skill 评测、分档消融对照、离线重评与对比报告，并对冻结异常归因。",
+  "version": "0.1.0-beta.23",
+  "description": "校验 aw.eval-suite.v1 套件、查看/管理用户预设与排查驱动，经 --dry-run 预演与授权执行跨 Agent Skill 评测、分档消融对照、离线重评、匿名盲评对比与报告，并对冻结异常归因。",
   "marketplace": {
     "category": "workflow",
     "strict": true,
@@ -28,7 +28,8 @@
         "aw.plugin-skills.v1",
         "aw.portable-skills.v1",
         "aw.skill-eval.v4",
-        "aw.skill-eval.v5"
+        "aw.skill-eval.v5",
+        "aw.skill-eval.v6"
       ]
     }
   },
@@ -45,7 +46,7 @@
   ],
   "interface": {
     "displayName": "AW Skill Eval Runner",
-    "shortDescription": "校验套件、管理预设、预演与授权执行跨 Agent Skill Eval、离线重评及异常归因",
+    "shortDescription": "校验套件、管理预设、预演与授权执行跨 Agent Skill Eval、离线重评、匿名盲评对比及异常归因",
     "capabilities": [
       "Skills"
     ]
