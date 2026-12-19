@@ -7,8 +7,13 @@ import {
   assertProductDependencies,
   captureCommand,
   CLI_RELEASE_PACKAGES,
+  isTransientGitNetworkFailure,
   redactReleaseDiagnostic,
+  RELEASE_GIT_READ_TIMEOUT_MS,
+  retryTransientRead,
   runCommand,
+  runReadOnlyReleaseGit,
+  runReleaseGit,
 } from './common.mjs';
 
 test('streams sanitized diagnostics and keeps only a UTF-8-safe tail on command failure', async (t) => {
@@ -219,4 +224,155 @@ test('allows private @lesliechan721/aw-web-ui only as a workspace build-only dev
     }, 'workspace:0.1.0'),
     /must not depend on @lesliechan721\/aw-unknown-private in devDependencies/u,
   );
+});
+
+test('runReleaseGit forwards timeoutMs and rejects non-read-only commands in runReadOnlyReleaseGit', async () => {
+  const seen = [];
+  const root = await fs.promises.realpath(process.cwd());
+  await runReleaseGit(['status', '--short'], {
+    cwd: root,
+    timeoutMs: 12_345,
+    captureCommand: async (_command, args, callOptions) => {
+      seen.push({ args, timeoutMs: callOptions.timeoutMs });
+      return { stdout: args[0] === 'rev-parse' ? `${root}\n` : '', stderr: '' };
+    },
+  });
+  assert.deepEqual(seen.map((entry) => entry.timeoutMs), [12_345, 12_345]);
+
+  for (const forbidden of [['push', 'origin', 'HEAD'], ['tag', '-a', 'v1'], ['commit', '-m', 'x'], []]) {
+    await assert.rejects(
+      runReadOnlyReleaseGit(forbidden, { runGit: async () => assert.fail('write command must not execute') }),
+      /only accepts ls-remote or fetch/u,
+    );
+  }
+});
+
+test('invalid timeout and deadline options reject before commands or remote reads start', async () => {
+  for (const invalid of [0, -1, NaN, Infinity, null]) {
+    for (const field of ['timeoutMs', 'deadlineAt']) {
+      const options = { [field]: invalid };
+      const expected = new RegExp(field, 'u');
+      for (const execute of [captureCommand, runCommand]) {
+        await assert.rejects(execute(process.execPath, ['-e', ''], options), expected);
+      }
+      const unexpected = () => assert.fail('read must not start');
+      await assert.rejects(retryTransientRead(unexpected, options), expected);
+      await assert.rejects(runReadOnlyReleaseGit(['fetch'], { ...options, runGit: unexpected }), expected);
+    }
+    await assert.rejects(runReadOnlyReleaseGit(['ls-remote'], {
+      gitReadTimeoutMs: invalid, runGit: () => assert.fail('git must not start'),
+    }), /timeoutMs/iu);
+  }
+});
+
+test('insufficient time for backoff preserves the original error without sleeping or logging', async () => {
+  const failure = new Error('SSL connection timeout');
+  for (const remaining of [99, 100]) {
+    let now = 1000;
+    const events = [];
+    await assert.rejects(retryTransientRead(async () => { throw failure; }, {
+      now: () => now, deadlineAt: now + remaining, delaysMs: [100], isRetryable: () => true,
+      sleep: async (ms) => { events.push(ms); now += ms; },
+      onRetry: () => events.push('retry'),
+    }), (error) => error === failure);
+    assert.deepEqual(events, []);
+  }
+});
+
+test('explicit Git HTTP 4xx refusals override generic RPC failures except for 429', () => {
+  for (let status = 400; status < 500; status += 1) {
+    for (const reason of [`HTTP ${status}`, `HTTP status ${status}`, `The requested URL returned error: ${status}`]) {
+      assert.equal(isTransientGitNetworkFailure(new Error(`RPC failed; ${reason}`)), status === 429, reason);
+    }
+  }
+});
+
+test('runReadOnlyReleaseGit retries only transient network failures within timeout and deadline', async () => {
+  for (const transient of [
+    new Error("fatal: unable to access 'https://github.com/o/r/': SSL connection timeout"),
+    new Error('fatal: unable to access: Could not resolve host: github.com'),
+    new Error('fatal: unable to access: The requested URL returned error: 503'),
+    new Error('fatal: unable to access: The requested URL returned error: 429'),
+    new Error("fatal: Couldn't connect to server"),
+    new Error('Failed to connect to example.invalid port 443'),
+    new Error('transfer closed with 466 bytes remaining to read'),
+    new Error('error: RPC failed; curl 56 Recv failure: Connection reset by peer'),
+    Object.assign(new Error('aborted'), { code: 'ABORT_ERR', name: 'AbortError' }),
+  ]) {
+    assert.equal(isTransientGitNetworkFailure(transient), true, transient.message);
+  }
+  for (const permanent of [
+    new Error('fatal: Authentication failed for https://github.com/o/r/'),
+    new Error('fatal: Authentication failed after connection timed out'),
+    new Error('fatal: unable to access: The requested URL returned error: 403'),
+    new Error('fatal: unable to access: The requested URL returned error: 403 (SSL connection timeout)'),
+    new Error('fatal: repository not found'),
+    new Error('Completion query unavailable'),
+  ]) {
+    assert.equal(isTransientGitNetworkFailure(permanent), false, permanent.message);
+  }
+
+  let calls = 0;
+  const delays = [];
+  const timeouts = [];
+  const logs = [];
+  const recovered = await runReadOnlyReleaseGit(['ls-remote', 'origin', 'refs/tags/cli-v1.0.0'], {
+    gitRetryDelaysMs: [100, 250],
+    sleep: async (ms) => { delays.push(ms); },
+    log: (line) => { logs.push(line); },
+    runGit: async (_args, callOptions) => {
+      calls += 1;
+      timeouts.push(callOptions.timeoutMs);
+      if (calls < 3) {
+        throw new Error("fatal: unable to access 'https://x-access-token:ghp_secret123@github.com/o/r/': SSL connection timeout");
+      }
+      return { stdout: 'abc\trefs/tags/cli-v1.0.0\n', stderr: '' };
+    },
+  });
+  assert.equal(recovered.stdout, 'abc\trefs/tags/cli-v1.0.0\n');
+  assert.equal(calls, 3);
+  assert.deepEqual(delays, [100, 250]);
+  assert.deepEqual(timeouts, [RELEASE_GIT_READ_TIMEOUT_MS, RELEASE_GIT_READ_TIMEOUT_MS, RELEASE_GIT_READ_TIMEOUT_MS]);
+  assert.equal(logs.length, 2);
+  assert.ok(logs.every((line) => !line.includes('ghp_secret123')));
+
+  // Non-transient error stops immediately on first attempt.
+  let permanentCalls = 0;
+  await assert.rejects(
+    runReadOnlyReleaseGit(['ls-remote', 'origin', 'refs/tags/cli-v1.0.0'], {
+      gitRetryDelaysMs: [100, 250],
+      sleep: async () => assert.fail('must not retry permanent errors'),
+      log() {},
+      runGit: async () => {
+        permanentCalls += 1;
+        throw new Error('fatal: Authentication failed');
+      },
+    }),
+    /Authentication failed/u,
+  );
+  assert.equal(permanentCalls, 1);
+
+  // Deadline caps per-attempt timeout and stops retrying once exhausted.
+  let now = 1000;
+  let deadlineCalls = 0;
+  const deadlineTimeouts = [];
+  await assert.rejects(
+    runReadOnlyReleaseGit(['fetch', '--no-tags', 'origin', 'refs/tags/v1:refs/tags/v1'], {
+      now: () => now,
+      deadlineAt: 1050,
+      gitReadTimeoutMs: 45_000,
+      gitRetryDelaysMs: [30, 30],
+      sleep: async (ms) => { now += ms; },
+      log() {},
+      runGit: async (_args, callOptions) => {
+        deadlineCalls += 1;
+        deadlineTimeouts.push(callOptions.timeoutMs);
+        now += 15;
+        throw new Error('fatal: unable to access: SSL connection timeout');
+      },
+    }),
+    /SSL connection timeout/u,
+  );
+  assert.equal(deadlineCalls, 2);
+  assert.deepEqual(deadlineTimeouts, [50, 5]);
 });

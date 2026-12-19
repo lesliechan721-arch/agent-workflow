@@ -7,6 +7,7 @@ import {
   RELEASE_NETWORK_TIMEOUT_MS,
   assertValidVersion,
   repoRoot as defaultRepoRoot,
+  runReadOnlyReleaseGit,
   runReleaseGit,
 } from './common.mjs';
 
@@ -30,7 +31,7 @@ function assertSourceHead(sourceHead) {
 async function readRemoteCliTag(version, options = {}) {
   const ref = tagRef(version);
   const remote = options.remote ?? 'origin';
-  const result = await (options.runGit ?? runReleaseGit)([
+  const result = await runReadOnlyReleaseGit([
     'ls-remote', '--tags', remote, ref, `${ref}^{}`,
   ], { cwd: options.repoRoot ?? defaultRepoRoot, ...options });
   const refs = new Map(result.stdout.trim().split('\n').filter(Boolean).map((line) => {

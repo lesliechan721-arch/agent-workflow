@@ -6,7 +6,9 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { computeBuildInputDigest, computeBuildOutputDigest, computeCliPackageDigest } from '../build/build-cache.mjs';
-import { REQUIRED_CANDIDATE_PLUGIN_JOBS, REQUIRED_CANDIDATE_PREPARE_JOB, REQUIRED_CANDIDATE_SMOKE_JOBS } from './actions-inspection.mjs';
+import {
+  CANDIDATE_UPLOAD_STEP_NAME, REQUIRED_CANDIDATE_PLUGIN_JOBS, REQUIRED_CANDIDATE_PREPARE_JOB, REQUIRED_CANDIDATE_SMOKE_JOBS,
+} from './actions-inspection.mjs';
 import { runActionsRelease } from './actions-release.mjs';
 import { archiveCandidate, bytesDigest, extractCandidate, verifyCandidateDirectory } from './candidate-archive.mjs';
 import { captureCommand } from './common.mjs';
@@ -484,4 +486,105 @@ test('same-batch Catalog starts only after the exact CLI has completed', async (
   assert.equal(created.trim(), `${head}\trefs/tags/${catalogTag}^{}`);
   assert.notEqual(head, sourceHead);
   assert.match((await git(repoRoot, 'for-each-ref', '--format=%(contents)', `refs/tags/${catalogTag}`)).stdout, new RegExp(`AW-CLI: ${tag}`));
+
+  // End-to-end regression for Run 50429802769: Catalog inspect on attempt 2 after
+  // a pre-upload prepare failure allows fresh prepare and recovers a transient
+  // SSL timeout when checking the associated batch CLI completion tag.
+  const catalogRun = {
+    id: 504, run_attempt: 2, status: 'in_progress', event: 'push',
+    head_branch: catalogTag, head_sha: head, head_repository: { full_name: 'owner/repo' },
+  };
+  const cliRun = {
+    id: 503, run_attempt: 1, status: 'completed', event: 'push',
+    head_branch: tag, head_sha: head, head_repository: { full_name: 'owner/repo' },
+  };
+  const cliArtifact = {
+    id: 901, name: `candidate-cli-${version}`, created_at: '2026-12-19T02:02:00Z',
+    expired: false, workflow_run: { head_sha: head },
+  };
+  const attempt1Jobs = [
+    {
+      name: REQUIRED_CANDIDATE_PREPARE_JOB,
+      status: 'completed',
+      conclusion: 'failure',
+      runner_id: 1000018621,
+      steps: [
+        { name: 'Inspect source, earlier runs, exact artifacts and remote state', status: 'completed', conclusion: 'failure' },
+        { name: CANDIDATE_UPLOAD_STEP_NAME, status: 'completed', conclusion: 'skipped' },
+      ],
+    },
+    { name: 'publish', status: 'completed', conclusion: 'skipped', steps: [], runner_id: null },
+  ];
+  let cliLsRemoteCalls = 0;
+  const outputFile = path.join(value.temporary, 'catalog-retry-output');
+  await fs.writeFile(outputFile, '');
+  const catalogQueries = [];
+  const inspect = (cliRuns) => runActionsRelease(['inspect', '--product', 'catalog', '--tag', catalogTag], {
+    repoRoot,
+    log() {},
+    gitRetryDelaysMs: [0, 0],
+    sleep: async () => {},
+    env: {
+      GITHUB_REPOSITORY: 'owner/repo',
+      GITHUB_EVENT_NAME: 'push',
+      GITHUB_RUN_ID: '504',
+      GITHUB_RUN_ATTEMPT: '2',
+      GITHUB_OUTPUT: outputFile,
+    },
+    runGit: async (args, callOptions) => {
+      if (args[0] === 'ls-remote' && args.includes(`refs/tags/cli-v${version}`)) {
+        cliLsRemoteCalls += 1;
+        if (cliLsRemoteCalls === 1) {
+          throw new Error("fatal: unable to access 'https://github.com/owner/repo/': SSL connection timeout");
+        }
+      }
+      return captureCommand('git', args, { cwd: callOptions?.cwd ?? repoRoot });
+    },
+    githubRequest: async (endpoint) => ({
+      json: async () => {
+        if (endpoint.includes('/runs/504/')) catalogQueries.push(endpoint);
+        if (endpoint.includes('/runs/504/attempts/1/jobs')) return { jobs: attempt1Jobs };
+        if (endpoint.includes('/runs/504/artifacts')) return { artifacts: [] };
+        if (endpoint.includes('/runs/503/artifacts')) return { artifacts: [cliArtifact] };
+        if (endpoint.includes('release-catalog.yml') && endpoint.includes('event=push')) return { workflow_runs: [catalogRun] };
+        if (endpoint.includes('release-cli.yml') && endpoint.includes('event=push')) return { workflow_runs: cliRuns };
+        return { workflow_runs: [] };
+      },
+    }),
+    readArtifactDigest: async (artifact) => {
+      assert.equal(artifact.id, 901);
+      return `sha256:${'e'.repeat(64)}`;
+    },
+  });
+  const inspectResult = await inspect([cliRun]);
+  assert.equal(inspectResult.completed, 'false');
+  assert.equal(inspectResult.recovery_artifact, '');
+  assert.equal(inspectResult.cli_recovery_artifact, '901');
+  assert.equal(inspectResult.cli_recovery_run, '503');
+  assert.equal(cliLsRemoteCalls, 2);
+
+  // The Catalog run can prepare again, but it cannot supply the CLI's history.
+  catalogQueries.length = 0;
+  const previousOutput = await fs.readFile(outputFile, 'utf8');
+  await assert.rejects(inspect([]), /no complete recovery artifact/u);
+  assert.equal(catalogQueries.filter((url) => url.includes('/jobs')).length, 1);
+  assert.equal(catalogQueries.filter((url) => url.includes('/artifacts')).length, 1);
+  assert.equal(await fs.readFile(outputFile, 'utf8'), previousOutput);
+
+  // complete-batch also retries transient read-only git fetch/ls-remote failures.
+  let fetchFlakes = 0;
+  await runActionsRelease(['complete-batch', '--product', 'cli', '--tag', tag], {
+    repoRoot,
+    log() {},
+    gitRetryDelaysMs: [0, 0],
+    sleep: async () => {},
+    runGit: async (args, callOptions) => {
+      if (args[0] === 'fetch' && fetchFlakes === 0) {
+        fetchFlakes += 1;
+        throw new Error("fatal: unable to access 'https://github.com/owner/repo/': SSL connection timeout");
+      }
+      return captureCommand('git', args, { cwd: callOptions?.cwd ?? repoRoot });
+    },
+  });
+  assert.equal(fetchFlakes, 1);
 });

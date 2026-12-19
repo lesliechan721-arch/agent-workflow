@@ -88,6 +88,38 @@ test('Catalog-only freezes beta once and restores the five saved packages withou
   assert.equal(f.reads.length, before);
 });
 
+test('Catalog-only shares one clock across npm, 45s Git attempts and the five downloads', async (t) => {
+  const { options } = await fixture(t);
+  const ref = 'refs/tags/cli-v2.3.4-beta.8';
+  let now = 1000;
+  const timeouts = [];
+  const downloads = [];
+  const selected = await prepareCatalogToolchain('beta', {
+    ...options, assertToolchainCompletion,
+    now: () => now, sleep: async (ms) => { now += ms; }, log() {},
+    captureCommand: async (...args) => {
+      now += 3000;
+      return options.captureCommand(...args);
+    },
+    runGit: async (_args, { timeoutMs }) => {
+      timeouts.push(timeoutMs);
+      if (timeouts.length < 3) {
+        now += timeoutMs;
+        throw new Error('SSL connection timeout');
+      }
+      return { stdout: `tag\t${ref}\n${'a'.repeat(40)}\t${ref}^{}\n` };
+    },
+    downloadExactPackageTarball: async (...args) => {
+      downloads.push(args.at(-1).timeoutMs);
+      now += 1000;
+      return options.downloadExactPackageTarball(...args);
+    },
+  });
+  assert.equal(selected.toolchain.completionHead, 'a'.repeat(40));
+  assert.deepEqual(timeouts, [45_000, 45_000, 20_000]);
+  assert.deepEqual(downloads, [20_000, 19_000, 18_000, 17_000, 16_000]);
+});
+
 test('stable selection rejects beta latest and missing completion before downloading packages', async (t) => {
   const f = await fixture(t);
   await assert.rejects(prepareCatalogToolchain('stable', f.options), /Publish the stable CLI first/u);
@@ -132,6 +164,38 @@ test('completion gate requires an annotated tag for the exact same-batch CLI hea
   const ref = 'refs/tags/cli-v2.3.4-beta.8';
   await assert.rejects(assertToolchainCompletion('2.3.4-beta.8', { runGit: async () => ({ stdout: `${'a'.repeat(40)}\t${ref}\n` }) }), /no completed/u);
   await assert.rejects(assertToolchainCompletion('2.3.4-beta.8', { expectedCliHead: 'b'.repeat(40), runGit: async () => ({ stdout: `${'a'.repeat(40)}\t${ref}\n${'a'.repeat(40)}\t${ref}^{}\n` }) }), /does not match/u);
+
+  let attempts = 0;
+  let now = 1000;
+  const timeouts = [];
+  const head = await assertToolchainCompletion('2.3.4-beta.8', {
+    now: () => now,
+    registryReadDeadlineAt: 1120,
+    gitReadTimeoutMs: 45_000,
+    gitRetryDelaysMs: [10, 20],
+    sleep: async (ms) => { now += ms; },
+    log() {},
+    runGit: async (_args, callOptions) => {
+      attempts += 1;
+      timeouts.push(callOptions.timeoutMs);
+      if (attempts < 3) throw new Error("fatal: unable to access 'https://github.com/o/r/': SSL connection timeout");
+      return { stdout: `${'c'.repeat(40)}\t${ref}\n${'a'.repeat(40)}\t${ref}^{}\n` };
+    },
+  });
+  assert.equal(head, 'a'.repeat(40));
+  assert.equal(attempts, 3);
+  assert.deepEqual(timeouts, [120, 110, 90]);
+
+  const fallbackTimeouts = [];
+  await assertToolchainCompletion('2.3.4-beta.8', {
+    now: () => 1000,
+    deadlineAt: 1500,
+    runGit: async (_args, callOptions) => {
+      fallbackTimeouts.push(callOptions.timeoutMs);
+      return { stdout: `${'c'.repeat(40)}\t${ref}\n${'a'.repeat(40)}\t${ref}^{}\n` };
+    },
+  });
+  assert.deepEqual(fallbackTimeouts, [500]);
 });
 
 async function pendingCatalog(t) {

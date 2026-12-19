@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { captureCommand, downloadExactPackageTarball, repoRoot as defaultRoot, resolveRegistryUrl, runReleaseGit } from './common.mjs';
+import { captureCommand, downloadExactPackageTarball, repoRoot as defaultRoot, resolveRegistryUrl, runReadOnlyReleaseGit } from './common.mjs';
 import { installCandidatePackages, installedCliDist } from './candidate-smoke.mjs';
 
 export const TOOLCHAIN_PACKAGES = [
@@ -30,10 +30,14 @@ export function assertToolchainChannel(version, channel) {
   }
 }
 
+function registryDeadline({ registryReadDeadlineAt, registryReadDeadlineMs = 120_000, now = Date.now }) {
+  return registryReadDeadlineAt ?? now() + registryReadDeadlineMs;
+}
+
 // Retry only read operations. The deadline includes each registry request.
 export async function readToolchainWithRetry(read, options = {}) {
   const now = options.now ?? Date.now;
-  const deadline = options.registryReadDeadlineAt ?? now() + (options.registryReadDeadlineMs ?? 120_000);
+  const deadline = registryDeadline(options);
   const pause = options.pause ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   let lastError;
   do {
@@ -47,9 +51,9 @@ export async function readToolchainWithRetry(read, options = {}) {
 
 export async function assertToolchainCompletion(version, options = {}) {
   const ref = `refs/tags/cli-v${version}`;
-  const result = await (options.runGit ?? runReleaseGit)([
+  const result = await runReadOnlyReleaseGit([
     'ls-remote', options.remote ?? 'origin', ref, `${ref}^{}`,
-  ], { ...options, cwd: options.repoRoot ?? defaultRoot });
+  ], { ...options, cwd: options.repoRoot ?? defaultRoot, deadlineAt: options.registryReadDeadlineAt ?? options.deadlineAt });
   const refs = new Map(result.stdout.trim().split('\n').filter(Boolean).map((line) => line.split(/\s+/u).reverse()));
   const head = refs.get(`${ref}^{}`);
   if (!refs.has(ref) || !/^[0-9a-f]{40,64}$/u.test(head ?? '')) {
@@ -77,7 +81,6 @@ export async function assertCandidateToolchainCompleted(toolchain, options = {})
 }
 
 export async function prepareCatalogToolchain(channel, options = {}) {
-  options = { ...options, registryReadDeadlineAt: options.registryReadDeadlineAt ?? Date.now() + (options.registryReadDeadlineMs ?? 120_000) };
   const repoRoot = options.repoRoot ?? defaultRoot;
   const destination = options.destination ?? path.join(repoRoot, '.release', 'catalog-toolchain');
   const env = options.env ?? process.env;
@@ -92,6 +95,9 @@ export async function prepareCatalogToolchain(channel, options = {}) {
       tarballPaths = [bundle.cliTarballPath ?? bundle.tarballPath, bundle.evalTarballPath, bundle.coreTarballPath, ...bundle.windowsJobTarballPaths];
       toolchain = { version: bundle.version, channel, source: 'candidate', candidateHead: bundle.candidateHead ?? options.expectedCliHead };
     } else {
+      const now = options.now ?? Date.now;
+      const deadline = registryDeadline(options);
+      options = { ...options, registryReadDeadlineAt: deadline };
       const packageJson = path.join(repoRoot, 'packages/cli/package.json');
       const registryUrl = options.registryUrl ?? await resolveRegistryUrl(packageJson, env);
       // Resolve the floating tag once. Retries and recovery use this exact version.
@@ -102,18 +108,18 @@ export async function prepareCatalogToolchain(channel, options = {}) {
         return JSON.parse(result.stdout);
       }, options);
       assertToolchainChannel(version, channel);
-      const completionHead = await (options.assertToolchainCompletion ?? assertToolchainCompletion)(version, { ...options, timeoutMs: Math.max(1, options.registryReadDeadlineAt - Date.now()) });
-      tarballPaths = await readToolchainWithRetry(async (remaining) => {
-        const deadline = Date.now() + remaining;
+      const completionHead = await (options.assertToolchainCompletion ?? assertToolchainCompletion)(version, options);
+      tarballPaths = await readToolchainWithRetry(async () => {
         const paths = [];
         for (const [index, name] of TOOLCHAIN_PACKAGES.entries()) {
-          if (Date.now() >= deadline) throw new Error('Registry read deadline expired before all five packages were obtained.');
           const directory = path.join(destination, `download-${index}`);
           await fs.rm(directory, { recursive: true, force: true });
           await fs.mkdir(directory);
+          const timeoutMs = deadline - now();
+          if (timeoutMs <= 0) throw new Error('Registry read deadline expired before all five packages were obtained.');
           const result = await (options.downloadExactPackageTarball ?? downloadExactPackageTarball)(name, version, packageJson, directory, {
             ...options, env: { ...env, npm_config_prefer_online: 'true', NPM_CONFIG_PREFER_ONLINE: 'true' }, registryUrl,
-            timeoutMs: Math.max(1, deadline - Date.now()),
+            timeoutMs,
           });
           paths.push(result.tarballPath);
         }
