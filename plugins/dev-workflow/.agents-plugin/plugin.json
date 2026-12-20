@@ -411,8 +411,8 @@
       },
       "reviewPool": {
         "type": "object",
-        "title": "Review 审查与边界实测候选池",
-        "description": "可选。共用于 dev-review 常规与 R2 增量独立审查（目标档位为 strong，默认 1 席与作者异构，实质 Agent-Facing 或超大改动按需排他拆席）与核心高危/显式边界实测（目标档位为 frontier，高危并轨 1 席与席 A 跨家族异构，显式压测双家族 2 席、单家族 1 席禁克隆）；留空沿用 agent-subagent 策略与自省选席；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
+        "title": "Review 独立审查候选池",
+        "description": "可选。用于 dev-review 常规与 R2 增量独立审查（目标档位为 strong，默认 1 席与作者异构，实质 Agent-Facing 或超大改动按需排他拆席）；未配置 adversarialReviewPool 时，也自动作为边界实测的回退候选池；留空沿用 agent-subagent 策略与自省选席；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
         "properties": {
           "scope": {
             "$ref": "agent-subagent#/config/definitions/poolScope"
@@ -426,8 +426,37 @@
               "$ref": "agent-subagent#/config/definitions/candidateEntry",
               "suggestions": {
                 "hint": "strong",
-                "title": "选择推荐审查与边界实测组合",
-                "description": "优先推荐强推理审查与边界契约实测组合，或留空交由调度期自省。"
+                "title": "选择推荐独立审查组合",
+                "description": "优先推荐强推理代码与规格审查组合，或留空交由调度期自省。"
+              }
+            },
+            "validation": {
+              "minItems": 1,
+              "maxItems": 16
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "adversarialReviewPool": {
+        "type": "object",
+        "title": "Review 边界与契约实测候选池",
+        "description": "可选。用于 dev-review 核心高危并轨席 B、显式边界压测与关键运行时争议定向实测（目标档位为 frontier，高危并轨 1 席与席 A 跨家族异构，显式压测双家族 2 席、单家族 1 席禁克隆）；留空时自动回退复用当前平台生效的 reviewPool（均留空则沿用 agent-subagent 策略与自省选席）；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
+        "properties": {
+          "scope": {
+            "$ref": "agent-subagent#/config/definitions/poolScope"
+          },
+          "candidates": {
+            "type": "array",
+            "title": "候选列表",
+            "description": "优先按适用条件和模型专长匹配（非匹配项排除，多席异构补位项请留空 useWhen），同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
+            "required": true,
+            "items": {
+              "$ref": "agent-subagent#/config/definitions/candidateEntry",
+              "suggestions": {
+                "hint": "frontier",
+                "title": "选择推荐边界与契约实测组合",
+                "description": "优先推荐强工具执行与高推理边界契约实测组合，或留空交由调度期自省。"
               }
             },
             "validation": {
@@ -446,7 +475,8 @@
           "title": "验证与审查候选池",
           "fields": [
             "verifyPool",
-            "reviewPool"
+            "reviewPool",
+            "adversarialReviewPool"
           ]
         }
       ],
@@ -468,6 +498,14 @@
           }
         },
         "reviewPool": {
+          "summary": "poolSummary",
+          "propertyViews": {
+            "candidates": {
+              "itemSummary": "candidateSummary"
+            }
+          }
+        },
+        "adversarialReviewPool": {
           "summary": "poolSummary",
           "propertyViews": {
             "candidates": {
@@ -515,10 +553,12 @@
       "plugin": "agent-subagent",
       "provider": "candidate-pool",
       "configKeys": [
+        "adversarialReviewPool",
         "reviewPool"
       ],
       "params": {
-        "poolKey": "reviewPool",
+        "poolKey": "adversarialReviewPool",
+        "fallbackPoolKey": "reviewPool",
         "listPrefix": "2. ",
         "lead": "启动未参与被审版本编写的独立边界验证者",
         "targetTier": "frontier",

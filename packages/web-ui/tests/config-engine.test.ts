@@ -120,7 +120,7 @@ describe('Config Definition v5 generic engine against all 5 real configurable of
       presentation: ConfigPresentation;
     };
     expect(deriveConfigSections(devWorkflowExpanded.fields, devWorkflowExpanded.presentation, 'General').sections.map((s) => s.id))
-      .toEqual(['verifyPool', 'reviewPool']);
+      .toEqual(['verifyPool', 'reviewPool', 'adversarialReviewPool']);
 
     // Lightweight 1-3 scalar plugin omits section bar and renders single-column
     const lightweight = deriveConfigSections(

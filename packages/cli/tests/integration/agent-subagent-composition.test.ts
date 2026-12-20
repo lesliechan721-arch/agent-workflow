@@ -116,7 +116,7 @@ it('installs the five routing plugins without initialization, uses their shared 
     [workflow, 'verifyPool', 'standard'],
     [workflow, 'reviewPool', 'strong'],
   ] as const;
-  const registry = [...pools.map(([, field]) => field), 'historical-fixture'].map((field) => ({
+  const registry = [...pools.map(([, field]) => field), 'adversarialReviewPool', 'historical-fixture'].map((field) => ({
     key: `external-${field.toLowerCase()}`, adapter: 'codex', routingScope: 'explicit-only',
     modelsPolicy: 'override', models: [{ id: 'fixture-model', reason: 'Review only', efforts: ['high'], defaultEffort: 'high', default: true }],
   }));
@@ -203,6 +203,36 @@ it('installs the five routing plugins without initialization, uses their shared 
     // Both Arena slots share one file. Check the first tier following this row.
     expect(text.slice(text.indexOf(row)).match(/目标档位：`([a-z]+)`/u)?.[1], field).toBe(tier);
   }
+  // Setting adversarialReviewPool overrides review-adversarial while leaving review-independent on reviewPool.
+  const adversarialSelected = external('adversarialReviewPool');
+  const adversarialPool = {
+    scope: 'prefer',
+    candidates: [{ ...adversarialSelected, useWhen: 'Boundary verification' }, native],
+  };
+  await run(set(workflow, 'adversarialReviewPool', adversarialPool));
+  expect(await run([
+    ...config, 'suggestions', workflow, 'adversarialReviewPool.candidates', '--platform', 'codex', '--dep', `executor=${adversarialSelected.executor}`,
+  ])).toMatchObject({
+    kind: 'object', provider: 'executor-model-profile', providerPluginId: guide, status: 'ok',
+    items: [
+      { unset: ['model', 'minEffort', 'maxEffort'] },
+      { set: { model: 'fixture-model' }, children: { items: [
+        { unset: ['minEffort', 'maxEffort'] },
+        { set: { minEffort: 'high', maxEffort: 'high' }, recommendedHints: expect.arrayContaining(['frontier']), recommended: true },
+      ] } },
+    ],
+  });
+  expect(await run([...config, 'apply', workflow, '--context', 'user', '--platform', 'codex', '--yes'])).toMatchObject({
+    apply: { state: 'succeeded' },
+  });
+  const updatedReviewSkill = await installedFile(workflow, 'dev-review/SKILL.md');
+  const updatedAdversarial = await installedFile(workflow, 'dev-review/references/adversarial-interrogate.md');
+  expect(updatedReviewSkill).toContain(`\`${external('reviewPool').executor}\` | \`fixture-model\` | \`high\``);
+  expect(updatedReviewSkill).not.toContain(adversarialSelected.executor);
+  expect(updatedAdversarial).toContain(`\`${adversarialSelected.executor}\` | \`fixture-model\` | \`high\``);
+  expect(updatedAdversarial).not.toContain(external('reviewPool').executor);
+  expect(updatedAdversarial).toContain('目标档位：`frontier`');
+  const materializedAfterAdversarial = await readFragments();
   // A profile update must reach spawn-subagent without rebuilding any fragment consumer.
   const modelProfiles = [{ id: 'fixture-model', tiers: ['strong'], minEffort: 'medium', maxEffort: 'high', strengths: 'Fixture review' }];
   await run(set(guide, 'modelProfiles', modelProfiles));
@@ -226,7 +256,7 @@ it('installs the five routing plugins without initialization, uses their shared 
   const guideSelection = await installedFile(guide, 'spawn-subagent/references/executor-selection.md');
   expect(guideSkill).not.toContain('### 全局模型画像');
   expect(guideSelection).toContain('| `fixture-model` | `strong` | `medium..high` | Fixture review |');
-  expect(await readFragments()).toEqual(materialized);
+  expect(await readFragments()).toEqual(materializedAfterAdversarial);
   const codexProfiles = [{ id: 'host-model', minEffort: 'medium' }];
   expect(await run([...set(guide, 'modelProfiles', codexProfiles, 'codex'), '--apply', '--yes'])).toMatchObject({
     configWrite: 'succeeded', apply: { state: 'succeeded', nodeResults: [{ pluginId: guide, target: 'codex', execution: 'applied' }] },
@@ -242,13 +272,13 @@ it('installs the five routing plugins without initialization, uses their shared 
   expect(overriddenSkill).not.toContain('### 全局模型画像');
   expect(overriddenSelection).toContain('| `host-model` | `>=medium` |');
   expect(overriddenSelection).not.toContain('Fixture review');
-  expect(await readFragments()).toEqual(materialized);
+  expect(await readFragments()).toEqual(materializedAfterAdversarial);
   const budgetApply = await run<{ apply?: { state?: string; nodeResults?: Array<{ pluginId: string }> } }>([
     ...set(guide, 'budgetProfile', 'economy', 'codex'), '--apply', '--yes',
   ]);
   expect(budgetApply.apply?.state).toBe('succeeded');
   expect(budgetApply.apply?.nodeResults?.map((node) => node.pluginId)).toEqual([guide]);
-  expect(await readFragments()).toEqual(materialized);
+  expect(await readFragments()).toEqual(materializedAfterAdversarial);
   // The common layer exposes the same provider for external rows, while a
   // native row has no editable targets until the platform is specified.
   const commonExternal = await run([...config, 'suggestions', advisor, 'advisorPool.candidates.0']);
@@ -279,7 +309,7 @@ it('installs the five routing plugins without initialization, uses their shared 
   // Each field gets its own registry key so another active reference cannot
   // hide a missed closure edge in the base, Advisor, Explorer or Workflow.
   let remainingRegistry = registry;
-  for (const [pluginId, field] of pools) {
+  for (const [pluginId, field] of [...pools, [workflow, 'adversarialReviewPool', 'frontier'] as const]) {
     const key = external(field).executor;
     const withoutKey = remainingRegistry.filter((entry) => entry.key !== key);
     const blocked = await invoke(set(guide, 'subagentCommands', withoutKey));

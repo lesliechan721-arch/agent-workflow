@@ -31,7 +31,7 @@ metadata:
 | 完整复审 R2（命中第 4.2 节门槛） | **1 席可执行增量复审**（`strong`，核 `R1..R2` diff、同族兄弟入口与 R1 回归；R1 零阻塞未改面**严禁重开**） | 同左（1 席，披露单家族） |
 
 - **直调、视觉与分片**：未参与编写/合入的会话可直接承接常规席或席 A（按需外派其余席）；外观保真签字归 `dev-verify` 对图，禁无看图能力席位冒充（未核对或争议时增开看图席，否则记限制）；分片须明跨片接缝归属。
-- **转发与统一提示**：原生按名加载；外部执行器经 `spawn-subagent` 文件通道按序原样传全文（必附 `dev-review/SKILL.md`；代码附 `references/code-smells.md`；Agent-Facing 附 `agent-content/SKILL.md`，重构加 `agent-content/references/refactoring-methods.md`；涉 Skill 附 `agent-skill/SKILL.md`，跨 Skill 加 `agent-skill/references/skill-composition.md` 及其他命中参考），缺项记覆盖限制。委派提示（禁喂作者私有推理）：
+- **转发与统一提示**：纯边界实测席（显式压测、多家族高危席 B、定向争议实测）按 `references/adversarial-interrogate.md` 仅原样转发 `assets/boundary-instructions.md`，不附带 `dev-review/SKILL.md`、`references/adversarial-interrogate.md` 或 `references/code-smells.md`；其余双轴/单家族高危融合/Agent-Facing/R2 增量席原生按名加载，外部执行器经 `spawn-subagent` 文件通道按序原样传全文（必附 `dev-review/SKILL.md`；代码附 `references/code-smells.md`；Agent-Facing 附 `agent-content/SKILL.md`，重构加 `agent-content/references/refactoring-methods.md`；涉 Skill 附 `agent-skill/SKILL.md`，跨 Skill 加 `agent-skill/references/skill-composition.md` 及其他命中参考），缺项记覆盖限制。委派提示（禁喂作者私有推理）：
 
 > 你是本次独立审查执行者，严守只读不改产品源码，不再委派。
 > - **本席职责与探针隔离**：`<日常双轴 | 高危席 A（仅静态与契约核查，不跑运行探针）| 单家族高危融合 | 排他 Agent-Facing | R2 增量（仅核 R1..R2 diff、同族兄弟入口与 R1 回归，严禁重开 R1 零阻塞未改评审面）>`；临时探针仅在系统临时目录运行并随手清理，严禁写入产品工作区或干扰并行实测实例。
@@ -66,7 +66,7 @@ metadata:
 ### 轴 B：代码质量、规范与影响面（代码与 Agent-Facing 改动必做）
 
 1. **仓库规范优先**：先读 `AGENTS.md`/规范/ADR 为最高准绳；跳过 lint、typecheck、formatter 或 CI 已强拦项。
-2. **穿透 grep 的 Blast Radius 与批处理探针**：查线格式/JSON、DB 列、配置键、动态注册、卸载与异步时序、三跳下游、被调依赖锁定源码及既有 UI 存量样式冲突；逼出 1–2 个安全核心前提并推到最高可达证据档位（未证标 `未证明`）。前置实测已证常规路径可跳过，但不免除本项可运行探针（高危席 A 与纯静态文档席免跑）：锁定 3–5 个高后果破坏面，合并为 **3–5 组**批处理脚本在系统临时目录一次采集并随手清理（禁零散刷屏），证得前 **5 个独立根因**高危反例即收束并披露未测面——常规席触及状态/外部输入汇点时覆盖「未初始化/降级故障态前置」与「新增输入 → 持久化/执行汇点」，单家族融合席兼跑边界反例，R2 增量席合并复跑 R1 阻塞探针并测同族兄弟入口。
+2. **穿透 grep 的 Blast Radius 与批处理探针**：查线格式/JSON、DB 列、配置键、动态注册、卸载与异步时序、三跳下游、被调依赖锁定源码及既有 UI 存量样式冲突；逼出 1–2 个安全核心前提并推到最高可达证据档位（未证标 `未证明`）。前置实测已证常规路径可跳过，但不免除本项可运行探针（高危席 A 与纯静态文档席免跑）：锁定 3–5 个高影响契约与状态边界，合并为 **3–5 组**批处理脚本在系统临时目录一次采集并随手清理（禁零散刷屏），证得前 **5 个独立根因**高危反例即收束并披露未测面——常规席触及状态/外部输入汇点时覆盖「未初始化/降级故障态前置」与「新增输入 → 持久化/执行汇点」，单家族融合席兼跑边界反例，R2 增量席合并复跑 R1 阻塞探针并测同族兄弟入口。
 3. **自供状与抑制线索**：追查新增 workaround 注释（`IMPORTANT`、`do not remove`、`fine for now`）与正确性/安全抑制（`@ts-ignore`、`@ts-expect-error`、`eslint-disable`）根因。
 4. **测试与 `verify-*` 质量抽查**：改动测试或 `verify-*` 时必查是否削弱/删除既有有效断言、自证式（tautological）预期或只测内部 mock。
 5. **非阻塞建议**：有廉价稳定测试先例的核心行为未补测且无跳过理由，或读者负担骤增/联动布尔等结构问题，标 **`非阻塞建议`**（注明「核心行为漏测」或「可权衡项」）；启发式对照读 `references/code-smells.md`（永作非阻塞）。

@@ -57,7 +57,7 @@
 {{aw.command}} wait --run "<run-a>" --run "<run-b>" --mode all
 ```
 
-- **遇阻自动唤醒（无需 `--since`）**：未传 `--since` 时，无论单句柄、多句柄、`--mode any` 还是 `--mode all`，只要任一运行中目标 `awaiting_parent=true` 且无排队输入，立即返回 `status=events`（同批其他句柄出错时 `exit=1`），并在该目标行下输出 `awaiting_parent=true`、`next_since=<SEQ>` 与全部未答复 `event` 行（若子代理未先发消息就进入等待，可能出现 `awaiting_parent=true` 但无 `event` 行）。**先 `send` 回复再续等，绝不对未回复的该句柄原样重跑 `wait`；多句柄场景若暂不能答复它，先将其移出本批 `wait` 参数列表以免空转。**
+- **遇阻自动唤醒（无需 `--since`）**：未传 `--since` 时，无论单句柄、多句柄、`--mode any` 还是 `--mode all`，只要任一运行中目标 `awaiting_parent=true` 且无排队输入，立即返回 `status=events`（同批其他句柄出错时 `exit=1`），并在该目标行下输出 `awaiting_parent=true`、`next_since=<SEQ>` 与全部未答复 `event` 行（若子代理未先发消息就进入等待，可能出现 `awaiting_parent=true` 但无 `event` 行）。后续动作见上表 `awaiting_parent=true` 行。
 - `--mode any`（默认，单句柄首行省略输出 `wait status=<...>`）：任一目标到达终态、出错或（带 `--since` 时）出现新事件即返回；返回 `status=ready` 后，续等时移除已终态句柄避免空转。
 - `--mode all`：多席扇出首选，等全员终态返回 `status=settled`（遇阻仍会提前以 `status=events` 唤醒；超时返回 `status=timeout` 与各目标当前状态）。多句柄每条 `run` 行保留 `name=<name>`，恒不内联正文。
 - `--timeout-ms N`：默认 `600000`（`0..1800000`），应小于宿主命令超时；到期不终止任务，续等即可。
@@ -72,7 +72,7 @@
 - **输入形式与上限**：`--text-file PATH`、`--text TEXT` 或 `--text -`（stdin）三选一（非空 UTF-8 无 NUL，单条上限 **24,576 UTF-8 字节**，超限精简不截断或自动拆分）；多行、含 shell 元字符或较长消息同上方「正文输入防展开」优先走 `--text-file`。
 - **协作不扩权**：`send` 仅用于既有角色、写范围与权限内的纠偏或补料（子代理内置底线会拒收经协作消息扩大角色、白名单或权限的要求）；需扩大写范围、角色或权限时，先 `stop` 确认停净后以新契约发起新 `run`（或由主控先行落地前置依赖）。
 - **仅限运行中且已启用通信的任务**：要求 `state=running` 且通信协商已启用；目标已达终态直接报 `runEnded`（`exit=1`），绝不暗中续跑（显式续跑与非运行错误码见 `references/communication.md`）。
-- **入队不等于送达**：返回 `send <run> id=<id> delivery=queued`（关闭竞态可能为 `delivery=unknown`）；回执丢失或 `unknown` 时不自动重发，先按 `references/communication.md` 核对事件与投递缺口。
+- **异步入队无自动唤醒**：返回 `send <run> id=<id> delivery=queued`（关闭竞态为 `delivery=unknown`）即刻退出，**不触发宿主响应式唤醒**；仍需等子代理续跑收敛时须同轮或紧接对该句柄执行 `wait`（回执丢失或 `unknown` 不自动重发，先按 `references/communication.md` 核对缺口）。
 
 ## read：读取、分段或导出结果
 

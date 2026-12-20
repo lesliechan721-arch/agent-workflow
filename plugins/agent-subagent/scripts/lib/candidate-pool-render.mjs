@@ -77,7 +77,7 @@ function visibleText(value) {
   return typeof value === 'string' ? escapeTableText(value) : '';
 }
 
-export function renderCandidateTable(candidates, { inheritedEffortRows } = {}) {
+export function renderCandidateTable(candidates, { inheritedEffortRows, pathPrefix = '' } = {}) {
   const hasBounds = candidates.some((entry, index) => hasEffortBounds(entry) || inheritedEffortRows?.has(index));
   const hasUseWhen = candidates.some(({ useWhen }) => Boolean(visibleText(useWhen)));
   const columns = ['#', 'executor', 'model'];
@@ -90,7 +90,7 @@ export function renderCandidateTable(candidates, { inheritedEffortRows } = {}) {
     if (hasBounds) {
       cells.push(
         hasEffortBounds(entry)
-          ? formatEffortBoundsCell(entry, `candidates[${index}]`)
+          ? formatEffortBoundsCell(entry, `${pathPrefix}candidates[${index}]`)
           : inheritedEffortRows?.has(index) ? '继承画像' : '—',
       );
     }
@@ -101,12 +101,12 @@ export function renderCandidateTable(candidates, { inheritedEffortRows } = {}) {
   return [columns, columns.map(() => '---'), ...rows].map((cells) => `| ${cells.join(' | ')} |`).join('\n');
 }
 
-export function projectPoolForPlatform(pool, { allowExternal = false } = {}) {
+export function projectPoolForPlatform(pool, { allowExternal = false, pathPrefix = '' } = {}) {
   if (!pool || !Array.isArray(pool.candidates) || pool.candidates.length === 0) return undefined;
   if (allowExternal) return pool;
   const candidates = pool.candidates.filter((entry, index) => {
     // Check the original row before projection drops entries and renumbers the table.
-    checkedBounds(entry, `candidates[${index}]`);
+    checkedBounds(entry, `${pathPrefix}candidates[${index}]`);
     return (entry.executor ?? 'native') === 'native';
   });
   const hasOverride = candidates.some(
@@ -119,8 +119,9 @@ export function projectPoolForPlatform(pool, { allowExternal = false } = {}) {
   return { scope: candidates.length < pool.candidates.length ? 'prefer' : pool.scope, candidates };
 }
 
-export function renderCandidatePoolFragment({ allowExternal = false, pool, params }) {
-  const effectivePool = projectPoolForPlatform(pool, { allowExternal });
+export function renderCandidatePoolFragment({ allowExternal = false, pool, params, poolPath } = {}) {
+  const pathPrefix = poolPath ? `${poolPath}.` : '';
+  const effectivePool = projectPoolForPlatform(pool, { allowExternal, pathPrefix });
   const prefix = params.listPrefix ?? '';
   const suffix = params.roleSuffix ? `；${params.roleSuffix}` : '';
   const indentPrefix = params.indent ? ' '.repeat(params.indent) : '';
@@ -135,7 +136,7 @@ export function renderCandidatePoolFragment({ allowExternal = false, pool, param
   }
 
   const filterClause = effectivePool.candidates.some(({ useWhen }) => Boolean(visibleText(useWhen))) ? '、按 `useWhen` 匹配' : '';
-  const table = renderCandidateTable(effectivePool.candidates);
+  const table = renderCandidateTable(effectivePool.candidates, { pathPrefix });
   const indentedTable = indentPrefix ? table.replace(/^/gmu, indentPrefix) : table;
   const poolLead = params.poolLead ?? params.lead;
   const isPrefer = effectivePool.scope === 'prefer';

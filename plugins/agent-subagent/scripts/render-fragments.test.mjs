@@ -384,3 +384,98 @@ test('preserves backend standard effort casing from suggestion through pool rend
   }, { executor: 'upper-static', model: 'm-upper', reasoningEffort: renderedEffort });
   assert.equal(selected.execution.reasoningEffort, 'HIGH');
 });
+
+test('renderFragments supports params.fallbackPoolKey with strict isolation on offline projection and effective key error paths', () => {
+  const makeRequest = (configValues, { managed = true, params = {} } = {}) => ({
+    schemaVersion: 1,
+    platform: 'codex',
+    scope: 'project',
+    platformCapabilities: managedCapabilities('codex', 'project', managed),
+    requests: [{
+      id: 'review-adversarial',
+      provider: 'candidate-pool',
+      configValues,
+      params: {
+        poolKey: 'adversarialReviewPool',
+        fallbackPoolKey: 'reviewPool',
+        lead: '启动独立边界验证者',
+        targetTier: 'frontier',
+        ...params,
+      },
+    }],
+  });
+
+  const reviewPool = {
+    scope: 'prefer',
+    candidates: [{ executor: 'native', model: 'slow-deep-review-model' }],
+  };
+  const externalOnlyBoundaryPool = {
+    scope: 'strict',
+    candidates: [{ executor: 'codex', model: 'gpt-6.3-astra', minEffort: 'high', maxEffort: 'xhigh' }],
+  };
+
+  // Unset primary falls back to fallbackPoolKey (both online and offline).
+  const fallbackOnline = renderFragments(makeRequest({ reviewPool })).fragments['review-adversarial'].text;
+  assert.match(fallbackOnline, /`native` \| `slow-deep-review-model`/u);
+  const fallbackOffline = renderFragments(makeRequest({ reviewPool }, { managed: false })).fragments['review-adversarial'].text;
+  assert.match(fallbackOffline, /`native` \| `slow-deep-review-model`/u);
+
+  // Explicit primary overrides fallbackPoolKey online.
+  const explicitOnline = renderFragments(makeRequest({
+    adversarialReviewPool: externalOnlyBoundaryPool,
+    reviewPool,
+  })).fragments['review-adversarial'].text;
+  assert.match(explicitOnline, /`codex` \| `gpt-6\.3-astra`/u);
+  assert.doesNotMatch(explicitOnline, /slow-deep-review-model/u);
+
+  // Critical anti-leak guard: explicit external-only primary projected offline to empty must fall back to base policy, NEVER leak fallbackPoolKey native models.
+  const explicitOffline = renderFragments(makeRequest({
+    adversarialReviewPool: externalOnlyBoundaryPool,
+    reviewPool,
+  }, { managed: false })).fragments['review-adversarial'].text;
+  assert.doesNotMatch(explicitOffline, /slow-deep-review-model|gpt-6\.3-astra/u);
+  assert.match(explicitOffline, /目标档位：`frontier`/u);
+
+  // Inverted effort bounds point to the actual effective pool key (primary vs fallback).
+  assert.throws(
+    () => renderFragments(makeRequest({
+      adversarialReviewPool: { scope: 'prefer', candidates: [{ executor: 'codex', minEffort: 'xhigh', maxEffort: 'low' }] },
+      reviewPool,
+    })),
+    /adversarialReviewPool\.candidates\[0\]: minEffort must not exceed maxEffort/u,
+  );
+  assert.throws(
+    () => renderFragments(makeRequest({
+      reviewPool: { scope: 'prefer', candidates: [{ executor: 'native' }, { executor: 'native', minEffort: 'xhigh', maxEffort: 'low' }] },
+    })),
+    /reviewPool\.candidates\[1\]: minEffort must not exceed maxEffort/u,
+  );
+  assert.throws(
+    () => renderFragments(makeRequest({
+      adversarialReviewPool: { scope: 'strict', candidates: [{ executor: 'codex', minEffort: 'high', maxEffort: 'low' }] },
+    }, { managed: false })),
+    /adversarialReviewPool\.candidates\[0\]: minEffort must not exceed maxEffort/u,
+  );
+
+  // Leading/trailing whitespace in poolKey / fallbackPoolKey is normalized consistently across lookup and error paths.
+  const paddedFallback = renderFragments(makeRequest(
+    { reviewPool },
+    { params: { poolKey: ' adversarialReviewPool ', fallbackPoolKey: ' reviewPool ' } },
+  )).fragments['review-adversarial'].text;
+  assert.match(paddedFallback, /`native` \| `slow-deep-review-model`/u);
+  assert.throws(
+    () => renderFragments(makeRequest(
+      { adversarialReviewPool: { scope: 'prefer', candidates: [{ executor: 'codex', minEffort: 'xhigh', maxEffort: 'low' }] } },
+      { params: { poolKey: ' adversarialReviewPool ', fallbackPoolKey: ' reviewPool ' } },
+    )),
+    /adversarialReviewPool\.candidates\[0\]: minEffort must not exceed maxEffort/u,
+  );
+
+  // Invalid fallbackPoolKey params are rejected.
+  for (const badFallback of ['', '   ', 123, 'adversarialReviewPool']) {
+    assert.throws(
+      () => renderFragments(makeRequest({}, { params: { fallbackPoolKey: badFallback } })),
+      /params\.fallbackPoolKey/u,
+    );
+  }
+});

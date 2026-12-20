@@ -315,6 +315,7 @@ it('reads recursive suggestions from the built official Catalog', async () => {
   expect(devWorkflow.config.fields).toEqual(expect.arrayContaining([
     expect.objectContaining({ key: 'verifyPool', hasSuggestions: true }),
     expect.objectContaining({ key: 'reviewPool', hasSuggestions: true }),
+    expect.objectContaining({ key: 'adversarialReviewPool', hasSuggestions: true }),
   ]))
 }, process.platform === 'win32' ? 60_000 : 30_000)
 

@@ -268,7 +268,7 @@ for (const { id, platform, basis, managedCommands = true, config, selection = fa
     assert.equal(skillText.includes('### 全局模型画像'), false, id);
     assert.equal(skillText.includes('**全局模型画像**'), false, id);
     assert.equal(selectionText.includes('### 全局模型画像'), false, id);
-    assert.doesNotMatch(skillText + selectionText, /\b(?:minEffort|maxEffort|explorePool|advisorPool|swarmPool|arenaPool|arenaJudgePool|verifyPool|reviewPool)\b/u, id);
+    assert.doesNotMatch(skillText + selectionText, /\b(?:minEffort|maxEffort|explorePool|advisorPool|swarmPool|arenaPool|arenaJudgePool|verifyPool|reviewPool|adversarialReviewPool)\b/u, id);
     assert.doesNotMatch(skillText + selectionText, /clamp\(baseline/u, id);
     assert.doesNotMatch(skillText, /assets\/task-instructions\.md/u, id);
     // Static contract exception: external CLI flag --instructions-file must not leak into native delegation sections across rendered platform/offline variants; behavior test is not suitable because all 8 platforms and offline/native-only variants must be verified deterministically without live host sessions.

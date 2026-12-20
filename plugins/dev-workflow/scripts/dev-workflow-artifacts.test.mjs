@@ -115,12 +115,12 @@ function assertSkillClosure(skillName, files) {
     );
     assert.doesNotMatch(body, /\b(?:Antigravity|Codex|Claude)\b|inspect --executor native/u, `${skillName}/${name}`);
     if (name !== 'README.md') {
-      // Static contract exception: shipped Skill instructions and subagent briefs are forwarded verbatim to external executors where attack phrasing ("尝试打穿"/"实测破防") triggered cyberPolicy false-positive refusals; behavior test is not suitable because third-party provider content filters cannot be deterministically reproduced offline.
-      assert.doesNotMatch(body, /尝试打穿|实测破防/u, `${skillName}/${name}`);
+      // Static contract exception: shipped Skill instructions and subagent briefs are forwarded verbatim to external executors where attack phrasing ("尝试打穿"/"实测破防"/"破坏面") triggered cyberPolicy false-positive refusals; behavior test is not suitable because third-party provider content filters cannot be deterministically reproduced offline.
+      assert.doesNotMatch(body, /尝试打穿|实测破防|破坏面/u, `${skillName}/${name}`);
       // Static contract exception: raw internal pool/routing config identifiers must not leak into shipped Skill markdown outside AW fragment bindings; behavior test is not suitable because static absence in assembled markdown is not exercised by runtime code.
       assert.doesNotMatch(
         body,
-        /routing(?:Mode|Rules|Scope)|default(?:Pool|Candidates)|(?:arena(?:Judge)?|review|verify)Pool|explicit-only/u,
+        /routing(?:Mode|Rules|Scope)|default(?:Pool|Candidates)|(?:arena(?:Judge)?|adversarialReview|review|verify)Pool|explicit-only/u,
         `${skillName}/${name}`,
       );
     }
@@ -143,16 +143,17 @@ function assertSkillClosure(skillName, files) {
 }
 
 // Test Value Gate: public manifest profile, static assembly capabilities, and fragment bindings are consumed by AW and downstream plugins.
-test('declares the pure-static 16-Skill dev-workflow manifest with verifyPool, reviewPool and static assembly', () => {
+test('declares the pure-static 16-Skill dev-workflow manifest with verifyPool, reviewPool, adversarialReviewPool and static assembly', () => {
   assert.deepEqual(manifest.platforms, platforms);
   assert.deepEqual(manifest.dependencies, ['decision-kit', 'web-feedback', 'human-content', 'agent-subagent', 'agent-orchestrate', 'agent-content-toolkit', 'agent-skill-toolkit']);
-  assert.deepEqual(manifest.interface.capabilities, ['Skills']);
+  assert.equal(manifest.interface.capabilities[0], 'Skills');
+  assert.equal(manifest.interface.capabilities.length, 1);
   assert.equal(manifest.skills, './skills');
   assert.equal(manifest.artifacts, undefined);
   assert.equal(manifest.scripts?.artifacts, undefined);
   assert.equal(manifest.schemaVersion, 4);
   assert.equal(manifest.config.schemaVersion, 5);
-  assert.deepEqual(Object.keys(manifest.config.fields).sort(), ['reviewPool', 'verifyPool']);
+  assert.deepEqual(Object.keys(manifest.config.fields).sort(), ['adversarialReviewPool', 'reviewPool', 'verifyPool']);
   assert.equal(sourceManifest.config.definitions, undefined);
   assert.deepEqual(Object.keys(sourceManifest.config.platforms ?? {}), []);
 
@@ -173,7 +174,11 @@ test('declares the pure-static 16-Skill dev-workflow manifest with verifyPool, r
     poolSummary: { $ref: 'agent-subagent#/config/presentation/summaries/poolSummary' },
     candidateSummary: { $ref: 'agent-subagent#/config/presentation/summaries/candidateSummary' },
   });
-  for (const [fieldName, expectedHint] of [['verifyPool', 'standard'], ['reviewPool', 'strong']]) {
+  for (const [fieldName, expectedHint] of [
+    ['verifyPool', 'standard'],
+    ['reviewPool', 'strong'],
+    ['adversarialReviewPool', 'frontier'],
+  ]) {
     const field = sourceManifest.config.fields[fieldName];
     assert.equal(field.properties.scope.$ref, 'agent-subagent#/config/definitions/poolScope');
     assert.equal(field.properties.candidates.items.$ref, 'agent-subagent#/config/definitions/candidateEntry');
@@ -183,15 +188,16 @@ test('declares the pure-static 16-Skill dev-workflow manifest with verifyPool, r
   }
 
   assert.deepEqual(Object.keys(manifest.fragments).sort(), ['review-adversarial', 'review-independent', 'verify-independent']);
-  for (const [slotName, expectedPoolKey, targetTier] of [
-    ['verify-independent', 'verifyPool', 'standard'],
-    ['review-independent', 'reviewPool', 'strong'],
-    ['review-adversarial', 'reviewPool', 'frontier'],
+  for (const [slotName, expectedConfigKeys, expectedPoolKey, expectedFallbackPoolKey, targetTier] of [
+    ['verify-independent', ['verifyPool'], 'verifyPool', undefined, 'standard'],
+    ['review-independent', ['reviewPool'], 'reviewPool', undefined, 'strong'],
+    ['review-adversarial', ['adversarialReviewPool', 'reviewPool'], 'adversarialReviewPool', 'reviewPool', 'frontier'],
   ]) {
     assert.equal(manifest.fragments[slotName].plugin, 'agent-subagent');
     assert.equal(manifest.fragments[slotName].provider, 'candidate-pool');
-    assert.deepEqual(manifest.fragments[slotName].configKeys, [expectedPoolKey]);
+    assert.deepEqual(manifest.fragments[slotName].configKeys, expectedConfigKeys);
     assert.equal(manifest.fragments[slotName].params.poolKey, expectedPoolKey);
+    assert.equal(manifest.fragments[slotName].params.fallbackPoolKey, expectedFallbackPoolKey);
     assert.equal(manifest.fragments[slotName].params.targetTier, targetTier);
   }
   for (const unused of [
@@ -407,6 +413,13 @@ if (isBuiltBundle) {
       assert.ok(outputs['dev-review']['SKILL.md'].includes('{{aw.fragment:review-independent}}'));
       assert.ok(outputs['dev-review']['references/adversarial-interrogate.md'].includes('{{aw.fragment:review-adversarial}}'));
       assert.ok(Object.hasOwn(outputs['dev-review'], 'references/code-smells.md'));
+      // Static contract exception: boundary-instructions.md is forwarded verbatim to external/native pure boundary-verification seats and must stay fragment-free and compact so installed user reviewPool useWhen prose never leaks into external execution contexts; behavior test is not suitable because file packaging, placeholder absence, and byte budget are build-time artifact properties.
+      assert.ok(Object.hasOwn(outputs['dev-review'], 'assets/boundary-instructions.md'));
+      assert.ok(!outputs['dev-review']['assets/boundary-instructions.md'].includes('{{aw.fragment:'));
+      assert.ok(
+        Buffer.byteLength(outputs['dev-review']['assets/boundary-instructions.md'], 'utf8') <= 4096,
+        'dev-review assets/boundary-instructions.md must stay <= 4096 UTF-8 bytes',
+      );
       assert.ok(!Object.hasOwn(outputs['dev-retro'], 'references/systemic-hardening.md'));
 
       const feedbackBacklogConsumers = [
@@ -659,6 +672,7 @@ if (isBuiltBundle) {
       const verifySkill = verify['SKILL.md'];
       const reviewSkill = review['SKILL.md'];
       const adversarial = review['references/adversarial-interrogate.md'];
+      const boundaryInstructions = review['assets/boundary-instructions.md'];
 
       // Static contract exception: agents could receive caller-specific verify instructions, carrier-specific repo jargon, obsolete rules, parallel workspace races, or review sections 1–4 missing escalation pointers, R2 handoff inputs, single-family cloning bans, probe isolation, sink/exemption guards, bounded probes, or mutually exclusive triage/escalation fences; behavior test is not suitable because model responses cannot reliably establish prompt structure, prohibitions, or probe caps.
       assert.doesNotMatch(verifySkill, /传入下游 `dev-review`|上游 Ready Gate|物化走查|非免独立验审|或直达交付/u, 'dev-verify must remain caller/carrier-neutral without undefined upstream labels or direct-call early-exit shortcuts');
@@ -677,6 +691,7 @@ if (isBuiltBundle) {
       assert.match(reviewSection1, /沙箱\/权限[^\n]*新增\/扩大/u, 'dev-review section 1 must preserve sandbox/permission and expanded raw-sink escalation boundary');
       assert.match(reviewSection1, /不可逆删除|清理所有权|持久状态迁移/u, 'dev-review section 1 must preserve irreversible-delete/migration high-risk escalation boundary');
       assert.match(reviewSection1, /关键运行时争议[^\n]*references\/adversarial-interrogate\.md/u, 'dev-review section 1 upgrade condition #3 must retain pointer to adversarial-interrogate.md');
+      assert.match(reviewSection1, /assets\/boundary-instructions\.md/u, 'dev-review section 1 must route pure boundary-verification seats to assets/boundary-instructions.md');
       assert.match(reviewSection1, /skill-composition\.md`?\s*及其他命中参考/u, 'dev-review external file channel must retain forwarding of other matching references');
       assert.match(reviewSection1, /仅单模型家族[\s\S]*禁克隆/u, 'dev-review seating table must forbid cloning dual same-model seats');
       assert.match(reviewSection1, /严禁重开 R1 零阻塞未改/u, 'dev-review delegation brief must carry R2 zero-blocking lock for subagents skipping section 1');
@@ -700,10 +715,11 @@ if (isBuiltBundle) {
 
       assert.doesNotMatch(adversarial, /仅单家族时仍保留 \*\*2 席\*\*|Ready Gate/u, 'adversarial-interrogate must remove forced 2-seat single-family cloning and Ready Gate leakage');
       assert.match(adversarial, /高危并轨席 B 优先与席 A 跨家族异构[\s\S]*仅 2 家族/u, 'adversarial-interrogate must resolve 2-family Seat B vs author-family selection priority');
-      assert.match(adversarial, probeBatchCap, 'adversarial-interrogate must cap probe scripts to 3-5 batches');
-      assert.match(adversarial, rootCauseCap, 'adversarial-interrogate must cap probe convergence at first 5 high-risk independent root causes');
+      assert.match(adversarial, /`assets\/boundary-instructions\.md`/u, 'adversarial-interrogate must point to assets/boundary-instructions.md as the sole forwarded instruction file');
+      assert.match(boundaryInstructions, probeBatchCap, 'boundary-instructions must cap probe scripts to 3-5 batches');
+      assert.match(boundaryInstructions, rootCauseCap, 'boundary-instructions must cap probe convergence at first 5 high-risk independent root causes');
+      assert.doesNotMatch(boundaryInstructions, /低概率不报/u, 'boundary-instructions must not suppress low-probability findings');
       assert.match(adversarial, /存活反例与免复跑非阻塞项[\s\S]*不冒充主审已验证反例/u, 'adversarial-interrogate output must separate un-reverified non-blocking items from verified counterexamples');
-      assert.doesNotMatch(adversarial, /低概率不报/u, 'adversarial-interrogate reporter brief must not suppress low-probability findings');
 
       for (const [name, content] of [
         ['dev-workflow/playbooks/implement.md', workflow['playbooks/implement.md']],
