@@ -1367,3 +1367,504 @@ if (process.argv[3] === 'show') {
   const gaps = await fs.readdir(path.join(evidence.directory, 'gaps')).catch(() => []);
   assert.deepEqual(gaps, []);
 });
+
+// Test Value Gate: because Adapter v8 has no reverse ready ACK, a child send_parent
+// call can reach worker bridge/ while worker is awaiting saveBinding in ready (Window B)
+// or before worker reads ready from adapter stdout (Window A). The bridge must stay
+// paused until ready settles, then serve enabled runs and return runClosed on unsupported.
+test('worker holds early child bridge requests until ready settles across saveBinding and stdout races', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const waitMs = windows ? '30000' : '10000';
+  const waitBudgetMs = windows ? 15000 : 5000;
+  const runScenario = async (mode) => {
+    const stateDir = path.join(f.directory, `ready-race-${mode}`);
+    await fs.mkdir(stateDir);
+    const preload = path.join(f.directory, `ready-race-preload-${mode}.mjs`);
+    await fs.writeFile(preload, `
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+if (path.basename(process.argv[1] ?? '') === 'worker.mjs' && process.env.READY_RACE_MODE === 'window-b') {
+  const open = fs.open;
+  let held = false;
+  fs.open = async (target, ...rest) => {
+    if (!held && typeof target === 'string' && path.basename(target).startsWith('binding.json.') && path.basename(path.dirname(target)) !== 'bridge') {
+      held = true;
+      const bridgeDir = path.join(path.dirname(target), 'bridge');
+      const deadline = Date.now() + ${waitBudgetMs};
+      let sawRequest = false;
+      while (Date.now() < deadline) {
+        const entries = await fs.readdir(bridgeDir).catch(() => []);
+        if (entries.some((name) => name.endsWith('.request.json'))) { sawRequest = true; break; }
+        await delay(10);
+      }
+      // Give any unpaused 10ms bridge scanner multiple ticks to race saveBinding.
+      await delay(40);
+      await fs.writeFile(path.join(process.env.READY_RACE_STATE, 'window-b-observed.json'), JSON.stringify({ hit: true, sawRequest }));
+    }
+    return open(target, ...rest);
+  };
+}
+`);
+    const thinAdapter = path.join(f.directory, `ready-race-adapter-${mode}.mjs`);
+    await fs.writeFile(thinAdapter, String.raw`
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import readline from 'node:readline';
+import { spawn } from 'node:child_process';
+
+const mode = process.env.READY_RACE_MODE;
+const stateDir = process.env.READY_RACE_STATE;
+const emit = (frame) => new Promise((resolve, reject) => {
+  process.stdout.write(JSON.stringify({ protocolVersion: 8, ...frame }) + '\n', (error) => (error ? reject(error) : resolve()));
+});
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const waitBridgeRequest = async (bridgeDir) => {
+  const deadline = Date.now() + ${waitBudgetMs};
+  while (Date.now() < deadline) {
+    const entries = await fs.readdir(bridgeDir).catch(() => []);
+    if (entries.some((name) => name.endsWith('.request.json'))) return;
+    await delay(10);
+  }
+  throw new Error('Timed out waiting for bridge request file.');
+};
+
+let mcp, mcpSeq = 0;
+const mcpPending = new Map();
+function startMcp(descriptor) {
+  mcp = spawn(descriptor.command, descriptor.args, { stdio: ['pipe', 'pipe', 'pipe'] });
+  const rl = readline.createInterface({ input: mcp.stdout });
+  rl.on('line', (line) => {
+    const msg = JSON.parse(line);
+    const pending = mcpPending.get(msg.id);
+    if (pending) { mcpPending.delete(msg.id); pending.resolve(msg); }
+  });
+}
+function callMcp(method, params) {
+  const id = ++mcpSeq;
+  return new Promise((resolve, reject) => {
+    mcpPending.set(id, { resolve, reject });
+    mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+}
+async function stopMcp() {
+  if (!mcp) return;
+  const closed = new Promise((resolve) => mcp.once('close', resolve));
+  mcp.stdin.end();
+  await closed;
+}
+
+const lines = readline.createInterface({ input: process.stdin });
+lines.on('line', (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type === 'start') {
+    void (async () => {
+      const comm = frame.runtime.communication;
+      const bridgeDir = path.dirname(comm.mcpServer.args[2]);
+      startMcp(comm.mcpServer);
+      await callMcp('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'ready-race', version: '1.0.0' } });
+      const readyFrame = {
+        type: 'ready',
+        initialization: {
+          environment: { status: 'available' },
+          capabilities: {
+            communication: mode === 'unsupported'
+              ? { status: 'unsupported' }
+              : { status: 'enabled', transport: 'mcp', passiveDelivery: 'none' },
+            resume: { status: 'unsupported' },
+            recovery: { status: 'unsupported' },
+          },
+        },
+      };
+      let sent;
+      if (mode === 'window-b') {
+        await emit(readyFrame);
+        sent = await callMcp('tools/call', { name: 'send_parent', arguments: { text: 'Question during saveBinding.' } });
+      } else {
+        let settledBeforeReady = false;
+        const sentPromise = callMcp('tools/call', { name: 'send_parent', arguments: { text: 'Question before ready reaches stdout.' } });
+        void sentPromise.then(() => { settledBeforeReady = true; });
+        await waitBridgeRequest(bridgeDir);
+        await delay(40);
+        await fs.writeFile(path.join(stateDir, 'settled-before-ready.json'), JSON.stringify({ settledBeforeReady }));
+        await emit(readyFrame);
+        sent = await sentPromise;
+      }
+      if (mode === 'unsupported') {
+        if (!sent.result?.isError || !/^code: runClosed$/m.test(sent.result.content?.[0]?.text ?? '')) {
+          throw new Error('Expected runClosed on unsupported communication, got: ' + JSON.stringify(sent));
+        }
+      } else if (sent.result?.isError) {
+        throw new Error('send_parent failed: ' + JSON.stringify(sent));
+      }
+      await stopMcp();
+      await emit({ type: 'closing', reason: 'completed' });
+      await emit({
+        type: 'result',
+        state: 'completed',
+        generationStarted: true,
+        backendExitCode: 0,
+        text: 'Completed after ' + mode,
+      });
+      process.exit(0);
+    })().catch(async (error) => {
+      await fs.writeFile(path.join(stateDir, 'adapter-error.txt'), String(error?.stack ?? error)).catch(() => {});
+      process.stderr.write(String(error?.stack ?? error) + '\n');
+      await stopMcp().catch(() => {});
+      process.exit(1);
+    });
+  } else if (frame.type === 'stop') {
+    process.exit(0);
+  }
+});
+`);
+    const cliEntry = path.join(f.directory, `ready-race-host-${mode}.mjs`);
+    const descriptor = adapterDescriptor(f.directory);
+    const host = { schemaVersion: 1, nodeExecutable: process.execPath, cliEntry, awHome: f.directory };
+    await fs.writeFile(cliEntry, `import { pathToFileURL } from 'node:url';
+if (process.argv[3] === 'show') {
+  console.log(JSON.stringify({ schemaVersion: 2, command: 'command.show', status: 'success', data: { commands: [${JSON.stringify(descriptor)}], packages: [], changes: [] }, diagnostics: [], nextActions: [] }));
+} else {
+  process.argv.length = 2;
+  await import(${JSON.stringify(pathToFileURL(thinAdapter).href)});
+}
+`);
+    f.snapshot.values.subagentCommands = [{ key: 'fixture', ...pluginBinding }];
+    await f.save();
+    const env = {
+      AW_COMMAND_HOST: JSON.stringify(host),
+      READY_RACE_MODE: mode,
+      READY_RACE_STATE: stateDir,
+      NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+    };
+    const started = await f.run({}, { env, extra: ['--wait-ms', waitMs] });
+    const adapterErr = await fs.readFile(path.join(stateDir, 'adapter-error.txt'), 'utf8').catch(() => '');
+    assert.equal(started.code, 0, `${mode}: ${started.stdout}\n${started.stderr}\n${adapterErr}`);
+    assert.equal(field(started.stdout, 'state'), 'completed');
+    assert.deepEqual(blocks(started.stdout, 'FINAL'), [`Completed after ${mode}`]);
+    const evidence = await f.stopped(started.run);
+    const read = await f.command(['read', '--run', started.run], { env });
+    successful(read, 'read');
+    if (mode === 'unsupported') {
+      const before = JSON.parse(await fs.readFile(path.join(stateDir, 'settled-before-ready.json'), 'utf8'));
+      assert.equal(before.settledBeforeReady, false);
+      assert.equal(field(read.stdout, 'communication'), 'unsupported');
+      assert.deepEqual(blocks(read.stdout, 'MESSAGE'), []);
+    } else {
+      const expectedMessage = mode === 'window-b' ? 'Question during saveBinding.' : 'Question before ready reaches stdout.';
+      assert.deepEqual(blocks(read.stdout, 'MESSAGE'), [expectedMessage]);
+      if (mode === 'window-b') {
+        const observed = JSON.parse(await fs.readFile(path.join(stateDir, 'window-b-observed.json'), 'utf8'));
+        assert.deepEqual(observed, { hit: true, sawRequest: true });
+      }
+      if (mode === 'window-a') {
+        const before = JSON.parse(await fs.readFile(path.join(stateDir, 'settled-before-ready.json'), 'utf8'));
+        assert.equal(before.settledBeforeReady, false);
+      }
+    }
+    assert.equal(await fs.stat(path.join(evidence.directory, 'bridge')).catch(() => null), null);
+  };
+
+  await runScenario('window-b');
+  await runScenario('window-a');
+  await runScenario('unsupported');
+});
+
+// Test Value Gate: if an adapter exits immediately after emitting ready while a
+// descendant still holds stdio open (exited=true, closed=false), worker must not
+// activate the paused bridge, accept queued send_parent, or wake run --wait-ms
+// as state=running awaiting_parent=true.
+test('worker does not activate paused bridge when adapter has exited with inherited pipes still open', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const waitMs = windows ? '30000' : '8000';
+  const waitBudgetMs = windows ? 15000 : 5000;
+  const receiveTimeoutMs = windows ? '30000' : '10000';
+  const stateDir = path.join(f.directory, 'exited-before-activate');
+  await fs.mkdir(stateDir);
+  const preload = path.join(f.directory, 'exited-ready-preload.mjs');
+  await fs.writeFile(preload, `
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+if (path.basename(process.argv[1] ?? '') === 'worker.mjs') {
+  const open = fs.open;
+  let held = false;
+  fs.open = async (target, ...rest) => {
+    if (!held && typeof target === 'string' && path.basename(target).startsWith('binding.json.') && path.basename(path.dirname(target)) !== 'bridge') {
+      held = true;
+      const stateDir = process.env.EXITED_RACE_STATE;
+      const deadline = Date.now() + ${waitBudgetMs};
+      let adapterDead = false;
+      while (Date.now() < deadline) {
+        const raw = await fs.readFile(path.join(stateDir, 'adapter-pid.txt'), 'utf8').catch(() => '');
+        const pid = Number(raw.trim());
+        if (Number.isSafeInteger(pid) && pid > 0) {
+          try { process.kill(pid, 0); }
+          catch (error) { if (error.code === 'ESRCH') { adapterDead = true; break; } }
+        }
+        await delay(10);
+      }
+      // Allow child exit event delivery before saveBinding finishes.
+      await delay(process.platform === 'win32' ? 100 : 30);
+      await fs.writeFile(path.join(stateDir, 'exited-observed.json'), JSON.stringify({ hit: true, adapterDead }));
+    }
+    return open(target, ...rest);
+  };
+}
+`);
+  const adapterFile = path.join(f.directory, 'exited-ready-adapter.mjs');
+  await fs.writeFile(adapterFile, String.raw`
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import readline from 'node:readline';
+import { spawn } from 'node:child_process';
+
+const stateDir = process.env.EXITED_RACE_STATE;
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const writeAtomic = async (name, content) => {
+  const temp = path.join(stateDir, name + '.tmp');
+  await fs.writeFile(temp, content);
+  await fs.rename(temp, path.join(stateDir, name));
+};
+const emit = (frame) => new Promise((resolve, reject) => {
+  process.stdout.write(JSON.stringify({ protocolVersion: 8, ...frame }) + '\n', (error) => (error ? reject(error) : resolve()));
+});
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type !== 'start') return;
+  void (async () => {
+    const comm = frame.runtime.communication;
+    const bridgeDir = path.dirname(comm.script.args[2]);
+    // Keep stderr pipe open in a short-lived descendant on POSIX so exit precedes close.
+    if (process.platform !== 'win32') {
+      spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { stdio: ['ignore', 'ignore', 2], windowsHide: true }).unref();
+    }
+    await writeAtomic('bridge-script.json', JSON.stringify(comm.script));
+    const deadline = Date.now() + ${waitBudgetMs};
+    while (Date.now() < deadline && (await fs.readdir(bridgeDir).catch(() => [])).filter((name) => name.endsWith('.request.json')).length < 2) {
+      await delay(5);
+    }
+    await emit({
+      type: 'ready',
+      initialization: {
+        environment: { status: 'available' },
+        capabilities: {
+          communication: { status: 'enabled', transport: 'mcp', passiveDelivery: 'none' },
+          resume: { status: 'unsupported' },
+          recovery: { status: 'unsupported' },
+        },
+      },
+    });
+    await writeAtomic('adapter-pid.txt', String(process.pid));
+    process.exit(1);
+  })();
+});
+`);
+  const cliEntry = path.join(f.directory, 'exited-ready-host.mjs');
+  const descriptor = adapterDescriptor(f.directory);
+  const host = { schemaVersion: 1, nodeExecutable: process.execPath, cliEntry, awHome: f.directory };
+  await fs.writeFile(cliEntry, `import { pathToFileURL } from 'node:url';
+if (process.argv[3] === 'show') {
+  console.log(JSON.stringify({ schemaVersion: 2, command: 'command.show', status: 'success', data: { commands: [${JSON.stringify(descriptor)}], packages: [], changes: [] }, diagnostics: [], nextActions: [] }));
+} else {
+  process.argv.length = 2;
+  await import(${JSON.stringify(pathToFileURL(adapterFile).href)});
+}
+`);
+  f.snapshot.values.subagentCommands = [{ key: 'fixture', ...pluginBinding }];
+  await f.save();
+  const env = {
+    AW_COMMAND_HOST: JSON.stringify(host),
+    EXITED_RACE_STATE: stateDir,
+    NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+  };
+  const startedPromise = f.run({}, { env, extra: ['--wait-ms', waitMs] });
+  const script = await eventually(
+    async () => JSON.parse(await fs.readFile(path.join(stateDir, 'bridge-script.json'), 'utf8')),
+    'adapter bridge script',
+  );
+  const spawnTool = (toolArgs) => {
+    const child = spawn(script.command, [...script.args, ...toolArgs], {
+      cwd: f.workspace, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+    });
+    t.after(() => { if (child.exitCode === null) child.kill(); });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    return new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', (code) => resolve({ code, stdout, stderr }));
+    });
+  };
+  const sendDone = spawnTool(['send', '--text', 'ghost-after-exit']);
+  const recvDone = spawnTool(['receive', '--timeout-ms', receiveTimeoutMs]);
+  const started = await startedPromise;
+  assert.equal(started.code, 1, started.stdout + started.stderr);
+  assert.equal(field(started.stdout, 'state'), 'unknown');
+  assert.equal(field(started.stdout, 'code'), 'adapterExitNonzero');
+  assert.equal(field(started.stdout, 'awaiting_parent'), undefined);
+  const observed = JSON.parse(await fs.readFile(path.join(stateDir, 'exited-observed.json'), 'utf8'));
+  assert.deepEqual(observed, { hit: true, adapterDead: true });
+  const evidence = await f.stopped(started.run);
+  assert.equal(evidence.result.state, 'unknown');
+  assert.equal(evidence.result.code, 'adapterExitNonzero');
+  assert.deepEqual(await fs.readdir(path.join(evidence.directory, 'events')).catch(() => []), []);
+  assert.equal(await fs.stat(path.join(evidence.directory, 'bridge')).catch(() => null), null);
+  const [sendRes, recvRes] = await Promise.all([sendDone, recvDone]);
+  assert.equal(sendRes.code, 1, sendRes.stdout + sendRes.stderr);
+  assert.match(sendRes.stdout.trim(), /^send_parent: error\ncode: runClosed/m);
+  assert.equal(recvRes.code, 0, recvRes.stdout + recvRes.stderr);
+  assert.equal(recvRes.stdout.trim(), 'receive_parent: closed');
+});
+
+// Test Value Gate: if an in-turn adapter exits while worker flushOutbox() is
+// persisting outbox phase='writing' and a receive tool is waiting, worker must
+// close the bridge synchronously on exit so receive gets closed and the parent
+// input is preserved in gaps/ as notSubmitted/runClosed rather than delivered.
+test('worker closes bridge on adapter exit during in-flight flushOutbox writing without delivering to receive', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const waitBudgetMs = windows ? 15000 : 5000;
+  const receiveTimeoutMs = windows ? '30000' : '10000';
+  const stateDir = path.join(f.directory, 'exit-during-flush-writing');
+  await fs.mkdir(stateDir);
+  const preload = path.join(f.directory, 'exit-during-flush-preload.mjs');
+  await fs.writeFile(preload, `
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+if (path.basename(process.argv[1] ?? '') === 'worker.mjs') {
+  const open = fs.open;
+  let held = false;
+  fs.open = async (target, ...rest) => {
+    if (!held && typeof target === 'string' && path.basename(path.dirname(target)) === 'outbox' && path.basename(target).endsWith('.tmp')) {
+      held = true;
+      const stateDir = process.env.EXIT_FLUSH_STATE;
+      const flagTmp = path.join(stateDir, 'flush-writing-started.tmp');
+      await fs.writeFile(flagTmp, '');
+      await fs.rename(flagTmp, path.join(stateDir, 'flush-writing-started'));
+      const deadline = Date.now() + ${waitBudgetMs};
+      let adapterDead = false;
+      while (Date.now() < deadline) {
+        const raw = await fs.readFile(path.join(stateDir, 'adapter-pid.txt'), 'utf8').catch(() => '');
+        const pid = Number(raw.trim());
+        if (Number.isSafeInteger(pid) && pid > 0) {
+          try { process.kill(pid, 0); }
+          catch (error) { if (error.code === 'ESRCH') { adapterDead = true; break; } }
+        }
+        await delay(10);
+      }
+      // Allow child exit event delivery before atomicJson(phase: 'writing') completes.
+      await delay(process.platform === 'win32' ? 100 : 30);
+      await fs.writeFile(path.join(stateDir, 'flush-exit-observed.json'), JSON.stringify({ hit: true, adapterDead }));
+    }
+    return open(target, ...rest);
+  };
+}
+`);
+  const adapterFile = path.join(f.directory, 'exit-during-flush-adapter.mjs');
+  await fs.writeFile(adapterFile, String.raw`
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import readline from 'node:readline';
+import { spawn } from 'node:child_process';
+
+const stateDir = process.env.EXIT_FLUSH_STATE;
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const writeAtomic = async (name, content) => {
+  const temp = path.join(stateDir, name + '.tmp');
+  await fs.writeFile(temp, content);
+  await fs.rename(temp, path.join(stateDir, name));
+};
+const emit = (frame) => new Promise((resolve, reject) => {
+  process.stdout.write(JSON.stringify({ protocolVersion: 8, ...frame }) + '\n', (error) => (error ? reject(error) : resolve()));
+});
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type !== 'start') return;
+  void (async () => {
+    await writeAtomic('bridge-script.json', JSON.stringify(frame.runtime.communication.script));
+    await emit({
+      type: 'ready',
+      initialization: {
+        environment: { status: 'available' },
+        capabilities: {
+          communication: { status: 'enabled', transport: 'mcp', passiveDelivery: 'in-turn' },
+          resume: { status: 'unsupported' },
+          recovery: { status: 'unsupported' },
+        },
+      },
+    });
+    const deadline = Date.now() + ${waitBudgetMs};
+    while (Date.now() < deadline && !await fs.stat(path.join(stateDir, 'flush-writing-started')).catch(() => null)) {
+      await delay(5);
+    }
+    if (process.platform !== 'win32') {
+      spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { stdio: ['ignore', 'ignore', 2], windowsHide: true }).unref();
+    }
+    await writeAtomic('adapter-pid.txt', String(process.pid));
+    process.exit(1);
+  })();
+});
+`);
+  const cliEntry = path.join(f.directory, 'exit-during-flush-host.mjs');
+  const descriptor = adapterDescriptor(f.directory);
+  const host = { schemaVersion: 1, nodeExecutable: process.execPath, cliEntry, awHome: f.directory };
+  await fs.writeFile(cliEntry, `import { pathToFileURL } from 'node:url';
+if (process.argv[3] === 'show') {
+  console.log(JSON.stringify({ schemaVersion: 2, command: 'command.show', status: 'success', data: { commands: [${JSON.stringify(descriptor)}], packages: [], changes: [] }, diagnostics: [], nextActions: [] }));
+} else {
+  process.argv.length = 2;
+  await import(${JSON.stringify(pathToFileURL(adapterFile).href)});
+}
+`);
+  f.snapshot.values.subagentCommands = [{ key: 'fixture', ...pluginBinding }];
+  await f.save();
+  const env = {
+    AW_COMMAND_HOST: JSON.stringify(host),
+    EXIT_FLUSH_STATE: stateDir,
+    NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+  };
+  const started = await f.run({}, { env });
+  successful(started, 'run');
+  await eventually(async () => (await f.evidence(started.run)).snapshot.ready, 'worker ready');
+  const script = await eventually(
+    async () => JSON.parse(await fs.readFile(path.join(stateDir, 'bridge-script.json'), 'utf8')),
+    'adapter bridge script',
+  );
+  const recvChild = spawn(script.command, [...script.args, 'receive', '--timeout-ms', receiveTimeoutMs], {
+    cwd: f.workspace, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  t.after(() => { if (recvChild.exitCode === null) recvChild.kill(); });
+  let recvStdout = '';
+  let recvStderr = '';
+  recvChild.stdout.on('data', (chunk) => { recvStdout += chunk; });
+  recvChild.stderr.on('data', (chunk) => { recvStderr += chunk; });
+  const recvDone = new Promise((resolve, reject) => {
+    recvChild.once('error', reject);
+    recvChild.once('close', (code) => resolve({ code, stdout: recvStdout, stderr: recvStderr }));
+  });
+  await eventually(
+    async () => (await f.evidence(started.run)).snapshot.awaitingParent === true,
+    'worker awaiting parent on receive',
+  );
+  successful(await f.command(['send', '--run', started.run, '--text', 'Parent reply during adapter exit.']), 'send');
+  const evidence = await f.stopped(started.run);
+  const recvRes = await recvDone;
+  const observed = JSON.parse(await fs.readFile(path.join(stateDir, 'flush-exit-observed.json'), 'utf8'));
+  assert.deepEqual(observed, { hit: true, adapterDead: true });
+  assert.equal(recvRes.code, 0, recvRes.stdout + recvRes.stderr);
+  assert.equal(recvRes.stdout.trim(), 'receive_parent: closed');
+  assert.equal(evidence.result.state, 'unknown');
+  assert.equal(evidence.result.code, 'adapterExitNonzero');
+  assert.equal(evidence.snapshot.awaitingParent, false);
+  const gapsDir = path.join(evidence.directory, 'gaps');
+  const gapFiles = (await fs.readdir(gapsDir).catch(() => [])).sort();
+  const gaps = await Promise.all(gapFiles.map(async (name) => JSON.parse(await fs.readFile(path.join(gapsDir, name), 'utf8'))));
+  assert.equal(gaps.length, 1);
+  assert.equal(gaps[0].status, 'notSubmitted');
+  assert.equal(gaps[0].code, 'runClosed');
+  assert.equal(gaps[0].text, 'Parent reply during adapter exit.');
+  assert.deepEqual(await fs.readdir(path.join(evidence.directory, 'outbox')).catch(() => []), []);
+  assert.equal(await fs.stat(path.join(evidence.directory, 'bridge')).catch(() => null), null);
+});

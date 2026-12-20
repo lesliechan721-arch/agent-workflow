@@ -118,7 +118,7 @@ export async function runWorker(directory, { localStopTimeoutMs = DEFAULT_LOCAL_
       }));
       await fs.unlink(path.join(directory, 'outbox', name)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
       // A passive delivery can overlap a new explicit receive call.
-      if (!adapterClosing() && !stopReason && bridge.isAwaitingParent()) await state(undefined, { awaitingParent: true });
+      if (!adapterClosing() && !stopReason && !exited && bridge.isAwaitingParent()) await state(undefined, { awaitingParent: true });
     } else {
       await saveGap(run, name, input, delivery.status, delivery.code, delivery.message ? sanitize(delivery.message) : undefined);
       await event({ type: 'delivery', gap: name });
@@ -126,7 +126,7 @@ export async function runWorker(directory, { localStopTimeoutMs = DEFAULT_LOCAL_
     outboxInFlight.delete(name);
   };
   const flushOutbox = async () => {
-    if (!bridge || stopReason || draining || adapterClosing() || !ready || !communicationEnabled) return;
+    if (!bridge || stopReason || draining || adapterClosing() || exited || !ready || !communicationEnabled) return;
     const names = await recordFiles(run, 'outbox');
     for (const name of names) {
       if (outboxInFlight.has(name)) continue;
@@ -324,9 +324,11 @@ export async function runWorker(directory, { localStopTimeoutMs = DEFAULT_LOCAL_
       passiveDelivery = communicationEnabled ? comm.passiveDelivery : 'none';
       if (!communicationEnabled) void closeBridge('completed');
       readyDiagnostics = frame.diagnostics ? sanitizeDiagnostics(frame.diagnostics, prepared.environment, prepared.secretValues) : undefined;
-      await state(stopReason ? 'closing' : 'running', { ready: true, initialization: frame.initialization,
+      await state(stopReason || exited ? 'closing' : 'running', { ready: true, initialization: frame.initialization,
         resume: frame.initialization.capabilities.resume.status,
         ...(readyDiagnostics ? { diagnostics: summarizeDiagnostics(readyDiagnostics) } : {}) });
+      if (communicationEnabled && !stopReason && !draining && !adapterClosing() && !exited && !closed) bridge?.activate();
+      else if (exited) void closeBridge(adapterClosing() ? 'completed' : 'error');
     } else if (frame.type === 'message') {
       await recordChildMessage(frame.text);
     } else if (frame.type === 'delivery') {
@@ -391,13 +393,14 @@ export async function runWorker(directory, { localStopTimeoutMs = DEFAULT_LOCAL_
       bridge = await createChildBridge({
         directory: path.join(directory, 'bridge'),
         deadlineAt,
+        startPaused: true,
         executables: {
           command: process.execPath,
           messageScript: path.join(prepared.resourceRoot, 'scripts/message.mjs'),
           mcpScript: path.join(prepared.resourceRoot, 'scripts/message-mcp.mjs'),
         },
         emitParentMessage: async (text) => {
-          if (!ready || !communicationEnabled || draining || adapterClosing() || stopReason) {
+          if (!ready || !communicationEnabled || draining || adapterClosing() || stopReason || exited) {
             fail('runClosed', 'The parent channel is closed.');
           }
           await confirmPendingTurnBoundaryDelivery();
@@ -407,13 +410,13 @@ export async function runWorker(directory, { localStopTimeoutMs = DEFAULT_LOCAL_
         onAwaitingParentChange: (awaitingParent) => {
           const publish = async () => {
             if (awaitingParent) await confirmPendingTurnBoundaryDelivery();
-            await state(undefined, { awaitingParent: !adapterClosing() && !stopReason && bridge.isAwaitingParent() });
+            await state(undefined, { awaitingParent: !adapterClosing() && !stopReason && !exited && bridge.isAwaitingParent() });
           };
           void publish().catch((error) => markFault('runStateUnavailable', error));
         },
         onReceiveDelivered: (id) => outboxSettleById.get(id),
         canSubmitInput: () => {
-          if (!ready || !communicationEnabled || draining || adapterClosing() || stopReason) return false;
+          if (!ready || !communicationEnabled || draining || adapterClosing() || stopReason || exited) return false;
           if (passiveDelivery === 'in-turn') return true;
           if (passiveDelivery === 'turn-boundary') return adapterIdle;
           return false;
@@ -451,7 +454,10 @@ export async function runWorker(directory, { localStopTimeoutMs = DEFAULT_LOCAL_
       else if (!readyFrameSeen && prepared.adapter === 'plugin') startupStderr.push(bytes);
     });
     child.once('error', () => markFault('adapterStartFailed'));
-    child.once('exit', (code) => { exited = true; adapterExitCode = code; stoppingAt ??= Date.now(); });
+    child.once('exit', (code) => {
+      exited = true; adapterExitCode = code; stoppingAt ??= Date.now();
+      void closeBridge(stopReason === 'channelError' || fault ? 'error' : stopReason ? 'cancelled' : adapterClosing() ? 'completed' : 'error');
+    });
     child.once('close', () => { closed = true; });
     const identity = await child.identityReady;
     if (identity) run.meta.processes = [identity];
@@ -471,7 +477,7 @@ export async function runWorker(directory, { localStopTimeoutMs = DEFAULT_LOCAL_
         await state('closing', { awaitingParent: false });
         if (!exited && !candidate) writeFrame({ protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'stop', reason: stopReason }).catch(() => markFault('adapterInputClosed'));
       }
-      if (!stopReason && snapshot.state === 'running' && communicationEnabled && !draining) {
+      if (!stopReason && !exited && snapshot.state === 'running' && communicationEnabled && !draining) {
         // Idle handling also flushes the outbox. Serialize both scans before either can claim the same record.
         const polled = writes.then(async () => {
           await flushOutbox();

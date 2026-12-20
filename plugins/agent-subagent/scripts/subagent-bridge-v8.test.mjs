@@ -480,3 +480,140 @@ test('child MCP rejects the removed send-only flag before reading input', async 
   const stdin = { [Symbol.asyncIterator]() { assert.fail('Invalid MCP arguments must not read input.'); } };
   await assert.rejects(runMessageMcp(['--bridge', path.join(os.tmpdir(), 'unused-aw-child-binding.json'), '--send-only'], { stdin }), { code: 'invalidArguments' });
 });
+
+// Test Value Gate: paused child bridges must hold early send/receive requests without
+// invoking handlers until activate(), remain idempotent across repeated/post-close
+// activate() calls, and settle paused callers as closed when closed before activation.
+test('paused child bridge defers request handling until activate and closes paused callers cleanly', async (t) => {
+  await assert.rejects(
+    fixture(t, { startPaused: 'yes' }),
+    { code: 'bridgeInvalid' },
+  );
+
+  const f = await fixture(t, { startPaused: true });
+  let sendSettled = false;
+  const earlySend = f.invoke('send', { text: 'held while paused' }).then((result) => {
+    sendSettled = true;
+    return result;
+  });
+  await until(async () => (await fs.readdir(path.dirname(f.bindingFile))).some((name) => name.endsWith('.request.json')), windows ? 10000 : 3000);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(sendSettled, false);
+  assert.deepEqual(f.messages, []);
+
+  f.bridge.activate();
+  f.bridge.activate();
+  assert.deepEqual(await earlySend, { outcome: 'submitted' });
+  assert.deepEqual(f.messages, ['held while paused']);
+
+  await f.bridge.close('completed');
+  f.bridge.activate();
+  assert.deepEqual(await f.invoke('send', { text: 'after close' }), { outcome: 'error', code: 'runClosed', message: 'The run is closed.' });
+
+  const closedWhilePaused = await fixture(t, { startPaused: true });
+  let pausedSendSettled = false;
+  let pausedReceiveSettled = false;
+  const pausedSend = closedWhilePaused.invoke('send', { text: 'never activated' }).then((result) => {
+    pausedSendSettled = true;
+    return result;
+  });
+  const pausedReceive = closedWhilePaused.invoke('receive', { timeoutMs: 30000 }).then((result) => {
+    pausedReceiveSettled = true;
+    return result;
+  });
+  await until(async () => (await fs.readdir(path.dirname(closedWhilePaused.bindingFile))).filter((name) => name.endsWith('.request.json')).length === 2, windows ? 10000 : 3000);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(pausedSendSettled, false);
+  assert.equal(pausedReceiveSettled, false);
+  assert.equal(closedWhilePaused.bridge.isAwaitingParent(), false);
+
+  await closedWhilePaused.bridge.close('completed');
+  assert.deepEqual(await pausedSend, { outcome: 'error', code: 'runClosed', message: 'The run is closed.' });
+  assert.deepEqual(await pausedReceive, { outcome: 'closed' });
+  assert.deepEqual(closedWhilePaused.messages, []);
+  assert.equal(await fs.stat(path.dirname(closedWhilePaused.bindingFile)).catch(() => null), null);
+
+  // Paused receive waits until activate() and then receives queued parent input;
+  // passive submitInput stays blocked while paused and runs only after activation.
+  const passiveSubmitted = [];
+  const activatedReceive = await fixture(t, {
+    startPaused: true,
+    submitInput: async (message) => { passiveSubmitted.push(message.text); return { status: 'submitted' }; },
+  });
+  let pausedRecvSettled = false;
+  const waitingReceive = activatedReceive.invoke('receive', { timeoutMs: 30000 }).then((result) => {
+    pausedRecvSettled = true;
+    return result;
+  });
+  await until(async () => (await fs.readdir(path.dirname(activatedReceive.bindingFile))).some((name) => name.endsWith('.request.json')), windows ? 10000 : 3000);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(pausedRecvSettled, false);
+  assert.equal(activatedReceive.bridge.isAwaitingParent(), false);
+  activatedReceive.bridge.activate();
+  await until(() => activatedReceive.bridge.isAwaitingParent(), windows ? 10000 : 3000);
+  const deliveredToReceive = activatedReceive.bridge.acceptInput({ id: id(1), text: 'reply after activate' });
+  assert.deepEqual(await waitingReceive, { outcome: 'received', text: 'reply after activate' });
+  assert.deepEqual(await deliveredToReceive, { status: 'submitted' });
+  assert.deepEqual(passiveSubmitted, []);
+  await activatedReceive.bridge.close('completed');
+
+  const pausedPassive = await fixture(t, {
+    startPaused: true,
+    submitInput: async (message) => { passiveSubmitted.push(message.text); return { status: 'submitted' }; },
+  });
+  const passiveWhilePaused = pausedPassive.bridge.acceptInput({ id: id(2), text: 'deferred passive' });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.deepEqual(passiveSubmitted, []);
+  pausedPassive.bridge.activate();
+  assert.deepEqual(await passiveWhilePaused, { status: 'submitted' });
+  assert.deepEqual(passiveSubmitted, ['deferred passive']);
+  await pausedPassive.bridge.close('completed');
+
+  // Deadline expiring while paused settles waiting callers and cleans up bridge/.
+  const deadlineWhilePaused = await fixture(t, { startPaused: true, deadlineAt: Date.now() + 80 });
+  const expiringSend = deadlineWhilePaused.invoke('send', { text: 'expires while paused' });
+  const expiringReceive = deadlineWhilePaused.invoke('receive', { timeoutMs: 30000 });
+  assert.deepEqual(await expiringSend, { outcome: 'error', code: 'runClosed', message: 'The run is closed.' });
+  assert.deepEqual(await expiringReceive, { outcome: 'closed' });
+  await deadlineWhilePaused.observation.wait('bridgeClosed');
+  assert.equal(await fs.stat(path.dirname(deadlineWhilePaused.bindingFile)).catch(() => null), null);
+
+  // Interleaving activate() and close() while fs.readdir is in flight must not
+  // spawn handleRequest() or emit post-close events after close() resolves.
+  const closeRace = await fixture(t, { startPaused: true });
+  const raceDir = path.dirname(closeRace.bindingFile);
+  const racingSend = closeRace.invoke('send', { text: 'activate-close-race' });
+  await until(async () => (await fs.readdir(raceDir)).some((name) => name.endsWith('.request.json')), windows ? 10000 : 3000);
+  const origReaddir = fs.readdir;
+  let held = false; let releaseScan; let scanEntered;
+  const entered = new Promise((resolve) => { scanEntered = resolve; });
+  const raceEvents = [];
+  const stopRaceWatch = closeRace.observation.listen((event) => { raceEvents.push(event.phase); });
+  fs.readdir = async (target, opts) => {
+    if (!held && target === raceDir) {
+      held = true;
+      const nodes = await origReaddir(target, opts);
+      scanEntered();
+      await new Promise((resolve) => { releaseScan = resolve; });
+      return nodes;
+    }
+    return origReaddir(target, opts);
+  };
+  try {
+    closeRace.bridge.activate();
+    await entered;
+    const closing = closeRace.bridge.close('completed');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    releaseScan();
+    await closing;
+    assert.deepEqual(await racingSend, { outcome: 'error', code: 'runClosed', message: 'The run is closed.' });
+    const countAtClose = raceEvents.length;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.deepEqual(raceEvents.slice(countAtClose), []);
+    assert.equal(raceEvents.includes('requestVerified'), false);
+    assert.equal(raceEvents.includes('requestFailed'), false);
+  } finally {
+    fs.readdir = origReaddir;
+    stopRaceWatch();
+  }
+});
