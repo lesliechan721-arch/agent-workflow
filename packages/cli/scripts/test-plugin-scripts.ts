@@ -122,21 +122,23 @@ interface NodeTestResult {
 const NODE_RUNTIME_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
 const REPO_ROOT_ENV = 'AW_PLUGIN_TEST_REPO_ROOT';
 const TEST_PLATFORM_ORDER: readonly PlatformTarget[] = ['codex', 'claude'];
-// CI shard -> sorted Node file shard. Source: 4 successful main Windows CI runs
-// 50263901107@1 (eb9593222d50cfbc04aba70e19e4a25c46e482ff), 50238561438@1,
-// 50113232697@1, 50092247601@1
-// https://github.com/lesliechan721-arch/agent-workflow/actions/runs/50263901107
-// Estimate each plugin/node-shard from median complete AW_PLUGIN_TEST.elapsedMs
-// across the 4 runs. With ~162s pack smoke moved to shard 2 (alongside the
-// lightest agent-subagent node shard 2/3 at ~185s), mapping the 2-file plugins
-// ([1, 3, 2]) off shard 2 and git-toolkit ([3, 2, 1]) to shard 3 predicts
-// 346/347/333s rather than 505/207/313s (test execution + pack smoke, not
-// end-to-end job wall-time). dev-workflow stays on default shard 1/3.
+// CI shard -> sorted Node file shard. Source: 5 successful post-Wave-1 main Windows CI runs
+// 50502420917@1 (b3ba714c91235b4e8c286f2e34f27609f35ad2c9), 50511136975@1,
+// 50515130572@1, 50632763957@1, 50640861294@1 (665711273a56aeb9e34ea806016f2e7c7fed6c40)
+// https://github.com/lesliechan721-arch/agent-workflow/actions/runs/50640861294
+// Estimate each plugin/node-shard from median complete AW_PLUGIN_TEST elapsedMs
+// (full API job logs across native+portable backends) over the 5 runs. Placing
+// the lightest agent-subagent node shard 1/3 (~187s) on shard 2 alongside ~162s
+// pack smoke, keeping agent-subagent node shard 3/3 (~193s) on shard 3 alongside
+// ~114s eval_suite, and moving agent-subagent node shard 2/3 (~212s) + default
+// git-toolkit/dev-workflow onto shard 1 predicts 341/349/346s median (368/370/366s
+// on 50640861294@1) rather than 257/374/407s (257/402/444s on 50640861294@1)
+// (test execution + pack smoke + eval suite, not end-to-end job wall-time).
 const WINDOWS_CI_NODE_TEST_SHARDS: ReadonlyMap<string, readonly [number, number, number]> = new Map([
-  ['agent-skill-toolkit', [1, 3, 2]],
+  ['agent-skill-toolkit', [2, 3, 1]],
+  ['agent-subagent', [2, 1, 3]],
   ['aw-development-toolkit', [1, 3, 2]],
-  ['git-toolkit', [3, 2, 1]],
-  ['web-feedback', [1, 3, 2]],
+  ['web-feedback', [2, 3, 1]],
 ]);
 
 function resolveRepoRoot(): string {

@@ -413,6 +413,7 @@ process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.
       cwd: packageRoot, encoding: 'utf8',
     })
     expect(result.status, result.stderr).toBe(0)
+    expect(result.stderr).toBe('')
     expect(JSON.parse(result.stdout.trim())).toEqual({
       rejectedManifest: true,
       rejectedFeature: true,

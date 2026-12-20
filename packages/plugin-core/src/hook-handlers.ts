@@ -1,4 +1,4 @@
-import manifestSchema from '../schemas/plugin-manifest-v4.json' with { type: 'json' };
+import { createRequire } from 'node:module';
 import type { HookEvent, PlatformId } from './types.js';
 import type { HookFeedback } from './plugin-components.js';
 
@@ -85,6 +85,8 @@ function matcherAllowed(platform: PlatformId, event: string): boolean | null {
   if (platform === 'pi' || platform === 'opencode') return false;
   return null;
 }
+const manifestSchema: typeof import('../schemas/plugin-manifest-v4.json') =
+  createRequire(import.meta.url)('../schemas/plugin-manifest-v4.json');
 const nativeDefinitions = manifestSchema.$defs.extensions.properties.nativeHooks.properties;
 const platforms = manifestSchema.properties.platforms.items.enum as PlatformId[];
 const REGISTRY: Readonly<Record<PlatformId, PlatformHookHandlers>> = Object.fromEntries(platforms.map((platform) => {

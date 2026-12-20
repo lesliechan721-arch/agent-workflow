@@ -27,11 +27,11 @@
 
 CI 覆盖三个主流操作系统平台，固定使用 Node 24（另有 Linux Node 22 兼容验证）：
 
-- **Linux Node 22/24 普通测试**：每个 Node 版本包含一个 unit job 和一个 integration job，默认最多 4 workers：
+- **Linux Node 22/24 单元测试**：`jobs['linux-tests']` 保留 `node: ['22', '24']` × `suite: [unit]` 共 2 个 runner，默认最多 4 workers：
   - **Unit 入口**：名称 `Linux x64 / Node <22|24> / unit`，保留前置 `pnpm build`（部分真实作者验证单测依赖已构建的 Core 导出和 CLI dist 合同），然后运行 package 单元测试、`test:workers`，随后运行 `test:types` 与 `pnpm check:static`（统一执行 `check:plugin-esm`、`check:plugin-skill-deps`、`check:cross-os-paths`、`check:orphan-src`、`check:repo-skills`、`check:secret-literals` 与 `check:test-wiring`）；Node 24 另外运行 `pnpm eval:runtime-owner:verify` 与 `pnpm test:qualification:harness`（并发覆盖全部 20 个离线资格 harness 测试文件，`scripts/qualification/*.test.mjs`）。
-  - **Integration 入口**：名称 `Linux x64 / Node <22|24> / integration`，保留前置 build 后运行完整 `pnpm test:integration`（含串行 `process-lifecycle`）；Node 24 在集成测试前执行一次 shipped Catalog User capability matrix 及 `pnpm eval:role-boundary:verify`（离线零模型 `agent-subagent` 公开角色边界契约）。
+- **Linux Node 24 普通集成测试**：经 `jobs.platform`（调用共享 `.github/actions/platform-integration`）按历史耗时分为两个独立 runner（`Linux x64 / Node 24 / integration 1 of 2` 与 `2 of 2`），默认最多 4 workers；分片 1 完成后运行 `pnpm eval:role-boundary:verify`（离线零模型 `agent-subagent` 公开角色边界契约），分片 2 随后串行运行 integration 中的 `process-lifecycle` 测试。
 - **macOS arm64 普通测试**：普通 integration 按历史耗时分为两个独立 runner，每片默认最多 2 workers；分片 2 随后串行运行 integration 中的 `process-lifecycle` 测试。
-- **Linux 插件环境**：普通 CI 在 Linux x64 上分别使用 Node 24 和最低支持版本 Node 22.0.0 运行全量插件合同。每个作业执行一次正式构建，并将构建出的 CLI 严格配置到 `PATH` 中；随后通过 `pnpm plugin:test:built` 运行已有 runner，不重复编译。
+- **Linux 插件环境与 Node 22.0.0 兼容烟测**：普通 CI 在 Linux x64 上分别使用 Node 24 和最低支持版本 Node 22.0.0 运行全量插件合同。每个作业执行一次正式构建，并将构建出的 CLI 严格配置到 `PATH` 中；随后通过 `pnpm plugin:test:built` 运行已有 runner，不重复编译。`Linux x64 / Node 24 / plugins` 在插件合同后执行一次 shipped Catalog User capability matrix（`node scripts/qualification/shipped-catalog-user.mjs`）；`Linux x64 / Node 22.0.0 / plugins` 承接精确最低版本兼容验证，在插件合同后追加运行串行 `process-lifecycle`（`tests/integration`、`process-tree`、`process-lock` 与 `vitest-process-runtime-dependency`）及核心 CLI 集成烟测 `pnpm test:integration:node22-compat`（不再运行浮动 Node 22 全量集成）。
   - **最低版本 `Node 22.0.0` 本地粗筛与 PR CI 边界**：本机未装精确 `Node 22.0.0` 时，用较新 `Node 22.x` 加 `NODE_OPTIONS=--no-experimental-detect-module` **仅能作粗筛**（可暴露无扩展名 ESM 与 Node 22 全线事件循环行为），**不可替代精确 `22.0.0` 验证**——仍会漏掉早期小版本特异行为（如 `MockTimers` 与 POSIX `fs/promises` 内部行为差异）。
   - 改动 CI 矩阵或最低版本兼容代码时，须在精确 `Node 22.0.0` 环境实跑验证，或先提 PR 触发 Hosted CI 实跑变绿后再合入 `main`（避免直推 `main` 失败而阻塞自动 `beta.yml`）。
 - **矩阵复合 Action**：普通 CI 和 release candidate 的插件矩阵均调用共享的 `.github/actions/plugin-tests` 复合 action，默认使用 Node 24。普通 CI 的 6 个插件作业最多同时运行 5 个，release candidate 保持 5 个 Node 24 作业。两个矩阵均覆盖 Linux x64（默认 3 workers）、macOS arm64（默认 2 workers）和 Windows x64（显式 1 worker）。Linux/macOS 普通测试及非 Windows 插件测试的默认并发可由仓库变量 `AW_TEST_WORKERS` 覆盖；普通 Windows 集成与插件测试固定 1 worker，不受该仓库变量覆盖；显式参数与串行约束优先。
@@ -49,7 +49,7 @@ CI 覆盖三个主流操作系统平台，固定使用 Node 24（另有 Linux No
   ```bash
   node ../../scripts/test/run-vitest.mjs run --project integration tests/integration --config vitest.integration-shard.config.ts --shard "<index>/6"
   ```
-- **并发与 Runner**：采用六个独立的 Vitest runner，普通 CI 使用固定 1 worker（不受仓库变量覆盖）。普通平台集成步骤由 `.github/actions/platform-integration` 共享，Windows 最后一片的 process-lifecycle、command-runtime-config 仍串行。整轮 CI 峰值为 20 个槽位（Linux 普通测试 4、跨平台集成 8、插件 5、release delivery 1、Windows 原生资格 2）。
+- **并发与 Runner**：采用六个独立的 Vitest runner，普通 CI 使用固定 1 worker（不受仓库变量覆盖）。普通平台集成步骤由 `.github/actions/platform-integration` 共享，Windows 最后一片的 process-lifecycle、command-runtime-config 仍串行。整轮 CI 峰值为 20 个槽位（Linux 单元测试 2、跨平台集成 10［Linux 2 + macOS 2 + Windows 6］、插件 5、release delivery 1、Windows 原生资格 2）。
 - **完整互斥校验入口**：
   在 `packages/cli` 目录下执行：
   ```bash
@@ -63,11 +63,11 @@ CI 覆盖三个主流操作系统平台，固定使用 Node 24（另有 Linux No
 
 #### 普通集成测试的耗时分配
 
-Windows 六片与 macOS 两片均使用 `packages/cli/scripts/integration-sequencer.mjs`。它从 Vitest 实际发现的文件出发，按对应平台的历史耗时从长到短，把下一文件交给当前预计耗时最短的分片；相同耗时按相对路径排序，分配不依赖本地 Vitest cache。
+Linux 两片、macOS 两片与 Windows 六片均使用 `packages/cli/scripts/integration-sequencer.mjs`。它从 Vitest 实际发现的文件出发，按对应平台的历史耗时从长到短，把下一文件交给当前预计耗时最短的分片；相同耗时按相对路径排序，分配不依赖本地 Vitest cache。
 
 `packages/cli/scripts/integration-durations.json` 保存 CI 文件级测试耗时（秒）与来源 run。新增或重命名的文件使用该平台历史耗时的中位数，已删除文件的记录不参与测试发现。通过 `node packages/cli/scripts/refresh-integration-durations.mjs --help` 从 3–5 次完整成功的 CI attempt 刷新数据并核对来源。
 
-macOS 使用相同分片命令（`<index>/2`），job 名为 `darwin arm64 / Node 24 / integration 1 of 2` 和 `2 of 2`。Windows 分片 6 与 macOS 分片 2 的串行生命周期步骤不参与普通 integration 分片。插件测试仍采用下面的独立算法。
+Linux 与 macOS 使用相同分片命令（`<index>/2`），job 名分别为 `Linux x64 / Node 24 / integration 1 of 2`、`2 of 2` 与 `darwin arm64 / Node 24 / integration 1 of 2`、`2 of 2`。Windows 分片 6、Linux 分片 2 与 macOS 分片 2 的串行生命周期步骤不参与普通 integration 分片。插件测试仍采用下面的独立算法。
 
 CI 显式设置 `AW_TEST_SHARD_PLATFORM` 为 `win32`、`darwin` 或 `linux`；本地未设置时使用宿主平台。跨平台检查分配时可显式选择对应 profile，这只检查分配，不能代替该平台实际测试。自定义 sequencer 只允许 `--project integration`；不指定分片 config 的本地完整测试入口保持原行为。
 
@@ -84,7 +84,7 @@ CI 显式设置 `AW_TEST_SHARD_PLATFORM` 为 `win32`、`darwin` 或 `linux`；�
 - **分片分配算法**：
   默认 `--test-shard` 沿用 Node 的文件相对路径排序、轮流分配规则，由测试入口先分片，再划分目标平台无关和平台相关批次，不拆分单个文件。Windows CI 显式使用 `--test-shard-profile windows-ci`，按历史耗时对少量插件的三个 Node 片做置换；同一插件的所有目标平台与 native/portable backend 使用同一映射。该 profile 只接受 `--all` 和 `<index>/3`，无效组合在准备插件前失败。
   映射及来源 run 位于 `packages/cli/scripts/test-plugin-scripts.ts` 的 `WINDOWS_CI_NODE_TEST_SHARDS`；未列入的插件保持原片号。新增或重命名文件仍由 runner 自动纳入三片覆盖，不依赖文件 allowlist。`AW_PLUGIN_TEST` 的 `shard` 表示 CI 片号，`nodeShard` 表示 profile 生效后的 Node 片号；默认模式不增加后者。
-  更新映射时按完整真实 runner 的每插件、每目标耗时测算，依据入口文件的 dequeue 间隔计算目标平台无关去重的预期收益，并计入分片 2 的 pack smoke 耗时；不能把共享 fixture 中的叶子测试位置当成入口文件。映射注释中的预估不是端到端壁钟。目标平台无关声明、运行时隔离及保留原生后端的规则见[测试指南](testing.md#插件测试与-native-mode)。真实 runner 回归检查各片并集、互斥、平台与 backend 完整性和失败传播；所有三个 CI 分片均属于发布前的必要检查项。
+  更新映射时按完整真实 runner 的每插件、每目标耗时测算（长 Windows 日志应经 GitHub API `actions/jobs/<id>/logs` 读取完整内容而非截断日志），依据入口文件的 dequeue 间隔计算目标平台无关去重的预期收益，并同时计入分片 2 的 `pack_smoke` 与分片 3 的 `eval_suite` 耗时；不能把共享 fixture 中的叶子测试位置当成入口文件。映射注释中的预估不是端到端壁钟。目标平台无关声明、运行时隔离及保留原生后端的规则见[测试指南](testing.md#插件测试与-native-mode)。真实 runner 回归检查各片并集、互斥、平台与 backend 完整性和失败传播；所有三个 CI 分片均属于发布前的必要检查项。
 - **分片 1 附加任务**：分片 1 额外承接真实文件占用与跨卷移动资格测试。
 - **分片 2 打包任务**：插件测试完成后运行 Windows x64 的 `pnpm test:smoke:pack:cli`，保留当前 source-candidate helper 和 native context。
 - **分片 3 Eval 套件**：插件测试完成后复用当前 source-candidate helper、native context 与 `pnpm build` 产物运行 `pnpm --filter @lesliechan721/agent-skill-eval test:unit && pnpm --filter @lesliechan721/agent-skill-eval test:dist`。

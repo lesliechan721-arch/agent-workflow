@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         node: ['22', '24']
-        suite: [unit, integration]
+        suite: [unit]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -45,21 +45,13 @@ jobs:
       - name: Verify built web-ui assets in CLI dist
         if: matrix.suite == 'unit'
         run: node -e "import('node:fs').then(({ statSync }) => { for (const p of ['packages/web-ui/dist/index.html', 'packages/cli/dist/web/index.html']) { if (!statSync(p).isFile()) throw new Error('Missing ' + p); } })"
-      - name: Verify shipped Catalog User capability matrix
-        if: matrix.suite == 'integration' && matrix.node == '24'
-        run: node scripts/qualification/shipped-catalog-user.mjs
       - name: Verify the built Eval owner and Runner commands
         if: matrix.suite == 'unit' && matrix.node == '24'
         run: pnpm eval:runtime-owner:verify
-      - name: Verify agent-subagent role-boundary public contract
-        if: matrix.suite == 'integration' && matrix.node == '24'
-        run: pnpm eval:role-boundary:verify
       - run: pnpm test:unit
         if: matrix.suite == 'unit'
       - run: pnpm test:qualification:harness
         if: matrix.suite == 'unit' && matrix.node == '24'
-      - run: pnpm test:integration
-        if: matrix.suite == 'integration'
       - run: pnpm test:types
         if: matrix.suite == 'unit'
       - run: pnpm check:static
@@ -143,7 +135,7 @@ jobs:
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
-      # Reserve 15 of 20 slots for Linux, platform, delivery and Windows qualification.
+      # Reserve 15 of 20 slots for Linux unit (2), platform integration (10), delivery (1) and Windows qualification (2).
       max-parallel: 5
       matrix:
         include:
@@ -155,6 +147,8 @@ jobs:
             timeout: 30
             pack_smoke: false
             eval_suite: false
+            shipped_catalog: true
+            node22_compat: false
           - runner: macos-15
             os: darwin
             arch: arm64
@@ -163,6 +157,8 @@ jobs:
             timeout: 30
             pack_smoke: true
             eval_suite: false
+            shipped_catalog: false
+            node22_compat: false
           - runner: windows-2025
             os: win32
             arch: x64
@@ -171,6 +167,8 @@ jobs:
             timeout: 90
             pack_smoke: false
             eval_suite: false
+            shipped_catalog: false
+            node22_compat: false
           - runner: windows-2025
             os: win32
             arch: x64
@@ -179,6 +177,8 @@ jobs:
             timeout: 90
             pack_smoke: true
             eval_suite: false
+            shipped_catalog: false
+            node22_compat: false
           - runner: windows-2025
             os: win32
             arch: x64
@@ -187,6 +187,8 @@ jobs:
             timeout: 90
             pack_smoke: false
             eval_suite: true
+            shipped_catalog: false
+            node22_compat: false
           - runner: ubuntu-24.04
             os: linux
             arch: x64
@@ -196,6 +198,8 @@ jobs:
             timeout: 30
             pack_smoke: false
             eval_suite: false
+            shipped_catalog: false
+            node22_compat: true
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
     env:
@@ -250,60 +254,109 @@ jobs:
         if: matrix.eval_suite
         shell: bash
         run: pnpm --filter @lesliechan721/agent-skill-eval test:unit && pnpm --filter @lesliechan721/agent-skill-eval test:dist
+      - name: Verify shipped Catalog User capability matrix
+        if: matrix.shipped_catalog
+        shell: bash
+        run: node scripts/qualification/shipped-catalog-user.mjs
+      - name: Configure Node 22.0.0 test diagnostics
+        if: matrix.node22_compat
+        shell: bash
+        run: printf 'AW_TEST_DIAGNOSTICS_DIR=%s/aw-test-diagnostics\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Run Node 22.0.0 process-lifecycle tests
+        if: matrix.node22_compat
+        shell: bash
+        working-directory: packages/cli
+        run: node ../../scripts/test/run-vitest.mjs run --project process-lifecycle --pool=forks --maxWorkers=1 --no-file-parallelism tests/integration tests/unit/process-tree.test.ts tests/unit/process-lock.test.ts tests/unit/vitest-process-runtime-dependency.test.ts
+      - name: Run Node 22.0.0 core CLI integration smoke
+        if: matrix.node22_compat
+        shell: bash
+        run: pnpm test:integration:node22-compat
+      - name: Save failed Node 22.0.0 test diagnostics
+        if: failure() && matrix.node22_compat
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-diagnostics-linux-node22-compat
+          path: |
+            ${{ runner.temp }}/aw-test-diagnostics/publisher/**/*.json
+            ${{ runner.temp }}/aw-test-diagnostics/npm/**/*.json
+          if-no-files-found: ignore
+          retention-days: 7
   platform:
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
         include:
+          - runner: ubuntu-24.04
+            os: linux
+            arch: x64
+            name: Linux x64 / Node 24 / integration 1 of 2
+            integration_shard: 1/2
+            process_lifecycle: false
+            role_boundary: true
+          - runner: ubuntu-24.04
+            os: linux
+            arch: x64
+            name: Linux x64 / Node 24 / integration 2 of 2
+            integration_shard: 2/2
+            process_lifecycle: true
+            role_boundary: false
           - runner: macos-15
             os: darwin
             arch: arm64
             name: darwin arm64 / Node 24 / integration 1 of 2
             integration_shard: 1/2
             process_lifecycle: false
+            role_boundary: false
           - runner: macos-15
             os: darwin
             arch: arm64
             name: darwin arm64 / Node 24 / integration 2 of 2
             integration_shard: 2/2
             process_lifecycle: true
+            role_boundary: false
           - runner: windows-2025
             os: win32
             arch: x64
             name: win32 x64 / Node 24 / integration 1 of 6
             integration_shard: 1/6
             process_lifecycle: false
+            role_boundary: false
           - runner: windows-2025
             os: win32
             arch: x64
             name: win32 x64 / Node 24 / integration 2 of 6
             integration_shard: 2/6
             process_lifecycle: false
+            role_boundary: false
           - runner: windows-2025
             os: win32
             arch: x64
             name: win32 x64 / Node 24 / integration 3 of 6
             integration_shard: 3/6
             process_lifecycle: false
+            role_boundary: false
           - runner: windows-2025
             os: win32
             arch: x64
             name: win32 x64 / Node 24 / integration 4 of 6
             integration_shard: 4/6
             process_lifecycle: false
+            role_boundary: false
           - runner: windows-2025
             os: win32
             arch: x64
             name: win32 x64 / Node 24 / integration 5 of 6
             integration_shard: 5/6
             process_lifecycle: false
+            role_boundary: false
           - runner: windows-2025
             os: win32
             arch: x64
             name: win32 x64 / Node 24 / integration 6 of 6
             integration_shard: 6/6
             process_lifecycle: true
+            role_boundary: false
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
@@ -318,8 +371,12 @@ jobs:
           arch: ${{ matrix.arch }}
           shard: ${{ matrix.integration_shard }}
           # Windows stays at 1 until the independent comparison passes D4.
-          workers: ${{ matrix.os == 'win32' && '1' || vars.AW_TEST_WORKERS || '2' }}
+          workers: ${{ matrix.os == 'win32' && '1' || vars.AW_TEST_WORKERS || (matrix.os == 'linux' && '4' || '2') }}
           process-lifecycle: ${{ matrix.process_lifecycle }}
+      - name: Verify agent-subagent role-boundary public contract
+        if: matrix.role_boundary
+        shell: bash
+        run: pnpm eval:role-boundary:verify
       - name: Save failed test diagnostics
         if: failure()
         uses: actions/upload-artifact@v7

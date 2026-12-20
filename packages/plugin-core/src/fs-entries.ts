@@ -1,9 +1,11 @@
 import type { Dirent, Stats } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
 import fs from 'fs-extra';
 
-import osMetadataRules from '../schemas/os-metadata-files.json' with { type: 'json' };
+const osMetadataRules: typeof import('../schemas/os-metadata-files.json') =
+  createRequire(import.meta.url)('../schemas/os-metadata-files.json');
 
 const OS_METADATA_EXACT_NAMES = new Set<string>(osMetadataRules.exactNames);
 const OS_METADATA_CASE_INSENSITIVE_NAMES = new Set<string>(osMetadataRules.caseInsensitiveNames);

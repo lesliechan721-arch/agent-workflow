@@ -759,10 +759,28 @@ test('main CI reuse requires exactly the workflow checks before beta', async () 
   assert.deepEqual([...REQUIRED_MAIN_CI_JOBS].sort(), names.sort());
   assert.deepEqual([...beta.needs].sort(), [...Object.keys(direct), 'native-windows-job'].sort());
   const plugins = direct['plugin-tests'];
+  assert.equal(plugins.strategy['max-parallel'], 5);
   const minimum = plugins.strategy.matrix.include.find((entry) => entry.name === 'Linux x64 / Node 22.0.0 / plugins');
   assert.equal(minimum?.node, '22.0.0');
+  assert.equal(minimum?.node22_compat, true);
+  assert.ok(plugins.steps.some((step) => step.if === 'matrix.node22_compat' && step.run === 'pnpm test:integration:node22-compat'));
+  assert.ok(plugins.steps.some((step) => step.if === 'matrix.node22_compat' && step.run?.includes('--project process-lifecycle')));
+  const linuxPlugins = plugins.strategy.matrix.include.find((entry) => entry.name === 'Linux x64 / Node 24 / plugins');
+  assert.equal(linuxPlugins?.shipped_catalog, true);
+  assert.ok(plugins.steps.some((step) => step.if === 'matrix.shipped_catalog' && step.run === 'node scripts/qualification/shipped-catalog-user.mjs'));
   const action = plugins.steps.find((step) => step.uses === './.github/actions/plugin-tests');
   assert.equal(action.with['node-version'], "${{ matrix.node || '24' }}");
+  const platform = direct.platform;
+  const linuxShards = platform.strategy.matrix.include.filter((entry) => entry.os === 'linux');
+  assert.deepEqual(linuxShards.map((entry) => [entry.name, entry.integration_shard, entry.process_lifecycle, entry.role_boundary]), [
+    ['Linux x64 / Node 24 / integration 1 of 2', '1/2', false, true],
+    ['Linux x64 / Node 24 / integration 2 of 2', '2/2', true, false],
+  ]);
+  assert.ok(platform.steps.some((step) => step.if === 'matrix.role_boundary' && step.run === 'pnpm eval:role-boundary:verify'));
+  // Peak concurrency stays <= 20: linux-tests (2) + platform (10) + release-delivery (1) + native-windows-job peak (2) + plugin-tests max-parallel (5).
+  const linuxTestsCount = jobNames('linux-tests', direct['linux-tests']).length;
+  const platformCount = jobNames('platform', platform).length;
+  assert.equal(linuxTestsCount + platformCount + 1 + 2 + plugins.strategy['max-parallel'], 20);
   const pluginTests = parse(await fs.readFile(new URL('../../.github/actions/plugin-tests/action.yml', import.meta.url), 'utf8'));
   assert.equal(pluginTests.inputs['node-version'].default, '24');
   const setup = pluginTests.runs.steps.find((step) => step.uses?.startsWith('actions/setup-node@'));

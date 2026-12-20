@@ -99,9 +99,7 @@ function repository(options) {
 // validates its qualified artifact, transitively covering its aggregation job.
 export const REQUIRED_MAIN_CI_JOBS = [
   'Linux x64 / Node 22 / unit',
-  'Linux x64 / Node 22 / integration',
   'Linux x64 / Node 24 / unit',
-  'Linux x64 / Node 24 / integration',
   'Linux x64 / Node 24 / release delivery',
   'Linux x64 / Node 24 / release native evidence',
   'Linux x64 / Node 22.0.0 / plugins',
@@ -113,6 +111,8 @@ export const REQUIRED_MAIN_CI_JOBS = [
   'native-windows-job / Windows Job / fixed-toolchain candidate',
   'native-windows-job / Windows Job / Windows x64 source qualification',
   'native-windows-job / Windows Job / Windows arm64 source qualification',
+  'Linux x64 / Node 24 / integration 1 of 2',
+  'Linux x64 / Node 24 / integration 2 of 2',
   'darwin arm64 / Node 24 / integration 1 of 2',
   'darwin arm64 / Node 24 / integration 2 of 2',
   'win32 x64 / Node 24 / integration 1 of 6',

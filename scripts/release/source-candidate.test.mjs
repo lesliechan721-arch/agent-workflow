@@ -227,8 +227,8 @@ test('automatic beta inspection reuses only the recorded successful main CI atte
     head_repository: { full_name: 'owner/repo' },
   };
   const requiredJobs = [
-    'Linux x64 / Node 22 / unit', 'Linux x64 / Node 22 / integration',
-    'Linux x64 / Node 24 / unit', 'Linux x64 / Node 24 / integration',
+    'Linux x64 / Node 22 / unit',
+    'Linux x64 / Node 24 / unit',
     'Linux x64 / Node 24 / release delivery',
     'Linux x64 / Node 24 / release native evidence',
     'Linux x64 / Node 22.0.0 / plugins',
@@ -237,6 +237,8 @@ test('automatic beta inspection reuses only the recorded successful main CI atte
     'Windows x64 / Node 24 / plugins 1 of 3',
     'Windows x64 / Node 24 / plugins 2 of 3',
     'Windows x64 / Node 24 / plugins 3 of 3',
+    'Linux x64 / Node 24 / integration 1 of 2',
+    'Linux x64 / Node 24 / integration 2 of 2',
     'darwin arm64 / Node 24 / integration 1 of 2',
     'darwin arm64 / Node 24 / integration 2 of 2',
     'win32 x64 / Node 24 / integration 1 of 6',
@@ -267,6 +269,15 @@ test('automatic beta inspection reuses only the recorded successful main CI atte
     ...options, githubRequest: async (endpoint) => endpoint.includes('/jobs')
       ? { json: async () => ({ jobs: legacyJobs }) } : options.githubRequest(endpoint),
   }), false, 'Legacy main CI evidence must require full release verification.');
+  const oldLinuxJobs = jobs.filter((job) => !job.name.startsWith('Linux x64 / Node 24 / integration '));
+  oldLinuxJobs.push(
+    { name: 'Linux x64 / Node 22 / integration', status: 'completed', conclusion: 'success' },
+    { name: 'Linux x64 / Node 24 / integration', status: 'completed', conclusion: 'success' },
+  );
+  assert.equal(await canReuseMainCi(candidate, {
+    ...options, githubRequest: async (endpoint) => endpoint.includes('/jobs')
+      ? { json: async () => ({ jobs: oldLinuxJobs }) } : options.githubRequest(endpoint),
+  }), false, 'Legacy unsharded Linux integration evidence cannot substitute for the two-shard Linux Node 24 checks.');
   const oldShardJobs = jobs.filter((job) => !job.name.startsWith('win32 x64 / Node 24 / integration '));
   for (let index = 1; index <= 8; index++) {
     oldShardJobs.push({ name: `win32 x64 / Node 24 / integration ${index} of 8`, status: 'completed', conclusion: 'success' });

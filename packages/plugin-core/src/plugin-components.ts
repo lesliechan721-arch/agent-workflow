@@ -1,10 +1,10 @@
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { ValidateFunction } from 'ajv/dist/2020.js';
 import fs from 'fs-extra';
 import YAML from 'yaml';
 
-import manifestSchema from '../schemas/plugin-manifest-v4.json' with { type: 'json' };
 import { formatSchemaErrors, getSchemaValidator, type SchemaValidatorName } from './schema-validation.js';
 import { getHookHandlerContract } from './hook-handlers.js';
 import { assertHookMatcherAllowed, assertNoDuplicateHookHandlers } from './hooks-contract.js';
@@ -101,6 +101,8 @@ export interface PlatformFeatureDefinition {
   evidence: string; separable: boolean; derivedFromKind?: ComponentKind;
 }
 interface RequirementSchema { properties: { feature: { const: string }; values?: { items: { enum: string[] } } } }
+const manifestSchema: typeof import('../schemas/plugin-manifest-v4.json') =
+  createRequire(import.meta.url)('../schemas/plugin-manifest-v4.json');
 const requirementSchemas = manifestSchema.$defs.featureRequirement.oneOf as RequirementSchema[];
 /** Feature IDs and their legal values come from the public schema, never from host observations. */
 export const PLATFORM_FEATURE_REGISTRY: Readonly<Record<string, PlatformFeatureDefinition>> = Object.freeze(Object.fromEntries(

@@ -99,14 +99,34 @@ async function loadWindowsContext(fixture: ReturnType<typeof windowsFixture>) {
   };
   for (const [name, filename] of filenames) {
     const source = await fs.readFile(filename, 'utf8');
-    const compiled = ts.transpileModule(source, { compilerOptions: {
-      module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true,
-    } }).outputText;
+    const requireDependency = (dependency: string): unknown => dependencies[dependency] ?? modules.get(dependency)
+      ?? (() => { throw new Error(`Unexpected dependency ${dependency}`); })();
+    const replaceImportMetaUrl: ts.TransformerFactory<ts.SourceFile> = (context) => (sourceFile) => {
+      const visit: ts.Visitor = (node) => {
+        if (ts.isPropertyAccessExpression(node) && node.name.text === 'url'
+          && ts.isMetaProperty(node.expression) && node.expression.keywordToken === ts.SyntaxKind.ImportKeyword
+          && node.expression.name.text === 'meta') {
+          return context.factory.createStringLiteral(filename.href);
+        }
+        return ts.visitEachChild(node, visit, context);
+      };
+      return ts.visitNode(sourceFile, visit) as ts.SourceFile;
+    };
+    const compiled = ts.transpileModule(source, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true,
+      },
+      transformers: { before: [replaceImportMetaUrl] },
+    }).outputText;
     const exports = {};
     // Execute the unchanged public helpers with a foreign-platform environment and an isolated filesystem.
     vm.runInNewContext(compiled, { exports, process: { platform: 'win32', env: fixture.env },
-      require: (dependency: string) => dependencies[dependency] ?? modules.get(dependency)
-        ?? (() => { throw new Error(`Unexpected dependency ${dependency}`); })(),
+      require: (dependency: string) => dependency === 'node:module'
+        ? { createRequire: (from: string) => {
+            if (from !== filename.href) throw new Error(`Unexpected createRequire source ${from}`);
+            return requireDependency;
+          } }
+        : requireDependency(dependency),
     }, { filename: filename.pathname });
     modules.set(name, exports);
   }
