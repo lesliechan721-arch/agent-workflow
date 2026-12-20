@@ -34,7 +34,7 @@ aw plugin install dev-workflow --scope user
 | [`dev-workflow`](skills/dev-workflow/README.md) | 从完整目标出发，自动选入调研、设计、实现、故障修复、重构简化、性能、持续寻优、自定义元路线、积压账本统一分诊或会话环境复盘并完成验证闭环（需求模糊先过前置设计阶段） |
 | [`dev-research`](skills/dev-research/README.md) | 只读方案调研与建议：结合当前仓库定位，用易懂易拍板的方式给出直接建议、含“不动/小改”基线的方案对比与暂缓项，默认对话直答（按需落盘 `<task>/research/<topic>.md`） |
 | [`dev-design`](skills/dev-design/README.md) | 经事实摸底、需求对齐、原型优先校准与架构定形，默认落盘可快速人审与跨会话交接的轻锚点 `spec.md`，严格停在写代码前 |
-| [`dev-implement`](skills/dev-implement/README.md) | 从已确认 `spec.md` 或清晰需求出发，按规模分级拆解切片、按需隔离并发多代理执行并完成独立验真与审查收口；支持“只拆切片停在开工前”与中断零返工续跑 |
+| [`dev-implement`](skills/dev-implement/README.md) | 从已确认规格或清晰需求出发，小需求零 `runs/` 直做闭环，复杂/多代理任务按需建 `plan.md` 拆片隔离执行并完成独立验真与审查收口；支持“只拆切片停在开工前”与中断零返工续跑 |
 | [`dev-retro`](skills/dev-retro/README.md) | 与 `dev-workflow` 共用权威复盘方法与完整工程判据的快捷入口：排查 7 类环境摩擦与重复错，高风险提案前置独立复核后输出一屏行动分桶提案，获批再硬化仓库或改本仓一手 Skill |
 | [`dev-guard-author`](skills/dev-guard-author/README.md) | 为历史仓或演进中项目建设并维护原生静态门禁、自缩减棘轮、带过期/移除条件的行内特例与 CI 接线；维护期巡检传感器钝化、特例健康度与验证/文档漂移线索（只探不代劳） |
 | [`dev-handoff`](skills/dev-handoff/README.md) | 把当前会话浓缩为含时间戳漂移警示、`Suggested Skills`、产物路径指针与 `<REDACTED>` 脱敏的便携交接单，默认写入系统临时目录（`$TMPDIR` / `%TEMP%`） |
@@ -66,7 +66,7 @@ aw plugin install dev-workflow --scope user
 ```
 
 ```text
-使用 $dev-implement 按 .dev-workflows/config-migration/spec.md 拆解切片并推进实现与独立验证。
+使用 $dev-implement 按 .dev-workflows/config-migration/spec.md 推进实现与独立验证。
 ```
 
 ```text

@@ -1,7 +1,7 @@
 - **编码、重构、调试或切片实现子代理**：经 `spawn-subagent`（全新干净上下文）将独立指令文件 `assets/implementer-instructions.md` 交由其通道规则原样转发；4 档模型选型由 `spawn-subagent` 单真相源裁定，调用方传入领域与复杂度提示（如 `backend`、`frontend`、`cli`、`testing`）与已落盘文件指针。任务正文仅填本次动态事实（删去不适用项）：
   1. **整体目标（一句）**：本次服务的最终用户目标与最小变化；
-  2. **切片任务书 / 本单元职责**：有 `runs/<round>/tasks/<NN>-<slug>.md` 时传任务目录绝对路径（默认 `<过程根>/.dev-workflows/<task>/`，过程根默认主工作树根；沙箱不可达时内联关键摘录）；
-  3. **权威依据指针**：任务目录绝对路径下的 `spec.md` 章节（显式或已追踪仓内规格传当前集成工作区绝对路径）、接受原型 `verdict.md` 与不可变快照、`research/<topic>.md` 或来源路线定因/基线（如有）；
+  2. **切片任务书 / 本单元职责**：有 `runs/<round>/tasks/<NN>-<slug>.md` 时传任务目录绝对路径（默认 `<过程根>/.dev-workflows/<task>/`，过程根默认主工作树根；沙箱不可达时内联关键摘录）；免建 `tasks/<NN>`（串行外派且 `spec.md`/`plan.md` 已写清范围与验收，或 Phase 4 阻塞修复）时直接传本单元职责；
+  3. **权威依据指针**：任务目录绝对路径下的 `spec.md` 章节（显式或已追踪仓内规格传当前集成工作区绝对路径）、`runs/<round>/plan.md`（存在 `Locked Contract & Invariants`、跨片新发现或免建 `tasks/<NN>` 时必传）、接受原型 `verdict.md` 与不可变快照、`research/<topic>.md` 或来源路线定因/基线（如有）；
   4. **写入白名单与共享集成者**：遵循任务书 `Write Scope` 或明确路径清单，写清共享文件唯一集成者；
   5. **隔离与提交极性（二选一）**：`共享当前集成工作区（无论其为主工作树或独立任务 worktree）：严禁自动 git commit` 或 `独占临时切片 worktree：汇报前仅将白名单改动提交至当前临时切片分支，禁止合回集成主线、删 worktree 或 git push`；
   6. **回执输出路径（如适用）**：任务目录绝对路径下的 `runs/<round>/handoffs/task-<NN>-report.md`（沙箱禁跨工作树写时在最终回复按同结构输出）；

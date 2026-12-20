@@ -503,10 +503,29 @@ if (isBuiltBundle) {
         `[${label}] [implementer-instructions-byte-budget] dev-workflow/assets/implementer-instructions.md (source: plugins/dev-workflow/shared/implement/assets/implementer-instructions.md) is ${implementerInstructionsBytes} UTF-8 bytes, exceeding the 6144-byte (6 KB) hard budget. Fix: prune redundant prose or move task-specific details into the 7 dynamic facts in plugins/dev-workflow/shared/implement/assets/implementer-instructions.md.`,
       );
 
-      const planTemplateLines = workflow['assets/plan-template.md'].replace(/\r?\n$/u, '').split(/\r?\n/u).length;
+      const planTemplate = workflow['assets/plan-template.md'];
+      const planTemplateLines = planTemplate.replace(/\r?\n$/u, '').split(/\r?\n/u).length;
       assert.ok(
         planTemplateLines <= 60,
-        `[${label}] [plan-template-line-budget] dev-workflow/assets/plan-template.md (source: plugins/dev-workflow/shared/implement/assets/plan-template.md) has ${planTemplateLines} lines, exceeding the 60-line template budget. Fix: keep plan.md a concise DAG/status table and move detailed task contracts into spec.md or tasks/<NN>-<slug>.md in plugins/dev-workflow/shared/implement/assets/plan-template.md.`,
+        `[${label}] [plan-template-line-budget] dev-workflow/assets/plan-template.md (source: plugins/dev-workflow/shared/implement/assets/plan-template.md) has ${planTemplateLines} lines, exceeding the 60-line template budget. Fix: keep the template concise (<=60 lines) with its fixed 6-column Tasks table and conditional Locked Contract & Invariants section in plugins/dev-workflow/shared/implement/assets/plan-template.md.`,
+      );
+      // Static contract exception: omitting the persisted `Read Before Coding` metadata line (outside removable `>` template comments), the fixed 6-column Tasks table header (`Contract, Scope & Verify`, `Evidence / Commit`), or the conditional `Locked Contract & Invariants` section from plan-template.md leaves post-compaction or spec-less runs without authoritative re-read anchors and contract slots; behavior test is not suitable because markdown template structure consumed by LLMs cannot be deterministically verified offline without model evals.
+      assert.match(
+        planTemplate,
+        /^- \*\*Read Before Coding\*\*:/mu,
+        `[${label}] dev-workflow/assets/plan-template.md must keep a persisted top-level '- **Read Before Coding**:' metadata line outside template comments`,
+      );
+      const tasksSection = planTemplate.match(/^## Tasks\r?\n[\s\S]*?(?=^## |(?![\s\S]))/mu)?.[0] ?? '';
+      assert.ok(tasksSection, `[${label}] dev-workflow/assets/plan-template.md must contain ## Tasks section`);
+      assert.match(
+        tasksSection,
+        /^\|\s*ID\s*\|\s*Title\s*\|\s*Contract, Scope & Verify\s*\|\s*Blocked by\s*\|\s*Status\s*\|\s*Evidence \/ Commit\s*\|/mu,
+        `[${label}] dev-workflow/assets/plan-template.md ## Tasks table header must keep the fixed 6-column schema (ID | Title | Contract, Scope & Verify | Blocked by | Status | Evidence / Commit)`,
+      );
+      const lockedContractSection = planTemplate.match(/^## Locked Contract & Invariants[\s\S]*?(?=^## |(?![\s\S]))/mu)?.[0] ?? '';
+      assert.ok(
+        lockedContractSection,
+        `[${label}] dev-workflow/assets/plan-template.md must keep conditional Locked Contract & Invariants section for spec-less runs`,
       );
 
       const retroImplementLinkTargets = [
@@ -694,8 +713,9 @@ if (isBuiltBundle) {
         assert.doesNotMatch(content, /同步重跑定向独立 `dev-verify` \+ 第 2 轮独立 `dev-review`/u, `${name} Phase 4.3 must retire mandatory R2 dev-verify + multi-seat review`);
         assert.doesNotMatch(content, /物化走查|\bLane 0\b/u, `${name} must remain carrier-neutral without AW materialization jargon or one-off Lane 0 labels`);
         assert.match(content, /待并行验审回执汇合后统一分诊修复[^\n]*禁在在途席位退出前改写共享工作区/u, `${name} Phase 4.2 must enforce parallel convergence barrier before editing shared workspace`);
-        assert.match(content, /`plan\.md`（如有）置 `Stage: verifying`/u, `${name} Phase 4.2 must preserve Tier 0 zero-disk optional plan.md guard`);
-        assert.match(content, /存在 `plan\.md` 则置 `Stage: delivered`/u, `${name} Phase 4.4 must preserve Tier 0 zero-disk optional plan.md guard`);
+        assert.match(content, /`plan\.md`（如有）置 `Stage: verifying`/u, `${name} Phase 4.2 must preserve zero-runs optional plan.md guard`);
+        assert.match(content, /存在 `plan\.md` 则置 `Stage: delivered`/u, `${name} Phase 4.4 must preserve zero-runs optional plan.md guard`);
+        assert.match(content, /置 `in_progress` 同步打开/u, `${name} Phase 3.2 must bind opening authoritative contracts to the in_progress transition`);
       }
       assert.doesNotMatch(workflow['SKILL.md'], /物化走查|重审红线/u, 'dev-workflow/SKILL.md must remain carrier-neutral without AW materialization jargon or undefined 重审红线');
 

@@ -1,16 +1,16 @@
 ---
 name: dev-implement
-description: 显式启动的开发实现入口：从已确认 spec.md 或清晰需求出发，经规模分级、切片规划与按需隔离的多代理执行完成交付与独立验真审查；支持“只拆切片停在开工前”与中断零返工续跑。
+description: 显式启动的开发实现入口：从已确认规格或清晰需求出发，按需建立 plan.md 与多代理切片推进，完成按需隔离合并与独立验真审查；支持“只拆切片停在开工前”与中断零返工续跑。
 user-invocable: true
 disable-model-invocation: true
 compatibility: AW 支持的宿主；多代理委派依赖可用的 spawn-subagent，产品对齐与编排按需协作 decision-kit 与 agent-orchestrate，决策台账与账本脚本需要 Node.js 22+；单 Skill Portable 导出或缺少伙伴技能/子代理时，按正文内联工程判据与本地真实验证回退并披露覆盖受限。
 metadata:
-  short-description: 按规模分级与切片 DAG 组织多代理实施、按需隔离合并及独立验真收口
+  short-description: 按需建 plan.md 组织实施与多代理切片交付，完成按需隔离合并与独立验真收口
 ---
 
 # Dev Implement
 
-独立开发实现入口：承接已确认 `spec.md` 或清晰目标，支持“只拆切片停在开工前”与活跃 `runs/<round>/plan.md` 零返工续跑。
+独立开发实现入口：承接已确认规格或清晰目标，支持“只拆切片停在开工前”与活跃 `runs/<round>/plan.md` 零返工续跑。
 
 - **前置设计分流**：局部单点缺口用 `decision-grill` 收敛；广泛模糊或需未定型 UI/复杂状态原型校准时停在写代码前，说明缺口并建议显式启动 `dev-design`（或直接补清边界）再继续。
 

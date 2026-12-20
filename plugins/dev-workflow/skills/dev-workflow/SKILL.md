@@ -29,14 +29,14 @@ metadata:
 
 - `playbooks/research.md` — 评估方向与取舍的只读方案调研（默认对话直答）
 - `playbooks/design.md` — 事实摸底、需求对齐、原型校准、架构定形与轻锚点 `spec.md`
-- `playbooks/implement.md` — 行为交付、分级切片、动态多代理隔离执行、外部路线 Tier 1/2 承接与独立验真审查
+- `playbooks/implement.md` — 行为交付、按需切片轮次、动态多代理隔离执行、外部路线升级承接与独立验真审查
 - `playbooks/bug-fix.md` — 复现、二分定因、条件 TDD 与同表面复验（跨模块可切 `playbooks/implement.md`）
 - `playbooks/refactor.md` — 先锁行为基线与读者负担，原地简化或跨模块/宽范围迁移切 `playbooks/implement.md`
 - `playbooks/perf.md` — 单次性能排查，按 7 口诀同口径复测（跨模块多切片可借道 `playbooks/implement.md`）
 - `playbooks/hillclimb.md` — 有限预算持续寻优（冻结 harness + `decisions.tsv` 单假设回滚循环）
 - `playbooks/compose.md` — 混合多阶段任务元工作流设计器（谓词、基线 harness 与逐假设循环）
 - `playbooks/backlog.md` — 核实 `.dev-workflows/backlog.md` 全量 5 类卡或点名 `ID`；阶段 1 严守只读一屏四行动桶暂停（覆盖默认自主推进），阶段 2 单轮混合清理、改态、挂靠或消费（高风险 `retro`/`skill` 卡先过复盘前置复核）
-- `playbooks/retro.md` — 复盘会话/日志与历史重复错；阶段 1 严守只读暂停（覆盖默认自主推进），高风险项呈现前打包做至多 1 次独立复核并出一屏四桶提案，获批逐级硬化或改本仓一手 Skill（复杂跨插件/多文件或代码与 Skill 混改达 Tier 1/2 且本会话可协调时，携第 3 节硬门禁切 `playbooks/implement.md`）
+- `playbooks/retro.md` — 复盘会话/日志与历史重复错；阶段 1 严守只读暂停（覆盖默认自主推进），高风险项呈现前打包做至多 1 次独立复核并出一屏四桶提案，获批逐级硬化或改本仓一手 Skill（复杂跨插件/多文件或代码与 Skill 混改需多切片/分批推进且本会话可协调时，携第 3 节硬门禁切 `playbooks/implement.md`）
 
 ## 子代理委派、意图映射与纪律传递
 
@@ -46,5 +46,5 @@ metadata:
 
 ## 工作位置与中断恢复
 
-- **工作位置与单写者归属**：Tier 0 短任务对话闭合；定位、读取或首次落盘过程产物及替换旧依据前读 `references/workspace.md`（未入 Git 追踪的 `.dev-workflows/<task>/` 默认锚主工作树根），将精确路径与写范围传下游。
-- **中断恢复与安全暂停**：中断续跑活跃 `runs/<round>/plan.md`、外部回执不明或需安全暂停时，先读 `references/recovery.md` 只读对账。
+- **工作位置与单写者归属**：默认直做免建 `runs/`（无既有 `<task>/` 时对话闭合）；定位、读取或首次落盘过程产物及替换旧依据前读 `references/workspace.md`（未入 Git 追踪的 `.dev-workflows/<task>/` 默认锚主工作树根），将精确路径与写范围传下游。
+- **中断恢复与安全暂停**：中断续跑活跃 `runs/<round>/plan.md`、同会话上下文压缩/历史截断、外部回执不明或需安全暂停时，先读 `references/recovery.md` 只读对账。
