@@ -15,6 +15,17 @@ function validateCandidatePoolParams(params, id) {
   if (typeof params.poolKey !== 'string' || !params.poolKey.trim()) {
     throw new Error(`Fragment "${id}" requires a non-empty string params.poolKey.`);
   }
+  const poolKey = params.poolKey.trim();
+  let fallbackPoolKey;
+  if (params.fallbackPoolKey !== undefined) {
+    if (typeof params.fallbackPoolKey !== 'string' || !params.fallbackPoolKey.trim()) {
+      throw new Error(`Fragment "${id}" params.fallbackPoolKey must be a non-empty string when provided.`);
+    }
+    fallbackPoolKey = params.fallbackPoolKey.trim();
+    if (fallbackPoolKey === poolKey) {
+      throw new Error(`Fragment "${id}" params.fallbackPoolKey must differ from params.poolKey.`);
+    }
+  }
   if (typeof params.lead !== 'string' || !params.lead.trim()) {
     throw new Error(`Fragment "${id}" requires a non-empty string params.lead.`);
   }
@@ -29,7 +40,11 @@ function validateCandidatePoolParams(params, id) {
       throw new Error(`Fragment "${id}" params.${field} must be a non-empty string when provided.`);
     }
   }
-  return params;
+  return {
+    ...params,
+    poolKey,
+    ...(fallbackPoolKey !== undefined ? { fallbackPoolKey } : {}),
+  };
 }
 
 export function renderFragments(request) {
@@ -65,11 +80,15 @@ export function renderFragments(request) {
     }
     const params = validateCandidatePoolParams(item.params, item.id);
     const configValues = isRecord(item.configValues) ? item.configValues : {};
-    const pool = configValues[params.poolKey];
+    const primaryPool = configValues[params.poolKey];
+    const usesFallback = primaryPool === undefined && params.fallbackPoolKey !== undefined;
+    const effectivePoolKey = usesFallback ? params.fallbackPoolKey : params.poolKey;
+    const pool = usesFallback ? configValues[params.fallbackPoolKey] : primaryPool;
     const text = renderCandidatePoolFragment({
       allowExternal,
       pool,
       params,
+      poolPath: effectivePoolKey,
     });
     fragments[item.id] = { text };
   }
