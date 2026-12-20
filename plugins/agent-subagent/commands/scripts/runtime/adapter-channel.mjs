@@ -156,11 +156,12 @@ export function createChildChannel({ emitParentMessage, submitInput, canSubmitIn
 
 /** The worker owns one scheduler; child tools only publish private requests. */
 export async function createChildBridge({ directory, deadlineAt, executables, emitParentMessage, submitInput, canSubmitInput,
-  onAwaitingParentChange, onReceiveDelivered } = {}) {
+  onAwaitingParentChange, onReceiveDelivered, startPaused = false } = {}) {
   if (!absolutePath(directory) || !(deadlineAt === null || epochMs(deadlineAt)) || !fields(executables, ['command', 'messageScript', 'mcpScript'])
       || ['command', 'messageScript', 'mcpScript'].some((key) => !absolutePath(executables[key])) || typeof emitParentMessage !== 'function'
       || (submitInput !== undefined && typeof submitInput !== 'function')
-      || (canSubmitInput !== undefined && typeof canSubmitInput !== 'function')) fail('bridgeInvalid', 'The child bridge configuration is invalid.');
+      || (canSubmitInput !== undefined && typeof canSubmitInput !== 'function')
+      || typeof startPaused !== 'boolean') fail('bridgeInvalid', 'The child bridge configuration is invalid.');
   for (const file of Object.values(executables)) await assertNoReparsePath(file, 'file');
   await verifyPrivatePath(path.dirname(directory), 'directory');
   await fs.mkdir(directory, { mode: 0o700 });
@@ -168,9 +169,12 @@ export async function createChildBridge({ directory, deadlineAt, executables, em
   const bindingFile = path.join(directory, 'binding.json');
   const binding = token();
   await atomicJson(bindingFile, { binding, pid: process.pid });
-  let closed = false; let closingPromise; let scanning = false;
+  let phase = startPaused ? 'paused' : 'active'; let closingPromise; let scanning = false; let activeScan = null; let interval = null;
   const requests = new Set(); const active = new Set();
-  const queue = createChildChannel({ emitParentMessage, submitInput, canSubmitInput, onAwaitingParentChange, onReceiveDelivered,
+  const channelCanSubmitInput = submitInput === undefined && canSubmitInput === undefined
+    ? undefined
+    : () => (phase !== 'active' ? false : canSubmitInput ? canSubmitInput() : true);
+  const queue = createChildChannel({ emitParentMessage, submitInput, canSubmitInput: channelCanSubmitInput, onAwaitingParentChange, onReceiveDelivered,
     onError: () => { void close('error'); } });
   const handleRequest = async (name) => {
     const requestPath = path.join(directory, name);
@@ -192,48 +196,74 @@ export async function createChildBridge({ directory, deadlineAt, executables, em
       if (await fs.lstat(requestPath).then((stat) => stat.isFile(), () => false)) await atomicJson(responsePath, errorResponse(code, 'The child tool operation failed.')).catch(() => {});
     } finally { note('requestHandled', { requestId }); }
   };
-  const scan = async () => {
-    if (scanning || closed) return;
+  const scan = () => {
+    if (scanning || phase !== 'active') return;
     scanning = true;
-    try {
-      const nodes = await fs.readdir(directory, { withFileTypes: true });
-      for (const node of nodes) {
-        if (!node.isFile() || !/^[a-f0-9]{32}\.request\.json$/.test(node.name) || requests.has(node.name)) continue;
-        requests.add(node.name);
-        const operation = handleRequest(node.name);
-        active.add(operation);
-        operation.finally(() => active.delete(operation));
-      }
-      // Completed tool requests are deleted by their caller. No history is kept.
-      for (const name of requests) {
-        try { await fs.lstat(path.join(directory, name)); }
-        catch (error) { if (error.code === 'ENOENT') { queue.cancelRequest(name.slice(0, 32)); requests.delete(name); } else throw error; }
-      }
-      for (const node of nodes) {
-        if (!node.isFile() || !/^[a-f0-9]{32}\.response\.json$/.test(node.name)) continue;
-        const request = path.join(directory, node.name.replace('.response.json', '.request.json'));
-        if (!await fs.lstat(request).then(() => true, (error) => { if (error.code === 'ENOENT') return false; throw error; })) {
-          const requestId = node.name.slice(0, 32);
-          note('orphanResponseRemoveStarted', { requestId, resourceKind: 'response' });
-          await fs.unlink(path.join(directory, node.name)).catch((error) => {
-            if (error.code === 'ENOENT') return;
-            note('orphanResponseCleanupFailed', { requestId, resourceKind: 'response', osCode: error.code });
-            throw error;
-          });
-          note('orphanResponseRemoved', { requestId, resourceKind: 'response' });
+    const run = (async () => {
+      try {
+        const nodes = await fs.readdir(directory, { withFileTypes: true });
+        if (phase !== 'active') return;
+        for (const node of nodes) {
+          if (!node.isFile() || !/^[a-f0-9]{32}\.request\.json$/.test(node.name) || requests.has(node.name)) continue;
+          requests.add(node.name);
+          const operation = handleRequest(node.name);
+          active.add(operation);
+          operation.finally(() => active.delete(operation));
+        }
+        // Completed tool requests are deleted by their caller. No history is kept.
+        for (const name of requests) {
+          if (phase !== 'active') return;
+          try { await fs.lstat(path.join(directory, name)); }
+          catch (error) { if (error.code === 'ENOENT') { queue.cancelRequest(name.slice(0, 32)); requests.delete(name); } else throw error; }
+        }
+        for (const node of nodes) {
+          if (phase !== 'active') return;
+          if (!node.isFile() || !/^[a-f0-9]{32}\.response\.json$/.test(node.name)) continue;
+          const request = path.join(directory, node.name.replace('.response.json', '.request.json'));
+          if (!await fs.lstat(request).then(() => true, (error) => { if (error.code === 'ENOENT') return false; throw error; })) {
+            if (phase !== 'active') return;
+            const requestId = node.name.slice(0, 32);
+            note('orphanResponseRemoveStarted', { requestId, resourceKind: 'response' });
+            await fs.unlink(path.join(directory, node.name)).catch((error) => {
+              if (error.code === 'ENOENT') return;
+              note('orphanResponseCleanupFailed', { requestId, resourceKind: 'response', osCode: error.code });
+              throw error;
+            });
+            note('orphanResponseRemoved', { requestId, resourceKind: 'response' });
+          }
+        }
+      } catch {
+        void close('error');
+      } finally {
+        scanning = false;
+        activeScan = null;
+        if (phase === 'active') {
+          queue.schedule();
+          note('scanCompleted');
         }
       }
-    } catch {
-      void close('error');
-    } finally { scanning = false; queue.schedule(); note('scanCompleted'); }
+    })();
+    activeScan = run;
+    return run;
   };
-  const interval = setInterval(() => void scan(), 10);
+  const activate = () => {
+    if (phase !== 'paused') return;
+    phase = 'active';
+    note('bridgeActivated');
+    interval = setInterval(() => void scan(), 10);
+    void scan();
+  };
+  if (phase === 'active') interval = setInterval(() => void scan(), 10);
   const close = (reason) => {
     if (!['completed', 'failed', 'cancelled', 'error'].includes(reason)) fail('bridgeInvalid', 'The bridge close reason is invalid.');
     if (closingPromise) return closingPromise;
-    closed = true; clearInterval(interval); clearTimeout(deadlineTimer);
+    phase = 'closed';
+    if (interval !== null) { clearInterval(interval); interval = null; }
+    clearTimeout(deadlineTimer);
+    const inFlightScan = activeScan;
     const closingQueue = queue.close(reason);
     closingPromise = (async () => {
+      if (inFlightScan) await Promise.race([inFlightScan.catch(() => {}), pause(500)]);
       // A backend that ignores cancellation cannot keep tool or delivery promises open.
       await Promise.all([closingQueue, Promise.race([Promise.allSettled([...active]), pause(500)])]);
       // Publish closed responses for requests that raced with the last scan.
@@ -265,6 +295,7 @@ export async function createChildBridge({ directory, deadlineAt, executables, em
   return {
     mcpServer: { command: executables.command, args: [executables.mcpScript, '--bridge', bindingFile] },
     script: { command: executables.command, args: [executables.messageScript, '--bridge', bindingFile] },
+    activate,
     acceptInput: queue.acceptInput,
     hasPendingInput: queue.hasPendingInput,
     isAwaitingParent: queue.isAwaitingParent,
