@@ -1,6 +1,6 @@
 # 同波并发写隔离与合并协议（Parallel Worktree）
 
-仅在同波有 **≥2 张就绪切片并行写入代码**（`Isolation = worktree`）时读取。Tier 0/1 与串行切片直接复用当前集成工作区，不建临时切片 worktree。
+仅在同波有 **≥2 张就绪切片并行写入代码**时读取。直做任务与串行切片直接复用当前集成工作区，不建临时切片 worktree。
 
 ## 1. 先决基线提交门禁（不满足一律退回串行）
 
@@ -16,7 +16,7 @@
 
 1. 为每张并行写切片创建独立独占临时切片 `git worktree` + 临时切片分支，在 `plan.md` 的 `Active Executions` 中填入对应 worktree 与临时分支路径。
 2. 严禁两执行者共写同一文件（含同一 JSON 的不同字段）。
-3. 因 `.dev-workflows/` 默认不入 Git 且按过程根锚定，向临时切片 worktree 内子代理传入**任务目录绝对路径指针**（默认 `<过程根>/.dev-workflows/<task>/` 下的 `tasks/<NN>-<slug>.md`、`spec.md`、`research/<topic>.md` 与回执路径；锚定规则见 `references/workspace.md`）；若子代理沙箱不可达该绝对路径，将所需关键摘录内联进任务正文。
+3. 因 `.dev-workflows/` 默认不入 Git 且按过程根锚定，向临时切片 worktree 内子代理传入**任务目录绝对路径指针**（默认 `<过程根>/.dev-workflows/<task>/` 下的 `runs/<round>/plan.md`、`tasks/<NN>-<slug>.md`、`spec.md`、`research/<topic>.md` 与回执路径；锚定规则见 `references/workspace.md`）；若子代理沙箱不可达该绝对路径，将所需关键摘录内联进任务正文。
 4. 派发前核对单切片验收仅锚定当前切片与已合入基线，不得静态依赖未合入的并行或下游切片测试或产物；跨切片联动验证留待合入集成主线后执行。
 
 ## 3. 回执收集、合入、集成复验与清理

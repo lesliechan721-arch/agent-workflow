@@ -54,21 +54,21 @@ metadata:
 
 - `playbooks/research.md` — 评估方向与取舍的只读方案调研（默认对话直答）
 - `playbooks/design.md` — 事实摸底、需求对齐、原型校准、架构定形与轻锚点 `spec.md`
-- `playbooks/implement.md` — 行为交付、分级切片、动态多代理隔离执行、外部路线 Tier 1/2 承接与独立验真审查
+- `playbooks/implement.md` — 行为交付、按需切片轮次、动态多代理隔离执行、外部路线升级承接与独立验真审查
 - `playbooks/bug-fix.md` — 复现、二分定因、条件 TDD 与同表面复验（跨模块可切 `playbooks/implement.md`）
 - `playbooks/refactor.md` — 先锁行为基线与读者负担，原地简化或跨模块/宽范围迁移切 `playbooks/implement.md`
 - `playbooks/perf.md` — 单次性能排查，按 7 口诀同口径复测（跨模块多切片可借道 `playbooks/implement.md`）
 - `playbooks/hillclimb.md` — 有限预算持续寻优（冻结 harness + `decisions.tsv` 单假设回滚循环）
 - `playbooks/compose.md` — 混合多阶段任务元工作流设计器（谓词、基线 harness 与逐假设循环）
 - `playbooks/backlog.md` — 核实 `.dev-workflows/backlog.md` 全量 5 类卡或点名 `ID`；阶段 1 严守只读一屏四行动桶暂停（覆盖默认自主推进），阶段 2 单轮混合清理、改态、挂靠或消费（高风险 `retro`/`skill` 卡先过复盘前置复核）
-- `playbooks/retro.md` — 复盘会话/日志与历史重复错；阶段 1 严守只读暂停（覆盖默认自主推进），高风险项呈现前打包做至多 1 次独立复核并出一屏四桶提案，获批逐级硬化或改本仓一手 Skill（复杂跨插件/多文件或代码与 Skill 混改达 Tier 1/2 且本会话可协调时，携第 3 节硬门禁切 `playbooks/implement.md`）
+- `playbooks/retro.md` — 复盘会话/日志与历史重复错；阶段 1 严守只读暂停（覆盖默认自主推进），高风险项呈现前打包做至多 1 次独立复核并出一屏四桶提案，获批逐级硬化或改本仓一手 Skill（复杂跨插件/多文件或代码与 Skill 混改需多切片/分批推进且本会话可协调时，携第 3 节硬门禁切 `playbooks/implement.md`）
 
 ## 子代理委派、意图映射与纪律传递
 
 - **编码、重构、调试或切片实现子代理**：经 `spawn-subagent`（全新干净上下文）将独立指令文件 `assets/implementer-instructions.md` 交由其通道规则原样转发；4 档模型选型由 `spawn-subagent` 单真相源裁定，调用方传入领域与复杂度提示（如 `backend`、`frontend`、`cli`、`testing`）与已落盘文件指针。任务正文仅填本次动态事实（删去不适用项）：
   1. **整体目标（一句）**：本次服务的最终用户目标与最小变化；
-  2. **切片任务书 / 本单元职责**：有 `runs/<round>/tasks/<NN>-<slug>.md` 时传任务目录绝对路径（默认 `<过程根>/.dev-workflows/<task>/`，过程根默认主工作树根；沙箱不可达时内联关键摘录）；
-  3. **权威依据指针**：任务目录绝对路径下的 `spec.md` 章节（显式或已追踪仓内规格传当前集成工作区绝对路径）、接受原型 `verdict.md` 与不可变快照、`research/<topic>.md` 或来源路线定因/基线（如有）；
+  2. **切片任务书 / 本单元职责**：有 `runs/<round>/tasks/<NN>-<slug>.md` 时传任务目录绝对路径（默认 `<过程根>/.dev-workflows/<task>/`，过程根默认主工作树根；沙箱不可达时内联关键摘录）；免建 `tasks/<NN>`（串行外派且 `spec.md`/`plan.md` 已写清范围与验收，或 Phase 4 阻塞修复）时直接传本单元职责；
+  3. **权威依据指针**：任务目录绝对路径下的 `spec.md` 章节（显式或已追踪仓内规格传当前集成工作区绝对路径）、`runs/<round>/plan.md`（存在 `Locked Contract & Invariants`、跨片新发现或免建 `tasks/<NN>` 时必传）、接受原型 `verdict.md` 与不可变快照、`research/<topic>.md` 或来源路线定因/基线（如有）；
   4. **写入白名单与共享集成者**：遵循任务书 `Write Scope` 或明确路径清单，写清共享文件唯一集成者；
   5. **隔离与提交极性（二选一）**：`共享当前集成工作区（无论其为主工作树或独立任务 worktree）：严禁自动 git commit` 或 `独占临时切片 worktree：汇报前仅将白名单改动提交至当前临时切片分支，禁止合回集成主线、删 worktree 或 git push`；
   6. **回执输出路径（如适用）**：任务目录绝对路径下的 `runs/<round>/handoffs/task-<NN>-report.md`（沙箱禁跨工作树写时在最终回复按同结构输出）；
@@ -78,5 +78,5 @@ metadata:
 
 ## 工作位置与中断恢复
 
-- **工作位置与单写者归属**：Tier 0 短任务对话闭合；定位、读取或首次落盘过程产物及替换旧依据前读 `references/workspace.md`（未入 Git 追踪的 `.dev-workflows/<task>/` 默认锚主工作树根），将精确路径与写范围传下游。
-- **中断恢复与安全暂停**：中断续跑活跃 `runs/<round>/plan.md`、外部回执不明或需安全暂停时，先读 `references/recovery.md` 只读对账。
+- **工作位置与单写者归属**：默认直做免建 `runs/`（无既有 `<task>/` 时对话闭合）；定位、读取或首次落盘过程产物及替换旧依据前读 `references/workspace.md`（未入 Git 追踪的 `.dev-workflows/<task>/` 默认锚主工作树根），将精确路径与写范围传下游。
+- **中断恢复与安全暂停**：中断续跑活跃 `runs/<round>/plan.md`、同会话上下文压缩/历史截断、外部回执不明或需安全暂停时，先读 `references/recovery.md` 只读对账。

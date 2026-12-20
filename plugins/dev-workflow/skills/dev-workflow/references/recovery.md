@@ -1,10 +1,10 @@
 # 零返工恢复与安全暂停
 
-仅在会话中断、交接接手、续跑活跃 `runs/<round>/plan.md`、外部操作回执缺失、工作区出现未核对变动，或需要安全暂停时读取。任务耗时长本身不触发恢复。
+仅在会话中断、交接接手、同会话上下文压缩/历史截断、续跑活跃 `runs/<round>/plan.md`、外部操作回执缺失、工作区出现未核对变动，或需要安全暂停时读取。任务耗时长本身不触发恢复。
 
 执行前先判别当前所处分支：
-- **分支 A（存在活跃 `runs/<round>/plan.md`）**：Tier 1/2 实施轮次，按 `plan.md` 的 `Stage`、`Budget` 与四锚点对账续跑或按 `assets/resume-template.md` 写入 `handoffs/resume.md`。
-- **分支 B（无实施轮次）**：非轮次或 Tier 0 轻任务，**不额外新建 `runs/` 目录**；只读核对已有 `<task>/spec.md`、`prototypes/verdict.md`、`reviews/`（如有）及工作树后继续或直接汇报停点。
+- **分支 A（存在活跃 `runs/<round>/plan.md`）**：实施轮次，按 `plan.md` 的 `Stage`、`Budget` 与下列锚点对账续跑，或按 `assets/resume-template.md` 写入 `handoffs/resume.md`。
+- **分支 B（无活跃 `runs/<round>/plan.md`）**：非轮次或直做任务，默认**不额外新建 `runs/` 目录**；只读核对已有 `<task>/spec.md`（或独立规格）、`prototypes/<topic>/verdict.md`、`reviews/`、`evidence/`、`research/`（如有）及工作树后继续或汇报停点。**唯一补锚例外**：若直做中途命中扩围/跨会话清空续跑，或已发生同会话压缩且仍余多步（非收口或最后单步），先对账磁盘原依据、现行代码与 `git diff`（严禁把压缩摘要写入锚点；关键阈值无磁盘依据且存疑则先停手问用户），再按实施流程补建 `plan.md` 转分支 A。
 
 ## 1. 零返工恢复协议（续跑或接手）
 
@@ -12,13 +12,12 @@
 
 1. **冻结新分派**：先停止受影响的新子代理启动，防止叠加冲突写入者。
 2. **最小读取（按 `references/workspace.md` 解析任务目录绝对路径，默认 `<过程根>/.dev-workflows/<task>/`，不重读全目录历史）**：
-   - **分支 A（存在活跃 `runs/<round>/plan.md`）**：只读四份锚点恢复全局态势：
-     - `<task>/spec.md` **Part I**（如有，明确边界与已确认决策）；
-     - 活跃 `<task>/runs/<round>/plan.md`（`Stage`、`Budget`、切片状态表与活跃执行句柄）；
-     - `<task>/decisions.tsv` 末尾记录（如有，运行 `node scripts/decision-log.mjs tail <logfile> --n 15`）；
-     - `<task>/runs/<round>/handoffs/resume.md`（如有）。
-     仅针对未完成或异常切片，再按需读取对应 `tasks/<NN>-<slug>.md` 与 `handoffs/task-<NN>-report.md`。
-   - **分支 B（非轮次或 Tier 0 轻任务，无 `runs/`）**：只读已有 `<task>/spec.md`、`<task>/prototypes/verdict.md`、`<task>/reviews/`（如有）与当前集成工作区，确认停点与原累计预算，不建 `runs/` 目录。
+   - **分支 A（存在活跃 `runs/<round>/plan.md`）**：按存在只读下列锚点恢复全局态势：
+     - 活跃 `<task>/runs/<round>/plan.md`（优先核对顶栏 `Read Before Coding` 必读清单，并读取 `Stage`、`Budget`、切片状态与 `Contract, Scope & Verify`、`Locked Contract & Invariants` 及活跃执行句柄）；
+     - 独立规格与接受原型（互不前置绑定）：存在 `<task>/spec.md` 时，无论是否建 `tasks/<NN>-<slug>.md` 均读 **Part I** 及当前未完成切片对应的 **Part II（§4–§6）**（`Spec / Anchor` 指向非 `spec.md` 仓内设计文档/任务单时读对应章节）；存在 `<task>/prototypes/<topic>/verdict.md` 时无论是否有 `spec.md` 均必读；
+     - `<task>/research/` 相关笔记（如有）、`<task>/decisions.tsv` 末尾记录（如有，`node scripts/decision-log.mjs tail <logfile> --n 15`）、`<task>/runs/<round>/handoffs/resume.md`（如有），以及 `Stage: verifying` 续跑所需 `<task>/runs/<round>/evidence/`。
+     仅针对未完成或异常切片（以及 `Stage: verifying` 且无独立规格时的全部切片），再按需读取对应 `tasks/<NN>-<slug>.md` 与 `handoffs/task-<NN>-report.md`。
+   - **分支 B（非轮次或直做任务，无 `runs/`）**：只读已有 `<task>/spec.md`（含待续部分 Part II，或对应独立规格）、`<task>/prototypes/<topic>/verdict.md`、`reviews/`、`evidence/`、`research/`（如有）与当前集成工作区，确认停点与原累计预算（无磁盘记录时按现场显式声明剩余上限）；除顶部「唯一补锚例外」外不建 `runs/`。
 
 ### 1.2 只读对账真实工作区与外部句柄
 
@@ -48,4 +47,4 @@
 2. **共享当前集成工作区默认不自动建 `wip:` commit**：无论当前集成工作区为主工作树还是独立任务 worktree，均保持本地分支历史干净，不静默创建 `wip:` 提交，也不自动 `git add` 过程目录。**仅当用户明确要求提交，或独占临时切片 worktree 需跨会话保活未合并改动时**，才按需在当前临时切片分支提交并记录 commit SHA。
 3. **按分支保存停点**：
    - **分支 A（存在活跃 `runs/<round>/`）**：主协调者按 `assets/resume-template.md` 独占写入任务目录绝对路径下的 `runs/<round>/handoffs/resume.md`（只记当前 `Stage`、`Budget`、停点差集、工作树/worktree 现状、活跃句柄与恢复第一动作，不重复抄写全表），并同步更新 `plan.md` 与 `decisions.tsv`（如有），向用户汇报当前停点、`resume.md` 路径与下次续跑入口。
-   - **分支 B（非轮次或 Tier 0 轻任务，无 `runs/`）**：保留已有 `spec.md`/`prototypes/`/`reviews/` 或当前集成工作区现状，**不新建 `runs/` 目录**；直接在回复中汇报停点、已核验事实、原累计预算与下次恢复第一动作。
+   - **分支 B（非轮次或直做任务，无 `runs/`）**：保留已有过程产物与当前集成工作区现状（余多步需跨会话/清空续跑则按顶部「唯一补锚例外」转分支 A，否则不建 `runs/`）；直接在回复中汇报停点、已核验事实、原累计预算与下次恢复第一动作。

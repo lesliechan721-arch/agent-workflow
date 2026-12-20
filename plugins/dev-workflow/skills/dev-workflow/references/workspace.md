@@ -1,6 +1,6 @@
 # 工作位置、过程目录与单写者归属
 
-首次定位、读取、决定任务保存位置、建立实施轮次或替换旧交付依据时读取；显式给出的绝对路径或非 `.dev-workflows/` 仓内路径直接沿用。Tier 0 清晰单点短任务可在对话闭合，不强制建目录。
+首次定位、读取、决定任务保存位置、建立实施轮次或替换旧交付依据时读取；显式给出的绝对路径或非 `.dev-workflows/` 仓内路径直接沿用。默认直做免建 `runs/`（无既有 `<task>/` 时对话闭合）。
 
 ## 1. 位置选择顺序
 
@@ -11,12 +11,12 @@
    - `<task>/spec-preview.html` — 按需伴生只读交互导览页（上游已有时只读，纯派生视图）；
    - `<task>/prototypes/` — 上游原型产物及 `verdict.md`（按上游已有读取或按需创建）；
    - `<task>/reviews/` — 设计期或跨轮审查记录与审查预算/授权说明（按上游已有读取或按需存在）；
-   - `<task>/evidence/` — 非轮次任务的运行证据摘录（按需存在）；
+   - `<task>/evidence/` — 非轮次任务（含已有 `.dev-workflows/<task>/` 但未建 `runs/` 的直做实现）的运行证据摘录（无 `<task>/` 目录时验审证据落系统临时目录，不为此新建 `.dev-workflows/` 或 `runs/`）；
    - `<task>/research/` — 主协调者核验只读探索产出后独占落盘的事实笔记 `<topic>.md`；
-   - `<task>/decisions.tsv` — 追加式关键决策、切片验收与转向台账（Tier 2 或多轮实验/混合路线必建，Tier 1 按需可选）；
+   - `<task>/decisions.tsv` — 追加式关键决策、切片验收与转向台账（`hillclimb`/`compose` 必建；实施轮次仅在多子代理协同，或实际发生转向、回滚、连败硬停时启用）；
    - `<task>/runs/<round>/` — 单轮实施过程目录（如 `runs/r1/`）：
-     - `plan.md` — 主协调者总控索引（≤60 行：规格指针、基线、`Stage`、`Budget`、总完成谓词、切片 DAG/状态表、活跃执行句柄；唯一调度真相源）；
-     - `tasks/<NN>-<slug>.md` — 一票一文件（Tier 2：不可变任务合同 + 主控核验后独占回填的 `Execution Record`）；
+     - `plan.md` — 主协调者独占总控索引与无独立规格时的契约锚点（字段与小节留删规则见 `assets/plan-template.md`，唯一调度真相源）；
+     - `tasks/<NN>-<slug>.md` — 一票一文件（条件创建规则见实施流程：不可变任务合同 + 主控核验后独占回填的 `Execution Record`）；
      - `handoffs/` — 跨上下文交接目录：`task-<NN>-report.md`（子代理完成回执）、`resume.md`（显式暂停或交接停点）；
      - `evidence/` — 本轮运行证据、命令日志、审查与验证摘录；
    - `<task>/tmp/` — 可重建临时产物。
@@ -41,7 +41,7 @@
 | `<task>/runs/<round>/plan.md`、`<task>/decisions.tsv`、`<task>/runs/<round>/handoffs/resume.md` | 主协调者独占（`plan.md` 为 `Stage`/`Budget`/`Status`/`Blocked by` 唯一真相源） | 子代理只读 |
 | `<task>/runs/<round>/tasks/<NN>-<slug>.md` | 主协调者创建不可变任务合同，核验后独占回填 `Execution Record` | 子代理只读 |
 | `<task>/runs/<round>/handoffs/task-<NN>-report.md` | 对应切片 `<NN>` 执行子代理写至任务目录绝对路径（默认 `<过程根>/.dev-workflows/<task>/`；沙箱禁跨工作树写时，在最终回复按同格式输出由主协调者代存） | 其余角色只读 |
-| `<task>/runs/<round>/evidence/` | 主协调者及获授权的独立 `dev-verify` 子代理写至任务目录绝对路径下的独立文件名（默认 `<过程根>/.dev-workflows/<task>/`；严禁覆写他人证据；沙箱禁跨工作树写时改在系统临时目录运行脚本并在回复附脚本正文与输出由主协调者代存） | 其余角色只读 |
+| `<task>/runs/<round>/evidence/` 与非轮次 `<task>/evidence/` | 主协调者及获授权的独立 `dev-verify` 子代理写至任务目录绝对路径下的独立文件名（默认 `<过程根>/.dev-workflows/<task>/`；严禁覆写他人证据；沙箱禁跨工作树写时改在系统临时目录运行脚本并在回复附脚本正文与输出由主协调者代存） | 其余角色只读 |
 | `<task>/research/<topic>.md` | 主协调者独占（核验只读探索产出后落盘） | 所有子代理只读 |
 | 代码工作区（当前集成工作区或临时切片 worktree） | 主协调者分配的白名单写者（同波并发写规则见 `references/parallel-worktree.md`） | 其余只读 |
 
