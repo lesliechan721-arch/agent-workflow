@@ -554,6 +554,7 @@ describe('Grok native recovery batch evidence', () => {
   // disabled/overlap packages, while still rejecting external changes between targets.
   it.each([
     'mixed-batch',
+    'rule-before-pkg',
     'disabled-and-overlap',
     'perm-only-then-pkg-with-perm',
     'tamper-installed-copy',
@@ -572,11 +573,15 @@ describe('Grok native recovery batch evidence', () => {
     const rulesDir = path.join(host, 'rules');
     const configPath = path.join(host, 'config.toml');
     const isPermScenario = scenario === 'perm-only-then-pkg-with-perm';
+    const isRuleFirstScenario = scenario === 'rule-before-pkg';
+    const ruleName = isRuleFirstScenario ? 'alpha-rule' : 'rule-only';
     const names = isPermScenario
       ? ['perm-only', 'pkg-perm'] as const
-      : ['alpha', 'rule-only', 'beta', 'keep'] as const;
+      : isRuleFirstScenario
+        ? ['alpha-rule', 'beta', 'keep'] as const
+        : ['alpha', 'rule-only', 'beta', 'keep'] as const;
     for (const name of names) {
-      if (name === 'rule-only' || name === 'perm-only') continue;
+      if (name === ruleName || name === 'perm-only') continue;
       const skill = path.join(catalog, 'plugins', name, 'skills', name);
       await fs.outputFile(path.join(skill, 'SKILL.md'), `---\nname: ${name}\ndescription: Use ${name}.\n---\nUse ${name}.\n`);
       await fs.outputFile(path.join(skill, 'README.md'), `Use ${name}.\n`);
@@ -587,7 +592,7 @@ describe('Grok native recovery batch evidence', () => {
       configureManifest(manifest) {
         manifest.platforms = ['grok'];
         delete manifest.extensions;
-        if (name === 'rule-only') {
+        if (name === ruleName) {
           manifest.extensions = {
             instructions: [{ name: 'only-rule', title: 'Only Rule', content: 'Rule only content.', coverage: ['main'] }],
           };
@@ -749,7 +754,7 @@ describe('Grok native recovery batch evidence', () => {
     if (isPermScenario) {
       await fs.outputFile(configPath, '[permission]\nrules = [{ action = "ask", tool = "read", pattern = "notes/**" }]\n');
     }
-    const packageNames = names.filter((name) => name !== 'rule-only' && name !== 'perm-only');
+    const packageNames = names.filter((name) => name !== ruleName && name !== 'perm-only');
     const installedBatch = await runPublicLifecycle('install', names.map((name) => 'local/' + name), options, { nativeCliRunner });
     const recoveryPaths = new Map<string, string>();
     for (const diagnostic of installedBatch.diagnostics) {
@@ -771,9 +776,13 @@ describe('Grok native recovery batch evidence', () => {
       expect(synced.status, JSON.stringify(synced.diagnostics)).toBe('success');
     }
 
+    const ruleFilePath = path.join(rulesDir, `aw-local-${ruleName}-only-rule.md`);
+    if (!isPermScenario) expect(await fs.pathExists(ruleFilePath)).toBe(true);
     const toRemove = isPermScenario
       ? ['local/perm-only', 'local/pkg-perm']
-      : ['local/alpha', 'local/rule-only', 'local/beta'];
+      : isRuleFirstScenario
+        ? ['local/alpha-rule', 'local/beta']
+        : ['local/alpha', 'local/rule-only', 'local/beta'];
     const removed = await runRecovery('uninstall', toRemove, options, { nativeCliRunner });
     if (scenario.startsWith('tamper-')) {
       expect(removed.ok).toBe(false);
@@ -807,7 +816,7 @@ describe('Grok native recovery batch evidence', () => {
         expect(cfgText).not.toContain('report pkg-perm-a');
       } else {
         expect([...registered.keys()]).toEqual(['keep']);
-        expect(await fs.pathExists(path.join(rulesDir, 'aw-local-rule-only-only-rule.md'))).toBe(false);
+        expect(await fs.pathExists(ruleFilePath)).toBe(false);
         if (scenario === 'disabled-and-overlap') {
           expect(await fs.pathExists(path.join(compatDir, '.claude-plugin/plugin.json'))).toBe(true);
         }

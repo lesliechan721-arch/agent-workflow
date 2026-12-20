@@ -11,6 +11,7 @@ import {
   checkNestedChildCleanup,
   checkProductionTimeoutCleanup,
   nestedCleanupFixture,
+  successfulRootChildFixture,
 } from './windows-job-containment.mjs'
 import {
   captureQualificationHelper,
@@ -121,6 +122,36 @@ test('plugin ready failure qualification rejects backend execution despite a fai
   }
 })
 
+
+test('successful root cleanup fixture leaves a live child after root exit', { timeout: 5_000 }, async () => {
+  const child = spawn(process.execPath, ['-e', successfulRootChildFixture()], { stdio: ['ignore', 'pipe', 'pipe'] })
+  let descendantPid
+  let stdout = ''
+  let stderr = ''
+  child.stdout.on('data', (chunk) => { stdout += chunk })
+  child.stderr.on('data', (chunk) => { stderr += chunk })
+  const stdoutEnded = new Promise((resolve) => child.stdout.once('end', resolve))
+  const deadline = setTimeout(() => child.kill('SIGKILL'), 4_000)
+  try {
+    const code = await new Promise((resolve, reject) => {
+      child.once('error', reject)
+      child.once('exit', resolve)
+    })
+    await stdoutEnded
+    assert.equal(code, 0, stderr)
+    const match = /pid:(\d+)/u.exec(stdout)
+    assert.ok(match, stdout)
+    descendantPid = Number(match[1])
+    assert.notEqual(descendantPid, child.pid)
+    process.kill(descendantPid, 0)
+  } finally {
+    clearTimeout(deadline)
+    child.kill('SIGKILL')
+    if (descendantPid) {
+      try { process.kill(descendantPid, 'SIGKILL') } catch (error) { if (error.code !== 'ESRCH') throw error }
+    }
+  }
+})
 
 test('nested cleanup fixture waits for both live descendants before root exit', { timeout: 5_000 }, async () => {
   const child = spawn(process.execPath, ['-e', nestedCleanupFixture()], { stdio: ['ignore', 'pipe', 'pipe'] })

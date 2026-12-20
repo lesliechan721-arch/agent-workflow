@@ -197,4 +197,53 @@ describe('evaluateStatus', () => {
       alignment: { outputHealth: 'intact', permissionHealth: 'input-drift' },
     });
   });
+
+  // Test Value Gate: Grok folder-trust denial blocks project directory loading (grok-directory)
+  // but must not mark an already registered, enabled User package (grok-cli) blocked.
+  it('blocks only grok-directory deployments when grokScopeAuthorization is denied', () => {
+    const userRoot = statusRoot('matrix/single-hook', 'grok', 'user');
+    const projectRoot = statusRoot('matrix/single-hook', 'grok', 'project');
+    const userNode = statusProvider(userRoot);
+    const projectNode = statusProvider(projectRoot);
+    const consumer = { productId: 'grok:cli', activationKey: 'act', activation: 'enabled' as const, load: 'not-observed' as const };
+
+    const userReport = evaluateStatus(graphFor([userRoot], [userNode]), { targets: [
+      observation(userNode, {}, {
+        scopeActivation: undefined,
+        grokScopeAuthorization: 'denied',
+        consumers: [consumer],
+        nativeIdentity: { route: 'grok-cli', packageId: 'single-hook', registrationId: 'single-hook-1', sourceLocation: '/aw/single-hook' },
+      }),
+    ] });
+    expect(userReport).toMatchObject({
+      allSatisfied: true,
+      inSync: true,
+      rootResults: [{
+        requirementScope: 'user',
+        summary: 'ready',
+        satisfaction: 'satisfied',
+        own: { alignment: { outputHealth: 'intact', activationHealth: 'active' } },
+      }],
+    });
+
+    const projectReport = evaluateStatus(graphFor([projectRoot], [projectNode]), { targets: [
+      observation(projectNode, {}, {
+        registration: 'not-applicable',
+        scopeActivation: undefined,
+        grokScopeAuthorization: 'denied',
+        consumers: [{ ...consumer, activation: 'disabled' }],
+        nativeIdentity: { route: 'grok-directory', packageId: 'single-hook', sourceLocation: '/project/.grok/plugins/aw-matrix-single-hook' },
+      }),
+    ] });
+    expect(projectReport).toMatchObject({
+      allSatisfied: false,
+      inSync: false,
+      rootResults: [{
+        requirementScope: 'project',
+        summary: 'blocked',
+        satisfaction: 'pending',
+        own: { alignment: { outputHealth: 'intact', activationHealth: 'blocked' } },
+      }],
+    });
+  });
 });

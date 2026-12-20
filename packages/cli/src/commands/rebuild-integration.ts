@@ -152,9 +152,9 @@ export function recordPreparedGrokProjectRetirement(results: PreparedArtifactRen
 
 export function recordPreparedGrokOfflineRuleRemoval(results: PreparedArtifactRenderResults,
   removal: Parameters<PlatformRebuildSession['recordGrokOfflineRuleRemoval']>[0]): void {
-  const sessions = platformRebuildSessions.get(results);
-  sessions?.get('grok')?.recordGrokOfflineRuleRemoval(removal);
-  sessions?.get(undefined)?.recordGrokOfflineRuleRemoval(removal);
+  for (const session of platformRebuildSessions.get(results)?.values() ?? []) {
+    session.recordGrokOfflineRuleRemoval(removal);
+  }
 }
 
 export function recordPreparedPermissionWrite(results: PreparedArtifactRenderResults,
@@ -1809,7 +1809,7 @@ export function createRebuildIntegration(options: {
   operationScopedNativePhases?: boolean;
   /** Ordinary-only reader; it must not replace any shared mutable session. */
   isolatedObservation?: true;
-  /** Isolated session key (e.g. per-platform cleanup epoch); participates in disposal and permission tracking without sharing sync sessions. */
+  /** Isolated session key (e.g. per-platform cleanup epoch); participates in disposal, permission tracking, and offline Grok rule-removal tracking without sharing sync sessions. */
   sessionKey?: string;
 }): RebuildIntegration {
   options.context.scriptTimeoutMs ??= options.scriptTimeoutMs;

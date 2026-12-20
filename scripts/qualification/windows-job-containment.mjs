@@ -77,11 +77,19 @@ async function waitForRecordedPids(pidPath) {
   throw new Error('targetPidRecordTimeout')
 }
 
+// Insurance must outlast the helper startup and descendant cleanup deadlines.
+const fixtureWatchdog = `setTimeout(() => process.exit(124), ${checkTimeoutMs * 3}).unref();`
+const detachedChildScript = `${fixtureWatchdog} setInterval(() => {}, 1000);`
+// On Windows, libuv assigns non-detached spawns to a per-process KILL_ON_JOB_CLOSE
+// job, which would terminate descendants on root exit even without the outer helper Job.
+const windowsDetachedOption = "detached: process.platform === 'win32'"
+
 function managedCleanupFixture(pidPath) {
   return [
+    fixtureWatchdog,
     "const { spawn } = require('node:child_process');",
     "const { writeFileSync } = require('node:fs');",
-    "const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });",
+    `const child = spawn(process.execPath, ['-e', ${JSON.stringify(detachedChildScript)}], { ${windowsDetachedOption}, stdio: 'ignore', windowsHide: true });`,
     `writeFileSync(${JSON.stringify(pidPath)}, String(process.pid) + ',' + String(child.pid));`,
     'child.unref();',
     'setInterval(() => {}, 1000);',
@@ -116,14 +124,18 @@ async function checkFastSuccess(options) {
   if (close.code !== 0 || close.signal !== null) throw new Error('fastSuccessMismatch')
 }
 
-async function checkSuccessfulRootCleansChild(options) {
-  const script = [
+export function successfulRootChildFixture() {
+  return [
+    fixtureWatchdog,
     "const { spawn } = require('node:child_process');",
-    "const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });",
+    `const child = spawn(process.execPath, ['-e', ${JSON.stringify(detachedChildScript)}], { ${windowsDetachedOption}, stdio: 'ignore', windowsHide: true });`,
     'process.stdout.write(`pid:${child.pid}\\n`);',
     'child.unref();',
   ].join('')
-  const started = await (options.startHelper ?? startHelper)(process.execPath, ['-e', script], options)
+}
+
+async function checkSuccessfulRootCleansChild(options) {
+  const started = await (options.startHelper ?? startHelper)(process.execPath, ['-e', successfulRootChildFixture()], options)
   const match = await waitForOutput(started, /pid:(\d+)/u)
   const close = await started.closed
   if (close.code !== 0) throw new Error('successfulRootExitMismatch')
@@ -131,20 +143,18 @@ async function checkSuccessfulRootCleansChild(options) {
 }
 
 export function nestedCleanupFixture() {
-  // Insurance must outlast the helper startup and descendant cleanup deadlines.
-  const watchdog = `setTimeout(() => process.exit(124), ${checkTimeoutMs * 3}).unref();`
-  const grandchild = `${watchdog} process.send(process.pid); setInterval(() => {}, 1000);`
+  const grandchild = `${fixtureWatchdog} process.send(process.pid); setInterval(() => {}, 1000);`
   const intermediate = [
-    watchdog,
+    fixtureWatchdog,
     "const { spawn } = require('node:child_process');",
-    `const child = spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], windowsHide: true });`,
+    `const child = spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { ${windowsDetachedOption}, stdio: ['ignore', 'ignore', 'inherit', 'ipc'], windowsHide: true });`,
     "child.once('message', (pid) => { process.send(pid); child.disconnect(); child.unref(); });",
     'setInterval(() => {}, 1000);',
   ].join('')
   return [
-    watchdog,
+    fixtureWatchdog,
     "const { spawn } = require('node:child_process');",
-    `const child = spawn(process.execPath, ['-e', ${JSON.stringify(intermediate)}], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], windowsHide: true });`,
+    `const child = spawn(process.execPath, ['-e', ${JSON.stringify(intermediate)}], { ${windowsDetachedOption}, stdio: ['ignore', 'ignore', 'inherit', 'ipc'], windowsHide: true });`,
     "child.once('message', (pid) => { process.stdout.write(`pids:${child.pid},${pid}\\n`); child.disconnect(); child.unref(); });",
   ].join('')
 }
@@ -159,8 +169,9 @@ export async function checkNestedChildCleanup({ startHelper: start = startHelper
 
 async function checkForcedHelperExit(options) {
   const script = [
+    fixtureWatchdog,
     "const { spawn } = require('node:child_process');",
-    "const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });",
+    `const child = spawn(process.execPath, ['-e', ${JSON.stringify(detachedChildScript)}], { ${windowsDetachedOption}, stdio: 'ignore', windowsHide: true });`,
     'process.stdout.write(`pids:${process.pid},${child.pid}\\n`);',
     'child.unref();',
     'setInterval(() => {}, 1000);',
@@ -220,14 +231,7 @@ export async function checkProductionAbortCleanup(tempRoot, dependencies = {}) {
 
 async function checkParentCrash(tempRoot, { helperPath = defaultHelperPath } = {}) {
   const pidPath = path.join(tempRoot, 'parent-crash-pids.txt')
-  const target = [
-    "const { spawn } = require('node:child_process');",
-    "const { writeFileSync } = require('node:fs');",
-    "const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });",
-    `writeFileSync(${JSON.stringify(pidPath)}, String(process.pid) + ',' + String(child.pid));`,
-    'child.unref();',
-    'setInterval(() => {}, 1000);',
-  ].join('')
+  const target = managedCleanupFixture(pidPath)
   const controllerPath = path.join(tempRoot, 'parent-crash-controller.mjs')
   const controller = [
     "import { spawn } from 'node:child_process';",
