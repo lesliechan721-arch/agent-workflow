@@ -375,8 +375,13 @@ async function main() {
   const output = path.resolve(directory);
   await fs.mkdir(output, { mode: 0o700 });
   const { host, blocked } = await inspectHost(plan);
-  const harnessFiles = [fileURLToPath(import.meta.url), harness, fileURLToPath(new URL('./plugin-install-latency-observation.mjs', import.meta.url)),
-    fileURLToPath(new URL('./native-platform-runtime.mjs', import.meta.url))];
+  const harnessFiles = [
+    fileURLToPath(import.meta.url),
+    harness,
+    fileURLToPath(new URL('./plugin-install-latency-observation.mjs', import.meta.url)),
+    fileURLToPath(new URL('../perf/catalog-provider-observation.mjs', import.meta.url)),
+    fileURLToPath(new URL('./native-platform-runtime.mjs', import.meta.url)),
+  ];
   const identity = {
     plan, caseDetails, schedule, host, blocked, proposal,
     harnessDigests: Object.fromEntries(await Promise.all(harnessFiles.map(async (file) => [path.basename(file), await digestFile(file)]))),

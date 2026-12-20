@@ -45,6 +45,7 @@ import {
 } from '../helpers/native-execution-fixture.js';
 import { createIsolatedTestEnv } from '../helpers/test-isolation.js';
 import { createPerfSummary, printPerfSummary } from './perf-metrics.js';
+import { observeCatalogProviderInvocations } from '../../../../scripts/perf/catalog-provider-observation.mjs';
 
 const SAMPLES = 20;
 const BUDGET_MS = 500;
@@ -73,7 +74,7 @@ describe('multi-source performance budgets', () => {
   let nativeCliRunner: NativeCliRunner;
   let fanoutNativeCliRunner: NativeCliRunner;
   let fanoutProviderInvocations = 0;
-  let providerObservers: Array<{ mockRestore(): void }> = [];
+  let restoreProviderObservers = () => {};
 
   beforeAll(async () => {
     root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'aw-multi-source-perf-')));
@@ -183,33 +184,17 @@ describe('multi-source performance budgets', () => {
 
   beforeEach(() => {
     installNativeTestDiscovery();
-    const gitResolve = catalogGitProviderInternal.resolve;
-    const gitPrepare = catalogGitProviderInternal.prepare;
-    const pathResolve = catalogPathProviderInternal.resolve;
-    const pathPrepare = catalogPathProviderInternal.prepare;
     fanoutProviderInvocations = 0;
-    providerObservers = [
-      vi.spyOn(catalogGitProviderInternal, 'resolve').mockImplementation((...args) => {
+    restoreProviderObservers = observeCatalogProviderInvocations(
+      { git: catalogGitProviderInternal, path: catalogPathProviderInternal },
+      () => {
         fanoutProviderInvocations += 1;
-        return gitResolve(...args);
-      }),
-      vi.spyOn(catalogGitProviderInternal, 'prepare').mockImplementation((...args) => {
-        fanoutProviderInvocations += 1;
-        return gitPrepare(...args);
-      }),
-      vi.spyOn(catalogPathProviderInternal, 'resolve').mockImplementation((...args) => {
-        fanoutProviderInvocations += 1;
-        return pathResolve(...args);
-      }),
-      vi.spyOn(catalogPathProviderInternal, 'prepare').mockImplementation((...args) => {
-        fanoutProviderInvocations += 1;
-        return pathPrepare(...args);
-      }),
-    ];
+      },
+    );
   });
 
   afterEach(() => {
-    for (const observer of providerObservers) observer.mockRestore();
+    restoreProviderObservers();
     setNativeCliRunnerOverrideForTests(null);
   });
 

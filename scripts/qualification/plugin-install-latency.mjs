@@ -8,6 +8,7 @@ import { parseArgs, promisify } from 'node:util';
 import { computeTreeDigest } from '../build/build-cache.mjs';
 import { prepareEnvironment } from './native-platform-runtime.mjs';
 import { commandLabel, observePortableWrites, observeProcesses, readCodexRoleDigests, readNativePackages, readSkillOutputs } from './plugin-install-latency-observation.mjs';
+import { observeCatalogProviderInvocations } from '../perf/catalog-provider-observation.mjs';
 
 const run = promisify(execFile);
 const sourceId = 'official';
@@ -258,20 +259,12 @@ async function sample(input, env, project) {
     }
 
     // These are the same provider boundaries observed by the existing perf suite.
-    for (const [provider, method, counter] of [
-      [catalogPathProviderInternal, 'resolve', 'path'],
-      [catalogPathProviderInternal, 'prepare', 'path'],
-      [catalogGitProviderInternal, 'resolve', 'git'],
-      [catalogGitProviderInternal, 'prepare', 'git'],
-      [catalogGitProviderInternal, 'probeRef', 'gitRefProbe'],
-    ]) {
-      const original = provider[method];
-      provider[method] = function (...args) {
-        if (stages[phase]) stages[phase].providerCalls[counter]++;
-        return Reflect.apply(original, this, args);
-      };
-      restore.push(() => { provider[method] = original; });
-    }
+    restore.push(observeCatalogProviderInvocations(
+      { path: catalogPathProviderInternal, git: catalogGitProviderInternal },
+      ({ bucket }) => {
+        if (stages[phase]) stages[phase].providerCalls[bucket] += 1;
+      },
+    ));
 
     await writeJson(path.join(env.AW_HOME, 'catalog-sources.json'), {
       schemaVersion: 2,

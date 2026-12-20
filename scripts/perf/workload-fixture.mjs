@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { createPerfNativeRunner } from './workload-fixture-native.mjs';
+import { observeCatalogProviderInvocations } from './catalog-provider-observation.mjs';
 
 const targetsFor = (mixed) => mixed ? ['codex', 'opencode', 'generic'] : ['generic'];
 const pluginId = (name) => `local/${name}`;
@@ -189,28 +190,23 @@ async function attachWorkloadFixture({
     importCli('commands/public-lifecycle.js'),
     importCli('intent/deployment-preferences.js'),
   ]);
-  const providerMethods = [];
+  let providerBridges = null;
   if (observeFanout) {
     const { catalogGitProviderInternal: git } = await importCli('utils/git-catalog-provider.js');
     const { catalogPathProviderInternal: pathProvider } = await importCli('utils/path-catalog-provider.js');
-    providerMethods.push(
-      [git, 'resolve'], [git, 'prepare'], [git, 'probeRef'],
-      [pathProvider, 'resolve'], [pathProvider, 'prepare'],
-    );
+    providerBridges = { git, path: pathProvider };
   }
   let fanoutProviderInvocations = 0;
   async function observeProviders(action) {
-    const originals = providerMethods.map(([provider, method]) => provider[method]);
-    for (const [i, [provider, method]] of providerMethods.entries()) {
-      provider[method] = function (...args) {
+    const restore = providerBridges
+      ? observeCatalogProviderInvocations(providerBridges, () => {
         fanoutProviderInvocations += 1;
-        return originals[i].apply(this, args);
-      };
-    }
+      })
+      : () => {};
     try {
       return await action();
     } finally {
-      for (const [i, [provider, method]] of providerMethods.entries()) provider[method] = originals[i];
+      restore();
     }
   }
 

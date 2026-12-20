@@ -554,8 +554,8 @@ async function runBoundedOperation(timeoutMs, operation, activeControllers) {
   void work.catch(() => {});
   try {
     return { ok: true, value: await Promise.race([work, timeout, aborted]) };
-  } catch {
-    return { ok: false };
+  } catch (error) {
+    return { ok: false, error };
   } finally {
     clearTimeout(timer);
     controller.signal.removeEventListener('abort', abort);
@@ -701,7 +701,15 @@ function runPosixProcessTree(options, dependencies) {
         activeControllers,
       );
       if (!result.ok || !Array.isArray(result.value?.owned)) {
-        throw new Error(`${options.label} cleanup could not verify process-tree ownership.`);
+        const cause = result.ok ? undefined : result.error;
+        const detail = cause instanceof Error
+          ? cause.message
+          : cause !== undefined && cause !== null
+            ? String(cause)
+            : '';
+        const baseMessage = `${options.label} cleanup could not verify process-tree ownership`;
+        const message = detail ? `${baseMessage}: ${detail}` : `${baseMessage}.`;
+        throw cause !== undefined ? new Error(message, { cause }) : new Error(message);
       }
       const live = result.value.owned.filter((identity) =>
         identity.pid !== process.pid && !String(identity.state ?? '').startsWith('Z')

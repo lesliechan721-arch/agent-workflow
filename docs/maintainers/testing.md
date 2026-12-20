@@ -15,7 +15,7 @@
 日常开发使用以下三个入口：
 
 - **快速反馈**：`pnpm test:unit:fast`，运行 command options、command receipt、hooks contract、platform support 和 template engine 五个稳定文件。
-- **修改范围验证**：优先在仓库根目录经统一受管短入口运行 CLI 定向测试，单文件直接传路径即可自动路由至所属项目（`pure` / `filesystem-isolated` / `integration` / `process-lifecycle`），例如 `pnpm test:cli -- tests/unit/<file>.test.ts`（等价于在 `packages/cli` 中运行 `node ../../scripts/test/run-vitest.mjs run ...`，保留隔离 `TMPDIR`、`AW_TEST_WORKERS` 校验与进程树清理；省略 `--project` 可避免猜错 `pure` / `filesystem-isolated` 报 `No test files found`，仅按整组运行某项目时传 `--project <name>`；全新 worktree 须先执行 `pnpm build` 或 `pnpm build:ensure`）。4 个 `tests/integration/authoring-tools*.test.ts` 由 `vitest.config.ts` 排除并归属 `vitest.dist.config.ts`；必要时用 `-t <name>` 缩小到用例。专用配置同样经该入口传入：dist 文件使用 `--config vitest.dist.config.ts`（例如 `pnpm test:cli -- --config vitest.dist.config.ts tests/integration/authoring-tools.test.ts`；已有新鲜正式构建时直接跑 `pnpm test:dist:contracts`）；perf 文件使用 `--config vitest.perf.config.ts`（例如 `pnpm test:cli -- --config vitest.perf.config.ts tests/perf/cross-scope-workload-budget.test.ts`，运行前确保 `pnpm build` 新鲜）；smoke 文件使用 `--config vitest.smoke.config.ts`（不存在 `--project smoke`）；build smoke 需要 `npm_execpath` 读取 build launcher，已有新鲜正式构建时可免重建运行 `pnpm --filter @lesliechan721/aw test:smoke:build`（根 `pnpm test:smoke:build` 会先触发 `pnpm build`），该 script 也使用同一 wrapper。不要向 package 的 `test` 脚本追加文件名，该脚本仍会先运行全量 unit。不使用 Vitest 直接入口（如 `pnpm --dir packages/cli exec vitest`）。
+- **修改范围验证**：优先在仓库根目录经统一受管短入口运行 CLI 定向测试，单文件直接传路径即可自动路由至所属项目（`pure` / `filesystem-isolated` / `integration` / `process-lifecycle`），例如 `pnpm test:cli -- tests/unit/<file>.test.ts`（等价于在 `packages/cli` 中运行 `node ../../scripts/test/run-vitest.mjs run ...`，保留隔离 `TMPDIR`、`AW_TEST_WORKERS` 校验与进程树清理，沙箱环境要求见 [Test Isolation](#test-isolation)；省略 `--project` 可避免猜错 `pure` / `filesystem-isolated` 报 `No test files found`，仅按整组运行某项目时传 `--project <name>`；全新 worktree 须先执行 `pnpm build` 或 `pnpm build:ensure`）。4 个 `tests/integration/authoring-tools*.test.ts` 由 `vitest.config.ts` 排除并归属 `vitest.dist.config.ts`；必要时用 `-t <name>` 缩小到用例。专用配置同样经该入口传入：dist 文件使用 `--config vitest.dist.config.ts`（例如 `pnpm test:cli -- --config vitest.dist.config.ts tests/integration/authoring-tools.test.ts`；已有新鲜正式构建时直接跑 `pnpm test:dist:contracts`）；perf 文件使用 `--config vitest.perf.config.ts`（例如 `pnpm test:cli -- --config vitest.perf.config.ts tests/perf/cross-scope-workload-budget.test.ts`，运行前确保 `pnpm build` 新鲜）；smoke 文件使用 `--config vitest.smoke.config.ts`（不存在 `--project smoke`）；build smoke 需要 `npm_execpath` 读取 build launcher，已有新鲜正式构建时可免重建运行 `pnpm --filter @lesliechan721/aw test:smoke:build`（根 `pnpm test:smoke:build` 会先触发 `pnpm build`），该 script 也使用同一 wrapper。不要向 package 的 `test` 脚本追加文件名，该脚本仍会先运行全量 unit。不使用 Vitest 直接入口（如 `pnpm --dir packages/cli exec vitest`）。
 - **交付验证**：按下方 [Validation Matrix](#validation-matrix) 运行所需的完整命令；默认 unit 和 integration 全量入口是 `pnpm test`。Performance、smoke 和需要 single worker 的锁测试继续使用各自的专用 Vitest 配置。
 
 <a id="1-test-layers测试层级"></a>
@@ -213,11 +213,13 @@ AW_PERF_SUMMARY {"name":"..."}
 
 Performance gate 必须校验摘要名称集合。缺少、重复或未知名称都必须让门禁失败。
 
-性能预算使用宽松、跨平台的上限。它们用于发现数量级回退，不用于比较微小波动。source 预算使用确定性的本地 path 和 bare Git fixture，覆盖至少两个 Git source 与一个 Path source、large Catalog、Active store 读取、`aw source status <id> --remote`、普通 source sync、remote deadline 失败和进程清理确认；不依赖公网。公开 install/write 与配置读取预算使用隔离 home 和受控 fake native runner，并通过结构化阶段事件验证单份 state snapshot、Active validation、依赖 collision 传播和 dependency plan。普通 warm 路径 provider 调用必须为零，本地 Catalog 阶段 p95 上限为 500ms；命令总时长只使用宽松的测试 runner 门槛，不代表第三方 native CLI 保证。失败时先确认机器负载，再检查远程调用次数、重复 catalog 校验和 live component probe 数量。
+性能预算使用宽松、跨平台的上限。它们用于发现数量级回退，不用于比较微小波动。source 预算使用确定性的本地 path 和 bare Git fixture，覆盖至少两个 Git source 与一个 Path source、large Catalog、Active store 读取、`aw source status <id> --remote`、普通 source sync、remote deadline 失败和进程清理确认；不依赖公网。公开 install/write 与配置读取预算使用隔离 home 和受控 fake native runner，并通过结构化阶段事件（`--debug --log-file` JSONL 中 `event.type === "performance:stage"`）验证单份 state snapshot、Active validation、依赖 collision 传播和 dependency plan。普通 warm 路径 provider 调用必须为零，本地 Catalog 阶段 p95 上限为 500ms；命令总时长只使用宽松的测试 runner 门槛，不代表第三方 native CLI 保证。失败时先确认机器负载，再检查远程调用次数、重复 catalog 校验和 live component probe 数量。
 
 状态查询的性能门禁首先核对实际调用次数与检查范围：同一只读操作内，相同客户端入口的版本与 App 身份发现至多一次，相同 Active snapshot 校验与 manifest 读取不因 User/Project 重复；不同 scope/cwd 的必要清单仍分别执行。指定插件时，无关插件不得扩大 adapter inspect、原生清单和内容字节检查集合；完整依赖、共享和碰撞关系不因选择而省略。跨命令、写入复核及写后检查必须重新取证。真实耗时用相同机器与现场的预热、交错前后样本记录，不把 fake runner 预算当第三方 CLI 保证。命令冷启动与模块边界测量单独记录。
 
 Codex 优化的主要门禁是确定性计数，不是 500ms fake runner 断言。最低层测试分别验证：成功 native CLI 的 process-table observation/scan 为 0；20 个同 marketplace target 的 project/all-scope list 不超过 2；user-only generation 不超过 1；所有 Codex list 都是 `plugin list --marketplace <name> --json`；锁内 no-op 不超过 2，真实 mutation 的 pre/post 合计不超过 4；root 和五个同源依赖只建立并提交一个 marketplace generation；plugin validate 使用一个 `cat-file --batch`，Git 总进程不超过 5。已有 timeout、abort 和进程树清理测试负责失败路径，不在 performance suite 重复。wall-clock 只保留线性时间回退、宽松 runner deadline 和显式真实 qualification 证据。
+
+手写隔离性能探针若直接复制 `packages/cli/plugins-dist` 作为本地 Path/Git Catalog 快照，须补齐 `.aw-generated.json`（结构以 `packages/cli/tests/integration/plugin-guide.test.ts` 或 `packages/cli/tests/helpers/catalog-source-fixture.ts` 为准，缺少标记会令 `aw source sync` 报 `catalogGenerationMetadataInvalid`）；统计 Git 子命令请设 `GIT_TRACE=<file>` 写入独立追踪文件（勿设 `GIT_TRACE=1` 污染 stderr）。
 
 ### 本地对照两份构建
 
@@ -236,13 +238,13 @@ pnpm perf:compare --base . --candidate ../candidate --rounds 5 --fail-on-regress
 ## Test Isolation
 
 - 使用测试构造器提供的隔离 `AW_HOME`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR` 和 workspace。
-- 各 workspace package（含 `process-runtime`、`plugin-core`、`agent-skill-eval` 与 `cli`）的 Vitest 入口由统一进程树 wrapper 运行。正常结束、`SIGINT` 和 `SIGTERM` 会清理本次 wrapper 通过 PID 与 start identity 证实的进程树；清理期间再次收到中断信号时立即升级强制清理。只有确认清理成功时才返回标准信号退出码，清理无法验证时必须报告错误并以 `1` 退出。wrapper 自身被 `SIGKILL`、宿主崩溃或断电时不承诺清理。
+- 各 workspace package（含 `process-runtime`、`plugin-core`、`agent-skill-eval`、`web-ui` 与 `cli`）的 Vitest 入口由统一进程树 wrapper 运行。正常结束、`SIGINT` 和 `SIGTERM` 会清理本次 wrapper 通过 PID 与 start identity 证实的进程树；清理期间再次收到中断信号时立即升级强制清理。只有确认清理成功时才返回标准信号退出码，清理无法验证时必须报告错误并以 `1` 退出。wrapper 自身被 `SIGKILL`、宿主崩溃或断电时不承诺清理。
 - wrapper 为每次运行创建独立临时根，并将子进程的 `TMPDIR`、`TEMP`、`TMP` 指向它。临时根和这些变量指定的目录必须位于仓库树外，防止嵌套 `pnpm` 夹具向上发现 `pnpm-workspace.yaml`。用例的 `aw-test-isolation-*` 等临时目录都位于其中。成功、测试失败或中断后，确认进程树清理完成才整体删除；无法确认时保留并输出路径。各用例仍负责及时清理自己的目录，不扫描或删除其它运行的临时根。
 - 普通 Windows 测试未提供原生 context 时，wrapper 使用已有系统进程身份检查和 `taskkill` 清理，不要求 Go 或候选 EXE。显式原生测试提供本次候选 context 时使用 Job；损坏或 unavailable 的显式 context 仍阻断。source 测试准备将当前架构候选接入 `cli`、`agent-skill-eval` 与 `process-runtime` 各自的依赖上下文，供生产入口解析，不让生产解析器读取测试 context。
 - `cli` 与 `agent-skill-eval` 的 Vitest 配置通过 `server.deps.external` 将已构建的 `packages/process-runtime/dist/windows-job.js` 交由 Node 原生 ESM 加载，保留 `import.meta.resolve` 语义（同时保持 `index.js` 可被测试 spy），使源码测试从 workspace `process-runtime` 的 `optionalDependencies` 解析当前架构平台包；显式原生测试在完成同次 build 后，已构建产物与已安装产品各自通过嵌入其 `dist/process-runtime/` 的副本从自身 `optionalDependencies` 解析。
 - 合成长驻 detached 测试子进程必须设置有界的自退出时限，防止测试宿主被强制终止后永久遗留；行为断言仍必须证明正常路径会在更短的既定期限内主动清理。
 - 平台命令使用 fake native runner。默认 native guard 仅为 Codex/Claude 版本查询提供固定回复，并允许 Catalog fixture 所需的真实 Git、tar 命令；其它调用（包括其它客户端、未知命令和 Node 脚本入口）一律拒绝。需要真实受控子进程的底层测试必须显式注入 runner。
-- 需要进程树检查的测试在允许 POSIX/Windows 进程检查的环境运行。
+- 所有经受管 Vitest wrapper 运行的测试，在 POSIX 下收尾均需允许 `ps` 查询进程表（Windows 需允许系统进程身份检查）；禁 `ps` 沙箱会在收尾清理期报错并保留 `aw-test-run-*` 临时目录。
 - 测试结束后清理自己的临时目录和 mock。
 - 不读取或改写真实 home、全局 native plugin 或真实项目配置。
 

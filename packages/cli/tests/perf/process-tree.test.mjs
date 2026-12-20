@@ -1307,6 +1307,67 @@ describe('performance gate process tree cleanup', () => {
     }
   });
 
+  itOnPosix('surfaces underlying POSIX ps failure detail and cause from runProcessTree cleanup audit', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-perf-audit-cause-'));
+    roots.push(root);
+    const fakePs = path.join(root, 'ps');
+    await fs.writeFile(
+      fakePs,
+      "#!/bin/sh\nprintf '%s\\n' 'sandbox denied process table' >&2\nexit 1\n",
+      { mode: 0o755 },
+    );
+    await fs.chmod(fakePs, 0o755);
+
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${root}${path.delimiter}${originalPath ?? ''}`;
+    let failure = null;
+    try {
+      await runProcessTree({
+        label: 'ps permission fixture',
+        command: process.execPath,
+        args: ['-e', 'process.exit(0)'],
+        env: process.env,
+        timeoutMs: 2_000,
+        descendantSnapshotTimeoutMs: 500,
+        terminationGraceMs: 100,
+        cleanupSettleMs: 100,
+      });
+    } catch (error) {
+      failure = error;
+    } finally {
+      if (originalPath === undefined) {
+        delete process.env.PATH;
+      } else {
+        process.env.PATH = originalPath;
+      }
+    }
+
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure.message).toContain('ps permission fixture cleanup could not verify process-tree ownership:');
+    expect(failure.message).toContain('sandbox denied process table');
+    expect(failure.message).toMatch(/POSIX process table/u);
+    expect(failure.cause).toBeInstanceOf(Error);
+    expect(failure.cause.message).toContain('sandbox denied process table');
+
+    // Injected audit returning malformed payload without throwing must still produce a clean message without "undefined".
+    const malformedError = await runProcessTree({
+      label: 'malformed audit fixture',
+      command: process.execPath,
+      args: ['-e', 'process.exit(0)'],
+      env: process.env,
+      timeoutMs: 2_000,
+      descendantSnapshotTimeoutMs: 200,
+      terminationGraceMs: 100,
+      cleanupSettleMs: 100,
+    }, {
+      auditPosixProcessTree: async () => ({ owned: null }),
+    }).then(() => null, (error) => error);
+
+    expect(malformedError).toBeInstanceOf(Error);
+    expect(malformedError.message).toBe('malformed audit fixture cleanup could not verify process-tree ownership.');
+    expect(malformedError.cause).toBeUndefined();
+  });
+
   it('preserves multi-byte UTF-8 stdout and stderr split across chunks without replacement characters', async () => {
     const sample = '中文测试边界🚀多字节UTF8校验';
     const largeJson = JSON.stringify(

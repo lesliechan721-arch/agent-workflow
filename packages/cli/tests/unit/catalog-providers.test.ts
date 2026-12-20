@@ -23,6 +23,10 @@ import { readSafeOperationError } from '../../src/utils/safe-operation-diagnosti
 import type { GitCatalogSource } from '../../src/types.js';
 import { createCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
+import {
+  CATALOG_PROVIDER_OBSERVATION_SPECS,
+  observeCatalogProviderInvocations,
+} from '../../../../scripts/perf/catalog-provider-observation.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -800,5 +804,59 @@ describe('Catalog providers', () => {
     const temporaryRoot = path.join(isolation.env.AW_HOME!, 'tmp');
     const entries = await fs.readdir(temporaryRoot);
     expect(entries.filter((entry) => entry.startsWith('catalog-git-'))).toEqual([]);
+  });
+
+  it('partitions every internal Catalog provider entry between warm-path observation specs and non-I/O helpers', () => {
+    const observedFor = (provider: 'path' | 'git') => CATALOG_PROVIDER_OBSERVATION_SPECS
+      .filter((spec) => spec.provider === provider)
+      .map((spec) => spec.method)
+      .sort();
+
+    const pathNonIoHelpers: string[] = [];
+    const gitNonIoHelpers = ['classifyDiagnostic', 'gitEnvironment', 'refProbeTimeout', 'remoteTimeout'];
+
+    const assertExhaustivePartition = (
+      label: string,
+      actualKeys: string[],
+      observed: string[],
+      nonIo: string[],
+    ) => {
+      const overlap = observed.filter((key) => nonIo.includes(key));
+      expect(overlap, `${label} observed and non-I/O sets must be disjoint`).toEqual([]);
+      expect([...actualKeys].sort(), `${label} internal keys must all be classified`).toEqual(
+        [...observed, ...nonIo].sort(),
+      );
+    };
+
+    assertExhaustivePartition(
+      'catalogPathProviderInternal',
+      Object.keys(catalogPathProviderInternal),
+      observedFor('path'),
+      pathNonIoHelpers,
+    );
+    assertExhaustivePartition(
+      'catalogGitProviderInternal',
+      Object.keys(catalogGitProviderInternal),
+      observedFor('git'),
+      gitNonIoHelpers,
+    );
+
+    // Older A/B baseline builds may omit newer methods (e.g., prepare/probeRef); observer must skip missing keys cleanly.
+    const calls: string[] = [];
+    const legacyPath = { resolve: () => 'path-ok' };
+    const legacyGit = { resolve: () => 'git-ok' };
+    const restore = observeCatalogProviderInvocations(
+      { path: legacyPath, git: legacyGit },
+      (spec) => calls.push(`${spec.provider}.${spec.method}:${spec.bucket}`),
+    );
+    expect(legacyPath.resolve()).toBe('path-ok');
+    expect(legacyGit.resolve()).toBe('git-ok');
+    expect(Object.keys(legacyPath)).toEqual(['resolve']);
+    expect(Object.keys(legacyGit)).toEqual(['resolve']);
+    expect(calls).toEqual(['path.resolve:path', 'git.resolve:git']);
+    restore();
+    restore();
+    expect(legacyPath.resolve()).toBe('path-ok');
+    expect(calls).toEqual(['path.resolve:path', 'git.resolve:git']);
   });
 });
