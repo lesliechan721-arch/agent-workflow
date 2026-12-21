@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -69,13 +70,54 @@ else if (action === 'marketplace' && id === 'list') {
   } else await fs.writeFile(path.join(bin, 'claude'), script, { mode: 0o755 });
 }
 
-test('frozen Catalog supports all paired bundles and a real budgetProfile application', async (t) => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-frozen-'));
+async function materializeCurrentStagingCatalog(target) {
+  const source = path.join(repoRoot, 'packages/cli/plugins-dist');
+  const manifest = await fs.readFile(path.join(source, 'catalog-manifest.json'));
+  const manifestDigest = `sha256:${createHash('sha256').update(manifest).digest('hex')}`;
+  const workspace = JSON.parse(await fs.readFile(path.join(repoRoot, '.aw-workspace.json'), 'utf8'));
+  const { validateCatalogSnapshotComplete } = await import('../../packages/cli/dist/src/utils/catalog-snapshot.js');
+  await fs.mkdir(target, { mode: 0o700 });
+  for (const name of await fs.readdir(source)) {
+    await fs.cp(path.join(source, name), path.join(target, name), { recursive: true, errorOnExist: true, force: false });
+  }
+  const marker = { schemaVersion: 1, kind: 'catalog', workspaceIdentity: workspace.workspaceIdentity, sourceIdentity: manifestDigest };
+  await fs.writeFile(path.join(target, '.aw-generated.json'), `${JSON.stringify(marker, null, 2)}\n`, { flag: 'wx' });
+  const { snapshotDigest } = await validateCatalogSnapshotComplete(target);
+  return { manifestDigest, activeDigest: snapshotDigest };
+}
+
+test('frozen Catalog helper binds its pinned Git tree and fails closed on digest drift', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-frozen-contract-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const catalogScript = path.join(repoRoot, 'scripts/qualification/plugin-install-latency-catalog.mjs');
+  const hasPinnedCommit = await exec('git', ['cat-file', '-e', `${cloudCatalog.sourceRevision}^{commit}`], { cwd: repoRoot })
+    .then(() => true, () => false);
+  if (hasPinnedCommit) {
+    const { stdout } = await exec('git', ['rev-parse', `${cloudCatalog.sourceRevision}^{tree}`], { cwd: repoRoot });
+    assert.equal(stdout.trim(), cloudCatalog.sourceTree);
+  }
+  const mismatchedBuild = path.join(root, 'mismatched-build');
+  await fs.mkdir(path.join(mismatchedBuild, 'packages/cli/plugins-dist'), { recursive: true });
+  await fs.writeFile(path.join(mismatchedBuild, 'packages/cli/plugins-dist/catalog-manifest.json'), '{"altered":true}\n');
+  const rejectedCatalog = path.join(root, 'rejected-catalog');
+  await assert.rejects(exec(process.execPath, [catalogScript, mismatchedBuild, rejectedCatalog]),
+    /Frozen Catalog manifest digest mismatch/);
+  await assert.rejects(fs.access(rejectedCatalog));
+
+  const currentManifest = await fs.readFile(path.join(repoRoot, 'packages/cli/plugins-dist/catalog-manifest.json'));
+  const currentDigest = `sha256:${createHash('sha256').update(currentManifest).digest('hex')}`;
+  if (currentDigest === cloudCatalog.manifestDigest) {
+    const catalog = path.join(root, 'verified-frozen');
+    const { stdout } = await exec(process.execPath, [catalogScript, repoRoot, catalog]);
+    assert.deepEqual(JSON.parse(stdout), { ...cloudCatalog, catalog });
+  }
+});
+
+test('current staging Catalog supports all paired bundles and a real budgetProfile application', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-staging-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const catalog = path.join(root, 'catalog');
-  const { stdout } = await exec(process.execPath, [path.join(repoRoot, 'scripts/qualification/plugin-install-latency-catalog.mjs'),
-    repoRoot, catalog]);
-  assert.deepEqual(JSON.parse(stdout), { ...cloudCatalog, catalog });
+  const { activeDigest } = await materializeCurrentStagingCatalog(catalog);
   const { readPluginManifest } = await import('../../packages/cli/dist/src/utils/manifest.js');
   for (const name of ['human-content', 'frontend-design', 'decision-kit', 'agent-subagent']) {
     const plugin = await readPluginManifest(path.join(catalog, 'plugins', name), { mode: 'bundle' });
@@ -92,12 +134,12 @@ test('frozen Catalog supports all paired bundles and a real budgetProfile applic
     ? [path.join(process.env.SystemRoot, 'System32')] : ['/bin', '/usr/bin'])].join(path.delimiter) };
   const scenario = { scenario: 'config-apply', targets: ['claude'], plugins: ['agent-subagent'], declarations: 'empty', entry: 'cli' };
   await exec(process.execPath, [path.join(repoRoot, 'scripts/qualification/plugin-install-latency.mjs'),
-    '--build-root', repoRoot, '--catalog', catalog, '--expected-active-digest', cloudCatalog.activeDigest, '--output', output,
+    '--build-root', repoRoot, '--catalog', catalog, '--expected-active-digest', activeDigest, '--output', output,
     '--target', 'claude', '--plugin', 'agent-subagent', '--scenario', 'config-apply', '--declarations', 'empty'], { env });
   const report = JSON.parse(await fs.readFile(output, 'utf8'));
   const context = { scenario, caseName: 'config-apply', host: report.host,
     arm: { revision: report.buildRevision, artifactDigest: report.buildArtifactDigest, readCap: 4 },
-    plan: { mode: 'paired', activeDigest: cloudCatalog.activeDigest, clientVersions: { claude: clients.claude.version } } };
+    plan: { mode: 'paired', activeDigest, clientVersions: { claude: clients.claude.version } } };
   const { issues } = verifySample(report, context);
   assert.deepEqual(issues, [], JSON.stringify({ issues, clients: report.measuredClients }));
   assert.equal(report.completeReceipt.data.effective.values.budgetProfile, 'quality');

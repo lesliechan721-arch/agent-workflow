@@ -5608,7 +5608,7 @@ async function runRebuildCommandInSession(
           const target = preparedTargets.get(key)?.target;
           const deployment = target?.platformDeployment;
           if (!providerReady(key) || !target || !deployment?.combinedPostRenderSeal
-            || !await deployment.canSettleWithoutWrites?.()) continue;
+            || !await deployment.canSettleWithoutWrites?.(true)) continue;
           if (!refreshed.has(platform)) {
             batch.refreshExecutionInspection(platform);
             batch.markExecutionInspectionDirty(platform);

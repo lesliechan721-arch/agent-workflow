@@ -74,7 +74,7 @@ export interface PreparedPlatformTarget {
   privatePackage?: { prepare(): Promise<void>; dispose(): Promise<void> };
   verify(batch?: NativeObservationBatch): Promise<void>;
   canVerifyAtExecution(): boolean;
-  canSettleWithoutWrites?(): Promise<boolean>;
+  canSettleWithoutWrites?(managedCommandsApplied?: boolean): Promise<boolean>;
   readonly combinedPostRenderSeal?: boolean;
   hasCurrentNoWriteSettlement?(): boolean;
   execute(options?: { verifyBeforeExecution?: true; managedCommandsApplied?: true;
@@ -1963,7 +1963,7 @@ export class PlatformRebuildSession {
         },
       } : undefined;
     target.platformDeployment = { deployments, plans, blockedReceipts, cleanupResults, privatePackage, combinedPostRenderSeal,
-      canVerifyAtExecution, canSettleWithoutWrites: () => canSettleWithoutWrites(),
+      canVerifyAtExecution, canSettleWithoutWrites,
       hasCurrentNoWriteSettlement: () => currentVerification(noWriteSettlement),
       verify,
       postcheck: async (receipts, options) => {

@@ -1,5 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
+import { normalizePluginCommand } from '@lesliechan721/aw-plugin-core/manifest';
 import fs from 'fs-extra';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
@@ -94,13 +95,16 @@ it.each(['transient timeout', 'persistent timeout', 'version change'] as const)(
 });
 
 async function claudeCatalog(names = ['first'], platforms: Array<'claude' | 'codex'> = ['claude'],
-  dynamic: boolean | readonly string[] = false, latePlatform?: 'codex') {
+  dynamic: boolean | readonly string[] = false, latePlatform?: 'codex', commandPlugins: readonly string[] = []) {
   const isolation = getCurrentSourceTestIsolation();
   const claude = await createClaudeNativeTestRuntime(isolation);
   const cwd = isolation.layout.fixtureCwd;
   const env = { ...isolation.env, PATH: claude.binRoot };
   const source = path.join(cwd, 'joint-native-source');
   const renders = (name: string) => typeof dynamic === 'boolean' ? dynamic : dynamic.includes(name);
+  for (const name of commandPlugins) {
+    await fs.outputFile(path.join(source, 'plugins', name, 'commands', 'run.mjs'), 'console.log("ok");\n');
+  }
   for (const name of names.filter(renders)) {
     await fs.outputFile(path.join(source, 'plugins', name, 'scripts', 'render.mjs'), `
       import fs from 'node:fs/promises';
@@ -132,6 +136,13 @@ async function claudeCatalog(names = ['first'], platforms: Array<'claude' | 'cod
   }
   const buildCatalog = (dynamicVersion: string) => createNativeDependencyCatalog(source, names.map((name) => ({ name, configureManifest: (manifest) => {
     manifest.platforms = platforms;
+    if (commandPlugins.includes(name)) {
+      manifest.command = normalizePluginCommand({
+        sourceDir: './commands',
+        mode: 'static',
+        routes: { subcommands: [{ name: 'run', runner: 'node', entry: 'run.mjs', contracts: [{ id: 'aw.fixture.v1' }] }] },
+      }, manifest);
+    }
     if (renders(name)) {
       manifest.version = dynamicVersion;
       manifest.artifacts = { configKeys: [] };
@@ -148,9 +159,13 @@ async function claudeCatalog(names = ['first'], platforms: Array<'claude' | 'cod
   return { claude, options, buildCatalog };
 }
 
-it.each([true, false])('checks a retained Claude target after a dynamic upgrade readback (disabled=%s)', async (disable) => {
-  const { claude, options, buildCatalog } = await claudeCatalog(['plug-dyn', 'plug-keep'], ['claude'], ['plug-dyn']);
-  const plugins = ['team/plug-dyn', 'team/plug-keep'];
+it.each([
+  { label: 'skill-only', disable: true, commandPlugins: [] as string[] },
+  { label: 'skill-only steady', disable: false, commandPlugins: [] as string[] },
+  { label: 'host+command', disable: true, commandPlugins: ['plug-keep'] },
+])('checks a retained Claude target after a dynamic upgrade readback ($label)', async ({ disable, commandPlugins }) => {
+  const { claude, options, buildCatalog } = await claudeCatalog(['plug-keep', 'plug-dyn'], ['claude'], ['plug-dyn'], undefined, commandPlugins);
+  const plugins = ['team/plug-keep', 'team/plug-dyn'];
   expect(await runRecovery('install', plugins, options, claude.runtime)).toMatchObject({ ok: true });
   await buildCatalog('1.1.0');
   await syncCatalogSourceGeneration({ ...options, sourceId: 'team', impactConfirmed: true });
