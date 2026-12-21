@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.157",
+  "catalogVersion": "0.1.0-beta.158",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -24,7 +24,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "8945c6cc4706a01086f2eae0e59daa10734d29aa"
+    "sourceHead": "8794e164eed61eb3d53e521b560c1838d0d6faa4"
   },
   "entries": [
     {
@@ -725,7 +725,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.17",
+      "version": "0.1.0-beta.18",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -737,9 +737,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:25dc6bf000b60b6bad2f8e3e843ee1046982f27de7fe19c9bb8ca0e218737963",
-      "manifestDigest": "sha256:b60b5cb991c74c66c2cba76e9cfba05e193d90f9e299b198796e47cd347597c9",
-      "contentDigest": "sha256:1b4ac9acde82c36086706c2cd6fc65cd03c1a4fac0aaabc39715306a61b52ce3"
+      "artifactDigest": "sha256:9eff6bbf3f304c80dccd7a72c39bd1fd2e5ebf40b9e5aa49b5e44e0b628b614e",
+      "manifestDigest": "sha256:3d5342a9572158031c73a317c6befecab75c3a6666616967319df9b92b4a28ac",
+      "contentDigest": "sha256:b8f8985a5708d8d6b3288e3458cc8b534faedf30d19a05a84a747641667810d7"
     },
     {
       "name": "git-toolkit",
