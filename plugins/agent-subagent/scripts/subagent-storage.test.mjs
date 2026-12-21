@@ -12,7 +12,7 @@ import { parseArgs } from 'node:util';
 import { store, files, processes, setNativeStorageHost } from './fixtures/storage-runtime.mjs';
 
 import { safeSpawn } from '../commands/scripts/runtime/platform.mjs';
-import { waitRuns, readRun } from '../commands/scripts/runtime/commands.mjs';
+import { waitRuns, readRun, stopRun } from '../commands/scripts/runtime/commands.mjs';
 import { selectExecution } from '../commands/scripts/runtime/plan.mjs';
 import { executionConfiguration, prepareRun, prepareResume, prepareRecover } from '../commands/scripts/runtime/runner.mjs';
 import { DEFAULT_LOCAL_STOP_TIMEOUT_MS, runWorker } from '../commands/scripts/worker.mjs';
@@ -1218,4 +1218,345 @@ test('concurrent workerLost finalization never wakes waitRuns as awaiting_parent
   } finally {
     readdirMock2.mock.restore();
   }
+});
+
+// Test Value Gate: the worker commits owner.json before final.json. When a reader
+// opens owner.json before finalization and observes final.json afterward, observeRun
+// must refresh stale owner metadata instead of reporting local_stopped=false.
+test('observeRun and waitRuns refresh stale owner metadata when final.json appears after openRun', async (t) => {
+  const { homeRoot, context } = await contextFixture(t, 24, false);
+  const workerIdentity = { pid: process.pid, started: process.platform === 'win32' ? '1' : 'fixture-worker' };
+  const trackedProcess = { pid: process.pid + 1, started: process.platform === 'win32' ? '2' : 'fixture-child' };
+
+  // 1. Real waitRuns interleaving: worker writes owner.json then final.json between openRuns and readFinal.
+  const run = await store.createRun(context, 'stale-owner-wait', homeRoot, identity, { executor: 'fake' });
+  await store.publishRun(context, run);
+  run.meta.worker = workerIdentity;
+  await atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+
+  const snapshotPath = path.join(run.directory, 'snapshot.json');
+  const ownerPath = path.join(run.directory, 'owner.json');
+  const finalPath = path.join(run.directory, 'final.json');
+  const terminalAt = Date.now();
+  const committedMeta = { ...run.meta, terminalAt, localTreeStopped: true, processes: [trackedProcess] };
+  const finalRecord = {
+    schema: store.RUN_SCHEMA, state: 'failed', code: 'reasoningEffortUnsupported',
+    answerKind: 'missing', answerBytes: 0, generationStarted: false, backendExitCode: 0, localTreeStopped: true,
+  };
+
+  const origLstat = fs.lstat.bind(fs);
+  let injected = false;
+  const lstatMock = t.mock.method(fs, 'lstat', async (target, ...args) => {
+    if (target === snapshotPath && !injected) {
+      injected = true;
+      await atomicJson(ownerPath, committedMeta);
+      await atomicJson(finalPath, finalRecord);
+    }
+    return origLstat(target, ...args);
+  });
+
+  try {
+    const waited = await waitRuns(context, { operation: 'wait', runs: [run.handle], timeoutMs: 0, mode: 'any', json: true });
+    assert.equal(waited.exitCode, 0, waited.text);
+    const body = JSON.parse(waited.text);
+    assert.equal(body.status, 'settled', waited.text);
+    assert.equal(body.runs[0].code, 'reasoningEffortUnsupported', waited.text);
+    assert.equal(body.runs[0].local_stopped, true, waited.text);
+  } finally {
+    lstatMock.mock.restore();
+  }
+
+  // 2. Direct observeRun refreshes terminalAt, localTreeStopped, and processes without mutating caller's stale run.
+  const run2 = await store.createRun(context, 'stale-owner-direct', homeRoot, identity, { executor: 'fake' });
+  await store.publishRun(context, run2);
+  run2.meta.worker = workerIdentity;
+  await atomicJson(path.join(run2.directory, 'owner.json'), run2.meta);
+  const stale = await store.openRun(context, run2.handle);
+  const expiredAt = Date.now() - 48 * hour;
+  await atomicJson(path.join(run2.directory, 'owner.json'), {
+    ...stale.meta, terminalAt: expiredAt, localTreeStopped: true, processes: [trackedProcess],
+  });
+  await atomicJson(path.join(run2.directory, 'final.json'), finalRecord);
+
+  await assert.rejects(store.observeRun(context, stale, { readOnly: true }), { code: 'runExpired' });
+  const allowed = await store.observeRun(context, stale, { allowExpired: true, readOnly: true });
+  assert.equal(allowed.meta.localTreeStopped, true);
+  assert.equal(allowed.meta.terminalAt, expiredAt);
+  assert.deepEqual(allowed.meta.processes, [trackedProcess]);
+  assert.equal(stale.meta.localTreeStopped, false);
+
+  // 3. Stale meta that already has terminalAt set (e.g. stamped before stop/final) still refreshes when final reports localTreeStopped=true.
+  const run2b = await store.createRun(context, 'stale-owner-terminal-at', homeRoot, identity, { executor: 'fake' });
+  await store.publishRun(context, run2b);
+  run2b.meta.worker = workerIdentity;
+  run2b.meta.terminalAt = terminalAt;
+  run2b.meta.localTreeStopped = false;
+  await atomicJson(path.join(run2b.directory, 'owner.json'), run2b.meta);
+  const staleTerminal = await store.openRun(context, run2b.handle);
+  await atomicJson(path.join(run2b.directory, 'owner.json'), { ...staleTerminal.meta, localTreeStopped: true });
+  await atomicJson(path.join(run2b.directory, 'final.json'), finalRecord);
+  const refreshedTerminal = await store.observeRun(context, staleTerminal, { readOnly: true });
+  assert.equal(refreshedTerminal.meta.localTreeStopped, true);
+
+  // 4. Unstopped finalization (both owner.json and final.json report localTreeStopped=false)
+  // still refreshes terminalAt and tracked processes via the null terminalAt branch.
+  const run2c = await store.createRun(context, 'stale-owner-unstopped', homeRoot, identity, { executor: 'fake' });
+  await store.publishRun(context, run2c);
+  run2c.meta.worker = workerIdentity;
+  await atomicJson(path.join(run2c.directory, 'owner.json'), run2c.meta);
+  const staleUnstopped = await store.openRun(context, run2c.handle);
+  await atomicJson(path.join(run2c.directory, 'owner.json'), {
+    ...staleUnstopped.meta, terminalAt, localTreeStopped: false, processes: [trackedProcess],
+  });
+  await atomicJson(path.join(run2c.directory, 'final.json'), {
+    ...finalRecord, state: 'unknown', code: 'localTreeStopUnconfirmed', localTreeStopped: false,
+  });
+  const refreshedUnstopped = await store.observeRun(context, staleUnstopped, { readOnly: true });
+  assert.equal(refreshedUnstopped.meta.localTreeStopped, false);
+  assert.equal(refreshedUnstopped.meta.terminalAt, terminalAt);
+  assert.deepEqual(refreshedUnstopped.meta.processes, [trackedProcess]);
+
+  // 5. Honesty boundary: when owner.json on disk legitimately reports localTreeStopped=false,
+  // observeRun must not fabricate true from final.json.
+  const run3 = await store.createRun(context, 'stale-owner-honest-false', homeRoot, identity, { executor: 'fake' });
+  await store.publishRun(context, run3);
+  run3.meta.worker = workerIdentity;
+  run3.meta.terminalAt = terminalAt;
+  run3.meta.localTreeStopped = false;
+  await atomicJson(path.join(run3.directory, 'owner.json'), run3.meta);
+  await atomicJson(path.join(run3.directory, 'final.json'), finalRecord);
+  const honest = await store.observeRun(context, await store.openRun(context, run3.handle), { readOnly: true });
+  assert.equal(honest.meta.localTreeStopped, false);
+
+  // 6. allowExpired=true must still read final.json published after the first readFinal
+  // even when fixLostTime refreshes an already-expired terminalAt.
+  const run4 = await store.createRun(context, 'allow-expired-post-exit', homeRoot, identity, { executor: 'fake' });
+  await store.publishRun(context, run4);
+  run4.meta.worker = { pid: 999999, started: process.platform === 'win32' ? '9' : 'dead-worker' };
+  await atomicJson(path.join(run4.directory, 'owner.json'), run4.meta);
+  const staleAllowExpired = await store.openRun(context, run4.handle);
+  const final4Path = path.join(run4.directory, 'final.json');
+  let hit4 = false;
+  const allowExpiredMock = t.mock.method(fs, 'lstat', async (target, ...args) => {
+    try { return await origLstat(target, ...args); }
+    catch (error) {
+      if (target === final4Path && !hit4 && error.code === 'ENOENT') {
+        hit4 = true;
+        await files.atomicText(path.join(run4.directory, 'answer.md'), 'done');
+        await atomicJson(path.join(run4.directory, 'owner.json'), {
+          ...staleAllowExpired.meta, terminalAt: expiredAt, localTreeStopped: true,
+        });
+        await atomicJson(final4Path, {
+          schema: store.RUN_SCHEMA, state: 'completed', answerKind: 'complete', answerBytes: 4,
+          generationStarted: true, backendExitCode: 0, localTreeStopped: true, remoteStopConfirmed: true,
+        });
+      }
+      throw error;
+    }
+  });
+  try {
+    const observedExpired = await store.observeRun(context, staleAllowExpired, { allowExpired: true, readOnly: true });
+    assert.equal(observedExpired.snapshot.state, 'completed');
+    assert.equal(observedExpired.result?.state, 'completed');
+    assert.equal(observedExpired.result?.remoteStopConfirmed, true);
+    assert.equal(observedExpired.meta.localTreeStopped, true);
+    assert.equal(observedExpired.meta.terminalAt, expiredAt);
+  } finally {
+    allowExpiredMock.mock.restore();
+  }
+});
+
+// Test Value Gate: stopRun must still clean up a live process tree even if an expired
+// owner.json + final.json pair appears concurrently during stopRun's observeRun call.
+nativeTest('stopRun stops a live worker tree when concurrent finalization refreshes an expired terminalAt', { timeout: 15000 }, async (t) => {
+  const { homeRoot, context } = await contextFixture(t, 24, true);
+  const run = await store.createRun(context, 'stop-concurrent-expired', homeRoot, identity, { executor: 'fake' });
+  await store.publishRun(context, run);
+  const workerProc = await safeSpawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {
+    cwd: homeRoot, detached: true, windowsHide: true, stdio: 'ignore',
+    env: { ...process.env, AW_SUBAGENT_PROCESS_TOKEN: run.meta.token },
+  });
+  t.after(() => { try { workerProc.kill('SIGKILL'); } catch {} });
+  run.meta.worker = await workerProc.identityReady;
+  await atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+
+  const origLstat = fs.lstat.bind(fs);
+  let injected = false;
+  const lstatMock = t.mock.method(fs, 'lstat', async (target, ...args) => {
+    if (target === path.join(run.directory, 'snapshot.json') && !injected) {
+      injected = true;
+      await atomicJson(path.join(run.directory, 'owner.json'), {
+        ...run.meta, terminalAt: Date.now() - 48 * hour, localTreeStopped: false,
+      });
+      await atomicJson(path.join(run.directory, 'final.json'), {
+        schema: store.RUN_SCHEMA, state: 'unknown', code: 'localTreeStopUnconfirmed',
+        answerKind: 'missing', answerBytes: 0, generationStarted: true, backendExitCode: 0,
+        localTreeStopped: false, remoteStopConfirmed: false,
+      });
+    }
+    return origLstat(target, ...args);
+  });
+
+  try {
+    const stopped = await stopRun(context, { operation: 'stop', runs: [run.handle], json: true });
+    assert.equal(stopped.exitCode, 0, stopped.text);
+    const body = JSON.parse(stopped.text);
+    assert.equal(body.local_stopped, true, stopped.text);
+    assert.equal(body.remote_stop_confirmed, false, stopped.text);
+    assert.equal(await store.workerAlive({ ...context, table: undefined }, run.meta), false);
+  } finally {
+    lstatMock.mock.restore();
+  }
+});
+
+// Test Value Gate: listRuns reads owner.json upfront for candidate runs before checking
+// each run's final.json. Concurrent finalization between readOwners and readFinal (or
+// between readFinal and readSnapshot) must refresh owner metadata instead of reporting
+// localTreeStopped=false, returning expired runs, or dropping finalized runs.
+test('listRuns refreshes stale owner metadata when a run finalizes after readOwners', async (t) => {
+  const { homeRoot, context } = await contextFixture(t, 24, false);
+  const workerIdentity = { pid: process.pid, started: process.platform === 'win32' ? '1' : 'fixture-worker' };
+
+  // 1. Concurrent owner.json + final.json publication between readOwners and readFinal.
+  const run1 = await store.createRun(context, 'list-stale-final', homeRoot, identity, { executor: 'fake' });
+  await store.publishRun(context, run1);
+  run1.meta.worker = workerIdentity;
+  await atomicJson(path.join(run1.directory, 'owner.json'), run1.meta);
+  const final1Path = path.join(run1.directory, 'final.json');
+  const terminalAt1 = Date.now() + 5000;
+  const final1Record = {
+    schema: store.RUN_SCHEMA, state: 'completed', answerKind: 'complete', answerBytes: 2,
+    generationStarted: true, backendExitCode: 0, localTreeStopped: true,
+  };
+
+  // 2. Concurrent finalization with already-expired terminalAt must be omitted after refresh.
+  const run2 = await store.createRun(context, 'list-stale-expired', homeRoot, identity, { executor: 'fake' });
+  await store.publishRun(context, run2);
+  run2.meta.worker = workerIdentity;
+  await atomicJson(path.join(run2.directory, 'owner.json'), run2.meta);
+  const final2Path = path.join(run2.directory, 'final.json');
+  const expiredAt = Date.now() - 48 * hour;
+
+  // 3. Concurrent finalization (owner + final + terminal snapshot) between readFinal(null) and readSnapshot.
+  const run3 = await store.createRun(context, 'list-stale-snapshot', homeRoot, identity, { executor: 'fake' });
+  await store.publishRun(context, run3);
+  run3.meta.worker = workerIdentity;
+  await atomicJson(path.join(run3.directory, 'owner.json'), run3.meta);
+  const snap3Path = path.join(run3.directory, 'snapshot.json');
+  const terminalAt3 = Date.now() + 6000;
+
+  // 4. Worker finishes and exits after readSnapshot while workerAlive reports exited:
+  // listRuns must re-read final.json and owner.json instead of reporting unknown / localTreeStopped=false.
+  const run4 = await store.createRun(context, 'list-stale-after-exit', homeRoot, identity, { executor: 'fake' });
+  await store.publishRun(context, run4);
+  run4.meta.worker = { pid: 999999, started: process.platform === 'win32' ? '9' : 'dead-worker' };
+  await atomicJson(path.join(run4.directory, 'owner.json'), run4.meta);
+  const snap4Path = path.join(run4.directory, 'snapshot.json');
+  const terminalAt4 = Date.now() + 7000;
+
+  const origLstat = fs.lstat.bind(fs);
+  let hit1 = false, hit2 = false, hit3 = false, hit4 = false;
+  const lstatMock = t.mock.method(fs, 'lstat', async (target, ...args) => {
+    if (target === final1Path && !hit1) {
+      hit1 = true;
+      await files.atomicText(path.join(run1.directory, 'answer.md'), 'ok');
+      await atomicJson(path.join(run1.directory, 'owner.json'), { ...run1.meta, terminalAt: terminalAt1, localTreeStopped: true });
+      await atomicJson(final1Path, final1Record);
+    } else if (target === final2Path && !hit2) {
+      hit2 = true;
+      await files.atomicText(path.join(run2.directory, 'answer.md'), 'ok');
+      await atomicJson(path.join(run2.directory, 'owner.json'), { ...run2.meta, terminalAt: expiredAt, localTreeStopped: true });
+      await atomicJson(final2Path, final1Record);
+    } else if (target === snap3Path && !hit3) {
+      hit3 = true;
+      await files.atomicText(path.join(run3.directory, 'answer.md'), 'ok');
+      await atomicJson(path.join(run3.directory, 'owner.json'), { ...run3.meta, terminalAt: terminalAt3, localTreeStopped: true });
+      await atomicJson(path.join(run3.directory, 'final.json'), final1Record);
+      await atomicJson(snap3Path, { ...run3.snapshot, state: 'completed', sequence: 2, answerKind: 'complete', answerBytes: 2 });
+    } else if (target === snap4Path && !hit4) {
+      // Let readSnapshot see non-terminal starting state, then publish owner+final before workerAlive/retry readFinal.
+      hit4 = true;
+      const stat = await origLstat(target, ...args);
+      await files.atomicText(path.join(run4.directory, 'answer.md'), 'ok');
+      await atomicJson(path.join(run4.directory, 'owner.json'), { ...run4.meta, terminalAt: terminalAt4, localTreeStopped: true });
+      await atomicJson(path.join(run4.directory, 'final.json'), final1Record);
+      return stat;
+    }
+    return origLstat(target, ...args);
+  });
+
+  try {
+    const listed = await store.listRuns(context, { workspace: homeRoot });
+    const byHandle = new Map(listed.map((item) => [item.handle, item]));
+    assert.equal(byHandle.has(run2.handle), false, 'Expired run discovered after owner refresh must be omitted.');
+    assert.equal(byHandle.get(run1.handle)?.state, 'completed');
+    assert.equal(byHandle.get(run1.handle)?.localTreeStopped, true);
+    assert.equal(byHandle.get(run1.handle)?.updatedAt, terminalAt1);
+    assert.equal(byHandle.get(run3.handle)?.state, 'completed');
+    assert.equal(byHandle.get(run3.handle)?.localTreeStopped, true);
+    assert.equal(byHandle.get(run3.handle)?.updatedAt, terminalAt3);
+    assert.equal(byHandle.get(run4.handle)?.state, 'completed');
+    assert.equal(byHandle.get(run4.handle)?.localTreeStopped, true);
+    assert.equal(byHandle.get(run4.handle)?.updatedAt, terminalAt4);
+    // Refreshed terminalAt values must remain sorted descending by updatedAt.
+    assert.deepEqual(listed.map((item) => item.handle), [run4.handle, run3.handle, run1.handle]);
+  } finally {
+    lstatMock.mock.restore();
+  }
+
+  // 5. Descending order & limit truncation when an older-started active run finishes after a newer terminal run.
+  const ws2 = path.join(homeRoot, 'sort-limit');
+  await fs.mkdir(ws2);
+  const now = Date.now();
+  const olderActive = await store.createRun(context, 'older-active', ws2, identity, { executor: 'fake' });
+  await store.publishRun(context, olderActive);
+  olderActive.meta.createdAt = now - 60000;
+  olderActive.meta.worker = workerIdentity;
+  await atomicJson(path.join(olderActive.directory, 'owner.json'), olderActive.meta);
+  await atomicJson(path.join(olderActive.entryDirectory, 'current.json'), {
+    ...(await readJson(path.join(olderActive.entryDirectory, 'current.json'))),
+    createdAt: now - 60000, updatedAt: now - 60000,
+  });
+  const newerTerminal = await store.createRun(context, 'newer-terminal', ws2, identity, { executor: 'fake' });
+  await store.publishRun(context, newerTerminal);
+  newerTerminal.meta.createdAt = now - 10000;
+  newerTerminal.meta.worker = { pid: 999999, started: process.platform === 'win32' ? '9' : 'dead-worker' };
+  newerTerminal.meta.terminalAt = now - 10000;
+  newerTerminal.meta.localTreeStopped = true;
+  await atomicJson(path.join(newerTerminal.directory, 'owner.json'), newerTerminal.meta);
+  await files.atomicText(path.join(newerTerminal.directory, 'answer.md'), 'ok');
+  await atomicJson(path.join(newerTerminal.directory, 'final.json'), final1Record);
+  await atomicJson(path.join(newerTerminal.entryDirectory, 'current.json'), {
+    ...(await readJson(path.join(newerTerminal.entryDirectory, 'current.json'))),
+    createdAt: now - 10000, updatedAt: now - 10000,
+  });
+
+  const runSortLimit = async (limit) => {
+    await fs.unlink(path.join(olderActive.directory, 'final.json')).catch(() => {});
+    await atomicJson(path.join(olderActive.directory, 'owner.json'), olderActive.meta);
+    let injected = false;
+    const mock = t.mock.method(fs, 'lstat', async (target, ...args) => {
+      if (target === path.join(newerTerminal.directory, 'final.json') && !injected) {
+        injected = true;
+        await files.atomicText(path.join(olderActive.directory, 'answer.md'), 'ok');
+        await atomicJson(path.join(olderActive.directory, 'owner.json'), {
+          ...olderActive.meta, terminalAt: now, localTreeStopped: true,
+        });
+        await atomicJson(path.join(olderActive.directory, 'final.json'), final1Record);
+      }
+      return origLstat(target, ...args);
+    });
+    try { return await store.listRuns(context, { workspace: ws2, limit }); }
+    finally { mock.mock.restore(); }
+  };
+
+  const both = await runSortLimit(20);
+  assert.deepEqual(both.map((item) => [item.handle, item.updatedAt]), [
+    [olderActive.handle, now],
+    [newerTerminal.handle, now - 10000],
+  ]);
+  const topOne = await runSortLimit(1);
+  assert.deepEqual(topOne.map((item) => [item.handle, item.updatedAt]), [
+    [olderActive.handle, now],
+  ]);
 });

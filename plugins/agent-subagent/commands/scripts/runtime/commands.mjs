@@ -413,7 +413,7 @@ export async function stopRun(context, request) {
   };
   context.table = undefined;
   if (!expired(run.meta, Date.now(), context)) {
-    run = await observeRun(context, run);
+    run = await observeRun(context, run, { allowExpired: true });
     if (!run.result && !expired(run.meta, Date.now(), context)) {
       await atomicJson(path.join(run.directory, 'stop.json'), { reason: 'requested' });
     }
@@ -427,7 +427,7 @@ export async function stopRun(context, request) {
     context.table = undefined;
     if (!run.result) {
       run.meta = await refreshOwner();
-      if (!expired(run.meta, Date.now(), context)) run = await observeRun(context, run);
+      if (!expired(run.meta, Date.now(), context)) run = await observeRun(context, run, { allowExpired: true });
     }
   }
   context.table = undefined;
@@ -435,7 +435,7 @@ export async function stopRun(context, request) {
   if (!alive) {
     // Use the worker's last owner record before checking its recorded tree.
     run.meta = await refreshOwner();
-    if (!run.result && !expired(run.meta, Date.now(), context)) run = await observeRun(context, run);
+    if (!run.result && !expired(run.meta, Date.now(), context)) run = await observeRun(context, run, { allowExpired: true });
   }
   const isExpired = expired(run.meta, Date.now(), context);
   let stopped = !alive && await confirmedTreeStopped(context, run.meta);

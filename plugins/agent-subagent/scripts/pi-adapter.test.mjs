@@ -421,7 +421,7 @@ for (const scenario of ['clamp', 'retry', 'superseded']) nativeTest('Pi worker h
   const waited = await waitRuns(context, { operation: 'wait', json: true, runs, timeoutMs: timeout / 2 });
   const { status, runs: [result] } = JSON.parse(waited.text);
   assert.equal(status, 'settled', waited.text);
-  assert.equal(result.local_stopped, true);
+  assert.equal(result.local_stopped, true, waited.text);
   const binding = path.join(run.directory, 'binding.json');
   const answer = path.join(run.directory, 'answer.md');
   if (scenario === 'clamp') {
