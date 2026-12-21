@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { renderPublicResult } from '../../src/output/public-result.js';
+import { renderPublicResult } from '../../src/output/render/views/index.js';
 import { projectReceipt } from '../../src/output/receipt-projection.js';
 
 const storeKey = 'f3335236' + 'a'.repeat(56) + '/f818640b' + 'b'.repeat(56);

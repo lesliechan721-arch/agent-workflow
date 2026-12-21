@@ -10,6 +10,16 @@ on:
         required: false
         default: main
         type: string
+      scenarios:
+        description: Optional comma-separated scenarios (install,config-apply,sync-noop,dynamic-sync-noop)
+        required: false
+        default: ''
+        type: string
+      include_opencode:
+        description: Include pinned OpenCode in batch, sync-noop and dynamic-sync-noop matrices
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -127,8 +137,24 @@ jobs:
         env:
           EXPECTED_BASELINE_SHA: ${{ steps.baseline.outputs.commit }}
           EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          INPUT_SCENARIOS: ${{ inputs.scenarios || '' }}
+          INPUT_INCLUDE_OPENCODE: ${{ inputs.include_opencode || false }}
         run: |
-          node scripts/qualification/plugin-install-latency-cloud.mjs "$RUNNER_TEMP/catalog" "$RUNNER_TEMP/aw-install-public" --baseline-build-root baseline
+          args=()
+          if [ -n "$INPUT_SCENARIOS" ]; then
+            IFS=',' read -r -a selected <<< "$INPUT_SCENARIOS"
+            for scenario in "${selected[@]}"; do
+              trimmed="${scenario#"${scenario%%[![:space:]]*}"}"
+              trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+              if [ -n "$trimmed" ]; then
+                args+=(--scenario "$trimmed")
+              fi
+            done
+          fi
+          if [ "$INPUT_INCLUDE_OPENCODE" = "true" ]; then
+            args+=(--include-opencode)
+          fi
+          node scripts/qualification/plugin-install-latency-cloud.mjs "$RUNNER_TEMP/catalog" "$RUNNER_TEMP/aw-install-public" --baseline-build-root baseline "${args[@]}"
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:

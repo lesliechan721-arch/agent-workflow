@@ -45,12 +45,9 @@ jobs:
       - name: Verify built web-ui assets in CLI dist
         if: matrix.suite == 'unit'
         run: node -e "import('node:fs').then(({ statSync }) => { for (const p of ['packages/web-ui/dist/index.html', 'packages/cli/dist/web/index.html']) { if (!statSync(p).isFile()) throw new Error('Missing ' + p); } })"
-      - name: Verify the built Eval owner and Runner commands
-        if: matrix.suite == 'unit' && matrix.node == '24'
-        run: pnpm eval:runtime-owner:verify
       - run: pnpm test:unit
-        if: matrix.suite == 'unit'
-      - run: pnpm test:qualification:harness
+        if: matrix.suite == 'unit' && matrix.node != '24'
+      - run: pnpm test:unit:without-eval
         if: matrix.suite == 'unit' && matrix.node == '24'
       - run: pnpm test:types
         if: matrix.suite == 'unit'
@@ -135,8 +132,6 @@ jobs:
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
-      # Reserve 15 of 20 slots for Linux unit (2), platform integration (10), delivery (1) and Windows qualification (2).
-      max-parallel: 5
       matrix:
         include:
           - runner: ubuntu-24.04
@@ -147,6 +142,7 @@ jobs:
             timeout: 30
             pack_smoke: false
             eval_suite: false
+            eval_unit: true
             shipped_catalog: true
             node22_compat: false
           - runner: macos-15
@@ -157,6 +153,7 @@ jobs:
             timeout: 30
             pack_smoke: true
             eval_suite: false
+            eval_unit: false
             shipped_catalog: false
             node22_compat: false
           - runner: windows-2025
@@ -167,6 +164,7 @@ jobs:
             timeout: 90
             pack_smoke: false
             eval_suite: false
+            eval_unit: false
             shipped_catalog: false
             node22_compat: false
           - runner: windows-2025
@@ -177,6 +175,7 @@ jobs:
             timeout: 90
             pack_smoke: true
             eval_suite: false
+            eval_unit: false
             shipped_catalog: false
             node22_compat: false
           - runner: windows-2025
@@ -187,6 +186,7 @@ jobs:
             timeout: 90
             pack_smoke: false
             eval_suite: true
+            eval_unit: false
             shipped_catalog: false
             node22_compat: false
           - runner: ubuntu-24.04
@@ -198,6 +198,7 @@ jobs:
             timeout: 30
             pack_smoke: false
             eval_suite: false
+            eval_unit: false
             shipped_catalog: false
             node22_compat: true
     runs-on: ${{ matrix.runner }}
@@ -254,6 +255,10 @@ jobs:
         if: matrix.eval_suite
         shell: bash
         run: pnpm --filter @lesliechan721/agent-skill-eval test:unit && pnpm --filter @lesliechan721/agent-skill-eval test:dist
+      - name: Run agent-skill-eval unit tests
+        if: matrix.eval_unit
+        shell: bash
+        run: pnpm --filter @lesliechan721/agent-skill-eval test:unit
       - name: Verify shipped Catalog User capability matrix
         if: matrix.shipped_catalog
         shell: bash
@@ -298,6 +303,7 @@ jobs:
             integration_shard: 1/2
             process_lifecycle: false
             role_boundary: true
+            qualification_harness: false
           - runner: ubuntu-24.04
             os: linux
             arch: x64
@@ -305,6 +311,7 @@ jobs:
             integration_shard: 2/2
             process_lifecycle: true
             role_boundary: false
+            qualification_harness: true
           - runner: macos-15
             os: darwin
             arch: arm64
@@ -312,6 +319,7 @@ jobs:
             integration_shard: 1/2
             process_lifecycle: false
             role_boundary: false
+            qualification_harness: false
           - runner: macos-15
             os: darwin
             arch: arm64
@@ -319,6 +327,7 @@ jobs:
             integration_shard: 2/2
             process_lifecycle: true
             role_boundary: false
+            qualification_harness: false
           - runner: windows-2025
             os: win32
             arch: x64
@@ -326,6 +335,7 @@ jobs:
             integration_shard: 1/6
             process_lifecycle: false
             role_boundary: false
+            qualification_harness: false
           - runner: windows-2025
             os: win32
             arch: x64
@@ -333,6 +343,7 @@ jobs:
             integration_shard: 2/6
             process_lifecycle: false
             role_boundary: false
+            qualification_harness: false
           - runner: windows-2025
             os: win32
             arch: x64
@@ -340,6 +351,7 @@ jobs:
             integration_shard: 3/6
             process_lifecycle: false
             role_boundary: false
+            qualification_harness: false
           - runner: windows-2025
             os: win32
             arch: x64
@@ -347,6 +359,7 @@ jobs:
             integration_shard: 4/6
             process_lifecycle: false
             role_boundary: false
+            qualification_harness: false
           - runner: windows-2025
             os: win32
             arch: x64
@@ -354,6 +367,7 @@ jobs:
             integration_shard: 5/6
             process_lifecycle: false
             role_boundary: false
+            qualification_harness: false
           - runner: windows-2025
             os: win32
             arch: x64
@@ -361,6 +375,7 @@ jobs:
             integration_shard: 6/6
             process_lifecycle: true
             role_boundary: false
+            qualification_harness: false
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
@@ -381,6 +396,10 @@ jobs:
         if: matrix.role_boundary
         shell: bash
         run: pnpm eval:role-boundary:verify
+      - name: Run qualification harness tests
+        if: matrix.qualification_harness
+        shell: bash
+        run: pnpm test:qualification:harness
       - name: Save failed test diagnostics
         if: failure()
         uses: actions/upload-artifact@v7
@@ -397,6 +416,8 @@ jobs:
       contents: read
       actions: read
     uses: ./.github/workflows/windows-job.yml
+    with:
+      qualification-max-parallel: 1
 
   beta:
     needs: [linux-tests, release-delivery, release-native-evidence, plugin-tests, platform, native-windows-job]

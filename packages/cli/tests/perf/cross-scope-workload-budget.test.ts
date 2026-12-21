@@ -22,6 +22,8 @@ function fsWork(lstat: number, readFile: number, readdir: number, realpath: numb
 interface WorkloadBudget {
   nativeRunnerCalls: number;
   nativeListCallsPerScope: number;
+  targetBuilds?: 'zero' | 'positive';
+  staticHealthyNoopSkips?: number;
   fs: ScopedFsWork;
   projectFs?: ScopedFsWork;
 }
@@ -41,15 +43,17 @@ const budgets = {
     fs: fsWork(1018, 168, 159, 540), projectFs: fsWork(124, 38, 19, 171),
   },
   'sync-single-noop': {
-    // The final receipt observes the full context, including the User scope.
-    nativeRunnerCalls: 16, nativeListCallsPerScope: 4,
-    fs: fsWork(7143, 1460, 1030, 3270), projectFs: fsWork(1953, 528, 227, 1159),
+    // Healthy static sync skips target.build (P3a), shares locked discovery (P1), and reuses unchanged execution inventory in status (P2a).
+    nativeRunnerCalls: 6, nativeListCallsPerScope: 2, targetBuilds: 'zero', staticHealthyNoopSkips: 2,
+    fs: fsWork(6200, 1400, 1030, 2900), projectFs: fsWork(1550, 520, 227, 980),
   },
   'sync-single-upgrade': {
-    nativeRunnerCalls: 24, nativeListCallsPerScope: 6, fs: fsWork(10099, 1910, 1454, 3630),
+    nativeRunnerCalls: 16, nativeListCallsPerScope: 6, targetBuilds: 'positive', staticHealthyNoopSkips: 0,
+    fs: fsWork(10099, 1910, 1454, 3630),
   },
   'config-set-apply': {
-    nativeRunnerCalls: 19, nativeListCallsPerScope: 6, fs: fsWork(6637, 1572, 1284, 3018),
+    nativeRunnerCalls: 17, nativeListCallsPerScope: 6, targetBuilds: 'positive', staticHealthyNoopSkips: 0,
+    fs: fsWork(6200, 1480, 1250, 2450),
   },
 } satisfies Record<string, WorkloadBudget>;
 const nativeListScopes = ['project/aw-local', 'user/aw-local'] as const;
@@ -59,6 +63,8 @@ interface WorkloadObservation {
   nativeSystemDiscoveryCalls: number;
   nativeListCalls: Record<string, number>;
   fanoutProviderInvocations: number;
+  targetBuilds: number;
+  staticHealthyNoopSkips: number;
   fs: ScopedFsWork;
   projectFs: ScopedFsWork;
 }
@@ -91,7 +97,7 @@ it('bounds warm mixed lifecycle work across user and project scopes', async () =
   expect(Object.keys(cases)).toEqual(names);
   for (const [name, budget] of Object.entries<WorkloadBudget>(budgets)) {
     const { fs, projectFs, nativeRunnerCalls, nativeSystemDiscoveryCalls, nativeListCalls,
-      fanoutProviderInvocations } = cases[name]!;
+      fanoutProviderInvocations, targetBuilds, staticHealthyNoopSkips } = cases[name]!;
     const clientCalls = nativeRunnerCalls - nativeSystemDiscoveryCalls;
     // Windows registers a separate system App discovery query with the runner.
     const maxSystemDiscoveryCalls = process.platform === 'win32' ? budget.nativeListCallsPerScope : 0;
@@ -102,6 +108,11 @@ it('bounds warm mixed lifecycle work across user and project scopes', async () =
       expect.soft(nativeListCalls[scope], `${name} native list ${scope}`).toBe(budget.nativeListCallsPerScope);
     }
     expect.soft(fanoutProviderInvocations, `${name} fanoutProviderInvocations`).toBe(0);
+    if (budget.targetBuilds === 'zero') expect.soft(targetBuilds, `${name} target.build`).toBe(0);
+    else if (budget.targetBuilds === 'positive') expect.soft(targetBuilds, `${name} target.build`).toBeGreaterThan(0);
+    if (budget.staticHealthyNoopSkips !== undefined) {
+      expect.soft(staticHealthyNoopSkips, `${name} recovery.sync.skipStaticHealthyBuild`).toBe(budget.staticHealthyNoopSkips);
+    }
     for (const operation of fsOperations) {
       expect.soft(fs[operation], `${name} sandbox fs ${operation} was observed`).toBeGreaterThan(0);
       expect.soft(fs[operation], `${name} sandbox fs ${operation}`).toBeLessThanOrEqual(budget.fs[operation]);
@@ -133,7 +144,7 @@ it('bounds public CLI config set and reset --apply native calls without double p
     const res = cases[action];
     const label = `public config ${action} --apply`;
     expectSinglePlan(label, res);
-    expect(res.clientCalls, `${label} client nativeRunnerCalls`).toBe(16);
+    expect(res.clientCalls, `${label} client nativeRunnerCalls`).toBe(14);
     for (const scope of nativeListScopes) {
       expect(res.listCalls[scope], `${label} native list ${scope}`).toBe(5);
     }
@@ -149,9 +160,9 @@ it('bounds public multi-target lifecycle and unchanged Path and Git sync work', 
     gitSync: PublicObservation & { fetches: number; remoteProbes: number };
   }>(['public-multi']);
 
-  // Two plugins on Codex and OpenCode, plus both Generic Skill trees.
+  // Two dynamic/fragment plugins on Codex and OpenCode, plus both Generic Skill trees.
   for (const [label, sample, maxCalls] of [
-    ['install', install, 20], ['config', config, 19], ['sync', sync, 10],
+    ['install', install, 16], ['config', config, 15], ['sync', sync, 8],
   ] as const) {
     expectSinglePlan(label, sample);
     expect.soft(sample.clientCalls, label).toBeGreaterThan(0);

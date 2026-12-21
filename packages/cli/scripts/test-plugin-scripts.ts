@@ -523,7 +523,8 @@ async function runPreparedPluginTests(options: {
     readonly manifest: NormalizedPluginManifest;
     readonly sourceRoot: string;
   };
-  copyBundle(destination: string): Promise<void>;
+  copyBundle?: (destination: string) => Promise<void>;
+  preparedBundleRoot?: string;
   native: Pick<ParsedArgs, 'nativeMode' | 'nativeContext'>;
   nativePlatform?: NodeJS.Platform;
   nativePrepare?: typeof prepareWindowsJobHelper;
@@ -550,12 +551,17 @@ async function runPreparedPluginTests(options: {
 
   const runRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-plugin-test-run-'));
   try {
-    let bundleRoot = path.join(runRoot, 'bundle');
+    let bundleRoot: string;
+    if (options.preparedBundleRoot) {
+      bundleRoot = await fs.realpath(options.preparedBundleRoot);
+    } else {
+      const copiedBundleRoot = path.join(runRoot, 'bundle');
+      await options.copyBundle!(copiedBundleRoot);
+      bundleRoot = await fs.realpath(copiedBundleRoot);
+    }
     const projectRoot = path.join(runRoot, 'project');
     const awHome = path.join(runRoot, 'aw-home');
     const tempDir = path.join(runRoot, 'tmp');
-    await options.copyBundle(bundleRoot);
-    bundleRoot = await fs.realpath(bundleRoot);
     await fs.ensureDir(projectRoot);
     if (options.scope === 'project') {
       await fs.outputFile(path.join(projectRoot, 'pnpm-workspace.yaml'), 'packages: []\n');
@@ -802,14 +808,17 @@ async function runPreparedPluginSelection(options: {
         await copyTestPackageNodeModules(inputs);
         await copyTestsIntoBundle({ ...inputs, entries: matched });
       }
-      // Only expose independent copies to batches. Preserve relative pnpm links
-      // and use copy-on-write where supported, with ordinary copies elsewhere.
-      const copyBundle = (destination: string) => cp(bundleRoot, destination, {
-        recursive: true,
-        verbatimSymlinks: true,
-        mode: constants.COPYFILE_FICLONE,
-        filter: copyFilterExcludingOsMetadata,
-      });
+      // Only expose independent copies when multiple batches share a prepared
+      // bundle. A single batch already owns its isolated tempRoot bundle directly.
+      const singleBatch = batches.length === 1;
+      const copyBundle = singleBatch
+        ? undefined
+        : (destination: string) => cp(bundleRoot, destination, {
+            recursive: true,
+            verbatimSymlinks: true,
+            mode: constants.COPYFILE_FICLONE,
+            filter: copyFilterExcludingOsMetadata,
+          });
       let exitCode = 0;
       for (const batch of batches) {
         const batchExitCode = await runPreparedPluginTests({
@@ -820,7 +829,7 @@ async function runPreparedPluginSelection(options: {
           nativePrepare: options.nativePrepare,
           scope: parsed.scope,
           ...batch,
-          copyBundle,
+          ...(singleBatch ? { preparedBundleRoot: bundleRoot } : { copyBundle }),
           testName: parsed.testName,
           testConcurrency: parsed.testConcurrency,
           testShard: parsed.testShard,

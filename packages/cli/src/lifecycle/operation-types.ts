@@ -109,6 +109,29 @@ export interface NativeGroup {
   command: RecoveryCommand;
   preview: RebuildCommandResult;
 }
+export interface StaticHealthyNoopTarget {
+  readonly pluginId: string;
+  readonly platform: PlatformName;
+  readonly scope: Scope;
+  readonly bindings: readonly import('../platforms/contracts.js').DeploymentBinding[];
+  readonly clientProducts: readonly {
+    readonly id: string;
+    readonly product: import('../platforms/discovery.js').ProductInstallation['product'];
+    readonly version: string | null;
+    readonly availability: import('../platforms/discovery.js').Availability;
+    readonly entry: import('../platforms/discovery.js').HostEntry | null;
+  }[];
+  readonly footprintPaths: readonly {
+    readonly path: string;
+    readonly shared?: boolean;
+  }[];
+  readonly expectedDeployments: Readonly<Record<string, {
+    readonly packageVersion?: string;
+    readonly packageContentDigest?: string;
+    readonly packageInputDigest?: string;
+    readonly nativePackageContentDigest?: string;
+  }>>;
+}
 export interface Footprint {
   path: string;
   pluginIds: string[];
@@ -143,6 +166,7 @@ export interface RecoveryPlan {
   declaration?: string[];
   preferences?: DeploymentPreferences;
   nativeGroups: NativeGroup[];
+  staticHealthyNoopTargets?: StaticHealthyNoopTarget[];
   standaloneCommands?: { entries: CommandPluginAction[]; candidates: Map<string, Promise<PreparedManagedCommandPackage>> };
   genericCommandPublications?: GenericCommandPublication['action'][];
   portableCommandWithdrawals?: ManagedCommandWithdrawal[];

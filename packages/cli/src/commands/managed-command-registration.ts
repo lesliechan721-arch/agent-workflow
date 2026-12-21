@@ -3,7 +3,7 @@ import type { CliExecutionContext } from './runtime.js';
 
 export function registerManagedCommandCli(
   program: Command,
-  context: (options?: { verbose?: boolean; debug?: boolean; logFile?: string }, commandName?: string) => CliExecutionContext,
+  context: (options?: { verbose?: boolean; debug?: boolean; logFile?: string }, commandName?: string) => CliExecutionContext | Promise<CliExecutionContext>,
   host: {
     cliEntry: string;
     cliVersion: string;
@@ -40,7 +40,7 @@ export function registerManagedCommandCli(
         if (value !== true) tokens.push(String(value));
       }
       const commandName = entry.parent === packages ? `command.package.${entry.name}` : `command.${entry.name}`;
-      const execution = context(current.opts(), commandName);
+      const execution = await context(current.opts(), commandName);
       const { runManagedCommandCli } = await import('./managed-commands.js');
       const run = () => runManagedCommandCli(tokens, execution, { ...host, onResult: execution.io.result });
       setExitCode(await (host.runAction ? host.runAction(execution, run) : run()));
@@ -55,6 +55,6 @@ export function registerManagedCommandCli(
     .action(async (_id: string, _args: string[], _options: Record<string, unknown>, cmd: Command) => {
       const { runManagedCommandCli } = await import('./managed-commands.js');
       // The parent retains the original tokens, including the literal -- separator.
-      setExitCode(await runManagedCommandCli(cmd.parent!.args, context(), host));
+      setExitCode(await runManagedCommandCli(cmd.parent!.args, await context(), host));
     });
 }

@@ -389,8 +389,13 @@ async function collectPreparation(rawOptions: PortableRecoveryOptions, allowMate
             { pluginId: candidate.providerPluginId, target: agent, scope: options.scope });
           if (warning) invocationWarnings.set(candidate.name, warning);
         }
-        if (!await checked?.(tree, materialized.logicalSkillDigest(candidate.name))) {
+        const logicalSkillDigest = materialized.logicalSkillDigest(candidate.name);
+        const closureKey = materialized.skillClosureKey(candidate.name);
+        if (await checked?.(tree, logicalSkillDigest)) {
+          catalogReadScope?.markVerifiedPortableGenerationClosure(generation, closureKey);
+        } else if (!catalogReadScope?.hasVerifiedPortableGenerationClosure(generation, closureKey)) {
           await validateRuntimeSkillClosure(source);
+          catalogReadScope?.markVerifiedPortableGenerationClosure(generation, closureKey);
         }
       }
       stage = 'output-observation';

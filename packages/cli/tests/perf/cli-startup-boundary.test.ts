@@ -11,10 +11,12 @@ const cliEntry = fileURLToPath(new URL('../../dist/index.js', import.meta.url));
 const commands = [
   { name: 'version', args: ['--version', '--json'] },
   { name: 'help', args: ['--help'] },
+  { name: 'command-run-help', args: ['command', 'run', '--help'] },
 ] as const;
-// Both commands loaded 83 workspace modules and 95 file modules on Node
-// 22.0.0 and Node 24. Allow five extra modules while keeping forbidden loads at zero.
-const budget = { workspaceModules: 88, totalModules: 100 };
+// All light commands loaded 20 workspace modules and 22 file modules (only
+// commander from node_modules) on Node 22 and Node 24. Allow five extra modules
+// while keeping forbidden loads (including re2-wasm and output/render/views) at zero.
+const budget = { workspaceModules: 25, totalModules: 28 };
 
 it('keeps light CLI commands within the production startup module boundary', async () => {
   expect(existsSync(cliEntry), `Missing built CLI at ${cliEntry}. Run pnpm build first.`).toBe(true);
@@ -31,6 +33,8 @@ it('keeps light CLI commands within the production startup module boundary', asy
       expect(report.exitCode, `${command}\n${stderr}`).toBe(0);
       if (name === 'version') {
         expect(JSON.parse(stdout)).toMatchObject({ command: 'version', status: 'success' });
+      } else if (name === 'command-run-help') {
+        expect(stdout).toContain('Usage: aw command run');
       } else {
         expect(stdout).toContain('Usage: aw');
       }

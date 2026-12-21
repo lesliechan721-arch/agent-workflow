@@ -8,7 +8,17 @@ import { parseArgs, promisify } from 'node:util';
 import { computeTreeDigest } from '../build/build-cache.mjs';
 import { budgetProfileFile, deploymentEvidence } from './plugin-install-latency-matrix.mjs';
 import { prepareEnvironment } from './native-platform-runtime.mjs';
-import { commandLabel, observePortableWrites, observeProcesses, readCodexRoleDigests, readNativePackages, readSkillOutputs } from './plugin-install-latency-observation.mjs';
+import {
+  commandLabel,
+  inferNativeAgentFromInvocation,
+  observePortableWrites,
+  observeProcesses,
+  readCodexRoleDigests,
+  readNativePackages,
+  readSkillOutputs,
+  sanitizeWaitPlatform,
+  summarizeLatencyBreakdown,
+} from './plugin-install-latency-observation.mjs';
 import { observeCatalogProviderInvocations } from '../perf/catalog-provider-observation.mjs';
 
 const run = promisify(execFile);
@@ -36,16 +46,17 @@ const targets = ['antigravity', 'claude', 'codex', 'copilot', 'generic', 'grok',
 const namePattern = /^[a-z0-9][a-z0-9-]*$/u;
 const usage = `Usage: node scripts/qualification/plugin-install-latency.mjs --build-root <built checkout>
   --catalog <local snapshot directory> --target <target>... --plugin <plugin>... [--output <JSON file>]
-  [--scenario install|config-apply|sync-noop] [--entry cli] [--declarations populated|empty] [--source <id=local snapshot directory>...]
+  [--scenario install|config-apply|sync-noop|dynamic-sync-noop] [--entry cli] [--declarations populated|empty] [--source <id=local snapshot directory>...]
   [--build-revision <commit>] [--expected-active-digest <sha256:digest>]
   [--expected-build-digest <sha256:digest>] [--sandbox-root <new isolated directory>]
 
 Repeat --plugin and --target for a batch. Bare plugin names select the official
 source from --catalog. Use source/name for another local snapshot from --source.
 Each invocation activates the snapshots in an isolated home and prepares and
-executes one User install by default. sync-noop and config-apply install first,
-outside the measured interval. config-apply uses the frozen agent-subagent
-budgetProfile on Claude and Codex. CLI and populated declarations are the defaults.
+executes one User install by default. sync-noop, dynamic-sync-noop and
+config-apply install first, outside the measured interval. config-apply uses
+the frozen agent-subagent budgetProfile on Claude and Codex. CLI and populated
+declarations are the defaults.
 The report records buildArtifactDigest from the CLI, Plugin Core and Agent
 Skill Eval dist trees and package manifests. An expected build digest is
 checked before loading the build. The expected Active digest binds --catalog.
@@ -106,9 +117,9 @@ function readOptions(args) {
   if (new Set(values.target).size !== values.target.length || new Set(selectors).size !== selectors.length) {
     throw new Error('Supply each target and plugin only once.');
   }
-  if (!['install', 'config-apply', 'sync-noop'].includes(values.scenario)
+  if (!['install', 'config-apply', 'sync-noop', 'dynamic-sync-noop'].includes(values.scenario)
     || values.scenario === 'config-apply' && (selectors.length !== 1 || selectors[0] !== 'official/agent-subagent')) {
-    throw new Error('Choose install, sync-noop or config-apply (requires --plugin agent-subagent).');
+    throw new Error('Choose install, sync-noop, dynamic-sync-noop or config-apply (requires --plugin agent-subagent).');
   }
   const expectedActiveDigest = values['expected-active-digest'];
   if (expectedActiveDigest !== undefined && !sha256DigestPattern.test(expectedActiveDigest)) {
@@ -187,6 +198,8 @@ async function sample(input, env, project) {
     projectRoots: populated ? projectRoots : [],
     stages,
     recoveryStages: [],
+    writeConcurrencyWaitMs: 0,
+    writeConcurrencyWaitByPlatform: {},
     portableWrites: [],
     clients: [],
     preview: null,
@@ -239,7 +252,8 @@ async function sample(input, env, project) {
       throw new Error(`Expected build digest ${expectedBuildDigest}, got ${report.buildArtifactDigest}.`);
     }
     const [
-      { getDefaultNativeCliRunner, retainNativeCliRunnerBackend }, { discoverPlatform },
+      { getDefaultNativeCliRunner, retainNativeCliRunnerBackend, runNativeCliChecked },
+      { discoverPlatform, installationInvocation, selectNativeProduct },
       { syncCatalogSourceGeneration }, { readCatalogGenerationState }, { readCliPackageInfo },
       { catalogPathProviderInternal }, { catalogGitProviderInternal }, { installConcurrencyLimits },
     ] = await Promise.all([
@@ -337,7 +351,7 @@ async function sample(input, env, project) {
             spawnedProcess = evidence.processes.findLast((call) => call.pid === child.pid);
             if (spawnedProcess) {
               spawnedProcess.nativeLabel = label;
-              spawnedProcess.nativeAgent = invocation.agentKind ?? null;
+              spawnedProcess.nativeAgent = inferNativeAgentFromInvocation(invocation);
             }
             evidence.nativeCalls++;
             evidence.commands[label] = (evidence.commands[label] ?? 0) + 1;
@@ -358,12 +372,21 @@ async function sample(input, env, project) {
       cwd: project, env, nativeCliRunner: countedRunner,
       reporter: { event: async () => {}, notice: async () => {} },
       debugLogger: { async log({ type, data }) {
+        if (type === 'dag.admission.writeWait' && (phase === 'review' || phase === 'execute')) {
+          const waitMs = Number(data?.waitMs);
+          if (Number.isFinite(waitMs) && waitMs >= 0) {
+            const platform = sanitizeWaitPlatform(data?.platform);
+            report.writeConcurrencyWaitMs = Number((report.writeConcurrencyWaitMs + waitMs).toFixed(2));
+            report.writeConcurrencyWaitByPlatform[platform] = Number(((report.writeConcurrencyWaitByPlatform[platform] ?? 0) + waitMs).toFixed(2));
+          }
+          return;
+        }
         if (type !== 'performance:stage' || (phase !== 'review' && phase !== 'execute')) return;
         if (phase === 'review' && data?.name === 'recovery.lock.wait' && data.phase === 'start') {
           finishTiming('review', cliTiming);
           cliTiming = startTiming('execute');
         }
-        if (!/^(recovery|status)\./u.test(data?.name ?? '')) return;
+        if (data?.name !== 'target.build' && !/^(recovery|status)\./u.test(data?.name ?? '')) return;
         const { transportScans, nativeCalls } = stages[phase];
         report.recoveryStages.push({
           operation: phase,
@@ -375,6 +398,35 @@ async function sample(input, env, project) {
           nativeCalls,
         });
       } },
+    };
+    const resolveClaudeSkillRoots = async (existingDiscovery) => {
+      if (!measuredTargets.includes('claude')) return undefined;
+      const claudeDiscovery = existingDiscovery ?? await discoverPlatform('claude', { cwd: project, env, runner: nativeRunner });
+      const product = selectNativeProduct(claudeDiscovery.installations);
+      if (!product) return [];
+      const invocation = await installationInvocation(product, { cwd: project, env }, ['plugin', 'list', '--json']);
+      const { stdout } = await runNativeCliChecked({ ...invocation, timeoutMs: 30_000 }, nativeRunner);
+      const rows = JSON.parse(stdout);
+      if (!Array.isArray(rows)) throw new Error('Invalid Claude plugin list output.');
+      const roots = new Set();
+      for (const row of rows) {
+        if (!row || typeof row !== 'object' || row.scope !== 'user' || row.enabled !== true) continue;
+        const candidate = typeof row.readFromFolder === 'string' && row.readFromFolder.length > 0
+          ? row.readFromFolder
+          : typeof row.installPath === 'string' && row.installPath.length > 0
+            ? row.installPath
+            : null;
+        if (!candidate) continue;
+        const resolved = await fs.realpath(candidate).catch((error) => {
+          if (error.code !== 'ENOENT') throw error;
+          return null;
+        });
+        if (!resolved) continue;
+        const relative = path.relative(isolatedRoot, resolved);
+        if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue;
+        roots.add(resolved);
+      }
+      return [...roots].sort();
     };
     const { runCli } = await fromBuild('index.js');
     let stdout = '';
@@ -389,10 +441,15 @@ async function sample(input, env, project) {
         io: { stdout: (text) => { output += text; }, stderr: () => {} } });
       if (code !== 0 || JSON.parse(output).status !== 'success') throw new Error('Fixture install failed.');
       if (input.scenario === 'config-apply') {
-        const { outputs } = await readSkillOutputs(catalogs, selectors, isolatedRoot);
+        const claudePluginRoots = await resolveClaudeSkillRoots();
+        const { outputs } = await readSkillOutputs(catalogs, selectors, isolatedRoot, { claudePluginRoots });
         report.beforeProfiles = Object.fromEntries(outputs.map(row => [row.path, row.files[budgetProfileFile]]));
+      } else if (input.scenario === 'dynamic-sync-noop') {
+        const claudePluginRoots = await resolveClaudeSkillRoots();
+        const { outputs } = await readSkillOutputs(catalogs, selectors, isolatedRoot, { claudePluginRoots });
+        report.beforeSkillDigests = Object.fromEntries(outputs.map((row) => [row.path, row.files]));
       }
-      argv = input.scenario === 'sync-noop'
+      argv = input.scenario === 'sync-noop' || input.scenario === 'dynamic-sync-noop'
         ? ['plugin', 'sync', '--context', 'user', '--yes', '--json']
         : ['plugin', 'config', 'set', selectors[0], 'budgetProfile', '--value-json', JSON.stringify('quality'),
           '--context', 'user', '--apply', '--yes', '--json'];
@@ -439,8 +496,12 @@ async function sample(input, env, project) {
       user: JSON.parse(await fs.readFile(path.join(env.AW_HOME, 'plugin-intents.json'), 'utf8')),
       project: JSON.parse(await fs.readFile(path.join(project, '.agent-workflows', 'plugin-intents.json'), 'utf8')),
     };
+    const claudeDiscovery = discoveries.find(([target]) => target === 'claude')?.[1];
+    const claudePluginRoots = await resolveClaudeSkillRoots(claudeDiscovery);
     report.skillOutputs = await readSkillOutputs(catalogs,
-      [...new Set([...selectors, ...report.result.targets.map((target) => target.pluginId)])], isolatedRoot);
+      [...new Set([...selectors, ...report.result.targets.map((target) => target.pluginId)])],
+      isolatedRoot,
+      { claudePluginRoots });
     if (measuredTargets.includes('codex')) report.installedRoleDigests = await readCodexRoleDigests(env.CODEX_HOME);
     const nativeTargets = data.nodeResults ?? data.targetResults;
     // A no-op can provide observations without mutation receipts. Config
@@ -477,6 +538,10 @@ async function sample(input, env, project) {
   report.nativeCalls = review.nativeCalls + execute.nativeCalls;
   report.nativeRunnerCalls = review.nativeRunnerCalls + execute.nativeRunnerCalls;
   report.providerCalls = { review: review.providerCalls, execute: execute.providerCalls };
+  const breakdown = summarizeLatencyBreakdown(report);
+  report.operationBreakdown = breakdown.operationBreakdown;
+  report.operationBreakdownByTarget = breakdown.operationBreakdownByTarget;
+  report.stageBreakdown = breakdown.stageBreakdown;
   return report;
 }
 

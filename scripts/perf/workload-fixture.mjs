@@ -167,6 +167,7 @@ async function attachWorkloadFixture({
   mixed,
   observeFanout = false,
   countNativeCalls = false,
+  observeStages = false,
   initialNativeState,
   initialCatalogVersion,
 }) {
@@ -215,7 +216,18 @@ async function attachWorkloadFixture({
       binRoot, sandboxRoot, projectRoot, env, importCli, countCalls: countNativeCalls, initialState: initialNativeState,
     })
     : null;
-  const commandInput = native ? { nativeCliRunner: native.run } : {};
+  let targetBuilds = 0;
+  let staticHealthyNoopSkips = 0;
+  const stageDebugLogger = observeStages ? {
+    log({ type, data }) {
+      if (type === 'performance:stage' && data?.name === 'target.build') targetBuilds += 1;
+      else if (type === 'recovery.sync.skipStaticHealthyBuild') staticHealthyNoopSkips += 1;
+    },
+  } : undefined;
+  const commandInput = {
+    ...(native ? { nativeCliRunner: native.run } : {}),
+    ...(stageDebugLogger ? { debugLogger: stageDebugLogger } : {}),
+  };
   const withClientDiscovery = (action) => native ? native.withDiscovery(action) : action();
   const { version: cliVersion } = JSON.parse(await readFile(path.join(repoRoot, 'packages/cli/package.json'), 'utf8'));
   const request = { cwd: projectRoot, env, cliVersion, context: 'project', yes: true };
@@ -348,7 +360,11 @@ async function attachWorkloadFixture({
               ...request, plugin, scope: 'project', request: { updates: { mode: configMode } },
               ...(mixed ? { platform: 'codex' } : {}),
               apply: true, sharedNativeApplyConfirmed: true, ...commandInput, awHomeMutationToken,
-              rebuildRuntime: { catalogOperationContext, expectedGenerationSetDigest: catalogOperationContext.generationSetDigest },
+              rebuildRuntime: {
+                catalogOperationContext,
+                expectedGenerationSetDigest: catalogOperationContext.generationSetDigest,
+                ...(stageDebugLogger ? { debugLogger: stageDebugLogger } : {}),
+              },
             }),
           });
         },
@@ -359,6 +375,8 @@ async function attachWorkloadFixture({
     }
     native?.reset();
     fanoutProviderInvocations = 0;
+    targetBuilds = 0;
+    staticHealthyNoopSkips = 0;
   }
 
   async function run(name) {
@@ -394,6 +412,8 @@ async function attachWorkloadFixture({
     getNativeSystemDiscoveryCalls: () => native?.getSystemDiscoveryCalls() ?? 0,
     getNativeListCalls: () => native?.getListCalls() ?? {},
     getFanoutProviderInvocations: () => fanoutProviderInvocations,
+    getTargetBuilds: () => targetBuilds,
+    getStaticHealthyNoopSkips: () => staticHealthyNoopSkips,
     renderLog,
     async runPublic(args, commandEnv = env) {
       const { runCli } = await importCli('index.js');
@@ -519,7 +539,7 @@ export async function prepareFixtureTemplates({
 }
 
 export async function openRestoredWorkloadFixture({
-  repoRoot, liveRoot, templatesRoot, variant = 'v1', mixed, observeFanout = false, countNativeCalls = false,
+  repoRoot, liveRoot, templatesRoot, variant = 'v1', mixed, observeFanout = false, countNativeCalls = false, observeStages = false,
 }) {
   const canonicalLiveRoot = await canonicalTargetPath(liveRoot);
   await replaceDirectory(path.join(templatesRoot, variant), canonicalLiveRoot);
@@ -532,6 +552,7 @@ export async function openRestoredWorkloadFixture({
     mixed,
     observeFanout,
     countNativeCalls,
+    observeStages,
     initialNativeState,
     initialCatalogVersion: variant === 'v2' ? '2.0.0' : '1.0.0',
   });

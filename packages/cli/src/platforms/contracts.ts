@@ -175,6 +175,7 @@ export interface DeploymentObservation {
   packageOwnership?: DeploymentObservation['ownership'];
   packageSourceIdentity?: string;
   packageContentDigest?: string;
+  packageInputDigest?: string;
   permissionsVerified?: boolean;
   /** Direct filesystem facts when a distinct consumer copy has independent failures. */
   packageComponents?: DeploymentObservation['components'];

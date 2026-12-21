@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { classifyNativeOperation, summarizeLatencyBreakdown } from './plugin-install-latency-observation.mjs';
 
 const exec = promisify(execFile);
 const harness = fileURLToPath(new URL('./plugin-install-latency.mjs', import.meta.url));
@@ -17,10 +18,19 @@ const proposal = {
   maxRegressionMs: 300, maxRegressionFraction: 0.05,
 };
 const clientSkillRoots = {
-  antigravity: 'home/.gemini/config/plugins/', claude: 'claude/plugins/cache/',
-  codex: 'codex/plugins/cache/', pi: 'pi/aw-packages/', generic: 'home/.agents/skills/',
+  antigravity: ['home/.gemini/config/plugins/'],
+  // Real Claude CLI (2.1.317+) loads local directory-marketplace plugins in place
+  // from readFromFolder (`aw/platforms/claude/...`); fall back to cache when absent.
+  claude: ['aw/platforms/claude/', 'claude/plugins/cache/'],
+  codex: ['codex/plugins/cache/'],
+  opencode: ['config/opencode/plugins/'],
+  pi: ['pi/aw-packages/'],
+  generic: ['home/.agents/skills/'],
 };
-const mainPlugins = ['human-content', 'frontend-design', 'decision-kit'];
+function matchesClientSkillRoot(agent, relativePath) {
+  return (clientSkillRoots[agent] ?? []).some((prefix) => relativePath.startsWith(prefix));
+}
+const mainPlugins = ['human-content', 'frontend-design', 'browser-use'];
 const mainTargets = ['claude', 'pi', 'codex', 'antigravity', 'generic'];
 const scenarios = {
   batch: { plugins: mainPlugins, targets: mainTargets, declarations: 'empty', entry: 'cli' },
@@ -31,9 +41,6 @@ const scenarios = {
 };
 const hash = /^sha256:[a-f\d]{64}$/u;
 const gitObject = /^[a-f\d]{40}$/u;
-const readOptions = new Set(['--help', '--version', '-h', '-v', 'version', 'help']);
-const inventoryWords = new Set(['list', 'ls', 'inspect', 'GET']);
-const mutationWords = new Set(['add', 'install', 'update', 'enable', 'disable', 'remove', 'uninstall']);
 
 function requireCondition(value, message) {
   if (!value) throw new Error(message);
@@ -75,16 +82,6 @@ function maximumOverlap(intervals) {
   return peak;
 }
 
-function nativeKind(call, nativeExecutables) {
-  if (!call.nativeLabel) return null;
-  const [executable, ...words] = call.nativeLabel.split(' ');
-  if (!call.nativeAgent && !nativeExecutables.has(executable.toLowerCase())) return null;
-  if (words.some((word) => readOptions.has(word))) return 'probe';
-  if (words.some((word) => inventoryWords.has(word))) return 'inventory';
-  if (words.some((word) => mutationWords.has(word))) return 'mutation';
-  return 'unclassified';
-}
-
 function measurements(report) {
   const stages = report.scenario === 'config-apply' ? ['execute'] : ['review', 'execute'];
   const processes = stages.flatMap((stage) => report.stages[stage].processes);
@@ -92,9 +89,10 @@ function measurements(report) {
     target, ...(target === 'antigravity' ? ['agy'] : []),
     ...report.measuredClients[target].flatMap((entry) => entry.executable ? [path.basename(entry.executable).toLowerCase()] : []),
   ]).flatMap((name) => [name, `${name}.exe`, `${name}.cmd`]));
-  const byKind = (kind) => processes.filter((row) => nativeKind(row, nativeExecutables) === kind);
+  const byKind = (kind) => processes.filter((row) => classifyNativeOperation(row, nativeExecutables) === kind);
   const nonHelperReadProcesses = [...byKind('probe'), ...byKind('inventory')]
     .filter((row) => row.systemRole !== 'windows-job-helper');
+  const breakdown = summarizeLatencyBreakdown(report);
   return {
     wallMs: report.wallMs, reviewMs: report.reviewMs, executeMs: report.executeMs,
     sourceSyncMs: report.stages.sync.ms,
@@ -106,6 +104,11 @@ function measurements(report) {
     nativeProbeStarts: byKind('probe').length, nativeInventoryStarts: byKind('inventory').length,
     nativeMutationStarts: byKind('mutation').length, nativeRunnerCalls: report.nativeRunnerCalls,
     psStarts: processes.filter((row) => row.label === 'ps').length,
+    windowsPowerShellStarts: breakdown.operationBreakdown.windowsPowerShellStarts,
+    writeConcurrencyWaitMs: breakdown.operationBreakdown.writeConcurrencyWaitMs,
+    operationBreakdown: breakdown.operationBreakdown,
+    operationBreakdownByTarget: breakdown.operationBreakdownByTarget,
+    stageBreakdown: breakdown.stageBreakdown,
     posixMarkerScans: processes.filter((row) => row.systemRole === 'posix-marker-scan').length,
     posixIdentityScans: processes.filter((row) => row.systemRole === 'posix-identity-scan').length,
     windowsJobHelperStarts: processes.filter((row) => row.systemRole === 'windows-job-helper').length,
@@ -149,7 +152,7 @@ export function verifySample(report, context) {
   if (operation === 'config-apply') {
     check(data?.configWrite === 'succeeded' && data.apply?.state === 'succeeded', 'Configuration was not applied');
   }
-  if (operation === 'sync-noop') {
+  if (operation === 'sync-noop' || operation === 'dynamic-sync-noop') {
     check(data?.changes?.outputs === 'none' && Object.values(data.changes).every(value => value === 'none'),
       'Sync changed state');
   }
@@ -166,19 +169,23 @@ export function verifySample(report, context) {
     const id = `${pluginId}:${agent}`;
     check(scope === 'user' && ['applied', 'no-op'].includes(execution) && observation === 'verified' && content === 'satisfied',
       `${id} installation was not fully verified`);
-    if (operation === 'sync-noop') check(execution === 'no-op', `${id} sync was not a no-op`);
+    if (operation === 'sync-noop' || operation === 'dynamic-sync-noop') check(execution === 'no-op', `${id} sync was not a no-op`);
     if (operation === 'config-apply') check(execution === 'applied', `${id} config did not refresh the target`);
     const expectedSkills = fixtures.filter((fixture) => fixture.pluginId === pluginId);
     check(expectedSkills.length, `${id} missing fixture inventory`);
     for (const fixture of expectedSkills) {
-      const installed = outputs.filter((row) => row.skill === fixture.skill && row.path.startsWith(clientSkillRoots[agent]));
+      const installed = outputs.filter((row) => row.skill === fixture.skill && matchesClientSkillRoot(agent, row.path));
       check(installed.length === 1, `${id}/${fixture.skill} missing an exact installed copy`);
       const row = installed[0];
       if (!row) continue;
       if (operation === 'config-apply') {
-        const before = Object.entries(report.beforeProfiles ?? {}).filter(([file]) => file.startsWith(clientSkillRoots[agent]));
+        const before = Object.entries(report.beforeProfiles ?? {}).filter(([file]) => matchesClientSkillRoot(agent, file));
         check(row.files[budgetProfileFile] && before.length === 1 && before[0][1] && before[0][1] !== row.files[budgetProfileFile],
           `${id} rendered budget profile did not change`);
+      } else if (operation === 'dynamic-sync-noop') {
+        const before = report.beforeSkillDigests?.[row.path];
+        check(before && typeof row.files['SKILL.md'] === 'string' && compareStable(row.files) === compareStable(before),
+          `${id}/${fixture.skill} rendered output changed during dynamic-sync-noop`);
       } else if (context.caseName === 'single-codex') {
         check(Object.keys(row.files).length === 61, `${id} did not deliver 61 generated Skill files`);
       } else {
@@ -196,9 +203,14 @@ export function verifySample(report, context) {
     const row = rawTargets.find((item) => item.pluginId === pluginId && (item.agent ?? item.target) === agent);
     const placements = row ? deploymentEvidence(row) : [];
     const states = placements.map((item) => item.after).filter(Boolean);
-    check(states.some((state) => state.ownership === 'aw' && state.registration === 'present'), `${id} lacks verified native registration`);
-    check(states.some((state) => state.configuration?.activation === 'enabled'
-      || state.consumers?.some((consumer) => consumer.activation === 'enabled')), `${id} lacks verified native activation`);
+    if (agent === 'opencode') {
+      check(states.some((state) => state.ownership === 'aw' && state.package === 'present'
+        && state.registration === 'not-applicable'), `${id} lacks verified OpenCode package installation`);
+    } else {
+      check(states.some((state) => state.ownership === 'aw' && state.registration === 'present'), `${id} lacks verified native registration`);
+      check(states.some((state) => state.configuration?.activation === 'enabled'
+        || state.consumers?.some((consumer) => consumer.activation === 'enabled')), `${id} lacks verified native activation`);
+    }
     const name = report.nativePackages?.find((item) => item.pluginId === pluginId && item.agent === agent);
     check(name?.owner?.owner === 'agent-workflows' && name.owner?.pluginId === pluginId
       && name.owner?.platform === agent && name.owner?.scope === 'user', `${id} lacks installed source package ownership`);
@@ -246,7 +258,7 @@ function buildSchedule(plan) {
   const required = plan.mode === 'paired' ? Object.keys(plan.scenarios)
     : plan.mode === 'entry-proof' ? ['public-cli', 'larger-batch'] : ['batch', 'single-codex', 'single-pi'];
   if (plan.mode === 'paired') {
-    requireCondition(required.length && required.every(name => ['batch', 'config-apply', 'sync-noop'].includes(name)
+    requireCondition(required.length && required.every(name => ['batch', 'config-apply', 'sync-noop', 'dynamic-sync-noop'].includes(name)
       && (plan.scenarios[name].scenario ?? 'install') === (name === 'batch' ? 'install' : name)), 'Invalid paired scenarios');
     requireCondition(plan.arms.baseline.artifactDigest !== plan.arms.candidate.artifactDigest, 'Identical build digests');
   }
@@ -340,6 +352,42 @@ async function runSample(context, location) {
   return { start, end: new Date().toISOString(), raw: path.basename(raw), exit, ...verification };
 }
 
+function medianBreakdown(metricsList) {
+  const opBuckets = ['versionProbes', 'listQueries', 'nativeWrites'];
+  const summarizeOps = (selector) => Object.fromEntries(opBuckets.map((bucket) => [
+    bucket,
+    {
+      count: median(metricsList.map((row) => selector(row)?.[bucket]?.count ?? 0)),
+      totalMs: Number(median(metricsList.map((row) => selector(row)?.[bucket]?.totalMs ?? 0)).toFixed(2)),
+    },
+  ]));
+  const targets = [...new Set(metricsList.flatMap((row) => Object.keys(row.operationBreakdownByTarget ?? {})))].sort();
+  const stages = [...new Set(metricsList.flatMap((row) => Object.keys(row.stageBreakdown ?? {})))].sort();
+  return {
+    operationBreakdown: {
+      ...summarizeOps((row) => row.operationBreakdown),
+      windowsPowerShellStarts: median(metricsList.map((row) => row.windowsPowerShellStarts ?? 0)),
+      writeConcurrencyWaitMs: Number(median(metricsList.map((row) => row.writeConcurrencyWaitMs ?? 0)).toFixed(2)),
+    },
+    operationBreakdownByTarget: Object.fromEntries(targets.map((target) => [
+      target,
+      {
+        ...summarizeOps((row) => row.operationBreakdownByTarget?.[target]),
+        ...(metricsList.some((row) => row.operationBreakdownByTarget?.[target]?.writeConcurrencyWaitMs !== undefined)
+          ? { writeConcurrencyWaitMs: Number(median(metricsList.map((row) => row.operationBreakdownByTarget?.[target]?.writeConcurrencyWaitMs ?? 0)).toFixed(2)) }
+          : {}),
+      },
+    ])),
+    stageBreakdown: Object.fromEntries(stages.map((stage) => [
+      stage,
+      {
+        count: median(metricsList.map((row) => row.stageBreakdown?.[stage]?.count ?? 0)),
+        totalMs: Number(median(metricsList.map((row) => row.stageBreakdown?.[stage]?.totalMs ?? 0)).toFixed(2)),
+      },
+    ])),
+  };
+}
+
 function decide(plan, names, rows) {
   const comparisons = {};
   function pair(caseName, left, right) {
@@ -358,9 +406,12 @@ function decide(plan, names, rows) {
       baselineSlowest: Math.max(...pairs.map(([row]) => row.wallMs)),
       candidateSlowest: Math.max(...pairs.map(([, row]) => row.wallMs)),
       queryStartsSaved: delta('nativeProbeStarts'), markerScansSaved: delta('posixMarkerScans'),
+      windowsPowerShellStartsSaved: delta('windowsPowerShellStarts'),
       zeroPosixScans: pairs.every(([a, b]) => a.psStarts === 0 && b.psStarts === 0),
       maxCandidateDirectNativeReadPeak: Math.max(...pairs.map(([, row]) => row.directNativeReadPeak)),
       observedJobHelper: pairs.some(([a, b]) => a.windowsJobHelperStarts > 0 || b.windowsJobHelperStarts > 0),
+      baselineBreakdown: medianBreakdown(pairs.map(([row]) => row)),
+      candidateBreakdown: medianBreakdown(pairs.map(([, row]) => row)),
     };
   }
   const enough = (row, ms) => row && row.pairedMedianSavings >= ms && row.fasterRounds >= proposal.minimumFasterRounds;

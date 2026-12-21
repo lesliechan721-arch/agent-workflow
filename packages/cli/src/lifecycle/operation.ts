@@ -188,6 +188,12 @@ export async function executeRecovery(plan: RecoveryPlan,
 export function describeRecoveryPlan(plan: RecoveryPlan): unknown {
   const describe = (child: RecoveryPlan) => ({ scope: child.options.scope, targets: child.receipt.requestedTargets,
     native: child.nativeGroups.map((group) => group.preview.operationPlan?.planFingerprint),
+    staticHealthyNoop: child.staticHealthyNoopTargets?.map((entry) => ({
+      pluginId: entry.pluginId, platform: entry.platform, scope: entry.scope,
+      bindings: entry.bindings.map((binding) => [binding.id, binding.physicalKey, binding.activationKey]),
+      clientProducts: entry.clientProducts,
+      expectedDeployments: entry.expectedDeployments,
+    })),
     nativeActivationOnlyTargets: child.options.nativeActivationOnlyTargets,
     nativePlannedRetirements: child.options.nativePlannedRetirements,
     portable: child.portableGroups.map((group) => group.evidenceDigest),
