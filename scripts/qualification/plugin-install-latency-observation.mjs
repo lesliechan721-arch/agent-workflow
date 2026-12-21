@@ -281,7 +281,12 @@ function optionalJson(file) {
   });
 }
 
-export async function readSkillOutputs(catalogs, selectors, root) {
+function isContainedPath(root, target) {
+  const relative = path.relative(root, target);
+  return Boolean(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+export async function readSkillOutputs(catalogs, selectors, root, { claudePluginRoots } = {}) {
   const fixtures = [];
   for (const pluginId of selectors) {
     const [source, plugin] = pluginId.split('/');
@@ -298,14 +303,35 @@ export async function readSkillOutputs(catalogs, selectors, root) {
   }
   const wanted = new Set(fixtures.map(({ skill }) => skill));
   const outputs = [];
-  // The Active store and AW package sources are not client output. Native
-  // receipts carry source package ownership and registration separately.
-  for (const hostDir of ['home', 'project', 'codex', 'claude', 'pi', 'grok', 'copilot', 'config', 'data', 'state', 'appdata', 'localappdata']) {
-    for (const entry of await readTree(path.join(root, hostDir))) {
+  const seenPaths = new Set();
+  const collectSkills = async (directory) => {
+    for (const entry of await readTree(directory)) {
       if (!entry.isFile() || entry.name !== 'SKILL.md' || !wanted.has(path.basename(entry.parentPath))) continue;
+      const relative = path.relative(root, entry.parentPath).split(path.sep).join('/');
+      if (seenPaths.has(relative)) continue;
+      seenPaths.add(relative);
       const owner = await optionalJson(path.join(entry.parentPath, '.agent-workflows-owner.json'));
-      outputs.push({ path: path.relative(root, entry.parentPath).split(path.sep).join('/'), skill: path.basename(entry.parentPath), owner,
+      outputs.push({ path: relative, skill: path.basename(entry.parentPath), owner,
         files: await fileDigests(entry.parentPath) });
+    }
+  };
+  // The Active store and AW package sources are not blindly scanned. When Claude
+  // is measured, scan only the live plugin roots reported by `claude plugin list`
+  // (`readFromFolder ?? installPath`), matching in-place local-marketplace loading.
+  const hostDirs = claudePluginRoots === undefined
+    ? ['home', 'project', 'codex', 'claude', 'pi', 'grok', 'copilot', 'config', 'data', 'state', 'appdata', 'localappdata']
+    : ['home', 'project', 'codex', 'pi', 'grok', 'copilot', 'config', 'data', 'state', 'appdata', 'localappdata'];
+  for (const hostDir of hostDirs) {
+    await collectSkills(path.join(root, hostDir));
+  }
+  if (claudePluginRoots !== undefined) {
+    for (const pluginRoot of claudePluginRoots) {
+      const resolved = await fs.realpath(pluginRoot).catch((error) => {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+      });
+      if (!resolved || !isContainedPath(root, resolved)) continue;
+      await collectSkills(resolved);
     }
   }
   return { fixtures, outputs };

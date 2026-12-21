@@ -18,10 +18,18 @@ const proposal = {
   maxRegressionMs: 300, maxRegressionFraction: 0.05,
 };
 const clientSkillRoots = {
-  antigravity: 'home/.gemini/config/plugins/', claude: 'claude/plugins/cache/',
-  codex: 'codex/plugins/cache/', opencode: 'config/opencode/plugins/',
-  pi: 'pi/aw-packages/', generic: 'home/.agents/skills/',
+  antigravity: ['home/.gemini/config/plugins/'],
+  // Real Claude CLI (2.1.317+) loads local directory-marketplace plugins in place
+  // from readFromFolder (`aw/platforms/claude/...`); fall back to cache when absent.
+  claude: ['aw/platforms/claude/', 'claude/plugins/cache/'],
+  codex: ['codex/plugins/cache/'],
+  opencode: ['config/opencode/plugins/'],
+  pi: ['pi/aw-packages/'],
+  generic: ['home/.agents/skills/'],
 };
+function matchesClientSkillRoot(agent, relativePath) {
+  return (clientSkillRoots[agent] ?? []).some((prefix) => relativePath.startsWith(prefix));
+}
 const mainPlugins = ['human-content', 'frontend-design', 'browser-use'];
 const mainTargets = ['claude', 'pi', 'codex', 'antigravity', 'generic'];
 const scenarios = {
@@ -166,12 +174,12 @@ export function verifySample(report, context) {
     const expectedSkills = fixtures.filter((fixture) => fixture.pluginId === pluginId);
     check(expectedSkills.length, `${id} missing fixture inventory`);
     for (const fixture of expectedSkills) {
-      const installed = outputs.filter((row) => row.skill === fixture.skill && row.path.startsWith(clientSkillRoots[agent]));
+      const installed = outputs.filter((row) => row.skill === fixture.skill && matchesClientSkillRoot(agent, row.path));
       check(installed.length === 1, `${id}/${fixture.skill} missing an exact installed copy`);
       const row = installed[0];
       if (!row) continue;
       if (operation === 'config-apply') {
-        const before = Object.entries(report.beforeProfiles ?? {}).filter(([file]) => file.startsWith(clientSkillRoots[agent]));
+        const before = Object.entries(report.beforeProfiles ?? {}).filter(([file]) => matchesClientSkillRoot(agent, file));
         check(row.files[budgetProfileFile] && before.length === 1 && before[0][1] && before[0][1] !== row.files[budgetProfileFile],
           `${id} rendered budget profile did not change`);
       } else if (operation === 'dynamic-sync-noop') {

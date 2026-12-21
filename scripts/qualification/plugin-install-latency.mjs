@@ -252,7 +252,8 @@ async function sample(input, env, project) {
       throw new Error(`Expected build digest ${expectedBuildDigest}, got ${report.buildArtifactDigest}.`);
     }
     const [
-      { getDefaultNativeCliRunner, retainNativeCliRunnerBackend }, { discoverPlatform },
+      { getDefaultNativeCliRunner, retainNativeCliRunnerBackend, runNativeCliChecked },
+      { discoverPlatform, installationInvocation, selectNativeProduct },
       { syncCatalogSourceGeneration }, { readCatalogGenerationState }, { readCliPackageInfo },
       { catalogPathProviderInternal }, { catalogGitProviderInternal }, { installConcurrencyLimits },
     ] = await Promise.all([
@@ -398,6 +399,35 @@ async function sample(input, env, project) {
         });
       } },
     };
+    const resolveClaudeSkillRoots = async (existingDiscovery) => {
+      if (!measuredTargets.includes('claude')) return undefined;
+      const claudeDiscovery = existingDiscovery ?? await discoverPlatform('claude', { cwd: project, env, runner: nativeRunner });
+      const product = selectNativeProduct(claudeDiscovery.installations);
+      if (!product) return [];
+      const invocation = await installationInvocation(product, { cwd: project, env }, ['plugin', 'list', '--json']);
+      const { stdout } = await runNativeCliChecked({ ...invocation, timeoutMs: 30_000 }, nativeRunner);
+      const rows = JSON.parse(stdout);
+      if (!Array.isArray(rows)) throw new Error('Invalid Claude plugin list output.');
+      const roots = new Set();
+      for (const row of rows) {
+        if (!row || typeof row !== 'object' || row.scope !== 'user' || row.enabled !== true) continue;
+        const candidate = typeof row.readFromFolder === 'string' && row.readFromFolder.length > 0
+          ? row.readFromFolder
+          : typeof row.installPath === 'string' && row.installPath.length > 0
+            ? row.installPath
+            : null;
+        if (!candidate) continue;
+        const resolved = await fs.realpath(candidate).catch((error) => {
+          if (error.code !== 'ENOENT') throw error;
+          return null;
+        });
+        if (!resolved) continue;
+        const relative = path.relative(isolatedRoot, resolved);
+        if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue;
+        roots.add(resolved);
+      }
+      return [...roots].sort();
+    };
     const { runCli } = await fromBuild('index.js');
     let stdout = '';
     let stderr = '';
@@ -411,10 +441,12 @@ async function sample(input, env, project) {
         io: { stdout: (text) => { output += text; }, stderr: () => {} } });
       if (code !== 0 || JSON.parse(output).status !== 'success') throw new Error('Fixture install failed.');
       if (input.scenario === 'config-apply') {
-        const { outputs } = await readSkillOutputs(catalogs, selectors, isolatedRoot);
+        const claudePluginRoots = await resolveClaudeSkillRoots();
+        const { outputs } = await readSkillOutputs(catalogs, selectors, isolatedRoot, { claudePluginRoots });
         report.beforeProfiles = Object.fromEntries(outputs.map(row => [row.path, row.files[budgetProfileFile]]));
       } else if (input.scenario === 'dynamic-sync-noop') {
-        const { outputs } = await readSkillOutputs(catalogs, selectors, isolatedRoot);
+        const claudePluginRoots = await resolveClaudeSkillRoots();
+        const { outputs } = await readSkillOutputs(catalogs, selectors, isolatedRoot, { claudePluginRoots });
         report.beforeSkillDigests = Object.fromEntries(outputs.map((row) => [row.path, row.files]));
       }
       argv = input.scenario === 'sync-noop' || input.scenario === 'dynamic-sync-noop'
@@ -464,8 +496,12 @@ async function sample(input, env, project) {
       user: JSON.parse(await fs.readFile(path.join(env.AW_HOME, 'plugin-intents.json'), 'utf8')),
       project: JSON.parse(await fs.readFile(path.join(project, '.agent-workflows', 'plugin-intents.json'), 'utf8')),
     };
+    const claudeDiscovery = discoveries.find(([target]) => target === 'claude')?.[1];
+    const claudePluginRoots = await resolveClaudeSkillRoots(claudeDiscovery);
     report.skillOutputs = await readSkillOutputs(catalogs,
-      [...new Set([...selectors, ...report.result.targets.map((target) => target.pluginId)])], isolatedRoot);
+      [...new Set([...selectors, ...report.result.targets.map((target) => target.pluginId)])],
+      isolatedRoot,
+      { claudePluginRoots });
     if (measuredTargets.includes('codex')) report.installedRoleDigests = await readCodexRoleDigests(env.CODEX_HOME);
     const nativeTargets = data.nodeResults ?? data.targetResults;
     // A no-op can provide observations without mutation receipts. Config

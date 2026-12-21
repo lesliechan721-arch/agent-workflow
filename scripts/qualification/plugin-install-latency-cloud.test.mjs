@@ -27,7 +27,7 @@ test('requires a baseline and rejects unknown scenarios before acquiring clients
 });
 
 // Keep native discovery, the real renderer, cache reads and ownership checks in the sample.
-async function installFixtureClaude(bin) {
+async function installFixtureClaude(bin, { omitReadFromFolder = false } = {}) {
   const script = `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
@@ -58,8 +58,13 @@ else if (action === 'marketplace' && id === 'list') {
     const source = path.join(known[market].installLocation, 'plugins', name);
     const { version } = read(path.join(source, '.claude-plugin', 'plugin.json'));
     const installPath = path.join(dir, 'cache', market, name, version);
-    fs.cpSync(source, installPath, { recursive: true });
-    plugins[id] = [{ scope: 'user', version, installPath }];
+    const existing = plugins[id]?.[0];
+    // Real Claude CLI (2.1.317+) loads local directory-marketplace plugins in place
+    // from readFromFolder and treats same-version update as up_to_date without recopying cache.
+    if (${omitReadFromFolder ? 'true' : "action === 'install' || !existing || existing.version !== version"}) {
+      fs.cpSync(source, installPath, { recursive: true });
+    }
+    plugins[id] = [{ scope: 'user', version, installPath${omitReadFromFolder ? '' : ', readFromFolder: source'} }];
   }
   write(registry, { version: 2, plugins });
   write(settings, { ...read(settings), enabledPlugins: { ...enabledPlugins, [id]: !['disable', 'uninstall'].includes(action) } });
@@ -157,9 +162,24 @@ test('current staging Catalog supports all paired bundles and a real budgetProfi
   assert.ok(metrics.operationBreakdownByTarget.claude.versionProbes.count > 0);
   assert.ok(Object.keys(metrics.stageBreakdown).length > 0);
   const [skill] = report.skillOutputs.outputs;
+  assert.ok(skill.path.startsWith('aw/platforms/claude/'), `expected readFromFolder path, got ${skill.path}`);
   assert.notEqual(skill.files['SKILL.md'], report.beforeProfiles[skill.path]);
   skill.files['SKILL.md'] = report.beforeProfiles[skill.path];
   assert.deepEqual(verifySample(report, context).issues, ['official/agent-subagent:claude rendered budget profile did not change']);
+
+  // Also verify fallback to installPath (`claude/plugins/cache/...`) when readFromFolder is omitted.
+  const fallbackBin = path.join(root, 'fallback-bin');
+  await fs.mkdir(fallbackBin, { recursive: true });
+  await installFixtureClaude(fallbackBin, { omitReadFromFolder: true });
+  const fallbackEnv = { ...env, PATH: [fallbackBin, ...env.PATH.split(path.delimiter).slice(1)].join(path.delimiter) };
+  const fallbackOut = path.join(root, 'config-fallback.json');
+  await exec(process.execPath, [path.join(repoRoot, 'scripts/qualification/plugin-install-latency.mjs'),
+    '--build-root', repoRoot, '--catalog', catalog, '--expected-active-digest', activeDigest, '--output', fallbackOut,
+    '--target', 'claude', '--plugin', 'agent-subagent', '--scenario', 'config-apply', '--declarations', 'empty'], { env: fallbackEnv });
+  const fallbackReport = JSON.parse(await fs.readFile(fallbackOut, 'utf8'));
+  const fallbackVerify = verifySample(fallbackReport, { ...context, host: fallbackReport.host });
+  assert.deepEqual(fallbackVerify.issues, [], JSON.stringify(fallbackVerify.issues));
+  assert.ok(fallbackReport.skillOutputs.outputs[0].path.startsWith('claude/plugins/cache/'));
 });
 
 test('default batch plugins stay a closed pure-static set across install and sync-noop', async (t) => {
@@ -251,7 +271,7 @@ test('dynamic-sync-noop verifies dynamic + fragment plugins and desensitized tel
   assert.deepEqual(issues, [], JSON.stringify({ issues, clients: report.measuredClients }));
   assert.equal(report.completeReceipt.data.changes.outputs, 'none');
   const advisorFixture = report.skillOutputs.fixtures.find((item) => item.skill === 'consult-advisor');
-  const advisorOutput = report.skillOutputs.outputs.find((item) => item.skill === 'consult-advisor' && item.path.startsWith('claude/'));
+  const advisorOutput = report.skillOutputs.outputs.find((item) => item.skill === 'consult-advisor' && item.path.startsWith('aw/platforms/claude/'));
   assert.ok(advisorFixture && advisorOutput);
   assert.notEqual(advisorOutput.files['SKILL.md'], advisorFixture.files['SKILL.md']);
   assert.deepEqual(advisorOutput.files, report.beforeSkillDigests[advisorOutput.path]);
