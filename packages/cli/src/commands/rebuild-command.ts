@@ -239,6 +239,8 @@ export type RebuildCommandRuntime = Partial<RebuildExecutionContext> & {
   prepareLockedExecution?: boolean;
   /** Single selected sync prepared directly inside the public CLI lease. */
   singleLockedSync?: true;
+  /** All renderers finish before this platform's exclusive seal phase. */
+  combinePostRenderSeal?: boolean;
   /** Yield the current read slot while peers prepare their ordinary evidence or render. */
   nativePreviewPhases?: { beforeRender(): Promise<void>; beforeSeal(): Promise<void> };
   /** In-memory identity of the locked Review. Its fingerprint alone cannot convey prepared targets. */
@@ -4160,7 +4162,8 @@ async function runRebuildCommandInSession(
                 command: buildCommand,
                 observationBatch,
                 afterGroupRender: collectNativeChecks ? (verify) => groupChecks.set(key, verify) : undefined,
-                combinePostRenderSeal: options.runtime?.singleLockedSync && inputs.length === 1,
+                combinePostRenderSeal: (phases && options.runtime?.combinePostRenderSeal)
+                  || (options.runtime?.singleLockedSync && inputs.length === 1),
                 catalog: toCatalogResolution(entry.source),
               }),
             );
@@ -5103,7 +5106,11 @@ async function runRebuildCommandInSession(
           && planned.action === 'keep' && await preparedDeployment.canSettleWithoutWrites?.();
         if ((publishesCommands || retainedCodexProvider || recheckRetained || requiresEarlyExecutionCheck) && !operationPreparationFailures.has(key)) {
           try {
-            if (publishesCommands || retainedCodexProvider) executionContext.nativeObservationBatch?.refreshExecutionInspection(platform);
+            const batch = executionContext.nativeObservationBatch;
+            if (publishesCommands) {
+              batch?.refreshExecutionInspection(platform);
+              batch?.markExecutionInspectionDirty(platform);
+            } else if (retainedCodexProvider) batch?.refreshExecutionInspectionIfDirty(platform);
             await preparedTargets.get(key)?.target.platformDeployment?.verify();
           }
           catch (error) {
@@ -5754,7 +5761,7 @@ export async function runRebuildCommand(
     if (borrowed && (runtime.previewOperationPlan || borrowed.phase === 'locked-execution')) return await run(borrowed);
     const token = runtime.awHomeMutationToken;
     return await withNativeObservationBatch({ phase: runtime.previewOperationPlan && !token ? 'unlocked-preview' : 'locked-execution',
-      runner: runtime.nativeCliRunner, signal: runtime.signal, codexExactCwd: executionInput.context.executionCwd,
+      runner: runtime.nativeCliRunner, signal: runtime.signal, codexExactCwd: executionInput.context.executionCwd, debugLogger: runtime.debugLogger,
       onInvalidate: token && ((impact) => advanceAwHomeMutationEpoch(token, impact === 'all' ? 'inputs' : 'outputs')) }, run);
   } finally {
     if (ownsPreparation && !options.runtime?.previewOperationPlan) await disposePreparedPlatformRebuildSession(renderResults);

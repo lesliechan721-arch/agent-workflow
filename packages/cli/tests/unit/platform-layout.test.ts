@@ -1,8 +1,8 @@
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'fs-extra';
-import { afterEach, expect, it } from 'vitest';
-import { getDeploymentLayout, resolveDeployments } from '../../src/platforms/layout.js';
+import { afterEach, expect, it, vi } from 'vitest';
+import { getDeploymentLayout, getInvocationPolicyPhysicalKey, resolveDeployments } from '../../src/platforms/layout.js';
 import { getPlatformCapabilities, getQualifiedPlatformProfile } from '../../src/platforms/capabilities.js';
 import { getAuthoringPlatformCapabilities } from '../../src/review/platform-profile.js';
 import type { ResolveRequest } from '../../src/platforms/contracts.js';
@@ -19,6 +19,39 @@ async function fixture(platform: ResolveRequest['discovery']['platform']) {
       installations: ['cli', 'app'].map((product) => ({ id: product, product: product as 'cli' | 'app', version: '1.0.0', availability: 'available', reasonCodes: [], entry: { kind: 'cli', executable: path.join(root, product), configRoot: path.join(root, `.${platform}`) } })) } };
   return { root, ctx, request };
 }
+it('resolves each product layout once and keeps all consumers on the shared render unit', async () => {
+  const { ctx, request } = await fixture('opencode');
+  await fs.ensureDir(ctx.env.AW_HOME);
+  const paths = vi.spyOn(fs.realpath, 'native');
+  const homeReads = () => paths.mock.calls.filter(([file]) => file === ctx.env.AW_HOME).length;
+  try {
+    const resolution = await resolveDeployments(ctx, request);
+    expect(resolution.bindings).toHaveLength(1);
+    expect(resolution.renderUnits[0]!.consumers).toEqual(request.discovery.installations);
+    expect.soft(homeReads()).toBe(request.discovery.installations.length);
+    const binding = resolution.bindings[0]!;
+    const layout = await getDeploymentLayout(ctx, binding);
+    const expected = await getInvocationPolicyPhysicalKey(ctx, binding);
+    paths.mockClear();
+    expect(await getInvocationPolicyPhysicalKey(ctx, binding, layout)).toBe(expected);
+    expect(homeReads()).toBe(0);
+  } finally { paths.mockRestore(); }
+});
+
+it('rejects a verified recovery identity when the current consumer resolves to another store', async () => {
+  const { ctx, request } = await fixture('codex');
+  const { bindings: [binding] } = await resolveDeployments(ctx, request);
+  const { physicalIdentity, nativeIdentity } = await getDeploymentLayout(ctx, binding!);
+  const entry = binding!.consumers[0]!.entry;
+  if (entry?.kind !== 'cli') throw new Error('Expected CLI fixture.');
+  entry.configRoot = path.join(ctx.cwd, 'other');
+  const recovery = await resolveDeployments(ctx, { ...request, operation: 'cleanup',
+    discovery: { ...request.discovery, installations: [] },
+    recoveryCandidates: [{ binding: binding!, physicalIdentity, nativeIdentity, evidence: 'verified' }] });
+  expect(recovery.bindings).toEqual([]);
+  expect(recovery.exclusions).toContainEqual({ productId: null, reasonCode: 'deploymentEvidenceMismatch' });
+});
+
 it('only reuses local capability views whose validated contents cannot change', async () => {
   const { ctx, request } = await fixture('codex');
   const resolution = await resolveDeployments(ctx, request);

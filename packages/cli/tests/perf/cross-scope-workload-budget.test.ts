@@ -49,7 +49,7 @@ const budgets = {
     nativeRunnerCalls: 24, nativeListCallsPerScope: 6, fs: fsWork(10099, 1910, 1454, 3630),
   },
   'config-set-apply': {
-    nativeRunnerCalls: 22, nativeListCallsPerScope: 7, fs: fsWork(6637, 1572, 1284, 3018),
+    nativeRunnerCalls: 19, nativeListCallsPerScope: 6, fs: fsWork(6637, 1572, 1284, 3018),
   },
 } satisfies Record<string, WorkloadBudget>;
 const nativeListScopes = ['project/aw-local', 'user/aw-local'] as const;
@@ -133,9 +133,9 @@ it('bounds public CLI config set and reset --apply native calls without double p
     const res = cases[action];
     const label = `public config ${action} --apply`;
     expectSinglePlan(label, res);
-    expect(res.clientCalls, `${label} client nativeRunnerCalls`).toBe(22);
+    expect(res.clientCalls, `${label} client nativeRunnerCalls`).toBe(16);
     for (const scope of nativeListScopes) {
-      expect(res.listCalls[scope], `${label} native list ${scope}`).toBe(7);
+      expect(res.listCalls[scope], `${label} native list ${scope}`).toBe(5);
     }
   }
 });
@@ -149,18 +149,24 @@ it('bounds public multi-target lifecycle and unchanged Path and Git sync work', 
     gitSync: PublicObservation & { fetches: number; remoteProbes: number };
   }>(['public-multi']);
 
-  for (const [label, sample] of Object.entries({ install, config, sync })) {
+  // Two plugins on Codex and OpenCode, plus both Generic Skill trees.
+  for (const [label, sample, maxCalls] of [
+    ['install', install, 20], ['config', config, 19], ['sync', sync, 10],
+  ] as const) {
     expectSinglePlan(label, sample);
     expect.soft(sample.clientCalls, label).toBeGreaterThan(0);
+    expect.soft(sample.clientCalls, label).toBeLessThanOrEqual(maxCalls);
+    for (const stage of ['recovery.native.render', 'recovery.native.seal', 'recovery.locked.demand', 'recovery.status']) {
+      expect.soft(sample.stages[stage], `${label} ${stage}`).toBe(1);
+    }
+    for (const stage of ['target.build', 'recovery.child.execute']) {
+      expect.soft(sample.stages[stage], `${label} ${stage}`).toBe(install.selectedNativeDeploymentCount);
+    }
   }
   expect.soft(install.selectedNativeDeploymentCount).toBeGreaterThan(0);
-  expect.soft(install.stages['target.build']).toBe(install.selectedNativeDeploymentCount);
-  expect.soft(config.stages['target.build']).toBe(install.selectedNativeDeploymentCount);
-  // Two changed plugins on Codex and OpenCode, plus both Generic Skill trees.
-  expect.soft(config.clientCalls).toBeLessThanOrEqual(26);
   expect.soft(Object.keys(config.listCalls)).toEqual(['user/aw-local']);
   expect.soft(config.listCalls['user/aw-local']).toBeGreaterThan(0);
-  expect.soft(config.listCalls['user/aw-local']).toBeLessThanOrEqual(10);
+  expect.soft(config.listCalls['user/aw-local']).toBeLessThanOrEqual(7);
   expect.soft(sync.stages['catalog.closure.scan'] ?? 0, 'sync catalog.closure.scan').toBeGreaterThan(0);
   expect.soft(sync.renders).toEqual(expect.arrayContaining([
     'artifact/codex/skill', 'artifact/opencode/skill', 'fragment/codex/body', 'fragment/opencode/body',

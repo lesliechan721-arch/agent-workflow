@@ -21,6 +21,35 @@ import { createNativeObservationBatch, withNativeObservationBatch } from '../../
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
 import { resolveAbsoluteAwHome } from '../../src/utils/state-paths.js';
 
+it('reuses only clean execution inventory and keeps forced provider reads independent', async () => {
+  const { layout, env } = getCurrentSourceTestIsolation();
+  await withNativeObservationBatch({ phase: 'locked-execution' }, async (batch) => {
+    let reads = 0;
+    const inventory = async () => {
+      const ctx = batch.readContextFor('codex', 'execution', { cwd: layout.fixtureCwd, env });
+      return ctx.nativeQuerySession!.read('inventory', ctx, async () => String(++reads));
+    };
+    batch.refreshExecutionInspection('codex');
+    expect(await inventory()).toBe('1');
+    batch.invalidatePlatform('claude', 'inspect');
+    batch.refreshExecutionInspectionIfDirty('codex');
+    expect(await inventory()).toBe('1');
+    batch.markExecutionInspectionDirty('codex');
+    batch.refreshExecutionInspectionIfDirty('codex');
+    expect(await inventory()).toBe('2');
+    batch.invalidatePlatform('codex', 'inspect');
+    expect(await inventory()).toBe('3');
+    batch.refreshExecutionInspectionIfDirty('codex');
+    expect(await inventory()).toBe('4');
+    batch.refreshExecutionInspection('codex');
+    expect(await inventory()).toBe('5');
+    batch.invalidateAll();
+    expect(await inventory()).toBe('6');
+    batch.refreshExecutionInspectionIfDirty('codex');
+    expect(await inventory()).toBe('7');
+  });
+});
+
 async function fixture() {
   const isolation = getCurrentSourceTestIsolation();
   const root = path.join(isolation.layout.fixtureCwd, 'empty-platform-plugin');

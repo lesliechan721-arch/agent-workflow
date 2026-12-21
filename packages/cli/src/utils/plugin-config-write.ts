@@ -642,6 +642,7 @@ export async function preparePluginConfigApply(
       catalogOperationContext: options.rebuildRuntime?.catalogOperationContext,
       catalogContextMode: 'current',
       catalogReadScope: options.rebuildRuntime?.catalogReadScope,
+      nativeObservationBatch: options.rebuildRuntime?.nativeObservationBatch,
       nativeCliRunner: options.nativeCliRunner ?? options.rebuildRuntime?.nativeCliRunner });
     const key = (target: { pluginId: string; agent: PlatformTarget; scope: Scope }): string =>
       `${target.pluginId}\0${target.agent}\0${target.scope}`;

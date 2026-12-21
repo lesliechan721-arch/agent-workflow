@@ -4,6 +4,8 @@ import { bindNativeCliRunnerSignal, getDefaultNativeCliRunner, runNativeCliCheck
 import { installationInvocation, selectNativeProduct } from './discovery.js';
 import { canRetryReadOnlyProbeTimeout, resolveReadOnlyProbeBudget } from './read-only-retry-policy.js';
 import type { DeploymentBinding, ReadContext } from './contracts.js';
+import type { DebugLogger } from '../output/model.js';
+import type { AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
 
 export interface NativeQuerySession {
   userCwd(env: NodeJS.ProcessEnv, forGrok?: boolean): Promise<string>;
@@ -19,6 +21,8 @@ interface BatchOptions {
   phase: NativeObservationPhase;
   runner?: NativeCliRunner;
   signal?: AbortSignal;
+  debugLogger?: DebugLogger;
+  mutationToken?: AwHomeMutationToken;
   onInvalidate?: (impact: 'platform' | 'all') => void;
   /** Canonical project root shared with User observations in a joint command. */
   codexExactCwd?: string;
@@ -29,10 +33,13 @@ export interface NativeObservationBatch {
   readonly runner: NativeCliRunner;
   readonly signal?: AbortSignal;
   readonly writeEpoch: number;
+  belongsToLease(token: AwHomeMutationToken, exactCwd: string): boolean;
   platformWriteEpoch(platform: Platform): number;
   readContextFor(platform: Platform, kind: NativeObservationWindowKind, base: ReadContext & { codexManager?: CodexManager }): ReadContext;
-  /** Each write entry rereads the host inventory, independently of the preceding target's readback. */
+  /** A provider postcheck must always be independent of the write receipt. */
   refreshExecutionInspection(platform: Platform): void;
+  refreshExecutionInspectionIfDirty(platform: Platform): void;
+  markExecutionInspectionDirty(platform: Platform): void;
   invalidatePlatform(platform: Platform, scope?: 'inspect' | 'all'): void;
   invalidateAll(): void;
   dispose(): Promise<void>;
@@ -51,6 +58,7 @@ export function createNativeObservationBatch(options: BatchOptions): NativeObser
   let writeEpoch = 0;
   let allWriteEpoch = 0;
   const platformWriteEpochs = new Map<Platform, number>();
+  const executionClean = new Map<Platform, boolean>();
   let disposal: Promise<void> | undefined;
   const refreshInspection = (byKind: Map<NativeObservationWindowKind, ObservationWindow>, kind: NativeObservationWindowKind) => {
     const window = byKind.get(kind);
@@ -67,6 +75,8 @@ export function createNativeObservationBatch(options: BatchOptions): NativeObser
   };
   return {
     phase: options.phase, runner, signal: options.signal,
+    belongsToLease: (token, exactCwd) => !disposal && options.phase === 'locked-execution'
+      && options.mutationToken === token && options.codexExactCwd === exactCwd,
     get writeEpoch() { return writeEpoch; },
     platformWriteEpoch(platform) { return Math.max(allWriteEpoch, platformWriteEpochs.get(platform) ?? 0); },
     readContextFor(platform, kind, base) {
@@ -99,14 +109,28 @@ export function createNativeObservationBatch(options: BatchOptions): NativeObser
     refreshExecutionInspection(platform) {
       const byKind = windows.get(platform);
       if (byKind) refreshInspection(byKind, 'execution');
+      executionClean.set(platform, true);
+    },
+    refreshExecutionInspectionIfDirty(platform) {
+      if (!executionClean.get(platform)) return this.refreshExecutionInspection(platform);
+      const logger = options.debugLogger;
+      if (logger) void Promise.resolve().then(() => logger.log({
+        type: 'native.execution.skipCleanRefresh', level: 'debug', target: 'debugLog',
+        data: { platform, reason: 'cleanInventory' },
+      })).catch(() => undefined);
+    },
+    markExecutionInspectionDirty(platform) {
+      executionClean.delete(platform);
     },
     invalidatePlatform(platform, scope = 'all') {
+      this.markExecutionInspectionDirty(platform);
       reset(platform, scope);
       writeEpoch++;
       platformWriteEpochs.set(platform, writeEpoch);
       options.onInvalidate?.('platform');
     },
     invalidateAll() {
+      executionClean.clear();
       for (const platform of windows.keys()) reset(platform, 'all');
       writeEpoch++;
       allWriteEpoch = writeEpoch;
@@ -121,7 +145,7 @@ export function createNativeObservationBatch(options: BatchOptions): NativeObser
           const failed = outcomes.find((outcome) => outcome.status === 'rejected');
           if (failed) throw failed.reason;
         }));
-        windows.clear(); owned.clear();
+        windows.clear(); owned.clear(); executionClean.clear();
         const failed = releases.find((outcome) => outcome.status === 'rejected');
         if (failed) throw failed.reason;
       })();
