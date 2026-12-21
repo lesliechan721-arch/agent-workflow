@@ -67,6 +67,10 @@ Linux 两片、macOS 两片与 Windows 六片均使用 `packages/cli/scripts/int
 
 `packages/cli/scripts/integration-durations.json` 保存 CI 文件级测试耗时（秒）与来源 run。新增或重命名的文件使用该平台历史耗时的中位数，已删除文件的记录不参与测试发现。通过 `node packages/cli/scripts/refresh-integration-durations.mjs --help` 从 3–5 次完整成功的 CI attempt 刷新数据并核对来源。
 
+可选的 `shardInitialSeconds[平台][分片总数]` 按分片编号从 1 开始依次预留串行尾段的等效文件秒。缺少对应配置时各片从零开始。分片总数使用正整数键，数组长度必须与键一致，每项必须是有限非负数。平台、键或数组无效时，分片和刷新都会报错。刷新脚本保留初值，报告中的分片总秒数与比值计入预留量。
+
+初值按尾段预计墙钟秒数乘以普通集成测试的默认 worker 数估算。暂按每次 `process-lifecycle` 预留 15 秒，Windows 额外的锁和诊断测试及 `command-runtime-config` 合计再预留 15 秒，Linux 的 `role-boundary` 预留 5 秒。由此 Windows 第 6 片为 30 × 1，macOS 第 2 片为 15 × 2，Linux 两片分别为 5 × 4 和 15 × 4。其他片为零。这些预算固定在耗时表中，覆盖 `AW_TEST_WORKERS` 不会自动换算。调整时应核对完整 CI 作业的尾段耗时与实际并发。
+
 Linux 与 macOS 使用相同分片命令（`<index>/2`），job 名分别为 `Linux x64 / Node 24 / integration 1 of 2`、`2 of 2` 与 `darwin arm64 / Node 24 / integration 1 of 2`、`2 of 2`。Windows 分片 6、Linux 分片 2 与 macOS 分片 2 的串行生命周期步骤不参与普通 integration 分片。插件测试仍采用下面的独立算法。
 
 CI 显式设置 `AW_TEST_SHARD_PLATFORM` 为 `win32`、`darwin` 或 `linux`；本地未设置时使用宿主平台。跨平台检查分配时可显式选择对应 profile，这只检查分配，不能代替该平台实际测试。自定义 sequencer 只允许 `--project integration`；不指定分片 config 的本地完整测试入口保持原行为。

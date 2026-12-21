@@ -27,6 +27,23 @@ test('duration placement balances heavy files and preserves every discovered spe
   assert.equal(partitionByDuration(files, 7, root, {}).flat().length, files.length);
 });
 
+test('initial seconds reserve capacity for serial work without changing the input', () => {
+  const root = path.resolve('integration-fixture');
+  const files = ['a', 'b', 'c', 'd'].map((name) => ({ moduleId: path.join(root, name) }));
+  const seconds = { a: 2, b: 2, c: 2, d: 2 };
+  const balanced = partitionByDuration(files, 2, root, seconds);
+  assert.deepEqual(balanced.map((shard) => shard.length), [2, 2]);
+  assert.deepEqual(partitionByDuration(files, 2, root, seconds, [0, 0]), balanced);
+  const loaded = partitionByDuration(files, 2, root, seconds, Object.freeze([4, 0]));
+  assert.deepEqual(loaded, [[files[2]], [files[0], files[1], files[3]]]);
+});
+
+test('invalid initial seconds fail before assigning even an empty file set', () => {
+  for (const invalid of [null, {}, [1], [0, 0, 0], [0, -1], [NaN, 0], [0, Infinity], ['1', 0], Array(2)]) {
+    assert.throws(() => partitionByDuration([], 2, '.', {}, invalid), /initial.*seconds/iu);
+  }
+});
+
 // Exercise the real CLI hook, including .tsx and a file absent from the profile.
 // The public list output proves shard coverage without running product tests.
 test('Vitest list applies all platform profiles with complete, disjoint shards', async (t) => {
@@ -50,7 +67,12 @@ test('Vitest list applies all platform profiles with complete, disjoint shards',
   for (const name of names) {
     await fs.writeFile(path.join(root, 'tests/integration', name), "import { test } from 'vitest'; test('is discovered', () => {});\n");
   }
+  const profile = JSON.parse(await fs.readFile(path.join(repoRoot, 'packages/cli/scripts/integration-durations.json'), 'utf8'));
+  const specs = names.map((name) => ({ moduleId: path.join(root, 'tests/integration', name) }));
   for (const [platform, count] of [['win32', 6], ['darwin', 2], ['linux', 2]]) {
+    const initial = profile.shardInitialSeconds[platform][count];
+    const expected = partitionByDuration(specs, count, root, profile.seconds[platform], initial);
+    assert.notDeepEqual(expected, partitionByDuration(specs, count, root, profile.seconds[platform]));
     const all = [];
     for (let index = 1; index <= count; index++) {
       const result = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/test/run-vitest.mjs'),
@@ -63,7 +85,9 @@ test('Vitest list applies all platform profiles with complete, disjoint shards',
       assert.equal(result.status, 0, result.stdout + result.stderr);
       assert.ok(result.stdout.trim(), `No list output for ${platform} ${index}/${count}: ${result.stderr}`);
       const listed = JSON.parse(result.stdout);
-      all.push(...new Set(listed.map((entry) => path.basename(entry.file))));
+      const actual = listed.map((entry) => path.basename(entry.file)).sort();
+      assert.deepEqual(actual, expected[index - 1].map((spec) => path.basename(spec.moduleId)).sort());
+      all.push(...actual);
     }
     assert.equal(all.length, names.length, platform);
     assert.deepEqual([...all].sort(), [...names].sort(), platform);
