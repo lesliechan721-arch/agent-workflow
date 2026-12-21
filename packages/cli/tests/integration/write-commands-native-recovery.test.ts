@@ -1,3 +1,4 @@
+import { useCatalogTemplate } from '../helpers/fixture-template.js';
 import { writeIntentFixture, readIntentFixture } from '../helpers/plugin-intent-fixture.js';
 import { describe, beforeEach, expect, it, vi } from 'vitest';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
@@ -56,6 +57,17 @@ function observedTarget(status: RecoveryStatus, pluginId: string, scope: 'user' 
 let codexLayout: Awaited<ReturnType<typeof getNativeTestLayout>>;
 let nativeDiscovery: ReturnType<typeof installNativeTestDiscovery>;
 const nativeId = (name: string) => `${name}@${codexLayout.marketplaceName}`;
+
+const copyCleanupCatalog = useCatalogTemplate(async (sourceRoot) => {
+  const definitions = [
+    { name: 'demo' }, { name: 'consumer', dependencies: ['demo'] }, { name: 'independent' },
+  ].map((definition) => ({ ...definition, configureManifest: (manifest: PluginMeta['manifest']) => {
+    manifest.platforms = ['opencode'];
+  } }));
+  for (const name of ['demo', 'consumer', 'independent']) await fs.outputFile(
+    path.join(sourceRoot, 'plugins', name, 'skills', `${name}-skill`, 'README.md'), `${name} Native cleanup fixture.\n`);
+  await createNativeDependencyCatalog(sourceRoot, definitions);
+});
 
 describe('five namespaced write commands', () => {
   beforeEach(async () => {
@@ -458,15 +470,7 @@ describe('five namespaced write commands', () => {
       const isolation = getCurrentSourceTestIsolation();
       const cwd = isolation.layout.fixtureCwd;
       const sourceRoot = path.join(cwd, `native-package-cleanup-${failurePoint}`);
-      const definitions = [
-        { name: 'demo' }, { name: 'consumer', dependencies: ['demo'] }, { name: 'independent' },
-      ].map((definition) => ({ ...definition, configureManifest: (manifest: PluginMeta['manifest']) => {
-        manifest.platforms = ['opencode'];
-      } }));
-      await createNativeDependencyCatalog(sourceRoot, definitions);
-      for (const name of ['demo', 'consumer', 'independent']) await fs.outputFile(
-        path.join(sourceRoot, 'plugins', name, 'skills', `${name}-skill`, 'README.md'), `${name} Native cleanup fixture.\n`);
-      await createNativeDependencyCatalog(sourceRoot, definitions);
+      await copyCleanupCatalog(sourceRoot);
       const source = { id: 'team', type: 'path' as const, primary: true, path: sourceRoot };
       const snapshot = await readCatalogSourcesConfigSnapshot(isolation.env);
       await replaceCatalogSourcesConfig({
