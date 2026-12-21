@@ -580,7 +580,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
           operation: command === 'uninstall' ? 'remove' : 'sync',
           graph, previousGraph: previousDemand.graph, ids: requested, scope, targetFilter: options.targets,
           keepDependencies: options.keepDependencies, outputsOnly: options.commandOutputsOnly, observations: currentStatus.commandPlugins ?? [],
-          context: options, runtime,
+          context: options, runtime: { ...runtime, catalogReadScope },
         });
         for (const { action } of plan.standaloneCommands.entries) {
           if (action.kind === 'removeManagedCommandPackage') plan.changes.push(`Remove command package ${commandPackagePath(action.packageId, options.env)}.`);

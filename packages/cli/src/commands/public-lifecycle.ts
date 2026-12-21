@@ -27,7 +27,11 @@ import { readCatalogSourcesConfigSnapshot } from '../utils/catalog-sources.js';
 import { readCatalogGenerationState } from '../utils/catalog-generation-state.js';
 import { CatalogPreparationReadScope, type CatalogOperationContext } from '../utils/catalog-operation-context.js';
 import { calculateCatalogGenerationSetDigest } from '../utils/catalog-generation-resolver.js';
-import { withCatalogSourceCandidate } from '../utils/catalog-generation-service.js';
+import {
+  withCatalogSourceCandidate,
+  type CatalogGenerationServiceRuntime,
+  type PreparedCatalogSourceCandidate,
+} from '../utils/catalog-generation-service.js';
 import { advanceAwHomeMutationEpoch, withAwHomeMutationLock, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
 import { deletePluginConfigStore } from '../utils/plugin-config.js';
 import { parseScriptTimeoutMs } from './options.js';
@@ -67,11 +71,19 @@ interface SourceFailure { sourceId: string; code: string }
 
 /** Temporary candidates are read and disposed without publishing store entries or Active. */
 async function withPreparedSources<T>(options: RecoveryOptions, plugins: string[], refresh: boolean, fetchMissing: boolean, runtime: RebuildCommandRuntime & { reporter: CommandReporter },
-  action: (catalog: CatalogOperationContext, candidates: Candidate[], failures: SourceFailure[], catalogReadScope: CatalogPreparationReadScope) => Promise<T>,
+  action: (
+    catalog: CatalogOperationContext,
+    candidates: Candidate[],
+    failures: SourceFailure[],
+    catalogReadScope: CatalogPreparationReadScope,
+    preparedCandidates: ReadonlyMap<string, PreparedCatalogSourceCandidate>,
+  ) => Promise<T>,
   projectIntentRoots: readonly string[] = []): Promise<T> {
   const config = await readCatalogSourcesConfigSnapshot(options.env);
   const state = await readCatalogGenerationState(options.env);
   const catalogReadScope = new CatalogPreparationReadScope({ ...options, mutationToken: runtime.awHomeMutationToken });
+  const initialInvalidationEpoch = catalogReadScope.invalidationEpoch;
+  const opaqueScriptRan = () => catalogReadScope.invalidationEpoch > initialInvalidationEpoch;
   const catalog = await catalogReadScope.resolve({ configSnapshot: config });
   if (projectIntentRoots.length && selectsCatalogPluginKind(catalog, projectIntentRoots, 'command')) {
     throw new Error('commandPluginUserScopeOnly');
@@ -92,31 +104,74 @@ async function withPreparedSources<T>(options: RecoveryOptions, plugins: string[
   if (failures.length && !refresh) throw new Error('sourceMissing');
   const missing = [...selected].filter((id) => !failures.some((failure) => failure.sourceId === id)
     && (refresh || fetchMissing && !state.sources[id]?.active));
-  const visit = async (index: number, current: CatalogOperationContext, candidates: Candidate[]): Promise<T> => {
+  const visit = async (
+    index: number,
+    current: CatalogOperationContext,
+    candidates: Candidate[],
+    preparedCandidates: Map<string, PreparedCatalogSourceCandidate>,
+  ): Promise<T> => {
     const sourceId = missing[index];
-    if (!sourceId) return action(current, candidates, failures, catalogReadScope);
+    if (!sourceId) return action(current, candidates, failures, catalogReadScope, preparedCandidates);
     let entered = false;
     const started = performance.now();
     reportCliPhase(runtime.reporter, 'prepare-source', 'start', { subject: sourceId });
-    try { return await withCatalogSourceCandidate({ sourceId, cliVersion: options.cliVersion, env: options.env, signal: options.signal, runtime: runtime.catalogGenerationRuntime }, async ({ resolution, candidate }) => {
+    const previousActive = state.sources[sourceId]?.active ?? null;
+    try { return await withCatalogSourceCandidate({
+      sourceId,
+      cliVersion: options.cliVersion,
+      env: options.env,
+      signal: options.signal,
+      runtime: runtime.catalogGenerationRuntime,
+      ...(refresh && previousActive ? { reuseActive: previousActive, preferRemoteObservation: true } : {}),
+      opaqueScriptRan,
+    }, async (prepared) => {
       entered = true;
+      const { resolution, candidate } = prepared;
       reportCliPhase(runtime.reporter, 'prepare-source', 'done', { subject: sourceId, durationMs: performance.now() - started });
-      const previousActive = state.sources[sourceId]?.active ?? null;
-      if (previousActive?.snapshotDigest === candidate.snapshotDigest && previousActive.sourceIdentity === candidate.sourceIdentity) return visit(index + 1, current, candidates);
+      if (previousActive?.snapshotDigest === candidate.snapshotDigest && previousActive.sourceIdentity === candidate.sourceIdentity) {
+        return visit(index + 1, current, candidates, preparedCandidates);
+      }
       const sources = [...current.generationSet.sources.filter((source) => source.sourceId !== sourceId), { ...candidate, sourceId, storeKey: candidate.snapshotDigest, snapshotPath: resolution.rootDir, manifest: resolution.manifest }];
       const generationSetDigest = calculateCatalogGenerationSetDigest(config.digest, current.generationSet.primarySourceId, sources);
       const next: CatalogOperationContext = { generationSet: { ...current.generationSet, sources, generationSetDigest }, generationSetDigest,
         catalog: { ...current.catalog, compositeDigest: generationSetDigest, sources: [...current.catalog.sources.filter((source) => source.sourceId !== sourceId), { sourceId, resolution }] } };
-      return visit(index + 1, next, [...candidates, { sourceId, candidate, previousActive }]);
+      const nextPrepared = new Map(preparedCandidates);
+      nextPrepared.set(sourceId, prepared);
+      return visit(index + 1, next, [...candidates, { sourceId, candidate, previousActive }], nextPrepared);
     }); } catch (error) {
       // Failures after entry belong to the callback, not to this provider fetch.
       if (!entered) reportCliPhase(runtime.reporter, 'prepare-source', 'fail', { subject: sourceId, durationMs: performance.now() - started });
       if (entered || !refresh || recoveryInterruptionCode(error, options.signal)) throw error;
       failures.push({ sourceId, code: codeOf(error) });
-      return visit(index + 1, current, candidates);
+      return visit(index + 1, current, candidates, preparedCandidates);
     }
   };
-  return visit(0, catalog, []);
+  return visit(0, catalog, [], new Map());
+}
+
+/** Check without taking AW_HOME write lock whether this command may need out-of-lock source fetch/refresh. */
+async function mayRequireOutOfLockSourcePreparation(
+  command: 'install' | 'remove' | 'sync',
+  plugins: readonly string[],
+  options: PublicLifecycleOptions,
+  env: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  if (command === 'sync') return options.refresh === true;
+  if (command !== 'install') return false;
+  try {
+    const [config, state] = await Promise.all([
+      readCatalogSourcesConfigSnapshot(env),
+      readCatalogGenerationState(env),
+    ]);
+    if (config.config.sources.every((source) => Boolean(state.sources[source.id]?.active))) return false;
+    if (plugins.length > 0 && plugins.every((plugin) => {
+      const parsed = parsePluginId(plugin);
+      return Boolean(parsed.sourceId && state.sources[parsed.sourceId]?.active);
+    })) return false;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 type PlannedPackage = Omit<PublicCommandProducerResult, 'state'> & { state: 'planned' };
@@ -160,7 +215,7 @@ function previewPackages(plans: readonly (RecoveryPlan | RetirePlan)[]) {
 }
 
 export async function runPublicLifecycle(command: 'install' | 'remove' | 'sync', plugins: string[], options: PublicLifecycleOptions,
-  input: CommandExecutionContextInput = {}): Promise<CommandResult<LifecycleResponse>> {
+  input: CommandExecutionContextInput & { catalogGenerationRuntime?: CatalogGenerationServiceRuntime } = {}): Promise<CommandResult<LifecycleResponse>> {
   const id = `plugin.${command}` as const;
   const invalid = (message: string, field?: string) => lifecycleArgumentError(id, 'invalidOptionValue', message, field);
   if (options.dryRun && options.yes) return invalid('--dry-run cannot be combined with --yes.');
@@ -195,38 +250,48 @@ export async function runPublicLifecycle(command: 'install' | 'remove' | 'sync',
   const earlyBlocked = (code: string) => commandResult<LifecycleResponse>(id,
     options.dryRun ? { schemaVersion: 3, dryRun: true, changes: emptyLifecycleChanges(), confirmation: null } : {},
     { status: 'blocked', diagnostics: [publicDiagnostic(code)] });
+  let hasUnresolvedSourceForProjectInstall = false;
   if (options.scope === 'project' && plugins.length) {
     try {
       const catalog = await new CatalogPreparationReadScope({ env }).resolve({});
-      let commandPlugin = selectsCatalogPluginKind(catalog, plugins, 'command')
+      const commandPlugin = selectsCatalogPluginKind(catalog, plugins, 'command')
         || command === 'remove' && (await listCommandPluginPackages(env)).some((view) => view.pluginKind === 'command'
           && plugins.some((id) => id === view.selector || id === view.owner.producer.pluginName));
-      if (!commandPlugin && command === 'install' && catalog.catalog.sources.some(({ resolution }) => !resolution)) {
-        const recovery = { cwd: options.cwd, cliVersion: options.cliVersion, env, signal: context.signal };
-        commandPlugin = await withPreparedSources(recovery, plugins, false, true, context,
-          async (candidate) => selectsCatalogPluginKind(candidate, plugins, 'command'));
-      }
       if (commandPlugin) {
         return earlyBlocked('commandPluginUserScopeOnly');
       }
+      hasUnresolvedSourceForProjectInstall = command === 'install'
+        && catalog.catalog.sources.some(({ resolution }) => !resolution);
     } catch { /* Report concrete source and workspace failures through normal preparation. */ }
   }
   let work: Awaited<ReturnType<typeof resolveWorkContext>>;
   try { work = await resolveWorkContext({ cwd: options.cwd, scope: options.scope as Scope | undefined, context: options.context as Scope | undefined }); }
-  catch (error) { return earlyBlocked(codeOf(error)); }
+  catch (error) {
+    if (hasUnresolvedSourceForProjectInstall) {
+      try {
+        const recovery = { cwd: options.cwd, cliVersion: options.cliVersion, env, signal: context.signal };
+        const commandPlugin = await withPreparedSources(recovery, plugins, false, true, context,
+          async (candidate) => selectsCatalogPluginKind(candidate, plugins, 'command'));
+        if (commandPlugin) return earlyBlocked('commandPluginUserScopeOnly');
+      } catch { /* Keep the original work-context error. */ }
+    }
+    return earlyBlocked(codeOf(error));
+  }
   const execute = (token?: AwHomeMutationToken) =>
-    executePublicLifecycle(command, plugins, options, context, { work, selected, timeout, token });
+    executePublicLifecycle(command, plugins, options, context, { work, selected, timeout, token, catalogGenerationRuntime: input.catalogGenerationRuntime });
   if (options.dryRun) {
     try {
       const packages: ReturnType<typeof previewPackages> = { commandResults: [], nativeToolChanges: [] };
-      const result = await executePublicLifecycle(command, plugins, options, { ...context, env }, { work, selected, timeout, packages });
+      const result = await executePublicLifecycle(command, plugins, options, { ...context, env }, { work, selected, timeout, packages, catalogGenerationRuntime: input.catalogGenerationRuntime });
       if (result.status === 'failed') return result;
       return { ...result, data: { ...result.data, ...packages, dryRun: true, changes: emptyLifecycleChanges() } };
     } catch (error) { return earlyBlocked(codeOf(error)); }
   }
-  // Source activation and its successor plan share one lease. Explicit
-  // confirmation also lets the CLI prepare and execute under that lease.
-  if (options.yes !== true && command !== 'install' && !options.refresh) return execute();
+  // Never hold AW_HOME write lock across remote source fetch/refresh or unconfirmed previews.
+  // Warm confirmed commands with all needed sources already Active keep the single-lock fast path.
+  if (options.yes !== true || await mayRequireOutOfLockSourcePreparation(command, plugins, options, env)) {
+    return execute();
+  }
   let entered = false;
   try {
     return await withAwHomeMutationLock({ env, signal: context.signal,
@@ -247,7 +312,7 @@ export async function runPublicLifecycle(command: 'install' | 'remove' | 'sync',
 async function executePublicLifecycle(
   command: 'install' | 'remove' | 'sync', plugins: string[], options: PublicLifecycleOptions,
   context: ReturnType<typeof createCommandExecutionContext>,
-  prepared: { work: Awaited<ReturnType<typeof resolveWorkContext>>; selected?: AgentId[]; timeout?: number; token?: AwHomeMutationToken; packages?: ReturnType<typeof previewPackages> },
+  prepared: { work: Awaited<ReturnType<typeof resolveWorkContext>>; selected?: AgentId[]; timeout?: number; token?: AwHomeMutationToken; packages?: ReturnType<typeof previewPackages>; catalogGenerationRuntime?: CatalogGenerationServiceRuntime },
 ): Promise<CommandResult<LifecycleData>> {
   const id = `plugin.${command}` as const;
   const { work, selected, timeout, token } = prepared;
@@ -346,7 +411,7 @@ async function executePublicLifecycle(
       catch { /* progress observers cannot fail the command */ }
     },
   };
-  runtime.catalogGenerationRuntime = { ...runtime.catalogGenerationRuntime, onContention };
+  runtime.catalogGenerationRuntime = { debugLogger: context.debugLogger, ...prepared.catalogGenerationRuntime, onContention };
   // Final recovery receipts include deferred native postchecks. Subaction
   // success on its own does not prove a target finished successfully.
   const reportFinishedTargets = (receipt: RecoveryReceipt): void => {
@@ -381,7 +446,11 @@ async function executePublicLifecycle(
       result.status = invalid || result.diagnostics.some(entry => entry.severity === 'error') ? 'blocked' : 'success';
       return result;
     };
-    const applyPlan = async (plan: RecoveryPlan, sourceActivation?: SourceActivationNode): Promise<CommandResult<LifecycleData>> => {
+    const applyPlan = async (
+      plan: RecoveryPlan,
+      sourceActivation?: SourceActivationNode,
+      executionRuntime: RebuildCommandRuntime & { reporter: CommandReporter } = runtime,
+    ): Promise<CommandResult<LifecycleData>> => {
       if (options.dryRun) {
         try {
           confirm({ plans: [plan], sourceActivation });
@@ -397,7 +466,7 @@ async function executePublicLifecycle(
       }
       receiptResult(id, data, plan.receipt);
       try {
-        const receipt = await executeRecovery(plan, { yes: options.yes, runtime });
+        const receipt = await executeRecovery(plan, { yes: options.yes, runtime: executionRuntime });
         reportFinishedTargets(receipt);
         return receiptResult(id, data, receipt);
       } catch (error) {
@@ -686,7 +755,54 @@ async function executePublicLifecycle(
       const projectIntent = intents[work.scopes.indexOf('project')];
       if (projectIntent?.state === 'valid') projectIntentRoots = projectIntent.value.roots.map((root) => root.pluginId);
     }
-    return await withPreparedSources(recovery, selectedPlugins, command === 'sync' && options.refresh === true, command === 'install', runtime, async (catalog, candidates, failures, catalogReadScope) => {
+    type PreparedSourcesOutcome =
+      | { kind: 'done'; result: CommandResult<LifecycleData> }
+      | {
+          kind: 'execute-locked';
+          selectors: string[];
+          sourceActivation?: SourceActivationNode;
+          sourceActivatedInCurrentCommand: boolean;
+          failures: SourceFailure[];
+          reviewedRoots?: ReturnType<typeof deriveJointDemand>['roots'];
+        }
+      | { kind: 'add-requirements' };
+    const formatWithSourceFailures = async (
+      result: CommandResult<LifecycleData>,
+      failures: readonly SourceFailure[],
+      reviewedRoots?: ReturnType<typeof deriveJointDemand>['roots'],
+    ): Promise<CommandResult<LifecycleData>> => {
+      if (!failures.length) return result;
+      const validResults = !options.dryRun && result.status !== 'blocked' && data.nodeResults.some((target) => !failures.some((failure) => failure.sourceId === parsePluginId(target.pluginId).sourceId)
+        && ['applied', 'no-op'].includes(target.execution));
+      const roots = reviewedRoots ?? deriveJointDemand(await readJointDemand(recovery)).roots;
+      const sourceDiagnostics = failures.map(({ code, sourceId }) => publicDiagnostic({ code, message: 'The Catalog source could not be refreshed.',
+        detail: { reasonCode: 'sourceRefreshFailed' }, subject: { sourceId } }));
+      result.diagnostics.push(...sourceDiagnostics);
+      for (const failure of failures) {
+        for (const root of roots.filter((root) => parsePluginId(root.pluginId).sourceId === failure.sourceId
+          && targets.includes(root.target) && selectedPlugins.some((selector) => selector === root.pluginId
+            || !selector.includes('/') && parsePluginId(root.pluginId).pluginName === selector))) {
+          const subject = { pluginId: root.pluginId, sourceId: failure.sourceId, target: root.target, scope: root.scope };
+          const diagnostic = publicDiagnostic(failure.code, subject);
+          const unobserved: RecoveryTarget = { pluginId: root.pluginId, agent: root.target, scope: root.scope, delivery: null,
+            execution: 'not-run', observation: 'unknown', requiredBy: [root.pluginId], blockers: [diagnostic], relation: 'root',
+            requirementScope: root.scope, satisfaction: 'unknown' };
+          data.nodeResults.push(projectLifecycleNode(unobserved));
+          data.rootResults.push(projectRootTarget(unobserved));
+          data.remainingTargets.push({ pluginId: root.pluginId, target: root.target, scope: root.scope });
+          result.diagnostics.push(diagnostic);
+        }
+      }
+      const sourceActions = projectPublicNextAction(deriveRecoveryFrontier({ diagnostics: sourceDiagnostics }));
+      const sourceCommands = new Set(sourceActions.flatMap((action) => action.kind === 'command' ? [JSON.stringify(action.argv)] : []));
+      result.nextActions = [...sourceActions, ...result.nextActions.filter((action) =>
+        action.kind !== 'command' || !sourceCommands.has(JSON.stringify(action.argv)))];
+      data.request.plugins = [...selectedPlugins];
+      data.allSatisfied = null; data.inSync = null;
+      result.status = validResults || Object.values(data.changes).some((value) => value !== 'none') ? 'partial' : 'blocked';
+      return result;
+    };
+    const outcome = await withPreparedSources<PreparedSourcesOutcome>(recovery, selectedPlugins, command === 'sync' && options.refresh === true, command === 'install', runtime, async (catalog, candidates, failures, catalogReadScope, preparedCandidates) => {
       const belongsToFailedSource = (selector: string) => {
         const parsed = parsePluginId(selector);
         if (parsed.sourceId) return failures.some((failure) => failure.sourceId === parsed.sourceId);
@@ -695,40 +811,9 @@ async function executePublicLifecycle(
       };
       const healthySelectors = () => selectedPlugins.filter((selector) => !belongsToFailedSource(selector));
       let reviewedRoots: ReturnType<typeof deriveJointDemand>['roots'] | undefined;
-      const withSourceFailures = async (result: CommandResult<LifecycleData>): Promise<CommandResult<LifecycleData>> => {
-        if (!failures.length) return result;
-        const validResults = !options.dryRun && result.status !== 'blocked' && data.nodeResults.some((target) => !failures.some((failure) => failure.sourceId === parsePluginId(target.pluginId).sourceId)
-          && ['applied', 'no-op'].includes(target.execution));
-        const roots = reviewedRoots ?? deriveJointDemand(await readJointDemand(recovery)).roots;
-        const sourceDiagnostics = failures.map(({ code, sourceId }) => publicDiagnostic({ code, message: 'The Catalog source could not be refreshed.',
-          detail: { reasonCode: 'sourceRefreshFailed' }, subject: { sourceId } }));
-        result.diagnostics.push(...sourceDiagnostics);
-        for (const failure of failures) {
-          for (const root of roots.filter((root) => parsePluginId(root.pluginId).sourceId === failure.sourceId
-            && targets.includes(root.target) && selectedPlugins.some((selector) => selector === root.pluginId
-              || !selector.includes('/') && parsePluginId(root.pluginId).pluginName === selector))) {
-            const subject = { pluginId: root.pluginId, sourceId: failure.sourceId, target: root.target, scope: root.scope };
-            const diagnostic = publicDiagnostic(failure.code, subject);
-            const unobserved: RecoveryTarget = { pluginId: root.pluginId, agent: root.target, scope: root.scope, delivery: null,
-              execution: 'not-run', observation: 'unknown', requiredBy: [root.pluginId], blockers: [diagnostic], relation: 'root',
-              requirementScope: root.scope, satisfaction: 'unknown' };
-            data.nodeResults.push(projectLifecycleNode(unobserved));
-            data.rootResults.push(projectRootTarget(unobserved));
-            data.remainingTargets.push({ pluginId: root.pluginId, target: root.target, scope: root.scope });
-            result.diagnostics.push(diagnostic);
-          }
-        }
-        const sourceActions = projectPublicNextAction(deriveRecoveryFrontier({ diagnostics: sourceDiagnostics }));
-        const sourceCommands = new Set(sourceActions.flatMap((action) => action.kind === 'command' ? [JSON.stringify(action.argv)] : []));
-        result.nextActions = [...sourceActions, ...result.nextActions.filter((action) =>
-          action.kind !== 'command' || !sourceCommands.has(JSON.stringify(action.argv)))];
-        data.request.plugins = [...selectedPlugins];
-        data.allSatisfied = null; data.inSync = null;
-        result.status = validResults || Object.values(data.changes).some((value) => value !== 'none') ? 'partial' : 'blocked';
-        return result;
-      };
-      if (scope === 'project' && selectsCatalogPluginKind(catalog, healthySelectors(), 'command')) return blocked('commandPluginUserScopeOnly');
-      if (command === 'install' && !options.only && !targets.length && selectsCatalogPluginKind(catalog, healthySelectors(), 'host')) return blocked('noTargetsEnabled');
+      const withSourceFailures = (result: CommandResult<LifecycleData>) => formatWithSourceFailures(result, failures, reviewedRoots);
+      if (scope === 'project' && selectsCatalogPluginKind(catalog, healthySelectors(), 'command')) return { kind: 'done', result: blocked('commandPluginUserScopeOnly') };
+      if (command === 'install' && !options.only && !targets.length && selectsCatalogPluginKind(catalog, healthySelectors(), 'host')) return { kind: 'done', result: blocked('noTargetsEnabled') };
       const candidatePreviewMode = candidates.length ? { catalogContextMode: 'pinned' as const } : {};
       const preparedOptions = { ...recovery, catalogOperationContext: catalog, ...candidatePreviewMode };
       const sourceStageOnly = command === 'sync' && options.refresh === true && candidates.length > 0;
@@ -739,18 +824,26 @@ async function executePublicLifecycle(
       let preview: RecoveryPlan | undefined;
       if (failures.length && !healthySelectors().length) {
         confirm();
-        return withSourceFailures(commandResult(id, data));
+        return { kind: 'done', result: await withSourceFailures(commandResult(id, data)) };
+      }
+      if (!candidates.length && token === undefined && options.yes === true && !options.dryRun && options.only !== 'requirements') {
+        return {
+          kind: 'execute-locked',
+          selectors: healthySelectors(),
+          sourceActivatedInCurrentCommand: false,
+          failures,
+        };
       }
       if (sourceStageOnly && !options.dryRun) {
-        if (!confirm({ sourceActivation })) return withSourceFailures(confirmationRequired(undefined, failures.length === 0));
+        if (!confirm({ sourceActivation })) return { kind: 'done', result: await withSourceFailures(confirmationRequired(undefined, failures.length === 0)) };
       } else if (options.only === 'requirements') {
         const proposed = await addRequirements({ ...location, selectors: plugins, installSelectors: true, dryRun: true, catalogOperationContext: catalog, ...candidatePreviewMode, catalogReadScope });
         if (options.dryRun) {
           confirm({ sourceActivation });
-          return receiptResult(id, data, await intentReceipt('install', location, { ...proposed, changed: false }));
+          return { kind: 'done', result: receiptResult(id, data, await intentReceipt('install', location, { ...proposed, changed: false })) };
         }
-        if (proposed.errors.length) return receiptResult(id, data, await intentReceipt('install', location, { ...proposed, changed: false }));
-        if (!confirm({ sourceActivation })) return withSourceFailures(confirmationRequired(undefined, failures.length === 0));
+        if (proposed.errors.length) return { kind: 'done', result: receiptResult(id, data, await intentReceipt('install', location, { ...proposed, changed: false })) };
+        if (!confirm({ sourceActivation })) return { kind: 'done', result: await withSourceFailures(confirmationRequired(undefined, failures.length === 0)) };
       } else {
         preview = await preparePlan(command === 'sync' && options.rebuild ? 'reinstall' : command, healthySelectors(), preparedOptions, { ...runtime, catalogReadScope,
           // A temporary source candidate is not Active yet. Prepare its review first,
@@ -765,13 +858,13 @@ async function executePublicLifecycle(
               reason: 'Activate the source explicitly before configuring the plugin.', requiresConfirmation: true });
           }
           if (!options.dryRun) await preview.context.dispose();
-          return withSourceFailures(result);
+          return { kind: 'done', result: await withSourceFailures(result) };
         }
         if (!confirm({ plans: [preview], sourceActivation })) {
           const result = confirmationRequired(preview.receipt,
             failures.length === 0 && !preview.receipt.targetResults.some(({ blockers }) => blockers.length));
           await preview.context.dispose();
-          return withSourceFailures(result);
+          return { kind: 'done', result: await withSourceFailures(result) };
         }
         receiptResult(id, data, preview.receipt);
       }
@@ -779,7 +872,8 @@ async function executePublicLifecycle(
         for (const candidate of sourceActivation?.candidates ?? []) {
           try {
             const activated = await withCliPhase(context.reporter, 'activate-source', () => activatePlannedSource(candidate, {
-              cliVersion: options.cliVersion, cwd: location.cwd, env, signal: context.signal, confirmed: options.yes === true, runtime,
+              cliVersion: options.cliVersion, cwd: location.cwd, env, signal: context.signal, confirmed: options.yes === true,
+              preparedCandidate: preparedCandidates.get(candidate.sourceId), runtime,
             }), { subject: candidate.sourceId });
             if (activated.activeChanged) data.changes.sources = 'changed';
           } catch (error) {
@@ -790,16 +884,56 @@ async function executePublicLifecycle(
             else if (state.sources[candidate.sourceId]?.active?.snapshotDigest === candidate.candidate.snapshotDigest) data.changes.sources = 'changed';
           }
         }
-        if (options.only === 'requirements') return receiptResult(id, data, await intentReceipt('install', location, await addRequirements({ ...location, selectors: plugins, installSelectors: true })));
-        if (!candidates.length) return withSourceFailures(await applyPlan(preview!));
+        if (options.only === 'requirements') return { kind: 'add-requirements' };
+        if (!candidates.length) return { kind: 'done', result: await withSourceFailures(await applyPlan(preview!)) };
         await preview?.context.dispose(); preview = undefined;
         data.nodeResults = []; data.rootResults = []; data.remainingTargets = [];
-        if (!healthySelectors().length) return withSourceFailures(commandResult(id, data));
-        return withSourceFailures(await applyPlan(await preparePlan(command === 'sync' && options.rebuild ? 'reinstall' : command, healthySelectors(),
-          { ...recovery, sourceActivatedInCurrentCommand: true },
-          { ...runtime, catalogReadScope: new CatalogPreparationReadScope(recovery) }), sourceActivation));
+        const remainingSelectors = healthySelectors();
+        if (!remainingSelectors.length) return { kind: 'done', result: await withSourceFailures(commandResult(id, data)) };
+        return {
+          kind: 'execute-locked',
+          selectors: remainingSelectors,
+          sourceActivation,
+          sourceActivatedInCurrentCommand: true,
+          failures,
+          reviewedRoots,
+        };
       } finally { await preview?.context.dispose(); }
     }, projectIntentRoots);
+    if (outcome.kind === 'done') return outcome.result;
+    if (outcome.kind === 'add-requirements') {
+      return receiptResult(id, data, await intentReceipt('install', location, await addRequirements({ ...location, selectors: plugins, installSelectors: true })));
+    }
+    const runLockedPhase = async (lockToken?: AwHomeMutationToken): Promise<CommandResult<LifecycleData>> => {
+      const lockedRuntime: RebuildCommandRuntime & { reporter: CommandReporter } = {
+        ...runtime,
+        awHomeMutationToken: lockToken,
+        prepareLockedExecution: lockToken !== undefined && options.yes === true && !options.only,
+        catalogReadScope: new CatalogPreparationReadScope({ ...recovery, mutationToken: lockToken }),
+      };
+      const lockedRecovery: RecoveryOptions = {
+        ...recovery,
+        ...(outcome.sourceActivatedInCurrentCommand ? { sourceActivatedInCurrentCommand: true as const } : {}),
+      };
+      const plan = await preparePlan(
+        command === 'sync' && options.rebuild ? 'reinstall' : command,
+        outcome.selectors,
+        lockedRecovery,
+        lockedRuntime,
+      );
+      return formatWithSourceFailures(
+        await applyPlan(plan, outcome.sourceActivation, lockedRuntime),
+        outcome.failures,
+        plan.joint?.demand.roots ?? outcome.reviewedRoots,
+      );
+    };
+    return await withAwHomeMutationLock({
+      env,
+      token,
+      signal: context.signal,
+      onContention,
+      action: (lockToken) => runLockedPhase(lockToken),
+    });
   } catch (error) {
     const code = codeOf(error);
     return blocked(command === 'install' && !options.only && !targets.length && code === 'sourceMissing'

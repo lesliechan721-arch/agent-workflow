@@ -1,8 +1,10 @@
 import type { RebuildCommandRuntime } from '../commands/rebuild-command.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
-import { activateCatalogSourceGeneration } from '../utils/catalog-generation-service.js';
+import {
+  activateCatalogSourceGeneration,
+  type PreparedCatalogSourceCandidate,
+} from '../utils/catalog-generation-service.js';
 import { catalogOperationBinding } from '../utils/catalog-operation-context.js';
-import { withAwHomeMutationLock } from '../utils/aw-home-mutation-lock.js';
 import type { RecoveryReceipt } from '../recovery/receipt.js';
 import { measureRecoveryPerformanceStage } from '../recovery/performance.js';
 import { disposePreparedPlatformRebuildSession } from '../commands/rebuild-integration.js';
@@ -26,15 +28,16 @@ export function activatePlannedSource(source: SourceActivationEvidence, options:
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   confirmed: boolean;
+  preparedCandidate?: PreparedCatalogSourceCandidate;
   runtime: RebuildCommandRuntime;
 }): ReturnType<typeof activateCatalogSourceGeneration> {
   if (source.requiresConfirmation && !options.confirmed) throw new Error('sourceRefreshConfirmationRequired');
   return activateCatalogSourceGeneration({
     sourceId: source.sourceId, expectedCandidate: source.candidate, expectedActive: source.previousActive,
     expectedConfigDigest: source.configDigest, expectedImpactDigest: source.impactDigest,
+    preparedCandidate: options.preparedCandidate,
     cliVersion: options.cliVersion, cwd: options.cwd, env: options.env, signal: options.signal,
     impactConfirmed: options.confirmed, runtime: options.runtime.catalogGenerationRuntime,
-    token: options.runtime.awHomeMutationToken,
   });
 }
 
@@ -48,20 +51,16 @@ export async function activateRecoverySourcesAndReprepare(
   const failures = new Map(plan.sourceRefreshFailures.map(({ sourceId, code }) => [sourceId, code]));
   try {
     const signal = runtime.signal ?? plan.options.signal;
-    await withAwHomeMutationLock({ env: plan.options.env, signal, token: runtime.awHomeMutationToken,
-      onContention: runtime.catalogGenerationRuntime?.onContention, action: async (token) => {
-      for (const refresh of activation.candidates) {
+    for (const refresh of activation.candidates) {
+      signal?.throwIfAborted();
+      try {
+        await activatePlannedSource(refresh, { ...plan.options, signal, confirmed: true, runtime });
+      } catch (error) {
         signal?.throwIfAborted();
-        try {
-          await activatePlannedSource(refresh, { ...plan.options, signal, confirmed: true,
-            runtime: { ...runtime, awHomeMutationToken: token } });
-        } catch (error) {
-          signal?.throwIfAborted();
-          const code = errorCode(error, 'catalogGenerationRefreshFailed');
-          failures.set(refresh.sourceId, code.startsWith('catalog') ? code : 'catalogGenerationRefreshFailed');
-        }
+        const code = errorCode(error, 'catalogGenerationRefreshFailed');
+        failures.set(refresh.sourceId, code.startsWith('catalog') ? code : 'catalogGenerationRefreshFailed');
       }
-    } });
+    }
     const failedSourceIds = new Set(failures.keys());
     const originalExactTargets = plan.options.exactTargets
       ?? plan.receipt.targetResults.map(({ pluginId, agent }) => ({ pluginId, agent }));

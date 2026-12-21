@@ -14,8 +14,8 @@ import type {
   CatalogSourceResolution,
 } from '../types.js';
 import {
+  isCurrentProcessHoldingAwHomeMutationLock,
   withAwHomeMutationLock,
-  type AwHomeMutationToken,
 } from './aw-home-mutation-lock.js';
 import { CatalogGenerationError, catalogGenerationErrorCode } from './catalog-generation-error.js';
 import {
@@ -137,11 +137,42 @@ type ResolvedCandidate = {
   reusedActive?: ReusedActiveCandidate;
 };
 
-interface ReusedActiveCandidate {
+export interface ReusedActiveCandidate {
   readonly kind: CatalogSource['type'];
   readonly active: CatalogGenerationActiveV1;
   readonly reviewedStore?: CatalogStoreEntry;
   materialize(): Promise<ResolvedCandidate>;
+}
+
+export interface PreparedCatalogSourceCandidate {
+  readonly sourceId: string;
+  readonly resolution: CatalogSourceResolution;
+  readonly candidate: CatalogGenerationCandidateEvidence;
+  readonly reusedActive?: ReusedActiveCandidate;
+  readonly opaqueScriptRan: () => boolean;
+}
+
+function assertNotHoldingAwHomeMutationLock(env: NodeJS.ProcessEnv, sourceId: string): void {
+  if (isCurrentProcessHoldingAwHomeMutationLock(env)) {
+    throw new Error(
+      `Internal invariant violation: Catalog source "${sourceId}" resolution or activation must not run while holding the AW_HOME mutation lock.`,
+    );
+  }
+}
+
+function logCatalogActivateEvent(
+  debugLogger: DebugLogger | undefined,
+  event: 'catalog.activate.reusePrepared' | 'catalog.activate.reverifyAfterScript' | 'catalog.activate.stale',
+  data: { sourceId: string; reasonCode?: string },
+): void {
+  if (!debugLogger) return;
+  void Promise.resolve().then(() => debugLogger.log({
+    type: event,
+    level: 'debug',
+    target: 'debugLog',
+    message: `Catalog activation event: ${event}.`,
+    data,
+  })).catch(() => undefined);
 }
 
 type CandidateContinuity = Pick<
@@ -270,6 +301,7 @@ async function resolveCandidate(options: {
   reviewedManifest?: VerifiedCatalogStoreManifest;
   preferRemoteObservation?: boolean;
 }): Promise<ResolvedCandidate> {
+  assertNotHoldingAwHomeMutationLock(options.env, options.sourceId);
   const source = options.source ?? (await readCatalogSourcesConfigSnapshot(options.env)).config.sources
     .find((entry) => entry.id === options.sourceId);
   if (!source) throw new CatalogGenerationError({
@@ -676,14 +708,12 @@ async function recordFailure(options: {
   errorCode: string;
   env: NodeJS.ProcessEnv;
   signal?: AbortSignal;
-  token?: AwHomeMutationToken;
   runtime?: CatalogGenerationServiceRuntime;
 }): Promise<void> {
   const candidate = options.candidate;
-  if (!candidate) return;
+  if (!candidate || isCurrentProcessHoldingAwHomeMutationLock(options.env)) return;
   await withAwHomeMutationLock({
     env: options.env,
-    token: options.token,
     signal: options.signal,
     onContention: options.runtime?.onContention,
     action: async () => {
@@ -730,9 +760,25 @@ export async function withCatalogSourceCandidate<T>(options: {
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   runtime?: CatalogGenerationServiceRuntime;
-}, action: (value: { resolution: CatalogSourceResolution; candidate: CatalogGenerationCandidateEvidence }) => Promise<T>): Promise<T> {
-  const resolved = await resolveCandidate({ ...options, env: options.env ?? process.env });
-  try { return await action(resolved); }
+  reuseActive?: CatalogGenerationActiveV1;
+  preferRemoteObservation?: boolean;
+  opaqueScriptRan?: () => boolean;
+}, action: (value: PreparedCatalogSourceCandidate) => Promise<T>): Promise<T> {
+  const env = options.env ?? process.env;
+  const resolved = await resolveCandidate({
+    ...options,
+    env,
+    reuseActive: options.reuseActive,
+    preferRemoteObservation: options.preferRemoteObservation,
+  });
+  const prepared: PreparedCatalogSourceCandidate = {
+    sourceId: options.sourceId,
+    resolution: resolved.resolution,
+    candidate: resolved.candidate,
+    ...(resolved.reusedActive ? { reusedActive: resolved.reusedActive } : {}),
+    opaqueScriptRan: options.opaqueScriptRan ?? (() => false),
+  };
+  try { return await action(prepared); }
   finally { await resolved.resolution.cleanup().catch(() => warnCleanupFailure(options.sourceId)); }
 }
 
@@ -921,7 +967,6 @@ async function activateResolvedCandidate(options: {
   impactMode?: 'generation' | 'identityChange';
   expectedImpactDigest?: string;
   impactConfirmed: boolean;
-  token?: AwHomeMutationToken;
 }): Promise<CatalogGenerationSyncResult> {
   const candidate = options.resolved.candidate;
   const reused = options.resolved.reusedActive;
@@ -929,7 +974,7 @@ async function activateResolvedCandidate(options: {
   if (!reused) {
     const store = await measureCatalogPerformanceStage(
       debugLogger, 'catalog.store.publish', () => publishCatalogStoreEntry({
-        resolution: options.resolved.resolution, env: options.env, signal: options.signal, token: options.token,
+        resolution: options.resolved.resolution, env: options.env, signal: options.signal,
         afterInactiveRepairPrepared: options.runtime?.afterInactiveStoreRepairPrepared,
         onContention: options.runtime?.onContention,
       }));
@@ -942,7 +987,6 @@ async function activateResolvedCandidate(options: {
     prepared: Awaited<ReturnType<typeof prepareCatalogStoreEntryRepair>>;
   }) => withAwHomeMutationLock<CommitResult>({
     env: options.env,
-    token: options.token,
     signal: options.signal,
     onContention: options.runtime?.onContention,
     action: async () => {
@@ -972,10 +1016,6 @@ async function activateResolvedCandidate(options: {
             debugLogger,
           }).catch((error: unknown) => {
             if (!reused) throw error;
-            if (options.token !== undefined) throw new CatalogGenerationError({
-              code: 'catalogReplaceDamagedRequired', sourceId: options.sourceId,
-              message: 'Active Catalog is damaged. Run aw source sync to repair it.', cause: error,
-            });
             return undefined;
           });
           if (!lockedStore && !repair) return { state: current, result: needsOutOfLockMaterialize };
@@ -1064,7 +1104,7 @@ async function activateResolvedCandidate(options: {
     ? await measureCatalogPerformanceStage(debugLogger, `catalog.reuse.${reused.kind}`, () => commit())
     : await commit();
   if (result !== needsOutOfLockMaterialize) return result;
-  if (!reused || options.token !== undefined) throw new Error('Invalid Catalog repair lock ownership.');
+  if (!reused) throw new Error('Invalid Catalog repair lock ownership.');
   return measureCatalogPerformanceStage(debugLogger, `catalog.reuse.${reused.kind}.repair`, async () => {
     const fresh = await reused.materialize();
     try {
@@ -1086,7 +1126,7 @@ async function activateResolvedCandidate(options: {
   });
 }
 
-interface ActivateCatalogSourceOptions {
+export interface ActivateCatalogSourceOptions {
   sourceId: string;
   cliVersion: string;
   cwd?: string;
@@ -1097,10 +1137,11 @@ interface ActivateCatalogSourceOptions {
   expectedCandidate?: CatalogGenerationCandidateEvidence;
   expectedActive?: CatalogGenerationActiveV1 | null;
   expectedConfigDigest?: string;
+  /** Out-of-lock prepared candidate reused for activation without re-fetching. */
+  preparedCandidate?: PreparedCatalogSourceCandidate;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   runtime?: CatalogGenerationServiceRuntime;
-  token?: AwHomeMutationToken;
 }
 
 function assertReviewedCandidate(sourceId: string, expected: CatalogGenerationCandidateEvidence | undefined,
@@ -1117,30 +1158,94 @@ export function activateCatalogSourceGeneration(options: ActivateCatalogSourceOp
   return activateReviewedSource(options);
 }
 
+async function resolvePreparedCandidateForActivation(
+  options: ActivateCatalogSourceOptions,
+  env: NodeJS.ProcessEnv,
+): Promise<ResolvedCandidate> {
+  const prepared = options.preparedCandidate!;
+  const debugLogger = options.runtime?.debugLogger;
+  if (prepared.sourceId !== options.sourceId) {
+    throw new CatalogGenerationError({
+      code: 'catalogGenerationIdentityMismatch',
+      sourceId: options.sourceId,
+      message: `Prepared Catalog candidate "${prepared.sourceId}" does not match source "${options.sourceId}".`,
+    });
+  }
+  logCatalogActivateEvent(debugLogger, 'catalog.activate.reusePrepared', { sourceId: options.sourceId });
+  if (prepared.opaqueScriptRan()) {
+    logCatalogActivateEvent(debugLogger, 'catalog.activate.reverifyAfterScript', { sourceId: options.sourceId });
+    transportValidationCache.delete(prepared.resolution);
+    try {
+      const rechecked = await validateCatalogSnapshotTransport(
+        prepared.resolution.rootDir,
+        debugLogger,
+        'staging',
+      );
+      const actualLogicalIdentity = await readCatalogSnapshotLogicalIdentity(prepared.resolution.rootDir);
+      if (
+        rechecked.rootDir !== prepared.resolution.rootDir
+        || rechecked.manifestDigest !== prepared.candidate.manifestDigest
+        || rechecked.snapshotDigest !== prepared.candidate.snapshotDigest
+        || actualLogicalIdentity !== prepared.candidate.logicalIdentity
+      ) {
+        throw new Error('Prepared Catalog snapshot integrity changed after opaque script execution.');
+      }
+      transportValidationCache.set(prepared.resolution, Object.freeze({ ...rechecked }));
+    } catch (error) {
+      if (error instanceof CatalogGenerationError) throw error;
+      throw new CatalogGenerationError({
+        code: 'catalogGenerationIdentityMismatch',
+        sourceId: options.sourceId,
+        message: `Prepared Catalog snapshot for source "${options.sourceId}" failed transport re-verification after script execution.`,
+        cause: error,
+      });
+    }
+  }
+  const source = await assertCurrentSource({
+    sourceId: options.sourceId,
+    candidate: prepared.candidate,
+    env,
+    expectedConfigDigest: options.expectedConfigDigest,
+  });
+  return {
+    source,
+    resolution: prepared.resolution,
+    candidate: prepared.candidate,
+    ...(prepared.reusedActive ? { reusedActive: prepared.reusedActive } : {}),
+  };
+}
+
 async function activateReviewedSource(options: ActivateCatalogSourceOptions,
   review?: { store: CatalogStoreEntry }
     | { manifest: VerifiedCatalogStoreManifest; verifyForChange(): Promise<CatalogStoreEntry> },
 ): Promise<CatalogGenerationSyncResult> {
   const env = options.env ?? process.env;
+  assertNotHoldingAwHomeMutationLock(env, options.sourceId);
   const initialCandidate = await readCandidateContinuity(options.sourceId, env);
   let resolved: ResolvedCandidate | undefined;
+  let ownsResolution = false;
   try {
     const activationMode = options.activationMode ?? 'normal';
     const active = (await readCatalogGenerationState(env)).sources[options.sourceId]?.active;
     assertExpectedActive(options.sourceId, active, options.expectedActive);
     let reviewedStore = review && 'store' in review ? review.store : undefined;
     const deferred = review && 'manifest' in review ? review : undefined;
-    try {
-      resolved = await resolveCandidate({
-        ...options, env, reuseActive: activationMode === 'normal' ? active : undefined,
-        reviewedStore, reviewedManifest: deferred?.manifest,
-        preferRemoteObservation: options.token === undefined,
-      });
-    } finally {
-      // Only a matching observation can defer payload verification to the
-      // commit lock. On a change or failed probe, still repair prior damage.
-      if (deferred && !resolved?.reusedActive && !options.signal?.aborted) {
-        reviewedStore = await deferred.verifyForChange();
+    if (options.preparedCandidate) {
+      resolved = await resolvePreparedCandidateForActivation(options, env);
+    } else {
+      try {
+        resolved = await resolveCandidate({
+          ...options, env, reuseActive: activationMode === 'normal' ? active : undefined,
+          reviewedStore, reviewedManifest: deferred?.manifest,
+          preferRemoteObservation: true,
+        });
+        ownsResolution = true;
+      } finally {
+        // Only a matching observation can defer payload verification to the
+        // commit lock. On a change or failed probe, still repair prior damage.
+        if (deferred && !resolved?.reusedActive && !options.signal?.aborted) {
+          reviewedStore = await deferred.verifyForChange();
+        }
       }
     }
     assertReviewedCandidate(options.sourceId, options.expectedCandidate, resolved.candidate);
@@ -1180,13 +1285,17 @@ async function activateReviewedSource(options: ActivateCatalogSourceOptions,
       impactConfirmed: options.impactConfirmed === true,
     });
   } catch (error) {
-    if (!(error instanceof CatalogGenerationError
-      && error.code === 'catalogGenerationReviewStale')) {
+    if (error instanceof CatalogGenerationError && error.code === 'catalogGenerationReviewStale') {
+      logCatalogActivateEvent(options.runtime?.debugLogger, 'catalog.activate.stale', {
+        sourceId: options.sourceId,
+        reasonCode: error.code,
+      });
+    } else {
       await recordFailure({
         sourceId: options.sourceId, candidate: resolved?.candidate ?? initialCandidate,
         errorCode: error instanceof CatalogGenerationError
           ? error.code : 'catalogGenerationRefreshFailed',
-        env, signal: options.signal, runtime: options.runtime, token: options.token,
+        env, signal: options.signal, runtime: options.runtime,
       });
     }
     if (error instanceof CatalogGenerationError) throw error;
@@ -1196,7 +1305,9 @@ async function activateReviewedSource(options: ActivateCatalogSourceOptions,
       cause: error,
     });
   } finally {
-    if (resolved) await resolved.resolution.cleanup().catch(() => warnCleanupFailure(options.sourceId));
+    if (resolved && ownsResolution) {
+      await resolved.resolution.cleanup().catch(() => warnCleanupFailure(options.sourceId));
+    }
   }
 }
 

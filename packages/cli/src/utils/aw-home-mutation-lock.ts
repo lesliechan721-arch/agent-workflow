@@ -10,6 +10,7 @@ import {
 import { assertTestWritablePath } from './test-path-fence.js';
 
 const AW_HOME_MUTATION_LOCK_TIMEOUT_MS = 600_000;
+const heldCoordinationRoots = new Map<string, number>();
 const leases = new WeakMap<object, {
   root: string;
   writeEpoch: number;
@@ -31,6 +32,13 @@ function activeLease(token: AwHomeMutationToken) {
 
 export function isActiveAwHomeMutationToken(token: AwHomeMutationToken): boolean {
   return leases.has(token);
+}
+
+export function isCurrentProcessHoldingAwHomeMutationLock(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const coordinationRoot = resolveAwHomeMutationCoordinationRoot(env);
+  return (heldCoordinationRoots.get(coordinationRoot) ?? 0) > 0;
 }
 
 export function awHomeMutationEpoch(token: AwHomeMutationToken, scope: 'all' | 'inputs' = 'all'): number {
@@ -149,6 +157,7 @@ export async function withAwHomeMutationLock<T>(options: {
   const token = Object.freeze({}) as AwHomeMutationToken;
   const cleanups = new Set<() => Promise<void>>();
   leases.set(token, { root: coordinationRoot, writeEpoch: 0, inputEpoch: 0, cleanups });
+  heldCoordinationRoots.set(coordinationRoot, (heldCoordinationRoots.get(coordinationRoot) ?? 0) + 1);
 
   let result: T | undefined;
   let actionError: unknown;
@@ -171,6 +180,10 @@ export async function withAwHomeMutationLock<T>(options: {
     await releaseMutationLease(lease);
   } catch {
     releaseWarning();
+  } finally {
+    const remaining = (heldCoordinationRoots.get(coordinationRoot) ?? 1) - 1;
+    if (remaining <= 0) heldCoordinationRoots.delete(coordinationRoot);
+    else heldCoordinationRoots.set(coordinationRoot, remaining);
   }
   if (!succeeded) throw actionError;
   return result as T;
