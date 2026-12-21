@@ -32,8 +32,11 @@ const writeJson = (file, value) => fs.writeFile(file, `${JSON.stringify(value, n
 
 async function readArm(directory) {
   const buildRoot = await fs.realpath(directory);
-  const { stdout } = await exec('git', ['rev-parse', 'HEAD', 'HEAD^{tree}'], { cwd: buildRoot });
-  const [revision, sourceTree] = stdout.trim().split(/\s+/u);
+  const gitEntry = await fs.lstat(path.join(buildRoot, '.git')).catch(() => null);
+  if (!gitEntry?.isDirectory() && !gitEntry?.isFile()) throw new Error('not-a-git-checkout-root');
+  const { stdout } = await exec('git', ['rev-parse', '--show-toplevel', 'HEAD', 'HEAD^{tree}'], { cwd: buildRoot });
+  const [topLevel, revision, sourceTree] = stdout.trimEnd().split(/\r?\n/u);
+  if (await fs.realpath(topLevel) !== buildRoot) throw new Error('not-a-git-checkout-root');
   for (const relative of [...buildArtifactRoots, ...runtimeResources, 'packages/cli/dist/src/index.js']) {
     await fs.access(path.join(buildRoot, relative));
   }
@@ -156,6 +159,7 @@ Offline --plan-only may omit the Catalog and never downloads clients. Both build
     }
     const baseline = await readArm(values['baseline-build-root']);
     const candidate = await readArm(values['build-root']);
+    if (baseline.buildRoot === candidate.buildRoot) throw new Error('identical-build-roots');
     if (baseline.artifactDigest === candidate.artifactDigest) throw new Error('identical-build-digests');
     if (process.env.EXPECTED_SOURCE_SHA && process.env.EXPECTED_SOURCE_SHA !== candidate.revision) throw new Error('unexpected-source-commit');
     if (process.env.EXPECTED_BASELINE_SHA && process.env.EXPECTED_BASELINE_SHA !== baseline.revision) throw new Error('unexpected-baseline-commit');

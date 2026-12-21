@@ -25,6 +25,7 @@ import type { RebuildCommandRuntime } from './rebuild-command.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
 import { readCatalogSourcesConfigSnapshot } from '../utils/catalog-sources.js';
 import { readCatalogGenerationState } from '../utils/catalog-generation-state.js';
+import { calculateCatalogSourceImpactDigest, inspectCatalogSourceImpact, readCatalogFragmentGraphSnapshot } from '../utils/catalog-source-impact.js';
 import { CatalogPreparationReadScope, type CatalogOperationContext } from '../utils/catalog-operation-context.js';
 import { calculateCatalogGenerationSetDigest } from '../utils/catalog-generation-resolver.js';
 import {
@@ -66,8 +67,9 @@ function codeOf(error: unknown): string {
   return /^[A-Za-z][A-Za-z0-9-]*$/u.test(first ?? '') ? first! : 'lifecycleFailed';
 }
 
-type Candidate = Pick<SourceActivationEvidence, 'sourceId' | 'candidate' | 'previousActive'>;
+type Candidate = Required<Pick<SourceActivationEvidence, 'sourceId' | 'candidate' | 'previousActive' | 'impactDigest'>>;
 interface SourceFailure { sourceId: string; code: string }
+class OutOfLockSourcePreparationRequiredError extends Error {}
 
 /** Temporary candidates are read and disposed without publishing store entries or Active. */
 async function withPreparedSources<T>(options: RecoveryOptions, plugins: string[], refresh: boolean, fetchMissing: boolean, runtime: RebuildCommandRuntime & { reporter: CommandReporter },
@@ -104,6 +106,8 @@ async function withPreparedSources<T>(options: RecoveryOptions, plugins: string[
   if (failures.length && !refresh) throw new Error('sourceMissing');
   const missing = [...selected].filter((id) => !failures.some((failure) => failure.sourceId === id)
     && (refresh || fetchMissing && !state.sources[id]?.active));
+  // Active may have disappeared while the warm install waited for its lease.
+  if (missing.length && runtime.awHomeMutationToken !== undefined) throw new OutOfLockSourcePreparationRequiredError();
   const visit = async (
     index: number,
     current: CatalogOperationContext,
@@ -131,13 +135,21 @@ async function withPreparedSources<T>(options: RecoveryOptions, plugins: string[
       if (previousActive?.snapshotDigest === candidate.snapshotDigest && previousActive.sourceIdentity === candidate.sourceIdentity) {
         return visit(index + 1, current, candidates, preparedCandidates);
       }
+      const source = config.config.sources.find((entry) => entry.id === sourceId);
+      const inspectImpact = runtime.catalogGenerationRuntime?.inspectSourceImpact ?? inspectCatalogSourceImpact;
+      const impact = await inspectImpact({
+        sourceId, cwd: options.cwd, env: options.env, sourcePrimary: source?.primary === true,
+        mode: 'generation', candidateManifest: resolution.manifest,
+        candidateFragmentSnapshot: await readCatalogFragmentGraphSnapshot(resolution.rootDir, resolution.manifest).catch(() => undefined),
+      });
+      const impactDigest = calculateCatalogSourceImpactDigest(impact);
       const sources = [...current.generationSet.sources.filter((source) => source.sourceId !== sourceId), { ...candidate, sourceId, storeKey: candidate.snapshotDigest, snapshotPath: resolution.rootDir, manifest: resolution.manifest }];
       const generationSetDigest = calculateCatalogGenerationSetDigest(config.digest, current.generationSet.primarySourceId, sources);
       const next: CatalogOperationContext = { generationSet: { ...current.generationSet, sources, generationSetDigest }, generationSetDigest,
         catalog: { ...current.catalog, compositeDigest: generationSetDigest, sources: [...current.catalog.sources.filter((source) => source.sourceId !== sourceId), { sourceId, resolution }] } };
       const nextPrepared = new Map(preparedCandidates);
       nextPrepared.set(sourceId, prepared);
-      return visit(index + 1, next, [...candidates, { sourceId, candidate, previousActive }], nextPrepared);
+      return visit(index + 1, next, [...candidates, { sourceId, candidate, previousActive, impactDigest }], nextPrepared);
     }); } catch (error) {
       // Failures after entry belong to the callback, not to this provider fetch.
       if (!entered) reportCliPhase(runtime.reporter, 'prepare-source', 'fail', { subject: sourceId, durationMs: performance.now() - started });
@@ -170,7 +182,7 @@ async function mayRequireOutOfLockSourcePreparation(
     })) return false;
     return true;
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -300,6 +312,7 @@ export async function runPublicLifecycle(command: 'install' | 'remove' | 'sync',
         return execute(token);
       } });
   } catch (error) {
+    if (error instanceof OutOfLockSourcePreparationRequiredError) return execute();
     // Before this lease's action starts, we know no effects were dispatched,
     // but have not observed intent, preferences or the selected placements.
     const data: Partial<LifecycleData> = entered ? {} : {
@@ -935,6 +948,7 @@ async function executePublicLifecycle(
       action: (lockToken) => runLockedPhase(lockToken),
     });
   } catch (error) {
+    if (error instanceof OutOfLockSourcePreparationRequiredError) throw error;
     const code = codeOf(error);
     return blocked(command === 'install' && !options.only && !targets.length && code === 'sourceMissing'
       ? 'noTargetsEnabled' : code);

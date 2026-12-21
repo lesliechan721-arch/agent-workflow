@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
-          ref: c4f82300e5805501210d9ccec450a85ad1b21062
+          ref: ea1e15136e3ec3984ee3fad46eb990925c2fe840
           path: frozen-catalog-source
           persist-credentials: false
       - uses: pnpm/action-setup@v4
@@ -42,8 +42,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/catalog-build" "$RUNNER_TEMP/catalog-share"
-          test "$(git -C frozen-catalog-source rev-parse HEAD)" = c4f82300e5805501210d9ccec450a85ad1b21062
-          test "$(git -C frozen-catalog-source rev-parse 'HEAD^{tree}')" = 8bf2da902945ccdf9024d143bd36bb4536df04a9
+          test "$(git -C frozen-catalog-source rev-parse HEAD)" = ea1e15136e3ec3984ee3fad46eb990925c2fe840
+          test "$(git -C frozen-catalog-source rev-parse 'HEAD^{tree}')" = a95aec3f403b0a63a7709b0e6d23afe3fa4f0154
           git -C frozen-catalog-source archive HEAD | tar -xf - -C "$RUNNER_TEMP/catalog-build"
           pnpm --dir "$RUNNER_TEMP/catalog-build" install --frozen-lockfile
           pnpm --dir "$RUNNER_TEMP/catalog-build" build

@@ -4,6 +4,7 @@ import fs from 'fs-extra';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
+import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
 import { addRequirements } from '../../src/commands/intent-command.js';
 import { getAgentPluginAdapter } from '../../src/platforms/registry.js';
@@ -129,21 +130,64 @@ async function claudeCatalog(names = ['first'], platforms: Array<'claude' | 'cod
       }
     `);
   }
-  await createNativeDependencyCatalog(source, names.map((name) => ({ name, configureManifest: (manifest) => {
+  const buildCatalog = (dynamicVersion: string) => createNativeDependencyCatalog(source, names.map((name) => ({ name, configureManifest: (manifest) => {
     manifest.platforms = platforms;
     if (renders(name)) {
+      manifest.version = dynamicVersion;
       manifest.artifacts = { configKeys: [] };
       manifest.scripts = { artifacts: { render: { runner: 'node', path: './scripts/render.mjs' } } };
     }
   } })));
+  await buildCatalog('1.0.0');
   const config = await readCatalogSourcesConfigSnapshot(env);
   await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
     sources: [{ id: 'team', type: 'path', primary: true, path: source }] }, expectedDigest: config.digest, env });
   await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
   const options = { cwd, env, context: 'user' as const, scope: 'user' as const, cliVersion: '1.0.0', yes: true };
   await setTargets(options, platforms);
-  return { claude, options };
+  return { claude, options, buildCatalog };
 }
+
+it.each([true, false])('checks a retained Claude target after a dynamic upgrade readback (disabled=%s)', async (disable) => {
+  const { claude, options, buildCatalog } = await claudeCatalog(['plug-dyn', 'plug-keep'], ['claude'], ['plug-dyn']);
+  const plugins = ['team/plug-dyn', 'team/plug-keep'];
+  expect(await runRecovery('install', plugins, options, claude.runtime)).toMatchObject({ ok: true });
+  await buildCatalog('1.1.0');
+  await syncCatalogSourceGeneration({ ...options, sourceId: 'team', impactConfirmed: true });
+
+  let phase: 'upgrade' | 'readback' | 'observed' = 'upgrade';
+  const nativeCliRunner: NativeCliRunner = async (request) => {
+    const output = await claude.nativeCliRunner(request);
+    if (!claude.isClaudeInvocation(request)) return output;
+    const [, action, id] = request.args.slice(request.args.indexOf('plugin'));
+    if (phase === 'upgrade' && (action === 'install' || action === 'update') && id === 'plug-dyn@aw-team') {
+      phase = 'readback';
+    } else if (phase === 'readback' && action === 'list') {
+      // The readback has already captured the enabled sibling.
+      if (disable) {
+        const settingsPath = path.join(claude.claudeHome, 'settings.json');
+        const settings = await fs.readJson(settingsPath);
+        expect(settings.enabledPlugins['plug-keep@aw-team']).toBe(true);
+        settings.enabledPlugins['plug-keep@aw-team'] = false;
+        await fs.writeJson(settingsPath, settings);
+      }
+      phase = 'observed';
+    }
+    return output;
+  };
+  const receipt = await withAwHomeMutationLock({ env: options.env, tracksWrites: true,
+    action: (token) => runRecovery('sync', plugins, options, {
+      nativeCliRunner, awHomeMutationToken: token, prepareLockedExecution: true,
+    }),
+  });
+  const keep = receipt.targetResults.find((target) => target.pluginId === 'team/plug-keep');
+  expect(phase).toBe('observed');
+  expect({ ok: receipt.ok, allSatisfied: receipt.allSatisfied, execution: keep?.execution,
+    blockers: keep?.blockers.map(({ code }) => code) }).toMatchObject(disable ? {
+    ok: false, allSatisfied: false, execution: 'failed', blockers: expect.arrayContaining(['operationPlanStale']),
+  } : { ok: true, allSatisfied: true, execution: 'no-op', blockers: [] });
+  expect(receipt.targetResults).toContainEqual(expect.objectContaining({ pluginId: 'team/plug-dyn', execution: 'applied' }));
+}, 30_000);
 
 it.each(['command failure', '4097 marketplace records'] as const)('preserves the verified Claude install after %s in its final marketplace query', async (scenario) => {
   const { claude, options } = await claudeCatalog();

@@ -4461,6 +4461,10 @@ async function runRebuildCommandInSession(
           return commandForTarget(selection, lockedPlan);
         };
         const currentGeneration = () => admission?.exclusiveGeneration ?? 0;
+        const initialPlatformWriteEpochs = new Map<PlatformName, number>();
+        for (const platform of requestedPlatforms) {
+          initialPlatformWriteEpochs.set(platform, executionContext.nativeObservationBatch?.platformWriteEpoch(platform) ?? 0);
+        }
         const prepareOperation = async (input: Parameters<typeof prepareRebuildOperation>[0]) => {
           const prepared = await prepareRebuildOperation({ ...input,
             onActionEvent: (event) => emitRebuildActionEvent(executionContext, event) });
@@ -5107,10 +5111,15 @@ async function runRebuildCommandInSession(
         if ((publishesCommands || retainedCodexProvider || recheckRetained || requiresEarlyExecutionCheck) && !operationPreparationFailures.has(key)) {
           try {
             const batch = executionContext.nativeObservationBatch;
-            if (publishesCommands) {
+            // A sibling's post-write readback cannot seal a later retained target.
+            const platformMutated = (batch?.platformWriteEpoch(platform) ?? 0) !== (initialPlatformWriteEpochs.get(platform) ?? 0)
+              || currentGeneration() !== initialGeneration;
+            if (publishesCommands || recheckRetained || (requiresEarlyExecutionCheck && platformMutated)) {
               batch?.refreshExecutionInspection(platform);
               batch?.markExecutionInspectionDirty(platform);
-            } else if (retainedCodexProvider) batch?.refreshExecutionInspectionIfDirty(platform);
+            } else if (retainedCodexProvider || requiresEarlyExecutionCheck) {
+              batch?.refreshExecutionInspectionIfDirty(platform);
+            }
             await preparedTargets.get(key)?.target.platformDeployment?.verify();
           }
           catch (error) {
@@ -5283,7 +5292,7 @@ async function runRebuildCommandInSession(
         });
         dependencyStates.set(key, succeeded ? 'completed' : 'failed');
       };
-      const failCompletedCodexTarget = (options_: {
+      const failCompletedTarget = (options_: {
         identity: RebuildTargetIdentity;
         message: string;
         phase?: RebuildFailure['phase'];
@@ -5293,14 +5302,14 @@ async function runRebuildCommandInSession(
         const resultIndex = results.findIndex((candidate) =>
           candidate?.targetResults.some((target) =>
             target.target.pluginId === options_.identity.pluginId
-            && target.target.platform === 'codex'
+            && target.target.platform === options_.identity.platform
             && target.target.scope === options_.identity.scope));
         if (resultIndex === -1) return false;
         const existing = results[resultIndex]!;
         const phase = options_.phase ?? 'postcheck.inspect';
         const rebuildResults = existing.rebuildResults.map((rebuild): RebuildResult => {
           if (rebuild.target.pluginId !== options_.identity.pluginId
-            || rebuild.target.platform !== 'codex'
+            || rebuild.target.platform !== options_.identity.platform
             || rebuild.target.scope !== options_.identity.scope) return rebuild;
           if (!rebuild.failures.some((failure) =>
             failure.phase === phase && failure.message === options_.message)) {
@@ -5320,14 +5329,14 @@ async function runRebuildCommandInSession(
           rebuildResults,
           targetResults: existing.targetResults.map((target) =>
             target.target.pluginId === options_.identity.pluginId
-            && target.target.platform === 'codex'
+            && target.target.platform === options_.identity.platform
             && target.target.scope === options_.identity.scope
               ? {
                   ...target,
                   target: options_.identity,
                   action: options_.action ?? target.action,
                   state: 'failed' as const,
-                  errorCode: options_.message.split(':', 1)[0] ?? 'codexActivationPostcheckFailed',
+                  errorCode: options_.message.split(':', 1)[0] ?? 'deploymentPostcheckFailed',
                   message: options_.message,
                   ...(options_.recoveryActions
                     ? { recoveryActions: options_.recoveryActions }
@@ -5338,7 +5347,7 @@ async function runRebuildCommandInSession(
         };
         dependencyStates.set([
           options_.identity.pluginId,
-          'codex',
+          options_.identity.platform,
           options_.identity.scope,
         ].join('\0'), 'failed');
         return true;
@@ -5372,7 +5381,7 @@ async function runRebuildCommandInSession(
               await lockedPreparation.integration.postcheckCodexProvider(prepared);
             } catch (error) {
               if (recoveryInterruptionCode(error, executionContext.signal)) throw error;
-              failCompletedCodexTarget({ identity: prepared.identity, message: error instanceof Error ? error.message : String(error) });
+              failCompletedTarget({ identity: prepared.identity, message: error instanceof Error ? error.message : String(error) });
             }
           }
           if (providerReady(key) && providerDeployment(key)) verifiedGenerations.set(key, currentGeneration());
@@ -5392,7 +5401,7 @@ async function runRebuildCommandInSession(
             try { await target.platformDeployment?.verify(); }
             catch (error) {
               if (recoveryInterruptionCode(error, executionContext.signal)) throw error;
-              failCompletedCodexTarget({ identity: target.identity, message: error instanceof Error ? error.message : String(error) });
+              failCompletedTarget({ identity: target.identity, message: error instanceof Error ? error.message : String(error) });
             }
           }
         }
@@ -5416,7 +5425,7 @@ async function runRebuildCommandInSession(
             const message = failure.error instanceof Error
               ? failure.error.message
               : String(failure.error);
-            if (failCompletedCodexTarget({ identity: failure.target.identity, message })) {
+            if (failCompletedTarget({ identity: failure.target.identity, message })) {
               const failedPluginId = failure.target.identity.pluginId
                 ?? failure.target.identity.pluginName;
               failedCodexTargetScopes.add(
@@ -5430,7 +5439,7 @@ async function runRebuildCommandInSession(
             if (!successful.length) throw captureError;
             for (const selection of successful) {
               const scope = planTargetFor(lockedPlan, selection)!.resolvedScope;
-              if (!failCompletedCodexTarget({ identity: targetIdentity(selection, scope), message })) throw captureError;
+              if (!failCompletedTarget({ identity: targetIdentity(selection, scope), message })) throw captureError;
               failedCodexTargetScopes.add(`${selection.entry.pluginId}\0${scope}`);
             }
           }
@@ -5456,7 +5465,7 @@ async function runRebuildCommandInSession(
                 cwd: options.commandOptions.cwd,
               };
               const message = `dependencyInstallFailed: ${selection.entry.pluginId} requires failed dependency ${failedDependency}.`;
-              if (failCompletedCodexTarget({
+              if (failCompletedTarget({
                 identity,
                 message,
                 recoveryActions: [
@@ -5588,6 +5597,29 @@ async function runRebuildCommandInSession(
           }
         }
         if (options.runtime?.batchInstallPlatform) executionContext.signal?.throwIfAborted();
+        // Requested roots use the install action even when their deployment is
+        // a no-op. They can settle before a sibling finishes staging its write.
+        const batch = executionContext.nativeObservationBatch;
+        const refreshed = new Set<PlatformName>();
+        for (const selection of executionSelections) {
+          const { platform } = selection;
+          if (!batch || batch.platformWriteEpoch(platform) === initialPlatformWriteEpochs.get(platform)) continue;
+          const key = executionKey(selection, lockedPlan);
+          const target = preparedTargets.get(key)?.target;
+          const deployment = target?.platformDeployment;
+          if (!providerReady(key) || !target || !deployment?.combinedPostRenderSeal
+            || !await deployment.canSettleWithoutWrites?.()) continue;
+          if (!refreshed.has(platform)) {
+            batch.refreshExecutionInspection(platform);
+            batch.markExecutionInspectionDirty(platform);
+            refreshed.add(platform);
+          }
+          try { await deployment.verify(); }
+          catch (error) {
+            if (recoveryInterruptionCode(error, executionContext.signal)) throw error;
+            failCompletedTarget({ identity: target.identity, message: error instanceof Error ? error.message : String(error) });
+          }
+        }
         if (codexSelections.length) {
           if (admission) await admission.run(nativeInstallResources(lockedOperationPlan.deploymentPlans ?? []), finishCodex, executionContext.signal);
           else await finishCodex();
@@ -5600,7 +5632,7 @@ async function runRebuildCommandInSession(
         for (const selection of pendingCodex) {
           const state = dependencyStates.get(executionKey(selection, lockedPlan));
           if (state !== 'completed' && state !== 'kept') continue;
-          failCompletedCodexTarget({ identity: targetIdentity(selection, planTargetFor(lockedPlan, selection)!.resolvedScope),
+          failCompletedTarget({ identity: targetIdentity(selection, planTargetFor(lockedPlan, selection)!.resolvedScope),
             message: `${code}: Codex postcheck did not complete.` });
         }
         reportPendingOpenCodeProjects(true);

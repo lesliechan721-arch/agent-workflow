@@ -8,6 +8,8 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 const harness = fileURLToPath(new URL('./plugin-install-latency.mjs', import.meta.url));
+// With the frozen default executor pool the budget policy is rendered inline.
+export const budgetProfileFile = 'SKILL.md';
 const modes = ['paired', 'dedup', 'width', 'low-core', 'middle-core', 'entry-proof'];
 const proposal = {
   rounds: 5, minimumFasterRounds: 4, macDedupMs: 2_000,
@@ -174,10 +176,9 @@ export function verifySample(report, context) {
       const row = installed[0];
       if (!row) continue;
       if (operation === 'config-apply') {
-        const profile = 'references/execution-profiles.md';
         const before = Object.entries(report.beforeProfiles ?? {}).filter(([file]) => file.startsWith(clientSkillRoots[agent]));
-        check(row.files[profile] && before.length === 1 && before[0][1] && before[0][1] !== row.files[profile],
-          `${id} rendered execution profile did not change`);
+        check(row.files[budgetProfileFile] && before.length === 1 && before[0][1] && before[0][1] !== row.files[budgetProfileFile],
+          `${id} rendered budget profile did not change`);
       } else if (context.caseName === 'single-codex') {
         check(Object.keys(row.files).length === 61, `${id} did not deliver 61 generated Skill files`);
       } else {

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { computeTreeDigest } from '../build/build-cache.mjs';
-import { deploymentEvidence } from './plugin-install-latency-matrix.mjs';
+import { budgetProfileFile, deploymentEvidence } from './plugin-install-latency-matrix.mjs';
 import { prepareEnvironment } from './native-platform-runtime.mjs';
 import { commandLabel, observePortableWrites, observeProcesses, readCodexRoleDigests, readNativePackages, readSkillOutputs } from './plugin-install-latency-observation.mjs';
 import { observeCatalogProviderInvocations } from '../perf/catalog-provider-observation.mjs';
@@ -45,7 +45,7 @@ source from --catalog. Use source/name for another local snapshot from --source.
 Each invocation activates the snapshots in an isolated home and prepares and
 executes one User install by default. sync-noop and config-apply install first,
 outside the measured interval. config-apply uses the frozen agent-subagent
-simpleTaskProfile on Claude and Codex. CLI and populated declarations are the defaults.
+budgetProfile on Claude and Codex. CLI and populated declarations are the defaults.
 The report records buildArtifactDigest from the CLI, Plugin Core and Agent
 Skill Eval dist trees and package manifests. An expected build digest is
 checked before loading the build. The expected Active digest binds --catalog.
@@ -390,12 +390,11 @@ async function sample(input, env, project) {
       if (code !== 0 || JSON.parse(output).status !== 'success') throw new Error('Fixture install failed.');
       if (input.scenario === 'config-apply') {
         const { outputs } = await readSkillOutputs(catalogs, selectors, isolatedRoot);
-        report.beforeProfiles = Object.fromEntries(outputs.map(row => [row.path, row.files['references/execution-profiles.md']]));
+        report.beforeProfiles = Object.fromEntries(outputs.map(row => [row.path, row.files[budgetProfileFile]]));
       }
       argv = input.scenario === 'sync-noop'
         ? ['plugin', 'sync', '--context', 'user', '--yes', '--json']
-        : ['plugin', 'config', 'set', selectors[0], 'simpleTaskProfile', '--value-json',
-          JSON.stringify({ executor: 'native', model: 'gpt-6-luna' }),
+        : ['plugin', 'config', 'set', selectors[0], 'budgetProfile', '--value-json', JSON.stringify('quality'),
           '--context', 'user', '--apply', '--yes', '--json'];
     }
     // Config review runs inside the write lock, without a separate lock-wait event.
