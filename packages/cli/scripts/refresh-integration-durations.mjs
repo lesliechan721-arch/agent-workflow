@@ -4,11 +4,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, stripVTControlCharacters } from 'node:util';
 
-import { partitionByDuration } from './integration-sequencer.mjs';
+import { partitionByDuration, shardCounts, validateShardInitialSeconds } from './integration-sequencer.mjs';
 
 const cliRoot = fileURLToPath(new URL('../', import.meta.url));
 const repoRoot = path.resolve(cliRoot, '../..');
-const shardCounts = { win32: 6, darwin: 2, linux: 2 };
 const acceptedCounts = { win32: [3, 4, 6, 8], darwin: [2], linux: [1, 2] };
 const jobPrefixes = { win32: 'win32 x64', darwin: 'darwin arm64', linux: 'Linux x64' };
 const timingHeader = 'run_id\tjob_id\tplatform\tshard\tfile\tseconds';
@@ -177,6 +176,9 @@ function validateRuns(rows) {
 export function calibrateDurations(rows, files, previousTable) {
   const sourceCoverage = validateRuns(rows);
   const table = { sourceRuns: sourceCoverage.map(({ runId }) => runId), seconds: {} };
+  const initial = previousTable?.shardInitialSeconds;
+  validateShardInitialSeconds(initial);
+  if (initial !== undefined) table.shardInitialSeconds = initial;
   const report = {};
   const pendingSplitGroups = {};
   const splitGroups = Object.entries(previousTable?.splitEstimates?.localSecondsByParent ?? {});
@@ -240,9 +242,10 @@ export function calibrateDurations(rows, files, previousTable) {
     const specs = files.map((file) => ({ moduleId: path.join(cliRoot, file) }));
     const known = Object.values(seconds).sort((a, b) => a - b);
     const fallback = known[Math.floor(known.length / 2)];
-    const shards = partitionByDuration(specs, count, cliRoot, seconds).map((shard) => ({
+    const reserved = initial?.[platform]?.[count];
+    const shards = partitionByDuration(specs, count, cliRoot, seconds, reserved).map((shard, index) => ({
       files: shard.length,
-      seconds: shard.reduce((sum, spec) => sum + (seconds[path.relative(cliRoot, spec.moduleId).replaceAll('\\', '/')] ?? fallback), 0),
+      seconds: shard.reduce((sum, spec) => sum + (seconds[path.relative(cliRoot, spec.moduleId).replaceAll('\\', '/')] ?? fallback), reserved?.[index] ?? 0),
     }));
     const totals = shards.map((shard) => shard.seconds);
     report[platform] = {

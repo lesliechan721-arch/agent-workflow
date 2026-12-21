@@ -784,40 +784,53 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
     : await readDemand({ ...options, catalogReadScope, preferences: undefined }));
   const refreshFailures = new Map<string, string>();
   const sourceRefreshes: RecoverySourceRefresh[] = [];
-  if (options.refresh && command === 'sync') {
+  if ((options.refresh || options.recordedSourceRefreshFailures?.length) && command === 'sync') {
     let selected: string[] = [];
     try { selected = selectRoots(demand, selectors, options.all ?? false); }
     catch { /* Selection below reports the invalid request without refreshing any source. */ }
     if (selected.length > 0) {
-      const config = await readCatalogSourcesConfigSnapshot(options.env);
-      const generationState = await readCatalogGenerationState(options.env);
-      for (const sourceId of new Set(selected.map((id) => parsePluginId(id).sourceId!))) {
-        try {
-          const source = config.config.sources.find((entry) => entry.id === sourceId);
-          const probe = await probeCatalogSourceGeneration({ sourceId, env: options.env,
-            cliVersion: options.cliVersion, signal: options.signal, runtime: runtime.catalogGenerationRuntime });
-          const previousActive = generationState.sources[sourceId]?.active ?? null;
-          const candidateChanged = !previousActive
-            || previousActive.sourceConfigFingerprint !== probe.candidate.sourceConfigFingerprint
-            || previousActive.sourceIdentity !== probe.candidate.sourceIdentity
-            || previousActive.logicalIdentity !== probe.candidate.logicalIdentity
-            || previousActive.requestedRef !== probe.candidate.requestedRef
-            || previousActive.manifestDigest !== probe.candidate.manifestDigest
-            || previousActive.snapshotDigest !== probe.candidate.snapshotDigest
-            || previousActive.resolvedCommit !== probe.candidate.resolvedCommit;
-          if (!candidateChanged) continue;
-          const inspectImpact = runtime.catalogGenerationRuntime?.inspectSourceImpact
-            ?? inspectCatalogSourceImpact;
-          const impact = await inspectImpact({ sourceId, cwd: options.cwd, env: options.env,
-            sourcePrimary: source?.primary === true, mode: 'generation', candidateManifest: probe.manifest,
-            ...(probe.fragmentSnapshot ? { candidateFragmentSnapshot: probe.fragmentSnapshot } : {}) });
-          sourceRefreshes.push({ sourceId, candidate: probe.candidate, previousActive,
-            configDigest: config.digest, impact, impactDigest: calculateCatalogSourceImpactDigest(impact) });
+      const selectedSources = new Set(selected.map((id) => parsePluginId(id).sourceId!));
+      if (options.recordedSourceRefreshFailures?.length) {
+        for (const { sourceId, code } of options.recordedSourceRefreshFailures) {
+          if (selectedSources.has(sourceId)) refreshFailures.set(sourceId, code);
         }
-        catch (error) {
-          if (recoveryInterruptionCode(error, options.signal)) throw error;
-          const code = errorCode(error, 'catalogGenerationRefreshFailed');
-          refreshFailures.set(sourceId, code.startsWith('catalog') ? code : 'catalogGenerationRefreshFailed');
+      }
+      if (options.refresh) {
+        if (runtime.awHomeMutationToken) {
+          throw new Error(
+            'Internal invariant violation: Catalog source refresh probing must not run while holding the AW_HOME mutation lock.',
+          );
+        }
+        const config = await readCatalogSourcesConfigSnapshot(options.env);
+        const generationState = await readCatalogGenerationState(options.env);
+        for (const sourceId of selectedSources) {
+          try {
+            const source = config.config.sources.find((entry) => entry.id === sourceId);
+            const probe = await probeCatalogSourceGeneration({ sourceId, env: options.env,
+              cliVersion: options.cliVersion, signal: options.signal, runtime: runtime.catalogGenerationRuntime });
+            const previousActive = generationState.sources[sourceId]?.active ?? null;
+            const candidateChanged = !previousActive
+              || previousActive.sourceConfigFingerprint !== probe.candidate.sourceConfigFingerprint
+              || previousActive.sourceIdentity !== probe.candidate.sourceIdentity
+              || previousActive.logicalIdentity !== probe.candidate.logicalIdentity
+              || previousActive.requestedRef !== probe.candidate.requestedRef
+              || previousActive.manifestDigest !== probe.candidate.manifestDigest
+              || previousActive.snapshotDigest !== probe.candidate.snapshotDigest
+              || previousActive.resolvedCommit !== probe.candidate.resolvedCommit;
+            if (!candidateChanged) continue;
+            const inspectImpact = runtime.catalogGenerationRuntime?.inspectSourceImpact
+              ?? inspectCatalogSourceImpact;
+            const impact = await inspectImpact({ sourceId, cwd: options.cwd, env: options.env,
+              sourcePrimary: source?.primary === true, mode: 'generation', candidateManifest: probe.manifest,
+              ...(probe.fragmentSnapshot ? { candidateFragmentSnapshot: probe.fragmentSnapshot } : {}) });
+            sourceRefreshes.push({ sourceId, candidate: probe.candidate, previousActive,
+              configDigest: config.digest, impact, impactDigest: calculateCatalogSourceImpactDigest(impact) });
+          }
+          catch (error) {
+            if (recoveryInterruptionCode(error, options.signal)) throw error;
+            const code = errorCode(error, 'catalogGenerationRefreshFailed');
+            refreshFailures.set(sourceId, code.startsWith('catalog') ? code : 'catalogGenerationRefreshFailed');
+          }
         }
       }
     }

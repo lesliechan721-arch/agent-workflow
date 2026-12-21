@@ -1,5 +1,7 @@
 import path from 'node:path';
 import os from 'node:os';
+import { useEmptyGitRepositoryFixture } from '../helpers/git-repository-fixture.js';
+import { useCatalogTemplate } from '../helpers/fixture-template.js';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
 import { runCli } from '../../src/index.js';
 import { createCapturedCliIo, runCliEntry } from '../helpers/cli-entry.js';
@@ -11,6 +13,10 @@ import { createDependencyCatalogSnapshotFixture, git } from '../helpers/catalog-
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig, resolveCatalogSourcesConfigPath } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration, withCatalogSourceCandidate } from '../../src/utils/catalog-generation-service.js';
+import { isCurrentProcessHoldingAwHomeMutationLock, withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
+import { catalogPathProviderInternal } from '../../src/utils/path-catalog-provider.js';
+import { calculateCatalogSourceIdentity } from '../../src/utils/catalog-source-identity.js';
+import { catalogGitProviderInternal } from '../../src/utils/git-catalog-provider.js';
 import { publishCatalogStoreEntry, resolveCatalogStoreLocation } from '../../src/utils/catalog-generation-store.js';
 import { readCatalogGenerationState, resolveCatalogGenerationStatePath } from '../../src/utils/catalog-generation-state.js';
 import { resolveActiveCatalogGeneration } from '../../src/utils/catalog-generation-resolver.js';
@@ -73,13 +79,10 @@ async function runPublicLifecycle(...args: Parameters<typeof executePublicLifecy
   });
 }
 
-async function fixture(options: { active?: boolean; confirmCommand?: boolean; targets?: string[]; sourceId?: string; name?: string; platforms?: Array<'generic' | 'pi' | 'claude'>; manualSkill?: boolean }={}) {
-  const isolation=getCurrentSourceTestIsolation();
-  const sourceId = options.sourceId ?? 'team';
+type FixtureOptions = { active?: boolean; confirmCommand?: boolean; targets?: string[]; sourceId?: string; name?: string; platforms?: Array<'generic' | 'pi' | 'claude'>; manualSkill?: boolean };
+
+async function writePublicCatalog(source: string, options: FixtureOptions) {
   const name = options.name ?? 'demo';
-  const cwd=path.join(isolation.layout.fixtureCwd, 'public-project');
-  const source=path.join(isolation.layout.fixtureCwd, `public-source-${sourceId}`);
-  await fs.ensureDir(cwd); await git(cwd, ['init', '--quiet']);
   const root=path.join(source, 'plugins', name);
   const platforms = options.platforms ?? ['generic', 'pi'];
   for(const folder of ['skills', ...platforms.map((platform) => `${platform}/skills`)]) {
@@ -109,6 +112,24 @@ async function fixture(options: { active?: boolean; confirmCommand?: boolean; ta
     entries.push(await createCatalogManifestV7Entry(await readPluginManifest(helperRoot, { mode: 'bundle' }), helperRoot));
   }
   await fs.writeJson(catalog, { ...await fs.readJson(catalog), entries });
+}
+
+const createEmptyGitRepository = useEmptyGitRepositoryFixture();
+const copyDemo = useCatalogTemplate((source) => writePublicCatalog(source, {}));
+
+async function fixture(options: FixtureOptions = {}) {
+  const isolation=getCurrentSourceTestIsolation();
+  const sourceId = options.sourceId ?? 'team';
+  const name = options.name ?? 'demo';
+  const cwd=path.join(isolation.layout.fixtureCwd, 'public-project');
+  const source=path.join(isolation.layout.fixtureCwd, `public-source-${sourceId}`);
+  if (!await fs.pathExists(path.join(cwd, '.git'))) await createEmptyGitRepository(cwd);
+  const root = path.join(source, 'plugins', name);
+  if (name === 'demo' && !options.platforms && !options.manualSkill && !options.confirmCommand) {
+    await copyDemo(source);
+  } else {
+    await writePublicCatalog(source, options);
+  }
   const current=await readCatalogSourcesConfigSnapshot(isolation.env);
   await replaceCatalogSourcesConfig({ config: { schemaVersion: 2, sources: [{ id: sourceId, type: 'path', primary: true, path: source }] }, expectedDigest: current.digest, env: isolation.env });
   if(options.active!==false) await syncCatalogSourceGeneration({ sourceId, cliVersion: '1.0.0', env: isolation.env });
@@ -978,6 +999,63 @@ describe('public plugin lifecycle', () => {
     ] } });
   });
 
+  it.each([false, true])('rejects config drift before confirmed source activation (refresh=%s)', async (refresh) => {
+    const { location, source } = await fixture({ active: refresh });
+    const { env } = location;
+    if (refresh) {
+      expect((await runPublicLifecycle('install', ['team/demo'], { ...location, yes: true })).status).toBe('success');
+      const manifest = path.join(source, 'catalog-manifest.json');
+      await fs.writeJson(manifest, { ...await fs.readJson(manifest), catalogVersion: '1.0.1' });
+    }
+    const before = (await readCatalogGenerationState(env)).sources.team?.active;
+    expect(Boolean(before)).toBe(refresh);
+    const config = path.join(env.AW_HOME!, 'plugin-config', 'team', 'demo', 'config.json');
+    const sourceIdentity = await calculateCatalogSourceIdentity((await readCatalogSourcesConfigSnapshot(env)).config.sources[0]!);
+    const result = await runPublicLifecycle(refresh ? 'sync' : 'install', ['team/demo'], { ...location, refresh, yes: true }, {
+      catalogGenerationRuntime: {
+        afterCandidateResolved: () => withAwHomeMutationLock({ env, action: async () => {
+          await fs.outputJson(config, { schemaVersion: 6, sourceId: 'team', pluginName: 'demo',
+            binding: { kind: 'source', sourceIdentity }, common: {}, platforms: {} });
+        } }),
+      },
+    });
+    expect(await fs.pathExists(config)).toBe(true);
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'catalogGenerationReviewStale' }));
+    expect(result.status).toBe('blocked');
+    expect((await readCatalogGenerationState(env)).sources.team?.active).toEqual(before);
+  });
+
+  it('fetches once outside the lock when Active disappears while install waits for the lease', async () => {
+    const { location, output } = await fixture();
+    const { env } = location;
+    const providerLocks: boolean[] = [];
+    let install!: ReturnType<typeof runPublicLifecycle>;
+    await withAwHomeMutationLock({ env, action: async () => {
+      let waiting!: () => void;
+      const contention = new Promise<void>((resolve) => { waiting = resolve; });
+      install = runPublicLifecycle('install', ['team/demo'], { ...location, yes: true }, {
+        reporter: { event(event) {
+          if (event.type === 'cli:phase' && event.data?.phase === 'wait-lock' && event.data.status === 'start') waiting();
+        }, notice() {} },
+        catalogGenerationRuntime: { providers: {
+          path: async (source, runtime) => {
+            providerLocks.push(isCurrentProcessHoldingAwHomeMutationLock(env));
+            return catalogPathProviderInternal.resolve(source, runtime);
+          },
+          git: async () => { throw new Error('Unexpected Git provider call'); },
+        } },
+      });
+      await Promise.race([contention, install.then(() => { throw new Error('Expected lock contention'); })]);
+      const state = await readCatalogGenerationState(env);
+      delete state.sources.team!.active;
+      await fs.writeJson(resolveCatalogGenerationStatePath(env), state);
+    } });
+    const result = await install;
+    expect(providerLocks, JSON.stringify(result.diagnostics)).toEqual([false]);
+    expect(result.status).toBe('success');
+    expect(await fs.readFile(path.join(output, 'SKILL.md'), 'utf8')).toContain('Use demo.');
+  });
+
   it.each([false, true])('repairs a damaged inactive store under the confirmed lifecycle lease (refresh=%s)', async (refresh) => {
     const { location, source, output } = await fixture({ active: refresh, targets: ['generic'], platforms: ['generic'] });
     if (refresh) {
@@ -1061,7 +1139,15 @@ describe('public plugin lifecycle', () => {
         if (failureStage === 'activation' && !interrupted && event.type === 'cli:phase'
           && event.data?.phase === 'activate-source' && event.data.status === 'start' && event.data.subject === 'beta') {
           interrupted = true;
-          fs.removeSync(second.source);
+          const statePath = resolveCatalogGenerationStatePath(location.env);
+          const currentState = fs.readJsonSync(statePath) as {
+            schemaVersion: number;
+            sources: Record<string, { active?: { activatedAt?: string } }>;
+          };
+          if (currentState.sources.beta?.active) {
+            currentState.sources.beta.active.activatedAt = '2099-01-01T00:00:00.000Z';
+            fs.writeJsonSync(statePath, currentState);
+          }
         }
       }, notice() {} },
     });
@@ -1503,6 +1589,29 @@ describe('standalone command plugins', () => {
     expect((await inspect('team/leaf')).view).toMatchObject({ pluginVersion: '1.1.0' });
     expect(nativeCliRunner).not.toHaveBeenCalled();
   });
+  it('reverifies and rejects a staged source tampered with by a preview renderer', async () => {
+    const { location, source, root } = await fixture({ active: false, targets: [] });
+    await fs.remove(root);
+    const executor = path.join(source, 'plugins', 'executor');
+    await fs.outputFile(path.join(executor, 'commands', 'run.mjs'), 'console.log("ready");');
+    await fs.outputFile(path.join(executor, 'render.mjs'), `import fs from 'node:fs';
+fs.appendFileSync(new URL('../../catalog-manifest.json', import.meta.url), ' ');
+console.log(JSON.stringify({ version: 2, artifacts: [{
+  id: 'command-routes', target: 'aw.command-routes', kind: 'commandRoutes', refreshKeys: ['route'],
+  routes: { subcommands: [{ name: 'run', runner: 'node', entry: 'run.mjs', contracts: [{ id: 'aw.fixture.v1' }] }] },
+}] }));
+`);
+    await createDependencyCatalogSnapshotFixture(source, [commandDefinition('executor', { dynamic: true })]);
+    const events: string[] = [];
+    const result = await executePublicLifecycle('install', ['team/executor'], {
+      ...location, scope: 'user', context: 'user', yes: true,
+    }, { debugLogger: { log(event) { events.push(event.type); } } });
+    expect(events, JSON.stringify(result.diagnostics)).toContain('catalog.activate.reverifyAfterScript');
+    expect(result.status).toBe('blocked');
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'catalogGenerationIdentityMismatch' }));
+    expect((await readCatalogGenerationState(location.env)).sources.team?.active).toBeUndefined();
+  });
+
   it('confirms and publishes a standalone dynamic command and applies common dynamic routes', async () => {
     const { user, source, entry, publish, inspect, nativeCliRunner } = await commandFixture();
     const root = path.join(source, 'plugins', 'executor');
@@ -1735,6 +1844,169 @@ console.log(JSON.stringify({ version: 2, artifacts: [{
     } }]);
     const damagedCmdToHost = await executePublicLifecycle('install', ['team/executor'], { ...user, targets: ['generic'] }, { nativeCliRunner });
     expect(damagedCmdToHost.diagnostics).toContainEqual(expect.objectContaining({ code: 'pluginKindConflict' }));
+  });
+
+  const createW1GitCatalogRepo = async (repoDir: string, gitEnv: NodeJS.ProcessEnv) => {
+    const pluginRoot = path.join(repoDir, 'plugins', 'demo');
+    for (const folder of ['skills', 'generic/skills']) {
+      await fs.outputFile(path.join(pluginRoot, folder, 'demo', 'SKILL.md'), '---\nname: demo\ndescription: W1 demo\n---\nUse demo.\n');
+      await fs.outputFile(path.join(pluginRoot, folder, 'demo', 'README.md'), 'Use demo.\n');
+    }
+    await createDependencyCatalogSnapshotFixture(repoDir, [{
+      name: 'demo',
+      configureManifest(manifest) {
+        delete manifest.extensions;
+        manifest.platforms = ['generic'];
+        manifest.skills = './skills';
+      },
+    }]);
+    const pluginMeta = await readPluginManifest(pluginRoot, { mode: 'bundle' });
+    await fs.outputJson(
+      path.join(pluginRoot, 'generic', 'skills', 'demo', 'aw-plugin-requirements.json'),
+      createAwPluginRequirementsReceipt({ name: 'demo', version: '1.0.0' }, pluginMeta.manifest.requires?.aw.capabilities ?? []),
+    );
+    const catalogManifestPath = path.join(repoDir, 'catalog-manifest.json');
+    await fs.writeJson(catalogManifestPath, {
+      ...await fs.readJson(catalogManifestPath),
+      entries: [await createCatalogManifestV7Entry(pluginMeta, pluginRoot)],
+    });
+    await git(repoDir, ['init', '-b', 'main'], gitEnv);
+    await git(repoDir, ['add', '.'], gitEnv);
+    await git(repoDir, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'v1'], gitEnv);
+  };
+
+  it('fetches an unactivated Git source once outside AW_HOME lock, allows concurrent writes while paused, and short-circuits unchanged sync --refresh', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const cwd = isolation.layout.fixtureCwd;
+    const env = isolation.env;
+    const remoteRepo = path.join(cwd, 'w1-git-remote');
+    const gitEnv = { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+    await createW1GitCatalogRepo(remoteRepo, gitEnv);
+
+    const config = await readCatalogSourcesConfigSnapshot(env);
+    await replaceCatalogSourcesConfig({
+      config: {
+        schemaVersion: 2,
+        sources: [{ id: 'team', type: 'git', primary: true, url: remoteRepo, refPolicy: { type: 'explicit', ref: 'refs/heads/main' } }],
+      },
+      expectedDigest: config.digest,
+      env,
+    });
+    const location = { cwd, env, cliVersion: '1.0.0', scope: 'user' as const, context: 'user' as const };
+    await setTargets(location, ['generic']);
+
+    const traceFile = path.join(cwd, 'w1-install.trace');
+    const tracedEnv = { ...env, GIT_TRACE: traceFile };
+    let concurrentWriteCompleted = false;
+    let releaseFetch!: () => void;
+    let enteredFetch!: () => void;
+    const fetchEntered = new Promise<void>((resolve) => { enteredFetch = resolve; });
+    const fetchGate = new Promise<void>((resolve) => { releaseFetch = resolve; });
+
+    const installPromise = executePublicLifecycle('install', ['team/demo'], { ...location, env: tracedEnv, yes: true }, {
+      catalogGenerationRuntime: {
+        providers: {
+          git: async (source, runtime) => {
+            enteredFetch();
+            await fetchGate;
+            return catalogGitProviderInternal.resolve(source, runtime);
+          },
+          path: async () => { throw new Error('Unexpected path provider call'); },
+        },
+      },
+    });
+
+    await fetchEntered;
+    await withAwHomeMutationLock({
+      env: tracedEnv,
+      signal: AbortSignal.timeout(3_000),
+      action: async () => { concurrentWriteCompleted = true; },
+    });
+    expect(concurrentWriteCompleted).toBe(true);
+    releaseFetch();
+
+    const installed = await installPromise;
+    expect(installed.status, JSON.stringify(installed.diagnostics)).toBe('success');
+    expect(installed.data.changes).toMatchObject({ sources: 'changed', requirements: 'changed', outputs: 'changed' });
+    const installTrace = await fs.readFile(traceFile, 'utf8');
+    expect(installTrace.match(/built-in: git fetch /gu) ?? []).toHaveLength(1);
+    const tmpEntries = await fs.readdir(path.join(env.AW_HOME!, 'tmp')).catch(() => []);
+    expect(tmpEntries.filter((entry) => entry.startsWith('catalog-git-'))).toEqual([]);
+
+    // Unchanged sync --refresh short-circuits without git fetch.
+    await fs.writeFile(traceFile, '');
+    const refreshed = await executePublicLifecycle('sync', ['team/demo'], {
+      cwd, env: tracedEnv, cliVersion: '1.0.0', context: 'user', refresh: true, yes: true,
+    });
+    expect(refreshed.status, JSON.stringify(refreshed.diagnostics)).toBe('success');
+    const refreshTrace = await fs.readFile(traceFile, 'utf8');
+    expect(refreshTrace.match(/built-in: git fetch /gu) ?? []).toHaveLength(0);
+    expect(refreshTrace).toContain('built-in: git ls-remote');
+
+    // Warm install --yes (already active) keeps the single-lock fast path (recovery.plan=1, locked.recheck=0).
+    const stages: string[] = [];
+    const warm = await executePublicLifecycle('install', ['team/demo'], { ...location, yes: true }, {
+      debugLogger: {
+        log(event) {
+          if (event.type === 'performance:stage' && event.data?.phase === 'start') {
+            stages.push(String(event.data.name));
+          }
+        },
+      },
+    });
+    expect(warm.status, JSON.stringify(warm.diagnostics)).toBe('success');
+    expect(stages.filter((name) => name === 'recovery.plan')).toHaveLength(1);
+    expect(stages.filter((name) => name === 'recovery.locked.recheck')).toHaveLength(0);
+  });
+
+  it('fetches an unactivated project-scope install once and cleans up temporary candidate directories on abort', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const cwd = isolation.layout.fixtureCwd;
+    const env = isolation.env;
+    await fs.ensureDir(path.join(cwd, '.git'));
+    const remoteRepo = path.join(cwd, 'w1-project-git-remote');
+    const gitEnv = { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+    await createW1GitCatalogRepo(remoteRepo, gitEnv);
+
+    const config = await readCatalogSourcesConfigSnapshot(env);
+    await replaceCatalogSourcesConfig({
+      config: {
+        schemaVersion: 2,
+        sources: [{ id: 'team', type: 'git', primary: true, url: remoteRepo, refPolicy: { type: 'explicit', ref: 'refs/heads/main' } }],
+      },
+      expectedDigest: config.digest,
+      env,
+    });
+    const location = { cwd, env, cliVersion: '1.0.0', scope: 'project' as const, context: 'project' as const };
+    await setTargets(location, ['generic']);
+
+    // Abort during out-of-lock source preparation cleans up and never leaves Active written.
+    const abortController = new AbortController();
+    const aborted = await executePublicLifecycle('install', ['team/demo'], { ...location, yes: true }, {
+      signal: abortController.signal,
+      catalogGenerationRuntime: {
+        providers: {
+          git: async (source, runtime) => {
+            const resolved = await catalogGitProviderInternal.resolve(source, runtime);
+            abortController.abort(new Error('Cancelled during W1 fetch'));
+            return resolved;
+          },
+          path: async () => { throw new Error('Unexpected path provider call'); },
+        },
+      },
+    });
+    expect(aborted.status).toBe('blocked');
+    expect((await readCatalogGenerationState(env)).sources.team?.active).toBeUndefined();
+    const tmpAfterAbort = await fs.readdir(path.join(env.AW_HOME!, 'tmp')).catch(() => []);
+    expect(tmpAfterAbort.filter((entry) => entry.startsWith('catalog-git-'))).toEqual([]);
+
+    // Project-scope first install executes git fetch exactly once (not twice due to command-kind precheck or activation).
+    const traceFile = path.join(cwd, 'w1-project-install.trace');
+    const tracedEnv = { ...env, GIT_TRACE: traceFile };
+    const projectInstalled = await executePublicLifecycle('install', ['team/demo'], { ...location, env: tracedEnv, yes: true });
+    expect(projectInstalled.status, JSON.stringify(projectInstalled.diagnostics)).toBe('success');
+    const projectTrace = await fs.readFile(traceFile, 'utf8');
+    expect(projectTrace.match(/built-in: git fetch /gu) ?? []).toHaveLength(1);
   });
 
 });

@@ -15,6 +15,7 @@ import {
   preparePluginNativeTools,
   normalizePluginCommand,
 } from '@lesliechan721/aw-plugin-core';
+import { useFixtureTemplate } from '../helpers/fixture-template.js';
 import { createCommandTestTiming } from '../helpers/command-timing.js';
 import { readPluginManifest } from '../../src/utils/manifest.js';
 import { readCodexConfigFile } from '../../src/utils/codex-config.js';
@@ -36,6 +37,13 @@ import {
 import { createCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { readCatalogSourcesConfigSnapshot } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
+
+const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
+const copyGuideRuntime = useFixtureTemplate(async (runtimeSourceRoot) => {
+  await fs.copy(path.join(repositoryRoot, 'plugins/agent-subagent'), runtimeSourceRoot);
+  await prepareSubagentForNativeFixture(runtimeSourceRoot);
+  await preparePluginNativeTools(runtimeSourceRoot, (await readPluginManifest(runtimeSourceRoot)).manifest);
+});
 
 function nativePackage(runtime: { packageRoots: Map<string, string> }, name: string) {
   const matches = [...runtime.packageRoots].filter(([id]) => id.startsWith(`${name}@`));
@@ -185,11 +193,8 @@ describe('five namespaced write commands', () => {
     const project = platform === 'claude'
       ? path.join(isolation.layout.fixtureCwd, 'claude-backend-project') : isolation.layout.fixtureCwd;
     await fs.ensureDir(path.join(project, '.git'));
-    const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
     const runtimeSourceRoot = path.join(isolation.layout.fixtureCwd, 'guide-runtime-source');
-    await fs.copy(path.join(repositoryRoot, 'plugins/agent-subagent'), runtimeSourceRoot);
-    await prepareSubagentForNativeFixture(runtimeSourceRoot);
-    await preparePluginNativeTools(runtimeSourceRoot, (await readPluginManifest(runtimeSourceRoot)).manifest);
+    copyGuideRuntime(runtimeSourceRoot);
     const helpers = await import(pathToFileURL(path.join(runtimeSourceRoot, 'scripts/fixtures/subagent-integration.mjs')).href);
     const { openRun, storeContext } = await import(pathToFileURL(path.join(
       runtimeSourceRoot, 'commands/scripts/runtime/store.mjs',

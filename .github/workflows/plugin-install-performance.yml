@@ -4,6 +4,12 @@ on:
   pull_request:
     types: [labeled]
   workflow_dispatch:
+    inputs:
+      baseline_ref:
+        description: Baseline branch, tag or commit
+        required: false
+        default: main
+        type: string
 
 permissions:
   contents: read
@@ -21,7 +27,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
-          ref: c4f82300e5805501210d9ccec450a85ad1b21062
+          ref: ea1e15136e3ec3984ee3fad46eb990925c2fe840
           path: frozen-catalog-source
           persist-credentials: false
       - uses: pnpm/action-setup@v4
@@ -36,8 +42,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/catalog-build" "$RUNNER_TEMP/catalog-share"
-          test "$(git -C frozen-catalog-source rev-parse HEAD)" = c4f82300e5805501210d9ccec450a85ad1b21062
-          test "$(git -C frozen-catalog-source rev-parse 'HEAD^{tree}')" = 8bf2da902945ccdf9024d143bd36bb4536df04a9
+          test "$(git -C frozen-catalog-source rev-parse HEAD)" = ea1e15136e3ec3984ee3fad46eb990925c2fe840
+          test "$(git -C frozen-catalog-source rev-parse 'HEAD^{tree}')" = a95aec3f403b0a63a7709b0e6d23afe3fa4f0154
           git -C frozen-catalog-source archive HEAD | tar -xf - -C "$RUNNER_TEMP/catalog-build"
           pnpm --dir "$RUNNER_TEMP/catalog-build" install --frozen-lockfile
           pnpm --dir "$RUNNER_TEMP/catalog-build" build
@@ -76,6 +82,16 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - uses: actions/checkout@v6
+        id: baseline
+        with:
+          ref: ${{ github.event.pull_request.base.sha || inputs.baseline_ref || 'main' }}
+          path: baseline
+          persist-credentials: false
+      - run: pnpm install --frozen-lockfile
+        working-directory: baseline
+      - run: pnpm build
+        working-directory: baseline
       - uses: actions/download-artifact@v8
         with:
           name: plugin-install-performance-catalog
@@ -103,14 +119,16 @@ jobs:
           const root = path.join(process.env.RUNNER_TEMP, 'windows-job-qualified');
           await assertWindowsJobCandidateEvidence(await readCandidate(root));
           await prepareWindowsJobSourceTestEnvironment({ root });
+          await prepareWindowsJobSourceTestEnvironment({ root, repoRoot: path.resolve('baseline') });
           JS
           pnpm test:qualification:harness
-      - name: Preflight real clients and measure paired 4-read / 2-write installs
+      - name: Preflight real clients and measure paired install, config apply and no-op sync
         shell: bash
         env:
+          EXPECTED_BASELINE_SHA: ${{ steps.baseline.outputs.commit }}
           EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          node scripts/qualification/plugin-install-latency-cloud.mjs "$RUNNER_TEMP/catalog" "$RUNNER_TEMP/aw-install-public"
+          node scripts/qualification/plugin-install-latency-cloud.mjs "$RUNNER_TEMP/catalog" "$RUNNER_TEMP/aw-install-public" --baseline-build-root baseline
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:

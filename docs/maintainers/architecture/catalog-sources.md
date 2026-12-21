@@ -115,10 +115,10 @@ stateDiagram-v2
 - **复用 Active**：`aw source sync <id>` 自行获取短锁时，来源身份、配置指纹和请求 ref 均未变更的普通同步可在锁外核对 Store 元数据、生成标记和清单，供版本判断与影响预检使用。候选命中原 Active 时，在锁内完整扫描一次 Store，重新检查能力、影响和激活策略。清单证据不能代替这次实盘校验。候选变化时，提交前也要完整检查旧 Active。
 - **Path 快照**：先扫描来源树。逻辑身份、清单摘要与快照摘要均匹配 Active 时，跳过暂存目录创建和复制。需要物化时，依次比对复制前的来源、暂存副本和复制后的来源，发现撕裂即清理暂存并拒绝激活。Git 与 Path 只对本次解析持有的私有暂存对象复用 Transport 校验。调试日志用 `catalog.transport.sourceScan`、`catalog.transport.stagingScan`、`catalog.transport.storeScan` 区分扫描位置，`catalog.closure.scan` 只计量提交前实际执行的闭包扫描。
 - **普通 `sync` 提交流程**：
-  普通内容寻址发布在锁外将快照写入 store；随后进入单一 `AW_HOME` mutation lock。在锁内先执行 source config 重新核验：重新读取 `catalog-sources.json` 确认来源仍存在（若缺失抛出 `catalogGenerationSourceMissing`），且 `sourceConfigFingerprint` 与 `sourceIdentity` 严格匹配候选证据（若不匹配抛出 `catalogGenerationIdentityMismatch`）；若调用方提供了 `expectedConfigDigest`，核对当前配置 digest（若漂移抛出 `catalogGenerationReviewStale`）。随后重新读取 expected Active 与必要 store evidence、重采 impact、执行共享 activation policy。在状态替换前（`beforeReplace`）再次核对 source config 拒绝漂移，确认无误后原子提交 `catalog-state.json` 中的 `Active` **和 `lastSync`**。同步失败时保持原 Active 不变。
+  所有涉及远端网络解析或大树源拷贝的来源制备与激活入口均在**未持有 `AW_HOME` 写锁**的状态下完成（类型层移除 `ActivateCatalogSourceOptions.token`，并在网络提供方调用前 fail-fast 断言当前进程未持锁）。当公开生命周期命令经 `withPreparedSources` 锁外制备并预审了新候选后，激活直接复用该内存持有的 `PreparedCatalogSourceCandidate` 进入发布与短锁提交，不再二次拉取远端或重拷源目录；若预审期间执行过任意不透明动态插件/命令脚本，短锁提交前必须在锁外对已暂存候选目录重跑一次 `validateCatalogSnapshotTransport` 核验完整性，校验失败立即中止并清理。普通内容寻址发布在锁外将快照写入 store；随后进入单一 `AW_HOME` mutation lock。在锁内先执行 source config 重新核验：重新读取 `catalog-sources.json` 确认来源仍存在（若缺失抛出 `catalogGenerationSourceMissing`），且 `sourceConfigFingerprint` 与 `sourceIdentity` 严格匹配候选证据（若不匹配抛出 `catalogGenerationIdentityMismatch`）；若调用方提供了 `expectedConfigDigest`，核对当前配置 digest（若漂移抛出 `catalogGenerationReviewStale`）。随后重新读取 expected Active 与必要 store evidence、重采 impact、执行共享 activation policy。在状态替换前（`beforeReplace`）再次核对 source config 拒绝漂移，确认无误后原子提交 `catalog-state.json` 中的 `Active` **和 `lastSync`**。同步失败时保持原 Active 不变。
 - **损坏 Active 的处理**：入口检查已发现损坏时先精确修复，再同步当前候选。自持短锁内才发现同键复用的 Active 损坏时，先释放锁，在锁外物化观测到的精确候选并准备修复，再取得短锁复核来源、预期 Active、候选和影响。若其他写者已修复则直接复用。异键升级在锁内发现旧 Active 损坏时，保留现场并返回 `catalogReplaceDamagedRequired`，下次同步先修复再升级。无法重现旧内容时遵循下方显式替换策略。
 - **损坏非 Active 条目的自动替换资格**：
-  若候选 key 对应的旧非 Active store entry 已损坏，普通 sync 会在同一把 mutation lock 内（上层已持锁时沿用该 token）确认合法 state 没有任何 Active 引用后，安全 quarantine 并替换该条目，无需手动传入 repair flag；并发修复直接复用。若该 key 已成为 Active 或 state 损坏，系统立即 fail closed。此在锁内替换损坏条目属于明确例外，不是普通发布的通用步骤。
+  若候选 key 对应的旧非 Active store entry 已损坏，普通 sync 与生命周期激活会在短 `AW_HOME` mutation lock 内确认合法 state 没有任何 Active 引用后，安全 quarantine 并替换该条目，无需手动传入 repair flag；并发修复直接复用。若该 key 已成为 Active 或 state 损坏，系统立即 fail closed。此在锁内替换损坏条目属于明确例外，不是普通发布的通用步骤。
 
 ### 5.2 四种激活策略定义
 
@@ -169,7 +169,7 @@ Git bundle 的带注释标签可能只公布 tag 对象，不能把它当成 com
 
 自持短锁的 `aw source sync <id>` 在锁外完成网络操作。已有匹配 Active 的字面全限定 ref 可先做一次定向远端 `ls-remote`，与后续 fetch 使用同一隔离 Git 目录和 URL 重写、协议校验上下文。本地 `ls-remote --get-url` 仅用于核对重写结果。命中同一提交且 Store 完好时省去裸仓初始化、抓取、解包和发布。需要物化时按观测的对象 ID 抓取，避免移动 ref 改变已审阅的候选。同 commit 切换 channel 会更新实际请求的 ref。
 
-首次同步、固定 SHA、已知 SHA-256 仓库、已验证的带注释标签和本地 bundle 沿用直接抓取或 bundle 头解析流程。生命周期调用方已持有写锁时沿用既有抓取流程，禁用上述延迟抓取。
+首次同步、固定 SHA、已知 SHA-256 仓库、已验证的带注释标签和本地 bundle 沿用直接抓取或 bundle 头解析流程。全仓所有公开与内部来源拉取/激活入口均在锁外执行网络操作，`aw plugin sync --refresh` 对已有健康 Active 的字面全限定 ref 与 Path 来源同样走延迟观测短路（命中无变更时零 fetch / 零源拷贝）。
 
 - **超时配置值域**：`AW_CATALOG_REMOTE_TIMEOUT_MS` 只接受 `0` 或 `100..300000`（毫秒）。
   - full resolve 默认超时为 180000 ms。

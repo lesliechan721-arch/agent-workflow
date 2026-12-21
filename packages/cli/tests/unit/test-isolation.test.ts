@@ -16,6 +16,7 @@ import {
 } from '../helpers/test-isolation.js';
 import { normalizeAbsolutePath } from '../helpers/path-fence.js';
 import { createTestNativeCliGuard, TestNativeCliGuardError } from '../helpers/native-guard.js';
+import { useFixtureTemplate } from '../helpers/fixture-template.js';
 import {
   createPureTestIsolationContext,
   PURE_TEST_ENV_KEYS,
@@ -331,5 +332,29 @@ describe('test isolation helpers', () => {
         recommendedFixIncludes: 'registerWritableStateRoot()',
       },
     );
+  });
+});
+
+describe('fixture template helper', () => {
+  const copyFixture = useFixtureTemplate(async (root) => {
+    await fs.outputFile(path.join(root, 'nested/file.txt'), 'template-content');
+  });
+
+  it('rejects an already-existing empty destination directory consistently across Node versions', async () => {
+    const parent = await trackTempDir('aw-fixture-template-');
+    const existingEmpty = path.join(parent, 'existing-empty');
+    await fs.ensureDir(existingEmpty);
+
+    let caught: unknown;
+    try {
+      copyFixture(existingEmpty);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({ code: 'EEXIST' });
+
+    const fresh = path.join(parent, 'fresh');
+    copyFixture(fresh);
+    await expect(fs.readFile(path.join(fresh, 'nested/file.txt'), 'utf8')).resolves.toBe('template-content');
   });
 });

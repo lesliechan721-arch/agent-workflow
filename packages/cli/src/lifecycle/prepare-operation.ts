@@ -27,7 +27,7 @@ import { createNativeObservationBatch, withNativeObservationBatch } from '../pla
 import type { NativeObservationBatch } from '../platforms/inspection-query.js';
 import { createScopeContext } from '../intent/scope-context.js';
 import { LockedPreparedExecution, sealExecutionGraph } from './locked-preparation.js';
-import { advanceAwHomeMutationEpoch, isActiveAwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
+import { advanceAwHomeMutationEpoch, isActiveAwHomeMutationToken, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
 import { getDefaultNativeCliRunner } from '../utils/native-cli.js';
 import { analyzeCodexSurface } from '../utils/codex-surface-analysis.js';
 import { CatalogPreparationReadScope, catalogContextRetains, selectCatalogOperationContext } from '../utils/catalog-operation-context.js';
@@ -162,13 +162,25 @@ function selectPublishedConfigTargets(demand: JointDemandPlan, status: RecoveryS
   // Keep the ordinary no-op receipt when there is no work to narrow.
   return clean && inputOrOutputDrift ? dirty : undefined;
 }
+
+export function createLockedRecoveryBatch(token: AwHomeMutationToken, codexExactCwd: string,
+  { nativeCliRunner, signal, debugLogger }: RebuildCommandRuntime): NativeObservationBatch {
+  return createNativeObservationBatch({
+    phase: 'locked-execution', mutationToken: token, codexExactCwd, signal, debugLogger,
+    runner: limitInstallNativeRunner(nativeCliRunner ?? getDefaultNativeCliRunner()),
+    onInvalidate: (impact) => advanceAwHomeMutationEpoch(token, impact === 'all' ? 'inputs' : 'outputs'),
+  });
+}
+
 /** Complete requirements determine placement before execution selectors are applied. */
 export async function prepareJointRecovery(command: RecoveryCommand, selectors: readonly string[],
   options: RecoveryOptions, runtime: RebuildCommandRuntime,
   preparation?: Awaited<ReturnType<typeof readJointPreparation>>): Promise<RecoveryPlan> {
   const originalRunner = runtime.nativeCliRunner ?? getDefaultNativeCliRunner();
+  // A selection batch can be handed off once. Never carry it on the plan into a locked recheck.
+  const selectionBatch = runtime.nativeObservationBatch;
   runtime = { ...runtime, invocationCwd: runtime.invocationCwd ?? options.cwd,
-    ...(isInstallBatch(command) || command === 'uninstall' ? { nativeCliRunner: limitInstallNativeRunner(originalRunner) } : {}),
+    nativeObservationBatch: undefined,
     preparedArtifactRenderResults: runtime.preparedArtifactRenderResults ?? new Map() };
   const locked = runtime.prepareLockedExecution === true && runtime.awHomeMutationToken !== undefined
     && (isInstallBatch(command) || command === 'uninstall');
@@ -180,15 +192,18 @@ export async function prepareJointRecovery(command: RecoveryCommand, selectors: 
   let plan: RecoveryPlan;
   if (locked) {
     const token = runtime.awHomeMutationToken!;
-    const batch = createNativeObservationBatch({ phase: 'locked-execution', runner: runtime.nativeCliRunner,
-      codexExactCwd: snapshot.context.projectRoot ?? options.cwd,
-      signal: options.signal, onInvalidate: (impact) => advanceAwHomeMutationEpoch(token, impact === 'all' ? 'inputs' : 'outputs') });
+    const exactCwd = snapshot.context.projectRoot ?? options.cwd;
+    const batch = !preparation && runtime.configApply && selectionBatch?.belongsToLease(token, exactCwd)
+      && selectionBatch.signal === options.signal
+      ? selectionBatch : createLockedRecoveryBatch(token, exactCwd, { ...runtime, signal: options.signal });
+    runtime.nativeCliRunner = batch.runner;
     const owner = new LockedPreparedExecution(token, batch);
     try {
       plan = await read(batch);
       owner.bind(plan, JSON.stringify(describeRecoveryPlan(plan)));
     } catch (error) { await batch.dispose(); throw error; }
   } else {
+    if (isInstallBatch(command) || command === 'uninstall') runtime.nativeCliRunner = limitInstallNativeRunner(originalRunner);
     plan = await withNativeObservationBatch({ phase: preparation ? 'locked-execution' : 'unlocked-preview',
       runner: runtime.nativeCliRunner, codexExactCwd: snapshot.context.projectRoot ?? options.cwd, signal: options.signal }, read);
   }
@@ -580,7 +595,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
           operation: command === 'uninstall' ? 'remove' : 'sync',
           graph, previousGraph: previousDemand.graph, ids: requested, scope, targetFilter: options.targets,
           keepDependencies: options.keepDependencies, outputsOnly: options.commandOutputsOnly, observations: currentStatus.commandPlugins ?? [],
-          context: options, runtime,
+          context: options, runtime: { ...runtime, catalogReadScope },
         });
         for (const { action } of plan.standaloneCommands.entries) {
           if (action.kind === 'removeManagedCommandPackage') plan.changes.push(`Remove command package ${commandPackagePath(action.packageId, options.env)}.`);
@@ -873,7 +888,8 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
               .map((item) => ({ pluginId: item.pluginId, platform: 'codex' as const, scope: 'user' as const })) : [],
           boundGraph: graph, rebuildTargets,
         }, batch && groupTargets[0] !== 'generic'
-          ? { ...runtime, batchInstallPlatform: groupTargets[0] as import('../types.js').PlatformName } : runtime,
+          ? { ...runtime, batchInstallPlatform: groupTargets[0] as import('../types.js').PlatformName,
+              combinePostRenderSeal: !!phases && !sharesPlatform && nativeObservationBatch?.phase === 'locked-execution' } : runtime,
         { catalogReadScope, portableGenerations, portableRenderResults, nativeObservationBatch, phases });
       // Track contexts as soon as acquired, including a sibling that finishes after cancellation.
       children.push(child);

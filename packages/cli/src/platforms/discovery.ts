@@ -44,19 +44,11 @@ export function selectNativeProduct(products: readonly ProductInstallation[]): P
   const usable = (product: ProductInstallation): boolean => product.availability === 'available' && product.entry?.kind === 'cli';
   return products.find((product) => product.product === 'cli' && usable(product)) ?? products.find(usable);
 }
-const SHARED_NATIVE_PROBE_PLATFORMS: readonly NodeJS.Platform[] = [];
-export const supportsSharedNativeProbe = SHARED_NATIVE_PROBE_PLATFORMS.includes(process.platform);
-export interface PlacementProbeGroup {
-  scope: 'user' | 'project';
-  probes: Map<string, { runner: ReadContext['runner']; signal: ReadContext['signal']; result: Promise<string | null> }>;
-}
 export interface ReadContext {
   /** Additional read-only evidence only for a confirmed Catalog retirement. */
   confirmedCatalogRetirement?: true;
   /** Original invocation directory, when a scoped operation runs from its project root. */
   invocationCwd?: string;
-  /** Lent only to initial resolutions of a single placement group, before rendering. */
-  placementProbeGroup?: PlacementProbeGroup;
   cwd: string;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
@@ -235,42 +227,6 @@ function agyAuditCommand(args: readonly string[]): boolean {
     || args[1] === 'enable' && !!args[2] && !args[2].startsWith('-'));
 }
 
-async function placementVersion(ctx: ReadContext, platform: PlatformTarget, product: ProductInstallation,
-  command: string, args: string[], read: () => Promise<string | null>): Promise<string | null> {
-  const group = ctx.placementProbeGroup;
-  // The complete version/identity decision is the shareable result. A Node
-  // entry or shim retains its independent probe until its final target is known.
-  if (!group || args.length !== 1 || args[0] !== '--version'
-    || !['claude', 'pi', 'antigravity', 'codex'].includes(platform)) return read();
-  const host = ctx.platform ?? process.platform;
-  let image: string[] | undefined;
-  try { image = await nativeImageIdentity(command, host); }
-  catch (error) { rethrowFatalError(error); ctx.signal?.throwIfAborted(); }
-  if (!image) return read();
-  ctx.signal?.throwIfAborted();
-  const key = JSON.stringify([platform, product.id, image, command, args, group.scope, ctx.cwd,
-    Object.entries(ctx.env ?? process.env).sort(([a], [b]) => a.localeCompare(b)), host,
-    ctx.arch ?? process.arch, DEFAULT_AGENT_VERSION_PROBE_TIMEOUT_MS]);
-  const previous = group.probes.get(key);
-  if (previous && previous.runner === ctx.runner && previous.signal === ctx.signal) {
-    let version: string | null = null;
-    try { version = await previous.result; }
-    catch (error) { rethrowFatalError(error); }
-    ctx.signal?.throwIfAborted();
-    if (version && platformVersionSupported(platform, version)) return version;
-  }
-  const entry = { runner: ctx.runner, signal: ctx.signal, result: read() };
-  group.probes.set(key, entry);
-  try {
-    const version = await entry.result;
-    ctx.signal?.throwIfAborted();
-    if (!platformVersionSupported(platform, version) && group.probes.get(key) === entry) group.probes.delete(key);
-    return version;
-  } catch (error) {
-    if (group.probes.get(key) === entry) group.probes.delete(key);
-    throw error;
-  }
-}
 async function present(file: string): Promise<boolean> {
   try { return (await fs.stat(file)).isFile(); }
   catch (error) {
@@ -407,35 +363,31 @@ async function discoverCli(platform: keyof typeof cliProfiles, ctx: ReadContext)
       const budget = isFirstCandidate
         ? firstBudget
         : resolveReadOnlyProbeBudget({ kind: 'first-version', platform, isFirstCandidate: false }, host, arch, env);
-      const readVersion = async (): Promise<string | null> => {
-        const startedAt = extraVersionBudgetMs > 0 ? performance.now() : undefined;
-        let versionOutput: string;
-        try {
-          versionOutput = await probe(ctx, invocation.command, invocation.args, versionTimeoutMs + extraVersionBudgetMs);
-        } catch (error) {
-          if (!(error instanceof NativeCliError) || error.reason !== 'timeout') throw error;
-          extraVersionBudgetMs = 0;
-          if (!canRetryReadOnlyProbeTimeout(error, budget, ctx.signal)) throw error;
-          versionOutput = await probe(ctx, invocation.command, invocation.args, budget.retryTimeoutMs!);
-        } finally {
-          if (startedAt !== undefined) {
-            const extraElapsedMs = Math.max(0, Math.ceil(performance.now() - startedAt) - versionTimeoutMs);
-            extraVersionBudgetMs = Math.max(0, extraVersionBudgetMs - extraElapsedMs);
-          }
+      const startedAt = extraVersionBudgetMs > 0 ? performance.now() : undefined;
+      let versionOutput: string;
+      try {
+        versionOutput = await probe(ctx, invocation.command, invocation.args, versionTimeoutMs + extraVersionBudgetMs);
+      } catch (error) {
+        if (!(error instanceof NativeCliError) || error.reason !== 'timeout') throw error;
+        extraVersionBudgetMs = 0;
+        if (!canRetryReadOnlyProbeTimeout(error, budget, ctx.signal)) throw error;
+        versionOutput = await probe(ctx, invocation.command, invocation.args, budget.retryTimeoutMs!);
+      } finally {
+        if (startedAt !== undefined) {
+          const extraElapsedMs = Math.max(0, Math.ceil(performance.now() - startedAt) - versionTimeoutMs);
+          extraVersionBudgetMs = Math.max(0, extraVersionBudgetMs - extraElapsedMs);
         }
-        if (!profile.identity.test(versionOutput)
-          && !(platform === 'pi' && await isPinnedPiEntry(ctx, invocation, versionOutput.trim()))) {
-          const help = await probe(ctx, invocation.command, [...invocation.args.slice(0, -1), '--help']);
-          if (!profile.identity.test(help)) {
-            product.reasonCodes = ['clientIdentityUnconfirmed']; throw new Error('clientIdentityUnconfirmed');
-          }
+      }
+      if (!profile.identity.test(versionOutput)
+        && !(platform === 'pi' && await isPinnedPiEntry(ctx, invocation, versionOutput.trim()))) {
+        const help = await probe(ctx, invocation.command, [...invocation.args.slice(0, -1), '--help']);
+        if (!profile.identity.test(help)) {
+          product.reasonCodes = ['clientIdentityUnconfirmed']; throw new Error('clientIdentityUnconfirmed');
         }
-        return extractStrictSemVerTokenFromVersionOutput(platform === 'opencode'
-          ? versionOutput.replace(/\bopencode\s+v(?=\d)/giu, 'opencode ')
-          : platform === 'copilot' ? versionOutput.replace(/^GitHub Copilot CLI ([^\s]+)\.\r?$/gmu, 'GitHub Copilot CLI $1') : versionOutput);
-      };
-      const version = ctx.placementProbeGroup
-        ? await placementVersion(ctx, platform, product, invocation.command, invocation.args, readVersion) : await readVersion();
+      }
+      const version = extractStrictSemVerTokenFromVersionOutput(platform === 'opencode'
+        ? versionOutput.replace(/\bopencode\s+v(?=\d)/giu, 'opencode ')
+        : platform === 'copilot' ? versionOutput.replace(/^GitHub Copilot CLI ([^\s]+)\.\r?$/gmu, 'GitHub Copilot CLI $1') : versionOutput);
       product.version = version;
       if (platform === 'grok') {
         // Grok has an interface gate instead of an invented numeric minimum.
@@ -495,22 +447,17 @@ async function discoverCodex(ctx: ReadContext): Promise<DiscoveryResult> {
     try {
       const args = [...candidate.manager.argsPrefix, '--version'];
       const budget = resolveReadOnlyProbeBudget({ kind: 'first-version', platform: 'codex', isFirstCandidate: candidate === found.candidates[0] }, host, arch, env);
-      const readVersion = async () => {
-        let output: string;
-        try {
-          output = await probe(ctx, candidate.manager.command, args, budget.initialTimeoutMs);
-        } catch (error) {
-          if (!canRetryReadOnlyProbeTimeout(error, budget, ctx.signal)) throw error;
-          output = await probe(ctx, candidate.manager.command, args, budget.retryTimeoutMs!);
-        }
-        const version = extractStrictSemVerTokenFromVersionOutput(output);
-        if (!version || !/\bcodex(?:-cli)?\b/iu.test(output) || candidate.expectedVersion && version !== candidate.expectedVersion) {
-          throw new Error('clientIdentityUnconfirmed');
-        }
-        return version;
-      };
-      const version = ctx.placementProbeGroup
-        ? await placementVersion(ctx, 'codex', product, candidate.manager.command, args, readVersion) : await readVersion();
+      let output: string;
+      try {
+        output = await probe(ctx, candidate.manager.command, args, budget.initialTimeoutMs);
+      } catch (error) {
+        if (!canRetryReadOnlyProbeTimeout(error, budget, ctx.signal)) throw error;
+        output = await probe(ctx, candidate.manager.command, args, budget.retryTimeoutMs!);
+      }
+      const version = extractStrictSemVerTokenFromVersionOutput(output);
+      if (!version || !/\bcodex(?:-cli)?\b/iu.test(output) || candidate.expectedVersion && version !== candidate.expectedVersion) {
+        throw new Error('clientIdentityUnconfirmed');
+      }
       product.version = version;
       product.availability = platformVersionSupported('codex', version) ? 'available' : 'unsupported';
       product.reasonCodes = product.availability === 'available' ? [] : ['clientVersionUnsupported'];

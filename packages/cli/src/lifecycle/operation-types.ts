@@ -80,6 +80,8 @@ export interface RecoveryOptions {
   yes?: boolean;
   force?: boolean;
   refresh?: boolean;
+  /** Unlocked source refresh failures carried into locked recheck without re-probing remote sources under lock. */
+  recordedSourceRefreshFailures?: readonly { sourceId: string; code: string }[];
   scriptTimeoutMs?: number;
   interactive?: boolean;
   prompt?: CliPrompt;

@@ -13,42 +13,53 @@ import { prepareManagedCommandPackage, publishPreparedManagedCommandPackage } fr
 import { readManagedCommandPackage } from '../../src/utils/managed-command-store.js';
 import { applyPluginConfigBatch } from '../../src/utils/plugin-config-batch-write.js';
 import { resolvePluginConfigStorePath, writePluginConfigStore } from '../../src/utils/plugin-config.js';
+import { useCatalogTemplate } from '../helpers/fixture-template.js';
 import { createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
+
+const platforms = ['codex', 'claude', 'pi'] as const;
+
+async function writeProfileCatalog(root: string, common: boolean, version: string, native: boolean, source: string) {
+  await fs.outputFile(path.join(root, 'plugins/alpha/tools/run.mjs'), '// ' + source);
+  if (native) await fs.outputFile(path.join(root, 'plugins/alpha/.aw/native-tool-reader.mjs'), createNativeToolReaderSource());
+  await createDependencyCatalogSnapshotFixture(root, [
+    { name: 'alpha', configureManifest(manifest) {
+      manifest.version = version;
+      manifest.platforms = [...platforms];
+      manifest.config = { schemaVersion: 5, fields: {
+        mode: common && version === '2.0.0' ? { type: 'number', default: 1 } : { type: 'string', default: 'original' },
+        registry: { type: 'array', default: [{ key: 'old' }], validation: { uniqueBy: 'key' },
+          items: { type: 'object', properties: { key: { type: 'string', required: true } }, additionalProperties: false } },
+      } };
+      manifest.command = normalizePluginCommand({ sourceDir: './tools', platforms, mode: 'static',
+        routes: { fallback: { runner: 'node', entry: 'run.mjs' } }, runtimeConfig: { ...(common && { scope: 'common' }), keys: ['mode'] } }, manifest);
+      if (native) manifest.nativeTools = { reader: './.aw/native-tool-reader.mjs',
+        definitions: [{ key: 'windows-job', protocol: 'aw.windows-job.v1' }],
+        consumers: [{ kind: 'plugin-command', tools: [{ key: 'windows-job', platforms: ['win32'], policy: 'required' }] }] };
+    } },
+    ...['beta', 'other'].map((name) => ({ name, dependencies: ['alpha'], configureManifest(manifest: import('../../src/types.js').PluginMeta['manifest']) {
+      manifest.platforms = [...platforms];
+      manifest.config = { schemaVersion: 5, fields: { selected: { type: 'string',
+        valueRef: { plugin: 'alpha', field: 'registry', key: 'key' } } } };
+    } })),
+  ]);
+}
+
+const copyProfileCatalog = useCatalogTemplate((root) => writeProfileCatalog(root, false, '1.0.0', false, 'original'));
 
 async function fixture(common = false) {
   const { env, layout } = getCurrentSourceTestIsolation();
   const cwd = layout.fixtureCwd;
   const root = path.join(cwd, 'catalog');
-  const platforms = ['codex', 'claude', 'pi'] as const;
   await setTargets({ env, cwd, scope: 'user' }, [...platforms]);
   const refresh = async (version = '1.0.0', native = false, source = 'original') => {
-    await fs.outputFile(path.join(root, 'plugins/alpha/tools/run.mjs'), '// ' + source);
-    if (native) await fs.outputFile(path.join(root, 'plugins/alpha/.aw/native-tool-reader.mjs'), createNativeToolReaderSource());
-    await createDependencyCatalogSnapshotFixture(root, [
-      { name: 'alpha', configureManifest(manifest) {
-        manifest.version = version;
-        manifest.platforms = [...platforms];
-        manifest.config = { schemaVersion: 5, fields: {
-          mode: common && version === '2.0.0' ? { type: 'number', default: 1 } : { type: 'string', default: 'original' },
-          registry: { type: 'array', default: [{ key: 'old' }], validation: { uniqueBy: 'key' },
-            items: { type: 'object', properties: { key: { type: 'string', required: true } }, additionalProperties: false } },
-        } };
-        manifest.command = normalizePluginCommand({ sourceDir: './tools', platforms, mode: 'static',
-          routes: { fallback: { runner: 'node', entry: 'run.mjs' } }, runtimeConfig: { ...(common && { scope: 'common' }), keys: ['mode'] } }, manifest);
-        if (native) manifest.nativeTools = { reader: './.aw/native-tool-reader.mjs',
-          definitions: [{ key: 'windows-job', protocol: 'aw.windows-job.v1' }],
-          consumers: [{ kind: 'plugin-command', tools: [{ key: 'windows-job', platforms: ['win32'], policy: 'required' }] }] };
-      } },
-      ...['beta', 'other'].map((name) => ({ name, dependencies: ['alpha'], configureManifest(manifest: import('../../src/types.js').PluginMeta['manifest']) {
-        manifest.platforms = [...platforms];
-        manifest.config = { schemaVersion: 5, fields: { selected: { type: 'string',
-          valueRef: { plugin: 'alpha', field: 'registry', key: 'key' } } } };
-      } })),
-    ]);
+    if (!common && version === '1.0.0' && !native && source === 'original' && !await fs.pathExists(root)) {
+      await copyProfileCatalog(root);
+    } else {
+      await writeProfileCatalog(root, common, version, native, source);
+    }
     await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
   };
-  await fs.ensureDir(root);
   await replaceCatalogSourcesConfig({ env, expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest,
     config: { schemaVersion: 2, sources: [{ id: 'team', type: 'path', path: root, primary: true }] } });
   await refresh();

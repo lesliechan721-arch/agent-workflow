@@ -212,7 +212,7 @@ export interface RebuildIntegration {
     observationBatch?: import('../platforms/inspection-query.js').NativeObservationBatch;
     /** The selected group's rendered targets are checked together before any can enter Review. */
     afterGroupRender?: (verify: () => Promise<void>) => void;
-    /** A direct locked single-target sync may merge adjacent host-only checks into its final seal. */
+    /** An exclusive locked group can compare both baselines in its post-render seal. */
     combinePostRenderSeal?: boolean;
     readOnlyShallowInspectionPlan?: boolean;
   }): Promise<DesiredTarget>;
@@ -1532,11 +1532,17 @@ function createNativeDriver(options: {
         plan.evidence.layout.marketplaceName && plan.projections.some((projection) => projection.bundle)
           ? [plan.evidence.layout.marketplaceName] : []));
       if (target.requiresNative) marketplaces.add(target.identity.marketplaceName ?? MARKETPLACE_NAME);
-      options.context.nativeObservationBatch?.refreshExecutionInspection('codex');
-      if (!pending.length) await target.platformDeployment?.verify();
-      for (const entry of pending) await entry.postcheck();
-      for (const name of marketplaces) {
-        await checkCodexInstalledVersion(target, `${target.identity.pluginName}@${name}`, name);
+      const batch = options.context.nativeObservationBatch;
+      batch?.refreshExecutionInspection('codex');
+      try {
+        if (!pending.length) await target.platformDeployment?.verify();
+        for (const entry of pending) await entry.postcheck();
+        for (const name of marketplaces) {
+          await checkCodexInstalledVersion(target, `${target.identity.pluginName}@${name}`, name);
+        }
+      } catch (error) {
+        batch?.markExecutionInspectionDirty('codex');
+        throw error;
       }
     },
     ...(options.operationScopedNativePhases ? {

@@ -8,7 +8,9 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 const harness = fileURLToPath(new URL('./plugin-install-latency.mjs', import.meta.url));
-const modes = ['dedup', 'width', 'low-core', 'middle-core', 'entry-proof'];
+// With the frozen default executor pool the budget policy is rendered inline.
+export const budgetProfileFile = 'SKILL.md';
+const modes = ['paired', 'dedup', 'width', 'low-core', 'middle-core', 'entry-proof'];
 const proposal = {
   rounds: 5, minimumFasterRounds: 4, macDedupMs: 2_000,
   otherDedupMs: 300, combinedOverBestSingleMs: 300, widthMs: 300,
@@ -84,7 +86,7 @@ function nativeKind(call, nativeExecutables) {
 }
 
 function measurements(report) {
-  const stages = ['review', 'execute'];
+  const stages = report.scenario === 'config-apply' ? ['execute'] : ['review', 'execute'];
   const processes = stages.flatMap((stage) => report.stages[stage].processes);
   const nativeExecutables = new Set(report.measuredTargets.filter((target) => target !== 'generic').flatMap((target) => [
     target, ...(target === 'antigravity' ? ['agy'] : []),
@@ -113,6 +115,13 @@ function measurements(report) {
   };
 }
 
+// No-op commands can return observations without mutation receipts.
+export function deploymentEvidence(target) {
+  const receipts = target.deploymentReceipts ?? target.backend?.deploymentReceipts;
+  if (receipts?.length) return receipts;
+  return target.postAssessment?.deployments.map(unit => unit.platformObservation).filter(Boolean) ?? [];
+}
+
 export function verifySample(report, context) {
   const { plan, scenario, arm, host } = context;
   const issues = [];
@@ -134,19 +143,31 @@ export function verifySample(report, context) {
   check(report.userRoots.length === (populated ? 7 : 0) && report.projectRoots.length === (populated ? 2 : 0),
     'Wrong initial declaration counts');
   check(report.cli?.exitCode === 0, 'Public CLI failed');
+  const operation = scenario.scenario ?? 'install';
+  check(report.scenario === operation, 'Wrong measured operation');
+  const data = report.completeReceipt?.data;
+  if (operation === 'config-apply') {
+    check(data?.configWrite === 'succeeded' && data.apply?.state === 'succeeded', 'Configuration was not applied');
+  }
+  if (operation === 'sync-noop') {
+    check(data?.changes?.outputs === 'none' && Object.values(data.changes).every(value => value === 'none'),
+      'Sync changed state');
+  }
   const receipt = report.result;
   check(receipt?.ok, 'Overall receipt failed');
   const expectedTargets = roots.flatMap((root) => scenario.targets.map((target) => `${root}:${target}`)).sort();
   const actual = receipt?.targets ?? [];
   check(compareStable(actual.map((row) => `${row.pluginId}:${row.agent}`).sort()) === compareStable(expectedTargets),
     'Receipt target list differed');
-  const rawTargets = report.completeReceipt?.targetResults ?? report.completeReceipt?.data?.nodeResults ?? report.completeReceipt?.data?.targetResults ?? [];
+  const rawTargets = report.completeReceipt?.targetResults ?? data?.apply?.nodeResults ?? data?.nodeResults ?? data?.targetResults ?? [];
   const fixtures = report.skillOutputs?.fixtures ?? [];
   const outputs = report.skillOutputs?.outputs ?? [];
   for (const { pluginId, agent, scope, execution, observation, content } of actual) {
     const id = `${pluginId}:${agent}`;
     check(scope === 'user' && ['applied', 'no-op'].includes(execution) && observation === 'verified' && content === 'satisfied',
       `${id} installation was not fully verified`);
+    if (operation === 'sync-noop') check(execution === 'no-op', `${id} sync was not a no-op`);
+    if (operation === 'config-apply') check(execution === 'applied', `${id} config did not refresh the target`);
     const expectedSkills = fixtures.filter((fixture) => fixture.pluginId === pluginId);
     check(expectedSkills.length, `${id} missing fixture inventory`);
     for (const fixture of expectedSkills) {
@@ -154,7 +175,11 @@ export function verifySample(report, context) {
       check(installed.length === 1, `${id}/${fixture.skill} missing an exact installed copy`);
       const row = installed[0];
       if (!row) continue;
-      if (context.caseName === 'single-codex') {
+      if (operation === 'config-apply') {
+        const before = Object.entries(report.beforeProfiles ?? {}).filter(([file]) => file.startsWith(clientSkillRoots[agent]));
+        check(row.files[budgetProfileFile] && before.length === 1 && before[0][1] && before[0][1] !== row.files[budgetProfileFile],
+          `${id} rendered budget profile did not change`);
+      } else if (context.caseName === 'single-codex') {
         check(Object.keys(row.files).length === 61, `${id} did not deliver 61 generated Skill files`);
       } else {
         check(Object.entries(fixture.files).every(([name, digest]) => row.files[name] === digest),
@@ -169,7 +194,7 @@ export function verifySample(report, context) {
     }
     if (agent === 'generic') continue;
     const row = rawTargets.find((item) => item.pluginId === pluginId && (item.agent ?? item.target) === agent);
-    const placements = row?.deploymentReceipts ?? row?.backend?.deploymentReceipts ?? [];
+    const placements = row ? deploymentEvidence(row) : [];
     const states = placements.map((item) => item.after).filter(Boolean);
     check(states.some((state) => state.ownership === 'aw' && state.registration === 'present'), `${id} lacks verified native registration`);
     check(states.some((state) => state.configuration?.activation === 'enabled'
@@ -192,7 +217,10 @@ export function verifySample(report, context) {
     const versions = report.measuredClients?.[client]?.filter((item) => item.product === 'cli' && item.availability === 'available');
     check(versions?.length && versions.every((item) => item.version === plan.clientVersions[client]), `${client} did not use the pinned native CLI version`);
   }
-  const measured = [report.stages.review, report.stages.execute];
+  const measured = operation === 'config-apply' ? [report.stages.execute] : [report.stages.review, report.stages.execute];
+  check(report.nativeRunnerCalls > 0 && Number.isFinite(report.wallMs), 'Missing native calls or wall time');
+  const metrics = measurements(report);
+  if (plan.mode === 'paired' && host.platform === 'win32') check(metrics.windowsJobHelperStarts > 0, 'Windows Job helper not observed');
   check(measured.every((stage) => Number.isFinite(stage.ms) && Object.values(stage.providerCalls).every((count) => count === 0)),
     'Incomplete duration or warm path invoked a Catalog provider');
   check(measured.every((stage) => stage.processes.every((call) => call.finishedMs !== null
@@ -203,7 +231,7 @@ export function verifySample(report, context) {
     roles: report.installedRoleDigests,
     nativePackages: (report.nativePackages ?? []).toSorted((a, b) => a.package.localeCompare(b.package)),
   };
-  return { issues, content, metrics: measurements(report) };
+  return { issues, content, metrics };
 }
 
 function buildSchedule(plan) {
@@ -215,11 +243,17 @@ function buildSchedule(plan) {
   const rounds = names.length === 4 ? [
     [0, 1, 3, 2], [2, 3, 1, 0], [1, 2, 0, 3], [3, 0, 2, 1], [0, 2, 1, 3],
   ] : [[0, 1], [1, 0], [0, 1], [1, 0], [0, 1]];
-  const required = plan.mode === 'entry-proof' ? ['public-cli', 'larger-batch'] : ['batch', 'single-codex', 'single-pi'];
+  const required = plan.mode === 'paired' ? Object.keys(plan.scenarios)
+    : plan.mode === 'entry-proof' ? ['public-cli', 'larger-batch'] : ['batch', 'single-codex', 'single-pi'];
+  if (plan.mode === 'paired') {
+    requireCondition(required.length && required.every(name => ['batch', 'config-apply', 'sync-noop'].includes(name)
+      && (plan.scenarios[name].scenario ?? 'install') === (name === 'batch' ? 'install' : name)), 'Invalid paired scenarios');
+    requireCondition(plan.arms.baseline.artifactDigest !== plan.arms.candidate.artifactDigest, 'Identical build digests');
+  }
   for (const name of names) {
     const arm = plan.arms?.[name];
     requireCondition(arm && hash.test(arm.artifactDigest) && gitObject.test(arm.revision) && gitObject.test(arm.sourceTree)
-      && arm.readCap === (plan.mode === 'dedup' || name === 'baseline' || plan.mode === 'entry-proof' ? 4 : 8),
+      && arm.readCap === (plan.mode === 'paired' || plan.mode === 'dedup' || name === 'baseline' || plan.mode === 'entry-proof' ? 4 : 8),
     `Invalid qualified build metadata for ${name}`);
   }
   const caseDetails = Object.fromEntries(required.map((name) => {
@@ -279,7 +313,7 @@ async function runSample(context, location) {
     '--build-revision', arm.revision, '--expected-build-digest', arm.artifactDigest,
     '--catalog', plan.catalog, '--expected-active-digest', plan.activeDigest,
     '--entry', scenario.entry, '--declarations', scenario.declarations,
-    '--sandbox-root', location.sandboxRoot,
+    '--sandbox-root', location.sandboxRoot, '--scenario', scenario.scenario ?? 'install',
     ...scenario.plugins.flatMap((plugin) => ['--plugin', plugin]),
     ...scenario.targets.flatMap((target) => ['--target', target])];
   const log = await fs.open(`${location.prefix}.log`, 'wx', 0o600);
@@ -331,6 +365,11 @@ function decide(plan, names, rows) {
   }
   const enough = (row, ms) => row && row.pairedMedianSavings >= ms && row.fasterRounds >= proposal.minimumFasterRounds;
   const noRegression = (row) => row && row.pairedMedianSavings >= -Math.max(proposal.maxRegressionMs, row.baselineMedian * proposal.maxRegressionFraction);
+  if (plan.mode === 'paired') {
+    comparisons.candidate = Object.fromEntries(Object.keys(plan.scenarios)
+      .map(name => [name, pair(name, 'baseline', 'candidate')]));
+    return { comparisons };
+  }
   if (plan.mode === 'entry-proof') {
     for (const caseName of ['public-cli', 'larger-batch']) comparisons[caseName] = pair(caseName, 'baseline', 'candidate');
     return { comparisons, entryChecksPassed: Object.values(comparisons).every(Boolean) };

@@ -1,0 +1,209 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { clients, repoRoot } from './native-platform-runtime.mjs';
+import { cloudCatalog } from './plugin-install-latency-catalog.mjs';
+import { verifySample } from './plugin-install-latency-matrix.mjs';
+
+const exec = promisify(execFile);
+const script = fileURLToPath(new URL('./plugin-install-latency-cloud.mjs', import.meta.url));
+const cloud = (...args) => exec(process.execPath, [script, ...args]);
+
+test('requires a baseline and rejects unknown scenarios before acquiring clients', async () => {
+  await assert.rejects(cloud('out', '--plan-only'), /--baseline-build-root/);
+  await assert.rejects(cloud('out', '--plan-only', '--baseline-build-root', '.', '--scenario', 'query'), /Unsupported scenario/);
+});
+
+// Keep native discovery, the real renderer, cache reads and ownership checks in the sample.
+async function installFixtureClaude(bin) {
+  const script = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const home = process.env.CLAUDE_CONFIG_DIR;
+const read = (name, fallback = {}) => fs.existsSync(name) ? JSON.parse(fs.readFileSync(name, 'utf8')) : fallback;
+const write = (name, value) => fs.writeFileSync(name, JSON.stringify(value));
+const dir = path.join(home, 'plugins');
+fs.mkdirSync(dir, { recursive: true });
+const markets = path.join(dir, 'known_marketplaces.json');
+const registry = path.join(dir, 'installed_plugins.json');
+const settings = path.join(home, 'settings.json');
+const known = read(markets);
+const plugins = read(registry).plugins ?? {};
+const enabledPlugins = read(settings).enabledPlugins ?? {};
+const [, action, id, location] = process.argv.slice(process.argv.indexOf('plugin'));
+if (process.argv.includes('--version')) console.log('${clients.claude.version} (Claude Code)');
+else if (action === 'marketplace' && id === 'list') {
+  console.log(JSON.stringify(Object.entries(known).map(([name, row]) => ({ name, ...row.source, installLocation: row.installLocation }))));
+} else if (action === 'marketplace' && id === 'add') {
+  const { marketplaceName } = read(path.join(location, 'config.json'));
+  write(markets, { [marketplaceName]: { source: { source: 'directory', path: location }, installLocation: location } });
+} else if (action === 'list') {
+  console.log(JSON.stringify(Object.entries(plugins).flatMap(([id, rows]) => rows.map(row => ({ ...row, id, enabled: enabledPlugins[id] })))));
+} else if (['install', 'update', 'uninstall', 'enable', 'disable'].includes(action)) {
+  const [name, market] = id.split('@');
+  if (action === 'uninstall') delete plugins[id];
+  if (action === 'install' || action === 'update') {
+    const source = path.join(known[market].installLocation, 'plugins', name);
+    const { version } = read(path.join(source, '.claude-plugin', 'plugin.json'));
+    const installPath = path.join(dir, 'cache', market, name, version);
+    fs.cpSync(source, installPath, { recursive: true });
+    plugins[id] = [{ scope: 'user', version, installPath }];
+  }
+  write(registry, { version: 2, plugins });
+  write(settings, { enabledPlugins: { ...enabledPlugins, [id]: !['disable', 'uninstall'].includes(action) } });
+} else process.exit(1);
+`;
+  if (process.platform === 'win32') {
+    const { renderNpmCmdShim } = await import('../../packages/cli/dist/src/utils/windows-npm-shim.js');
+    const name = '@anthropic-ai/claude-code';
+    const pkg = path.join(bin, 'node_modules', name);
+    await fs.mkdir(pkg, { recursive: true });
+    await fs.writeFile(path.join(pkg, 'package.json'), JSON.stringify({ name, version: clients.claude.version, bin: { claude: 'cli.js' } }));
+    await fs.writeFile(path.join(pkg, 'cli.js'), script);
+    await fs.writeFile(path.join(bin, 'claude.cmd'), renderNpmCmdShim('node_modules\\@anthropic-ai\\claude-code\\cli.js'));
+  } else await fs.writeFile(path.join(bin, 'claude'), script, { mode: 0o755 });
+}
+
+async function materializeCurrentStagingCatalog(target) {
+  const source = path.join(repoRoot, 'packages/cli/plugins-dist');
+  const manifest = await fs.readFile(path.join(source, 'catalog-manifest.json'));
+  const manifestDigest = `sha256:${createHash('sha256').update(manifest).digest('hex')}`;
+  const workspace = JSON.parse(await fs.readFile(path.join(repoRoot, '.aw-workspace.json'), 'utf8'));
+  const { validateCatalogSnapshotComplete } = await import('../../packages/cli/dist/src/utils/catalog-snapshot.js');
+  await fs.mkdir(target, { mode: 0o700 });
+  for (const name of await fs.readdir(source)) {
+    await fs.cp(path.join(source, name), path.join(target, name), { recursive: true, errorOnExist: true, force: false });
+  }
+  const marker = { schemaVersion: 1, kind: 'catalog', workspaceIdentity: workspace.workspaceIdentity, sourceIdentity: manifestDigest };
+  await fs.writeFile(path.join(target, '.aw-generated.json'), `${JSON.stringify(marker, null, 2)}\n`, { flag: 'wx' });
+  const { snapshotDigest } = await validateCatalogSnapshotComplete(target);
+  return { manifestDigest, activeDigest: snapshotDigest };
+}
+
+test('frozen Catalog helper binds its pinned Git tree and fails closed on digest drift', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-frozen-contract-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const catalogScript = path.join(repoRoot, 'scripts/qualification/plugin-install-latency-catalog.mjs');
+  const hasPinnedCommit = await exec('git', ['cat-file', '-e', `${cloudCatalog.sourceRevision}^{commit}`], { cwd: repoRoot })
+    .then(() => true, () => false);
+  if (hasPinnedCommit) {
+    const { stdout } = await exec('git', ['rev-parse', `${cloudCatalog.sourceRevision}^{tree}`], { cwd: repoRoot });
+    assert.equal(stdout.trim(), cloudCatalog.sourceTree);
+  }
+  const mismatchedBuild = path.join(root, 'mismatched-build');
+  await fs.mkdir(path.join(mismatchedBuild, 'packages/cli/plugins-dist'), { recursive: true });
+  await fs.writeFile(path.join(mismatchedBuild, 'packages/cli/plugins-dist/catalog-manifest.json'), '{"altered":true}\n');
+  const rejectedCatalog = path.join(root, 'rejected-catalog');
+  await assert.rejects(exec(process.execPath, [catalogScript, mismatchedBuild, rejectedCatalog]),
+    /Frozen Catalog manifest digest mismatch/);
+  await assert.rejects(fs.access(rejectedCatalog));
+
+  const currentManifest = await fs.readFile(path.join(repoRoot, 'packages/cli/plugins-dist/catalog-manifest.json'));
+  const currentDigest = `sha256:${createHash('sha256').update(currentManifest).digest('hex')}`;
+  if (currentDigest === cloudCatalog.manifestDigest) {
+    const catalog = path.join(root, 'verified-frozen');
+    const { stdout } = await exec(process.execPath, [catalogScript, repoRoot, catalog]);
+    assert.deepEqual(JSON.parse(stdout), { ...cloudCatalog, catalog });
+  }
+});
+
+test('current staging Catalog supports all paired bundles and a real budgetProfile application', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-staging-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const catalog = path.join(root, 'catalog');
+  const { activeDigest } = await materializeCurrentStagingCatalog(catalog);
+  const { readPluginManifest } = await import('../../packages/cli/dist/src/utils/manifest.js');
+  for (const name of ['human-content', 'frontend-design', 'decision-kit', 'agent-subagent']) {
+    const plugin = await readPluginManifest(path.join(catalog, 'plugins', name), { mode: 'bundle' });
+    assert.equal(plugin.manifest.name, name);
+  }
+  const output = path.join(root, 'config.json');
+  await installFixtureClaude(root);
+  const gitName = process.platform === 'win32' ? 'git.exe' : 'git';
+  const paths = process.env.PATH.split(path.delimiter).filter(path.isAbsolute);
+  const gitBin = (await Promise.all(paths.map(async (dir) =>
+    fs.access(path.join(dir, gitName)).then(() => dir, () => null)))).find(Boolean);
+  assert.ok(gitBin);
+  const env = { ...process.env, PATH: [root, path.dirname(process.execPath), gitBin, ...(process.platform === 'win32'
+    ? [path.join(process.env.SystemRoot, 'System32')] : ['/bin', '/usr/bin'])].join(path.delimiter) };
+  const scenario = { scenario: 'config-apply', targets: ['claude'], plugins: ['agent-subagent'], declarations: 'empty', entry: 'cli' };
+  await exec(process.execPath, [path.join(repoRoot, 'scripts/qualification/plugin-install-latency.mjs'),
+    '--build-root', repoRoot, '--catalog', catalog, '--expected-active-digest', activeDigest, '--output', output,
+    '--target', 'claude', '--plugin', 'agent-subagent', '--scenario', 'config-apply', '--declarations', 'empty'], { env });
+  const report = JSON.parse(await fs.readFile(output, 'utf8'));
+  const context = { scenario, caseName: 'config-apply', host: report.host,
+    arm: { revision: report.buildRevision, artifactDigest: report.buildArtifactDigest, readCap: 4 },
+    plan: { mode: 'paired', activeDigest, clientVersions: { claude: clients.claude.version } } };
+  const { issues } = verifySample(report, context);
+  assert.deepEqual(issues, [], JSON.stringify({ issues, clients: report.measuredClients }));
+  assert.equal(report.completeReceipt.data.effective.values.budgetProfile, 'quality');
+  const [skill] = report.skillOutputs.outputs;
+  assert.notEqual(skill.files['SKILL.md'], report.beforeProfiles[skill.path]);
+  skill.files['SKILL.md'] = report.beforeProfiles[skill.path];
+  assert.deepEqual(verifySample(report, context).issues, ['official/agent-subagent:claude rendered budget profile did not change']);
+});
+
+test('offline paired plan accepts nested independent checkouts and never rewrites builds', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-paired-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const candidate = path.join(root, 'head');
+  const baseline = path.join(candidate, 'baseline');
+  const entry = 'packages/cli/dist/src/index.js';
+  for (const checkout of [candidate, baseline]) {
+    await exec('git', ['clone', '--quiet', '--no-checkout', '--shared', repoRoot, checkout]);
+    for (const name of ['cli', 'plugin-core', 'agent-skill-eval']) {
+      const dir = path.join(checkout, 'packages', name);
+      await fs.mkdir(path.join(dir, 'dist/src'), { recursive: true });
+      await fs.writeFile(path.join(dir, 'package.json'), '{}');
+      await fs.writeFile(path.join(dir, 'dist/src/index.js'), 'export default 1;');
+    }
+    for (const resource of ['packages/cli/authoring/assets', 'packages/plugin-core/schemas']) {
+      await fs.mkdir(path.join(checkout, resource), { recursive: true });
+    }
+  }
+  const plan = async (id, ...args) => {
+    const output = path.join(root, id);
+    await cloud(output, '--plan-only', '--baseline-build-root', baseline, '--build-root', candidate, ...args);
+    return JSON.parse(await fs.readFile(path.join(output, 'plan.json'), 'utf8'));
+  };
+  await assert.rejects(plan('identical'), /identical-build/);
+  await fs.writeFile(path.join(candidate, entry), 'export default 2;');
+  const { plan: { arms, activeDigest }, schedule, caseDetails } = await plan('first');
+  assert.equal(activeDigest, cloudCatalog.activeDigest);
+  assert.deepEqual(Object.keys(arms), ['baseline', 'candidate']);
+  assert.notEqual(arms.baseline.artifactDigest, arms.candidate.artifactDigest);
+  assert.equal(arms.baseline.buildRoot, undefined);
+  assert.deepEqual(caseDetails.batch.targets, ['claude', 'pi', 'codex', 'generic']);
+  assert.equal(caseDetails.batch.plugins.length, 3);
+  assert.deepEqual(caseDetails['config-apply'].plugins, ['agent-subagent']);
+  assert.deepEqual(caseDetails['sync-noop'].plugins, caseDetails.batch.plugins);
+  assert.equal(schedule.length, 30);
+  for (const caseName of ['batch', 'config-apply', 'sync-noop']) {
+    for (let round = 1; round <= 5; round++) {
+      const pair = schedule.filter(step => step.caseName === caseName && step.round === round);
+      assert.deepEqual(pair.map(step => step.name), round % 2 ? ['baseline', 'candidate'] : ['candidate', 'baseline']);
+    }
+  }
+  await fs.writeFile(path.join(candidate, entry), 'export default 3;');
+  const second = await plan('second', '--scenario', 'install');
+  assert.equal(second.schedule.length, 10);
+  assert.deepEqual(second.plan.arms.baseline, arms.baseline);
+  assert.notEqual(second.plan.arms.candidate.artifactDigest, arms.candidate.artifactDigest);
+  assert.equal(await fs.readFile(path.join(candidate, entry), 'utf8'), 'export default 3;');
+  await t.test('rejects a nested build borrowing the enclosing Git checkout', async () => {
+    const nested = path.join(candidate, 'copied-build');
+    await fs.cp(path.join(baseline, 'packages'), path.join(nested, 'packages'), { recursive: true });
+    await assert.rejects(cloud(path.join(root, 'nested'), '--plan-only',
+      '--baseline-build-root', nested, '--build-root', candidate), /not-a-git-checkout-root/);
+  });
+  await t.test('rejects identical build roots', async () => {
+    await assert.rejects(cloud(path.join(root, 'same'), '--plan-only',
+      '--baseline-build-root', candidate, '--build-root', candidate), /identical-build-roots/);
+  });
+});

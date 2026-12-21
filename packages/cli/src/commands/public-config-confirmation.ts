@@ -8,6 +8,7 @@ import {
 } from '../utils/plugin-config-write.js';
 import { commandOnlyCandidatesMatch, prepareConfigSelectionPackages, type ConfigCommandPackageEvidence, type LockedConfigCommandCandidates } from '../utils/plugin-config-command-apply.js';
 import { recoveryHostPermissionEffects } from '../lifecycle/confirmation.js';
+import { resolveWorkContext } from '../intent/work-context.js';
 
 interface ReviewedConfigApply {
   confirmation: Confirmation;
@@ -24,10 +25,23 @@ interface ReviewedConfigApply {
 export async function preparePublicConfigConfirmation(options: ApplyPluginConfigOptions & {
   yes?: boolean;
 }): Promise<ReviewedConfigApply> {
-  options = { ...options, rebuildRuntime: { ...options.rebuildRuntime,
-    catalogReadScope: options.rebuildRuntime?.catalogReadScope ?? new CatalogPreparationReadScope({
-      env: options.env, signal: options.rebuildRuntime?.signal, mutationToken: options.awHomeMutationToken,
-    }) } };
+  const token = options.awHomeMutationToken;
+  const rebuildRuntime: NonNullable<ApplyPluginConfigOptions['rebuildRuntime']> = {
+    ...options.rebuildRuntime, nativeObservationBatch: undefined,
+  };
+  if (token) {
+    const { createLockedRecoveryBatch } = await import('../lifecycle/prepare-operation.js');
+    const work = await resolveWorkContext({ cwd: options.cwd, context: options.context ?? options.scope });
+    const batch = createLockedRecoveryBatch(token, work.projectRoot ?? options.cwd, {
+      ...options.rebuildRuntime, nativeCliRunner: options.nativeCliRunner ?? options.rebuildRuntime?.nativeCliRunner,
+    });
+    onAwHomeMutationRelease(token, () => batch.dispose());
+    rebuildRuntime.nativeObservationBatch = batch;
+  }
+  rebuildRuntime.catalogReadScope ??= new CatalogPreparationReadScope({
+    env: options.env, signal: rebuildRuntime.signal, mutationToken: token,
+  });
+  options = { ...options, rebuildRuntime };
   let selection = options.mutation ? await selectConfigMutationApply(options, options.mutation) : undefined;
   let prepared: PreparedPluginConfigApply | undefined;
   let retained = false;

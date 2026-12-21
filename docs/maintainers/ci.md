@@ -67,6 +67,10 @@ Linux 两片、macOS 两片与 Windows 六片均使用 `packages/cli/scripts/int
 
 `packages/cli/scripts/integration-durations.json` 保存 CI 文件级测试耗时（秒）与来源 run。新增或重命名的文件使用该平台历史耗时的中位数，已删除文件的记录不参与测试发现。通过 `node packages/cli/scripts/refresh-integration-durations.mjs --help` 从 3–5 次完整成功的 CI attempt 刷新数据并核对来源。
 
+可选的 `shardInitialSeconds[平台][分片总数]` 按分片编号从 1 开始依次预留串行尾段的等效文件秒。缺少对应配置时各片从零开始。分片总数使用正整数键，数组长度必须与键一致，每项必须是有限非负数。平台、键或数组无效时，分片和刷新都会报错。刷新脚本保留初值，报告中的分片总秒数与比值计入预留量。
+
+初值按尾段预计墙钟秒数乘以普通集成测试的默认 worker 数估算。暂按每次 `process-lifecycle` 预留 15 秒，Windows 额外的锁和诊断测试及 `command-runtime-config` 合计再预留 15 秒，Linux 的 `role-boundary` 预留 5 秒。由此 Windows 第 6 片为 30 × 1，macOS 第 2 片为 15 × 2，Linux 两片分别为 5 × 4 和 15 × 4。其他片为零。这些预算固定在耗时表中，覆盖 `AW_TEST_WORKERS` 不会自动换算。调整时应核对完整 CI 作业的尾段耗时与实际并发。
+
 Linux 与 macOS 使用相同分片命令（`<index>/2`），job 名分别为 `Linux x64 / Node 24 / integration 1 of 2`、`2 of 2` 与 `darwin arm64 / Node 24 / integration 1 of 2`、`2 of 2`。Windows 分片 6、Linux 分片 2 与 macOS 分片 2 的串行生命周期步骤不参与普通 integration 分片。插件测试仍采用下面的独立算法。
 
 CI 显式设置 `AW_TEST_SHARD_PLATFORM` 为 `win32`、`darwin` 或 `linux`；本地未设置时使用宿主平台。跨平台检查分配时可显式选择对应 profile，这只检查分配，不能代替该平台实际测试。自定义 sequencer 只允许 `--project integration`；不指定分片 config 的本地完整测试入口保持原行为。
@@ -220,7 +224,7 @@ Pi 的成对安装回归在干净 User 和已信任 Project 中，把只含 Inst
 
 原生移除资格逐个检查当前需求、实际文件和外来控制文件。同一份回执确认共享包已停用并保留时，资格还核对原生目标与 neutral 目录均未启用、包目录摘要及每份幸存文件的字节。Codex 的作用域专属角色仍须移除。[移除资格](../../scripts/qualification/native-platform-public-removal.mjs)
 
-跨系统耗时使用独立工作流。可对同仓 PR 添加 `plugin-install-performance` 标签，或手动运行。Linux 在固定 Catalog 就绪后开始测量，Windows 等本次 Windows Job helper 通过资格后开始。首轮固定 4 读／2 写，将 human-content、frontend-design、decision-kit 安装到 Claude、Pi、Codex 和 generic，逐轮核对 12 个目标。各宿主的样本及失败记录上传为 `plugin-install-performance-<runner>`。常规 CI 与发布流程均独立于这项显式资格。[安装性能工作流](../../.github/workflows/plugin-install-performance.yml)
+跨系统耗时使用独立工作流。可对同仓 PR 添加 `plugin-install-performance` 标签，或手动运行（`workflow_dispatch` 支持可选 `baseline_ref` 覆盖基准分支/提交，PR 触发默认取 `github.event.pull_request.base.sha`，手动触发默认取 `main`）。工作流在同一 runner 上分别检出并构建基线臂与候选臂（两臂构建摘要必须不同，绝不就地篡改源码开关），在同一冻结 Catalog 与同一批固定真实客户端下执行 5 轮交错配对实测：Linux 在固定 Catalog 就绪后开始测量，Windows 等本次 Windows Job helper 通过资格后为两臂准备同一已验证 helper 再开始。默认覆盖 3×4 `install`（`human-content`、`frontend-design`、`decision-kit` 安装到 Claude、Pi、Codex 和 generic，逐轮核对 12 个目标）、配对 `config-apply`（`agent-subagent` 的 `budgetProfile` 在 Claude 与 Codex 上应用并核对配置摘要与落盘）与无变更 `sync-noop`（逐项核对 `no-op` 且 `changes` 全为 `none`），并支持 `--plan-only` 离线规划校验。各宿主的样本及失败记录上传为 `plugin-install-performance-<runner>`。常规 CI 与发布流程均独立于这项显式资格。[安装性能工作流](../../.github/workflows/plugin-install-performance.yml)
 
 Linux 和 Windows 运行 `all` 时，在包含 Claude 和 Pi 的作业中传入 `--mixed-native-aw`。该场景复用这两个固定入口，另建一份共用的临时 HOME、AW_HOME 和 Catalog。单条公开 `aw plugin install` 以两个 `--target` 执行同一个 User 插件，要求两个原生登记都在 v2 回执中确认应用。随后重新读取公开 status、两端在工作目录和 neutral 目录的原生登记与版本，并逐字节核对实际 Skill。资格沿用每条公开命令的 60 秒时限和已准备的 Windows Job helper。报告的 `mixedPublicAw` 记录检查、失败原因和清理，任一必需检查失败均影响作业结果。Managed trace 为两个客户端记录原生写入及有限清单查询样本，以在原上限内保留后发的写调用。`nativeInstallIntervals` 单列两个原生 `install` 托管调用的开始、进程启动、完成和开始至完成区间的交集。该区间包含后端处理及清理开销，原生清单、市场登记和启用各有独立事件，交集数值不影响资格通过。
 

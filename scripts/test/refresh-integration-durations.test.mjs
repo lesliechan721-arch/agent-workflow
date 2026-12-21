@@ -59,6 +59,27 @@ function fixtureSamples() {
   return rows;
 }
 
+test('refresh preserves initial seconds and reports the same reserved work as the sequencer', () => {
+  const rows = fixtureSamples();
+  const files = [...new Set(rows.map((row) => row.file))];
+  const shardInitialSeconds = { linux: { 2: [0, 54] } };
+  const { table, report } = refreshIntegrationDurations({
+    run: ['1', '2', '3'], readRuns: () => rows, discoverFiles: () => files, previousTable: { shardInitialSeconds },
+  });
+  assert.deepEqual(table.shardInitialSeconds, shardInitialSeconds);
+  assert.deepEqual(report.linux.shards, [{ files: 9, seconds: 54 }, { files: 0, seconds: 54 }]);
+  assert.equal(report.linux.ratio, 1);
+});
+
+test('refresh rejects malformed initial seconds even for unused topologies', () => {
+  const rows = fixtureSamples();
+  const files = [...new Set(rows.map((row) => row.file))];
+  for (const shardInitialSeconds of [null, [], { typo: { 2: [1, 0] } }, { linux: null }, { linux: [1, 0] },
+    { linux: { 2: [0] } }, { linux: { 1: [-1] } }, { linux: { '02': [0, 1] } }]) {
+    assert.throws(() => calibrateDurations(rows, files, { shardInitialSeconds }), /initial.*seconds/iu);
+  }
+});
+
 test('job speed normalization uses multiple runs and reports discovery gaps without fabricating measurements', () => {
   const rows = fixtureSamples();
   const names = [...new Set(rows.map((row) => row.file))];

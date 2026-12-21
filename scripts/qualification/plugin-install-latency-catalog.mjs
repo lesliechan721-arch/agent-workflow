@@ -3,19 +3,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const sourceRevision = 'c4f82300e5805501210d9ccec450a85ad1b21062';
-const sourceTree = '8bf2da902945ccdf9024d143bd36bb4536df04a9';
+const sourceRevision = 'ea1e15136e3ec3984ee3fad46eb990925c2fe840';
+const sourceTree = 'a95aec3f403b0a63a7709b0e6d23afe3fa4f0154';
 export const cloudCatalog = {
   sourceRevision, sourceTree,
-  activeDigest: 'sha256:080e893b60154de1e97b232462e72c8c3fcd6c0abfc891dcf9085c43b142547b',
-  manifestDigest: 'sha256:514c4a3680b9696e03bba255c1c9bee7e253f755bcb220acded55b106fe11b9a',
+  activeDigest: 'sha256:59a641e95fe222c5a1ca19ae79ccd151aaee62254deff5794a23d149f7bdcadd',
+  manifestDigest: 'sha256:b14af9d58486ac79c5b56118b74bf972c9c2acf344fde584b8ffadbd44ab82c0',
 };
-// The historical macOS staging embedded a temporary module label in one
-// esbuild output. Each frozen transport has a known manifest and full digest.
-const frozenDigests = new Map([
-  [cloudCatalog.manifestDigest, cloudCatalog.activeDigest],
-  ['sha256:b9c2ed0265546392fad4298f73727d0fbb15c5f1e6c8969e7654db8e9409796c', 'sha256:af14b402662c99e2f6fac595c4b736f6c17f9d89881e3c28d4c2badc85e12471'],
-]);
 
 async function main() {
   const [buildRoot, destination, ...extra] = process.argv.slice(2);
@@ -28,8 +22,8 @@ async function main() {
   const target = path.resolve(destination);
   const manifest = await fs.readFile(path.join(source, 'catalog-manifest.json'));
   const manifestDigest = `sha256:${createHash('sha256').update(manifest).digest('hex')}`;
-  const activeDigest = frozenDigests.get(manifestDigest);
-  if (!activeDigest) throw new Error(`Frozen Catalog manifest digest mismatch. Got ${manifestDigest}.`);
+  const { activeDigest } = cloudCatalog;
+  if (manifestDigest !== cloudCatalog.manifestDigest) throw new Error(`Frozen Catalog manifest digest mismatch. Got ${manifestDigest}.`);
   const workspace = JSON.parse(await fs.readFile(path.resolve(buildRoot, '.aw-workspace.json'), 'utf8'));
   const { validateCatalogSnapshotComplete } = await import(pathToFileURL(path.resolve(buildRoot, 'packages/cli/dist/src/utils/catalog-snapshot.js')));
   await fs.mkdir(target, { mode: 0o700 });

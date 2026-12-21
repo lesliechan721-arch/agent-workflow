@@ -74,7 +74,7 @@ export interface PreparedPlatformTarget {
   privatePackage?: { prepare(): Promise<void>; dispose(): Promise<void> };
   verify(batch?: NativeObservationBatch): Promise<void>;
   canVerifyAtExecution(): boolean;
-  canSettleWithoutWrites?(): Promise<boolean>;
+  canSettleWithoutWrites?(managedCommandsApplied?: boolean): Promise<boolean>;
   readonly combinedPostRenderSeal?: boolean;
   hasCurrentNoWriteSettlement?(): boolean;
   execute(options?: { verifyBeforeExecution?: true; managedCommandsApplied?: true;
@@ -1119,6 +1119,12 @@ export class PlatformRebuildSession {
     const verify = async () => {
       const batch = this.rejectedTargets.has(key) ? undefined : input.observationBatch ?? this.context.nativeObservationBatch;
       const epoch = batch?.writeEpoch;
+      if (target.platformDeployment?.combinedPostRenderSeal) {
+        await Promise.resolve().then(() => this.context.debugLogger.log({
+          type: 'native.seal.combined', level: 'debug', target: 'debugLog',
+          data: { platform: input.platform, reason: 'exclusivePostRender' },
+        })).catch(() => undefined);
+      }
       for (const check of [...baselineChecks]) await check(batch);
       if (verifyInitial) await verifyInitial();
       else await target.platformDeployment?.verify(batch);
@@ -1322,7 +1328,7 @@ export class PlatformRebuildSession {
         ? await scopedPermissionPath(ctx, input.platform, entry.binding.scope, hostEntry && hostEntry.kind !== 'generic' ? hostEntry.configRoot : undefined)
         : undefined;
       const policyKey = hostPolicyPath || input.platform === 'codex' || input.platform === 'claude'
-        ? await getInvocationPolicyPhysicalKey(ctx, entry.binding) : undefined;
+        ? await getInvocationPolicyPhysicalKey(ctx, entry.binding, entry.layout) : undefined;
       const expected = mergeExpectedComponentSets(units.map((unit) => unit.prepared.expected));
       const currentComponents = [deploymentPackageComponent(entry.binding, entry.layout),
         ...projections.flatMap((projection) => projection.supplements.map((contribution) => contributionComponent(entry.binding, contribution,
@@ -1860,6 +1866,7 @@ export class PlatformRebuildSession {
       if (!batch && locked && writesOutsideDriver) {
         // Keep the independent F1 gate before every possible package write.
         locked.refreshExecutionInspection(input.platform);
+        locked.markExecutionInspectionDirty(input.platform);
       }
       const kind = !batch && locked ? 'execution' : 'seal';
       const proof = kind === 'execution' && locked ? {
@@ -1956,7 +1963,7 @@ export class PlatformRebuildSession {
         },
       } : undefined;
     target.platformDeployment = { deployments, plans, blockedReceipts, cleanupResults, privatePackage, combinedPostRenderSeal,
-      canVerifyAtExecution, canSettleWithoutWrites: () => canSettleWithoutWrites(),
+      canVerifyAtExecution, canSettleWithoutWrites,
       hasCurrentNoWriteSettlement: () => currentVerification(noWriteSettlement),
       verify,
       postcheck: async (receipts, options) => {
@@ -2090,8 +2097,11 @@ export class PlatformRebuildSession {
           // preflight error classification. Only this call can consume success.
           const removingPlan = deployments[0]!.plan.operation === 'remove' || deployments[0]!.plan.operation === 'cleanup';
           if (input.platform !== 'codex' || removingPlan) {
-            lockedBatch()?.refreshExecutionInspection(input.platform);
-            await verifyChecks(checks.values(), lockedBatch(), 'execution');
+            const batch = lockedBatch();
+            if (removingPlan) batch?.refreshExecutionInspection(input.platform);
+            else batch?.refreshExecutionInspectionIfDirty(input.platform);
+            batch?.markExecutionInspectionDirty(input.platform);
+            await verifyChecks(checks.values(), batch, 'execution');
             verifiedPlan = deployments[0]!.plan;
           }
         }
@@ -2179,8 +2189,10 @@ export class PlatformRebuildSession {
               const verified = verifiedPlan === plan;
               verifiedPlan = undefined;
               if (verified) return true;
-              lockedBatch()?.refreshExecutionInspection(input.platform);
-              const evidence = await checks.get(plan.binding.id)!(lockedBatch(), 'execution');
+              const batch = lockedBatch();
+              batch?.refreshExecutionInspectionIfDirty(input.platform);
+              batch?.markExecutionInspectionDirty(input.platform);
+              const evidence = await checks.get(plan.binding.id)!(batch, 'execution');
               if (evidence !== true) return evidence;
               return await this.verifyMarketplace(plan) || 'marketplaceChanged';
             },
@@ -2312,7 +2324,9 @@ export class PlatformRebuildSession {
               // Copilot's retained removal and marketplace-timeout recovery
               // compare two independent post-write observations.
               if (prepared.plan.binding.route === 'copilot-marketplace') {
-                lockedBatch()?.refreshExecutionInspection(input.platform);
+                const batch = lockedBatch();
+                batch?.refreshExecutionInspection(input.platform);
+                batch?.markExecutionInspectionDirty(input.platform);
               }
               for (const [bindingId, check] of this.mutableChecks) if (check.physicalKey === prepared.plan.binding.physicalKey) {
                 const { observation: fresh, verifiedSupplementIds } = await check.rebase(bindingId === receipt.bindingId ? writtenFiles : undefined);

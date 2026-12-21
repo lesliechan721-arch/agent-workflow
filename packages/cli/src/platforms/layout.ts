@@ -196,7 +196,7 @@ export async function resolveDeployments(ctx: ReadContext, request: ResolveReque
   request = { ...request, scope: request.scope.kind === 'project'
     ? { kind: 'project', projectRoot: await canonicalNamespaceRoot(request.scope.projectRoot) } : { kind: 'user' } };
   const result: Resolution = { bindings: [], renderUnits: [], exclusions: [], diagnostics: [] };
-  const bindings = new Map<string, DeploymentBinding>();
+  const bindings = new Map<string, { binding: DeploymentBinding; layout?: DeploymentLayout }>();
   const userAntigravityCli = request.discovery.platform === 'antigravity' && request.scope.kind === 'user'
     ? selectNativeProduct(request.discovery.installations) : undefined;
   for (const product of request.discovery.installations) {
@@ -227,8 +227,9 @@ export async function resolveDeployments(ctx: ReadContext, request: ResolveReque
     binding.id = identityDigest({ sourceIdentity: request.plugin.sourceIdentity, pluginId: request.plugin.pluginId, platform: binding.platform,
       scope: request.scope, route: binding.route, physicalKey: binding.physicalKey });
     const previous = bindings.get(binding.id);
-    if (previous) previous.consumers.push(product);
-    else bindings.set(binding.id, binding);
+    // Render units share the binding's consumer array. The first product owns the layout.
+    if (previous) previous.binding.consumers.push(product);
+    else bindings.set(binding.id, { binding, layout });
   }
   if (request.operation === 'remove' || request.operation === 'cleanup') for (const candidate of request.recoveryCandidates) {
     const binding = candidate.binding;
@@ -237,11 +238,11 @@ export async function resolveDeployments(ctx: ReadContext, request: ResolveReque
     if (candidate.evidence !== 'verified' || binding.plugin.sourceIdentity !== request.plugin.sourceIdentity || binding.plugin.pluginId !== request.plugin.pluginId
       || binding.platform !== request.discovery.platform || identityDigest(binding.scope) !== identityDigest(request.scope)
       || binding.physicalKey !== candidateKey) continue;
-    if (!bindings.has(binding.id)) bindings.set(binding.id, binding);
+    if (!bindings.has(binding.id)) bindings.set(binding.id, { binding });
   }
-  for (const binding of bindings.values()) {
+  for (const { binding, layout: resolved } of bindings.values()) {
     let layout: DeploymentLayout;
-    try { layout = await getDeploymentLayout(ctx, binding); } catch {
+    try { layout = resolved ?? await getDeploymentLayout(ctx, binding); } catch {
       result.exclusions.push({ productId: null, reasonCode: 'deploymentLayoutUnconfirmed' });
       continue;
     }
@@ -303,8 +304,8 @@ export async function getInvocationPolicyPath(ctx: ReadContext, binding: Deploym
 }
 
 /** Invocation policy is a scope-local host contribution, independent of shared package bytes. */
-export async function getInvocationPolicyPhysicalKey(ctx: ReadContext, binding: DeploymentBinding): Promise<string> {
-  const layout = await getDeploymentLayout(ctx, binding);
+export async function getInvocationPolicyPhysicalKey(ctx: ReadContext, binding: DeploymentBinding, existingLayout?: DeploymentLayout): Promise<string> {
+  const layout = existingLayout ?? await getDeploymentLayout(ctx, binding);
   const destination = await getInvocationPolicyPath(ctx, binding, layout);
   // Keep previously issued Claude owner identities valid.
   const namespaceRoot = isPermissionHost(binding.platform) ? destination

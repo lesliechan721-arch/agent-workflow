@@ -18,6 +18,7 @@ import {
   recoverCatalogGenerationStateAndActivate,
   repairCatalogSourceGeneration,
   syncCatalogSourceGeneration,
+  withCatalogSourceCandidate,
 } from '../../src/utils/catalog-generation-service.js';
 import type { CatalogGenerationCandidateEvidence, GitCatalogSource } from '../../src/types.js';
 import {
@@ -1046,10 +1047,10 @@ describe('Catalog Active store and state', () => {
     expect(stages.filter((stage) => stage === 'catalog.transport.storeScan')).toHaveLength(1);
     expect(stages.filter((stage) => stage === 'catalog.transport.validate')).toHaveLength(1);
     await fs.writeFile(trace, '');
-    await mutationLock.withAwHomeMutationLock({ env, action: async (token) => {
-      expect(await activateCatalogSourceGeneration({ ...sync, token })).toMatchObject({ outcome: 'unchanged' });
+    await mutationLock.withAwHomeMutationLock({ env, action: async () => {
+      await expect(activateCatalogSourceGeneration(sync)).rejects.toThrow(/AW_HOME mutation lock/u);
     } });
-    expect(await readCommands()).toEqual(['init', 'fetch']);
+    expect(await readCommands()).toEqual([]);
   });
 
   it.each(['annotated tag', 'fixed commit', 'bundle', 'SHA-256'])('keeps direct fetch for %s on sync', async (kind) => {
@@ -2441,5 +2442,140 @@ describe('Catalog Active store and state', () => {
         expect.objectContaining({ pluginId: 'team/fragment-consumer' }),
       ]),
     });
+  });
+
+  it('reuses a prepared candidate on activation with a single Git fetch and logs reuse event', async () => {
+    const { source, env, options } = await arrangeGitCatalog();
+    const trace = fixturePath('prepared-reuse.trace');
+    const events: Array<{ type: string; data?: Record<string, unknown> }> = [];
+    const debugLogger: DebugLogger = {
+      log(event) {
+        events.push({ type: event.type, data: event.data as Record<string, unknown> | undefined });
+      },
+    };
+    const tracedEnv = { ...env, GIT_TRACE: trace };
+    const config = await readCatalogSourcesConfigSnapshot(tracedEnv);
+
+    const activated = await withCatalogSourceCandidate({
+      sourceId: source.id,
+      cliVersion: options.cliVersion,
+      env: tracedEnv,
+      runtime: { debugLogger },
+    }, async (prepared) => activateCatalogSourceGeneration({
+      sourceId: source.id,
+      cliVersion: options.cliVersion,
+      cwd: options.cwd,
+      expectedCandidate: prepared.candidate,
+      expectedActive: null,
+      expectedConfigDigest: config.digest,
+      preparedCandidate: prepared,
+      impactConfirmed: true,
+      env: tracedEnv,
+      runtime: { debugLogger },
+    }));
+
+    expect(activated.outcome).toBe('activated');
+    expect(activated.activeChanged).toBe(true);
+    const traceText = await fs.readFile(trace, 'utf8');
+    expect(traceText.match(/built-in: git fetch /gu) ?? []).toHaveLength(1);
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'catalog.activate.reusePrepared',
+      data: expect.objectContaining({ sourceId: source.id }),
+    }));
+  });
+
+  it('re-verifies prepared candidate transport integrity outside the lock after an opaque script and rejects tampering', async () => {
+    const { source, env, options } = await arrangeGitCatalog();
+    const events: Array<{ type: string; data?: Record<string, unknown> }> = [];
+    const debugLogger: DebugLogger = {
+      log(event) {
+        events.push({ type: event.type, data: event.data as Record<string, unknown> | undefined });
+      },
+    };
+    const config = await readCatalogSourcesConfigSnapshot(env);
+    let scriptRan = false;
+
+    await withCatalogSourceCandidate({
+      sourceId: source.id,
+      cliVersion: options.cliVersion,
+      env,
+      runtime: { debugLogger },
+      opaqueScriptRan: () => scriptRan,
+    }, async (prepared) => {
+      scriptRan = true;
+      await fs.writeFile(path.join(prepared.resolution.rootDir, 'tampered.txt'), 'injected by opaque script\n');
+      await expect(activateCatalogSourceGeneration({
+        sourceId: source.id,
+        cliVersion: options.cliVersion,
+        cwd: options.cwd,
+        expectedCandidate: prepared.candidate,
+        expectedActive: null,
+        expectedConfigDigest: config.digest,
+        preparedCandidate: prepared,
+        impactConfirmed: true,
+        env,
+        runtime: { debugLogger },
+      })).rejects.toMatchObject({ code: 'catalogGenerationIdentityMismatch' });
+    });
+
+    expect((await readCatalogGenerationState(env)).sources[source.id]?.active).toBeUndefined();
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'catalog.activate.reverifyAfterScript',
+      data: expect.objectContaining({ sourceId: source.id }),
+    }));
+  });
+
+  it('rejects prepared candidate activation with catalogGenerationReviewStale when concurrent config drift occurs out-of-lock', async () => {
+    const { source, env, options } = await arrangeGitCatalog();
+    const events: Array<{ type: string; data?: Record<string, unknown> }> = [];
+    const debugLogger: DebugLogger = {
+      log(event) {
+        events.push({ type: event.type, data: event.data as Record<string, unknown> | undefined });
+      },
+    };
+    const config = await readCatalogSourcesConfigSnapshot(env);
+
+    await withCatalogSourceCandidate({
+      sourceId: source.id,
+      cliVersion: options.cliVersion,
+      env,
+      runtime: { debugLogger },
+    }, async (prepared) => {
+      await mutationLock.withAwHomeMutationLock({
+        env,
+        action: async () => {
+          const current = await readCatalogSourcesConfigSnapshot(env);
+          await replaceCatalogSourcesConfig({
+            config: {
+              ...current.config,
+              sources: [
+                ...current.config.sources,
+                { id: 'concurrent', type: 'path', primary: false, path: fixturePath('other-source') },
+              ],
+            },
+            expectedDigest: current.digest,
+            env,
+          });
+        },
+      });
+      await expect(activateCatalogSourceGeneration({
+        sourceId: source.id,
+        cliVersion: options.cliVersion,
+        cwd: options.cwd,
+        expectedCandidate: prepared.candidate,
+        expectedActive: null,
+        expectedConfigDigest: config.digest,
+        preparedCandidate: prepared,
+        impactConfirmed: true,
+        env,
+        runtime: { debugLogger },
+      })).rejects.toMatchObject({ code: 'catalogGenerationReviewStale' });
+    });
+
+    expect((await readCatalogGenerationState(env)).sources[source.id]?.active).toBeUndefined();
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'catalog.activate.stale',
+      data: expect.objectContaining({ sourceId: source.id }),
+    }));
   });
 });

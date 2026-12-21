@@ -6,6 +6,11 @@
     "50632763957@1",
     "50640861294@1"
   ],
+  "shardInitialSeconds": {
+    "win32": { "6": [0, 0, 0, 0, 0, 30] },
+    "darwin": { "2": [0, 30] },
+    "linux": { "2": [20, 60] }
+  },
   "seconds": {
     "win32": {
       "tests/integration/agent-reference-install.test.ts": 8.686,
