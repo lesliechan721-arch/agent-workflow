@@ -55,6 +55,11 @@ const PROFILES = {
     cfg: 'SubagentLifecycleRecovery.cfg',
     description: 'NoStaleSupersededTurnRecovery across Turn 1 -> Turn 2 invalidation crash windows',
   },
+  'lifecycle-observe': {
+    tla: 'SubagentLifecycle.tla',
+    cfg: 'SubagentLifecycleObserve.cfg',
+    description: 'Two-step owner.json -> final.json observation refresh & stopRun concurrent expiry cleanup',
+  },
 };
 
 const DEFAULT_ALL_PROFILES = [
@@ -64,13 +69,14 @@ const DEFAULT_ALL_PROFILES = [
   'comm-wakeup',
   'lifecycle-core',
   'lifecycle-recovery',
+  'lifecycle-observe',
 ];
 
 function printHelp() {
   process.stdout.write(`Usage: node .agents/skills/verify-formal-subagent-v8/scripts/run-tlc.mjs [options]
 
 Options:
-  --profile <all|comm-delivery-none|comm-delivery-in-turn|comm-delivery-turn-boundary|comm-wakeup|lifecycle-core|lifecycle-recovery>
+  --profile <all|comm-delivery-none|comm-delivery-in-turn|comm-delivery-turn-boundary|comm-wakeup|lifecycle-core|lifecycle-recovery|lifecycle-observe>
                                    Profile to run (default: all)
   --format <text|json>             Output format (default: text)
   --tla <path>                     Override TLA+ spec path (requires single profile)

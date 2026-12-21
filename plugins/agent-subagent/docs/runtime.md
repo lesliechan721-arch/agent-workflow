@@ -116,7 +116,7 @@ Codex、Claude Code 与内建 ACP（含 `agy` 等 9 预设）均使用每次执�
 
 `stop` 写入 `stop.json` 并在 30 秒窗口内等待 worker 与本地所属进程树退出；未确认停止时返回 `local_stopped=false`、`code=localStopUnconfirmed`（`exit=1`），重试 `stop` 即可，绝不将超时伪报为 `cancelled`。worker 失联时仅按已登记 PID、启动身份与归属 token 清理剩余所属进程。
 
-**worker 失联且未写入 `final.json`**：`wait`/`read`/`stop` 确认原 worker 不再存活且无 `final.json` 时，先固定一次 `terminalAt`，再由父侧原子写入一次 `final.json`（`state: "unknown"`, `code: "workerLost"`），并如实保留已落盘的 `answer.md`（`answerKind: "complete"`）或 `draft.md`（`answerKind: "draft"`）路径与字节数，绝不用空文本覆盖已有草稿或正文；开启通信时将遗留 `outbox/` 按 `queued`→`notSubmitted`、`writing`→`unknown` 结算入 `gaps/`。
+**worker 失联且未写入 `final.json`**：`wait` 与 `run --wait` 保持只读，确认原 worker 不再存活且无 `final.json` 时仅在回执中合成 `state: "unknown"`、`code: "workerLost"`（不写盘）；`read`/`stop`/`send`/`run --resume` 等非只读观察则先固定一次 `terminalAt`，再由父侧原子写入一次 `final.json`（`state: "unknown"`, `code: "workerLost"`），并如实保留已落盘的 `answer.md`（`answerKind: "complete"`）或 `draft.md`（`answerKind: "draft"`）路径与字节数，绝不用空文本覆盖已有草稿或正文；开启通信时将遗留 `outbox/` 按 `queued`→`notSubmitted`、`writing`→`unknown` 结算入 `gaps/`。
 
 ## 平台绑定与自省
 

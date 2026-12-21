@@ -2,27 +2,34 @@
 (*
   Faithful formal model of the Agent Subagent Adapter v8 turn-superseding,
   durable answer/draft/binding/recovery persistence, post-answer fault
-  preservation, stop confirmation, and run --resume exclusion protocol:
+  preservation, two-step finalization (owner.json -> final.json -> exit),
+  two-step terminal observation (openRun owner.json -> observeRun final.json
+  & conditional refreshOwner / allowExpired post-exit readFinal), stopRun
+  concurrent expiry cleanup boundary, and run --resume exclusion protocol:
     - plugins/agent-subagent/commands/scripts/worker.mjs
       (saveBinding, invalidateSupersededTurn, saveAnswer, saveDraft,
        acceptEvent [binding/draft/answer/delivery/result], stopOwnedTree,
-       result downgrade & final.json publication)
+       result downgrade & two-step owner.json -> final.json -> exit)
     - plugins/agent-subagent/commands/scripts/runtime/store.mjs
-      (readExecutionAnswer, saveRecovery, observeRun workerLost,
-       confirmedTreeStopped)
+      (confirmedTreeStopped, refreshOwner, needsOwnerRefresh, fixLostTime,
+       readExecutionAnswer, saveRecovery, observeRun)
     - plugins/agent-subagent/commands/scripts/runtime/commands.mjs
-      (runTask --resume gate, recoverRun, stopRun)
+      (runTask --resume gate, recoverRun, stopRun with allowExpired: true)
 *)
 
 EXTENDS Integers, FiniteSets, Sequences, TLC
 
 CONSTANTS
-  Recoverers,    \* Finite set of symmetric concurrent read --recover callers, e.g. {r1, r2}
-  MaxCrashes     \* Max worker SIGKILL crashes (e.g. 1)
+  Recoverers,          \* Finite set of symmetric concurrent read --recover callers, e.g. {r1, r2} or {}
+  MaxCrashes,          \* Max worker SIGKILL crashes (e.g. 1)
+  EnableObserveAndStop \* BOOLEAN: TRUE enables full two-step observeRun + stopRun expiry protocol
 
 Symmetry == Permutations(Recoverers)
 
 Turns == {1, 2}
+
+\* commands.mjs:416,430,438: all observeRun calls in stopRun pass { allowExpired: true }
+StopObserveAllowExpired == TRUE
 
 VARIABLES
   \* ---- Ground truth for Execution 1 (OS & backend) ----
@@ -36,6 +43,8 @@ VARIABLES
 
   \* ---- Execution 1 disk files ----
   ownerLocalStopped,   \* BOOLEAN: owner.json.localTreeStopped
+  ownerTerminalSet,    \* BOOLEAN: owner.json.terminalAt !== null
+  ownerExpired,        \* BOOLEAN: expired(owner.json, now)
   bindingSession,      \* BOOLEAN: binding.json.sessionId present
   bindingTurn,         \* 0 | 1 | 2: binding.json.turnId (0 = undefined)
   bindingRecoverable,  \* BOOLEAN: binding.json.recoverable
@@ -52,41 +61,86 @@ VARIABLES
 
   \* ---- Worker & caller control state ----
   wPc,                 \* "turn1" | "inv_clear_binding" | "inv_unlink" | "inv_rebind2"
-                       \* | "turn2" | "closing" | "stopping_tree" | "write_final"
-                       \* | "done" | "crashed"
+                       \* | "turn2" | "stopping_tree" | "write_owner" | "write_final_file"
+                       \* | "exiting" | "done" | "crashed"
   invMode,             \* "none" | "clear" (delivery unbound) | "rebind2" (binding(turnId=2))
   recPc,               \* [Recoverers -> {"idle", "queried", "wrote_body", "done"}]
   recTargetTurn,       \* [Recoverers -> 0..2]
   e2Started,           \* BOOLEAN: resumed Execution 2 launched
   crashesLeft,         \* 0..MaxCrashes
 
+  \* ---- Two-step openRun -> observeRun reader (store.mjs:573-625) ----
+  obsPc,               \* "idle" | "opened" | "check_alive" | "refresh1"
+                       \* | "fix_lost" | "read_final2" | "refresh2"
+  obsAllowExp,         \* BOOLEAN: observeRun({ allowExpired })
+  obsReadOnly,         \* BOOLEAN: observeRun({ readOnly }) (bound on entering fix_lost, exact bisimulation)
+  obsTerminalSet,      \* BOOLEAN: cached meta.terminalAt !== null from openRun / refresh
+  obsLocalStopped,     \* BOOLEAN: cached meta.localTreeStopped from openRun / refresh
+  obsExpired,          \* BOOLEAN: cached expired(meta) from openRun / refresh
+
+  \* ---- Multi-step stopRun caller (commands.mjs:407-456) ----
+  stopPc,              \* "idle" | "opened" | "loop" | "cleanup"
+  stopHasResult,       \* BOOLEAN: run.result !== null
+  stopMetaExp,         \* BOOLEAN: expired(run.meta)
+  stopMetaLocalStopped,\* BOOLEAN: run.meta.localTreeStopped
+  stopSawAlive,        \* BOOLEAN: alive observed at commands.mjs:434
+
   \* ---- Ghost observers ----
   invalidatedForTurn2, \* BOOLEAN: Turn 1 answer/draft was unlinked because Turn 2 superseded Turn 1
   everLiveAnswerCurr,  \* BOOLEAN: current backendTurn published live answer.md
-  everCompleteCurr     \* BOOLEAN: current backendTurn ever had EffectiveAnswer.kind = "complete"
+  everCompleteCurr,    \* BOOLEAN: current backendTurn ever had EffectiveAnswer.kind = "complete"
+  staleTerminalOwnerRead,          \* BOOLEAN: observeRun returned stale/expired terminal owner metadata
+  missedPublishedFinalOnAllowExp,  \* BOOLEAN: allowExpired post-exit readFinal skipped published final.json
+  stopAbortedExpired,              \* BOOLEAN: stopRun threw runExpired while worker or tree remained alive
+  stopFalseConfirmed               \* BOOLEAN: stopRun returned local_stopped=true while worker or tree alive
 
 vars == <<
   e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
   faultOccurred, stopRequested, workerStoppedTree,
-  ownerLocalStopped, bindingSession, bindingTurn, bindingRecoverable,
+  ownerLocalStopped, ownerTerminalSet, ownerExpired,
+  bindingSession, bindingTurn, bindingRecoverable,
   answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
   finalState, finalAnswerKind, finalLocalStopped, stopFile,
   wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
-  invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr
+  obsPc, obsAllowExp, obsReadOnly, obsTerminalSet, obsLocalStopped, obsExpired,
+  stopPc, stopHasResult, stopMetaExp, stopMetaLocalStopped, stopSawAlive,
+  invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr,
+  staleTerminalOwnerRead, missedPublishedFinalOnAllowExp,
+  stopAbortedExpired, stopFalseConfirmed
 >>
 
-\* store.mjs:480-493 readExecutionAnswer priority: answer.md > (recovered.md + recovery.json) > draft.md > missing
+obsVars == <<obsPc, obsAllowExp, obsReadOnly, obsTerminalSet, obsLocalStopped, obsExpired>>
+stopVars == <<stopPc, stopHasResult, stopMetaExp, stopMetaLocalStopped, stopSawAlive>>
+ghostOwnerVars == <<staleTerminalOwnerRead, missedPublishedFinalOnAllowExp, stopAbortedExpired, stopFalseConfirmed>>
+
+ClearObs ==
+  /\ obsPc' = "idle"
+  /\ obsAllowExp' = FALSE
+  /\ obsReadOnly' = FALSE
+  /\ obsTerminalSet' = FALSE
+  /\ obsLocalStopped' = FALSE
+  /\ obsExpired' = FALSE
+
+ClearStop ==
+  /\ stopPc' = "idle"
+  /\ stopHasResult' = FALSE
+  /\ stopMetaExp' = FALSE
+  /\ stopMetaLocalStopped' = FALSE
+  /\ stopSawAlive' = FALSE
+
+\* store.mjs:388-390 needsOwnerRefresh(meta, result)
+NeedsOwnerRefresh(metaTermSet, metaLocalStopped, resLocalStopped) ==
+  (~metaTermSet) \/ (resLocalStopped /\ ~metaLocalStopped)
+
+\* store.mjs:489-502 readExecutionAnswer priority: answer.md > (recovered.md + recovery.json) > draft.md > missing
 EffectiveAnswerKind ==
   IF answerFile # 0 THEN "complete"
   ELSE IF recBodyPresent /\ recMetaPresent THEN "complete"
   ELSE IF draftFile # 0 THEN "draft"
   ELSE "missing"
 
-EffectiveAnswerSource ==
-  IF answerFile # 0 THEN "live"
-  ELSE IF recBodyPresent /\ recMetaPresent THEN "recovered"
-  ELSE IF draftFile # 0 THEN "live"
-  ELSE "none"
+LiveAnswerKind ==
+  IF answerFile # 0 THEN "complete" ELSE IF draftFile # 0 THEN "draft" ELSE "missing"
 
 Init ==
   /\ e1WorkerAlive = TRUE
@@ -97,6 +151,8 @@ Init ==
   /\ stopRequested = FALSE
   /\ workerStoppedTree = FALSE
   /\ ownerLocalStopped = FALSE
+  /\ ownerTerminalSet = FALSE
+  /\ ownerExpired = FALSE
   /\ bindingSession = TRUE
   /\ bindingTurn = 1
   /\ bindingRecoverable = TRUE
@@ -116,13 +172,27 @@ Init ==
   /\ recTargetTurn = [r \in Recoverers |-> 0]
   /\ e2Started = FALSE
   /\ crashesLeft = MaxCrashes
+  /\ obsPc = "idle"
+  /\ obsAllowExp = FALSE
+  /\ obsReadOnly = FALSE
+  /\ obsTerminalSet = FALSE
+  /\ obsLocalStopped = FALSE
+  /\ obsExpired = FALSE
+  /\ stopPc = "idle"
+  /\ stopHasResult = FALSE
+  /\ stopMetaExp = FALSE
+  /\ stopMetaLocalStopped = FALSE
+  /\ stopSawAlive = FALSE
   /\ invalidatedForTurn2 = FALSE
   /\ everLiveAnswerCurr = FALSE
   /\ everCompleteCurr = FALSE
+  /\ staleTerminalOwnerRead = FALSE
+  /\ missedPublishedFinalOnAllowExp = FALSE
+  /\ stopAbortedExpired = FALSE
+  /\ stopFalseConfirmed = FALSE
 
 (* ==================== 1. BACKEND & WORKER NORMAL TURN EXECUTION ==================== *)
 
-\* Backend produces draft or complete text for the active turn
 BackendProduceTurnOutcome(t, outcome) ==
   /\ e1TreeAlive
   /\ t = backendTurn
@@ -131,13 +201,14 @@ BackendProduceTurnOutcome(t, outcome) ==
   /\ backendAnswer' = [backendAnswer EXCEPT ![t] = outcome]
   /\ UNCHANGED <<
        e1WorkerAlive, e1TreeAlive, backendTurn, faultOccurred, stopRequested, workerStoppedTree,
-       ownerLocalStopped, bindingSession, bindingTurn, bindingRecoverable,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
        answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
        finalState, finalAnswerKind, finalLocalStopped, stopFile,
        wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
-       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
+       obsVars, stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* worker.mjs:277-286 saveDraft: writes draft.md without touching answer.md
 WorkerSaveDraft ==
   /\ e1WorkerAlive /\ wPc \in {"turn1", "turn2"}
   /\ LET t == IF wPc = "turn1" THEN 1 ELSE 2
@@ -147,13 +218,14 @@ WorkerSaveDraft ==
   /\ UNCHANGED <<
        e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
        faultOccurred, stopRequested, workerStoppedTree,
-       ownerLocalStopped, bindingSession, bindingTurn, bindingRecoverable,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
        answerFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
        finalState, finalAnswerKind, finalLocalStopped, stopFile,
        wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
-       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
+       obsVars, stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* worker.mjs:259-276 saveAnswer: atomically publishes answer.md for current turn
 WorkerSaveAnswer ==
   /\ e1WorkerAlive /\ wPc \in {"turn1", "turn2"}
   /\ LET t == IF wPc = "turn1" THEN 1 ELSE 2
@@ -165,16 +237,16 @@ WorkerSaveAnswer ==
   /\ UNCHANGED <<
        e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
        faultOccurred, stopRequested, workerStoppedTree,
-       ownerLocalStopped, bindingSession, bindingTurn, bindingRecoverable,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
        draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
        finalState, finalAnswerKind, finalLocalStopped, stopFile,
        wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
-       invalidatedForTurn2>>
+       obsVars, stopVars,
+       invalidatedForTurn2, ghostOwnerVars>>
 
 (* ==================== 2. TURN 1 -> TURN 2 SUPERSEDING (worker.mjs:201-224, 289-349) ==================== *)
 
-\* Path A (worker.mjs:341-349): unbound delivery(submitted) after Turn 1 had complete answer
-\* calls invalidateSupersededTurn({ clearTurnId: true })
 StartTurn2UnboundDelivery ==
   /\ e1WorkerAlive /\ e1TreeAlive /\ wPc = "turn1"
   /\ answerFile = 1
@@ -185,13 +257,13 @@ StartTurn2UnboundDelivery ==
   /\ everCompleteCurr' = FALSE
   /\ UNCHANGED <<
        e1WorkerAlive, e1TreeAlive, backendAnswer, faultOccurred, stopRequested, workerStoppedTree,
-       ownerLocalStopped, bindingSession, bindingTurn, bindingRecoverable,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
        answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
        finalState, finalAnswerKind, finalLocalStopped, stopFile,
-       recPc, recTargetTurn, e2Started, crashesLeft, invalidatedForTurn2>>
+       recPc, recTargetTurn, e2Started, crashesLeft,
+       obsVars, stopVars, invalidatedForTurn2, ghostOwnerVars>>
 
-\* Path B (worker.mjs:289-301): binding({ turnId: 2 }) when binding.turnId = 1
-\* calls invalidateSupersededTurn({ clearTurnId: true, clearTurnBaseline: true }), then saveBinding({ turnId: 2 })
 StartTurn2BindingFrame ==
   /\ e1WorkerAlive /\ e1TreeAlive /\ wPc = "turn1"
   /\ bindingTurn = 1
@@ -203,12 +275,13 @@ StartTurn2BindingFrame ==
   /\ everCompleteCurr' = FALSE
   /\ UNCHANGED <<
        e1WorkerAlive, e1TreeAlive, backendAnswer, faultOccurred, stopRequested, workerStoppedTree,
-       ownerLocalStopped, bindingSession, bindingTurn, bindingRecoverable,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
        answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
        finalState, finalAnswerKind, finalLocalStopped, stopFile,
-       recPc, recTargetTurn, e2Started, crashesLeft, invalidatedForTurn2>>
+       recPc, recTargetTurn, e2Started, crashesLeft,
+       obsVars, stopVars, invalidatedForTurn2, ghostOwnerVars>>
 
-\* worker.mjs:205-213 invalidateSupersededTurn Step 1: clear superseded turnId in binding.json BEFORE unlinking
 InvalidateStep1ClearBinding ==
   /\ e1WorkerAlive /\ wPc = "inv_clear_binding"
   /\ bindingTurn' = 0
@@ -216,13 +289,14 @@ InvalidateStep1ClearBinding ==
   /\ UNCHANGED <<
        e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
        faultOccurred, stopRequested, workerStoppedTree,
-       ownerLocalStopped, bindingSession, bindingRecoverable,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingRecoverable,
        answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
        finalState, finalAnswerKind, finalLocalStopped, stopFile,
        invMode, recPc, recTargetTurn, e2Started, crashesLeft,
-       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
+       obsVars, stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* worker.mjs:214-217 invalidateSupersededTurn Step 2: unlink answer.md (and draft.md) AFTER binding.json cleared
 InvalidateStep2Unlink ==
   /\ e1WorkerAlive /\ wPc = "inv_unlink"
   /\ answerFile' = 0
@@ -233,13 +307,14 @@ InvalidateStep2Unlink ==
   /\ UNCHANGED <<
        e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
        faultOccurred, stopRequested, workerStoppedTree,
-       ownerLocalStopped, bindingSession, bindingTurn, bindingRecoverable,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
        recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
        finalState, finalAnswerKind, finalLocalStopped, stopFile,
        recPc, recTargetTurn, e2Started, crashesLeft,
-       everLiveAnswerCurr, everCompleteCurr>>
+       obsVars, stopVars,
+       everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* worker.mjs:301 saveBinding({ turnId: 2 }) Step 3: publish Turn 2 binding AFTER old files unlinked
 InvalidateStep3RebindTurn2 ==
   /\ e1WorkerAlive /\ wPc = "inv_rebind2"
   /\ bindingTurn' = 2
@@ -248,54 +323,61 @@ InvalidateStep3RebindTurn2 ==
   /\ UNCHANGED <<
        e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
        faultOccurred, stopRequested, workerStoppedTree,
-       ownerLocalStopped, bindingSession, bindingRecoverable,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingRecoverable,
        answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
        finalState, finalAnswerKind, finalLocalStopped, stopFile,
        recPc, recTargetTurn, e2Started, crashesLeft,
-       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
+       obsVars, stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* Late binding(turnId=2) arriving in turn2 after unbound delivery cleared bindingTurn
 WorkerBindTurn2 ==
   /\ e1WorkerAlive /\ wPc = "turn2" /\ bindingTurn = 0
   /\ bindingTurn' = 2
   /\ UNCHANGED <<
        e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
        faultOccurred, stopRequested, workerStoppedTree,
-       ownerLocalStopped, bindingSession, bindingRecoverable,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingRecoverable,
        answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
        finalState, finalAnswerKind, finalLocalStopped, stopFile,
        wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
-       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
+       obsVars, stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-(* ==================== 3. FAULTS, STOP, CLEAN SHUTDOWN & WORKER CRASH ==================== *)
+(* ==================== 3. FAULTS, TWO-STEP FINALIZATION, EXPIRY & CRASH ==================== *)
 
-\* Post-answer or runtime fault (stderr > 8MiB, nonzero adapter exit, scratchCleanupFailed, etc.)
 WorkerEncounterFault ==
-  /\ e1WorkerAlive /\ wPc \in {"turn1", "turn2", "closing"}
+  /\ e1WorkerAlive /\ wPc \in {"turn1", "turn2"}
   /\ ~faultOccurred
   /\ faultOccurred' = TRUE
   /\ UNCHANGED <<
        e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
        stopRequested, workerStoppedTree,
-       ownerLocalStopped, bindingSession, bindingTurn, bindingRecoverable,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
        answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
        finalState, finalAnswerKind, finalLocalStopped, stopFile,
        wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
-       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
+       obsVars, stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* commands.mjs:418 parent writes stop.json
-ParentRequestStop ==
+\* Used when EnableObserveAndStop = FALSE (abstract stop.json request in core/recovery profiles)
+ParentRequestStopAbstract ==
+  /\ ~EnableObserveAndStop
   /\ ~stopFile /\ finalState = "none"
   /\ stopFile' = TRUE
   /\ stopRequested' = TRUE
   /\ UNCHANGED <<
        e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
        faultOccurred, workerStoppedTree,
-       ownerLocalStopped, bindingSession, bindingTurn, bindingRecoverable,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
        answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
        finalState, finalAnswerKind, finalLocalStopped,
        wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
-       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
+       obsVars, stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
 WorkerBeginShutdown ==
   /\ e1WorkerAlive /\ wPc \in {"turn1", "turn2"}
@@ -303,82 +385,332 @@ WorkerBeginShutdown ==
   /\ UNCHANGED <<
        e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
        faultOccurred, stopRequested, workerStoppedTree,
-       ownerLocalStopped, bindingSession, bindingTurn, bindingRecoverable,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
        answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
        finalState, finalAnswerKind, finalLocalStopped, stopFile,
        invMode, recPc, recTargetTurn, e2Started, crashesLeft,
-       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
+       obsVars, stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* worker.mjs:513-518 stopOwnedTree: either confirms full tree stopped or fails unconfirmed
+\* worker.mjs:513-518 stopOwnedTree
 WorkerStopTree(succeeded) ==
   /\ e1WorkerAlive /\ wPc = "stopping_tree"
   /\ succeeded \in {TRUE, FALSE}
   /\ workerStoppedTree' = succeeded
   /\ e1TreeAlive' = IF succeeded THEN FALSE ELSE e1TreeAlive
-  /\ wPc' = "write_final"
+  /\ wPc' = "write_owner"
   /\ UNCHANGED <<
        e1WorkerAlive, backendTurn, backendAnswer, faultOccurred, stopRequested,
-       ownerLocalStopped, bindingSession, bindingTurn, bindingRecoverable,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
        answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
        finalState, finalAnswerKind, finalLocalStopped, stopFile,
        invMode, recPc, recTargetTurn, e2Started, crashesLeft,
-       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
+       obsVars, stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* worker.mjs:535-587 downgrade rule, atomic owner.json + final.json, exit
-WorkerWriteFinalAndExit ==
-  /\ e1WorkerAlive /\ wPc = "write_final"
+\* worker.mjs:564-585 Step 1: commit owner.json (localTreeStopped + terminalAt) BEFORE final.json
+WorkerWriteOwner ==
+  /\ e1WorkerAlive /\ wPc = "write_owner"
+  /\ ownerLocalStopped' = workerStoppedTree
+  /\ ownerTerminalSet' = TRUE
+  /\ wPc' = "write_final_file"
+  /\ UNCHANGED <<
+       e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
+       faultOccurred, stopRequested, workerStoppedTree,
+       ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
+       answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
+       finalState, finalAnswerKind, finalLocalStopped, stopFile,
+       invMode, recPc, recTargetTurn, e2Started, crashesLeft,
+       obsVars, stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
+
+\* worker.mjs:535-586 Step 2: publish final.json AFTER owner.json (worker still alive until exit)
+WorkerWriteFinal ==
+  /\ e1WorkerAlive /\ wPc = "write_final_file"
   /\ LET canComplete == (~faultOccurred) /\ workerStoppedTree /\ (~stopRequested) /\ (answerFile # 0)
          st == IF canComplete THEN "completed"
                ELSE IF stopRequested /\ workerStoppedTree /\ ~faultOccurred THEN "cancelled"
                ELSE "unknown"
-         ak == IF answerFile # 0 THEN "complete" ELSE IF draftFile # 0 THEN "draft" ELSE "missing"
-     IN /\ ownerLocalStopped' = workerStoppedTree
-        /\ finalState' = st
-        /\ finalAnswerKind' = ak
+     IN /\ finalState' = st
+        /\ finalAnswerKind' = LiveAnswerKind
         /\ finalLocalStopped' = workerStoppedTree
-        /\ e1WorkerAlive' = FALSE
-        /\ wPc' = "done"
+        /\ wPc' = "exiting"
   /\ UNCHANGED <<
-       e1TreeAlive, backendTurn, backendAnswer, faultOccurred, stopRequested, workerStoppedTree,
+       e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
+       faultOccurred, stopRequested, workerStoppedTree,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
        bindingSession, bindingTurn, bindingRecoverable,
        answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
        stopFile, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
-       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
+       obsVars, stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* Worker SIGKILL at any live point (backend tree may stay alive as orphan!)
+\* worker.mjs:587-598 Step 3: worker finishes terminal snapshot and exits
+WorkerExit ==
+  /\ e1WorkerAlive /\ wPc = "exiting"
+  /\ e1WorkerAlive' = FALSE
+  /\ wPc' = "done"
+  /\ UNCHANGED <<
+       e1TreeAlive, backendTurn, backendAnswer,
+       faultOccurred, stopRequested, workerStoppedTree,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
+       answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
+       finalState, finalAnswerKind, finalLocalStopped, stopFile,
+       invMode, recPc, recTargetTurn, e2Started, crashesLeft,
+       obsVars, stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
+
+\* Wall clock advances past retention TTL once terminalAt is committed in owner.json
+OwnerTimeExpire ==
+  /\ EnableObserveAndStop
+  /\ ownerTerminalSet /\ ~ownerExpired
+  /\ ownerExpired' = TRUE
+  /\ UNCHANGED <<
+       e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
+       faultOccurred, stopRequested, workerStoppedTree,
+       ownerLocalStopped, ownerTerminalSet,
+       bindingSession, bindingTurn, bindingRecoverable,
+       answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
+       finalState, finalAnswerKind, finalLocalStopped, stopFile,
+       wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
+       obsVars, stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
+
+\* Worker SIGKILL at any live point before final.json is published (including after owner.json!)
 WorkerCrash ==
   /\ e1WorkerAlive /\ crashesLeft > 0
-  /\ wPc \notin {"done", "crashed"}
+  /\ wPc \notin {"done", "crashed", "exiting"}
   /\ e1WorkerAlive' = FALSE
   /\ wPc' = "crashed"
   /\ crashesLeft' = crashesLeft - 1
   /\ UNCHANGED <<
        e1TreeAlive, backendTurn, backendAnswer, faultOccurred, stopRequested, workerStoppedTree,
-       ownerLocalStopped, bindingSession, bindingTurn, bindingRecoverable,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
        answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
        finalState, finalAnswerKind, finalLocalStopped, stopFile,
        invMode, recPc, recTargetTurn, e2Started,
-       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
+       obsVars, stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* store.mjs:571-597 observeRun(readOnly=false): workerLost writes final.json preserving answer.md/draft.md
-ObserveRunWorkerLost ==
+\* Used when EnableObserveAndStop = FALSE (abstract workerLost write in core/recovery profiles)
+ObserveRunWorkerLostAbstract ==
+  /\ ~EnableObserveAndStop
   /\ ~e1WorkerAlive /\ finalState = "none"
-  /\ LET ak == IF answerFile # 0 THEN "complete" ELSE IF draftFile # 0 THEN "draft" ELSE "missing"
-     IN /\ finalState' = "unknown"
-        /\ finalAnswerKind' = ak
-        /\ finalLocalStopped' = ownerLocalStopped
+  /\ ownerTerminalSet' = TRUE
+  /\ finalState' = "unknown"
+  /\ finalAnswerKind' = LiveAnswerKind
+  /\ finalLocalStopped' = ownerLocalStopped
   /\ UNCHANGED <<
        e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
        faultOccurred, stopRequested, workerStoppedTree,
-       ownerLocalStopped, bindingSession, bindingTurn, bindingRecoverable,
+       ownerLocalStopped, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
        answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
        stopFile, wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
-       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
+       obsVars, stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-(* ==================== 4. READ --RECOVER (commands.mjs:293-339, store.mjs:495-522) ==================== *)
+(* ==================== 4. TWO-STEP OPEN -> OBSERVE (store.mjs:573-625) ==================== *)
 
-\* Step 1: recoverRun checks no complete answer, !workerAlive, bindingRecoverable, sessionId,
-\* and adapter queries backend for exact bindingTurn (returns recovered only when complete)
+\* Step 1 (openRun + store.mjs:574): read owner.json and check initial expiry when !allowExpired
+ObsOpen(allowExp) ==
+  /\ EnableObserveAndStop
+  /\ obsPc = "idle"
+  /\ allowExp \in {FALSE, TRUE}
+  /\ (allowExp \/ ~ownerExpired)
+  /\ obsPc' = "opened"
+  /\ obsAllowExp' = allowExp
+  /\ obsReadOnly' = FALSE
+  /\ obsTerminalSet' = ownerTerminalSet
+  /\ obsLocalStopped' = ownerLocalStopped
+  /\ obsExpired' = ownerExpired
+  /\ UNCHANGED <<
+       e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
+       faultOccurred, stopRequested, workerStoppedTree,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
+       answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
+       finalState, finalAnswerKind, finalLocalStopped, stopFile,
+       wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
+       stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
+
+\* Step 2 (store.mjs:580-585): first readFinal; if present and needsOwnerRefresh, proceed to refreshOwner
+ObsReadFinal1 ==
+  /\ obsPc = "opened"
+  /\ IF finalState # "none" THEN
+       IF NeedsOwnerRefresh(obsTerminalSet, obsLocalStopped, finalLocalStopped) THEN
+         /\ obsPc' = "refresh1"
+         /\ UNCHANGED <<obsAllowExp, obsReadOnly, obsTerminalSet, obsLocalStopped, obsExpired,
+                        staleTerminalOwnerRead>>
+       ELSE
+         /\ staleTerminalOwnerRead' = (staleTerminalOwnerRead
+              \/ (~obsTerminalSet /\ ownerTerminalSet)
+              \/ (~obsLocalStopped /\ finalLocalStopped /\ ownerLocalStopped)
+              \/ (~obsAllowExp /\ obsExpired))
+         /\ ClearObs
+     ELSE
+       /\ obsPc' = "check_alive"
+       /\ UNCHANGED <<obsAllowExp, obsReadOnly, obsTerminalSet, obsLocalStopped, obsExpired,
+                      staleTerminalOwnerRead>>
+  /\ UNCHANGED <<
+       e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
+       faultOccurred, stopRequested, workerStoppedTree,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
+       answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
+       finalState, finalAnswerKind, finalLocalStopped, stopFile,
+       wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
+       stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr,
+       missedPublishedFinalOnAllowExp, stopAbortedExpired, stopFalseConfirmed>>
+
+\* Step 2b (store.mjs:585-586): refreshOwner after first readFinal, then enforce expiry if !allowExpired
+ObsRefresh1 ==
+  /\ obsPc = "refresh1"
+  /\ IF ~obsAllowExp /\ ownerExpired THEN
+       /\ ClearObs
+       /\ UNCHANGED staleTerminalOwnerRead
+     ELSE
+       /\ staleTerminalOwnerRead' = (staleTerminalOwnerRead
+            \/ (~ownerTerminalSet /\ finalState # "none")
+            \/ (~obsAllowExp /\ ownerExpired))
+       /\ ClearObs
+  /\ UNCHANGED <<
+       e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
+       faultOccurred, stopRequested, workerStoppedTree,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
+       answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
+       finalState, finalAnswerKind, finalLocalStopped, stopFile,
+       wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
+       stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr,
+       missedPublishedFinalOnAllowExp, stopAbortedExpired, stopFalseConfirmed>>
+
+\* Step 3 (store.mjs:588): !result && !expired(current.meta) && !isWorkerAlive()
+\* readOnly mode only affects fixLostTime / workerLost write below, so bind readOnly here (exact bisimulation).
+ObsCheckAlive(readOnly) ==
+  /\ obsPc = "check_alive"
+  /\ readOnly \in {FALSE, TRUE}
+  /\ IF ~obsExpired /\ ~e1WorkerAlive THEN
+       /\ obsPc' = "fix_lost"
+       /\ obsReadOnly' = readOnly
+       /\ UNCHANGED <<obsAllowExp, obsTerminalSet, obsLocalStopped, obsExpired>>
+     ELSE
+       /\ readOnly = FALSE  \* canonicalize exit branch
+       /\ ClearObs
+  /\ UNCHANGED <<
+       e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
+       faultOccurred, stopRequested, workerStoppedTree,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
+       answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
+       finalState, finalAnswerKind, finalLocalStopped, stopFile,
+       wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
+       stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
+
+\* Step 4 (store.mjs:392-402, 589-590): fixLostTime (non-mutating) + checkExpiry if !allowExpired
+ObsFixLostTime ==
+  /\ obsPc = "fix_lost"
+  /\ LET refreshed == ~obsTerminalSet
+         diskTerm == IF refreshed THEN ownerTerminalSet ELSE obsTerminalSet
+         diskStop == IF refreshed THEN ownerLocalStopped ELSE obsLocalStopped
+         diskExp == IF refreshed THEN ownerExpired ELSE obsExpired
+         willStamp == refreshed /\ ~ownerTerminalSet /\ ~obsReadOnly
+         newTerm == diskTerm \/ willStamp
+     IN /\ ownerTerminalSet' = (ownerTerminalSet \/ willStamp)
+        /\ IF ~obsAllowExp /\ diskExp THEN
+             ClearObs
+           ELSE
+             /\ obsPc' = "read_final2"
+             /\ obsTerminalSet' = newTerm
+             /\ obsLocalStopped' = diskStop
+             /\ obsExpired' = diskExp
+             /\ UNCHANGED <<obsAllowExp, obsReadOnly>>
+  /\ UNCHANGED <<
+       e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
+       faultOccurred, stopRequested, workerStoppedTree,
+       ownerLocalStopped, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
+       answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
+       finalState, finalAnswerKind, finalLocalStopped, stopFile,
+       wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
+       stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
+
+\* Step 5 (store.mjs:592-617): unconditional post-exit readFinal (even under allowExpired + expired),
+\* conditional second refreshOwner, or workerLost synthesis / disk publication when !readOnly && !expired
+ObsReadFinal2 ==
+  /\ obsPc = "read_final2"
+  /\ LET sawFinal == (finalState # "none")
+         needsRef == NeedsOwnerRefresh(obsTerminalSet, obsLocalStopped, finalLocalStopped)
+     IN IF sawFinal THEN
+          IF needsRef THEN
+            /\ obsPc' = "refresh2"
+            /\ UNCHANGED <<obsAllowExp, obsReadOnly, obsTerminalSet, obsLocalStopped, obsExpired,
+                           finalState, finalAnswerKind, finalLocalStopped,
+                           staleTerminalOwnerRead, missedPublishedFinalOnAllowExp>>
+          ELSE
+            /\ staleTerminalOwnerRead' = (staleTerminalOwnerRead
+                 \/ (~obsTerminalSet /\ ownerTerminalSet)
+                 \/ (~obsLocalStopped /\ finalLocalStopped /\ ownerLocalStopped)
+                 \/ (~obsAllowExp /\ obsExpired))
+            /\ ClearObs
+            /\ UNCHANGED <<finalState, finalAnswerKind, finalLocalStopped,
+                           missedPublishedFinalOnAllowExp>>
+        ELSE
+          /\ missedPublishedFinalOnAllowExp' = (missedPublishedFinalOnAllowExp \/ (finalState # "none"))
+          /\ staleTerminalOwnerRead' = (staleTerminalOwnerRead \/ (~obsAllowExp /\ obsExpired))
+          /\ IF ~obsExpired /\ ~obsReadOnly THEN
+               /\ finalState' = "unknown"
+               /\ finalAnswerKind' = LiveAnswerKind
+               /\ finalLocalStopped' = obsLocalStopped
+             ELSE
+               UNCHANGED <<finalState, finalAnswerKind, finalLocalStopped>>
+          /\ ClearObs
+  /\ UNCHANGED <<
+       e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
+       faultOccurred, stopRequested, workerStoppedTree,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
+       answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
+       stopFile, wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
+       stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr,
+       stopAbortedExpired, stopFalseConfirmed>>
+
+\* Step 5b (store.mjs:593-595): refreshOwner after second readFinal
+ObsRefresh2 ==
+  /\ obsPc = "refresh2"
+  /\ IF ~obsAllowExp /\ ownerExpired THEN
+       /\ ClearObs
+       /\ UNCHANGED staleTerminalOwnerRead
+     ELSE
+       /\ staleTerminalOwnerRead' = (staleTerminalOwnerRead
+            \/ (~ownerTerminalSet /\ finalState # "none")
+            \/ (~obsAllowExp /\ ownerExpired))
+       /\ ClearObs
+  /\ UNCHANGED <<
+       e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
+       faultOccurred, stopRequested, workerStoppedTree,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
+       answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
+       finalState, finalAnswerKind, finalLocalStopped, stopFile,
+       wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
+       stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr,
+       missedPublishedFinalOnAllowExp, stopAbortedExpired, stopFalseConfirmed>>
+
+(* ==================== 5. READ --RECOVER (commands.mjs:293-339, store.mjs:504-531) ==================== *)
+
 RecoverQueryBackend(r) ==
   /\ recPc[r] = "idle"
   /\ EffectiveAnswerKind # "complete"
@@ -391,13 +723,14 @@ RecoverQueryBackend(r) ==
   /\ UNCHANGED <<
        e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
        faultOccurred, stopRequested, workerStoppedTree,
-       ownerLocalStopped, bindingSession, bindingTurn, bindingRecoverable,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
        answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
        finalState, finalAnswerKind, finalLocalStopped, stopFile,
        wPc, invMode, e2Started, crashesLeft,
-       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
+       obsVars, stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* Step 2 (store.mjs:502-518): saveRecovery re-checks gates and writes recovered.md first
 RecoverWriteBody(r) ==
   /\ recPc[r] = "queried"
   /\ EffectiveAnswerKind # "complete"
@@ -409,13 +742,14 @@ RecoverWriteBody(r) ==
   /\ UNCHANGED <<
        e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
        faultOccurred, stopRequested, workerStoppedTree,
-       ownerLocalStopped, bindingSession, bindingTurn, bindingRecoverable,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
        answerFile, draftFile, recMetaPresent, recMetaTurn,
        finalState, finalAnswerKind, finalLocalStopped, stopFile,
        wPc, invMode, recTargetTurn, e2Started, crashesLeft,
-       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
+       obsVars, stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-\* Step 3 (store.mjs:519): saveRecovery publishes recovery.json last
 RecoverWriteMeta(r) ==
   /\ recPc[r] = "wrote_body"
   /\ recMetaPresent' = TRUE
@@ -425,29 +759,33 @@ RecoverWriteMeta(r) ==
   /\ UNCHANGED <<
        e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
        faultOccurred, stopRequested, workerStoppedTree,
-       ownerLocalStopped, bindingSession, bindingTurn, bindingRecoverable,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
        answerFile, draftFile, recBodyPresent, recBodyTurn,
        finalState, finalAnswerKind, finalLocalStopped, stopFile,
        wPc, invMode, recTargetTurn, e2Started, crashesLeft,
-       invalidatedForTurn2, everLiveAnswerCurr>>
+       obsVars, stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, ghostOwnerVars>>
 
-\* Crash of read --recover caller between writing recovered.md and recovery.json
 RecoverCrash(r) ==
   /\ recPc[r] \in {"queried", "wrote_body"}
   /\ recPc' = [recPc EXCEPT ![r] = "done"]
   /\ UNCHANGED <<
        e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
        faultOccurred, stopRequested, workerStoppedTree,
-       ownerLocalStopped, bindingSession, bindingTurn, bindingRecoverable,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
        answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
        finalState, finalAnswerKind, finalLocalStopped, stopFile,
        wPc, invMode, recTargetTurn, e2Started, crashesLeft,
-       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
+       obsVars, stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
-(* ==================== 5. STOP CLEANUP & RUN --RESUME (commands.mjs:102-125, 442-450) ==================== *)
+(* ==================== 6. STOP RUN & RUN --RESUME (commands.mjs:102-125, 407-456) ==================== *)
 
-\* commands.mjs:442-450 stopRun cleans orphaned tree after !workerAlive and persists owner.json
-StopCleanupOrphanTree(succeeded) ==
+\* Used when EnableObserveAndStop = FALSE (abstract orphan tree cleanup in core/recovery profiles)
+StopCleanupOrphanTreeAbstract(succeeded) ==
+  /\ ~EnableObserveAndStop
   /\ ~e1WorkerAlive
   /\ ~(ownerLocalStopped /\ ~e1TreeAlive)
   /\ succeeded \in {TRUE, FALSE}
@@ -455,11 +793,204 @@ StopCleanupOrphanTree(succeeded) ==
   /\ ownerLocalStopped' = succeeded
   /\ UNCHANGED <<
        e1WorkerAlive, backendTurn, backendAnswer, faultOccurred, stopRequested, workerStoppedTree,
+       ownerTerminalSet, ownerExpired,
        bindingSession, bindingTurn, bindingRecoverable,
        answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
        finalState, finalAnswerKind, finalLocalStopped, stopFile,
        wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
-       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
+       obsVars, stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
+
+\* commands.mjs:408 openRun in stopRun
+StopOpen ==
+  /\ EnableObserveAndStop
+  /\ stopPc = "idle"
+  /\ stopPc' = "opened"
+  /\ stopHasResult' = FALSE
+  /\ stopMetaExp' = ownerExpired
+  /\ stopMetaLocalStopped' = ownerLocalStopped
+  /\ stopSawAlive' = FALSE
+  /\ UNCHANGED <<
+       e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
+       faultOccurred, stopRequested, workerStoppedTree,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
+       answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
+       finalState, finalAnswerKind, finalLocalStopped, stopFile,
+       wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
+       obsVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
+
+\* commands.mjs:415-420 initial observeRun({ allowExpired: true }) & stop.json publication
+StopInitialObserve ==
+  /\ stopPc = "opened"
+  /\ IF ~stopMetaExp THEN
+       IF finalState # "none" THEN
+         IF ~StopObserveAllowExpired /\ ownerExpired THEN
+           /\ stopAbortedExpired' = (stopAbortedExpired \/ e1WorkerAlive \/ e1TreeAlive)
+           /\ ClearStop
+           /\ UNCHANGED <<ownerTerminalSet, finalState, finalAnswerKind, finalLocalStopped,
+                          stopFile, stopRequested>>
+         ELSE
+           /\ stopPc' = "loop"
+           /\ stopHasResult' = TRUE
+           /\ stopMetaExp' = ownerExpired
+           /\ stopMetaLocalStopped' = ownerLocalStopped
+           /\ stopSawAlive' = FALSE
+           /\ UNCHANGED <<ownerTerminalSet, finalState, finalAnswerKind, finalLocalStopped,
+                          stopFile, stopRequested, stopAbortedExpired>>
+       ELSE IF ~e1WorkerAlive THEN
+         LET willStamp == ~ownerTerminalSet
+         IN IF ~StopObserveAllowExpired /\ ownerExpired THEN
+              /\ ownerTerminalSet' = (ownerTerminalSet \/ willStamp)
+              /\ stopAbortedExpired' = (stopAbortedExpired \/ e1WorkerAlive \/ e1TreeAlive)
+              /\ ClearStop
+              /\ UNCHANGED <<finalState, finalAnswerKind, finalLocalStopped, stopFile, stopRequested>>
+            ELSE
+              /\ ownerTerminalSet' = (ownerTerminalSet \/ willStamp)
+              /\ IF ~ownerExpired THEN
+                   /\ finalState' = "unknown"
+                   /\ finalAnswerKind' = LiveAnswerKind
+                   /\ finalLocalStopped' = ownerLocalStopped
+                   /\ stopHasResult' = TRUE
+                 ELSE
+                   /\ UNCHANGED <<finalState, finalAnswerKind, finalLocalStopped>>
+                   /\ stopHasResult' = FALSE
+              /\ stopPc' = "loop"
+              /\ stopMetaExp' = ownerExpired
+              /\ stopMetaLocalStopped' = ownerLocalStopped
+              /\ stopSawAlive' = FALSE
+              /\ UNCHANGED <<stopFile, stopRequested, stopAbortedExpired>>
+       ELSE
+         \* Live worker & no final.json: write stop.json
+         /\ stopFile' = TRUE
+         /\ stopRequested' = TRUE
+         /\ stopPc' = "loop"
+         /\ UNCHANGED <<ownerTerminalSet, finalState, finalAnswerKind, finalLocalStopped,
+                        stopHasResult, stopMetaExp, stopMetaLocalStopped, stopSawAlive,
+                        stopAbortedExpired>>
+     ELSE
+       /\ stopPc' = "loop"
+       /\ UNCHANGED <<ownerTerminalSet, finalState, finalAnswerKind, finalLocalStopped,
+                      stopFile, stopRequested, stopHasResult, stopMetaExp,
+                      stopMetaLocalStopped, stopSawAlive, stopAbortedExpired>>
+  /\ UNCHANGED <<
+       e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
+       faultOccurred, workerStoppedTree,
+       ownerLocalStopped, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
+       answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
+       wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
+       obsVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr,
+       staleTerminalOwnerRead, missedPublishedFinalOnAllowExp, stopFalseConfirmed>>
+
+\* commands.mjs:423-432 loop iteration: refreshOwner + optional observeRun({ allowExpired: true })
+StopLoopRefresh ==
+  /\ stopPc = "loop"
+  /\ ~stopMetaExp /\ ~stopHasResult
+  /\ IF ownerExpired THEN
+       /\ stopMetaExp' = TRUE
+       /\ stopMetaLocalStopped' = ownerLocalStopped
+       /\ UNCHANGED <<stopPc, stopHasResult, stopSawAlive>>
+     ELSE IF finalState # "none" THEN
+       /\ stopHasResult' = TRUE
+       /\ stopMetaExp' = ownerExpired
+       /\ stopMetaLocalStopped' = ownerLocalStopped
+       /\ UNCHANGED <<stopPc, stopSawAlive>>
+     ELSE
+       /\ stopMetaExp' = ownerExpired
+       /\ stopMetaLocalStopped' = ownerLocalStopped
+       /\ UNCHANGED <<stopPc, stopHasResult, stopSawAlive>>
+  /\ UNCHANGED <<
+       e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
+       faultOccurred, stopRequested, workerStoppedTree,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
+       answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
+       finalState, finalAnswerKind, finalLocalStopped, stopFile,
+       wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
+       obsVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
+
+\* commands.mjs:434-442 post-loop workerAlive check, refreshOwner if !alive, and cleanup gate
+StopPostLoopCheck ==
+  /\ stopPc = "loop"
+  /\ LET alive == e1WorkerAlive
+         newExp == IF ~alive THEN ownerExpired ELSE stopMetaExp
+         newStopped == IF ~alive THEN ownerLocalStopped ELSE stopMetaLocalStopped
+         alreadyStopped == (~alive) /\ newStopped /\ (~e1TreeAlive)
+     IN IF alreadyStopped THEN
+          /\ stopFalseConfirmed' = (stopFalseConfirmed \/ e1WorkerAlive \/ e1TreeAlive)
+          /\ ClearStop
+          /\ UNCHANGED <<ownerTerminalSet, finalState, finalAnswerKind, finalLocalStopped,
+                         stopAbortedExpired>>
+        ELSE IF (~alive) \/ newExp THEN
+          /\ stopPc' = "cleanup"
+          /\ stopMetaExp' = newExp
+          /\ stopMetaLocalStopped' = newStopped
+          /\ stopSawAlive' = alive
+          /\ stopHasResult' = (stopHasResult \/ ((~alive) /\ ~newExp /\ finalState # "none"))
+          /\ IF (~alive) /\ ~stopHasResult /\ ~newExp /\ finalState = "none" THEN
+               /\ ownerTerminalSet' = TRUE
+               /\ finalState' = "unknown"
+               /\ finalAnswerKind' = LiveAnswerKind
+               /\ finalLocalStopped' = newStopped
+             ELSE
+               UNCHANGED <<ownerTerminalSet, finalState, finalAnswerKind, finalLocalStopped>>
+          /\ UNCHANGED <<stopAbortedExpired, stopFalseConfirmed>>
+        ELSE
+          \* 30s timeout with live non-expired worker -> returns local_stopped=false
+          /\ ClearStop
+          /\ UNCHANGED <<ownerTerminalSet, finalState, finalAnswerKind, finalLocalStopped,
+                         stopAbortedExpired, stopFalseConfirmed>>
+  /\ UNCHANGED <<
+       e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
+       faultOccurred, stopRequested, workerStoppedTree,
+       ownerLocalStopped, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
+       answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
+       stopFile, wPc, invMode, recPc, recTargetTurn, e2Started, crashesLeft,
+       obsVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr,
+       staleTerminalOwnerRead, missedPublishedFinalOnAllowExp>>
+
+\* commands.mjs:442-450 stopOwnedTree cleanup (root = isExpired ? worker : processes[0]) & owner.json write
+StopCleanupTree(succeeded) ==
+  /\ stopPc = "cleanup"
+  /\ succeeded \in {TRUE, FALSE}
+  /\ IF stopMetaExp THEN
+       \* Expired run: root = worker -> stops both worker and child tree when succeeded
+       /\ IF succeeded THEN
+            /\ e1WorkerAlive' = FALSE
+            /\ wPc' = IF wPc \in {"done", "crashed"} THEN wPc ELSE "crashed"
+            /\ e1TreeAlive' = FALSE
+            /\ ownerLocalStopped' = TRUE
+            /\ stopFalseConfirmed' = stopFalseConfirmed
+          ELSE
+            /\ ownerLocalStopped' = FALSE
+            /\ UNCHANGED <<e1WorkerAlive, wPc, e1TreeAlive, stopFalseConfirmed>>
+     ELSE
+       \* Non-expired orphan cleanup: worker already dead, stops child tree
+       /\ IF succeeded THEN
+            /\ e1TreeAlive' = FALSE
+            /\ ownerLocalStopped' = TRUE
+            /\ stopFalseConfirmed' = (stopFalseConfirmed \/ e1WorkerAlive)
+          ELSE
+            /\ ownerLocalStopped' = FALSE
+            /\ UNCHANGED <<e1TreeAlive, stopFalseConfirmed>>
+       /\ UNCHANGED <<e1WorkerAlive, wPc>>
+  /\ ClearStop
+  /\ UNCHANGED <<
+       backendTurn, backendAnswer, faultOccurred, stopRequested, workerStoppedTree,
+       ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
+       answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
+       finalState, finalAnswerKind, finalLocalStopped, stopFile,
+       invMode, recPc, recTargetTurn, e2Started, crashesLeft,
+       obsVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr,
+       staleTerminalOwnerRead, missedPublishedFinalOnAllowExp, stopAbortedExpired>>
 
 \* commands.mjs:102-125 run --resume: requires final.json, confirmedTreeStopped, sessionId
 ParentResumeToE2 ==
@@ -471,11 +1002,13 @@ ParentResumeToE2 ==
   /\ UNCHANGED <<
        e1WorkerAlive, e1TreeAlive, backendTurn, backendAnswer,
        faultOccurred, stopRequested, workerStoppedTree,
-       ownerLocalStopped, bindingSession, bindingTurn, bindingRecoverable,
+       ownerLocalStopped, ownerTerminalSet, ownerExpired,
+       bindingSession, bindingTurn, bindingRecoverable,
        answerFile, draftFile, recBodyPresent, recBodyTurn, recMetaPresent, recMetaTurn,
        finalState, finalAnswerKind, finalLocalStopped, stopFile,
        wPc, invMode, recPc, recTargetTurn, crashesLeft,
-       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr>>
+       obsVars, stopVars,
+       invalidatedForTurn2, everLiveAnswerCurr, everCompleteCurr, ghostOwnerVars>>
 
 Next ==
   \/ \E t \in Turns, o \in {"incomplete", "complete"} : BackendProduceTurnOutcome(t, o)
@@ -488,18 +1021,33 @@ Next ==
   \/ InvalidateStep3RebindTurn2
   \/ WorkerBindTurn2
   \/ WorkerEncounterFault
-  \/ ParentRequestStop
+  \/ ParentRequestStopAbstract
   \/ WorkerBeginShutdown
   \/ \E ok \in {TRUE, FALSE} : WorkerStopTree(ok)
-  \/ WorkerWriteFinalAndExit
+  \/ WorkerWriteOwner
+  \/ WorkerWriteFinal
+  \/ WorkerExit
+  \/ OwnerTimeExpire
   \/ WorkerCrash
-  \/ ObserveRunWorkerLost
+  \/ ObserveRunWorkerLostAbstract
+  \/ \E ae \in {FALSE, TRUE} : ObsOpen(ae)
+  \/ ObsReadFinal1
+  \/ ObsRefresh1
+  \/ \E ro \in {FALSE, TRUE} : ObsCheckAlive(ro)
+  \/ ObsFixLostTime
+  \/ ObsReadFinal2
+  \/ ObsRefresh2
   \/ \E r \in Recoverers :
        \/ RecoverQueryBackend(r)
        \/ RecoverWriteBody(r)
        \/ RecoverWriteMeta(r)
        \/ RecoverCrash(r)
-  \/ \E ok \in {TRUE, FALSE} : StopCleanupOrphanTree(ok)
+  \/ \E ok \in {TRUE, FALSE} : StopCleanupOrphanTreeAbstract(ok)
+  \/ StopOpen
+  \/ StopInitialObserve
+  \/ StopLoopRefresh
+  \/ StopPostLoopCheck
+  \/ \E ok \in {TRUE, FALSE} : StopCleanupTree(ok)
   \/ ParentResumeToE2
 
 Spec == Init /\ [][Next]_vars
@@ -540,5 +1088,18 @@ NoStaleSupersededTurnRecovery ==
 \* 7. Turn 2 binding is never published on disk while stale Turn 1 answer.md or draft.md still exist
 NoTurn2BindingWithStaleTurn1Files ==
   bindingTurn = 2 => (answerFile # 1 /\ draftFile # 1)
+
+\* 8. Two-step owner.json -> final.json observation never returns stale/expired terminal owner metadata
+\*    and allowExpired post-exit readFinal never skips an already-published final.json
+TerminalOwnerObservationConsistency ==
+  /\ ~staleTerminalOwnerRead
+  /\ ~missedPublishedFinalOnAllowExp
+  /\ (finalState # "none" => ownerTerminalSet)
+
+\* 9. stopRun with allowExpired never aborts with runExpired leaving live processes unstopped,
+\*    and never reports local_stopped=true while worker or child tree is still alive
+StopExpiredCleanupSafety ==
+  /\ ~stopAbortedExpired
+  /\ ~stopFalseConfirmed
 
 =============================================================================

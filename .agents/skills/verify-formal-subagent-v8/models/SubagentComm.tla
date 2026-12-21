@@ -652,7 +652,7 @@ ConfirmTurnBoundaryByChild(m) ==
        drainCount, msgSentAfterDrain, bridgeReactivated,
        childHandledAfterCloseOrExit, deliveredAfterExit>>
 
-(* ==================== 3. SETTLE OUTBOX (worker.mjs:112-127, store.mjs:410-415) ==================== *)
+(* ==================== 3. SETTLE OUTBOX (worker.mjs:112-127, store.mjs:419-424) ==================== *)
 
 \* Step 1 (submitted): write snapshot.json(awaitingParent=false, lastDeliveredSeq=max(..., ackSeq))
 SettleSubWriteSnap(m) ==
@@ -717,7 +717,7 @@ SettleSubRecheck(m) ==
        drainCount, msgSentAfterDrain, bridgeReactivated,
        childHandledAfterCloseOrExit, deliveredAfterExit>>
 
-\* Step 1 (gap): store.mjs:412 atomicJson(gaps/<name>)
+\* Step 1 (gap): store.mjs:421 atomicJson(gaps/<name>)
 SettleGapWrite(m) ==
   /\ workerAlive /\ settlePc[m] = "gap_write"
   /\ gapStatus' = [gapStatus EXCEPT ![m] = settleOutcome[m]]
@@ -736,7 +736,7 @@ SettleGapWrite(m) ==
        drainCount, msgSentAfterDrain, bridgeReactivated,
        childHandledAfterCloseOrExit, deliveredAfterExit>>
 
-\* Step 2 (gap): store.mjs:413 unlink(outbox/<name>)
+\* Step 2 (gap): store.mjs:422 unlink(outbox/<name>)
 SettleGapUnlink(m) ==
   /\ workerAlive /\ settlePc[m] = "gap_unlink"
   /\ outboxPhase' = [outboxPhase EXCEPT ![m] = "none"]
@@ -1113,7 +1113,7 @@ WorkerCrash ==
        submitCount, drainCount, msgSentAfterDrain, bridgeReactivated,
        childHandledAfterCloseOrExit, deliveredAfterExit>>
 
-\* store.mjs:584-588 observeRun(readOnly=false) Step 1: atomically publish final.json (workerLost) FIRST
+\* store.mjs:605-607 observeRun(readOnly=false) Step 1: atomically publish final.json (workerLost) FIRST
 ObserveRunWriteFinal ==
   /\ ~workerAlive /\ ~finalExists
   /\ finalExists' = TRUE
@@ -1131,7 +1131,7 @@ ObserveRunWriteFinal ==
        drainCount, msgSentAfterDrain, bridgeReactivated,
        childHandledAfterCloseOrExit, deliveredAfterExit>>
 
-\* store.mjs:590-597 observeRun(readOnly=false) Step 2: drain remaining outbox/ entries into gaps/ AFTER final.json exists
+\* store.mjs:610-617 observeRun(readOnly=false) Step 2: drain remaining outbox/ entries into gaps/ AFTER final.json exists
 ObserveRunDrainOutbox(m) ==
   /\ ~workerAlive /\ finalExists
   /\ outboxPhase[m] \in {"queued", "writing"}
@@ -1155,7 +1155,7 @@ ObserveRunDrainOutbox(m) ==
 (* ==================== 6. PARENT WAIT awaitingParentSnapshot (commands.mjs:208-218) ==================== *)
 
 \* Step 1: observeRun sees live worker, no final.json, state="running", awaitingParent=true
-\* (store.mjs:571 returns synthetic workerLost final if !workerAlive)
+\* (store.mjs:588-603 returns synthetic workerLost final if !workerAlive)
 WaitReadSnap1 ==
   /\ waitPc = "idle"
   /\ workerAlive /\ ~finalExists /\ snapState = "running" /\ snapAwaiting

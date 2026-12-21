@@ -25,13 +25,13 @@ metadata:
 
 ## 覆盖范围与同步基准
 
-- **Sync Commit**：`ea1e15136e3ec3984ee3fad46eb990925c2fe840`（已同步至该已提交 `HEAD`，受覆盖的 `process-lock.ts` 与 `aw-home-mutation-lock.ts` 无未提交改动，全 3 组 profile / 6 项不变量 TLC 穷举通过）。
+- **Sync Commit**：`cb7a24e28b08b1ce728b2897f6a249798243ec6d`（已同步至该已提交 `HEAD`，受覆盖的 `process-lock.ts` 与 `aw-home-mutation-lock.ts` 无未提交改动，全 3 组 profile / 6 项不变量 TLC 穷举通过）。
 - **覆盖文件与符号**：
   - `<repo>/packages/cli/src/utils/process-lock.ts:defaultFileSystem.rename`（L70-L72）— 原生 `fsPromises.rename` 原子发布边界（绕过 `fs-extra`/`graceful-fs` 60 秒重试与 symlink 跟随回退）
   - `<repo>/packages/cli/src/utils/process-lock.ts:readProcessStartIdentity` & `ownerIsRecoverable`（L121-L205）— 模型 `OwnerIsRecoverable`（跨环境固定的 `darwin` `lstart`、经 `@lesliechan721/aw-process-runtime` 读取的 Windows 原生启动时间与进程退出/PID 复用判定）
   - `<repo>/packages/cli/src/utils/process-lock.ts:isTransientRecoveryContention`、`assertRegularLockDirectoryStat`、`LockRecoveryOutcome` & `tryRecoverLock`（L103-L106, L212-L334）— 模型 `RecReaddir`、`RecReadOwner`（含 `ENOENT` 跳过 `unlink` 直落 `rmdir` 分支）、`RecUnlinkOwner`（按 `owner-<token>.json` 精准删除且忽略 `ENOENT`）、`RecRmdir`（忽略 `ENOENT`/`ENOTEMPTY`），以及四态 `LockRecoveryOutcome` 瞬态竞争分支 `RecTransientRetry` / `RecTransientExit`
   - `<repo>/packages/cli/src/utils/process-lock.ts:acquireProcessLock` 与 `lease.release`（L95-L96, L336-L687；含 `assertLockPathNotNonDirectory` L414-L428、`cleanupStageDir`/`flushPendingStageDirs` L444-L488、`createLease` L490-L553）— 模型 `AcquireRenameSuccess` / `AcquireRenameContended` / `AcquireTransientToRecovery`（双点非目录 `lstat` 预检、私有 `.stage-<token>[-<attempt>]` 轮换制备与原生 `fsPromises.rename` 原子发布、瞬态竞争进入恢复路径）、`ReleaseVerifyOwner`、`ReleaseUnlinkOwner`、`ReleaseRmdir`（忽略 `ENOENT`/`ENOTEMPTY`；代码侧并发 `release()` 通过共享 in-flight Promise 串行化）
-  - `<repo>/packages/cli/src/utils/aw-home-mutation-lock.ts:releaseMutationLease` 与 `withAwHomeMutationLock`（L74-L97, L109-L177；释放重试调用 L170-L175）— `releaseMutationLease` 对瞬态 `EBUSY`/`EACCES`/`EPERM`/`EIO`/`EINTR`/`ENOTEMPTY` 执行 6 次有界退避重试（`10/25/50/100/200ms`）
+  - `<repo>/packages/cli/src/utils/aw-home-mutation-lock.ts:releaseMutationLease` 与 `withAwHomeMutationLock`（L82-L105, L117-L190；释放重试调用 L178-L188；`isCurrentProcessHoldingAwHomeMutationLock` L37-L42 为进程内只读持锁计数，不改变文件系统锁协议）— `releaseMutationLease` 对瞬态 `EBUSY`/`EACCES`/`EPERM`/`EIO`/`EINTR`/`ENOTEMPTY` 执行 6 次有界退避重试（`10/25/50/100/200ms`）
 - **抽象、省略与搜索边界**：
   - **已建模规模（对称约简 `SYMMETRY Symmetry`）**：4 个并发进程槽 `Procs = {p1, p2, p3, p4}`、最多 4 代锁获取 `MaxTokens = 4`、最多 2 次任意点进程崩溃 `MaxCrashes = 2`、PID 复用代次 `MaxIncarn = 2`。全空间 `1,074,973` 生成状态 / `108,188` 去重状态、最大深度 `34–35`（全通过约 `4.5s`/profile）。
   - **明确省略**：
