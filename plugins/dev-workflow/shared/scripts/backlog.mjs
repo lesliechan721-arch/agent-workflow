@@ -369,14 +369,44 @@ function nextId(entries, date) {
   return prefix + (max + 1n);
 }
 
+function trimTrailingBlankLines(text) {
+  let end = text.length;
+  while (end > 0) {
+    const prevNewline = end >= 2 ? text.lastIndexOf('\n', end - 2) : -1;
+    const lineStart = prevNewline + 1;
+    if (!/^[ \t]*\r?\n$/u.test(text.slice(lineStart, end))) break;
+    end = lineStart;
+  }
+  return text.slice(0, end);
+}
+
+function trimInsertSuffix(suffix, newline) {
+  if (/^[ \t\r\n]*$/u.test(suffix)) return '';
+  return suffix.replace(/^(?:[ \t]*\r?\n){2,}/u, newline);
+}
+
 function insertCard(raw, entries, cardText) {
   const source = raw || header;
   const active = /^## Active[ \t]*\r?\n/mu.exec(source);
   const at = entries.at(-1)?.end ?? (active ? active.index + active[0].length : source.length);
-  const prefix = source.slice(0, at);
+  const prefix = trimTrailingBlankLines(source.slice(0, at));
   const newline = source.match(/\r?\n/u)?.[0] ?? '\n';
-  const gap = prefix.endsWith('\n') ? newline : newline + newline;
-  return prefix + gap + cardText.replaceAll('\n', newline) + newline + source.slice(at);
+  const gap = !prefix ? '' : prefix.endsWith('\n') ? newline : newline + newline;
+  return prefix + gap + cardText.replaceAll('\n', newline) + newline + trimInsertSuffix(source.slice(at), newline);
+}
+
+function removeCard(raw, entry) {
+  const before = raw.slice(0, entry.start);
+  const after = raw.slice(entry.end);
+  const beforeTrimmed = trimTrailingBlankLines(before);
+  const afterTrimmed = after.replace(/^(?:[ \t]*\r?\n)+/u, '');
+  const afterRest = /^[ \t]*$/u.test(afterTrimmed) ? '' : afterTrimmed;
+  if (!beforeTrimmed) return afterRest;
+  if (!afterRest) return beforeTrimmed;
+  const hadBlank = beforeTrimmed.length < before.length || afterRest.length < after.length;
+  if (!hadBlank) return beforeTrimmed + afterRest;
+  const newline = beforeTrimmed.endsWith('\r\n') ? '\r\n' : '\n';
+  return beforeTrimmed + newline + afterRest;
 }
 
 function requireHash(actual, snapshotHash, expected) {
@@ -701,7 +731,7 @@ function write(command, flags, info, raw, entries) {
     : formatCard(card);
   let content;
   if (remove) {
-    content = raw.slice(0, entry.start) + raw.slice(entry.end);
+    content = removeCard(raw, entry);
   } else if (entry) {
     const original = raw.slice(entry.start, entry.end);
     const newline = original.includes('\r\n') || (!original.endsWith('\n') && raw.includes('\r\n')) ? '\r\n' : '\n';

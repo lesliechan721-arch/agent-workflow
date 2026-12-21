@@ -1488,7 +1488,7 @@ for (const command of ['remove', 'set-state']) {
     assert.doesNotMatch(JSON.stringify(result), /key=1|pwd=x/u);
     assert.ok(result.cardText.includes('a'.repeat(1994) + ' <REDACTED>'));
     assert.equal(cli(['check']).count, remove ? 0 : 1);
-    const expected = remove ? '## Active\n\n\n## Notes'
+    const expected = remove ? '## Active\n\n## Notes'
       : raw.replace('`open`', '`deferred`').replace('- **观察基线', '- **重看条件**：after build\n- **观察基线');
     assert.equal(await readFile(file, 'utf8'), expected);
   });
@@ -2123,10 +2123,157 @@ test('backlog: bump, reassign, defer, reopen and remove touch only one snapshot 
   const receipt = invoke(['remove', '--id', id, '--reason', 'landed', '--anchor', 'change #42']).stdout;
   for (const part of [id, before.target, 'landed', 'change #42', updated.card.summary]) assert.ok(receipt.includes(part));
   assert.ok(receipt.trimEnd().endsWith(footer(8, 3)));
-  assert.equal(await readFile(file, 'utf8'), prefix + suffix);
+  const expectedAfterRemove = prefix + suffix.slice(1);
+  assert.equal(await readFile(file, 'utf8'), expectedAfterRemove);
+  assert.doesNotMatch(await readFile(file, 'utf8'), /\n\n\n/u);
   assert.deepEqual(cli(['list', '--id', id]).cards, []);
   assert.ok(cli(['bump', '--id', id], 1).error);
-  assert.equal(await readFile(file, 'utf8'), prefix + suffix);
+  assert.equal(await readFile(file, 'utf8'), expectedAfterRemove);
+});
+
+test('backlog: remove preserves single-blank-line spacing across all positions, CRLF and add/remove round-trips', async (t) => {
+  const { cli, file } = await backlogFixture(t);
+  const addCard = (label) => cli([...addArgs.slice(0, -3), label, '--predicate', 'check']).card.id;
+  const removeCard = (id) => cli(['remove', '--id', id, '--reason', 'closed']);
+  const assertCleanLf = async (expectedCount) => {
+    const raw = await readFile(file, 'utf8');
+    assert.doesNotMatch(raw, /\n[ \t]*\n[ \t]*\n/u, raw);
+    assert.doesNotMatch(raw, /\n[ \t]*\n$/u, raw);
+    assert.equal(cli(['check']).count, expectedCount);
+    return raw;
+  };
+
+  // Add 3 cards then remove middle -> first -> last; capture snapshots for exact round-trip invariants.
+  const idA = addCard('card-a');
+  const afterOne = await assertCleanLf(1);
+  const idB = addCard('card-b');
+  const idC = addCard('card-c');
+  await assertCleanLf(3);
+
+  removeCard(idB);
+  const afterMiddleRemoved = await assertCleanLf(2);
+  assert.ok(afterMiddleRemoved.includes('card-a') && afterMiddleRemoved.includes('card-c'));
+
+  removeCard(idA);
+  const afterFirstRemoved = await assertCleanLf(1);
+  assert.ok(afterFirstRemoved.includes('## Active\n\n### ' + idC));
+
+  removeCard(idC);
+  const emptyHeader = await assertCleanLf(0);
+  assert.ok(emptyHeader.endsWith('## Active\n'));
+
+  // Repeated add + remove on empty and non-empty ledgers must round-trip byte-for-byte.
+  for (let round = 0; round < 3; round += 1) {
+    const tempId = addCard('cycle-' + round);
+    await assertCleanLf(1);
+    removeCard(tempId);
+    assert.equal(await readFile(file, 'utf8'), emptyHeader);
+  }
+  await writeFile(file, afterOne);
+  for (let round = 0; round < 3; round += 1) {
+    const extraId = addCard('tail-' + round);
+    await assertCleanLf(2);
+    removeCard(extraId);
+    assert.equal(await readFile(file, 'utf8'), afterOne);
+  }
+
+  // Round-trip with a trailing user section (both empty and non-empty Active section).
+  const withNotesEmpty = '## Active\n\n## Notes\nkeep me\n';
+  await writeFile(file, withNotesEmpty);
+  const noted1 = addCard('noted-1');
+  const withOneAndNotes = await assertCleanLf(1);
+  assert.ok(withOneAndNotes.endsWith('\n\n## Notes\nkeep me\n'));
+  const noted2 = addCard('noted-2');
+  await assertCleanLf(2);
+  removeCard(noted2);
+  assert.equal(await readFile(file, 'utf8'), withOneAndNotes);
+  removeCard(noted1);
+  assert.equal(await readFile(file, 'utf8'), withNotesEmpty);
+
+  // CRLF ledger: remove first, middle, last, and with trailing Notes; zero bare LF or extra blank lines.
+  const crlfFixture = await seededBacklog(t, ledgerSnapshot.replaceAll('\n', '\r\n'));
+  const crlfIds = crlfFixture.cli(['list', '--state', 'all']).cards.map((card) => card.id);
+  for (const id of [crlfIds[0], crlfIds[5], crlfIds.at(-1)]) {
+    crlfFixture.cli(['remove', '--id', id, '--reason', 'closed']);
+    const raw = await readFile(crlfFixture.file, 'utf8');
+    assert.doesNotMatch(raw, /(?<!\r)\n/u);
+    assert.doesNotMatch(raw, /\r\n[ \t]*\r\n[ \t]*\r\n/u);
+    assert.doesNotMatch(raw, /\r\n[ \t]*\r\n$/u);
+  }
+  const crlfSingle = [
+    '## Active', '', '### B-20261216-1 · `open` · `verify` · a.md',
+    '- **观察基线**：`no-git` · `2026-12-16` · 来源 `test` · 样本 `1`',
+    '- **事实摘要**：one', '- **复核谓词**：check', '',
+  ].join('\r\n');
+  await writeFile(crlfFixture.file, crlfSingle);
+  crlfFixture.cli(['remove', '--id', 'B-20261216-1', '--reason', 'closed']);
+  assert.equal(await readFile(crlfFixture.file, 'utf8'), '## Active\r\n');
+
+  // Boundary shapes: headerless top card, zero-blank compact ledger, unterminated final card, unrelated double blanks.
+  const card1 = [
+    '### B-20261216-1 · `open` · `verify` · a.md',
+    '- **观察基线**：`no-git` · `2026-12-16` · 来源 `test` · 样本 `1`',
+    '- **事实摘要**：first', '- **复核谓词**：check',
+  ].join('\n');
+  const card2 = card1.replace('B-20261216-1', 'B-20261216-2').replace('first', 'second');
+
+  await writeFile(file, card1 + '\n\n' + card2 + '\n');
+  removeCard('B-20261216-1');
+  assert.equal(await readFile(file, 'utf8'), card2 + '\n');
+
+  await writeFile(file, '\n' + card1 + '\n\n' + card2 + '\n');
+  removeCard('B-20261216-1');
+  assert.equal(await readFile(file, 'utf8'), card2 + '\n');
+
+  await writeFile(file, '\n' + card1 + '\n');
+  removeCard('B-20261216-1');
+  assert.equal(await readFile(file, 'utf8'), '');
+
+  await writeFile(file, '## Active\n' + card1 + '\n' + card2 + '\n');
+  removeCard('B-20261216-1');
+  assert.equal(await readFile(file, 'utf8'), '## Active\n' + card2 + '\n');
+
+  await writeFile(file, '## Active\n\n' + card1 + '\n\n' + card2);
+  removeCard('B-20261216-2');
+  assert.equal(await readFile(file, 'utf8'), '## Active\n\n' + card1 + '\n');
+
+  await writeFile(file, '# Header\n\n\n## Active\n\n' + card1 + '\n');
+  removeCard('B-20261216-1');
+  assert.equal(await readFile(file, 'utf8'), '# Header\n\n\n## Active\n');
+});
+
+test('backlog: remove and add collapse pre-existing blank-line runs around the edited boundary', async (t) => {
+  const { cli, file } = await seededBacklog(t, '## Active\n');
+  const card1 = [
+    '### B-20261216-1 · `open` · `verify` · a.md',
+    '- **观察基线**：`no-git` · `2026-12-16` · 来源 `test` · 样本 `1`',
+    '- **事实摘要**：first', '- **复核谓词**：check',
+  ].join('\n');
+  const card2 = card1.replace('B-20261216-1', 'B-20261216-2').replace('first', 'second');
+
+  // Remove collapses pre-existing multi-blank seams (including whitespace-only blank lines).
+  await writeFile(file, '## Active\n\n  \n\n' + card1 + '\n\n\t\n' + card2 + '\n\n\n');
+  cli(['remove', '--id', 'B-20261216-1', '--reason', 'closed']);
+  assert.equal(await readFile(file, 'utf8'), '## Active\n\n' + card2 + '\n\n\n');
+  cli(['remove', '--id', 'B-20261216-2', '--reason', 'closed']);
+  assert.equal(await readFile(file, 'utf8'), '## Active\n');
+
+  // Add into a ledger with leftover trailing blanks does not push them past the new card.
+  await writeFile(file, '## Active\n\n\n\n');
+  const added1 = cli(addArgs);
+  assert.equal(await readFile(file, 'utf8'), '## Active\n\n' + added1.cardText + '\n');
+
+  await writeFile(file, '## Active\n\n' + card1 + '\n\n\n');
+  const added2 = cli(addArgs);
+  assert.equal(await readFile(file, 'utf8'), '## Active\n\n' + card1 + '\n\n' + added2.cardText + '\n');
+
+  // Add before a following section collapses excess blank lines at the insertion point while keeping CRLF.
+  await writeFile(file, '## Active\r\n\r\n\r\n\r\n## Notes\r\nkeep\r\n');
+  const added3 = cli(addArgs);
+  assert.equal(
+    await readFile(file, 'utf8'),
+    '## Active\r\n\r\n' + added3.cardText.replaceAll('\n', '\r\n') + '\r\n\r\n## Notes\r\nkeep\r\n',
+  );
 });
 
 test('backlog: drift isolates missing history and handles an unborn HEAD', async (t) => {
