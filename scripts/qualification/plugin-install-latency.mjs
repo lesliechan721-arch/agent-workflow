@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { computeTreeDigest } from '../build/build-cache.mjs';
+import { deploymentEvidence } from './plugin-install-latency-matrix.mjs';
 import { prepareEnvironment } from './native-platform-runtime.mjs';
 import { commandLabel, observePortableWrites, observeProcesses, readCodexRoleDigests, readNativePackages, readSkillOutputs } from './plugin-install-latency-observation.mjs';
 import { observeCatalogProviderInvocations } from '../perf/catalog-provider-observation.mjs';
@@ -35,14 +36,16 @@ const targets = ['antigravity', 'claude', 'codex', 'copilot', 'generic', 'grok',
 const namePattern = /^[a-z0-9][a-z0-9-]*$/u;
 const usage = `Usage: node scripts/qualification/plugin-install-latency.mjs --build-root <built checkout>
   --catalog <local snapshot directory> --target <target>... --plugin <plugin>... [--output <JSON file>]
-  [--entry cli] [--declarations populated|empty] [--source <id=local snapshot directory>...]
+  [--scenario install|config-apply|sync-noop] [--entry cli] [--declarations populated|empty] [--source <id=local snapshot directory>...]
   [--build-revision <commit>] [--expected-active-digest <sha256:digest>]
   [--expected-build-digest <sha256:digest>] [--sandbox-root <new isolated directory>]
 
 Repeat --plugin and --target for a batch. Bare plugin names select the official
 source from --catalog. Use source/name for another local snapshot from --source.
 Each invocation activates the snapshots in an isolated home and prepares and
-executes one User install. CLI and populated declarations are the defaults.
+executes one User install by default. sync-noop and config-apply install first,
+outside the measured interval. config-apply uses the frozen agent-subagent
+simpleTaskProfile on Claude and Codex. CLI and populated declarations are the defaults.
 The report records buildArtifactDigest from the CLI, Plugin Core and Agent
 Skill Eval dist trees and package manifests. An expected build digest is
 checked before loading the build. The expected Active digest binds --catalog.
@@ -67,6 +70,7 @@ function readOptions(args) {
       target: { type: 'string', multiple: true },
       plugin: { type: 'string', multiple: true },
       source: { type: 'string', multiple: true, default: [] },
+      scenario: { type: 'string', default: 'install' },
       entry: { type: 'string', default: 'cli' },
       declarations: { type: 'string', default: 'populated' },
       output: { type: 'string' },
@@ -102,6 +106,10 @@ function readOptions(args) {
   if (new Set(values.target).size !== values.target.length || new Set(selectors).size !== selectors.length) {
     throw new Error('Supply each target and plugin only once.');
   }
+  if (!['install', 'config-apply', 'sync-noop'].includes(values.scenario)
+    || values.scenario === 'config-apply' && (selectors.length !== 1 || selectors[0] !== 'official/agent-subagent')) {
+    throw new Error('Choose install, sync-noop or config-apply (requires --plugin agent-subagent).');
+  }
   const expectedActiveDigest = values['expected-active-digest'];
   if (expectedActiveDigest !== undefined && !sha256DigestPattern.test(expectedActiveDigest)) {
     throw new Error('--expected-active-digest must be a SHA-256 digest.');
@@ -119,6 +127,7 @@ function readOptions(args) {
     throw new Error('--sandbox-root must begin with aw-install-latency-.');
   }
   return {
+    scenario: values.scenario,
     buildRoot: path.resolve(values['build-root']),
     buildRevision,
     catalogs,
@@ -170,6 +179,7 @@ async function sample(input, env, project) {
     plugin: selectors[0].split('/')[1],
     measuredTargets,
     batchRoots: selectors,
+    scenario: input.scenario,
     entry: input.entry,
     declarationsFixture: input.declarations,
     scope: 'user',
@@ -369,9 +379,27 @@ async function sample(input, env, project) {
     const { runCli } = await fromBuild('index.js');
     let stdout = '';
     let stderr = '';
-    const argv = ['plugin', 'install', ...selectors, '--scope', 'user', '--yes', '--json',
+    const install = ['plugin', 'install', ...selectors, '--scope', 'user', '--yes', '--json',
       ...measuredTargets.flatMap((target) => ['--target', target])];
-    cliTiming = startTiming('review');
+    let argv = install;
+    if (input.scenario !== 'install') {
+      phase = 'prepare-install';
+      let output = '';
+      const code = await runCli(install, { ...runtime, interactive: false,
+        io: { stdout: (text) => { output += text; }, stderr: () => {} } });
+      if (code !== 0 || JSON.parse(output).status !== 'success') throw new Error('Fixture install failed.');
+      if (input.scenario === 'config-apply') {
+        const { outputs } = await readSkillOutputs(catalogs, selectors, isolatedRoot);
+        report.beforeProfiles = Object.fromEntries(outputs.map(row => [row.path, row.files['references/execution-profiles.md']]));
+      }
+      argv = input.scenario === 'sync-noop'
+        ? ['plugin', 'sync', '--context', 'user', '--yes', '--json']
+        : ['plugin', 'config', 'set', selectors[0], 'simpleTaskProfile', '--value-json',
+          JSON.stringify({ executor: 'native', model: 'gpt-6-luna' }),
+          '--context', 'user', '--apply', '--yes', '--json'];
+    }
+    // Config review runs inside the write lock, without a separate lock-wait event.
+    cliTiming = startTiming(input.scenario === 'config-apply' ? 'execute' : 'review');
     try {
       report.cli = { exitCode: await runCli(argv, { ...runtime, interactive: false,
         io: { stdout: (text) => { stdout += text; }, stderr: (text) => { stderr += text; } } }), argv, stderr };
@@ -379,9 +407,10 @@ async function sample(input, env, project) {
       finishTiming(phase, cliTiming);
     }
     measuredReceipt = JSON.parse(stdout);
-    const data = measuredReceipt.data;
+    const data = input.scenario === 'config-apply' ? measuredReceipt.data?.apply : measuredReceipt.data;
+    if (!data) throw new Error('Measured command returned no lifecycle results.');
     // The benchmark can be pointed at an independently built historical arm.
-    const targets = data.schemaVersion === undefined ? data.targetResults.map(target => ({ ...target, agent: target.target }))
+    const targets = !data.nodeResults ? data.targetResults.map(target => ({ ...target, agent: target.target }))
       : data.nodeResults.map(({ pluginId, target, scope, execution, postAssessment }) => {
         const root = data.rootResults.find(row => row.pluginId === pluginId && row.target === target && row.requirementScope === scope);
         return { pluginId, agent: target, scope, execution,
@@ -414,10 +443,22 @@ async function sample(input, env, project) {
     report.skillOutputs = await readSkillOutputs(catalogs,
       [...new Set([...selectors, ...report.result.targets.map((target) => target.pluginId)])], isolatedRoot);
     if (measuredTargets.includes('codex')) report.installedRoleDigests = await readCodexRoleDigests(env.CODEX_HOME);
-    const nativeTargets = measuredReceipt.data.schemaVersion === undefined
-      ? measuredReceipt.data.targetResults : measuredReceipt.data.nodeResults;
-    report.nativePackages = await readNativePackages(nativeTargets, isolatedRoot);
-    if (!stages.review.transportScans) throw new Error('No complete Active transport digest was observed during Review.');
+    const nativeTargets = data.nodeResults ?? data.targetResults;
+    // A no-op can provide observations without mutation receipts. Config
+    // receipts redact AW_HOME, so expand it only for the isolated reader.
+    const observedTargets = nativeTargets.map(target => {
+      const deploymentReceipts = deploymentEvidence(target).map(({ after }) => {
+        const identity = after?.nativeIdentity;
+        const source = identity?.sourceLocation;
+        if (!source?.startsWith(`<aw-home>${path.sep}`)) return { after };
+        return { after: { ...after, nativeIdentity: { ...identity, sourceLocation: env.AW_HOME + source.slice('<aw-home>'.length) } } };
+      });
+      return { ...target, deploymentReceipts };
+    });
+    report.nativePackages = await readNativePackages(observedTargets, isolatedRoot);
+    if (!(input.scenario === 'config-apply' ? stages.execute : stages.review).transportScans) {
+      throw new Error('No complete Active transport digest was observed during the command.');
+    }
     if ([stages.review, stages.execute].some((stage) => Object.values(stage.providerCalls).some(Boolean))) {
       throw new Error('The warm install called a Catalog provider.');
     }
@@ -431,7 +472,7 @@ async function sample(input, env, project) {
   report.host.workerPeakRssKiB = process.resourceUsage().maxRSS;
   report.reviewMs = review.ms;
   report.executeMs = execute.ms;
-  report.wallMs = review.ms === null || execute.ms === null ? null : review.ms + execute.ms;
+  report.wallMs = input.scenario === 'config-apply' ? execute.ms : review.ms === null || execute.ms === null ? null : review.ms + execute.ms;
   report.transportScans = { review: review.transportScans, execute: execute.transportScans,
     total: review.transportScans + execute.transportScans };
   report.nativeCalls = review.nativeCalls + execute.nativeCalls;

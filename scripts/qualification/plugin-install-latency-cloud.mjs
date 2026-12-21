@@ -4,11 +4,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
 import { computeTreeDigest } from '../build/build-cache.mjs';
-import { acquireClient, processManagementInfo, repoRoot } from './native-platform-runtime.mjs';
+import { acquireClient, fixedClientVersion, processManagementInfo, repoRoot } from './native-platform-runtime.mjs';
 import { cloudCatalog as frozenCatalog } from './plugin-install-latency-catalog.mjs';
-import { verifySample } from './plugin-install-latency-matrix.mjs';
+import { deploymentEvidence, verifySample } from './plugin-install-latency-matrix.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const exec = promisify(execFile);
@@ -21,72 +21,25 @@ const batch = {
   plugins: ['human-content', 'frontend-design', 'decision-kit'],
   declarations: 'empty', entry: 'cli',
 };
-const selectors = {
-  query: { name: 'SHARED_NATIVE_PROBE_PLATFORMS', file: 'platforms/discovery' },
-  scan: { name: 'INSTALL_POSIX_MARKER_SCAN_PLATFORMS', file: 'utils/native-cli' },
+const scenarios = {
+  install: batch,
+  'config-apply': { ...batch, plugins: ['agent-subagent'], targets: ['claude', 'codex'], scenario: 'config-apply' },
+  'sync-noop': { ...batch, scenario: 'sync-noop' },
 };
 const hash = (value) => `sha256:${createHash('sha256').update(value).digest('hex')}`;
 const readJson = async (file) => JSON.parse(await fs.readFile(file, 'utf8'));
 const writeJson = (file, value) => fs.writeFile(file, `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
 
-async function gitRevision(object) {
-  const { stdout } = await exec('git', ['rev-parse', '--verify', object], { cwd: repoRoot });
-  return stdout.trim();
-}
-
-function readPlatformList(text, declaration) {
-  const matches = [...text.matchAll(new RegExp('^' + declaration + ' = \\[([^\\]\\n]*)\\];$', 'gmu'))];
-  if (matches.length !== 1) throw new Error('unexpected-selector-declaration');
-  const entries = matches[0][1].trim();
-  const platforms = entries ? entries.split(',').map(entry => {
-    const match = /^(['"])(darwin|linux|win32)\1$/u.exec(entry.trim());
-    if (!match) throw new Error('unexpected-selector-platform');
-    return match[2];
-  }) : [];
-  if (new Set(platforms).size !== platforms.length) throw new Error('duplicate-selector-platform');
-  return { line: matches[0][0], platforms };
-}
-
-async function readSelectors() {
-  return Promise.all(Object.entries(selectors).map(async ([key, { name, file }]) => {
-    const sourcePath = `packages/cli/src/${file}.ts`;
-    const bundledPath = `packages/cli/dist/src/${file}.js`;
-    const source = await fs.readFile(path.join(repoRoot, sourcePath), 'utf8');
-    const bundled = await fs.readFile(path.join(repoRoot, bundledPath), 'utf8');
-    const sourceList = readPlatformList(source, `const ${name}: readonly NodeJS\\.Platform\\[\\]`);
-    const bundledList = readPlatformList(bundled, `const ${name}`);
-    if (JSON.stringify(sourceList.platforms) !== JSON.stringify(bundledList.platforms)) throw new Error(`stale-${key}-selector-build`);
-    return { key, sourcePath, bundledPath, source, bundled, platforms: sourceList.platforms,
-      sourceLine: sourceList.line, bundledLine: bundledList.line };
-  }));
-}
-
-// Each arm uses the same complete build and installed dependencies. Change only
-// its private copies of the source selectors and their emitted declarations.
-async function makeArm(root, identity, definitions, enabled) {
-  // The source checkout's runtime config reader takes priority over its emitted
-  // copy. Keeping that sidecar in every arm makes the installed bytes comparable.
-  for (const relative of [...buildArtifactRoots, ...runtimeResources]) {
-    await fs.cp(path.join(repoRoot, relative), path.join(root, relative), { recursive: true, verbatimSymlinks: true });
+async function readArm(directory) {
+  const buildRoot = await fs.realpath(directory);
+  const { stdout } = await exec('git', ['rev-parse', 'HEAD', 'HEAD^{tree}'], { cwd: buildRoot });
+  const [revision, sourceTree] = stdout.trim().split(/\s+/u);
+  for (const relative of [...buildArtifactRoots, ...runtimeResources, 'packages/cli/dist/src/index.js']) {
+    await fs.access(path.join(buildRoot, relative));
   }
-  for (const modules of ['node_modules', ...packages.map(name => `packages/${name}/node_modules`)]) {
-    await fs.symlink(path.join(repoRoot, modules), path.join(root, modules), process.platform === 'win32' ? 'junction' : 'dir');
-  }
-  const overrides = {};
-  for (const { key, sourcePath, bundledPath, source, bundled, sourceLine, bundledLine, platforms } of definitions) {
-    if (platforms.includes(process.platform) === enabled.includes(key)) continue;
-    const selected = enabled.includes(key) ? [...platforms, process.platform] : platforms.filter(platform => platform !== process.platform);
-    for (const [relative, text, line] of [[sourcePath, source, sourceLine], [bundledPath, bundled, bundledLine]]) {
-      const changed = text.replace(line, line.slice(0, line.indexOf(' = ')) + ' = ' + JSON.stringify(selected) + ';');
-      const file = path.join(root, relative);
-      await fs.mkdir(path.dirname(file), { recursive: true });
-      await fs.writeFile(file, changed);
-      overrides[relative] = hash(changed);
-    }
-  }
-  return { ...identity, buildRoot: root, readCap: 4, selectorOverrides: overrides,
-    runtimeResourcesDigest: `sha256:${await computeTreeDigest(root, runtimeResources)}`,
-    artifactDigest: `sha256:${await computeTreeDigest(root, buildArtifactRoots)}` };
+  return { buildRoot, revision, sourceTree, readCap: 4,
+    runtimeResourcesDigest: `sha256:${await computeTreeDigest(buildRoot, runtimeResources)}`,
+    artifactDigest: `sha256:${await computeTreeDigest(buildRoot, buildArtifactRoots)}` };
 }
 
 async function runPrivate(script, args, log, env = process.env) {
@@ -121,9 +74,9 @@ function receiptEvidence(receipt) {
 function sampleEvidence(report) {
   const owner = (value) => value && ({ pluginId: value.pluginId, platform: value.platform, scope: value.scope,
     sourceIdentity: value.sourceIdentity, contentDigest: value.nativeProjection?.contentDigest });
-  const nativeState = (report.completeReceipt?.targetResults ?? report.completeReceipt?.data?.nodeResults ?? report.completeReceipt?.data?.targetResults)?.map((target) => ({
+  const nativeState = (report.completeReceipt?.targetResults ?? report.completeReceipt?.data?.apply?.nodeResults ?? report.completeReceipt?.data?.nodeResults ?? report.completeReceipt?.data?.targetResults)?.map((target) => ({
     pluginId: target.pluginId, agent: target.agent ?? target.target,
-    placements: (target.deploymentReceipts ?? target.backend?.deploymentReceipts ?? []).flatMap(({ after }) => after ? [{
+    placements: deploymentEvidence(target).flatMap(({ after }) => after ? [{
       ownership: after.ownership, registration: after.registration, packageVersion: after.packageVersion,
       activation: after.configuration?.activation, consumerActivation: after.consumers?.map(({ activation }) => activation),
     }] : []),
@@ -165,38 +118,68 @@ async function publishCampaign(raw, output, details) {
   console.log(`Paired matrix ${decision.outcome}; ${samples.length} scheduled samples recorded.`);
 }
 
-async function main([catalogInput, outputInput, flag, ...extra]) {
-  if (catalogInput === '--help') {
-    console.log('Usage: node scripts/qualification/plugin-install-latency-cloud.mjs <frozen Catalog> <new public evidence directory> [--plan-only]');
+async function main(args) {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    help: { type: 'boolean', short: 'h' },
+    'baseline-build-root': { type: 'string' },
+    'build-root': { type: 'string', default: repoRoot },
+    'plan-only': { type: 'boolean' },
+    scenario: { type: 'string', multiple: true },
+    'marker-diagnostics': { type: 'boolean' },
+  } });
+  if (values.help) {
+    console.log(`Usage: node scripts/qualification/plugin-install-latency-cloud.mjs [<frozen Catalog>] <new public evidence directory>
+  --baseline-build-root <built checkout> [--build-root <candidate checkout, default current repository>]
+  [--scenario install|config-apply|sync-noop]... [--plan-only] [--marker-diagnostics]
+Five alternating pairs per scenario (default all). Real runs require Linux or Windows and the frozen Catalog.
+Offline --plan-only may omit the Catalog and never downloads clients. Both builds must have distinct digests.
+--marker-diagnostics checks POSIX marker scan availability without modifying either build.`);
     return;
   }
-  if (!catalogInput || !outputInput || flag && flag !== '--plan-only' || extra.length) throw new Error('invalid-cloud-arguments');
-  if (!['linux', 'win32'].includes(process.platform)) throw new Error('cloud-qualification-requires-linux-or-windows');
-  const catalog = await fs.realpath(catalogInput);
-  const output = path.resolve(outputInput);
+  const planOnly = values['plan-only'];
+  if (!values['baseline-build-root'] || !values['build-root'] || !(positionals.length === 2 || planOnly && positionals.length === 1)) {
+    throw new Error('Supply --baseline-build-root and the required paths. See --help.');
+  }
+  const selected = values.scenario ?? Object.keys(scenarios);
+  if (selected.some(name => !Object.hasOwn(scenarios, name)) || new Set(selected).size !== selected.length) {
+    throw new Error('Unsupported scenario or duplicate. See --help.');
+  }
+  if (!planOnly && !['linux', 'win32'].includes(process.platform)) throw new Error('cloud-qualification-requires-linux-or-windows');
+  const catalog = positionals.length === 2 ? await fs.realpath(positionals[0]) : undefined;
+  const output = path.resolve(positionals.at(-1));
   await fs.mkdir(output, { mode: 0o700 });
   const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'aw-install-cloud-')));
   let phase = 'inputs';
   try {
-    const manifest = await fs.readFile(path.join(catalog, 'catalog-manifest.json'));
-    if (hash(manifest) !== frozenCatalog.manifestDigest) throw new Error('unexpected-catalog-manifest');
+    if (catalog && hash(await fs.readFile(path.join(catalog, 'catalog-manifest.json'))) !== frozenCatalog.manifestDigest) {
+      throw new Error('unexpected-catalog-manifest');
+    }
+    const baseline = await readArm(values['baseline-build-root']);
+    const candidate = await readArm(values['build-root']);
+    if (baseline.artifactDigest === candidate.artifactDigest) throw new Error('identical-build-digests');
+    if (process.env.EXPECTED_SOURCE_SHA && process.env.EXPECTED_SOURCE_SHA !== candidate.revision) throw new Error('unexpected-source-commit');
+    if (process.env.EXPECTED_BASELINE_SHA && process.env.EXPECTED_BASELINE_SHA !== baseline.revision) throw new Error('unexpected-baseline-commit');
+    const clientVersions = Object.fromEntries(nativeClients.map(name => [name, fixedClientVersion(name)]));
+    const plan = { mode: 'paired', platform: process.platform, markerScans: Boolean(values['marker-diagnostics']), catalog,
+      activeDigest: frozenCatalog.activeDigest, clientVersions, scopes: ['user'], arms: { baseline, candidate },
+      scenarios: Object.fromEntries(selected.map(name => [name === 'install' ? 'batch' : name, scenarios[name]])) };
+    const input = path.join(scratch, 'input.json');
+    await writeJson(input, plan);
+    const raw = path.join(scratch, 'matrix');
+    if (planOnly) {
+      const result = await runPrivate('plugin-install-latency-matrix.mjs', [input, raw, '--plan-only'], path.join(scratch, 'matrix.log'));
+      if (result.code !== 0) throw new Error('invalid-matrix-plan');
+      await publishCampaign(raw, output, { catalog: frozenCatalog });
+      return;
+    }
     const processManagement = await processManagementInfo();
-    const definitions = await readSelectors();
-    const revision = await gitRevision('HEAD');
-    if (process.env.EXPECTED_SOURCE_SHA && process.env.EXPECTED_SOURCE_SHA !== revision) throw new Error('unexpected-source-commit');
-    const identity = { revision, sourceTree: await gitRevision('HEAD^{tree}') };
-    const baseline = await makeArm(path.join(scratch, 'baseline'), identity, definitions, []);
-    const checkoutResourcesDigest = `sha256:${await computeTreeDigest(repoRoot, runtimeResources)}`;
-    if (baseline.runtimeResourcesDigest !== checkoutResourcesDigest) throw new Error('baseline-runtime-resources-mismatch');
-
-    const clientVersions = {};
     const acquisitions = {};
     const directories = [];
     for (const client of nativeClients) {
       phase = `acquire-${client}`;
       console.log(`Acquiring fixed public ${client} CLI.`);
       const { launcher, binDirectory, acquisition } = await acquireClient(client, path.join(scratch, client));
-      clientVersions[client] = acquisition.version;
+      if (clientVersions[client] !== acquisition.version) throw new Error('unexpected-client-version');
       acquisitions[client] = acquisition;
       if (client === 'pi' && process.platform === 'win32') {
         // AW resolves a verified .cmd next to the prefix's node_modules, so
@@ -214,13 +197,10 @@ async function main([catalogInput, outputInput, flag, ...extra]) {
     env.PATH = [...directories, path.dirname(process.execPath), process.env.PATH ?? process.env.Path].filter(Boolean).join(path.delimiter);
     const host = { platform: process.platform, arch: process.arch, release: os.release(), nodeVersion: process.version,
       availableParallelism: os.availableParallelism() };
-    const plan = { mode: 'dedup', platform: process.platform, markerScans: false, catalog,
-      activeDigest: frozenCatalog.activeDigest, clientVersions, scopes: ['user'], scenarios: { batch }, arms: { baseline } };
-
     phase = 'preflight';
     console.log('Verifying an untimed baseline batch with the real installed clients.');
     const preflight = path.join(scratch, 'preflight.json');
-    const args = ['--output', preflight, '--build-root', baseline.buildRoot, '--build-revision', revision,
+    const args = ['--output', preflight, '--build-root', baseline.buildRoot, '--build-revision', baseline.revision,
       '--expected-build-digest', baseline.artifactDigest, '--catalog', catalog, '--expected-active-digest', plan.activeDigest,
       '--entry', batch.entry, '--declarations', batch.declarations,
       ...batch.plugins.flatMap((plugin) => ['--plugin', plugin]), ...batch.targets.flatMap((target) => ['--target', target])];
@@ -234,20 +214,8 @@ async function main([catalogInput, outputInput, flag, ...extra]) {
     });
     if (preflightExit.code !== 0 || issues.length) throw new Error('baseline-preflight-failed');
     if (host.platform === 'win32' && !metrics.windowsJobHelperStarts) throw new Error('windows-job-helper-not-observed');
-    plan.markerScans = host.platform === 'linux' && metrics.psStarts > 0;
-
-    phase = 'build-variants';
-    const variants = plan.markerScans ? { query: ['query'], scan: ['scan'], combined: ['query', 'scan'] } : { query: ['query'] };
-    for (const [name, enabled] of Object.entries(variants)) {
-      const arm = await makeArm(path.join(scratch, name), identity, definitions, enabled);
-      if (arm.runtimeResourcesDigest !== baseline.runtimeResourcesDigest) throw new Error('variant-runtime-resources-mismatch');
-      plan.arms[name] = arm;
-    }
-    const input = path.join(scratch, 'input.json');
-    await writeJson(input, plan);
     phase = 'paired-matrix';
-    const raw = path.join(scratch, 'matrix');
-    const result = await runPrivate('plugin-install-latency-matrix.mjs', [input, raw, ...(flag ? [flag] : [])], path.join(scratch, 'matrix.log'), env);
+    const result = await runPrivate('plugin-install-latency-matrix.mjs', [input, raw], path.join(scratch, 'matrix.log'), env);
     await publishCampaign(raw, output, { catalog: frozenCatalog, processManagement, acquisitions,
       scope: 'Hosted Linux/Windows 3×4 with Codex, Claude, Pi and Generic; Antigravity omitted without a qualified matching hosted CLI.' });
     if (result.code !== 0) process.exitCode = 1;
