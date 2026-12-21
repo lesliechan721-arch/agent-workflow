@@ -16,6 +16,8 @@ import { writePluginConfigStore } from '../../src/utils/plugin-config.js';
 import { SKILL_OWNER_MARKER } from '../../src/utils/ownership.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
+import { isCurrentProcessHoldingAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
+import { catalogPathProviderInternal } from '../../src/utils/path-catalog-provider.js';
 
 import { createDependencyCatalogSnapshotFixture, git } from '../helpers/catalog-source-fixture.js';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
@@ -593,7 +595,25 @@ describe('scoped recovery integration', () => {
     await fs.writeJson(setup.intentPath, intent);
     const before = await fs.readFile(setup.intentPath);
     await fs.remove(offlineRoot);
-    const result = await runRecovery('sync', [], { ...setup.options(), refresh: true });
+    const probedSources: Array<{ sourceId: string; heldLock: boolean }> = [];
+    const result = await runRecovery('sync', [], { ...setup.options(), refresh: true }, {
+      catalogGenerationRuntime: {
+        providers: {
+          git: async () => { throw new Error('unused'); },
+          path: async (source, options) => {
+            probedSources.push({
+              sourceId: source.id,
+              heldLock: isCurrentProcessHoldingAwHomeMutationLock(setup.env),
+            });
+            return catalogPathProviderInternal.resolve(source, options);
+          },
+        },
+      },
+    });
+    expect([...probedSources].sort((a, b) => a.sourceId.localeCompare(b.sourceId))).toEqual([
+      { sourceId: 'offline', heldLock: false },
+      { sourceId: 'team', heldLock: false },
+    ]);
     expect(result.ok).toBe(false);
     expect(result.targetResults.find((target) => target.pluginId === 'offline/beta')?.blockers.length).toBeGreaterThan(0);
     expect(result.targetResults.find((target) => target.pluginId === 'team/alpha')?.execution).toBe('applied');

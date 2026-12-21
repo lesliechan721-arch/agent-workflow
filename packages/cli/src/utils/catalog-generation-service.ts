@@ -301,7 +301,6 @@ async function resolveCandidate(options: {
   reviewedManifest?: VerifiedCatalogStoreManifest;
   preferRemoteObservation?: boolean;
 }): Promise<ResolvedCandidate> {
-  assertNotHoldingAwHomeMutationLock(options.env, options.sourceId);
   const source = options.source ?? (await readCatalogSourcesConfigSnapshot(options.env)).config.sources
     .find((entry) => entry.id === options.sourceId);
   if (!source) throw new CatalogGenerationError({
@@ -1323,6 +1322,7 @@ export async function recoverCatalogGenerationStateAndActivate(options: {
   runtime?: CatalogGenerationServiceRuntime;
 }): Promise<CatalogGenerationSyncResult> {
   const env = options.env ?? process.env;
+  assertNotHoldingAwHomeMutationLock(env, options.sourceId);
   let resolved: ResolvedCandidate | undefined;
   try {
     resolved = await resolveCandidate({ ...options, env });
@@ -1451,6 +1451,7 @@ export async function repairCatalogSourceGeneration(options: {
   runtime?: CatalogGenerationServiceRuntime;
 }): Promise<CatalogGenerationSyncResult> {
   const env = options.env ?? process.env;
+  assertNotHoldingAwHomeMutationLock(env, options.sourceId);
   const target = options.expectedActive === undefined
     ? (await readCatalogGenerationState(env)).sources[options.sourceId]?.active
     : options.expectedActive ?? undefined;
@@ -1605,6 +1606,7 @@ export async function replaceDamagedCatalogSourceGeneration(options: {
   runtime?: CatalogGenerationServiceRuntime;
 }): Promise<CatalogGenerationSyncResult> {
   const env = options.env ?? process.env;
+  assertNotHoldingAwHomeMutationLock(env, options.sourceId);
   let resolved: ResolvedCandidate | undefined;
   let preparedRepair: Awaited<ReturnType<typeof prepareCatalogStoreEntryRepair>> | undefined;
   try {

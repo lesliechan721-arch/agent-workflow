@@ -153,11 +153,23 @@ export async function executeJointRecovery(plan: RecoveryPlan,
         // and marketplace generations a separate owner from the unlocked Review.
         const lockedResults = prepared ? plan.runtime.preparedArtifactRenderResults!
           : handoffReviewedArtifactRenderResults(performanceRuntime.preparedArtifactRenderResults, performanceRuntime.signal);
+        const lockedPreparation = preparation.options.refresh
+          ? {
+              ...preparation,
+              options: {
+                ...preparation.options,
+                refresh: false,
+                ...(plan.sourceRefreshFailures.length > 0
+                  ? { recordedSourceRefreshFailures: plan.sourceRefreshFailures }
+                  : {}),
+              },
+            }
+          : preparation;
         const checked = prepared ? plan : await measureRecoveryPerformanceStage(performanceRuntime, 'recovery.locked.recheck', () =>
-          prepareJointRecovery(plan.command, joint.selectors, preparation.options,
+          prepareJointRecovery(plan.command, joint.selectors, lockedPreparation.options,
             { ...performanceRuntime, awHomeMutationToken: token, prepareLockedExecution: true,
               preparedArtifactRenderResults: lockedResults, platformRebuildSession: undefined, packagePreparationCache: undefined },
-            preparation)).catch(async (error) => { await disposePreparedPlatformRebuildSession(lockedResults); throw error; });
+            lockedPreparation)).catch(async (error) => { await disposePreparedPlatformRebuildSession(lockedResults); throw error; });
         if (checked !== plan) {
           const disposeContext = checked.context.dispose;
           checked.context.dispose = async () => {
