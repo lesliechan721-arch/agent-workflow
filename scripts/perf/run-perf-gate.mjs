@@ -1,3 +1,4 @@
+import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
@@ -96,22 +97,52 @@ export function assertExpectedPerfSummaries(output) {
   return summaries;
 }
 
+function readDefaultHostLoad() {
+  return {
+    platform: process.platform,
+    cpus: os.availableParallelism(),
+    loadAvg1m: os.loadavg()[0],
+  };
+}
+
+function formatOversubscribedHostNote(hostLoad) {
+  if (!hostLoad || hostLoad.platform === 'win32') return '';
+  const { cpus, loadAvg1m } = hostLoad;
+  if (!Number.isFinite(cpus) || cpus <= 0 || !Number.isFinite(loadAvg1m) || loadAvg1m <= cpus) {
+    return '';
+  }
+  return ` Host appeared oversubscribed during the run (1m loadAvg=${loadAvg1m.toFixed(2)}, cpus=${cpus}); re-run pnpm test:perf:gate on an idle host to distinguish contention from a real regression.`;
+}
+
+function attachOversubscribedHostNote(error, readHostLoad) {
+  const note = formatOversubscribedHostNote(readHostLoad());
+  if (!note) return error;
+  const baseMessage = error instanceof Error ? error.message : String(error);
+  return new Error(`${baseMessage}${note}`, { cause: error });
+}
+
 export async function runPerfGate(dependencies = {}) {
   await (dependencies.checkBuild ?? requireFreshBuild)(repositoryRoot);
   const executeChild = dependencies.runChild ?? runChild;
   const now = dependencies.now ?? (() => performance.now());
   const log = dependencies.log ?? ((text) => console.log(text));
+  const readHostLoad = dependencies.getHostLoad ?? readDefaultHostLoad;
   const env = { ...(dependencies.env ?? process.env), AW_TEST_WORKERS: '' };
   log('AW_TEST_WORKERS {"runner":"performance-gate","maxWorkers":1,"source":"serial constraint"}');
-  const performanceResult = await executeChild('performance Vitest', [
-    '--filter',
-    '@lesliechan721/aw',
-    'exec',
-    'vitest',
-    'run',
-    '--config',
-    'vitest.perf.config.ts',
-  ], PERF_HARD_TIMEOUT_MS, env);
+  let performanceResult;
+  try {
+    performanceResult = await executeChild('performance Vitest', [
+      '--filter',
+      '@lesliechan721/aw',
+      'exec',
+      'vitest',
+      'run',
+      '--config',
+      'vitest.perf.config.ts',
+    ], PERF_HARD_TIMEOUT_MS, env);
+  } catch (error) {
+    throw attachOversubscribedHostNote(error, readHostLoad);
+  }
   const summaries = assertExpectedPerfSummaries(performanceResult.stdout);
   // Informational only. The controlled client runner does not model host startup latency.
   for (const { name, jsMs, clientCalls } of summaries) {
@@ -121,17 +152,21 @@ export async function runPerfGate(dependencies = {}) {
 
   const fastUnitStartedAt = now();
   log('AW_TEST_WORKERS {"runner":"fast-unit-baseline","maxWorkers":2,"source":"performance baseline"}');
-  await executeChild('fast unit lane', [
-    '--filter',
-    '@lesliechan721/aw',
-    'exec',
-    'vitest',
-    'run',
-    '--config',
-    'vitest.fast.config.ts',
-    '--maxWorkers=2',
-    '--minWorkers=1',
-  ], FAST_UNIT_HARD_TIMEOUT_MS, env);
+  try {
+    await executeChild('fast unit lane', [
+      '--filter',
+      '@lesliechan721/aw',
+      'exec',
+      'vitest',
+      'run',
+      '--config',
+      'vitest.fast.config.ts',
+      '--maxWorkers=2',
+      '--minWorkers=1',
+    ], FAST_UNIT_HARD_TIMEOUT_MS, env);
+  } catch (error) {
+    throw attachOversubscribedHostNote(error, readHostLoad);
+  }
   const fastUnitWallMs = Math.round((now() - fastUnitStartedAt) * 100) / 100;
   log(`${SUMMARY_PREFIX}${JSON.stringify({
     name: 'unit-fast-wall',
@@ -143,8 +178,9 @@ export async function runPerfGate(dependencies = {}) {
   })}`);
 
   if (fastUnitWallMs > FAST_UNIT_BUDGET_MS) {
-    throw new Error(
-      `unit-fast-wall ${fastUnitWallMs}ms exceeded ${FAST_UNIT_BUDGET_MS}ms.`,
+    throw attachOversubscribedHostNote(
+      new Error(`unit-fast-wall ${fastUnitWallMs}ms exceeded ${FAST_UNIT_BUDGET_MS}ms.`),
+      readHostLoad,
     );
   }
 }

@@ -102,4 +102,71 @@ describe('performance gate summaries', () => {
       'AW_PERF_SUMMARY {"name":"unit-fast-wall","samples":1,"p50Ms":25,"p95Ms":25,"maxMs":25,"budgetMs":30000}',
     ]);
   });
+
+  it('appends host oversubscription context when perf Vitest or fast-unit budget fails on a busy POSIX host', async () => {
+    await expect(runPerfGate({
+      checkBuild: async () => {},
+      runChild: async (label: string) => {
+        if (label === 'performance Vitest') throw new Error('performance Vitest timed out after 120000ms.');
+        return { stdout: '' };
+      },
+      getHostLoad: () => ({ platform: 'darwin', cpus: 8, loadAvg1m: 24.5 }),
+      log: () => {},
+    })).rejects.toThrow(/performance Vitest timed out after 120000ms\..*loadAvg=24\.50, cpus=8.*idle host/u);
+
+    const times = [0, 31_500];
+    await expect(runPerfGate({
+      checkBuild: async () => {},
+      runChild: async (label: string) => ({
+        stdout: label === 'performance Vitest'
+          ? EXPECTED_PERF_SUMMARY_NAMES.map(summary).join('\n')
+          : '',
+      }),
+      now: () => times.shift()!,
+      getHostLoad: () => ({ platform: 'linux', cpus: 4, loadAvg1m: 6.25 }),
+      log: () => {},
+    })).rejects.toThrow(/unit-fast-wall 31500ms exceeded 30000ms\..*loadAvg=6\.25, cpus=4.*idle host/u);
+  });
+
+  it('omits host oversubscription context when the host is idle, on Windows, or when build/summary contracts fail', async () => {
+    for (const hostLoad of [
+      { platform: 'linux', cpus: 8, loadAvg1m: 2.0 },
+      { platform: 'win32', cpus: 8, loadAvg1m: 24.0 },
+    ]) {
+      const times = [0, 31_000];
+      let error: unknown;
+      try {
+        await runPerfGate({
+          checkBuild: async () => {},
+          runChild: async (label: string) => ({
+            stdout: label === 'performance Vitest'
+              ? EXPECTED_PERF_SUMMARY_NAMES.map(summary).join('\n')
+              : '',
+          }),
+          now: () => times.shift()!,
+          getHostLoad: () => hostLoad,
+          log: () => {},
+        });
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe('unit-fast-wall 31000ms exceeded 30000ms.');
+    }
+
+    let summaryError: unknown;
+    try {
+      await runPerfGate({
+        checkBuild: async () => {},
+        runChild: async () => ({ stdout: '' }),
+        getHostLoad: () => ({ platform: 'darwin', cpus: 8, loadAvg1m: 40.0 }),
+        log: () => {},
+      });
+    } catch (caught) {
+      summaryError = caught;
+    }
+    expect(summaryError).toBeInstanceOf(Error);
+    expect((summaryError as Error).message).toContain('Performance summary set does not match');
+    expect((summaryError as Error).message).not.toContain('loadAvg=');
+  });
 });

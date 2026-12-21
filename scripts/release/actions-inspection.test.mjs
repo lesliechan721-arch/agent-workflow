@@ -763,6 +763,7 @@ test('main CI reuse requires exactly the workflow checks before beta', async () 
   const minimum = plugins.strategy.matrix.include.find((entry) => entry.name === 'Linux x64 / Node 22.0.0 / plugins');
   assert.equal(minimum?.node, '22.0.0');
   assert.equal(minimum?.node22_compat, true);
+  assert.ok(plugins.steps.some((step) => step.if === 'matrix.node22_compat' && step.run === 'pnpm --filter @lesliechan721/aw-plugin-core test:dist'));
   assert.ok(plugins.steps.some((step) => step.if === 'matrix.node22_compat' && step.run === 'pnpm test:integration:node22-compat'));
   assert.ok(plugins.steps.some((step) => step.if === 'matrix.node22_compat' && step.run?.includes('--project process-lifecycle')));
   const linuxPlugins = plugins.strategy.matrix.include.find((entry) => entry.name === 'Linux x64 / Node 24 / plugins');

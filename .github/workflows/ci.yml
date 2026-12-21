@@ -262,6 +262,10 @@ jobs:
         if: matrix.node22_compat
         shell: bash
         run: printf 'AW_TEST_DIAGNOSTICS_DIR=%s/aw-test-diagnostics\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Run Node 22.0.0 plugin-core dist contracts
+        if: matrix.node22_compat
+        shell: bash
+        run: pnpm --filter @lesliechan721/aw-plugin-core test:dist
       - name: Run Node 22.0.0 process-lifecycle tests
         if: matrix.node22_compat
         shell: bash
