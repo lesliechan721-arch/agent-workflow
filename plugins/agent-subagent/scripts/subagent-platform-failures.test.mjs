@@ -1386,3 +1386,486 @@ test('Windows staging directories use namespaced mkdtemp prefixes without leakin
     }
   });
 });
+
+// Test Value Gate: on Windows a detached worker intentionally runs outside a
+// Windows Job while its attached adapter owns the windows-job scope. Expired
+// stopRun must stop the detached worker first, refresh owner.json, and then
+// stop/confirm any windows-job child tree without dropping its scope or
+// weakening stopOwnedTree's fail-closed scope requirement.
+test('Windows expired stopRun separates detached worker termination from windows-job tree cleanup', async (t) => {
+  const homeRoot = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-win-expired-stop-'));
+  t.after(() => fs.rm(homeRoot, { recursive: true, force: true }));
+  const sid = 'S-1-5-21-123-456-789-1001';
+  const hour = 3600000;
+  const workerPid = 44441;
+  const workerStarted = '133700000000000000';
+  const adapterPid = 44442;
+  const adapterStarted = '133700000000000100';
+
+  let workerLive = false;
+  let adapterLive = false;
+  let workerReusedStarted = null;
+  let adapterReusedStarted = null;
+  let workerIdentityFailure = null;
+  let workerStopResult = null;
+  let adapterStopResult = null;
+  let adapterTableFailure = null;
+  let racingChild = null;
+  let onWorkerStop = null;
+  const ops = [];
+
+  const hostApi = windowsHostFixture(t, async (_command, _args, _options, request) => {
+    if (!request) return { stdout: `"fixture","${sid}"\r\n` };
+    const { operation, input } = request;
+    ops.push({ operation, input });
+    if (operation === 'rootPublish') {
+      await fs.rename(input.source, input.destination);
+      return { result: true };
+    }
+    if (operation === 'processTable') {
+      if (adapterTableFailure && !workerLive && input.requiredPids.includes(adapterPid)) return adapterTableFailure;
+      const rows = [{ pid: process.pid, ppid: process.ppid, pgid: null, started: '10' }];
+      if (workerLive) rows.push({ pid: workerPid, ppid: process.pid, pgid: null, started: workerStarted });
+      else if (workerReusedStarted) rows.push({ pid: workerPid, ppid: 0, pgid: null, started: workerReusedStarted });
+      if (adapterLive) rows.push({ pid: adapterPid, ppid: workerPid, pgid: null, started: adapterStarted });
+      else if (adapterReusedStarted) rows.push({ pid: adapterPid, ppid: 0, pgid: null, started: adapterReusedStarted });
+      if (racingChild) rows.push(racingChild);
+      return { result: rows };
+    }
+    if (operation === 'processIdentity') {
+      if (input.pid === workerPid) {
+        if (workerIdentityFailure) return workerIdentityFailure();
+        if (workerLive) return { result: { pid: workerPid, ppid: process.pid, pgid: null, started: workerStarted } };
+      }
+      if (input.pid === adapterPid && adapterLive) return { result: { pid: adapterPid, ppid: workerPid, pgid: null, started: adapterStarted } };
+      if (input.pid === racingChild?.pid) {
+        racingChild = { ...racingChild, ppid: 0, started: '133700000000999999' };
+        return { code: 250, stderr: 'aw-windows-job: native operation failed code=accessDenied\n' };
+      }
+      return { result: null };
+    }
+    if (operation === 'processStop') {
+      if (input.pid === workerPid && input.started === workerStarted && input.sid === sid) {
+        if (workerStopResult) return workerStopResult();
+        if (onWorkerStop) await onWorkerStop();
+        workerLive = false;
+        return { result: true };
+      }
+      if (input.pid === adapterPid && input.started === adapterStarted && input.sid === sid) {
+        if (adapterStopResult) return adapterStopResult();
+        adapterLive = false;
+        return { result: true };
+      }
+      return { result: false };
+    }
+    if (operation === 'jobStop') {
+      adapterLive = false;
+      return { result: [] };
+    }
+    return { result: true };
+  });
+
+  const owner = await hostApi.currentUserIdentity();
+  const store = await import('../commands/scripts/runtime/store.mjs');
+  const files = await import('../commands/scripts/runtime/files.mjs');
+  const { stopOwnedWindowsProcess } = await import('../commands/scripts/runtime/processes.mjs');
+  const { stopRun } = await import('../commands/scripts/runtime/commands.mjs');
+  const context = await store.storeContext({ homeRoot, retentionHours: 24, sourceIdentity });
+  const resetHostState = () => {
+    ops.length = 0;
+    workerLive = false;
+    adapterLive = false;
+    workerReusedStarted = null;
+    adapterReusedStarted = null;
+    workerIdentityFailure = null;
+    workerStopResult = null;
+    adapterStopResult = null;
+    adapterTableFailure = null;
+    racingChild = null;
+    onWorkerStop = null;
+  };
+
+  // 1. Live detached worker (no scope), processes=[], concurrent expired finalization.
+  {
+    ops.length = 0;
+    workerLive = true;
+    adapterLive = false;
+    onWorkerStop = null;
+    const run = await store.createRun(context, 'win-expired-live-worker', homeRoot, sourceIdentity, { executor: 'fixture' });
+    await store.publishRun(context, run);
+    run.meta.worker = { pid: workerPid, ppid: process.pid, pgid: null, started: workerStarted, ownership: run.meta.token, owner };
+    await files.atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+
+    const origLstat = fs.lstat.bind(fs);
+    let injected = false;
+    const lstatMock = t.mock.method(fs, 'lstat', async (target, ...args) => {
+      if (target === path.join(run.directory, 'snapshot.json') && !injected) {
+        injected = true;
+        await files.atomicJson(path.join(run.directory, 'owner.json'), {
+          ...run.meta, terminalAt: Date.now() - 48 * hour, localTreeStopped: false,
+        });
+        await files.atomicJson(path.join(run.directory, 'final.json'), {
+          schema: store.RUN_SCHEMA, state: 'unknown', code: 'localTreeStopUnconfirmed',
+          answerKind: 'missing', answerBytes: 0, generationStarted: true, backendExitCode: 0,
+          localTreeStopped: false, remoteStopConfirmed: false,
+        });
+      }
+      return origLstat(target, ...args);
+    });
+    try {
+      const stopped = await stopRun(context, { operation: 'stop', runs: [run.handle], json: true });
+      assert.equal(stopped.exitCode, 0, stopped.text);
+      const body = JSON.parse(stopped.text);
+      assert.equal(body.local_stopped, true, stopped.text);
+      assert.equal(body.remote_stop_confirmed, false, stopped.text);
+      assert.equal(workerLive, false);
+      assert.equal(ops.some((entry) => entry.operation === 'processStop' && entry.input.pid === workerPid), true);
+      const savedOwner = await files.readJson(path.join(run.directory, 'owner.json'), 1024 * 1024);
+      assert.equal(savedOwner.localTreeStopped, true);
+      assert.deepEqual(savedOwner.processes, []);
+      assert.equal(await fs.lstat(path.join(run.directory, 'adapter')).then(() => true, () => false), false);
+    } finally {
+      lstatMock.mock.restore();
+    }
+  }
+
+  // 2. Live detached worker writes a windows-job adapter into owner.json right before termination:
+  // stopRun must stop the worker first, refresh owner.json, call jobStop, and preserve the job scope.
+  {
+    ops.length = 0;
+    workerLive = true;
+    adapterLive = true;
+    const run = await store.createRun(context, 'win-expired-live-with-job', homeRoot, sourceIdentity, { executor: 'fixture' });
+    await store.publishRun(context, run);
+    const jobScope = { kind: 'windows-job', name: `Local\\aw-subagent-${'b'.repeat(32)}`, sid };
+    const adapterRecord = { pid: adapterPid, ppid: workerPid, pgid: null, started: adapterStarted, ownership: run.meta.token, owner, scope: jobScope };
+    run.meta.worker = { pid: workerPid, ppid: process.pid, pgid: null, started: workerStarted, ownership: run.meta.token, owner };
+    run.meta.terminalAt = Date.now() - 48 * hour;
+    run.meta.localTreeStopped = false;
+    await files.atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+    onWorkerStop = async () => {
+      await files.atomicJson(path.join(run.directory, 'owner.json'), { ...run.meta, processes: [adapterRecord] });
+      await files.atomicJson(path.join(run.directory, 'final.json'), {
+        schema: store.RUN_SCHEMA, state: 'unknown', code: 'localTreeStopUnconfirmed',
+        answerKind: 'missing', answerBytes: 0, generationStarted: true, backendExitCode: 0,
+        localTreeStopped: false, remoteStopConfirmed: true,
+      });
+    };
+
+    const stopped = await stopRun(context, { operation: 'stop', runs: [run.handle], json: true });
+    onWorkerStop = null;
+    assert.equal(stopped.exitCode, 0, stopped.text);
+    const body = JSON.parse(stopped.text);
+    assert.equal(body.local_stopped, true, stopped.text);
+    assert.equal(body.remote_stop_confirmed, true, stopped.text);
+    const workerStopIndex = ops.findIndex((entry) => entry.operation === 'processStop' && entry.input.pid === workerPid);
+    const jobStopIndex = ops.findIndex((entry) => entry.operation === 'jobStop' && entry.input.name === jobScope.name);
+    assert.ok(workerStopIndex >= 0, 'expected worker processStop');
+    assert.ok(jobStopIndex > workerStopIndex, 'expected jobStop after worker termination and owner refresh');
+    const savedOwner = await files.readJson(path.join(run.directory, 'owner.json'), 1024 * 1024);
+    assert.equal(savedOwner.localTreeStopped, true);
+    assert.deepEqual(savedOwner.processes, [adapterRecord]);
+  }
+
+  // 3. Dead worker with expired terminalAt and a windows-job adapter: must call jobStop and retain scope.
+  {
+    ops.length = 0;
+    workerLive = false;
+    adapterLive = false;
+    onWorkerStop = null;
+    const run = await store.createRun(context, 'win-expired-dead-with-job', homeRoot, sourceIdentity, { executor: 'fixture' });
+    await store.publishRun(context, run);
+    const jobScope = { kind: 'windows-job', name: `Local\\aw-subagent-${'c'.repeat(32)}`, sid };
+    const adapterRecord = { pid: adapterPid, ppid: workerPid, pgid: null, started: adapterStarted, ownership: run.meta.token, owner, scope: jobScope };
+    run.meta.worker = { pid: workerPid, ppid: process.pid, pgid: null, started: workerStarted, ownership: run.meta.token, owner };
+    run.meta.processes = [adapterRecord];
+    run.meta.terminalAt = Date.now() - 48 * hour;
+    run.meta.localTreeStopped = false;
+    await files.atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+
+    const stopped = await stopRun(context, { operation: 'stop', runs: [run.handle], json: true });
+    assert.equal(stopped.exitCode, 0, stopped.text);
+    assert.equal(JSON.parse(stopped.text).local_stopped, true, stopped.text);
+    assert.equal(ops.some((entry) => entry.operation === 'jobStop' && entry.input.name === jobScope.name), true);
+    const savedOwner = await files.readJson(path.join(run.directory, 'owner.json'), 1024 * 1024);
+    assert.equal(savedOwner.localTreeStopped, true);
+    assert.deepEqual(savedOwner.processes, [adapterRecord]);
+  }
+
+  // 4. Fail-closed honesty: unowned live worker must NOT confirm stop or overwrite owner.json,
+  // even when processes[0] has a windows-job scope.
+  {
+    ops.length = 0;
+    workerLive = true;
+    adapterLive = false;
+    onWorkerStop = null;
+    const run = await store.createRun(context, 'win-expired-unowned-worker', homeRoot, sourceIdentity, { executor: 'fixture' });
+    await store.publishRun(context, run);
+    const jobScope = { kind: 'windows-job', name: `Local\\aw-subagent-${'d'.repeat(32)}`, sid };
+    const adapterRecord = { pid: adapterPid, ppid: workerPid, pgid: null, started: adapterStarted, ownership: run.meta.token, owner, scope: jobScope };
+    // Missing ownership token prevents ownsProcess from signaling or falsely confirming exit.
+    run.meta.worker = { pid: workerPid, ppid: process.pid, pgid: null, started: workerStarted, owner };
+    run.meta.processes = [adapterRecord];
+    run.meta.terminalAt = Date.now() - 48 * hour;
+    run.meta.localTreeStopped = false;
+    await files.atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+
+    const stopped = await stopRun(context, { operation: 'stop', runs: [run.handle], json: true });
+    assert.equal(stopped.exitCode, 1, stopped.text);
+    const body = JSON.parse(stopped.text);
+    assert.equal(body.local_stopped, false, stopped.text);
+    assert.equal(body.code, 'localStopUnconfirmed', stopped.text);
+    assert.equal(ops.some((entry) => entry.operation === 'processStop'), false);
+    assert.equal(ops.some((entry) => entry.operation === 'jobStop'), false);
+    const savedOwner = await files.readJson(path.join(run.directory, 'owner.json'), 1024 * 1024);
+    assert.equal(savedOwner.localTreeStopped, false);
+    assert.deepEqual(savedOwner.processes, [adapterRecord]);
+  }
+
+  // 5. Fail-closed honesty: dead worker with expired terminalAt and a scopeless processes[0]
+  // must still return localStopUnconfirmed (stopOwnedTree Boolean(scope) invariant preserved).
+  {
+    ops.length = 0;
+    workerLive = false;
+    adapterLive = false;
+    onWorkerStop = null;
+    const run = await store.createRun(context, 'win-expired-scopeless-child', homeRoot, sourceIdentity, { executor: 'fixture' });
+    await store.publishRun(context, run);
+    const scopelessAdapter = { pid: adapterPid, ppid: workerPid, pgid: null, started: adapterStarted, ownership: run.meta.token, owner };
+    run.meta.worker = { pid: workerPid, ppid: process.pid, pgid: null, started: workerStarted, ownership: run.meta.token, owner };
+    run.meta.processes = [scopelessAdapter];
+    run.meta.terminalAt = Date.now() - 48 * hour;
+    run.meta.localTreeStopped = false;
+    await files.atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+
+    const stopped = await stopRun(context, { operation: 'stop', runs: [run.handle], json: true });
+    assert.equal(stopped.exitCode, 1, stopped.text);
+    const body = JSON.parse(stopped.text);
+    assert.equal(body.local_stopped, false, stopped.text);
+    assert.equal(body.code, 'localStopUnconfirmed', stopped.text);
+  }
+
+  // 6. Unrecorded live descendant (e.g. adapter identityReady failed so processes=[]):
+  // killing only the worker must NOT confirm local_stopped=true or remove scratch,
+  // and persisting the observed unrecorded descendant keeps retries fail-closed.
+  {
+    resetHostState();
+    workerLive = true;
+    adapterLive = true;
+    // Leave adapter alive even after processStop(adapter) to test both live survivor and retry honesty.
+    adapterStopResult = () => ({ result: false });
+    const run = await store.createRun(context, 'win-expired-unrecorded-child', homeRoot, sourceIdentity, { executor: 'fixture' });
+    await store.publishRun(context, run);
+    run.meta.worker = { pid: workerPid, ppid: process.pid, pgid: null, started: workerStarted, ownership: run.meta.token, owner };
+    run.meta.terminalAt = Date.now() - 48 * hour;
+    run.meta.localTreeStopped = false;
+    await files.atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+
+    const first = await stopRun(context, { operation: 'stop', runs: [run.handle], json: true });
+    assert.equal(first.exitCode, 1, first.text);
+    const firstBody = JSON.parse(first.text);
+    assert.equal(firstBody.local_stopped, false, first.text);
+    assert.equal(firstBody.code, 'localStopUnconfirmed', first.text);
+    assert.equal(workerLive, false);
+    assert.equal(await fs.lstat(path.join(run.directory, 'adapter')).then(() => true, () => false), true);
+    const savedAfterFirst = await files.readJson(path.join(run.directory, 'owner.json'), 1024 * 1024);
+    assert.equal(savedAfterFirst.localTreeStopped, false);
+    assert.equal(savedAfterFirst.processes.some((row) => row.pid === adapterPid && row.started === adapterStarted), true);
+
+    // Retry after worker is dead must remain fail-closed rather than treating processes as empty.
+    const retry = await stopRun(context, { operation: 'stop', runs: [run.handle], json: true });
+    assert.equal(retry.exitCode, 1, retry.text);
+    assert.equal(JSON.parse(retry.text).code, 'localStopUnconfirmed', retry.text);
+    assert.equal(await fs.lstat(path.join(run.directory, 'adapter')).then(() => true, () => false), true);
+  }
+
+  // 7a. Phase 1 PID reuse race: worker exits and its PID is reused by a protected process
+  // between workerAlive and processIdentity (exit 250 accessDenied). Rechecking processTable
+  // proves the original worker exited, so stopRun must still reach jobStop and confirm stop.
+  {
+    resetHostState();
+    workerLive = true;
+    adapterLive = true;
+    workerIdentityFailure = () => {
+      workerLive = false;
+      workerReusedStarted = '133700000000999999';
+      return { code: 250, stderr: 'aw-windows-job: native operation failed code=accessDenied\n' };
+    };
+    const run = await store.createRun(context, 'win-expired-p1-pid-reuse', homeRoot, sourceIdentity, { executor: 'fixture' });
+    await store.publishRun(context, run);
+    const jobScope = { kind: 'windows-job', name: `Local\\aw-subagent-${'e'.repeat(32)}`, sid };
+    const adapterRecord = { pid: adapterPid, ppid: workerPid, pgid: null, started: adapterStarted, ownership: run.meta.token, owner, scope: jobScope };
+    run.meta.worker = { pid: workerPid, ppid: process.pid, pgid: null, started: workerStarted, ownership: run.meta.token, owner };
+    run.meta.processes = [adapterRecord];
+    run.meta.terminalAt = Date.now() - 48 * hour;
+    run.meta.localTreeStopped = false;
+    await files.atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+
+    const stopped = await stopRun(context, { operation: 'stop', runs: [run.handle], json: true });
+    assert.equal(stopped.exitCode, 0, stopped.text);
+    assert.equal(JSON.parse(stopped.text).local_stopped, true, stopped.text);
+    assert.equal(ops.some((entry) => entry.operation === 'jobStop' && entry.input.name === jobScope.name), true);
+    const savedOwner = await files.readJson(path.join(run.directory, 'owner.json'), 1024 * 1024);
+    assert.equal(savedOwner.localTreeStopped, true);
+    assert.deepEqual(savedOwner.processes, [adapterRecord]);
+  }
+
+  // 7b. Phase 2 job-helper concurrent exit/PID reuse: after jobStop empties the job,
+  // processStop(adapterPid) hits exit 250 while processTable proves adapterPid exited/reused.
+  {
+    resetHostState();
+    workerLive = false;
+    adapterLive = true;
+    let jobStopped = false;
+    const origJobAdapterStop = () => {
+      adapterLive = false;
+      adapterReusedStarted = '133700000000888888';
+      return { code: 250, stderr: 'aw-windows-job: native operation failed code=accessDenied\n' };
+    };
+    adapterStopResult = origJobAdapterStop;
+    const run = await store.createRun(context, 'win-expired-p2-helper-exit', homeRoot, sourceIdentity, { executor: 'fixture' });
+    await store.publishRun(context, run);
+    const jobScope = { kind: 'windows-job', name: `Local\\aw-subagent-${'f'.repeat(32)}`, sid };
+    const adapterRecord = { pid: adapterPid, ppid: workerPid, pgid: null, started: adapterStarted, ownership: run.meta.token, owner, scope: jobScope };
+    run.meta.worker = { pid: workerPid, ppid: process.pid, pgid: null, started: workerStarted, ownership: run.meta.token, owner };
+    run.meta.processes = [adapterRecord];
+    run.meta.terminalAt = Date.now() - 48 * hour;
+    run.meta.localTreeStopped = false;
+    await files.atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+    // Keep adapterLive=true across jobStop so stopOwnedTree attempts stopWindowsProcess(root)
+    // and hits the concurrent helper-exit exit-250 path.
+    const prevExecute = executeNative;
+    executeNative = async (command, args, options, request) => {
+      if (request?.operation === 'jobStop') { jobStopped = true; ops.push({ operation: 'jobStop', input: request.input }); return { result: [] }; }
+      return prevExecute(command, args, options, request);
+    };
+    try {
+      const stopped = await stopRun(context, { operation: 'stop', runs: [run.handle], json: true });
+      assert.equal(jobStopped, true);
+      assert.equal(stopped.exitCode, 0, stopped.text);
+      assert.equal(JSON.parse(stopped.text).local_stopped, true, stopped.text);
+      const savedOwner = await files.readJson(path.join(run.directory, 'owner.json'), 1024 * 1024);
+      assert.equal(savedOwner.localTreeStopped, true);
+      assert.deepEqual(savedOwner.processes, [adapterRecord]);
+    } finally {
+      executeNative = prevExecute;
+    }
+  }
+
+  // 7c. Native processStop failure on a STILL-ALIVE worker must propagate platformOperationFailed
+  // and never call jobStop or overwrite owner.json.
+  {
+    resetHostState();
+    workerLive = true;
+    adapterLive = true;
+    workerStopResult = () => ({ code: 250, stderr: 'aw-windows-job: native operation failed code=accessDenied\n' });
+    const run = await store.createRun(context, 'win-expired-p1-still-alive-err', homeRoot, sourceIdentity, { executor: 'fixture' });
+    await store.publishRun(context, run);
+    const jobScope = { kind: 'windows-job', name: `Local\\aw-subagent-${'1'.repeat(32)}`, sid };
+    const adapterRecord = { pid: adapterPid, ppid: workerPid, pgid: null, started: adapterStarted, ownership: run.meta.token, owner, scope: jobScope };
+    run.meta.worker = { pid: workerPid, ppid: process.pid, pgid: null, started: workerStarted, ownership: run.meta.token, owner };
+    run.meta.processes = [adapterRecord];
+    run.meta.terminalAt = Date.now() - 48 * hour;
+    run.meta.localTreeStopped = false;
+    await files.atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+
+    await assert.rejects(
+      stopRun(context, { operation: 'stop', runs: [run.handle], json: true }),
+      { code: 'platformOperationFailed' },
+    );
+    assert.equal(ops.some((entry) => entry.operation === 'jobStop'), false);
+    const savedOwner = await files.readJson(path.join(run.directory, 'owner.json'), 1024 * 1024);
+    assert.equal(savedOwner.localTreeStopped, false);
+    assert.deepEqual(savedOwner.processes, [adapterRecord]);
+  }
+
+  // 8. processStop returning false while original worker remains alive stays fail-closed,
+  // and stopOwnedWindowsProcess rejects out-of-range uint32 PIDs without native errors.
+  {
+    resetHostState();
+    workerLive = true;
+    adapterLive = false;
+    workerStopResult = () => ({ result: false });
+    const run = await store.createRun(context, 'win-expired-stop-false-still-alive', homeRoot, sourceIdentity, { executor: 'fixture' });
+    await store.publishRun(context, run);
+    const jobScope = { kind: 'windows-job', name: `Local\\aw-subagent-${'2'.repeat(32)}`, sid };
+    const adapterRecord = { pid: adapterPid, ppid: workerPid, pgid: null, started: adapterStarted, ownership: run.meta.token, owner, scope: jobScope };
+    run.meta.worker = { pid: workerPid, ppid: process.pid, pgid: null, started: workerStarted, ownership: run.meta.token, owner };
+    run.meta.processes = [adapterRecord];
+    run.meta.terminalAt = Date.now() - 48 * hour;
+    run.meta.localTreeStopped = false;
+    await files.atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+
+    const stopped = await stopRun(context, { operation: 'stop', runs: [run.handle], json: true });
+    assert.equal(stopped.exitCode, 1, stopped.text);
+    assert.equal(JSON.parse(stopped.text).code, 'localStopUnconfirmed', stopped.text);
+    assert.equal(ops.some((entry) => entry.operation === 'jobStop'), false);
+    const savedOwner = await files.readJson(path.join(run.directory, 'owner.json'), 1024 * 1024);
+    assert.equal(savedOwner.localTreeStopped, false);
+    assert.deepEqual(savedOwner.processes, [adapterRecord]);
+
+    assert.equal(
+      await stopOwnedWindowsProcess({ pid: 0x100000000, started: '1', ownership: run.meta.token, owner }, run.meta.token),
+      false,
+    );
+  }
+
+  // 9. A failed cleanup must leave evidence for retries even if the worker
+  // claimed its tree had stopped before publishing any descendant identities.
+  const unrecordedRun = async (name) => {
+    resetHostState();
+    workerLive = true;
+    adapterLive = true;
+    const run = await store.createRun(context, name, homeRoot, sourceIdentity, { executor: 'fixture' });
+    await store.publishRun(context, run);
+    run.meta.worker = { pid: workerPid, ppid: process.pid, pgid: null, started: workerStarted, ownership: run.meta.token, owner };
+    run.meta.terminalAt = Date.now() - 48 * hour;
+    run.meta.localTreeStopped = true;
+    const ownerPath = path.join(run.directory, 'owner.json');
+    await files.atomicJson(ownerPath, run.meta);
+    const stop = () => stopRun(context, { operation: 'stop', runs: [run.handle], json: true });
+    const checkScratch = async () => assert.ok((await fs.lstat(path.join(run.directory, 'adapter'))).isDirectory());
+    const checkUnconfirmed = async () => {
+      const result = await stop();
+      assert.equal(result.exitCode, 1, result.text);
+      const body = JSON.parse(result.text);
+      assert.equal(body.local_stopped, false, result.text);
+      assert.equal(body.code, 'localStopUnconfirmed', result.text);
+      await checkScratch();
+    };
+    return { ownerPath, stop, checkScratch, checkUnconfirmed };
+  };
+
+  for (const operation of ['processStop', 'processTable']) {
+    await t.test(`unrecorded descendant survives ${operation} failure in owner.json`, async () => {
+      const { ownerPath, stop, checkScratch, checkUnconfirmed } = await unrecordedRun(`win-expired-${operation}`);
+      const failure = { code: 250, stderr: 'aw-windows-job: native operation failed code=accessDenied\n' };
+      if (operation === 'processStop') adapterStopResult = () => failure;
+      else adapterTableFailure = failure;
+      await assert.rejects(stop(), { code: 'platformOperationFailed' });
+      assert.equal(workerLive, false);
+      assert.equal(adapterLive, true);
+      await checkScratch();
+      const saved = await files.readJson(ownerPath, 1024 * 1024);
+      assert.deepEqual(saved.processes.map(({ pid, started }) => [pid, started]), [[adapterPid, adapterStarted]]);
+      assert.equal(saved.localTreeStopped, false);
+
+      adapterTableFailure = null;
+      if (operation === 'processStop') adapterStopResult = () => ({ result: false });
+      await checkUnconfirmed();
+      assert.equal(adapterLive, operation === 'processStop');
+    });
+  }
+
+  await t.test('PID reuse during child identity lookup still allows stopping the unrecorded adapter', async () => {
+    const { checkUnconfirmed } = await unrecordedRun('win-expired-child-pid-reuse');
+    const child = { pid: 44443, ppid: adapterPid, pgid: null, started: '133700000000000200' };
+    racingChild = child;
+    await checkUnconfirmed();
+    assert.equal(workerLive, false);
+    assert.notEqual(racingChild.started, child.started);
+    assert.equal(ops.some((entry) => entry.operation === 'processStop' && entry.input.pid === child.pid), false);
+    assert.equal(adapterLive, false);
+    await checkUnconfirmed();
+  });
+});

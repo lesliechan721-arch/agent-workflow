@@ -1409,6 +1409,131 @@ nativeTest('stopRun stops a live worker tree when concurrent finalization refres
   }
 });
 
+// Test Value Gate: on POSIX, expired stopRun must not overwrite owner.json while a
+// worker stays alive, and must fall back to processes[0]'s posix-group scope instead
+// of overwriting it with a scopeless worker record once the worker is dead.
+nativeTest('POSIX expired stopRun preserves owner.json for live workers and retains processes[0] scope when worker lacks scope', { skip: process.platform === 'win32', timeout: 15000 }, async (t) => {
+  const { homeRoot, context } = await contextFixture(t, 24, true);
+
+  // 1. Live unowned scopeless worker: stopRun must fail closed and leave owner.json untouched.
+  {
+    const run = await store.createRun(context, 'posix-expired-live-unowned', homeRoot, identity, { executor: 'fake' });
+    await store.publishRun(context, run);
+    const liveProc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { detached: true, stdio: 'ignore' });
+    t.after(() => { try { process.kill(liveProc.pid, 'SIGKILL'); } catch {} });
+    const liveId = await processes.processIdentity(liveProc.pid);
+    const adapterScope = { kind: 'posix-group', pgid: 999991, leader: { pid: 999991, started: 'Mon Jan  1 00:00:00 2026' }, excluded: [] };
+    const adapterRecord = { pid: 999991, ppid: liveId.pid, pgid: 999991, started: 'Mon Jan  1 00:00:00 2026', ownership: run.meta.token, owner: context.owner, scope: adapterScope };
+    run.meta.worker = { ...liveId, ownership: run.meta.token, owner: context.owner };
+    run.meta.processes = [adapterRecord];
+    run.meta.terminalAt = Date.now() - 48 * hour;
+    run.meta.localTreeStopped = false;
+    await atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+
+    const stopped = await stopRun(context, { operation: 'stop', runs: [run.handle], json: true });
+    assert.equal(stopped.exitCode, 1, stopped.text);
+    assert.equal(JSON.parse(stopped.text).code, 'localStopUnconfirmed', stopped.text);
+    assert.equal(await store.workerAlive({ ...context, table: undefined }, run.meta), true);
+    const saved = await readJson(path.join(run.directory, 'owner.json'), 1024 * 1024);
+    assert.equal(saved.localTreeStopped, false);
+    assert.deepEqual(saved.processes, [adapterRecord]);
+    liveProc.kill('SIGKILL');
+  }
+
+  // 2. Dead scopeless worker with a valid posix-group processes[0]: must stop/confirm via processes[0] and retain its scope.
+  {
+    const run = await store.createRun(context, 'posix-expired-dead-scopeless', homeRoot, identity, { executor: 'fake' });
+    await store.publishRun(context, run);
+    const childProc = await safeSpawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {
+      cwd: homeRoot, detached: true, stdio: 'ignore',
+      env: { ...process.env, AW_SUBAGENT_PROCESS_TOKEN: run.meta.token },
+    });
+    t.after(() => { try { process.kill(childProc.pid, 'SIGKILL'); } catch {} });
+    const childIdentity = await childProc.identityReady;
+    assert.equal(childIdentity?.scope?.kind, 'posix-group');
+    run.meta.worker = { pid: 999981, ppid: process.pid, pgid: 999981, started: 'Mon Jan  1 00:00:00 2026', ownership: run.meta.token, owner: context.owner };
+    run.meta.processes = [childIdentity];
+    run.meta.terminalAt = Date.now() - 48 * hour;
+    run.meta.localTreeStopped = false;
+    await atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+
+    const stopped = await stopRun(context, { operation: 'stop', runs: [run.handle], json: true });
+    assert.equal(stopped.exitCode, 0, stopped.text);
+    assert.equal(JSON.parse(stopped.text).local_stopped, true, stopped.text);
+    const saved = await readJson(path.join(run.directory, 'owner.json'), 1024 * 1024);
+    assert.equal(saved.localTreeStopped, true);
+    assert.deepEqual(saved.processes.map((row) => ({ pid: row.pid, kind: row.scope?.kind })), [{ pid: childIdentity.pid, kind: 'posix-group' }]);
+    assert.equal(await processes.processIdentity(childProc.pid), null);
+  }
+
+  // 3. Live owned scopeless worker with a valid posix-group processes[0]: must stop worker, refresh owner, then confirm via processes[0].
+  {
+    const run = await store.createRun(context, 'posix-expired-live-scopeless-owned', homeRoot, identity, { executor: 'fake' });
+    await store.publishRun(context, run);
+    const workerProc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {
+      cwd: homeRoot, detached: true, stdio: 'ignore',
+      env: { ...process.env, AW_SUBAGENT_PROCESS_TOKEN: run.meta.token },
+    });
+    t.after(() => { try { process.kill(workerProc.pid, 'SIGKILL'); } catch {} });
+    const childProc = await safeSpawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {
+      cwd: homeRoot, detached: true, stdio: 'ignore',
+      env: { ...process.env, AW_SUBAGENT_PROCESS_TOKEN: run.meta.token },
+    });
+    t.after(() => { try { process.kill(childProc.pid, 'SIGKILL'); } catch {} });
+    const workerId = await processes.processIdentity(workerProc.pid);
+    const childIdentity = await childProc.identityReady;
+    assert.equal(childIdentity?.scope?.kind, 'posix-group');
+    // Deliberately omit worker.scope to exercise scopeless worker + scoped processes[0] handoff.
+    run.meta.worker = { ...workerId, ownership: run.meta.token, owner: context.owner };
+    run.meta.processes = [childIdentity];
+    run.meta.terminalAt = Date.now() - 48 * hour;
+    run.meta.localTreeStopped = false;
+    await atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+
+    const stopped = await stopRun(context, { operation: 'stop', runs: [run.handle], json: true });
+    assert.equal(stopped.exitCode, 0, stopped.text);
+    assert.equal(JSON.parse(stopped.text).local_stopped, true, stopped.text);
+    assert.equal(await store.workerAlive({ ...context, table: undefined }, run.meta), false);
+    assert.equal(await processes.processIdentity(childProc.pid), null);
+    const saved = await readJson(path.join(run.directory, 'owner.json'), 1024 * 1024);
+    assert.equal(saved.localTreeStopped, true);
+    assert.deepEqual(saved.processes.map((row) => ({ pid: row.pid, kind: row.scope?.kind })), [{ pid: childIdentity.pid, kind: 'posix-group' }]);
+  }
+});
+
+// Test Value Gate: already-expired stopRun must read existing final.json read-only
+// so remote_stop_confirmed is surfaced accurately without synthesizing workerLost.
+test('already-expired stopRun surfaces existing final.json remote_stop_confirmed without synthesizing workerLost', async (t) => {
+  const { homeRoot, context } = await contextFixture(t, 24, false);
+  const deadWorker = { pid: 999999, started: process.platform === 'win32' ? '9' : 'dead-worker' };
+
+  // 1. Existing final.json with remoteStopConfirmed=true is surfaced.
+  const withFinal = await store.createRun(context, 'expired-stop-with-final', homeRoot, identity, { executor: 'fake' });
+  await store.publishRun(context, withFinal);
+  await ended(withFinal, Date.now() - 48 * hour, deadWorker);
+  await atomicJson(path.join(withFinal.directory, 'final.json'), {
+    schema: store.RUN_SCHEMA, state: 'cancelled', code: 'fixtureStopped',
+    answerKind: 'missing', answerBytes: 0, generationStarted: true, backendExitCode: 0,
+    localTreeStopped: true, remoteStopConfirmed: true,
+  });
+  const resWithFinal = await stopRun(context, { operation: 'stop', runs: [withFinal.handle], json: true });
+  assert.equal(resWithFinal.exitCode, 0, resWithFinal.text);
+  assert.deepEqual(JSON.parse(resWithFinal.text), {
+    operation: 'stop', run: withFinal.handle, local_stopped: true, remote_stop_confirmed: true,
+  });
+
+  // 2. Missing final.json stays unknown and is NOT synthesized as workerLost.
+  const withoutFinal = await store.createRun(context, 'expired-stop-without-final', homeRoot, identity, { executor: 'fake' });
+  await store.publishRun(context, withoutFinal);
+  await ended(withoutFinal, Date.now() - 48 * hour, deadWorker);
+  const resWithoutFinal = await stopRun(context, { operation: 'stop', runs: [withoutFinal.handle], json: true });
+  assert.equal(resWithoutFinal.exitCode, 0, resWithoutFinal.text);
+  assert.deepEqual(JSON.parse(resWithoutFinal.text), {
+    operation: 'stop', run: withoutFinal.handle, local_stopped: true, remote_stop_confirmed: 'unknown',
+  });
+  assert.equal(await absent(path.join(withoutFinal.directory, 'final.json')), true);
+});
+
 // Test Value Gate: listRuns reads owner.json upfront for candidate runs before checking
 // each run's final.json. Concurrent finalization between readOwners and readFinal (or
 // between readFinal and readSnapshot) must refresh owner metadata instead of reporting

@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { atomicJson, readJson, readUtf8Slice, validateOutputFilePreflight, writeExclusiveText } from './files.mjs';
 import { LIMITS, fail, safeError, identifier, redact } from './contracts.mjs';
 import { safeSpawn } from './platform.mjs';
-import { OBSERVATION_FAILURE_LIMIT, processTable, stopOwnedTree } from './processes.mjs';
+import { OBSERVATION_FAILURE_LIMIT, observedWindowsDescendants, processTable, stopOwnedTree, stopOwnedWindowsProcess } from './processes.mjs';
 import { createRun, createExecution, publishRun, removeExecution, openRun, openRuns, observeRun, recordFiles, readRecord,
   latestEventSequence, readEvents, readFinal, readSnapshot, listRuns, readExecutionAnswer, readExecutionBinding, readExecutionRecovery, saveRecovery,
   classifyVanishedFileError, workerAlive, confirmedTreeStopped, expired, checkExpiry, removeScratch, terminal, delay } from './store.mjs';
@@ -431,24 +431,82 @@ export async function stopRun(context, request) {
     }
   }
   context.table = undefined;
-  const alive = await workerAlive(context, run.meta);
+  let alive = await workerAlive(context, run.meta);
+  let unrecordedWindowsDescendants = [];
+  if (alive && process.platform === 'win32' && expired(run.meta, Date.now(), context)) {
+    // On Windows, the detached worker runs outside a Windows Job while its
+    // attached child owns the windows-job scope. Snapshot live descendants
+    // while the worker identity is still verified, stop the worker first so it
+    // cannot keep mutating owner.json, then recheck liveness (recovering from
+    // concurrent exit/PID-reuse native failures when processTable proves exit),
+    // refresh owner.json, and clean up any recorded or unrecorded child tree.
+    unrecordedWindowsDescendants = observedWindowsDescendants(context.table, run.meta.worker, run.meta.token);
+    let workerStopError = null;
+    try {
+      await stopOwnedWindowsProcess(run.meta.worker, run.meta.token);
+    } catch (error) {
+      if (error?.code !== 'platformOperationFailed') throw error;
+      workerStopError = error;
+    }
+    context.table = undefined;
+    alive = await workerAlive(context, run.meta);
+    if (alive && workerStopError) throw workerStopError;
+    if (!alive && !context.table.some((row) => row.pid === run.meta.worker.pid && row.started !== run.meta.worker.started)) {
+      const seen = new Set(unrecordedWindowsDescendants.map((row) => `${row.pid}:${row.started}`));
+      for (const row of observedWindowsDescendants(context.table, run.meta.worker, run.meta.token)) {
+        if (!seen.has(`${row.pid}:${row.started}`)) unrecordedWindowsDescendants.push(row);
+      }
+    }
+  }
   if (!alive) {
     // Use the worker's last owner record before checking its recorded tree.
     run.meta = await refreshOwner();
+    if (run.meta.processes.length === 0 && unrecordedWindowsDescendants.length > 0) {
+      // Preserve the observed identities for retries even if cleanup fails.
+      run.meta.processes = unrecordedWindowsDescendants;
+      run.meta.localTreeStopped = false;
+      await atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+    }
     if (!run.result && !expired(run.meta, Date.now(), context)) run = await observeRun(context, run, { allowExpired: true });
   }
   const isExpired = expired(run.meta, Date.now(), context);
   let stopped = !alive && await confirmedTreeStopped(context, run.meta);
-  if (!stopped && (!alive || isExpired)) {
-    const root = isExpired ? run.meta.worker : run.meta.processes[0];
+  if (!stopped && (!alive || (isExpired && process.platform !== 'win32'))) {
+    const usePosixWorkerRoot = isExpired && process.platform !== 'win32'
+      && (alive || Boolean(run.meta.worker?.scope) || !run.meta.processes[0]?.scope);
+    const root = usePosixWorkerRoot ? run.meta.worker : run.meta.processes[0];
+    let persistOwner = !alive;
     if (root) {
-      const cleanup = await stopOwnedTree(root.pid, [root, ...run.meta.processes], run.meta.token);
-      stopped = cleanup.stopped; run.meta.processes = cleanup.tracked;
-    } else stopped = run.meta.processes.length === 0;
-    run.meta.localTreeStopped = stopped;
-    await atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+      const known = usePosixWorkerRoot ? [root, ...run.meta.processes] : run.meta.processes;
+      let cleanup = await stopOwnedTree(root.pid, known, run.meta.token);
+      stopped = cleanup.stopped;
+      if (alive) {
+        if (stopped) {
+          alive = false;
+        } else {
+          context.table = undefined;
+          alive = await workerAlive(context, run.meta);
+        }
+        if (!alive) run.meta = await refreshOwner();
+      }
+      if (!alive) {
+        if (!stopped && usePosixWorkerRoot && !root.scope && run.meta.processes[0]?.scope) {
+          cleanup = await stopOwnedTree(run.meta.processes[0].pid, run.meta.processes, run.meta.token);
+          stopped = cleanup.stopped;
+          run.meta.processes = cleanup.tracked;
+        } else if (stopped || !usePosixWorkerRoot || !run.meta.processes[0]?.scope) {
+          run.meta.processes = cleanup.tracked;
+        }
+        persistOwner = true;
+      }
+    } else stopped = !alive && run.meta.processes.length === 0;
+    if (persistOwner) {
+      run.meta.localTreeStopped = stopped;
+      await atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+    }
   }
   if (stopped) await removeScratch(run);
+  if (!run.result) run.result = await readFinal(run).catch(() => null);
   return response(request, {
     run: run.handle, local_stopped: stopped, remote_stop_confirmed: run.result?.remoteStopConfirmed ?? 'unknown',
     ...(!stopped ? { code: 'localStopUnconfirmed', message: 'Local stopping is not confirmed. Retry stop with this handle.' } : {}),
